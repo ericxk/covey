@@ -771,11 +771,36 @@ class MemoryCanvasTest(unittest.TestCase):
         self.assertIn('"batch": BATCH_MAX', (REPO / "covey" / "app" / "web_memory.py").read_text(encoding="utf-8"))
 
 
+class AppFeelTest(unittest.TestCase):
+    """U24: the web page holds still. A topic's 总览 is the conversation's first block on the computer too and scrolls away with
+    it (it no longer folds while you scroll, which made the conversation jump); on a phone a topic page (a page with a back
+    key) has no tab bar; the 等你 and 停住了 dots do not breathe, only the running ring turns."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def test_the_overview_scrolls_with_the_conversation(self):
+        page = (self.WEB_CV / "TopicPage.tsx").read_text(encoding="utf-8")
+        self.assertNotIn("setCompact", page)
+        self.assertNotIn("onUserScroll", page)
+        self.assertRegex(page, r'lead=\{\s*desktop \? \(\s*<div className="a-ovlead">\s*<TopicOverview topicKey=\{key\} />')
+
+    def test_a_topic_page_on_a_phone_has_no_tab_bar(self):
+        shell = (self.WEB_CV / "Shell.tsx").read_text(encoding="utf-8")
+        self.assertIn("const noTabs: boolean = !desktop && loc.pathname.startsWith('/topics/');", shell)
+        self.assertIn("{desktop || noTabs ? null : <TabBar />}", shell)
+        self.assertIn(".cv.m.notabs .mcomp{margin-bottom:calc(8px + env(safe-area-inset-bottom))}",
+                      (self.WEB_CV / "feel.css").read_text(encoding="utf-8"))
+
+    def test_waiting_dots_do_not_breathe(self):
+        for name in ("night.css", "unify.css", "covey.css"):
+            self.assertNotIn("nb-breathe", (self.WEB_CV / name).read_text(encoding="utf-8"), name)
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
          "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest", "U22": "ProgressLineTest",
-         "U23": "MemoryCanvasTest"}
+         "U23": "MemoryCanvasTest", "U24": "AppFeelTest"}
 
 
 def decisions() -> list:

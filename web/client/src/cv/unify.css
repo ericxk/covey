@@ -1,9 +1,8 @@
 /* T660（T647 拆分 ⑦）各页统一的几处：T 号头像（同侧栏 T645）、停推的灰字、状态点只在结论带呼吸、跳转和搜索命中不用橙色、空状态。
    叠在 v2.css、sidebar.css 之后（Shell.tsx 最后引入）。 */
 .cv{
-/* ---------- 状态点：只有结论带里数字旁那一颗呼吸（docs/ui.md 第 9 节：要你处理的数字；一屏同时在动的不超过 3 个），列表里的点不动 ---------- */
+/* ---------- 状态点：等你、停住了的点都不动（主人定的：只留在做的转圈；docs/ui.md 第 9 节），结论带里数字旁那一颗也不再呼吸 ---------- */
 & .dot.tone-waiting,& .dot.tone-stopped{animation:none}
-& .dot.breathe.tone-waiting,& .dot.breathe.tone-stopped{animation:nb-breathe 2.4s ease-in-out infinite}
 
 /* ---------- 跳到某一轮、某次协作、搜索命中：用品牌色框，不用等你的橙色（橙色只说等你和可能卡住，docs/ui.md 2.2） ---------- */
 & .a-turn.hl,& .cb.hl,& .rm-relay.hl{box-shadow:0 0 0 2px color-mix(in srgb,var(--a1) 70%,transparent)}

@@ -613,6 +613,13 @@ const TabBar: React.FC = () => {
   );
 };
 
+/** 返回键：站内有上一页就后退（回到你来的那一页、那个滚动位置，像 App 的返回）；从链接直接打开的没有上一页，去页面给的上一级 */
+function goBack(nav: ReturnType<typeof useNavigate>, fallback: string): void {
+  const idx: unknown = (window.history.state as { idx?: unknown } | null)?.idx;
+  if (typeof idx === 'number' && idx > 0) nav(-1);
+  else nav(fallback);
+}
+
 /** 页面头：电脑一行标题；手机是顶栏（汉堡或返回）。expand：手机上点标题区把副标题（专项的目标）展开成几行，再点收起 */
 export const Head: React.FC<{
   title: React.ReactNode;
@@ -646,7 +653,7 @@ export const Head: React.FC<{
   return (
     <div className={`mtop${canExpand && full ? ' open' : ''}`}>
       {back ? (
-        <a className="ib" role="button" aria-label="返回" onClick={() => nav(back)}>
+        <a className="ib" role="button" aria-label="返回" onClick={() => goBack(nav, back)}>
           <ArrowLeft />
         </a>
       ) : (
@@ -770,7 +777,9 @@ const Shell: React.FC = () => {
   const drawer = useDrawerPhase(!desktop && ui.menu);
   useChromeColor(ui.light, desktop);
   useScrollMemory();
-  const cls: string = `cv${ui.light ? ' light' : ''}${desktop ? '' : ' m'}`;
+  // 手机进了话题页（有返回键的二级页）不画底部标签栏（主人定的）：像进了聊天，输入框贴底，返回键回上一级
+  const noTabs: boolean = !desktop && loc.pathname.startsWith('/topics/');
+  const cls: string = `cv${ui.light ? ' light' : ''}${desktop ? '' : ' m'}${noTabs ? ' notabs' : ''}`;
   if (isLoading) {
     // 首屏骨架按设备画，和成品在同样的位置（T1002）：手机是顶栏 + 几块卡片 + 标签栏，不再先画一条电脑侧栏再整块换掉
     return (
@@ -794,7 +803,7 @@ const Shell: React.FC = () => {
               <Skeleton className="h-20 w-full" />
             </div>
           </main>
-          {desktop ? null : <nav className="nb-tabs" aria-hidden="true" />}
+          {desktop || noTabs ? null : <nav className="nb-tabs" aria-hidden="true" />}
         </div>
       </div>
     );
@@ -825,7 +834,7 @@ const Shell: React.FC = () => {
             <Sidebar mini={false} drawer leaving={drawer === 'out'} />
           </>
         ) : null}
-        {desktop ? null : <TabBar />}
+        {desktop || noTabs ? null : <TabBar />}
       </div>
     </div>
   );

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Share2 } from 'lucide-react';
 import type { SnapshotTopic, TurnView } from '@shared/api.interface';
@@ -66,9 +66,6 @@ const TopicPage: React.FC = () => {
   const placeholder: string = running
     ? desktop ? `补充一句，${hn}${/[A-Za-z0-9]$/u.test(hn) ? ' ' : ''}会在这一轮里看到` : '补充一句…'
     : desktop ? `说点什么，会作为新一轮发给 ${hn}` : '说点什么…';
-  // 往下滚时总览收成一行；点开、或滚回顶上时展开
-  const [compact, setCompact] = useState<boolean>(false);
-  useEffect(() => setCompact(false), [key]);
   // 输入框下沿的配置栏：有 config（v20）时点开能换配置；在做或排队时面板里不能确认
   const busy: boolean = running || (!!t && toneOf(t) === 'queued');
   const config = <ConfigBar topic={t} workspace={workspace} busy={busy} />;
@@ -76,20 +73,19 @@ const TopicPage: React.FC = () => {
     <div className="a-topic">
       <div className="a-center">
         <TopicHead t={t} workspace={workspace} failed={failed} />
-        {desktop ? (
-          <div className="a-ovwrap">
-            <TopicOverview key={key} topicKey={key} compact={compact} onExpand={() => setCompact(false)} />
-          </div>
-        ) : null}
         <Conversation
           key={key}
           topicKey={key}
           mode="topic"
           placeholder={placeholder}
           config={config}
-          onUserScroll={desktop ? setCompact : undefined}
+          // 总览卡是对话最上面的一块，随对话滚走（主人定的）：以前电脑上往下滚它就收起，对话区跟着窜，滚 40px 内容动 156px
           lead={
-            desktop ? undefined : (
+            desktop ? (
+              <div className="a-ovlead">
+                <TopicOverview topicKey={key} />
+              </div>
+            ) : (
               <>
                 <TopicOverview topicKey={key} mobile />
                 <MobileProgress topicKey={key} />

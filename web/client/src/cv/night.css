@@ -23,7 +23,6 @@
 
 /* ---------- 状态点和胶囊：颜色只表示状态 ---------- */
 .dot[class*="tone-"]{background:var(--c);animation:none;box-shadow:none}
-.dot.tone-waiting,.dot.tone-stopped{animation:nb-breathe 2.4s ease-in-out infinite}
 .dot.tone-stuck{box-shadow:0 0 0 2px color-mix(in srgb,var(--c) 30%,transparent)}
 .pill[class*="tone-"]{gap:4px;font-weight:400;box-shadow:none;background:color-mix(in srgb,var(--c) 12%,transparent);color:var(--c)}
 .pill[class*="tone-"] svg{width:12px;height:12px}
@@ -108,7 +107,6 @@
 .nb-tabs{display:none}
 }
 
-@keyframes nb-breathe{0%,100%{filter:brightness(1);opacity:1}50%{filter:brightness(.85);opacity:.7}}
 @keyframes nb-sweep{from{transform:translateX(-100%)}to{transform:translateX(260%)}}
 @keyframes nb-slidein{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
 
