@@ -804,6 +804,10 @@ def export(ref: str, out: Path) -> tuple[str, Path]:
         archive = subprocess.Popen(["git", "-C", str(REPO), "archive", "--format=tar", commit], stdout=subprocess.PIPE)
         with tarfile.open(fileobj=archive.stdout, mode="r|") as tar:
             tar.extractall(tree, filter="data")
+        # The reader stops at the archive's end marker; git still writes the padding of its last record and would wait on a
+        # full pipe forever (both sides asleep: the tree out, the run never started).
+        archive.stdout.read()
+        archive.stdout.close()
         if archive.wait() != 0:
             raise SystemExit(f"git archive {commit} failed")
     return commit, tree.resolve()
