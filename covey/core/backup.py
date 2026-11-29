@@ -146,6 +146,7 @@ NOT_BACKED_UP = {
     "repos.md": "the repo map drawn for the turns, made again from repos.json (core/repomap.py)",
     "launch-models": "model lists, asked again",
     "native-models": "model lists, asked again",
+    "acp-models": "an ACP agent's model list, asked again (backends/acp/bridge.py)",
     "pi-sessions": "a backend's own sessions: no Harness's session store is backed up",
     "<网关名>": "a model gateway's relay log",
     "<扩展>-sessions": "a backend's own sessions: no Harness's session store is backed up",
