@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
-import React, { useEffect, useState } from 'react';
-import { Link, Outlet, useLocation, useNavigate, useMatch } from 'react-router-dom';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Link, Outlet, useLocation, useNavigate, useNavigationType, useMatch } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, CalendarClock, ChevronDown, ChevronRight, FolderOpen, Gauge, LayoutDashboard, ListTree, Menu, MessagesSquare, PanelLeft, Plus, Search, Settings, Share2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -44,6 +44,8 @@ import './unify.css';
 import './v3.css';
 import './upgrade.css';
 import './quota.css';
+// 手感与稳定（T1002）：滚动边界、触屏反馈、输入框字号、平板的标签栏、抽屉进出场。放在所有样式之后
+import './feel.css';
 
 
 /** 侧栏话题行右下角画状态点的状态：要你处理、告诉你一声和在做的；做完、空闲、排队、已停止不画（灰点不带信息） */
@@ -306,7 +308,7 @@ function useSchedulesNav(): boolean {
   return schedulesOn(ops, s.data);
 }
 
-const Sidebar: React.FC<{ mini: boolean; drawer?: boolean }> = ({ mini, drawer }) => {
+const Sidebar: React.FC<{ mini: boolean; drawer?: boolean; leaving?: boolean }> = ({ mini, drawer, leaving }) => {
   // 记忆（T985）：不在主导航里，整体收进设置左侧目录（配置下面）；待审核数（和以前侧栏角标同一个数，不算迁移带来的）挂在左下角「设置」上
   const pending: number = useMemoryPending();
   // 鼠标在侧栏里时先画它进来那刻的快照，移出或停着不动几秒再换新的：每秒的同步不让正要点的那行从鼠标底下挪走（sideHold.ts）
@@ -385,7 +387,7 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean }> = ({ mini, drawer }
     if (drawer && e.target instanceof Element && e.target.closest('a')) setMenu(false);
   };
   return (
-    <aside className={`side a-side${mini ? ' mini' : ''}${drawer ? ' drawer-side' : ''}`} onClick={go} {...hold.bind} style={{ '--tw': logoChars } as React.CSSProperties}>
+    <aside className={`side a-side${mini ? ' mini' : ''}${drawer ? ' drawer-side' : ''}${leaving ? ' out' : ''}`} onClick={go} {...hold.bind} style={{ '--tw': logoChars } as React.CSSProperties}>
       <div className="brand">
         <img className="logo" src={brandMark} alt="Covey" width={24} height={24} />
         {mini ? null : (
@@ -417,7 +419,7 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean }> = ({ mini, drawer }
           <i aria-hidden="true" />
         </Link>
       ) : null}
-      <div ref={scroller} style={{ overflowY: 'auto', flex: 1, minHeight: 0 }} onClick={(e: React.MouseEvent) => e.stopPropagation()}>
+      <div ref={scroller} className="side-scroll" style={{ overflowY: 'auto', flex: 1, minHeight: 0 }} onClick={(e: React.MouseEvent) => e.stopPropagation()}>
         <div onClick={go}>
           {launchOn ? (
             <Link to="/new" className={`row a-nav ${loc.pathname === '/new' ? 'on' : ''}`} title="新话题">
@@ -681,6 +683,79 @@ try {
   /* 没有 DOM */
 }
 
+/** 抽屉的三态（T1002）：开着、正在收起（放完滑出动画再拿掉）、没有。关抽屉的地方很多（点遮罩、点一行、换页），都只管 setMenu(false) */
+function useDrawerPhase(open: boolean): 'in' | 'out' | 'off' {
+  const [phase, setPhase] = useState<'in' | 'out' | 'off'>(open ? 'in' : 'off');
+  useEffect(() => {
+    if (open) {
+      setPhase('in');
+      return undefined;
+    }
+    setPhase((p: 'in' | 'out' | 'off') => (p === 'off' ? 'off' : 'out'));
+    const id: number = window.setTimeout(() => setPhase('off'), 170);
+    return () => window.clearTimeout(id);
+  }, [open]);
+  return open ? 'in' : phase;
+}
+
+/** 浏览器顶栏、状态栏和页面外沿跟着主题（T1002）：theme-color、color-scheme 和 html 的底色取工作台的底色，
+ *  不再是深色页面配白色的浏览器边、回弹时露白 */
+function useChromeColor(light: boolean, desktop: boolean): void {
+  useEffect(() => {
+    const cv: Element | null = document.querySelector('.cv');
+    const bg: string = cv ? getComputedStyle(cv).backgroundColor : light ? '#ffffff' : '#07080b';
+    const root: HTMLElement = document.documentElement;
+    root.style.colorScheme = light ? 'light' : 'dark';
+    root.style.backgroundColor = bg;
+    let meta: HTMLMetaElement | null = document.querySelector('meta[name="theme-color"]');
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      document.head.appendChild(meta);
+    }
+    meta.content = bg;
+  }, [light, desktop]);
+}
+
+/** 返回时回到原来的位置（T1002）：记下每次浏览（history 的一条）里主栏滚动区滚到哪，后退、前进回到这一条时还原。
+ *  对话区（.feed）自己按话题记（Conversation 的 getScroll），这里不管 */
+function useScrollMemory(): void {
+  const loc = useLocation();
+  const how = useNavigationType();
+  const at = useRef<string>(loc.key);
+  const mem = useRef<Map<string, { cls: string; top: number }>>(new Map());
+  useEffect(() => {
+    const on = (e: Event): void => {
+      const t: EventTarget | null = e.target;
+      if (!(t instanceof HTMLElement) || !t.className || typeof t.className !== 'string') return;
+      if (!t.closest('.cv .main') || t.closest('.feed')) return;
+      mem.current.set(at.current, { cls: t.className, top: t.scrollTop });
+    };
+    document.addEventListener('scroll', on, true);
+    return () => document.removeEventListener('scroll', on, true);
+  }, []);
+  useLayoutEffect(() => {
+    at.current = loc.key;
+    const want = how === 'POP' ? mem.current.get(loc.key) : undefined;
+    if (!want) return undefined;
+    const sel: string = `.cv .main .${want.cls.trim().split(/\s+/u).map((c: string) => CSS.escape(c)).join('.')}`;
+    let tries = 0;
+    let id = 0;
+    // 列表可能下一帧才画全：最多等 30 帧，够高了就放回去
+    const put = (): void => {
+      const el: HTMLElement | null = document.querySelector(sel);
+      if (el && (el.scrollHeight - el.clientHeight >= want.top || tries >= 30)) {
+        el.scrollTop = want.top;
+        return;
+      }
+      tries += 1;
+      if (tries <= 30) id = window.requestAnimationFrame(put);
+    };
+    put();
+    return () => window.cancelAnimationFrame(id);
+  }, [loc.key, how]);
+}
+
 const Shell: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const ui = useUi();
@@ -692,18 +767,34 @@ const Shell: React.FC = () => {
   useWarmup(warmDelay);
   useEffect(() => setMenu(false), [loc.pathname]);
   useMatch('/');
+  const drawer = useDrawerPhase(!desktop && ui.menu);
+  useChromeColor(ui.light, desktop);
+  useScrollMemory();
   const cls: string = `cv${ui.light ? ' light' : ''}${desktop ? '' : ' m'}`;
   if (isLoading) {
+    // 首屏骨架按设备画，和成品在同样的位置（T1002）：手机是顶栏 + 几块卡片 + 标签栏，不再先画一条电脑侧栏再整块换掉
     return (
       <div className={cls} data-testid="first-load">
         <div className="app">
-          <div className="side" style={{ gap: 12, paddingTop: 16 }}>
-            <Skeleton className="h-6 w-24" />
-            <Skeleton className="h-8 w-full" />
-            <Skeleton className="h-7 w-full" />
-            <Skeleton className="h-7 w-3/4" />
-          </div>
-          <div className="main" />
+          {desktop ? (
+            <div className="side" style={{ gap: 12, paddingTop: 16 }}>
+              <Skeleton className="h-6 w-24" />
+              <Skeleton className="h-8 w-full" />
+              <Skeleton className="h-7 w-full" />
+              <Skeleton className="h-7 w-3/4" />
+            </div>
+          ) : null}
+          <main className="main">
+            <div className={desktop ? 'hd' : 'mtop'}>
+              <Skeleton className="h-5 w-24" />
+            </div>
+            <div className="boot">
+              <Skeleton className="h-32 w-full" />
+              <Skeleton className="h-20 w-full" />
+              <Skeleton className="h-20 w-full" />
+            </div>
+          </main>
+          {desktop ? null : <nav className="nb-tabs" aria-hidden="true" />}
         </div>
       </div>
     );
@@ -728,10 +819,10 @@ const Shell: React.FC = () => {
         <main className="main">
           <Outlet />
         </main>
-        {!desktop && ui.menu ? (
+        {!desktop && drawer !== 'off' ? (
           <>
-            <div className="scrim" onClick={() => setMenu(false)} />
-            <Sidebar mini={false} drawer />
+            <div className={`scrim${drawer === 'out' ? ' out' : ''}`} onClick={() => setMenu(false)} />
+            <Sidebar mini={false} drawer leaving={drawer === 'out'} />
           </>
         ) : null}
         {desktop ? null : <TabBar />}

@@ -811,7 +811,8 @@ export const Conversation: React.FC<{
       {room?.lead && asking ? <AskBand q={asking} /> : null}
       <div className="feedwrap">
       <div
-        className="feed"
+        // 手机话题页从顶上排（打开时停在顶上看总览）；对话还没到时占位撑满（T1002：以前占位贴底，对话一到整块从底下跳到顶上）
+        className={`feed${mode === 'topic' && !desktop ? ' top' : ''}${loaded ? '' : ' wait'}`}
         ref={box}
         onScroll={onScroll}
         onWheel={onWheel}
@@ -823,9 +824,10 @@ export const Conversation: React.FC<{
         data-testid="turns"
       >
         <div className="col">
-          {!loaded && !turns.length ? <p className="t3" style={{ textAlign: 'center', padding: 24 }}>载入对话…</p> : null}
           {loaded && !turns.length && !pending.length ? <p className="t3" style={{ textAlign: 'center', padding: 24 }}>还没有对话。</p> : null}
           {lead}
+          {/* 占位放在总览后面：总览第一帧就在它最终的位置 */}
+          {!loaded && !turns.length ? <p className="t3 feed-wait">载入对话…</p> : null}
           {foldBelow > 0 ? <div className="daysep">更早的 {Math.max(0, foldBelow)} 轮</div> : null}
           {groups.map((g: Group, gi: number) => {
             const rt = g.agent as RoomTurn | null;

@@ -128,15 +128,16 @@
   .cv .nb-btns .btn,.cv .nb-opts .btn,.cv .nb-res .btn{height:40px;padding:0 14px;font-size:13px}
   .cv .nb-btns .nb-proj{display:none}
   .cv .nb-inl{display:none}
-  .cv .nb-tabs{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:40;height:calc(58px + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);
-    background:color-mix(in srgb,var(--s1) 92%,transparent);backdrop-filter:blur(12px);border-top:1px solid var(--line)}
-  .cv .nb-tabs a,.cv .nb-tabs button{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:var(--t3);background:none;border:0;position:relative;min-height:44px}
-  .cv .nb-tabs svg{width:20px;height:20px}
-  .cv .nb-tabs .on{color:var(--a1)}
-  .cv .nb-tabs em{position:absolute;top:6px;left:calc(50% + 6px);font:600 10px/16px var(--mono);font-style:normal;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--st-waiting);color:#111}
   .cv .a-scroll{padding-bottom:84px}
   /* 标签栏 58px + 安全区：输入框、搜索结果的底部都留出来，不被压住 */
   .cv .mcomp{margin-bottom:calc(8px + 58px + env(safe-area-inset-bottom))}
   .cv .scroll{padding-bottom:calc(24px + 58px + env(safe-area-inset-bottom))}
 }
+/* 底部标签栏跟着手机布局走（.cv.m，JS 断点 <1024px，T1002）：以前只在 <768px 显示，768~1023（iPad 竖屏、小窗口）挂上了却看不见，只剩左上的汉堡 */
+.cv.m .nb-tabs{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:40;height:calc(58px + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);
+  background:color-mix(in srgb,var(--s1) 92%,transparent);backdrop-filter:blur(12px);border-top:1px solid var(--line)}
+.cv.m .nb-tabs a,.cv.m .nb-tabs button{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:var(--t3);background:none;border:0;position:relative;min-height:44px}
+.cv.m .nb-tabs svg{width:20px;height:20px}
+.cv.m .nb-tabs .on{color:var(--a1)}
+.cv.m .nb-tabs em{position:absolute;top:6px;left:calc(50% + 6px);font:600 10px/16px var(--mono);font-style:normal;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--st-waiting);color:#111}
 @media (prefers-reduced-motion:reduce){.cv .nb-prog.live i::after,.cv .dot.tone-waiting,.cv .dot.tone-stopped,.cv .nb-act{animation:none!important}}

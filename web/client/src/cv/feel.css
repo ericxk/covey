@@ -1,0 +1,52 @@
+/* 手感与稳定（T1002）：让工作台在手机、电脑上像 App 一样“不跑”。只改行为，不改颜色、尺寸和排版。
+   Shell.tsx 最后导入；悬停样式只给有鼠标的设备在构建时做（web/scripts/hover-only.cjs）。 */
+
+/* 1. 外层不滚、不回弹：工作台自己管滚动，html/body 滚到头的手势不再带着整个界面（顶栏、底栏）晃，安卓不误触下拉刷新。
+   只在页面里有工作台时生效（登录页照常能滚） */
+html:has(.cv),body:has(.cv){height:100%;overflow:hidden;overscroll-behavior:none}
+
+/* 2. 各页的滚动区滚到头不往外传（对话、看板、设置、新话题、专项简报、侧栏和抽屉） */
+.cv :is(.feed,.a-scroll,.nb-scroll,.st-wrap,.lx-page,.bo,.bd,.rp,.a-rail,.nb-rail,.scroll,.pb,.pb-dbody,.bf-drawer,.side-scroll){overscroll-behavior-y:contain}
+
+/* 3. 触屏：点下去那一刻就有反馈（变淡），去掉双击缩放的等待；按钮、导航的字不会被长按选中、拖走 */
+.cv :is(a,button,[role=button],summary,label,input,textarea,select){touch-action:manipulation}
+.cv :is(button,[role=button],.btn,.pill,.nb-tabs,.mtop,.a-tp,.row,.side a){-webkit-user-select:none;user-select:none}
+.cv :is(.nb-tabs,.side,.mtop) :is(a,img){-webkit-touch-callout:none;-webkit-user-drag:none}
+@media (hover:none){
+  .cv :is(a,button,[role=button],summary):active{opacity:.62}
+}
+
+/* 4. 触屏上输入框至少 16px：iOS（Safari、飞书内置浏览器）对更小的字聚焦时会把整页放大，放大后整页能横着拖 */
+@media (pointer:coarse){
+  .cv :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),textarea,select,[contenteditable=true]){font-size:16px}
+}
+
+/* 5. 768~1023px（iPad 竖屏、小窗口）也有底部标签栏（night.css 的 .cv.m .nb-tabs）：主区让出标签栏的高度，
+   输入框下面不再白留给标签栏的 54px。<768px 的各页已经各自留了底边，这里不动 */
+@media (min-width:768px){
+  .cv.m .main{padding-bottom:calc(58px + env(safe-area-inset-bottom))}
+  .cv.m :is(.composer,.mcomp){margin-bottom:10px}
+}
+
+/* 6. 抽屉滑进滑出、遮罩渐显渐隐（以前是“啪”地出现）；关的时候 Shell 等动画放完再拿掉 */
+@keyframes cv-drawer-in{from{transform:translateX(-100%)}to{transform:none}}
+@keyframes cv-drawer-out{from{transform:none}to{transform:translateX(-100%)}}
+@keyframes cv-fade-in{from{opacity:0}to{opacity:1}}
+@keyframes cv-fade-out{from{opacity:1}to{opacity:0}}
+.cv .drawer-side{animation:cv-drawer-in .22s var(--ease) both}
+.cv .scrim{animation:cv-fade-in .22s ease both}
+.cv .drawer-side.out{animation:cv-drawer-out .16s ease-in both;pointer-events:none}
+.cv .scrim.out{animation:cv-fade-out .16s ease-in both;pointer-events:none}
+
+/* 7. 对话还没到：占位撑满对话区、字晚一点才出来。以前一行“载入对话…”贴在底下，对话一到整块从底下跳到顶上 */
+.cv .feed.wait>.col{flex:1 0 auto;margin-top:0;display:flex;flex-direction:column}
+.cv .feed.wait .feed-wait{flex:1;display:flex;align-items:center;justify-content:center;margin:0;padding:24px;animation:cv-fade-in .2s .4s both}
+/* 手机话题页从顶上排（打开时本来就停在顶上看总览）用 covey.css 已有的 .feed.top：总览第一帧就在顶上，对话到了接在下面，不再先贴底再跳 */
+
+/* 8. 冷启动骨架：手机是顶栏 + 几块卡片 + 标签栏，和成品同样的位置（以前手机上也画电脑侧栏） */
+.cv .boot{display:grid;gap:12px;padding:12px}
+.cv:not(.m) .boot{padding:22px 28px}
+
+@media (prefers-reduced-motion:reduce){
+  .cv :is(.drawer-side,.scrim,.feed-wait){animation:none}
+}

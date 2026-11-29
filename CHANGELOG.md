@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 
 ### Added 新增
 
+- 网页工作台的手感与稳定（T1002）：手机进大厅、话题时对话不再先贴在底下再整块跳上去；手机第一次打开不再先闪一条电脑侧栏；768~1023px（iPad 竖屏、小窗口）也有底部标签栏；后退回到原来的滚动位置；手机抽屉滑入滑出；触屏上点过的行不再“粘住”悬停的样子、点下去有反馈、输入框不会让 iOS 把整页放大；滚到头不再带着整个界面回弹；浏览器顶栏跟着深浅色。
 - 周期任务（默认开，`COVEY_SCHEDULES=0` 关）：设一条规则（每天、工作日、每周几、每天从某时起每隔几小时）和要做的事，每到那个时间 Covey 自己起管家一轮，由管家判断自己答、开新话题、交给已有话题还是专项负责人（不用设交给谁）。网页侧栏多「周期任务」一页（新建、编辑、停用、删除，规则写成“工作日 09:00”并实时预览下一次，表单提示把背景写进去），也能在飞书对管家说（`schedule_set`、`schedules_list`）。上一次（含管家交出去的那一轮）还没跑完就跳过这一次并写明原因；Covey 停着时错过的只补最近一次；交给管家的记的是“这个私聊的管家”，换会话、换 Harness 后照样生效。
 - ACP Harness（默认关）：接任何说 ACP（Agent Client Protocol v1）的编程 agent，如 Cursor CLI、Gemini CLI、Qwen Code。在 `harnesses.json` 顶层写 `acp_agents`（每个 agent 的命令、环境变量、权限、模型怎么取），每个 agent 是 ACP 下的一个供应商，话题能开、能续接（`session/load`）、能停（`session/cancel`），执行过程里有工具调用和计划，权限请求按全自动或默认处理；管家和负责人第一期不跑在它上面。没配 `acp_agents` 时没有这个 Harness、不起进程（T992，`docs/harnesses.md` 的 ACP）
 - 专项页的「进度」标签改成「项目简报」（开了 `COVEY_COLLAB` 的专项）：负责人写背景（`project_goal` 的 `background`），把目标拆成 3 到 8 个动作（`project_checklist` 的 `actions`），开话题时带 `action`、`item` 直接挂上；每个动作的状态（等你、在做、做完、待核对、将要做）由 Bridge 和网页按检查表条目和话题现算，不存。网页上一页看到背景、目标、每个动作和它对应的话题（阶段、第几步、下一步、在等你什么、最后结论）、任务图和每个话题在项目里的位置和影响；旧地址 `/progress` 跳到 `/brief`，负责人还没写背景和动作时照旧显示检查表三栏。数据约定 v41，字段都可选。
