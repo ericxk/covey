@@ -325,6 +325,21 @@ class ButlerPanelTests(UnifiedCase):
         self.page(REPOS)
         self.assertNotIn('子 Agent', self.text())
 
+    def test_the_subagents_row_is_only_there_while_a_default_role_runs_on_claude_code(self):
+        """T1001: 子 Agent is Claude Code's alone; with the butler and the new topics on another Harness 配置 has no such row."""
+        self.ask()
+        self.part('topic')
+        self.assertIn(panel_card.SUBAGENT_NOTE, self.text())  # Claude Code: the butler's when its settings name none.
+        self.assertEqual(self.click(self.option(panel_card.TOPIC_HARNESS, 'codex'), event_id='h1'), 1)
+        self.assertIn(panel_card.SUBAGENT_NOTE, self.text())  # The butler still is.
+        self.part('butler')
+        self.assertEqual(self.click(self.option(panel_card.HARNESS, 'codex'), event_id='h2'), 1)
+        self.assertNotIn('子 Agent', self.text())
+        self.assertNotIn(panel_card.SUBAGENT_NOTE, self.text())
+        self.part('topic')
+        self.assertEqual(self.click(self.option(panel_card.TOPIC_HARNESS, 'claude'), event_id='h3'), 1)
+        self.assertIn(panel_card.SUBAGENT_NOTE, self.text())  # A new topic on Claude Code again.
+
     def test_a_bad_or_missing_subagents_field_reads_as_light(self):
         for data in ({}, {'subagents': 'huge'}, {'subagents': 3}):
             self.assertEqual(settings.from_json(data).subagents, 'light', data)
@@ -457,7 +472,8 @@ class ButlerPanelTests(UnifiedCase):
 
     def test_a_settings_file_that_cannot_be_read_now_is_not_reset_and_the_card_says_so(self):
         """W1-F (RT-6): read as {} a moment, a click on one row wrote the defaults over every other setting."""
-        settings.update(self.ctx.state_dir, compact_tokens=0, harness='codex')
+        settings.update(self.ctx.state_dir, compact_tokens=0, harness='codex',
+                        topic_defaults=settings.TopicDefaults(harness='claude'))  # 子 Agent's row is there (T1001).
         self.ask()
         self.part('topic')
         path = settings.path(self.ctx.state_dir)

@@ -269,7 +269,20 @@ class ButlerPanel:
                                       follows=self.follows(ctx, defaults, choices, chat),
                                       fallback=self.fallback(ctx, defaults, choices, chat),
                                       butler_on=butler.enabled(),
-                                      lead_on=projects.enabled(), assist=self.assist_row(ctx, settings))
+                                      lead_on=projects.enabled(), assist=self.assist_row(ctx, settings),
+                                      subagents=self.claude_used(ctx, settings, choices, chat))
+
+    def claude_used(self, ctx, settings, choices, chat=''):
+        """Whether 子 Agent (bot-wide, only Claude Code turns have them: backends/claude/subagents.py) is worth a row on 配置 (T1001):
+        the butler and the leads run on Claude Code (``settings`` drawn, app/butler_harness.py), or a new topic does (its own
+        Harness or, none chosen, the one it follows now). True when the new topic's cannot be told: shown as before."""
+        if (butler.enabled() or projects.enabled()) and settings.butler_harness == CLAUDE:
+            return True
+        defaults = settings.topic_defaults
+        if defaults.harness:
+            return defaults.harness == CLAUDE
+        found = self.resolved(ctx, defaults, choices, chat)
+        return found is None or found.get('harness') == CLAUDE
 
     def assist_row(self, ctx, settings):
         """辅助模型's row on 配置 (app/assist.py): its choices, the one saved, what it runs on now."""

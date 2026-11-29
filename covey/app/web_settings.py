@@ -802,7 +802,7 @@ class WebSettings:
         (管家, unless COVEY_BUTLER=0 and projects off; titled 管家和负责人 with COVEY_PROJECTS=1, its ``note`` the card's
         ROLES_NOTE; no ``lead`` since T982, no ``review`` since 独立复核 was taken out),
         ``assist`` (辅助模型, always: ``assist``; an older page leaves it out), each with its ``title``; under 更多 (``more``) 子
-        Agent; ``summary`` the card's title bar."""
+        Agent while a default role runs on Claude Code (app/butler_panel.py ``claude_used``), else none; ``summary`` the card's title bar."""
         on, leads = butler.enabled(), projects.enabled()
         found = {"summary": cards.config_subtitle(settings, choices, on, leads),
                  "topic": {"title": cards.SECTIONS[cards.TOPIC_PART], **self.topic(ctx, settings, choices, chat)}}
@@ -813,8 +813,10 @@ class WebSettings:
             found["assist"] = self.assist(ctx, settings, choices)
         except Exception as exc:  # noqa: BLE001 - the rest of 配置 goes on
             self.env.runtime.log(f"web settings assist unreadable: {type(exc).__name__}")
-        return {**found, "more": rows_of([cards.subagent_setting(settings)]), "more_note": cards.SUBAGENT_NOTE,
-                "locked": cards.LOCKED if on else ""}
+        # 子 Agent only while a default role runs on Claude Code (T1001: another Harness's owner saw it and it meant nothing to him).
+        sub = self.panel().claude_used(ctx, settings, choices, chat)
+        return {**found, "more": rows_of([cards.subagent_setting(settings)]) if sub else [],
+                "more_note": cards.SUBAGENT_NOTE if sub else "", "locked": cards.LOCKED if on else ""}
 
     def assist(self, ctx, settings, choices=None) -> dict:
         """配置's 辅助模型 (app/assist.py): its rows as the card's section has them (Harness: 自动, each Harness that answers one

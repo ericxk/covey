@@ -194,6 +194,17 @@ class WebSettingsTest(SettingsCase):
         settings.update(self.ctx.state_dir, compact_tokens=300000)
         self.assertEqual(self.row("main", cards.COMPACT)["current"], "300000")
 
+    def test_the_subagents_row_is_pushed_only_while_a_default_role_runs_on_claude_code(self):
+        """T1001: with the butler and the new topics on Codex 配置 has no 子 Agent row and no line under it."""
+        self.assertEqual([r["key"] for r in self.snap()["config"]["more"]], ["subagent"])
+        self.assertEqual(self.op(what="row", kind=cards.TOPIC_HARNESS, option="codex")[0], "done")
+        self.assertEqual([r["key"] for r in self.snap()["config"]["more"]], ["subagent"])  # The butler is on Claude Code.
+        settings.update(self.ctx.state_dir, harness="codex")
+        config = self.snap()["config"]
+        self.assertEqual((config["more"], config["more_note"]), ([], ""))
+        settings.update(self.ctx.state_dir, harness="")  # Claude Code again.
+        self.assertEqual(self.snap()["config"]["more_note"], cards.SUBAGENT_NOTE)
+
     def test_rows_kept_to_feishu_an_option_gone_and_anyone_else_are_refused(self):
         for kind, option in ((cards.MODE, "topics"), (cards.MODE, "agent"), (cards.ENABLE, "on")):  # Retired (T946).
             self.assertEqual(self.op(what="row", kind=kind, option=option, confirm=True), ("failed", cards.MODE_RETIRED))

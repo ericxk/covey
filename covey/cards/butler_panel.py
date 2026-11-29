@@ -322,7 +322,7 @@ def closed_section(part, line, click, title=''):
 
 
 def config_page(settings, choices, workspaces, limit, follows, models, fallback, rows, value, *,
-                butler_on, open_=OPEN_FIRST, lead_on=False, assist=None, more=False, stamp=''):
+                butler_on, open_=OPEN_FIRST, lead_on=False, assist=None, more=False, stamp='', subagents=True):
     """配置's body, a section a use (``rows`` draws a section's rows, ``value`` a button's value): 新话题 (topic_settings);
     管家 while ``butler_on`` (the deployment allows the butler, COVEY_BUTLER not 0) or ``lead_on`` (COVEY_PROJECTS=1, a
     project's lead runs on the same): its own rows (butler_setting_list), titled by ``section_title``; 辅助模型 (``assist``: app/assist.py's row
@@ -352,21 +352,23 @@ def config_page(settings, choices, workspaces, limit, follows, models, fallback,
             elements.append(note(ROLES_NOTE))
         elif part == ASSIST_PART:
             elements.append(assist_note(assist))
-    elements += [heading('更多'), *rows([subagent_setting(settings)]), note(SUBAGENT_NOTE)]
+    if subagents:  # Only while a default role runs on Claude Code (app/butler_panel.py claude_used, T1001).
+        elements += [heading('更多'), *rows([subagent_setting(settings)]), note(SUBAGENT_NOTE)]
     if butler_on:
         elements.append(note(LOCKED))
     return elements
 
 
 def butler_panel_card(token, view, settings, choices, workspaces, top=(), follows=None, page=None,
-                           fallback=None, butler_on=True, lead_on=False, assist=None):
+                           fallback=None, butler_on=True, lead_on=False, assist=None, subagents=True):
     """The whole card for ``view`` (revision, notice) over ``settings`` (core/butler_settings.py Settings),
     ``choices`` (app/launch_models.py available_models) and ``workspaces``, the saved workspace names: ``page``
     (cards/settings_hub.py BUTLER_PAGES, a retired one as 配置) on the 设置 card, a card of its own (None, gen 286) as it
     was. ``top``: elements above the body (the 设置 card's tab row), within the same budget; ``follows`` and
     ``fallback`` as topic_settings. ``butler_on``: whether the deployment has the butler (COVEY_BUTLER not 0): without it
     配置 has no 管家 section unless ``lead_on``: whether projects are on (COVEY_PROJECTS=1), whose leads run on it too;
-    ``assist``: 辅助模型's row (app/assist.py: options, current, words), None without it.
+    ``assist``: 辅助模型's row (app/assist.py: options, current, words), None without it. ``subagents``: whether 配置 has the
+    子 Agent row (only while a default role runs on Claude Code).
     ``view['open']`` the section of 配置 that shows its rows (SECTIONS), ``view['more']`` its 更多 open. 整理专项 is not
     here: the 看板's alone (cards/board.py)."""
     page = successor(page) if page else None
@@ -392,7 +394,7 @@ def butler_panel_card(token, view, settings, choices, workspaces, top=(), follow
             return elements
         return elements + config_page(settings, choices, workspaces, limit, follows, models, fallback, rows, value,
                                       butler_on=butler_on, open_=view.get('open') or OPEN_FIRST, lead_on=lead_on,
-                                      assist=assist, more=view.get('more'), stamp=stamp)
+                                      assist=assist, more=view.get('more'), stamp=stamp, subagents=subagents)
 
     # Too much for one card: fewer options a row down to SHORT; then the new topic's model list down to SHORT, then fewer options.
     def tries():

@@ -62,8 +62,10 @@ DEFAULT_MS = 6000  # A Claude Code one-shot on Haiku: about 3.4 s from a cold st
 # A native Harness's own CLI answering (``ask_native``): a new process each question, 5 to 7 s through Codex (up to 11, codex-cli
 # 0.171.0); through Antigravity (agy 1.5.18) on gemini-4-neon at low 9.8 to 16.6 s, at medium and high 10.6 to 12.1 (T924:
 # 10 s cut five of eight off, each one a new track the owner had not asked for). The message waits on it: no more than this.
-NATIVE_MS = 20000
-MIN_MS, MAX_MS = 200, 30000
+# T1001: 20 s still cut one off (gemini-4-neon, 20.5 s, 11-29) while gemini-4-hydrogen at high answered in 11.3 s: twice the
+# slowest answer seen, so a slow start of the CLI is not a new track the owner did not ask for.
+NATIVE_MS = 40000
+MIN_MS, MAX_MS = 200, 60000
 CLAUDE = "claude"
 MAX_TASKS = 3
 CLIP = 300
