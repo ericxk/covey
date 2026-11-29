@@ -12,6 +12,7 @@ import type {
   SettingsResponse,
   StatsResponse,
   TidyResponse,
+  UsageDetailResponse,
   UsageResponse,
   SnapshotResponse,
   TopicDetailResponse,
@@ -81,6 +82,12 @@ export async function fetchStats(): Promise<StatsResponse> {
 export async function fetchUsage(): Promise<UsageResponse | null> {
   const res = await axiosForBackend({ url: '/api/usage', method: 'GET' });
   return (res.data as UsageResponse | null) ?? null;
+}
+
+/** v51：用量页的用量明细；旧 Covey 没推是 null */
+export async function fetchUsageDetail(): Promise<UsageDetailResponse | null> {
+  const res = await axiosForBackend({ url: '/api/usage/detail', method: 'GET' });
+  return (res.data as UsageDetailResponse | null) ?? null;
 }
 export async function fetchReport(key: string): Promise<ReportResponse> {
   const res = await axiosForBackend({ url: `/api/projects/${encodeURIComponent(key)}/report`, method: 'GET' });

@@ -13,6 +13,7 @@ import type {
   SettingsResponse,
   TidyResponse,
   StatsResponse,
+  UsageDetailResponse,
   UsageResponse,
   SnapshotResponse,
   TurnsResponse,
@@ -155,6 +156,13 @@ export class WorkbenchController {
   usage(@Req() req: Request): Promise<UsageResponse | null> {
     mustBeOwner(req);
     return this.svc.usage();
+  }
+
+  /** v51：用量页的用量明细（每天按话题、按模型拆开，网页自己按选的日子加）；Covey 还没推过是 null */
+  @Get('usage/detail')
+  usageDetail(@Req() req: Request): Promise<UsageDetailResponse | null> {
+    mustBeOwner(req);
+    return this.svc.usageDetail();
   }
 
   @Get('projects/:key/report')

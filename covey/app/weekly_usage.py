@@ -18,20 +18,24 @@ message, any chat; one a project's lead answered in his place while it was held 
 停住, the window's tasks that ended 停住了 (core/look.py ``stopped``: failed, interrupted; not the ones he stopped himself).
 
 The web page's 用量 (``history``, docs/web.md key ``usage``): the same tasks by local day, the HISTORY_DAYS that end today, and
-the page's ranges (SPANS) summed, so a day's bar and a range's total are the card's count cut by the calendar.
+the page's ranges (SPANS) summed, so a day's bar and a range's total are the card's count cut by the calendar. Its 用量明细
+(``history`` with ``detail``, docs/web.md key ``usage_detail``): the same days, each with its tasks by topic and by model, so the page
+sums whichever days it is asked for and ranks the topics, projects, models and Harnesses in them.
 """
 from __future__ import annotations
 
 import bisect
 import collections
+import re
 import time
 from pathlib import Path
 
 from covey.app.menu_panel import MenuPanel
 from covey.cards.weekly_usage import folded_card, total_tokens, usage_card, usage_text
-from covey.core import look, triage
+from covey.core import butler, look, projects, topics, triage
 from covey.core.jobs import jobs_dir, never_started, select_job_records
-from covey.core.state import epoch_seconds
+from covey.core.model_names import model_name
+from covey.core.state import epoch_seconds, read_object
 from covey.core.statuses import ENDED, NOT_ENDED
 from covey.core.store import directory_store
 
@@ -241,17 +245,23 @@ def add(row, counts, topic=None):
     row["output"] += counts["output_tokens"]
 
 
-def history(state_dir, now, titles=None, log=None):
+def history(state_dir, now, titles=None, log=None, detail=False):
     """The web page's 用量: the card's tasks (``counted``) by local day, the HISTORY_DAYS that end with ``now``'s (``days``,
     oldest first, a day without tasks too), and each of SPANS, its last days, summed with its topics and its Harnesses
     as the card orders them (``spans``). ``first``: the date of the oldest job record when it is one of the days (none was
     there to count before it), else None. ``titles`` as for ``summarize``. Read where the records are cached: ``take``
-    accepts none, so none is copied (core/store.py query), as this runs at each full look of the page's push."""
+    accepts none, so none is copied (core/store.py query), as this runs at each full look of the page's push.
+    ``detail`` (the page's 用量明细, data contract v51): each day also says its tasks by topic (``t``: [topic, tasks, tokens])
+    and by Harness and model (``m``: [model, tasks, tokens, input, cache]), the indexes into ``topics``, ``models`` and
+    ``projects`` (``detail_of``), so the page sums any of the days, one alone or a range it picks, its topics counted once."""
     labels, starts = zip(*local_days(now, HISTORY_DAYS))
     start = starts[0]
     days = [figures(date=label, topics=set()) for label in labels]
     spans = [figures(days=n, since=labels[-n], topics=set(), harnesses={}) for n in SPANS]
     oldest = {"at": None, "before": False}
+    by_topic = [collections.defaultdict(lambda: [0, 0]) for _ in labels] if detail else None
+    by_model = [collections.defaultdict(lambda: [0, 0, 0, 0]) for _ in labels] if detail else None
+    chats = {}
 
     def recent(fields):  # A record last changed before the first day was created before it too.
         if (at := epoch_seconds(fields.get("updated_at"))) is not None and at < start:
@@ -274,6 +284,15 @@ def history(state_dir, now, titles=None, log=None):
             if day >= HISTORY_DAYS - span["days"]:
                 add(span, counts, topic)
                 add(span["harnesses"].setdefault(harness_of(record), figures()), counts)
+        if detail:
+            tokens = total_tokens(counts) if counts else 0
+            row = by_topic[day][topic or ""]
+            row[0], row[1] = row[0] + 1, row[1] + tokens
+            chats.setdefault(topic or "", str(record.get("chat_id") or ""))
+            row = by_model[day][(harness_of(record), model_name(record.get("model")))]
+            row[0], row[1] = row[0] + 1, row[1] + tokens
+            if counts:
+                row[2], row[3] = row[2] + counts["input_tokens"], row[3] + counts["cache_read_tokens"]
         return False
 
     directory_store(jobs_dir(Path(state_dir))).query(take, log=log, narrow=recent)
@@ -283,4 +302,71 @@ def history(state_dir, now, titles=None, log=None):
         span["harnesses"] = sorted(({"title": (titles or {}).get(name, name), **row} for name, row in span["harnesses"].items()),
                                    key=lambda row: (-row["tasks"], -row["tokens"], row["title"]))
     first = None if oldest["before"] or oldest["at"] is None else time.strftime("%Y-%m-%d", time.localtime(oldest["at"]))
-    return {"days": days, "spans": spans, "first": first}
+    found = {"days": days, "spans": spans, "first": first}
+    if detail:
+        found.update(detail_of(Path(state_dir), days, by_topic, by_model, chats, titles or {}))
+    return found
+
+
+DETAIL_TITLE_CHARS = 40  # Of a topic's title in 用量明细: the page cuts it to its row, this keeps the push small.
+_topic_rows = {}  # (state, topic) -> (topic.json's stamp, row): read again only once the file changed.
+
+
+def topic_row(state_dir, topic_id, chat_id) -> dict:
+    """A topic as 用量明细 names it: ``key`` (its id, the page's topic link), ``label`` (T1010; "" without a number), ``title`` (as
+    every card names it, cut to DETAIL_TITLE_CHARS), ``kind`` (topic, butler, lead or proxy: any other topic, the butler's, a project's lead, a 代答 topic) and
+    ``project`` (the id of the project it is in or leads, else ""). "" for a task without a topic: 未知话题."""
+    if not topic_id:
+        return {"key": "", "label": "", "title": "", "kind": "topic", "project": ""}
+    path = topics.topic_file(state_dir, topic_id)
+    try:
+        stat = path.stat()
+        stamp = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        stamp = None
+    kept = _topic_rows.get((str(state_dir), topic_id))
+    if kept is not None and stamp is not None and kept[0] == stamp:
+        return kept[1]
+    found = projects.topic_project(state_dir, topic_id)
+    project = found.id if found else ""
+    data = read_object(path) if stamp is not None else {}
+    label, title = topics.label_title(state_dir, topic_id)
+    if found and found.role == "lead":
+        kind, label, title = "lead", "", "负责人"
+    elif butler.is_butler_topic(topic_id, chat_id):
+        kind, label, title, project = "butler", "", "管家", ""
+    else:
+        kind = "proxy" if data.get("proxy") else "topic"
+    title = re.sub(r"[*`]", "", title).strip()
+    row = {"key": topic_id, "label": label if label.startswith("T") else "",
+           "title": title if len(title) <= DETAIL_TITLE_CHARS else title[:DETAIL_TITLE_CHARS - 1] + "…", "kind": kind, "project": project}
+    if stamp is not None:
+        _topic_rows[(str(state_dir), topic_id)] = (stamp, row)
+    return row
+
+
+def detail_of(state_dir, days, by_topic, by_model, chats, titles) -> dict:
+    """``history``'s 用量明细 from each day's counts by topic and by (Harness, model name) (core/model_names.py ``model_name``: the
+    route and the budget left out, "" for the Harness's own default): ``topics`` (``topic_row``), ``models`` ({harness, harness_title,
+    name}) and ``projects`` ({id, title}: the projects the topics are in) each ordered by its tokens over the days, most first; each
+    day's ``t`` and ``m`` rows by tokens, most first."""
+    def order(per_day):
+        tokens, tasks = collections.Counter(), collections.Counter()
+        for rows in per_day:
+            for key, row in rows.items():
+                tasks[key] += row[0]
+                tokens[key] += row[1]
+        return sorted(tasks, key=lambda key: (-tokens[key], -tasks[key], str(key)))
+
+    topic_ids, model_keys = order(by_topic), order(by_model)
+    rows = [topic_row(state_dir, topic, chats.get(topic, "")) for topic in topic_ids]
+    project_ids = list(dict.fromkeys(row["project"] for row in rows if row["project"]))
+    at_topic = {topic: i for i, topic in enumerate(topic_ids)}
+    at_model = {key: i for i, key in enumerate(model_keys)}
+    for day, topics_of, models_of in zip(days, by_topic, by_model):
+        day["t"] = sorted(([at_topic[topic], *row] for topic, row in topics_of.items()), key=lambda row: (-row[2], row[0]))
+        day["m"] = sorted(([at_model[key], *row] for key, row in models_of.items()), key=lambda row: (-row[2], row[0]))
+    return {"topics": rows,
+            "models": [{"harness": harness, "harness_title": titles.get(harness, harness), "name": name} for harness, name in model_keys],
+            "projects": [{"id": pid, "title": " ".join(str(projects.read_record(state_dir, pid).get("name") or "").split())}
+                         for pid in project_ids]}

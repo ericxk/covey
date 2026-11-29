@@ -768,6 +768,42 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual([i["key"] for i in sync.settings_items("oc_dm", 0.0, True)], ["settings", "usage"])
         self.assertEqual([i["key"] for i in sync.settings_items("oc_dm", 1.0, False)], [])
 
+    def test_the_usage_detail_goes_on_its_own_on_a_full_look_at_most_every_five_minutes(self):
+        """用量明细 (v51): the days by topic and model, its own request from its own thread (the biggest item, not with the 设置 each
+        minute, its first read after a restart holding up no other push), on a full look once DETAIL_SECONDS passed, only when it
+        changed; a page that refuses the key is logged and tried later."""
+        import threading
+        from covey.app import web_sync as app_sync
+        found = self.web.usage_detail(now=1_800_000_000)
+        self.assertEqual(sorted(found), ["at", "days", "first", "models", "projects", "topics"])
+        self.assertEqual(len(found["days"]), 90)
+        with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
+            sync = WebSync(self.app.runtime, self.env)
+        sent = []
+        sync.client.request = lambda method, path, body: sent.append(body)
+
+        def push(at, full=True):
+            started = sync.push_usage_detail(at, full=full)
+            for thread in threading.enumerate():
+                if thread.name == "web-usage-detail":
+                    thread.join(10)
+            return started
+        self.assertFalse(push(1000.0, full=False))  # Only on a full look.
+        self.assertTrue(push(1000.0))
+        self.assertEqual([(each["type"], each["key"]) for body in sent for each in body["items"]], [("settings", "usage_detail")])
+        self.assertFalse(push(1000.0 + app_sync.DETAIL_SECONDS - 1))  # Too soon.
+        self.assertTrue(push(1000.0 + app_sync.DETAIL_SECONDS))
+        self.assertEqual(len(sent), 1)  # Unchanged: the rev is the same, nothing is sent again.
+        with sync.detail_lock:  # One under way: no second thread.
+            self.assertFalse(sync.push_usage_detail(1000.0 + 9 * app_sync.DETAIL_SECONDS, full=True))
+        sync.sent.clear()
+
+        def refuse(method, path, body):
+            raise OSError("refused")
+        sync.client.request = refuse
+        self.assertEqual(sync.post_usage_detail(1000.0 + 3 * app_sync.DETAIL_SECONDS), 0)
+        self.assertTrue(any("web usage detail not pushed (1)" in line for line in self.logs))
+
     def test_dismiss_on_the_page_takes_the_topic_off_the_board_as_the_card_does(self):
         from support.records import write_topic
         from covey.app import overview, pins

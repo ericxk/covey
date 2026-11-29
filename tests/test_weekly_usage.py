@@ -284,6 +284,53 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(found["spans"][-1]["tasks"], 1)
 
 
+    def test_the_detail_splits_each_day_by_topic_and_model_as_the_page_names_them(self):
+        """用量明细 (v51): each day's tasks by topic and by Harness · model, the indexes into topics, models and projects, each ordered
+        by its tokens; a topic named as the board names it (the butler's, a project's lead, a 代答 topic, a topic's T number and title)."""
+        from support.records import write_topic
+        from covey.core.butler import butler_topic_id
+        from covey.core.state import write_json
+        pid, chat = "p1demo", "oc_dm"
+        write_json(self.state / "projects" / f"{pid}.json", {"id": pid, "name": "demo-app 账号体系"})
+        write_topic(self.state, topic_id="a" * 32, chat_id=chat, topic_number=7, origin={"title": "给 **demo-app** 加登录页"},
+                    project={"id": pid, "role": "thread"})
+        write_topic(self.state, topic_id="c" * 32, chat_id=chat, project={"id": pid, "role": "lead"})
+        write_topic(self.state, topic_id="e" * 32, chat_id=chat, topic_number=5, origin={"title": "张三 · 私聊"}, proxy={"chat": "oc_x"})
+        butler = butler_topic_id(chat)
+        write_topic(self.state, topic_id=butler, chat_id=chat, main_thread=True)
+        self.put(self.NOON - 60, topic="a" * 32, chat_id=chat, model="router/claude-opus-5-5", **ran(input_tokens=100, cache_read_tokens=80, output_tokens=5))
+        self.put(self.NOON - 30, topic="a" * 32, chat_id=chat, model="claude-opus-5-5", harness="codex", **ran(input_tokens=10, output_tokens=1))
+        self.put(self.NOON - 20, topic=butler, chat_id=chat, model="opus", **ran(input_tokens=40, output_tokens=2))
+        self.put(self.NOON - 10, topic="c" * 32, chat_id=chat, model="default", **ran(input_tokens=20, output_tokens=1))
+        self.put(NOW - 1, topic="e" * 32, chat_id=chat, model="gpt-6-astra_reasoning_high", harness="codex")  # 11-02, untracked.
+        plain = history(self.state, self.NOON, TITLES)
+        self.assertNotIn("topics", plain)  # Only asked for: the 用量 item stays as it was.
+        self.assertNotIn("t", plain["days"][-1])
+        found = history(self.state, self.NOON, TITLES, detail=True)
+        self.assertEqual(found["days"][-1]["tokens"], plain["days"][-1]["tokens"])  # The same days, the same counts.
+        self.assertEqual(found["topics"], [
+            {"key": "a" * 32, "label": "T7", "title": "给 demo-app 加登录页", "kind": "topic", "project": pid},
+            {"key": butler, "label": "", "title": "管家", "kind": "butler", "project": ""},
+            {"key": "c" * 32, "label": "", "title": "负责人", "kind": "lead", "project": pid},
+            {"key": "e" * 32, "label": "T5", "title": "张三 · 私聊", "kind": "proxy", "project": ""}])
+        self.assertEqual(found["projects"], [{"id": pid, "title": "demo-app 账号体系"}])
+        self.assertEqual(found["models"], [
+            {"harness": "claude", "harness_title": "Claude", "name": "Opus 5.5"},
+            {"harness": "claude", "harness_title": "Claude", "name": "Opus"},
+            {"harness": "claude", "harness_title": "Claude", "name": ""},
+            {"harness": "codex", "harness_title": "Codex", "name": "Opus 5.5"},
+            {"harness": "codex", "harness_title": "Codex", "name": "GPT-6 Astra"}])
+        today, yesterday = found["days"][-1], found["days"][-2]
+        self.assertEqual(today["t"], [[0, 2, 116], [1, 1, 42], [2, 1, 21]])
+        self.assertEqual(today["m"], [[0, 1, 105, 100, 80], [1, 1, 42, 40, 0], [2, 1, 21, 20, 0], [3, 1, 11, 10, 0]])
+        self.assertEqual((yesterday["t"], yesterday["m"]), ([[3, 1, 0]], [[4, 1, 0, 0, 0]]))
+        self.assertEqual(found["days"][0]["t"], [])  # A day without tasks.
+        for day in found["days"]:  # The splits add up to the day.
+            self.assertEqual(sum(row[2] for row in day["t"]), day["tokens"])
+            self.assertEqual(sum(row[1] for row in day["m"]), day["tasks"])
+            self.assertEqual(len(day["t"]), day["topics"])
+        json.dumps(found)
+
 class MenuTests(UnifiedCase):
     def test_the_menu_item_sends_the_card_to_the_private_chat_and_no_task(self):
         upsert_job_record(self.ctx.state_dir, 'old', job_id=1, harness_id='codex', status='done', topic_id='t',

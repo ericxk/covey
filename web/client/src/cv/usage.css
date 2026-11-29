@@ -27,37 +27,80 @@
 .nb-ph .nb-more:hover{color:var(--t1)}
 .nb-usage .ub{margin-top:10px}
 
-/* ---------- 用量页 ---------- */
+/* ---------- 用量页（T1010：选哪几天、按话题 / 专项 / 模型 / Harness 拆开、每天） ---------- */
 .us-page{display:flex;flex-direction:column;flex:1;min-height:0}
 .us-col{max-width:880px;margin:0 auto;padding:16px 24px 48px}
 /* 设置右栏里的用量（T1001）：宽度、边距跟设置页的内容区走 */
 .cv .us-col.us-in{max-width:none;margin:0;padding:0 0 40px}
 .us-ranges{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:18px}
-.us-seg{display:inline-flex;border:1px solid var(--line2);border-radius:8px;padding:2px;gap:2px}
-.us-seg button{border:0;background:transparent;color:var(--t3);font:inherit;font-size:12.5px;padding:3px 12px;border-radius:6px;cursor:pointer}
+.us-seg{position:relative;display:inline-flex;border:1px solid var(--line2);border-radius:8px;padding:2px;gap:2px}
+.us-seg button{display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;color:var(--t3);font:inherit;font-size:12.5px;padding:3px 11px;border-radius:6px;cursor:pointer;white-space:nowrap}
 .us-seg button:hover{color:var(--t1)}
 .us-seg button[aria-pressed="true"]{background:var(--s3);color:var(--t1);font-weight:500}
-.us-when{font-size:12px;color:var(--t3);font-variant-numeric:tabular-nums}
+.us-seg .us-pick{padding:3px 9px;font-variant-numeric:tabular-nums}
+.us-when{display:inline-flex;align-items:center;gap:2px;font-size:12.5px;color:var(--t2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.us-ico{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border:0;border-radius:6px;background:transparent;color:var(--t3);cursor:pointer}
+.us-ico:hover:not([disabled]){background:var(--hover);color:var(--t1)}
+.us-ico[disabled]{opacity:.35;cursor:default}
+/* 月历：挂在工具条下面，手机上贴底 */
+.us-cal{position:absolute;left:0;top:calc(100% + 6px);z-index:9;width:292px;padding:12px;border:1px solid var(--line2);border-radius:12px;background:var(--s1);box-shadow:var(--shadow)}
+.us-cal-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:13px;color:var(--t1)}
+.us-cal-h b{font-weight:600}
+.us-cal-g{display:grid;grid-template-columns:repeat(7,1fr);gap:2px 0}
+.us-cal-g .wk{font-size:11px;color:var(--t4,var(--t3));text-align:center;padding:2px 0 4px}
+.us-seg .us-cal-g button{justify-content:center;height:32px;padding:0;border-radius:0;font-size:12.5px;color:var(--t2);font-weight:400;font-variant-numeric:tabular-nums}
+.us-seg .us-cal-g button:hover:not([disabled]){background:var(--hover);color:var(--t1)}
+.us-seg .us-cal-g button[disabled]{color:var(--t4,var(--t3));opacity:.4;cursor:default}
+.us-seg .us-cal-g button.in{background:color-mix(in srgb,var(--a1) 14%,transparent);color:var(--t1)}
+.us-seg .us-cal-g button.lo{border-top-left-radius:8px;border-bottom-left-radius:8px}
+.us-seg .us-cal-g button.hi{border-top-right-radius:8px;border-bottom-right-radius:8px}
+.us-seg .us-cal-g button.lo,.us-seg .us-cal-g button.hi{background:var(--a1);color:#fff;font-weight:600}
+.us-seg .us-cal-g button.now:not(.in){box-shadow:inset 0 0 0 1px var(--line2);border-radius:8px}
+.us-cal-f{display:flex;align-items:center;gap:6px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-size:12px;color:var(--t2);font-variant-numeric:tabular-nums}
+.us-cal-f span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.us-seg .us-cal-f .btn{height:26px;padding:0 10px;font-size:12px;border-radius:8px}
+.us-seg .us-cal-f .btn.pri{color:#fff;background:var(--a1)}
+.us-seg .us-cal-f .btn.txt{color:var(--t3)}
 .us-sum{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 .us-big{font-size:34px;font-weight:600;letter-spacing:-.5px;color:var(--t1);font-variant-numeric:normal}
 .us-big small{font-size:13px;font-weight:400;color:var(--t3);margin-left:6px;letter-spacing:0}
 .us-avg{font-size:13px;color:var(--t2)}
 .us-meta{font-size:12.5px;color:var(--t3);margin:2px 0 14px}
 .us-sec{font-size:11px;letter-spacing:.06em;color:var(--t4,var(--t3));font-weight:500;margin:28px 0 10px}
-.us-chart{margin-top:4px}
+.us-chart{position:relative;margin-top:4px}
+/* 柱子画什么：图上方靠右三个字（不压在最高那根的数上） */
+.us-mt{display:flex;justify-content:flex-end;gap:2px;margin-bottom:2px}
+.us-mt button{border:0;background:transparent;color:var(--t4,var(--t3));font:inherit;font-size:11.5px;padding:2px 7px;border-radius:5px;cursor:pointer}
+.us-mt button:hover{color:var(--t1)}
+.us-mt button[aria-pressed="true"]{color:var(--t1);background:var(--s3)}
 .us-note{font-size:11.5px;color:var(--t4,var(--t3));margin-top:6px}
-/* 各 Harness：名字、一根同色的横条、数（ranked bars，一个色） */
-.us-hs{display:grid;grid-template-columns:minmax(84px,max-content) 1fr auto;gap:8px 12px;align-items:center;font-size:12.5px}
-.us-hs .nm{color:var(--t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.us-hs .tr{height:6px;border-radius:3px;background:var(--line)}
-.us-hs .tr i{display:block;height:100%;border-radius:3px;background:color-mix(in srgb,var(--a1) 55%,transparent);min-width:2px}
-.us-hs .v{color:var(--t3);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.us-hs .v b{color:var(--t1);font-weight:500}
+/* 拆分：页签一行，下面一行一项：名字、横条（一个色，ranked bars）、数 */
+.us-break{margin-top:26px}
+.us-tabs{display:flex;gap:18px;border-bottom:1px solid var(--line);margin-bottom:4px}
+.us-tabs button{border:0;background:transparent;font:inherit;font-size:13px;color:var(--t3);padding:6px 0 8px;margin-bottom:-1px;border-bottom:2px solid transparent;cursor:pointer}
+.us-tabs button:hover{color:var(--t1)}
+.us-tabs button[aria-selected="true"]{color:var(--t1);font-weight:500;border-bottom-color:var(--a1)}
+.us-rows{display:flex;flex-direction:column}
+.us-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(60px,22%) 196px;gap:14px;align-items:center;padding:8px 6px;margin:0 -6px;border-radius:8px;font-size:12.5px;color:var(--t2);text-decoration:none}
+.us-row.go{cursor:pointer}
+.us-row.go:hover{background:var(--hover)}
+.us-row .nm{display:flex;align-items:baseline;gap:7px;min-width:0;white-space:nowrap}
+.us-row .nm .lb{font-style:normal;color:var(--t3);font-variant-numeric:tabular-nums;flex:none}
+.us-row .nm .tt{color:var(--t1);overflow:hidden;text-overflow:ellipsis;min-width:0}
+.us-row .nm em{font-style:normal;color:var(--t4,var(--t3));font-size:11.5px;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;min-width:0}
+.us-row .tr{height:6px;border-radius:3px;background:var(--line)}
+.us-row .tr i{display:block;height:100%;border-radius:3px;background:color-mix(in srgb,var(--a1) 55%,transparent);min-width:2px}
+.us-row .v{display:grid;grid-template-columns:56px 40px 1fr;gap:8px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--t3)}
+.us-row .v b{color:var(--t1);font-weight:500}
+.us-all{align-self:flex-start;border:0;background:transparent;font:inherit;font-size:12px;color:var(--t3);padding:8px 0 0;cursor:pointer}
+.us-all:hover{color:var(--t1)}
+.us-none{font-size:12.5px;color:var(--t3);padding:14px 0}
 /* 每天一行，新的在上 */
 .us-table{width:100%;border-collapse:collapse;font-size:12.5px;font-variant-numeric:tabular-nums}
 .us-table th{font-weight:400;color:var(--t4,var(--t3));text-align:right;padding:6px 8px;border-bottom:1px solid var(--line2);white-space:nowrap}
 .us-table th:first-child,.us-table td:first-child{text-align:left;padding-left:4px}
 .us-table td{padding:6px 8px;border-bottom:1px solid var(--line);color:var(--t2);text-align:right;white-space:nowrap}
+.us-table td.md{max-width:140px;overflow:hidden;text-overflow:ellipsis}
 .us-table td.tok{color:var(--t1)}
 .us-table td.zero{color:var(--t4,var(--t3))}
 .us-table tr.on td{background:color-mix(in srgb,var(--a1) 10%,transparent)}
@@ -71,4 +114,12 @@
   .cv .us-col{padding:12px 14px 40px}
   .cv .us-big{font-size:28px}
   .cv .us-table th,.cv .us-table td{padding:6px 5px}
+  .cv .us-table .md,.cv .us-table .ch{display:none}
+  .cv .us-ranges{gap:8px}
+  .cv .us-seg button{padding:3px 9px}
+  .cv .us-cal{position:fixed;left:12px;right:12px;top:auto;bottom:76px;width:auto}
+  .cv .us-row{grid-template-columns:minmax(0,1fr) auto;row-gap:5px}
+  .cv .us-row .tr{grid-column:1 / -1;grid-row:2}
+  .cv .us-row .v{grid-template-columns:auto auto;gap:8px}
+  .cv .us-row .v .us-n{display:none}
 }

@@ -33,6 +33,7 @@ import {
   type RunningNow,
   type SearchHit,
   type StatsResponse,
+  type UsageDetailResponse,
   type UsageResponse,
   type StepView,
   type PlanItem,
@@ -52,7 +53,7 @@ import {
   type TurnView,
   type WaitingItem,
   type SettingsAsks, type MainMemoryData, type MainMemoryResponse, type UpgradeData, type UpgradeResponse, type QuotaData, type QuotaResponse, type MemoryKeyResponse, type SchedulesData, type SchedulesResponse } from '@shared/api.interface';
-import { usageFromSnapshot } from '@shared/usage';
+import { usageDetailFromSnapshot, usageFromSnapshot } from '@shared/usage';
 import { deliveriesOf } from '@shared/deliveries';
 import { collabOf, turnCollabOf } from '@shared/collab';
 import { arr, asRows, missingTable, num, obj, oneLine, str, unescapeHtml } from './workbench.util';
@@ -1123,6 +1124,12 @@ export class WorkbenchQueryService {
   async usage(): Promise<UsageResponse | null> {
     const u: Record<string, unknown> | null = await this.usageSnapshot();
     return u ? usageFromSnapshot(u) : null;
+  }
+
+  /** v51：用量页的用量明细（每天按话题、按模型拆开）；Covey 还没推过是 null */
+  async usageDetail(): Promise<UsageDetailResponse | null> {
+    const u: Record<string, unknown> | null = await this.snapshotData('usage_detail');
+    return u ? usageDetailFromSnapshot(u) : null;
   }
 
   /** v7：设置快照；没收到过是 null */

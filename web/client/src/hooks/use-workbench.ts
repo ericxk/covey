@@ -8,12 +8,13 @@ import type {
   SettingsResponse,
   TidyResponse,
   StatsResponse,
+  UsageDetailResponse,
   UsageResponse,
   SnapshotResponse,
   SnapshotTopic,
   TurnView,
   TurnsResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryIndex, MemoryKeyResponse, SchedulesResponse } from '@shared/api.interface';
-import { fetchMe, fetchReport, fetchRoom, fetchSearch, fetchSettings, fetchStats, fetchTidy, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSchedules, fetchSnapshot, fetchTurns, fetchUsage, postOutbox } from '@client/src/api/workbench';
+import { fetchMe, fetchReport, fetchRoom, fetchSearch, fetchSettings, fetchStats, fetchTidy, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSchedules, fetchSnapshot, fetchTurns, fetchUsage, fetchUsageDetail, postOutbox } from '@client/src/api/workbench';
 import { mergeCollabs } from '@client/src/cv/collab';
 import { needsWarm, warmList, warmSig, WARM_STALE_MS } from '@client/src/cv/warmup';
 import { bootEntry } from '@client/src/cv/snapCache';
@@ -259,6 +260,10 @@ export const useStats = () =>
 /** v26：按天的用量。Covey 每分钟推一次，这里一分钟取一次 */
 export const useUsage = () =>
   useQuery<UsageResponse | null>({ queryKey: ['usage'], queryFn: fetchUsage, refetchInterval: 60000, staleTime: 30000, gcTime: KEEP_MS });
+
+/** 用量明细只在用量页读（几百 KB，Covey 最多 5 分钟推一次）：两分钟拉一次 */
+export const useUsageDetail = () =>
+  useQuery<UsageDetailResponse | null>({ queryKey: ['usage-detail'], queryFn: fetchUsageDetail, refetchInterval: 120000, staleTime: 60000, gcTime: KEEP_MS });
 
 export const useReport = (key: string) =>
   useQuery<ReportResponse>({

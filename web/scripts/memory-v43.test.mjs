@@ -12,8 +12,8 @@ const golden = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.ur
 const ok = (p) => assert.doesNotThrow(() => M.checkMemoryEdit(p, {}));
 const bad = (p, re) => assert.throws(() => M.checkMemoryEdit(p, {}), re);
 
-test('键：8 个旧键仍认（v47 多了 schedules），golden 里每个 memory:* 键都认，写错的键不认', () => {
-  assert.deepEqual([...SETTINGS_KEYS], ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules']);
+test('键：9 个旧键仍认（v47 多了 schedules，v51 多了 usage_detail），golden 里每个 memory:* 键都认，写错的键不认', () => {
+  assert.deepEqual([...SETTINGS_KEYS], ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail']);
   for (const k of SETTINGS_KEYS) assert.equal(isSettingsKey(k), true, k);
   for (const k of Object.keys(golden.keys)) assert.equal(isSettingsKey(k), true, k);
   for (const k of ['memory:t:abc', 'memory:p:AB', 'memory:p:', 'memory:p:abc', 'memory:p:ABCDEF', 'memory:import:', 'memory:import:1234', 'memory:', 'memory:global:x', 'memory:p:' + 'a'.repeat(33), 'foo']) {

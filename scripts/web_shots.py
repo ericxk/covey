@@ -9,13 +9,14 @@ the page logs in (a login request, the owner's approval pushed as Covey pushes i
     <python with Pillow> -B scripts/web_shots.py --out /absolute/shots --install   # the four README ones into docs/media/screenshots
 
 Every page (看板, 专项, 大厅, a topic) at a desktop and a phone size, dark and light: web-<page>-<size>-<theme>.png.
-More, asked by name (``--pages assist,proxy,tidy,memory,quota,rail,schedules,schedule_form,session,leadsession,devices``; their demo data is pushed only then, so the README's four
+More, asked by name (``--pages assist,proxy,tidy,memory,quota,rail,schedules,schedule_form,session,leadsession,devices,usage,usage30``; their demo data is pushed only then, so the README's four
 stay as they are): 设置's 模型 with 辅助模型 and its latest outcomes (``assist``) and 代答 logged out (``proxy``), the 看板's 整理专项 after a 整理 that
 failed (``tidy``), the one-page 记忆 (``memory``: 待审核 on top, 全局, three projects, a topic's rule; ``demo_memory``), 设置's
 账号与额度 (``quota``: a gateway pool with one account spent on its week, opened; a source that stopped reading; ``demo_quota``)
 and the 看板 with every part of its right rail (``rail``: the same 额度 and a Covey 定时回看; ``demo_rail``), and the 会话体检 opened on the 大厅's head (``session``) and on a project's 对话 (``leadsession``),
 and 记忆's 路径与设备 with each machine's 监控图 (``devices``: five made-up machines, one tight, one offline, one idle, one whose CPU only
-began to be measured; ``demo_devices``).
+began to be measured; ``demo_devices``), and 设置's 用量 on today (``usage``), on the last 30 days (``usage30``), with its calendar open (``usage_cal``) and at its table of
+days (``usage_table``): six weeks of made-up turns over the demo's topics and models, ``demo_usage``.
 ``--variants`` shoots the samples of docs/ui.md 第 12 节 too (VARIANTS: A is the page as built, B and C are drawn
 over it in the browser only, never in the page's code): web-<page>-<variant>-<size>-<theme>.png.
 Only demo data: a demo-app story (a topic waiting on a question, one running, one stopped, one with an unseen result, a
@@ -49,14 +50,17 @@ UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML,
 PAGES = {"board": "/", "project": f"/projects/{PID}", "hall": "/butler", "topic": "/topics/" + "7" * 32}
 README_PAGES = ("board", "project", "hall", "topic")  # The default: the README's.
 EXTRA = {"assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
-         "devices": "/settings/memory/paths?at=devices",
+         "devices": "/settings/memory/paths?at=devices", "usage": "/settings/usage?r=today", "usage30": "/settings/usage?r=30",
+         "usage_cal": "/settings/usage?r=7", "usage_table": "/settings/usage?r=7",
          "schedules": "/schedules", "schedule_form": "/schedules",
          "session": "/butler", "leadsession": f"/projects/{PID}/chat"}  # Shot only when named.
-FOCUS = {"tidy": ".td-panel", "rail": ".br-del"}  # What of the page is shot (scrolled to).
+FOCUS = {"tidy": ".td-panel", "rail": ".br-del", "usage_table": ".us-table"}  # What of the page is shot (scrolled to).
 # Done on the page before it is shot: 账号与额度 opens the gateway's pool (folded by default) to show its rows under the averages.
 PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }",
            # 周期任务's form: 新建 opened, a rule picked, so its preview and the hint under 要做的事 show.
            "schedule_form": "() => { document.querySelector('[data-testid=schedule-new]')?.click(); }",
+           # 用量's calendar opened (T1010), its range the 7 days.
+           "usage_cal": "() => document.querySelector('.us-pick')?.click()",
            # The list with a schedule's 最近 N 次 opened: a time skipped and why, a catch-up that failed.
            "schedules": "() => { for (const b of document.querySelectorAll('button')) { if (b.textContent.includes('最近')) b.click(); } }",
            # 会话体检 (docs/ui.md U21): the chip on the 大厅's head and on a project's 对话, opened.
@@ -329,6 +333,41 @@ def demo_devices(state, now, scratch):
     return {"nodes": web_panels.nodes_tab(state, None, now), "repos": repos}
 
 
+def demo_usage(state, now):
+    """用量 (T1010): six weeks of turns, more on workdays, over the demo's topics, the butler, the project's lead, a 代答 topic and
+    one more topic, on Opus 5.5 and Sonnet 5.5 (Claude Code) and GPT-6 and GPT-6 Luna (Codex), so the 用量 page has days to pick
+    and topics, projects, models and Harnesses to rank. Seeded: the same picture each run."""
+    import random
+
+    from covey.core import projects
+    from covey.core.butler import butler_topic_id
+    sys.path[:0] = [str(REPO / "tests")]
+    from support.records import write_job, write_topic
+    rng = random.Random(1010)
+    t3, t2 = "3" * 32, "2" * 32
+    write_topic(state, topic_id=t3, chat_id=CHAT, harness_id="codex", topic_number=3, origin={"title": "压测下单接口并出报告"},
+                workspace_name="demo-app")
+    write_topic(state, topic_id=t2, chat_id=CHAT, harness_id="claude", topic_number=2, origin={"title": "李四 · 私聊"}, proxy={"chat": "oc_demo_peer"})
+    who = [(butler_topic_id(CHAT), "claude", "claude-opus-5-5", 5), (projects.lead_topic_id(CHAT, PID), "claude", "claude-opus-5-5", 3),
+           ("7" * 32, "claude", "claude-opus-5-5", 4), ("8" * 32, "codex", "gpt-6", 3), ("5" * 32, "claude", "claude-sonnet-5-5", 2),
+           ("6" * 32, "claude", "claude-opus-5-5", 2), ("9" * 32, "codex", "gpt-6-luna", 1), ("4" * 32, "claude", "claude-sonnet-5-5", 1),
+           (t3, "codex", "gpt-6", 2), (t2, "claude", "claude-sonnet-5-5", 2)]
+    start = time.localtime(now)
+    n = 0
+    for back in range(1, 42):
+        day = time.mktime((start.tm_year, start.tm_mon, start.tm_mday - back, 10, 0, 0, 0, 0, -1))
+        busy = 1.0 if time.localtime(day).tm_wday < 5 else 0.35
+        for topic, harness, model, weight in who:
+            for _ in range(sum(1 for _ in range(weight) if rng.random() < 0.45 * busy)):
+                n += 1
+                at = day + rng.randint(0, 11 * 3600)
+                tokens = int(rng.lognormvariate(12.6, 0.8))
+                write_job(state, f"k-u{n}", topic_id=topic, chat_id=CHAT, job_id=1000 + n, status="done", harness_id=harness, model=model,
+                          created_at=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(at)), input_tokens=tokens,
+                          cache_read_tokens=int(tokens * rng.uniform(0.75, 0.93)), output_tokens=int(tokens * 0.03))
+    return n
+
+
 def demo_quota(state, now):
     """账号与额度's demo (T974): the quota snapshots under ``<state>/quota/`` (core/quota.py Store) as the sources leave them -- a
     gateway pool of six with A4 spent on its week (its 5-hour window untouched, 100% left) and A1 idle half an hour, agy's two
@@ -435,7 +474,10 @@ def push(state, base, key_file, now, extra=()):
     found = weekly_usage.summarize(select_job_records(state, lambda r: (weekly_usage.created_at(r) or 0) >= since), now, TITLES)
     usage = {**found, "outcomes": dict(found["outcomes"]), "ended": dict(found["ended"]), "at": now,
              "history": weekly_usage.history(state, now, TITLES)}
-    sync.client.request("POST", "/sync/upsert", {"items": [web_sync.item("settings", web_sync.USAGE_KEY, usage), *extra],
+    detail = weekly_usage.history(state, now, TITLES, detail=True)  # 用量明细 (v51), as app/web_settings.py usage_detail has it.
+    detail = {"at": now, **{key: detail[key] for key in ("days", "first", "topics", "models", "projects")}}
+    sync.client.request("POST", "/sync/upsert", {"items": [web_sync.item("settings", web_sync.USAGE_KEY, usage),
+                                                           web_sync.item("settings", web_sync.USAGE_DETAIL_KEY, detail), *extra],
                                                  "deleted": []})
     return pushed
 
@@ -567,6 +609,8 @@ def main(argv=None):
             extra = demo_assist(state, now) if any(name in EXTRA for name in pages) else ()
             if "rail" in pages:
                 demo_rail(state, now)
+            if any(name.startswith("usage") for name in pages):
+                demo_usage(state, now)
             if "memory" in pages:
                 demo_memory(state, now)
             if "quota" in pages or "rail" in pages:

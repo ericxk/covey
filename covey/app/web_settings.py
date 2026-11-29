@@ -835,6 +835,16 @@ class WebSettings:
         return {**found, "outcomes": dict(found["outcomes"]), "ended": dict(found["ended"]), "at": now,
                 "history": weekly_usage.history(Path(self.env.state_dir), now, titles)}
 
+    def usage_detail(self, now=None) -> dict:
+        """用量明细 (data contract v51) for the 用量 page: the same days as ``usage``'s ``history`` (weekly_usage.py ``history`` with
+        ``detail``), each with its tasks by topic and by model, and the topics, models and projects they point at; no ``spans``, as
+        the page sums whichever days it shows. ``at``: when it was counted."""
+        from covey.app import weekly_usage
+        now = time.time() if now is None else now
+        titles = {name: harness.spec.title for name, harness in (getattr(self.env.topics, "harnesses", {}) or {}).items()}
+        found = weekly_usage.history(Path(self.env.state_dir), now, titles, detail=True)
+        return {"at": now, **{key: found[key] for key in ("days", "first", "topics", "models", "projects")}}
+
     def config(self, ctx, settings, choices, chat) -> dict:
         """配置 (v22), as the card's page (cards/butler_panel.py config_page) with every section open: ``topic`` (新话题), ``main``
         (管家, unless COVEY_BUTLER=0 and projects off; titled 管家和负责人 with COVEY_PROJECTS=1, its ``note`` the card's

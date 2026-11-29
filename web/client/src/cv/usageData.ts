@@ -61,12 +61,13 @@ export function tokText(n: number): string {
   return String(Math.round(n));
 }
 
-/** 纵轴刻度：0 起，步长取 1、2、2.5、5 × 10 的幂，最多 count 格，最上一格不低于 max */
-export function niceTicks(max: number, count = 3): number[] {
+/** 纵轴刻度：0 起，步长取 1、2、2.5、5 × 10 的幂，最多 count 格，最上一格不低于 max；whole（话题数、任务数）只取整数步长 */
+export function niceTicks(max: number, count = 3, whole = false): number[] {
   if (!(max > 0)) return [0];
   const raw: number = max / count;
-  const pow: number = 10 ** Math.floor(Math.log10(raw));
-  const step: number = [1, 2, 2.5, 5, 10].map((m: number) => m * pow).find((s: number) => s >= raw) ?? 10 * pow;
+  const pow: number = whole ? Math.max(1, 10 ** Math.floor(Math.log10(raw))) : 10 ** Math.floor(Math.log10(raw));
+  const steps: number[] = whole ? [1, 2, 5, 10] : [1, 2, 2.5, 5, 10];
+  const step: number = steps.map((m: number) => m * pow).find((s: number) => s >= raw) ?? 10 * pow;
   const ticks: number[] = [];
   for (let v = 0; v < max + step * 1e-9; v += step) ticks.push(Number(v.toPrecision(12)));
   if (ticks[ticks.length - 1] < max) ticks.push(Number((ticks[ticks.length - 1] + step).toPrecision(12)));

@@ -23,7 +23,13 @@ export const UsageBars: React.FC<{
   asOf?: string;
   /** 读屏念的一句话 */
   name: string;
-}> = ({ days, today, height, axis = false, peak = false, label, picked = null, onPick, asOf = '', name }) => {
+  /** 柱子画哪个数（用量页可换成话题数、任务数）；默认 token */
+  value?: (d: UsageDay) => number;
+  /** 浮窗大字后面的单位 */
+  unit?: string;
+  /** 数是个数（话题、任务）：刻度只取整数，大字不缩写 */
+  whole?: boolean;
+}> = ({ days, today, height, axis = false, peak = false, label, picked = null, onPick, asOf = '', name, value = (d: UsageDay) => d.tokens, unit = 'token', whole = false }) => {
   const box = useRef<HTMLDivElement>(null);
   const tipBox = useRef<HTMLDivElement>(null);
   const [w, setW] = useState<number>(0);
@@ -62,19 +68,21 @@ export const UsageBars: React.FC<{
   const padT: number = peak ? 18 : 6;
   const xBand = 18;
   const base: number = padT + height;
-  const max: number = Math.max(0, ...days.map((d: UsageDay) => d.tokens));
-  const ticks: number[] = axis ? niceTicks(max, 3) : [];
+  const fmt = (v: number): string => (whole ? String(v) : tokText(v));
+  const max: number = Math.max(0, ...days.map(value));
+  const ticks: number[] = axis ? niceTicks(max, 3, whole) : [];
   const top: number = axis ? ticks[ticks.length - 1] || 1 : max || 1;
   const y = (v: number): number => padT + height * (1 - v / top);
   const band: number = n ? Math.max(0, w - padL) / n : 0;
   const barW: number = band >= 10 ? Math.min(24, band * 0.62) : Math.max(1, band - Math.min(2, band / 3));
   const cx = (i: number): number => padL + band * (i + 0.5);
   const clampX = (x: number, half: number): number => Math.min(Math.max(x, padL + half), Math.max(padL + half, w - half));
-  const peakAt: number = peak && max > 0 ? days.findIndex((d: UsageDay) => d.tokens === max) : -1;
+  const peakAt: number = peak && max > 0 ? days.findIndex((d: UsageDay) => value(d) === max) : -1;
 
   const bar = (d: UsageDay, i: number): React.ReactNode => {
-    if (d.tokens <= 0 || !band) return null;
-    const y0: number = Math.min(base - 1.5, y(d.tokens));
+    const v: number = value(d);
+    if (v <= 0 || !band) return null;
+    const y0: number = Math.min(base - 1.5, y(v));
     const h: number = base - y0;
     const x: number = cx(i) - barW / 2;
     const r: number = Math.min(4, barW / 2, h);
@@ -107,8 +115,8 @@ export const UsageBars: React.FC<{
     const pct: number | null = cachePct(d);
     const when: string = d.date === today ? ` · 今天${asOf ? `到 ${asOf}` : ''}` : '';
     return (
-      <div ref={tipBox} className="ub-tip" style={{ left: Math.min(Math.max(cx(on), tipW / 2), Math.max(tipW / 2, w - tipW / 2)), top: Math.max(0, y(d.tokens) - 8) }} role="status">
-        <div><b>{tokText(d.tokens)}</b> <span className="k">token</span></div>
+      <div ref={tipBox} className="ub-tip" style={{ left: Math.min(Math.max(cx(on), tipW / 2), Math.max(tipW / 2, w - tipW / 2)), top: Math.max(0, y(value(d)) - 8) }} role="status">
+        <div><b>{fmt(value(d))}</b> <span className="k">{unit}</span></div>
         <div>{dayWords(d.date)}{when}</div>
         <div className="k">{d.tasks ? `${d.tasks} 个任务 · ${d.topics} 个话题${pct === null ? '' : ` · 缓存命中 ${pct}%`}` : '没有任务'}</div>
       </div>
@@ -137,7 +145,7 @@ export const UsageBars: React.FC<{
           {days.map(bar)}
           <line className="ub-base" x1={padL} x2={w} y1={Math.round(base) + 0.5} y2={Math.round(base) + 0.5} />
           {peakAt >= 0 && peakAt !== on ? (
-            <text className="ub-peak" x={clampX(cx(peakAt), 16)} y={y(max) - 6} textAnchor="middle">{tokText(max)}</text>
+            <text className="ub-peak" x={clampX(cx(peakAt), 16)} y={y(max) - 6} textAnchor="middle">{fmt(max)}</text>
           ) : null}
           {days.map((d: UsageDay, i: number) => {
             const text: string | null = label(d, i);

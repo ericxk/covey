@@ -836,6 +836,43 @@ export interface UsageResponse {
   /** 最早一条任务记录的日期，落在这些天里才有；那之前还没有记录，不画成 0 */
   first: string | null;
 }
+/** v51 用量明细里的一个话题：key 是话题的 key（打开话题页）；label 是 T 号（没有是空串）；kind：topic 普通话题、butler 管家、
+ * lead 专项负责人、proxy 代答；project 是它所在（或负责）的专项 id，不在专项里是空串 */
+export interface UsageTopicRef {
+  key: string;
+  label: string;
+  title: string;
+  kind: 'topic' | 'butler' | 'lead' | 'proxy';
+  project: string;
+}
+/** v51 用量明细里的一种 Harness · 模型：name 是各页的模型名（Opus 5.5），空串是这个 Harness 自己的默认模型 */
+export interface UsageModelRef {
+  harness: string;
+  harness_title: string;
+  name: string;
+}
+export interface UsageProjectRef {
+  id: string;
+  title: string;
+}
+/** 一天里的一个话题：[topics 的下标, 任务数, token] */
+export type UsageTopicCell = [number, number, number];
+/** 一天里的一种 Harness · 模型：[models 的下标, 任务数, token, 输入, 缓存命中] */
+export type UsageModelCell = [number, number, number, number, number];
+export interface UsageDetailDay extends UsageDay {
+  t: UsageTopicCell[];
+  m: UsageModelCell[];
+}
+/** GET /api/usage/detail（v51，sync_state name='usage_detail'）：用量页按天的数，每天带按话题、按模型的拆分；任意几天由网页自己加 */
+export interface UsageDetailResponse {
+  at: number | null;
+  /** 最近 90 天，旧的在前，最后一天是今天 */
+  days: UsageDetailDay[];
+  first: string | null;
+  topics: UsageTopicRef[];
+  models: UsageModelRef[];
+  projects: UsageProjectRef[];
+}
 export interface FeedItem {
   topic_key: string;
   number: number | null;
@@ -1399,8 +1436,8 @@ export type SettingsWhat = (typeof SETTINGS_WHATS)[number];
 /** v15：proxy 的 op；add（T1001）：按邮箱加白名单；login（T1001）：在网页上扫码登录 */
 export const PROXY_OPS = ['enable', 'disable', 'add', 'login', 'row', 'pause', 'resume', 'remove'] as const;
 /** 同步条目 type=settings 的 key；settings 是设置快照，usage 是本周用量（v15），tidy 是整理专项的建议（v16），asks 是要你处理（v34），
- * memory 是主记忆（v37），upgrade 是版本与更新（v39），quota 是账号与额度（v42） */
-export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules'] as const;
+ * memory 是主记忆（v37），upgrade 是版本与更新（v39），quota 是账号与额度（v42），schedules 是周期任务（v48），usage_detail 是用量明细（v51） */
+export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail'] as const;
 /** v43 记忆中心的键（≤41 字符，sync_state.name 是 varchar(64)）：
  *  memory:index    小键（侧栏角标只轮询它）：总数、待审核数、各范围摘要与每键 rev（v45 起没有体检、导入摘要、配额）
  *  memory:global   全局条目 + 待审核列表 + 最近 100 条变更记录

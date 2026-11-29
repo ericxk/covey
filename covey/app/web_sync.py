@@ -55,6 +55,7 @@ from covey.core.loops import Stuck, Worker
 from covey.core.state import epoch_seconds, read_object, write_json
 
 FULL_SECONDS = web_sync.FULL_SECONDS  # A full pass starts this long after the last one ended (its own thread reads it a slice a step).
+DETAIL_SECONDS = 300.0  # 用量明细 is pushed at most this often (push_usage_detail): the biggest item, read from every job record.
 SENT_FILE = "sent.json"  # <state>/web/: what the page took (key -> rev), so a restart sends only what changed since.
 SENT_SAVE_SECONDS = 30.0  # It is written at most this often, and when a pass ends.
 SENT_KEEP_SECONDS = 86400.0  # Once a day ``sent`` starts empty again, so everything goes once (a page whose database was emptied fills again).
@@ -218,6 +219,7 @@ class WebSync:
         self.center_rest, self.center_broken = 0.0, 0  # No full build before (monotonic); builds that raised in a row.
         self.upgrade_stamps, self.upgrade_lock, self.upgrade_failed = None, threading.Lock(), 0  # The 版本与更新 item (push_upgrade).
         self.quota_stamps, self.quota_lock, self.quota_failed = None, threading.Lock(), 0  # The 账号与额度 item (push_quota).
+        self.detail_at, self.detail_lock, self.detail_failed = 0.0, threading.Lock(), 0  # The 用量明细 item (push_usage_detail).
         self.schedules_stamps, self.schedules_lock, self.schedules_failed = None, threading.Lock(), 0  # The 周期任务 item (push_schedules).
         self.asks_failed, self.asks_tried, self.asks_full = 0, None, False  # The 要你处理 item (push_asks): failures in a row, the rev tried last, a pass began.
         self.ledger = None
@@ -788,6 +790,8 @@ class WebSync:
         self.push_upgrade(full=full)
         passer.mark("quota")
         self.push_quota(full=full)
+        passer.mark("usage_detail")
+        self.push_usage_detail(now, full=full)
         passer.mark("schedules")
         self.push_schedules(chat, full=full)
         passer.mark("images")
@@ -1233,6 +1237,50 @@ class WebSync:
             return 0
         finally:
             self.quota_lock.release()
+
+    def push_usage_detail(self, now, full=False) -> bool:
+        """The ``settings`` item ``usage_detail`` (用量明细, app/web_settings.py usage_detail, data contract v51), posted on its own from
+        a thread of its own (``post_usage_detail``): on a full pass at most once every DETAIL_SECONDS. It is the biggest item (the 用量
+        page's days by topic and model), read from every job record of the 90 days and every topic.json they name: its first read after
+        a restart takes some ten seconds on a network disk, which holds up no other push this way. Whether a thread started (none while
+        one is under way)."""
+        if (not full or getattr(self.ops, "web_settings", None) is None or getattr(self.env, "settings", None) is None
+                or now - self.detail_at < DETAIL_SECONDS):
+            return False
+        if not self.detail_lock.acquire(blocking=False):
+            return False
+        self.detail_at = now
+
+        def run():
+            try:
+                self.post_usage_detail(now)
+            finally:
+                self.detail_lock.release()
+        threading.Thread(target=run, name="web-usage-detail", daemon=True).start()
+        return True
+
+    def post_usage_detail(self, now) -> int:
+        """``push_usage_detail``'s thread: 用量明细 built and posted when it changed. A page older than v51 refuses the key: logged the
+        first time and every tenth, tried again DETAIL_SECONDS later, holding up nothing else. How many went (0 or 1)."""
+        try:
+            data = self.ops.web_settings.usage_detail(now)
+            each = web_sync.item("settings", web_sync.USAGE_DETAIL_KEY, {**data, "at": 0})  # ``at`` moves each time: not part of the rev.
+            if self.sent.get((each["type"], each["key"])) == each["rev"]:
+                return 0
+            each["data"]["at"] = data["at"]
+            try:
+                self.client.request("POST", "/sync/upsert", {"items": [each], "deleted": []})
+            except Exception as exc:  # noqa: BLE001 - logged; tried again DETAIL_SECONDS later
+                self.detail_failed += 1
+                if self.detail_failed == 1 or self.detail_failed % 10 == 0:
+                    self.runtime.log(f"web usage detail not pushed ({self.detail_failed}): {type(exc).__name__}: {self.why(exc)}")
+                return 0
+            self.detail_failed = 0
+            self.sent[(each["type"], each["key"])] = each["rev"]
+            return 1
+        except Exception as exc:  # noqa: BLE001 - records that cannot be read stop nothing
+            self.runtime.log(f"web usage detail not built: {type(exc).__name__}")
+            return 0
 
     def push_schedules(self, chat, full=False) -> int:
         """The ``settings`` item ``schedules`` (周期任务, app/schedules.py view, data contract v48), posted on its own as ``push_quota`` is:
