@@ -82,7 +82,7 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
       {quick && q && item ? (
         <div className="nb-opts">
           {item.options.map((o) => (
-            <button type="button" key={o.label} className={`btn sm${isRec(o) ? ' pri' : ''}`} disabled={quickOp.busy || quickOp.phase === 'done'} onClick={() => void quickOp.run({ op_id: newOpId(), kind: 'answer', topic_key: t.key, payload: { token: q.token, answers: { [item.id]: o.label }, note: '' } })} title="点一下就写入回答">
+            <button type="button" key={o.label} className={`btn sm${isRec(o) ? ' pri' : ''}`} disabled={quickOp.busy || quickOp.phase === 'done'} onClick={() => void quickOp.run({ op_id: newOpId(), kind: 'answer', topic_key: t.key, payload: { token: q.token, answers: { [item.id]: o.label }, note: '' } })}>
               {cleanLabel(o)}
             </button>
           ))}
@@ -137,7 +137,7 @@ const HaltCard: React.FC<{ p: SnapshotProject }> = ({ p }) => {
         <span className="nb-meta">{hhmm(p.updated_at)} 停住</span>
       </div>
       <Link to={base} className="nb-actt"><RoleAvatar name={p.avatar} size={20} /><span className="nb-who">{p.title}</span></Link>
-      <p className="nb-clamp2">原因：{p.status_reason || '护栏停住了'}；点「继续」接着做</p>
+      <p className="nb-clamp2">原因：{p.status_reason || '已自动暂停'}</p>
       <div className="nb-btns">
         {op.phase === 'done' ? null : (
           <button type="button" className="btn sm pri" disabled={op.busy} onClick={() => void op.run({ op_id: newOpId(), kind: 'reopen', project_key: p.key, payload: {} })}>
@@ -284,9 +284,9 @@ const Board: React.FC = () => {
     if (stale) words = syncedAt ? `${hhmm(syncedAt)} 时没有事要你处理` : '还没同步';
     else sub.push('现在没有在等你的事');
   }
-  if (!act && n) sub.unshift(stale ? '没有事等你' : '没有事等你，都在掌握中');
+  if (!act && n) sub.unshift('暂无待处理');
   // 停推的那句单独一行在最前（灰字），不和件数挤在一句里折行
-  const staleLine: string = stale && syncedAt ? `Covey ${stale}，这里是 ${hhmm(syncedAt)} 的样子` : '';
+  const staleLine: string = stale && syncedAt ? `Covey ${stale}，数据停留在 ${hhmm(syncedAt)}` : '';
   const firstLine: string = firstAsk(a, qBy, snap);
   const band = (
     <ConclusionBand
@@ -340,7 +340,7 @@ const Board: React.FC = () => {
           {!topics.length ? (
             <div className="nb-empty">
               <b>还没有话题</b>
-              <span>在飞书里给 Covey 发一句要做的事，开出话题后这里就会列出来。</span>
+              <span>在飞书发一条任务，或点左侧新建话题。</span>
             </div>
           ) : null}
           <Updated at={snap.synced_at} />

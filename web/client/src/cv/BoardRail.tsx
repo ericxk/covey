@@ -93,7 +93,7 @@ const Quota: React.FC = () => {
         const alert: string = sourceAlert(s, now);
         return (
           <div key={s.id} className="br-qs">
-            <div className="br-qsh"><b>{s.title}</b>{s.total ? <span>{s.usable}/{s.total} 能用</span> : null}</div>
+            <div className="br-qsh"><b>{s.title}</b>{s.total ? <span>{s.usable}/{s.total} 可用</span> : null}</div>
             {alert ? <div className="br-qalert">{alert}</div> : null}
             {quotaRows(s, now).map((r: QuotaRow) => (
               <div key={r.key} className={`br-q ${r.tone}`} title={r.note || undefined}>

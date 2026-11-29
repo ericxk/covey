@@ -234,29 +234,29 @@ export function useQuestionForm(topicKey: string, question: QuestionView | null,
 export function composerWords(form: QuestionForm, text: string): { placeholder: string; hint: string } {
   const q: QuestionView | null = form.question;
   const enter = `${SEND_KEY} 提交回答 · ${BREAK_KEY} 换行`;
-  if (!q || !q.questions.length) return { placeholder: '写你的回答', hint: enter };
+  if (!q || !q.questions.length) return { placeholder: '输入回答', hint: enter };
   if (form.single) {
     const item: QuestionItem = q.questions[0];
     const c: Choice = form.choice(item);
-    if (c.skip) return { placeholder: '这道题不回答；可以补一句原因（可不写），随提交一起发出', hint: enter };
-    if (c.picked.length) return { placeholder: '补一句（可不写），随回答一起发出', hint: enter };
-    if (free(item) || c.other) return { placeholder: '写你的回答', hint: enter };
-    return { placeholder: '点上面的选项，或在这里直接写你的回答', hint: enter };
+    if (c.skip) return { placeholder: '补充不回答的原因（可选）', hint: enter };
+    if (c.picked.length) return { placeholder: '补充说明（可选）', hint: enter };
+    if (free(item) || c.other) return { placeholder: '输入回答', hint: enter };
+    return { placeholder: '点上方选项，或直接输入回答', hint: enter };
   }
   const written: boolean = text.trim().length > 0;
   return {
-    placeholder: '答上面的题，或在这里写补充说明（不答的原因、新要求、想先问的话）',
+    placeholder: '补充说明（可选）',
     hint: !form.missing
-      ? written ? `${SEND_KEY} 提交回答，这句作为补充说明一起发出` : enter
+      ? written ? `${SEND_KEY} 提交回答及补充说明` : enter
       : written
-        ? `${SEND_KEY} 提交回答：没处理的 ${form.missing} 题算不回答，这句作为补充说明`
-        : `还差 ${form.missing} 题没处理 · 答完或写上补充说明后 ${SEND_KEY} 提交回答`,
+        ? `${SEND_KEY} 提交（其余 ${form.missing} 题记为跳过）`
+        : `还有 ${form.missing} 题未选 · 填写补充说明也可提交`,
   };
 }
 
 const SKIP_LABEL = '不回答此题';
 const OWN_LABEL = '都不合适，自己写';
-const ASIDE_TIP = '先不管这组题：每题记为不回答，从“等你”里撤下，话题下一轮开始时告诉模型；在那之前可以撤销';
+const ASIDE_TIP = '暂不处理这组问题，将从待办移除；下一轮开始前可随时撤销';
 
 const hm = (at: number | null | undefined): string => {
   if (!at) return '';
@@ -289,7 +289,6 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
   if (question.state !== 'open') return <AsidePanel form={form} />;
   const locked: boolean = form.locked;
   const can: boolean = form.complete(text) && !locked;
-  const written: boolean = text.trim().length > 0;
   if (folded) {
     return (
       <button type="button" className="qc" aria-expanded="false" onClick={() => setFolded(false)} style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', cursor: 'pointer', color: 'var(--wait)', fontSize: 12, textAlign: 'left' }}>
@@ -300,17 +299,6 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
       </button>
     );
   }
-  const only: QuestionItem | undefined = form.single ? question.questions[0] : undefined;
-  const oc: Choice | undefined = only ? form.choice(only) : undefined;
-  const guide: string = only && oc
-    ? oc.skip
-      ? `这道题记为不回答（不表示同意）；下面的输入框可以写原因，提交时一起发出。`
-      : oc.picked.length
-        ? '下面的输入框可以补一句，随回答一起发出。'
-        : free(only) || oc.other
-          ? `在下面的输入框写你的回答，${SEND_KEY} 提交。`
-          : `点一个选项再提交；都不合适或有疑问，就在下面的输入框直接写；不想答选“${SKIP_LABEL}”。`
-    : `每题选一个、自己写或选“${SKIP_LABEL}”${form.missing ? `（还差 ${form.missing} 题）` : ''}；下面的输入框写的话作为补充说明一起发出，写了补充说明时没处理的题算不回答。`;
   return (
     <div className="qc" aria-label="等你 · 要你定" style={desktop ? undefined : { maxHeight: '55vh', overflowY: 'auto' }}>
       <div className="qh">
@@ -405,7 +393,9 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
           </div>
         );
       })}
-      <div className="t3" style={{ fontSize: 12, margin: '2px 0 0' }}>{guide}</div>
+      {form.nudged && form.missing > 0 ? (
+        <div className="t3" style={{ fontSize: 12, margin: '2px 0 0' }}>还有 {form.missing} 题未处理，可直接填写补充说明跳过。</div>
+      ) : null}
       <div className="qf" style={{ flexWrap: 'wrap' }}>
         <button type="button" className="btn pri" disabled={!can} onClick={() => form.submit(text)}>
           提交回答
@@ -418,7 +408,7 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
         <span style={{ flex: 1 }} />
         {confirmStop ? (
           <span role="alertdialog" aria-label="确认停止" style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 12 }}>
-            停止这个话题？在等你定的任务会结束。
+            确认停止当前话题？
             <button type="button" className="btn" disabled={form.pending} style={{ color: 'var(--fail)' }} onClick={() => { setConfirmStop(false); form.stop(); }}>
               确定停止
             </button>
@@ -441,7 +431,7 @@ const PhaseLine: React.FC<{ form: QuestionForm }> = ({ form }) => {
   if (form.phase === 'sending') return <div role="status" className="t3" style={{ fontSize: 12, marginTop: 6 }}>{opWords('sending')}</div>;
   if (form.phase === 'sent') return <div role="status" className="t3" style={{ fontSize: 12, marginTop: 6 }}>{opWords('waiting')}</div>;
   if (form.phase !== 'done') return null;
-  const words: string = form.act === 'aside' ? '已先不管，等页面更新' : form.act === 'restore' ? '已撤销，等页面更新' : '已执行，等页面更新';
+  const words: string = form.act === 'aside' ? '已暂不处理，等待刷新' : form.act === 'restore' ? '已撤销，等待刷新' : '已提交，等待刷新';
   return <div role="status" className="t3" style={{ fontSize: 12, marginTop: 6 }}>{words}</div>;
 };
 
@@ -451,17 +441,17 @@ const AsidePanel: React.FC<{ form: QuestionForm }> = ({ form }) => {
   if (!question || !question.restorable) return null;
   const busy: boolean = form.pending || (form.act === 'restore' && (form.phase === 'sending' || form.phase === 'sent' || form.phase === 'done'));
   return (
-    <div className="qc" aria-label="先不管的题" style={{ borderColor: 'var(--line)', boxShadow: 'none' }}>
+    <div className="qc" aria-label="暂不处理的问题" style={{ borderColor: 'var(--line)', boxShadow: 'none' }}>
       <div className="qh" style={{ color: 'var(--t2)' }}>
         <CircleHelp />
-        {hm(question.closed_at)}先不管了 · {question.questions.length} 道题
+        {hm(question.closed_at)}已暂不处理 · {question.questions.length} 道题
         <span style={{ flex: 1 }} />
         <button type="button" className="btn" disabled={busy} onClick={() => form.restore()}>
           撤销
         </button>
       </div>
       <div className="t3" style={{ fontSize: 12, marginTop: 4 }}>
-        每题记为不回答（不表示同意），话题下一轮开始时告诉模型；在那之前可以撤销，重新回答。
+        这些题已标记为跳过，会在下一轮开始时告知模型；此前可随时撤销。
         {question.questions[0] ? ` 第一题：${question.questions[0].question.length > 40 ? `${question.questions[0].question.slice(0, 40)}…` : question.questions[0].question}` : ''}
       </div>
       <PhaseLine form={form} />

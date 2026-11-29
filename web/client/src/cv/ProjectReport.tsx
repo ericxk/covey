@@ -45,7 +45,7 @@ const LaneRow: React.FC<{ l: Lane; w: Window; now: number; desktop: boolean; onO
           const a: number = pct(g.s);
           const b: number = pct(g.e);
           return (
-            <i key={i} className={`rtl-bar${g.live ? ' live' : g.failed ? ' fail' : ''}`} style={{ left: `${a}%`, width: `${Math.max(b - a, 0.5)}%` }} title={`${g.k} 轮 · ${when(g.s, now)}–${g.live ? '现在' : hhmm(g.e)}${g.failed ? ' · 没做成' : ''}`}>
+            <i key={i} className={`rtl-bar${g.live ? ' live' : g.failed ? ' fail' : ''}`} style={{ left: `${a}%`, width: `${Math.max(b - a, 0.5)}%` }} title={`${g.k} 轮 · ${when(g.s, now)}–${g.live ? '现在' : hhmm(g.e)}${g.failed ? ' · 停住了' : ''}`}>
               {desktop && g.k >= 3 && b - a > 2.5 ? <span className="k">{g.k} 轮</span> : null}
             </i>
           );
@@ -112,8 +112,8 @@ const Timeline: React.FC<{ model: ReportModel; lead: Lane | undefined; now: numb
       <div className="rtl-head">
         <span className="rlg">
           <span><i className="sw" style={{ background: 'var(--run)' }} />在做</span>
-          <span><i className="sw" style={{ background: GREY }} />做完的轮次</span>
-          <span><i className="sw" style={{ background: 'var(--fail)' }} />没做成</span>
+          <span><i className="sw" style={{ background: GREY }} />已做轮次</span>
+          <span><i className="sw" style={{ background: 'var(--fail)' }} />停住了</span>
           <span><i className="sw" style={{ background: 'var(--wait)', height: 2 }} />等你</span>
           <span><span style={{ color: 'var(--done)' }}>●</span>&nbsp;话题做完</span>
         </span>
@@ -138,7 +138,7 @@ const Timeline: React.FC<{ model: ReportModel; lead: Lane | undefined; now: numb
                 <i key={r.turn.seq} className={`rtl-tick${r.live ? ' live' : ''}`} style={{ left: `${pct(r.e)}%` }} title={`负责人第 ${r.n} 轮 · ${when(r.e, now)}`} />
               ))}
             </div>
-            {desktop ? <div className="rtl-sm">醒了 {leadRounds.length} 次</div> : null}
+            {desktop ? <div className="rtl-sm">运行 {leadRounds.length} 轮</div> : null}
           </div>
         ) : null}
         {g.live.length ? <div className="rtl-grp">在做 {g.live.length}</div> : null}
@@ -324,23 +324,23 @@ const PlanVsActual: React.FC<{ model: ReportModel; sum: PlanSummary }> = ({ mode
   const plans: Plan[] = model.plans.filter((p: Plan) => p.plan > 0);
   if (!model.plans.length) return null;
   const head = !plans.length ? (
-    <>Covey 在一轮做到一半、步骤清单走过几步后才估得出还要多久；这 {model.plans.length} 个话题还没估出来过。</>
+    <>这 {model.plans.length} 个话题暂无耗时预估数据。</>
   ) : (
     <>
-      估过 {rows.length} 个话题：<b>{sum.within.length} 个在预计内</b>
+      共预估 {rows.length} 个话题：<b>{sum.within.length} 个在预计内</b>
       {sum.under.length ? `，${sum.under.length} 个提前（共省 ${fmtDur(sum.underSec, false)}）` : ''}
       {sum.over.length ? (
         <>
           ，<b className="f">{sum.over.length} 个明显超出，合计多花 {fmtDur(sum.overSec, false)}</b>
-          {sum.over.length > 3 ? '，大头是这 3 个：' : '：'}
+          {sum.over.length > 3 ? '，主要超出项：' : '：'}
         </>
-      ) : '，没有明显超出的。'}
+      ) : '，无明显超出。'}
     </>
   );
   const rest: Overrun[] = sum.over.slice(3);
   const tail: string =
     (rest.length ? `还有 ${rest.map((r) => `${r.lane.label} 多 ${mins(r.d)}`).join('、')}。` : '') +
-    (sum.never.length ? `没估出来的 ${sum.never.length} 个：${sum.never.map((l: Lane) => l.label).join('、')}（一轮太短或步骤太少，估不出来）。` : '');
+    (sum.never.length ? `另有 ${sum.never.length} 个无预估：${sum.never.map((l: Lane) => l.label).join('、')}（步骤较少）。` : '');
   const listed: Overrun[] =
     by === 'dev' ? (showAll ? [...rows].sort((a, b) => b.d - a.d) : [...sum.over, ...sum.under]) : [...rows].sort((a, b) => a.lane.label.localeCompare(b.lane.label, 'zh', { numeric: true }));
   const scale: number = Math.max(1, ...rows.map((r) => Math.max(r.plan.plan, r.plan.act)));
@@ -424,7 +424,7 @@ export const ProjectTimeline: React.FC<{ p: SnapshotProject; topics: SnapshotTop
     <section className="bo-tl" id={TIMELINE_ID} aria-label="复盘 · 时间轴">
       <div className="rpt-sum">
         <span className="rpt-sum-t">复盘 · 时间轴</span>
-        {start ? <span>开张至今 <b>{waited(Math.max(60, now - start))}</b></span> : null}
+        {start ? <span>已历时 <b>{waited(Math.max(60, now - start))}</b></span> : null}
         {retro ? (
           <>
             <span>找你 <b>{retro.asked}</b> 次{retro.byLead ? `（负责人代答 ${retro.byLead}）` : ''}</span>
@@ -436,14 +436,13 @@ export const ProjectTimeline: React.FC<{ p: SnapshotProject; topics: SnapshotTop
         {top && retro ? <div className="bo-top3">{retro.longest.map((x, i: number) => <span key={i}>第 {i + 1} 长：{x.who} 等你 {waited(x.sec)}</span>)}</div> : null}
       </div>
       {!rep ? (
-        <p className="bo-muted bo-tl-empty">时间轴在取…</p>
+        <p className="bo-muted bo-tl-empty">加载中…</p>
       ) : noTopics ? (
-        <p className="bo-muted bo-tl-empty">还没有话题：负责人派出话题、或把已有话题挂进这个专项以后，这里按话题一行画出每一轮的起止和等你的时间</p>
+        <p className="bo-muted bo-tl-empty">暂无话题记录，话题开始运行后会在此显示时间轴。</p>
       ) : (
         <div className="card rt-card">
           <div className="rpt-h">
             <b>时间轴</b>
-            <span className="t3" style={{ fontSize: 12 }}>一行一个话题 · 连着的几轮合成一段 · 点话题名打开</span>
           </div>
           {model.lanes.length ? <Timeline model={model} lead={leadLane} now={now} desktop={desktop} /> : null}
         </div>

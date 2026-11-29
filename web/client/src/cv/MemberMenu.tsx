@@ -63,7 +63,7 @@ export const MemberMenu: React.FC = () => {
         onClick={() => setOpen(!open)}
         aria-expanded={open}
         aria-haspopup="dialog"
-        title="成员：点一位，在输入框里 @ 它"
+        title="查看成员，点击可 @ 提及"
         data-testid="member-btn"
       >
         <Users />成员<span className="mm-n">{people.length}</span>
@@ -72,7 +72,7 @@ export const MemberMenu: React.FC = () => {
         <div className="mm-pop" role="dialog" aria-label="成员" data-testid="member-pop">
           <label className="mm-search">
             <Search />
-            <input ref={field} value={q} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQ(e.target.value)} placeholder="找人：名字，话题按 T 号或标题" aria-label="找成员" />
+            <input ref={field} value={q} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQ(e.target.value)} placeholder="搜索成员、T 号或话题标题" aria-label="找成员" />
           </label>
           <div className="mm-list">
             {groups.length ? groups.map((g: { name: string; rows: Candidate[] }) => (
@@ -86,7 +86,7 @@ export const MemberMenu: React.FC = () => {
                   </button>
                 ))}
               </div>
-            )) : <p className="t3 mm-none">没找到：管家、负责人按名字，话题按 T 号或标题找</p>}
+            )) : <p className="t3 mm-none">未找到匹配成员或话题</p>}
           </div>
         </div>
       ) : null}

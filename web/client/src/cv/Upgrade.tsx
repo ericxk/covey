@@ -41,7 +41,7 @@ const Tail: React.FC<{ lines: string[]; log: string }> = ({ lines, log }) => {
       <button type="button" className="st-link" aria-expanded={open} onClick={() => setOpen(!open)}>
         {open ? <ChevronDown /> : <ChevronRight />}升级输出最后 {lines.length} 行
       </button>
-      {open ? <pre className="up-pre">{[...lines, ...(log ? [`（日志：数据根下 ${log}）`] : [])].join('\n')}</pre> : null}
+      {open ? <pre className="up-pre">{[...lines, ...(log ? [`（日志文件：${log}）`] : [])].join('\n')}</pre> : null}
     </div>
   );
 };
@@ -54,7 +54,7 @@ const Buttons: React.FC<{ d: UpgradeData; run: OutboxOp; check: OutboxOp }> = ({
   if (asking) {
     return (
       <div className="up-confirm" role="group" aria-label="确认全部更新">
-        <span className="up-cq">{confirm || '把机器人和网页换成最新版本？'}</span>
+        <span className="up-cq">{confirm || '确认更新机器人和网页到最新版本？'}</span>
         <span className="up-acts">
           <button
             type="button"
@@ -74,14 +74,14 @@ const Buttons: React.FC<{ d: UpgradeData; run: OutboxOp; check: OutboxOp }> = ({
   }
   return (
     <div className="up-acts">
-      <button type="button" className="btn pri" disabled={busy || !go.ok} title={go.ok ? '机器人和网页一起换成最新版本' : go.why} onClick={() => setAsking(true)}>
+      <button type="button" className="btn pri" disabled={busy || !go.ok} title={go.ok ? '将机器人和网页更新至最新版本' : go.why} onClick={() => setAsking(true)}>
         全部更新
       </button>
       <button
         type="button"
         className="btn"
         disabled={busy || !canCheck(d)}
-        title="叫 Covey 马上查一次有没有新版本"
+        title="立即检查是否有新版本"
         onClick={() => void check.run({ op_id: newOpId(), kind: 'upgrade', payload: { action: 'check' } })}
       >
         检查更新
@@ -96,7 +96,7 @@ export const UpgradePanel: React.FC = () => {
   const run: OutboxOp = useOutboxOp('upgrade:run');
   const check: OutboxOp = useOutboxOp('upgrade:check');
   const d: UpgradeData | undefined = q.data?.data;
-  if (!d) return <p className="st-faint">{q.isLoading ? '读取中…' : 'Covey 还没推送版本信息'}</p>;
+  if (!d) return <p className="st-faint">{q.isLoading ? '读取中…' : '尚未同步版本信息'}</p>;
   const web: string = webLine(d);
   const last = lastLine(d, now);
   const checked: string = checkedLine(d, now);
@@ -116,14 +116,14 @@ export const UpgradePanel: React.FC = () => {
           </div>
           <Buttons d={d} run={run} check={check} />
           {said ? <div className={`st-rc${saidBad ? ' bad' : ''}`} role={saidBad ? 'alert' : 'status'}>{said}</div> : null}
-          {d.error ? <div className="st-rc bad">上次检查没成功：{noPaths(d.error)}</div> : null}
+          {d.error ? <div className="st-rc bad">上次检查失败：{noPaths(d.error)}</div> : null}
           {d.blocked ? <div className="st-rc bad">{blockedLine(d)}</div> : null}
         </div>
         {d.running ? (
           <div className="st-r up-run">
             <div className="st-l">更新中</div>
             <div className="up-v">
-              <span className="st-usev">{d.running.started_at ? `${clock(d.running.started_at)} 开始` : '已开始'}，机器人重启时网页会断开几秒</span>
+              <span className="st-usev">{d.running.started_at ? `${clock(d.running.started_at)} 开始` : '已开始'}，机器人重启期间网页会短暂断开几秒</span>
             </div>
           </div>
         ) : null}

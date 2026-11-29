@@ -132,7 +132,7 @@ test('底栏小胶囊和发送钮 title：多人协作、管家归口、协助�
   assert.deepEqual([many.chip, many.title], ['collab', '由 T586 汇总，请 T505、T601 协助']);
   const router = C.plan(base({ picks: [L1, L2] }));
   assert.equal(router.chip, 'router');
-  assert.match(router.title, /^由管家归口/u);
+  assert.match(router.title, /^由管家在/u);
   const bad = C.plan(base({ picks: ['k586', 'k505', 'k601', 'k12', 'k7'] }));
   assert.equal(bad.chip, 'bad');
   assert.match(bad.title, /一次最多请 3 位协助，这次点了 4 位/u);

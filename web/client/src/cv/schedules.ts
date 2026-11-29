@@ -15,7 +15,7 @@ export const EVERY_WORDS: { value: ScheduleEvery; label: string }[] = [
 ];
 
 /** 要做的事下面那一行：到点那一轮看不到现在的对话 */
-export const PROMPT_HINT = '到点时看不到现在的对话，把背景写进去：为什么做、看哪里、做完怎么交给你。';
+export const PROMPT_HINT = '执行时不包含当前对话上下文，请写清背景、检查位置和交付方式。';
 
 const two = (n: number): string => String(n).padStart(2, '0');
 const chars = (s: string): number => Array.from(s).length;
@@ -71,12 +71,12 @@ export const draftRule = (d: Draft, hoursMax: number = SCHEDULE_LIMITS.hours_max
 /** 草稿还差什么（按表单从上到下），都齐了是空串 */
 export function draftProblem(d: Draft, lim: ScheduleLimits = SCHEDULE_LIMITS): string {
   const title: string = d.title.trim();
-  if (!title) return '写一个标题';
+  if (!title) return '请填写标题';
   if (chars(title) > lim.title) return `标题最多 ${lim.title} 字`;
   const rule: ScheduleRule | string = draftRule(d, lim.hours_max);
   if (typeof rule === 'string') return rule;
   const prompt: string = d.prompt.trim();
-  if (!prompt) return '写要做的事';
+  if (!prompt) return '请填写要做的事';
   if (chars(prompt) > lim.prompt) return `要做的事最多 ${lim.prompt} 字`;
   return '';
 }
@@ -112,15 +112,15 @@ export type RunTone = 'ok' | 'bad' | 'run' | 'faint';
 export function runWords(r: ScheduleRun, now: number): { when: string; text: string; tone: RunTone } {
   const why: string = r.why.trim();
   const base: { text: string; tone: RunTone } =
-    r.state === 'done' ? { text: '做完了', tone: 'ok' }
+    r.state === 'done' ? { text: '做完', tone: 'ok' }
     : r.state === 'running' ? { text: why ? `在做（${why}）` : '在做', tone: 'run' }
-    : r.state === 'queued' ? { text: '排上了，还没开始', tone: 'run' }
+    : r.state === 'queued' ? { text: '排队中', tone: 'run' }
     : r.state === 'stopped' ? { text: '已停止', tone: 'faint' }
     : r.state === 'skipped' ? { text: `跳过${why ? `：${why}` : ''}`, tone: 'faint' }
-    : { text: `没做成${why ? `：${why}` : ''}`, tone: 'bad' };
+    : { text: `出错${why ? `：${why}` : ''}`, tone: 'bad' };
   const notes: string[] = [];
-  if (r.late) notes.push('补跑：那时 Covey 停着');
-  if (r.missed > 0) notes.push(`之前还错过 ${r.missed} 次，只补了这一次`);
+  if (r.late) notes.push('离线补跑');
+  if (r.missed > 0) notes.push(`此前跳过 ${r.missed} 次，仅补跑最近一次`);
   return { when: whenWords(r.at, now), text: notes.length ? `${base.text}（${notes.join('，')}）` : base.text, tone: base.tone };
 }
 
@@ -129,7 +129,7 @@ export const runHref = (r: ScheduleRun, butlerKey: string | null | undefined): s
   !r.topic_key ? null : r.topic_key === butlerKey ? '/butler' : `/topics/${r.topic_key}`;
 
 /** 删之前问的那句 */
-export const removeAsk = (item: Pick<ScheduleItem, 'title'>): string => `删除「${item.title}」？到点不再发起，删了找不回。`;
+export const removeAsk = (item: Pick<ScheduleItem, 'title'>): string => `确认删除「${item.title}」？删除后不可恢复。`;
 
 /** 侧栏画不画「周期任务」：Covey 认 schedule_save 操作就画；推了 {on: false}（关着）才不画。一条都没有时 Covey 不推这个条目，照画 */
 export const schedulesOn = (ops: readonly string[] | null | undefined, r: SchedulesResponse | null | undefined): boolean =>

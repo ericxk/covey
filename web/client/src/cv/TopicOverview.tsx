@@ -100,6 +100,7 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
   // 停住的还在看板上（要你处理）才是“等你的事”；看板不列了，就只说原因和能做什么（T550 P1-4）
   const pressing: boolean = v.pressing;
 
+  const isNowHead: boolean = !question && !(v.failed && v.last) && !(concl && doneT);
   // 现在到哪
   let where: React.ReactNode = null;
   const stepPill: React.ReactNode = v.total > 0 ? <span className="a-step">步骤 {v.done}/{v.total}</span> : null;
@@ -107,30 +108,39 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
   // 在等命令、这步比平均慢、可能卡住（slow_step、command，同飞书任务卡的状态行）
   const note = v.live ? progressNote(p, now) : { text: '', stuck: false };
   if (p?.phase || p?.last_activity || note.text) {
-    where = (
-      <>
-        {p?.phase ? <b>{p.phase}</b> : null}
-        <span className="a-sub">
-          {stepPill}
-          {eta ? <span>预计{v.failed ? ' 继续后' : '还要'} {eta}</span> : null}
-          {p?.last_activity ? (
-            <span><Clock />{p.last_activity_at ? `${ago(p.last_activity_at, now)}：` : ''}{p.last_activity}</span>
+    const showPhase: boolean = !!p?.phase && !isNowHead;
+    const hasSub: boolean = !!(stepPill || eta || p?.last_activity || note.text);
+    if (showPhase || hasSub) {
+      where = (
+        <>
+          {showPhase ? <b>{p?.phase}</b> : null}
+          {hasSub ? (
+            <span className="a-sub">
+              {stepPill}
+              {eta ? <span>预计{v.failed ? '继续后' : ''}{eta}</span> : null}
+              {p?.last_activity ? (
+                <span><Clock />{p.last_activity_at ? `${ago(p.last_activity_at, now)}：` : ''}{p.last_activity}</span>
+              ) : null}
+              {note.text ? <span className={note.stuck ? 'a-stuck' : 'a-slow'}>{note.text}</span> : null}
+            </span>
           ) : null}
-          {note.text ? <span className={note.stuck ? 'a-stuck' : 'a-slow'}>{note.text}</span> : null}
-        </span>
-      </>
-    );
+        </>
+      );
+    }
   } else if (v.live) {
     const doing: string = v.plan.find((x: PlanItem) => x.state === 'doing')?.title ?? '';
-    where = (
-      <>
-        <b>在做第 {lastRound?.n ?? t.round} 轮{doing ? `：${doing}` : ''}</b>
-        <span className="a-sub">
-          {stepPill}
-          {v.live.started_at ? <span><Clock />本轮 {fmtDur(now - v.live.started_at, false)}</span> : null}
-        </span>
-      </>
-    );
+    const showDoing: boolean = !isNowHead || !!doing;
+    if (showDoing || stepPill || v.live.started_at) {
+      where = (
+        <>
+          {showDoing ? <b>{isNowHead ? doing : `在做第 ${lastRound?.n ?? t.round} 轮${doing ? `：${doing}` : ''}`}</b> : null}
+          <span className="a-sub">
+            {stepPill}
+            {v.live.started_at ? <span><Clock />本轮 {fmtDur(now - v.live.started_at, false)}</span> : null}
+          </span>
+        </>
+      );
+    }
   } else if (v.failed) {
     const at: number | null = v.last?.ended_at ?? v.last?.started_at ?? null;
     where = (
@@ -244,7 +254,7 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
         {where && !(question && !v.live) ? (
           <div className="ov2-now">
             <Dot tone={nowTone} />
-            <span className="ov2-nowl">现在</span>
+            {isNowHead ? null : <span className="ov2-nowl">现在</span>}
             <span className="ov2-nowt">{where}</span>
           </div>
         ) : null}
@@ -291,7 +301,7 @@ export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
         <>
           <div className="a-rbig">
             <b>{stepsHeadline(v)}</b>
-            {eta ? <span>预计{v.failed ? '继续后' : '还要'}{eta}</span> : v.live?.started_at ? <span>本轮已跑 {fmtDur(now - v.live.started_at, false)}</span> : null}
+            {eta ? <span>预计{v.failed ? '继续后' : ''}{eta}</span> : v.live?.started_at ? <span>本轮已跑 {fmtDur(now - v.live.started_at, false)}</span> : null}
           </div>
           <SegBar done={v.done} total={v.total} state={segState(v)} />
         </>
@@ -299,7 +309,7 @@ export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
         <div className="a-rbig">
           {/* 停住的跟看板走：点过不管了、看板不列了是灰的已停止，和页头、结论带一个说法 */}
           <b>{v.live ? '在做' : t ? toneWord(listTone(t)) : ''}</b>
-          {v.live?.started_at ? <span>本轮已跑 {fmtDur(now - v.live.started_at, false)}</span> : eta ? <span>预计还要{eta}</span> : null}
+          {v.live?.started_at ? <span>本轮已跑 {fmtDur(now - v.live.started_at, false)}</span> : eta ? <span>预计{eta}</span> : null}
         </div>
       )}
       {note.text ? <p className={note.stuck ? 'a-stuck' : 'a-slow'}>{note.text}</p> : null}

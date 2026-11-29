@@ -11,8 +11,8 @@ export const OP_WAIT_MS = 60000;
 /** 回执里给人看的那句：去掉开关名这类内部词（“整理专项没有开（COVEY_PROJECT_TIDY）”→“整理专项没有开”），多余的空白收成一个 */
 export function plainReceipt(message: string | null | undefined): string {
   return String(message ?? '')
-    // 旧 Covey 的「不管了」没开看板时说“只记在这台设备上”：网页已不在本机另记（P1-C3），照实说拿不掉
-    .replace(/[，,]\s*只记在这台设备上/gu, '，Covey 拿不掉它')
+    // 旧 Covey 的「不管了」没开看板时说“只记在这台设备上”：网页已不在本机另记（P1-C3），照实说无法移除
+    .replace(/[，,]\s*只记在这台设备上/gu, '，无法从看板移除')
     .replace(/\s*[（(][^（）()]*\b(?:COVEY|LARK_BRIDGE)_[A-Z0-9_]+[^（）()]*[）)]/gu, '')
     .replace(/\b(?:COVEY|LARK_BRIDGE)_[A-Z0-9_]+(?:=\S+)?/gu, '')
     .replace(/[ \t]{2,}/gu, ' ')
@@ -27,21 +27,21 @@ export function opWords(phase: OpPhase, message?: string | null): string {
     case 'sending':
       return '发送中…';
     case 'waiting':
-      return '已发出，等 Covey 处理…';
+      return '已发送，等待处理…';
     case 'done':
       return said || '已执行';
     case 'failed':
-      return `没办成：${said || 'Covey 没写原因'}`;
+      return `操作失败：${said || '未返回原因'}`;
     case 'unsent':
-      return `没发出去：${said || '网络出错'}`;
+      return `发送失败：${said || '网络异常'}`;
     default:
-      return 'Covey 还没回音：操作留在发件箱里，Covey 回来会接着办';
+      return '暂未收到回执，服务恢复后将自动处理';
   }
 }
 
 /** 输入框发的话，气泡里写的几个词：写进网页库了（POST 成功）、Covey 回执后写它的原话 */
 export const SENT_WORD = '✓ 已发出';
-export const SENT_TITLE = '已写进网页库：Covey 在线马上办，不在线也会接着办';
+export const SENT_TITLE = '消息已提交，服务在线将立即处理，离线时会自动排队';
 
 /** 输入框发出去的一句话的气泡：phase 是网页库这一步（sending 还在发、sent 写进去了、failed 没发出去），row 是发件箱那一行，tracked 是跟踪器问到的回执。
  * 回执（办好了）写 Covey 的原话（plainReceipt），不是笼统的“已执行”；tone：wait 还没回音、ok 办好了、bad 没办成 */

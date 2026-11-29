@@ -78,7 +78,7 @@ const TableModal: React.FC<{ children?: React.ReactNode; onClose: () => void }> 
       <div className="mdt-panel" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
         <div className="mdt-head">
           <span>完整表格</span>
-          <span className="mdt-hint">可以横向、纵向滚动 · Esc 关闭</span>
+          <span className="mdt-hint">Esc 关闭</span>
           <button type="button" ref={closeRef} className="mdt-close" onClick={(e: React.MouseEvent) => { e.stopPropagation(); onClose(); }} title="关闭（Esc）" aria-label="关闭">
             <X />
           </button>

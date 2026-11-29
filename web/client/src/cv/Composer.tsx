@@ -451,7 +451,7 @@ export const Composer: React.FC<{
       const u: string = URL.createObjectURL(f);
       window.open(u, '_blank', 'noopener');
       window.setTimeout(() => URL.revokeObjectURL(u), 60000);
-    } else toast.message('刷新过页面，这个文件只留了名字；发出后 Covey 那边照样拿得到');
+    } else toast.message('页面已刷新，本地预览不可用，发送后仍会附带此文件');
   };
   const chips = att.items.length ? (
     <div className="cp-atts">
@@ -480,14 +480,14 @@ export const Composer: React.FC<{
       onClick={() => pick.current?.click()}
       disabled={!!noFiles}
       aria-label="添加图片或文件"
-      title={noFiles || '添加图片或文件（也可以粘贴、拖进来）'}
+      title={noFiles || '添加图片或文件（支持粘贴或拖入）'}
     >
       <Plus />
     </button>
   );
   const tools = (
     <>
-      <button type="button" className={`cp-ic${source ? ' on' : ''}`} onClick={() => { setSource(!source); window.requestAnimationFrame(() => (source ? rich.current?.focus() : localRef.current?.focus())); }} aria-pressed={source} aria-label="Markdown 源码" title={source ? '回到边写边渲染' : '看 Markdown 源码'}>
+      <button type="button" className={`cp-ic${source ? ' on' : ''}`} onClick={() => { setSource(!source); window.requestAnimationFrame(() => (source ? rich.current?.focus() : localRef.current?.focus())); }} aria-pressed={source} aria-label="Markdown 源码" title={source ? '切换到富文本预览' : '查看 Markdown 源码'}>
         <Code2 />
       </button>
       <button type="button" className={`cp-ic${big ? ' on' : ''}`} onClick={toggleBig} aria-pressed={big} aria-label={big ? '收回' : '放大'} title={big ? '收回（Esc）' : '放大编辑'}>

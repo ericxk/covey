@@ -237,7 +237,7 @@ class ReceiverTest(Case):
         integrator, waiting = self.topic("om_i"), self.topic("om_w", status="waiting_user")
         ask = self.ask(waiting, integrator)
         self.assertEqual(ask["state"], collab.NOT_TAKEN)
-        self.assertIn("在等主人回答", ask["reason"])
+        self.assertIn("正在等待你回答问题", ask["reason"])
         self.assertEqual(find_job_record(self.state, "om_w")["status"], "waiting_user")
         [reply] = self.queued()  # The integrator goes on with the gap.
         self.assertEqual(reply.topic_id, integrator)
@@ -250,7 +250,7 @@ class ReceiverTest(Case):
                           execution_status="cancelled")
         ask = self.ask(stopped, integrator)
         self.assertEqual(ask["state"], collab.NOT_TAKEN)
-        self.assertIn("主人停了", ask["reason"])
+        self.assertIn("已被手动停止", ask["reason"])
         self.receive("om_new", "还没开始")
         _, ctx = self.route("om_new")
         self.assertEqual(checks.receiver_now(self.app.runtime, self.state, "chat", ctx.topic_id), checks.NEVER_RAN)
@@ -285,7 +285,7 @@ class ReceiverTest(Case):
         for caps in (HarnessCapabilities(read_only=True), HarnessCapabilities(collab=True)):
             with mock.patch.object(checks, "capabilities", return_value=(self.app.apps["claude"], caps)):
                 reason = checks.helper_refusal(self.app.topics, self.state, "chat", who, other, owner_named=True)
-            self.assertIn("还不能只读咨询", reason)
+            self.assertIn("暂不支持只读咨询", reason)
 
     def test_another_project_unnamed_is_not_taken(self):
         from covey.app import collab_checks as checks
@@ -303,7 +303,7 @@ class ReceiverTest(Case):
         self.app.runtime.access.agent_chat = lambda chat, group=None: False
         self.end(self.root_turn(integrator, [{"to": self.label(helper), "question": "?"}]))
         self.assertEqual(records.records(self.state), [])
-        self.assertTrue(any("协作只在主人的私聊里发起" in text for text in self.said()))
+        self.assertTrue(any("仅支持在主人私聊中发起协作" in text for text in self.said()))
 
 
 class AnswerTest(Case):

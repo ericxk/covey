@@ -882,7 +882,7 @@ class InboxTest(WebCase):
         self.web.op("answer", 3, "op-8", TOPIC, token=TOKEN, restore=True)
         self.sync.inbox_once()
         self.assertEqual([r["state"] for r in self.web.acks[1:]], ["failed", "done"])
-        self.assertIn("先点撤销", self.web.acks[1]["message"])
+        self.assertIn("先点击撤销", self.web.acks[1]["message"])
         self.assertIn("在网页上", self.web.acks[1]["message"])
         self.assertEqual(self.app.lesser[-1], ("restore", TOKEN, "", "web-op-8"))
         self.assertEqual(self.app.answers, [])
@@ -893,7 +893,7 @@ class InboxTest(WebCase):
         self.web.op("answer", 1, "op-9", TOPIC, token=TOKEN, aside=True)
         self.sync.inbox_once()
         self.assertEqual(self.web.acks[0]["state"], "failed")
-        self.assertIn("答过了", self.web.acks[0]["message"])
+        self.assertIn("回答过", self.web.acks[0]["message"])
         self.assertEqual(self.app.lesser, [])
 
     def test_the_butlers_proxy_answer_still_refuses_a_free_text_question(self):
@@ -939,18 +939,18 @@ class InboxTest(WebCase):
         self.assertEqual(same["state"], "done")
         self.assertIn("答过同样的答案", same["message"])
         self.assertEqual(other["state"], "failed")
-        self.assertIn("你已经在网页上答过了", other["message"])
+        self.assertIn("此题你已在网页上回答过", other["message"])
         self.assertIn("：A", other["message"])
-        self.assertIn("在这个话题里直接说一句", other["message"])
+        self.assertIn("直接在本话题发送消息", other["message"])
         self.assertEqual(self.app.answers, [])
         cases = (
             ({"status": "answered", "answers": answered, "triage": {"state": "answered_by_lead", "at": T0}},
-             ("专项负责人已经替你答了", "：A", "「不对」")),
-            ({"status": "superseded", "superseded_by": "x" * 16}, ("已经收起", "新的那组")),
-            ({"status": "cancelled", "cancel_reason": "stale"}, ("每日维护",)),
-            ({"status": "cancelled", "cancel_reason": "lead_stop"}, ("负责人按你的意思停了这个话题",)),
-            ({"status": "cancelled"}, ("作废了", "重新说一句")),
-            ({"status": "submitting"}, ("正在交给任务",)),
+             ("专项负责人已代答", "：A", "直接在本话题发送消息")),
+            ({"status": "superseded", "superseded_by": "x" * 16}, ("已收起", "最新一组")),
+            ({"status": "cancelled", "cancel_reason": "stale"}, ("超时自动关闭",)),
+            ({"status": "cancelled", "cancel_reason": "lead_stop"}, ("负责人已按要求停止本话题",)),
+            ({"status": "cancelled"}, ("已作废", "重新发送消息")),
+            ({"status": "submitting"}, ("正在交付任务",)),
         )
         for seq, (fields, words) in enumerate(cases, start=3):
             self.question(**fields)
@@ -1185,7 +1185,7 @@ class FilesTest(WebCase):
         self.web.uploads["f" * 32][0]["size"] = 3
         self.web.op("say", 2, "op-f6", TOPIC, text="x", files=[big])
         self.sync.inbox_once()
-        self.assertEqual([r["message"] for r in self.web.acks], ["附件 half.bin 还没传完", "附件 big.bin 比它说的大"])
+        self.assertEqual([r["message"] for r in self.web.acks], ["附件 half.bin 还没传完", "附件 big.bin 实际大小与声明不符"])
         self.assertEqual(self.app.queued, [])
 
     def test_a_say_with_files_to_the_butler_lists_them_in_its_top_level_message(self):
@@ -2709,7 +2709,7 @@ class RecoverTest(WebCase):
         self.failed(failure_code="root_failed")
         ack = self.recover("op-1", action="diagnose", job_id="21")
         self.assertEqual(ack["state"], "done")
-        self.assertIn("已开一轮只读排查", ack["message"])
+        self.assertIn("已开始只读排查", ack["message"])
         self.assertIn("任务 #23", ack["message"])
         self.assertEqual(self.follow_ups, [("recover-op-1", 21, "diagnose")])
 

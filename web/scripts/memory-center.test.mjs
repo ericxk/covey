@@ -173,7 +173,7 @@ test('组里：你定的规矩直接列，其余收进折叠小节；组标题�
   assert.equal(g.title, '全局 · 4 条', '全局组数规矩和资料');
   assert.equal(g.head, '每一轮都带 · 3 条', '全局的规矩一段：每一轮都带');
   assert.deepEqual(g.rules.map((e) => e.code), ['R2', 'R1'], '你定的直接列，新的在前');
-  assert.deepEqual(g.sections.map((s) => s.title), ['自动学的 1 条', '相关时才带 · 1 条（管家和负责人看得到，派活时挑给话题）', '已收起 2 条']);
+  assert.deepEqual(g.sections.map((s) => s.title), ['自动学的 1 条', '相关时才带 · 1 条', '已收起 2 条']);
   assert.deepEqual(g.sections.map((s) => !!s.open), [false, true, false], '全局的“相关时才带”默认展开，别的折叠');
   assert.equal(g.sections[2].shelf, true);
   assert.deepEqual(g.sections[2].rows.map((e) => e.code).sort(), ['N2', 'R9'], '已收起 = 归档和作废的规矩、资料');
@@ -283,13 +283,13 @@ test('待审核：迁移项按专项折成一行汇总，其余逐条；每条�
   const pool = { projects: { demo01: '演示专项' } };
   const [learn, conflict, wider, grant] = K['memory:global'].review;
   // 待审核只剩两种（推断全局、放行类）和一次性的回滚冲突、旧版迁移；「不要」都是保持原样（T908 M3b）
-  assert.equal(C.reviewLine(wider, pool), '推断要管全局 · 现在先在说的地方照做；采纳就挪到全局，不要就留在原处');
+  assert.equal(C.reviewLine(wider, pool), '建议升为全局规矩（当前仅在原范围生效）');
   assert.equal(C.reviewLine(wider, pool), C.WIDER_WORDS);
   assert.equal(C.reviewLine(grant, pool), C.GRANT_WORDS);
-  assert.equal(C.reviewLine(learn, pool), '推断要管全局 · 还没生效；采纳后每一轮都照做，不要就不记');
-  assert.equal(C.reviewLine(mk({ type: 'learn', suggest: { kind: 'rule', scope: 'project', project_key: 'demo01' } }), pool), '自动学到的 · 还没生效；采纳后在这里照做，不要就不记');
-  assert.equal(C.reviewLine(mk({ type: 'migrate', suggest: { kind: 'rule', scope: 'project', project_key: 'demo01' } }), pool), '迁移带过来的负责人约束 · 采纳算你定的，不要就照旧是负责人记的');
-  assert.equal(C.reviewLine(conflict, pool), '和已有的一条说法不同 · 采纳换成新的说法，不要就留原来的');
+  assert.equal(C.reviewLine(learn, pool), '建议升为全局规矩，采纳后每轮生效');
+  assert.equal(C.reviewLine(mk({ type: 'learn', suggest: { kind: 'rule', scope: 'project', project_key: 'demo01' } }), pool), '自动学习候选，采纳后生效');
+  assert.equal(C.reviewLine(mk({ type: 'migrate', suggest: { kind: 'rule', scope: 'project', project_key: 'demo01' } }), pool), '迁移自旧版，采纳后转为你定的规矩');
+  assert.equal(C.reviewLine(conflict, pool), '与已有条目存在冲突');
   for (const gone of ['lead', 'tidy', 'class3', 'candidate', 'import']) assert.equal(C.REVIEW_WORDS[gone], undefined, gone);
   assert.equal(C.reviewLine(mk({ type: 'nope' }), pool), C.REVIEW_OTHER);
   for (const r of [learn, conflict, wider, grant, ...rows]) assert.doesNotMatch(C.reviewLine(r, pool), /undefined|导入|体检|预览|改成资料|只关掉这一项/u, r.key);

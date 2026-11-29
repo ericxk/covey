@@ -69,7 +69,7 @@ def fetch(request, media_dir, files) -> list:
                 data = base64.b64decode(str(request("GET", f"/sync/upload/part?id={each['id']}&n={n}").get("data") or ""), validate=True)
                 total += len(data)
                 if total > size:
-                    raise ValueError(f"附件 {name} 比它说的大")
+                    raise ValueError(f"附件 {name} 实际大小与声明不符")
                 chunks.append(data)
             if total != size:
                 raise ValueError(f"附件 {name} 不完整")

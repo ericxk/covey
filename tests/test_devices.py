@@ -1184,10 +1184,10 @@ class CheckupTest(SelfCheckTest):
         result = device_probe.checkup(self.config, "gpu1", state_dir=self.state, transport=self.device.transport, now=lambda: 7000.0)
         self.assertTrue(result.ok, result.lines())
         self.assertEqual([s.name for s in result.steps], ["connect", "shim", "hello"])
-        self.assertIn("体检通过", result.explain())
+        self.assertIn("连接检测通过", result.explain())
         profile = devices.read_profile(self.state, "gpu1")
         self.assertEqual((profile["check"]["ok"], profile["check"]["steps"], profile["check"]["at"]), (True, 3, 7000.0))
-        self.assertIn("体检通过", device_probe.status_text(self.state, "gpu1", now=7060.0))
+        self.assertIn("连接检测通过", device_probe.status_text(self.state, "gpu1", now=7060.0))
 
     def test_a_checkup_keeps_the_profile_a_full_check_wrote(self):
         devices.device_dir(self.state, "gpu1").mkdir(parents=True)
@@ -1201,7 +1201,7 @@ class CheckupTest(SelfCheckTest):
         self.device.faults.fail(1)
         result = device_probe.checkup(self.config, "gpu1", state_dir=self.state, transport=self.device.transport)
         self.assertEqual((result.ok, result.failed.name), (False, "connect"))
-        self.assertIn("连不上 gpu1", result.explain())
+        self.assertIn("无法连接 gpu1", result.explain())
         self.assertFalse((self.state / "devices" / "gpu1" / "profile.json").exists())
 
 

@@ -434,7 +434,7 @@ class WebSettingsTest(SettingsCase):
     def test_repos_set_changes_what_is_given_and_the_first_change_makes_the_file(self):
         self.worktrees_root()
         self.assertEqual(self.op(what="repos_set", name="docs", note="  文档\n手册 ", status="readonly", write_mode="worktree"),
-                         ("done", "已改 docs：用途、状态、写法"))
+                         ("done", "已改 docs：用途、状态、写入方式"))
         found = {repo.name: repo for repo in repomap.read(self.ctx.state_dir)}
         self.assertEqual(sorted(found), ["docs", "gone"])  # The old list's repositories came along.
         self.assertEqual((found["docs"].note, found["docs"].status, found["docs"].write_mode, found["docs"].added_by),
@@ -478,7 +478,7 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual(self.op(what="repos_add", path="relative/dir")[0], "failed")
         self.assertEqual(self.op(what="repos_add", path=str(extra), name="a/b")[0], "failed")  # No path in a name.
         # A device's path with devices off is refused before anything is asked.
-        self.assertEqual(self.op(what="repos_add", path="gpu1:/srv/x"), ("failed", "多设备没开（COVEY_DEVICES=1），加不了设备上的路径"))
+        self.assertEqual(self.op(what="repos_add", path="gpu1:/srv/x"), ("failed", "尚未开启多设备功能，无法添加远端路径"))
         self.assertEqual(self.op(what="repos_add", path="/srv/x", device="gpu1")[0], "failed")
         self.assertEqual(self.op(what="repos_add", path="gpu1:~/x"), ("failed", "设备上的路径要写成 设备名:/绝对路径"))
         self.assertEqual(sorted(r.name for r in repomap.read(self.ctx.state_dir)), ["docs", "extra", "extra-2", "gone", "mine", "plain"])
@@ -506,10 +506,10 @@ class WebSettingsTest(SettingsCase):
     def test_a_map_that_cannot_be_read_is_never_written_over(self):
         self.worktrees_root()
         self.repos_file().write_text("{not json")
-        self.assertEqual(self.op(what="repos_set", name="docs", note="x"), ("failed", "常用路径（repos.json）读不出来，没有改动"))
+        self.assertEqual(self.op(what="repos_set", name="docs", note="x"), ("failed", "常用路径配置读取失败，没有改动"))
         self.assertEqual(self.repos_file().read_text(), "{not json")
         self.repos_file().write_text("[1, 2]")
-        self.assertEqual(self.op(what="repos_remove", name="docs"), ("failed", "常用路径（repos.json）的格式不对，没有改动"))
+        self.assertEqual(self.op(what="repos_remove", name="docs"), ("failed", "常用路径配置格式异常，没有改动"))
         self.assertEqual(self.repos_file().read_text(), "[1, 2]")
         # A turn's settle leaves it too (core/repomap.py note_used), no error.
         repomap.note_used(self.ctx.state_dir, [SimpleNamespace(name="x", path="/w/x")])
@@ -661,14 +661,14 @@ class WebSettingsTest(SettingsCase):
         started = []
         with mock.patch.object(nodes, "open_join", return_value="tok") as opened:
             words = web_panels.node_add(ctx, panel, {"name": "box1", "ssh": "me@box1 -p 22"}, start=started.append)
-        self.assertIn("正在经 ssh 登上 box1", words)
+        self.assertIn("正在经 SSH 登录 box1", words)
         opened.assert_called_once_with(ctx.state_dir, "box1", "box1", via="ssh")
         self.assertEqual(web_panels.read_joins(ctx.state_dir)["box1"]["state"], "joining")
         self.assertEqual(ran, [])  # Not in the inbox's thread.
         started[0]()
         self.assertEqual(ran[0][1], ["me@box1", "-p", "22"])
         self.assertEqual(web_panels.read_joins(ctx.state_dir)["box1"]["state"], "done")
-        with self.assertRaisesRegex(ValueError, "只能经 ssh"):
+        with self.assertRaisesRegex(ValueError, "通过 SSH"):
             web_panels.node_add(ctx, panel, {"name": "box2", "ssh": ""})
         with self.assertRaisesRegex(ValueError, "本机执行命令"):
             web_panels.node_add(ctx, panel, {"name": "box2", "ssh": "-oProxyCommand=sh me@x"})
@@ -1237,7 +1237,7 @@ class DevicesPageTest(SettingsCase):
         self.assertEqual((mac["title"], mac["note"], mac["access"], mac["ssh"], mac["runs"], mac["listed"]),
                          ("Mac mini", "构建", "write", "-p 22 me@mac", True, True))
         self.assertEqual(mac["link"]["state"], "ok")
-        self.assertIn("连得上", mac["link"]["text"])
+        self.assertIn("在线", mac["link"]["text"])
         self.assertEqual((mac["check"]["ok"], mac["check"]["steps"]), (True, 3))
         self.assertIsNotNone(mac["node"])
         self.assertEqual(set(mac["node"]), {"dot", "line", "grey", "now", "trend"})  # v50: the charts' numbers.
@@ -1254,7 +1254,7 @@ class DevicesPageTest(SettingsCase):
                                                     {"alias": "testbox", "title": "testbox", "access": ""}])
 
     def test_a_device_is_added_only_after_its_checkup_passed_read_only_by_default(self):
-        self.assertIn("正在体检 box1", self.op(what="device_add", name="box1", title="盒子", ssh="me@box1 -p 2222", note="跑数据")[1])
+        self.assertIn("正在检测 box1", self.op(what="device_add", name="box1", title="盒子", ssh="me@box1 -p 2222", note="跑数据")[1])
         self.assertNotIn("box1", self.raw()["devices"])  # Not before the 体检.
         self.assertEqual(self.panels.read_checks(self.ctx.state_dir)["box1"]["state"], "checking")
         self.assertEqual(self.snap()["nodes"]["adding"], [{"alias": "box1", "state": "checking", "message": ""}])
@@ -1282,12 +1282,12 @@ class DevicesPageTest(SettingsCase):
             self.assertIn(why, words)
 
     def test_a_machine_without_ssh_is_written_at_once_as_only_watched(self):
-        self.assertEqual(self.op(what="device_add", name="nas", title="NAS"), ("done", "已加入设备名单：nas（没有 ssh：只能看状况，不能执行）"))
+        self.assertEqual(self.op(what="device_add", name="nas", title="NAS"), ("done", "已添加设备：nas（未填 SSH，仅支持监控）"))
         self.assertEqual(self.raw()["devices"]["nas"], {"title": "NAS", "access": "read"})
         self.assertEqual(self.started, [])
         row = next(r for r in self.snap()["nodes"]["rows"] if r["alias"] == "nas")
         self.assertEqual((row["runs"], row["listed"], row["link"]), (False, True, None))
-        self.assertEqual(self.op(what="device_check", alias="nas"), ("failed", "nas 没有 ssh，只能看状况，体检不了"))
+        self.assertEqual(self.op(what="device_check", alias="nas"), ("failed", "nas 未配置 SSH，仅支持状态查看，无法检测"))
 
     def test_a_device_is_changed_checked_and_removed_with_its_records_kept_and_its_node_revoked(self):
         from covey.core import nodes
@@ -1301,8 +1301,8 @@ class DevicesPageTest(SettingsCase):
         self.assertNotIn("note", self.raw()["devices"]["testbox"])
         self.assertEqual(self.op(what="device_set", alias="nope", note="x"), ("failed", "设备名单里没有 nope"))
         self.assertEqual(self.op(what="device_set", alias="testbox"), ("failed", "没有要改的项"))
-        self.assertIn("正在体检 macmini", self.op(what="device_check", alias="macmini")[1])
-        self.assertEqual(self.op(what="device_check", alias="macmini"), ("done", "macmini 正在体检"))
+        self.assertIn("正在检测 macmini", self.op(what="device_check", alias="macmini")[1])
+        self.assertEqual(self.op(what="device_check", alias="macmini"), ("done", "macmini 正在连接检测中"))
         with self.checked(text="macmini 体检通过：…"):
             self.started.pop()()
         self.assertEqual(self.panels.read_checks(state)["macmini"]["state"], "done")

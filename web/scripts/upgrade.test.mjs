@@ -90,12 +90,12 @@ test('设置旁的小标记：在升级写“更新中”，有新版本写“�
 test('顶上那一句和版本行', () => {
   assert.equal(U.upgradeHeadline(view()), '有 12 个更新');
   assert.equal(U.upgradeHeadline(view({ available: false })), '已经是最新');
-  assert.equal(U.upgradeHeadline(view({ checked_at: 0, available: false })), '还没检查过更新');
+  assert.equal(U.upgradeHeadline(view({ checked_at: 0, available: false })), '尚未检查更新');
   assert.equal(U.upgradeHeadline(view({ checking: true })), '正在检查更新…');
   assert.equal(U.upgradeHeadline(view({ count: 0, changes: [], bridge: false })), '网页有新版本'); // Bridge 已是新版、只差网页
   assert.equal(U.upgradeHeadline(view({ running: { op_id: 'o', started_at: NOW, log: '' } })), '正在更新');
   // T996：被拦着时查不到上游，不说“已经是最新”；原因只在红字里说一次
-  assert.equal(U.upgradeHeadline(view({ available: false, blocked: 'covey-internal 不在有上游的分支上' })), '现在不能更新');
+  assert.equal(U.upgradeHeadline(view({ available: false, blocked: 'covey-internal 不在有上游的分支上' })), '暂不可更新');
   assert.equal(U.versionLine(view()), '现在 606a55f9-dcd796d7 → 最新 606a55f9-86030173');
   assert.equal(U.versionLine(view({ latest: '' })), '现在 606a55f9-dcd796d7');
   assert.equal(U.versionLine(view({ latest: '606a55f9-dcd796d7' })), '现在 606a55f9-dcd796d7');
@@ -107,26 +107,26 @@ test('「全部更新」能不能点：在升级、在查、被拦着、没有�
   assert.equal(U.runState(view({ checking: true })).ok, false);
   assert.deepEqual(U.runState(view({ blocked: '检出里有没提交的改动' })), { ok: false, why: '检出里有没提交的改动' });
   assert.deepEqual(U.runState(view({ available: false })), { ok: false, why: '已经是最新' });
-  assert.deepEqual(U.runState(view({ available: false, checked_at: 0 })), { ok: false, why: '先检查更新' });
+  assert.deepEqual(U.runState(view({ available: false, checked_at: 0 })), { ok: false, why: '请先检查更新' });
   assert.equal(U.canCheck(view()), true);
   assert.equal(U.canCheck(view({ checking: true })), false);
   assert.equal(U.canCheck(view({ running: { op_id: 'o', started_at: NOW, log: '' } })), false);
 });
 
 test('点「全部更新」前问的那句：机器人会不会重启、网页会怎样，只说这次真会发生的', () => {
-  assert.equal(U.confirmWords(view()), '机器人会重启几秒，在跑的任务不中断；网页会重新发布，要几分钟，之后刷新页面。');
+  assert.equal(U.confirmWords(view()), '机器人将重启数秒，运行中的任务不会中断；网页将重新发布（约需几分钟），完成后刷新页面。');
   assert.equal(U.confirmWords(view({ web: { kind: 'selfhost', current: false, manual: false } })),
-    '机器人会重启几秒，在跑的任务不中断；网页会重新构建，要几分钟，之后刷新页面。');
-  assert.equal(U.confirmWords(view({ web: { kind: 'miaoda', current: true, manual: false } })), '机器人会重启几秒，在跑的任务不中断。');
-  assert.equal(U.confirmWords(view({ web: { kind: 'miaoda', current: false, manual: true } })), '机器人会重启几秒，在跑的任务不中断。');
-  assert.equal(U.confirmWords(view({ bridge: false })), '网页会重新发布，要几分钟，之后刷新页面。');
+    '机器人将重启数秒，运行中的任务不会中断；网页将重新构建（约需几分钟），完成后刷新页面。');
+  assert.equal(U.confirmWords(view({ web: { kind: 'miaoda', current: true, manual: false } })), '机器人将重启数秒，运行中的任务不会中断。');
+  assert.equal(U.confirmWords(view({ web: { kind: 'miaoda', current: false, manual: true } })), '机器人将重启数秒，运行中的任务不会中断。');
+  assert.equal(U.confirmWords(view({ bridge: false })), '网页将重新发布（约需几分钟），完成后刷新页面。');
 });
 
 test('网页会不会跟着更新：只在有更新、在更新时说', () => {
   assert.match(U.webLine(view()), /重新发布到妙搭/u);
-  assert.match(U.webLine(view({ web: { kind: 'selfhost', current: false, manual: false } })), /本机重新构建/u);
-  assert.match(U.webLine(view({ web: { kind: 'miaoda', current: true, manual: false } })), /已经是新版/u);
-  assert.equal(U.webLine(view({ web: { kind: 'selfhost', current: false, manual: true } })), '要另外更新（不是部署脚本建的）');
+  assert.match(U.webLine(view({ web: { kind: 'selfhost', current: false, manual: false } })), /重新构建/u);
+  assert.match(U.webLine(view({ web: { kind: 'miaoda', current: true, manual: false } })), /已是最新版本/u);
+  assert.equal(U.webLine(view({ web: { kind: 'selfhost', current: false, manual: true } })), '需手动更新（非自动部署安装）');
   assert.equal(U.webLine(view({ web: null })), '');
   assert.equal(U.webLine(view({ available: false, web: { kind: 'selfhost', current: false, manual: true } })), ''); // 没有要更新的
   assert.match(U.webLine(view({ available: false, running: { op_id: 'o', started_at: NOW, log: '' } })), /重新发布/u);
@@ -148,11 +148,11 @@ test('按钮回执：办成了不再写一遍（结果在顶上和红字里）�
 test('上次更新的结果：做完、只更新了机器人、没更新成；后两种标红', () => {
   assert.equal(U.lastLine(view(), NOW), null);
   const at = NOW - 600;
-  assert.deepEqual(U.lastLine(view({ last: { state: 'done', message: '升级好了', at } }), NOW), { text: '上次更新好了（10 分钟前）：升级好了', bad: false });
+  assert.deepEqual(U.lastLine(view({ last: { state: 'done', message: '升级好了', at } }), NOW), { text: '上次更新成功（10 分钟前）：升级好了', bad: false });
   const part = U.lastLine(view({ last: { state: 'partial', message: '妙搭发布在等审批', at } }), NOW);
   assert.equal(part.bad, true);
-  assert.match(part.text, /^上次只更新了机器人，网页没更新上（10 分钟前）：妙搭发布在等审批$/u);
-  assert.equal(U.lastLine(view({ last: { state: 'failed', message: '', at: 0 } }), NOW).text, '上次没更新成');
+  assert.match(part.text, /^上次仅更新了机器人，网页未更新（10 分钟前）：妙搭发布在等审批$/u);
+  assert.equal(U.lastLine(view({ last: { state: 'failed', message: '', at: 0 } }), NOW).text, '上次更新失败');
   assert.equal(U.checkedLine(view(), NOW), '上次检查 2 分钟前');
   assert.equal(U.checkedLine(view({ checked_at: 0 }), NOW), '');
   assert.equal(U.moreChanges(view()), 11);
@@ -171,7 +171,7 @@ test('页面接线：先问一句再更新，按钮走操作追踪；设置页�
   assert.match(panel, /useOutboxOp\('upgrade:run'\)/u);
   assert.match(panel, /onClick=\{\(\) => setAsking\(true\)\}/u); // 「全部更新」只打开确认，不直接发
   // T996：不能点的原因只在悬停提示里；不写本机路径、不写页脚说明
-  assert.match(panel, /title=\{go\.ok \? '机器人和网页一起换成最新版本' : go\.why\}/u);
+  assert.match(panel, /title=\{go\.ok \? '将机器人和网页更新至最新版本' : go\.why\}/u);
   assert.doesNotMatch(panel, /className="st-faint">\{go\.why\}/u);
   assert.doesNotMatch(panel, /日志 \{d\.(running|last)/u);
   assert.doesNotMatch(panel, /「全部更新」拉 Covey/u);

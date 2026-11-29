@@ -85,7 +85,7 @@ export function devicesFolded(p: SettingsNodesPage | null | undefined): boolean 
 /** 收起那一行点开后能不能真加：开着多设备（v46 can_add_device），或旧 Covey 的节点页能加节点 */
 export const canAddDevice = (p: SettingsNodesPage | null | undefined): boolean => !!p && (Array.isArray(p.rows) ? !!p.can_add_device : p.can_add !== false);
 /** 加不了时那一行说明 */
-export const NO_DEVICES = '多设备没开：服务清单里加 COVEY_DEVICES=1 后重新注册，再回来添加。';
+export const NO_DEVICES = '尚未开启多设备功能，请在服务端启用后重试。';
 
 /* ---------- 常用路径 ---------- */
 export type RepoKind = NonNullable<SettingsRepoItem['kind']>;

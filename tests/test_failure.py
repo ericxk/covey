@@ -80,7 +80,7 @@ class ViewTest(unittest.TestCase):
         offers what can help; one that only did not finish keeps its title, its detail naming what the backend said."""
         view = failure.failure_view(failed(failure_code="policy_refusal",
                                            failure_detail="Codex 报：Invalid prompt（OpenAI 判定这次请求可能违反使用政策）"))
-        self.assertIn("安全审查拒了这一轮", view["title"])
+        self.assertIn("模型安全策略拒绝了本轮请求", view["title"])
         self.assertEqual(view["actions"], ["split", "switch_model"])
         self.assertIn("Invalid prompt", view["detail"])
         view = failure.failure_view(failed(failure_code="model_unavailable", failure_detail="Antigravity 不认 gemini-4-neon"))

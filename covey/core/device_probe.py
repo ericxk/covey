@@ -119,7 +119,7 @@ class CheckResult:
         what failed first and what to do about it, a line each for every failed step."""
         if self.ok and self.checkup:
             python = ".".join(map(str, (self.hello or {}).get("python") or [])) or "?"
-            return "%s 体检通过：ssh 连得上，设备端小程序放好了，hello 有答复（%s %s，Python %s）%s" % (
+            return "%s 连接检测通过（%s %s，Python %s）%s" % (
                 self.alias, (self.hello or {}).get("os") or "?", (self.hello or {}).get("machine") or "?", python,
                 self.native_words())
         if self.ok:
@@ -151,19 +151,19 @@ class CheckResult:
     def _failure(self, step):
         name, detail, alias = step.name, step.detail, self.alias
         if name == "connect":
-            return ("连不上 %s：%s。自检用 ssh BatchMode（从不问密码）：设备要能免密登录，known_hosts 里要有它的主机密钥"
-                    "（先在 Bridge 所在机器上手动 ssh 一次）。" % (alias, detail))
+            return ("无法连接 %s：%s。检测使用免密 SSH（BatchMode），请确认已配置免密登录且服务端已信任该主机密钥。"
+                    % (alias, detail))
         if name == "shim":
-            return "%s 上放不下设备端程序：%s" % (alias, detail)
+            return "%s 无法部署连接组件：%s" % (alias, detail)
         if name == "hello":
-            return "%s 上的设备端程序没有正常答复：%s。设备上要有 Python 3.9 以上（devices.json 的 ssh.python）。" % (alias, detail)
+            return "%s 连接组件无响应：%s。请确认设备已安装 Python 3.9 及以上版本。" % (alias, detail)
         if name == "profile":
-            return "%s 的环境档案没取成：%s" % (alias, detail)
+            return "%s 环境信息读取失败：%s" % (alias, detail)
         if name == "tools":
-            return "%s 上没装 %s。" % (alias, detail.rpartition(":")[2].strip())
+            return "%s 上未安装 %s。" % (alias, detail.rpartition(":")[2].strip())
         harness = name.split(":", 1)[1]
         answer = (self.profile or {}).get("probe", {}).get(harness)
-        return explain_probe(alias, harness, answer, self.env) if answer else "%s 上的 %s 最小请求没做成：%s" % (
+        return explain_probe(alias, harness, answer, self.env) if answer else "%s 上的 %s 最小请求失败：%s" % (
             alias, harness, detail)
 
 
@@ -365,7 +365,7 @@ def status_text(state_dir, alias, *, now=None):
     native = profile.get("exec_server") if isinstance(profile.get("exec_server"), dict) else {}
     native = " · Codex 原生快路可用（codex %s）" % native.get("executor") if native and not native.get("why") else ""
     if check.get("ok") and check.get("steps") == 3:
-        return "体检通过（%s）：ssh、设备端小程序、hello 都正常；没查 Harness%s" % (when, native)
+        return "连接检测通过（%s）：SSH 连接正常（未检测 Harness）%s" % (when, native)
     if check.get("ok"):
         tools = (profile.get("tools") or {})
         found = " · ".join("%s %s" % (name, short_version(name, info)) for name, info in tools.items() if info.get("found"))

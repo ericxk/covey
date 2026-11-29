@@ -22,8 +22,8 @@ export function upgradeMark(d: UpgradeData | null | undefined): string {
 export function upgradeHeadline(d: UpgradeData): string {
   if (d.running) return '正在更新';
   if (d.checking) return '正在检查更新…';
-  if (!d.checked_at) return '还没检查过更新';
-  if (d.blocked) return '现在不能更新';
+  if (!d.checked_at) return '尚未检查更新';
+  if (d.blocked) return '暂不可更新';
   if (!d.available) return '已经是最新';
   return d.count > 0 ? `有 ${d.count} 个更新` : '网页有新版本';
 }
@@ -38,19 +38,19 @@ export function versionLine(d: UpgradeData): string {
 export function webLine(d: UpgradeData): string {
   const w = d.web;
   if (!w || (!d.available && !d.running)) return '';
-  if (w.manual) return '要另外更新（不是部署脚本建的）';
-  if (w.current) return '网页已经是新版，这次不动它';
-  if (w.kind === 'selfhost') return '网页跟着更新：在本机重新构建，要几分钟';
-  if (w.kind === 'miaoda') return '网页跟着更新：重新发布到妙搭，要几分钟';
-  return '网页跟着更新';
+  if (w.manual) return '需手动更新（非自动部署安装）';
+  if (w.current) return '网页已是最新版本，本次无需更新';
+  if (w.kind === 'selfhost') return '网页将同步重新构建（约需几分钟）';
+  if (w.kind === 'miaoda') return '网页将同步重新发布到妙搭（约需几分钟）';
+  return '网页将同步更新';
 }
 
 /** 点「全部更新」前问的那句话：机器人会不会重启、网页会怎样 */
 export function confirmWords(d: UpgradeData): string {
   const parts: string[] = [];
-  if (d.bridge) parts.push('机器人会重启几秒，在跑的任务不中断');
+  if (d.bridge) parts.push('机器人将重启数秒，运行中的任务不会中断');
   const w = d.web;
-  if (w && !w.manual && !w.current) parts.push(`网页会${w.kind === 'selfhost' ? '重新构建' : '重新发布'}，要几分钟，之后刷新页面`);
+  if (w && !w.manual && !w.current) parts.push(`网页将${w.kind === 'selfhost' ? '重新构建' : '重新发布'}（约需几分钟），完成后刷新页面`);
   return parts.length ? `${parts.join('；')}。` : '';
 }
 
@@ -62,10 +62,10 @@ export const blockedLine = (d: UpgradeData): string => noPaths(d.blocked);
 
 /** 「全部更新」能不能点；不能点时 why 是原因（按钮的悬停提示，页面上不再写一遍） */
 export function runState(d: UpgradeData): { ok: boolean; why: string } {
-  if (d.running) return { ok: false, why: '正在更新，等它做完' };
+  if (d.running) return { ok: false, why: '正在更新中' };
   if (d.checking) return { ok: false, why: '正在检查更新' };
   if (d.blocked) return { ok: false, why: blockedLine(d) };
-  if (!d.available) return { ok: false, why: d.checked_at ? '已经是最新' : '先检查更新' };
+  if (!d.available) return { ok: false, why: d.checked_at ? '已经是最新' : '请先检查更新' };
   return { ok: true, why: '' };
 }
 
@@ -82,7 +82,7 @@ export const checkedLine = (d: UpgradeData, now: number): string => (d.checked_a
 export function lastLine(d: UpgradeData, now: number): { text: string; bad: boolean } | null {
   const l = d.last;
   if (!l) return null;
-  const head: string = l.state === 'done' ? '上次更新好了' : l.state === 'partial' ? '上次只更新了机器人，网页没更新上' : '上次没更新成';
+  const head: string = l.state === 'done' ? '上次更新成功' : l.state === 'partial' ? '上次仅更新了机器人，网页未更新' : '上次更新失败';
   const when: string = l.at ? `（${ago(l.at, now)}）` : '';
   const msg: string = l.message.trim();
   return { text: `${head}${when}${msg ? `：${msg}` : ''}`, bad: l.state !== 'done' };

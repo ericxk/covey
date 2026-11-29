@@ -82,13 +82,13 @@ test('“自动”那一行：在动的话题第几步、没在动的写最近�
     },
     [running, ended],
   );
-  assert.equal(b.actions[0].auto, 'T91 在做 第 2/5 步 · 还没满足 c11');
-  assert.equal(b.actions[1].auto, '最近 T73 20:22 做完 · 还没满足 c9（等你）、c10（卡住）');
-  assert.equal(b.actions[2].auto, '最近 T73 20:22 做完 · 检查表 1 条都满足');
+  assert.equal(b.actions[0].auto, 'T91 在做 第 2/5 步 · 未完成 c11');
+  assert.equal(b.actions[1].auto, '最近 T73 20:22 做完 · 未完成 c9（等你）、c10（卡住）');
+  assert.equal(b.actions[2].auto, '最近 T73 20:22 做完 · 检查表 1 项均已达成');
   const check = brief({ checklist: [item('c9')], actions: [action('a1', { items: ['c9'], topics: ['k73'] })] }, [ended]);
-  assert.equal(check.actions[0].auto, '最近 T73 20:22 做完 · 还没满足 c9 · 话题都结束了，等负责人核对');
+  assert.equal(check.actions[0].auto, '最近 T73 20:22 做完 · 未完成 c9 · 话题已结束，待负责人核对');
   // 昨天的写月-日
-  assert.equal(B.autoLine('check', [], [{ ...ended, updated_at: at('20:22') - 86400 }], new Set(), NOW), '最近 T73 11-24 20:22 做完 · 话题都结束了，等负责人核对');
+  assert.equal(B.autoLine('check', [], [{ ...ended, updated_at: at('20:22') - 86400 }], new Set(), NOW), '最近 T73 11-24 20:22 做完 · 话题已结束，待负责人核对');
 });
 
 test('一个话题挂几个动作：每个动作下面都有它，话题 key、T 号、纯数字都认；也在动作 N 写在行里', () => {
@@ -288,7 +288,7 @@ test('条目：状态词、短标题没有就用标准；等你、卡住、不�
   assert.equal(B.itemKind(item('c1', { gap: '只差主人', waiting_on: '' })), 'next');
   assert.equal(B.itemName(item('c1', { title: '短标题' })), '短标题');
   assert.equal(B.itemName(item('c1')), '标准 c1');
-  assert.deepEqual(Object.values(B.ITEM_WORD), ['满足', '等你', '卡住', '没满足', '不做了']);
+  assert.deepEqual(Object.values(B.ITEM_WORD), ['已达成', '等你', '卡住', '未完成', '不做了']);
   assert.equal(B.fitText('部署和测试流程', 8), '部署和测…');
   assert.equal(B.fitText('abc', 8), 'abc');
 });
@@ -389,7 +389,7 @@ test('专项页（T971 第二期，B3 加「记忆」）：「简报」（默认
   const list = src('ProjectsPage.tsx');
   assert.match(list, /briefOf\(p, snap, now\)/u);
   assert.match(list, /<BriefBlock b=\{brief\} base=\{base\} \/>/u);
-  assert.match(list, /负责人还没写背景和动作/u);
+  assert.match(list, /暂无简报/u);
 });
 
 test('/report 跳回简报的复盘 · 时间轴（时间轴直接在简报里了）；页签只亮当前的；手机头部返回去专项列表', () => {

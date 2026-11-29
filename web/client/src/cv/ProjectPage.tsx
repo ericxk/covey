@@ -50,7 +50,7 @@ const HaltBar: React.FC<{ p: SnapshotProject }> = ({ p }) => {
   return (
     <div className="pj-halt" role="status">
       <span className="pj-hw">{haltWords(p)}</span>
-      <span className="pj-hn">{op.line || `停住时负责人不会被叫醒；点「继续」让专项接着做${/token/iu.test(p.status_reason) ? '，token 从现在重新算' : ''}`}</span>
+      <span className="pj-hn">{op.line || `已暂停，负责人不会继续推进${/token/iu.test(p.status_reason) ? '；继续后 token 重新计数' : ''}`}</span>
       {op.phase === 'done' ? null : (
         <button type="button" className="btn sm pri" disabled={op.busy} onClick={() => void op.run({ op_id: newOpId(), kind: 'reopen', project_key: p.key, payload: {} })}>
           <Play /> 继续
@@ -132,7 +132,7 @@ const ProjectPage: React.FC = () => {
         right={
           desktop ? (
             <>
-              {p.counts.running ? <span className="t2" style={{ fontSize: 12 }}>{p.counts.running} 在做</span> : null}
+              {p.counts.running ? <span className="t2 short" style={{ fontSize: 12 }}>{p.counts.running} 在做</span> : null}
               {started ? <span className="tag t">{started}</span> : null}
               <span style={{ width: 12 }} />
               <ProjectTabs base={base} view={view} />
@@ -166,18 +166,12 @@ const ProjectPage: React.FC = () => {
               who="负责人"
               room={{ lead: { key: lead.key, project: p.key } }}
               head={
-                // 会话体检（v47）的胶囊在这句的右边：负责人的会话离新开还有多远
                 <div className="rm-lead-head">
-                  {desktop ? (
-                    <p className="t3 rm-lead-note">大厅里和这位负责人有关的部分；在这里说的话交给它，和在 <Link to="/butler">大厅</Link> 里 @ 它一样。</p>
-                  ) : (
-                    // 手机上这句常驻在对话上面，两行太占地方：只留一行
-                    <p className="t3 rm-lead-note">这里说的话交给负责人，和在 <Link to="/butler">大厅</Link> 里 @ 它一样</p>
-                  )}
+                  <Link className="t3 rm-lead-note" to="/butler">前往大厅 ›</Link>
                   <SessionChip topic={lead} />
                 </div>
               }
-              placeholder={desktop ? '对负责人说一句，它会协调这个专项' : '对负责人说一句'}
+              placeholder="对负责人说…"
             />
             {desktop ? <PaneHandle spec={PROJECT_RAIL} /> : null}
             {desktop ? <ProjectRail p={p} topics={topics} /> : null}

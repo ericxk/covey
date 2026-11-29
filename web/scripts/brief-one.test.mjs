@@ -36,8 +36,8 @@ test('在你手上：负责人标的等你（挂一个话题就带去那个话�
   }, ts, [{ token: 'q31', topic_key: 'k31', state: 'open', asked_at: NOW - H, questions: [{ id: 'a', question: '按周还是按月？' }] }]);
   assert.deepEqual(o.you.map((r) => [r.kind, r.what, r.topic?.key]), [
     ['item', '去 T24 定先上哪个池', 'k24'],
-    ['stopped', '停住了，看一眼接着做还是放下', 'k27'],
-    ['topic', '定一下：按周还是按月？', 'k31'],
+    ['stopped', '已停住，待决定继续或结束', 'k27'],
+    ['topic', '要你定：按周还是按月？', 'k31'],
   ]);
   assert.equal(o.you[0].where, '动作「新模型上线」');
   assert.deepEqual([o.hold, o.holdWords], ['you', '等你 3']);
@@ -46,10 +46,10 @@ test('在你手上：负责人标的等你（挂一个话题就带去那个话�
 test('在负责人手上：动作的话题都结束了、条目没满足（待核对），挂多久从最后一个话题结束算；没人在跑也没收尾也算一件', () => {
   const ts = [topic('k18', 18, 'done', { updated_at: NOW - 31 * H })];
   const o = build({ checklist: [item('c7', { topic: 'k18' })], actions: [action('a5', { title: '值守接回', items: ['c7'], topics: ['k18'] })] }, ts);
-  assert.deepEqual(o.lead.map((r) => [r.what, r.since]), [['「值守接回」话题都做完了，等负责人核对收口', NOW - 31 * H]]);
+  assert.deepEqual(o.lead.map((r) => [r.what, r.since]), [['「值守接回」话题已结束，待负责人核对', NOW - 31 * H]]);
   assert.deepEqual([o.hold, o.holdWords], ['lead', '待核对 1']);
   const idle = build({ checklist: [item('c1')], actions: [action('a1', { items: ['c1'] })] }, [topic('k1', 1, 'done')]);
-  assert.deepEqual(idle.lead.map((r) => [r.key, r.what]), [['stall', '没有话题在跑，也没收尾']]);
+  assert.deepEqual(idle.lead.map((r) => [r.key, r.what]), [['stall', '没有在做的话题，也未收尾']]);
 });
 
 test('在跑：比自己平均慢很多的（这一步 ≥ 平均每步 3 倍且 ≥ 10 分钟）排前、标出来；其余按编号大的在前', () => {
@@ -60,7 +60,7 @@ test('在跑：比自己平均慢很多的（这一步 ≥ 平均每步 3 倍且
   ];
   const o = build({}, ts);
   assert.deepEqual(o.run.map((r) => [r.topic.number, r.slow]), [[32, true], [33, false], [31, false]]);
-  assert.deepEqual([o.hold, o.holdWords], ['run', '3 在跑']);
+  assert.deepEqual([o.hold, o.holdWords], ['run', '3 在做']);
 });
 
 test('进展：没做完的按 等你 → 待核对 → 在做 → 将要做 排，做完的另放', () => {
@@ -87,7 +87,7 @@ test('页面：电脑右栏的负责人小面板能直接发（useSay），手�
   const src = readFileSync(join(CV, 'ProjectBriefOne.tsx'), 'utf8');
   assert.match(src, /const say = useSay\(lead\.key\)/u);
   assert.match(src, /say\(text, lastSeq\)/u);
-  assert.match(src, /最久挂了/u);
+  assert.match(src, /最长等待/u);
   assert.match(src, /个比平时慢/u);
   assert.match(src, /to=\{`\$\{base\}\/rail`\}>规矩、资料和文件 ›/u);
   // 复盘 · 时间轴直接在简报主栏里、进展下面（电脑上右栏负责人面板一路跟着），只画一处，时间用简报的 30 秒一跳；
@@ -102,9 +102,9 @@ test('页面：电脑右栏的负责人小面板能直接发（useSay），手�
   assert.match(src, /setPref\('bo\.view', v\)/u);
   assert.doesNotMatch(src, /RetroStrip|\/report`/u);
   // 在你手上、在负责人手上、在跑：是 0 就不画卡片（顶上那行有数）
-  assert.match(src, /\{o\.you\.length \? <Block title="在你手上"/u);
-  assert.match(src, /\{o\.lead\.length \? <Block title="在负责人手上"/u);
-  assert.match(src, /\{o\.run\.length \? <Block title="在跑"/u);
+  assert.match(src, /\{o\.you\.length \? <Block title="等你处理"/u);
+  assert.match(src, /\{o\.lead\.length \? <Block title="待负责人核对"/u);
+  assert.match(src, /\{o\.run\.length \? <Block title="在做"/u);
   assert.doesNotMatch(src, /bo-band/u);
 });
 
@@ -123,7 +123,7 @@ test('停住了跟看板走：开着看板时只认 board=stopped（几天前停
   assert.deepEqual(o.you.map((r) => [r.kind, r.topic?.key]), [['stopped', 'k3'], ['stopped', 'k4'], ['stopped', 'k6']]);
   assert.equal(o.holdWords, '等你 3');
   const none = build({}, [topic('k1', 1, 'stopped', { board: '', updated_at: NOW - 5 * D }), topic('k2', 2, 'running', { board: 'running' })]);
-  assert.deepEqual([none.you.length, none.hold, none.holdWords], [0, 'run', '1 在跑']);
+  assert.deepEqual([none.you.length, none.hold, none.holdWords], [0, 'run', '1 在做']);
 });
 
 test('状态词和侧栏一个口径：看板已不挂的旧停住写“已停止”，看板上挂着的写“停住了”', () => {
@@ -158,19 +158,19 @@ function linked({ c1 = 'open', c2 = 'open' } = {}) {
 }
 const NO_IDS = /\b[ca]\d+\b/u;
 
-test('行内因果：前置齐没齐、挡住后面几项，一句人话；没有先后关系、都做完了的不写；在跑的话题前置没齐说“还没满足”', () => {
+test('行内因果：前置齐没齐、挡住后面几项，一句人话；没有先后关系、都做完了的不写；在跑的话题前置没齐说“未满足”', () => {
   const b = linked();
-  assert.equal(K.hintOf(b, ['c2']), '在等「选池子」完成后可开始 · 挡住后面 2 项');
-  assert.equal(K.hintOf(b, ['c2'], true), '前置「选池子」还没满足 · 挡住后面 2 项');
-  assert.equal(K.hintOf(b, ['c3']), '在等「压测」完成后可开始');
+  assert.equal(K.hintOf(b, ['c2']), '等待「选池子」做完 · 挡住后面 2 项');
+  assert.equal(K.hintOf(b, ['c2'], true), '前置「选池子」未满足 · 挡住后面 2 项');
+  assert.equal(K.hintOf(b, ['c3']), '等待「压测」做完');
   assert.equal(K.hintOf(b, ['c1']), '做完将解锁「压测」');
   assert.equal(K.hintOf(b, ['c5']), '');                                       // 没有先后关系：不硬写
   assert.equal(K.hintOf(linked({ c1: 'done' }), ['c2']), '前置已齐 · 挡住后面 2 项');
   assert.equal(K.hintOf(linked({ c1: 'done', c2: 'done' }), ['c2']), '');     // 做完了不再提醒
-  assert.equal(K.topicHint(b, 'k2', true), '前置「选池子」还没满足 · 挡住后面 2 项');
+  assert.equal(K.topicHint(b, 'k2', true), '前置「选池子」未满足 · 挡住后面 2 项');
   const [a1, a2] = b.actions;
   assert.equal(K.actionHint(b, a1), '挡住后面 2 项');                          // 动作里的 c1→c2 不算，只算动作外的 c3、c4
-  assert.equal(K.actionHint(b, a2), '在等「压测」完成后可开始');
+  assert.equal(K.actionHint(b, a2), '等待「压测」做完');
   for (const h of [K.hintOf(b, ['c2']), K.topicHint(b, 'k2'), K.actionHint(b, a1), K.actionHint(b, a2)]) assert.doesNotMatch(h, NO_IDS);
 });
 
@@ -179,7 +179,7 @@ test('上下游抽屉：话题看它交付的条目，上游前置 → 当前交
   const f = K.flowOf(b, { topic: 'k2' });
   assert.equal(f.topic?.key, 'k2');
   assert.deepEqual(f.self.map((x) => x.name), ['压测']);
-  assert.deepEqual(f.up.map((x) => [x.name, x.word, x.topics.map((t) => t.number)]), [['选池子', '没满足', [1]]]);
+  assert.deepEqual(f.up.map((x) => [x.name, x.word, x.topics.map((t) => t.number)]), [['选池子', '未完成', [1]]]);
   assert.deepEqual(f.down.map((x) => x.name), ['上线', '值守接回']);
   assert.deepEqual([f.upMore, f.downMore], [0, 0]);
   assert.deepEqual(f.acts.map((a) => [a.title, a.word]), [['部署', '在做']]);
@@ -229,7 +229,7 @@ test('页面：进展有「列表 | 脉络」切换、默认列表；点 T 号�
   assert.match(flow, /e\.key === 'Escape'/u);
   assert.match(flow, /className="bf-scrim" onClick=\{onClose\}/u);
   assert.match(flow, />打开话题<\/Link>/u);
-  assert.match(flow, /<h4>上游前置<\/h4>[\s\S]*<h4>当前交付<\/h4>[\s\S]*<h4>下游解锁<\/h4>/u);
+  assert.match(flow, /<h4>前置依赖<\/h4>[\s\S]*<h4>当前目标<\/h4>[\s\S]*<h4>后续影响<\/h4>/u);
   assert.doesNotMatch(flow, /GBOX|graphOf|width=\{/u);
   // 压暗的条目底色不透明（盖住后面的连线），只淡化字和边框（主人看到压暗的条目透出后面的线）
   const css = readFileSync(join(CV, 'briefone.css'), 'utf8');
@@ -268,7 +268,7 @@ test('条目状态：卡住、等你、在跑、在等前置、待核对、可�
     it('c4', ['c9']), it('c5', [], { topic: 'k2' }), it('c6'), it('c7', [], { state: 'done' }), it('c8', [], { state: 'dropped' }), it('c9'),
   ], [], ts);
   assert.deepEqual(['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8'].map((c) => K.itemState(b, c)), ['stop', 'wait', 'run', 'later', 'check', 'ready', 'done', 'gone']);
-  assert.deepEqual(['c1', 'c4', 'c6'].map((c) => K.STATE_WORD[K.itemState(b, c)]), ['卡住', '在等前置', '可以开始']);
+  assert.deepEqual(['c1', 'c4', 'c6'].map((c) => K.STATE_WORD[K.itemState(b, c)]), ['卡住', '等待前置', '可开始']);
 });
 
 test('关系一句：前置齐没齐、做完解锁谁或挡住后面几项；没有前置写没有前置；只写条目名，不露编号', () => {
@@ -317,7 +317,7 @@ test('页面：脉络默认前沿（做完小点轨 + 全景 › + 前沿卡片 
   assert.match(flow, /export const CompactMap: React\.FC/u);
   assert.match(flow, /const \[pan, setPan\] = useState<boolean>\(false\);/u);
   assert.match(flow, /pan \? <CompactMap \{\.\.\.props\} onBack=\{\(\) => setPan\(false\)\} \/> : <FrontierView \{\.\.\.props\} onPan=\{\(\) => setPan\(true\)\} \/>/u);
-  for (const w of ['✓ 做完 {done.length}/{b.ctx.items.size}', '>全景 ›</button>', '前沿 · {front.length} 项能动或卡着', '↓ 接下来', '再往后还有 {fr.later.length} 项', '‹ 回到前沿', '完成标准：']) assert.ok(flow.includes(w), w);
+  for (const w of ['✓ 做完 {done.length}/{b.ctx.items.size}', '>全部依赖 ›</button>', '当前重点 · {front.length} 项', '↓ 接下来', '后续 {fr.later.length} 项', '‹ 返回重点', '完成标准：']) assert.ok(flow.includes(w), w);
   assert.equal((flow.match(/useChain\(b, picked\)/gu) || []).length, 2);
   assert.doesNotMatch(flow, /useNavigate|searchParams|location\.search/u);  // 全景不进地址
   assert.doesNotMatch(flow, /第 \$\{l\.depth \+ 1\} 步|flowMap\(/u);       // 不再有「第 N 步」独占行

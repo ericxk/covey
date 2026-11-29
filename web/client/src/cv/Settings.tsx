@@ -343,7 +343,11 @@ const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout: string
   const head: string = of('harness')?.text ?? rows[0]?.text ?? '';
   // 管家和负责人的压缩阈值收在它的弹层里（T1001），按钮上写一段“压缩 30 万”
   const compact: SettingsRow | undefined = rows.find((x: SettingsRow) => x.key === 'compact');
-  const rest: string[] = [of('model')?.text ?? '', of('effort')?.text ?? '', compact ? `压缩 ${compact.text}` : ''].filter((t: string) => t.length > 0);
+  const modelText: string = of('model')?.text ?? '';
+  const rawEffort: string = of('effort')?.text ?? '';
+  // 模型与思考预算同为“跟上次一样: …”时，按钮上只保留一次前缀，避免重复
+  const effortText: string = /^跟上次一样[:：]\s*/u.test(modelText) ? rawEffort.replace(/^跟上次一样[:：]\s*/u, '') : rawEffort;
+  const rest: string[] = [modelText, effortText, compact ? `压缩 ${compact.text}` : ''].filter((t: string) => t.length > 0);
   const saving: boolean = rows.some((r: SettingsRow) => ops.st[r.key]?.phase === 'saving');
   const bad: Phase | undefined = rows.map((r: SettingsRow) => ops.st[r.key]).find((x: Phase | undefined) => x?.phase === 'failed' || x?.phase === 'late');
   return (
@@ -399,7 +403,7 @@ const assistNow = (a: NonNullable<SettingsConfigPage['assist']>): string => {
 };
 
 /** 辅助模型名字旁边那一短句：它管哪几件事（只写名字，怎么挑在悬停提示里） */
-const ASSIST_FOR = '分流、整理专项、记忆自己长';
+const ASSIST_FOR = '分流、整理专项、自动记记忆';
 
 /** 「模型」（原「配置」，T1001 改名：设置里不再套一个配置）：谁用哪个模型，一张卡一行一个角色——新话题、子 Agent（只在用
  * Claude Code 时 Covey 才推）、管家和负责人（压缩阈值在它的弹层里）、代答（代答页挪过来，有代答才有）、辅助模型（下面常开
@@ -422,7 +426,7 @@ const ConfigTab: React.FC<{ p: SettingsConfigPage; proxy?: SettingsProxyPage; op
         {p.more.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} hint={p.more_note} />)}
         <RolesItems main={p.main} lead={p.lead} ops={ops} next={inPickerOf(p.next?.main)} />
         {proxyRows.length ? (
-          <Item label="代答" hint="代答话题用的模型：新的联系人马上用，已有的空闲时换过去">
+          <Item label="代答" hint="新联系人立即生效，已有对话空闲时切换">
             <ModelPicker title="代答话题的模型" rows={proxyRows} layout={PROXY_LAYOUT} ops={ops} mk={proxyMk} eff={proxyEff} next={proxy?.next} />
           </Item>
         ) : null}
@@ -484,7 +488,7 @@ const WsItem: React.FC<{ it: SettingsWorkspaceItem; page: SettingsWorkspacePage;
       </div>
       {ask ? (
         <Confirm
-          text="只是不再登记，目录不删"
+          text="仅从列表移除，不会删除本地目录"
           ok="确认移除"
           busy={ops.st[rid]?.phase === 'saving'}
           onOk={() => { setAsk(false); void ops.run(rid, { what: 'workspace_remove', workspace: it.name }); }}
@@ -501,7 +505,7 @@ const WsItem: React.FC<{ it: SettingsWorkspaceItem; page: SettingsWorkspacePage;
               value={text}
               maxLength={page.note_length}
               autoFocus
-              placeholder="写一句它是干什么的"
+              placeholder="简述用途"
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value)}
               onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') setEdit(false); }}
             />
@@ -511,7 +515,7 @@ const WsItem: React.FC<{ it: SettingsWorkspaceItem; page: SettingsWorkspacePage;
           </div>
         ) : (
           <div className="st-use">
-            <span className={it.note ? "st-usev" : "st-faint"}>{it.note ? `用途：${it.note}` : '还没写用途'}</span>
+            <span className={it.note ? "st-usev" : "st-faint"}>{it.note ? `用途：${it.note}` : '未填写用途'}</span>
             <button type="button" className="st-link" disabled={busy} onClick={() => { setText(it.note ?? ''); setEdit(true); }}>改用途</button>
           </div>
         )
@@ -748,14 +752,14 @@ const LoginAction: React.FC<{ p: SettingsProxyPage; ops: Ops; feishu: string; lo
 const LoginQr: React.FC<{ qr: NonNullable<SettingsProxyPage['qr']> }> = ({ qr }) => {
   const now: number = useTick(1000);
   if (qr.state === 'starting') return <div className="st-qr"><span className="st-faint">正在生成二维码…</span></div>;
-  if (qr.state === 'failed') return <div className="st-qr"><span className="st-bad">登录没成：{qr.words || '没有结果'}</span></div>;
+  if (qr.state === 'failed') return <div className="st-qr"><span className="st-bad">登录失败：{qr.words || '未获取到结果'}</span></div>;
   if (qr.state !== 'waiting' || !qr.image) return null;
   return (
     <div className="st-qr">
       <img src={qr.image} alt="代答登录二维码" width={132} height={132} />
       <div>
         <b>用飞书手机端扫码</b>
-        <p className="st-faint">{qr.until ? leftWords(qr.until, now) : ''}{qr.until ? ' · ' : ''}扫完这里自动变成“已登录”</p>
+        <p className="st-faint">{qr.until ? leftWords(qr.until, now) : ''}{qr.until ? ' · ' : ''}扫码后自动更新状态</p>
       </div>
     </div>
   );
@@ -772,7 +776,7 @@ const ProxyTab: React.FC<{ p: SettingsProxyPage; ops: Ops; feishu: string }> = (
         <Item label="代答" desc={proxyLine(p)}><ProxyToggle enabled={p.enabled} ops={ops} /></Item>
         {p.enabled ? (
           <Item label="登录" tone={login === 'out' ? 'warn' : undefined}
-            desc={login === 'ok' ? <><i className="st-dot ok" aria-hidden="true" />已登录</> : login === 'out' ? '未登录，回复发不出去' : '还没检查过'}>
+            desc={login === 'ok' ? <><i className="st-dot ok" aria-hidden="true" />已登录</> : login === 'out' ? '未登录，回复无法发出' : '未检查'}>
             <LoginAction p={p} ops={ops} feishu={feishu} login={login} />
           </Item>
         ) : null}
@@ -784,7 +788,7 @@ const ProxyTab: React.FC<{ p: SettingsProxyPage; ops: Ops; feishu: string }> = (
       <h3 className="st-h">白名单</h3>
       <div className="st-list st-card">
         <ContactAdd ops={ops} />
-        {p.contacts.length ? p.contacts.map((c) => <ContactRow key={c.key} c={c} ops={ops} />) : <div className="st-r st-tr"><span className="st-faint">白名单是空的</span></div>}
+        {p.contacts.length ? p.contacts.map((c) => <ContactRow key={c.key} c={c} ops={ops} />) : <div className="st-r st-tr"><span className="st-faint">暂无白名单成员</span></div>}
       </div>
     </>
   );
@@ -847,13 +851,13 @@ const SearchResults: React.FC<{ found: SearchGroup[]; q: string; ops: Ops; moreN
     return (
       <div className="st-empty">
         <p>没有找到「{q.trim()}」</p>
-        <p className="st-faint">按设置的名字（Harness、模型、免@）、当前值（Opus、关闭）或生效时机（下一轮、马上）搜</p>
+        <p className="st-faint">可按名称、当前值或生效时机搜索</p>
       </div>
     );
   }
   return (
     <>
-      <p className="st-found">找到 {n} 项，改了马上保存；清空搜索回到原来的页</p>
+      <p className="st-found">找到 {n} 项，修改即自动保存</p>
       {found.map((g: SearchGroup) => <FoundGroup key={g.id} g={g} ops={ops} moreNote={moreNote} />)}
     </>
   );
@@ -903,7 +907,7 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops }> = ({ data, t
   const page = (data as unknown as Record<string, unknown>)[tab];
   const f: string = data.feishu;
   if (isErr(page)) return <ErrorPage error={page.error} />;
-  if (!page) return <ErrorPage error="这一页 Covey 还没推过来" />;
+  if (!page) return <ErrorPage error="暂无此页配置数据" />;
   switch (tab) {
     case 'config': return <ConfigTab p={page as SettingsConfigPage} proxy={isProxyPage(data.proxy) ? data.proxy : undefined} ops={ops} />;
     case 'topic': return <TopicTab p={page as SettingsTopicPage} ops={ops} />;
@@ -911,7 +915,7 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops }> = ({ data, t
     case 'workspace': return <WorkspaceTab p={page as SettingsWorkspacePage} ops={ops} />;
     case 'groups': return <GroupsTab p={page as SettingsGroupsPage} ops={ops} />;
     case 'proxy': return <ProxyTab p={page as SettingsProxyPage} ops={ops} feishu={f} />;
-    default: return <ErrorPage error="这一页网页还不会画" />;
+    default: return <ErrorPage error="暂不支持显示此页面" />;
   }
 };
 
@@ -980,9 +984,9 @@ const SettingsPage: React.FC = () => {
                       className={({ isActive }) => ['st-nv', isActive && !searching ? 'on' : '', searching && !counts[t.key] ? 'dim' : ''].filter(Boolean).join(' ')}>
                       <span className="st-nv-t">{t.label}</span>
                       {searching && counts[t.key] ? <span className="st-tabn">{counts[t.key]}</span> : null}
-                      {t.key === MEMORY_TAB.key && pending && !searching ? <em className="a-badge wait" title={`待审核 ${pending} 条：要你定记不记`} data-testid="settings-memory-pending">{pending}</em> : null}
+                      {t.key === MEMORY_TAB.key && pending && !searching ? <em className="a-badge wait" title={`有 ${pending} 条记忆待审核`} data-testid="settings-memory-pending">{pending}</em> : null}
                       {t.key === UPGRADE_TAB.key && mark ? <i className="up-tabdot" aria-label="有新版本" /> : null}
-                      {t.key === QUOTA_TAB.key && qMark ? <i className="q-tabdot" aria-label="有号要处理" /> : null}
+                      {t.key === QUOTA_TAB.key && qMark ? <i className="q-tabdot" aria-label="有账号待处理" /> : null}
                     </NavLink>
                   ))}
                 </nav>
@@ -1010,7 +1014,7 @@ const SettingsPage: React.FC = () => {
             </>
           ) : (
             <div className="st-empty">
-              <p>Covey 还没推送设置（需要部署新版 Covey）</p>
+              <p>尚未同步设置数据，请确认服务已升级并运行</p>
             </div>
           )}
         </div>

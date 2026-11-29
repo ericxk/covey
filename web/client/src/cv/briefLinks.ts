@@ -47,7 +47,7 @@ export function hintOf(b: Brief, ids: readonly string[], doing = false): string 
   if (ups.length) {
     const wait: string[] = ups.filter((x: string) => !met(b, x));
     const more: string = wait.length > 1 ? ` 等 ${wait.length} 项` : '';
-    parts.push(!wait.length ? '前置已齐' : doing ? `前置${quoteItem(b, wait[0])}${more}还没满足` : `在等${quoteItem(b, wait[0])}${more}完成后可开始`);
+    parts.push(!wait.length ? '前置已齐' : doing ? `前置${quoteItem(b, wait[0])}${more}未满足` : `等待${quoteItem(b, wait[0])}${more}做完`);
   }
   const blocked: string[] = downs.filter((x: string) => !met(b, x));
   if (blocked.length) parts.push(blocked.length === 1 ? `做完将解锁${quoteItem(b, blocked[0])}` : `挡住后面 ${blocked.length} 项`);
@@ -238,7 +238,7 @@ export function frontierOf(b: Brief): Frontier {
 
 /** 一个条目现在怎样：卡住 → 等你 → 在跑（挂的话题里有在跑的）→ 在等前置 → 待核对（挂过话题、话题都结束了）→ 可以开始（还没话题）；做完、不做了 */
 export type ItemState = 'stop' | 'wait' | 'run' | 'later' | 'check' | 'ready' | 'done' | 'gone';
-export const STATE_WORD: Record<ItemState, string> = { stop: '卡住', wait: '等你', run: '在跑', later: '在等前置', check: '待核对', ready: '可以开始', done: '做完', gone: '不做了' };
+export const STATE_WORD: Record<ItemState, string> = { stop: '卡住', wait: '等你', run: '在做', later: '等待前置', check: '待核对', ready: '可开始', done: '做完', gone: '不做了' };
 /** 前沿卡片的先后：等你、卡住、在跑、待核对、可以开始 */
 export const STATE_RANK: Record<ItemState, number> = { wait: 0, stop: 1, run: 2, check: 3, ready: 4, later: 5, done: 6, gone: 7 };
 export function itemState(b: Brief, id: string): ItemState {

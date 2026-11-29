@@ -919,7 +919,7 @@ class AskCardTest(CardCase):
         self.assertEqual(self.record()["state"], "paused")
         self.assertTrue(self.claude.controls.project_ask(self.lead_ctx, self.event("continue")))
         self.assertTrue(self.claude.controls.project_ask(self.lead_ctx, self.event("stop")))
-        self.assertIn("已经做过了", self.said())
+        self.assertIn("已处理", self.said())
         self.assertEqual(self.record()["state"], "active")
 
     def test_a_click_for_another_topic_or_a_project_not_there_is_refused(self):

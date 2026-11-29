@@ -115,8 +115,8 @@ RECOVER_PREFIX = "recover-"
 # 收尾 from the page on a project that is on (no pause put to the owner): the lead's ``owner_choice`` receipt, as the pause card's.
 WEB_FINISH = ("主人在网页上选了收尾：这个专项不再开新的话题。请总结做完了什么、还有什么没做完，用 project_note 标 report 告诉主人，"
               "然后调 project_finish（还有话题在做时它会拒绝，等它们结束再收尾）。")
-RECOVER_DONE = {failure.DIAGNOSE: "已开一轮只读排查：看看这一轮为什么没成功，不改文件、不重跑",
-                failure.SPLIT: "已开始拆小再试：把这件事拆成更小的几步重新做"}
+RECOVER_DONE = {failure.DIAGNOSE: "已开始只读排查，定位失败原因（不修改文件、不重跑任务）",
+                failure.SPLIT: "已开始拆小步骤重试"}
 
 
 class Ops:
@@ -178,7 +178,7 @@ class Ops:
             return FAILED, str(exc)
         except Exception as exc:  # noqa: BLE001 - the page is told, the Bridge goes on
             self.runtime.log(f"web op {kind} failed: {type(exc).__name__}")
-            return FAILED, f"执行出错：{type(exc).__name__}"
+            return FAILED, "操作执行异常，请稍后重试"
 
     def topic(self, state, chat, key):
         """(app, ctx) of the owner's topic ``key``; ValueError when it is not one (unknown, another chat's, retired, the butler's).
@@ -286,7 +286,7 @@ class Ops:
         if not turn_source.enabled():
             raise ValueError(collab_checks.OFF)
         if self.collab is None:
-            raise ValueError("这个 Bridge 没有协作部件")
+            raise ValueError("当前服务未启用协作功能")
         return self.collab
 
     def collab_ctx(self, state, chat, topic=""):
@@ -788,7 +788,7 @@ class Ops:
                                                 PREFIX + str(row.get("op_id") or ""), by="project")
         except ValueError:  # No lead topic to stop from (gone): the project is 停住 all the same.
             pass
-        return f"已停住专项「{name}」，已请 {stopped} 个任务停下（在跑的命令可能要过一会儿才停）。要继续，点「继续」"
+        return f"已停止专项「{name}」，正在停止 {stopped} 个相关任务。如需恢复，请点击「继续」"
 
     def project_finish(self, state, chat, row, payload) -> str:
         """收尾 of a project from the page: the owner's choice of 收尾 its lead acts on, as on the pause card (``answer_pause`` and the
@@ -857,17 +857,17 @@ class Ops:
             raise ValueError("upgrade 的 action 只能是 check 或 run")
         upgrader = self.self_upgrade
         if upgrader is None or not upgrader.on():
-            raise ValueError("这台 Covey 没配网页上升级：在终端里按安装说明升级")
+            raise ValueError("当前环境未配置网页更新，请在终端按文档升级")
         if action == "run":
             return upgrader.start(row.get("op_id") or "")
         status = upgrader.check()
         if status.get("error"):
-            raise ValueError(f"没查成：{self_upgrade.no_paths(status['error'])}")
+            raise ValueError(f"检查更新失败：{self_upgrade.no_paths(status['error'])}")
         if status.get("blocked"):
-            return "已检查：现在不能更新"  # Why is on the page once, in the item's blocked.
+            return "已检查：暂不可更新"  # Why is on the page once, in the item's blocked.
         count = status.get("count") or 0
         if self_upgrade.available(status):
-            return f"已检查：有 {count} 个更新" if count else "已检查：网页要更新到和 Bridge 同一版"
+            return f"已检查：发现 {count} 个更新" if count else "已检查：网页端有新版本待同步"
         return "已检查：已经是最新"
 
     def quota_refresh(self, state, chat, row, payload) -> str:
@@ -879,10 +879,10 @@ class Ops:
         if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
             raise ValueError("只有主人能刷新额度")
         if not quota_watch.wanted():
-            raise ValueError("没有可读的额度来源（COVEY_QUOTA 关着，或没有配来源）")
+            raise ValueError("未配置可用的额度来源")
         refresher = self.quota_refresher
         if refresher is None:
-            raise ValueError("Covey 还不知道状态目录")
+            raise ValueError("服务尚未初始化状态目录")
         return refresher.ask()
 
     def memory_edit(self, state, chat, row, payload) -> str:
@@ -890,7 +890,7 @@ class Ops:
         (app/web_memory.py edit_v43), the operation's id the change's undo token (the receipt says so in the log the page reads).
         An older page's 记忆 tab (v37, no ``v``) is refused: it only read since T908 M3b."""
         if not web_memory.enabled():
-            raise ValueError("记忆没开（COVEY_MEMORY）")
+            raise ValueError("记忆功能未开启")
         if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
             raise ValueError("只有主人能改记忆")
         if payload.get("v") != web_memory.V43:

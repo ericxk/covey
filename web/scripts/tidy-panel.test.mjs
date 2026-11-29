@@ -64,17 +64,17 @@ test('一行的字：要你定的说条数和第一条；都定好了说“等 N
   const asking = T.panelWords(T.look(D([P('a', 'open'), P('b', 'open'), P('c', 'failed')])));
   assert.deepEqual(asking, { state: '要你定 2 条', head: '拆出新专项「a」', more: '', count: '', run: '', failed: '', fail: '' });
   const settled = T.panelWords(T.look(D([P('a', 'done'), P('b', 'declined'), P('c', 'failed')], { done: 2, total: 5 })));
-  assert.deepEqual(settled, { state: '都定好了', head: '拆出新专项「a」', more: '等 3 条', count: '3 条', run: '正在整理（2/5）', failed: '1 条没做成', fail: '' });
+  assert.deepEqual(settled, { state: '已处理', head: '拆出新专项「a」', more: '等 3 条', count: '3 条', run: '正在整理（2/5）', failed: '1 条失败', fail: '' });
   assert.equal(T.panelWords(T.look(D([P('a', 'done')]))).more, '');
 });
 
 test('定好的一行末尾的结果词：照办了按种类说，没做成是红的', () => {
-  assert.deepEqual(T.outcome({ kind: 'split', state: 'done' }), { word: '已拆出', tone: 'ok' });
-  assert.deepEqual(T.outcome({ kind: 'create', state: 'done' }), { word: '已建', tone: 'ok' });
+  assert.deepEqual(T.outcome({ kind: 'split', state: 'done' }), { word: '已拆分', tone: 'ok' });
+  assert.deepEqual(T.outcome({ kind: 'create', state: 'done' }), { word: '已新建', tone: 'ok' });
   assert.deepEqual(T.outcome({ kind: 'leave', state: 'done' }), { word: '已移出', tone: 'ok' });
-  assert.deepEqual(T.outcome({ kind: 'split', state: 'failed' }), { word: '没做成', tone: 'bad' });
+  assert.deepEqual(T.outcome({ kind: 'split', state: 'failed' }), { word: '出错', tone: 'bad' });
   assert.deepEqual(T.outcome({ kind: 'create', state: 'declined' }), { word: '不用', tone: 'off' });
-  assert.deepEqual(T.outcome({ kind: 'create', state: 'expired' }), { word: '已过时', tone: 'off' });
+  assert.deepEqual(T.outcome({ kind: 'create', state: 'expired' }), { word: '已过期', tone: 'off' });
   assert.deepEqual(T.outcome({ kind: 'create', state: 'never' }), { word: '不再提议', tone: 'off' });
 });
 
@@ -83,9 +83,9 @@ test('T884 最近一次没整理成：没有建议也画原因，「知道了」
   const l = T.look(D([], null, bad));
   assert.equal(T.shown(l, []), true);
   assert.equal(T.dismissible(l), true);
-  assert.equal(T.failWords(T.failedRun(l)), '这次没整理成：Codex 登录失效或没有权限');
+  assert.equal(T.failWords(T.failedRun(l)), '整理失败：Codex 登录失效或没有权限');
   assert.equal(T.wantsSettings(T.failedRun(l)), true);
-  assert.equal(T.panelWords(l).state, '没整理成');
+  assert.equal(T.panelWords(l).state, '整理失败');
   const gone = T.remember(l, []);
   assert.equal(T.shown(l, gone), false);
   assert.equal(T.shown(T.look(D([], null, { ...bad, run: 'r2' })), gone), true, '又一次没整理成');
@@ -95,10 +95,10 @@ test('T884 最近一次没整理成：没有建议也画原因，「知道了」
 
 test('T884 过一会儿真能好的才说再试，不给「去设置」；选了不用模型说去设置选一个', () => {
   const late = T.look(D([], null, RUN('failed', { why: 'Codex 判断超时了', why_code: 'timeout', retry: true })));
-  assert.equal(T.nextWords(T.failedRun(late)), '可以过一会儿再试。');
+  assert.equal(T.nextWords(T.failedRun(late)), '请稍后重试。');
   assert.equal(T.wantsSettings(T.failedRun(late)), false);
   const none = T.look(D([], null, RUN('failed', { why: '辅助模型选了不用模型', why_code: 'none' })));
-  assert.match(T.nextWords(T.failedRun(none)), /选一个辅助模型/);
+  assert.match(T.nextWords(T.failedRun(none)), /选择辅助模型/);
 });
 
 test('T884 正在整理：读到哪个话题、读了几个，进度条的比例；没在整理时不算没整理成', () => {
@@ -116,6 +116,6 @@ test('T884 正在整理：读到哪个话题、读了几个，进度条的比例
 
 test('T884 有建议时最近一次没整理成：收成一行也写原因', () => {
   const l = T.look(D([P('a', 'done')], null, RUN('failed', { why: 'Claude Code 被官方内容安全拦了' })));
-  assert.equal(T.panelWords(l).fail, '这次没整理成：Claude Code 被官方内容安全拦了');
+  assert.equal(T.panelWords(l).fail, '整理失败：Claude Code 被官方内容安全拦了');
   assert.equal(T.shown(l, []), true);
 });

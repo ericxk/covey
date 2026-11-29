@@ -254,20 +254,20 @@ def answer_rows(record) -> list:
 # What the page is told when it answers a question that no longer waits (app/web_ops.py answer): who closed it, how, and what
 # the owner can do now. ``closed``'s ``closed_by`` picks the line; {at} is when, {answer} what was answered.
 SETTLED_WORDS = {
-    "owner": "这题你已经{where}答过了（{at}）：{answer}。这次没有再交给任务；要改主意，在这个话题里直接说一句。",
-    "feedback": "这题你已经{where}发过补充说明（{at}），题目算没答。还要说什么，在这个话题里直接说一句。",
-    "skipped": "这题你已经{where}选了不回答（{at}）。要接着说，在这个话题里直接说一句。",
-    "set_aside": "这组题你已经{where}点了先不管（{at}），每题记为不回答。要回答，先点撤销再答；或在这个话题里直接说一句。",
-    "lead": "专项负责人已经替你答了（{at}）：{answer}。不对的话，在专项卡的分流记录里点「不对」，或在这个话题里直接说一句改过来。",
-    "superseded": "这组问题已经收起：话题后来又问了新的问题（{at}）。请答新的那组。",
-    "stale": "这题放了太久，已被每日维护关掉（{at}）。要继续，在这个话题里直接说一句。",
-    "switched": "话题换了配置，这题作废了（{at}）。直接在话题里回复新模型就行。",
-    "rewound": "这一轮已经回退，这题作废了（{at}）。要接着做，在话题里重新说一句。",
-    "lead_stop": "负责人按你的意思停了这个话题，这题作废了（{at}）。要接着做，在话题里说一句。",
-    "web_stop": "你在网页上停了这个话题，这题作废了（{at}）。要接着做，在话题里说一句。",
-    "cancelled": "这题的任务已经停了或撤回了问题，这题作废了（{at}）。要接着做，在话题里重新说一句。",
+    "owner": "此题你已{where}回答过（{at}）：{answer}。本次未重复提交；如需调整，请直接在本话题发送消息。",
+    "feedback": "此题你已{where}发送过补充说明（{at}），原题已跳过。如需继续，请直接在本话题发送消息。",
+    "skipped": "此题你已{where}选择不回答（{at}）。如需继续，请直接在本话题发送消息。",
+    "set_aside": "这组问题你已{where}选择暂不处理（{at}）。如需回答，请先点击撤销，或直接在本话题发送消息。",
+    "lead": "专项负责人已代答（{at}）：{answer}。如需修改，请直接在本话题发送消息。",
+    "superseded": "这组问题已收起：话题已提出新问题（{at}），请回答最新一组。",
+    "stale": "此题已超时自动关闭（{at}）。如需继续，请直接在本话题发送消息。",
+    "switched": "话题已更换配置，此题已作废（{at}）。请直接在本话题向新模型发送消息。",
+    "rewound": "该轮已回退，此题已作废（{at}）。如需继续，请在本话题重新发送消息。",
+    "lead_stop": "负责人已按要求停止本话题，此题已作废（{at}）。如需继续，请在本话题发送消息。",
+    "web_stop": "你已在网页端停止本话题，此题已作废（{at}）。如需继续，请在本话题发送消息。",
+    "cancelled": "任务已停止或已撤回问题，此题已作废（{at}）。如需继续，请在本话题重新发送消息。",
 }
-SAVING_WORDS = "你的回答已经保存，正在交给任务；这次没有重复发送，稍等看话题里的结果。"
+SAVING_WORDS = "回答已提交并正在交付任务，请勿重复发送，稍候查看话题进展。"
 WEB_EVENT = web_sync.PREFIX  # A question record's answer_event starts so for an answer the web page sent (app/web_ops.py).
 
 

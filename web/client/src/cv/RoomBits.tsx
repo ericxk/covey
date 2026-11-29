@@ -77,7 +77,7 @@ export const RouteChip: React.FC<{
         data-testid="route-chip"
       >
         {router ? (
-          <>由管家归口</>
+          <>由管家分派</>
         ) : (
           <>
             <Handshake />由 {owner ? <Who info={owner} /> : null}{here && plan.owner === here ? '（这个话题）' : ''} 汇总
@@ -87,14 +87,14 @@ export const RouteChip: React.FC<{
       </button>
       {open ? (
         <span className="rm-menu rc-menu" role="menu" aria-label="换一位汇总">
-          {router ? <span className="rc-h t3">管家先找出这件事归谁；也可以指定其中一位</span> : null}
+          {router ? <span className="rc-h t3">由管家分派负责人，也可直接指定</span> : null}
           {!router && owner ? <span className="rc-cur" role="menuitem" aria-disabled="true"><Check /><Who info={owner} /><span className="t3">{here && plan.owner === here ? '这个话题' : '汇总方'}</span></span> : null}
           {plan.choices.map((k: string) => (
             <button type="button" role="menuitem" key={k} onClick={() => { onIntegrator(k); close(); }} data-testid="change-integrator-pick">
               <span className="rc-gap" />由 <Who info={info(k)} /> 汇总
             </button>
           ))}
-          {chosen ? <button type="button" role="menuitem" onClick={() => { onIntegrator(null); close(); }}><span className="t3">用默认的那位</span></button> : null}
+          {chosen ? <button type="button" role="menuitem" onClick={() => { onIntegrator(null); close(); }}><span className="t3">恢复默认</span></button> : null}
         </span>
       ) : null}
     </span>
@@ -136,7 +136,7 @@ export const RouteTop: React.FC<{
             {c.role === TOPIC ? <span className="rm-ptitle">{c.title}</span> : <span className="rm-ptitle" />}
             {c.role === TOPIC && c.state ? <span className="rm-pstate">{c.state}</span> : c.dim ? <span className="t3">收起了</span> : null}
           </button>
-        )) : <span className="t3 rm-none">没找到：管家、负责人按名字，话题按 T 号或标题找</span>}
+        )) : <span className="t3 rm-none">未找到匹配成员或话题</span>}
       </div>
     ) : null}
     {quote ? (
@@ -150,7 +150,7 @@ export const RouteTop: React.FC<{
       </div>
     ) : null}
     {onInvite && !hasPicks && !found && !quote ? (
-      <button type="button" className="rm-invite" onClick={onInvite} title="请别的话题、负责人或管家一起看，这个话题汇总" data-testid="invite">
+      <button type="button" className="rm-invite" onClick={onInvite} title="邀请其他成员或话题协作" data-testid="invite">
         <UserPlus />请人一起看
       </button>
     ) : null}
@@ -184,12 +184,12 @@ export const RelayTurn: React.FC<{ t: RoomTurn; topic: SnapshotTopic | undefined
         {open ? <ChevronDown /> : <ChevronRight />}
         <TopicBadge number={topic?.number} />
         <b>{name}</b>
-        <span className={t.status === 'failed' ? 'rm-bad' : 't3'}>{t.status === 'stopped' ? '已停止' : failed ? '停住了' : '做完了'}</span>
+        <span className={t.status === 'failed' ? 'rm-bad' : 't3'}>{t.status === 'stopped' ? '已停止' : failed ? '停住了' : '做完'}</span>
         <span className="rm-first">{open ? '' : firstParagraph(t.body, 120)}</span>
         <span className="t3 rm-tm">{hhmm(t.room_at)}</span>
       </button>
       <span className="rm-acts">
-        <button type="button" className="rm-act" onClick={onQuote} title="引用这条：接着对这个话题说"><CornerUpLeft />引用</button>
+        <button type="button" className="rm-act" onClick={onQuote} title="引用并回复此话题"><CornerUpLeft />引用</button>
         <Link className="rm-act" to={`/topics/${encodeURIComponent(t.topic_key)}`} title="打开这个话题">打开 ›</Link>
       </span>
       {open ? (
@@ -253,7 +253,7 @@ export const ProjectEvent: React.FC<{ t: RoomTurn }> = ({ t }) => (
 
 /** 回答下面的“引用”（管家、负责人的回答） */
 export const QuoteButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (
-  <button type="button" className="rm-act rm-qbtn" onClick={onClick} title="引用这条：接着对说这话的人说"><CornerUpLeft />引用</button>
+  <button type="button" className="rm-act rm-qbtn" onClick={onClick} title="引用此条消息"><CornerUpLeft />引用</button>
 );
 
 /** 选中一段字时浮出的“引用这段” */

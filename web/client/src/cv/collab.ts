@@ -213,11 +213,11 @@ export function plan(input: PlanInput): Plan {
     change = true;
     choices = [...(input.here ? [input.here] : []), ...input.picks].filter((k: string, i: number, all: string[]) => k !== r.owner && all.indexOf(k) === i);
   } else if (r.to === ROUTER) {
-    line = '由管家归口：只点了负责人，管家先找出这件事归谁';
+    line = '由管家分派给对应负责人';
     change = true;
     choices = [...input.picks];
   } else if (r.to === DIRECT && named && !(input.where === 'topic' && r.owner === input.here)) {
-    line = `交给 ${name(r.owner)}${input.quote && input.picks.length ? '，引用的那段一起带上' : ''}`;
+    line = `交给 ${name(r.owner)}${input.quote && input.picks.length ? '，并附带引用内容' : ''}`;
   } else if (r.to === DESK && named) {
     line = '交给管家';
   }
@@ -230,7 +230,7 @@ export function plan(input: PlanInput): Plan {
   const helped: string = r.helpers.map(name).join('、');
   const title: string = r.to === COLLAB
     ? `${r.collab ? '回复这次协作，' : ''}由 ${name(r.owner)} 汇总${helped ? `，${r.collab ? '再问' : '请'} ${helped}${r.collab ? '' : ' 协助'}` : ''}`
-    : r.to === ROUTER ? `由管家归口：先找出这件事归 ${helped} 里的谁`
+    : r.to === ROUTER ? `由管家在 ${helped} 中分派`
       : r.to === DIRECT && named ? `交给 ${name(r.owner)}`
         : '';
   const chip: Plan['chip'] = r.to === COLLAB ? (r.collab ? 'reply' : 'collab') : r.to === ROUTER ? 'router' : '';

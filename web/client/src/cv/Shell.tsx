@@ -439,7 +439,7 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean; leaving?: boolean }> 
               {mini ? null : <span className="t">新话题</span>}
             </Link>
           ) : null}
-          <Link to="/butler" className={`row a-nav ${loc.pathname === '/butler' ? 'on' : ''}`} title="大厅：你、管家和各专项的负责人">
+          <Link to="/butler" className={`row a-nav ${loc.pathname === '/butler' ? 'on' : ''}`} title="大厅">
             <HallIcon className="ic" />
             {mini ? null : <span className="t">大厅</span>}
           </Link>
@@ -456,7 +456,7 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean; leaving?: boolean }> 
             )}
           </Link>
           {schedOn ? (
-            <Link to="/schedules" className={`row a-nav ${loc.pathname === '/schedules' ? 'on' : ''}`} title="周期任务：到点 Covey 自己发起一轮，交给管家或某个话题" data-testid="nav-schedules">
+            <Link to="/schedules" className={`row a-nav ${loc.pathname === '/schedules' ? 'on' : ''}`} title="周期任务：按设定时间自动触发" data-testid="nav-schedules">
               <CalendarClock className="ic" />
               {mini ? null : <span className="t">周期任务</span>}
             </Link>
@@ -469,7 +469,7 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean; leaving?: boolean }> 
               {groups.length || tidyOn ? (
                 <div className="sec" id="side-projects">
                   {/* 点“专项”打开专项一览（/projects，一个专项一张简报卡）：电脑上没有底部标签栏，从这里进 */}
-                  <Link to="/projects" className="a-secl" title="专项一览：一个专项一张简报卡">专项</Link>
+                  <Link to="/projects" className="a-secl" title="专项一览">专项</Link>
                   {/* 「整理」（开了整理专项才有）：原来在看板右栏的专项块上，那一块去掉后挪到这里，每一页都点得到（T973） */}
                   {tidyOn ? <TidyButton compact /> : null}
                   {groups.length ? <span>{groups.length}</span> : null}
@@ -531,12 +531,12 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean; leaving?: boolean }> 
           title={['设置', pending ? `记忆待审核 ${pending} 条` : '', mini && upMark ? upMark : ''].filter(Boolean).join(' · ')} aria-label="设置" data-testid="nav-settings">
           <Settings />
           {mini ? null : <span>设置</span>}
-          {pending && !mini ? <em className="a-badge wait" title={`记忆待审核 ${pending} 条：要你定记不记`} data-testid="settings-pending">{pending}</em> : null}
+          {pending && !mini ? <em className="a-badge wait" title={`有 ${pending} 条记忆待审核`} data-testid="settings-pending">{pending}</em> : null}
           {pending && mini ? <i className="mem-dot" aria-label={`记忆待审核 ${pending} 条`} data-testid="settings-pending" /> : null}
           {mini && upMark ? <i className="up-dot" aria-label={upMark} /> : null}
         </Link>
         {!mini && upMark ? (
-          <Link to="/settings/upgrade" className="short up-new" title="版本与更新：机器人和网页一起换成最新版本">{upMark}</Link>
+          <Link to="/settings/upgrade" className="short up-new" title="版本与更新">{upMark}</Link>
         ) : null}
         {/* 深色、浅色切换（T842）：常驻在设置旁，哪一页都能点；收起的侧栏里叠在设置上面 */}
         <ThemeToggle />

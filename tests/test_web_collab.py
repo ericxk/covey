@@ -164,12 +164,12 @@ class SayTest(CollabCase):
             for op, fields in (("op-o2", {"to": [TOPIC, OTHER]}), ("op-o3", {"quote": {"topic_key": OTHER, "collab": "c" * 24}})):
                 state, message = self.say(op, TOPIC, text="核对", **fields)
                 self.assertEqual(state, "failed")
-                self.assertIn("COVEY_COLLAB", message)
+                self.assertIn("尚未开启协作", message)
         self.assertEqual(self.gateway.calls, [])
         self.env.collab = None
         state, message = self.say("op-o4", TOPIC, text="核对", to=[TOPIC, OTHER])
         self.assertEqual(state, "failed")
-        self.assertIn("没有协作部件", message)
+        self.assertIn("未启用协作功能", message)
         self.assertEqual(self.say("op-o5", TOPIC, text="你好", to=[OTHER])[0], "done")  # Without the part too: as before.
 
 
@@ -198,7 +198,7 @@ class StopTest(CollabCase):
             self.web.op("stop", 1, "op-t4", OTHER, collab=cid)
             self.sync.inbox_once()
         self.assertEqual(self.acked()[0], "failed")
-        self.assertIn("COVEY_COLLAB", self.acked()[1])
+        self.assertIn("尚未开启协作", self.acked()[1])
         self.assertEqual((self.gateway.calls, self.app.stopped), ([], []))
 
 

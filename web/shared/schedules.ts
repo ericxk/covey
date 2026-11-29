@@ -18,25 +18,25 @@ const AT_RE = /^([01]\d|2[0-3]):([0-5]\d)$/u;
  * “9:00”补成“09:00”。
  */
 export function ruleOf(raw: unknown, hoursMax: number = SCHEDULE_LIMITS.hours_max): ScheduleRule | string {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return '规则要写成 {every, at}';
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return '请设置完整的执行时间规则';
   const r = raw as Record<string, unknown>;
   const every: unknown = r.every;
-  if (typeof every !== 'string' || !(SCHEDULE_EVERY as readonly string[]).includes(every)) return '规则的 every 只能是 day、workday、week、hours';
+  if (typeof every !== 'string' || !(SCHEDULE_EVERY as readonly string[]).includes(every)) return '执行频率仅支持每天、工作日、每周或间隔小时';
   let at: string = typeof r.at === 'string' ? r.at.trim() : '';
   if (at.length === 4 && at[1] === ':') at = `0${at}`;
-  if (!AT_RE.test(at)) return '时间要写成 HH:MM（00:00 到 23:59）';
+  if (!AT_RE.test(at)) return '时间格式需为 HH:MM（00:00–23:59）';
   let days: number[] = [];
   let hours = 0;
   if (every === 'week') {
     const found: unknown = r.days;
     if (!Array.isArray(found) || !found.length || found.some((d: unknown) => typeof d !== 'number' || !Number.isInteger(d) || d < 1 || d > 7)) {
-      return '每周要选星期几（1 是周一，7 是周日）';
+      return '请至少选择一天（周一至周日）';
     }
     days = [...new Set(found as number[])].sort((a: number, b: number) => a - b);
   }
   if (every === 'hours') {
     const found: unknown = r.hours;
-    if (typeof found !== 'number' || !Number.isInteger(found) || found < 1 || found > hoursMax) return `每隔几小时要是 1 到 ${hoursMax} 的整数`;
+    if (typeof found !== 'number' || !Number.isInteger(found) || found < 1 || found > hoursMax) return `间隔小时需为 1–${hoursMax} 的整数`;
     hours = found;
   }
   return { every: every as ScheduleEvery, at, days, hours };

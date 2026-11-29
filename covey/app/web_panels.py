@@ -79,7 +79,7 @@ def read_checks(state_dir, now=None) -> dict:
             continue
         age = now - float(row.get("at") or 0)
         if row.get("state") == "checking" and age > CHECK_STUCK:
-            row = {**row, "state": "failed", "message": "体检没有结束（Covey 可能重启过），再点一次体检"}
+            row = {**row, "state": "failed", "message": "连接检测中断（服务可能重启过），请重新检测"}
         if row.get("state") == "checking" or age < JOIN_KEPT:
             found[alias] = row
     return found
@@ -115,12 +115,12 @@ def link_state(state_dir, alias, now) -> dict:
     from covey.core.devices import OFFLINE_REASONS
     health = read_object(devices.device_dir(state_dir, alias) / "health.json")
     if not isinstance(health.get("at"), (int, float)):
-        return {"state": "never", "text": "还没连过"}
+        return {"state": "never", "text": "尚未连接"}
     when = _ago(health["at"], now)
     if health.get("ok"):
-        return {"state": "ok", "text": f"连得上 · {when}"}
-    why = OFFLINE_REASONS.get(str(health.get("error") or ""), str(health.get("error") or "没有答复"))
-    return {"state": "down", "text": f"连不上（{why}）· {when}"}
+        return {"state": "ok", "text": f"在线 · {when}"}
+    why = OFFLINE_REASONS.get(str(health.get("error") or ""), str(health.get("error") or "无响应"))
+    return {"state": "down", "text": f"无法连接（{why}）· {when}"}
 
 
 def check_state(state_dir, alias) -> dict | None:
@@ -256,7 +256,7 @@ def _listed(alias) -> bool:
 def _on():
     from covey.core import devices
     if not devices.enabled():
-        raise ValueError("多设备没开（COVEY_DEVICES=1），这里管不了设备名单")
+        raise ValueError("尚未开启多设备功能，无法管理设备列表")
 
 
 def _start(start, work, name):
@@ -278,13 +278,13 @@ def device_add(ctx, payload, start=None) -> str:
         if _listed(alias):
             raise ValueError(f"设备名单里已经有 {alias}")
     except devices.DeviceConfigError as exc:
-        raise ValueError(f"devices.json 有问题，先手工改好：{' '.join(str(exc).split())[:200]}") from None
+        raise ValueError(f"设备配置解析失败：{' '.join(str(exc).split())[:200]}") from None
     if (read_checks(ctx.state_dir).get(alias) or {}).get("state") == "checking":
-        raise ValueError(f"{alias} 正在体检，等它结束")
+        raise ValueError(f"{alias} 正在进行连接检测，请稍候")
     if not typed:
         devices.update(lambda raw: {**raw, "devices": {**(raw.get("devices") or {}),
                                                        alias: _entry(alias, title=title, note=note, access=access)}})
-        return f"已加入设备名单：{alias}（没有 ssh：只能看状况，不能执行）"
+        return f"已添加设备：{alias}（未填 SSH，仅支持监控）"
     ssh = devices.split_ssh(typed)  # ValueError: said as it is.
     entry = _entry(alias, title=title, note=note, access=access, ssh=ssh)
     try:
@@ -308,10 +308,10 @@ def device_add(ctx, payload, start=None) -> str:
             devices.update(add)
             write_check(ctx.state_dir, alias, state="done", message=result.explain()[:300], adding=True)
         except Exception as exc:  # noqa: BLE001 - said on the page
-            write_check(ctx.state_dir, alias, state="failed", message=f"体检出错：{type(exc).__name__} {str(exc)[:200]}", adding=True)
+            write_check(ctx.state_dir, alias, state="failed", message=f"连接检测异常：{str(exc)[:200]}", adding=True)
 
     _start(start, work, f"web-device-add-{alias}")
-    return f"正在体检 {alias}（ssh、设备端小程序、hello），通过了才加进名单，结果会出现在设备页"
+    return f"正在检测 {alias} 的 SSH 连接，通过后将自动加入设备列表"
 
 
 def device_set(ctx, payload) -> str:
@@ -392,13 +392,13 @@ def device_check(ctx, payload, start=None) -> str:
     try:
         config = devices.current()
     except devices.DeviceConfigError as exc:
-        raise ValueError(f"devices.json 有问题：{' '.join(str(exc).split())[:200]}") from None
+        raise ValueError(f"设备配置解析失败：{' '.join(str(exc).split())[:200]}") from None
     if alias in config.watched:
-        raise ValueError(f"{alias} 没有 ssh，只能看状况，体检不了")
+        raise ValueError(f"{alias} 未配置 SSH，仅支持状态查看，无法检测")
     if alias not in config.devices:
-        raise ValueError(f"设备名单里没有 {alias}")
+        raise ValueError(f"设备列表中没有 {alias}")
     if (read_checks(ctx.state_dir).get(alias) or {}).get("state") == "checking":
-        return f"{alias} 正在体检"
+        return f"{alias} 正在连接检测中"
     write_check(ctx.state_dir, alias, state="checking", message="")
 
     def work():
@@ -406,11 +406,11 @@ def device_check(ctx, payload, start=None) -> str:
             result = device_probe.checkup(config, alias, state_dir=Path(ctx.state_dir))
             write_check(ctx.state_dir, alias, state="done" if result.ok else "failed",
                         message=result.explain().replace("\n", " ")[:300])
-        except Exception as exc:  # noqa: BLE001 - said on the page
-            write_check(ctx.state_dir, alias, state="failed", message=f"体检出错：{type(exc).__name__}")
+        except Exception:  # noqa: BLE001 - said on the page
+            write_check(ctx.state_dir, alias, state="failed", message="连接检测异常")
 
     _start(start, work, f"web-device-check-{alias}")
-    return f"正在体检 {alias}（ssh、设备端小程序、hello），结果会出现在设备页"
+    return f"正在检测 {alias} 的 SSH 连接，结果将显示在设备页"
 
 
 def node_add(ctx, panel, payload, start=None) -> str:
@@ -420,12 +420,12 @@ def node_add(ctx, panel, payload, start=None) -> str:
     from covey.core import nodes
     gateway = panel.gateway
     if gateway.tls is None:
-        raise ValueError("Hub 还没开始监听节点，稍后再试")
+        raise ValueError("监控服务尚未就绪，请稍后再试")
     alias = str(payload.get("name") or "").strip().lower()
     title = str(payload.get("title") or "").strip()[:40]
     typed = str(payload.get("ssh") or "").strip()
     if not typed:
-        raise ValueError("网页上只能经 ssh 添加；不填 ssh 地址的方式请到飞书设置卡上拿命令")
+        raise ValueError("网页端仅支持通过 SSH 添加；其他方式请在飞书设置卡获取命令")
     args = ssh_args(typed)  # ValueError: said as it is.
     token = nodes.open_join(ctx.state_dir, alias, title or alias, via="ssh")
     command = paste_command(gateway.address, gateway.tls.spki, token)
@@ -434,14 +434,14 @@ def node_add(ctx, panel, payload, start=None) -> str:
     def join():
         try:
             notice = panel.ssh_join(alias, args, command)
-        except Exception as exc:  # noqa: BLE001 - said on the page
-            notice = f"⚠️ 经 ssh 安装 {alias} 出错：{type(exc).__name__}"
+        except Exception:  # noqa: BLE001 - said on the page
+            notice = f"⚠️ 经 SSH 安装 {alias} 失败"
         ok = notice.startswith("✅")
         write_join(ctx.state_dir, alias, state="done" if ok else "failed", message=notice.lstrip("✅⚠️ ").strip())
 
     (start or (lambda work: threading.Thread(target=work, name=f"web-node-join-{alias}", daemon=True).start()))(join)
     from covey.app.node_panel import SSH_SECONDS
-    return f"正在经 ssh 登上 {alias} 安装节点（最多 {SSH_SECONDS} 秒），结果会出现在设备页"
+    return f"正在经 SSH 登录 {alias} 安装监控节点（最多 {SSH_SECONDS} 秒），结果将显示在设备页"
 
 
 def node_remove(ctx, panel, payload) -> str:
@@ -453,13 +453,13 @@ def node_remove(ctx, panel, payload) -> str:
     if not nodes.revoke(ctx.state_dir, alias):
         raise ValueError(f"{alias} 已经不在了")
     panel.gateway.revoke_now(alias)
-    return f"已移除 {alias}：它在线时马上卸载自己，不在线时下次连上来再卸载"
+    return f"已移除 {alias}（监控节点将在连接时自动卸载）"
 
 
 # -- 代答 ------------------------------------------------------------------------------------------------------------------------
 
 # When a model row of 代答 takes effect (``when``, T970): new contact topics are bound to it, idle ones moved over (app/proxy.py sync_topics).
-PROXY_WHEN = "新的联系人话题马上用，已有的空闲时换过去"
+PROXY_WHEN = "新联系人立即生效，已有对话空闲时切换"
 
 
 def proxy_tab(ctx, panel, row, limit) -> dict:

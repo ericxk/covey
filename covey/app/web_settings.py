@@ -173,7 +173,7 @@ PART_SECONDS = 3.0
 # T1001: how long a build waits for a part built before that it is not for (``need``): one that reads in time is current, a slow one
 # (设备 read for minutes on the live page) no longer holds the push before a setting's ack, or the settings' lock, for PART_SECONDS.
 PART_GRACE = 0.3
-SLOW_PART = "这一页这会儿读得慢，过一会儿再看"
+SLOW_PART = "数据加载较慢，请稍后再查看"
 PRUNABLE_AFTER = 86400  # A worktree is offered for cleaning once its topic ended this long ago.
 GIT_SECONDS = 20  # ``git worktree remove``'s time.
 DIR_SECONDS = 5  # The check of a directory added as a repository.
@@ -210,10 +210,10 @@ def edit_repos(state_dir, home, change) -> str:
     try:
         repomap.update(state_dir, apply, start=lambda: derived_repos(state_dir, home))
     except repomap.Unreadable as exc:
-        raise ValueError(("常用路径（repos.json）的格式不对，" if str(exc) == "format" else "常用路径（repos.json）读不出来，")
+        raise ValueError(("常用路径配置格式异常，" if str(exc) == "format" else "常用路径配置读取失败，")
                          + NOT_CHANGED) from None
     except OSError:
-        raise ValueError("常用路径（repos.json）写不进去，" + NOT_CHANGED) from None
+        raise ValueError("常用路径配置写入失败，" + NOT_CHANGED) from None
     repomap.render(state_dir, home)  # None when it cannot be written: the map is changed, the next turn's render tries again.
     return receipt[0]
 
@@ -285,7 +285,7 @@ def add_repo(state_dir, home, text, name="", note="", device="") -> str:
     alias, where = device_target(text, device)
     if alias:
         if not devices.enabled():
-            raise ValueError("多设备没开（COVEY_DEVICES=1），加不了设备上的路径")
+            raise ValueError("尚未开启多设备功能，无法添加远端路径")
         state, kind, why = devices.inspect_dir(state_dir, alias, where, timeout=DIR_SECONDS)
         if state != "ok":
             raise ValueError(why or f"设备 {alias} 上查不了 {where}")
@@ -344,7 +344,7 @@ def set_repo(state_dir, home, name, *, note=None, status=None, write_mode=None) 
                                                 ("status", status), ("write_mode", write_mode)) if value is not None}
         # What the owner sets here is the value from now on, not one of a newer release's this one could not read (repomap.to_json).
         repos[index] = dataclasses.replace(repos[index], **fields, extra={k: v for k, v in repos[index].extra.items() if k not in fields})
-        words = {"note": "用途", "status": "状态", "write_mode": "写法"}
+        words = {"note": "用途", "status": "状态", "write_mode": "写入方式"}
         return repos, f"已改 {name}：" + "、".join(words[key] for key in fields)
 
     return edit_repos(state_dir, home, change)

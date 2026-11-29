@@ -71,12 +71,12 @@ const Editor: React.FC<{ data: SchedulesData; item: ScheduleItem | null; now: nu
       <div className="sc-row">
         <span className="sc-lab">标题</span>
         <label className="mc-field sc-grow">
-          <input value={d.title} autoFocus={!item} maxLength={lim.title + 20} disabled={op.busy} placeholder="一句话说清是什么，如：晨会前看 CI" aria-label="标题" onChange={(e: React.ChangeEvent<HTMLInputElement>) => set({ title: e.target.value })} />
+          <input value={d.title} autoFocus={!item} maxLength={lim.title + 20} disabled={op.busy} placeholder="简短标题，如：晨会前检查 CI" aria-label="标题" onChange={(e: React.ChangeEvent<HTMLInputElement>) => set({ title: e.target.value })} />
           <Counter n={chars(d.title)} max={lim.title} />
         </label>
       </div>
       <div className="sc-row">
-        <span className="sc-lab">什么时候</span>
+        <span className="sc-lab">执行时间</span>
         <div className="sc-when">
           <select className="mc-sel" value={d.every} disabled={op.busy} aria-label="多久一次" onChange={(e: React.ChangeEvent<HTMLSelectElement>) => set({ every: e.target.value as Draft['every'] })}>
             {EVERY_WORDS.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}
@@ -116,7 +116,7 @@ const Editor: React.FC<{ data: SchedulesData; item: ScheduleItem | null; now: nu
         <span className="sc-lab">要做的事</span>
         <div className="sc-grow">
           <label className="mc-field area">
-            <textarea value={d.prompt} rows={5} disabled={op.busy} placeholder="比如：看一遍昨晚 main 上的 CI，有红的找出是哪个提交、修得了就开话题修，修不了列出来交给我" aria-label="要做的事" onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => set({ prompt: e.target.value })} />
+            <textarea value={d.prompt} rows={5} disabled={op.busy} placeholder="例如：检查昨晚 main 分支 CI，定位失败提交；能修的直接开话题修复，修不了的整理清单给我" aria-label="要做的事" onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => set({ prompt: e.target.value })} />
             <Counter n={chars(d.prompt)} max={lim.prompt} />
           </label>
           <p className="sc-hint">{PROMPT_HINT}</p>
@@ -126,7 +126,7 @@ const Editor: React.FC<{ data: SchedulesData; item: ScheduleItem | null; now: nu
         <span className="mc-why">{tried || d.title || d.prompt ? problem : ''}</span>
         <button type="button" className="mc-btn" onClick={onCancel} disabled={op.busy}>取消</button>
         <button type="button" className="mc-btn pri" onClick={() => void save()} disabled={op.busy || (tried && !!problem)} data-testid="schedule-save">
-          {op.busy ? '发送中…' : item ? '保存' : '建好'}
+          {op.busy ? '保存中…' : item ? '保存' : '创建'}
         </button>
       </div>
       <OpLine op={op} />
@@ -140,8 +140,8 @@ const Switch: React.FC<{ on: boolean; busy: boolean; onFlip: () => void }> = ({ 
     type="button"
     role="switch"
     aria-checked={on}
-    aria-label={on ? '开着，点了停用' : '停着，点了启用'}
-    title={on ? '停用：到点不再发起' : '启用：从下一次到点起照常发起'}
+    aria-label={on ? '已启用，点击停用' : '已停用，点击启用'}
+    title={on ? '点击停用' : '点击启用'}
     className={`sc-sw${on ? ' on' : ''}`}
     disabled={busy}
     onClick={onFlip}
@@ -178,7 +178,7 @@ const Item: React.FC<{ item: ScheduleItem; now: number; butlerKey: string | null
         <div className="sc-main">
           <div className="sc-l1">
             <b className="sc-t" title={item.title}>{item.title}</b>
-            {item.running ? <span title="上一次还没做完：下一次到点时它还没做完，就跳过那一次"><Pill tone="running" text="在做" /></span> : null}
+            {item.running ? <span title="上一轮仍在运行，下次到点如未完成将跳过"><Pill tone="running" text="在做" /></span> : null}
           </div>
           <div className="sc-l2">
             <span>{itemLine(item, now)}</span>
@@ -193,7 +193,7 @@ const Item: React.FC<{ item: ScheduleItem; now: number; butlerKey: string | null
           <button type="button" className="mc-link" aria-expanded={open} onClick={() => setOpen(!open)}>
             <ChevronRight className={open ? 'rot' : undefined} aria-hidden="true" />最近 {Math.min(item.runs.length, 10)} 次
           </button>
-        ) : <span className="sc-none">还没跑过</span>}
+        ) : <span className="sc-none">尚未运行</span>}
         <span className="sc-gap" />
         <button type="button" className="mc-link sc-del" disabled={op.busy} onClick={() => setAsking(true)}>删除</button>
       </div>
@@ -236,12 +236,12 @@ const Body: React.FC<{ data: SchedulesData; now: number; butlerKey: string | nul
       ) : editing === 'new' ? null : (
         // 空状态照 docs/ui.md 第 7 节：说真的，说下一步做什么
         <div className="nb-empty">
-          <b>还没有周期任务</b>
-          <span>点「新建」设一条，比如每个工作日 09:00 让管家把昨晚没做完的事过一遍。</span>
-          <span>到点 Covey 自己发起一轮，结果照常回到私聊；也可以在飞书里跟管家说“每个工作日 9 点帮我……”。</span>
+          <b>暂无周期任务</b>
+          <span>点击「新建」添加定时任务，例如工作日 09:00 汇总昨日待办。</span>
+          <span>到点将自动触发并推送结果；也可在飞书直接告诉管家定时安排。</span>
         </div>
       )}
-      {items.length >= data.limits.count ? <p className="st-note">最多 {data.limits.count} 条，删掉不用的再建。</p> : null}
+      {items.length >= data.limits.count ? <p className="st-note">已达上限（{data.limits.count} 条），请先删除不需要的任务。</p> : null}
     </>
   );
 };
@@ -263,13 +263,13 @@ const SchedulesPage: React.FC = () => {
   ) : undefined;
   let body: React.ReactNode;
   if (settings.isLoading || (allowed && q.isLoading)) body = <p className="st-faint">读取中…</p>;
-  else if (!allowed) body = <div className="st-empty"><p>这台 Covey 还没有周期任务（要部署新版 Covey）</p></div>;
-  else if (!d) body = <p className="st-faint">这次没取到周期任务，30 秒后自动再取</p>;
-  else if (!d.on) body = <div className="st-empty"><p>这台 Covey 关了周期任务</p></div>;
+  else if (!allowed) body = <div className="st-empty"><p>当前服务暂不支持周期任务，请升级后使用</p></div>;
+  else if (!d) body = <p className="st-faint">加载周期任务失败，30 秒后自动重试</p>;
+  else if (!d.on) body = <div className="st-empty"><p>当前服务未开启周期任务</p></div>;
   else body = <Body data={d} now={now} butlerKey={butlerKey} editing={editing} setEditing={setEditing} />;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <Head title="周期任务" sub="到点 Covey 自己发起一轮，管家看情况自己答、开新话题，或交给已有话题、专项负责人" right={right} />
+      <Head title="周期任务" sub="到点自动触发，由管家按需回复或分派" right={right} />
       <div className="st-wrap">
         <div className="st-in sc">{body}</div>
       </div>

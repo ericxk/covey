@@ -22,7 +22,7 @@ const FIELD_WORD: Record<string, string> = {
 type Phase = 'idle' | 'sending' | 'failed';
 
 /** 负责人改了配置以后怎样（都开新会话、重读专项的状态） */
-const leadNext = (): string => '从负责人下一轮起按新配置做（开新会话，重新读一遍专项的状态）';
+const leadNext = (): string => '将在负责人下一轮生效（开启新会话并重新读取专项状态）';
 
 /**
  * 话题页输入框下沿的配置栏（截图红框那行，T616）：“工作区 covey · Claude Code · Opus”。
@@ -186,9 +186,9 @@ export const ConfigBar: React.FC<{ topic: SnapshotTopic | undefined; workspace: 
         ) : blocked ? (
           <span className={busy ? 'warn' : 'bad'}>{blocked}</span>
         ) : changed.length ? (
-          <span>改了{changed.map((k: string) => FIELD_WORD[k] ?? k).join('、')}：{lead ? leadNext() : `从下一句话起按新配置做（${isRepoMode(all) ? '模型变了会开新会话' : '模型、工作区变了会开新会话'}，带上最近几轮）`}</span>
+          <span>改了{changed.map((k: string) => FIELD_WORD[k] ?? k).join('、')}：{lead ? leadNext() : `下一条消息起生效${isRepoMode(all) ? '（更换模型会开启新会话）' : '（更换模型或工作区会开启新会话）'}`}</span>
         ) : (
-          <span>{lead ? '这是负责人现在的配置，改哪项点哪项' : forModel ? '只改模型这几项就行' : '这是话题现在的配置，改哪项点哪项'}</span>
+          <span>{lead ? '点击修改负责人的配置' : forModel ? '选择新的模型配置' : '点击修改当前配置'}</span>
         )}
       </div>
       <button type="button" className="btn sm" onClick={() => setOpen(false)} disabled={phase === 'sending'}>取消</button>
@@ -205,7 +205,7 @@ export const ConfigBar: React.FC<{ topic: SnapshotTopic | undefined; workspace: 
   );
   return (
     <span className="cfg" ref={wrap}>
-      <button type="button" className={`cfg-btn${open ? ' on' : ''}`} onClick={toggle} aria-expanded={open} title={lead ? '换负责人的配置：Harness、模型、思考预算' : `换配置：Harness、模型、思考预算${isRepoMode(all) ? '' : '、工作区…'}`} data-testid="config-bar">
+      <button type="button" className={`cfg-btn${open ? ' on' : ''}`} onClick={toggle} aria-expanded={open} title={lead ? '更换负责人配置' : '更换话题配置'} data-testid="config-bar">
         <span className="cfg-tx">{label}</span>
         {open ? <ChevronUp /> : <ChevronDown />}
       </button>
@@ -218,7 +218,7 @@ export const ConfigBar: React.FC<{ topic: SnapshotTopic | undefined; workspace: 
         >
           <div className="cfg-head">
             <b>{forModel ? (lead ? '给负责人换个模型' : '换个模型') : lead ? '换负责人的配置' : '换配置'}</b>
-            <span className="t3">{forModel ? '其他配置保持不变' : lead ? '同飞书专项卡上的「换配置」' : '同飞书话题里的「换配置」'}</span>
+            <span className="t3">{forModel ? '其余配置不变' : '下一轮生效'}</span>
           </div>
           <LaunchPanel box={box} className="flat" foot={foot} />
         </div>

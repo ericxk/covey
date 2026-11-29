@@ -19,14 +19,14 @@ const ButlerPage: React.FC = () => {
   const busy: boolean = !!t && (isRunning(t) || isWaiting(t));
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <Head title="大厅" sub={`你、管家和各专项的负责人${t && engineText(t) ? ` · 管家 ${engineText(t)}` : ''}`} badge={t && busy ? <Pill tone={toneOf(t)} big /> : undefined} right={key ? <><SessionChip topic={t} /><MemberMenu /></> : undefined} />
+      <Head title="大厅" sub={t && engineText(t) ? `管家 ${engineText(t)}` : undefined} badge={t && busy ? <Pill tone={toneOf(t)} big /> : undefined} right={key ? <><SessionChip topic={t} /><MemberMenu /></> : undefined} />
       {key ? (
-        <Conversation key={key} topicKey={key} mode="chat" who="管家" butler room={ROOM} placeholder="对管家说一句；打 @ 点名负责人或话题" launch={launch} />
+        <Conversation key={key} topicKey={key} mode="chat" who="管家" butler room={ROOM} placeholder="发消息给管家，或输入 @ 提及成员、话题" launch={launch} />
       ) : (
         // 空状态照 docs/ui.md 第 7 节：说真的，说下一步做什么
         <div className="nb-empty">
-          <b>还没有管家的对话</b>
-          <span>在飞书私聊里给 Covey 发一句话，管家答了就会出现在这里；管家关着时这一页一直是空的。</span>
+          <b>暂无对话</b>
+          <span>在飞书私聊发送消息后，对话记录会显示在这里。</span>
         </div>
       )}
     </div>

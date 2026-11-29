@@ -14,7 +14,7 @@ const NewTopicPage: React.FC = () => {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
         <Head title="新话题" />
-        <p className="t3" style={{ padding: 24 }}>Covey 还没推开新话题的选项，更新 Covey 后这里就能用。</p>
+        <p className="t3" style={{ padding: 24 }}>尚未收到新话题配置，更新 Covey 后即可使用。</p>
       </div>
     );
   }
@@ -23,16 +23,15 @@ const NewTopicPage: React.FC = () => {
       <Head title="新话题" />
       <div className="lx-page">
         <div className="lx-page-in">
-          <p className="lx-sub">和飞书私聊里点「开始任务」一样：选好就直接开工</p>
           <div className="lx-newbox">
             <Composer
               topicKey={DRAFT_KEY}
               maxSeq={0}
-              placeholder="写下要开的新话题：要做什么"
+              placeholder="输入要做的事…"
               launch={box}
               launchOnly
               extra={summaryTags(box.data, box.sel).join(' · ')}
-              hint={`${SEND_KEY} 开始任务 · ${BREAK_KEY} 换行 · 可以粘贴截图、拖文件进来`}
+              hint={`${SEND_KEY} 开始任务 · ${BREAK_KEY} 换行 · 支持粘贴图片或拖入文件`}
             />
           </div>
           <div style={{ marginTop: 8 }}>

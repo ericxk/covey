@@ -185,9 +185,9 @@ def stop_project(host, ctx, event) -> bool:
     return say(host, ctx, event, f"已停住专项「{name}」，已请 {stopped} 个任务停下（在跑的命令可能要过一会儿才停）。要继续，引用这张卡回复。", "project-stop")
 
 
-ASK_REFUSED = {"none": "专项「{name}」现在没有要定的停住。", "answered": "专项「{name}」停住后的选择已经做过了。",
-               "stale": "这是专项「{name}」之前一次停住的卡，已经过期了。",
-               "moved": "专项「{name}」已经不是因为这个停住了，没有要定的。"}
+ASK_REFUSED = {"none": "专项「{name}」当前未处于待决定的暂停状态。", "answered": "专项「{name}」此次暂停已处理。",
+               "stale": "该暂停确认卡已过期。",
+               "moved": "专项「{name}」状态已变更，无需处理。"}
 
 
 def ask_choice(host, ctx, event) -> bool:

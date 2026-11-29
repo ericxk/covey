@@ -33,14 +33,14 @@ test('没动过不算变化，只补齐也不算', () => {
 test('换不了的情况', () => {
   const base = S.fromConfig(D, C);
   assert.equal(S.switchBlock(D, base, { ...base, effort: 'low' }, false), '');
-  assert.equal(S.switchBlock(D, base, { ...base, effort: 'low' }, true), '在做时不能换，先停止');
-  assert.match(S.switchBlock(D, base, { ...base, run_mode: 'worktree' }, false), /飞书的换配置卡/u);
+  assert.equal(S.switchBlock(D, base, { ...base, effort: 'low' }, true), '运行中暂不可切换，请先停止');
+  assert.match(S.switchBlock(D, base, { ...base, run_mode: 'worktree' }, false), /飞书端操作/u);
   const wt = { ...base, run_mode: 'worktree' };
   assert.equal(S.switchBlock(D, wt, { ...wt, effort: 'low' }, false), '');
-  assert.match(S.switchBlock(D, wt, { ...wt, workspace: 'ws-root' }, false), /飞书的换配置卡/u);
+  assert.match(S.switchBlock(D, wt, { ...wt, workspace: 'ws-root' }, false), /飞书端操作/u);
   assert.equal(S.switchBlock(D, wt, { ...wt, run_mode: 'direct' }, false), '');
   const gone = { ...base, model: 'gone:x' };
-  assert.match(S.switchBlock(D, gone, gone, false), /重选模型/u);
+  assert.match(S.switchBlock(D, gone, gone, false), /重新选择/u);
 });
 
 // v36：专项负责人的换配置（同飞书专项卡上的「换配置」）：只列能当负责人的模型（bridge_tools），不查 worktree，在做时等它做完
@@ -61,12 +61,12 @@ test('负责人换不了的情况', () => {
   const base = S.fromConfig(L, C);
   assert.equal(S.switchBlock(L, base, { ...base, effort: 'low' }, false, true), '');
   assert.equal(S.switchBlock(L, base, { ...base, model: 'codex:gpt' }, false, true), '');
-  assert.equal(S.switchBlock(L, base, { ...base, effort: 'low' }, true, true), '负责人在做时不能换，等它做完');
+  assert.equal(S.switchBlock(L, base, { ...base, effort: 'low' }, true, true), '负责人运行中，请等待本轮结束');
   assert.equal(S.switchBlock(L, base, { ...base, model: 'pi:gpt' }, false, true), S.LEAD_ONLY);
   // 负责人现在的模型不能当负责人（Harness 换过能力）：没改也说清为什么
   const pi = S.fromConfig(L, { ...C, model: 'pi:gpt' });
   assert.equal(S.switchBlock(L, pi, pi, false, true), S.LEAD_ONLY);
-  assert.match(S.switchBlock(L, base, { ...base, model: 'gone:x' }, false, true), /重选模型/u);
+  assert.match(S.switchBlock(L, base, { ...base, model: 'gone:x' }, false, true), /重新选择/u);
   // 工作区、运行方式面板上不画，不查 worktree（Covey 那边拒绝换）
   const wt = { ...base, run_mode: 'worktree' };
   assert.equal(S.switchBlock(L, wt, { ...wt, effort: 'low' }, false, true), '');

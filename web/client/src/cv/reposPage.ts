@@ -105,7 +105,7 @@ export function repoMeta(it: SettingsRepoItem, now: number, agoOf: (sec: number 
   const tail: string = tailText(it.tail);
   if (tail) out.push(tail);
   if (it.branch) out.push(it.branch);
-  out.push(`写法 ${modeText(it)}`);
+  out.push(modeText(it));
   const rules: string = rulesText(it.rules);
   if (rules) out.push(rules);
   const last: string = it.last_used ? agoOf(it.last_used, now) : '';

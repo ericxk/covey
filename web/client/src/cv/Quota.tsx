@@ -27,9 +27,8 @@ import './quota.css';
 
 /** 表头的悬停：一格的数和来源那一行的平均怎么来的 */
 const HEAD_TITLE: string =
-  '每个号这个窗口还剩多少（100% 减去已用）；同一种窗口有几个（周、Fable 周）取剩得最少的。\n' +
-  '号现在用不了（另一个窗口用完、冷却中）时这一格灰色，只是窗口本身的读数。\n' +
-  '来源那一行是平均：能用的号按剩余、用不了的号按 0、读不到的不算，悬停看算式。';
+  '各账号当前窗口剩余额度；同名多窗口取最小值。\n' +
+  '不可用账号灰色显示，分组均值按 0 计入。';
 
 const Bar: React.FC<{ c: Cell }> = ({ c }) => {
   if (c.kind === 'none') return null;
@@ -125,7 +124,7 @@ export const QuotaPanel: React.FC = () => {
   const now: number = useTick(30000);
   const refresh: OutboxOp = useOutboxOp('quota:refresh');
   const d: QuotaData | undefined = q.data?.data;
-  if (!d) return <p className="st-faint">{q.isLoading ? '读取中…' : q.isError ? '这次没取到账号与额度，30 秒后自动再取' : 'Covey 还没推送账号与额度'}</p>;
+  if (!d) return <p className="st-faint">{q.isLoading ? '读取中…' : q.isError ? '加载额度失败，30 秒后自动重试' : '尚未同步额度数据'}</p>;
   const said: string = refresh.line;
   const bad: boolean = refresh.phase === 'failed' || refresh.phase === 'unsent';
   const busy: boolean = refresh.busy || d.refresh.busy;
@@ -142,7 +141,7 @@ export const QuotaPanel: React.FC = () => {
             type="button"
             className="st-link"
             disabled={busy}
-            title="Covey 立刻重读所有来源，Antigravity 查一遍每个号的额度（5 分钟内只查一次）"
+            title="立即重新拉取各来源额度（5 分钟内最多查询一次）"
             onClick={() => void refresh.run({ op_id: newOpId(), kind: 'quota_refresh', payload: {} })}
           >
             {busy ? '读取中…' : '刷新'}

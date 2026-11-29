@@ -66,7 +66,7 @@ export function statusGroups(a: Asks, snap: Snap, running: SnapshotTopic[]): Sta
   const qBy = new Map<string, QuestionView>(snap.questions.filter((q: QuestionView) => q.state === 'open').map((q: QuestionView) => [q.topic_key, q]));
   const halted: StatusRow[] = a.projects.map((p: SnapshotProject): StatusRow => ({
     key: `p:${p.key}`, to: `/projects/${encodeURIComponent(p.key)}`, kind: 'project', tone: 'stopped', title: p.title,
-    sub: `停住了：${p.status_reason || '护栏停住了'}`, number: null, avatar: p.avatar, since: p.updated_at,
+    sub: `停住了：${p.status_reason || '已自动暂停'}`, number: null, avatar: p.avatar, since: p.updated_at,
   }));
   // 整理专项要你定的建议：每条一行，点了去看板（整理面板在那里），数里算了几条这里就有几行
   const proposals: StatusRow[] = a.proposals.map((p: TidyProposal): StatusRow => ({

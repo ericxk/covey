@@ -138,7 +138,7 @@ class Case(unittest.TestCase):
 class SetTest(Case):
     def test_set_changed_turned_off_and_on_and_removed(self):
         said, record = self.made()
-        self.assertEqual(said, "已建好：工作日 09:00，下一次 明天 09:00")
+        self.assertEqual(said, "已创建：工作日 09:00，下次执行 明天 09:00")
         self.assertEqual((record["next_at"], record["created_by"], "target" in record), (at("2026-11-30 09:00"), "web", False))
         now = at("2026-11-29 12:00")
         self.assertEqual(schedules.save(self.state, CHAT, {"id": record["id"], "enabled": False}, by="web", now=now), "已停用")
@@ -162,13 +162,13 @@ class SetTest(Case):
     def test_what_may_not_be_set_is_refused_and_nothing_is_written(self):
         base = {"title": "x", "prompt": "y", "rule": {"every": "day", "at": "09:00"}}
         for change, why in (({"title": " "}, "标题"), ({"prompt": "y" * 2001}, "2000"), ({"rule": {"every": "day"}}, "HH:MM"),
-                            ({"extra": 1}, "只认")):
+                            ({"extra": 1}, "不支持")):
             with self.assertRaisesRegex(ValueError, why):
                 schedules.save(self.state, CHAT, {**base, **change}, by="web")
-        with self.assertRaisesRegex(ValueError, "新建要写要做的事"):
+        with self.assertRaisesRegex(ValueError, "新建需填写要做的事"):
             schedules.save(self.state, CHAT, {k: v for k, v in base.items() if k != "prompt"}, by="web")
         with mock.patch.object(butler, "enabled", return_value=False):
-            with self.assertRaisesRegex(ValueError, "管家没开"):
+            with self.assertRaisesRegex(ValueError, "管家未开启"):
                 schedules.save(self.state, CHAT, base, by="web")
         with mock.patch.object(records, "COUNT", 0):
             with self.assertRaisesRegex(ValueError, "最多"):
@@ -311,7 +311,7 @@ class FireTest(Case):
             self.assertEqual(self.feature.threads(), ())
             self.tick("2026-11-30 09:00")
             self.assertEqual(schedules.view(self.state, CHAT, time.time()), {"on": False})
-            with self.assertRaisesRegex(ValueError, "没开"):
+            with self.assertRaisesRegex(ValueError, "未开启"):
                 schedules.save(self.state, CHAT, {"id": "00000000", "enabled": False}, by="web")
         self.send_text.assert_not_called()
 
@@ -377,7 +377,7 @@ class PageTest(WebCase):
         self.assertEqual(self.sync.push_schedules(WEB_CHAT, full=True), 0)  # None ever: nothing pushed, the page draws it empty.
         state, message = self.save({"title": "晨会前看 CI", "prompt": "看 CI", "rule": {"every": "workday", "at": "09:00"}})
         self.assertEqual(state, "done")
-        self.assertTrue(message.startswith("已建好：工作日 09:00，下一次 "), message)
+        self.assertTrue(message.startswith("已创建：工作日 09:00，下次执行 "), message)
         self.assertEqual(self.save({"title": "旧页面", "prompt": "看 CI", "target": "butler",  # A page before the second round.
                                     "rule": {"every": "day", "at": "10:00"}}, "o0")[0], "done")
         self.assertEqual(self.sync.push_schedules(WEB_CHAT), 1)

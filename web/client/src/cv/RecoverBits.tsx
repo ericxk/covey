@@ -41,9 +41,9 @@ export function useRecentSaid(topicKey: string, jobId: string | null | undefined
 /** 只有飞书能做的那一颗（管家、负责人的换个模型）：有机器人链接就给链接，没有就说去哪点 */
 function feishuHint(feishu: string): void {
   if (feishu) {
-    toast.message('换模型要在飞书里做', { action: { label: '去飞书', onClick: () => window.open(feishu, '_blank', 'noopener,noreferrer') } });
+    toast.message('更换模型需在飞书端操作', { action: { label: '去飞书', onClick: () => window.open(feishu, '_blank', 'noopener,noreferrer') } });
   } else {
-    toast.message('换模型要在飞书话题里点「换配置」');
+    toast.message('更换模型需在飞书话题中点击「换配置」');
   }
 }
 
@@ -139,7 +139,7 @@ export const DismissButton: React.FC<{ topicKey: string; className?: string }> =
           type="button"
           className={className ?? 'btn sm txt'}
           onClick={() => void op.run({ op_id: newOpId(), kind: 'dismiss', topic_key: topicKey, payload: {} })}
-          title="这一轮不再算进要你处理（告诉 Covey 从看板拿掉，同看板卡上的不管了）"
+          title="从待办中移除此条提醒"
         >
           不管了
         </button>

@@ -56,9 +56,9 @@ interface View {
 /** 简报卡（v41）：背景一句、每个动作一行（状态和负责人那句话）、话题数和检查表数；点了进专项的「简报」。
  * 负责人还没写简报的专项只写检查表数（有检查表时），目标在上面的 .pl-goal 里 */
 const BriefBlock: React.FC<{ b: Brief; base: string }> = ({ b, base }) => {
-  const foot: string = `${b.members.length} 个话题（${b.liveN} 在跑）${b.total ? ` · 检查表 ${b.met}/${b.total} 满足` : ''}`;
+  const foot: string = `${b.members.length} 个话题（${b.liveN} 在做）${b.total ? ` · 检查表 ${b.met}/${b.total} 项` : ''}`;
   if (!b.has) {
-    return b.total ? <Link to={base} className="pb-oc"><div className="pb-ocf">检查表 {b.met}/{b.total} 满足 · 负责人还没写背景和动作</div></Link> : null;
+    return b.total ? <Link to={base} className="pb-oc"><div className="pb-ocf">检查表 {b.met}/${b.total} 项 · 暂无简报</div></Link> : null;
   }
   return (
     <Link to={`${base}/brief`} className="pb-oc">
@@ -71,7 +71,7 @@ const BriefBlock: React.FC<{ b: Brief; base: string }> = ({ b, base }) => {
           {v.state !== 'done' && v.action.note ? <span className="pb-onote" title={v.action.note}>{cut(v.action.note, 24)}</span> : null}
         </div>
       ))}
-      <div className="pb-ocf">{b.actions.length} 个动作 · {foot}<span className="pb-ogo short">点开看简报 ›</span></div>
+      <div className="pb-ocf">{b.actions.length} 个动作 · {foot}<span className="pb-ogo short">查看简报 ›</span></div>
     </Link>
   );
 };
@@ -181,7 +181,7 @@ const ProjectsPage: React.FC = () => {
       <div className="scroll pl-page" style={{ '--tw': topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4) } as React.CSSProperties}>
         <div className="pl-col">
           {!views.length ? (
-            <p className="pl-empty">{tidyOn ? '还没有专项。对管家说一件要做很久的事，它会开成专项；或点右上角的「整理」，Covey 会看看哪些话题该归到一起。' : '还没有专项。对管家说一件要做很久的事，它会开成专项。'}</p>
+            <p className="pl-empty">{tidyOn ? '暂无专项。向管家交代长期任务会自动建立专项，也可点击右上角「整理」归类现有话题。' : '暂无专项。向管家交代长期任务会自动建立专项。'}</p>
           ) : null}
           {live.map((x: View) => <ProjectCard key={x.p.key} x={x} now={now} snap={snap} />)}
           {old.length ? (
@@ -195,7 +195,7 @@ const ProjectsPage: React.FC = () => {
                 ? old.map((x: View) => (
                     <Link key={x.p.key} to={`/projects/${encodeURIComponent(x.p.key)}`} className="pl-orow">
                       <span className="pl-tt">{x.p.title}</span>
-                      <span className="pl-om">{x.topics.length} 个话题 · {x.p.status || '安静'} · {shortWhen(x.last, now)}</span>
+                      <span className="pl-om">{x.topics.length} 个话题 · {x.p.status || '空闲'} · {shortWhen(x.last, now)}</span>
                     </Link>
                   ))
                 : null}

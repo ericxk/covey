@@ -93,4 +93,4 @@ export function recoverPayload(jobId: string | null | undefined, key: FailureBut
 }
 
 /** 没有 failure 字段的旧数据：只说停住了，不编按钮（在下面写一句就开下一轮） */
-export const OLD_FAILURE_TITLE = '这一轮停住了，原因没推过来';
+export const OLD_FAILURE_TITLE = '本轮已停止，未获取到具体原因';

@@ -94,15 +94,15 @@ export const FrontierView: React.FC<FlowProps & { onPan: () => void }> = ({ b, p
             })}
           </span>
         ) : null}
-        {done.length ? <span className="fd-note">按完成先后</span> : null}
-        <button type="button" className="fd-pan" onClick={onPan}>全景 ›</button>
+        {done.length ? <span className="fd-note">按完成顺序</span> : null}
+        <button type="button" className="fd-pan" onClick={onPan}>全部依赖 ›</button>
       </div>
       {front.length ? (
         <>
-          <div className="fd-h">前沿 · {front.length} 项能动或卡着</div>
+          <div className="fd-h">当前重点 · {front.length} 项</div>
           <div className="fd-cards">{front.map(card)}</div>
         </>
-      ) : <div className="fd-h">全部条目都做完了</div>}
+      ) : <div className="fd-h">全部条目已做完</div>}
       {fr.next.length ? (
         <div className="fd-next">
           <span>↓ 接下来</span>
@@ -118,7 +118,7 @@ export const FrontierView: React.FC<FlowProps & { onPan: () => void }> = ({ b, p
         </div>
       ) : null}
       {fr.later.length ? (
-        <div className="fd-later">再往后还有 {fr.later.length} 项：{fr.later.slice(0, 4).map((id: string) => quoteItem(b, id, 10)).join(' → ')}{fr.later.length > 4 ? ' …' : ''}</div>
+        <div className="fd-later">后续 {fr.later.length} 项：{fr.later.slice(0, 4).map((id: string) => quoteItem(b, id, 10)).join(' → ')}{fr.later.length > 4 ? ' …' : ''}</div>
       ) : null}
     </div>
   );
@@ -182,11 +182,10 @@ export const CompactMap: React.FC<FlowProps & { onBack: () => void }> = ({ b, pi
   return (
     <div className="fm">
       <div className="fd-done">
-        <button type="button" className="fd-back" onClick={onBack}>‹ 回到前沿</button>
-        <b>全景 · 做完 {nDone}/{b.ctx.items.size}</b>
-        <span className="fd-note">做完的缩成小胶囊，没做完的高亮{cm.removed ? `；去掉了 ${cm.removed} 条能由别的路推出的线` : ''}</span>
+        <button type="button" className="fd-back" onClick={onBack}>‹ 返回重点</button>
+        <b>全部依赖 · 做完 {nDone}/{b.ctx.items.size}</b>
       </div>
-      {cm.rows.length ? null : <div className="bo-muted bf-none">负责人还没给条目写先后依赖，下面按条目列出</div>}
+      {cm.rows.length ? null : <div className="bo-muted bf-none">暂未配置前后依赖</div>}
       <div className="fm-map" ref={box}>
         <svg className="fm-lines" aria-hidden="true">
           {lines.map(({ e, d }: Line) => <path key={`${e.from}>${e.to}`} d={d} className={lineCls(e)} />)}
@@ -251,23 +250,23 @@ export const FlowDrawer: React.FC<{ b: Brief; focus: Focus; onPick: (f: Focus) =
           <button type="button" className="btn sm" onClick={onClose} aria-label="关上">✕</button>
         </header>
         <section className="bf-sec">
-          <h4>上游前置</h4>
-          {f.up.length ? f.up.map((it: FlowItem) => <ItemRow key={it.id} it={it} onPick={onPick} />) : <p className="bo-muted">{f.self.length ? '没有前置，可以直接做' : '—'}</p>}
-          {f.upMore ? <p className="bo-muted">再往前还有 {f.upMore} 项</p> : null}
+          <h4>前置依赖</h4>
+          {f.up.length ? f.up.map((it: FlowItem) => <ItemRow key={it.id} it={it} onPick={onPick} />) : <p className="bo-muted">{f.self.length ? '无前置依赖' : '—'}</p>}
+          {f.upMore ? <p className="bo-muted">更上游还有 {f.upMore} 项</p> : null}
         </section>
         <section className="bf-sec cur">
-          <h4>当前交付</h4>
+          <h4>当前目标</h4>
           {f.self.map((it: FlowItem) => <ItemRow key={it.id} it={it} onPick={onPick} current={!t || f.self.length === 1} />)}
-          {t && !f.self.length ? <p className="bo-muted">这个话题还没挂到检查表条目上</p> : null}
+          {t && !f.self.length ? <p className="bo-muted">该话题暂未关联检查表条目</p> : null}
           {f.acts.length ? (
             <p className="bf-acts">动作：{f.acts.map((a, i: number) => <span key={i} className={`pb-s-${ACT_CLS[a.state]}`}>「{a.title}」<em>{a.word}</em></span>)}</p>
           ) : null}
           {t && now ? <p className="bf-now">{cut(now, 120)}</p> : null}
         </section>
         <section className="bf-sec">
-          <h4>下游解锁</h4>
-          {f.down.length ? f.down.map((it: FlowItem) => <ItemRow key={it.id} it={it} onPick={onPick} />) : <p className="bo-muted">{f.self.length ? '做完不解锁别的条目' : '—'}</p>}
-          {f.downMore ? <p className="bo-muted">再往后还有 {f.downMore} 项</p> : null}
+          <h4>后续影响</h4>
+          {f.down.length ? f.down.map((it: FlowItem) => <ItemRow key={it.id} it={it} onPick={onPick} />) : <p className="bo-muted">{f.self.length ? '无后续依赖' : '—'}</p>}
+          {f.downMore ? <p className="bo-muted">后续还有 {f.downMore} 项</p> : null}
         </section>
       </aside>
     </div>

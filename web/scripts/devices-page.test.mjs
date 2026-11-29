@@ -19,24 +19,24 @@ test('点：有节点看节点，没节点看 ssh，体检中闪', () => {
   assert.equal(D.rowDot(row({ runs: false, link: null })), 'never');
   assert.equal(D.busy(row({ checking: { state: 'checking', message: '' } })), true);
 });
-test('标签：可写 / 只读 / 没设；没 ssh 加“只能看状况”；名单外的写“只有监控”', () => {
+test('标签：可写 / 只读 / 未设置；没 ssh 加“仅监控”；名单外的写“只有监控”', () => {
   assert.deepEqual(D.rowTags(row()), ['可写']);
-  assert.deepEqual(D.rowTags(row({ access: '' })), ['没设']);
-  assert.deepEqual(D.rowTags(row({ access: 'read', runs: false })), ['只读', '只能看状况']);
+  assert.deepEqual(D.rowTags(row({ access: '' })), ['未设置']);
+  assert.deepEqual(D.rowTags(row({ access: 'read', runs: false })), ['只读', '仅监控']);
   assert.deepEqual(D.rowTags(row({ listed: false, runs: false })), ['只有监控']);
-  assert.deepEqual(D.rowTags(row({ local: true, listed: false })), ['Covey 所在']);
+  assert.deepEqual(D.rowTags(row({ local: true, listed: false })), ['本机']);
 });
-test('灰字：连接、监控、体检', () => {
+test('灰字：连接、监控、检测', () => {
   assert.equal(D.linkLine(row()), 'ssh -p 22 me@mac · 连得上 · 2 分钟前');
   assert.equal(D.linkLine(row({ runs: false })), '');
-  assert.equal(D.nodeLine(row()), '没装监控');
+  assert.equal(D.nodeLine(row()), '未装监控');
   assert.equal(D.nodeLine(row({ node: { dot: 'ok', line: 'CPU 3%', grey: '' } })), '监控 CPU 3%');
   assert.equal(D.nodeLine(row({ local: true })), '');
-  assert.deepEqual(D.checkLine(row(), 1000, ago), { text: '还没体检', bad: false });
-  assert.deepEqual(D.checkLine(row({ check: { ok: true, at: 880, text: 'x' } }), 1000, ago), { text: '体检通过 · 2 分钟前', bad: false });
-  assert.deepEqual(D.checkLine(row({ check: { ok: false, at: 880, text: '连不上' } }), 1000, ago), { text: '体检没过（2 分钟前）：连不上', bad: true });
-  assert.deepEqual(D.checkLine(row({ checking: { state: 'failed', message: 'ssh 超时' } }), 1000, ago), { text: '体检没过：ssh 超时', bad: true });
-  assert.equal(D.checkLine(row({ checking: { state: 'checking', message: '' } }), 1000, ago).text.startsWith('体检中'), true);
+  assert.deepEqual(D.checkLine(row(), 1000, ago), { text: '未检测', bad: false });
+  assert.deepEqual(D.checkLine(row({ check: { ok: true, at: 880, text: 'x' } }), 1000, ago), { text: '连接正常 · 2 分钟前', bad: false });
+  assert.deepEqual(D.checkLine(row({ check: { ok: false, at: 880, text: '连不上' } }), 1000, ago), { text: '连接异常（2 分钟前）：连不上', bad: true });
+  assert.deepEqual(D.checkLine(row({ checking: { state: 'failed', message: 'ssh 超时' } }), 1000, ago), { text: '连接异常：ssh 超时', bad: true });
+  assert.equal(D.checkLine(row({ checking: { state: 'checking', message: '' } }), 1000, ago).text.startsWith('连接检测中'), true);
   assert.equal(D.checkLine(row({ runs: false }), 1000, ago).text, '');
 });
 test('添加：名字要对；新加的默认只读；没填 ssh 就不带', () => {
@@ -44,7 +44,7 @@ test('添加：名字要对；新加的默认只读；没填 ssh 就不带', () 
   assert.deepEqual(D.deviceAddPayload({ ...D.emptyDraft(), name: 'box1' }), { what: 'device_add', name: 'box1', access: 'read' });
   assert.deepEqual(D.deviceAddPayload({ name: 'box1', title: ' 盒子 ', ssh: ' me@box -p 22 ', note: '跑\n数据', access: 'write' }),
     { what: 'device_add', name: 'box1', access: 'write', title: '盒子', note: '跑 数据', ssh: 'me@box -p 22' });
-  assert.equal(D.addLabel({ ...D.emptyDraft(), ssh: 'x' }), '体检并添加');
+  assert.equal(D.addLabel({ ...D.emptyDraft(), ssh: 'x' }), '检测并添加');
   assert.equal(D.addLabel(D.emptyDraft()), '添加');
 });
 test('改：只带改了的，清空 ssh 不算改', () => {
@@ -62,6 +62,6 @@ test('装监控节点：有 ssh、没节点、Covey 在听才有，用现有的 
   assert.deepEqual(D.nodeAddPayload(row()), { what: 'node_add', name: 'macmini', title: 'Mac mini', ssh: '-p 22 me@mac' });
 });
 test('移除的确认说清楚留什么、撤什么', () => {
-  assert.equal(D.removeAsk(row()), '移除 Mac mini？从设备名单去掉，它的体检记录留着');
-  assert.equal(D.removeAsk(row({ node: { dot: 'ok', line: '', grey: '' } })), '移除 Mac mini？从设备名单去掉，它的体检记录留着，撤销它的监控节点');
+  assert.equal(D.removeAsk(row()), '移除 Mac mini？从设备列表移除（保留历史检测记录）');
+  assert.equal(D.removeAsk(row({ node: { dot: 'ok', line: '', grey: '' } })), '移除 Mac mini？从设备列表移除（保留历史检测记录），撤销它的监控节点');
 });

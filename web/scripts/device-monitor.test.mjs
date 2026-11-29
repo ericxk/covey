@@ -41,9 +41,9 @@ test('吃紧：到 80%（和看板右栏「机器」标橙同一条线），旁�
 });
 
 test('没数的原因：旧节点在 macOS 上不报 CPU', () => {
-  assert.match(M.missingWhy('cpu', gauges({ cpu: null })), /还没报 CPU/u);
+  assert.match(M.missingWhy('cpu', gauges({ cpu: null })), /暂未上报 CPU/u);
   assert.equal(M.missingWhy('cpu', gauges()), '');
-  assert.equal(M.missingWhy('mem', null), '还没收到这台的采样');
+  assert.equal(M.missingWhy('mem', null), '暂无采样数据');
 });
 
 test('曲线：每 step 一点，null 断开，单点也是一段，末尾接上最新采样', () => {
@@ -108,5 +108,5 @@ test('灰字：画了图就不再写监控的数字，失联、从没连上照�
   assert.equal(D.nodeLine(on, false), '监控 CPU 10% · 内存 76% · 盘 52%');
   assert.equal(D.nodeLine(row({ dot: 'down', line: '失联 3 小时', grey: '' }), true), '监控 失联 3 小时');
   assert.equal(D.nodeLine(row({ dot: 'never', line: '还没连上过', grey: '' }), true), '监控 还没连上过');
-  assert.equal(D.nodeLine(row(null), true), '没装监控');
+  assert.equal(D.nodeLine(row(null), true), '未装监控');
 });

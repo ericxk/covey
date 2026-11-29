@@ -204,7 +204,7 @@ test('移掉一位：实时重算汇总方；移掉选定的汇总方就退回�
 test('只点了负责人：写“由管家归口”，可以改成其中一位', () => {
   const p = C.plan(base({ picks: [L1, L2] }));
   assert.deepEqual([p.route.to, p.topicKey, p.change, p.choices], [ROUTER, B, true, [L1, L2]]);
-  assert.match(p.line, /^由管家归口/u);
+  assert.match(p.line, /^由管家分派/u);
   const chosen = C.plan(base({ picks: [L1, L2], integrator: L2 }));
   assert.deepEqual([chosen.route.to, chosen.topicKey, chosen.integrator], [COLLAB, L2, L2]);
 });

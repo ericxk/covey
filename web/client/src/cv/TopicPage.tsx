@@ -64,8 +64,8 @@ const TopicPage: React.FC = () => {
   const workspace: string = data?.topic.workspace ?? '';
   const hn: string = harnessName(t?.harness ?? '') || '它';
   const placeholder: string = running
-    ? desktop ? `补充一句，${hn}${/[A-Za-z0-9]$/u.test(hn) ? ' ' : ''}会在这一轮里看到` : '补充一句…'
-    : desktop ? `说点什么，会作为新一轮发给 ${hn}` : '说点什么…';
+    ? desktop ? `补充说明，${hn}${/[A-Za-z0-9]$/u.test(hn) ? ' ' : ''}将在本轮看到` : '补充说明…'
+    : desktop ? `发消息给 ${hn}，开启新一轮` : '发消息…';
   // 输入框下沿的配置栏：有 config（v20）时点开能换配置；在做或排队时面板里不能确认
   const busy: boolean = running || (!!t && toneOf(t) === 'queued');
   const config = <ConfigBar topic={t} workspace={workspace} busy={busy} />;

@@ -134,7 +134,7 @@ export const Waterfall: React.FC<{ steps: StepView[]; live: boolean; rows?: numb
       <div className="wfd-m">
         {clock(r.s.started_at)} → {r.run ? '现在' : clock(r.s.ended_at)}
         <span className="sep">｜</span>
-        {r.run ? `已跑 ${fmtShort(r.en - r.st)}` : `用时 ${fmtShort(r.en - r.st)}`}
+        {r.run ? `已运行 ${fmtShort(r.en - r.st)}` : `耗时 ${fmtShort(r.en - r.st)}`}
         {p.verb ? (
           <>
             <span className="sep">｜</span>
@@ -185,7 +185,7 @@ export const Waterfall: React.FC<{ steps: StepView[]; live: boolean; rows?: numb
                   {ICON[r.s.kind] ?? ICON.other}
                   <span className="tx">{p.name}</span>
                   {p.tag ? <span className="wft">{p.tag}</span> : null}
-                  <em>{r.run ? '在跑' : fmtShort(r.en - r.st)}</em>
+                  <em>{r.run ? '运行中' : fmtShort(r.en - r.st)}</em>
                 </div>
                 <div className="wfa">
                   {grid()}
@@ -198,7 +198,7 @@ export const Waterfall: React.FC<{ steps: StepView[]; live: boolean; rows?: numb
         })}
         {folded.length ? (
           <div className="wfg wfmore">
-            <div className="lb" title="时长较短的步骤合在这一行，条形是它们各自的位置">
+            <div className="lb" title="较短步骤已合并显示">
               <span className="tx">另有 {folded.length} 个短步骤</span>
               <em>共 {fmtShort(foldedSec)}</em>
             </div>
@@ -221,7 +221,6 @@ export const Waterfall: React.FC<{ steps: StepView[]; live: boolean; rows?: numb
             {n}
           </span>
         ))}
-        <span className="lgd-tip">点一行看详情</span>
       </div>
     </div>
   );

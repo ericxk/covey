@@ -108,7 +108,7 @@ function useProjectOps(p: SnapshotProject, finishOnly: boolean | undefined, toas
 /** 停止前问的那一句和两颗按钮 */
 const StopConfirm: React.FC<{ p: SnapshotProject; o: ProjectOpsState }> = ({ p, o }) => (
   <span className="pj-confirm" role="group" aria-label="确认停止专项">
-    <span className="pj-cq">停止专项「{p.title}」？负责人和话题在跑的任务会被请停</span>
+    <span className="pj-cq">停止专项「{p.title}」？运行中的任务将一并停止。</span>
     <button type="button" className="btn sm" disabled={o.busy} onClick={() => void o.act('stop')}>确认停止</button>
     <button type="button" className="btn sm txt" onClick={() => o.setAsking(false)}>取消</button>
   </span>
@@ -133,17 +133,17 @@ export const ProjectOps: React.FC<{ p: SnapshotProject; finishOnly?: boolean; cl
       ) : (
         <>
           {o.mayAgain && o.shown('again') ? (
-            <button type="button" className="btn sm pri" disabled={o.busy} title="让专项接着做：负责人重新被叫醒" onClick={() => void o.act('again')}>
+            <button type="button" className="btn sm pri" disabled={o.busy} title="恢复专项并继续推进" onClick={() => void o.act('again')}>
               <Play /> 继续
             </button>
           ) : null}
           {o.mayFinish && o.shown('finish') ? (
-            <button type="button" className="btn sm" disabled={o.busy} title="叫负责人总结做完了什么、还有什么没做完，再结束这个专项" onClick={() => void o.act('finish')}>
+            <button type="button" className="btn sm" disabled={o.busy} title="由负责人总结进展与遗留项后结束专项" onClick={() => void o.act('finish')}>
               收尾
             </button>
           ) : null}
           {o.mayStop && o.shown('stop') ? (
-            <button type="button" className="btn sm txt" disabled={o.busy} title="停住这个专项，负责人和话题在跑的任务会被请停" onClick={() => o.setAsking(true)}>
+            <button type="button" className="btn sm txt" disabled={o.busy} title="停止专项及运行中的任务" onClick={() => o.setAsking(true)}>
               停止
             </button>
           ) : null}
@@ -219,22 +219,22 @@ export const ProjectMenu: React.FC<{ p: SnapshotProject }> = ({ p }) => {
               {o.mayAgain && o.shown('again') ? (
                 <button type="button" role="menuitem" className="pj-mi" disabled={o.busy} onClick={() => void run('again')}>
                   <b><Play /> 继续</b>
-                  <span>让专项接着做，负责人重新被叫醒</span>
+                  <span>恢复专项并继续推进</span>
                 </button>
               ) : null}
               {o.mayFinish && o.shown('finish') ? (
                 <button type="button" role="menuitem" className="pj-mi" disabled={o.busy} onClick={() => void run('finish')}>
                   <b>收尾</b>
-                  <span>叫负责人总结做完了什么、还有什么没做完，再结束这个专项</span>
+                  <span>由负责人总结进展与遗留项后结束专项</span>
                 </button>
               ) : null}
               {o.mayStop && o.shown('stop') ? (
                 <button type="button" role="menuitem" className="pj-mi stop" disabled={o.busy} onClick={() => o.setAsking(true)}>
                   <b>停止</b>
-                  <span>停住这个专项，负责人和话题在跑的任务会被请停（会再问一次）</span>
+                  <span>停止专项及运行中的任务</span>
                 </button>
               ) : null}
-              {!items && !o.said ? <span className="pj-mnone">现在没有能做的操作</span> : null}
+              {!items && !o.said ? <span className="pj-mnone">暂无可用操作</span> : null}
             </>
           )}
           {o.said ? <span className={`rc-said pj-msaid${o.said.bad ? ' bad' : ''}`} role={o.said.bad ? 'alert' : 'status'}>{o.said.line}</span> : null}

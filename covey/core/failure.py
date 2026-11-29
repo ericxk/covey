@@ -72,7 +72,7 @@ OWN = {
     "model_blocked": ("账号因多次安全拒绝被模型服务暂时拦住了（一般次日解除），重试不会成功；可以换个模型接着做",
                       (SWITCH_MODEL,)),
     "authentication_error": ("模型服务不认当前的登录或权限，需要重新登录或检查授权", (DIAGNOSE,)),
-    "request_hung": ("模型请求长时间没有回应，Bridge 停下了这一轮，好让你后来的话先跑；可以接着做，或先看原因",
+    "request_hung": ("模型请求长时间无响应，已自动停止本轮以便继续后续消息；可继续执行或查看原因",
                      (CONTINUE, DIAGNOSE)),
     "workspace_routing_timeout": ("连不上模型服务（工作区路由超时），可能是网络或代理的问题", (RETRY, DIAGNOSE)),
     "workdir_missing": ("本话题的工作目录不在了，这一轮没有开始；恢复目录后可以接着做", (CONTINUE,)),
@@ -84,7 +84,7 @@ OWN = {
     START_FAILED: ("任务进程没能启动，这一轮没有开始；可以接着做，或先看原因", (CONTINUE, DIAGNOSE)),
     # A refusal said only by the backend's error (Codex's invalid_prompt, Antigravity's safety block; a Claude Code
     # policy event is "policy" instead): the same words would be refused again (T872).
-    "policy_refusal": ("模型服务的安全审查拒了这一轮（不是 Covey 出错，也不是额度）；原样重试多半还会被拒，可以拆小再试或换个模型",
+    "policy_refusal": ("模型安全策略拒绝了本轮请求；原样重试通常仍会被拒，建议拆小再试或更换模型",
                        (SPLIT, SWITCH_MODEL)),
     "model_unavailable": ("所选模型在当前账号里用不了（没有权限、已下线或不支持所选档位），重试不会成功；换个模型接着做",
                           (SWITCH_MODEL,)),

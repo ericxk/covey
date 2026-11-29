@@ -198,16 +198,16 @@ def outcome(run) -> tuple:
     def said(*starts):
         return next((line for line in reversed(tail) if line.startswith(starts)), "")
     if code == 0:
-        return DONE, "Bridge 和网页都是新版" + ("，网页刷新一下就能看到" if said("[网页] 更新好了") else "")
+        return DONE, "服务与网页均已更新" + ("，刷新页面即可生效" if said("[网页] 更新好了") else "")
     if code == WEB_UNDONE:
         why = said("[网页] 没更新上", "[网页]").removeprefix("[网页]").strip()
         if why.startswith("没更新上") and "：" in why:
             why = why.split("：", 1)[1].strip()  # "没更新上（Bridge 已经是新版，不用回滚）：<原因>"
-        return PARTIAL, why or "原因看日志"
+        return PARTIAL, why or "请查看日志"
     if code == DEPLOY_RUNNING:
-        return FAILED, "另一个部署正在跑，什么都没换：等它结束再点一次"
+        return FAILED, "已有部署任务运行中，请等待结束后重试"
     why = said("停在这里", "预检没过", "部署没有全部通过") or (tail[-1] if tail else "")
-    return FAILED, why or f"退出码 {code}，原因看日志"
+    return FAILED, why or f"退出码 {code}，请查看日志"
 
 
 class SelfUpgrade:

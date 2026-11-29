@@ -213,11 +213,11 @@ class OpTests(Case):
         return SimpleNamespace(self_upgrade=up)
 
     def test_check_and_run_from_the_page(self):
-        with self.assertRaisesRegex(ValueError, "没配"):
+        with self.assertRaisesRegex(ValueError, "未配置"):
             Ops.upgrade(self.ops(self.up()), self.state, "oc_chat", {}, {"action": "check"})
         upgrader_file(self.home)
         up = self.up(run=answered(STATUS), popen=lambda argv, **kw: SimpleNamespace(pid=os.getpid(), wait=lambda: 0))
-        self.assertEqual(Ops.upgrade(self.ops(up), self.state, "oc_chat", {}, {"action": "check"}), "已检查：有 2 个更新")
+        self.assertEqual(Ops.upgrade(self.ops(up), self.state, "oc_chat", {}, {"action": "check"}), "已检查：发现 2 个更新")
         with self.assertRaisesRegex(ValueError, "check 或 run"):
             Ops.upgrade(self.ops(up), self.state, "oc_chat", {}, {"action": "now"})
         with self.assertRaisesRegex(ValueError, "不带话题"):
@@ -228,7 +228,7 @@ class OpTests(Case):
         self.assertEqual(Ops.upgrade(self.ops(latest), self.state, "oc_chat", {}, {"action": "check"}), "已检查：已经是最新")
         blocked = self.up(run=answered({**STATUS, "blocked": "/absolute/ext 有没提交的改动"}))
         # T996: why is said once, by the item's blocked the page shows; the ack does not say it again.
-        self.assertEqual(Ops.upgrade(self.ops(blocked), self.state, "oc_chat", {}, {"action": "check"}), "已检查：现在不能更新")
+        self.assertEqual(Ops.upgrade(self.ops(blocked), self.state, "oc_chat", {}, {"action": "check"}), "已检查：暂不可更新")
 
 
 class UpgradePushTest(WebCase):
@@ -265,7 +265,7 @@ class UpgradePushTest(WebCase):
         self.sync.ops.self_upgrade.run_status = answered(STATUS)
         self.web.op("upgrade", 1, "op-u1", action="check")
         self.assertEqual(self.sync.inbox_once(), 1)
-        self.assertEqual((self.web.acks[-1]["state"], self.web.acks[-1]["message"]), ("done", "已检查：有 2 个更新"))
+        self.assertEqual((self.web.acks[-1]["state"], self.web.acks[-1]["message"]), ("done", "已检查：发现 2 个更新"))
         data = self.pushed()[-1]["data"]
         self.assertTrue(data["available"])
         self.assertEqual(data["latest"], "aaaaaaaa-cccccccc")

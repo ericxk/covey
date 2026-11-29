@@ -65,20 +65,20 @@ export function oneBrief(b: Brief, p: Pick<SnapshotProject, 'key' | 'status' | '
         since: ownerSince(it), topic: ownerTopic(it, snap.topics), item: it });
     } else if (r.topic) {
       const q: QuestionView | undefined = qBy.get(r.topic.key);
-      you.push({ key: `t:${r.topic.key}`, kind: 'topic', what: q?.questions[0]?.question ? `定一下：${q.questions[0].question}` : r.text || '有事等你定',
+      you.push({ key: `t:${r.topic.key}`, kind: 'topic', what: q?.questions[0]?.question ? `要你定：${q.questions[0].question}` : r.text || '有事等你定',
         where: r.n ? `动作「${actName(r.n)}」· T${r.topic.number}` : `T${r.topic.number}`, since: q?.asked_at ?? r.topic.updated_at, topic: r.topic });
     }
   }
   // 负责人自己在问你（问题卡）
   const lq: QuestionView | undefined = p.lead_topic_key ? qBy.get(p.lead_topic_key) : undefined;
-  if (lq?.questions[0]) you.push({ key: `l:${lq.token}`, kind: 'lead', what: `定一下：${lq.questions[0].question}`, where: '负责人在问', since: lq.asked_at ?? 0 });
+  if (lq?.questions[0]) you.push({ key: `l:${lq.token}`, kind: 'lead', what: `要你定：${lq.questions[0].question}`, where: '负责人在问', since: lq.asked_at ?? 0 });
   // 停住了的话题：要你决定接着做还是放下。和看板、侧栏、要你处理一个口径（topicText.ts isStopped）：开着看板时只认看板上还挂着的
   // （board 是 stopped；看过 12 小时、点了「不管了」、负责人会被叫醒接手的成员都不算），没开看板时取三天内的。
   // 不能看话题自己的状态：一轮失败、中断过的话题状态一直是停住，几天前的会全被算成在你手上（主人 11-29 看到一个专项「等你 20」）。
   // 已经在等你（有题、在等你）的话题上面按等你收过了，不重复。
   const listed = new Set<string>(you.map((r: YouRow) => r.topic?.key ?? ''));
   for (const t of b.members) {
-    if (!listed.has(t.key) && isStopped(t, now)) you.push({ key: `s:${t.key}`, kind: 'stopped', what: '停住了，看一眼接着做还是放下', where: `T${t.number} ${t.title}`, since: t.updated_at, topic: t });
+    if (!listed.has(t.key) && isStopped(t, now)) you.push({ key: `s:${t.key}`, kind: 'stopped', what: '已停住，待决定继续或结束', where: `T${t.number} ${t.title}`, since: t.updated_at, topic: t });
   }
   you.sort((x: YouRow, y: YouRow) => (x.since || Infinity) - (y.since || Infinity));
 
@@ -86,12 +86,12 @@ export function oneBrief(b: Brief, p: Pick<SnapshotProject, 'key' | 'status' | '
     .sort((x: RunRow, y: RunRow) => Number(y.slow) - Number(x.slow) || (y.topic.number ?? 0) - (x.topic.number ?? 0));
 
   const lead: LeadRow[] = b.actions.filter((v: ActionView) => v.state === 'check').map((v: ActionView) => ({
-    key: `c:${v.action.id}`, what: `「${v.action.title}」话题都做完了，等负责人核对收口`, where: v.topics.length ? `最后是 T${v.topics[0].number}` : '',
+    key: `c:${v.action.id}`, what: `「${v.action.title}」话题已结束，待负责人核对`, where: v.topics.length ? `最后是 T${v.topics[0].number}` : '',
     since: lastOf(v.topics) || v.action.at,
   }));
   const openActs: ActionView[] = b.actions.filter((v: ActionView) => v.state !== 'done');
   if (!you.length && !run.length && !lead.length && openActs.length && ['在做', '等你'].includes(p.status)) {
-    lead.push({ key: 'stall', what: '没有话题在跑，也没收尾', where: `还有 ${openActs.length} 个动作没做完`, since: lastOf(b.members) });
+    lead.push({ key: 'stall', what: '没有在做的话题，也未收尾', where: `还有 ${openActs.length} 个动作未做完`, since: lastOf(b.members) });
   }
   lead.sort((x: LeadRow, y: LeadRow) => x.since - y.since);
 
@@ -99,7 +99,7 @@ export function oneBrief(b: Brief, p: Pick<SnapshotProject, 'key' | 'status' | '
   const open: ActionView[] = [...openActs].sort((x: ActionView, y: ActionView) => (order[x.state] ?? 9) - (order[y.state] ?? 9) || x.n - y.n);
   const done: ActionView[] = b.actions.filter((v: ActionView) => v.state === 'done');
   const hold: Hold = you.length ? 'you' : lead.length ? 'lead' : run.length ? 'run' : open.length ? 'idle' : 'done';
-  const holdWords: string = hold === 'you' ? `等你 ${you.length}` : hold === 'lead' ? `待核对 ${lead.length}` : hold === 'run' ? `${run.length} 在跑` : hold === 'idle' ? '闲着' : '都做完了';
+  const holdWords: string = hold === 'you' ? `等你 ${you.length}` : hold === 'lead' ? `待核对 ${lead.length}` : hold === 'run' ? `${run.length} 在做` : hold === 'idle' ? '空闲' : '已做完';
   return { you, lead, run, open, done, hold, holdWords };
 }
 

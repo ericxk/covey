@@ -100,7 +100,7 @@ test('常用设备：没开多设备、只有本机、没有在加的，收成�
   assert.equal(P.canAddDevice(nodes([], { can_add_device: false })), false);
   assert.equal(P.canAddDevice(nodes([])), true);
   assert.equal(P.canAddDevice({ summary: '', items: [] }), true, '旧 Covey 的节点页默认能加节点');
-  assert.match(P.NO_DEVICES, /COVEY_DEVICES=1/u);
+  assert.match(P.NO_DEVICES, /多设备功能/u);
 });
 
 test('常用路径每行：所在设备（有设备才写）、类型、状态（可用 / 只读 / 已冻结）', () => {

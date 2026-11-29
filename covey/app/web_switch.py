@@ -27,7 +27,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 
-WORKTREE_ON_CARD = "新建独立 worktree 要在飞书的换配置卡上做"
+WORKTREE_ON_CARD = "新建独立 worktree 需在飞书端操作"
 LEAD_PLACE = "负责人的工作区和运行方式不能换：只能换 Harness、模型和思考预算"
 LEAD_REPOS = "负责人用的仓库跟着专项（只读），不能在这里换"
 DEVICE_FIXED = "换配置不能换执行设备，话题留在原来的机器上；要用别的设备，在话题里用 covey device"

@@ -7,9 +7,9 @@ import { ago } from './topicText';
 const NOT_ASKED: Set<string> = new Set(['none', 'not_allowed', 'no_backend', 'broken', 'cooling', 'refusal_gate', 'not_one_shot', 'unusable', 'not_enabled']);
 
 /** 过一会儿就好、而且有兜底的没成（core/assist.py PASSING）：橙字，写成“超时，按新开处理”，不当成要主人处理的错 */
-const PASSING: Record<string, string> = { timeout: '超时', rate_limited: '限流', server_fault: '服务临时故障', request_hung: '请求挂住' };
-/** 各功能没成时的兜底（分流按新开一件，整理专项等下一次，记忆自己长这一轮不记） */
-const FALLBACK: Record<string, string> = { track: '按新开处理', tidy: '下次再整理', learn: '这一轮不记' };
+const PASSING: Record<string, string> = { timeout: '超时', rate_limited: '限流', server_fault: '服务临时故障', request_hung: '请求无响应' };
+/** 各功能没成时的兜底（分流按新开一件，整理专项等下一次，自动记记忆本轮跳过） */
+const FALLBACK: Record<string, string> = { track: '按新开处理', tidy: '下次再整理', learn: '本轮跳过' };
 
 /** ok 成了；warn 没成但有兜底（橙字）；bad 调了没成、要处理（红字）；off 没调模型（灰字） */
 export type RecentTone = 'ok' | 'warn' | 'bad' | 'off';
@@ -37,11 +37,11 @@ export function tookWords(ms: number): string {
   return `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} 秒`;
 }
 
-/** 结果一句：成功；“超时，按新开处理”；“没成：登录失效或没有权限”；“没调模型：设置里选了不用模型” */
+/** 结果一句：正常；“超时，按新开处理”；“出错：登录失效或没有权限”；“未调用：设置里选了不用模型” */
 function resultOf(r: SettingsAssistRecent, tone: RecentTone): string {
-  if (tone === 'ok') return '成功';
+  if (tone === 'ok') return '正常';
   if (tone === 'warn') return `${PASSING[r.code]}，${FALLBACK[r.feature] ?? '下次再试'}`;
-  const head: string = tone === 'off' ? '没调模型' : '没成';
+  const head: string = tone === 'off' ? '未调用' : '出错';
   return r.words ? `${head}：${r.words}` : head;
 }
 
@@ -56,13 +56,13 @@ export function recentLine(r: SettingsAssistRecent, now: number): RecentLine {
     tone,
     why: r.ok ? '' : r.words,
     took: notAsked ? '—' : tookWords(r.ms),
-    when: `${ago(r.at, now) || '—'}${r.manual ? ' · 你点的' : ''}`,
+    when: `${ago(r.at, now) || '—'}${r.manual ? ' · 手动' : ''}`,
   };
 }
 
-/** 列哪几行、什么顺序（T898：调模型的后台功能只剩分流、整理专项、记忆自己长；Covey 那边是 app/assist.py SHOWN） */
+/** 列哪几行、什么顺序（T898：调模型的后台功能只剩分流、整理专项、自动记记忆；Covey 那边是 app/assist.py SHOWN） */
 export const SHOWN: readonly string[] = ['track', 'tidy', 'learn'];
-const LABEL: Record<string, string> = { track: '分流', tidy: '整理专项', learn: '记忆自己长' };
+const LABEL: Record<string, string> = { track: '分流', tidy: '整理专项', learn: '自动记记忆' };
 /** 旧版 Covey 单独记的补话题要点，并进整理专项那一行（整理时先补要点再判断，取较新的一次） */
 const ROW_OF: Record<string, string> = { backfill: 'tidy' };
 

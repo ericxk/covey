@@ -696,7 +696,7 @@ class BoardTests(UnifiedCase):
         with mock.patch("time.time", return_value=self.now):
             self.press("ev1")
         text = json.dumps(self.card(), ensure_ascii=False)
-        self.assertIn("专项负责人停了它", text)
+        self.assertIn("专项负责人已停止", text)
         self.assertIn("去任务卡", text)
         self.assertIn("https://applink.example/lead/om_lead", text)
 

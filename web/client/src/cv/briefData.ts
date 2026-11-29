@@ -31,7 +31,7 @@ export const toneWordOf = (t: SnapshotTopic): string => STATES[listTone(t)].word
 /* ---- 一条检查表条目此刻的样子 ---- */
 export type ItemKind = 'done' | 'wait' | 'stop' | 'next' | 'gone';
 export const ITEM_ICON: Record<ItemKind, string> = { done: '✓', wait: '!', stop: '⏸', next: '○', gone: '–' };
-export const ITEM_WORD: Record<ItemKind, string> = { done: '满足', wait: '等你', stop: '卡住', next: '没满足', gone: '不做了' };
+export const ITEM_WORD: Record<ItemKind, string> = { done: '已达成', wait: '等你', stop: '卡住', next: '未完成', gone: '不做了' };
 export function itemKind(it: ChecklistItem): ItemKind {
   if (it.state === 'dropped') return 'gone';
   if (it.state === 'done') return 'done';
@@ -206,9 +206,9 @@ export function autoLine(state: ActState, its: readonly ChecklistItem[], ses: re
   });
   if (!live.length && byNew.length) parts.push(`最近 T${byNew[0].number} ${shortWhen(byNew[0].updated_at, now)} ${toneWordOf(byNew[0])}`);
   const unmet: ChecklistItem[] = its.filter((it: ChecklistItem) => !isMet(it.state));
-  if (unmet.length) parts.push(`还没满足 ${unmet.map((it: ChecklistItem) => `${it.id}${itemKind(it) === 'wait' ? '（等你）' : itemKind(it) === 'stop' ? '（卡住）' : ''}`).join('、')}`);
-  else if (its.length) parts.push(`检查表 ${its.length} 条都满足`);
-  if (state === 'check') parts.push('话题都结束了，等负责人核对');
+  if (unmet.length) parts.push(`未完成 ${unmet.map((it: ChecklistItem) => `${it.id}${itemKind(it) === 'wait' ? '（等你）' : itemKind(it) === 'stop' ? '（卡住）' : ''}`).join('、')}`);
+  else if (its.length) parts.push(`检查表 ${its.length} 项均已达成`);
+  if (state === 'check') parts.push('话题已结束，待负责人核对');
   return parts.join(' · ');
 }
 

@@ -105,7 +105,7 @@ def wait_words(seconds) -> str:
 
 # Who stopped a cancelled turn that is not the owner's own (core/jobs.py STOP_SOURCES; core/look.py OWNER_STOPS), as
 # the 看板's 停住了 line says it.
-STOPPED_BY = {"lead": "专项负责人停了它", "guard": "专项护栏停了它", "proxy": "代答换了批次，停了它"}
+STOPPED_BY = {"lead": "专项负责人已停止", "guard": "专项已自动暂停", "proxy": "代答已切换批次并停止"}
 # The 看板's button that opens a topic's task card, where 检查并继续 and 看看 are (cards/board.py).
 TASK_CARD_ACT = "去任务卡"
 

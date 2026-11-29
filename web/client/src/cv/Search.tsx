@@ -65,7 +65,7 @@ const SearchPage: React.FC = () => {
       <Head title="搜索" sub={term ? `“${term}” · ${isFetching && !data ? '搜索中…' : `${total} 条`}` : undefined} back={undefined} />
       <div className="scroll">
         <div className="col" style={{ paddingTop: 12 }}>
-          {!term ? <p className="t3" style={{ padding: 24, textAlign: 'center' }}>输入关键词搜索话题标题、对话内容、记忆标题和常用路径；输入 T 号（如 T514）回车直接打开那个话题。</p> : null}
+          {!term ? <p className="t3" style={{ padding: 24, textAlign: 'center' }}>输入关键词搜索话题、对话、记忆与常用路径，或输入 T 号（如 T514）直达话题。</p> : null}
           {direct ? (
             <Link
               to={`/topics/${encodeURIComponent(direct.key)}`}

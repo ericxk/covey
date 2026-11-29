@@ -135,7 +135,7 @@ def run_view(state, entry, now, latest=False) -> dict:
         elif status == "cancelled":
             state_ = "stopped"
         else:
-            state_, why = records.FAILED, why or "没做成"
+            state_, why = records.FAILED, why or "执行失败"
     return {"at": entry.get("at"), "fired_at": entry.get("fired_at"), "state": state_, "why": why,
             "late": bool(entry.get("late")), "missed": int(entry.get("missed") or 0),
             "topic_key": str(entry.get("topic_id") or "")}
@@ -182,23 +182,23 @@ def save(state, chat, payload, *, by, now=None) -> str:
     owner. ``target`` (an older page's or session's) is taken and not kept: the butler decides who does it. ValueError,
     nothing written, when it may not be."""
     if not records.enabled():
-        raise ValueError("周期任务没开（COVEY_SCHEDULES=0）")
+        raise ValueError("当前服务未开启周期任务")
     if not butler.enabled():
-        raise ValueError("管家没开：周期任务到点交给管家分派，管家关着时用不了")
+        raise ValueError("管家未开启，无法使用周期任务")
     now = time.time() if now is None else now
     known = {"id", "title", "prompt", "target", "rule", "enabled"}
     if not isinstance(payload, dict) or set(payload) - known:
-        raise ValueError("只认 id、title、prompt、rule、enabled")
+        raise ValueError("包含不支持的字段")
     fields = {}
     if "title" in payload:
         title = " ".join(str(payload.get("title") or "").split())[:records.TITLE_CHARS]
         if not title:
-            raise ValueError("要有标题")
+            raise ValueError("请填写标题")
         fields["title"] = title
     if "prompt" in payload:
         prompt = str(payload.get("prompt") or "").strip()
         if not prompt:
-            raise ValueError("要写要做的事")
+            raise ValueError("请填写要做的事")
         if len(prompt) > records.PROMPT_CHARS:
             raise ValueError(f"要做的事最多 {records.PROMPT_CHARS} 字")
         fields["prompt"] = prompt
@@ -209,22 +209,22 @@ def save(state, chat, payload, *, by, now=None) -> str:
         fields["rule"] = rule
     if "enabled" in payload:
         if not isinstance(payload.get("enabled"), bool):
-            raise ValueError("enabled 是 true 或 false")
+            raise ValueError("启用状态无效")
         fields["enabled"] = payload["enabled"]
     schedule_id = payload.get("id")
     if schedule_id in (None, ""):
-        words = (("title", "标题"), ("prompt", "要做的事"), ("rule", "什么时候"))
+        words = (("title", "标题"), ("prompt", "要做的事"), ("rule", "执行时间"))
         missing = [word for name, word in words if name not in fields]
         if missing:
-            raise ValueError("新建要写" + "、".join(missing))
+            raise ValueError("新建需填写" + "、".join(missing))
         if len(records.records(state, chat)) >= records.COUNT:
-            raise ValueError(f"最多 {records.COUNT} 个周期任务，先删掉不用的")
+            raise ValueError(f"最多 {records.COUNT} 条周期任务，请先删除不需要的")
         new = records.made(chat, fields["title"], fields["prompt"], fields["rule"], by=by, now=now,
                            enabled_=fields.get("enabled", True))
         written = records.change(state, new["id"], lambda data: data or new)
         if written is not new:
-            raise ValueError("没建成，再试一次")  # The id was taken (one in four billion): nothing of the other is changed.
-        return f"已建好：{records.text(new['rule'])}" + (f"，下一次 {word_at(new['next_at'], now)}" if new["enabled"] else "，先停着")
+            raise ValueError("创建失败，请重试")  # The id was taken (one in four billion): nothing of the other is changed.
+        return f"已创建：{records.text(new['rule'])}" + (f"，下次执行 {word_at(new['next_at'], now)}" if new["enabled"] else "，暂未启用")
     if not isinstance(schedule_id, str) or not records.ID.fullmatch(schedule_id):
         raise ValueError("周期任务的 id 不对")
     if not fields:

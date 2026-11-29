@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import type { SettingsDeviceRow, SettingsNodesPage, SettingsRepoItem, SettingsReposPage } from '@shared/api.interface';
 import { useSettings } from '@client/src/hooks/use-workbench';
-import { Confirm, Note, Receipt, useOps, type Ops, type Phase } from './settingsOps';
+import { Confirm, Receipt, useOps, type Ops, type Phase } from './settingsOps';
 import { ago } from './topicText';
 import { useTick } from './ui';
 import * as RP from './reposPage';
@@ -58,7 +58,7 @@ const RepoRow: React.FC<{ it: SettingsRepoItem; page: SettingsReposPage; ops: Op
               value={d.note}
               maxLength={RP.NOTE_MAX}
               autoFocus
-              placeholder="写一句它是干什么的"
+              placeholder="简述用途"
               aria-label="用途"
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, note: e.target.value })}
               onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') setEdit(false); }}
@@ -69,7 +69,7 @@ const RepoRow: React.FC<{ it: SettingsRepoItem; page: SettingsReposPage; ops: Op
             <select className="st-sel" aria-label="状态" value={d.status} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setD({ ...d, status: e.target.value as RP.RepoStatus })}>
               {RP.STATUS_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.text}</option>)}
             </select>
-            <select className="st-sel" aria-label="写法" value={d.write_mode} disabled={RP.fixedInPlace(it)} title={RP.fixedInPlace(it) ? '目录和设备上的路径只能原地改' : undefined}
+            <select className="st-sel" aria-label="写入方式" value={d.write_mode} disabled={RP.fixedInPlace(it)} title={RP.fixedInPlace(it) ? '普通目录和远端路径仅支持原地修改' : undefined}
               onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setD({ ...d, write_mode: e.target.value as RP.RepoWriteMode })}>
               {RP.MODE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.text}</option>)}
             </select>
@@ -82,7 +82,7 @@ const RepoRow: React.FC<{ it: SettingsRepoItem; page: SettingsReposPage; ops: Op
       ) : null}
       {ask ? (
         <Confirm
-          text="只是不再登记，目录不删"
+          text="仅从列表移除，不会删除本地目录"
           ok="确认移除"
           busy={ops.st[rid]?.phase === 'saving'}
           onOk={() => { setAsk(false); void ops.run(rid, RP.repoRemovePayload(it.name)); }}
@@ -135,7 +135,7 @@ const RepoAdd: React.FC<{ ops: Ops; devices?: RP.PathDevice[]; onClose: () => vo
         </div>
       ) : null}
       <div className="pd-form-ft">
-        <span className="pd-hint">{list.length ? '有 .git 的记成仓库，没有的记成目录（只能原地改）。设备上的路径由那台设备查，最多等 5 秒。' : '有 .git 的记成仓库，没有的记成目录（只能原地改）。'}</span>
+        <span className="pd-hint">{list.length ? '含 .git 识别为仓库，否则为目录（仅原地修改）；远端路径将由目标设备校验。' : '含 .git 识别为仓库，否则为目录（仅原地修改）。'}</span>
         {more ? null : <button type="button" className="st-link" onClick={() => setMore(true)}>名字和用途</button>}
         <button type="button" className="st-link" onClick={onClose}>收起</button>
       </div>
@@ -237,7 +237,7 @@ const PathsBlock: React.FC<{ p: SettingsReposPage; ops: Ops; focus: string }> = 
       </div>
       <div className="pd-list rp-list">
         {shown.length ? shown.map((it) => <RepoRow key={it.name} it={it} page={p} ops={ops} now={now} hit={focus === it.name} />)
-          : <div className="pd-empty">{p.items.length ? '没有符合筛选的' : '还没有常用路径：在对话里说“以后 X 项目在 /path”，或在下面加一条。'}</div>}
+          : <div className="pd-empty">{p.items.length ? '无匹配路径' : '暂无常用路径，可在对话中告知或点击下方添加。'}</div>}
         {adding ? <RepoAdd ops={ops} devices={p.devices} onClose={() => setAdding(false)} /> : (
           <button type="button" className="pd-more" onClick={() => setAdding(true)} data-testid="path-add-open"><Plus aria-hidden="true" />添加常用路径</button>
         )}
@@ -299,7 +299,7 @@ const DeviceRow: React.FC<{ r: SettingsDeviceRow; ops: Ops; now: number; canNode
       {!edit && !ask ? (
         <div className="rp-act">
           {r.listed ? <AccessSwitch r={r} ops={ops} /> : null}
-          {r.listed && r.runs ? <button type="button" className="st-link" disabled={DV.busy(r) || ops.st[cid]?.phase === 'saving'} onClick={() => void ops.run(cid, { what: 'device_check', alias: r.alias })}>体检</button> : null}
+          {r.listed && r.runs ? <button type="button" className="st-link" disabled={DV.busy(r) || ops.st[cid]?.phase === 'saving'} onClick={() => void ops.run(cid, { what: 'device_check', alias: r.alias })}>检测</button> : null}
           {DV.canInstallNode(r, canNode) ? <button type="button" className="st-link" disabled={ops.st[nid]?.phase === 'saving'} onClick={() => void ops.run(nid, DV.nodeAddPayload(r))}>装监控节点</button> : null}
           {r.listed ? <button type="button" className="st-link" onClick={() => { setD(DV.editDraftOf(r)); setEdit(true); }}>改</button> : null}
           {removable ? <button type="button" className="st-link danger" disabled={ops.st[rid]?.phase === 'saving'} onClick={() => setAsk(true)}>移除</button> : null}
@@ -394,9 +394,9 @@ const DeviceAdd: React.FC<{ p: SettingsNodesPage | null; ops: Ops; onClose: () =
       ) : null}
       <div className="pd-form-ft">
         <span className={`pd-hint${bad ? ' bad' : ''}`}>
-          {bad ? '名字只用小写字母、数字和 -，小写字母开头，最多 24 个'
-            : !v46 ? '经 ssh 装监控节点'
-              : d.ssh.trim() ? '先体检（ssh、设备端小程序、hello），过了才加进名单；新加的默认只读' : '不填 ssh：只能看状况，不能执行'}
+          {bad ? '名称需以小写字母开头，仅含小写字母、数字和 -，最多 24 个字符'
+            : !v46 ? '经 SSH 安装监控节点'
+              : d.ssh.trim() ? '需支持 SSH 免密登录（不收集密码与私钥）；验证连接后添加（默认只读）' : '未填 SSH 时仅支持状态查看，不执行任务；仅装监控节点请在飞书设置卡获取命令'}
         </span>
         <button type="button" className="st-link" onClick={onClose}>收起</button>
         <button type="button" className="btn pri" disabled={!payload || busy} onClick={send}>{v46 ? DV.addLabel(d) : '添加'}</button>
@@ -413,7 +413,7 @@ const Pending: React.FC<{ p: SettingsNodesPage }> = ({ p }) => (
         <div className="rp-main"><div className="rp-hd">
           <i className={`st-dot ${j.state === 'checking' ? 'busy' : 'down'}`} aria-hidden="true" />
           <b className="rp-name">{j.alias}</b>
-          <span className={`rp-meta${j.state === 'failed' ? ' dv-bad' : ''}`}>{j.state === 'checking' ? '体检中…' : `没加上：${j.message}`}</span>
+          <span className={`rp-meta${j.state === 'failed' ? ' dv-bad' : ''}`}>{j.state === 'checking' ? '连接检测中…' : `添加失败：${j.message}`}</span>
         </div></div>
       </div>
     ))}
@@ -422,7 +422,7 @@ const Pending: React.FC<{ p: SettingsNodesPage }> = ({ p }) => (
         <div className="rp-main"><div className="rp-hd">
           <i className={`st-dot ${j.state === 'joining' ? 'busy' : 'down'}`} aria-hidden="true" />
           <b className="rp-name">{j.alias}</b>
-          <span className={`rp-meta${j.state === 'failed' ? ' dv-bad' : ''}`}>{j.state === 'joining' ? '监控节点安装中…' : `监控节点没装上：${j.message}`}</span>
+          <span className={`rp-meta${j.state === 'failed' ? ' dv-bad' : ''}`}>{j.state === 'joining' ? '监控节点安装中…' : `监控节点安装失败：${j.message}`}</span>
         </div></div>
       </div>
     ))}
@@ -484,8 +484,8 @@ const DevicesBlock: React.FC<{ p: SettingsNodesPage | null; err: string; ops: Op
         {p ? <button type="button" className={`st-link${DM.anyMonitor(rows) ? '' : ' pd-end'}`} disabled={rs?.phase === 'saving'} onClick={() => void ops.run('node:refresh', { what: 'refresh' })}>刷新</button> : null}
       </div>
       <Receipt s={rs} />
-      {err ? <p className="pd-err">设备这一块 Covey 没读出来：{err}</p> : null}
-      {p?.error ? <p className="pd-err">devices.json 有问题，先手工改好：{p.error}</p> : null}
+      {err ? <p className="pd-err">设备信息读取失败：{err}</p> : null}
+      {p?.error ? <p className="pd-err">设备配置解析失败：{p.error}</p> : null}
       {p ? (
         <div className="pd-list rp-list">
           {DV.hasRows(p)
@@ -495,7 +495,6 @@ const DevicesBlock: React.FC<{ p: SettingsNodesPage | null; err: string; ops: Op
           {addLine}
         </div>
       ) : null}
-      {p && DV.hasRows(p) && can ? <Note text="网页不收密码和私钥：ssh 要能免密登录，钥匙留在 ~/.ssh。只装监控节点不填 ssh 的方式，请到飞书设置卡上拿命令。" /> : null}
     </section>
   );
 };
@@ -522,19 +521,18 @@ export const PathsDevices: React.FC = () => {
     window.requestAnimationFrame(() => el.scrollIntoView({ block: link.at ? 'start' : 'center', behavior: 'smooth' }));
   }, [target, link.at, repos, nodes]);
   if (q.isLoading) return <p className="mc-empty">读取中…</p>;
-  if (!data || !PD.hasPaths(data)) return <p className="mc-empty">Covey 还没推送常用路径和设备（需要部署新版 Covey）。</p>;
+  if (!data || !PD.hasPaths(data)) return <p className="mc-empty">尚未同步路径与设备数据，请确认服务已升级。</p>;
   const home: string = PD.homeLine(repos);
   return (
     <div className="pd" data-testid="paths-devices">
       {home ? (
-        <div className="pd-home" data-testid="paths-home">
+        <div className="pd-home" data-testid="paths-home" title="话题默认从主目录启动，使用到的仓库会自动记录">
           <span className="pd-k">主目录</span>
           <b className="pd-hv">{home}</b>
-          <span className="pd-hn">话题都从这里开工，用到哪个仓库由 Covey 记下</span>
         </div>
       ) : null}
       <DevicesBlock p={nodes} err={nodesErr} ops={ops} focus={link.device} />
-      {repos ? <PathsBlock p={repos} ops={ops} focus={link.path} /> : reposErr ? <p className="pd-err">常用路径这一块 Covey 没读出来：{reposErr}</p> : null}
+      {repos ? <PathsBlock p={repos} ops={ops} focus={link.path} /> : reposErr ? <p className="pd-err">常用路径读取失败：{reposErr}</p> : null}
     </div>
   );
 };

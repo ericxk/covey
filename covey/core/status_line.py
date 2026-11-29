@@ -142,7 +142,7 @@ def quiet_note(facts):
     if facts.progress is not None and facts.progress.get("maybe_stuck"):
         return stuck_words(facts.stuck_after)
     if facts.quiet >= LONG_QUIET and not waits_for_command(facts):
-        return "较长时间没有新进展，可能正在等待外部任务；尚不能据此判定失败。"
+        return "较长时间无新进展，可能正在等待外部任务完成。"
     return ""
 
 

@@ -513,7 +513,7 @@ export const MainMemory: React.FC = () => {
 
   const groups: MainMemoryGroup[] = useMemo(() => filterGroups(data?.groups ?? [], scope, query), [data, scope, query]);
   if (q.isLoading) return <p className="st-faint">读取中…</p>;
-  if (!data?.on) return <div className="st-empty"><p>记忆没开（Covey 的 COVEY_MEMORY），或者 Covey 还没推送记忆</p></div>;
+  if (!data?.on) return <div className="st-empty"><p>记忆功能未开启，或尚未同步数据</p></div>;
   const options = scopeOptions(data.groups ?? []);
   const places = placeOptions(data);
   const knowledgeOn: boolean = !!data.knowledge;
@@ -539,7 +539,7 @@ export const MainMemory: React.FC = () => {
         <button type="button" className="mm2-btn pri" onClick={() => startAdd(scope === 'all' ? 'global' : scope)} data-testid="memory-new"><Plus />新建</button>
       </div>
       <p className="mm2-intro">
-        这里是每个话题和管家都会读的长期记忆：<b>全局</b>的每一轮都带，<b>工作区</b>的只在那个工作区里带。每组有额度上限，放不下时先带你说的，再按最近用到的先后排（没用过的按记下的时间），后面的这一轮不带；原则标<b>常驻</b>就不受额度限制、每一轮都带。专项和话题的记忆在专项页、话题页的右栏。
+        管理长期记忆：<b>全局</b>每轮带入，<b>工作区</b>按工作区带入；标记<b>常驻</b>不受额度限制。
       </p>
       {adding ? (
         <Editor

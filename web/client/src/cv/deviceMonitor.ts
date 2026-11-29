@@ -88,9 +88,9 @@ export const tightWord = (m: Metric): string => (m === 'cpu' ? '很忙' : m === 
 
 /** 没有数的原因（悬停提示）：CPU 要两次采样才算得出，节点刚启动的第一份没有；一直没有的是这台的系统测不了（如很旧的节点） */
 export function missingWhy(m: Metric, g: SettingsNodeGauges | null | undefined): string {
-  if (!g) return '还没收到这台的采样';
+  if (!g) return '暂无采样数据';
   if (valueOf(g, m) !== null) return '';
-  return m === 'cpu' ? '监控节点还没报 CPU：刚启动时第一份采样没有，10 秒后就有；一直没有是这台的系统测不了' : '这台的监控节点没报这一项';
+  return m === 'cpu' ? '监控节点暂未上报 CPU（刚启动时需等待约 10 秒完成首次采样，若持续无数据则当前系统不支持采集）' : '当前监控节点未上报该指标';
 }
 
 /** 一条曲线的点：从 t0 起每 step 秒一个，null 是那段没有记录 */

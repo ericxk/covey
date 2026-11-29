@@ -54,7 +54,7 @@ export const SegBar: React.FC<{ seg: PD.Seg; pending?: number }> = ({ seg, pendi
     {PD.SEGS.map((x) => (
       <Link key={x.key} to={x.to} className={seg === x.key ? 'on' : ''} aria-current={seg === x.key ? 'page' : undefined} data-testid={`memory-seg-${x.key}`}>
         {x.label}
-        {x.key === 'memory' && pending ? <em className="mc-n wait" title="待审核：要你定记不记">{pending}</em> : null}
+        {x.key === 'memory' && pending ? <em className="mc-n wait" title="有待审核的记忆">{pending}</em> : null}
       </Link>
     ))}
   </nav>
@@ -295,10 +295,10 @@ export function useMemoryActions(pool: Pool): { receipts: Record<string, Receipt
     setReceipts((r) => ({ ...r, [id]: { phase: 'sending', message: '' } }));
     const res: OpResult = await send(payload);
     const ok: boolean = res.phase === 'done';
-    const message: string = ok ? res.message || done || '已办好' : failWords(res);
+    const message: string = ok ? res.message || done || '已保存' : failWords(res);
     setReceipts((r) => ({ ...r, [id]: { phase: ok ? 'done' : 'failed', message } }));
     // 撤销条已经关了，回执只在别处画：撤销失败（“这条后来又改过了”）用页面提示告诉用户
-    if (!ok && id.startsWith('undo:')) toast.error(`没撤销成：${message}`);
+    if (!ok && id.startsWith('undo:')) toast.error(`撤销失败：${message}`);
     if (ok) {
       window.setTimeout(() => setReceipts((r) => {
         if (r[id]?.phase !== 'done') return r;
@@ -347,7 +347,7 @@ const ProjectIndex: React.FC<{ rows: ProjectRow[]; topics: number }> = ({ rows, 
       <button type="button" className="mc-pidx-h" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="memory-project-index-toggle">
         <ChevronDown aria-hidden="true" className={open ? 'open' : ''} />
         <span className="mc-pidx-t">{indexTitle(rows)}</span>
-        <span className="mc-sub mc-pidx-r">在各专项页里看和改</span>
+        <span className="mc-sub mc-pidx-r">在对应专项页查看和编辑</span>
       </button>
       {open ? (
         <div className="mc-pidx-box">
@@ -368,7 +368,7 @@ const ProjectIndex: React.FC<{ rows: ProjectRow[]; topics: number }> = ({ rows, 
           {rows.length > shown.length ? (
             <button type="button" className="mc-link mc-pidx-more" onClick={() => setAll(true)} data-testid="memory-project-index-more">再看 {rows.length - shown.length} 个</button>
           ) : null}
-          {topics ? <p className="mc-pidx-foot">话题里的记忆 {topics} 条，只在那个话题里管用 · 收在画布最下面</p> : null}
+          {topics ? <p className="mc-pidx-foot">话题记忆 {topics} 条（仅在对应话题生效，折叠在页面底部）</p> : null}
         </div>
       ) : null}
     </section>
@@ -378,7 +378,7 @@ const ProjectIndex: React.FC<{ rows: ProjectRow[]; topics: number }> = ({ rows, 
 /* ---------- 整页 ---------- */
 /** 顶栏下面一行轻的保存状态：未保存 N 处 · 保存 · 还原 → 保存中… → 已保存 · 撤销（5 秒） */
 export const SaveBar: React.FC<{ s: SaveState; canvas: React.RefObject<CanvasHandle | null> }> = ({ s, canvas }) => {
-  if (s.phase === 'idle') return <div className="mc-save idle" data-testid="memory-save-state">直接点字改，回车新起一条，停笔自动保存 · ⌘S 立即存</div>;
+  if (s.phase === 'idle') return <div className="mc-save idle" data-testid="memory-save-state" title="点击文字即可修改，回车新起一条，⌘S 立即保存">点击编辑 · 自动保存</div>;
   return (
     <div className={`mc-save ${s.phase}`} role={s.phase === 'failed' ? 'alert' : 'status'} data-testid="memory-save-state">
       <span className="mc-save-t">{s.text}</span>
@@ -478,7 +478,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: s
     }
     setQuery('');
     window.requestAnimationFrame(() => {
-      if (!canvas.current?.reveal(h.code)) toast('这一条不在画布上（可能刚收起或删掉了）');
+      if (!canvas.current?.reveal(h.code)) toast('未在当前列表找到该条目（可能已收起或删除）');
     });
   };
   const hitRow = (h: SearchHit): React.ReactNode => {
@@ -561,7 +561,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: s
                   <MemoryCanvas ref={canvas} pool={pool} stale={got.stale} index={index} order={order} updated={updated} hidden={searching} onState={onState}
                     scope="global" projects={snapProjects} />
                   {!searching && empty ? (
-                    <p className="mc-empty">{total ? '还没有全局的规矩或资料。' : '还没有记忆。'}在对话里说“以后……”“记住……”“记一下……”，或直接在上面一节里写。</p>
+                    <p className="mc-empty">{total ? '暂无全局规矩或资料。' : '暂无记忆。'}可在对话中说“以后……”“记住……”，或直接在上方添加。</p>
                   ) : null}
                   {!searching ? <ProjectIndex rows={rows} topics={topicCount} /> : null}
                   {!searching ? <div className="mc-foot"><button type="button" className="mc-link" onClick={() => setView('log')} data-testid="memory-log-link">记录</button>{todo ? <span className="mc-sub">待审核 {todo}</span> : null}</div> : null}
@@ -594,7 +594,7 @@ export const MemoryPane: React.FC<{ sub?: string }> = ({ sub }) => {
   return (
     <div className="mc mc-embed">
       {segs ? <SegBar seg="memory" /> : null}
-      {mode === 'loading' || idx.isLoading ? <p className="mc-empty">读取中…</p> : <p className="mc-empty">记忆没开，或者 Covey 还没推送记忆。</p>}
+      {mode === 'loading' || idx.isLoading ? <p className="mc-empty">读取中…</p> : <p className="mc-empty">记忆功能未开启，或尚未同步数据。</p>}
     </div>
   );
 };

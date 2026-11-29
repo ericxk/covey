@@ -170,7 +170,7 @@ test('输入框发的话的气泡：写进网页库就是正式的样子“✓ �
   assert.deepEqual([sending.text, sending.faded], ['发送中…', true]);
   const sent = O.bubbleWords({ phase: 'sent' });
   assert.deepEqual([sent.text, sent.tone, sent.faded], ['✓ 已发出', 'wait', false]);
-  assert.match(sent.title, /不在线也会接着办/u);
+  assert.match(sent.title, /离线时会自动排队/u);
   assert.equal(O.SENT_WORD, '✓ 已发出');
   // 回执：发件行或跟踪器，谁先到听谁的；写 Covey 的原话
   assert.equal(O.bubbleWords({ phase: 'sent' }, { state: 'done', message: '已开下一轮' }).text, '已开下一轮');
@@ -179,8 +179,8 @@ test('输入框发的话的气泡：写进网页库就是正式的样子“✓ �
   assert.equal(O.bubbleWords({ phase: 'sent' }, { state: 'done', message: '' }).text, '已执行', '回执没写话才用“已执行”');
   assert.equal(O.bubbleWords({ phase: 'sent' }, { state: 'done', message: '整理专项没有开（COVEY_PROJECT_TIDY）' }).text, '整理专项没有开');
   const bad = O.bubbleWords({ phase: 'sent' }, { state: 'failed', message: '话题不在了' });
-  assert.deepEqual([bad.text, bad.tone], ['没办成：话题不在了', 'bad']);
-  assert.equal(O.bubbleWords({ phase: 'failed', error: 'Network Error' }).text, '没发出去：Network Error');
+  assert.deepEqual([bad.text, bad.tone], ['操作失败：话题不在了', 'bad']);
+  assert.equal(O.bubbleWords({ phase: 'failed', error: 'Network Error' }).text, '发送失败：Network Error');
   assert.equal(O.bubbleWords({ phase: 'sent' }, undefined, { phase: 'timeout', message: '' }).text, '✓ 已发出', '等满了没回音：操作还在发件箱里，仍写已发出');
 });
 

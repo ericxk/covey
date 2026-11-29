@@ -247,7 +247,7 @@ export function buildCanvas(pool: Pool, order: string[] = [], updated: Record<st
       key: 'global', kind: 'global', name: '全局', title: '全局', open: true, shelf: g.filter(shelved),
       sections: [
         sec('g:rule', 'global', 'rule', { scope: 'global' }, '', '全局 · 每一轮都带', '', g.filter((e) => live(e) && e.kind === 'rule'), pool),
-        sec('g:note', 'global', 'note', { scope: 'global' }, '', '全局 · 相关时才带', '管家和负责人看得到，派活时挑给话题', g.filter((e) => live(e) && e.kind === 'note'), pool),
+        sec('g:note', 'global', 'note', { scope: 'global' }, '', '全局 · 相关时才带', '管家按需带入', g.filter((e) => live(e) && e.kind === 'note'), pool),
       ],
     });
   }
@@ -269,9 +269,9 @@ export function buildCanvas(pool: Pool, order: string[] = [], updated: Record<st
     const place: Place = { scope: 'project', project_key: id };
     const key = `p:${id}`;
     const name: string = pool.projects[id] || extra[id] || '专项';
-    const sections: CanvasSection[] = [sec(`${key}:rule`, key, 'rule', place, 'owner', '你定的规矩', '只在这个专项照做', owner, pool)];
-    if (others.length) sections.push(sec(`${key}:lead`, key, 'rule', place, 'summary', '负责人记的', '只在这个专项照做；拖到「你定的规矩」就算你定的', others, pool, others.length <= LEAD_OPEN));
-    sections.push(sec(`${key}:note`, key, 'note', place, '', '专项资料', '相关时才带', notes, pool));
+    const sections: CanvasSection[] = [sec(`${key}:rule`, key, 'rule', place, 'owner', '你定的规矩', '仅本专项生效', owner, pool)];
+    if (others.length) sections.push(sec(`${key}:lead`, key, 'rule', place, 'summary', '负责人记的', '可拖入「你定的规矩」确认', others, pool, others.length <= LEAD_OPEN));
+    sections.push(sec(`${key}:note`, key, 'note', place, '', '专项资料', '按需带入', notes, pool));
     out.push({ key, kind: 'project', name, title: only ? '' : `专项「${name}」`, open: only ? true : opened < 2, sections, shelf: mine.filter(shelved) });
     opened += 1;
   }
@@ -280,7 +280,7 @@ export function buildCanvas(pool: Pool, order: string[] = [], updated: Record<st
   const trules: MemoryEntry[] = t.filter((e) => live(e) && e.kind === 'rule');
   const tnotes: MemoryEntry[] = t.filter((e) => live(e) && e.kind === 'note');
   if (trules.length || tnotes.length) {
-    const sections: CanvasSection[] = [sec('t:rule', 'topics', 'rule', null, '', '话题的规矩', '只在那个话题照做', trules, pool)];
+    const sections: CanvasSection[] = [sec('t:rule', 'topics', 'rule', null, '', '话题的规矩', '仅对应话题生效', trules, pool)];
     if (tnotes.length) sections.push(sec('t:note', 'topics', 'note', null, '', '话题的资料', '', tnotes, pool));
     out.push({ key: 'topics', kind: 'topics', name: '话题', title: '话题', open: false, sections, shelf: t.filter(shelved) });
   }
@@ -401,7 +401,7 @@ export const BIG_DELETE = 10;
 /** 改动的说法：未保存 N 处 */
 export const unsavedWords = (d: Pick<Diff, 'changed' | 'voids'>): string => (d.voids >= BIG_DELETE ? `要删 ${d.voids} 条，点「保存」才删` : `未保存 ${d.changed} 处`);
 export const BLOCK_WORDS: Record<Diff['blocked'][number]['why'], string> = {
-  over: '超过字数的改短了才存', conflict: '和别处的改动撞了，选一下用哪个', waiting: '等上一次存完再存',
+  over: '超出字数上限，缩短后保存', conflict: '与其他修改冲突，请选择保留版本', waiting: '等待上一批保存完成',
 };
 
 /** batch 的 payload */

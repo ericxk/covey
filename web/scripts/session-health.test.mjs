@@ -42,14 +42,14 @@ test('管家：圆环按压缩线算，看上一轮结束时的数；离线还�
   assert.equal(v.used, 67_295);
   assert.equal(v.tone, 'calm');
   assert.equal(v.short, '6.7 万');
-  assert.equal(v.head, '会话体检 · 管家');
+  assert.equal(v.head, '会话状态 · 管家');
   assert.deepEqual(v.rows.map((r) => r.label), ['上下文', '压缩', '会话', '下一轮']);
   assert.deepEqual(v.rows[0], { label: '上下文', text: '6.7 万 / 压缩线 15 万', aside: '还差 8.3 万' });
-  assert.equal(v.rows[1].text, '这个会话压过 9 次 · 上次今天 11:22');
+  assert.equal(v.rows[1].text, '已压缩 9 次 · 上次 今天 11:22');
   assert.equal(v.rows[2].text, '11-27 00:25 新开 · 已 88 轮');
-  assert.equal(v.rows[2].sub, '新开原因：上一轮没正常结束（停住或被停止）');
-  assert.deepEqual(v.rows[3], { label: '下一轮', text: '不压缩，接着用这个会话', sub: '哪一轮结束时到了 15 万，就在空闲时压缩' });
-  assert.equal(v.title, '上下文 6.7 万 / 压缩线 15 万 · 不压缩，接着用这个会话');
+  assert.equal(v.rows[2].sub, '新开原因：上一轮未正常结束');
+  assert.deepEqual(v.rows[3], { label: '下一轮', text: '继续当前会话', sub: '达 15 万 后空闲自动压缩' });
+  assert.equal(v.title, '上下文 6.7 万 / 压缩线 15 万 · 继续当前会话');
 });
 
 test('颜色只表示状态：过七成靛，下一轮要压缩是 due，正在压是 now，刚压过是 fresh（不画用量）', () => {
@@ -57,25 +57,25 @@ test('颜色只表示状态：过七成靛，下一轮要压缩是 due，正在�
   const due = healthView(butler({ tokens: 160_000 }, { code: 'idle', what: 'compact', when: 'idle' }), NOW);
   assert.equal(due.tone, 'due');
   assert.equal(due.pct, 1);
-  assert.equal(due.rows[0].aside, '过了 1 万');
-  assert.equal(due.rows[3].text, '空闲一会儿后在后台压缩');
+  assert.equal(due.rows[0].aside, '超出 1 万');
+  assert.equal(due.rows[3].text, '空闲后后台压缩');
   assert.equal(healthView(butler({}, { code: 'compacting', what: 'compact', when: 'now' }), NOW).tone, 'now');
   const fresh = healthView(butler({ tokens: 171_000 }, { code: 'compacted', what: 'none', when: '' }), NOW);
   assert.equal(fresh.tone, 'fresh');
   assert.equal(fresh.pct, 0);
   assert.equal(fresh.short, '已压缩');
-  assert.equal(fresh.rows[0].sub, '这是压缩前的，压缩后多大下一轮才知道');
-  assert.equal(fresh.rows[3].sub, '两轮之间已在 今天 11:22 压缩过');
+  assert.equal(fresh.rows[0].sub, '压缩前读数，下一轮更新');
+  assert.equal(fresh.rows[3].sub, '已于 今天 11:22 压缩');
 });
 
 test('在跑时看这一轮此刻的上下文；压缩线是 0 时圆环按窗口画，不知道窗口就只写用了多少', () => {
   const running = healthView(butler({ ended_at: null }, { code: 'running', what: 'none', when: 'after_turn' }), NOW);
   assert.equal(running.used, 70_000);
-  assert.equal(running.rows[3].sub, '结束时上下文到 15 万，就在空闲时压缩');
+  assert.equal(running.rows[3].sub, '结束后达 15 万 将空闲自动压缩');
   const off = healthView({ ...butler({ threshold: 0 }, { code: 'off', what: 'none', when: '' }), context: { used: 70_000, limit: 200_000 } }, NOW);
   assert.equal(off.line, 200_000);
   assert.equal(off.rows[0].text, '6.7 万 / 窗口 20 万');
-  assert.equal(off.rows[1].sub, '压缩线设成 0，两轮之间不压缩');
+  assert.equal(off.rows[1].sub, '已关闭自动压缩');
   const blind = healthView(butler({ threshold: 0 }, { code: 'off', what: 'none', when: '' }), NOW);
   assert.equal(blind.line, 0);
   assert.equal(blind.pct, 0);
@@ -84,14 +84,14 @@ test('在跑时看这一轮此刻的上下文；压缩线是 0 时圆环按窗�
 
 test('负责人：新开线 30 万，比窗口小时按新开线；比窗口大时按窗口', () => {
   const v = healthView(lead(), NOW);
-  assert.equal(v.head, '会话体检 · 负责人');
+  assert.equal(v.head, '会话状态 · 负责人');
   assert.equal(v.tone, 'near');
   assert.deepEqual(v.rows[0], { label: '上下文', text: '28.8 万 / 新开线 30 万', aside: '还差 1.2 万', sub: '模型窗口 100 万' });
   assert.equal(v.rows[1].text, '负责人不压缩');
   assert.equal(v.rows[2].text, '今天 10:28 新开 · 已 3 轮');
   assert.equal(v.rows[2].sub, '新开原因：上一个会话结束时超过 30 万');
-  assert.equal(v.rows[3].text, '接着用这个会话');
-  assert.equal(v.rows[3].sub, '这一轮结束时超过 30 万，下一轮就新开；空闲超过 24 小时（明天 11:43 后）也新开');
+  assert.equal(v.rows[3].text, '继续当前会话');
+  assert.equal(v.rows[3].sub, '本轮结束后超 30 万 将新开；空闲满 24 小时（明天 11:43 后）也会新开');
   const small = healthView({ ...lead(), context: { used: 150_000, limit: 200_000 } }, NOW);
   assert.equal(small.line, 200_000);
   assert.equal(small.rows[0].text, '28.8 万 / 窗口 20 万');
@@ -100,10 +100,10 @@ test('负责人：新开线 30 万，比窗口小时按新开线；比窗口大�
 test('负责人下一轮新开的三种原因', () => {
   const s = lead().session;
   assert.deepEqual(nextWords({ ...s, tokens: 310_000, next: { code: 'tokens', what: 'rebuild', when: 'before_turn' } }, NOW),
-    { text: '下一轮新开会话', sub: '上一轮结束时 31 万，过了新开线 30 万' });
-  assert.equal(nextWords({ ...s, next: { code: 'idle_day', what: 'rebuild', when: 'before_turn' } }, NOW).sub, '空闲超过 24 小时，缓存早没了，新开不多花');
+    { text: '下一轮开启新会话', sub: '上一轮结束时 31 万，已超新开线 30 万' });
+  assert.equal(nextWords({ ...s, next: { code: 'idle_day', what: 'rebuild', when: 'before_turn' } }, NOW).sub, '空闲超过 24 小时，直接开新会话');
   assert.equal(nextWords({ ...s, next: { code: 'model', what: 'rebuild', when: 'before_turn', before: 'Opus 5.5', after: 'Sonnet 5.5' } }, NOW).sub,
-    '换了模型（Opus 5.5 → Sonnet 5.5）');
+    '已切换模型（Opus 5.5 → Sonnet 5.5）');
   assert.equal(healthView(lead({}, { code: 'tokens', what: 'rebuild', when: 'before_turn' }), NOW).tone, 'due');
 });
 

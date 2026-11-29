@@ -629,7 +629,7 @@ class SelfCheckTest(DeviceEnv, unittest.TestCase):
         self.device.faults.fail(1)
         result = self.check(now=lambda: 20.0)
         self.assertEqual([s.name for s in result.steps], ["connect"])
-        self.assertIn("连不上 gpu1", result.explain())
+        self.assertIn("无法连接 gpu1", result.explain())
         self.assertIn("BatchMode", result.explain())
         profile = devices.read_profile(self.state, "gpu1")
         self.assertEqual((profile["check"]["ok"], profile["check"]["failed"], profile["check"]["at"]), (False, "connect", 20.0))
@@ -655,7 +655,7 @@ class SelfCheckTest(DeviceEnv, unittest.TestCase):
         with mock.patch.dict(self.device.transport.env, {"PATH": "%s:/usr/bin:/bin" % self.bin.name, "HOME": str(self.device.home)}):
             result = self.check()
         self.assertEqual(result.failed.name, "tools")
-        self.assertIn("gpu1 上没装 claude。", result.explain())
+        self.assertIn("gpu1 上未安装 claude。", result.explain())
 
     def test_the_check_touches_nothing_of_the_hub_but_its_own_records(self):
         self.good_tools()
@@ -692,7 +692,7 @@ class CommandTest(DeviceEnv, unittest.TestCase):
         self.assertEqual(code, 2)
         payload = json.loads(out)
         self.assertEqual((payload["ok"], payload["steps"][0]["detail"]), (False, "boom"))
-        self.assertIn("连不上 gpu1", payload["text"])
+        self.assertIn("无法连接 gpu1", payload["text"])
 
     def test_off_and_unknown_aliases_exit_3_with_a_reason(self):
         code, out = self.run_main("check", "gpu9")

@@ -208,10 +208,10 @@ test('折起来的来源：各列取平均，k/n 个能用，有冷却或低额�
   assert.equal(Q.avgCell(source({ accounts, collected_at: NOW - 3000 }), '5h', NOW).kind, 'none'); // 来源太旧：不拿旧状态算出个 0%
   assert.equal(Q.sourceWarn(s, NOW), true);
   assert.equal(Q.sourceWarn(source({ accounts: [acct('A1', [pool([win('5h', 0.78), win('7d', 0.9)])])] }), NOW), false);
-  assert.equal(Q.groupNote(s, false), '7/8 个能用');
-  assert.equal(Q.groupNote(s, true), '7/8 个能用'); // 网关展开了也写几个能用
+  assert.equal(Q.groupNote(s, false), '7/8 个可用');
+  assert.equal(Q.groupNote(s, true), '7/8 个可用'); // 网关展开了也写几个可用
   assert.equal(Q.groupNote(source({ kind: 'command', accounts }), true), '5 个号');
-  assert.equal(Q.groupNote(source({ kind: 'agy', accounts: [acct('a', []), acct('b', [])] }), true), '2 个号 · 用完自动顺延');
+  assert.equal(Q.groupNote(source({ kind: 'agy', accounts: [acct('a', []), acct('b', [])] }), true), '2 个号 · 用完自动切换');
   assert.equal(Q.isOpen(source({ expand: true }), undefined), true);
   assert.equal(Q.isOpen(source({ expand: true }), false), false); // 点过的听点的
   assert.equal(Q.isOpen(source(), undefined), false);
@@ -314,7 +314,7 @@ test('用不了的号：另一列只是窗口本身的读数，灰、不红，�
   const a = s.accounts[3];
   const five = Q.cellOf(s, a.pools[0], '5h', NOW, a);
   assert.deepEqual([five.kind, five.pct, five.off, five.tight, five.at], ['bar', 100, true, false, '未开始计时']);
-  assert.match(five.title, /^这个号现在用不了（周用完，12月1日 03:02 恢复），这一格只是窗口本身的读数，平均里按 0 算/u);
+  assert.match(five.title, /^当前不可用（周用完，12月1日 03:02 恢复），仅展示窗口原始读数，均值按 0 计入/u);
   const week = Q.cellOf(s, a.pools[0], '7d', NOW, a);
   assert.deepEqual([week.kind, week.at, week.off], ['out', '12月1日 03:02 恢复', false]);
   assert.equal(Q.accountWarn(s, a, NOW), true);
@@ -335,18 +335,18 @@ test('一格的悬停：同一种窗口都列出来（周、Fable 周），重�
   assert.match(lines[2], /^25 分钟前的读数/u);
   const five = Q.cellOf(s, a.pools[0], '5h', NOW, a);
   assert.deepEqual([five.pct, five.at, five.stale], [100, '未开始计时', true]);
-  assert.match(five.title, /还没开始计时（下次用到这个号才开始算）/u);
+  assert.match(five.title, /尚未开始计时/u);
   // 用过一点、来源没给重置时刻：不写“未开始计时”
   assert.equal(Q.cellOf(s, pool([win('5h', 0.5, { resets_at: undefined })]), '5h', NOW).at, '');
 });
 
 test('来源读不到时组名下一行说清楚：读数停在几点和原因；只是上次没读到也说；读得好好的什么都不写', () => {
   assert.equal(Q.sourceAlert(source(), NOW), '');
-  assert.equal(Q.sourceAlert(source({ failing: true, why: 'HTTP 404', collected_at: NOW - 400 }), NOW), '上次读取没成功 · HTTP 404，数字是 11月26日 14:25 的');
+  assert.equal(Q.sourceAlert(source({ failing: true, why: 'HTTP 404', collected_at: NOW - 400 }), NOW), '上次读取失败 · HTTP 404，数据停留在 11月26日 14:25');
   assert.equal(Q.sourceAlert(source({ failing: true, why: '连不上：URLError', collected_at: NOW - 3000 }), NOW),
     '读数停在 11月26日 13:42（50 分钟前） · 连不上：URLError');
   assert.equal(Q.sourceAlert(source({ collected_at: NOW - 3000 }), NOW), '读数停在 11月26日 13:42（50 分钟前）'); // 没在失败：Covey 没去读（比如 Bridge 停着）
-  assert.equal(Q.sourceAlert(source({ failing: true, why: '', collected_at: 0, total: 0 }), NOW), '读不到');
+  assert.equal(Q.sourceAlert(source({ failing: true, why: '', collected_at: 0, total: 0 }), NOW), '读取失败');
   assert.equal(Q.groupNote(source({ failing: true, total: 0 }), false), ''); // 原因在 sourceAlert，不重复写“读不到”
   // 服务端：原因只在 failing 时留，最多 60 字
   const d = S.quotaOf({ sources: [{ id: 'gw', failing: true, why: 'x'.repeat(80) }, { id: 'ok', failing: false, why: 'stale' }, { id: 'old' }] });
@@ -359,7 +359,7 @@ test('页面接线：格子传号进去（用不了的号才灰）、组名下�
   assert.match(panel, /sourceAlert\(s, now\)/u);
   assert.match(panel, /className="mq-why"/u);
   assert.match(panel, /title=\{HEAD_TITLE\}>5 小时剩余/u);
-  assert.match(panel, /q\.isError \? '这次没取到账号与额度，30 秒后自动再取'/u);
+  assert.match(panel, /q\.isError \? '加载额度失败，30 秒后自动重试'/u);
   assert.match(read('Settings.tsx'), /tab === QUOTA_TAB\.key && quotable && \(qt\.isLoading \|\| \(qt\.isError && !qt\.data\)\)/u);
   assert.match(read('quota.css'), /\.cv \.mq-c\.off \.n\{color:var\(--t3\)/u);
 });

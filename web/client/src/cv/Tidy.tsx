@@ -76,7 +76,7 @@ export const TidyButton: React.FC<{ compact?: boolean }> = ({ compact }) => {
   else if (late) note = [opWords('timeout'), 'a-faint'];
   else if (tr?.phase === 'done') note = [opWords('done', tr.message || '已开始整理'), 'a-okt'];
   else if (tr?.phase === 'failed') note = [opWords('failed', tr.message), 'a-errt'];
-  const tip = '把现有专项和最近 7 天的话题重新看一遍，给出归进、新建、合并等建议';
+  const tip = '扫描现有专项与近 7 天话题，生成归类、新建或合并建议';
   // compact（侧栏「专项」标题行，宽 248px）：只放按钮，回执写进悬停提示，没发出、没办成时按钮字变红；整理的进度和结果在看板的整理面板上
   if (compact) {
     return (
@@ -264,9 +264,9 @@ export const TidyPanel: React.FC = () => {
     return (
       <section className="nb-panel td-panel td-solo" aria-label="整理专项">
         <h3 className="nb-ph">整理专项
-          {w.run ? <em>· {w.run}</em> : fail ? <em className="st-failed">· 没整理成</em> : null}
+          {w.run ? <em>· {w.run}</em> : fail ? <em className="st-failed">· 整理失败</em> : null}
           <span className="td-acts">
-            {canGo ? <button type="button" className="td-act" onClick={dismiss} title="从看板收走；下次没整理成会再出来">知道了</button> : null}
+            {canGo ? <button type="button" className="td-act" onClick={dismiss} title="暂时收起，下次失败时重新提醒">知道了</button> : null}
           </span>
         </h3>
         {l.running ? <RunBar l={l} /> : null}
@@ -292,7 +292,7 @@ export const TidyPanel: React.FC = () => {
           {w.fail ? <span className="td-cnt st-failed">{w.fail}</span> : null}
           <span className="td-open"><span className="td-ot">展开</span><ChevronDown /></span>
         </button>
-        {canGo ? <button type="button" className="td-x" onClick={dismiss} title="从看板收走；有新建议或结果变了会再出来">知道了</button> : null}
+        {canGo ? <button type="button" className="td-x" onClick={dismiss} title="暂时收起，有新建议时重新显示">知道了</button> : null}
       </div>
     );
   }
@@ -306,7 +306,7 @@ export const TidyPanel: React.FC = () => {
         {w.run && w.run !== w.state ? <span className="td-run">{w.run}</span> : null}
         {w.failed ? <span className="td-run st-failed">{w.failed}</span> : null}
         <span className="td-acts">
-          {canGo ? <button type="button" className="td-act" onClick={dismiss} title="从看板收走；有新建议或结果变了会再出来">知道了</button> : null}
+          {canGo ? <button type="button" className="td-act" onClick={dismiss} title="暂时收起，有新建议时重新显示">知道了</button> : null}
           <button type="button" className="td-act" onClick={fold} aria-expanded>收起<ChevronUp /></button>
         </span>
       </h3>

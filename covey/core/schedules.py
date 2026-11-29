@@ -55,26 +55,26 @@ def rule_of(raw) -> dict | str:
     """``raw`` as a rule (its fields in order, ``days`` sorted, ``hours`` 0 unless every N hours); a str that says what is
     wrong with it otherwise."""
     if not isinstance(raw, dict):
-        return "规则要写成 {every, at}"
+        return "请设置完整的执行时间规则"
     every = raw.get("every")
     if every not in EVERY:
-        return "规则的 every 只能是 day、workday、week、hours"
+        return "执行频率仅支持每天、工作日、每周或间隔小时"
     at = str(raw.get("at") or "").strip()
     if len(at) == 4 and at[1] == ":":
         at = "0" + at
     if not AT.fullmatch(at):
-        return "时间要写成 HH:MM（00:00 到 23:59）"
+        return "时间格式需为 HH:MM（00:00–23:59）"
     days, hours = [], 0
     if every == "week":
         found = raw.get("days")
         if not isinstance(found, list) or not found or any(isinstance(d, bool) or not isinstance(d, int) or not 1 <= d <= 7
                                                            for d in found):
-            return "每周要选星期几（1 是周一，7 是周日）"
+            return "请至少选择一天（周一至周日）"
         days = sorted(set(found))
     if every == "hours":
         found = raw.get("hours")
         if isinstance(found, bool) or not isinstance(found, int) or not 1 <= found <= HOURS_MAX:
-            return f"每隔几小时要是 1 到 {HOURS_MAX} 的整数"
+            return f"间隔小时需为 1–{HOURS_MAX} 的整数"
         hours = found
     return {"every": every, "at": at, "days": days, "hours": hours}
 

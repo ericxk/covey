@@ -3,14 +3,14 @@ import type { TidyData, TidyKind, TidyLastRun, TidyProposal } from '@shared/api.
 export type { TidyKind, TidyState, TidyTopic, TidyProposal, TidyData, TidyLastRun } from '@shared/api.interface';
 
 /** 已定的建议，Covey 没给 note 时的兜底词 */
-export const TIDY_WORD: Record<string, string> = { done: '已照办', declined: '不用', failed: '没做成', expired: '已过时', never: '以后不再提议' };
+export const TIDY_WORD: Record<string, string> = { done: '已处理', declined: '不用', failed: '出错', expired: '已过期', never: '不再提议' };
 
 /** 话题多于这个数就折叠：先列前 3 个，其余折成“还有 N 个话题” */
 export const TIDY_SHOW_ALL = 4;
 
-/** 定好的那一行末尾的结果词：照办了按种类说做成了什么，其余按状态 */
-const DONE_WORD: Record<TidyKind, string> = { create: '已建', split: '已拆出', merge: '已合并', join: '已归进', leave: '已移出', rename: '已改名', fold: '已收起' };
-const STATE_WORD: Record<string, string> = { declined: '不用', never: '不再提议', failed: '没做成', expired: '已过时' };
+/** 定好的那一行末尾的结果词：按种类说结果，其余按状态 */
+const DONE_WORD: Record<TidyKind, string> = { create: '已新建', split: '已拆分', merge: '已合并', join: '已归入', leave: '已移出', rename: '已改名', fold: '已收起' };
+const STATE_WORD: Record<string, string> = { declined: '不用', never: '不再提议', failed: '出错', expired: '已过期' };
 
 /** ok 照办了；bad 没做成（红字，要你看一眼）；off 不用、过时 */
 export type TidyTone = 'ok' | 'bad' | 'off';
@@ -116,12 +116,12 @@ export function progressShare(l: TidyLook): number | null {
   return Math.max(0, Math.min(1, r.done / r.total));
 }
 
-/** 没整理成的那句：整理卡上的原因（“Codex 登录失效或没有权限”） */
-export const failWords = (r: TidyLastRun): string => `这次没整理成：${r.why || '出错了'}`;
+/** 整理失败的原因（“Codex 登录失效或没有权限”） */
+export const failWords = (r: TidyLastRun): string => `整理失败：${r.why || '未知错误'}`;
 
-/** 下一步：过一会儿真能好的（超时、限流、临时故障）说再试；其余去设置换一个辅助模型 */
+/** 下一步：过一会儿能好的（超时、限流、临时故障）说重试；其余去设置换一个辅助模型 */
 export const nextWords = (r: TidyLastRun): string =>
-  r.retry ? '可以过一会儿再试。' : r.why_code === 'none' ? '整理专项要模型才能判断：在设置里选一个辅助模型。' : '在设置里换一个辅助模型更可能过。';
+  r.retry ? '请稍后重试。' : r.why_code === 'none' ? '请在设置中选择辅助模型后再试。' : '建议在设置中切换其他辅助模型后重试。';
 
 /** 要不要给「去设置」：再试就能好的不给 */
 export const wantsSettings = (r: TidyLastRun): boolean => !r.retry;
@@ -150,14 +150,14 @@ export function panelWords(l: TidyLook): TidyWords {
   const run: string = progressWords(l);
   const bad: TidyLastRun | null = failedRun(l);
   const fail: string = bad ? failWords(bad) : '';
-  if (!list.length) return { state: run || (bad ? '没整理成' : ''), head: bad ? bad.why || '' : '', more: '', count: '', run: '', failed: '', fail };
+  if (!list.length) return { state: run || (bad ? '整理失败' : ''), head: bad ? bad.why || '' : '', more: '', count: '', run: '', failed: '', fail };
   return {
-    state: asking ? `要你定 ${list.length} 条` : '都定好了',
+    state: asking ? `要你定 ${list.length} 条` : '已处理',
     head: list[0].headline,
     more: !asking && list.length > 1 ? `等 ${list.length} 条` : '',
     count: asking ? '' : `${list.length} 条`,
     run,
-    failed: !asking && l.failed ? `${l.failed} 条没做成` : '',
+    failed: !asking && l.failed ? `${l.failed} 条失败` : '',
     fail,
   };
 }

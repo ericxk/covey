@@ -131,7 +131,7 @@ class ItemView implements NodeView {
     this.dom.dataset.id = meta.id;
     if (meta.code) this.dom.dataset.code = meta.code;
     else delete this.dom.dataset.code;
-    this.contentDOM.dataset.ph = meta.key ? '（这一条清空了：存的时候删掉）' : sec?.place === null ? '写一条，挂在上面那条的话题里…' : '写一条…';
+    this.contentDOM.dataset.ph = meta.key ? '（已清空，保存时将删除）' : sec?.place === null ? '输入新条目（归属上一条对应话题）…' : '输入新条目…';
     this.dom.classList.toggle('has-conflict', !!meta.conflict);
     this.dom.classList.toggle('is-other', meta.said !== 'owner');
     if (sig === this.sig) return;
@@ -299,7 +299,8 @@ class SectionView implements NodeView {
     text(this.st, V.sectionTitle(a, n));
     text(this.hint, a.hint);
     this.hint.hidden = !a.hint;
-    text(this.add, a.place === null ? '＋ 记一条（跟着最后一条的话题）' : '＋ 记一条');
+    text(this.add, '＋ 记一条');
+    this.add.title = a.place === null ? '新增到上一条对应的话题' : '';
     const shelf: MemoryEntry[] = a.last ? this.bus.current.shelf(a.group) : [];
     const sig: string = JSON.stringify(shelf.map((e) => [e.key, e.rev]));
     if (sig === this.shelfSig) return;
@@ -716,15 +717,15 @@ export const CanvasKeys = Extension.create<{ bus: { current: CanvasBus } | null;
             const a: SecAttrs = secFrom(sec);
             const meta = dragged.attrs.it as ItemMeta | null;
             if (a.said === 'summary' && meta?.said === 'owner') {
-              refuse('「负责人记的」只放负责人记的；要挪到别处用「挪到…」');
+              refuse('「负责人记的」仅存放负责人记录的条目，请用「挪到…」调整范围');
               return true;
             }
             if (a.place === null && !sec.childCount && meta?.place.scope !== 'topic') {
-              refuse('话题一节要先有一条，新拖进来的跟着它的话题；或者用「挪到…」选一个话题');
+              refuse('请先在目标话题下有一条记忆，或通过「挪到…」选择话题');
               return true;
             }
             if (!a.open || !a.gopen) {
-              refuse('先点开这一节再拖进去，或者用「挪到…」');
+              refuse('请先展开该分组再拖入，或使用「挪到…」');
               return true;
             }
             return false;

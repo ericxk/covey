@@ -54,7 +54,7 @@ const WHY: Record<string, (s: SessionHealth) => string> = {
   idle: () => '空闲超过 24 小时',
   model: () => '换了模型',
   binding: () => '换了 Harness 或配置',
-  prev_failed: () => '上一轮没正常结束（停住或被停止）',
+  prev_failed: () => '上一轮未正常结束',
 };
 
 /** 会话那一行的灰字：为什么新开；看不出来时没有 */
@@ -71,51 +71,51 @@ export function nextWords(s: SessionHealth, now: number): { text: string; sub: s
   switch (n.code) {
     case 'running':
       return compact
-        ? { text: '这一轮还在做', sub: s.threshold > 0 ? `结束时上下文到 ${line}，就在空闲时压缩` : '压缩线设成 0，两轮之间不压缩' }
-        : { text: '这一轮还在做', sub: `结束时超过 ${line}，下一轮就新开会话` };
+        ? { text: '本轮正在进行', sub: s.threshold > 0 ? `结束后达 ${line} 将空闲自动压缩` : '' }
+        : { text: '本轮正在进行', sub: `结束后超 ${line} 将开启新会话` };
     case 'compacting':
-      return { text: '正在后台压缩', sub: '这时你说话，会先停下压缩，这一轮照原样接着做' };
+      return { text: '正在后台压缩', sub: '此时发消息将暂停压缩并继续当前会话' };
     case 'idle':
-      return { text: '空闲一会儿后在后台压缩', sub: `上一轮结束时 ${wan(s.tokens ?? 0)}，到了压缩线；你不用等` };
+      return { text: '空闲后后台压缩', sub: `已达压缩线（${wan(s.tokens ?? 0)}）` };
     case 'failed':
-      return { text: '下一轮开始前先压缩', sub: '上次后台压缩没成' };
+      return { text: '下一轮开始前压缩', sub: '上次后台压缩失败' };
     case 'fallback':
-      return { text: '下一轮开始前先压缩', sub: `上下文已到压缩线的 1.5 倍，不再等空闲` };
+      return { text: '下一轮开始前压缩', sub: '上下文已达压缩线 1.5 倍' };
     case 'pending':
-      return { text: '下一轮开始前先压缩', sub: '' };
+      return { text: '下一轮开始前压缩', sub: '' };
     case 'compacted':
-      return { text: '不压缩，接着用压缩后的会话', sub: s.compacted_at ? `两轮之间已在 ${when(s.compacted_at, now)} 压缩过` : '两轮之间已压缩过' };
+      return { text: '不压缩，继续当前会话', sub: s.compacted_at ? `已于 ${when(s.compacted_at, now)} 压缩` : '已压缩' };
     case 'off':
-      return { text: '不压缩', sub: '压缩线设成 0，两轮之间不压缩' };
+      return { text: '不压缩', sub: '' };
     case 'over':
-      return { text: '不压缩', sub: '过了压缩线，但这次没有排上两轮之间的压缩' };
+      return { text: '不压缩', sub: '已超压缩线，本次未触发压缩' };
     case 'tokens':
-      return { text: '下一轮新开会话', sub: `上一轮结束时 ${wan(s.tokens ?? 0)}，过了新开线 ${line}` };
+      return { text: '下一轮开启新会话', sub: `上一轮结束时 ${wan(s.tokens ?? 0)}，已超新开线 ${line}` };
     case 'idle_day':
-      return { text: '下一轮新开会话', sub: '空闲超过 24 小时，缓存早没了，新开不多花' };
+      return { text: '下一轮开启新会话', sub: '空闲超过 24 小时，直接开新会话' };
     case 'model':
-      return { text: '下一轮新开会话', sub: n.before && n.after ? `换了模型（${n.before} → ${n.after}）` : '换了模型' };
+      return { text: '下一轮开启新会话', sub: n.before && n.after ? `已切换模型（${n.before} → ${n.after}）` : '已切换模型' };
     default: {
-      if (compact) return { text: '不压缩，接着用这个会话', sub: s.threshold > 0 ? `哪一轮结束时到了 ${line}，就在空闲时压缩` : '压缩线设成 0，两轮之间不压缩' };
-      const idle: string = s.idle_reset && s.ended_at ? `；空闲超过 ${Math.round(s.idle_reset / 3600)} 小时（${when(s.ended_at + s.idle_reset, now)} 后）也新开` : '';
-      return { text: '接着用这个会话', sub: `这一轮结束时超过 ${line}，下一轮就新开${idle}` };
+      if (compact) return { text: '继续当前会话', sub: s.threshold > 0 ? `达 ${line} 后空闲自动压缩` : '' };
+      const idle: string = s.idle_reset && s.ended_at ? `；空闲满 ${Math.round(s.idle_reset / 3600)} 小时（${when(s.ended_at + s.idle_reset, now)} 后）也会新开` : '';
+      return { text: '继续当前会话', sub: `本轮结束后超 ${line} 将新开${idle}` };
     }
   }
 }
 
 /** 压缩那一行 */
 export function compactWords(s: SessionHealth, now: number): HealthRow {
-  const last: string = s.compacted_at ? ` · 上次${when(s.compacted_at, now)}` : '';
+  const last: string = s.compacted_at ? ` · 上次 ${when(s.compacted_at, now)}` : '';
   if (s.mode === 'rebuild') {
     return s.compactions > 0
-      ? { label: '压缩', text: `这个会话里压过 ${s.compactions} 次${last}`, sub: '是模型自己在窗口满前压的；负责人到新开线就换新会话' }
-      : { label: '压缩', text: '负责人不压缩', sub: '过了新开线就换新会话，专项的状态包整份带过去' };
+      ? { label: '压缩', text: `已压缩 ${s.compactions} 次${last}`, sub: '模型在窗口满前自动压缩；达新开线后将换新会话' }
+      : { label: '压缩', text: '负责人不压缩', sub: '达新开线后开新会话，自动带入专项上下文' };
   }
-  const sub: string = s.threshold > 0 ? '到了压缩线，空闲时在后台压，你不用等' : '压缩线设成 0，两轮之间不压缩';
-  return { label: '压缩', text: s.compactions > 0 ? `这个会话压过 ${s.compactions} 次${last}` : '这个会话还没压过', sub };
+  const sub: string = s.threshold > 0 ? '达压缩线后空闲时后台压缩' : '已关闭自动压缩';
+  return { label: '压缩', text: s.compactions > 0 ? `已压缩 ${s.compactions} 次${last}` : '尚未压缩', sub };
 }
 
-/** 话题（管家、负责人）的会话体检；没有 session（旧 Covey、还没跑过一轮）时为 null，页面就不画圆环 */
+/** 话题（管家、负责人）的会话状态；没有 session（旧 Covey、还没跑过一轮）时为 null，页面就不画圆环 */
 export function healthView(
   t: { kind: string; context?: ContextUse | null; session?: SessionHealth },
   now: number,
@@ -137,8 +137,8 @@ export function healthView(
     ? {
         label: '上下文',
         text: `${wan(used)} / ${lineName} ${wan(line)}`,
-        aside: used < line ? `还差 ${wan(line - used)}` : `过了 ${wan(used - line)}`,
-        ...(fresh ? { sub: '这是压缩前的，压缩后多大下一轮才知道' } : limit > 0 && limit !== line ? { sub: `模型窗口 ${wan(limit)}` } : {}),
+        aside: used < line ? `还差 ${wan(line - used)}` : `超出 ${wan(used - line)}`,
+        ...(fresh ? { sub: '压缩前读数，下一轮更新' } : limit > 0 && limit !== line ? { sub: `模型窗口 ${wan(limit)}` } : {}),
       }
     : { label: '上下文', text: wan(used) };
   const start: HealthRow = {
@@ -150,5 +150,5 @@ export function healthView(
   const rows: HealthRow[] = [ctx, compactWords(s, now), start, { label: '下一轮', text: next.text, ...(next.sub ? { sub: next.sub } : {}) }];
   const short: string = fresh ? '已压缩' : wan(used);
   const title: string = line > 0 ? `上下文 ${wan(used)} / ${lineName} ${wan(line)} · ${next.text}` : `上下文 ${wan(used)} · ${next.text}`;
-  return { used, line, pct, tone, short, title, head: `会话体检 · ${who}`, rows };
+  return { used, line, pct, tone, short, title, head: `会话状态 · ${who}`, rows };
 }

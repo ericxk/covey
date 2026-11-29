@@ -126,7 +126,7 @@ class OpTests(StateCase):
         self.assertEqual(principles.entries(self.state), [])
         with self.assertRaisesRegex(ValueError, "只有主人"):
             Ops.memory_edit(self.ops(owner=False), self.state, "oc_chat", {}, payload)
-        with mock.patch.dict(os.environ, {"COVEY_MEMORY": "0"}), self.assertRaisesRegex(ValueError, "记忆没开"):
+        with mock.patch.dict(os.environ, {"COVEY_MEMORY": "0"}), self.assertRaisesRegex(ValueError, "记忆功能未开启"):
             Ops.memory_edit(self.ops(), self.state, "oc_chat", {}, payload)
         self.assertFalse(hasattr(web_memory, "edit"))
 

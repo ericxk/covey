@@ -62,15 +62,15 @@ test('复盘 · 时间轴直接在简报里（主人 11-29：时间轴和明细�
   assert.match(rep, /gridTemplateColumns: 'minmax\(0,1fr\)'/u);
   assert.match(rep, /<section className="bo-tl" id=\{TIMELINE_ID\} aria-label="复盘 · 时间轴">/u);
   const tl = rep.slice(rep.indexOf('export const ProjectTimeline'));
-  // 标题行：复盘 · 时间轴 + 开张至今、找你几次（负责人代答几次）、返工、最长一次等你（哪个话题）+ 等你最久的几次
-  for (const w of ['复盘 · 时间轴', '开张至今', '找你 <b>{retro.asked}</b> 次', '负责人代答', '返工 <b>{retro.rework}</b>', '最长一次等你', '等你最久的几次 ›']) assert.ok(tl.includes(w), w);
+  // 标题行：复盘 · 时间轴 + 已历时、找你几次（负责人代答几次）、返工、最长一次等你（哪个话题）+ 等你最久的几次
+  for (const w of ['复盘 · 时间轴', '已历时', '找你 <b>{retro.asked}</b> 次', '负责人代答', '返工 <b>{retro.rework}</b>', '最长一次等你', '等你最久的几次 ›']) assert.ok(tl.includes(w), w);
   assert.match(tl, /const retro: Retro \| null = rep \? retroOf\(model\) : null;/u);
   // 摘要在时间轴卡片前面，两块明细在时间轴后面直接画（不包在开关里）
   assert.ok(tl.indexOf('rpt-sum') < tl.indexOf('<b>时间轴</b>'));
   assert.ok(tl.indexOf('<b>时间轴</b>') < tl.indexOf('<TokenTable model='));
   assert.match(tl, /\{rep && model\.rounds\.length \? \(\s*<div className="rgrid bo-tl-more"[^>]*>\s*<TokenTable model=\{model\} desktop=\{desktop\} overs=\{overs\} \/>\s*\{noTopics \? null : <PlanVsActual model=\{model\} sum=\{sum\} \/>\}/u);
   // 没有话题：一行说明，不画空的时间轴卡片
-  assert.match(tl, /noTopics \? \(\s*<p className="bo-muted bo-tl-empty">还没有话题/u);
+  assert.match(tl, /noTopics \? \(\s*<p className="bo-muted bo-tl-empty">暂无话题记录/u);
 });
 
 test('复盘摘要的数：和简报复盘条同一个 retroOf；开张至今按 waited 写到分钟', () => {

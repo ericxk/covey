@@ -43,9 +43,9 @@ test('状态下拉：可用、只读、已冻结', () => {
   assert.deepEqual(R.STATUS_OPTIONS.map((o) => o.text), ['可用', '只读', '已冻结']);
 });
 test('灰字：为 0 的、空的不写', () => {
-  assert.deepEqual(R.repoMeta(item({ branch: '' }), 1000, ago), ['…/work/demo-repo', '写法 独立 worktree']);
+  assert.deepEqual(R.repoMeta(item({ branch: '' }), 1000, ago), ['…/work/demo-repo', '独立 worktree']);
   const full = R.repoMeta(item({ write_mode: 'inplace', rules: ['AGENTS.md', 'CLAUDE.md'], last_used: 940, live_topics: 2 }), 1000, ago);
-  assert.deepEqual(full, ['…/work/demo-repo', 'main', '写法 原目录', '规范 AGENTS.md 等 2 个', '最近 1 分钟前', '在跑 2 个话题']);
+  assert.deepEqual(full, ['…/work/demo-repo', 'main', '原目录', '规范 AGENTS.md 等 2 个', '最近 1 分钟前', '在跑 2 个话题']);
   assert.equal(R.rulesText(['AGENTS.md']), '规范 AGENTS.md');
   assert.equal(R.rulesText([]), '');
 });
@@ -121,7 +121,7 @@ test('v46：筛选「在哪」列出本机和设备（列表里的、能加路�
 test('v46：写法', () => {
   assert.equal(R.modeText(item({ kind: 'dir', write_mode: 'inplace' })), '原目录');
   assert.equal(R.modeText(item({ device: 'macmini', write_mode: 'inplace' })), '在设备上改');
-  assert.deepEqual(R.repoMeta(item({ branch: '', device: 'macmini', write_mode: 'inplace' }), 1000, ago), ['…/work/demo-repo', '写法 在设备上改']);
+  assert.deepEqual(R.repoMeta(item({ branch: '', device: 'macmini', write_mode: 'inplace' }), 1000, ago), ['…/work/demo-repo', '在设备上改']);
 });
 test('v46：加路径带上选的设备，提示跟着设备变', () => {
   assert.deepEqual(R.repoAddPayload('/srv/x', '', '', 'macmini'), { what: 'repos_add', path: '/srv/x', device: 'macmini' });

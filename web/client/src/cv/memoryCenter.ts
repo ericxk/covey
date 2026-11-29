@@ -177,7 +177,7 @@ export interface MemGroup {
 export const overLine = (n: number): string => (n > 0 ? `${n} 条只带标题` : '');
 /** 全局组的两段：规矩每一轮都带；资料（管家层池子）相关时才带，管家和负责人每轮看得到，派活时挑给话题 */
 export const everyTurn = (n: number): string => `每一轮都带 · ${n} 条`;
-export const whenRelated = (n: number): string => `相关时才带 · ${n} 条（管家和负责人看得到，派活时挑给话题）`;
+export const whenRelated = (n: number): string => `相关时才带 · ${n} 条`;
 export function groupTitle(g: Pick<MemGroup, 'kind' | 'name' | 'total' | 'owner' | 'others'> & { notes?: number }): string {
   if (g.kind === 'global') return `全局 · ${g.total + (g.notes ?? 0)} 条`;
   if (g.kind === 'topics') return `话题 · ${g.total} 条`;
@@ -397,24 +397,24 @@ export function titleShown(r: Pick<MemoryReviewItem, 'title' | 'text'>): boolean
  * （covey/cards/memory_panel.py WIDER_WORDS、GRANT_WORDS、REVIEW_WORDS）：放行类（suggest.grant）和先在原处照做的推断全局（带 items）
  * 各一句，其余按 type 和 suggest.scope 取，取不到用 REVIEW_OTHER。
  */
-export const WIDER_WORDS = '推断要管全局 · 现在先在说的地方照做；采纳就挪到全局，不要就留在原处';
-export const GRANT_WORDS = '涉及要你点头的事 · 采纳后才生效，能放行它写明的那类事；不要就不记';
+export const WIDER_WORDS = '建议升为全局规矩（当前仅在原范围生效）';
+export const GRANT_WORDS = '涉及敏感操作放行，采纳后生效';
 export const REVIEW_WORDS: Record<string, string> = {
-  'learn:global': '推断要管全局 · 还没生效；采纳后每一轮都照做，不要就不记',
-  learn: '自动学到的 · 还没生效；采纳后在这里照做，不要就不记',
-  'migrate:project': '迁移带过来的负责人约束 · 采纳算你定的，不要就照旧是负责人记的',
-  migrate: '旧版工作区里的一条 · 采纳后管全局，不要就不带过来',
-  conflict: '和已有的一条说法不同 · 采纳换成新的说法，不要就留原来的',
+  'learn:global': '建议升为全局规矩，采纳后每轮生效',
+  learn: '自动学习候选，采纳后生效',
+  'migrate:project': '迁移自旧版，采纳后转为你定的规矩',
+  migrate: '迁移自旧版工作区，采纳后全局生效',
+  conflict: '与已有条目存在冲突',
 };
-export const REVIEW_OTHER = '采纳后生效，不要就保持原样';
+export const REVIEW_OTHER = '待确认，采纳后生效';
 /* 整理记忆给常用路径的建议（type path，T994）：哪一种、一行灰字（和 covey/cards/memory_panel.py PATH_WORDS 同一句）、事实一行 */
 export const PATH_LABEL: Record<MemoryReviewPath['op'], string> = { add: '常用路径建议', note: '补用途描述', remove: '失效或久未用路径' };
 export const PATH_WORDS: Record<MemoryReviewPath['op'], string> = {
-  add: '常用路径建议 · 好几个话题用过它；采纳就记进常用路径，不要就以后不再提',
-  note: '补用途描述 · 按它的说明文件写了一句；采纳就写成它的用途，不要就保持原样',
-  remove: '失效或久未用路径 · 采纳就从常用路径去掉（目录不动），不要就留着',
+  add: '多个话题使用过该路径，建议加入常用路径',
+  note: '已根据项目说明生成用途描述',
+  remove: '路径长期未使用，移除仅取消登记，不删目录',
 };
-export const PATH_GONE = '失效路径 · 目录已经不在了；采纳就从常用路径去掉，不要就留着';
+export const PATH_GONE = '本地目录已不存在，建议从常用路径移除';
 export const pathOf = (r: Pick<MemoryReviewItem, 'type' | 'path'>): MemoryReviewPath | null =>
   r.type === 'path' && r.path && (r.path.op === 'add' || r.path.op === 'note' || r.path.op === 'remove') ? r.path : null;
 /** 事实一行：仓库或目录 · 在哪 · 几个话题用过 / 目录不在了 / 很久没用 */

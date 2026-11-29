@@ -68,8 +68,8 @@ const LeadRows: React.FC<{ rows: LeadRow[]; now: number; go: Go }> = ({ rows, no
       <div key={r.key} className="bo-row lead">
         <span className="bo-ic">◐</span>
         <span className="bo-txt"><b>{r.what}</b>{r.where ? <small>{r.where}</small> : null}</span>
-        {r.since ? <span className="bo-since">挂了 {waited(now - r.since)}</span> : null}
-        <span className="bo-btns"><button type="button" className="btn sm" onClick={() => go.lead(`请核对收口：${r.what}`)}>催负责人</button></span>
+        {r.since ? <span className="bo-since">已等 {waited(now - r.since)}</span> : null}
+        <span className="bo-btns"><button type="button" className="btn sm" onClick={() => go.lead(`请核对确认：${r.what}`)}>催负责人</button></span>
       </div>
     ))}
   </>
@@ -89,7 +89,7 @@ const RunRows: React.FC<{ rows: RunRow[]; now: number; b: Brief }> = ({ rows, no
         <Link key={t.key} to={topicHref(t)} className={`bo-row run${slow ? ' slow' : ''}`}>
           <TopicBadge number={t.number} />
           <span className="bo-txt"><b>{t.title}</b><small>{total ? `第 ${Math.min(done + 1, total)}/${total} 步 · ` : ''}{phaseOf(t) || '在做'}{note ? ` · ${note}` : ''}</small>{why ? <small className="bo-why">{why}</small> : null}</span>
-          <span className="bo-time">{start ? <span>已做 {waited(now - start)}</span> : null}<em>{eta ? `预计还要${eta.replace(/^约/u, '约 ')}` : slow ? '这一步比平时慢' : '还估不出'}</em></span>
+          <span className="bo-time">{start ? <span>已做 {waited(now - start)}</span> : null}{eta ? <em>预计{eta}</em> : slow ? <em>这一步比平时慢</em> : null}</span>
         </Link>
       );
     })}
@@ -159,7 +159,7 @@ const LeadPanel: React.FC<{ lead: SnapshotTopic; p: SnapshotProject; base: strin
       {sentAt && !answered ? <div className="bo-sent">已发出 · {thinking ? '负责人在想…' : '等负责人接手'}</div> : null}
       {words ? (
         <div className="bo-latest">
-          <small>{answered ? '它刚回你' : '最近一句'} · {shortWhen(reply?.ended_at ?? lead.updated_at, now)}</small>
+          <small>{answered ? '最新回复' : '最近一句'} · {shortWhen(reply?.ended_at ?? lead.updated_at, now)}</small>
           <p>{words}</p>
           <Link to={`${base}/chat`}>完整对话 ›</Link>
         </div>
@@ -167,7 +167,7 @@ const LeadPanel: React.FC<{ lead: SnapshotTopic; p: SnapshotProject; base: strin
       <textarea
         className="bo-input"
         value={text}
-        placeholder="对负责人说一句…（Ctrl+Enter 发出，回复就在这里）"
+        placeholder="给负责人发消息…（Ctrl+Enter 发送）"
         onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setText(e.target.value)}
         onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); }}
         rows={3}
@@ -224,13 +224,13 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
   // 在你手上、在负责人手上、在跑：是 0 就不画卡片（顶上那行已经写着数，主人 11-29：省出首屏），有事才画
   const middle: React.ReactNode = desktop ? (
     <>
-      {o.lead.length ? <Block title="在负责人手上" n={o.lead.length} tone="lead" empty=""><LeadRows rows={o.lead} now={now} go={go} /></Block> : null}
-      {o.run.length ? <Block title="在跑" n={o.run.length} tone="run" empty=""><RunRows rows={o.run} now={now} b={b} /></Block> : null}
+      {o.lead.length ? <Block title="待负责人核对" n={o.lead.length} tone="lead" empty=""><LeadRows rows={o.lead} now={now} go={go} /></Block> : null}
+      {o.run.length ? <Block title="在做" n={o.run.length} tone="run" empty=""><RunRows rows={o.run} now={now} b={b} /></Block> : null}
     </>
   ) : (
     <>
-      {o.lead.length ? line('在负责人手上', o.lead.length, <span className="bo-muted">{longestLead ? `最久挂了 ${waited(longestLead)}` : ''}</span>, openLead, () => setOpenLead(!openLead), 'lead', <LeadRows rows={o.lead} now={now} go={go} />) : null}
-      {o.run.length ? line('在跑', o.run.length, <span className={slowN ? 'bo-since warn' : 'bo-muted'}>{slowN ? `${slowN} 个比平时慢` : '都正常'}</span>, openRun, () => setOpenRun(!openRun), 'run', <RunRows rows={o.run} now={now} b={b} />) : null}
+      {o.lead.length ? line('待负责人核对', o.lead.length, <span className="bo-muted">{longestLead ? `最长等待 ${waited(longestLead)}` : ''}</span>, openLead, () => setOpenLead(!openLead), 'lead', <LeadRows rows={o.lead} now={now} go={go} />) : null}
+      {o.run.length ? line('在做', o.run.length, <span className={slowN ? 'bo-since warn' : 'bo-muted'}>{slowN ? `${slowN} 个比平时慢` : '正常'}</span>, openRun, () => setOpenRun(!openRun), 'run', <RunRows rows={o.run} now={now} b={b} />) : null}
     </>
   );
   return (
@@ -239,16 +239,16 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
         <div className="bo-main">
           <header className="bo-head">
             <span className={`bo-hold ${o.hold}`}>● {o.holdWords}</span>
-            <span className="bo-goal">在你手上 {o.you.length} · 在负责人手上 {o.lead.length} · 在跑 {o.run.length}{b.actions.length ? ` · 做完 ${o.done.length}/${b.actions.length} 个动作` : ''}</span>
+            <span className="bo-goal">等你 {o.you.length} · 待核对 {o.lead.length} · 在做 {o.run.length}{b.actions.length ? ` · 做完 ${o.done.length}/${b.actions.length}` : ''}</span>
             <button type="button" className="bo-jump" onClick={() => jump(true)}>时间轴 ↓</button>
           </header>
-          {o.you.length ? <Block title="在你手上" n={o.you.length} tone="you" empty=""><YouRows rows={o.you} now={now} go={go} b={b} /></Block> : null}
+          {o.you.length ? <Block title="等你处理" n={o.you.length} tone="you" empty=""><YouRows rows={o.you} now={now} go={go} b={b} /></Block> : null}
           {middle}
           <section className="bo-blk prog">
             <h3>进展{b.actions.length ? <em>{o.done.length}/{b.actions.length} 做完</em> : null}
               {b.actions.length ? <span className="bo-bar">{(['owner', 'check', 'doing', 'next', 'done'] as const).map((s) => (b.counts[s] ? <i key={s} className={`pb-s-${ACT_CLS[s]}`} style={{ flex: b.counts[s] }} /> : null))}</span> : null}
               {b.ctx.items.size ? (
-                <span className="bo-view" role="tablist" aria-label="进展的看法">
+                <span className="bo-view" role="tablist" aria-label="进展视图">
                   <button type="button" role="tab" aria-selected={view === 'list'} className={view === 'list' ? 'on' : ''} onClick={() => setView('list')}>列表</button>
                   <button type="button" role="tab" aria-selected={view === 'flow'} className={view === 'flow' ? 'on' : ''} onClick={() => setView('flow')}>脉络</button>
                 </span>
@@ -262,7 +262,7 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
                 {o.open.map((v: ActionView) => <ActRow key={v.action.id} v={v} now={now} b={b} onPick={setFocus} />)}
                 {o.done.length ? <button type="button" className="bo-fold" onClick={() => setDoneOpen(!doneOpen)}>{doneOpen ? '收起做完的' : `做完 ${o.done.length} 个动作 ›`}</button> : null}
                 {doneOpen ? o.done.map((v: ActionView) => <ActRow key={v.action.id} v={v} now={now} b={b} onPick={setFocus} />) : null}
-                {b.actions.length && b.unmapped.length ? <div className="bo-muted bo-un">没归到条目的话题 {b.unmapped.length} 个</div> : null}
+                {b.actions.length && b.unmapped.length ? <div className="bo-muted bo-un">未关联目标的话题 {b.unmapped.length} 个</div> : null}
               </>
             )}
           </section>

@@ -31,11 +31,11 @@ test('认规则：字段补齐、9:00 补成 09:00、星期去重升序，坏的
   assert.deepEqual(R.ruleOf({ every: 'workday', at: '9:00', days: [3], hours: 5 }), { every: 'workday', at: '09:00', days: [], hours: 0 });
   assert.deepEqual(R.ruleOf({ every: 'week', at: '18:30', days: [5, 1, 3, 1] }), { every: 'week', at: '18:30', days: [1, 3, 5], hours: 0 });
   assert.deepEqual(R.ruleOf({ every: 'hours', at: '09:00', hours: 2 }), { every: 'hours', at: '09:00', days: [], hours: 2 });
-  assert.match(R.ruleOf(null), /every, at/u);
-  assert.match(R.ruleOf({ every: 'month', at: '09:00' }), /every 只能是/u);
+  assert.match(R.ruleOf(null), /执行时间规则/u);
+  assert.match(R.ruleOf({ every: 'month', at: '09:00' }), /执行频率/u);
   for (const bad of ['24:00', '9:60', '0900', '', 9]) assert.match(R.ruleOf({ every: 'day', at: bad }), /HH:MM/u, String(bad));
-  for (const bad of [[], [0], [8], [1.5], ['1'], [true], 'x']) assert.match(R.ruleOf({ every: 'week', at: '09:00', days: bad }), /星期几/u, JSON.stringify(bad));
-  for (const bad of [0, 13, 1.5, '2', true, undefined]) assert.match(R.ruleOf({ every: 'hours', at: '09:00', hours: bad }), /1 到 12/u, String(bad));
+  for (const bad of [[], [0], [8], [1.5], ['1'], [true], 'x']) assert.match(R.ruleOf({ every: 'week', at: '09:00', days: bad }), /至少选择一天/u, JSON.stringify(bad));
+  for (const bad of [0, 13, 1.5, '2', true, undefined]) assert.match(R.ruleOf({ every: 'hours', at: '09:00', hours: bad }), /1–12/u, JSON.stringify(bad));
 });
 
 test('规则的中文写法：每天、工作日、周末、每周几、每天从几点起每几小时', () => {
@@ -86,10 +86,10 @@ test('表单：新建从工作日 09:00 起、不问交给谁（到点管家判�
   assert.equal('target' in d, false);
   assert.equal(d.every, 'workday');
   assert.equal(d.at, '09:00');
-  assert.equal(P.draftProblem(d), '写一个标题');
+  assert.equal(P.draftProblem(d), '请填写标题');
   assert.equal(P.draftProblem({ ...d, title: '一'.repeat(21) }), '标题最多 20 字');
-  assert.equal(P.draftProblem({ ...d, title: '晨会前看 CI' }), '写要做的事');
-  assert.match(P.draftProblem({ ...d, title: '晨会前看 CI', every: 'week', days: [] }), /星期几/u);
+  assert.equal(P.draftProblem({ ...d, title: '晨会前看 CI' }), '请填写要做的事');
+  assert.match(P.draftProblem({ ...d, title: '晨会前看 CI', every: 'week', days: [] }), /至少选择一天/u);
   assert.equal(P.draftProblem({ ...d, title: '晨会前看 CI', prompt: '字'.repeat(2001) }), '要做的事最多 2000 字');
   const ok = { ...d, title: ' 晨会前看 CI ', prompt: ' 看一遍 CI ', every: 'week', days: [5, 1] };
   assert.equal(P.draftProblem(ok), '');
@@ -110,7 +110,7 @@ test('表单和页面不问交给谁：选项、下拉和补全的函数都没�
   const page = read('SchedulesPage.tsx');
   assert.doesNotMatch(page, /交给 \{item\.target/u);
   assert.doesNotMatch(page, /aria-label="交给谁"/u);
-  assert.match(page, /管家看情况自己答、开新话题，或交给已有话题、专项负责人/u);
+  assert.match(page, /到点自动触发，由管家按需回复或分派/u);
   assert.match(page, /PROMPT_HINT/u); // 背景提示还在
 });
 
@@ -125,17 +125,17 @@ test('一条的第二行、先后；每一次结果的字和颜色；打开去�
   const off2 = { ...base, id: '00000004', enabled: false, next_at: null, updated_at: 1 };
   assert.deepEqual(P.sortItems([off2, later, off, base]).map((x) => x.id), ['00000001', '00000002', '00000003', '00000004']);
   const run = (over) => ({ at: at('2026-11-28T09:00:00'), fired_at: null, state: 'done', why: '', late: false, missed: 0, topic_key: '', ...over });
-  assert.deepEqual(P.runWords(run(), now), { when: '昨天 09:00', text: '做完了', tone: 'ok' });
+  assert.deepEqual(P.runWords(run(), now), { when: '昨天 09:00', text: '做完', tone: 'ok' });
   assert.equal(P.runWords(run({ state: 'skipped', why: '上一次（11-27 周五 09:00）还没跑完' }), now).text, '跳过：上一次（11-27 周五 09:00）还没跑完');
   assert.equal(P.runWords(run({ state: 'skipped' }), now).tone, 'faint');
   assert.deepEqual(P.runWords(run({ state: 'failed', why: '没有排上' }), now).tone, 'bad');
-  assert.equal(P.runWords(run({ state: 'failed' }), now).text, '没做成');
+  assert.equal(P.runWords(run({ state: 'failed' }), now).text, '出错');
   assert.equal(P.runWords(run({ state: 'running', why: '在等你回答' }), now).text, '在做（在等你回答）');
-  assert.equal(P.runWords(run({ late: true, missed: 2 }), now).text, '做完了（补跑：那时 Covey 停着，之前还错过 2 次，只补了这一次）');
+  assert.equal(P.runWords(run({ late: true, missed: 2 }), now).text, '做完（离线补跑，此前跳过 2 次，仅补跑最近一次）');
   assert.equal(P.runHref(run(), 'b'.repeat(32)), null);
   assert.equal(P.runHref(run({ topic_key: 'b'.repeat(32) }), 'b'.repeat(32)), '/butler');
   assert.equal(P.runHref(run({ topic_key: TOPIC }), 'b'.repeat(32)), `/topics/${TOPIC}`);
-  assert.equal(P.removeAsk({ title: '周报' }), '删除「周报」？到点不再发起，删了找不回。');
+  assert.equal(P.removeAsk({ title: '周报' }), '确认删除「周报」？删除后不可恢复。');
 });
 
 test('侧栏画不画：Covey 认 schedule_save 就画，推了 {on:false} 才不画；没推过当空列表、上限用默认', () => {
@@ -221,7 +221,7 @@ test('发件 schedule_save：新建三项都要（不问交给谁）、改一条
   assert.match(S.scheduleSaveShape({ ...good, prompt: '字'.repeat(2001) }, '', '').error, /最多 2000 字/u);
   assert.match(S.scheduleSaveShape({ ...good, prompt: 5 }, '', '').error, /要是文字/u);
   assert.match(S.scheduleSaveShape({ ...good, target: 'T12' }, '', '').error, /管家或一个话题/u);
-  assert.match(S.scheduleSaveShape({ ...good, rule: { every: 'week', at: '09:00', days: [] } }, '', '').error, /星期几/u);
+  assert.match(S.scheduleSaveShape({ ...good, rule: { every: 'week', at: '09:00', days: [] } }, '', '').error, /至少选择一天/u);
   assert.match(S.scheduleSaveShape({ ...good, enabled: 'yes' }, '', '').error, /布尔/u);
   assert.match(S.scheduleSaveShape({ ...good, owner: 'x' }, '', '').error, /不认识 owner/u);
   // 改一条
@@ -242,7 +242,7 @@ test('发件 schedule_remove：只有 id', () => {
 
 test('页面：表单提示写背景、有实时预览；侧栏在看板后面（记忆 T985 起收进设置，不在侧栏）；路由在', () => {
   const page = read('SchedulesPage.tsx');
-  assert.equal(P.PROMPT_HINT, '到点时看不到现在的对话，把背景写进去：为什么做、看哪里、做完怎么交给你。');
+  assert.equal(P.PROMPT_HINT, '执行时不包含当前对话上下文，请写清背景、检查位置和交付方式。');
   assert.match(page, /\{PROMPT_HINT\}/u);
   assert.match(page, /data-testid="schedule-preview"/u);
   assert.match(page, /removeAsk\(item\)/u); // 删除先问一句

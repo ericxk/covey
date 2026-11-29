@@ -106,7 +106,7 @@ function windowLines(pool: QuotaPool, kind: '5h' | '7d'): string[] {
       if (w.left === null) return `${name} 读不到`;
       const parts: string[] = [`${name} 剩 ${pctOf(w.left)}%`];
       if (w.resets_at) parts.push(`${whenWords(w.resets_at)} 重置`);
-      else if (w.left >= 0.995) parts.push('还没开始计时（下次用到这个号才开始算）');
+      else if (w.left >= 0.995) parts.push('尚未开始计时');
       if (w.ceiling !== undefined && w.ceiling > 0 && w.ceiling < 1) parts.push(`用到 ${pctOf(w.ceiling)}% 停派`);
       return parts.join('，');
     });
@@ -131,13 +131,13 @@ export function cellOf(source: QuotaSource, pool: QuotaPool, kind: '5h' | '7d', 
   }
   const stale: boolean = source.failing || (checked > 0 && now - checked > source.stale_after);
   const lines: string[] = windowLines(pool, kind);
-  if (stale) lines.push(checked > 0 ? `${agoWords(checked, now)}的读数（${whenWords(checked)}）${source.failing ? '，上次读取没成功' : ''}` : '上次读取没成功');
+  if (stale) lines.push(checked > 0 ? `${agoWords(checked, now)}的读数（${whenWords(checked)}）${source.failing ? '，上次读取失败' : ''}` : '上次读取失败');
   if (out || w.left <= SPENT) {
     const at: number = pool.available_at ?? w.resets_at ?? 0;
     return { kind: 'out', pct: 0, at: at ? `${whenWords(at)} 恢复` : '', stale, tight: false, off: false, title: lines.join('\n') };
   }
   const why: string = account && usableOf(account, pool) === 'no' ? offWords(account, pool) : '';
-  if (why) lines.unshift(`这个号现在用不了（${why}），这一格只是窗口本身的读数，平均里按 0 算`);
+  if (why) lines.unshift(`当前不可用（${why}），仅展示窗口原始读数，均值按 0 计入`);
   return {
     kind: 'bar',
     pct: pctOf(w.left),
@@ -214,10 +214,10 @@ export function accountWarn(source: QuotaSource, a: QuotaAccount, now: number): 
 export function sourceAlert(source: QuotaSource, now: number): string {
   const why: string = source.why ? ` · ${source.why}` : '';
   if (isOld(source, now)) {
-    return `读数停在 ${whenWords(source.collected_at)}（${agoWords(source.collected_at, now)}）${source.failing ? why || ' · 上次读取没成功' : ''}`;
+    return `读数停在 ${whenWords(source.collected_at)}（${agoWords(source.collected_at, now)}）${source.failing ? why || ' · 上次读取失败' : ''}`;
   }
   if (!source.failing) return '';
-  return source.collected_at > 0 ? `上次读取没成功${why}，数字是 ${whenWords(source.collected_at)} 的` : `读不到${why}`;
+  return source.collected_at > 0 ? `上次读取失败${why}，数据停留在 ${whenWords(source.collected_at)}` : `读取失败${why}`;
 }
 
 /** 组名旁“k/n 个能用”的悬停：哪几个号现在用不了、为什么 */
@@ -237,9 +237,9 @@ export const isOpen = (source: QuotaSource, picked: boolean | undefined): boolea
 /** 组名旁的小字：agy 写“N 个号 · 用完自动顺延”；展开的外接来源写“N 个号”；网关和折起的写“k/n 个能用”（读不到的原因另在 sourceAlert） */
 export function groupNote(source: QuotaSource, open: boolean): string {
   const n: number = source.accounts.length;
-  if (source.kind === 'agy') return `${n} 个号 · 用完自动顺延`;
+  if (source.kind === 'agy') return `${n} 个号 · 用完自动切换`;
   if (open && source.kind !== 'gateway') return `${n} 个号`;
-  return source.total > 0 ? `${source.usable}/${source.total} 个能用` : '';
+  return source.total > 0 ? `${source.usable}/${source.total} 个可用` : '';
 }
 
 /** 侧栏胶囊：某个来源整体见底，或有号要重新登录；都没有是空串（不画）。点了到这一页。
