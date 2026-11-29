@@ -180,15 +180,12 @@
 .cv .sidelink:hover,.cv .sidelink.on{color:var(--t1)}
 .cv .sidelink.on svg{color:var(--a1)}
 
-/* 保存中：不加行、不改高度——格子半透明、右上角一个小转圈；失败：格子下方浮一条，不占位；联动项更新中：占位文字 */
+/* 保存中（T970 乐观更新）：点了马上显示新值，格子不变灰、不转圈、不锁；失败：格子下方浮一条，不占位；联动项等 Covey 算：占位文字“更新中…” */
 .cv .st-cell{position:relative}
-.cv .st-cell.saving .st-l,.cv .st-cell.saving .st-c>:first-child{opacity:.55;transition:opacity .12s}
-.cv .st-cell.saving::after{content:"";position:absolute;top:50%;margin-top:-5px;right:26px;width:10px;height:10px;box-sizing:border-box;border:2px solid var(--line2);border-top-color:var(--a1);border-radius:50%;animation:st-spin .7s linear infinite;pointer-events:none}
 .cv .st-cell .st-wait{color:var(--t3)}
 .cv .st-cell.upd{opacity:.7}
 .cv .st-cell>.st-c>.st-pop,.cv .st-cell .st-pop{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:5;padding:6px 10px;border:1px solid var(--fail);border-radius:8px;background:var(--s1);color:var(--fail);font-size:12px;line-height:1.5;box-shadow:0 4px 14px rgba(0,0,0,.25);overflow-wrap:anywhere;grid-column:auto!important;padding:6px 10px!important}
 @keyframes st-spin{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.cv .st-cell.saving::after{animation:none}}
 
 /* 辅助模型（T884）：说明下面一行现在实际用的模型；“后台活最近一次”小表，六列（功能、用了谁、结果、原因、耗时、时间），
    手机上每行两层：功能 用了谁 结果 / 原因 · 耗时 · 时间。成功用结果色，调了没成用停住了的红，没调模型灰 */
@@ -243,10 +240,7 @@
 .cv .st-line .st-sel:hover:not(:disabled){border-color:var(--a1)}
 .cv .st-line .st-sel:focus-visible{outline:2px solid var(--a1);outline-offset:1px}
 .cv .st-line .st-one{display:block;text-align:right}
-.cv .st-line.saving .st-sel{opacity:.55}
-.cv .st-line.saving .st-line-c::after{content:"";position:absolute;top:50%;margin-top:-5px;right:28px;width:10px;height:10px;box-sizing:border-box;border:2px solid var(--line2);border-top-color:var(--a1);border-radius:50%;animation:st-spin .7s linear infinite;pointer-events:none}
 .cv .st-line .st-pop{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:5;padding:6px 10px;border:1px solid var(--fail);border-radius:8px;background:var(--s1);color:var(--fail);font-size:12px;line-height:1.5}
-@media (prefers-reduced-motion:reduce){.cv .st-line.saving .st-line-c::after{animation:none}}
 @media (max-width:767px){
   .cv .st-in{padding:0 12px 96px}
   .cv .st-tabs{padding-top:10px}

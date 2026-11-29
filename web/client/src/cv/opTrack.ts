@@ -15,7 +15,8 @@ import { OP_WAIT_MS } from './opWords';
 export const SERVER_WAIT_S = 5;
 
 /** 第 i 次问回执之前隔多久：头 4 次 250 毫秒，到约 11 秒是 500 毫秒，之后 1 秒 */
-export const pollGap = (i: number): number => (i < 4 ? 250 : i < 20 ? 500 : 1000);
+// 第一次马上问（T970：POST 已经回来、发件已在库里，服务端挂着等回执；以前先睡 250 毫秒），之后 250 毫秒起
+export const pollGap = (i: number): number => (i === 0 ? 0 : i < 4 ? 250 : i < 20 ? 500 : 1000);
 
 /** 回执到了以后，取这个话题的轮次最多再取多久、隔多久 */
 export const SETTLE_MS = 3000;

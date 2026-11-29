@@ -28,8 +28,8 @@ function clock(script, { lat = 0 } = {}) {
   return c;
 }
 
-test('问回执的间隔：250 毫秒起，几次后 500 毫秒，约 11 秒后 1 秒', () => {
-  assert.deepEqual([0, 1, 2, 3].map(K.pollGap), [250, 250, 250, 250]);
+test('问回执的间隔：第一次马上问，之后 250 毫秒起，几次后 500 毫秒，约 11 秒后 1 秒', () => {
+  assert.deepEqual([0, 1, 2, 3].map(K.pollGap), [0, 250, 250, 250]);
   assert.deepEqual([4, 10, 19].map(K.pollGap), [500, 500, 500]);
   assert.deepEqual([20, 50].map(K.pollGap), [1000, 1000]);
 });
@@ -38,7 +38,7 @@ test('等回执：旧服务端（马上回、不认 wait）按间隔问，第 3 
   const c = clock((t, n) => (n >= 3 ? { state: 'done', message: '已开下一轮' } : { state: 'new', message: '' }));
   const r = await K.trackReceipt(c, 'op1');
   assert.deepEqual(r, { phase: 'done', message: '已开下一轮' });
-  assert.deepEqual(c.calls.map((x) => x.at), [250, 500, 750]);
+  assert.deepEqual(c.calls.map((x) => x.at), [0, 250, 500]);
   assert.ok(c.calls.every((x) => x.waitSec === K.SERVER_WAIT_S && x.opId === 'op1'));
 });
 
@@ -46,8 +46,8 @@ test('等回执：新服务端挂着等（一次问 2 秒才回），问的时�
   const c = clock((t, n) => (n >= 2 ? { state: 'done', message: 'ok' } : { state: 'new', message: '' }), { lat: 2000 });
   const r = await K.trackReceipt(c, 'op1');
   assert.equal(r.phase, 'done');
-  // 第一次 250 毫秒问、挂到 2250；已经超过间隔，马上再问
-  assert.deepEqual(c.calls.map((x) => x.at), [250, 2250]);
+  // 第一次马上问、挂到 2000；已经超过间隔，马上再问
+  assert.deepEqual(c.calls.map((x) => x.at), [0, 2000]);
 });
 
 test('等回执：failed 带原因；问不到（网络抖）接着问；等满一分钟是 timeout，不是失败', async () => {
@@ -309,4 +309,14 @@ test('sendOp 的 memory 取数用 isMemoryPullKey，不再用整个 [memory] 前
   const so = read('cv/sendOp.ts');
   assert.match(so, /isMemoryPullKey\(q\.queryKey\)/u);
   assert.match(so, /p\.t === 'memory'/u);
+});
+
+test('设置页的格子乐观更新（T970）：点了马上照选的画，不转圈、不变灰、不锁；同一格只认最后一次的回执', () => {
+  const settings = read('cv/Settings.tsx');
+  const css = read('cv/settings.css');
+  assert.match(settings, /busy=\{busy && !cell\}/u); // 格子里的下拉保存中也能接着改
+  assert.match(settings, /if \(s\?\.phase !== 'saving'\) setWant\(null\)/u); // 有了结果才以快照为准
+  assert.match(settings, /seq\.current\[id\] === mine/u); // 前一次晚到的回执不改这一格
+  assert.doesNotMatch(css, /\.st-cell\.saving::after|\.st-cell\.saving \.st-l/u); // 不转圈、不变灰
+  assert.match(settings, /stale \? \(\s*<span className="st-one st-wait"[^>]*>更新中…<\/span>/u); // 联动的后几格等 Covey 算
 });

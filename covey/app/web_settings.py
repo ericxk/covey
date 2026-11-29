@@ -33,7 +33,9 @@ itself draws and writes with. Nothing here is a second copy of a rule.
   reads (``part_sources``), and a push between two full looks builds only the parts whose files moved, so a change of one tab (a 代答
   model, a group) is on the page without the others' reads (the groups' names asked of Feishu, the jobs, the model menus); a full look
   builds them all. The worktrees of 常用路径 are scanned once in the build, then again in a thread of their own once WORKTREE_CACHE old
-  (``worktree_view``: seconds on the network disk); a scan that found something new moves ``stamps``, so it is pushed.
+  (``worktree_view``: seconds on the network disk); a scan that found something new moves ``stamps``, so it is pushed. The parts are
+  built side by side and waited for PART_SECONDS: a read on the network disk that hangs for minutes holds its own part (shown as last
+  built), not the settings' lock, and what it read is pushed when it comes back.
 """
 from __future__ import annotations
 
@@ -149,6 +151,10 @@ WORKTREE_SCAN = 200  # The most worktree directories the page counts (two levels
 WORKTREE_SECONDS = 4.0  # The scan's time: what it found by then is what the page gets.
 WORKTREE_CACHE = 30.0  # Seconds the scan is kept (the settings are pushed more often than worktrees come and go).
 SLOW_BUILD = 1.0  # Seconds past which a build of the item says where its time went (``snapshot``), one line.
+# A build waits this long for its parts (each in a thread of its own); one still reading then (a read on the network disk can hang for
+# minutes) is shown as it was last built and goes on by itself: one at a time a part (``running``), and its late result moves ``stamps``.
+PART_SECONDS = 3.0
+SLOW_PART = "这一页这会儿读得慢，过一会儿再看"
 PRUNABLE_AFTER = 86400  # A worktree is offered for cleaning once its topic ended this long ago.
 GIT_SECONDS = 20  # ``git worktree remove``'s time.
 DIR_SECONDS = 5  # The check of a directory added as a repository.
@@ -548,6 +554,9 @@ class WebSettings:
         self.scan_lock, self.scanning = threading.Lock(), False  # A scan of the worktrees in its own thread (``worktree_view``).
         self.worktree_gen = 0  # Moved by a scan that found something new and by a prune: a source of ``stamps`` and of 常用路径's.
         self.built = {}  # part -> (its key, its data): each part of ``snapshot`` as last built (``part_key``).
+        self.running = {}  # part -> its build's thread while it reads past a build's PART_SECONDS (``snapshot``).
+        self.late_gen = 0  # Moved by a part built after its build had gone on without it: a source of ``stamps``.
+        self.read_lock = threading.Lock()  # The parts built side by side read the butler's settings and the model choices once.
 
     @property
     def hub(self):
@@ -629,7 +638,7 @@ class WebSettings:
         time while the bot works, and one stamp each per COARSE_SECONDS keeps them from pushing the item every second: the jobs'
         index (a repository's running topics) and a node's latest sample (``coarse``)."""
         out = [self.stamp(path) for path in self.sources(SimpleNamespace(state_dir=Path(self.env.state_dir)))]
-        return (*out, self.worktree_gen)
+        return (*out, self.worktree_gen, self.late_gen)
 
     @classmethod
     def stamp(cls, path):
@@ -652,20 +661,21 @@ class WebSettings:
         both = [*tabs[CONFIG], *tabs[REPOS]]
         return {**tabs, PROXY_TAB: [*tabs[PROXY_TAB], *tabs[CONFIG]], "launch": both, WORKSPACE: both}
 
-    def part_key(self, ctx, part, chat, seen) -> tuple:
-        """What a part was built from: the state directory, the chat, its sources' stamps (``seen``: path -> stamp, each path stat'ed
-        once a build) and, for 常用路径, the worktrees' scan (``worktree_gen``)."""
-        paths = self.part_sources(ctx).get(part, ())
-        stamps = tuple(seen[path] if path in seen else seen.setdefault(path, self.stamp(path)) for path in paths)
+    def part_key(self, ctx, part, chat, sources) -> tuple:
+        """What a part was built from: the state directory, the chat, its sources' stamps (``sources``: part_sources) and, for
+        常用路径, the worktrees' scan (``worktree_gen``)."""
+        stamps = tuple(self.stamp(path) for path in sources.get(part, ()))
         return (str(ctx.state_dir), chat, stamps, self.worktree_gen if part == REPOS else 0)
 
     # -- the snapshot ------------------------------------------------------------------------------------------------------------
 
-    def snapshot(self, chat, now=None, fresh=True, background=False) -> dict:
+    def snapshot(self, chat, now=None, fresh=True, background=False, wait=PART_SECONDS) -> dict:
         """The item's data: {tabs: [{key, label}], feishu, <tab key>: what it shows}. ``fresh``: every part built again (a full look; a
         caller that wants the settings as they are now); else only the parts whose files moved since they were built (``part_key``),
         the others as they were. ``background``: the worktrees, once scanned, are scanned again in a thread of their own
-        (``worktree_view``), not in this build."""
+        (``worktree_view``), not in this build. The parts are built side by side, each in a thread of its own, waited for ``wait``
+        seconds in all: one still reading then is shown as last built (SLOW_PART before it ever was) and is not built again while its
+        thread lives; when it ends it keeps what it read and moves ``stamps`` (``late_gen``), so the next push has it."""
         now = time.time() if now is None else now
         began = time.monotonic()
         ctx = self.context()
@@ -677,44 +687,87 @@ class WebSettings:
         data = {"tabs": [{"key": tab, "label": labels[tab]} for tab in tabs], "feishu": self.feishu(), "ops": page_ops()}
         read = {}  # What the parts built now share: the butler's settings and the model choices, read once.
 
+        def shared(name, load):
+            with self.read_lock:
+                if name not in read:
+                    read[name] = load()
+                return read[name]
+
         def settings():
-            if "settings" not in read:
-                read["settings"] = butler_harness.drawn(butler_settings.load(ctx.state_dir), self.apps())  # Never saved.
-            return read["settings"]
+            return shared("settings", lambda: butler_harness.drawn(butler_settings.load(ctx.state_dir), self.apps()))  # Never saved.
 
         def choices():
-            if "choices" not in read:
-                read["choices"] = self.choices(ctx)
-            return read["choices"]
+            return shared("choices", lambda: self.choices(ctx))
         build = {"launch": lambda: web_launch.catalog(self.env, ctx, chat),  # 开新话题's choices for the page's chat box (v17), not a tab.
                  CONFIG: lambda: self.config(ctx, settings(), choices(), chat),
                  REPOS: lambda: self.repos(ctx, now, background),
                  GROUPS: lambda: self.groups(ctx, now), NODES: lambda: self.nodes(ctx),
                  PROXY_TAB: lambda: web_panels.proxy_tab(ctx, self.proxy_panel(), row, LIMIT),
                  WORKSPACE: lambda: self.workspaces(ctx, settings())}  # The old 工作区 page, for a page that still draws it (v43: ``repos`` is the tab now).
-        seen, took = {}, []
-        for part in ("launch", *tabs, WORKSPACE):
-            key = self.part_key(ctx, part, chat, seen)
-            kept = self.built.get(part)
-            if not fresh and kept is not None and kept[0] == key:
-                data[part] = kept[1]
-                continue
+        sources = self.part_sources(ctx)
+        done = threading.Event()  # Set once this build has gone on: a part that ends after it is late.
+        found, took = {}, {}
+
+        def one(part):
             start = time.monotonic()
             try:
-                found = build[part]()
-            except Exception as exc:  # noqa: BLE001 - one part that cannot be read leaves the others
-                self.env.runtime.log(f"web settings tab {part} unreadable: {type(exc).__name__}")
-                self.built.pop(part, None)  # Built again next time.
+                key = self.part_key(ctx, part, chat, sources)
+                kept = self.built.get(part)
+                if not fresh and kept is not None and kept[0] == key:
+                    found[part] = kept[1]
+                    return
+                try:
+                    made = build[part]()
+                except Exception as exc:  # noqa: BLE001 - one part that cannot be read leaves the others
+                    self.env.runtime.log(f"web settings tab {part} unreadable: {type(exc).__name__}")
+                    self.built.pop(part, None)  # Built again next time.
+                    found[part] = None
+                    return
+                self.built[part] = (key, made)
+                found[part] = made
+                took[part] = f"{part}={(time.monotonic() - start) * 1000:.0f}ms"
+            finally:
+                with self.read_lock:
+                    if self.running.get(part) is threading.current_thread():
+                        del self.running[part]
+                    if done.is_set():  # It ended after its build: the next push has what it read.
+                        self.late_gen += 1
+                        self.env.runtime.log(f"web settings tab {part} came back after {time.monotonic() - start:.0f} s")
+        started = []
+        for part in ("launch", *tabs, WORKSPACE):
+            with self.read_lock:
+                busy = self.running.get(part)
+            if busy is not None and busy.is_alive():
+                continue  # Still reading from an earlier build: shown as it was.
+            worker = threading.Thread(target=one, args=(part,), name=f"web-settings-{part}", daemon=True)
+            with self.read_lock:
+                self.running[part] = worker
+            worker.start()
+            started.append(worker)
+        deadline = began + wait
+        for worker in started:
+            worker.join(max(0.0, deadline - time.monotonic()))
+        with self.read_lock:
+            done.set()
+            late = [part for part in ("launch", *tabs, WORKSPACE) if part not in found]
+        for part in ("launch", *tabs, WORKSPACE):
+            if part in found and found[part] is not None:
+                data[part] = found[part]
+            elif part in found:  # Could not be read.
                 if part != "launch":
                     data[part] = {"error": "这一页现在读不出来，请到飞书设置卡上看"}
-                continue
-            finally:
-                took.append(f"{part}={(time.monotonic() - start) * 1000:.0f}ms")
-            self.built[part] = (key, found)
-            data[part] = found
+            else:  # Still reading: as it was last built.
+                kept = self.built.get(part)
+                if kept is not None:
+                    data[part] = kept[1]
+                elif part != "launch":
+                    data[part] = {"error": SLOW_PART}
+        if late:
+            self.env.runtime.log(f"web settings tabs {' '.join(late)} still reading after {wait:g} s: shown as last built")
         spent = time.monotonic() - began
         if spent >= SLOW_BUILD:
-            self.env.runtime.log(f"web settings built in {spent * 1000:.0f}ms: {' '.join(took) or 'nothing new'}")
+            words = [took[part] for part in ("launch", *tabs, WORKSPACE) if part in took] + [f"{part}=late" for part in late]
+            self.env.runtime.log(f"web settings built in {spent * 1000:.0f}ms: {' '.join(words) or 'nothing new'}")
         return data
 
     def feishu(self) -> str:

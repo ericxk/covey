@@ -57,6 +57,8 @@ function useOps(): Ops {
   const qc = useQueryClient();
   const [st, setSt] = useState<Record<string, Phase>>({});
   const alive = useRef<boolean>(true);
+  // 同一格连点几次：只认最后一次的进度和回执，前一次晚到的回执不再改这一格（T970：点了不锁，可以接着改）
+  const seq = useRef<Record<string, number>>({});
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -65,8 +67,9 @@ function useOps(): Ops {
   }, []);
   const run = useCallback(
     async (id: string, payload: Record<string, unknown>): Promise<void> => {
+      const mine: number = (seq.current[id] = (seq.current[id] ?? 0) + 1);
       const put = (p: Phase): void => {
-        if (alive.current) setSt((s: Record<string, Phase>) => ({ ...s, [id]: p }));
+        if (alive.current && seq.current[id] === mine) setSt((s: Record<string, Phase>) => ({ ...s, [id]: p }));
       };
       // 失败的提示 8 秒后收起（还是这一条才收）
       const fade = (message: string): void => {
@@ -168,11 +171,14 @@ const WIDE: Set<string> = new Set(['t_model', 'model', 'r_model', 'l_model', 'a_
 const RowView: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsRow, option: string) => Record<string, unknown>; cell?: boolean; stale?: boolean }> = ({ row, ops, mk, cell, stale }) => {
   const s: Phase | undefined = ops.st[row.key];
   const busy: boolean = s?.phase === 'saving';
-  // 点了就先照选的画，Covey 推来新快照（current 变了）再以快照为准；没成功就回到快照的值
+  // 乐观更新（T970）：点了马上照选的画，不转圈、不变灰、不锁（格子里的下拉）；这一格最后一次改动有了结果（新快照已取回）再以快照为准，
+  // 没成功就回到快照的值并浮一条原因。联动的后几格要等 Covey 算，显示“更新中…”（linked）
   const [want, setWant] = useState<string | null>(null);
-  useEffect(() => setWant(null), [row.current]);
+  useEffect(() => {
+    if (s?.phase !== 'saving') setWant(null);
+  }, [row.current, s?.phase]);
   const shown: SettingsRow =
-    want !== null && s?.phase === 'saving'
+    want !== null
       ? { ...row, current: want, text: row.options.find((o) => o.value === want)?.text ?? row.text }
       : row;
   return (
@@ -185,7 +191,7 @@ const RowView: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsRow, op
           <Choice
             compact={cell}
             row={shown}
-            busy={busy}
+            busy={busy && !cell}
             onPick={(v: string) => {
               setWant(v);
               void ops.run(row.key, mk ? mk(row, v) : { what: 'row', kind: row.kind, option: v });
@@ -350,19 +356,21 @@ const AssistSection: React.FC<{ p: SettingsConfigAssist; ops: Ops }> = ({ p, ops
 /** 一行设置（标签和一句说明在左，控件在右）：「其他」里这种单独一项用它，不用格子。点了先照选的画，快照回来以快照为准 */
 const LineView: React.FC<{ row: SettingsRow; ops: Ops; desc?: string }> = ({ row, ops, desc }) => {
   const s: Phase | undefined = ops.st[row.key];
-  const busy: boolean = s?.phase === 'saving';
   const [want, setWant] = useState<string | null>(null);
-  useEffect(() => setWant(null), [row.current]);
-  const shown: SettingsRow = want !== null && busy ? { ...row, current: want, text: row.options.find((o) => o.value === want)?.text ?? row.text } : row;
+  useEffect(() => {
+    if (s?.phase !== 'saving') setWant(null);
+  }, [row.current, s?.phase]);
+  // 同格子：点了马上照选的画，不转圈、不锁；有了结果以快照为准，没成功回到快照的值
+  const shown: SettingsRow = want !== null ? { ...row, current: want, text: row.options.find((o) => o.value === want)?.text ?? row.text } : row;
   return (
-    <div className={`st-line${busy ? ' saving' : ''}`}>
+    <div className="st-line">
       <div className="st-line-t">
         <div className="st-line-l">{row.label}</div>
         {desc ? <div className="st-line-d">{desc}</div> : null}
       </div>
       <div className="st-line-c">
         {row.editable ? (
-          <Choice compact row={shown} busy={busy} onPick={(v: string) => { setWant(v); void ops.run(row.key, { what: 'row', kind: row.kind, option: v }); }} />
+          <Choice compact row={shown} busy={false} onPick={(v: string) => { setWant(v); void ops.run(row.key, { what: 'row', kind: row.kind, option: v }); }} />
         ) : <span className="st-one" title={`${row.text}（网页上只读，在飞书设置卡上改）`}>{row.text}</span>}
         <Receipt s={s} cell />
       </div>

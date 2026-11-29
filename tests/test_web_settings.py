@@ -1329,7 +1329,7 @@ class StampCoverageTest(SettingsCase):
         shutil.rmtree(self.state / "groups")
         stamps = self.web.stamps()
         self.assertIn(0, stamps)
-        self.assertEqual(len(stamps), len(self.web.sources(self.web.context())) + 1)  # And the worktrees' scan (T970).
+        self.assertEqual(len(stamps), len(self.web.sources(self.web.context())) + 2)  # And the worktrees' scan and a late part (T970).
 
 
 class PartsTest(SettingsCase):
@@ -1371,6 +1371,44 @@ class PartsTest(SettingsCase):
             self.assertIn("error", self.web.snapshot("dm", fresh=False)["groups"])
         self.assertNotIn("groups", self.web.built)
         self.assertNotIn("error", self.web.snapshot("dm", fresh=False)["groups"])
+
+    def test_a_part_that_hangs_is_shown_as_last_built_and_pushed_when_it_comes_back(self):
+        """2026-11-29 on the live page 设备's part read for 560 s and 217 s on the network disk, holding the whole build and the settings'
+        lock: now it holds only its own part, shown as last built, built once at a time, and what it read is pushed when it comes back."""
+        import threading
+        first = self.web.snapshot("dm")
+        gate, calls = threading.Event(), []
+
+        def slow(ctx, now):
+            calls.append(1)
+            gate.wait(10)
+            return {"summary": "后来的", "items": []}
+        with mock.patch.object(self.web, "groups", side_effect=slow):
+            began = time.monotonic()
+            again = self.web.snapshot("dm", wait=0.2)  # A full look: every part.
+            self.assertLess(time.monotonic() - began, 3)
+            self.assertEqual((again["groups"], again["config"]), (first["groups"], first["config"]))  # As last built.
+            before = self.web.stamps()
+            self.web.snapshot("dm", wait=0.2)
+            self.assertEqual(len(calls), 1)  # Still reading: not built again.
+            gate.set()
+            for _ in range(300):
+                if "groups" not in self.web.running:
+                    break
+                time.sleep(0.01)
+            self.assertNotEqual(self.web.stamps(), before)  # Came back: the next push has it.
+            self.assertEqual(self.web.snapshot("dm", fresh=False)["groups"]["summary"], "后来的")
+            self.assertEqual(len(calls), 1)
+
+    def test_a_part_never_built_that_hangs_says_so(self):
+        import threading
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        with mock.patch.object(self.web, "groups", side_effect=lambda ctx, now: gate.wait(10) and {}):
+            data = self.web.snapshot("dm", wait=0.2)
+        self.assertEqual(data["groups"], {"error": web_settings.SLOW_PART})
+        self.assertNotIn("error", data["config"])
+        gate.set()
 
     def test_the_worktrees_are_scanned_again_in_their_own_thread_and_a_new_scan_moves_the_stamps(self):
         scans = []
