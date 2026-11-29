@@ -460,9 +460,23 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertNotIn(".st-in.wide", self.css)
         self.assertRegex(self.css, r"\.cv \.st-in\.st-a\{max-width:\d+px;display:grid;grid-template-columns:200px")
 
+    def test_subagents_sit_with_who_uses_which_model(self):
+        """子 Agent is which model a Claude Code turn's subagents run on, nothing of the background calls': it sits in 用哪个模型
+        under 新话题 and above 管家和负责人 (压缩阈值 after them, it is the butler's), and 后台活 is 辅助模型 alone with its latest
+        outcome right under it (2026-11-29: the owner found 子 Agent odd between 辅助模型 and that line)."""
+        config = self.tsx[self.tsx.index("const ConfigTab"):self.tsx.index("const MainTab")]
+        models, rest = config.split('<h3 className="st-h">后台活</h3>')
+        self.assertLess(models.index("默认的模型`"), models.index("{p.more.map("))
+        self.assertLess(models.index("{p.more.map("), models.index("<RolesItems "))
+        self.assertNotIn("p.more", rest)
+        self.assertLess(rest.index("<ModelPicker title="), rest.index("<RecentSummary "))
+        roles = self.tsx[self.tsx.index("const RolesItems"):self.tsx.index("const assistNow")]
+        self.assertLess(roles.index("lead.rows.length"), roles.index("'compact'"))
+
     def test_cards_with_a_row_a_setting_and_model_buttons(self):
-        for title in ("用哪个模型", "后台和子任务", "白名单"):
+        for title in ("用哪个模型", "后台活", "白名单"):
             self.assertIn(f'<h3 className="st-h">{title}</h3>', self.tsx)
+        self.assertNotIn("后台和子任务", self.tsx)
         self.assertIn("<RolesItems main={p.main} lead={p.lead} ops={ops} />", self.tsx)
         self.assertEqual(self.tsx.count("<ModelPicker title="), 6)  # 新话题, 管家和负责人, 负责人 (an older Covey's), 辅助模型, 代答, a search hit
         self.assertRegex(self.css, r"\.cv \.st-a \.st-list\.st-card\{border:1px solid var\(--line2\);border-radius:12px")

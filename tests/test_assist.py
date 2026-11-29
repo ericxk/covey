@@ -401,12 +401,12 @@ class OtherCasesTest(Case):
     def test_the_description_names_the_models(self):
         topics = self.topics()
         self.setting(SETTINGS["codex"])
-        self.assertEqual(assist.describe(topics)["words"], "现在：Codex · codex-own，分流、整理专项、记忆自己长都用它。")
+        self.assertEqual(assist.describe(topics)["words"], "现在：Codex · codex-own。")
         self.setting(butler_settings.AssistChoice(harness="codex", model="gpt-big", effort="high"))
-        self.assertEqual(assist.describe(topics)["words"], "现在：Codex · gpt-big · high，分流、整理专项、记忆自己长都用它。")
+        self.assertEqual(assist.describe(topics)["words"], "现在：Codex · gpt-big · high。")
         self.setting(SETTINGS["auto"], butler=True, harness="codex", model="gpt-big", effort="xhigh")
         self.assertEqual(assist.describe(topics)["words"],
-                         "现在：跟随管家，Codex · gpt-big · xhigh，分流、整理专项、记忆自己长都用它。")
+                         "现在：跟随管家，Codex · gpt-big · xhigh。")
         self.setting(SETTINGS["none"])
         self.assertEqual(assist.describe(topics)["words"], "后台活不调模型，只按规则做。")
         self.assertEqual(assist.available(topics)[0], False)

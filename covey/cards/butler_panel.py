@@ -105,7 +105,10 @@ NOTE = '只有你能改这张卡；管家按这些设置开话题，自己改不
 WORKSPACE_NOTE = '管家按用途挑工作区。'
 # 新话题's first line: the page preselects every new topic (app/preselection.py, app/butler_topics.py).
 TOPIC_NOTE = '你自己开的、管家开的话题都照这些预选；启动卡上还能改。'
-SUBAGENT_NOTE = '子 Agent 对所有 Claude Code 话题和管家都生效；改文件和拿主意仍由主模型做。'
+# The line under the 子 Agent row: what it is (its label names Claude Code; when it takes effect is the row's own line, app/butler_panel.py
+# takes_effect, and the card's receipt).
+SUBAGENT_NOTE = '主模型派出去分头搜代码、查资料的子 Agent 用哪个模型；改文件和拿主意仍由主模型做。'
+SUBAGENT_LABEL = 'Claude Code 子 Agent'  # Only Claude Code turns have them (backends/claude/subagents.py).
 # The line under the 管家和负责人 section's rows with COVEY_PROJECTS=1 (app/lead_harness.py follow).
 ROLES_NOTE = ('管家和各专项的负责人都用这一套，改了下一轮起生效（换 Harness 等手上那一轮做完、开新会话）；'
               '专项卡上单独「换配置」过的负责人，下次改这里时一起跟上。')
@@ -187,7 +190,7 @@ def topic_settings(defaults, choices, workspaces, limit, follows=None, models=No
 
 def subagent_setting(settings):
     """The 子 Agent row (core/butler_settings.py SUBAGENTS), bot-wide: every Claude Code turn's subagents."""
-    return Setting('subagent', '子 Agent', SUBAGENTS, settings.subagents,
+    return Setting('subagent', SUBAGENT_LABEL, SUBAGENTS, settings.subagents,
                    [(mode, SUBAGENT_LABELS[mode]) for mode in SUBAGENT_MODES])
 
 

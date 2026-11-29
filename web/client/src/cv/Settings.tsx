@@ -383,7 +383,7 @@ const SelectControl: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsR
   );
 };
 
-/** 一行设置（「其他」的子 Agent、压缩阈值这类单独一项） */
+/** 一行设置（Claude Code 子 Agent、压缩阈值这类单独一项） */
 const LineView: React.FC<{ row: SettingsRow; ops: Ops; desc?: string }> = ({ row, ops, desc }) => (
   <Item label={row.label} desc={desc} eff={row.when}><SelectControl row={row} ops={ops} /></Item>
 );
@@ -457,7 +457,8 @@ const RecentSummary: React.FC<{ lines: RecentLine[] }> = ({ lines }) => {
   );
 };
 
-/** 管家和负责人：T982 起两者用同一套配置，新版 Covey 只推 main 一段；旧版 Covey 还推 lead 时多一行“专项负责人” */
+/** 管家和负责人：T982 起两者用同一套配置，新版 Covey 只推 main 一段；旧版 Covey 还推 lead 时多一行“专项负责人”；
+ * 压缩阈值紧跟在它们后面（讲的是管家的会话） */
 const RolesItems: React.FC<{ main?: SettingsConfigPage['main']; lead?: SettingsConfigPage['lead']; ops: Ops }> = ({ main, lead, ops }) => {
   const mainModel: SettingsRow[] = (main?.rows ?? []).filter(isModelRow);
   const mainEff: string = whenLine(mainModel);
@@ -469,25 +470,36 @@ const RolesItems: React.FC<{ main?: SettingsConfigPage['main']; lead?: SettingsC
           <ModelPicker title={`${main.title}的模型`} rows={mainModel} layout={MAIN_LAYOUT} ops={ops} eff={mainEff} />
         </Item>
       ) : null}
-      {(main?.rows ?? []).filter((r: SettingsRow) => !isModelRow(r)).map((r: SettingsRow) => (
-        <LineView key={r.key} row={r} ops={ops} desc={r.key === 'compact' ? '管家的会话超过这么长，先压缩再接着做' : undefined} />
-      ))}
       {lead && lead.rows.length ? (
         <Item label={lead.title} desc={leadNote(lead.note, leadEff)} eff={leadEff}>
           <ModelPicker title={`${lead.title}的模型`} rows={lead.rows} layout={LEAD_LAYOUT} ops={ops} eff={leadEff} />
         </Item>
       ) : null}
+      {(main?.rows ?? []).filter((r: SettingsRow) => !isModelRow(r)).map((r: SettingsRow) => (
+        <LineView key={r.key} row={r} ops={ops} desc={r.key === 'compact' ? '管家的会话超过这么长，先压缩再接着做' : undefined} />
+      ))}
     </>
   );
 };
 
-/** 配置（v22）：和飞书设置卡的「配置」同几项；T970 A 版：两段卡片——用哪个模型（新话题、管家和负责人）、后台和子任务（辅助模型、其他） */
+/** 辅助模型“现在：…”那一行：点名了 Harness、模型也用得上时，按钮上已经写着同样的 Harness · 模型 · 思考预算，不再念一遍；
+ * 自动（按钮只写“自动（跟随管家）”）、不用模型、用不了时照写 */
+const assistNow = (a: NonNullable<SettingsConfigPage['assist']>): string => {
+  const named: boolean = a.rows.some((r: SettingsRow) => role(r.key) === 'model');
+  const words: string = a.words ?? '';
+  return named && words.startsWith('现在：') ? '' : words;
+};
+
+/** 配置（v22）：和飞书设置卡的「配置」同几项；T970 A 版：两段卡片——用哪个模型（新话题、Claude Code 子 Agent、管家和负责人、
+ * 压缩阈值）、后台活（辅助模型，下面紧跟后台活最近一次）。子 Agent 只管跑在 Claude Code 上的每一轮派出去的子 Agent 用哪个模型，
+ * 和后台活无关，所以放在“谁用哪个模型”里、紧挨新话题 */
 const ConfigTab: React.FC<{ p: SettingsConfigPage; ops: Ops }> = ({ p, ops }) => {
   const now: number = Math.floor(useTick(30000));
   const topicModel: SettingsRow[] = p.topic.rows.filter(isModelRow);
   const topicEff: string = whenLine(topicModel);
   const assistEff: string = whenLine(p.assist?.rows ?? []);
   const one: boolean = p.more.length === 1;
+  const assistWords: string = p.assist ? assistNow(p.assist) : '';
   return (
     <>
       {p.locked ? <p className="st-lead">{p.locked}</p> : null}
@@ -497,24 +509,22 @@ const ConfigTab: React.FC<{ p: SettingsConfigPage; ops: Ops }> = ({ p, ops }) =>
           <ModelPicker title={`${p.topic.title}默认的模型`} rows={topicModel} layout={TOPIC_LAYOUT} ops={ops} eff={topicEff} />
         </Item>
         {p.topic.rows.filter((r: SettingsRow) => !isModelRow(r)).map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} />)}
+        {p.more.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} desc={one ? descOf(leadNote(p.more_note, r.when ?? ''), r.label) : undefined} />)}
         <RolesItems main={p.main} lead={p.lead} ops={ops} />
       </div>
+      {one ? null : <Note text={p.more_note} />}
       {p.topic.start_note ? <Note text={p.topic.start_note} /> : null}
       {p.topic.trusted ? <Trusted items={p.topic.trusted} ops={ops} /> : null}
-      {p.assist || p.more.length ? (
+      {p.assist ? (
         <>
-          <h3 className="st-h">后台和子任务</h3>
+          <h3 className="st-h">后台活</h3>
           <div className="st-list st-card">
-            {p.assist ? (
-              <Item label={p.assist.title} desc={firstClause(leadNote(p.assist.note, assistEff))} eff={assistEff}
-                extra={p.assist.words ? <div className="st-item-d st-now">{p.assist.words}</div> : null}>
-                <ModelPicker title={`${p.assist.title}`} rows={p.assist.rows} layout={ASSIST_LAYOUT} ops={ops} eff={assistEff} />
-              </Item>
-            ) : null}
-            {p.more.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} desc={one ? descOf(leadNote(p.more_note, r.when ?? ''), r.label) : undefined} />)}
+            <Item label={p.assist.title} desc={firstClause(leadNote(p.assist.note, assistEff))} eff={assistEff}
+              extra={assistWords ? <div className="st-item-d st-now">{assistWords}</div> : null}>
+              <ModelPicker title={`${p.assist.title}`} rows={p.assist.rows} layout={ASSIST_LAYOUT} ops={ops} eff={assistEff} />
+            </Item>
           </div>
-          {p.assist ? <RecentSummary lines={recentLines(p.assist.recent, now)} /> : null}
-          {one ? null : <Note text={p.more_note} />}
+          <RecentSummary lines={recentLines(p.assist.recent, now)} />
         </>
       ) : null}
     </>

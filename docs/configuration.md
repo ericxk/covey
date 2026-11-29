@@ -300,7 +300,7 @@
 
 任务卡上的「看看」、晚间汇总的候选和整理记忆本来就只按规则，不调模型；实时归并、巡逻（“我本来想找你的事”）和分流的待命进程已下线（见 [legacy.md](legacy.md)）。
 
-模型的先后：设置里的（点名时选的，或自动跟的那份设置的）> 环境变量 `COVEY_PROJECT_TIDY_MODEL`（Claude Code）、`COVEY_JUDGE_CODEX_MODEL`、`COVEY_JUDGE_AGY_MODEL`（设置里没有模型时才用，这时不带预算）> Harness 自己的（Claude Code 不带 `--model`，Codex 用 `config.toml` 的模型和它自己的预算，Antigravity 用 agy 自己的）。思考预算跟着设置里的模型走，那个模型没有这一档时用 Harness 自己的。三家一样，没有给分流、记忆自己长另挑轻量模型（以前 Claude Code 用 Haiku、Codex 用 `gpt-6-luna`、Antigravity 用 `gemini-3.8-flash`），也不再给整理专项硬写 `medium`。设置卡和网页这一节下面一行写着现在实际用的（“现在：跟随管家，Antigravity · gemini-4-neon · xhigh，分流、整理专项、记忆自己长都用它。”）。
+模型的先后：设置里的（点名时选的，或自动跟的那份设置的）> 环境变量 `COVEY_PROJECT_TIDY_MODEL`（Claude Code）、`COVEY_JUDGE_CODEX_MODEL`、`COVEY_JUDGE_AGY_MODEL`（设置里没有模型时才用，这时不带预算）> Harness 自己的（Claude Code 不带 `--model`，Codex 用 `config.toml` 的模型和它自己的预算，Antigravity 用 agy 自己的）。思考预算跟着设置里的模型走，那个模型没有这一档时用 Harness 自己的。三家一样，没有给分流、记忆自己长另挑轻量模型（以前 Claude Code 用 Haiku、Codex 用 `gpt-6-luna`、Antigravity 用 `gemini-3.8-flash`），也不再给整理专项硬写 `medium`。设置卡和网页这一节下面一行写着现在实际用的（“现在：跟随管家，Antigravity · gemini-4-neon · xhigh。”；网页上点名了 Harness 时按钮已经写着，不再写这一行）。
 
 慢模型的代价：分流在你发消息的路上，上限是 `COVEY_TRACK_JUDGE_MS`（Claude Code 6 秒，Codex、Antigravity 20 秒，设了按设的，最多 30 秒），这段时间这句话等着分流；记忆自己长在回复发出后的后台读，上限 180 秒。实测 Antigravity `gemini-4-neon` 分流一问 `low` 10 到 17 秒、`medium`/`high` 11 到 12 秒，记忆自己长 `low` 9 到 39 秒；到点没答的分流按新开一件，记忆这一轮不记，整理专项的上限见[整理专项](#整理专项)。实测 Antigravity `gemini-4-neon`：`xhigh` 补一个话题要点 35 到 116 秒，判断 40 个话题约 12 分钟；想快就在这一节点名一个 Harness，选轻一些的模型或低一些的预算。
 

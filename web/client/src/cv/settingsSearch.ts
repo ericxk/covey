@@ -51,7 +51,7 @@ export function searchGroups(data: SettingsData, tabs: ReadonlyArray<{ key: stri
     if (c.main) add('main', c.main.title, 'main', c.main.note ?? '', rows(c.main.rows));
     if (c.lead) add('lead', c.lead.title, 'lead', c.lead.note ?? '', rows(c.lead.rows));
     if (c.assist) add('assist', c.assist.title, 'assist', [c.assist.note ?? '', c.assist.words].join(' '), rows(c.assist.rows));
-    add('more', '其他', 'line', c.more_note ?? '', rows(c.more));
+    add('more', '子 Agent', 'line', c.more_note ?? '', rows(c.more)); // Claude Code 子 Agent（配置页里排在“用哪个模型”一段）
   }
   const grpLabel: string | null = label('groups');
   if (grpLabel && isPage<SettingsGroupsPage>(data.groups)) {

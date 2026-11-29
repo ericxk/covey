@@ -500,7 +500,7 @@ def shown_model(choice) -> str:
 
 def describe(topics, *, state=None) -> dict:
     """What the 辅助模型 section says under its rows: {mode, harness, model, effort, why, about, words}; ``words``: 现在：
-    （跟随管家）Antigravity · gemini-4-neon · xhigh, every background call on it."""
+    （跟随管家）Antigravity · gemini-4-neon · xhigh."""
     found = route(topics, TRACK, manual=True, state=state)
     setting = settings_of(state_of(topics, state)).assist if state_of(topics, state) is not None else None
     mode = NONE if setting is not None and setting.off else ("named" if setting is not None and setting.harness else AUTO)
@@ -515,7 +515,8 @@ def describe(topics, *, state=None) -> dict:
     effort = effort_of(found.first, model) if found.first.name == CLAUDE else found.first.effort
     # Named as U5 asks (docs/ui.md 13): a model the Harness picks itself is its login's, a budget left to it is not said.
     shown = " · ".join([name_of(found.first.name), model or "当前登录账号的模型", *([effort] if effort else [])])
-    words = f"现在：{'跟随管家，' if mode == AUTO else ''}{shown}，分流、整理专项、记忆自己长都用它。"
+    # The row's own line already names the background calls (cards/butler_panel.py ASSIST_NOTE): only what it runs on.
+    words = f"现在：{'跟随管家，' if mode == AUTO else ''}{shown}。"
     return {"mode": mode, "harness": found.first.name, "model": model, "effort": effort, "why": "", "about": "",
             "words": words}
 

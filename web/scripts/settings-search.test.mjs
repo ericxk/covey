@@ -8,11 +8,11 @@ const TABS = [{ key: 'config', label: '配置' }, { key: 'groups', label: '群�
 const DATA = {
   tabs: TABS, feishu: '',
   config: {
-    summary: '', locked: '', more_note: '子 Agent 对所有 Claude Code 话题和管家都生效；改文件和拿主意仍由主模型做',
+    summary: '', locked: '', more_note: '主模型派出去分头搜代码、查资料的子 Agent 用哪个模型；改文件和拿主意仍由主模型做。',
     topic: { title: '新话题', note: '你自己开的、管家开的话题都照这些预选', rows: [row('t_harness', 'Harness', 'Claude Code', '之后新开的话题生效，已有的话题不变'), row('t_model', '模型', 'Opus 5.5', '之后新开的话题生效，已有的话题不变')] },
     main: { title: '管家和负责人', on: true, note: '管家和各专项的负责人都用这一套', rows: [row('harness', 'Harness', 'Antigravity', '管家和负责人手上这一轮做完后换，各开新会话'), row('model', '模型', 'Gemini 4 Neon', '管家和负责人下一轮起生效'), row('compact', '压缩阈值', '15 万', '管家和负责人下一轮起生效')] },
-    assist: { title: '辅助模型', note: '分流、整理专项、记忆自己长这些后台活都用这一个；自动就和管家一样', words: '现在：Antigravity', recent: [], rows: [row('assist', 'Harness', 'Antigravity', '后台活下一次起生效')] },
-    more: [row('subagent', '子 Agent', '轻量（Sonnet，搜索用 Haiku）', 'Claude Code 的话题和管家下一轮起生效')],
+    assist: { title: '辅助模型', note: '分流、整理专项、记忆自己长这些后台活都用这一个；自动就和管家一样', words: '现在：Antigravity · gemini-4-neon · xhigh。', recent: [], rows: [row('assist', 'Harness', 'Antigravity', '后台活下一次起生效')] },
+    more: [row('subagent', 'Claude Code 子 Agent', '轻量（Sonnet，搜索用 Haiku）', '用 Claude Code 的话题、管家和负责人下一轮起生效')],
   },
   groups: { summary: '', items: [{ key: 'g1', name: 'demo 项目群', space: '工作群', state: { text: '已启用', tone: 'green' }, free: '关闭', switch: 'off', when: '停用、启用和免@ 马上生效' }] },
   proxy: { summary: '开着 · 白名单 1 个', enabled: true, group: '代答', login_ok: true, problems: [], rows: [row('p_model', '模型', 'Gemini 4 Neon', '新的联系人话题马上用，已有的空闲时换过去')],
@@ -21,7 +21,7 @@ const DATA = {
 
 const ids = (found) => found.map((g) => `${g.id}:${g.items.map((i) => i.key).join(',')}`);
 
-test('能搜的段：配置的新话题、管家、辅助模型、其他，群聊的群，代答的开关、模型、白名单；不在页签里的页不搜', () => {
+test('能搜的段：配置的新话题、管家、辅助模型、子 Agent，群聊的群，代答的开关、模型、白名单；不在页签里的页不搜', () => {
   const all = S.searchGroups(DATA, TABS);
   assert.deepEqual(all.map((g) => g.id), ['config:topic', 'config:main', 'config:assist', 'config:more', 'groups:list', 'proxy:switch', 'proxy:model', 'proxy:contacts']);
   assert.deepEqual(S.searchGroups(DATA, [{ key: 'config', label: '配置' }]).map((g) => g.tab), ['config', 'config', 'config', 'config']);

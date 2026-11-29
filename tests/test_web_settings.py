@@ -89,7 +89,7 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual(sorted(topic), ["note", "rows", "title"])  # v24: no 直接开工 row, start_note or trusted.
         self.assertEqual({r["label"]: r["line"] for r in topic["rows"]}.get("Harness"), 1)
         self.assertTrue(all(r["editable"] for r in topic["rows"] + config["more"]))
-        self.assertEqual(config["more"][0]["label"], "子 Agent")
+        self.assertEqual(config["more"][0]["label"], "Claude Code 子 Agent")  # Only Claude Code turns have them.
         butler = config["main"]
         self.assertEqual([r["label"] for r in butler["rows"]][0], "Harness")
         self.assertNotIn("工作区", [r["label"] for r in butler["rows"]])
@@ -669,7 +669,7 @@ class WebSettingsTest(SettingsCase):
     def test_each_row_says_when_its_change_takes_effect(self):
         """T970: every row of 配置 says ``when`` its change takes effect (the page's grey line under its section), the same thing its
         saved notice says: a new topic's, the butler's (and the leads' with projects on; a Harness after the turn in hand), the
-        background calls', 子 Agent every Claude Code turn's."""
+        background calls', 子 Agent every Claude Code turn's (the leads' too with projects on)."""
         def whens():
             config = self.snap()["config"]
             return {r["kind"]: r["when"] for r in [*config["topic"]["rows"], *config["main"]["rows"], *config["assist"]["rows"],
@@ -687,9 +687,13 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual(found[cards.HARNESS], butler_panel.WHEN_ROLES_HARNESS)
         self.assertTrue({found[kind] for kind in (cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT) if kind in found}
                         <= {butler_panel.WHEN_ROLES})
-        # The card's receipt of 子 Agent says the same (it is no new topic's default).
+        self.assertEqual(found[cards.SUBAGENTS], "用 Claude Code 的话题、管家和负责人下一轮起生效")
+        # The card's receipt of 子 Agent says the same (it is no new topic's default), the leads too with projects on.
         self.assertEqual(self.op(what="row", kind=cards.SUBAGENTS, option="same"),
-                         ("done", "已保存：Claude Code 的话题和管家下一轮起照这个来。"))
+                         ("done", "已保存：用 Claude Code 的话题和管家下一轮起照这个来。"))
+        with mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1"}):
+            self.assertEqual(self.op(what="row", kind=cards.SUBAGENTS, option="light"),
+                             ("done", "已保存：用 Claude Code 的话题、管家和负责人下一轮起照这个来。"))
 
     def test_the_proxy_pages_model_rows_are_the_pages_to_change(self):
         """2026-11-19 live: the rows came out read only (the 设置 rows' EDITABLE knows no 代答 kind)."""
