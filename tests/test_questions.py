@@ -795,10 +795,10 @@ class QuestionCardLookTest(unittest.TestCase):
         self.assertEqual(texts[0], "**1/2 · /workspace 口径**\n按什么口径建 workspace？")  # The first question first.
         self.assertEqual(texts[1], "- **按会话单独建（推荐）**：每个会话自成一个\n- **维持排除**：暂不放开")
         self.assertEqual(texts[2], "**2/2**\n还有什么要说明的？")
-        for gone in ("等你回答后继续", "&#35;1084", "#1084", "要你定"):
+        for gone in ("等待回复后继续", "&#35;1084", "#1084", "要你定"):
             self.assertNotIn(gone, text_of(card["body"]["elements"]))
         # On the task card (no row above it) the form says it waits itself; once settled the card has no bar.
-        self.assertEqual(question_element(two_questions())["elements"][0]["content"], "**等你 · 等你回答后继续**")
+        self.assertEqual(question_element(two_questions())["elements"][0]["content"], "**等你 · 等待回复后继续**")
         self.assertNotIn("header", question_card({**two_questions(), "status": "answered"}, "T191"))
         # How to answer: the form's last line, under the buttons, small and grey, its rules folded under it.
         help_panel = form["elements"][-1]
@@ -816,7 +816,7 @@ class QuestionCardLookTest(unittest.TestCase):
         # 不处理 beside 提交回答 (T604, test_set_aside) has a name of its own; the fields are unchanged.
         self.assertEqual(set(fields), {"option_0", "answer_0", "answer_1", "skip_1", "supplement", "submit", "set_aside"})
         self.assertEqual([o["value"] for o in fields["option_0"]["options"]], ["0", "1", "skip"])
-        self.assertEqual(question_element(two_questions())["elements"][0]["content"], "**等你 · 等你回答后继续**")
+        self.assertEqual(question_element(two_questions())["elements"][0]["content"], "**等你 · 等待回复后继续**")
 
 
 class QuestionTransitionTest(unittest.TestCase):
@@ -835,7 +835,7 @@ class QuestionTransitionTest(unittest.TestCase):
     def assert_no_band(self, card):
         body = json.dumps(card["body"], ensure_ascii=False)
         self.assertNotIn("band-line", body)
-        for gone in ("等你回答后继续", "#1084", "&#35;1084"):
+        for gone in ("等待回复后继续", "#1084", "&#35;1084"):
             self.assertNotIn(gone, body)
         form = next(e for e in card["body"]["elements"] if e.get("tag") == "form")
         self.assertNotIn("要你定", json.dumps(form, ensure_ascii=False))  # The row may say it: "办你 00:20 交代的事，要你定".
@@ -912,7 +912,7 @@ class QuestionTransitionTest(unittest.TestCase):
         # On a task card (no row over it) one bold line says it waits, and nothing else comes before the question.
         plain = question_element(self.record(question))
         self.assertEqual([e.get("content") for e in plain["elements"][:2]],
-                         ["**等你 · 等你回答后继续**", "**部署时间**\n什么时候部署？"])
+                         ["**等你 · 等待回复后继续**", "**部署时间**\n什么时候部署？"])
         self.assertEqual(plain["elements"][-1]["element_id"], "qh_" + "b" * 16)
 
     def test_a_copy_sent_before_the_row_keeps_a_line_that_says_it_waits(self):
@@ -921,7 +921,7 @@ class QuestionTransitionTest(unittest.TestCase):
         elements = mirror_card(self.record(), "T436", "先说结论", ask=legacy)["body"]["elements"]
         self.assertEqual(elements[0], legacy)
         self.assertNotIn("speaker_row", json.dumps(elements))
-        self.assertEqual(elements[-1]["elements"][0]["content"], "**T436 · #1084 · 等你 · 等你回答后继续**")
+        self.assertEqual(elements[-1]["elements"][0]["content"], "**T436 · #1084 · 等你 · 等待回复后继续**")
 
 
 class QuestionContextTest(unittest.TestCase):

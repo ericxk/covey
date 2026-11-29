@@ -498,7 +498,7 @@ class FlowTests(ProxyCase):
         [create] = [call for call in self.lark.calls if call.method == 'POST']
         text = json.dumps(create.created, ensure_ascii=False)
         for said in ('代答没有发出', '没发出：网页端未登录（试了 3 次），张三没收到。', '好的', '重新发送',
-                     '在本话题 @机器人 说“重新回复”', '在代答卡上点“网页端登录”'):
+                     '在本话题 @机器人 说“重新回复”', '在代答卡上点“去登录”'):
             self.assertIn(said, text)
         self.assertEqual(self.lark.send.call_args.kwargs['reply_to_message_id'], 'om_mirror')
         self.assertEqual(held['resend_card'], {'card_id': 'rcid', 'message_id': 'om_resend'})
@@ -1400,7 +1400,7 @@ class FlowTests(ProxyCase):
         with mock.patch.object(self.proxy.web, 'run_tool') as run:
             result = self.proxy.web.web_send(self.ctx, self.settings(), contact, held, '好的')
         run.assert_not_called()
-        self.assertEqual((result['submitted'], result['error']), (False, '代答发送工具的文件和安装时不同：./scripts/send-as-user.py'))
+        self.assertEqual((result['submitted'], result['error']), (False, '代答发送工具文件校验失败，请重新安装'))
 
     def test_every_reason_a_batch_was_given_stays_in_its_history(self):
         # Repo review E3: 钱七's d40626116d was held three times by a failed send, and kept only the reason of

@@ -100,12 +100,12 @@ def ledger_row(found) -> tuple:
     """等主人的账 (``owner_ledger`` of the summary, app/owner_ledger.py): what it counted at the last 对账, and the cards it
     sent again; to know (orange) while a card is missing from the chat or a try did not go out."""
     counts = found.get("counts") if isinstance(found.get("counts"), dict) else {}
-    said = "、".join(f"{words} {int(counts.get(key) or 0)}" for key, words in LEDGER_WORDS if counts.get(key)) or "没有等你的事"
+    said = "、".join(f"{words} {int(counts.get(key) or 0)}" for key, words in LEDGER_WORDS if counts.get(key)) or "暂无待处理"
     tries, failed, missing = int(found.get("tries") or 0), int(found.get("failed") or 0), int(found.get("missing") or 0)
-    detail = "｜".join(filter(None, [said, f"{missing} 张卡没到聊天里，对账会补发" if missing else "",
-                                     f"补发过 {tries} 次，发出 {int(found.get('ok') or 0)} 次" if tries else "",
-                                     f"{clock(found.get('checked_at'))} 对的账" if clock(found.get("checked_at")) else ""]))
-    return (None if missing or failed else True), "等你的事都有卡" if not missing else "有卡没到聊天里", detail
+    detail = "｜".join(filter(None, [said, f"{missing} 张卡片未送达，将自动补发" if missing else "",
+                                     f"已补发 {tries} 次，发出 {int(found.get('ok') or 0)} 次" if tries else "",
+                                     f"{clock(found.get('checked_at'))} 检查" if clock(found.get("checked_at")) else ""]))
+    return (None if missing or failed else True), "待处理卡片齐全" if not missing else "有卡片未送达聊天", detail
 
 
 def boot_row(boot) -> tuple:

@@ -160,7 +160,7 @@ test('按话题、专项、模型、Harness 排：名字、灰字、链接', () 
   assert.equal(topics[2].link, '/projects/p1/chat');
   const projects = rankProjects(d, two);
   assert.deepEqual(projects.map((r) => [r.title, r.sub, r.tokens, r.tasks, r.link]), [
-    ['demo-app 账号体系', '2 个话题', 420, 4, '/projects/p1'], ['管家', '', 100, 3, '/butler'], ['代答', '1 个话题', 30, 1, null], ['没归专项的话题', '1 个话题', 0, 2, null]]);
+    ['demo-app 账号体系', '2 个话题', 420, 4, '/projects/p1'], ['管家', '', 100, 3, '/butler'], ['代答', '1 个话题', 30, 1, null], ['未归入专项', '1 个话题', 0, 2, null]]);
   const models = rankModels(d, two);
   assert.deepEqual(models.map((r) => [r.title, r.sub, r.tokens, r.tasks]), [['Opus 5.5', 'Claude Code、Kiro', 530, 7], ['Codex 默认', '', 20, 3]]);
   assert.deepEqual(rankHarnesses(d, two).map((r) => [r.title, r.sub, r.tokens]), [['Claude Code', '缓存命中 78%', 410], ['Kiro', '缓存命中 50%', 120], ['Codex', '缓存命中 0%', 20]]);

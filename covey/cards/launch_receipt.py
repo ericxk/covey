@@ -56,5 +56,5 @@ def build_preparing_card(plan):
                         ' · '.join(filter(None, [f'话题 {topic}' if topic else '', model, effort])))
     return styled_panel(head, [
         md(f'工作区 **{workspace}** · 从当前提交新建分支'),
-        note('通常需要几秒到十几秒。完成后此卡变为“已提交”，任务自动开始，无需再次点击。'),
+        note('约需数秒，就绪后自动更新为「已提交」并开始任务，无需重复点击。'),
     ], '正在创建独立 worktree · 任务即将开始')

@@ -288,7 +288,7 @@ class CardTest(Case):
         text = json.dumps(elements, ensure_ascii=False)
         self.assertIn("收起 9 条：办完的 8 条、很久没用的 1 条", text)
         self.assertNotIn("候选", text)  # The evening candidates are gone.
-        self.assertIn("在网页记录里能放回", text)
+        self.assertIn("可在网页「记忆」记录中恢复", text)
         self.assertNotIn("新约定", text)
         self.assertEqual([value["op"] for value in buttons(elements)], ["undo"])
         self.assertTrue(all(value["kind"] == MEMORY_KIND and value["run"] == "t0a1b2c3d" for value in buttons(elements)))

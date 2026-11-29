@@ -198,7 +198,7 @@ def band(found, empty=None, sizes=None, stopped_projects=(), *, label="要你处
     if lead:
         words = f"{look.word(first)} · {head_of(lead)}"
         line = "先看：" + (words if len(words) <= LEAD else words[:LEAD - 1] + "…")
-    headline = ui.number(asked, "件事") if asked else "**都在掌握中**"
+    headline = ui.number(asked, "件事") if asked else "**暂无待处理**"
     if empty and not asked:  # Not a clear board: no topic yet, or a record from some time ago (ui.empty_words).
         headline, quiet = empty[:2]
     return ui.conclusion_band(label, headline, literal_text(line) if lead and not (empty and not asked) else quiet,
@@ -211,7 +211,7 @@ def counts(found, empty=None, sizes=None):
     sizes = sizes if sizes is not None else state_counts(found)
     tags = [(f"{sizes[key]} {look.word(key)}", look.STATES[key].color) for key in ("waiting", "stopped", "stuck", "running")
             if sizes[key]]
-    return tags or [((empty[2], "neutral") if empty else ("都在掌握中", "green"))]
+    return tags or [((empty[2], "neutral") if empty else ("暂无待处理", "green"))]
 
 
 def one_line(text, limit=GOAL_CHARS) -> str:

@@ -53,11 +53,11 @@ ORIGIN = "digest"  # The stale line's button value's ``from`` (app/overview.py c
 MEMORY_KIND = "bridge_digest_memory"  # 整理记忆's 「撤销」: ``run``, ``op`` undo (an older card's confirm and wrong are retired).
 MEMORY_TITLE = "整理记忆"
 MEMORY_AWAY = {"done": "办完的", "foreign": "别的专项的", "idle": "很久没用的"}
-MEMORY_HINT = "只收起不删除：收起的不再每轮带，在网页记录里能放回。"
+MEMORY_HINT = "仅收起不删除；收起后不再每轮自动带入，可在网页「记忆」记录中恢复。"
 WORKTREE_KIND = "bridge_digest_worktrees"  # 话题 worktree's 「清掉」: removes the ones this card listed that still may go.
 WORKTREE_TITLE = "话题 worktree"
-WORKTREE_HINT = "不加 --force：有没提交的改动的不删；分支都留着，话题再改这个仓库时从分支重建。"
-GO_LINE = "在菜单「看板」上点「继续」接着做"  # What a project a guard paused waits for (cards/board.py PROJECT_GO_KIND).
+WORKTREE_HINT = "含未提交改动的目录不会清理；分支会保留，后续修改该仓库时可重建。"
+GO_LINE = "打开专项卡点击「继续」恢复"  # What a project a guard paused waits for (cards/board.py PROJECT_GO_KIND).
 PROGRESS_TITLE, PROGRESS_ICON = "专项", "folder_outlined"  # The 专项 part (``progress_part``), headed as the 看板's 专项 part is.
 # How an older release's row said a state and a question (``shaped``).
 STATE_WORDS = frozenset({look.word(key) for key in look.STATES} | {word for words in look.RETIRED.values() for word in words})

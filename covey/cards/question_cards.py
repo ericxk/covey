@@ -20,7 +20,7 @@ SUPPLEMENT = "supplement"  # The card-wide 补充说明 field.
 # left unanswered is 不回答此题 (app/answers.py with_note): only a 补充说明 skips every question, which is how the owner
 # says the questions do not fit, gives a new instruction or asks about them first.
 SUBMIT_LABEL = "提交回答"
-SUPPLEMENT_HINT = "其他想说的：不答的原因、新要求，或想先问的话"
+SUPPLEMENT_HINT = "补充说明：如新要求、疑问或跳过原因"
 STATUS_LABEL = "查看提交状态"
 # What a refused click had in the form (app/interaction.py refuse_on_card), never saved: the card redrawn with the refusal
 # keeps it, so nothing typed is lost (a redrawn card's fields are empty otherwise).
@@ -37,9 +37,9 @@ SET_ASIDE_KIND = "bridge_question_set_aside"
 SET_ASIDE_LABEL = "不处理"
 RESTORE_KIND = "bridge_question_restore"
 RESTORE_LABEL = "撤销"
-SET_ASIDE_SETTLED = "这组问题已经答过、收起或取消了，没有撤下"
-SET_ASIDE_HELD = f"任务正停在这道题上等你回答，撤下的话它会一直等，没有撤下：回答它，或只写补充说明再点“{SUBMIT_LABEL}”"
-SET_ASIDE_ANSWER = f"这组题你点了“{SET_ASIDE_LABEL}”，已从“等你”里撤下；要回答的话先点卡上的“{RESTORE_LABEL}”"
+SET_ASIDE_SETTLED = "这组问题已处理或关闭，无需撤下"
+SET_ASIDE_HELD = f"任务正在等待此题回复，无法撤下：请直接回答，或填写补充说明后点击「{SUBMIT_LABEL}」"
+SET_ASIDE_ANSWER = f"这组问题已暂不处理并移出待办；如需回答，请先点击卡片上的「{RESTORE_LABEL}」"
 # 还有 N 件等你 under a card whose question the owner just settled (``others_row``): ``OTHERS`` is set on the record, never
 # saved (app/question_display.py ``paint``): {"n": what still waits for him as the 看板 counts it, "board": 去看板 offered}.
 OTHERS = "others_waiting"
@@ -360,7 +360,7 @@ def _reply_where(record):
 
 def waiting_state(record):
     """What the task does while ``record``'s questions wait: it waits for the answer, its turn ended, or it goes on."""
-    return ("等你回答后继续" if record["blocking"] else "本轮已结束，可继续补充" if record.get("task_finished")
+    return ("等待回复后继续" if record["blocking"] else "本轮已结束，可继续补充" if record.get("task_finished")
             else "其他工作继续")
 
 
@@ -372,7 +372,7 @@ def waiting_state(record):
 BRIEF = 3
 COMPACT_HINTS = {2: f"怎么回答：逐题选择，选项都不合适的写在“补充说明”，最后点“{SUBMIT_LABEL}”",
                  BRIEF: f"怎么回答：把每题的回答写在“补充说明”里，点“{SUBMIT_LABEL}”"}
-BRIEF_HEAD = "这组 {n} 道题放不下一张卡的逐题选项"
+BRIEF_HEAD = "题目较多（共 {n} 题），卡片暂无法逐题展示选项"
 BRIEF_HOW = f"把每题的回答写在下面的“补充说明”里（如“1 选 A；2 选 B”），再点“{SUBMIT_LABEL}”"
 BRIEF_WEB = "，或到网页工作台逐题作答"
 BRIEF_CHARS, BRIEF_BYTES = 160, 12_000  # Each question's words in the list; the list, the rest counted as 还有 N 题.
@@ -698,11 +698,11 @@ def question_fit(record, topic="", title="", *, rowed=False, outer=None, elsewhe
 
 
 # 样张 (core/ui_samples.py, docs/ui.md 12): what the open form's question card draws above its first question.
-SAMPLES_HEAD = "下面 {n} 版样张由卡片 JSON 画成，样张里的按钮点不动；选哪一版，点最下面对应的选项。"
-SAMPLE_LEFT_OUT = "这版样张放不下这张卡，没有画"
-SAMPLE_IN_TOPIC = "这版样张放不下这张卡，话题里的问题卡上有"  # Left out of the top-level copy, drawn on the card in the topic.
-SAMPLES_LEFT_OUT = "这 {n} 版样张放不下这张卡，没有画"
-SAMPLES_IN_TOPIC = "，话题里的问题卡上画了 {n} 版"
+SAMPLES_HEAD = "以下 {n} 版样张仅为静态预览（内部按钮不可点击），请在下方选择对应选项。"
+SAMPLE_LEFT_OUT = "该样张超出卡片容量，未展示"
+SAMPLE_IN_TOPIC = "该样张超出当前卡片容量，请前往话题内问题卡查看"  # Left out of the top-level copy, drawn on the card in the topic.
+SAMPLES_LEFT_OUT = "以下 {n} 版样张超出卡片容量，未展示"
+SAMPLES_IN_TOPIC = "，其中 {n} 版已在话题内问题卡展示"
 # What one card may hold (scripts/cardkit_check.py LIMITS: 30 KB of JSON, 200 tagged nodes), a little kept free: the targets of
 # core/card_limits.py.
 CARD_BYTES, CARD_NODES = card_limits.TARGET_BYTES, card_limits.TARGET_NODES

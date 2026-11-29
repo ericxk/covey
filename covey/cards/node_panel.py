@@ -20,10 +20,10 @@ REMOVE = 'bridge_nodes_remove'  # A row's 移除 (``alias``); ``op`` ask, confir
 REFRESH = 'bridge_nodes_refresh'
 KINDS = frozenset({ADD, REMOVE, REFRESH})
 NAME, LABEL, SSH = 'node_name', 'node_title', 'node_ssh'
-NAME_HINT = '名字：小写字母开头，只用小写字母、数字和 -（如 gpu1）'
-ADD_NOTE = ('不填 ssh：卡上给一行命令，在设备上执行一次（30 分钟内有效）。填了 ssh（如 `user@host -p 22`）：Hub 替你登上去执行，'
-            '之后不再经 ssh。设备只需要 python3 和 curl，不开端口。')
-NOTE = '每 10 秒更新一次；卡片不会自己刷新，点「刷新」看最新。内存、OOM、盘满或写不进、失联会单独发告警卡。'
+NAME_HINT = '名称：以小写字母开头，仅含小写字母、数字和 -（如 gpu1）'
+ADD_NOTE = ('不填 SSH 时将生成安装命令（30 分钟内有效），在目标设备上执行一次即可；填写 SSH 地址（如 `user@host -p 22`）则由服务自动登录安装，'
+            '此后不再使用 SSH。目标设备需具备 python3 和 curl，无需开放端口。')
+NOTE = '每 10 秒更新一次状态；卡片不会自动刷新，点击「刷新」查看最新数据。内存紧张、OOM、磁盘满/写入异常或失联将单独发送告警卡。'
 
 
 def submit(label, value, name, *, primary=False):
@@ -58,9 +58,9 @@ def node_panel_card(token, view, data, *, top=()):
         if row['grey']:
             elements.append(note(row['grey']))
     if not data['rows']:
-        elements.append(md('还没有设备。'))
+        elements.append(md('暂无设备。'))
     if data.get('devices'):  # devices.json, with devices on: shown here, changed on the web page only.
-        manage = f" · [去网页管理]({data['manage']})" if data.get('manage') else ' · 在网页工作台设置里「记忆」的「路径与设备」里管理'
+        manage = f" · [去网页管理]({data['manage']})" if data.get('manage') else ' · 在网页设置「记忆 · 路径与设备」管理'
         elements.append(note(safe_text(data['devices'], 300) + manage))
     adding = view.get('adding') if isinstance(view.get('adding'), dict) else None
     elements.append(md('**添加设备**'))
@@ -68,10 +68,10 @@ def node_panel_card(token, view, data, *, top=()):
         elements.append(md(f"在 **{safe_text(adding.get('alias', ''), 24)}** 上执行（{adding.get('until', '')} 前有效）："))
         elements.append(md('```bash\n' + adding['command'] + '\n```'))
     elements.append({'tag': 'form', 'name': 'nodes_add', 'elements': [
-        box(NAME, NAME_HINT, limit=24), box(LABEL, '显示名（可不填）', limit=40),
-        box(SSH, 'ssh 地址（可不填），如 user@host -p 22'),
+        box(NAME, NAME_HINT, limit=24), box(LABEL, '显示名（可选）', limit=40),
+        box(SSH, 'SSH 地址（可选），如 user@host -p 22'),
         submit('添加', value(ADD), 'add', primary=True)]})
     elements.append(note(ADD_NOTE))
     elements.append(item(note(NOTE), text_button('刷新', value(REFRESH), tone='primary')))
-    subtitle = f"Hub {data['address']}" if data.get('address') else 'Hub 还没开始监听'
+    subtitle = f"监控地址 {data['address']}" if data.get('address') else '监控服务尚未就绪'
     return styled_panel(panel_header('computer_outlined', TITLE, subtitle), elements, TITLE)

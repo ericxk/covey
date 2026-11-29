@@ -155,7 +155,7 @@ def owner_send_card(record, view) -> dict:
     if state in lines:
         elements.append(note(lines[state]))
     if state == "unsent" and "登录" in str(record.get("reason") or ""):
-        elements.append(note("发送工具没登录的话，先点机器人菜单「代答」，在代答卡上点“网页端登录”扫码。"))
+        elements.append(note("若网页端未登录，可点机器人菜单「代答」，在代答卡上点“去登录”扫码。"))
     if view.get("notice"):
         elements.append(md(view["notice"]))
     sub, tag, color = BARS.get(state, BARS["drafted"])

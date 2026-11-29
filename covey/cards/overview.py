@@ -229,7 +229,7 @@ def band(found, now, empty=None):
     if row is not None and first in ACT:
         words = f"{look.word(first)} · {head_of(row)}"
         line = literal_text("先看：" + (words if len(words) <= LEAD else words[:LEAD - 1] + "…"))
-    headline = ui.number(asked, "件事") if asked else empty[0] if empty else "**都在掌握中**"
+    headline = ui.number(asked, "件事") if asked else empty[0] if empty else "**暂无待处理**"
     if empty and not asked:
         line = empty[1]
     return ui.conclusion_band("要你处理", headline, line, below=ui.seg_bar(counts),
@@ -240,7 +240,7 @@ def tags(counts, empty=None):
     """The title bar's tags: (text, colour) of the states that have someone, most pressing first (cards/board.py counts)."""
     found = [(f"{counts[key]} {look.word(key)}", look.STATES[key].color) for key in ("waiting", "stopped", "stuck", "running")
              if counts.get(key)]
-    return found or [(empty[2], "neutral") if empty else ("都在掌握中", "green")]
+    return found or [(empty[2], "neutral") if empty else ("暂无待处理", "green")]
 
 
 def head(subtitle, found):
@@ -252,9 +252,9 @@ def head(subtitle, found):
 
 def preview(counts, empty=None) -> str:
     """The chat list's preview: how many of the states the title bar counts there are (``tags``), most pressing first;
-    else what the title bar says (还没有话题, 都在掌握中)."""
+    else what the title bar says (还没有话题, 暂无待处理)."""
     parts = [f"{look.word(key)} {counts[key]}" for key in (*ACT, "running") if counts.get(key)]
-    return " · ".join(parts) or (empty[2] if empty else "都在掌握中")
+    return " · ".join(parts) or (empty[2] if empty else "暂无待处理")
 
 
 def counts_words(view, empty=None):
@@ -320,7 +320,7 @@ def _board(board, now, shown=SHOWN, empty=None):
             else "现在没有在等你的事" if not asked else "")
     if empty and not asked:
         line = empty[1]
-    elements = [ui.conclusion_band("要你处理", ui.number(asked, "件事") if asked else empty[0] if empty else "**都在掌握中**", line,
+    elements = [ui.conclusion_band("要你处理", ui.number(asked, "件事") if asked else empty[0] if empty else "**暂无待处理**", line,
                                    below=ui.seg_bar(sized))]
     unpinned = " · 未 Pin"
     if board["waiting"] or board.get("proposals"):

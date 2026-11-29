@@ -27,7 +27,7 @@ test('停推灰字：3 分钟内不说；之后“N 分钟没同步”，再久�
   assert.equal(L.staleWords('不是时间', now), '还没同步');
 });
 
-test('看板停推时不说“已同步”“都在掌握中”，页底时间不变橙', () => {
+test('看板停推时不说“已同步”“暂无待处理”，页底时间不变橙', () => {
   const board = readFileSync(join(CV, 'Board.tsx'), 'utf8');
   assert.match(board, /staleWords\(snap\.synced_at/u);
   assert.match(board, /stale \|\| \(desktop \? '已同步' : ''\)/u);

@@ -71,7 +71,7 @@ def card(record):
     decided = status in ("done", "running")
     elements = []
     if record.get("basis"):
-        elements.append(md(f"主人说：「{clean(record['basis'], 60)}」"))
+        elements.append(md(f"你说：「{clean(record['basis'], 60)}」"))
     if planned:
         elements.append(md("\n".join(line(row, decided=decided) for row in planned)))
     if skipped:

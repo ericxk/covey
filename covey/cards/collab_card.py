@@ -109,7 +109,7 @@ def collab_card(view, names=None) -> dict:
     for ask in view.get("asks") or ():
         elements.extend(ask_elements(ask, view, names))
     if view.get("state") == collab.CANCELLED:
-        elements.append(note("主人停了这次协作：还在排队或在跑的咨询已取消，协助方自己的话题没有动。"))
+        elements.append(note("你已停止本次协作：排队或执行中的咨询已取消，协助方原有话题不受影响。"))
     elif view.get("state") == collab.DONE:
         elements.append(note("答复已交给汇总方，它做完了。"))
     if stoppable(view):

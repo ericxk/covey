@@ -351,7 +351,7 @@ class TickTests(Records, unittest.TestCase):
         text = json.dumps(card, ensure_ascii=False)
         self.assertIn("**2**</font> **件事**", text)
         self.assertIn("专项「把订单库迁到新集群」", text)
-        self.assertIn("token 用完了；在菜单「看板」上点「继续」接着做", text)
+        self.assertIn("token 用完了；打开专项卡点击「继续」恢复", text)
         self.assertIn("「迁库收尾」", text)
         self.assertIn("在它的提议卡或菜单「看板」上定", text)
         self.assertEqual([value for value in buttons(card) if "proposal" in value], [])
@@ -398,7 +398,7 @@ class CardTests(unittest.TestCase):
                             "done": [row]})
         self.assertEqual(card["body"]["elements"][0]["border_color"], "band-line")  # The conclusion band.
         self.assertIn("要你处理 · 09:30", texts_of(card["body"]["elements"][0]))
-        self.assertIn("**都在掌握中**", texts_of(card["body"]["elements"][0]))
+        self.assertIn("**暂无待处理**", texts_of(card["body"]["elements"][0]))
         headings = [line for line in texts(card) if line.startswith("**")]
         self.assertEqual(headings, [])  # No 等你, 停住了, 有结果没看 or 在做 heading: none of them has a row.
         fold = next(element for element in card["body"]["elements"] if element.get("element_id") == "board_done")
@@ -872,13 +872,13 @@ class BoardTests(UnifiedCase):
         text = json.dumps(self.card(), ensure_ascii=False)
         self.assertIn("还没有话题", text)
         self.assertIn("在私聊里发一句要做的事", text)
-        self.assertNotIn("都在掌握中", text)
+        self.assertNotIn("暂无待处理", text)
         self.assertEqual([tag["text"]["content"] for tag in self.card()["header"]["text_tag_list"]], ["还没有话题"])
         self.assertTrue(self.app.digest.board_view(self.ctx, CHAT)["first_use"])
         upsert_job_record(self.state, "j-old", job_id=1, status="done", chat_id=CHAT, topic_id="old")  # Never ran: not listed.
         view = self.app.digest.board_view(self.ctx, CHAT)
         self.assertNotIn("first_use", view)
-        self.assertIn("**都在掌握中**", json.dumps(board_card(view), ensure_ascii=False))
+        self.assertIn("**暂无待处理**", json.dumps(board_card(view), ensure_ascii=False))
         # The butler's own topic is not a topic of the owner's.
         upsert_job_record(self.state, "j-butler", job_id=2, status="done", chat_id="oc_b", topic_id=butler_topic_id("oc_b"))
         self.assertTrue(self.app.digest.board_view(self.ctx, "oc_b")["first_use"])
@@ -889,12 +889,12 @@ class BoardTests(UnifiedCase):
         view = {**view, "stale": [{"topic": "s1", "label": "T9", "title": "旧问题"}], "dismissable": True}
         taken = taken_off(view, {"s1"})
         fresh = json.dumps(board_card(taken, view["at"] + 60), ensure_ascii=False)
-        self.assertIn("**都在掌握中**", fresh)  # Drawn a minute after it was read: it is now.
+        self.assertIn("**暂无待处理**", fresh)  # Drawn a minute after it was read: it is now.
         later = board_card(taken, view["at"] + 3600)
         text = json.dumps(later, ensure_ascii=False)
         self.assertIn(f"{view['stamp']} 时没有等你的事", text)
         self.assertIn("不是现在的", text)
-        self.assertNotIn("都在掌握中", text)
+        self.assertNotIn("暂无待处理", text)
         self.assertEqual([tag["text"]["content"] for tag in later["header"]["text_tag_list"]], [f"{view['stamp']} 的记录"])
         asked = {**taken, "waiting": [{"topic": "w", "label": "T1", "title": "问", "url": "u", "line": "等你回答", "meta": []}]}
         text = json.dumps(board_card(asked, view["at"] + 3600), ensure_ascii=False)
@@ -905,7 +905,7 @@ class BoardTests(UnifiedCase):
         upsert_job_record(self.state, "j-old", job_id=1, status="done", chat_id=CHAT, topic_id="old")  # Not a first use.
         self.press("ev1")
         text = json.dumps(self.card(), ensure_ascii=False)
-        self.assertIn("都在掌握中", text)
+        self.assertIn("暂无待处理", text)
         self.press("ev2")
         self.assertEqual((self.puts[-1][0], self.card()["header"]["title"]["content"]), ("bcard", "看板"))
         self.assertIn("再点菜单「看板」展开", json.dumps(self.card(), ensure_ascii=False))

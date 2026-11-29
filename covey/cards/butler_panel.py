@@ -114,8 +114,8 @@ ROLES_NOTE = ('管家和各专项的负责人都用这一套，改了下一轮�
               '专项卡上单独「换配置」过的负责人，下次改这里时一起跟上。')
 LEAD_RETIRED = '「专项负责人」一段已并进「管家和负责人」：负责人和管家用同一套配置，这次点击没有改设置。'
 # 辅助模型's line under its rows (app/assist.py), then what it runs on now (app/assist.py describe).
-ASSIST_NOTE = ('分流、整理专项、记忆自己长都用这一个；自动就和管家一样（Harness、模型、思考预算），'
-               '选了哪个就只用哪个，用不了就不调模型并说明原因。')
+ASSIST_NOTE = ('分流、整理专项、自动记记忆共用此配置；选“自动”则跟随管家（Harness、模型、思考预算），'
+               '手动指定后仅使用所选模型，不可用时不调模型并说明原因。')
 RETIRED_NOTICE = '直接开工已下线：管家开的话题一律直接开工，这一项不用再设。'
 MODE_RETIRED = '「私聊顶层的消息」这一项已下线：私聊顶层的消息一律交给管家，这次点击没有改设置。'
 # The pages' last line where the butler cannot change them (ACCEPT-325 问题 3), once a page.

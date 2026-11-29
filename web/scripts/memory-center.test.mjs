@@ -283,10 +283,10 @@ test('待审核：迁移项按专项折成一行汇总，其余逐条；每条�
   const pool = { projects: { demo01: '演示专项' } };
   const [learn, conflict, wider, grant] = K['memory:global'].review;
   // 待审核只剩两种（推断全局、放行类）和一次性的回滚冲突、旧版迁移；「不要」都是保持原样（T908 M3b）
-  assert.equal(C.reviewLine(wider, pool), '建议升为全局规矩（当前仅在原范围生效）');
+  assert.equal(C.reviewLine(wider, pool), '建议加入全局规矩（点「不要」留在原处）');
   assert.equal(C.reviewLine(wider, pool), C.WIDER_WORDS);
   assert.equal(C.reviewLine(grant, pool), C.GRANT_WORDS);
-  assert.equal(C.reviewLine(learn, pool), '建议升为全局规矩，采纳后每轮生效');
+  assert.equal(C.reviewLine(learn, pool), '建议加入全局规矩，采纳后每轮生效');
   assert.equal(C.reviewLine(mk({ type: 'learn', suggest: { kind: 'rule', scope: 'project', project_key: 'demo01' } }), pool), '自动学习候选，采纳后生效');
   assert.equal(C.reviewLine(mk({ type: 'migrate', suggest: { kind: 'rule', scope: 'project', project_key: 'demo01' } }), pool), '迁移自旧版，采纳后转为你定的规矩');
   assert.equal(C.reviewLine(conflict, pool), '与已有条目存在冲突');

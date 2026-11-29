@@ -477,7 +477,7 @@ class HarnessSwitchTests(UnifiedCase):
             patch.assert_not_called()
 
     def test_the_stop_first_paragraph_shows_only_while_the_topic_has_a_task(self):
-        stop_first = '任务还在排队或执行时不能更换'
+        stop_first = '任务排队或运行中暂不可切换'
         form, path, _ = self.open(click='idle')
         card = json.dumps(switch_form.build_switch_card(form), ensure_ascii=False)
         self.assertNotIn(stop_first, card)

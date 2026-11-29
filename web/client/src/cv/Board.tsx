@@ -260,14 +260,14 @@ const Board: React.FC = () => {
   const act: number = askSum(c);
   const running: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => toneOf(t) === 'running' && !qBy.has(t.key)).sort(byNumberDesc);
   const unseen: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => toneOf(t) === 'result').sort(byRecent);
-  // Covey 停推了（超过 3 分钟没同步）：右上和结论带都照实说，不再写“已同步”“都在掌握中”（T647 P1-C1）
+  // Covey 停推了（超过 3 分钟没同步）：右上和结论带都照实说，不再写“已同步”“暂无待处理”（T647 P1-C1）
   const stale: string = staleWords(snap.synced_at, now * 1000);
   const syncedAt: number | null = snap.synced_at ? Date.parse(snap.synced_at) / 1000 : null;
   // 结论带：按 look 的 PRESSING 说最急的；等你、停住了时数字旁的点慢慢呼吸
   const breathe: ToneKey | null = c.waiting ? 'waiting' : c.stopped ? 'stopped' : null;
   const sub: string[] = [];
   let n: number | null = null;
-  let words = '都在掌握中';
+  let words = '暂无待处理';
   if (act) {
     n = act;
     words = '件事要你处理';

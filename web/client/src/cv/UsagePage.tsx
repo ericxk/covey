@@ -143,7 +143,7 @@ const Breakdown: React.FC<{ d: UsageDetailResponse; days: UsageDetailDay[]; tota
   const max: number = Math.max(1, ...rows.map((x: Ranked) => x.tokens));
   return (
     <section className="us-break">
-      <div className="us-tabs" role="tablist" aria-label="按什么拆开">
+      <div className="us-tabs" role="tablist" aria-label="按维度查看">
         {GROUPS.map((x) => (
           <button key={x.key} type="button" role="tab" aria-selected={x.key === group} onClick={() => { setGroup(x.key); setPref(GROUP_KEY, x.key); }}>{x.word}</button>
         ))}
@@ -155,7 +155,7 @@ const Breakdown: React.FC<{ d: UsageDetailResponse; days: UsageDetailDay[]; tota
             <button type="button" className="us-all" onClick={() => setAll(!all)}>{all ? '收起' : `全部 ${rows.length} 个`}</button>
           ) : null}
         </div>
-      ) : <p className="us-none">{total > 0 ? '这几天的明细还没推来' : '没有任务'}</p>}
+      ) : <p className="us-none">{total > 0 ? '这几天的明细尚未同步' : '没有任务'}</p>}
     </section>
   );
 };
@@ -223,7 +223,7 @@ const Body: React.FC<{ d: UsageDetailResponse; detailed: boolean; u: UsageRespon
   return (
     <>
       <RangeBar r={r} b={b} asOf={asOf} onChange={choose} />
-      <div className="us-sum" title={`按任务开始的那天算，token 含缓存命中和子任务${t.untracked ? `；另有 ${t.untracked} 个任务没有 token 记录` : ''}${asOf ? `。更新于 ${asOf}` : ''}`}>
+      <div className="us-sum" title={`按任务开始日期统计，token 含缓存命中与子任务${t.untracked ? `；另有 ${t.untracked} 个任务没有 token 记录` : ''}${asOf ? `。更新于 ${asOf}` : ''}`}>
         <span className="us-big">{fmtTok(t.tokens)}<small>token</small></span>
         {!one && days.length > 1 ? <span className="us-avg">日均 {tokText(perDay(t.tokens, days.length))}</span> : null}
       </div>
@@ -231,7 +231,7 @@ const Body: React.FC<{ d: UsageDetailResponse; detailed: boolean; u: UsageRespon
         {t.tasks} 个任务{t.exactTopics ? ` · ${t.topics} 个话题` : ''}{pct === null ? '' : ` · 缓存命中 ${pct}%`}
       </div>
       <div className="us-chart">
-        <div className="us-mt" role="group" aria-label="柱子画什么">
+        <div className="us-mt" role="group" aria-label="切换统计指标">
           {METRICS.map((x) => <button key={x.key} type="button" aria-pressed={x.key === metric} onClick={() => setMetric(x.key)}>{x.word}</button>)}
         </div>
         <UsageBars
@@ -247,11 +247,11 @@ const Body: React.FC<{ d: UsageDetailResponse; detailed: boolean; u: UsageRespon
           picked={one ? r.from : null}
           onPick={pickDay}
           asOf={asOf}
-          name={`${shown.length} 天每天的${m.word}，左右键看每一天，回车只看那一天`}
+          name={`${shown.length} 天每日${m.word}，左右键查看每天，回车只看当天`}
         />
       </div>
       {detailed ? <Breakdown d={d} days={days} total={t.tokens} scope={scope} /> : null}
-      <h2 className="us-sec">每天</h2>
+      <h2 className="us-sec">每日明细</h2>
       <DayTable d={d} days={shown} today={today} r={r} detailed={detailed} onPick={pickDay} />
     </>
   );
@@ -269,7 +269,7 @@ export const UsagePanel: React.FC = () => {
     <div className="us-col us-in">
       {d ? <Body d={d} detailed={!!detail} u={u} desktop={desktop} /> : (
         <p className="us-empty">
-          {isLoading || detailLoading ? '正在读用量…' : <>Covey 还没推按天的用量：Covey 更新后一分钟内就有。<br /><Link to="/">回看板</Link></>}
+          {isLoading || detailLoading ? '正在读取用量…' : <>尚未收到每日用量数据：Covey 更新后通常 1 分钟内同步。<br /><Link to="/">回看板</Link></>}
         </p>
       )}
     </div>

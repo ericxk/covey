@@ -169,21 +169,20 @@ def receipt_card(record, *, source=""):
         details.append(source)
     details.append("状态：" + history_lines(record))
     if unread and handled:
-        details.append(f"后端接收了这条补充，但 #{job_id} 在模型读到它之前就结束了，这句话单独排成新一轮。")
+        details.append(f"任务 #{job_id} 在读取该补充前已结束，已单独排入下一轮。")
     elif unread:
-        details.append("后端接收了这条补充，但任务在模型读到它之前就结束了（停止、完成或中断）。需要时"
-                       + ("点“重新排队”，或" if record.get("requeue") else "") + "直接在本话题再发送一次。")
+        details.append("任务在读取该补充前已结束。如需继续，请"
+                       + ("点「重新排队」，或" if record.get("requeue") else "") + "直接在本话题重新发送。")
     elif unread_now(record):
-        details.append("模型在手上这一步（一条命令、一个子任务）结束后才读到补充，长命令在跑时要等它结束。"
-                       + ("点“打断它，马上读”会停掉它正在等的那条命令（不停这一轮），模型马上读到；推送、部署这类命令不打断。"
+        details.append("模型将在当前步骤（命令或子任务）结束后读取补充，长命令运行时需等待其结束。"
+                       + ("点击「打断它，马上读」会提前停止当前命令（不终止本轮），让模型立即读取；推送、部署类命令不会被打断。"
                           if INTERRUPT in offers(record) else "")
-                       + ("急的补充（带“马上”“立刻”“停”“过期”这类词）送达 20 秒还没读到，会自动打断。"
+                       + ("紧急补充（含“马上”“立刻”“停”“过期”等词）送达 20 秒未读到时将自动打断。"
                           if record.get("stops") else ""))
         if record.get("interrupted"):
-            details.append("停掉的命令：`" + str(record["interrupted"]).replace("`", "'") + "`")
+            details.append("已停止命令：`" + str(record["interrupted"]).replace("`", "'") + "`")
     elif status in {"sent"} and not record.get("merged"):
-        details.append("“后端已接收”表示任务进程已把补充交给模型后端。模型在手上这一步（一条命令、一个子任务）结束后才读到它，"
-                       "长命令或子任务在跑时要等它们结束。Claude 读到后这里变成“模型已读取”；其他后端不提供读取回执，状态停在这里。")
+        details.append("补充已送达，模型将在当前步骤（命令或子任务）结束后读取。Claude 读取后会更新为「模型已读取」；其他模型暂不返回读取状态。")
     if status == "uncertain":
         details.append("不会自动重发。点“查送达状态”重新核对" + ("。" if handled else "；确认没有发出后可重新排队。"))
     if status == "held":

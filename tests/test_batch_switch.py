@@ -144,7 +144,7 @@ class TopicsSwitchTest(BatchCase):
         self.assertEqual(answer["data"]["count"], 2)
         self.assertEqual([self.harness(0), self.harness(1)], [self.before, self.before])
         drawn = json.dumps(self.cards[0], ensure_ascii=False)
-        for words in ("批量换配置", "等你确认", "确认更换", self.labels[0], "→", self.title, f"主人说：「都换成 {self.title}」"):
+        for words in ("批量换配置", "等你确认", "确认更换", self.labels[0], "→", self.title, f"你说：「都换成 {self.title}」"):
             self.assertIn(words, drawn)
         self.assertEqual(self.record()["status"], "pending")
         self.assertEqual(self.switch(), answer)  # The same request: the saved answer, no second card.

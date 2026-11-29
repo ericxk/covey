@@ -67,7 +67,7 @@ FEATURES = {
     TRACK: Feature("分流"),
     TIDY: Feature("整理专项", batch=True),
     BACKFILL: Feature("补话题要点", row=TIDY),  # Only inside a 整理 run (app/tidy_run.py), before it judges.
-    LEARN: Feature("记忆自己长"),
+    LEARN: Feature("自动记记忆"),
 }
 # The web page's 后台活最近一次 lists these, in this order.
 SHOWN = (TRACK, TIDY, LEARN)

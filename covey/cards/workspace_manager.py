@@ -34,7 +34,7 @@ REPOS_TITLE = '仓库'
 STATUS_WORDS = {'active': ('可写', 'green'), 'readonly': ('只读', 'neutral'), 'frozen': ('已冻结', 'red')}  # core/repomap.py STATUSES.
 REPOS_LIMIT = 30  # The most repositories the tab names.
 REPOS_NOTE = '这一页只读。仓库的用途、状态和清理 worktree 在网页设置里「记忆」的「路径与设备」里管。'
-REPOS_NO_WEB = '这个部署没开网页，状态和用途这里只能看；要改，打开网页（COVEY_WEB=1）后在设置里「记忆」的「路径与设备」里改。'
+REPOS_NO_WEB = '当前未开启网页工作台，此处仅可查看状态与用途；开启网页工作台后，可在设置 → 记忆 → 路径与设备中修改。'
 REPOS_EMPTY = '还没有登记仓库：新话题都从主目录开始。'
 TITLE = '工作区'
 PAGE_SIZE = 8  # A row is 10 card nodes (its lines, two buttons): a page is ~140 with the rest.

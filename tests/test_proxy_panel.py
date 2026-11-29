@@ -313,7 +313,7 @@ class PanelTests(ProxyCase):
         self.assertEqual(self.chosen(), {'Harness': 'Claude Code', '供应商': 'Claude 自带', '模型': 'claude model',
                                          '思考预算': 'xhigh'})
         self.assertNotIn('select_static', self.text())
-        self.assertIn('已有话题空闲时换过去', self.text())
+        self.assertIn('已有对话空闲时切换', self.text())
         self.assertEqual(self.click(panel.BUDGET, option='max'), 'proxy_panel')
         self.assertEqual(records.read_settings(self.state)['effort'], 'max')
         self.click(panel.BUDGET, option='ultra')

@@ -54,8 +54,8 @@ def subtitle(view):
 def offer_card(view):
     """What the online version lacks and the two (or three) buttons."""
     offer, review, full = view["offer"], view.get("review") or [], view.get("full") or []
-    elements = [md(f"这个机器人的飞书应用缺 {len(offer)} 项，缺了对应的功能用不了。扫码登录开发者后台后，"
-                   "Bridge 用浏览器补上并发布新版本，再回读核对。")]
+    elements = [md(f"当前飞书应用缺少 {len(offer)} 项配置，相关功能暂不可用。扫码登录开发者后台后，"
+                   "Covey 将通过浏览器自动补齐、发布新版本并核对。")]
     if view.get("blind"):
         elements.append(note("现在看不到线上配置：先补上「检查应用配置」这一项，其余各项补完后再查。"))
     elements += grouped_md(offer)

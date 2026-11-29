@@ -397,10 +397,10 @@ export function titleShown(r: Pick<MemoryReviewItem, 'title' | 'text'>): boolean
  * （covey/cards/memory_panel.py WIDER_WORDS、GRANT_WORDS、REVIEW_WORDS）：放行类（suggest.grant）和先在原处照做的推断全局（带 items）
  * 各一句，其余按 type 和 suggest.scope 取，取不到用 REVIEW_OTHER。
  */
-export const WIDER_WORDS = '建议升为全局规矩（当前仅在原范围生效）';
+export const WIDER_WORDS = '建议加入全局规矩（点「不要」留在原处）';
 export const GRANT_WORDS = '涉及敏感操作放行，采纳后生效';
 export const REVIEW_WORDS: Record<string, string> = {
-  'learn:global': '建议升为全局规矩，采纳后每轮生效',
+  'learn:global': '建议加入全局规矩，采纳后每轮生效',
   learn: '自动学习候选，采纳后生效',
   'migrate:project': '迁移自旧版，采纳后转为你定的规矩',
   migrate: '迁移自旧版工作区，采纳后全局生效',

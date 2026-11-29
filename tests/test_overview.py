@@ -114,8 +114,8 @@ class CardTests(unittest.TestCase):
 
     def test_nothing_to_show_and_no_stamp(self):
         card = overview_card(view(), NOW)
-        self.assertEqual(texts(card), ["要你处理 / 都在掌握中 / 现在没有在做的任务，也没有在等你的事"])
-        self.assertEqual([tag["text"]["content"] for tag in card["header"]["text_tag_list"]], ["都在掌握中"])
+        self.assertEqual(texts(card), ["要你处理 / 暂无待处理 / 现在没有在做的任务，也没有在等你的事"])
+        self.assertEqual([tag["text"]["content"] for tag in card["header"]["text_tag_list"]], ["暂无待处理"])
 
     def test_a_first_use_says_what_to_do_first_and_not_that_all_is_in_hand(self):
         """T604 #53: the card of a chat that never had a topic; ``first_use`` is app/overview.py's."""
@@ -124,7 +124,7 @@ class CardTests(unittest.TestCase):
             card = overview_card({**shown, "first_use": True}, NOW)
             lines = texts(card)
             self.assertEqual(lines[0], "要你处理 / 还没有话题 / 在私聊里发一句要做的事，第一个话题从这里开始")
-            self.assertNotIn("都在掌握中", json.dumps(card, ensure_ascii=False))
+            self.assertNotIn("暂无待处理", json.dumps(card, ensure_ascii=False))
             self.assertEqual([tag["text"]["content"] for tag in card["header"]["text_tag_list"]], ["还没有话题"])
         # With something asking, the flag changes nothing.
         asking = {"label": "T1", "title": "问", "ask": "？", "since": NOW - 60, "url": "https://x/q"}
@@ -156,8 +156,8 @@ class CardTests(unittest.TestCase):
         """P0-10 (T647): its grey line said 现在没有在做的任务 above the rows of what ran."""
         running = {"label": "T396", "title": "写文档", "status": "running", "started": NOW - 60, "phase": "改"}
         band = texts(overview_card(view(running=[running]), NOW))[0]
-        self.assertTrue(band.startswith("要你处理 / 都在掌握中 / 现在没有在等你的事 / "), band)
-        self.assertEqual(texts(overview_card(view(), NOW))[0], "要你处理 / 都在掌握中 / 现在没有在做的任务，也没有在等你的事")
+        self.assertTrue(band.startswith("要你处理 / 暂无待处理 / 现在没有在等你的事 / "), band)
+        self.assertEqual(texts(overview_card(view(), NOW))[0], "要你处理 / 暂无待处理 / 现在没有在做的任务，也没有在等你的事")
         # A first use that lists something is none (app/overview.py sets it only when nothing is listed).
         self.assertNotIn("还没有话题", json.dumps(overview_card({**view(running=[running]), "first_use": True}, NOW),
                                               ensure_ascii=False))
@@ -459,7 +459,7 @@ class OverviewTests(OverviewCase):
         self.assertEqual(texts(card)[1:3], ["刚结束 1", f"有结果 T395 为啥这么多重复的 / {hm(NOW + 30)}"])
         self.overview.tick(self.ctx, NOW + 30 + overview.RECENT)
         card = self.card(self.app.messenger.put_card.call_args)
-        self.assertEqual(texts(card)[0], "要你处理 / 都在掌握中 / 现在没有在做的任务，也没有在等你的事")
+        self.assertEqual(texts(card)[0], "要你处理 / 暂无待处理 / 现在没有在做的任务，也没有在等你的事")
 
     def test_an_empty_card_is_a_first_use_only_until_the_chat_has_had_a_topic(self):
         self.overview.tick(self.ctx, NOW)
@@ -471,7 +471,7 @@ class OverviewTests(OverviewCase):
         self.overview.tick(self.ctx, NOW + 60)
         self.overview.tick(self.ctx, NOW + 60 + overview.RECENT)
         card = self.card(self.app.messenger.put_card.call_args)
-        self.assertEqual(texts(card)[0], "要你处理 / 都在掌握中 / 现在没有在做的任务，也没有在等你的事")
+        self.assertEqual(texts(card)[0], "要你处理 / 暂无待处理 / 现在没有在做的任务，也没有在等你的事")
         self.assertIs(self.overview.never_had, False)  # For good: not asked again.
 
     def test_an_ended_task_whose_topic_runs_again_is_not_listed_as_ended(self):

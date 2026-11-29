@@ -77,10 +77,10 @@ def state_pill(key) -> str:
 
 
 def empty_words(*, first=False, when=""):
-    """What a card with nothing asking for the owner says when "都在掌握中" would mislead (docs/ui.md 7 空状态):
+    """What a card with nothing asking for the owner says when "暂无待处理" would mislead (docs/ui.md 7 空状态):
     (headline in Markdown, grey line, the title bar's tag) for ``first`` (he has had no topic yet: say what to do) or
     a record as of ``when`` (a time as the 看板 says it: what it lists is not now); None for a clear board, which
-    keeps its own words (都在掌握中, 现在没有在等你的事)."""
+    keeps its own words (暂无待处理, 现在没有在等你的事)."""
     if first:
         return "**还没有话题**", "在私聊里发一句要做的事，第一个话题从这里开始", "还没有话题"
     if when:

@@ -756,9 +756,9 @@ class CardTests(unittest.TestCase):
         card = overview_card(view, NOW)
         # The 看板's look (T604 #52): the band alone, the counts in the chat list's preview.
         (band,) = card["body"]["elements"]
-        self.assertIn("都在掌握中", json.dumps(band, ensure_ascii=False))
+        self.assertIn("暂无待处理", json.dumps(band, ensure_ascii=False))
         self.assertEqual(card["header"]["subtitle"]["content"], "私聊里在推进的事")
-        self.assertEqual(card["config"]["summary"]["content"], "手上的事 · 都在掌握中")
+        self.assertEqual(card["config"]["summary"]["content"], "手上的事 · 暂无待处理")
 
     def test_a_stop_without_a_pin_is_listed_by_who_stopped_it_not_with_the_results(self):
         """P0-1 (T647): 停住了 has a part of its own and counts among 要你处理; the owner's own stop is 已停止, background,

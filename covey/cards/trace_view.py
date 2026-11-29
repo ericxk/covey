@@ -262,7 +262,7 @@ WRAPPER_NODES = 9
 TRACE_COST = 150_000
 WRAPPER_COST = 3000
 CHILD_STEPS_BELOW = "子任务的过程记录见下方"
-CHILD_NO_EVENTS = "尚未收到子任务的公开过程事件"
+CHILD_NO_EVENTS = "暂无子任务执行过程记录"
 
 
 SENTENCE_END = re.compile(r"[。！？；]|[.!?;:][ \t]+")  # A Latin one with the spaces after it.

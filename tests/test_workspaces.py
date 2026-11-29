@@ -397,7 +397,7 @@ class RetiredWorkspaceManagerTests(UnifiedCase):
         ctx = SimpleNamespace(state_dir=self.ctx.state_dir, default_workdir=self.work, profile=self.ctx.profile)
         card = self.manager.tab_card(ctx, 'a' * 24, record)
         text = json.dumps(card, ensure_ascii=False)
-        for part in ('主目录', '**docs**', '可写', '没开网页'):
+        for part in ('主目录', '**docs**', '可写', '未开启网页工作台'):
             self.assertIn(part, text)
         self.assertEqual([e for e in walk(card['body']['elements']) if e.get('tag') in ('button', 'input', 'form')
                           and 'bridge_settings_tab' not in json.dumps(e)], [])  # Only the tab row's buttons.

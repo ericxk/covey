@@ -71,16 +71,16 @@ FIRST_CHOICES = 2  # Candidates each name gets before any gets more, when not al
 PAGE_FLOOR = 20
 TITLE = '代答'
 QUERY_PLACEHOLDER = '人名、邮箱、群名或 ou_/oc_ ID，可写多个'
-MODEL_NOTE = '所有联系人话题共用：新话题直接用，已有话题空闲时换过去。'
+MODEL_NOTE = '所有联系人共用：新联系人立即生效，已有对话空闲时切换。'
 ADD_NOTE = ('可写多个（空格、逗号、顿号或换行分开，也可粘贴“@张三 @李四”）；'
             '“全部添加”加入唯一匹配，多个匹配的在候选里点“添加”。')
-EMPTY = '还没有人：在下面「添加」里查找后加入。'
+EMPTY = '暂无白名单成员，请在下方「添加」中查找加入。'
 ICONS = {'model': 'robot_outlined', 'whitelist': 'member_outlined', 'add': 'member-add_outlined',
          'recent': 'waiting_outlined'}
 # 最近's three kinds (core/proxy.py recent): the words and the tag colour each, neutral: orange says 等你 and 可能卡住
 # alone (docs/ui.md 2.2), and a held reply waits on its 没有代你回复 card, not here.
-RECENT_WORDS = {DRAFTED: ('拟好没发', 'neutral'), UNSURE: ('发送结果待核', 'neutral'), ANSWERED: ('你自己回了', 'neutral')}
-RECENT_NOTE = '原文和原因在各联系人的话题里；待核的不会自动重发，到会话里看一眼。'
+RECENT_WORDS = {DRAFTED: ('已起草未发', 'neutral'), UNSURE: ('发送待确认', 'neutral'), ANSWERED: ('你已自行回复', 'neutral')}
+RECENT_NOTE = '原文与原因见各联系人话题；待确认消息不会自动重发，请前往会话核实。'
 KIND_COLORS = {'p2p': 'wathet', 'group': 'violet'}
 
 

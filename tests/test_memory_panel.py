@@ -266,7 +266,7 @@ class MemoryTabTests(MemoryCase):
         self.memory_tab()
         text = text_of(self.card())
         self.assertIn(cards.WIDER_WORDS, text)
-        self.assertIn('不要就留在原处', text)
+        self.assertIn('点「不要」留在原处', text)
         self.assertIn(cards.GRANT_WORDS, text)
         self.assertNotIn('只关掉这一项', text)
         self.assertNotIn('改成资料', text)
@@ -391,7 +391,7 @@ class AboutTabTests(HubCase):
         none = {name: app for name, app in apps.items() if not takes_tools(app)}
         butler = row(none, '管家')
         self.assertFalse(butler['on'])
-        self.assertIn('装好并登录 Claude Code、Codex 或 Antigravity 中的一个', butler['line'])
+        self.assertIn('安装并登录 Claude Code、Codex 或 Antigravity 之一', butler['line'])
 
     def test_a_check_that_fails_says_so_and_the_page_stays(self):
         def broken(probe):

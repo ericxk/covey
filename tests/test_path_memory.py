@@ -455,7 +455,7 @@ class TidyTests(Base):
 
 class CardWordsTests(Base):
     def test_the_welcome_card_names_the_memory_pages_paths_and_devices(self):
-        self.assertIn("设置里「记忆」的「路径与设备」", welcome_cards.BARE_WORKSPACE)
+        self.assertIn("网页设置「记忆 · 路径与设备」", welcome_cards.BARE_WORKSPACE)
         self.assertIn("把项目路径直接发给我", welcome_cards.BARE_WORKSPACE)
 
     def test_the_lines_without_the_page_have_no_link_and_the_grey_ones_no_buttons(self):

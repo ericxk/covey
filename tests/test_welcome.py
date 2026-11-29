@@ -181,7 +181,7 @@ class CardTest(unittest.TestCase):
                 for part in ("每条消息开一个话题", "「开始任务」", "要管家", literal(reason), literal(how)):
                     self.assertIn(part, words)
                 self.assertNotIn("表情", words)
-        self.assertIn("装好并登录 Claude Code", texts(cards.welcome_card({**VIEW, "butler": cards.NO_CLAUDE})))
+        self.assertIn("安装并登录 Claude Code", texts(cards.welcome_card({**VIEW, "butler": cards.NO_CLAUDE})))
 
     def test_a_home_with_no_project_yet_says_how_to_add_one(self):
         words = texts(cards.welcome_card({**VIEW, "bare_workspace": True}))

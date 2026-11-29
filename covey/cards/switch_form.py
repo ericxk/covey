@@ -36,14 +36,14 @@ CANCEL = "bridge_switch_cancel"
 PAGE = "bridge_switch_page"  # A row's tap on a card sent with options pages (84caa8a): that row drawn open.
 # What a switch does, as its card says it: the handoff's details (the transcript file, HANDOFF_ROUNDS
 # rounds in plain text, app/switch_handoff.py) are the model's to know, not the card's.
-SWITCH_NOTE = ("换 Harness、模型或预算会开新会话，上下文不断：新会话拿到交接摘要和最近的问答，完整记录放在文件里，"
-               "需要时自己去读；交接了什么写在下一张任务卡上。旧会话没答的问题会取消。")
-SWITCH_GIST = "换了以后：开新会话接着做，上下文不断"  # SWITCH_NOTE's one line under the buttons, which opens on it.
+SWITCH_NOTE = ("切换 Harness、模型或思考预算将开启新会话，并自动带入交接摘要与近期对话（完整记录可供查阅，交接详情见下张任务卡）；"
+               "原会话未答问题将取消。")
+SWITCH_GIST = "切换后将开启新会话并延续上下文"  # SWITCH_NOTE's one line under the buttons, which opens on it.
 # A lead's card (``lead``): what the switch does to the lead, and its one line.
-LEAD_NOTE = ("换 Harness、模型或预算后，负责人下一轮开新会话：重新读一遍专项的状态（目标、话题、回执、记忆），最近几轮对话一起带上；"
-             "它在哪个 Harness 上都只读，只用 Bridge 工具派话题。这里只列能当负责人的模型（能接 Bridge 工具）；工作区不变。")
-LEAD_GIST = "换了以后：负责人开新会话，重读专项的状态"
-LEAD_BUSY = "负责人还有一轮在排队或在做：等它做完再点确认更换，这张卡一直有效。"
+LEAD_NOTE = ("切换后，负责人下一轮将开启新会话，自动同步专项状态（目标、话题与记忆）及近期对话，工作区不变。"
+             "此处仅列出支持调用内置工具、可担任负责人的模型。")
+LEAD_GIST = "切换后，负责人下一轮将开启新会话并同步专项状态"
+LEAD_BUSY = "负责人正在运行中，请等待本轮结束后点击「确认更换」（此卡持续有效）。"
 NOTE_ID = "switch_note"
 HANDOFF_ID = "switch_handoff"  # The 交接 block of the first task card after a switch (``handoff_block``).
 HANDOFF_SUMMARY_CHARS = 6000  # Of the old model's summary the block opens on; its file keeps it whole.
@@ -143,7 +143,7 @@ def switch_card(form, settings, total):
                                                                    changed=setting.label in changed, stamp=stamp)
                                                        for setting in settings], total)))
     if form.get("active_task"):
-        elements.append(note(LEAD_BUSY if lead else "任务还在排队或执行时不能更换：先在任务卡上停止，停止完成后再确认。"))
+        elements.append(note(LEAD_BUSY if lead else "任务排队或运行中暂不可切换：请先在任务卡点击「停止」，待停止后再确认。"))
     if form.get("notice"):
         elements.append(md(form["notice"]))
     elif unchanged(form):

@@ -569,7 +569,7 @@ class SuggestionLayoutTest(TidyCase):
                                     record["message_id"]), "tidy_row_decline")
         drawn = self.patched()
         self.assertEqual(tags(drawn), [("整理好了", "green")])
-        self.assertIn("这次的建议都定好了", text(drawn))
+        self.assertIn("本轮建议已全部处理", text(drawn))
         self.assertNotIn("条建议", text(drawn))
         # A row kept before ``item``, drawn as before: its heading counts what is left too.
         kept = [{**{key: value for key, value in row.items() if key != "item"}, "state": "declined"},
@@ -578,7 +578,7 @@ class SuggestionLayoutTest(TidyCase):
         self.assertIn("要你定的（1 条）", text(cards.tidy_card(view)))
         self.assertEqual(tags(cards.tidy_card(view)), [("1 条建议", "orange")])
         view["rows"] = [{**each, "state": "done"} for each in kept]
-        self.assertIn("这次的建议都定好了（2 条）", text(cards.tidy_card(view)))
+        self.assertIn("本轮建议已全部处理（2 条）", text(cards.tidy_card(view)))
         self.assertEqual(tags(cards.tidy_card(view)), [("整理好了", "green")])
 
     def test_the_web_page_lists_the_suggestion_and_decides_it_through_the_cards_click(self):
@@ -764,7 +764,7 @@ class FollowTest(TidyCase):
         self.assertEqual(self.tidy.proposal_cards.follow(self.ctx, CHAT), 1)
         self.assertEqual(proposals.read_proposal(self.state, record["id"])["state"], proposals.EXPIRED)
         card = text(self.patched())
-        for word in ("已过时", "已归进专项「Covey 体验与节点改进」", "成不了专项", "这条不再提"):
+        for word in ("已过期", "已归进专项「Covey 体验与节点改进」", "成不了专项", "这条不再提"):
             self.assertIn(word, card)
         self.assertNotIn(cards.CREATE_KIND, card)
         self.assertEqual(proposals.waiting(self.state), [])

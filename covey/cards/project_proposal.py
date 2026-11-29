@@ -33,15 +33,14 @@ LABELS = {CREATE_KIND: "建专项", RENAME_KIND: "改个名再建专项", NAMED_
 
 ICON = "folder-add_outlined"
 INTRO = "专项是一件要分几个话题、跨几天推进的事，由一个负责人带着。"
-AFTER = ("建成专项后：这件事的话题（以后分出去的也算）在看板上并成一格；这件事里的问题由负责人先过一遍，"
-         "例行的它替你答；进展由它汇报。")
-ASK_AUTO = "你已经连着 {} 次直接点了建：以后这种直接建，只留撤回？"
+AFTER = "创建后，相关话题将在看板上归为同一专项，由负责人统筹常规问题并汇报进展。"
+ASK_AUTO = "你已连续 {} 次直接创建：之后是否自动创建（保留撤回入口）？"
 NAME_FIELD, GOAL_FIELD, WHY_FIELD, TOPICS_FIELD, MORE_FIELD = "name", "goal", "why", "topics", "more"
 CARD_ROWS = 5
 # The 整理专项 card's other lists, each at most this long, the rest counted on a line ("另有 N 条", ``more_line``): a card of a
 # 整理 that did or skipped a few hundred things stays within what Feishu takes (core/card_limits.py, WAVE12 W2-D 包 C).
 DID_LINES, SKIPPED_LINES, NAMES_SHOWN, LINE_CHARS = 20, 5, 20, 200
-OUTCOME = {"done": "已照办", "declined": "不用", "never": "以后不再提议", "failed": "没做成", "expired": "已过时"}
+OUTCOME = {"done": "已处理", "declined": "不用", "never": "以后不再提议", "failed": "出错", "expired": "已过期"}
 PROPOSAL_OUTCOME = {**OUTCOME, "declined": "不管了"}  # The proposal card's word for its 不管了 (暂不考虑 in older releases)
 KIND_WORDS = {"create": "新建", "join": "归进", "leave": "移出", "merge": "合并", "split": "拆开", "rename": "改名", "fold": "收起"}
 TIDY_ICON = "folder_outlined"
@@ -262,7 +261,7 @@ def tidy_band(view, rows):
     waiting = undecided(rows)
     total = (view.get("progress") or {}).get("total") or 0
     read = "看了" + (TIDY_SPAN_COUNT.format(total) if total else TIDY_SPAN) + ("，每条单独定" if waiting > 1 else "")
-    headline = ui.number(waiting, "条建议") if waiting else "**这次的建议都定好了**"
+    headline = ui.number(waiting, "条建议") if waiting else "**本轮建议已全部处理**"
     return ui.conclusion_band("要你定 · 整理专项" if waiting else "整理专项", headline, read)
 
 
@@ -271,10 +270,10 @@ SETTINGS_BUTTON = ("换辅助模型", {"tab": "config", "open": "assist"})
 DOCTOR_BUTTON = ("看诊断", {"tab": "doctor"})
 NEXT = {
     "passing": ("可以过一会儿再试。", ()),
-    "refused": ("整理会把最近 7 天话题里你说的话发给模型；换个辅助模型更可能过，同一个模型 6 小时内不再送。", (SETTINGS_BUTTON,)),
-    "break": ("它恢复之前先不再用它；可以换个辅助模型，或看诊断里它的登录和额度。", (SETTINGS_BUTTON, DOCTOR_BUTTON)),
-    "not_asked": ("整理专项要模型才能判断：在设置里换一个能用的辅助模型。", (SETTINGS_BUTTON,)),
-    "one_off": ("可以再整理一次；还不行就换个辅助模型。", (SETTINGS_BUTTON,)),
+    "refused": ("整理专项会向模型发送近 7 天话题里的对话内容；可换一个辅助模型再试，同一模型 6 小时内不会重复触发。", (SETTINGS_BUTTON,)),
+    "break": ("该辅助模型暂不可用，可换一个辅助模型，或前往「诊断」检查登录与额度。", (SETTINGS_BUTTON, DOCTOR_BUTTON)),
+    "not_asked": ("请在设置中选择可用的辅助模型后再试。", (SETTINGS_BUTTON,)),
+    "one_off": ("请重试；若仍出错，建议换一个辅助模型。", (SETTINGS_BUTTON,)),
 }
 
 
@@ -347,7 +346,7 @@ def tidy_card(view):
         elements += [suggestion_block(row, view.get("run", ""), index) for index, row in enumerate(rows)]
     elif rows:
         waiting = undecided(rows)
-        elements.append(section(f"要你定的（{waiting} 条）" if waiting else f"这次的建议都定好了（{len(rows)} 条）"))
+        elements.append(section(f"要你定的（{waiting} 条）" if waiting else f"本轮建议已全部处理（{len(rows)} 条）"))
         for row in rows:
             line = row.get("line") or "" if row.get("md") else literal_text(row.get("line") or "")
             if (row.get("state") or "open") == "open":

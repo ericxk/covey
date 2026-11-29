@@ -1275,8 +1275,8 @@ def settings_cards():
     tabs = ["config", "repos"]
     ASSIST_ROW = {"options": [("auto", "自动（跟随管家）"), ("claude", "Claude Code"), ("codex", "Codex"),
                               ("none", "不用模型（只按规则）")],
-                  "current": "auto", "words": "现在：跟随管家，Claude Code · 当前登录账号的模型，分流、整理专项、记忆自己长都用它。"}
-    ASSIST_NAMED = {**ASSIST_ROW, "current": "codex", "words": "现在：Codex · gpt-6 · high，分流、整理专项、记忆自己长都用它。"}
+                  "current": "auto", "words": "现在：跟随管家，Claude Code · 当前登录账号的模型，分流、整理专项、自动记记忆都用它。"}
+    ASSIST_NAMED = {**ASSIST_ROW, "current": "codex", "words": "现在：Codex · gpt-6 · high，分流、整理专项、自动记记忆都用它。"}
 
     def row(tab):
         return [tab_row(tab, "c" * 24, tabs)]

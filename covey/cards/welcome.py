@@ -26,16 +26,16 @@ ICON = "start_outlined"
 TITLE = "欢迎使用 Covey"
 TRY, TRIED_LABEL = "发这句", "已发出"
 # Under the home while it holds no project (``bare_workspace``): how to put one in its place.
-BARE_WORKSPACE = "里面还没有项目：把项目路径直接发给我，用过就记进记忆里的常用路径；开了网页的，也能在设置里「记忆」的「路径与设备」里管。新话题都从主目录开始"
+BARE_WORKSPACE = "主目录暂无项目：把项目路径直接发给我即可记入常用路径，或在网页设置「记忆 · 路径与设备」管理。新话题默认从主目录启动。"
 STARTING, SENT, FAILED, UNCERTAIN = "starting", "sent", "failed", "uncertain"  # What became of a click on an example.
 TRIED = frozenset({STARTING, SENT, UNCERTAIN})  # The button is off: never sent twice (a failed one is offered again).
 NO_CLAUDE, OFF, DOWN = "no_claude", "off", "down"  # Why the private chat has no butler.
 # Why there is no butler (the band's grey line) and how to get it (its 要你做 bar, labelled 要管家).
 BUTLER_WORDS = {
-    NO_CLAUDE: ("管家用的 Harness 在这台机器上没启用",
-                "装好并登录 Claude Code、Codex 或 Antigravity 中的一个，再运行一次 ./install；选过别的 Harness 的，在「设置」→「模型」的管家一段换成启用了的"),
-    OFF: ("部署时关了管家（COVEY_BUTLER=0）", "去掉这个设置，照 docs/configuration.md 的「改开关三步」重新注册服务"),
-    DOWN: ("管家用的 Harness 刚才没起来", "几分钟后自动再试，不用做什么"),
+    NO_CLAUDE: ("管家所用 Harness 在这台机器上未启用",
+                "安装并登录 Claude Code、Codex 或 Antigravity 之一后再运行 ./install；或在「设置 → 模型」的管家一段换用已启用的 Harness"),
+    OFF: ("当前服务未开启管家", "如需开启，请在服务配置中启用管家并重新注册服务"),
+    DOWN: ("管家所用 Harness 暂时不可用", "几分钟后将自动重试，无需手动操作"),
 }
 
 

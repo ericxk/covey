@@ -42,7 +42,7 @@ def drive_artifact_panel(paths, record, topic_id, ledger=None, *, element_id="ta
     uploading = status is None or (fold_uploading and status == "uploading")
     if uploading:
         title = f"产物 {len(paths)} 个 · 上传中" if fold_uploading else f"产物 · {len(paths)} 个 · 正在上传到云空间"
-        note = "上传完成后这里会换成可点击的下载链接；长时间没有变化可点“重新上传”。"
+        note = "上传结束后将显示下载链接；若长时间无变化，可点「重新上传」。"
     elif status == "failed":
         title, note = f"产物 · {len(paths)} 个 · 云空间上传失败", "上传失败：" + safe_text(ledger.get("error") or "未知原因", 300)
     else:

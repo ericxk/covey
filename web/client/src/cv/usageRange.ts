@@ -151,15 +151,15 @@ export interface Ranked {
 }
 
 const projectTitle = (projects: readonly UsageProjectRef[], id: string): string =>
-  projects.find((p: UsageProjectRef) => p.id === id)?.title || '没有名字的专项';
+  projects.find((p: UsageProjectRef) => p.id === id)?.title || '未命名专项';
 
 /** 话题在用量页上叫什么：管家、某专项的负责人、代答的对方、普通话题的 T 号和标题 */
 export function topicName(t: UsageTopicRef, projects: readonly UsageProjectRef[]): { label: string; title: string } {
   if (!t.key) return { label: '', title: '未知话题' };
   if (t.kind === 'butler') return { label: '', title: '管家' };
   if (t.kind === 'lead') return { label: '', title: `${projectTitle(projects, t.project)} · 负责人` };
-  if (t.kind === 'proxy') return { label: t.label, title: `代答 · ${t.title || '没有标题'}` };
-  return { label: t.label, title: t.title || '没有标题' };
+  if (t.kind === 'proxy') return { label: t.label, title: `代答 · ${t.title || '无标题'}` };
+  return { label: t.label, title: t.title || '无标题' };
 }
 
 /** 点话题那一行去哪：管家去大厅，负责人去专项的对话，别的去话题页 */
@@ -199,7 +199,7 @@ export function rankProjects(d: UsageDetailResponse, days: readonly UsageDetailD
     if (t.kind === 'butler') return ['butler', '管家', '/butler'];
     if (t.project) return [`p:${t.project}`, projectTitle(d.projects, t.project), `/projects/${encodeURIComponent(t.project)}`];
     if (t.kind === 'proxy') return ['proxy', '代答', null];
-    return ['none', '没归专项的话题', null];
+    return ['none', '未归入专项', null];
   };
   for (const day of days) {
     for (const [i, tasks, tokens] of day.t) {

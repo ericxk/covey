@@ -42,10 +42,10 @@ RULE_PAGE = 8  # Rules a page shows.
 TITLE_CHARS = 30  # Characters of an item's or a rule's title.
 TEXT = 60  # Characters of an item's line of text.
 URL_LABEL = "打开网页"
-URL_NOTE = "看全部、改、删、换管哪儿，在网页设置里的「记忆」"
+URL_NOTE = "查看全部、编辑、删除或调整范围，请前往网页设置「记忆」"
 MEMORY_PATH = "/settings/memory"  # The web page's 记忆, under its 设置 (web/client/src/cv/pathsDevices.ts MEMORY_TO).
-OFFLINE = "这个选项已下线：记忆按范围管，改动到网页设置里的「记忆」"
-EMPTY = "还没有记忆：你在话题里说“以后…”“别再…”这类长期要求，那一轮结束后会记下。"
+OFFLINE = "此选项已下线，请前往网页设置「记忆」管理"
+EMPTY = "暂无记忆。在话题中提出长期偏好或约束时，该轮结束后会自动记录。"
 
 
 def center_url(code="", scope="") -> str:
@@ -77,23 +77,23 @@ def counts_line(data) -> str:
 
 # What an item of 待审核 is and what 采纳 / 不要 do to it (core/memory_review.py decide): 不要 always leaves things as they are.
 # The web page's 待审核 says the same (web/client/src/cv/memoryCenter.ts REVIEW_WORDS).
-WIDER_WORDS = "推断要管全局 · 现在先在说的地方照做；采纳就挪到全局，不要就留在原处"
-GRANT_WORDS = "涉及要你点头的事 · 采纳后才生效，能放行它写明的那类事；不要就不记"
+WIDER_WORDS = "建议加入全局规矩（点「不要」留在原处）"
+GRANT_WORDS = "涉及敏感操作放行，采纳后生效"
 REVIEW_WORDS = {
-    ("learn", "global"): "推断要管全局 · 还没生效；采纳后每一轮都照做，不要就不记",
-    ("learn", ""): "自动学到的 · 还没生效；采纳后在这里照做，不要就不记",
-    ("migrate", "project"): "迁移带过来的负责人约束 · 采纳算你定的，不要就照旧是负责人记的",
-    ("migrate", ""): "旧版工作区里的一条 · 采纳后管全局，不要就不带过来",
-    ("conflict", ""): "和已有的一条说法不同 · 采纳换成新的说法，不要就留原来的",
+    ("learn", "global"): "建议加入全局规矩，采纳后每轮生效",
+    ("learn", ""): "自动学习候选，采纳后生效",
+    ("migrate", "project"): "迁移自旧版，采纳后转为你定的规矩",
+    ("migrate", ""): "迁移自旧版工作区，采纳后全局生效",
+    ("conflict", ""): "与已有条目存在冲突",
 }
-REVIEW_OTHER = "采纳后生效，不要就保持原样"
+REVIEW_OTHER = "待确认，采纳后生效"
 # 整理记忆's word about a path of 常用路径 (type path, core/path_memory.py proposals), by what it proposes and, to put one out, why.
 PATH_WORDS = {
-    "add": "常用路径建议 · 好几个话题用过它；采纳就记进常用路径，不要就以后不再提",
-    "note": "补用途描述 · 按它的说明文件写了一句；采纳就写成它的用途，不要就保持原样",
-    "remove": "失效或久未用路径 · 采纳就从常用路径去掉（目录不动），不要就留着",
+    "add": "多个话题使用过该路径，建议加入常用路径",
+    "note": "已根据项目说明生成用途描述",
+    "remove": "路径长期未使用，移除仅取消登记，不删目录",
 }
-PATH_GONE = "失效路径 · 目录已经不在了；采纳就从常用路径去掉，不要就留着"
+PATH_GONE = "本地目录已不存在，建议从常用路径移除"
 
 
 def review_words(row) -> str:
