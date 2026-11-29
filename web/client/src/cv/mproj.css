@@ -4,11 +4,9 @@
   .cv .a-pempty{padding:48px 24px;text-align:center;color:var(--t3);font-size:13px;line-height:1.7}
   /* 全图：画布和点开话题的面板停在底部标签栏上面，“打开话题”“补充”不再被压住 */
   .cv .gwrap{margin-bottom:calc(58px + env(safe-area-inset-bottom))}
-  /* 报告：底部留出标签栏，页边距和卡片内边距收一点；指标块的小图不压在文字上，时间轴的“现在”不盖住刻度 */
+  /* 报告：底部留出标签栏，页边距和卡片内边距收一点；时间轴的“现在”不盖住刻度 */
   .cv .page.rpt-page{padding-left:10px;padding-right:10px;padding-bottom:calc(24px + 58px + env(safe-area-inset-bottom))}
   .cv .rpt-page .rt-card,.cv .rpt-page .rpt-pva{padding:12px 12px 10px}
-  .cv .rtiles .tile{height:92px}
-  .cv .rtiles .tile .sp{left:0;right:0;width:100%;height:14px}
   .cv .rtl-ax{height:28px}
   .cv .rtl-ax span{top:10px}
   .cv .rtl-ax .nowt{top:-6px}

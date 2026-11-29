@@ -16,13 +16,14 @@ import { Head } from './Shell';
 import { Pill } from './ui';
 import { haltWords, isHalted, leadOf, metrics, ownTopics, projectNote, projectPill, type ProjectMetrics } from './projectData';
 import { TopicBadge } from './RoleAvatar';
-import { ProjectOps } from './V34Bits';
+import { ProjectMenu, ProjectOps } from './V34Bits';
 import { useOutboxOp } from './sendOp';
 import './recover.css';
 import './mproj.css';
 import { byUpdated, hhmm, isRunning, isWaiting, toneOf } from './lib';
 import { listTone } from './topicText';
 import './projects.css';
+import './projectmenu.css';
 
 
 /** 专项页（T971 第二期）：「简报」（默认，/projects/<key>）和「对话」（/chat）两个页签。全图下线、并进简报；报告不再占页签，
@@ -111,6 +112,7 @@ const ProjectPage: React.FC = () => {
   const lead: SnapshotTopic | undefined = leadOf(snap, p);
   // 电脑上右栏常驻，“记忆与文件”只是对话；没有负责人那一路时也没有右栏
   const view: View = asked === 'rail' && (desktop || !lead) ? 'chat' : asked;
+  const halted: boolean = isHalted(p);
   const m: ProjectMetrics = metrics(rep, p, topics);
   // 专项的胶囊：话题里最急的那件（话题按列表的颜色读，和专项一览、侧栏一致）；都不急时是专项自己的状态，灰色
   const { tone: pillTone, text: pillText } = projectPill(p, topics.map(listTone), lead);
@@ -132,11 +134,15 @@ const ProjectPage: React.FC = () => {
               {started ? <span className="tag t">{started}</span> : null}
               <span style={{ width: 12 }} />
               <ProjectTabs base={base} view={view} />
+              {halted ? null : <ProjectMenu key={p.key} p={p} />}
             </>
-          ) : undefined
+          ) : halted ? undefined : (
+            <ProjectMenu key={p.key} p={p} />
+          )
         }
       />
-      {isHalted(p) ? <HaltBar key={p.key} p={p} /> : <ProjectOps key={p.key} p={p} wrap />}
+      {/* 收尾、停止收进标题栏的 ⋯（主人 11-29 定），不再单独占一整行；护栏停住的专项照旧是这条停住条（继续、收尾） */}
+      {halted ? <HaltBar key={p.key} p={p} /> : null}
       {desktop ? null : <ProjectTabs base={base} view={view} mobile />}
       {/* 头部那排磁贴（话题数、开张至今、token……）去掉了（T971）：要紧的在简报的各块里，用时和 token 在报告页 */}
       <div style={{ display: 'flex', flex: 1, minHeight: 0, marginTop: view === 'brief' ? 8 : 0 }}>

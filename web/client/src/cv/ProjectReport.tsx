@@ -1,13 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, ChevronDown, ChevronRight, Clock3, Database, Diamond, HelpCircle, Undo2, Zap } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronRight } from 'lucide-react';
 import type { ReportResponse, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { DurValue, Tile, useTick } from './ui';
+import { useTick } from './ui';
 import type { ProjectMetrics } from './projectData';
 import { buildReport, ticks, type Lane, type Plan, type ReportModel, type Round } from './reportData';
 import { DONE_SHOWN, WAIT_LABEL, defaultWindow, groupLanes, lastAt, planSummary, segments, windows, type Overrun, type PlanSummary, type Seg, type Window } from './reportView';
-import { fmtDur, fmtTok, hhmm, isWaiting as topicWaits } from './lib';
+import { fmtDur, fmtTok, hhmm } from './lib';
+import { retroOf, waited, type Retro } from './briefOne';
 
 const GREY = '#6f7a99';
 const mins = (sec: number): string => `${Math.max(0, Math.round(sec / 60))} 分`;
@@ -401,6 +402,22 @@ const PlanVsActual: React.FC<{ model: ReportModel; sum: PlanSummary }> = ({ mode
   );
 };
 
+/** 时间轴上面那一行复盘摘要（主人 11-29 定：时间轴页只留时间轴 + 顶部极简摘要）：口径和简报底部的复盘条一样（briefOne.ts retroOf），
+ * 前面多一个开张至今多久。原来那排六块折线磁贴（用时、话题共工作、等你、token、返工、问题）去掉了 */
+const RetroSummary: React.FC<{ r: Retro | null; age: number | null }> = ({ r, age }) => (
+  <section className="rpt-sum" aria-label="复盘摘要">
+    <span className="rpt-sum-t">复盘</span>
+    {age !== null ? <span>开张至今 <b>{waited(age)}</b></span> : null}
+    {r ? (
+      <>
+        <span>找你 <b>{r.asked}</b> 次{r.byLead ? `（负责人代答 ${r.byLead}）` : ''}</span>
+        <span>返工 <b>{r.rework}</b></span>
+        {r.longest[0] ? <span>最长一次等你 <b>{waited(r.longest[0].sec)}</b>（{r.longest[0].who}）</span> : null}
+      </>
+    ) : null}
+  </section>
+);
+
 /** 时间轴页顶上那行：从简报复盘条点进来的，这里一眼能回去（主人 11-29：点进时间轴后回不到简报） */
 const BackToBrief: React.FC<{ base: string }> = ({ base }) => (
   <div className="rpt-back">
@@ -413,18 +430,11 @@ const ProjectReport: React.FC<{ p: SnapshotProject; topics: SnapshotTopic[]; lea
   const desktop: boolean = useIsDesktop();
   const now: number = useTick(5000);
   const model: ReportModel = useMemo(() => buildReport(rep, topics, lead, now, p.started_at), [rep, topics, lead, now, p.started_at]);
+  // token 花在哪、预计 vs 实际用时：默认收起，点开才占屏
+  const [more, setMore] = useState<boolean>(false);
   if (!rep) return <div className="page"><BackToBrief base={base} /></div>;
   const start: number | null = m.startedAt ?? (model.rounds.length ? model.t0 : null);
-  // 还在等你的题：只有 state open 的（和看板的“等你”同一个来源）；关掉、代答、过期的不算
-  const openQ = model.waiting;
-  const longest = openQ.reduce<(typeof openQ)[number] | undefined>((a, q) => (!a || (q.asked_at ?? 0) < (a.asked_at ?? 0) ? q : a), undefined);
-  const waits: number[] = model.answeredWaits;
-  const avgWait: number | null = waits.length ? waits.reduce((s: number, w: number) => s + w, 0) / waits.length : null;
-  const openTopics: string[] = [...new Set(openQ.map((q) => `T${q.number ?? ''}`))];
-  // 等你的话题和专项头部、看板同一个读法（话题的 tone）：有题在等的，也有等你点开始的
-  const waitingTopics: SnapshotTopic[] = topics.filter(topicWaits);
-  const lastRework: Round | undefined = model.reworks[model.reworks.length - 1];
-  const reworkLane: Lane | undefined = lastRework ? model.lanes.find((l: Lane) => l.rounds.includes(lastRework)) : undefined;
+  const retro: Retro | null = retroOf(model);
   const noTopics: boolean = !topics.length;
   const leadLane: Lane | undefined = model.lanes.find((l: Lane) => l.lead);
   const sum: PlanSummary = planSummary(model);
@@ -432,6 +442,7 @@ const ProjectReport: React.FC<{ p: SnapshotProject; topics: SnapshotTopic[]; lea
   return (
     <div className="page scroll rpt-page" style={{ overflowY: 'auto', paddingTop: 12 }}>
       <BackToBrief base={base} />
+      <RetroSummary r={retro} age={start ? Math.max(60, now - start) : null} />
       <div className="card rt-card">
         <div className="rpt-h">
           <b>时间轴</b>
@@ -445,49 +456,20 @@ const ProjectReport: React.FC<{ p: SnapshotProject; topics: SnapshotTopic[]; lea
           </div>
         ) : null}
       </div>
-      <div className="rtiles" style={{ gridTemplateColumns: desktop ? 'repeat(6,1fr)' : 'repeat(2,1fr)', marginTop: 10 }}>
-        <Tile label={<><Clock3 />用时</>} value={start ? <DurValue sec={Math.max(60, now - start)} /> : '—'} sub={start ? `${hhmm(start)} – ${hhmm(now)}` : ''} series={model.series.span} color="var(--run)" />
-        <Tile label={<><Zap />话题共工作</>} value={model.work ? <DurValue sec={model.work} /> : '—'} sub={topics.length ? `${topics.length} 个话题${model.parallel > 1 ? ` · 最多 ${model.parallel} 个并行` : ''}` : '还没有话题'} series={model.series.work} color="var(--a1)" />
-        <Tile
-          label={<><HelpCircle />等你</>}
-          value={
-            longest ? <DurValue sec={now - (longest.asked_at ?? now)} /> : waitingTopics.length ? `${waitingTopics.length} 个话题` : avgWait !== null ? <DurValue sec={avgWait} /> : '—'
-          }
-          sub={
-            longest
-              ? `T${longest.number ?? ''} 还在等${waitingTopics.length > 1 ? ` · 共 ${waitingTopics.length} 个话题` : ''}`
-              : waitingTopics.length
-                ? `${waitingTopics.slice(0, 2).map((t: SnapshotTopic) => `T${t.number ?? ''}`).join('、')} 等你`
-                : avgWait !== null
-                  ? '平均 · 现在没在等'
-                  : '没等过你'
-          }
-          cls={longest || waitingTopics.length ? 'c-wait' : ''}
-          series={model.series.wait}
-          color="var(--wait)"
-        />
-        <Tile label={<><Database />token</>} value={model.tokens ? fmtTok(model.tokens) : '—'} sub={model.cachePct !== null ? `缓存命中 ${model.cachePct}%` : ''} series={model.series.tokens} color="var(--a1)" />
-        <Tile label={<><Undo2 />返工</>} value={model.reworks.length} sub={lastRework && reworkLane ? `${reworkLane.label} 第 ${lastRework.n} 轮` : '没有返工'} series={model.series.rework} color="var(--fail)" />
-        <Tile
-          label={<><Diamond />问题</>}
-          value={model.questions.length}
-          sub={
-            !model.questions.length
-              ? '没问过你'
-              : openQ.length
-                ? `等你答 ${openQ.length}（${openTopics.slice(0, 2).join('、')}）`
-                : `都答了${model.leadAnswered ? ` · 负责人答 ${model.leadAnswered}` : ''}`
-          }
-          cls={openQ.length ? 'c-wait' : ''}
-          series={model.series.questions}
-          color="var(--wait)"
-        />
-      </div>
       {model.rounds.length ? (
-        <div className="rgrid" style={{ display: 'grid', gridTemplateColumns: desktop ? 'minmax(0,1.1fr) minmax(0,1fr)' : 'minmax(0,1fr)', gap: 10, marginTop: 10, alignItems: 'start' }}>
-          <TokenTable model={model} desktop={desktop} overs={overs} />
-          {noTopics ? null : <PlanVsActual model={model} sum={sum} />}
-        </div>
+        <>
+          <a className="rtl-fold rpt-more" role="button" aria-expanded={more} onClick={() => setMore(!more)}>
+            {more ? <ChevronDown /> : <ChevronRight />}
+            <span className="lbl">更多明细（{noTopics ? 'token 花在哪' : 'token 花在哪 · 预计 vs 实际用时'}）</span>
+            <span className="more">{more ? '收起' : '展开 ›'}</span>
+          </a>
+          {more ? (
+            <div className="rgrid" style={{ display: 'grid', gridTemplateColumns: desktop ? 'minmax(0,1.1fr) minmax(0,1fr)' : 'minmax(0,1fr)', gap: 10, marginTop: 10, alignItems: 'start' }}>
+              <TokenTable model={model} desktop={desktop} overs={overs} />
+              {noTopics ? null : <PlanVsActual model={model} sum={sum} />}
+            </div>
+          ) : null}
+        </>
       ) : null}
       {p.status_reason ? <p className="t3" style={{ fontSize: 12, marginTop: 10 }}>{p.status_reason}</p> : null}
     </div>

@@ -136,3 +136,18 @@ export function retroOf(model: ReportModel | null): Retro | null {
     .slice(0, 3);
   return { asked: model.questions.length, byLead: model.leadAnswered, rework: model.reworks.length, longest: waits };
 }
+
+/** 负责人小面板“最近一句”的纯文本预览：去掉 Markdown 记号（**加粗**、`代码`、链接、标题、引用和列表开头），截断后落单的星号也去掉。
+ *  不动连字符和下划线：路径、提交号、服务名（llm-queue-gateway）照原样 */
+export function plainPreview(text: string): string {
+  return (text || '')
+    .replace(/```[\s\S]*?```/gu, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, '$1')
+    .replace(/\*\*(?=\S)([\s\S]+?)(?<=\S)\*\*/gu, '$1')
+    .replace(/`([^`\n]+)`/gu, '$1')
+    .replace(/^[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+[.)][ \t]+)/gmu, '')
+    .replace(/[*`]+/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}

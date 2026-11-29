@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as B from '../client/src/cv/briefData.ts';
 import * as O from '../client/src/cv/briefOne.ts';
+import * as K from '../client/src/cv/briefLinks.ts';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 const NOW = 1_800_000_000;
@@ -117,4 +118,104 @@ test('状态词和侧栏一个口径：看板已不挂的旧停住写“已停�
   const line = B.autoLine('next', [], [topic('k9', 9, 'stopped', { board: '', updated_at: NOW - 3 * H })], new Set(), NOW);
   assert.match(line, /T9 .*已停止/u);
   assert.doesNotMatch(line, /停住了/u);
+});
+
+// 话题之间的联系（主人 11-29 选的：行内标因果 + 点话题看上下游 + 竖向脉络）。条目名故意不带编号，好查界面上不露 c1、a1
+const NAMES = { c1: '选池子', c2: '压测', c3: '上线', c4: '值守接回', c5: '写文档', c6: '甲', c7: '乙' };
+function linked({ c1 = 'open', c2 = 'open' } = {}) {
+  const ts = [topic('k1', 1, 'done'), topic('k2', 2, 'running'), topic('k3', 3, 'done'), topic('k5', 5, 'done')];
+  const p = {
+    key: 'p1', title: '专项', goal: '目标', status: '在做', status_reason: '', lead_topic_key: 'lead', started_at: NOW - 86400, topic_keys: ts.map((t) => t.key),
+    memory: [], library: [], updated_at: NOW, counts: { topics: 0, waiting: 0, running: 0 },
+    checklist: [
+      item('c1', { title: NAMES.c1, topic: 'k1', state: c1 }),
+      item('c2', { title: NAMES.c2, topic: 'k2', needs: ['c1'], state: c2 }),
+      item('c3', { title: NAMES.c3, topic: 'k3', needs: ['c2'] }),
+      item('c4', { title: NAMES.c4, needs: ['c2'], gap: '等压测出数' }),
+      item('c5', { title: NAMES.c5, topic: 'k5' }),
+      item('c6', { title: NAMES.c6, needs: ['c7'] }),
+      item('c7', { title: NAMES.c7, needs: ['c6'] }),  // 成环：不死循环
+    ],
+    actions: [action('a1', { title: '部署', items: ['c1', 'c2'], topics: ['k1', 'k2'] }), action('a2', { title: '收尾', items: ['c3', 'c4', 'c5'], topics: ['k3', 'k5'] })],
+  };
+  const snap = { topics: [...ts, { ...topic('lead', 0, 'done'), kind: 'lead' }], questions: [], projects: [p] };
+  return B.briefOf(p, snap, NOW);
+}
+const NO_IDS = /\b[ca]\d+\b/u;
+
+test('行内因果：前置齐没齐、挡住后面几项，一句人话；没有先后关系、都做完了的不写；在跑的话题前置没齐说“还没满足”', () => {
+  const b = linked();
+  assert.equal(K.hintOf(b, ['c2']), '在等「选池子」完成后可开始 · 挡住后面 2 项');
+  assert.equal(K.hintOf(b, ['c2'], true), '前置「选池子」还没满足 · 挡住后面 2 项');
+  assert.equal(K.hintOf(b, ['c3']), '在等「压测」完成后可开始');
+  assert.equal(K.hintOf(b, ['c1']), '做完将解锁「压测」');
+  assert.equal(K.hintOf(b, ['c5']), '');                                       // 没有先后关系：不硬写
+  assert.equal(K.hintOf(linked({ c1: 'done' }), ['c2']), '前置已齐 · 挡住后面 2 项');
+  assert.equal(K.hintOf(linked({ c1: 'done', c2: 'done' }), ['c2']), '');     // 做完了不再提醒
+  assert.equal(K.topicHint(b, 'k2', true), '前置「选池子」还没满足 · 挡住后面 2 项');
+  const [a1, a2] = b.actions;
+  assert.equal(K.actionHint(b, a1), '挡住后面 2 项');                          // 动作里的 c1→c2 不算，只算动作外的 c3、c4
+  assert.equal(K.actionHint(b, a2), '在等「压测」完成后可开始');
+  for (const h of [K.hintOf(b, ['c2']), K.topicHint(b, 'k2'), K.actionHint(b, a1), K.actionHint(b, a2)]) assert.doesNotMatch(h, NO_IDS);
+});
+
+test('上下游抽屉：话题看它交付的条目，上游前置 → 当前交付 → 下游解锁，再往前往后还有几项；关联话题带上；条目也能单看', () => {
+  const b = linked();
+  const f = K.flowOf(b, { topic: 'k2' });
+  assert.equal(f.topic?.key, 'k2');
+  assert.deepEqual(f.self.map((x) => x.name), ['压测']);
+  assert.deepEqual(f.up.map((x) => [x.name, x.word, x.topics.map((t) => t.number)]), [['选池子', '没满足', [1]]]);
+  assert.deepEqual(f.down.map((x) => x.name), ['上线', '值守接回']);
+  assert.deepEqual([f.upMore, f.downMore], [0, 0]);
+  assert.deepEqual(f.acts.map((a) => [a.title, a.word]), [['部署', '在做']]);
+  const g = K.flowOf(b, { item: 'c3' });
+  assert.deepEqual([g.item?.name, g.up.map((x) => x.name), g.upMore, g.down.length], ['上线', ['压测'], 1, 0]);   // 再往前还有 选池子
+  const lone = K.flowOf(b, { topic: 'nope' });
+  assert.deepEqual([lone.self.length, lone.up.length, lone.down.length], [0, 0, 0]);
+});
+
+test('竖向脉络：有先后的按深度一层一层（先做的在上），同层按动作先后；没先后的按动作归组放下面；成环不死循环；高亮整条主线', () => {
+  const b = linked();
+  const m = K.flowMap(b);
+  assert.equal(m.linked, true);
+  const at = (c) => m.layers.find((l) => l.ids.includes(c))?.depth;
+  assert.deepEqual(['c1', 'c2', 'c3', 'c4'].map(at), [0, 1, 2, 2]);
+  assert.deepEqual(m.layers.find((l) => l.depth === 2).ids.filter((c) => c === 'c3' || c === 'c4'), ['c3', 'c4']);  // 同层按动作、再按条目先后
+  assert.ok(at('c6') !== undefined && at('c7') !== undefined);  // 成环的两项照样排进来
+  assert.deepEqual(m.loose, [{ title: '收尾', ids: ['c5'] }]);
+  const ch = K.chainOf(b, 'c2');
+  assert.deepEqual([[...ch.up], [...ch.down].sort()], [['c1'], ['c3', 'c4']]);
+  assert.deepEqual(['c1', 'c2', 'c3', 'c4', 'c5'].map((c) => K.onChain(ch, c)), [true, true, true, true, false]);
+  assert.deepEqual(m.edges.filter((e) => K.edgeOnChain(ch, e)).map((e) => `${e.from}>${e.to}`).sort(), ['c1>c2', 'c2>c3', 'c2>c4']);
+  // 一条先后关系都没有：只按动作分组，不画线
+  const flat = build({ checklist: [item('c1', { title: '甲' }), item('c2', { title: '乙' })], actions: [action('a1', { title: '做事', items: ['c1', 'c2'] })] }, []);
+  const p = { key: 'p1', checklist: [item('c1', { title: '甲' }), item('c2', { title: '乙' })], actions: [action('a1', { title: '做事', items: ['c1', 'c2'] })], goal: '' };
+  const m2 = K.flowMap(B.briefOf(p, { topics: [], questions: [] }, NOW));
+  assert.deepEqual([m2.linked, m2.layers.length, m2.loose], [false, 0, [{ title: '做事', ids: ['c1', 'c2'] }]]);
+  assert.ok(flat);
+});
+
+test('负责人最近一句是干净的纯文本：去掉加粗星号、代码引号、标题和列表记号、链接；连字符下划线照旧', () => {
+  assert.equal(O.plainPreview('**结论：两项都需要放长。** 已核对配置为 **`Antigravity · gemini-4-neon · low`*…'), '结论：两项都需要放长。 已核对配置为 Antigravity · gemini-4-neon · low…');
+  assert.equal(O.plainPreview('## 进展\n- 部署 [llm-queue-gateway](https://x) 完成\n> 引用'), '进展 部署 llm-queue-gateway 完成 引用');
+  assert.equal(O.plainPreview('改 harness_bridge/__init__.py 和 a_b'), '改 harness_bridge/__init__.py 和 a_b');
+  assert.doesNotMatch(O.plainPreview('**a** *b* `c` ***d***'), /[*`]/u);
+});
+
+test('页面：进展有「列表 | 脉络」切换、默认列表；点 T 号和条目打开上下游抽屉（Esc、点外面关上，顶上「打开话题」）；右栏最近一句去 Markdown；脉络不再是横向拖动的大图', () => {
+  const page = readFileSync(join(CV, 'ProjectBriefOne.tsx'), 'utf8');
+  assert.match(page, /useState<'list' \| 'flow'>\('list'\)/u);
+  assert.match(page, />列表<\/button>[\s\S]*>脉络<\/button>/u);
+  assert.match(page, /<FlowView b=\{b\} picked=/u);
+  assert.match(page, /<FlowDrawer b=\{b\} focus=\{focus\} onPick=\{setFocus\} onClose=\{close\} \/>/u);
+  assert.match(page, /plainPreview\(reply\?\.body \? firstParagraph\(reply\.body\) : lead\.latest\)/u);
+  assert.match(page, /className="bo-why"/u);
+  const flow = readFileSync(join(CV, 'BriefFlow.tsx'), 'utf8');
+  assert.match(flow, /e\.key === 'Escape'/u);
+  assert.match(flow, /className="bf-scrim" onClick=\{onClose\}/u);
+  assert.match(flow, />打开话题<\/Link>/u);
+  assert.match(flow, /<h4>上游前置<\/h4>[\s\S]*<h4>当前交付<\/h4>[\s\S]*<h4>下游解锁<\/h4>/u);
+  assert.doesNotMatch(flow, /GBOX|graphOf|width=\{/u);
+  // 抽屉、脉络、行内灰字里给人看的字不拼条目 id（只用 name、title、T 号）
+  assert.doesNotMatch(flow, /\{(?:it|x|e)\.id\}<|>\{id\}</u);
 });

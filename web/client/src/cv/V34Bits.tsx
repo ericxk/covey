@@ -1,6 +1,6 @@
-import React, { useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarClock, Play, Send } from 'lucide-react';
+import { CalendarClock, MoreHorizontal, Play, Send } from 'lucide-react';
 import { toast } from 'sonner';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { OutboxRequest, OwnerSendDraft, RoomResponse, SnapshotProject, SnapshotTopic, TurnsResponse, TurnView } from '@shared/api.interface';
@@ -52,6 +52,68 @@ function useProjectSaid(key: string): ProjectSaid | null {
 
 const KIND_OP: Record<ProjectKind, OutboxRequest['kind']> = { finish: 'project_finish', stop: 'project_stop', again: 'reopen' };
 
+/** 专项的「收尾」「停止」「继续」能不能点、点了怎么办、回执写什么：一行按钮（ProjectOps）和标题栏的 ⋯ 菜单（ProjectMenu）共用这一份，
+ * 条件、停止前的确认、回执都只有一处 */
+interface ProjectOpsState {
+  mayFinish: boolean;
+  mayStop: boolean;
+  mayAgain: boolean;
+  /** 最后点的那一颗的回执，或这一页 10 分钟内在这个专项上点过的 */
+  said: { line: string; bad: boolean } | null;
+  busy: boolean;
+  /** 停止前在问“确认停止？” */
+  asking: boolean;
+  setAsking: (v: boolean) => void;
+  /** 办成了的那颗先收起来 */
+  shown: (k: ProjectKind) => boolean;
+  act: (k: ProjectKind) => Promise<OpResult>;
+}
+function useProjectOps(p: SnapshotProject, finishOnly: boolean | undefined, toastDone: boolean | undefined): ProjectOpsState {
+  const ops = useOps();
+  const recent: ProjectSaid | null = useProjectSaid(p.key);
+  const each: Record<ProjectKind, OutboxOp> = { finish: useOutboxOp(), stop: useOutboxOp(), again: useOutboxOp() };
+  const [asking, setAsking] = useState<boolean>(false);
+  const [last, setLast] = useState<ProjectKind | ''>('');
+  const mine: OutboxOp | null = last ? each[last] : null;
+  // 这一行自己点的在等或刚回来就写它；否则写这一页 10 分钟内在这个专项上点过的（停住条换成按钮行后接着写）
+  const said: { line: string; bad: boolean } | null = mine?.line
+    ? { line: mine.line, bad: mine.phase === 'failed' || mine.phase === 'unsent' }
+    : recent
+      ? { line: recent.line, bad: !recent.ok }
+      : null;
+  const act = async (k: ProjectKind): Promise<OpResult> => {
+    setAsking(false);
+    setLast(k);
+    // keep：停住条、专项卡办成后会换掉或离开，回执照样等到并记下
+    const r: OpResult = await each[k].run({ op_id: newOpId(), kind: KIND_OP[k], project_key: p.key, payload: {} }, true);
+    const line: string = opWords(r.phase, r.message);
+    putProjectSaid(p.key, { kind: k, line, ok: r.phase === 'done', at: Date.now() });
+    if (toastDone && r.phase === 'done') toast.success(line);
+    return r;
+  };
+  return {
+    mayFinish: canDo(ops, 'project_finish') && canFinish(p),
+    mayStop: !finishOnly && canDo(ops, 'project_stop') && canStop(p),
+    mayAgain: !finishOnly && p.status === '停住' && !isHalted(p),
+    said,
+    busy: each.finish.busy || each.stop.busy || each.again.busy,
+    asking,
+    setAsking,
+    // 办成了的那颗先收起来，等 Covey 推回新状态；点了别的（停了又继续）就回来
+    shown: (k: ProjectKind): boolean => (last ? !(last === k && each[k].phase === 'done') : !(recent?.kind === k && recent.ok)),
+    act,
+  };
+}
+
+/** 停止前问的那一句和两颗按钮 */
+const StopConfirm: React.FC<{ p: SnapshotProject; o: ProjectOpsState }> = ({ p, o }) => (
+  <span className="pj-confirm" role="group" aria-label="确认停止专项">
+    <span className="pj-cq">停止专项「{p.title}」？负责人和话题在跑的任务会被请停</span>
+    <button type="button" className="btn sm" disabled={o.busy} onClick={() => void o.act('stop')}>确认停止</button>
+    <button type="button" className="btn sm txt" onClick={() => o.setAsking(false)}>取消</button>
+  </span>
+);
+
 /** 专项的「收尾」「停止」（同飞书专项卡的停止专项、停住卡的收尾）：收尾叫负责人总结后结束（有在做、等你的话题，或目标检查表没满足时
  * Covey 照负责人的规矩拒绝，原样说为什么）；停止先问一句再停，免得误点。你自己停的专项另有「继续」（reopen，老操作，旧 Covey 也认），
  * 停完原地就能接着做。回执原地写最后点的那一个；toastDone：所在的卡办成后会离开看板（护栏停住的专项卡），回执另用 toast 说 */
@@ -62,65 +124,124 @@ export const ProjectOps: React.FC<{ p: SnapshotProject; finishOnly?: boolean; cl
   wrap,
   toastDone,
 }) => {
-  const ops = useOps();
-  const recent: ProjectSaid | null = useProjectSaid(p.key);
-  const each: Record<ProjectKind, OutboxOp> = { finish: useOutboxOp(), stop: useOutboxOp(), again: useOutboxOp() };
-  const [asking, setAsking] = useState<boolean>(false);
-  const [last, setLast] = useState<ProjectKind | ''>('');
-  const mayFinish: boolean = canDo(ops, 'project_finish') && canFinish(p);
-  const mayStop: boolean = !finishOnly && canDo(ops, 'project_stop') && canStop(p);
-  const mayAgain: boolean = !finishOnly && p.status === '停住' && !isHalted(p);
-  const mine: OutboxOp | null = last ? each[last] : null;
-  // 这一行自己点的在等或刚回来就写它；否则写这一页 10 分钟内在这个专项上点过的（停住条换成按钮行后接着写）
-  const said: { line: string; bad: boolean } | null = mine?.line
-    ? { line: mine.line, bad: mine.phase === 'failed' || mine.phase === 'unsent' }
-    : recent
-      ? { line: recent.line, bad: !recent.ok }
-      : null;
-  if (!mayFinish && !mayStop && !mayAgain && !said) return null;
-  const busy: boolean = each.finish.busy || each.stop.busy || each.again.busy;
-  // 办成了的那颗先收起来，等 Covey 推回新状态；点了别的（停了又继续）就回来
-  const shown = (k: ProjectKind): boolean => (last ? !(last === k && each[k].phase === 'done') : !(recent?.kind === k && recent.ok));
-  const act = async (k: ProjectKind): Promise<void> => {
-    setAsking(false);
-    setLast(k);
-    // keep：停住条、专项卡办成后会换掉或离开，回执照样等到并记下
-    const r: OpResult = await each[k].run({ op_id: newOpId(), kind: KIND_OP[k], project_key: p.key, payload: {} }, true);
-    const line: string = opWords(r.phase, r.message);
-    putProjectSaid(p.key, { kind: k, line, ok: r.phase === 'done', at: Date.now() });
-    if (toastDone && r.phase === 'done') toast.success(line);
-  };
+  const o: ProjectOpsState = useProjectOps(p, finishOnly, toastDone);
+  if (!o.mayFinish && !o.mayStop && !o.mayAgain && !o.said) return null;
   const body = (
     <span className={`pj-ops${className ? ` ${className}` : ''}`}>
-      {asking ? (
-        <span className="pj-confirm" role="group" aria-label="确认停止专项">
-          <span className="pj-cq">停止专项「{p.title}」？负责人和话题在跑的任务会被请停</span>
-          <button type="button" className="btn sm" disabled={busy} onClick={() => void act('stop')}>确认停止</button>
-          <button type="button" className="btn sm txt" onClick={() => setAsking(false)}>取消</button>
-        </span>
+      {o.asking ? (
+        <StopConfirm p={p} o={o} />
       ) : (
         <>
-          {mayAgain && shown('again') ? (
-            <button type="button" className="btn sm pri" disabled={busy} title="让专项接着做：负责人重新被叫醒" onClick={() => void act('again')}>
+          {o.mayAgain && o.shown('again') ? (
+            <button type="button" className="btn sm pri" disabled={o.busy} title="让专项接着做：负责人重新被叫醒" onClick={() => void o.act('again')}>
               <Play /> 继续
             </button>
           ) : null}
-          {mayFinish && shown('finish') ? (
-            <button type="button" className="btn sm" disabled={busy} title="叫负责人总结做完了什么、还有什么没做完，再结束这个专项" onClick={() => void act('finish')}>
+          {o.mayFinish && o.shown('finish') ? (
+            <button type="button" className="btn sm" disabled={o.busy} title="叫负责人总结做完了什么、还有什么没做完，再结束这个专项" onClick={() => void o.act('finish')}>
               收尾
             </button>
           ) : null}
-          {mayStop && shown('stop') ? (
-            <button type="button" className="btn sm txt" disabled={busy} title="停住这个专项，负责人和话题在跑的任务会被请停" onClick={() => setAsking(true)}>
+          {o.mayStop && o.shown('stop') ? (
+            <button type="button" className="btn sm txt" disabled={o.busy} title="停住这个专项，负责人和话题在跑的任务会被请停" onClick={() => o.setAsking(true)}>
               停止
             </button>
           ) : null}
         </>
       )}
-      {said ? <span className={`rc-said${said.bad ? ' bad' : ''}`} role={said.bad ? 'alert' : 'status'}>{said.line}</span> : null}
+      {o.said ? <span className={`rc-said${o.said.bad ? ' bad' : ''}`} role={o.said.bad ? 'alert' : 'status'}>{o.said.line}</span> : null}
     </span>
   );
   return wrap ? <div className="pj-opsbar">{body}</div> : body;
+};
+
+/** 专项页标题栏的 ⋯（主人 11-29 定：收尾、停止不再单独占一整行）：点开是个小菜单，里面就是 ProjectOps 那几颗（你自己停的专项还有继续），
+ * 能不能点、停止前的确认、回执都和它一样（同一个 useProjectOps）。点菜单外面、按 Esc 收起；菜单收着时办完的，回执另用 toast 说。
+ * 一颗都不能点、也没有回执时不画 ⋯ */
+export const ProjectMenu: React.FC<{ p: SnapshotProject }> = ({ p }) => {
+  const o: ProjectOpsState = useProjectOps(p, false, false);
+  const [open, setOpen] = useState<boolean>(false);
+  const box = useRef<HTMLSpanElement>(null);
+  const openNow = useRef<boolean>(false);
+  openNow.current = open;
+  const { setAsking } = o;
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = (): void => {
+      setOpen(false);
+      setAsking(false);
+    };
+    const onDown = (e: PointerEvent): void => {
+      if (box.current && !box.current.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') close();
+    };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open, setAsking]);
+  if (!o.mayFinish && !o.mayStop && !o.mayAgain && !o.said) return null;
+  const run = async (k: ProjectKind): Promise<void> => {
+    const r: OpResult = await o.act(k);
+    if (openNow.current) return;
+    const line: string = opWords(r.phase, r.message);
+    if (r.phase === 'done') toast.success(line);
+    else if (r.phase === 'timeout') toast(line);
+    else toast.error(line);
+  };
+  const items: number = Number(o.mayAgain && o.shown('again')) + Number(o.mayFinish && o.shown('finish')) + Number(o.mayStop && o.shown('stop'));
+  return (
+    <span className="pj-menu" ref={box}>
+      <button
+        type="button"
+        className={`pj-mbtn${open ? ' on' : ''}`}
+        aria-label="专项操作：收尾、停止"
+        title="收尾、停止"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => {
+          setOpen(!open);
+          setAsking(false);
+        }}
+      >
+        <MoreHorizontal />
+      </button>
+      {open ? (
+        <div className="pj-pop" role="menu" aria-label="专项操作">
+          {o.asking ? (
+            <StopConfirm p={p} o={o} />
+          ) : (
+            <>
+              {o.mayAgain && o.shown('again') ? (
+                <button type="button" role="menuitem" className="pj-mi" disabled={o.busy} onClick={() => void run('again')}>
+                  <b><Play /> 继续</b>
+                  <span>让专项接着做，负责人重新被叫醒</span>
+                </button>
+              ) : null}
+              {o.mayFinish && o.shown('finish') ? (
+                <button type="button" role="menuitem" className="pj-mi" disabled={o.busy} onClick={() => void run('finish')}>
+                  <b>收尾</b>
+                  <span>叫负责人总结做完了什么、还有什么没做完，再结束这个专项</span>
+                </button>
+              ) : null}
+              {o.mayStop && o.shown('stop') ? (
+                <button type="button" role="menuitem" className="pj-mi stop" disabled={o.busy} onClick={() => o.setAsking(true)}>
+                  <b>停止</b>
+                  <span>停住这个专项，负责人和话题在跑的任务会被请停（会再问一次）</span>
+                </button>
+              ) : null}
+              {!items && !o.said ? <span className="pj-mnone">现在没有能做的操作</span> : null}
+            </>
+          )}
+          {o.said ? <span className={`rc-said pj-msaid${o.said.bad ? ' bad' : ''}`} role={o.said.bad ? 'alert' : 'status'}>{o.said.line}</span> : null}
+        </div>
+      ) : null}
+    </span>
+  );
 };
 
 /* 页面上取消办好的定时回看（内存，这一页）：Covey 回执前已推了新数据，但页面的快照下一次取到才换；这之前不画它，免得“取消了”还挂着 */
