@@ -65,7 +65,8 @@ EXTRA = {"assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/", 
          "schedules": "/schedules", "schedule_form": "/schedules",
          "session": "/butler", "leadsession": f"/projects/{PID}/chat",
          # The rest of the page's routes, for --against (a change of styles reaches every page): 专项一览, 搜索, 新话题, 话题.
-         "projects": "/projects", "search": "/search", "new": "/new", "topics": "/topics"}  # Shot only when named.
+         "projects": "/projects", "search": "/search", "new": "/new", "topics": "/topics",
+         "settings": "/settings"}  # Shot only when named. 设置 itself: a list on a phone (U27), its first tab on a computer.
 FOCUS = {"tidy": ".td-panel", "rail": ".br-del", "usage_table": ".us-table"}  # What of the page is shot (scrolled to).
 # Done on the page before it is shot: 账号与额度 opens the gateway's pool (folded by default) to show its rows under the averages.
 PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }",
@@ -561,7 +562,14 @@ def shoot(base, cookie, out, browser, pages, variants=False):
 
 # 网页稳定性检查（--stability）：每页首屏允许的布局位移。超过 0.1 人就看得出“跳了一下”（web.dev 的 CLS 好坏线）
 MAX_SHIFT = 0.1
-STABLE_PAGES = {**PAGES, "running": "/topics/" + "8" * 32}
+STABLE_PAGES = {**PAGES, "running": "/topics/" + "8" * 32,
+                # Every other route (U27): 话题 as a page, 设置 (a list on a phone) and its pages, 专项一览, 搜索, 新话题, 周期任务
+                "topics": "/topics", "settings": "/settings", "config": "/settings/config", "usage": "/settings/usage?r=7",
+                "projects": "/projects", "search": "/search", "new": "/new", "schedules": "/schedules"}
+# The demo data those pages read, pushed as for --pages (设置's item, 周期任务, 用量).
+STABLE_DATA = ("assist", "schedules", "usage")
+# A phone's first-level pages: its navigation is only the tab bar at the bottom (U27), so each of them shows it.
+PHONE_FIRST = ("board", "hall", "projects", "topics", "settings")
 # 页面一载入就记布局位移（PerformanceObserver 的 layout-shift，最近有过输入的不算）
 SHIFTS = """(() => { window.__shifts = []; try { new PerformanceObserver((list) => { for (const e of list.getEntries())
     if (!e.hadRecentInput) window.__shifts.push({ v: e.value, n: (e.sources || []).map((s) => s.node && s.node.className
@@ -598,8 +606,9 @@ def stability_problems(looks):
                     bad.append(f"phone {name}: 话题页还画着底部标签栏")
                 if look and (look["input_px"] or 0) < 16:
                     bad.append(f"phone {name}: 输入框 {look['input_px']}px，小于 16px（iOS 聚焦会放大整页）")
-            if pages.get("board") and not pages["board"]["tabs"]:
-                bad.append("phone board: 看板没有底部标签栏")
+            for name in PHONE_FIRST:
+                if pages.get(name) and not pages[name]["tabs"]:
+                    bad.append(f"phone {name}: 一级页没有底部标签栏")
             if any(look["touch_action"] != "pan-x pan-y" for look in pages.values()):
                 bad.append(f"phone: html 的 touch-action 不是 pan-x pan-y（{[look['touch_action'] for look in pages.values()]}）")
     return bad
@@ -866,6 +875,8 @@ def main(argv=None):
             now = time.time()
             demo_state(state, now)
             pages = [name for name in args.pages.split(",") if name]
+            if args.stability:
+                pages = [*pages, *STABLE_DATA]
             extra = demo_assist(state, now) if any(name in EXTRA for name in pages) else ()
             if "rail" in pages:
                 demo_rail(state, now)

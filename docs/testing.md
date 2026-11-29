@@ -154,7 +154,7 @@ python3 -B scripts/web_shots.py --out /absolute/shots --install                 
 
 ### 网页稳定性检查
 
-`scripts/web_shots.py --stability` 不截图，用同一套自托管网页和演示数据量“页面跑不跑”：电脑和手机上看板、专项、大厅、等你的话题、在做的话题各打开一次，量首屏 4 秒里的布局位移，再看几条规矩。有一条不对就列出来、退出码 1，量到的数写在 `--out` 下的 `stability.json`：
+`scripts/web_shots.py --stability` 不截图，用同一套自托管网页和演示数据量“页面跑不跑”：电脑和手机上把每个路由各打开一次（看板、专项、大厅、等你的话题、在做的话题、话题列表、设置和它的模型、用量两页、专项一览、搜索、新话题、周期任务；`STABLE_PAGES`），量首屏 4 秒里的布局位移，再看几条规矩。有一条不对就列出来、退出码 1，量到的数写在 `--out` 下的 `stability.json`：
 
 ```bash
 /absolute/venv/bin/python -B scripts/web_shots.py --build /absolute/covey-web --out /absolute/check --stability [--browser /absolute/headless_shell]
@@ -162,7 +162,7 @@ python3 -B scripts/web_shots.py --out /absolute/shots --install                 
 
 - 每页首屏的布局位移（CLS）不超过 `MAX_SHIFT`（0.1，超过人就看得出“跳了一下”）；
 - 整页不能上下滚、不横向溢出（工作台自己管滚动）；电脑各页标题在同一高度（[UI 规范](ui.md#13-拍板记录) U25）；
-- 手机上：看板有底部标签栏、话题页没有（U24），话题页输入框至少 16px（iOS 对更小的字聚焦时整页放大），`viewport` 禁缩放、`html` 的 `touch-action` 只留滑动。
+- 手机上：一级页（看板、大厅、专项、话题、设置；`PHONE_FIRST`）都有底部标签栏（U27）、话题页没有（U24），话题页输入框至少 16px（iOS 对更小的字聚焦时整页放大），`viewport` 禁缩放、`html` 的 `touch-action` 只留滑动。
 
 改了网页的样子或外壳（`web/client/src/cv/` 的页面、`Shell.tsx`、`feel.css`、入口 HTML）时，截图验收前跑一次；规则本身的单测在 `tests/test_web_stability.py`。
 

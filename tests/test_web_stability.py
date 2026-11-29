@@ -20,7 +20,8 @@ def look(**over):
 
 def steady():
     return {"desktop": {"board": look(), "hall": look(), "topic": look(input_px=13.0)},
-            "phone": {"board": look(title_y=None, tabs=True), "topic": look(title_y=None), "running": look(title_y=None)}}
+            "phone": {"board": look(title_y=None, tabs=True), "topic": look(title_y=None), "running": look(title_y=None),
+                      "topics": look(title_y=None, tabs=True), "settings": look(title_y=None, tabs=True)}}
 
 
 class StabilityRulesTest(unittest.TestCase):
@@ -49,10 +50,15 @@ class StabilityRulesTest(unittest.TestCase):
             problems = web_shots.stability_problems(looks)
             self.assertTrue(problems and words in problems[0], (change, problems))
 
-    def test_the_phone_board_keeps_its_tab_bar(self):
-        looks = steady()
-        looks["phone"]["board"]["tabs"] = False
-        self.assertEqual(web_shots.stability_problems(looks), ["phone board: 看板没有底部标签栏"])
+    def test_a_phone_first_level_page_keeps_its_tab_bar(self):
+        for name in ("board", "topics", "settings"):
+            looks = steady()
+            looks["phone"][name] = look(title_y=None, tabs=False)
+            self.assertEqual(web_shots.stability_problems(looks), [f"phone {name}: 一级页没有底部标签栏"])
+
+    def test_every_route_of_the_page_is_measured(self):
+        self.assertTrue({"topics", "settings", "projects", "search", "new", "schedules"} <= set(web_shots.STABLE_PAGES))
+        self.assertTrue(set(web_shots.PHONE_FIRST) <= set(web_shots.STABLE_PAGES))
 
 
 class RouteSpy:

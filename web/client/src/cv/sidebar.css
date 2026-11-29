@@ -1,5 +1,5 @@
 /* 侧栏层次：入口和专项先被看见，话题供扫读，编号与计数退后一层。
-   限定在侧栏里，手机抽屉和桌面共用，正文与对话字号不受影响。 */
+   限定在侧栏里（只在电脑上画，手机的导航在底部标签栏），正文与对话字号不受影响。 */
 .cv .a-side {
   .brand .name { font-size:16px; font-weight:600; letter-spacing:-.025em; }
   .search { font-size:12px; }

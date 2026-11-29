@@ -110,7 +110,7 @@
 @keyframes nb-sweep{from{transform:translateX(-100%)}to{transform:translateX(260%)}}
 @keyframes nb-slidein{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
 
-/* 768–1023px：右栏挪到主栏下面（由 Board 渲染进 .nb-mrail），侧栏收进抽屉 */
+/* 768–1023px：右栏挪到主栏下面（由 Board 渲染进 .nb-mrail）；这个宽度走手机布局，没有侧栏 */
 @media (max-width:1023px){
   .cv .nb-scroll{padding:14px 16px 24px}
   .cv .nb-mrail{display:grid;grid-template-columns:1fr 1fr;gap:12px}

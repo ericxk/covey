@@ -1,4 +1,4 @@
-/* 两侧栏拖动调宽（T741，PaneHandle.tsx、panes.ts）。只在电脑上（.cv 没有 .m）；收起的侧栏（.mini）和手机的抽屉不管。
+/* 两侧栏拖动调宽（T741，PaneHandle.tsx、panes.ts）。只在电脑上（.cv 没有 .m，手机不画侧栏）；收起的侧栏（.mini）不管。
    宽度来自 <html> 上的 --pane-*（拖过才有），没有就是原来的默认；再按视口宽兜一个上限，窗口变窄时中间区不被挤没 */
 .cv:not(.m) .side:not(.mini){width:clamp(200px,var(--pane-side,248px),28vw)}
 .cv:not(.m) .a-rail{width:clamp(240px,var(--pane-topic-rail,300px),32vw)}
