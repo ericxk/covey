@@ -761,8 +761,9 @@ class Ops:
     def project_stop(self, state, chat, row, payload) -> str:
         """停止 of a project from the page: what 停止专项 on its 专项卡 does to one that is on (``ACTIVE``: app/project_clicks.py
         stop_project) and what 停 on its pause card does to one a guard paused and put to the owner (``project_loop.answer_pause``):
-        停住 as the owner's stop, the lead's and the member topics' queued and running tasks asked to stop (stop source ``web``, the
-        owner's own). Any other state, or the pause card's choice made already, says why and does nothing."""
+        停住 as the owner's stop, the lead's and the member topics' queued and running tasks asked to stop (stop source ``project``,
+        the owner's own, as on the card: his 继续 lets the lead hand them work again, app/project_tools.py owner_held). Any other
+        state, or the pause card's choice made already, says why and does nothing."""
         record = self.owned_project(state, chat, row, "停止")
         pid, name = str(record["id"]), str(record.get("name") or "专项")[:30]
         ask = record.get("pause_ask") if isinstance(record.get("pause_ask"), dict) else None
@@ -781,7 +782,7 @@ class Ops:
         try:
             app, ctx = self.topic(state, chat, lead)
             stopped = project_clicks.stop_tasks(app.controls, ctx, [lead, *(record.get("threads") or ())], chat,
-                                                PREFIX + str(row.get("op_id") or ""), by="web")
+                                                PREFIX + str(row.get("op_id") or ""), by="project")
         except ValueError:  # No lead topic to stop from (gone): the project is 停住 all the same.
             pass
         return f"已停住专项「{name}」，已请 {stopped} 个任务停下（在跑的命令可能要过一会儿才停）。要继续，点「继续」"

@@ -6,9 +6,11 @@ app/butler_env.py describes them; app/butler_tools.py puts them with the butler'
   functions (app/butler_topics.py topic_start, topic_send: a call from a lead's job opens or feeds a member topic, ``lead_of``).
   A project has no limit on the member topics working at once (deploys that would clash queue instead). Work for a topic
   whose model's gateway quota is spent until its reset is not sent: the lead hears when it is back and to switch first
-  (``spent_quota``, core/quota_hold.py).
+  (``spent_quota``, core/quota_hold.py). Nor is work for a topic whose latest task the owner stopped himself, unless he has
+  let it go on since (``owner_held``, T990): the lead asks him first; the butler's hand-on of his words is not held.
 - ``project_topic_stop`` stops one member topic for the owner (its tasks, and the question it waits on, which is cancelled
-  with the reason ``lead_stop``); the topic stays in the project's list and counts as ended.
+  with the reason ``lead_stop``, and the automatic retries it had waiting: ``stop_topic``); the topic stays in the project's
+  list and counts as ended.
 - ``project_ask`` (WAVE12 C4): what the owner is to decide, as a question card under every style. The questions are written
   into the lead turn's own checkpoint (core/jobs.py checkpoint_file, under its lock) with ``origin`` ``project_ask``: at the
   turn's end app/runs.py makes the card of them as of any turn's checkpoint (the 等你 count, the web page, T889's node budget),
@@ -68,7 +70,7 @@ from covey.core import turn_source
 from covey.core import project_checklist as checklist
 from covey.core import project_proposals as proposals
 from covey.core.checkpoint import read_checkpoint
-from covey.core.jobs import checkpoint_file, find_job_record, upsert_job_record
+from covey.core.jobs import checkpoint_file, find_job_record, stopped_by_owner, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_private_text
 from covey.core.store import directory_store
@@ -329,6 +331,9 @@ def project_topic_send(env, request):
     if isinstance(found, str):
         return reply(False, found)
     topic = found[1].topic_id
+    held, stopped = owner_held(env, request, record, topic, chat)
+    if held:
+        return reply(False, held, refused="owner_stopped")
     spent = spent_quota(env, topic, found[2])
     if spent:
         return reply(False, spent)
@@ -350,9 +355,54 @@ def project_topic_send(env, request):
     if answer.get("ok"):
         answer = {**answer, "text": answer["text"] + hang(env, pid, topic, request, place)
                   + files_left(env, request, "带上 attachments 再给它加一次话")
-                  + used_note(env, pid, record, row, topic, request)}
+                  + used_note(env, pid, record, row, topic, request)
+                  + (OWNER_LET_GO if stopped is not None else "")}
         acted(env, pid, request, "send")
     return answer
+
+
+# T990: the owner stopped a topic himself, and its lead handed it the next turn as if nothing had happened (AgentDock keeps a
+# stop of the user's apart, and its main session never starts such a one again).
+OWNER_STOPPED = ("没有发给 {label}：它最近的任务（#{job}）是主人亲手停的，负责人不能自己叫醒它。要它接着做，先用 project_ask 问主人"
+                 "（写明为什么要接着做、接着做什么）；主人答了以后，在他的回答续接的那一轮里再用 project_topic_send。")
+OWNER_LET_GO = " 它最近的任务是主人亲手停的，这次是按主人的话接着做；回复里说清是哪句话让它接着做的。"
+
+
+def owner_in(state, job_key) -> bool:
+    """Whether the owner is in the lead's turn ``job_key``: its words are his (core/turn_source.py ``level``: his message in
+    the lead's topic or on the web page, the butler's project_send of his message, the continuation of his answer to the
+    lead's question), or his words went into it (app/project_loop.py ``present``: his supplement to a wake-up, a wake-up
+    of his own start)."""
+    from covey.app import project_loop
+
+    job = find_job_record(Path(state), str(job_key or "")) or {}
+    return bool(job) and (turn_source.level(job) == turn_source.LEVEL_OWNER or project_loop.present(state, job))
+
+
+def stopped_at(job) -> float:
+    """When the owner stopped the task of record ``job``: his request to stop it, else its end."""
+    from covey.core.board_read import ended_at
+    from covey.core.state import epoch_seconds
+
+    return epoch_seconds(job.get("cancel_requested_at")) or ended_at(job)
+
+
+def owner_held(env, request, record, topic, chat) -> tuple:
+    """(why the lead may not hand ``topic`` work now, the record of the task the owner stopped): its latest task was stopped
+    by the owner himself (core/jobs.py stopped_by_owner) and he has not let it go on since. He has when the lead's turn is
+    one he is in (``owner_in``), or when his stop was the whole project's (停止专项 on its card or page, ``by`` project) and he
+    spoke to the project after it (``owner_lead_at``: his 继续, his turn). ('', None) when the owner stopped none of it;
+    ('', its record) when he let it go on."""
+    state = Path(env.state_dir)
+    stopped = stopped_by_owner(topic_job_records(state, topic, chat_id=chat))
+    if stopped is None:
+        return "", None
+    if owner_in(state, request.job_key):
+        return "", stopped
+    if stopped.get("cancel_requested_by") == "project" and float(record.get("owner_lead_at") or 0) > stopped_at(stopped):
+        return "", stopped
+    label = topic_label(state, topic) or topic[:8]
+    return OWNER_STOPPED.format(label=label, job=stopped.get("job_id") or "?"), stopped
 
 
 def files_left(env, request, how) -> str:
@@ -405,12 +455,13 @@ STOP_NOTE = "负责人按主人的意思停了这个话题"
 
 
 def stop_topic(env, app, ctx, chat, request, *, by, reason, note) -> tuple:
-    """(tasks asked to stop, questions or waiting turns put away, launch cards closed) of stopping the topic of ``ctx`` for the owner: its queued and running tasks
+    """(tasks asked to stop, questions or waiting turns put away, launch cards closed, wake-ups to come taken back) of stopping
+    the topic of ``ctx`` for the owner: its queued and running tasks
     (app/project_clicks.py ``stop_tasks``, forwarded to the task runner as a stop on the card is, ``by`` who stopped them:
     core/jobs.py STOP_SOURCES), then the question it waits on and its waiting turn, as a switch of configuration voids them
     (app/binding.py ``retire_open_questions``, here ``cancelled`` for ``reason`` with ``note`` and the call's ``why``), then
-    its launch cards not started yet. A project's lead (``project_topic_stop``) and the butler (app/butler_tools.py
-    topic_stop) stop a topic so. No lock is held across a call."""
+    its launch cards not started yet, then what would wake it later (``put_off``). A project's lead (``project_topic_stop``)
+    and the butler (app/butler_tools.py topic_stop) stop a topic so. No lock is held across a call."""
     from covey.app import binding, project_clicks
     from covey.app.launch import close_open_launches
     from covey.core.store import directory_store
@@ -426,7 +477,27 @@ def stop_topic(env, app, ctx, chat, request, *, by, reason, note) -> tuple:
     retired = max(asks, waiting)
     binding.retire_open_questions(env.topics, app, ctx, chat, reason=reason, job_status="cancelled", by=by,
                                   message=note + (f"：{why}" if why else ""))
-    return stopped, retired, close_open_launches(ctx, chat, getattr(env, "messenger", None), note)
+    return stopped, retired, close_open_launches(ctx, chat, getattr(env, "messenger", None), note), put_off(env, app, ctx, chat)
+
+
+def put_off(env, app, ctx, chat) -> int:
+    """What would wake the topic of ``ctx`` later, taken back as its stop means (T990: with nothing running, a stop left them and
+    the topic went on when they came): its automatic retries waiting (app/auto_retry.py ``cancel``, ``stopped``) and its
+    到点回来看 (app/revisits.py ``drop``); how many. Never raises."""
+    from covey.app import auto_retry, revisits
+
+    topic, log = ctx.topic_id, getattr(getattr(env, "runtime", None), "log", None)
+    count = 0
+    try:
+        apps = getattr(getattr(env, "topics", None), "apps", None) or {}
+        for job in topic_job_records(Path(ctx.state_dir), topic, chat_id=chat):
+            if auto_retry.pending(job):
+                count += bool(auto_retry.cancel(apps.get(job.get("backend")) or app, ctx, job, "stopped"))
+        count += bool(revisits.drop(ctx.state_dir, topic, "the topic was stopped", log))
+    except Exception as exc:  # noqa: BLE001 - the stop itself is done; the retry's own checks and the revisit's stay
+        if log is not None:
+            log(f"stop of topic={topic[-8:]}: wake-ups not taken back: {type(exc).__name__}")
+    return count
 
 
 def project_topic_stop(env, request):
@@ -444,11 +515,12 @@ def project_topic_stop(env, request):
     label = topic_label(Path(env.state_dir), topic) or topic[:8]
     if topic not in (record.get("threads") or ()):
         return reply(False, f"{label} 不是这个专项的话题，不能从这里停它。")
-    stopped, retired, launches = stop_topic(env, app, ctx, chat, request, by="lead", reason="lead_stop", note=STOP_NOTE)
+    stopped, retired, launches, later = stop_topic(env, app, ctx, chat, request, by="lead", reason="lead_stop", note=STOP_NOTE)
     acted(env, pid, request, "stop")
-    cards = f"，没开工的启动卡收掉 {launches} 张" if launches else ""
+    cards = (f"，没开工的启动卡收掉 {launches} 张" if launches else "") + (f"，排着的自动重试取消 {later} 个" if later else "")
     return reply(True, f"已停掉 {label}：请 {stopped} 个任务停下（在跑的命令可能要过一会儿才停），等主人回答的问题已收掉{cards}；"
-                 "它仍记在专项里、算结束。要接着做，用 project_topic_send。", stopped=stopped, retired=retired, launches=launches, topic_id=topic)
+                 "它仍记在专项里、算结束。要接着做，用 project_topic_send。", stopped=stopped, retired=retired, launches=launches,
+                 later=later, topic_id=topic)
 
 
 def project_note(env, request):

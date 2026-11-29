@@ -250,6 +250,34 @@ class FlowTest(RevisitCase):
         self.assertEqual(self.record(), {})
         self.assertIn("the owner moved on past its time", "\n".join(self.logs))
 
+    def test_a_turn_the_owner_stopped_himself_takes_the_revisit_away_and_none_fires(self):
+        """T990: the owner stopped the topic's next turn on its card, and the revisit set before woke the topic at its time all
+        the same. A stop of someone else's (the Bridge's own, a guard's) leaves it."""
+        self.end(self.first, revisit={"minutes": 5, "look": "看 CI"})
+        turn = self.owner_turn()
+        upsert_job_record(self.state, job_key(turn.message_id, turn.job_id), cancel_requested_by="guard")
+        self.end(turn, status="cancelled")
+        self.assertEqual(self.record()["state"], records.PENDING)
+        turn = self.owner_turn()
+        upsert_job_record(self.state, job_key(turn.message_id, turn.job_id), cancel_requested_by="card")
+        self.end(turn, status="cancelled")
+        self.assertEqual(self.record(), {})
+        self.assertIn("the owner stopped the topic", "\n".join(self.logs))
+        self.tick(after=6 * MINUTE)
+        self.assertTrue(self.app.runtime.jobs.queue.empty())
+
+    def test_a_stop_whose_end_no_bridge_saw_keeps_the_revisit_from_firing(self):
+        self.end(self.first, revisit={"minutes": 5})
+        turn = self.owner_turn()
+        now = time.time()
+        upsert_job_record(self.state, job_key(turn.message_id, turn.job_id), status="cancelled", cancel_requested_by="web",
+                          timings={"backend_requested": now - 5, "execution_finished": now})
+        self.app.runtime.unregister_reply_job(turn)  # after_runner never ran for it.
+        self.assertEqual(self.record()["state"], records.PENDING)
+        self.tick(after=6 * MINUTE)
+        self.assertTrue(self.app.runtime.jobs.queue.empty())
+        self.assertEqual(self.record(), {})
+
     def test_a_revisit_that_is_not_due_stays_when_the_owner_moves_on_and_a_new_one_replaces_an_overdue_one(self):
         self.end(self.first, revisit={"minutes": 30, "look": "看训练"})
         self.end(self.owner_turn())

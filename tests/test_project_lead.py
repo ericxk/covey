@@ -853,6 +853,86 @@ class SendToolsTest(ToolsCase):
         self.assertTrue(answer["ok"], answer)
         self.assertEqual(self.job("q2").user_text, "接着做")
 
+    def stopped(self, by="card", **fields):
+        """A topic the lead opened whose latest task (one the lead handed it) ended stopped ``by``: its label and topic id."""
+        self.opens = getattr(self, "opens", 0) + 1
+        request = f"open{self.opens}"
+        data = self.tool("project_topic_start", request_id=request, title=f"导出 {self.opens}", prompt="导出账单",
+                         workspace="project", readonly=True, why="x")["data"]
+        job = self.job(request)
+        self.app.runtime.unregister_reply_job(job)
+        write_job(self.state, job.message_id, status="cancelled", cancel_requested_by=by, execution_status="cancelled",
+                  timings={"backend_requested": time.time() - 30}, **fields)
+        return data
+
+    def lead_turn(self, key, message_id, **fields):
+        """Another turn of the lead's: ``key`` its job key, ``message_id`` its message."""
+        write_job(self.state, key, topic_id=LEAD, chat_id=CHAT, job_id=2, status="running", message_id=message_id,
+                  user_text="接着做", **fields)
+
+    def test_a_topic_the_owner_stopped_himself_gets_no_work_from_the_lead_on_its_own(self):
+        """T990 (from AgentDock: a stop of the user's stays one): the owner stopped a member's task on its card, and the lead's
+        next wake-up handed the topic its next turn all the same. Now the lead is refused and told to ask him first."""
+        data = self.stopped()
+        answer = self.tool("project_topic_send", request_id="s1", thread=data["label"], text="接着做")
+        self.assertFalse(answer["ok"], answer)
+        self.assertEqual(answer["data"]["refused"], "owner_stopped")
+        self.assertIn("是主人亲手停的，负责人不能自己叫醒它", answer["text"])
+        self.assertIn("先用 project_ask 问主人", answer["text"])
+        self.assertIsNone(self.job("s1"))
+        self.assertNotIn("send", [what for row in self.reload().get("acted") or () for what in row.get("whats") or ()])
+        for by in ("word", "web", "recall"):  # His stop word to the butler, his stop on the page, his recall.
+            data = self.stopped(by)
+            self.assertFalse(self.tool("project_topic_send", thread=data["label"], text="接着做")["ok"], by)
+
+    def test_a_stop_of_the_leads_own_or_the_guards_does_not_hold_it(self):
+        for by in ("lead", "guard"):
+            data = self.stopped(by)
+            answer = self.tool("project_topic_send", request_id=f"s-{by}", thread=data["label"], text="接着做")
+            self.assertTrue(answer["ok"], answer)
+            self.assertNotIn("主人亲手停的", answer["text"])
+
+    def test_the_lead_hands_it_on_in_a_turn_the_owner_is_in(self):
+        """His message in the lead's topic, the butler's project_send of his words, his answer to the lead's question: the
+        lead goes on with the topic he stopped, and hears it was his stop."""
+        from covey.core import turn_source
+
+        turns = {"lead-own": ("om_owner_says", {}),
+                 "lead-relay": ("relay-1", {"turn_source": turn_source.stamp(
+                     turn_source.RELAY, asserted_by=turn_source.PARTY_OWNER, origin={"message_id": "om_top"}, via="butler")}),
+                 "lead-answer": ("answer-1", {"turn_source": turn_source.stamp(turn_source.ANSWER, origin={"question": "tok"})})}
+        for key, (message_id, fields) in turns.items():
+            data = self.stopped()
+            self.lead_turn(key, message_id, **fields)
+            answer = self.tool("project_topic_send", job=key, request_id=f"s-{key}", thread=data["label"], text="接着做")
+            self.assertTrue(answer["ok"], (key, answer))
+            self.assertIn(project_tools.OWNER_LET_GO.strip(), answer["text"])
+        # A relay that does not carry his message, a lead's wake-up: the lead's own.
+        data = self.stopped()
+        self.lead_turn("lead-wake", "relay-2", turn_source=turn_source.stamp(turn_source.RELAY, via="butler"))
+        self.assertFalse(self.tool("project_topic_send", job="lead-wake", thread=data["label"], text="接着做")["ok"])
+
+    def test_after_the_owner_stopped_the_whole_project_his_continue_lets_the_lead_go_on(self):
+        """停止专项 (its card, its page: ``by`` project) stops every member; his 继续 (or any word of his to the project after it,
+        ``owner_lead_at``) is his say for them. Before it, and for a stop of one topic, it is not."""
+        data = self.stopped("project")
+        projects.update(self.state, PID, lambda record: record.update(owner_lead_at=time.time() - 3600))
+        self.assertFalse(self.tool("project_topic_send", thread=data["label"], text="接着做")["ok"])
+        projects.update(self.state, PID, lambda record: record.update(owner_lead_at=time.time() + 5))
+        self.assertTrue(self.tool("project_topic_send", thread=data["label"], text="接着做")["ok"])
+        data = self.stopped("card")
+        self.assertFalse(self.tool("project_topic_send", thread=data["label"], text="接着做")["ok"])
+
+    def test_an_ordinary_topic_the_owner_stopped_is_not_taken_in(self):
+        self.opened()
+        other = self.ordinary("om_other", 77)
+        write_job(self.state, "om_other-k", topic_id=other, chat_id=CHAT, job_id=50, status="cancelled", message_id="om_other",
+                  cancel_requested_by="card", execution_status="cancelled", timings={"backend_requested": time.time() - 30})
+        answer = self.tool("project_topic_send", request_id="s77", thread="T77", text="顺便看下这个")
+        self.assertFalse(answer["ok"], answer)
+        self.assertIn("主人亲手停的", answer["text"])
+        self.assertIsNone(projects.topic_project(self.state, other))
+
     def test_another_projects_topic_a_topic_taken_out_and_the_lead_are_refused(self):
         self.opened()
         other = self.ordinary("om_other", 77, project={"id": "0" * 12, "role": "thread"})

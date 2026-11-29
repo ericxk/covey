@@ -52,7 +52,7 @@ class ProjectStopTest(V34Case):
         self.assertIn("已停住专项「迁移账单」，已请 1 个任务停下", ack["message"])
         record = self.reload()
         self.assertEqual((record["state"], record["state_reason"]), (projects.PAUSED, projects.OWNER_STOP))
-        self.assertEqual([(a["job_id"], a["by"]) for a in self.app.stopped], [("4", "web")])  # The owner's own stop: 已停止.
+        self.assertEqual([(a["job_id"], a["by"]) for a in self.app.stopped], [("4", "project")])  # 停止专项 as on its card, the owner's.
 
     def test_stop_answers_the_pause_put_to_the_owner(self):
         projects.update(self.state, PID, lambda r: r.update(state=projects.PAUSED, state_reason="tokens", tokens_used=900,

@@ -186,7 +186,7 @@ Bridge 进程 ── app/butler_tools.py：pending → claim → 核对 job_key 
 | `topic_fork` | topic*、title*、prompt*、attachments、message、memory | 从已有话题分叉 |
 | `question_answer` | topic*、answers* | 替主人答选择题 |
 | `topic_priority` | topic*、remove | 看板本组内提前，或撤下（任务照跑） |
-| `topic_stop` | topic*、why | 真停掉一个普通话题：排队和在跑的任务停下，等你回答的问题和没开工的启动卡收掉；话题还在，在里面说一句就接着做。专项的话题不停，回一句交给负责人 |
+| `topic_stop` | topic*、why | 真停掉一个普通话题：排队和在跑的任务停下，等你回答的问题和没开工的启动卡收掉，排着的自动重试和到点回来看取消；话题还在，在里面说一句就接着做。专项的话题不停，回一句交给负责人 |
 | `memory_save` | text*、kind*、scope*、quote*、project、topic、title、why | 记一条记忆：`kind` 是 rule 规矩、note 资料（没有决定：管家记的决定没有提问话题，谁都带不到），`scope` 是 global、project、topic；`quote` 是主人这一轮原话里的一段，核对不到不记，让管家照原话重记；规矩记全局要原话明说“所有、以后都、处处”，没明说的进待审核；记全局时跨一切场景每一轮都照做的记规矩，只在某类事、某个对象上照做的记资料。不再有 `repos` 参数（旧会话带了照收，条目的 `repos` 只留给旧数据和检索） |
 | `memory_revise` | key*、action*、text、title、quote | 改一条记忆：update、supersede、retire；改、替代、收起你定的规矩要带 `quote`（你这一轮的原话，核对同 `memory_save`），核对不到不改 |
 | `memory_search` | query*、limit | 查记忆 |

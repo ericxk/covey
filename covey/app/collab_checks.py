@@ -12,7 +12,7 @@ sends nothing (app/collab_flow.py writes what it decided, outside any lock it to
   neither, another project only when the owner named it himself).
 - ``receiver_now``: the helper as it is now: ``BUSY`` (a task queued or running: the ask waits, a supplement never
   takes it), ``IDLE`` (it may be asked), or why it is not taken (it waits for the owner's answer, it never started, the
-  owner stopped it).
+  owner stopped its latest task: core/jobs.py stopped_by_owner, the one reading a project's lead is held to as well).
 """
 from __future__ import annotations
 
@@ -21,8 +21,7 @@ from pathlib import Path
 
 from covey.core import butler, collab, projects, turn_source
 from covey.core.harness import backend_capabilities
-from covey.core.jobs import never_started, topic_job_records
-from covey.core.look import owner_stopped
+from covey.core.jobs import never_started, stopped_by_owner, topic_job_records
 from covey.core.state import read_object
 from covey.core.statuses import ENDED, RUNNING
 from covey.core.topics import label_title, retired_topic, topic_file, topic_label
@@ -193,8 +192,9 @@ def ran(records) -> list:
 
 def receiver_now(runtime, state, chat, topic) -> str:
     """The helper ``topic`` now: BUSY (a task of it is queued or running, here or in a task runner), IDLE, or why it is
-    not taken (it waits for the owner's answer, it never started, the owner stopped its last task). A task of 协作's
-    own (a source with no owner's words) neither waits for him nor was stopped by him: it does not count."""
+    not taken (it waits for the owner's answer, it never started, the owner stopped its latest task). A topic with no task
+    of the owner's words (协作's own, a hand-on's) never started for him; which task the owner stopped is
+    core/jobs.py stopped_by_owner's (T990: one a lead handed it counts too)."""
     records = topic_job_records(Path(state), topic, chat_id=chat)
     if any(record.get("status") in RUNNING for record in records):
         return BUSY
@@ -205,8 +205,7 @@ def receiver_now(runtime, state, chat, topic) -> str:
     done = [record for record in ran(records) if turn_source.behavior(record).owner_words]
     if not done:
         return NEVER_RAN
-    latest = done[-1]
-    if latest.get("status") == "cancelled" and owner_stopped(latest):
+    if stopped_by_owner(records) is not None:
         return STOPPED
     return IDLE
 

@@ -26,6 +26,10 @@ thread, no record, nothing read.
   join_topic, app/projects.py) loses its record then, with one log line; whatever is left of an earlier one (a record the
   Bridge before this rule wrote) is removed by the thread's next look and by ``settle``, and the 看板 and the web page never
   show a record of a topic that is not ordinary (``board_rows``, app/web_collect.py later_and_drafts).
+- The owner stopped it (``settle``, ``look``, T990): a turn of the topic the owner stopped himself (core/jobs.py owner_stopped)
+  takes the pending record away at once, and one not yet fired whose topic's latest task the owner stopped since it was
+  set (core/jobs.py stopped_by_owner: the Bridge was down when the turn ended) is dropped instead of queued; the butler's
+  or a lead's stop of the topic (app/project_tools.py stop_topic) takes it away too (``drop``).
 - The owner moved on (``settle``): an owner's turn that ended done and set no revisit takes the pending record of its topic
   away when its time has passed (``due_at`` <= now) and the turn ran after it was set: the owner looked at it himself and
   the wake-up would only repeat him. Before its time the record stays: what it waits for (a training, CI) is outside the
@@ -44,7 +48,8 @@ from covey.core.board_read import ended_at, unrun
 from covey.core.butler import is_butler_topic
 from covey.core.checkpoint import read_checkpoint
 from covey.core.history_storage import append_history
-from covey.core.jobs import find_job_record, job_field, job_key, select_job_records, topic_job_records
+from covey.core.jobs import (find_job_record, job_field, job_key, owner_stopped, select_job_records, stopped_by_owner,
+                             topic_job_records)
 from covey.core.loops import every
 from covey.core.projects import topic_project
 from covey.core.statuses import ENDED, NOT_ENDED
@@ -76,18 +81,30 @@ def ordinary(state_dir, topic_id, chat_id) -> bool:
         return False
 
 
-def drop_for_project(state_dir, topic_id, log=None) -> bool:
-    """The topic's revisit removed because it is a project's now (``ordinary`` says no): whether there was one. Called outside the
-    topic's lock; the record's own lock is a leaf (core/revisits.py change). Never raises."""
+def drop(state_dir, topic_id, why, log=None, set_at=None) -> bool:
+    """The topic's revisit removed (``set_at``: only the one set then), ``why`` in the log line: whether there was one. Called
+    outside the topic's lock; the record's own lock is a leaf (core/revisits.py change). Never raises."""
+    removed = []
+
+    def edit(data):
+        if not data or set_at is not None and data.get("set_at") != set_at:
+            return data or None  # Replaced meanwhile, or already gone.
+        removed.append(True)
+        return None
     try:
         if not records.enabled() or not state_dir or not records.read(state_dir, topic_id):
             return False
-        records.change(state_dir, topic_id, lambda data: None)
-    except Exception:  # noqa: BLE001 - the join does not depend on it; the thread's look removes it later
+        records.change(state_dir, topic_id, edit)
+    except Exception:  # noqa: BLE001 - what removes it does not depend on it; the thread's look removes it later
         return False
-    if log is not None:
-        log(f"revisit dropped topic={str(topic_id)[-8:]}: the topic joined a project")
-    return True
+    if removed and log is not None:
+        log(f"revisit dropped topic={str(topic_id)[-8:]}: {why}")
+    return bool(removed)
+
+
+def drop_for_project(state_dir, topic_id, log=None) -> bool:
+    """The topic's revisit removed because it is a project's now (``ordinary`` says no): whether there was one (``drop``)."""
+    return drop(state_dir, topic_id, "the topic joined a project", log)
 
 
 def purge(state_dir, record, log=None) -> bool:
@@ -186,6 +203,9 @@ def settle(log, state, record, now=None) -> None:
             quiet.extend([True] if mine and records.unchanged(checkpoint) else [])  # The turn ``silent`` kept back.
             return records.armed(topic, chat, want, by=job_key(message, record.get("job_id")), round_=round_, now=now)
         if not mine:
+            if data and data.get("state") == records.PENDING and status == "cancelled" and owner_stopped(record):
+                said.append(f"revisit dropped topic={topic[-8:]}: the owner stopped the topic")
+                return None  # He stopped the topic himself: nothing of the Bridge's wakes it (T990).
             if (data and status == "done" and data.get("state") == records.PENDING and float(data.get("due_at") or 0) <= now
                     and ended_at(record) > float(data.get("set_at") or 0)):
                 said.append(f"revisit dropped topic={topic[-8:]}: the owner moved on past its time")
@@ -290,6 +310,10 @@ class Revisits:
             return
         if float(record.get("due_at") or 0) > now or self.busy(state, topic, chat):
             return
+        stopped = stopped_by_owner(topic_job_records(state, topic, chat_id=chat))
+        if stopped is not None and ended_at(stopped) >= float(record.get("set_at") or 0):
+            drop(state, topic, "the owner stopped the topic", self.runtime.log, set_at=record.get("set_at"))
+            return  # Its turn ended while no Bridge saw it (``settle`` drops it then): the owner's stop holds all the same.
         self.fire(state, record, now)
 
     def busy(self, state, topic, chat) -> bool:

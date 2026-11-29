@@ -1232,6 +1232,28 @@ class TopicStopTest(ButlerTopicsCase):
         self.assertEqual((answer["data"]["stopped"], answer["data"]["retired"], answer["data"]["launches"]), (0, 0, 0))
         self.assertTrue(answer["data"]["nothing"])
 
+    def test_an_idle_topic_has_its_retry_and_its_revisit_to_come_taken_back(self):
+        """T990: with nothing running, the stop left a waiting automatic retry and the topic's 到点回来看, and the topic went on
+        when they came (the butler had said there was nothing to stop)."""
+        import time
+        from covey.core import revisits as records
+        data = self.start("s0")["data"]
+        job = self.job("s0")
+        self.app.runtime.unregister_reply_job(job)
+        upsert_job_record(self.ctx.state_dir, job.message_id, status="failed", auto_retry_state="pending",
+                          auto_retry_at=time.time() + 600, auto_retry_attempt=1, auto_retry_kind="server_fault")
+        with mock.patch.dict(os.environ, {records.SWITCH: "1"}):
+            records.change(self.ctx.state_dir, data["topic_id"], lambda _: records.armed(
+                data["topic_id"], CHAT, {"minutes": 30, "look": "看 CI"}, by="k", round_=1))
+            answer = self.stop(data["topic_id"], why="不要了")
+            self.assertEqual(records.read(self.ctx.state_dir, data["topic_id"]), {})
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual((answer["data"]["stopped"], answer["data"]["later"]), (0, 2))
+        self.assertNotIn("nothing", answer["data"])
+        self.assertIn("排着的自动重试、到点回来看取消 2 个", answer["text"])
+        record = find_job_record(self.ctx.state_dir, job.message_id)
+        self.assertEqual((record["auto_retry_state"], record["auto_retry_note"]), ("cancelled", "stopped"))
+
     def test_a_stop_counts_what_it_stopped_apart(self):
         data = self.start("s0")["data"]
         job = self.job("s0")

@@ -15,7 +15,7 @@ from covey.core import look
 from covey.core.state import ensure_private_dir, utc_now_iso, write_private_text
 from covey.core.locks import resource_lock
 from covey.core.metrics import durations
-from covey.core.statuses import NOT_ENDED, RUNNING, merge_job_record
+from covey.core.statuses import ENDED, NOT_ENDED, RUNNING, merge_job_record
 from covey.core.store import directory_store
 
 JOB_STOP_ACTION_KIND = "bridge_job_stop"
@@ -532,6 +532,35 @@ def never_started(record: dict[str, Any]) -> bool:
     timings = record.get("timings")
     ran = isinstance(timings, dict) and any(stage in timings for stage in RUN_STAGES)
     return not (ran or record.get("execution_status") or record.get("session_id"))
+
+
+def stopped_by_owner(records) -> dict[str, Any] | None:
+    """The latest task of one topic's job ``records`` when the owner stopped it himself (``owner_stopped``), else None: the
+    one reading of 主人停的话题, which nothing of the Bridge's or an agent's wakes on its own (T990: a project's lead hands it
+    no work, app/project_tools.py project_topic_send; 协作 does not ask it, app/collab_checks.py receiver_now; its 到点回来看
+    does not fire, app/revisits.py). Whoever started the task (the owner, the butler, a lead) does not matter, who stopped it
+    does. The topic's tasks are those ended or being stopped that a backend ran, and those cancelled while queued that say
+    who cancelled them (app/task_controls.py; an older record of one says nobody and is left out, as a launch card's and a
+    supplement merged into a running task are). A 协作 ask runs in a channel of its own (core/collab.py channel_id), never
+    among the topic's records."""
+    tasks = []
+    for record in records or ():
+        if not isinstance(record, dict) or record.get("merged_into_job_id"):
+            continue
+        if record.get("status") not in ENDED and record.get("status") != "cancel_requested":
+            continue
+        if never_started(record) and not record.get("cancel_requested_by"):
+            continue
+        tasks.append(record)
+    if not tasks:
+        return None
+    latest = max(tasks, key=lambda record: int(record.get("job_id") or 0) if str(record.get("job_id") or "").isdigit() else 0)
+    return latest if latest.get("status") in ("cancelled", "cancel_requested") and owner_stopped(latest) else None
+
+
+def topic_stopped_by_owner(state_dir: Path, topic_id: str, chat_id: str) -> dict[str, Any] | None:
+    """``stopped_by_owner`` of the topic's job records in ``chat_id``."""
+    return stopped_by_owner(topic_job_records(Path(state_dir), topic_id, chat_id=chat_id))
 
 
 def list_job_records(state_dir: Path, limit: int = 20) -> list[dict[str, Any]]:

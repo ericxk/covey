@@ -37,6 +37,48 @@ class OwnerStoppedTest(unittest.TestCase):
         self.assertFalse(jobs.owner_stopped(type("J", (), {"cancel_requested_by": "guard"})()))
 
 
+RAN = {"timings": {"backend_requested": 1.0}, "execution_status": "cancelled"}
+
+
+def task(job_id, status="done", **fields):
+    """A record of one topic's task numbered ``job_id`` that a backend ran, ending ``status``."""
+    return {"job_id": job_id, "status": status, **(RAN if status in ("cancelled", "cancel_requested") else {}), **fields}
+
+
+class StoppedByOwnerTest(unittest.TestCase):
+    """core/jobs.py stopped_by_owner (T990): a topic's latest task, when the owner stopped it himself."""
+
+    def test_the_latest_task_decides_whoever_started_it(self):
+        from covey.core import turn_source
+
+        lead = turn_source.stamp(turn_source.LEAD)
+        stopped = task(7, "cancelled", cancel_requested_by="card", turn_source=lead)
+        self.assertIs(jobs.stopped_by_owner([task(6), stopped]), stopped)  # A lead's hand-on he stopped counts.
+        self.assertIsNone(jobs.stopped_by_owner([stopped, task(8)]))  # It ran again since.
+        self.assertIsNone(jobs.stopped_by_owner([task(6), task(7, "cancelled", cancel_requested_by="lead")]))
+        self.assertIsNone(jobs.stopped_by_owner([task(7, "cancelled", cancel_requested_by="guard")]))
+        self.assertIsNone(jobs.stopped_by_owner([task(7, "cancelled")]))  # The Bridge's own: a timeout, an interruption.
+        self.assertIsNone(jobs.stopped_by_owner([task(7, "failed")]))
+        self.assertIsNone(jobs.stopped_by_owner([]))
+        butler = task(7, "cancelled", cancel_reason="butler_stop")
+        self.assertIs(jobs.stopped_by_owner([butler]), butler)
+        going = task(9, "cancel_requested", cancel_requested_by="web")
+        self.assertIs(jobs.stopped_by_owner([task(6), going]), going)  # Being stopped: his already.
+        self.assertIsNone(jobs.stopped_by_owner([task(6), {"job_id": 9, "status": "running"}]))
+
+    def test_a_task_that_never_ran_counts_only_when_it_says_who_took_it_out_of_the_queue(self):
+        queued = {"job_id": 8, "status": "cancelled", "never_started": True, "cancel_requested_by": "card"}
+        self.assertIs(jobs.stopped_by_owner([task(6), queued]), queued)
+        self.assertIsNone(jobs.stopped_by_owner([task(6), {**queued, "cancel_requested_by": "lead"}]))
+        # A launch card closed, an older record of a queued one (nobody named), a supplement merged into a running task:
+        # none is the topic's task, the one before decides.
+        for other in ({"job_id": 8, "status": "cancelled", "never_started": True},
+                      {"job_id": 8, "status": "cancelled", "merged_into_job_id": "6", "never_started": True}):
+            self.assertIsNone(jobs.stopped_by_owner([task(6), other]), other)
+            stopped = task(6, "cancelled", cancel_requested_by="card")
+            self.assertIs(jobs.stopped_by_owner([stopped, other]), stopped, other)
+
+
 class TableTest(unittest.TestCase):
     def test_the_board_states_read_as_the_table(self):
         """The 看板's five states (cards/board.py LOOKS) are the table's words and colours, so it moves here unchanged."""

@@ -455,7 +455,8 @@ STOP_NOTE = "管家按主人的意思停了这个话题"
 
 def topic_stop(env, request):
     """Stop one of the owner's ordinary topics for him: its queued and running tasks, the question it waits on (``cancelled``,
-    the reason ``butler_stop``) and its launch cards not started (app/project_tools.py ``stop_topic``, as a project's lead
+    the reason ``butler_stop``), its launch cards not started and its automatic retries and 到点回来看 to come (T990)
+    (app/project_tools.py ``stop_topic``, as a project's lead
     stops a member; ``by`` ``word``: the owner's own word, core/look.py OWNER_STOPS). The topic stays; a word in it goes on.
     A project's topic is its lead's to stop (app/prompts.py PROJECT_RULE): refused with where to take it."""
     chat = env.chat()
@@ -477,15 +478,16 @@ def topic_stop(env, request):
         where = f"专项「{record.get('name')}」（{member.id}）" if record.get("name") else f"专项 {member.id}"
         return reply(False, f"{name} 是{where}的话题，管家不直接停它：用 project_send 交给那个专项的负责人，写明停 {name}；"
                             "负责人会停掉它的任务、收掉它等主人回答的问题。", project_id=member.id)
-    stopped, retired, launches = project_tools.stop_topic(env, app, ctx, chat, request, by="word", reason="butler_stop",
-                                                          note=STOP_NOTE)
-    data = {"topic_id": topic, "stopped": stopped, "retired": retired, "launches": launches}
-    if not (stopped or retired or launches):
-        return done(path, record, reply(True, f"{name} 目前没有在跑的任务、等主人回答的问题或没开工的启动卡，没有要停的；"
-                                              "话题没动，回复里照实告诉主人。", **data, nothing=True))
+    stopped, retired, launches, later = project_tools.stop_topic(env, app, ctx, chat, request, by="word",
+                                                                 reason="butler_stop", note=STOP_NOTE)
+    data = {"topic_id": topic, "stopped": stopped, "retired": retired, "launches": launches, "later": later}
+    if not (stopped or retired or launches or later):
+        return done(path, record, reply(True, f"{name} 目前没有在跑的任务、等主人回答的问题、没开工的启动卡或排着的自动重试、到点回来看，"
+                                              "没有要停的；话题没动，回复里照实告诉主人。", **data, nothing=True))
     parts = [f"请 {stopped} 个任务停下（在跑的命令可能要过一会儿才停）" if stopped else "",
              f"等主人回答的问题收掉 {retired} 道" if retired else "",
-             f"没开工的启动卡收掉 {launches} 张" if launches else ""]
+             f"没开工的启动卡收掉 {launches} 张" if launches else "",
+             f"排着的自动重试、到点回来看取消 {later} 个" if later else ""]
     return done(path, record, reply(True, f"已停掉 {name}：{'，'.join(p for p in parts if p)}；"
                                           "话题还在，主人在话题里说一句就接着做。回复里告诉主人这一点。", **data))
 

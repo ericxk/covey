@@ -41,6 +41,20 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         record = next(r for r in self.app.harness.topic_records(ctx, "oc_chat") if r["job_id"] == jobs[1].job_id)
         self.assertEqual((record["status"], record.get("never_started")), ("cancelled", True))
         self.assertEqual(len(self.backend.calls), 0)
+        self.assertEqual(record.get("cancel_requested_by"), "card")  # His click on the queued task's card (T990).
+
+    def test_a_queued_task_taken_out_by_a_lead_says_so(self):
+        """T990: a queued task cancelled by a lead's stop (``by`` lead) said nobody and was read as the owner's own stop."""
+        self.receive("om_a", "one")
+        self.receive("om_a2", "two", root="om_a")
+        jobs = list(self.app.runtime.jobs.queue.queue)
+        ctx = self.topic("om_a")
+        self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(jobs[1].job_id), "by": "lead"}, "oc_chat", "cancel")
+        self.app.process_reply_job(jobs[1], ctx)
+        record = next(r for r in self.app.harness.topic_records(ctx, "oc_chat") if r["job_id"] == jobs[1].job_id)
+        self.assertEqual((record["status"], record.get("cancel_requested_by")), ("cancelled", "lead"))
+        from covey.core.jobs import owner_stopped
+        self.assertFalse(owner_stopped(record))
 
     def running_with_card(self):
         self.receive("om_a", "one")

@@ -255,6 +255,20 @@ class ReceiverTest(Case):
         _, ctx = self.route("om_new")
         self.assertEqual(checks.receiver_now(self.app.runtime, self.state, "chat", ctx.topic_id), checks.NEVER_RAN)
 
+    def test_a_helper_whose_latest_task_a_lead_handed_it_the_owner_stopped_is_not_taken(self):
+        """T990: only a task of the owner's words counted, so his stop of a lead's hand-on did not hold (core/jobs.py
+        stopped_by_owner is the one reading, the lead's too). The lead's own stop of it does not hold."""
+        from covey.app import collab_checks as checks
+        from covey.core import turn_source
+
+        helper = self.topic("om_h")
+        upsert_job_record(self.state, "lead-hand", job_id=70, topic_id=helper, chat_id="chat", status="cancelled",
+                          message_id="lead-hand", cancel_requested_by="card", execution_status="cancelled",
+                          timings={"backend_requested": time.time()}, turn_source=turn_source.stamp(turn_source.LEAD))
+        self.assertEqual(checks.receiver_now(self.app.runtime, self.state, "chat", helper), checks.STOPPED)
+        upsert_job_record(self.state, "lead-hand", cancel_requested_by="lead")
+        self.assertEqual(checks.receiver_now(self.app.runtime, self.state, "chat", helper), checks.IDLE)
+
     def test_a_topic_on_a_device_or_on_a_harness_without_the_capability_is_not_taken(self):
         from covey.app import collab_checks as checks
         from covey.core import devices

@@ -507,8 +507,8 @@ class TaskControls(Redelivery):
                 job.cancelled_before_start = True
             job.cancel_event.set()
         if queued_cancel:
-            if recalled:
-                job.cancel_requested_by = RECALLED
+            # Who took it out of the queue, kept as a running one's stop is (T990: a lead's or 代答's was read as the owner's).
+            job.cancel_requested_by = RECALLED if recalled else action.get("by") if action.get("by") in STOP_SOURCES else "card"
             self.record_job_state(ctx, job, "cancelled", RECALLED_QUEUED if recalled else "已取消排队，未执行")
             self.close_unstarted_job(ctx, job, "原消息已撤回" if recalled else "已取消排队",
                                      "你撤回了这条消息，它不会执行；其他任务继续。" if recalled else "本条消息不会执行；其他任务继续。",
