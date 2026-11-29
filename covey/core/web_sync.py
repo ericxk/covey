@@ -211,6 +211,11 @@ def batch_bytes(limits, rate=None) -> int:
     return max(min(BATCH_FLOOR, most), min(most, int(rate * BATCH_TARGET_SECONDS)))
 
 
+def body_bytes(limits) -> int:
+    """The most bytes one request may carry to a page that said ``limits`` (``limits_of``; None: BATCH_BYTES, as before v44)."""
+    return _count((limits or {}).get("body_bytes")) or BATCH_BYTES
+
+
 def image_bytes(limits, rate=None) -> int:
     """The bytes of one encoded image to a page that said ``limits`` (None: IMAGE_PART, as before v44), over a way that carries
     ``rate`` bytes a second (None: not measured yet, IMAGE_PART)."""

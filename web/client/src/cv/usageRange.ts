@@ -18,7 +18,9 @@ export interface Range {
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
 const DAY_MS = 86400000;
-export const isDate = (v: unknown): v is string => typeof v === 'string' && DATE_RE.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+/** 真有这一天（2026-02-31 不算：Date 会把它挪成 03-03） */
+export const isDate = (v: unknown): v is string =>
+  typeof v === 'string' && DATE_RE.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
 export const addDays = (date: string, n: number): string => new Date(Date.parse(`${date}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 /** from 到 to 一共几天（含两头） */
 export const spanDays = (from: string, to: string): number => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS) + 1;
@@ -91,11 +93,13 @@ export function stepDay(r: Range, by: number, b: Bounds): Range | null {
 /** 一天的时候图上画几天：前后两周 */
 export const DAY_WINDOW = 14;
 
-/** 图上和每天的表里画哪几天：几天的范围就是它自己；一天时是包着它的 DAY_WINDOW 天（往后最多到今天，不够往前补，记录开始前的不算） */
+/** 图上和每天的表里画哪几天：几天的范围就是它自己；一天时是包着它的 DAY_WINDOW 天（往后最多到今天、不够往前补，
+ * 往前碰到记录开始那天、不够往后补；能选的一共不到 DAY_WINDOW 天就是全部） */
 export function windowOf(r: Range, b: Bounds): { from: string; to: string } {
   if (!isOneDay(r)) return { from: r.from, to: r.to };
   const to: string = clampDate(addDays(r.from, Math.floor(DAY_WINDOW / 2) - 1), b);
-  return { from: clampDate(addDays(to, 1 - DAY_WINDOW), b), to };
+  const from: string = clampDate(addDays(to, 1 - DAY_WINDOW), b);
+  return { from, to: clampDate(addDays(from, DAY_WINDOW - 1), b) };
 }
 
 /** days 里落在 from 到 to 的那几天（旧的在前） */
@@ -114,8 +118,9 @@ export interface Totals extends UsageFigures {
   exactTopics: boolean;
 }
 
-/** 几天的合计：话题按明细去重；没有明细时一天的就是那天的，几天的看 Covey 算好的那段（spans），都没有不写 */
-export function totalsOf(days: readonly UsageDetailDay[], detailed: boolean, spanTopics: number | null = null): Totals {
+/** 几天的合计：话题按明细去重（没有话题的任务那一格不算，和每天的话题数同一个数法）；没有明细时一天的就是那天的，
+ * 几天的看 Covey 算好的那段（spans），都没有不写 */
+export function totalsOf(days: readonly UsageDetailDay[], detailed: boolean, spanTopics: number | null = null, refs: readonly UsageTopicRef[] = []): Totals {
   const z: Totals = { tasks: 0, topics: 0, tokens: 0, input: 0, cache: 0, output: 0, untracked: 0, exactTopics: true };
   const seen = new Set<number>();
   for (const d of days) {
@@ -125,7 +130,7 @@ export function totalsOf(days: readonly UsageDetailDay[], detailed: boolean, spa
     z.cache += d.cache;
     z.output += d.output;
     z.untracked += d.untracked;
-    for (const c of d.t) seen.add(c[0]);
+    for (const c of d.t) if (refs[c[0]]?.key !== '') seen.add(c[0]);
   }
   if (detailed) z.topics = seen.size;
   else if (days.length === 1) z.topics = days[0].topics;

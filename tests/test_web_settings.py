@@ -803,6 +803,12 @@ class WebSettingsTest(SettingsCase):
         sync.client.request = refuse
         self.assertEqual(sync.post_usage_detail(1000.0 + 3 * app_sync.DETAIL_SECONDS), 0)
         self.assertTrue(any("web usage detail not pushed (1)" in line for line in self.logs))
+        sync.client.request = lambda method, path, body: sent.append(body)
+        sync.client.body_bytes = lambda: 100  # A page that takes less than the item: not sent, said why.
+        sync.detail_failed, self.logs[:] = 0, []
+        self.assertEqual(sync.post_usage_detail(1000.0 + 4 * app_sync.DETAIL_SECONDS), 0)
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(any("web usage detail not pushed (1)" in line and "more than the page takes" in line for line in self.logs))
 
     def test_dismiss_on_the_page_takes_the_topic_off_the_board_as_the_card_does(self):
         from support.records import write_topic

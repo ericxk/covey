@@ -116,6 +116,11 @@ class Client:
         with self.limits_lock:
             return web_sync.batch_bytes(self.limits, self.rate)
 
+    def body_bytes(self) -> int:
+        """The most bytes one request may carry to this page (core/web_sync.py ``body_bytes``)."""
+        with self.limits_lock:
+            return web_sync.body_bytes(self.limits)
+
     def image_bytes(self) -> int:
         """The bytes of one encoded image to this page (core/web_sync.py ``image_bytes``)."""
         with self.limits_lock:

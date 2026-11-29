@@ -199,3 +199,16 @@ test('话题数、任务数的刻度只取整数', () => {
   assert.deepEqual(niceTicks(2, 3, true), [0, 1, 2]);
   assert.deepEqual(niceTicks(40, 3, true), [0, 20, 40]);
 });
+
+test('评审补的边界：没有话题的任务不算话题数、不存在的日期不认、靠近记录开始那天的窗口往后补满 14 天', () => {
+  const d = detailOf();
+  d.topics.push({ key: '', label: '', title: '', kind: 'topic', project: '' });
+  const day = { ...d.days.at(-1), t: [...d.days.at(-1).t, [5, 1, 10]] };
+  assert.equal(totalsOf([day], true, null, d.topics).topics, 4); // 和那天的话题数一样
+  assert.equal(totalsOf([day], true).topics, 5); // 不给话题表时照旧按格数
+  const b = { min: '2026-02-01', max: '2026-11-29' };
+  assert.equal(rangeOf(new URLSearchParams('day=2026-02-31'), '', b).preset, 'today');
+  assert.equal(customRange('2026-04-31', '2026-05-02', b), null);
+  assert.deepEqual(windowOf({ from: '2026-02-02', to: '2026-02-02', preset: null }, b), { from: '2026-02-01', to: '2026-02-14' });
+  assert.deepEqual(windowOf({ from: '2026-02-02', to: '2026-02-02', preset: null }, { min: '2026-02-01', max: '2026-02-05' }), { from: '2026-02-01', to: '2026-02-05' });
+});

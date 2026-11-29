@@ -1268,8 +1268,12 @@ class WebSync:
             if self.sent.get((each["type"], each["key"])) == each["rev"]:
                 return 0
             each["data"]["at"] = data["at"]
+            body = {"items": [each], "deleted": []}
+            size = len(json.dumps(body, ensure_ascii=False).encode())
             try:
-                self.client.request("POST", "/sync/upsert", {"items": [each], "deleted": []})
+                if size > self.client.body_bytes():  # The page would refuse it: its 用量 page goes on without the detail.
+                    raise ValueError(f"{size} bytes, more than the page takes")
+                self.client.request("POST", "/sync/upsert", body)
             except Exception as exc:  # noqa: BLE001 - logged; tried again DETAIL_SECONDS later
                 self.detail_failed += 1
                 if self.detail_failed == 1 or self.detail_failed % 10 == 0:

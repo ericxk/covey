@@ -199,7 +199,9 @@ const Body: React.FC<{ d: UsageDetailResponse; detailed: boolean; u: UsageRespon
   if (!b) return null;
   const r: Range = rangeOf(params, pref(RANGE_KEY, ''), b);
   const today: string = b.max;
-  const choose = (next: Range): void => {
+  const choose = (picked: Range): void => {
+    // 月历里只选了今天这一天，就是「今天」那一段（按钮亮着，明天打开还是今天）
+    const next: Range = picked.preset === null && isOneDay(picked) && picked.from === today ? presetRange('today', b) : picked;
     if (next.preset !== null) setPref(RANGE_KEY, String(next.preset));
     setParams(paramsOf(next), { replace: true });
   };
@@ -211,7 +213,7 @@ const Body: React.FC<{ d: UsageDetailResponse; detailed: boolean; u: UsageRespon
   const win = windowOf(r, b);
   const shown: UsageDetailDay[] = daysIn(d.days, win.from, win.to);
   const span = !detailed && r.preset !== null && r.preset !== 'today' ? u?.spans.find((s) => s.days === r.preset) : undefined;
-  const t = totalsOf(days, detailed, span ? span.topics : null);
+  const t = totalsOf(days, detailed, span ? span.topics : null, d.topics);
   const pct: number | null = cachePct(t);
   const one: boolean = isOneDay(r);
   const ticks = new Set<number>(xTicks(shown, desktop ? 12 : 5));
