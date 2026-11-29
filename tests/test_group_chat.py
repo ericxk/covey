@@ -16,7 +16,7 @@ from support.world import LaunchCardCase, LaunchCase, UnifiedCase
 from support import requires_extension
 from covey.app.cards import Cards
 from covey.app.app import BridgeApp
-from covey.app.access import LOOK_AGAIN, MEMBERS_ENV
+from covey.app.access import LOOK_AGAIN
 from covey.app.card_actions import ACTIONS, GROUP_KINDS, GROUPS_RETIRED, RETIRED_TEXT
 from covey.core.groups import activated, group_path, save_group
 from covey.core.proxy import write_settings
@@ -392,13 +392,12 @@ class GroupStartTests(GroupFixture, UnifiedCase):
         self.assertEqual({find_job_record(self.ctx.state_dir, mid)['status'] for mid in ('d1', 'p1')},
                          {'waiting_workspace'})
 
-    def test_a_members_turn_is_read_only_where_the_deployment_or_an_older_record_says(self):
-        self.assertFalse(self.access.read_only('group', MEMBER))
-        with mock.patch.dict(os.environ, {MEMBERS_ENV: 'read'}):
-            self.assertTrue(self.access.read_only('group', MEMBER))
-            self.assertFalse(self.access.read_only('group', 'owner'))
-            save_group(self.ctx.state_dir, 'group', lambda record: {**record, 'member_mode': 'full'})
-            self.assertFalse(self.access.read_only('group', MEMBER))  # Chosen on an older release's card: kept.
+    def test_a_members_turn_is_never_read_only_whatever_the_switch_or_an_older_record_says(self):
+        from covey.app import tool_limits
+        from support import make_job
+        save_group(self.ctx.state_dir, 'group', lambda record: {**record, 'member_mode': 'read'})
+        with mock.patch.dict(os.environ, {'COVEY_GROUP_MEMBERS': 'read'}):
+            self.assertEqual(tool_limits.limit(self.access, self.ctx, make_job(chat_id='group', sender_id=MEMBER)), '')
 
 
 class RetiredGroupCardTests(GroupFixture, UnifiedCase):

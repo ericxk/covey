@@ -342,7 +342,7 @@ def serve_requests(gateway, app, job, ctx, directory: Path) -> None:
                                                              title=str(payload.get("title") or ""),
                                                              policy_retry=retried,
                                                              # Who sent the answered task's message; a runner from
-                                                             # before it sends none (app/tool_limits.py READ).
+                                                             # before it sends none (app/access.py owner_turn).
                                                              sender_id=str(payload.get("sender_id") or ""),
                                                              **({"source": source} if source else {}))
             if continuation is None:

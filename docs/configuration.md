@@ -55,7 +55,6 @@
 
 | 功能 | 开关 | 打开后多什么、怎么确认 |
 | --- | --- | --- |
-| [群成员只读](#群成员只读) | `COVEY_GROUP_MEMBERS=read` | 群成员开的任务只能读文件和搜索（以前在群聊卡上按群选过的群照当时的选择） |
 
 ### 按需打开
 
@@ -365,10 +364,6 @@
 - 关掉按[改开关三步](#改开关三步)做：设 `COVEY_DISPATCH_CARD=0`；关着时不起后台线程、不发这张卡，话题的任务卡、回带和小卡（`hook_card`）和原来一样。
 - 记录在 `<state>/main-thread/dispatch/`，7 天没动的由维护删。
 
-### 群成员只读
-
-`COVEY_GROUP_MEMBERS=read`：群成员（不是你）开的任务只能读文件和搜索（Claude 只有 Read、Grep、Glob，不挂你的 MCP；Codex 用只读沙箱；别的 Harness 做不到，这一轮不启动），你自己的消息照旧；不设或别的值是 `full`，和以前一样。以前在群聊卡（已下线）上按群选过的，记在 `<state>/groups/<…>.json` 的 `member_mode`，照旧以它为准。日志：每轮 `turn limit job=#N limit=read`。
-
 ### 主目录与常用路径
 
 主目录就是服务的 `--workdir`（参数名不变）。话题记录里写着 `home_start` 的话题从主目录启动；管家和负责人开的、启动卡和网页开的、专项负责人和分叉出来的话题都由 `core/topics.py` 的 `mark_home` 写它，同时只写一次 `started_at` 和 `slug`（话题产物目录按它们命名，之后不再变）。设备上开的话题不算。从主目录启动不经工作区列表：话题记录的 `workspace_name` 写主目录的目录名、`workdir` 写主目录（给旧版任务进程读），`workspace-config.json` 不读也不写（不记 `recent`）。之前开的话题照它的 `workdir` 跑，规则里照旧是工作区那一段。第一次启动时 `core/migrate.py` 的 `home_v1`、`repos_v1` 两步写 `home.json` 和常用路径（只在文件不在时写；`--apply` 的维护没有主目录，留给 Bridge 启动时做）。
@@ -457,7 +452,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 
 - **谁能用哪台**（名单）：只认 `devices.json` 里带 `ssh` 的别名；没有 `ssh` 的只能看状况，`list` 里写明“不能执行”。设备的 `spaces` 决定哪些聊天能用：一轮开始时 Bridge 把这一轮聊天的空间（谁被服务照旧只经 `app/access.py`）写进 `runs/<任务键>/device-turn.json`，`covey device` 拿它和设备的 `spaces` 比；代答群和没开启的群什么都不能做。没有这个文件的任务（旧 release 起的任务进程）一律拒绝。不在任务里（终端里手动跑，没有 `COVEY_TASK_DIR`）按主人私聊算。
 - **只读设备**（`access` 不是 `write`，网页新加的设备默认就是）：只能 `list`、`ls`、`stat`、`get` 和一条只读命令；`put`、`job` 和 `sh -c` 一律拒绝。只读命令是固定的一张表（`covey device --help` 列全）：`ls`、`cat`、`head`、`tail`（不带 `-f`）、`wc`、`stat`、`file`、`find`（要带 `-maxdepth`，不超过 4，不能 `-exec`、`-delete`）、`git status/log/diff/show/branch/rev-parse/ls-files/describe/blame/shortlog`（不能 `--output`，`branch` 只能列）、`ps`、`df`、`free`、`uptime`、`uname`、`nvidia-smi`（只能查）、`du`、`grep`、`rg`、`diff` 等，按 argv 跑、不经 shell。
-- **只读的轮次**：专项负责人的轮、群成员只读群里群成员的轮（以及咨询轮、代答话题的轮）对所有设备都按只读设备处理，`get` 也只能取到本话题产物目录下。
+- **只读的轮次**：专项负责人的轮（以及咨询轮、代答话题的轮）对所有设备都按只读设备处理，`get` 也只能取到本话题产物目录下。
 - **钥匙和登录不出也不进**：`get`、`put` 不碰 `.ssh`、`.gnupg`、`.aws`、`.kube`、`.docker`、`.codex`、`.claude`、`.gemini`、`.git`、`.env*`、`auth.json`、`credentials.json`、`.netrc`、私钥和证书文件这类路径，只读命令的参数也不能指向它们。设备上的命令的环境从设备的环境档案加 `devices.json` 的 `env` 开始，Bridge 的 `LARK_*`、`FEISHU_*`、`COVEY_*` 和名字像令牌、密码、密钥的变量一律不给；ssh 客户端的环境也去掉这些。
 - **`run`**：退出码就是设备上命令的；超时（设备端按进程组杀掉）退出 124；输出 stdout 和 stderr 合计至多 1 MiB，多了截断并在末尾写明。退出码非 0、超时、截断时 stderr 末尾多一行 `[covey device] …` 说明。危险命令见下一条。
 - **危险命令要主人先答应**（G4，`run` 和 `job start` 都管）：删目录（`rm -r`、`find -delete`）、杀进程（`kill`、`pkill`、`killall`）、停或重启服务（`systemctl`、`launchctl`、`service` 的 stop、restart、disable 等）、关机重启、格式化或擦盘、删停容器（`docker rm/stop/kill/prune`、`compose down`）、`kubectl delete`、`git push --force`（含 `-f`、`--force-with-lease`、`+分支`、删远端分支）、`git reset --hard`、`git clean -f`、`git branch -D`、`crontab -r`、卸载或重装包，包在 `sudo`、`env`、`timeout`、`xargs`、`nohup` 里、写在 `sh -c '…'`、`bash -lc`、`eval`、`ssh 主机 '…'` 里的也算。命中就退出 3，提示先用问题卡问主人（检查点写 `requires_user` 和 `questions`，这道题给一个 `id`），主人同意后带 `--approved <那道题的 id>` 重跑（也可以写问题记录号或 `记录号-第几题`）。Bridge 核对这是本话题里主人本人答过的题：别的话题的、管家或负责人代答的、群成员答的、还没答的、只写了补充说明或点了不处理的、选了“不回答此题”的都不放行。放行时审计那行记下依据（`approved`），任务卡执行过程写“主人已同意（答案号）”。终端里（不在任务中）没有话题可核对，危险命令一律拒绝，要做就直接 ssh 过去。只读设备和只读轮先被只读规则拦下，带答案号也不行。`make clean`、自己写的脚本这类看不出里面做什么的命令不拦，照规则文字该问的仍要先问。
@@ -468,7 +463,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 - **审计**：每次调用（含被拒的）追加一行到 `runs/<任务键>/devices.jsonl`：时间、设备、操作、命令（遮掉像密钥的值，至多 400 字）、目录、退出码、字节数、耗时。一轮结束时 Bridge 把它并进话题记录 `topic.json` 的 `devices`（每台设备一条：首末次时间、次数、各操作次数、起过的任务号、取回或放过的文件的 sha256），任务卡的执行过程里多一条「设备」，列最近 12 次调用（「gpu1：run `make test`，退出 0（3.2 秒）」）。
 - **每轮提示**：本机话题的主目录段多一句固定的话（“要用别的设备：设备和设备上的目录在常用路径末尾，用 covey device……只读设备只能看，不能改。”），设备名单本身在 `repos.md` 末尾的「常用设备」表里按需读，名单变了系统规则不变，缓存不破。外部话题（`local: false`）不加这一句、不提设备；主人点名要用时命令照样能用，护栏一样。
 - **退出码**：`run` 是设备上命令的（超时 124）；3 被护栏拦下（原因在 stderr 的 `[covey device]` 行，给模型看的中文）；4 设备没有答复或出错；2 命令行写错。加 `--json` 打一个 JSON 对象。
-- **只读轮的设备工具**：shell 够不着 `covey device` 的只读轮（Codex 的只读沙箱；Antigravity、Claude Code 的负责人和群成员只读轮没有 shell）改用 `bridge_workspace` 服务里的 `device_list`、`device_ls`、`device_stat`、`device_get`，护栏和审计同上，由 Bridge 自己挂（不用另配）；外部话题、没有这一轮聊天能用的设备时不挂，见 [Harness · 设备通道](harnesses.md#设备通道)。
+- **只读轮的设备工具**：shell 够不着 `covey device` 的只读轮（Codex 的只读沙箱；Antigravity、Claude Code 的负责人轮没有 shell）改用 `bridge_workspace` 服务里的 `device_list`、`device_ls`、`device_stat`、`device_get`，护栏和审计同上，由 Bridge 自己挂（不用另配）；外部话题、没有这一轮聊天能用的设备时不挂，见 [Harness · 设备通道](harnesses.md#设备通道)。
 - **已知限制**：设备上不建 worktree、不做改动对比；文件目录不能整个 `get`（先在设备上打包）；只读轮的工具只能看（列目录、查属性、读文本或取回），跑只读命令（`nvidia-smi`、`ps`、`git log`）还得用有 shell 的轮次。
 
 ### 节点与机器状况（默认关）
@@ -525,7 +520,6 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `ANTHROPIC_BASE_URL` | `backends/claude/upstream.py`（`--gateway-status` 和本机中继的上游地址）、`core/same_account.py`（Claude Code 自己的登录去哪：和某个模型网关是同一账号时菜单只列一次） | 空 | 否 |
 | `ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_API_KEY` | `core/same_account.py`（只取摘要比对 Claude Code 自己的登录和模型网关是不是同一把密钥，不存、不显示） | 空 | 否 |
 | `COVEY_PINNED_OVERVIEW` | `app/overview.py`（`app/pins.py` 的 `laid` 也读：两个开关都开时看板记录的规则才算数；`app/prompts.py` 的 `area_rule` 也读：开着才在管家规则里说“进度主人看 Pin”） | 开；`0`、`off`、`false`、`no` 关 | 否 |
-| `COVEY_GROUP_MEMBERS` | `app/access.py`（`members_default`；`app/tool_limits.py` 经它） | `full`：群成员的任务和你的一样；`read`：群成员的任务只读（见[群成员只读](#群成员只读)）；旧群聊卡上按群选过的照旧以它为准 | 否 |
 | `COVEY_DIGEST_TIMES` | `app/digest.py`、`core/app_manifest.py`（菜单「看板」不看它，每个部署都要）、`app/tidy_run.py`（`scheduled`：整理专项的定时也按这些时间）、`core/quiet_hours.py`（`COVEY_QUIET_HOURS` 没设时，夜里是最后一个时间到第一个时间） | 空：`09:30,21:30`；写了时间就用写的；`off`（也认 `0`、`no`、`none`、`false`）：不发早晚汇总，整理专项也没有定时的一次 | 否 |
 | `COVEY_REVISIT` | `core/revisits.py`（`enabled`：`app/revisits.py` 的 `revisits` 后台线程、`app/runs.py` 普通话题每轮的规则行、`app/digest.py` 看板的“到点回来看”一组都看它；任务进程里 `app/turn_delivery.py` 据此决定没有变化的那一轮不发） | 开；`0`、`off`、`false`、`no` 关：检查点里的 `revisit` 不读，不写 `revisits/`，和没有这个功能时一样。见[到点回来看](usage.md#到点回来看) | 否 |
 | `COVEY_SCHEDULES` | `core/schedules.py`（`enabled`：`app/schedules.py` 的 `schedules` 后台线程、`core/butler_tool_specs.py` 的 `listed` 列不列两个工具（`core/butler.py` 的 `mcp_config` 转给工具服务）、`app/web_settings.py` 的 `page_ops` 和 `app/web_sync.py` 的 `push_schedules`、`app/web_ops.py` 的两个操作都看它） | 开；`0`、`off`、`false`、`no` 关：不起线程、不列工具、网页不画入口，`schedules/` 不读不写，和没有这个功能时一样。见[周期任务](usage.md#周期任务) | 否 |

@@ -233,7 +233,7 @@ class Submission:
         if view is None or name not in view["actions"]:
             return "这个任务现在没有这一步可做。", None
         content, prompt = failure.follow_up(name, record, view)
-        # Still the task of whoever sent its message (app/tool_limits.py READ), whoever clicked.
+        # Still the task of whoever sent its message (app/access.py owner_turn), whoever clicked.
         job = self.enqueue_chat_job(ctx, content, chat_id, message_id, prompt_content=prompt,
                                     sender_id=str(record.get("sender_id") or ""))
         return "", (getattr(job, "job_id", None) if job is not None else None)
@@ -443,7 +443,7 @@ class Submission:
             history_snapshot=r.get("history_snapshot"),
             recent_questions=recent_user_questions(r.get("history_snapshot") or [], r["user_text"]),
             # Who sent it, as the record says: a group member's message that waited for its launch card stays theirs
-            # (app/tool_limits.py READ), and the owner's his (his principles, his memory).
+            # (app/access.py owner_turn), and the owner's his (his principles, his memory).
             sender_id=str(r.get("sender_id") or ""),
         )
         carry_device(job, ctx)

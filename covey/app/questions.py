@@ -393,7 +393,7 @@ class Questions:
             # A retry on an older model after a safety refusal goes on as one: its subagents on that model, and
             # never retried again (app/policy_retry.py).
             retried = original.get("policy_retry") if isinstance(original.get("policy_retry"), dict) else None
-            # The answered task goes on as the task of whoever sent its message (app/tool_limits.py READ).
+            # The answered task goes on as the task of whoever sent its message (app/access.py owner_turn).
             sender = str(original.get("sender_id") or "")
             # The answer is saved and its card says so: the click is acknowledged. The new task's card
             # and the notices take seconds; they follow, in this topic's order.

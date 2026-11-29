@@ -463,7 +463,7 @@ class Runs:
             return RunResult(outcome.summary(), session_id, True, None, outcome)
         refused = self._limit_refusal(ctx)
         if refused:
-            # A member's turn of a read-only group never runs where it could do more (app/tool_limits.py READ).
+            # A turn held to reading never runs where it could do more (app/tool_limits.py refusal).
             outcome = ExecutionOutcome("failed", "read_only_refused", cleanup_confirmed=True, protection_confirmed=True)
             return RunResult(outcome.summary(refused), session_id, True, None, outcome, failure_detail=refused)
         found = quota_hold.blocks(ctx.state_dir, self.harness.spec.name, ctx.model)

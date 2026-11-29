@@ -260,7 +260,7 @@
 | Harness | 怎么守住只读 |
 | --- | --- |
 | Claude Code | 自带工具只给 `Read`、`Grep`、`Glob`，Bridge 工具照常（`--tools`，和以前一样） |
-| Codex | 线程和每一轮都在只读沙箱里（`read-only`，`sandboxPolicy: readOnly`）：能跑只读的命令，写文件、联网被沙箱拒。只读沙箱里 MCP 工具默认要批准、批准策略又是从不问，所以给 Bridge 工具单独设成直接批准（`mcp_servers.bridge.default_tools_approval_mode = "approve"`）。接着上一轮时在一个不带你的规则、hook、插件和记忆的 `CODEX_HOME` 里跑，和群成员只读的一轮一样（`ReadingHome`）；开新线程的那一轮在你的 `CODEX_HOME` 里，执行规则里 allow 的命令那时仍在沙箱外执行（[harnesses.md 执行权限](harnesses.md#执行权限)） |
+| Codex | 线程和每一轮都在只读沙箱里（`read-only`，`sandboxPolicy: readOnly`）：能跑只读的命令，写文件、联网被沙箱拒。只读沙箱里 MCP 工具默认要批准、批准策略又是从不问，所以给 Bridge 工具单独设成直接批准（`mcp_servers.bridge.default_tools_approval_mode = "approve"`）。接着上一轮时在一个不带你的规则、hook、插件和记忆的 `CODEX_HOME` 里跑，（`ReadingHome`）；开新线程的那一轮在你的 `CODEX_HOME` 里，执行规则里 allow 的命令那时仍在沙箱外执行（[harnesses.md 执行权限](harnesses.md#执行权限)） |
 | Antigravity | 这一轮带上只对这次运行生效的拒绝规则（`--settings`，不写进你的设置，`backends/agy/bridge.py` 的 `READ_ONLY_SETTINGS`）：写文件（新建和改已有的都算）、执行命令、读网址都被拒；读文件、搜索和 Bridge 工具照常（agy 1.5.14 实测） |
 | DeepSeek Harness（dsh） | Bridge 工具经 dsh 自带的 `@deepseek-ai/dsh-mcp-client` 接进来（补丁里 `insert` 一行，`backends/dsh/bridge.py` 的 `mcp_rows`）；这一轮用 dsh 的 `read-only` 权限预设，`--approval-policy never`（没有人可问，提权一律拒）。写文件、改文件、提权都被拒；dsh 的只读沙箱要 bwrap 或 Landlock，这台机器上用不了，所以 bash 整个被拒（连只读命令也不行），读文件、搜索和 Bridge 工具照常（dsh 0.2.2-rc.5 加本地假模型实测） |
 | 没接 Bridge 工具的（扩展里没声明 `bridge_tools` 的） | 当不了负责人：这一轮不启动，任务卡上说为什么（`app/tool_limits.py` 的 `refusal`） |
@@ -269,7 +269,7 @@
 
 负责人开话题（`project_topic_start`）和管家一样可以带 `local: false`：只解读外部资料、写报告、用不上本机仓库和文件的话题，规则里不给常用路径，各 Harness 不加载主目录的说明文件，你自己的 `~/.codex/AGENTS.md`、`~/.gemini/config/GEMINI.md` 照样加载（[管家 · 外部话题](butler.md#外部话题)）。
 
-这一轮已经有更严的限制时（群成员只读、代答、协作咨询）照那个；只看不改（`look`）的一轮让位给负责人的。负责人话题的专项记录没了时这一轮照样只读，只是没有 Bridge 工具。实测记录见 Codex 的 C8 检查（`tests/test_collab_c8.py`）和 `tests/test_butler_harness.py`。
+这一轮已经有更严的限制时（代答、协作咨询）照那个；只看不改（`look`）的一轮让位给负责人的。负责人话题的专项记录没了时这一轮照样只读，只是没有 Bridge 工具。实测记录见 Codex 的 C8 检查（`tests/test_collab_c8.py`）和 `tests/test_butler_harness.py`。
 
 ## 负责人用哪个 Harness
 

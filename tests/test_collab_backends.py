@@ -32,7 +32,7 @@ def asked():
 
 
 class LimitTest(unittest.TestCase):
-    """app/tool_limits.py: CONSULT apart from READ, the strictest of several."""
+    """app/tool_limits.py: CONSULT, then PROXY, the strictest of several; no READ since 群成员只读 was taken out."""
 
     def access(self, read=False):
         return SimpleNamespace(read_only=lambda chat, sender: read)
@@ -55,14 +55,14 @@ class LimitTest(unittest.TestCase):
         # COVEY_COLLAB=0 and every job as before: one limit alone is the one it always was.
         self.assertEqual(self.limit(), "")
         self.assertEqual(self.limit(look=True), "")
-        self.assertEqual(self.limit(read=True), READ)
+        self.assertEqual(self.limit(read=True), "")  # 群成员只读 is gone (T987): an access that says read holds nothing.
         self.assertEqual(self.limit(proxy=True), PROXY)
         self.assertEqual(self.limit(proxy=True, read=True), PROXY)  # A 代答 topic's own, as before.
         # The integrator's continuation is no read-only turn: as the job says.
         self.assertEqual(self.limit(source=turn_source.make(turn_source.REPLY, asserted_by="bridge", collab="c1")), "")
 
     def test_several_at_once_take_the_strictest(self):
-        self.assertEqual(self.limit(look=True, read=True), READ)
+        self.assertEqual(self.limit(source=asked(), proxy=True), CONSULT)
 
     def test_a_harness_that_cannot_hold_an_ask_does_not_run_it(self):
         ctx = make_context(Path("/x"), options={TOOL_LIMIT: CONSULT})

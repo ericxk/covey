@@ -14,10 +14,8 @@
   群聊 card of an older release (``deactivated_at``) stays the owner's only; one that waited for his word there
   (``pending_at``) opens as one never looked at.
 - A bot's message is never served.
-- 群成员只读 (``member_mode``: MEMBERS_READ or MEMBERS_FULL, chosen on the 群聊 card of an older release and kept; a
-  group without a choice has the deployment's MEMBERS_ENV, MEMBERS_FULL when unset, as before): a turn a member
-  started there (``read_only``: not the owner's own, ``owner_turn``) gets only reading and searching
-  (app/tool_limits.py READ). It changes nothing of who is served or what a member may click.
+- A member's turn runs as the owner's own would (群成员只读 was taken out, T987: COVEY_GROUP_MEMBERS and a record's
+  ``member_mode`` are not read); ``owner_turn`` still tells the owner's turns from the others (his principles).
 - Card clicks: the owner, or anyone in an active group. The workspace manager, the
   directory picker (and a typed launch path) and pairing stay the owner's everywhere
   (``is_owner``); their controllers refuse others on the card.
@@ -36,9 +34,8 @@ app/strangers.py tells them once a day whose assistant this is. Each group is on
 core/groups.py), ``groups/<sha256(chat_id)>.json``: ``chat_id``, ``active``, ``activated_by``,
 ``activated_at``, ``external`` (None until a lookup answered), ``checked_at`` once a member's @ looked at it,
 ``lookup_failed_at`` after the owner's @ found nothing, ``deactivated_at`` / ``deactivated_by`` after an older
-release's 停用, ``member_mode`` (absent: the deployment's) / ``member_mode_by`` / ``member_mode_at`` after its 设为只读.
-The fields of an older release's confirmation card and 免@ (``pending_*``, ``asking_at``, ``asked_*``, ``free_talk*``)
-are not read. The chat lookups run outside the record's lock.
+release's 停用. The fields of an older release's confirmation card, 免@ and 设为只读 (``pending_*``, ``asking_at``,
+``asked_*``, ``free_talk*``, ``member_mode*``) are not read. The chat lookups run outside the record's lock.
 
 The owner's private chat with the bot, where the bot menu's answers go (app/bot_menu.py), is
 ``owner-chat.json``: ``owner`` and ``chat_id``, written when the owner's direct message names
@@ -52,7 +49,6 @@ import re
 import time
 
 from covey.core import devices, inbound_ledger
-from covey.core import env as cenv
 from covey.core.locks import resource_lock  # owner-chats.json
 from covey.core.groups import activated, read_group, save_group
 from covey.core.proxy import read_contacts, read_settings
@@ -66,22 +62,6 @@ OWNER_CHAT = 'owner-chat.json'
 OWNER_CHATS = 'owner-chats.json'
 MEMBER_PAGES = 5  # Pages of 100 a member list reads: a group of more than 500 lists its first 500.
 LOOK_AGAIN = 600  # Seconds before a member's @ looks again at a group it opened nothing in (``member_message``).
-# What a member's turn in a group may do (``member_mode``): read and search only, or as the owner's own.
-MEMBERS_ENV = 'COVEY_GROUP_MEMBERS'
-MEMBERS_READ, MEMBERS_FULL = 'read', 'full'
-MEMBER_MODES = (MEMBERS_READ, MEMBERS_FULL)
-
-
-def members_default() -> str:
-    """What a member's turn may do in a group the owner chose nothing for: MEMBERS_READ when MEMBERS_ENV says ``read``,
-    else MEMBERS_FULL (as before the choice existed)."""
-    return MEMBERS_READ if cenv.get(MEMBERS_ENV, '').strip().lower() == MEMBERS_READ else MEMBERS_FULL
-
-
-def member_mode_of(record) -> str:
-    """Group ``record``'s ``member_mode`` as chosen, else the deployment's (``members_default``)."""
-    mode = record.get('member_mode')
-    return mode if mode in MEMBER_MODES else members_default()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -233,22 +213,6 @@ class Access:
         if read_settings(state).get('group_chat_id') == chat_id:
             return True
         return any(c.get('kind') == 'group' and chat_id in (c.get('chat_id'), c.get('target')) for c in read_contacts(state))
-
-    def member_mode(self, chat_id) -> str:
-        """What a member's turn in group ``chat_id`` may do (MEMBER_MODES): its record's choice, else the deployment's."""
-        return member_mode_of(self.group(chat_id))
-
-    def read_only(self, chat_id, sender_id) -> bool:
-        """Whether a turn started by ``sender_id`` in ``chat_id`` only reads and searches (app/tool_limits.py READ): a
-        team space's turn that is not the owner's own (``owner_turn``) where the members are read-only
-        (``member_mode``). A job that kept no sender counts as a member's while the group is active, and as the owner's
-        where only he is served. Never in a direct chat, a personal group or a chat without a group record."""
-        record = self.group(chat_id)
-        if not record or not self.team_allowed(chat_id) or self.owner_turn(chat_id, sender_id):
-            return False
-        if not sender_id and not self.active(chat_id):
-            return False
-        return member_mode_of(record) == MEMBERS_READ
 
     def owner_turn(self, chat_id, sender_id) -> bool:
         """Whether a turn is the owner's own, so it reads the owner's 通用 principles (app/runs.py): when the message

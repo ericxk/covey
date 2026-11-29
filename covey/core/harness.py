@@ -163,8 +163,9 @@ class AskFailed(Exception):
 
 
 # What a turn may do, where its Harness can hold it to that (``HarnessCapabilities.read_only``): a context's
-# ``options[TOOL_LIMIT]``, set by app/runs.py from app/tool_limits.py's ``limit``, absent for a turn as before. READ: a
-# group member's turn in a group whose members are read-only (reading and searching only); PROXY: a 代答 topic's turn (reading,
+# ``options[TOOL_LIMIT]``, set by app/runs.py from app/tool_limits.py's ``limit``, absent for a turn as before. READ:
+# reading and searching only (the hold of 群成员只读, taken out: nothing sets it now, the backends hold it as they hold
+# LEAD); PROXY: a 代答 topic's turn (reading,
 # searching, lark-cli's read commands, writing the contact's notes); CONSULT: a 协作 ask's turn (core/turn_source.py ASK):
 # reading and searching only, none of the owner's MCP servers and none of the Bridge's tools whatever the turn's options
 # say, no shell, no network, no question, no checkpoint (Codex: its read-only sandbox in a private CODEX_HOME). LEAD: a

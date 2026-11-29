@@ -48,7 +48,7 @@ class CodexReplyState(ReplyState):
 QUESTION_TOOL = "request_user_input"  # Its model's question tool (backends/codex/bridge.py question_tool).
 # The words of CODEX_INSTRUCTIONS, chosen by the turn's TOOL_LIMIT (``codex_instructions``, W2-A): a 协作 ask (CONSULT)
 # asks nobody and writes no checkpoint, a project's lead (LEAD) asks with its Bridge tool and has no checkpoint contract
-# (C4, G7), a group member's read-only turn (READ) writes no checkpoint (app/tool_limits.py MEMBER_NOTE).
+# (C4, G7), a turn held to READ (nothing sets it since 群成员只读 was taken out) writes no checkpoint.
 ASK_CHECKPOINT = ("你通过飞书话题与用户交互。问不问、问什么照执行约定里“什么时候问主人”：要问的留到最后合成一次问，"
                   "按检查点约定写 requires_user=true、question 和可选的 questions；桥接器会先交付完整回复，再创建问题卡片并在回答后续接。")
 ASK_TOOL = (f"{QUESTION_TOOL} 也会出问题卡，但它会停下这一轮、等用户回答才接着做，只在不答就做不下去时用"

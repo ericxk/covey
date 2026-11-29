@@ -640,7 +640,7 @@ class TaskControls(Redelivery):
                        workspace_name=ctx.workspace_name, workdir=ctx.workdir, history_path=ctx.history_path,
                        session_path=ctx.session_path, sessions_dir=ctx.sessions_dir, history_snapshot=history,
                        recent_questions=recent_user_questions(history, str(record.get("user_text") or "")),
-                       # The same request, whoever clicked: still the task of whoever sent it (app/tool_limits.py READ).
+                       # The same request, whoever clicked: still the task of whoever sent it (app/access.py owner_turn).
                        sender_id=str(record.get("sender_id") or ""),
                        **{name: counts[name] for name in auto_retry.INIT_COUNTS})
         for name in set(counts) - set(auto_retry.INIT_COUNTS):

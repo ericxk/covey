@@ -61,7 +61,7 @@ from covey.backends.dsh import bridge as dsh_bridge
 from covey.core import butler, butler_mcp, butler_settings, device_tools, home as covey_home, placement, projects, repomap, topic_repos
 from covey.core.butler import butler_topic_id
 from covey.core.butler_tool_specs import HANDING
-from covey.core.harness import EXTERNAL, LEAD, READ, TOOL_LIMIT, backend_capabilities
+from covey.core.harness import EXTERNAL, LEAD, TOOL_LIMIT, backend_capabilities
 from covey.core.history_storage import append_history
 from covey.core.menu_choice import butler_harnesses, harness_of
 from covey.core.roster import CORE_HARNESSES
@@ -280,9 +280,6 @@ GAPS = {
     (EXT_GIT, "agy"): "agy 1.5.19 没有关闭目录规则的设置（--settings 拒收 memoryRulesDisabled、rulesDiscoveryConfig，文档无此类键），"
                       "外部话题靠把 cwd 设成产物目录来隔离；主目录在 git 工作树里时 agy 会读到仓库根的 AGENTS.md，隔离不成立"
                       "（这时 cwd 不改，core/home.py external_start）",
-    ("话题 · 群成员只读", "agy"): "agy 没声明 read_only：群成员只读的群里这一轮不启动（app/tool_limits.py refusal）。"
-                                  "它给负责人用的 deny 规则（READ_ONLY_SETTINGS）也能守住只读，待接上",
-    ("话题 · 群成员只读", "dsh"): "dsh 没声明 read_only：同上；它给负责人用的 --permission-mode read-only 待接上",
     (RULE_CONTEXT, "agy"): "agy 只报上下文大小（context_tokens），不报窗口：stream 的 init/step/result 行、agy models 和本机会话库"
                            "都没有窗口字段（agy 1.5.18，W2-A 查过），context_high 不知道窗口就不提醒",
     (RULE_CONTEXT, "dsh"): "dsh 只报上下文大小，不报窗口：网关模型目录只有 id、协议、显示名和推理档位（docs/harnesses.md）；"
@@ -472,13 +469,6 @@ class TopicRowTest(HarnessCellsCase):
                                 self.choices)
                 self.assertIsInstance(found, dict, found)
                 self.assertEqual(found["harness"], name)
-
-    def test_a_group_members_read_only_turn(self):
-        ctx = make_context(self.root, options={TOOL_LIMIT: READ})
-        for name in CORE_HARNESSES:
-            with self.subTest(harness=name):
-                self.assertEqual(tool_limits.refusal(ctx, self.capabilities(name), name) == "", held("话题 · 群成员只读", name),
-                                 gap_words("话题 · 群成员只读", name))
 
 
 class WebRowTest(HarnessCellsCase):
@@ -1209,7 +1199,7 @@ class KnownGapsTest(HarnessCellsCase):
     def test_the_known_gaps_are_still_gaps(self):
         """The cells GAPS lists are asked above (test_a_group_members_read_only_turn, RulesRowTest): one that holds now
         fails there; this one keeps GAPS to cells those tests ask."""
-        self.assertLessEqual({cell for cell, _ in GAPS}, {"话题 · 群成员只读", RULE_ASK, RULE_ANCHOR, RULE_CONTEXT,
+        self.assertLessEqual({cell for cell, _ in GAPS}, {RULE_ASK, RULE_ANCHOR, RULE_CONTEXT,
                                                           RULE_NUDGE, RULE_SEARCH, RULE_WALK, EXT_FILES, EXT_GIT, EXT_FREE,
                                                           DEV_LEAD})
 

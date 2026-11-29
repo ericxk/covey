@@ -78,7 +78,8 @@ OWN = {
     "workdir_missing": ("本话题的工作目录不在了，这一轮没有开始；恢复目录后可以接着做", (CONTINUE,)),
     # compat: 敏感词脱敏 was taken out (T947); a record from before may still say this.
     "redaction_failed": ("本话题开着敏感词脱敏，这一轮没法脱敏，没有发给模型；问题解决后可以重试", (RETRY,)),
-    "read_only_refused": ("这个群的群成员只读，这个模型做不到只读，这一轮没有开始；可以换个模型（Claude 或 Codex）",
+    # A turn held to reading (a 协作 ask, a project lead's; 群成员只读 was taken out, T987) on a Harness that cannot hold it.
+    "read_only_refused": ("这一轮只能只读，这个模型做不到只读，这一轮没有开始；可以换个模型（Claude 或 Codex）",
                           (SWITCH_MODEL,)),
     START_FAILED: ("任务进程没能启动，这一轮没有开始；可以接着做，或先看原因", (CONTINUE, DIAGNOSE)),
     # A refusal said only by the backend's error (Codex's invalid_prompt, Antigravity's safety block; a Claude Code

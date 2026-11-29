@@ -73,7 +73,7 @@ CLI 登录和注册服务要用同一个系统账号、同一套环境变量。�
 - **准备**：装 `codex` 并用本人账号登录；任务开始前只检查可执行文件。
 - **运行方式**：每个任务一个 `codex app-server`，经 stdio 通信。命令、文件修改、MCP 工具、计划和子 Agent 都进执行过程（命令没有写说明的字段，桥接规则要它在命令第一行写一行 `# 这一步做什么`，执行过程显示这句；没写时显示去掉开头样板以后真正在跑的命令）；模型、推理强度、工作区和权限每轮传入；`agents.max_threads=4`。桥接规则在新会话首轮的用户输入开头，续接轮附提醒和约定（[一次运行](architecture.md#一次运行)）。
 - **原生提问**：不需要停下的显示在任务卡上，其他工作继续；必须先回答的让本轮先结束，回答后在同一会话继续。
-- **开发者指令**：线程只认创建时的 `developerInstructions`（续接、fork、`turn/start` 都改不了，压缩后保留），所以那里放桥接规则（系统级，见[架构 · 续接轮的规则](architecture.md#续接轮的规则)）和线程不变的提问说明（`backends/codex/appserver.py` 的 `thread_instructions`：负责人的，或通用的）；按这一轮 `TOOL_LIMIT` 变的说法（`codex_instructions`：协作咨询、群成员只读）放在这一轮输入的末尾（`turn_instructions`）。各轮的说法：普通轮（要问的写检查点 `questions`，request_user_input 只在不答就做不下去时用）；协作咨询轮只留子 Agent 一句（不问、不写检查点）；负责人轮不写检查点，要主人定的事用负责人的 Bridge 工具 `project_ask` 问（`core/butler_tool_specs.py` 的 `LEAD_ASK_TOOL`），不用 request_user_input；群成员只读轮不写检查点。
+- **开发者指令**：线程只认创建时的 `developerInstructions`（续接、fork、`turn/start` 都改不了，压缩后保留），所以那里放桥接规则（系统级，见[架构 · 续接轮的规则](architecture.md#续接轮的规则)）和线程不变的提问说明（`backends/codex/appserver.py` 的 `thread_instructions`：负责人的，或通用的）；按这一轮 `TOOL_LIMIT` 变的说法（`codex_instructions`：协作咨询）放在这一轮输入的末尾（`turn_instructions`）。各轮的说法：普通轮（要问的写检查点 `questions`，request_user_input 只在不答就做不下去时用）；协作咨询轮只留子 Agent 一句（不问、不写检查点）；负责人轮不写检查点，要主人定的事用负责人的 Bridge 工具 `project_ask` 问（`core/butler_tool_specs.py` 的 `LEAD_ASK_TOOL`），不用 request_user_input；群成员只读轮不写检查点。
 - **工作区只读工具**：每个会话挂本任务专用的 `bridge_workspace` MCP 服务，可读工作区、附件目录和换配置的 `handoff/`，拒绝 `..`、符号链接和二进制；实际权限只由 `--sandbox` 决定。
 - **本轮结果**：thread 和 turn 双重绑定，只用当前 turn 的完整 items（不完整时按 ID 回读），取 `final_answer` 阶段的 agentMessage。子 Agent 恢复要读的会话文件在 rollout 里（能力 `session_files`）。
 - **执行指标**：token 取 `thread/tokenUsage/updated` 的累计减本轮基线（`CodexTurnUsage`），子 Agent 会话各自减基线；生成时间从 `turn/start` 计，扣除工具和提问区间（重试也算在内，token/s 会偏低）；TTFT `codex_item`、`codex_delta`。
@@ -192,9 +192,9 @@ dsh 是 DeepSeek 开源的 Agent Harness（npm 包 `@deepseek-ai/dsh`，预览�
 
 | Harness | 怎么调 | 只读的轮次 |
 | --- | --- | --- |
-| Claude Code | Bash 里跑 `covey device …` | 负责人、群成员只读的轮只有 Read、Grep、Glob，没有 Bash，改用设备只读工具（下文）：`--mcp-config` 里多一个 `bridge_workspace`（负责人的排在它的 Bridge 工具后面；群成员只读的轮照旧 `--strict-mcp-config`，只有这一个） |
-| Codex | `exec_command` 里跑 `covey device …`（默认 `danger-full-access`） | 只读轮（负责人、群成员只读）在只读沙箱里：沙箱不让连 ssh 主连接的套接字、也解析不了主机名，运行目录只读写不了审计，`covey device` 在这些轮次连不上设备（退出 4，并提示改用工具）；改用设备只读工具：沙箱外的工作区读取器（`bridge_workspace`）多带 `--state`、`--run-dir` 和找设备名单用的环境，这几个工具不经审批就跑。Codex 0.172 把 MCP 工具都放在 `tool_search` 后面按需加载，多几个工具不改开头的工具列表 |
-| Antigravity（`agy`） | `run_command` 里跑 `covey device …` | Covey 现行参数（`--dangerously-skip-permissions`，不传 `--mode`、`--sandbox`，权限模式 `always-proceed`）下 `run_command` 能出网，能用已有的 ssh 主连接，也能新开连接；负责人、群成员只读的轮拒绝所有 shell 命令（`command(*)`），改用设备只读工具：私有主目录的 `mcp_config.json` 里多一个 `bridge_workspace`（不带 `--root` 的工作区读取器，只有设备工具），排在 Bridge 工具后面 |
+| Claude Code | Bash 里跑 `covey device …` | 负责人的轮只有 Read、Grep、Glob，没有 Bash，改用设备只读工具（下文）：`--mcp-config` 里多一个 `bridge_workspace`（负责人的排在它的 Bridge 工具后面） |
+| Codex | `exec_command` 里跑 `covey device …`（默认 `danger-full-access`） | 只读轮（负责人）在只读沙箱里：沙箱不让连 ssh 主连接的套接字、也解析不了主机名，运行目录只读写不了审计，`covey device` 在这些轮次连不上设备（退出 4，并提示改用工具）；改用设备只读工具：沙箱外的工作区读取器（`bridge_workspace`）多带 `--state`、`--run-dir` 和找设备名单用的环境，这几个工具不经审批就跑。Codex 0.172 把 MCP 工具都放在 `tool_search` 后面按需加载，多几个工具不改开头的工具列表 |
+| Antigravity（`agy`） | `run_command` 里跑 `covey device …` | Covey 现行参数（`--dangerously-skip-permissions`，不传 `--mode`、`--sandbox`，权限模式 `always-proceed`）下 `run_command` 能出网，能用已有的 ssh 主连接，也能新开连接；负责人的轮拒绝所有 shell 命令（`command(*)`），改用设备只读工具：私有主目录的 `mcp_config.json` 里多一个 `bridge_workspace`（不带 `--root` 的工作区读取器，只有设备工具），排在 Bridge 工具后面 |
 
 - **设备只读工具**（`core/device_tools.py`）：`device_list`、`device_ls`、`device_stat`、`device_get`（按行读文本，`save=true` 时取回到本话题产物目录），给 shell 够不着设备的只读轮用。调用都走 `core/device_access.py` 的 `Channel`，和 `covey device` 同一套护栏：名单和聊天空间、所有设备只读、拒取钥匙和登录信息、每次调用记进 `devices.jsonl`、一轮结束并进话题记录和任务卡。只在设备通道开着、`devices.json` 里有这一轮聊天能用的设备、本机话题（不是外部话题）、不在设备上跑的这几种轮次才挂；别的轮次的服务参数和工具列表和原来一字不差。协作的咨询轮（`consult`）不挂。Antigravity 一轮的工具预算由各服务共用（`backends/agy/home.py` 的 `agy_servers`）：Bridge 的工具先占，设备工具只用剩下的，放不下的按名字列在提示里，不挤掉派活的工具。dsh 的负责人轮没接（`tests/test_matrix.py` 的 GAPS）。
 
@@ -208,7 +208,7 @@ Codex 话题还多一条路：把可写设备挂成 Codex 自己的执行环境�
 
 - **哪些设备能挂**：`access: write`，而且体检时设备上 `codex exec-server` 答了 `initialize`、版本和 Hub 的 codex 一样（`profile.json` 的 `exec_server`，[运维 · 设备自检](operations.md#设备自检)）。版本不一样、没装 codex 的设备照常能用 `covey device`，只是不挂。Hub 升级了 codex，设备也要装同一版、再体检一次，之前都不挂。
 - **什么时候挂上**：一个 Codex 话题第一次用到一台能挂的设备（这一轮调过 `covey device`，或者声明了这台设备上的常用路径），这一轮照常走 `covey device`，轮末记进 `topic.json` 的 `device_envs`；从下一轮起 `thread/start` 和每一次 `turn/start` 都显式传同一份 `[local（主目录）, 设备（设备 home）…]`（`thread/resume`、`thread/fork` 在 codex-cli 0.172.0 里没有这个字段，紧跟着的 `turn/start` 传），挂上不摘。没用过设备的 Codex 话题和原来一字不差，不传 `environments`。
-- **哪些轮不挂**：只读的轮次（负责人、群成员只读、咨询、代答）、聊天不在设备 `spaces` 里的、外部话题（`local: false`），以及设备不再能挂的（改成只读、版本对不上、从名单里去掉），这一轮只传 `local`。只读轮来一次，这一轮和下一轮的 Prompt 缓存各破一次。
+- **哪些轮不挂**：只读的轮次（负责人、咨询、代答）、聊天不在设备 `spaces` 里的、外部话题（`local: false`），以及设备不再能挂的（改成只读、版本对不上、从名单里去掉），这一轮只传 `local`。只读轮来一次，这一轮和下一轮的 Prompt 缓存各破一次。
 - **每轮消息尾部**多一句挂了哪些设备、`local` 是主目录，和“超过几分钟的长命令仍用 `covey device job`”（原生快路断线即停）。不进系统规则，`rules_sent` 的版本不变。
 - **护栏**：命令由 Codex 直接发给设备上的 exec-server，`covey device` 的护栏管不到单条命令；Covey 守“挂不挂”（上两条），再在挂设备的那份 CODEX_HOME 的 `rules/` 里放一份 Codex 自己的 `forbidden` 规则（递归删除、关机重启、停服务、删容器、强推、`git reset --hard`、卸载包等），Codex 在 Hub 上先查规则、再把命令发给任何环境，所以设备上一样拦，同一话题本机的同类命令也一样拦（规则不分环境）。只认得出简单命令：Codex 读不懂的脚本（如 `rm x; echo $?`）照样执行，所以它是兜底，不是墙，在设备上写、删、重启、部署照规则先问主人；拒绝说明会让模型问过主人后改用 `covey device run --approved <答案号>`（那条路上的 G4 硬拦见 [架构 · 设备通道](architecture.md#设备通道)）。
 
@@ -244,7 +244,7 @@ Codex 话题还多一条路：把可写设备挂成 Codex 自己的执行环境�
 - Codex 的只读轮（只读群里群成员的一轮 `read`、专项负责人的 `lead`，[架构 · 一次运行](architecture.md#一次运行)）：app-server 关掉 apps（ChatGPT 应用的工具）、plugins、memories、hooks（`backends/codex/consult.py` 的 `READING_FLAGS`），提问和网页搜索照旧。`lead` 的 Bridge 工具服务设 `default_tools_approval_mode = "approve"`：只读沙箱里 MCP 工具默认要批准，`approvalPolicy: never` 下就全被拒（0.171.0 实测“MCP tool call requires approval”）；只批 `bridge`，主人自己的 MCP 服务照旧要批准、被拒。
   - `read` 和 `lead` 续接话题原来的线程时，在私有 `CODEX_HOME`（`<state>/tmp/codex-read-*`，`ReadingHome`）里跑：真实 home 里除 `rules/`、`hooks*`、`plugins/`、`memories*` 外的条目都链接过去，`config.toml` 也照旧链接。执行规则里 `decision="allow"` 的命令本来能在沙箱外执行，在这里也出不了沙箱。
   - `read` 和 `lead` 也可能是开线程的那一轮。在私有 home 里开的线程记在那个 home 下，home 删掉后就续接不到（`tests/test_collab_c8.py` 实测），所以开线程的那一轮留在真实 home 里。**执行规则里 allow 的命令这时仍在沙箱外执行**，Bridge 用的 `CODEX_HOME` 里别留宽泛的 allow 规则（如 `prefix_rule(pattern=["npm", "install", "-g"], decision="allow")`）。在设备上跑时用的是设备自己的 home，只有开关这一层。
-- Antigravity 的负责人轮（`lead`）以及群成员只读、协作咨询轮（`read`、`consult`，在 agy 上本来就不启动）都用 `READ_ONLY_SETTINGS`：拒上面五个写文件工具、`command(*)` 和 `read_url(*)`。实测同上：`read` 轮的 `edit`、`write`、命令都被拒。
+- Antigravity 的负责人轮（`lead`）以及协作咨询轮（`consult`，在 agy 上本来就不启动；`read` 已没有哪一轮会设）都用 `READ_ONLY_SETTINGS`：拒上面五个写文件工具、`command(*)` 和 `read_url(*)`。实测同上：`read` 轮的 `edit`、`write`、命令都被拒。
 - 以前收紧权限的 `LARK_BRIDGE_CODEX_SANDBOX`、`LARK_CLAUDE_BRIDGE_SKIP_PERMISSIONS` 不再读取，设了非默认值时诊断和部署预检失败，见[权限变量让诊断或部署失败](troubleshooting.md#权限变量让诊断或部署失败)。
 
 ## 配置 Harness 参数
