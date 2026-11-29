@@ -602,6 +602,10 @@ BUTLER_PROJECT_TOOLS = (
                     "description": "可选：主人要收进这个专项的已有话题，T 号（如 T531）或话题 id，一个一项。直接挂进专项、交给负责人跟进，"
                                    "正在跑的不打断，等主人回答的问题仍归主人；挂不上的（没找到、已在别的专项里）回复里会逐个说，要转告主人"}}}},
 )
+# 话题优先 (``project_butler_tools`` ``first``): projects_list says each project's line of how it stands (app/butler_projects.py),
+# not the lead's last note.
+LIST_NOTE, LIST_NOTE_FIRST = "负责人最近记的一句", "在做和停住的还带一行现状（现在、下一步、Covey 几点自动回看）"
+assert LIST_NOTE in BUTLER_PROJECT_TOOLS[0]["description"]
 # 整理专项 (COVEY_PROJECT_TIDY suggest or auto, with COVEY_PROJECTS=1; app/project_tidy.py): listed after the project tools.
 TIDY_ENV = "COVEY_PROJECT_TIDY"
 TIDY_TOOL = {
@@ -622,7 +626,8 @@ def tidy_listed(environ) -> bool:
 def project_butler_tools(tools, tidy=False, first=False) -> tuple:
     """``tools`` with ``project`` on topic_start (and ``topics``, the existing topics a project takes in) and topic_send, and
     the projects_list and project_send tools last (and projects_tidy, ``tidy``). ``first``: 话题优先 on, the ``project`` of
-    the two as its threshold says it (START_PROJECT_FIRST, SEND_PROJECT_FIRST)."""
+    the two as its threshold says it (START_PROJECT_FIRST, SEND_PROJECT_FIRST), projects_list naming each project's line of how
+    it stands (LIST_NOTE_FIRST)."""
     changed = []
     start, send = (START_PROJECT_FIRST, SEND_PROJECT_FIRST) if first else (START_PROJECT, SEND_PROJECT)
     for tool in tools:
@@ -632,7 +637,10 @@ def project_butler_tools(tools, tidy=False, first=False) -> tuple:
             schema = tool["input_schema"]
             tool = {**tool, "input_schema": {**schema, "properties": {**schema["properties"], **extra}}}
         changed.append(tool)
-    return tuple(changed) + BUTLER_PROJECT_TOOLS + ((TIDY_TOOL,) if tidy else ())
+    own = BUTLER_PROJECT_TOOLS if not first else tuple(
+        {**tool, "description": tool["description"].replace(LIST_NOTE, LIST_NOTE_FIRST)} if tool["name"] == "projects_list" else tool
+        for tool in BUTLER_PROJECT_TOOLS)
+    return tuple(changed) + own + ((TIDY_TOOL,) if tidy else ())
 
 
 # Only with COVEY_PROJECT_AUTOWAKE=1 (core/projects.py AUTOWAKE_ENV) does a topic's end wake the lead (app/project_loop.py

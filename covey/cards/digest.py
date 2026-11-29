@@ -15,7 +15,11 @@ ended before ``since``), ``stale`` rows {topic, label, title, url}, ``pending`` 
 paused), ``knowledge``, ``dismissable``, ``cleared`` (the labels
 taken off from this card), ``web`` (the web page's address: 打开网页 on the last line). A view saved by an older release
 (its link in its label, a ``state`` and ``took`` in place of a line and figures, no ``tone``) is drawn the same way
-(``shaped``). ``asked``: the bot menu's 看板 of an older release (随时查看 in the title).
+(``shaped``). ``asked``: the bot menu's 看板 of an older release (随时查看 in the title). With 话题优先 on (core/topic_first.py)
+``progress``: the projects at work, each {id, name, url, and 进度一行: state, lead, text, next, revisit, revisit_fired,
+app/project_facts.py progress_line}, 等你 → 停住了 → 可能卡住 → 在做 (app/digest.py progress_view): a part 专项 after 在做, a
+topic row each (``progress_part``: its state, its name, 现在：… and the grey 下一步：… ｜ Covey 将于 23:40 自动回看; the whole row
+opens its card), as many as a part shows; a view without it (话题优先 off, an older release's) has no such part.
 
 The evening digest's own parts (app/digest.py ``daily``), each left out when the view has none: ``reached`` (本周找你 N 次：问题 a
 次、停住 b 次, cards/weekly_usage.py reached_line) and ``proxy`` ({sent, unsent}: 今天代答) as two lines after the topics,
@@ -27,6 +31,7 @@ removed and what stayed (``done``: {removed, kept, gone}). A view an older relea
 from __future__ import annotations
 
 from covey.cards import board, ui
+from covey.cards.project_card import progress_lines
 from covey.cards.project_proposal import board_rows
 from covey.cards.elements import callback_button, fits, folded_panel, grey, item, md, menu_item, note, panel_header, styled_panel
 from covey.cards.overview import clock, named
@@ -53,6 +58,7 @@ WORKTREE_KIND = "bridge_digest_worktrees"  # 话题 worktree's 「清掉」: rem
 WORKTREE_TITLE = "话题 worktree"
 WORKTREE_HINT = "不加 --force：有没提交的改动的不删；分支都留着，话题再改这个仓库时从分支重建。"
 GO_LINE = "在菜单「看板」上点「继续」接着做"  # What a project a guard paused waits for (cards/board.py PROJECT_GO_KIND).
+PROGRESS_TITLE, PROGRESS_ICON = "专项", "folder_outlined"  # The 专项 part (``progress_part``), headed as the 看板's 专项 part is.
 # How an older release's row said a state and a question (``shaped``).
 STATE_WORDS = frozenset({look.word(key) for key in look.STATES} | {word for words in look.RETIRED.values() for word in words})
 ASKED_STARTS = tuple(f"{word}：" for word in (look.word("waiting"), *look.RETIRED["waiting"]))
@@ -175,6 +181,7 @@ def _drawn(view, shown):
     if found["running"]:
         elements.append(board.heading("running", len(found["running"])))
         elements += board.blocks("running", found["running"], shown=shown)
+    elements += progress_part(view, shown)
     elements += board.done_fold(found, since, shown)
     lines = daily_lines(view)
     if lines:
@@ -195,6 +202,48 @@ def _drawn(view, shown):
     head["text_tag_list"] = [{"tag": "text_tag", "text": {"tag": "plain_text", "content": text}, "color": color}
                              for text, color in tags[:3]]
     return ui.styled(styled_panel(head, elements, " · ".join([title, *(text for text, _ in tags)]), spacing="8px"))
+
+
+def progress_rows(view) -> list:
+    """The view's projects at work with their 进度一行 (``progress``); [] without (话题优先 off, an older release's view)."""
+    rows = view.get("progress")
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def progress_row(row):
+    """A project at work as a topic row (cards/ui.py topic_row, no badge): its state's dot and word, its name, 进度一行's first
+    sentence, the grey line (下一步, when Covey looks again); the whole row opens its card (``url``)."""
+    head, tail = progress_lines(row)
+    state = row.get("state") if row.get("state") in look.STATES else "running"
+    return ui.topic_row(state, " ".join(str(row.get("name") or "专项").split()), head, tail, url=row.get("url") or "")
+
+
+def progress_part(view, shown):
+    """专项 (话题优先 on): its heading (folder icon, N 个, as the 看板's), a row each for the first ``shown`` projects
+    (``progress_row``), the rest one grey line of their names; [] without any."""
+    rows = progress_rows(view)
+    if not rows:
+        return []
+    elements = [{"tag": "markdown", "content": f"**{PROGRESS_TITLE}**  {grey(f'{len(rows)} 个')}", "text_size": "normal_v2",
+                 "icon": {"tag": "standard_icon", "token": PROGRESS_ICON, "color": "grey"}}]
+    elements += [progress_row(row) for row in rows[:shown]]
+    if len(rows) > shown:
+        elements.append(note(f"另有 {len(rows) - shown} 个：{named([row.get('name') for row in rows[shown:]])}，在专项卡上看"))
+    return elements
+
+
+def progress_text(view):
+    """专项 in Markdown (``digest_text``): name · 现在：… · 下一步：… ｜ when Covey looks again, a line each; none without it."""
+    rows = progress_rows(view)
+    if not rows:
+        return []
+    lines = [f"**{PROGRESS_TITLE}（{len(rows)}）**"]
+    for row in rows[:SHOWN]:
+        head, tail = progress_lines(row)
+        lines.append(" · ".join(part for part in (safe_text(row.get("name") or "专项", TITLE_CHARS), head, " ｜ ".join(tail)) if part))
+    if len(rows) > SHOWN:
+        lines.append(f"另有 {len(rows) - SHOWN} 个")
+    return lines
 
 
 def daily_lines(view):
@@ -331,6 +380,7 @@ def digest_text(view):
             lines += last
     if len(lines) == 1:
         lines.append(EMPTY.format(clock(view["slot"]), clock(view["since"])))
+    lines += progress_text(view)
     lines += daily_lines(view)
     if review_line(view, plain=True):
         lines.append(review_line(view, plain=True))

@@ -603,13 +603,17 @@ PROJECT_GROUP = ("projects", "专项")
 PROJECT_ROWS = 30
 PROJECT_STATE_WORDS = {"active": "在做", "paused": "停住", "done": "做完，主人再说话会重开"}
 DONE_SHOWN = projects.DONE_SHOWN  # core/projects.py: kept importable from here for what patches it.
+PROGRESS_LINE = 160  # Characters of a project's 进度一行 after its line (话题优先 on, ``project_rows``).
 
 
 def project_rows(state, chat, now=None) -> dict:
     """The chat's projects that are on, folded away or finished in the last DONE_SHOWN seconds, project id -> its line: id,
     name, state (在做, 停住, 收起, 做完), one sentence of the goal. In the order a long list is cut in (PROJECT_ROWS): the
-    ones on first, then stopped, folded and finished, each the most recently changed first."""
+    ones on first, then stopped, folded and finished, each the most recently changed first. With 话题优先 on (core/topic_first.py)
+    a project on or stopped has its 进度一行 after it (app/project_facts.py progress_line, ``project_progress``): what the butler
+    answers "X 怎么样了" from; a line that changes is said again in the next turn's snapshot, as any row."""
     rows, now, found = {}, time.time() if now is None else now, []
+    home = state  # ``state`` is each record's state in the loops below.
     for record in projects.records(state, chat):
         state = record.get("state") or projects.ACTIVE
         if state == projects.DONE and now - float(record.get("updated_at") or 0) > DONE_SHOWN:
@@ -624,7 +628,22 @@ def project_rows(state, chat, now=None) -> dict:
         text = (project_lead.lead_goal(record) or str(record.get("goal") or "")).strip()  # The lead's own goal first.
         goal = text.splitlines()[0][:40] if text else ""
         rows[record["id"]] = line(record["id"], "·", str(record.get("name") or "专项"), "·", word, goal and f"· 目标：{goal}")
+        said = project_progress(home, record, now) if state != projects.DONE else ""
+        if said:
+            rows[record["id"]] += f" · {said}"
     return rows
+
+
+def project_progress(state, record, now) -> str:
+    """The project's 进度一行 in one sentence (app/project_facts.py progress_sentence), at most PROGRESS_LINE characters; '' with
+    话题优先 off, for one folded away and when its records cannot be read (the snapshot goes on without it)."""
+    from covey.app import project_facts
+
+    try:
+        said = project_facts.progress_sentence(project_facts.progress_line(state, record, now))
+    except Exception:  # noqa: BLE001 - the row without it, as with the switch off
+        return ""
+    return said[:PROGRESS_LINE - 1] + "…" if len(said) > PROGRESS_LINE else said
 
 
 def render_snapshot(groups, previous, *, full, at, receipts) -> str:

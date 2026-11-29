@@ -77,3 +77,14 @@ def words(now, environ=None) -> str:
     """"到 09:30" for a log line or a record: when the quiet hours ``now`` is in end; "" when it is not in them."""
     at = ends(now, environ)
     return "" if at is None else "到 " + datetime.datetime.fromtimestamp(at, ZONE).strftime("%H:%M")
+
+
+def clock_words(at, now) -> str:
+    """When ``at`` was (or will be), as the 看板 says it: "20:31" on ``now``'s day, "昨天 02:40" the day before, else
+    "11-16 09:05" (Asia/Shanghai, ZONE): app/digest.py's rows and Covey 定时回看, and a project's 进度一行 (app/project_facts.py)."""
+    then, today = datetime.datetime.fromtimestamp(at, ZONE), datetime.datetime.fromtimestamp(now, ZONE).date()
+    if then.date() == today:
+        return then.strftime("%H:%M")
+    if then.date() == today - datetime.timedelta(days=1):
+        return "昨天 " + then.strftime("%H:%M")
+    return then.strftime("%m-%d %H:%M")

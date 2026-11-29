@@ -1,7 +1,8 @@
 """管家的专项工具 (docs/butler.md, COVEY_PROJECTS=1): ``projects_list``, ``project_send`` and ``projects_tidy`` (``TOOLS``, listed to the butler
 when COVEY_PROJECTS=1, the last with COVEY_PROJECT_TIDY too, core/butler_tool_specs.py), handlers as app/butler_env.py describes them.
 
-- ``projects_list``: the chat's projects and the proposals 整理专项 left for the owner, in the 看板's words.
+- ``projects_list``: the chat's projects and the proposals 整理专项 left for the owner, in the 看板's words; with 话题优先 on
+  (core/topic_first.py) each project on or stopped with its 进度一行 (app/project_facts.py progress_line), as the snapshot has it.
 - ``project_send`` hands the owner's words to a project's lead as a turn the owner started (a supplement to the turn it is in, else its
   next turn), the existing topics in its ``topics`` joined to the project first (``take_topics``); once a request (its record in the
   butler's request path, app/butler_topics.py).
@@ -14,9 +15,9 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from covey.app import project_facts
+from covey.app import butler, project_facts
 from covey.app.butler_env import arg_text, reply
-from covey.core import butler_opened, project_proposals, projects, turn_source
+from covey.core import butler_opened, project_proposals, projects, topic_first, turn_source
 from covey.core.butler_opened import done
 from covey.core.jobs import find_job_record
 from covey.core.state import read_object
@@ -65,12 +66,14 @@ def projects_list(env, request):
         for record in waiting[:6])) if waiting else ""
     if not live and not ended:
         return reply(True, "还没有专项" + (pending or "。"), count=0, waiting=len(waiting))
-    rows = []
+    rows, now = [], time.time()
     for record in [*live, *ended]:
         threads = "、".join(topic_label(state, topic) or topic[:6] for topic in record.get("threads") or ()) or "还没有话题"
-        note = project_facts.lead_note(record)
+        # 话题优先 on: the project's 进度一行 (app/butler.py project_progress, as the snapshot says it) in place of the lead's last note.
+        said = butler.project_progress(state, record, now) if topic_first.enabled() else ""
+        note = "" if said else project_facts.lead_note(record)
         rows.append(f"{record['id']} · {cut(record.get('name'), 30)} · {FOLDED_WORDS if projects.folded(record) else STATE_WORDS.get(projects.state_of(record), projects.state_of(record))}"
-                    f" · 话题 {threads}" + (f" · 最近：{cut(note, 40)}" if note else ""))
+                    f" · 话题 {threads}" + (f" · {said}" if said else f" · 最近：{cut(note, 40)}" if note else ""))
     if unlisted:
         rows.append(f"另有 {unlisted} 个更早停住或收起的专项没列出：project_send 的 pid 写它名字里的几个字也能交给它")
     return reply(True, "\n".join(rows) + (f"\n{pending.lstrip('；')}" if pending else ""), count=len(found), waiting=len(waiting),

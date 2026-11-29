@@ -18,6 +18,8 @@ each topic is the same topic row, opening its card: ``url``, read before the car
   ``since``), the latest first; one not 有结果未看 is marked 已看. What stopped is listed however long ago it ended, as
   要你处理 counts it (core/board_read.py Asks), and so are the projects a guard paused (``halted``) and, in the owner's
   private chat with 整理专项 on, its proposals waiting for his 好 (``pending``, listed under 等你).
+- 专项 (话题优先 on, core/topic_first.py; ``progress_view``): in the owner's private chat each project at work with its 进度一行
+  (app/project_facts.py progress_line), after 在做; it never makes a card be sent.
 With 手上的事 and the board on (overview.dismissable), the topics the owner took off the board (pins.taken_off: the
 board's own reading of its record) are in none of it, and the line of old questions has 手上的事's button
 这些都不用回答了 (cards/overview.py stale_line, its value's ``from`` "digest"). Its click is 手上的事's
@@ -68,14 +70,14 @@ from pathlib import Path
 from covey.app import weekly_usage
 from covey.app.overview import dismissable
 from covey.app.pins import board_look, kept, laid, record_path, taken_off as taken_off_now
-from covey.app import owner_ledger, revisits, topic_links
+from covey.app import owner_ledger, project_facts, revisits, topic_links
 from covey.app.topic_links import link_for, linkify
 from covey.app.form_cards import settle
 from covey.app.menu_panel import MenuPanel
 from covey.app.card_lanes import after_ack
 from covey.cards.board import KINDS as BOARD_KINDS, OPEN_KIND, RETIRED_KINDS, board_card
 from covey.cards.digest import MEMORY_KIND, ORIGIN, WORKTREE_KIND, digest_card, digest_text, folded_board
-from covey.core import board_read, knowledge, look, memory, projects, quiet_hours, turn_words, web_sync
+from covey.core import board_read, knowledge, look, memory, projects, quiet_hours, topic_first, turn_words, web_sync
 from covey.core import project_proposals
 from covey.core import progress as turn_progress
 from covey.core.board_read import ended_at, order, started_at, unrun
@@ -193,16 +195,7 @@ def since_of(times, slot, last):
     return max(start, slot - LOOKBACK)
 
 
-def clock_words(at, now) -> str:
-    """When ``at`` was, as the 看板 says it: "20:31" today, "昨天 02:40", else "11-16 09:05"."""
-    then, today = datetime.datetime.fromtimestamp(at, ZONE), datetime.datetime.fromtimestamp(now, ZONE).date()
-    if then.date() == today:
-        return then.strftime("%H:%M")
-    if then.date() == today - datetime.timedelta(days=1):
-        return "昨天 " + then.strftime("%H:%M")
-    return then.strftime("%m-%d %H:%M")
-
-
+clock_words = quiet_hours.clock_words  # When a time was, as the 看板 says it (core/quiet_hours.py); as ever, for what imports it here.
 first_line = board_read.first_line  # As ever, for what imports it here.
 
 
@@ -663,6 +656,35 @@ class Digest:
                 row["url"] = urls.get((row["topic"], ""), "")
         return {**({"projects": halted} if halted else {}), **({"pending": pending} if pending else {})}
 
+    def progress_view(self, ctx, chat, now):
+        """话题优先 on (core/topic_first.py): the 早晚汇总's 专项 part (cards/digest.py progress_part), each project of the private
+        chat at work with its 进度一行 (app/project_facts.py progress_line) and the link that opens its card (``urls``, as the
+        看板's 专项 part has it), 等你 → 停住了 → 可能卡住 → 在做 (project_facts.PROGRESS_RANK), each the most recently changed first.
+        A project paused (a guard's pause is a row of 停住了 already, ``asks_view``; the owner's stop, folded away) or done is not
+        in it, nor one whose records cannot be read (a log line). {} with the switch off, in a group, with 专项 off or none at
+        work: the view is then as before. It never makes a card be sent."""
+        if self.where(chat) or not projects.enabled() or not topic_first.enabled():
+            return {}
+        found = []
+        for record in projects.records(ctx.state_dir, chat):
+            if projects.state_of(record) != projects.ACTIVE:
+                continue
+            try:
+                line = project_facts.progress_line(ctx.state_dir, record, now)
+            except Exception as exc:  # noqa: BLE001 - the digest goes out without that project's line
+                self.runtime.log(f"digest progress unreadable project={str(record.get('id') or '')[-6:]}: {type(exc).__name__}")
+                continue
+            if line:
+                found.append({"id": str(record.get("id") or ""), "name": str(record.get("name") or ""), **line,
+                              "_lead": str(record.get("lead_topic_id") or ""), "_at": float(record.get("updated_at") or 0)})
+        found.sort(key=lambda entry: (project_facts.PROGRESS_RANK.get(entry["state"], len(project_facts.PROGRESS_RANK)),
+                                      -entry["_at"]))
+        urls = self.urls(ctx, [(entry["_lead"], "") for entry in found if entry["_lead"]])
+        for entry in found:
+            entry.pop("_at")
+            entry["url"] = urls.get((entry.pop("_lead"), ""), "")
+        return {"progress": found} if found else {}
+
     def tidy(self, ctx, chat):
         """The 专项 part (cards/project_proposal.py board_rows): with 整理专项 on, in the owner's private chat (a group's
         看板 has none: 整理专项 sorts the private chat's topics)."""
@@ -960,6 +982,7 @@ class Digest:
         view = {**collect(ctx.state_dir, chat, slot, since_of(times, slot, last), now, board=dismissable(), asked=True),
                 **self.where(chat), **web_view()}
         view.update(self.asks_view(ctx, chat))
+        view.update(self.progress_view(ctx, chat, now))  # 话题优先's 专项 part ({} off).
         if not self.fixed:
             view.update(review_view(ctx.state_dir, self.runtime.log))
         if not self.fixed and last_of_day(times, slot):

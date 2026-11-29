@@ -2,6 +2,11 @@
 
 No Feishu call and no lock: ``facts`` is a pure read of the project's record and of the job and question records
 (app/project_cards.py draws and writes the card from it, cards/project_card.py is its look).
+
+With 话题优先 on (core/topic_first.py) ``progress_line`` is the project's 进度一行 (docs/projects.md 进度一行): what it does
+now, what it waits on the owner for or why it stopped, its next step and when Covey looks again, read from the records each
+time (no model writes it, nothing is stored); the 专项卡's head, the 早晚汇总's 专项 part, the butler's snapshot and
+projects_list, and the web page's project item say it. Off, it is {} and none of them has it.
 """
 
 from __future__ import annotations
@@ -13,10 +18,13 @@ from pathlib import Path
 from covey.cards import answer_card
 from covey.cards.facts import tile_count
 from covey.cards.project_card import (CANCELLED, CORRECTED, DONE, IDLE, RUNNING, STOPPED, STUCK, WAITING, Member,
-                                      Project)
+                                      Project, progress_lines)
 from covey.app.card_publish import clock, words
 from covey.core import board_read, look, memory, memory_usage, memory_words, memstore, project_library, project_memory, projects
+from covey.core import project_actions, project_checklist, quiet_hours, topic_first, turn_words
 from covey.core import progress as turn_progress
+from covey.core import revisits as revisit_records
+from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import topic_job_records
 from covey.core.metrics import run_seconds, timings_of
 from covey.core.state import epoch_seconds, read_object
@@ -25,6 +33,17 @@ from covey.core.topics import topic_file, topic_label, topic_title
 
 MEMBER_CAP = 40  # Member topics read for one card (the card draws MAX_FOLDS).
 LIST_CAP = 50  # Rows read of the memory and the library.
+NEXT_STEP = 120  # Characters of a checkpoint's next step (``checkpoint_next``; the web page's progress has as many).
+PROGRESS_TEXT = 60  # Characters of 进度一行's first sentence after its lead word (``progress_line``).
+PROGRESS_NEXT = 40  # Characters of its 下一步.
+PROGRESS_RUNNING = 2  # Running member topics its 现在 names.
+# 进度一行's lead word by the state it is drawn in (docs/ui.md 7's fixed prefixes): 要你定 for 等你, 原因 for 停住了 and the owner's
+# stop, 现在 otherwise.
+PROGRESS_LEADS = {WAITING: "要你定", STOPPED: "原因", CANCELLED: "原因"}
+PROGRESS_RANK = {WAITING: 0, STOPPED: 1, STUCK: 2, RUNNING: 3, CANCELLED: 4}  # The order the 早晚汇总 lists them in.
+OWNER_STOPPED = "你停了这个专项"  # 原因 of a project the owner stopped (core/projects.py pause_tone ``cancelled``).
+NOTHING_RUNS = "没有话题在跑"
+WAITS_OUTSIDE = "在等外部结果"  # Nothing runs, a member's 到点回来看 is pending (its ``look`` after it).
 
 
 def newest_job(state_dir, topic_id):
@@ -225,6 +244,185 @@ def library_rows(state_dir, project_id) -> tuple:
     return (*rows, *((name,) for name in sorted(names)))[:LIST_CAP]
 
 
+def standing(state_dir, record, now, members) -> tuple:
+    """(state, what waits for the owner, who asks it) of the project ``record`` whose members are ``members`` (``member_view``'s):
+    做完, 停住了 for a guard's pause and 已停止 for the owner's stop (core/projects.py pause_tone), else 等你 while a member or the
+    lead asks the owner, 在做 otherwise; what waits is the asking member's question (its T number asks it) or the lead's."""
+    from covey.app import dispatch_cards as dc
+
+    waiting = next((member for member in members if member.status == WAITING), None)
+    state, lead_now = record.get("state"), ""
+    if state == projects.DONE:
+        status = DONE
+    elif state == projects.PAUSED:
+        # 停住了 (and why) for a guard's pause, 已停止 for the owner's stop (core/projects.py pause_tone).
+        status = {"stopped": STOPPED, "cancelled": CANCELLED}.get(projects.pause_tone(record), IDLE)
+    else:
+        lead_now = "" if waiting else lead_state(state_dir, record, now)  # Read only when no member asks, as before.
+        status = WAITING if waiting or lead_now.startswith("等你") else RUNNING
+    need, need_from = "", ""
+    if status == WAITING:  # What waits and who asks it: a member's T number, else the lead.
+        need = waiting.body.removeprefix(dc.ASK_WORDS) if waiting else lead_now.removeprefix("等你 · ")
+        need_from = (waiting.label or "话题") if waiting else "负责人"
+    return status, need, need_from
+
+
+def checkpoint_next(found) -> str:
+    """The ``next_step`` a checkpoint (``found``, core/checkpoint.py read_checkpoint's) says, on one line, at most NEXT_STEP
+    characters; '' for none, the seed's (core/turn_words.py SEED_NEXT) and "无" (the web page's progress reads it the same way,
+    app/web_collect.py checkpoint_fields)."""
+    step = " ".join(str((found or {}).get("next_step") or "").split())
+    if not step or step == turn_words.SEED_NEXT or re.fullmatch(r"(无|没有|暂无)[。.]?", step):
+        return ""
+    return step[:NEXT_STEP]
+
+
+def newest_note(record) -> str:
+    """The lead's newest line on the project: the last of its notes (project_note, any kind), else the ``lead_note`` an older
+    record has; ''."""
+    for row in reversed(record.get("notes") if isinstance(record.get("notes"), list) else []):
+        text = row.get("text") if isinstance(row, dict) else None
+        if isinstance(text, str) and text.strip():
+            return " ".join(text.split())
+    return lead_note(record)
+
+
+def topic_states(members) -> dict:
+    """{topic id: core/project_actions.py RUNNING, WAITING or ENDED} of ``members``: what an action's state is read from."""
+    return {member.topic_id: (project_actions.WAITING if member.status == WAITING else project_actions.RUNNING
+                              if member.status in (RUNNING, STUCK) else project_actions.ENDED) for member in members}
+
+
+def brief_next(record, members) -> tuple:
+    """(下一步, the note of the action under way) from the 项目简报 (core/project_actions.py): the first action not dropped that is
+    to be done (将要做) or to be checked (待核对, said after its title), else the first one not done; the lead's line on the first
+    action a member works on now (在做) is the second. ('', '') without actions."""
+    actions = [action for action in project_actions.items(record) if action["state"] != project_actions.DROPPED]
+    if not actions:
+        return "", ""
+    entries, states = project_checklist.items(record), topic_states(members)
+    read = [(action, project_actions.state(action, entries, states)) for action in actions]
+    doing = next((action["note"] for action, state in read if state == project_actions.DOING and action["note"]), "")
+    ahead = next(((action, state) for action, state in read if state in (project_actions.NEXT, project_actions.CHECK)), None) \
+        or next(((action, state) for action, state in read if state != project_actions.DONE), None)
+    if ahead is None:
+        return "", doing
+    action, state = ahead
+    return action["title"] + ("（待核对）" if state == project_actions.CHECK else ""), doing
+
+
+def checklist_next(record) -> str:
+    """下一步 from the 目标检查表 (core/project_checklist.py): the first item not met (open or blocked), its short title, else what it
+    is to be true; '' without one."""
+    item = next((item for item in project_checklist.items(record) if item["state"] not in project_checklist.MET), None)
+    return (item.get("title") or item["criterion"]) if item else ""
+
+
+def revisit_of(state_dir, record) -> dict:
+    """The soonest 到点回来看 of the project's members (core/revisits.py records, which 话题优先 lets a member topic set):
+    {at: its due time, fired: one of them is being looked at now, look: what the soonest looks at}; {} for none, and with
+    COVEY_REVISIT off."""
+    if not revisit_records.enabled():
+        return {}
+    found = [revisit_records.read(state_dir, topic) for topic in record.get("threads") or () if isinstance(topic, str) and topic]
+    found = [row for row in found if row]
+    pending = sorted((row for row in found if row.get("state") == revisit_records.PENDING),
+                     key=lambda row: float(row.get("due_at") or 0))
+    fired = any(row.get("state") == revisit_records.FIRED for row in found)
+    if not pending and not fired:
+        return {}
+    first = pending[0] if pending else next(row for row in found if row.get("state") == revisit_records.FIRED)
+    return {"at": float(first.get("due_at") or 0) if pending else 0.0, "fired": fired, "look": str(first.get("look") or "")}
+
+
+def doing_words(state_dir, record, now, members, doing, revisit) -> str:
+    """What a project at work does now (its 现在): the lead's line on the action under way (``doing``) and up to PROGRESS_RUNNING
+    running members (T12 第 2/5 步：…); else the lead's own turn, else its newest note, else what a pending 到点回来看 waits for,
+    else that nothing runs."""
+    parts = [doing] if doing else []
+    parts += [f"{member.label or '话题'} {member.body.removeprefix('阶段：')}".strip()
+              for member in members if member.status == RUNNING][:PROGRESS_RUNNING]
+    if parts:
+        return "，".join(parts)
+    lead_now = lead_state(state_dir, record, now)
+    if lead_now != "待命" and not lead_now.startswith("等你"):
+        return f"负责人 {lead_now.removeprefix('阶段：')}"
+    note = newest_note(record)
+    if note:
+        return note
+    if revisit and not revisit.get("fired"):
+        return WAITS_OUTSIDE + (f"：{revisit['look']}" if revisit.get("look") else "")
+    return NOTHING_RUNS
+
+
+def progress_line(state_dir, record, now, members=None, stand=None) -> dict:
+    """进度一行 of the project ``record`` (docs/projects.md 进度一行), read from the records now, no model writing it: {state, lead,
+    text, next, revisit_at, revisit, revisit_fired}. ``state``: the core/look.py STATES key it is drawn in (等你, 停住了 for a guard's
+    pause, the owner's stop or a member that stopped, 可能卡住, 在做); ``lead`` 要你定, 原因 or 现在 (PROGRESS_LEADS) and ``text``
+    what follows it: what waits (and who asks it), why it stopped, what it does now (``doing_words``); ``next`` its next step:
+    the 项目简报's next action (``brief_next``), else the 目标检查表's next item not met (``checklist_next``), else the next step the
+    checkpoint of the running member ``text`` names says (``checkpoint_next``), else ''; ``revisit_at`` the soonest 到点回来看 of
+    its members (epoch seconds, 0 for none), ``revisit`` that time as the 看板 says it, ``revisit_fired`` one is being looked at.
+    ``members`` (``member_view``'s) and ``stand`` (``standing``'s) when the caller read them already.
+    {} with 话题优先 off (core/topic_first.py), and for a project done, folded away or no longer one."""
+    if not topic_first.enabled() or not isinstance(record, dict):
+        return {}
+    if projects.state_of(record) not in (projects.ACTIVE, projects.PAUSED) or projects.folded(record):
+        return {}
+    if members is None:
+        topics = [topic for topic in (record.get("threads") or ()) if isinstance(topic, str)][:MEMBER_CAP]
+        members = tuple(member_view(state_dir, topic, now) for topic in topics)
+    status, need, need_from = stand or standing(state_dir, record, now, members)
+    revisit = revisit_of(state_dir, record)
+    step, doing = brief_next(record, members)
+    stopped = next((member for member in members if member.status == STOPPED), None)
+    stuck = next((member for member in members if member.status == STUCK), None)
+    named = None  # The running member ``text`` names first, whose checkpoint says the next step when nothing else does.
+    if status == WAITING:
+        state, text = WAITING, need + (f"（{need_from}）" if need_from else "")
+    elif status == STOPPED:
+        state, text = STOPPED, projects.stop_reason(record) or look.word(STOPPED)
+    elif status == CANCELLED:
+        state, text = CANCELLED, OWNER_STOPPED
+    elif stopped is not None:
+        state, text = STOPPED, f"{stopped.label or '话题'} {stopped.body}".strip()
+    elif stuck is not None:
+        state, text = STUCK, f"{stuck.label or '话题'} 可能卡住了" + (f"：{stuck.body.removeprefix('阶段：')}" if stuck.body else "")
+        named = stuck
+    else:
+        state, text = RUNNING, doing_words(state_dir, record, now, members, doing, revisit)
+        named = next((member for member in members if member.status == RUNNING), None)
+    if not step:
+        step = checklist_next(record)
+    if not step and named is not None:
+        job = newest_job(state_dir, named.topic_id) or {}
+        path = str(job.get("checkpoint_path") or "")
+        step = checkpoint_next(read_checkpoint(Path(path)) if path else {})
+
+    def owned(words):  # As the card says the owner's words: titles for memory short codes (core/memory_words.py).
+        return words_of(memory_words.for_chat(words, state_dir, record.get("chat_id"), url=""))
+    when = quiet_hours.clock_words(revisit["at"], now) if revisit.get("at") else ""  # As the 看板's Covey 定时回看 rows say it.
+    return {"state": state, "lead": PROGRESS_LEADS.get(state, "现在"), "text": clip(owned(text), PROGRESS_TEXT),
+            "next": clip(owned(step), PROGRESS_NEXT), "revisit_at": revisit.get("at") or 0.0, "revisit": when,
+            "revisit_fired": bool(revisit.get("fired"))}
+
+
+def words_of(text) -> str:
+    return " ".join(str(text or "").split())
+
+
+def clip(text, limit) -> str:
+    text = words_of(text)
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def progress_sentence(progress) -> str:
+    """进度一行 as one sentence, for the butler's snapshot and projects_list: "现在：…；下一步：…；Covey 将于 23:40 自动回看";
+    '' for none (cards/project_card.py progress_lines draws it on the cards)."""
+    head, tail = progress_lines(progress)
+    return "；".join(part for part in (head, *tail) if part)
+
+
 def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project:
     """What the card of ``record`` says now. ``links``: {"need": url of the question card, "threads": {topic id: url}};
     ``avatar``: the image key of the lead's picture (app/project_cards.py had it uploaded), '' for its name alone."""
@@ -235,22 +433,11 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
     topics = [topic for topic in (record.get("threads") or ()) if isinstance(topic, str)][:MEMBER_CAP]
     members = tuple(member_view(state_dir, topic, now, (links.get("threads") or {}).get(topic, ""), titles)
                     for topic in topics)
-    waiting = next((member for member in members if member.status == WAITING), None)
-    state = record.get("state")
-    if state == projects.DONE:
-        status = DONE
-    elif state == projects.PAUSED:
-        # 停住了 (and why) for a guard's pause, 已停止 for the owner's stop (core/projects.py pause_tone).
-        status = {"stopped": STOPPED, "cancelled": CANCELLED}.get(projects.pause_tone(record), IDLE)
-    else:
-        status = WAITING if waiting or lead_state(state_dir, record, now).startswith("等你") else RUNNING
-    need, need_from = "", ""
+    stand = standing(state_dir, record, now, members)
+    status, need, need_from = stand
 
     def owned(words):  # The card's words as the owner reads them: titles for memory short codes (core/memory_words.py).
         return memory_words.for_chat(words, state_dir, record.get("chat_id"), url="")
-    if status == WAITING:  # What waits and who asks it: a member's T number, else the lead.
-        need = waiting.body.removeprefix(dc.ASK_WORDS) if waiting else lead_state(state_dir, record, now).removeprefix("等你 · ")
-        need_from = (waiting.label or "话题") if waiting else "负责人"
     began = float(record.get("created_at") or now)
     end = now if status != DONE else float(record.get("updated_at") or now)
     elapsed = dc.quantize(max(0.0, end - began))
@@ -280,7 +467,8 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
                    memory_counts=memory_counts(state_dir, pid), memory_url=memory_url(pid), library=library_rows(state_dir, pid),
                    inputs=inputs, outputs=tuple(answer_card.output_lines(parts, answer_card.RUNNING_LINES)),
                    ask_text=str(ask.get("text") or ""), ask_at=str(ask.get("at") or ""), ask_url=str(ask.get("url") or ""),
-                   origin_note=origin_words((record.get("origin") or {}).get("note") if isinstance(record.get("origin"), dict) else ""))
+                   origin_note=origin_words((record.get("origin") or {}).get("note") if isinstance(record.get("origin"), dict) else ""),
+                   progress=progress_line(state_dir, record, now, members, stand) or None)
 
 
 def origin_words(note) -> str:

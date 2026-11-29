@@ -13,8 +13,8 @@ import time
 from pathlib import Path
 
 from covey.app import owner_ledger, owner_send, pins, project_lead, project_loop, revisits as revisit_rules, topic_links, web_images, web_pairing, web_room, web_said, web_session, web_switch, web_turns
-from covey.app.project_facts import rebound
-from covey.core import board_read, collab, collab_records, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, turn_source, turn_words, web_sync
+from covey.app.project_facts import checkpoint_next, progress_line, rebound
+from covey.core import board_read, collab, collab_records, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, web_sync
 from covey.core import owner_send as owner_send_records
 from covey.core import memory as core_memory
 from covey.core import progress as turn_progress
@@ -1262,6 +1262,9 @@ class Collector:
             lead = str(record.get("lead_topic_id") or "")
             word, why = self.project_state(record, [lead, *members])
             basis = (web_sync.rev(record), word, why, project_stamp(state, str(pid)))
+            first = topic_first.enabled()
+            if first:  # 进度一行 reads its members: built again when one of them changes state too (a pass builds it anyway).
+                basis += (tuple(self.states.get(topic) for topic in members),)
             kept = self.shared.project_rows.get(pid)
             if kept is not None and kept[0] == basis and not force:
                 out.append(kept[1])
@@ -1282,15 +1285,26 @@ class Collector:
             progress = owner_progress(state, chat, {"goal": project_lead.lead_goal(record), **progress_fields(
                 record, project_lead.inbox_items(state, str(pid)) if turn_source.enabled() else ())})
             goal = progress.pop("goal")
+            line = self.progress_of(state, record) if first else {}
             item = web_sync.item("project", pid, {
                 "title": str(record.get("name") or ""), "goal": goal, "status": word, "status_reason": why,
                 "lead_topic_key": lead, "topic_keys": members, "memory": memory, "memory_version": version, "library": library,
                 "started_at": web_pairing.moment(record.get("created_at")), "updated_at": web_pairing.moment(record.get("updated_at")),
-                **progress})
+                **progress, **({"progress": line} if line else {})})
             with self.shared.lock:
                 self.shared.project_rows[pid] = (basis, item)
             out.append(item)
         return out
+
+    @staticmethod
+    def progress_of(state, record) -> dict:
+        """The project item's ``progress`` (v49, 话题优先 on; docs/web.md 专项条目): its 进度一行 as the cards say it (app/project_facts.py
+        progress_line), {state, lead, text, next, revisit_at, revisit, revisit_fired}; {} for a project done or folded away, or
+        when its records cannot be read (the item goes without it)."""
+        try:
+            return progress_line(state, record, time.time())
+        except Exception:  # noqa: BLE001 - the rest of the project is still worth pushing
+            return {}
 
     def topic_number(self, state, topic) -> int:
         """The T number of ``topic`` (0 when it has none yet), read once it has one: a number is never changed, and a project's
@@ -1507,11 +1521,11 @@ def checkpoint_fields(record) -> dict:
     ``requires_user`` is true (WAITING_TEXT). Each only when there is one (docs/web.md 进度)."""
     path = str(record.get("checkpoint_path") or "")
     found = read_checkpoint(Path(path)) if path else {}
-    step = " ".join(str(found.get("next_step") or "").split())
+    step = checkpoint_next(found)[:NEXT_STEP]  # The 专项's 进度一行 reads a member's the same way (app/project_facts.py).
     asked = " ".join(str(found.get("question") or "").split())
     out = {}
-    if step and step != turn_words.SEED_NEXT and not re.fullmatch(r"(无|没有|暂无)[。.]?", step):
-        out["next_step"] = step[:NEXT_STEP]
+    if step:
+        out["next_step"] = step
     if found.get("requires_user") is True and asked:
         out["waiting"] = asked[:WAITING_TEXT]
     return out

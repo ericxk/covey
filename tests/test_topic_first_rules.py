@@ -216,7 +216,7 @@ class ButlerRulesTest(unittest.TestCase):
 
     def test_the_butlers_rules_spell_the_threshold_out(self):
         rules = prompts.butler_rules()
-        self.assertEqual(prompts.project_rules(), (prompts.OPEN_RULE, prompts.PROJECT_RULE,
+        self.assertEqual(prompts.project_rules(), (prompts.OPEN_RULE, prompts.PROJECT_RULE, prompts.PROGRESS_RULE,
                                                    prompts.ASKED_RULE + prompts.ASKED_LOOK))
         self.assertIn(prompts.OPEN_RULE, rules)
         rule = prompts.OPEN_RULE

@@ -128,7 +128,7 @@
 `app/butler.py`，只在开关开着、任务属于管家话题时起作用。
 
 - **回复位置和说法**：对管家消息的回复进那条消息的话题串，开话题就用这个串；Bridge 自己写的“本话题”换成“私聊里”。
-- **快照**：紧接规则，`snapshot_groups` 从 `core/board_read.py` 读（不调飞书，不持记录锁）。四组：等你（和汇总、看板、手上的事同一批）、有结果没看（看板的口径，见[看板与 Pin](#看板与-pin)）、在做、管家开的话题（快照和 `topics_list` 的说明里分组名还是旧写法，见[名词表 · 状态词](glossary.md#状态词)）；开了专项还有一栏“专项”。下一轮只列变了的行。
+- **快照**：紧接规则，`snapshot_groups` 从 `core/board_read.py` 读（不调飞书，不持记录锁）。四组：等你（和汇总、看板、手上的事同一批）、有结果没看（看板的口径，见[看板与 Pin](#看板与-pin)）、在做、管家开的话题（快照和 `topics_list` 的说明里分组名还是旧写法，见[名词表 · 状态词](glossary.md#状态词)）；开了专项还有一栏“专项”（开着话题优先时在做和停住的专项每行后面接它的[进度一行](projects.md#进度一行)）。下一轮只列变了的行。
 - **规则在系统级**：管家规则和桥接规则一起放在 Harness 的系统级（[架构 · 续接轮的规则](architecture.md#续接轮的规则)），每轮消息只有快照和主人这一轮的话；会话可能丢了前面的内容（上一轮压缩过、上下文骤降、上一轮没善终）时快照整份。`COVEY_SYSTEM_RULES=0` 和老会话照旧每轮在消息开头带管家规则。
 - **MCP 配置**：`butler_turn` 把 `mcp_config(...)` 放进 `ctx.options`，Claude 后端据此加 `--mcp-config`，不改 `runs/` 协议。
 - **压缩**：一轮送达后上下文到了 `compact_tokens`（默认 20 万，0 不压），`compact_butler` 写压缩请求；空闲时由 `app/idle_compaction.py` 在后台压，主人不用等。
@@ -196,7 +196,7 @@ Bridge 进程 ── app/butler_tools.py：pending → claim → 核对 job_key 
 | `history_search` | query*、workspace、since | 搜 Claude、Codex、Bridge 的历史轮次（只有 `COVEY_HISTORY_CMD` 是绝对路径才列） |
 | `schedules_list` | 无 | 列周期任务：id、标题、规则、下一次、上一次怎样（[周期任务](usage.md#周期任务)，`COVEY_SCHEDULES=0` 时不列） |
 | `schedule_set` | id、title、prompt、every、at、days、hours、enabled、remove | 主人明说要定期做时建周期任务，给 `id` 是改、停、启用、删；不选交给谁：到点起管家一轮，由它判断自己答、开话题、交给已有话题还是专项负责人（主人点名的写进 `prompt`）；描述里写明到点那一轮看不到现在的对话，背景写进 `prompt`（`COVEY_SCHEDULES=0` 时不列；旧会话带的 `target` 不保留） |
-| `projects_list` | 无 | 列专项：id、名字、状态、专项的话题的 T 号、负责人最近一句（专项没关才列） |
+| `projects_list` | 无 | 列专项：id、名字、状态、专项的话题的 T 号、负责人最近一句（开着话题优先时换成[进度一行](projects.md#进度一行)；专项没关才列） |
 | `project_send` | pid*、text*、attachments、message、topics | 把主人的话交给专项的负责人，按主人触发的一轮处理（同上）；`attachments` 挑主人这条消息的哪些附件给负责人（不写全给，`["none"]` 不给）；`topics` 里的已有话题先直接收进这个专项 |
 | `projects_tidy` | scope | 整理一遍专项（只在开了[整理专项](projects.md#整理专项)时列） |
 

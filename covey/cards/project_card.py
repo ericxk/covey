@@ -14,8 +14,11 @@ lead's speaker row, as the lead's answers have (cards/ui.py speaker_row, docs/ui
 - ``answer_words`` (that project only): his words, one grey line that opens (cards/answer_card.py words_fold);
 - ``pj_need``: what waits for him, as the conclusion band of a waiting relay says it (等你 · T12, 要你定：…), the whole
   band opening the question card when it has a link;
+- ``pj_now`` (话题优先 on, core/topic_first.py: ``progress``, app/project_facts.py progress_line): 进度一行 in place of
+  ``pj_lead``, right under the band (or the speaker row): 现在：… (要你定：…, 原因：…) and a grey line 下一步：… ｜ Covey 将于
+  23:40 自动回看 (``progress_lines``); with the band drawn (要你定 is on it already) only the grey line;
 - ``pj_meta``: one grey line, member topics and how they stand, 用时, token;
-- ``pj_lead``: the lead as it is now and the last line it noted;
+- ``pj_lead`` (话题优先 off, or no ``progress``): the lead as it is now and the last line it noted;
 - ``pt_<topic>_<s>``: a member at work or asking for the owner (等你, 停住了, 可能卡住, 在做: a member that failed, was
   interrupted or was stopped by the lead is 停住了), as a topic row of the 看板 (cards/ui.py topic_row: its T number's badge,
   its state's dot and word, its title, what it does or why it stopped, its Harness and 用时; the whole row opens its
@@ -39,7 +42,7 @@ Two more cards of one line: ``settled_card`` (the project is done: ``pj_line``, 
 ``idle_card`` (a project with nothing to do for COVEY_PROJECT_IDLE_DAYS days, folded away; the whole card is drawn again when it opens), ``moved_card`` (a card that was replaced by a new one because CardKit stops accepting writes to a card after 14 days)."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from covey.cards import answer_card, ui
 from covey.cards.answer_card import literal_text
@@ -124,6 +127,8 @@ class Project:
     ask_url: str = ""
     origin_note: str = ""  # How a project that grew from a quick job says so: "由管家转成专项" (app/projects.py).
     avatar: str = ""  # The lead's picture, an image key (app/answer_cards.py avatar); '' for its name alone.
+    # 进度一行 (话题优先 on, app/project_facts.py progress_line): ``pj_now`` in place of ``pj_lead``. A dict: not in the hash.
+    progress: dict | None = field(default=None, hash=False)
 
 
 def clipped(text, limit) -> str:
@@ -179,6 +184,32 @@ def lead_line(project) -> str:
     if project.lead_note:
         text += "\n" + grey(literal_text(clipped(project.lead_note, 120)))
     return text
+
+
+def revisit_words(progress) -> str:
+    """When Covey looks again at a project (进度一行's ``revisit``, ``revisit_fired``): "Covey 将于 23:40 自动回看", "Covey 正在自动回看"
+    while one is being looked at (the 看板's Covey 定时回看 words, cards/board.py revisit_blocks); '' with none."""
+    if progress.get("revisit_fired"):
+        return "Covey 正在自动回看"
+    return f"Covey 将于 {progress['revisit']} 自动回看" if progress.get("revisit") else ""
+
+
+def progress_lines(progress) -> tuple:
+    """(first sentence, (the grey line's parts)) of 进度一行 ``progress`` (app/project_facts.py progress_line): 现在：… (要你定：…,
+    原因：…), then 下一步：… and when Covey looks again (``revisit_words``), each left out when there is none."""
+    progress = progress if isinstance(progress, dict) else {}
+    text = " ".join(str(progress.get("text") or "").split())
+    head = f"{progress.get('lead') or '现在'}：{text}" if text else ""
+    step = " ".join(str(progress.get("next") or "").split())
+    return head, tuple(part for part in (f"下一步：{step}" if step else "", revisit_words(progress)) if part)
+
+
+def now_element(project, banded=False):
+    """``pj_now``: 进度一行 (``progress_lines``), its first sentence and the grey line under it; only the grey line when the band
+    says what waits (``banded``); None without either."""
+    head, tail = progress_lines(project.progress)
+    lines = ([literal_text(head)] if head and not banded else []) + ([grey(literal_text(" ｜ ".join(tail)))] if tail else [])
+    return md("\n".join(lines), element_id="pj_now", size="normal_v2") if lines else None
 
 
 def need_element(project):
@@ -324,9 +355,13 @@ def summary(project) -> str:
 
 def project_elements(project, rows, folds) -> list:
     row, said = speaker(project)
-    elements = [row, said, need_element(project)]
+    need = need_element(project)
+    elements = [row, said, need]
+    if project.progress:  # 话题优先: 进度一行 under the band, in place of the lead's line (docs/ui.md 13 U22).
+        elements.append(now_element(project, banded=need is not None))
     elements.append(md(grey(literal_text(meta_line(project))), element_id="pj_meta", size="notation"))
-    elements.append(md(lead_line(project), element_id="pj_lead", size="normal_v2"))
+    if not project.progress:
+        elements.append(md(lead_line(project), element_id="pj_lead", size="normal_v2"))
     elements += member_elements(project, folds, rows)
     elements += [row_fold("pj_join", "归入记录", join_rows(project), rows),
                  row_fold("pj_triage", "分流记录", triage_rows(project), rows),

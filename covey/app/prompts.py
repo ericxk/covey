@@ -822,6 +822,11 @@ OPEN_RULE = (
     "不占的开普通话题：只有一条线的，哪怕要做几天，话题自己会开子 Agent 并行、到点回来看、按完成标准自验；"
     "几条线互不相干的，各开一个普通话题。讲措辞、口味、要主人高频微调的活（文案、界面的样子、写作），直接开普通话题，"
     "不交给负责人：主人在话题里直接和它来回。主人直接说“开个专项”“转成专项”的照开。")
+# 话题优先: a project's 进度一行 is in the snapshot's 专项 and in projects_list (app/butler.py project_rows, app/butler_projects.py),
+# read off the records by the Bridge: the butler answers how a project stands from it, not by waking its lead.
+PROGRESS_RULE = ("- 主人问某个专项怎么样了、进展到哪了，先照快照“专项”一栏（或 projects_list）里这个专项那一行答："
+                 "“现在 / 要你定 / 原因”“下一步”和 Covey 几点自动回看都是 Bridge 按记录现算的，照着说就行，不用转给负责人，"
+                 "不要为了问进度用 project_send 叫醒它；要更细再看它的话题（topic_read）。")
 # What a topic may hand the butler besides (core/checkpoint.py SECOND_LOOK_RULE): a read-only topic on another model.
 ASKED_LOOK = ("话题请你另开一个只读话题、换一家模型做或审的，用 topic_start 开普通话题：prompt 写明只读、看什么、交回什么；"
               "主人点名了哪家才填 harness（basis 照常写）。")
@@ -830,11 +835,12 @@ ASKED_LOOK = ("话题请你另开一个只读话题、换一家模型做或审�
 def project_rules() -> tuple[str, ...]:
     """The butler's rules for putting a new matter into a project that already exists and for what a topic hands it
     (COVEY_PROJECTS=1); none without it, so the rules are then what they were. With 话题优先 on (COVEY_TOPIC_FIRST=1) first
-    when a project is opened at all (OPEN_RULE), and a read-only topic on another model a topic may ask for (ASKED_LOOK)."""
+    when a project is opened at all (OPEN_RULE), how a project stands answered from its 进度一行 (PROGRESS_RULE), and a
+    read-only topic on another model a topic may ask for (ASKED_LOOK)."""
     if not projects.enabled():
         return ()
     if topic_first.enabled():
-        return OPEN_RULE, PROJECT_RULE, ASKED_RULE + ASKED_LOOK
+        return OPEN_RULE, PROJECT_RULE, PROGRESS_RULE, ASKED_RULE + ASKED_LOOK
     return PROJECT_RULE, ASKED_RULE
 
 

@@ -308,6 +308,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - `gaps`：没处理的协作缺口，每个 `{id, thread, text, at}`：`id` 是 `g` 加六位（负责人 `close_gaps` 用的那个），`thread` 是汇总方续接的话题的 key（可为空串），`text` 至多 200 字。开了协作才有；缺口一来、一关，这个专项条目就重推（Bridge 看收件箱目录的变动）。
   - `checklist` 的条目多四个可选键，写过才带：`title`（短标题，至多 24 字）、`waiting_on`（`owner`，或空串：负责人说下一步不在主人手上；没带这个键是没写过，页面照缺口文字推断）、`done_at`（条目转成 done 的时刻，不是 0 才带）、`topics`（也参与这一条的话题的 key，至多 6 个，非空才带；页面把 `topic` 和它去重合起来用）。另有 `waiting_since`（可选，版本不升）：条目的下一步转到主人手上的时刻，不是 0 才带；页面的“已等多久”从它算，没带时用 `at`。
   - 动作、条目、背景或收件箱里的缺口一变，这个专项条目就重推（`web_sync.rev` 随记录变）。
+- `progress`（v49，可选：开着话题优先 `COVEY_TOPIC_FIRST` 才推，做完、收起的专项没有）是专项的进度一行，和专项卡、早晚汇总、管家说的是同一句（`app/project_facts.py` 的 `progress_line`，`app/web_collect.py` 的 `progress_of`；算法见[专项 · 进度一行](projects.md#进度一行)）：`{state, lead, text, next, revisit_at, revisit, revisit_fired}`。`state` 是画它用的状态（`waiting`、`stopped`、`stuck`、`running`、`cancelled`，`core/look.py` 的 STATES 键）；`lead` 是“要你定”“原因”或“现在”，`text` 是它后面那句（至多 60 字），页面写成“{lead}：{text}”；`next` 是下一步（至多 40 字，没有是空串），写成“下一步：{next}”；`revisit_at` 是成员话题里最早到点的回看（epoch 秒，没有是 0），`revisit` 是 Bridge 按推送那一刻写好的时刻字样（“23:40”，没有是空串），页面写“Covey 将于 {revisit} 自动回看”，`revisit_fired` 为 true 时写“Covey 正在自动回看”；后两段接在下一步后面，用“ ｜ ”隔开，都没有就不画第二行。专项的话题有状态变了这个条目就重建，其余（检查点、回看记录）跟全量对时（约每分钟）。网页前端还没画它（旧网页不读这个键，行为不变）；要画时放在专项页「简报」头部（“球在谁手上”下面）和专项一览每张卡目标那一行下面。
 
 ### 设置条目
 
@@ -643,5 +644,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v46 | 常用路径与设备（[数据约定 v46](#数据约定-v46常用路径与设备)）：设置页 `repos` 每条的 `kind`、`device` 和页上的 `devices`，`repos_add` 的 `device`；`nodes` 的 `rows`、`adding`、`can_add_device`、`error`；`device_add`、`device_set`、`device_remove`、`device_check` 设置操作，都可选 |
 | v47 | 管家和负责人话题条目的 `session`（[会话体检](#话题条目)）：会话的轮数、开始时刻和原因、压过几次、上一轮结束时的上下文、下一轮压缩还是新开，可选 |
 | v48 | `settings` 的 `schedules` 条目和 `schedule_save`、`schedule_remove` 操作（[周期任务](usage.md#周期任务)）；`COVEY_SCHEDULES=0` 或管家关着时推 `{on: false}`、`ops` 里没有这两个；后来不再问交给谁（`target` 只留给旧页面） |
+| v49 | 专项条目的 `progress`（[进度一行](projects.md#进度一行)，开着话题优先才推，可选；网页前端还没画） |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

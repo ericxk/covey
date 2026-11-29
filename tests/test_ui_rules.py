@@ -651,11 +651,60 @@ class SessionChipTest(unittest.TestCase):
         self.assertIn(".sx-ring.now .sx-arc{stroke:var(--run)}", css)
 
 
+class ProgressLineTest(unittest.TestCase):
+    """U22: with 话题优先 on, a project's 进度一行 (样张 A, T993): in the 早晚汇总 a part 专项 after 在做, a project a topic row
+    (the topics' own component, no badge, the whole row opening its card), 等你 → 停住了 → 可能卡住 → 在做, 现在 / 要你定 / 原因
+    first and a grey 下一步 ｜ Covey 将于 HH:MM 自动回看 under it (no revisit, no second half); on the 专项卡 the same two lines in
+    place of the lead's line, under the speaker row (only the grey one under the 等你 band). Drawn live: the goldens are the
+    switch off's."""
+
+    URL = "https://applink.example/client/thread/open?open_chat_id=oc_x"
+    ROW = {"id": "p1", "name": "推理服务", "state": "running", "lead": "现在", "text": "T1209 在整理对比表", "next": "比 P99 延迟",
+           "revisit": "23:40", "revisit_fired": False, "url": URL}
+
+    def test_the_digest_draws_a_topic_row_a_project_after_running(self):
+        from covey.cards import ui
+        from covey.cards.digest import PROGRESS_ICON, digest_card, progress_row
+        built = progress_row(self.ROW)
+        self.assertEqual(built, ui.topic_row("running", "推理服务", "现在：T1209 在整理对比表",
+                                             ("下一步：比 P99 延迟", "Covey 将于 23:40 自动回看"), url=self.URL))
+        self.assertEqual(built["behaviors"], [{"type": "open_url", "default_url": self.URL}])
+        view = {"slot": 1793790000.0, "since": 1793790000.0 - 3600, "waiting": [], "stale": [], "done": [],
+                "running": [{"topic": "t", "label": "T1", "title": "x", "line": "现在：x", "meta": [], "url": self.URL}],
+                "progress": [self.ROW]}
+        elements = digest_card(view)["body"]["elements"]
+        found = json.dumps(elements, ensure_ascii=False)
+        self.assertLess(found.index("**在做**"), found.index(PROGRESS_ICON))
+        self.assertLess(found.index(PROGRESS_ICON), found.index("现在：T1209 在整理对比表"))
+
+    def test_the_words_and_their_order(self):
+        from covey.app.project_facts import PROGRESS_LEADS, PROGRESS_RANK
+        from covey.cards.project_card import progress_lines
+        self.assertEqual(PROGRESS_LEADS, {"waiting": "要你定", "stopped": "原因", "cancelled": "原因"})
+        self.assertEqual(sorted(PROGRESS_RANK, key=PROGRESS_RANK.get)[:4], ["waiting", "stopped", "stuck", "running"])
+        self.assertEqual(progress_lines({**self.ROW, "revisit": ""}), ("现在：T1209 在整理对比表", ("下一步：比 P99 延迟",)))
+        self.assertEqual(progress_lines({**self.ROW, "revisit_fired": True})[1], ("下一步：比 P99 延迟", "Covey 正在自动回看"))
+
+    def test_the_project_card_head(self):
+        from covey.cards import project_card as pc
+        base = pc.Project(project_id="a1b2c3d4e5f6", lead_topic="f" * 32, name="推理服务", status=pc.RUNNING, progress=self.ROW)
+        ids = [element.get("element_id") for element in pc.project_card(base)["body"]["elements"]]
+        self.assertEqual(ids[:3], ["speaker_row", "pj_now", "pj_meta"])
+        self.assertNotIn("pj_lead", ids)
+        waiting = pc.Project(**{**base.__dict__, "status": pc.WAITING, "need": "选哪个",
+                                "progress": {**self.ROW, "state": "waiting", "lead": "要你定", "text": "选哪个（T1）"}})
+        elements = pc.project_card(waiting)["body"]["elements"]
+        now = next(element for element in elements if element.get("element_id") == "pj_now")
+        self.assertEqual(now["content"], "<font color='grey'>下一步：比 P99 延迟 ｜ Covey 将于 23:40 自动回看</font>")
+        self.assertIn("pj_lead", [element.get("element_id") for element in pc.project_card(
+            pc.Project(**{**base.__dict__, "progress": None}))["body"]["elements"]])  # Off: the lead's line, as before.
+
+
 # The rules of this module, by their number in docs/ui.md 13.
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
-         "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest"}
+         "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest", "U22": "ProgressLineTest"}
 
 
 def decisions() -> list:
