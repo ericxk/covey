@@ -1,0 +1,335 @@
+"""话题优先's 回看和叫醒 (COVEY_TOPIC_FIRST=1, T993 一期包 A; docs/projects.md 回看和叫醒): a project's member topic asks for
+到点回来看 as an ordinary topic does, keeps it when it joins, and a look that found nothing new wakes nobody; the lead is not
+woken for a topic taken in, for the owner's word while no other line is at work, nor for a failure whose automatic retry is to
+come (the retry's end is the receipt); a member's turn that ended done waits up to two minutes for the other lines at work, a
+failure wakes at once. With the switch off each of these is as before (the tests of app/revisits.py and app/project_loop.py
+keep that)."""
+from __future__ import annotations
+
+import os
+import unittest
+from unittest import mock
+
+from support import make_job
+from support.records import write_job, write_topic
+
+from covey.app import project_lead, project_loop, revisits
+from covey.app.prompts import WAIT_LEAD, WAIT_REVISIT
+from covey.app.runs import Runs
+from covey.core import projects, topic_first
+from covey.core import revisits as records
+from covey.core.jobs import job_key
+from covey.core.state import write_json
+from covey.core.topics import set_topic_project
+
+from test_project_lead import CHAT, LEAD, NOW, PID, Case
+from test_project_loop import THREAD, Loop
+from test_revisits import MINUTE, RevisitCase
+
+TOPIC_FIRST = {topic_first.SWITCH: "1"}
+OTHER = "e" * 32
+
+
+def first_on(case):
+    """话题优先 on for the rest of ``case``."""
+    patch = mock.patch.dict(os.environ, TOPIC_FIRST)
+    patch.start()
+    case.addCleanup(patch.stop)
+
+
+class MemberRevisitTest(RevisitCase):
+    """The topic is a project's member (its topic.json says so) and 到点回来看 is on."""
+
+    def join(self):
+        set_topic_project(self.state, self.topic, "abc123def456", projects.MEMBER)
+
+    def test_a_member_asks_for_a_look_and_its_turn_is_queued_at_its_time(self):
+        first_on(self)
+        self.join()
+        self.end(self.first, revisit={"minutes": 5, "look": "看训练 loss"})
+        self.assertEqual(self.record()["state"], records.PENDING)
+        self.assertEqual(len(revisits.board_rows(self.state, "chat", str)), 1)
+        self.tick(after=6 * MINUTE)
+        turn = self.app.runtime.jobs.queue.get_nowait()
+        self.assertEqual((turn.topic_id, turn.message_id), (self.topic, self.record()["message"]))
+        self.assertTrue(records.is_revisit(turn.message_id))
+
+    def test_joining_keeps_the_look_with_the_switch_on_and_drops_it_off(self):
+        self.end(self.first, revisit={"minutes": 5})
+        self.join()
+        said = []
+        with mock.patch.dict(os.environ, TOPIC_FIRST):
+            self.assertFalse(revisits.drop_for_project(self.state, self.topic, said.append))
+            self.tick(after=MINUTE)  # The thread's look does not purge it either.
+            self.assertEqual(self.record()["state"], records.PENDING)
+        self.assertEqual(said, [])
+        self.assertTrue(revisits.drop_for_project(self.state, self.topic, said.append))  # Off: as before.
+        self.assertEqual(self.record(), {})
+
+    def test_the_rule_and_the_long_wait_follow_the_switch(self):
+        self.join()
+        app, ctx = self.route("src")
+        job = make_job(topic_id=self.topic, chat_id="chat")
+        self.assertEqual((Runs._revisit_note(self.ctx, job), Runs.waits_of(self.ctx, job)), ("", WAIT_LEAD))
+        self.assertNotIn(revisits.REVISIT_RULE, app.runs._system_notes(ctx, job))
+        self.assertFalse(revisits.may_revisit(self.state, self.topic, "chat"))
+        with mock.patch.dict(os.environ, TOPIC_FIRST):
+            self.assertIn(revisits.REVISIT_RULE, Runs._revisit_note(self.ctx, job))
+            # The rules at the system level (one session keeps them) have the same note, the turn's message then none.
+            self.assertIn(revisits.REVISIT_RULE, app.runs._system_notes(ctx, job))
+            self.assertEqual(Runs._revisit_note(self.ctx, job, system=True), "")
+            self.assertEqual(Runs.waits_of(self.ctx, job), WAIT_REVISIT)
+            self.assertTrue(revisits.may_revisit(self.state, self.topic, "chat"))
+            self.assertFalse(revisits.ordinary(self.state, self.topic, "chat"))  # 周期任务 still go by ``ordinary``.
+            with mock.patch.dict(os.environ, {records.SWITCH: "0"}):
+                self.assertEqual(Runs.waits_of(self.ctx, job), WAIT_LEAD)  # No 到点回来看: its lead's next turn, as before.
+
+    def test_a_lead_the_butlers_topic_and_a_proxy_topic_still_may_not(self):
+        first_on(self)
+        lead, proxy = "l" * 64, "p" * 64
+        write_topic(self.state, topic_id=lead, chat_id="chat", project=projects.project_field("abc123def456", projects.LEAD))
+        write_topic(self.state, {"proxy": {"contact": "user:x"}}, topic_id=proxy, chat_id="chat",
+                    project=projects.project_field("abc123def456", projects.MEMBER))
+        for topic in (lead, proxy, ""):
+            self.assertFalse(revisits.may_revisit(self.state, topic, "chat"), topic)
+            self.assertEqual(Runs._revisit_note(self.ctx, make_job(topic_id=topic or "x", chat_id="chat")) if topic else "", "")
+        self.assertTrue(revisits.may_revisit(self.state, self.topic, "chat"))  # Still ordinary: never a project's.
+
+
+class QuietLookTest(Case):
+    """A member's revisit turn that found nothing new leaves its lead no receipt; the look that ends the watch does."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(os.environ, {records.SWITCH: "1"})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.thread(THREAD, "训练", 41)
+        self.message = records.message_id({"topic_id": THREAD, "set_at": 100.0, "tries": 1})
+        records.change(self.state, THREAD, lambda _: {
+            **records.armed(THREAD, CHAT, {"minutes": 5, "look": "看 loss"}, by="k", round_=1, now=100.0),
+            "state": records.FIRED, "message": self.message, "tries": 1})
+
+    def look(self, job_id=42, **checkpoint):
+        path = self.state / f"checkpoint-{job_id}.json"
+        write_json(path, checkpoint)
+        write_job(self.state, job_key(self.message, job_id), topic_id=THREAD, chat_id=CHAT, job_id=job_id,
+                  message_id=self.message, status="done", checkpoint_path=str(path), final_text="没有变化。")
+        project_loop.after_runner(self.logs.append, self.state,
+                                  make_job(job_id=job_id, chat_id=CHAT, message_id=self.message, topic_id=THREAD))
+
+    def test_a_quiet_look_writes_no_receipt_with_the_switch_on(self):
+        first_on(self)
+        self.look(unchanged=True, revisit={"minutes": 5})
+        self.assertEqual(project_loop.unread(self.state, PID), [])
+        self.assertIn("project receipt held job=#42: a quiet look", self.logs)
+        self.assertEqual(self.reload()["tokens_used"], 0)  # Counted all the same (no usage in this record).
+
+    def test_a_look_that_ends_the_watch_is_told(self):
+        first_on(self)
+        self.look(unchanged=True)  # No next look: it reports.
+        self.assertEqual([item["kind"] for item in project_loop.unread(self.state, PID)], ["thread_end"])
+
+    def test_a_look_that_found_something_is_told(self):
+        first_on(self)
+        self.look(revisit={"minutes": 5})
+        self.assertEqual(len(project_loop.unread(self.state, PID)), 1)
+
+    def test_the_last_look_in_a_row_is_told(self):
+        first_on(self)
+        records.change(self.state, THREAD, lambda data: {**data, "round": records.MAX_ROUND})
+        self.look(unchanged=True, revisit={"minutes": 5})
+        self.assertEqual(len(project_loop.unread(self.state, PID)), 1)
+
+    def test_settled_already_it_is_still_quiet(self):
+        first_on(self)
+        records.change(self.state, THREAD, lambda _: records.armed(THREAD, CHAT, {"minutes": 5, "look": ""},
+                                                                  by=job_key(self.message, 42), round_=2))
+        self.look(unchanged=True, revisit={"minutes": 5})
+        self.assertEqual(project_loop.unread(self.state, PID), [])
+
+    def test_off_the_quiet_look_is_a_receipt_as_before(self):
+        self.look(unchanged=True, revisit={"minutes": 5})
+        self.assertEqual(len(project_loop.unread(self.state, PID)), 1)
+
+
+class RetryHeldTest(Loop):
+    """A member's turn failed on a rate limit with its automatic retry to come: no receipt until the retry ends, or until it
+    will not come."""
+
+    def setUp(self):
+        super().setUp()
+        self.autowake()
+        self.thread(THREAD, "迁移", 41)
+        self.key = job_key("om_t1", 41)
+
+    def limited(self, **fields):
+        record = {"status": "failed", "failure_code": "rate_limited", "auto_retry_state": "pending",
+                  "auto_retry_kind": "rate_limited", "auto_retry_at": NOW + 600, "auto_retry_attempt": 1, **fields}
+        write_job(self.state, self.key, topic_id=THREAD, chat_id=CHAT, job_id=41, message_id="om_t1",
+                  **{name: value for name, value in record.items() if value is not None})
+        project_loop.after_runner(self.logs.append, self.state, make_job(job_id=41, chat_id=CHAT, message_id="om_t1",
+                                                                         topic_id=THREAD))
+
+    def retry_ends(self, status="done", **fields):
+        message = "auto-retry-41-1"
+        write_job(self.state, job_key(message, 42), topic_id=THREAD, chat_id=CHAT, job_id=42, message_id=message,
+                  status=status, retry_of=self.key, final_text="迁完了", **fields)
+        project_loop.after_runner(self.logs.append, self.state, make_job(job_id=42, chat_id=CHAT, message_id=message,
+                                                                         topic_id=THREAD))
+
+    def texts(self):
+        return [item["text"] for item in project_loop.unread(self.state, PID)]
+
+    def test_off_the_failure_is_a_receipt_and_wakes_the_lead_at_once(self):
+        self.limited()
+        self.assertEqual(len(self.texts()), 1)
+        self.loop.tick(NOW + 5)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_on_the_retrys_end_is_the_receipt_and_the_failure_none(self):
+        first_on(self)
+        self.limited()
+        self.assertEqual(self.texts(), [])
+        self.assertEqual([item["key"] for item in self.reload()[project_loop.RETRY_HELD]], [self.key])
+        self.loop.tick(NOW + 5)
+        self.assertEqual((self.queued, self.texts()), ([], []))  # Still to come: nothing.
+        write_job(self.state, self.key, auto_retry_state="queued", retried_by="auto-retry-41-1")
+        self.loop.tick(NOW + 700)
+        self.assertNotIn(project_loop.RETRY_HELD, self.reload())  # Let go: the retry tells it.
+        self.assertEqual(self.texts(), [])
+        self.retry_ends()
+        [text] = self.texts()
+        self.assertIn("任务 #42 做完", text)
+        self.loop.tick(NOW + 710)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_a_retry_that_gives_up_is_told_as_any_failure(self):
+        first_on(self)
+        self.limited()
+        write_job(self.state, self.key, auto_retry_state="queued", retried_by="auto-retry-41-1")
+        self.retry_ends(status="failed")  # Its own retry did not come: the chain gave up.
+        [text] = self.texts()
+        self.assertIn("任务 #42 停住了", text)
+
+    def test_a_retry_that_will_not_come_gets_the_receipt_then(self):
+        first_on(self)
+        self.limited()
+        write_job(self.state, self.key, auto_retry_state="cancelled", auto_retry_note="model_switch")
+        self.loop.tick(NOW + 5)
+        [text] = self.texts()
+        self.assertIn("任务 #41 停住了", text)
+        self.assertNotIn(project_loop.RETRY_HELD, self.reload())
+        self.loop.tick(NOW + 10)
+        self.assertEqual(len(self.texts()), 1)  # Once.
+
+    def test_a_newer_turn_that_took_over_leaves_it_to_that_turns_end(self):
+        first_on(self)
+        self.limited()
+        write_job(self.state, self.key, auto_retry_state="cancelled", auto_retry_note="new_message")
+        self.loop.tick(NOW + 5)
+        self.assertEqual(self.texts(), [])
+        self.assertNotIn(project_loop.RETRY_HELD, self.reload())
+
+    def test_the_pack_says_the_retry_is_coming(self):
+        first_on(self)
+        self.limited()
+        self.assertIn("已排自动重试", project_lead.member_row(self.state, THREAD)["status"])
+        with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}):
+            self.assertEqual(project_lead.member_row(self.state, THREAD)["status"], "停住了")
+
+
+class WakeTest(Loop):
+    """Which receipts wake the lead, and when, with 话题优先 on."""
+
+    def setUp(self):
+        super().setUp()
+        self.autowake()
+        self.thread(THREAD, "迁移", 41)
+        self.thread(OTHER, "对账", 42)
+
+    def ended(self, status="done", at=NOW):
+        """THREAD's turn #41 ended with ``status``: its job record and its receipt as after_runner writes it."""
+        write_job(self.state, "k-t41", topic_id=THREAD, chat_id=CHAT, job_id=41, message_id="om_t41", status=status)
+        words = {"done": "做完", "failed": "停住了", "cancelled": "已停止"}[status]
+        return project_lead.add_receipt(self.state, PID, "thread_end", f"T41 的任务 #41 {words}：迁完了", thread=THREAD, at=at)
+
+    def other(self, status="running"):
+        write_job(self.state, "k-o42", topic_id=OTHER, chat_id=CHAT, job_id=42, message_id="om_o42", status=status)
+
+    def test_off_every_receipt_wakes_as_before(self):
+        self.other()
+        self.receipt("joined", "整理专项把话题归进了这个专项")
+        self.loop.tick(NOW + 5)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_a_topic_taken_in_or_let_go_wakes_nobody(self):
+        first_on(self)
+        self.receipt("joined", "整理专项把话题归进了这个专项")
+        self.receipt("left", "主人把话题移出了这个专项")
+        self.loop.tick(NOW + 5)
+        self.assertEqual(self.queued, [])
+        self.assertEqual(len(project_loop.unread(self.state, PID)), 2)  # Kept for the next wake-up.
+        self.ended()
+        self.loop.tick(NOW + 10)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_the_owners_word_wakes_the_lead_only_while_another_line_is_at_work(self):
+        first_on(self)
+        write_job(self.state, "k-t41", topic_id=THREAD, chat_id=CHAT, job_id=41, message_id="om_t41", status="running")
+        project_loop.heard(self.state, THREAD, "先别动 orders 表")
+        self.loop.tick(NOW + 5)
+        self.assertEqual(self.queued, [])  # His own topic is the only one at work: its end wakes the lead.
+        self.other("queued")
+        self.loop.tick(NOW + 10)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_a_done_end_waits_for_the_other_lines_two_minutes_at_most(self):
+        first_on(self)
+        self.other()
+        self.ended()
+        for after in (5, 60, 115):
+            self.loop.tick(NOW + after)
+        self.assertEqual(self.queued, [])
+        self.loop.tick(NOW + project_loop.GATHER_SECONDS + 1)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_the_other_line_ending_wakes_the_lead_once_for_both(self):
+        first_on(self)
+        self.other()
+        self.ended()
+        self.loop.tick(NOW + 5)
+        self.other("done")
+        project_lead.add_receipt(self.state, PID, "thread_end", "T42 的任务 #42 做完：对上了", thread=OTHER, at=NOW + 30)
+        self.loop.tick(NOW + 35)
+        self.assertEqual(len(self.queued), 1)
+        self.assertEqual(len(project_lead.take_receipts(self.state, PID, self.queued[0][0])), 2)
+
+    def test_alone_a_done_end_wakes_at_once(self):
+        first_on(self)
+        self.ended()
+        self.loop.tick(NOW + 5)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_a_failure_or_a_stop_wakes_at_once_while_others_run(self):
+        first_on(self)
+        self.other()
+        self.ended("failed")
+        self.loop.tick(NOW + 5)
+        self.assertEqual(len(self.queued), 1)
+        write_job(self.state, projects.wake_id(PID, 1), topic_id=LEAD, chat_id=CHAT, job_id=1, message_id=projects.wake_id(PID, 1),
+                  status="done")
+        project_lead.take_receipts(self.state, PID, projects.wake_id(PID, 1))
+        self.ended("cancelled", at=NOW + 20)
+        self.loop.tick(NOW + 25)
+        self.assertEqual(len(self.queued), 2)
+
+    def test_off_a_done_end_wakes_at_once_while_others_run(self):
+        self.other()
+        self.ended()
+        self.loop.tick(NOW + 5)
+        self.assertEqual(len(self.queued), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

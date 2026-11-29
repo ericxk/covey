@@ -6,7 +6,9 @@ thread, no record, nothing read.
 - Asked for (``after_runner``, the Bridge once a turn's runner is gone, from app/butler_relay.py after_runner; rule 8 keeps
   a task process to its own card and record): a turn that ended done with ``revisit`` ({minutes, look}) in its checkpoint
   sets its topic's record, replacing the one before (one at a time a topic). An ordinary topic's only: not the butler's
-  family, not a project's, not a 代答 topic (``REVISIT_RULE`` is in no other turn's message, app/runs.py).
+  family, not a project's, not a 代答 topic (``REVISIT_RULE`` is in no other turn's message, app/runs.py). With 话题优先
+  on (core/topic_first.py) a project's member topic may too (``may_revisit``): its line waits on its own; the lead and the
+  butler's family still may not.
 - Queued (the ``revisits`` thread, every TICK seconds): a PENDING record past its ``due_at`` whose topic has nothing
   queued, running or waiting for the owner is marked FIRED with its turn's message id first, then the turn is queued as
   a message of the topic (``enqueue_chat_job``, as app/project_loop.py wakes a lead; ``WAKE`` is its text). One that
@@ -25,7 +27,10 @@ thread, no record, nothing read.
 - Not a revisit's any more (``drop_for_project``, ``purge``): a topic that joins or becomes a project (app/project_members.py
   join_topic, app/projects.py) loses its record then, with one log line; whatever is left of an earlier one (a record the
   Bridge before this rule wrote) is removed by the thread's next look and by ``settle``, and the 看板 and the web page never
-  show a record of a topic that is not ordinary (``board_rows``, app/web_collect.py later_and_drafts).
+  show a record of a topic that may not have one (``board_rows``, app/web_collect.py later_and_drafts). With 话题优先 on a
+  member topic keeps its record when it joins (``may_revisit`` says yes); one that becomes a lead's still loses it.
+- A member's quiet look (``quiet_turn``, 话题优先 on): a revisit turn ``silent`` keeps back leaves its lead no ``thread_end``
+  either (app/project_loop.py after_runner): nothing changed, nobody is woken for it.
 - The owner stopped it (``settle``, ``look``, T990): a turn of the topic the owner stopped himself (core/jobs.py owner_stopped)
   takes the pending record away at once, and one not yet fired whose topic's latest task the owner stopped since it was
   set (core/jobs.py stopped_by_owner: the Bridge was down when the turn ended) is dropped instead of queued; the butler's
@@ -42,8 +47,9 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from covey.core import projects as project_records
 from covey.core import revisits as records
-from covey.core import turn_source
+from covey.core import topic_first, turn_source
 from covey.core.board_read import ended_at, unrun
 from covey.core.butler import is_butler_topic
 from covey.core.checkpoint import read_checkpoint
@@ -72,13 +78,30 @@ REVISIT_RULE = ("到点回来看：要等外部的事（训练、CI、部署）�
 
 
 def ordinary(state_dir, topic_id, chat_id) -> bool:
-    """Whether a topic may ask for a revisit: not the butler's family (its leads too), not a project's, not 代答's."""
+    """Whether a topic is an ordinary one: not the butler's family (its leads too), not a project's, not 代答's. Who may
+    ask for a revisit is ``may_revisit``; app/schedules.py's 周期任务 go by this one."""
     if not topic_id or is_butler_topic(topic_id, chat_id) or topic_project(state_dir, topic_id) is not None:
         return False
+    return not _proxy(state_dir, topic_id)
+
+
+def _proxy(state_dir, topic_id) -> bool:
+    """Whether the topic is a 代答 one (True also when its topic.json cannot be read: the topic may not)."""
     try:
-        return not load_topic(Path(state_dir), topic_id).get("proxy")
+        return bool(load_topic(Path(state_dir), topic_id).get("proxy"))
     except (OSError, ValueError):
+        return True
+
+
+def may_revisit(state_dir, topic_id, chat_id) -> bool:
+    """Whether a topic may ask for a revisit: an ordinary one (``ordinary``); with 话题优先 on (core/topic_first.py) also
+    a project's member topic, which waits on its own line (not the lead, not the butler's family, not a 代答 one)."""
+    if ordinary(state_dir, topic_id, chat_id):
+        return True
+    if not topic_first.enabled() or not topic_id or is_butler_topic(topic_id, chat_id):
         return False
+    found = topic_project(state_dir, topic_id)
+    return found is not None and found.role == project_records.MEMBER and not _proxy(state_dir, topic_id)
 
 
 def drop(state_dir, topic_id, why, log=None, set_at=None) -> bool:
@@ -103,13 +126,27 @@ def drop(state_dir, topic_id, why, log=None, set_at=None) -> bool:
 
 
 def drop_for_project(state_dir, topic_id, log=None) -> bool:
-    """The topic's revisit removed because it is a project's now (``ordinary`` says no): whether there was one (``drop``)."""
+    """The topic's revisit removed because it is a project's now (``ordinary`` says no): whether there was one (``drop``).
+    With 话题优先 on a member topic keeps it (``may_revisit``): its line waits on what it waited on before it joined."""
+    if topic_first.enabled() and kept_in_project(state_dir, topic_id):
+        return False
     return drop(state_dir, topic_id, "the topic joined a project", log)
 
 
+def kept_in_project(state_dir, topic_id) -> bool:
+    """Whether the topic's revisit stays now that it is a project's (``may_revisit`` with its record's chat). Never raises."""
+    try:
+        if not records.enabled() or not state_dir:
+            return False
+        found = records.read(state_dir, topic_id)
+        return bool(found) and may_revisit(state_dir, topic_id, str(found.get("chat_id") or ""))
+    except Exception:  # noqa: BLE001 - dropped then, as before 话题优先
+        return False
+
+
 def purge(state_dir, record, log=None) -> bool:
-    """``record`` (core/revisits.py) removed when its topic is not an ordinary topic any more: a project's, the butler's, 代答's, which
-    nothing reads it for (``settle`` and ``ordinary``). Whether it was. Never raises."""
+    """``record`` (core/revisits.py) removed when its topic may not have one any more (``may_revisit``): a project's (its
+    lead's, or with 话题优先 off any), the butler's, 代答's, which nothing reads it for (``settle``). Whether it was. Never raises."""
     topic, chat = str(record.get("topic_id") or ""), str(record.get("chat_id") or "")
     removed = []
 
@@ -119,7 +156,7 @@ def purge(state_dir, record, log=None) -> bool:
             return None
         return data or None  # Replaced meanwhile, or already gone.
     try:
-        if ordinary(state_dir, topic, chat):
+        if may_revisit(state_dir, topic, chat):
             return False
         records.change(state_dir, topic, edit)
     except Exception:  # noqa: BLE001
@@ -182,7 +219,7 @@ def settle(log, state, record, now=None) -> None:
     status = str(record.get("status") or "")
     if not topic or status not in ENDED:
         return
-    if not ordinary(state, topic, chat):
+    if not may_revisit(state, topic, chat):
         existing = records.read(state, topic) if records.enabled() else {}
         if existing:
             purge(state, existing, log)  # Left from before the topic became a project's.
@@ -252,6 +289,26 @@ def silent(delivery) -> bool:
         return False
 
 
+def quiet_turn(state_dir, record) -> bool:
+    """Whether the ended turn of job ``record`` is a look ``silent`` kept back: a revisit turn, done, that found nothing new
+    (``"unchanged": true``) and asked for the next look within MAX_ROUND. Read from its record and checkpoint, before or
+    after ``settle`` set the next look (app/butler_relay.py after_runner asks app/project_loop.py first). Never raises."""
+    try:
+        message = str(record.get("message_id") or "")
+        if not records.enabled() or not records.is_revisit(message) or record.get("status") != "done":
+            return False
+        path = str(record.get("checkpoint_path") or "")
+        checkpoint = read_checkpoint(Path(path)) if path else {}
+        if not records.unchanged(checkpoint) or records.wanted(checkpoint) is None:
+            return False
+        current = records.read(state_dir, str(record.get("topic_id") or ""))
+        if current.get("message") == message:
+            return int(current.get("round") or 0) + 1 <= records.MAX_ROUND
+        return current.get("set_by") == job_key(message, record.get("job_id"))  # Settled: the next look is the one it set.
+    except Exception:  # noqa: BLE001 - told as any turn's end is
+        return False
+
+
 def board_rows(state_dir, chat_id, clock) -> list:
     """The 看板's rows (cards/board.py revisit_blocks): each revisit of ``chat_id``, the soonest first, as {topic, label,
     title, at (``clock`` of its due time), look, set_at, fired}; [] with the switch off."""
@@ -259,7 +316,7 @@ def board_rows(state_dir, chat_id, clock) -> list:
         return []
     rows = []
     for record in records.records(state_dir):
-        if record.get("chat_id") != chat_id or not ordinary(state_dir, record["topic_id"], chat_id):
+        if record.get("chat_id") != chat_id or not may_revisit(state_dir, record["topic_id"], chat_id):
             continue
         label, title = label_title(state_dir, record["topic_id"], "（话题未知）")
         rows.append({"topic": record["topic_id"], "label": label, "title": title, "at": clock(float(record["due_at"])),
@@ -292,7 +349,7 @@ class Revisits:
         state = Path(ctx.state_dir)
         for record in records.records(state):
             try:
-                if not ordinary(state, str(record.get("topic_id") or ""), str(record.get("chat_id") or "")):
+                if not may_revisit(state, str(record.get("topic_id") or ""), str(record.get("chat_id") or "")):
                     purge(state, record, self.runtime.log)  # A project's topic now: nothing is queued for it.
                     continue
                 self.look(state, record, now)

@@ -494,7 +494,8 @@ def inbox_items(state_dir, project_id) -> list:
 
 def member_row(state_dir, topic_id) -> dict:
     """One member topic as the pack's table has it: label, title, status words, one sentence (an ended turn's: its checkpoint's
-    phase and delivery, else its reply's opening, core/checkpoint.py turn_summary), deliverables, whether a turn runs."""
+    phase and delivery, else its reply's opening, core/checkpoint.py turn_summary), deliverables, whether a turn runs. With
+    话题优先 on, a failed turn whose automatic retry is to come says so (the lead was not woken for it)."""
     records = sorted(topic_job_records(state_dir, topic_id), key=lambda r: int(r.get("job_id") or 0))
     latest = records[-1] if records else {}
     status = str(latest.get("status") or "")
@@ -508,6 +509,9 @@ def member_row(state_dir, topic_id) -> dict:
         status_words, said = "等主人回答", last_line(latest.get("status_message"))
     elif status in ENDED or status == "continued":
         status_words, said = RESULTS.get(status, "已结束"), turn_summary(latest, checkpoint, LINE)
+        from covey.core import topic_first  # 话题优先: its end waits for the retry (app/project_loop.py RETRY_HELD).
+        if topic_first.enabled() and latest.get("auto_retry_state") in ("pending", "submitting"):
+            status_words += "，已排自动重试（到点接着做；这时给它加话会顶掉重试）"
     else:
         status_words, said = ("还没开工" if latest else "没有任务"), ""
     artifacts = checkpoint.get("artifacts")

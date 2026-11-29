@@ -65,6 +65,14 @@ when something happened since it last looked, and the mechanical checks that sto
   has its tokens counted in the project of its collaboration's integrator, else of its helper (``consult_project``), once,
   so consults spend the same budget (COVEY_PROJECT_BUDGET). It still leaves no ``thread_end`` and adds nothing to the library.
 
+- With 话题优先 on (core/topic_first.py, docs/projects.md 回看和叫醒) the lead is woken less: a topic taken in or let go
+  (``joined``, ``left``) wakes nobody; the owner's word in a member topic (``owner_said``) wakes it only while another line
+  has a turn queued or running (``rousing``); a member's turn that ended done waits up to GATHER_SECONDS for the other lines
+  still at work (``gathering``, 协作 or not); a failure, a stop, a stall, a question, a start or his choice wakes at once. A
+  member's turn whose automatic retry is to come (app/auto_retry.py) writes no ``thread_end``: the retry's end does, and one
+  whose retry will not come gets it then (``RETRY_HELD``, ``held_ends``); a revisit look that found nothing new
+  (app/revisits.py quiet_turn) writes none.
+
 Rules 1 and 5 (AGENTS.md): records are written under their own lock, nothing is sent to Feishu from under it, and the only
 reply that goes out is the saved, authorized one."""
 from __future__ import annotations
@@ -76,9 +84,10 @@ from collections import namedtuple
 from contextlib import contextmanager
 from pathlib import Path
 
-from covey.app import auto_retry, butler_harness, lead_harness, project_context, project_lead, triage as triage_flow
+from covey.app import auto_retry, butler_harness, lead_harness, project_context, project_lead, revisits, triage as triage_flow
 from covey.app.artifacts import write_result_file
-from covey.core import board_read, collab, collab_records, failure, project_checklist, projects, quota_hold, triage, turn_source
+from covey.core import (board_read, collab, collab_records, failure, project_checklist, projects, quota_hold, topic_first, triage,
+                        turn_source)
 from covey.core import env as cenv
 from covey.core.checkpoint import SUMMARY_CHARS, read_checkpoint, turn_summary
 from covey.core.history_storage import append_history
@@ -86,7 +95,7 @@ from covey.core.jobs import (find_job_record, job_field, job_key, job_path, owne
                               update_job_record_if)
 from covey.core.loops import Stuck, Worker
 from covey.core.state import read_object
-from covey.core.statuses import ENDED, NOT_ENDED
+from covey.core.statuses import ENDED, NOT_ENDED, RUNNING
 from covey.core.store import directory_store, one_scan
 from covey.core.text import cut
 from covey.core.topics import load_topic, remember_topic_message, topic_label
@@ -136,6 +145,13 @@ QUICK_SECONDS = 5  # Urgent receipts (a held question, a 协作 gap) are gathere
 LIMIT_REST = 600  # A lead turn that failed on a limit with no retry to come: the next wake waits this long after it ended.
 OWN_WAKES = ("start", "owner_choice")  # The owner's own doing: wakes the lead once even while it waits out a limit.
 RETRY_COMING = ("pending", "submitting")  # app/auto_retry.py AUTO_RETRY_TRANSITIONS: the retry has not been queued yet.
+# 话题优先 (core/topic_first.py): how the lead is woken less.
+QUIET_KINDS = ("joined", "left")  # Receipts that wake nobody: the lead's next wake-up reads them.
+GATHER_SECONDS = 120  # A member's turn that ended done waits this long at most for the other lines at work (``gathering``).
+RETRY_AHEAD = (*RETRY_COMING, "queued")  # A member's failed turn whose retry is to come or is out: its thread_end waits.
+RETRY_HELD = "retry_held"  # The record's [{key, topic, at}]: the member turns whose thread_end waits for their retry.
+RETRY_HELD_KEPT = 50
+TAKEN_OVER = ("manual", "new_message")  # app/auto_retry.py CANCELLED: a newer turn of the topic went on instead of the retry.
 DOWN_LADDER = (60, 180, 600)  # The lead's turns that did not start, 1, 2, 3 or more in a row: the next wake waits this long.
 # A lead's turn that failed in a way the next one fails the same (``stuck``): a refusal of its content, a model its
 # account cannot use, a login or an account block. T872, 2026-11-27: a lead on a model its account had lost woke every
@@ -950,23 +966,45 @@ def after_runner(log, state_dir, job) -> None:
             return  # Nor a 协作 ask's turn: its collaboration writes the lead's receipt (app/collab_flow.py), no thread_end.
         ended = found.role == projects.MEMBER and status in RECEIPT_ENDS
         whole = kept_reply(log, state_dir, found.id, topic, key, record) if ended else ""  # Whether or not it is the first look.
+        # 话题优先: a failed turn whose automatic retry is to come waits for the retry's end (``held_ends``), and a look that
+        # found nothing new (app/revisits.py quiet_turn) tells the lead nothing.
+        held = ended and topic_first.enabled() and record.get("auto_retry_state") in RETRY_AHEAD
+        quiet = ended and not held and topic_first.enabled() and revisits.quiet_turn(state_dir, record)
         # A lead's turn counts for the wake-up guard once, as its tokens do (``idle_turn``, W2-C).
         guard = (lambda data: idle_turn(data, key, record, time.time())) if found.role == projects.LEAD else None
+        if held:
+            guard = lambda data: hold_end(data, key, topic, time.time())  # noqa: E731
         first = count_tokens(state_dir, found.id, key, record_tokens(record), also=guard)
-        if first and ended:
-            checkpoint = str(record.get("checkpoint_path") or "")
-            head = f"{topic_label(Path(state_dir), topic) or topic[:8]} 的任务 #{record.get('job_id')} {RESULTS.get(status, status)}"
-            tail = f"（全文 {whole}）" if whole else ""
-            said = turn_summary(record, read_checkpoint(Path(checkpoint)) if checkpoint else {},
-                                max(40, min(SUMMARY_CHARS, RECEIPT_CHARS - len(head) - len(tail) - 1)))
-            project_lead.add_receipt(state_dir, found.id, "thread_end", head + (f"：{said}" if said else "") + tail,
-                                     thread=topic, relayed=relayed_to_owner(state_dir, key))
+        if first and ended and (held or quiet):
+            log(f"project receipt held job=#{record.get('job_id')}: " + ("its retry is to come" if held else "a quiet look"))
+        elif first and ended:
+            end_receipt(state_dir, found.id, topic, key, record, whole)
         if first and found.role == projects.MEMBER:
             project_context.turn_to_library(state_dir, found.id, topic, record, log)  # COVEY_PROJECT_MEMORY=1: its artifacts and delivery.
     except KeyError:
         return  # The project's record is gone.
     except Exception as exc:  # noqa: BLE001 - the task's end does not depend on it
         log(f"project receipt after job #{job_field(job, 'job_id')} failed: {type(exc).__name__}")
+
+
+def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
+    """The ``thread_end`` receipt of the member turn ``key`` (``record``, ended): "T12 的任务 #41 做完：<turn_summary>（全文 <path>）",
+    ``whole`` where its whole reply is kept ('' for none)."""
+    status = str(record.get("status") or "")
+    checkpoint = str(record.get("checkpoint_path") or "")
+    head = f"{topic_label(Path(state_dir), topic) or topic[:8]} 的任务 #{record.get('job_id')} {RESULTS.get(status, status)}"
+    tail = f"（全文 {whole}）" if whole else ""
+    said = turn_summary(record, read_checkpoint(Path(checkpoint)) if checkpoint else {},
+                        max(40, min(SUMMARY_CHARS, RECEIPT_CHARS - len(head) - len(tail) - 1)))
+    return project_lead.add_receipt(state_dir, project_id, "thread_end", head + (f"：{said}" if said else "") + tail,
+                                    thread=topic, relayed=relayed_to_owner(state_dir, key))
+
+
+def hold_end(data, key, topic, now) -> None:
+    """话题优先: the member turn ``key`` of ``topic`` noted in the record's RETRY_HELD (one entry a turn, the newest kept): its
+    ``thread_end`` waits for its automatic retry (``ProjectLoop.held_ends``)."""
+    held = [item for item in data.get(RETRY_HELD) or () if isinstance(item, dict) and item.get("key") != key]
+    data[RETRY_HELD] = (held + [{"key": key, "topic": topic, "at": now}])[-RETRY_HELD_KEPT:]
 
 
 def kept_reply(log, state_dir, project_id, topic, key, record) -> str:
@@ -1208,10 +1246,14 @@ class ProjectLoop:
         state, pid, lead = Path(self.env.state_dir), record["id"], str(record.get("lead_topic_id") or "")
         if hold(record, now) == "tokens":
             return self.pause(record, "tokens", now)
+        if record.get(RETRY_HELD):
+            self.held_ends(record, state)  # 话题优先: the ends that waited for a retry which is out or will not come.
         pending = unread(state, pid)
         if pending:
-            due = autowake_due(pending)
-            if due and settling(pending, now):
+            fewer = topic_first.enabled()
+            waking = rousing(state, record, pending) if fewer else pending
+            due = bool(waking) and autowake_due(waking)
+            if due and (settling(waking, now) or fewer and gathering(state, record, waking, now)):
                 return  # More may come in a moment (members ending together, questions held together): one turn reads them all.
             if due and not lead_busy(state, lead):
                 if self.waits(record, state, pending, now):
@@ -1222,8 +1264,8 @@ class ProjectLoop:
                 # Without COVEY_PROJECT_AUTOWAKE=1 these wake no one: the lead reads them in its next turn, which the owner
                 # starts. Nothing else moving, the project rests and folds away after the idle days as one with nothing to
                 # do (T647 P0-6: it said 在做 and never folded); the owner's next word opens it again.
-                if not projects.autowake_enabled() and resting(state, record, []):
-                    return self.rest(record, state, now)
+                if (not projects.autowake_enabled() or fewer) and resting(state, record, []):
+                    return self.rest(record, state, now)  # 话题优先: a quiet receipt holds no project open either.
                 return
         if resting(state, record, pending):
             # Nothing to do, or only the owner's answer awaited (the lead can move nothing): no stall, and it folds away
@@ -1234,6 +1276,43 @@ class ProjectLoop:
 
     def inbox(self, state, pid) -> list:
         return receipts(state, pid)
+
+    def held_ends(self, record, state) -> None:
+        """话题优先: the member turns whose ``thread_end`` waited for their automatic retry (RETRY_HELD, ``after_runner``), each
+        let go once its retry is out or will not come. One whose retry was queued has none of its own: the retry's end is
+        the receipt, as any member turn's is. One whose retry will not come (cancelled for a model switch, refused, uncertain)
+        gets its receipt now, unless a newer turn of its topic went on instead (TAKEN_OVER: that turn's end says it)."""
+        if self.behind():
+            return
+        pid, settled = record["id"], {}
+        for item in record.get(RETRY_HELD) or ():
+            key = str(item.get("key") or "") if isinstance(item, dict) else ""
+            job = find_job_record(state, key) if key else None
+            if job is None or job.get("auto_retry_state") not in RETRY_COMING:
+                settled[key] = job or {}
+        if not settled:
+            return
+        mine = []
+
+        def change(data):
+            kept = []
+            for item in data.get(RETRY_HELD) or ():
+                key = str(item.get("key") or "") if isinstance(item, dict) else ""
+                (mine if key in settled else kept).append(item)
+            if kept:
+                data[RETRY_HELD] = kept
+            else:
+                data.pop(RETRY_HELD, None)
+        projects.update(state, pid, change)
+        for item in mine:
+            key = str(item.get("key") or "") if isinstance(item, dict) else ""
+            job = settled.get(key) or {}
+            if (not job or job.get("auto_retry_state") == "queued" or job.get("retried_by")
+                    or job.get("auto_retry_note") in TAKEN_OVER):
+                continue
+            topic = str(job.get("topic_id") or item.get("topic") or "")
+            end_receipt(state, pid, topic, key, job, kept_reply(self.runtime.log, state, pid, topic, key, job))
+            self.runtime.log(f"project receipt of job #{job.get('job_id')} written: its retry will not come")
 
     def rest(self, record, state, now) -> None:
         """Nothing to do: folded away once ``projects.idle_seconds()`` have passed since anything happened (a task ended, a receipt came, the
@@ -1409,6 +1488,45 @@ def settling(pending, now) -> bool:
         return False
     times = [float(item.get("at") or 0) for item in pending if item.get("kind") not in collab.RECEIPT_WAKES]
     return bool(times) and now - max(times) < window and now - min(times) < window * BATCH_STRETCH
+
+
+def others_running(state_dir, record, besides) -> bool:
+    """Whether a member topic of ``record``'s project other than ``besides`` has a turn queued or running."""
+    return any(job.get("status") in RUNNING for topic in record.get("threads") or ()
+               if isinstance(topic, str) and topic not in besides for job in jobs_of(state_dir, topic))
+
+
+def rousing(state_dir, record, pending) -> list:
+    """话题优先: the receipts of ``pending`` that may wake the lead. A topic taken in or let go (QUIET_KINDS) wakes nobody: the
+    lead's next wake-up reads it. The owner's word in a member topic (``owner_said``) wakes it only while another line of
+    the project has a turn queued or running (``others_running``: his word may change what that line does); with his topic
+    the only one at work, that topic's end wakes the lead, which reads his word with it."""
+    return [item for item in pending if item.get("kind") not in QUIET_KINDS and not (
+        item.get("kind") == "owner_said" and not others_running(state_dir, record, {str(item.get("thread") or "")}))]
+
+
+def receipt_status(state_dir, item) -> str:
+    """The status of the member turn the ``thread_end`` receipt ``item`` is of ('' when it is not found): its topic's task of
+    the number its head names (``RECEIPT_JOB``), from the look's job records (``jobs_of``)."""
+    found, thread = RECEIPT_JOB.search(str(item.get("text") or "")), str(item.get("thread") or "")
+    if found is None or not thread:
+        return ""
+    return next((str(job.get("status") or "") for job in jobs_of(state_dir, thread)
+                 if str(job.get("job_id") or "") == found.group(1)), "")
+
+
+def gathering(state_dir, record, pending, now) -> bool:
+    """话题优先: whether the lead's wake-up waits for the project's other lines. Only when every receipt that wakes it is a
+    member's turn that ended done (``thread_end``; a failure, a stop, the owner's word, a stall, a question, a start or his
+    choice wakes at once), another member topic has a turn queued or running (``others_running``), and the oldest of them
+    came less than GATHER_SECONDS ago: lines that end close together are read in one turn, and one that runs on holds the
+    others back no longer than that. A consult's answer (core/collab.py RECEIPT_WAKES False) counts for none."""
+    ends = [item for item in pending if collab.RECEIPT_WAKES.get(item.get("kind")) is not False]
+    if not ends or any(item.get("kind") != "thread_end" or receipt_status(state_dir, item) != "done" for item in ends):
+        return False
+    if now - min(float(item.get("at") or 0) for item in ends) >= GATHER_SECONDS:
+        return False
+    return others_running(state_dir, record, {str(item.get("thread") or "") for item in ends})
 
 
 def autowake_due(pending) -> bool:

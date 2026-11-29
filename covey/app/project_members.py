@@ -79,7 +79,8 @@ def join_topic(state, pid, topic, *, why="", by="tidy", log=None) -> dict:
     in the record's ``threads`` (so the board and the Pins show it in the project's cell, core/projects.py cells), a line of
     its ``joins`` (the card's 归入记录, ``by`` who took it in) and a ``joined`` receipt in the lead's inbox; a project folded
     away opens again (app/project_loop.py reopen). Its running turn goes on and a question waiting for the owner stays his; its
-    到点回来看 is dropped (app/revisits.py: a project's topic has none), told to ``log`` when there is one.
+    到点回来看 is dropped (app/revisits.py drop_for_project: a project's topic has none; with 话题优先 on a member's stays),
+    told to ``log`` when there is one.
     The record; ValueError when the project is over or the topic is a lead's or another project's."""
     from covey.app import project_loop
 

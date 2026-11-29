@@ -192,9 +192,10 @@ class Runs:
 
     @staticmethod
     def waits_of(ctx: BridgeContext, job: ReplyJob | None) -> str:
-        """What a wait past app/prompts.py SHORT_WAIT_MINUTES is in ``job``'s topic (prompts.long_wait, WAVE12 W2-B): a revisit in an
-        ordinary topic with 到点回来看 on (its turns get the rule, ``_revisit_note``), the lead's next turn in a project's thread;
-        '' for any other (the butler's family, 代答, no job)."""
+        """What a wait past app/prompts.py SHORT_WAIT_MINUTES is in ``job``'s topic (prompts.long_wait, WAVE12 W2-B): a revisit in a
+        topic that may have one (app/revisits.py may_revisit: an ordinary one, with 话题优先 on a project's member topic too) with
+        到点回来看 on (its turns get the rule, ``_revisit_note``), the lead's next turn in a project's thread otherwise; '' for
+        any other (the butler's family, 代答, no job)."""
         from covey.app import revisits
         from covey.app.prompts import WAIT_LEAD, WAIT_REVISIT
         from covey.core.projects import topic_project
@@ -205,6 +206,8 @@ class Runs:
         try:
             if revisits.ordinary(ctx.state_dir, topic, job.chat_id):
                 return WAIT_REVISIT if revisits.records.enabled() else ""
+            if revisits.records.enabled() and revisits.may_revisit(ctx.state_dir, topic, job.chat_id):
+                return WAIT_REVISIT  # 话题优先: a member's line waits on its own.
             if not is_butler_topic(topic, job.chat_id) and topic_project(ctx.state_dir, topic) is not None:
                 return WAIT_LEAD
         except (OSError, ValueError):
@@ -749,12 +752,13 @@ class Runs:
 
     @staticmethod
     def _revisit_note(ctx: BridgeContext, job: ReplyJob, *, system: bool = False) -> str:
-        """到点回来看's rule (COVEY_REVISIT=1, an ordinary topic: app/revisits.py ordinary), '' otherwise and when it is at
-        the system level (``system``)."""
+        """到点回来看's rule (COVEY_REVISIT=1, a topic that may ask for one: app/revisits.py may_revisit, an ordinary one and with
+        话题优先 on a project's member topic too), '' otherwise and when it is at the system level (``system``: the same
+        predicate puts it there, ``_system_notes``)."""
         from covey.app import revisits
 
         topic = job.topic_id or ctx.topic_id
-        if system or not revisits.records.enabled() or not revisits.ordinary(ctx.state_dir, topic, job.chat_id):
+        if system or not revisits.records.enabled() or not revisits.may_revisit(ctx.state_dir, topic, job.chat_id):
             return ""
         return "\n\n" + revisits.REVISIT_RULE
 
