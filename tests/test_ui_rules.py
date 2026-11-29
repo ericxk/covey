@@ -465,6 +465,28 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertNotIn('<h3 className="st-h">更多</h3>\n        <Grid', self.tsx)
         self.assertNotIn("去飞书改", self.tsx.replace("「去飞书改」已下线", ""))
         self.assertNotIn("FeishuBtn", self.tsx)
+class WebSettingsSearchTest(unittest.TestCase):
+    """U20: the web page's 设置 has a search box at its top that lists the settings found across its tabs, each section as it is
+    drawn, the tabs counting what they hold; under each group of settings a grey line says when a change takes effect."""
+
+    def setUp(self):
+        cv = REPO / "web" / "client" / "src" / "cv"
+        self.tsx = (cv / "Settings.tsx").read_text(encoding="utf-8")
+        self.css = (cv / "settings.css").read_text(encoding="utf-8")
+
+    def test_search_box_results_and_counts(self):
+        self.assertIn("<SearchBox q={query} onChange={setQuery} />", self.tsx)
+        self.assertRegex(self.tsx, r"\{searching \? <SearchResults found=\{found\}")
+        self.assertIn('<span className="st-tabn">{counts[t.key]}</span>', self.tsx)
+        self.assertRegex(self.css, r"\.cv \.st-head\{position:sticky")
+
+    def test_when_line_under_each_group(self):
+        for grid in ("p.topic.rows", "main.rows", "p.rows"):
+            self.assertIn(f"<Eff text={{whenLine({grid})}} />", self.tsx)
+        self.assertIn("<Eff text={sameWhen(p.items)} />", self.tsx)
+        self.assertIn('title={row.when ? `生效：${row.when}` : undefined}', self.tsx)
+
+
 class IconsTest(unittest.TestCase):
     """U17: the brand's quail at the sidebar's top, 大厅 a line icon like 看板 and 记忆 (the sidebar and the phone's tab bar
     the same one), the butler a picture of its own that is not the brand's."""
@@ -555,7 +577,7 @@ class LaunchNoReposTest(unittest.TestCase):
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
-         "U19": "LaunchNoReposTest"}
+         "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest"}
 
 
 def decisions() -> list:

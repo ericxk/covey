@@ -1,7 +1,7 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, NavLink, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ExternalLink } from 'lucide-react';
+import { Clock, ExternalLink, Search, X } from 'lucide-react';
 import { SELFHOST } from '@client/src/selfhost/flag';
 import type {
   SettingsConfigAssist,
@@ -35,6 +35,7 @@ import { sendOp, type OpResult } from './sendOp';
 import * as RP from './reposPage';
 import { movedTo, settingsTabsLeft } from './pathsDevices';
 import { recentLines, type RecentLine } from './assistRecent';
+import { countByTab, filterGroups, sameWhen, searchGroups, whenLine, type SearchGroup, type SearchItem } from './settingsSearch';
 import './settings.css';
 
 /* ---------- 发件：每个动作一个 id，保存中 → 回执（Covey 回的话，回执前 Covey 已推新快照）→ 立刻重拉快照，2 秒后再拉一次保险 ---------- */
@@ -178,7 +179,7 @@ const RowView: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsRow, op
       : row;
   return (
     <div className={cell ? `st-cell${WIDE.has(row.key) ? ' wd' : ''}${row.key === 'subagent' ? ' x2' : ''}${busy ? ' saving' : ''}${stale ? ' upd' : ''}` : 'st-r'}>
-      <div className="st-l">{row.label}</div>
+      <div className="st-l" title={row.when ? `生效：${row.when}` : undefined}>{row.label}</div>
       <div className="st-c">
         {stale ? (
           <span className="st-one st-wait" aria-live="polite">更新中…</span>
@@ -248,6 +249,9 @@ const PROXY_LAYOUT: string[][] = [['p_harness', 'p_provider', 'p_model', 'p_effo
 const ASSIST_LAYOUT: string[][] = [['assist', 'a_provider', 'a_model', 'a_effort']];
 
 export const Note: React.FC<{ text?: string }> = ({ text }) => (text ? <p className="st-note">{text}</p> : null);
+
+/** 生效时机（T970）：一组设置下面一行灰字，前面一个小钟；Covey 推了 when 才有（settingsSearch.whenLine 拼这一句） */
+const Eff: React.FC<{ text: string }> = ({ text }) => (text ? <p className="st-eff"><Clock aria-hidden="true" />{text}</p> : null);
 
 const ErrorPage: React.FC<{ error: string }> = ({ error }) => (
   <div className="st-empty">
@@ -341,6 +345,7 @@ const AssistSection: React.FC<{ p: SettingsConfigAssist; ops: Ops }> = ({ p, ops
     <section className="st-sec st-assist">
       <h3 className="st-h">{p.title}</h3>
       <Grid rows={p.rows} layout={ASSIST_LAYOUT} ops={ops} />
+      <Eff text={whenLine(p.rows)} />
       <Note text={p.note} />
       {p.words ? <p className="st-note st-now">{p.words}</p> : null}
       <RecentTable lines={recentLines(p.recent, now)} />
@@ -362,6 +367,7 @@ const LineView: React.FC<{ row: SettingsRow; ops: Ops; desc?: string }> = ({ row
       <div className="st-line-t">
         <div className="st-line-l">{row.label}</div>
         {desc ? <div className="st-line-d">{desc}</div> : null}
+        {row.when ? <div className="st-line-d st-line-eff"><Clock aria-hidden="true" />{row.when}</div> : null}
       </div>
       <div className="st-line-c">
         {row.editable ? (
@@ -386,6 +392,7 @@ const RolesSection: React.FC<{ main?: SettingsConfigPage['main']; lead?: Setting
       <section className="st-sec">
         <h3 className="st-h">{main.title}</h3>
         <Grid rows={main.rows} layout={MAIN_LAYOUT} ops={ops} />
+        <Eff text={whenLine(main.rows)} />
         {notes.map((t: string) => <Note key={t} text={t} />)}
       </section>
     );
@@ -408,6 +415,7 @@ const RolesSection: React.FC<{ main?: SettingsConfigPage['main']; lead?: Setting
           </div>
         ) : null}
       </div>
+      <Eff text={whenLine([...(main?.rows ?? []), ...(lead?.rows ?? [])])} />
       {notes.map((t: string) => <Note key={t} text={t} />)}
     </section>
   );
@@ -423,6 +431,7 @@ const ConfigTab: React.FC<{ p: SettingsConfigPage; ops: Ops }> = ({ p, ops }) =>
       <section className="st-sec">
         <h3 className="st-h">{p.topic.title}</h3>
         <Grid rows={p.topic.rows} layout={TOPIC_LAYOUT} ops={ops} />
+        <Eff text={whenLine(p.topic.rows)} />
         <Note text={p.topic.note} />
         {p.topic.start_note ? <Note text={p.topic.start_note} /> : null}
         {p.topic.trusted ? <Trusted items={p.topic.trusted} ops={ops} /> : null}
@@ -631,6 +640,7 @@ const GroupsTab: React.FC<{ p: SettingsGroupsPage; ops: Ops }> = ({ p, ops }) =>
     <div className="st-list">
       {p.items.length ? p.items.map((g) => <GroupRow key={g.key} g={g} ops={ops} />) : <div className="st-r st-tr"><span className="st-faint">还没有群</span></div>}
     </div>
+    <Eff text={sameWhen(p.items)} />
     <Note text="免@ 里“你和选中的人”“群里所有人”请到飞书设置卡上改。" />
   </>
 );
@@ -661,20 +671,25 @@ const ContactRow: React.FC<{ c: SettingsProxyContact; ops: Ops }> = ({ c, ops })
   );
 };
 
+/** 代答的模型几行改的是代答的设置（proxy），不是配置页的行 */
+const proxyMk = (row: SettingsRow, option: string): Record<string, unknown> => ({ what: 'proxy', op: 'row', kind: row.kind, option });
+
+const ProxyToggle: React.FC<{ enabled: boolean; ops: Ops }> = ({ enabled, ops }) => {
+  const s: Phase | undefined = ops.st['proxy:toggle'];
+  return (
+    <button type="button" className={`btn${enabled ? '' : ' pri'}`} disabled={s?.phase === 'saving'} onClick={() => void ops.run('proxy:toggle', { what: 'proxy', op: enabled ? 'disable' : 'enable' })}>
+      {enabled ? '关闭代答' : '开启代答'}
+    </button>
+  );
+};
+
 const ProxyTab: React.FC<{ p: SettingsProxyPage; ops: Ops; feishu: string }> = ({ p, ops, feishu }) => {
   const s: Phase | undefined = ops.st['proxy:toggle'];
   const probs: string[] = p.problems ?? [];
-  const mk = (row: SettingsRow, option: string): Record<string, unknown> => ({ what: 'proxy', op: 'row', kind: row.kind, option });
+  const when: string = whenLine(p.rows);
   return (
     <>
-      <Top
-        summary={p.summary}
-        extra={
-          <button type="button" className={`btn${p.enabled ? '' : ' pri'}`} disabled={s?.phase === 'saving'} onClick={() => void ops.run('proxy:toggle', { what: 'proxy', op: p.enabled ? 'disable' : 'enable' })}>
-            {p.enabled ? '关闭代答' : '开启代答'}
-          </button>
-        }
-      />
+      <Top summary={p.summary} extra={<ProxyToggle enabled={p.enabled} ops={ops} />} />
       <Receipt s={s} />
       <div className="st-login">
         <i className={`st-dot ${p.login_ok ? 'ok' : 'tight'}`} aria-hidden="true" />
@@ -685,8 +700,8 @@ const ProxyTab: React.FC<{ p: SettingsProxyPage; ops: Ops; feishu: string }> = (
       {p.rows.length ? (
         <section className="st-sec">
           <h3 className="st-h">代答话题的模型</h3>
-          <Grid rows={p.rows} layout={PROXY_LAYOUT} ops={ops} mk={mk} />
-          <Note text="新的联系人话题用它；已有的话题空闲时也换过去。" />
+          <Grid rows={p.rows} layout={PROXY_LAYOUT} ops={ops} mk={proxyMk} />
+          {when ? <Eff text={when} /> : <Note text="新的联系人话题用它；已有的话题空闲时也换过去。" />}
         </section>
       ) : null}
       <section className="st-sec">
@@ -697,6 +712,109 @@ const ProxyTab: React.FC<{ p: SettingsProxyPage; ops: Ops; feishu: string }> = (
         <Note text="按名字查找添加联系人、扫码登录在飞书代答卡上做。" />
       </section>
     </>
+  );
+};
+
+/* ---------- 搜索（T970，借 AgentDock 的设置中心）：跨页签列出命中的设置，各段照原样能直接改 ---------- */
+const LOOK_LAYOUT: Partial<Record<SearchGroup['look'], string[][]>> = { topic: TOPIC_LAYOUT, main: MAIN_LAYOUT, lead: LEAD_LAYOUT, assist: ASSIST_LAYOUT, proxy: PROXY_LAYOUT };
+
+const rowsOf = (items: SearchItem[]): SettingsRow[] => items.flatMap((it: SearchItem) => (it.kind === 'row' ? [it.row] : []));
+
+const FoundGroup: React.FC<{ g: SearchGroup; ops: Ops; moreNote: string }> = ({ g, ops, moreNote }) => {
+  const rows: SettingsRow[] = rowsOf(g.items);
+  const layout: string[][] | undefined = LOOK_LAYOUT[g.look];
+  let body: React.ReactNode = null;
+  if (layout) {
+    body = (
+      <>
+        <Grid rows={rows} layout={layout} ops={ops} mk={g.look === 'proxy' ? proxyMk : undefined} />
+        <Eff text={whenLine(rows)} />
+      </>
+    );
+  } else if (g.look === 'line') {
+    body = <div className="st-list">{rows.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} desc={descOf(moreNote, r.label)} />)}</div>;
+  } else if (g.look === 'groups') {
+    const groups = g.items.flatMap((it: SearchItem) => (it.kind === 'group' ? [it.group] : []));
+    body = (
+      <>
+        <div className="st-list">{groups.map((x) => <GroupRow key={x.key} g={x} ops={ops} />)}</div>
+        <Eff text={sameWhen(groups)} />
+      </>
+    );
+  } else if (g.look === 'contacts') {
+    body = <div className="st-list">{g.items.flatMap((it: SearchItem) => (it.kind === 'contact' ? [<ContactRow key={it.key} c={it.contact} ops={ops} />] : []))}</div>;
+  } else if (g.look === 'proxy-switch') {
+    const on: boolean = g.items.some((it: SearchItem) => it.kind === 'switch' && it.on);
+    body = (
+      <div className="st-list">
+        <div className="st-line">
+          <div className="st-line-t"><div className="st-line-l">代答</div><div className="st-line-d">{on ? '开着' : '关着'}</div></div>
+          <ProxyToggle enabled={on} ops={ops} />
+        </div>
+        <Receipt s={ops.st['proxy:toggle']} />
+      </div>
+    );
+  }
+  return (
+    <section className="st-sec">
+      <h3 className="st-h"><span className="st-crumb">{g.tabLabel} ·</span> {g.title}</h3>
+      {body}
+    </section>
+  );
+};
+
+const SearchResults: React.FC<{ found: SearchGroup[]; q: string; ops: Ops; moreNote: string }> = ({ found, q, ops, moreNote }) => {
+  const n: number = found.reduce((a: number, g: SearchGroup) => a + g.items.length, 0);
+  if (!n) {
+    return (
+      <div className="st-empty">
+        <p>没有找到「{q.trim()}」</p>
+        <p className="st-faint">按设置的名字（Harness、模型、免@）、当前值（Opus、关闭）或生效时机（下一轮、马上）搜</p>
+      </div>
+    );
+  }
+  return (
+    <>
+      <p className="st-found">找到 {n} 项，改了马上保存；清空搜索回到原来的页</p>
+      {found.map((g: SearchGroup) => <FoundGroup key={g.id} g={g} ops={ops} moreNote={moreNote} />)}
+    </>
+  );
+};
+
+/** 顶上的搜索框：/ 聚焦，Esc 清空 */
+const SearchBox: React.FC<{ q: string; onChange: (v: string) => void }> = ({ q, onChange }) => {
+  const box = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      const t = e.target as HTMLElement | null;
+      const typing: boolean = !!t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
+      if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        box.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  return (
+    <label className="st-search">
+      <Search aria-hidden="true" />
+      <input
+        ref={box}
+        type="search"
+        value={q}
+        placeholder="搜索设置"
+        aria-label="搜索设置：名字、说明、当前值或生效时机"
+        onChange={(e: React.ChangeEvent<HTMLInputElement>) => onChange(e.target.value)}
+        onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+          if (e.key === 'Escape') {
+            onChange('');
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+      />
+      {q ? <button type="button" className="st-clear" aria-label="清空搜索" onClick={() => onChange('')}><X aria-hidden="true" /></button> : <kbd>/</kbd>}
+    </label>
   );
 };
 
@@ -728,6 +846,7 @@ const SettingsPage: React.FC = () => {
   const mem = useMemoryMode();
   const ops: Ops = useOps();
   const snap = q.data ?? null;
+  const [query, setQuery] = useState<string>('');
   // v43：记忆搬到了记忆中心（/memory），设置页不再有「记忆」页签；旧 Covey（只推 v37 的 memory）照旧
   const memoryOn: boolean = mem.mode === 'v37';
   // 「更新」（v39）：Covey 认 upgrade 操作、也推过版本条目才有，排在最后
@@ -748,6 +867,11 @@ const SettingsPage: React.FC = () => {
   const qMark: boolean = quotaShown && !!capsuleOf(qt.data?.data);
   const mark: boolean = !!upgradeMark(up.data?.data);
   const first: string | undefined = tabs[0]?.key;
+  const searchable: SearchGroup[] = useMemo(() => (snap ? searchGroups(snap.data, tabs) : []), [snap, tabs]);
+  const searching: boolean = query.trim().length > 0;
+  const found: SearchGroup[] = useMemo(() => filterGroups(searchable, query), [searchable, query]);
+  const counts: Record<string, number> = countByTab(found);
+  const moreNote: string = snap && snap.data.config && !('error' in snap.data.config) ? snap.data.config.more_note : '';
   // 「记忆」「更新」要等各自的数据取回来再判断有没有，免得刷新时先被跳到第一页
   // 旧地址 /settings/repos（仓库模式下的 /settings/workspace）、/settings/nodes、/settings/devices 跳到「记忆」页的「路径与设备」（T985）
   const moved: string | null = movedTo(tab, !!snap && RP.reposMode(snap.data));
@@ -763,16 +887,22 @@ const SettingsPage: React.FC = () => {
         <div className="st-in">
           {q.isLoading ? <p className="st-faint">读取中…</p> : snap ? (
             <>
-              <nav className="st-tabs" aria-label="设置分页">
-                {tabs.map((t) => (
-                  <NavLink key={t.key} to={`/settings/${t.key}`} className={({ isActive }) => (isActive ? 'on' : '')}>
-                    {t.label}
-                    {t.key === UPGRADE_TAB.key && mark ? <i className="up-tabdot" aria-label="有新版本" /> : null}
-                    {t.key === QUOTA_TAB.key && qMark ? <i className="q-tabdot" aria-label="有号要处理" /> : null}
-                  </NavLink>
-                ))}
-              </nav>
-              {tab === MEMORY_TAB.key ? <MainMemory /> : tab === UPGRADE_TAB.key ? <UpgradePanel /> : tab === QUOTA_TAB.key ? <QuotaPanel /> : <Body data={snap.data} tab={tab ?? ''} ops={ops} />}
+              <div className="st-head">
+                <nav className="st-tabs" aria-label="设置分页">
+                  {tabs.map((t) => (
+                    <NavLink key={t.key} to={`/settings/${t.key}`} onClick={() => setQuery('')}
+                      className={({ isActive }) => [isActive && !searching ? 'on' : '', searching && !counts[t.key] ? 'dim' : ''].filter(Boolean).join(' ')}>
+                      {t.label}
+                      {searching && counts[t.key] ? <span className="st-tabn">{counts[t.key]}</span> : null}
+                      {t.key === UPGRADE_TAB.key && mark ? <i className="up-tabdot" aria-label="有新版本" /> : null}
+                      {t.key === QUOTA_TAB.key && qMark ? <i className="q-tabdot" aria-label="有号要处理" /> : null}
+                    </NavLink>
+                  ))}
+                </nav>
+                <SearchBox q={query} onChange={setQuery} />
+              </div>
+              {searching ? <SearchResults found={found} q={query} ops={ops} moreNote={moreNote} />
+                : tab === MEMORY_TAB.key ? <MainMemory /> : tab === UPGRADE_TAB.key ? <UpgradePanel /> : tab === QUOTA_TAB.key ? <QuotaPanel /> : <Body data={snap.data} tab={tab ?? ''} ops={ops} />}
             </>
           ) : (
             <div className="st-empty">
@@ -780,7 +910,7 @@ const SettingsPage: React.FC = () => {
             </div>
           )}
           {/* 自托管的“已登录的浏览器”只放在配置页末尾，不再每个页签都挂一份 */}
-          {SELFHOST && tab === 'config' ? <Suspense fallback={null}><SessionsPanel /></Suspense> : null}
+          {SELFHOST && tab === 'config' && !searching ? <Suspense fallback={null}><SessionsPanel /></Suspense> : null}
         </div>
       </div>
     </div>

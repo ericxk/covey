@@ -954,6 +954,8 @@ export interface SettingsRow {
   text: string;
   options: SettingsOption[];
   editable: boolean;
+  /** T970：改了以后什么时候生效（“管家下一轮起生效”）；旧 Covey 不推，页面就不写 */
+  when?: string;
 }
 export interface SettingsError {
   error: string;
@@ -1063,6 +1065,8 @@ export interface SettingsGroupItem {
   /** v15：免@ 的当前值（没开免@ 是 null）和网页能选的（只有“关闭”“只有你”，或空） */
   free_mode?: '' | 'owner' | 'some' | 'all' | null;
   free_choices?: SettingsOption[];
+  /** T970：停用、启用和免@ 什么时候生效；旧 Covey 不推 */
+  when?: string;
 }
 export interface SettingsGroupsPage {
   summary: string;

@@ -85,6 +85,7 @@ CHANGES = ("row", "untrust", "note", "redaction", "terms", "group", "free", "wor
            "worktrees_prune", "device_add", "device_set", "device_remove", "device_check")  # payload["what"].
 PAGE_LABELS = {REPOS: "常用路径"}  # The page's own word for a tab where it is not the card's (the card's 仓库 tab is read only).
 PROXY_TAB, PROXY_LABEL = "proxy", "代答"  # The bot menu's own 代答 card, a tab of the page's 设置 (not of the card's).
+GROUP_WHEN = "停用、启用和免@ 马上生效"  # A group's ``when`` (T970): its next message is taken in by its record as it is then.
 FREE_ON_PAGE = ("", "owner")  # 免@ the page may set: only ever tighter; 你和选中的人 and 群里所有人 stay on the card.
 APPLINK = "https://applink.feishu.cn/client/bot/open?appId="
 OWNER_ONLY = "只有机器人主人能改设置"
@@ -129,8 +130,10 @@ def row(setting, editable=False, follow="") -> dict:
 
 def rows_of(settings_) -> list:
     """``settings_`` as the page's rows, in the order of the card's lines, each with its ``line`` (1, 2, ...: the rows the
-    card draws side by side, cards/butler_panel.py ``lines``): the page may lay a line out as it likes."""
-    return [{**row(each, True), "line": number} for number, line in enumerate(cards.lines(settings_), 1) for each in line]
+    card draws side by side, cards/butler_panel.py ``lines``): the page may lay a line out as it likes. Each says ``when`` its
+    change takes effect (app/butler_panel.py ``takes_effect``, T970: the grey line under it; '' when that is not known)."""
+    return [{**row(each, True), "line": number, "when": panel_rules.takes_effect(each.kind)}
+            for number, line in enumerate(cards.lines(settings_), 1) for each in line]
 
 
 def page_ops() -> list:
@@ -947,6 +950,7 @@ class WebSettings:
             # 免@ the page may set: 关闭 and 只有你, where the card offers them (never in the proxy's group).
             blocked = free and free_limit(record, self.env.runtime.access.proxy_chat(record["chat_id"])) == PROXY_BLOCKED
             items.append({"key": group_key(record["chat_id"]), "name": name_of(record, names), "space": KIND_WORDS.get(kind, ""),
+                          "when": GROUP_WHEN if switch or free else "",
                           "state": None if personal else {"text": text, "tone": tone},
                           "free": free_words(record) if free else "", "switch": switch,
                           "free_mode": free_mode(record) if free else None,

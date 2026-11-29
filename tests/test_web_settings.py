@@ -238,6 +238,7 @@ class WebSettingsTest(SettingsCase):
         item, = data["items"]
         self.assertNotIn(chat, json.dumps(data))
         self.assertEqual((item["state"]["text"], item["switch"]), ("已启用", "off"))
+        self.assertEqual(item["when"], web_settings.GROUP_WHEN)
         self.assertEqual(self.op(what="group", group=item["key"], on=False)[0], "done")
         self.assertFalse(self.app.runtime.access.group(chat).get("active"))
         self.assertEqual(self.snap()["groups"]["items"][0]["switch"], "on")
@@ -681,6 +682,31 @@ class WebSettingsTest(SettingsCase):
         record = json.loads(pins.record_path(self.ctx.state_dir, "oc_dm").read_text())
         self.assertIn(topic, record["dismissed"])
 
+    def test_each_row_says_when_its_change_takes_effect(self):
+        """T970: every row of 配置 says ``when`` its change takes effect (the page's grey line under its section), the same thing its
+        saved notice says: a new topic's, the butler's (and the leads' with projects on; a Harness after the turn in hand), the
+        background calls', 子 Agent every Claude Code turn's."""
+        def whens():
+            config = self.snap()["config"]
+            return {r["kind"]: r["when"] for r in [*config["topic"]["rows"], *config["main"]["rows"], *config["assist"]["rows"],
+                                                   *config["more"]]}
+        found = whens()
+        self.assertEqual(found[cards.TOPIC_HARNESS], butler_panel.WHEN_TOPIC)
+        self.assertEqual(found[cards.HARNESS], butler_panel.WHEN_BUTLER_HARNESS)
+        self.assertEqual(found[cards.ASSIST], butler_panel.WHEN_ASSIST)
+        self.assertEqual(found[cards.SUBAGENTS], butler_panel.WHEN_SUBAGENTS)
+        others = {found[kind] for kind in (cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT) if kind in found}
+        self.assertEqual(others, {butler_panel.WHEN_BUTLER})
+        self.assertTrue(all(found.values()))
+        with mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1"}):
+            found = whens()
+        self.assertEqual(found[cards.HARNESS], butler_panel.WHEN_ROLES_HARNESS)
+        self.assertTrue({found[kind] for kind in (cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT) if kind in found}
+                        <= {butler_panel.WHEN_ROLES})
+        # The card's receipt of 子 Agent says the same (it is no new topic's default).
+        self.assertEqual(self.op(what="row", kind=cards.SUBAGENTS, option="same"),
+                         ("done", "已保存：Claude Code 的话题和管家下一轮起照这个来。"))
+
     def test_the_proxy_pages_model_rows_are_the_pages_to_change(self):
         """2026-11-19 live: the rows came out read only (the 设置 rows' EDITABLE knows no 代答 kind)."""
         from covey.app import web_panels
@@ -694,6 +720,7 @@ class WebSettingsTest(SettingsCase):
                 mock.patch("covey.cards.proxy_panel.model_rows", return_value=rows):
             data = web_panels.proxy_tab(self.web.context(), panel, web_settings.row, web_settings.LIMIT)
         self.assertEqual([(r["kind"], r["editable"]) for r in data["rows"]], [(proxy_cards.TIER_MODEL, True)])
+        self.assertEqual(data["rows"][0]["when"], web_panels.PROXY_WHEN)  # T970: the grey line under the rows.
         self.assertTrue(data["login_ok"])
 
     # -- 网页开新话题 (data contract v16, T554 round three) -----------------------------------------------------------

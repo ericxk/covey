@@ -248,3 +248,31 @@
   .cv .st-line-c{width:100%;max-width:none}
   .cv .st-line .st-sel{height:40px;font-size:14px}
 }
+
+/* 顶栏（T970）：页签和搜索框一起贴在顶上；搜索时页签上写命中几项，没命中的变淡 */
+.cv .st-head{position:sticky;top:0;z-index:6;display:flex;align-items:flex-end;gap:12px;margin:0 0 16px;padding-top:14px;background:var(--bg);border-bottom:1px solid var(--line)}
+.cv .st-head .st-tabs{position:static;flex:1;min-width:0;margin:0;padding-top:0;border-bottom:0;background:none}
+.cv .st-tabs a.dim{opacity:.45}
+.cv .st-tabn{display:inline-block;margin-left:5px;min-width:16px;padding:0 5px;border-radius:8px;background:color-mix(in srgb,var(--a1) 18%,transparent);color:var(--t1);font-size:11px;line-height:16px;text-align:center;font-variant-numeric:tabular-nums}
+.cv .st-search{position:relative;flex:none;display:flex;align-items:center;gap:6px;width:240px;height:32px;margin:0 0 6px;padding:0 6px 0 30px;border:1px solid var(--line2);border-radius:8px;background:var(--s2);cursor:text}
+.cv .st-search>svg{position:absolute;left:9px;top:50%;width:14px;height:14px;margin-top:-7px;color:var(--t3)}
+.cv .st-search input{flex:1;min-width:0;height:100%;border:0;outline:0;background:transparent;color:var(--t1);font-size:13px}
+.cv .st-search input::-webkit-search-cancel-button{display:none}
+.cv .st-search:focus-within{border-color:var(--a1)}
+.cv .st-search kbd{flex:none;padding:0 5px;border:1px solid var(--line2);border-radius:4px;font:11px/16px var(--mono);color:var(--t3)}
+.cv .st-search .st-clear{flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:4px;background:none;color:var(--t3);cursor:pointer}
+.cv .st-search .st-clear:hover{color:var(--t1);background:var(--s3)}
+.cv .st-search .st-clear svg{width:13px;height:13px}
+.cv .st-found{margin:0 2px 4px;font-size:12px;color:var(--t3)}
+.cv .st-crumb{font-weight:500;color:var(--t3)}
+
+/* 生效时机（T970）：一组设置下面一行灰字，前面一个小钟 */
+.cv .st-eff{display:flex;align-items:center;gap:5px;margin:8px 2px 0;font-size:12px;line-height:1.5;color:var(--t3)}
+.cv .st-eff svg,.cv .st-line-eff svg{flex:none;width:12px;height:12px}
+.cv .st-sec .st-eff+.st-note{margin-top:2px}
+.cv .st-line-eff{display:flex;align-items:center;gap:4px}
+@media (max-width:767px){
+  .cv .st-head{flex-direction:column;align-items:stretch;gap:8px;padding-top:10px}
+  .cv .st-search{width:auto;height:38px;margin:0}
+  .cv .st-search input{font-size:14px}
+}

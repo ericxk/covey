@@ -445,6 +445,10 @@ def node_remove(ctx, panel, payload) -> str:
 
 # -- 代答 ------------------------------------------------------------------------------------------------------------------------
 
+# When a model row of 代答 takes effect (``when``, T970): new contact topics are bound to it, idle ones moved over (app/proxy.py sync_topics).
+PROXY_WHEN = "新的联系人话题马上用，已有的空闲时换过去"
+
+
 def proxy_tab(ctx, panel, row, limit) -> dict:
     """代答, as the bot menu's card reads it: no contact's messages, only who is on the whitelist."""
     from covey.app.launch_models import available_models
@@ -468,7 +472,8 @@ def proxy_tab(ctx, panel, row, limit) -> dict:
             "enabled": enabled, "group": settings.get("group_name") or "", "login_ok": bool(enabled and seen and seen[0]),
             "problems": problems,
             # Every model row is the page's to change, through the card's ``pick`` (``proxy_change``), not the 设置 rows' EDITABLE.
-            "rows": [{**row(each), "editable": True} for each in model_rows(settings, choices, panel.current(settings, choices), limit)],
+            "rows": [{**row(each), "editable": True, "when": PROXY_WHEN}
+                     for each in model_rows(settings, choices, panel.current(settings, choices), limit)],
             "contacts": [{"key": c["key"], "name": c.get("name") or "", "kind": kind_label(c), "paused": bool(c.get("paused")),
                           "from": groups.get(records.source_of(c) or "", "")} for c in contacts]}
 

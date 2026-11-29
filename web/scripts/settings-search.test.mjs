@@ -1,0 +1,68 @@
+// 设置页的搜索与生效时机（T970）：哪些段能搜、怎么过滤、命中的段整段列出，生效时机怎么写成一行。跑：npm run test:settings-search
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as S from '../client/src/cv/settingsSearch.ts';
+
+const row = (key, label, text, when = '') => ({ key, kind: `k_${key}`, label, current: text, text, options: [], editable: true, ...(when ? { when } : {}) });
+const TABS = [{ key: 'config', label: '配置' }, { key: 'groups', label: '群聊' }, { key: 'proxy', label: '代答' }];
+const DATA = {
+  tabs: TABS, feishu: '',
+  config: {
+    summary: '', locked: '', more_note: '子 Agent 对所有 Claude Code 话题和管家都生效；改文件和拿主意仍由主模型做',
+    topic: { title: '新话题', note: '你自己开的、管家开的话题都照这些预选', rows: [row('t_harness', 'Harness', 'Claude Code', '之后新开的话题生效，已有的话题不变'), row('t_model', '模型', 'Opus 5.5', '之后新开的话题生效，已有的话题不变')] },
+    main: { title: '管家和负责人', on: true, note: '管家和各专项的负责人都用这一套', rows: [row('harness', 'Harness', 'Antigravity', '管家和负责人手上这一轮做完后换，各开新会话'), row('model', '模型', 'Gemini 4 Neon', '管家和负责人下一轮起生效'), row('compact', '压缩阈值', '15 万', '管家和负责人下一轮起生效')] },
+    assist: { title: '辅助模型', note: '分流、整理专项、记忆自己长这些后台活都用这一个；自动就和管家一样', words: '现在：Antigravity', recent: [], rows: [row('assist', 'Harness', 'Antigravity', '后台活下一次起生效')] },
+    more: [row('subagent', '子 Agent', '轻量（Sonnet，搜索用 Haiku）', 'Claude Code 的话题和管家下一轮起生效')],
+  },
+  groups: { summary: '', items: [{ key: 'g1', name: 'demo 项目群', space: '工作群', state: { text: '已启用', tone: 'green' }, free: '关闭', switch: 'off', when: '停用、启用和免@ 马上生效' }] },
+  proxy: { summary: '开着 · 白名单 1 个', enabled: true, group: '代答', login_ok: true, problems: [], rows: [row('p_model', '模型', 'Gemini 4 Neon', '新的联系人话题马上用，已有的空闲时换过去')],
+    contacts: [{ key: 'c1', name: '张三', kind: '私聊', paused: false }] },
+};
+
+const ids = (found) => found.map((g) => `${g.id}:${g.items.map((i) => i.key).join(',')}`);
+
+test('能搜的段：配置的新话题、管家、辅助模型、其他，群聊的群，代答的开关、模型、白名单；不在页签里的页不搜', () => {
+  const all = S.searchGroups(DATA, TABS);
+  assert.deepEqual(all.map((g) => g.id), ['config:topic', 'config:main', 'config:assist', 'config:more', 'groups:list', 'proxy:switch', 'proxy:model', 'proxy:contacts']);
+  assert.deepEqual(S.searchGroups(DATA, [{ key: 'config', label: '配置' }]).map((g) => g.tab), ['config', 'config', 'config', 'config']);
+  assert.deepEqual(S.searchGroups({ ...DATA, config: { error: '读不出来' } }, TABS).map((g) => g.tab).includes('config'), false);
+});
+
+test('按名字、当前值、生效时机过滤；大小写不论；没有词不列', () => {
+  const g = S.searchGroups(DATA, TABS);
+  assert.deepEqual(ids(S.filterGroups(g, 'sonnet')), ['config:more:subagent']);
+  assert.deepEqual(ids(S.filterGroups(g, '压缩')), ['config:main:compact']);
+  assert.deepEqual(ids(S.filterGroups(g, '马上')), ['groups:list:g1', 'proxy:model:p_model']);
+  assert.deepEqual(S.filterGroups(g, '   '), []);
+  assert.deepEqual(S.filterGroups(g, '找不到的东西'), []);
+});
+
+test('几个词都要中，可以落在段名上：“管家 模型”只找到管家那段的模型', () => {
+  const g = S.searchGroups(DATA, TABS);
+  assert.deepEqual(ids(S.filterGroups(g, '管家 模型')), ['config:main:model']);
+  assert.deepEqual(ids(S.filterGroups(g, '代答 模型')), ['proxy:model:p_model']);
+});
+
+test('段名中了整段列出（命中的分组展开）；一项都没中时，说明中了的段整段列出', () => {
+  const g = S.searchGroups(DATA, TABS);
+  assert.deepEqual(ids(S.filterGroups(g, '辅助模型')), ['config:assist:assist']);
+  assert.deepEqual(ids(S.filterGroups(g, '新话题')), ['config:topic:t_harness,t_model']);
+  assert.deepEqual(ids(S.filterGroups(g, '后台活')), ['config:assist:assist']); // 生效时机中了
+  assert.deepEqual(ids(S.filterGroups(g, '白名单')), ['proxy:contacts:c1']);
+  assert.deepEqual(ids(S.filterGroups(g, '免@')), ['groups:list:g1']);
+  assert.deepEqual(ids(S.filterGroups(g, '主模型')), ['config:more:subagent']); // 只有说明里有
+  assert.deepEqual(ids(S.filterGroups(g, '预选')), ['config:topic:t_harness,t_model']);
+});
+
+test('页签上的数：每个页签命中几项', () => {
+  const g = S.searchGroups(DATA, TABS);
+  assert.deepEqual(S.countByTab(S.filterGroups(g, 'harness')), { config: 3 });
+  assert.deepEqual(S.countByTab(S.filterGroups(g, '代答')), { proxy: 3 });
+});
+
+test('生效时机一行：都一样写一句；不一样时多的在前，其余写“哪几项：什么时候”；没有就空', () => {
+  assert.equal(S.whenLine(DATA.config.topic.rows), '之后新开的话题生效，已有的话题不变');
+  assert.equal(S.whenLine(DATA.config.main.rows), '管家和负责人下一轮起生效；Harness：管家和负责人手上这一轮做完后换，各开新会话');
+  assert.equal(S.whenLine([row('x', 'X', 'x')]), '');
+  assert.equal(S.sameWhen([{ when: '马上生效' }, { when: '马上生效' }, {}]), '马上生效');
+});

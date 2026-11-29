@@ -63,7 +63,16 @@ SAVED_NEW_SESSION = '已保存：管家手上这一轮做完后换过去，开�
 SAVED_ROLES = '已保存：管家和各专项的负责人下一轮起照这个来。'
 SAVED_ROLES_SESSION = '已保存：管家和各专项的负责人手上这一轮做完后换过去，各开一个新会话，最近的对话会带上。'
 SAVED_OF = {HARNESS: SAVED_NEW_SESSION,
+            # 子 Agent is bot-wide: every Claude Code turn's claude reads it when it starts (backends/claude/subagents.py).
+            SUBAGENTS: '已保存：Claude Code 的话题和管家下一轮起照这个来。',
             **dict.fromkeys((ASSIST, ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT), '已保存：后台活从下一次起照这个来。')}
+# When a row's change takes effect, in a few words: the grey line under it on the web page's 设置 (app/web_settings.py ``row``'s
+# ``when``, T970). The same as its saved notice says (saved_notice), shorter.
+WHEN_TOPIC = '之后新开的话题生效，已有的话题不变'
+WHEN_BUTLER, WHEN_ROLES = '管家下一轮起生效', '管家和负责人下一轮起生效'
+WHEN_BUTLER_HARNESS, WHEN_ROLES_HARNESS = '管家手上这一轮做完后换，开新会话', '管家和负责人手上这一轮做完后换，各开新会话'
+WHEN_ASSIST = '后台活下一次起生效'
+WHEN_SUBAGENTS = 'Claude Code 的话题和管家下一轮起生效'
 
 
 def workspace_names(state_dir):
@@ -160,6 +169,22 @@ def pick_butler_harness(rows, choices, option, state_dir):
     entry = entry_of(choices, option, first)
     return {'harness': '' if option == CLAUDE else option, 'model': first,
             'effort': budget_effort(entry, plain_budget(entry, rows.effort)) if entry else ''}
+
+
+def takes_effect(kind):
+    """When a change of a row of ``kind`` takes effect (WHEN_*), '' for a kind this does not know; the butler's rows say the
+    leads follow too with COVEY_PROJECTS=1, as saved_notice does."""
+    if kind == SUBAGENTS:
+        return WHEN_SUBAGENTS
+    if kind in (ASSIST, ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT):
+        return WHEN_ASSIST
+    scope = ROW_CHANGES.get(kind, (None,))[0]
+    if scope == BUTLER:
+        roles = projects.enabled()
+        if kind == HARNESS:
+            return WHEN_ROLES_HARNESS if roles else WHEN_BUTLER_HARNESS
+        return WHEN_ROLES if roles else WHEN_BUTLER
+    return WHEN_TOPIC if scope == TOPIC else ''
 
 
 def saved_notice(kind):
