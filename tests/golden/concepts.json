@@ -270,6 +270,7 @@
    "bridge_collab_stop",
    "bridge_compact",
    "bridge_digest_memory",
+   "bridge_digest_worktrees",
    "bridge_dispatch_steer",
    "bridge_dispatch_stop",
    "bridge_fold_close",

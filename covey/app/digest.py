@@ -39,8 +39,11 @@ a send not confirmed is tried again RETRY seconds later with the same key and ca
 The day's last digest time (``last_of_day``: with 09:30 and 21:30, the 21:30 one) is the evening digest; in the owner's private
 chat it has three parts more (``daily``): 本周找你 N 次 (app/weekly_usage.py ``reached``: the week's questions and stops, counted
 only) and 今天代答 (``proxy_view``, when there is a 代答 sender: today's replies sent and not sent); with COVEY_MEMORY=1 its
-记忆：待审核 N 条 line (``review_view``) says how many items wait. 整理记忆 (``memory_tidy``) is the one part with a button,
-撤销. The counts never make a card be sent; what 整理记忆 put away does.
+记忆：待审核 N 条 line (``review_view``) says how many items wait. 整理记忆 (``memory_tidy``) has a button, 撤销, and so has
+话题 worktree (``worktrees_view``): the topic worktrees whose topic ended over a day ago, the 网页「路径与设备」's own rule
+(app/web_settings.py worktrees_page), with 清掉 (``worktree_click``: the owner's; of the ones this card listed, those that still may
+go are removed without --force, their branches kept, and the card redrawn with what was done). The counts never make a card be
+sent; what 整理记忆 put away does; worktrees to clean do not either.
 
 看板 (the bot menu's BOARD_KEY, in every deployment, the digest off too) is cards/board.py's card at any time, 随时查看 · HH:MM in its title (the view's ``asked``): what waits and runs now, and what ended since the
 last digest time (``last_slot``, ``board_since``; without the digest, the last day). It reads digest.json and never writes it: the times and their
@@ -55,9 +58,12 @@ page_url) its last line has 打开网页 (``web``), as the timed card's and 手�
 from __future__ import annotations
 
 import datetime
+import os
 import re
+import threading
 import time
 from concurrent import futures as concurrent_futures
+from pathlib import Path
 
 from covey.app import weekly_usage
 from covey.app.overview import dismissable
@@ -68,7 +74,7 @@ from covey.app.form_cards import settle
 from covey.app.menu_panel import MenuPanel
 from covey.app.card_lanes import after_ack
 from covey.cards.board import KINDS as BOARD_KINDS, OPEN_KIND, RETIRED_KINDS, board_card
-from covey.cards.digest import MEMORY_KIND, ORIGIN, digest_card, digest_text, folded_board
+from covey.cards.digest import MEMORY_KIND, ORIGIN, WORKTREE_KIND, digest_card, digest_text, folded_board
 from covey.core import board_read, knowledge, look, memory, projects, quiet_hours, turn_words, web_sync
 from covey.core import project_proposals
 from covey.core import progress as turn_progress
@@ -77,7 +83,7 @@ from covey.core.failure import LABELS as FAILURE_LABELS, failure_view
 from covey.core.locks import resource_lock
 from covey.core.loops import every
 from covey.core.metrics import run_seconds, took_text
-from covey.core.state import read_object, write_json
+from covey.core.state import Unreadable, read_object, update_json, write_json
 from covey.core.statuses import RUNNING, TERMINAL
 from covey.core.topics import label_title
 
@@ -98,6 +104,8 @@ BOARD_FOLDER = "digest-boards"  # Its cards' records (app/menu_panel.py).
 BOARD_FAILED = "看板没能发出去，请稍后再点机器人菜单「看板」。"
 BOARD_SCANNED = 20  # The newest board records ``dismissed`` looks a card up in.
 TOPIC_ID = re.compile(r"[0-9a-f]{16,128}")
+WORKTREE_SECONDS = 20  # The evening digest waits this long for its worktree count (job records on the network disk can hang).
+CLEAN_STALE = 600  # A 清掉 still marked running after this long (its process gone) may be clicked again.
 
 
 def parse_times(raw, log=lambda _: None):
@@ -221,6 +229,55 @@ def review_view(state_dir, log=lambda _: None) -> dict:
         log(f"digest review count unreadable: {type(exc).__name__}")
         return {}
     return {"review": {"pending": pending, "url": url}} if pending > 0 else {}
+
+
+def worktrees_view(state_dir, now, log=lambda _: None) -> dict:
+    """话题 worktree of the evening digest: {"worktrees": {count, paths}} of the topic worktrees whose topic ended over a day ago,
+    as the 网页「路径与设备」 offers them for cleaning (app/web_settings.py worktrees_page: its scan, its rule, PRUNE_MAX at most);
+    ``paths`` are the paths under the worktree root that 清掉 takes. {} with none, or when it is not read within WORKTREE_SECONDS."""
+    from covey.app.web_settings import worktrees_page
+    found = []
+
+    def read():
+        try:
+            found.append(worktrees_page(state_dir, now))
+        except Exception as exc:  # noqa: BLE001 - the digest goes out without it
+            log(f"digest worktrees unreadable: {type(exc).__name__}")
+
+    worker = threading.Thread(target=read, name="digest-worktrees", daemon=True)
+    worker.start()
+    worker.join(WORKTREE_SECONDS)
+    if not found:
+        if worker.is_alive():
+            log(f"digest worktrees not read within {WORKTREE_SECONDS} s")
+        return {}
+    paths = [str(row["tail"]) for row in found[0].get("prunable") or () if isinstance(row, dict) and row.get("tail")]
+    return {"worktrees": {"count": len(paths), "paths": paths}} if paths else {}
+
+
+def still_prunable(state_dir, tail, now) -> bool:
+    """Whether the worktree at ``tail`` (a path under the worktree root, as ``worktrees_view`` listed it) may still go: it is a
+    worktree there and its topic ended over a day ago (app/web_settings.py topic_ended), read again at the click."""
+    from covey.app import web_settings
+    from covey.app.web_settings import NEW_LAYOUT, TOPIC_DIR, topic_ended, worktree_target
+    try:
+        worktree_target(web_settings.worktree_root(), tail)
+    except ValueError:
+        return False
+    parts = str(tail).split("/")
+    if len(parts) == 2:  # The layout T<号>-<id8>/<仓库>/ (app/web_settings.py scan_worktrees), else the old <仓库>-<时间>-<id8>.
+        match = NEW_LAYOUT.fullmatch(parts[0])
+        id8 = match[2] if match else ""
+    else:
+        match = TOPIC_DIR.fullmatch(parts[0])
+        id8 = match[1] if match else ""
+    if not id8:
+        return False
+    try:
+        topics = os.listdir(Path(state_dir) / "topics")
+    except OSError:
+        return False
+    return topic_ended(state_dir, topics, id8, now)[2] is not None
 
 
 def web_view() -> dict:
@@ -634,7 +691,7 @@ class Digest:
 
     @staticmethod
     def matches(raw):
-        return isinstance(raw, dict) and (raw.get("kind") in BOARD_KINDS or raw.get("kind") == MEMORY_KIND)
+        return isinstance(raw, dict) and (raw.get("kind") in BOARD_KINDS or raw.get("kind") in (MEMORY_KIND, WORKTREE_KIND))
 
     def claim(self, ctx, event, raw, owner):
         """刷新, 记为看过 or a project's 继续 on a 看板 card, or 去看板 under an answered question (cards/board.py KINDS;
@@ -650,6 +707,8 @@ class Digest:
             return "owner_only"
         if kind == MEMORY_KIND:
             return self.memory_click(ctx, event, raw)
+        if kind == WORKTREE_KIND:
+            return self.worktree_click(ctx, event)
         message = str(event.get("message_id") or "")
         if kind == OPEN_KIND:
             # 去看板 under an answered question: the bot menu's 看板, a new card for this click (its event id keys it).
@@ -720,9 +779,88 @@ class Digest:
                 write_json(path, {**record, "sent": {**sent, message_id: {**sent[message_id], "view": view}}},
                            ensure_ascii=False)
 
+    def worktree_click(self, ctx, event):
+        """清掉 on the evening digest's 话题 worktree (the owner's): the worktrees cleaned once acknowledged (``worktrees_cleaned``)."""
+        message = str(event.get("message_id") or "")
+        if not message:
+            return "digest_worktrees_ignored"
+        after_ack(lambda: self.worktrees_cleaned(ctx, message))
+        return "digest_worktrees"
+
+    def worktrees_cleaned(self, ctx, message_id, now=None):
+        """After 清掉: of the worktrees the card ``message_id`` listed, each that still may go (``still_prunable``) removed without
+        --force (app/web_settings.py remove_worktree: one with changes or untracked files stays; its branch is not touched), then
+        the card redrawn from its saved view with what was done (``done``: removed, kept, gone). A card already cleaned or being
+        cleaned (``cleaning``, CLEAN_STALE), or whose view is no longer kept, is left as it is. git runs outside the lock (rule 1)."""
+        from covey.app import web_settings
+        from covey.app.web_settings import remove_worktree, worktree_target
+        now = time.time() if now is None else now
+        path = self.path(ctx)
+        claimed = {}
+
+        def claim(record):
+            """The card's 话题 worktree marked ``cleaning`` (``claimed["part"]``), unless it is gone, done or being cleaned."""
+            sent = record.get("sent") if isinstance(record.get("sent"), dict) else {}
+            entry = sent.get(message_id) if isinstance(sent.get(message_id), dict) else {}
+            view = entry.get("view") if isinstance(entry.get("view"), dict) else {}
+            part = view.get("worktrees") if isinstance(view.get("worktrees"), dict) else None
+            busy = part is not None and now - float(part.get("cleaning") or 0) < CLEAN_STALE
+            claimed["why"] = "no view of them kept" if part is None else "already cleaned" if part.get("done") else \
+                "being cleaned" if busy else ""
+            if claimed["why"]:
+                return record
+            claimed["part"] = {**part, "cleaning": now}
+            return {**record, "sent": {**sent, message_id: {**entry, "view": {**view, "worktrees": claimed["part"]}}}}
+
+        try:
+            with resource_lock("digest", str(path)):
+                update_json(path, claim, ensure_ascii=False)
+        except Unreadable:
+            claimed["why"] = "digest.json unreadable"
+        if "part" not in claimed:
+            self.runtime.log(f"digest worktrees not cleaned message={message_id[-8:]}: {claimed.get('why')}")
+            return
+        part = claimed["part"]
+        removed = kept = gone = 0
+        root = web_settings.worktree_root()  # The 网页「路径与设备」's root, the one worktrees_view scanned.
+        for tail in dict.fromkeys(str(each) for each in part.get("paths") or () if isinstance(each, str)):
+            if not still_prunable(ctx.state_dir, tail, now):
+                gone += 1
+                continue
+            why = remove_worktree(worktree_target(root, tail))
+            if why:
+                kept += 1
+                self.runtime.log(f"digest worktree kept {tail[-60:]}: {why[:120]}")
+            else:
+                removed += 1
+        part = {**{key: value for key, value in part.items() if key != "cleaning"},
+                "done": {"removed": removed, "kept": kept, "gone": gone, "at": now}}
+        drawn = {}
+
+        def settle(record):
+            """The card's view with what 清掉 did (``drawn["view"]``); a card no longer kept is not written back."""
+            sent = record.get("sent") if isinstance(record.get("sent"), dict) else {}
+            entry = sent.get(message_id) if isinstance(sent.get(message_id), dict) else None
+            if entry is None or not isinstance(entry.get("view"), dict):
+                return record
+            drawn["view"] = {**entry["view"], "worktrees": part}
+            return {**record, "sent": {**sent, message_id: {**entry, "view": drawn["view"]}}}
+
+        try:
+            with resource_lock("digest", str(path)):
+                update_json(path, settle, ensure_ascii=False)
+        except Unreadable:
+            pass
+        view = drawn.get("view")
+        self.runtime.log(f"digest worktrees cleaned message={message_id[-8:]} removed={removed} kept={kept} gone={gone}")
+        if view is None:
+            self.runtime.log(f"digest card not redrawn message={message_id[-8:]}: no view of it kept")
+        elif not self.messenger.patch_card(ctx.profile, message_id, digest_card(view)):
+            self.runtime.log(f"digest card redraw failed message={message_id[-8:]}")
+
     def daily(self, ctx, chat, slot, now) -> dict:
-        """The evening digest's own parts (the private chat's, the day's last time): 本周找你, 今天代答 and 整理记忆; each one that
-        cannot be read is left out (a log line)."""
+        """The evening digest's own parts (the private chat's, the day's last time): 本周找你, 今天代答, 整理记忆 and 话题 worktree; each
+        one that cannot be read is left out (a log line)."""
         found = {}
         try:
             found["reached"] = weekly_usage.reached(ctx.state_dir, now, log=self.runtime.log)
@@ -739,6 +877,7 @@ class Digest:
             tidied = self.memory_tidy.view(ctx, chat, slot, now)  # 整理记忆, the day's run: never raises.
             if tidied:
                 found["memory_tidy"] = tidied
+        found.update(worktrees_view(ctx.state_dir, now, self.runtime.log))  # 话题 worktree: never raises.
         return found
 
     def board_refresh(self, ctx, message_id, notice=""):

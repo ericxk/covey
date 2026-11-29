@@ -20,7 +20,9 @@ taken off from this card), ``web`` (the web page's address: 打开网页 on the 
 The evening digest's own parts (app/digest.py ``daily``), each left out when the view has none: ``reached`` (本周找你 N 次：问题 a
 次、停住 b 次, cards/weekly_usage.py reached_line) and ``proxy`` ({sent, unsent}: 今天代答) as two lines after the topics,
 then ``memory_tidy`` (整理记忆, app/memory_tidy.py view_of: {run, away {idle, done, foreign}, undone}): how many lines it put
-away and why, with 「撤销」 (MEMORY_KIND, ``op`` undo). A view an older release saved (``remember``, ``wanted``, a ``rules`` list in
+away and why, with 「撤销」 (MEMORY_KIND, ``op`` undo), and ``worktrees`` (话题 worktree, app/digest.py worktrees_view: {count, paths,
+done?}): how many topic worktrees can go, their topics ended over a day ago, with 「清掉」 (WORKTREE_KIND); once clicked, what was
+removed and what stayed (``done``: {removed, kept, gone}). A view an older release saved (``remember``, ``wanted``, a ``rules`` list in
 ``memory_tidy``) is drawn without those parts; ``review`` is the memory's 待审核 line."""
 from __future__ import annotations
 
@@ -47,6 +49,9 @@ MEMORY_KIND = "bridge_digest_memory"  # 整理记忆's 「撤销」: ``run``, ``
 MEMORY_TITLE = "整理记忆"
 MEMORY_AWAY = {"done": "办完的", "foreign": "别的专项的", "idle": "很久没用的"}
 MEMORY_HINT = "只收起不删除：收起的不再每轮带，在网页记录里能放回。"
+WORKTREE_KIND = "bridge_digest_worktrees"  # 话题 worktree's 「清掉」: removes the ones this card listed that still may go.
+WORKTREE_TITLE = "话题 worktree"
+WORKTREE_HINT = "不加 --force：有没提交的改动的不删；分支都留着，话题再改这个仓库时从分支重建。"
 GO_LINE = "在菜单「看板」上点「继续」接着做"  # What a project a guard paused waits for (cards/board.py PROJECT_GO_KIND).
 # How an older release's row said a state and a question (``shaped``).
 STATE_WORDS = frozenset({look.word(key) for key in look.STATES} | {word for words in look.RETIRED.values() for word in words})
@@ -178,6 +183,7 @@ def _drawn(view, shown):
     if review:
         elements.append(md(review, size="notation"))
     elements += memory_elements(view)
+    elements += worktree_elements(view)
     elements += knowledge_elements(view)
     if isinstance(view.get("tidy"), dict):  # A view saved when this card had 整理专项 (it is the 看板's alone now).
         elements += board_rows([str(name) for name in view["tidy"].get("projects") or ()])
@@ -241,6 +247,45 @@ def memory_elements(view):
     return elements
 
 
+def worktree_done_line(done) -> str:
+    """What 「清掉」 did: ``已清掉 3 个`` and the ones that stayed (changes, gone meanwhile)."""
+    removed, kept, gone = (int(done.get(key) or 0) for key in ("removed", "kept", "gone"))
+    parts = [f"已清掉 {removed} 个"]
+    if kept:
+        parts.append(f"{kept} 个没清（有没提交的改动或删不了）")
+    if gone:
+        parts.append(f"{gone} 个已经不用清（话题又动了，或已经不在）")
+    return "，".join(parts)
+
+
+def worktree_elements(view):
+    """话题 worktree's part of the evening digest (``worktrees``); none in a view without it or with nothing to clean."""
+    part = view.get("worktrees")
+    count = int(part.get("count") or 0) if isinstance(part, dict) else 0
+    if count <= 0:
+        return []
+    elements = [part_heading(WORKTREE_TITLE, count)]
+    text = f"{count} 个话题已结束一天以上，它们的 worktree 可以清掉"
+    done = part.get("done")
+    if isinstance(done, dict):
+        elements.append(note(worktree_done_line(done)))
+    else:
+        elements.append(item(md(text), callback_button("清掉", {"kind": WORKTREE_KIND}, style="text", size="small")))
+    elements.append(note(WORKTREE_HINT))
+    return elements
+
+
+def worktree_lines(view):
+    """话题 worktree in Markdown (``digest_text``); none in a view without it."""
+    part = view.get("worktrees")
+    count = int(part.get("count") or 0) if isinstance(part, dict) else 0
+    if count <= 0:
+        return []
+    done = part.get("done")
+    return [f"**{WORKTREE_TITLE}**",
+            worktree_done_line(done) if isinstance(done, dict) else f"{count} 个话题已结束一天以上，它们的 worktree 可以清掉"]
+
+
 def memory_lines(view):
     """整理记忆 in Markdown (``digest_text``); none in a view without it."""
     part = view.get("memory_tidy")
@@ -290,6 +335,7 @@ def digest_text(view):
     if review_line(view, plain=True):
         lines.append(review_line(view, plain=True))
     lines += memory_lines(view)
+    lines += worktree_lines(view)
     new = knowledge_lines(view)
     if new:
         more = (view.get("knowledge") or {}).get("more") or 0

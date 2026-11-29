@@ -188,6 +188,9 @@ ACTIONS = {
     # 整理记忆 on the evening digest (cards/digest.py MEMORY_KIND, COVEY_MEMORY on): 撤销 puts the lines it put away back;
     # an older card's 确认长期 and 不对 are answered in words (app/digest.py memory_click, app/memory_tidy.py decide).
     "bridge_digest_memory": CardAction("撤销汇总里的整理记忆"),
+    # 话题 worktree on the evening digest (cards/digest.py WORKTREE_KIND): 清掉 removes the topic worktrees the card listed that
+    # still may go, without --force, branches kept (app/digest.py worktree_click, worktrees_cleaned).
+    "bridge_digest_worktrees": CardAction("清掉汇总里列出的话题 worktree"),
     # 飞书应用待补 (cards/app_setup.py): the owner's, in the private chat (app/app_setup.py).
     "bridge_app_setup": CardAction("补齐飞书应用配置"),
     "bridge_app_setup_skip": CardAction("先不补飞书应用配置"),

@@ -921,5 +921,113 @@ class BoardTests(UnifiedCase):
         self.assertEqual(json.loads((self.state / RECORD).read_text()), self.saved)
 
 
+
+class WorktreeTests(UnifiedCase):
+    """话题 worktree on the evening digest (T992): the topic worktrees whose topic ended over a day ago, the 网页「路径与设备」's rule,
+    counted with 清掉; the click removes, of the ones the card listed, those that still may go, without --force and keeping the
+    branches, and redraws the card with what it did; once."""
+
+    def setUp(self):
+        super().setUp()
+        from covey.app import web_settings
+        self.state = self.ctx.state_dir
+        (self.state / "topics").mkdir(parents=True, exist_ok=True)
+        self.wt_root = self.root / "wt-root"
+        self.wt_root.mkdir()
+        patcher = mock.patch.object(web_settings, "worktree_root", return_value=self.wt_root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.app.messenger.patch_card = mock.Mock(return_value=True)
+        self.app.runtime.access.remember_owner_chat(CHAT)
+
+    def git(self, *args, cwd):
+        import subprocess
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True, capture_output=True)
+
+    def worktree(self, rel):
+        main = self.root / "mains" / "covey"
+        if not main.exists():
+            main.mkdir(parents=True)
+            self.git("init", "-q", "-b", "main", cwd=main)
+            self.git("commit", "-q", "--allow-empty", "-m", "first", cwd=main)
+        target = self.wt_root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self.git("worktree", "add", "-q", "-b", f"topic/{rel.replace('/', '-')}", str(target), cwd=main)
+        return target
+
+    def topic(self, topic_id, number, status):
+        write_json(self.state / "topics" / topic_id / "topic.json", {"chat_id": CHAT, "topic_number": number})
+        upsert_job_record(self.state, "job-" + topic_id, status=status, topic_id=topic_id)
+
+    def branches(self):
+        import subprocess
+        return subprocess.run(["git", "branch", "--format=%(refname:short)"], cwd=self.root / "mains" / "covey",
+                              capture_output=True, text=True, check=True).stdout.split()
+
+    def test_the_card_counts_them_with_a_button_and_after_the_click_says_what_was_done(self):
+        from covey.cards.digest import WORKTREE_KIND
+        view = {"slot": 1.0, "since": 0.0, "waiting": [], "running": [], "done": [],
+                "worktrees": {"count": 3, "paths": ["T1-aaaa1111/covey", "T2-bbbb2222/covey", "T3-cccc3333/covey"]}}
+        card = digest_card(view)
+        self.assertIn("3 个话题已结束一天以上，它们的 worktree 可以清掉", "\n".join(words(card)))
+        self.assertEqual([value for value in buttons(card) if value["kind"] == WORKTREE_KIND], [{"kind": WORKTREE_KIND}])
+        self.assertIn("**话题 worktree**", digest_text(view))
+        done = digest_card({**view, "worktrees": {**view["worktrees"], "done": {"removed": 1, "kept": 1, "gone": 1}}})
+        self.assertEqual([value for value in buttons(done) if value["kind"] == WORKTREE_KIND], [])
+        self.assertIn("已清掉 1 个，1 个没清（有没提交的改动或删不了），1 个已经不用清（话题又动了，或已经不在）",
+                      json.dumps(done, ensure_ascii=False))
+        none = digest_card({**view, "worktrees": {"count": 0, "paths": []}})
+        self.assertNotIn("话题 worktree", json.dumps(none, ensure_ascii=False))
+
+    def test_the_view_lists_only_worktrees_whose_topic_ended_over_a_day_ago(self):
+        self.worktree("T12-aaaa1111/covey")
+        self.worktree("T13-bbbb2222/covey")  # Its topic still runs.
+        self.topic("aaaa1111-1", 12, "done")
+        self.topic("bbbb2222-2", 13, "running")
+        now = time.time()
+        self.assertEqual(digest.worktrees_view(self.state, now), {})  # Ended just now: not yet a day.
+        self.assertEqual(digest.worktrees_view(self.state, now + 2 * 86400),
+                         {"worktrees": {"count": 1, "paths": ["T12-aaaa1111/covey"]}})
+
+    def test_the_click_removes_only_listed_worktrees_that_still_may_go_and_keeps_their_branches(self):
+        clean = self.worktree("T12-aaaa1111/covey")
+        dirty = self.worktree("T13-bbbb2222/covey")
+        (dirty / "work.txt").write_text("unsaved")
+        moved = self.worktree("T14-cccc3333/covey")  # Its topic started again after the card was sent.
+        not_listed = self.worktree("T15-dddd4444/covey")
+        for topic_id, number in (("aaaa1111-1", 12), ("bbbb2222-2", 13), ("cccc3333-3", 14), ("dddd4444-4", 15)):
+            self.topic(topic_id, number, "done")
+        later = time.time() + 2 * 86400
+        view = {"slot": 1.0, "since": 0.0, "waiting": [], "running": [], "done": [],
+                **digest.worktrees_view(self.state, later)}
+        self.assertEqual(view["worktrees"]["count"], 4)
+        view["worktrees"]["paths"].remove("T15-dddd4444/covey")
+        write_json(self.state / RECORD, {"sent": {"om_digest": {"slot": 1.0, "view": view}}})
+        upsert_job_record(self.state, "job-again", status="running", topic_id="cccc3333-3")
+        self.app.digest.worktrees_cleaned(self.ctx, "om_digest", now=later)
+        self.assertFalse(clean.exists())
+        self.assertTrue(dirty.is_dir() and moved.is_dir() and not_listed.is_dir())
+        self.assertIn("topic/T12-aaaa1111-covey", self.branches())  # The branch stays: the topic can build it again.
+        message, card = self.app.messenger.patch_card.call_args.args[1:]
+        self.assertEqual(message, "om_digest")
+        self.assertIn("已清掉 1 个，1 个没清（有没提交的改动或删不了），1 个已经不用清", json.dumps(card, ensure_ascii=False))
+        saved = json.loads((self.state / RECORD).read_text())["sent"]["om_digest"]["view"]["worktrees"]
+        self.assertEqual({key: saved["done"][key] for key in ("removed", "kept", "gone")}, {"removed": 1, "kept": 1, "gone": 1})
+        self.assertNotIn("cleaning", saved)
+        self.app.messenger.patch_card.reset_mock()
+        self.app.digest.worktrees_cleaned(self.ctx, "om_digest", now=later)  # Once: a second click does nothing.
+        self.app.messenger.patch_card.assert_not_called()
+
+    def test_the_click_is_the_owners_and_routed_to_the_cleaning(self):
+        from covey.cards.digest import WORKTREE_KIND
+        with mock.patch.object(Digest, "worktrees_cleaned") as cleaned:
+            self.app.handle_card_action_event({"event_id": "c9", "operator_id": "someone", "chat_id": CHAT,
+                                               "message_id": "om_digest", "action_value": {"kind": WORKTREE_KIND}}, self.ctx)
+            cleaned.assert_not_called()
+            self.app.handle_card_action_event({"event_id": "c10", "operator_id": "owner", "chat_id": CHAT,
+                                               "message_id": "om_digest", "action_value": {"kind": WORKTREE_KIND}}, self.ctx)
+        self.assertEqual(cleaned.call_args.args[1:], ("om_digest",))
+
+
 if __name__ == "__main__":
     unittest.main()
