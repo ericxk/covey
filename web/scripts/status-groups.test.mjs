@@ -45,11 +45,11 @@ test('第二行灰字：要你定什么、停在哪、可能卡在哪一步；�
   assert.equal(by.k655.since, 600);
 });
 
-test('谁：话题带 T 号去话题页，管家去大厅，负责人写专项名去专项页', () => {
+test('谁：话题带 T 号去话题页，管家去大厅，负责人写专项名去专项的对话（T971：专项页默认是简报，负责人的题在对话里答）', () => {
   const by = Object.fromEntries(statusGroups(a, snap, []).act.map((r) => [r.key, r]));
   assert.deepEqual([by.k31.kind, by.k31.number, by.k31.to], ['topic', 31, '/topics/k31']);
   assert.deepEqual([by.b0.title, by.b0.to, by.b0.number], ['管家', '/butler', null]);
-  assert.deepEqual([by.L1.title, by.L1.to, by.L1.avatar], ['账单专项 · 负责人', '/projects/p1', 'fox']);
+  assert.deepEqual([by.L1.title, by.L1.to, by.L1.avatar], ['账单专项 · 负责人', '/projects/p1/chat', 'fox']);
   assert.deepEqual([by['p:p2'].kind, by['p:p2'].to, by['p:p2'].avatar], ['project', '/projects/p2', 'owl']);
 });
 

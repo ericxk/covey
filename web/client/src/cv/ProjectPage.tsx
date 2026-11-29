@@ -6,102 +6,36 @@ import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useReport, useSnapshot } from '@client/src/hooks/use-workbench';
 import { shortTime } from '@client/src/lib/workbench-format';
 import { Conversation } from './Conversation';
-import ProjectGraph from './ProjectGraph';
-import ProjectBrief from './ProjectBrief';
+import ProjectBriefOne from './ProjectBriefOne';
 import ProjectRail from './ProjectRail';
 import { PaneHandle } from './PaneHandle';
 import { PROJECT_RAIL } from './panes';
 import ProjectReport from './ProjectReport';
-import { ToneBar } from './ProjectsPage';
 import { Head } from './Shell';
-import { DurValue, Pill, Tile, useTick } from './ui';
-import { haltWords, isHalted, leadOf, metrics, ownTopics, projectNote, projectPill, toneCounts, type ProjectMetrics } from './projectData';
+import { Pill } from './ui';
+import { haltWords, isHalted, leadOf, metrics, ownTopics, projectNote, projectPill, type ProjectMetrics } from './projectData';
 import { TopicBadge } from './RoleAvatar';
 import { ProjectOps } from './V34Bits';
 import { useOutboxOp } from './sendOp';
 import './recover.css';
 import './mproj.css';
-import { STATES } from './look.gen';
-import { byUpdated, fmtTok, hhmm, isRunning, isWaiting, toneOf, type ToneKey } from './lib';
+import { byUpdated, hhmm, isRunning, isWaiting, toneOf } from './lib';
 import { listTone } from './topicText';
 import './projects.css';
 
-/** rail：手机和窄屏没有右栏，此刻、记忆、文件放进“记忆与文件”标签；brief：项目简报（v41，背景、动作、任务图；负责人还没写时退回第一期的目标检查表三栏）。
- * 第一期的 /progress 还能打开，跳到 /brief */
-type View = 'chat' | 'graph' | 'brief' | 'report' | 'rail';
 
-const ProjectTabs: React.FC<{ base: string; view: View; mobile?: boolean; rail?: boolean }> = ({ base, view, mobile, rail }) => {
-  const items: [View, string, string][] = [['chat', '', '对话'], ['graph', '/graph', '全图'], ['brief', '/brief', '简报'], ['report', '/report', '报告']];
-  if (mobile) {
-    return (
-      <div className="mseg">
-        {[...items, ...(rail ? [['rail', '/rail', '记忆与文件'] as [View, string, string]] : [])].map(([v, path, label]) => (
-          <Link key={v} to={`${base}${path}`} className={view === v ? 'on' : ''}>{label}</Link>
-        ))}
-      </div>
-    );
-  }
-  return (
-    <div className="tabs">
-      {items.map(([v, path, label]) => (
-        <Link key={v} to={`${base}${path}`} className={view === v ? 'on' : ''}>{label}</Link>
-      ))}
-    </div>
-  );
-};
+/** 专项页（T971 第二期）：「简报」（默认，/projects/<key>）和「对话」（/chat）两个页签。全图下线、并进简报；报告不再占页签，
+ * 从简报底部的复盘条进（/report）；rail：手机上负责人对话的右栏（此刻、规矩、文件），从简报页尾进。
+ * 旧地址：/graph、/brief、/progress 跳到简报；不带子路径却带 turn= 或 switch= 的（以前指对话）跳到 /chat */
+type View = 'chat' | 'brief' | 'report' | 'rail';
 
-/** 电脑：专项头部的五块磁贴（手机是 MetricLine 一行） */
-export const MetricStrip: React.FC<{ m: ProjectMetrics; topics: SnapshotTopic[] }> = ({ m, topics }) => {
-  const now: number = useTick(30000);
-  const waiting: number = topics.filter(isWaiting).length;
-  const run: number = topics.filter(isRunning).length;
+const ProjectTabs: React.FC<{ base: string; view: View; mobile?: boolean }> = ({ base, view, mobile }) => {
+  const items: [View, string, string][] = [['brief', '', '简报'], ['chat', '/chat', '对话']];
+  // 报告是简报底部复盘条点开的那一页：页签照旧亮在简报上
+  const on = (v: View): string => (view === v || (v === 'brief' && view === 'report') ? 'on' : '');
   return (
-    <div className="strip">
-      <div className="tiles" style={{ gridTemplateColumns: 'repeat(5,1fr)' }}>
-        <div className="tile">
-          <div className="k">话题</div>
-          <div className="v">{topics.length}</div>
-          <div className="seg">
-            {topics.map((t: SnapshotTopic) => (
-              <i key={t.key} className={`tone-${listTone(t)}`} style={{ flex: 1, background: 'var(--c)' }} />
-            ))}
-          </div>
-        </div>
-        <div className="tile" title="专项开张到现在过了多久（日历时间，不管有没有话题在干活）">
-          <div className="k">开张至今</div>
-          <div className="v">{m.startedAt ? <DurValue sec={Math.max(60, now - m.startedAt)} /> : '—'}</div>
-        </div>
-        <div className="tile" title="专项里每个话题实际在跑的时间加起来；几个话题同时跑会各算各的，所以可能比“开张至今”还长">
-          <div className="k">各话题干活合计</div>
-          <div className="v">{m.work ? <DurValue sec={m.work} /> : '—'}</div>
-        </div>
-        <div className={`tile${waiting ? ' c-wait' : ''}`}>
-          <div className="k">等你</div>
-          {/* 有话题在等你时先说几个（和看板一致）；没有时说你平时多久回 */}
-          <div className="v">{!waiting && m.avgWait !== null ? <DurValue sec={m.avgWait} /> : waiting}</div>
-          <div className="sub">{!waiting && m.avgWait !== null ? '现在没有 · 平均' : '个话题'}</div>
-        </div>
-        <div className="tile">
-          <div className="k">token</div>
-          <div className="v">{m.tokens ? fmtTok(m.tokens) : '—'}</div>
-          <div className="sub">{m.cachePct !== null ? `缓存命中 ${m.cachePct}%` : run ? `${run} 在做` : ''}</div>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-/** 手机：标签下面一行——一条按状态排的色条、按状态的话题数（要紧的上色）、token。电脑上的五块磁贴在手机上占一屏的一成、还会折行，开张至今和等你的平均在报告里 */
-const MetricLine: React.FC<{ m: ProjectMetrics; topics: SnapshotTopic[] }> = ({ m, topics }) => {
-  const tones: ToneKey[] = topics.map(listTone);
-  return (
-    <div className="pm-line">
-      <ToneBar tones={tones} />
-      <span className="pl-counts">
-        {topics.length ? `${topics.length} 个话题` : '还没有话题'}
-        {toneCounts(tones).map(([k, n]) => <span key={k} className={`pl-n tone-${k}`}> · {n} {STATES[k].word}</span>)}
-      </span>
-      {m.tokens ? <span className="pm-tok short">{fmtTok(m.tokens)} token</span> : null}
+    <div className={mobile ? 'mseg' : 'tabs'}>
+      {items.map(([v, path, label]) => <Link key={v} to={`${base}${path}`} className={on(v)}>{label}</Link>)}
     </div>
   );
 };
@@ -160,23 +94,21 @@ const ProjectPage: React.FC = () => {
   if (!snap) return null;
   if (!p) return <Navigate to="/" replace />;
   const rest: string = loc.pathname.slice(`/projects/${encodeURIComponent(key)}`.length);
-  const asked: View = rest.startsWith('/graph')
-    ? 'graph'
-    : rest.startsWith('/brief')
-      ? 'brief'
-      : rest.startsWith('/report')
-        ? 'report'
-        : rest.startsWith('/rail')
-          ? 'rail'
-          : 'chat';
   const base: string = `/projects/${encodeURIComponent(key)}`;
-  if (rest.startsWith('/progress')) return <Navigate to={`${base}/brief${loc.search}`} replace />;
+  if (rest.startsWith('/progress') || rest.startsWith('/brief') || rest.startsWith('/graph')) return <Navigate to={base} replace />;
+  const q = new URLSearchParams(loc.search);
+  if (rest === '' && (q.has('turn') || q.has('switch'))) return <Navigate to={`${base}/chat${loc.search}`} replace />;
+  const asked: View = rest.startsWith('/chat') || rest.startsWith('/t/')
+    ? 'chat'
+    : rest.startsWith('/report')
+      ? 'report'
+      : rest.startsWith('/rail')
+        ? 'rail'
+        : 'brief';
   const topics: SnapshotTopic[] = ownTopics(snap, p);
   const lead: SnapshotTopic | undefined = leadOf(snap, p);
   // 电脑上右栏常驻，“记忆与文件”只是对话；没有负责人那一路时也没有右栏
   const view: View = asked === 'rail' && (desktop || !lead) ? 'chat' : asked;
-  // 报告、记忆与文件、简报有自己的头部，不画磁贴
-  const bare: boolean = view === 'report' || view === 'rail' || view === 'brief';
   const m: ProjectMetrics = metrics(rep, p, topics);
   // 专项的胶囊：话题里最急的那件（话题按列表的颜色读，和专项一览、侧栏一致）；都不急时是专项自己的状态，灰色
   const { tone: pillTone, text: pillText } = projectPill(p, topics.map(listTone), lead);
@@ -203,14 +135,12 @@ const ProjectPage: React.FC = () => {
         }
       />
       {isHalted(p) ? <HaltBar key={p.key} p={p} /> : <ProjectOps key={p.key} p={p} wrap />}
-      {desktop ? null : <ProjectTabs base={base} view={view} mobile rail={!!lead} />}
-      {view === 'chat' && !lead && !desktop ? null : bare ? null : desktop ? <MetricStrip m={m} topics={topics} /> : <MetricLine m={m} topics={topics} />}
-      <div style={{ display: 'flex', flex: 1, minHeight: 0, marginTop: bare ? (view === 'brief' ? 8 : 0) : desktop ? 10 : 4 }}>
-        {view === 'graph' ? (
-          <ProjectGraph p={p} topics={topics} lead={lead} m={m} />
-        ) : view === 'brief' ? (
-          // 按专项重建（T971）：在地址栏或链接里换专项时，不沿用上一个专项的滚动位置和展开的动作
-          <ProjectBrief key={p.key} p={p} snap={snap} lead={lead} base={base} />
+      {desktop ? null : <ProjectTabs base={base} view={view} mobile />}
+      {/* 头部那排磁贴（话题数、开张至今、token……）去掉了（T971）：要紧的在简报的各块里，用时和 token 在报告页 */}
+      <div style={{ display: 'flex', flex: 1, minHeight: 0, marginTop: view === 'brief' ? 8 : 0 }}>
+        {view === 'brief' ? (
+          // 按专项重建（T971）：在地址栏或链接里换专项时，不沿用上一个专项的滚动位置和展开的块
+          <ProjectBriefOne key={p.key} p={p} snap={snap} lead={lead} base={base} rep={rep} topics={topics} />
         ) : view === 'report' ? (
           <ProjectReport key={p.key} p={p} topics={topics} lead={lead} m={m} rep={rep} />
         ) : view === 'rail' ? (

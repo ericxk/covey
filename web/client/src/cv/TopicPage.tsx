@@ -40,8 +40,8 @@ export const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: stri
           <span className="a-hmeta">
             <span>{meta}</span>
             {t.project_key ? (
-              <a className="btn sm" role="button" onClick={() => nav(`/projects/${encodeURIComponent(t.project_key ?? '')}/graph?sel=${encodeURIComponent(t.key)}`)}>
-                <Share2 /> 在全图里看
+              <a className="btn sm" role="button" onClick={() => nav(`/projects/${encodeURIComponent(t.project_key ?? '')}`)}>
+                <Share2 /> 在专项里看
               </a>
             ) : null}
           </span>

@@ -34,7 +34,7 @@ export interface StatusGroups {
 type Snap = Pick<SnapshotResponse, 'topics' | 'projects' | 'questions'>;
 
 const topicTo = (t: SnapshotTopic): string =>
-  t.kind === 'butler' ? '/butler' : t.kind === 'lead' && t.project_key ? `/projects/${encodeURIComponent(t.project_key)}` : `/topics/${encodeURIComponent(t.key)}`;
+  t.kind === 'butler' ? '/butler' : t.kind === 'lead' && t.project_key ? `/projects/${encodeURIComponent(t.project_key)}/chat` : `/topics/${encodeURIComponent(t.key)}`;
 
 function row(t: SnapshotTopic, tone: GroupTone, snap: Snap, qBy: Map<string, QuestionView>): StatusRow {
   const p: SnapshotProject | undefined = snap.projects.find((x: SnapshotProject) => x.key === t.project_key);

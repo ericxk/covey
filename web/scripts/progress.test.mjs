@@ -117,7 +117,6 @@ test('没有 checklist 字段时不报错：空表，视图写“还没有目标
   assert.deepEqual(G.depGraph(undefined).nodes, []);
   assert.deepEqual(G.ownerDecisions(undefined, []), []);
   assert.deepEqual(G.milestoneDays(undefined), []);
-  assert.match(readFileSync(join(CV, 'ProjectProgress.tsx'), 'utf8'), /这个专项还没有目标检查表/u);
 });
 
 test('等你带里的话题：本专项等你的话题、有题没答的话题和负责人；别的专项的不算', () => {
@@ -166,10 +165,6 @@ test('带着这条和负责人讨论：引用是“关于 c20「标准前 40 字
   assert.equal(G.withQuote(q, '  '), `${q}\n`);
   assert.equal(G.quoteOf({ item: it('c1', { state: 'done' }), col: 'done', why: 'met' }), '关于 c1「标准 c1」· 满足');
   assert.deepEqual(Object.values(G.COL_WORD), ['做完', '正在做', '将要做', '等你']);
-  // 按钮调 setDraft(负责人的 key, 引用 + 原草稿) 再回到专项的对话视图；发送走现有的 say
-  const src = readFileSync(join(CV, 'ProjectProgress.tsx'), 'utf8');
-  assert.match(src, /setDraft\(lead\.key, withQuote\(quoteOf\(/u);
-  assert.match(src, /带着这条和负责人讨论/u);
 });
 
 test('服务端只收数组，按类型过滤：state 只认 open、done、blocked、dropped，坏的那条不要，一条不剩就当没推', () => {
@@ -196,9 +191,8 @@ test('服务端只收数组，按类型过滤：state 只认 open、done、block
   assert.equal(S.projectNotesOf(Array.from({ length: 14 }, (_, i) => ({ id: `n${i}`, text: `第 ${i} 条` }))).length, 10);
 });
 
-test('专项页：第一期的三栏并进「简报」标签，负责人还没写背景和动作时才在那里显示，不再单独占标签', () => {
+test('专项页：第一期的三栏和 v41 的简报都换成一页简报（T971），三栏组件不再有', () => {
   const page = readFileSync(join(CV, 'ProjectPage.tsx'), 'utf8');
-  assert.match(page, /\['brief', '\/brief', '简报'\]/u);
+  assert.match(page, /\['brief', '', '简报'\]/u);
   assert.doesNotMatch(page, /ProjectProgress/u);
-  assert.match(readFileSync(join(CV, 'ProjectBrief.tsx'), 'utf8'), /<ProjectProgress /u);
 });

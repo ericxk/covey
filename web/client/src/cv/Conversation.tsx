@@ -650,7 +650,7 @@ export const Conversation: React.FC<{
   const leadSwitch = (key: string): (() => void) | undefined => {
     const t: SnapshotTopic | undefined = turnTopic(key);
     if (room?.lead || t?.kind !== 'lead' || !t.project_key) return undefined;
-    const to: string = `/projects/${encodeURIComponent(t.project_key)}?switch=1`;
+    const to: string = `/projects/${encodeURIComponent(t.project_key)}/chat?switch=1`;
     return () => { void nav(to); };
   };
   const stopPending: boolean = outbox.some((o: OutboxView) => o.kind === 'stop' && o.state === 'new');

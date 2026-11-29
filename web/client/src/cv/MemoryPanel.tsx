@@ -61,7 +61,7 @@ function useOpenOrigin(): (m: MemoryItem) => Promise<void> {
     const key: string = encodeURIComponent(at.topic_key);
     if (at.kind === 'topic') nav(`/topics/${key}${at.seq ? `?seq=${at.seq}` : ''}`);
     else if (at.kind === 'butler' || !at.project_key) nav(`/butler${at.turn_key ? `?turn=${encodeURIComponent(at.turn_key)}` : ''}`);
-    else nav(`/projects/${encodeURIComponent(at.project_key)}${at.turn_key ? `?turn=${encodeURIComponent(at.turn_key)}` : ''}`);
+    else nav(`/projects/${encodeURIComponent(at.project_key)}/chat${at.turn_key ? `?turn=${encodeURIComponent(at.turn_key)}` : ''}`);
   };
 }
 

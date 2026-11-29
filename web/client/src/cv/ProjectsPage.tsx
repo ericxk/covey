@@ -10,12 +10,16 @@ import { STATES, TONE_KEYS } from './look.gen';
 import { byRecent, fmtDur, isRunningTone, isWaiting, pref, setPref, shortWhen, toneOf, TONE_RANK, type ToneKey } from './lib';
 import { isStopped, listTone } from './topicText';
 import { isHalted, leadOf, projectNote, projectPill, toneCounts } from './projectData';
-import { briefOf, type ActionView, type Brief } from './briefData';
-import { ActPill } from './ProjectBrief';
+import { ACT_CLS, ACT_ICON, ACT_WORD, briefOf, type ActionView, type ActState, type Brief } from './briefData';
 import { cut } from './progressData';
 import { TopicBadge } from './RoleAvatar';
 import './projects.css';
 import './brief.css';
+
+/** 动作的状态胶囊（简报卡每个动作一行用）：图标加字，颜色同简报 */
+const ActPill: React.FC<{ state: ActState }> = ({ state }) => (
+  <span className={`pb-pl short pb-s-${ACT_CLS[state]}`}><b aria-hidden="true">{ACT_ICON[state]}</b>{ACT_WORD[state]}</span>
+);
 
 /** 专项一览（/projects）：手机底部「专项」标签打开的就是这一页（以前是侧栏抽屉，只有屏幕六成宽、和最近话题混在一起）。
  * 一张卡一个专项：状态胶囊、名字、目标一行、按状态的话题数和最后动静；卡下列出要紧的话题（等你、停住、在做，最多 HOT_SHOWN 个）和
@@ -123,7 +127,7 @@ const ProjectCard: React.FC<{ x: View; now: number; snap: SnapshotResponse }> = 
             );
           })}
           {more > 0 ? (
-            <Link to={`${base}/graph`} className="pl-row pl-more">
+            <Link to={base} className="pl-row pl-more">
               还有 {more} 个要紧的 <ChevronRight />
             </Link>
           ) : null}

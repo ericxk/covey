@@ -193,10 +193,6 @@ test('没挂条目的话题：位置写只挂在动作几；动作也没挂的�
   assert.equal(B.positionOf(b, 'k75').line, '还没挂到动作和检查表条目上');
   assert.deepEqual(b.unmapped.map((t) => t.number), [91, 75]);
   assert.equal(B.positionOf(b, 'k91').effects.length, 3);
-  // 抽屉里写“还没挂到检查表条目上”，位置那一行有「在任务图里看」
-  const view = src('ProjectBrief.tsx');
-  assert.match(view, /这个话题还没挂到检查表条目上/u);
-  assert.match(view, /在任务图里看 ›/u);
 });
 
 test('任务图：一个动作一行，有依赖的按深度从左往右，没依赖的填空格，没挂动作的单独一行；成环、自己等自己不死循环', () => {
@@ -252,9 +248,6 @@ test('缺口挂到包含这个话题的动作上（key 和 T 号都认）；报�
   );
   assert.deepEqual(b.actions.map((v) => v.gaps.map((g) => g.id)), [['g1'], ['g2']]);
   assert.deepEqual(b.strayGaps.map((g) => g.id), ['g3']);
-  const view = src('ProjectBrief.tsx');
-  assert.match(view, /⚠ 缺口/u);
-  assert.match(view, /没挂到动作的缺口/u);
 });
 
 test('一个动作下面显示哪些话题：没结束的都显示再补到最近 2 个，其余收成一排；做完的动作只留 T 号', () => {
@@ -323,10 +316,6 @@ test('和负责人说：引用是“关于动作 3「标题」· 状态 · 那�
   assert.equal(B.quoteAction({ n: 1, state: 'done', action: action('a1', { title: 'x' }) }), '关于动作 1「x」· 做完');
   assert.equal(B.quoteTopic({ number: 91, title: '隧道切连接池' }), '关于 T91「隧道切连接池」');
   assert.equal(G.withQuote(B.quoteTopic({ number: 9, title: 'a' }), '先等一下'), '关于 T9「a」\n先等一下');
-  const view = src('ProjectBrief.tsx');
-  assert.match(view, /setDraft\(lead\.key, withQuote\(quote, getDraft\(lead\.key\)\)\)/u);
-  assert.match(view, /nav\(base\)/u);
-  assert.match(view, /和负责人说/u);
 });
 
 test('没有简报字段时不报错：没写背景和动作就退回第一期的三栏，加一句“负责人还没写背景和动作”；只写了背景也算有简报', () => {
@@ -340,9 +329,6 @@ test('没有简报字段时不报错：没写背景和动作就退回第一期�
   const odd = brief({ actions: [action('a1', { items: ['c9'], topics: ['k404'] })], gaps: [{ id: 'g', thread: 'k404', text: 'x', at: 0 }] }, []);
   assert.deepEqual([odd.actions[0].state, odd.actions[0].items, odd.actions[0].topics], ['next', [], []]);
   assert.equal(odd.strayGaps.length, 1);
-  const view = src('ProjectBrief.tsx');
-  assert.match(view, /if \(!b\.has\) return <ProjectProgress [^>]*hint="负责人还没写背景和动作"/u);
-  assert.match(src('ProjectProgress.tsx'), /hint \? <div className="pg-hintbar"/u);
 });
 
 test('服务端：背景、动作、缺口按类型过滤，坏的那条不要，一条不剩就当没推', () => {
@@ -392,12 +378,13 @@ test('服务端：检查表条目的 title、waiting_on、done_at、topics 有�
   assert.equal(S.progressOf({ next_step: '字'.repeat(200) }).next_step.length, 120);
 });
 
-test('专项页：「简报」放在全图和报告之间，路由 /brief，/progress 跳到 /brief；总览每个专项一张简报卡', () => {
+test('专项页（T971 第二期）：只剩「简报」（默认）和「对话」两个页签；/graph、/brief、/progress 跳到简报，旧的带 turn、switch 的对话链接跳到 /chat；总览每个专项一张简报卡', () => {
   const page = src('ProjectPage.tsx');
-  assert.match(page, /\['graph', '\/graph', '全图'\], \['brief', '\/brief', '简报'\], \['report', '\/report', '报告'\]/u);
-  assert.match(page, /rest\.startsWith\('\/brief'\)/u);
-  assert.match(page, /if \(rest\.startsWith\('\/progress'\)\) return <Navigate to=\{`\$\{base\}\/brief\$\{loc\.search\}`\} replace \/>/u);
-  assert.doesNotMatch(page, /'进度'/u);
+  assert.match(page, /\[\['brief', '', '简报'\], \['chat', '\/chat', '对话'\]\]/u);
+  assert.match(page, /if \(rest\.startsWith\('\/progress'\) \|\| rest\.startsWith\('\/brief'\) \|\| rest\.startsWith\('\/graph'\)\) return <Navigate to=\{base\} replace \/>/u);
+  assert.match(page, /q\.has\('turn'\) \|\| q\.has\('switch'\)\)\) return <Navigate to=\{`\$\{base\}\/chat\$\{loc\.search\}`\} replace \/>/u);
+  assert.match(page, /<ProjectBriefOne key=\{p\.key\}/u);
+  assert.doesNotMatch(page, /ProjectGraph|MetricStrip|'全图'|'报告'/u);
   const list = src('ProjectsPage.tsx');
   assert.match(list, /briefOf\(p, snap, now\)/u);
   assert.match(list, /<BriefBlock b=\{brief\} base=\{base\} \/>/u);
