@@ -87,7 +87,7 @@ const Choice: React.FC<{ row: SettingsRow; busy: boolean; onPick: (v: string) =>
 /** 字长的项：手机上占整行 */
 const WIDE: Set<string> = new Set(['t_model', 'model', 'r_model', 'l_model', 'a_model', 't_space', 'space', 'subagent', 'assist']);
 
-const RowView: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsRow, option: string) => Record<string, unknown>; cell?: boolean; stale?: boolean }> = ({ row, ops, mk, cell, stale }) => {
+const RowView: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsRow, option: string) => Record<string, unknown>; cell?: boolean; stale?: boolean; onPicked?: (row: SettingsRow, option: string) => void }> = ({ row, ops, mk, cell, stale, onPicked }) => {
   const s: Phase | undefined = ops.st[row.key];
   const busy: boolean = s?.phase === 'saving';
   // 乐观更新（T970）：点了马上照选的画，不转圈、不变灰、不锁（格子里的下拉）；这一格最后一次改动有了结果（新快照已取回）再以快照为准，
@@ -113,6 +113,7 @@ const RowView: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsRow, op
             busy={busy && !cell}
             onPick={(v: string) => {
               setWant(v);
+              onPicked?.(row, v);
               void ops.run(row.key, mk ? mk(row, v) : { what: 'row', kind: row.kind, option: v });
             }}
           />
@@ -146,7 +147,7 @@ const linked = (g: SettingsRow[], i: number, ops: Ops): boolean => {
 };
 
 /** 配置页的紧凑排版：按 key 分行（每行一组格子），数据里没有的 key 跳过；不认识的 key 放到最后一行。start（直接开工）在下线，有就照旧一行显示 */
-const Grid: React.FC<{ rows: SettingsRow[]; layout: string[][]; ops: Ops; mk?: (row: SettingsRow, option: string) => Record<string, unknown>; bare?: boolean }> = ({ rows, layout, ops, mk, bare }) => {
+const Grid: React.FC<{ rows: SettingsRow[]; layout: string[][]; ops: Ops; mk?: (row: SettingsRow, option: string) => Record<string, unknown>; bare?: boolean; ahead?: boolean; onPicked?: (row: SettingsRow, option: string) => void }> = ({ rows, layout, ops, mk, bare, ahead, onPicked }) => {
   const by: Record<string, SettingsRow> = {};
   rows.forEach((r: SettingsRow) => { by[r.key] = r; });
   const known: Set<string> = new Set(layout.flat());
@@ -156,7 +157,7 @@ const Grid: React.FC<{ rows: SettingsRow[]; layout: string[][]; ops: Ops; mk?: (
   if (!groups.length) return null;
   const body = groups.map((g: SettingsRow[]) => (
     <div key={g[0].key} className={`st-gr cfg n${Math.min(g.length, 4)}`}>
-      {g.map((r: SettingsRow, i: number) => <RowView key={r.key} row={r} ops={ops} mk={mk} cell stale={linked(g, i, ops)} />)}
+      {g.map((r: SettingsRow, i: number) => <RowView key={r.key} row={r} ops={ops} mk={mk} cell stale={!ahead && linked(g, i, ops)} onPicked={onPicked} />)}
     </div>
   ));
   return bare ? <>{body}</> : <div className="st-list">{body}</div>;
@@ -299,9 +300,29 @@ const LineView: React.FC<{ row: SettingsRow; ops: Ops; hint?: string }> = ({ row
 /** 模型那几行（Harness、供应商、模型、思考预算）和别的行分开 */
 const isModelRow = (r: SettingsRow): boolean => role(r.key) !== '';
 
+/** next（T1001）里每个 Harness 的行只留弹层里画的那几行：新话题只要模型那几行，管家和负责人连压缩阈值 */
+const pickRows = (next: Record<string, SettingsRow[]> | undefined, keep: (r: SettingsRow) => boolean): Record<string, SettingsRow[]> | undefined =>
+  next ? Object.fromEntries(Object.entries(next).map(([k, rows]: [string, SettingsRow[]]) => [k, rows.filter(keep)])) : undefined;
+const modelRowsOf = (next: Record<string, SettingsRow[]> | undefined): Record<string, SettingsRow[]> | undefined => pickRows(next, isModelRow);
+const inPickerOf = (next: Record<string, SettingsRow[]> | undefined): Record<string, SettingsRow[]> | undefined =>
+  pickRows(next, (r: SettingsRow) => isModelRow(r) || r.key === 'compact');
+
 /** 选模型：按钮上写 Harness · 模型 · 思考预算，点开弹层里是原来的联动格子（Harness → 供应商 → 模型 → 思考预算），点外面或 Esc 收起 */
-const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout: string[][]; ops: Ops; eff?: string; mk?: (row: SettingsRow, option: string) => Record<string, unknown> }> = ({ title, rows, layout, ops, eff, mk }) => {
+const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout: string[][]; ops: Ops; eff?: string; mk?: (row: SettingsRow, option: string) => Record<string, unknown>; next?: Record<string, SettingsRow[]> }> = ({ title, rows: pushed, layout, ops, eff, mk, next }) => {
   const [open, setOpen] = useState<boolean>(false);
+  // 换 Harness（T1001）：Covey 推来的 next 里有这个 Harness 选了以后的整组行，点了马上换上，不等保存和推送；
+  // 推来的快照里 Harness 已经是它了，或这次保存没成，就回到快照
+  const [ahead, setAhead] = useState<{ key: string; option: string; rows: SettingsRow[] } | null>(null);
+  const aheadOn: boolean = !!ahead && pushed.find((r: SettingsRow) => r.key === ahead.key)?.current !== ahead.option
+    && ops.st[ahead.key]?.phase !== 'failed';
+  useEffect(() => {
+    if (ahead && !aheadOn) setAhead(null);
+  }, [ahead, aheadOn]);
+  const rows: SettingsRow[] = aheadOn && ahead ? ahead.rows : pushed;
+  const picked = (row: SettingsRow, option: string): void => {
+    const found: SettingsRow[] | undefined = role(row.key) === 'harness' ? next?.[option] : undefined;
+    setAhead(found ? { key: row.key, option, rows: found } : null);
+  };
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return undefined;
@@ -335,7 +356,7 @@ const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout: string
       {open ? (
         <div className="st-popx" role="dialog" aria-label={title}>
           <div className="st-popx-h">{title}</div>
-          <Grid rows={rows} layout={layout} ops={ops} mk={mk} />
+          <Grid rows={rows} layout={layout} ops={ops} mk={mk} ahead={aheadOn} onPicked={picked} />
           <Eff text={eff ?? ''} />
         </div>
       ) : null}
@@ -346,7 +367,7 @@ const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout: string
 
 /** 管家和负责人：T982 起两者用同一套配置，新版 Covey 只推 main 一段；旧版 Covey 还推 lead 时多一行“专项负责人”；
  * 压缩阈值紧跟在它们后面（讲的是管家的会话） */
-const RolesItems: React.FC<{ main?: SettingsConfigPage['main']; lead?: SettingsConfigPage['lead']; ops: Ops }> = ({ main, lead, ops }) => {
+const RolesItems: React.FC<{ main?: SettingsConfigPage['main']; lead?: SettingsConfigPage['lead']; ops: Ops; next?: Record<string, SettingsRow[]> }> = ({ main, lead, ops, next }) => {
   // 压缩阈值（T1001）收进管家和负责人的弹层，按钮上写“压缩 30 万”；别的不是模型的行（旧版 Covey 推的）照旧单独一行
   const inPicker = (r: SettingsRow): boolean => isModelRow(r) || r.key === 'compact';
   const mainModel: SettingsRow[] = (main?.rows ?? []).filter(inPicker);
@@ -356,7 +377,7 @@ const RolesItems: React.FC<{ main?: SettingsConfigPage['main']; lead?: SettingsC
     <>
       {main && mainModel.length ? (
         <Item label={main.title} hint={main.note}>
-          <ModelPicker title={`${main.title}的模型`} rows={mainModel} layout={MAIN_LAYOUT} ops={ops} eff={mainEff} />
+          <ModelPicker title={`${main.title}的模型`} rows={mainModel} layout={MAIN_LAYOUT} ops={ops} eff={mainEff} next={next} />
         </Item>
       ) : null}
       {lead && lead.rows.length ? (
@@ -395,21 +416,21 @@ const ConfigTab: React.FC<{ p: SettingsConfigPage; proxy?: SettingsProxyPage; op
     <>
       <div className="st-list st-card">
         <Item label={p.topic.title} hint={p.topic.note}>
-          <ModelPicker title={`${p.topic.title}默认的模型`} rows={topicModel} layout={TOPIC_LAYOUT} ops={ops} eff={topicEff} />
+          <ModelPicker title={`${p.topic.title}默认的模型`} rows={topicModel} layout={TOPIC_LAYOUT} ops={ops} eff={topicEff} next={modelRowsOf(p.next?.topic)} />
         </Item>
         {p.topic.rows.filter((r: SettingsRow) => !isModelRow(r)).map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} />)}
         {p.more.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} hint={p.more_note} />)}
-        <RolesItems main={p.main} lead={p.lead} ops={ops} />
+        <RolesItems main={p.main} lead={p.lead} ops={ops} next={inPickerOf(p.next?.main)} />
         {proxyRows.length ? (
           <Item label="代答" hint="代答话题用的模型：新的联系人马上用，已有的空闲时换过去">
-            <ModelPicker title="代答话题的模型" rows={proxyRows} layout={PROXY_LAYOUT} ops={ops} mk={proxyMk} eff={proxyEff} />
+            <ModelPicker title="代答话题的模型" rows={proxyRows} layout={PROXY_LAYOUT} ops={ops} mk={proxyMk} eff={proxyEff} next={proxy?.next} />
           </Item>
         ) : null}
         {p.assist ? (
           <>
             <Item label={p.assist.title} hint={p.assist.note} desc={ASSIST_FOR}
               extra={assistWords ? <div className="st-item-d st-now">{assistWords}</div> : null}>
-              <ModelPicker title={`${p.assist.title}`} rows={p.assist.rows} layout={ASSIST_LAYOUT} ops={ops} eff={assistEff} />
+              <ModelPicker title={`${p.assist.title}`} rows={p.assist.rows} layout={ASSIST_LAYOUT} ops={ops} eff={assistEff} next={p.next?.assist} />
             </Item>
             <RecentRuns lines={recentLines(p.assist.recent, now)} />
           </>

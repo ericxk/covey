@@ -210,6 +210,34 @@ class PanelTests(ProxyCase):
                 rows[label] = re.sub(r'<[^>]+>|\*|✓ ', '', mark)
         return rows
 
+    def test_the_web_pages_proxy_rows_know_ahead_what_a_harness_pick_saves(self):
+        """T1001: the page's 代答 rows come with ``next``, each Harness's rows once picked, worked out as the card's pick and save do:
+        the page draws them the moment the owner picks instead of waiting seconds for the save and the push."""
+        from covey.app import web_panels, web_settings
+        menu = {'codex:gpt-own': {'harness': 'codex', 'title': 'Codex', 'model': 'gpt-own', 'provider': 'openai',
+                                  'provider_title': '自带', 'display_name': 'gpt-own', 'label': 'Codex · gpt-own', 'levels': ['low', 'high']},
+                'codex:acme/gpt-6-astra': {'harness': 'codex', 'title': 'Codex', 'model': 'acme/gpt-6-astra',
+                                             'provider': 'acme', 'provider_title': 'Acme', 'display_name': 'gpt-6-astra',
+                                             'label': 'Codex · Acme · gpt-6-astra', 'levels': ['low', 'medium', 'high', 'xhigh']},
+                'claude:claude-model': {'harness': 'claude', 'title': 'Claude Code', 'model': 'claude-model',
+                                        'provider': 'anthropic', 'display_name': 'claude model',
+                                        'label': 'Claude Code · claude model', 'levels': ['low', 'high', 'xhigh', 'max']}}
+        records.write_settings(self.state, {**records.read_settings(self.state), 'harness': 'codex', 'model': 'acme/gpt-6-astra',
+                                            'effort': 'high'})
+        self.enterContext(mock.patch('covey.app.proxy_panel.available_models', return_value=menu))
+        self.enterContext(mock.patch('covey.app.launch_models.available_models', return_value=menu))
+        proxy_panel = self.app.proxy.panel
+
+        def tab():
+            return web_panels.proxy_tab(self.ctx, proxy_panel, web_settings.row, web_settings.LIMIT)
+        before = tab()
+        self.assertEqual(sorted(before['next']), ['claude'])  # Not the Harness it runs on now.
+        self.open()
+        self.assertEqual(self.tap(panel.HARNESS, 'claude'), 'proxy_panel')
+        after = tab()
+        self.assertEqual(before['next']['claude'], after['rows'])
+        self.assertEqual(sorted(after['next']), ['codex'])
+
     def test_the_model_is_chosen_on_the_launch_cards_rows_harness_provider_model_budget(self):
         # The owner, 2026-11-10: 代答's model as the launch card's settings rows, not a select of every model.
         menu = {'codex:gpt-own': {'harness': 'codex', 'title': 'Codex', 'model': 'gpt-own', 'provider': 'openai',

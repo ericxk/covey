@@ -911,11 +911,12 @@ class WebSync:
         lock held, so a push that is skipped again keeps it."""
         return self.held.pop(name, None) is not None or full
 
-    def settings_items(self, chat, now, full, fresh=None) -> list:
+    def settings_items(self, chat, now, full, fresh=None, need=()) -> list:
         """The ``settings`` item (app/web_settings.py) when it is due: on a full look, after the page changed a setting, when main-thread.json
         or the workspace list or the term list changed (three stats); else none. Never raises (a 设置 that cannot be read stops nothing).
         ``fresh`` (``full`` unless said): every part of it built again; else only the parts whose files moved (WebSettings ``snapshot``),
-        the worktrees scanned in a thread of their own."""
+        the worktrees scanned in a thread of their own. ``need``: the parts to wait for (``snapshot``; None: every one); unless said none
+        that was built before (T1001: a part slow to read is shown as last built and pushed once read, not waited for with the lock held)."""
         if getattr(self.env, "settings", None) is None:
             return []
         builder = self.ops.web_settings
@@ -925,7 +926,8 @@ class WebSync:
                 return []
             self.settings_due, self.settings_stamps = False, stamps
             fresh = full if fresh is None else fresh
-            items = [web_sync.item("settings", web_sync.SETTINGS_KEY, builder.snapshot(chat, now, fresh=fresh, background=True))]
+            items = [web_sync.item("settings", web_sync.SETTINGS_KEY,
+                                   builder.snapshot(chat, now, fresh=fresh, background=True, need=need))]
             if full:  # 本周用量 as the card counts it (data contract v15): once a full look, its rev changes as tasks run.
                 items.append(web_sync.item("settings", web_sync.USAGE_KEY, builder.usage(now)))
             return items
@@ -933,13 +935,14 @@ class WebSync:
             self.runtime.log(f"web settings not built: {type(exc).__name__}")
             return []
 
-    def push_settings(self, chat, now, full=False, wait=0.0) -> int:
+    def push_settings(self, chat, now, full=False, wait=0.0, need=()) -> int:
         """The ``settings`` item posted on its own when it is due and changed (``settings_items``): from the pass thread each step (a few
         stats of its files: a change on the card is on the page a second later, however long the quick looks take) and on a full pass;
         and from the inbox thread right after the page changed a setting, so it is on the page before the operation's ack (``wait``:
         seconds it waits for the other thread's push, SETTINGS_LOCK_WAIT). One at a time (``settings_lock``); a turn that finds the lock
         held leaves a mark (``lock_held``) and the next one pushes in full, building again only the parts that moved (a full look builds
-        them all). How many went (0 or 1); a failed post is logged and tried on the next look."""
+        them all; ``need``: the parts an operation changed, the only ones waited for, ``settings_items``). How many went (0 or 1); a failed
+        post is logged and tried on the next look."""
         if not (self.settings_lock.acquire(timeout=wait) if wait > 0 else self.settings_lock.acquire(blocking=False)):
             # The other thread posts it, or a look left behind still holds it (a read on the network disk that hangs): the item is due
             # again, and the next turn pushes it in full.
@@ -947,7 +950,7 @@ class WebSync:
             return self.lock_held("settings")
         try:
             caught = self.catch_up("settings", full)
-            due = [each for each in self.settings_items(chat, now, caught, fresh=full)
+            due = [each for each in self.settings_items(chat, now, caught, fresh=full, need=need)
                    if self.sent.get((each["type"], each["key"])) != each["rev"]]
             if not due:
                 return 0
@@ -1359,7 +1362,7 @@ class WebSync:
             self.wake.set()  # The quick look builds what the operation touched now, not at its next tick.
             if kind in ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "schedule_save",
                         "schedule_remove"):
-                self.before_ack(kind)  # The page reads the new settings, the tidy list, the memory when it sees done.
+                self.before_ack(kind, row)  # The page reads the new settings, the tidy list, the memory when it sees done.
             if kind == "answer" and state == "done":
                 self.push_question(row)  # The page reads the question closed when it sees done, not once the touch rebuilt the topic.
             pushed = time.monotonic()
@@ -1426,7 +1429,7 @@ class WebSync:
         finally:
             self.post_lock.release()
 
-    def before_ack(self, kind) -> None:
+    def before_ack(self, kind, row=None) -> None:
         """What the page must read when it sees done: the settings and the tidy list for a change of either (a launch changes what the
         next one preselects), the memory for its tab."""
         chat = self.runtime.access.owner_chat()
@@ -1443,7 +1446,10 @@ class WebSync:
             return
         if kind in ("settings", "launch"):
             self.settings_due = True
-        self.push_settings(chat, time.time(), wait=SETTINGS_LOCK_WAIT if kind == "settings" else 0.0)
+        # A setting changed: wait only for the parts it shows in (app/web_settings.py ``parts_of``), not the slowest other one (T1001).
+        from covey.app.web_settings import parts_of
+        need = parts_of((row or {}).get("payload")) if kind == "settings" else None
+        self.push_settings(chat, time.time(), wait=SETTINGS_LOCK_WAIT if kind == "settings" else 0.0, need=need)
         if kind == "tidy_decide":
             self.tidy_stamps = None
         if kind == "memory_edit":

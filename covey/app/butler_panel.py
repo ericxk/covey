@@ -401,9 +401,12 @@ class ButlerPanel:
                 self.menu.unsaved(ctx, record, notice + '\n管家设置卡未能刷新，请重新打开。', f"{token}-{view['revision']}")
         return outcome
 
-    def changes(self, ctx, event, value):
-        """The settings fields the click sets: {} when nothing changes, None when its choice is no longer offered."""
-        saved = butler_settings.load(ctx.state_dir)
+    def changes(self, ctx, event, value, saved=None, choices=None):
+        """The settings fields the click sets: {} when nothing changes, None when its choice is no longer offered. ``saved``: the
+        settings to start from instead of main-thread.json, ``choices`` the model menu already read (the web page's 设置 works out
+        what each Harness pick would set without saving it, app/web_settings.py ``harness_next``)."""
+        saved = butler_settings.load(ctx.state_dir) if saved is None else saved
+        menu = (lambda: available_models(self.topics, ctx)) if choices is None else (lambda: choices)
         settings = butler_harness.drawn(saved, self.topics.apps)
         defaults = settings.topic_defaults
         kind, option = value['kind'], value.get('option')
@@ -417,9 +420,9 @@ class ButlerPanel:
             picked = assist.chosen(option, assist.offered(self.topics, state=ctx.state_dir))
             if picked is None:
                 return None
-            picked = assist_pick(saved.assist, picked, available_models(self.topics, ctx) if picked.harness else {})
+            picked = assist_pick(saved.assist, picked, menu() if picked.harness else {})
             return {} if picked == saved.assist else {'assist': picked}
-        choices = available_models(self.topics, ctx)
+        choices = menu()
         page, change = ROW_CHANGES.get(kind, (None, None))
         if change is None:
             return None

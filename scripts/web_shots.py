@@ -248,7 +248,14 @@ def demo_assist(state, now):
     proxy = {"summary": "开着 · 白名单 3 个 · 暂停 1 个", "enabled": True, "group": "演示 代答", "login_ok": False, "login": "out",
              "login_web": True, "qr": {"state": "waiting", "at": round(now), "until": round(now + 160), "image": image},
              "problems": [], "rows": proxy_rows, "contacts": contacts}
+    # ``next`` (T1001): what picking Codex for 新话题 shows at once, before any save comes back (scripts web_latency in its session).
+    ahead = {"topic": {"codex": [{**harness, "current": "codex", "text": "Codex"},
+                                 pick("t_provider", cards.TOPIC_PROVIDER, "供应商", "acme", "Acme", [("acme", "Acme")]),
+                                 pick("t_model", cards.TOPIC_MODEL, "模型", "acme/gpt-6-astra", "gpt-6-astra",
+                                      [("acme/gpt-6-astra", "gpt-6-astra")]),
+                                 pick("t_effort", cards.TOPIC_EFFORT, "思考预算", "high", "high", [("high", "high"), ("low", "low")])]}}
     config = {"summary": "新话题 Claude Code · 管家 Opus 5.5", "topic": {"title": "新话题", "rows": [harness], "note": cards.TOPIC_NOTE},
+              "next": ahead,
               "main": {"title": "管家和负责人", "on": True, "rows": main, "note": cards.ROLES_NOTE},
               "assist": {"title": cards.SECTIONS[cards.ASSIST_PART], "note": cards.ASSIST_NOTE,
                          "words": "现在：轻的判断用 Codex · gpt-6-luna，整理用 Codex · gpt-6-astra。",

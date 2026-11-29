@@ -468,6 +468,10 @@ def proxy_tab(ctx, panel, row, limit) -> dict:
             groups[source] = contact["source_name"]
     enabled = bool(settings.get("enabled"))
     paused = sum(1 for c in contacts if c.get("paused"))
+
+    def shown_rows(saved):
+        return [{**row(each), "editable": True, "when": PROXY_WHEN}
+                for each in model_rows(saved, choices, panel.current(saved, choices), limit)]
     return {"summary": " · ".join(["开着" if enabled else "关着", f"白名单 {len(contacts)} 个"] + ([f"暂停 {paused} 个"] if paused else [])),
             "enabled": enabled, "group": settings.get("group_name") or "", "login_ok": bool(enabled and seen and seen[0]),
             # T1001: ok, out (the sender's last +status said logged out) or unknown (off, or not checked yet).
@@ -476,10 +480,31 @@ def proxy_tab(ctx, panel, row, limit) -> dict:
             "login_web": bool(getattr(proxy.web_login, "WEB_QR", False)), **web_login_state(ctx.state_dir),
             "problems": problems,
             # Every model row is the page's to change, through the card's ``pick`` (``proxy_change``), not the 设置 rows' EDITABLE.
-            "rows": [{**row(each), "editable": True, "when": PROXY_WHEN}
-                     for each in model_rows(settings, choices, panel.current(settings, choices), limit)],
+            "rows": shown_rows(settings),
+            **({"next": ahead} if (ahead := proxy_next(panel, settings, choices, shown_rows)) else {}),
             "contacts": [{"key": c["key"], "name": c.get("name") or "", "kind": kind_label(c), "paused": bool(c.get("paused")),
                           "from": groups.get(records.source_of(c) or "", "")} for c in contacts]}
+
+
+def proxy_next(panel, settings, choices, shown_rows) -> dict:
+    """``next`` of 代答's model rows (T1001): {Harness option: the rows once it is picked}, as the card's ``pick`` and ``save`` work
+    it out (app/proxy_panel.py ``harness_key``, ``saved_model``), nothing written; the page swaps them in the moment the owner picks.
+    {} when none can be said (a panel of an older release, nothing offered)."""
+    from covey.core.menu_choice import tiers
+    if not hasattr(panel, "harness_key") or not hasattr(panel, "saved_model"):
+        return {}
+    current = panel.current(settings, choices)
+    here = (current[0].partition(":")[0] if current else "") or settings.get("harness") or ""
+    ahead = {}
+    for option in tiers(choices, here)[0]:
+        if option == here:
+            continue
+        key = panel.harness_key(settings, choices, option)
+        if key not in choices or key == (current or ("",))[0]:
+            continue
+        harness, model, effort = panel.saved_model(choices[key], "")
+        ahead[option] = shown_rows({**settings, "harness": harness, "model": model, "effort": effort})
+    return ahead
 
 
 def web_login_state(state_dir, now=None) -> dict:

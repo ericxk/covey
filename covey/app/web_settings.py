@@ -125,6 +125,28 @@ def rows_of(settings_) -> list:
             for number, line in enumerate(cards.lines(settings_), 1) for each in line]
 
 
+# The parts of the item a change from the page shows in (``parts_of``), by its ``what``: the push before its ack waits for these
+# alone (T1001: it waited for every part, the slowest seconds behind, so a Harness pick took seconds to settle).
+PARTS_OF = {"row": (CONFIG,), "untrust": (CONFIG,), "proxy": (PROXY_TAB,), "note": (WORKSPACE, REPOS),
+            "workspace_add": (WORKSPACE, REPOS), "workspace_remove": (WORKSPACE, REPOS), "workspace_prune": (WORKSPACE, REPOS),
+            "repos_set": (REPOS,), "repos_add": (REPOS,), "repos_remove": (REPOS,), "worktrees_prune": (REPOS,),
+            "device_add": (NODES,), "device_set": (NODES,), "device_remove": (NODES,), "device_check": (NODES,),
+            "node_add": (NODES,), "node_remove": (NODES,)}
+
+
+def parts_of(payload):
+    """The parts a ``settings`` operation's ``payload`` changes (PARTS_OF), None when that is not known (every part waited for)."""
+    what = payload.get("what") if isinstance(payload, dict) else None
+    found = PARTS_OF.get(what) if isinstance(what, str) else None
+    return frozenset(found) if found is not None else None
+
+
+def assist_current(settings) -> str:
+    """辅助模型's Harness row's current option under ``settings`` (app/assist.py ``current``)."""
+    from covey.app import assist
+    return assist.current(settings)
+
+
 def page_ops() -> list:
     """The page's operations this Covey does (``ops``, v34): core/web_sync.py KINDS, ``upgrade`` (v39) only with an upgrader set up
     (app/self_upgrade.py config), so a page draws 版本与更新 only then; ``quota_refresh`` (v42) only with a quota source to read
@@ -148,6 +170,9 @@ SLOW_BUILD = 1.0  # Seconds past which a build of the item says where its time w
 # A build waits this long for its parts (each in a thread of its own); one still reading then (a read on the network disk can hang for
 # minutes) is shown as it was last built and goes on by itself: one at a time a part (``running``), and its late result moves ``stamps``.
 PART_SECONDS = 3.0
+# T1001: how long a build waits for a part built before that it is not for (``need``): one that reads in time is current, a slow one
+# (设备 read for minutes on the live page) no longer holds the push before a setting's ack, or the settings' lock, for PART_SECONDS.
+PART_GRACE = 0.3
 SLOW_PART = "这一页这会儿读得慢，过一会儿再看"
 PRUNABLE_AFTER = 86400  # A worktree is offered for cleaning once its topic ended this long ago.
 GIT_SECONDS = 20  # ``git worktree remove``'s time.
@@ -662,13 +687,16 @@ class WebSettings:
 
     # -- the snapshot ------------------------------------------------------------------------------------------------------------
 
-    def snapshot(self, chat, now=None, fresh=True, background=False, wait=PART_SECONDS) -> dict:
+    def snapshot(self, chat, now=None, fresh=True, background=False, wait=PART_SECONDS, need=None) -> dict:
         """The item's data: {tabs: [{key, label}], feishu, <tab key>: what it shows}. ``fresh``: every part built again (a full look; a
         caller that wants the settings as they are now); else only the parts whose files moved since they were built (``part_key``),
         the others as they were. ``background``: the worktrees, once scanned, are scanned again in a thread of their own
         (``worktree_view``), not in this build. The parts are built side by side, each in a thread of its own, waited for ``wait``
         seconds in all: one still reading then is shown as last built (SLOW_PART before it ever was) and is not built again while its
-        thread lives; when it ends it keeps what it read and moves ``stamps`` (``late_gen``), so the next push has it."""
+        thread lives; when it ends it keeps what it read and moves ``stamps`` (``late_gen``), so the next push has it. ``need``
+        (T1001): the parts this build is for (``parts_of`` an operation's, or none for a look of the pass thread); a part built before
+        that is not among them is waited for PART_GRACE at most, else shown as last built and pushed again once it is read. None:
+        every part waited for ``wait``, as before."""
         now = time.time() if now is None else now
         began = time.monotonic()
         ctx = self.context()
@@ -736,13 +764,21 @@ class WebSettings:
             with self.read_lock:
                 self.running[part] = worker
             worker.start()
-            started.append(worker)
+            started.append((part, worker))
         deadline = began + wait
-        for worker in started:
+        grace = began + min(wait, PART_GRACE)
+        waited = set()
+        for part, worker in started:
+            if need is not None and part not in need and part in self.built:
+                # Not what this build is for: a moment (PART_GRACE), then as last built, pushed again once it is read (late_gen).
+                worker.join(max(0.0, grace - time.monotonic()))
+                continue
+            waited.add(part)
             worker.join(max(0.0, deadline - time.monotonic()))
         with self.read_lock:
             done.set()
-            late = [part for part in ("launch", *tabs, WORKSPACE) if part not in found]
+            late = [part for part in ("launch", *tabs, WORKSPACE) if part not in found
+                    and (part in waited or need is None)]
         for part in ("launch", *tabs, WORKSPACE):
             if part in found and found[part] is not None:
                 data[part] = found[part]
@@ -816,8 +852,54 @@ class WebSettings:
             self.env.runtime.log(f"web settings assist unreadable: {type(exc).__name__}")
         # 子 Agent only while a default role runs on Claude Code (T1001: another Harness's owner saw it and it meant nothing to him).
         sub = self.panel().claude_used(ctx, settings, choices, chat)
+        try:  # What each Harness pick would show, so the page swaps it in at once (T1001); without it the page waits for the push.
+            ahead = self.harness_next(ctx, found, choices, chat)
+        except Exception as exc:  # noqa: BLE001 - the page then waits for the save as before
+            self.env.runtime.log(f"web settings harness_next unreadable: {type(exc).__name__}")
+            ahead = {}
         return {**found, "more": rows_of([cards.subagent_setting(settings)]) if sub else [],
-                "more_note": cards.SUBAGENT_NOTE if sub else "", "locked": cards.LOCKED if on else ""}
+                "more_note": cards.SUBAGENT_NOTE if sub else "", "locked": cards.LOCKED if on else "",
+                **({"next": ahead} if ahead else {})}
+
+    def harness_next(self, ctx, found, choices, chat) -> dict:
+        """``next`` (T1001): {section: {Harness option: the section's rows once it is picked}} for 新话题 (``topic``), 管家和负责人
+        (``main``) and 辅助模型 (``assist``), each worked out by the very click handling a save goes through (app/butler_panel.py
+        ``changes``) on a copy of the settings, nothing written; an option that changes nothing or is not offered is left out. A pick
+        of a Harness waited for its save and the push of the new settings (seconds: the push waited on the slowest part); the page
+        now draws these rows the moment the owner picks and takes the pushed ones when they come."""
+        panel = self.panel()
+        saved = butler_settings.load(ctx.state_dir)
+        sections = {"topic": cards.TOPIC_HARNESS, "assist": cards.ASSIST}
+        if "main" in found:
+            sections["main"] = cards.HARNESS
+        offered = None
+        ahead = {}
+        for section, kind in sections.items():
+            rows = found[section]["rows"] if section in found else []
+            head = next((r for r in rows if r["kind"] == kind), None)
+            if head is None:
+                continue
+            picks = {}
+            for option in (o["value"] for o in head["options"]):
+                if option == head["current"]:
+                    continue
+                fields = panel.changes(ctx, {}, {"kind": kind, "option": option}, saved=saved, choices=choices)
+                if not fields:
+                    continue
+                moved = butler_harness.drawn(dataclasses.replace(saved, **fields), self.apps())
+                if section == "topic":
+                    picks[option] = self.topic(ctx, moved, choices, chat)["rows"]
+                elif section == "main":
+                    picks[option] = self.butler(ctx, moved, choices)["rows"]
+                else:
+                    if offered is None:
+                        from covey.app import assist
+                        offered = assist.offered(panel.topics, state=ctx.state_dir)
+                    row = {"options": offered, "current": assist_current(moved), "words": ""}
+                    picks[option] = rows_of(cards.assist_setting_list(moved, choices, LIMIT, row))
+            if picks:
+                ahead[section] = picks
+        return ahead
 
     def assist(self, ctx, settings, choices=None) -> dict:
         """配置's 辅助模型 (app/assist.py): its rows as the card's section has them (Harness: 自动, each Harness that answers one

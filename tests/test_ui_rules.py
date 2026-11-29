@@ -479,7 +479,7 @@ class WebSettingsLayoutTest(unittest.TestCase):
     def test_cards_with_a_row_a_setting_and_model_buttons(self):
         self.assertIn('<h3 className="st-h">白名单</h3>', self.tsx)
         self.assertNotIn("后台和子任务", self.tsx)
-        self.assertIn("<RolesItems main={p.main} lead={p.lead} ops={ops} />", self.tsx)
+        self.assertIn("<RolesItems main={p.main} lead={p.lead} ops={ops} next={inPickerOf(p.next?.main)} />", self.tsx)
         self.assertEqual(self.tsx.count("<ModelPicker title="), 6)  # 新话题, 管家和负责人, 负责人 (an older Covey's), 代答, 辅助模型, a search hit
         self.assertRegex(self.css, r"\.cv \.st-a \.st-list\.st-card\{border:1px solid var\(--line2\);border-radius:12px")
         self.assertRegex(self.css, r"\.cv \.st-item\{display:flex")

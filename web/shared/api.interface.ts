@@ -1043,6 +1043,9 @@ export interface SettingsConfigPage {
   more: SettingsRow[];
   more_note: string;
   locked: string;
+  /** T1001：每一段换成各个 Harness 以后的行（topic、main、assist → Harness 选项 → 那一段的行），Covey 照保存时的规则算好、没写盘；
+   * 网页点了 Harness 马上换上这些行，等推来的新快照再以快照为准。旧版 Covey 没有，就照旧等推送 */
+  next?: Record<string, Record<string, SettingsRow[]>>;
 }
 /** 后台活最近一次的一行：每个功能一行，只有原因码和说法，没有原话 */
 export interface SettingsAssistRecent {
@@ -1159,6 +1162,8 @@ export interface SettingsProxyPage {
   enabled: boolean;
   group: string;
   login_ok: boolean;
+  /** T1001：代答的模型行换成各个 Harness 以后的样子（Harness 选项 → 行），网页点了马上换上 */
+  next?: Record<string, SettingsRow[]>;
   /** T1001：ok 已登录；out 发送工具上次查到已退出；unknown 代答关着或还没查过（旧版 Covey 没有，只看 login_ok） */
   login?: 'ok' | 'out' | 'unknown';
   /** T1001：网页上能自己扫码登录（发送器支持把二维码交给网页）；没有就去飞书代答卡扫 */

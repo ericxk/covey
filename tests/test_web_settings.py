@@ -205,6 +205,57 @@ class WebSettingsTest(SettingsCase):
         settings.update(self.ctx.state_dir, harness="")  # Claude Code again.
         self.assertEqual(self.snap()["config"]["more_note"], cards.SUBAGENT_NOTE)
 
+    def test_a_harness_pick_on_the_page_draws_at_once_what_its_save_will(self):
+        """T1001: a Harness pick on the page waited seconds for its save and the push (the push waited on the slowest part). 模型 now
+        comes with ``next``: for 新话题, 管家 and 辅助模型 every other Harness's rows, worked out by the click handling a save goes
+        through, nothing written; saving each gives exactly those rows."""
+        path = settings.path(self.ctx.state_dir)
+        settings.update(self.ctx.state_dir, compact_tokens=300000)
+        original = path.read_bytes()
+        data = self.snap()["config"]
+        ahead = data["next"]
+        self.assertEqual(sorted(ahead), ["assist", "main", "topic"])
+        self.assertEqual(path.read_bytes(), original)  # Nothing written to work them out.
+        kinds = {"topic": cards.TOPIC_HARNESS, "main": cards.HARNESS, "assist": cards.ASSIST}
+        checked = 0
+        for section, picks in ahead.items():
+            current = next(r for r in data[section]["rows"] if r["kind"] == kinds[section])["current"]
+            self.assertNotIn(current, picks)  # Picking the one it is changes nothing.
+            for option, rows in picks.items():
+                checked += 1
+                with mock.patch.object(self.app.runtime.access, "owner_chat", return_value="oc_dm"):
+                    state, words = self.ops.run({"kind": "settings", "op_id": f"pick{checked}",
+                                                 "payload": {"what": "row", "kind": kinds[section], "option": option}})
+                self.assertEqual(state, "done", (section, option, words))
+                self.assertEqual(self.snap()["config"][section]["rows"], rows, (section, option))
+                path.write_bytes(original)
+        self.assertGreaterEqual(checked, 3)
+
+    def test_the_push_before_an_ack_waits_only_for_the_parts_the_change_shows_in(self):
+        """T1001: on the live page the push before a settings ack waited the whole 3 s for parts the change did not touch (设备,
+        the chat box's model list); now it waits for the change's own parts (``parts_of``) and shows the others as last built."""
+        import threading
+        self.snap()
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        with mock.patch.object(self.web, "repos", side_effect=lambda *args, **kwargs: gate.wait(10) and {}):
+            began = time.monotonic()
+            data = self.web.snapshot("dm", wait=3.0, need=web_settings.parts_of({"what": "row"}))
+            took = time.monotonic() - began
+        self.assertLess(took, 1.0)
+        self.assertNotIn("error", data["config"])
+        self.assertNotIn("error", data["repos"])  # As last built.
+        gate.set()
+        self.assertEqual(web_settings.parts_of({"what": "row"}), frozenset({"config"}))
+        self.assertEqual(web_settings.parts_of({"what": "proxy", "op": "row"}), frozenset({"proxy"}))
+        self.assertIsNone(web_settings.parts_of({"what": "something new"}))  # Not known: every part waited for, as before.
+        with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
+            sync = WebSync(self.app.runtime, self.env)
+        with mock.patch.object(sync, "push_settings", return_value=0) as push, \
+                mock.patch.object(self.app.runtime.access, "owner_chat", return_value="dm"):
+            sync.before_ack("settings", {"payload": {"what": "row", "kind": cards.TOPIC_HARNESS, "option": "codex"}})
+        self.assertEqual(push.call_args.kwargs["need"], frozenset({"config"}))
+
     def test_rows_kept_to_feishu_an_option_gone_and_anyone_else_are_refused(self):
         for kind, option in ((cards.MODE, "topics"), (cards.MODE, "agent"), (cards.ENABLE, "on")):  # Retired (T946).
             self.assertEqual(self.op(what="row", kind=kind, option=option, confirm=True), ("failed", cards.MODE_RETIRED))

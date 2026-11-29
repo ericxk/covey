@@ -406,7 +406,7 @@ class ProxyPanel:
         if kind == HARNESS:
             if option not in tiers(choices, option)[0]:
                 return '⚠️ 这个 Harness 已不在可选目录中，请重新选择。'
-            key = tier_pick(explicit(choices), key, harness=option) or key
+            key = self.harness_key(settings, choices, option)
         elif kind == PROVIDER:
             if not harness or option not in tiers(choices, harness)[1]:
                 return '⚠️ 这个供应商已不在可选目录中，请重新选择。'
@@ -447,13 +447,26 @@ class ProxyPanel:
                 return '⚠️ 这个模型没有这一档思考预算，请重新选择。'
         return self.save(ctx, choices, key, budget)
 
+    @staticmethod
+    def saved_model(choice, budget):
+        """(harness, model, effort) the menu entry ``choice`` with the budget option ``budget`` ('' its own default) saves."""
+        if not budget:  # A level by name, as the 思考预算 row lists them (T615).
+            budget = plain_budget(choice)
+        model, effort = run_choice(choice, budget_effort(choice, budget))
+        return choice['harness'], model, effort
+
+    def harness_key(self, settings, choices, option):
+        """The menu key a pick of Harness ``option`` on the model rows moves to: its first model in menu order, unless the saved
+        model is among its models already (``pick``)."""
+        current = self.current(settings, choices)
+        key = current[0] if current else ''
+        return tier_pick(explicit(choices), key, harness=option) or key
+
     def save(self, ctx, choices, key, budget):
         """The menu entry ``key`` with the budget option ``budget`` ('' its own default) as the settings bound to new
         contact topics; Proxy.sync_topics moves the idle ones over (set_model marks the change)."""
         choice = choices[key]
-        if not budget:  # A level by name, as the 思考预算 row lists them (T615).
-            budget = plain_budget(choice)
-        model, effort = run_choice(choice, budget_effort(choice, budget))
+        _, model, effort = self.saved_model(choice, budget)
         self.proxy.commands.set_model(ctx, choice['harness'], model, effort)
         return f"✓ 代答话题模型：{choice['label']} / {effort or '模型默认'}。已有联系人话题空闲时也会换过去。"
 
