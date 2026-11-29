@@ -343,6 +343,9 @@ def memory_element(notes, topic_id="", job_id="", url=None):
     rows = []
     for note in notes or ():
         kind = note.get("kind")
+        if kind in PATH_LINES:
+            rows.append(path_line(note, topic_id, job_id, url))
+            continue
         if kind not in MEMORY_LINES:
             continue
         text = literal_text(note.get("title") or note.get("text")) + (NOTE_WORDS if note.get("entry_kind") == "note" else "")
@@ -372,6 +375,44 @@ def memory_element(notes, topic_id="", job_id="", url=None):
         return None
     return {"tag": "column_set", "element_id": MEMORY_ID, "columns": [
         {"tag": "column", "width": "weighted", "weight": 1, "vertical_spacing": "2px", "elements": rows}]}
+
+
+# 常用路径's lines (app/path_notes.py KINDS, the job record's ``repo_notes``): which have which buttons. A change done has 不对
+# (MEMORY_WRONG_KIND: app/path_notes.py take_back) and 去记忆页; a hint 记下 (MEMORY_ACCEPT_KIND: adopt) and 不用 (MEMORY_WRONG_KIND);
+# the others are a grey line, with 去记忆页 when they name an entry of the map.
+PATH_LINES = ("path_done", "path_same", "path_failed", "path_undone", "path_hint", "path_ignored", "path_stuck")
+PATH_LINK = ("path_done", "path_same", "path_stuck")
+PATH_PAGE_LABEL = "去记忆页"
+HINT_TAKE, HINT_SKIP = "记下", "不用"
+
+
+def path_url(url, name="") -> str:
+    """The web page's 「路径与设备」 of 记忆 (``url`` the page's /memory, cards/memory_panel.py center_url), at the entry
+    ``name`` (``?path=``); '' without the page."""
+    from urllib.parse import quote
+
+    if not url or "?" in url or "#" in url:
+        return ""
+    return url.rstrip("/") + "/paths" + (f"?path={quote(name)}" if name else "")
+
+
+def path_line(note, topic_id="", job_id="", url=""):
+    """One line of 常用路径 at the bottom of a turn's answer card (``memory_element``): its words grey, then its buttons."""
+    from covey.cards.memory_panel import url_button
+
+    kind = note.get("kind")
+    line = md(grey(literal_text(note.get("text"))), size="notation")
+    value = {"topic_id": topic_id, "job_id": job_id, "entry_id": str(note.get("entry_id") or "")}
+    buttons = []
+    if kind == "path_hint":
+        buttons = [text_button(HINT_TAKE, {"kind": MEMORY_ACCEPT_KIND, **value}),
+                   text_button(HINT_SKIP, {"kind": MEMORY_WRONG_KIND, **value})]
+    elif kind == "path_done":
+        buttons = [text_button("不对", {"kind": MEMORY_WRONG_KIND, **value})]
+    page = path_url(url, str(note.get("name") or "")) if kind in PATH_LINK else ""
+    if page:
+        buttons.append(url_button(PATH_PAGE_LABEL, page))
+    return item(line, *buttons) if buttons else line
 
 
 ACCEPTANCE_ID = "answer_acceptance"

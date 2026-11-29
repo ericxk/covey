@@ -13,13 +13,18 @@ the lead's that is a limit (``KEPT_KINDS``) or the style line:
    its origin (``DONE``: it was carried out on that line).
 2. 用到才留: an entry written IDLE_DAYS ago that no turn used since (core/memory_usage.py idle: a checkpoint's
    ``memory_used``, ``covey memory show``, a question it answered before; being carried is no use) goes to the history.
-3. Nothing is deleted. A line of memory.json is put away by core/project_memory.py settle (only the ids it was given, only
+3. 常用路径 (T994): the paths the observation ledger saw in two topics or written to, the entries of the map with no 用途 whose own
+   guide says one, and the entries whose directory is gone or that no turn used for core/path_memory.py IDLE_DAYS become items
+   of 待审核 (type path, core/path_memory.py proposals, at most PER_KIND of each a day): nothing of the map changes until the owner
+   says 采纳; a device's entry is never looked at, a device never added, its 可写 never changed. The run's ``paths`` says how
+   many went in.
+4. Nothing is deleted. A line of memory.json is put away by core/project_memory.py settle (only the ids it was given, only
    those parts) and is one line of 记录 with the others of its run (core/memstore.py ``log_change``, the entries as they
    were); a decision of decisions.jsonl is settled through core/memory_gate.py revise (each its own line, which 记录 leaves
    out as it does every answer's). Either is read back by 查记忆 (core/memory_search.py), and 撤销 puts them back.
 
 The record, <state>/memory-tidy.json: {schema_version, runs: [{id, slot, chat_id, at, projects: [{id, name, settled: [[entry,
-before, why]], decided?: [[ref, why]], failed?}], undone?}]}, the last RUNS_KEPT; a slot (``day``: the date) is tidied once
+before, why]], decided?: [[ref, why]], failed?}], paths?, undone?}]}, the last RUNS_KEPT; a slot (``day``: the date) is tidied once
 (an older release's slot was the evening digest's time; its run also lists the evening candidates it let go, ``expired``:
 that feature is gone, 撤销 leaves them as they are). A record an older release wrote (``cursors``, a ``rules`` list per
 project, why ``superseded``) is read the same: those fields are ignored, a ``superseded`` line counts as ``done``. ``view``
@@ -32,7 +37,8 @@ import secrets
 import time
 from pathlib import Path
 
-from covey.core import memory, memory_gate, memory_usage, memstore, project_memory, projects
+from covey.core import home as homes
+from covey.core import memory, memory_gate, memory_usage, memstore, path_memory, project_memory, projects
 from covey.core.locks import resource_lock
 from covey.core.loops import every
 from covey.core.state import read_object, write_json
@@ -160,6 +166,9 @@ class MemoryTidy:
             if kept is not None:
                 return kept
             run = self._tidy(state, chat, slot, now)
+            found = self._paths(state, home_of(ctx), now)
+            if found:
+                run["paths"] = found
             data = load(state)
             data["runs"].append(run)
             _save(state, data)
@@ -199,6 +208,18 @@ class MemoryTidy:
             self.runtime.log(f"memory tidy project={pid} put_away={len(settled) + len(decided)}")
         return {"id": "t" + secrets.token_hex(4), "slot": slot, "chat_id": chat or "", "at": now,
                 "projects": [item for item in found if item["settled"] or item.get("decided")]}
+
+    def _paths(self, state, home, now) -> int:
+        """常用路径's items of 待审核 for the day (the module's docstring, 3.): how many are new. Never raises."""
+        try:
+            put = memstore.review_put_many(state, path_memory.proposals(state, home, now=now), now=now)
+        except Exception as exc:  # noqa: BLE001 - the memory's tidying stands without it
+            self.runtime.log(f"memory tidy paths failed: {type(exc).__name__}")
+            return 0
+        count = sum(1 for _, new in put if new)
+        if count:
+            self.runtime.log(f"memory tidy paths proposed={count}")
+        return count
 
     def _settle(self, state, ref, reason) -> bool:
         """A decision of decisions.jsonl done (core/memory_gate.py revise: its own line of 记录, which the page leaves out as
@@ -266,6 +287,14 @@ class MemoryTidy:
             _save(state, data)
         self.runtime.log(f"memory tidy undo run={run_id}")
         return run
+
+
+def home_of(ctx) -> str:
+    """The home of ``ctx``'s deployment (core/home.py of), '' when it has none."""
+    try:
+        return str(homes.of(ctx))
+    except Exception:  # noqa: BLE001 - the paths are then checked without the home's roots
+        return ""
 
 
 def view_of(run) -> dict:

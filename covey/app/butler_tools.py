@@ -36,7 +36,7 @@ from covey.core import butler_requests, butler, butler_settings, devices, princi
 from covey.core.butler_opened import done, record_path
 from covey.core.checkpoint import (checkpoint_delivery, checkpoint_steps, current_step, read_checkpoint,
                                             step_words, turn_summary)
-from covey.core.jobs import job_path, read_job_record
+from covey.core.jobs import job_path, read_job_record, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.metrics import step_age
 from covey.core.loops import every
@@ -663,7 +663,38 @@ def answer_of(value) -> dict:
 
 # The project tools of a lead (app/project_tools.py) are listed to a lead's session only (core/butler_tool_specs.py); their
 # handlers refuse any other job. The old names (workspaces_list, principle_*) stay for a request an older server wrote.
-TOOLS = {"topics_list": topics_list, "topic_read": topic_read, "repos_list": repos_list, "workspaces_list": workspaces_list,
+REPO_ACTIONS = ("add", "set", "remove")
+
+
+def repos_edit(env, request):
+    """repos_edit (core/butler_tool_specs.py, T994): the owner's word to the butler about a path of 常用路径, done at once through
+    app/path_notes.py apply_edit (core/path_memory.py); the receipt, and a line in the butler job's ``repo_notes``."""
+    from covey.app import path_notes
+    args = request.args if isinstance(request.args, dict) else {}
+    action = str(args.get("action") or "").strip()
+    if action not in REPO_ACTIONS:
+        return reply(False, "action 只能是 add（记下）、set（改用途或状态）或 remove（去掉）。")
+    state, home = env.state_dir, home_of(env) or str(env.state_dir)
+    key = str(args.get("path") or args.get("name") or "").strip()
+    if not key:
+        return reply(False, "要给 path（add 时是绝对路径）或 name（常用路径里的名字）。")
+    status = args.get("status")
+    item = {"op": action, "path" if action == "add" else "key": key,
+            **({"note": str(args["note"])} if isinstance(args.get("note"), str) else {}),
+            **({"status": str(status)} if action == "set" and isinstance(status, str) and status.strip() else {})}
+    if action == "set" and "note" not in item and "status" not in item:
+        return reply(False, "set 要给 note（用途）或 status（active 可用、readonly 只读、frozen 冻结）。")
+    record = read_job_record(job_path(env.state_dir, request.job_key)) if request.job_key else None
+    notes = [dict(note) for note in (record or {}).get(path_notes.NOTES) or () if isinstance(note, dict)]
+    note = path_notes.apply_edit(state, home, item, len(notes))
+    if record and record.get("key") and note:
+        upsert_job_record(state, str(record["key"]), **{path_notes.NOTES: [*notes, note][-path_notes.PER_TURN * 2:]})
+    ok = note.get("kind") in (path_notes.DONE, path_notes.SAME)
+    return reply(ok, note.get("text") or "没有改动", name=note.get("name") or "", changed=note.get("kind") == path_notes.DONE)
+
+
+TOOLS = {"topics_list": topics_list, "topic_read": topic_read, "repos_list": repos_list, "repos_edit": repos_edit,
+         "workspaces_list": workspaces_list,
          "topic_priority": topic_priority, "topic_stop": topic_stop, "question_answer": question_answer,
          "principle_save": principle_save, "principle_delete": principle_delete, "principles_list": principles_list,
          **project_tools.TOOLS}

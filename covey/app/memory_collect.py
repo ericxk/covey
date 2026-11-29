@@ -41,7 +41,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from covey.app import answer_cards, memory_proof, memory_turn
+from covey.app import answer_cards, memory_proof, memory_turn, path_notes
 from covey.app.card_actions import action_value
 from covey.app.card_lanes import after_ack
 from covey.cards.answer_card import memory_element
@@ -230,10 +230,11 @@ def _lead_lines(runtime, messenger, job, ctx) -> None:
 
 
 def show(ctx, messenger, record, notes, log, lead=None) -> None:
-    """The memory lines of ``notes`` and of the lead's ``lead`` (the record's ``lead_notes`` when None) put on the job's answer
-    cards."""
+    """The memory lines of ``notes`` and of the lead's ``lead`` (the record's ``lead_notes`` when None), then the record's
+    常用路径 lines (``repo_notes``, app/path_notes.py), put on the job's answer cards."""
     lead = record.get("lead_notes") if lead is None else lead
-    shown = [*(notes or ()), *(note for note in lead or () if isinstance(note, dict))]
+    paths = [note for note in record.get(path_notes.NOTES) or () if isinstance(note, dict)]  # 常用路径's (app/path_notes.py).
+    shown = [*(notes or ()), *(note for note in lead or () if isinstance(note, dict)), *paths]
     element = memory_element(shown, str(record.get("topic_id") or ""), str(record.get("job_id") or ""))
     if element is not None and messenger is not None:
         answer_cards.put_memory(ctx.state_dir, ctx.profile, messenger, str(record["key"]), element, log,
@@ -259,7 +260,11 @@ def undo(host, ctx, event) -> bool:
     if found is None:
         return True
     record, entry_id = found
-    notes = take_back(ctx.state_dir, ctx.topic_id, record, entry_id)
+    if path_notes.is_path(entry_id):  # A line of 常用路径: its change taken back, or its hint turned down (不用).
+        from covey.app.path_notes import home_of
+        notes = path_notes.take_back(ctx.state_dir, home_of(ctx), record, entry_id)
+    else:
+        notes = take_back(ctx.state_dir, ctx.topic_id, record, entry_id)
     if notes is not None:  # None: taken back already (a second click), or not this turn's.
         fresh = find_job_record(ctx.state_dir, str(record["key"])) or record
         after_ack(lambda: show(ctx, host.messenger, fresh, fresh.get("memory_notes") or [], host.runtime.log))
@@ -277,6 +282,14 @@ def accept_click(runtime, messenger, ctx, event) -> str:
     if (not record or not entry_id or record.get("topic_id") != raw.get("topic_id")
             or str(record.get("chat_id") or "") != str(event.get("chat_id") or record.get("chat_id") or "")):
         raise ValueError("找不到这条记忆所在的任务")
+    if path_notes.is_path(entry_id):  # 记下 on a light hint of 常用路径.
+        from covey.app.path_notes import home_of
+        if path_notes.adopt(ctx.state_dir, home_of(ctx), record, entry_id) is None:
+            return "memory_accept_done"
+        fresh = find_job_record(ctx.state_dir, str(record["key"])) or record
+        runtime.log(f"repo map hint taken from the answer card job=#{record.get('job_id')}")
+        after_ack(lambda: show(ctx, messenger, fresh, fresh.get("memory_notes") or [], runtime.log))
+        return "memory_accept"
     notes = adopt(ctx.state_dir, record, entry_id)
     if notes is None:
         return "memory_accept_done"  # Accepted or taken back already (a second click).

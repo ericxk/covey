@@ -13,7 +13,8 @@ in it now) is no write of the topic's, and its next turn is told to move the cha
 topic from before the home shows its repositories only once
 one was declared or asked for (``covey repo use``); its inlined rules and reminders it gets all the same. ``settle`` folds a task's
 ``runs/<任务键>/repos.json`` and the repositories its tool calls touched (core/topic_repos.py ``touched``) into
-``topic.json`` when its turn ends, and the repositories it used into the repo map. ``repos_list`` is the Bridge tool's
+``topic.json`` when its turn ends, the ``last_used`` of the ones the repo map lists, and the ones it does not list into the
+observation ledger (core/path_ledger.py: never the map, T994). ``repos_list`` is the Bridge tool's
 answer (docs/configuration.md 主目录与常用路径).
 
 The devices' part sits beside it (COVEY_DEVICES=1, core/device_access.py): ``start_devices`` writes what ``covey
@@ -28,7 +29,7 @@ import os
 import time
 
 from covey.app import home_turn
-from covey.core import device_access, home, repomap, topic_repos
+from covey.core import device_access, home, path_ledger, repomap, topic_repos
 from covey.core.harness import TOOL_LIMIT
 from covey.core.state import read_json
 from covey.core.topics import home_start, topic_file, update_devices, update_repos
@@ -185,7 +186,8 @@ def settle(ctx, job, task_dir, *, later=False):
     """Fold what ``job``'s turn did with repositories into its topic: the ``covey repo use`` requests of its task
     (core/topic_repos.py ``requests``; their rules were printed, so read), the repositories its steps touched (rules
     read or not, a main checkout changed) and those whose rules ``tail`` inlined (read now); a repository written
-    without its rules gets ``rules_miss`` and its rules inlined next turn. Then the repo map takes the ones it used:
+    without its rules gets ``rules_miss`` and its rules inlined next turn. Then the repo map's ``last_used`` of the ones it
+    used, and the observation ledger of those the map does not list (core/path_ledger.py; the map never takes them in here):
     at once, or with ``later`` by the function returned (app/worker.py calls it once the answer is out: the map's file
     lock waits on nothing before it). None when there is nothing to do later."""
     if getattr(ctx, "device", ""):
@@ -303,10 +305,16 @@ def settle(ctx, job, task_dir, *, later=False):
              and repomap.device_path(item.get("path"))[0]]
     # The read worktrees the topic reads in: a turn of it keeps them (core/repomap.py READ_IDLE counts from its last).
     reading = [repo.worktree for repo in listed_now if repo.mode != "write" and topic_repos.is_read_worktree(repo.worktree)]
+    # The repositories the map does not list: into the observation ledger only (core/path_ledger.py), never the map (T994).
+    seen = [{"path": repo.path, "name": repo.name, "kind": "git", "how": repo.mode} for repo in found
+            if os.path.normpath(repo.path) not in listed and not topic_repos.is_read_worktree(repo.worktree)]
+    job_key = topic_repos.job_key_of(job)
 
     def note() -> None:
         for tree in reading:
             repomap.touch_read(tree, now)
+        if seen:
+            path_ledger.observe(ctx.state_dir, seen, topic=topic, job=job_key, now=now)
         if not used:
             return
         try:
@@ -315,7 +323,7 @@ def settle(ctx, job, task_dir, *, later=False):
         except OSError:
             pass
     if later:
-        return note if used or reading else None
+        return note if used or reading or seen else None
     note()
     return None
 

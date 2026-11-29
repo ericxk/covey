@@ -1,0 +1,473 @@
+"""常用路径进记忆 (T994): the owner's explicit words (``covey repo add|set|remove``, the butler's ``repos_edit``) done once the turn
+ends with a receipt and 不对 on the answer card (app/path_notes.py, core/path_memory.py), the light hint of an empty map with 记下 and
+不用, the observation ledger (core/path_ledger.py) instead of a silent write to repos.json, and 整理记忆's items of 待审核 of type path
+(proposals, 采纳 with the 用途 changed, 不要, 撤销) on the web page's 记忆 and the 设置 card's."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from support import make_context, make_job
+from support.git import commit_all, init_git_repo
+from support.records import write_job, write_topic
+from covey.app import butler_tools, memory_collect, memory_tidy, path_notes, repos_turn, web_memory
+from covey.cards import answer_card as cards
+from covey.cards import memory_panel as panel_cards
+from covey.cards import welcome as welcome_cards
+from covey.core import butler_requests, memstore, path_ledger, path_memory, path_probe, repomap, topic_repos
+from covey.core.jobs import find_job_record
+from covey.core.run_dir import run_dir
+
+URL = "https://covey.example.test"
+CHAT, TOPIC, OTHER = "oc_dm", "abcdef1234567890", "fedcba0987654321"
+DAY = 86400.0
+TEMP_ROOTS = path_memory.TEMP_ROOTS
+
+
+def text_of(value) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def make_git(root: Path, readme="") -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    init_git_repo(root)
+    if readme:
+        (root / "README.md").write_text(readme, encoding="utf-8")
+    (root / "a.txt").write_text("x\n", encoding="utf-8")
+    commit_all(root)
+    return root
+
+
+class Base(unittest.TestCase):
+    """A data root, a state directory, a home and a work directory of their own; the temporary roots the tests' directories
+    are under (/dev/shm, or /tmp) not counted as temporary (core/path_memory.py TEMP_ROOTS)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.data, self.state, self.home, self.work = (self.root / name for name in ("data", "state", "home", "work"))
+        for folder in (self.data, self.state, self.home, self.work):
+            folder.mkdir()
+        patcher = mock.patch.dict(os.environ, {**{k: v for k, v in os.environ.items() if not k.startswith(("COVEY_", "LARK_BRIDGE_"))},
+                                               "COVEY_DATA_HOME": str(self.data)}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(path_memory, "TEMP_ROOTS", ())  # The tests' own directories may be under /tmp.
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch("covey.core.web_sync.page_url", return_value=URL)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        topic_repos.cache.clear()
+        memstore._cache.clear()
+        self.logs, self.shown = [], []
+        self.runtime = SimpleNamespace(log=self.logs.append, access=SimpleNamespace(owner_turn=lambda chat, sender: True))
+        self.ctx = make_context(self.root, default_workdir=self.home, workdir=self.home, state_dir=self.state, topic_id=TOPIC)
+        patcher = mock.patch.object(memory_collect.answer_cards, "put_memory",
+                                    lambda state, profile, messenger, key, element, log, **kw: self.shown.append(element))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(memory_collect, "after_ack", lambda work: work())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def empty_map(self):
+        repomap.write(self.state, [])
+
+    def turn(self, message="om_1", job_id=7, *, text="", topic=TOPIC, status="done"):
+        """A turn's job and record, and its run directory (core/run_dir.py) for ``covey repo``'s edits."""
+        job = make_job(job_id=job_id, message_id=message, chat_id=CHAT, topic_id=topic, user_text=text)
+        write_job(self.state, message, job_id=job_id, message_id=message, chat_id=CHAT, topic_id=topic, status=status,
+                  user_text=text, sender_id="ou_owner")
+        directory = run_dir(self.state, message)
+        directory.mkdir(parents=True, exist_ok=True)
+        return job, directory
+
+    def cli(self, directory, *argv):
+        """``covey repo …`` run in the turn whose run directory is ``directory``: (exit status, what it printed)."""
+        import contextlib
+        import io
+        out, err = io.StringIO(), io.StringIO()
+        env = {"COVEY_STATE": str(self.state), "COVEY_HOME": str(self.home), "COVEY_TOPIC": TOPIC, "COVEY_TASK_DIR": str(directory)}
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = repomap.main(list(argv))
+        return code, out.getvalue() + err.getvalue()
+
+    def record(self, message="om_1"):
+        return find_job_record(self.state, message)
+
+    def click(self, entry_id, kind, message="om_1", job_id=7):
+        event = {"event_id": "ev1", "chat_id": CHAT, "message_id": "om_card",
+                 "action_value": {"kind": kind, "topic_id": TOPIC, "job_id": str(job_id), "entry_id": entry_id}}
+        if kind == cards.MEMORY_ACCEPT_KIND:
+            return memory_collect.accept_click(self.runtime, object(), self.ctx, event)
+        host = SimpleNamespace(messenger=object(), runtime=self.runtime)
+        return memory_collect.undo(host, self.ctx, event)
+
+
+class DescribeTests(Base):
+    """core/path_memory.py describe: a directory's 用途 from its own guide, bounded, never a secret, '' when none says it."""
+
+    def test_the_title_after_its_name_then_the_first_sentence_then_a_describing_line_of_the_rules(self):
+        one = self.work / "one"
+        one.mkdir()
+        (one / "README.md").write_text("# one：推荐服务的排序层\n\n别的话。\n", encoding="utf-8")
+        self.assertEqual(path_memory.describe(one), "推荐服务的排序层")
+        two = self.work / "two"
+        two.mkdir()
+        (two / "README.md").write_text('<p align="center"><img src="x.svg"></p>\n\n[![CI](b.svg)](x)\n\n'
+                                       "**一个人，带一支编程 Agent 队伍。** 你在飞书里说一句话。\n", encoding="utf-8")
+        self.assertEqual(path_memory.describe(two), "一个人，带一支编程 Agent 队伍")
+        three = self.work / "three"
+        three.mkdir()
+        (three / "AGENTS.md").write_text("# 合并约定\n\n名词以 docs/glossary.md 为准。\n\n这个仓库是数据清洗脚本。\n", encoding="utf-8")
+        self.assertEqual(path_memory.describe(three), "这个仓库是数据清洗脚本", "规矩文件里只取说它是什么的一句")
+        four = self.work / "four"
+        four.mkdir()
+        (four / "README.md").write_text("password=hunter2-demo\n", encoding="utf-8")
+        self.assertEqual(path_memory.describe(four), "", "像密钥的一行不取")
+        self.assertEqual(path_memory.describe(self.work / "none"), "")
+        five = self.work / "five"
+        five.mkdir()
+        (five / "README.md").write_text("说" * 9000, encoding="utf-8")  # More than GUIDE_BYTES: only its head is read.
+        self.assertLessEqual(len(path_memory.describe(five)), path_probe.NOTE_CHARS)
+
+
+class EligibleTests(Base):
+    """What may be noted or proposed: never the home or a parent of it, /tmp, the data root and the home's run roots, a
+    worktree, a path of the map or under one, one the owner said 不用 to."""
+
+    def test_each_reason(self):
+        home = str(self.home)
+        self.assertEqual(path_memory.eligible(str(self.work / "foo"), home=home), "")
+        self.assertEqual(path_memory.eligible(home, home=home), "home")
+        self.assertEqual(path_memory.eligible(str(self.root), home=home), "home")
+        with mock.patch.object(path_memory, "TEMP_ROOTS", TEMP_ROOTS):
+            self.assertEqual(path_memory.eligible("/tmp/draft/x", home=home), "temp")
+            self.assertEqual(path_memory.eligible("/dev/shm/x/y", home=home), "temp")
+        self.assertEqual(path_memory.eligible(str(self.data / "x"), home=home, skip=(str(self.data),)), "skip")
+        self.assertEqual(path_memory.eligible(str(self.work / "foo"), linked=True), "worktree")
+        self.assertEqual(path_memory.eligible(str(self.data / "worktrees" / "T1-abcdefgh" / "covey")), "worktree")
+        self.assertEqual(path_memory.eligible(str(self.work / "foo" / "src"), listed=[str(self.work / "foo")]), "listed")
+        self.assertEqual(path_memory.eligible(str(self.work / "foo"), ignored=[str(self.work / "foo")]), "ignored")
+        self.assertEqual(path_memory.eligible(str(self.work / "x-data")), "excluded")
+
+
+class LedgerTests(Base):
+    """core/path_ledger.py: a path seen in several topics once each, bounded, the ignored ones never noted."""
+
+    def test_topics_are_kept_once_each_and_the_counts_by_how(self):
+        foo = str(self.work / "foo")
+        for topic, how in ((TOPIC, "read"), (TOPIC, "write"), (OTHER, "mention")):
+            path_ledger.observe(self.state, [{"path": foo, "name": "foo", "kind": "git", "how": how}], topic=topic, job="j", now=10.0)
+        row = path_ledger.read(self.state)["paths"][foo]
+        self.assertEqual((row["topics"], row["reads"], row["writes"], row["mentions"]), ([TOPIC, OTHER], 1, 1, 1))
+        path_ledger.ignore(self.state, foo)
+        self.assertNotIn(foo, path_ledger.read(self.state)["paths"])
+        self.assertEqual(path_ledger.observe(self.state, [{"path": foo, "name": "foo", "how": "read"}], topic=TOPIC), 0)
+
+    def test_old_rows_go_and_the_rows_are_bounded(self):
+        now = 1000 * DAY
+        path_ledger.observe(self.state, [{"path": "/w/old", "how": "read"}], topic=TOPIC, now=now - 61 * DAY)
+        with mock.patch.object(path_ledger, "MAX_PATHS", 3):
+            for index in range(5):
+                path_ledger.observe(self.state, [{"path": f"/w/p{index}", "how": "read"}], topic=TOPIC, now=now + index)
+        self.assertEqual(sorted(path_ledger.read(self.state)["paths"]), ["/w/p2", "/w/p3", "/w/p4"])
+
+
+class SettleTests(Base):
+    """A turn that wrote a git repository the map does not list: the ledger notes it, repos.json never takes it in (T994)."""
+
+    def test_an_unlisted_repository_written_goes_to_the_ledger_not_the_map(self):
+        listed = make_git(self.home / "core")
+        draft = make_git(self.home / "draft")
+        repomap.write(self.state, [repomap.Repo(name="core", path=str(listed))])
+        write_topic(self.state, {"home_start": True, "topic_number": 3}, topic_id=TOPIC)
+        job = make_job(job_id=7, message_id="om_1", chat_id=CHAT, topic_id=TOPIC)
+        job.tool_trace = {"steps": {"0": {"title": "修改文件", "detail": f"{draft}/a.txt", "status": "done"},
+                                    "1": {"title": "读取文件", "detail": f"{listed}/a.txt", "status": "done"}}, "children": {}}
+        ctx = make_context(self.root, default_workdir=self.home, workdir=self.home, state_dir=self.state, topic_id=TOPIC)
+        repos_turn.settle(ctx, job, None)
+        self.assertEqual([repo.name for repo in repomap.read(self.state)], ["core"], "没登记的仓库不进常用路径")
+        self.assertGreater(repomap.read(self.state)[0].last_used, 0, "登记的照样记最近用过")
+        row = path_ledger.read(self.state)["paths"][str(draft)]
+        self.assertEqual((row["topics"], row["writes"], row["last_job"]), ([TOPIC], 1, "om_1"))
+
+    def test_note_used_takes_in_nothing_the_map_does_not_list(self):
+        repomap.write(self.state, [repomap.Repo(name="a", path="/absolute/a")])
+        repomap.note_used(self.state, [topic_repos.TopicRepo(name="a", path="/absolute/a"),
+                                       topic_repos.TopicRepo(name="b", path="/absolute/b", mode="write")], now=5.0)
+        self.assertEqual([(r.name, r.last_used) for r in repomap.read(self.state)], [("a", 5.0)])
+
+
+class ExplicitTests(Base):
+    """``covey repo add|set|remove`` written by the turn, done by the Bridge once it ends, with a receipt and 不对."""
+
+    def test_add_with_a_purpose_is_done_at_the_turns_end_and_wrong_takes_it_back(self):
+        foo = make_git(self.work / "foo", readme="# foo：排序服务\n")
+        (foo / "src").mkdir()
+        self.empty_map()
+        job, directory = self.turn(text=f"记住我项目在 {foo}，做推荐服务的")
+        code, said = self.cli(directory, "add", str(foo / "src"), "做推荐服务的")
+        self.assertEqual(code, 0, said)
+        self.assertIn("已登记", said)
+        self.assertEqual(repomap.read(self.state), [], "命令本身不改常用路径")
+        path_notes.collect(self.runtime, object(), job, self.ctx)
+        [repo] = repomap.read(self.state)
+        self.assertEqual((repo.name, repo.path, repo.note, repo.kind, repo.added_by), ("foo", str(foo), "做推荐服务的", "git", "owner"))
+        [note] = self.record()["repo_notes"]
+        self.assertEqual((note["kind"], note["text"]), (path_notes.DONE, "已记下常用路径：foo（做推荐服务的）"))
+        line = text_of(self.shown[-1])
+        self.assertIn("已记下常用路径：foo（做推荐服务的）", line)
+        self.assertIn('"不对"', line)
+        self.assertIn(f"{URL}/memory/paths?path=foo", line)
+        self.assertIn('"去记忆页"', line)
+        self.assertNotIn("details", line)
+        path_notes.collect(self.runtime, object(), job, self.ctx)  # Once a job.
+        self.assertEqual(len(self.record()["repo_notes"]), 1)
+        self.click(note["entry_id"], cards.MEMORY_WRONG_KIND)
+        self.assertEqual(repomap.read(self.state), [])
+        [after] = self.record()["repo_notes"]
+        self.assertEqual(after["kind"], path_notes.UNDONE)
+        self.assertNotIn('"不对"', text_of(self.shown[-1]))
+
+    def test_without_words_the_purpose_comes_from_its_readme(self):
+        foo = make_git(self.work / "foo", readme="# foo：排序服务\n")
+        self.empty_map()
+        job, directory = self.turn()
+        code, said = self.cli(directory, "add", str(foo))
+        self.assertIn("用途按它的说明写成：排序服务", said)
+        path_notes.collect(self.runtime, object(), job, self.ctx)
+        self.assertEqual(repomap.read(self.state)[0].note, "排序服务")
+
+    def test_set_status_and_purpose_and_remove(self):
+        foo = make_git(self.work / "foo")
+        repomap.write(self.state, [repomap.Repo(name="foo", path=str(foo), note="旧")])
+        job, directory = self.turn()
+        self.assertEqual(self.cli(directory, "set", "foo", "只读")[0], 0)
+        self.assertEqual(self.cli(directory, "set", "foo", "推荐", "服务")[0], 0)
+        path_notes.collect(self.runtime, object(), job, self.ctx)
+        [repo] = repomap.read(self.state)
+        self.assertEqual((repo.status, repo.note), ("readonly", "推荐 服务"))
+        texts = [note["text"] for note in self.record()["repo_notes"]]
+        self.assertEqual(texts, ["已改常用路径：foo（只读）", "已改常用路径：foo（用途：推荐 服务）"])
+        job2, directory2 = self.turn("om_2", 8)
+        self.assertEqual(self.cli(directory2, "remove", "foo")[0], 0)
+        path_notes.collect(self.runtime, object(), job2, self.ctx)
+        self.assertEqual(repomap.read(self.state), [])
+        self.assertEqual(self.record("om_2")["repo_notes"][0]["text"], "已从常用路径去掉：foo（目录没动）")
+
+    def test_the_command_refuses_what_cannot_be_done(self):
+        repomap.write(self.state, [])
+        _, directory = self.turn()
+        self.assertNotEqual(self.cli(directory, "add", "relative/x")[0], 0)
+        code, said = self.cli(directory, "add", str(self.work / "missing"))
+        self.assertIn("目录不存在", said)
+        self.assertNotEqual(self.cli(directory, "set", "nope", "只读")[0], 0)
+        self.assertEqual(topic_repos.edits(directory), [])
+        self.assertEqual(topic_repos.requests(directory), [], "改常用路径的请求不当作 use")
+
+    def test_a_turn_not_the_owners_changes_nothing(self):
+        foo = make_git(self.work / "foo")
+        self.empty_map()
+        job, directory = self.turn()
+        self.cli(directory, "add", str(foo))
+        self.runtime.access.owner_turn = lambda chat, sender: False
+        path_notes.collect(self.runtime, object(), job, self.ctx)
+        self.assertEqual(repomap.read(self.state), [])
+        self.assertTrue(any("not-owner" in line for line in self.logs))
+
+    def test_a_device_not_listed_is_refused_and_never_added(self):
+        self.empty_map()
+        with mock.patch.dict(os.environ, {"COVEY_DEVICES": "1"}):
+            with self.assertRaisesRegex(path_memory.PathError, "不在设备名单里"):
+                path_memory.add(self.state, "gpu9:/data/x")
+        self.assertEqual(repomap.read(self.state), [])
+
+    def test_the_butlers_tool_does_it_at_once_with_its_receipt(self):
+        foo = make_git(self.work / "foo", readme="# foo：排序服务\n")
+        self.empty_map()
+        write_job(self.state, "bk-1", job_id=9, chat_id=CHAT, topic_id="main", status="running")
+        env = SimpleNamespace(state_dir=self.state, topics=SimpleNamespace(harnesses={}, default=""))
+        call = lambda args: butler_tools.TOOLS["repos_edit"](env, butler_requests.Request("r1", "repos_edit", args, "bk-1", 1.0))
+        answer = call({"action": "add", "path": str(foo)})
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual(answer["text"], "已记下常用路径：foo（排序服务）")
+        self.assertEqual(call({"action": "set", "name": "foo", "status": "frozen"})["text"], "已改常用路径：foo（已冻结）")
+        self.assertFalse(call({"action": "set", "name": "foo"})["ok"])
+        self.assertFalse(call({"action": "remove", "name": "nope"})["ok"])
+        self.assertEqual([note["kind"] for note in find_job_record(self.state, "bk-1")["repo_notes"]],
+                         [path_notes.DONE, path_notes.DONE, path_notes.FAILED])
+        self.assertEqual(repomap.read(self.state)[0].status, "frozen")
+
+
+class HintTests(Base):
+    """The light hint of an empty map: one line with 记下 and 不用 for the first project named or worked in, at most twice in all."""
+
+    def test_a_named_project_gets_one_hint_and_take_writes_it_with_its_purpose(self):
+        foo = make_git(self.work / "foo", readme="# foo：推荐服务的排序层\n")
+        self.empty_map()
+        job, _ = self.turn(text=f"看看 {foo}/a.txt 是怎么回事")
+        path_notes.collect(self.runtime, object(), job, self.ctx)
+        [note] = self.record()["repo_notes"]
+        self.assertEqual((note["kind"], note["text"]), (path_notes.HINT, "发现新仓库 foo，要记进记忆里的常用路径吗？"))
+        line = text_of(self.shown[-1])
+        self.assertEqual((line.count('"记下"'), line.count('"不用"')), (1, 1))
+        self.assertIn(cards.MEMORY_ACCEPT_KIND, line)
+        self.assertEqual(path_ledger.read(self.state)["paths"][str(foo)]["mentions"], 1, "提到的也记进账本")
+        self.assertEqual(self.click(note["entry_id"], cards.MEMORY_ACCEPT_KIND), "memory_accept")
+        [repo] = repomap.read(self.state)
+        self.assertEqual((repo.name, repo.note), ("foo", "推荐服务的排序层"))
+        [after] = self.record()["repo_notes"]
+        self.assertEqual((after["kind"], after["text"]), (path_notes.DONE, "已记下常用路径：foo（推荐服务的排序层）"))
+        self.assertIn('"不对"', text_of(self.shown[-1]))
+        self.assertEqual(self.click(note["entry_id"], cards.MEMORY_ACCEPT_KIND), "memory_accept_done")
+
+    def test_skip_puts_the_path_on_the_ignored_list_and_the_hints_stop_at_two(self):
+        paths = [make_git(self.work / name) for name in ("p1", "p2", "p3")]
+        self.empty_map()
+        job, _ = self.turn(text=f"在 {paths[0]} 里改")
+        path_notes.collect(self.runtime, object(), job, self.ctx)
+        [note] = self.record()["repo_notes"]
+        self.click(note["entry_id"], cards.MEMORY_WRONG_KIND)
+        self.assertEqual(self.record()["repo_notes"][0]["kind"], path_notes.IGNORED)
+        self.assertIn(str(paths[0]), path_ledger.ignored(self.state))
+        job, _ = self.turn("om_2", 8, text=f"还是 {paths[0]}")
+        path_notes.collect(self.runtime, object(), job, self.ctx)
+        self.assertEqual(self.record("om_2").get("repo_notes", []), [], "说过不用的不再提")
+        for index, (message, where) in enumerate((("om_3", paths[1]), ("om_4", paths[2]))):
+            job, _ = self.turn(message, 9 + index, text=f"看 {where}")
+            path_notes.collect(self.runtime, object(), job, self.ctx)
+        self.assertEqual([len(self.record(m).get("repo_notes", [])) for m in ("om_3", "om_4")], [1, 0], "一共最多提两次")
+        self.assertNotIn("repo_collected", self.record("om_4"), "没话可说的一轮不再写任务记录")
+
+    def test_no_hint_once_the_map_has_a_path_nor_for_the_home_tmp_or_a_worktree(self):
+        foo = make_git(self.work / "foo")
+        tree = self.work / "tree"
+        tree.mkdir()
+        (tree / ".git").write_text(f"gitdir: {foo}/.git/worktrees/tree\n", encoding="utf-8")  # A linked worktree of foo.
+        job, _ = self.turn(text=f"看 {self.home} 和 /tmp/x 和 {foo}")
+        repomap.write(self.state, [repomap.Repo(name="core", path=str(self.work / "core"))])
+        path_notes.collect(self.runtime, object(), job, self.ctx)
+        self.assertEqual(self.record().get("repo_notes", []), [])
+        self.empty_map()
+        job, _ = self.turn("om_2", 8, text=f"看 {self.home} 和 /tmp/x 和 {tree}")
+        path_notes.collect(self.runtime, object(), job, self.ctx)
+        self.assertEqual(self.record("om_2").get("repo_notes", []), [], "主目录、/tmp、worktree 都不提")
+
+
+class TidyTests(Base):
+    """整理记忆's part (core/path_memory.py proposals): 待审核 items of type path, decided on the page or the 设置 card."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = time.time()
+
+    def ledger(self, where, topics):
+        for topic in topics:
+            path_ledger.observe(self.state, [{"path": str(where), "name": where.name, "kind": "git", "how": "read"}],
+                                topic=topic, job="j", now=self.now)
+
+    def test_two_topics_propose_a_path_one_topic_does_not(self):
+        foo, bar = make_git(self.work / "foo", readme="# foo：推荐服务\n"), make_git(self.work / "bar")
+        self.empty_map()
+        self.ledger(foo, (TOPIC, OTHER))
+        self.ledger(bar, (TOPIC,))
+        items = path_memory.proposals(self.state, str(self.home), now=self.now)
+        self.assertEqual([(i["suggest"]["path"]["op"], i["suggest"]["path"]["path"], i["suggest"]["path"]["note"]) for i in items],
+                         [("add", str(foo), "推荐服务")])
+        self.assertEqual(items[0]["suggest"]["path"]["topics"], 2)
+        path_ledger.observe(self.state, [{"path": str(bar), "name": "bar", "how": "write"}], topic=TOPIC, now=self.now)
+        self.assertEqual(len(path_memory.proposals(self.state, str(self.home), now=self.now)), 2, "写过一次的也提")
+
+    def test_an_empty_purpose_and_a_gone_or_idle_entry_are_proposed_and_a_devices_never(self):
+        foo, idle = make_git(self.work / "foo", readme="# foo：推荐服务\n"), make_git(self.work / "idle", readme="# idle：x\n")
+        repomap.write(self.state, [
+            repomap.Repo(name="foo", path=str(foo)), repomap.Repo(name="gone", path=str(self.work / "gone")),
+            repomap.Repo(name="idle", path=str(idle), note="有", last_used=self.now - 61 * DAY),
+            repomap.Repo(name="fresh", path=str(idle), note="有", extra={"added_at": self.now - DAY}),
+            repomap.Repo(name="dev", path="gpu1:/data/x", device="gpu1")])
+        found = {(i["suggest"]["path"]["op"], i["suggest"]["path"]["name"], i["suggest"]["path"].get("reason", "")) for i in
+                 path_memory.proposals(self.state, str(self.home), now=self.now)}
+        self.assertEqual(found, {("note", "foo", ""), ("remove", "gone", "missing"), ("remove", "idle", "idle")})
+
+    def test_the_daily_tidy_puts_them_in_review_once(self):
+        foo = make_git(self.work / "foo")
+        self.empty_map()
+        self.ledger(foo, (TOPIC, OTHER))
+        ctx = make_context(self.root, default_workdir=self.home, workdir=self.home, state_dir=self.state)
+        with mock.patch.dict(os.environ, {"COVEY_MEMORY": "1"}):
+            run = memory_tidy.MemoryTidy(SimpleNamespace(log=self.logs.append)).run(ctx, None, "2026-11-29", now=self.now)
+            self.assertEqual(run.get("paths"), 1)
+            memory_tidy.MemoryTidy(SimpleNamespace(log=self.logs.append)).run(ctx, None, "2026-11-30", now=self.now + DAY)
+        [item] = memstore.review_items(self.state)
+        self.assertEqual((item["type"], item["title"]), ("path", "常用路径建议：foo"))
+        self.assertEqual(repomap.read(self.state), [], "只进待审核，不自己改常用路径")
+
+    def put(self, items):
+        return [key for key, _ in memstore.review_put_many(self.state, items)]
+
+    def test_accept_with_the_purpose_changed_undo_and_reject(self):
+        foo = make_git(self.work / "foo", readme="# foo：推荐服务\n")
+        self.empty_map()
+        self.ledger(foo, (TOPIC, OTHER))
+        [key] = self.put(path_memory.proposals(self.state, str(self.home), now=self.now))
+        center = web_memory.Center(self.state).build(now=self.now)
+        [view] = center["memory:global"]["review"]
+        self.assertEqual(view["path"], {"op": "add", "name": "foo", "path": str(foo), "kind": "git", "note": "推荐服务", "topics": 2})
+        self.assertEqual(center["memory:index"]["counts"]["pending"], 1, "待审核角标算上路径建议")
+        done = web_memory.edit_v43(self.state, {"action": "accept", "keys": [key], "text": "排序层"}, token="w-op1")
+        self.assertEqual((done["message"], done["undo_token"]), ("已采纳：已记下常用路径：foo（排序层）", "w-op1"))
+        self.assertEqual([(r.name, r.note) for r in repomap.read(self.state)], [("foo", "排序层")])
+        back = web_memory.edit_v43(self.state, {"action": "undo", "undo_token": "w-op1"})
+        self.assertIn("回到待审核", back["message"])
+        self.assertEqual(repomap.read(self.state), [])
+        self.assertEqual(memstore.review_items(self.state)[0]["key"], key)
+        web_memory.edit_v43(self.state, {"action": "reject", "keys": [key]}, token="w-op2")
+        self.assertIn(str(foo), path_ledger.ignored(self.state))
+        self.assertEqual(self.put(path_memory.proposals(self.state, str(self.home), now=self.now)), [], "不要了的不再提")
+
+    def test_accept_of_a_removal_and_of_a_purpose_and_the_card_words(self):
+        foo = make_git(self.work / "foo", readme="# foo：推荐服务\n")
+        repomap.write(self.state, [repomap.Repo(name="foo", path=str(foo)), repomap.Repo(name="gone", path=str(self.work / "gone"))])
+        keys = self.put(path_memory.proposals(self.state, str(self.home), now=self.now))
+        views = {view["path"]["op"]: view for view in web_memory.overview(self.state, now=self.now)["review"]}
+        self.assertEqual(panel_cards.review_words(views["remove"]), panel_cards.PATH_GONE)
+        self.assertTrue(panel_cards.review_words(views["note"]).startswith(panel_cards.PATH_WORDS["note"]))
+        for key in keys:
+            web_memory.review_decide(self.state, [key], "accept", who="owner", token="t-" + key[-6:])
+        self.assertEqual([(r.name, r.note) for r in repomap.read(self.state)], [("foo", "推荐服务")])
+
+    def test_an_accept_the_map_moved_past_stays_open_and_says_why(self):
+        self.empty_map()
+        [key] = self.put([path_memory._item("note", "foo", "/w/foo", note="x", now=self.now)])
+        with self.assertRaisesRegex(ValueError, "没有 /w/foo"):
+            web_memory.edit_v43(self.state, {"action": "accept", "keys": [key]}, token="w-op3")
+        self.assertEqual(memstore.review_items(self.state)[0]["state"], "open")
+
+
+class CardWordsTests(Base):
+    def test_the_welcome_card_names_the_memory_pages_paths_and_devices(self):
+        self.assertIn("「记忆」页的「路径与设备」", welcome_cards.BARE_WORKSPACE)
+        self.assertIn("把项目路径直接发给我", welcome_cards.BARE_WORKSPACE)
+
+    def test_the_lines_without_the_page_have_no_link_and_the_grey_ones_no_buttons(self):
+        with mock.patch("covey.core.web_sync.page_url", return_value=""):
+            done = text_of(cards.memory_element([{"kind": path_notes.DONE, "entry_id": "path:0", "text": "已记下常用路径：foo", "name": "foo"}],
+                                                TOPIC, 7))
+        self.assertNotIn("去记忆页", done)
+        self.assertIn('"不对"', done)
+        for kind in (path_notes.FAILED, path_notes.UNDONE, path_notes.IGNORED):
+            line = text_of(cards.memory_element([{"kind": kind, "entry_id": "path:0", "text": "x"}], TOPIC, 7))
+            self.assertNotIn('"button"', line, kind)
+
+
+if __name__ == "__main__":
+    unittest.main()

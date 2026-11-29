@@ -1838,8 +1838,9 @@ export const MEMORY_STATUS = ['active', 'pending', 'done', 'archived', 'void'] a
 export type MemoryStatus = (typeof MEMORY_STATUS)[number];
 export const MEMORY_BY = ['owner', 'lead', 'butler', 'learn', 'import', 'bridge', 'web'] as const;
 export type MemoryBy = (typeof MEMORY_BY)[number];
-/** 待审核的类型：learn（推断全局、放行类）、conflict（回滚冲突）、migrate（旧版迁移）；旧 Covey 留下的别的类型按已过期算、不再推 */
-export const MEMORY_REVIEW_TYPES = ['learn', 'conflict', 'migrate'] as const;
+/** 待审核的类型：learn（推断全局、放行类）、conflict（回滚冲突）、migrate（旧版迁移）、path（整理记忆给常用路径的建议，T994）；
+ *  旧 Covey 留下的别的类型按已过期算、不再推 */
+export const MEMORY_REVIEW_TYPES = ['learn', 'conflict', 'migrate', 'path'] as const;
 export type MemoryReviewType = (typeof MEMORY_REVIEW_TYPES)[number];
 
 export interface MemoryEntryOrigin {
@@ -1889,6 +1890,15 @@ export interface MemoryReviewItem {
   items?: MemoryEntry[];    // 推断全局：先在原处照做的那一条；迁移项：带过来的那一条
   flags?: ('vague' | 'dynamic' | 'repeat' | 'old_repo')[];
   created_at: number;
+  /** type 是 path 时（T994）：要对哪个常用路径做什么；旧 Covey 不推 */
+  path?: MemoryReviewPath;
+}
+/** 整理记忆给常用路径的一条建议：add 记进常用路径（几个话题用过、或写过它），note 补用途描述，remove 失效（missing）或久未用（idle）
+ *  的去掉。note 是建议写成的用途（add、note），采纳前能改（accept 带 text） */
+export interface MemoryReviewPath {
+  op: 'add' | 'note' | 'remove';
+  name: string; path: string; kind: 'git' | 'dir'; note: string;
+  device?: string; topics?: number; reason?: 'missing' | 'idle';
 }
 export interface MemoryLogItem {
   at: number; who: string; action: string; refs: string[]; title: string;

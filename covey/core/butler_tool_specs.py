@@ -185,6 +185,17 @@ TOOLS = (
     {"name": "repos_list",
      "description": "列出常用路径：名字、状态（可写/只读/冻结）、用途、路径、最近用它的话题。开话题要写 repos 前用它。",
      "input_schema": {"type": "object", "properties": {}}},
+    # T994: the owner's word to the butler about a path of the map, done at once (app/path_notes.py repos_edit).
+    {"name": "repos_edit",
+     "description": "主人明说要记住、改用途、改状态或去掉一个常用路径时用（“记住我项目在 /a/b/foo，做推荐服务的”“把 foo 改成只读”），"
+                    "当场改，回执写进回复。没写用途时按它的 README、AGENTS.md 开头补一句；设备上的路径要那台设备已在设备名单里，"
+                    "设备本身的可写只读不在这里改。",
+     "input_schema": {"type": "object", "required": ["action"], "properties": {
+         "action": {"type": "string", "enum": ["add", "set", "remove"], "description": "add 记下，set 改用途或状态，remove 去掉（目录不动）"},
+         "path": {"type": "string", "description": "add 时是目录的绝对路径（设备上的写 别名:/绝对路径）"},
+         "name": {"type": "string", "description": "set、remove 时是常用路径里的名字（repos_list 看）"},
+         "note": {"type": "string", "description": "可选，一句话用途"},
+         "status": {"type": "string", "enum": ["active", "readonly", "frozen"], "description": "set 时可选：可用、只读、冻结"}}}},
     {"name": "topic_start",
      "description": "为一件新的事开一个话题去做" + START_OWN +
                     "话题挂在主人这条提问下面；和已有话题是同一件事时不要新开，用 topic_send。"
@@ -631,7 +642,7 @@ def lead_tools(environ=None) -> tuple:
 # loads the others up front first and lists these by name once the room is taken: they work the same, the model reads
 # one's schema when it calls it. Its budget is the skills' too, and over it agy drops the largest tool whole, which was
 # topic_start (T750: the butler forked a finished topic in its place).
-SECONDARY = frozenset({"topic_priority", "topic_stop", "settings_panel", "topics_switch", "repos_list",
+SECONDARY = frozenset({"topic_priority", "topic_stop", "settings_panel", "topics_switch", "repos_list", "repos_edit",
                        *(tool["name"] for tool in SCHEDULE_TOOLS),  # 周期任务 are set now and then.
                        "project_memory_revise",  # T852: a lead revises a line now and then; agy reads its schema when it calls it.
                        *(tool["name"] for tool in MEMORY_TOOLS + HISTORY_TOOLS), TIDY_TOOL["name"]})

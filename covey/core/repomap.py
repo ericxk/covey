@@ -13,7 +13,7 @@ Reading a ``worktree`` repository is in a detached worktree of its latest main b
 main checkout, which may be many commits behind.
 Read without ``LOCK`` (rule 2); written whole under its own file lock. ``repos.md`` is the map as a Harness reads it:
 in a home Covey made it is ``<home>/repos.md``, else ``<state>/repos.md`` (a taken-over home gets no file). ``main`` is
-bin/covey_repo.py (``list``, ``use``, ``status``, ``prune-plan``): a task finds its context in ``COVEY_STATE``,
+bin/covey_repo.py (``list``, ``use``, ``status``, ``add``, ``set``, ``remove``, ``prune-plan``): a task finds its context in ``COVEY_STATE``,
 ``COVEY_HOME``, ``COVEY_TOPIC`` and its run directory (``COVEY_TASK_DIR``), and writes only that run directory's
 ``repos.json`` (core/topic_repos.py), which the Bridge folds into the topic when the turn ends
 (docs/configuration.md 主目录与常用路径).
@@ -63,6 +63,9 @@ READ_IDLE = 24 * 3600  # A read worktree no turn used this long is removed, when
 READ_USED = ".used"
 READ_SPARES = 3  # A read worktree with changes is never read again: the next of ``<12 位>``, ``<12 位>-2``, ``<12 位>-3`` is.
 STATUS_WORDS = {"active": "可用", "readonly": "只读", "frozen": "已冻结"}
+# What the owner may call a status (``covey repo set``, the butler's repos_edit, core/path_memory.py edit).
+STATUS_INPUT = {"active": "active", "可用": "active", "可写": "active", "readonly": "readonly", "只读": "readonly",
+                "frozen": "frozen", "冻结": "frozen", "已冻结": "frozen"}
 KIND_WORDS = {"git": "仓库", "dir": "目录"}
 ACCESS_WORDS = {"write": "可写", "read": "只读"}
 
@@ -146,6 +149,12 @@ def _repos(data) -> list[Repo]:
         except TypeError:
             continue
     return found
+
+
+def from_json(item) -> Repo | None:
+    """One ``repos.json`` entry (``to_json``'s) as a Repo, read as ``read`` reads it; None for one it passes over."""
+    found = _repos({"repos": [item]})
+    return found[0] if found else None
 
 
 def exclude(state_dir) -> tuple:
@@ -373,29 +382,18 @@ def migrate_v1(state_dir, workdir) -> str:
 
 
 def note_used(state_dir, used, *, now=None) -> None:
-    """Take the repositories a turn used (TopicRepos) into the map: ``last_used`` of those listed, and the ones it wrote
-    that the map does not list (``added_by`` touched); one it only read the map does not take in. Nothing before the map is
-    there."""
+    """``last_used`` of the repositories a turn used (TopicRepo) that the map lists. One it does not list is never taken in
+    here, written or not (T994: a draft or a fixture a topic wrote is not the owner's): app/repos_turn.py notes it in the
+    observation ledger (core/path_ledger.py), and it enters the map only when the owner says so (core/path_memory.py).
+    Nothing before the map is there."""
     now = time.time() if now is None else now
     used = list(used)
     if not used or not path(state_dir).exists():
-        return  # Before the map is made (migrate_v1): a map of the touched ones alone would stop it being made.
+        return  # Before the map is made (migrate_v1).
+    wanted = {os.path.normpath(item.path) for item in used}
 
     def change(repos):
-        listed = {os.path.normpath(repo.path): index for index, repo in enumerate(repos)}
-        names = {repo.name for repo in repos}
-        for item in used:
-            index = listed.get(os.path.normpath(item.path))
-            if index is not None:
-                repos[index] = replace(repos[index], last_used=now)
-                continue
-            if item.mode != "write":
-                continue  # Only read (a draft, a fixture, something looked at): not the map's.
-            name = item.name if item.name not in names else f"{item.name}-{len(repos)}"
-            repos.append(Repo(name=name, path=item.path, added_by="touched", last_used=now))
-            listed[os.path.normpath(item.path)] = len(repos) - 1
-            names.add(name)
-        return repos
+        return [replace(repo, last_used=now) if os.path.normpath(repo.path) in wanted else repo for repo in repos]
 
     try:
         update(state_dir, change)
@@ -878,6 +876,63 @@ def _show_use(out) -> str:
     return "\n".join(lines)
 
 
+EDIT_LATER = "一轮结束时 Covey 核对这是主人这一轮的要求后记进常用路径，答案卡底部会有一行回执，主人点「不对」就撤销。"
+
+
+def asked_edit(context, op, key, words, *, now=None) -> dict:
+    """``covey repo add <路径> [用途]``, ``set <名字> <用途|可用|只读|冻结>``, ``remove <名字>``: what the owner asked of the map,
+    checked now (an absolute directory that is there, or ``<别名>:/abs``; a name the map lists) and written to the task's own
+    ``repos.json`` ``edits`` (core/topic_repos.py add_edit); the Bridge changes the map once the turn ends
+    (app/path_notes.py, core/path_memory.py); what a path is is core/path_probe.py's look. {op, text, …}; RepoError says why not."""
+    from covey.core import path_probe
+    state = context["state"]
+    task_dir = topic_repos.task_dir_of(state) if state else None
+    if task_dir is None or not task_dir.is_dir():
+        raise RepoError("这个命令要在 Covey 的话题里跑（主人在网页「记忆」页的「路径与设备」里也能改）。", code=2)
+    now = time.time() if now is None else now
+    repos = read(state)
+    text = " ".join(" ".join(words).split())
+    if op == "add":
+        key = str(key or "").strip()
+        alias, _ = device_path(key)
+        if not alias:
+            if not key.startswith("/"):
+                raise RepoError("要写目录的绝对路径，例如 /home/me/project。", code=2)
+            project = path_probe.project_of(key)
+            there = project is not None or path_probe.exists(key)
+            if there is None:
+                raise RepoError("目录几秒内没有答复，过一会儿再试。")
+            if not there:
+                raise RepoError(f"目录不存在：{key}")
+            if project is not None and project["linked"]:
+                raise RepoError("这是另一个仓库的 worktree：记它的主仓库就行。", code=2)
+            target = project["path"] if project is not None else os.path.normpath(key)
+        else:
+            target = key
+        item = {"at": now, "op": "add", "path": target, **({"note": text} if text else {})}
+        listed = find(repos, target)
+        guide = "" if text or alias else path_probe.describe(target)
+        if listed is not None and not text:
+            said = f"{target} 已在常用路径里（{listed.name}）；要改用途用 covey repo set {listed.name} <用途>。"
+            return {"op": "add", "path": target, "text": said, "listed": listed.name}
+        said = (f"已登记：把 {target} 记进常用路径" + (f"（用途：{text}）" if text else f"（用途按它的说明写成：{guide}）" if guide else "")
+                + "。" + EDIT_LATER)
+    else:
+        found = find(repos, key)
+        if found is None:
+            raise RepoError(f"常用路径里没有 {key}（covey repo list 看有哪些）。", code=2)
+        if op == "set":
+            status = STATUS_INPUT.get(text)
+            item = {"at": now, "op": "set", "key": found.name, **({"status": status} if status else {"note": text})}
+            what = f"状态改成{STATUS_WORDS[status]}" if status else f"用途改成：{text}"
+            said = f"已登记：{found.name} 的{what}。" + EDIT_LATER
+        else:
+            item = {"at": now, "op": "remove", "key": found.name}
+            said = f"已登记：把 {found.name} 从常用路径去掉（目录不动）。" + EDIT_LATER
+    topic_repos.add_edit(task_dir, item)
+    return {**item, "text": said}
+
+
 def read_words(item) -> str:
     """``origin/main 的提交 5994b3c2，提交于 2026-11-27 18:20`` of a read worktree (``use``'s output or a topic's entry)."""
     ref, _, short = str(item.get("base") or "").partition("@")
@@ -1010,6 +1065,14 @@ def main(argv=None) -> int:
     use_parser.add_argument("repo")
     use_parser.add_argument("--write", action="store_true", help="要改：建或复用本话题的 worktree")
     sub.add_parser("status", help="本话题用到的仓库")
+    add_parser = sub.add_parser("add", help="主人要记住的路径：一轮结束时记进常用路径")
+    add_parser.add_argument("path")
+    add_parser.add_argument("note", nargs="*")
+    set_parser = sub.add_parser("set", help="主人要改的用途或状态（可用、只读、冻结）")
+    set_parser.add_argument("repo")
+    set_parser.add_argument("value", nargs="+")
+    remove_parser = sub.add_parser("remove", help="主人要去掉的常用路径（目录不动）")
+    remove_parser.add_argument("repo")
     prune = sub.add_parser("prune-plan", help="只读：列出可以清理的 worktree")
     prune.add_argument("--legacy", default="", help="另看这个目录下的旧 worktree")
     args, rest = parser.parse_known_args(argv)
@@ -1042,6 +1105,16 @@ def main(argv=None) -> int:
     if args.action == "status":
         rows = status(context)
         print(json.dumps(rows, ensure_ascii=False) if args.json else _show_status(rows))
+        return 0
+    if args.action in ("add", "set", "remove"):
+        try:
+            out = asked_edit(context, args.action, args.path if args.action == "add" else args.repo,
+                             list(getattr(args, "note", None) or getattr(args, "value", None) or ()))
+        except RepoError as exc:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False) if args.json else str(exc),
+                  file=sys.stdout if args.json else sys.stderr)
+            return exc.code
+        print(json.dumps(out, ensure_ascii=False) if args.json else out["text"])
         return 0
     rows = prune_plan(args.legacy)
     print(json.dumps(rows, ensure_ascii=False) if args.json else _show_prune(rows))

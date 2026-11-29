@@ -81,7 +81,8 @@ BACKUP_FILES = {"workspace-config.json", "session_index.jsonl", "bot-identity.js
                 "principles.json", "main-thread.json", "owner-chat.json", "migrations.json",
                 "pinned-overview.json", "pinned-topics.json", "board-priority.json", "topic-seen.json", "digest.json",
                 "welcome.json", "memory-candidates.json", "top-notices.json", "memory-usage.json", "memory-tidy.json",
-                "memory-harvest.json", "repos.json", "home.json"}
+                "memory-harvest.json", "repos.json", "home.json",
+                "path-observations.json"}
 
 
 # Folders under a backed-up directory that a backup leaves out, by the directory: a project's library/ holds copies of

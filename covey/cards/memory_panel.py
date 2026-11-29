@@ -85,6 +85,13 @@ REVIEW_WORDS = {
     ("conflict", ""): "和已有的一条说法不同 · 采纳换成新的说法，不要就留原来的",
 }
 REVIEW_OTHER = "采纳后生效，不要就保持原样"
+# 整理记忆's word about a path of 常用路径 (type path, core/path_memory.py proposals), by what it proposes and, to put one out, why.
+PATH_WORDS = {
+    "add": "常用路径建议 · 好几个话题用过它；采纳就记进常用路径，不要就以后不再提",
+    "note": "补用途描述 · 按它的说明文件写了一句；采纳就写成它的用途，不要就保持原样",
+    "remove": "失效或久未用路径 · 采纳就从常用路径去掉（目录不动），不要就留着",
+}
+PATH_GONE = "失效路径 · 目录已经不在了；采纳就从常用路径去掉，不要就留着"
 
 
 def review_words(row) -> str:
@@ -94,6 +101,12 @@ def review_words(row) -> str:
     kind = str(row.get("type") or "")
     suggest = row.get("suggest") if isinstance(row.get("suggest"), dict) else {}
     scope = str(suggest.get("scope") or "")
+    if kind == "path":
+        found = row.get("path") if isinstance(row.get("path"), dict) else {}
+        if found.get("op") == "remove" and found.get("reason") == "missing":
+            return PATH_GONE
+        words = PATH_WORDS.get(str(found.get("op") or ""), REVIEW_OTHER)
+        return words + (f"（用途：{found['note']}）" if found.get("op") in ("add", "note") and found.get("note") else "")
     if kind == "learn" and suggest.get("grant"):
         return GRANT_WORDS
     if kind == "learn" and row.get("items"):

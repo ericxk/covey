@@ -33,7 +33,9 @@ RULES = ("主目录的规矩：\n"
          "- 不要在主目录根递归搜索（rg、grep -r、find、ls -R、du），先查常用路径，只搜具体的仓库或子目录。\n"
          "- 进一个仓库干活之前先读它的 AGENTS.md 或 CLAUDE.md，照它的规矩做。\n"
          "- 要改仓库：covey repo use <仓库> --write，在它打印的目录里改（按话题建 worktree，不动仓库的主检出；"
-         "常用路径里写着原地改的除外）。只读：covey repo use <仓库>；本话题用到的：covey repo status。")
+         "常用路径里写着原地改的除外）。只读：covey repo use <仓库>；本话题用到的：covey repo status。\n"
+         "- 主人明说要记住、改用途或状态、去掉一个常用路径时：covey repo add <路径> [用途]、"
+         "covey repo set <名字> <用途|可用|只读|冻结>、covey repo remove <名字>（一轮结束后生效，不用另写进记忆）。")
 # The home block of a topic that keeps off this machine's files (``local``), after its outputs directory's line.
 EXTERNAL = ("本话题不用本机的仓库和工作区：只用任务给的材料和外部来源；主人没要求时，不翻本地仓库，也不把结论往本地项目上引。\n"
             "主人点名要看本地代码时，先 covey repo use <仓库>（不知道名字用 covey repo list），按它打印的目录和规范读。\n"

@@ -12,6 +12,7 @@ import type {
   MemoryLogItem,
   MemoryProjectData,
   MemoryReviewItem,
+  MemoryReviewPath,
   MemoryTopicsData,
   SnapshotProject,
 } from '@shared/api.interface';
@@ -23,10 +24,10 @@ import { opWords } from './opWords';
 import { PathsDevices } from './PathsDevices';
 import * as PD from './pathsDevices';
 import {
-  KIND_WORD,
-  acceptOp, addOp, buildGroups, charCount, decisionHit, defaultOpen, draftProblem, editOp, groupLine, keepOp, keysToLoad, limitsOf, locate, logLine, mmdd,
-  moveOp, overLine, parseLink, poolOf, projectKeyOf, rejectOp, restoreOp, reviewLine, reviewSplit, rowTags, searchMemory, titleShown, todoPending, undoOp,
-  updatedOf, voidOp,
+  DECISIONS_SHOWN, KIND_WORD, PATH_LABEL,
+  acceptOp, acceptPathOp, addOp, buildGroups, charCount, decisionHit, defaultOpen, draftProblem, editOp, groupLine, keepOp, keysToLoad, limitsOf, locate, logLine, mmdd,
+  moveOp, overLine, parseLink, pathFacts, pathNoteEditable, pathOf, poolOf, projectKeyOf, rejectOp, restoreOp, reviewLine, reviewSplit, rowTags, searchMemory,
+  splitHits, titleShown, todoPending, undoOp, updatedOf, voidOp,
   type Located, type MemGroup, type MemSection, type Place, type Pool, type ReviewGroup, type SearchHit,
 } from './memoryCenter';
 import './memorycenter.css';
@@ -286,7 +287,45 @@ const GroupBox: React.FC<{
 };
 
 /* ---------- 待审核 ---------- */
+/** 整理记忆给常用路径的一条建议（T994）：哪一种、名字、路径、类型 · 在哪 · 几个话题用过，建议的用途（记进来、补用途两种能先改），
+ *  「采纳」「不要」；采纳后的页面提示里能撤销 */
+const PathReviewCard: React.FC<{ r: MemoryReviewItem; p: MemoryReviewPath; ctx: Ctx }> = ({ r, p, ctx }) => {
+  const rc: Receipt | undefined = ctx.receipts[r.key];
+  const busy: boolean = rc?.phase === 'sending';
+  const [note, setNote] = useState<string>(p.note ?? '');
+  const editable: boolean = pathNoteEditable(p);
+  return (
+    <li className="mc-rv" data-testid="memory-review-path">
+      <div className="mc-t1">
+        <span className="mc-off short">{PATH_LABEL[p.op]}</span>
+        <span className="mc-title wrap">{p.name}</span>
+      </div>
+      <div className="mc-meta wrap">{reviewLine(r)}</div>
+      <p className="mc-text mono wrap">{p.path}</p>
+      <span className="mc-sub">{pathFacts(p)}</span>
+      {editable ? (
+        <label className="mc-field">
+          <input value={note} maxLength={220} placeholder="一句话用途（可不写）" aria-label="用途" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setNote(e.target.value)} />
+          <Counter n={charCount(note.trim())} max={200} />
+        </label>
+      ) : p.note ? <p className="mc-sub">用途：{p.note}</p> : null}
+      <div className="mc-rv-acts">
+        <button type="button" className="mc-btn pri" disabled={busy || charCount(note.trim()) > 200} onClick={() => void ctx.run(r.key, acceptPathOp(r, editable ? note : ''), '已采纳')}>采纳</button>
+        <button type="button" className="mc-btn" disabled={busy} onClick={() => void ctx.run(r.key, rejectOp(r), '已不要')}>不要</button>
+        <Link className="mc-link" to={PD.pathHref(p.name)}>去路径与设备</Link>
+      </div>
+      <ReceiptLine r={rc} />
+    </li>
+  );
+};
+
 const ReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx }> = ({ r, ctx }) => {
+  const p: MemoryReviewPath | null = pathOf(r);
+  if (p) return <PathReviewCard r={r} p={p} ctx={ctx} />;
+  return <PlainReviewCard r={r} ctx={ctx} />;
+};
+
+const PlainReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx }> = ({ r, ctx }) => {
   const rc: Receipt | undefined = ctx.receipts[r.key];
   const busy: boolean = rc?.phase === 'sending';
   const left: MemoryEntry | undefined = r.conflict_with ? ctx.pool.entries.find((e: MemoryEntry) => e.key === r.conflict_with) : undefined;
@@ -491,6 +530,18 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean }> = ({ 
   const repos = PD.reposOf(useSettings().data?.data);
   const pathHits: PD.PathHit[] = useMemo(() => (q ? PD.searchPaths(repos, q) : []), [repos, q]);
   const shown: SearchHit[] = asDecision ? [asDecision] : hits;
+  // 搜索结果：常用路径在最前，再是规矩与资料，“上次你答过”的决定在最后、多的折起（T994）
+  const { main: mainHits, decisions: decisionHits } = useMemo(() => splitHits(shown), [shown]);
+  const [allDecisions, setAllDecisions] = useState<boolean>(false);
+  useEffect(() => setAllDecisions(false), [q]);
+  const decisionsShown: SearchHit[] = allDecisions || asDecision ? decisionHits : decisionHits.slice(0, DECISIONS_SHOWN);
+  const hitRow = (h: SearchHit): React.ReactNode => (h.entry
+    ? <EntryRow key={h.key} e={h.entry} ctx={ctx} meta={h.line} shelf={h.entry.kind !== 'decision' && h.entry.status !== 'active'} />
+    : (
+      <li key={h.key} className="mc-row">
+        <div className="mc-main static"><span className="mc-t1"><span className="mc-title">{h.title}</span></span><span className="mc-meta">{h.line} · {h.code}</span></div>
+      </li>
+    ));
   const searching: boolean = !!q || !!asDecision;
   const todo: number = todoPending(index.counts);
   const places = useMemo(() => placeOptions(pool, index), [pool, index]);
@@ -546,18 +597,6 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean }> = ({ 
               {loading ? <p className="mc-empty">读取中…</p> : searching ? (
                 <section className="mc-results" data-testid="memory-results">
                   {asDecision ? <div className="mc-focus"><span>打开的是你答过的一条决定</span><button type="button" className="mc-link" onClick={clearCode}>回到列表</button></div> : null}
-                  {shown.length && pathHits.length ? <h3 className="mc-h mc-rh">规矩与资料 · {shown.length}</h3> : null}
-                  {shown.length ? (
-                    <ul className="mc-list">
-                      {shown.map((h: SearchHit) => (h.entry
-                        ? <EntryRow key={h.key} e={h.entry} ctx={ctx} meta={h.line} shelf={h.entry.kind !== 'decision' && h.entry.status !== 'active'} />
-                        : (
-                          <li key={h.key} className="mc-row">
-                            <div className="mc-main static"><span className="mc-t1"><span className="mc-title">{h.title}</span></span><span className="mc-meta">{h.line} · {h.code}</span></div>
-                          </li>
-                        )))}
-                    </ul>
-                  ) : null}
                   {pathHits.length ? (
                     <>
                       <h3 className="mc-h mc-rh">常用路径 · {pathHits.length}</h3>
@@ -572,6 +611,13 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean }> = ({ 
                         ))}
                       </ul>
                     </>
+                  ) : null}
+                  {mainHits.length && (pathHits.length || decisionHits.length) ? <h3 className="mc-h mc-rh">规矩与资料 · {mainHits.length}</h3> : null}
+                  {mainHits.length ? <ul className="mc-list" data-testid="memory-hits">{mainHits.map(hitRow)}</ul> : null}
+                  {decisionHits.length && (pathHits.length || mainHits.length) ? <h3 className="mc-h mc-rh">上次你答过 · {decisionHits.length}</h3> : null}
+                  {decisionHits.length ? <ul className="mc-list" data-testid="memory-decision-hits">{decisionsShown.map(hitRow)}</ul> : null}
+                  {decisionHits.length > decisionsShown.length ? (
+                    <button type="button" className="mc-link mc-more" onClick={() => setAllDecisions(true)} data-testid="memory-decisions-more">再看 {decisionHits.length - decisionsShown.length} 条答过的</button>
                   ) : null}
                   {!shown.length && !pathHits.length ? <p className="mc-empty">没有搜到“{q}”</p> : null}
                 </section>

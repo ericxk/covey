@@ -116,9 +116,9 @@ def works_with(repo: TopicRepo) -> bool:
 
 
 def skip_roots(state_dir, home) -> tuple[str, ...]:
-    """Where a git repository the map does not list is never taken in (``touched``'s ``skip``): the data root, and the
-    home's run and session roots (core/home.py task_roots, by ``home.json``'s templates; a seed home's ``tasks/runs`` and
-    ``tasks/sessions``), whose repositories are topics' drafts and fixtures."""
+    """Where a git repository the map does not list is never noted (``touched``'s ``skip``, core/path_memory.py eligible):
+    the data root, and the home's run and session roots (core/home.py task_roots, by ``home.json``'s templates; a
+    seed home's ``tasks/runs`` and ``tasks/sessions``), whose repositories are topics' drafts and fixtures."""
     from covey.core import home as homes
     from covey.core.paths import data_home
 
@@ -207,26 +207,48 @@ def requests_path(task_dir) -> Path:
     return Path(task_dir) / REPOS
 
 
-def requests(task_dir) -> list[dict]:
-    """The ``covey repo use`` requests a task wrote (``{at, name, mode, worktree, branch, base_oid}`` each); [] for none."""
+def _requests_file(task_dir) -> dict:
     try:
         data = json.loads(requests_path(task_dir).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
-    found = data.get("requests") if isinstance(data, dict) else None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def requests(task_dir) -> list[dict]:
+    """The ``covey repo use`` requests a task wrote (``{at, name, mode, worktree, branch, base_oid}`` each); [] for none."""
+    found = _requests_file(task_dir).get("requests")
     return [item for item in found if isinstance(item, dict)] if isinstance(found, list) else []
+
+
+def edits(task_dir) -> list[dict]:
+    """What a task's ``covey repo add|set|remove`` asked of the repo map (``{at, op, path?, key?, note?, status?}`` each,
+    ``edits`` beside ``requests``: a release before them never reads it as a use); [] for none. The Bridge folds them in
+    once the turn ends, when it was the owner's (app/path_notes.py)."""
+    found = _requests_file(task_dir).get("edits")
+    return [item for item in found if isinstance(item, dict)] if isinstance(found, list) else []
+
+
+def _append(task_dir, field, item: dict) -> None:
+    Path(task_dir).mkdir(parents=True, exist_ok=True)
+    with open(Path(task_dir) / (REPOS + ".lock"), "a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        data = _requests_file(task_dir)
+        found = [row for row in data.get(field) or () if isinstance(row, dict)] if isinstance(data.get(field), list) else []
+        found.append(item)
+        write_private_text(requests_path(task_dir), json.dumps(
+            {**data, "version": 1, "requests": requests(task_dir), field: found}, ensure_ascii=False, indent=2) + "\n")
 
 
 def add_request(task_dir, item: dict) -> None:
     """Append ``item`` to the task's ``repos.json``: only its own task's commands write it, under a lock beside it (two
-    commands at once each keep theirs)."""
-    Path(task_dir).mkdir(parents=True, exist_ok=True)
-    with open(Path(task_dir) / (REPOS + ".lock"), "a+") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        found = requests(task_dir)
-        found.append(item)
-        write_private_text(requests_path(task_dir),
-                           json.dumps({"version": 1, "requests": found}, ensure_ascii=False, indent=2) + "\n")
+    commands at once each keep theirs); what else the file holds (``edits``) stays."""
+    _append(task_dir, "requests", item)
+
+
+def add_edit(task_dir, item: dict) -> None:
+    """Append ``item`` to the task's ``edits`` (``edits``), the same way."""
+    _append(task_dir, "edits", item)
 
 
 def task_dir_of(state_dir, job=None) -> Path | None:
@@ -238,6 +260,14 @@ def task_dir_of(state_dir, job=None) -> Path | None:
         return run_dir(Path(state_dir), job_key(str(getattr(job, "message_id", "") or ""), getattr(job, "job_id", "")))
     named = cenv.get(TASK_DIR_ENV, "")
     return Path(named) if named else None
+
+
+def job_key_of(job) -> str:
+    """The key of ``job``'s record (core/jobs.py job_key), '' without a message or job id."""
+    if job is None or not (getattr(job, "message_id", "") or getattr(job, "job_id", "")):
+        return ""
+    from covey.core.jobs import job_key
+    return job_key(str(getattr(job, "message_id", "") or ""), getattr(job, "job_id", ""))
 
 
 def topic_worktrees(number, topic_id, root=None) -> Path:
@@ -407,7 +437,8 @@ def touched(trace, repos, *, workdir=None, home=None, skip=(), now=None) -> list
     checkout), ``mode`` write when a step changed a file there, ``rules_read_at`` ``now`` when a step read its rules.
     A git repository the map does not list counts when it is under ``home`` and not under any of ``skip`` (``skip_roots``:
     the data root, the home's run and session roots): it comes back with its directory's name and ``source`` touched, for
-    the map to take in once it was written (core/repomap.py note_used)."""
+    the topic's record and the observation ledger (core/path_ledger.py, app/repos_turn.py settle); the map never takes it in
+    by itself (T994: only the owner's word does, core/path_memory.py)."""
     now = time.time() if now is None else now
     known = sorted({(form, repo.name): (form, repo) for repo in repos
                     for form in (os.path.normpath(repo.path), os.path.realpath(repo.path))}.values(),

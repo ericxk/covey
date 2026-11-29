@@ -247,17 +247,16 @@ class RepoMapTest(Sandbox):
         self.assertTrue(text.endswith("\n"))
         self.assertEqual(repomap.rules_head(self.root / "none"), ("", "", False))
 
-    def test_a_used_repository_is_taken_in_and_its_last_use_kept(self):
-        """A listed one read or written gets its last use; one the map does not list is taken in once it was written, never
-        when it was only read (T923 §7: a topic's draft or fixture, something looked at)."""
+    def test_a_used_repository_keeps_its_last_use_and_one_not_listed_is_never_taken_in(self):
+        """A listed one read or written gets its last use; one the map does not list is not taken in, written or not (T994: a
+        topic's draft or fixture goes to the observation ledger, core/path_ledger.py, and into the map only when the owner says)."""
         repomap.write(self.state, [repomap.Repo(name="a", path="/absolute/a")])
         used = [topic_repos.TopicRepo(name="a", path="/absolute/a"),
                 topic_repos.TopicRepo(name="a", path="/absolute/other/a", mode="write"),
                 topic_repos.TopicRepo(name="seen", path="/absolute/seen")]
         repomap.note_used(self.state, used, now=100.0)
         repos = repomap.read(self.state)
-        self.assertEqual([(r.name, r.path, r.added_by, r.last_used) for r in repos],
-                         [("a", "/absolute/a", "owner", 100.0), ("a-1", "/absolute/other/a", "touched", 100.0)])
+        self.assertEqual([(r.name, r.path, r.added_by, r.last_used) for r in repos], [("a", "/absolute/a", "owner", 100.0)])
 
 
 class MapWriterTest(Sandbox):
@@ -751,7 +750,7 @@ class ReposTurnTest(Sandbox):
         block = repos_turn.tail(self.ctx(), self.job)
         self.assertIn("- other（写", block)
         self.assertNotIn("- core", block)
-        self.assertEqual([repo.name for repo in repomap.read(self.state)], ["core", "other"])
+        self.assertEqual([repo.name for repo in repomap.read(self.state)], ["core"])  # Written: the ledger's, not the map's (T994).
 
     def test_an_external_topics_relative_paths_are_where_its_harness_started(self):
         """VERIFY-P1 第 5 节 3: Antigravity starts a topic that keeps off this machine's files in its outputs directory

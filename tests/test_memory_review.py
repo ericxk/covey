@@ -135,7 +135,7 @@ class DecideTest(Case):
         for kind in ("lead", "candidate", "import", "tidy", "class3"):
             with self.subTest(kind=kind), self.assertRaises(ValueError):
                 memory_review.add(self.state, item(kind, "旧版的一项"))
-        self.assertEqual(memory_review.TYPES, ("learn", "conflict", "migrate"))
+        self.assertEqual(memory_review.TYPES, ("learn", "conflict", "migrate", "path"))  # path: 整理记忆's word about 常用路径.
         self.assertEqual(memstore.upkeep(self.state, now=NOW)["expired"], 0)  # Read as expired; nothing written.
         self.assertEqual([row.get("state") for row in memstore.read_object(path)["items"]], ["open"] * 5)
 

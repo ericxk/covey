@@ -8,6 +8,11 @@ Two kinds wait for the owner's word (T908 M3b), both of the memory's own learnin
 - 放行类: a learned rule or 资料 whose words name what only the owner says yes to (``suggest.grant``), in force only once accepted:
   采纳 writes it, the owner's (it may then let a turn skip asking him what it names); 不要 writes nothing.
 
+A third kind is 整理记忆's (T994, type path, core/path_memory.py proposals): a path of 常用路径 to take in (seen in two topics, or
+written to), a 用途 to fill in from the path's own guide, an entry whose directory is gone or that no turn used for long. 采纳 does
+it to the repo map (core/path_memory.py decide; the change kept on the item as ``path_done``, so 撤销 puts it back), 不要 of a
+path to take in puts it on the ignored list (never proposed again); nothing of it is in the memory store.
+
 不要 always means the same: the proposal is not followed, everything stays as it is. Two one-time sources wait here too: a
 rollback's conflict (two words for one entry: 采纳 the new, 不要 the old) and an older release's workspace line (migrate:
 采纳 makes it 全局, or the owner's where it is; 不要 leaves it). A lead's rule never waits here (负责人记的, in force in its
@@ -139,6 +144,8 @@ def decide(state_dir, key: str, action: str, *, who: str = "owner", token: str =
     row = _need(state_dir, key)
     token = token or "u-" + secrets.token_hex(6)
     stamp = time.time() if now is None else now
+    if row["type"] == "path":
+        return _path(state_dir, row, action, who, token, stamp)
     refs = _written(state_dir, row, action, who, token, stamp)
     if refs:
         memory_usage.signal(state_dir, refs, "confirm")
@@ -146,6 +153,22 @@ def decide(state_dir, key: str, action: str, *, who: str = "owner", token: str =
     # The token on the item too: an undo of it (app/web_memory.py reopen) puts the item back in 待审核.
     memstore.review_set(state_dir, key, state, by=who, now=stamp, refs=refs, token=token)
     return {"ok": True, "key": key, "state": state, "refs": refs, "undo_token": token}
+
+
+def _path(state_dir, row, action, who, token, now) -> dict:
+    """``decide`` of an item of type path: the repo map changed (core/path_memory.py decide), the change on the item
+    (``path_done``) for 撤销, no entry of the memory written (``refs`` empty). ValueError (PathError) when the map changed so
+    it cannot be done: the item stays open. ``repos.md`` follows at the next turn's start (app/home_turn.py static_block)."""
+    from covey.core import path_memory
+
+    if action not in ("accept", "reject"):
+        raise ValueError("这一项只能采纳或不要")
+    done = path_memory.decide(state_dir, row, action, now=now)
+    state = "rejected" if action == "reject" else "accepted"
+    memstore.review_set(state_dir, row["key"], state, by=who, now=now, refs=[], token=token,
+                        path_done=path_memory.to_dict(done) if done is not None else None)
+    return {"ok": True, "key": row["key"], "state": state, "refs": [], "undo_token": token,
+            **({"words": done.words} if done is not None else {})}
 
 
 def decide_all(state_dir, action: str, *, keys: list[str] | None = None, who: str = "owner", token: str = "",

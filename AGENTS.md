@@ -186,6 +186,7 @@
 | `app/overview.py` | 手上的事: one card in the owner's private chat with the bot, pinned (Pin 消息), that lists what waits for the owner … |
 | `app/owner_ledger.py` | 等主人的账 at the Bridge (docs/architecture.md 等主人的账 |
 | `app/owner_send.py` | 代发: a message a topic drafted, sent as the owner by the 代答 sender once the owner confirmed it on its card |
+| `app/path_notes.py` | 常用路径 on a turn's answer card (T994) |
 | `app/pins.py` | The pinned board: the owner's private chat's topics pinned (Pin 消息) in the order the Bridge keeps, under … |
 | `app/policy_guard.py` | Independent policy stop consumer: covers adopted runners from older releases |
 | `app/policy_retry.py` | One retry on an older model after an official safety refusal |
@@ -451,6 +452,9 @@
 | `core/one_shot.py` | One question to a Harness CLI and nothing else |
 | `core/owner_ledger.py` | 等主人的账: what waits for the owner in a chat, one entry a thing with the card it is opened on, and the record of … |
 | `core/owner_send.py` | 代发 records: a message a topic drafted for the owner to send as themselves, sent only once the owner confirmed … |
+| `core/path_ledger.py` | The paths the topics came across that the repo map does not list |
+| `core/path_memory.py` | 常用路径进记忆: what the owner asks to remember of a path, a path's one-line 用途 from its own guide, and 整理记忆's part |
+| `core/path_probe.py` | What a path is, looked at with a bound on each look |
 | `core/paths.py` | Resolve service storage independently of the execution workspace |
 | `core/placement.py` | Where a turn's words go in the private chat: one table, the layout by the role |
 | `core/policy_feed.py` | Validate metadata-only policy observations and bind them to a single task interval |

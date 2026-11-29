@@ -425,3 +425,50 @@ test('v45：侧栏和记忆页认 version 43 及以后的 memory:index（只认 
   assert.equal(golden.keys['memory:index'].version, 45);
   assert.ok(C.isMemoryIndex(golden.keys['memory:index']));
 });
+
+test('待审核里的常用路径建议（T994）：三种各一句灰字和标签，事实一行，用途改过才带 text，采纳不要都过服务端校验', () => {
+  const add = { key: 'review:path:aa', type: 'path', title: '常用路径建议：foo', text: '记进常用路径：/w/foo', suggest: { kind: 'note', scope: 'global' }, created_at: 1,
+    path: { op: 'add', name: 'foo', path: '/w/foo', kind: 'git', note: '推荐服务', topics: 3 } };
+  const note = { ...add, key: 'review:path:bb', path: { op: 'note', name: 'bar', path: '/w/bar', kind: 'dir', note: '数据脚本' } };
+  const gone = { ...add, key: 'review:path:cc', path: { op: 'remove', name: 'old', path: '/w/old', kind: 'git', note: '', reason: 'missing' } };
+  const idle = { ...gone, key: 'review:path:dd', path: { ...gone.path, reason: 'idle' } };
+  assert.deepEqual([add, note, gone].map((r) => C.PATH_LABEL[C.pathOf(r).op]), ['常用路径建议', '补用途描述', '失效或久未用路径']);
+  assert.equal(C.reviewLine(add), C.PATH_WORDS.add);
+  assert.equal(C.reviewLine(gone), C.PATH_GONE);
+  assert.equal(C.reviewLine(idle), C.PATH_WORDS.remove);
+  assert.equal(C.pathFacts(add.path), '仓库 · 本机 · 3 个话题用过');
+  assert.equal(C.pathFacts({ ...note.path, device: 'gpu1' }), '目录 · 设备 gpu1');
+  assert.equal(C.pathFacts(gone.path), '仓库 · 本机 · 目录不在了');
+  assert.equal(C.pathFacts(idle.path), '仓库 · 本机 · 很久没有话题用它');
+  assert.deepEqual([add, note, gone].map((r) => C.pathNoteEditable(r.path)), [true, true, false]);
+  assert.deepEqual(C.acceptPathOp(add, '推荐服务'), { v: 43, action: 'accept', keys: ['review:path:aa'] }, '没改用途不带 text');
+  assert.deepEqual(C.acceptPathOp(add, ' 排序层 '), { v: 43, action: 'accept', keys: ['review:path:aa'], text: '排序层' });
+  for (const p of [C.acceptPathOp(add, '排序层'), C.acceptPathOp(gone), C.rejectOp(add)]) passes(p);
+  assert.equal(C.pathOf({ ...add, type: 'learn' }), null, '别的类型不当路径建议');
+  assert.equal(C.pathOf({ ...add, path: undefined }), null, '旧 Covey 不推 path：照普通一条画');
+  assert.equal(C.reviewLine({ ...add, path: undefined }), C.REVIEW_OTHER);
+  const src = readFileSync(join(SRC, 'cv', 'MemoryCenter.tsx'), 'utf8');
+  assert.ok(src.includes('memory-review-path'), '路径建议有自己的一块');
+  assert.match(src, /aria-label="用途"/u, '采纳前能改用途');
+});
+
+test('搜索结果顺序（T994）：常用路径在最前，规矩资料其次，“上次你答过”的决定排最后、只露前几条', () => {
+  const entries = [
+    P1('D1', 'aaaaaa', { kind: 'decision', title: 'covey 先上线只读页', text: '第一版', origin: { at: 1795000000, topic_number: 12 } }),
+    P1('D2', 'aaaaaa', { kind: 'decision', title: 'covey 部署要等', text: '第二版', origin: { at: 1795000100, topic_number: 13 } }),
+    E('R1', { title: '改 covey 前先跑测试' }),
+    P1('D3', 'aaaaaa', { kind: 'decision', title: 'covey 网页先发', text: 'x', origin: { at: 1795000200 } }),
+    P1('D4', 'aaaaaa', { kind: 'decision', title: 'covey 不推 stable', text: 'y', origin: { at: 1795000300 } }),
+    E('N1', { kind: 'note', title: 'covey 的端口', text: '8080' }),
+  ];
+  const hits = C.searchMemory(synth(entries), [], 'covey');
+  assert.deepEqual(hits.map((h) => h.kind === 'decision'), [false, false, true, true, true, true], '决定都排在规矩资料后面');
+  const { main, decisions } = C.splitHits(hits);
+  assert.deepEqual(main.map((h) => h.code).sort(), ['N1', 'R1']);
+  assert.equal(decisions.length, 4);
+  assert.equal(C.DECISIONS_SHOWN, 3);
+  const src = readFileSync(join(SRC, 'cv', 'MemoryCenter.tsx'), 'utf8');
+  const order = ['memory-path-hits', 'memory-hits', 'memory-decision-hits', 'memory-decisions-more'].map((id) => src.indexOf(`data-testid="${id}"`));
+  assert.ok(order.every((at) => at > 0), '四块都在');
+  assert.deepEqual([...order].sort((a, b) => a - b), order, '常用路径 → 规矩与资料 → 上次你答过 → 再看更多');
+});

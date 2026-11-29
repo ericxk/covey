@@ -118,6 +118,10 @@
 .cv .mc-pair p{margin:0;font-size:12.5px;line-height:18px;color:var(--t2);overflow-wrap:anywhere}
 .cv .mc-tidy{list-style:none;margin:0;padding:0 0 0 2px;display:flex;flex-direction:column;gap:2px;font-size:12.5px;color:var(--t1)}
 .cv .mc-tidy .mono{margin-right:6px}
+/* 搜索结果里折起的“上次你答过”、整理记忆给常用路径的建议（T994） */
+.cv .mc-more{align-self:flex-start;margin:4px 2px 0}
+.cv .mc-rv .mc-text.mono{margin:0;overflow-wrap:anywhere}
+.cv .mc-rv .mc-field{margin-top:2px}
 
 /* 专项页、话题页右栏的精简清单（MemoryList） */
 .cv .ml{display:flex;flex-direction:column;gap:2px}

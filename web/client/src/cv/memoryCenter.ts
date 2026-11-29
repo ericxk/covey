@@ -16,6 +16,7 @@ import type {
   MemoryLogItem,
   MemoryProjectData,
   MemoryReviewItem,
+  MemoryReviewPath,
   MemoryScope,
   MemoryTopicsData,
 } from '@shared/api.interface';
@@ -335,7 +336,8 @@ export function searchMemory(pool: Pool, titles: MemoryIndex['titles'] | null | 
     if (!t && !`${e.text}\n${e.code}`.toLowerCase().includes(q)) continue;
     scored.push([t ? 0 : 1, e]);
   }
-  scored.sort((a, b) => a[0] - b[0] || byNew(a[1], b[1]));
+  // 规矩、资料在前，“上次你答过”的决定排在后面（T994：搜仓库名时一大串答过的题把常用路径和规矩挤出首屏）
+  scored.sort((a, b) => Number(a[1].kind === 'decision') - Number(b[1].kind === 'decision') || a[0] - b[0] || byNew(a[1], b[1]));
   const out: SearchHit[] = [];
   for (const [, e] of scored) {
     seen.add(e.code);
@@ -350,6 +352,11 @@ export function searchMemory(pool: Pool, titles: MemoryIndex['titles'] | null | 
     out.push({ key: h.key, code: h.code, title: h.title, kind, line: KIND_WORD[kind] });
   }
   return out.slice(0, n);
+}
+/** 搜索结果分两段：规矩与资料（含只在标题表里的），和“上次你答过”的决定；决定默认只露前 DECISIONS_SHOWN 条，其余点开 */
+export const DECISIONS_SHOWN = 3;
+export function splitHits(hits: SearchHit[]): { main: SearchHit[]; decisions: SearchHit[] } {
+  return { main: hits.filter((h) => h.kind !== 'decision'), decisions: hits.filter((h) => h.kind === 'decision') };
 }
 /** ?code= 是决定：当作一条展开的搜索结果 */
 export function decisionHit(pool: Pool, code: string): SearchHit | null {
@@ -400,7 +407,32 @@ export const REVIEW_WORDS: Record<string, string> = {
   conflict: '和已有的一条说法不同 · 采纳换成新的说法，不要就留原来的',
 };
 export const REVIEW_OTHER = '采纳后生效，不要就保持原样';
-export function reviewLine(r: Pick<MemoryReviewItem, 'type' | 'suggest' | 'items'>, _pool?: Pick<Pool, 'projects'>): string {
+/* 整理记忆给常用路径的建议（type path，T994）：哪一种、一行灰字（和 covey/cards/memory_panel.py PATH_WORDS 同一句）、事实一行 */
+export const PATH_LABEL: Record<MemoryReviewPath['op'], string> = { add: '常用路径建议', note: '补用途描述', remove: '失效或久未用路径' };
+export const PATH_WORDS: Record<MemoryReviewPath['op'], string> = {
+  add: '常用路径建议 · 好几个话题用过它；采纳就记进常用路径，不要就以后不再提',
+  note: '补用途描述 · 按它的说明文件写了一句；采纳就写成它的用途，不要就保持原样',
+  remove: '失效或久未用路径 · 采纳就从常用路径去掉（目录不动），不要就留着',
+};
+export const PATH_GONE = '失效路径 · 目录已经不在了；采纳就从常用路径去掉，不要就留着';
+export const pathOf = (r: Pick<MemoryReviewItem, 'type' | 'path'>): MemoryReviewPath | null =>
+  r.type === 'path' && r.path && (r.path.op === 'add' || r.path.op === 'note' || r.path.op === 'remove') ? r.path : null;
+/** 事实一行：仓库或目录 · 在哪 · 几个话题用过 / 目录不在了 / 很久没用 */
+export function pathFacts(p: MemoryReviewPath): string {
+  const why: string = p.reason === 'missing' ? '目录不在了' : p.reason === 'idle' ? '很久没有话题用它' : '';
+  return [p.kind === 'dir' ? '目录' : '仓库', p.device ? `设备 ${p.device}` : '本机', p.topics ? `${p.topics} 个话题用过` : '', why]
+    .filter(Boolean).join(' · ');
+}
+/** 建议写成的用途能不能在采纳前改：记进来、补用途两种 */
+export const pathNoteEditable = (p: MemoryReviewPath): boolean => p.op === 'add' || p.op === 'note';
+/** 采纳一条路径建议：用途改过就带 text（Covey 把它写成这条的用途） */
+export const acceptPathOp = (r: Pick<MemoryReviewItem, 'key' | 'path'>, note?: string): MemoryEditPayloadV43 => {
+  const n: string = (note ?? '').trim();
+  return op('accept', [r.key], n && n !== (r.path?.note ?? '') ? { text: n } : {});
+};
+export function reviewLine(r: Pick<MemoryReviewItem, 'type' | 'suggest' | 'items'> & Partial<Pick<MemoryReviewItem, 'path'>>, _pool?: Pick<Pool, 'projects'>): string {
+  const p: MemoryReviewPath | null = pathOf({ type: r.type, path: r.path });
+  if (p) return p.op === 'remove' && p.reason === 'missing' ? PATH_GONE : PATH_WORDS[p.op];
   if (r.type === 'learn' && r.suggest?.grant) return GRANT_WORDS;
   if (r.type === 'learn' && r.items?.length) return WIDER_WORDS;
   return REVIEW_WORDS[`${r.type}:${r.suggest?.scope ?? ''}`] ?? REVIEW_WORDS[r.type] ?? REVIEW_OTHER;

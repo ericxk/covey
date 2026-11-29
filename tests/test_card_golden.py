@@ -946,6 +946,17 @@ def answer_tail_cards():
                 {"kind": "pending", "text": "以后改完直接部署到本机", "scope": "涉及要你点头的事，采纳后才生效", "entry_id": "review:learn:1a2b3c"},
                 {"kind": "remembered", "by": "lead", "text": "发版先灰度再全量", "code": "R3K8W", "scope": "管这个专项",
                  "entry_id": "d4e5f6"}], "tf0001", 439, url="https://covey.example.test/memory")]),
+            # 常用路径 (T994, app/path_notes.py): a change the owner asked for (不对, 去记忆页 with the page on), and the light hint of an
+            # empty map (记下, 不用), one grey line each under the memory's.
+            "answer_card_paths": answer_card(text, "✅ T439 · 结论", [*tail(files, inputs, outputs), memory_element([
+                {"kind": "remembered", "text": "以后回复都用中文", "scope": "管这个话题", "entry_id": "a1b2c3"},
+                {"kind": "path_done", "text": "已记下常用路径：rec-service（推荐服务）", "name": "rec-service", "entry_id": "path:0"},
+                {"kind": "path_hint", "text": "发现新仓库 rank-lab，要记进记忆里的常用路径吗？", "name": "rank-lab", "entry_id": "path:hint"}],
+                "tf0001", 439, url="https://covey.example.test/memory")]),
+            "answer_card_paths_local": answer_card(text, "✅ T439 · 结论", [*tail(files, inputs, outputs), memory_element([
+                {"kind": "path_done", "text": "已改常用路径：rec-service（只读）", "name": "rec-service", "entry_id": "path:0"},
+                {"kind": "path_undone", "text": "已撤销：old-repo 回到常用路径", "entry_id": "path:1"},
+                {"kind": "path_ignored", "text": "不再提醒：rank-lab", "entry_id": "path:hint"}], "tf0001", 439, url="")]),
             "answer_card_thread": answer_card(text, "✅ T443 · 结论", tail(files, inputs, outputs), [head]),
             "answer_card_thread_stopped": answer_card(text, "⏹ T443 · 结论", tail(None, inputs, outputs),
                                                       [topic_head("T443", "改看板的 Pin 目标", "cancelled")]),
@@ -1370,6 +1381,13 @@ def memory_tab_cards():
                "suggest": {"kind": "rule", "scope": "project", "project_key": "acc0unt1"}},
               {"key": "review:migrate:a0b1c2", "type": "migrate", "title": "发版前跑全量", "text": "发版前跑全量",
                "suggest": {"kind": "rule", "scope": "project", "project_key": "acc0unt1"}}]
+    # 整理记忆's words about 常用路径 (T994, type path): one to take in, one gone.
+    paths = [{"key": "review:path:b1c2d3", "type": "path", "title": "常用路径建议：rank-lab", "text": "记进常用路径：/absolute/work/rank-lab",
+              "suggest": {"kind": "note", "scope": "global"},
+              "path": {"op": "add", "name": "rank-lab", "path": "/absolute/work/rank-lab", "kind": "git", "note": "排序实验", "topics": 3}},
+             {"key": "review:path:c2d3e4", "type": "path", "title": "失效或久未用路径：old-repo", "text": "从常用路径去掉：/absolute/old-repo",
+              "suggest": {"kind": "note", "scope": "global"},
+              "path": {"op": "remove", "name": "old-repo", "path": "/absolute/old-repo", "kind": "git", "note": "", "reason": "missing"}}]
     rules = [{"key": "global:p00000c", "code": "R3K9M", "title": "回答先给结论", "scope": "global", "over_cap": False, "project_key": ""},
              {"key": "global:p0000f0", "code": "R7T2A", "title": "测试通过就合并进 main 并推送", "scope": "global", "over_cap": True,
               "project_key": ""},
@@ -1387,7 +1405,8 @@ def memory_tab_cards():
     return {"memory": memory_card("c" * 24, view, local, top=row),
             "memory_open": memory_card("c" * 24, {**view, "confirm": "global:p0000f0", "notice": "已采纳：回答先给结论"}, local, top=row),
             "memory_web": memory_card("c" * 24, view, web, top=row),
-            "memory_empty": memory_card("c" * 24, view, empty, top=row)}
+            "memory_empty": memory_card("c" * 24, view, empty, top=row),
+            "memory_paths": memory_card("c" * 24, view, {**web, "review": paths, "counts": {**counts, "pending": 2}}, top=row)}
 
 
 def about_tab_cards():

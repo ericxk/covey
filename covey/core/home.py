@@ -113,7 +113,7 @@ case "$1" in
   repo) shift; exec "{python}" -B "{bin}/covey_repo.py" "$@" ;;
   memory) shift; exec "{python}" -B "{bin}/covey_memory.py" "$@" ;;
   device) shift; exec "{python}" -B "{bin}/covey_device.py" "$@" ;;
-  *) echo "用法：covey repo list|use|status|prune-plan … ；covey memory … ；covey device list|run|ls|stat|get|put|job …" >&2; exit 2 ;;
+  *) echo "用法：covey repo list|use|status|add|set|remove|prune-plan … ；covey memory … ；covey device list|run|ls|stat|get|put|job …" >&2; exit 2 ;;
 esac
 """
 

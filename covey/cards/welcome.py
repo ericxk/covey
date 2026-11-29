@@ -26,7 +26,7 @@ ICON = "start_outlined"
 TITLE = "欢迎使用 Covey"
 TRY, TRIED_LABEL = "发这句", "已发出"
 # Under the home while it holds no project (``bare_workspace``): how to put one in its place.
-BARE_WORKSPACE = "里面还没有项目：把项目路径直接发给我，用过就记进记忆里的常用路径；开了网页的，也能在网页上管常用路径和设备。新话题都从主目录开始"
+BARE_WORKSPACE = "里面还没有项目：把项目路径直接发给我，用过就记进记忆里的常用路径；开了网页的，也能在「记忆」页的「路径与设备」里管。新话题都从主目录开始"
 STARTING, SENT, FAILED, UNCERTAIN = "starting", "sent", "failed", "uncertain"  # What became of a click on an example.
 TRIED = frozenset({STARTING, SENT, UNCERTAIN})  # The button is off: never sent twice (a failed one is offered again).
 NO_CLAUDE, OFF, DOWN = "no_claude", "off", "down"  # Why the private chat has no butler.

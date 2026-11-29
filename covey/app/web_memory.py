@@ -37,7 +37,7 @@ from pathlib import Path
 from covey.app import memory_turn
 from covey.app.prompts import memory_block
 from covey.cards.memory_panel import center_url as memory_card_url
-from covey.core import knowledge, memory, memory_review, memory_rev, memory_usage, memstore, principles, projects, web_sync
+from covey.core import knowledge, memory, memory_review, memory_rev, memory_usage, memstore, path_memory, principles, projects, web_sync
 from covey.core.jobs import job_path, read_job_record
 from covey.core.state import read_object
 from covey.core.topics import topic_file
@@ -470,6 +470,13 @@ def review_view(item, views) -> dict:
     flags = [flag for flag in item.get("flags") or () if flag in FLAGS]
     if flags:
         out["flags"] = flags
+    found = path_memory.path_of(item)
+    if found:  # 整理记忆's word about a path of 常用路径 (T994): what it proposes, for the page to say and to let the 用途 be changed.
+        out["path"] = {"op": found["op"], "name": str(found.get("name") or "")[:64], "path": str(found.get("path") or "")[:400],
+                       "kind": "dir" if found.get("kind") == "dir" else "git", "note": memstore.clean(found.get("note"), 200),
+                       **({"device": str(found["device"])[:24]} if found.get("device") else {}),
+                       **({"topics": int(found["topics"])} if type(found.get("topics")) is int else {}),
+                       **({"reason": str(found["reason"])} if found.get("reason") in (path_memory.GONE, path_memory.IDLE) else {})}
     return out
 
 
@@ -691,8 +698,28 @@ def review_decide(state_dir, keys, action, *, edits=None, who="owner", token="",
     return {"decided": [key], "refs": _decide_one(state_dir, key, action, edits=edits, who=who, token=token, now=stamp)}
 
 
+def path_words(state_dir, keys) -> list:
+    """The receipts of the items of type path among ``keys`` that were decided now (their ``path_done``); [] for none."""
+    wanted = set(keys or ())
+    found = []
+    for item in memstore.review_items(state_dir, states=("accepted", "rejected")):
+        if item.get("key") in wanted and item.get("type") == "path":
+            done = path_memory.done_of(item.get("path_done"))
+            found.append(done.words if done is not None else "以后不再提这个路径" if item.get("state") == "rejected" else "")
+    return [words for words in found if words]
+
+
 def _decide_one(state_dir, key, action, *, edits, who, token, now) -> list:
     item = _review_item(state_dir, key)
+    if item.get("type") == "path":  # The 用途 the owner changed before 采纳 (``text``): what the path's entry gets.
+        if edits.get("text") and path_memory.path_of(item):
+            suggest = dict(item.get("suggest") or {})
+            suggest["path"] = {**suggest["path"], "note": memstore.clean(edits["text"], 200)}
+            memstore.review_set(state_dir, key, "open", by=who, now=now, suggest=suggest)
+        try:
+            return [str(r) for r in memory_review.decide(state_dir, key, action, who=who, token=token, now=now)["refs"]]
+        except path_memory.PathError as exc:
+            raise ValueError(f"{exc}，这条还在待审核里") from None
     if edits:  # The owner's words and place go on the item first: decide takes the item as it is.
         suggest = dict(item.get("suggest") or {})
         for name in ("kind", "scope", "project_key"):
@@ -830,11 +857,22 @@ def edit_v43(state_dir, payload, *, token="", now=None, op_id="") -> dict:
         refs = found["refs"]
         count = len(found["decided"])
         message = f"{DONE_WORDS[action]} {count} 条" if action in ALL_ACTIONS else DONE_WORDS[action]
+        said = path_words(state_dir, found["decided"])
+        if said:  # An item of 常用路径 (T994): what the map got, and 撤销 for it though no entry of the memory was written.
+            if action not in ALL_ACTIONS:
+                message = f"{message}：{said[0]}"
+            return {"message": message, "undo_token": token, "refs": refs}
     else:  # undo
         wanted = memstore.clean(payload.get("undo_token"), 64)
         if not wanted:
             raise ValueError("没有要撤销的")
         decided = [item for item in memstore.review_items(state_dir, states=("accepted", "rejected")) if item.get("token") == wanted]
+        for item in decided:
+            if item.get("type") == "path":  # The repo map put back first (T994): an entry changed since keeps the item decided.
+                try:
+                    path_memory.undecide(state_dir, item)
+                except path_memory.PathError as exc:
+                    raise ValueError(str(exc)) from None
         try:
             back = memstore.undo(state_dir, wanted, who=who, now=stamp)
         except ValueError as exc:
