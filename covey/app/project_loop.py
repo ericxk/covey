@@ -146,7 +146,8 @@ LIMIT_REST = 600  # A lead turn that failed on a limit with no retry to come: th
 OWN_WAKES = ("start", "owner_choice")  # The owner's own doing: wakes the lead once even while it waits out a limit.
 RETRY_COMING = ("pending", "submitting")  # app/auto_retry.py AUTO_RETRY_TRANSITIONS: the retry has not been queued yet.
 # 话题优先 (core/topic_first.py): how the lead is woken less.
-QUIET_KINDS = ("joined", "left")  # Receipts that wake nobody: the lead's next wake-up reads them.
+QUIET_KINDS = ("joined", "left", "asked")  # Receipts that wake nobody: the lead's next wake-up reads them.
+ASKED_TITLES = 4  # Questions an ``asked`` receipt names (话题优先 with 专项的问题分流 off: ``asked_receipt``).
 GATHER_SECONDS = 120  # A member's turn that ended done waits this long at most for the other lines at work (``gathering``).
 RETRY_AHEAD = (*RETRY_COMING, "queued")  # A member's failed turn whose retry is to come or is out: its thread_end waits.
 RETRY_HELD = "retry_held"  # The record's [{key, topic, at}]: the member turns whose thread_end waits for their retry.
@@ -979,6 +980,8 @@ def after_runner(log, state_dir, job) -> None:
             log(f"project receipt held job=#{record.get('job_id')}: " + ("its retry is to come" if held else "a quiet look"))
         elif first and ended:
             end_receipt(state_dir, found.id, topic, key, record, whole)
+        elif first and found.role == projects.MEMBER and status == "waiting_user" and topic_first.enabled() and not triage.enabled():
+            asked_receipt(state_dir, found.id, topic, record)  # 话题优先: the lead knows what the owner was asked; wakes no one.
         if first and found.role == projects.MEMBER:
             project_context.turn_to_library(state_dir, found.id, topic, record, log)  # COVEY_PROJECT_MEMORY=1: its artifacts and delivery.
     except KeyError:
@@ -998,6 +1001,20 @@ def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
                         max(40, min(SUMMARY_CHARS, RECEIPT_CHARS - len(head) - len(tail) - 1)))
     return project_lead.add_receipt(state_dir, project_id, "thread_end", head + (f"：{said}" if said else "") + tail,
                                     thread=topic, relayed=relayed_to_owner(state_dir, key))
+
+
+def asked_receipt(state_dir, project_id, topic, record) -> dict:
+    """话题优先 with 专项的问题分流 off (core/triage.py enabled): the member turn ``record`` ended waiting for the owner's answer,
+    its question cards went to the owner straight; an ``asked`` receipt (QUIET_KINDS: it wakes no one) tells the lead what was
+    asked, "T12 的任务 #41 在等主人回答：<the questions' titles>", for its next wake-up to weigh against the other lines."""
+    checkpoint = str(record.get("checkpoint_path") or "")
+    found = read_checkpoint(Path(checkpoint)) if checkpoint else {}
+    asked = found.get("questions") if isinstance(found, dict) else None
+    titles = [cut(str(item.get("header") or item.get("question") or ""), 60) for item in asked or () if isinstance(item, dict)]
+    titles = [title for title in titles if title][:ASKED_TITLES]
+    head = f"{topic_label(Path(state_dir), topic) or topic[:8]} 的任务 #{record.get('job_id')} 在等主人回答"
+    said = "；".join(titles) or (str(found.get("question") or "").strip() if isinstance(found, dict) else "")
+    return project_lead.add_receipt(state_dir, project_id, "asked", head + (f"：{cut(said, 300)}" if said else ""), thread=topic)
 
 
 def hold_end(data, key, topic, now) -> None:

@@ -333,3 +333,37 @@ class WakeTest(Loop):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AskedReceiptTest(Case):
+    """话题优先 with 专项的问题分流 off: a member turn that ends waiting for the owner leaves its lead a quiet ``asked``."""
+
+    def setUp(self):
+        super().setUp()
+        self.thread(THREAD, "训练", 41)
+
+    def ask(self, job_id=43, **checkpoint):
+        path = self.state / f"checkpoint-{job_id}.json"
+        write_json(path, checkpoint)
+        write_job(self.state, job_key(f"om_{job_id}", job_id), topic_id=THREAD, chat_id=CHAT, job_id=job_id,
+                  message_id=f"om_{job_id}", status="waiting_user", checkpoint_path=str(path), final_text="要你定。")
+        project_loop.after_runner(self.logs.append, self.state,
+                                  make_job(job_id=job_id, chat_id=CHAT, message_id=f"om_{job_id}", topic_id=THREAD))
+
+    def test_it_is_told_and_wakes_no_one(self):
+        first_on(self)
+        self.ask(questions=[{"id": "q1", "header": "扩几台", "question": "扩几台？"}])
+        pending = project_loop.unread(self.state, PID)
+        self.assertEqual([item["kind"] for item in pending], ["asked"])
+        self.assertIn("在等主人回答：扩几台", pending[0]["text"])
+        self.assertEqual(project_loop.rousing(self.state, self.reload(), pending), [])
+
+    def test_with_the_triage_on_nothing_more(self):
+        first_on(self)
+        with mock.patch.dict(os.environ, {"COVEY_PROJECT_TRIAGE": "1"}):
+            self.ask(questions=[{"id": "q1", "header": "扩几台"}])
+        self.assertEqual(project_loop.unread(self.state, PID), [])
+
+    def test_off_nothing_as_before(self):
+        self.ask(questions=[{"id": "q1", "header": "扩几台"}])
+        self.assertEqual(project_loop.unread(self.state, PID), [])
