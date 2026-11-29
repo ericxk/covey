@@ -96,6 +96,9 @@ BACKUP_SKIP = {"projects": frozenset({"library"})}
 # part (proxy/) is decided by its parts in the two lists.
 NOT_BACKED_UP = {
     "bridge.pid": "the running Bridge's process number",
+    "home-switch.json": "how the latest change of home went (core/home_switch.py): a restored one under way would be carried "
+                        "on, or rolled back by the Manager, against a manifest it was never written for",
+    "home-switch.lock": "the lock of home-switch.json",
     "redaction": "what the retired 敏感词脱敏 left (T947): its term list and records, no longer read or written",
     "claude-upstream.json": "a cache of where the claude command's --gateway-status says requests go, for 10 minutes",
     "bridge.log*": "logs",

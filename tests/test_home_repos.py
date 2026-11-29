@@ -1270,6 +1270,29 @@ class HomeBlockTest(Sandbox):
         self.assertEqual(os.environ["PATH"].split(os.pathsep)[0], str(self.data / "bin"))
 
 
+class AdoptedMapHeadTest(Sandbox):
+    """A4: two taken-over homes share the state directory's repos.md (core/repomap.py ``rendered_path``). After a change of home a
+    topic of the old one and a topic of the new one render it in turn: its text no longer names a home, so it stays the same."""
+
+    def test_a_taken_over_homes_map_names_no_home_and_a_seeded_ones_does(self):
+        a, b = self.root / "A", self.root / "B"
+        a.mkdir(), b.mkdir()
+        repomap.write(self.state, [repomap.Repo(name="covey", path=str(self.root / "covey"), note="核心")])
+        first = repomap.render(self.state, a)
+        text = first.read_text()
+        self.assertEqual(first, self.state / repomap.RENDERED_FILE)
+        self.assertNotIn("主目录：", text)
+        stamp = first.stat().st_mtime_ns
+        self.assertEqual(repomap.render(self.state, b), first)
+        self.assertEqual(first.read_text(), text, "the same file, the same text whichever home renders it")
+        self.assertEqual(first.stat().st_mtime_ns, stamp, "not written again")
+        seeded = self.root / "C"
+        home.seed_home(seeded)
+        own = repomap.render(self.state, seeded)
+        self.assertEqual(own, seeded / repomap.RENDERED_FILE)
+        self.assertIn(f"主目录：`{seeded}`", own.read_text())
+
+
 class StartedHomeTest(Sandbox):
     """DESIGN 6.5 (A2): the service's ``--workdir`` (``default_workdir``) moved from A to B. A topic that started in A goes
     on in A, its rules' home block, ``COVEY_HOME``, Claude's search hook and outputs directory all A's, byte for byte what
@@ -1366,6 +1389,24 @@ class StartedHomeTest(Sandbox):
         self.assertEqual(home.of(self.moved()), self.b)
         self.assertEqual(home.of(SimpleNamespace(default_workdir=self.b, workdir=self.b)), self.b)  # No topic at all.
         self.assertEqual(home.resolved(self.moved()), self.b)  # Where a new topic starts is never a topic's own.
+
+    def test_a_butler_pinned_to_the_old_home_keeps_its_home_env_and_hook_with_its_directory(self):
+        """A4: the butler (and its tracks, a lead) never starts in the home, so ``of`` took the service's B while its cwd stayed A:
+        COVEY_HOME pointed at B and Claude's search hook was left out (cwd and home differed). Pinned to A when the service moved
+        (app/home_switch.py ``pin``), it is A's again; its rules (no home block: it never started in the home) do not change."""
+        self.topic(main_thread=True, workdir=str(self.a))
+        self.assertEqual(home.of(self.moved()), self.b)  # Not pinned: as before A4.
+        self.assertEqual(self.hook_home(self.moved()), "")
+        self.topic(main_thread=True, workdir=str(self.a), pinned_home=str(self.a))
+        self.assertEqual(home.of(self.moved()), self.a)
+        self.assertEqual(home_turn.env(self.moved())["COVEY_HOME"], str(self.a))
+        self.assertEqual(self.hook_home(self.moved()), str(self.a))
+        self.assertEqual(home_turn.static_block(self.moved()), "")
+        self.topic(main_thread=True, workdir=str(self.b), pinned_home=str(self.a))  # It moved on since: the service's.
+        self.assertEqual(home.of(self.ctx(default_workdir=self.b, workdir=self.b)), self.b)
+        self.topic(main_thread=True, workdir=str(self.a))
+        never = self.ctx(default_workdir=self.a, workdir=self.a)  # A service that never moved: the same as before.
+        self.assertEqual((home.of(never), self.hook_home(never)), (self.a, str(self.a)))
 
     def test_mark_home_records_where_it_starts_once(self):
         from covey.core.topics import mark_home, start_marks

@@ -288,9 +288,13 @@ def render_md(repos, *, home="", devices=()) -> str:
 
 
 def render(state_dir, home="") -> Path | None:
-    """Write ``repos.md`` where ``rendered_path`` says, when its text changed; the path, None when it cannot be written."""
+    """Write ``repos.md`` where ``rendered_path`` says, when its text changed; the path, None when it cannot be written. Its
+    主目录 line only in a home Covey made, whose own file it is: a taken-over home's is the state directory's, shared by every
+    home the deployment had, so a topic of the old home and one of the new one would write it over each other's after a
+    change of home (docs/operations.md 换主目录); the home is in each turn's rules anyway."""
     target = rendered_path(state_dir, home)
-    text = render_md(read(state_dir), home=str(home or ""), devices=device_rows())
+    own = bool(home) and target.parent == Path(home)
+    text = render_md(read(state_dir), home=str(home) if own else "", devices=device_rows())
     try:
         if not target.is_file() or target.read_text(encoding="utf-8") != text:
             write_private_text(target, text)

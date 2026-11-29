@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as _dt
+import os
 import time
 import uuid
 from collections.abc import Callable
@@ -124,6 +125,22 @@ class _Live:
 ASK_ORIGIN = "project_ask"  # app/project_tools.py: the questions a lead's turn wrote into its checkpoint with project_ask.
 # A lead's turn keeps no checkpoint (WAVE12 C4): this line stands where a turn's checkpoint contract would.
 LEAD_RULE = "- 负责人这一轮不写检查点、不用检查点问主人：要主人定的事用 project_ask（Bridge 在这一轮结束时出问题卡），进展用 project_note。"
+
+
+def missing_workdir_words(ctx) -> str:
+    """Why a turn whose directory is gone did not start, with the directory: the home the topic started in (core/home.py
+    ``started_in``, ``pinned``) when it was one, else its working directory."""
+    from covey.core import home as homes
+    workdir = str(ctx.workdir)
+    topic = home_turn._topic(ctx)  # Its topic.json, read as the home part of the turn reads it (no lock: rule 2).
+    started = homes.started_in(topic) or homes.pinned(topic)
+    if started and os.path.normpath(started) == os.path.normpath(workdir):
+        moved = str(homes.service(ctx)) if os.path.normpath(str(homes.service(ctx))) != os.path.normpath(workdir) else ""
+        return (f"这个话题开工时的主目录 {workdir} 已经不在了（被挪走或删掉了），这一轮没有开始。"
+                + (f"Covey 现在的主目录是 {moved}：" if moved else "")
+                + "把目录恢复到原位后点“检查并继续”，或新开一个话题从现在的主目录开工。")
+    return (f"这个话题的工作目录 {workdir} 已经不在了（被挪走或删掉了），这一轮没有开始。"
+            "把目录恢复到原位后点“检查并继续”，或新开一个话题。")
 
 class Runs:
     """- ``harness``: whose backend runs the turn, and its session pattern.
@@ -463,9 +480,12 @@ class Runs:
                 outcome = ExecutionOutcome("failed", "workdir_missing", cleanup_confirmed=True, protection_confirmed=True)
                 return RunResult(outcome.summary(detail), session_id, True, None, outcome, failure_detail=detail)
         elif not Path(ctx.workdir).is_dir():
-            # Every backend would fail to start here, each with a generic transport error.
+            # Every backend would fail to start here, each with a generic transport error (an extension's too). Its path
+            # said, and that it was the home the topic started in when the service has moved to another since
+            # (docs/operations.md 换主目录).
             outcome = ExecutionOutcome("failed", "workdir_missing", cleanup_confirmed=True, protection_confirmed=True)
-            return RunResult(outcome.summary(), session_id, True, None, outcome)
+            detail = missing_workdir_words(ctx)
+            return RunResult(outcome.summary(detail), session_id, True, None, outcome, failure_detail=detail)
         refused = self._limit_refusal(ctx)
         if refused:
             # A turn held to reading never runs where it could do more (app/tool_limits.py refusal).

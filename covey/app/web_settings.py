@@ -69,6 +69,8 @@ from covey.app.card_actions import GROUPS_RETIRED, REVIEW_KINDS, REVIEW_RETIRED,
 from covey.app.workspace_manager import derived_repos, repo_entries
 from covey.core import assist as assist_records
 from covey.core import butler, butler_settings, home as homes, home_files, projects, repomap, web_sync
+from covey.core import home_switch as switch_records
+from covey.app import home_switch
 from covey.core.jobs import running_job_records, topic_job_records
 from covey.core.state import Unreadable, epoch_seconds, read_object
 from covey.core.statuses import ENDED
@@ -87,7 +89,8 @@ BUTLER_KINDS = frozenset({cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFO
 CHANGES = ("row", "untrust", "note", "redaction", "terms", "group", "free", "workspace_add", "workspace_remove", "workspace_prune",
            "node_add", "node_remove", "refresh", "proxy", "repos_set", "repos_add", "repos_remove",
            "worktrees_prune", "device_add", "device_set", "device_remove", "device_check",
-           "home_config", "home_file_save", "home_file_restore", "repo_rules_peek")  # payload["what"].
+           "home_config", "home_file_save", "home_file_restore", "repo_rules_peek",
+           "home_check", "home_set", "home_switch_cancel")  # payload["what"].
 PAGE_LABELS = {REPOS: "常用路径"}  # The page's own word for a tab where it is not the card's (the card's 仓库 tab is read only).
 PROXY_TAB, PROXY_LABEL = "proxy", "代答"  # The bot menu's own 代答 card, a tab of the page's 设置 (not of the card's).
 HOME = "home"  # The home block (data contract v52, SettingsHomePage): a part of the item, no tab of the card.
@@ -146,7 +149,10 @@ PARTS_OF = {"row": (CONFIG,), "untrust": (CONFIG,), "proxy": (PROXY_TAB,), "note
             "device_add": (NODES,), "device_set": (NODES,), "device_remove": (NODES,), "device_check": (NODES,),
             "node_add": (NODES,), "node_remove": (NODES,),
             # v52: the home's (its files and home.json are the home block's alone; app/web_sync.py pushes ``home_files`` too).
-            "home_config": (HOME,), "home_file_save": (HOME,), "home_file_restore": (HOME,), "repo_rules_peek": ()}
+            "home_config": (HOME,), "home_file_save": (HOME,), "home_file_restore": (HOME,), "repo_rules_peek": (),
+            # v54: the change of home (app/home_switch.py): its record is the home block's ``switch``. The 常用路径 page and the launch
+            # move with the home only once the Bridge restarted in it, and the new Bridge pushes everything.
+            "home_check": (HOME,), "home_set": (HOME,), "home_switch_cancel": (HOME,)}
 HOME_FILES_WHATS = ("home_file_save", "home_file_restore", "repo_rules_peek")  # Their ack waits for the ``home_files`` item.
 
 
@@ -644,7 +650,8 @@ class WebSettings:
                     devices.config_path(), checks_path(state), *self.device_files(state)],
             PROXY_TAB: [proxy_records.proxy_dir(state) / "settings.json", proxy_records.proxy_dir(state) / "contacts",
                         proxy_records.proxy_dir(state) / "web-login.json"],  # The page's QR login (T1001).
-            HOME: [homes.path(state)],  # home.json; the home's own files are ``home_sources``, stamped coarsely (``home_stamps``).
+            # home.json and the change of home's record (v54); the home's own files are ``home_sources``, stamped coarsely (``home_stamps``).
+            HOME: [homes.path(state), switch_records.path(state)],
         }
 
     def node_files(self, state) -> list:
@@ -885,7 +892,11 @@ class WebSettings:
         through ``reader`` (again only when they moved)."""
         if not ctx.default_workdir:
             return {"error": "这个部署没有主目录"}
-        return home_files.page(ctx.state_dir, homes.home_dir(ctx.default_workdir), self.reader)
+        page = home_files.page(ctx.state_dir, homes.home_dir(ctx.default_workdir), self.reader)
+        # v54: the change of home (app/home_switch.py): where it is, and whether this deployment's Manager can make one.
+        page["switch"] = home_switch.view(ctx.state_dir)
+        page["can"] = {**page["can"], "switch": home_switch.can_switch(ctx.state_dir, ctx.default_workdir)}
+        return page
 
     def warm(self) -> bool:
         """The home block built once in the background as the Bridge starts (app/web_sync.py ``threads``): a part never built is
@@ -1440,6 +1451,33 @@ class WebSettings:
             self.home_refused(ctx, file, refusal)
             raise refusal from None
         return self.home_written(ctx, file, done, "已换回")
+
+    def change_home_check(self, ctx, payload) -> str:
+        """home_check (v54): a path checked for the new home (app/home_switch.py ``checked``: read only, a probe file written and
+        removed), its items the home block's ``switch.check`` CHECK_FRESH seconds."""
+        done = home_switch.checked(ctx.state_dir, homes.home_dir(ctx.default_workdir) if ctx.default_workdir else None, payload)
+        self.home_moved()
+        return done
+
+    def change_home_set(self, ctx, payload) -> str:
+        """home_set (v54): the change of home asked for, checked and recorded (app/home_switch.py ``requested``); the restart only after
+        this receipt (``after_ack``: ``go``), so the operation is done before any Bridge goes (rule 6)."""
+        from covey.app.card_lanes import after_ack
+        if not ctx.default_workdir:
+            raise ValueError("这个部署没有主目录")
+        chat = self.env.runtime.access.owner_chat() if getattr(self.env, "runtime", None) is not None else ""
+        record = home_switch.requested(ctx.state_dir, homes.home_dir(ctx.default_workdir), dict(payload),
+                                       op=getattr(ctx, "op_id", ""), owner_chat=chat)
+        self.home_moved()
+        state, switch_id = ctx.state_dir, record["id"]
+        after_ack(lambda: home_switch.go(state, switch_id))
+        return f"已记下：主目录换到 {tail(record['to'], PATH_SIZE)}。没有会被打断的任务时 Covey 重启一次，在跑的话题留在原目录跑完"
+
+    def change_home_switch_cancel(self, ctx, payload) -> str:
+        """home_switch_cancel (v54): a change still queued or waiting cancelled, an ended one put away (app/home_switch.py ``cancelled``)."""
+        done = home_switch.cancelled(ctx.state_dir, payload)
+        self.home_moved()
+        return done
 
     def change_repo_rules_peek(self, ctx, payload) -> str:
         """repo_rules_peek: the first lines of a repository's AGENTS.md (its ``rules``) on this machine, read for at most

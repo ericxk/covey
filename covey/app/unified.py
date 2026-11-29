@@ -125,7 +125,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     # task runner (``task_runner=True``), which rarely meets any of it.
     PARTS = ('directory_picker', 'launch_model_picker', 'workspace_manager', 'harness_switch', 'rewind', 'proxy',
              'weekly_usage', 'butler_panel',
-             'settings_hub', 'overview', 'butler_env', 'butler_tools', 'butler_search', 'memguard_alerts', 'storage_alerts', 'digest', 'memory_tidy',
+             'settings_hub', 'overview', 'butler_env', 'butler_tools', 'butler_search', 'memguard_alerts', 'storage_alerts', 'home_switch', 'digest', 'memory_tidy',
              'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'projects', 'project_tidy',
              'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards',
              'welcome', 'revisits', 'schedules', 'collab', 'fold_close', 'owner_ledger', 'quota_watch', 'batch_switch')
@@ -198,6 +198,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.butler_tools import ButlerTools
         from covey.app.memguard_alerts import MemguardAlerts
         from covey.app.storage_alerts import StorageAlerts
+        from covey.app.home_switch import HomeSwitch
         from covey.app.model_picker import LaunchModelPicker
         from covey.app.overview import Overview
         from covey.app.proxy import Proxy
@@ -257,6 +258,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.memguard_alerts = MemguardAlerts(self.runtime, self.messenger, self.voice)
             # The state directory's disk (app/storage_alerts.py): slow locks and reads watched, a refused write told once.
             self.storage_alerts = StorageAlerts(self.runtime, self.messenger, self.voice)
+            # 换主目录 (app/home_switch.py): the web page's change of home moved on, a new home checked at the start, the owner told.
+            self.home_switch = HomeSwitch(self.runtime, self.messenger, self.voice)
             # 早晚汇总 (app/digest.py), when COVEY_DIGEST_TIMES is set: a card in the owner's private chat.
             self.digest = Digest(self.runtime, self.messenger, self.voice)
             # 整理记忆 (app/memory_tidy.py), COVEY_MEMORY on: once a day by rules alone, shown on the evening digest.
@@ -318,7 +321,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.owner_ledger = OwnerLedger(self.runtime, self.butler_env)
             # 账号与额度 (app/quota_watch.py): one thread that keeps the quota snapshots current, none with nothing to read.
             self.quota_watch = QuotaWatch(self.runtime, self.messenger, self.voice)
-            features = (self.weekly_usage, self.workspace_manager, self.memguard_alerts, self.storage_alerts, self.proxy,
+            features = (self.weekly_usage, self.workspace_manager, self.memguard_alerts, self.storage_alerts, self.home_switch,
+                        self.proxy,
                         self.overview, self.topic_seen, self.butler_tools,
                         self.butler_search, self.settings_hub, self.butler, self.digest, self.memory_tidy, self.app_setup,
                         self.welcome,

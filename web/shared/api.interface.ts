@@ -1435,6 +1435,8 @@ export const SETTINGS_WHATS = [
   'device_add', 'device_set', 'device_remove', 'device_check',
   // v52：主目录（home.json 的模板、AGENTS.md 和 .ignore 的读写、本机仓库 AGENTS.md 的预览）
   'home_config', 'home_file_save', 'home_file_restore', 'repo_rules_peek',
+  // v54：换主目录（只读检查、保存并重启、取消或收起）
+  'home_check', 'home_set', 'home_switch_cancel',
 ] as const;
 export type SettingsWhat = (typeof SETTINGS_WHATS)[number];
 /** v15：proxy 的 op；add（T1001）：按邮箱加白名单；login（T1001）：在网页上扫码登录 */
@@ -2102,12 +2104,23 @@ export interface HomeAgentsMeta {
   /** 不是 UTF-8 文本时有：网页上改不了 */
   error?: string;
 }
-/** 主目录换到哪一步（A4 填；v52 一直是 null） */
+export const HOME_SWITCH_STATES = ['checked', 'queued', 'waiting', 'preparing', 'restarting', 'verifying', 'done', 'rolled_back', 'cancelled', 'timeout', 'failed'] as const;
+export type HomeSwitchState = (typeof HOME_SWITCH_STATES)[number];
+/** home_check 的结果（Covey core/home.py check_home）：items 按规则顺序，words 是没通过的原因；facts 只看第一层 */
+export interface HomeCheck {
+  ok: boolean;
+  items: { key: string; ok: boolean; words: string }[];
+  facts: { exists: boolean; empty: boolean; entries: number; agents: boolean; claude: boolean; seeded: boolean; git: boolean; free: number | null };
+}
+/** 主目录换到哪一步（v54；v52、v53 一直是 null）。checked 是 home_check 的结果（60 秒内有效）；waiting 是还在等的、重启会打断的事；
+ * since 是这次切换记下的时刻，at 是最近一次换状态的时刻；error 是没换成（failed、rolled_back、timeout）或取消的原因 */
 export interface HomeSwitch {
   id: string;
-  state: 'checked' | 'queued' | 'waiting' | 'preparing' | 'restarting' | 'verifying' | 'done' | 'rolled_back' | 'cancelled' | 'timeout' | 'failed';
+  state: HomeSwitchState;
   from: string; to: string; mode: 'seed' | 'adopt'; waiting: string[]; since: number; error: string;
-  check?: unknown;
+  at?: number;
+  add_rules?: boolean;
+  check?: HomeCheck;
 }
 /** 设置快照 data.home：只放元数据，AGENTS.md 全文在 home_files */
 export interface SettingsHomePage {
@@ -2124,7 +2137,7 @@ export interface SettingsHomePage {
   /** .skills 下有 SKILL.md 的目录，最多两层、60 项；desc 是 description 的前 30 个字 */
   skills: { name: string; desc: string; depth: 1 | 2 }[];
   switch: HomeSwitch | null;
-  /** edit：主目录在、Covey 能写（网页能改文件）；switch：能在网页上换主目录（A4 前一直是 false） */
+  /** edit：主目录在、Covey 能写（网页能改文件）；switch：能在网页上换主目录（v54：Covey 服务托管、清单里有 --workdir 时为 true） */
   can: { switch: boolean; edit: boolean };
 }
 export const HOME_FILES = ['AGENTS.md', '.ignore'] as const;
@@ -2160,6 +2173,12 @@ export interface HomeConfigPayload { runs_template?: string; sessions_template?:
 export interface HomeFileSavePayload { file: HomeFile; base_sha: string; own?: string; text?: string }
 export interface HomeFileRestorePayload { file: HomeFile; snapshot: string; base_sha: string }
 export interface RepoRulesPeekPayload { name: string }
+/** settings 的 v54 payload：home_check 只读检查一个路径；home_set 记下切换（seed 是 Covey 新建，adopt 是接管；add_rules 只对接管有用：
+ * 在 AGENTS.md 开头加 Covey 标准段，加之前先存快照；config 是顺手改的产物目录设置），回执后 Covey 等到没有会被打断的任务再重启；
+ * home_switch_cancel 取消还在排队或等待的切换，对已结束的切换是收起横幅 */
+export interface HomeCheckPayload { path: string }
+export interface HomeSetPayload { path: string; mode: 'seed' | 'adopt'; add_rules?: boolean; config?: HomeConfigPayload }
+export interface HomeSwitchCancelPayload { id: string }
 /** v43（WEB 包加）：GET /api/memory?key=<memory:* 键> 的响应，sync_state 里那一行（rev 是 Covey 给的内容哈希）；没推过是 null */
 export interface MemoryKeyResponse<T = unknown> {
   rev: string;

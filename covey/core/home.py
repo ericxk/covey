@@ -221,12 +221,27 @@ def started_in(topic) -> str:
     return ""
 
 
+def pinned(topic) -> str:
+    """The home a long-lived topic that never starts in the home (the butler, its tracks, a project's lead) was left in when
+    the service moved to another home (``pinned_home``, app/home_switch.py ``pin``), while its ``workdir`` is still that
+    directory; '' for any other topic, and for one that has moved on since."""
+    if not isinstance(topic, dict) or topic.get("home_start") is True:
+        return ""
+    value, workdir = topic.get("pinned_home"), topic.get("workdir")
+    if not isinstance(value, str) or not os.path.isabs(value) or not isinstance(workdir, str):
+        return ""
+    return value if os.path.normpath(workdir) == os.path.normpath(value) else ""
+
+
 def of(ctx, topic=None) -> Path:
     """The home ``ctx``'s topic works from: the one it started in (``started_in``) for a topic that started in the home,
     so a service moved to another home leaves its rules, ``COVEY_HOME``, search hook and outputs directory where they
-    were (DESIGN 6.5); for any other (a topic from before the home, no topic at all) the deployment's, ``service``.
-    ``topic`` is its topic.json when the caller has read it; read beside ``ctx.history_path`` else."""
-    return home_dir(started_in(_topic_of(ctx) if topic is None else topic) or service(ctx))
+    were (DESIGN 6.5); the one a long-lived topic was pinned to when the service moved (``pinned``: the butler keeps its
+    directory and session, and its ``COVEY_HOME`` and search hook with them); for any other (a topic from before the home,
+    no topic at all) the deployment's, ``service``. ``topic`` is its topic.json when the caller has read it; read beside
+    ``ctx.history_path`` else."""
+    data = _topic_of(ctx) if topic is None else topic
+    return home_dir(started_in(data) or pinned(data) or service(ctx))
 
 
 def resolved(ctx) -> Path:

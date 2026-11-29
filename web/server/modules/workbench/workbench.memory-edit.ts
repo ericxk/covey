@@ -130,7 +130,8 @@ export function devicesSettingsError(what: string, payload: Record<string, unkno
   return null;
 }
 
-/* v52：settings 的 home_config、home_file_save、home_file_restore、repo_rules_peek（主目录）。返回错误文字，没问题返回 null。
+/* v52：settings 的 home_config、home_file_save、home_file_restore、repo_rules_peek（主目录）；v54 加 home_check、home_set、home_switch_cancel
+   （换主目录）。返回错误文字，没问题返回 null。
    这里只核形状；模板里的变量、文件哈希对不对、64 KB 以内由 Covey 核（core/home_files.py） */
 const HOME_FILE_NAMES: readonly string[] = ['AGENTS.md', '.ignore'];
 const HOME_SHA = /^([0-9a-f]{64})?$/u;
@@ -150,6 +151,30 @@ export function homeSettingsError(what: string, payload: Record<string, unknown>
     }
     if (payload.cache_env !== undefined && typeof payload.cache_env !== 'boolean') return 'cache_env 要是布尔';
     if (payload.run_scope !== undefined && payload.run_scope !== 'topic_day' && payload.run_scope !== 'turn') return 'run_scope 要是 topic_day 或 turn';
+    return null;
+  }
+  if (what === 'home_check' || what === 'home_set') {
+    // v54：换主目录。路径能不能用（家目录、系统目录、数据目录、能不能写）由 Covey 核（core/home.py check_home）
+    if (extra(what === 'home_check' ? ['path'] : ['path', 'mode', 'add_rules', 'config'])) {
+      return what === 'home_check' ? 'home_check 只带 path' : 'home_set 只带 path、mode、add_rules、config';
+    }
+    if (!isStr(payload.path) || !payload.path.trim() || len(payload.path) > 1000 || /[\r\n\t\0]/u.test(payload.path)) return `${what} 要 path（一行、最多 1000 字的完整路径）`;
+    if (what === 'home_check') return null;
+    if (payload.mode !== 'seed' && payload.mode !== 'adopt') return 'home_set 的 mode 要是 seed（Covey 新建）或 adopt（接管）';
+    if (payload.add_rules !== undefined && typeof payload.add_rules !== 'boolean') return 'add_rules 要是布尔';
+    if (payload.config !== undefined) {
+      if (payload.config === null || typeof payload.config !== 'object' || Array.isArray(payload.config)) return 'home_set 的 config 要是产物目录设置';
+      const config: Record<string, unknown> = payload.config as Record<string, unknown>;
+      if (Object.keys(config).length) {
+        const err: string | null = homeSettingsError('home_config', config);
+        if (err) return err.replace('home_config', 'home_set 的 config');
+      }
+    }
+    return null;
+  }
+  if (what === 'home_switch_cancel') {
+    if (extra(['id'])) return 'home_switch_cancel 只带 id';
+    if (!isStr(payload.id) || !/^hs-[0-9a-z-]{1,40}$/u.test(payload.id)) return 'home_switch_cancel 要 id（这次切换的）';
     return null;
   }
   if (what === 'repo_rules_peek') {

@@ -152,6 +152,7 @@
 | `app/harnesses.py` | The Harnesses of one Bridge, one object each |
 | `app/health.py` | Read-only, bounded local health snapshots |
 | `app/held_notes.py` | A message sent while several questions wait for answers is kept, not refused |
+| `app/home_switch.py` | 更改主目录 at the Bridge (docs/operations.md 换主目录 |
 | `app/home_turn.py` | The home's part of a turn: the static home block of the rules and what the Harness's environment adds |
 | `app/idle_compaction.py` | The butler's compaction while it is idle: the owner no longer waits for it |
 | `app/interaction.py` | Backend event dispatch and task-card callbacks |
@@ -417,6 +418,7 @@
 | `core/history_storage.py` | A topic's history: appending a turn's rows (append_history), reading the latest ones and rounds … |
 | `core/home.py` | The deployment's home (主目录): where every topic starts, and where its outputs go |
 | `core/home_files.py` | The home's files as the web page reads and writes them (data contract v52) |
+| `core/home_switch.py` | The record of a change of home (DESIGN 6.4): <state>/home-switch.json, one file, the latest change only |
 | `core/http_upstream.py` | Requests a local relay or gateway sends on to its upstream, and the answer it passes back |
 | `core/ignored_env.py` | Backend parameters the environment no longer sets, and the two whose old values a service must not keep |
 | `core/inbound_ledger.py` | 主人消息的去向: where each message the owner sent went, as one read |

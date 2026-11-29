@@ -56,6 +56,9 @@ PROXY_ENV_KEYS = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"
 CONSOLE_LOG = "bridge-console.log"
 # Seconds the self-hosted page (COVEY_WEB_SELFHOST) gets after SIGTERM to close its database before SIGKILL; it ends itself at 8.
 SELFHOST_STOP = 10
+# Seconds a Bridge started in a new home (docs/operations.md 换主目录) gets to answer its health check before the Manager puts
+# the old home back, when its manifest has no health_timeout of its own.
+HOME_SWITCH_GRACE = 120
 
 
 def say(message):
@@ -289,6 +292,8 @@ class Manager:
         key = manifest["id"]
         path = status_path(self.root, key)
         status = read_json(path, {})
+        if self.settle_home_switch(manifest, status):
+            return  # Its manifest is the one before the change now: the next pass replaces the Bridge.
         identity = status.get("process")
         child = self.children.get(key)
         if child is not None:
@@ -323,6 +328,53 @@ class Manager:
         if now < status.get("retry_at", 0) and status.get("generation") == manifest["generation"]:
             return
         self._start(manifest, key, path, status, now)
+
+    def settle_home_switch(self, manifest, status, now=None) -> bool:
+        """A change of home (core/home_switch.py, docs/operations.md 换主目录) whose new Bridge did not come up: once the
+        record has stayed ``restarting`` or ``verifying`` past the manifest's health_timeout (HOME_SWITCH_GRACE when it has
+        none) with no health answer from a Bridge of this generation, the manifest is put back as it was (``restore_home``
+        with the record's ``previous``) and the record says ``rolled_back``: once, the record's state being an end after
+        it. Nothing is read while the Bridge answers its health check. Whether it restored."""
+        identity = status.get("process") if isinstance(status, dict) else None
+        health = status.get("health") if isinstance(status, dict) else None
+        if (is_owned(identity) and status.get("generation") == manifest.get("generation") and isinstance(health, dict)
+                and health.get("process") == identity):
+            return False
+        from covey.core import home_switch as switches
+        state = Path(manifest["state_dir"])
+        record = switches.read(state)
+        if record is None or record.get("state") not in (switches.RESTARTING, switches.VERIFYING):
+            return False
+        now = time.time() if now is None else now
+        wait = float(manifest.get("health_timeout") or 0) or HOME_SWITCH_GRACE
+        if now - float(record.get("at") or 0) < wait or str(record.get("to")) != str(manifest.get("workdir")):
+            return False  # Not yet; or the manifest is no longer the new home's (a deploy since): not the change's to undo.
+        to = Path(str(record.get("to")))
+        if not to.is_dir():
+            why = "新目录不在了"
+        elif not os.access(to, os.R_OK | os.X_OK):
+            why = "新目录进不去（权限不够），新的 Bridge 起不来"
+        elif status.get("status") == "backoff":
+            why = "新的 Bridge 启动后就退出了"
+        else:
+            why = "新的 Bridge 一直没有健康响应"
+        error = f"换到新主目录后 {wait:.0f} 秒内{why}，已自动换回原来的主目录"
+
+        def restore(found):
+            restore_home(self.root, state, found.get("previous"), what="restored by the Manager")
+            return {"restored_by": "manager"}
+        try:
+            done = switches.move(state, record["id"], switches.ROLLED_BACK, now=now, change=restore, error=error, told=False)
+        except ValueError as exc:  # A deploy holds deploy.lock, or nothing to restore: said once, tried again next pass.
+            if self.reported.get("home-switch") != str(exc):
+                say(f"service {manifest['id'][:8]}: home switch not restored: {exc}")
+            self.reported["home-switch"] = str(exc)
+            return False
+        self.reported.pop("home-switch", None)
+        if done is not None:
+            say(f"service {manifest['id'][:8]}: home switch {record['id']} rolled back after {wait:.0f}s "
+                f"(status {status.get('status') or 'none'})")
+        return done is not None
 
     def _backoff(self, status):
         """(failures, seconds to wait) once a service whose status is ``status`` has failed once more."""
@@ -600,9 +652,9 @@ def restart_refusals(state):
 
 
 @contextlib.contextmanager
-def deploy_lock(root, take=True):
+def deploy_lock(root, take=True, what="covey_service.py set"):
     """<root>/deploy.lock, the one scripts/deploy_bridge.sh holds through a deploy, held while a setting changes (not
-    kept when ``take`` is False: a dry run only looks); ValueError when a deploy holds it."""
+    kept when ``take`` is False: a dry run only looks; ``what`` the holder's line names); ValueError when a deploy holds it."""
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(root / "deploy.lock", os.O_RDWR | os.O_CREAT, 0o644)
     try:
@@ -619,7 +671,7 @@ def deploy_lock(root, take=True):
         if take:
             import socket
             os.ftruncate(fd, 0)
-            os.pwrite(fd, json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "command": "covey_service.py set",
+            os.pwrite(fd, json.dumps({"pid": os.getpid(), "host": socket.gethostname(), "command": what,
                                       "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}).encode(), 0)
         yield
     finally:
@@ -693,6 +745,108 @@ def change_settings(root, state, changes, *, dry_run=False, preset=None):
                               health_timeout=manifest.get("health_timeout"))
     ensure_manager(root)
     return {**report, "generation": registered["generation"]}
+
+
+class Refused(ValueError):
+    """``move_home`` made no change: a restart now would cut short what ``refusals`` lists (restart_refusals)."""
+
+    def __init__(self, refusals):
+        self.refusals = list(refusals)
+        super().__init__("not changed: " + "; ".join(self.refusals))
+
+
+def with_workdir(command, workdir) -> list:
+    """``command`` with the value of its ``--workdir`` (``--workdir X`` or ``--workdir=X``) set to ``workdir``; ValueError for
+    one without it (a service registered by hand that takes its home some other way is never moved)."""
+    out, found = list(command), False
+    for index, word in enumerate(out):
+        if word == "--workdir" and index + 1 < len(out):
+            out[index + 1], found = str(workdir), True
+        elif word.startswith("--workdir="):
+            out[index], found = "--workdir=" + str(workdir), True
+    if not found:
+        raise ValueError("the service's command has no --workdir to change")
+    return out
+
+
+def install_record(root, manifest) -> Path:
+    """The data root's install.json (service/installer.py ``recorded_workdir``: where a re-run of ./install takes the home from):
+    in the data root the manifest's COVEY_DATA_HOME names, else the one ``root`` (<数据根>/bridge-services) is in."""
+    saved = manifest.get("environment") if isinstance(manifest.get("environment"), dict) else {}
+    named = cenv.get("COVEY_DATA_HOME", None, saved)
+    return (Path(named).expanduser() if named else Path(root).parent) / "install.json"
+
+
+def _set_home(root, state, workdir, command, install_workdir, *, what):
+    """The manifest of ``state`` with ``workdir`` and ``command``, the generation up by one, and install.json's ``workdir`` set
+    to ``install_workdir`` when it has one (never made); the new generation. Under deploy_lock (the caller's) and config_lock."""
+    key = service_key(state)
+    with config_lock(root):
+        path = manifest_path(root, key)
+        manifest = read_json(path, None)
+        if not isinstance(manifest, dict):
+            raise ValueError(f"no service is registered for {state} in {root}")
+        record = install_record(root, manifest)
+        manifest.update(workdir=str(workdir), command=list(command), generation=int(manifest.get("generation", 0)) + 1)
+        save(path, manifest)
+    if install_workdir is not None:
+        installed = read_json(record, None) if record.is_file() else None
+        if isinstance(installed, dict) and isinstance(installed.get("workdir"), str):
+            installed["workdir"] = str(install_workdir)
+            save(record, installed)
+    say(f"service {key[:8]}: home -> {workdir} ({what}), generation {manifest['generation']}")
+    return manifest["generation"]
+
+
+def move_home(root, state, workdir, *, check=True, before=None) -> dict:
+    """The one way a service's home (its ``--workdir``) changes (docs/operations.md 换主目录; app/home_switch.py): under
+    deploy_lock, the manifest's ``workdir`` and the ``--workdir`` of its command become ``workdir``, so does the data root's
+    install.json ``workdir`` when it has one (else a re-run of ./install would register the old home again), and the
+    generation goes up by one: the Manager replaces the Bridge. change_settings never takes the home. ValueError: not
+    registered or stopped, ``workdir`` not a directory, a command without ``--workdir``, a deploy running; ``check`` (the
+    default) also refuses (Refused) while restart_refusals lists something. ``before(previous)`` runs under the lock before
+    anything is written, with what ``restore_home`` puts back to undo it ({workdir, command, generation, install_workdir});
+    an exception of its own stops the change. {previous, generation, workdir}."""
+    state, workdir = Path(state).expanduser().resolve(), Path(workdir).expanduser().resolve()
+    if not workdir.is_dir():
+        raise ValueError(f"the new home is not a directory: {workdir}")
+    with deploy_lock(root, what="home switch"):
+        manifest = read_json(manifest_path(root, service_key(state)), None)
+        if not isinstance(manifest, dict):
+            raise ValueError(f"no service is registered for {state} in {root}")
+        if manifest.get("desired_state") != "running":
+            raise ValueError("the service is stopped: start it first")
+        command = with_workdir(manifest["command"], workdir)
+        if check:
+            refusals = restart_refusals(state)
+            if refusals:
+                raise Refused(refusals)
+        installed = read_json(install_record(root, manifest), None) if install_record(root, manifest).is_file() else None
+        previous = {"workdir": manifest["workdir"], "command": list(manifest["command"]),
+                    "generation": manifest.get("generation"),
+                    "install_workdir": installed.get("workdir") if isinstance(installed, dict)
+                    and isinstance(installed.get("workdir"), str) else None}
+        if before is not None:
+            before(previous)
+        generation = _set_home(root, state, workdir, command, str(workdir) if previous["install_workdir"] else None,
+                               what="moved")
+    ensure_manager(root)
+    return {"previous": previous, "generation": generation, "workdir": str(workdir)}
+
+
+def restore_home(root, state, previous, *, what="restored") -> int:
+    """``previous`` (``move_home``'s) put back under deploy_lock: the manifest's ``workdir`` and command as they were, install.json's
+    ``workdir`` when it had one, the generation up by one; never refused for what a restart would cut short (the new home
+    did not come up). ValueError when a deploy runs or ``previous`` is not one. The new generation."""
+    if not isinstance(previous, dict) or not isinstance(previous.get("workdir"), str) \
+            or not isinstance(previous.get("command"), list) or not all(isinstance(word, str) for word in previous["command"]):
+        raise ValueError("nothing to restore: the change kept no previous manifest")
+    state = Path(state).expanduser().resolve()
+    with deploy_lock(root, what="home switch restore"):
+        generation = _set_home(root, state, previous["workdir"], previous["command"], previous.get("install_workdir"),
+                               what=what)
+    ensure_manager(root)
+    return generation
 
 
 def ensure_manager(root):

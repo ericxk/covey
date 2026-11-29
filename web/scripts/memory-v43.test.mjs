@@ -147,6 +147,34 @@ test('settings v52：主目录的 4 个 what 在清单里，home_files 是设置
   for (const [w, p, re] of bad) assert.match(M.homeSettingsError(w, p) ?? '', re, `${w} ${JSON.stringify(p)}`);
 });
 
+test('settings v54：换主目录的 3 个 what 在清单里；形状对的过，写错的拒绝（路径能不能用由 Covey 核）', () => {
+  for (const w of ['home_check', 'home_set', 'home_switch_cancel']) assert.ok(SETTINGS_WHATS.includes(w), w);
+  const ok = [
+    ['home_check', { path: '/absolute/team-work' }],
+    ['home_set', { path: '/absolute/team-work', mode: 'seed' }],
+    ['home_set', { path: '/absolute/team-work', mode: 'adopt', add_rules: true, config: { cache_env: true } }],
+    ['home_set', { path: '/absolute/team-work', mode: 'adopt', config: {} }],
+    ['home_switch_cancel', { id: 'hs-20261130-010203-a1b2c3' }],
+  ];
+  for (const [w, p] of ok) assert.equal(M.homeSettingsError(w, p), null, `${w} ${JSON.stringify(p)}`);
+  const bad = [
+    ['home_check', {}, /path/u],
+    ['home_check', { path: '   ' }, /path/u],
+    ['home_check', { path: '/a\n/b' }, /一行/u],
+    ['home_check', { path: '/x', mode: 'seed' }, /只带 path/u],
+    ['home_set', { path: '/x' }, /mode/u],
+    ['home_set', { path: '/x', mode: 'move' }, /mode/u],
+    ['home_set', { path: '/x', mode: 'adopt', add_rules: 'yes' }, /布尔/u],
+    ['home_set', { path: '/x', mode: 'adopt', config: [] }, /config/u],
+    ['home_set', { path: '/x', mode: 'adopt', config: { runs_template: '/abs/{run}' } }, /\{home\}/u],
+    ['home_set', { path: '/x', mode: 'adopt', config: { workdir: '/y' } }, /home_set 的 config 不认识/u],
+    ['home_set', { path: '/x', mode: 'adopt', workdir: '/y' }, /只带/u],
+    ['home_switch_cancel', {}, /id/u],
+    ['home_switch_cancel', { id: '../x' }, /id/u],
+  ];
+  for (const [w, p, re] of bad) assert.match(M.homeSettingsError(w, p) ?? '', re, `${w} ${JSON.stringify(p)}`);
+});
+
 test('launch、switch 的 repos：golden 过，超过 10 项、name 太长、mode 不对拒绝；不带照旧', () => {
   assert.equal(M.launchReposError(undefined), null);
   assert.equal(M.launchReposError(golden.settings.launch.repos), null);

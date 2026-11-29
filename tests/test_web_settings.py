@@ -1478,6 +1478,37 @@ class HomeSettingsTest(SettingsCase):
         self.assertIn("网页不读远端文件", words)
         self.assertEqual(self.op(what="repo_rules_peek", name="nope")[0], "failed")
 
+    def test_v54_home_set_is_recorded_before_its_receipt_and_moves_on_only_after_it(self):
+        """换主目录 (app/home_switch.py): the page's ``home_set`` is checked and written as ``queued`` while the operation is done; the
+        restart's steps start only in its follow-up, after the receipt (rule 6). The home block's ``switch`` follows the record."""
+        from covey.app import card_lanes, home_switch
+        from covey.core import home as homes, home_switch as records
+        target = self.root / "team-home"
+        passed = homes.Check(True, [{"key": "absolute", "ok": True, "words": ""}], dict(homes.NO_FACTS))
+        with mock.patch.object(home_switch, "can_switch", return_value=True), \
+                mock.patch.object(home_switch, "check", return_value=passed):
+            self.assertEqual(self.op(what="home_check", path=str(target)), ("done", "检查通过"))
+            block = self.snap()["home"]
+            self.assertEqual((block["switch"]["state"], block["switch"]["check"]["ok"]), ("checked", True))
+            self.assertTrue(block["can"]["switch"])
+            with card_lanes.collecting() as later:
+                state, words = self.op(what="home_set", path=str(target), mode="seed")
+            self.assertEqual(state, "done", words)
+            self.assertIn("在跑的话题留在原目录跑完", words)
+            found = records.read(self.ctx.state_dir)
+            self.assertEqual((found["state"], found["to"], found["op"], found["chat"]), ("queued", str(target), "op1", "oc_dm"))
+            self.assertEqual(len(later), 1, "the next step waits for the receipt")
+            self.assertEqual(self.snap()["home"]["switch"]["state"], "queued")
+            card_lanes.run_follow_ups(later, lambda text: None)
+            self.assertEqual(records.read(self.ctx.state_dir)["state"], "waiting")
+            self.assertEqual(self.op(what="home_set", path=str(target), mode="seed")[0], "failed")
+            self.assertEqual(self.op(what="home_switch_cancel", id=found["id"]), ("done", "已取消，主目录没换"))
+        self.assertEqual(self.snap()["home"]["switch"]["state"], "cancelled")
+        self.assertFalse(self.snap()["home"]["can"]["switch"], "not run by a Manager here")
+        state, words = self.op(what="home_set", path=str(target), mode="seed")
+        self.assertEqual(state, "failed")
+        self.assertIn("不是由服务托管", words)
+
     def test_only_the_owner_and_only_these_whats(self):
         self.assertIn("home_file_save", web_settings.CHANGES)
         with mock.patch.object(self.app.runtime.access, "is_owner", return_value=False):

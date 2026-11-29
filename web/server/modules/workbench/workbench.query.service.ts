@@ -1248,8 +1248,9 @@ export class WorkbenchQueryService {
       // v46：设备名单的操作（形状校验放在 workbench.memory-edit.ts，纯函数）
       const err: string | null = devicesSettingsError(what, payload);
       if (err) throw new BadRequestException(err);
-    } else if (what === 'home_config' || what === 'home_file_save' || what === 'home_file_restore' || what === 'repo_rules_peek') {
-      // v52：主目录的操作（形状校验放在 workbench.memory-edit.ts，纯函数）
+    } else if (what === 'home_config' || what === 'home_file_save' || what === 'home_file_restore' || what === 'repo_rules_peek'
+      || what === 'home_check' || what === 'home_set' || what === 'home_switch_cancel') {
+      // v52：主目录的操作；v54：换主目录（形状校验放在 workbench.memory-edit.ts，纯函数）
       const err: string | null = homeSettingsError(what, payload);
       if (err) throw new BadRequestException(err);
     } else if (what === 'node_add') {

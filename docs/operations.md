@@ -171,6 +171,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ knowledge/                   知识条目（`COVEY_KNOWLEDGE` 没关才有）：`owner.jsonl`/`.md`、`workspaces/<工作区>.jsonl`/`.md`、`owner-brief.md`（旧版写；新版迁进 `memory/global.json` 后只读）
 │  ├─ memory/                      记忆（`core/memstore.py`）：全局条目 `global.json`、待审核 `review.json`、旧版 Harness 记忆导入留下的 `imports.json`（不再读写）、变更记录 `log.jsonl`（留 90 天，撤销用）、短码表 `codes.json`、有记忆的话题 `topics.json`、用到的次数 `usage.json`、同类问题静默到哪天 `dedup.json`（问前查重，Bridge 写）、自定义同义词 `synonyms.json`、给网页看有没有变的哨兵 `.rev`
 │  ├─ repos.json、home.json        常用路径（原仓库地图，`core/repomap.py`）、主目录的设置（`core/home.py`）
+│  ├─ home-switch.json、home-switch.lock   最近一次换主目录走到哪一步和它的锁（`core/home_switch.py`，见“换主目录”；不进备份）
 │  ├─ path-observations.json        常用路径的观测账本（话题用到、你提到而没登记的路径，`core/path_ledger.py`）
 │  ├─ repos.md                     从常用路径画出来给每轮看的那份（接管已有主目录时放这里，不写进主目录）
 │  ├─ main-thread.json             管家和新话题的设置，子 Agent 的模型 `subagents`（`COVEY_BUTLER=0` 时设置卡没有它，默认 `light`，要跟主模型手写 `"same"`）
@@ -292,6 +293,25 @@ python3 -B bin/covey_workspaces.py --state-dir "$STATE_DIR" prune
 ### 改设置后重新注册
 
 改了开关或 Codex 参数要重新注册（`restart` 不换清单），做法见[升级与部署 · 改设置后重新注册](deploy.md#改设置后重新注册)。
+
+### 换主目录
+
+主目录（服务的 `--workdir`）在网页设置的「工作空间」里换（[配置 · 主目录与常用路径](configuration.md#主目录与常用路径)、[web.md 数据约定 v54](web.md#数据约定-v54换主目录)）；只有 Manager 托管、清单命令里有 `--workdir` 的部署能换。流程记在 `<状态目录>/home-switch.json`（只留最近一次，整份原子写，改状态都持 `home-switch.lock`），网页横幅照它显示：
+
+| 状态 | 在做什么 | 结束时 |
+| --- | --- | --- |
+| `checked` | 网页查了一个路径（`home_check`），60 秒内显示检查结果 | — |
+| `queued` | `home_set` 记下了，回执先发 | Covey 没来得及开始就重启了：`cancelled`（不会重做，也不会照着一条“结果不确定”的操作去做） |
+| `waiting` | 每 30 秒看一次 `restart_refusals`；在自己任务进程里跑的话题不算 | 你取消：`cancelled`；10 分钟还有：`timeout`。都什么也没改 |
+| `preparing` | Covey 新建：建目录和规范文件（`seed_home`）；接管并勾了加标准段：先存快照再在 AGENTS.md 开头插标准段；写 `home.json`（旧内容记在这份记录里）；把还在旧主目录的管家、并行线、负责人钉在旧主目录 | 出错：`failed`，清单没动 |
+| `restarting` | `service/manager.py` 的 `move_home`：持 `deploy.lock` 先把这份记录写成 `restarting`（带 `previous`：原来的 `workdir`、整条命令、`install.json` 的 `workdir`），再改清单和 `install.json`，代次加一，Manager 换掉 Bridge | 这时又冒出会被打断的事或正在部署：回 `waiting` |
+| `verifying` | 新 Bridge 起来后核对：自己的 `--workdir` 就是新目录、列得出、写得进（写一个探针再删）、`refresh` 得了 | 通过：`done`；不通过：按 `previous` 换回，`rolled_back` |
+
+**自动换回**有两条路，都只换一次（换回后状态就是终态）：新 Bridge 起来了但核验不过，它自己换回；新 Bridge 一直没起来（目录进不去、启动就退出、一直没有健康响应），Manager 每一轮看到这份记录还停在 `restarting` 或 `verifying`、超过清单的 `health_timeout`（没设时 120 秒）还没有这一代 Bridge 的健康响应，就按 `previous` 恢复清单（`settle_home_switch`）。换回后的 Bridge 把 `home.json` 也放回原样。`done`、`rolled_back`、`timeout`、`failed` 各在主人私聊里说一次（`told`）。
+
+**之后手工部署**：清单和 `install.json` 已经是新目录，`./install upgrade`、`scripts/upgrade.sh` 都从清单取 `--workdir`，不用改；自己写死 `--workdir` 的 `deploy_bridge.sh` 命令要换成新目录，照抄旧命令会被预检的 `command_diff` 拦下（加 `--allow-command-change` 才会把主目录改回去）。
+
+**手工换回**：网页换不回时（比如 Manager 不在），用 `./install --workdir <原来的目录>` 重新注册；原来的整条命令在 `home-switch.json` 的 `previous` 里。老主目录被挪走或删掉以后，开工于它的话题下一轮不起后端，卡片写明是哪个目录、Covey 现在的主目录在哪（`workdir_missing`）；把目录放回原处点「检查并继续」，或新开话题。
 
 ### 扩展的装和卸
 

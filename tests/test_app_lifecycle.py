@@ -59,7 +59,31 @@ class HistorySnapshotTest(unittest.TestCase):
         self.assertEqual(backend.prompts, [])
         self.assertTrue(result.is_error)
         self.assertEqual(result.outcome.error_code, "workdir_missing")
-        self.assertIn("工作目录不存在", result.text)
+        self.assertIn(f"这个话题的工作目录 {ctx.workdir} 已经不在了", result.text)
+        self.assertEqual(result.failure_detail, result.text.partition("。")[2])  # The failure card's detail names it too.
+
+    def test_a_home_the_topic_started_in_and_gone_since_is_named_as_that(self) -> None:
+        """A4: the service moved to another home and the old one was moved or removed: the turn says which and where Covey is now."""
+        import dataclasses
+        import json
+        from covey.core import failure
+        backend = FakeBackend()
+        app = build_claude_app(backend)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gone, now = root / "old-home", root / "new-home"
+            ctx = dataclasses.replace(make_context(root), workdir=gone, default_workdir=now,
+                                      history_path=root / "topic" / "history.jsonl")
+            (root / "topic").mkdir()
+            (root / "topic" / "topic.json").write_text(json.dumps({"home_start": True, "home": str(gone), "workdir": str(gone)}))
+            job = ReplyJob(job_id=1, user_text="x", chat_id="oc", message_id="om1", timeout=0, history_snapshot=[])
+            result = app.runs.generate_reply_for_worker(ctx, job, None, None)
+        self.assertEqual(backend.prompts, [])
+        self.assertIn(f"这个话题开工时的主目录 {gone} 已经不在了", result.text)
+        self.assertIn(f"Covey 现在的主目录是 {now}", result.text)
+        view = failure.failure_view({"status": "failed", "error_code": "workdir_missing", "topic_id": "t",
+                                     "failure_detail": result.failure_detail})
+        self.assertIn(str(gone), view["detail"])
 
     def test_worker_falls_back_to_fresh_history_without_snapshot(self) -> None:
         backend = FakeBackend()

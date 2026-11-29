@@ -470,6 +470,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - `node_add`（`name`、`title`、`ssh`）：只能经 ssh（不用 ssh 的方式要显示一次性口令，口令不进网页的库）。ssh 在单独的线程里跑，最长 90 秒，结果写进 `<state>/web/node-joins.json`。`node_remove`（`alias`）：同卡片，本机不能移除。`refresh`：什么都不改，只让设置马上重推。
 - `proxy`（`op`）：`enable`、`disable`、`add`（`email`：以主人身份在通讯录按邮箱精确查，正好一个人才加进白名单）、`login`（发送器支持时在网页上扫码登录，二维码和结果写进 `<proxy>/web-login.json`、一秒内推到代答页，不发到聊天；登录结束文件里不再有二维码；不支持的发送器回一句去飞书代答卡）、`row`（`kind`、`option`）、`pause`、`resume`、`remove`（`contact`），和代答卡同一处。按名字查找添加、加群留在飞书。
 - `home_config`、`home_file_save`、`home_file_restore`、`repo_rules_peek`（v52）：改 `home.json` 的产物目录模板和开关、写主目录的 AGENTS.md 和 `.ignore`、换回一份快照、读本机仓库 AGENTS.md 的前 60 行，见[数据约定 v52](#数据约定-v52主目录块与主目录的文件)。
+- `home_check`、`home_set`、`home_switch_cancel`（v54）：查一个路径能不能当主目录、换主目录（保存后 Covey 重启一次）、取消还没开始重启的切换或收起已结束的横幅，见[数据约定 v54](#数据约定-v54换主目录)。
 - 其余回 failed“这一项网页上只读”。
 
 ### 版本与更新
@@ -579,7 +580,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 ### 数据约定 v52：主目录块与主目录的文件
 
-网页上管主目录：看它在哪、是 Covey 新建还是接管的、产物目录怎么放，直接改主目录的 AGENTS.md 和 `.ignore`（真实文件），带内容哈希，不会盖掉终端里的改动。代码在 `core/home_files.py`（读、写、校验）和 `app/web_settings.py`（`home`、`home_files`、四个操作），服务端形状校验 `workbench.memory-edit.ts` 的 `homeSettingsError`，类型 `web/shared/api.interface.ts` 的 `SettingsHomePage`、`HomeFiles`。换主目录不在这一版（`switch` 一直是 null，`can.switch` 一直是 false）。
+网页上管主目录：看它在哪、是 Covey 新建还是接管的、产物目录怎么放，直接改主目录的 AGENTS.md 和 `.ignore`（真实文件），带内容哈希，不会盖掉终端里的改动。代码在 `core/home_files.py`（读、写、校验）和 `app/web_settings.py`（`home`、`home_files`、四个操作），服务端形状校验 `workbench.memory-edit.ts` 的 `homeSettingsError`，类型 `web/shared/api.interface.ts` 的 `SettingsHomePage`、`HomeFiles`。换主目录不在这一版（`switch` 一直是 null，`can.switch` 一直是 false），见[数据约定 v54](#数据约定-v54换主目录)。
 
 - **设置快照的 `home` 块**（`SettingsHomePage`）：`path`、`kind`（`seeded` Covey 新建 / `adopted` 接管，`core/home.py` 的 `kind`）、`free`（所在盘剩多少字节，取两位有效数字，免得每写一个文件哈希就变；读不到是 null）、`config`（`home.json` 的 `runs_template`、`sessions_template`、`cache_env`、`run_scope`，`configured` 是 `home.json` 在不在）、`agents`（`size`、`mtime`、`sha`、`rules`、`own_lines`、`claude`；没有 AGENTS.md 是 null）、`ignore`（`.ignore` 的 `sha`、最多 200 行的 `text`、总行数 `lines`）、`skills`（`.skills` 下有 `SKILL.md` 的目录，最多两层、60 项，每项 `name`、`depth`、`desc` 是 `description` 的前 30 个字）、`switch`、`can`（`edit`：主目录在、Covey 能写）。
   - `agents.rules`：`{version, intact, latest}`。`version` 是标准段开始标记里的版本（`<!-- covey-home-rules:begin v1（…） -->`，没有版本号的旧标记是 0），`intact` 是标记恰好一对、能跟着升级，`latest` 是这个 Covey 的版本（`core/home.py` 的 `RULES_VERSION`）；没有开始标记是 null。`claude` 是 CLAUDE.md 和 AGENTS.md 的关系：`same`、`symlink`、`differs`、`absent`。
@@ -611,6 +612,15 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 「全部采纳」不含这种；「不要」照旧。
 - **撤销**：`undo` 先把 AGENTS.md 换回写进去之前的那份快照（只在文件还是那次写完的样子时；之后又改过的回 failed，告诉主人到 AGENTS.md 的「历史」里换回），再放回作废的条目、把这条放回待审核。
 - **网页这头**（工作空间页另做）：现在的「记忆」页上这种待审核画成普通一条，一行灰字（和设置卡同一句），按钮是「改记进记忆」和「不要」。
+
+### 数据约定 v54：换主目录
+
+网页上换主目录（设置「工作空间」的「更改…」抽屉）。代码在 `app/home_switch.py`（三个操作、切换的每一步、新 Bridge 的核验）、`core/home_switch.py`（记录 `<状态目录>/home-switch.json`）和 `service/manager.py`（`move_home`、`restore_home`、Manager 的自动换回），服务端形状校验 `workbench.memory-edit.ts` 的 `homeSettingsError`，类型 `HomeSwitch`、`HomeCheck`、`HomeSetPayload`。流程和换回见[运维 · 换主目录](operations.md#换主目录)。
+
+- **设置快照 `home` 块**：`switch` 不再一直是 null，是最近一次切换（`HomeSwitch`）：`id`、`state`（`checked`、`queued`、`waiting`、`preparing`、`restarting`、`verifying`、`done`、`rolled_back`、`cancelled`、`timeout`、`failed`）、`from`、`to`、`mode`（`seed` Covey 新建 / `adopt` 接管）、`waiting`（还在等的、重启会打断的事，中文一句一条）、`since`（记下的时刻）、`at`（最近一次换状态）、`error`（没换成或取消的原因）、勾了加标准段时的 `add_rules`、`checked` 时的 `check`（`HomeCheck`：`ok`、`items` 每条 `key`、`ok`、`words`，`facts` 是第一层的情况和剩余空间）。`checked` 只显示 60 秒，结束的显示 7 天，收起了（`home_switch_cancel`）不再显示。`can.switch` 是这个 Covey 能不能在网页上换：Bridge 由 Manager 托管、清单里有 `--workdir`、清单的主目录就是现在这个。`home-switch.json` 是 `home` 块的戳之一，状态一变就推。
+- **`home_check`**（`path`）：只读检查（`core/home.py` 的 `check_home`，在父目录写一个探针再删），结果作为 `checked` 记下；回执“检查通过”或“检查没通过：<第一条原因>”。正在换时回 failed。
+- **`home_set`**（`path`、`mode`、`add_rules?`、`config?`）：再查一次路径；`seed` 要目录不存在、空的或已有 `.covey-home`，`adopt` 要目录已在；`add_rules` 只对接管有用；`config` 是 `home_config` 那四项（校验同它）。记成 `queued`，回执“已记下：主目录换到 …”。回执发出以后才开始等（`after_ack`），所以重启前这条操作已经有了结果；Covey 在回执前就重启了的话，这次切换作废（`cancelled`），不会做两次。已有一次在换时回 failed。回执前只等 `home` 块。
+- **`home_switch_cancel`**（`id`）：`queued`、`waiting` 的取消（什么都没改），回“已取消，主目录没换”；已结束的（包括 `checked`）收起，回“已收起”；已经开始准备或重启的回 failed“取消不了”（没换成会自动换回）。
 
 ### 协作与三层记忆（契约，开发中）
 
@@ -709,5 +719,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v51 | `settings` 的 `usage_detail` 条目（用量明细：每天按话题、按模型拆开）和 `GET /api/usage/detail`，用量页按它选任意几天、按话题 / 专项 / 模型 / Harness 排；旧 Covey 没推时用量页照旧只有按天的数 |
 | v52 | 主目录（[数据约定 v52](#数据约定-v52主目录块与主目录的文件)）：设置快照的 `home` 块，`settings` 的 `home_files` 条目和 `GET /api/home-files`，`home_config`、`home_file_save`、`home_file_restore`、`repo_rules_peek` 设置操作，都可选；网页页面还没画（工作空间页另做） |
 | v53 | 记忆分流（[数据约定 v53](#数据约定-v53记忆分流与-agentsmd-建议)）：待审核多 `env`（AGENTS.md 建议，带 `env`），`memory:index` 的 `counts.workspace` 和 `titles` 第 5 项 `scope`，`memory_edit` 的 `accept` 多 `to`（`agents` 带 `base` 写进主目录 AGENTS.md，`memory` 改记进记忆），都可选 |
+| v54 | 换主目录（[数据约定 v54](#数据约定-v54换主目录)）：`home.switch` 有内容、`home.can.switch` 能为 true，`home_check`、`home_set`、`home_switch_cancel` 设置操作；网页页面还没画（工作空间页另做） |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

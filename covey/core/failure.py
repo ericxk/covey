@@ -111,7 +111,8 @@ def said_of(text) -> str:
 
 # Where the backend's own words (the record's failure_detail: its kind of error, what it said in its words of record)
 # go in the detail too: a failure whose title says no more than that the turn did not finish, or one of the two above.
-SAID_TOO = frozenset({"failed", "incomplete", "policy_refusal", "model_unavailable"})
+SAID_TOO = frozenset({"failed", "incomplete", "policy_refusal", "model_unavailable",
+                      "workdir_missing"})  # Which directory is gone, and whether it was the home the topic started in.
 
 
 def clock(at):
