@@ -50,23 +50,27 @@ test('⋯ 菜单：点外面、按 Esc 收起；里面是收尾、停止（停�
   assert.doesNotMatch(css, /#[0-9a-fA-F]{3,6}\b/u); // 颜色都走主题变量
 });
 
-test('时间轴页：六块折线磁贴去掉了；顶上一行复盘摘要；token 花在哪、预计 vs 实际用时收进默认折叠的「更多明细」', () => {
+test('复盘 · 时间轴直接在简报里（主人 11-29：时间轴和明细都不要再点一下才出来）：没有六块磁贴；标题行是复盘摘要；token 花在哪、预计 vs 实际用时直接展开；没有话题时收成一行', () => {
   const rep = src('ProjectReport.tsx');
   assert.doesNotMatch(rep, /<Tile\b|rtiles|DurValue|label=\{<>/u);
-  assert.match(rep, /<RetroSummary r=\{retro\} age=\{start \? Math\.max\(60, now - start\) : null\} \/>/u);
-  assert.match(rep, /const retro: Retro \| null = retroOf\(model\);/u);
-  // 摘要在时间轴卡片前面
-  assert.ok(rep.indexOf('<RetroSummary r=') < rep.indexOf('<b>时间轴</b>'));
-  assert.match(rep, /const \[more, setMore\] = useState<boolean>\(false\);/u);
-  assert.match(rep, /aria-expanded=\{more\}/u);
-  assert.match(rep, /更多明细（\{noTopics \? 'token 花在哪' : 'token 花在哪 · 预计 vs 实际用时'\}）/u);
-  // 两块只在点开以后画
-  const fold = rep.slice(rep.indexOf('{more ? ('));
-  assert.ok(fold.indexOf('<TokenTable ') > 0 && fold.indexOf('<PlanVsActual ') > 0);
-  assert.ok(rep.indexOf('{more ? (') < rep.indexOf('<TokenTable model='));
-  // 摘要的几样和简报的复盘条一样：开张至今、找你几次（负责人代答几次）、返工、最长一次等你（哪个话题）
-  const sum = rep.slice(rep.indexOf('const RetroSummary'), rep.indexOf('const BackToBrief'));
-  for (const w of ['开张至今', '找你 <b>{r.asked}</b> 次', '负责人代答', '返工 <b>{r.rework}</b>', '最长一次等你']) assert.ok(sum.includes(w), w);
+  assert.doesNotMatch(rep, /更多明细|setMore|BackToBrief|返回简报|export default/u);
+  assert.match(rep, /export const ProjectTimeline: React\.FC/u);
+  // 时间用简报传进来的 now（30 秒一跳），不另起 5 秒的；metrics 包进 useMemo；两块明细上下叠放
+  assert.match(rep, /rep: ReportResponse \| undefined; now: number \}> = \(\{ p, topics, lead, rep, now \}\)/u);
+  assert.doesNotMatch(rep, /useTick\(5000\)/u);
+  assert.match(rep, /const m: ProjectMetrics = useMemo\(\(\) => metrics\(rep, p, topics\), \[rep, p, topics\]\);/u);
+  assert.match(rep, /gridTemplateColumns: 'minmax\(0,1fr\)'/u);
+  assert.match(rep, /<section className="bo-tl" id=\{TIMELINE_ID\} aria-label="复盘 · 时间轴">/u);
+  const tl = rep.slice(rep.indexOf('export const ProjectTimeline'));
+  // 标题行：复盘 · 时间轴 + 开张至今、找你几次（负责人代答几次）、返工、最长一次等你（哪个话题）+ 等你最久的几次
+  for (const w of ['复盘 · 时间轴', '开张至今', '找你 <b>{retro.asked}</b> 次', '负责人代答', '返工 <b>{retro.rework}</b>', '最长一次等你', '等你最久的几次 ›']) assert.ok(tl.includes(w), w);
+  assert.match(tl, /const retro: Retro \| null = rep \? retroOf\(model\) : null;/u);
+  // 摘要在时间轴卡片前面，两块明细在时间轴后面直接画（不包在开关里）
+  assert.ok(tl.indexOf('rpt-sum') < tl.indexOf('<b>时间轴</b>'));
+  assert.ok(tl.indexOf('<b>时间轴</b>') < tl.indexOf('<TokenTable model='));
+  assert.match(tl, /\{rep && model\.rounds\.length \? \(\s*<div className="rgrid bo-tl-more"[^>]*>\s*<TokenTable model=\{model\} desktop=\{desktop\} overs=\{overs\} \/>\s*\{noTopics \? null : <PlanVsActual model=\{model\} sum=\{sum\} \/>\}/u);
+  // 没有话题：一行说明，不画空的时间轴卡片
+  assert.match(tl, /noTopics \? \(\s*<p className="bo-muted bo-tl-empty">还没有话题/u);
 });
 
 test('复盘摘要的数：和简报复盘条同一个 retroOf；开张至今按 waited 写到分钟', () => {

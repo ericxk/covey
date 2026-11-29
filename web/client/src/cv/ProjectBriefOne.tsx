@@ -2,25 +2,26 @@
  * 在你手上 / 在负责人手上 / 在跑 / 进展 / 复盘，块里卡得越久越靠前（数据在 briefOne.ts）。
  * 话题之间的联系（主人 11-29 选的）：在你手上、在跑、进展的行里有先后关系的标一句灰字（briefLinks.ts hintOf）；
  * 进展里点 T 号、脉络里点条目打开上下游抽屉；进展可切到「脉络」，竖着按先后排（BriefFlow.tsx）。
- * 紧凑：没事的块压成一行，做完的动作收起，复盘一行、点开看等你最久的几次，完整时间轴在 /report；
+ * 紧凑：没事的块不画（数在顶上那行），做完的动作收起；进展下面直接是复盘 · 时间轴和两块明细（主人 11-29：不要再点一下才出来，
+ * ProjectReport.tsx ProjectTimeline），在主栏里、右栏负责人面板一路跟着，顶上「时间轴 ↓」一下滚过去；进展的列表 / 脉络记住上次选的；
  * 电脑右栏是负责人小面板（状态、最近一句、直接发出的输入框，发出后就地看它在想和回复）；
  * 手机第一屏把“在负责人手上”“在跑”各收成一行，点开再看，页尾是和负责人说、规矩和文件的入口。 */
-import React, { useCallback, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { ReportResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useTurns } from '@client/src/hooks/use-workbench';
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
 import { TopicBadge } from './RoleAvatar';
 import { useTick } from './ui';
-import { shortWhen, topicHref } from './lib';
+import { pref, setPref, shortWhen, topicHref } from './lib';
 import { etaText, firstParagraph, progressNote } from './topicText';
 import { ACT_CLS, ACT_ICON, ACT_WORD, briefOf, isDoing, phaseOf, type ActionView, type Brief } from './briefData';
-import { named, oneBrief, plainPreview, retroOf, waited, type LeadRow, type OneBrief, type Retro, type RunRow, type YouRow } from './briefOne';
+import { named, oneBrief, plainPreview, waited, type LeadRow, type OneBrief, type RunRow, type YouRow } from './briefOne';
 import { actionHint, hintOf, topicHint, type Focus } from './briefLinks';
 import { FlowDrawer, FlowView, TChip } from './BriefFlow';
 import { ownerQuote, withQuote } from './progressData';
-import { buildReport, type ReportModel } from './reportData';
+import { ProjectTimeline, TIMELINE_ID } from './ProjectReport';
 import { useSay } from './Composer';
 import './brief.css';
 import './briefone.css';
@@ -118,26 +119,6 @@ const ActRow: React.FC<{ v: ActionView; now: number; b: Brief; onPick: (f: Focus
   );
 };
 
-/** 复盘一行：找你几次、返工几次、最长一次等你；点开是等你最久的几次，完整时间轴在报告页 */
-const RetroStrip: React.FC<{ r: Retro | null; base: string }> = ({ r, base }) => {
-  const [open, setOpen] = useState<boolean>(false);
-  return (
-    <section className="bo-retro">
-      <span className="bo-rt">复盘</span>
-      {r ? (
-        <>
-          <span>找你 <b>{r.asked}</b> 次{r.byLead ? `（负责人代答 ${r.byLead}）` : ''}</span>
-          <span>返工 <b>{r.rework}</b></span>
-          {r.longest[0] ? <span>最长一次等你 <b>{waited(r.longest[0].sec)}</b>（{r.longest[0].who}）</span> : null}
-        </>
-      ) : <span className="bo-muted">还没有数</span>}
-      {r?.longest.length ? <button type="button" className="bo-more" onClick={() => setOpen(!open)}>{open ? '收起' : '等你最久的几次 ›'}</button> : null}
-      <Link className={`bo-more${r?.longest.length ? ' bo-more2' : ''}`} to={`${base}/report`}>时间轴 ›</Link>
-      {open && r ? <div className="bo-top3">{r.longest.map((x, i) => <span key={i}>第 {i + 1} 长：{x.who} 等你 {waited(x.sec)}</span>)}</div> : null}
-    </section>
-  );
-};
-
 const Block: React.FC<{ title: string; n: number; tone: string; empty: string; children?: React.ReactNode }> = ({ title, n, tone, empty, children }) => (
   <section className={`bo-blk ${tone}${n ? '' : ' empty'}`}>
     <h3>{title}<em>{n}</em>{!n ? <span className="bo-muted">{empty}</span> : null}</h3>
@@ -198,14 +179,23 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
   const [doneOpen, setDoneOpen] = useState<boolean>(false);
   const [openLead, setOpenLead] = useState<boolean>(false);
   const [openRun, setOpenRun] = useState<boolean>(false);
-  // 进展的两种看法：列表（默认，紧凑）、脉络（竖着按先后排）；点 T 号或条目打开上下游抽屉
-  const [view, setView] = useState<'list' | 'flow'>('list');
+  // 进展的两种看法：列表（默认，紧凑）、脉络（竖着按先后排），记住上次选的（所有专项一起）；点 T 号或条目打开上下游抽屉
+  const [view, setViewRaw] = useState<'list' | 'flow'>(() => (pref('bo.view', 'list') === 'flow' ? 'flow' : 'list'));
+  const setView = (v: 'list' | 'flow'): void => { setViewRaw(v); setPref('bo.view', v); };
   const [focus, setFocus] = useState<Focus | null>(null);
   const close = useCallback((): void => setFocus(null), []);
   const b: Brief = useMemo(() => briefOf(p, snap, now), [p, snap, now]);
   const o: OneBrief = useMemo(() => oneBrief(b, p, snap, now), [b, p, snap, now]);
-  const model: ReportModel | null = useMemo(() => (rep ? buildReport(rep, topics, lead, now, p.started_at) : null), [rep, topics, lead, now, p.started_at]);
-  const retro: Retro | null = useMemo(() => retroOf(model), [model]);
+  // 旧的 /report 链接跳回来时带着 #bo-timeline：滚到复盘 · 时间轴那块
+  const loc = useLocation();
+  const jump = useCallback((smooth: boolean): void => {
+    document.getElementById(TIMELINE_ID)?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+  }, []);
+  useEffect(() => {
+    if (loc.hash !== `#${TIMELINE_ID}`) return undefined;
+    const id = window.setTimeout(() => jump(false), 60);
+    return () => window.clearTimeout(id);
+  }, [loc.hash, jump]);
   const go: Go = {
     topic: (t: SnapshotTopic, quote: string) => { setDraft(t.key, withQuote(quote, getDraft(t.key))); nav(topicHref(t)); },
     lead: (quote: string) => { if (lead) setDraft(lead.key, withQuote(quote, getDraft(lead.key))); nav(`${base}/chat`); },
@@ -219,12 +209,11 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
       {open ? body : null}
     </section>
   );
-  const middle: React.ReactNode = !o.lead.length && !o.run.length ? (
-    <section className="bo-band"><span><b>在负责人手上 0</b> 没有待核对</span><span><b>在跑 0</b> {b.members.length ? '没有话题在跑' : '还没有话题'}</span></section>
-  ) : desktop ? (
+  // 在你手上、在负责人手上、在跑：是 0 就不画卡片（顶上那行已经写着数，主人 11-29：省出首屏），有事才画
+  const middle: React.ReactNode = desktop ? (
     <>
-      <Block title="在负责人手上" n={o.lead.length} tone="lead" empty="没有待核对"><LeadRows rows={o.lead} now={now} go={go} /></Block>
-      <Block title="在跑" n={o.run.length} tone="run" empty="没有话题在跑"><RunRows rows={o.run} now={now} b={b} /></Block>
+      {o.lead.length ? <Block title="在负责人手上" n={o.lead.length} tone="lead" empty=""><LeadRows rows={o.lead} now={now} go={go} /></Block> : null}
+      {o.run.length ? <Block title="在跑" n={o.run.length} tone="run" empty=""><RunRows rows={o.run} now={now} b={b} /></Block> : null}
     </>
   ) : (
     <>
@@ -233,45 +222,50 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
     </>
   );
   return (
-    <div className="bo">
-      <div className="bo-main">
-        <header className="bo-head">
-          <span className={`bo-hold ${o.hold}`}>● {o.holdWords}</span>
-          <span className="bo-goal">在你手上 {o.you.length} · 在负责人手上 {o.lead.length} · 在跑 {o.run.length}{b.actions.length ? ` · 做完 ${o.done.length}/${b.actions.length} 个动作` : ''}</span>
-        </header>
-        <Block title="在你手上" n={o.you.length} tone="you" empty="没有卡在你这的"><YouRows rows={o.you} now={now} go={go} b={b} /></Block>
-        {middle}
-        <section className="bo-blk prog">
-          <h3>进展{b.actions.length ? <em>{o.done.length}/{b.actions.length} 做完</em> : null}
-            {b.actions.length ? <span className="bo-bar">{(['owner', 'check', 'doing', 'next', 'done'] as const).map((s) => (b.counts[s] ? <i key={s} className={`pb-s-${ACT_CLS[s]}`} style={{ flex: b.counts[s] }} /> : null))}</span> : null}
-            {b.ctx.items.size ? (
-              <span className="bo-view" role="tablist" aria-label="进展的看法">
-                <button type="button" role="tab" aria-selected={view === 'list'} className={view === 'list' ? 'on' : ''} onClick={() => setView('list')}>列表</button>
-                <button type="button" role="tab" aria-selected={view === 'flow'} className={view === 'flow' ? 'on' : ''} onClick={() => setView('flow')}>脉络</button>
-              </span>
-            ) : null}
-          </h3>
-          {view === 'flow' ? (
-            <FlowView b={b} picked={focus && 'item' in focus ? focus.item : ''} onPick={setFocus} />
-          ) : (
-            <>
-              {!b.actions.length ? <div className="bo-muted">负责人还没把目标拆成动作{b.members.length ? `；专项里有 ${b.members.length} 个话题` : ''}</div> : null}
-              {o.open.map((v: ActionView) => <ActRow key={v.action.id} v={v} now={now} b={b} onPick={setFocus} />)}
-              {o.done.length ? <button type="button" className="bo-fold" onClick={() => setDoneOpen(!doneOpen)}>{doneOpen ? '收起做完的' : `做完 ${o.done.length} 个动作 ›`}</button> : null}
-              {doneOpen ? o.done.map((v: ActionView) => <ActRow key={v.action.id} v={v} now={now} b={b} onPick={setFocus} />) : null}
-              {b.actions.length && b.unmapped.length ? <div className="bo-muted bo-un">没归到条目的话题 {b.unmapped.length} 个</div> : null}
-            </>
+    <div className="bo-page">
+      <div className="bo">
+        <div className="bo-main">
+          <header className="bo-head">
+            <span className={`bo-hold ${o.hold}`}>● {o.holdWords}</span>
+            <span className="bo-goal">在你手上 {o.you.length} · 在负责人手上 {o.lead.length} · 在跑 {o.run.length}{b.actions.length ? ` · 做完 ${o.done.length}/${b.actions.length} 个动作` : ''}</span>
+            <button type="button" className="bo-jump" onClick={() => jump(true)}>时间轴 ↓</button>
+          </header>
+          {o.you.length ? <Block title="在你手上" n={o.you.length} tone="you" empty=""><YouRows rows={o.you} now={now} go={go} b={b} /></Block> : null}
+          {middle}
+          <section className="bo-blk prog">
+            <h3>进展{b.actions.length ? <em>{o.done.length}/{b.actions.length} 做完</em> : null}
+              {b.actions.length ? <span className="bo-bar">{(['owner', 'check', 'doing', 'next', 'done'] as const).map((s) => (b.counts[s] ? <i key={s} className={`pb-s-${ACT_CLS[s]}`} style={{ flex: b.counts[s] }} /> : null))}</span> : null}
+              {b.ctx.items.size ? (
+                <span className="bo-view" role="tablist" aria-label="进展的看法">
+                  <button type="button" role="tab" aria-selected={view === 'list'} className={view === 'list' ? 'on' : ''} onClick={() => setView('list')}>列表</button>
+                  <button type="button" role="tab" aria-selected={view === 'flow'} className={view === 'flow' ? 'on' : ''} onClick={() => setView('flow')}>脉络</button>
+                </span>
+              ) : null}
+            </h3>
+            {view === 'flow' ? (
+              <FlowView b={b} picked={focus && 'item' in focus ? focus.item : ''} onPick={setFocus} />
+            ) : (
+              <>
+                {!b.actions.length ? <div className="bo-muted">负责人还没把目标拆成动作{b.members.length ? `；专项里有 ${b.members.length} 个话题` : ''}</div> : null}
+                {o.open.map((v: ActionView) => <ActRow key={v.action.id} v={v} now={now} b={b} onPick={setFocus} />)}
+                {o.done.length ? <button type="button" className="bo-fold" onClick={() => setDoneOpen(!doneOpen)}>{doneOpen ? '收起做完的' : `做完 ${o.done.length} 个动作 ›`}</button> : null}
+                {doneOpen ? o.done.map((v: ActionView) => <ActRow key={v.action.id} v={v} now={now} b={b} onPick={setFocus} />) : null}
+                {b.actions.length && b.unmapped.length ? <div className="bo-muted bo-un">没归到条目的话题 {b.unmapped.length} 个</div> : null}
+              </>
+            )}
+          </section>
+          {/* 手机：和负责人说、规矩和文件的入口在进展下面、时间轴前面（不压在时间轴和两张明细最底下） */}
+          {desktop ? null : (
+            <div className="bo-foot">
+              <Link className="bo-say" to={`${base}/chat`}>对负责人说一句…</Link>
+              {lead ? <Link className="bo-more" to={`${base}/rail`}>规矩、资料和文件 ›</Link> : null}
+            </div>
           )}
-        </section>
-        <RetroStrip r={retro} base={base} />
-        {desktop ? null : (
-          <div className="bo-foot">
-            <Link className="bo-say" to={`${base}/chat`}>对负责人说一句…</Link>
-            {lead ? <Link className="bo-more" to={`${base}/rail`}>规矩、资料和文件 ›</Link> : null}
-          </div>
-        )}
+          {/* 复盘 · 时间轴在主栏里：电脑上滚到这里时右栏负责人面板还跟着 */}
+          <ProjectTimeline p={p} topics={topics} lead={lead} rep={rep} now={now} />
+        </div>
+        {desktop && lead ? <LeadPanel lead={lead} p={p} base={base} now={now} /> : null}
       </div>
-      {desktop && lead ? <LeadPanel lead={lead} p={p} base={base} now={now} /> : null}
       {focus ? <FlowDrawer b={b} focus={focus} onPick={setFocus} onClose={close} /> : null}
     </div>
   );

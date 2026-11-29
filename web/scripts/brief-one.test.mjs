@@ -90,7 +90,22 @@ test('页面：电脑右栏的负责人小面板能直接发（useSay），手�
   assert.match(src, /最久挂了/u);
   assert.match(src, /个比平时慢/u);
   assert.match(src, /to=\{`\$\{base\}\/rail`\}>规矩、资料和文件 ›/u);
-  assert.match(src, /to=\{`\$\{base\}\/report`\}>时间轴 ›/u);
+  // 复盘 · 时间轴直接在简报主栏里、进展下面（电脑上右栏负责人面板一路跟着），只画一处，时间用简报的 30 秒一跳；
+  // 手机上和负责人说、规矩和文件的入口在进展和时间轴之间
+  assert.equal((src.match(/<ProjectTimeline /gu) || []).length, 1);
+  assert.match(src, /<ProjectTimeline p=\{p\} topics=\{topics\} lead=\{lead\} rep=\{rep\} now=\{now\} \/>/u);
+  assert.ok(src.indexOf('<section className="bo-blk prog">') < src.indexOf('className="bo-foot"'));
+  assert.ok(src.indexOf('className="bo-foot"') < src.indexOf('<ProjectTimeline '));
+  assert.ok(src.indexOf('<ProjectTimeline ') < src.indexOf('<LeadPanel '));
+  // 列表 / 脉络记住上次选的（默认列表）
+  assert.match(src, /useState<'list' \| 'flow'>\(\(\) => \(pref\('bo\.view', 'list'\) === 'flow' \? 'flow' : 'list'\)\)/u);
+  assert.match(src, /setPref\('bo\.view', v\)/u);
+  assert.doesNotMatch(src, /RetroStrip|\/report`/u);
+  // 在你手上、在负责人手上、在跑：是 0 就不画卡片（顶上那行有数）
+  assert.match(src, /\{o\.you\.length \? <Block title="在你手上"/u);
+  assert.match(src, /\{o\.lead\.length \? <Block title="在负责人手上"/u);
+  assert.match(src, /\{o\.run\.length \? <Block title="在跑"/u);
+  assert.doesNotMatch(src, /bo-band/u);
 });
 
 test('停住了跟看板走：开着看板时只认 board=stopped（几天前停过、看板已不挂的不算在你手上），没开看板时只取三天内的', () => {
@@ -204,7 +219,7 @@ test('负责人最近一句是干净的纯文本：去掉加粗星号、代码�
 
 test('页面：进展有「列表 | 脉络」切换、默认列表；点 T 号和条目打开上下游抽屉（Esc、点外面关上，顶上「打开话题」）；右栏最近一句去 Markdown；脉络不再是横向拖动的大图', () => {
   const page = readFileSync(join(CV, 'ProjectBriefOne.tsx'), 'utf8');
-  assert.match(page, /useState<'list' \| 'flow'>\('list'\)/u);
+  assert.match(page, /pref\('bo\.view', 'list'\) === 'flow' \? 'flow' : 'list'/u);  // 默认列表，记住上次选的
   assert.match(page, />列表<\/button>[\s\S]*>脉络<\/button>/u);
   assert.match(page, /<FlowView b=\{b\} picked=/u);
   assert.match(page, /<FlowDrawer b=\{b\} focus=\{focus\} onPick=\{setFocus\} onClose=\{close\} \/>/u);
@@ -216,6 +231,10 @@ test('页面：进展有「列表 | 脉络」切换、默认列表；点 T 号�
   assert.match(flow, />打开话题<\/Link>/u);
   assert.match(flow, /<h4>上游前置<\/h4>[\s\S]*<h4>当前交付<\/h4>[\s\S]*<h4>下游解锁<\/h4>/u);
   assert.doesNotMatch(flow, /GBOX|graphOf|width=\{/u);
+  // 压暗的条目底色不透明（盖住后面的连线），只淡化字和边框（主人看到压暗的条目透出后面的线）
+  const css = readFileSync(join(CV, 'briefone.css'), 'utf8');
+  assert.match(css, /\.cv \.bf-node\.dim>\*\{opacity:\.35\}/u);
+  assert.doesNotMatch(css, /\.bf-node\.dim\{[^}]*opacity/u);
   // 抽屉、脉络、行内灰字里给人看的字不拼条目 id（只用 name、title、T 号）
   assert.doesNotMatch(flow, /\{(?:it|x|e)\.id\}<|>\{id\}</u);
 });

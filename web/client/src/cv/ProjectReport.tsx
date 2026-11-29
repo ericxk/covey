@@ -1,10 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, ChevronDown, ChevronRight } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { ReportResponse, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useTick } from './ui';
-import type { ProjectMetrics } from './projectData';
+import { metrics, type ProjectMetrics } from './projectData';
 import { buildReport, ticks, type Lane, type Plan, type ReportModel, type Round } from './reportData';
 import { DONE_SHOWN, WAIT_LABEL, defaultWindow, groupLanes, lastAt, planSummary, segments, windows, type Overrun, type PlanSummary, type Seg, type Window } from './reportView';
 import { fmtDur, fmtTok, hhmm } from './lib';
@@ -402,77 +401,60 @@ const PlanVsActual: React.FC<{ model: ReportModel; sum: PlanSummary }> = ({ mode
   );
 };
 
-/** 时间轴上面那一行复盘摘要（主人 11-29 定：时间轴页只留时间轴 + 顶部极简摘要）：口径和简报底部的复盘条一样（briefOne.ts retroOf），
- * 前面多一个开张至今多久。原来那排六块折线磁贴（用时、话题共工作、等你、token、返工、问题）去掉了 */
-const RetroSummary: React.FC<{ r: Retro | null; age: number | null }> = ({ r, age }) => (
-  <section className="rpt-sum" aria-label="复盘摘要">
-    <span className="rpt-sum-t">复盘</span>
-    {age !== null ? <span>开张至今 <b>{waited(age)}</b></span> : null}
-    {r ? (
-      <>
-        <span>找你 <b>{r.asked}</b> 次{r.byLead ? `（负责人代答 ${r.byLead}）` : ''}</span>
-        <span>返工 <b>{r.rework}</b></span>
-        {r.longest[0] ? <span>最长一次等你 <b>{waited(r.longest[0].sec)}</b>（{r.longest[0].who}）</span> : null}
-      </>
-    ) : null}
-  </section>
-);
+/** 简报里的「复盘 · 时间轴」（主人 11-29：时间轴、明细都不要再点一下才出来）：
+ * - 标题行就是复盘摘要（口径同简报 briefOne.ts retroOf，前面多一个开张至今；点“等你最久的几次”看前三次）；
+ * - 下面直接是时间轴，再下面「token 花在哪」「预计 vs 实际用时」两块直接展开（各自的长表照旧先露前几条，其余点开）；
+ * - 在简报主栏里、进展下面（ProjectBriefOne.tsx）：电脑上右栏负责人面板一路跟着，两块明细上下叠放（token 表的话题名不挤扁）；
+ * - 时间用简报的那个 30 秒一跳（now），不另起一个 5 秒的；
+ * - 没有话题时收成一行说明，不画空的时间轴。原来的 /report 页跳回简报并滚到这里（ProjectPage.tsx）。 */
+export const TIMELINE_ID = 'bo-timeline';
 
-/** 时间轴页顶上那行：从简报复盘条点进来的，这里一眼能回去（主人 11-29：点进时间轴后回不到简报） */
-const BackToBrief: React.FC<{ base: string }> = ({ base }) => (
-  <div className="rpt-back">
-    <Link to={base} className="btn sm"><ArrowLeft /> 返回简报</Link>
-    <span className="t3">复盘 · 时间轴</span>
-  </div>
-);
-
-const ProjectReport: React.FC<{ p: SnapshotProject; topics: SnapshotTopic[]; lead: SnapshotTopic | undefined; m: ProjectMetrics; rep: ReportResponse | undefined; base: string }> = ({ p, topics, lead, m, rep, base }) => {
+export const ProjectTimeline: React.FC<{ p: SnapshotProject; topics: SnapshotTopic[]; lead: SnapshotTopic | undefined; rep: ReportResponse | undefined; now: number }> = ({ p, topics, lead, rep, now }) => {
   const desktop: boolean = useIsDesktop();
-  const now: number = useTick(5000);
   const model: ReportModel = useMemo(() => buildReport(rep, topics, lead, now, p.started_at), [rep, topics, lead, now, p.started_at]);
-  // token 花在哪、预计 vs 实际用时：默认收起，点开才占屏
-  const [more, setMore] = useState<boolean>(false);
-  if (!rep) return <div className="page"><BackToBrief base={base} /></div>;
+  const [top, setTop] = useState<boolean>(false);
+  const m: ProjectMetrics = useMemo(() => metrics(rep, p, topics), [rep, p, topics]);
   const start: number | null = m.startedAt ?? (model.rounds.length ? model.t0 : null);
-  const retro: Retro | null = retroOf(model);
+  const retro: Retro | null = rep ? retroOf(model) : null;
   const noTopics: boolean = !topics.length;
   const leadLane: Lane | undefined = model.lanes.find((l: Lane) => l.lead);
   const sum: PlanSummary = planSummary(model);
   const overs = new Set<string>(sum.over.map((r: Overrun) => r.lane.key));
   return (
-    <div className="page scroll rpt-page" style={{ overflowY: 'auto', paddingTop: 12 }}>
-      <BackToBrief base={base} />
-      <RetroSummary r={retro} age={start ? Math.max(60, now - start) : null} />
-      <div className="card rt-card">
-        <div className="rpt-h">
-          <b>时间轴</b>
-          <span className="t3" style={{ fontSize: 12 }}>一行一个话题 · 连着的几轮合成一段 · 点话题名打开</span>
-        </div>
-        {model.lanes.length ? <Timeline model={model} lead={leadLane} now={now} desktop={desktop} /> : null}
-        {noTopics ? (
-          <div className="rempty">
-            <b>这个专项还没有话题</b>
-            <span>负责人派出话题，或者把已有话题挂进这个专项以后，这里按话题一行，画出每一轮的起止、等你的时间和做完的时刻。{lead ? '现在只有负责人这一行。' : ''}</span>
-          </div>
+    <section className="bo-tl" id={TIMELINE_ID} aria-label="复盘 · 时间轴">
+      <div className="rpt-sum">
+        <span className="rpt-sum-t">复盘 · 时间轴</span>
+        {start ? <span>开张至今 <b>{waited(Math.max(60, now - start))}</b></span> : null}
+        {retro ? (
+          <>
+            <span>找你 <b>{retro.asked}</b> 次{retro.byLead ? `（负责人代答 ${retro.byLead}）` : ''}</span>
+            <span>返工 <b>{retro.rework}</b></span>
+            {retro.longest[0] ? <span>最长一次等你 <b>{waited(retro.longest[0].sec)}</b>（{retro.longest[0].who}）</span> : null}
+          </>
         ) : null}
+        {retro?.longest.length ? <button type="button" className="bo-more" onClick={() => setTop(!top)}>{top ? '收起' : '等你最久的几次 ›'}</button> : null}
+        {top && retro ? <div className="bo-top3">{retro.longest.map((x, i: number) => <span key={i}>第 {i + 1} 长：{x.who} 等你 {waited(x.sec)}</span>)}</div> : null}
       </div>
-      {model.rounds.length ? (
-        <>
-          <a className="rtl-fold rpt-more" role="button" aria-expanded={more} onClick={() => setMore(!more)}>
-            {more ? <ChevronDown /> : <ChevronRight />}
-            <span className="lbl">更多明细（{noTopics ? 'token 花在哪' : 'token 花在哪 · 预计 vs 实际用时'}）</span>
-            <span className="more">{more ? '收起' : '展开 ›'}</span>
-          </a>
-          {more ? (
-            <div className="rgrid" style={{ display: 'grid', gridTemplateColumns: desktop ? 'minmax(0,1.1fr) minmax(0,1fr)' : 'minmax(0,1fr)', gap: 10, marginTop: 10, alignItems: 'start' }}>
-              <TokenTable model={model} desktop={desktop} overs={overs} />
-              {noTopics ? null : <PlanVsActual model={model} sum={sum} />}
-            </div>
-          ) : null}
-        </>
+      {!rep ? (
+        <p className="bo-muted bo-tl-empty">时间轴在取…</p>
+      ) : noTopics ? (
+        <p className="bo-muted bo-tl-empty">还没有话题：负责人派出话题、或把已有话题挂进这个专项以后，这里按话题一行画出每一轮的起止和等你的时间</p>
+      ) : (
+        <div className="card rt-card">
+          <div className="rpt-h">
+            <b>时间轴</b>
+            <span className="t3" style={{ fontSize: 12 }}>一行一个话题 · 连着的几轮合成一段 · 点话题名打开</span>
+          </div>
+          {model.lanes.length ? <Timeline model={model} lead={leadLane} now={now} desktop={desktop} /> : null}
+        </div>
+      )}
+      {rep && model.rounds.length ? (
+        <div className="rgrid bo-tl-more" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 10, alignItems: 'start' }}>
+          <TokenTable model={model} desktop={desktop} overs={overs} />
+          {noTopics ? null : <PlanVsActual model={model} sum={sum} />}
+        </div>
       ) : null}
-      {p.status_reason ? <p className="t3" style={{ fontSize: 12, marginTop: 10 }}>{p.status_reason}</p> : null}
-    </div>
+      {p.status_reason ? <p className="t3" style={{ fontSize: 12, margin: 0 }}>{p.status_reason}</p> : null}
+    </section>
   );
 };
-export default ProjectReport;

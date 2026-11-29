@@ -1,5 +1,6 @@
 /* 专项页的「简报」（T971 第二期，主人选的 A 版，ProjectBriefOne.tsx）：颜色只用 token，深浅两种模式同一套 */
-.cv .bo{flex:1;min-height:0;overflow:auto;padding:12px 20px 32px;display:flex;gap:18px;align-items:flex-start}
+.cv .bo-page{flex:1;min-height:0;overflow:auto;padding:12px 20px 32px;display:flex;flex-direction:column;gap:14px}
+.cv .bo{display:flex;gap:18px;align-items:flex-start}
 .cv .bo-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:12px;max-width:980px}
 .cv .bo-head{display:flex;align-items:center;gap:10px;min-width:0}
 .cv .bo-hold{flex:none;font-size:12.5px;font-weight:600;padding:2px 10px;border-radius:999px;background:var(--s2);color:var(--t2)}
@@ -15,8 +16,6 @@
 .cv .bo-blk.you:not(.empty){border-color:color-mix(in srgb,var(--wait) 45%,var(--line));background:color-mix(in srgb,var(--wait) 7%,var(--s1))}
 .cv .bo-blk.you:not(.empty) h3{color:var(--wait)}
 .cv .bo-muted{color:var(--t3);font-size:13px;font-weight:400}
-.cv .bo-band{display:flex;gap:28px;flex-wrap:wrap;font-size:13px;color:var(--t3);background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:8px 14px}
-.cv .bo-band b{color:var(--t1);margin-right:6px}
 .cv .bo-row{display:flex;align-items:center;gap:10px;padding:7px 0;border-top:1px solid var(--line);color:inherit;text-decoration:none;min-width:0}
 .cv .bo-ic{width:18px;height:18px;border-radius:50%;display:grid;place-items:center;flex:none;font-size:11px;font-weight:700;background:var(--wait);color:var(--s1)}
 .cv .bo-row.lead .bo-ic{background:var(--accent-t)}
@@ -55,11 +54,11 @@
 .cv .bo-say{background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:10px 14px;text-align:left;color:var(--t3);font-size:13.5px}
 /* 手机 */
 @media (max-width: 760px){
-  .cv .bo{padding:8px 10px 90px;flex-direction:column}
+  .cv .bo-page{padding:8px 10px 90px}
+  .cv .bo{flex-direction:column}
   .cv .bo-row{flex-wrap:wrap}
   .cv .bo-row .bo-btns{width:100%;padding-left:28px}
   .cv .bo-row.run .bo-time{flex-direction:row;gap:8px;width:100%;padding-left:36px;align-items:center}
-  .cv .bo-band{gap:6px;flex-direction:column}
   .cv .bo-bar{width:80px}
 }
 .cv .bo-line{display:flex;align-items:center;gap:10px;width:100%;background:none;border:0;padding:0;color:inherit;font:inherit;font-size:14px;text-align:left;cursor:pointer}
@@ -103,7 +102,9 @@
 .cv .bf-node{position:relative;z-index:1;display:flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%;min-width:0;padding:6px 10px;border-radius:9px;border:1px solid var(--line2);background:var(--s2);cursor:pointer;transition:opacity .15s,border-color .15s,box-shadow .15s}
 .cv .bf-node:hover,.cv .bf-node:focus-visible{border-color:var(--c,var(--accent-t));outline:none}
 .cv .bf-node.on{border-color:var(--accent-t);box-shadow:0 0 0 1px var(--accent-t)}
-.cv .bf-node.dim{opacity:.35}
+/* 压暗的条目底色照旧不透明（盖住后面的连线），只把字和边框淡下去 */
+.cv .bf-node.dim{border-color:var(--line)}
+.cv .bf-node.dim>*{opacity:.35}
 .cv .bf-node .bf-ts{margin-top:0}
 .cv .bf-ic{flex:none;width:18px;height:18px;border-radius:50%;display:inline-grid;place-items:center;font-size:11px;color:var(--c);background:color-mix(in srgb,var(--c) 16%,transparent)}
 .cv .bf-nm{font-size:13px;color:var(--t1);min-width:0;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -139,4 +140,17 @@
   .cv .bf-drawer{top:auto;left:0;width:auto;max-height:78vh;border-left:0;border-top:1px solid var(--line2);border-radius:14px 14px 0 0;box-shadow:0 -18px 40px rgba(0,0,0,.25);padding-bottom:calc(20px + env(safe-area-inset-bottom))}
   .cv .bf-nm{max-width:220px}
   .cv .bo-view button{padding:2px 8px}
+}
+
+/* ---- 复盘 · 时间轴直接在简报里（T971，ProjectReport.tsx ProjectTimeline）---- */
+.cv .bo-jump{margin-left:auto;flex:none;background:none;border:0;padding:2px 8px;border-radius:7px;color:var(--accent-t);font-size:12.5px;cursor:pointer;white-space:nowrap}
+.cv .bo-jump:hover{background:var(--s3)}
+.cv .bo-tl{display:flex;flex-direction:column;gap:10px;min-width:0;scroll-margin-top:8px}
+.cv .bo-tl .rt-card{margin:0}
+.cv .bo-tl-empty{margin:0;padding:0 4px;font-size:12.5px}
+@media (max-width: 760px){
+  .cv .bo-tl .rt-card,.cv .bo-tl .rpt-pva{padding:12px 12px 10px}
+  .cv .bo-jump{padding:2px 4px;order:2}
+  /* 手机：「时间轴 ↓」和小标同一行，各块的数换到下一行 */
+  .cv .bo-head .bo-goal{order:3;flex-basis:100%}
 }

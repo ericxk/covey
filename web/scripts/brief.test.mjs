@@ -391,16 +391,17 @@ test('专项页（T971 第二期）：只剩「简报」（默认）和「对话
   assert.match(list, /负责人还没写背景和动作/u);
 });
 
-test('时间轴页回得去简报（主人 11-29：点进时间轴后回不到简报）：页签在 /report 下都不亮；页顶「← 返回简报」去专项页；手机头部的返回箭头也回简报', () => {
+test('/report 跳回简报的复盘 · 时间轴（时间轴直接在简报里了）；页签只亮当前的；手机头部返回去专项列表', () => {
   const page = src('ProjectPage.tsx');
+  assert.match(page, /if \(rest\.startsWith\('\/report'\)\) return <Navigate to=\{\{ pathname: base, hash: `#\$\{TIMELINE_ID\}` \}\} replace \/>;/u);
+  assert.match(page, /type View = 'chat' \| 'brief' \| 'rail';/u);
   assert.match(page, /const on = \(v: View\): string => \(view === v \? 'on' : ''\);/u);
-  assert.doesNotMatch(page, /v === 'brief' && view === 'report'/u);
-  assert.match(page, /back=\{desktop \? undefined : view === 'report' \? base : '\/projects'\}/u);
-  assert.match(page, /<ProjectReport key=\{p\.key\} [^>]*base=\{base\} \/>/u);
-  const rep = src('ProjectReport.tsx');
-  assert.match(rep, /<Link to=\{base\} className="btn sm"><ArrowLeft \/> 返回简报<\/Link>/u);
-  // 加载中（还没取到报告）和取到以后两处都有返回
-  assert.equal((rep.match(/<BackToBrief base=\{base\} \/>/gu) || []).length, 2);
+  assert.match(page, /back=\{desktop \? undefined : '\/projects'\}/u);
+  assert.doesNotMatch(page, /<ProjectReport\b|view === 'report'/u);
+  const brief = src('ProjectBriefOne.tsx');
+  // 带着 #bo-timeline 来的滚到那块；顶上「时间轴 ↓」一下滚过去
+  assert.match(brief, /if \(loc\.hash !== `#\$\{TIMELINE_ID\}`\) return undefined;/u);
+  assert.match(brief, /className="bo-jump" onClick=\{\(\) => jump\(true\)\}>时间轴 ↓<\/button>/u);
 });
 
 test('等你的条目带主人去哪（T971）：挂的话题（topic、topics，写 key 或 T 号）只认出一个就去它；认不出或不止一个时退回和负责人说；等了多久从 waiting_since 算', async () => {

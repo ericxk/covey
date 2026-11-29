@@ -18,14 +18,10 @@
 .cv .pj-mnone{padding:8px 10px;font-size:12px;color:var(--t3)}
 .cv .mtop .pj-mbtn{width:36px;height:36px}
 
-/* 时间轴页：顶上一行复盘摘要（口径同简报底部的复盘条），底部一行「更多明细」默认收着 */
+/* 简报里复盘 · 时间轴的标题行：复盘摘要（口径同 briefOne.ts retroOf） */
 .cv .rpt-sum{display:flex;align-items:center;gap:6px 16px;flex-wrap:wrap;flex:none;font-size:13px;color:var(--t2);background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:8px 14px}
 .cv .rpt-sum b{color:var(--t1);font-size:14px}
 .cv .rpt-sum .rpt-sum-t{color:var(--t1);font-weight:600}
-.cv .rtl-fold.rpt-more{flex:none;height:auto;min-height:38px;margin-top:10px;padding:0 14px;border:1px solid var(--line);border-radius:12px;background:var(--s1)}
-.cv .rtl-fold.rpt-more:hover{border-color:var(--line2)}
-.cv .rtl-fold.rpt-more .lbl{flex:1 1 auto;min-width:0;white-space:normal;line-height:1.45;padding:8px 0}
 @media (max-width:767px){
   .cv .rpt-sum{gap:4px 12px;padding:8px 12px;font-size:12.5px}
-  .cv .rtl-fold.rpt-more{padding:0 12px}
 }

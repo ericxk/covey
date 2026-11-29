@@ -786,8 +786,3 @@ a.rtl-nm:hover span:last-child{color:var(--accent-t)}
 .rpt-pv .dd{text-align:right;font-family:var(--mono);white-space:nowrap}.rpt-pv .dd.f{color:var(--fail)}.rpt-pv .dd.dn{color:var(--done)}
 @media (max-width:1023px){.rtl-body{--nmw:64px;--smw:0px}.rpt-tb .nm{max-width:150px}.rpt-tb td,.rpt-tb th{padding:6px 4px}.rtl-nm{padding-right:6px}.rpt-pv{grid-template-columns:minmax(0,96px) minmax(0,1fr) 56px}.rtl-seg{margin-left:0}}
 
-/* 报告页底部留白（T626：以前写在行内，手机上盖掉了给标签栏的留白；手机的在 mproj.css） */
-.cv .page.rpt-page{padding-bottom:24px}
-/* 时间轴页顶上的「← 返回简报」（T971）：从简报复盘条点进来，这里一眼能回去 */
-.cv .rpt-back{display:flex;align-items:center;gap:10px;flex:none;font-size:12.5px}
-.cv .rpt-back .btn svg{width:14px;height:14px}

@@ -11,7 +11,7 @@ import ProjectBriefOne from './ProjectBriefOne';
 import ProjectRail from './ProjectRail';
 import { PaneHandle } from './PaneHandle';
 import { PROJECT_RAIL } from './panes';
-import ProjectReport from './ProjectReport';
+import { TIMELINE_ID } from './ProjectReport';
 import { Head } from './Shell';
 import { Pill } from './ui';
 import { haltWords, isHalted, leadOf, metrics, ownTopics, projectNote, projectPill, type ProjectMetrics } from './projectData';
@@ -26,15 +26,13 @@ import './projects.css';
 import './projectmenu.css';
 
 
-/** 专项页（T971 第二期）：「简报」（默认，/projects/<key>）和「对话」（/chat）两个页签。全图下线、并进简报；报告不再占页签，
- * 从简报底部的复盘条进（/report）；rail：手机上负责人对话的右栏（此刻、规矩、文件），从简报页尾进。
- * 旧地址：/graph、/brief、/progress 跳到简报；不带子路径却带 turn= 或 switch= 的（以前指对话）跳到 /chat */
-type View = 'chat' | 'brief' | 'report' | 'rail';
+/** 专项页（T971 第二期）：「简报」（默认，/projects/<key>）和「对话」（/chat）两个页签。全图下线、并进简报；复盘 · 时间轴和明细也直接
+ * 在简报里（进展下面，ProjectReport.tsx ProjectTimeline）；rail：手机上负责人对话的右栏（此刻、规矩、文件），从简报页尾进。
+ * 旧地址：/graph、/brief、/progress 跳到简报，/report 跳到简报的时间轴那块；不带子路径却带 turn= 或 switch= 的（以前指对话）跳到 /chat */
+type View = 'chat' | 'brief' | 'rail';
 
 const ProjectTabs: React.FC<{ base: string; view: View; mobile?: boolean }> = ({ base, view, mobile }) => {
   const items: [View, string, string][] = [['brief', '', '简报'], ['chat', '/chat', '对话']];
-  // 时间轴（/report）是简报复盘条点开的那一页：两个页签都不亮，简报照样是能点回去的样子（亮着会让人以为已经在简报上、点不动；
-  // 主人 11-29 点进时间轴后回不去）。页顶另有「← 返回简报」
   const on = (v: View): string => (view === v ? 'on' : '');
   return (
     <div className={mobile ? 'mseg' : 'tabs'}>
@@ -99,13 +97,13 @@ const ProjectPage: React.FC = () => {
   const rest: string = loc.pathname.slice(`/projects/${encodeURIComponent(key)}`.length);
   const base: string = `/projects/${encodeURIComponent(key)}`;
   if (rest.startsWith('/progress') || rest.startsWith('/brief') || rest.startsWith('/graph')) return <Navigate to={base} replace />;
+  // 时间轴和明细直接在简报里了（主人 11-29：不要再点一下才出来）：旧的 /report 链接跳回简报、滚到复盘 · 时间轴那块
+  if (rest.startsWith('/report')) return <Navigate to={{ pathname: base, hash: `#${TIMELINE_ID}` }} replace />;
   const q = new URLSearchParams(loc.search);
   if (rest === '' && (q.has('turn') || q.has('switch'))) return <Navigate to={`${base}/chat${loc.search}`} replace />;
   const asked: View = rest.startsWith('/chat') || rest.startsWith('/t/')
     ? 'chat'
-    : rest.startsWith('/report')
-      ? 'report'
-      : rest.startsWith('/rail')
+    : rest.startsWith('/rail')
         ? 'rail'
         : 'brief';
   const topics: SnapshotTopic[] = ownTopics(snap, p);
@@ -125,7 +123,7 @@ const ProjectPage: React.FC = () => {
         sub={<>{p.goal ? `目标：${projectNote(p)}` : projectNote(p)}</>}
         badge={<Pill tone={pillTone} text={pillText} big />}
         tags={undefined}
-        back={desktop ? undefined : view === 'report' ? base : '/projects'}
+        back={desktop ? undefined : '/projects'}
         expand
         right={
           desktop ? (
@@ -149,8 +147,6 @@ const ProjectPage: React.FC = () => {
         {view === 'brief' ? (
           // 按专项重建（T971）：在地址栏或链接里换专项时，不沿用上一个专项的滚动位置和展开的块
           <ProjectBriefOne key={p.key} p={p} snap={snap} lead={lead} base={base} rep={rep} topics={topics} />
-        ) : view === 'report' ? (
-          <ProjectReport key={p.key} p={p} topics={topics} lead={lead} m={m} rep={rep} base={base} />
         ) : view === 'rail' ? (
           <ProjectRail p={p} topics={topics} mobile />
         ) : lead ? (
