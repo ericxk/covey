@@ -249,12 +249,8 @@
   .cv .st-line .st-sel{height:40px;font-size:14px}
 }
 
-/* 顶栏（T970）：页签和搜索框一起贴在顶上；搜索时页签上写命中几项，没命中的变淡 */
-.cv .st-head{position:sticky;top:0;z-index:6;display:flex;align-items:flex-end;gap:12px;margin:0 0 16px;padding-top:14px;background:var(--bg);border-bottom:1px solid var(--line)}
-.cv .st-head .st-tabs{position:static;flex:1;min-width:0;margin:0;padding-top:0;border-bottom:0;background:none}
-.cv .st-tabs a.dim{opacity:.45}
 .cv .st-tabn{display:inline-block;margin-left:5px;min-width:16px;padding:0 5px;border-radius:8px;background:color-mix(in srgb,var(--a1) 18%,transparent);color:var(--t1);font-size:11px;line-height:16px;text-align:center;font-variant-numeric:tabular-nums}
-.cv .st-search{position:relative;flex:none;display:flex;align-items:center;gap:6px;width:240px;height:32px;margin:0 0 6px;padding:0 6px 0 30px;border:1px solid var(--line2);border-radius:8px;background:var(--s2);cursor:text}
+.cv .st-search{position:relative;flex:none;display:flex;align-items:center;gap:6px;width:100%;height:32px;margin:0 0 12px;padding:0 6px 0 30px;border:1px solid var(--line2);border-radius:8px;background:var(--s2);cursor:text}
 .cv .st-search>svg{position:absolute;left:9px;top:50%;width:14px;height:14px;margin-top:-7px;color:var(--t3)}
 .cv .st-search input{flex:1;min-width:0;height:100%;border:0;outline:0;background:transparent;color:var(--t1);font-size:13px}
 .cv .st-search input::-webkit-search-cancel-button{display:none}
@@ -271,8 +267,68 @@
 .cv .st-eff svg,.cv .st-line-eff svg{flex:none;width:12px;height:12px}
 .cv .st-sec .st-eff+.st-note{margin-top:2px}
 .cv .st-line-eff{display:flex;align-items:center;gap:4px}
+
+/* A 版（T970，主人选的；像 Linear、ChatGPT、Open WebUI）：左侧分类（搜索框在上面）+ 右侧内容；段名在卡片外，卡片里一行一项：
+   名字、说明、生效时机在左，控件在右，行间细线，只有一层框；“谁用哪个模型”一颗按钮，点开弹层里是联动格子 */
+.cv .st-in.st-a{max-width:1080px;display:grid;grid-template-columns:200px minmax(0,1fr);column-gap:40px;align-items:start;padding-top:24px}
+.cv .st-a>.st-empty,.cv .st-a>.st-faint{grid-column:1/-1}
+.cv .st-side{position:sticky;top:20px}
+.cv .st-nav{display:flex;flex-direction:column;gap:2px}
+.cv .st-nv{display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:7px;color:var(--t2);font-size:13.5px}
+.cv .st-nv:hover{background:var(--hover);color:var(--t1)}
+.cv .st-nv.on{background:var(--sel);color:var(--t1);font-weight:600}
+.cv .st-nv.dim{opacity:.45}
+.cv .st-nv-t{flex:1;min-width:0}
+.cv .st-body{min-width:0;max-width:760px}
+.cv .st-ph{margin:2px 0 4px;font-size:18px;font-weight:650;color:var(--t1)}
+.cv .st-lead{margin:0 0 6px;font-size:12.5px;color:var(--t3)}
+.cv .st-a .st-h{margin:26px 0 10px;font-size:14.5px;font-weight:600}
+.cv .st-a .st-sec .st-h{margin:22px 0 10px}
+.cv .st-a .st-list.st-card{border:1px solid var(--line2);border-radius:12px;background:var(--s2);overflow:visible}
+.cv .st-a .st-card>.st-ws,.cv .st-a .st-card>.st-r{padding-left:20px;padding-right:20px}
+.cv .st-item{display:flex;align-items:flex-start;gap:24px;padding:16px 20px;border-top:1px solid var(--line)}
+.cv .st-card>.st-item:first-child,.cv .st-card>:first-child .st-item:first-child{border-top:0}
+.cv .st-item-t{flex:1;min-width:0}
+.cv .st-item-l{font-size:14px;font-weight:550;color:var(--t1);line-height:1.45}
+.cv .st-item-d{margin-top:2px;font-size:12.5px;line-height:1.55;color:var(--t3)}
+.cv .st-item-d.st-now{color:var(--t2)}
+.cv .st-item-e{display:flex;align-items:center;gap:5px;margin-top:4px;font-size:12px;line-height:1.5;color:var(--t3)}
+.cv .st-item-e svg{flex:none;width:12px;height:12px}
+.cv .st-item-c{flex:none;position:relative;max-width:55%;padding-top:1px;display:flex;align-items:center;gap:8px}
+.cv .st-selc{position:relative;width:260px;max-width:100%}
+.cv .st-selc .st-sel{width:100%;height:32px;padding:0 30px 0 12px;border-radius:8px;border:1px solid var(--line2);background-color:var(--s1);color:var(--t1);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;appearance:none;-webkit-appearance:none;background-repeat:no-repeat;background-position:right 10px center;background-size:12px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%238b92a2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.cv .st-selc .st-sel:hover:not(:disabled),.cv .st-pick:hover{border-color:var(--a1)}
+.cv .st-selc .st-sel:focus-visible,.cv .st-pick:focus-visible{outline:2px solid var(--a1);outline-offset:1px}
+.cv .st-selc .st-one{display:block;text-align:right;line-height:32px}
+.cv .st-selc .st-pop,.cv .st-pickw .st-pop{position:absolute;left:auto;right:0;top:calc(100% + 4px);z-index:5;min-width:220px;padding:6px 10px;border:1px solid var(--fail);border-radius:8px;background:var(--s1);color:var(--fail);font-size:12px;line-height:1.5}
+.cv .st-pickw{position:relative}
+.cv .st-pick{display:inline-flex;align-items:center;gap:6px;max-width:100%;height:32px;padding:0 30px 0 12px;border:1px solid var(--line2);border-radius:8px;background:var(--s1) no-repeat right 10px center/12px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%238b92a2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");color:var(--t1);font-size:13px;white-space:nowrap;cursor:pointer;overflow:hidden}
+.cv .st-pick.on{border-color:var(--a1)}
+.cv .st-pick b{font-weight:500;overflow:hidden;text-overflow:ellipsis}
+.cv .st-pick-r{color:var(--t3);overflow:hidden;text-overflow:ellipsis}
+.cv .st-pick-r i{font-style:normal;margin:0 6px 0 0}
+.cv .st-pick-s{font-style:normal;font-size:11.5px;color:var(--t3)}
+.cv .st-popx{position:absolute;right:0;top:calc(100% + 6px);z-index:8;width:440px;max-width:calc(100vw - 32px);padding:14px 14px 12px;border:1px solid var(--line2);border-radius:12px;background:var(--s1);box-shadow:var(--shadow)}
+.cv .st-popx-h{margin:0 2px 8px;font-size:13px;font-weight:600;color:var(--t1)}
+.cv .st-popx .st-list{border:0;border-radius:0;background:none;overflow:visible}
+.cv .st-popx .st-gr.cfg{grid-template-columns:1fr!important;padding:0;border-top:0;gap:8px}
+.cv .st-popx .st-gr.cfg>.st-cell{grid-column:auto!important}
+.cv .st-popx .st-eff{margin:10px 2px 0;padding-top:10px;border-top:1px solid var(--line)}
+.cv .st-recsum{margin:10px 2px 0;font-size:12.5px;line-height:1.6;color:var(--t3)}
+.cv .st-recsum .bad{color:var(--fail)}
+.cv .st-recsum .st-link{margin-left:8px;color:var(--accent-t, var(--a1))}
 @media (max-width:767px){
-  .cv .st-head{flex-direction:column;align-items:stretch;gap:8px;padding-top:10px}
-  .cv .st-search{width:auto;height:38px;margin:0}
+  .cv .st-in.st-a{display:block;padding-top:12px}
+  .cv .st-side{position:static}
+  .cv .st-search{height:38px}
   .cv .st-search input{font-size:14px}
+  .cv .st-nav{flex-direction:row;overflow-x:auto;gap:4px;margin:0 -2px 6px;scrollbar-width:none}
+  .cv .st-nav::-webkit-scrollbar{display:none}
+  .cv .st-nv{flex:none;padding:6px 12px;border:1px solid var(--line2);border-radius:16px}
+  .cv .st-nv.on{border-color:var(--a1)}
+  .cv .st-item{flex-direction:column;align-items:stretch;gap:10px;padding:14px 14px}
+  .cv .st-item-c{max-width:none}
+  .cv .st-selc,.cv .st-pickw,.cv .st-pick{width:100%}
+  .cv .st-selc .st-sel,.cv .st-pick{height:40px;font-size:14px}
+  .cv .st-popx{position:fixed;left:12px;right:12px;top:auto;bottom:76px;width:auto;max-height:70vh;overflow:auto}
 }

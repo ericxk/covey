@@ -442,32 +442,39 @@ class MoreFoldTest(unittest.TestCase):
 
 
 class WebSettingsLayoutTest(unittest.TestCase):
-    """U16: the web page's 设置 is one width on every tab, 管家 and 负责人 are one section with one setting (T982: the 管家和负责人
-    section, one grid; an older Covey's ``lead`` still drawn as T970's two blocks), 更多 is 其他 with a row a setting, and no tab
-    has 去飞书改 at its top (read off the page's source, as the page's own tests do)."""
+    """U16: the web page's 设置 is the A look the owner chose (T970): its categories down the left with the search box above them,
+    one width; each section's title outside its card and a setting a row in it (name, line, when it takes effect on the left, its
+    control on the right; one frame, none in another); 新话题, 管家和负责人, 辅助模型 and 代答's model a button each that opens their
+    linked choices; no tab has 去飞书改 (read off the page's source, as the page's own tests do)."""
 
     def setUp(self):
         cv = REPO / "web" / "client" / "src" / "cv"
         self.tsx = (cv / "Settings.tsx").read_text(encoding="utf-8")
         self.css = (cv / "settings.css").read_text(encoding="utf-8")
 
-    def test_one_width(self):
-        self.assertIn('<div className="st-in">', self.tsx)
+    def test_categories_on_the_left_one_width(self):
+        self.assertIn('<div className="st-in st-a">', self.tsx)
+        self.assertIn('<aside className="st-side">', self.tsx)
+        self.assertIn('<nav className="st-nav" aria-label="设置分类">', self.tsx)
         self.assertNotIn("' wide'", self.tsx)
         self.assertNotIn(".st-in.wide", self.css)
-        self.assertEqual(len(re.findall(r"\.st-in\{max-width:", self.css)), 1)
+        self.assertRegex(self.css, r"\.cv \.st-in\.st-a\{max-width:\d+px;display:grid;grid-template-columns:200px")
 
-    def test_roles_together_other_as_lines_and_no_feishu_button(self):
-        self.assertIn("'管家与负责人'", self.tsx)  # An older Covey's two sections, drawn together.
-        self.assertRegex(self.tsx, r"<RolesSection main=\{p\.main\} lead=\{p\.lead\}")
-        self.assertRegex(self.tsx, r"if \(main && !lead\) \{")  # T982: one setting for both, one grid.
-        self.assertIn('<h3 className="st-h">其他</h3>', self.tsx)
-        self.assertNotIn('<h3 className="st-h">更多</h3>\n        <Grid', self.tsx)
+    def test_cards_with_a_row_a_setting_and_model_buttons(self):
+        for title in ("用哪个模型", "后台和子任务", "白名单"):
+            self.assertIn(f'<h3 className="st-h">{title}</h3>', self.tsx)
+        self.assertIn("<RolesItems main={p.main} lead={p.lead} ops={ops} />", self.tsx)
+        self.assertEqual(self.tsx.count("<ModelPicker title="), 6)  # 新话题, 管家和负责人, 负责人 (an older Covey's), 辅助模型, 代答, a search hit
+        self.assertRegex(self.css, r"\.cv \.st-a \.st-list\.st-card\{border:1px solid var\(--line2\);border-radius:12px")
+        self.assertRegex(self.css, r"\.cv \.st-item\{display:flex")
+        self.assertNotIn(".st-gr.cfg>.st-cell{display:grid", self.css.split("/* A 版")[1])  # No cells framed in the card.
         self.assertNotIn("去飞书改", self.tsx.replace("「去飞书改」已下线", ""))
         self.assertNotIn("FeishuBtn", self.tsx)
+
+
 class WebSettingsSearchTest(unittest.TestCase):
-    """U20: the web page's 设置 has a search box at its top that lists the settings found across its tabs, each section as it is
-    drawn, the tabs counting what they hold; under each group of settings a grey line says when a change takes effect."""
+    """U20: the web page's 设置 has a search box above its categories that lists the settings found across them, each section as
+    it is drawn, the categories counting what they hold; under each setting a grey line says when a change takes effect."""
 
     def setUp(self):
         cv = REPO / "web" / "client" / "src" / "cv"
@@ -478,12 +485,14 @@ class WebSettingsSearchTest(unittest.TestCase):
         self.assertIn("<SearchBox q={query} onChange={setQuery} />", self.tsx)
         self.assertRegex(self.tsx, r"\{searching \? <SearchResults found=\{found\}")
         self.assertIn('<span className="st-tabn">{counts[t.key]}</span>', self.tsx)
-        self.assertRegex(self.css, r"\.cv \.st-head\{position:sticky")
+        self.assertRegex(self.css, r"\.cv \.st-side\{position:sticky")
 
-    def test_when_line_under_each_group(self):
-        for grid in ("p.topic.rows", "main.rows", "p.rows"):
-            self.assertIn(f"<Eff text={{whenLine({grid})}} />", self.tsx)
-        self.assertIn("<Eff text={sameWhen(p.items)} />", self.tsx)
+    def test_when_line_under_each_setting(self):
+        for line in ("const topicEff: string = whenLine(topicModel);", "const mainEff: string = whenLine(mainModel);",
+                     "const when: string = whenLine(p.rows);", "<Eff text={sameWhen(p.items)} />"):
+            self.assertIn(line, self.tsx)
+        self.assertIn('{eff ? <div className="st-item-e"><Clock aria-hidden="true" />{eff}</div> : null}', self.tsx)
+        self.assertIn("<Item label={row.label} desc={desc} eff={row.when}>", self.tsx)
         self.assertIn('title={row.when ? `生效：${row.when}` : undefined}', self.tsx)
 
 

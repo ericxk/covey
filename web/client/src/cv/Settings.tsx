@@ -338,114 +338,184 @@ const RecentTable: React.FC<{ lines: RecentLine[] }> = ({ lines }) => (
   </>
 );
 
-/** 辅助模型：Harness（自动跟随管家、各 Harness、不用模型），选了 Harness 再有供应商、模型、思考预算；说明，现在实际用的，后台活最近一次 */
-const AssistSection: React.FC<{ p: SettingsConfigAssist; ops: Ops }> = ({ p, ops }) => {
-  const now: number = Math.floor(useTick(30000));
-  return (
-    <section className="st-sec st-assist">
-      <h3 className="st-h">{p.title}</h3>
-      <Grid rows={p.rows} layout={ASSIST_LAYOUT} ops={ops} />
-      <Eff text={whenLine(p.rows)} />
-      <Note text={p.note} />
-      {p.words ? <p className="st-note st-now">{p.words}</p> : null}
-      <RecentTable lines={recentLines(p.recent, now)} />
-    </section>
-  );
+/* ---------- A 版（T970，主人在三版样张里选的：像 Linear、ChatGPT、Open WebUI）：段名在卡片外，卡片里一行一项，
+ * 名字、说明、生效时机在左，控件在右；“谁用哪个模型”一行一颗按钮，点开弹层里是原来的联动格子 ---------- */
+
+/** 说明里讲生效的那几句：下面已有生效时机一行时不再念一遍（按“；”“，”拆开，去掉带“生效”的小句） */
+const leadNote = (note: string | undefined, eff: string): string => {
+  const text: string = (note ?? '').trim().replace(/。$/u, '');
+  if (!text || !eff) return text;
+  return text.split('；').map((part: string) => part.split('，').filter((bit: string) => !bit.includes('生效')).join('，'))
+    .filter((part: string) => part.length > 0).join('；');
 };
 
-/** 一行设置（标签和一句说明在左，控件在右）：「其他」里这种单独一项用它，不用格子。点了先照选的画，快照回来以快照为准 */
-const LineView: React.FC<{ row: SettingsRow; ops: Ops; desc?: string }> = ({ row, ops, desc }) => {
+/** 长说明只留第一句（“；”之前）：辅助模型的说明后半段讲“自动”怎么挑，选项本身已经写着 */
+const firstClause = (text: string): string => text.split('；')[0];
+
+/** 卡片里的一行：名字、说明、生效时机（小钟灰字）在左，控件在右 */
+const Item: React.FC<{ label: string; desc?: string; eff?: string; extra?: React.ReactNode; children?: React.ReactNode }> = ({ label, desc, eff, extra, children }) => (
+  <div className="st-item">
+    <div className="st-item-t">
+      <div className="st-item-l">{label}</div>
+      {desc ? <div className="st-item-d">{desc}</div> : null}
+      {extra}
+      {eff ? <div className="st-item-e"><Clock aria-hidden="true" />{eff}</div> : null}
+    </div>
+    {children ? <div className="st-item-c">{children}</div> : null}
+  </div>
+);
+
+/** 一行一个下拉：点了马上照选的画（乐观更新），有了结果以快照为准，没成功回到快照的值并浮一条原因 */
+const SelectControl: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsRow, option: string) => Record<string, unknown> }> = ({ row, ops, mk }) => {
   const s: Phase | undefined = ops.st[row.key];
   const [want, setWant] = useState<string | null>(null);
   useEffect(() => {
     if (s?.phase !== 'saving') setWant(null);
   }, [row.current, s?.phase]);
-  // 同格子：点了马上照选的画，不转圈、不锁；有了结果以快照为准，没成功回到快照的值
   const shown: SettingsRow = want !== null ? { ...row, current: want, text: row.options.find((o) => o.value === want)?.text ?? row.text } : row;
   return (
-    <div className="st-line">
-      <div className="st-line-t">
-        <div className="st-line-l">{row.label}</div>
-        {desc ? <div className="st-line-d">{desc}</div> : null}
-        {row.when ? <div className="st-line-d st-line-eff"><Clock aria-hidden="true" />{row.when}</div> : null}
-      </div>
-      <div className="st-line-c">
-        {row.editable ? (
-          <Choice compact row={shown} busy={false} onPick={(v: string) => { setWant(v); void ops.run(row.key, { what: 'row', kind: row.kind, option: v }); }} />
-        ) : <span className="st-one" title={`${row.text}（网页上只读，在飞书设置卡上改）`}>{row.text}</span>}
-        <Receipt s={s} cell />
-      </div>
+    <div className="st-selc">
+      {row.editable ? (
+        <Choice compact row={shown} busy={false} onPick={(v: string) => { setWant(v); void ops.run(row.key, mk ? mk(row, v) : { what: 'row', kind: row.kind, option: v }); }} />
+      ) : <span className="st-one" title={`${row.text}（网页上只读，在飞书设置卡上改）`}>{row.text}</span>}
+      <Receipt s={s} cell />
     </div>
   );
 };
 
+/** 一行设置（「其他」的子 Agent、压缩阈值这类单独一项） */
+const LineView: React.FC<{ row: SettingsRow; ops: Ops; desc?: string }> = ({ row, ops, desc }) => (
+  <Item label={row.label} desc={desc} eff={row.when}><SelectControl row={row} ops={ops} /></Item>
+);
+
 /** 说明开头重复了标签（“子 Agent 对所有……”）就去掉，放在标签下面不念两遍 */
 const descOf = (note: string, label: string): string => (note.startsWith(label) ? note.slice(label.length).trim() : note);
 
-/** 管家和负责人：T982 起两者用同一套配置，新版 Covey 只推 main 一段（标题“管家和负责人”，说明在 main.note），画成一组格子；
- * 旧版 Covey 还推 lead 时照 T970 画成一段两块（左边角色名，右边它的格子） */
-const RolesSection: React.FC<{ main?: SettingsConfigPage['main']; lead?: SettingsConfigPage['lead']; ops: Ops }> = ({ main, lead, ops }) => {
-  if (!main && !lead) return null;
-  const notes: string[] = [main?.note ?? '', lead?.note ?? ''].filter((t: string) => !!t);
-  if (main && !lead) {
-    return (
-      <section className="st-sec">
-        <h3 className="st-h">{main.title}</h3>
-        <Grid rows={main.rows} layout={MAIN_LAYOUT} ops={ops} />
-        <Eff text={whenLine(main.rows)} />
-        {notes.map((t: string) => <Note key={t} text={t} />)}
-      </section>
-    );
-  }
-  const title: string = main && lead ? '管家与负责人' : main ? main.title : (lead?.title ?? '');
+/** 模型那几行（Harness、供应商、模型、思考预算）和别的行分开 */
+const isModelRow = (r: SettingsRow): boolean => role(r.key) !== '';
+
+/** 选模型：按钮上写 Harness · 模型 · 思考预算，点开弹层里是原来的联动格子（Harness → 供应商 → 模型 → 思考预算），点外面或 Esc 收起 */
+const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout: string[][]; ops: Ops; eff?: string; mk?: (row: SettingsRow, option: string) => Record<string, unknown> }> = ({ title, rows, layout, ops, eff, mk }) => {
+  const [open, setOpen] = useState<boolean>(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (e: MouseEvent): void => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
+    const esc = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', away);
+    document.addEventListener('keydown', esc);
+    return () => {
+      document.removeEventListener('mousedown', away);
+      document.removeEventListener('keydown', esc);
+    };
+  }, [open]);
+  const of = (r: string): SettingsRow | undefined => rows.find((x: SettingsRow) => role(x.key) === r);
+  const head: string = of('harness')?.text ?? rows[0]?.text ?? '';
+  const rest: string[] = [of('model')?.text ?? '', of('effort')?.text ?? ''].filter((t: string) => t.length > 0);
+  const saving: boolean = rows.some((r: SettingsRow) => ops.st[r.key]?.phase === 'saving');
+  const bad: Phase | undefined = rows.map((r: SettingsRow) => ops.st[r.key]).find((x: Phase | undefined) => x?.phase === 'failed' || x?.phase === 'late');
   return (
-    <section className="st-sec">
-      <h3 className="st-h">{title}</h3>
-      <div className="st-list st-roles">
-        {main ? (
-          <div className="st-role">
-            <div className="st-role-l">管家</div>
-            <div className="st-role-c"><Grid bare rows={main.rows} layout={MAIN_LAYOUT} ops={ops} /></div>
-          </div>
-        ) : null}
-        {lead ? (
-          <div className="st-role">
-            <div className="st-role-l">负责人</div>
-            <div className="st-role-c"><Grid bare rows={lead.rows} layout={LEAD_LAYOUT} ops={ops} /></div>
-          </div>
-        ) : null}
-      </div>
-      <Eff text={whenLine([...(main?.rows ?? []), ...(lead?.rows ?? [])])} />
-      {notes.map((t: string) => <Note key={t} text={t} />)}
-    </section>
+    <div className="st-pickw" ref={box}>
+      <button type="button" className={`st-pick${open ? ' on' : ''}`} aria-expanded={open} aria-label={`${title}：${[head, ...rest].join('，')}`} onClick={() => setOpen(!open)}>
+        <b>{head}</b>
+        {rest.map((t: string, i: number) => <span key={`${i}-${t}`} className="st-pick-r"><i>·</i>{t}</span>)}
+        {saving ? <em className="st-pick-s">保存中</em> : null}
+      </button>
+      {open ? (
+        <div className="st-popx" role="dialog" aria-label={title}>
+          <div className="st-popx-h">{title}</div>
+          <Grid rows={rows} layout={layout} ops={ops} mk={mk} />
+          <Eff text={eff ?? ''} />
+        </div>
+      ) : null}
+      {!open && bad ? <Receipt s={bad} cell /> : null}
+    </div>
   );
 };
 
-/** 配置（v22）：和飞书设置卡的「配置」同几项；卡片一次只展开一段（放不下），网页各段都展开。
- * T970：顶上的概况不再写（下面各段就是），「更多」改叫「其他」、一项一行；T982：管家和负责人同一套配置，一段一组格子 */
+/** 后台活最近一次：一行摘要，没成的写出功能、时间和原因（红字），其余写成功；点“看明细”展开小表（RecentTable） */
+const RecentSummary: React.FC<{ lines: RecentLine[] }> = ({ lines }) => {
+  const [open, setOpen] = useState<boolean>(false);
+  if (!lines.length) return <p className="st-recsum">后台活还没调过模型。</p>;
+  const bad: RecentLine[] = lines.filter((x: RecentLine) => x.tone === 'bad');
+  const ok: string[] = lines.filter((x: RecentLine) => x.tone === 'ok').map((x: RecentLine) => x.feature);
+  const off: string[] = lines.filter((x: RecentLine) => x.tone === 'off').map((x: RecentLine) => x.feature);
+  return (
+    <>
+      <p className="st-recsum">
+        后台活最近一次：
+        {bad.map((x: RecentLine) => <span key={x.key} className="bad">{x.feature} {x.when}没成{x.why ? `（${x.why}）` : ''}；</span>)}
+        {ok.length ? `${ok.join('、')}成功` : ''}{off.length ? `${ok.length ? '；' : ''}${off.join('、')}没调模型` : ''}
+        <button type="button" className="st-link" onClick={() => setOpen(!open)}>{open ? '收起' : '看明细'}</button>
+      </p>
+      {open ? <RecentTable lines={lines} /> : null}
+    </>
+  );
+};
+
+/** 管家和负责人：T982 起两者用同一套配置，新版 Covey 只推 main 一段；旧版 Covey 还推 lead 时多一行“专项负责人” */
+const RolesItems: React.FC<{ main?: SettingsConfigPage['main']; lead?: SettingsConfigPage['lead']; ops: Ops }> = ({ main, lead, ops }) => {
+  const mainModel: SettingsRow[] = (main?.rows ?? []).filter(isModelRow);
+  const mainEff: string = whenLine(mainModel);
+  const leadEff: string = whenLine(lead?.rows ?? []);
+  return (
+    <>
+      {main && mainModel.length ? (
+        <Item label={main.title} desc={leadNote(main.note, mainEff)} eff={mainEff}>
+          <ModelPicker title={`${main.title}的模型`} rows={mainModel} layout={MAIN_LAYOUT} ops={ops} eff={mainEff} />
+        </Item>
+      ) : null}
+      {(main?.rows ?? []).filter((r: SettingsRow) => !isModelRow(r)).map((r: SettingsRow) => (
+        <LineView key={r.key} row={r} ops={ops} desc={r.key === 'compact' ? '管家的会话超过这么长，先压缩再接着做' : undefined} />
+      ))}
+      {lead && lead.rows.length ? (
+        <Item label={lead.title} desc={leadNote(lead.note, leadEff)} eff={leadEff}>
+          <ModelPicker title={`${lead.title}的模型`} rows={lead.rows} layout={LEAD_LAYOUT} ops={ops} eff={leadEff} />
+        </Item>
+      ) : null}
+    </>
+  );
+};
+
+/** 配置（v22）：和飞书设置卡的「配置」同几项；T970 A 版：两段卡片——用哪个模型（新话题、管家和负责人）、后台和子任务（辅助模型、其他） */
 const ConfigTab: React.FC<{ p: SettingsConfigPage; ops: Ops }> = ({ p, ops }) => {
+  const now: number = Math.floor(useTick(30000));
+  const topicModel: SettingsRow[] = p.topic.rows.filter(isModelRow);
+  const topicEff: string = whenLine(topicModel);
+  const assistEff: string = whenLine(p.assist?.rows ?? []);
   const one: boolean = p.more.length === 1;
   return (
     <>
-      {p.locked ? <p className="st-lock">{p.locked}</p> : null}
-      <section className="st-sec">
-        <h3 className="st-h">{p.topic.title}</h3>
-        <Grid rows={p.topic.rows} layout={TOPIC_LAYOUT} ops={ops} />
-        <Eff text={whenLine(p.topic.rows)} />
-        <Note text={p.topic.note} />
-        {p.topic.start_note ? <Note text={p.topic.start_note} /> : null}
-        {p.topic.trusted ? <Trusted items={p.topic.trusted} ops={ops} /> : null}
-      </section>
-      <RolesSection main={p.main} lead={p.lead} ops={ops} />
-      {p.assist ? <AssistSection p={p.assist} ops={ops} /> : null}
-      {p.more.length ? (
-        <section className="st-sec">
-          <h3 className="st-h">其他</h3>
-          <div className="st-list">
-            {p.more.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} desc={one ? descOf(p.more_note, r.label) : undefined} />)}
+      {p.locked ? <p className="st-lead">{p.locked}</p> : null}
+      <h3 className="st-h">用哪个模型</h3>
+      <div className="st-list st-card">
+        <Item label={p.topic.title} desc={leadNote(p.topic.note, topicEff)} eff={topicEff}>
+          <ModelPicker title={`${p.topic.title}默认的模型`} rows={topicModel} layout={TOPIC_LAYOUT} ops={ops} eff={topicEff} />
+        </Item>
+        {p.topic.rows.filter((r: SettingsRow) => !isModelRow(r)).map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} />)}
+        <RolesItems main={p.main} lead={p.lead} ops={ops} />
+      </div>
+      {p.topic.start_note ? <Note text={p.topic.start_note} /> : null}
+      {p.topic.trusted ? <Trusted items={p.topic.trusted} ops={ops} /> : null}
+      {p.assist || p.more.length ? (
+        <>
+          <h3 className="st-h">后台和子任务</h3>
+          <div className="st-list st-card">
+            {p.assist ? (
+              <Item label={p.assist.title} desc={firstClause(leadNote(p.assist.note, assistEff))} eff={assistEff}
+                extra={p.assist.words ? <div className="st-item-d st-now">{p.assist.words}</div> : null}>
+                <ModelPicker title={`${p.assist.title}`} rows={p.assist.rows} layout={ASSIST_LAYOUT} ops={ops} eff={assistEff} />
+              </Item>
+            ) : null}
+            {p.more.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} desc={one ? descOf(leadNote(p.more_note, r.when ?? ''), r.label) : undefined} />)}
           </div>
+          {p.assist ? <RecentSummary lines={recentLines(p.assist.recent, now)} /> : null}
           {one ? null : <Note text={p.more_note} />}
-        </section>
+        </>
       ) : null}
     </>
   );
@@ -636,8 +706,8 @@ const GroupRow: React.FC<{ g: SettingsGroupItem; ops: Ops }> = ({ g, ops }) => {
 
 const GroupsTab: React.FC<{ p: SettingsGroupsPage; ops: Ops }> = ({ p, ops }) => (
   <>
-    <Top summary={p.summary} />
-    <div className="st-list">
+    {p.summary ? <p className="st-lead">{p.summary}</p> : null}
+    <div className="st-list st-card">
       {p.items.length ? p.items.map((g) => <GroupRow key={g.key} g={g} ops={ops} />) : <div className="st-r st-tr"><span className="st-faint">还没有群</span></div>}
     </div>
     <Eff text={sameWhen(p.items)} />
@@ -689,28 +759,24 @@ const ProxyTab: React.FC<{ p: SettingsProxyPage; ops: Ops; feishu: string }> = (
   const when: string = whenLine(p.rows);
   return (
     <>
-      <Top summary={p.summary} extra={<ProxyToggle enabled={p.enabled} ops={ops} />} />
-      <Receipt s={s} />
-      <div className="st-login">
-        <i className={`st-dot ${p.login_ok ? 'ok' : 'tight'}`} aria-hidden="true" />
-        <span className={p.login_ok ? 'st-usev' : 'st-warn'}>{p.login_ok ? '网页登录正常' : '网页登录要在飞书代答卡上扫码'}</span>
-        {p.login_ok ? null : <FeishuLink feishu={feishu} text="去飞书处理" />}
+      <div className="st-list st-card">
+        <Item label="状态" desc={p.summary}><ProxyToggle enabled={p.enabled} ops={ops} /></Item>
+        <Item label="网页登录" desc={p.login_ok ? '正常' : '要在飞书代答卡上扫码'}>
+          {p.login_ok ? <i className="st-dot ok" aria-label="正常" /> : <FeishuLink feishu={feishu} text="去飞书处理" />}
+        </Item>
+        {p.rows.length ? (
+          <Item label="代答话题的模型" desc={when ? '' : '新的联系人话题用它；已有的话题空闲时也换过去'} eff={when}>
+            <ModelPicker title="代答话题的模型" rows={p.rows} layout={PROXY_LAYOUT} ops={ops} mk={proxyMk} eff={when} />
+          </Item>
+        ) : null}
       </div>
+      <Receipt s={s} />
       {probs.length ? <ul className="st-problems">{probs.map((t: string, i: number) => <li key={i}>{t}</li>)}</ul> : null}
-      {p.rows.length ? (
-        <section className="st-sec">
-          <h3 className="st-h">代答话题的模型</h3>
-          <Grid rows={p.rows} layout={PROXY_LAYOUT} ops={ops} mk={proxyMk} />
-          {when ? <Eff text={when} /> : <Note text="新的联系人话题用它；已有的话题空闲时也换过去。" />}
-        </section>
-      ) : null}
-      <section className="st-sec">
-        <h3 className="st-h">白名单</h3>
-        <div className="st-list">
-          {p.contacts.length ? p.contacts.map((c) => <ContactRow key={c.key} c={c} ops={ops} />) : <div className="st-r st-tr"><span className="st-faint">白名单是空的</span></div>}
-        </div>
-        <Note text="按名字查找添加联系人、扫码登录在飞书代答卡上做。" />
-      </section>
+      <h3 className="st-h">白名单</h3>
+      <div className="st-list st-card">
+        {p.contacts.length ? p.contacts.map((c) => <ContactRow key={c.key} c={c} ops={ops} />) : <div className="st-r st-tr"><span className="st-faint">白名单是空的</span></div>}
+      </div>
+      <Note text="按名字查找添加联系人、扫码登录在飞书代答卡上做。" />
     </>
   );
 };
@@ -725,32 +791,35 @@ const FoundGroup: React.FC<{ g: SearchGroup; ops: Ops; moreNote: string }> = ({ 
   const layout: string[][] | undefined = LOOK_LAYOUT[g.look];
   let body: React.ReactNode = null;
   if (layout) {
+    const model: SettingsRow[] = rows.filter(isModelRow);
+    const eff: string = whenLine(model);
     body = (
-      <>
-        <Grid rows={rows} layout={layout} ops={ops} mk={g.look === 'proxy' ? proxyMk : undefined} />
-        <Eff text={whenLine(rows)} />
-      </>
+      <div className="st-list st-card">
+        {model.length ? (
+          <Item label={g.title} eff={eff}>
+            <ModelPicker title={`${g.title}的模型`} rows={model} layout={layout} ops={ops} eff={eff} mk={g.look === 'proxy' ? proxyMk : undefined} />
+          </Item>
+        ) : null}
+        {rows.filter((r: SettingsRow) => !isModelRow(r)).map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} />)}
+      </div>
     );
   } else if (g.look === 'line') {
-    body = <div className="st-list">{rows.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} desc={descOf(moreNote, r.label)} />)}</div>;
+    body = <div className="st-list st-card">{rows.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} desc={descOf(leadNote(moreNote, r.when ?? ''), r.label)} />)}</div>;
   } else if (g.look === 'groups') {
     const groups = g.items.flatMap((it: SearchItem) => (it.kind === 'group' ? [it.group] : []));
     body = (
       <>
-        <div className="st-list">{groups.map((x) => <GroupRow key={x.key} g={x} ops={ops} />)}</div>
+        <div className="st-list st-card">{groups.map((x) => <GroupRow key={x.key} g={x} ops={ops} />)}</div>
         <Eff text={sameWhen(groups)} />
       </>
     );
   } else if (g.look === 'contacts') {
-    body = <div className="st-list">{g.items.flatMap((it: SearchItem) => (it.kind === 'contact' ? [<ContactRow key={it.key} c={it.contact} ops={ops} />] : []))}</div>;
+    body = <div className="st-list st-card">{g.items.flatMap((it: SearchItem) => (it.kind === 'contact' ? [<ContactRow key={it.key} c={it.contact} ops={ops} />] : []))}</div>;
   } else if (g.look === 'proxy-switch') {
     const on: boolean = g.items.some((it: SearchItem) => it.kind === 'switch' && it.on);
     body = (
-      <div className="st-list">
-        <div className="st-line">
-          <div className="st-line-t"><div className="st-line-l">代答</div><div className="st-line-d">{on ? '开着' : '关着'}</div></div>
-          <ProxyToggle enabled={on} ops={ops} />
-        </div>
+      <div className="st-list st-card">
+        <Item label="代答" desc={on ? '开着' : '关着'}><ProxyToggle enabled={on} ops={ops} /></Item>
         <Receipt s={ops.st['proxy:toggle']} />
       </div>
     );
@@ -883,34 +952,40 @@ const SettingsPage: React.FC = () => {
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       <Head title="设置" />
       <div className="st-wrap">
-        {/* T970：各页签同一个宽度（以前配置、记忆、额度 1000，别的 780） */}
-        <div className="st-in">
+        {/* T970 A 版：左侧分类（搜索框在上面）+ 右侧内容，各页同一个宽度 */}
+        <div className="st-in st-a">
           {q.isLoading ? <p className="st-faint">读取中…</p> : snap ? (
             <>
-              <div className="st-head">
-                <nav className="st-tabs" aria-label="设置分页">
+              <aside className="st-side">
+                <SearchBox q={query} onChange={setQuery} />
+                <nav className="st-nav" aria-label="设置分类">
                   {tabs.map((t) => (
                     <NavLink key={t.key} to={`/settings/${t.key}`} onClick={() => setQuery('')}
-                      className={({ isActive }) => [isActive && !searching ? 'on' : '', searching && !counts[t.key] ? 'dim' : ''].filter(Boolean).join(' ')}>
-                      {t.label}
+                      className={({ isActive }) => ['st-nv', isActive && !searching ? 'on' : '', searching && !counts[t.key] ? 'dim' : ''].filter(Boolean).join(' ')}>
+                      <span className="st-nv-t">{t.label}</span>
                       {searching && counts[t.key] ? <span className="st-tabn">{counts[t.key]}</span> : null}
                       {t.key === UPGRADE_TAB.key && mark ? <i className="up-tabdot" aria-label="有新版本" /> : null}
                       {t.key === QUOTA_TAB.key && qMark ? <i className="q-tabdot" aria-label="有号要处理" /> : null}
                     </NavLink>
                   ))}
                 </nav>
-                <SearchBox q={query} onChange={setQuery} />
+              </aside>
+              <div className="st-body">
+                {searching ? <SearchResults found={found} q={query} ops={ops} moreNote={moreNote} />
+                  : tab === MEMORY_TAB.key ? <MainMemory /> : tab === UPGRADE_TAB.key ? <UpgradePanel /> : tab === QUOTA_TAB.key ? <QuotaPanel /> : (
+                    <>
+                      <h2 className="st-ph">{tabs.find((t) => t.key === tab)?.label ?? ''}</h2>
+                      <Body data={snap.data} tab={tab ?? ''} ops={ops} />
+                    </>
+                  )}
+                {SELFHOST && tab === 'config' && !searching ? <Suspense fallback={null}><SessionsPanel /></Suspense> : null}
               </div>
-              {searching ? <SearchResults found={found} q={query} ops={ops} moreNote={moreNote} />
-                : tab === MEMORY_TAB.key ? <MainMemory /> : tab === UPGRADE_TAB.key ? <UpgradePanel /> : tab === QUOTA_TAB.key ? <QuotaPanel /> : <Body data={snap.data} tab={tab ?? ''} ops={ops} />}
             </>
           ) : (
             <div className="st-empty">
               <p>Covey 还没推送设置（需要部署新版 Covey）</p>
             </div>
           )}
-          {/* 自托管的“已登录的浏览器”只放在配置页末尾，不再每个页签都挂一份 */}
-          {SELFHOST && tab === 'config' && !searching ? <Suspense fallback={null}><SessionsPanel /></Suspense> : null}
         </div>
       </div>
     </div>
