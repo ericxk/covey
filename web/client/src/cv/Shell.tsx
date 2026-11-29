@@ -26,7 +26,7 @@ import { StatusGroups } from './StatusGroups';
 import { TidyButton } from './Tidy';
 import { useHeld } from './sideHold';
 import { useFlip } from './flip';
-import { useKeyboardFit, usePageMotion } from './pageMotion';
+import { useKeyboardFit, useNoZoom, usePageMotion } from './pageMotion';
 import { SIDE_PANE, showSavedPanes } from './panes';
 import { upgradeMark } from './upgrade';
 import { capsuleOf } from './quota';
@@ -800,6 +800,8 @@ const Shell: React.FC = () => {
   // 切页按方向动一下（手机进出二级页左右推、一级页之间淡入；电脑轻轻淡入），手机键盘开着时工作台对齐可视区（pageMotion.ts）
   const pageRef = usePageMotion<HTMLElement>(!desktop);
   useKeyboardFit(!desktop);
+  // 不让整页捏合、双击放大（pageMotion.ts）
+  useNoZoom();
   // 手机进了话题页（有返回键的二级页）不画底部标签栏（主人定的）：像进了聊天，输入框贴底，返回键回上一级
   const noTabs: boolean = !desktop && loc.pathname.startsWith('/topics/');
   const cls: string = `cv${ui.light ? ' light' : ''}${desktop ? '' : ' m'}${noTabs ? ' notabs' : ''}`;

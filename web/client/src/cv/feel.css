@@ -4,6 +4,8 @@
 /* 1. 外层不滚、不回弹：工作台自己管滚动，html/body 滚到头的手势不再带着整个界面（顶栏、底栏）晃，安卓不误触下拉刷新。
    只在页面里有工作台时生效（登录页照常能滚） */
 html:has(.cv),body:has(.cv){height:100%;overflow:hidden;overscroll-behavior:none}
+/* 不能捏合、双击放大（像 App）：只留上下左右滑（安卓 Chrome、iOS 13 起的 Safari 认），配合入口 HTML 的 viewport 和 pageMotion.ts 的 useNoZoom */
+html:has(.cv){touch-action:pan-x pan-y}
 
 /* 2. 各页的滚动区滚到头不往外传（对话、看板、设置、新话题、专项简报、侧栏和抽屉） */
 .cv :is(.feed,.a-scroll,.nb-scroll,.st-wrap,.lx-page,.bo,.bd,.rp,.a-rail,.nb-rail,.scroll,.pb,.pb-dbody,.bf-drawer,.side-scroll){overscroll-behavior-y:contain}

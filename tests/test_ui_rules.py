@@ -791,6 +791,12 @@ class AppFeelTest(unittest.TestCase):
         self.assertIn(".cv.m.notabs .mcomp{margin-bottom:calc(8px + env(safe-area-inset-bottom) + var(--badge-lift, 0px))}",
                       (self.WEB_CV / "feel.css").read_text(encoding="utf-8"))
 
+    def test_the_page_does_not_zoom(self):
+        for html in (REPO / "web" / "client" / "index.html", REPO / "web" / "client" / "selfhost" / "index.html"):
+            self.assertIn('content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"', html.read_text(encoding="utf-8"))
+        self.assertIn("html:has(.cv){touch-action:pan-x pan-y}", (self.WEB_CV / "feel.css").read_text(encoding="utf-8"))
+        self.assertIn("useNoZoom();", (self.WEB_CV / "Shell.tsx").read_text(encoding="utf-8"))
+
     def test_waiting_dots_do_not_breathe(self):
         for name in ("night.css", "unify.css", "covey.css"):
             self.assertNotIn("nb-breathe", (self.WEB_CV / name).read_text(encoding="utf-8"), name)

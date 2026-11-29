@@ -110,3 +110,24 @@ export function useKeyboardFit(phone: boolean): void {
     };
   }, [phone]);
 }
+
+/** 不让整页缩放（主人反馈：“我能放大缩小，感觉页面还在动”）。入口 HTML 的 viewport 已写 user-scalable=no（飞书内置浏览器认），
+ *  html 的 touch-action 只留滑动（安卓 Chrome 认）；这里补两处它们管不到的：iOS Safari 不理 user-scalable，捏合时会发它自己的
+ *  gesturestart/gesturechange，拦掉就不放大；电脑上触控板两指捏合在浏览器里是带 Ctrl 的滚轮，拦掉就不缩放整页。
+ *  键盘的 Ctrl/⌘ 加减号是浏览器自己的缩放，不拦（看不清时还能用）。 */
+export function useNoZoom(): void {
+  useEffect(() => {
+    const stop = (e: Event): void => e.preventDefault();
+    const pinch = (e: WheelEvent): void => {
+      if (e.ctrlKey) e.preventDefault();
+    };
+    document.addEventListener('gesturestart', stop, { passive: false });
+    document.addEventListener('gesturechange', stop, { passive: false });
+    window.addEventListener('wheel', pinch, { passive: false });
+    return () => {
+      document.removeEventListener('gesturestart', stop);
+      document.removeEventListener('gesturechange', stop);
+      window.removeEventListener('wheel', pinch);
+    };
+  }, []);
+}
