@@ -25,6 +25,7 @@ import { PaneHandle } from './PaneHandle';
 import { StatusGroups } from './StatusGroups';
 import { TidyButton } from './Tidy';
 import { useHeld } from './sideHold';
+import { useFlip } from './flip';
 import { SIDE_PANE, showSavedPanes } from './panes';
 import { upgradeMark } from './upgrade';
 import { capsuleOf } from './quota';
@@ -312,13 +313,23 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean; leaving?: boolean }> 
   // 记忆（T985）：不在主导航里，整体收进设置左侧目录（配置下面）；待审核数（和以前侧栏角标同一个数，不算迁移带来的）挂在左下角「设置」上
   const pending: number = useMemoryPending();
   // 鼠标在侧栏里时先画它进来那刻的快照，移出或停着不动几秒再换新的：每秒的同步不让正要点的那行从鼠标底下挪走（sideHold.ts）
-  const hold = useHeld(useSnapshot().data);
-  const data = hold.view;
+  const fresh = useSnapshot().data;
+  const hold = useHeld(fresh);
+  // 手机抽屉：打开那一刻的先后一直用到关上（T1002）。手指没有悬停，useHeld 的“鼠标在上面时不挪”管不到它，
+  // 每秒的同步会让正要点的那行从手指底下滑走；关上再打开就是最新的
+  const [pinned] = useState(() => (drawer ? fresh : undefined));
+  const data = drawer && pinned ? pinned : hold.view;
+  // 侧栏的行挪位置时滑过去（flip.ts）
+  const flip = useFlip<HTMLDivElement>('.ss-row, .ss-h, .ss-more, .a-tp, .sec');
   const ui = useUi();
   const loc = useLocation();
   const now: number = useTick(60000);
   const [shown, setShown] = useState<number>(LOOSE_PAGE);
   const scroller = React.useRef<HTMLDivElement>(null);
+  const attachScroller = React.useCallback((el: HTMLDivElement | null): void => {
+    scroller.current = el;
+    flip(el);
+  }, [flip]);
   const launchOn: boolean = !!useSettings().data?.data?.launch;
   const upMark: string = useUpgradeMark();
   const capsule: string = useQuotaCapsule();
@@ -419,7 +430,7 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean; leaving?: boolean }> 
           <i aria-hidden="true" />
         </Link>
       ) : null}
-      <div ref={scroller} className="side-scroll" style={{ overflowY: 'auto', flex: 1, minHeight: 0 }} onClick={(e: React.MouseEvent) => e.stopPropagation()}>
+      <div ref={attachScroller} className="side-scroll" style={{ overflowY: 'auto', flex: 1, minHeight: 0 }} onClick={(e: React.MouseEvent) => e.stopPropagation()}>
         <div onClick={go}>
           {launchOn ? (
             <Link to="/new" className={`row a-nav ${loc.pathname === '/new' ? 'on' : ''}`} title="新话题">

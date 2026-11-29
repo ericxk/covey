@@ -21,6 +21,7 @@ import { BOARD_RAIL } from './panes';
 import { sendQuiet, useOutboxOp } from './sendOp';
 import { DraftPanel, ProjectOps, RevisitPanel } from './V34Bits';
 import { BoardRail } from './BoardRail';
+import { useFlip } from './flip';
 
 const topicPath = (t: SnapshotTopic): string => `/topics/${encodeURIComponent(t.key)}`;
 const tno = (t: SnapshotTopic): string => (t.number ? `T${t.number}` : '');
@@ -244,6 +245,9 @@ const Board: React.FC = () => {
   const { data: st } = useStats();
   const tidy = useTidy().data;
   const now: number = useTick(30000);
+  // 新来一件事、一个话题做完时，卡和行滑到新位置，不是一下跳过去（flip.ts）
+  const flipMain = useFlip<HTMLDivElement>('.nb-act, .nb-rows > *, .nb-sh, .br-card, .br-drow');
+  const flipRail = useFlip<HTMLElement>('.br-card, .br-drow');
   if (!snap) return null;
   const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
   const qBy = new Map<string, QuestionView>(snap.questions.map((q: QuestionView) => [q.topic_key, q]));
@@ -306,7 +310,7 @@ const Board: React.FC = () => {
     <div className="a-board nb-board" style={{ '--tw': logoChars } as React.CSSProperties}>
       <div className="a-center">
         <Head title="看板" right={<span className={`nb-synced${stale ? ' stale' : ''}`}><SyncDot at={snap.synced_at} />{stale || (desktop ? '已同步' : '')}</span>} />
-        <div className="a-scroll nb-scroll">
+        <div className="a-scroll nb-scroll" ref={flipMain}>
           {band}
           {waiting.length + stopped.length + halted.length + stuck.length ? (
             <div className="nb-actgrid">
@@ -343,7 +347,7 @@ const Board: React.FC = () => {
         </div>
       </div>
       {desktop ? <PaneHandle spec={BOARD_RAIL} /> : null}
-      {desktop ? <aside className="nb-rail">{rail}</aside> : null}
+      {desktop ? <aside className="nb-rail" ref={flipRail}>{rail}</aside> : null}
     </div>
   );
 };
