@@ -1,6 +1,8 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { Navigate } from 'react-router-dom';
+import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { Head } from './Shell';
-import { summaryTags, useLaunchBox } from './launch';
+import { openNewTopicMode, summaryTags, useLaunchBox } from './launch';
 import { Composer } from './Composer';
 import { LaunchNote, LaunchPanel } from './LaunchPanel';
 import { BREAK_KEY, SEND_KEY } from './composerText';
@@ -10,6 +12,12 @@ import './launch.css';
 const DRAFT_KEY = '__new_topic__';
 const NewTopicPage: React.FC = () => {
   const box = useLaunchBox();
+  // 开新话题只在大厅里开（T1022）：有大厅（管家开着）时 /new 跳到大厅、输入框切到「开新话题」；管家关着没有大厅的部署照旧用这一页
+  const hall: boolean = !!useSnapshot().data?.butler_key;
+  useEffect(() => {
+    if (hall && box) openNewTopicMode();
+  }, [hall, box]);
+  if (hall && box) return <Navigate to="/butler" replace />;
   if (!box) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>

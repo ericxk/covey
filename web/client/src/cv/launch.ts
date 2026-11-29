@@ -107,6 +107,12 @@ const useStore = (): Store =>
     () => store,
   );
 
+/** 大厅输入框切到「开新话题」（T1022）：旧地址 /new 跳到大厅时用，和点「开新话题」一样记在本机 */
+export function openNewTopicMode(): void {
+  setPref('launch_mode', 'new');
+  put({ mode: 'new' });
+}
+
 /** late：等满了 Covey 还没回音（不是失败：操作还在发件箱里，Covey 回来会照开；说法同 opWords，P1-C2） */
 export type Phase = 'idle' | 'sending' | 'done' | 'failed' | 'late';
 export interface LaunchBox {

@@ -66,7 +66,7 @@ const SearchPage: React.FC = () => {
   };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <Head title="搜索" sub={term ? `“${term}” · ${isFetching && !data ? '搜索中…' : `${total} 条`}` : undefined} back={undefined} />
+      <Head title="搜索" sub={term ? `“${term}” · ${isFetching && !data ? '搜索中…' : `${total} 条`}` : undefined} back="/topics" />
       <div className="scroll">
         <div className="col" style={{ paddingTop: 12 }}>
           {!term ? <p className="t3" style={{ padding: 24, textAlign: 'center' }}>输入关键词搜索话题、对话、记忆、常用路径与设备，或输入 T 号（如 T514）直达话题。</p> : null}

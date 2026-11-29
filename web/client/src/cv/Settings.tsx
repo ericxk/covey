@@ -18,7 +18,10 @@ import type {
   SettingsWorkspaceItem,
   SettingsWorkspacePage,
 } from '@shared/api.interface';
-import { useMemoryMode, useQuota, useSettings, useUpgrade } from '@client/src/hooks/use-workbench';
+import { useMemoryMode, useQuota, useSchedules, useSettings, useUpgrade } from '@client/src/hooks/use-workbench';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { SettingsHome } from './SettingsHome';
+import { schedulesOn } from './schedules';
 import { MainMemory } from './MainMemory';
 import { UsagePanel } from './UsagePage';
 import { UpgradePanel } from './Upgrade';
@@ -357,6 +360,8 @@ const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout: string
         {rest.map((t: string, i: number) => <span key={`${i}-${t}`} className="st-pick-r"><i>·</i>{t}</span>)}
         {saving ? <em className="st-pick-s">保存中</em> : null}
       </button>
+      {/* 手机上弹层是贴底的一张卡（T1022），后面一层遮罩：点遮罩收起，不再浮在别的设置项上面 */}
+      {open ? <div className="st-scrim" aria-hidden="true" onClick={() => setOpen(false)} /> : null}
       {open ? (
         <div className="st-popx" role="dialog" aria-label={title}>
           <div className="st-popx-h">{title}</div>
@@ -965,8 +970,12 @@ const SettingsPage: React.FC = () => {
   const qMark: boolean = quotaShown && !!capsuleOf(qt.data?.data);
   const mark: boolean = !!upgradeMark(up.data?.data);
   const first: string | undefined = tabs[0]?.key;
+  const desktop: boolean = useIsDesktop();
+  // 周期任务（v48）：手机没有侧栏，从设置首页进（T1022）
+  const schedOn: boolean = schedulesOn(snap?.data.ops, useSchedules(canDo(snap?.data.ops, 'schedule_save')).data);
   const searchable: SearchGroup[] = useMemo(() => (snap ? searchGroups(snap.data, tabs) : []), [snap, tabs]);
-  const searching: boolean = query.trim().length > 0;
+  // 手机的分类页没有搜索框：首页的搜索词不带进去
+  const searching: boolean = query.trim().length > 0 && (desktop || !tab);
   const found: SearchGroup[] = useMemo(() => filterGroups(searchable, query), [searchable, query]);
   const counts: Record<string, number> = countByTab(found);
   const moreNote: string = snap && snap.data.config && !('error' in snap.data.config) ? snap.data.config.more_note : '';
@@ -977,15 +986,43 @@ const SettingsPage: React.FC = () => {
   // /settings/<别的>/<子路径>：只有「记忆」有下一级（paths 和旧页签），别的去掉子路径
   if (sub && tab !== MEMORY_TAB.key) return <Navigate to={withSearch(`/settings/${tab}`, loc.search)} replace />;
   const waiting: boolean = (tab === MEMORY_TAB.key && mem.mode === 'loading') || (tab === UPGRADE_TAB.key && upgradable && up.isLoading) || (tab === QUOTA_TAB.key && quotable && (qt.isLoading || (qt.isError && !qt.data)));
-  if (snap && first && !waiting && (!tab || !tabs.some((t) => t.key === tab))) return <Navigate to={`/settings/${first}`} replace />;
+  // 手机（T1022）：/settings 是设置首页（一类一行的列表），不跳到第一类
+  if (snap && first && !waiting && (desktop ? !tab || !tabs.some((t) => t.key === tab) : !!tab && !tabs.some((t) => t.key === tab))) {
+    return <Navigate to={desktop ? `/settings/${first}` : '/settings'} replace />;
+  }
+  if (!desktop && !tab) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+        <Head title="设置" />
+        <div className="st-wrap">
+          {q.isLoading ? <p className="st-faint">读取中…</p> : snap ? (
+            <SettingsHome
+              tabs={tabs}
+              marks={{ pending, upgrade: mark, quota: qMark }}
+              schedules={schedOn}
+              search={<SearchBox q={query} onChange={setQuery} />}
+              results={searching ? <div className="st-body"><SearchResults found={found} q={query} ops={ops} moreNote={moreNote} /></div> : null}
+            />
+          ) : (
+            <div className="st-empty">
+              <p>尚未同步设置数据，请确认服务已升级并运行</p>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+  // 手机的分类页：页头写这一类、带返回键回设置首页；没有左边那列分类，内容里不再重复一个大标题（st-ph 在 mobile.css 里收起）
+  const label: string = tabs.find((t) => t.key === tab)?.label ?? '设置';
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <Head title="设置" />
+      {desktop ? <Head title="设置" /> : <Head title={label} back="/settings" />}
       <div className="st-wrap">
         {/* T970 A 版：左侧分类（搜索框在上面）+ 右侧内容，各页同一个宽度 */}
         <div className="st-in st-a">
           {q.isLoading ? <p className="st-faint">读取中…</p> : snap ? (
             <>
+              {desktop ? (
               <aside className="st-side">
                 <SearchBox q={query} onChange={setQuery} />
                 <nav className="st-nav" aria-label="设置分类">
@@ -1002,6 +1039,7 @@ const SettingsPage: React.FC = () => {
                   ))}
                 </nav>
               </aside>
+              ) : null}
               <div className="st-body">
                 {searching ? <SearchResults found={found} q={query} ops={ops} moreNote={moreNote} />
                   : tab === WORKSPACE_TAB.key && !oldWorkspace ? (

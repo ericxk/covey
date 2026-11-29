@@ -269,7 +269,7 @@ const SchedulesPage: React.FC = () => {
   else body = <Body data={d} now={now} butlerKey={butlerKey} editing={editing} setEditing={setEditing} />;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <Head title="周期任务" sub="到点自动触发，由管家按需回复或分派" right={right} />
+      <Head title="周期任务" sub="到点自动触发，由管家按需回复或分派" right={right} back="/settings" />
       <div className="st-wrap">
         <div className="st-in sc">{body}</div>
       </div>

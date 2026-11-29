@@ -1,0 +1,90 @@
+/* 手机端的布局（T1022）：只管手机和窄屏，放在 feel.css 之后。电脑上不生效。 */
+
+/* 1. 输入区底座：输入框连同上面几行（交给管家/开新话题、配置栏、请人一起看）是一块，上沿一条细线和对话区分开 */
+.cv .mdock{flex:none;display:flex;flex-direction:column;min-width:0;padding-top:8px;border-top:1px solid var(--line)}
+.cv .lx-newbox .mdock{padding-top:0;border-top:0}
+.cv .mdock .mcomp{margin-top:2px}
+.cv .mdock-row{display:flex;align-items:center;gap:8px;min-width:0;margin:0 10px 4px}
+.cv .mdock-row .mcfg{flex:1;min-width:0;margin:0}
+.cv .mdock-row .mcroute{flex:none;padding:0}
+
+/* 2. 手机页头的胶囊：「成员」只留图标和人数，标题和副标题多让出地方 */
+.cv.m .mm-lbl{display:none}
+.cv.m .mm-btn{gap:4px}
+
+/* 3. 设置（settings.css 在本文件之后载入，这里一律带 .cv.m 压过它）：选择按钮放不下就折成两行，不再每一段都截成“Antigra… · Gemini 4 N…”；弹层贴底，后面一层遮罩 */
+.cv .st-scrim{display:none}
+@media (max-width:767px){
+  .cv.m .st-pick{height:auto;min-height:40px;flex-wrap:wrap;row-gap:2px;padding:8px 30px 8px 12px;text-align:left}
+  .cv.m .st-pick b,.cv.m .st-pick-r{overflow:visible;white-space:nowrap}
+  .cv.m .st-scrim{display:block;position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.45);animation:cv-fade-in .18s ease both}
+  .cv.m.light .st-scrim{background:rgba(15,18,30,.28)}
+  .cv.m .st-popx{left:0;right:0;bottom:0;width:auto;max-width:none;z-index:61;max-height:82vh;border-width:1px 0 0;border-radius:16px 16px 0 0;
+    padding:16px 16px calc(16px + env(safe-area-inset-bottom));box-shadow:0 -18px 48px -12px rgba(0,0,0,.5)}
+}
+
+/* 4. 触屏上的小文字按钮（白名单的暂停、移除这类）：点区至少 40px 高 */
+@media (pointer:coarse){
+  .cv.m .st-link{min-height:40px;padding:0 6px}
+}
+
+/* 5. 一级页（底部标签那几页）的顶栏：左边没有汉堡，标题从 16px 起；二级页照旧是返回键 */
+.cv .mtop.top1{padding-left:16px}
+.cv .mtop.top1 h1{font-size:17px}
+
+/* 6. 话题页（/topics）：顶上搜索和筛选吸顶，下面按组一行一个，一行两行字（标题；状态 · 专项 · 最新一句），右边时间 */
+.cv .tl-page{flex:1;min-height:0;overflow-y:auto;padding-bottom:calc(24px + 58px + env(safe-area-inset-bottom))}
+.cv .tl-top{position:sticky;top:0;z-index:2;display:flex;flex-direction:column;gap:10px;padding:12px 12px 10px;background:var(--bg);border-bottom:1px solid var(--line)}
+.cv .tl-search{display:flex;align-items:center;gap:8px;height:42px;padding:0 6px 0 12px;border:1px solid var(--line2);border-radius:12px;background:var(--s1)}
+.cv .tl-search>svg{width:16px;height:16px;flex:none;color:var(--t3)}
+.cv .tl-search input{flex:1;min-width:0;height:100%;border:0;outline:0;background:transparent;color:var(--t1);font-size:16px}
+.cv .tl-search input::-webkit-search-cancel-button{display:none}
+.cv .tl-clear{display:grid;place-items:center;width:32px;height:32px;border:0;border-radius:8px;background:none;color:var(--t3)}
+.cv .tl-clear svg{width:16px;height:16px}
+.cv .tl-filters{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:0 -12px;padding:0 12px}
+.cv .tl-filters::-webkit-scrollbar{display:none}
+.cv .tl-filters button{flex:none;display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 12px;border:1px solid var(--line2);border-radius:16px;background:none;color:var(--t2);font-size:13px}
+.cv .tl-filters button.on{border-color:var(--a1);background:color-mix(in srgb,var(--a1) 16%,transparent);color:var(--t1);font-weight:600}
+.cv .tl-filters em{font:600 11px/16px var(--mono);font-style:normal;min-width:16px;padding:0 4px;border-radius:8px;background:var(--s3);color:var(--t2);text-align:center}
+.cv .tl-filters em.wait{background:var(--st-waiting);color:#111}
+.cv .tl-sec{padding:6px 0 4px}
+.cv .tl-h{display:flex;align-items:center;gap:8px;padding:12px 16px 6px;font-size:12px;color:var(--t3)}
+.cv .tl-h b{font:500 11px/1 var(--mono);color:var(--t3)}
+.cv .tl-list{display:flex;flex-direction:column}
+.cv .tl-row{display:flex;align-items:center;gap:12px;min-height:60px;padding:8px 16px;color:var(--t1);text-decoration:none}
+.cv .tl-row+.tl-row{box-shadow:inset 0 1px 0 var(--line)}
+.cv .tl-row:active{background:var(--hover)}
+.cv .tl-logo{position:relative;flex:none;display:inline-flex;width:48px}
+.cv .tl-logo .a-tbadge{height:24px;min-width:40px;padding:0 6px;border-radius:7px;font-size:12px;font-weight:600}
+.cv .tl-logo .dot,.cv .tl-av .dot{position:absolute;width:9px;height:9px;margin:0;box-shadow:0 0 0 2px var(--bg)}
+.cv .tl-logo .dot{left:34px;bottom:-3px}
+.cv .tl-av{position:relative;flex:none;display:flex;align-items:center;width:48px;height:24px;color:var(--a1)}
+.cv .tl-av .dot{left:18px;bottom:-3px}
+.cv .tl-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.cv .tl-t{font-size:15px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cv .tl-row.unseen .tl-t{font-weight:600}
+.cv .tl-s{font-size:12.5px;line-height:1.35;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cv .tl-m{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:6px;min-width:36px;font:12px/1 var(--mono);color:var(--t3)}
+.cv .tl-m .a-blue{position:static}
+.cv .tl-empty{margin:0;padding:10px 16px 14px;font-size:13px;color:var(--t3)}
+.cv .tl-more{display:flex;justify-content:center;padding:8px 0 4px}
+.cv .tl-more button{height:36px;padding:0 14px;border:0;border-radius:18px;background:var(--s2);color:var(--t2);font-size:13px}
+.cv .tl-deep{display:flex;align-items:center;gap:10px;margin:8px 12px;padding:0 14px;height:48px;border:1px solid var(--line2);border-radius:12px;color:var(--t1);font-size:14px;text-decoration:none}
+.cv .tl-deep svg{width:16px;height:16px;color:var(--a1)}
+
+/* 7. 手机的设置首页（SettingsHome.tsx）：一类一行的分组列表，像手机系统的设置；分类页里不再重复一个大标题 */
+.cv .shome{display:flex;flex-direction:column;gap:16px;padding:12px 12px calc(24px + 58px + env(safe-area-inset-bottom))}
+.cv .shome .st-search{height:42px}
+.cv .shome-list{display:flex;flex-direction:column;border:1px solid var(--line2);border-radius:14px;background:var(--s1);overflow:hidden}
+.cv .shome-row{display:flex;align-items:center;gap:12px;min-height:52px;padding:0 14px;color:var(--t1);text-decoration:none;font-size:15px}
+.cv .shome-row+.shome-row{box-shadow:inset 0 1px 0 var(--line)}
+.cv a.shome-row:active{background:var(--hover)}
+.cv .shome-row>svg:first-child{width:20px;height:20px;flex:none;color:var(--t2)}
+.cv .shome-t{flex:1;min-width:0}
+.cv .shome-go{width:16px;height:16px;flex:none;color:var(--t3)}
+.cv .shome-row .up-tabdot,.cv .shome-row .q-tabdot{position:static}
+.cv .shome-seg{display:inline-flex;flex:none;padding:2px;border:1px solid var(--line2);border-radius:10px;background:var(--s2)}
+.cv .shome-seg button{height:32px;padding:0 14px;border:0;border-radius:8px;background:none;color:var(--t2);font-size:13px}
+.cv .shome-seg button.on{background:var(--s4);color:var(--t1);font-weight:600}
+.cv.m .st-body>.st-ph{display:none}
+.cv.m .st-in.st-a{padding-top:8px}

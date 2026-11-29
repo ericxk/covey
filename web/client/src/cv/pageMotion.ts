@@ -2,7 +2,8 @@
  *
  * 切页：手机上进有返回键的二级页（话题、专项详情）从右推入，返回从左推回来，底部标签栏之间（看板、大厅、专项、设置……）淡入；
  * 电脑上只做很轻的淡入。只动新页面（transform、透明度，约 0.25 秒），旧页面照旧当场换掉：不拍快照、不依赖浏览器的 View Transitions，
- * 飞书内置浏览器、旧版 Safari 都一样。同一页里换页签（设置的各页、专项的简报和对话）不动。系统开了“减少动态效果”时不动。
+ * 飞书内置浏览器、旧版 Safari 都一样。同一页里换页签（电脑上设置的各页、专项的简报和对话）不动；手机的设置首页是列表，点进一类算进二级页（T1022）。
+ * 系统开了“减少动态效果”时不动。
  *
  * 软键盘：iOS（Safari、飞书内置浏览器）弹出键盘时不缩布局视口，只缩可视区，还会把整页往上推，页头被顶出屏幕；
  * 安卓 Chrome 默认也只缩可视区，输入框被键盘盖住。键盘开着（有输入框在打字、可视区比窗口矮一截、没在捏合缩放）时，
@@ -16,18 +17,24 @@ export type Motion = 'push' | 'back' | 'fade' | 'none';
 /** 二级页：有返回键的话题页和专项详情（`/projects/<key>` 和它下面的页签） */
 const SECOND = /^\/(topics|projects)\/[^/]+/u;
 
+/** 手机上另有几种二级页（T1022：手机的设置首页是一张列表，点一类进去是带返回键的一页；周期任务从设置列表进；搜索从话题页进）。
+ *  电脑上设置是左边一列分类、右边内容，换分类是同一页换页签，不算 */
+const PHONE_SECOND = /^\/(settings\/[^/]+|schedules|search)/u;
+
 /** 同一页（不动）的判断用的“哪一页”：二级页按到 key 为止，一级页按第一段 */
-function pageOf(path: string): string {
-  const m: RegExpMatchArray | null = path.match(SECOND);
+function pageOf(path: string, phone: boolean): string {
+  const m: RegExpMatchArray | null = path.match(SECOND) ?? (phone ? path.match(PHONE_SECOND) : null);
   return m ? m[0] : `/${path.split('/')[1] ?? ''}`;
 }
 
+const isSecond = (path: string, phone: boolean): boolean => SECOND.test(path) || (phone && PHONE_SECOND.test(path));
+
 /** 从 from 切到 to 怎么动（纯函数，单测见 web/scripts/page-motion.test.mjs）。backward：在历史记录里往回走（后退） */
 export function motionOf(from: string, to: string, backward: boolean, phone: boolean): Motion {
-  if (pageOf(from) === pageOf(to)) return 'none';
+  if (pageOf(from, phone) === pageOf(to, phone)) return 'none';
   if (!phone) return 'fade';
-  const fromSecond: boolean = SECOND.test(from);
-  const toSecond: boolean = SECOND.test(to);
+  const fromSecond: boolean = isSecond(from, phone);
+  const toSecond: boolean = isSecond(to, phone);
   if (backward) return fromSecond || toSecond ? 'back' : 'fade';
   if (toSecond) return 'push';
   // 从二级页往上走（返回键在没有上一页时跳到固定的上一级）也是“回去”

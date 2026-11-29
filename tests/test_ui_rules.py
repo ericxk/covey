@@ -961,7 +961,7 @@ class AppFrameTest(unittest.TestCase):
     def test_pages_move_by_where_they_go(self):
         motion = (self.WEB_CV / "pageMotion.ts").read_text(encoding="utf-8")
         self.assertIn("const SECOND = /^\\/(topics|projects)\\/[^/]+/u;", motion)
-        self.assertIn("if (pageOf(from) === pageOf(to)) return 'none';", motion)
+        self.assertIn("if (pageOf(from, phone) === pageOf(to, phone)) return 'none';", motion)
         self.assertIn("if (!phone) return 'fade';", motion)
         shell = (self.WEB_CV / "Shell.tsx").read_text(encoding="utf-8")
         self.assertIn('<main className="main" ref={pageRef}>', shell)

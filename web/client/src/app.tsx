@@ -1,5 +1,5 @@
 import React from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Route, Routes } from 'react-router-dom';
 
 import Shell from './cv/Shell';
 import Board from './cv/Board';
@@ -10,6 +10,7 @@ import ProjectsPage from './cv/ProjectsPage';
 import SettingsPage from './cv/Settings';
 import SearchPage from './cv/Search';
 import TopicPage from './cv/TopicPage';
+import TopicsPage from './cv/TopicsPage';
 import UsageMoved from './cv/UsagePage';
 import MemoryMoved from './cv/MemoryCenter';
 import SchedulesPage from './cv/SchedulesPage';
@@ -24,7 +25,7 @@ const RoutesComponent = () => {
         <Route path="butler" element={<ButlerPage />} />
         <Route path="projects" element={<ProjectsPage />} />
         <Route path="projects/:key/*" element={<ProjectPage />} />
-        <Route path="topics" element={<Navigate to="/" replace />} />
+        <Route path="topics" element={<TopicsPage />} />
         <Route path="topics/:key" element={<TopicPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="settings/:tab" element={<SettingsPage />} />

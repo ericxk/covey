@@ -8,7 +8,7 @@ html:has(.cv),body:has(.cv){height:100%;overflow:hidden;overscroll-behavior:none
 html:has(.cv){touch-action:pan-x pan-y}
 
 /* 2. 各页的滚动区滚到头不往外传（对话、看板、设置、新话题、专项简报、侧栏和抽屉） */
-.cv :is(.feed,.a-scroll,.nb-scroll,.st-wrap,.lx-page,.bo,.bd,.rp,.a-rail,.nb-rail,.scroll,.pb,.pb-dbody,.bf-drawer,.side-scroll){overscroll-behavior-y:contain}
+.cv :is(.feed,.a-scroll,.nb-scroll,.st-wrap,.lx-page,.bo,.bd,.rp,.a-rail,.nb-rail,.scroll,.pb,.pb-dbody,.bf-drawer,.side-scroll,.tl-page){overscroll-behavior-y:contain}
 
 /* 3. 触屏：点下去那一刻就有反馈（变淡），去掉双击缩放的等待；按钮、导航的字不会被长按选中、拖走 */
 .cv :is(a,button,[role=button],summary,label,input,textarea,select){touch-action:manipulation}
@@ -30,15 +30,8 @@ html:has(.cv){touch-action:pan-x pan-y}
   .cv.m :is(.composer,.mcomp){margin-bottom:10px}
 }
 
-/* 6. 抽屉滑进滑出、遮罩渐显渐隐（以前是“啪”地出现）；关的时候 Shell 等动画放完再拿掉 */
-@keyframes cv-drawer-in{from{transform:translateX(-100%)}to{transform:none}}
-@keyframes cv-drawer-out{from{transform:none}to{transform:translateX(-100%)}}
+/* 6. 遮罩渐显（手机上贴底弹层后面那一层，mobile.css）。手机侧栏抽屉已经去掉（T1022：导航只在底部标签栏） */
 @keyframes cv-fade-in{from{opacity:0}to{opacity:1}}
-@keyframes cv-fade-out{from{opacity:1}to{opacity:0}}
-.cv .drawer-side{animation:cv-drawer-in .22s var(--ease) both}
-.cv .scrim{animation:cv-fade-in .22s ease both}
-.cv .drawer-side.out{animation:cv-drawer-out .16s ease-in both;pointer-events:none}
-.cv .scrim.out{animation:cv-fade-out .16s ease-in both;pointer-events:none}
 
 /* 7. 对话还没到：“载入对话…”浮在对话区中间、不占位置，晚一点才出来（数据在缓存里时根本看不到）。
    以前它是贴底的一行，对话一到整块从底下跳到顶上（手机大厅首屏位移 0.51） */
@@ -64,5 +57,5 @@ html:has(.cv){touch-action:pan-x pan-y}
 .cv:not(.m) .boot{padding:22px 28px}
 
 @media (prefers-reduced-motion:reduce){
-  .cv :is(.drawer-side,.scrim,.feed-wait){animation:none}
+  .cv :is(.st-scrim,.feed-wait){animation:none}
 }

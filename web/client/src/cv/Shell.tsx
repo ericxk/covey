@@ -2,7 +2,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate, useNavigationType, useMatch } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, CalendarClock, ChevronDown, ChevronRight, FolderOpen, Gauge, LayoutDashboard, ListTree, Menu, MessagesSquare, PanelLeft, Plus, Search, Settings, Share2 } from 'lucide-react';
+import { ArrowLeft, CalendarClock, ChevronDown, ChevronRight, FolderOpen, Gauge, LayoutDashboard, ListTree, MessagesSquare, PanelLeft, Plus, Search, Settings, Share2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
@@ -13,7 +13,7 @@ import { ageMs, errorText } from '@client/src/lib/workbench-format';
 import { byNumberDesc, byRecent, isRunning, isWaiting, pref, setPref, steadyAt, toneOf, toneWord, topicNumberOf, type ToneKey } from './lib';
 import { Avatar, Dot, useTick } from './ui';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
-import { setCollapsed, setMenu, useUi } from './store';
+import { setCollapsed, useUi } from './store';
 import { ThemeToggle } from './ThemeToggle';
 import { listTone } from './topicText';
 import brandMark from './brand/covey.png';
@@ -47,6 +47,8 @@ import './upgrade.css';
 import './quota.css';
 // 手感与稳定（T1002）：滚动边界、触屏反馈、输入框字号、平板的标签栏、抽屉进出场。放在所有样式之后
 import './feel.css';
+// 手机端布局（T1022）：输入区底座、页头胶囊、设置的选择按钮和贴底弹层、话题页
+import './mobile.css';
 
 
 /** 侧栏话题行右下角画状态点的状态：要你处理、告诉你一声和在做的；做完、空闲、排队、已停止不画（灰点不带信息） */
@@ -312,17 +314,14 @@ function useSchedulesNav(): boolean {
   return schedulesOn(ops, s.data);
 }
 
-const Sidebar: React.FC<{ mini: boolean; drawer?: boolean; leaving?: boolean }> = ({ mini, drawer, leaving }) => {
+const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
   // 记忆、工作空间都不在主导航里，在设置左侧目录（模型下面依次是工作空间、记忆）；两项的待审核数之和挂在左下角「设置」上（B1）
   const pend = usePending();
   const pending: number = pend.total;
   // 鼠标在侧栏里时先画它进来那刻的快照，移出或停着不动几秒再换新的：每秒的同步不让正要点的那行从鼠标底下挪走（sideHold.ts）
   const fresh = useSnapshot().data;
   const hold = useHeld(fresh);
-  // 手机抽屉：打开那一刻的先后一直用到关上（T1002）。手指没有悬停，useHeld 的“鼠标在上面时不挪”管不到它，
-  // 每秒的同步会让正要点的那行从手指底下滑走；关上再打开就是最新的
-  const [pinned] = useState(() => (drawer ? fresh : undefined));
-  const data = drawer && pinned ? pinned : hold.view;
+  const data = hold.view;
   // 侧栏的行挪位置时滑过去（flip.ts）
   const flip = useFlip<HTMLDivElement>('.ss-row, .ss-h, .ss-more, .a-tp, .sec');
   const ui = useUi();
@@ -343,9 +342,6 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean; leaving?: boolean }> 
   const [unOpen, setUnOpen] = useState<boolean>(false);
   const [oldOpen, setOldOpen] = useState<boolean>(() => pref('grp.old', '0') === '1');
   const [oldWas, setOldWas] = useState<string>('');
-  useEffect(() => {
-    if (drawer && ui.focus) document.getElementById(`side-${ui.focus}`)?.scrollIntoView({ block: 'start' });
-  }, [drawer, ui.focus]);
   if (!data) return null;
   const topics: SnapshotTopic[] = data.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
   // 话题头像一样宽（按最长的号码，至少 T 加三位）：一列标题对成一条线，T7 和 T645 不会让标题错开
@@ -397,12 +393,8 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean; leaving?: boolean }> 
     setPref('grp.old', oldOpen ? '0' : '1');
     setOldOpen(!oldOpen);
   };
-  // 手机抽屉：点了链接才收起（换页本来也会收）；展开收起专项、点“还有 N 个”、点搜索框都不收
-  const go = (e: React.MouseEvent): void => {
-    if (drawer && e.target instanceof Element && e.target.closest('a')) setMenu(false);
-  };
   return (
-    <aside className={`side a-side${mini ? ' mini' : ''}${drawer ? ' drawer-side' : ''}${leaving ? ' out' : ''}`} onClick={go} {...hold.bind} style={{ '--tw': logoChars } as React.CSSProperties}>
+    <aside className={`side a-side${mini ? ' mini' : ''}`} {...hold.bind} style={{ '--tw': logoChars } as React.CSSProperties}>
       <div className="brand">
         <img className="logo" src={brandMark} alt="Covey" width={24} height={24} />
         {mini ? null : (
@@ -412,11 +404,9 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean; leaving?: boolean }> 
             <span className="sp" />
           </>
         )}
-        {drawer ? null : (
-          <button type="button" aria-label={mini ? '展开侧栏' : '收起侧栏'} onClick={() => setCollapsed(!ui.collapsed)} style={{ background: 'none', border: 0, cursor: 'pointer', color: 'var(--t3)' }}>
-            <PanelLeft />
-          </button>
-        )}
+        <button type="button" aria-label={mini ? '展开侧栏' : '收起侧栏'} onClick={() => setCollapsed(!ui.collapsed)} style={{ background: 'none', border: 0, cursor: 'pointer', color: 'var(--t3)' }}>
+          <PanelLeft />
+        </button>
       </div>
       <SideSearch mini={mini} />
       {capsule && !mini ? (
@@ -435,8 +425,9 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean; leaving?: boolean }> 
         </Link>
       ) : null}
       <div ref={attachScroller} className="side-scroll" style={{ overflowY: 'auto', flex: 1, minHeight: 0 }} onClick={(e: React.MouseEvent) => e.stopPropagation()}>
-        <div onClick={go}>
-          {launchOn ? (
+        <div>
+          {/* 开新话题只在大厅里开（T1022）：大厅输入框切到「开新话题」就是；管家关着、没有大厅的部署才单列「新话题」 */}
+          {launchOn && !data.butler_key ? (
             <Link to="/new" className={`row a-nav ${loc.pathname === '/new' ? 'on' : ''}`} title="新话题">
               <Plus className="ic" />
               {mini ? null : <span className="t">新话题</span>}
@@ -483,14 +474,14 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean; leaving?: boolean }> 
               ))}
               {old.length ? (
                 <section className={`a-archive${oldOpen ? ' open' : ''}`} aria-label="更早的专项">
-                  <button type="button" className="a-archive-toggle" aria-expanded={oldOpen} aria-controls={`${drawer ? 'drawer' : 'side'}-earlier-projects`} onClick={toggleOld}>
+                  <button type="button" className="a-archive-toggle" aria-expanded={oldOpen} aria-controls="side-earlier-projects" onClick={toggleOld}>
                     <span>更早的专项</span>
                     <span className="a-archive-count">{old.length}</span>
                     <ChevronRight aria-hidden="true" />
                   </button>
                   {/* 分组只负责收放；里面仍是同一级专项，不套用子话题的缩进和竖线。 */}
                   {oldOpen ? (
-                    <div className="a-archive-list" id={`${drawer ? 'drawer' : 'side'}-earlier-projects`}>
+                    <div className="a-archive-list" id="side-earlier-projects">
                       {old.map((x: SideProject) => (
                         <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} />
                       ))}
@@ -594,40 +585,40 @@ function usePlatformBadge(): { gap: number; lift: number } {
   return box;
 }
 
-/** 手机（<768px）底部标签栏：看板、大厅、专项、话题、设置。专项是专项一览页（/projects）；话题打开侧栏抽屉并滚到最近话题 */
+/** 手机（<1024px）底部标签栏：看板、大厅、专项、话题、设置。专项是专项一览页（/projects），话题是话题页（/topics，T1022：
+ *  一整页列全部话题，不再打开侧栏抽屉滚到「最近话题」那一段）。手机上没有侧栏抽屉，导航只在这一排 */
 const TabBar: React.FC = () => {
   const gap: number = usePlatformBadge().gap;
   const loc = useLocation();
-  const ui = useUi();
   const { data } = useSnapshot();
   const now: number = useTick(60000);
   const { data: tidy } = useTidy();
   // 和看板、侧栏同一个数（projectData.ts asks）
   const act: number = data ? askSum(askCounts(asks(data, now, tidy))) : 0;
-  const on = (focus: 'topics'): boolean => ui.menu && ui.focus === focus;
   const upMark: string = useUpgradeMark();
   const pend = usePending();
   const pending: number = pend.total;
   return (
     <nav className="nb-tabs" aria-label="主导航" style={gap ? { paddingRight: gap } : undefined}>
-      <Link to="/" className={loc.pathname === '/' && !ui.menu ? 'on' : ''}>
+      <Link to="/" className={loc.pathname === '/' ? 'on' : ''}>
         <LayoutDashboard />
         <span>看板</span>
         {act ? <em>{act}</em> : null}
       </Link>
-      <Link to="/butler" className={loc.pathname === '/butler' && !ui.menu ? 'on' : ''}>
+      <Link to="/butler" className={loc.pathname === '/butler' ? 'on' : ''}>
         <HallIcon />
         <span>大厅</span>
       </Link>
-      <Link to="/projects" className={(loc.pathname === '/projects' || loc.pathname.startsWith('/projects/')) && !ui.menu ? 'on' : ''}>
+      <Link to="/projects" className={loc.pathname === '/projects' || loc.pathname.startsWith('/projects/') ? 'on' : ''}>
         <FolderOpen />
         <span>专项</span>
       </Link>
-      <button type="button" className={on('topics') || (loc.pathname.startsWith('/topics/') && !ui.menu) ? 'on' : ''} onClick={() => setMenu(true, 'topics')}>
+      <Link to="/topics" className={loc.pathname === '/topics' || loc.pathname.startsWith('/topics/') || loc.pathname === '/search' ? 'on' : ''}>
         <ListTree />
         <span>话题</span>
-      </button>
-      <Link to={settingsTo(pend.memory, pend.workspace, upMark)} className={loc.pathname.startsWith('/settings') && !ui.menu ? 'on' : ''}>
+      </Link>
+      {/* 手机的设置首页是一张列表（T1022）：待审核、有新版本都标在对应那一行上，点「设置」先到列表 */}
+      <Link to="/settings" className={loc.pathname.startsWith('/settings') || loc.pathname === '/schedules' ? 'on' : ''}>
         <Settings />
         <span>设置</span>
         {pending ? <em className="wait" title={pendingWords(pend)} data-testid="tab-settings-pending">{pending}</em> : null}
@@ -675,16 +666,13 @@ export const Head: React.FC<{
   }
   const canExpand: boolean = !!expand && !!sub;
   return (
-    <div className={`mtop${canExpand && full ? ' open' : ''}`}>
+    <div className={`mtop${canExpand && full ? ' open' : ''}${back ? '' : ' top1'}`}>
+      {/* 手机一级页（底部标签栏那几页）顶栏左边不放东西（T1022：导航只在底栏，没有侧栏抽屉）；二级页是返回键 */}
       {back ? (
         <a className="ib" role="button" aria-label="返回" onClick={() => goBack(nav, back)}>
           <ArrowLeft />
         </a>
-      ) : (
-        <a className="ib" role="button" aria-label="菜单" onClick={() => setMenu(true)}>
-          <Menu />
-        </a>
-      )}
+      ) : null}
       <div
         className={`tt${canExpand ? ' tap' : ''}`}
         role={canExpand ? 'button' : undefined}
@@ -701,8 +689,6 @@ export const Head: React.FC<{
       </div>
       {badge}
       {right}
-      {/* 手机没有侧栏：深色、浅色切换（T842）常驻在顶栏最右 */}
-      <ThemeToggle />
     </div>
   );
 };
@@ -712,21 +698,6 @@ try {
   showSavedPanes();
 } catch {
   /* 没有 DOM */
-}
-
-/** 抽屉的三态（T1002）：开着、正在收起（放完滑出动画再拿掉）、没有。关抽屉的地方很多（点遮罩、点一行、换页），都只管 setMenu(false) */
-function useDrawerPhase(open: boolean): 'in' | 'out' | 'off' {
-  const [phase, setPhase] = useState<'in' | 'out' | 'off'>(open ? 'in' : 'off');
-  useEffect(() => {
-    if (open) {
-      setPhase('in');
-      return undefined;
-    }
-    setPhase((p: 'in' | 'out' | 'off') => (p === 'off' ? 'off' : 'out'));
-    const id: number = window.setTimeout(() => setPhase('off'), 170);
-    return () => window.clearTimeout(id);
-  }, [open]);
-  return open ? 'in' : phase;
 }
 
 /** 浏览器顶栏、状态栏和页面外沿跟着主题（T1002）：theme-color、color-scheme 和 html 的底色取工作台的底色，
@@ -796,9 +767,7 @@ const Shell: React.FC = () => {
   // 只看打开网页时的首屏：之后在页面间切换不再重排一轮预热（T870 Wave 3.5 复核）
   const [warmDelay] = useState<number>(() => warmupDelay(loc.pathname));
   useWarmup(warmDelay);
-  useEffect(() => setMenu(false), [loc.pathname]);
   useMatch('/');
-  const drawer = useDrawerPhase(!desktop && ui.menu);
   useChromeColor(ui.light, desktop);
   useScrollMemory();
   // 切页按方向动一下（手机进出二级页左右推、一级页之间淡入；电脑轻轻淡入），手机键盘开着时工作台对齐可视区（pageMotion.ts）
@@ -860,12 +829,6 @@ const Shell: React.FC = () => {
         <main className="main" ref={pageRef}>
           <Outlet />
         </main>
-        {!desktop && drawer !== 'off' ? (
-          <>
-            <div className={`scrim${drawer === 'out' ? ' out' : ''}`} onClick={() => setMenu(false)} />
-            <Sidebar mini={false} drawer leaving={drawer === 'out'} />
-          </>
-        ) : null}
         {desktop || noTabs ? null : <TabBar />}
       </div>
     </div>

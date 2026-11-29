@@ -341,7 +341,6 @@ a{color:inherit;text-decoration:none}
 &.m .main{background:radial-gradient(ellipse 90% 26% at 50% -4%,rgba(108,123,255,var(--glow)),transparent 70%),linear-gradient(var(--grid) 1px,transparent 1px) 0 0/28px 28px,linear-gradient(90deg,var(--grid) 1px,transparent 1px) 0 0/28px 28px,var(--bg)}
 .mtop{height:52px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--s1) 70%,transparent)}
 .mtop .ib{width:34px;height:34px;display:grid;place-items:center;color:var(--t2)}
-.mtop .theme-tg{width:40px;height:40px;margin-right:-6px;color:var(--t2)}.mtop .theme-tg svg{width:18px;height:18px}.mtop .theme-tg:hover{color:var(--t1)}
 .mtop .tt{flex:1;min-width:0}.mtop h1{font-size:15px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mtop .tt span{font-size:11px;color:var(--t3);display:block;line-height:1.2}
 .mtop .tt .ms{display:flex;align-items:center;gap:2px;min-width:0}
@@ -483,16 +482,6 @@ a{color:inherit;text-decoration:none}
 .cv .side.mini .sidelink{height:40px;width:40px;justify-content:center;padding:0}
 .cv .side.mini .sidelink .up-dot{top:8px}
 .cv .side.mini .sidelink .mem-dot{top:8px}
-.cv .drawer-side{position:fixed;left:0;top:0;bottom:0;z-index:50;width:288px;box-shadow:20px 0 50px rgba(0,0,0,.5)}
-.cv .scrim{position:fixed;inset:0;z-index:49;background:rgba(0,0,0,.5)}
-/* 手机抽屉（T626）：宽到屏幕的 86%（最多 320px），话题名少截一点；行高 34px，展开箭头和负责人图标的点按区各向外扩 6px */
-.cv .side.drawer-side{width:min(320px,86vw)}
-.cv .drawer-side .a-tp{height:34px}
-.cv .drawer-side .a-grph{padding-top:6px;padding-bottom:6px}
-.cv .drawer-side .a-more{min-height:32px}
-.cv .drawer-side .sidefoot .theme-tg{width:40px;height:40px}
-.cv .drawer-side .a-chev{position:relative}
-.cv .drawer-side .a-chev::after{content:"";position:absolute;inset:-6px}
 .cv input,.cv textarea,.cv button{font:inherit;color:inherit}
 .cv .scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .cv .feed{overflow-y:auto;justify-content:flex-start}

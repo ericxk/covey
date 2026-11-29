@@ -496,13 +496,22 @@ export const Composer: React.FC<{
     </>
   );
   if (!desktop) {
+    // 手机（T1022）：输入框连同它上面的几行（交给管家/开新话题、配置栏、请人一起看、引用条、附件）放进一块底座：
+    // 上沿一条细线和对话区分开，对话的最后一行、「回到最新」不再和上沿那一行贴在一起像压住了；配置栏和「请人一起看」并成一行
+    const both: boolean = !!config && !!route?.top;
     return (
-      <>
+      <div className="mdock">
         {box && !launchOnly ? <LaunchLine box={box} /> : null}
         {box && fresh && !launchOnly && box.open ? <LaunchPanel box={box} /> : null}
         {box && fresh && !launchOnly ? <LaunchNote box={box} /> : null}
-        {config ? <div className="mcfg">{config}</div> : null}
-        {route?.top ? <div className="mcroute">{route.top}</div> : null}
+        {both ? (
+          <div className="mdock-row">
+            <div className="mcfg">{config}</div>
+            <div className="mcroute">{route?.top}</div>
+          </div>
+        ) : null}
+        {config && !both ? <div className="mcfg">{config}</div> : null}
+        {route?.top && !both ? <div className="mcroute">{route.top}</div> : null}
         {route?.chip && !fresh ? <div className="mcchip">{route.chip}</div> : null}
         {chips ? <div className="mcatts">{chips}</div> : null}
         <div className={`mcomp${drag ? ' drag' : ''}`} {...dropProps}>
@@ -522,7 +531,7 @@ export const Composer: React.FC<{
             <ArrowUp />
           </button>
         </div>
-      </>
+      </div>
     );
   }
   return (

@@ -66,7 +66,7 @@ export const MemberMenu: React.FC = () => {
         title="查看成员，点击可 @ 提及"
         data-testid="member-btn"
       >
-        <Users />成员<span className="mm-n">{people.length}</span>
+        <Users /><span className="mm-lbl">成员</span><span className="mm-n">{people.length}</span>
       </button>
       {open ? (
         <div className="mm-pop" role="dialog" aria-label="成员" data-testid="member-pop">

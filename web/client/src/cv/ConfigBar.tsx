@@ -88,9 +88,10 @@ export const ConfigBar: React.FC<{ topic: SnapshotTopic | undefined; workspace: 
       setPlace(null);
       return undefined;
     }
-    const host: HTMLElement | null = wrap.current?.closest<HTMLElement>('.composer, .mcfg') ?? null;
+    // 手机上配置栏和「请人一起看」并成一行（.mdock-row，T1022）时按整行算，面板照旧和输入框一样宽
+    const host: HTMLElement | null = wrap.current?.closest<HTMLElement>('.composer, .mdock-row, .mcfg') ?? null;
     if (!host) return undefined;
-    const gap: number = host.classList.contains('mcfg') ? 6 : POP_GAP;
+    const gap: number = host.classList.contains('composer') ? POP_GAP : 6;
     const fit = (): void => {
       const next: PopPlace = popPlace(host.getBoundingClientRect(), window.innerHeight, gap);
       setPlace((cur: PopPlace | null) => (cur && cur.left === next.left && cur.width === next.width && cur.bottom === next.bottom && cur.room === next.room ? cur : next));

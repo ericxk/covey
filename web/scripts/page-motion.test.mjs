@@ -29,10 +29,20 @@ test('手机：底部标签之间淡入（往回也是）', () => {
   assert.equal(motionOf('/settings', '/butler', true, true), 'fade');
 });
 
-test('同一页里换页签不动：设置的各页、专项的简报和对话', () => {
-  assert.equal(motionOf('/settings/config', '/settings/quota', false, true), 'none');
+test('同一页里换页签不动：电脑上设置的各页、专项的简报和对话、记忆的两段', () => {
+  assert.equal(motionOf('/settings/config', '/settings/quota', false, false), 'none');
   assert.equal(motionOf(P, `${P}/chat`, false, true), 'none');
   assert.equal(motionOf(`${P}/chat`, P, true, false), 'none');
+  assert.equal(motionOf('/settings/memory', '/settings/memory/paths', false, true), 'none');
+});
+
+test('手机（T1022）：设置首页是列表，点进一类、周期任务是推入，返回是推回；话题页点搜索也是推入', () => {
+  assert.equal(motionOf('/settings', '/settings/config', false, true), 'push');
+  assert.equal(motionOf('/settings/config', '/settings', true, true), 'back');
+  assert.equal(motionOf('/settings/config', '/settings', false, true), 'back', '返回键没有上一页时跳到设置首页');
+  assert.equal(motionOf('/settings', '/schedules', false, true), 'push');
+  assert.equal(motionOf('/topics', '/search', false, true), 'push');
+  assert.equal(motionOf('/', '/topics', false, true), 'fade', '话题页是底部标签，不是二级页');
 });
 
 test('电脑：换页一律淡入', () => {

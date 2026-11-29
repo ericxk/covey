@@ -1,5 +1,5 @@
-// 深色、浅色切换（T842，client/src/cv/theme.ts）：常驻的图标按钮，电脑上在侧栏底部（展开、收起和手机抽屉都有），
-// 手机在顶栏最右，任何页面都能点；设置页不再另有一块「外观」。跑：npm run test:theme
+// 深色、浅色切换（T842，client/src/cv/theme.ts）：电脑上是侧栏底部常驻的图标按钮（展开、收起都有），任何页面都能点；
+// 手机（T1022）顶栏不再放，挪进设置首页最下面一行「外观」（深色 / 浅色）；电脑的设置页不另有一块「外观」。跑：npm run test:theme
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -55,25 +55,30 @@ test('按钮把叫法写进 title 和 aria-label，点一下照 themeFlip 换、
   assert.match(store, /setPref\('theme', v \? 'light' : 'dark'\)/u);
 });
 
-test('侧栏底部常驻：展开、收起、手机抽屉都画，不挑 mini 或 drawer', () => {
+test('侧栏底部常驻：展开、收起都画，不挑 mini', () => {
   const src = read('Shell.tsx');
   const foot = block(src, '<div className="sidefoot">', 'div');
-  assert.match(foot, /^\s*<ThemeToggle \/>$/mu, '单独一行，前面没有 mini ? 或 drawer ? 的条件');
+  assert.match(foot, /^\s*<ThemeToggle \/>$/mu, '单独一行，前面没有 mini ? 的条件');
   assert.ok(foot.indexOf('<ThemeToggle />') > foot.indexOf('<Settings />'), '在设置后面');
   assert.ok(foot.indexOf('<ThemeToggle />') < foot.indexOf('<Avatar />'), '在头像前面');
 });
 
-test('手机顶栏最右常驻：每一页的 Head（汉堡和返回两种）都画', () => {
+test('手机（T1022）：顶栏不放切换按钮，设置首页最下面一行「外观」两个选项，照旧经 setLight 记在这台浏览器上', () => {
   const src = read('Shell.tsx');
   const head = src.slice(src.indexOf('export const Head'), src.indexOf('// 两侧栏拖过的宽度'));
   const mobile = block(head, "<div className={`mtop", 'div');
-  assert.match(mobile, /\{right\}\s*\{\/\*[^*]*\*\/\}\s*<ThemeToggle \/>\s*<\/div>$/u, '在 right 后面、顶栏最后一个');
+  assert.doesNotMatch(mobile, /ThemeToggle/u, '手机顶栏让给页面自己的按钮');
   // 电脑上的页面头不另放：侧栏底部那个一直在
   const desktop = block(head, '<div className="hd">', 'div');
   assert.doesNotMatch(desktop, /ThemeToggle/u);
+  const home = read('SettingsHome.tsx');
+  assert.match(home, /<span className="shome-t">外观<\/span>/u);
+  assert.match(home, /onClick=\{\(\) => setLight\(false\)\}>深色<\/button>/u);
+  assert.match(home, /onClick=\{\(\) => setLight\(true\)\}>浅色<\/button>/u);
+  assert.match(home, /role="radiogroup" aria-label="外观"/u);
 });
 
-test('设置页不再另有一块「外观」', () => {
+test('电脑的设置页不另有一块「外观」（手机的设置首页在 SettingsHome.tsx）', () => {
   const src = read('Settings.tsx');
   assert.doesNotMatch(src, /Appearance/u);
   assert.doesNotMatch(src, /外观/u);
@@ -114,7 +119,7 @@ const cssAt = async (selector) => {
   return Object.assign({}, ...out.filter((r) => r.selectors.includes(selector)).map((r) => r.decls));
 };
 
-test('样式：盖过 .cv button 的 color:inherit，有悬停和键盘焦点；收起的侧栏竖排；手机上点按区 40px', async () => {
+test('样式：盖过 .cv button 的 color:inherit，有悬停和键盘焦点；收起的侧栏竖排、点按区 40px', async () => {
   const base = await cssAt('.cv .theme-tg');
   assert.equal(base.color, 'var(--t3)', '.cv .theme-tg（两个类）压过 .cv button（一类一元素）的 color:inherit');
   assert.equal(base.border, '0');
@@ -128,10 +133,8 @@ test('样式：盖过 .cv button 的 color:inherit，有悬停和键盘焦点；
   assert.equal(mini.height, 'auto');
   const miniBtn = await cssAt('.cv .side.mini .sidefoot .theme-tg');
   assert.equal(miniBtn.order, '-1', '叠在设置上面');
-  for (const sel of ['.cv .side.mini .sidefoot .theme-tg', '.cv .mtop .theme-tg', '.cv .drawer-side .sidefoot .theme-tg']) {
-    const d = await cssAt(sel);
-    assert.equal(d.width, '40px', sel);
-    assert.equal(d.height, '40px', sel);
-  }
-  assert.equal((await cssAt('.cv .mtop .theme-tg:hover')).color, 'var(--t1)', '顶栏的颜色写在后面，悬停另写一条');
+  const miniTap = await cssAt('.cv .side.mini .sidefoot .theme-tg');
+  assert.equal(miniTap.width, '40px');
+  assert.equal(miniTap.height, '40px');
+  assert.deepEqual(await cssAt('.cv .mtop .theme-tg'), {}, '手机顶栏不再放切换按钮（T1022）');
 });
