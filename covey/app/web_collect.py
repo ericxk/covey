@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app import owner_ledger, owner_send, pins, project_lead, project_loop, revisits as revisit_rules, topic_links, web_images, web_pairing, web_room, web_said, web_switch, web_turns
+from covey.app import owner_ledger, owner_send, pins, project_lead, project_loop, revisits as revisit_rules, topic_links, web_images, web_pairing, web_room, web_said, web_session, web_switch, web_turns
 from covey.app.project_facts import rebound
 from covey.core import board_read, collab, collab_records, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, turn_source, turn_words, web_sync
 from covey.core import owner_send as owner_send_records
@@ -20,6 +20,7 @@ from covey.core import memory as core_memory
 from covey.core import progress as turn_progress
 from covey.core.history_storage import history_lines
 from covey.core.butler import butler_topic_id
+from covey.core.butler import enabled as butler_on
 from covey.core.checkpoint import read_checkpoint, upload_ledger
 from covey.core.jobs import job_key, select_job_records, topic_job_records
 from covey.core.model_names import model_name
@@ -739,6 +740,11 @@ class Collector:
         if live is not None:  # Its running turn's progress (core/progress.py), from the record the task monitor keeps.
             body["progress"] = {**turn_progress.progress(live, now=now or time.time(), history=turn_progress.turn_seconds(
                 records, exclude=live.get("job_id"))), **checkpoint_fields(live)}
+        if (butler and butler_on()) or project:  # Data contract v47: 会话体检, how far its session is from a compaction or a new one (app/web_session.py).
+            found_session = web_session.health(state, topic, records, butler=butler, model=choice["model"], running=live is not None,
+                                               now=now or time.time())
+            if found_session:
+                body["session"] = found_session
         body["tone"] = self.tone(records, latest, questions, body["unseen"], body.get("progress"), starts)
         if self.board is not None and not (butler or project):
             body["board"] = self.board.get(topic, "")

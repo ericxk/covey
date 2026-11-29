@@ -77,6 +77,7 @@
     "test:brief": "node --import ./scripts/alias.mjs --test scripts/brief.test.mjs",
     "test:briefone": "node --import ./scripts/alias.mjs --test scripts/brief-one.test.mjs",
     "test:theme": "node --import ./scripts/alias.mjs --test scripts/theme-toggle.test.mjs",
+    "test:session": "node --import ./scripts/alias.mjs --test scripts/session-health.test.mjs",
     "test:calib": "node --import ./scripts/alias.mjs --test scripts/calib.test.mjs",
     "test:perf": "node --import ./scripts/alias.mjs --test scripts/perf-server.test.mjs",
     "test:selfhost-logic": "node --import ./scripts/alias.mjs --test scripts/selfhost-logic.test.mjs",

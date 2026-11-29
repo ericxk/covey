@@ -641,6 +641,39 @@ export interface SnapshotTopic {
   revisit?: TopicRevisit;
   /** v34：等你在飞书卡上确认的代发草稿（开了代发、有草稿才有）；网页只读，确认和发送都在飞书原卡上 */
   owner_send?: OwnerSendDraft[];
+  /** v47 会话体检：管家（kind=butler）和负责人（kind=lead）的会话离压缩或新开还有多远；跑过一轮才有（covey app/web_session.py） */
+  session?: SessionHealth;
+}
+
+/** v47：下一轮对会话做什么。what 是 compact（压缩）、rebuild（新开会话）或 none；when 是 now（正在压）、idle（空闲时后台压）、
+ * before_turn（下一轮开头）、after_turn（这一轮还在做，结束时再定）或空串。code 见 docs/web.md「会话体检」 */
+export interface SessionNext {
+  code: string;
+  what: 'compact' | 'rebuild' | 'none';
+  when: 'now' | 'idle' | 'before_turn' | 'after_turn' | '';
+  /** code=model：换前、换后的模型名 */
+  before?: string;
+  after?: string;
+}
+
+/** v47 会话体检。mode=compact（管家：上下文到 threshold 后压缩，0 是不压）、rebuild（负责人：上一轮超过 threshold 就新开会话） */
+export interface SessionHealth {
+  mode: 'compact' | 'rebuild';
+  threshold: number;
+  /** 这个会话跑了几轮、第一轮开始的时刻（秒） */
+  turns: number;
+  started_at: number | null;
+  /** 为什么新开：tokens、idle、model、binding、prev_failed；空串是第一个会话或看不出来 */
+  started_why: string;
+  /** 这个会话压过几次（轮内、轮前、两轮之间），上一次在什么时候（秒） */
+  compactions: number;
+  compacted_at: number | null;
+  /** 上一轮结束时的上下文（token）和结束时刻（秒）；在跑时 ended_at 为 null */
+  tokens: number | null;
+  ended_at: number | null;
+  /** 负责人：空闲这么多秒，下一轮就新开 */
+  idle_reset?: number;
+  next: SessionNext;
 }
 
 export interface RunningNow {

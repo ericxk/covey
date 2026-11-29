@@ -360,6 +360,18 @@ class PushTest(WebCase):
             self.assertEqual(item["rev"], web_sync.rev(item["data"]))
         self.assertEqual(self.sync.push_once(T0 + 1), 0)  # Nothing changed, nothing goes again.
 
+    def test_the_butler_carries_its_session_and_a_topic_does_not(self):
+        # Data contract v47 会话体检 (app/web_session.py): only once a turn ran on a session.
+        self.topic()
+        self.butler_topic()
+        write_job(self.state, "k-butler-2", topic_id=BUTLER, chat_id=CHAT, job_id=4, status="done", model="opus", message_id="om_b2",
+                  session_id="sid-1", context_tokens=67_000, timings={"backend_started": T0 - 120, "execution_finished": T0 - 60})
+        self.sync.push_once(T0)
+        by = {(item["type"], item["key"]): item["data"] for item in self.web.items()}
+        found = by[("topic", BUTLER)]["session"]
+        self.assertEqual((found["mode"], found["turns"], found["tokens"], found["next"]["code"]), ("compact", 1, 67_000, "below"))
+        self.assertNotIn("session", by[("topic", TOPIC)])
+
     def test_a_butler_with_no_history_and_no_task_is_not_pushed(self):
         write_topic(self.state, topic_id=BUTLER, chat_id=CHAT, harness_id="claude", main_thread=True)
         self.sync.push_once(T0)

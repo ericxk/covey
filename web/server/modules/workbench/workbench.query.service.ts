@@ -60,7 +60,7 @@ import { wake, waitFor } from './workbench.wake';
 import { Batcher } from './workbench.guard';
 import {
   actionsOf, answersOf, asksOf, backgroundOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, memoryUndoShape, ownerSendOf, progressOf, projectNotesOf, projectOpShape, recoverShape,
-  revisitCancelShape, revisitOf,
+  revisitCancelShape, revisitOf, sessionOf,
 } from './workbench.v4';
 import { upgradeOf, upgradeShape } from './workbench.upgrade';
 import { checkMemoryEdit, devicesSettingsError, launchReposError, reposSettingsError, turnMemoryOf } from './workbench.memory-edit';
@@ -123,6 +123,7 @@ interface SnapTopicRow {
   config: unknown;
   revisit: unknown;
   owner_send: unknown;
+  session: unknown;
 }
 interface SearchRow {
   topic_key: string;
@@ -166,7 +167,7 @@ const SNAP_TOPICS = sql`select t.key, t.number, t.title, t.project_key, t.state,
   case when jsonb_typeof(t.data->'started_at') = 'number' then (t.data->>'started_at')::float8 end as started_at,
   t.data->'context' as context, t.data->'gist' as gist, t.data->'progress' as progress, t.data->>'tone' as tone, t.data->>'board' as board,
   case when jsonb_typeof(t.data->'joined_at') = 'number' then (t.data->>'joined_at')::float8 end as joined_at, t.data->'config' as config,
-  t.data->'revisit' as revisit, t.data->'owner_send' as owner_send, r.data as rdata
+  t.data->'revisit' as revisit, t.data->'owner_send' as owner_send, t.data->'session' as session, r.data as rdata
   from topics t left join lateral (
     select ${SHOWN} as body, role, status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure from turns u where u.topic_key = t.key and ${OWN_TURN}
       order by u.seq desc limit 1
@@ -281,6 +282,9 @@ function v4Topic(r: SnapTopicRow): Partial<SnapshotTopic> {
   if (revisit) out.revisit = revisit;
   const drafts = ownerSendOf(r.owner_send);
   if (drafts) out.owner_send = drafts;
+  // v47 会话体检：只有管家和负责人有
+  const session = r.kind === 'butler' || r.kind === 'lead' ? sessionOf(r.session) : undefined;
+  if (session) out.session = session;
   return out;
 }
 

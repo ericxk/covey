@@ -222,6 +222,15 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - 每轮的 `started_topics`（`{key, number, title, harness}`）是这一轮派出去的话题：话题第一个任务进来时，哪一轮负责人最近开始过，就归哪一轮。
 - 负责人在跑或有问题等你时每秒看一次，被网页碰过后看一次，每 60 秒全量对时再看一次。
 
+**会话体检**（v47，`app/web_session.py`，网页的字在 `web/client/src/cv/sessionHealth.ts`）：管家（开着时）和负责人的话题条目带 `session`，说它的会话离压缩或新开还有多远；跑过一轮才有，普通话题没有。
+
+- `mode`：`compact`（管家：一轮结束时上下文到 `threshold`，即设置里的压缩阈值 `compact_tokens`，就在空闲时后台压缩，0 是不压）或 `rebuild`（负责人：上一轮结束时超过 `threshold`，即 `RESET_TOKENS` 30 万，下一轮新开会话；空闲超过 `idle_reset` 秒、换了模型也新开，见 [projects.md](projects.md)）。
+- 这个会话：最近一个跑起来的任务的会话，连同它前面连着同一个会话的轮（没跑起来的不算、也不打断）。`turns` 几轮，`started_at` 第一轮开始的时刻；`started_why` 为什么新开：负责人每轮自己记的原因（tokens、idle、model、binding、prev_failed），否则看记录：换了 Harness 或配置是 binding，前一轮没正常结束是 prev_failed，看不出来是空串。
+- `compactions`、`compacted_at`：这个会话压过几次、上一次在什么时候。算一次的有：一轮记下的轮内压缩（任务记录的 `compactions`）、轮前压缩（`compaction_requested`）、比上一轮的上下文少了三成以上（和 `app/rules_sent.py` 认压缩的口径一样），以及上一轮之后的空闲压缩（`compacted.json`，同一个会话）。
+- `tokens`、`ended_at`：上一轮结束时的上下文和结束时刻（Covey 判压缩、新开用的就是它）；在跑时 `ended_at` 为 null，网页看话题 `context` 里这一轮此刻的数。
+- `next`：下一轮对会话做什么，`{code, what, when}`。`what` 是 compact、rebuild、none，`when` 是 now、idle、before_turn、after_turn 或空串。管家的 `code`：running（这一轮还在做）、compacting（正在后台压）、idle（等空闲压）、failed（上次后台压没成，下一轮先压）、fallback（到了阈值 1.5 倍，下一轮先压）、pending（旧版留下的请求，下一轮先压）、compacted（上一轮之后已压过）、off（阈值 0）、over（过了阈值但没排上两轮之间的压缩）、below；负责人的：running、tokens、idle_day、model（带 `before`、`after` 两个模型名）、below。
+- 只读：任务记录、管家的 `compact-next.json`、`compacted.json`、压缩中的标记和设置，不加锁、不调飞书。
+
 ### 一轮条目
 
 - **配上它的任务**（`app/web_pairing.py` 的 `pair`）：回答那一轮带 `job_id`，过程、计划、用量、失败原因都从这条任务记录来。
@@ -612,5 +621,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v44 | `/sync/upsert`、`/sync/images/have` 响应的 `limits`（请求体、一张图的上限，图片附件存哪，内存读数）；`/api/uploads` 响应的 `part_bytes`；`/openapi/sync/blobs/backfill`（手动回迁）；图片和附件的字节放平台的文件存储（`images.thumb_path`、`full_path`，`upload_parts.path`、`bytes`，见[数据约定 v44](#数据约定-v44上限文件存储与连接保护)）。推送的条目没有变化 |
 | v45 | 记忆一页式（[数据约定 v45](#数据约定-v45记忆一页式)）：`memory:index` 去掉 `health`、`imports`、`scopes[].rules`，不再推 `memory:previews`、`memory:import:<页>`；条目去掉 `carried_next`，决定补问的话题的 T 号；记录不列问题卡回答的自动写入；`memory_edit` 去掉 `import`、`ignore`；一轮的 `notes` 多推 `superseded`、`pending` |
 | v46 | 常用路径与设备（[数据约定 v46](#数据约定-v46常用路径与设备)）：设置页 `repos` 每条的 `kind`、`device` 和页上的 `devices`，`repos_add` 的 `device`；`nodes` 的 `rows`、`adding`、`can_add_device`、`error`；`device_add`、`device_set`、`device_remove`、`device_check` 设置操作，都可选 |
+| v47 | 管家和负责人话题条目的 `session`（[会话体检](#话题条目)）：会话的轮数、开始时刻和原因、压过几次、上一轮结束时的上下文、下一轮压缩还是新开，可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

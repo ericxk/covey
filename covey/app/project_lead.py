@@ -1144,9 +1144,10 @@ def stopped_block(state_dir, record, key) -> str:
 
 # The session.
 
-def previous_turn(state_dir, topic_id, key):
-    """The lead topic's last turn before ``key`` that started (its job record), or None."""
-    found = [record for record in topic_job_records(state_dir, topic_id)
+def previous_turn(state_dir, topic_id, key, records=None):
+    """The lead topic's last turn before ``key`` that started (its job record), or None. ``records``: the topic's job records
+    when the caller has read them (app/web_session.py), else read here."""
+    found = [record for record in (topic_job_records(state_dir, topic_id) if records is None else records)
              if record.get("key") != key and record.get("status") not in {"waiting_workspace"}
              and (record.get("status") in ENDED or record.get("status") in {"waiting_user"} or record.get("session_id"))]
     return max(found, key=lambda record: int(record.get("job_id") or 0), default=None)
@@ -1155,11 +1156,12 @@ def previous_turn(state_dir, topic_id, key):
 REBUILD_CODES = ("", "tokens", "idle", "model", "binding", "prev_failed")  # A lead turn's ``session_rebuild_reason``.
 
 
-def session_turns(state_dir, topic_id, key, session_id) -> int:
+def session_turns(state_dir, topic_id, key, session_id, records=None) -> int:
     """How many of the lead topic's turns before ``key`` in a row, newest first, ran on ``session_id`` and ended well."""
     if not session_id:
         return 0
-    found = sorted((record for record in topic_job_records(state_dir, topic_id) if record.get("key") != key),
+    found = sorted((record for record in (topic_job_records(state_dir, topic_id) if records is None else records)
+                    if record.get("key") != key),
                    key=lambda record: int(record.get("job_id") or 0), reverse=True)
     count = 0
     for record in found:
@@ -1171,7 +1173,7 @@ def session_turns(state_dir, topic_id, key, session_id) -> int:
     return count
 
 
-def rebuild(state_dir, topic_id, key, model, now=None, session_id="") -> tuple[str, str]:
+def rebuild(state_dir, topic_id, key, model, now=None, session_id="", records=None) -> tuple[str, str]:
     """(code, words) of why the lead's session must be built again (('', '') when it may go on; ``code`` one of
     ``REBUILD_CODES``): the previous turn ended with its conversation over RESET_TOKENS, the topic was idle over
     RESET_IDLE, or the model is not the previous turn's.
@@ -1180,10 +1182,11 @@ def rebuild(state_dir, topic_id, key, model, now=None, session_id="") -> tuple[s
     ``input_tokens``: those add up every request of the turn, each of which read the whole conversation again (T776: a
     lead turn of 41 steps on a 200K conversation had read 918K, and every turn of the lead started a new session, its
     first request reading nothing from the cache; WAVE12 §1.1: 2 of agy's 34 turns without it rebuilt so). A record without
-    it counts the turns in a row on ``session_id`` instead: ``REBUILD_TURNS_FALLBACK`` of them build a new one."""
+    it counts the turns in a row on ``session_id`` instead: ``REBUILD_TURNS_FALLBACK`` of them build a new one. ``records``: the
+    topic's job records when the caller has them (the web page's 会话体检, app/web_session.py), else read here."""
     from covey.app.rules_sent import REBUILD_TURNS_FALLBACK
 
-    last = previous_turn(state_dir, topic_id, key)
+    last = previous_turn(state_dir, topic_id, key, records)
     if last is None:
         return "", ""
     tokens = last.get("context_tokens")
@@ -1191,7 +1194,7 @@ def rebuild(state_dir, topic_id, key, model, now=None, session_id="") -> tuple[s
         if tokens > RESET_TOKENS:
             return "tokens", f"上一轮结束时对话有 {tokens} token"
     else:
-        turns = session_turns(state_dir, topic_id, key, session_id)
+        turns = session_turns(state_dir, topic_id, key, session_id, records)
         if turns >= REBUILD_TURNS_FALLBACK:
             return "tokens", f"上一轮没有记下上下文大小，这个会话已连着 {turns} 轮"
     ended = board_read.ended_at(last)
