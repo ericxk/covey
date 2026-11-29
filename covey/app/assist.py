@@ -507,8 +507,8 @@ def describe(topics, *, state=None) -> dict:
     if found.first is None:
         about = name_of(found.about) if found.about else ""
         reason = records.words(found.detail or found.why) if found.why == "unusable" else records.words(found.why)
-        words = "后台活不调模型，只按规则做。" if found.why == "none" else \
-            f"现在用不了：{about + ' ' if about else ''}{reason}。后台活先只按规则做。"
+        words = "不调模型，只按规则做。" if found.why == "none" else \
+            f"现在用不了：{about + ' ' if about else ''}{reason}。先只按规则做。"
         return {"mode": mode, "harness": found.about, "model": "", "effort": "", "why": found.why, "about": found.about,
                 "words": words}
     model = shown_model(found.first)

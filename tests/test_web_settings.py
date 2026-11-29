@@ -72,7 +72,7 @@ class WebSettingsTest(SettingsCase):
         from covey.app.proxy_send import available
         # 设备 only with nodes; 代答 only where a sender is (an extension, covey_internal).
         # T619: the card's 配置 is one page here too, every section open (no card's size to keep to).
-        self.assertEqual([t["label"] for t in data["tabs"]], ["配置", "常用路径"] + (["代答"] if available() else []))
+        self.assertEqual([t["label"] for t in data["tabs"]], ["模型", "常用路径"] + (["代答"] if available() else []))
         # Data contract v34: the operations this Covey does, so the page shows 收尾、停止 and 不对 only where they are done.
         self.assertTrue({"project_finish", "project_stop", "memory_undo", "recover"} <= set(data["ops"]))
         self.assertNotIn("nodes", data)
@@ -158,7 +158,7 @@ class WebSettingsTest(SettingsCase):
                          ("done", butler_panel.SAVED_OF[cards.ASSIST]))
         self.assertTrue(settings.load(self.ctx.state_dir).assist.off)
         assist.forget()
-        self.assertEqual(self.snap()["config"]["assist"]["words"], "后台活不调模型，只按规则做。")
+        self.assertEqual(self.snap()["config"]["assist"]["words"], "不调模型，只按规则做。")
         self.assertEqual(self.op(what="row", kind=cards.ASSIST, option="claude")[0], "done")
         chosen = settings.load(self.ctx.state_dir).assist  # A Harness named takes its first model and that model's budget (T924).
         self.assertEqual((chosen.harness, bool(chosen.model)), ("claude", True))
@@ -642,6 +642,65 @@ class WebSettingsTest(SettingsCase):
             web_panels.proxy_change(ctx, panel, {"op": "row", "kind": proxy_cards.TIER_MODEL, "option": "x"})
         with self.assertRaisesRegex(ValueError, "白名单里已经没有"):
             web_panels.proxy_change(ctx, panel, {"op": "pause", "contact": "nobody"})
+
+    def test_the_proxy_whitelist_takes_an_email_and_the_login_says_its_state(self):
+        """T1001: 添加 by e-mail on the page, the one person the owner's contact search finds with exactly it; its login is ok,
+        out or unknown (not checked yet), not only true or false."""
+        from covey.app import web_panels
+        person = {"kind": "p2p", "target": "ou_1", "key": "p2p:ou_1", "name": "演示同事", "email": "su@example.com"}
+        found = {"state": "unique", "candidates": [person]}
+        commands = mock.Mock(lookup=mock.Mock(side_effect=lambda profile, entries: [found]),
+                             add_contact=lambda ctx, settings, c: f"已加入白名单：{c['name']}（私聊）。")
+        proxy = mock.Mock(commands=commands, settings=lambda ctx: {"enabled": True, "user_profile": "me"})
+        panel = mock.Mock(proxy=proxy)
+        ctx = self.web.context()
+        self.assertEqual(web_panels.proxy_change(ctx, panel, {"op": "add", "email": " Su@Example.com "}), "已加入白名单：演示同事（私聊）。")
+        commands.lookup.assert_called_once_with("me", [("Su@Example.com", ["Su@Example.com"])])
+        with self.assertRaisesRegex(ValueError, "邮箱格式不对"):
+            web_panels.proxy_change(ctx, panel, {"op": "add", "email": "su at example"})
+        found.update(state="none", candidates=[])
+        with self.assertRaisesRegex(ValueError, "没找到这个邮箱"):
+            web_panels.proxy_change(ctx, panel, {"op": "add", "email": "nobody@example.com"})
+        found.update(state="choices", candidates=[{**person, "email": "su2@example.com"}])  # Similar, not this e-mail.
+        with self.assertRaisesRegex(ValueError, "没找到这个邮箱"):
+            web_panels.proxy_change(ctx, panel, {"op": "add", "email": "su@example.com"})
+        proxy.settings = lambda ctx: {"enabled": True}
+        with self.assertRaisesRegex(ValueError, "COVEY_PROXY_PROFILE"):
+            web_panels.proxy_change(ctx, panel, {"op": "add", "email": "su@example.com"})
+        for seen, enabled, login in (((True, 1.0), True, "ok"), ((False, 1.0), True, "out"), (None, True, "unknown"),
+                                     ((False, 1.0), False, "unknown")):
+            proxy = mock.Mock(settings=lambda ctx, on=enabled: {"enabled": on, "user_profile": "me"}, web_login=mock.Mock(login_seen=seen),
+                              web=mock.Mock(problems=lambda ctx, settings: []))
+            with mock.patch("covey.app.launch_models.available_models", return_value={}), \
+                    mock.patch("covey.cards.proxy_panel.model_rows", return_value=[]):
+                data = web_panels.proxy_tab(ctx, mock.Mock(proxy=proxy, current=lambda settings, choices: None), web_settings.row,
+                                            web_settings.LIMIT)
+            self.assertEqual(data["login"], login, (seen, enabled))
+
+    def test_the_pages_qr_login_state_and_a_sender_that_cannot_show_its_qr_on_the_page(self):
+        """T1001: the page's QR login as <proxy>/web-login.json says it (a QR past its time is expired, no image), an hour at most;
+        a sender whose login cannot hand its QR to the page is refused with where to log in instead."""
+        from covey.app import web_panels
+        from covey.app.proxy_commands import WEB_LOGIN, ProxyCommands
+        from covey.core import proxy as records
+        from covey.core.state import write_json
+        state = self.ctx.state_dir
+        path = records.proxy_dir(state) / WEB_LOGIN
+        self.assertEqual(web_panels.web_login_state(state), {})
+        write_json(path, {"state": "waiting", "at": 1000, "until": 1180, "image": "data:image/png;base64,AAAA"})
+        self.assertEqual(web_panels.web_login_state(state, now=1100)["qr"],
+                         {"state": "waiting", "at": 1000, "until": 1180, "image": "data:image/png;base64,AAAA"})
+        expired = web_panels.web_login_state(state, now=1200)["qr"]
+        self.assertEqual((expired["state"], "image" in expired), ("failed", False))
+        self.assertIn("过期", expired["words"])
+        self.assertEqual(web_panels.web_login_state(state, now=1000 + 3601), {})
+        write_json(path, {"state": "waiting", "at": 1000, "until": 1180, "image": "javascript:alert(1)"})
+        self.assertNotIn("image", web_panels.web_login_state(state, now=1100)["qr"])
+        proxy = mock.Mock(settings=lambda ctx: {"enabled": True, "user_profile": "me"}, web_login=mock.Mock(spec=["login"]))
+        hook = mock.Mock(send_problem=lambda settings: "")
+        with mock.patch("covey.core.extensions.hook", return_value=hook):
+            with self.assertRaisesRegex(ValueError, "飞书代答卡"):
+                web_panels.proxy_change(self.web.context(), mock.Mock(proxy=mock.Mock(commands=ProxyCommands(proxy))), {"op": "login"})
 
     def test_the_usage_item_is_the_cards_count(self):
         from covey.app import weekly_usage

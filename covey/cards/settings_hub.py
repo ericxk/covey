@@ -39,11 +39,11 @@ RETIRED = {OTHER: REPOS, WORKSPACE: REPOS, BUTLER: CONFIG, TOPIC: CONFIG, MODELS
 # The butler's page (app/butler_panel.py) and the retired ones its buttons still act on. 配置 first: a record without a tab.
 BUTLER_PAGES = (CONFIG, BUTLER, TOPIC, MODELS)
 # In the row's order. 代答 last: no tab any more (app/menu_panel.py hub_tabs), only an older record's.
-LABELS = {CONFIG: '配置', MODELS: '模型', TOPIC: '新话题', BUTLER: '管家', REPOS: '仓库', WORKSPACE: '工作区', GROUPS: '群聊', MEMORY: '记忆', NODES: '设备',
+LABELS = {CONFIG: '模型', MODELS: '模型', TOPIC: '新话题', BUTLER: '管家', REPOS: '仓库', WORKSPACE: '工作区', GROUPS: '群聊', MEMORY: '记忆', NODES: '设备',
           ABOUT: '能做什么', DOCTOR: '诊断', PROXY: '代答'}
 # Each panel's title (cards/butler_panel.py TITLES, cards/workspace_manager.py (仓库),
 # cards/proxy_panel.py, cards/memory_panel.py, cards/about_panel.py; 群聊 an older record's) and icon.
-TITLES = {CONFIG: '配置', MODELS: '模型', BUTLER: '管家', TOPIC: '新话题', REPOS: '仓库', WORKSPACE: '工作区', NODES: '设备', PROXY: '代答',
+TITLES = {CONFIG: '模型', MODELS: '模型', BUTLER: '管家', TOPIC: '新话题', REPOS: '仓库', WORKSPACE: '工作区', NODES: '设备', PROXY: '代答',
           GROUPS: '群聊', MEMORY: '记忆', ABOUT: '能做什么', DOCTOR: '诊断'}
 ICONS = {CONFIG: 'robot_outlined', MODELS: 'robot_outlined', BUTLER: 'robot_outlined', TOPIC: 'launch', REPOS: 'workspaces', WORKSPACE: 'workspaces', NODES: 'computer_outlined',
          PROXY: 'proxy',

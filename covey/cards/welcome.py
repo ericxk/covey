@@ -33,7 +33,7 @@ NO_CLAUDE, OFF, DOWN = "no_claude", "off", "down"  # Why the private chat has no
 # Why there is no butler (the band's grey line) and how to get it (its 要你做 bar, labelled 要管家).
 BUTLER_WORDS = {
     NO_CLAUDE: ("管家用的 Harness 在这台机器上没启用",
-                "装好并登录 Claude Code、Codex 或 Antigravity 中的一个，再运行一次 ./install；选过别的 Harness 的，在「设置」→「配置」的管家一段换成启用了的"),
+                "装好并登录 Claude Code、Codex 或 Antigravity 中的一个，再运行一次 ./install；选过别的 Harness 的，在「设置」→「模型」的管家一段换成启用了的"),
     OFF: ("部署时关了管家（COVEY_BUTLER=0）", "去掉这个设置，照 docs/configuration.md 的「改开关三步」重新注册服务"),
     DOWN: ("管家用的 Harness 刚才没起来", "几分钟后自动再试，不用做什么"),
 }

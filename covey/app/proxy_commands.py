@@ -12,6 +12,7 @@ Held by Proxy as ``commands``; settings and contacts change under Proxy.lock, th
 """
 from __future__ import annotations
 
+import base64
 import functools
 import re
 import subprocess
@@ -24,7 +25,7 @@ from covey.app.proxy_send import user_cli
 from covey.core import extensions
 from covey.core import proxy as records
 from covey.core import timing
-from covey.core.state import read_json
+from covey.core.state import read_json, write_json
 from covey.core.workspaces import load_config
 from covey.feishu.transport import decode, lark_argv, last_json, run_cli
 
@@ -32,6 +33,9 @@ MEMBER_PAGES = 6  # Pages of 100 members: past MEMBER_LIMIT, so a larger group i
 LOOKUPS = 8  # lark-cli calls one search runs at the same time.
 CHOICES, CHOICES_EACH = 8, 4  # Candidates listed for a name looked up alone, and for each of several.
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+WEB_LOGIN = "web-login.json"  # The web page's QR login (cmd_web_login): its state, the QR while it waits, the outcome.
+WEB_QR_SECONDS = 180  # How long the page says a QR holds (the send tool waits this long for it to be scanned).
+WEB_QR_BYTES = 200_000  # The most of a QR image the page is sent.
 
 
 def cli_error(proc):
@@ -155,9 +159,7 @@ class ProxyCommands:
                             enabled=True)
             settings.pop("group_creating", None)  # The group is known now.
             records.write_settings(ctx.state_dir, settings)
-        return (f"代答已开启：对方的消息和代发的回复记在群「{group_name(settings)}」，每个联系人一个话题。\n"
-                f"代答话题用 {settings['harness']} / {settings.get('model') or '默认模型'} / "
-                f"{settings.get('effort') or '模型默认'}，工作区 {settings['workspace']}。")
+        return f"代答已开启，消息记在群「{group_name(settings)}」。"  # T1001: the model is on the page and the card already.
 
     def latest_binding(self, ctx):
         """Harness, model and effort of the most recently bound topic: what the owner works with now."""
@@ -392,6 +394,40 @@ class ProxyCommands:
             contact.update(paused=paused, **({} if paused else {"since": time.time()}))
             records.write_contact(ctx.state_dir, contact)
         return f"{contact['name']}：{'已暂停代答' if paused else '已恢复代答（只回恢复之后的新消息）'}。"
+
+    def cmd_web_login(self, ctx):
+        """The send tool's QR login started from the web page's 代答 (T1001): its QR and outcome go to ``<proxy>/web-login.json``
+        (WEB_LOGIN, a file of the page's 代答 sources, so each is pushed within a second), not to a chat. Only with a sender whose
+        login takes ``on_qr`` and ``on_done`` (its ``WEB_QR``); one login or send at a time (web_lock), as on the card."""
+        settings = self.proxy.settings(ctx)
+        hook = extensions.hook("proxy_sender")
+        problem = hook.send_problem(settings) if hook else "没有代答发送器（没有启用提供它的扩展）"
+        if problem:
+            raise ValueError(problem)
+        if not getattr(self.proxy.web_login, "WEB_QR", False):
+            raise ValueError("这一版代答发送器还不能在网页上扫码，请到飞书代答卡上点“网页端登录”")
+        if not settings["user_profile"]:
+            raise ValueError("未配置 COVEY_PROXY_PROFILE（带你本人登录的 lark-cli profile）")
+        if not self.proxy.web_lock.acquire(blocking=False):
+            return "代答发送工具正在使用（发送或登录中），稍后再试。"
+        path = records.proxy_dir(ctx.state_dir) / WEB_LOGIN
+        started = time.time()
+        write_json(path, {"state": "starting", "at": round(started)})
+
+        def on_qr(qr):
+            data = Path(qr).read_bytes()
+            if len(data) > WEB_QR_BYTES:
+                raise OSError("the QR is too large for the page")
+            write_json(path, {"state": "waiting", "at": round(started), "until": round(time.time() + WEB_QR_SECONDS),
+                              "image": "data:image/png;base64," + base64.b64encode(data).decode()})
+
+        def on_done(ok, words):
+            # The QR is gone with it: the file keeps no image once the login has ended.
+            write_json(path, {"state": "ok" if ok else "failed", "at": round(time.time()), "words": str(words or "")[:200]})
+
+        threading.Thread(target=self.proxy.web_login.login, args=(ctx, settings, "", "", f"web-{round(started)}"),
+                         kwargs={"on_qr": on_qr, "on_done": on_done}, name="proxy-web-login", daemon=True).start()
+        return "正在生成登录二维码，几秒后出现在这里，请用飞书手机端扫码"
 
     def cmd_login(self, ctx, _argument, chat_id, message_id, *, key=""):
         """Start the send tool's QR login, its messages replying to ``message_id`` (the panel's: under its card);

@@ -1352,7 +1352,7 @@ class Installer:
         try:
             written = butler_settings.preset_harness(self.service_state(), name)
         except OSError as exc:
-            self.note(f"没能把管家设成 {title}（{exc.strerror or str(exc) or type(exc).__name__}）：装好后在飞书「设置」→「配置」的管家一段换")
+            self.note(f"没能把管家设成 {title}（{exc.strerror or str(exc) or type(exc).__name__}）：装好后在飞书「设置」→「模型」的管家一段换")
             return
         self.note((f"Claude Code 没调通：管家用 {title}" if written else "Claude Code 没调通：管家的 Harness 选过了，照旧")
                   + f"；专项、整理专项照常开，负责人和小模型判断也用 {title}")
@@ -1389,13 +1389,13 @@ class Installer:
         more = "" if projects else f"；专项和整理专项没开，要开：{turn_on}"
         if "claude" in self.working:
             if butler in BUTLER_HARNESSES:
-                return [f"Claude Code 能用了：管家用的是 {title}，想换在飞书「设置」→「配置」的管家一段改" + more]
+                return [f"Claude Code 能用了：管家用的是 {title}，想换在飞书「设置」→「模型」的管家一段改" + more]
             return []
         if butler not in BUTLER_HARNESSES or butler not in self.working:
             return []
         first = f"Claude Code 没调通：管家用 {title}，专项的负责人和整理专项、同时做几件事的小模型判断也用它" + more
         then = ("装好并登录 Claude Code 以后：重新运行 ./install（它会把 Claude Code 加进启用的 Harness）；"
-                "想让管家用它，在「设置」→「配置」的管家一段换成 Claude Code")
+                "想让管家用它，在「设置」→「模型」的管家一段换成 Claude Code")
         why = self.reasons.get("claude")  # What step 3 found (T766: a colleague saw only "没调通" and not why).
         return [first, *([f"    Claude Code 这次：{why}"] if why else []), then]
 

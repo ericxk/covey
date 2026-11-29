@@ -187,30 +187,22 @@
 .cv .st-cell>.st-c>.st-pop,.cv .st-cell .st-pop{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:5;padding:6px 10px;border:1px solid var(--fail);border-radius:8px;background:var(--s1);color:var(--fail);font-size:12px;line-height:1.5;box-shadow:0 4px 14px rgba(0,0,0,.25);overflow-wrap:anywhere;grid-column:auto!important;padding:6px 10px!important}
 @keyframes st-spin{to{transform:rotate(360deg)}}
 
-/* 辅助模型（T884）：说明下面一行现在实际用的模型；“后台活最近一次”小表，六列（功能、用了谁、结果、原因、耗时、时间），
-   手机上每行两层：功能 用了谁 结果 / 原因 · 耗时 · 时间。成功用结果色，调了没成用停住了的红，没调模型灰 */
+/* 辅助模型（T884）：名字下面一行现在实际用的模型；最近一次（T1001：常开，不再收在“看明细”里）紧跟在它那一行下面、同一张卡里，
+   四列：功能、结果（连原因和兜底）、耗时、时间。成功绿，没成但有兜底（超时按新开处理）橙，要处理的红，没调模型灰 */
 .cv .st-now{color:var(--t2)}
-.cv .st-rec{font-size:12.5px}
-.cv .st-rec-r{display:grid;grid-template-columns:88px minmax(0,1.3fr) 64px minmax(0,1.6fr) 60px 108px;gap:4px 12px;align-items:baseline;
-  padding:9px 16px;border-top:1px solid var(--line);color:var(--t2);line-height:1.5}
-.cv .st-rec-r:first-child{border-top:0}
-.cv .st-rec-h{color:var(--t3);font-size:12px;padding-top:7px;padding-bottom:7px;background:var(--s2)}
-.cv .st-rec-r>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cv .st-rec-f{color:var(--t1)}
-.cv .st-rec-o.ok{color:var(--done)}
-.cv .st-rec-o.bad,.cv .st-rec-r.bad .st-rec-y{color:var(--fail)}
-.cv .st-rec-o.off{color:var(--t3)}
-.cv .st-rec-t,.cv .st-rec-a{color:var(--t3);font-variant-numeric:tabular-nums}
+.cv .st-runs{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:6px 18px;align-items:baseline;padding:0 20px 14px;margin-top:-6px;font-size:12.5px;line-height:1.5}
+.cv .st-run{display:contents}
+.cv .st-run>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv .st-run-f{color:var(--t2)}
+.cv .st-run-o.ok{color:var(--done)}
+.cv .st-run-o.warn{color:var(--wait)}
+.cv .st-run-o.bad{color:var(--fail)}
+.cv .st-run-o.off{color:var(--t3)}
+.cv .st-run-t,.cv .st-run-a{color:var(--t3);font-variant-numeric:tabular-nums;text-align:right}
 @media (max-width:767px){
-  .cv .st-rec-h{display:none}
-  .cv .st-rec-r{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"f w o" "y y y" "t a a";gap:2px 10px;padding:10px 12px}
-  .cv .st-rec-f{grid-area:f}
-  .cv .st-rec-w{grid-area:w}
-  .cv .st-rec-o{grid-area:o;justify-self:end}
-  .cv .st-rec-y{grid-area:y;white-space:normal;overflow-wrap:anywhere}
-  .cv .st-rec-r:not(.bad):not(.off) .st-rec-y{display:none}
-  .cv .st-rec-t{grid-area:t}
-  .cv .st-rec-a{grid-area:a;justify-self:end}
+  .cv .st-runs{grid-template-columns:auto minmax(0,1fr) auto;padding:0 14px 12px}
+  .cv .st-run-t{display:none}
+  .cv .st-run>.st-run-o{white-space:normal;overflow-wrap:anywhere}
 }
 
 /* 配置页顶上一句（T970）：这些只有你能改，管家改不了；不再有概况和「去飞书改」 */
@@ -269,7 +261,7 @@
 .cv .st-line-eff{display:flex;align-items:center;gap:4px}
 
 /* A 版（T970，主人选的；像 Linear、ChatGPT、Open WebUI）：左侧分类（搜索框在上面）+ 右侧内容；段名在卡片外，卡片里一行一项：
-   名字、说明、生效时机在左，控件在右，行间细线，只有一层框；“谁用哪个模型”一颗按钮，点开弹层里是联动格子 */
+   名字在左（T1001：说明进悬停提示，生效时机只在回执和弹层里），控件在右，行间细线，只有一层框；“谁用哪个模型”一颗按钮，点开弹层里是联动格子 */
 .cv .st-in.st-a{max-width:1080px;display:grid;grid-template-columns:200px minmax(0,1fr);column-gap:40px;align-items:start;padding-top:24px}
 .cv .st-a>.st-empty,.cv .st-a>.st-faint{grid-column:1/-1}
 .cv .st-side{position:sticky;top:20px}
@@ -286,14 +278,33 @@
 .cv .st-a .st-sec .st-h{margin:22px 0 10px}
 .cv .st-a .st-list.st-card{border:1px solid var(--line2);border-radius:12px;background:var(--s2);overflow:visible}
 .cv .st-a .st-card>.st-ws,.cv .st-a .st-card>.st-r{padding-left:20px;padding-right:20px}
-.cv .st-item{display:flex;align-items:flex-start;gap:24px;padding:16px 20px;border-top:1px solid var(--line)}
+.cv .st-item{display:flex;align-items:center;gap:24px;padding:14px 20px;border-top:1px solid var(--line)}
 .cv .st-card>.st-item:first-child,.cv .st-card>:first-child .st-item:first-child{border-top:0}
 .cv .st-item-t{flex:1;min-width:0}
 .cv .st-item-l{font-size:14px;font-weight:550;color:var(--t1);line-height:1.45}
 .cv .st-item-d{margin-top:2px;font-size:12.5px;line-height:1.55;color:var(--t3)}
 .cv .st-item-d.st-now{color:var(--t2)}
-.cv .st-item-e{display:flex;align-items:center;gap:5px;margin-top:4px;font-size:12px;line-height:1.5;color:var(--t3)}
-.cv .st-item-e svg{flex:none;width:12px;height:12px}
+.cv .st-item-d.warn{color:var(--wait)}
+.cv .st-item-d .st-dot{display:inline-block;margin-right:6px;vertical-align:1px}
+.cv .st-item-l[title]{cursor:help}
+/* 代答的开关（T1001）：开着是结果色 */
+.cv .st-switch{position:relative;flex:none;width:38px;height:22px;padding:0;border:0;border-radius:11px;background:var(--line2);cursor:pointer;transition:background .15s}
+.cv .st-switch.on{background:var(--done)}
+.cv .st-switch>i{position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .15s}
+.cv .st-switch.on>i{left:19px}
+.cv .st-switch:focus-visible{outline:2px solid var(--a1);outline-offset:2px}
+.cv .st-switch:disabled{opacity:.6;cursor:default}
+/* 白名单顶上按邮箱添加（T1001） */
+.cv .st-addc{padding:12px 20px}
+.cv .st-addc .st-addr{padding:0;border-top:0}
+.cv .st-addc .st-in-t{flex:1;min-width:0}
+.cv .st-bad{margin:6px 0 0;font-size:12px;color:var(--fail)}
+/* 代答的扫码登录（T1001）：登录一行下面一块，二维码白底（深色主题里也要能扫） */
+.cv .st-qr{display:flex;align-items:center;gap:18px;padding:0 20px 16px}
+.cv .st-qr img{flex:none;width:132px;height:132px;padding:6px;border-radius:8px;background:#fff;image-rendering:pixelated}
+.cv .st-qr b{font-size:13.5px;font-weight:600;color:var(--t1)}
+.cv .st-qr .st-faint{margin:4px 0 0;font-size:12.5px}
+.cv .st-qr .st-bad{margin:0}
 .cv .st-item-c{flex:none;position:relative;max-width:55%;padding-top:1px;display:flex;align-items:center;gap:8px}
 .cv .st-selc{position:relative;width:260px;max-width:100%}
 .cv .st-selc .st-sel{width:100%;height:32px;padding:0 30px 0 12px;border-radius:8px;border:1px solid var(--line2);background-color:var(--s1);color:var(--t1);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;appearance:none;-webkit-appearance:none;background-repeat:no-repeat;background-position:right 10px center;background-size:12px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%238b92a2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
@@ -314,9 +325,6 @@
 .cv .st-popx .st-gr.cfg{grid-template-columns:1fr!important;padding:0;border-top:0;gap:8px}
 .cv .st-popx .st-gr.cfg>.st-cell{grid-column:auto!important}
 .cv .st-popx .st-eff{margin:10px 2px 0;padding-top:10px;border-top:1px solid var(--line)}
-.cv .st-recsum{margin:10px 2px 0;font-size:12.5px;line-height:1.6;color:var(--t3)}
-.cv .st-recsum .bad{color:var(--fail)}
-.cv .st-recsum .st-link{margin-left:8px;color:var(--accent-t, var(--a1))}
 @media (max-width:767px){
   .cv .st-in.st-a{display:block;padding-top:12px}
   .cv .st-side{position:static}

@@ -272,7 +272,7 @@ DOCTOR_BUTTON = ("看诊断", {"tab": "doctor"})
 NEXT = {
     "passing": ("可以过一会儿再试。", ()),
     "refused": ("整理会把最近 7 天话题里你说的话发给模型；换个辅助模型更可能过，同一个模型 6 小时内不再送。", (SETTINGS_BUTTON,)),
-    "break": ("它恢复之前，后台活先不再找它；可以换个辅助模型，或看诊断里它的登录和额度。", (SETTINGS_BUTTON, DOCTOR_BUTTON)),
+    "break": ("它恢复之前先不再用它；可以换个辅助模型，或看诊断里它的登录和额度。", (SETTINGS_BUTTON, DOCTOR_BUTTON)),
     "not_asked": ("整理专项要模型才能判断：在设置里换一个能用的辅助模型。", (SETTINGS_BUTTON,)),
     "one_off": ("可以再整理一次；还不行就换个辅助模型。", (SETTINGS_BUTTON,)),
 }

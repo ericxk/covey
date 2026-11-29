@@ -108,13 +108,13 @@ const Quota: React.FC = () => {
   );
 };
 
-/** 用量一行：本周、今天的 token 和近 7 天的小柱，点了去用量页 */
+/** 用量一行：本周、今天的 token 和近 7 天的小柱，点了去设置里的「用量」（T1001） */
 const Usage: React.FC = () => {
   const { data: u } = useUsage();
   const line = usageLine(u);
   if (!line) return null;
   return (
-    <Link className="br-card br-use" to="/usage">
+    <Link className="br-card br-use" to="/settings/usage">
       <span><b>{fmtTok(line.week)}</b>本周</span>
       <span><b>{fmtTok(line.today)}</b>今天</span>
       <span className="br-spark" aria-hidden="true">{line.bars.map((v: number, i: number) => <i key={i} style={{ height: `${Math.max(2, Math.round(v * 18))}px` }} />)}</span>

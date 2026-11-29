@@ -1246,6 +1246,9 @@ export class WorkbenchQueryService {
         if (typeof payload.option !== 'string' || payload.option.length > 200) throw new BadRequestException('proxy row 要 option（可为空串）');
       } else if (op === 'pause' || op === 'resume' || op === 'remove') {
         if (!str(payload.contact) || str(payload.contact).length > 200) throw new BadRequestException(`proxy ${op} 要 contact`);
+      } else if (op === 'add') {
+        const email: string = str(payload.email).trim();
+        if (!email || email.length > 200 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/u.test(email)) throw new BadRequestException('proxy add 要 email');
       }
     }
   }

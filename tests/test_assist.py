@@ -408,7 +408,7 @@ class OtherCasesTest(Case):
         self.assertEqual(assist.describe(topics)["words"],
                          "现在：跟随管家，Codex · gpt-big · xhigh。")
         self.setting(SETTINGS["none"])
-        self.assertEqual(assist.describe(topics)["words"], "后台活不调模型，只按规则做。")
+        self.assertEqual(assist.describe(topics)["words"], "不调模型，只按规则做。")
         self.assertEqual(assist.available(topics)[0], False)
 
 

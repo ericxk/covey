@@ -20,6 +20,7 @@ import type {
 } from '@shared/api.interface';
 import { useMemoryMode, useQuota, useSettings, useUpgrade } from '@client/src/hooks/use-workbench';
 import { MainMemory } from './MainMemory';
+import { UsagePanel } from './UsagePage';
 import { UpgradePanel } from './Upgrade';
 import { QuotaPanel } from './Quota';
 import { QUOTA_TAB, capsuleOf, quotaOn } from './quota';
@@ -180,6 +181,8 @@ const ErrorPage: React.FC<{ error: string }> = ({ error }) => (
   </div>
 );
 const isErr = (p: unknown): p is SettingsError => !!p && typeof p === 'object' && typeof (p as SettingsError).error === 'string';
+/** 代答页推来了、读得出来（模型页的代答一行用它的 rows） */
+const isProxyPage = (p: unknown): p is SettingsProxyPage => !!p && typeof p === 'object' && !isErr(p) && Array.isArray((p as SettingsProxyPage).rows);
 
 /* ---------- 各页 ---------- */
 const TopicTab: React.FC<{ p: SettingsTopicPage; ops: Ops }> = ({ p, ops }) => (
@@ -235,52 +238,33 @@ const Trusted: React.FC<{ items: { key: string; text: string }[]; ops: Ops }> = 
   </>
 );
 
-/** 后台活最近一次：每个功能一行，功能、用了谁、结果、原因、耗时、时间（只有原因码的说法，没有原话） */
-const RecentTable: React.FC<{ lines: RecentLine[] }> = ({ lines }) => (
-  <>
-    <h4 className="st-h4">后台活最近一次</h4>
-    {lines.length ? (
-      <div className="st-list st-rec" role="table" aria-label="后台活最近一次">
-        <div className="st-rec-r st-rec-h" role="row">
-          {['功能', '用了谁', '结果', '原因', '耗时', '时间'].map((t: string) => <span key={t} role="columnheader">{t}</span>)}
+/** 辅助模型最近一次（T1001：常开，不再要点一下才展开）：分流、整理专项、记忆自己长各一行，名字、结果（连原因和兜底）、耗时、
+ * 时间；用了谁放在悬停提示里。橙字是没成但有兜底（超时按新开处理），红字要处理，灰字没调模型 */
+const RecentRuns: React.FC<{ lines: RecentLine[] }> = ({ lines }) =>
+  lines.length ? (
+    <div className="st-runs" role="table" aria-label="辅助模型最近一次">
+      {lines.map((x: RecentLine) => (
+        <div key={x.key} className={`st-run ${x.tone}`} role="row" title={x.who !== '—' ? `用了 ${x.who}` : undefined}>
+          <span className="st-run-f" role="cell">{x.feature}</span>
+          <span className={`st-run-o ${x.tone}`} role="cell">{x.result}</span>
+          <span className="st-run-t" role="cell">{x.took}</span>
+          <span className="st-run-a" role="cell">{x.when}</span>
         </div>
-        {lines.map((x: RecentLine) => (
-          <div key={x.key} className={`st-rec-r ${x.tone}`} role="row">
-            <span className="st-rec-f" role="cell">{x.feature}</span>
-            <span className="st-rec-w" role="cell" title={x.who}>{x.who}</span>
-            <span className={`st-rec-o ${x.tone}`} role="cell">{x.result}</span>
-            <span className="st-rec-y" role="cell" title={x.why}>{x.why || '—'}</span>
-            <span className="st-rec-t" role="cell">{x.took}</span>
-            <span className="st-rec-a" role="cell">{x.when}</span>
-          </div>
-        ))}
-      </div>
-    ) : <p className="st-note">还没有后台活调过模型。</p>}
-  </>
-);
+      ))}
+    </div>
+  ) : <div className="st-runs"><span className="st-faint">还没调过模型</span></div>;
 
 /* ---------- A 版（T970，主人在三版样张里选的：像 Linear、ChatGPT、Open WebUI）：段名在卡片外，卡片里一行一项，
  * 名字、说明、生效时机在左，控件在右；“谁用哪个模型”一行一颗按钮，点开弹层里是原来的联动格子 ---------- */
 
-/** 说明里讲生效的那几句：下面已有生效时机一行时不再念一遍（按“；”“，”拆开，去掉带“生效”的小句） */
-const leadNote = (note: string | undefined, eff: string): string => {
-  const text: string = (note ?? '').trim().replace(/。$/u, '');
-  if (!text || !eff) return text;
-  return text.split('；').map((part: string) => part.split('，').filter((bit: string) => !bit.includes('生效')).join('，'))
-    .filter((part: string) => part.length > 0).join('；');
-};
-
-/** 长说明只留第一句（“；”之前）：辅助模型的说明后半段讲“自动”怎么挑，选项本身已经写着 */
-const firstClause = (text: string): string => text.split('；')[0];
-
-/** 卡片里的一行：名字、说明、生效时机（小钟灰字）在左，控件在右 */
-const Item: React.FC<{ label: string; desc?: string; eff?: string; extra?: React.ReactNode; children?: React.ReactNode }> = ({ label, desc, eff, extra, children }) => (
+/** 卡片里的一行（T1001，借 Magpie）：名字在左、控件在右；说明不挂在行上，放进名字的悬停提示（hint）；生效时机只在保存后的回执
+ * 和弹层底部说一次。desc 只给名字看不出管什么的那几行写一短句（辅助模型：分流、整理专项、记忆自己长），状态行写当前状况 */
+const Item: React.FC<{ label: string; hint?: string; desc?: React.ReactNode; tone?: string; extra?: React.ReactNode; children?: React.ReactNode }> = ({ label, hint, desc, tone, extra, children }) => (
   <div className="st-item">
     <div className="st-item-t">
-      <div className="st-item-l">{label}</div>
-      {desc ? <div className="st-item-d">{desc}</div> : null}
+      <div className="st-item-l" title={hint || undefined}>{label}</div>
+      {desc ? <div className={`st-item-d${tone ? ` ${tone}` : ''}`}>{desc}</div> : null}
       {extra}
-      {eff ? <div className="st-item-e"><Clock aria-hidden="true" />{eff}</div> : null}
     </div>
     {children ? <div className="st-item-c">{children}</div> : null}
   </div>
@@ -304,13 +288,13 @@ const SelectControl: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsR
   );
 };
 
-/** 一行设置（Claude Code 子 Agent、压缩阈值这类单独一项） */
-const LineView: React.FC<{ row: SettingsRow; ops: Ops; desc?: string }> = ({ row, ops, desc }) => (
-  <Item label={row.label} desc={desc} eff={row.when}><SelectControl row={row} ops={ops} /></Item>
-);
+/** 行上显示的名字比 Covey 推的短的几项：子 Agent 只在用 Claude Code 时才有（T1001），不用再写 Claude Code */
+const SHORT_LABEL: Record<string, string> = { subagent: '子 Agent' };
 
-/** 说明开头重复了标签（“子 Agent 对所有……”）就去掉，放在标签下面不念两遍 */
-const descOf = (note: string, label: string): string => (note.startsWith(label) ? note.slice(label.length).trim() : note);
+/** 一行设置（子 Agent 这类单独一项）：说明和生效时机都进名字的悬停提示 */
+const LineView: React.FC<{ row: SettingsRow; ops: Ops; hint?: string }> = ({ row, ops, hint }) => (
+  <Item label={SHORT_LABEL[row.key] ?? row.label} hint={[hint, row.when ? `生效：${row.when}` : ''].filter(Boolean).join('；')}><SelectControl row={row} ops={ops} /></Item>
+);
 
 /** 模型那几行（Harness、供应商、模型、思考预算）和别的行分开 */
 const isModelRow = (r: SettingsRow): boolean => role(r.key) !== '';
@@ -336,7 +320,9 @@ const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout: string
   }, [open]);
   const of = (r: string): SettingsRow | undefined => rows.find((x: SettingsRow) => role(x.key) === r);
   const head: string = of('harness')?.text ?? rows[0]?.text ?? '';
-  const rest: string[] = [of('model')?.text ?? '', of('effort')?.text ?? ''].filter((t: string) => t.length > 0);
+  // 管家和负责人的压缩阈值收在它的弹层里（T1001），按钮上写一段“压缩 30 万”
+  const compact: SettingsRow | undefined = rows.find((x: SettingsRow) => x.key === 'compact');
+  const rest: string[] = [of('model')?.text ?? '', of('effort')?.text ?? '', compact ? `压缩 ${compact.text}` : ''].filter((t: string) => t.length > 0);
   const saving: boolean = rows.some((r: SettingsRow) => ops.st[r.key]?.phase === 'saving');
   const bad: Phase | undefined = rows.map((r: SettingsRow) => ops.st[r.key]).find((x: Phase | undefined) => x?.phase === 'failed' || x?.phase === 'late');
   return (
@@ -358,47 +344,27 @@ const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout: string
   );
 };
 
-/** 后台活最近一次：一行摘要，没成的写出功能、时间和原因（红字），其余写成功；点“看明细”展开小表（RecentTable） */
-const RecentSummary: React.FC<{ lines: RecentLine[] }> = ({ lines }) => {
-  const [open, setOpen] = useState<boolean>(false);
-  if (!lines.length) return <p className="st-recsum">后台活还没调过模型。</p>;
-  const bad: RecentLine[] = lines.filter((x: RecentLine) => x.tone === 'bad');
-  const ok: string[] = lines.filter((x: RecentLine) => x.tone === 'ok').map((x: RecentLine) => x.feature);
-  const off: string[] = lines.filter((x: RecentLine) => x.tone === 'off').map((x: RecentLine) => x.feature);
-  return (
-    <>
-      <p className="st-recsum">
-        后台活最近一次：
-        {bad.map((x: RecentLine) => <span key={x.key} className="bad">{x.feature} {x.when}没成{x.why ? `（${x.why}）` : ''}；</span>)}
-        {ok.length ? `${ok.join('、')}成功` : ''}{off.length ? `${ok.length ? '；' : ''}${off.join('、')}没调模型` : ''}
-        <button type="button" className="st-link" onClick={() => setOpen(!open)}>{open ? '收起' : '看明细'}</button>
-      </p>
-      {open ? <RecentTable lines={lines} /> : null}
-    </>
-  );
-};
-
 /** 管家和负责人：T982 起两者用同一套配置，新版 Covey 只推 main 一段；旧版 Covey 还推 lead 时多一行“专项负责人”；
  * 压缩阈值紧跟在它们后面（讲的是管家的会话） */
 const RolesItems: React.FC<{ main?: SettingsConfigPage['main']; lead?: SettingsConfigPage['lead']; ops: Ops }> = ({ main, lead, ops }) => {
-  const mainModel: SettingsRow[] = (main?.rows ?? []).filter(isModelRow);
+  // 压缩阈值（T1001）收进管家和负责人的弹层，按钮上写“压缩 30 万”；别的不是模型的行（旧版 Covey 推的）照旧单独一行
+  const inPicker = (r: SettingsRow): boolean => isModelRow(r) || r.key === 'compact';
+  const mainModel: SettingsRow[] = (main?.rows ?? []).filter(inPicker);
   const mainEff: string = whenLine(mainModel);
   const leadEff: string = whenLine(lead?.rows ?? []);
   return (
     <>
       {main && mainModel.length ? (
-        <Item label={main.title} desc={leadNote(main.note, mainEff)} eff={mainEff}>
+        <Item label={main.title} hint={main.note}>
           <ModelPicker title={`${main.title}的模型`} rows={mainModel} layout={MAIN_LAYOUT} ops={ops} eff={mainEff} />
         </Item>
       ) : null}
       {lead && lead.rows.length ? (
-        <Item label={lead.title} desc={leadNote(lead.note, leadEff)} eff={leadEff}>
+        <Item label={lead.title} hint={lead.note}>
           <ModelPicker title={`${lead.title}的模型`} rows={lead.rows} layout={LEAD_LAYOUT} ops={ops} eff={leadEff} />
         </Item>
       ) : null}
-      {(main?.rows ?? []).filter((r: SettingsRow) => !isModelRow(r)).map((r: SettingsRow) => (
-        <LineView key={r.key} row={r} ops={ops} desc={r.key === 'compact' ? '管家的会话超过这么长，先压缩再接着做' : undefined} />
-      ))}
+      {(main?.rows ?? []).filter((r: SettingsRow) => !inPicker(r)).map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} />)}
     </>
   );
 };
@@ -411,43 +377,46 @@ const assistNow = (a: NonNullable<SettingsConfigPage['assist']>): string => {
   return named && words.startsWith('现在：') ? '' : words;
 };
 
-/** 配置（v22）：和飞书设置卡的「配置」同几项；T970 A 版：两段卡片——用哪个模型（新话题、Claude Code 子 Agent、管家和负责人、
- * 压缩阈值）、后台活（辅助模型，下面紧跟后台活最近一次）。子 Agent 只管跑在 Claude Code 上的每一轮派出去的子 Agent 用哪个模型，
- * 和后台活无关，所以放在“谁用哪个模型”里、紧挨新话题 */
-const ConfigTab: React.FC<{ p: SettingsConfigPage; ops: Ops }> = ({ p, ops }) => {
+/** 辅助模型名字旁边那一短句：它管哪几件事（只写名字，怎么挑在悬停提示里） */
+const ASSIST_FOR = '分流、整理专项、记忆自己长';
+
+/** 「模型」（原「配置」，T1001 改名：设置里不再套一个配置）：谁用哪个模型，一张卡一行一个角色——新话题、子 Agent（只在用
+ * Claude Code 时 Covey 才推）、管家和负责人（压缩阈值在它的弹层里）、代答（代答页挪过来，有代答才有）、辅助模型（下面常开
+ * 最近一次）。每行只有名字和按钮：说明进悬停提示，生效时机在保存回执和弹层底部 */
+const ConfigTab: React.FC<{ p: SettingsConfigPage; proxy?: SettingsProxyPage; ops: Ops }> = ({ p, proxy, ops }) => {
   const now: number = Math.floor(useTick(30000));
   const topicModel: SettingsRow[] = p.topic.rows.filter(isModelRow);
   const topicEff: string = whenLine(topicModel);
   const assistEff: string = whenLine(p.assist?.rows ?? []);
-  const one: boolean = p.more.length === 1;
+  const proxyRows: SettingsRow[] = proxy?.rows ?? [];
+  const proxyEff: string = whenLine(proxyRows);
   const assistWords: string = p.assist ? assistNow(p.assist) : '';
   return (
     <>
-      {p.locked ? <p className="st-lead">{p.locked}</p> : null}
-      <h3 className="st-h">用哪个模型</h3>
       <div className="st-list st-card">
-        <Item label={p.topic.title} desc={leadNote(p.topic.note, topicEff)} eff={topicEff}>
+        <Item label={p.topic.title} hint={p.topic.note}>
           <ModelPicker title={`${p.topic.title}默认的模型`} rows={topicModel} layout={TOPIC_LAYOUT} ops={ops} eff={topicEff} />
         </Item>
         {p.topic.rows.filter((r: SettingsRow) => !isModelRow(r)).map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} />)}
-        {p.more.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} desc={one ? descOf(leadNote(p.more_note, r.when ?? ''), r.label) : undefined} />)}
+        {p.more.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} hint={p.more_note} />)}
         <RolesItems main={p.main} lead={p.lead} ops={ops} />
-      </div>
-      {one ? null : <Note text={p.more_note} />}
-      {p.topic.start_note ? <Note text={p.topic.start_note} /> : null}
-      {p.topic.trusted ? <Trusted items={p.topic.trusted} ops={ops} /> : null}
-      {p.assist ? (
-        <>
-          <h3 className="st-h">后台活</h3>
-          <div className="st-list st-card">
-            <Item label={p.assist.title} desc={firstClause(leadNote(p.assist.note, assistEff))} eff={assistEff}
+        {proxyRows.length ? (
+          <Item label="代答" hint="代答话题用的模型：新的联系人马上用，已有的空闲时换过去">
+            <ModelPicker title="代答话题的模型" rows={proxyRows} layout={PROXY_LAYOUT} ops={ops} mk={proxyMk} eff={proxyEff} />
+          </Item>
+        ) : null}
+        {p.assist ? (
+          <>
+            <Item label={p.assist.title} hint={p.assist.note} desc={ASSIST_FOR}
               extra={assistWords ? <div className="st-item-d st-now">{assistWords}</div> : null}>
               <ModelPicker title={`${p.assist.title}`} rows={p.assist.rows} layout={ASSIST_LAYOUT} ops={ops} eff={assistEff} />
             </Item>
-          </div>
-          <RecentSummary lines={recentLines(p.assist.recent, now)} />
-        </>
-      ) : null}
+            <RecentRuns lines={recentLines(p.assist.recent, now)} />
+          </>
+        ) : null}
+      </div>
+      {p.topic.start_note ? <Note text={p.topic.start_note} /> : null}
+      {p.topic.trusted ? <Trusted items={p.topic.trusted} ops={ops} /> : null}
     </>
   );
 };
@@ -656,7 +625,7 @@ const ContactRow: React.FC<{ c: SettingsProxyContact; ops: Ops }> = ({ c, ops })
     <div className="st-ws">
       <div className="st-wh">
         <b className="st-wn">{c.name}</b>
-        <span className="st-tag">{c.kind}</span>
+        {c.kind !== '私聊' ? <span className="st-tag">{c.kind}</span> : null}
         {c.from ? <span className="st-faint">来自 {c.from}</span> : null}
         {c.paused ? <Tag tone="neutral" text="已暂停" /> : null}
         {!ask ? (
@@ -675,39 +644,127 @@ const ContactRow: React.FC<{ c: SettingsProxyContact; ops: Ops }> = ({ c, ops })
 /** 代答的模型几行改的是代答的设置（proxy），不是配置页的行 */
 const proxyMk = (row: SettingsRow, option: string): Record<string, unknown> => ({ what: 'proxy', op: 'row', kind: row.kind, option });
 
+/** 代答的开关（T1001）：开启直接开；关闭先确认一句后果。搜索结果里的代答一段也用它 */
 const ProxyToggle: React.FC<{ enabled: boolean; ops: Ops }> = ({ enabled, ops }) => {
   const s: Phase | undefined = ops.st['proxy:toggle'];
+  const [ask, setAsk] = useState<boolean>(false);
+  const send = (on: boolean): void => {
+    setAsk(false);
+    void ops.run('proxy:toggle', { what: 'proxy', op: on ? 'enable' : 'disable' });
+  };
+  if (ask) {
+    return <Confirm text="关掉后新消息不再代答，白名单保留" ok="关闭代答" busy={s?.phase === 'saving'} onOk={() => send(false)} onNo={() => setAsk(false)} />;
+  }
   return (
-    <button type="button" className={`btn${enabled ? '' : ' pri'}`} disabled={s?.phase === 'saving'} onClick={() => void ops.run('proxy:toggle', { what: 'proxy', op: enabled ? 'disable' : 'enable' })}>
-      {enabled ? '关闭代答' : '开启代答'}
+    <button type="button" role="switch" aria-checked={enabled} aria-label={enabled ? '关闭代答' : '开启代答'} title={enabled ? '关闭代答' : '开启代答'}
+      className={`st-switch${enabled ? ' on' : ''}`} disabled={s?.phase === 'saving'} onClick={() => (enabled ? setAsk(true) : send(true))}>
+      <i aria-hidden="true" />
     </button>
   );
 };
 
+/** 代答一行的状况：开着 · 白名单 7 · 暂停 1 · 记在群「代答」 */
+const proxyLine = (p: SettingsProxyPage): string => {
+  const paused: number = p.contacts.filter((c: SettingsProxyContact) => c.paused).length;
+  return [p.enabled ? '开着' : '关着', `白名单 ${p.contacts.length}`, paused ? `暂停 ${paused}` : '', p.enabled && p.group ? `记在群「${p.group}」` : '']
+    .filter(Boolean).join(' · ');
+};
+
+/** 登录一行：已登录（绿点）；未登录（橙字，回复发不出去）；还没查过。旧版 Covey 只推 login_ok */
+const loginOf = (p: SettingsProxyPage): 'ok' | 'out' | 'unknown' => p.login ?? (p.login_ok ? 'ok' : 'unknown');
+
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+/** 白名单顶上的添加（T1001）：输入邮箱，Covey 以你的身份在通讯录里查到正好这一个人就加进来；写错了在框下面说 */
+const ContactAdd: React.FC<{ ops: Ops }> = ({ ops }) => {
+  const [text, setText] = useState<string>('');
+  const [bad, setBad] = useState<boolean>(false);
+  const s: Phase | undefined = ops.st['proxy:add'];
+  const busy: boolean = s?.phase === 'saving';
+  const add = (): void => {
+    const email: string = text.trim();
+    if (!EMAIL_RE.test(email)) {
+      setBad(true);
+      return;
+    }
+    setBad(false);
+    void ops.run('proxy:add', { what: 'proxy', op: 'add', email });
+    setText('');
+  };
+  return (
+    <div className="st-addc">
+      <div className="st-addr">
+        <input className="st-in-t" type="email" value={text} maxLength={200} disabled={busy} placeholder="输入邮箱添加，如 name@example.com" aria-label="按邮箱添加到白名单"
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => { setText(e.target.value); setBad(false); }}
+          onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') add(); }} />
+        <button type="button" className="btn pri" disabled={busy || !text.trim()} onClick={add}>添加</button>
+      </div>
+      {bad ? <p className="st-bad">邮箱格式不对</p> : null}
+      <Receipt s={s} />
+    </div>
+  );
+};
+
+/** 二维码还剩多久：“2:41 后失效” */
+const leftWords = (until: number, now: number): string => {
+  const left: number = Math.max(0, Math.round(until - now));
+  return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} 后失效`;
+};
+
+/** 登录一行右边（T1001）：发送器支持时就在这里扫码登录（没登录写“扫码登录”，登录了写“重新登录”），二维码出在这一行下面；
+ * 不支持时没登录才给“去飞书扫码” */
+const LoginAction: React.FC<{ p: SettingsProxyPage; ops: Ops; feishu: string; login: 'ok' | 'out' | 'unknown' }> = ({ p, ops, feishu, login }) => {
+  const s: Phase | undefined = ops.st['proxy:login'];
+  const busy: boolean = s?.phase === 'saving' || p.qr?.state === 'starting' || p.qr?.state === 'waiting';
+  if (!p.login_web) return login === 'ok' ? null : <FeishuLink feishu={feishu} text="去飞书扫码" />;
+  return (
+    <button type="button" className={login === 'ok' ? 'btn sm' : 'btn pri sm'} disabled={busy}
+      onClick={() => void ops.run('proxy:login', { what: 'proxy', op: 'login' })}>{login === 'ok' ? '重新登录' : '扫码登录'}</button>
+  );
+};
+
+/** 二维码（T1001）：网页发起的扫码登录在等扫码时，登录一行下面一块：二维码、用飞书手机端扫、还剩多久；没成写原因 */
+const LoginQr: React.FC<{ qr: NonNullable<SettingsProxyPage['qr']> }> = ({ qr }) => {
+  const now: number = useTick(1000);
+  if (qr.state === 'starting') return <div className="st-qr"><span className="st-faint">正在生成二维码…</span></div>;
+  if (qr.state === 'failed') return <div className="st-qr"><span className="st-bad">登录没成：{qr.words || '没有结果'}</span></div>;
+  if (qr.state !== 'waiting' || !qr.image) return null;
+  return (
+    <div className="st-qr">
+      <img src={qr.image} alt="代答登录二维码" width={132} height={132} />
+      <div>
+        <b>用飞书手机端扫码</b>
+        <p className="st-faint">{qr.until ? leftWords(qr.until, now) : ''}{qr.until ? ' · ' : ''}扫完这里自动变成“已登录”</p>
+      </div>
+    </div>
+  );
+};
+
+/** 代答（T1001）：一张卡两行——代答（状况 + 开关）、登录（开着时才有，能就地扫码）；白名单一张卡，顶上按邮箱添加。模型挪到了「模型」页 */
 const ProxyTab: React.FC<{ p: SettingsProxyPage; ops: Ops; feishu: string }> = ({ p, ops, feishu }) => {
   const s: Phase | undefined = ops.st['proxy:toggle'];
   const probs: string[] = p.problems ?? [];
-  const when: string = whenLine(p.rows);
+  const login: 'ok' | 'out' | 'unknown' = loginOf(p);
   return (
     <>
       <div className="st-list st-card">
-        <Item label="状态" desc={p.summary}><ProxyToggle enabled={p.enabled} ops={ops} /></Item>
-        <Item label="网页登录" desc={p.login_ok ? '正常' : '要在飞书代答卡上扫码'}>
-          {p.login_ok ? <i className="st-dot ok" aria-label="正常" /> : <FeishuLink feishu={feishu} text="去飞书处理" />}
-        </Item>
-        {p.rows.length ? (
-          <Item label="代答话题的模型" desc={when ? '' : '新的联系人话题用它；已有的话题空闲时也换过去'} eff={when}>
-            <ModelPicker title="代答话题的模型" rows={p.rows} layout={PROXY_LAYOUT} ops={ops} mk={proxyMk} eff={when} />
+        <Item label="代答" desc={proxyLine(p)}><ProxyToggle enabled={p.enabled} ops={ops} /></Item>
+        {p.enabled ? (
+          <Item label="登录" tone={login === 'out' ? 'warn' : undefined}
+            desc={login === 'ok' ? <><i className="st-dot ok" aria-hidden="true" />已登录</> : login === 'out' ? '未登录，回复发不出去' : '还没检查过'}>
+            <LoginAction p={p} ops={ops} feishu={feishu} login={login} />
           </Item>
         ) : null}
+        {p.enabled && p.qr ? <LoginQr qr={p.qr} /> : null}
       </div>
       <Receipt s={s} />
+      <Receipt s={ops.st['proxy:login']} />
       {probs.length ? <ul className="st-problems">{probs.map((t: string, i: number) => <li key={i}>{t}</li>)}</ul> : null}
       <h3 className="st-h">白名单</h3>
       <div className="st-list st-card">
+        <ContactAdd ops={ops} />
         {p.contacts.length ? p.contacts.map((c) => <ContactRow key={c.key} c={c} ops={ops} />) : <div className="st-r st-tr"><span className="st-faint">白名单是空的</span></div>}
       </div>
-      <Note text="按名字查找添加联系人、扫码登录在飞书代答卡上做。" />
     </>
   );
 };
@@ -727,7 +784,7 @@ const FoundGroup: React.FC<{ g: SearchGroup; ops: Ops; moreNote: string }> = ({ 
     body = (
       <div className="st-list st-card">
         {model.length ? (
-          <Item label={g.title} eff={eff}>
+          <Item label={g.title}>
             <ModelPicker title={`${g.title}的模型`} rows={model} layout={layout} ops={ops} eff={eff} mk={g.look === 'proxy' ? proxyMk : undefined} />
           </Item>
         ) : null}
@@ -735,7 +792,7 @@ const FoundGroup: React.FC<{ g: SearchGroup; ops: Ops; moreNote: string }> = ({ 
       </div>
     );
   } else if (g.look === 'line') {
-    body = <div className="st-list st-card">{rows.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} desc={descOf(leadNote(moreNote, r.when ?? ''), r.label)} />)}</div>;
+    body = <div className="st-list st-card">{rows.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} hint={moreNote} />)}</div>;
   } else if (g.look === 'groups') {
     const groups = g.items.flatMap((it: SearchItem) => (it.kind === 'group' ? [it.group] : []));
     body = (
@@ -827,7 +884,7 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops }> = ({ data, t
   if (isErr(page)) return <ErrorPage error={page.error} />;
   if (!page) return <ErrorPage error="这一页 Covey 还没推过来" />;
   switch (tab) {
-    case 'config': return <ConfigTab p={page as SettingsConfigPage} ops={ops} />;
+    case 'config': return <ConfigTab p={page as SettingsConfigPage} proxy={isProxyPage(data.proxy) ? data.proxy : undefined} ops={ops} />;
     case 'topic': return <TopicTab p={page as SettingsTopicPage} ops={ops} />;
     case 'main': return <MainTab p={page as SettingsMainPage} ops={ops} />;
     case 'workspace': return <WorkspaceTab p={page as SettingsWorkspacePage} ops={ops} />;
@@ -840,6 +897,8 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops }> = ({ data, t
 /** 「记忆」（T985：整体收进设置左侧目录，排在「配置」下面）：记忆开着（v43 一页式，旧 Covey v37 照旧画 MainMemory），或记忆关着但
  *  Covey 推了常用路径、设备（只有路径与设备一段）时才有；数据不在 settings 条目里，自己取。右边嵌 MemoryPane，地址 /settings/memory[/paths] */
 const MEMORY_TAB = { key: 'memory', label: '记忆' };
+/** 「用量」（T1001：从看板右栏的用量卡挪进设置，排在代答后、账号与额度前）：数据不在 settings 条目里，自己取；/usage 跳过来 */
+const USAGE_TAB = { key: 'usage', label: '用量' };
 
 const SettingsPage: React.FC = () => {
   const { tab, sub } = useParams<{ tab: string; sub?: string }>();
@@ -865,7 +924,8 @@ const SettingsPage: React.FC = () => {
   const quotable: boolean = canDo(snap?.data.ops, 'quota_refresh');
   const qt = useQuota(quotable);
   const quotaShown: boolean = quotaOn(snap?.data.ops, qt.data);
-  const withQuota: { key: string; label: string }[] = quotaShown ? [...base, QUOTA_TAB] : base;
+  const withUsage: { key: string; label: string }[] = snap ? [...base, USAGE_TAB] : base;
+  const withQuota: { key: string; label: string }[] = quotaShown ? [...withUsage, QUOTA_TAB] : withUsage;
   const tabs: { key: string; label: string }[] = upgradeShown ? [...withQuota, UPGRADE_TAB] : withQuota;
   const qMark: boolean = quotaShown && !!capsuleOf(qt.data?.data);
   const mark: boolean = !!upgradeMark(up.data?.data);
@@ -912,6 +972,11 @@ const SettingsPage: React.FC = () => {
                     <>
                       <h2 className="st-ph">{MEMORY_TAB.label}</h2>
                       {mem.mode === 'v37' ? <MainMemory /> : <MemoryPane sub={sub} />}
+                    </>
+                  ) : tab === USAGE_TAB.key ? (
+                    <>
+                      <h2 className="st-ph">{USAGE_TAB.label}</h2>
+                      <UsagePanel />
                     </>
                   ) : tab === UPGRADE_TAB.key ? <UpgradePanel /> : tab === QUOTA_TAB.key ? <QuotaPanel /> : (
                     <>

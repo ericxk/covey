@@ -1,9 +1,8 @@
 import React, { useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import type { UsageDay, UsageHarness, UsageResponse } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useUsage } from '@client/src/hooks/use-workbench';
-import { Head } from './Shell';
 import { fmtTok, hhmm, pref, setPref } from './lib';
 import { UsageBars } from './UsageBars';
 import { RANGES, cachePct, dayWords, mmdd, perDay, shownDays, spanOf, tokText, weekWord, weekdayOf, xTicks } from './usageData';
@@ -119,8 +118,9 @@ const Body: React.FC<{ u: UsageResponse; n: number; desktop: boolean }> = ({ u, 
   );
 };
 
-/** 用量页：最近 7、30、90 天每天的 token、任务、话题、缓存命中，和各 Harness 的占比（docs/ui.md 5.4「专门去查」） */
-const UsagePage: React.FC = () => {
+/** 用量（T1001 起在设置左侧目录里，/settings/usage）：最近 7、30、90 天每天的 token、任务、话题、缓存命中，和各 Harness 的占比
+ * （docs/ui.md 5.4「专门去查」）。没有自己的页头，标题是设置页右栏的「用量」 */
+export const UsagePanel: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const { data: u, isLoading } = useUsage();
   const [params, setParams] = useSearchParams();
@@ -132,26 +132,27 @@ const UsagePage: React.FC = () => {
   const span = u ? spanOf(u, n) : null;
   const days: UsageDay[] = u ? shownDays(u, n) : [];
   return (
-    <div className="us-page">
-      <Head title="用量" sub={desktop ? '每天用了多少 token、做了多少任务' : undefined} back="/" />
-      <div className="scroll">
-        <div className="us-col">
-          <div className="us-ranges">
-            <div className="us-seg" role="group" aria-label="看最近几天">
-              {RANGES.map((r: number) => (
-                <button key={r} type="button" aria-pressed={r === n} onClick={() => choose(r)}>{r} 天</button>
-              ))}
-            </div>
-            {span && days.length ? <span className="us-when">{mmdd(days[0].date)} – {mmdd(days[days.length - 1].date)}</span> : null}
-          </div>
-          {u ? <Body u={u} n={n} desktop={desktop} /> : (
-            <p className="us-empty">
-              {isLoading ? '正在读用量…' : <>Covey 还没推按天的用量：Covey 更新后一分钟内就有。<br /><Link to="/">回看板</Link></>}
-            </p>
-          )}
+    <div className="us-col us-in">
+      <div className="us-ranges">
+        <div className="us-seg" role="group" aria-label="看最近几天">
+          {RANGES.map((r: number) => (
+            <button key={r} type="button" aria-pressed={r === n} onClick={() => choose(r)}>{r} 天</button>
+          ))}
         </div>
+        {span && days.length ? <span className="us-when">{mmdd(days[0].date)} – {mmdd(days[days.length - 1].date)}</span> : null}
       </div>
+      {u ? <Body u={u} n={n} desktop={desktop} /> : (
+        <p className="us-empty">
+          {isLoading ? '正在读用量…' : <>Covey 还没推按天的用量：Covey 更新后一分钟内就有。<br /><Link to="/">回看板</Link></>}
+        </p>
+      )}
     </div>
   );
 };
-export default UsagePage;
+
+/** 以前的 /usage（看板右栏的用量卡、旧链接）：带着 ?days= 跳到设置里的「用量」 */
+const UsageMoved: React.FC = () => {
+  const loc = useLocation();
+  return <Navigate to={`/settings/usage${loc.search}`} replace />;
+};
+export default UsageMoved;

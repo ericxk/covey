@@ -1477,7 +1477,7 @@ class WithoutClaudeTest(InstallerCase):
         text = self.closing(("codex",), installed, butler="codex")
         for words in ("已经开着：管家（Codex）、专项（", "Claude Code 没调通：管家用 Codex，专项的负责人和整理专项、同时做几件事的"
                       "小模型判断也用它", "装好并登录 Claude Code 以后：重新运行 ./install（它会把 Claude Code 加进启用的 Harness）；"
-                      "想让管家用它，在「设置」→「配置」的管家一段换成 Claude Code", "--preset showcase"):
+                      "想让管家用它，在「设置」→「模型」的管家一段换成 Claude Code", "--preset showcase"):
             self.assertIn(words, text)
         self.assertNotIn("（不含专项）", text)
         self.assertNotIn(command, text)  # 专项 is on: nothing to turn on.
@@ -1492,7 +1492,7 @@ class WithoutClaudeTest(InstallerCase):
         self.assertIn(f"；专项和整理专项没开，要开：{command}", text)
         self.assertNotIn("专项（", text.split("Claude Code 没调通")[0])
         text = self.closing(("claude", "codex"), older, butler="codex")  # Claude Code installed since.
-        self.assertIn("Claude Code 能用了：管家用的是 Codex，想换在飞书「设置」→「配置」的管家一段改", text)
+        self.assertIn("Claude Code 能用了：管家用的是 Codex，想换在飞书「设置」→「模型」的管家一段改", text)
         self.assertIn(command, text)
         self.assertIn("--preset showcase", text)
         text = self.closing(("claude", "codex"), installed)  # Claude Code's own butler: nothing said.

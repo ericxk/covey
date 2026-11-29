@@ -44,7 +44,7 @@ git clone https://github.com/ericxk/covey.git && cd covey
 装好并登录 Claude Code 以后：
 
 1. 重新运行 `./install`，它把 Claude Code 加进启用的 Harness；已经在跑的服务的开关一项不动。
-2. 想让管家用 Claude Code：飞书里「设置」→「配置」的管家一段，把 Harness 换成 Claude Code（安装器不替你换回）。专项负责人和管家用同一套配置，一起换过去（各自手上那一轮做完后开新会话）。
+2. 想让管家用 Claude Code：飞书里「设置」→「模型」的管家一段，把 Harness 换成 Claude Code（安装器不替你换回）。专项负责人和管家用同一套配置，一起换过去（各自手上那一轮做完后开新会话）。
 
 旧版本在只有 Codex 时装的服务，清单里没有专项这些开关，升级到这个版本后它们不设就是开的，不用再手动打开；重跑 `./install` 最后几行列出现在开着哪些、哪些被你设成了关，要改照[改开关三步](configuration.md#改开关三步)。重跑不改你开着或关着的开关，也不改你在设置卡上选过的管家 Harness。
 

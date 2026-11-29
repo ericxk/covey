@@ -146,7 +146,7 @@ class ButlerPanelTests(UnifiedCase):
         self.ask()  # The butler's settings_panel: 配置 with its 管家 part open.
         header = self.cards[-1]['header']
         self.assertEqual((header['title']['content'], header['subtitle']['content'], header['icon']['token']),
-                         ('配置', '新话题 跟上次一样 · 管家 Claude Code', 'robot_outlined'))
+                         ('模型', '新话题 跟上次一样 · 管家 Claude Code', 'robot_outlined'))
         text = self.text()
         # T619: one page, a section a use (新话题, 管家; 独立复核 was taken out, T937), one open at a time (CardKit has
         # room for one's options), the others a heading, 展开 and a grey line of what they hold; 更多 always. T946: no
@@ -734,7 +734,7 @@ class ButlerPanelTests(UnifiedCase):
         old = {'kind': panel_card.TOPIC_HARNESS, 'token': token, 'revision': 1, 'option': 'codex'}
         self.assertEqual(self.click(old, event_id='c1'), 1)
         self.assertEqual(self.settings().topic_defaults.harness, 'codex')
-        self.assertEqual(self.cards[-1]['header']['title']['content'], '配置')
+        self.assertEqual(self.cards[-1]['header']['title']['content'], '模型')
         record = json.loads(path.read_text())
         self.assertEqual((record['tab'], record['view']['open']), (panel_card.CONFIG, 'topic'))
         self.assertEqual([(value['tab'], button['type']) for button, value in walk(self.cards[-1], [])
@@ -742,16 +742,16 @@ class ButlerPanelTests(UnifiedCase):
         self.click({'kind': panel_card.START, 'token': token, 'revision': 1, 'tier': 'readonly', 'on': False},
                    event_id='c2')
         self.assertEqual(self.settings().topic_defaults.harness, 'codex')  # Retired: changes nothing more.
-        self.assertEqual(self.cards[-1]['header']['title']['content'], '配置')
+        self.assertEqual(self.cards[-1]['header']['title']['content'], '模型')
         write_json(path, {**json.loads(path.read_text()), 'tab': 'main'})  # Shown on 管家, before 配置.
         self.click({'kind': panel_card.COMPACT, 'token': token, 'revision': 1, 'option': '0'}, event_id='c3')
-        self.assertEqual(self.cards[-1]['header']['title']['content'], '配置')
+        self.assertEqual(self.cards[-1]['header']['title']['content'], '模型')
         self.assertEqual(json.loads(path.read_text())['view']['open'], 'butler')
         self.assertTrue(self.values(panel_card.COMPACT))
         write_json(path, {**json.loads(path.read_text()), 'tab': 'models'})  # Shown on 模型, before 配置.
         self.click({'kind': panel_card.TOPIC_HARNESS, 'token': token, 'revision': 1, 'option': 'codex'}, event_id='c4')
         self.assertEqual(self.settings().topic_defaults.harness, 'codex')
-        self.assertEqual(self.cards[-1]['header']['title']['content'], '配置')
+        self.assertEqual(self.cards[-1]['header']['title']['content'], '模型')
         self.assertEqual(json.loads(path.read_text())['tab'], panel_card.CONFIG)
         self.assertTrue(self.values(panel_card.TOPIC_HARNESS))
         # 展开 of a section no release has changes nothing.

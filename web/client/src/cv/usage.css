@@ -30,6 +30,8 @@
 /* ---------- 用量页 ---------- */
 .us-page{display:flex;flex-direction:column;flex:1;min-height:0}
 .us-col{max-width:880px;margin:0 auto;padding:16px 24px 48px}
+/* 设置右栏里的用量（T1001）：宽度、边距跟设置页的内容区走 */
+.cv .us-col.us-in{max-width:none;margin:0;padding:0 0 40px}
 .us-ranges{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:18px}
 .us-seg{display:inline-flex;border:1px solid var(--line2);border-radius:8px;padding:2px;gap:2px}
 .us-seg button{border:0;background:transparent;color:var(--t3);font:inherit;font-size:12.5px;padding:3px 12px;border-radius:6px;cursor:pointer}

@@ -9,8 +9,8 @@ the page logs in (a login request, the owner's approval pushed as Covey pushes i
     <python with Pillow> -B scripts/web_shots.py --out /absolute/shots --install   # the four README ones into docs/media/screenshots
 
 Every page (看板, 专项, 大厅, a topic) at a desktop and a phone size, dark and light: web-<page>-<size>-<theme>.png.
-More, asked by name (``--pages assist,tidy,memory,quota,rail,schedules,schedule_form,session,leadsession``; their demo data is pushed only then, so the README's four
-stay as they are): 设置's 辅助模型 with its 后台活最近一次 (``assist``, the section alone), the 看板's 整理专项 after a 整理 that
+More, asked by name (``--pages assist,proxy,tidy,memory,quota,rail,schedules,schedule_form,session,leadsession``; their demo data is pushed only then, so the README's four
+stay as they are): 设置's 模型 with 辅助模型 and its latest outcomes (``assist``) and 代答 logged out (``proxy``), the 看板's 整理专项 after a 整理 that
 failed (``tidy``), the one-page 记忆 (``memory``: 待审核 on top, 全局, three projects, a topic's rule; ``demo_memory``), 设置's
 账号与额度 (``quota``: a gateway pool with one account spent on its week, opened; a source that stopped reading; ``demo_quota``)
 and the 看板 with every part of its right rail (``rail``: the same 额度 and a Covey 定时回看; ``demo_rail``), and the 会话体检 opened on the 大厅's head (``session``) and on a project's 对话 (``leadsession``).
@@ -46,10 +46,10 @@ TITLES = {"claude": "Claude Code", "codex": "Codex"}  # The Harnesses the demo r
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 PAGES = {"board": "/", "project": f"/projects/{PID}", "hall": "/butler", "topic": "/topics/" + "7" * 32}
 README_PAGES = ("board", "project", "hall", "topic")  # The default: the README's.
-EXTRA = {"assist": "/settings/config", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
+EXTRA = {"assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
          "schedules": "/schedules", "schedule_form": "/schedules",
          "session": "/butler", "leadsession": f"/projects/{PID}/chat"}  # Shot only when named.
-FOCUS = {"assist": ".st-assist", "tidy": ".td-panel", "rail": ".br-del"}  # What of the page is shot (assist: that element alone; tidy, rail: scrolled to).
+FOCUS = {"tidy": ".td-panel", "rail": ".br-del"}  # What of the page is shot (scrolled to).
 # Done on the page before it is shot: 账号与额度 opens the gateway's pool (folded by default) to show its rows under the averages.
 PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }",
            # 周期任务's form: 新建 opened, a rule picked, so its preview and the hint under 要做的事 show.
@@ -61,24 +61,11 @@ PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fo
            "leadsession": "() => document.querySelector('[data-testid=session-chip]')?.click()"}
 # The samples (docs/ui.md 第 12 节) drawn over the built page in the browser: (sizes, CSS, script). A is the page itself.
 SAMPLE_CSS = {
-    "assist-B": ".cv .st-sample-b summary{display:flex;align-items:center;gap:6px;margin:14px 2px 6px;font-size:13px;font-weight:600;"
-                "color:var(--t2);cursor:pointer;list-style:none}.cv .st-sample-b summary em{font-style:normal;font-weight:400;"
-                "color:var(--fail)}",
-    "assist-C": ".cv .st-rec{border:0;background:none;display:flex;flex-direction:column;gap:8px;overflow:visible}"
-                ".cv .st-rec .st-rec-h{display:none}.cv .st-rec .st-rec-r{border:1px solid var(--line);border-radius:12px;"
-                "background:var(--s1)}.cv .st-rec .st-rec-r.bad{border-color:color-mix(in srgb,var(--fail) 45%,var(--line))}",
     "tidy-B": ".cv .td-sample-banner{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 14px;padding:10px 14px;"
               "border-radius:10px;background:color-mix(in srgb,var(--st-stopped) 14%,var(--s1));color:var(--st-stopped);"
               "font-size:13.5px;line-height:1.5}.cv .td-sample-banner span{flex:1 1 240px}",
 }
 SAMPLE_JS = {
-    "assist-B": """() => { const sec = document.querySelector('.st-assist'); const head = sec.querySelector('.st-h4');
-        const body = sec.querySelector('.st-rec'); const rows = body ? body.querySelectorAll('.st-rec-r:not(.st-rec-h)') : [];
-        const bad = body ? body.querySelectorAll('.st-rec-r.bad').length : 0;
-        const box = document.createElement('details'); box.className = 'st-sample-b';
-        const sum = document.createElement('summary');
-        sum.innerHTML = '后台活最近一次 · ' + rows.length + ' 项' + (bad ? ' <em>' + bad + ' 项没成</em>' : '') + ' ▸';
-        box.append(sum); if (body) box.append(body); head.replaceWith(box); }""",
     "tidy-B": """() => { const why = document.querySelector('.td-fail-w'); const panel = document.querySelector('.td-panel');
         const scroll = document.querySelector('.nb-scroll'); if (!why || !panel || !scroll) return;
         const bar = document.createElement('div'); bar.className = 'td-sample-banner';
@@ -87,7 +74,7 @@ SAMPLE_JS = {
         const ok = document.createElement('button'); ok.className = 'btn sm txt'; ok.textContent = '知道了';
         bar.append(words, go, ok); panel.style.display = 'none'; scroll.prepend(bar); scroll.scrollTop = 0; }""",
 }
-VARIANTS = {"assist": {"B": ("desktop", "phone"), "C": ("phone",)}, "tidy": {"B": ("desktop", "phone")}}
+VARIANTS = {"tidy": {"B": ("desktop", "phone")}}
 SIZES = {"desktop": dict(viewport={"width": 1440, "height": 900}, device_scale_factor=2),
          "phone": dict(viewport={"width": 390, "height": 844}, device_scale_factor=3, is_mobile=True, has_touch=True)}
 # The README's four: shot -> (its name in docs/media/screenshots, width in pixels).
@@ -232,7 +219,8 @@ def demo_assist(state, now):
     from covey.core import assist as records
     from covey.core import web_sync
     for feature, harness, model, code, ms, ago, manual in (
-            ("track", "claude", "haiku", "", 1400, 40, False), ("tidy", "codex", "gpt-6-astra", "authentication_error", 2100, 120, True),
+            ("track", "agy", "gemini-4-neon", "timeout", 40100, 40, False), ("tidy", "codex", "gpt-6-astra", "authentication_error", 2100, 120, True),
+            ("learn", "codex", "gpt-6-luna", "", 11200, 300, False),
             ("backfill", "codex", "gpt-6-astra", "", 7800, 180, False), ("look", "codex", "gpt-6-luna", "", 5200, 900, True),
             ("candidates", "codex", "gpt-6-luna", "timeout", 30000, 7200, False)):
         records.settle(state, feature=feature, harness=harness, model=model, code=code, ms=ms, manual=manual, now=now - ago)
@@ -242,12 +230,32 @@ def demo_assist(state, now):
     harness = {"key": "t_harness", "kind": cards.TOPIC_HARNESS, "label": "Harness", "current": "claude", "text": "Claude Code",
                "options": [{"value": "claude", "text": "Claude Code"}, {"value": "codex", "text": "Codex"}], "editable": True,
                "line": 1}
+    def pick(key, kind, label, current, text, options):
+        return {"key": key, "kind": kind, "label": label, "current": current, "text": text, "editable": True, "line": 1,
+                "options": [{"value": value, "text": words} for value, words in options]}
+    main = [pick("harness", cards.HARNESS, "Harness", "agy", "Antigravity", [("agy", "Antigravity"), ("codex", "Codex")]),
+            pick("model", cards.MODEL, "模型", "gemini-4-neon", "Gemini 4 Neon", [("gemini-4-neon", "Gemini 4 Neon")]),
+            pick("effort", cards.EFFORT, "思考预算", "xhigh", "xhigh", [("high", "high"), ("xhigh", "xhigh")]),
+            pick("compact", cards.COMPACT, "压缩阈值", "300000", "30 万", [("300000", "30 万"), ("0", "不压缩")])]
+    from covey.cards import proxy_panel as proxy_cards
+    proxy_rows = [pick("p_harness", proxy_cards.HARNESS, "Harness", "agy", "Antigravity", [("agy", "Antigravity")]),
+                  pick("p_model", proxy_cards.TIER_MODEL, "模型", "gemini-4-neon", "Gemini 4 Neon", [("gemini-4-neon", "Gemini 4 Neon")])]
+    contacts = [{"key": f"p2p:ou_demo{n}", "name": name, "kind": kind, "paused": n == 2, "from": ""}
+                for n, (name, kind) in enumerate((("演示同事甲", "私聊"), ("演示同事乙", "私聊"), ("演示项目群", "群里 @你")))]
+    import base64
+    from covey.core import qr
+    image = "data:image/png;base64," + base64.b64encode(qr.png(qr.matrix("https://example.com/demo-login"))).decode()
+    proxy = {"summary": "开着 · 白名单 3 个 · 暂停 1 个", "enabled": True, "group": "演示 代答", "login_ok": False, "login": "out",
+             "login_web": True, "qr": {"state": "waiting", "at": round(now), "until": round(now + 160), "image": image},
+             "problems": [], "rows": proxy_rows, "contacts": contacts}
     config = {"summary": "新话题 Claude Code · 管家 Opus 5.5", "topic": {"title": "新话题", "rows": [harness], "note": cards.TOPIC_NOTE},
+              "main": {"title": "管家和负责人", "on": True, "rows": main, "note": cards.ROLES_NOTE},
               "assist": {"title": cards.SECTIONS[cards.ASSIST_PART], "note": cards.ASSIST_NOTE,
                          "words": "现在：轻的判断用 Codex · gpt-6-luna，整理用 Codex · gpt-6-astra。",
                          "rows": web_settings.rows_of([row]), "recent": assist.recent(state)},
               "more": [], "more_note": "", "locked": ""}
-    settings = {"tabs": [{"key": "config", "label": "配置"}], "feishu": "", "ops": list(web_sync.KINDS), "config": config}
+    settings = {"tabs": [{"key": "config", "label": "模型"}, {"key": "proxy", "label": "代答"}], "feishu": "", "ops": list(web_sync.KINDS),
+                "config": config, "proxy": proxy}
     tidy = {"proposals": [], "running": None, "updated_at": now,
             "last_run": {"run": "demo-run", "state": "failed", "why": "Codex 登录失效或没有权限", "why_code": "authentication_error",
                          "via": "codex", "model": "gpt-6-astra", "retry": False, "origin": "web", "at": now - 120,
@@ -423,12 +431,9 @@ def shoot(base, cookie, out, browser, pages, variants=False):
                         tag = f"-{look}" if name in EXTRA else ""
                         path = out / f"web-{name}{tag}-{size}-{theme}.png"
                         focus = page.locator(FOCUS[name]).first if name in FOCUS else None
-                        if name == "assist" and focus is not None and focus.count():
-                            focus.screenshot(path=str(path))
-                        else:
-                            if focus is not None and focus.count() and focus.is_visible():
-                                focus.scroll_into_view_if_needed()
-                            page.screenshot(path=str(path))
+                        if focus is not None and focus.count() and focus.is_visible():
+                            focus.scroll_into_view_if_needed()
+                        page.screenshot(path=str(path))
                         print(path)
                 context.close()
         chromium.close()

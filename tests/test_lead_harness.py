@@ -366,7 +366,7 @@ class CardSwitchTest(UpCase):
         # The butler's model stays on the 设置 card.
         with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT):
             refused = ops.run({"kind": "switch", "op_id": "op-w4", "topic_key": butler.butler_topic_id(CHAT), "payload": config})
-        self.assertEqual(refused, ("failed", "管家的配置在设置的「配置」里改"))
+        self.assertEqual(refused, ("failed", "管家的配置在设置的「模型」里改"))
 
     def test_a_failed_lead_turns_other_model_is_the_pages_switch(self):
         record = {"topic_id": self.lead, "chat_id": CHAT, "status": "failed", "execution_status": "failed",

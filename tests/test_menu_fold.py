@@ -21,7 +21,7 @@ from covey.core.state import read_json, write_json
 
 # Each item: its title on the card unfolded, the menu word its folded line names.
 ITEMS = {'weekly_usage': ('本周用量', '用量'), 'proxy_settings': ('代答', '代答'),
-         MENU_KEY: ('配置', '设置')}  # 设置 opens on its first tab, 配置 (T619; 新话题 since T546).
+         MENU_KEY: ('模型', '设置')}  # 设置 opens on its first tab, 配置 (T619; 新话题 since T546).
 
 
 def tab_values(card):
@@ -96,7 +96,7 @@ class MenuFoldTests(ProxyCase):
                 self.assertEqual((card_id, sequence, folded['header']['title']['content']), (cid, 1, title))
                 lines = folded['body']['elements']
                 self.assertEqual(lines[-1]['content'], f"<font color='grey'>已收起 · 再点"
-                                 f"{'「配置」或' if key == MENU_KEY else ''}菜单「{word}」展开</font>")
+                                 f"{'「模型」或' if key == MENU_KEY else ''}菜单「{word}」展开</font>")
                 self.assertEqual(len(lines), 2 if key == MENU_KEY else 1)  # 设置: the tab row above the line.
                 self.assertEqual(self.click(key, f'{key}-3'), (key, 'unfold'))
                 card_id, whole, sequence = self.puts[-1]
@@ -231,7 +231,7 @@ class MenuFoldTests(ProxyCase):
         path = self.app.settings_hub.path(self.ctx, main['token'])
         self.assertEqual(self.press(main, 'ev-t1', 'om_1'), 'settings_fold')
         card_id, folded, sequence = self.puts[-1]
-        self.assertEqual((card_id, sequence, folded['header']['title']['content']), ('cid1', 1, '配置'))
+        self.assertEqual((card_id, sequence, folded['header']['title']['content']), ('cid1', 1, '模型'))
         self.assertEqual([v['tab'] for v in tab_values(folded)],
                          ['config', 'repos', 'doctor'])  # 诊断: always (能做什么 is under it, T898); 群聊 is gone (T987).
         self.assertEqual(len(folded['body']['elements']), 2)  # The tab row and the line, none of the panel.

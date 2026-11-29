@@ -443,9 +443,11 @@ class MoreFoldTest(unittest.TestCase):
 
 class WebSettingsLayoutTest(unittest.TestCase):
     """U16: the web page's 设置 is the A look the owner chose (T970): its categories down the left with the search box above them,
-    one width; each section's title outside its card and a setting a row in it (name, line, when it takes effect on the left, its
-    control on the right; one frame, none in another); 新话题, 管家和负责人, 辅助模型 and 代答's model a button each that opens their
-    linked choices; no tab has 去飞书改 (read off the page's source, as the page's own tests do)."""
+    one width; a setting a row in a card (its name on the left, its control on the right; one frame, none in another); T1001: 「模型」
+    (once 配置) is one card, a row a role (新话题, 子 Agent only while Claude Code is used, 管家和负责人 with 压缩阈值 in its popover,
+    代答, 辅助模型 with its latest outcome always open under it), a button each that opens their linked choices; no line of words
+    under a row (its words are the name's tooltip); 代答 has its switch, its login and the whitelist with an e-mail box on top; no tab
+    has 去飞书改 (read off the page's source, as the page's own tests do)."""
 
     def setUp(self):
         cv = REPO / "web" / "client" / "src" / "cv"
@@ -460,35 +462,46 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertNotIn(".st-in.wide", self.css)
         self.assertRegex(self.css, r"\.cv \.st-in\.st-a\{max-width:\d+px;display:grid;grid-template-columns:200px")
 
-    def test_subagents_sit_with_who_uses_which_model(self):
-        """子 Agent is which model a Claude Code turn's subagents run on, nothing of the background calls': it sits in 用哪个模型
-        under 新话题 and above 管家和负责人 (压缩阈值 after them, it is the butler's), and 后台活 is 辅助模型 alone with its latest
-        outcome right under it (2026-11-29: the owner found 子 Agent odd between 辅助模型 and that line)."""
+    def test_one_card_a_role_a_row(self):
+        """T1001: no 用哪个模型 / 后台活 sections; 子 Agent right under 新话题 (it is which model a Claude Code turn's subagents run
+        on), then 管家和负责人, 代答 and 辅助模型, whose latest outcome is open right under it (no 看明细)."""
         config = self.tsx[self.tsx.index("const ConfigTab"):self.tsx.index("const MainTab")]
-        models, rest = config.split('<h3 className="st-h">后台活</h3>')
-        self.assertLess(models.index("默认的模型`"), models.index("{p.more.map("))
-        self.assertLess(models.index("{p.more.map("), models.index("<RolesItems "))
-        self.assertNotIn("p.more", rest)
-        self.assertLess(rest.index("<ModelPicker title="), rest.index("<RecentSummary "))
+        for gone in ('<h3 className="st-h">用哪个模型</h3>', '<h3 className="st-h">后台活</h3>', "RecentSummary", "看明细"):
+            self.assertNotIn(gone, self.tsx)
+        order = ["默认的模型`", "{p.more.map(", "<RolesItems ", 'title="代答话题的模型"', "<ModelPicker title={`${p.assist.title}`}",
+                 "<RecentRuns "]
+        at = [config.index(part) for part in order]
+        self.assertEqual(at, sorted(at))
         roles = self.tsx[self.tsx.index("const RolesItems"):self.tsx.index("const assistNow")]
-        self.assertLess(roles.index("lead.rows.length"), roles.index("'compact'"))
+        self.assertIn("isModelRow(r) || r.key === 'compact'", roles)  # 压缩阈值 in the popover, 压缩 30 万 on the button.
+        self.assertIn("`压缩 ${compact.text}`", self.tsx)
 
     def test_cards_with_a_row_a_setting_and_model_buttons(self):
-        for title in ("用哪个模型", "后台活", "白名单"):
-            self.assertIn(f'<h3 className="st-h">{title}</h3>', self.tsx)
+        self.assertIn('<h3 className="st-h">白名单</h3>', self.tsx)
         self.assertNotIn("后台和子任务", self.tsx)
         self.assertIn("<RolesItems main={p.main} lead={p.lead} ops={ops} />", self.tsx)
-        self.assertEqual(self.tsx.count("<ModelPicker title="), 6)  # 新话题, 管家和负责人, 负责人 (an older Covey's), 辅助模型, 代答, a search hit
+        self.assertEqual(self.tsx.count("<ModelPicker title="), 6)  # 新话题, 管家和负责人, 负责人 (an older Covey's), 代答, 辅助模型, a search hit
         self.assertRegex(self.css, r"\.cv \.st-a \.st-list\.st-card\{border:1px solid var\(--line2\);border-radius:12px")
         self.assertRegex(self.css, r"\.cv \.st-item\{display:flex")
         self.assertNotIn(".st-gr.cfg>.st-cell{display:grid", self.css.split("/* A 版")[1])  # No cells framed in the card.
         self.assertNotIn("去飞书改", self.tsx.replace("「去飞书改」已下线", ""))
         self.assertNotIn("FeishuBtn", self.tsx)
 
+    def test_proxy_switch_login_and_add_by_email(self):
+        proxy = self.tsx[self.tsx.index("const ProxyTab"):self.tsx.index("/* ---------- 搜索")]
+        self.assertIn('<Item label="代答" desc={proxyLine(p)}><ProxyToggle enabled={p.enabled} ops={ops} /></Item>', proxy)
+        self.assertIn('<Item label="登录"', proxy)
+        self.assertIn("<ContactAdd ops={ops} />", proxy)
+        self.assertNotIn("<ModelPicker", proxy)  # Its model is a row of 模型.
+        self.assertNotIn("代答卡上做", self.tsx)
+        self.assertIn('role="switch"', self.tsx)
+        self.assertIn("op: 'add', email", self.tsx)
+
 
 class WebSettingsSearchTest(unittest.TestCase):
     """U20: the web page's 设置 has a search box above its categories that lists the settings found across them, each section as
-    it is drawn, the categories counting what they hold; under each setting a grey line says when a change takes effect."""
+    it is drawn, the categories counting what they hold. T1001: when a change takes effect is said once, in the receipt of the save
+    and at the foot of a model button's popover, and in the name's tooltip of a row of its own; no grey line under each row."""
 
     def setUp(self):
         cv = REPO / "web" / "client" / "src" / "cv"
@@ -501,12 +514,14 @@ class WebSettingsSearchTest(unittest.TestCase):
         self.assertIn('<span className="st-tabn">{counts[t.key]}</span>', self.tsx)
         self.assertRegex(self.css, r"\.cv \.st-side\{position:sticky")
 
-    def test_when_line_under_each_setting(self):
+    def test_when_said_once_not_under_each_row(self):
         for line in ("const topicEff: string = whenLine(topicModel);", "const mainEff: string = whenLine(mainModel);",
-                     "const when: string = whenLine(p.rows);", "<Eff text={sameWhen(p.items)} />"):
+                     "const proxyEff: string = whenLine(proxyRows);", "<Eff text={eff ?? ''} />"):
             self.assertIn(line, self.tsx)
-        self.assertIn('{eff ? <div className="st-item-e"><Clock aria-hidden="true" />{eff}</div> : null}', self.tsx)
-        self.assertIn("<Item label={row.label} desc={desc} eff={row.when}>", self.tsx)
+        self.assertNotIn("st-item-e", self.tsx)
+        self.assertNotIn(".st-item-e", self.css)
+        self.assertNotIn("eff={", self.tsx[self.tsx.index("const Item:"):self.tsx.index("/** 一行一个下拉")])
+        self.assertIn("row.when ? `生效：${row.when}` : ''", self.tsx)
         self.assertIn('title={row.when ? `生效：${row.when}` : undefined}', self.tsx)
 
 
@@ -535,7 +550,7 @@ class IconsTest(unittest.TestCase):
 
 
 class MemoryPathsTest(unittest.TestCase):
-    """U18: 记忆 is not in the sidebar's main navigation but a category of 设置, under 配置 (/settings/memory), drawn on the right
+    """U18: 记忆 is not in the sidebar's main navigation but a category of 设置, under 模型 (once 配置; /settings/memory), drawn on the right
     with no page head of its own; it has two parts, 规矩与资料 and 路径与设备 (the home, the devices, the paths; the devices one
     line when there is no other machine), its search and ⌘K find the paths too, its 待审核 count shows on its category and on 设置
     in the sidebar and the phone's tab bar, 设置 has no 常用路径 or 设备 tab any more, and every old address (/memory…,
@@ -553,7 +568,7 @@ class MemoryPathsTest(unittest.TestCase):
         self.assertIn("{ key: 'memory', label: '规矩与资料', to: MEMORY_TO }", logic)
         self.assertIn("{ key: 'paths', label: '路径与设备', to: PATHS_TO }", logic)
         tsx = self.read("Settings.tsx")
-        self.assertIn("[...covTabs.slice(0, 1), MEMORY_TAB, ...covTabs.slice(1)]", tsx)  # Right under 配置.
+        self.assertIn("[...covTabs.slice(0, 1), MEMORY_TAB, ...covTabs.slice(1)]", tsx)  # Right under 模型.
         self.assertIn("mem.mode === 'v43' || mem.mode === 'v37' || hasPaths(snap?.data)", tsx)
         self.assertIn("<MemoryPane sub={sub} />", tsx)
         self.assertIn('data-testid="settings-memory-pending"', tsx)

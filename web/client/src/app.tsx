@@ -10,7 +10,7 @@ import ProjectsPage from './cv/ProjectsPage';
 import SettingsPage from './cv/Settings';
 import SearchPage from './cv/Search';
 import TopicPage from './cv/TopicPage';
-import UsagePage from './cv/UsagePage';
+import UsageMoved from './cv/UsagePage';
 import MemoryMoved from './cv/MemoryCenter';
 import SchedulesPage from './cv/SchedulesPage';
 import NotFound from './pages/NotFound/NotFound';
@@ -33,7 +33,7 @@ const RoutesComponent = () => {
         <Route path="memory" element={<MemoryMoved />} />
         <Route path="memory/:tab" element={<MemoryMoved />} />
         <Route path="search" element={<SearchPage />} />
-        <Route path="usage" element={<UsagePage />} />
+        <Route path="usage" element={<UsageMoved />} />
         <Route path="schedules" element={<SchedulesPage />} />
       </Route>
       <Route path="*" element={<NotFound />} />

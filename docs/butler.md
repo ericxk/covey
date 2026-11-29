@@ -1,6 +1,6 @@
 # 管家
 
-管家是私聊里一个常驻的会话（部署没有设 `COVEY_BUTLER=0` 时都有），没选 Harness 时跑在 Claude Code 上，这台机器没启用 Claude Code 时依次跑在启用了的 Codex、Antigravity 上（再没有时用 DeepSeek Harness）；也可以在设置卡「配置」页的“管家”一段换。主人在私聊**顶层**发的消息都交给它：能直接答的自己答，要干活的开话题或转给已有话题，主人说“T12 选 A”时替主人答选择题。用户视角见[使用指南 · 管家](usage.md#管家)，部署开关见[配置](configuration.md)。
+管家是私聊里一个常驻的会话（部署没有设 `COVEY_BUTLER=0` 时都有），没选 Harness 时跑在 Claude Code 上，这台机器没启用 Claude Code 时依次跑在启用了的 Codex、Antigravity 上（再没有时用 DeepSeek Harness）；也可以在设置卡「模型」页的“管家”一段换。主人在私聊**顶层**发的消息都交给它：能直接答的自己答，要干活的开话题或转给已有话题，主人说“T12 选 A”时替主人答选择题。用户视角见[使用指南 · 管家](usage.md#管家)，部署开关见[配置](configuration.md)。
 
 管家交给负责人跟进的长期的事见[专项](projects.md)，网页上的工作台见[网页工作台](web.md)。这篇讲管家是什么、由哪几块组成、一轮怎么走；放置表的每一格、工具通道的协议、各功能的记录和刷新方式等改代码时才查的细节在[管家的实现细节](butler-internals.md)，标题和这里一一对应。
 
@@ -15,13 +15,13 @@
 
 ## 开不开管家
 
-`core/butler.py` 的 `enabled` 是唯一的判断，各处都问它，只看部署开关：`COVEY_BUTLER=0` 时没有管家（后台线程不起，菜单键不认，设置卡「配置」页没有管家一段），其他值（含不设）都有。改它要重新注册服务，见[配置 · 管家](configuration.md#管家)。
+`core/butler.py` 的 `enabled` 是唯一的判断，各处都问它，只看部署开关：`COVEY_BUTLER=0` 时没有管家（后台线程不起，菜单键不认，设置卡「模型」页没有管家一段），其他值（含不设）都有。改它要重新注册服务，见[配置 · 管家](configuration.md#管家)。
 
-以前主人能在设置卡「配置」页“管家”一段的“私聊顶层的消息”一行改成“每条直接开一个话题”（纯话题模式，`main-thread.json` 的 `mode`），已下线（[legacy.md](legacy.md)）：文件里的 `mode`、`enabled` 不再读，保存设置时原样留着给旧版本；以前选了纯话题的部署升级后顶层消息交给管家，要纯话题就设 `COVEY_BUTLER=0`。旧卡上的这一行、它的“确定改”和更早的开关按钮点了只回一句已下线，不改设置；网页旧页面改这一行同样被拒。
+以前主人能在设置卡「模型」页“管家”一段的“私聊顶层的消息”一行改成“每条直接开一个话题”（纯话题模式，`main-thread.json` 的 `mode`），已下线（[legacy.md](legacy.md)）：文件里的 `mode`、`enabled` 不再读，保存设置时原样留着给旧版本；以前选了纯话题的部署升级后顶层消息交给管家，要纯话题就设 `COVEY_BUTLER=0`。旧卡上的这一行、它的“确定改”和更早的开关按钮点了只回一句已下线，不改设置；网页旧页面改这一行同样被拒。
 
 **没有管家时**（`COVEY_BUTLER=0`）：顶层每条消息开一个话题；引用管家以前的卡当作新消息开话题（`core/topics.py` 的 `context_for_topic`），引用“交给一个话题”的管家卡照旧进那个话题；管家的会话和记录留着（按 `BUTLER_OFF` 读）；管家开过的话题不再回带、不再放顶层问题卡副本。群聊里没有管家。
 
-管家的 Harness 是设置里的 `harness`，只能选能接 Bridge 工具的（`core/harness.py` 的 `bridge_tools`：Claude Code、本机上的 Codex、Antigravity 和 DeepSeek Harness；扩展里的 Harness 看它自己声明没有；见[换 Harness](#换-harness)）。没选（空）时跟着启用了的走（`app/butler_harness.py`）：启用了 Claude Code 就用它，和以前一样；没启用时用启用了的、能接工具的第一个：先 Codex、再 Antigravity，然后才轮到 DeepSeek Harness（`FALLBACKS`）。设置卡和网页设置页上画的是它现在用的那个，不写进文件，以后装上 Claude Code 就回到 Claude Code。没选 Harness 时记下的模型和预算是 Claude Code 的（设置卡把 Claude Code 存成空），换到别的 Harness 上时用它自己的默认模型（`model_of`）；在设置卡上给 Codex 或 Antigravity 选模型时，Harness 一起记下。选了的 Harness 没启用或接不了工具时不替换：私聊消息照旧开话题，Bridge 启动日志写一行 `main thread is on but its Harness <名字> is not enabled or cannot take the Bridge tools`；没选、也没有一个启用了的能接工具时写 `main thread is on but no enabled Harness can take the Bridge tools (Claude Code, Codex, Antigravity or DeepSeek Harness)`。新部署私聊里的[欢迎卡](usage.md#第一次使用)（`app/welcome.py` 的 `butler_state`）也当面说：没有管家时写为什么（管家用的 Harness 没启用或接不了工具；`COVEY_BUTLER=0`；或它刚才没起来）和怎么补（装好并登录 Claude Code、Codex 或 Antigravity 中的一个再运行一次 `./install`，选过别的 Harness 的在设置卡「配置」页的“管家”一段换成启用了的），并说明每条消息会开一个话题、先出启动卡；有管家时说明你的话下面出现表情就是收到了，有东西要给你看时才发卡（一轮跑过 90 秒才发任务卡，见[提问不开串](#提问不开串)）。
+管家的 Harness 是设置里的 `harness`，只能选能接 Bridge 工具的（`core/harness.py` 的 `bridge_tools`：Claude Code、本机上的 Codex、Antigravity 和 DeepSeek Harness；扩展里的 Harness 看它自己声明没有；见[换 Harness](#换-harness)）。没选（空）时跟着启用了的走（`app/butler_harness.py`）：启用了 Claude Code 就用它，和以前一样；没启用时用启用了的、能接工具的第一个：先 Codex、再 Antigravity，然后才轮到 DeepSeek Harness（`FALLBACKS`）。设置卡和网页设置页上画的是它现在用的那个，不写进文件，以后装上 Claude Code 就回到 Claude Code。没选 Harness 时记下的模型和预算是 Claude Code 的（设置卡把 Claude Code 存成空），换到别的 Harness 上时用它自己的默认模型（`model_of`）；在设置卡上给 Codex 或 Antigravity 选模型时，Harness 一起记下。选了的 Harness 没启用或接不了工具时不替换：私聊消息照旧开话题，Bridge 启动日志写一行 `main thread is on but its Harness <名字> is not enabled or cannot take the Bridge tools`；没选、也没有一个启用了的能接工具时写 `main thread is on but no enabled Harness can take the Bridge tools (Claude Code, Codex, Antigravity or DeepSeek Harness)`。新部署私聊里的[欢迎卡](usage.md#第一次使用)（`app/welcome.py` 的 `butler_state`）也当面说：没有管家时写为什么（管家用的 Harness 没启用或接不了工具；`COVEY_BUTLER=0`；或它刚才没起来）和怎么补（装好并登录 Claude Code、Codex 或 Antigravity 中的一个再运行一次 `./install`，选过别的 Harness 的在设置卡「模型」页的“管家”一段换成启用了的），并说明每条消息会开一个话题、先出启动卡；有管家时说明你的话下面出现表情就是收到了，有东西要给你看时才发卡（一轮跑过 90 秒才发任务卡，见[提问不开串](#提问不开串)）。
 
 ## 和话题的不同
 
@@ -366,19 +366,19 @@ Harness 自己的记忆在代答话题里不读不写，开没开这个开关都
 
 ### 换 Harness
 
-管家的 Harness 和开新话题一样在设置卡上选（「配置」页“管家”一段的第一行），供应商、模型、思考预算跟着它走；换了 Harness，模型换成它列出的第一个，思考预算保留原来那一档（新模型没有这一档时换成它的次高档，没有次高档时换成不带编排的最高一档）。
+管家的 Harness 和开新话题一样在设置卡上选（「模型」页“管家”一段的第一行），供应商、模型、思考预算跟着它走；换了 Harness，模型换成它列出的第一个，思考预算保留原来那一档（新模型没有这一档时换成它的次高档，没有次高档时换成不带编排的最高一档）。
 
 - **什么时候生效**：管家手上没有在跑的一轮时（`app/butler.py` 的 `write_topic`，和换工作区一样）：`topic.json` 的 `harness_id` 换成新的，`binding_revision` 加一，新 Harness 的会话指针清掉（以前在它上面的会话落后于之后的对话）。有一轮在跑时新消息照旧进旧 Harness 的这一轮。新会话的第一轮带最近的对话（和换工作区一样），不做交接摘要。多路并行的各路也跟着换，各自等空闲。
 - **工具**：MCP 服务还是 `bin/covey_butler_mcp.py`，`mcp_config` 由各后端自己接：Claude Code 是 `--mcp-config`，Codex 是线程配置的 `mcp_servers.bridge.*`，Antigravity 是这一轮私有主目录里的 `mcp_config.json`（[harnesses.md](harnesses.md#antigravity)）。规则和快照在每轮消息的正文里，和 Harness 无关。工具名 Claude Code、Codex 里是 `mcp__bridge__<工具名>`，Antigravity 里是 `mcp_bridge_<工具名>`，规则里两种都写。
 - **压缩和快照**：Claude Code 和 Antigravity 由 Bridge 压缩（capability `compaction`；Antigravity 用 agy 自己的 `/compact`，见 [harnesses.md](harnesses.md#antigravity)）。Codex 自己压缩，Bridge 看不到，所以每一轮都给完整快照，不只给变了的行。
-- **专项负责人**：和管家用同一套 Harness、模型和预算（设置卡和网页设置页「配置」里的“管家和负责人”一段，[专项 · 负责人用哪个 Harness](projects.md#负责人用哪个-harness)）：新建时照管家的，管家开专项时你点名了的用点名的（`app/lead_harness.py` 的 `binding`；管家还没在这个私聊跑过一轮时，照它现在会用的，`app/butler_harness.py` 的 `unwritten_topic`）；之后管家的配置一改，已有的负责人也跟着换（`follow`），专项卡上「换配置」单独换过的，留到下次改这一段再跟上。负责人在哪个 Harness 上都只读（[专项 · 负责人只读](projects.md#负责人只读)）。
-- **后台活跟着管家换**：同时做几件事的分流、整理专项、记忆自己长都经[辅助模型](configuration.md#辅助模型)（`app/assist.py`）：默认“自动（跟随管家）”，管家换到 Codex，它们也跟到 Codex（连同模型、思考预算和供应商，几样后台活用同一套）；设置卡「配置」的「辅助模型」一节可以点名某一个 Harness 再选模型和思考预算（只用它，用不了就说明原因、不换别家）或选“不用模型”。管家关着时这一项照样在、照样生效。子 Agent 一项只对 Claude Code 生效。
+- **专项负责人**：和管家用同一套 Harness、模型和预算（设置卡和网页设置页「模型」里的“管家和负责人”一段，[专项 · 负责人用哪个 Harness](projects.md#负责人用哪个-harness)）：新建时照管家的，管家开专项时你点名了的用点名的（`app/lead_harness.py` 的 `binding`；管家还没在这个私聊跑过一轮时，照它现在会用的，`app/butler_harness.py` 的 `unwritten_topic`）；之后管家的配置一改，已有的负责人也跟着换（`follow`），专项卡上「换配置」单独换过的，留到下次改这一段再跟上。负责人在哪个 Harness 上都只读（[专项 · 负责人只读](projects.md#负责人只读)）。
+- **后台活跟着管家换**：同时做几件事的分流、整理专项、记忆自己长都经[辅助模型](configuration.md#辅助模型)（`app/assist.py`）：默认“自动（跟随管家）”，管家换到 Codex，它们也跟到 Codex（连同模型、思考预算和供应商，几样后台活用同一套）；设置卡「模型」的「辅助模型」一节可以点名某一个 Harness 再选模型和思考预算（只用它，用不了就说明原因、不换别家）或选“不用模型”。管家关着时这一项照样在、照样生效。子 Agent 一项只对 Claude Code 生效。
 - **新装没有 Claude Code 时**：`./install` 第 3 步 Claude Code 没调通、Codex 或 Antigravity 调通了时，在服务第一次启动前把 `harness` 写成调通的第一个（先 Codex 后 Antigravity；`core/butler_settings.py` 的 `preset_harness`，只写这一项）；专项、整理专项照常开。之后装好 Claude Code 也不自动换回，在这一段换；见[安装 · 没有 Claude Code 时](install.md#没有-claude-code-时)。
 - **回退旧版本**：旧版本不读 `harness`，管家回到 Claude Code，但模型还是新 Harness 的模型 id；回退前先在设置卡上把 Harness 换回 Claude Code。
 
 ### 设置卡
 
-管家的设置是设置卡（`app/settings_hub.py`，菜单键 `bridge_settings`）的第一个标签「配置」，标签行见 `cards/settings_hub.py` 的 `LABELS`：配置 · 仓库（· 记忆）（· 设备）· 诊断（下半是“能做什么”）。菜单打开时停在配置；管家的工具 `settings_panel` 和菜单键 `main_thread_settings` 打开时展开管家一段。画卡和点击在 `app/butler_panel.py`、`cards/butler_panel.py`。代答的模型仍在菜单里单独的代答卡上。
+管家的设置是设置卡（`app/settings_hub.py`，菜单键 `bridge_settings`）的第一个标签「模型」，标签行见 `cards/settings_hub.py` 的 `LABELS`：配置 · 仓库（· 记忆）（· 设备）· 诊断（下半是“能做什么”）。菜单打开时停在配置；管家的工具 `settings_panel` 和菜单键 `main_thread_settings` 打开时展开管家一段。画卡和点击在 `app/butler_panel.py`、`cards/butler_panel.py`。代答的模型仍在菜单里单独的代答卡上。
 
 | 页 | 内容 |
 | --- | --- |

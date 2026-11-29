@@ -1159,6 +1159,13 @@ export interface SettingsProxyPage {
   enabled: boolean;
   group: string;
   login_ok: boolean;
+  /** T1001：ok 已登录；out 发送工具上次查到已退出；unknown 代答关着或还没查过（旧版 Covey 没有，只看 login_ok） */
+  login?: 'ok' | 'out' | 'unknown';
+  /** T1001：网页上能自己扫码登录（发送器支持把二维码交给网页）；没有就去飞书代答卡扫 */
+  login_web?: boolean;
+  /** T1001：网页发起的扫码登录（一小时内的那次）：starting 正在起；waiting 等扫码（image 是二维码的 PNG data URL，until 到点失效）；
+   * ok 登上了；failed 没成（words 写原因） */
+  qr?: { state: 'starting' | 'waiting' | 'ok' | 'failed'; at: number; until?: number; image?: string; words?: string };
   problems: string[];
   rows: SettingsRow[];
   contacts: SettingsProxyContact[];
@@ -1356,8 +1363,8 @@ export const SETTINGS_WHATS = [
   'device_add', 'device_set', 'device_remove', 'device_check',
 ] as const;
 export type SettingsWhat = (typeof SETTINGS_WHATS)[number];
-/** v15：proxy 的 op */
-export const PROXY_OPS = ['enable', 'disable', 'row', 'pause', 'resume', 'remove'] as const;
+/** v15：proxy 的 op；add（T1001）：按邮箱加白名单；login（T1001）：在网页上扫码登录 */
+export const PROXY_OPS = ['enable', 'disable', 'add', 'login', 'row', 'pause', 'resume', 'remove'] as const;
 /** 同步条目 type=settings 的 key；settings 是设置快照，usage 是本周用量（v15），tidy 是整理专项的建议（v16），asks 是要你处理（v34），
  * memory 是主记忆（v37），upgrade 是版本与更新（v39），quota 是账号与额度（v42） */
 export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules'] as const;

@@ -594,7 +594,8 @@ class WebSettings:
                     devices.config_path()],  # The devices a path may be added on.
             NODES: [nodes.nodes_dir(state) / "registry.json", joins_path(state), *self.node_files(state),
                     devices.config_path(), checks_path(state), *self.device_files(state)],
-            PROXY_TAB: [proxy_records.proxy_dir(state) / "settings.json", proxy_records.proxy_dir(state) / "contacts"],
+            PROXY_TAB: [proxy_records.proxy_dir(state) / "settings.json", proxy_records.proxy_dir(state) / "contacts",
+                        proxy_records.proxy_dir(state) / "web-login.json"],  # The page's QR login (T1001).
         }
 
     def node_files(self, state) -> list:

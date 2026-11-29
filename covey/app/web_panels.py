@@ -470,6 +470,10 @@ def proxy_tab(ctx, panel, row, limit) -> dict:
     paused = sum(1 for c in contacts if c.get("paused"))
     return {"summary": " · ".join(["开着" if enabled else "关着", f"白名单 {len(contacts)} 个"] + ([f"暂停 {paused} 个"] if paused else [])),
             "enabled": enabled, "group": settings.get("group_name") or "", "login_ok": bool(enabled and seen and seen[0]),
+            # T1001: ok, out (the sender's last +status said logged out) or unknown (off, or not checked yet).
+            "login": "unknown" if not (enabled and seen) else "ok" if seen[0] else "out",
+            # T1001: the page may start the QR login itself (a sender whose login takes on_qr), and how that login stands.
+            "login_web": bool(getattr(proxy.web_login, "WEB_QR", False)), **web_login_state(ctx.state_dir),
             "problems": problems,
             # Every model row is the page's to change, through the card's ``pick`` (``proxy_change``), not the 设置 rows' EDITABLE.
             "rows": [{**row(each), "editable": True, "when": PROXY_WHEN}
@@ -478,8 +482,49 @@ def proxy_tab(ctx, panel, row, limit) -> dict:
                           "from": groups.get(records.source_of(c) or "", "")} for c in contacts]}
 
 
+def web_login_state(state_dir, now=None) -> dict:
+    """``{"qr": {state, at, until?, image?, words?}}`` of the page's QR login (app/proxy_commands.py cmd_web_login) for an hour after it
+    started, else {}; a QR past its ``until`` is said to have expired, its image left out."""
+    from covey.app.proxy_commands import WEB_LOGIN
+    from covey.core import proxy as records
+    now = time.time() if now is None else now
+    found = read_object(records.proxy_dir(state_dir) / WEB_LOGIN)
+    if not isinstance(found, dict) or not isinstance(found.get("at"), (int, float)) or now - found["at"] > 3600:
+        return {}
+    state = str(found.get("state") or "")
+    if state == "waiting" and now > float(found.get("until") or 0):
+        return {"qr": {"state": "failed", "at": found["at"], "words": "二维码过期了，再点一次扫码登录"}}
+    if state not in ("starting", "waiting", "ok", "failed"):
+        return {}
+    shown = {"state": state, "at": found["at"]}
+    shown.update({key: found[key] for key in ("until", "words") if found.get(key)})
+    if state == "waiting" and str(found.get("image") or "").startswith("data:image/png;base64,"):
+        shown["image"] = found["image"]
+    return {"qr": shown}
+
+
+def proxy_add(ctx, panel, email) -> str:
+    """添加 by e-mail (T1001): the one person the owner's contact search finds with exactly ``email`` (the 代答 card's lookup,
+    app/proxy_commands.py), into the whitelist."""
+    from covey.app.proxy_commands import EMAIL
+    proxy = panel.proxy
+    email = str(email or "").strip()
+    if not EMAIL.fullmatch(email) or len(email) > 200:
+        raise ValueError("邮箱格式不对")
+    settings = proxy.settings(ctx)
+    if not settings.get("user_profile"):
+        raise ValueError("部署没配好你的飞书身份（COVEY_PROXY_PROFILE），查不了联系人")
+    item, = proxy.commands.lookup(settings["user_profile"], [(email, [email])])
+    people = [c for c in item["candidates"] if c["kind"] == "p2p" and c.get("email", "").lower() == email.lower()]
+    if item["state"] == "error":
+        raise ValueError(f"没查成：{item.get('error') or '通讯录查询失败'}")
+    if len(people) != 1:
+        raise ValueError("没找到这个邮箱" if not people else "这个邮箱对上了不止一个人，请到飞书代答卡上按名字选")
+    return proxy.commands.add_contact(ctx, settings, people[0])
+
+
 def proxy_change(ctx, panel, payload) -> str:
-    """开启, 关闭, a model row, 暂停, 恢复, 移除: the card's own (app/proxy_panel.py, app/proxy_commands.py)."""
+    """开启, 关闭, 添加 (by e-mail), 扫码登录, a model row, 暂停, 恢复, 移除: the card's own (app/proxy_panel.py, app/proxy_commands.py)."""
     from covey.cards import proxy_panel as cards
     proxy = panel.proxy
     op = str(payload.get("op") or "")
@@ -492,6 +537,10 @@ def proxy_change(ctx, panel, payload) -> str:
             if not proxy.settings(ctx).get("enabled"):
                 return "代答已经是关闭的"
             return proxy.commands.cmd_disable(ctx, "", "", "")
+        if op == "add":
+            return proxy_add(ctx, panel, payload.get("email"))
+        if op == "login":
+            return proxy.commands.cmd_web_login(ctx)
         if op == "row":
             kind = payload.get("kind")
             if kind not in (cards.HARNESS, cards.PROVIDER, cards.TIER_MODEL, cards.TIER_BUDGET):

@@ -72,7 +72,7 @@ WORDS = {
     "out_of_range": "回答看不懂", "model_error": "模型返回了错误", "exit_nonzero": "进程出错退出了", "root_failed": "模型返回了错误",
     "error": "出错了", "low_confidence": "模型拿不准", "none": "设置里选了不用模型", "not_allowed": "设置里选的用不了",
     "no_backend": "没有能用的模型（Claude Code、Codex、Antigravity 都没启用）", "broken": "刚失败过，15 分钟内后台先不用它",
-    "cooling": "这项后台活刚被它的官方内容安全拦过，6 小时内不再送给它", "refusal_gate": "今天后台被官方内容安全拦了好几次，今天后台先不用它",
+    "cooling": "这一项刚被它的官方内容安全拦过，6 小时内不再送给它", "refusal_gate": "今天后台被官方内容安全拦了好几次，今天后台先不用它",
     "not_one_shot": "不能一问一答", "unusable": "现在用不了", "not_enabled": "这台机器上没启用",
 }
 
