@@ -321,6 +321,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 行上以前可能带 `confirm`（管家的“私聊顶层的消息”改成“每条直接开一个话题”前要问的那句话，v15）；这一行已下线，新版不再推，页面也不再问。
   - 部署有代答发送器时多一页 `proxy`（v15）：开关、网页登录（`login_ok`；另带 `login`：`ok`、`out` 发送工具上次查到已退出、`unknown` 关着或还没查过；`login_web` 能不能在网页上扫码；`qr` 网页发起的那次扫码登录：`starting`、`waiting`（`image` 是二维码 PNG 的 data URL，`until` 到点失效）、`ok`、`failed`（`words`））、发不出去的原因、模型的几行、白名单（名字、私聊或群 @我、暂停没有、来自哪个群）。名字会进网页应用的库。
   - `ops`（v34）：这个 Covey 收的网页操作（`core/web_sync.py` 的 `KINDS`，就是下面操作表里的那些）。网页只在列着某个操作时才画它的按钮（专项的「收尾」「停止」、记忆的「不对」、定时回看的「取消」）；旧 Covey 不推 `ops`，这些按钮就不画，不会点了才回“不认识的操作”。
+  - `home`（v52，不是设置卡的页签）：主目录块，只有元数据，AGENTS.md 全文在 `home_files` 条目。见[数据约定 v52](#数据约定-v52主目录块与主目录的文件)。
 - **`launch`**（v17）：`settings` 条目另带的启动卡选项，用启动卡同一套函数读（`app/web_launch.py` 的 `catalog`）。
   - `models[]` 按启动卡的菜单顺序（和启动卡一样不列 Claude Code 的“Default (recommended)”，`core/menu_choice.py` 的 `offered_models`），每个带 `key`、`harness`、`harness_title`、`provider`、`provider_title`、`label`、`budgets[]`（各档按名字，和设置卡一样没有“推荐”“模型原生默认”，`app/web_launch.py` 用 `plain_budgets`；`default_budget`、`start_budget`、`preselect.effort` 是其中说得出名字的一档，开始任务和换配置的检查仍认启动卡的整张表，是它的超集）、`default_budget`、`start_budget`（选到这个模型时卡上预选哪一档）、`bridge_tools`（v36：能不能当专项负责人，即它的 Harness 能接 Bridge 工具）、`work_modes` 和 `work_mode_texts`。
   - `workspaces[]`（最近用过的在前，设备上的带 `device` 和那台设备声明的 `harnesses`）、`run_modes[]`、`preselect`（现在开一张启动卡会预选的）。
@@ -337,6 +338,9 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **key `usage_detail`**（v51，`app/web_settings.py` 的 `usage_detail`）：用量页的用量明细。和 `usage.history` 同样的 90 天（`days`，同样的几项和 `first`），每天多两组：`t` 是按话题，每格 `[topics 的下标, 任务数, token]`；`m` 是按 Harness · 模型，每格 `[models 的下标, 任务数, token, 输入, 缓存命中]`，都按 token 从多到少。`topics` 每个话题 `key`（话题的 key）、`label`（T 号，没有是空串）、`title`（和各卡片一样的标题，最多 40 字）、`kind`（`topic`、`butler` 管家、`lead` 专项负责人、`proxy` 代答）、`project`（所在或负责的专项 id）；`models` 每种 `harness`、`harness_title`、`name`（`core/model_names.py` 的 `model_name`：去掉路由前缀和思考预算，空串是这个 Harness 自己的默认模型）；`projects` 是这些话题所在的专项（`id`、`title`）。三张表各按这 90 天的 token 从多到少。没有 `spans`：任意几天由网页自己加，话题按下标去重。
   - 单独一个请求推，只在全量对时推、两次至少隔 5 分钟（`app/web_sync.py` 的 `DETAIL_SECONDS`），内容没变不推：它最大（近 6 周的真实记录约 200 KB），又要读 90 天的全部任务记录，不跟设置每分钟一起推。比 v51 旧的网页拒收这个 key 时只记日志（第一次和每第十次），5 分钟后再试，不耽误别的条目。
   - 网页 `GET /api/usage/detail` 读它（只有用量页读，两分钟拉一次）；看板右栏的用量照旧读 `/api/usage`，不拉这份大的。
+- **key `home_files`**（v52，`app/web_settings.py` 的 `home_files`、`core/home_files.py` 的 `files`）：主目录的文件。AGENTS.md 全文和「自己的约定」、两份文件的快照、操作记录、本机仓库 AGENTS.md 的预览、上一次保存的结果，字段见[数据约定 v52](#数据约定-v52主目录块与主目录的文件)。不进设置快照：读整份文件、算哈希只在这个条目自己的线程里做，拖不住设置块。
+  - 单独一个请求推：它读的东西变了才建（主目录的几个文件 10 秒取一次戳、`home-files/log.jsonl`、预览、上一次的结果，`app/web_settings.py` 的 `home_files_stamps`），内容哈希变了才推，在推的线程另起的一个线程里建和推（`app/web_sync.py` 的 `home_files_due`）；`home_file_save`、`home_file_restore`、`repo_rules_peek` 回执之前也推一次。比 v52 旧的网页拒收这个 key 时只记日志（第一次和每第十次），变了或全量对时再试。
+  - 网页 `GET /api/home-files` 读它（工作空间页打开时才取）。
 - **key `memory`**（v37，旧版本：现行的「记忆」页读 `memory:*` 键，见[数据约定 v45](#数据约定-v45记忆一页式)；这个 key 只给旧网页，`app/web_memory.py` 的 `view`）：旧版网页设置里的「记忆」读它。`COVEY_MEMORY` 开着才有内容，关着推 `{on: false}`（页面收起这一页）。
   - `knowledge`、`learn`：知识条目、候选开没开；`limits`：一条的字数（`text`）、一组最多几条（`group`）、常驻最多几条（`pinned`）、全局和工作区的字数上限（`global`、`workspace`）；`kinds`：知识条目的种类（`value`、`text`）；`default`、`workspaces`：默认工作区和全部工作区的名字（新建时选）。
   - `groups`：全局一组在前，再是有条目的工作区，按名字。每组 `scope`（global、workspace）、`workspace`、`title`、`used`、`limit`、`left`（下一轮放不下几条），`entries` 常驻的在前、再新的在前。每条 `key`（`principle:<id>`、`knowledge:<id>`、`candidate:<id>`）、`kind`、`text`、`by`（owner 你说的、lead 它总结的）、`pinned`、`pinnable`、`editable`、`carried`（下一轮带不带）、`chars`（占这一组额度的字数，含编号和标注）、`size`（正文自己的字数，和编辑框数的一样）、`at`、`origin`（网页上记的、管家记的、自动学习记的、话题 T83 里记的、晚间候选里记下的……，按 `source` 里真有的字段分）、`quote`（自动学习时主人的原话）、`topic`（写入的话题号）、`edited`（原则在网页上改过的时刻）；知识条目另带 `knowledge_kind`、`why`。`text` 是存下来的纯正文（知识条目不再拼“种类：…（原因：…）”），也是编辑时 `base` 的依据。用量和带不带同 `core/memory.py` 的 `fill`、`select`，和一轮真正读的一样。
@@ -465,6 +469,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - `workspace_add`（`path`，绝对路径或“设备别名:路径”，查目录最多 5 秒）、`workspace_remove`（`workspace`，只是不再登记，目录和已开的话题不动；默认的那个不能移除）、`workspace_prune`（移除目录确认不存在的）。目录浏览不做。
 - `node_add`（`name`、`title`、`ssh`）：只能经 ssh（不用 ssh 的方式要显示一次性口令，口令不进网页的库）。ssh 在单独的线程里跑，最长 90 秒，结果写进 `<state>/web/node-joins.json`。`node_remove`（`alias`）：同卡片，本机不能移除。`refresh`：什么都不改，只让设置马上重推。
 - `proxy`（`op`）：`enable`、`disable`、`add`（`email`：以主人身份在通讯录按邮箱精确查，正好一个人才加进白名单）、`login`（发送器支持时在网页上扫码登录，二维码和结果写进 `<proxy>/web-login.json`、一秒内推到代答页，不发到聊天；登录结束文件里不再有二维码；不支持的发送器回一句去飞书代答卡）、`row`（`kind`、`option`）、`pause`、`resume`、`remove`（`contact`），和代答卡同一处。按名字查找添加、加群留在飞书。
+- `home_config`、`home_file_save`、`home_file_restore`、`repo_rules_peek`（v52）：改 `home.json` 的产物目录模板和开关、写主目录的 AGENTS.md 和 `.ignore`、换回一份快照、读本机仓库 AGENTS.md 的前 60 行，见[数据约定 v52](#数据约定-v52主目录块与主目录的文件)。
 - 其余回 failed“这一项网页上只读”。
 
 ### 版本与更新
@@ -572,6 +577,26 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **新操作**（`settings` 的 `what`）：`device_add`（`name`、可选 `title` ≤40、`note` ≤60、`ssh` ≤200、`access` 是 `write` 或 `read`，默认 `read`；带 `ssh` 时先体检，过了才写，回执先说“正在体检”，结果进 `adding`；不带 `ssh` 当场写成只看状况的机器）、`device_set`（`alias`，`title`、`note`、`access`、`ssh` 带哪个改哪个；`ssh` 只能换，不能在网页上去掉）、`device_remove`（`alias`：从 `devices.json` 去掉、记录留着，同名的监控节点一起撤销）、`device_check`（`alias`：体检，有 ssh 的才行）。装监控节点仍是 `node_add`（`name` 是设备的别名、`ssh` 是它的 ssh 写法）。都不收密码和私钥：带了 `password`、`key`、`private_key`、`identity` 的服务端回 400。
 - **监控图（v50）**：`rows[].node` 多两个可选字段，Covey 推了才画图，旧 Covey 照旧画一行字。`now` 是节点最新一次采样（`core/nodes.py` 的 `gauges`）：`{at, cpu, cores, mem, mem_used, mem_limit, disk, disk_path, disk_free, disk_total}`，百分比和字节，`disk` 是最满的一块盘；没测的是 `null`（旧节点在 macOS 上不测 CPU，节点自动升级后补上），还没收到过采样时整个是 `null`。`trend` 是 `{h1, d1}`（`nodes.trend`）：每个 `{t0, step, cpu, mem, disk}`，从 `t0`（epoch 秒）起每 `step` 秒一个值、三条一样长，`null` 是那段没有记录；`h1` 近 1 小时（`step` 60，到上一个走完的分钟），`d1` 近 24 小时（`step` 600，到正在走的 10 分钟），读不出分钟记录时是 `{}`。设置条目照旧每分钟随节点最新样本重建一次（`latest.json` 的戳按分钟算），分钟记录目录也进了它的来源。页面（`web/client/src/cv/DeviceMonitor.tsx`，纯函数 `deviceMonitor.ts`，单测 `npm run test:monitor`）：每台一排三张小图（手机上也一排三张，内存只写用了多少），名字、读数（不到 0.5% 写 `<1%`，没测写 —）、一行小字（几核、用了多少 / 上限、剩多少，哪块盘在悬停提示里）和一条曲线；纵轴固定 0–100%，没记录的时段断开不连线，曲线末尾接上最新读数；平时中性灰，到 80%（和看板右栏「机器」同一条线）那张变橙、旁边写“很忙”“紧张”“快满”；鼠标、手指或左右键放在曲线上，三张一起读那一刻的数（右上角写那一刻的时刻，平时不写）；失联的整排变淡，右上角写“最后 14:02”。常用设备标题行右边「1 小时 / 24 小时」切换（记在这台浏览器上），有监控图才有；从没连上、没一点记录的节点照旧写一行字。
 
+### 数据约定 v52：主目录块与主目录的文件
+
+网页上管主目录：看它在哪、是 Covey 新建还是接管的、产物目录怎么放，直接改主目录的 AGENTS.md 和 `.ignore`（真实文件），带内容哈希，不会盖掉终端里的改动。代码在 `core/home_files.py`（读、写、校验）和 `app/web_settings.py`（`home`、`home_files`、四个操作），服务端形状校验 `workbench.memory-edit.ts` 的 `homeSettingsError`，类型 `web/shared/api.interface.ts` 的 `SettingsHomePage`、`HomeFiles`。换主目录不在这一版（`switch` 一直是 null，`can.switch` 一直是 false）。
+
+- **设置快照的 `home` 块**（`SettingsHomePage`）：`path`、`kind`（`seeded` Covey 新建 / `adopted` 接管，`core/home.py` 的 `kind`）、`free`（所在盘剩多少字节，取两位有效数字，免得每写一个文件哈希就变；读不到是 null）、`config`（`home.json` 的 `runs_template`、`sessions_template`、`cache_env`、`run_scope`，`configured` 是 `home.json` 在不在）、`agents`（`size`、`mtime`、`sha`、`rules`、`own_lines`、`claude`；没有 AGENTS.md 是 null）、`ignore`（`.ignore` 的 `sha`、最多 200 行的 `text`、总行数 `lines`）、`skills`（`.skills` 下有 `SKILL.md` 的目录，最多两层、60 项，每项 `name`、`depth`、`desc` 是 `description` 的前 30 个字）、`switch`、`can`（`edit`：主目录在、Covey 能写）。
+  - `agents.rules`：`{version, intact, latest}`。`version` 是标准段开始标记里的版本（`<!-- covey-home-rules:begin v1（…） -->`，没有版本号的旧标记是 0），`intact` 是标记恰好一对、能跟着升级，`latest` 是这个 Covey 的版本（`core/home.py` 的 `RULES_VERSION`）；没有开始标记是 null。`claude` 是 CLAUDE.md 和 AGENTS.md 的关系：`same`、`symlink`、`differs`、`absent`。
+  - 它是设置条目里单独的一块，有自己的线程：`home.json` 和别的状态文件一样每秒看一次戳；主目录在网络盘上，它自己的几个文件（AGENTS.md、CLAUDE.md、`.ignore`、`.covey-home`、`.skills`）10 秒才取一次戳，在单独的线程里取，一次超过 0.5 秒就照上一轮的戳，取回来下一轮再推（`app/web_settings.py` 的 `home_stamps`）；两层深的技能靠全量对时（每分钟）那次重建看到。Bridge 起来后在后台先建一次（`warm`），别的设置改动回执前照旧只等自己那几块（`parts_of`），不会等它。
+- **key `home_files`**（`HomeFiles`）：`agents`（`sha`、`text`、`own`：标准段后面「自己的约定」，标记不是恰好一对时是 null）、`snapshots`（每份文件最近的快照 `{name, at, size}`，新的在前）、`history`（`<状态目录>/home-files/log.jsonl` 最近 30 行，新的在前：`at`、`file`、`from_sha`、`to_sha`、`by`、`op`（`save`、`restore`）、`snapshot`（写前存的那份，没存是空串）、`claude`、`added`、`removed`、换回时的 `from_snapshot`）、`peek`（`repo_rules_peek` 读过的仓库，按常用路径的名字：`file`、`sha`、`head`（前 60 行）、`lines`、`at`，最多 20 个，Covey 重启就清空）、`result`（上一次保存或换回：`op` 是那次操作的 `op_id`、`file`、`ok`、`conflict`、`sha`、`claude`、`message`、`at`）。
+- **`home_config`**（`runs_template?`、`sessions_template?`、`cache_env?`、`run_scope?`，至少一项）：校验后写 `home.json`（接管的主目录没有时新建一份，之后话题的规则会写产物目录）。模板要以 `{home}/` 开头、`{home}` 只用一次，只能用 `{home}`、`{date}`、`{no}`、`{slug}`、`{topic8}`、`{run}`，不能有 `..`、`.` 或空的一层，要带 `{no}` 或 `{topic8}`（每个话题一个目录）；`runs_template` 要以 `/{run}` 结尾，`sessions_template` 不能带 `{run}`。回执“已配好产物目录（home.json）”或“已保存产物目录设置”。
+- **`home_file_save`**（`file` 是 `AGENTS.md` 或 `.ignore`，`base_sha` 是打开时的 sha256，文件不存在是空串；`own` 或 `text` 二选一）：全程不持 `LOCK`。
+  1. 重读磁盘比哈希，对不上回 failed“终端里有人改过这份文件，没有覆盖”，什么都不写，`home_files` 里的 `agents`（`.ignore` 看设置快照的 `home.ignore`）已是磁盘上的，`result.conflict` 为 true。
+  2. 最多 64 KB，要是 UTF-8 文字。Covey 新建的主目录里 AGENTS.md 只收 `own`：用这个 Covey 的标准段重新拼成整份（开始标记前面的内容不动），并核对标记恰好一对，`own` 里带了标记就拒；标记已经不成对的才收 `text`。接管的主目录收 `text`（整份），`.ignore` 只收 `text`。内容没变什么都不写，回“没有改动”。
+  3. 接管的主目录、`.ignore`，或 Covey 新建的主目录里「自己的约定」变了：先把旧内容存到 `<状态目录>/home-files/<文件名>/<时间>-<旧 sha 前 8 位>.md`，每份文件最多 30 份、不留超过 30 天的。只是标准段跟着升级的不存。
+  4. 在同一目录写临时文件再改名换上，保留原来的权限位；AGENTS.md 是软链接就写到它指向的文件。
+  5. CLAUDE.md：软链接不动；Covey 新建的主目录写成同样的整份（原来不一样的先存一份快照）；接管的主目录没有就不建，保存前和 AGENTS.md 逐字相同才一起改，不一样就不动（回执写“CLAUDE.md 和 AGENTS.md 不一样，没动它”）。
+  6. `home-files/log.jsonl` 记一行；回执前推设置快照（等 `home` 块）和 `home_files`。改动只对新开的话题、新开的会话生效。
+- **`home_file_restore`**（`file`、`snapshot`、`base_sha`）：换回一份快照，本身也是一次保存（照上面 1–6，先把现在的存一份）。Covey 新建的主目录里只换回那份快照的「自己的约定」，标准段用这个 Covey 的。
+- **`repo_rules_peek`**（`name`）：读常用路径里这个本机仓库的规范文件（它登记的 `rules`，默认 AGENTS.md）前 60 行，至多 5 秒，放进 `home_files.peek`，不改任何东西。设备上的仓库回 failed“在 <设备> 上，网页不读远端文件”。
+- 标准段开始标记从这一版起带版本号。找标记一直是按前缀 `<!-- covey-home-rules:begin` 认的，所以带版本的新标记和旧版本的 Covey 互相都能升级；Covey 新建的主目录下次启动会把标准段换成带版本号的（正文没变）。`refresh` 现在也管接管的主目录：AGENTS.md、CLAUDE.md 是普通文件、里面标记恰好一对的，标准段照样升级（权限位不变），别的一个字不写。
+
 ### 协作与三层记忆（契约，开发中）
 
 本节已实现（数据约定 v31），开关 `COVEY_COLLAB`（规则见[多参与者协作](architecture.md#多参与者协作开发中默认关)）。旧网页不认的字段和条目忽略；没带这些字段的操作和 v30 一样。**开关没开时**：不读 `collab/`，不推 `collab` 条目，一轮不带 `collab`，已推过的 `collab` 条目在下一次全量对时删掉；`say` 带了新字段也照单目标处理，要多选或引用协作的回 failed“协作没有打开（COVEY_COLLAB）”，`stop` 带了 `collab` 回 failed，**绝不**退成普通停止（那会停掉汇总方在跑的任务）。
@@ -667,5 +692,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v49 | 专项条目的 `progress`（[进度一行](projects.md#进度一行)，开着话题优先才推，可选；网页前端还没画） |
 | v50 | 设置页 `nodes` 的 `rows[].node` 多 `now`（最新采样的数）和 `trend`（近 1 小时、近 24 小时的曲线），网页「常用设备」画成监控图（[数据约定 v46](#数据约定-v46常用路径与设备)末条），可选 |
 | v51 | `settings` 的 `usage_detail` 条目（用量明细：每天按话题、按模型拆开）和 `GET /api/usage/detail`，用量页按它选任意几天、按话题 / 专项 / 模型 / Harness 排；旧 Covey 没推时用量页照旧只有按天的数 |
+| v52 | 主目录（[数据约定 v52](#数据约定-v52主目录块与主目录的文件)）：设置快照的 `home` 块，`settings` 的 `home_files` 条目和 `GET /api/home-files`，`home_config`、`home_file_save`、`home_file_restore`、`repo_rules_peek` 设置操作，都可选；网页页面还没画（工作空间页另做） |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

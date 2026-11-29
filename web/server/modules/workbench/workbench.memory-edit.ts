@@ -123,6 +123,51 @@ export function devicesSettingsError(what: string, payload: Record<string, unkno
   return null;
 }
 
+/* v52：settings 的 home_config、home_file_save、home_file_restore、repo_rules_peek（主目录）。返回错误文字，没问题返回 null。
+   这里只核形状；模板里的变量、文件哈希对不对、64 KB 以内由 Covey 核（core/home_files.py） */
+const HOME_FILE_NAMES: readonly string[] = ['AGENTS.md', '.ignore'];
+const HOME_SHA = /^([0-9a-f]{64})?$/u;
+const HOME_SNAPSHOT = /^\d{8}-\d{6}-[0-9a-f]{8}\.md$/u;
+const HOME_TEXT_MAX = 64 * 1024;
+
+export function homeSettingsError(what: string, payload: Record<string, unknown>): string | null {
+  const extra = (allowed: readonly string[]): string | undefined => Object.keys(payload).find((k: string) => k !== 'what' && !allowed.includes(k));
+  if (what === 'home_config') {
+    const keys: readonly string[] = ['runs_template', 'sessions_template', 'cache_env', 'run_scope'];
+    const bad: string | undefined = extra(keys);
+    if (bad) return `home_config 不认识 ${bad}`;
+    if (!keys.some((k: string) => payload[k] !== undefined)) return 'home_config 要带要改的项';
+    for (const k of ['runs_template', 'sessions_template']) {
+      const v: unknown = payload[k];
+      if (v !== undefined && (!isStr(v) || !v.startsWith('{home}/') || len(v) > 300 || /[\r\n\t]/u.test(v))) return `${k} 要是 {home}/ 开头、一行、最多 300 字的路径模板`;
+    }
+    if (payload.cache_env !== undefined && typeof payload.cache_env !== 'boolean') return 'cache_env 要是布尔';
+    if (payload.run_scope !== undefined && payload.run_scope !== 'topic_day' && payload.run_scope !== 'turn') return 'run_scope 要是 topic_day 或 turn';
+    return null;
+  }
+  if (what === 'repo_rules_peek') {
+    if (extra(['name'])) return 'repo_rules_peek 只带 name';
+    if (!str(payload.name) || len(payload.name) > 64) return 'repo_rules_peek 要 name（最多 64 字）';
+    return null;
+  }
+  if (!HOME_FILE_NAMES.includes(str(payload.file))) return `${what} 的 file 要是 AGENTS.md 或 .ignore`;
+  if (!isStr(payload.base_sha) || !HOME_SHA.test(payload.base_sha)) return `${what} 要 base_sha（打开时的 sha256，文件不存在是空串）`;
+  if (what === 'home_file_save') {
+    if (extra(['file', 'base_sha', 'own', 'text'])) return 'home_file_save 只带 file、base_sha、own 或 text';
+    if ((payload.own === undefined) === (payload.text === undefined)) return 'home_file_save 要 own（自己的约定）或 text（整份）中的一个';
+    if (payload.own !== undefined && payload.file !== 'AGENTS.md') return '.ignore 只收 text';
+    const body: unknown = payload.own ?? payload.text;
+    if (!isStr(body) || new TextEncoder().encode(body).length > HOME_TEXT_MAX) return '内容要是不超过 64 KB 的文字';
+    return null;
+  }
+  if (what === 'home_file_restore') {
+    if (extra(['file', 'base_sha', 'snapshot'])) return 'home_file_restore 只带 file、base_sha、snapshot';
+    if (!isStr(payload.snapshot) || !HOME_SNAPSHOT.test(payload.snapshot)) return 'home_file_restore 要 snapshot（历史里的一份）';
+    return null;
+  }
+  return null;
+}
+
 /* v37：memory_edit 的 payload（改主记忆，Covey 的 app/web_memory.py edit）。不带 topic_key、project_key；正文最多 200 字（和 Covey 一样，
    这里先拦下明显不对的，具体能不能记、有没有重复由 Covey 回执说） */
 const MEMORY_ACTIONS: readonly string[] = ['add', 'edit', 'pin', 'unpin', 'delete', 'keep', 'drop'];

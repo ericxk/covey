@@ -1416,6 +1416,8 @@ export interface SettingsData {
   groups?: SettingsGroupsPage | SettingsError;
   nodes?: SettingsNodesPage | SettingsError;
   proxy?: SettingsProxyPage | SettingsError;
+  /** v52：主目录块（不是设置卡的标签）；旧 Covey 不推 */
+  home?: SettingsHomePage | SettingsError;
 }
 /** GET /api/settings：sync_state 里 name='settings' 的那一行；没收到过是 null */
 export interface SettingsResponse {
@@ -1431,13 +1433,16 @@ export const SETTINGS_WHATS = [
   'repos_set', 'repos_add', 'repos_remove', 'worktrees_prune',
   // v46：设备名单（devices.json）
   'device_add', 'device_set', 'device_remove', 'device_check',
+  // v52：主目录（home.json 的模板、AGENTS.md 和 .ignore 的读写、本机仓库 AGENTS.md 的预览）
+  'home_config', 'home_file_save', 'home_file_restore', 'repo_rules_peek',
 ] as const;
 export type SettingsWhat = (typeof SETTINGS_WHATS)[number];
 /** v15：proxy 的 op；add（T1001）：按邮箱加白名单；login（T1001）：在网页上扫码登录 */
 export const PROXY_OPS = ['enable', 'disable', 'add', 'login', 'row', 'pause', 'resume', 'remove'] as const;
 /** 同步条目 type=settings 的 key；settings 是设置快照，usage 是本周用量（v15），tidy 是整理专项的建议（v16），asks 是要你处理（v34），
- * memory 是主记忆（v37），upgrade 是版本与更新（v39），quota 是账号与额度（v42），schedules 是周期任务（v48），usage_detail 是用量明细（v51） */
-export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail'] as const;
+ * memory 是主记忆（v37），upgrade 是版本与更新（v39），quota 是账号与额度（v42），schedules 是周期任务（v48），usage_detail 是用量明细（v51），
+ * home_files 是主目录的文件（v52：AGENTS.md 全文、快照、仓库预览，不进设置快照） */
+export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail', 'home_files'] as const;
 /** v43 记忆中心的键（≤41 字符，sync_state.name 是 varchar(64)）：
  *  memory:index    小键（侧栏角标只轮询它）：总数、待审核数、各范围摘要与每键 rev（v45 起没有体检、导入摘要、配额）
  *  memory:global   全局条目 + 待审核列表 + 最近 100 条变更记录
@@ -2056,6 +2061,83 @@ export interface SettingsReposPage {
   devices?: { alias: string; title: string; access: 'write' | 'read' | '' }[];
 }
 // SettingsData.repos?: SettingsReposPage | SettingsError;（「工作区」页 workspace 保留给旧 Covey）
+
+/* ---- v52：主目录（设置快照的 home 块 + 设置条目 home_files；Covey core/home_files.py） ---- */
+/** home.json 里网页能改的几项；configured 是 home.json 在不在（接管的主目录没有时，话题不写产物目录） */
+export interface HomeConfig {
+  runs_template: string;
+  sessions_template: string;
+  cache_env: boolean;
+  run_scope: 'topic_day' | 'turn';
+  configured: boolean;
+}
+/** AGENTS.md 的标准段：version 是开始标记里的版本（旧标记没有版本是 0），intact 是标记恰好一对、能跟着升级，latest 是这个 Covey 的版本 */
+export interface HomeRules { version: number; intact: boolean; latest?: number }
+/** CLAUDE.md 和 AGENTS.md 的关系：same 逐字相同，symlink 是软链接，differs 不一样，absent 没有 */
+export type HomeClaude = 'same' | 'symlink' | 'differs' | 'absent';
+export interface HomeAgentsMeta {
+  size: number; mtime: number; sha: string; rules: HomeRules | null; own_lines: number; claude: HomeClaude;
+  /** 不是 UTF-8 文本时有：网页上改不了 */
+  error?: string;
+}
+/** 主目录换到哪一步（A4 填；v52 一直是 null） */
+export interface HomeSwitch {
+  id: string;
+  state: 'checked' | 'queued' | 'waiting' | 'preparing' | 'restarting' | 'verifying' | 'done' | 'rolled_back' | 'cancelled' | 'timeout' | 'failed';
+  from: string; to: string; mode: 'seed' | 'adopt'; waiting: string[]; since: number; error: string;
+  check?: unknown;
+}
+/** 设置快照 data.home：只放元数据，AGENTS.md 全文在 home_files */
+export interface SettingsHomePage {
+  path: string;
+  /** seeded 是 Covey 新建，adopted 是接管 */
+  kind: 'seeded' | 'adopted';
+  /** 所在盘剩多少字节；读不到是 null */
+  free: { bytes: number } | null;
+  config: HomeConfig;
+  /** 没有 AGENTS.md 是 null */
+  agents: HomeAgentsMeta | null;
+  /** .ignore 全文（最多 200 行，lines 是总行数）；没有是 null */
+  ignore: { sha: string; text: string; lines: number } | null;
+  /** .skills 下有 SKILL.md 的目录，最多两层、60 项；desc 是 description 的前 30 个字 */
+  skills: { name: string; desc: string; depth: 1 | 2 }[];
+  switch: HomeSwitch | null;
+  /** edit：主目录在、Covey 能写（网页能改文件）；switch：能在网页上换主目录（A4 前一直是 false） */
+  can: { switch: boolean; edit: boolean };
+}
+export const HOME_FILES = ['AGENTS.md', '.ignore'] as const;
+export type HomeFile = (typeof HOME_FILES)[number];
+export interface HomeSnapshot { name: string; at: number; size: number }
+/** log.jsonl 的一行：op 是 save 或 restore，snapshot 是写前存的那一份（没存是空串），claude 是 CLAUDE.md 之后的样子 */
+export interface HomeFileLog {
+  at: number; file: HomeFile; from_sha: string; to_sha: string; by: 'web'; op: 'save' | 'restore';
+  snapshot: string; claude: HomeClaude | ''; added: number; removed: number; from_snapshot?: string;
+}
+/** 上一次保存或换回的结果（op 是那次操作的 op_id）：conflict 时 sha 是磁盘上的，磁盘全文在 agents（AGENTS.md）或设置快照的 home.ignore（.ignore） */
+export interface HomeFileResult {
+  op: string; file: string; ok: boolean; conflict: boolean; sha: string; claude: HomeClaude | ''; message: string; at: number;
+}
+/** 设置条目 home_files（GET /api/home-files）：内容哈希变了才推 */
+export interface HomeFiles {
+  /** own 是标准段后面「自己的约定」，标记不是恰好一对时是 null；没有 AGENTS.md 时 agents 是 null */
+  agents?: { sha: string; text: string; own: string | null; error?: string } | null;
+  snapshots?: Partial<Record<HomeFile, HomeSnapshot[]>>;
+  history?: HomeFileLog[];
+  /** repo_rules_peek 读过的本机仓库（常用路径的名字 → 前 60 行），最多 20 个 */
+  peek?: Record<string, { file: string; sha: string; head: string; lines: number; at: number; cut?: boolean }>;
+  result?: HomeFileResult;
+}
+export interface HomeFilesResponse {
+  rev: string;
+  data: HomeFiles;
+  at: string;
+}
+/** settings 的 v52 payload（what 之外的字段） */
+export interface HomeConfigPayload { runs_template?: string; sessions_template?: string; cache_env?: boolean; run_scope?: 'topic_day' | 'turn' }
+/** base_sha 是打开时的哈希（文件不存在是空串）；Covey 新建的主目录的 AGENTS.md 只带 own，接管的带 text（整份），.ignore 带 text */
+export interface HomeFileSavePayload { file: HomeFile; base_sha: string; own?: string; text?: string }
+export interface HomeFileRestorePayload { file: HomeFile; snapshot: string; base_sha: string }
+export interface RepoRulesPeekPayload { name: string }
 /** v43（WEB 包加）：GET /api/memory?key=<memory:* 键> 的响应，sync_state 里那一行（rev 是 Covey 给的内容哈希）；没推过是 null */
 export interface MemoryKeyResponse<T = unknown> {
   rev: string;

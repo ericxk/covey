@@ -743,7 +743,8 @@ class Ops:
 
     def settings(self, state, chat, row, payload) -> str:
         """One change on the page's 设置 (app/web_settings.py ``change``), as the owner app/access.py knows; the card's receipt."""
-        return self.web_settings.change(payload, self.runtime.access.is_owner(self.runtime.owner_open_id or ""))
+        return self.web_settings.change(payload, self.runtime.access.is_owner(self.runtime.owner_open_id or ""),
+                                        op_id=str(row.get("op_id") or ""))
 
     # -- reopen ------------------------------------------------------------------------------------------------------------
 

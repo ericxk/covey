@@ -221,6 +221,9 @@ class WebSync:
         self.quota_stamps, self.quota_lock, self.quota_failed = None, threading.Lock(), 0  # The 账号与额度 item (push_quota).
         self.detail_at, self.detail_lock, self.detail_failed = 0.0, threading.Lock(), 0  # The 用量明细 item (push_usage_detail).
         self.schedules_stamps, self.schedules_lock, self.schedules_failed = None, threading.Lock(), 0  # The 周期任务 item (push_schedules).
+        # The 主目录的文件 item (push_home_files, v52): what it was built from, its lock, failures in a row, a thread of the pass's under way.
+        self.home_files_stamps, self.home_files_lock, self.home_files_failed = None, threading.Lock(), 0
+        self.home_files_running, self.home_warmed = False, False
         self.asks_failed, self.asks_tried, self.asks_full = 0, None, False  # The 要你处理 item (push_asks): failures in a row, the rev tried last, a pass began.
         self.ledger = None
         self.op_lanes = OpLanes(runtime.log)  # The page's operations (inbox_once, do_op).
@@ -237,6 +240,7 @@ class WebSync:
     def threads(self):
         if not web_sync.enabled():
             return ()
+        self.warm_home()
         upgrader = self.ops.self_upgrade
         # 版本与更新 (v39): its own thread, only with an upgrader set up (a check fetches two repositories, up to STATUS_SECONDS).
         upgrading = (("web-upgrade", lambda ctx: self.loop("upgrade", self.upgrade_once, lambda: UPGRADE_PAUSE,
@@ -250,6 +254,14 @@ class WebSync:
                                                     stuck=HOT_STUCK_SECONDS, where=lambda: self.toucher.doing)),
                 ("web-reread", lambda ctx: self.loop("reread", self.reread_once, lambda: REREAD_PAUSE, self.start_over_reread,
                                                      lambda: self.rereader.moved, stuck=HOT_STUCK_SECONDS, where=lambda: self.rereader.doing)))
+
+    def warm_home(self) -> None:
+        """The 设置 item's home block built once in the background as the Bridge starts (app/web_settings.py ``warm``): the home
+        is on the network disk, and a part never built holds the first push before a setting's ack PART_SECONDS. Once a process."""
+        if self.home_warmed or getattr(self.env, "settings", None) is None:
+            return
+        self.home_warmed = True
+        threading.Thread(target=self.ops.web_settings.warm, name="web-home-warm", daemon=True).start()
 
     def inbox_pause(self) -> float:
         """Seconds between two asks of the inbox: none after one the page held (it waits for the next operation itself), else poll_seconds."""
@@ -794,6 +806,8 @@ class WebSync:
         self.push_usage_detail(now, full=full)
         passer.mark("schedules")
         self.push_schedules(chat, full=full)
+        passer.mark("home_files")
+        self.home_files_due(full=full)
         passer.mark("images")
         self.push_images(passer, now)
         passer.mark("saving")
@@ -1286,6 +1300,71 @@ class WebSync:
             self.runtime.log(f"web usage detail not built: {type(exc).__name__}")
             return 0
 
+    def home_files_due(self, full=False) -> bool:
+        """The ``settings`` item ``home_files`` (主目录的文件, app/web_settings.py home_files, data contract v52), from the pass: when
+        what it is built from moved (app/web_settings.py ``home_files_stamps``: the home's files stamped at most every
+        HOME_SECONDS), on a full pass, or after a push that found its lock held, built and posted in a thread of its own
+        (``push_home_files``), so a read of AGENTS.md on the network disk holds up no other item. Whether a thread started."""
+        builder = getattr(self.ops, "web_settings", None)
+        if builder is None or getattr(self.env, "settings", None) is None or self.home_files_running:
+            return False
+        try:
+            moved = builder.home_files_stamps() != self.home_files_stamps
+        except Exception as exc:  # noqa: BLE001 - the next pass looks again
+            self.runtime.log(f"web home files not looked at: {type(exc).__name__}")
+            return False
+        if not (full or moved or "home files" in self.held):
+            return False
+        self.home_files_running = True
+
+        def run():
+            try:
+                self.push_home_files(full=full)
+            finally:
+                self.home_files_running = False
+        threading.Thread(target=run, name="web-home-files", daemon=True).start()
+        return True
+
+    def push_home_files(self, full=False, wait=0.0) -> int:
+        """The ``settings`` item ``home_files`` (HomeFiles: AGENTS.md's text and its owner's part, the snapshots, the log, the
+        repositories' previews, the last save's outcome) posted on its own when what it is built from moved and its hash with it:
+        from ``home_files_due``'s thread, and from the inbox thread before the ack of a ``home_file_save``, ``home_file_restore``
+        or ``repo_rules_peek`` (``wait``: seconds it waits for the other thread's). A page older than v52 refuses the key: logged
+        the first time and every tenth, tried again on a change or a full pass. How many went (0 or 1)."""
+        builder = getattr(self.ops, "web_settings", None)
+        if builder is None or getattr(self.env, "settings", None) is None:
+            return 0
+        if not (self.home_files_lock.acquire(timeout=wait) if wait > 0 else self.home_files_lock.acquire(blocking=False)):
+            return self.lock_held("home files")
+        try:
+            full = self.catch_up("home files", full)
+            stamps = builder.home_files_stamps()
+            if not full and stamps == self.home_files_stamps:
+                return 0
+            data = builder.home_files()
+            self.home_files_stamps = stamps
+            if data is None:
+                return 0
+            each = web_sync.item("settings", web_sync.HOME_FILES_KEY, data)
+            if self.sent.get((each["type"], each["key"])) == each["rev"]:
+                return 0
+            try:
+                self.client.request("POST", "/sync/upsert", {"items": [each], "deleted": []})
+            except Exception as exc:  # noqa: BLE001 - logged; a change or the next full pass tries again
+                self.home_files_failed += 1
+                if self.home_files_failed == 1 or self.home_files_failed % 10 == 0:
+                    self.runtime.log(f"web home files not pushed ({self.home_files_failed}): {type(exc).__name__}: {self.why(exc)}")
+                return 0
+            self.home_files_failed = 0
+            self.sent[(each["type"], each["key"])] = each["rev"]
+            self.sent_changed = True
+            return 1
+        except Exception as exc:  # noqa: BLE001 - a home that cannot be read stops nothing
+            self.runtime.log(f"web home files not built: {type(exc).__name__}")
+            return 0
+        finally:
+            self.home_files_lock.release()
+
     def push_schedules(self, chat, full=False) -> int:
         """The ``settings`` item ``schedules`` (周期任务, app/schedules.py view, data contract v48), posted on its own as ``push_quota`` is:
         when a schedule's record changed (a stat each), once a minute (the state of a run's turn, the next time's words), on a full pass
@@ -1499,9 +1578,12 @@ class WebSync:
         if kind in ("settings", "launch"):
             self.settings_due = True
         # A setting changed: wait only for the parts it shows in (app/web_settings.py ``parts_of``), not the slowest other one (T1001).
-        from covey.app.web_settings import parts_of
-        need = parts_of((row or {}).get("payload")) if kind == "settings" else None
+        from covey.app.web_settings import HOME_FILES_WHATS, parts_of
+        payload = (row or {}).get("payload")
+        need = parts_of(payload) if kind == "settings" else None
         self.push_settings(chat, time.time(), wait=SETTINGS_LOCK_WAIT if kind == "settings" else 0.0, need=need)
+        if kind == "settings" and isinstance(payload, dict) and payload.get("what") in HOME_FILES_WHATS:
+            self.push_home_files(wait=SETTINGS_LOCK_WAIT)  # The page reads the file as written (or the disk's, on a conflict).
         if kind == "tidy_decide":
             self.tidy_stamps = None
         if kind == "memory_edit":

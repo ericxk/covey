@@ -12,6 +12,8 @@ import {
   type SayFile,
   SETTINGS_WHATS,
   type SettingsResponse,
+  type HomeFiles,
+  type HomeFilesResponse,
   type TidyResponse,
   artifactsOf,
   type BriefAction,
@@ -64,7 +66,7 @@ import {
   revisitCancelShape, revisitOf, sessionOf,
 } from './workbench.v4';
 import { upgradeOf, upgradeShape } from './workbench.upgrade';
-import { checkMemoryEdit, devicesSettingsError, launchReposError, reposSettingsError, turnMemoryOf } from './workbench.memory-edit';
+import { checkMemoryEdit, devicesSettingsError, homeSettingsError, launchReposError, reposSettingsError, turnMemoryOf } from './workbench.memory-edit';
 import { quotaOf, quotaRefreshShape } from './workbench.quota';
 import { scheduleRemoveShape, scheduleSaveShape, schedulesOf } from './workbench.schedules';
 
@@ -1132,6 +1134,15 @@ export class WorkbenchQueryService {
     return u ? usageDetailFromSnapshot(u) : null;
   }
 
+  /** v52：主目录的文件（设置条目 key home_files：AGENTS.md 全文、快照、仓库预览）；Covey 没推过是 null */
+  async homeFiles(): Promise<HomeFilesResponse | null> {
+    const res = await this.db.execute(sql`select value from sync_state where name = ${'home_files'}`);
+    const v = asRows<{ value: unknown }>(res)[0]?.value;
+    const o: Record<string, unknown> = obj(typeof v === 'string' ? JSON.parse(v) : v);
+    if (!o.data || typeof o.data !== 'object' || Array.isArray(o.data)) return null;
+    return { rev: str(o.rev), data: o.data as HomeFiles, at: str(o.at) };
+  }
+
   /** v7：设置快照；没收到过是 null */
   async settings(): Promise<SettingsResponse | null> {
     const res = await this.db.execute(sql`select value from sync_state where name = 'settings'`);
@@ -1236,6 +1247,10 @@ export class WorkbenchQueryService {
     } else if (what === 'device_add' || what === 'device_set' || what === 'device_remove' || what === 'device_check') {
       // v46：设备名单的操作（形状校验放在 workbench.memory-edit.ts，纯函数）
       const err: string | null = devicesSettingsError(what, payload);
+      if (err) throw new BadRequestException(err);
+    } else if (what === 'home_config' || what === 'home_file_save' || what === 'home_file_restore' || what === 'repo_rules_peek') {
+      // v52：主目录的操作（形状校验放在 workbench.memory-edit.ts，纯函数）
+      const err: string | null = homeSettingsError(what, payload);
       if (err) throw new BadRequestException(err);
     } else if (what === 'node_add') {
       if (!/^[a-z][a-z0-9-]{0,23}$/u.test(str(payload.name))) throw new BadRequestException('名字要小写字母开头，只用小写字母、数字和 -，最多 24 个');

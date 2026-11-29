@@ -26,7 +26,7 @@ from covey.core.trace import ToolTrace
 TOPIC = "abcdef1234567890"
 # The digests HomeRulesTest freezes: each turn's home block (the prompt cache prefix) and AGENTS.md's standard part.
 TURN_RULES_DIGEST = "23af62873d4d42b6"
-STANDARD_PART_DIGEST = "25f2e3cbc07fcc14"
+STANDARD_PART_DIGEST = "9f254bafcf19a976"  # A3: the begin mark says the version (v1); the words are as they were.
 
 
 def make_repo(root: Path, rules="# 规范\n只在 worktree 里改。\n") -> Path:

@@ -37,6 +37,14 @@ itself draws and writes with. Nothing here is a second copy of a rule.
   (``worktree_view``: seconds on the network disk); a scan that found something new moves ``stamps``, so it is pushed. The parts are
   built side by side and waited for PART_SECONDS: a read on the network disk that hangs for minutes holds its own part (shown as last
   built), not the settings' lock, and what it read is pushed when it comes back.
+- The home (data contract v52, ``home``: no tab of the card): the home block (core/home_files.py ``page``: where the home is, its
+  kind, home.json, AGENTS.md's metadata, .ignore, the skills) is a part of its own, its state file home.json a source of
+  ``stamps`` and the home's own files (on the network disk) stamped at most every HOME_SECONDS in a thread of its own, a look
+  slower than HOME_STAT_SECONDS left to that thread (``home_stamps``); it is built once in the background as the Bridge starts
+  (``warm``), so the first push before a setting's ack does not wait PART_SECONDS on it. AGENTS.md's text and the
+  repositories' previews are the ``home_files`` item (``home_files``, app/web_sync.py push_home_files), never this one. The
+  page's changes ``home_config`` (home.json's templates), ``home_file_save``, ``home_file_restore`` (core/home_files.py: the
+  hash checked, the old text kept, outside LOCK) and ``repo_rules_peek`` (a local repository's AGENTS.md, its first lines).
 """
 from __future__ import annotations
 
@@ -60,7 +68,7 @@ from covey.app import quota_watch, self_upgrade, web_launch, web_panels
 from covey.app.card_actions import GROUPS_RETIRED, REVIEW_KINDS, REVIEW_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
 from covey.app.workspace_manager import derived_repos, repo_entries
 from covey.core import assist as assist_records
-from covey.core import butler, butler_settings, projects, repomap, web_sync
+from covey.core import butler, butler_settings, home as homes, home_files, projects, repomap, web_sync
 from covey.core.jobs import running_job_records, topic_job_records
 from covey.core.state import Unreadable, epoch_seconds, read_object
 from covey.core.statuses import ENDED
@@ -78,9 +86,14 @@ EDITABLE = frozenset({cards.TOPIC_HARNESS, cards.TOPIC_PROVIDER, cards.TOPIC_MOD
 BUTLER_KINDS = frozenset({cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT})
 CHANGES = ("row", "untrust", "note", "redaction", "terms", "group", "free", "workspace_add", "workspace_remove", "workspace_prune",
            "node_add", "node_remove", "refresh", "proxy", "repos_set", "repos_add", "repos_remove",
-           "worktrees_prune", "device_add", "device_set", "device_remove", "device_check")  # payload["what"].
+           "worktrees_prune", "device_add", "device_set", "device_remove", "device_check",
+           "home_config", "home_file_save", "home_file_restore", "repo_rules_peek")  # payload["what"].
 PAGE_LABELS = {REPOS: "常用路径"}  # The page's own word for a tab where it is not the card's (the card's 仓库 tab is read only).
 PROXY_TAB, PROXY_LABEL = "proxy", "代答"  # The bot menu's own 代答 card, a tab of the page's 设置 (not of the card's).
+HOME = "home"  # The home block (data contract v52, SettingsHomePage): a part of the item, no tab of the card.
+HOME_SECONDS = 10.0  # ``home_stamps``: the home's files (on the network disk) are looked at this often,
+HOME_STAT_SECONDS = 0.5  # and a look slower than this is left to its thread: the round keeps the stamps it had.
+PEEKS_KEPT = 20  # The repositories' previews (repo_rules_peek) the ``home_files`` item carries, the latest asked.
 APPLINK = "https://applink.feishu.cn/client/bot/open?appId="
 OWNER_ONLY = "只有机器人主人能改设置"
 GONE = "这个选项已不可用，页面会按最新设置重画"
@@ -131,7 +144,10 @@ PARTS_OF = {"row": (CONFIG,), "untrust": (CONFIG,), "proxy": (PROXY_TAB,), "note
             "workspace_add": (WORKSPACE, REPOS), "workspace_remove": (WORKSPACE, REPOS), "workspace_prune": (WORKSPACE, REPOS),
             "repos_set": (REPOS,), "repos_add": (REPOS,), "repos_remove": (REPOS,), "worktrees_prune": (REPOS,),
             "device_add": (NODES,), "device_set": (NODES,), "device_remove": (NODES,), "device_check": (NODES,),
-            "node_add": (NODES,), "node_remove": (NODES,)}
+            "node_add": (NODES,), "node_remove": (NODES,),
+            # v52: the home's (its files and home.json are the home block's alone; app/web_sync.py pushes ``home_files`` too).
+            "home_config": (HOME,), "home_file_save": (HOME,), "home_file_restore": (HOME,), "repo_rules_peek": ()}
+HOME_FILES_WHATS = ("home_file_save", "home_file_restore", "repo_rules_peek")  # Their ack waits for the ``home_files`` item.
 
 
 def parts_of(payload):
@@ -575,6 +591,13 @@ class WebSettings:
         self.running = {}  # part -> its build's thread while it reads past a build's PART_SECONDS (``snapshot``).
         self.late_gen = 0  # Moved by a part built after its build had gone on without it: a source of ``stamps``.
         self.read_lock = threading.Lock()  # The parts built side by side read the butler's settings and the model choices once.
+        # The home (v52): its files read again only when they moved (core/home_files.py Reader), shared with the home_files item;
+        # the stamps of its files (``home_stamps``: (monotonic when, the home, stamps)) and whether a look at them is under way;
+        # ``home_gen`` moved by each write of the page's to them or to home.json; the repositories' previews (repo_rules_peek); the
+        # last save's or restore's outcome (the home_files item's ``result``).
+        self.reader = home_files.Reader()
+        self.home_lock, self.home_seen, self.home_looking, self.home_gen = threading.Lock(), None, False, 0
+        self.peeks, self.home_result = {}, None
 
     @property
     def hub(self):
@@ -621,6 +644,7 @@ class WebSettings:
                     devices.config_path(), checks_path(state), *self.device_files(state)],
             PROXY_TAB: [proxy_records.proxy_dir(state) / "settings.json", proxy_records.proxy_dir(state) / "contacts",
                         proxy_records.proxy_dir(state) / "web-login.json"],  # The page's QR login (T1001).
+            HOME: [homes.path(state)],  # home.json; the home's own files are ``home_sources``, stamped coarsely (``home_stamps``).
         }
 
     def node_files(self, state) -> list:
@@ -655,9 +679,63 @@ class WebSettings:
         path ``sources`` lists, for every tab, so a change of a group, a node, the 代答 or the 新话题 choices moves it as the butler's
         own settings do. A path's stamp is (mtime_ns, size), 0 for one that is not there; never raises. Three files change all the
         time while the bot works, and one stamp each per COARSE_SECONDS keeps them from pushing the item every second: the jobs'
-        index (a repository's running topics) and a node's latest sample (``coarse``)."""
-        out = [self.stamp(path) for path in self.sources(SimpleNamespace(state_dir=Path(self.env.state_dir)))]
-        return (*out, self.worktree_gen, self.late_gen)
+        index (a repository's running topics) and a node's latest sample (``coarse``). The home's own files (on the network disk)
+        last: ``home_stamps``, at most every HOME_SECONDS."""
+        ctx = SimpleNamespace(state_dir=Path(self.env.state_dir), default_workdir=self.workdir())
+        out = [self.stamp(path) for path in self.sources(ctx)]
+        return (*out, self.worktree_gen, self.late_gen, self.home_stamps(ctx))
+
+    def workdir(self):
+        """The home (the default Harness's ``default_workdir``), None when it cannot be told."""
+        try:
+            return self.context().default_workdir
+        except Exception:  # noqa: BLE001 - no home block then
+            return None
+
+    @staticmethod
+    def home_sources(home) -> list:
+        """The home's own files the home block reads (core/home_files.py ``page``): AGENTS.md, CLAUDE.md, .ignore, the mark of a
+        home Covey made and ``.skills`` (a skill two levels down is seen by the full look's build, once a minute)."""
+        home = Path(home)
+        return [home / home_files.AGENTS, home / home_files.CLAUDE, home / home_files.IGNORE, home / homes.SEED_MARK,
+                home / ".skills"]
+
+    def home_stamps(self, ctx, wait=HOME_STAT_SECONDS) -> tuple:
+        """(``home_gen``, the stamps of ``home_sources``): the home is on the network disk, so its files are stat'ed at most every
+        HOME_SECONDS, in a thread of their own waited for ``wait`` seconds; one slower than that keeps this round's stamps as they
+        were and brings its own when it ends (the next round has them). Never raises."""
+        home = getattr(ctx, "default_workdir", None)
+        if not home:
+            return (self.home_gen,)
+        home, clock = str(home), time.monotonic()
+        with self.home_lock:
+            kept = self.home_seen if self.home_seen is not None and self.home_seen[1] == home else None
+            if (kept is not None and 0 <= clock - kept[0] < HOME_SECONDS) or self.home_looking:
+                return (self.home_gen, *(kept[2] if kept else ()))
+            self.home_looking = True
+        done = threading.Event()
+
+        def look():
+            found = None
+            try:
+                found = tuple(self.stamp(path) for path in self.home_sources(home))  # ``stamp`` never raises.
+            finally:
+                with self.home_lock:
+                    self.home_looking = False
+                    if found is not None:
+                        self.home_seen = (time.monotonic(), home, found)
+                done.set()
+        threading.Thread(target=look, name="web-settings-home-stamps", daemon=True).start()
+        done.wait(wait)
+        with self.home_lock:
+            kept = self.home_seen if self.home_seen is not None and self.home_seen[1] == home else None
+            return (self.home_gen, *(kept[2] if kept else ()))
+
+    def home_moved(self) -> None:
+        """A write of the page's to the home's files or home.json: the home block and the home_files item are built again."""
+        with self.home_lock:
+            self.home_gen += 1
+            self.home_seen = None
 
     @classmethod
     def stamp(cls, path):
@@ -684,7 +762,8 @@ class WebSettings:
         """What a part was built from: the state directory, the chat, its sources' stamps (``sources``: part_sources) and, for
         常用路径, the worktrees' scan (``worktree_gen``)."""
         stamps = tuple(self.stamp(path) for path in sources.get(part, ()))
-        return (str(ctx.state_dir), chat, stamps, self.worktree_gen if part == REPOS else 0)
+        return (str(ctx.state_dir), chat, stamps, self.worktree_gen if part == REPOS else 0,
+                self.home_stamps(ctx) if part == HOME else 0)
 
     # -- the snapshot ------------------------------------------------------------------------------------------------------------
 
@@ -725,7 +804,8 @@ class WebSettings:
                  REPOS: lambda: self.repos(ctx, now, background),
                  NODES: lambda: self.nodes(ctx),
                  PROXY_TAB: lambda: web_panels.proxy_tab(ctx, self.proxy_panel(), row, LIMIT),
-                 WORKSPACE: lambda: self.workspaces(ctx, settings())}  # The old 工作区 page, for a page that still draws it (v43: ``repos`` is the tab now).
+                 WORKSPACE: lambda: self.workspaces(ctx, settings()),  # The old 工作区 page, for a page that still draws it (v43: ``repos`` is the tab now).
+                 HOME: lambda: self.home(ctx)}  # The home block (v52), no tab.
         sources = self.part_sources(ctx)
         done = threading.Event()  # Set once this build has gone on: a part that ends after it is late.
         found, took = {}, {}
@@ -756,7 +836,7 @@ class WebSettings:
                         self.late_gen += 1
                         self.env.runtime.log(f"web settings tab {part} came back after {time.monotonic() - start:.0f} s")
         started = []
-        for part in ("launch", *tabs, WORKSPACE):
+        for part in ("launch", *tabs, WORKSPACE, HOME):
             with self.read_lock:
                 busy = self.running.get(part)
             if busy is not None and busy.is_alive():
@@ -778,9 +858,9 @@ class WebSettings:
             worker.join(max(0.0, deadline - time.monotonic()))
         with self.read_lock:
             done.set()
-            late = [part for part in ("launch", *tabs, WORKSPACE) if part not in found
+            late = [part for part in ("launch", *tabs, WORKSPACE, HOME) if part not in found
                     and (part in waited or need is None)]
-        for part in ("launch", *tabs, WORKSPACE):
+        for part in ("launch", *tabs, WORKSPACE, HOME):
             if part in found and found[part] is not None:
                 data[part] = found[part]
             elif part in found:  # Could not be read.
@@ -796,9 +876,68 @@ class WebSettings:
             self.env.runtime.log(f"web settings tabs {' '.join(late)} still reading after {wait:g} s: shown as last built")
         spent = time.monotonic() - began
         if spent >= SLOW_BUILD:
-            words = [took[part] for part in ("launch", *tabs, WORKSPACE) if part in took] + [f"{part}=late" for part in late]
+            words = [took[part] for part in ("launch", *tabs, WORKSPACE, HOME) if part in took] + [f"{part}=late" for part in late]
             self.env.runtime.log(f"web settings built in {spent * 1000:.0f}ms: {' '.join(words) or 'nothing new'}")
         return data
+
+    def home(self, ctx) -> dict:
+        """The home block (v52, SettingsHomePage): core/home_files.py ``page`` of the home (``default_workdir``), its files read
+        through ``reader`` (again only when they moved)."""
+        if not ctx.default_workdir:
+            return {"error": "这个部署没有主目录"}
+        return home_files.page(ctx.state_dir, homes.home_dir(ctx.default_workdir), self.reader)
+
+    def warm(self) -> bool:
+        """The home block built once in the background as the Bridge starts (app/web_sync.py ``threads``): a part never built is
+        waited for PART_SECONDS by the push before a setting's ack, and the home is on the network disk. Kept as ``snapshot``
+        keeps a part (``built``, the key it was built from); nothing when a build of it is under way. Whether it was built."""
+        if self.hub is None:
+            return False
+        with self.read_lock:
+            busy = self.running.get(HOME)
+            if busy is not None and busy.is_alive():
+                return False
+            self.running[HOME] = threading.current_thread()
+        try:
+            ctx = self.context()
+            key = self.part_key(ctx, HOME, self.owner_chat(), self.part_sources(ctx))
+            self.built[HOME] = (key, self.home(ctx))
+            return True
+        except Exception as exc:  # noqa: BLE001 - the first push builds it then
+            self.env.runtime.log(f"web settings home not warmed: {type(exc).__name__}")
+            return False
+        finally:
+            with self.read_lock:
+                if self.running.get(HOME) is threading.current_thread():
+                    del self.running[HOME]
+
+    def owner_chat(self) -> str:
+        """The owner's chat, as the pushes build the item for it ('' when not known yet)."""
+        try:
+            return str(self.env.runtime.access.owner_chat() or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def home_files(self) -> dict | None:
+        """The ``home_files`` item (v52, HomeFiles: core/home_files.py ``files``): AGENTS.md's text and its owner's part, the
+        snapshots, the log, the repositories' previews and the last save's outcome; None without a home."""
+        home = self.workdir()
+        if not home:
+            return None
+        with self.home_lock:
+            peeks, result = dict(self.peeks), self.home_result
+        return home_files.files(self.env.state_dir, homes.home_dir(home), self.reader, peeks, result)
+
+    def home_files_stamps(self) -> tuple:
+        """What the ``home_files`` item is built from: the home's stamps (``home_stamps``, coarse), log.jsonl's, the previews and the
+        last outcome. Never raises."""
+        state = Path(self.env.state_dir)
+        ctx = SimpleNamespace(state_dir=state, default_workdir=self.workdir())
+        home = self.home_stamps(ctx)
+        with self.home_lock:
+            peeks = tuple((name, peek.get("sha"), peek.get("at")) for name, peek in self.peeks.items())
+            result = dict(self.home_result or {})
+        return (home, self.stamp(state / home_files.FOLDER / home_files.LOG), peeks, result.get("op"), result.get("at"))
 
     def feishu(self) -> str:
         app_id = str(getattr(self.env.runtime.access, "app_id", "") or "")
@@ -1022,8 +1161,9 @@ class WebSettings:
 
     # -- a change from the page ------------------------------------------------------------------------------------------------
 
-    def change(self, payload, owner) -> str:
-        """One change the page asked for (``payload["what"]``, CHANGES); the card's receipt. ValueError says why it was not made."""
+    def change(self, payload, owner, op_id="") -> str:
+        """One change the page asked for (``payload["what"]``, CHANGES); the card's receipt. ValueError says why it was not made.
+        ``op_id``: the page's operation (the ``home_files`` item's ``result`` names it)."""
         if not owner:
             raise ValueError(OWNER_ONLY)
         if self.hub is None:
@@ -1032,6 +1172,7 @@ class WebSettings:
         if what not in CHANGES:
             raise ValueError("不认识的设置改动")
         ctx = self.context()
+        ctx.op_id = str(op_id or "")
         return getattr(self, "change_" + what)(ctx, payload)
 
     def apply(self, ctx, kind, value) -> str:
@@ -1221,3 +1362,111 @@ class WebSettings:
         if panel is None:
             raise ValueError("这个部署没有代答")
         return web_panels.proxy_change(ctx, panel, payload)
+
+    # -- the home (data contract v52) ------------------------------------------------------------------------------------------
+
+    def home_of(self, ctx) -> Path:
+        if not ctx.default_workdir:
+            raise ValueError("这个部署没有主目录")
+        return homes.home_dir(ctx.default_workdir)
+
+    def change_home_config(self, ctx, payload) -> str:
+        """home_config: home.json's templates, its cache switch and run scope, those given, each checked (core/home_files.py
+        ``check_config``); a taken-over home without home.json gets one. Only the topics' outputs follow it (their directories)."""
+        self.home_of(ctx)
+        config = home_files.check_config(dict(payload), homes.read(ctx.state_dir))
+        made = not homes.configured(ctx.state_dir)
+        try:
+            homes.write(ctx.state_dir, config)
+        except OSError:
+            raise ValueError("home.json 写不进去，" + NOT_CHANGED) from None
+        self.home_moved()
+        return "已配好产物目录（home.json）" if made else "已保存产物目录设置"
+
+    def home_outcome(self, ctx, file, *, ok, sha, conflict=False, claude="", message="") -> None:
+        """The ``home_files`` item's ``result``: what the page's save or restore ``ctx.op_id`` came to."""
+        found = {"op": getattr(ctx, "op_id", ""), "file": file, "ok": ok, "conflict": conflict, "sha": sha,
+                 "claude": claude, "message": message[:200], "at": round(time.time(), 3)}
+        with self.home_lock:
+            self.home_result = found
+
+    def home_written(self, ctx, file, done, verb) -> str:
+        """The receipt of a save or restore that went through (``done``: core/home_files.py ``save``'s), its outcome kept."""
+        claude = {"same": "，CLAUDE.md 跟着改了", "differs": "；CLAUDE.md 和 AGENTS.md 不一样，没动它",
+                  "symlink": "", "absent": ""}.get(done.get("claude") or "", "")
+        words = (f"{verb} {file}" + claude + "（新开的话题读新版）") if done["changed"] else f"{file} {NOT_CHANGED}"
+        self.home_outcome(ctx, file, ok=True, sha=done["sha"], claude=done.get("claude") or "", message=words)
+        if done["changed"]:
+            self.home_moved()
+        return words
+
+    def home_refused(self, ctx, file, exc) -> None:
+        """A save or restore that was not made: a conflict (the disk's text is the ``home_files`` item's) or another refusal."""
+        if isinstance(exc, home_files.Conflict):
+            self.home_outcome(ctx, file, ok=False, conflict=True, sha=exc.sha, message=str(exc))
+            self.home_moved()  # The page gets the disk's text with the item before the ack.
+        else:
+            self.home_outcome(ctx, file, ok=False, sha="", message=str(exc))
+
+    def change_home_file_save(self, ctx, payload) -> str:
+        """home_file_save: the home's AGENTS.md or .ignore written as the page asked (core/home_files.py ``save``: the hash it
+        opened the file at checked against the disk, the old text kept, the file replaced whole, CLAUDE.md after it), outside
+        LOCK. A conflict changes nothing and is a refusal; the disk's text is in the ``home_files`` item pushed before the ack."""
+        file = str(payload.get("file") or "")
+        home = self.home_of(ctx)
+        try:
+            done = home_files.save(ctx.state_dir, home, file, base_sha=payload.get("base_sha"), own=payload.get("own"),
+                                   text=payload.get("text"))
+        except ValueError as exc:
+            self.home_refused(ctx, file, exc)
+            raise
+        except OSError as exc:
+            refusal = ValueError(f"{file} 写不进去（{type(exc).__name__}），{NOT_CHANGED}")
+            self.home_refused(ctx, file, refusal)
+            raise refusal from None
+        return self.home_written(ctx, file, done, "已保存")
+
+    def change_home_file_restore(self, ctx, payload) -> str:
+        """home_file_restore: the file set back to one of its snapshots (core/home_files.py ``restore``), itself a save."""
+        file = str(payload.get("file") or "")
+        home = self.home_of(ctx)
+        try:
+            done = home_files.restore(ctx.state_dir, home, file, payload.get("snapshot"), base_sha=payload.get("base_sha"))
+        except ValueError as exc:
+            self.home_refused(ctx, file, exc)
+            raise
+        except OSError as exc:
+            refusal = ValueError(f"{file} 写不进去（{type(exc).__name__}），{NOT_CHANGED}")
+            self.home_refused(ctx, file, refusal)
+            raise refusal from None
+        return self.home_written(ctx, file, done, "已换回")
+
+    def change_repo_rules_peek(self, ctx, payload) -> str:
+        """repo_rules_peek: the first lines of a repository's AGENTS.md (its ``rules``) on this machine, read for at most
+        DIR_SECONDS and kept in the ``home_files`` item's ``peek`` (PEEKS_KEPT, the latest asked); nothing is written. A
+        device's repository is not read (the page says so)."""
+        name = self.text_of(payload, "name", NAME_MAX, need=True)
+        repos, _ = repo_entries(ctx.state_dir, ctx.default_workdir)
+        repo = next((each for each in repos if each.name == name), None)
+        if repo is None:
+            raise ValueError(f"没有叫 {name} 的常用路径")
+        if repo.device:
+            raise ValueError(f"{name} 在 {repo.device} 上，网页不读远端文件")
+        found = {}
+
+        def read():
+            try:
+                found["peek"] = home_files.peek(repo.path, tuple(repo.rules) or (home_files.AGENTS,))
+            except ValueError as exc:
+                found["error"] = str(exc)
+        worker = threading.Thread(target=read, name="repo-rules-peek", daemon=True)
+        worker.start()
+        worker.join(DIR_SECONDS)
+        if "peek" not in found:
+            raise ValueError(found.get("error") or f"{DIR_SECONDS} 秒内没读出来，稍后再试")
+        with self.home_lock:
+            self.peeks.pop(name, None)
+            self.peeks[name] = {**found["peek"], "at": int(time.time())}
+            while len(self.peeks) > PEEKS_KEPT:
+                self.peeks.pop(next(iter(self.peeks)))
+        return f"已读 {name} 的 {found['peek']['file']} 前 {min(found['peek']['lines'], home_files.PEEK_LINES)} 行"

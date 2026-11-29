@@ -86,9 +86,14 @@ def rule_lines(where: str, keys, *, bullet: str = "") -> str:
 
 # The home's AGENTS.md (and CLAUDE.md, the same text) in a home Covey made: ≤45 lines, RULES (the standard part, between
 # RULES_BEGIN and RULES_END, which ``sync_rules`` puts this release's into) and OWN (the user's part, never touched again).
+# The begin mark says the standard part's version (`` v<RULES_VERSION>``, none before A3: version 0); ``sync_rules`` finds
+# the mark by its prefix RULES_BEGIN alone, so a release before the version and one after it each bring the other's to theirs.
+# Add one to RULES_VERSION whenever the words of RULES change.
+RULES_VERSION = 1
 RULES_BEGIN = "<!-- covey-home-rules:begin"
 RULES_END = "<!-- covey-home-rules:end -->"
-RULES = (RULES_BEGIN + "（Covey 的标准段：升级时整段换成新版，别在段里改） -->\n# 主目录\n\n"
+RULES_MARK = re.compile(re.escape(RULES_BEGIN) + r"(?: v(\d{1,6}))?")
+RULES = (RULES_BEGIN + f" v{RULES_VERSION}（Covey 的标准段：升级时整段换成新版，别在段里改） -->\n# 主目录\n\n"
          + RULE_LINES["home"]["agents"] + "\n\n"
          + "\n".join(f"## {title}\n\n" + rule_lines("agents", keys, bullet="- ") + "\n"
                      for title, keys in AGENTS_SECTIONS)
@@ -249,6 +254,27 @@ def kind(home) -> str:
     return "seeded" if seeded(home) else "adopted"
 
 
+def rules_span(text: str):
+    """(begin, end) line numbers of the standard part's marks in ``text``: one RULES_BEGIN line (found by its prefix)
+    before one RULES_END line; None without that pair (none, several, or the end before the begin)."""
+    lines = text.splitlines()
+    begins = [n for n, line in enumerate(lines) if line.lstrip().startswith(RULES_BEGIN)]
+    ends = [n for n, line in enumerate(lines) if line.strip() == RULES_END]
+    if len(begins) != 1 or len(ends) != 1 or begins[0] > ends[0]:
+        return None
+    return begins[0], ends[0]
+
+
+def rules_version(text: str) -> int | None:
+    """The version of the standard part ``text`` holds (its begin mark's `` v<n>``; 0 for a mark from before versions), None
+    when it has no begin mark at all."""
+    for line in text.splitlines():
+        found = RULES_MARK.match(line.lstrip())
+        if found:
+            return int(found.group(1) or 0)
+    return None
+
+
 def sync_rules(text: str) -> str | None:
     """What an AGENTS.md (or CLAUDE.md) of a home Covey made holding ``text`` becomes: the lines from RULES_BEGIN to
     RULES_END replaced by this release's RULES, every line outside kept as it is; AGENTS_TEXT for one still word for word
@@ -307,12 +333,66 @@ def seed_home(home) -> list[str]:
 
 def refresh(home) -> list[str]:
     """At the Bridge's start and a re-run of ./install: ``seed_home`` on a home Covey made (its mark, ``SEED_MARK``), so an
-    upgrade brings its AGENTS.md and CLAUDE.md standard part and its missing files up to this release's; a taken-over
-    home is only looked at for the mark, never written into. What ``seed_home`` made; [] when it could not."""
+    upgrade brings its AGENTS.md and CLAUDE.md standard part and its missing files up to this release's. A taken-over home
+    gets nothing written but the standard part of its AGENTS.md and CLAUDE.md where the owner put one in (the marks, one
+    pair: the web page's 加上 Covey 标准段), brought to this release's by ``sync_rules`` the same way, the file's mode kept;
+    a link, a file without the marks or with them broken is left as it is. What was made or brought up to date; [] when
+    it could not."""
     try:
-        return seed_home(home) if seeded(home) else []
+        if seeded(home):
+            return seed_home(home)
+        return _sync_marked(Path(home))
     except OSError:
         return []
+
+
+def replace_file(target, data: bytes, mode: int | None = None) -> None:
+    """``data`` as the whole of the file ``target`` in the home: written to a temp file in its directory (the link's
+    target's, for a link) and renamed over it, so a reader sees the old text or the new one; the old file's mode kept
+    (``mode`` for a new file, 0644 unless said). Unlike core/state.py ``atomic_write_bytes`` (private 0600 records),
+    a file of the home keeps what its owner gave it."""
+    import tempfile
+
+    real = Path(os.path.realpath(target))
+    try:
+        mode = real.stat().st_mode & 0o7777
+    except FileNotFoundError:
+        mode = 0o644 if mode is None else mode
+    fd, name = tempfile.mkstemp(prefix=f".{real.name}.covey-", suffix=".tmp", dir=real.parent)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(name, real)
+    except BaseException:
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
+        raise
+
+
+def _sync_marked(home: Path) -> list[str]:
+    """``refresh`` of a taken-over home: RULE_FILES that are plain files with one pair of marks, synced (``sync_rules``)
+    and replaced whole, mode kept (``replace_file``)."""
+    made = []
+    for name in RULE_FILES:
+        target = home / name
+        if target.is_symlink() or not target.is_file():
+            continue
+        try:
+            text = target.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            continue  # Not text this could write back as it was.
+        if rules_span(text) is None:
+            continue
+        synced = sync_rules(text)
+        if synced is not None:
+            replace_file(target, synced.encode("utf-8"))
+            made.append(name)
+    return made
 
 
 def slug(title) -> str:

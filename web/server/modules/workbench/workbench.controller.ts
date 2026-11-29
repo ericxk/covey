@@ -14,6 +14,7 @@ import type {
   TidyResponse,
   StatsResponse,
   UsageDetailResponse,
+  HomeFilesResponse,
   UsageResponse,
   SnapshotResponse,
   TurnsResponse,
@@ -79,6 +80,14 @@ export class WorkbenchController {
   settings(@Req() req: Request): Promise<SettingsResponse | null> {
     mustBeOwner(req);
     return this.svc.settings();
+  }
+
+  /** v52：主目录的文件（AGENTS.md 全文和自己的约定、快照、操作记录、仓库 AGENTS.md 的预览）；Covey 还没推过就是 null。
+   *  工作空间页打开时才取；设置快照的 home 块只有元数据 */
+  @Get('home-files')
+  homeFiles(@Req() req: Request): Promise<HomeFilesResponse | null> {
+    mustBeOwner(req);
+    return this.svc.homeFiles();
   }
 
   /** v37：主记忆（全局和各工作区的原则、知识条目、候选）；Covey 还没推过就是 null。

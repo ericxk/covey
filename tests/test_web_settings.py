@@ -1345,6 +1345,146 @@ class DevicesPageTest(SettingsCase):
         self.assertEqual(self.op(what="repos_set", name="proj", write_mode="worktree"), ("failed", "目录和设备上的路径只能原地改"))
 
 
+class HomeSettingsTest(SettingsCase):
+    """数据约定 v52: the home block of the 设置 item, the ``home_files`` item and the page's four changes of the home, through
+    Ops.run as the page's ``settings`` operation is done."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = Path(self.ctx.default_workdir)
+
+    def op(self, op_id="op1", **payload):
+        access = self.app.runtime.access
+        with mock.patch.object(access, "owner_chat", return_value="oc_dm"):
+            return self.ops.run({"kind": "settings", "op_id": op_id, "payload": payload})
+
+    def sha(self, name="AGENTS.md"):
+        from covey.core.home_files import digest
+        path = self.home / name
+        return digest(path.read_bytes()) if path.exists() else ""
+
+    def test_the_home_block_says_where_and_what_kind_with_home_json_and_never_agents_text(self):
+        (self.home / "AGENTS.md").write_text("# 这台机器上怎么干活\n")
+        block = self.snap()["home"]
+        self.assertEqual((block["path"], block["kind"]), (str(self.home), "adopted"))
+        self.assertEqual(block["config"]["configured"], False)
+        self.assertEqual(set(block), {"path", "kind", "free", "config", "agents", "ignore", "skills", "switch", "can"})
+        self.assertEqual(block["agents"]["claude"], "absent")
+        self.assertIsNone(block["agents"]["rules"])
+        self.assertNotIn("text", block["agents"])
+        self.assertIsNone(block["switch"])
+        self.assertEqual(block["can"], {"switch": False, "edit": True})
+        files = self.web.home_files()
+        self.assertEqual(files["agents"]["text"], "# 这台机器上怎么干活\n")
+        self.assertIsNone(files["agents"]["own"])
+
+    def test_home_config_checks_the_templates_and_writes_home_json(self):
+        from covey.core import home as homes
+        state, done = self.ops.web_settings, self.op(what="home_config", runs_template="{home}/runs/{date}-T{no}/{run}",
+                                                     cache_env=True)
+        self.assertEqual(done, ("done", "已配好产物目录（home.json）"))
+        config = homes.read(self.ctx.state_dir)
+        self.assertEqual((config.runs_template, config.cache_env), ("{home}/runs/{date}-T{no}/{run}", True))
+        self.assertTrue(self.snap()["home"]["config"]["configured"])
+        state_, words = self.op(what="home_config", runs_template="/tmp/{run}")
+        self.assertEqual(state_, "failed")
+        self.assertIn("{home}/", words)
+        self.assertEqual(homes.read(self.ctx.state_dir).runs_template, "{home}/runs/{date}-T{no}/{run}")
+        self.assertEqual(self.op(what="home_config", run_scope="turn"), ("done", "已保存产物目录设置"))
+        self.assertIsNotNone(state)
+
+    def test_a_save_writes_the_file_keeps_the_old_one_and_the_item_has_the_outcome(self):
+        (self.home / "AGENTS.md").write_text("# 一\n")
+        self.assertEqual(self.op(what="home_file_save", file="AGENTS.md", base_sha=self.sha(), text="# 二\n"),
+                         ("done", "已保存 AGENTS.md（新开的话题读新版）"))
+        self.assertEqual((self.home / "AGENTS.md").read_text(), "# 二\n")
+        files = self.web.home_files()
+        self.assertEqual(files["result"], {**files["result"], "op": "op1", "file": "AGENTS.md", "ok": True, "conflict": False,
+                                           "sha": self.sha()})
+        self.assertEqual(len(files["snapshots"]["AGENTS.md"]), 1)
+        self.assertEqual(files["history"][0]["op"], "save")
+        name = files["snapshots"]["AGENTS.md"][0]["name"]
+        self.assertEqual(self.op("op2", what="home_file_restore", file="AGENTS.md", snapshot=name, base_sha=self.sha())[0], "done")
+        self.assertEqual((self.home / "AGENTS.md").read_text(), "# 一\n")
+        self.assertEqual(self.web.home_files()["result"]["op"], "op2")
+
+    def test_a_conflict_writes_nothing_and_the_item_has_the_disks_text(self):
+        (self.home / "AGENTS.md").write_text("# 一\n")
+        opened = self.sha()
+        (self.home / "AGENTS.md").write_text("# 终端里改的\n")
+        state, words = self.op(what="home_file_save", file="AGENTS.md", base_sha=opened, text="# 网页\n")
+        self.assertEqual(state, "failed")
+        self.assertIn("没有覆盖", words)
+        files = self.web.home_files()
+        self.assertEqual((files["agents"]["text"], files["agents"]["sha"]), ("# 终端里改的\n", self.sha()))
+        self.assertEqual((files["result"]["conflict"], files["result"]["sha"], files["result"]["ok"]), (True, self.sha(), False))
+
+    def test_the_item_goes_up_before_the_ack_of_a_save_and_on_its_own_otherwise(self):
+        (self.home / "AGENTS.md").write_text("# 一\n")
+        with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
+            sync = WebSync(self.app.runtime, self.env)
+        calls, outbox = [], [{"seq": 1, "op_id": "op-9", "kind": "settings", "topic_key": "", "project_key": "",
+                              "payload": {"what": "home_file_save", "file": "AGENTS.md", "base_sha": self.sha(), "text": "# 二\n"}}]
+
+        def request(method, path, body=None):
+            calls.append((path.split("?")[0], body))
+            return {"items": outbox} if path.startswith("/sync/inbox") else {"ok": True}
+        sync.client.request = request
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value="oc_dm"):
+            sync.inbox_once()
+        paths = [path for path, _ in calls]
+        self.assertEqual(paths, ["/sync/inbox", "/sync/upsert", "/sync/upsert", "/sync/ack"])
+        settings_item, = calls[1][1]["items"]
+        files_item, = calls[2][1]["items"]
+        self.assertEqual((settings_item["key"], files_item["key"]), ("settings", "home_files"))
+        self.assertEqual(settings_item["data"]["home"]["agents"]["sha"], self.sha())
+        self.assertEqual((files_item["data"]["agents"]["text"], files_item["data"]["result"]["op"]), ("# 二\n", "op-9"))
+        calls.clear()
+        self.assertEqual(sync.push_home_files(), 0)  # Nothing moved since.
+        self.assertEqual(sync.push_home_files(full=True), 0)  # The same hash: not posted again.
+        sync.ops.web_settings.home_moved()
+        (self.home / "AGENTS.md").write_text("# 终端里改成三\n")
+        self.assertTrue(sync.home_files_due())
+        for _ in range(300):
+            if not sync.home_files_running:
+                break
+            time.sleep(0.01)
+        self.assertEqual([path for path, _ in calls], ["/sync/upsert"])
+        self.assertEqual(calls[0][1]["items"][0]["data"]["agents"]["text"], "# 终端里改成三\n")
+
+    def test_a_home_covey_made_takes_the_owners_part_alone(self):
+        from covey.core import home as homes
+        homes.seed_home(self.home)
+        files = self.web.home_files()
+        self.assertEqual(files["agents"]["own"], homes.OWN)
+        self.assertEqual(self.snap()["home"]["kind"], "seeded")
+        state, words = self.op(what="home_file_save", file="AGENTS.md", base_sha=self.sha(), own=homes.OWN + "- 先给结论\n")
+        self.assertEqual(state, "done")
+        self.assertIn("CLAUDE.md 跟着改了", words)
+        self.assertEqual((self.home / "AGENTS.md").read_text(), homes.RULES + homes.OWN + "- 先给结论\n")
+        self.assertEqual(self.op(what="home_file_save", file="AGENTS.md", base_sha=self.sha(), text="# 全换\n")[0], "failed")
+
+    def test_repo_rules_peek_reads_a_local_repositorys_first_lines_and_never_a_devices(self):
+        repo = self.root / "peeked"
+        (repo / ".git").mkdir(parents=True)
+        (repo / "AGENTS.md").write_text("".join(f"规矩 {n}\n" for n in range(80)))
+        repomap.write(self.ctx.state_dir, [repomap.Repo(name="peeked", path=str(repo)),
+                                           repomap.Repo(name="far", path="gpu-a:/srv/code", device="gpu-a", write_mode="inplace")])
+        self.assertEqual(self.op(what="repo_rules_peek", name="peeked"), ("done", "已读 peeked 的 AGENTS.md 前 60 行"))
+        peek = self.web.home_files()["peek"]["peeked"]
+        self.assertEqual((peek["lines"], len(peek["head"].splitlines()), peek["file"]), (80, 60, "AGENTS.md"))
+        state, words = self.op(what="repo_rules_peek", name="far")
+        self.assertEqual(state, "failed")
+        self.assertIn("网页不读远端文件", words)
+        self.assertEqual(self.op(what="repo_rules_peek", name="nope")[0], "failed")
+
+    def test_only_the_owner_and_only_these_whats(self):
+        self.assertIn("home_file_save", web_settings.CHANGES)
+        with mock.patch.object(self.app.runtime.access, "is_owner", return_value=False):
+            state, words = self.op(what="home_config", cache_env=True)
+        self.assertEqual((state, words), ("failed", web_settings.OWNER_ONLY))
+
+
 class StampCoverageTest(SettingsCase):
     """T907 W2-D 包 E, gate G5: every state file ``snapshot`` reads is a source of ``stamps`` (the page's settings are pushed again within
     a second of a change), and a change of the nodes, the 代答 or the 新话题 choices moves the stamps."""
@@ -1436,7 +1576,7 @@ class StampCoverageTest(SettingsCase):
         common = self.reads_of(every)  # Nothing built again: what every snapshot reads (the tabs, the 代答 panel).
         sources = self.web.part_sources(self.web.context())
         parts = sorted(self.web.built)
-        self.assertEqual(set(parts), {"launch", "config", "repos", "nodes", "proxy", "workspace"})
+        self.assertEqual(set(parts), {"launch", "config", "repos", "nodes", "proxy", "workspace", "home"})
         for part in parts:
             with self.subTest(part):
                 self.web.built.pop(part)
@@ -1489,13 +1629,84 @@ class StampCoverageTest(SettingsCase):
         os.utime(latest, ns=(60 * 10 ** 9 * 1001,) * 2)
         self.assertNotEqual(self.web.stamps(), before)
 
+    def test_every_file_of_the_home_the_home_block_reads_is_a_home_source(self):
+        """v52: the home block reads the home's AGENTS.md, CLAUDE.md, .ignore, the mark and the skills; each is ``home_sources``
+        (a skill's SKILL.md under ``.skills``: that folder stands for it; two levels down the full look's build sees it)."""
+        from covey.core import home as homes
+        work = Path(self.ctx.default_workdir)  # Holds .git (setUp): taken over, so its files are written here by hand.
+        for name, text in (("AGENTS.md", homes.AGENTS_TEXT), ("CLAUDE.md", homes.AGENTS_TEXT), (".ignore", homes.IGNORE_TEXT),
+                           (homes.SEED_MARK, "{}\n")):
+            (work / name).write_text(text)
+        (work / ".skills" / "writer").mkdir(parents=True, exist_ok=True)
+        (work / ".skills" / "writer" / "SKILL.md").write_text("---\ndescription: 写报告\n---\n")
+        import builtins
+        seen = set()
+        read_bytes, opened = Path.read_bytes, builtins.open
+
+        def raw(path, *args, **kwargs):
+            seen.add(Path(path))
+            return read_bytes(path, *args, **kwargs)
+
+        def open_(file, mode="r", *args, **kwargs):
+            if isinstance(file, (str, os.PathLike)) and not set(mode) & set("wax+"):
+                seen.add(Path(file))
+            return opened(file, mode, *args, **kwargs)
+        with mock.patch.object(Path, "read_bytes", raw), mock.patch.object(builtins, "open", open_):
+            block = self.snap()["home"]
+        self.assertEqual(block["skills"], [{"name": "writer", "desc": "写报告", "depth": 1}])
+        mine = sorted(str(path.relative_to(work)) for path in seen if work in path.parents)
+        self.assertLessEqual({"AGENTS.md", "CLAUDE.md", ".ignore"}, set(mine))
+        sources = self.web.home_sources(work)
+        uncovered = [name for name in mine if work / name not in sources
+                     and not any(source in (work / name).parents for source in sources)]
+        self.assertEqual(uncovered, [])
+        self.assertIn(web_settings.homes.path(self.state), self.web.tab_sources(self.web.context())[web_settings.HOME])
+
+    def test_the_homes_files_are_stamped_at_most_every_ten_seconds_and_a_slow_look_keeps_the_last(self):
+        work = Path(self.ctx.default_workdir)
+        ctx = self.web.context()
+        first = self.web.home_stamps(ctx)
+        (work / "AGENTS.md").write_text("# 新的\n")
+        self.assertEqual(self.web.home_stamps(ctx), first)  # Within HOME_SECONDS: as it was.
+        self.web.home_seen = (self.web.home_seen[0] - web_settings.HOME_SECONDS - 1, *self.web.home_seen[1:])
+        moved = self.web.home_stamps(ctx)
+        self.assertNotEqual(moved, first)
+        import threading
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        real = web_settings.WebSettings.stamp
+
+        def slow(path):
+            if path.name == "AGENTS.md":
+                gate.wait(10)
+            return real(path)
+        self.web.home_seen = (self.web.home_seen[0] - web_settings.HOME_SECONDS - 1, *self.web.home_seen[1:])
+        (work / "AGENTS.md").write_text("# 又改了\n")
+        with mock.patch.object(web_settings.WebSettings, "stamp", side_effect=slow):
+            began = time.monotonic()
+            self.assertEqual(self.web.home_stamps(ctx), moved)  # A stat that hangs: this round keeps the last stamps,
+            self.assertLess(time.monotonic() - began, web_settings.HOME_STAT_SECONDS + 0.4)
+            began = time.monotonic()
+            self.assertEqual(self.web.home_stamps(ctx), moved)  # and the next one does not wait on it again.
+            self.assertLess(time.monotonic() - began, 0.2)
+            gate.set()
+            for _ in range(300):
+                if not self.web.home_looking:
+                    break
+                time.sleep(0.01)
+        self.assertNotEqual(self.web.home_stamps(ctx), moved)  # It came back: the next round has what it read.
+        before = self.web.home_stamps(ctx)
+        self.web.home_moved()  # A write of the page's: built again at once.
+        self.assertNotEqual(self.web.home_stamps(ctx), before)
+
     def test_a_path_that_is_not_there_is_zero_and_nothing_raises(self):
         for path in self.state.glob("nodes/*/latest.json"):
             path.unlink()
         shutil.rmtree(self.state / "proxy" / "contacts")
         stamps = self.web.stamps()
         self.assertIn(0, stamps)
-        self.assertEqual(len(stamps), len(self.web.sources(self.web.context())) + 2)  # And the worktrees' scan and a late part (T970).
+        # And the worktrees' scan and a late part (T970), and the home's own files (v52: stamped coarsely, ``home_stamps``).
+        self.assertEqual(len(stamps), len(self.web.sources(self.web.context())) + 3)
 
 
 class PartsTest(SettingsCase):
@@ -1601,6 +1812,36 @@ class PartsTest(SettingsCase):
             # Without ``background`` (a caller that wants it now) an older scan is done again in the build, as before.
             self.assertEqual(total(), 3)
 
+    def test_the_home_block_is_built_in_the_background_at_the_start_and_a_settings_ack_never_waits_on_it(self):
+        """v52: the home is on the network disk. Built once as the Bridge starts (``warm``), so the push before another setting's
+        ack (T1001: 0.3 s) shows it as last built and does not wait PART_SECONDS for a part never built."""
+        import threading
+        self.assertTrue(self.web.warm())
+        self.assertIn(web_settings.HOME, self.web.built)
+        calls = self.counted("home")
+        self.web.snapshot("dm", fresh=False)
+        self.assertEqual(calls["home"].call_count, 0)  # Warmed with the key a push builds it by: not built again.
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        with mock.patch.object(self.web, "home", side_effect=lambda ctx: gate.wait(10) and {}):
+            began = time.monotonic()
+            data = self.web.snapshot("dm", wait=3.0, need=web_settings.parts_of({"what": "row"}))
+            self.assertLess(time.monotonic() - began, 1.0)
+            self.assertIn("path", data["home"])  # As last built.
+            gate.set()
+        self.assertEqual(web_settings.parts_of({"what": "home_file_save"}), frozenset({web_settings.HOME}))
+        self.assertEqual(web_settings.parts_of({"what": "repo_rules_peek"}), frozenset())
+        with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
+            sync = WebSync(self.app.runtime, self.env)
+            with mock.patch.object(sync.ops.web_settings, "warm") as warm:
+                sync.threads()
+                sync.threads()
+            for _ in range(100):
+                if warm.call_count:
+                    break
+                time.sleep(0.01)
+        self.assertEqual(warm.call_count, 1)  # Once a process.
+
     def test_the_push_before_a_settings_ack_waits_for_the_other_threads_push(self):
         import threading
         with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
@@ -1648,7 +1889,8 @@ class LockHeldTest(SettingsCase):
                        "memory": (self.sync.memory_lock, lambda: self.sync.push_memory()),
                        "memory center": (self.sync.center_lock, lambda: self.sync.push_memory_center()),
                        "upgrade": (self.sync.upgrade_lock, lambda: self.sync.push_upgrade()),
-                       "quota": (self.sync.quota_lock, lambda: self.sync.push_quota())}
+                       "quota": (self.sync.quota_lock, lambda: self.sync.push_quota()),
+                       "home files": (self.sync.home_files_lock, lambda: self.sync.push_home_files())}
 
     def lines(self):
         return [call.args[0] for call in self.log.call_args_list if "its lock is held" in call.args[0]]

@@ -416,6 +416,7 @@
 | `core/harness_probe.py` | Harness 能不能真的调通：跑一次最便宜的真实调用（claude -p、codex exec、agy -p），把失败分成几类。 |
 | `core/history_storage.py` | A topic's history: appending a turn's rows (append_history), reading the latest ones and rounds … |
 | `core/home.py` | The deployment's home (主目录): where every topic starts, and where its outputs go |
+| `core/home_files.py` | The home's files as the web page reads and writes them (data contract v52) |
 | `core/http_upstream.py` | Requests a local relay or gateway sends on to its upstream, and the answer it passes back |
 | `core/ignored_env.py` | Backend parameters the environment no longer sets, and the two whose old values a service must not keep |
 | `core/inbound_ledger.py` | 主人消息的去向: where each message the owner sent went, as one read |

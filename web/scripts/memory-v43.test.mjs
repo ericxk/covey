@@ -12,8 +12,8 @@ const golden = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.ur
 const ok = (p) => assert.doesNotThrow(() => M.checkMemoryEdit(p, {}));
 const bad = (p, re) => assert.throws(() => M.checkMemoryEdit(p, {}), re);
 
-test('键：9 个旧键仍认（v47 多了 schedules，v51 多了 usage_detail），golden 里每个 memory:* 键都认，写错的键不认', () => {
-  assert.deepEqual([...SETTINGS_KEYS], ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail']);
+test('键：10 个旧键仍认（v47 多了 schedules，v51 多了 usage_detail，v52 多了 home_files），golden 里每个 memory:* 键都认，写错的键不认', () => {
+  assert.deepEqual([...SETTINGS_KEYS], ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail', 'home_files']);
   for (const k of SETTINGS_KEYS) assert.equal(isSettingsKey(k), true, k);
   for (const k of Object.keys(golden.keys)) assert.equal(isSettingsKey(k), true, k);
   for (const k of ['memory:t:abc', 'memory:p:AB', 'memory:p:', 'memory:p:abc', 'memory:p:ABCDEF', 'memory:import:', 'memory:import:1234', 'memory:', 'memory:global:x', 'memory:p:' + 'a'.repeat(33), 'foo']) {
@@ -100,6 +100,40 @@ test('settings：4 个新 what 在清单里，golden 样例过校验，写错的
   assert.match(M.reposSettingsError('repos_remove', {}), /name/u);
   assert.match(M.reposSettingsError('worktrees_prune', { paths: Array(51).fill('/a') }), /50/u);
   assert.match(M.reposSettingsError('worktrees_prune', { paths: ['/' + 'p'.repeat(500)] }), /paths/u);
+});
+
+test('settings v52：主目录的 4 个 what 在清单里，home_files 是设置键；形状对的过，写错的拒绝', () => {
+  for (const w of ['home_config', 'home_file_save', 'home_file_restore', 'repo_rules_peek']) assert.ok(SETTINGS_WHATS.includes(w), w);
+  assert.ok(SETTINGS_KEYS.includes('home_files'));
+  assert.equal(isSettingsKey('home_files'), true);
+  const sha = 'a'.repeat(64);
+  const ok = [
+    ['home_config', { runs_template: '{home}/runs/{date}-T{no}/{run}', cache_env: true }],
+    ['home_config', { run_scope: 'turn' }],
+    ['home_file_save', { file: 'AGENTS.md', base_sha: sha, own: '\n## 自己的约定\n' }],
+    ['home_file_save', { file: '.ignore', base_sha: '', text: '*-data/\n' }],
+    ['home_file_restore', { file: 'AGENTS.md', base_sha: sha, snapshot: '20261129-201400-0123abcd.md' }],
+    ['repo_rules_peek', { name: 'covey' }],
+  ];
+  for (const [w, p] of ok) assert.equal(M.homeSettingsError(w, p), null, `${w} ${JSON.stringify(p)}`);
+  const bad = [
+    ['home_config', {}, /要改的项/u],
+    ['home_config', { workdir: '/x' }, /不认识/u],
+    ['home_config', { runs_template: '/abs/{run}' }, /\{home\}/u],
+    ['home_config', { cache_env: 'yes' }, /布尔/u],
+    ['home_config', { run_scope: 'hour' }, /run_scope/u],
+    ['home_file_save', { file: 'CLAUDE.md', base_sha: sha, text: 'x' }, /file/u],
+    ['home_file_save', { file: 'AGENTS.md', base_sha: 'nope', text: 'x' }, /base_sha/u],
+    ['home_file_save', { file: 'AGENTS.md', base_sha: sha }, /中的一个/u],
+    ['home_file_save', { file: 'AGENTS.md', base_sha: sha, own: 'a', text: 'b' }, /中的一个/u],
+    ['home_file_save', { file: '.ignore', base_sha: sha, own: 'a' }, /只收 text/u],
+    ['home_file_save', { file: 'AGENTS.md', base_sha: sha, text: '字'.repeat(22000) }, /64 KB/u],
+    ['home_file_save', { file: 'AGENTS.md', base_sha: sha, text: 'x', path: '/etc/passwd' }, /只带/u],
+    ['home_file_restore', { file: 'AGENTS.md', base_sha: sha, snapshot: '../x.md' }, /snapshot/u],
+    ['repo_rules_peek', {}, /name/u],
+    ['repo_rules_peek', { name: 'x', path: '/etc' }, /只带 name/u],
+  ];
+  for (const [w, p, re] of bad) assert.match(M.homeSettingsError(w, p) ?? '', re, `${w} ${JSON.stringify(p)}`);
 });
 
 test('launch、switch 的 repos：golden 过，超过 10 项、name 太长、mode 不对拒绝；不带照旧', () => {
