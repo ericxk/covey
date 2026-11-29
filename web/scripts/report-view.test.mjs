@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildReport } from '../client/src/cv/reportData.ts';
-import { firstSentence, groupLanes, planSummary, segments, windows } from '../client/src/cv/reportView.ts';
+import { defaultWindow, firstSentence, groupLanes, planSummary, segments, windows } from '../client/src/cv/reportView.ts';
 
 const NOW = 1_800_000_000;
 const H = 3600;
@@ -79,4 +79,12 @@ test('第一句：去掉 Markdown 记号，太长截到 60 字', () => {
   assert.equal(firstSentence('**网页设置页**已经上线，线上验收通过。最后…'), '网页设置页已经上线，线上验收通过。');
   assert.equal(firstSentence(null), '');
   assert.equal(firstSentence('字'.repeat(80)).length, 60);
+});
+
+test('一打开看哪一段（T971）：最近 24 小时里有话题动过就看它；都是更早做完的（闲了一天以上）就看全部，不先给一片空的时间轴', () => {
+  const opts = windows(NOW - 40 * H, NOW);
+  const lane = (key, s, e, extra = {}) => ({ key, label: key, title: key, lead: false, state: '做完', rounds: [{ s, e, failed: false, live: false, hold: false }], waits: [], ...extra });
+  assert.equal(defaultWindow([lane('a', NOW - 30 * H, NOW - 29 * H)], opts), 'all');
+  assert.equal(defaultWindow([lane('a', NOW - 30 * H, NOW - 29 * H), lane('b', NOW - 2 * H, NOW - H)], opts), '24h');
+  assert.equal(defaultWindow([lane('a', NOW - 3 * H, NOW - 2 * H)], windows(NOW - 5 * H, NOW)), '24h');  // 开张不到一天：没有“全部”
 });

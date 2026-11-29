@@ -190,6 +190,32 @@ class ChecklistItemTest(unittest.TestCase):
     def setUp(self):
         self.pc = checklist()
 
+    def test_waiting_since_starts_when_the_next_step_turns_the_owners_and_stays_through_rewrites_until_it_is_not(self):
+        record = {"id": PID}
+        self.pc.apply(record, [{"criterion": "合入主干"}], now=NOW)
+        self.assertEqual(self.pc.items(record)[0]["waiting_since"], 0)
+        self.assertNotIn("waiting_since", record["checklist"]["items"][0])  # Not kept for an item that has none.
+        self.pc.apply(record, [{"id": "c1", "waiting_on": "owner", "gap": "去 T586 说 !248 要改哪里"}], now=NOW + 10)
+        self.assertEqual(self.pc.items(record)[0]["waiting_since"], NOW + 10)
+        # The lead rewrites the gap: the owner has waited since the first time, not since the rewrite.
+        self.pc.apply(record, [{"id": "c1", "gap": "去 T586 说 !248 要改哪里；双审结果也看一眼"}], now=NOW + 99)
+        item = self.pc.items(record)[0]
+        self.assertEqual((item["waiting_since"], item["at"]), (NOW + 10, NOW + 99))
+        self.pc.apply(record, [{"id": "c1", "waiting_on": "none"}], now=NOW + 120)
+        self.assertEqual(self.pc.items(record)[0]["waiting_since"], 0)
+        # Read off the gap's words (no waiting_on written) counts the same; met is nobody's.
+        self.pc.apply(record, [{"criterion": "验收", "gap": "只差主人试玩"}], now=NOW + 130)
+        self.assertEqual(self.pc.items(record)[1]["waiting_since"], NOW + 130)
+        self.pc.apply(record, [{"id": "c2", "state": "done", "evidence": "主人试过了"}], now=NOW + 140)
+        self.assertEqual(self.pc.items(record)[1]["waiting_since"], 0)
+
+    def test_an_item_already_the_owners_before_waiting_since_was_kept_counts_from_when_it_was_last_written(self):
+        record = {"id": PID, "checklist": {"items": [{"id": "c1", "criterion": "合入主干", "waiting_on": "owner",
+                                                      "gap": "去 T586 说改哪里", "state": "open", "at": NOW, "job": "k"}],
+                                           "next": "c2"}}
+        self.pc.apply(record, [{"id": "c1", "gap": "去 T586 说改哪里，再看一眼文档"}], now=NOW + 50)
+        self.assertEqual(self.pc.items(record)[0]["waiting_since"], NOW)
+
     def test_done_at_is_written_when_an_item_turns_done_kept_while_it_stays_and_cleared_when_it_turns_back(self):
         record = {"id": PID}
         self.pc.apply(record, [{"criterion": "导出"}, {"criterion": "对账", "state": "done", "evidence": "报告"}], now=NOW)
@@ -622,6 +648,17 @@ class BriefToolTest(ToolsCase):
         self.assertEqual((record["lead_goal"]["text"], len(record["lead_background"]["text"])), ("迁完", 300))
         self.assertIn("text（目标）和 background（背景）至少给一个", self.refused("project_goal"))
         self.assertIn("text（目标）和 background（背景）至少给一个", self.refused("project_goal", text=" ", background=""))
+
+    def test_an_item_that_turns_the_owners_reminds_the_lead_to_ask_him_with_a_card_once(self):
+        first, first_label = self.member("a", "导出新版结果")
+        answer = self.tool("project_checklist", items=[{"criterion": "合入主干", "topics": [first_label]}])
+        self.assertNotIn("只数问题卡", answer["text"])
+        answer = self.tool("project_checklist", items=[{"id": "c1", "waiting_on": "owner", "gap": f"去 {first_label} 说要改哪里"}])
+        self.assertTrue(answer["ok"], answer)
+        self.assertIn("c1 的下一步在主人手上，但看板、飞书和网页的“要你处理”只数问题卡：这一轮就用 project_ask 问他", answer["text"])
+        # Rewritten while it stays the owner's: no second reminder.
+        again = self.tool("project_checklist", items=[{"id": "c1", "gap": f"去 {first_label} 说要改哪里，顺便看文档"}])
+        self.assertNotIn("只数问题卡", again["text"])
 
     def test_actions_are_written_with_the_items_they_name_and_topics_by_t_number_all_or_nothing(self):
         first, first_label = self.member("a", "导出新版结果")

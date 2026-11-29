@@ -86,6 +86,15 @@ export interface TimelineGroups {
   idle: Lane[];
 }
 
+/** 一打开看哪一段（T971）：最近 24 小时里有话题在做或动过就看它；全在更早做完、没跑过的（闲了一天以上的专项）就看全部，
+ * 不让人一打开先看一片空的时间轴 */
+export function defaultWindow(lanes: Lane[], opts: Window[]): string {
+  const day: Window | undefined = opts.find((o: Window) => o.key === '24h');
+  if (!day) return opts[0]?.key ?? '24h';
+  const g: TimelineGroups = groupLanes(lanes, day);
+  return g.live.length || g.done.length || !opts.some((o: Window) => o.key === 'all') ? '24h' : 'all';
+}
+
 /** 时间轴的分组：负责人不在里面；在做（含等你）的总在，做完的按最近动静排，窗口里没动静的归“更早做完” */
 export function groupLanes(lanes: Lane[], w: Window): TimelineGroups {
   const out: TimelineGroups = { live: [], done: [], older: [], idle: [] };

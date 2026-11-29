@@ -1954,7 +1954,10 @@ class ExtrasTest(WebCase):
             checklist={"items": [{"id": "c1", "criterion": "新库能写", "topic": OTHER, "needs": [], "evidence": "提交 a1b2c3d", "gap": "", "state": "done",
                                   "at": T0, "job": "k-lead", "title": "新库能写", "waiting_on": "", "done_at": T0 + 3, "topics": [TOPIC]},
                                  {"id": "c2", "criterion": "对账一致", "topic": "", "needs": ["c1"], "evidence": "", "gap": "只差主人点头", "state": "open",
-                                  "at": T0 + 1, "job": "k-lead"}], "closed": {}, "next": "c3", "at": T0 + 1, "job": "k-lead"}, **fields))
+                                  "at": T0 + 1, "job": "k-lead"},
+                                 {"id": "c3", "criterion": "合入主干", "topic": "", "needs": [], "evidence": "", "gap": "去对账话题说改哪里", "state": "open",
+                                  "at": T0 + 2, "job": "k-lead", "waiting_on": "owner", "waiting_since": T0 - 30}],
+                       "closed": {}, "next": "c4", "at": T0 + 2, "job": "k-lead"}, **fields))
 
     def test_a_project_carries_its_background_its_actions_and_the_newer_fields_of_its_items(self):
         """The page's 简报 (docs/web.md 专项条目 v41): ``background`` and ``actions`` (the dropped too, nothing of the lead's ``job``), the item's
@@ -1967,10 +1970,11 @@ class ExtrasTest(WebCase):
         self.assertEqual(data["actions"], [
             {"id": "a1", "title": "导出", "note": "在做", "items": ["c1", "c2"], "topics": [OTHER], "state": "open", "at": T0 + 1},
             {"id": "a2", "title": "试试看", "note": "", "items": [], "topics": [], "state": "dropped", "at": T0 + 2}])
-        first, second = data["checklist"]
+        first, second, third = data["checklist"]
         self.assertEqual({key: first[key] for key in ("title", "waiting_on", "done_at", "topics")},
                          {"title": "新库能写", "waiting_on": "", "done_at": T0 + 3, "topics": [TOPIC]})
         self.assertEqual(set(second), set(app_collect.CHECKLIST_SHOWN))  # An item with none of them: the keys as before.
+        self.assertEqual((third["waiting_on"], third["waiting_since"]), ("owner", T0 - 30))  # Since when the owner holds it.
         self.assertNotIn("gaps", data)
 
     def test_the_newer_fields_are_each_left_out_when_the_record_says_nothing(self):

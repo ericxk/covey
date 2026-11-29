@@ -907,6 +907,13 @@ def dropped_bases(env, record, rows) -> tuple:
     return good, bad
 
 
+# An item that turned the owner's in this call (core/project_checklist.py waiting_since): the 看板, 手上的事, 早晚汇总 and the web
+# page count 要你处理 from one ledger of cards (docs/ui.md U12), which an item of the checklist is not in. Unasked, the owner
+# never sees it and the project stands still (T961: one waited 41 hours with no topic running, T971).
+OWNER_ASK = ("{ids} 的下一步在主人手上，但看板、飞书和网页的“要你处理”只数问题卡：这一轮就用 project_ask 问他，"
+             "说清要他做的那一件事（能在卡上答就让他在卡上答），不然他看不到、专项会一直停在这里。")
+
+
 def project_checklist(env, request):
     """The project's 目标检查表 (core/project_checklist.py, 协作 on): items added or changed (``items``; a ``topic`` or ``topics`` are
     this project's topics, T number or topic id), 协作 gaps closed (``close_gaps``), the 简报's actions added or changed
@@ -947,6 +954,11 @@ def project_checklist(env, request):
     if acts or not (rows or close):
         text = project_lead.brief_block(state, record, members, full=True, detail=True) + "\n" + text
     head = f"已更新{what}（{'、'.join(changed)}）。" if changed else ""
+    stamp = (record.get(checklist.FIELD) or {}).get("at") if isinstance(record.get(checklist.FIELD), dict) else None
+    turned = [item["id"] for item in checklist.items(record)
+              if item["id"] in changed and item["waiting_since"] and item["waiting_since"] == stamp]
+    if turned:
+        head += OWNER_ASK.format(ids="、".join(turned))
     left, gaps = checklist.unmet(record, project_lead.inbox_items(state, pid))
     return reply(True, head + "\n" + text if head else text, unmet=[item["id"] for item in left], gaps=[gap["id"] for gap in gaps])
 

@@ -759,7 +759,9 @@ a.rtl-nm:hover span:last-child{color:var(--accent-t)}
 .rtl-sm{text-align:right;font-size:11.5px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.rtl-sm .w{color:var(--wait)}
 .rtl-grp{font-size:11.5px;color:var(--t3);padding:8px 0 3px;letter-spacing:.5px}
 .rtl-fold{display:flex;align-items:center;gap:6px;height:32px;border-top:1px dashed var(--line);color:var(--t2);font-size:12px;cursor:pointer;min-width:0}
-.rtl-fold svg{width:13px;height:13px;flex:none;color:var(--t3)}.rtl-fold .names{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.rtl-fold svg{width:13px;height:13px;flex:none;color:var(--t3)}.rtl-fold .names{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 auto}
+/* 分组行的标题不让后面那串 T 号挤成一字一行、压到上下两行（T971：桌面 1440 宽、“更早做完 68 个”曾被挤成竖排） */
+.rtl-fold .lbl{flex:none;white-space:nowrap}
 .rtl-fold .more{margin-left:auto;color:var(--accent-t);flex:none}
 .rtl-nowbox{position:absolute;top:22px;bottom:0;left:var(--nmw);right:var(--smw);pointer-events:none}
 .rtl-nowbox i{position:absolute;top:0;bottom:0;width:1px;background:var(--run);opacity:.8}

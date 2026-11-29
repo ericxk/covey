@@ -10,7 +10,8 @@ import { useTick } from './ui';
 import { engineText, shortWhen, toneOf, topicHref } from './lib';
 import { topicColor } from './look.gen';
 import { firstParagraph, lastDoneAgent, shownText } from './topicText';
-import { board, projectDecisions, quoteOf, withQuote, type Board, type Decision, type Placed } from './progressData';
+import { board, ownerQuote, ownerSince, ownerTopic, projectDecisions, quoteOf, withQuote, type Board, type Decision, type Placed } from './progressData';
+import { sinceWords } from './statusGroups';
 import { useV43ProjectEntries } from './MemoryList';
 import {
   ACT_CLS, ACT_ICON, ACT_ORDER, ACT_WORD, briefOf, edgeOn, fitText, GBOX, itemKind, itemName, ITEM_ICON, ITEM_WORD, lastWord, nextStepOf, phaseOf, positionOf, quoteAction,
@@ -129,20 +130,34 @@ const ActionCard: React.FC<{
   );
 };
 
-/** 等你一块：条目的下一步在你手上、话题在等你；点条目带着它和负责人讨论，点话题去话题页 */
-const OwnerList: React.FC<{ rows: OwnerRow[]; discuss: (id: string) => void }> = ({ rows, discuss }) => (
+/** 等你的条目去哪（T971）：挂着唯一的话题时带着这条去那个话题说，不然带着它和负责人讨论 */
+export interface OwnerGo {
+  target: (it: ChecklistItem) => SnapshotTopic | undefined;
+  go: (id: string) => void;
+  now: number;
+}
+
+/** 等你一块：条目的下一步在你手上、话题在等你；点条目去它挂的那个话题说（挂着唯一的一个时），不然带着它和负责人讨论；
+ * 条目写等了多久（从下一步转到你手上算起）；点话题去话题页 */
+const OwnerList: React.FC<{ rows: OwnerRow[]; to: OwnerGo }> = ({ rows, to }) => (
   <>
-    {rows.map((r: OwnerRow) =>
-      r.kind === 'item' && r.item ? (
-        <button key={r.item.id} type="button" className="pb-ow" onClick={() => discuss((r.item as ChecklistItem).id)}>
-          <span className="pb-oi" aria-hidden="true">!</span>
-          <span className="pb-ob">
-            <span className="pb-ot">{r.n ? `动作 ${r.n} · ` : ''}{r.item.id}<span className="pb-ou">{itemName(r.item)}</span></span>
-            <span className="pb-od" title={r.text}>要你做：{r.text || '负责人标了在你手上'}</span>
-          </span>
-          <span className="pb-go short">讨论 ›</span>
-        </button>
-      ) : r.topic ? (
+    {rows.map((r: OwnerRow) => {
+      if (r.kind === 'item' && r.item) {
+        const it: ChecklistItem = r.item;
+        const t: SnapshotTopic | undefined = to.target(it);
+        const since: number = ownerSince(it);
+        return (
+          <button key={it.id} type="button" className="pb-ow" onClick={() => to.go(it.id)}>
+            <span className="pb-oi" aria-hidden="true">!</span>
+            <span className="pb-ob">
+              <span className="pb-ot">{r.n ? `动作 ${r.n} · ` : ''}<span className="pb-ou">{itemName(it)}</span>{since ? <span className="pb-muted"> · 已等 {sinceWords(Math.max(0, to.now - since))}</span> : null}</span>
+              <span className="pb-od" title={r.text}>要你做：{r.text || '负责人标了在你手上'}</span>
+            </span>
+            <span className="pb-go short">{t ? `去 ${t.number ? `T${t.number}` : '话题'} 说 ›` : '讨论 ›'}</span>
+          </button>
+        );
+      }
+      return r.topic ? (
         <Link key={r.topic.key} to={topicHref(r.topic)} className="pb-ow">
           <span className="pb-oi" aria-hidden="true">?</span>
           <span className="pb-ob">
@@ -151,14 +166,14 @@ const OwnerList: React.FC<{ rows: OwnerRow[]; discuss: (id: string) => void }> =
           </span>
           <span className="pb-go short">去看 ›</span>
         </Link>
-      ) : null,
-    )}
+      ) : null;
+    })}
     {!rows.length ? <span className="pb-muted">没有卡在你手上的</span> : null}
   </>
 );
 
 /** 头部：# 名、背景、目标、统计（几个动作、各状态几个、话题数、检查表）；手机上等你收成一块放在这里 */
-const Doc: React.FC<{ p: SnapshotProject; b: Brief; now: number; mobile: boolean; discuss: (id: string) => void }> = ({ p, b, now, mobile, discuss }) => (
+const Doc: React.FC<{ p: SnapshotProject; b: Brief; now: number; mobile: boolean; to: OwnerGo }> = ({ p, b, now, mobile, to }) => (
   <section className="pb-card pb-doc">
     <h1># {p.title}</h1>
     <div className="pb-kv">
@@ -178,7 +193,7 @@ const Doc: React.FC<{ p: SnapshotProject; b: Brief; now: number; mobile: boolean
     {mobile && b.owner.length ? (
       <div className="pb-mwait">
         <b><span className="pb-oi" aria-hidden="true">!</span> 等你 {b.owner.length}</b>
-        <OwnerList rows={b.owner} discuss={discuss} />
+        <OwnerList rows={b.owner} to={to} />
       </div>
     ) : null}
   </section>
@@ -288,7 +303,7 @@ const Decisions: React.FC<{ rows: Decision[]; now: number; v43?: boolean }> = ({
 );
 
 /** 右栏：等你、和负责人说（放进负责人对话的输入框再切过去）、简报动态 */
-const Rail: React.FC<{ b: Brief; now: number; canSay: boolean; say: (text: string) => void; discuss: (id: string) => void }> = ({ b, now, canSay, say, discuss }) => {
+const Rail: React.FC<{ b: Brief; now: number; canSay: boolean; say: (text: string) => void; to: OwnerGo }> = ({ b, now, canSay, say, to }) => {
   const [text, setText] = useState<string>('');
   const put = (): void => {
     if (!text.trim() || !canSay) return;
@@ -299,7 +314,7 @@ const Rail: React.FC<{ b: Brief; now: number; canSay: boolean; say: (text: strin
     <aside className="pb-rail">
       <section className="pb-card pb-owner" aria-label="等你">
         <h3 className="pb-h"><span className="pb-oi sm" aria-hidden="true">!</span>等你 {b.owner.length}<span className="pb-hint">条目和话题里要你做的</span></h3>
-        <OwnerList rows={b.owner} discuss={discuss} />
+        <OwnerList rows={b.owner} to={to} />
       </section>
       <section className="pb-card pb-talk">
         <h3 className="pb-h">和负责人说<span className="pb-hint">改背景、目标、动作</span></h3>
@@ -471,6 +486,22 @@ const ProjectBrief: React.FC<{ p: SnapshotProject; snap: SnapshotResponse; lead:
     const x: Placed | undefined = placed.byId.get(id);
     if (x) say(quoteOf(x));
   };
+  // 等你的条目（T971）：挂着唯一的话题就带着这条去那个话题说（引用放进它的输入框），不然和负责人讨论
+  const target = (it: ChecklistItem): SnapshotTopic | undefined => ownerTopic(it, snap.topics);
+  const owe: OwnerGo = {
+    target,
+    now,
+    go: (id: string): void => {
+      const it: ChecklistItem | undefined = b.ctx.items.get(id);
+      const t: SnapshotTopic | undefined = it ? target(it) : undefined;
+      if (!it || !t) {
+        discuss(id);
+        return;
+      }
+      setDraft(t.key, withQuote(ownerQuote(it), getDraft(t.key)));
+      nav(topicHref(t));
+    },
+  };
   if (!b.has) return <ProjectProgress p={p} snap={snap} lead={lead} base={base} hint="负责人还没写背景和动作" />;
   const cur: SnapshotTopic | undefined = sel ? topicsByKey.get(sel) : undefined;
   const toggle = (id: string): void => setOpen((s: ReadonlySet<string>) => {
@@ -484,7 +515,7 @@ const ProjectBrief: React.FC<{ p: SnapshotProject; snap: SnapshotResponse; lead:
       <div className={`pb${desktop ? '' : ' pb-m'}`}>
         <div className="pb-main">
           <div className="pb-left">
-            <Doc p={p} b={b} now={now} mobile={!desktop} discuss={discuss} />
+            <Doc p={p} b={b} now={now} mobile={!desktop} to={owe} />
             <h2 className="pb-h2">动作<span className="pb-hint">每个动作下面是它对应的话题（session）；状态按检查表和话题自动算，负责人那句话单独写</span></h2>
             {b.actions.map((v: ActionView) => (
               <ActionCard
@@ -510,7 +541,7 @@ const ProjectBrief: React.FC<{ p: SnapshotProject; snap: SnapshotResponse; lead:
             <TaskGraph b={b} hl={hl} pick={pick} graph={graph} wrap={tg} />
             <Decisions rows={decisions} now={now} v43={Array.isArray(v43)} />
           </div>
-          <Rail b={b} now={now} canSay={!!lead} say={sayText} discuss={discuss} />
+          <Rail b={b} now={now} canSay={!!lead} say={sayText} to={owe} />
         </div>
       </div>
       {cur ? <SessionDrawer key={cur.key} b={b} t={cur} now={now} graph={graph} canSay={!!lead} say={say} onClose={() => keep('s', null)} /> : null}

@@ -24,6 +24,22 @@ export const OWNER_GAP = /(只差|等|要|需要)主人/u;
  * 满足了的不算，调用的地方先排除 */
 export const ownerWaits = (item: Pick<ChecklistItem, 'waiting_on' | 'gap'>): boolean =>
   item.waiting_on === undefined ? OWNER_GAP.test(item.gap) : item.waiting_on === 'owner';
+/** 等你从什么时候算起（T971）：Covey 记的 waiting_since（下一步转到主人手上的时刻，负责人再改这一条也不变）；
+ * 旧 Covey 不推它时退回条目最后改动的时刻 */
+export const ownerSince = (item: Pick<ChecklistItem, 'waiting_since' | 'at'>): number => item.waiting_since || item.at || 0;
+/** 等你的条目该带主人去哪个话题（T971）：条目挂的话题（topic 和 topics，写的是 key 或 T 号）在快照里只认出一个时就是它；
+ * 一个也认不出或不止一个时 undefined，调用方退回带着这条和负责人说 */
+export function ownerTopic(item: Pick<ChecklistItem, 'topic' | 'topics'>, topics: readonly SnapshotTopic[]): SnapshotTopic | undefined {
+  const found = new Map<string, SnapshotTopic>();
+  for (const ref of [item.topic, ...(item.topics ?? [])]) {
+    const r: string = (ref ?? '').trim();
+    if (!r) continue;
+    const m: RegExpExecArray | null = /^[Tt]?(\d{1,6})$/u.exec(r);
+    const t: SnapshotTopic | undefined = topics.find((x: SnapshotTopic) => x.kind === 'topic' && (x.key === r || (!!m && x.number === Number(m[1]))));
+    if (t) found.set(t.key, t);
+  }
+  return found.size === 1 ? [...found.values()][0] : undefined;
+}
 
 export interface Placed {
   item: ChecklistItem;
@@ -335,5 +351,7 @@ export function quoteOf(x: Pick<Placed, 'item' | 'col' | 'why'>): string {
   const gap: string = x.item.gap ? ` · ${cut(x.item.gap, 60)}` : '';
   return `关于 ${x.item.id}「${cut(x.item.criterion, 40)}」· ${stateWord(x)}${gap}`;
 }
+/** 专项里等你的一条的引用（T971，简报的「去 T… 说」放进那个话题输入框的那句）：同 quoteOf，状态是等你 */
+export const ownerQuote = (item: ChecklistItem): string => quoteOf({ item, col: 'owner', why: 'owner' });
 /** 引用放在前面，原来的草稿接在下一行 */
 export const withQuote = (quote: string, draft: string): string => (draft.trim() ? `${quote}\n${draft}` : `${quote}\n`);

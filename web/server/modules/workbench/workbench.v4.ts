@@ -323,6 +323,8 @@ export function checklistOf(v: unknown): ChecklistItem[] | undefined {
     if (d.waiting_on === 'owner' || d.waiting_on === '') item.waiting_on = d.waiting_on;
     const doneAt: number | undefined = finite(d.done_at);
     if (doneAt !== undefined && doneAt > 0) item.done_at = doneAt;
+    const since: number | undefined = finite(d.waiting_since);
+    if (since !== undefined && since > 0) item.waiting_since = since;
     const topics: string[] = refsOf(d.topics, 12);
     if (topics.length) item.topics = topics;
     out.push(item);

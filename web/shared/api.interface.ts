@@ -581,6 +581,8 @@ export interface ChecklistItem {
   waiting_on?: string;
   done_at?: number;
   topics?: string[];
+  /** T971：下一步转到主人手上的时刻（秒，非 0 才有；负责人再改这一条也不变），“已等多久”从它算；旧 Covey 不推时用 at */
+  waiting_since?: number;
 }
 /** v40：专项记录里的一条进展或决定：kind 是 milestone、finish（里程碑），决定日志里多是 note */
 export interface ProjectNote {

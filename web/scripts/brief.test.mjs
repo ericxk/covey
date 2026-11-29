@@ -403,3 +403,25 @@ test('专项页：「简报」放在全图和报告之间，路由 /brief，/pro
   assert.match(list, /<BriefBlock b=\{brief\} base=\{base\} \/>/u);
   assert.match(list, /负责人还没写背景和动作/u);
 });
+
+test('等你的条目带主人去哪（T971）：挂的话题（topic、topics，写 key 或 T 号）只认出一个就去它；认不出或不止一个时退回和负责人说；等了多久从 waiting_since 算', async () => {
+  const PD = await import('../client/src/cv/progressData.ts');
+  const ts = [
+    { key: 'k586', number: 586, kind: 'topic' }, { key: 'k900', number: 900, kind: 'topic' }, { key: 'lead-x', number: 0, kind: 'lead' },
+  ];
+  assert.equal(PD.ownerTopic({ topic: '', topics: ['T586'] }, ts)?.key, 'k586');
+  assert.equal(PD.ownerTopic({ topic: 'k586', topics: ['586'] }, ts)?.key, 'k586');  // 同一个写了两遍
+  assert.equal(PD.ownerTopic({ topic: 'k586', topics: ['T900'] }, ts), undefined);  // 两个：问负责人
+  assert.equal(PD.ownerTopic({ topic: '', topics: ['T777'] }, ts), undefined);  // 快照里没有
+  assert.equal(PD.ownerSince({ waiting_since: 50, at: 90 }), 50);
+  assert.equal(PD.ownerSince({ at: 90 }), 90);
+  assert.match(PD.ownerQuote({ id: 'c6', criterion: '!248 合入主干', gap: '去 T586 说改哪里', state: 'open', needs: [], topic: '', evidence: '', at: 0, waiting_on: 'owner' }), /^关于 c6「!248 合入主干」· .+ · 去 T586 说改哪里$/u);
+});
+
+test('服务端照收等你的起点（T971）：waiting_since 是正数才带，别的不带键', () => {
+  const base = { id: 'c1', criterion: '合入主干', topic: '', needs: [], evidence: '', gap: '去 T586 说', state: 'open', at: 10, waiting_on: 'owner' };
+  const [a, b, c] = S.checklistOf([{ ...base, waiting_since: 5 }, { ...base, id: 'c2', waiting_since: 0 }, { ...base, id: 'c3', waiting_since: 'x' }]);
+  assert.equal(a.waiting_since, 5);
+  assert.equal('waiting_since' in b, false);
+  assert.equal('waiting_since' in c, false);
+});

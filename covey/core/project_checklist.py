@@ -1,7 +1,8 @@
 """目标检查表 (docs/projects.md 目标检查表, COVEY_COLLAB=1): a project's done-when as a few items its lead keeps, and the
 协作 gaps it has not dealt with yet, as plain functions of the project record and its inbox. Standard library and core only.
 
-- An item (``items``) is {id, criterion, topic, needs, evidence, gap, state, at, job, title, waiting_on, done_at, topics}:
+- An item (``items``) is {id, criterion, topic, needs, evidence, gap, state, at, job, title, waiting_on, done_at, topics,
+  waiting_since}:
   what is to be true (``criterion``), the member topic that delivers it (``topic``, a topic id; '' before one is named), the
   items it waits on (``needs``, their ids), where the proof is (``evidence``: a commit, a path, the check a topic's checkpoint
   said), what is still missing and who does it next (``gap``), and its state (``STATES``): ``open`` not met yet, ``done`` met,
@@ -12,8 +13,10 @@
   (docs/web.md 专项条目): a short ``title`` (TITLE characters); ``waiting_on`` ``owner`` when the next step is the owner's
   ('' when the lead says it is not, writing ``none`` or ''; None when it never said: the gap's words are read then, ``owners``); ``done_at``, written
   by ``apply`` when the item turns done and cleared when it turns back (0 for one done before it was kept); ``topics``, the
-  other topics (TOPICS at most) that took part in it beside ``topic`` (``topics_of`` is all of them). A record from before has
-  none of them and reads as before.
+  other topics (TOPICS at most) that took part in it beside ``topic`` (``topics_of`` is all of them); ``waiting_since``, written
+  by ``apply`` when its next step turns the owner's (``owners``) and kept while it stays so, however often the lead rewrites
+  it (the web page's 已等多久 counts from it), cleared once it is not. A record from before has none of them and reads as
+  before.
 - The record keeps them in ``checklist``: {items, closed, next, at, job}. ``closed`` is the 协作 gaps the lead dealt with
   (gap id -> {how, at, job}). Only the lead's tool writes it (app/project_tools.py project_checklist), under the record's
   lock (core/projects.py update), and ``apply`` is that change: it checks everything before it edits, so a refusal writes
@@ -79,7 +82,7 @@ def _item(row) -> dict | None:
     if not isinstance(row, dict) or not ITEM_ID.fullmatch(str(row.get("id") or "")) or not clean(row.get("criterion")):
         return None
     needs = [need for need in row.get("needs") or () if isinstance(need, str) and ITEM_ID.fullmatch(need)]
-    at, done_at = row.get("at"), row.get("done_at")
+    at, done_at, since = row.get("at"), row.get("done_at"), row.get("waiting_since")
     return {"id": row["id"], "criterion": clean(row.get("criterion")), "topic": clean(row.get("topic"), 64),
             "needs": needs[:NEEDS], "evidence": clean(row.get("evidence")), "gap": clean(row.get("gap")),
             "state": row.get("state") if row.get("state") in STATES else OPEN,
@@ -88,7 +91,8 @@ def _item(row) -> dict | None:
             "waiting_on": row["waiting_on"] if row.get("waiting_on") in WAITING_ON else None,
             "done_at": done_at if isinstance(done_at, (int, float)) and not isinstance(done_at, bool) else 0,
             "topics": list(dict.fromkeys(topic for topic in (clean(each, 64) for each in row.get("topics") or ()
-                                                              if isinstance(each, str)) if topic))[:TOPICS]}
+                                                              if isinstance(each, str)) if topic))[:TOPICS],
+            "waiting_since": since if isinstance(since, (int, float)) and not isinstance(since, bool) else 0}
 
 
 ASK_LINE = "[Bridge] 这道题是主人本人答的：要据此把目标检查表的条目标 dropped，evidence 写 ask:{token}。"
@@ -125,7 +129,7 @@ def stored(item) -> dict:
     """``item`` as the record keeps it: the optional fields only when they say something (a record stays as before for an
     item that has none; an older release reads it the same)."""
     return {key: value for key, value in item.items()
-            if not (key in ("title", "topics", "done_at") and not value or key == "waiting_on" and value is None)}
+            if not (key in ("title", "topics", "done_at", "waiting_since") and not value or key == "waiting_on" and value is None)}
 
 
 def items(record) -> list:
@@ -266,6 +270,7 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
     stamp = time.time() if now is None else now
     current = items(record)
     before = {item["id"]: item["state"] for item in current}
+    prior = {item["id"]: item for item in current}
     by_id = {item["id"]: dict(item) for item in current}
     order = [item["id"] for item in current]
     field = _field(record)
@@ -289,7 +294,7 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
             item_id = f"c{number}"
             item = by_id[item_id] = {"id": item_id, "criterion": "", "topic": "", "needs": [], "evidence": "", "gap": "",
                                      "state": OPEN, "at": stamp, "job": clean(job, 120), "title": "", "waiting_on": None,
-                                     "done_at": 0, "topics": []}
+                                     "done_at": 0, "topics": [], "waiting_since": 0}
             order.append(item_id)
         for key in ("criterion", "evidence", "gap"):
             if key in row:
@@ -348,6 +353,14 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
                 item["done_at"] = stamp
         else:
             item["done_at"] = 0
+        # 等你的起点: when its next step turns the owner's, kept while it stays so (an item already the owner's from a release
+        # that kept none starts from when it was last written before), none once it is not.
+        was = prior.get(item_id)
+        if owners(item)[0]:
+            if not item["waiting_since"]:
+                item["waiting_since"] = (was["at"] or stamp) if was is not None and owners(was)[0] else stamp
+        else:
+            item["waiting_since"] = 0
     unmet_count = sum(1 for item_id in order if by_id[item_id]["state"] not in MET)
     if unmet_count > MAX_ITEMS:
         problems.append(f"目标检查表没满足的条目最多 {MAX_ITEMS} 条，这次会有 {unmet_count} 条：合并几条再加，或先核对证据把做完的标 done")

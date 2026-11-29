@@ -209,9 +209,10 @@ const ProjectPage: React.FC = () => {
         {view === 'graph' ? (
           <ProjectGraph p={p} topics={topics} lead={lead} m={m} />
         ) : view === 'brief' ? (
-          <ProjectBrief p={p} snap={snap} lead={lead} base={base} />
+          // 按专项重建（T971）：在地址栏或链接里换专项时，不沿用上一个专项的滚动位置和展开的动作
+          <ProjectBrief key={p.key} p={p} snap={snap} lead={lead} base={base} />
         ) : view === 'report' ? (
-          <ProjectReport p={p} topics={topics} lead={lead} m={m} rep={rep} />
+          <ProjectReport key={p.key} p={p} topics={topics} lead={lead} m={m} rep={rep} />
         ) : view === 'rail' ? (
           <ProjectRail p={p} topics={topics} mobile />
         ) : lead ? (

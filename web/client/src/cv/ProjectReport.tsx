@@ -6,7 +6,7 @@ import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { DurValue, Tile, useTick } from './ui';
 import type { ProjectMetrics } from './projectData';
 import { buildReport, ticks, type Lane, type Plan, type ReportModel, type Round } from './reportData';
-import { DONE_SHOWN, WAIT_LABEL, groupLanes, lastAt, planSummary, segments, windows, type Overrun, type PlanSummary, type Seg, type Window } from './reportView';
+import { DONE_SHOWN, WAIT_LABEL, defaultWindow, groupLanes, lastAt, planSummary, segments, windows, type Overrun, type PlanSummary, type Seg, type Window } from './reportView';
 import { fmtDur, fmtTok, hhmm, isWaiting as topicWaits } from './lib';
 
 const GREY = '#6f7a99';
@@ -77,7 +77,7 @@ const LaneRow: React.FC<{ l: Lane; w: Window; now: number; desktop: boolean; onO
 const Fold: React.FC<{ open: boolean; label: string; names: string; desktop: boolean; onToggle: () => void }> = ({ open, label, names, desktop, onToggle }) => (
   <a className="rtl-fold" role="button" onClick={onToggle}>
     {open ? <ChevronDown /> : <ChevronRight />}
-    <span>{label}</span>
+    <span className="lbl">{label}</span>
     {desktop && !open ? <span className="t3 names">{names}</span> : null}
     <span className="more">{open ? '收起' : '展开'}</span>
   </a>
@@ -91,7 +91,7 @@ const shortWindow = (o: Window): string => (o.key === '24h' ? '24 小时' : o.ke
 const Timeline: React.FC<{ model: ReportModel; lead: Lane | undefined; now: number; desktop: boolean }> = ({ model, lead, now, desktop }) => {
   const nav = useNavigate();
   const opts: Window[] = useMemo(() => windows(model.t0, now), [model.t0, now]);
-  const [key, setKey] = useState<string>('24h');
+  const [key, setKey] = useState<string>(() => defaultWindow(model.lanes, opts));
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const w: Window = opts.find((o: Window) => o.key === key) ?? opts[0];
   const g = groupLanes(model.lanes, w);

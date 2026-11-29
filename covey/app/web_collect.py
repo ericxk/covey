@@ -1489,8 +1489,10 @@ def progress_fields(record, receipts=()) -> dict:
 
 def optional_fields(item) -> dict:
     """What an item of the checklist says besides CHECKLIST_SHOWN, only where it says it: ``title``, ``waiting_on`` (written: ``owner``,
-    or '' for not the owner's), ``done_at`` (not 0), ``topics`` (the other topics on it)."""
-    return {key: item[key] for key in ("title", "waiting_on", "done_at", "topics") if item[key] or key == "waiting_on" and item[key] is not None}
+    or '' for not the owner's), ``done_at`` (not 0), ``topics`` (the other topics on it), ``waiting_since`` (not 0: since when its
+    next step has been the owner's)."""
+    return {key: item[key] for key in ("title", "waiting_on", "done_at", "topics", "waiting_since")
+            if item[key] or key == "waiting_on" and item[key] is not None}
 
 
 def checkpoint_fields(record) -> dict:
