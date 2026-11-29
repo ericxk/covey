@@ -250,6 +250,33 @@ def submitted_answer(record, fields):
     return answers, response
 
 
+# A question record's field (T993, plan 2.4: how often the owner picks other than what was recommended): {question id: whether
+# the answer is the option marked 推荐} for each single-choice question with one such option answered with one of its options
+# (``chose_recommended``). Absent when no question is one; added beside ``answers``, which stays as it was, and read by none.
+CHOSE_RECOMMENDED = "chose_recommended"
+# An option's 推荐 mark (core/checkpoint.py ASK_RULE: “（推荐）” at the end of its label; a Harness's own question may say
+# "(Recommended)").
+RECOMMENDED_MARK = re.compile(r"[（(]\s*(?:推荐|recommended)\s*[）)]", re.IGNORECASE)
+
+
+def chose_recommended(questions, answers) -> dict:
+    """{question id: True when its answer is its 推荐 option, False when another option} for each of ``questions`` that is a
+    single choice (not ``multiple``) with exactly one option marked 推荐 (``RECOMMENDED_MARK``), answered (``answers``, as
+    ``form_answers`` gives them) with exactly one of its options' labels. A question with no mark or two, a multiple choice,
+    an answer typed that is none of its options, a skipped one (不回答此题) or feedback: not in it."""
+    found = {}
+    for question in questions or ():
+        if not isinstance(question, dict) or question.get("multiple"):
+            continue
+        labels = [str(option.get("label") or "") for option in question.get("options") or () if isinstance(option, dict)]
+        marked = [label for label in labels if RECOMMENDED_MARK.search(label)]
+        given = ((answers or {}).get(question.get("id")) or {}).get("answers")
+        if len(marked) != 1 or not isinstance(given, list) or len(given) != 1 or given[0] not in labels:
+            continue
+        found[str(question.get("id"))] = given[0] == marked[0]
+    return found
+
+
 def question_label(question):
     """A question's short label: its header unless that names no topic (``GENERIC_HEADER``), else
     the start of the question."""

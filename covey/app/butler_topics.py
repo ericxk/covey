@@ -47,13 +47,14 @@ from covey.app.launch_models import available_models
 from covey.cards.topic_card import topic_card
 from covey.app.relay_targets import said_message as said_message_of
 from covey.core import criteria, devices, butler, butler_settings, dispatch_records, projects, triage, turn_source
+from covey.core import topic_first
 from covey.core.store import directory_store
 from covey.core.attachments import attachment_block
 from covey.core.card_sequence import file_card, reserve
 from covey.core.jobs import find_job_record
 from covey.core.statuses import RUNNING
 from covey.core.locks import LOCK, topic_lock
-from covey.core.butler_opened import done, once_a_turn, record_path, request_token, save
+from covey.core.butler_opened import by_token, done, once_a_turn, record_path, request_token, save
 from covey.core.butler import is_butler_topic, is_lead
 from covey.core.state import read_object, write_json
 from covey.core.history_storage import append_history
@@ -176,8 +177,9 @@ def granted(request) -> str:
 
 def handed(env, request, ctx):
     """(the owner's message the request's butler turn answers, the attachments of it the call hands ``ctx``'s
-    topic, carried into its incoming_media). A project's lead's call hands on its own words alone (Asked with ``lead``
-    and nothing said) and the files of its turn it names (``attachments``), none unnamed."""
+    topic, carried into its incoming_media). A project's lead's call hands on its own words (Asked with ``lead``; nothing
+    said, but with 话题优先 on what the owner said in the lead's turn he is in, quoted after its task: ``lead_heard``) and
+    the files of its turn it names (``attachments``), none unnamed."""
     lead = lead_of(env, request)
     if lead is not None:
         # The lead runs the project: what the owner said in its turn (a reply to its card, his supplements) is the lead's
@@ -185,19 +187,75 @@ def handed(env, request, ctx):
         # what each is to do; the owner's words are never handed on as theirs (T856, 2026-11-27: T831, handed a reminder,
         # got the owner's whole reply about two other documents, and the threads T852 to T855 opened in that turn and the
         # next showed his words in place of their task). His files go to the topic the lead names them for (the owner:
-        # 转不转给话题由负责人决定); none when it names none.
+        # 转不转给话题由负责人决定); none when it names none. 话题优先 (T993): his words of the turn he is in follow the task,
+        # headed by the line that the topic does only what its task says (butler_handoff.py LEAD_QUOTE); the card, the
+        # history and the thread still show the task alone.
         chosen = request.args.get("attachments")
+        heard = lead_heard(env.state_dir, request.job_key) if topic_first.enabled() else butler_handoff.Asked()
+        said = {"said": heard.said, "full": heard.full} if heard.said else {}
         grant = granted(request)
         if not chosen or chosen == "none":
-            return butler_handoff.Asked(lead=lead[1] or "专项", grant=grant), []
+            return butler_handoff.Asked(lead=lead[1] or "专项", grant=grant, **said), []
         turn = butler_handoff.asked(env.state_dir, request.job_key)
-        owner = butler_handoff.Asked(attachments=turn.attachments, roots=turn.roots, lead=lead[1] or "专项", grant=grant)
+        owner = butler_handoff.Asked(attachments=turn.attachments, roots=turn.roots, lead=lead[1] or "专项", grant=grant,
+                                     **said)
         items = butler_handoff.picked(owner.attachments, chosen)
         return owner, butler_handoff.carry(items, media_dir(ctx), owner.roots) if items else []
     # A call that names one of the turn's messages (``message``, T957) hands on that message's words and files alone.
     owner, items = butler_handoff.chosen(butler_handoff.asked(env.state_dir, request.job_key), request.args.get("message"),
                                          request.args.get("attachments"))
     return owner, butler_handoff.carry(items, media_dir(ctx), owner.roots) if items else []
+
+
+def lead_heard(state_dir, job_key) -> butler_handoff.Asked:
+    """What the owner said in the lead's turn ``job_key`` when he is in it, for its hand-ons to quote (话题优先, the caller
+    checks the switch): Asked with ``said`` and ``full`` alone. His turn in the lead's topic or on the web page (its message
+    id, or that of the turn an automatic retry continues, one of core/turn_source.py DIRECT): his message and the supplements
+    it took, as butler_handoff.asked reads a butler turn (a supplement the butler's project_send handed in, its text a
+    hand-on: the words it quotes, ``_spoken``). A turn the butler's project_send started ("main-<token>", its 轮次来源 the
+    owner's): the butler's turn that took his message, up the hand-ons (app/relay_targets.py ``_handed_up``), narrowed to
+    the message the call named (``message``, kept on its request's record: app/butler_projects.py said_number). Asked() for
+    any other turn: a wake-up of the lead's (``lead-…``, his supplement to it as well), a 到点回来看, the continuation of an
+    answer, a relay that carries no message of his, a record gone."""
+    from covey.app import relay_targets
+    from covey.core.jobs import job_key as key_of
+
+    Asked, asked = butler_handoff.Asked, butler_handoff.asked
+    chain = list(relay_targets._handed_up(state_dir, job_key))
+    if not chain:
+        return Asked()
+    key, record = chain[0]
+    first, job_id = relay_targets._origin_job(state_dir, record)  # An automatic retry: the turn it continues.
+    if first != str(record.get("message_id") or ""):
+        origin = find_job_record(Path(state_dir), key_of(first, job_id))
+        key, record = (key_of(first, job_id), origin) if origin else (key, record)
+    if projects.wake_turn(chain[0][1]) or projects.wake_turn(record) or turn_source.level(record) != turn_source.LEVEL_OWNER:
+        return Asked()
+    if len(chain) == 1:  # No hand-on started it: his own message, if it is one.
+        return _spoken(asked(state_dir, key)) if first.startswith(turn_source.DIRECT) else Asked()
+    owner = asked(state_dir, chain[1][0])  # The butler's turn that took his message.
+    if not owner.message_id:
+        return Asked()
+    number = butler_handoff.message_number(by_token(state_dir, first.removeprefix(relay_targets.PREFIX)).get("message"))
+    return _spoken(owner.only(number) if number is not None else owner)
+
+
+def _spoken(owner) -> butler_handoff.Asked:
+    """``owner``'s words for a lead's hand-on to quote: Asked with ``said`` and ``full`` alone, a supplement whose text is a
+    hand-on of the Bridge's (NOTE first: the butler's project_send into the lead's running turn) as the owner's words it quotes
+    (butler_handoff.quoted_words), one that quotes none left out; Asked() when no words of his are left."""
+    Asked, NOTE = butler_handoff.Asked, butler_handoff.NOTE
+    full = owner.full if len(owner.full) == len(owner.said) else tuple(words for words, _ in owner.said)
+    said, kept = [], []
+    for (words, at), whole in zip(owner.said, full):
+        if str(words).startswith(NOTE) or str(whole).startswith(NOTE):
+            words = whole = butler_handoff.quoted_words(whole or words)
+            if not words:
+                continue
+        said.append((words, at))
+        kept.append(whole)
+    found = Asked(said=tuple(said), full=tuple(kept))
+    return found if found.words.strip() else Asked()
 
 
 # topic_start ---------------------------------------------------------------------------------------------------

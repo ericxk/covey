@@ -29,10 +29,10 @@ from covey.core.run_dir import run_dir, runner_alive
 from covey.cards.elements import md
 from covey.cards.question_cards import (FOLDED, SET_ASIDE, SET_ASIDE_ANSWER, SET_ASIDE_HELD, SET_ASIDE_SETTLED,
                                         answer_notice_card, aside_offered, folded, folded_refusal)
-from covey.app.answers import (ATTACHMENTS, CARD, WEB, answer_by, answer_message, answer_title, by_fields,
-                               continuation_source, from_fields, open_id_of, question_feedback_fields, set_aside_answers,
-                               set_aside_message, submitted_answer, via_of)
-from covey.core.turn_source import PARTY_BUTLER, PARTY_OWNER
+from covey.app.answers import (ATTACHMENTS, CARD, CHOSE_RECOMMENDED, WEB, answer_by, answer_message, answer_title, by_fields,
+                               chose_recommended, continuation_source, from_fields, open_id_of, question_feedback_fields,
+                               set_aside_answers, set_aside_message, submitted_answer, via_of)
+from covey.core.turn_source import PARTY_BUTLER, PARTY_LEAD, PARTY_OWNER
 from covey.app.checkpoint_questions import CheckpointQuestions
 from covey.app.held_notes import HeldNotes
 from covey.app.native_questions import NativeQuestions, turn_output
@@ -301,8 +301,11 @@ class Questions:
             answers, response = submitted_answer(record, fields)
             # Persist intent first, who gave it in the same write (WAVE12 C2). Never retry an ambiguous write as another task.
             given_by = by_fields(by)
+            # Whether he picked what was recommended (T993): his answer's, not a lead's in his place (project_answer).
+            picks = chose_recommended(record["questions"], answers) if given_by.get("party") != PARTY_LEAD else {}
             record = transition_question(path, {"pending"}, status="submitting", answers=answers, answer_event=event_id,
-                                         **({"answer_by": given_by} if given_by else {}), **response)
+                                         **({"answer_by": given_by} if given_by else {}),
+                                         **({CHOSE_RECOMMENDED: picks} if picks else {}), **response)
             self.answering.add(token)  # On its way from here: another answer of the same instant is told it lost.
         owners = self.owner_submitted(by)
         settles = owners and self.owner_clicked(by)

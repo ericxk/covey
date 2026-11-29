@@ -24,6 +24,12 @@ butler's are. The note says what a topic of a project does about deploying (core
 extension setting ``deploy_notes`` for what a deployment of the company adds), and, when the
 lead's hand-on carries the owner's approval the Bridge checked (``Asked.grant``, app/project_approvals.py line), that line:
 the only one a topic takes as his yes (WAVE12 C4).
+
+With 话题优先 on (core/topic_first.py, T993), a lead's hand-on in a turn the owner is in also quotes what he said in it, after
+the lead's task, headed by LEAD_QUOTE (``only_this`` of the lead): his message in the lead's topic or on the web page, or the
+butler's turn whose words its project_send handed the lead (app/butler_topics.py ``lead_heard``). A wake-up of the lead's,
+a 到点回来看, the continuation of an answer quote nothing. The card, the history and the thread's line still show the lead's
+task alone.
 """
 from __future__ import annotations
 
@@ -407,9 +413,17 @@ def lead_note(kind, name, project, noun, *, grant="") -> str:
     return said + (f"\n{tail}" if tail else "")
 
 
-# The owner's words quoted whole may ask for more than this hand-on (another topic's, another project's): the butler has
-# the rest in hand (WAVE12 W2-B: START had it, NEXT and STEER and a project's lead, app/butler_projects.py lead_prompt, too).
-ONLY_THIS = "原话里如果还有别的事，管家另有安排，你只做任务说明里的这件。"
+def only_this(who="管家") -> str:
+    """The line before the owner's words quoted whole, which may ask for more than this hand-on (another topic's, another
+    project's): ``who`` (the butler, a project's lead) has the rest in hand."""
+    return f"原话里如果还有别的事，{who}另有安排，你只做任务说明里的这件。"
+
+
+# WAVE12 W2-B: START had it, NEXT and STEER and a project's lead (app/butler_projects.py lead_prompt) too.
+ONLY_THIS = only_this()
+# 话题优先 (T993): the head of the owner's words a lead's hand-on quotes after its task (``handoff_prompt``; what they are:
+# app/butler_topics.py lead_heard).
+LEAD_QUOTE = "负责人派活时主人在场，下面附上他这一轮对负责人说的原话（引用），供你了解来龙去脉。" + only_this("负责人")
 
 
 def note(kind, *, label, title, owner: Asked, source="") -> str:
@@ -488,33 +502,43 @@ def quoted_words(text) -> str:
     return "\n\n".join("\n".join(lines).strip() for lines in quotes if "".join(lines).strip())
 
 
+def quote_lines(owner: Asked) -> list:
+    """The lines that quote the owner's words of ``owner``: each message whole, as the butler read it (W0-3), headed 主人原话 or
+    主人随后补充 and its time, what came with his words set apart under MATERIAL_HEAD, MATERIAL_NOTE first when any did (W0-3
+    P1-4); a supplement of attachments only left out (they are in the attachments block)."""
+    quoted, parted = [], []
+    for index, (words, at) in enumerate(owner.quoted):
+        if index and not words:
+            continue
+        if len(owner.full) == len(owner.said):
+            words, extra = materials(owner.said[index][0], owner.full[index])
+        else:
+            extra = ""
+        head = "主人随后补充" if index else "主人原话"
+        clock = stamp(at, "%H:%M", "")
+        parted.append(f"{head}（{clock}）：" if clock else f"{head}：")
+        parted += ["> " + line for line in words.split("\n")] if words else ["（只有附件，没有文字）"]
+        if extra:
+            parted += [MATERIAL_HEAD, *("> " + line for line in extra.split("\n"))]
+            if not quoted:
+                quoted.append(MATERIAL_NOTE)
+    return quoted + parted
+
+
 def handoff_prompt(kind, *, label, title, task, owner: Asked, items=(), extra="", source="") -> str:
     """What the topic's model gets: the Bridge's ``note``, the butler's task (its ``extra`` line after it), the owner's
-    words quoted, and the attachments block of ``items`` (those carried into the topic). A lead's (``owner.lead``) quotes
-    nothing: what it hands on is its task alone (app/butler_topics.py handed)."""
+    words quoted, and the attachments block of ``items`` (those carried into the topic). A lead's (``owner.lead``) hands on
+    its task; only with 话题优先 on and the owner in its turn (app/butler_topics.py handed and lead_heard: ``owner.said``)
+    are his words of that turn quoted after it, headed LEAD_QUOTE."""
     who = "负责人" if owner.lead else "管家"
     parts = [note(kind, label=label, title=title, owner=owner, source=source),
              f"任务说明（{who}整理）：\n" + task + (f"\n{who}补充：{extra}" if extra else "")]
+    if owner.lead and owner.words:
+        parts.append("\n".join([LEAD_QUOTE, *quote_lines(owner)]))
     if owner.lead and items:
         parts.append(f"负责人转给你的附件：{summary(items)}（见下方“收到的附件”）")
     if not owner.lead and (owner.words or items):
-        quoted, parted = [], []
-        for index, (words, at) in enumerate(owner.quoted):  # The whole of each, as the butler read it (W0-3).
-            if index and not words:
-                continue  # A supplement of attachments only: they are in the block below.
-            if len(owner.full) == len(owner.said):  # What came with his words is set apart from them (W0-3 P1-4).
-                words, extra = materials(owner.said[index][0], owner.full[index])
-            else:
-                extra = ""
-            head = "主人随后补充" if index else "主人原话"
-            clock = stamp(at, "%H:%M", "")
-            parted.append(f"{head}（{clock}）：" if clock else f"{head}：")
-            parted += ["> " + line for line in words.split("\n")] if words else ["（只有附件，没有文字）"]
-            if extra:
-                parted += [MATERIAL_HEAD, *("> " + line for line in extra.split("\n"))]
-                if not quoted:
-                    quoted.append(MATERIAL_NOTE)
-        quoted += parted
+        quoted = quote_lines(owner)
         if items:
             quoted.append(f"附件：{summary(items)}（见下方“收到的附件”）")
         parts.append("\n".join(quoted))

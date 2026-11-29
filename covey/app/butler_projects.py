@@ -187,7 +187,7 @@ def _send(env, request, chat, state, text, path, token):
     # No ``topic_id``: the readers of main-thread/opened (core/butler_opened.py) take a record with one for a topic the request handed
     # on to, and the lead is not one (it is not relayed, has no T number and no thread of its own).
     note = {"request": request.id, "job_key": request.job_key, "chat_id": chat, "lead_topic_id": lead, "project_id": record["id"],
-            "at": time.time()}
+            "at": time.time(), **said_number(request)}
     butler_opened.save(path, note)
     # His files go to the lead with his words (T856): it sees them, and hands them on to the topics it names them for. Those
     # the call names (``attachments``, all by default): one message for two projects, or a project and a topic (W2-B). A call
@@ -237,6 +237,17 @@ def _send(env, request, chat, state, text, path, token):
         relayed(state, record["id"], owner, mid, steer=False, log=env.runtime.log)
     return done(path, note, reply(True, f"已转给专项「{name}」的负责人：它开了新的一轮，结果会由 Bridge 发给主人。{taken}",
                                 **data, steered=False))
+
+
+def said_number(request) -> dict:
+    """{"message": n} for project_send's record when the call named the n-th of its turn's messages (T957) and 话题优先 is on
+    (core/topic_first.py, T993): what the lead hands on in that turn quotes that message alone (app/butler_topics.py
+    lead_heard). {} otherwise: the record as before."""
+    from covey.app.butler_handoff import message_number
+    from covey.core import topic_first
+
+    number = message_number(request.args.get("message"))
+    return {"message": number} if number is not None and topic_first.enabled() else {}
 
 
 RELAYED = "relayed"  # The project record's list of the owner's words the butler handed its lead (WAVE12 C2).

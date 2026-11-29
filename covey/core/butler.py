@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from covey.core import env as cenv
-from covey.core import butler_tracks, collab, metrics, projects
+from covey.core import butler_tracks, collab, metrics, projects, topic_first, triage
 
 ENV = "COVEY_BUTLER"
 MCP_SERVER = "bridge"  # The MCP server's name in the butler's session: its tools are mcp__bridge__<tool> in Claude Code.
@@ -212,13 +212,18 @@ def mcp_config(release: Path, state_dir: Path, job_key: str, python: str, lead: 
     handed on when the Bridge has them. ``lead``: the id of the project whose lead's job it is (COVEY_PROJECTS on): the
     server then lists the lead's tools (project_*) instead (app/project_lead.py), with COVEY_COLLAB handed on too (its
     project_checklist and project_answer's evidence, core/butler_tool_specs.py lead_tools) and COVEY_PROJECT_AUTOWAKE
-    (whether project_topic_start says a topic's end wakes it)."""
+    (whether project_topic_start says a topic's end wakes it). COVEY_TOPIC_FIRST goes on while it is on, and
+    COVEY_PROJECT_TRIAGE as core/triage.py ``enabled`` reads it ("0" unset with 话题优先 on: ``handed_value``), so the server
+    lists what the Bridge runs."""
     env = {}
     handed = {STATE_ENV: str(state_dir), JOB_ENV: job_key,
               "COVEY_HISTORY_CMD": cenv.get("COVEY_HISTORY_CMD", "").strip(),  # HISTORY_ENV
               "COVEY_BUTLER_RULES": cenv.get("COVEY_BUTLER_RULES", "").strip(),  # BUTLER_RULES_ENV
               "COVEY_PROJECTS": cenv.get("COVEY_PROJECTS", "").strip(),  # PROJECTS_ENV: the butler's project tools
-              "COVEY_PROJECT_TRIAGE": cenv.get("COVEY_PROJECT_TRIAGE", "").strip(),  # TRIAGE_ENV: the lead's question tools
+              # TRIAGE_ENV: the lead's question tools; unset with 话题优先 on, "0" (core/triage.py handed_value).
+              "COVEY_PROJECT_TRIAGE": triage.handed_value(),
+              # 话题优先 (core/topic_first.py): the server's tools read it as the Bridge does; handed on only when it is on.
+              "COVEY_TOPIC_FIRST": cenv.get("COVEY_TOPIC_FIRST", "").strip() if topic_first.enabled() else "",
               "COVEY_PROJECT_TIDY": cenv.get("COVEY_PROJECT_TIDY", "").strip(),  # TIDY_ENV: the butler's projects_tidy
               "COVEY_SCHEDULES": cenv.get("COVEY_SCHEDULES", "").strip()}  # SCHEDULES_ENV: the butler's 周期任务 tools
     if lead:

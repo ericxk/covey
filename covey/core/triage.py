@@ -7,13 +7,14 @@ about the question changes (its ``status`` stays ``pending``, so nothing that re
 (AGENTS.md rule 4): held → answered_by_lead | escalated, both final. Pure; the questions' own file is written by
 app/triage.py, under the question lock.
 
-Switch off, no record has the field and every function here says "not held"."""
+Switch off, no record has the field and every function here says "not held". With 话题优先 on (COVEY_TOPIC_FIRST=1) the
+switch is off unless COVEY_PROJECT_TRIAGE is set on (``enabled``)."""
 from __future__ import annotations
 
-from covey.core import projects
+from covey.core import projects, topic_first
 from covey.core.process_env import env_flag
 
-ENV = "COVEY_PROJECT_TRIAGE"  # On unset (and with 专项 on); 0/off/false/no: off.
+ENV = "COVEY_PROJECT_TRIAGE"  # On unset (and with 专项 on), off unset with 话题优先 on (COVEY_TOPIC_FIRST); 0/off/false/no: off.
 DEADLINE = 180  # Seconds a question is held for the lead before it goes to the owner.
 ANSWERING = 90  # Seconds an answer the lead is sending is left alone by the timeout.
 HELD, ANSWERED, ESCALATED = "held", "answered_by_lead", "escalated"
@@ -22,8 +23,21 @@ STATES = frozenset(TRIAGE_TRANSITIONS)
 
 
 def enabled() -> bool:
-    """Whether 专项 and COVEY_PROJECT_TRIAGE are on (unset is on; read on every call)."""
-    return projects.enabled() and env_flag(ENV, True)
+    """Whether 专项 and COVEY_PROJECT_TRIAGE are on (read on every call). Unset it is on, but off while 话题优先 is on
+    (core/topic_first.py, T993: a member topic asks the owner itself); set, it says."""
+    return projects.enabled() and env_flag(ENV, not topic_first.enabled())
+
+
+def handed_value(environ=None) -> str:
+    """What the Bridge hands a lead's MCP server as COVEY_PROJECT_TRIAGE (core/butler.py mcp_config), so that its tool list
+    (core/butler_tool_specs.py lead_tools, which reads it with on as the default) says what ``enabled`` says: the value set,
+    stripped; "0" when it is unset and 话题优先 is on; '' (not handed on) otherwise, as before."""
+    from covey.core import env as cenv
+
+    raw = cenv.get(ENV, None, environ)
+    if raw is not None:
+        return raw.strip()
+    return "0" if topic_first.enabled(environ) else ""
 
 
 def of(record) -> dict:
