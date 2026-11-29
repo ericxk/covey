@@ -1,4 +1,4 @@
-"""What a new topic reads of the workspace's recent topics (COVEY_WORKSPACE_GISTS=N, off unset): the 话题要点
+"""What a new topic reads of the workspace's recent topics (COVEY_WORKSPACE_GISTS=N, 3 unset, 0 off): the 话题要点
 (core/topic_gist.py) of the last N other topics of the same workspace in the same chat, so a new topic knows what the
 workspace was busy with lately (the conclusions of the topics before do not come back otherwise). For app/runs.py: only a
 new session's rules carry the block (app/prompts.py workspace_gists_block), never a resumed turn's reminder, so the rules

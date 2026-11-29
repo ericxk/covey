@@ -6,8 +6,9 @@ when something happened since it last looked, and the mechanical checks that sto
   app/project_lead.py) and no lead turn queued, running or waiting for the owner (``lead_busy``: a turn that only waits for
   the answer to its project_ask does not count, W1-A C4 ③) gets one wake-up turn, queued like any message of the lead's
   topic (``enqueue_chat_job``, message id ``lead-<project id>-<n>``, ``n`` kept in the record's ``wakes``) with the source
-  ``wake`` (WAVE12 C1: it answers no question the lead waits on, C4 ①). A ``start`` receipt always wakes; the others only
-  with COVEY_PROJECT_AUTOWAKE=1. After a restart the same look finds the receipts on disk again (``take_receipts`` gives
+  ``wake`` (WAVE12 C1: it answers no question the lead waits on, C4 ①). A ``start`` receipt, the owner's choice on a pause
+  card (``owner_choice``) and a held question (``question``) always wake (ALWAYS_WAKE); the others only with
+  COVEY_PROJECT_AUTOWAKE=1. After a restart the same look finds the receipts on disk again (``take_receipts`` gives
   back what a turn that did not end well had taken). ``lead_free`` tells app/triage.py whether the lead can take a member's
   question now; when it cannot, the question goes to the owner at once.
 - Guards, any of which pauses the project with ``state_reason`` ``tokens``, ``wakes`` or ``stalled`` (core/projects.py

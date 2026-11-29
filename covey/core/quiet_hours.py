@@ -1,5 +1,7 @@
-"""The quiet hours at night, when a card that can wait is held until they are over: a 整理专项 proposal the real-time look
-found (app/tidy_proposals.py), a node alert that is not severe (app/node_alerts.py). 夜里攒到早上, docs/usage.md 早晚汇总.
+"""The quiet hours at night, when a message that can wait is held until they are over: a node alert that is not severe
+(app/node_alerts.py), 账号与额度's notices (app/quota_notice.py, app/quota_return.py), the word of a 定时自动升级
+(app/auto_upgrade.py), and the 整理专项 proposal cards an older release held (app/tidy_proposals.py ``release``; a proposal
+made now is sent at once, at 21:30 too). 夜里攒到早上, docs/usage.md 早晚汇总.
 
 The hours are COVEY_QUIET_HOURS, ``HH:MM-HH:MM`` (``23:00-08:30``, in the 早晚汇总's time zone, Asia/Shanghai); unset,
 those of COVEY_DIGEST_TIMES from its last time of the day to its first (``09:30,21:30``: 21:30 to 09:30) when it lists two

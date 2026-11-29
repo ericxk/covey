@@ -1,7 +1,7 @@
 """早晚汇总: at the times of day COVEY_DIGEST_TIMES lists (HH:MM, comma separated, Asia/Shanghai), one card
 at the top level of the owner's private chat listing what waits for the owner, what runs and what ended since the
-digest before (cards/digest.py). Off unless the variable holds a valid time (docs/usage.md 早晚汇总): without
-it there is no thread.
+digest before (cards/digest.py). Unset or empty it is 09:30,21:30 (core/quiet_hours.py DIGEST_DEFAULT); off (or a value
+with no valid time) turns it off (docs/usage.md 早晚汇总): without a time there is no thread.
 
 What it lists is read from the records, as the pinned board reads them (core/board_read.py read: the indexes of
 questions/ and jobs/, no record lock, no Feishu call, the butler's topics left out), never from a model, and drawn as

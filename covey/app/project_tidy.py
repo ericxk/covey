@@ -1,5 +1,5 @@
-"""整理专项 (docs/projects.md 整理专项, COVEY_PROJECT_TIDY=suggest|auto with COVEY_PROJECTS=1, off by default): projects grow out of the
-topics by a mechanism, not by the one look the butler takes when it opens a topic.
+"""整理专项 (docs/projects.md 整理专项, COVEY_PROJECT_TIDY=suggest|auto with COVEY_PROJECTS on, suggest unset, off with any
+other value): projects grow out of the topics by a mechanism, not by the one look the butler takes when it opens a topic.
 
 - **话题要点**: an ordinary topic's (and project topic's) turn ends with its own model writing ``topic_gist`` in its checkpoint
   when the topic has none or its goal or scope moved (app/runs.py puts the rule and the topic's current gist in each turn's

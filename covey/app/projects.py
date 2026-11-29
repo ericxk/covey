@@ -1,9 +1,10 @@
-"""专项的升级、直接开专项和降级 (docs/architecture.md 专项, phase 2, COVEY_PROJECTS=1, off by default).
+"""专项的升级、直接开专项和降级 (docs/architecture.md 专项, phase 2, COVEY_PROJECTS: on unless 0, off, false or no).
 
 - **Upgrade** (``consider``, called by app/butler_topics.py ``dispatch_card`` once a 派发卡 is sent and recorded): a quick job the butler
   handed to a topic becomes a project when COVEY_PROJECT_UPGRADE says so (``butler``: the butler passed
-  ``project``; ``auto``: also the topic's third round). Silent: the 派发卡 becomes the project's card (the same message and
-  card id, drawn whole by app/project_cards.py), and the card has the 不要专项 button. ``Projects.upgrade`` is idempotent:
+  ``project``; ``auto``: also the topic's third round, counted only then: the owner's own turns in its thread call
+  nothing). Silent: the 派发卡 becomes the project's card (the same message and card id, drawn whole by
+  app/project_cards.py), and the card has the 不要专项 button. ``Projects.upgrade`` is idempotent:
   each of its seven steps is ticked off in the record's ``steps`` once done, a run that stopped anywhere goes on from there
   (``advance``; the thread ``Projects.threads`` gives retries what a crash left, with a backoff), and every step does the
   same again harmlessly when its tick was lost.

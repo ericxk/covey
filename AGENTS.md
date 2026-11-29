@@ -299,7 +299,7 @@
 | `app/weekly_usage.py` | 本周用量: the bot menu's item answered with a card of the last WINDOW_DAYS days' tasks |
 | `app/welcome.py` | The welcome card: sent once per new deployment to the owner's private chat, its examples taken as his messages |
 | `app/worker.py` | Ordinary topic-job execution and local records |
-| `app/workspace_gists.py` | What a new topic reads of the workspace's recent topics (COVEY_WORKSPACE_GISTS=N, off unset) |
+| `app/workspace_gists.py` | What a new topic reads of the workspace's recent topics (COVEY_WORKSPACE_GISTS=N, 3 unset, 0 off) |
 | `app/workspace_manager.py` | The 设置 card's 仓库 tab, and the retired 工作区 manager card |
 
 ### cards
@@ -476,7 +476,7 @@
 | `core/proxy.py` | Proxy replies (代答): the owner's whitelist of chats and each batch of their messages taken in |
 | `core/qr.py` | 二维码：把一段文字（链接）编成 QR，给 ./install 在终端里画、存 PNG（service/installer.py）。 编码用的是 Project Nayuki 的 QR Code generator … |
 | `core/qrcodegen.py` |  |
-| `core/quiet_hours.py` | The quiet hours at night, when a card that can wait is held until they are over |
+| `core/quiet_hours.py` | The quiet hours at night, when a message that can wait is held until they are over |
 | `core/quota.py` | 额度快照: every quota source (agy's accounts, the gateway Claude Code signs in to, a command or an address the … |
 | `core/quota_hold.py` | A model gateway's spent daily quota, held until it resets so that new requests on it fail here at once |
 | `core/quota_sources.py` | 额度来源: who gives the snapshots core/quota.py keeps, and reading one |

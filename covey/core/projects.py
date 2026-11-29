@@ -424,7 +424,7 @@ def active_count(state_dir) -> int:
 # Continuing runs and their guards (phase 2's P2-6, app/project_loop.py): the switches, the owner's numbers, the id of a
 # wake-up turn and the words of a stop. Pure, and nothing here reads a record.
 
-AUTOWAKE_ENV = "COVEY_PROJECT_AUTOWAKE"  # ``1``: every receipt wakes the lead; else only a project's first one (start) does.
+AUTOWAKE_ENV = "COVEY_PROJECT_AUTOWAKE"  # ``1``: every receipt wakes the lead; else only app/project_loop.py ALWAYS_WAKE's do.
 BUDGET_ENV = "COVEY_PROJECT_BUDGET"  # One project's token budget; none (no ``tokens`` pause) when unset or not a positive integer.
 # The older name: TOKEN in it makes the service manifest take it for a secret (service/manager.py SECRET_NAME), so a
 # ``launch`` dropped it without a word; still read when BUDGET_ENV is unset (a Manager started with it in its own environment).
