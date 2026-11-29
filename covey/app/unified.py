@@ -38,7 +38,7 @@ from covey.app.runtime import Runtime
 from covey.app.topics import DEFAULT, Topics
 from covey.core import extensions
 from covey.core.harness import BridgeContext, format_timeout
-from covey.core import gateways
+from covey.core import acp_agents, gateways
 from covey.core import spaces
 from covey.core.locks import configure_card_locks
 from covey.core.loops import supervised
@@ -469,6 +469,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
 
     def build_context(self, args):
         config = read_json(args.harness_config) if args.harness_config else {}
+        acp_agents.configure(config.get('acp_agents'))  # Before enabled_names: the ACP Harness is on with an agent (core/acp_agents.py).
         names = enabled_names(config)
         gateways.configure(config.get('gateways'))  # Before any Harness reads its gateways (core/gateways.py).
         gateways.configure_quotas(config.get('gateway_quotas'))  # Routes sharing a gateway's quota (core/quota_hold.py).
@@ -487,6 +488,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         ignored = sorted(set(config.get('harnesses', {})) - set(NAMES))
         if ignored:
             self.runtime.log('harness config ignores Harnesses not in the roster: ' + ', '.join(ignored))
+        if 'acp' in (config.get('enabled_harnesses') or ()) and 'acp' not in names:
+            self.runtime.log('harness config enables acp without acp_agents, left out')
         retired = retired_enabled(config)
         if retired:
             self.runtime.log('harness config enables retired Harnesses, left out: ' + ', '.join(retired))

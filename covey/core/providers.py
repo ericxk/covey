@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from covey.core import gateways
+from covey.core import acp_agents, gateways
 from covey.core.extensions import ExtensionError, manifests
 
 
@@ -87,9 +87,16 @@ def gateway_providers():
     return found
 
 
+def acp_providers():
+    """One provider of the Harness ``acp`` for each ACP agent of harnesses.json (core/acp_agents.py): its models carry its
+    name as a prefix, and its access is its own program's login or key."""
+    return [Provider(agent.name, "acp", agent.title, agent.prefix, f"{agent.title} 程序自己的登录或密钥（harnesses.json 的 acp_agents）")
+            for agent in acp_agents.agents().values()]
+
+
 def providers():
-    """PROVIDERS and the model gateways' providers (those can come from harnesses.json after import)."""
-    return (*PROVIDERS, *gateway_providers())
+    """PROVIDERS, the model gateways' providers and the ACP agents' (those can come from harnesses.json after import)."""
+    return (*PROVIDERS, *gateway_providers(), *acp_providers())
 
 
 def retired_provider(model):

@@ -52,6 +52,11 @@ def device_check(name, ctx):
 def local_check(name, ctx):
     if device_of(ctx):
         return device_check(name, ctx)
+    if name == 'acp':  # Each configured agent has its own program (core/acp_agents.py); one found is enough.
+        from covey.core import acp_agents
+        if not any(shutil.which(agent.command[0]) for agent in acp_agents.agents().values()):
+            return {'status': 'unavailable', 'reason': 'executable_missing', 'scope': 'local_preflight'}
+        return {'status': 'configured', 'scope': 'local_preflight; model access not probed'}
     executable = _executable(ctx)
     if not executable or not shutil.which(executable):
         return {'status': 'unavailable', 'reason': 'executable_missing', 'scope': 'local_preflight'}

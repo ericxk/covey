@@ -523,18 +523,19 @@ class RosterTest(unittest.TestCase):
         script = read(REPO / "scripts/setup_harness_bridge.sh")
         probed = re.search(r"for cli in ([a-z\- ]+); do", script).group(1).split()
         # The others are an enabled extension's, which prepares its own runtime.
-        self.assertEqual(set(probed) | {name for e in extensions.manifests() for name in e.harnesses}, set(NAMES))
+        # ACP has no program of its own to probe: each configured agent's is checked when it is (app/availability.py).
+        self.assertEqual(set(probed) | {"acp"} | {name for e in extensions.manifests() for name in e.harnesses}, set(NAMES))
 
     def test_providers_are_not_harnesses_and_each_runs_in_one(self):
         # The owner (2026-11-03): Acme is where models come from, never a Harness of its own.
         from covey.core.providers import PROVIDERS, RETIRED_PREFIXES, providers
         gateway_harnesses = {p.harness for p in providers()} - {p.harness for p in PROVIDERS}
-        self.assertLessEqual(gateway_harnesses, {"codex", "dsh"})  # A gateway's providers (core/gateways.py).
+        self.assertLessEqual(gateway_harnesses, {"codex", "dsh", "acp"})  # A gateway's providers (core/gateways.py), an ACP agent's.
         self.assertLessEqual({p.harness for p in providers()}, set(NAMES))
         PROVIDERS = providers()
         # A removed provider's prefix is no live provider's.
         self.assertFalse([p for p in PROVIDERS if p.prefix and p.prefix in RETIRED_PREFIXES])
-        for harness in set(NAMES) - {"dsh"}:  # One own provider a Harness, its models without a prefix.
+        for harness in set(NAMES) - {"dsh", "acp"}:  # One own provider a Harness, its models without a prefix (ACP's are its agents').
             self.assertEqual(len([p for p in PROVIDERS if p.harness == harness and not p.prefix]), 1, harness)
 
 

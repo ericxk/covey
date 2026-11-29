@@ -364,6 +364,7 @@
 
 | 文件 | 管什么 |
 | --- | --- |
+| `core/acp_agents.py` | ACP agents of harnesses.json (`acp_agents`): the programs the ACP Harness drives, each a provider of it |
 | `core/agy_home.py` | A HOME of its own for one Antigravity (`agy`) run that must leave nothing behind |
 | `core/app_manifest.py` | What the Feishu app behind a Bridge must have, and what its online version lacks |
 | `core/ask_kinds.py` | 照常要问主人的五类事 (部署、删除、花钱、对外发送、占机器) in one place |
@@ -579,6 +580,15 @@
 | `service/plugins.py` | Extensions (插件) from the command line |
 | `service/web_selfhost.py` | 自托管网页工作台的准备和托管参数: what `COVEY_WEB_SELFHOST=1` asks of the Manager (`wanted`, `spec` |
 | `service/web_upgrade.py` | The self-hosted web page brought along when scripts/upgrade.sh upgrades the Bridge |
+
+### backends/acp
+
+| 文件 | 管什么 |
+| --- | --- |
+| `backends/acp/bridge.py` | The ACP Harness: any coding agent that speaks Agent Client Protocol v1 (Cursor CLI, Gemini CLI, Qwen Code … |
+| `backends/acp/client.py` | An ACP agent's process and its JSON-RPC over stdio (Connection) |
+| `backends/acp/errors.py` | What an ACP agent's failure means in Covey's failure codes |
+| `backends/acp/events.py` | ACP `session/update` notifications as public Harness events (AcpEventAdapter) |
 
 ### backends/agy
 

@@ -350,8 +350,36 @@ class AgyDriver(Driver):
             run.secrets = [run.body]
 
 
+class AcpDriver(Driver):
+    """An ACP agent over the scripted ``acp_agent.py`` child process (JSON-RPC over stdio); it has no children."""
+
+    name = "acp"
+    scenarios = ("complete", "failed")
+    sid = "fake:sess-fake-1"
+    other_sid = "fake:sess-other"
+    SCRIPTS = {"complete": "ok", "failed": "exit-after-text"}
+    BODY = "Verified ACP answer"
+
+    def context(self, run):
+        return make_context(run.root, model="fake/m-a", effort="", timeout=8, backend_cmd=["acp"],
+                            options={"harness_id": self.name})
+
+    def install(self, run):
+        from covey.core import acp_agents
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_ACP")}
+        run.stack.enter_context(mock.patch.dict(os.environ, {
+            **clean, "FAKE_ACP_RECORD": str(run.root / "acp-record.jsonl"), "FAKE_ACP_SCENARIO": self.SCRIPTS[run.scenario],
+            "FAKE_ACP_TEXT": self.BODY}, clear=True))
+        acp_agents.configure({"fake": {"command": [sys.executable, "-I", str(FIXTURES / "harness/acp_agent.py")]}})
+        run.stack.callback(acp_agents.configure, None)
+        run.app.cards.streaming = False
+        run.body = self.BODY + " [permission=allow-once]"
+        if run.scenario == "failed":  # The answer's words arrive, then the agent exits 3.
+            run.secrets = [self.BODY]
+
+
 DRIVERS = (CodexDriver(), ClaudeDriver(), *([MasoDriver()] if InMemoryMasoTransport else []), DshDriver(),
-           AgyDriver())
+           AgyDriver(), AcpDriver())
 
 
 def seed_checkpoint_question(run):

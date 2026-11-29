@@ -4,7 +4,7 @@ Harness 是执行任务的 Agent 程序。本篇按上手顺序写：有哪些�
 
 ## 支持的 Harness
 
-核心带四个：Codex、Claude Code、DeepSeek Harness（dsh）、Antigravity（`core/roster.py`；Pi 已下线，见[已下线的功能与旧配置](legacy.md)），[扩展](architecture.md#扩展)可以再加（见扩展自己的 README）。**供应商**是模型从哪里来（账号、网关或 API），各有自己的模型和思考预算（`core/providers.py` 的 `PROVIDERS`，`provider_of` 按模型 ID 前缀认）。一个 Harness 可以有几个供应商。
+核心带五个：Codex、Claude Code、DeepSeek Harness（dsh）、Antigravity，还有默认关的 ACP（接任何说 ACP 的 agent，见 [ACP](#acp)）（`core/roster.py`；Pi 已下线，见[已下线的功能与旧配置](legacy.md)），[扩展](architecture.md#扩展)可以再加（见扩展自己的 README）。**供应商**是模型从哪里来（账号、网关或 API），各有自己的模型和思考预算（`core/providers.py` 的 `PROVIDERS`，`provider_of` 按模型 ID 前缀认）。一个 Harness 可以有几个供应商。
 
 | Harness | 供应商（模型 ID 前缀） | 登录或密钥 |
 | --- | --- | --- |
@@ -12,6 +12,7 @@ Harness 是执行任务的 Agent 程序。本篇按上手顺序写：有哪些�
 | Codex | 自己的登录（无前缀）；配了模型网关时还有网关（`<网关前缀>`，如 `mygw/`） | Codex 的登录；网关的个人密钥 |
 | DeepSeek Harness | 只有模型网关（无前缀）：没有给 dsh 用的网关就用不了 | 网关的个人密钥 |
 | Antigravity | 自己的登录（无前缀，写“Antigravity 自带”） | agy 的 Google 账号登录 |
+| ACP | 每个配置的 agent 一个供应商（前缀 `<agent 名>/`，如 `cursor/`）：没配 agent 就没有这个 Harness | 各 agent 程序自己的登录或密钥 |
 
 核心不带任何一家网关，网关由 `harnesses.json` 的 `gateways` 或扩展配置（[模型网关](#模型网关codex-与-dsh)）。同一个账号只列一次：Harness 自己的登录（Claude Code 的 `ANTHROPIC_BASE_URL` 加 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`，进程环境里没有就读用户级 `settings.json` 的 `env`；Codex 的 `config.toml` 里 `model_provider` 指的那一项的 `base_url` 和 `env_key`）和它的某个模型网关地址相同、密钥也相同时，两者是同一账号（`core/same_account.py`，密钥只比摘要）。这时模型选择里只有网关这一个供应商：自带登录里网关也有的模型不再单列，其余的列在网关名下；它们的模型 id 不变，照旧用自带登录跑，停在上面的话题不受影响（`app/launch_models.py` 的 `fold_same_account`）。扩展里的来源（经中转、包装命令跑，Covey 看不到它的地址）就是自带登录的账号时，由扩展在 `PROVIDERS` 里写 `"own_login": True` 说明，效果一样（[自己的模型来源走扩展](architecture.md#扩展)）。已下线的 Harness 和供应商（`RETIRED_PREFIXES`）、旧话题会怎样，见[已下线的功能与旧配置](legacy.md)。
 
@@ -21,12 +22,13 @@ Harness 是执行任务的 Agent 程序。本篇按上手顺序写：有哪些�
 | `claude`（Claude） | 每轮一个双向 `claude -p`（stream-json） | 根任务单选、多选、自由文本 | 支持，可到“模型已读取” | 支持 | `--resume --fork-session` | `$CLAUDE_CONFIG_DIR/projects/<目录编码>`，默认 `~/.claude/projects/…` |
 | `dsh`（DeepSeek Harness） | 每轮一次 `dsh --profile headless --json` | 无，经检查点提问 | 无 | 无 | 不支持 | `$DSH_HOME/sessions`，默认 `~/.dsh/sessions` |
 | `agy`（Antigravity） | 每轮一个 `agy` headless（stream-json），补充时换一个续接的进程 | 无，经检查点提问 | 支持：等当前一步做完再停下续接，急的可打断命令 | 无（给路径，它自己读图） | 不支持 | `~/.gemini/antigravity-cli/conversations` |
+| `acp`（ACP） | 每轮一个 agent 进程，说 ACP v1（JSON-RPC over stdio）；默认关，要 `harnesses.json` 的 `acp_agents` | 无，经检查点提问 | 无 | 无（给路径，它自己读图） | 不支持 | 各 agent 自己的（`session/load` 续接，agent 不支持就开新会话并在执行过程里说明） |
 
 - **原生问答**：Claude 的问题在原任务里等回答；Codex 必须回答的问题先结束本轮，回答排成续接任务。所有 Harness 都能经检查点提问（[回答模型的问题](usage.md#回答模型的问题)）。
 - **原生图片**：不支持时只给本地路径。Claude 单张超过 5 MiB 或合计超出 8 MiB 帧时，放不下的只给路径（`app/runs.py` 的 `_fit_images`）。
 - **分叉**：管家分叉出的话题（[开话题、转交、分叉](butler.md#开话题转交分叉)）复制原话题的原生会话；不支持或原话题正在执行时改用已完成的对话记录。**换配置**都开新会话。
 - **只有 Claude Code 有的**：[回退一步](usage.md#回退一步)、本轮未全部完成后自动继续、轮前压缩。
-- **管家、专项负责人和辅助模型**：管家和专项负责人跑在能接 Bridge 工具的 Harness 上，核心的四个都能：Claude Code、Codex、Antigravity，以及 DeepSeek Harness（自带的 `dsh-mcp-client`）（`HarnessCapabilities.bridge_tools`）；设置卡没指定时先用 Claude Code，没有就依次找 Codex、Antigravity，再找 DeepSeek Harness（`app/butler_harness.py`）。负责人和管家用同一套配置（设置卡“管家和负责人”一段），某个专项要单独换点专项卡的「换配置」（[专项 · 负责人用哪个 Harness](projects.md#负责人用哪个-harness)）。负责人只读：Claude Code 只给读和搜索的工具，Codex 跑只读轮（见[执行权限](#执行权限)），Antigravity 用本轮的拒绝规则，DeepSeek Harness 用 read-only 权限预设（没有可用沙箱的机器上 bash 整个不能用），见[专项 · 负责人只读](projects.md#负责人只读)。后台的一问一答经辅助模型，默认跟着管家换（`ask_once`；DeepSeek Harness 和扩展里没声明 `ask_once` 的 Harness 不能一问一答，不在候选里；[配置 · 辅助模型](configuration.md#辅助模型)）。扩展里的 Harness 没声明 `bridge_tools` 的不能当管家、负责人。
+- **管家、专项负责人和辅助模型**：管家和专项负责人跑在能接 Bridge 工具的 Harness 上，核心的四个（不含 ACP，见 [ACP](#acp)）都能：Claude Code、Codex、Antigravity，以及 DeepSeek Harness（自带的 `dsh-mcp-client`）（`HarnessCapabilities.bridge_tools`）；设置卡没指定时先用 Claude Code，没有就依次找 Codex、Antigravity，再找 DeepSeek Harness（`app/butler_harness.py`）。负责人和管家用同一套配置（设置卡“管家和负责人”一段），某个专项要单独换点专项卡的「换配置」（[专项 · 负责人用哪个 Harness](projects.md#负责人用哪个-harness)）。负责人只读：Claude Code 只给读和搜索的工具，Codex 跑只读轮（见[执行权限](#执行权限)），Antigravity 用本轮的拒绝规则，DeepSeek Harness 用 read-only 权限预设（没有可用沙箱的机器上 bash 整个不能用），见[专项 · 负责人只读](projects.md#负责人只读)。后台的一问一答经辅助模型，默认跟着管家换（`ask_once`；DeepSeek Harness 和扩展里没声明 `ask_once` 的 Harness 不能一问一答，不在候选里；[配置 · 辅助模型](configuration.md#辅助模型)）。扩展里的 Harness 没声明 `bridge_tools` 的不能当管家、负责人。
 - **每个内置 Harness 都有的**：限流（429）和临时故障（过载、5xx、连接断开）后[自动重试](reference.md#自动重试)（`rate_limit_retry`、`fault_retry`）。各家怎么认出这两类写在下面各自的“失败”一行；登录失效、额度用完、模型不存在、请求被拒、安全拒绝和停止不重试。
 - **交接摘要**（[换配置之后](reference.md#换配置之后)）：Claude Code、Codex 在原会话的分叉上写；Antigravity 和 dsh 的命令行只能续接会话（`--conversation`、`--session-id`），续接会把摘要这一轮留在原会话里，所以不写，新模型拿最近 3 轮原文。
 
@@ -48,6 +50,7 @@ CLI 登录和注册服务要用同一个系统账号、同一套环境变量。�
 | --- | --- |
 | dsh | `npm install -g @deepseek-ai/dsh`，再配一个给 dsh 用的 Anthropic Messages 网关（[最小网关示例](#最小网关示例)），没有网关用不了 |
 | Antigravity | 官方脚本 `https://antigravity.google/cli/install.sh` 安装（装到 `~/.local/bin/agy`），在运行机器人的账号下跑一次 `agy` 选 Google OAuth 登录。见 [Antigravity](#antigravity) |
+| ACP | 装好并登录要接的 agent（Cursor CLI、Gemini CLI、Qwen Code 等说 ACP 的），在 `harnesses.json` 的 `acp_agents` 里写它的命令。见 [ACP](#acp)；`./install` 不探测它 |
 
 准备好后在每个 CLI 里用自己的账号发一次真实请求：模型出现在列表里不代表当前账号能调用。可执行文件不在 PATH 里时，用 `--<名字>-cmd` 写绝对路径（[常用参数](#常用参数)）。
 
@@ -65,6 +68,7 @@ CLI 登录和注册服务要用同一个系统账号、同一套环境变量。�
 | Claude | 一次 `claude` 双向初始化返回的模型和档位；接托管网关时含网关 `/v1/models` 的模型 |
 | dsh | 给 dsh 用的网关 `/v1/models` 里 `anthropic-messages`（或 `anthropic`）协议的模型 |
 | Antigravity | `agy models` 列出的（当前 Google 账号能用的）。末尾是档位的 ID（`gemini-4-neon-high`）合成一个模型、档位做思考预算，没有档位的单列；没登录时不出现 |
+| ACP | 每个 agent 自己说的：`session/new` 回的模型（`models`，或类别是 `model` 的配置项），否则 `acp_agents` 里写的 `models` 或 `models_command`；每个 agent 一小时内只问一次（`<状态目录>/acp-models/<agent>.json`）。没配 agent 时不出现 |
 
 另外不列：扩展按自己规则隐藏的模型和档位；Claude 的旧版本（`claude-sonnet-`、`claude-haiku-`、`claude-opus-4-` 开头的，带不带网关前缀都算；别名 `sonnet`、`haiku` 照常列出）；网关目录里的 `auto`、`auto-max`。已固定在这些模型上的话题照常运行。
 
@@ -186,6 +190,38 @@ dsh 是 DeepSeek 开源的 Agent Harness（npm 包 `@deepseek-ai/dsh`，预览�
 - **失败**（`backends/dsh/bridge.py` 的 `headless_outcome`，按 `turn_end` 里 dsh 自己的错误码）：`RATE_LIMIT` 记 `rate_limited`，`SERVER`、`TIMEOUT`、`TRANSPORT`、`STREAM_CLOSED` 记 `server_fault`；`QUOTA`、`ACCOUNT_QUOTA`（dsh 说的余额或额度用完）和网关每日额度的 403 记 `quota_exhausted`；`AUTH`、`MISSING_CREDENTIAL`、`INVALID_CREDENTIAL`、`ACCOUNT_SIGN_IN_REQUIRED`、`ACCOUNT_TOKEN_INVALID` 记 `authentication_error`；`CONTENT_REFUSED`（安全拒绝）、`UNKNOWN_MODEL`、`INVALID_REQUEST` 和其余的记 `root_failed`。点了停止后以限流或故障收尾的按停止记。
 - 没有原生问答、执行中补充、原生图片、原生分叉（所以换配置时不写交接摘要）；网页搜索要 `DEEPSEEK_API_KEY`。
 
+## ACP
+
+ACP（Agent Client Protocol v1，stdio 上的 JSON-RPC 2.0）是编程 agent 和客户端之间的公共协议，Cursor CLI（`cursor-agent acp`）、Gemini CLI、Qwen Code 等都说它。ACP Harness 用一份共享的运行时驱动它们：同事要接一个新 agent，在 `harnesses.json` 里写一段配置，不用等 Covey 为它单写后端。**默认关**：没有 `acp_agents` 时 Harness 不启动、启动卡和换配置里没有它、不起任何进程；`enabled_harnesses` 里写了 `acp` 也一样被略过（`bridge.log` 记一行）。
+
+- **怎么配**：`harnesses.json`（数据根下）顶层写 `acp_agents`，每个 agent 一项，名字用小写字母、数字和连字符；改完重启 Bridge，几分钟内启动卡出现它的模型。
+
+  ```json
+  {"acp_agents": {
+     "cursor": {"display": "Cursor", "command": ["/absolute/bin/cursor-agent", "acp"]},
+     "gemini": {"display": "Gemini CLI", "command": ["/absolute/bin/gemini", "--experimental-acp"],
+                "models": {"gemini-2.5-pro": "Gemini 2.5 Pro"}, "permission": "safe"}}}
+  ```
+
+  | 字段 | 含义 |
+  | --- | --- |
+  | `command`（必填） | 程序和参数，字符串数组。其中单独一项 `"{approve_args}"`、`"{model_args}"` 写这两个字段的参数放在哪（程序要求它们在 `acp` 前面时用）；不写就接在末尾 |
+  | `display` | 卡片上的名字，默认是 agent 名 |
+  | `env` | 给它的进程加的环境变量（名字到文字）。不写凭据：凭据留在服务自己的环境里，进程继承 |
+  | `approve_args`、`model_args` | 全自动时加的参数（程序自己跳过确认的开关）；选模型的参数，`{model}` 换成 agent 自己的模型 ID。多数 agent 在会话里选模型（`session/set_model`），用不着 `model_args` |
+  | `models`、`models_command` | agent 在 `session/new` 里不说模型时用：写死的列表（ID 数组，或 ID 到名字的对象），或一条打印模型的命令（每行一个 ID，后面可跟名字；或 JSON 列表、对象） |
+  | `auth_method` | agent 要求认证（`-32000`）时用的 `authenticate` 方法，默认它给的第一个 |
+  | `error_map`、`stderr_ignore` | 错误话里的正则到失败码（`rate_limited`、`quota_exhausted`、`authentication_error`、`server_fault`……）；stderr 里当噪音不显示的正则 |
+  | `permission` | `auto` 或 `safe`，覆盖这个 Harness 的设置，只管这个 agent |
+
+- **概念映射**：一个 Harness（ACP），每个 agent 是它下面的一个供应商（`core/providers.py` 的 `acp_providers`，前缀 `<agent 名>/`，和模型网关的供应商同一做法），模型来自 agent 自己。模型在卡上写作“ACP · Cursor · composer-2.5”。话题的会话指针存成 `<agent 名>:<会话 ID>`，换到另一个 agent 时不会拿别家的会话去续。
+- **运行方式**（`backends/acp/`：`bridge.py` 一轮、`client.py` 进程和 JSON-RPC、`events.py` 事件、`errors.py` 失败分类）：每轮起一个 agent 进程，`initialize` → `session/new`，续接话题时 `session/load`（agent 没有 `loadSession` 或加载被拒时开新会话，执行过程里写明“之前的对话没有带过来”；加载时 agent 重放的历史不算本轮的内容）→ 选模型 → `session/prompt`，读 `session/update` 到 prompt 答完。文字是回答，一个工具调用开始前的文字变成进度说明，最后一段是回复；思考不发布；`tool_call` 是执行过程里的一步；`plan` 是一步叫“计划”的、随计划更新；`usage_update` 和 prompt 答复里的 `usage` 记成用量（agent 不报就没有）。
+- **权限**：agent 的 `session/request_permission` 立即回答，不悬着等。全自动（默认，同别的 Harness）批准每一个请求；harnesses.json 里 ACP 的参数写 `--no-skip-permissions`（或某个 agent 写 `"permission": "safe"`）就是默认：只批准读取和搜索（`read`、`search`、`think`、`fetch`），写文件和执行命令拒绝，执行过程里写一句“默认权限拒绝了……”，没有选项可选时回答“取消”。Covey 核心没有话题级的工作模式（那是扩展的），所以权限按 Harness 和 agent 配置，不按话题。
+- **停止**：任务卡上点停止发 `session/cancel`；agent 8 秒内不答就停掉整个进程组。设了 `--acp-timeout` 超时同样先 `cancel`。
+- **失败**（`backends/acp/errors.py`）：ACP 没有错误码，按 agent 错误的话分类（`error_map` 先，内置的词表后；`-32000` 是认证）：登录、认证、401、403 记 `authentication_error`；额度、余额、402 记 `quota_exhausted`；限流、429 记 `rate_limited`；过载、5xx、超时、连接断开记 `server_fault`；其余 `root_failed`。词表是猜的，认不出来的归 `root_failed`，不自动重试（ACP 没声明 `rate_limit_retry`、`fault_retry`）。有的 agent 把错误当回答的文字发出来（Cursor 的 `Error: RetriableError: …`），以 `Error: <某>Error` 开头的整轮回复按失败算。stderr 最后几行和错误话进失败卡的技术详情。
+- **第一期没有**：管家和专项负责人不跑在 ACP 上（没有 Bridge 工具：`session/new` 的 `mcpServers` 留空，也没有只读约束，和 Collie 一样 ACP 只给干活的话题用）；只读群里群成员的一轮不启动；没有执行中补充、原生问答（问题经检查点）、图片（给路径）、分叉、回退、设备上运行；文件系统和终端能力不对 agent 开放（`initialize` 里声明为 false，agent 用自己的）。
+- **验证**：升级或换 agent 版本后跑[真实环境验证](testing.md#真实环境验证)：开话题回一句固定文字、续接问上一句、中途停止。按 Cursor CLI 2026.11.19 验证过（`cursor-agent acp`）。
+
 ## 设备通道
 
 和下一节的“在设备上运行”是两回事：这里 Harness 留在 Bridge 这台机器上、从主目录启动，只是从自己的 shell 调 `covey device`（[配置 · 设备通道](configuration.md#设备通道随多设备开)）去别的设备上跑命令、取放文件、起长任务。开关同多设备（`COVEY_DEVICES=1` 加 `devices.json`）；设备上不用装 Harness、不用登录。因为 Harness 没离开 Hub，回退、压缩、分叉、Bridge 工具和只读轮的护栏都照常；设备命令的输出就是普通的命令输出。护栏（名单、只读设备、只读轮、凭据、审计、收割）写在 `core/device_access.py` 一处，三家走到这里是同一套规则（[架构 · 设备通道](architecture.md#设备通道)）。
@@ -237,6 +273,7 @@ Codex 话题还多一条路：把可写设备挂成 Codex 自己的执行环境�
 | Claude | 传 `--dangerously-skip-permissions` | `harnesses.json` 写 `--no-skip-permissions` |
 | dsh | `DSH_PERMISSION_MODE=danger-full-access`，审批 `never` | 没有开关：headless 没人能批准请求 |
 | Antigravity | 传 `--dangerously-skip-permissions` | `harnesses.json` 写 `--no-skip-permissions`：要审批的操作在 headless 下被跳过 |
+| ACP | 全自动：批准 agent 的每个权限请求 | `harnesses.json` 写 `--no-skip-permissions`，或某个 agent 写 `"permission": "safe"`：只批准读取和搜索，其余拒绝 |
 
 - 权限每轮按服务的当前配置传入，重启后已有话题的下一轮也按新设置。收紧后不会请你确认，无人值守的任务可能因权限不足失败，先用小任务验证（[真实环境验证](testing.md#真实环境验证)）。
 - Codex `workspace-write`、`read-only` 下命令可能无法联网；`workspace-write` 下 `checkpoints/` 也可写；在设备上时可写根目录加上设备上的任务目录和检查点镜像目录。
@@ -285,7 +322,7 @@ Codex 话题还多一条路：把可写设备挂成 Codex 自己的执行环境�
 - 不在名单里（含已下架）的 Harness 键只记一行 `harness config ignores Harnesses not in the roster`，然后忽略。`--state-dir`、`--workdir`、`--profile` 由机器人统一传入，写了也不生效。文件里不写凭据。
 - 服务和每个任务进程启动时按路径重新读，文件放持久位置、一次写完整；重启后生效。
 - 用了 `enabled_harnesses` 时已有话题保留原 Harness，原后端被禁用后不改由其他后端执行。
-- 同一个文件还放 `gateways`（[模型网关](#模型网关codex-与-dsh)）、`gateway_quotas`（[每日额度用完](#每日额度用完)）和 `spaces`（[配置 · 空间](configuration.md#空间spaces)）。
+- 同一个文件还放 `acp_agents`（[ACP](#acp)）、`gateways`（[模型网关](#模型网关codex-与-dsh)）、`gateway_quotas`（[每日额度用完](#每日额度用完)）和 `spaces`（[配置 · 空间](configuration.md#空间spaces)）。
 
 ### 常用参数
 
@@ -297,6 +334,7 @@ Codex 的参数写在 bootstrap 命令上（`setup_harness_bridge.sh` 不接受�
 | Claude | `--claude-cmd`（`claude`）；`--claude-timeout`（`0`）；`--model`（`claude-fable-5`）；`--effort`（`xhigh`）；`--no-skip-permissions`；`--claude-login-shell`；`--claude-auto-compact-window`、`--claude-compact-between-turns`（都不设置） |
 | dsh | `--dsh-cmd`（`dsh`）；`--dsh-timeout`（`0`）；`--model`（`ali-deepseek-v4.1-flash`，要改成你的网关目录里有的）；`--reasoning-effort`（`high`） |
 | Antigravity | `--agy-cmd`（`agy`）；`--agy-timeout`（`0`）；`--model`（空：agy 自己的默认）；`--reasoning-effort`（空：模型的默认）；`--no-skip-permissions` |
+| ACP | `--acp-timeout`（`0`）；`--model`（空：目录第一个模型）；`--reasoning-effort`（空，用不上）；`--no-skip-permissions`（agent 的权限请求默认全批准，加上只批准读取和搜索）。程序和参数不在这里，在 `acp_agents` 里 |
 
 - 超时单位是秒，`0` 或负数不限时长。根任务给出最终回复后还要等子任务、待处理消息和进程清理收尾，设了超时时不超过任务的截止时间（`core/completion.py` 的 `CompletionBudget`），不改变 Harness 自身的模型请求重试。预算参数不影响启动卡的预选。
 - 兼容的旧选项（现网 `harnesses.json` 仍能解析）：`--claude-transport stream-json`、`--codex-transport app-server`（只接受这一个值）；`--traex-ppe-env`、`--traex-site`（隐藏，值被忽略）。
@@ -312,4 +350,5 @@ Codex 的参数写在 bootstrap 命令上（`setup_harness_bridge.sh` 不接受�
 | Codex（`backends/codex/`） | `appserver.py` 一轮的开会话、起 turn、收尾（`run_appserver`）；`rpc.py` App Server 进程与 JSON-RPC（`AppServer`、`RpcError`）；`turn.py` 读一个 turn 到结束（`read_turn`、`close_turn`）；`events.py` 事件（`CodexEventAdapter`）；`usage.py` 用量；`gateway.py` 按会话分的 provider；`workspace_reader.py` 只读 MCP |
 | Antigravity（`backends/agy/`） | `bridge.py` 参数、进程、事件（`AntigravityEventAdapter`）、结果（`stream_outcome`）、模型目录、换号（`extension_turn`、`Homes`）；`accounts.py` 多账号、`account_homes.py` 账号目录和 `agy-as`；`home.py` 管家的私有主目录；`judge.py` 辅助模型的一问一答 |
 | dsh（`backends/dsh/`） | 只有 `bridge.py`：进程、补丁、事件（`DshEventAdapter`）、结果 |
+| ACP（`backends/acp/`，配置在 `core/acp_agents.py`） | `bridge.py` 规格、参数、一轮（`run_turn`）、权限（`permission_outcome`）、模型目录；`client.py` 进程和 JSON-RPC（`Connection`）；`events.py` 事件（`AcpEventAdapter`）；`errors.py` 失败分类（`classify`） |
 | 模型网关（`backends/gateway/`，配置在 `core/gateways.py`） | `connection.py` 密钥、目录、请求头、`BUSY_WINDOW`；`relay.py` 中继；`catalog.py` 目录行和繁忙提示；每日额度用完记在 `core/quota_hold.py` |

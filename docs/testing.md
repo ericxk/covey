@@ -261,6 +261,7 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 ## 真实环境验证
 
 - Claude CLI 契约：`CLAUDE_BRIDGE_REAL_CLI=1 python3 -B -m unittest discover -s tests -p test_claude.py -k InstalledClaudeContractTests`，本机 `claude` 连本地模拟接口，配置隔离。升级 Claude Code 后跑一次。
+- ACP agent（`backends/acp/`）：接一个新 agent 或升级它之后，在 `harnesses.json` 配好 `acp_agents`，用后端（`AcpBackend.run`）或 Bridge 的任务路径（`BridgeApp.process_reply_job`）各跑三件事：开话题回一句固定文字、续接问上一句（要答得出；答不出说明 `session/load` 没接上，执行过程里会有“续接失败”或“不支持续接”的说明）、一个长命令跑到一半点停止（要在几秒内以已停止收尾，进程组里不留 agent 和命令）。测试里的替身是 `tests/fixtures/harness/acp_agent.py`。按 Cursor CLI 2026.11.19 验证过。
 - 扩展自己的 `--check-runtime`（有的话）：解释器、固定 revision、关键接口；不加载模型。
 - 交接摘要（Codex，`backends/codex/handoff.py`）：升级 `codex` 后，在单独的 `CODEX_HOME`（只链登录和 `config.toml`）里用后端跑一轮带 shell 调用的小任务，再对这个会话调后端的 `handoff_summary`：要写出摘要；提示词让它执行命令时没有工具执行、不生成文件；超时和停止几秒内返回空；源会话文件、会话目录和 Codex 的状态库（`state_5.sqlite` 的 threads、`thread_history_1.sqlite`）都不变，没有残留目录和进程。`codex features list` 里要还有 `backends/codex/handoff.py` 的 `FLAGS` 关掉的每个功能（它不认识的键会忽略）。
 - 部署或重启后在 Bridge 的实际环境里发一次无副作用的真实模型请求（[健康诊断](troubleshooting.md#健康诊断)），终端里成功不能代替。

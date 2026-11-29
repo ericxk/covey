@@ -1,6 +1,7 @@
 {
  "concepts": {
   "settings": [
+   "--acp-timeout",
    "--activate",
    "--agy-cmd",
    "--agy-timeout",
@@ -124,6 +125,9 @@
    "CLAUDE_CONFIG_DIR",
    "CODEX_HOME",
    "COVEY_ACCEPT_CHATS",
+   "COVEY_ACP_MESSAGE_CHUNK_LIMIT",
+   "COVEY_ACP_MESSAGE_FORMAT",
+   "COVEY_ACP_STATE_DIR",
    "COVEY_AGY_ACCOUNTS",
    "COVEY_AGY_EAGER_BYTES",
    "COVEY_AGY_MESSAGE_CHUNK_LIMIT",
@@ -426,6 +430,7 @@
    "topics_switch"
   ],
   "harnesses": [
+   "acp",
    "agy",
    "claude",
    "codex",

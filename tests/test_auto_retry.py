@@ -15,12 +15,12 @@ from support.records import write_topic
 from support.cards import text_of
 
 from covey.app import auto_retry
+from covey.app.harnesses import components
 from covey.core.result import STATUS_MESSAGES
 from covey.app.card_actions import ACTIONS, BOT_ONLY
 from covey.core.harness import HarnessCapabilities, RunResult, backend_capabilities
 from covey.core.jobs import find_job_record, list_job_records, upsert_job_record
 from covey.core.result import ExecutionOutcome, VerifiedRootReply
-from covey.core.roster import NAMES
 from covey.core.workspaces import read_topic
 
 
@@ -263,11 +263,14 @@ class AutoRetryTest(UnifiedCase):
         self.assertNotIn('auto_retry_state', self.failed_job('undeclared'))
         self.assertFalse(any('auto_retry_state' in r for r in list_job_records(self.ctx.state_dir, limit=0)))
         real, _ = self.bridge()  # Every Harness's own backend: each tells a limit and a passing fault apart (T668);
-        for name in NAMES:      # only Claude ends a turn incomplete (settle_timeout).
+        for name in real.harnesses:  # only Claude ends a turn incomplete (settle_timeout).
             with self.subTest(harness=name):
                 declared = backend_capabilities(real.harnesses[name].backend, self.ctx)
                 self.assertEqual((declared.rate_limit_retry, declared.fault_retry, declared.incomplete_retry),
                                  (True, True, name == 'claude'))
+        # ACP (on only with an agent configured) does not: it tells a failure by the agent's words, a guess (backends/acp/errors.py).
+        acp = backend_capabilities(components('acp')[1], self.ctx)
+        self.assertEqual((acp.rate_limit_retry, acp.fault_retry, acp.incomplete_retry), (False, False, False))
 
     def test_a_codex_turn_that_hit_a_limit_or_a_passing_fault_is_retried_and_a_refused_one_is_not(self):
         """The real Codex backend over its app server: what codex_failure_code tells apart reaches the schedule."""

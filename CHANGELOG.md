@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 ### Added 新增
 
 - 周期任务（默认开，`COVEY_SCHEDULES=0` 关）：设一条规则（每天、工作日、每周几、每天从某时起每隔几小时）和要做的事，每到那个时间 Covey 自己起管家或某个普通话题一轮去做。网页侧栏多「周期任务」一页（新建、编辑、停用、删除，规则写成“工作日 09:00”并实时预览下一次，表单提示把背景写进去），也能在飞书对管家说（`schedule_set`、`schedules_list`）。上一次还没跑完就跳过这一次并写明原因；Covey 停着时错过的只补最近一次；交给管家的记的是“这个私聊的管家”，换会话、换 Harness 后照样生效。
+- ACP Harness（默认关）：接任何说 ACP（Agent Client Protocol v1）的编程 agent，如 Cursor CLI、Gemini CLI、Qwen Code。在 `harnesses.json` 顶层写 `acp_agents`（每个 agent 的命令、环境变量、权限、模型怎么取），每个 agent 是 ACP 下的一个供应商，话题能开、能续接（`session/load`）、能停（`session/cancel`），执行过程里有工具调用和计划，权限请求按全自动或默认处理；管家和负责人第一期不跑在它上面。没配 `acp_agents` 时没有这个 Harness、不起进程（T992，`docs/harnesses.md` 的 ACP）
 - 专项页的「进度」标签改成「项目简报」（开了 `COVEY_COLLAB` 的专项）：负责人写背景（`project_goal` 的 `background`），把目标拆成 3 到 8 个动作（`project_checklist` 的 `actions`），开话题时带 `action`、`item` 直接挂上；每个动作的状态（等你、在做、做完、待核对、将要做）由 Bridge 和网页按检查表条目和话题现算，不存。网页上一页看到背景、目标、每个动作和它对应的话题（阶段、第几步、下一步、在等你什么、最后结论）、任务图和每个话题在项目里的位置和影响；旧地址 `/progress` 跳到 `/brief`，负责人还没写背景和动作时照旧显示检查表三栏。数据约定 v41，字段都可选。
 - 网页工作台一键部署到飞书的全栈应用平台后，私聊顶栏（和 Pin 同一排）自带一个「工作台」标签，点开在飞书里内嵌打开网页（排在「消息」后面，第 2 位）：`web/deploy/*/deploy.py` 发布后以机器人身份建（已有则原地更新网址和内嵌设置，重跑不会重复），机器人权限清单加了 `im:chat.tabs:write_only`（免审核；升级后「飞书应用待补」卡会提示补这一项）。还没和机器人私聊、缺权限或接口报错时只提示、不中断部署；老部署用 `deploy.py --only-chat-tab --yes` 单独补建。
 - 网页工作台：在做的状态点从实心蓝点换成一圈细环在转（侧栏 T 号块和专项头像角上、看板和列表里都一样）；系统开了“减少动态效果”时不转，画回实心点。

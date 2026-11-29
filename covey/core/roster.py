@@ -37,6 +37,11 @@ CORE_HARNESSES = {
     # Antigravity (Google's agy), on the models of its own Google sign-in; questions go through the checkpoint. On a
     # device with the device's own sign-in, and no supplement into a running turn there (backends/agy/bridge.py).
     "agy": RosterEntry("covey.backends.agy.bridge", "AntigravitySessionStore", devices=True),
+    # Any coding agent that speaks ACP (Agent Client Protocol, JSON-RPC over stdio: Cursor CLI, Gemini CLI, Qwen Code ...),
+    # each a provider of it from harnesses.json's acp_agents (core/acp_agents.py). Off until one is configured: with none,
+    # the Bridge does not start it (app/harnesses.py enabled_names). Not on a device (its program is a path here); questions
+    # go through the checkpoint; no butler or lead on it (backends/acp/bridge.py).
+    "acp": RosterEntry("covey.backends.acp.bridge", "AcpSessionStore"),
 }
 # A Harness is the agent program; where its models come from is a provider (core/providers.py), never a
 # Harness of its own. Removed Harnesses by ID, with the name their topics showed. Old topics, jobs and

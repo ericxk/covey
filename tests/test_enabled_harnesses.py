@@ -173,7 +173,7 @@ class EnabledHarnessTests(UnifiedCase):
         self.assertIn('harness config enables retired Harnesses, left out: pi', self.logs)
         self.logs.clear()
         app, _, _ = self.configured_bridge(['pi'], pi={'args': ['--pi-cmd', '/absolute/pi']})
-        self.assertEqual(tuple(app.apps), NAMES)  # Nothing else listed: as if the list were omitted.
+        self.assertEqual(tuple(app.apps), tuple(n for n in NAMES if n != 'acp'))  # Nothing else listed: as if the list were omitted (ACP is on with an agent only).
         self.assertEqual(app.topics.default, NAMES[0])
         self.assertIn('harness config ignores Harnesses not in the roster: pi', self.logs)
         with self.assertRaises(ValueError):

@@ -36,7 +36,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from support import UNSET_OFF
+from support import UNSET_OFF, REPO, quiet
 from support import make_context
 from support.git import init_git_repo
 from support.records import write_job, write_topic
@@ -57,6 +57,7 @@ from covey.backends.claude.events import ClaudeEventAdapter
 from covey.backends.claude.hooks import TurnHooks
 from covey.backends.codex import appserver
 from covey.backends.codex.turn import context_of as codex_context_of
+from covey.backends.acp.events import AcpEventAdapter
 from covey.backends.dsh import bridge as dsh_bridge
 from covey.core import butler, butler_mcp, butler_settings, device_tools, home as covey_home, placement, projects, repomap, topic_repos
 from covey.core.butler import butler_topic_id
@@ -110,6 +111,16 @@ def dsh_lead(ctx) -> bool:
             and "read-only" in dsh_bridge.DshBackend().prompt_runtime_note(ctx))
 
 
+def acp_tools(ctx, tools) -> set:
+    """ACP takes none of the Bridge's tools (first phase): no ``mcpServers`` go into its session (NO_BUTLER)."""
+    return set()
+
+
+def acp_lead(ctx) -> bool:
+    """ACP cannot hold a lead's turn to reading (no read-only hold in its capabilities): none runs on it (NO_BUTLER)."""
+    return False
+
+
 def agy_tools(ctx, tools) -> set:
     """What agy loads up front of the Bridge's server in the butler's private home: its tool budget is the only one."""
     with mock.patch.object(agy_home, "listed_tools", lambda server, env, timeout=agy_home.LIST_SECONDS: list(tools)):
@@ -161,6 +172,11 @@ def dsh_external(ctx, home) -> bool:
     return False
 
 
+def acp_external(ctx, home) -> bool:
+    """ACP: nothing of its own (GAPS)."""
+    return False
+
+
 def claude_external_free(ctx) -> bool:
     argv = claude_argv.stream_argv(ClaudeBackend(), ctx)
     return "claudeMdExcludes" not in json.loads(_value(argv, "--settings") or "{}")
@@ -180,6 +196,7 @@ EXTERNAL_SEEN = {
     "codex": (codex_external, codex_external_free),
     "dsh": (dsh_external, lambda ctx: True),
     "agy": (agy_external, agy_external_free),
+    "acp": (acp_external, lambda ctx: True),
 }
 
 
@@ -208,6 +225,11 @@ def agy_asks(ctx) -> str:
 
 def dsh_asks(ctx) -> str:
     """DeepSeek Harness has none: its turn asks through the checkpoint."""
+    return ""
+
+
+def acp_asks(ctx) -> str:
+    """An ACP agent has no question tool Covey wires: its turn asks through the checkpoint."""
     return ""
 
 
@@ -245,11 +267,21 @@ def dsh_context() -> dict:
     return next((data for kind, data in reversed(events) if kind == "token_usage"), {})
 
 
+def acp_context() -> dict:
+    """What an agent that reports its context (ACP's usage_update) tells: the size and the window."""
+    events = []
+    adapter = AcpEventAdapter(lambda kind, data: events.append((kind, dict(data))), lambda: 1.0)
+    adapter.accept({"sessionUpdate": "usage_update", "used": 700000, "size": 1000000})
+    adapter.finish(2.0, True, {"inputTokens": 700000, "outputTokens": 50})
+    return next((data for kind, data in reversed(events) if kind == "token_usage"), {})
+
+
 RULES_SEEN = {
     "claude": {"asks": claude_asks, "context": claude_context},
     "codex": {"asks": codex_asks, "context": codex_context},
     "dsh": {"asks": dsh_asks, "context": dsh_context},
     "agy": {"asks": agy_asks, "context": agy_context},
+    "acp": {"asks": acp_asks, "context": acp_context},
 }
 
 
@@ -260,7 +292,15 @@ SEEN = {
     "codex": {"tools": codex_tools, "lead": codex_lead},
     "dsh": {"tools": dsh_tools, "lead": dsh_lead},
     "agy": {"tools": agy_tools, "lead": agy_lead},
+    "acp": {"tools": acp_tools, "lead": acp_lead},
 }
+# The butler and a project's lead run only on a Harness that takes the Bridge's tools and can hold a lead to reading
+# (HarnessCapabilities.bridge_tools, read_only), with why where it does not; those cells are asserted not to hold, so the list
+# stays true. ACP: Collie's ACP runtime does not run its orchestrator on an ACP agent either, only its workers; an ACP agent's
+# own tools and permissions are not Covey's to hold, and ``mcpServers`` of session/new are not wired (first phase).
+NO_BUTLER = {"acp": "ACP agent 第一期不接 Bridge 工具（session/new 的 mcpServers 留空），也没有只读约束：管家和负责人不跑在它上面，"
+                    "它只做话题里干活的 worker"}
+BUTLER_HARNESSES = [name for name in CORE_HARNESSES if name not in NO_BUTLER]
 RULE_ASK, RULE_ANCHOR, RULE_CONTEXT, RULE_NUDGE, RULE_SEARCH, RULE_WALK = (
     "规则 · 提问方式", "规则 · 系统级规则", "规则 · 上下文偏高提醒", "规则 · 管家工具提醒",
     "规则 · 主目录搜索 · 命令行", "规则 · 主目录搜索 · 程序内递归")
@@ -289,6 +329,16 @@ GAPS = {
                           "程序自己递归的看不到；只有 Claude Code 的钩子能看到命令行里内联的 Python",
     (RULE_WALK, "agy"): "同上：垫片看不到程序内递归",
     (RULE_WALK, "dsh"): "同上：垫片看不到程序内递归",
+    # ACP (backends/acp/bridge.py, first phase): the agent is a program of its own (Cursor CLI, Gemini CLI ...), and what its
+    # protocol does not carry is not Covey's to hold.
+    (DEV_LEAD, "acp"): "ACP 上没有负责人（NO_BUTLER），也不在设备上跑（不在 DEVICE_HARNESSES）",
+    (EXT_FILES, "acp"): "各 ACP agent 读不读工作目录的 AGENTS.md、有没有关掉的设置，各家不同，没实测过：外部话题只靠外部版主目录段和边界句",
+    (EXT_GIT, "acp"): "同上：没有实测过的隔离办法",
+    ("话题 · 群成员只读", "acp"): "ACP 没有只读约束（session/request_permission 只能批准或拒绝每一次请求，Covey 不替 agent 的内置工具划只读线）："
+                                  "没声明 read_only，只读群里这一轮不启动（app/tool_limits.py refusal）",
+    (RULE_ANCHOR, "acp"): "ACP 的 session/new 没有系统提示字段，规则只能放在每轮的 prompt 里（没声明 system_instructions）",
+    (RULE_NUDGE, "acp"): "管家不跑在 ACP 上（NO_BUTLER），没有要提醒的管家轮；ACP 也不能执行中补充",
+    (RULE_WALK, "acp"): "同上：垫片看不到程序内递归",
 }
 # An extension's Harness, outside CORE_HARNESSES (each extension's own tests ask its cells).
 EXTENSION_CELLS = {
@@ -313,6 +363,22 @@ def gap_words(cell, harness) -> str:
 
 class HarnessCellsCase(UnifiedCase):
     """The UnifiedBridgeApp with every core Harness, the butler on (agent mode) in the owner's private chat."""
+
+    def bridge(self):
+        """The Bridge with an ACP agent configured: the Harness is off without one (core/acp_agents.py)."""
+        from covey.app.unified import UnifiedBridgeApp
+        from covey.core.state import write_json
+
+        config = self.root / "harnesses.json"
+        write_json(config, {"acp_agents": {"fake": {"display": "Fake", "command": ["/absolute/bin/fake-acp", "acp"]}}})
+        app = UnifiedBridgeApp(script_path=REPO / "bin/covey_bridge.py")
+        ctx = app.build_context(app.build_parser().parse_args(
+            ["--workdir", str(self.work), "--state-dir", str(self.root / "state"), "--profile", "test-bot",
+             "--harness-config", str(config)]))
+        quiet(app, self.logs)
+        app.runtime.owner_open_id = "owner"
+        self.built.append(app)
+        return app, ctx
 
     def setUp(self):
         super().setUp()
@@ -351,7 +417,7 @@ class ButlerRowTest(HarnessCellsCase):
     """管家 × Harness."""
 
     def test_the_butler_runs_on_every_harness_and_alone_falls_back_to_it(self):
-        for name in CORE_HARNESSES:
+        for name in BUTLER_HARNESSES:
             with self.subTest(harness=name):
                 app = self.apps[name]
                 self.assertTrue(butler_harness.takes_tools(app))
@@ -359,7 +425,7 @@ class ButlerRowTest(HarnessCellsCase):
 
     def test_the_settings_card_offers_every_harness_for_the_butler(self):
         offered = set(butler_harnesses(self.choices))
-        for name in CORE_HARNESSES:
+        for name in BUTLER_HARNESSES:
             with self.subTest(harness=name):
                 self.assertIn(name, offered)
 
@@ -368,19 +434,41 @@ class ButlerRowTest(HarnessCellsCase):
         wanted = HANDING & names(tools)
         self.assertTrue({"topic_start", "topic_send", "topic_fork", "project_send"} <= wanted)
         ctx = make_context(self.root, options={"mcp_config": BRIDGE})
-        for name in CORE_HARNESSES:
+        for name in BUTLER_HARNESSES:
             with self.subTest(harness=name):
                 at_hand = SEEN[name]["tools"](ctx, tools)
                 self.assertTrue(at_hand, "the Bridge's server does not reach the model")
                 self.assertEqual(sorted(wanted - at_hand), [])
 
 
+    def test_a_harness_without_the_bridges_tools_is_no_butlers_choice_and_says_why(self):
+        for name, why in NO_BUTLER.items():
+            with self.subTest(harness=name):
+                self.assertTrue(why.strip())
+                self.assertFalse(butler_harness.takes_tools(self.apps[name]))
+                self.assertNotIn(name, butler_harnesses(self.choices))
+                ctx = make_context(self.root, options={"mcp_config": BRIDGE})
+                self.assertEqual(SEEN[name]["tools"](ctx, butler_mcp.tool_list(BUTLER_ENV)), set())
+
+
 class LeadRowTest(HarnessCellsCase):
     """负责人 × Harness."""
 
+    def test_a_harness_that_cannot_hold_a_lead_to_reading_is_no_leads_and_says_why(self):
+        ctx = make_context(self.root, options={TOOL_LIMIT: LEAD})
+        offered = self.menu_harnesses(lead_harness.lead_choices(self.choices))
+        for name, why in NO_BUTLER.items():
+            with self.subTest(harness=name):
+                self.assertTrue(why.strip())
+                self.assertFalse(lead_harness.runs_lead(self.apps[name]))
+                self.assertNotEqual(lead_harness.refusal(self.apps, name), "")
+                self.assertNotEqual(tool_limits.refusal(ctx, self.capabilities(name), name), "")
+                self.assertNotIn(name, offered)
+                self.assertFalse(SEEN[name]["lead"](ctx))
+
     def test_a_lead_runs_on_every_harness(self):
         ctx = make_context(self.root, options={TOOL_LIMIT: LEAD})
-        for name in CORE_HARNESSES:
+        for name in BUTLER_HARNESSES:
             with self.subTest(harness=name):
                 app = self.apps[name]
                 self.assertTrue(lead_harness.runs_lead(app))
@@ -389,7 +477,7 @@ class LeadRowTest(HarnessCellsCase):
 
     def test_every_harness_is_a_leads_choice_on_the_cards_and_the_page(self):
         offered = self.menu_harnesses(lead_harness.lead_choices(self.choices))
-        for name in CORE_HARNESSES:
+        for name in BUTLER_HARNESSES:
             with self.subTest(harness=name):
                 self.assertIn(name, offered)
 
@@ -397,7 +485,7 @@ class LeadRowTest(HarnessCellsCase):
         """The lead's Harness is the one the butler's call names on every Harness (app/lead_harness.py binding); an older
         butler topic's ``redaction`` (敏感词脱敏 was taken out, T947) holds none back."""
         root = {"harness_id": "claude", "model": "claude-model", "redaction": True}
-        for name in CORE_HARNESSES:
+        for name in BUTLER_HARNESSES:
             with self.subTest(harness=name):
                 found = lead_harness.binding(self.apps, root, call={"harness": name, "model": f"{name}-model"})
                 self.assertEqual((found["source"], found["harness_id"]), ("call", name))
@@ -407,7 +495,7 @@ class LeadRowTest(HarnessCellsCase):
         wanted = HANDING & names(tools)
         self.assertTrue({"project_topic_start", "project_topic_send"} <= wanted)
         ctx = make_context(self.root, options={TOOL_LIMIT: LEAD, "mcp_config": BRIDGE})
-        for name in CORE_HARNESSES:
+        for name in BUTLER_HARNESSES:
             with self.subTest(harness=name):
                 self.assertTrue(SEEN[name]["lead"](ctx))
                 self.assertEqual(sorted(wanted - SEEN[name]["tools"](ctx, tools)), [])
@@ -481,7 +569,8 @@ class WebRowTest(HarnessCellsCase):
         for name in CORE_HARNESSES:
             with self.subTest(harness=name):
                 self.assertIn(name, offered)
-                self.assertTrue(all(model["bridge_tools"] for model in models if model["harness"] == name))
+                self.assertTrue(all(bool(model["bridge_tools"]) == (name in BUTLER_HARNESSES)
+                                    for model in models if model["harness"] == name))
 
     def test_the_web_page_opens_a_topic_in_the_home_on_every_harness_without_a_workspace(self):
         # Data contract v43: ``workspace`` and ``run_mode`` are optional; none, and the topic starts in the home.

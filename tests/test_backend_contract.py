@@ -38,6 +38,7 @@ import covey.core.session_guard as guards
 from covey.app.outbox import tick
 from covey.core.result import STATUS_MESSAGES
 from covey.cards.review import answer_lead, answer_summary
+from covey.backends.acp.events import AcpEventAdapter
 from covey.backends.claude.bridge import ClaudeBackend
 from covey.backends.claude.events import ClaudeEventAdapter
 from covey.backends.codex.bridge import CodexBackend
@@ -604,6 +605,24 @@ class DshSteps(StepDriver):
         self.start(key, "WebFetch", {"url": self.URL})
 
 
+class AcpSteps(StepDriver):
+    def make(self, emit):
+        return AcpEventAdapter(emit, self.tick)
+
+    def start(self, key, kind="read", inputs=None):
+        self.adapter.accept({"sessionUpdate": "tool_call", "toolCallId": key, "title": "t", "kind": kind, "status": "pending",
+                             "rawInput": inputs or {"path": "a.py"}})
+
+    def end(self, key):
+        self.adapter.accept({"sessionUpdate": "tool_call_update", "toolCallId": key, "status": "completed"})
+
+    def stray(self):
+        self.end("nobody")
+
+    def fetch(self, key):
+        self.start(key, "fetch", {"url": self.URL})
+
+
 class MasoSteps(StepDriver):
     def make(self, emit):
         from covey_internal.maso.progress import ProgressReporter  # The company extension.
@@ -635,7 +654,7 @@ class StepLifecycleContractTests(unittest.TestCase):
     def test_every_adapter_keeps_one_step_lifecycle(self):
         """An ended step never runs again, a start repeated while it runs is that one step, an end the
         adapter cannot place publishes nothing, and a URL's query and fragment never reach a detail."""
-        for driver in (ClaudeSteps, CodexSteps, DshSteps, *([MasoSteps] if extension_enabled() else [])):
+        for driver in (ClaudeSteps, CodexSteps, DshSteps, AcpSteps, *([MasoSteps] if extension_enabled() else [])):
             with self.subTest(driver.__name__):
                 d, trace = driver(), ToolTrace()
                 if isinstance(d, MasoSteps):

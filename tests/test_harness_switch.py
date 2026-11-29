@@ -538,7 +538,7 @@ class HarnessSwitchTests(UnifiedCase):
         write_topic(self.source, data)
         form, path, _ = self.open()
         self.assertNotIn('脱敏', json.dumps(switch_form.build_switch_card(form), ensure_ascii=False))
-        self.assertEqual(len(page_options(switch_form.build_switch_card({**form, 'page': 'harness'}))), len(NAMES))
+        self.assertEqual(len(page_options(switch_form.build_switch_card({**form, 'page': 'harness'}))), len(NAMES) - 1)  # ACP is off without an agent
         old = {**form, 'selected_redaction': 'off', 'current': {**form['current'], 'redaction': True}}
         path.write_text(json.dumps(old, ensure_ascii=False))
         self.click(old, hs.CONFIRM)
