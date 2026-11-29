@@ -3,7 +3,7 @@
 import type { ChecklistItem, QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { isDoing, itemName, type ActionView, type Brief, type OwnerRow } from './briefData';
 import { ownerSince, ownerTopic } from './progressData';
-import { toneOf } from './lib';
+import { isStopped } from './topicText';
 import type { Lane, ReportModel } from './reportData';
 
 /** 在你手上的一件：要你做什么、从什么时候等起、按钮去哪 */
@@ -53,7 +53,8 @@ export function slowTopic(t: SnapshotTopic): boolean {
   return !!s && !!s.usual && s.seconds >= 600 && s.seconds >= 3 * s.usual;
 }
 
-export function oneBrief(b: Brief, p: Pick<SnapshotProject, 'key' | 'status' | 'lead_topic_key'>, snap: Pick<SnapshotResponse, 'topics' | 'questions'>): OneBrief {
+export function oneBrief(b: Brief, p: Pick<SnapshotProject, 'key' | 'status' | 'lead_topic_key'>, snap: Pick<SnapshotResponse, 'topics' | 'questions'>,
+  now: number = Date.now() / 1000): OneBrief {
   const qBy = new Map<string, QuestionView>(snap.questions.filter((q: QuestionView) => q.state === 'open').map((q: QuestionView) => [q.topic_key, q]));
   const actName = (n: number): string => b.actions.find((v: ActionView) => v.n === n)?.action.title ?? '';
   const you: YouRow[] = [];
@@ -71,9 +72,13 @@ export function oneBrief(b: Brief, p: Pick<SnapshotProject, 'key' | 'status' | '
   // 负责人自己在问你（问题卡）
   const lq: QuestionView | undefined = p.lead_topic_key ? qBy.get(p.lead_topic_key) : undefined;
   if (lq?.questions[0]) you.push({ key: `l:${lq.token}`, kind: 'lead', what: `定一下：${lq.questions[0].question}`, where: '负责人在问', since: lq.asked_at ?? 0 });
-  // 停住了的话题：要你决定接着做还是放下
+  // 停住了的话题：要你决定接着做还是放下。和看板、侧栏、要你处理一个口径（topicText.ts isStopped）：开着看板时只认看板上还挂着的
+  // （board 是 stopped；看过 12 小时、点了「不管了」、负责人会被叫醒接手的成员都不算），没开看板时取三天内的。
+  // 不能看话题自己的状态：一轮失败、中断过的话题状态一直是停住，几天前的会全被算成在你手上（主人 11-29 看到一个专项「等你 20」）。
+  // 已经在等你（有题、在等你）的话题上面按等你收过了，不重复。
+  const listed = new Set<string>(you.map((r: YouRow) => r.topic?.key ?? ''));
   for (const t of b.members) {
-    if (toneOf(t) === 'stopped') you.push({ key: `s:${t.key}`, kind: 'stopped', what: '停住了，看一眼接着做还是放下', where: `T${t.number} ${t.title}`, since: t.updated_at, topic: t });
+    if (!listed.has(t.key) && isStopped(t, now)) you.push({ key: `s:${t.key}`, kind: 'stopped', what: '停住了，看一眼接着做还是放下', where: `T${t.number} ${t.title}`, since: t.updated_at, topic: t });
   }
   you.sort((x: YouRow, y: YouRow) => (x.since || Infinity) - (y.since || Infinity));
 

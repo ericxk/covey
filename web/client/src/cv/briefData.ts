@@ -10,6 +10,7 @@ import { STATES, type ToneKey } from './look.gen';
 import { isRunningTone, shortWhen, toneOf } from './lib';
 import { byId, cut, isMet, ownerWaits, topicNow } from './progressData';
 import { oneLineText } from '@client/src/lib/workbench-format';
+import { listTone } from './topicText';
 
 /* ---- 动作状态 ---- */
 export type ActState = 'owner' | 'doing' | 'check' | 'done' | 'next';
@@ -24,7 +25,8 @@ export const ACT_ORDER: readonly ActState[] = ['owner', 'doing', 'check', 'next'
 /** 话题一行的图标、样式类（同样稿的 TONE） */
 export const TONE_ICON: Record<ToneKey, string> = { waiting: '!', stopped: '⚠', stuck: '⚠', result: '✓', running: '▶', queued: '⋯', done: '✓', cancelled: '■', idle: '○' };
 export const TONE_CLS: Record<ToneKey, string> = { waiting: 'wait', stopped: 'stop', stuck: 'wait', result: 'done', running: 'run', queued: 'next', done: 'done', cancelled: 'next', idle: 'next' };
-export const toneWordOf = (t: SnapshotTopic): string => STATES[toneOf(t)].word;
+/** 话题的状态词，和侧栏、专项列表一个口径（topicText.ts listTone）：看板已经不挂的旧停住写“已停止”，不写“停住了” */
+export const toneWordOf = (t: SnapshotTopic): string => STATES[listTone(t)].word;
 
 /* ---- 一条检查表条目此刻的样子 ---- */
 export type ItemKind = 'done' | 'wait' | 'stop' | 'next' | 'gone';

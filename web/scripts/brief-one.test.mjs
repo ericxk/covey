@@ -24,7 +24,7 @@ function build(project, topics, questions = []) {
     memory: [], library: [], updated_at: NOW, counts: { topics: 0, waiting: 0, running: 0 }, ...project };
   const snap = { topics: [...topics, { ...topic('lead', 0, 'done'), kind: 'lead' }], questions, projects: [p] };
   const b = B.briefOf(p, snap, NOW);
-  return O.oneBrief(b, p, snap);
+  return O.oneBrief(b, p, snap, NOW);
 }
 
 test('在你手上：负责人标的等你（挂一个话题就带去那个话题）、话题的题、停住的话题，等得久的在前', () => {
@@ -90,4 +90,31 @@ test('页面：电脑右栏的负责人小面板能直接发（useSay），手�
   assert.match(src, /个比平时慢/u);
   assert.match(src, /to=\{`\$\{base\}\/rail`\}>规矩、资料和文件 ›/u);
   assert.match(src, /to=\{`\$\{base\}\/report`\}>时间轴 ›/u);
+});
+
+test('停住了跟看板走：开着看板时只认 board=stopped（几天前停过、看板已不挂的不算在你手上），没开看板时只取三天内的', () => {
+  // 主人 11-29 看到一个专项「等你 20」：一轮失败、中断过的话题状态一直是停住，几天前的全被算成在你手上
+  const D = 86400;
+  const ts = [
+    topic('k1', 1, 'stopped', { board: '', updated_at: NOW - 5 * D }),            // 看板放下了（看过 12 小时、点了不管了、负责人接手的成员）
+    topic('k2', 2, 'stopped', { board: 'cancelled', updated_at: NOW - 2 * H }),   // 看板上记成别的
+    topic('k3', 3, 'stopped', { board: 'stopped', updated_at: NOW - 4 * D }),     // 看板上还挂着：再久也算
+    topic('k4', 4, 'stopped', { updated_at: NOW - 2 * D }),                       // 没开看板：三天内算
+    topic('k5', 5, 'stopped', { updated_at: NOW - 4 * D }),                       // 没开看板：三天前的不算
+    topic('k6', 6, 'done', { board: 'stopped', latest_status: 'failed', updated_at: NOW - H }),  // 看板说停住就算
+  ];
+  const o = build({}, ts);
+  assert.deepEqual(o.you.map((r) => [r.kind, r.topic?.key]), [['stopped', 'k3'], ['stopped', 'k4'], ['stopped', 'k6']]);
+  assert.equal(o.holdWords, '等你 3');
+  const none = build({}, [topic('k1', 1, 'stopped', { board: '', updated_at: NOW - 5 * D }), topic('k2', 2, 'running', { board: 'running' })]);
+  assert.deepEqual([none.you.length, none.hold, none.holdWords], [0, 'run', '1 在跑']);
+});
+
+test('状态词和侧栏一个口径：看板已不挂的旧停住写“已停止”，看板上挂着的写“停住了”', () => {
+  assert.equal(B.toneWordOf(topic('k1', 1, 'stopped', { board: '' })), '已停止');
+  assert.equal(B.toneWordOf(topic('k1', 1, 'stopped', { board: 'stopped' })), '停住了');
+  assert.equal(B.toneWordOf(topic('k1', 1, 'stopped')), '停住了');
+  const line = B.autoLine('next', [], [topic('k9', 9, 'stopped', { board: '', updated_at: NOW - 3 * H })], new Set(), NOW);
+  assert.match(line, /T9 .*已停止/u);
+  assert.doesNotMatch(line, /停住了/u);
 });

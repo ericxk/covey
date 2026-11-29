@@ -187,7 +187,7 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
   const [openLead, setOpenLead] = useState<boolean>(false);
   const [openRun, setOpenRun] = useState<boolean>(false);
   const b: Brief = useMemo(() => briefOf(p, snap, now), [p, snap, now]);
-  const o: OneBrief = useMemo(() => oneBrief(b, p, snap), [b, p, snap]);
+  const o: OneBrief = useMemo(() => oneBrief(b, p, snap, now), [b, p, snap, now]);
   const model: ReportModel | null = useMemo(() => (rep ? buildReport(rep, topics, lead, now, p.started_at) : null), [rep, topics, lead, now, p.started_at]);
   const retro: Retro | null = useMemo(() => retroOf(model), [model]);
   const go: Go = {

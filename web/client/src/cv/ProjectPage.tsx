@@ -32,8 +32,9 @@ type View = 'chat' | 'brief' | 'report' | 'rail';
 
 const ProjectTabs: React.FC<{ base: string; view: View; mobile?: boolean }> = ({ base, view, mobile }) => {
   const items: [View, string, string][] = [['brief', '', '简报'], ['chat', '/chat', '对话']];
-  // 报告是简报底部复盘条点开的那一页：页签照旧亮在简报上
-  const on = (v: View): string => (view === v || (v === 'brief' && view === 'report') ? 'on' : '');
+  // 时间轴（/report）是简报复盘条点开的那一页：两个页签都不亮，简报照样是能点回去的样子（亮着会让人以为已经在简报上、点不动；
+  // 主人 11-29 点进时间轴后回不去）。页顶另有「← 返回简报」
+  const on = (v: View): string => (view === v ? 'on' : '');
   return (
     <div className={mobile ? 'mseg' : 'tabs'}>
       {items.map(([v, path, label]) => <Link key={v} to={`${base}${path}`} className={on(v)}>{label}</Link>)}
@@ -122,7 +123,7 @@ const ProjectPage: React.FC = () => {
         sub={<>{p.goal ? `目标：${projectNote(p)}` : projectNote(p)}</>}
         badge={<Pill tone={pillTone} text={pillText} big />}
         tags={undefined}
-        back={desktop ? undefined : '/projects'}
+        back={desktop ? undefined : view === 'report' ? base : '/projects'}
         expand
         right={
           desktop ? (
@@ -143,7 +144,7 @@ const ProjectPage: React.FC = () => {
           // 按专项重建（T971）：在地址栏或链接里换专项时，不沿用上一个专项的滚动位置和展开的块
           <ProjectBriefOne key={p.key} p={p} snap={snap} lead={lead} base={base} rep={rep} topics={topics} />
         ) : view === 'report' ? (
-          <ProjectReport key={p.key} p={p} topics={topics} lead={lead} m={m} rep={rep} />
+          <ProjectReport key={p.key} p={p} topics={topics} lead={lead} m={m} rep={rep} base={base} />
         ) : view === 'rail' ? (
           <ProjectRail p={p} topics={topics} mobile />
         ) : lead ? (

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ChevronDown, ChevronRight, Clock3, Database, Diamond, HelpCircle, Undo2, Zap } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ArrowLeft, ChevronDown, ChevronRight, Clock3, Database, Diamond, HelpCircle, Undo2, Zap } from 'lucide-react';
 import type { ReportResponse, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { DurValue, Tile, useTick } from './ui';
@@ -401,11 +401,19 @@ const PlanVsActual: React.FC<{ model: ReportModel; sum: PlanSummary }> = ({ mode
   );
 };
 
-const ProjectReport: React.FC<{ p: SnapshotProject; topics: SnapshotTopic[]; lead: SnapshotTopic | undefined; m: ProjectMetrics; rep: ReportResponse | undefined }> = ({ p, topics, lead, m, rep }) => {
+/** 时间轴页顶上那行：从简报复盘条点进来的，这里一眼能回去（主人 11-29：点进时间轴后回不到简报） */
+const BackToBrief: React.FC<{ base: string }> = ({ base }) => (
+  <div className="rpt-back">
+    <Link to={base} className="btn sm"><ArrowLeft /> 返回简报</Link>
+    <span className="t3">复盘 · 时间轴</span>
+  </div>
+);
+
+const ProjectReport: React.FC<{ p: SnapshotProject; topics: SnapshotTopic[]; lead: SnapshotTopic | undefined; m: ProjectMetrics; rep: ReportResponse | undefined; base: string }> = ({ p, topics, lead, m, rep, base }) => {
   const desktop: boolean = useIsDesktop();
   const now: number = useTick(5000);
   const model: ReportModel = useMemo(() => buildReport(rep, topics, lead, now, p.started_at), [rep, topics, lead, now, p.started_at]);
-  if (!rep) return <div className="page" />;
+  if (!rep) return <div className="page"><BackToBrief base={base} /></div>;
   const start: number | null = m.startedAt ?? (model.rounds.length ? model.t0 : null);
   // 还在等你的题：只有 state open 的（和看板的“等你”同一个来源）；关掉、代答、过期的不算
   const openQ = model.waiting;
@@ -423,6 +431,7 @@ const ProjectReport: React.FC<{ p: SnapshotProject; topics: SnapshotTopic[]; lea
   const overs = new Set<string>(sum.over.map((r: Overrun) => r.lane.key));
   return (
     <div className="page scroll rpt-page" style={{ overflowY: 'auto', paddingTop: 12 }}>
+      <BackToBrief base={base} />
       <div className="card rt-card">
         <div className="rpt-h">
           <b>时间轴</b>
