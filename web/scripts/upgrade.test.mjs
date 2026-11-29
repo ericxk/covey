@@ -94,6 +94,8 @@ test('顶上那一句和版本行', () => {
   assert.equal(U.upgradeHeadline(view({ checking: true })), '正在检查更新…');
   assert.equal(U.upgradeHeadline(view({ count: 0, changes: [], bridge: false })), '网页有新版本'); // Bridge 已是新版、只差网页
   assert.equal(U.upgradeHeadline(view({ running: { op_id: 'o', started_at: NOW, log: '' } })), '正在更新');
+  // T996：被拦着时查不到上游，不说“已经是最新”；原因只在红字里说一次
+  assert.equal(U.upgradeHeadline(view({ available: false, blocked: 'covey-internal 不在有上游的分支上' })), '现在不能更新');
   assert.equal(U.versionLine(view()), '现在 606a55f9-dcd796d7 → 最新 606a55f9-86030173');
   assert.equal(U.versionLine(view({ latest: '' })), '现在 606a55f9-dcd796d7');
   assert.equal(U.versionLine(view({ latest: '606a55f9-dcd796d7' })), '现在 606a55f9-dcd796d7');
@@ -120,12 +122,20 @@ test('点「全部更新」前问的那句：机器人会不会重启、网页�
   assert.equal(U.confirmWords(view({ bridge: false })), '网页会重新发布，要几分钟，之后刷新页面。');
 });
 
-test('网页会不会跟着更新', () => {
+test('网页会不会跟着更新：只在有更新、在更新时说', () => {
   assert.match(U.webLine(view()), /重新发布到妙搭/u);
   assert.match(U.webLine(view({ web: { kind: 'selfhost', current: false, manual: false } })), /本机重新构建/u);
   assert.match(U.webLine(view({ web: { kind: 'miaoda', current: true, manual: false } })), /已经是新版/u);
-  assert.match(U.webLine(view({ web: { kind: 'selfhost', current: false, manual: true } })), /不会跟着更新/u);
+  assert.equal(U.webLine(view({ web: { kind: 'selfhost', current: false, manual: true } })), '要另外更新（不是部署脚本建的）');
   assert.equal(U.webLine(view({ web: null })), '');
+  assert.equal(U.webLine(view({ available: false, web: { kind: 'selfhost', current: false, manual: true } })), ''); // 没有要更新的
+  assert.match(U.webLine(view({ available: false, running: { op_id: 'o', started_at: NOW, log: '' } })), /重新发布/u);
+});
+
+test('按钮回执：办成了不再写一遍（结果在顶上和红字里），在发、在等、没办成才写', () => {
+  assert.equal(U.receiptShown('done'), false);
+  assert.equal(U.receiptShown(null), false);
+  for (const phase of ['sending', 'waiting', 'failed', 'unsent', 'timeout']) assert.equal(U.receiptShown(phase), true);
 });
 
 test('上次更新的结果：做完、只更新了机器人、没更新成；后两种标红', () => {
@@ -153,6 +163,12 @@ test('页面接线：先问一句再更新，按钮走操作追踪；设置页�
   assert.match(panel, /kind: 'upgrade', payload: \{ action: 'check' \}/u);
   assert.match(panel, /useOutboxOp\('upgrade:run'\)/u);
   assert.match(panel, /onClick=\{\(\) => setAsking\(true\)\}/u); // 「全部更新」只打开确认，不直接发
+  // T996：不能点的原因只在悬停提示里；不写本机路径、不写页脚说明
+  assert.match(panel, /title=\{go\.ok \? '机器人和网页一起换成最新版本' : go\.why\}/u);
+  assert.doesNotMatch(panel, /className="st-faint">\{go\.why\}/u);
+  assert.doesNotMatch(panel, /日志 \{d\.(running|last)/u);
+  assert.doesNotMatch(panel, /「全部更新」拉 Covey/u);
+  assert.match(panel, /receiptShown\(run\.phase\)/u);
   const settings = read('Settings.tsx');
   assert.match(settings, /canDo\(snap\?\.data\.ops, 'upgrade'\)/u);
   assert.match(settings, /useUpgrade\(upgradable\)/u);

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -75,6 +76,9 @@ except OSError:
 update(code=code, finished_at=time.time(), tail=tail)
 """ % TAIL
 
+
+# An absolute path of two parts or more in what an installer said: the page (maybe hosted on another machine) gets its last part.
+LOCAL_PATH = re.compile(r"(?<![\w.~/])/(?:[\w.@+-]+/)+([\w.@+-]+)/?")
 
 _shared: dict = {}
 _shared_lock = threading.Lock()
@@ -161,6 +165,22 @@ def clean_status(found) -> dict:
                                              "manual": web.get("manual") is True},
             "count": count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else len(changes),
             "changes": changes[:CHANGES], "blocked": str(found.get("blocked") or "")[:300]}
+
+
+def no_paths(text) -> str:
+    """``text`` with each absolute local path as its last part ("…/worktrees/T1/covey-internal 不在…" -> "covey-internal 不在…")."""
+    return LOCAL_PATH.sub(r"\1", str(text or ""))
+
+
+def log_name(log, home) -> str:
+    """Where an upgrade's log is, for the page: under the data home relative to it, else its folder's name."""
+    if not log:
+        return ""
+    path = Path(str(log))
+    try:
+        return str(path.relative_to(home))
+    except ValueError:
+        return path.parent.name or path.name
 
 
 def available(status) -> bool:
@@ -288,9 +308,9 @@ class SelfUpgrade:
             raise ValueError("已经在升级了：等它做完")
         status = self.check() if status is None else status
         if status.get("error") and not status.get("latest"):
-            raise ValueError(f"查不到新版本：{status['error']}")
+            raise ValueError(f"查不到新版本：{no_paths(status['error'])}")
         if status.get("blocked"):
-            raise ValueError(f"现在不能升级：{status['blocked']}")
+            raise ValueError(f"现在不能升级：{no_paths(status['blocked'])}")
         if not available(status):
             raise ValueError("已经是最新，不用升级")
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock()))
@@ -315,23 +335,28 @@ class SelfUpgrade:
     # -- what the page reads ---------------------------------------------------------------------------------------------
 
     def view(self) -> dict:
-        """The ``settings`` item ``upgrade`` (data contract v39, docs/web.md 版本与更新)."""
+        """The ``settings`` item ``upgrade`` (data contract v39, docs/web.md 版本与更新), naming no local path (no_paths, log_name):
+        logs under the data home relative to it."""
         status, run = read(self.status_path), read(self.run_path)
         shown = clean_status(status)
+        shown["blocked"] = no_paths(shown["blocked"])
         running = self.running()
+        home = self.home or data_home()
         last = None
         if "code" in run:
             state, message = outcome(run)
-            last = {"state": state, "message": message, "at": run.get("finished_at") or 0, "release": run.get("to") or "",
-                    "log": run.get("log") or "", "tail": [str(line)[:300] for line in run.get("tail") or ()][-TAIL:]}
+            last = {"state": state, "message": no_paths(message), "at": run.get("finished_at") or 0,
+                    "release": run.get("to") or "", "log": log_name(run.get("log"), home),
+                    "tail": [no_paths(line)[:300] for line in run.get("tail") or ()][-TAIL:]}
         elif run.get("state") == RUNNING and running is None:
             last = {"state": FAILED, "message": "升级进程不见了，没有留下结果（结果不确定）：看日志", "at": run.get("started_at") or 0,
-                    "release": run.get("to") or "", "log": run.get("log") or "", "tail": []}
+                    "release": run.get("to") or "", "log": log_name(run.get("log"), home), "tail": []}
         return {**shown, "available": available(shown) and running is None,
-                "checked_at": status.get("checked_at") or 0, "checking": self.checking, "error": str(status.get("error") or ""),
+                "checked_at": status.get("checked_at") or 0, "checking": self.checking,
+                "error": no_paths(status.get("error") or ""),
                 "running": None if running is None else {"op_id": running.get("op_id") or "",
                                                           "started_at": running.get("started_at") or 0,
-                                                          "log": running.get("log") or ""},
+                                                          "log": log_name(running.get("log"), home)},
                 "last": last}
 
     def stamps(self) -> tuple:

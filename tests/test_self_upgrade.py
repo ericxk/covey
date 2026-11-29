@@ -175,6 +175,28 @@ class StartTests(Case):
         self.assertIn("平台发布在等审批", last["message"])
         self.assertEqual(last["tail"][-1], "[网页] 没更新上（Bridge 已经是新版，不用回滚）：平台发布在等审批")
 
+    def test_the_page_gets_no_local_path(self):
+        """T996: an installer's words name its checkout's path; the page (maybe hosted on another machine) gets the last part of a path,
+        a log under the data home relative to it."""
+        tree = "/absolute/data/worktrees/T1-abcd/covey-internal"
+        self.assertEqual(self_upgrade.no_paths(f"{tree} 不在有上游的分支上：在终端里运行 ./install channel master"),
+                         "covey-internal 不在有上游的分支上：在终端里运行 ./install channel master")
+        self.assertEqual(self_upgrade.no_paths("日志 /absolute/data/deploy-runs/20261129-120907，还有 ./install"),
+                         "日志 20261129-120907，还有 ./install")
+        upgrader_file(self.home)
+        up = self.up(run=answered({**STATUS, "blocked": f"{tree} 不在有上游的分支上"}))
+        up.check()
+        log = self.home / "deploy-runs" / "20261129-120907-page" / "upgrade.log"
+        self_upgrade.write(up.run_path, {"state": "failed", "code": 1, "finished_at": self.now, "log": str(log),
+                                         "tail": [f"停在这里：{tree} 拉不了新提交", f"    日志 {log.parent}"]})
+        shown = json.dumps(up.view(), ensure_ascii=False)
+        self.assertNotIn("/absolute", shown)
+        view = up.view()
+        self.assertEqual(view["blocked"], "covey-internal 不在有上游的分支上")
+        self.assertEqual(view["last"]["log"], "deploy-runs/20261129-120907-page/upgrade.log")
+        self.assertEqual(view["last"]["message"], "停在这里：covey-internal 拉不了新提交")
+        self.assertEqual(self_upgrade.log_name("/elsewhere/run-1/upgrade.log", self.home), "run-1")
+
     def test_what_each_end_says(self):
         self.assertEqual(self_upgrade.outcome({"code": 0, "tail": ["[网页] 更新好了（日志 x）：网页刷新一下就是新版"]})[0], "done")
         self.assertEqual(self_upgrade.outcome({"code": 3, "tail": []})[0], "failed")
@@ -204,6 +226,9 @@ class OpTests(Case):
         up.run_path.unlink()  # The fake upgrade "runs" as this process: a check during an upgrade keeps the last answer.
         latest = self.up(run=answered({**STATUS, "latest": STATUS["live"], "bridge": False, "web": {"kind": "app", "current": True}}))
         self.assertEqual(Ops.upgrade(self.ops(latest), self.state, "oc_chat", {}, {"action": "check"}), "已检查：已经是最新")
+        blocked = self.up(run=answered({**STATUS, "blocked": "/absolute/ext 有没提交的改动"}))
+        # T996: why is said once, by the item's blocked the page shows; the ack does not say it again.
+        self.assertEqual(Ops.upgrade(self.ops(blocked), self.state, "oc_chat", {}, {"action": "check"}), "已检查：现在不能更新")
 
 
 class UpgradePushTest(WebCase):

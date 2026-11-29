@@ -41,7 +41,7 @@ from pathlib import Path
 
 ROOT = Path(sys.argv[1])
 sys.path.insert(0, str(ROOT))
-from covey.core.paths import data_home, service_root  # noqa: E402
+from covey.core.paths import data_home, main_checkout, service_root  # noqa: E402
 from covey.service import lark_cli_upgrade, personal_extensions, web_upgrade  # noqa: E402
 from covey.service.manager import persistable  # noqa: E402
 
@@ -118,6 +118,11 @@ ap.add_argument("--allow-dropped-config", action="store_true",
 ap.add_argument("--repo", default=str(ROOT), help=argparse.SUPPRESS)  # The checkout to upgrade (tests); this one by default.
 args = ap.parse_args(sys.argv[2:])
 repo = Path(args.repo).resolve()
+home = main_checkout(repo)
+if home != repo and (home / "scripts" / "upgrade.sh").is_file() and args.repo == str(ROOT):
+    # A topic's worktree (git worktree add): upgrades follow the main checkout, which this hands over to (T996).
+    print(f"这是话题的 worktree：交给主检出 {home} 的 scripts/upgrade.sh 接着做", flush=True)
+    os.execv("/bin/bash", ["bash", str(home / "scripts" / "upgrade.sh"), *sys.argv[2:]])
 
 
 def git(*argv, timeout=120):
@@ -263,7 +268,7 @@ def write_upgrader():
         by = None
     if by not in (None, "", "covey"):
         return
-    script = str(repo / "scripts" / "upgrade.sh")
+    script = str(main_checkout(repo) / "scripts" / "upgrade.sh")  # Never a topic's worktree (T996).
     where = ["--state-dir", state]
     record = {"by": "covey", "status": [script, "--status", "--json", *where], "run": [script, *where]}
     try:

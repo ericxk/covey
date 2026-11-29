@@ -52,7 +52,7 @@ from pathlib import Path
 
 from covey.core import app_manifest, butler_settings, claude_retention, extensions, gateways, home, qr, switches, welcome
 from covey.core import env as cenv
-from covey.core.paths import REPO_ROOT, data_home
+from covey.core.paths import REPO_ROOT, data_home, main_checkout
 from covey.core.process import service_key
 from covey.core.state import read_json, write_json
 from covey.feishu import slash_commands
@@ -1320,7 +1320,8 @@ class Installer:
         found = read_json(path, None)
         if isinstance(found, dict) and found.get("by") not in (None, "", "covey"):
             return
-        script = str(REPO_ROOT / "scripts" / "upgrade.sh")
+        root = main_checkout(REPO_ROOT)  # A topic's worktree goes away: upgrades follow the main checkout (T996).
+        script = str((root if (root / "scripts" / "upgrade.sh").is_file() else REPO_ROOT) / "scripts" / "upgrade.sh")
         where = ["--state-dir", str(self.service_state())]
         try:
             write_json(path, {"by": "covey", "status": [script, "--status", "--json", *where], "run": [script, *where]})

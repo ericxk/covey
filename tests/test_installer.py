@@ -964,7 +964,7 @@ class UpgraderTest(InstallerCase):
     def test_a_checkout_writes_the_upgrader_for_its_service(self):
         ins = self.register()
         written = json.loads((self.data / "upgrade.json").read_text())
-        script = str(installer.REPO_ROOT / "scripts" / "upgrade.sh")
+        script = str(installer.main_checkout(installer.REPO_ROOT) / "scripts" / "upgrade.sh")  # This one run from a worktree.
         state = str(ins.service_state())
         self.assertEqual(written, {"by": "covey", "status": [script, "--status", "--json", "--state-dir", state],
                                    "run": [script, "--state-dir", state]})

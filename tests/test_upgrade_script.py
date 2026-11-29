@@ -18,6 +18,7 @@ from pathlib import Path
 from support import REPO, exec_tempdir
 from support import lark_cli_fake
 
+from covey.core import paths
 from covey.service.manager import runtime_environment
 
 UPGRADE = REPO / "scripts" / "upgrade.sh"
@@ -438,6 +439,23 @@ class StatusAndWebTests(UpgradeCase):
         code, out = self.upgrade()
         self.assertEqual(code, 0, out)
         self.assertEqual(json.loads((self.data / "upgrade.json").read_text())["by"], "covey-internal")
+
+    def test_a_worktree_s_upgrade_writes_the_main_checkout_s_upgrader(self):
+        """T996: a topic's worktree goes away with its topic; the page's upgrader never names it."""
+        main = self.checkout
+        tree = self.tmp / "worktrees" / "T1" / "covey"
+        git(main, "worktree", "add", "-q", "--detach", str(tree))
+        self.checkout = tree
+        try:
+            code, out = self.upgrade()
+        finally:
+            self.checkout = main
+        self.assertEqual(code, 0, out)
+        written = json.loads((self.data / "upgrade.json").read_text())
+        self.assertEqual(written["run"][0], str(main.resolve() / "scripts" / "upgrade.sh"))
+        self.assertEqual(paths.main_checkout(tree), main.resolve())
+        self.assertEqual(paths.main_checkout(main), main.resolve())
+        self.assertEqual(paths.main_checkout(self.tmp / "not-a-checkout"), (self.tmp / "not-a-checkout").resolve())
 
     def test_a_self_hosted_page_comes_along_and_a_failed_build_is_exit_4(self):
         target = self.selfhost()

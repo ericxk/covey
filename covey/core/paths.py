@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 from pathlib import Path
 import covey.core.env as cenv
@@ -51,6 +52,20 @@ def data_home(repo_root: Path | None = None) -> Path:
         return Path(override).expanduser().resolve()
     # Stay on the same storage volume as the tool checkout, outside its source.
     return root.with_name(root.name + "-data")
+
+
+def main_checkout(path) -> Path:
+    """The main checkout of the git checkout at ``path``: ``path`` itself, or for a linked worktree (``git worktree add``, a
+    topic's, gone with its topic and on a branch with no upstream) the checkout it was added from. What upgrades follow
+    (``<data home>/upgrade.json``); ``path`` when git cannot say."""
+    path = Path(path).resolve()
+    try:
+        done = subprocess.run(["git", "-C", str(path), "rev-parse", "--git-common-dir"], capture_output=True, text=True,
+                              timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return path
+    common = (path / done.stdout.strip()).resolve() if done.returncode == 0 and done.stdout.strip() else None
+    return common.parent if common is not None and common.name == ".git" else path
 
 
 def warn_legacy(path: Path, home: Path | None = None) -> None:

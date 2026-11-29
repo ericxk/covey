@@ -18,11 +18,12 @@ export function upgradeMark(d: UpgradeData | null | undefined): string {
   return d.available ? '有新版本' : '';
 }
 
-/** 页面顶上那一句 */
+/** 页面顶上那一句；被拦着时不说“已经是最新”（查不到上游，其实不知道），原因只在下面红字说一次 */
 export function upgradeHeadline(d: UpgradeData): string {
   if (d.running) return '正在更新';
   if (d.checking) return '正在检查更新…';
   if (!d.checked_at) return '还没检查过更新';
+  if (d.blocked) return '现在不能更新';
   if (!d.available) return '已经是最新';
   return d.count > 0 ? `有 ${d.count} 个更新` : '网页有新版本';
 }
@@ -33,11 +34,11 @@ export function versionLine(d: UpgradeData): string {
   return `现在 ${d.live}`;
 }
 
-/** 网页会不会跟着更新；没有网页工作台是空串 */
+/** 网页会不会跟着更新：只在有更新、在更新时说；没有网页工作台是空串 */
 export function webLine(d: UpgradeData): string {
   const w = d.web;
-  if (!w) return '';
-  if (w.manual) return '网页不是部署脚本建的，这次不会跟着更新：照你部署时的办法更新';
+  if (!w || (!d.available && !d.running)) return '';
+  if (w.manual) return '要另外更新（不是部署脚本建的）';
   if (w.current) return '网页已经是新版，这次不动它';
   if (w.kind === 'selfhost') return '网页跟着更新：在本机重新构建，要几分钟';
   if (w.kind === 'miaoda') return '网页跟着更新：重新发布到妙搭，要几分钟';
@@ -53,7 +54,7 @@ export function confirmWords(d: UpgradeData): string {
   return parts.length ? `${parts.join('；')}。` : '';
 }
 
-/** 「全部更新」能不能点；不能点时 why 是原因（灰字写在按钮旁） */
+/** 「全部更新」能不能点；不能点时 why 是原因（按钮的悬停提示，页面上不再写一遍） */
 export function runState(d: UpgradeData): { ok: boolean; why: string } {
   if (d.running) return { ok: false, why: '正在更新，等它做完' };
   if (d.checking) return { ok: false, why: '正在检查更新' };
@@ -61,6 +62,9 @@ export function runState(d: UpgradeData): { ok: boolean; why: string } {
   if (!d.available) return { ok: false, why: d.checked_at ? '已经是最新' : '先检查更新' };
   return { ok: true, why: '' };
 }
+
+/** 按钮回执那一行出不出：做完了不出（结果已经在顶上那一句、红字里），在发、在等、没办成才出 */
+export const receiptShown = (phase: string | null | undefined): boolean => !!phase && phase !== 'done';
 
 /** 「检查更新」能不能点：在查、在升级时不能 */
 export const canCheck = (d: UpgradeData): boolean => !d.running && !d.checking;

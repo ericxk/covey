@@ -11,6 +11,7 @@ import {
   confirmWords,
   lastLine,
   moreChanges,
+  receiptShown,
   runState,
   upgradeHeadline,
   versionLine,
@@ -19,7 +20,8 @@ import {
 import './upgrade.css';
 
 /* 设置页「更新」页签（数据约定 v39）：现网和最新的版本、更新内容、网页会不会跟着更新；「全部更新」把机器人和网页一起换成新版，
- * 「检查更新」叫 Covey 马上查一次。两颗按钮都发 upgrade 操作，按钮锁到回执（useOutboxOp），之后的进度看条目的 running、last。 */
+ * 「检查更新」叫 Covey 马上查一次。两颗按钮都发 upgrade 操作，按钮锁到回执（useOutboxOp），之后的进度看条目的 running、last。
+ * 一件事只说一遍（T996）：不能更新的原因只在红字里，按钮不能点的原因只在悬停提示里，办成了的回执不再写。 */
 
 const ChangeRow: React.FC<{ c: UpgradeChange }> = ({ c }) => (
   <li className="up-ch">
@@ -29,7 +31,7 @@ const ChangeRow: React.FC<{ c: UpgradeChange }> = ({ c }) => (
   </li>
 );
 
-const Tail: React.FC<{ lines: string[] }> = ({ lines }) => {
+const Tail: React.FC<{ lines: string[]; log: string }> = ({ lines, log }) => {
   const [open, setOpen] = useState<boolean>(false);
   if (!lines.length) return null;
   return (
@@ -37,7 +39,7 @@ const Tail: React.FC<{ lines: string[] }> = ({ lines }) => {
       <button type="button" className="st-link" aria-expanded={open} onClick={() => setOpen(!open)}>
         {open ? <ChevronDown /> : <ChevronRight />}升级输出最后 {lines.length} 行
       </button>
-      {open ? <pre className="up-pre">{lines.join('\n')}</pre> : null}
+      {open ? <pre className="up-pre">{[...lines, ...(log ? [`（日志：数据根下 ${log}）`] : [])].join('\n')}</pre> : null}
     </div>
   );
 };
@@ -70,7 +72,7 @@ const Buttons: React.FC<{ d: UpgradeData; run: OutboxOp; check: OutboxOp }> = ({
   }
   return (
     <div className="up-acts">
-      <button type="button" className="btn pri" disabled={busy || !go.ok} title="机器人和网页一起换成最新版本" onClick={() => setAsking(true)}>
+      <button type="button" className="btn pri" disabled={busy || !go.ok} title={go.ok ? '机器人和网页一起换成最新版本' : go.why} onClick={() => setAsking(true)}>
         全部更新
       </button>
       <button
@@ -82,7 +84,6 @@ const Buttons: React.FC<{ d: UpgradeData; run: OutboxOp; check: OutboxOp }> = ({
       >
         检查更新
       </button>
-      {!go.ok && go.why && !busy ? <span className="st-faint">{go.why}</span> : null}
     </div>
   );
 };
@@ -98,7 +99,7 @@ export const UpgradePanel: React.FC = () => {
   const last = lastLine(d, now);
   const checked: string = checkedLine(d, now);
   const more: number = moreChanges(d);
-  const said: string = run.line || check.line;
+  const said: string = receiptShown(run.phase) ? run.line : receiptShown(check.phase) ? check.line : '';
   const saidBad: boolean = run.phase === 'failed' || run.phase === 'unsent' || check.phase === 'failed' || check.phase === 'unsent';
   return (
     <>
@@ -114,14 +115,13 @@ export const UpgradePanel: React.FC = () => {
           <Buttons d={d} run={run} check={check} />
           {said ? <div className={`st-rc${saidBad ? ' bad' : ''}`} role={saidBad ? 'alert' : 'status'}>{said}</div> : null}
           {d.error ? <div className="st-rc bad">上次检查没成功：{d.error}</div> : null}
-          {d.blocked ? <div className="st-rc bad">现在不能更新：{d.blocked}</div> : null}
+          {d.blocked ? <div className="st-rc bad">{d.blocked}</div> : null}
         </div>
         {d.running ? (
           <div className="st-r up-run">
             <div className="st-l">更新中</div>
             <div className="up-v">
-              <span className="st-usev">{d.running.started_at ? `${clock(d.running.started_at)} 开始` : '已开始'}；机器人重启的几秒里网页连不上 Covey，是正常的</span>
-              {d.running.log ? <span className="st-faint up-path">日志 {d.running.log}</span> : null}
+              <span className="st-usev">{d.running.started_at ? `${clock(d.running.started_at)} 开始` : '已开始'}，机器人重启时网页会断开几秒</span>
             </div>
           </div>
         ) : null}
@@ -136,8 +136,7 @@ export const UpgradePanel: React.FC = () => {
             <div className="st-l">上次更新</div>
             <div className="up-v">
               <span className={last.bad ? 'up-bad' : 'st-usev'}>{last.text}</span>
-              {d.last?.log ? <span className="st-faint up-path">日志 {d.last.log}</span> : null}
-              <Tail lines={d.last?.tail ?? []} />
+              <Tail lines={d.last?.tail ?? []} log={d.last?.log ?? ''} />
             </div>
           </div>
         ) : null}
@@ -151,7 +150,6 @@ export const UpgradePanel: React.FC = () => {
           {more ? <p className="st-note">还有 {more} 个更早的提交没列出</p> : null}
         </>
       ) : null}
-      <p className="st-note">「全部更新」拉 Covey 和扩展的新代码，先预检，过了再换机器人，最后把网页换成同一版。在跑的任务由新进程接管，不会中断。</p>
     </>
   );
 };

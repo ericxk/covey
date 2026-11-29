@@ -862,9 +862,9 @@ class Ops:
             return upgrader.start(row.get("op_id") or "")
         status = upgrader.check()
         if status.get("error"):
-            raise ValueError(f"没查成：{status['error']}")
+            raise ValueError(f"没查成：{self_upgrade.no_paths(status['error'])}")
         if status.get("blocked"):
-            return f"已检查：现在不能升级（{status['blocked']}）"
+            return "已检查：现在不能更新"  # Why is on the page once, in the item's blocked.
         count = status.get("count") or 0
         if self_upgrade.available(status):
             return f"已检查：有 {count} 个更新" if count else "已检查：网页要更新到和 Bridge 同一版"

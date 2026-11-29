@@ -8,7 +8,6 @@
 .cv .up-confirm{display:flex;flex-direction:column;gap:8px}
 .cv .up-cq{font-size:13px;line-height:1.55;color:var(--t2)}
 .cv .up-v{display:flex;flex-direction:column;gap:4px;min-width:0;padding-top:5px}
-.cv .up-path{overflow-wrap:anywhere}
 .cv .up-bad{font-size:12.5px;line-height:1.5;color:var(--fail)}
 .cv .up-tail .st-link svg{width:14px;height:14px}
 .cv .up-pre{margin:6px 0 0;padding:8px 10px;border-radius:8px;background:var(--s2,rgba(127,127,127,.08));font-size:11.5px;line-height:1.5;color:var(--t2);white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
