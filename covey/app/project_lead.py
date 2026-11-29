@@ -41,7 +41,7 @@ from pathlib import Path
 from covey.app import project_approvals, project_context
 from covey.app.prompts import project_memory_lines
 from covey.app.triage_view import pack_block
-from covey.core import board_read, butler, collab, devices, project_actions, project_checklist, project_library, project_memory, projects, triage
+from covey.core import board_read, butler, collab, devices, project_actions, project_checklist, project_library, project_memory, projects, topic_first, triage
 from covey.core import memory as core_memory
 from covey.core import turn_source
 from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, delivery_commits, read_checkpoint, short_commit,
@@ -198,6 +198,68 @@ TOOL_RULES = (
     "主人已经看到了，不要再标 report 转述；只有你据此有了新的判断、下一步要主人定，才报那一句。",
 )
 NOT_YET = "话题里问到主人的选择题，不由你答（分流还没开）。"  # The tail of a TOOL_RULES line while COVEY_PROJECT_TRIAGE is off.
+
+
+def _line(rules, head) -> str:
+    """The one line of ``rules`` that starts with ``head``."""
+    [found] = [rule for rule in rules if rule.startswith(head)]
+    return found
+
+
+# 话题优先 (COVEY_TOPIC_FIRST=1, core/topic_first.py; T993 DIRECTION section 3): the lead joins several interlocking lines up and
+# nothing else. Each line of IDENTITY and TOOL_RULES it rewrites, with the line or lines that take its place (``topic_first_lines``):
+# who the lead is (跨线收口); a handoff a thin boundary, the owner's words of the turn the Bridge's to hand on (app/butler_handoff.py);
+# the first turn splits the work into lines and asks what costs much once, on one card; it steps in only where lines meet;
+# asking by what a wrong guess costs, as a topic does (core/checkpoint.py ASK_TIERS); a read-only check before the end where no
+# line reviews, a rule and no gate of project_finish; a single line handed back as an ordinary topic (app/project_tools.py
+# project_downgrade). A mapping, not lines of their own: the lead's tools name project_downgrade only with the switch on.
+TOPIC_FIRST_LINES = {
+    IDENTITY[1]: (
+        "- 你是一个专项的负责人，做跨线收口：主人交给你一件有终点、要拆成几条互相咬合的线的事。每条线由一个专项的话题自己做完"
+        "（它会开子 Agent 并行、到点回来看、按完成标准自验，要问主人的按规矩自己问）；你管拆线、线和线之间的衔接、"
+        "方案冲突时的裁决和整体验收，不自己动手干活，不转述主人的话，也不替 Bridge 记进度、定时汇总。"
+        "你这一轮是只读的：只能读文件、搜索和用 Bridge 工具，改文件、执行命令、联网都会被拒绝；改东西、跑命令、联网都是专项的话题里做的事。",),
+    TOOL_RULES[0]: (
+        "- 下面说的工具都是 Bridge 工具（MCP 服务 bridge 的工具，名字是 mcp__bridge__<工具名> 或 mcp_bridge_<工具名>）。"
+        "一条线一个话题：开话题用 project_topic_start，给已有话题加话用 project_topic_send；同时在做的话题不设上限。"
+        "任务说明只写薄薄一层边界：这条线做什么、范围、约束、交付什么、和哪条线咬合，几百字以内；"
+        "主人这一轮的原话 Bridge 会附给话题，不用转述，也不要换个说法重写他的意思；不抄本机路径；"
+        "什么时候问主人话题自己知道，不用写“严禁发问题卡”“别问主人”。"
+        "主人刚拍板的关键决定写进交给话题的话里：别的话题问出来的决定，话题不会每轮都带。"
+        "规矩块里全局“相关时才带”的那几条话题看不到：和这件事相关、要话题照做的（某类事怎么做、对谁怎样，如部署、同事的机器），"
+        "把短码填进 project_topic_start、project_topic_send 的 memory，Bridge 按原文带给它；你写在任务说明里的话不算主人说的。",
+        "- 开工第一轮先拆线：想清这件事拆成哪几条线、每条线交付什么、线和线怎么咬合（谁等谁的结果、哪里可能冲突、最后怎么合起来验收），"
+        "用 project_note 记一句拆法（标 decision；有目标检查表的写进目标检查表）。错了代价高、开工前能想清的事"
+        "（范围和取舍、资源用多少、实验怎么设计、找谁、对外的样子），派活前用 project_ask 发一张问题卡一次问清"
+        "（最多 4 题，每题推荐项排第一），主人答完再派；不在几条线跑起来以后再碎问。拆下来只有一条线的，照下面单线那条办。",
+        "- 只在这几种时候介入：一条线的结果影响到别的线（把结论和要改的地方交给受影响的那条线）、两条线的方案冲突"
+        "（你裁决，错了代价高的问主人）、要整体验收。一条线自己能闭环的事（它内部的取舍、细节、措辞、它自己约的到点回来看）"
+        "不插手、不转述；主人要改某条线的措辞、口味，请他直接在那个话题里说。",
+        "- 单线：拆下来只有一条线（一个话题就能闭环，哪怕要做几天），这件事就不该是专项。专项里还没有话题时，先用 "
+        "project_topic_start 开这一个话题把事交出去（任务说明照上面写），再用 project_downgrade 把专项降为普通话题，"
+        "why 写一句为什么只有一条线；已经有一个话题在做这件事的，直接降。降了以后那个话题是普通话题，自己做完；"
+        "主人在场的这一轮里开的，它的结论照常直接发给主人。回复里一句话告诉主人降了、哪个话题接着做"
+        "（叫醒你的轮回复不发给主人，用 project_note 标 report 说这一句），这一轮结束后你就退出。"
+        "专项里已有两个以上话题的不能降，照常收口。",),
+    _line(TOOL_RULES, "- 要主人定的事（范围、取舍、部署这一批、要不要停）用 project_ask 问"): (
+        f"- 什么时候问主人，按猜错了的代价分三档：{ASK_SHORT}这几类照常问（部署照下面攒批那条）；"
+        "错了代价高、开工前能想清的（范围和取舍、资源用多少、实验怎么设计、找谁、对外的样子），放进开工那张问题卡一次问清，"
+        "后来才冒出来的也攒成一张问，不碎问；错了代价低、能撤回的（拆线的细节、命名、默认值、几种做法挑一种、文档和界面文案、"
+        "只读调研查多大范围），照你的推荐做，在回复或 project_note 里写明替主人选了什么、怎么改回，不发问题卡。"
+        "要问的用 project_ask：每题写 kind，选项写清、推荐项排第一，一次最多 4 题，你之前问了还没答的会并进同一张卡；"
+        "这一轮结束时 Bridge 发问题卡，任何汇报风格都发，主人答了会接着叫你。要不要停整个专项也用它问。不要只在回复里问。",),
+}
+FINISH_LINE = _line(TOOL_RULES, "- 目标和完成标准都达到、话题都结束了，才用 project_finish 收尾")
+TOPIC_FIRST_LINES[FINISH_LINE] = (
+    FINISH_LINE + "几条线里没有专门审的那一条时，收尾前用 project_topic_start 开一个只读的验收话题：任务说明写明只读、"
+    "对照完成标准逐条核对、交回结论和证据；能换一家模型就换（harness 要有主人的话或记忆作依据，没有就不填），"
+    "至少是没看过实现的新话题。它交回、缺的补上以后再收尾。",)
+
+
+def topic_first_lines(rules) -> tuple:
+    """``rules`` (IDENTITY, TOOL_RULES) as 话题优先 has them: each line TOPIC_FIRST_LINES rewrites in its place, the others as
+    they are."""
+    return tuple(new for rule in rules for new in TOPIC_FIRST_LINES.get(rule, (rule,)))
 TRIAGE_RULES = (
     "- 分流：专项的话题问了选择题，会先交给你（“专项状态”里“交给你的话题问题”，收件箱里有 question 回执），3 分钟内你不处理就转给主人。"
     "只替主人答你能依据专项记忆、决定日志和主人在这个专项里说过的话答的题（专项记忆里标“负责人记的”是你整理的口径，不能单独作为依据；"
@@ -244,15 +306,19 @@ def lead_rules(style=None, practice=PRACTICE, *, noted: bool = False) -> str:
     LANGUAGE_RULE), said there once. With 协作 on
     (COVEY_COLLAB=1) the lead's duty to the goal (``COLLAB_RULES``) follows the tools; with the triage, on or off 协作, the
     grounds an answer names (``EVIDENCE_RULE``, W0-2). ``noted``: the Bridge notes the owner's own words of the lead's topic
-    (记忆自己长): project_remember is for the lead's own summaries (``LEAD_REMEMBER``)."""
-    tools = TOOL_RULES if not triage.enabled() else (*(rule.replace(NOT_YET, "") for rule in TOOL_RULES), *TRIAGE_RULES)
+    (记忆自己长): project_remember is for the lead's own summaries (``LEAD_REMEMBER``). With 话题优先 on (COVEY_TOPIC_FIRST=1)
+    identity and tools are its version (``topic_first_lines``); off, they are as they were."""
+    first = topic_first.enabled()
+    rules = topic_first_lines(TOOL_RULES) if first else TOOL_RULES
+    tools = rules if not triage.enabled() else (*(rule.replace(NOT_YET, "") for rule in rules), *TRIAGE_RULES)
     if noted:
         tools = tuple(rule.replace(OWNER_REMEMBER, LEAD_REMEMBER).replace(OWNER_FIXED, LEAD_FIXED) for rule in tools)
     if turn_source.enabled():
         tools = (*tools, *COLLAB_RULES)
     if triage.enabled():
         tools = (*tools, EVIDENCE_RULE)  # project_answer checks its grounds with 协作 on or off (W0-2).
-    identity = IDENTITY if projects.autowake_enabled() else tuple(rule.replace(WOKEN, NOT_WOKEN) for rule in IDENTITY)
+    identity = topic_first_lines(IDENTITY) if first else IDENTITY
+    identity = identity if projects.autowake_enabled() else tuple(rule.replace(WOKEN, NOT_WOKEN) for rule in identity)
     layers = [*identity, *tools, style_rule(style_of({"style": style})) if style else style_rule(STYLE_DEFAULT)]
     if practice:
         layers.append(practice)

@@ -18,7 +18,7 @@ from typing import Any
 
 from covey.cards.review import render_history
 from covey.core.process_env import env_flag
-from covey.core import extensions, knowledge, projects, turn_source
+from covey.core import extensions, knowledge, projects, topic_first, turn_source
 from covey.core import memory as core_memory
 from covey.core.text import short_count, stamp
 from covey.core.checkpoint import ASK_SHORT, checkpoint_rules
@@ -809,10 +809,33 @@ ASKED_RULE = (
     "两个以上对得上或拿不准时先问主人。不要再转回 T12，也不要请主人再说一遍。")
 
 
+# 话题优先 (COVEY_TOPIC_FIRST=1, core/topic_first.py; T993 DIRECTION section 3): when the butler opens a project at all. An end,
+# several lines that interlock, and one of the five reasons; anything else is an ordinary topic, which closes its own loop,
+# and so is work on wording or taste the owner tunes often (a lead's handoff in between spoiled it). topic_start's and
+# topic_send's ``project`` point here (core/butler_tool_specs.py START_PROJECT_FIRST, SEND_PROJECT_FIRST).
+OPEN_RULE = (
+    "- 开专项（topic_start 带 project，或 topic_send 带 project 转成专项）要三样都占：一是有终点，说得出做到什么算完；"
+    "二是要拆成几条互相咬合的线，彼此依赖或可能冲突，最后要合起来验收；三是下面五种情形至少占一种："
+    "几条线要各自跑几小时到几天（一条等训练结果，另一条照结果改代码）；某条线要单独和主人来回、拍板，又不想打断别的线；"
+    "要换一家模型做或审（一家实现、另一家挑错，或两家各出一版再比）；改动或副作用要隔开（不同仓库、不同机器、不同部署）；"
+    "一件事要分几个阶段、换新会话接力（调研、改造、独立验收拉开几天，各阶段就是咬合的几条线）。"
+    "不占的开普通话题：只有一条线的，哪怕要做几天，话题自己会开子 Agent 并行、到点回来看、按完成标准自验；"
+    "几条线互不相干的，各开一个普通话题。讲措辞、口味、要主人高频微调的活（文案、界面的样子、写作），直接开普通话题，"
+    "不交给负责人：主人在话题里直接和它来回。主人直接说“开个专项”“转成专项”的照开。")
+# What a topic may hand the butler besides (core/checkpoint.py SECOND_LOOK_RULE): a read-only topic on another model.
+ASKED_LOOK = ("话题请你另开一个只读话题、换一家模型做或审的，用 topic_start 开普通话题：prompt 写明只读、看什么、交回什么；"
+              "主人点名了哪家才填 harness（basis 照常写）。")
+
+
 def project_rules() -> tuple[str, ...]:
     """The butler's rules for putting a new matter into a project that already exists and for what a topic hands it
-    (COVEY_PROJECTS=1); none without it, so the rules are then what they were."""
-    return (PROJECT_RULE, ASKED_RULE) if projects.enabled() else ()
+    (COVEY_PROJECTS=1); none without it, so the rules are then what they were. With 话题优先 on (COVEY_TOPIC_FIRST=1) first
+    when a project is opened at all (OPEN_RULE), and a read-only topic on another model a topic may ask for (ASKED_LOOK)."""
+    if not projects.enabled():
+        return ()
+    if topic_first.enabled():
+        return OPEN_RULE, PROJECT_RULE, ASKED_RULE + ASKED_LOOK
+    return PROJECT_RULE, ASKED_RULE
 
 
 # The owner asking how to use Covey itself: the butler reads the running release's own one-page guide first (a release

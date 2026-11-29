@@ -44,6 +44,9 @@ app/butler_env.py describes them; app/butler_tools.py puts them with the butler'
   and the optional ``action`` and ``item`` of ``project_topic_start`` and ``project_topic_send``, which hang the topic on them
   (``place_of`` looks at the ids before anything is done, ``hang`` writes them once the topic is a member).
 
+- ``project_downgrade`` (话题优先, COVEY_TOPIC_FIRST=1, listed only then): the lead found one line only, and the project of at most
+  one topic becomes an ordinary topic as the owner's 不要专项 makes it one (app/project_clicks.py downgrade), the calling turn spared.
+
 A tool that hands out, stops, answers or asks (``acted``) notes what the lead's turn did ({job, whats, at}): a wake-up turn's
 report line names it under the styles that tell each step (app/project_loop.py report_out); the reply itself is the owner's
 only when he was there (WAVE12 C4, C5).
@@ -66,6 +69,7 @@ from covey.app import butler_topics, project_approvals, project_lead, triage as 
 from covey.app.butler_handoff import choice_error
 from covey.app.butler_env import reply
 from covey.core import ask_kinds, butler, memory, memory_gate, memstore, project_actions, project_memory, projects, quota_hold, triage
+from covey.core import topic_first
 from covey.core import turn_source
 from covey.core import project_checklist as checklist
 from covey.core import project_proposals as proposals
@@ -1106,3 +1110,58 @@ TOOLS = {"project_topic_start": project_topic_start, "project_topic_send": proje
          "project_memory_revise": project_memory_revise, "project_style": project_style,
          "project_finish": project_finish, "project_answer": project_answer, "project_escalate": project_escalate,
          "project_checklist": project_checklist}
+
+
+# 话题优先 (COVEY_TOPIC_FIRST=1, core/topic_first.py): a lead that finds one line only hands its project back as an ordinary topic.
+DOWNGRADE_MAX = 1  # Topics a project may have (its threads and the one it grew from) when its lead downgrades it.
+DOWNGRADE_WHY = 200
+DOWNGRADE_OFF = "话题优先没有开（COVEY_TOPIC_FIRST）：负责人不能自己把专项降为普通话题；要降，请主人在专项卡上点「不要专项」。"
+DOWNGRADE_NO_CARD = "专项卡还没发出来，Bridge 找不到这个专项的负责人话题，没有降：先照常推进，或请主人在专项卡上点「不要专项」。"
+
+
+def project_downgrade(env, request):
+    """话题优先 (COVEY_TOPIC_FIRST=1, core/butler_tool_specs.py DOWNGRADE_TOOL): the lead found the work one line, so its project
+    becomes an ordinary topic again the way the owner's 不要专项 on its card makes it one (app/project_clicks.py ``downgrade``):
+    cancelled with the reason ``downgraded``, its topic an ordinary one, the card one line, the card's message back to that
+    topic, and the lead's other queued or running tasks stopped, never the turn that calls it, which ends as it would. Only a
+    project of at most DOWNGRADE_MAX topics (its threads and the one it grew from); one of more is refused, its topics named.
+    A topic the lead handed on in a turn the owner was in relays its conclusions as an ordinary topic's (app/relay_targets.py
+    ``relay_target``: the same chain up to his message as ``awaited_target`` took). ``why`` is kept on the record
+    (``downgrade_why``)."""
+    from covey.app import lead_harness, project_clicks
+
+    if not topic_first.enabled():
+        return reply(False, DOWNGRADE_OFF)
+    pid, record = lead(env, request)
+    if record.get("state") not in (projects.ACTIVE, projects.PAUSED):
+        raise ValueError(ended_words(record, "降为普通话题"))
+    why = text_of(request.args, "why", limit=DOWNGRADE_WHY)
+    state = Path(env.state_dir)
+    origin = record.get("origin") if isinstance(record.get("origin"), dict) else {}
+    topics = [topic for topic in dict.fromkeys([origin.get("topic_id"), *(record.get("threads") or ())])
+              if isinstance(topic, str) and topic]
+    labels = [topic_label(state, topic) or topic[:8] for topic in topics]
+    if len(topics) > DOWNGRADE_MAX:
+        return reply(False, f"专项里有 {len(topics)} 个话题（{'、'.join(labels)}），不是只有一条线，不能降为普通话题："
+                     "照常收口。", topics=labels)
+    found = lead_harness.target(env.topics, state, record.get("lead_topic_id"), str(record.get("chat_id") or ""), pid)
+    if found is None:
+        return reply(False, DOWNGRADE_NO_CARD)
+    app, ctx = found[0], found[1]
+    said = project_clicks.downgrade(app.controls, ctx, record, spare=request.job_key)
+    now = projects.read_record(state, pid) or {}
+    if now.get("state") != projects.CANCELLED or now.get("state_reason") != projects.DOWNGRADED:
+        return reply(False, said)
+    projects.update(state, pid, lambda data: data.update(downgrade_why=why, downgrade_job=request.job_key))
+    log = getattr(getattr(env, "runtime", None), "log", None)
+    if log is not None:
+        log(f"project downgraded by its lead project={pid[:8]} topics={len(topics)} job={request.job_key[-12:]}")
+    if labels:
+        nxt = (f"{labels[0]} 现在是普通话题，自己做完；你在主人在场的一轮里开它、给它加话的，它的结论照常直接发给主人。"
+               f"回复里一句话告诉主人降了、{labels[0]} 接着做（叫醒你的轮用 project_note 标 report 说），然后结束这一轮。")
+    else:
+        nxt = "它没有话题，这件事还没交给任何话题：回复里告诉主人，请他对管家说一句由管家开普通话题，然后结束这一轮。"
+    return reply(True, "专项已降为普通话题，专项卡缩成一行，之后不会再叫醒你。" + nxt, topics=labels, said=said)
+
+
+TOOLS["project_downgrade"] = project_downgrade

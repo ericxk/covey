@@ -99,6 +99,41 @@ PLAN_RULE = (
     "推荐的做法写全（做什么、怎么做、为什么、代价和风险、备选为什么不选），缺的信息按最合理的假设写并标明是假设；"
     "长的写成文档登记进 artifacts，回复里写要点。待定项列在方案后面，每项写你的推荐和不选它的代价，主人看完会在话题里接着说；"
     "待定项里有照常要问的那几类，才写进 questions。")
+# 话题优先 (COVEY_TOPIC_FIRST=1, core/topic_first.py; T993 DIRECTION sections 3 and 4): a topic's turn closes its own loop.
+# Asking goes by what a wrong guess would cost (ASK_TIERS, in ASK_RULE's place, the owner's choice of 11-29 for the low tier):
+# the five kinds as before; what costs much and can be thought out before the work starts, asked once on one question card
+# before it; the rest done as recommended and said in the conclusion. A plan's open points of the first two tiers are that
+# card (PLAN_TIERS). Independent read-only work goes to the Harness's own subagents, whatever the Harness calls them
+# (PARALLEL_RULE: Claude Code's hooks keep its subagents off the Bridge's tools, Codex's and Antigravity's only these words);
+# a second model's look goes through 协作 or the butler (SECOND_LOOK_RULE), the 独立复核 button stays retired.
+ASK_TIERS = (
+    "- 什么时候问主人（问题卡、AskUserQuestion、request_user_input 都算），按猜错了的代价分三档。"
+    f"一档：{ASK_KINDS}照常问，主人这一轮明说要他自己定的也问。" + ASK_GRANT +
+    "二档：错了代价高、但开工前就能想清的（资源用多少，如几台机器、几个副本；实验的参数和设计；要花一天以上才看得出对错的"
+    "路线选择；找谁；对外的样子，如给谁看、写成什么样），动手之前一次问清：合成一张问题卡（最多 4 题，每题推荐项排第一），"
+    "主人答完再动手；不在做到一半时碎问，也不先做了再报。不等答案也能做的只读准备（查资料、读代码、核对现状）可以先做。"
+    "三档：错了代价低、能撤回的不问（实现细节、命名、默认值、先后顺序、几种做法挑一种、文档和界面文案、只读调研查多大范围、"
+    "需求有几种理解时挑最可能的一种），按推荐直接做，结论里写明替主人选了什么、要改回怎么做"
+    "（有开关、配置项、要 revert 的提交号就写那个）。这一轮没替主人做过这类取舍（纯解读、问答、调研）就不写，"
+    "结尾也不追加“要不要再做 X”。"
+    "能自己查清的事先查，不问。做到一半才冒出来、要问的：不等答案也能做的先做完，再把要问的合成一次问，不在半路停下来等。")
+PLAN_TIERS = (
+    "- 主人要的是方案、设计或提案（“出个方案”“怎么做好”“先讨论一下”）时，这一轮先交完整方案，不先发问题卡问细节："
+    "推荐的做法写全（做什么、怎么做、为什么、代价和风险、备选为什么不选），缺的信息按最合理的假设写并标明是假设；"
+    "长的写成文档登记进 artifacts，回复里写要点。待定项列在方案后面，每项写你的推荐和不选它的代价；"
+    "其中一档、二档的（照常要问的，和开工前要主人定的）写进 questions，就是开工前的那张问题卡（最多 4 题，推荐项排第一），"
+    "主人答完就能照方案开工；三档的照推荐写进方案，主人看完会在话题里接着说。")
+PARALLEL_RULE = (
+    "- 一轮里能并行的就并行：互不依赖的只读活（调研、对比几种做法、核查、读日志、跑只读的测试）交给你这个 Harness 自带的"
+    "子 Agent 同时做（没有子 Agent 的就自己依次做），交代时写明只读、查什么、交回什么；"
+    "改文件、提交、部署，以及对外发送和要主人拍板的事，只由你自己做，子 Agent 不做，也不问主人。"
+    "结束这一轮前等子 Agent 都交回、汇总进结论，不把还在跑的留到下一轮。"
+    "要跑几分钟以上的（训练、长测试、等部署或外部任务）不交给子 Agent 守着，照上面约束里等外面的事的那一条办："
+    "能到点回来看的就约到点回来看。")
+SECOND_LOOK_RULE = (
+    "- 要另一家模型来做或审（换一家看实现、两家各出一版再比）时：这一轮带着“请别的话题帮忙”那条的，用检查点 collab_ask "
+    "问一个跑在别家模型上的话题，它在自己会话的只读分叉里答；带着“要管家办的事”那条的，在检查点写 ask_butler，"
+    "请管家另开一个只读话题，写明用哪家模型、看什么、交回什么。两条都没带时，在结论里写明建议换哪家看、看什么。")
 # A checkpoint question's optional ``kind`` (core/ask_kinds.py QUESTION_KINDS, WAVE12 C3): the five in the order ASK_SHORT
 # names them, the owner's own ask, a turn that is stuck, anything else. Left out, the question's words say it; words of the five
 # make it that kind whatever it declares (ask_kinds.question_kind: raised, never lowered).
@@ -168,11 +203,18 @@ IMAGES_RULE = (
     "这只在本轮还在执行时生效：等用户扫码或确认时让本轮保持运行。")
 
 
-def checkpoint_rules(*, steps=True, delivery=True, images=True) -> str:
+# CHECKPOINT_RULES as a topic's turn has them with 话题优先 on: PARALLEL_RULE and SECOND_LOOK_RULE before the three tiers, in
+# ASK_RULE's place, and PLAN_TIERS in PLAN_RULE's; the rest word for word.
+TOPIC_FIRST_RULES = CHECKPOINT_RULES.replace(ASK_RULE, "\n".join((PARALLEL_RULE, SECOND_LOOK_RULE, ASK_TIERS))).replace(
+    PLAN_RULE, PLAN_TIERS)
+assert ASK_TIERS in TOPIC_FIRST_RULES and PLAN_TIERS in TOPIC_FIRST_RULES and ASK_RULE not in TOPIC_FIRST_RULES
+
+
+def checkpoint_rules(*, steps=True, delivery=True, images=True, topic_first=False) -> str:
     """CHECKPOINT_RULES and, as asked, the parts only some turns use (STEPS_RULE, DELIVERY_RULE with ACCEPTANCE_RULE,
     IMAGES_RULE), in that order: the checkpoint contract a turn's rules carry. All of it by default, as a topic's turn
-    has it."""
-    return "\n".join((CHECKPOINT_RULES, *((STEPS_RULE,) if steps else ()),
+    has it. ``topic_first``: a topic's turn with 话题优先 on (TOPIC_FIRST_RULES in CHECKPOINT_RULES' place)."""
+    return "\n".join((TOPIC_FIRST_RULES if topic_first else CHECKPOINT_RULES, *((STEPS_RULE,) if steps else ()),
                       *((DELIVERY_PART,) if delivery else ()), *((IMAGES_RULE,) if images else ())))
 
 

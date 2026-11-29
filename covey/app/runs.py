@@ -30,7 +30,7 @@ from covey.app.recovery_cards import paint_answered
 from covey.app.switch_handoff import capped
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import encoded_size, fit_images, native_image_attachments
-from covey.core import criteria, devices, gateways, quota_hold, turn_source, turn_words
+from covey.core import criteria, devices, gateways, quota_hold, topic_first, turn_source, turn_words
 from covey.core.checkpoint import (TOPIC_GIST_RULE, audit_recovery, checkpoint_note, checkpoint_rules, gist_note, images_note,
                                             needs_owner, normalize_questions, question_summary, read_checkpoint,
                                             release_user_wait)
@@ -240,7 +240,9 @@ class Runs:
         uses for a ``slim`` one; all of it at the head of a topic's new session, which may run long, change code or
         show an image. A topic's ``resumed`` turn has all of it but the image rule, which its message carries when the
         owner's words are about an image (``_images_note``): the same text every turn, so the rules' version holds
-        (app/rules_sent.py; it used to follow what the topic's earlier turns did)."""
+        (app/rules_sent.py; it used to follow what the topic's earlier turns did). A topic's, with 话题优先 on
+        (core/topic_first.py), is its version of the contract (core/checkpoint.py TOPIC_FIRST_RULES), at the system level
+        and in a resumed turn's message alike."""
         if ctx.options.get(TOOL_LIMIT) == CONSULT:
             return collab_channel.RULES  # A 协作 ask: no checkpoint at all (app/tool_limits.py CONSULT).
         if self.lead_turn(ctx, job):
@@ -248,8 +250,8 @@ class Runs:
         if self.slim(ctx, job):
             return checkpoint_rules(steps=False, delivery=False, images=False)
         if not resumed or job is None:
-            return checkpoint_rules()
-        return checkpoint_rules(images=False)
+            return checkpoint_rules(topic_first=topic_first.enabled())
+        return checkpoint_rules(images=False, topic_first=topic_first.enabled())
 
     def principles(self, ctx: BridgeContext, job: ReplyJob | None) -> str:
         """The owner's principles block for ``job``'s turn (core/principles.py): ctx's workspace's always (the

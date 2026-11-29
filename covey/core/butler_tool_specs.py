@@ -8,7 +8,7 @@ Every handler answers {"ok": bool, "text": what the model reads, "data": {...}};
 """
 from __future__ import annotations
 
-from covey.core import ask_kinds
+from covey.core import ask_kinds, topic_first
 from covey.core import env as cenv
 from covey.core.checkpoint import ASK_SHORT
 from covey.core.process_env import env_flag
@@ -501,7 +501,18 @@ EVIDENCE = {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "st
                            "只有主人说的、仍有效的才算依据；负责人记的、作废、做完、被替代或只限当次的会被拒绝，"
                            "被拒了就用 project_escalate 转给主人。"}
 EVIDENCE_NOTE = "要写 evidence：Bridge 核对每条依据，没有主人说的、仍有效的依据就拒绝，回答记着依据，主人核对得到。"
-PROJECT_NAMES = tuple(tool["name"] for tool in PROJECT_TOOLS + TRIAGE_TOOLS + CHECKLIST_TOOLS)
+# 话题优先 (COVEY_TOPIC_FIRST=1 in the server's environment, core/butler.py mcp_config hands it on; ``lead_tools``): a lead that
+# finds one line only hands the project back as an ordinary topic, as the owner's 不要专项 on its card does
+# (app/project_tools.py project_downgrade, app/project_clicks.py downgrade). Listed only then.
+DOWNGRADE_TOOL = {
+    "name": "project_downgrade",
+    "description": "拆下来只有一条线、一个话题就能做完时，把这个专项降为普通话题（和主人在专项卡上点「不要专项」一样）："
+                   "专项取消，它的话题变回普通话题、自己做完，你这一轮结束后就退出。专项里有两个以上话题时会拒绝。"
+                   "why 写一句为什么只有一条线。",
+    "input_schema": {"type": "object", "required": ["why"], "properties": {
+        "why": {"type": "string", "description": "一句话：为什么只有一条线（最多 200 字）"}}}}
+TOPIC_FIRST_TOOLS = (DOWNGRADE_TOOL,)
+PROJECT_NAMES = tuple(tool["name"] for tool in PROJECT_TOOLS + TRIAGE_TOOLS + CHECKLIST_TOOLS + TOPIC_FIRST_TOOLS)
 # How a project's lead asks the owner (WAVE12 C4, W1-A), as a backend's own words for a lead's turn say it
 # (backends/codex/appserver.py ASK_LEAD, an extension's notes; W2-A).
 LEAD_ASK_TOOL = "project_ask"
@@ -552,18 +563,27 @@ LEAD_SHARED = LEAD_READ + ("topics_switch", "memory_search")
 # topic_start and topic_send take ``project``, and projects_list and project_send are listed after the others (app/butler_projects.py).
 # With the switch off the list is exactly what it was.
 PROJECTS_ENV = "COVEY_PROJECTS"
-START_PROJECT = {"type": "boolean", "description": "这件事要分成几个话题、跨几天持续推进（例如主人要长期跟进、反复推进），"
-                                                   "或主人直接说“开个专项”“转成专项”时填 true：不开普通话题，开一个专项，由它的负责人去开专项的话题。"
-                                                   "这时 title 是专项名，prompt 写目标和完成标准（主人的说法），"
-                                                   "repos 是专项常用的仓库；"
-                                                   "harness、model、effort 这时是负责人用的，主人点名负责人用哪个（如“负责人用 Codex”）才填；"
-                                                   "主人要专项的话题用哪个模型，写进 prompt，负责人开话题时照办；拿不准就不要填"}
+START_WHEN = ("这件事要分成几个话题、跨几天持续推进（例如主人要长期跟进、反复推进），"
+              "或主人直接说“开个专项”“转成专项”时填 true：不开普通话题，开一个专项，由它的负责人去开专项的话题。")
+START_HOW = ("这时 title 是专项名，prompt 写目标和完成标准（主人的说法），"
+             "repos 是专项常用的仓库；"
+             "harness、model、effort 这时是负责人用的，主人点名负责人用哪个（如“负责人用 Codex”）才填；"
+             "主人要专项的话题用哪个模型，写进 prompt，负责人开话题时照办；拿不准就不要填")
+START_PROJECT = {"type": "boolean", "description": START_WHEN + START_HOW}
+# 话题优先 (COVEY_TOPIC_FIRST=1, ``project_butler_tools``): a project only for an end with several interlocking lines and one of
+# the five reasons, which the butler's rules spell out (app/prompts.py OPEN_RULE); the descriptions name them and stay as
+# short as they were (agy's room: topic_start and topic_send are loaded up front, backends/agy/home.py EAGER_BYTES).
+OPEN_WHEN = ("有终点、要拆成几条互相咬合的线、并且占管家规则里开专项那条的五种情形之一，或主人直接说“开个专项”“转成专项”时"
+             "填 true：开一个专项，由它的负责人去开专项的话题；只有一条线的、讲措辞口味要主人反复微调的开普通话题，不填。")
+START_PROJECT_FIRST = {"type": "boolean", "description": OPEN_WHEN + START_HOW}
 START_TOPICS = {"type": "array", "items": {"type": "string"},
                 "description": "只在 project 为 true 时用：主人要收进这个专项的已有话题，T 号（如 T531）或话题 id，一个一项。"
                                "它们会直接挂进专项、交给负责人跟进，正在跑的不打断，等主人回答的问题仍归主人；"
                                "挂不上的（没找到、已在别的专项里）回复里会逐个说，要转告主人。只写在 prompt 里不会挂上"}
 SEND_PROJECT = {"type": "boolean", "description": "主人要把这件事长期跟进、分成几个话题跨几天推进，或直接说“转成专项”“开个专项”时填 true："
                                                   "这个话题会转成专项（只在转成专项打开时生效）；一般的补充、拿不准的都不要填"}
+SEND_PROJECT_FIRST = {"type": "boolean", "description": "这件事满足管家规则里开专项的门槛，或主人直接说“转成专项”“开个专项”时填 true："
+                                                        "这个话题会转成专项（只在转成专项打开时生效）；只有一条线的、一般的补充、拿不准的都不要填"}
 BUTLER_PROJECT_TOOLS = (
     {"name": "projects_list",
      "description": "列出主人的专项：id、名字、状态（在做、停住、收起、做完、已取消；收起是没有要做的事放久了，有新的事会自动展开）、专项的话题的 T 号、负责人最近记的一句。在做的专项都列出（最近有动静的在前），停住和收起的列最近 30 个，做完的列最近 3 个。"
@@ -599,13 +619,15 @@ def tidy_listed(environ) -> bool:
     return (str(cenv.get(TIDY_ENV, "", environ) or "").strip().lower() or "suggest") in ("suggest", "auto")
 
 
-def project_butler_tools(tools, tidy=False) -> tuple:
+def project_butler_tools(tools, tidy=False, first=False) -> tuple:
     """``tools`` with ``project`` on topic_start (and ``topics``, the existing topics a project takes in) and topic_send, and
-    the projects_list and project_send tools last (and projects_tidy, ``tidy``)."""
+    the projects_list and project_send tools last (and projects_tidy, ``tidy``). ``first``: 话题优先 on, the ``project`` of
+    the two as its threshold says it (START_PROJECT_FIRST, SEND_PROJECT_FIRST)."""
     changed = []
+    start, send = (START_PROJECT_FIRST, SEND_PROJECT_FIRST) if first else (START_PROJECT, SEND_PROJECT)
     for tool in tools:
-        extra = {"topic_start": {"project": START_PROJECT, "topics": START_TOPICS},
-                 "topic_send": {"project": SEND_PROJECT}}.get(tool["name"])
+        extra = {"topic_start": {"project": start, "topics": START_TOPICS},
+                 "topic_send": {"project": send}}.get(tool["name"])
         if extra is not None:
             schema = tool["input_schema"]
             tool = {**tool, "input_schema": {**schema, "properties": {**schema["properties"], **extra}}}
@@ -626,16 +648,17 @@ def lead_tools(environ=None) -> tuple:
     ``evidence`` (``with_evidence``, with 协作 on or off: W0-2); with COVEY_COLLAB=1 there also project_checklist and the 简报's
     arguments (``with_brief``). An ``environ`` without
     COVEY_PROJECT_AUTOWAKE=1 (the Bridge hands it on, core/butler.py mcp_config) has project_topic_start say no turn comes
-    when its topic ends (NOT_WOKEN)."""
+    when its topic ends (NOT_WOKEN). With COVEY_TOPIC_FIRST on in ``environ``, project_downgrade last (TOPIC_FIRST_TOOLS)."""
     triage = environ is not None and env_flag(TRIAGE_ENV, True, environ)
     collab = environ is not None and str(cenv.get(COLLAB_ENV, "", environ)).strip() == "1"
+    first = environ is not None and topic_first.enabled(environ)
     asked = tuple(map(with_evidence, TRIAGE_TOOLS))
     tools = PROJECT_TOOLS
     if environ is not None and not env_flag(AUTOWAKE_ENV, True, environ):
         tools = tuple({**tool, "description": tool["description"].replace(WOKEN, NOT_WOKEN)}
                       if tool["name"] == "project_topic_start" else tool for tool in tools)
     return (tuple(tool for tool in TOOLS if tool["name"] in LEAD_SHARED) + (tuple(map(with_brief, tools)) if collab else tools)
-            + (CHECKLIST_TOOLS if collab else ()) + (asked if triage else ()))
+            + (CHECKLIST_TOOLS if collab else ()) + (asked if triage else ()) + (TOPIC_FIRST_TOOLS if first else ()))
 
 
 # The butler's tools a turn seldom needs. A Harness that fits a turn's tools in a budget (Antigravity, backends/agy/home.py)
@@ -656,6 +679,7 @@ SECONDARY |= {"project_style"}
 # which leaves the room project_ask and ``approval`` take (W1-A, WAVE12 C4: the up-front room had 42 bytes left).
 SECONDARY |= {"project_goal", "project_remember",
               "project_topic_stop"}  # Stopping a member topic is as seldom as the butler's topic_stop, which is one too.
+SECONDARY |= {DOWNGRADE_TOOL["name"]}  # 话题优先: at most once a project, in its first turns; agy reads its schema when it calls it.
 assert SECONDARY | HANDING <= set(ALL_NAMES + BUTLER_PROJECT_NAMES + PROJECT_NAMES) and not SECONDARY & HANDING
 
 
@@ -675,4 +699,4 @@ def listed(environ) -> tuple:
     tools = butler_tools(tools) if env_flag(BUTLER_RULES_ENV, True, environ) else tools
     if not env_flag(PROJECTS_ENV, True, environ):
         return tools
-    return project_butler_tools(tools, tidy_listed(environ))
+    return project_butler_tools(tools, tidy_listed(environ), topic_first.enabled(environ))
