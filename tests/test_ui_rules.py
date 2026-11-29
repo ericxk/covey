@@ -788,7 +788,7 @@ class AppFeelTest(unittest.TestCase):
         shell = (self.WEB_CV / "Shell.tsx").read_text(encoding="utf-8")
         self.assertIn("const noTabs: boolean = !desktop && loc.pathname.startsWith('/topics/');", shell)
         self.assertIn("{desktop || noTabs ? null : <TabBar />}", shell)
-        self.assertIn(".cv.m.notabs .mcomp{margin-bottom:calc(8px + env(safe-area-inset-bottom))}",
+        self.assertIn(".cv.m.notabs .mcomp{margin-bottom:calc(8px + env(safe-area-inset-bottom) + var(--badge-lift, 0px))}",
                       (self.WEB_CV / "feel.css").read_text(encoding="utf-8"))
 
     def test_waiting_dots_do_not_breathe(self):

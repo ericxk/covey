@@ -535,8 +535,9 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean; leaving?: boolean }> 
 };
 
 /** 妙搭平台在右下角悬浮的“妙搭生成”（@lark-apaas/client-toolkit 的 Watermark，挂在 #root 下、不在 .cv 里）。
- * 应用里关不掉（主人可以在它的菜单里点“不再显示”）：量出它占了多宽，手机标签栏右边让出来；它没了就不让 */
-function badgeGap(): number {
+ * 应用里关不掉（主人可以在它的菜单里点“不再显示”）：量出它占了多宽、多高。有标签栏的页，标签栏右边让出宽度；
+ * 没有标签栏的手机话题页，输入框抬到它上面（不然它正好压在发送键上）；它没了就不让 */
+function badgeBox(): { gap: number; lift: number } {
   const w: number = window.innerWidth;
   const h: number = window.innerHeight;
   const els: Element[] = [...document.querySelectorAll('[data-custom-element$="-watermark-mobile"]')];
@@ -546,17 +547,24 @@ function badgeGap(): number {
     }
   }
   let gap = 0;
+  let lift = 0;
   for (const el of els) {
     const r: DOMRect = el.getBoundingClientRect();
-    if (r.width > 0 && r.width < w * 0.6 && r.bottom > h - 70 && r.top < h) gap = Math.max(gap, Math.ceil(w - r.left + 6));
+    if (r.width > 0 && r.width < w * 0.6 && r.bottom > h - 70 && r.top < h) {
+      gap = Math.max(gap, Math.ceil(w - r.left + 6));
+      lift = Math.max(lift, Math.ceil(h - r.top + 6));
+    }
   }
-  return gap;
+  return { gap, lift };
 }
 
-function usePlatformBadgeGap(): number {
-  const [gap, setGap] = useState<number>(0);
+function usePlatformBadge(): { gap: number; lift: number } {
+  const [box, setBox] = useState<{ gap: number; lift: number }>({ gap: 0, lift: 0 });
   useEffect(() => {
-    const measure = (): void => setGap(badgeGap());
+    const measure = (): void => {
+      const next = badgeBox();
+      setBox((cur: { gap: number; lift: number }) => (cur.gap === next.gap && cur.lift === next.lift ? cur : next));
+    };
     measure();
     // 它是页面载入、问过平台以后才挂上的，主人点“不再显示”又会拿掉：盯着 #root 的直接子节点
     const root: HTMLElement | null = document.getElementById('root');
@@ -568,12 +576,12 @@ function usePlatformBadgeGap(): number {
       window.removeEventListener('resize', measure);
     };
   }, []);
-  return gap;
+  return box;
 }
 
 /** 手机（<768px）底部标签栏：看板、大厅、专项、话题、设置。专项是专项一览页（/projects）；话题打开侧栏抽屉并滚到最近话题 */
 const TabBar: React.FC = () => {
-  const gap: number = usePlatformBadgeGap();
+  const gap: number = usePlatformBadge().gap;
   const loc = useLocation();
   const ui = useUi();
   const { data } = useSnapshot();
@@ -780,6 +788,9 @@ const Shell: React.FC = () => {
   // 手机进了话题页（有返回键的二级页）不画底部标签栏（主人定的）：像进了聊天，输入框贴底，返回键回上一级
   const noTabs: boolean = !desktop && loc.pathname.startsWith('/topics/');
   const cls: string = `cv${ui.light ? ' light' : ''}${desktop ? '' : ' m'}${noTabs ? ' notabs' : ''}`;
+  // 没有标签栏时平台角标会压在输入框的发送键上：把输入框抬到它上面（feel.css 的 --badge-lift）
+  const badge = usePlatformBadge();
+  const lift: React.CSSProperties | undefined = noTabs && badge.lift ? ({ '--badge-lift': `${badge.lift}px` } as React.CSSProperties) : undefined;
   if (isLoading) {
     // 首屏骨架按设备画，和成品在同样的位置（T1002）：手机是顶栏 + 几块卡片 + 标签栏，不再先画一条电脑侧栏再整块换掉
     return (
@@ -821,7 +832,7 @@ const Shell: React.FC = () => {
     );
   }
   return (
-    <div className={cls}>
+    <div className={cls} style={lift}>
       <div className="app">
         {desktop ? <Sidebar mini={ui.collapsed} /> : null}
         {desktop && !ui.collapsed ? <PaneHandle spec={SIDE_PANE} /> : null}

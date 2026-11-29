@@ -47,8 +47,9 @@ html:has(.cv),body:has(.cv){height:100%;overflow:hidden;overscroll-behavior:none
 /* 电脑话题页的总览卡（最新结论那块）是对话最上面的一块、随对话滚走（主人定的）：以前它在对话区外面，往下滚就收起，对话区跟着窜 */
 .cv .feed .a-ovlead{padding:12px 0 6px}
 
-/* 手机进了话题页（二级页）不画底部标签栏（主人定的，Shell 给 .cv 加 notabs）：输入框贴底，不再给标签栏留 58px */
-.cv.m.notabs .mcomp{margin-bottom:calc(8px + env(safe-area-inset-bottom))}
+/* 手机进了话题页（二级页）不画底部标签栏（主人定的，Shell 给 .cv 加 notabs）：输入框贴底，不再给标签栏留 58px；
+   妙搭的“妙搭生成”角标在时（--badge-lift，Shell 量出来的），输入框抬到它上面，不让它压住发送键 */
+.cv.m.notabs .mcomp{margin-bottom:calc(8px + env(safe-area-inset-bottom) + var(--badge-lift, 0px))}
 @media (min-width:768px){.cv.m.notabs .main{padding-bottom:0}}
 
 /* 8. 冷启动骨架：手机是顶栏 + 几块卡片 + 标签栏，和成品同样的位置（以前手机上也画电脑侧栏） */
