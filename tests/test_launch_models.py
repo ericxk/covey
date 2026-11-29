@@ -117,7 +117,7 @@ class ModelOrderTests(UnifiedCase):
                     and key != 'claude:default']
             self.assertEqual([o['value'] for o in element['options']], same)
         harnesses = [key.split(':', 1)[0] for key in fixed]
-        self.assertEqual([name for name, _ in itertools.groupby(harnesses)], sorted(NAMES, key=harness_rank))  # One block each.
+        self.assertEqual([name for name, _ in itertools.groupby(harnesses)], sorted((n for n in NAMES if n != 'acp'), key=harness_rank))  # One block each (ACP is on with an agent only).
         self.assertEqual([key for key in fixed if key.startswith('claude:')],
                          ['claude:default', 'claude:opus', 'claude:fable'])  # The catalog's order.
 

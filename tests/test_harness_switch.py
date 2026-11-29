@@ -702,7 +702,7 @@ class HarnessSwitchTests(UnifiedCase):
         def options(name):  # What a row's options page lists.
             return page_options(switch_form.build_switch_card({**json.loads(path.read_text()), 'page': name}))
         self.assertEqual([v for v, _ in options('harness')], ['codex', 'claude', 'maso', 'dsh', 'agy'])
-        self.assertEqual([name for name, _ in itertools.groupby(key.split(':', 1)[0] for key in fixed)], sorted(NAMES, key=harness_rank))
+        self.assertEqual([name for name, _ in itertools.groupby(key.split(':', 1)[0] for key in fixed)], sorted((n for n in NAMES if n != 'acp'), key=harness_rank))  # ACP is on with an agent only.
         self.assertEqual(options('model'), [('codex:codex-model', 'Codex Model')])
         self.click(form, hs.HARNESS, 'maso')
         self.assertEqual(json.loads(path.read_text())['selected_model'], 'maso:seed-stable')
