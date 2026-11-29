@@ -16,6 +16,7 @@
 | [专项](projects.md) | `COVEY_PROJECTS` | 管家把长期要跟进的事开成专项时，私聊出现专项卡 | `COVEY_PROJECTS=0`（下面专项的几个开关跟着没用） |
 | [整理专项](#整理专项)（只提议） | `COVEY_PROJECT_TIDY`（不设是 `suggest`；要专项开着） | 话题多了以后私聊出现“建个专项？”的提议卡；看板卡上有「整理专项」 | `COVEY_PROJECT_TIDY=off` |
 | [到点回来看](usage.md#到点回来看) | `COVEY_REVISIT`（看和取消在菜单「看板」） | 话题要等训练、CI 这类外部的事时，这一轮说好几点回来看就结束，到点自己再起一轮；菜单「看板」里有“到点回来看”一组 | `COVEY_REVISIT=0` |
+| [周期任务](usage.md#周期任务) | `COVEY_SCHEDULES`（在网页「周期任务」或对管家说建、改、停） | 每个工作日 9 点这类固定时间，Bridge 自己起管家或某个话题一轮去做一件事；网页侧栏多一行「周期任务」 | `COVEY_SCHEDULES=0` |
 | [记忆](#记忆) | `COVEY_MEMORY` | 你在话题里说的长期要求一轮结束后记下，答案卡底部露一行和“不对”“改”（有网页时）按钮；设置卡多「记忆」标签 | `COVEY_MEMORY=0` |
 | [记忆自己长](#记忆) | `COVEY_MEMORY_LEARN`（要 `COVEY_MEMORY` 开着） | 你自己的一轮里说了“以后、别再、记住”这类话，一轮结束后 Bridge 用辅助模型读一遍你的话，长期要求记下（答案卡上一行“记下了”带“不对”；处处适用的先在当地生效、同时进待审核问管不管全局，涉及部署、删除这类事的采纳前不生效）；每轮的记忆块末尾多一行查记忆的命令 | `COVEY_MEMORY_LEARN=0`（`COVEY_MEMORY=0` 时也跟着关） |
 | [知识条目](#知识条目与历史搜索) | `COVEY_KNOWLEDGE` | 管家“记一下”的规则和查以前做过的事的顺序；`COVEY_MEMORY=0` 时话题自己读写知识条目；汇总多“新记的知识”一节 | `COVEY_KNOWLEDGE=0` |
@@ -213,6 +214,7 @@
 | [内存看门狗](operations.md#内存看门狗) | `bin/covey_memguard.py enable` | 独立进程；`memguard` 后台线程转发告警 |
 | [本机运行锁](runtime-locks.md) | `COVEY_LOCK_ROOT` | 同机多个服务共用的锁 |
 | [到点回来看](usage.md#到点回来看)（默认开） | `COVEY_REVISIT=0` 关 | `revisits` 后台线程；普通话题每轮多一行规则；`revisits/` 记录；看板多“到点回来看”一组 |
+| [周期任务](usage.md#周期任务)（默认开） | `COVEY_SCHEDULES=0` 关 | `schedules` 后台线程（没有周期任务时每 30 秒读一次空目录）；管家多 `schedules_list`、`schedule_set` 两个工具；`schedules/` 记录；网页多「周期任务」一页 |
 | [多参与者协作](architecture.md#多参与者协作开发中默认关)（开发中） | `COVEY_COLLAB=1` | `collab` 后台线程（派发、到期、重启对账）；主人在普通话题里的那一轮多一行规则（`collab_ask`）；`collab/` 记录，咨询通道话题目录 `topics/collab-*`；咨询轮只在声明了 `collab` 的 Harness（Claude Code、Codex）上跑 |
 
 ### 代答
@@ -524,6 +526,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_GROUP_MEMBERS` | `app/access.py`（`members_default`；`app/tool_limits.py` 经它） | `full`：群成员的任务和你的一样；`read`：群成员的任务只读（见[群成员只读](#群成员只读)）；旧群聊卡上按群选过的照旧以它为准 | 否 |
 | `COVEY_DIGEST_TIMES` | `app/digest.py`、`core/app_manifest.py`（菜单「看板」不看它，每个部署都要）、`app/tidy_run.py`（`scheduled`：整理专项的定时也按这些时间）、`core/quiet_hours.py`（`COVEY_QUIET_HOURS` 没设时，夜里是最后一个时间到第一个时间） | 空：`09:30,21:30`；写了时间就用写的；`off`（也认 `0`、`no`、`none`、`false`）：不发早晚汇总，整理专项也没有定时的一次 | 否 |
 | `COVEY_REVISIT` | `core/revisits.py`（`enabled`：`app/revisits.py` 的 `revisits` 后台线程、`app/runs.py` 普通话题每轮的规则行、`app/digest.py` 看板的“到点回来看”一组都看它；任务进程里 `app/turn_delivery.py` 据此决定没有变化的那一轮不发） | 开；`0`、`off`、`false`、`no` 关：检查点里的 `revisit` 不读，不写 `revisits/`，和没有这个功能时一样。见[到点回来看](usage.md#到点回来看) | 否 |
+| `COVEY_SCHEDULES` | `core/schedules.py`（`enabled`：`app/schedules.py` 的 `schedules` 后台线程、`core/butler_tool_specs.py` 的 `listed` 列不列两个工具（`core/butler.py` 的 `mcp_config` 转给工具服务）、`app/web_settings.py` 的 `page_ops` 和 `app/web_sync.py` 的 `push_schedules`、`app/web_ops.py` 的两个操作都看它） | 开；`0`、`off`、`false`、`no` 关：不起线程、不列工具、网页不画入口，`schedules/` 不读不写，和没有这个功能时一样。见[周期任务](usage.md#周期任务) | 否 |
 | `COVEY_COLLAB` | `core/turn_source.py`（`enabled`：`refusal` 据此决定协作轮跑不跑；问它的有 `app/job_dispatch.py` 的 `refuse_source`，`app/worker.py` 开跑前）、`app/collab_flow.py`（线程、规则行、检查点的 `collab_ask`）、`app/collab_checks.py`（预检）；负责人这一侧也问 `turn_source.enabled`：`app/project_lead.py`（协作职责规则、状态包的简报和目标检查表和缺口、记忆条目 id、收件箱分组）、`app/project_tools.py`（`project_checklist`、`project_goal` 的背景、`project_topic_start` 和 `project_topic_send` 的 `action`、`item`、`project_finish` 的 `checklist_gate`；`project_answer` 的依据不看它，总是核对）、`app/project_loop.py`（回执合批、收尾回执的检查表一句）；`core/butler.py`（`mcp_config` 只在负责人的任务里把它交给 MCP 服务）、`core/butler_tool_specs.py`（`lead_tools`：据此列 `project_checklist`、另几个工具多简报的可选参数；`project_answer` 总要 `evidence`） | 关：不派发协作轮、不起线程、不加规则行，负责人的规则、状态包、工具和收尾都和原来一样；`1`：Bridge、任务进程、后端三方都支持时派发（见[多参与者协作](architecture.md#多参与者协作开发中默认关)），负责人对照目标检查表跟进、写项目简报（见[负责人对照目标跟进](projects.md#负责人对照目标跟进)；替主人答题要写依据，开不开都一样） | 否 |
 | `COVEY_COLLAB_QUEUE_SECONDS` | `core/collab_records.py`（`queue_seconds`：一次咨询等接收方空出来的时限） | 600 | 否 |
 | `COVEY_COLLAB_WINDOW_SECONDS` | `core/collab_records.py`（`window_seconds`：一次协作的整个时限，到了没答复的咨询到期） | 1800 | 否 |

@@ -45,6 +45,7 @@
 | 负责人对照目标跟进（`COVEY_COLLAB`，开发中）：目标检查表和收尾门禁、项目简报（背景、动作）、回执合批、不重复转述、咨询轮计进专项预算、替主人答题的依据校验 | `core/project_checklist.py`（条目、协作缺口、`unmet`、`apply`）、`core/project_actions.py`（动作、`state`、`attach`）、`app/project_tools.py`（`project_checklist`、`checklist_gate`、`project_answer`、`project_goal` 的背景、开话题带 `action`/`item`）、`app/triage.py`（`grounds`）、`app/project_lead.py`（`COLLAB_RULES`、`brief_block`、`checklist_block`、`inbox_block`）、`app/project_loop.py`（`settling`、`told_already`、`consult_tokens`） | [负责人对照目标跟进](docs/projects.md#负责人对照目标跟进)、[分流的依据](docs/projects.md#分流的依据) |
 | 网页工作台（`COVEY_WEB=1`） | `core/web_sync.py`、`app/web_sync.py`、`app/web_collect.py`、`app/web_ops.py`、`app/web_settings.py`；换配置 `app/web_switch.py`，附件 `app/web_files.py`，管家和负责人的会话体检 `app/web_session.py`；网页登录确认卡 `app/web_login.py`、`cards/web_login.py`；自托管网页进程 `service/web_selfhost.py`（Manager 的 `ensure_selfhost`） | [web.md](docs/web.md) |
 | 到点回来看（默认开，`COVEY_REVISIT=0` 关）：话题约好几点再看一次，到点 Bridge 排一轮 | `app/revisits.py`（线程、`after_runner`、`silent`、看板的行）、`core/revisits.py`（记录）、`cards/board.py` 的 `revisit_blocks` | [到点回来看](docs/usage.md#到点回来看) |
+| 周期任务（默认开，`COVEY_SCHEDULES=0` 关）：按规则（工作日 09:00 这类）到点起管家或普通话题一轮；上一次没跑完跳过、停机错过只补最近一次 | `app/schedules.py`（线程、`save`/`remove`、网页的 `view`、管家工具 `schedules_list`/`schedule_set`）、`core/schedules.py`（规则、中文写法、下一次、记录）、来源 `core/turn_source.py` 的 `SCHEDULE`、网页 `app/web_sync.py` 的 `push_schedules`、`app/web_ops.py` 的 `schedule_save`/`schedule_remove`、`web/client/src/cv/schedules.ts` | [周期任务](docs/usage.md#周期任务)、[web.md](docs/web.md) |
 | 早晚汇总 | `app/digest.py`、`cards/digest.py`；“记忆：待审核 N 条” `app/digest.py` 的 `review_view`，“本周找你” `app/weekly_usage.py` 的 `reached` | [早晚汇总](docs/usage.md#早晚汇总)、[配置](docs/configuration.md#早晚汇总) |
 | 启动卡与主目录（话题都从主目录启动，不再开工前选工作区）；常用路径 | `app/launch.py`、`app/launch_submit.py`（`home_binding`）、`app/model_picker.py`、`app/directory_picker.py`；主目录 `core/home.py`、每轮的主目录段 `app/home_turn.py`；常用路径 `core/repomap.py`（`repos.json`、渲染成 `repos.md`，`bin/covey_repo.py`）、一个话题用到的仓库 `core/topic_repos.py`、`app/repos_turn.py`；旧话题绑着的工作区照旧能续 `core/workspaces.py` | [开始一个任务](docs/usage.md#开始一个任务)、[主目录与常用路径](docs/usage.md#主目录与常用路径) |
 | 任务卡与执行过程 | `app/cards.py`、`app/task_card.py`、`core/trace.py`、`cards/streaming.py` | [cards.md](docs/cards.md)、[执行指标口径](docs/architecture.md#执行指标口径) |
@@ -234,6 +235,7 @@
 | `app/runs.py` | Runs: one job's turn on its Harness's backend |
 | `app/runtime.py` | Process-wide Bridge state, one object passed by reference to every part that needs it |
 | `app/saved_send.py` | A turn's saved reply, paused question or canonical text sent the same way on its first send and on each … |
+| `app/schedules.py` | 周期任务 at the Bridge (COVEY_SCHEDULES, on unless 0 |
 | `app/self_upgrade.py` | 网页上点一下就升级: whether this deployment has a newer version, and its upgrade started from the page and carried on … |
 | `app/sessions.py` | Sessions: one Harness's native-session pointer of a topic |
 | `app/settings_hub.py` | The 设置 card: the bot menu's 设置 (event key MENU_KEY) puts the butler's settings on one page, 配置, the home and … |
@@ -483,6 +485,7 @@
 | `core/same_account.py` | Which providers of a Harness are one account (T786 |
 | `core/saved_results.py` | Private saved replies |
 | `core/scheduler.py` | Bounded concurrency across topics |
+| `core/schedules.py` | 周期任务 (COVEY_SCHEDULES, on unless 0 |
 | `core/serving.py` | The thread a local HTTP server serves on |
 | `core/session_guard.py` | Block only the affected native identity |
 | `core/session_state.py` | A topic's native session id in its state file, read (read_session_id) and replaced only from the revision it … |

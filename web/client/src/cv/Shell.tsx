@@ -2,12 +2,12 @@
 import React, { useEffect, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate, useMatch } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Brain, ChevronDown, ChevronRight, FolderOpen, Gauge, LayoutDashboard, ListTree, Menu, MessagesSquare, PanelLeft, Plus, Search, Settings, Share2 } from 'lucide-react';
+import { ArrowLeft, Brain, CalendarClock, ChevronDown, ChevronRight, FolderOpen, Gauge, LayoutDashboard, ListTree, Menu, MessagesSquare, PanelLeft, Plus, Search, Settings, Share2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { prefetchTurns, useSettings, useSnapshot, useTidy, useWarmup, useMemoryMode, useQuota, useUpgrade } from '@client/src/hooks/use-workbench';
+import { prefetchTurns, useSettings, useSnapshot, useTidy, useWarmup, useMemoryMode, useQuota, useSchedules, useUpgrade } from '@client/src/hooks/use-workbench';
 import { ageMs, errorText } from '@client/src/lib/workbench-format';
 import { byNumberDesc, byRecent, isRunning, isWaiting, pref, setPref, steadyAt, toneOf, toneWord, topicNumberOf, type ToneKey } from './lib';
 import { Avatar, Dot, useTick } from './ui';
@@ -27,6 +27,7 @@ import { useHeld } from './sideHold';
 import { SIDE_PANE, showSavedPanes } from './panes';
 import { upgradeMark } from './upgrade';
 import { capsuleOf } from './quota';
+import { schedulesOn } from './schedules';
 import { canDo } from './v34';
 import './covey.css';
 import './layout-a.css';
@@ -288,6 +289,13 @@ function useQuotaCapsule(): string {
   return on ? capsuleOf(q.data?.data) : '';
 }
 
+/** v48：侧栏「周期任务」：Covey 认 schedule_save 操作才去取条目，推了而且开着才画 */
+function useSchedulesNav(): boolean {
+  const ops: readonly string[] | undefined = useSettings().data?.data?.ops;
+  const s = useSchedules(canDo(ops, 'schedule_save'));
+  return schedulesOn(ops, s.data);
+}
+
 const Sidebar: React.FC<{ mini: boolean; drawer?: boolean }> = ({ mini, drawer }) => {
   // 记忆：v43 只轮询小键 memory:index（角标是待审核数），去记忆页；旧 Covey 只推 v37 的 memory，照旧去设置页「记忆」。
   // T985：常用路径和设备也在记忆页（「路径与设备」一段），记忆关着、Covey 推了它们时这一项照样在，直接去那一段
@@ -307,6 +315,7 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean }> = ({ mini, drawer }
   const launchOn: boolean = !!useSettings().data?.data?.launch;
   const upMark: string = useUpgradeMark();
   const capsule: string = useQuotaCapsule();
+  const schedOn: boolean = useSchedulesNav();
   const { data: tidy } = useTidy();  // 整理专项要你定的建议：算进要你处理（同看板）
   const tidyOn: boolean = !!tidy;
   const [unOpen, setUnOpen] = useState<boolean>(false);
@@ -427,6 +436,12 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean }> = ({ mini, drawer }
               </>
             )}
           </Link>
+          {schedOn ? (
+            <Link to="/schedules" className={`row a-nav ${loc.pathname === '/schedules' ? 'on' : ''}`} title="周期任务：到点 Covey 自己发起一轮，交给管家或某个话题" data-testid="nav-schedules">
+              <CalendarClock className="ic" />
+              {mini ? null : <span className="t">周期任务</span>}
+            </Link>
+          ) : null}
           {memoryOn ? (
             <Link
               to={memoryTo}

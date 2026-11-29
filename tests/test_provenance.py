@@ -178,7 +178,7 @@ class SyntheticTest(unittest.TestCase):
     def test_the_bridges_and_the_agents_turns_are_synthetic_and_the_owners_are_not(self):
         from covey.app.provenance import SYNTHETIC, synthetic
 
-        self.assertEqual(SYNTHETIC, {"relay", "lead", "wake", "answer_for", "collab_ask", "collab_reply"})
+        self.assertEqual(SYNTHETIC, {"relay", "lead", "wake", "answer_for", "collab_ask", "collab_reply", "schedule"})
         for kind_ in sorted(SYNTHETIC):
             made = source(kind_, "bridge")
             with self.subTest(kind=kind_):

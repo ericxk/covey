@@ -39,16 +39,21 @@ REPO = Path(__file__).resolve().parents[1]
 SHOTS_DIR = REPO / "docs" / "media" / "screenshots"
 CHAT = "oc_demo_owner"
 PID = "d3m0a1b2c3d4"
-SWITCHES = {"COVEY_PROJECTS": "1", "COVEY_REVISIT": "1", "COVEY_MEMORY": "1",
+SWITCHES = {"COVEY_PROJECTS": "1", "COVEY_REVISIT": "1", "COVEY_SCHEDULES": "1", "COVEY_MEMORY": "1",
             "COVEY_KNOWLEDGE": "1", "COVEY_PROJECT_MEMORY": "1"}
 TITLES = {"claude": "Claude Code", "codex": "Codex"}  # The Harnesses the demo routes, as the Bridge's apps name them.
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 PAGES = {"board": "/", "project": f"/projects/{PID}", "hall": "/butler", "topic": "/topics/" + "7" * 32}
 README_PAGES = ("board", "project", "hall", "topic")  # The default: the README's.
-EXTRA = {"assist": "/settings/config", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/"}  # Shot only when named.
+EXTRA = {"assist": "/settings/config", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
+         "schedules": "/schedules", "schedule_form": "/schedules"}  # Shot only when named.
 FOCUS = {"assist": ".st-assist", "tidy": ".td-panel", "rail": ".br-del"}  # What of the page is shot (assist: that element alone; tidy, rail: scrolled to).
 # Done on the page before it is shot: 账号与额度 opens the gateway's pool (folded by default) to show its rows under the averages.
-PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }"}
+PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }",
+           # 周期任务's form: 新建 opened, a rule picked, so its preview and the hint under 要做的事 show.
+           "schedule_form": "() => { document.querySelector('[data-testid=schedule-new]')?.click(); }",
+           # The list with a schedule's 最近 N 次 opened: a time skipped and why, a catch-up that failed.
+           "schedules": "() => { for (const b of document.querySelectorAll('button')) { if (b.textContent.includes('最近')) b.click(); } }"}
 # The samples (docs/ui.md 第 12 节) drawn over the built page in the browser: (sizes, CSS, script). A is the page itself.
 SAMPLE_CSS = {
     "assist-B": ".cv .st-sample-b summary{display:flex;align-items:center;gap:6px;margin:14px 2px 6px;font-size:13px;font-weight:600;"
@@ -292,6 +297,35 @@ def demo_rail(state, now):
                                                                                  by="demo-job-8", round_=1, now=now)})
 
 
+def demo_schedules(state, now):
+    """周期任务 (T991): one for the butler on workdays, one for T6 on Fridays turned off, one every 2 hours; their runs as the
+    Bridge writes them (core/schedules.py's records). Returns the ``schedules`` item, pushed as the Bridge pushes it."""
+    from unittest import mock
+
+    from covey.app import schedules
+    from covey.core import butler, schedules as records, web_sync
+    from covey.core.state import write_json
+
+    def made(title, prompt, target, rule, runs=(), **fields):
+        record = {**records.made(CHAT, title, prompt, target, records.rule_of(rule), by="web", now=now), "created_at": now - 7 * 86400,
+                  **fields}
+        record["runs"] = list(runs)
+        write_json(records.path(state, record["id"]), {"schema_version": 1, **record})
+    day = 86400
+    last = records.latest(records.rule_of({"every": "workday", "at": "09:00"}), now)
+    made("晨会前过一遍", "每个工作日早上把昨晚没做完的话题过一遍：哪些在等我回答、哪些停住了，各一句话列给我；没有就说没有。",
+         {"kind": "butler"}, {"every": "workday", "at": "09:00"},
+         runs=[{"at": last, "fired_at": last + 3, "state": records.SKIPPED, "why": "上一次（昨天 09:00）还没跑完，这一次跳过"},
+               {"at": last - day, "fired_at": last - day + 2 * 3600, "state": records.FAILED, "why": "提醒消息没发出去",
+                "late": True, "missed": 2}])
+    made("周报", "汇总本周 T6 的进展：做完了什么、还差什么、下周先做什么，写成五行以内发给我。", {"kind": "topic", "topic_id": "6" * 32},
+         {"every": "week", "at": "17:00", "days": [5]}, enabled=False, next_at=None)
+    made("看训练曲线", "看 demo-app 的训练 loss 和验证集准确率，比上次差了就说哪里不对。", {"kind": "butler"},
+         {"every": "hours", "at": "09:00", "hours": 2})
+    with mock.patch.object(butler, "enabled", return_value=True):
+        return [web_sync.item("settings", web_sync.SCHEDULES_KEY, schedules.view(state, CHAT, now))]
+
+
 def push(state, base, key_file, now, extra=()):
     """Push the demo with Covey's own sync (two passes: what the first look learned, the lead's project, goes too), and
     本周用量 as app/web_settings.py counts it (the Bridge pushes it with its settings, which this demo has none of)."""
@@ -456,6 +490,8 @@ def main(argv=None):
                 demo_memory(state, now)
             if "quota" in pages or "rail" in pages:
                 extra = [*extra, *demo_quota(state, now)]
+            if "schedules" in pages or "schedule_form" in pages:
+                extra = [*extra, *demo_schedules(state, now)]
             print("pushed", push(state, base, key_file, now, extra), "items")
             shoot(base, login(base, key_file.read_text().strip()), out, args.browser, pages, args.variants)
         finally:

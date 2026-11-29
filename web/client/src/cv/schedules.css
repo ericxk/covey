@@ -1,0 +1,76 @@
+/* 周期任务页（v48）：颜色只用 token；表单沿用记忆页的编辑框（mc-ed、mc-field、mc-sel、mc-btn），列表沿用设置页的框（st-list 的线和底） */
+.cv .sc{padding-top:16px}
+.cv .sc-said{margin:0 2px 10px}
+.cv .sc-list{border:1px solid var(--line);border-radius:12px;background:var(--s1);overflow:hidden}
+
+/* 一条 */
+.cv .sc-item{display:flex;flex-direction:column;gap:6px;padding:12px 16px;border-top:1px solid var(--line)}
+.cv .sc-item:first-child{border-top:0}
+.cv .sc-head{display:flex;align-items:flex-start;gap:12px;min-width:0}
+.cv .sc-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.cv .sc-l1{display:flex;align-items:center;gap:8px;min-width:0}
+.cv .sc-t{min-width:0;font-size:14px;font-weight:600;color:var(--t1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv .sc-l2{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 6px;font-size:12.5px;line-height:1.5;color:var(--t2)}
+.cv .sc-l2 .gone{color:var(--stop)}
+.cv .sc-sep{color:var(--t3)}
+.cv .sc-l3{font-size:12.5px;line-height:1.5;color:var(--t3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv .sc-item.off .sc-t,.cv .sc-item.off .sc-l2{color:var(--t3)}
+.cv .sc-acts{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cv .sc-gap{flex:1}
+.cv .sc-none{font-size:12.5px;color:var(--t3)}
+.cv .sc-del{color:var(--fail)}
+.cv .sc-del:hover:not(:disabled){color:var(--fail);text-decoration:underline}
+.cv .sc-ask{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border:1px solid color-mix(in srgb,var(--fail) 35%,transparent);border-radius:8px;font-size:12.5px;color:var(--t1)}
+.cv .sc-ask>span{flex:1;min-width:0}
+.cv .mc-btn.sc-danger{color:var(--fail);border-color:color-mix(in srgb,var(--fail) 40%,transparent);background:transparent}
+
+/* 开关：凹槽加滑块，开着是靛色 */
+.cv .sc-sw{position:relative;flex:none;width:36px;height:20px;margin-top:2px;padding:0;border:1px solid var(--line2);border-radius:10px;background:var(--s3);cursor:pointer;transition:background .15s var(--ease),border-color .15s var(--ease)}
+.cv .sc-sw i{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--t3);transition:transform .15s var(--ease),background .15s var(--ease)}
+.cv .sc-sw.on{background:var(--a1);border-color:var(--a1)}
+.cv .sc-sw.on i{transform:translateX(16px);background:#fff}
+.cv .sc-sw:disabled{opacity:.5;cursor:default}
+.cv .sc-sw:focus-visible{outline:2px solid var(--a1);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){.cv .sc-sw,.cv .sc-sw i{transition:none}}
+
+/* 最近几次 */
+.cv .sc-runs{list-style:none;margin:2px 0 0;padding:6px 0 0;border-top:1px dashed var(--line);display:flex;flex-direction:column;gap:2px}
+.cv .sc-runs li{display:flex;align-items:baseline;gap:10px;min-width:0;font-size:12.5px;line-height:1.6}
+.cv .sc-runs .w{flex:none;width:128px;font-family:var(--mono);font-size:12px;color:var(--t2)}
+.cv .sc-runs .s{flex:1;min-width:0;color:var(--t1);overflow-wrap:anywhere}
+.cv .sc-runs .s.ok{color:var(--done)}
+.cv .sc-runs .s.bad{color:var(--fail)}
+.cv .sc-runs .s.run{color:var(--run)}
+.cv .sc-runs .s.faint{color:var(--t3)}
+
+/* 表单 */
+.cv .sc-ed{margin:0 0 12px;padding:14px 16px;gap:10px}
+.cv .sc-list .sc-ed{margin:0;border:0;border-top:1px solid var(--line);border-radius:0}
+.cv .sc-list .sc-ed:first-child{border-top:0}
+.cv .sc-row{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:center;gap:6px 12px}
+.cv .sc-row.top{align-items:start}
+.cv .sc-row.top .sc-lab{padding-top:8px}
+.cv .sc-lab{font-size:13px;color:var(--t2)}
+.cv .sc-grow{min-width:0}
+.cv .sc-when{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cv .sc-word{font-size:13px;color:var(--t2)}
+.cv .sc-time{height:32px;padding:0 8px;border:1px solid var(--line2);border-radius:8px;background:var(--s1);color:var(--t1);font:inherit;font-size:13px;color-scheme:dark}
+.cv.light .sc-time{color-scheme:light}
+.cv .sc-time:focus{outline:0;border-color:color-mix(in srgb,var(--a1) 60%,transparent)}
+.cv .sc-days{gap:6px}
+.cv .sc-pv{font-size:13px;color:var(--t1)}
+.cv .sc-pv.bad{color:var(--fail)}
+.cv .sc-tz{margin-left:8px;font-size:12px;color:var(--t3)}
+.cv .sc-hint{margin:6px 2px 0;font-size:12px;line-height:1.55;color:var(--t3)}
+
+@media (max-width:767px){
+  .cv .sc{padding:12px 0 0}
+  .cv .sc-item{padding:12px}
+  .cv .sc-row{grid-template-columns:minmax(0,1fr);gap:4px}
+  .cv .sc-row.top .sc-lab{padding-top:0}
+  .cv .sc-lab:empty{display:none}
+  .cv .sc-ed .mc-btn,.cv .sc-ask .mc-btn,.cv .sc-ed .mc-sel,.cv .sc-time{min-height:40px}
+  .cv .sc-acts .mc-link{min-height:40px}
+  .cv .sc-runs li{flex-wrap:wrap;gap:0 8px}
+  .cv .sc-runs .w{width:auto}
+}

@@ -348,6 +348,12 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - `relogin[]`：`{source, name}`，所有要重新登录的号。`read_at`：最近一次读的时刻。`refresh`：`{at, busy, cooldown}`，页面上最近一次「刷新」开始的时刻、读完没有、冷却秒数（300）。`at`：这份条目生成的时刻，不算进 `rev`。
   - 页面自己算和时间有关的：`checked_at` 比 `stale_after` 早的数字变灰，窗口 `resets_at` 过了而读数在它之前就当读不到。
   - 单独一个请求推：快照文件和 `refresh.json` 变了（推的线程每一步看几个 stat）、全量对时、`quota_refresh` 回执之前。比 v42 旧的网页拒收这个 key 时只记日志。
+- **key `schedules`**（v48，`app/schedules.py` 的 `view`）：网页的「周期任务」读它，见[周期任务](usage.md#周期任务)。有过周期任务才推（一个都没有、也从没推过时不推，页面照 `ops` 画一个空的「周期任务」）；`COVEY_SCHEDULES` 关了推一次 `{on: false}`（推过才推），网页不画入口。
+  - `limits`：`title` 标题最多几个字（20）、`prompt` 要做的事最多几个字（2000）、`count` 最多几个（30）、`hours_max` 每隔几小时最多几（12）。没收到这个条目时页面用这几个默认值。
+  - 表单“交给谁”的选项页面从自己的快照拼：有管家（`butler_key`）时第一个是管家，再是普通话题（不是专项的话题，新的在前，最多 40 个，写“T12 标题”）。Covey 不推选项，`schedule_save` 时再核对（专项的话题、管家和负责人、代答的话题回 failed）。
+  - `items[]`：开着的按 `next_at` 先后，停着的在后。每个 `{id, title, prompt, target: {key, label, gone}, rule, rule_text, enabled, paused_why, next_at, running, created_at, updated_at, created_by, runs[]}`。`target.key` 是 `butler` 或话题 id，`label` 是“管家”或“T12 标题”，`gone` 是话题已经不是普通话题。`rule` 是 `{every, at, days, hours}`：`every` 是 `day`、`workday`（周一到周五）、`week`（`days` 里的那几天，1 是周一、7 是周日）、`hours`（每天从 `at` 起每 `hours` 小时到当天结束），`at` 是 `HH:MM`，时间都按 UTC+8；`rule_text` 是它的中文写法（“工作日 09:00”“周末 10:00”“每周一、三、五 18:30”“每天 09:00 起每 2 小时”），页面预览新规则时照同一个算法自己算（`web/shared/schedules.ts`）。`next_at` 是下一次的时刻（秒），停着时是 null；`paused_why` 是 Covey 自己停用它的原因（话题不在了、归进了专项）；`running` 是上一次起的那一轮还没结束。`created_by` 是 `web` 或 `butler`。
+  - `runs[]`：最近 10 次，新的在前，`{at, fired_at, state, why, late, missed, topic_key}`。`at` 是本该跑的时刻；`state` 是 `queued`（排上了还没开始）、`running`（在跑；在等你回答时 `why` 写“在等你回答”）、`done`、`failed`（`why` 写原因）、`stopped`（已停止）、`skipped`（没起这一轮，`why` 写原因，如“上一次（昨天 09:00）还没跑完，这一次跳过”）；`late` 是补跑（本该那时跑，Covey 停着）；`missed` 是那之前还错过几次没补；`topic_key` 是那一轮在哪个话题（管家的是管家话题的 key）。
+  - 单独一个请求推：记录文件变了（每个一次 stat）、每分钟一次（一轮的状态和“下一次”的字样会变）、全量对时、两个操作回执之前。比 v48 旧的网页拒收这个 key 时只记日志（第一次和每第十次）。
 ### 网页发回的操作
 
 `web-inbox` 线程 GET `/sync/inbox?after=<seq>&wait=8`（取到新操作就立刻再取一次）。认 `wait` 的网页（回的 JSON 带 `"waited": true`，见[更快的取数](#更快的取数可选参数)）没有新操作时把请求挂住，等到有了再回，Covey 拿到回音马上再问；不认的旧网页马上回，Covey 照旧隔 `poll_seconds`（默认 0.5 秒）再问。
@@ -379,6 +385,8 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `memory_edit`（v43） | 不带 `topic_key`、`project_key`，`payload` 是 `{v: 43, action, …}`：改记忆，见[数据约定 v45](#数据约定-v45记忆一页式)；没有 `v` 的 v37 写法已下线，回 failed |
 | `upgrade`（v39） | 不带 `topic_key`、`project_key`，`payload` 是 `{action}`：`check` 查新版本、`run` 升级，见[版本与更新](#版本与更新)；没配升级器时回 failed |
 | `quota_refresh`（v42） | 不带 `topic_key`、`project_key`，`payload` 空，只认主人：立刻重读所有额度来源、agy 查每个号的 `/usage`，在后台线程里做，回执马上回；Bridge 侧 5 分钟冷却，冷却内只重新推一次现有快照，回执说“刚查过”，见[账号与额度](#账号与额度)；没有可读的来源时回 failed |
+| `schedule_save`（v48） | 不带 `topic_key`、`project_key`，只认主人：建、改、停用、启用一个周期任务，见下 |
+| `schedule_remove`（v48） | 不带 `topic_key`、`project_key`，`payload` 是 `{id}`，只认主人：删一个周期任务，见下 |
 | `revisit_cancel`（v35） | `topic_key`，`payload` 是 `{set_at}`：取消话题的 Covey 定时回看，同飞书看板的「取消」，见下 |
 | `memory_undo`（v34） | `topic_key`，`payload` 是 `{job_id, entry_id}`：撤销这一轮刚记下的一条记忆，同答案卡上的「不对」，见下 |
 | `login` | 自托管网页的“用飞书登录”：`op_id` 是 `login-<request_id>`，`payload` 是 `{request_id, code, browser, os, ip, at}`；Covey 在私聊发确认卡（[网页登录确认](#网页登录确认)），回执只说卡发出了；主人的决定由 Covey 推 `type` 为 `login` 的条目（`key` 是 `request_id`，`data` 是 `{decision: approved \| denied, decided_at}`）告诉网页 |
@@ -420,6 +428,8 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 **`memory_edit`**（v37 的写法，没有 `v`）：已下线。旧网页的设置页「记忆」只读，Covey 回 failed“这个页面版本太旧，刷新网页后到「记忆」里改”；改记忆走 v43 的写法。
 
 **`revisit_cancel`**（v35，`app/web_ops.py`）：`topic_key` 是话题，`payload.set_at` 是话题的 `revisit.set_at`（这条预约约下的时刻）。只认主人（`app/access.py` 的 `is_owner`），话题要在主人私聊里。照 `core/revisits.py` 的 `cancel` 取消：时刻对得上才删，换了新预约不误删。回执：办好回 done“已取消定时回看”；已经没有了（回看过、取消过）回 done“这条定时回看已经没有了”；预约已换成新的回 failed“这条定时回看已经换成了新的，没有取消”，页面等下一次推送换上新的；Covey 已经在回看（`running`）回 failed“Covey 已经在回看了，这一次取消不了”。办完 Covey 马上重看这个话题（`Collector.touch`），页面不用等下一轮补扫。
+
+**`schedule_save`、`schedule_remove`**（v48，`app/web_ops.py`，改记录的是 `app/schedules.py` 的 `save`、`remove`，管家的 `schedule_set` 也走它们）：`schedule_save` 的 `payload` 是 `{id?, title?, prompt?, target?, rule?, enabled?}`，别的键回 failed。没有 `id` 是新建：`title`（去掉多余空白，超过 20 字截断，不能空）、`prompt`（1 到 2000 字）、`target`（`"butler"` 或话题 id）、`rule`（形状同 `schedules` 条目）都要有，`enabled` 默认 true；话题要在主人私聊里、是普通话题，管家要开着；超过 30 个回 failed。有 `id`（8 位十六进制）是改：只改带了的字段，改了规则或启用时下一次从现在重算；只带 `enabled` 就是停用、启用。回执：done“已建好：工作日 09:00，下一次 明天 09:00”“已保存：…”“已停用”“已启用，下一次 …”，规则不对、话题不能设、找不到这个周期任务都回 failed 并写原因。`schedule_remove`：done“已删除周期任务「标题」”，已经没有了也是 done“这个周期任务已经没有了”。两个都在回执之前推一次 `schedules`。
 
 **`memory_undo`**（v34）：`topic_key` 是那一轮的话题，`payload.job_id` 是那一轮的任务号（一轮条目的 `job_id`），`payload.entry_id` 是 `notes` 里那条“记下了”的 `entry_id`。和答案卡上点「不对」是同一个调用（`app/memory_collect.py` 的 `take_back`）：那条记忆作废，任务记录里那条 note 改成 `undone`，答案卡的那几行原地重画；回 done“已撤销：<前 40 字>”。已经撤销过的回 done“这条记忆已经撤销过了”，什么都不改。不是主人、话题里没有这个任务、这一轮没记下这条的回 failed。
 
@@ -621,5 +631,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v45 | 记忆一页式（[数据约定 v45](#数据约定-v45记忆一页式)）：`memory:index` 去掉 `health`、`imports`、`scopes[].rules`，不再推 `memory:previews`、`memory:import:<页>`；条目去掉 `carried_next`，决定补问的话题的 T 号；记录不列问题卡回答的自动写入；`memory_edit` 去掉 `import`、`ignore`；一轮的 `notes` 多推 `superseded`、`pending` |
 | v46 | 常用路径与设备（[数据约定 v46](#数据约定-v46常用路径与设备)）：设置页 `repos` 每条的 `kind`、`device` 和页上的 `devices`，`repos_add` 的 `device`；`nodes` 的 `rows`、`adding`、`can_add_device`、`error`；`device_add`、`device_set`、`device_remove`、`device_check` 设置操作，都可选 |
 | v47 | 管家和负责人话题条目的 `session`（[会话体检](#话题条目)）：会话的轮数、开始时刻和原因、压过几次、上一轮结束时的上下文、下一轮压缩还是新开，可选 |
+| v48 | `settings` 的 `schedules` 条目和 `schedule_save`、`schedule_remove` 操作（[周期任务](usage.md#周期任务)）；`COVEY_SCHEDULES=0` 时推 `{on: false}`、`ops` 里没有这两个 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

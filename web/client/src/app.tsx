@@ -12,6 +12,7 @@ import SearchPage from './cv/Search';
 import TopicPage from './cv/TopicPage';
 import UsagePage from './cv/UsagePage';
 import MemoryCenterPage from './cv/MemoryCenter';
+import SchedulesPage from './cv/SchedulesPage';
 import NotFound from './pages/NotFound/NotFound';
 
 const RoutesComponent = () => {
@@ -31,6 +32,7 @@ const RoutesComponent = () => {
         <Route path="memory/:tab" element={<MemoryCenterPage />} />
         <Route path="search" element={<SearchPage />} />
         <Route path="usage" element={<UsagePage />} />
+        <Route path="schedules" element={<SchedulesPage />} />
       </Route>
       <Route path="*" element={<NotFound />} />
     </Routes>

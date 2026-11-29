@@ -128,7 +128,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
              'settings_hub', 'overview', 'butler_env', 'butler_tools', 'butler_search', 'memguard_alerts', 'storage_alerts', 'digest', 'memory_tidy',
              'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'projects', 'project_tidy',
              'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards',
-             'welcome', 'revisits', 'collab', 'fold_close', 'owner_ledger', 'quota_watch', 'batch_switch')
+             'welcome', 'revisits', 'schedules', 'collab', 'fold_close', 'owner_ledger', 'quota_watch', 'batch_switch')
 
     def __init__(self, *, script_path, component_factory=components, task_runner=False):
         self.runtime = Runtime(script_path=script_path)
@@ -192,7 +192,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.group_menu import GroupMenu
         from covey.app.harness_switch import HarnessSwitch
         from covey.app import (batch_switch, butler_knowledge, butler_memory, butler_search, butler_panel, butler_tools,
-                                butler_topics)
+                                butler_topics, schedules)
         from covey.app.butler_env import ButlerEnv
         from covey.app.butler_panel import ButlerPanel
         from covey.app.butler_tools import ButlerTools
@@ -208,6 +208,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.weekly_usage import WeeklyUsage
         from covey.app.welcome import Welcome
         from covey.app.revisits import Revisits
+        from covey.app.schedules import Schedules
         from covey.app.owner_ledger import Reconcile as OwnerLedger
         from covey.app.quota_watch import QuotaWatch
         from covey.app.collab_flow import Collaboration
@@ -243,7 +244,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.butler_tools = ButlerTools(self.butler_env, handlers={**butler_tools.TOOLS, **butler_search.TOOLS,
                                                                  **butler_topics.TOOLS, **butler_panel.TOOLS,
                                                                  **butler_memory.TOOLS, **butler_knowledge.TOOLS,
-                                                                 **batch_switch.TOOLS,
+                                                                 **batch_switch.TOOLS, **schedules.TOOLS,
                                                                  **PROJECT_BUTLER_TOOLS})
             self.butler_search = butler_search.ButlerSearch(self.butler_env)  # Reads the checkpoints topics_search looks into.
             # A fold closed by a click on its text (app/fold_close.py).
@@ -304,6 +305,9 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.source_watch = SourceWatch(self.runtime, self.topics, self.messenger, self.voice)
             # 到点回来看 (app/revisits.py): the thread that queues a topic's turn at the time it asked, COVEY_REVISIT=1.
             self.revisits = Revisits(self.runtime, self.topics)
+            # 周期任务 (app/schedules.py): the thread that starts a turn of the butler or a topic at each time a schedule's rule
+            # names, unless COVEY_SCHEDULES=0.
+            self.schedules = Schedules(self.runtime, self.topics, self.messenger, self.voice, self.butler)
             # 协作 (app/collab_flow.py), COVEY_COLLAB=1: the thread that dispatches, expires and reconciles its asks, and the
             # API the web page and cards call; without the switch it has no thread.
             self.collab = Collaboration(self.runtime, self.topics, self.messenger, self.voice)
@@ -320,7 +324,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                         self.welcome,
                         self.dispatch_cards, self.project_cards, self.projects, self.project_tidy,
                         self.project_loop, self.devices, self.nodes, self.web_sync, self.source_watch,
-                        self.revisits, self.collab, self.owner_ledger, self.quota_watch, *self.extension_features)
+                        self.revisits, self.schedules, self.collab, self.owner_ledger, self.quota_watch, *self.extension_features)
             # The bot menu's items (app/bot_menu.py): each answers in the owner's private chat, its card
             # replacing the one it sent before, or folding and unfolding it while it is the newest (``menu_folds()``).
             self.menu = BotMenu(self.runtime, INBOUND_DIR,

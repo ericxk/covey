@@ -19,7 +19,7 @@ import type {
   UploadDoneResponse,
   UploadPartRequest,
   UploadStartRequest,
-  UploadStartResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryKeyResponse,
+  UploadStartResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryKeyResponse, SchedulesResponse,
 } from '@shared/api.interface';
 
 export async function fetchMe(): Promise<{ name: string | null }> {
@@ -132,6 +132,13 @@ export async function fetchUpgrade(): Promise<UpgradeResponse | null> {
 export async function fetchQuota(): Promise<QuotaResponse | null> {
   const res = await axiosForBackend({ url: '/api/quota', method: 'GET' });
   const d = res.data as QuotaResponse | '';
+  return d && typeof d === 'object' && d.data && typeof d.data === 'object' ? d : null;
+}
+
+/** v48：周期任务；Covey 没推过时是 null（空响应体） */
+export async function fetchSchedules(): Promise<SchedulesResponse | null> {
+  const res = await axiosForBackend({ url: '/api/schedules', method: 'GET' });
+  const d = res.data as SchedulesResponse | '';
   return d && typeof d === 'object' && d.data && typeof d.data === 'object' ? d : null;
 }
 

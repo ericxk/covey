@@ -21,7 +21,7 @@ from covey.core.turn_source import ASK, HANDOVER, LEGACY, MALFORMED, OWNER, REPL
 REPO = Path(__file__).resolve().parent.parent
 FULL = HarnessCapabilities(read_only=True, collab=True)
 NEW_KINDS = frozenset({"relay", "lead", "wake", "answer", "answer_for"})  # WAVE12 C1: read and run from W1-0, stamped later.
-ALL_KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, *NEW_KINDS})
+ALL_KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, *NEW_KINDS, "schedule"})  # 周期任务 (T991): app/schedules.py queues it.
 
 
 def asked(**extra):

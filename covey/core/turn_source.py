@@ -49,13 +49,16 @@ LEAD = "lead"  # 负责人派活: a project's lead hands work to one of its topi
 WAKE = "wake"  # 叫醒负责人: the Bridge wakes a project's lead (app/project_loop.py).
 ANSWER = "answer"  # 主人作答续接: the continuation of the owner's own answer (or of the butler's, carrying his message).
 ANSWER_FOR = "answer_for"  # 负责人替答续接: the continuation of an answer a lead gave for him (project_answer).
+SCHEDULE = "schedule"  # 周期任务: the Bridge starts a turn of the butler or a topic at a time the owner set (app/schedules.py).
 MALFORMED = "?"  # A field that is not an object, or whose kind is not a string.
-KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR})
+KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE})
 # The kinds this release runs, LEGACY aside. A package that runs another adds it here: ``handover`` since 话题转交管家
 # (app/butler_asks.py) queues such a turn of the butler's; the two of 协作 since app/collab_flow.py queues them (with the
 # switch, on a Harness that declares NEEDS: its consumers ask ``behavior``). The five of the hands-on and continuations run
 # from W1-0, before any release stamps them (readers first: a rollback to this release still runs what the next one stamped).
-RUNS = frozenset({OWNER, HANDOVER, ASK, REPLY, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR})
+# ``schedule`` since 周期任务 (app/schedules.py) queues such turns; a release before it does not run one (it never takes
+# a schedule's words for the owner's message).
+RUNS = frozenset({OWNER, HANDOVER, ASK, REPLY, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE})
 SWITCHED = frozenset({ASK, REPLY})  # Run only with SWITCH on.
 # HarnessCapabilities fields each kind needs: an ask runs in a fork of its helper's session held to CONSULT
 # (app/collab_channel.py; with no session to fork, from the helper's record), a continuation is the integrator's own turn.
@@ -125,6 +128,11 @@ BEHAVIOR = {
                      owner_send=True, joinable=True),
     ANSWER_FOR: Behavior(owner_words=False, answers_questions=True, steers=False, read_only=False, own_delivery=True,
                          owner_send=False, joinable=False),
+    # The words are what the owner wrote when he set the schedule, not his message now: no memory is taken from them, they
+    # answer no question and join no message; the turn's result is its topic's (the butler's) as any turn's is, and a
+    # 代发 it drafts waits for his confirmation on its card as every one does.
+    SCHEDULE: Behavior(owner_words=False, answers_questions=False, steers=False, read_only=False, own_delivery=True,
+                       owner_send=True, joinable=False),
 }
 
 

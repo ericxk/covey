@@ -25,6 +25,7 @@ import type {
   MainMemoryResponse,
   UpgradeResponse,
   QuotaResponse,
+  SchedulesResponse,
   MemoryKeyResponse,
 } from '@shared/api.interface';
 import { MEMORY_KEY_RE } from '@shared/api.interface';
@@ -100,6 +101,13 @@ export class WorkbenchController {
   quota(@Req() req: Request): Promise<QuotaResponse | null> {
     mustBeOwner(req);
     return this.svc.quota();
+  }
+
+  /** v48：周期任务（规则、交给谁、下一次、最近几次）；Covey 没推过就是 null */
+  @Get('schedules')
+  schedules(@Req() req: Request): Promise<SchedulesResponse | null> {
+    mustBeOwner(req);
+    return this.svc.schedules();
   }
 
   /** v16：整理专项的建议；Covey 还没推过就是 null */

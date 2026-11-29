@@ -72,6 +72,7 @@
     "test:devices": "node --import ./scripts/alias.mjs --test scripts/devices-page.test.mjs",
     "test:paths": "node --import ./scripts/alias.mjs --test scripts/paths-devices.test.mjs",
     "test:quota": "node --import ./scripts/alias.mjs --test scripts/quota.test.mjs",
+    "test:schedules": "node --import ./scripts/alias.mjs --test scripts/schedules.test.mjs",
     "test:boardrail": "node --import ./scripts/alias.mjs --test scripts/rail-data.test.mjs",
     "test:progress": "node --import ./scripts/alias.mjs --test scripts/progress.test.mjs",
     "test:brief": "node --import ./scripts/alias.mjs --test scripts/brief.test.mjs",

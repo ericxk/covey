@@ -69,6 +69,8 @@ KINDS) as the owner's own and says (state, message) for the ack.
   without ``v`` are gone (T908 M3b): an older page's is refused as an operation not known.
 - ``revisit_cancel`` (data contract v35): 取消 on a topic's 定时回看, ``payload.set_at`` the time it was asked for (core/revisits.py cancel);
   gone already says so, ``done``; one Covey is looking at now, or a newer one that replaced it, is ``failed`` and stays.
+- ``schedule_save``, ``schedule_remove`` (data contract v48, the owner's only): a 周期任务 set, changed, turned off or on, or removed
+  (app/schedules.py save and remove, as the butler's schedule_set does them); no topic or project with them.
 The topic or project has to be the owner's private chat's, known and not over; anything else is ``failed`` with the reason.
 
 Rules (AGENTS.md): nothing is sent from under a record's lock; a write to a task is not replayed (the ledger, core/web_sync.py, keeps an
@@ -85,7 +87,7 @@ from covey.app import auto_retry, memory_collect, project_clicks, project_lead, 
 from covey.app.answers import WEB, AnswerBy, AnswerIncomplete, answer_fields, skip_all_fields, submitted_answer
 from covey.app.binding import stale_job_card
 from covey.app.runtime import job_stage, supplement_target_of
-from covey.app import quota_watch, self_upgrade, web_files, web_memory, web_quota
+from covey.app import quota_watch, schedules, self_upgrade, web_files, web_memory, web_quota
 from covey.app.web_settings import WebSettings
 from covey.app.web_turns import STOP_AUTO_RETRY
 from covey.core import board_read, inbound_ledger, collab, collab_records, failure, project_memory, projects, revisits, triage, turn_source, web_sync
@@ -163,7 +165,8 @@ class Ops:
                        "login": self.login, "project_finish": self.project_finish, "project_stop": self.project_stop,
                        "memory_undo": self.memory_undo, "revisit_cancel": self.revisit_cancel,
                        "memory_edit": self.memory_edit, "upgrade": self.upgrade,
-                       "quota_refresh": self.quota_refresh}.get(kind)
+                       "quota_refresh": self.quota_refresh, "schedule_save": self.schedule_save,
+                       "schedule_remove": self.schedule_remove}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_chat()
@@ -923,6 +926,28 @@ class Ops:
             return "这条定时回看已经没有了（已经回看过，或已取消）"
         self.runtime.log(f"revisit cancelled from the page topic={topic[-8:]}")
         return "已取消定时回看"
+
+    def schedule_owner(self, row, kind) -> None:
+        if row.get("topic_key") or row.get("project_key"):
+            raise ValueError(f"{kind} 不带话题和专项")
+        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+            raise ValueError("只有主人能改周期任务")
+
+    def schedule_save(self, state, chat, row, payload) -> str:
+        """``schedule_save`` (v48): a 周期任务 set (no ``id``) or changed (app/schedules.py save); the item is pushed before the ack."""
+        self.schedule_owner(row, "schedule_save")
+        said = schedules.save(state, chat, payload, by="web")
+        self.runtime.log(f"schedule saved from the page id={str(payload.get('id') or 'new')[:8]}")
+        return said
+
+    def schedule_remove(self, state, chat, row, payload) -> str:
+        """``schedule_remove`` (v48): a 周期任务 removed (app/schedules.py remove); gone already is done too."""
+        self.schedule_owner(row, "schedule_remove")
+        if set(payload) - {"id"}:
+            raise ValueError("schedule_remove 只有 id")
+        said = schedules.remove(state, chat, payload.get("id"))
+        self.runtime.log(f"schedule removed from the page id={str(payload.get('id'))[:8]}")
+        return said
 
     def reopen(self, state, chat, row, payload) -> str:
         pid = str(row.get("project_key") or "")

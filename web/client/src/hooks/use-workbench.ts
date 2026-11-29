@@ -12,8 +12,8 @@ import type {
   SnapshotResponse,
   SnapshotTopic,
   TurnView,
-  TurnsResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryIndex, MemoryKeyResponse } from '@shared/api.interface';
-import { fetchMe, fetchReport, fetchRoom, fetchSearch, fetchSettings, fetchStats, fetchTidy, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSnapshot, fetchTurns, fetchUsage, postOutbox } from '@client/src/api/workbench';
+  TurnsResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryIndex, MemoryKeyResponse, SchedulesResponse } from '@shared/api.interface';
+import { fetchMe, fetchReport, fetchRoom, fetchSearch, fetchSettings, fetchStats, fetchTidy, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSchedules, fetchSnapshot, fetchTurns, fetchUsage, postOutbox } from '@client/src/api/workbench';
 import { mergeCollabs } from '@client/src/cv/collab';
 import { needsWarm, warmList, warmSig, WARM_STALE_MS } from '@client/src/cv/warmup';
 import { calibFailed, calibGotFull, calibHidden, calibOnline, calibStart, calibVisible, isSnapshot, mergeSnapshot, planSnapshot, type Calib } from '@client/src/cv/snapshotMerge';
@@ -345,6 +345,19 @@ export const useQuota = (enabled = true) =>
     queryFn: fetchQuota,
     enabled,
     refetchInterval: (q): number => (q.state.data?.data.refresh.busy ? 3000 : 30000),
+    staleTime: 2000,
+    gcTime: KEEP_MS,
+    retry: 1,
+  });
+
+export const SCHEDULES_KEY = ['schedules'] as const;
+/** v48：周期任务。只在 Covey 认 schedule_save 操作（settings.ops）时取：有一条上一次还在做时每 5 秒（看它做完），其余每 30 秒（下一次、最近几次随到点变） */
+export const useSchedules = (enabled = true) =>
+  useQuery<SchedulesResponse | null>({
+    queryKey: SCHEDULES_KEY,
+    queryFn: fetchSchedules,
+    enabled,
+    refetchInterval: (q): number => (q.state.data?.data.items.some((x) => x.running) ? 5000 : 30000),
     staleTime: 2000,
     gcTime: KEEP_MS,
     retry: 1,

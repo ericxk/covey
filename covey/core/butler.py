@@ -208,7 +208,7 @@ def worded(text: str, of) -> str:
 
 def mcp_config(release: Path, state_dir: Path, job_key: str, python: str, lead: str = "") -> dict:
     """The --mcp-config of a butler job's Claude Code: the Bridge's tools and nothing else. The variables that
-    switch on the history tool and the butler's wording of topic_start (core/butler_tool_specs.py listed) are
+    switch on the history tool, the 周期任务 tools and the butler's wording of topic_start (core/butler_tool_specs.py listed) are
     handed on when the Bridge has them. ``lead``: the id of the project whose lead's job it is (COVEY_PROJECTS on): the
     server then lists the lead's tools (project_*) instead (app/project_lead.py), with COVEY_COLLAB handed on too (its
     project_checklist and project_answer's evidence, core/butler_tool_specs.py lead_tools) and COVEY_PROJECT_AUTOWAKE
@@ -219,7 +219,8 @@ def mcp_config(release: Path, state_dir: Path, job_key: str, python: str, lead: 
               "COVEY_BUTLER_RULES": cenv.get("COVEY_BUTLER_RULES", "").strip(),  # BUTLER_RULES_ENV
               "COVEY_PROJECTS": cenv.get("COVEY_PROJECTS", "").strip(),  # PROJECTS_ENV: the butler's project tools
               "COVEY_PROJECT_TRIAGE": cenv.get("COVEY_PROJECT_TRIAGE", "").strip(),  # TRIAGE_ENV: the lead's question tools
-              "COVEY_PROJECT_TIDY": cenv.get("COVEY_PROJECT_TIDY", "").strip()}  # TIDY_ENV: the butler's projects_tidy
+              "COVEY_PROJECT_TIDY": cenv.get("COVEY_PROJECT_TIDY", "").strip(),  # TIDY_ENV: the butler's projects_tidy
+              "COVEY_SCHEDULES": cenv.get("COVEY_SCHEDULES", "").strip()}  # SCHEDULES_ENV: the butler's 周期任务 tools
     if lead:
         handed["COVEY_COLLAB"] = cenv.get("COVEY_COLLAB", "").strip()  # COLLAB_ENV: the lead's project_checklist, evidence
         # AUTOWAKE_ENV: whether project_topic_start may say a topic's end wakes the lead (core/butler_tool_specs.py lead_tools).

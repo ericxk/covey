@@ -227,7 +227,7 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual([d for k, d in events if k == "token_usage"], [])
 
     BUTLER_ENV = {"COVEY_BUTLER_RULES": "1", "COVEY_PROJECTS": "1", "COVEY_KNOWLEDGE": "1",
-                  "COVEY_HISTORY_CMD": "/absolute/history", "COVEY_PROJECT_TIDY": "suggest"}
+                  "COVEY_HISTORY_CMD": "/absolute/history", "COVEY_PROJECT_TIDY": "suggest", "COVEY_SCHEDULES": "1"}
 
     def butler_home(self, **env):
         """The butler's server in a private home with BUTLER_ENV's switches on: its eager tools, in order, and the

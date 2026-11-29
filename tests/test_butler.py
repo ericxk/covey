@@ -1296,7 +1296,8 @@ class TurnTest(ButlerUnifiedCase):
         ctx, _ = self.turn(job)
         config = ctx.options['mcp_config']['mcpServers'][butler.MCP_SERVER]
         # The switches are handed on as they stand (the tests run them at 0, unset would mean on).
-        switches = {name: cenv.get(name, '') for name in ('COVEY_BUTLER_RULES', 'COVEY_PROJECTS', 'COVEY_PROJECT_TRIAGE', 'COVEY_PROJECT_TIDY')}
+        switches = {name: cenv.get(name, '') for name in ('COVEY_BUTLER_RULES', 'COVEY_PROJECTS', 'COVEY_PROJECT_TRIAGE', 'COVEY_PROJECT_TIDY',
+                                                          'COVEY_SCHEDULES')}
         self.assertEqual(config['env'], cenv.mirrored({butler.STATE_ENV: str(self.state), butler.JOB_ENV: 'om_1', **switches}))
         self.assertEqual(Path(config['args'][-1]), session.RELEASE / butler.MCP_ENTRY)
         self.butler_on(False)

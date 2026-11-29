@@ -128,9 +128,13 @@ def rows_of(settings_) -> list:
 def page_ops() -> list:
     """The page's operations this Covey does (``ops``, v34): core/web_sync.py KINDS, ``upgrade`` (v39) only with an upgrader set up
     (app/self_upgrade.py config), so a page draws 版本与更新 only then; ``quota_refresh`` (v42) only with a quota source to read
-    (app/quota_watch.py ``wanted``), so a page draws 账号与额度 only then."""
+    (app/quota_watch.py ``wanted``), so a page draws 账号与额度 only then; ``schedule_save`` and ``schedule_remove`` (v48) unless
+    COVEY_SCHEDULES is off, so a page draws 周期任务 only then."""
+    from covey.core import schedules
+
     return [kind for kind in web_sync.KINDS if (kind != "upgrade" or self_upgrade.config() is not None)
-            and (kind != "quota_refresh" or quota_watch.wanted())]
+            and (kind != "quota_refresh" or quota_watch.wanted())
+            and (kind not in ("schedule_save", "schedule_remove") or schedules.enabled())]
 
 
 # -- 仓库 (data contract v43 ``repos``): the repository map and the worktrees ---------------------------------------------------

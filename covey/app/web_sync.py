@@ -32,7 +32,7 @@ there is no thread and no request.
   say who wrote them (data contract v3).
 - The ``settings`` items of their own, each built when its few stats moved: 整理专项 (push_tidy), the 记忆 tab of v37 (push_memory), the
   记忆's ``memory:*`` keys of v43/v45 (push_memory_center: one stat of the memory's sentinel; a key gone taken back), 版本与更新
-  (push_upgrade) and 账号与额度 (push_quota).
+  (push_upgrade), 账号与额度 (push_quota) and 周期任务 (push_schedules).
 - The key is read from the config's key_file and appears in no log line and no record.
 
 Rule 1 (AGENTS.md): no lock is held across a request; records are read, not locked."""
@@ -46,7 +46,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app import card_lanes, self_upgrade, web_files, web_images, web_memory, web_pairing, web_quota
+from covey.app import card_lanes, schedules, self_upgrade, web_files, web_images, web_memory, web_pairing, web_quota
 from covey.app.web_collect import Collector, Shared
 from covey.app.web_ops import TOKEN, Ops
 from covey.app.web_push_client import Client, WebError
@@ -218,6 +218,7 @@ class WebSync:
         self.center_rest, self.center_broken = 0.0, 0  # No full build before (monotonic); builds that raised in a row.
         self.upgrade_stamps, self.upgrade_lock, self.upgrade_failed = None, threading.Lock(), 0  # The 版本与更新 item (push_upgrade).
         self.quota_stamps, self.quota_lock, self.quota_failed = None, threading.Lock(), 0  # The 账号与额度 item (push_quota).
+        self.schedules_stamps, self.schedules_lock, self.schedules_failed = None, threading.Lock(), 0  # The 周期任务 item (push_schedules).
         self.asks_failed, self.asks_tried, self.asks_full = 0, None, False  # The 要你处理 item (push_asks): failures in a row, the rev tried last, a pass began.
         self.ledger = None
         self.op_lanes = OpLanes(runtime.log)  # The page's operations (inbox_once, do_op).
@@ -787,6 +788,8 @@ class WebSync:
         self.push_upgrade(full=full)
         passer.mark("quota")
         self.push_quota(full=full)
+        passer.mark("schedules")
+        self.push_schedules(chat, full=full)
         passer.mark("images")
         self.push_images(passer, now)
         passer.mark("saving")
@@ -1228,6 +1231,48 @@ class WebSync:
         finally:
             self.quota_lock.release()
 
+    def push_schedules(self, chat, full=False) -> int:
+        """The ``settings`` item ``schedules`` (周期任务, app/schedules.py view, data contract v48), posted on its own as ``push_quota`` is:
+        when a schedule's record changed (a stat each), once a minute (the state of a run's turn, the next time's words), on a full pass
+        and before the ack of a ``schedule_save`` or ``schedule_remove``. Nothing while there is no schedule and never was one (the page
+        draws an empty 周期任务 from ``ops``); with the switch off it is ``{on: false}`` once, if it was pushed. A page older than v48
+        refuses the key: logged the first time and every tenth. How many went."""
+        state = getattr(self.env, "state_dir", None)
+        if not state or not chat:
+            return 0
+        if not self.schedules_lock.acquire(blocking=False):
+            return self.lock_held("schedules")
+        try:
+            full = self.catch_up("schedules", full)
+            now = time.time()
+            on = schedules.records.enabled()
+            stamps = (on, schedules.records.stamps(state) if on else (), int(now // 60))
+            if not full and stamps == self.schedules_stamps:
+                return 0
+            self.schedules_stamps = stamps
+            if (not on or not stamps[1]) and ("settings", web_sync.SCHEDULES_KEY) not in self.sent:
+                return 0
+            data = schedules.view(state, chat, now)
+            each = web_sync.item("settings", web_sync.SCHEDULES_KEY, data)
+            if self.sent.get((each["type"], each["key"])) == each["rev"]:
+                return 0
+            try:
+                self.client.request("POST", "/sync/upsert", {"items": [each], "deleted": []})
+            except Exception as exc:  # noqa: BLE001 - logged; the next change or full look tries again
+                self.schedules_failed += 1
+                self.schedules_stamps = None
+                if self.schedules_failed == 1 or self.schedules_failed % 10 == 0:
+                    self.runtime.log(f"web schedules not pushed ({self.schedules_failed}): {type(exc).__name__}: {self.why(exc)}")
+                return 0
+            self.schedules_failed = 0
+            self.sent[(each["type"], each["key"])] = each["rev"]
+            return 1
+        except Exception as exc:  # noqa: BLE001 - records that cannot be read stop nothing
+            self.runtime.log(f"web schedules not built: {type(exc).__name__}")
+            return 0
+        finally:
+            self.schedules_lock.release()
+
     # -- inbox ----------------------------------------------------------------------------------------------------------
 
     def inbox_once(self) -> int:
@@ -1312,7 +1357,8 @@ class WebSync:
             for topic in touched:
                 self.collector.touch(topic)
             self.wake.set()  # The quick look builds what the operation touched now, not at its next tick.
-            if kind in ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh"):
+            if kind in ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "schedule_save",
+                        "schedule_remove"):
                 self.before_ack(kind)  # The page reads the new settings, the tidy list, the memory when it sees done.
             if kind == "answer" and state == "done":
                 self.push_question(row)  # The page reads the question closed when it sees done, not once the touch rebuilt the topic.
@@ -1391,6 +1437,9 @@ class WebSync:
             return
         if kind == "quota_refresh":
             self.push_quota(full=True)  # The page reads that the reading is under way (or the snapshots as they are: it just did) when it sees done.
+            return
+        if kind in ("schedule_save", "schedule_remove"):
+            self.push_schedules(chat, full=True)  # The page reads the schedule as it is now when it sees done.
             return
         if kind in ("settings", "launch"):
             self.settings_due = True

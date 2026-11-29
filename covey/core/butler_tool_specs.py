@@ -119,6 +119,37 @@ MEMORY_TOOLS = (
          "limit": {"type": "integer", "minimum": 1, "maximum": 30, "description": "最多几条，默认 10"}}}},
 )
 
+# 周期任务 (core/schedules.py, app/schedules.py): in TOOLS, taken out of the list when COVEY_SCHEDULES is off (the Bridge hands
+# it on, core/butler.py mcp_config). The butler's alone: a lead's list never has them (LEAD_SHARED does not name them).
+SCHEDULES_ENV = "COVEY_SCHEDULES"
+SCHEDULE_TOOLS = (
+    {"name": "schedules_list",
+     "description": "列出主人的周期任务：id、标题、规则（如“工作日 09:00”）、交给谁、下一次时间、上一次怎样、要做的事。"
+                    "主人问有哪些定时、周期任务，或要改、停、删某一个前先用它。",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "schedule_set",
+     "description": "主人明说要定期做一件事时（“每个工作日 9 点帮我看一下 X”“每周五下午让 T12 出周报”）建一个周期任务："
+                    "到点 Bridge 自己发起一轮，交给你（管家）或某个普通话题。只要等一次外部结果的，让话题写到点回来看，不用它。"
+                    "到点那一轮看不到现在的对话：prompt 里把背景写全（为什么做、看哪里、怎么算做完、做完怎么交给主人），"
+                    "用主人的说法，不写本机路径。上一次还没跑完的，这一次跳过；Covey 停着时错过的只补最近一次。"
+                    "给 id 是改：只改给了的字段；enabled false 停用、true 启用；remove true 删掉（主人说删才删）。"
+                    "回复里告诉主人规则（中文）和下一次时间，网页「周期任务」里能看、改、停。",
+     "input_schema": {"type": "object", "properties": {
+         "id": {"type": "string", "description": "改、停、删时填：schedules_list 里的 id；新建不填"},
+         "title": {"type": "string", "description": "标题，说是哪件事：中文，20 字以内"},
+         "prompt": {"type": "string", "description": "到点要做的事和全部背景（最多 2000 字）：到点那一轮看不到现在的对话"},
+         "target": {"type": "string", "description": "交给谁：butler（你自己，管家）或话题的 T 号（如 T412）；专项的话题不行"},
+         "every": {"type": "string", "enum": ["day", "workday", "week", "hours"],
+                   "description": "day 每天，workday 工作日（周一到周五，不认节假日），week 每周的某几天（填 days），"
+                                  "hours 每天从 at 起每隔几小时（填 hours）"},
+         "at": {"type": "string", "description": "几点，HH:MM（北京时间），如 09:00"},
+         "days": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 7},
+                  "description": "every 是 week 时填：星期几，1 是周一，7 是周日"},
+         "hours": {"type": "integer", "minimum": 1, "maximum": 12, "description": "every 是 hours 时填：每隔几小时"},
+         "enabled": {"type": "boolean", "description": "false 停用，true 启用"},
+         "remove": {"type": "boolean", "description": "true：删掉这个周期任务（要给 id）"}}}},
+)
+
 TOOLS = (
     {"name": "topics_list",
      "description": "列出主人私聊里的话题：等你 / 有结果没看 / 在做 / 最近的，每行是 T 号、标题、所在组、工作区、Harness、"
@@ -237,6 +268,7 @@ TOOLS = (
          "model": {"type": "string", "description": "换到哪个模型"},
          "effort": {"type": "string", "description": "思考预算"},
          "basis": {"type": "string", "description": "主人要换配置的原话里连续的一段，Bridge 会核对"}}}},
+    *SCHEDULE_TOOLS,
 )
 
 NAMES = tuple(tool["name"] for tool in TOOLS)
@@ -600,6 +632,7 @@ def lead_tools(environ=None) -> tuple:
 # one's schema when it calls it. Its budget is the skills' too, and over it agy drops the largest tool whole, which was
 # topic_start (T750: the butler forked a finished topic in its place).
 SECONDARY = frozenset({"topic_priority", "topic_stop", "settings_panel", "topics_switch", "repos_list",
+                       *(tool["name"] for tool in SCHEDULE_TOOLS),  # 周期任务 are set now and then.
                        "project_memory_revise",  # T852: a lead revises a line now and then; agy reads its schema when it calls it.
                        *(tool["name"] for tool in MEMORY_TOOLS + HISTORY_TOOLS), TIDY_TOOL["name"]})
 # The tools that hand work to topics, what a turn of the butler or of a lead is for: such a Harness loads them first.
@@ -617,7 +650,7 @@ assert SECONDARY | HANDING <= set(ALL_NAMES + BUTLER_PROJECT_NAMES + PROJECT_NAM
 
 def listed(environ) -> tuple:
     """The tools the MCP server lists in ``environ``: TOOLS (the memory tools among them), with history_search when
-    COVEY_HISTORY_CMD is an absolute path; unless COVEY_BUTLER_RULES is off topic_start's
+    COVEY_HISTORY_CMD is an absolute path, without the 周期任务 ones when COVEY_SCHEDULES is off; unless COVEY_BUTLER_RULES is off topic_start's
     description is the butler's (``butler_tools``). The Bridge hands the variable on (core/butler.py mcp_config).
     A project's lead (COVEY_PROJECT_LEAD set) has ``lead_tools`` and nothing else."""
     if str(cenv.get(LEAD_ENV, "", environ)).strip():
@@ -625,7 +658,9 @@ def listed(environ) -> tuple:
     extra = ()
     if str(cenv.get(HISTORY_ENV, "", environ)).strip().startswith("/"):
         extra += HISTORY_TOOLS
-    tools = TOOLS + extra
+    tools = TOOLS + extra if extra else TOOLS
+    if not env_flag(SCHEDULES_ENV, True, environ):
+        tools = tuple(tool for tool in tools if tool not in SCHEDULE_TOOLS)
     tools = butler_tools(tools) if env_flag(BUTLER_RULES_ENV, True, environ) else tools
     if not env_flag(PROJECTS_ENV, True, environ):
         return tools

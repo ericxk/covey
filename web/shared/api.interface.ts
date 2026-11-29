@@ -7,7 +7,7 @@ export const TOPIC_STATES = ['等你', '在做', '做完', '已停止', '失败'
 export type TopicState = (typeof TOPIC_STATES)[number];
 
 /** memory_fix（v31）：三层记忆的纠正（改条件、只限当次、确认长期），见 MemoryFixPayload；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
-export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'memory_fix', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh'] as const;
+export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'memory_fix', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
@@ -1360,7 +1360,7 @@ export type SettingsWhat = (typeof SETTINGS_WHATS)[number];
 export const PROXY_OPS = ['enable', 'disable', 'row', 'pause', 'resume', 'remove'] as const;
 /** 同步条目 type=settings 的 key；settings 是设置快照，usage 是本周用量（v15），tidy 是整理专项的建议（v16），asks 是要你处理（v34），
  * memory 是主记忆（v37），upgrade 是版本与更新（v39），quota 是账号与额度（v42） */
-export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota'] as const;
+export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules'] as const;
 /** v43 记忆中心的键（≤41 字符，sync_state.name 是 varchar(64)）：
  *  memory:index    小键（侧栏角标只轮询它）：总数、待审核数、各范围摘要与每键 rev（v45 起没有体检、导入摘要、配额）
  *  memory:global   全局条目 + 待审核列表 + 最近 100 条变更记录
@@ -1741,6 +1741,87 @@ export interface QuotaData {
 export interface QuotaResponse {
   rev: string;
   data: QuotaData;
+  at: string;
+}
+
+/* ===== v48：周期任务（docs/web.md 数据约定 v48）。到点 Covey 自己发起一轮，交给管家或某个话题做一件事；
+ * 规则的中文写法和下一次时刻在 shared/schedules.ts（两边一样算），旧 Covey 不推 schedules、ops 里没有 schedule_save 时页面不画入口 ===== */
+
+/** 规则的种类：每天、工作日（周一到周五）、每周几、每天从 at 起每隔几小时 */
+export const SCHEDULE_EVERY = ['day', 'workday', 'week', 'hours'] as const;
+export type ScheduleEvery = (typeof SCHEDULE_EVERY)[number];
+/** 一条规则：时间一律按 UTC+8；days 只有 week 有（1 周一 … 7 周日，升序），别的是 []；hours 只有 hours 有（1–12），别的是 0 */
+export interface ScheduleRule {
+  every: ScheduleEvery;
+  /** HH:MM，两位数补零 */
+  at: string;
+  days: number[];
+  hours: number;
+}
+/** 一次到点的结果：queued 排上了还没开始、running 在跑或等你回答、done 做完了、failed 没做成、stopped 已停止、skipped 没排（why 写原因） */
+export const SCHEDULE_RUN_STATES = ['queued', 'running', 'done', 'failed', 'stopped', 'skipped'] as const;
+export type ScheduleRunState = (typeof SCHEDULE_RUN_STATES)[number];
+export interface ScheduleRun {
+  /** 本该跑的时刻（秒） */
+  at: number;
+  /** 真正排出去的时刻；没排是 null */
+  fired_at: number | null;
+  state: ScheduleRunState;
+  why: string;
+  /** 补跑：本该那时跑，Covey 停着 */
+  late: boolean;
+  /** 那之前还错过几次没补（停机期间只补最近一次） */
+  missed: number;
+  /** 那一轮在哪个话题（管家的是管家话题的 key）；没排是空串 */
+  topic_key: string;
+}
+/** 交给谁：key 是 butler 或话题 id，label 是“管家”或“T123 标题”；gone：话题已经不在了（不是普通话题了） */
+export interface ScheduleTarget {
+  key: string;
+  label: string;
+  gone?: boolean;
+}
+export interface ScheduleItem {
+  id: string;
+  title: string;
+  /** 要做的事和背景：到点那一轮只看得到它 */
+  prompt: string;
+  target: ScheduleTarget;
+  /** 形状不对时是 null（页面照写 rule_text，编辑时从默认规则起） */
+  rule: ScheduleRule | null;
+  rule_text: string;
+  enabled: boolean;
+  /** Covey 自己停的原因（话题不在了…），主人停的是空串 */
+  paused_why: string;
+  /** 下一次（秒）；停着是 null */
+  next_at: number | null;
+  /** 上一次排出去的那一轮还没结束 */
+  running: boolean;
+  created_at: number;
+  updated_at: number;
+  /** web、butler */
+  created_by: string;
+  /** 最近几次，新的在前 */
+  runs: ScheduleRun[];
+}
+export interface ScheduleLimits {
+  title: number;
+  prompt: number;
+  count: number;
+  hours_max: number;
+}
+/** settings 条目 schedules：on 为 false（COVEY_SCHEDULES=0）时页面不画入口。一条都没有、也从没推过时 Covey 不推这个条目，
+ * 页面照空列表画（limits 用 shared/schedules.ts 的 SCHEDULE_LIMITS）。表单“交给谁”的选项页面从快照自己拼（schedules.ts targetsOf） */
+export interface SchedulesData {
+  on: boolean;
+  limits: ScheduleLimits;
+  /** 开着的按下一次先后，停着的在后 */
+  items: ScheduleItem[];
+}
+/** GET /api/schedules：sync_state 里 name='schedules' 的那一行；Covey 没推过是 null（页面当一条都没有） */
+export interface SchedulesResponse {
+  rev: string;
+  data: SchedulesData;
   at: string;
 }
 

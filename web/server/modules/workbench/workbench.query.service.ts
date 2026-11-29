@@ -51,7 +51,7 @@ import {
   type TurnImage,
   type TurnView,
   type WaitingItem,
-  type SettingsAsks, type MainMemoryData, type MainMemoryResponse, type UpgradeData, type UpgradeResponse, type QuotaData, type QuotaResponse, type MemoryKeyResponse } from '@shared/api.interface';
+  type SettingsAsks, type MainMemoryData, type MainMemoryResponse, type UpgradeData, type UpgradeResponse, type QuotaData, type QuotaResponse, type MemoryKeyResponse, type SchedulesData, type SchedulesResponse } from '@shared/api.interface';
 import { usageFromSnapshot } from '@shared/usage';
 import { deliveriesOf } from '@shared/deliveries';
 import { collabOf, turnCollabOf } from '@shared/collab';
@@ -65,6 +65,7 @@ import {
 import { upgradeOf, upgradeShape } from './workbench.upgrade';
 import { checkMemoryEdit, devicesSettingsError, launchReposError, reposSettingsError, turnMemoryOf } from './workbench.memory-edit';
 import { quotaOf, quotaRefreshShape } from './workbench.quota';
+import { scheduleRemoveShape, scheduleSaveShape, schedulesOf } from './workbench.schedules';
 
 interface TopicRow {
   key: string;
@@ -1169,6 +1170,15 @@ export class WorkbenchQueryService {
     return data ? { rev: str(o.rev), data, at: str(o.at) } : null;
   }
 
+  /** v48：周期任务（设置条目 key schedules）；Covey 没推过、或形状不对是 null */
+  async schedules(): Promise<SchedulesResponse | null> {
+    const res = await this.db.execute(sql`select value from sync_state where name = ${'schedules'}`);
+    const v = asRows<{ value: unknown }>(res)[0]?.value;
+    const o: Record<string, unknown> = obj(typeof v === 'string' ? JSON.parse(v) : v);
+    const data: SchedulesData | undefined = schedulesOf(o.data);
+    return data ? { rev: str(o.rev), data, at: str(o.at) } : null;
+  }
+
   /** v16：整理专项的建议；没收到过是 null */
   async tidy(): Promise<TidyResponse> {
     const d: Record<string, unknown> | null = await this.snapshotData('tidy');
@@ -1258,6 +1268,20 @@ export class WorkbenchQueryService {
     if (kind === 'quota_refresh') {
       // v42：账号与额度的「刷新」；冷却、只有主人能点由 Covey 定
       const shape = quotaRefreshShape(payload, str(req.topic_key), str(req.project_key));
+      if ('error' in shape) throw new BadRequestException(shape.error);
+      return;
+    }
+    if (kind === 'schedule_save') {
+      // v48：建、改、停用、启用一条周期任务；最多几条、话题还在不在、只有主人能改由 Covey 定。存进发件箱的是理过的 payload
+      const shape = scheduleSaveShape(payload, str(req.topic_key), str(req.project_key));
+      if ('error' in shape) throw new BadRequestException(shape.error);
+      for (const k of Object.keys(payload)) delete payload[k];
+      Object.assign(payload, shape.payload);
+      return;
+    }
+    if (kind === 'schedule_remove') {
+      // v48：删一条周期任务；已经没有了 Covey 也回 done
+      const shape = scheduleRemoveShape(payload, str(req.topic_key), str(req.project_key));
       if ('error' in shape) throw new BadRequestException(shape.error);
       return;
     }

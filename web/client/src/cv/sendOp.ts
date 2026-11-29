@@ -3,7 +3,7 @@ import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-q
 import { toast } from 'sonner';
 import type { OutboxRequest, OutboxResponse, RoomResponse, SnapshotResponse, TurnsResponse } from '@shared/api.interface';
 import { fetchOutboxStatus, postOutbox } from '@client/src/api/workbench';
-import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, turnsKey } from '@client/src/hooks/use-workbench';
+import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, turnsKey } from '@client/src/hooks/use-workbench';
 import { errorText } from '@client/src/lib/workbench-format';
 import { opWords, type OpPhase } from './opWords';
 import { applyOptimistic, expectation, isMemoryPullKey, pullPlan, settle, shouldUndo, trackReceipt, undoOptimistic, type Optimistic, type Pull, type TrackDeps, type View } from './opTrack';
@@ -74,6 +74,7 @@ async function pullOf(qc: QueryClient, p: Pull): Promise<void> {
     : p.t === 'tidy' ? TIDY_KEY
     : p.t === 'upgrade' ? UPGRADE_KEY
     : p.t === 'quota' ? QUOTA_KEY
+    : p.t === 'schedules' ? SCHEDULES_KEY
     : MEMORY_KEY;
   // 记忆只取 memory:index（和旧键 memory），带 rev 的数据键不取（见 isMemoryPullKey）
   const filters =

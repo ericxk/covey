@@ -24,7 +24,7 @@ export const SETTLE_GAP_MS = 500;
 /** 没有“预期的新状态”可看的操作，回执后再补取几次（Covey 回执前后推的新数据落库有先后） */
 export const SETTLE_BLIND = 2;
 
-/** 要取的数据：一个话题的轮次、大厅、快照、设置、整理建议、主记忆、版本与更新 */
+/** 要取的数据：一个话题的轮次、大厅、快照、设置、整理建议、主记忆、版本与更新、账号与额度、周期任务 */
 export type Pull =
   | { t: 'turns'; key: string }
   | { t: 'room' }
@@ -33,7 +33,8 @@ export type Pull =
   | { t: 'tidy' }
   | { t: 'memory' }
   | { t: 'upgrade' }
-  | { t: 'quota' };
+  | { t: 'quota' }
+  | { t: 'schedules' };
 
 /**
  * 记忆回执后只重取两个查询：旧的 ['memory']（v37 设置页）和 ['memory','memory:index']（v43 的小键）。
@@ -62,6 +63,8 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   if (kind === 'upgrade') return { all: [{ t: 'upgrade' }], follow: [{ t: 'upgrade' }] };
   // v42：Covey 回执之前推了“正在读取”（或“刚查过”）；读完新的快照随后推来，再补取一会儿
   if (kind === 'quota_refresh') return { all: [{ t: 'quota' }], follow: [{ t: 'quota' }] };
+  // v48：Covey 回执之前推了改过的周期任务；下一次、最近几次随后可能再推一次，再补取一会儿
+  if (kind === 'schedule_save' || kind === 'schedule_remove') return { all: [{ t: 'schedules' }], follow: [{ t: 'schedules' }] };
   if (kind === 'tidy' || kind === 'tidy_decide') return { all: [{ t: 'tidy' }, { t: 'snapshot' }], follow: [{ t: 'tidy' }] };
   if (kind === 'forget' || kind === 'memory_fix') return { all: [{ t: 'snapshot' }], follow: [] };
   if (kind === 'launch') return { all: [{ t: 'snapshot' }], follow: [{ t: 'snapshot' }] };
