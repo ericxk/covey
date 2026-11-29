@@ -867,7 +867,7 @@ export class WorkbenchQueryService {
       // 看板右栏「最近交付」（T973）：近 24 小时每个普通话题最近做完的一轮，正文开头（页面取第一句）、产物个数、交付的提交和上线
       this.db.execute(sql`select x.* from (
           select distinct on (t.key) t.key as topic_key, t.number, t.title, ${NUMF('u.data', 'ended_at')} as at,
-            left(coalesce(u.body, ''), 400) as head,
+            encode(substring(convert_to(coalesce(u.body, ''), 'UTF8') from 1 for 900), 'hex') as head_hex,
             case when jsonb_typeof(u.data->'artifacts') = 'array' then jsonb_array_length(u.data->'artifacts') else 0 end as artifacts,
             coalesce(u.data->'delivery'->>'commit', '') as commit, coalesce(u.data->'delivery'->>'deployed', '') as deployed
           from turns u join topics t on t.key = u.topic_key
@@ -875,7 +875,7 @@ export class WorkbenchQueryService {
             and ${NUMF('u.data', 'ended_at')} > extract(epoch from now()) - 86400
             and coalesce(t.data->>'kind', '') not in ('butler', 'lead')
           order by t.key, ${NUMF('u.data', 'ended_at')} desc) x
-        order by x.at desc limit 200`),
+        order by x.at desc limit 200`).catch(() => []),
     ]);
     const now: number = Date.now() / 1000;
     // 看板右栏的「近 24 小时」：往前 24 小时，不按 0 点切（主人常在 0 点以后干活，按自然日凌晨只剩一两个小时的数）
@@ -953,7 +953,10 @@ export class WorkbenchQueryService {
       work_series: workS,
       wait_series: waitS,
       activity: activity.slice(0, 14),
-      deliveries: deliveriesOf(asRows<{ topic_key: string; number: number | null; title: string; at: number; head: string; artifacts: number; commit: string; deployed: string }>(delRes)),
+      // 正文按字节取再转十六进制、在这里解码（同专项报告的 head_hex）：直接 left(body) 在现网上遇到过 22021 编码错误，把整个统计带成 500；
+      // 这一块查询出错时 .catch 给空，只是右栏不画最近交付
+      deliveries: deliveriesOf(asRows<{ topic_key: string; number: number | null; title: string; at: number; head_hex: string | null; artifacts: number; commit: string; deployed: string }>(delRes)
+        .map(({ head_hex: hex, ...r }) => ({ ...r, head: typeof hex === 'string' && hex ? Buffer.from(hex, 'hex').toString('utf8').replace(/\uFFFD/g, '') : '' }))),
     };
   }
 
