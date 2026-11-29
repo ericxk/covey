@@ -36,7 +36,7 @@ from covey.app import butler_reactions
 from covey.app.butler_reactions import DONE
 from covey.app.butler import SUPPLEMENT_LOST, SUPPLEMENT_UNCERTAIN
 from covey.app.runtime import job_stage
-from covey.app.submission import queue_hint, queued_line
+from covey.app.submission import queue_hint, queued_line, queued_status
 from covey.app.detached import update_queued
 from covey.app.steer_forms import SteerForms
 from covey.app.steer_receipts_flow import SteerReceiptFlow
@@ -117,8 +117,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         """Say it on the queued message's own card: the card changes as the message moves on, where a
         separate text would stay behind. ``arrival``: the card of a message that did not go into the task before it as
         it arrived (``steer_on_arrival``) gets back its status line, where it said it was being sent
-        (app/submission.py queued_line)."""
-        line = queued_line(queued) if arrival else ""
+        (app/submission.py queued_status)."""
+        line = queued_status(queued) if arrival else ""
         with queued.execution_lock:
             if (queued.progress and not queued.execution_started and self.cards.update_job_streaming_reply(
                     ctx, queued, self.cards.render_stream_status(queued, "排队中", [f"⚠️ {notice}", queue_hint(queued)]),
@@ -127,6 +127,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                     self.cards.update_card_activity(ctx, queued, line)
                 return
         # No card to say it on: the line says where the message goes as well.
+        line = queued_line(queued) if arrival else ""
         self.messenger.reply(ctx, chat, notice + (f"；{line}" if line else "") + "。", self.voice.key("queued-notice", mid),
                              voice=self.voice)
 

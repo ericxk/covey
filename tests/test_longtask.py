@@ -471,8 +471,9 @@ class StatusTextTest(unittest.TestCase):
         asked = dict(waiting=True, question="用哪个数据集？")
         self.assertEqual(status_text(self.facts(retry=retry, native_question_active=True, **asked, **traced)),
                          "等你\n要你定：用哪个数据集？")
+        # The state first, as every running line (T995: the sentence alone took the state's place beside the title).
         self.assertEqual(status_text(self.facts(retry=retry, **asked, **traced)),
-                         "正在整理本轮结果，完成后将展示需要确认的内容。")
+                         "在做 · 已运行 1分05秒\n现在：正在整理本轮结果，完成后将展示需要确认的内容。")
 
     def test_the_same_facts_give_the_same_line(self):
         facts = self.facts(traced=True, activity=("运行命令", 990.0, "子任务运行命令结束"), quiet=12, stirred=True)

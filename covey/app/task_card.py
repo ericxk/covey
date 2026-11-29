@@ -429,6 +429,9 @@ class StreamingCard:
         label = str(((find_element(card, STEER_ELEMENT_ID) or {}).get("text") or {}).get("content") or "")
         if label and label != STEER_LABEL:
             fields = {"steer_label": label, **fields}  # A queued card's 现在补给 #N: relabelled once its task runs.
+        more = str((find_element(card, STATUS_MORE_ID) or {}).get("content") or "")
+        if more:  # A queued card's 这句话会在 #N 结束后单独执行: the next status write replaces it, even with nothing.
+            fields = {"more_text": more, **fields}
         return self.progress_factory(
             card_id=card_id,
             message_id=message_id,

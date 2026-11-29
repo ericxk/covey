@@ -745,12 +745,47 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         with FakeCardKit() as lark, mock.patch.object(self.app.cards, "replace_record_card") as replace:
             self.app.runs._checkpoint_note(ctx, job)
         replace.assert_not_called()
-        self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls], [("PATCH", "activity")])
-        self.assertEqual(json.loads(lark.calls[0].data["partial_element"])["content"],
-                         status_markdown("↪ #6 已接着开始，这组问题没有回答 · 用时 1分01秒"))
+        # T995: beside the title on a phone the line squeezed the title to a character a line; it goes under the row.
+        self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls], [("POST", "batch_update")])
+        written = {action["params"]["element_id"]: json.loads(action["params"]["element"])["content"]
+                   for action in json.loads(lark.calls[0].data["actions"])}
+        self.assertEqual(written, {"activity": " ", "activity_more": "↪ #6 已接着开始，这组问题没有回答 · 用时 1分01秒"})
         record = find_job_record(ctx.state_dir, "om_q")
         self.assertEqual((record["status"], record["status_message"]), ("continued", "#6 已接着开始，这组问题没有回答"))
         self.assertEqual(job.recovery_context["question"], "哪个数据集？")
+
+    def test_a_long_status_written_from_the_record_goes_under_the_title_row(self):
+        # T995: a finished card's status line rewritten from its record (set_record_activity) put a sentence in the
+        # column beside the title, as wide as its words: on a phone the title stood a character a line.
+        from covey.core.stale import STALE_NOTE
+        from covey.feishu.transport import Failure
+        ctx = self.topic("om_q")
+        upsert_job_record(ctx.state_dir, "om_q", topic_id=ctx.topic_id, chat_id="oc_chat", job_id=5, kind="chat",
+                          backend="claude", status="waiting_user", card_id="card-q", card_message_id="om_card_q")
+        record = find_job_record(ctx.state_dir, "om_q")
+        with FakeCardKit() as lark:
+            self.assertTrue(self.app.cards.set_record_activity(ctx, record, STALE_NOTE))
+        self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls], [("POST", "batch_update")])
+        written = {action["params"]["element_id"]: json.loads(action["params"]["element"])["content"]
+                   for action in json.loads(lark.calls[0].data["actions"])}
+        self.assertEqual(written, {"activity": " ", "activity_more": STALE_NOTE})
+        # A card sent before it had activity_more: CardKit refuses the batch, and the line goes whole in activity.
+        with FakeCardKit(side_effect=[None, {"code": 0}]) as lark:
+            with mock.patch("covey.app.record_cards.last_failure", return_value=Failure("api_rejected", code="300309")):
+                self.assertTrue(self.app.cards.set_record_activity(ctx, record, STALE_NOTE))
+        self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls],
+                         [("POST", "batch_update"), ("PATCH", "activity")])
+        self.assertEqual(json.loads(lark.calls[1].data["partial_element"])["content"], status_markdown(STALE_NOTE))
+        self.assertLess(lark.calls[0].data["sequence"], lark.calls[1].data["sequence"])
+
+        with FakeCardKit(side_effect=[None]) as lark:  # It may have landed (a timeout): nothing written after it.
+            with mock.patch("covey.app.record_cards.last_failure", return_value=Failure("network_timeout", True, True)):
+                self.assertFalse(self.app.cards.set_record_activity(ctx, record, STALE_NOTE))
+        self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls], [("POST", "batch_update")])
+
+        with FakeCardKit() as lark:  # A state and its time fit beside the title: one line, as before.
+            self.assertTrue(self.app.cards.set_record_activity(ctx, record, "↪ 已回答 → #6 · 用时 2分22秒"))
+        self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls], [("PATCH", "activity")])
 
     def test_an_answer_s_continuation_is_queued_before_the_answered_card_is_repainted(self):
         ctx = self.topic("om_q")

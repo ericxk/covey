@@ -19,6 +19,7 @@ from covey.cards.streaming import steer_label
 from covey.core.scheduler import keeps_slot, room_for, topic_limit, worker_limit
 from covey.core.butler import HOLD_STATUS, traits_of
 from covey.core.state import write_json
+from covey.core.turn_words import BOARD
 from covey.core.history_storage import recent_history
 from covey.core.topics import bind_topic, proxy_topic, read_topic, workspace_locked
 from covey.core.locks import LOCK, topic_lock
@@ -100,9 +101,17 @@ def capacity_words(job) -> int:
 
 def queued_line(job) -> str:
     """The status line of a topic's queued card with a task before it (docs/ui.md 5.2: the status line is the
-    conclusion): where its message goes. '' with none before it (等待处理)."""
+    conclusion): where its message goes. '' with none before it (等待处理). On the card as ``queued_status``."""
     target = job.steer_target_job_id
     return f"这句话会在 #{target} 结束后单独执行" if target else ""
+
+
+def queued_status(job) -> str:
+    """``queued_line`` as its card's status line: its state, 排队, beside the task card's title, where its message goes
+    under the row (T995: the sentence beside the title squeezed it to a character a line on a phone). ''
+    with none before it."""
+    line = queued_line(job)
+    return f"{BOARD['queued']} · {line}" if line else ""
 
 
 def steering_line(job) -> str:
@@ -326,7 +335,7 @@ class Submission:
                   else f"排队中 · 并发已满（最多 {capacity_words(job)} 个任务）" if capacity_full
                   else HOLD_STATUS if held else "已入队")
         # The status line, the card's first: where the message goes (the butler's slim card takes its own from the body).
-        line = (steering_line(job) if steering else queued_line(job)) if ahead and not traits_of(job).slim_card else ""
+        line = (steering_line(job) if steering else queued_status(job)) if ahead and not traits_of(job).slim_card else ""
         # A held one may wait longer than a prestarted runner waits for its handoff.
         if not ahead and not capacity_full and not held:
             # It runs next: its task runner starts while its card and record are written (S35).

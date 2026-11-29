@@ -1169,7 +1169,7 @@ class QueuedSteerTest(MergeFormClicks, TopicFixture, unittest.TestCase):
         with mock.patch.object(self.app.cards, "create_streaming_reply", return_value=None) as create:
             third = self.third_message()
         # The card's first line says where the message goes; its 补充 button names the task it sends it into.
-        self.assertEqual(create.call_args.kwargs["status"], f"这句话会在 #{self.queued.job_id} 结束后单独执行")
+        self.assertEqual(create.call_args.kwargs["status"], f"排队 · 这句话会在 #{self.queued.job_id} 结束后单独执行")
         self.assertIn(f"点“现在补给 #{self.queued.job_id}”，这句话马上交给 #{self.queued.job_id}", create.call_args.args[2])
         # U3: how long the task running ahead of it has run, and since when.
         self.assertIn(f"排队中 · 本话题前方 2 个任务 · #{self.running.job_id} 已运行 2分0", create.call_args.args[2])
@@ -1314,7 +1314,7 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.assertNotIn("请在本轮结束后", notice)
         self.assertIn(f"点“现在补给 #{self.running.job_id}”", notice)
         self.app.cards.update_card_activity.assert_called_once_with(
-            mock.ANY, queued, f"这句话会在 #{self.running.job_id} 结束后单独执行")
+            mock.ANY, queued, f"排队 · 这句话会在 #{self.running.job_id} 结束后单独执行")
         self.assertEqual(self.delivery("om_late")["status"], "refused")
         self.ended()  # Nothing was sent: it is the next round already, never queued a second time.
         self.assertEqual(self.others(), [queued])
@@ -1337,7 +1337,7 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.assertEqual(self.others(), [queued])
         self.assertIn(f"没有补充到 #{self.running.job_id}：它已经结束", self.app.cards.update_job_streaming_reply.call_args.args[2])
         self.app.cards.update_card_activity.assert_called_once_with(
-            mock.ANY, queued, f"这句话会在 #{self.running.job_id} 结束后单独执行")
+            mock.ANY, queued, f"排队 · 这句话会在 #{self.running.job_id} 结束后单独执行")
 
     def test_with_the_switch_off_it_is_queued_as_before(self):
         with mock.patch.dict(os.environ, {"COVEY_TOPIC_STEER": "0"}):
@@ -1345,7 +1345,7 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.control.steer.assert_not_called()
         self.assertEqual(self.others(), [queued])
         body, status = self.drawn["om_next"]
-        self.assertEqual(status, f"这句话会在 #{self.running.job_id} 结束后单独执行")
+        self.assertEqual(status, f"排队 · 这句话会在 #{self.running.job_id} 结束后单独执行")
         self.assertIn(f"点“现在补给 #{self.running.job_id}”，这句话马上交给 #{self.running.job_id}", body)
         self.assertIsNone(self.delivery("om_next"))
 
@@ -1354,7 +1354,7 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         queued = self.say("om_next", "顺便看下日志")
         self.control.steer.assert_not_called()
         self.assertEqual(self.others(), [queued])
-        self.assertEqual(self.drawn["om_next"][1], f"这句话会在 #{self.running.job_id} 结束后单独执行")
+        self.assertEqual(self.drawn["om_next"][1], f"排队 · 这句话会在 #{self.running.job_id} 结束后单独执行")
         self.assertIn("这条消息排在前面的任务之后执行", self.drawn["om_next"][0])
 
     def test_a_supplement_that_went_in_puts_a_done_reaction_on_the_owners_message(self):
@@ -1564,13 +1564,13 @@ class QueuedLabelTest(TopicFixture, unittest.TestCase):
         self.assertEqual(actions, ["activity", "answer"])
 
     def test_the_card_remembers_the_label_it_was_drawn_with(self):
-        from covey.app.submission import queued_line
+        from covey.app.submission import queued_status
         from covey.cards.streaming import build_stream_card
         self.receive("om_a", "one")
         job = self.app.runtime.jobs.queue.get_nowait()
         job.steer_target_job_id, job.harness_capabilities = 7, HarnessCapabilities(steering=True)
         stream = self.app.cards.stream
-        card = build_stream_card("排队中", "任务", stream, job=job, include_stop_action=True, status=queued_line(job))
+        card = build_stream_card("排队中", "任务", stream, job=job, include_stop_action=True, status=queued_status(job))
         self.assertIn("这句话会在 #7 结束后单独执行", text_of(card))
         self.assertEqual(stream._progress(card, "card-q", "om_q").steer_label, "现在补给 #7")
         job.execution_started = True

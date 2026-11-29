@@ -274,8 +274,10 @@ def _summary(facts):
     if facts.queue and not facts.waiting:
         return queue_summary(facts.queue, facts.elapsed, facts.epoch)
     if facts.waiting:
+        # Still running while its result is put together: the state first, as every running line has it (T995: the
+        # sentence alone took the place of the state beside the task card's title).
         return (WAITING + facts.question if facts.native_question_active
-                else "正在整理本轮结果，完成后将展示需要确认的内容。")
+                else f"{head(facts)} · 已运行 {took_text(facts.elapsed)}\n{NOW}{COLLECTING}，完成后将展示需要确认的内容。")
     if facts.activity is not None:
         # A live process only proves the backend is up; show what it last did instead.
         return trace_summary(facts)

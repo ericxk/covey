@@ -7,12 +7,15 @@ from __future__ import annotations
 import functools
 
 from covey.app.task_card import note_element
-from covey.cards.cardkit_actions import content_body, element_body, settings_body
-from covey.cards.task_status import slim_status_markdown, status_markdown
+from covey.cards.cardkit_actions import batch_body, content_body, element_body, settings_body, update
+from covey.cards.task_status import (fits_beside, slim_status_markdown, status_elements, status_markdown,
+                                    status_rows)
 from covey.core import butler
 from covey.core.card_sequence import file_card, job_card, reserve
 from covey.core.locks import resource_lock
 from covey.core.state import keyed_json_path, read_json
+from covey.feishu.delivery import refused_outright
+from covey.feishu.transport import last_failure
 
 
 class RecordCards:
@@ -122,8 +125,20 @@ class RecordCards:
         CardKit took it. The line alone on a card whose line is in two parts too (STATUS_MORE_ID): what comes
         here (↪ 已回答 → #N, the stale note) has nothing for under the tiles, and the run's end emptied it. On the
         butler's card as its slim line (``slim_status_markdown``; the record does not say which look its card has,
-        and either line reads right on the other)."""
+        and either line reads right on the other).
+
+        A line too long for beside the title (cards/task_status.py fits_beside: ↪ #N 已接着开始，这组问题没有回答;
+        超过 7 天未处理…) goes in two parts as a running card's (``status_rows``), in one write: the sentence under the
+        title's row, else on a phone it took the row beside the title (T995). A card without that element (sent before it
+        had one) refuses the write and gets the line whole, as before; a write that may have landed is not followed
+        by another (AGENTS.md rule 1)."""
         traits = butler.traits_of(record)
+        if not traits.slim_card and not fits_beside(content) and status_rows(content)[1]:
+            actions = [update(element) for element in status_elements(content, True)]
+            if self._record_part(ctx, record, "record-activity", "POST", "batch_update", batch_body(actions)):
+                return True
+            if not refused_outright(last_failure()):
+                return False
         styled = slim_status_markdown(content) if traits.slim_card else status_markdown(content)
         return self._record_part(ctx, record, "record-activity", "PATCH", "elements/activity", content_body(styled))
 

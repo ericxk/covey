@@ -365,6 +365,75 @@ NUMBERS = "".join(f"{i}\n" for i in range(1, 5001))  # #1150's answer: 23,893 ch
 INTERNAL = Failure("api_rejected", code="2200", detail="Something went wrong. Please contact technical support")
 
 
+class TaskHeadOnAPhoneTests(unittest.TestCase):
+    """T995 (the owner's phone, 2026-11-29 12:19): 正在整理本轮结果，完成后将展示需要确认的内容。 in the column beside the
+    title, as wide as its words, squeezed the title to a character a line, the card very tall, and the T number onto
+    two lines. Beside the title stand a state and its time alone; a sentence goes under the row."""
+
+    SENTENCES = ("正在整理本轮结果，完成后将展示需要确认的内容。", "这句话会在 #6047 结束后单独执行",
+                 "↪ #6 已接着开始，这组问题没有回答", "超过 7 天未处理，已自动关闭；需要继续请在本话题直接发消息。",
+                 "gpu1 连接中断，重连中（设备上照常在跑）· 已断 3 分")
+
+    def test_a_sentence_goes_under_the_title_row_and_a_state_stays_beside_it(self):
+        from covey.cards.task_status import fits_beside, status_rows
+        for sentence in self.SENTENCES:
+            with self.subTest(sentence=sentence):
+                self.assertEqual(status_rows(sentence), ("", sentence))
+                self.assertEqual(status_rows(sentence, True), ("", sentence))
+                self.assertFalse(fits_beside(sentence))
+        self.assertEqual(status_rows("排队 · 这句话会在 #6047 结束后单独执行"), ("排队", "这句话会在 #6047 结束后单独执行"))
+        self.assertEqual(status_rows("在做 · 已运行 1分05秒\n现在：正在整理本轮结果，完成后将展示需要确认的内容。", True),
+                         ("在做", "现在：正在整理本轮结果，完成后将展示需要确认的内容。"))
+        self.assertEqual(status_rows("设备 gpu1 连接中断很久了还没回来 · 已运行 3 分"),
+                         ("已运行 3 分", "设备 gpu1 连接中断很久了还没回来"))
+        for line in ("在做", "有结果 · 14:41 结束", "停住了 · 用时 5 分 19 秒", "↪ 已回答 → #2806", "正在停止…", "等待处理",
+                     "正在处理本轮消息", "↪ 限流后自动重试", "", " "):
+            with self.subTest(line=line):
+                self.assertTrue(fits_beside(line))
+        self.assertFalse(fits_beside("在做\n现在：执行命令"))
+        self.assertFalse(fits_beside("↪ 已回答 → #2806 · 用时 2 小时 15 分 30 秒"))  # The whole line too wide.
+
+    def test_the_title_row_keeps_the_title_its_width(self):
+        from covey.cards.streaming import task_head
+        from covey.cards.task_status import ACTIVITY_ELEMENT_ID
+        job = SimpleNamespace(topic_label="T970", job_id=1)
+        short = task_head(job, "发布部署一下，觉得布局都不好看", "在做")
+        self.assertEqual([column["width"] for column in short["columns"]], ["auto", "weighted", "auto"])
+        self.assertEqual(short["columns"][2]["elements"][0]["element_id"], ACTIVITY_ELEMENT_ID)
+        # A recovery card's ↪ 未全部完成后自动检查并继续: under the title in its column, the badge and title as wide as before.
+        long = task_head(job, "发布部署一下，觉得布局都不好看", "↪ 未全部完成后自动检查并继续")
+        self.assertEqual([column["width"] for column in long["columns"]], ["auto", "weighted"])
+        title, activity = long["columns"][1]["elements"]
+        self.assertIn("发布部署一下", title["content"])
+        self.assertEqual((activity["element_id"], activity["content"]), (ACTIVITY_ELEMENT_ID, "↪ 未全部完成后自动检查并继续"))
+
+    def test_a_queued_card_says_its_state_beside_the_title_and_where_its_message_goes_under_it(self):
+        from covey.app.submission import queued_status
+        from covey.cards.elements import find_element
+        from covey.cards.task_status import ACTIVITY_ELEMENT_ID, STATUS_MORE_ID
+        from covey.cards.ui import state_pill
+        status = queued_status(SimpleNamespace(steer_target_job_id=6047))
+        self.assertEqual(status, "排队 · 这句话会在 #6047 结束后单独执行")
+        self.assertEqual(queued_status(SimpleNamespace(steer_target_job_id=None)), "")
+        drawn = []
+
+        def api(profile, method, path, data, **kwargs):
+            drawn.append(json.loads(data["data"]))
+            return {"code": 0, "data": {"card_id": "card_q"}}
+        run = dataclasses.replace(stream_runtime(), progress_factory=lambda **kw: kw, messenger=Messenger(lambda _: None),
+                                  send_card=lambda *_args, **_kwargs: ("om_card", False))
+        with FakeCardKit(side_effect=api):
+            progress = run.create("unit", sample_job(), "", status=status)
+        card = drawn[0]
+        self.assertEqual(find_element(card, ACTIVITY_ELEMENT_ID)["content"], state_pill("queued"))
+        self.assertEqual(find_element(card, STATUS_MORE_ID)["content"], "这句话会在 #6047 结束后单独执行")
+        # What the card shows under the row: the next status write replaces it, even with nothing.
+        self.assertEqual(progress["more_text"], "这句话会在 #6047 结束后单独执行")
+        with FakeCardKit(side_effect=api):
+            plain = run.create("unit", sample_job(), "")
+        self.assertNotIn("more_text", plain)
+
+
 class TaskCardReplyFallbackTests(unittest.TestCase):
     """#3560 (2026-11-10 13:46): Feishu refused its card's reply to the topic's root with 2200 ("Something went
     wrong"; the root was not withdrawn and took a text reply a second later), and the task ran with no card."""

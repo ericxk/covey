@@ -61,7 +61,7 @@
 | 元素 ID | 内容 |
 |---|---|
 | `task_head` | 标题行（没有标题栏）：T 号头像、标题加灰色“#任务号”，右边一栏是 `activity` |
-| `activity` | 状态行第一行：状态标签和时间（`status_markdown`），在标题行右边 |
+| `activity` | 状态行第一行：状态标签和时间（`status_markdown`），在标题行右边，宽度随字；只放状态词和时间，整句（“正在整理本轮结果…”、设备断开、“超过 7 天未处理…”）放到 `activity_more`，见下文[状态行](#状态行) |
 | `activity_more` | 状态行其余部分（阶段、当前、停止原因），没有时为空串 |
 | `task_io` | 输入/输出两行（`io_box`，`cards/answer_card.py` 的 `box`，没有灰底）；“输出”那一栏的 ID 是 `task_figures` |
 | `answer` | 正文 |
@@ -77,6 +77,7 @@
 ### 状态行
 
 - 文字由产生方写成纯文本（`TaskMonitor`、`outcome_line`、`STOPPING`，记录里存的也是它），写卡时经 `status_markdown` 排版：第一行的状态词成带底色的标签（`tagged`，`state_pill`），后面的时间灰字，下面几行小灰字；以 `##` 开头的（旧卡的样子）原样不动。`status_rows` 把文字切成 `activity` 和 `activity_more` 两部分。
+- 标题行右边那一栏宽度随字（`width: auto`），放一句话就会在手机上（卡片约 290px 宽）占掉整行，把标题挤成一列一个字、T 号头像挤成两行。所以标题旁只放状态词和时间：`status_rows` 里首词不是状态词（`TONES`）且宽过 `BESIDE_WIDTH`（`shown_width` 18，中文一个字算 2）的，整句挪进 `activity_more`，标题旁只剩时间或空着；建卡（`build_stream_card` 先按 `status_rows` 切开初始状态，如排队卡的“这句话会在 #N 结束后单独执行”）、运行中的刷新、结束后按记录补写（`set_record_activity`：有下半句时一次 `batch_update` 写两部分，没有 `activity_more` 的老卡拒绝后整行写进 `activity`，可能已送达的不再写）都照这条切。`task_head` 拿到的状态放不下（`fits_beside`：多行、首词放不下或整行宽过 `LINE_WIDTH` 30，如恢复卡的“↪ 未全部完成后自动检查并继续”）时，状态放到标题下面、同一栏里。产生方也先写状态词：整理本轮结果写“在做 · 已运行 …”加“现在：正在整理本轮结果，完成后将展示需要确认的内容。”，排队卡写“排队 · 这句话会在 #N 结束后单独执行”（`queued_status`）。
 - `core/longtask.py` 的 `TaskMonitor.tick` 把这一刻的检查点、进程、执行记录和重试收进 `Facts`，`core/status_line.py` 的 `status_text`（卡上的一行）、`status_summary`（记录里的 `long_task_summary`）算出文字；持久化、`state` 回调和限频写卡留在 `tick`。
 - 每一轮一开始就有执行记录（五个后端都报告结构化事件），状态行从第一次刷新起写“执行中 · 已运行 …”。有灰框的卡“已运行”不在状态行（`status_rows(io=True)`），在“输出”里；过了 3 分钟只写到分钟（`ran_of`、`ran_shown`），内容没变不写。
 - `StreamingCard.update_activity` 只写变了的部分：平时只 PATCH `task_figures`。

@@ -557,12 +557,12 @@ def proxy_cards():
 
 
 def queued_cards(run):
-    """A topic's queued card with a task before it (app/submission.py queued_line, queue_hint; cards/streaming.py
-    steer_label): its first line says where the message goes and its 补充 the task it sends it into (现在补给 #430);
-    one being sent into that task as it arrived says so until its receipt (steering_line); one that stayed queued
+    """A topic's queued card with a task before it (app/submission.py queued_status, queue_hint; cards/streaming.py
+    steer_label): 排队 beside its title, where the message goes under the row (T995) and its 补充 the task it sends
+    it into (现在补给 #430); one being sent into that task as it arrived says so until its receipt (steering_line); one that stayed queued
     says why in one line; a Harness that takes no supplements (dsh) has no 补充.
     """
-    from covey.app.submission import queue_hint, queued_line, steering_line
+    from covey.app.submission import queue_hint, queued_status, steering_line
     from covey.cards.review import render_stream_status
     from covey.cards.streaming import build_stream_card
     from covey.core.harness import HarnessCapabilities
@@ -573,14 +573,14 @@ def queued_cards(run):
     stage = "排队中 · 排在 #430 后面 · #430 已运行 5分（18:55 开始）"
     return {
         "queued_behind": build_stream_card(render_stream_status(queued, stage, [queue_hint(queued)]), "任务", run,
-                                           job=queued, include_stop_action=True, status=queued_line(queued)),
+                                           job=queued, include_stop_action=True, status=queued_status(queued)),
         "queued_steering": build_stream_card(render_stream_status(queued, stage), "任务", run, job=queued,
                                              include_stop_action=True, status=steering_line(queued)),
         "queued_refused_text": render_stream_status(queued, "排队中", [
             "⚠️ 没有补充到 #430：任务正在收尾，不能再补充", queue_hint(queued)]),
         "queued_behind_no_steer": build_stream_card(render_stream_status(plain, stage, [queue_hint(plain)]), "任务",
                                                     run, job=plain, include_stop_action=True,
-                                                    status=queued_line(plain)),
+                                                    status=queued_status(plain)),
     }
 
 
@@ -679,6 +679,10 @@ def recovery_cards():
         # with the task's and the retry's numbers, no 尚无记录, no 检查并继续 note for a button the card does not have.
         "moved_rate_limited": recovery_card({**record, "status": "failed", "execution_status": "failed",
                                              "failure_code": "rate_limited"}, moved_to=432, automatic="rate_limited"),
+        # T995: a how too long for beside the title (↪ 未全部完成后自动检查并继续) goes under it, in the title's column: beside
+        # it, as wide as its words, it squeezed the title to a character a line on a phone.
+        "moved_incomplete": recovery_card({**record, "status": "timed_out", "execution_status": "timed_out",
+                                           "failure_code": "settle_timeout"}, moved_to=432, automatic="incomplete"),
         "stopped": stopped_card("任务 #431 已停止。", retry=("检查并继续", TOPIC, 431),
                                 actions=[result_actions(TOPIC, 431, "重新执行")], header="T70 · #431",
                                 summary="⏹ T70 · #431"),

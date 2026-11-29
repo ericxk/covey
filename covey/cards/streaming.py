@@ -22,8 +22,8 @@ from covey.cards.ui import BODY_PADDING, BODY_SPACING, ROW_ID, banded, speaker_r
 from covey.core.text import literal
 from covey.cards.card_cost import card_cost, truncate_card_content
 from covey.cards.task_figures import FIGURES_ELEMENT_ID, IO_BOX_ID, STATUS_BLOCK_ID, io_box
-from covey.cards.task_status import (activity_element, more_element, slim_activity_element,
-                                              slim_start)
+from covey.cards.task_status import (activity_element, fits_beside, more_element, slim_activity_element,
+                                              slim_start, status_rows)
 from covey.cards.trace_view import clock, ttft_line
 from covey.core.progress import command_words, eta_words, slow_words, stuck_words
 from covey.core.trace import has_subtasks, turn_usage
@@ -85,15 +85,25 @@ def task_head(job: Any, heading: str, status: str) -> dict[str, Any]:
     the topic's T number as its badge, the turn's title bold, and the status line
     (ACTIVITY_ELEMENT_ID, cards/task_status.py status_markdown: the state a coloured tag, 14:41 结束 grey) at its
     right, written by its own ID as before. It took the white title bar's place: a sent card's title bar never
-    changes, this row's state does. Without a T number the title alone leads."""
+    changes, this row's state does. Without a T number the title alone leads.
+
+    The status column is as wide as its words: a status too long for it (``fits_beside``: a recovery card's ↪
+    未全部完成后自动检查并继续) goes under the title in the title's column, else on a phone it took the row and drew
+    the title a character a line (T995). A task card's own status is split before it gets here (build_stream_card,
+    cards/task_status.py status_rows): its state beside the title, the rest under the row."""
     label = str(getattr(job, "topic_label", "") or "")
     badge = topic_badge(label) if label else None
     # No grey task number after the title (the owner, 2026-11-23: #6047 said nothing to him); the cards that named a
     # task by it (补充, 回执, 暂存的消息) say 这一轮 instead.
     title = md(f"**{literal(heading)}**", size="normal_v2")
-    columns = ([{"tag": "column", "width": "auto", "vertical_align": "center", "elements": [badge]}] if badge else []) + [
-        {"tag": "column", "width": "weighted", "weight": 1, "vertical_align": "center", "elements": [title]},
-        {"tag": "column", "width": "auto", "vertical_align": "center", "elements": [activity_element(status)]}]
+    activity = activity_element(status)
+    columns = [{"tag": "column", "width": "auto", "vertical_align": "center", "elements": [badge]}] if badge else []
+    if fits_beside(status):
+        columns += [{"tag": "column", "width": "weighted", "weight": 1, "vertical_align": "center", "elements": [title]},
+                    {"tag": "column", "width": "auto", "vertical_align": "center", "elements": [activity]}]
+    else:
+        columns += [{"tag": "column", "width": "weighted", "weight": 1, "vertical_align": "center",
+                     "vertical_spacing": "2px", "elements": [title, activity]}]
     return {"tag": "column_set", "element_id": HEAD_ID, "horizontal_spacing": "8px", "columns": columns}
 
 
@@ -293,8 +303,10 @@ def build_stream_card(
                                     slim_details([e for e in (io_box(job), request, *buttons) if e])) if e]
         else:
             # The answer card's look: its row (T number, title, the state as a tag), the 输入/输出 lines, the body, then
-            # 本轮请求 and 执行过程 folded; no 任务详情 (task_details_panel).
-            elements = [e for e in (task_head(job, heading, status or "等待处理"), more_element(), io_box(job), answer,
+            # 本轮请求 and 执行过程 folded; no 任务详情 (task_details_panel). The status in two parts as every later
+            # write puts it (status_rows): a queued card's 这句话会在 #N 结束后单独执行 under the row, not beside the title.
+            top, more = status_rows(status or "等待处理")
+            elements = [e for e in (task_head(job, heading, top), more_element(more), io_box(job), answer,
                                     request, *buttons) if e]
     card = {
         "schema": "2.0",
