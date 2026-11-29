@@ -22,6 +22,11 @@ days (``usage_table``): six weeks of made-up turns over the demo's topics and mo
 itself neither scrolls nor overflows sideways, a computer's page titles sit at one height, a phone's composer is at least
 16px (iOS zooms the page into anything smaller), a phone's topic page has no tab bar, and the page cannot be zoomed;
 stability.json in --out says what was measured, and the exit code is 1 when a check fails.
+``--against <an older build>`` checks that a change of styles changed nothing on the page (docs/testing.md 改样式不改样子):
+each of --pages at each size and theme, as the older build's files draw it and as --build's do, on the same server and
+data with the page's clock held, animations held still; every pixel of the two screenshots and every element's computed
+style are compared (a pair that differs is shot again the other way round: only what differs twice counts),
+compare.json and diff-*.png in --out say what differs, and the exit code is 1 when anything does.
 ``--variants`` shoots the samples of docs/ui.md 第 12 节 too (VARIANTS: A is the page as built, B and C are drawn
 over it in the browser only, never in the page's code): web-<page>-<variant>-<size>-<theme>.png.
 Only demo data: a demo-app story (a topic waiting on a question, one running, one stopped, one with an unseen result, a
@@ -622,6 +627,156 @@ def stability(base, cookie, out, browser):
     return bad
 
 
+# 改前改后对比（--against，docs/testing.md 改样式不改样子）：同一个服务、同一份演示数据、钉住的时钟，改前那份只换前端静态文件
+# Every element's computed style (and of its ::before/::after when drawn), hashed: index -> [what it is, hash].
+STYLE_PRINT = """() => { const h = (s) => { let x = 2166136261; for (let i = 0; i < s.length; i += 1) { x ^= s.charCodeAt(i);
+    x = Math.imul(x, 16777619); } return (x >>> 0).toString(36); };
+  const one = (st) => { const names = []; for (let i = 0; i < st.length; i += 1) names.push(st[i]);  // custom properties come in no set order
+    return names.sort().map((n) => n + ':' + st.getPropertyValue(n)).join(';'); };
+  return [...document.body.querySelectorAll('*')].map((el) => { let s = one(getComputedStyle(el));
+    for (const p of ['::before', '::after']) { const st = getComputedStyle(el, p); if (st.content && st.content !== 'none') s += p + one(st); }
+    return [el.tagName.toLowerCase() + (typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\\s+/).join('.') : ''), h(s)]; }); }"""
+STYLE_OF = """(at) => { const els = [...document.body.querySelectorAll('*')]; const one = (st, p, o) => {
+    for (let k = 0; k < st.length; k += 1) o[p + st[k]] = st.getPropertyValue(st[k]); return o; };
+  return at.map((i) => { const o = one(getComputedStyle(els[i]), '', {});
+    for (const p of ['::before', '::after']) { const st = getComputedStyle(els[i], p); if (st.content && st.content !== 'none') one(st, p, o); }
+    return o; }); }"""
+# Animations held still before both are measured and shot: the ones that end, at their end; the endless ones (a spinner,
+# a pulse), paused at their start. Else the two pages, a moment apart, catch them at different frames.
+HOLD = """() => { for (const a of document.getAnimations()) { try { const end = a.effect && a.effect.getComputedTiming().endTime;
+    if (Number.isFinite(end)) a.finish(); else { a.pause(); a.currentTime = 0; } } catch (e) {} } }"""
+
+
+def static_router(before):
+    """A Playwright route handler that serves the page's own files (index.html, /assets, the public ones) from ``before``
+    (an older build's dist-selfhost/client) and lets the API through to the running server."""
+    import urllib.parse
+
+    def serve(route):
+        path = urllib.parse.urlsplit(route.request.url).path
+        if path.startswith(("/api/", "/openapi/")) or path == "/healthz":
+            return route.continue_()
+        file = (before / path.lstrip("/")).resolve()
+        if not (file.is_file() and before in file.parents):
+            if path.startswith("/assets/"):
+                return route.fulfill(status=404, body="")
+            file = before / "index.html"  # The page's routes, as the server's view controller answers them.
+        return route.fulfill(path=str(file))
+    return serve
+
+
+# A pixel whose every channel moved by this much or less is the same pixel: the edge of a turning ring or of a glyph,
+# antialiased a step lighter or darker from one paint to the next (seen: 9 pixels, each off by 1 or 2 of 255).
+NOISE = 2
+
+
+def picture_change(old, new):
+    """Two screenshots (PNG paths) -> None when no pixel moved by more than NOISE in any channel, else (changed pixels,
+    their box, a diff image with them in red)."""
+    from PIL import Image, ImageChops
+    a, b = Image.open(old).convert("RGB"), Image.open(new).convert("RGB")
+    if a.size != b.size:
+        return (max(a.size[0] * a.size[1], b.size[0] * b.size[1]), (0, 0, *a.size), None)
+    red, green, blue = ImageChops.difference(a, b).split()
+    mask = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda v: 255 if v > NOISE else 0)
+    box = mask.getbbox()
+    if box is None:
+        return None
+    changed = mask.histogram()[255]
+    marked = Image.blend(b, Image.new("RGB", b.size, (0, 0, 0)), 0.6)
+    marked.paste(Image.new("RGB", b.size, (255, 40, 40)), mask=mask)
+    return changed, box, marked
+
+
+def style_changes(before_prints, after_prints, before_styles, after_styles):
+    """The two pages' STYLE_PRINTs -> what differs: elements in a different order or number, or the computed properties
+    of the first few elements that differ (before_styles/after_styles: index list -> their STYLE_OF)."""
+    if [what for what, _ in before_prints] != [what for what, _ in after_prints]:
+        where = [[one[0][:80], two[0][:80]] for one, two in zip(before_prints, after_prints) if one[0] != two[0]][:3]
+        return {"dom": f"元素不一样：改前 {len(before_prints)} 个，改后 {len(after_prints)} 个", "where": where}
+    at = [i for i, (one, two) in enumerate(zip(before_prints, after_prints)) if one[1] != two[1]]
+    if not at:
+        return {}
+    shown = at[:5]
+    olds, news = before_styles(shown), after_styles(shown)
+    return {"elements": len(at), "first": [
+        {"element": before_prints[i][0][:80],
+         "props": {k: [old.get(k), new.get(k)] for k in sorted(set(old) | set(new)) if old.get(k) != new.get(k)}}
+        for i, old, new in zip(shown, olds, news)]}
+
+
+def compare(base, cookie, out, browser, pages, against, current, now):
+    """Each page at each size and theme, as ``against``'s files draw it and as ``current``'s (this build's) do, on the same
+    server and data, both pages' files from their directory the same way, the page's clock (Date) held at the demo's
+    ``now``: their screenshots pixel by pixel and every element's computed style. A pair that differs is shot again, the
+    other one first: only what differs both times is a change (the first, when the second agrees, is noted as unsteady).
+    -> what differs (empty: no change)."""
+    from playwright.sync_api import sync_playwright
+    paths = {**PAGES, **EXTRA, "running": STABLE_PAGES["running"]}
+    report, bad = {}, []
+
+    def take(page, name, path):
+        page.goto(base + paths[name], wait_until="networkidle")
+        page.wait_for_timeout(1500)
+        if name in PREPARE:
+            page.evaluate(PREPARE[name])
+            page.wait_for_timeout(300)
+        focus = page.locator(FOCUS[name]).first if name in FOCUS else None
+        if focus is not None and focus.count() and focus.is_visible():
+            focus.scroll_into_view_if_needed()
+        page.evaluate("() => document.fonts.ready")
+        page.evaluate(HOLD)
+        prints = page.evaluate(STYLE_PRINT)
+        page.screenshot(path=str(path), animations="disabled", caret="hide")
+        return path, prints
+
+    with sync_playwright() as pw:
+        chromium = pw.chromium.launch(**({"executable_path": browser} if browser else {}))
+
+        def fresh(options, theme, files):
+            """A page of its own (nothing a page before it left in the browser's storage), files from ``files``."""
+            context = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
+            context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
+            context.add_init_script(f"try {{ localStorage.setItem('covey.theme', '{theme}'); }} catch (e) {{}}")
+            context.clock.set_fixed_time(now)  # Seconds: relative times read the same in both.
+            context.route("**/*", static_router(files))
+            return context.new_page()
+
+        for size, options in SIZES.items():
+            for theme in ("dark", "light"):
+                for name in pages:
+                    key = f"{name}-{size}-{theme}"
+                    unsteady, pairs = None, {}
+                    for order in (("before", "after"), ("after", "before")):
+                        for each in pairs.values():
+                            each.context.close()
+                        pairs = {"before": fresh(options, theme, against), "after": fresh(options, theme, current)}
+                        shot = {side: take(pairs[side], name, out / f"{side}-{key}.png") for side in order}
+                        seen = picture_change(shot["before"][0], shot["after"][0])
+                        styles = style_changes(shot["before"][1], shot["after"][1],
+                                               lambda at: pairs["before"].evaluate(STYLE_OF, at),
+                                               lambda at: pairs["after"].evaluate(STYLE_OF, at))
+                        said = ([f"{seen[0]} 个像素不一样（{seen[1]}）"] if seen else []) + ([styles["dom"]] if "dom" in styles else []) \
+                            + ([f"{styles['elements']} 个元素的样式不一样"] if "elements" in styles else [])
+                        if not said:
+                            break
+                        unsteady = unsteady or "，".join(said)
+                    report[key] = {"pixels": 0 if seen is None else seen[0], "box": None if seen is None else seen[1], **styles,
+                                   **({"unsteady": unsteady} if unsteady and not said else {})}
+                    if seen is not None and seen[2] is not None:
+                        seen[2].save(out / f"diff-{key}.png")
+                    if said:
+                        bad.append(f"{key}: " + "，".join(said))
+                    print(key, "DIFFERENT" if said else ("same (第一次不一样，重拍一样：" + unsteady + ")" if unsteady else "same"),
+                          json.dumps(styles, ensure_ascii=False)[:600] if said else "", flush=True)
+                    for each in pairs.values():
+                        each.context.close()
+        chromium.close()
+    (out / "compare.json").write_text(json.dumps({"against": str(against), "pages": report, "problems": bad},
+                                                 ensure_ascii=False, indent=1), encoding="utf-8")
+    return bad
+
+
 def install(out):
     """The README's four (README) into docs/media/screenshots: scaled down, 256 colours by octree (median cut merges the
     page's orange and red), each well under 100 KB."""
@@ -644,6 +799,9 @@ def main(argv=None):
                         help=f"which of {', '.join([*PAGES, *EXTRA])} (default the README's: {', '.join(README_PAGES)})")
     parser.add_argument("--variants", action="store_true", help="the samples of assist and tidy too (VARIANTS)")
     parser.add_argument("--install", action="store_true", help="put the README's four into docs/media/screenshots (needs Pillow)")
+    parser.add_argument("--against", default="",
+                        help="an older self-hosted build (its directory, or its dist-selfhost/client): shoot --pages as it draws them and as --build does, "
+                             "same server, data and clock; exit 1 when a pixel or an element's computed style differs")
     parser.add_argument("--stability", action="store_true",
                         help="shoot nothing: check the page holds still (first-screen shift, title height, no page scroll or zoom, 16px phone input); exit 1 when it does not")
     args = parser.parse_args(argv)
@@ -658,6 +816,7 @@ def main(argv=None):
         parser.error(f"no {main_js}: build it first (bash web/deploy/selfhost/build.sh <dir>)")
     out.mkdir(parents=True, exist_ok=True)
     base = f"http://127.0.0.1:{args.port}"
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # Stopped from outside: the finally below still stops the server.
     with tempfile.TemporaryDirectory(prefix="covey-web-shots-") as scratch:
         scratch = Path(scratch)
         key_file = scratch / "key"
@@ -705,6 +864,16 @@ def main(argv=None):
             if args.stability:
                 bad = stability(base, login(base, key_file.read_text().strip()), out, args.browser)
                 print("\n".join(bad) if bad else "页面稳定：首屏位移、标题高度、整页滚动和缩放、手机输入框和标签栏都在规矩内", out / "stability.json")
+                return 1 if bad else 0
+            if args.against:
+                older = Path(args.against).expanduser().resolve()
+                older = older / "dist-selfhost" / "client" if (older / "dist-selfhost" / "client").is_dir() else older
+                if not (older / "index.html").is_file():
+                    raise SystemExit(f"no index.html in {older}: --against takes an older build (bash web/deploy/selfhost/build.sh <dir>)")
+                bad = compare(base, login(base, key_file.read_text().strip()), out, args.browser, pages, older,
+                              main_js.parents[2] / "client", now)
+                print("\n".join(bad) if bad else f"改前改后一样：{len(pages)} 页 × 电脑、手机 × 深浅色，像素和每个元素的样式都没变",
+                      out / "compare.json")
                 return 1 if bad else 0
             shoot(base, login(base, key_file.read_text().strip()), out, args.browser, pages, args.variants)
         finally:

@@ -55,5 +55,69 @@ class StabilityRulesTest(unittest.TestCase):
         self.assertEqual(web_shots.stability_problems(looks), ["phone board: 看板没有底部标签栏"])
 
 
+class RouteSpy:
+    """A Playwright route as static_router sees it: the request's URL, and what was done with it."""
+    def __init__(self, url):
+        self.request = type("Request", (), {"url": url})()
+        self.done = None
+
+    def continue_(self):
+        self.done = ("server",)
+
+    def fulfill(self, **how):
+        self.done = ("file", Path(how["path"]).name) if "path" in how else ("status", how["status"])
+
+
+class CompareTest(unittest.TestCase):
+    """--against (docs/testing.md 改样式不改样子): the older build's files, the same server's API, and what counts as a change."""
+
+    def test_the_older_build_answers_for_the_page_and_the_server_for_the_api(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as older:
+            older = Path(older).resolve()
+            (older / "assets").mkdir()
+            (older / "index.html").write_text("<!doctype html>")
+            (older / "assets" / "index-old.css").write_text("")
+            (older / "manifest.webmanifest").write_text("{}")
+            serve = web_shots.static_router(older)
+            for url, done in (("http://127.0.0.1:1/api/snapshot", ("server",)), ("http://127.0.0.1:1/openapi/sync/upsert", ("server",)),
+                              ("http://127.0.0.1:1/healthz", ("server",)), ("http://127.0.0.1:1/assets/index-old.css", ("file", "index-old.css")),
+                              ("http://127.0.0.1:1/manifest.webmanifest", ("file", "manifest.webmanifest")),
+                              ("http://127.0.0.1:1/topics/abc?x=1", ("file", "index.html")), ("http://127.0.0.1:1/", ("file", "index.html")),
+                              ("http://127.0.0.1:1/assets/index-new.js", ("status", 404)),
+                              ("http://127.0.0.1:1/../../etc/passwd", ("file", "index.html"))):
+                route = RouteSpy(url)
+                serve(route)
+                self.assertEqual(route.done, done, url)
+
+    def test_the_same_styles_are_no_change_and_a_different_one_says_which_property(self):
+        prints = [["div.cv", "a1"], ["i.dot", "b2"]]
+        self.assertEqual(web_shots.style_changes(prints, [list(p) for p in prints], None, None), {})
+        changed = web_shots.style_changes(prints, [["div.cv", "a1"], ["i.dot", "c3"]],
+                                          lambda at: [{"color": "red", "width": "4px"}] * len(at),
+                                          lambda at: [{"color": "blue", "width": "4px"}] * len(at))
+        self.assertEqual(changed, {"elements": 1, "first": [{"element": "i.dot", "props": {"color": ["red", "blue"]}}]})
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "needs Pillow")
+    def test_an_antialiased_edge_a_step_off_is_no_change_and_more_is(self):
+        import tempfile
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as scratch:
+            old, new = Path(scratch) / "old.png", Path(scratch) / "new.png"
+            Image.new("RGB", (8, 6), (40, 80, 120)).save(old)
+            for color, changed in (((40, 80, 120), None), ((42, 79, 120), None), ((40, 80, 123), 1)):
+                image = Image.new("RGB", (8, 6), (40, 80, 120))
+                image.putpixel((5, 2), color)
+                image.save(new)
+                seen = web_shots.picture_change(old, new)
+                self.assertEqual(None if seen is None else seen[0], changed, color)
+            self.assertEqual(seen[1], (5, 2, 6, 3))
+
+    def test_different_elements_are_a_change_of_the_page_not_of_its_styles(self):
+        changed = web_shots.style_changes([["div.cv", "a1"]], [["div.cv", "a1"], ["i.dot", "b2"]], None, None)
+        self.assertIn("元素不一样", changed["dom"])
+        self.assertEqual(changed["where"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
