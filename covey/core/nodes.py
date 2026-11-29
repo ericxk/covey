@@ -11,7 +11,7 @@ Everything is under ``<state>/nodes/``:
   node's key is kept. ``joins.json``: the open join tokens by their hash, ``{alias, title, expires, via}``. Both are
   changed under ``registry.lock``.
 - ``<alias>/``: ``latest.json`` (the last sample with the hub's receipt time), ``link.json`` (connected or not, since,
-  peer, version, host info), ``raw/<YYYYMMDD>.jsonl`` (every sample as it came, RAW_DAYS kept), ``minutes/<YYYYMMDD>.jsonl``
+  peer, version, host info, ``skew``: the hub's clock minus the node's at its hello, newer nodes), ``raw/<YYYYMMDD>.jsonl`` (every sample as it came, RAW_DAYS kept), ``minutes/<YYYYMMDD>.jsonl``
   (one row a minute: ``minute_row``), ``alerts.json`` (each rule's state, core/node_rules.py) and ``alerts.jsonl``.
 - ``events/``: alert events for the Bridge to send (app/node_alerts.py), one file each.
 
@@ -49,6 +49,7 @@ RAW_DAYS = 3
 MINUTE_DAYS = 30
 CERT_DAYS = 3650
 ONLINE_SECONDS = 45.0  # A node heard from within this is online.
+SKEW_SECONDS = 60  # A node's clock this far from the hub's moves its charts (``trend``).
 TREND_SPANS = {"h1": (3600, 60), "d1": (86400, 600)}  # The 设备 page's charts: (seconds shown, seconds a point).
 
 
@@ -241,13 +242,15 @@ def append_line(path: Path, row):
 
 
 def record_sample(state_dir, alias, sample, *, now=None):
-    """A sample as it arrived: ``raw/``, and ``latest.json`` when it is the newest."""
+    """A sample as it arrived: ``raw/``, and ``latest.json`` when it is the newest: a later sequence number of the same ring
+    (the node's clock set back keeps it moving), or a later time (a node whose ring started again)."""
     now = time.time() if now is None else now
     folder = node_dir(state_dir, alias)
     row = dict(sample, got=round(now, 3))
     append_line(folder / "raw" / ("%s.jsonl" % day(sample.get("t") or now)), row)
     latest = read_object(folder / "latest.json")
-    if float(sample.get("t") or 0) >= float(latest.get("t") or 0):
+    later = _number(sample.get("seq")) is not None and _number(latest.get("seq")) is not None and sample["seq"] > latest["seq"]
+    if later or float(sample.get("t") or 0) >= float(latest.get("t") or 0):
         write_json(folder / "latest.json", row, ensure_ascii=False)
 
 
@@ -385,13 +388,13 @@ def _number(value):
 def gauges(latest):
     """A node's newest sample as the 设备 page's charts read it: {at, cpu, cores, mem, mem_used, mem_limit, disk, disk_path,
     disk_free, disk_total}, percentages and bytes; None where the node did not measure it (a CPU before its second sample, a
-    machine with no disk listed). None for no sample at all."""
+    machine with no disk listed). ``at`` is when the hub got it (its clock, as the page's). None for no sample at all."""
     if not isinstance(latest, dict) or not latest:
         return None
     cpu, mem = latest.get("cpu") or {}, latest.get("mem") or {}
     disks = [d for d in latest.get("disk") or [] if isinstance(d, dict) and _number(d.get("pct")) is not None]
     fullest = max(disks, key=lambda d: d["pct"]) if disks else {}
-    return {"at": _number(latest.get("t")), "cpu": _number(cpu.get("pct")), "cores": _number(cpu.get("cores")),
+    return {"at": _number(latest.get("got")) or _number(latest.get("t")), "cpu": _number(cpu.get("pct")), "cores": _number(cpu.get("cores")),
             "mem": _number(mem.get("pct")), "mem_used": _number(mem.get("used")), "mem_limit": _number(mem.get("limit")),
             "disk": _number(fullest.get("pct")), "disk_path": str(fullest["path"]) if fullest.get("path") else None,
             "disk_free": _number(fullest.get("free")), "disk_total": _number(fullest.get("total"))}
@@ -458,12 +461,15 @@ def _bucket(values, fold):
     return round(fold(values), 1) if values else None
 
 
-def trend(state_dir, alias, now=None, *, trends=None):
+def trend(state_dir, alias, now=None, *, trends=None, skew=0.0):
     """A node's charts on the 设备 page, by TREND_SPANS key: {t0, step, cpu, mem, disk}, from ``t0`` (epoch seconds) one value a
     ``step`` seconds, None where no minute row is (the node was off or not yet there). ``h1``: the last hour's ended minutes, each
     as its row (CPU and memory the minute's average); ``d1``: the last day by ten minutes up to the one under way, CPU the average
-    of its minutes, memory and disk their highest."""
+    of its minutes, memory and disk their highest. The minute rows are by the node's clock: with ``skew`` (link.json's, the
+    hub's clock minus the node's) of a minute or more the buckets are the node's and ``t0`` is moved onto the hub's clock."""
     now = time.time() if now is None else now
+    skew = skew if isinstance(skew, (int, float)) and abs(skew) >= SKEW_SECONDS else 0
+    now -= skew
     widest = max(span for span, _ in TREND_SPANS.values())
     rows = (trends or TRENDS).rows(node_dir(state_dir, alias) / "minutes", now - widest - 600, now)
     out = {}
@@ -477,5 +483,5 @@ def trend(state_dir, alias, now=None, *, trends=None):
             cpu.append(_bucket([p[0] for p in inside], lambda v: sum(v) / len(v)))
             mem.append(_bucket([p[1] for p in inside], max))
             disk.append(_bucket([p[2] for p in inside], max))
-        out[key] = {"t0": t0, "step": step, "cpu": cpu, "mem": mem, "disk": disk}
+        out[key] = {"t0": t0 + skew, "step": step, "cpu": cpu, "mem": mem, "disk": disk}
     return out

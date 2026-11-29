@@ -223,8 +223,10 @@ class Gateway:
                 pass
         info = hello.get("info") if isinstance(hello.get("info"), dict) else {}
         nodes.update_info(self.state_dir, alias, info)
+        sent = hello.get("now")  # The node's clock as it said hello (newer nodes): how far it is from the hub's.
+        skew = round(time.time() - sent, 1) if isinstance(sent, (int, float)) and not isinstance(sent, bool) else None
         nodes.write_link(self.state_dir, alias, connected=True, since=time.time(), heard=time.time(), peer=peer[0],
-                         version=hello.get("version"), info=info, seq=ack, conn=conn)
+                         version=hello.get("version"), info=info, seq=ack, conn=conn, skew=skew)
         self.send(sock, {"k": "welcome", "ack": ack, "version": nodes.agent_version()})
         self.runtime.log(f"node {alias} connected from {peer[0]} version {hello.get('version')} ack {ack}")
         sock.settimeout(READ_TIMEOUT)

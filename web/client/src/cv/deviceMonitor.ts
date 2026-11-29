@@ -86,11 +86,11 @@ export const tight = (m: Metric, v: number | null | undefined): boolean => num(v
 /** 吃紧时旁边那个词（机器状况卡上是“内存紧张”“磁盘快满”） */
 export const tightWord = (m: Metric): string => (m === 'cpu' ? '很忙' : m === 'disk' ? '快满' : '紧张');
 
-/** 没有数的原因：节点从没报过这一项（旧节点在 macOS 上不测 CPU，节点自动升级后补上） */
+/** 没有数的原因（悬停提示）：CPU 要两次采样才算得出，节点刚启动的第一份没有；一直没有的是这台的系统测不了（如很旧的节点） */
 export function missingWhy(m: Metric, g: SettingsNodeGauges | null | undefined): string {
   if (!g) return '还没收到这台的采样';
   if (valueOf(g, m) !== null) return '';
-  return m === 'cpu' ? '这台的监控节点还没报 CPU，节点升级后会补上' : '这台的监控节点没报这一项';
+  return m === 'cpu' ? '监控节点还没报 CPU：刚启动时第一份采样没有，10 秒后就有；一直没有是这台的系统测不了' : '这台的监控节点没报这一项';
 }
 
 /** 一条曲线的点：从 t0 起每 step 秒一个，null 是那段没有记录 */

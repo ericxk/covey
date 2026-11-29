@@ -77,12 +77,16 @@ def evaluate(state, sample, now):
                            "top": top(sample)})
         state["oom"] = {"count": oom, "boot": sample.get("boot")}
 
+    seen = set()  # One alert a disk: two paths on it (HOME and / on one disk, APFS volumes of one container) report the same.
     for disk in sample.get("disk") or []:
         if not isinstance(disk, dict) or not disk.get("path"):
             continue
         rule = "disk:" + disk["path"]
         full = disk.get("pct")
-        if isinstance(full, (int, float)):
+        same = (disk.get("total"), disk.get("free"))
+        twin = same in seen and not (state.get(rule) or {}).get("raised")  # A twin raised before still clears as it was.
+        seen.add(same)
+        if isinstance(full, (int, float)) and not twin:
             if full >= DISK_RAISE:
                 raise_(rule, path=disk["path"], pct=full, free=disk.get("free"), writers=writers(sample),
                        growth=disk.get("growth"), dirs=disk.get("dirs"))

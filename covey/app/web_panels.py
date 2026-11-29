@@ -135,10 +135,11 @@ def check_state(state_dir, alias) -> dict | None:
 
 def monitor(state_dir, alias, node, now) -> dict:
     """The charts of a node's row (data contract v50): ``now``, its newest sample's numbers (core/nodes.py ``gauges``, None before
-    the first), and ``trend``, the last hour and the last day (``nodes.trend``; {} when the minute rows cannot be read)."""
+    the first), and ``trend``, the last hour and the last day (``nodes.trend``, on the hub's clock however far the node's is;
+    {} when the minute rows cannot be read)."""
     from covey.core import nodes
     try:
-        trend = nodes.trend(state_dir, alias, now)
+        trend = nodes.trend(state_dir, alias, now, skew=nodes.read_link(state_dir, alias).get("skew") or 0)
     except (OSError, ValueError):
         trend = {}
     return {"now": node.get("gauges"), "trend": trend}

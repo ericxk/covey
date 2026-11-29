@@ -82,6 +82,17 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(sorted(events[0]), ["at", "free", "kind", "path", "pct", "rule"])  # Nothing to say, no keys.
 
 
+    def test_two_paths_on_one_disk_raise_one_alert(self):
+        disk = lambda path: {"path": path, "pct": 95.0, "total": 100, "free": 5}  # noqa: E731
+        state, events = node_rules.evaluate({}, sample(0, 10, disk=[disk("/home/me"), disk("/")]), 0)
+        self.assertEqual([e["rule"] for e in events if e["kind"] == "raise"], ["disk:/home/me"])
+        # A twin raised before this rule (an alert already out) still clears as it was raised.
+        state = {"disk:/": {"raised": True, "since": 0}}
+        low = lambda path: {"path": path, "pct": 50.0, "total": 100, "free": 50}  # noqa: E731
+        _, events = node_rules.evaluate(state, sample(10, 10, disk=[low("/home/me"), low("/")]), 10)
+        self.assertEqual([(e["rule"], e["kind"]) for e in events], [("disk:/", "clear")])
+
+
 class RegistryTest(unittest.TestCase):
     def setUp(self):
         self.state = Path(tempfile.mkdtemp())
@@ -182,6 +193,30 @@ class RecordsTest(unittest.TestCase):
         self.assertEqual(nodes.trend(self.state, "nobody", now)["h1"]["cpu"], [None] * 60)
 
 
+    def test_latest_follows_the_sequence_when_the_nodes_clock_goes_back(self):
+        nodes.record_sample(self.state, "box", sample(1000, 10, seq=5), now=1000)
+        nodes.record_sample(self.state, "box", sample(900, 20, seq=6), now=1010)  # Set back 100 s: still the newest.
+        self.assertEqual(nodes.read_latest(self.state, "box")["seq"], 6)
+        nodes.record_sample(self.state, "box", sample(850, 30, seq=1), now=1020)  # A lower sequence and an older time.
+        self.assertEqual(nodes.read_latest(self.state, "box")["seq"], 6)
+        nodes.record_sample(self.state, "box", sample(2000, 30, seq=1), now=2000)  # Started again, a later time: newest.
+        self.assertEqual(nodes.read_latest(self.state, "box")["seq"], 1)
+        self.assertEqual(nodes.gauges(nodes.read_latest(self.state, "box"))["at"], 2000)  # The hub's time it came.
+
+    def test_trend_of_a_node_whose_clock_is_behind_is_on_the_hubs_clock(self):
+        hub_now = 1_800_000_000 + 330
+        node_now = hub_now - 300  # Five minutes behind.
+        day = self.state / "nodes" / "box" / "minutes" / ("%s.jsonl" % nodes.day(node_now))
+        for i in range(3):
+            nodes.append_line(day, {"t": node_now // 60 * 60 - 60 * (i + 1), "cpu": 10.0 + i, "mem": 1.0, "disk": {}})
+        plain = nodes.trend(self.state, "box", hub_now)["h1"]
+        self.assertEqual(plain["cpu"][-5:], [None] * 5)  # Read by the hub's clock alone: the newest five minutes look empty.
+        moved = nodes.trend(self.state, "box", hub_now, skew=300)["h1"]
+        self.assertEqual(moved["cpu"][-3:], [12.0, 11.0, 10.0])
+        self.assertEqual(moved["t0"] + 59 * 60, node_now // 60 * 60 - 60 + 300)  # On the hub's clock.
+        self.assertEqual(nodes.trend(self.state, "box", hub_now, skew=20)["h1"]["t0"], plain["t0"])  # Under a minute: left.
+
+
 class AgentTest(unittest.TestCase):
     def test_ring_reads_back_from_memory_and_from_files(self):
         folder = tempfile.mkdtemp()
@@ -223,6 +258,114 @@ class AgentTest(unittest.TestCase):
         self.assertIsNone(node_agent.busy_share((1, 1, 1, 1), (1, 1, 1, 1)))
         if sys.platform != "darwin":
             self.assertIsNone(node_agent.mach_cpu_ticks())
+
+    def test_rates_use_a_clock_that_never_goes_back(self):
+        wall, mono, used = iter([1000.0, 985.0]), iter([50.0, 60.0]), iter([100.0, 105.0])  # Wall clock set back 15 s.
+        with mock.patch.object(node_agent, "cpu_counters", side_effect=lambda: (next(used), 4.0, None)), \
+                mock.patch.object(node_agent, "memory", return_value={}), mock.patch.object(node_agent, "processes_ps", return_value=[]), \
+                mock.patch.object(node_agent, "processes_linux", return_value=[]), mock.patch.object(node_agent, "gpus", return_value=None):
+            sampler = node_agent.Sampler(clock=lambda: next(wall), mono=lambda: next(mono))
+            sampler.sample()
+            got = sampler.sample()
+        self.assertEqual((got["t"], got["cpu"]["used"], got["cpu"]["pct"]), (985.0, 0.5, 12.5))  # 5 s of CPU in 10 s, 4 cores.
+
+    def test_cores_and_usage_come_from_the_same_place(self):
+        files = {"/sys/fs/cgroup/cpu.stat": "usage_usec 3000000\nthrottled_usec 0\n", "/sys/fs/cgroup/cpu.max": "max 100000"}
+        with mock.patch.object(node_agent, "read_text", side_effect=lambda name, limit=0: files.get(name)), \
+                mock.patch("os.path.exists", side_effect=lambda name: name in files), \
+                mock.patch.object(node_agent.os, "sched_getaffinity", create=True, return_value={0, 1, 2, 3}):
+            self.assertEqual(node_agent.cpu_counters()[:2], (3.0, 4.0))  # A cpuset of 4, no quota: 4 cores, not the host's.
+        files = {"/proc/stat": "cpu  100 0 50 1000 10 0 0 0 40 0\ncpu0 1 1 1 1"}
+        with mock.patch.object(node_agent, "read_text", side_effect=lambda name, limit=0: files.get(name)), \
+                mock.patch("os.path.exists", return_value=False), \
+                mock.patch.object(node_agent.os, "cpu_count", return_value=8):
+            usage, cores, _ = node_agent.cpu_counters()
+        self.assertEqual((usage, cores), (150 / node_agent.HZ, 8.0))  # Guest time (40) is in user already; the machine's cores.
+        with mock.patch.object(node_agent.os, "sched_getaffinity", create=True, side_effect=OSError), \
+                mock.patch.object(node_agent.os, "cpu_count", return_value=6):
+            self.assertEqual(node_agent.allowed_cores(), 6)
+
+    def test_a_stuck_statvfs_is_hung_and_asked_once(self):
+        release, asked = threading.Event(), []
+
+        def statvfs_like(paths):
+            asked.append(paths[0])
+            if paths[0] == "/stuck":
+                release.wait(5)
+            return [{"path": paths[0], "total": 10, "free": 5, "pct": 50.0}]
+        with mock.patch.object(node_agent, "disks", side_effect=statvfs_like):
+            sampler = node_agent.Sampler(["/stuck", "/"], disk_timeout=0.2)
+            self.assertEqual(sampler.disks(), [{"path": "/stuck", "error": "hung"}, {"path": "/", "total": 10, "free": 5, "pct": 50.0}])
+            self.assertEqual(sampler.disks()[0], {"path": "/stuck", "error": "hung"})
+            self.assertEqual(asked.count("/stuck"), 1)  # Still stuck: not asked again.
+            release.set()
+            for _ in range(50):
+                if "/stuck" not in sampler.disk_busy:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(sampler.disks()[0]["pct"], 50.0)
+
+    def test_a_user_without_a_passwd_entry_still_joins(self):
+        with mock.patch.object(node_agent.getpass, "getuser", side_effect=KeyError("getpwuid(): uid not found: 1000690000")):
+            self.assertEqual(node_agent.user_name(), str(os.getuid()))
+            self.assertEqual(node_agent.host_info()["user"], str(os.getuid()))
+
+    def test_macos_memory_as_activity_monitor_counts_it(self):
+        vm = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 1762922.\nPages inactive: 1064159.\n"
+              "Pages speculative: 219268.\nPages wired down: 141697.\nPages purgeable: 58255.\nAnonymous pages: 829091.\n"
+              "Pages occupied by compressor: 0.\n")
+        outputs = {"sysctl": str(64 << 30), "vm_stat": vm}
+        run = lambda argv, **kw: mock.Mock(stdout=outputs[argv[0]])  # noqa: E731
+        with mock.patch.object(node_agent, "read_text", return_value=None), mock.patch.object(node_agent.subprocess, "run", side_effect=run):
+            got = node_agent.machine_memory()
+        used = (829091 - 58255 + 141697) * 16384  # App memory + wired + compressed: 21.8 %, Activity Monitor's 已使用内存.
+        self.assertEqual(got, {"total": 64 << 30, "available": (64 << 30) - used})
+        outputs["vm_stat"] = vm.replace("Anonymous pages: 829091.\n", "")  # An older macOS: free, inactive, speculative, purgeable.
+        with mock.patch.object(node_agent, "read_text", return_value=None), mock.patch.object(node_agent.subprocess, "run", side_effect=run):
+            self.assertEqual(node_agent.machine_memory()["available"], (1762922 + 1064159 + 219268 + 58255) * 16384)
+
+    def test_an_unsupported_system_says_so(self):
+        for system, fcntl in (("Windows", None), ("FreeBSD", node_agent.fcntl)):
+            with mock.patch.object(node_agent.platform, "system", return_value=system), mock.patch.object(node_agent, "fcntl", fcntl), \
+                    mock.patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
+                self.assertEqual(node_agent.main(["node.py", "status"]), 2)
+            said = json.loads(out.getvalue())
+            self.assertEqual(said["err"], "platform")
+            self.assertIn(system, said["msg"])
+            self.assertIn("Linux 和 macOS", said["msg"])
+
+    def test_a_service_managers_run_waits_instead_of_being_started_again(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        with mock.patch.object(node_agent, "ROOT", root):
+            held = node_agent.take_lock()
+            self.assertIsNone(node_agent.take_lock())
+            got = []
+            waiter = threading.Thread(target=lambda: got.append(node_agent.take_lock(wait=True)), daemon=True)
+            waiter.start()
+            time.sleep(0.2)
+            self.assertEqual(got, [])  # Waiting: a standby, not an exit and a start again 10 s later.
+            held.close()
+            waiter.join(5)
+            self.assertIsNotNone(got[0])
+            got[0].close()
+            with mock.patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
+                self.assertEqual(node_agent.cmd_run([]), 0)  # Took the lock, but nothing is installed: it leaves.
+            self.assertIn("not_installed", out.getvalue())
+        with mock.patch.dict(os.environ, {"XPC_SERVICE_NAME": node_agent.LAUNCHD_LABEL}):
+            self.assertTrue(node_agent.managed())
+        with mock.patch.dict(os.environ, {"XPC_SERVICE_NAME": "0", "INVOCATION_ID": ""}):
+            self.assertFalse(node_agent.managed())
+
+    def test_the_login_hook_goes_into_zshrc_too_where_zsh_is_used(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        Path(home, ".zshrc").write_text("export X=1\n")
+        with mock.patch.object(node_agent, "HOME", home), mock.patch.object(node_agent.platform, "system", return_value="Linux"), \
+                mock.patch.dict(os.environ, {"COVEY_NODE_AUTOSTART": "hook", "SHELL": "/bin/bash"}):
+            self.assertEqual(node_agent.install_autostart(), [".bashrc", ".zshrc"])
+        self.assertTrue(Path(home, ".zshrc").read_text().startswith(node_agent.HOOK_BEGIN))
+        self.assertIn("export X=1", Path(home, ".zshrc").read_text())
 
     def test_a_real_sample_has_the_parts(self):
         got = node_agent.Sampler(["/"]).sample()
@@ -399,6 +542,7 @@ class GatewayTest(unittest.TestCase):
         self.assertIn(node_agent.HOOK_BEGIN, (self.home / ".bashrc").read_text())
         self.assertTrue(self.wait(lambda: nodes.read_latest(self.state, "box").get("seq")))
         self.assertTrue(nodes.online(nodes.read_link(self.state, "box")))
+        self.assertLess(abs(nodes.read_link(self.state, "box")["skew"]), 5)  # The node said its clock at hello.
         self.assertIn("pct", nodes.read_latest(self.state, "box")["mem"])
         # The used token shows the expired script.
         self.assertIn("已经用过".encode(), self.get(f"/join/{token}")[1])
