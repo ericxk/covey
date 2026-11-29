@@ -156,6 +156,24 @@ def legacy_place(config, draft, notice):
     return workspace, names, value.partition(':')[0] if devices.is_device_value(value) else '', notice
 
 
+def card_selection(topics, ctx, chat_id, draft, notice='', defaults=None):
+    """What a launch card of ``ctx``'s topic in ``chat_id`` preselects (app/preselection.py launch_selection) from
+    ``draft``: the chat's recent launches and switches order the menu and give each model its usual budget, then its last
+    开始任务 and the 设置 card's 新话题 page (``defaults``, read when not given). A group's topic that starts at once
+    (app/launch_submit.py start_at_once) starts with it."""
+    usage = model_usage.recent(ctx.state_dir, chat_id)
+    defaults = topic_defaults(ctx.state_dir) if defaults is None else defaults
+    fresh = ctx.options.get('binding_revision', 1) == 1
+    try:
+        saved = launch_defaults(ctx.state_dir, chat_id) if fresh else None
+    except (OSError, ValueError):
+        saved = None
+    return launch_selection(available_models(topics, ctx), usage, device_harnesses=alias_harnesses(),
+                            model=ctx.options['harness_id'] + ':' + ctx.model, work_mode=ctx.work_mode, fresh=fresh,
+                            saved=saved, draft=draft, notice=notice, topic_budget=topic_budget(ctx.state_dir),
+                            topic_model=(defaults.harness.lower(), defaults.model))
+
+
 def build_launch_card(topics, ctx, *, new_topic=False, draft=None, notice=''):
     if new_topic:
         raise ValueError('请在主聊天发送任务，在该消息下选择配置')
@@ -180,18 +198,8 @@ def build_launch_card(topics, ctx, *, new_topic=False, draft=None, notice=''):
     if draft.get('device'):
         notice = notice or devices.START_RETIRED  # An older card's 执行设备 choice, redrawn without it: says why.
     draft['device'] = ''
-    # The chat's recent launches and switches order the menu and give each model its usual budget.
-    usage = model_usage.recent(ctx.state_dir, chat_id)
     defaults = topic_defaults(ctx.state_dir)
-    fresh = ctx.options.get('binding_revision', 1) == 1
-    try:
-        saved = launch_defaults(ctx.state_dir, chat_id) if fresh else None
-    except (OSError, ValueError):
-        saved = None
-    selection = launch_selection(available_models(topics, ctx), usage, device_harnesses=alias_harnesses(),
-                                 model=ctx.options['harness_id'] + ':' + ctx.model, work_mode=ctx.work_mode, fresh=fresh,
-                                 saved=saved, draft=draft, notice=notice, topic_budget=topic_budget(ctx.state_dir),
-                                 topic_model=(defaults.harness.lower(), defaults.model))
+    selection = card_selection(topics, ctx, chat_id, draft, notice, defaults)
     # 运行方式 keeps the card's choice across rebuilds; a new card starts from the 新话题 page's.
     token = secrets.token_hex(12)
     page = draft.get('page') if draft.get('page') in PAGES else ''  # The row drawn open.

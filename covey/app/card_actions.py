@@ -5,10 +5,10 @@ clicks that way), so a new button kind is added here first, with the BridgeApp c
 that takes it (``handler``: app/app.py dispatches a topic's click by it). Launch forms,
 pickers, the workspace manager, 换配置 (app/harness_switch.py) and 回退
 (app/rewind.py) are matched before this table and are not in it. The 代答设置 card's kinds, the
-重新发送 card's, the 代发草稿 card's, the 批量换配置 card's, 群管理's, the 管家 settings card's, the 设置 card's tabs, 手上的事's
+重新发送 card's, the 代发草稿 card's, the 批量换配置 card's, the 管家 settings card's, the 设置 card's tabs, 手上的事's
 这些都不用回答了, 飞书应用待补's, the welcome card's, a group's menu card and the shared session's control are here but never reach a task, so
 they name no handler: the Bridge handles them before topic routing (app/proxy_panel.py, app/proxy_resend.py,
-app/owner_send.py, app/batch_switch.py, app/group_manager.py, app/butler_panel.py, app/settings_hub.py, app/memory_panel.py,
+app/owner_send.py, app/batch_switch.py, app/butler_panel.py, app/settings_hub.py, app/memory_panel.py,
 app/overview.py, app/digest.py, app/app_setup.py, app/welcome.py, app/group_menu.py, app/collab_cards.py, app/web_login.py). The enabled extensions' kinds (core/extensions.py CARD_KINDS) are
 added below, bot_only, their features claiming the clicks.
 """
@@ -135,14 +135,6 @@ ACTIONS = {
     "bridge_nodes_add": CardAction("添加设备"),
     "bridge_nodes_remove": CardAction("移除设备"),
     "bridge_nodes_refresh": CardAction("刷新设备"),
-    "bridge_group_switch": CardAction("启用或停用群"),
-    "bridge_group_page": CardAction("翻页"),
-    "bridge_group_view": CardAction("打开群的免@设置"),
-    "bridge_group_free": CardAction("设置群的免@"),
-    "bridge_group_member": CardAction("选择免@的群成员"),
-    "bridge_group_members": CardAction("设置群成员只读"),
-    # The confirmation card the owner's first @ in a group sends to his private chat: 启用 / 先不启用 (app/group_manager.py).
-    "bridge_group_confirm": CardAction("确认是否启用群"),
     # The 管家 settings card (cards/butler_panel.py KINDS).
     "bridge_main_enable": CardAction("开关管家（已下线）"),
     "bridge_main_mode": CardAction("选择私聊模式（已下线）"),
@@ -274,6 +266,14 @@ WORKSPACE_KINDS = ("bridge_main_workspace", "bridge_main_topic_workspace", "brid
                    "bridge_main_untrust")
 WORKSPACE_RETIRED = "这个选项已下线，这次点击没有改任何设置：新话题一律从主目录开始，常用路径在网页「记忆」页的「路径与设备」里管。"
 MOVED_CARDS.update({(kind, kind): WORKSPACE_RETIRED for kind in WORKSPACE_KINDS})
+# The 群聊 card (the 设置 card's 群聊 tab: 启用 / 停用, 设为只读, 免@ and its pages) and the confirmation card the owner's first
+# @ in a group sent to his private chat (启用 / 先不启用) were taken out (T987, docs/legacy.md): a group the owner is in opens
+# by itself (app/access.py). A click on an older card changes nothing.
+GROUP_KINDS = ("bridge_group_switch", "bridge_group_page", "bridge_group_view", "bridge_group_free", "bridge_group_member",
+               "bridge_group_members", "bridge_group_confirm")
+GROUPS_RETIRED = ("群聊设置已下线，这次点击没有改任何东西：把机器人拉进你在的群，群里的人 @ 它就直接开工；"
+                  "不想让哪个群用，把机器人移出那个群。")
+MOVED_CARDS.update({(kind, kind): GROUPS_RETIRED for kind in GROUP_KINDS})
 
 
 def moved_card_text(event) -> str:

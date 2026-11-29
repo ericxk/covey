@@ -1,9 +1,11 @@
-"""Group chats: who is served (app/access.py), the bot's own @, the owner's first @ and the confirmation card it sends
-him, 免@, the 群管理 card (app/group_manager.py), and the controls a group topic does not offer."""
+"""Group chats: who is served (app/access.py), the bot's own @, a group opening by itself (the owner's @, or a member's in a
+group the owner is in), a group's topic starting at once without its launch card (app/launch_submit.py start_at_once),
+the older 群聊 and confirmation cards' clicks (taken out, T987), and the controls a group topic does not offer."""
 from __future__ import annotations
 
 import json
 import os
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,13 +16,11 @@ from support.world import LaunchCardCase, LaunchCase, UnifiedCase
 from support import requires_extension
 from covey.app.cards import Cards
 from covey.app.app import BridgeApp
-from covey.app.access import FREE_ENV, FREE_MODES
-from covey.app.card_actions import ACTIONS, RETIRED_TEXT
-from covey.cards.group_manager import FREE_CHOICES, KINDS, state_words
-from covey.core import spaces
-from covey.core.groups import group_path, save_group
-from covey.core.proxy import write_contact, write_settings
-from covey.core.state import write_json
+from covey.app.access import LOOK_AGAIN, MEMBERS_ENV
+from covey.app.card_actions import ACTIONS, GROUP_KINDS, GROUPS_RETIRED, RETIRED_TEXT
+from covey.core.groups import activated, group_path, save_group
+from covey.core.proxy import write_settings
+from covey.core.state import read_object, write_json
 from covey.cards.launch_config import PICKER_PREFIX
 from covey.core.jobs import BridgeReplyJob, find_job_record, upsert_job_record
 from covey.core.topics import read_topic, remember_topic_message
@@ -33,7 +33,7 @@ BOT = {'id': 'ou_bot', 'key': '@_user_1', 'name': 'Covey'}
 MEMBER = 'ou_member0012345678'
 OTHER = 'ou_other00012345678'
 ZS = {'id': 'ou_zs', 'key': '@_user_2', 'name': '张三'}
-CONFIRM = 'bridge_group_confirm'  # cards/group_manager.py: the confirmation card's buttons, as the clicks carry it.
+LISTED = [{'id': 'owner', 'name': '主人'}, {'id': MEMBER, 'name': '成员'}]  # A member list with the owner in it.
 
 
 def group_event(mid, content, sender='owner', *, mentions=(BOT,), chat='group', **fields):
@@ -43,16 +43,20 @@ def group_event(mid, content, sender='owner', *, mentions=(BOT,), chat='group', 
 
 class GroupFixture:
     """The Bridge as this bot (open_id ou_bot, app cli_app) with Feishu's chat lookup replaced:
-    ``chat`` is what it answers (None: the lookup failed), ``lookups`` the chats it was asked for."""
+    ``chat`` is what it answers (None: the lookup failed), ``lookups`` the chats it was asked for; ``members`` what the
+    member list answers (None: not read; the owner not in it by default), ``listed`` the chats it was asked for."""
 
     def group_setup(self):
         self.access = self.app.runtime.access
         self.access.identify(app_id='cli_app', bot_open_id='ou_bot')
         self.lookups, self.chat = [], {'external': False}
+        self.listed, self.members = [], []
         self.access.lookup = lambda profile, chat_id: (self.lookups.append(chat_id), self.chat)[1]
+        self.access.members = lambda profile, chat_id: (self.listed.append(chat_id), self.members)[1]
 
     def activate(self, chat):
-        self.assertIn('已启用', self.access.switch(self.ctx, chat, True))
+        """``chat`` an open group, as the owner's @ there leaves it (app/access.py owner_message)."""
+        save_group(self.ctx.state_dir, chat, lambda record: activated(record, 'owner', False))
 
     def send(self, event):
         """``event`` through the Bridge; message details come from the event only."""
@@ -77,34 +81,61 @@ class GroupMessageTests(GroupFixture, UnifiedCase):
         super().setUp()
         self.group_setup()
 
-    def test_the_owners_first_at_activates_nothing_and_his_word_opens_the_group_to_its_members(self):
-        self.send(group_event('m1', '@Covey 帮我看看', MEMBER))
+    def test_the_owners_first_at_opens_the_group_to_its_members_without_asking(self):
+        self.send(group_event('m1', '@Covey 帮我看看', MEMBER))  # The owner is not among the members Feishu lists.
         self.assertEqual((self.ignored(), self.topic_dirs()), (['group_inactive'], []))
         self.send(group_event('o1', '@Covey 第一个任务'))
         record = self.access.group('group')
-        self.assertEqual((record['active'], record['external'], record['pending_by']), (False, False, 'owner'))
-        self.assertTrue(self.access.pending('group'))
+        self.assertEqual((record['active'], record['external'], record['activated_by']), (True, False, 'owner'))
         self.send(group_event('m2', '@Covey 帮我看看', MEMBER))
-        self.assertEqual(self.ignored(), ['group_inactive'] * 2)  # Waiting for his word: as an inactive group.
-        self.activate('group')  # His word (app/group_manager.py: the confirmation card, or the 群聊 card).
-        self.send(group_event('m3', '@Covey 帮我看看', MEMBER))
         self.send(group_event('o2', '@Covey 又一个任务'))
         self.assertEqual(len(self.topic_dirs()), 3)
-        self.assertEqual(self.lookups, ['group'])  # Decided once.
+        self.assertEqual((self.lookups, self.listed), (['group'], ['group']))  # Looked at once.
+        self.assertEqual(self.notices(), [])  # No card in his private chat, nothing in the group.
         self.assertTrue(self.access.allows(MEMBER, 'group'))
         self.assertFalse(self.access.allows(MEMBER, 'chat'))  # A direct chat stays the owner's.
 
-    def test_a_failed_lookup_activates_nothing_and_the_owners_next_at_tries_again(self):
+    def test_a_members_at_opens_a_group_the_owner_is_in(self):
+        self.members = LISTED
+        self.send(group_event('m1', '@Covey 帮我看看', MEMBER))
+        self.assertEqual((self.ignored(), len(self.topic_dirs())), ([], 1))
+        record = self.access.group('group')
+        self.assertEqual((record['active'], record['external'], record['activated_by']), (True, False, 'owner'))
+        self.send(group_event('m2', '@Covey 再看看', MEMBER))
+        self.assertEqual((self.lookups, self.listed, len(self.topic_dirs())), (['group'], ['group'], 2))
+        self.assertTrue(any('owner_listed=True active=True by=member' in line for line in self.logs))
+
+    def test_a_group_without_the_owner_is_looked_at_again_only_after_a_while(self):
+        self.send(group_event('m1', '@Covey 帮我看看', MEMBER))
+        self.send(group_event('m2', '@Covey 帮我看看', OTHER))
+        self.assertEqual((self.ignored(), self.listed), (['group_inactive'] * 2, ['group']))  # The second looks at nothing.
+        self.members = LISTED  # The owner joined.
+        record = self.access.group('group')
+        write_json(group_path(self.ctx.state_dir, 'group'),
+                   {**record, 'checked_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - LOOK_AGAIN - 5))})
+        self.send(group_event('m3', '@Covey 帮我看看', MEMBER))
+        self.assertEqual((self.listed, len(self.topic_dirs()), self.access.active('group')), (['group'] * 2, 1, True))
+        self.assertEqual(self.lookups, ['group'])  # Known not to be external since the first look.
+
+    def test_a_member_list_not_read_opens_nothing_and_the_owners_at_still_does(self):
+        self.members = None
+        self.send(group_event('m1', '@Covey 帮我看看', MEMBER))
+        self.assertEqual((self.ignored(), self.access.active('group')), (['group_inactive'], False))
+        self.assertTrue(any(line.startswith('group members not read') for line in self.logs))
+        self.send(group_event('o1', '@Covey 任务'))
+        self.assertTrue(self.access.active('group'))
+
+    def test_a_failed_lookup_opens_nothing_and_the_owners_next_at_tries_again(self):
         self.chat = None
         self.send(group_event('o1', '@Covey 任务'))
         self.send(group_event('m1', '@Covey 帮我看看', MEMBER))
         self.assertEqual(self.ignored(), ['group_inactive'])
         self.assertEqual(len(self.topic_dirs()), 1)  # The owner is served all the same.
-        self.assertFalse(self.access.pending('group'))
+        self.assertEqual(self.listed, [])  # Not known to be internal: its members are not asked.
         self.chat = {'external': False}
         self.send(group_event('o2', '@Covey 任务'))
-        self.assertEqual(self.lookups, ['group', 'group'])
-        self.assertEqual((self.access.active('group'), self.access.pending('group')), (False, True))
+        self.assertEqual(self.lookups, ['group'] * 3)
+        self.assertTrue(self.access.active('group'))
 
     def test_a_failed_lookup_still_records_the_chat_as_a_group(self):
         self.chat = None
@@ -152,12 +183,38 @@ class GroupMessageTests(GroupFixture, UnifiedCase):
 
     def test_an_external_group_stays_the_owners(self):
         self.chat = {'external': True}
+        self.members = LISTED
         self.send(group_event('o1', '@Covey 任务'))
         self.send(group_event('m1', '@Covey 帮我看看', MEMBER))
-        self.assertEqual(self.access.switch(self.ctx, 'group', True), '是外部群，只处理主人的消息，没有启用。')
+        self.send(group_event('o2', '@Covey 任务'))
         self.assertEqual((self.access.group('group')['external'], self.access.active('group')), (True, False))
-        self.assertFalse(self.access.pending('group'))  # Nothing to ask the owner.
-        self.assertEqual((self.ignored(), self.lookups), (['group_inactive'], ['group']))
+        self.assertEqual((self.ignored(), self.lookups, self.listed), (['group_inactive'], ['group'], []))
+
+    def test_records_from_before_serve_as_they_did_a_waiting_one_opens_and_a_stopped_one_stays_the_owners(self):
+        old = {'oc_on': {'active': True, 'external': False, 'activated_by': 'owner',
+                         'activated_at': '2026-11-01T00:00:00Z'},
+               'oc_off': {'active': False, 'external': False, 'deactivated_at': '2026-11-02T00:00:00Z',
+                          'deactivated_by': 'owner', 'member_mode': 'read'},
+               'oc_ext': {'active': False, 'external': True},
+               'oc_kept': {'active': False, 'external': False},  # Looked up while team spaces were off.
+               'oc_failed': {'active': False, 'external': None, 'lookup_failed_at': '2026-11-03T00:00:00Z'},
+               'oc_wait': {'active': False, 'external': False, 'pending_at': '2026-11-20T00:00:00Z',
+                           'pending_by': 'owner', 'asked_at': '2026-11-20T00:00:01Z', 'asked_message': 'om_earlier',
+                           'free_talk': 'all'}}
+        for chat, fields in old.items():
+            write_json(group_path(self.ctx.state_dir, chat), {'chat_id': chat, **fields})
+        for n, chat in enumerate(old):
+            self.send(group_event(f'o{n}', '@Covey 任务', chat=chat))
+            self.send(group_event(f'm{n}', '@Covey 帮我看看', MEMBER, chat=chat))
+            self.send(group_event(f'x{n}', '帮我看看', MEMBER, mentions=(), chat=chat))  # 免@ is gone: never served.
+        self.assertEqual([chat for chat in old if self.access.allows(MEMBER, chat)],
+                         ['oc_on', 'oc_kept', 'oc_failed', 'oc_wait'])
+        self.assertEqual(self.ignored(), ['not_mentioned', 'group_inactive', 'not_mentioned', 'group_inactive']
+                         + ['not_mentioned'] * 4)
+        self.assertEqual(self.lookups, ['oc_failed'])  # Only the group never looked up is.
+        waited = self.access.group('oc_wait')
+        self.assertFalse({'pending_at', 'pending_by'} & set(waited))  # Its wait is over.
+        self.assertEqual(self.notices(), [])
 
     def test_bots_at_all_and_other_mentions_are_not_served(self):
         self.activate('group')
@@ -193,7 +250,7 @@ class GroupMessageTests(GroupFixture, UnifiedCase):
         self.send(group_event('r1', '@代答 列表', thread_id='omt_r1'))
         self.app.handle_event({'chat_id': 'dm', 'chat_type': 'p2p', 'sender_type': 'user', 'sender_id': 'owner',
                                'message_id': 'c1', 'thread_id': 'omt_c1', 'content': '管理工作区'}, self.ctx)
-        self.assertEqual(self.said(), [])
+        self.assertEqual(self.notices(), [])
         self.assertEqual(len(self.topic_dirs()), 3)  # w1, r1 and c1 each start one; t2 is in w1's.
         self.assertTrue(self.app.workspace_manager.queue.empty())
         self.app.harness_switch.dispatch.assert_not_called()
@@ -228,7 +285,7 @@ class GroupMessageTests(GroupFixture, UnifiedCase):
         self.send(group_event('off', '@Covey 停用本群'))
         self.send(group_event('m2', '@Covey 停用本群', MEMBER))
         self.assertTrue(self.access.active('group'))
-        self.assertEqual(self.said(), [])
+        self.assertEqual(self.notices(), [])
         self.assertEqual(self.ignored(), [])
         self.assertEqual(len(self.topic_dirs()), 3)
 
@@ -266,84 +323,112 @@ class GroupMessageTests(GroupFixture, UnifiedCase):
         self.assertIn('[2] 发送者：主人', text)
 
 
-class GroupFreeTalkTests(GroupFixture, UnifiedCase):
-    """免@ (app/access.py FREE_ENV): who is served in a group without the bot's @."""
+class GroupAtTests(GroupFixture, UnifiedCase):
+    """免@ was taken out (T987): every group message needs the bot's @, but the owner's in his personal group."""
 
     def setUp(self):
         super().setUp()
         self.group_setup()
-        env = mock.patch.dict(os.environ, {FREE_ENV: '1'})
-        env.start()
-        self.addCleanup(env.stop)
         self.activate('group')
 
     @staticmethod
     def plain(mid, content, sender='owner', mentions=(), **fields):
         return group_event(mid, content, sender, mentions=mentions, **fields)
 
-    def test_without_the_switch_every_message_needs_the_at_as_before(self):
-        self.access.set_free_talk('group', 'all')
-        with mock.patch.dict(os.environ, {FREE_ENV: ''}):
+    def test_every_message_needs_the_at_whatever_an_older_record_or_the_switch_says(self):
+        save_group(self.ctx.state_dir, 'group', lambda record: {**record, 'free_talk': 'all'})
+        with mock.patch.dict(os.environ, {'COVEY_GROUP_ALL_MESSAGES': '1'}):
             self.send(self.plain('o1', '帮我看看'))
             self.send(self.plain('m1', '帮我看看', MEMBER))
-            self.assertEqual(self.access.free_talk('group'), '')
         self.assertEqual((self.ignored(), self.topic_dirs()), (['not_mentioned', 'not_mentioned'], []))
-
-    def test_the_owner_talks_freely_and_members_still_need_the_at(self):
-        self.access.set_free_talk('group', 'owner')
-        self.send(self.plain('o1', '帮我看看这个'))
-        self.assertEqual(len(self.topic_dirs()), 1)
-        self.send(self.plain('m1', '我也说一句', MEMBER))
-        self.send(group_event('m2', '@Covey 帮我看看', MEMBER))
-        self.assertEqual(len(self.topic_dirs()), 2)
-        self.assertEqual(self.ignored(), [])  # The member's chatter: dropped without a line.
-        self.access.set_free_talk('group', '')
-        self.send(self.plain('o2', '再看一个'))
-        self.assertEqual(len(self.topic_dirs()), 2)
-
-    def test_picked_members_and_everyone_only_while_the_group_is_active(self):
-        self.access.set_free_talk('group', 'some')
-        self.access.pick_member('group', MEMBER, True)
-        self.send(self.plain('m1', '帮我看看', MEMBER))
-        self.send(self.plain('x1', '帮我看看', OTHER))
-        self.assertEqual(len(self.topic_dirs()), 1)
-        self.access.set_free_talk('group', 'all')
-        self.send(self.plain('x2', '帮我看看', OTHER))
-        self.assertEqual(len(self.topic_dirs()), 2)
-        self.access.switch(self.ctx, 'group', False)
-        self.send(self.plain('m2', '帮我看看', MEMBER))
-        self.send(self.plain('o1', '我的任务'))
-        self.assertEqual(len(self.topic_dirs()), 3)  # Stopped: the owner's only.
-        self.access.pick_member('group', MEMBER, False)
-        self.assertEqual((self.access.free_members('group'), self.access.group('group')['free_talk']), ([], 'all'))
-
-    def test_messages_for_someone_else_and_the_proxys_chats_are_not_taken(self):
-        self.access.set_free_talk('group', 'owner')
-        self.send(self.plain('o1', '@张三 你看下', mentions=[ZS]))
-        self.send(self.plain('o2', '@所有人 通知', mentions=[{'id': '', 'key': '@_all', 'name': '所有人'}]))
-        self.send(self.plain('o3', '@_all 通知'))
-        write_settings(self.ctx.state_dir, {'group_chat_id': 'group'})
-        self.send(self.plain('o4', '帮我看看'))
-        write_settings(self.ctx.state_dir, {})
-        write_contact(self.ctx.state_dir, {'key': 'group:group', 'kind': 'group', 'target': 'group', 'chat_id': 'group'})
-        self.send(self.plain('o5', '帮我看看'))
-        self.assertEqual(self.ignored(), ['for_others'] * 3 + ['proxy_chat'] * 2)
-        self.assertEqual(self.topic_dirs(), [])
-        self.send(group_event('o6', '@Covey 帮我看看'))  # The @ is served as ever.
+        self.send(group_event('o2', '@Covey 帮我看看'))  # The @ is served as ever.
         self.assertEqual(len(self.topic_dirs()), 1)
 
-    def test_an_external_group_lets_only_the_owner_talk_freely(self):
-        self.chat = {'external': True}
-        self.send(group_event('o1', '@Covey 任务', chat='ext'))
-        self.access.set_free_talk('ext', 'all')
-        self.send(self.plain('o2', '帮我看看', chat='ext'))
-        self.send(self.plain('m1', '帮我看看', MEMBER, chat='ext'))
-        self.assertEqual(len(self.topic_dirs()), 2)
-        self.assertFalse(self.access.talks_freely(MEMBER, 'ext'))
 
-    def test_the_cards_choices_follow_the_modes_and_every_kind_is_an_action(self):
-        self.assertEqual(set(FREE_CHOICES), {'', *FREE_MODES})
-        self.assertLessEqual(KINDS, set(ACTIONS))
+class GroupStartTests(GroupFixture, UnifiedCase):
+    """A group's new topic starts at once with what its launch card would preselect (app/launch_submit.py start_at_once)."""
+
+    def setUp(self):
+        super().setUp()
+        self.group_setup()
+        self.activate('group')
+
+    def test_the_at_starts_its_topic_at_once_with_the_launch_cards_choice(self):
+        self.send(group_event('o1', '@Covey 看下日志'))
+        self.send(group_event('m1', '@Covey 也看看这个', MEMBER))
+        for app in self.app.apps.values():
+            app.submission.selection_card.assert_not_called()
+        started = [self.app.runtime.jobs.queue.get_nowait() for _ in range(2)]
+        self.assertEqual([(job.message_id, job.sender_id) for job in started], [('o1', 'owner'), ('m1', MEMBER)])
+        for mid in ('o1', 'm1'):
+            record = find_job_record(self.ctx.state_dir, mid)
+            self.assertNotEqual(record['status'], 'waiting_workspace')
+            app, target = self.app.topics.route(self.ctx, {'chat_id': 'group', 'message_id': mid})
+            topic = read_topic(target)
+            self.assertEqual((topic['model'], record['model']), (record['model'], topic['model']))
+            self.assertTrue(topic['model'].endswith('-model'))
+            self.assertEqual(topic['effort'], 'xhigh')  # The recommended budget the card preselects.
+            self.assertEqual(Path(topic['workdir']).resolve(), self.work.resolve())  # The home.
+        saved = read_object(self.ctx.state_dir / 'launch-defaults.json')
+        self.assertTrue(saved['model_choice'].endswith('-model'))  # Kept as the chat's last 开始任务.
+        self.assertEqual(sum('topic started at once' in line for line in self.logs), 2)
+
+    def test_the_card_is_shown_where_nothing_can_be_preselected(self):
+        for path in (self.ctx.state_dir / 'launch-models').glob('*.json'):
+            path.unlink()  # No menu yet.
+        self.send(group_event('o1', '@Covey 看下日志'))
+        app, _ = self.app.topics.route(self.ctx, {'chat_id': 'group', 'message_id': 'o1'})
+        app.submission.selection_card.assert_called_once()
+        self.assertEqual(find_job_record(self.ctx.state_dir, 'o1')['status'], 'waiting_workspace')
+        self.assertTrue(any('topic not started at once' in line for line in self.logs))
+
+    def test_a_direct_chat_and_the_proxys_group_still_show_the_card(self):
+        self.receive('d1', '看下日志')  # The owner's private chat: no group record.
+        write_settings(self.ctx.state_dir, {'group_chat_id': 'proxy'})
+        self.activate('proxy')
+        self.send(group_event('p1', '@Covey 看下日志', chat='proxy'))
+        calls = sum(app.submission.selection_card.call_count for app in self.app.apps.values())
+        self.assertEqual(calls, 2)
+        self.assertEqual({find_job_record(self.ctx.state_dir, mid)['status'] for mid in ('d1', 'p1')},
+                         {'waiting_workspace'})
+
+    def test_a_members_turn_is_read_only_where_the_deployment_or_an_older_record_says(self):
+        self.assertFalse(self.access.read_only('group', MEMBER))
+        with mock.patch.dict(os.environ, {MEMBERS_ENV: 'read'}):
+            self.assertTrue(self.access.read_only('group', MEMBER))
+            self.assertFalse(self.access.read_only('group', 'owner'))
+            save_group(self.ctx.state_dir, 'group', lambda record: {**record, 'member_mode': 'full'})
+            self.assertFalse(self.access.read_only('group', MEMBER))  # Chosen on an older release's card: kept.
+
+
+class RetiredGroupCardTests(GroupFixture, UnifiedCase):
+    """The 群聊 card and the confirmation card were taken out (T987): a click on an older one says so and changes nothing."""
+
+    def setUp(self):
+        super().setUp()
+        self.group_setup()
+        self.access.remember_owner_chat('dm')
+        self.app.messenger.reply = mock.Mock(return_value=True)
+
+    def test_every_button_of_the_older_cards_says_it_is_gone(self):
+        write_json(group_path(self.ctx.state_dir, 'oc_g'), {'chat_id': 'oc_g', 'active': False, 'external': False,
+                                                            'pending_at': '2026-11-20T00:00:00Z'})
+        before = read_object(group_path(self.ctx.state_dir, 'oc_g'))
+        self.assertFalse(set(GROUP_KINDS) & set(ACTIONS))
+        for n, kind in enumerate(GROUP_KINDS):
+            self.app.handle_card_action_event({'event_id': f'c{n}', 'operator_id': 'owner', 'chat_id': 'dm',
+                                               'message_id': 'om_old', 'action_value': {
+                                                   'kind': kind, 'chat': 'oc_g', 'on': True, 'token': 'a' * 24}},
+                                              self.ctx)
+        self.assertEqual(self.outcomes(), ['extension_missing'] * len(GROUP_KINDS))
+        self.assertEqual({c.args[2] for c in self.app.messenger.reply.call_args_list}, {GROUPS_RETIRED})
+        self.assertEqual(read_object(group_path(self.ctx.state_dir, 'oc_g')), before)
+
+    def test_the_settings_cards_older_groups_tab_lands_on_config(self):
+        from covey.app.menu_panel import hub_tabs
+        from covey.cards.settings_hub import CONFIG, GROUPS, successor
+        self.assertEqual(successor(GROUPS), CONFIG)
+        self.assertNotIn(GROUPS, hub_tabs())
 
 
 class GroupClickTests(GroupFixture, UnifiedCase):
@@ -460,12 +545,16 @@ class StrayNoticeTests(LaunchCardCase):
 
 
 class GroupLaunchTests(GroupFixture, LaunchCase):
-    """开始任务 from a member: saved workspaces only."""
+    """开始任务 from a member: saved workspaces only. The card of a group's topic that could not start at once (nothing to
+    preselect: app/launch_submit.py start_at_once)."""
 
     def setUp(self):
         super().setUp()
         self.group_setup()
         self.activate('chat')
+        at_once = mock.patch('covey.app.submission.start_at_once', return_value=False)
+        at_once.start()
+        self.addCleanup(at_once.stop)
 
     def test_a_member_starts_a_task_in_a_saved_workspace_but_not_in_a_typed_path(self):
         self.receive('typed', 'first')
@@ -483,418 +572,6 @@ class GroupLaunchTests(GroupFixture, LaunchCase):
         event['operator_id'] = MEMBER
         self.submit(event)
         self.assertEqual(self.app.runtime.jobs.queue.get_nowait().message_id, 'saved')
-
-
-
-class GroupManagerFixture(GroupFixture):
-    """The 群聊 tab of the 设置 card opened from the bot menu in the owner's private chat ``dm``; ``cards`` what was drawn."""
-
-    def setUp(self):
-        super().setUp()
-        self.group_setup()
-        self.access.lookup = lambda profile, chat_id: (self.lookups.append(chat_id),
-                                                       {'external': False, 'name': '群' + chat_id[-2:]})[1]
-        self.access.remember_owner_chat('dm')
-        self.cards = []
-        messenger = self.app.messenger
-        messenger.create_and_send_card = mock.Mock(side_effect=lambda profile, chat, card, key, **kw: (
-            self.cards.append(card), ('card1', 'om_groups'))[1])
-        messenger.put_card = mock.Mock(side_effect=lambda profile, card_id, card, **kw: (self.cards.append(card), {})[1])
-
-    def open(self, event_id='ev1'):
-        """The 设置 card from the menu, turned to its 群聊 tab (the menu's own 群聊 item is gone, T898)."""
-        from covey.cards.settings_hub import TAB
-        self.app.menu.owner_said('dm')  # The owner wrote since: a new card, not the last one folded (app/bot_menu.py).
-        self.app.handle_menu_event({'event_id': event_id, 'event_key': 'bridge_settings', 'operator_open_id': 'owner'},
-                                   self.ctx)
-        self.app.handle_card_action_event({'event_id': 'tab-' + event_id, 'operator_id': 'owner', 'chat_id': 'dm',
-                                           'message_id': 'om_groups', 'action_value': {
-                                               'kind': TAB, 'tab': 'groups', 'from': 'config',
-                                               'token': self.app.settings_hub.token('dm', event_id)}}, self.ctx)
-        self.logs[:] = [line for line in self.logs if 'outcome=settings_' not in line]  # The tests count the groups' clicks.
-
-    def text(self):
-        return json.dumps(self.cards[-1], ensure_ascii=False)
-
-    def buttons(self, card=None):
-        """(label, value, disabled) of each button on ``card``, the 群聊 card drawn last by default."""
-        found = []
-
-        def walk(value):
-            if isinstance(value, dict):
-                if value.get('tag') == 'button' and value['behaviors'][0]['value'].get('kind') != 'bridge_settings_tab':
-                    found.append((value['text']['content'], value['behaviors'][0]['value'], value.get('disabled')))  # Not the tab row's.
-                for child in value.values():
-                    walk(child)
-            elif isinstance(value, list):
-                for child in value:
-                    walk(child)
-        walk(self.cards[-1] if card is None else card)
-        return found
-
-    def click(self, value, operator='owner', message='om_groups', event_id='c1'):
-        return self.app.handle_card_action_event({'event_id': event_id, 'operator_id': operator, 'chat_id': 'dm',
-                                                  'message_id': message, 'action_value': value}, self.ctx)
-
-
-
-class GroupManagerTests(GroupManagerFixture, UnifiedCase):
-    def test_the_card_lists_each_group_and_its_buttons_switch_it(self):
-        self.activate('oc_g1')
-        self.activate('oc_g2')
-        self.access.switch(self.ctx, 'oc_g2', False)
-        self.open()
-        self.open()  # The same click again: one card.
-        self.assertEqual(self.app.messenger.create_and_send_card.call_count, 1)
-        self.assertEqual(self.app.messenger.create_and_send_card.call_args.args[1], 'dm')
-        self.assertNotIn('reply_to_message_id', self.app.messenger.create_and_send_card.call_args.kwargs)
-        header = self.cards[-1]['header']
-        self.assertEqual((header['title']['content'], header['subtitle']['content'], header['icon']['token']),
-                         ('群聊', '2 个群 · 已启用 1', 'group_outlined'))
-        self.assertIn("**群g1** <text_tag color='green'>已启用</text_tag>", self.text())
-        self.assertIn("**群g2** <text_tag color='neutral'>已停用</text_tag>", self.text())
-        (read, value_read, _), (stop, value_stop, _), (start, value_start, _) = self.buttons()
-        self.assertEqual((read, value_read['chat'], value_read['mode']), ('设为只读', 'oc_g1', 'read'))
-        self.assertEqual((stop, value_stop['chat'], value_stop['on']), ('停用', 'oc_g1', False))
-        self.assertEqual((start, value_start['chat'], value_start['on']), ('启用', 'oc_g2', True))
-        self.click(value_stop)
-        self.assertFalse(self.access.active('oc_g1'))
-        self.assertIn('群「群g1」已停用', self.text())
-        self.assertEqual([b[0] for b in self.buttons()], ['启用', '启用'])
-        self.click(value_start, event_id='c2')
-        self.assertTrue(self.access.active('oc_g2'))
-        self.assertIn('群「群g2」已启用', self.text())
-        self.click(value_start, event_id='c3')  # From the card drawn before: still says what it does.
-        self.assertIn('群「群g2」已经是启用的了。', self.text())
-        self.assertEqual(self.said(), [])
-        self.assertEqual(self.outcomes(), ['group_manager'] * 3)
-
-    def test_an_active_group_is_set_read_only_and_back_and_its_members_turns_follow(self):
-        self.activate('oc_g1')
-        self.open()
-        read = [value for label, value, _ in self.buttons() if label == '设为只读'][0]
-        self.click(read)
-        self.assertEqual(self.access.member_mode('oc_g1'), 'read')
-        self.assertTrue(self.access.read_only('oc_g1', MEMBER))
-        self.assertIn('群「群g1」设为只读：群成员开的任务只能读文件和搜索', self.text())
-        self.assertIn("群成员只读</text_tag>", self.text())
-        back = [value for label, value, _ in self.buttons() if label == '取消只读'][0]
-        self.click(read, event_id='c2')  # The older card's button: says it is so already.
-        self.assertIn('群「群g1」本来就是群成员只读。', self.text())
-        self.click(back, event_id='c3')
-        self.assertFalse(self.access.read_only('oc_g1', MEMBER))
-        self.assertIn('取消了只读', self.text())
-        self.click({**back, 'mode': 'none'}, event_id='c4')
-        self.assertIn('没有这个群的记录了', self.text())
-        self.assertEqual(self.access.member_mode('oc_g1'), 'full')
-        self.click(read, operator=MEMBER, event_id='c5')  # Not the owner, in his private chat: refused.
-        self.assertEqual(self.access.member_mode('oc_g1'), 'full')
-        self.assertIn('bridge_group_members', ACTIONS)
-
-    def test_others_a_stale_card_and_a_group_gone_change_nothing(self):
-        self.activate('oc_g1')
-        self.open()
-        _, (_, value, _) = self.buttons()  # 设为只读, 停用.
-        drawn = len(self.cards)
-        self.click(value, operator=MEMBER)  # Not the owner, in the owner's private chat.
-        self.click(value, message='om_other')  # Not the card the record names.
-        self.click({**value, 'token': '0' * 24})
-        self.assertEqual((len(self.cards), self.access.active('oc_g1')), (drawn, True))
-        self.click({**value, 'chat': 'oc_gone'})
-        self.assertIn('没有这个群的记录了', self.text())
-        self.assertEqual(self.outcomes(), ['not_owner', 'group_unknown', 'group_unknown', 'group_manager'])
-        self.assertEqual(self.app.group_manager.click(self.ctx, {'chat_id': 'dm', 'message_id': 'om_groups'},
-                                                      value, False), 'owner_only')
-        self.assertIn('仅机器人主人可以管理群', self.text())
-        self.assertTrue(self.access.active('oc_g1'))
-
-    def test_more_than_a_page_turns_pages_and_none_says_how_to_add(self):
-        self.open('ev0')
-        self.assertIn('还没有群', self.text())
-        for n in range(12):
-            self.activate(f'oc_g{n:02d}')
-        self.open('ev1')
-        self.assertEqual(sum(1 for b in self.buttons() if b[0] == '停用'), 10)
-        pager = [b for b in self.buttons() if b[1]['kind'] == 'bridge_group_page']
-        self.assertEqual([(b[0], b[2]) for b in pager], [('上一页', True), ('下一页', False)])
-        self.click(pager[1][1])
-        self.assertEqual(sum(1 for b in self.buttons() if b[0] == '停用'), 2)
-        self.assertIn('第 2/2 页', self.text())
-
-
-class GroupConfirmTests(GroupManagerFixture, UnifiedCase):
-    """The owner's first @ in a group sends him one confirmation card in his private chat ``dm`` (app/group_manager.py
-    ask); its 启用 / 先不启用 are the 群聊 card's 启用 / 停用. ``sent`` is every message the Bridge sent (a card's answered
-    with the message id om_ask<n>; none while ``deliver`` is off), ``patched`` every card replaced whole."""
-
-    def setUp(self):
-        super().setUp()
-        self.sent, self.patched, self.deliver = [], [], True
-
-        def send(profile, chat, text, key, *, voice, card=None, on_card=None, **kwargs):
-            if not self.deliver:
-                return False
-            self.sent.append({'chat': chat, 'text': text, 'key': key, 'card': card})
-            if card is not None and on_card is not None:
-                on_card(f'om_ask{len(self.sent)}')
-            return True
-        self.app.messenger.send_message = mock.Mock(side_effect=send)
-        self.app.messenger.patch_card = mock.Mock(side_effect=lambda profile, message, card: (
-            self.patched.append((message, card)), True)[1])
-
-    def asks(self):
-        return [s for s in self.sent if s['card'] is not None]
-
-    def choice(self, card, label):
-        return next(value for text, value, _ in self.buttons(card) if text == label)
-
-    def confirm(self, value, operator='owner', message='om_ask1', event_id='k1'):
-        self.app.handle_card_action_event({'event_id': event_id, 'operator_id': operator, 'chat_id': 'dm',
-                                           'message_id': message, 'action_value': value}, self.ctx)
-
-    @staticmethod
-    def words(card):
-        return json.dumps(card, ensure_ascii=False)
-
-    def test_the_card_names_the_group_says_what_it_means_and_its_word_opens_the_group(self):
-        self.send(group_event('o1', '@Covey 第一个任务'))
-        [ask] = self.asks()
-        self.assertEqual((ask['chat'], self.access.group('group')['asked_message']), ('dm', 'om_ask1'))
-        text = self.words(ask['card'])
-        for words in ('群「**群up**」', '群里所有成员 @ 机器人都能开话题', '全部权限和凭据', '你的模型额度', '卡片、答案和产物',
-                      '等你确认', '只在信得过的群里启用'):
-            self.assertIn(words, text)
-        self.assertEqual([(label, v['kind'], v['chat'], v['on']) for label, v, _ in self.buttons(ask['card'])],
-                         [('启用', CONFIRM, 'group', True), ('先不启用', CONFIRM, 'group', False)])
-        self.assertIn('群「群up」', ask['text'])  # Its Markdown, had Feishu refused the card.
-        self.send(group_event('m1', '@Covey 帮我看看', MEMBER))
-        self.assertEqual((self.ignored(), len(self.topic_dirs())), (['group_inactive'], 1))
-        self.confirm(self.choice(ask['card'], '启用'))
-        self.assertEqual((self.access.active('group'), self.access.pending('group')), (True, False))
-        [(message, card)] = self.patched
-        self.assertEqual((message, self.buttons(card)), ('om_ask1', []))  # Replaced whole with what holds.
-        self.assertIn('群「**群up**」已启用', self.words(card))
-        self.send(group_event('m2', '@Covey 帮我看看', MEMBER))
-        self.assertEqual(len(self.topic_dirs()), 2)
-        self.assertEqual(self.lookups, ['group'])  # The name came with the one lookup.
-        self.assertEqual(self.outcomes(), ['group_confirm_on'])
-        self.assertEqual(len(self.sent), 1)  # Nothing else went out, in the group or elsewhere.
-
-    def test_not_now_keeps_the_group_the_owners_and_his_next_at_asks_nothing(self):
-        self.send(group_event('o1', '@Covey 任务'))
-        [ask] = self.asks()
-        self.confirm(self.choice(ask['card'], '先不启用'))
-        record = self.access.group('group')
-        self.assertEqual((record['active'], bool(record['deactivated_at']), self.access.pending('group')),
-                         (False, True, False))
-        self.assertIn('没有启用', self.words(self.patched[-1][1]))
-        self.send(group_event('o2', '@Covey 任务'))
-        self.send(group_event('m1', '@Covey 帮我看看', MEMBER))
-        self.assertEqual((len(self.asks()), self.lookups, self.ignored()), (1, ['group'], ['group_inactive']))
-        self.assertEqual(state_words(self.access.group('group')), ('已停用', 'neutral'))  # As 停用 leaves it.
-        self.activate('group')  # The 群聊 card still switches it on.
-        self.assertTrue(self.access.allows(MEMBER, 'group'))
-        self.assertEqual(self.outcomes(), ['group_confirm_off'])
-
-    def test_one_card_a_group_whatever_arrives_at_once_or_again(self):
-        ask = self.access.owner_message(self.ctx, 'group', 'owner')
-        self.assertEqual((ask.chat_id, ask.name, ask.since), ('group', '群up', self.access.group('group')['pending_at']))
-        self.assertIsNone(self.access.owner_message(self.ctx, 'group', 'owner'))  # Its card is going out.
-        self.send(group_event('o1', '@Covey 任务'))
-        self.assertEqual(self.asks(), [])
-        self.access.asked(ask, '', False)  # It did not go out: the next @ sends it.
-        self.send(group_event('o2', '@Covey 任务'))
-        self.send(group_event('o2', '@Covey 任务'))  # Feishu delivered it again.
-        self.send(group_event('o3', '@Covey 任务'))
-        self.assertEqual(len(self.asks()), 1)
-        self.assertEqual(self.lookups, ['group', 'group'])  # The lookup, then the name for the card sent later.
-        long_ago = '2020-01-01T00:00:00Z'
-        save_group(self.ctx.state_dir, 'oc_lost', lambda r: {**r, 'external': False, 'pending_at': long_ago,
-                                                             'asking_at': long_ago})
-        self.send(group_event('o4', '@Covey 任务', chat='oc_lost'))  # A send that never said how it went.
-        self.assertEqual([a['card']['header']['subtitle']['content'] for a in self.asks()], ['群「群up」', '群「群st」'])
-
-    def test_a_card_that_did_not_go_out_goes_at_the_next_at(self):
-        self.deliver = False
-        self.send(group_event('o1', '@Covey 任务'))
-        self.assertTrue(any('confirmation card not sent (delivery failed)' in line for line in self.logs))
-        self.assertNotIn('asking_at', self.access.group('group'))
-        self.deliver = True
-        self.send(group_event('o2', '@Covey 任务'))
-        self.assertEqual(len(self.asks()), 1)
-        first, second = self.app.messenger.send_message.call_args_list
-        self.assertEqual(first.args[3], second.args[3])  # One key a wait: a card that did land is not sent twice.
-        (self.ctx.state_dir / 'owner-chat.json').unlink()  # No private chat with the owner yet.
-        self.send(group_event('o3', '@Covey 任务', chat='oc_g2'))
-        self.assertTrue(any('confirmation card not sent (no private chat' in line for line in self.logs))
-        self.access.remember_owner_chat('dm')
-        self.send(group_event('o4', '@Covey 任务', chat='oc_g2'))
-        self.assertEqual([a['chat'] for a in self.asks()], ['dm', 'dm'])
-        self.assertEqual(len(self.topic_dirs()), 4)  # Each of the owner's messages served all the same.
-
-    def test_a_click_on_a_decided_card_changes_nothing(self):
-        self.send(group_event('o1', '@Covey 任务'))
-        [ask] = self.asks()
-        on, off = self.choice(ask['card'], '启用'), self.choice(ask['card'], '先不启用')
-        self.confirm(on)
-        self.confirm(off, event_id='k2')  # The card as it was before it was redrawn.
-        self.assertTrue(self.access.active('group'))
-        self.assertIn('已经定过了', self.words(self.patched[-1][1]))
-        self.assertIn('已启用', self.words(self.patched[-1][1]))
-        self.access.switch(self.ctx, 'group', False)  # Then turned off on the 群聊 card.
-        self.confirm(on, event_id='k3')
-        self.assertFalse(self.access.active('group'))
-        self.confirm(on, operator=MEMBER, event_id='k4')  # Not the owner, in his private chat.
-        clicked = {'chat_id': 'dm', 'message_id': 'om_ask1'}
-        self.assertEqual(self.app.group_manager.confirm(self.ctx, clicked, on, False), 'owner_only')
-        self.confirm({**on, 'chat': 'oc_gone'}, event_id='k5')
-        self.assertIn('没有这个群的记录了', self.words(self.patched[-1][1]))
-        self.assertFalse(self.access.active('group'))
-        self.assertEqual(self.outcomes(), ['group_confirm_on', 'group_confirm_decided', 'group_confirm_decided',
-                                           'not_owner', 'group_unknown'])
-
-    def test_a_card_feishu_does_not_redraw_says_what_holds_in_the_chat(self):
-        self.send(group_event('o1', '@Covey 任务'))
-        self.app.messenger.patch_card = mock.Mock(return_value=False)
-        self.confirm(self.choice(self.asks()[0]['card'], '启用'))
-        self.assertTrue(self.access.active('group'))
-        self.assertEqual((self.sent[-1]['chat'], self.sent[-1]['card']), ('dm', None))
-        self.assertIn('群「群up」已启用', self.sent[-1]['text'])
-
-    def test_no_card_where_nobody_else_could_be_served(self):
-        self.access.lookup = lambda profile, chat_id: (self.lookups.append(chat_id),
-                                                       {'external': chat_id == 'oc_ext', 'name': '外部'})[1]
-        self.send(group_event('o1', '@Covey 任务', chat='oc_ext'))
-        self.access.spaces = spaces.Settings(allow_team_spaces=False)
-        self.send(group_event('o2', '@Covey 任务', chat='oc_off'))
-        self.access.spaces = spaces.Settings(personal_groups=frozenset({'oc_mine'}))
-        self.send(group_event('o3', '@Covey 任务', chat='oc_mine'))
-        self.assertEqual(self.asks(), [])
-        self.assertEqual([self.access.pending(chat) for chat in ('oc_ext', 'oc_off', 'oc_mine')], [False] * 3)
-        self.assertEqual(self.access.group('oc_ext')['external'], True)
-
-    def test_records_from_before_serve_as_they_did_and_a_waiting_one_reads_fine(self):
-        old = {'oc_on': {'active': True, 'external': False, 'activated_by': 'owner',
-                         'activated_at': '2026-11-01T00:00:00Z'},
-               'oc_off': {'active': False, 'external': False, 'deactivated_at': '2026-11-02T00:00:00Z',
-                          'deactivated_by': 'owner'},
-               'oc_ext': {'active': False, 'external': True},
-               'oc_kept': {'active': False, 'external': False},  # Looked up while team spaces were off.
-               'oc_failed': {'active': False, 'external': None, 'lookup_failed_at': '2026-11-03T00:00:00Z'},
-               'oc_wait': {'active': False, 'external': False, 'pending_at': '2026-11-20T00:00:00Z',
-                           'pending_by': 'owner', 'asked_at': '2026-11-20T00:00:01Z', 'asked_message': 'om_earlier'}}
-        for chat, fields in old.items():
-            write_json(group_path(self.ctx.state_dir, chat), {'chat_id': chat, **fields})
-        for n, chat in enumerate(old):
-            self.send(group_event(f'o{n}', '@Covey 任务', chat=chat))
-            self.send(group_event(f'm{n}', '@Covey 帮我看看', MEMBER, chat=chat))
-        self.assertEqual([chat for chat in old if self.access.allows(MEMBER, chat)], ['oc_on'])
-        self.assertEqual(self.ignored(), ['group_inactive'] * 5)
-        self.assertEqual(self.lookups, ['oc_failed'])  # Only the group never looked up is, then asked about.
-        self.assertEqual([a['card']['header']['subtitle']['content'] for a in self.asks()], ['群「群ed」'])
-        self.assertEqual([chat for chat in old if self.access.pending(chat)], ['oc_failed', 'oc_wait'])
-        self.assertEqual(state_words(self.access.group('oc_wait')), ('等你确认', 'orange'))
-        self.assertEqual(state_words(self.access.group('oc_kept')), ('已停用', 'neutral'))
-
-    def test_the_groups_card_shows_a_waiting_group_first_and_switches_it_either_way(self):
-        self.activate('oc_g1')
-        self.send(group_event('o1', '@Covey 任务', chat='oc_g2'))
-        self.send(group_event('o2', '@Covey 任务', chat='oc_g3'))
-        self.open()
-        self.assertEqual(self.cards[-1]['header']['subtitle']['content'], '3 个群 · 已启用 1 · 等你确认 2')
-        self.assertIn("**群g2** <text_tag color='orange'>等你确认</text_tag>", self.text())
-        self.assertEqual([(label, value['chat'], value.get('on', value.get('mode'))) for label, value, _ in self.buttons()],
-                         [('启用', 'oc_g2', True), ('先不启用', 'oc_g2', False), ('启用', 'oc_g3', True),
-                          ('先不启用', 'oc_g3', False), ('设为只读', 'oc_g1', 'read'), ('停用', 'oc_g1', False)])
-        not_now = [value for label, value, _ in self.buttons() if label == '先不启用' and value['chat'] == 'oc_g2'][0]
-        self.click(not_now)
-        self.assertEqual((self.access.pending('oc_g2'), bool(self.access.group('oc_g2').get('deactivated_at'))),
-                         (False, True))
-        self.assertIn('群「群g2」已停用', self.text())
-        self.click([value for label, value, _ in self.buttons() if label == '启用' and value['chat'] == 'oc_g3'][0],
-                   event_id='c2')
-        self.assertTrue(self.access.active('oc_g3'))
-        self.assertEqual(self.outcomes(), ['group_manager'] * 2)
-
-
-class GroupFreeCardTests(GroupManagerFixture, UnifiedCase):
-    """The 群聊 card's 免@: a row's tag and button, a group's page, its members."""
-
-    def setUp(self):
-        super().setUp()
-        env = mock.patch.dict(os.environ, {FREE_ENV: '1'})
-        env.start()
-        self.addCleanup(env.stop)
-        self.member_reads = []
-        self.access.members = lambda profile, chat_id: (self.member_reads.append(chat_id), [
-            {'id': 'owner', 'name': '我'}, {'id': MEMBER, 'name': '李四'}, {'id': OTHER, 'name': '王五'}])[1]
-
-    def find(self, label, **value):
-        return next(v for text, v, _ in self.buttons() if text == label and all(v.get(k) == x for k, x in value.items()))
-
-    def test_the_free_page_sets_who_talks_without_the_at_and_its_members(self):
-        self.activate('oc_g1')
-        self.open()
-        self.click(self.find('免@', chat='oc_g1'))
-        self.assertEqual(self.member_reads, ['oc_g1'])
-        self.assertIn('谁在群「群g1」里说话**不用 @ 机器人**', self.text())
-        self.assertEqual([v['mode'] for t, v, d in self.buttons() if v['kind'] == 'bridge_group_free'],
-                         ['owner', 'some', 'all'])  # 关闭 is the one set.
-        self.click(self.find('选这个', mode='some'), event_id='c2')
-        self.assertEqual(self.access.free_talk('oc_g1'), 'some')
-        self.assertIn('群「群g1」免@ 改成：你和选中的人', self.text())
-        self.assertNotIn('我', [t for t, v, _ in self.buttons()])
-        self.assertEqual([(t, v['member']) for t, v, _ in self.buttons() if v['kind'] == 'bridge_group_member'],
-                         [('选上', MEMBER), ('选上', OTHER)])
-        self.click(self.find('选上', member=OTHER), event_id='c3')
-        self.assertEqual(self.access.free_members('oc_g1'), [OTHER])
-        self.assertIn('选上了 王五', self.text())
-        self.assertEqual([(t, v['member']) for t, v, _ in self.buttons() if v['kind'] == 'bridge_group_member'],
-                         [('取消', OTHER), ('选上', MEMBER)])
-        self.click(self.find('返回群列表'), event_id='c4')
-        self.assertIn("<text_tag color='blue'>免@ · 你和 1 人</text_tag>", self.text())
-        self.assertEqual(self.member_reads, ['oc_g1'])  # Read when the page opened only.
-        self.assertEqual(self.outcomes(), ['group_manager'] * 4)
-
-    def test_a_stopped_external_or_proxy_group_offers_fewer_choices(self):
-        self.activate('oc_g1')
-        self.access.switch(self.ctx, 'oc_g1', False)
-        self.open()
-        self.click(self.find('免@', chat='oc_g1'))
-        disabled = {v['mode']: d for t, v, d in self.buttons() if v['kind'] == 'bridge_group_free'}
-        self.assertEqual(disabled, {'owner': None, 'some': True, 'all': True})
-        self.assertIn('启用后才能选群里的其他人', self.text())
-        self.click({**self.find('选这个', mode='owner'), 'mode': 'all'}, event_id='c2')  # A forged click.
-        self.assertEqual(self.access.free_talk('oc_g1'), '')
-        self.assertIn('⚠️ 这个群没有启用', self.text())
-        write_settings(self.ctx.state_dir, {'group_chat_id': 'oc_g1'})
-        self.click(self.find('选这个', mode='owner'), event_id='c3')
-        self.assertIn('⚠️ 代答在用这个群', self.text())
-        self.assertEqual(self.access.free_talk('oc_g1'), '')
-
-    def test_a_group_of_the_owner_alone_says_there_is_nobody_to_pick(self):
-        self.activate('oc_g1')
-        self.access.set_free_talk('oc_g1', 'some')
-        self.access.members = lambda profile, chat_id: [{'id': 'owner', 'name': '我'}]
-        self.open()
-        self.click(self.find('免@', chat='oc_g1'))
-        self.assertIn('群里除了你还没有别人可选', self.text())
-        self.assertEqual([v for _, v, _ in self.buttons() if v['kind'] == 'bridge_group_member'], [])
-
-    def test_the_member_list_not_read_and_the_switch_off(self):
-        self.activate('oc_g1')
-        self.access.set_free_talk('oc_g1', 'some')
-        self.access.pick_member('oc_g1', MEMBER, True)
-        self.access.members = lambda profile, chat_id: None
-        self.open()
-        self.click(self.find('免@', chat='oc_g1'))
-        self.assertIn('读不到群成员', self.text())
-        self.assertIn('已不在群里 …345678', self.text())  # Picked, not listed: still shown, to be dropped.
-        with mock.patch.dict(os.environ, {FREE_ENV: ''}):
-            self.click(self.find('取消', member=MEMBER), event_id='c2')
-            self.assertIn('这个部署没有打开免@', self.text())
-            self.assertNotIn('免@', [t for t, v, _ in self.buttons()])
-        self.assertEqual(self.access.free_members('oc_g1'), [MEMBER])
 
 
 if __name__ == '__main__':

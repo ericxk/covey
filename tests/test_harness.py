@@ -47,7 +47,7 @@ from covey.backends.claude.bridge import CLAUDE_SPEC, ClaudeBackend
 from covey.backends.claude.argv import stream_argv
 from covey.backends.claude.sessions import ClaudeSessionStore
 from covey.backends.codex.bridge import CODEX_SPEC
-from covey.cards.group_manager import KINDS as GROUP_KINDS
+from covey.app.card_actions import GROUP_KINDS  # The retired 群聊 card's kinds: a click only gets one sentence (T987).
 from covey.cards.butler_panel import KINDS as BUTLER_PANEL_KINDS
 from covey.cards.node_panel import KINDS as NODE_PANEL_KINDS
 from covey.cards.memory_panel import KINDS as MEMORY_PANEL_KINDS
@@ -721,7 +721,7 @@ class RetiredHarnessTests(unittest.TestCase):
         # The 代答设置, 重新发送, 群管理, 管家 and 设置 cards' kinds (按建议回复 too) are not on task cards: they
         # never route to a topic (tests/test_proxy_panel.py, test_group_chat.py,
         # test_butler_panel.py).
-        private = PROXY_PANEL_KINDS | GROUP_KINDS | BUTLER_PANEL_KINDS | SETTINGS_KINDS | {PROXY_RESEND, PROXY_SUGGEST}
+        private = PROXY_PANEL_KINDS | set(GROUP_KINDS) | BUTLER_PANEL_KINDS | SETTINGS_KINDS | {PROXY_RESEND, PROXY_SUGGEST}
         private |= set(extensions.card_kinds())  # An enabled extension's cards (tests/test_extension_cards.py).
         private |= {OVERVIEW_DISMISS, OVERVIEW_UNDO}  # 手上的事's 这些都不用回答了 and its 撤销 (tests/test_pins.py).
         private |= BOARD_KINDS  # The 看板's 刷新 and 记为看过 (tests/test_digest.py).

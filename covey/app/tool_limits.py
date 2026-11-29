@@ -3,8 +3,8 @@
 turn runs, and backends/claude/argv.py and backends/codex/appserver.py read it. A turn none of these applies to runs as
 before.
 
-- READ: a turn a member started in a group whose members are read-only (app/access.py ``read_only``, the 群聊 card's
-  群成员只读). Claude Code gets Read, Grep and Glob and none of the owner's MCP servers; Codex runs in its read-only
+- READ: a turn a member started in a group whose members are read-only (app/access.py ``read_only``: COVEY_GROUP_MEMBERS,
+  or the 群成员只读 an older release's 群聊 card set). Claude Code gets Read, Grep and Glob and none of the owner's MCP servers; Codex runs in its read-only
   sandbox; a Harness that can do neither does not run it (``refusal``). Its message ends with MEMBER_NOTE.
 - PROXY: a 代答 topic's turn (core/topics.py proxy_topic). Claude Code gets Read, Grep, Glob, Bash, Edit and Write and
   none of the owner's MCP servers, and a hook that lets its shell run only lark-cli's read commands and its edit tools

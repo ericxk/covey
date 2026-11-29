@@ -1,4 +1,5 @@
-"""Submitting a topic's message as a job; a topic without a workspace waits for its launch card."""
+"""Submitting a topic's message as a job; a topic without a workspace waits for its launch card, but a group's starts at
+once with what the card would preselect (app/launch_submit.py start_at_once)."""
 
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ from covey.cards.recovery import DIAGNOSE_KIND, SPLIT_KIND
 from covey.app.runner_spawn import prestart_runner
 from covey.app.task_card import card_failure_notice
 from covey.app.launch import WAITING_STATUS, publish_launch_cards
-from covey.app.launch_submit import launch_in_progress
+from covey.app.launch_submit import launch_in_progress, start_at_once
 
 
 def steers_on_arrival(job, ahead) -> bool:
@@ -309,6 +310,12 @@ class Submission:
                                  self.voice.key("launch-waiting", job.message_id), voice=self.voice)
             return
         if plan.get("wait"):
+            # A group's new topic starts as its launch card would preselect it, without the card (T987).
+            access = getattr(self.runtime, "access", None)
+            if (self.topics is not None and access is not None and access.starts_at_once(job.chat_id)
+                    and start_at_once(self, ctx, job.chat_id, job.message_id)):
+                timing.outcome("started_at_once")
+                return
             self.selection_card(ctx, job.chat_id, job.message_id)
             return
         ahead, capacity_full = plan["ahead"], plan["capacity_full"]

@@ -375,7 +375,7 @@ Harness 自己的记忆在代答话题里不读不写，开没开这个开关都
 
 ### 设置卡
 
-管家的设置是设置卡（`app/settings_hub.py`，菜单键 `bridge_settings`）的第一个标签「配置」，标签行见 `cards/settings_hub.py` 的 `LABELS`：配置 · 工作区 · 群聊（· 记忆）（· 设备）· 诊断（下半是“能做什么”）。菜单打开时停在配置；管家的工具 `settings_panel` 和菜单键 `main_thread_settings` 打开时展开管家一段。画卡和点击在 `app/butler_panel.py`、`cards/butler_panel.py`。代答的模型仍在菜单里单独的代答卡上。
+管家的设置是设置卡（`app/settings_hub.py`，菜单键 `bridge_settings`）的第一个标签「配置」，标签行见 `cards/settings_hub.py` 的 `LABELS`：配置 · 仓库（· 记忆）（· 设备）· 诊断（下半是“能做什么”）。菜单打开时停在配置；管家的工具 `settings_panel` 和菜单键 `main_thread_settings` 打开时展开管家一段。画卡和点击在 `app/butler_panel.py`、`cards/butler_panel.py`。代答的模型仍在菜单里单独的代答卡上。
 
 | 页 | 内容 |
 | --- | --- |

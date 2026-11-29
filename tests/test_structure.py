@@ -38,7 +38,7 @@ from covey.app.card_actions import ACTIONS, MOVED_CARDS, card_object
 from covey.app.harness_switch import KINDS as SWITCH_KINDS
 from covey.app.harnesses import components
 from covey.cards.directory import DIRECTORY_FORM_PREFIX
-from covey.cards.group_manager import KINDS as GROUP_KINDS
+from covey.app.card_actions import GROUP_KINDS  # The retired 群聊 card's kinds: a click only gets one sentence (T987).
 from covey.app.group_menu import KIND as GROUP_MENU_KIND
 from covey.cards.butler_panel import KINDS as BUTLER_PANEL_KINDS
 from covey.cards.node_panel import KINDS as NODE_PANEL_KINDS
@@ -87,7 +87,7 @@ class CardActionTableTest(unittest.TestCase):
     def test_every_topic_kind_names_one_component_method(self):
         # The reverse: BridgeApp hands a topic's click to the method its kind names (card_handler), which takes
         # (ctx, event). The owner's cards the Bridge takes before topic routing name none (app/unified.py).
-        before_routing = PROXY_PANEL_KINDS | GROUP_KINDS | BUTLER_PANEL_KINDS | SETTINGS_KINDS | {PROXY_RESEND, PROXY_SUGGEST}
+        before_routing = PROXY_PANEL_KINDS | set(GROUP_KINDS) | BUTLER_PANEL_KINDS | SETTINGS_KINDS | {PROXY_RESEND, PROXY_SUGGEST}
         before_routing |= set(extensions.card_kinds())  # An enabled extension's cards (its features claim them).
         before_routing |= {OVERVIEW_DISMISS, OVERVIEW_UNDO}  # 手上的事's 这些都不用回答了 and its 撤销 (app/overview.py).
         before_routing |= BOARD_KINDS  # The 看板's 刷新 and 记为看过 (app/digest.py).
@@ -544,8 +544,8 @@ SYSTEM_ENV = {"HOME", "PATH", "PYTHONPATH", "XDG_CONFIG_HOME", "NO_PROXY", "no_p
 # Reads whose name is not in the code: (file, the name's expression).
 DYNAMIC_ENV = {
     ("covey/core/listen.py", "name"),  # COVEY_NODE_LISTEN's $NAME: a variable the owner names.
+    ("covey/core/app_manifest.py", "name"),  # on_unless_off(env, name): its callers' literals.
     ("covey/app/runner.py", "spelling"),  # Pops both spellings of RUNNER_PYTHONPATH, read just above.
-    ("covey/core/app_manifest.py", "name"),  # switch(env, name): its callers' literals.
     ("covey/core/process_env.py", "name"),  # env_flag's own read; its callers are collected.
     ("covey/feishu/sdk.py", "n"), ("covey/feishu/sdk.py", "name"),  # no_proxy and NO_PROXY.
     ("extensions/covey_internal/maso/runtime.py", "key"),  # The MASO SDK's variables it removes.

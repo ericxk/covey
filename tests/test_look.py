@@ -445,12 +445,11 @@ class ColourRulesTest(unittest.TestCase):
         self.assertEqual([use for use in self.uses() if use[1] == "ground"], [])
 
     def test_the_cards_it_was_said_by_say_it_so(self):
-        from covey.cards import group_manager, proxy_panel, status_card, workspace_manager
+        from covey.cards import proxy_panel, status_card, workspace_manager
         from covey.cards.project_card import ask_card
 
         head = ask_card("迁库", "62 分钟没有进展", project_id="p", lead_topic="t")["header"]
         self.assertEqual((head["text_tag_list"][0]["text"]["content"], head["text_tag_list"][0]["color"]), ("停住了", "red"))
-        self.assertEqual(group_manager.state_words({"chat_id": "oc_x"}), ("未确认", "neutral"))
         self.assertIn("<text_tag color='blue'>处理中 2</text_tag>", proxy_panel.state_tags(0, 0, 2))
         self.assertEqual(workspace_manager.tag_words({"name": "w", "state": None}, "d"), [("未确认", "neutral")])
         self.assertIn("color='orange'>等你<", status_card.status_tag("等你"))

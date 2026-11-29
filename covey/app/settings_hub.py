@@ -1,9 +1,10 @@
 """The 设置 card: the bot menu's 设置 (event key MENU_KEY) puts the butler's settings on one page, 配置
-(app/butler_panel.py), the home and the repository map, read only (app/workspace_manager.py), the 群聊
-(app/group_manager.py), with COVEY_MEMORY=1 the 记忆 (app/memory_panel.py), with
+(app/butler_panel.py), the home and the repository map, read only (app/workspace_manager.py), with COVEY_MEMORY=1 the
+记忆 (app/memory_panel.py), with
 nodes the 设备 (app/node_panel.py) and the 诊断 (app/doctor_panel.py, service/doctor.py's
 report, read-only, with the 能做什么 part of app/about_panel.py under it) panels on one card in the owner's private chat, a tab row on top (cards/settings_hub.py: 配置 ·
-仓库 · 群聊 · 记忆 · 设备 · 诊断).
+仓库 · 记忆 · 设备 · 诊断). The 群聊 tab was taken out (T987): an older card's tab click on it, or a record still on it,
+lands on 配置; its buttons are answered 已下线 (app/card_actions.py GROUP_KINDS).
 代答 is the bot menu's own item again; a record an older card left on its tab is still drawn
 there (app/proxy_panel.py). A tab turns the same card to the other panel in place: no new message, no recall. The page 其他 is
 retired: an older card's tab click on it, or a record still on it, lands on 仓库 (cards/settings_hub.py
@@ -20,8 +21,8 @@ its sequence from this record (rule 3). A tab click, the owner's only:
 
 1. under the record's lock, the click is checked to be on this card (its chat and message, the card open, or 代答's
    expired card); Feishu gets its answer at once;
-2. after the acknowledgement (card_lanes.after_ack: Feishu wants the answer within 3 s, and the 群聊 tab reads every
-   group's name before it draws) the same record turns to the tab, with a fresh view of it, and the whole card is
+2. after the acknowledgement (card_lanes.after_ack: Feishu wants the answer within 3 s, and a tab may read what it draws
+   before it draws) the same record turns to the tab, with a fresh view of it, and the whole card is
    drawn. The click's event_id is kept (``turned``): the same click delivered again draws nothing more.
 
 点一下弹出，再点一下收回: a click on the tab the card shows folds it in place to that panel's title
@@ -55,7 +56,7 @@ from covey.app.memory_panel import MemoryPanel
 from covey.app.menu_panel import FOLDED, HUB_FOLDER, HUB_LOCK, MOVED, OPEN, MenuPanel, hub_tabs, valid_token
 from covey.app.proxy_panel import EXPIRED
 from covey.cards.butler_panel import BUTLER_PART
-from covey.cards.settings_hub import (CONFIG, DOCTOR, GROUPS, KINDS, LABELS, BUTLER_PAGES, MEMORY, NODES, PROXY,
+from covey.cards.settings_hub import (CONFIG, DOCTOR, KINDS, LABELS, BUTLER_PAGES, MEMORY, NODES, PROXY,
                                       REPOS, WORKSPACE, folded_hub, successor)
 from covey.core import butler
 from covey.core.state import read_json
@@ -70,9 +71,9 @@ TURNS = 8  # The last tab clicks' event_ids the record keeps.
 
 
 class SettingsHub:
-    def __init__(self, runtime, messenger, voice, main, proxy, groups, workspaces, nodes=None, doctor=None, *, topics):
-        """``main``, ``workspaces``, ``proxy``, ``groups``: the ButlerPanel (its two pages),
-        WorkspaceManager (the 仓库 tab, also under the retired 工作区 key for the web page), ProxyPanel and GroupManager
+    def __init__(self, runtime, messenger, voice, main, proxy, workspaces, nodes=None, doctor=None, *, topics):
+        """``main``, ``workspaces``, ``proxy``: the ButlerPanel (its two pages),
+        WorkspaceManager (the 仓库 tab, also under the retired 工作区 key for the web page) and ProxyPanel
         the tabs show; ``doctor`` the 诊断 tab's (a DoctorPanel of its own by default). A butler button on a card whose
         record is still on the retired 工作区 tab redraws it through the WorkspaceManager (ButlerPanel.pages). ``topics``: the Bridge's Topics, whose Harnesses the 能做什么 part of 诊断 names. The
         记忆 tab (``memory``, its clicks app/unified.py PANELS's) and 能做什么 part are made here."""
@@ -80,7 +81,7 @@ class SettingsHub:
         self.memory = MemoryPanel(runtime, messenger, voice)
         self.about = AboutPanel(runtime, messenger, voice, topics)
         self.panels = {**dict.fromkeys(BUTLER_PAGES, main), REPOS: workspaces, WORKSPACE: workspaces, PROXY: proxy,
-                       GROUPS: groups, MEMORY: self.memory, **({NODES: nodes} if nodes is not None else {}),
+                       MEMORY: self.memory, **({NODES: nodes} if nodes is not None else {}),
                        DOCTOR: doctor or DoctorPanel(runtime, messenger, voice, about=self.about)}
         main.pages[REPOS] = workspaces.tab_card
         self.recalls = Panels(runtime, messenger)
@@ -193,7 +194,7 @@ class SettingsHub:
         if tab not in self.panels:
             return ''
         panel, token = self.panels[tab], path.stem
-        fields = panel.tab_fields(ctx) if record.get(FOLDED) else {}  # Before the lock: 群聊 asks Feishu for names.
+        fields = panel.tab_fields(ctx) if record.get(FOLDED) else {}  # Before the lock: a tab may ask Feishu.
         with self.menu.lock(path):
             record = find()
             if record is None or successor(record.get('tab')) != tab or (
@@ -214,7 +215,7 @@ class SettingsHub:
     def turn(self, ctx, path, event, tab):
         """Step 2 of a tab click, after its acknowledgement: the same record and card turned to ``tab``."""
         panel, event_id = self.panels[tab], str(event['event_id'])
-        fields = panel.tab_fields(ctx)  # Before the lock: the 群聊 tab asks Feishu for the groups' names.
+        fields = panel.tab_fields(ctx)  # Before the lock: a tab may ask Feishu for what it draws.
         token = path.stem
         with self.menu.lock(path):
             record = self.menu.clicked(path, event, HELD)

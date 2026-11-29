@@ -71,10 +71,14 @@ class MenuTests(UnifiedCase):
     def test_a_cached_copy_of_a_removed_item_is_told_where_its_page_went_or_that_it_went(self):
         menu = bot_menu.BotMenu(self.app.runtime, 'inbound', {}, bot_menu.Panels(self.app.runtime, self.app.messenger))
         self.assertEqual(set(menu.actions), set(STALE))
-        for key, name, tab in (('manage_workspaces', '仓库', '仓库'), ('manage_groups', '群聊', '群聊')):
+        for key, name, tab in (('manage_workspaces', '仓库', '仓库'),):
             menu.actions[key](self.ctx, 'oc_dm', 'src-' + key, shown=lambda message_id: None)
             args = self.app.messenger.send_text.call_args.args
             self.assertEqual((args[1], args[2]), ('oc_dm', f'「{name}」已移到「设置」卡的「{tab}」页签：发 /设置 或点菜单的「设置」打开。'))
+        # 群聊设置 was taken out with its tab (T987): its item only says so.
+        menu.actions['manage_groups'](self.ctx, 'oc_dm', 'src-g', shown=lambda message_id: None)
+        self.assertEqual(self.app.messenger.send_text.call_args.args[1:3],
+                         ('oc_dm', '群聊设置已下线，菜单里的「群聊」没有用了：把机器人拉进你在的群，群里的人 @ 它就直接开工。'))
         # 敏感词脱敏 was taken out with its tab (T947): its item only says so.
         menu.actions['redaction_dashboard'](self.ctx, 'oc_dm', 'src-r', shown=lambda message_id: None)
         self.assertEqual(self.app.messenger.send_text.call_args.args[1:3], ('oc_dm', '敏感词脱敏已下线，菜单里的「脱敏」没有用了。'))

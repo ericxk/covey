@@ -31,17 +31,16 @@
 | `im:message:update` | 改卡片 |
 | `cardkit:card:write` | 任务卡实时更新 |
 | `im:resource` | 收发图片和文件 |
-| `im:chat:read` | 读群信息（群里激活时看是否外部群） |
+| `im:chat:read` | 读群信息（群开放前看是否外部群） |
 | `im:message.reactions:write_only` | 在你的消息上加表情 |
 | `drive:file:upload`、`space:folder:create` | 产物上传云空间 |
 | `docs:permission.member:create` | 产物文件夹给你权限 |
 | `application:application:self_manage` | 检查应用配置（自动补齐靠它读应用详情） |
 | `im:chat.tabs:write_only` | 私聊顶栏的「工作台」标签（网页工作台一键部署以机器人身份建，见 [web/README.md 的「部署」](../web/README.md#部署)）；免审核，默认就要。建和更新标签的响应里已带会话全部标签，所以不要 `im:chat.tabs:read` |
 | `im:message.pins:read`、`im:message.pins:write_only` | 置顶看板；`COVEY_PINNED_TOPICS` 或 `COVEY_PINNED_OVERVIEW` 没关时要（默认开） |
-| `im:chat.members:read` | 群聊免@ 选人；`COVEY_GROUP_ALL_MESSAGES=1` 时要 |
-| `im:message.group_msg` | 群聊免@ 收群里全部消息；`COVEY_GROUP_ALL_MESSAGES=1` 时要，要租户管理员审核 |
+| `im:chat.members:read` | 群成员 @ 机器人时看你在不在群里（在就对群成员开放，见[在群里用](usage.md#在群里用)）；免审核，默认就要 |
 
-`lark-cli config init --new` 的应用模板带了其中大部分。某个订阅具体要哪些权限，以 `lark-cli event schema <订阅名>` 的 `Required Scopes` 为准。不用群聊免@ 就不要申请 `im:message.group_msg`，见[在群里用](usage.md#在群里用)。
+`lark-cli config init --new` 的应用模板带了其中大部分。某个订阅具体要哪些权限，以 `lark-cli event schema <订阅名>` 的 `Required Scopes` 为准。不要申请 `im:message.group_msg`（收群里全部消息）：免@ 已下线，群里只收 @ 机器人的消息，见[在群里用](usage.md#在群里用)。
 
 **斜杠命令（默认，官方 OpenAPI 自动注册，无需浏览器与开发者后台）**：`./install` 与 Bridge 的日常检查会以机器人身份调用 `lark-cli application +slash-command-create --as bot --force`（对应 `POST /open-apis/application/v7/app_slash_commands`，使用 `lark-cli config init --new` 默认自带的 `application:app_slash_command:read/write` 权限，定义在 `feishu/slash_commands.py`），在输入框打 `/` 即可呼出（客户端缓存约 5 分钟生效，也可直接手打英文命令或中文别名）：
 

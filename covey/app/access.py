@@ -4,35 +4,29 @@
 - A group: Feishu delivers only the messages that @ this bot (the app has
   ``im:message.group_at_msg``, not ``group_msg``), and a message counts only when its
   mentions name this bot (its open_id, or in a fetched message detail its app ID):
-  @所有人 does not. The owner is always served; any other user once the group is active.
-- 免@ (only with FREE_ENV=1, a deployment whose app also has ``im:message.group_msg``, so Feishu sends every
-  message of the groups the bot is in): the owner picks on the 群聊 card who in a group is served without the @
-  (``free_talk``: FREE_OWNER the owner, FREE_SOME the owner and ``free_talk_members``, FREE_ALL everyone).
-  It never widens who is served: members only while the group is active, never in an external one. A message
-  without the bot's @ that mentions anyone else (a person, another bot, @所有人) is someone else's; the proxy's
-  chats never talk freely (the proxy sends as the owner there, ``proxy_chat``). Without the switch the field is
-  read as absent and every group message needs the @, as before; with it, the messages nobody talks freely in
-  are dropped without a log line (Feishu now sends all of them).
-- No @ makes a group active. The first time the owner @s the bot there, Feishu says whether it is external (it
-  then stays the owner's only); one that can be a team space (``team_allowed``) then waits for the owner's word
-  (``pending``): one confirmation card in his private chat (app/group_manager.py ``ask``) names it and says who could
-  use the bot there and what that means. Its 启用 and 先不启用 are the 群聊 card's 启用 and 停用 (``switch``, the card
-  opened from the bot menu), which switches any group either way. While it waits only the owner is served there, as
-  in an inactive group. A chat lookup that fails decides nothing, and a card that did not go out is no card: the
-  owner's next @ tries again.
+  @所有人 does not. The owner is always served; any other user once the group is open (``active``). The owner's
+  messages in a personal group need no @ where Feishu sends every group message (``unmentioned``).
+- No setting and no card opens a group (the 群聊 card, its confirmation card and 免@ were taken out, T987): the owner's
+  @ there opens it (``owner_message``), and so does a member's when Feishu lists the owner among the group's members
+  (``member_message``: the bot was brought into a group the owner is in). Not where Feishu says the group is external
+  (it then stays the owner's only), nor where it cannot be a team space (``team_allowed``). A lookup that fails
+  decides nothing; a member's @ that opened nothing looks again after LOOK_AGAIN seconds. A group turned off on the
+  群聊 card of an older release (``deactivated_at``) stays the owner's only; one that waited for his word there
+  (``pending_at``) opens as one never looked at.
 - A bot's message is never served.
-- 群成员只读 (``member_mode``: MEMBERS_READ or MEMBERS_FULL, chosen on the 群聊 card; a group without a choice has the
-  deployment's MEMBERS_ENV, MEMBERS_FULL when unset, as before): a turn a member started there (``read_only``: not the
-  owner's own, ``owner_turn``) gets only reading and searching (app/tool_limits.py READ). It changes nothing of who is
-  served or what a member may click.
+- 群成员只读 (``member_mode``: MEMBERS_READ or MEMBERS_FULL, chosen on the 群聊 card of an older release and kept; a
+  group without a choice has the deployment's MEMBERS_ENV, MEMBERS_FULL when unset, as before): a turn a member
+  started there (``read_only``: not the owner's own, ``owner_turn``) gets only reading and searching
+  (app/tool_limits.py READ). It changes nothing of who is served or what a member may click.
 - Card clicks: the owner, or anyone in an active group. The workspace manager, the
   directory picker (and a typed launch path) and pairing stay the owner's everywhere
   (``is_owner``); their controllers refuse others on the card.
+- A topic a message opens in a group (``starts_at_once``: not a personal group, not the proxy's) starts with what its
+  launch card would preselect, without the card (app/launch_submit.py start_at_once): the @ gets its answer.
 
 - Spaces (core/spaces.py, the ``spaces`` section of harnesses.json): ``owner_accounts`` are more open_ids that are the
   owner wherever ``is_owner`` decides (the records keep the one ``owner_open_id``; only that account's direct message
-  names the owner's private chat); with ``allow_team_spaces`` false no group waits for the owner's word or is
-  switched on, so only the owner is served;
+  names the owner's private chat); with ``allow_team_spaces`` false no group opens, so only the owner is served;
   a group in ``personal_groups`` is the owner's own space: members are not served there even where one is active;
   ``notify_space`` is where ``notify_chat`` points. ``space_of`` tells what a chat is.
 
@@ -40,14 +34,11 @@ Everything refused is silent apart from one log line (``ignored message … reas
 ``card action … outcome=…`` for clicks), but for a person's direct message refused as not the owner's (``stranger``):
 app/strangers.py tells them once a day whose assistant this is. Each group is one record (read and written by
 core/groups.py), ``groups/<sha256(chat_id)>.json``: ``chat_id``, ``active``, ``activated_by``,
-``activated_at``, ``external`` (None until a lookup answered), and ``deactivated_at`` /
-``deactivated_by`` after 停用; ``pending_at`` / ``pending_by`` while it waits for the owner's word, ``asking_at``
-while its confirmation card goes out (one silent for ASK_AGAIN seconds counts as lost), ``asked_at`` /
-``asked_message`` once it went out ('' when only its text did); ``free_talk`` (absent: off), ``free_talk_members``
-(open_ids, kept while another mode is on), ``free_talk_by`` / ``free_talk_at`` once set; ``member_mode`` (absent: the
-deployment's), ``member_mode_by`` / ``member_mode_at`` once the owner chose. The chat lookup and the
-card's send run outside the record's lock. Records from before the confirmation card read as they did: an active group
-stays active.
+``activated_at``, ``external`` (None until a lookup answered), ``checked_at`` once a member's @ looked at it,
+``lookup_failed_at`` after the owner's @ found nothing, ``deactivated_at`` / ``deactivated_by`` after an older
+release's 停用, ``member_mode`` (absent: the deployment's) / ``member_mode_by`` / ``member_mode_at`` after its 设为只读.
+The fields of an older release's confirmation card and 免@ (``pending_*``, ``asking_at``, ``asked_*``, ``free_talk*``)
+are not read. The chat lookups run outside the record's lock.
 
 The owner's private chat with the bot, where the bot menu's answers go (app/bot_menu.py), is
 ``owner-chat.json``: ``owner`` and ``chat_id``, written when the owner's direct message names
@@ -63,8 +54,7 @@ import time
 from covey.core import devices, inbound_ledger
 from covey.core import env as cenv
 from covey.core.locks import resource_lock  # owner-chats.json
-from covey.core.groups import activated, decided, list_groups, read_group, save_group
-from covey.core.groups import pending as waits
+from covey.core.groups import activated, read_group, save_group
 from covey.core.proxy import read_contacts, read_settings
 from covey.core import spaces
 from covey.core.spaces import CHAT_ID, OPEN_ID
@@ -74,20 +64,12 @@ from covey.feishu.transport import call, lark_argv
 
 OWNER_CHAT = 'owner-chat.json'
 OWNER_CHATS = 'owner-chats.json'
-FREE_ENV = 'COVEY_GROUP_ALL_MESSAGES'
-FREE_OWNER, FREE_SOME, FREE_ALL = 'owner', 'some', 'all'
-FREE_MODES = (FREE_OWNER, FREE_SOME, FREE_ALL)
 MEMBER_PAGES = 5  # Pages of 100 a member list reads: a group of more than 500 lists its first 500.
-ASK_AGAIN = 600  # Seconds a confirmation card going out may stay silent before the owner's next @ sends it again.
+LOOK_AGAIN = 600  # Seconds before a member's @ looks again at a group it opened nothing in (``member_message``).
 # What a member's turn in a group may do (``member_mode``): read and search only, or as the owner's own.
 MEMBERS_ENV = 'COVEY_GROUP_MEMBERS'
 MEMBERS_READ, MEMBERS_FULL = 'read', 'full'
 MEMBER_MODES = (MEMBERS_READ, MEMBERS_FULL)
-
-
-def free_talk_on() -> bool:
-    """Whether this deployment offers 免@ (its app receives every group message): FREE_ENV is 1."""
-    return cenv.get(FREE_ENV, '').strip() == '1'
 
 
 def members_default() -> str:
@@ -107,15 +89,6 @@ class Admission:
     """A message the Bridge serves: from the owner or not, in a group or a direct chat."""
     owner: bool
     group: bool
-
-
-@dataclasses.dataclass(frozen=True)
-class Ask:
-    """The owner's word wanted on group ``chat_id`` (``owner_message``): its name as the lookup gave it ('' when none
-    ran) and since when it waits (``pending_at``: one card a wait, sent under a key made of it)."""
-    chat_id: str
-    name: str
-    since: str
 
 
 def chat_info(profile, chat_id, log=lambda _: None):
@@ -190,11 +163,6 @@ class Access:
         record = self.group(chat_id)
         return record.get('active') is True and record.get('external') is False
 
-    def pending(self, chat_id) -> bool:
-        """Whether group ``chat_id`` waits for the owner's word (core/groups.py ``pending``): served as an inactive
-        one."""
-        return waits(self.group(chat_id))
-
     def allows(self, user_id, chat_id) -> bool:
         """A click or a routed message from ``user_id`` in ``chat_id``: the owner, or an active group."""
         return self.is_owner(user_id) or bool(user_id and self.active(chat_id))
@@ -214,8 +182,9 @@ class Access:
         return bool(own) and isinstance(mentions, list) and any(
             isinstance(m, dict) and mention_id(m) in own for m in mentions)
 
-    def admit(self, event):
-        """The Admission of a message from Feishu, or None (logged) when it is not served."""
+    def admit(self, event, ctx=None):
+        """The Admission of a message from Feishu, or None (logged) when it is not served. With ``ctx`` (the Bridge's,
+        app/card_routing.py) a member's @ in a group no one opened may open it (``opens``)."""
         sender = str(event.get('sender_id') or '')
         group = event.get('chat_type') == 'group'
         owner = self.is_owner(sender)
@@ -225,10 +194,9 @@ class Access:
                   'not_owner' if not group and not owner else
                   'bot_identity_unknown' if group and not self.bot_open_id else
                   self.unmentioned(event, chat, sender) if group and not self.mentions_bot(event.get('mentions')) else
-                  'group_inactive' if group and not owner and not self.active(chat) else '')
+                  'group_inactive' if group and not owner and not self.opens(ctx, chat) else '')
         if reason:
-            if reason != 'not_mentioned' or not free_talk_on():  # With 免@ on, Feishu sends every group message.
-                self.ignore(event, reason)
+            self.ignore(event, reason)
             return None
         if owner and not group:
             if sender == self.runtime.owner_open_id:  # Not another account's chat.
@@ -247,39 +215,18 @@ class Access:
         return sender
 
     def unmentioned(self, event, chat_id, sender) -> str:
-        """Why a group message without the bot's @ is not served; '' when its sender talks freely there (免@)."""
-        if not self.talks_freely(sender, chat_id):
+        """Why a group message without the bot's @ is not served; '' for the owner's in a personal group, his own space
+        (it takes effect where Feishu sends every group message), unless it @s someone else."""
+        if not (sender and chat_id in self.spaces.personal_groups and self.is_owner(sender)):
             return 'not_mentioned'
         mentions = event.get('mentions')
         if isinstance(mentions, list) and mentions or '@_all' in str(event.get('content') or ''):
             return 'for_others'  # It @s someone else: said to them.
         return 'proxy_chat' if self.proxy_chat(chat_id) else ''
 
-    def free_talk(self, chat_id) -> str:
-        """Group ``chat_id``'s 免@ mode as set (FREE_MODES); '' when off, unset or the deployment has no 免@."""
-        mode = self.group(chat_id).get('free_talk') if free_talk_on() else ''
-        return mode if mode in FREE_MODES else ''
-
-    def free_members(self, chat_id) -> list[str]:
-        """The open_ids FREE_SOME names in group ``chat_id`` (kept while another mode is on)."""
-        members = self.group(chat_id).get('free_talk_members')
-        return [m for m in members if isinstance(m, str)] if isinstance(members, list) else []
-
-    def talks_freely(self, user_id, chat_id) -> bool:
-        """Whether ``user_id``'s messages in group ``chat_id`` need no @: the owner in any 免@ mode; a member only
-        in an active group set to FREE_ALL, or to FREE_SOME naming them. The owner in a personal group always."""
-        if user_id and chat_id in self.spaces.personal_groups and self.is_owner(user_id):
-            return True  # The owner's own space: no @ needed (it takes effect where Feishu sends every group message).
-        mode = self.free_talk(chat_id)
-        if not mode or not user_id:
-            return False
-        if self.is_owner(user_id):
-            return True
-        return self.active(chat_id) and (mode == FREE_ALL or mode == FREE_SOME and user_id in self.free_members(chat_id))
-
     def proxy_chat(self, chat_id) -> bool:
         """Whether the proxy uses group ``chat_id`` (its own group or a whitelisted one): it sends as the owner there,
-        so 免@ would take its replies for the owner's words."""
+        so a message without the @ there may be its reply rather than the owner's words."""
         state = self.runtime.state_dir
         if not chat_id or state is None:
             return False
@@ -287,44 +234,9 @@ class Access:
             return True
         return any(c.get('kind') == 'group' and chat_id in (c.get('chat_id'), c.get('target')) for c in read_contacts(state))
 
-    def set_free_talk(self, chat_id, mode) -> dict:
-        """The owner set group ``chat_id``'s 免@ to ``mode`` (FREE_MODES, '' off); its record."""
-        owner = self.runtime.owner_open_id
-
-        def change(record):
-            if mode:
-                record['free_talk'] = mode
-            else:
-                record.pop('free_talk', None)
-            record.update(free_talk_by=owner, free_talk_at=utc_now_iso())
-            return record
-        record = self._save(chat_id, change)
-        self.runtime.log(f"group chat={chat_id[-8:]} free_talk={mode or 'off'}")
-        return record
-
-    def pick_member(self, chat_id, member, on) -> dict:
-        """The owner added ``member`` (an open_id) to group ``chat_id``'s FREE_SOME list, or took them off it; its
-        record."""
-        owner = self.runtime.owner_open_id
-
-        def change(record):
-            members = [m for m in record.get('free_talk_members') or [] if isinstance(m, str) and m != member]
-            record.update(free_talk_members=members + ([member] if on else []), free_talk_by=owner,
-                          free_talk_at=utc_now_iso())
-            return record
-        return self._save(chat_id, change)
-
     def member_mode(self, chat_id) -> str:
         """What a member's turn in group ``chat_id`` may do (MEMBER_MODES): its record's choice, else the deployment's."""
         return member_mode_of(self.group(chat_id))
-
-    def set_member_mode(self, chat_id, mode) -> dict:
-        """The owner chose ``mode`` (MEMBER_MODES) for the members' turns of group ``chat_id``; its record."""
-        owner = self.runtime.owner_open_id
-        record = self._save(chat_id, lambda current: {**current, 'member_mode': mode, 'member_mode_by': owner,
-                                                      'member_mode_at': utc_now_iso()})
-        self.runtime.log(f'group chat={chat_id[-8:]} member_mode={mode}')
-        return record
 
     def read_only(self, chat_id, sender_id) -> bool:
         """Whether a turn started by ``sender_id`` in ``chat_id`` only reads and searches (app/tool_limits.py READ): a
@@ -555,79 +467,86 @@ class Access:
         record.update(external=external, active=False)
         return record
 
-    def owner_message(self, ctx, chat_id, owner):
-        """The owner @-ed the bot in group ``chat_id``. The first time, and after a failed lookup, Feishu says whether
-        it is external; unless it is, or the group cannot be a team space (``team_allowed``), it then waits for the
-        owner's word (``pending``) instead of becoming active. A group he turned off is never looked at again. The
-        Ask when this @ is the one to ask him (``asking_at`` while its card goes out, ``asked_at`` once it did: one
-        card a group, however many @ come at once); None otherwise. ``owner``: who its wait is recorded as begun by."""
+    def opens(self, ctx, chat_id) -> bool:
+        """Whether a member's @ in group ``chat_id`` is served: the group is open (``active``), or this @ opens it
+        (``member_message``, which looks only with a ``ctx``)."""
+        return self.active(chat_id) or (ctx is not None and self.member_message(ctx, chat_id))
+
+    def owner_message(self, ctx, chat_id, owner) -> None:
+        """The owner @-ed the bot in group ``chat_id``: a group no one opened yet opens, unless Feishu says it is external
+        or it cannot be a team space (``team_allowed``), which it then stays (the owner's only). Feishu is asked the first
+        time, and after a lookup that failed; a group turned off on an older release's 群聊 card (``deactivated_at``) is
+        never looked at again. ``owner``: whom the opening is recorded as by."""
         record = self.group(chat_id)
-        look = not record or record.get('external') is None and not record.get('deactivated_at')
-        if not look and not self._may_ask(record):
-            return None  # Decided, or its card is out or going out.
-        external, name = self._looked_up(ctx, chat_id) if look else (None, '')
-        if look and external is None:
-            # Still known as a group (its topics offer no fork); the owner's next @ looks again.
-            self._save(chat_id, lambda current: {**current, 'lookup_failed_at': utc_now_iso()})
-            return None
-        asking = []
-
-        def decide(current):
-            if look and current.get('external') is None and not current.get('deactivated_at'):
-                current.update(external=external, active=False)  # Not decided while the lookup ran; no @ activates.
-                if not external and self.team_allowed(chat_id):
-                    current.update(pending_at=utc_now_iso(), pending_by=owner)
-            if self._may_ask(current):
-                current['asking_at'] = utc_now_iso()
-                asking.append(Ask(chat_id, name, current['pending_at']))
-            return current
-        record = self._save(chat_id, decide)
-        if look:
-            self.runtime.log(f"group chat={chat_id[-8:]} external={external} active={record.get('active')} "
-                             f"pending={waits(record)}")
-        return asking[0] if asking else None
-
-    @staticmethod
-    def _may_ask(record) -> bool:
-        """Whether an @ of the owner's may send the confirmation card of group ``record``: it waits for his word, its
-        card has not gone out, and none is going out (one silent for ASK_AGAIN seconds counts as lost)."""
-        if not waits(record) or record.get('asked_at'):
-            return False
-        since = epoch_seconds(record.get('asking_at'))
-        return since is None or time.time() - since > ASK_AGAIN
-
-    def asked(self, ask, message_id='', sent=True) -> None:
-        """The confirmation card ``ask`` (``owner_message``) went out, ``message_id`` the card's ('' when only its text
-        did); or it did not (``sent`` False), and the owner's next @ there sends it again."""
-        def change(record):
-            record.pop('asking_at', None)
-            if sent:
-                record.update(asked_at=utc_now_iso(), asked_message=str(message_id or ''))
-            return record
-        self._save(ask.chat_id, change)
-
-    def groups(self) -> list[dict]:
-        """Every group record (core/groups.py list_groups)."""
-        return list_groups(self.runtime.state_dir)
-
-    def switch(self, ctx, chat_id, on) -> str:
-        """停用 / 启用 of a group from the owner (the 群聊 card; the confirmation card's 先不启用 / 启用); what happened,
-        to follow the group's name. Either ends its wait for his word (``pending``); 停用 also keeps his @ from asking."""
-        owner = self.runtime.owner_open_id
-        if not on:
-            def off(record):
-                record.update(active=False, deactivated_at=utc_now_iso(), deactivated_by=owner)
-                return decided(record)
-            self._save(chat_id, off)
-            self.runtime.log(f'group chat={chat_id[-8:]} turned off')
-            return '已停用：只处理主人的消息和操作。'
-        if not self.team_allowed(chat_id):
-            return '这个群是主人的个人空间，或部署设置不允许团队空间，不能启用。'
-        external = self.group(chat_id).get('external')
+        if record.get('active') is True or record.get('deactivated_at') or record.get('external') is True:
+            return
+        external = record.get('external')
         if external is None:
             external = self._external(ctx, chat_id)
+            if external is None:
+                # Still known as a group (its topics offer no fork); the owner's next @ looks again.
+                self._save(chat_id, lambda current: {**current, 'lookup_failed_at': utc_now_iso()})
+                return
+        elif not self.team_allowed(chat_id):
+            return  # Known, and it stays the owner's: no write at each of his @.
+
+        def decide(current):
+            if current.get('active') is True or current.get('deactivated_at'):
+                return None  # Opened or turned off while the lookup ran.
+            return self._activate(current, owner, external, chat_id)
+        record = self._save(chat_id, decide)
+        self.runtime.log(f"group chat={chat_id[-8:]} external={external} active={record.get('active')} by=owner")
+
+    def member_message(self, ctx, chat_id) -> bool:
+        """A member @-ed the bot in group ``chat_id``, which is not open: it opens when Feishu says it is not external
+        and lists the owner among its members (the bot was brought into a group he is in), where it can be a team space
+        (``team_allowed``). Not in a group known to be external or turned off on an older release's 群聊 card; a look
+        that opened nothing (the owner not listed, a lookup or member list that failed) is not made again for LOOK_AGAIN
+        seconds, however many @ come. Whether the group is open now."""
+        if not self.team_allowed(chat_id) or not CHAT_ID.fullmatch(chat_id or ''):
+            return False
+        record = self.group(chat_id)
+        if record.get('deactivated_at') or record.get('external') is True:
+            return False
+        since = epoch_seconds(record.get('checked_at'))
+        if since is not None and time.time() - since < LOOK_AGAIN:
+            return False
+        external = record.get('external')
         if external is None:
-            return '暂时无法确认这个群的信息，没有启用，请稍后再试。'
-        record = self._save(chat_id, lambda current: self._activate(current, owner, external, chat_id))
-        self.runtime.log(f"group chat={chat_id[-8:]} external={external} active={record.get('active')}")
-        return '是外部群，只处理主人的消息，没有启用。' if external else '已启用：群成员 @ 机器人即可发起任务。'
+            external = self._external(ctx, chat_id)
+        listed = self.owner_listed(ctx, chat_id) if external is False else None
+
+        def decide(current):
+            if current.get('active') is True and current.get('external') is False or current.get('deactivated_at'):
+                return None  # Opened or turned off meanwhile.
+            current['checked_at'] = utc_now_iso()
+            if external is not None:
+                current.update(external=external, active=False)
+            if external is False and listed:
+                return self._activate(current, self.runtime.owner_open_id, False, chat_id)
+            return current
+        record = self._save(chat_id, decide)
+        opened = record.get('active') is True and record.get('external') is False
+        self.runtime.log(f"group chat={chat_id[-8:]} external={external} owner_listed={listed} active={opened} by=member")
+        return opened
+
+    def owner_listed(self, ctx, chat_id):
+        """True or False as Feishu's member list of group ``chat_id`` says whether the owner (any of his accounts) is in
+        it; None when Feishu did not list them (the app needs ``im:chat.members:read``; logged)."""
+        try:
+            found = self.members(ctx.profile, chat_id)
+        except Exception as exc:  # noqa: BLE001 - nothing decided; the owner's @ opens it all the same
+            self.runtime.log(f'group members not read chat={chat_id[-8:]} ({type(exc).__name__})')
+            return None
+        if not isinstance(found, list):
+            self.runtime.log(f'group members not read chat={chat_id[-8:]}')
+            return None
+        return any(isinstance(m, dict) and self.is_owner(str(m.get('id') or '')) for m in found)
+
+    def starts_at_once(self, chat_id) -> bool:
+        """Whether a topic a message opens in ``chat_id`` starts with what its launch card would preselect, without the
+        card (app/launch_submit.py start_at_once): a group the Bridge keeps a record of (every group a message was served
+        in), but a personal group and the proxy's, which go the private chat's way."""
+        chat_id = str(chat_id or '')
+        return (bool(self.group(chat_id)) and chat_id not in self.spaces.personal_groups
+                and not self.proxy_chat(chat_id))

@@ -17,7 +17,7 @@ from unittest import mock
 
 from support.world import UnifiedCase
 from support.butler import switch_on
-from covey.app.card_actions import WORKSPACE_KINDS, WORKSPACE_RETIRED
+from covey.app.card_actions import GROUPS_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
 from covey.app import butler_panel, web_settings, web_switch as web_switch_words
 from covey.app.butler_env import ButlerEnv
 from covey.app.web_ops import Ops
@@ -72,7 +72,7 @@ class WebSettingsTest(SettingsCase):
         from covey.app.proxy_send import available
         # 设备 only with nodes; 代答 only where a sender is (an extension, covey_internal).
         # T619: the card's 配置 is one page here too, every section open (no card's size to keep to).
-        self.assertEqual([t["label"] for t in data["tabs"]], ["配置", "常用路径", "群聊"] + (["代答"] if available() else []))
+        self.assertEqual([t["label"] for t in data["tabs"]], ["配置", "常用路径"] + (["代答"] if available() else []))
         # Data contract v34: the operations this Covey does, so the page shows 收尾、停止 and 不对 only where they are done.
         self.assertTrue({"project_finish", "project_stop", "memory_undo", "recover"} <= set(data["ops"]))
         self.assertNotIn("nodes", data)
@@ -101,7 +101,7 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual(names[0], "project")  # The default first, as on the card.
         gone = next(w for w in data["workspace"]["items"] if w["name"] == "gone")
         self.assertIn({"text": "目录不存在", "tone": "red"}, gone["tags"])
-        self.assertEqual(data["groups"]["summary"], "还没有群")
+        self.assertNotIn("groups", data)  # The 群聊 page went with the card's tab (T987).
 
     def test_the_retired_review_section_is_not_pushed_and_its_old_rows_change_nothing(self):
         """独立复核 was taken out (T937): 配置 has no ``review`` and its title bar no 复核, with COVEY_REVIEW=1 left in a
@@ -231,18 +231,15 @@ class WebSettingsTest(SettingsCase):
         after = settings.path(self.ctx.state_dir).read_bytes() if settings.path(self.ctx.state_dir).exists() else b""
         self.assertEqual(before, after)
 
-    def test_a_group_is_turned_off_and_on_by_a_key_that_is_no_chat_id(self):
+    def test_an_older_pages_group_and_free_changes_are_refused(self):
+        """The 群聊 page and its 停用 / 启用 and 免@ are gone (T987): a page drawn before sends them, each is told so."""
         chat = "oc_group0123456789"
         group_records.save_group(self.ctx.state_dir, chat, lambda record: {**record, "chat_id": chat, "active": True, "external": False})
-        data = self.snap()["groups"]
-        item, = data["items"]
-        self.assertNotIn(chat, json.dumps(data))
-        self.assertEqual((item["state"]["text"], item["switch"]), ("已启用", "off"))
-        self.assertEqual(item["when"], web_settings.GROUP_WHEN)
-        self.assertEqual(self.op(what="group", group=item["key"], on=False)[0], "done")
-        self.assertFalse(self.app.runtime.access.group(chat).get("active"))
-        self.assertEqual(self.snap()["groups"]["items"][0]["switch"], "on")
-        self.assertEqual(self.op(what="group", group="nope", on=True), ("failed", "没有这个群的记录了"))
+        retired = ("failed", GROUPS_RETIRED)
+        self.assertEqual(self.op(what="group", group="0123456789abcdef", on=False), retired)
+        self.assertEqual(self.op(what="free", group="0123456789abcdef", mode="owner"), retired)
+        self.assertTrue(self.app.runtime.access.group(chat).get("active"))  # Nothing changed.
+        self.assertNotIn("groups", self.snap())
 
     def test_the_push_sends_the_item_once_and_again_after_a_change(self):
         with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
@@ -591,19 +588,6 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual(self.op(what="workspace_prune"), ("done", "已从列表移除 1 项，磁盘目录未删除"))  # 'gone'
         self.assertNotIn("gone", [r.name for r in repomap.read(self.ctx.state_dir)])
         self.assertIn("docs", [r.name for r in repomap.read(self.ctx.state_dir)])
-
-    def test_free_talk_only_tighter_on_the_page(self):
-        chat = "oc_group0123456789"
-        group_records.save_group(self.ctx.state_dir, chat, lambda record: {**record, "chat_id": chat, "active": True,
-                                                                            "external": False, "free_talk": "all"})
-        with mock.patch.dict(os.environ, {"COVEY_GROUP_ALL_MESSAGES": "1"}):
-            item, = self.snap()["groups"]["items"]
-            self.assertEqual(item["free_mode"], "all")
-            self.assertEqual([c["value"] for c in item["free_choices"]], ["", "owner"])
-            self.assertEqual(self.op(what="free", group=item["key"], mode="all")[0], "failed")
-            self.assertEqual(self.op(what="free", group=item["key"], mode="owner")[0], "done")
-            self.assertEqual(self.app.runtime.access.group(chat).get("free_talk"), "owner")
-        self.assertEqual(self.op(what="free", group=item["key"], mode="")[0], "failed")  # Without 免@ in this deployment.
 
     def test_nodes_added_by_ssh_off_the_inbox_and_removed(self):
         from covey.app import web_panels
@@ -1193,15 +1177,13 @@ class DevicesPageTest(SettingsCase):
 
 class StampCoverageTest(SettingsCase):
     """T907 W2-D 包 E, gate G5: every state file ``snapshot`` reads is a source of ``stamps`` (the page's settings are pushed again within
-    a second of a change), and a change of the groups, the nodes, the 代答 or the 新话题 choices moves the stamps."""
+    a second of a change), and a change of the nodes, the 代答 or the 新话题 choices moves the stamps."""
 
     def setUp(self):
         super().setUp()
         from covey.core import nodes, proxy as proxy_records
         state = self.ctx.state_dir
         self.state = Path(state)
-        chat = "oc_group0123456789"
-        group_records.save_group(state, chat, lambda record: {**record, "chat_id": chat, "active": True, "external": False})
         repomap_dir = Path(self.work)
         (repomap_dir / ".git").mkdir(exist_ok=True)
         write_json(repomap.path(state), {"schema": 1, "repos": {"project": {"path": str(repomap_dir)}}})
@@ -1227,7 +1209,7 @@ class StampCoverageTest(SettingsCase):
         """The files under the state directory one ``snapshot`` reads, every part built."""
         seen = self.reads_of(self.snap)
         data = self.last
-        for tab in ("config", "repos", "groups", "nodes", "proxy"):
+        for tab in ("config", "repos", "nodes", "proxy"):
             self.assertIn(tab, data)
             self.assertNotIn("error", data[tab], tab)
         return seen
@@ -1272,7 +1254,6 @@ class StampCoverageTest(SettingsCase):
         for expected in ("main-thread.json", "workspace-config.json", "assist-state.json", "repos.json",
                          "nodes/registry.json", "nodes/box/link.json", "nodes/box/latest.json", "proxy/settings.json"):
             self.assertIn(expected, names)
-        self.assertTrue(any(name.startswith("groups/") for name in names), names)
         self.assertTrue(any(name.startswith("proxy/contacts/") for name in names), names)
         self.assertTrue(any(name.startswith("launch-") for name in names), names)
         self.assertEqual(self.uncovered(read), [])
@@ -1285,7 +1266,7 @@ class StampCoverageTest(SettingsCase):
         common = self.reads_of(every)  # Nothing built again: what every snapshot reads (the tabs, the 代答 panel).
         sources = self.web.part_sources(self.web.context())
         parts = sorted(self.web.built)
-        self.assertEqual(set(parts), {"launch", "config", "repos", "groups", "nodes", "proxy", "workspace"})
+        self.assertEqual(set(parts), {"launch", "config", "repos", "nodes", "proxy", "workspace"})
         for part in parts:
             with self.subTest(part):
                 self.web.built.pop(part)
@@ -1298,7 +1279,7 @@ class StampCoverageTest(SettingsCase):
     def test_the_gate_names_a_file_a_source_leaves_out(self):
         read = self.reads()
         real = web_settings.WebSettings.tab_sources
-        for tab, left in ((web_settings.GROUPS, "groups"), (web_settings.NODES, "nodes/box/link.json"),
+        for tab, left in ((web_settings.NODES, "nodes/box/link.json"),
                           (web_settings.PROXY_TAB, "proxy/contacts"), (web_settings.CONFIG, "launch-models")):
             def without(self_, ctx, tab=tab, left=left):
                 found = real(self_, ctx)
@@ -1310,10 +1291,8 @@ class StampCoverageTest(SettingsCase):
 
     def test_a_change_of_a_tab_the_stamps_did_not_cover_moves_them(self):
         from covey.core import nodes, proxy as proxy_records
-        state, chat = self.state, "oc_group0123456789"
+        state = self.state
         steps = {
-            "群聊 (a record rewritten in place)": lambda: group_records.save_group(state, chat, lambda r: {**r, "active": False}),
-            "群聊 (a new one)": lambda: group_records.save_group(state, "oc_other", lambda r: {**r, "chat_id": "oc_other", "active": True}),
             "设备 (a node's link)": lambda: nodes.write_link(state, "box", connected=False),
             "设备 (the registry)": lambda: write_json(nodes.nodes_dir(state) / "registry.json", {"schema": 1, "nodes": {"local": {}}}),
             "代答 (its settings)": lambda: write_json(proxy_records.proxy_dir(state) / "settings.json", {"enabled": False}),
@@ -1327,7 +1306,7 @@ class StampCoverageTest(SettingsCase):
             change()
             self.assertNotEqual(self.web.stamps(), before, name)
         before = self.web.stamps()  # Only the mtime: a record a writer on the network disk left with the same size.
-        os.utime(state / "groups", ns=(1, 1))
+        os.utime(state / "proxy" / "contacts", ns=(1, 1))
         self.assertNotEqual(self.web.stamps(), before)
 
     def test_what_changes_all_the_time_moves_the_stamps_once_a_minute(self):
@@ -1343,7 +1322,7 @@ class StampCoverageTest(SettingsCase):
     def test_a_path_that_is_not_there_is_zero_and_nothing_raises(self):
         for path in self.state.glob("nodes/*/latest.json"):
             path.unlink()
-        shutil.rmtree(self.state / "groups")
+        shutil.rmtree(self.state / "proxy" / "contacts")
         stamps = self.web.stamps()
         self.assertIn(0, stamps)
         self.assertEqual(len(stamps), len(self.web.sources(self.web.context())) + 2)  # And the worktrees' scan and a late part (T970).
@@ -1364,30 +1343,29 @@ class PartsTest(SettingsCase):
 
     def test_a_push_between_full_looks_builds_only_the_parts_whose_files_moved(self):
         first = self.web.snapshot("dm")
-        calls = self.counted("config", "repos", "groups", "workspaces")
+        calls = self.counted("config", "repos", "workspaces")
         built = lambda: {name: mock_.call_count for name, mock_ in calls.items()}  # noqa: E731
         self.assertEqual(self.web.snapshot("dm", fresh=False), first)  # Nothing moved: nothing built, the same item.
-        self.assertEqual(built(), {"config": 0, "repos": 0, "groups": 0, "workspaces": 0})
+        self.assertEqual(built(), {"config": 0, "repos": 0, "workspaces": 0})
         settings.update(self.ctx.state_dir, compact_tokens=0)  # main-thread.json: 配置 and the old 工作区 page read it.
         again = self.web.snapshot("dm", fresh=False)
-        self.assertEqual(built(), {"config": 1, "repos": 0, "groups": 0, "workspaces": 1})
+        self.assertEqual(built(), {"config": 1, "repos": 0, "workspaces": 1})
         self.assertNotEqual(again["config"], first["config"])
         self.assertIs(again["repos"], first["repos"])
-        chat = "oc_group0123456789"
-        group_records.save_group(self.ctx.state_dir, chat, lambda record: {**record, "chat_id": chat, "active": True})
+        write_json(repomap.path(self.ctx.state_dir), {"schema": 1, "repos": {"extra": {"path": str(self.work)}}})  # repos.json: 仓库.
         self.web.snapshot("dm", fresh=False)
-        self.assertEqual(built(), {"config": 1, "repos": 0, "groups": 1, "workspaces": 1})
+        self.assertEqual(built(), {"config": 1, "repos": 1, "workspaces": 2})
         self.web.snapshot("dm", fresh=False, background=True)
         self.web.snapshot("dm")  # A full look: every part.
-        self.assertEqual(built(), {"config": 2, "repos": 1, "groups": 2, "workspaces": 2})
+        self.assertEqual(built(), {"config": 2, "repos": 2, "workspaces": 3})
 
     def test_a_part_that_cannot_be_read_is_built_again_next_time(self):
         self.web.snapshot("dm")
-        with mock.patch.object(self.web, "groups", side_effect=OSError("stuck")):
-            self.web.built.pop("groups")
-            self.assertIn("error", self.web.snapshot("dm", fresh=False)["groups"])
-        self.assertNotIn("groups", self.web.built)
-        self.assertNotIn("error", self.web.snapshot("dm", fresh=False)["groups"])
+        with mock.patch.object(self.web, "repos", side_effect=OSError("stuck")):
+            self.web.built.pop("repos")
+            self.assertIn("error", self.web.snapshot("dm", fresh=False)["repos"])
+        self.assertNotIn("repos", self.web.built)
+        self.assertNotIn("error", self.web.snapshot("dm", fresh=False)["repos"])
 
     def test_a_part_that_hangs_is_shown_as_last_built_and_pushed_when_it_comes_back(self):
         """2026-11-29 on the live page 设备's part read for 560 s and 217 s on the network disk, holding the whole build and the settings'
@@ -1396,34 +1374,34 @@ class PartsTest(SettingsCase):
         first = self.web.snapshot("dm")
         gate, calls = threading.Event(), []
 
-        def slow(ctx, now):
+        def slow(*args, **kwargs):
             calls.append(1)
             gate.wait(10)
             return {"summary": "后来的", "items": []}
-        with mock.patch.object(self.web, "groups", side_effect=slow):
+        with mock.patch.object(self.web, "repos", side_effect=slow):
             began = time.monotonic()
             again = self.web.snapshot("dm", wait=0.2)  # A full look: every part.
             self.assertLess(time.monotonic() - began, 3)
-            self.assertEqual((again["groups"], again["config"]), (first["groups"], first["config"]))  # As last built.
+            self.assertEqual((again["repos"], again["config"]), (first["repos"], first["config"]))  # As last built.
             before = self.web.stamps()
             self.web.snapshot("dm", wait=0.2)
             self.assertEqual(len(calls), 1)  # Still reading: not built again.
             gate.set()
             for _ in range(300):
-                if "groups" not in self.web.running:
+                if "repos" not in self.web.running:
                     break
                 time.sleep(0.01)
             self.assertNotEqual(self.web.stamps(), before)  # Came back: the next push has it.
-            self.assertEqual(self.web.snapshot("dm", fresh=False)["groups"]["summary"], "后来的")
+            self.assertEqual(self.web.snapshot("dm", fresh=False)["repos"]["summary"], "后来的")
             self.assertEqual(len(calls), 1)
 
     def test_a_part_never_built_that_hangs_says_so(self):
         import threading
         gate = threading.Event()
         self.addCleanup(gate.set)
-        with mock.patch.object(self.web, "groups", side_effect=lambda ctx, now: gate.wait(10) and {}):
+        with mock.patch.object(self.web, "repos", side_effect=lambda *args, **kwargs: gate.wait(10) and {}):
             data = self.web.snapshot("dm", wait=0.2)
-        self.assertEqual(data["groups"], {"error": web_settings.SLOW_PART})
+        self.assertEqual(data["repos"], {"error": web_settings.SLOW_PART})
         self.assertNotIn("error", data["config"])
         gate.set()
 

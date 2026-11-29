@@ -3,9 +3,9 @@ app/access.py (rule 11), which reads these settings.
 
 - ``personal``: only the owner (and the owner's other accounts). A private chat with the bot, and each group listed
   in ``personal_groups`` (a project group of the owner's own).
-- ``team``: a group that is active (app/access.py): colleagues @ the bot to start topics.
+- ``team``: a group that is open (app/access.py ``active``): colleagues @ the bot and its topic starts at once.
 - ``proxy``: the group the proxy made (or a whitelisted one) for the contacts' topics (app/proxy.py).
-- ``''``: not bound to anything (a group the bot is in that the owner never @-ed it in).
+- ``''``: not bound to anything (a group the bot is in that no @ opened: the owner is not in it, or never @-ed it there).
 
 Settings come from the ``spaces`` section of harnesses.json (docs/configuration.md); a file without it is read as the
 defaults, which behave as before spaces existed. The NAS profile's older keys are read as aliases (``ALIASES``) and
@@ -13,7 +13,8 @@ each is noted once at startup; the keys of its features that need the personal-s
 boards (``LATER``) are read and noted: personal groups have them without a switch.
 
 Records (``<state>/spaces/<sha256(chat_id)>.json``): each bound group's ``kind`` and ``title``, written where the Bridge
-learns them (app/group_menu.py, app/group_manager.py) and shown on the 设置 card's 群聊 tab. Decisions never read them.
+learns them (app/group_menu.py; the 设置 card's 群聊 tab, taken out by T987, wrote and showed them too). Decisions never
+read them.
 """
 from __future__ import annotations
 

@@ -166,7 +166,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  └─ welcome.json                 欢迎卡：发了没有、发在哪、点过哪几句示例（新部署第一次启动时写 pending；那时已有任务、话题或私聊记录的部署写 skipped，永不发）
 ├─ 主人的设置
 │  ├─ workspace-config.json        工作区列表和默认工作区（旧话题和旧启动卡还读它，新话题不用）
-│  ├─ groups/                      每个主人 @ 过机器人的群：是否外部群、是否对成员开放、免@
+│  ├─ groups/                      机器人服务过的群：是否外部群、是否对成员开放（旧版本的停用、按群只读照旧读）
 │  ├─ principles.json              主人的原则（旧版写；新版迁进 `memory/global.json` 后只读）
 │  ├─ knowledge/                   知识条目（`COVEY_KNOWLEDGE` 没关才有）：`owner.jsonl`/`.md`、`workspaces/<工作区>.jsonl`/`.md`、`owner-brief.md`（旧版写；新版迁进 `memory/global.json` 后只读）
 │  ├─ memory/                      记忆（`core/memstore.py`）：全局条目 `global.json`、待审核 `review.json`、旧版 Harness 记忆导入留下的 `imports.json`（不再读写）、变更记录 `log.jsonl`（留 90 天，撤销用）、短码表 `codes.json`、有记忆的话题 `topics.json`、用到的次数 `usage.json`、同类问题静默到哪天 `dedup.json`（问前查重，Bridge 写）、自定义同义词 `synonyms.json`、给网页看有没有变的哨兵 `.rev`

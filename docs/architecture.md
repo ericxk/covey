@@ -112,15 +112,16 @@ feishu/events.py consume：每个订阅一个 lark-cli 消费者，逐行交给�
 
 `app/access.py` 的 `Access`（`Runtime.access`，任务进程里也有）是唯一的判断处，别处不比较 open_id。
 
-- **消息**（`admit`）：私聊只认主人，配对也只在私聊；群里只认 @ 了本机器人的消息（@所有人不算），发送者是主人或这个群已激活。被拒的记一行 `ignored message … reason=…`。
+- **消息**（`admit`）：私聊只认主人，配对也只在私聊；群里只认 @ 了本机器人的消息（@所有人不算），发送者是主人或这个群已开放。被拒的记一行 `ignored message … reason=…`。
 - **别人私聊**（`stranger`）：私聊里被拒的 `not_owner`，`app/strangers.py` 回对方一句纯文本“这是某某的个人助手，只处理某某的消息”，部署设了安装说明链接（`COVEY_INVITE_URL` 或扩展的 `invite_url`）时附上。每人每天最多一次：发之前 `O_EXCL` 建 `stranger-replies/<日期>-<sha256(open_id)>` 认领（日期按 Asia/Shanghai），没发出去也不重发。主人的名字是启动时 profile 里主人登录给的（`bot-identity.json` 的 `owner_name`），不知道时写“主人”。这句话不开话题、不发卡、不跑模型；`COVEY_STRANGER_REPLY=0` 时照旧只记日志。
-- **群记录** `groups/<sha256(chat_id)>.json`（`core/groups.py`）：只有 Bridge 写（`group` 锁）。没有哪次 @ 会激活群：主人第一次 @ 时在锁外查群信息（`Access.owner_message`），外部群只记下；能做团队空间的（`team_allowed`）记 `pending_at`，等主人的话（`Access.pending`，期间按未激活的群服务）。`app/group_manager.py` 的 `ask` 在锁外往主人私聊（`owner_chat`）发一张启用确认卡，键由群和 `pending_at` 组成。一个群只发一张：锁内记 `asking_at` 认领，发出后记 `asked_at`、`asked_message`；没发出去（还没有私聊、投递失败）就去掉 `asking_at`，主人下次 @ 再发；`asking_at` 过了 `ASK_AGAIN`（10 分钟）还没结果的算丢了。确认卡的“启用”“先不启用”（`bridge_group_confirm`，`GroupManager.confirm`）在群还等着时就是 `Access.switch` 的启用、停用，定过以后再点什么都不改；群聊卡照样两头都能切，等着的群在那里也有这两个按钮。查询失败什么都不定；停用过的群不再问。旧记录照旧读：已激活的仍激活；等待中的记录在旧版本上读作未启用的群。
-- **免@**（`COVEY_GROUP_ALL_MESSAGES=1`，见[群聊免@](configuration.md#群聊免)）：群记录的 `free_talk` 和 `free_talk_members` 决定谁不用 @（`talks_freely`）。免@ 不扩大谁被服务；对别人说的（`for_others`）、代答群（`proxy_chat`）不免@。
-- **群成员只读**（群记录的 `member_mode`，没选过的按 `COVEY_GROUP_MEMBERS`，不设是 `full`）：`Access.read_only(chat, sender)` 说一轮是不是只读：团队空间里不是主人自己的一轮（`owner_turn`），且这个群的群成员只读；没留发送者的任务在已启用的群里算群成员的，只服务主人的群里算主人的。发送者跟着任务走：等启动卡的消息（`job_from_record`）、重试、检查并继续、回答后的下一轮（任务进程经 `enqueue_answer` 的 `sender_id` 交给 Bridge，旧任务进程不带时按没留发送者算）。怎么落到 Harness 上见 [Harness 接口 · 一次运行](#一次运行) 的 `TOOL_LIMIT`。
-- **点击**（`allows`）：主人，或已激活群里的任何人。工作区管理、目录选择和菜单只给主人（`is_owner`），其他人点了在卡上拒绝（outcome `owner_only`）。
-- **空间**（`core/spaces.py`，设置见[空间](configuration.md#空间spaces)）：`owner_accounts` 里的账号都是主人；`allow_team_spaces` 为 false 时没有群被激活，也不发启用确认卡；`personal_groups` 里的群只服务主人。默认设置下这些都不改变上面的规则。通知（早晚汇总、手上的事、告警）发到 `Access.notify_chat()`。个人群和 `owner_accounts` 的私聊各有管家（`Access.agent_chat`，`ButlerEnv.chat()` 随工具调用所属的管家），个人群有置顶菜单卡（`app/group_menu.py`，记录在 `<state>/group-menu.json`）和自己的看板记录（`app/group_boards.py`、`app/pins.py` 的 `record_path`；手上的事、话题看板、早晚汇总的记录名带 chat_id，`notify_space` 那个群用不带 chat_id 的默认那份）。
+- **群记录** `groups/<sha256(chat_id)>.json`（`core/groups.py`）：只有 Bridge 写（`group` 锁）。没有设置、也不发卡：群自己开放（群聊卡、启用确认卡和免@ 已下线）。主人在群里 @ 一次就开放（`Access.owner_message`：第一次和上次查询失败后，在锁外查群信息，外部群只记下、一直只服务主人）；群成员 @ 一个还没开放的群时（`Access.member_message`，`admit` 带着 Bridge 的 ctx 才查），在锁外查群信息和成员列表（`Access.owner_listed`，要 `im:chat.members:read`，最多读 500 人），不是外部群、成员里有主人（机器人是被拉进主人在的群的）就开放，`activated_by` 记主人。没开放成（主人不在、查询或成员列表读失败）的记 `checked_at`，`LOOK_AGAIN`（10 分钟）内别的 @ 不再查。不能做团队空间的（`team_allowed`：个人群、`allow_team_spaces` 为 false）只记下查询结果、不开放。旧记录照旧读：已激活的仍开放；旧版本群聊卡上停用过的（`deactivated_at`）一直只服务主人，主人和成员的 @ 都不再查；等主人确认的（`pending_at`）主人下次 @ 就开放，等待的字段去掉；`free_talk*`、`asked_*` 不再读。
+- **不用 @ 的只有个人群里的主人**（`unmentioned`）：在应用能收到群里全部消息时（飞书的 `im:message.group_msg`），个人群里主人不 @ 也算；@ 了别人的（`for_others`）、代答群（`proxy_chat`）不算。免@（`COVEY_GROUP_ALL_MESSAGES`）已下线，变量不再读。
+- **群成员只读**（`COVEY_GROUP_MEMBERS`，不设是 `full`；旧版本群聊卡上按群选过的，群记录的 `member_mode` 照旧生效，只是不能再改）：`Access.read_only(chat, sender)` 说一轮是不是只读：团队空间里不是主人自己的一轮（`owner_turn`），且这个群的群成员只读；没留发送者的任务在已启用的群里算群成员的，只服务主人的群里算主人的。发送者跟着任务走：等启动卡的消息（`job_from_record`）、重试、检查并继续、回答后的下一轮（任务进程经 `enqueue_answer` 的 `sender_id` 交给 Bridge，旧任务进程不带时按没留发送者算）。怎么落到 Harness 上见 [Harness 接口 · 一次运行](#一次运行) 的 `TOOL_LIMIT`。
+- **群里直接开工**（`Access.starts_at_once`：有群记录、不是个人群、不是代答群）：群里一条消息开出的新话题不出启动卡，`app/submission.py` 的 `publish_submission` 交给 `app/launch_submit.py` 的 `start_at_once`，按启动卡本来的预选（`app/launch.py` 的 `card_selection`：本聊天上次开始任务、设置卡的“新话题”、本聊天常用的思考预算）在主目录绑定话题、排上等着的消息，并记成本聊天的上次开始任务；预选不出来（模型目录还没好、没有可推荐的思考预算、管家给的草稿）时照旧发启动卡。私聊和个人群不变。
+- **点击**（`allows`）：主人，或已开放群里的任何人。工作区管理、目录选择和菜单只给主人（`is_owner`），其他人点了在卡上拒绝（outcome `owner_only`）。
+- **空间**（`core/spaces.py`，设置见[空间](configuration.md#空间spaces)）：`owner_accounts` 里的账号都是主人；`allow_team_spaces` 为 false 时没有群开放；`personal_groups` 里的群只服务主人。默认设置下这些都不改变上面的规则。通知（早晚汇总、手上的事、告警）发到 `Access.notify_chat()`。个人群和 `owner_accounts` 的私聊各有管家（`Access.agent_chat`，`ButlerEnv.chat()` 随工具调用所属的管家），个人群有置顶菜单卡（`app/group_menu.py`，记录在 `<state>/group-menu.json`）和自己的看板记录（`app/group_boards.py`、`app/pins.py` 的 `record_path`；手上的事、话题看板、早晚汇总的记录名带 chat_id，`notify_space` 那个群用不带 chat_id 的默认那份）。
   - 记录里仍只有一个 `owner_open_id`；只有主人本人的私聊算“主人私聊”。`owner_accounts` 的私聊记在 `<state>/owner-chats.json`（open_id → chat_id），不覆盖主人本人的 `owner-chat.json`。
-  - `<state>/spaces/<sha256(chat_id)>.json` 记每个个人群的类型和标题，只给设置卡「群聊」页显示，不参与判断。一个 chat 是什么空间由 `Access.space_of()` 回答。
+  - `<state>/spaces/<sha256(chat_id)>.json` 记每个个人群的类型和标题（个人群的菜单卡写，`app/group_menu.py`），不参与判断。一个 chat 是什么空间由 `Access.space_of()` 回答。
 - 代答用 `owner_user_id` 认出主人自己发的消息，不是谁被服务的判断。
 
 ## 卡片点击的数据流
@@ -129,7 +130,7 @@ feishu/events.py consume：每个订阅一个 lark-cli 消费者，逐行交给�
 feishu/events.py card.action.trigger
  → app/card_routing.py handle_card_action_event：Access.allows；去重
  → EARLY 表（app/unified.py）：按事件认领——启用的扩展的卡片、工作区管理、启动卡模型选择、目录选择、换配置、回退
- → PANELS 表：按 value 认领菜单面板——代答、群聊、管家、设置卡……
+ → PANELS 表：按 value 认领菜单面板——代答、管家、设置卡……
  → 话题和任务路由：任务进程活着 → app/runner_ipc.py forward_card_action 写进它的 inbox（outcome forwarded）；
      否则 BridgeApp.handle_card_action
  → app/card_actions.py ACTIONS[kind]：handler 指向组件方法；bot_only 的只在 Bridge 处理

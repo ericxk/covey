@@ -1,12 +1,12 @@
-"""A card the bot menu sends to the owner's private chat (代答 app/proxy_panel.py, 群聊 app/group_manager.py,
-工作区 app/workspace_manager.py): no topic, no job, one card a menu click.
+"""A card the bot menu sends to the owner's private chat (代答 app/proxy_panel.py, 工作区 app/workspace_manager.py): no
+topic, no job, one card a menu click.
 
 Its record is <state>/<folder>/<token>.json, changed under the resource lock ``lock_name``; it holds the
 card's view in ``view_field``. ``via`` is what sends for the card: its ``messenger`` and ``voice``, looked up
 at each call.
 
 The bot menu's 设置 (app/settings_hub.py) is one card showing one of its panels (the butler's 配置, the 代答 or the
-群聊 panel) under a tab row, held by one record of its own: <state>/HUB_FOLDER/<token>.json, with the tab it shows
+仓库 panel) under a tab row, held by one record of its own: <state>/HUB_FOLDER/<token>.json, with the tab it shows
 (``tab``) and that tab's view (``hub`` in it: ``hub_top`` draws the row). A panel made with its ``tab`` (or tabs: the
 butler's pages) finds that record by the token its buttons carry (``path``), changes it under the one lock
 HUB_LOCK (``lock``) and acts on a click only while the card shows its tab (``clicked``, ``shows``); its writes take

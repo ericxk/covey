@@ -595,7 +595,7 @@ class TaskRunnerPartsTests(UnifiedCase):
     # What a runner's start must not import: the bot menu, the settings and other panels, 代答,
     # the digest, the maintenance and service parts of the Bridge's main().
     BRIDGE_ONLY = ('covey.app.bot_menu', 'covey.app.proxy', 'covey.app.digest',
-                   'covey.app.settings_hub', 'covey.app.overview', 'covey.app.group_manager', 'covey.app.group_menu',
+                   'covey.app.settings_hub', 'covey.app.overview', 'covey.app.group_menu',
                    'covey.app.group_boards', 'covey.app.weekly_usage', 'covey.app.workspace_manager',
                    'covey.app.butler_tools', 'covey.app.app_setup', 'covey.app.topic_seen', 'covey.app.health',
                    'covey.app.stale', 'covey.core.maintenance', 'covey.core.migrate', 'covey.service.manager',

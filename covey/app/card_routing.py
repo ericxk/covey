@@ -64,7 +64,8 @@ class CardRouting:
             else:
                 self.pair_owner(event, ctx)
             return
-        admitted = access.admit(event)  # Who is served is decided there (app/access.py).
+        # Who is served is decided there (app/access.py); a member's @ may open a group the owner is in.
+        admitted = access.admit(event, ctx)
         timing.mark('access')
         if admitted is None:
             timing.outcome('ignored')
@@ -93,14 +94,12 @@ class CardRouting:
             if not admitted.owner:
                 event = access.member_text(event)
             else:
-                # The owner's first @ in a group asks him in his private chat whether to open it to its members
-                # (app/access.py owner_message, app/group_manager.py ask); there are no text commands (the bot menu).
-                ask = access.owner_message(ctx, str(event.get('chat_id') or ''), self.runtime.owner_open_id)
-                if ask is not None:
-                    self.group_manager.ask(ctx, ask)
+                # The owner's @ opens a group no one opened yet to its members (app/access.py owner_message); there are
+                # no text commands (the bot menu).
+                access.owner_message(ctx, str(event.get('chat_id') or ''), self.runtime.owner_open_id)
         if admitted.group and not str(event.get('content') or '').strip():
             timing.outcome('ignored')
-            access.ignore(event, 'empty')  # Only the bot's @ (an owner's may have asked him about the group).
+            access.ignore(event, 'empty')  # Only the bot's @ (an owner's may have opened the group).
             return
         if self.menu.handle_slash(
                 ctx, event, admitted,

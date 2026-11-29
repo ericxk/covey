@@ -30,8 +30,8 @@ from covey.app.topics import route_locked, topic_target
 from covey.core.jobs import topic_job_records, upsert_job_record
 from covey.core.topics import load_topic, mark_home, read_topic, topic_label, topic_title, workspace_locked
 from covey.core.statuses import WORKTREE_STATUS
-from covey.app.launch import (CLOSED, LATEST_DEFAULTS, RETIRED_TEXT, chat_defaults_path, form_draft, rebuild_launch_card,
-                              retired_form, selected_effort)
+from covey.app.launch import (CLOSED, LATEST_DEFAULTS, RETIRED_TEXT, card_selection, chat_defaults_path, form_draft,
+                              rebuild_launch_card, retired_form, selected_effort)
 
 OWNER_ONLY_PATH = '仅机器人主人可以填写其他目录，请选择已保存的工作区'  # A group member's, said on the card (app/access.py).
 RUN_MODE_INVALID = '运行方式只能是原目录或独立 worktree'
@@ -284,6 +284,29 @@ def _waiting_jobs(ctx, chat_id):
 
 def _start_topic(app, ctx, path, record, plan, directory, branch):
     """Bind the topic and queue its waiting messages; the caller holds the form lock and the topic lock."""
+    mode = {'work_mode': plan['work_mode']} if plan.get('work_mode') else {}
+
+    def bound():
+        # The binding decides it: the form is done, and a click on it again only repaints the
+        # receipt. The receipt is written beside the task cards, not before them: first, it held them
+        # 0.4 s (S35). A worktree's launch, off the click, still writes it first.
+        timing.mark('bound')
+        record.pop('pending', None)
+        record.update(status='done', selection={
+            'topic': plan['topic'], 'model_label': plan['label'], 'effort': plan['effort'] or '模型默认', **mode,
+            'workspace': plan['workspace'], 'workdir': plan['source'] if plan.get('device') else str(directory), 'run_mode': plan['run_mode'], 'branch': branch,
+            **({'work_modes': True} if plan.get('work_modes') else {}),
+        })
+        save_record(path, record)
+        after_ack(functools.partial(publish_receipt, app, ctx, path), beside=True)
+    _bind_topic(app, ctx, plan, directory, on_bound=bound)
+    remember_launch(ctx.state_dir, plan['chat_id'], {**plan, 'workdir': plan['source']}, form=path.stem, log=app.runtime.log)
+
+
+def _bind_topic(app, ctx, plan, directory, *, on_bound=None):
+    """Bind the topic as ``plan`` says (its Harness, model, budget, work mode; a home start marked) in ``directory`` and
+    queue its waiting messages; ``on_bound()`` once the binding is saved. The caller holds the topic lock (and a launch
+    card's, its form lock). ValueError when nothing waits or the topic started meanwhile."""
     chat_id, name = plan['chat_id'], plan['harness']
     # Messages sent while a worktree was being created wait with the first one.
     pending = _waiting_jobs(ctx, chat_id)
@@ -309,25 +332,51 @@ def _start_topic(app, ctx, path, record, plan, directory, branch):
                           timings={'submitted': plan['submitted_at']},
                           binding_revision=topic['binding_revision'], model=plan['model'], effort=plan['effort'],
                           model_settings_snapshot=True, **mode)
-
-    def bound():
-        # The binding decides it: the form is done, and a click on it again only repaints the
-        # receipt. The receipt is written beside the task cards, not before them: first, it held them
-        # 0.4 s (S35). A worktree's launch, off the click, still writes it first.
-        timing.mark('bound')
-        record.pop('pending', None)
-        record.update(status='done', selection={
-            'topic': plan['topic'], 'model_label': plan['label'], 'effort': plan['effort'] or '模型默认', **mode,
-            'workspace': plan['workspace'], 'workdir': plan['source'] if plan.get('device') else str(directory), 'run_mode': plan['run_mode'], 'branch': branch,
-            **({'work_modes': True} if plan.get('work_modes') else {}),
-        })
-        save_record(path, record)
-        after_ack(functools.partial(publish_receipt, app, ctx, path), beside=True)
     result = target_app.submission.start_workspace(target_app.models.configured_context(target), chat_id, plan['workspace'],
-                                        directory=directory, on_bound=bound)
+                                        directory=directory, on_bound=on_bound)
     if result:
         raise ValueError(result)
-    remember_launch(ctx.state_dir, chat_id, {**plan, 'workdir': plan['source']}, form=path.stem, log=app.runtime.log)
+
+
+def start_at_once(app, ctx, chat_id, message_id) -> bool:
+    """A group's new topic (app/access.py starts_at_once) started as its launch card would preselect it, with no card: the
+    @ gets its answer, nobody clicks 开始任务 (T987). The topic starts in the home with the preselected model, budget and
+    work mode (``card_selection``: the chat's last 开始任务, the 新话题 page, the chat's usual budget), its waiting
+    messages are queued (``_bind_topic``) and the choice is kept as the chat's last 开始任务 (``remember_launch``). False,
+    with nothing changed, where the card has to ask: no menu yet, no budget to preselect, a draft of the butler's, a topic
+    bound or launching already. ``app``: what has the Bridge's ``topics`` and ``runtime`` (app/submission.py Submission,
+    whose publish_submission calls it holding the topic lock)."""
+    started = time.monotonic()
+    topic = read_topic(ctx)
+    if (route_locked(ctx) or workspace_locked(ctx) or topic.get('launching') or (topic.get('origin') or {}).get('launch')
+            or not _waiting_jobs(ctx, chat_id)):
+        return False
+    selection = card_selection(app.topics, ctx, chat_id, {'device': ''})
+    choice = selection.choices.get(selection.model)
+    if not choice or not selection.effort or choice.get('harness') not in app.topics.apps:
+        app.runtime.log(f'topic not started at once: {"no budget preselected" if choice else "no model on the menu"}; '
+                        f'launch card instead')
+        return False
+    effort = budget_effort(choice, selection.effort)
+    if not isinstance(effort, str) or (effort and effort not in choice['levels']):
+        return False
+    name, (model, effort) = choice['harness'], run_choice(choice, effort)
+    workspace, binding = home_binding(ctx)
+    plan = {'harness': name, 'model': model, 'effort': effort, 'label': choice['label'],
+            'work_mode': chosen_work_mode(choice, selection.work_mode), 'model_key': selection.model,
+            'preference_effort': selection.effort, 'workspace': workspace, 'source': str(binding.workdir),
+            'run_mode': 'direct', 'home_start': True, 'chat_id': chat_id, 'submitted_at': time.time(),
+            'topic': topic_label(ctx.state_dir, ctx.topic_id)}
+    try:
+        _bind_topic(app, ctx, plan, binding.workdir)
+    except ValueError as exc:
+        app.runtime.log(f'topic not started at once: {exc}')
+        return False
+    remember_launch(ctx.state_dir, chat_id, {**plan, 'workdir': plan['source']}, form='at-once-' + str(message_id)[-24:],
+                    log=app.runtime.log)
+    app.runtime.log(f'topic started at once harness={name} model={model} '
+                    f'elapsed_ms={(time.monotonic() - started) * 1000:.0f}')
+    return True
 
 
 def remember_launch(state_dir, chat_id, plan, *, form, log):

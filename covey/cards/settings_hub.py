@@ -1,4 +1,4 @@
-"""The 设置 card's tab row (app/settings_hub.py): 配置 | 仓库 | 群聊 (| 记忆) (| 设备) | 诊断 at
+"""The 设置 card's tab row (app/settings_hub.py): 配置 | 仓库 (| 记忆) (| 设备) | 诊断 at
 the top of the body of the panel the card shows now, the panel's own card under it. 配置 is the butler's settings on
 one page (app/butler_panel.py): how a new topic (the launch card's and the butler's alike), the butler, a new project's
 lead and the background calls run, models and all, which of the butler's topics start at once, the private chat mode and 子 Agent; the pages 模型, 新话题 and
@@ -8,7 +8,8 @@ COVEY_MEMORY=1), 诊断 service/doctor.py's report with, under it, 能做什么 
 lacks, app/about_panel.py; the 能做什么 tab is retired into it) (app/doctor_panel.py, read only). 代答 is the bot menu's own item again (app/proxy.py): no
 tab, but a record still on it (an
 older card) is drawn there. The page 其他 is retired: an older card's 其他 or 工作区 tab lands on 仓库, and
-脱敏 (敏感词脱敏 was taken out) on 配置 (RETIRED). Small buttons side by side in one row, each as wide as its short label: the current tab solid blue, the others
+脱敏 (敏感词脱敏 was taken out) and 群聊 (taken out, T987: a group the owner is in opens by itself, app/access.py) on 配置
+(RETIRED). Small buttons side by side in one row, each as wide as its short label: the current tab solid blue, the others
 text buttons, no spacing between them, so they fit in one row in a topic's side panel (about 300px; bordered ones have
 a minimum width there and wrapped to two rows). No select, no confirmation: a tap redraws the
 whole card as the other panel. A tap on the tab shown folds the card to its title bar and this row (``folded_hub``);
@@ -33,14 +34,15 @@ MEMORY = 'memory'  # 记忆 (app/memory_panel.py), only with COVEY_MEMORY=1.
 ABOUT = 'about'  # 能做什么 (app/about_panel.py): the lower part of 诊断 now (RETIRED); an older card's tab and record name it.
 DOCTOR = 'doctor'  # 诊断 (app/doctor_panel.py): service/doctor.py's report, read-only.
 OTHER = 'other'  # The retired page 其他: an older card's tab and record name it.
-RETIRED = {OTHER: REPOS, WORKSPACE: REPOS, BUTLER: CONFIG, TOPIC: CONFIG, MODELS: CONFIG, ABOUT: DOCTOR, REDACTION: CONFIG}  # A retired tab -> where it lands.
+RETIRED = {OTHER: REPOS, WORKSPACE: REPOS, BUTLER: CONFIG, TOPIC: CONFIG, MODELS: CONFIG, ABOUT: DOCTOR, REDACTION: CONFIG,
+           GROUPS: CONFIG}  # A retired tab -> where it lands.
 # The butler's page (app/butler_panel.py) and the retired ones its buttons still act on. 配置 first: a record without a tab.
 BUTLER_PAGES = (CONFIG, BUTLER, TOPIC, MODELS)
 # In the row's order. 代答 last: no tab any more (app/menu_panel.py hub_tabs), only an older record's.
 LABELS = {CONFIG: '配置', MODELS: '模型', TOPIC: '新话题', BUTLER: '管家', REPOS: '仓库', WORKSPACE: '工作区', GROUPS: '群聊', MEMORY: '记忆', NODES: '设备',
           ABOUT: '能做什么', DOCTOR: '诊断', PROXY: '代答'}
 # Each panel's title (cards/butler_panel.py TITLES, cards/workspace_manager.py (仓库),
-# cards/proxy_panel.py, cards/group_manager.py, cards/memory_panel.py, cards/about_panel.py) and icon.
+# cards/proxy_panel.py, cards/memory_panel.py, cards/about_panel.py; 群聊 an older record's) and icon.
 TITLES = {CONFIG: '配置', MODELS: '模型', BUTLER: '管家', TOPIC: '新话题', REPOS: '仓库', WORKSPACE: '工作区', NODES: '设备', PROXY: '代答',
           GROUPS: '群聊', MEMORY: '记忆', ABOUT: '能做什么', DOCTOR: '诊断'}
 ICONS = {CONFIG: 'robot_outlined', MODELS: 'robot_outlined', BUTLER: 'robot_outlined', TOPIC: 'launch', REPOS: 'workspaces', WORKSPACE: 'workspaces', NODES: 'computer_outlined',

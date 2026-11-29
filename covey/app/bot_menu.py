@@ -45,7 +45,8 @@ GROUP_SLASH_KEYS = frozenset({'weekly_usage', 'digest_board', 'bridge_settings'}
 SLASH_MESSAGE_TYPES = frozenset({'', 'text', 'post'})
 MOVED_TEXT = '「{name}」已移到「设置」卡的「{tab}」页签：发 /设置 或点菜单的「设置」打开。'  # An older menu item cached by a client.
 # A stale item whose page went with its feature: 敏感词脱敏 was taken out (T947, docs/legacy.md).
-GONE_TEXT = {'redaction_dashboard': '敏感词脱敏已下线，菜单里的「脱敏」没有用了。'}
+GONE_TEXT = {'redaction_dashboard': '敏感词脱敏已下线，菜单里的「脱敏」没有用了。',
+             'manage_groups': '群聊设置已下线，菜单里的「群聊」没有用了：把机器人拉进你在的群，群里的人 @ 它就直接开工。'}
 
 
 def slash_key(event):

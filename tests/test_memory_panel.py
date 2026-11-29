@@ -304,7 +304,7 @@ class WorstCaseTests(HubCase):
                   {'key': 'topics', 'title': '话题', 'counts': {}},
                   *({'key': f'p:{i:012x}', 'title': '名' * 60, 'counts': {'rule': 99, 'decision': 99, 'note': 99, 'pending': 99}}
                     for i in range(40))]
-        top = [tab_row(MEMORY, 'c' * 24, ['topic', 'main', 'workspace', 'groups', 'memory', 'nodes', 'doctor'])]
+        top = [tab_row(MEMORY, 'c' * 24, ['topic', 'main', 'workspace', 'memory', 'nodes', 'doctor'])]
         for url in ('', URL):
             data = {'counts': {'rule': 99, 'decision': 99, 'note': 99, 'pending': 40}, 'scopes': scopes, 'review': review,
                     'rules': rules, 'url': url}

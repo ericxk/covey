@@ -812,92 +812,17 @@ def usage_cards():
             "card_reached": usage_card(reached), "text_reached": usage_text(reached)}
 
 
-def free_groups():
-    """Four groups for the 免@ cards: 你和选中的人 (2 picked, one gone from the group), 所有人 while stopped, the proxy's
-    and an external one with 只有你."""
-    return [{"chat_id": "oc_fake_group1", "active": True, "external": False, "free_talk": "some",
-             "free_talk_members": ["ou_fake_m3", "ou_fake_gone1"]},
-            {"chat_id": "oc_fake_group2", "active": True, "external": False},
-            {"chat_id": "oc_fake_group3", "active": False, "external": False, "free_talk": "all",
-             "deactivated_at": "2026-11-09T00:00:00Z"},
-            {"chat_id": "oc_fake_group6", "active": False, "external": True, "free_talk": "owner"}]
-
-
-def waiting_groups():
-    """Three groups for the 群聊 card: one active, one waiting for the owner's word (its card went out), one stopped."""
-    return [{"chat_id": "oc_fake_group1", "active": True, "external": False},
-            {"chat_id": "oc_fake_group7", "active": False, "external": False, "pending_at": "2026-11-04T10:00:00Z",
-             "pending_by": "ou_fake_owner", "asked_at": "2026-11-04T10:00:01Z", "asked_message": "om_fake_ask"},
-            {"chat_id": "oc_fake_group5", "active": False, "external": False, "deactivated_at": "2026-11-04T09:00:00Z",
-             "deactivated_by": "ou_fake_owner"}]
-
-
-def group_ask_cards():
-    """The confirmation card the owner's first @ in a group sends to his private chat (cards/group_manager.py ask_card):
-    waiting for his word, after 启用, after 先不启用, a click on a card decided since, the group's record gone."""
-    from covey.cards.group_manager import ASKING, DECIDED, MISSING, OFF, ON, ask_card
-
-    view = {"chat": "oc_fake_group7", "name": "项目群"}
-    return {"asking": ask_card({**view, "state": ASKING}),
-            # The deployment's members' default is read-only (COVEY_GROUP_MEMBERS=read): what members could do says so.
-            "asking_read": ask_card({**view, "state": ASKING, "members": "read"}),
-            "enabled_read": ask_card({**view, "state": ON, "members": "read"}),
-            "enabled": ask_card({**view, "state": ON}),
-            "declined": ask_card({**view, "state": OFF}),
-            "decided": ask_card({**view, "state": ON, "notice": DECIDED}),
-            "gone": ask_card({**view, "state": MISSING})}
-
-
 def menu_panels():
     from covey.cards.directory import directory_card
-    from covey.cards.group_manager import group_manager_card
-    from covey.cards.group_manager import folded_card as groups_folded
     from covey.cards.proxy_panel import folded_card as proxy_folded
     from covey.cards.weekly_usage import folded_card as usage_folded
     from covey.cards.workspace_manager import closed_card, manager_card
     from covey.cards.workspace_manager import folded_card as workspaces_folded
 
-    groups = [{"chat_id": f"oc_fake_group{i}", "active": i % 3 != 0, "external": None if i == 3 else i == 6}
-              for i in range(12)]
-    names = {f"oc_fake_group{i}": f"群{i}" for i in range(10)}
     config = {"default": "w0", "workspaces": {f"w{i}": f"/absolute/w{i}" for i in range(14)},
               "recent": {"w1": FROZEN - 60}}
     view = {"revision": 3, "notice": "✓ 已从列表移除 1 项，磁盘目录未删除", "details": "**old** · /absolute/old"}
     return {
-        "groups": group_manager_card("a" * 24, {"revision": 1, "page": 0}, groups, names),
-        "groups_page_2": group_manager_card("a" * 24, {"revision": 1, "page": 1, "notice": "✓ 已停用"}, groups, names),
-        "groups_empty": group_manager_card("a" * 24, {"revision": 1}, [], {}),
-        # 免@ offered (COVEY_GROUP_ALL_MESSAGES=1): a tag and a 免@ button a row, and a group's 免@ page.
-        "groups_free": group_manager_card("a" * 24, {"revision": 1, "page": 0}, free_groups(), names,
-                                          free={"blocked": {"oc_fake_group2"}}),
-        "groups_free_page": group_manager_card(
-            "a" * 24, {"revision": 2, "free": "oc_fake_group1", "notice": "✓ 群「群1」免@ 改成：你和选中的人",
-                       "members": [{"id": f"ou_fake_m{i}", "name": f"成员{i}"} for i in range(10)]},
-            free_groups(), names, free={"blocked": set()}),
-        "groups_free_unread": group_manager_card(
-            "a" * 24, {"revision": 2, "free": "oc_fake_group1", "members": None, "member_page": 0},
-            free_groups(), names, free={"blocked": set()}),
-        "groups_free_external": group_manager_card(
-            "a" * 24, {"revision": 2, "free": "oc_fake_group6", "members": []}, free_groups(), names,
-            free={"blocked": set()}),
-        "groups_free_proxy": group_manager_card(
-            "a" * 24, {"revision": 2, "free": "oc_fake_group2", "members": []}, free_groups(), names,
-            free={"blocked": {"oc_fake_group2"}}),
-        # A group waiting for the owner's word (his first @ there, app/access.py pending): first, 启用 and 先不启用; with
-        # 免@ offered its row has three buttons.
-        "groups_pending": group_manager_card("a" * 24, {"revision": 1, "page": 0}, waiting_groups(), names),
-        "groups_pending_free": group_manager_card("a" * 24, {"revision": 1, "page": 0}, waiting_groups(), names,
-                                                  free={"blocked": set()}),
-        # 群成员只读: one active group set read-only on the card (its tag, 取消只读), one not (设为只读); with the
-        # deployment's default read-only, every active group not chosen for is read-only too.
-        "groups_read": group_manager_card("a" * 24, {"revision": 2, "page": 0,
-                                                     "notice": "✓ 群「群1」设为只读：群成员开的任务只能读文件和搜索"},
-                                          [{**waiting_groups()[0], "member_mode": "read"}, *waiting_groups()[1:],
-                                           {"chat_id": "oc_fake_group2", "active": True, "external": False}], names),
-        "groups_read_default": group_manager_card("a" * 24, {"revision": 1, "page": 0},
-                                                  [{"chat_id": "oc_fake_group1", "active": True, "external": False},
-                                                   {"chat_id": "oc_fake_group2", "active": True, "external": False,
-                                                    "member_mode": "full"}], names, members="read"),
         "workspaces": manager_card("a" * 24, view, config, {"/absolute/w2": False, "/absolute/w3": None},
                                    standalone=True),
         "workspaces_from_launch": manager_card("a" * 24, view, config, {}, standalone=False),
@@ -908,7 +833,6 @@ def menu_panels():
         "folded_usage": usage_folded(),
         "folded_workspaces": workspaces_folded(),
         "folded_proxy": proxy_folded(),
-        "folded_groups": groups_folded(),
     }
 
 
@@ -1327,14 +1251,13 @@ def settings_cards():
     tab; a record on the retired 工作区 or 其他 folds as 仓库."""
     from covey.app.doctor_panel import summarize
     from covey.cards.doctor_card import doctor_card
-    from covey.cards.group_manager import group_manager_card
     from covey.cards.butler_panel import butler_panel_card
     from covey.cards.proxy_panel import proxy_panel_card
     from covey.cards.settings_hub import folded_hub, tab_row
     from covey.cards.workspace_manager import repos_card
     from covey.core.butler_settings import AssistChoice, Settings
 
-    tabs = ["config", "repos", "groups"]
+    tabs = ["config", "repos"]
     ASSIST_ROW = {"options": [("auto", "自动（跟随管家）"), ("claude", "Claude Code"), ("codex", "Codex"),
                               ("none", "不用模型（只按规则）")],
                   "current": "auto", "words": "现在：跟随管家，Claude Code · 当前登录账号的模型，分流、整理专项、记忆自己长都用它。"}
@@ -1346,7 +1269,6 @@ def settings_cards():
     settings = {"enabled": True, "group_chat_id": "oc_fake_proxy", "harness": "codex", "model": "gpt-6-astra",
                 "effort": "xhigh", "user_profile": "me", "web_python": "/absolute/python", "workspace": "project"}
     person = {"key": "p2p:ou_fake_z", "kind": "p2p", "target": "ou_fake_z", "name": "张三", "paused": False}
-    groups = [{"chat_id": f"oc_fake_group{i}", "active": i % 3 != 0, "external": False} for i in range(4)]
     view = {"revision": 1, "hub": True}
     repos = [{"name": "bridge", "status": "active", "note": "Bridge 的代码"}, {"name": "docs", "status": "readonly", "note": ""},
              {"name": "legacy", "status": "frozen", "note": "只读归档"}]
@@ -1391,13 +1313,10 @@ def settings_cards():
                                    top=row("repos")),
         "proxy": proxy_panel_card("c" * 24, view, settings=settings, contacts=[person], batches=[], choices=CHOICES,
                                   current=("codex:gpt-6-astra", "xhigh"), top=row("proxy")),
-        "groups": group_manager_card("c" * 24, {**view, "page": 0}, groups, {"oc_fake_group0": "群0"},
-                                     top=row("groups")),
         # Folded by a click on the tab shown or the menu's 设置: the panel's title bar and the tab row.
         "config_folded": folded_hub("config", "c" * 24, tabs),
         "main_folded": folded_hub("main", "c" * 24, tabs),  # A record still on 管家 folds as 配置.
         "proxy_folded": folded_hub("proxy", "c" * 24, tabs),
-        "groups_folded_no_main": folded_hub("groups", "c" * 24, [t for t in tabs if t != "main"]),
         "repos_folded": folded_hub("repos", "c" * 24, tabs),
         "workspace_folded": folded_hub("workspace", "c" * 24, tabs),  # A record still on the retired 工作区 folds as 仓库.
         # A record still on the retired 其他 folds as 仓库.
@@ -1427,7 +1346,7 @@ def settings_cards():
     }
 
 
-FULL_TABS = ["config", "repos", "groups", "memory", "nodes", "doctor"]
+FULL_TABS = ["config", "repos", "memory", "nodes", "doctor"]
 
 
 def memory_tab_cards():
@@ -1776,10 +1695,11 @@ def app_setup_cards():
     from covey.cards.app_setup import offer_card, progress_card, result_card, skipped_card, unavailable_card
     from covey.core import app_manifest
 
-    needs = [need for need in app_manifest.required({"COVEY_DIGEST_TIMES": "09:30",
-                                                      "COVEY_GROUP_ALL_MESSAGES": "1"}, bottom_menu=True)
+    needs = [need for need in app_manifest.required({"COVEY_DIGEST_TIMES": "09:30"}, bottom_menu=True)
              if need.name in ("application.bot.menu_v6", "im:message", "drive:file:upload", "weekly_usage",
-                              "bridge_settings", "digest_board", "im:message.group_msg")]
+                              "bridge_settings", "digest_board")]
+    # No core need is reviewed any more (T987): a stand-in reviewed scope draws the review part of the card.
+    needs.append(app_manifest.Need("scope", "im:message.group_msg", "群聊免@ 收群里全部消息", review=True))
     offer = [need_dict(n) for n in needs if not n.review]
     review = [need_dict(n) for n in needs if n.review]
     view = {"offer": offer, "review": [], "full": [], "version": "1.0.11", "digest": "0123456789abcdef"}
@@ -1971,7 +1891,7 @@ def node_cards_samples():
              "line": machine_lines("训练机（gpu1）", {"heard": FROZEN - 2220}, latest, online=False)[0], "grey": "最后：CPU 12% · 内存 41%"}]
     data = {"address": "[2001:db8::1]:10603", "rows": rows}
     view = {"token": "d" * 24, "revision": 3, "hub": True}
-    row = [tab_row("nodes", "d" * 24, ["repos", "nodes", "groups"])]
+    row = [tab_row("nodes", "d" * 24, ["repos", "nodes"])]
     return {
         "alert_mem": alert_card(mem, "本机", tasks),
         "alert_oom_text": alert_text({"rule": "oom", "kind": "once", "at": FROZEN, "count": 2, "pct": 97.0, "top": top},
@@ -2041,7 +1961,7 @@ GROUPS = {"task": task_cards, "trace": trace_panels, "launch": launch_cards, "qu
           "weekly_usage": usage_cards, "menu": menu_panels, "main_topic": main_topic_cards, "main_task": main_task_cards, "status_card": status_cards_samples,
           "main_thread": butler_panels, "settings": settings_cards,
           "overview": overview_cards, "digest": digest_cards, "app_setup": app_setup_cards, "welcome": welcome_cards, "web_login": web_login_cards,
-          "project": project_cards, "tidy": tidy_cards, "nodes": node_cards_samples, "group_ask": group_ask_cards,
+          "project": project_cards, "tidy": tidy_cards, "nodes": node_cards_samples,
           "pages": paged_cards}
 
 

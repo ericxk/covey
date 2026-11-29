@@ -7,13 +7,13 @@ itself draws and writes with. Nothing here is a second copy of a rule.
   ``lead`` section is no longer pushed), and 更多, all open: the
   page has no card's size), 常用路径 (v43 ``repos``, the card's 仓库: the home, the repository map, the worktrees; v46 a plain directory's
   ``kind`` and a device's path, the devices a path may be added on; the old 工作区 page ``workspace`` is still pushed, for a page that
-  draws it, but is no tab), 群聊, 设备 with COVEY_NODE_LISTEN, with devices on or with a node (v46 ``devices_page``: devices.json
+  draws it, but is no tab), 设备 with COVEY_NODE_LISTEN, with devices on or with a node (v46 ``devices_page``: devices.json
   and the nodes as one row a machine, app/web_panels.py); not 记忆, 能做什么 and 诊断, the card's alone: CARD_ONLY, each with the rows the card draws (cards/butler_panel.py ``topic_settings``, ``butler_setting_list``, ``subagent_setting``: label, kind, the chosen option and every option offered), the workspaces with their tags and 用途
-  (cards/workspace_manager.py ``list_entries``, ``tag_words``) on the old 工作区 page, the groups with their state and 免@
-  (cards/group_manager.py ``state_words``, ``free_words``; a group is named by a hash of its chat id) and the nodes' lines (app/node_panel.py
-  ``facts``). ``editable`` says which rows the page may change (EDITABLE); every other row says 去飞书改 (``feishu``: the bot's applink).
+  (cards/workspace_manager.py ``list_entries``, ``tag_words``) on the old 工作区 page and the nodes' lines (app/node_panel.py
+  ``facts``). The 群聊 page went with the card's 群聊 tab (T987): no ``groups`` is pushed, and an older page's ``group`` (停用 /
+  启用) and ``free`` (免@) are refused, GROUPS_RETIRED. ``editable`` says which rows the page may change (EDITABLE); every other row says 去飞书改 (``feishu``: the bot's applink).
 - What the page may change: every row of 新话题; 管家's 供应商, 模型, 思考预算 and
-  压缩阈值; a workspace's 用途; a group's 停用 / 启用 (its 免@ is read only).
+  压缩阈值; a workspace's 用途.
   Data contract v46: a device of devices.json added (checked first), changed, removed or checked (``device_add``, ``device_set``,
   ``device_remove``, ``device_check``: app/web_panels.py), and a path added on a device (``repos_add``'s ``device``).
   Data contract v43: a repository's 用途, 状态 and 写法 (``repos_set``), one added by its path (``repos_add``) or taken out of the map
@@ -22,7 +22,7 @@ itself draws and writes with. Nothing here is a second copy of a rule.
   (a directory with ``.git`` is added to it). The map is repos.json (core/repomap.py); before it exists the page shows the old workspace
   list as a read-only view, and the first change makes the file (``edit_repos``). The 新话题 and 管家 rows have no 工作区 or 运行方式
   row any more (app/card_actions.py WORKSPACE_KINDS: a page drawn before that sends one is told so).
-  Data contract v15: 免@ set to 关闭 or 只有你 (``free``), a workspace added by its path, removed, the missing ones removed, and the 设备 and 代答
+  Data contract v15: a workspace added by its path, removed, the missing ones removed, and the 设备 and 代答
   pages (app/web_panels.py); 本周用量 as the card counts it (``usage``, the item key USAGE_KEY).
   敏感词脱敏 is retired: the page no longer draws it, and a change of its two switches (``redaction``) or its terms (``terms``) from a
   page drawn before is refused, REDACTION_RETIRED. So is the butler's 私聊顶层的消息 (v15, 每条直接开一个话题 with ``confirm``): a
@@ -32,7 +32,7 @@ itself draws and writes with. Nothing here is a second copy of a rule.
   ``is_owner`` of the owner the Bridge knows (the page's own check is its login).
 - What is built for a push (T970): each part of the item (a tab, ``launch``, the old 工作区 page) is kept with the stamps of the files it
   reads (``part_sources``), and a push between two full looks builds only the parts whose files moved, so a change of one tab (a 代答
-  model, a group) is on the page without the others' reads (the groups' names asked of Feishu, the jobs, the model menus); a full look
+  model, a device) is on the page without the others' reads (the jobs, the model menus); a full look
   builds them all. The worktrees of 常用路径 are scanned once in the build, then again in a thread of their own once WORKTREE_CACHE old
   (``worktree_view``: seconds on the network disk); a scan that found something new moves ``stamps``, so it is pushed. The parts are
   built side by side and waited for PART_SECONDS: a read on the network disk that hangs for minutes holds its own part (shown as last
@@ -41,7 +41,6 @@ itself draws and writes with. Nothing here is a second copy of a rule.
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import os
 import re
 import subprocess
@@ -54,13 +53,11 @@ from covey.app import butler_harness
 from covey.app import butler_panel as panel_rules
 from covey.app.menu_panel import hub_tabs
 from covey.cards import butler_panel as cards
-from covey.cards.group_manager import FREE_CHOICES, KIND_WORDS, PROXY_BLOCKED, free_limit, free_mode, free_words, name_of, ordered, state_words
-from covey.cards.settings_hub import (ABOUT, CONFIG, DOCTOR, GROUPS, LABELS, MEMORY, NODES, PROXY, REPOS, TOPIC,
+from covey.cards.settings_hub import (ABOUT, CONFIG, DOCTOR, LABELS, MEMORY, NODES, PROXY, REPOS, TOPIC,
                                       WORKSPACE)
 from covey.cards.workspace_manager import list_entries, tag_words, tail
 from covey.app import quota_watch, self_upgrade, web_launch, web_panels
-from covey.app.access import free_talk_on
-from covey.app.card_actions import REVIEW_KINDS, REVIEW_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
+from covey.app.card_actions import GROUPS_RETIRED, REVIEW_KINDS, REVIEW_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
 from covey.app.workspace_manager import derived_repos, repo_entries
 from covey.core import assist as assist_records
 from covey.core import butler, butler_settings, projects, repomap, web_sync
@@ -72,7 +69,6 @@ from covey.core.workspaces import add_workspace, load_config, missing_workspaces
 LIMIT = 60  # The most options a row lists (the card cuts to fit its size; the page need not).
 CARD_ONLY = (MEMORY, ABOUT, DOCTOR)  # The 设置 card's tabs the page's data contract has no page for: not pushed.
 COARSE_SECONDS = 60  # WebSettings.stamps: a file that changes as the bot works moves its stamp once this long.
-NAMES_SECONDS = 1800  # A group's name, as Feishu gave it, is asked again after this long.
 NOTE_LENGTH = cards.NOTE_LENGTH
 EDITABLE = frozenset({cards.TOPIC_HARNESS, cards.TOPIC_PROVIDER, cards.TOPIC_MODEL, cards.TOPIC_EFFORT,
                       cards.SUBAGENTS,
@@ -85,8 +81,6 @@ CHANGES = ("row", "untrust", "note", "redaction", "terms", "group", "free", "wor
            "worktrees_prune", "device_add", "device_set", "device_remove", "device_check")  # payload["what"].
 PAGE_LABELS = {REPOS: "常用路径"}  # The page's own word for a tab where it is not the card's (the card's 仓库 tab is read only).
 PROXY_TAB, PROXY_LABEL = "proxy", "代答"  # The bot menu's own 代答 card, a tab of the page's 设置 (not of the card's).
-GROUP_WHEN = "停用、启用和免@ 马上生效"  # A group's ``when`` (T970): its next message is taken in by its record as it is then.
-FREE_ON_PAGE = ("", "owner")  # 免@ the page may set: only ever tighter; 你和选中的人 and 群里所有人 stay on the card.
 APPLINK = "https://applink.feishu.cn/client/bot/open?appId="
 OWNER_ONLY = "只有机器人主人能改设置"
 GONE = "这个选项已不可用，页面会按最新设置重画"
@@ -114,11 +108,6 @@ def web_tabs(state_dir=None) -> list:
     if NODES not in tabs and devices_page(state_dir):
         tabs = [tab for tab in LABELS if tab in tabs or tab == NODES]
     return tabs
-
-
-def group_key(chat_id) -> str:
-    """How the page names a group: no chat id leaves the machine."""
-    return hashlib.sha256(str(chat_id).encode()).hexdigest()[:16]
 
 
 def row(setting, editable=False, follow="") -> dict:
@@ -549,7 +538,6 @@ class WebSettings:
 
     def __init__(self, env) -> None:
         self.env = env
-        self.names = {}  # chat id -> (name, when asked)
         self.node_aliases = None  # ((state dir, registry mtime), aliases) of node_files.
         self.worktrees = None  # (when, state dir, the page) of the last worktree scan (WORKTREE_CACHE).
         self.scan_lock, self.scanning = threading.Lock(), False  # A scan of the worktrees in its own thread (``worktree_view``).
@@ -600,7 +588,6 @@ class WebSettings:
                      state / "launch-defaults", state / "launch-models", state / "model-settings", state / "model-usage.json"],
             REPOS: [repomap.path(state), config_path(state), state / "jobs" / ".index",  # The topics that run in a repository.
                     devices.config_path()],  # The devices a path may be added on.
-            GROUPS: [state / "groups"],
             NODES: [nodes.nodes_dir(state) / "registry.json", joins_path(state), *self.node_files(state),
                     devices.config_path(), checks_path(state), *self.device_files(state)],
             PROXY_TAB: [proxy_records.proxy_dir(state) / "settings.json", proxy_records.proxy_dir(state) / "contacts"],
@@ -702,7 +689,7 @@ class WebSettings:
         build = {"launch": lambda: web_launch.catalog(self.env, ctx, chat),  # 开新话题's choices for the page's chat box (v17), not a tab.
                  CONFIG: lambda: self.config(ctx, settings(), choices(), chat),
                  REPOS: lambda: self.repos(ctx, now, background),
-                 GROUPS: lambda: self.groups(ctx, now), NODES: lambda: self.nodes(ctx),
+                 NODES: lambda: self.nodes(ctx),
                  PROXY_TAB: lambda: web_panels.proxy_tab(ctx, self.proxy_panel(), row, LIMIT),
                  WORKSPACE: lambda: self.workspaces(ctx, settings())}  # The old 工作区 page, for a page that still draws it (v43: ``repos`` is the tab now).
         sources = self.part_sources(ctx)
@@ -933,40 +920,6 @@ class WebSettings:
             return []
         return [{"alias": alias, "title": device.title, "access": device.access} for alias, device in sorted(found.items())]
 
-    def groups(self, ctx, now) -> dict:
-        """群聊: every group the card lists, active first, its state and 免@; 停用 / 启用 the page may do."""
-        manager = self.hub.panel(GROUPS)
-        records, kinds = manager.listed()
-        names = self.group_names(ctx, manager, records, now)
-        active = sum(1 for g in records if g.get("active"))
-        items = []
-        for record in ordered(records, names):
-            kind = (kinds or {}).get(record["chat_id"]) or ""
-            personal = kind == "personal"
-            text, tone = state_words(record)
-            # The card's buttons: none on a personal group or an external one, else 停用 or 启用.
-            switch = "" if personal or record.get("external") is True else "off" if record.get("active") is True else "on"
-            free = free_talk_on() and not personal
-            # 免@ the page may set: 关闭 and 只有你, where the card offers them (never in the proxy's group).
-            blocked = free and free_limit(record, self.env.runtime.access.proxy_chat(record["chat_id"])) == PROXY_BLOCKED
-            items.append({"key": group_key(record["chat_id"]), "name": name_of(record, names), "space": KIND_WORDS.get(kind, ""),
-                          "when": GROUP_WHEN if switch or free else "",
-                          "state": None if personal else {"text": text, "tone": tone},
-                          "free": free_words(record) if free else "", "switch": switch,
-                          "free_mode": free_mode(record) if free else None,
-                          "free_choices": [{"value": mode, "text": FREE_CHOICES[mode][0]} for mode in FREE_ON_PAGE]
-                          if free and not blocked else []})
-        return {"summary": f"{len(records)} 个群 · 已启用 {active}" if records else "还没有群", "items": items}
-
-    def group_names(self, ctx, manager, records, now) -> dict:
-        """{chat id: name}: asked of Feishu (the card's own lookup) for a group not asked in NAMES_SECONDS, kept between looks."""
-        stale = [g for g in records if now - self.names.get(g["chat_id"], ("", 0.0))[1] >= NAMES_SECONDS]
-        if stale:
-            found = manager.names(ctx, stale)
-            for g in stale:
-                self.names[g["chat_id"]] = (found.get(g["chat_id"]) or self.names.get(g["chat_id"], ("", 0.0))[0], now)
-        return {chat: name for chat, (name, _) in self.names.items() if name}
-
     # -- a change from the page ------------------------------------------------------------------------------------------------
 
     def change(self, payload, owner) -> str:
@@ -1034,40 +987,12 @@ class WebSettings:
         raise ValueError(REDACTION_RETIRED)
 
     def change_group(self, ctx, payload) -> str:
-        """停用 / 启用 of one group (GroupManager ``switch``, the card's)."""
-        key, on = str(payload.get("group") or ""), payload.get("on")
-        if not isinstance(on, bool):
-            raise ValueError("没说停用还是启用")
-        manager = self.hub.panel(GROUPS)
-        records, _ = manager.listed()
-        chat = next((g["chat_id"] for g in records if group_key(g["chat_id"]) == key), "")
-        if not chat:
-            raise ValueError("没有这个群的记录了")
-        words = manager.switch(ctx, chat, on, {c: n for c, (n, _) in self.names.items() if n})
-        if words.startswith("⚠️"):
-            raise ValueError(words.removeprefix("⚠️").strip())
-        return words.removeprefix("✓").strip()
+        """停用 / 启用 of a group, from a page drawn before the 群聊 page was taken out (T987): refused."""
+        raise ValueError(GROUPS_RETIRED)
 
     def change_free(self, ctx, payload) -> str:
-        """A group's 免@ set to 关闭 or 只有你 (FREE_ON_PAGE), by the card's own (GroupManager ``free``: its limits, its words)."""
-        mode = payload.get("mode")
-        if mode not in FREE_ON_PAGE:
-            raise ValueError("网页上只能把免@ 改成关闭或只有你；“你和选中的人”“群里所有人”请到飞书设置卡上改")
-        if not free_talk_on():
-            raise ValueError("这个部署没有打开免@")
-        chat = self.group_chat(payload)
-        notice = self.hub.panel(GROUPS).free(ctx, chat, mode, {c: n for c, (n, _) in self.names.items() if n}, {}).get("notice") or ""
-        if notice.startswith("⚠️"):
-            raise ValueError(notice.removeprefix("⚠️").strip())
-        return notice.removeprefix("✓").strip() or "已保存。"
-
-    def group_chat(self, payload) -> str:
-        key = str(payload.get("group") or "")
-        records, _ = self.hub.panel(GROUPS).listed()
-        chat = next((g["chat_id"] for g in records if group_key(g["chat_id"]) == key), "")
-        if not chat:
-            raise ValueError("没有这个群的记录了")
-        return chat
+        """A group's 免@, from a page drawn before the 群聊 page was taken out (T987): refused."""
+        raise ValueError(GROUPS_RETIRED)
 
     def change_workspace_add(self, ctx, payload) -> str:
         """添加 by the path typed (or ``设备别名:路径``), the card's ``add_workspace``: the directory checked for at most 5 seconds. A

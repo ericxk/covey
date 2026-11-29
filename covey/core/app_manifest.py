@@ -23,7 +23,6 @@ import hashlib
 import json
 import os
 
-from covey.core import env as cenv
 from covey.core.process_env import env_flag
 
 MESSAGE_EVENT = "im.message.receive_v1"
@@ -63,6 +62,8 @@ SCOPES = (
     ("cardkit:card:write", "任务卡实时更新"),
     ("im:resource", "收发图片和文件"),
     ("im:chat:read", "读群信息"),
+    # A member's @ in a group no one opened opens it when the owner is among its members (app/access.py member_message).
+    ("im:chat.members:read", "群成员 @ 时看你在不在群里"),
     ("im:message.reactions:write_only", "在你的消息上加表情"),
     ("drive:file:upload", "产物上传云空间"),
     ("space:folder:create", "产物上传云空间"),
@@ -75,8 +76,6 @@ SCOPES = (
     ("im:chat.tabs:write_only", "私聊顶栏的「工作台」标签（网页工作台）"),
 )
 PIN_SCOPES = (("im:message.pins:read", "置顶看板"), ("im:message.pins:write_only", "置顶看板"))
-GROUP_ALL_SCOPES = (("im:chat.members:read", "群聊免@ 选人"),)
-GROUP_ALL_REVIEW = ("im:message.group_msg", "群聊免@ 收群里全部消息")
 
 # The bot menu (docs/usage.md 机器人菜单: 看板 · 用量 · 代答 · 设置). 代答 only where an enabled extension has the
 # proxy_sender hook (``proxy_sender``).
@@ -149,10 +148,6 @@ def proxy_sender():
         return False
 
 
-def switch(env, name):
-    return str(cenv.get(name, "", env)).strip() == "1"
-
-
 def on_unless_off(env, name):
     """A switch that is on unless set to 0/off/false/no (core/process_env.py env_flag)."""
     return env_flag(name, True, env)
@@ -173,12 +168,7 @@ def required(env=None, *, bottom_menu=False):
     scopes = list(SCOPES)
     if pinned or on_unless_off(env, "COVEY_PINNED_OVERVIEW"):
         scopes += PIN_SCOPES
-    group_all = switch(env, "COVEY_GROUP_ALL_MESSAGES")
-    if group_all:
-        scopes += GROUP_ALL_SCOPES
     needs += [Need("scope", name, words) for name, words in scopes]
-    if group_all:
-        needs.append(Need("scope", GROUP_ALL_REVIEW[0], GROUP_ALL_REVIEW[1], review=True))
     if bottom_menu:
         needs.append(Need("menu_enable", "menu", "自定义菜单"))
         for key, label, icon in MENU:

@@ -356,25 +356,6 @@ class SpaceRecordTests(GroupFixture, UnifiedCase):
                          [('oc_room', 'personal', '项目群')])
         self.assertEqual(self.access.lookup.call_count, 1)
 
-    def test_the_group_tab_says_each_groups_space_type_only_with_a_spaces_section(self):
-        manager = self.app.group_manager
-        self.activate('group')  # A team space: the owner's @ there, then his word (app/group_manager.py ask).
-        plain = json.dumps(manager.card({'token': 't' * 24, 'revision': 1, 'page': 0}, {}), ensure_ascii=False)
-        self.assertNotIn('空间', plain)
-        self.assertEqual(manager.listed()[1], None)
-        setspaces(self.access, personal_groups=frozenset({'oc_room'}))
-        groups, kinds = manager.listed()
-        self.assertEqual(kinds, {'group': 'team', 'oc_room': 'personal'})
-        card = json.dumps(manager.card({'token': 't' * 24, 'revision': 1, 'page': 0}, {'oc_room': '项目群'}),
-                          ensure_ascii=False)
-        self.assertIn('个人空间', card)
-        self.assertIn('团队空间', card)
-        self.assertIn('项目群', card)
-        names = manager.lookup(self.ctx)['names']
-        self.assertTrue(all(isinstance(v, str) for v in names.values()))
-        self.assertEqual({r['chat_id']: r['kind'] for r in spaces.list_spaces(self.state)},
-                         {'group': 'team', 'oc_room': 'personal'}) if names else None
-
 
 class PersonalGroupAccessTests(GroupFixture, UnifiedCase):
     def setUp(self):
@@ -382,14 +363,19 @@ class PersonalGroupAccessTests(GroupFixture, UnifiedCase):
         self.group_setup()
         setspaces(self.access, personal_groups=frozenset({'group'}))
 
-    def test_the_owner_talks_freely_in_a_personal_group_and_a_member_is_not_served(self):
-        self.assertTrue(self.access.talks_freely('owner', 'group'))
-        self.assertFalse(self.access.talks_freely(MEMBER, 'group'))
-        self.assertFalse(self.access.talks_freely('owner', 'oc_other'))
+    def unmentioned(self, sender, chat='group', **event):
+        """Why a message without the bot's @ is not served (app/access.py unmentioned); '' when it is."""
+        return self.access.unmentioned({'chat_id': chat, 'content': '继续', **event}, chat, sender)
+
+    def test_the_owner_talks_without_the_at_in_a_personal_group_and_a_member_is_not_served(self):
+        self.assertEqual(self.unmentioned('owner'), '')
+        self.assertEqual(self.unmentioned(MEMBER), 'not_mentioned')
+        self.assertEqual(self.unmentioned('owner', 'oc_other'), 'not_mentioned')
+        self.assertEqual(self.unmentioned('owner', mentions=[{'id': MEMBER}]), 'for_others')  # Said to someone else.
 
     def test_without_the_section_the_owner_needs_the_at_as_before(self):
         setspaces(self.access, personal_groups=frozenset())
-        self.assertFalse(self.access.talks_freely('owner', 'group'))
+        self.assertEqual(self.unmentioned('owner'), 'not_mentioned')
 
     def test_a_notify_space_group_has_no_board_of_its_own(self):
         setspaces(self.access, personal_groups=frozenset({'group', 'oc_room'}), notify_space='oc_room')

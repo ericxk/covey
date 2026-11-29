@@ -31,11 +31,19 @@ from covey.core.state import read_object, write_json
 from covey.feishu import app_config, app_console, slash_commands
 from covey.service import app_check
 
-FULL = {"scopes": {name for name, _ in manifest.SCOPES + manifest.PIN_SCOPES + manifest.GROUP_ALL_SCOPES},
+FULL = {"scopes": {name for name, _ in manifest.SCOPES + manifest.PIN_SCOPES},
         "events": {manifest.MESSAGE_EVENT, manifest.MENU_EVENT, manifest.READ_EVENT},
         "callbacks": {manifest.CARD_CALLBACK}, "bot": True, "menu_enable": True,
         "menu_keys": ["weekly_usage", "digest_board", "proxy_settings", "bridge_settings"], "version": "1.0.11"}
 SWITCHES = {"COVEY_PINNED_TOPICS": "1", "COVEY_DIGEST_TIMES": "09:30"}
+# A scope the tenant admin reviews: none of the core's needs is one since 免@ was taken out (T987), so the review path is
+# tested with this one added to what a deployment needs (``with_reviewed``).
+REVIEWED = manifest.Need("scope", "im:message.group_msg", "收群里全部消息", review=True)
+
+
+def with_reviewed():
+    real = manifest.required
+    return mock.patch.object(manifest, "required", lambda env=None, **kw: [*real(env, **kw), REVIEWED])
 
 
 def ids(needs):
@@ -57,12 +65,15 @@ class ManifestTests(unittest.TestCase):
         self.assertNotIn("event:im.message.message_read_v1", bare)
         self.assertNotIn("menu:digest_board", bare)
         self.assertNotIn("scope:im:message.pins:read", bare)
-        on = manifest.required({**SWITCHES, "COVEY_GROUP_ALL_MESSAGES": "1"})
+        on = manifest.required(SWITCHES)
         self.assertIn("event:im.message.message_read_v1", ids(on))
         self.assertIn("scope:im:message.pins:write_only", ids(on))
-        self.assertEqual([n.name for n in on if n.review], ["im:message.group_msg"])
+        self.assertEqual([n.name for n in on if n.review], [])  # 免@'s group_msg is gone (T987): nothing to review.
+        # A member's @ opens a group the owner is in (app/access.py member_message): every deployment reads the members.
+        self.assertIn("scope:im:chat.members:read", bare)
+        self.assertNotIn("scope:im:message.group_msg", ids(manifest.required({"COVEY_GROUP_ALL_MESSAGES": "1"})))
         # Legacy bottom menu remains available when requested explicitly.
-        legacy = ids(manifest.required({**SWITCHES, "COVEY_GROUP_ALL_MESSAGES": "1"}, bottom_menu=True))
+        legacy = ids(manifest.required(SWITCHES, bottom_menu=True))
         self.assertIn("event:application.bot.menu_v6", legacy)
         self.assertIn("menu_enable:menu", legacy)
         self.assertIn("menu:digest_board", legacy)
@@ -103,7 +114,8 @@ class ManifestTests(unittest.TestCase):
             self.assertFalse(manifest.proxy_sender())
 
     def test_nothing_missing_but_the_reviewed_scope(self):
-        lacking, full = manifest.missing({**SWITCHES, "COVEY_GROUP_ALL_MESSAGES": "1"}, FULL)
+        with with_reviewed():
+            lacking, full = manifest.missing(SWITCHES, FULL)
         self.assertEqual(ids(lacking), ["scope:im:message.group_msg"])
         self.assertEqual(manifest.offered(lacking, full), [])
         self.assertEqual(ids(manifest.offered(lacking, full, review=True)), ["scope:im:message.group_msg"])
@@ -349,8 +361,7 @@ class SetupCase(unittest.TestCase):
         env = mock.patch.dict(os.environ, SWITCHES, clear=False)
         env.start()
         self.addCleanup(env.stop)
-        for name in ("COVEY_GROUP_ALL_MESSAGES", "LARK_BRIDGE_GROUP_ALL_MESSAGES",
-                     "COVEY_PINNED_OVERVIEW", "LARK_BRIDGE_PINNED_OVERVIEW"):
+        for name in ("COVEY_PINNED_OVERVIEW", "LARK_BRIDGE_PINNED_OVERVIEW"):
             os.environ.pop(name, None)
         self.online = lacking_online("im:message", "im:resource")
         reader = mock.patch.object(app_config, "online_config", lambda *a, **k: self.online)
@@ -394,7 +405,7 @@ class CheckTests(SetupCase):
 
     def test_no_card_for_a_reviewed_scope_alone_or_without_the_chat(self):
         self.online = FULL
-        with mock.patch.dict(os.environ, {"COVEY_GROUP_ALL_MESSAGES": "1"}):
+        with with_reviewed():
             self.assertIsNone(self.setup.check(self.ctx))
         self.runtime.chat = ""
         self.online = lacking_online("im:message")
@@ -551,7 +562,8 @@ class RunTests(SetupCase):
 
 class CardTests(unittest.TestCase):
     def test_review_button_only_with_reviewed_scopes(self):
-        needs = [need_dict(n) for n in manifest.required({"COVEY_GROUP_ALL_MESSAGES": "1"})]
+        with with_reviewed():
+            needs = [need_dict(n) for n in manifest.required({})]
         offer = [n for n in needs if not n["review"]][:3]
         plain = json.dumps(cards.offer_card({"offer": offer}), ensure_ascii=False)
         self.assertIn("扫码自动补齐", plain)

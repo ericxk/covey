@@ -1,8 +1,8 @@
 """The 设置 card (app/settings_hub.py, cards/settings_hub.py): the bot menu's one card for the butler's two pages
-(新话题, 管家), 仓库 and 群聊, a tab row on top (配置 · 仓库 · 群聊 · ..., T546; 脱敏 went with 敏感词脱敏, T947), held by one record;
+(新话题, 管家) and 仓库, a tab row on top (配置 · 仓库 · ..., T546; 脱敏 went with 敏感词脱敏, T947), held by one record;
 a tab turns the same record's card to another panel in place, the panels' own buttons keep the row and act only on
 their tab, a card sent under the scheme before (a record each panel) is taken over or finds nothing, 代答 is no tab
-but a record an older card left on it is still drawn there, and the standalone 代答 and 群聊 cards stay as they were."""
+but a record an older card left on it is still drawn there, and the standalone 代答 card stays as it was."""
 from __future__ import annotations
 
 import json
@@ -19,18 +19,16 @@ from covey.app.settings_hub import MENU_KEY, SettingsHub
 from covey.cards import butler_panel as butler_card
 from covey.cards import proxy_panel as proxy_card
 from covey.cards.elements import CARD_BYTES, CARD_NODES, element_count, json_size
-from covey.cards.group_manager import PAGE
 from covey.cards.settings_hub import BUTLER_PAGES, TAB, tab_row
 from covey.core import butler
 from covey.core import butler_settings as settings
 from covey.core import proxy as records
 from covey.core.jobs import upsert_job_record
 from covey.core.butler_requests import Request
-from covey.core.groups import group_path
 from covey.core.state import read_json, write_json
 
 MEMBER = 'ou_member0012345678'
-LABELS = ['配置', '仓库', '群聊', '诊断']  # 记忆 only with COVEY_MEMORY=1, 设备 with nodes.
+LABELS = ['配置', '仓库', '诊断']  # 记忆 only with COVEY_MEMORY=1, 设备 with nodes.
 
 
 def row_of(current):
@@ -64,9 +62,6 @@ class HubCase(ProxyCase):
         self.access = self.app.runtime.access
         self.access.remember_owner_chat('dm')
         self.access.lookup = lambda profile, chat_id: {'external': False, 'name': '群' + chat_id[-2:]}
-        for i in range(12):  # Two pages of the 群聊 panel.
-            write_json(group_path(self.ctx.state_dir, f'oc_g{i:02d}'),
-                       {'chat_id': f'oc_g{i:02d}', 'active': True, 'external': False})
         self.sent, self.puts = iter(f'om_s{i}' for i in range(1, 20)), []
         messenger = self.app.messenger
         messenger.create_and_send_card = mock.Mock(side_effect=lambda profile, chat, card, key, **kw: (
@@ -159,13 +154,13 @@ class SettingsHubTests(HubCase):
         self.assertEqual(self.press(compact, 'ev-c1'), 'main_panel_unknown')
         self.assertEqual(len(self.puts), drawn)
         self.assertEqual(settings.load(self.state).compact_tokens, settings.Settings().compact_tokens)
-        # On to 群聊 and back to 管家: one record, each write the next sequence of it (rule 3).
-        self.assertEqual(self.press(self.tab('群聊'), 'ev-t3'), 'settings_tab')
-        self.assertEqual((self.title(), self.hub_record()['tab']), ('群聊', 'groups'))
+        # On to 仓库 and back to 管家: one record, each write the next sequence of it (rule 3).
+        self.assertEqual(self.press(self.tab('仓库'), 'ev-t3'), 'settings_tab')
+        self.assertEqual((self.title(), self.hub_record()['tab']), ('仓库', 'repos'))
         drawn = len(self.puts)  # The 代答 click's turn run again late (delivered again): it turned the card already.
         self.hub.turn(self.ctx, self.hub.path(self.ctx, token), {'event_id': 'ev-t1', 'chat_id': 'dm',
                                                                  'message_id': 'om_s1'}, 'proxy')
-        self.assertEqual((len(self.puts), self.hub_record()['tab']), (drawn, 'groups'))
+        self.assertEqual((len(self.puts), self.hub_record()['tab']), (drawn, 'repos'))
         self.assertEqual(self.press(self.tab('配置'), 'ev-t4'), 'settings_tab')
         self.assertEqual(self.title(), '配置')
         self.assertEqual(self.open_part('butler', 'ev-p1'), 'main_panel')  # 配置 opens on 新话题.
@@ -200,13 +195,13 @@ class SettingsHubTests(HubCase):
             self.open()
         token = self.hub.token('dm', 'ev-menu')
         proxy = self.hub.panel('proxy')
-        self.assertEqual(self.press(self.tab('群聊'), 'ev-t1'), 'settings_tab')
+        self.assertEqual(self.press(self.tab('仓库'), 'ev-t1'), 'settings_tab')
         drawn = len(self.puts)
         path = proxy.path(self.ctx, token)
         self.assertEqual(path, self.state / 'settings-cards' / (token + '.json'))
         proxy.redraw(self.ctx, path)  # Its busy redraw.
         proxy.finish(self.ctx, path, proxy_card.FIND, lambda: {'notice': 'found'})  # Its result.
-        self.assertEqual((len(self.puts), self.title()), (drawn, '群聊'))
+        self.assertEqual((len(self.puts), self.title()), (drawn, '仓库'))
         self.assertNotIn('found', json.dumps(self.hub_record(), ensure_ascii=False))
 
     def test_a_card_sent_before_one_record_is_taken_over_on_a_tab_click(self):
@@ -225,15 +220,15 @@ class SettingsHubTests(HubCase):
         self.assertEqual(self.press(compact, 'ev-c1', message='om_old'), 'main_panel')
         self.assertEqual((self.puts[-1][0], self.puts[-1][2]), ('oldcard', 1_762_400_001))
         self.assertFalse((self.state / 'settings-cards').exists())
-        click = {'kind': TAB, 'tab': 'groups', 'from': 'main', 'token': old}
+        click = {'kind': TAB, 'tab': 'doctor', 'from': 'main', 'token': old}
         event = {'event_id': 'ev-x', 'chat_id': 'dm', 'message_id': 'om_old'}
         self.assertEqual(self.hub.click(self.ctx, event, click, False), 'owner_only')  # Refused on the card.
         self.assertIn(OWNER_ONLY, json.dumps(self.card(), ensure_ascii=False))
         self.assertEqual(self.press(click, 'ev-t1', message='om_old'), 'settings_tab')
-        self.assertEqual((self.puts[-1][0], self.puts[-1][2], self.title()), ('oldcard', 1_762_400_003, '群聊'))
+        self.assertEqual((self.puts[-1][0], self.puts[-1][2], self.title()), ('oldcard', 1_762_400_003, '诊断'))
         taken = self.hub_record(old)
         self.assertEqual((taken['tab'], taken['card_id'], taken['sequence'], taken['view']['revision']),
-                         ('groups', 'oldcard', 1_762_400_003, 6))
+                         ('doctor', 'oldcard', 1_762_400_003, 6))
         self.assertEqual(read_json(folder / (old + '.json'))['status'], MOVED)
         self.assertEqual(self.press(compact, 'ev-c2', message='om_old'), 'main_panel_unknown')  # Not on 管家 now.
         self.assertEqual(main.path(self.ctx, old), self.state / 'settings-cards' / (old + '.json'))
@@ -251,7 +246,7 @@ class SettingsHubTests(HubCase):
 
     def test_only_the_owner_turns_tabs(self):
         self.open()
-        click = self.tab('群聊')
+        click = self.tab('仓库')
         self.assertEqual(self.press(click, 'ev-t1', operator=MEMBER), 'not_owner')  # The owner's private chat.
         event = {'event_id': 'ev-t2', 'chat_id': 'dm', 'message_id': 'om_s1'}
         self.assertEqual(self.hub.click(self.ctx, event, click, False), 'owner_only')
@@ -270,13 +265,10 @@ class SettingsHubTests(HubCase):
         compact = self.option(butler_card.COMPACT, '0')
         self.assertEqual(self.press(compact, 'ev-c1'), 'main_panel')
         self.assertEqual((settings.load(self.state).compact_tokens, self.tabs()[0]), (0, ('配置', 'primary_filled')))
-        self.press(self.tab('群聊'), 'ev-t1')
-        turn = next(v for _, v in values(self.card(), PAGE) if v['page'] == 1)
-        self.assertEqual(self.press(turn, 'ev-p1'), 'group_manager')
-        self.assertIn('第 2/2 页', json.dumps(self.card(), ensure_ascii=False))
-        self.assertEqual(self.tabs()[2], ('群聊', 'primary_filled'))
+        self.press(self.tab('仓库'), 'ev-t1')
+        self.assertEqual(self.tabs()[1], ('仓库', 'primary_filled'))
         # An older card on 代答 keeps its row too (代答 added after the tabs).
-        self.press({'kind': TAB, 'tab': 'proxy', 'from': 'groups', 'token': self.hub.token('dm', 'ev-menu')}, 'ev-t2')
+        self.press({'kind': TAB, 'tab': 'proxy', 'from': 'repos', 'token': self.hub.token('dm', 'ev-menu')}, 'ev-t2')
         refresh = values(self.card(), proxy_card.REFRESH)[0][1]
         self.assertEqual(self.press(refresh, 'ev-r1'), 'proxy_panel')
         self.assertEqual((self.title(), self.tabs()), ('代答', row_of('代答')))
@@ -301,10 +293,10 @@ class SettingsHubTests(HubCase):
         self.assertEqual(self.press(on_hub, 'ev-r2', message='om_s2'), 'proxy_expired')
         self.assertIn('已过期', self.title() + json.dumps(self.card()['header'], ensure_ascii=False))
         self.assertEqual(self.tabs(), row_of('代答'))  # Its row keeps 代答 though it is no tab, to turn from.
-        self.assertEqual(self.press(self.tab('群聊'), 'ev-t2', message='om_s2'), 'settings_tab')
-        self.assertEqual((self.title(), self.hub_record()['status']), ('群聊', 'open'))
+        self.assertEqual(self.press(self.tab('仓库'), 'ev-t2', message='om_s2'), 'settings_tab')
+        self.assertEqual((self.title(), self.hub_record()['status']), ('仓库', 'open'))
         # Back on 代答, the card is the newest panel again and acts.
-        self.assertEqual(to_proxy('ev-t3', 'groups'), 'settings_tab')
+        self.assertEqual(to_proxy('ev-t3', 'repos'), 'settings_tab')
         self.assertEqual(self.press({**on_hub, 'revision': 4}, 'ev-r3', message='om_s2'), 'proxy_panel')
 
     @requires_extension()
@@ -326,7 +318,7 @@ class SettingsHubTests(HubCase):
 
     def test_the_butlers_page_folds_and_an_older_cards_tab_still_turns(self):
         """T619 (the owner, 2026-11-21: 模型、新话题、管家 合成一个): the butler's settings are one tab, 配置, folding on a
-        second click, a section open at a time; a card drawn before (its tabs 管家 · 代答 · 群聊, or 新话题 · 管家, or 模型)
+        second click, a section open at a time; a card drawn before (its tabs 管家 · 代答, or 新话题 · 管家, or 模型)
         still turns: each of those lands on 配置, its 代答 still draws the 代答 panel."""
         self.open()
         token = self.hub.token('dm', 'ev-menu')
@@ -348,7 +340,7 @@ class SettingsHubTests(HubCase):
         self.assertEqual(self.press(self.tab('配置'), 'ev-t4'), 'settings_unfold')
         # The older cards' tab rows, values as they were.
         for n, (tab, here) in enumerate((('topic', 'main'), ('models', 'topic'))):
-            self.press(self.tab('群聊'), f'ev-g{n}')
+            self.press(self.tab('仓库'), f'ev-g{n}')
             self.assertEqual(self.press({'kind': TAB, 'tab': tab, 'from': here, 'token': token}, f'ev-o{n}'),
                              'settings_tab')
             self.assertEqual((self.title(), self.hub_record()['tab']), ('配置', 'config'))
@@ -358,12 +350,12 @@ class SettingsHubTests(HubCase):
         self.assertEqual(self.press({'kind': TAB, 'tab': 'main', 'from': 'proxy', 'token': token}, 'ev-t6'),
                          'settings_tab')
         self.assertEqual((self.title(), self.hub_record()['tab']), ('配置', 'config'))
-        self.assertEqual(self.press({'kind': TAB, 'tab': 'main', 'from': 'groups', 'token': token}, 'ev-t7'),
+        self.assertEqual(self.press({'kind': TAB, 'tab': 'main', 'from': 'repos', 'token': token}, 'ev-t7'),
                          'settings_fold')  # The tab shown (管家 is 配置 now): folds, as before.
 
     @requires_extension()
     def test_with_the_tab_row_a_full_card_keeps_within_the_budget(self):
-        tabs = ['config', 'workspace', 'groups']
+        tabs = ['config', 'workspace']
         choices = {f'codex:m{i}': {'harness': 'codex', 'model': f'm{i}', 'title': 'Codex', 'display_name': f'M{i}',
                                    'levels': ['low', 'high', 'xhigh']} for i in range(40)}
         choices.update({f'claude:c{i}': {'harness': 'claude', 'model': f'c{i}', 'title': 'Claude Code',
@@ -389,7 +381,7 @@ class SettingsHubTests(HubCase):
 
 
 class SixTabsTests(HubCase):
-    """工作区 and 脱敏 on the 设置 card (the owner, 2026-11-09: 菜单 用量 · 看板 · 设置; the tabs now 新话题 · 管家 · 工作区 · 脱敏 · 群聊, T546); the page 其他 retired,
+    """工作区 and 脱敏 on the 设置 card (the owner, 2026-11-09: 菜单 用量 · 看板 · 设置; the tabs now 新话题 · 管家 · 工作区 · 脱敏, T546); the page 其他 retired,
     an older card's tab and buttons on it still land; the old menu keys open the card on their tabs."""
 
     def setUp(self):
@@ -407,12 +399,14 @@ class SixTabsTests(HubCase):
 
     @requires_extension()
     def test_the_old_keys_say_where_their_pages_went_and_open_no_card(self):
-        # T898: 仓库, 脱敏 and 群聊 are off the app's menu (core/app_manifest.py STALE_MENU_KEYS); a client's cached copy of one
+        # T898: 仓库 and 脱敏 are off the app's menu (core/app_manifest.py STALE_MENU_KEYS); a client's cached copy of one
         # is answered with one line (app/bot_menu.py), not a card.
-        for event_id, key, name, tab in (('ev-w', 'manage_workspaces', '仓库', '仓库'), ('ev-g', 'manage_groups', '群聊', '群聊')):
+        for event_id, key, name, tab in (('ev-w', 'manage_workspaces', '仓库', '仓库'),):
             self.open(event_id, key)
             text = self.app.messenger.send_text.call_args.args[2]
             self.assertIn(f'「{name}」已移到「设置」卡的「{tab}」页签', text)
+        self.open('ev-g', 'manage_groups')  # 群聊设置 went with its tab (T987): no page to move to.
+        self.assertIn('群聊设置已下线', self.app.messenger.send_text.call_args.args[2])
         self.open('ev-r', 'redaction_dashboard')  # 敏感词脱敏 went with its tab (T947).
         self.assertEqual(self.app.messenger.send_text.call_args.args[2], '敏感词脱敏已下线，菜单里的「脱敏」没有用了。')
         self.assertFalse(self.puts)  # No 设置 card was sent.
@@ -436,7 +430,7 @@ class SixTabsTests(HubCase):
         self.assertEqual([r for r in (self.state).glob('workspace-managers/*')], [])
         # With the web page: the home, the count and the link; no list.
         with mock.patch('covey.core.web_sync.page_url', return_value='https://web.example/'):
-            self.assertEqual(self.press(self.tab('群聊'), 'ev-t2'), 'settings_tab')
+            self.assertEqual(self.press(self.tab('配置'), 'ev-t2'), 'settings_tab')
             self.assertEqual(self.press(self.tab('仓库'), 'ev-t3'), 'settings_tab')
             text = json.dumps(self.card(), ensure_ascii=False)
         self.assertIn('(https://web.example/memory/paths)', text)
@@ -522,16 +516,16 @@ class SixTabsTests(HubCase):
         # get one line under the card, tests/test_redaction_retired.py).
         self.open()
         self.assertNotIn('脱敏', [label for label, _ in self.tabs()])
-        self.press(self.tab('群聊'), 'ev-t1')
+        self.press(self.tab('仓库'), 'ev-t1')
         token = self.hub.token('dm', 'ev-menu')
-        self.assertEqual(self.press({'kind': TAB, 'tab': 'redaction', 'from': 'groups', 'token': token}, 'ev-t2'),
+        self.assertEqual(self.press({'kind': TAB, 'tab': 'redaction', 'from': 'repos', 'token': token}, 'ev-t2'),
                          'settings_tab')
         self.assertEqual((self.title(), self.hub_record()['tab']), ('配置', 'config'))
         path = self.hub.path(self.ctx, token)
         write_json(path, {**read_json(path), 'tab': 'redaction'})  # A record still on it.
-        self.assertEqual(self.press({'kind': TAB, 'tab': 'groups', 'from': 'redaction', 'token': token}, 'ev-t3'),
+        self.assertEqual(self.press({'kind': TAB, 'tab': 'repos', 'from': 'redaction', 'token': token}, 'ev-t3'),
                          'settings_tab')
-        self.assertEqual(self.title(), '群聊')
+        self.assertEqual(self.title(), '仓库')
 
     def test_an_older_card_on_the_retired_other_page_still_acts(self):
         self.open()
@@ -559,4 +553,4 @@ class SixTabsTests(HubCase):
         self.assertIn('**alpha**', json.dumps(self.card(), ensure_ascii=False))
         write_json(path, {**read_json(path), 'tab': 'workspace'})  # An older card shown on 工作区 turns the same way.
         self.assertEqual(self.press({'kind': TAB, 'tab': 'groups', 'from': 'workspace', 'token': token}, 'ev-t8'), 'settings_tab')
-        self.assertEqual(self.title(), '群聊')
+        self.assertEqual((self.title(), self.hub_record()['tab']), ('配置', 'config'))  # 群聊 is retired too (T987): it lands on 配置.

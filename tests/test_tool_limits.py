@@ -23,7 +23,6 @@ from covey.backends.claude import argv as claude_argv
 from covey.backends.claude import tool_guard, upstream
 from covey.backends.claude.bridge import ClaudeBackend
 from covey.backends.codex import appserver
-from covey.cards.group_manager import ask_card, ask_text, group_manager_card
 from covey.core.harness import (CONSULT, PROXY, READ, TOOL_LIMIT, TOOL_NOTES, HarnessCapabilities,
                                 JobCancelled, backend_capabilities)
 from covey.core.groups import save_group
@@ -50,19 +49,20 @@ class AccessReadOnlyTests(unittest.TestCase):
         os.environ.pop('LARK_BRIDGE_GROUP_MEMBERS', None)
 
     def test_a_members_turn_is_read_only_where_the_owner_set_the_group_so(self):
+        def mode(chat, value):
+            save_group(self.state, chat, lambda r: {**r, 'member_mode': value})
         save_group(self.state, 'oc_g', active)
         self.assertEqual(self.access.member_mode('oc_g'), 'full')  # Unset: as before.
         self.assertFalse(self.access.read_only('oc_g', MEMBER))
-        record = self.access.set_member_mode('oc_g', 'read')
-        self.assertEqual((record['member_mode'], record['member_mode_by']), ('read', OWNER))
-        self.assertIn('group chat=oc_g member_mode=read', self.logs[-1])
+        mode('oc_g', 'read')  # An older version's card set it (T987: the setting is gone, a record keeps it).
+        self.assertEqual(self.access.member_mode('oc_g'), 'read')
         self.assertTrue(self.access.read_only('oc_g', MEMBER))
         self.assertFalse(self.access.read_only('oc_g', OWNER))  # His own message.
         self.assertTrue(self.access.read_only('oc_g', ''))  # Kept no sender in an active group: a member's.
         save_group(self.state, 'oc_g', lambda r: {**r, 'active': False})
         self.assertFalse(self.access.read_only('oc_g', ''))  # Only the owner is served there: his.
         self.assertTrue(self.access.read_only('oc_g', MEMBER))  # Queued while it was open: still a member's.
-        self.access.set_member_mode('oc_g', 'full')
+        mode('oc_g', 'full')
         self.assertFalse(self.access.read_only('oc_g', MEMBER))
 
     def test_never_in_a_direct_chat_a_personal_group_or_a_chat_without_a_record(self):
@@ -77,10 +77,13 @@ class AccessReadOnlyTests(unittest.TestCase):
     def test_the_deployments_default_holds_for_groups_never_chosen_for(self):
         save_group(self.state, 'oc_g', active)
         save_group(self.state, 'oc_h', active)
+
+        def mode(chat, value):
+            save_group(self.state, chat, lambda r: {**r, 'member_mode': value})
         os.environ[MEMBERS_ENV] = 'read'
         self.assertEqual(self.access.member_mode('oc_g'), 'read')
         self.assertTrue(self.access.read_only('oc_g', MEMBER))
-        self.access.set_member_mode('oc_h', 'full')  # Chosen on the card: the card wins.
+        mode('oc_h', 'full')  # Chosen on a card of an older version: the record wins.
         self.assertFalse(self.access.read_only('oc_h', MEMBER))
         os.environ[MEMBERS_ENV] = 'yes'
         self.assertEqual(self.access.member_mode('oc_g'), 'full')
@@ -337,49 +340,6 @@ class SenderCarriedTests(UnifiedCase):
             RunnerLink(self.root).enqueue('codex', target, 'answer', 'oc_g', 'answer-y', None)
         self.assertEqual(posted[0]['sender_id'], MEMBER)
         self.assertNotIn('sender_id', posted[1])  # None known: none sent, as before.
-
-
-class GroupCardTests(unittest.TestCase):
-    """The 群聊 card's 设为只读 / 取消只读 and the confirmation card's words."""
-
-    def buttons(self, card):
-        found = []
-
-        def walk(value):
-            if isinstance(value, dict):
-                if value.get('tag') == 'button':
-                    found.append((value['text']['content'], value['behaviors'][0]['value']))
-                for child in value.values():
-                    walk(child)
-            elif isinstance(value, list):
-                for child in value:
-                    walk(child)
-        walk(card)
-        return found
-
-    def test_an_active_rows_button_names_the_mode_it_sets_and_its_tag_the_mode_it_has(self):
-        groups = [{'chat_id': 'oc_a1', 'active': True, 'external': False},
-                  {'chat_id': 'oc_a2', 'active': True, 'external': False, 'member_mode': 'read'},
-                  {'chat_id': 'oc_a3', 'active': False, 'external': False}]
-        card = group_manager_card('t' * 24, {'revision': 1, 'page': 0}, groups, {})
-        labels = [(label, value.get('chat'), value.get('mode')) for label, value in self.buttons(card)]
-        self.assertIn(('设为只读', 'oc_a1', 'read'), labels)
-        self.assertIn(('取消只读', 'oc_a2', 'full'), labels)
-        self.assertNotIn('oc_a3', [chat for label, chat, mode in labels if mode])  # Not active: nothing to set.
-        text = json.dumps(card, ensure_ascii=False)
-        self.assertEqual(text.count('群成员只读</text_tag>'), 1)
-        # The deployment's default read: a group never chosen for is read-only on the card too.
-        card = group_manager_card('t' * 24, {'revision': 1, 'page': 0}, groups[:1], {}, members='read')
-        self.assertEqual([label for label, _ in self.buttons(card)][0], '取消只读')
-
-    def test_the_confirmation_card_says_what_members_could_do(self):
-        full = json.dumps(ask_card({'chat': 'oc_g', 'name': '项目群'}), ensure_ascii=False)
-        self.assertIn('用你的全部权限和凭据', full)
-        self.assertIn('设为只读', full)
-        read = json.dumps(ask_card({'chat': 'oc_g', 'name': '项目群', 'members': 'read'}), ensure_ascii=False)
-        self.assertNotIn('用你的全部权限和凭据', read)
-        self.assertIn('只能读文件和搜索', read)
-        self.assertIn('读得到你机器上的文件', ask_text({'chat': 'oc_g', 'members': 'read'}))
 
 
 if __name__ == '__main__':

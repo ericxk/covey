@@ -102,8 +102,8 @@ class DoctorTabTests(HubCase):
         self.assertEqual(self.reads, 1)
         self.assertEqual(self.press(self.tab("诊断"), "ev-t3"), "settings_unfold")
         self.assertEqual(self.reads, 2)  # Unfolded: read anew.
-        self.assertEqual(self.press(self.tab("群聊"), "ev-t4"), "settings_tab")
-        self.assertEqual(self.title(), "群聊")
+        self.assertEqual(self.press(self.tab("仓库"), "ev-t4"), "settings_tab")
+        self.assertEqual(self.title(), "仓库")
 
     def test_only_the_owner_and_a_report_that_fails_is_said(self):
         self.open()
