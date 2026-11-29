@@ -223,7 +223,7 @@ class ReceiptCardTest(unittest.TestCase):
                   "topic_id": "t", "token": "a" * 64}
         card = text_of(receipt_card(record))
         self.assertIn("**已补充到这一轮** · 后端已接收 · 当前一步结束后读到", card)
-        self.assertIn("一个子任务）结束后才读到它", card)
+        self.assertIn("（命令或子任务）结束后读取", card)
         read = text_of(receipt_card({**record, "status": "read", "read_at": 3.0}))
         self.assertIn("· 模型已读取", read)
         self.assertNotIn("当前一步结束后读到", read)

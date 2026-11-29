@@ -421,7 +421,7 @@ class SixTabsTests(HubCase):
         self.assertEqual(self.press(self.tab('仓库'), 'ev-t1'), 'settings_tab')
         text = json.dumps(self.card(), ensure_ascii=False)
         # Without the web page: the home, the count, each repository with its state and 用途 (the old list read as a map).
-        for part in ('主目录', str(self.ctx.default_workdir.name), '2 个', '**alpha**', '**beta**', '甲', '可写', '没开网页'):
+        for part in ('主目录', str(self.ctx.default_workdir.name), '2 个', '**alpha**', '**beta**', '甲', '可写', '未开启网页工作台'):
             self.assertIn(part, text)
         for part in ('＋ 添加工作区…', '改用途', '保存用途', '记住的工作区', '设为默认', '"note_0"', '完成管理'):
             self.assertNotIn(part, text)
