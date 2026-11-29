@@ -28,7 +28,9 @@ import { oneLine, type Mark } from './jumpMarks';
 import { SentImages, withoutImageLine } from './TurnImages';
 import { localImage } from './attachments';
 import * as F from './scrollFollow';
+import * as U from './unread';
 import './images.css';
+import './unread.css';
 import { buildRoom, members as roomMembers, onlyLead, quoteText, roomQuestion, speaker, type Member, type RoomTurn } from './room';
 import { AskBand, ProjectEvent, QuestionRow, RelayTurn, RoleAvatar, RouteChip, RouteTop, RouteWho, SelectionQuote, toQuestion } from './RoomBits';
 import { dropMention, participants, plainMentions, type MentionAttrs } from './mention';
@@ -42,6 +44,24 @@ import {
 
 /** 没有协作时用同一个空数组（免得每次重算对话的分组） */
 const NO_COLLABS: CollabView[] = [];
+
+/** 标签页现在看得见吗（大厅的已读位置只在看着的时候往前推，T992） */
+function usePageVisible(): boolean {
+  const [v, setV] = useState<boolean>(() => typeof document === 'undefined' || document.visibilityState !== 'hidden');
+  useEffect(() => {
+    const on = (): void => setV(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', on);
+    return () => document.removeEventListener('visibilitychange', on);
+  }, []);
+  return v;
+}
+
+/** 大厅的未读分界线：画在第一条未读前面，留到你离开这一页（cv/unread.ts） */
+const UnreadLine: React.FC = () => (
+  <div className="unread-line" data-unread-line="1" role="separator" aria-label="以下是没读过的">
+    <span>以下未读</span>
+  </div>
+);
 
 /** 输入框上沿的运行胶囊（T753，学 Granola、Persona）：话题在跑时写它此刻在干什么（progressNote：在等一条命令跑完 · 已 59 分钟），
  *  没有细节时写阶段或“在做”；可能卡住时换成可能卡住的点。自己每秒刷新，不带着整段对话重画 */
@@ -70,6 +90,9 @@ const ContextMeter: React.FC<{ used: number; limit: number }> = ({ used, limit }
     </span>
   );
 };
+
+/** 跳到分界线时，它离滚动区上沿留多少（像素） */
+const UNREAD_TOP = 48;
 
 /** 认回显时容的钟差：Covey 记下你那一行的时刻和本页发出的时刻不是一台机器的钟 */
 const ECHO_SKEW_MS = 120_000;
@@ -177,6 +200,15 @@ export const Conversation: React.FC<{
   const fs = useRef<F.Follow>(F.start(true));
   const [latest, setLatest] = useState<boolean>(false);
   const restored = useRef<boolean>(false);
+  const userAt = useRef<number>(0);
+  // 大厅的未读位置（T992，cv/unread.ts）：只在大厅（不是专项页里的负责人对话）。read 是推到哪儿了，anchor 是分界线认的位置（回到这一页、切回标签页时取 read，之后留着不动）
+  const hall: boolean = !!room && !room.lead && butler;
+  const [read, setRead] = useState<U.ReadMark | null>(() => (hall ? U.loadMark() : null));
+  const [anchor, setAnchor] = useState<U.ReadMark | null>(read);
+  const [lineBelow, setLineBelow] = useState<boolean>(false);
+  const readRef = useRef<U.ReadMark | null>(read);
+  readRef.current = read;
+  const visible: boolean = usePageVisible();
   const [hl, setHl] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const send = useSendOutbox();
@@ -238,6 +270,7 @@ export const Conversation: React.FC<{
     } else {
       el.scrollTop = el.scrollHeight;
       fs.current = F.start(true, el.scrollTop);
+      landOnUnread(el);
     }
     // 打开时的定位是程序的：它的滚动事件不算你滚的（还在 0 就不会有滚动事件）
     if (el.scrollTop > 0) fs.current = { ...fs.current, ownTop: el.scrollTop, lastTop: el.scrollTop };
@@ -256,13 +289,88 @@ export const Conversation: React.FC<{
   const metrics = (el: HTMLElement): F.Metrics => ({ top: el.scrollTop, height: el.scrollHeight, client: el.clientHeight });
   const syncLatest = (): void => {
     const el: HTMLDivElement | null = box.current;
-    if (el) setLatest(F.showLatest(fs.current, metrics(el)));
+    if (!el) return;
+    setLatest(F.showLatest(fs.current, metrics(el)));
+    if (hall) {
+      // 分界线（第一条未读）还在可视区下面：浮动按钮写“↓ N 条未读”，点了滚过去
+      const ln: Element | null = el.querySelector('[data-unread-line]');
+      setLineBelow(!!ln && ln.getBoundingClientRect().top > el.getBoundingClientRect().bottom - 8);
+    }
+  };
+  /** 分界线在滚动区里的位置（scrollTop 的坐标）；没有线是 null */
+  const linePos = (el: HTMLElement): number | null => {
+    const ln: Element | null = el.querySelector('[data-unread-line]');
+    return ln ? ln.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop : null;
+  };
+  /** 打开大厅时未读攒得比一屏还多：停在分界线上（不贴底、不算读过），不然落在最后一屏，前面的没读就被当成读完了 */
+  const landOnUnread = (el: HTMLElement): boolean => {
+    if (!hall) return false;
+    const at: number | null = linePos(el);
+    if (at === null || el.scrollHeight - at <= el.clientHeight) return false;
+    el.scrollTop = Math.max(0, at - UNREAD_TOP);
+    fs.current = { ...F.start(false, el.scrollTop), ownTop: el.scrollTop };
+    return true;
   };
   useLayoutEffect(() => {
     pull();
     syncLatest();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signal]);
+
+  // -- 大厅的未读位置（cv/unread.ts） ----------------------------------------------------------------------
+  const unread: U.Unread = useMemo(() => (hall ? U.unreadOf(roomTurns, read) : { first: -1, n: 0 }), [hall, roomTurns, read]);
+  const commitRead = (m: U.ReadMark | null): void => {
+    const next: U.ReadMark | null = U.advance(readRef.current, m);
+    if (!next || U.sameMark(next, readRef.current)) return;
+    readRef.current = next;
+    setRead(next);
+    U.saveMark(next);
+  };
+  // 在看着、滚在底部：读到最新（第一次来：直接记到最新，没有分界线）。停在分界线上、你往上翻着看历史时不推，新来的也不打扰
+  useEffect(() => {
+    const el: HTMLDivElement | null = box.current;
+    if (!hall || !rq.data || !el || !restored.current || !visible) return;
+    const last: U.ReadMark | null = U.latestMark(roomTurns);
+    if (last && (!readRef.current || !F.showLatest(fs.current, metrics(el)))) commitRead(last);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hall, rq.data, roomTurns, latest, visible]);
+  // 离开一阵（切走标签页）再回来：这期间来的第一条未读前画分界线。回来后几秒内数据才取到，所以回来后 15 秒内认
+  const wasHidden = useRef<boolean>(false);
+  const hiddenMark = useRef<U.ReadMark | null>(null);
+  const back = useRef<{ mark: U.ReadMark | null; at: number } | null>(null);
+  useEffect(() => {
+    if (!hall) return;
+    if (!visible) {
+      wasHidden.current = true;
+      hiddenMark.current = readRef.current;
+    } else if (wasHidden.current) {
+      wasHidden.current = false;
+      back.current = { mark: hiddenMark.current, at: Date.now() };
+    }
+  }, [hall, visible]);
+  useEffect(() => {
+    const b = back.current;
+    if (!hall || !b || Date.now() - b.at > 15000 || !visible) return;
+    if (U.unreadOf(roomTurns, b.mark).n > 0) {
+      back.current = null;
+      setAnchor(b.mark);
+    }
+  }, [hall, roomTurns, visible]);
+  // 你滚在上面看历史、新来了没读的：分界线挪到它们前面（已读位置没动）
+  useEffect(() => {
+    if (hall && latest && unread.n > 0) setAnchor((cur: U.ReadMark | null) => (U.sameMark(cur, read) ? cur : read));
+  }, [hall, latest, unread.n, read]);
+  const lineKey: string | null = hall ? (roomTurns[U.lineBefore(roomTurns, anchor)]?.key ?? null) : null;
+  const stage: U.Stage = hall ? U.stageOf(latest, unread.n, lineBelow) : latest ? 'latest' : 'none';
+  // 打开时（或刚取回新数据时）攒下的未读比一屏多：数据一到、你还没动，就停到分界线上
+  const landed = useRef<boolean>(false);
+  useLayoutEffect(() => {
+    const el: HTMLDivElement | null = box.current;
+    if (!hall || landed.current || !rq.isFetchedAfterMount || !restored.current || !el) return;
+    landed.current = true;
+    if (userAt.current === 0 && fs.current.follow && landOnUnread(el)) syncLatest();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hall, rq.isFetchedAfterMount, loaded]);
   // 滚动区或内容的高度变了（图片载入、总览收起展开、展开一轮）：跟随时贴底；刚点过里面的东西就不拉，不在底部附近就停止跟随
   const clickAt = useRef<number>(0);
   useEffect(() => {
@@ -314,7 +422,6 @@ export const Conversation: React.FC<{
   }, [wantSeq, loaded, turns, location.key, jump]);
 
   // 你的滚动：最近 800ms 里有滚轮、触摸、按键或按下（滚动条），才算你滚的；程序自己的滚动由 ownTop 认出来
-  const userAt = useRef<number>(0);
   const touchY = useRef<number | null>(null);
   const apply = (st: F.Step): void => {
     fs.current = st.s;
@@ -363,6 +470,15 @@ export const Conversation: React.FC<{
     apply(F.scrolled(fs.current, metrics(el), Date.now() - userAt.current < 800));
     const bottom: boolean = F.distance(metrics(el)) < F.NEAR_BOTTOM;
     setScroll(topicKey, { top: el.scrollTop, bottom });
+  };
+  const toUnread = (): void => {
+    const el: HTMLDivElement | null = box.current;
+    const at: number | null = el ? linePos(el) : null;
+    if (!el || at === null) return toLatest();
+    // 滚到第一条未读，不标已读（再点“回到最新”才读到最新）
+    fs.current = F.unfollow(fs.current);
+    const reduce: boolean = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.scrollTo({ top: Math.max(0, at - UNREAD_TOP), behavior: reduce ? 'auto' : 'smooth' });
   };
   const toLatest = (): void => {
     const el: HTMLDivElement | null = box.current;
@@ -713,6 +829,8 @@ export const Conversation: React.FC<{
           {foldBelow > 0 ? <div className="daysep">更早的 {Math.max(0, foldBelow)} 轮</div> : null}
           {groups.map((g: Group, gi: number) => {
             const rt = g.agent as RoomTurn | null;
+            // 大厅：第一条未读前的分界线
+            const line: React.ReactNode = lineKey && g.agent?.key === lineKey ? <UnreadLine /> : null;
             if (rt?.synth === 'collab') {
               return <CollabBlock key={rt.key} c={collabMap.get(rt.ref ?? '')} seq={rt.seq} snap={snap} butler={butlerKey} focus={focusCollab === rt.ref} onQuote={putQuote} />;
             }
@@ -726,7 +844,12 @@ export const Conversation: React.FC<{
             if (room && rt?.synth === 'question') {
               // 负责人自己的题就在这页底下（T952）：去答滚过去
               const here: boolean = !!asking && rt.topic_key === room.lead?.key;
-              return <QuestionRow key={rt.key} t={rt} topic={turnTopic(rt.topic_key)} butler={rt.topic_key === butlerKey} onAnswer={here ? toQuestion : undefined} />;
+              return (
+                <React.Fragment key={rt.key}>
+                  {line}
+                  <QuestionRow t={rt} topic={turnTopic(rt.topic_key)} butler={rt.topic_key === butlerKey} onAnswer={here ? toQuestion : undefined} />
+                </React.Fragment>
+              );
             }
             if (g.agent && g.agent.role === 'event') {
               return (
@@ -782,12 +905,16 @@ export const Conversation: React.FC<{
                     topicKey={topicKey}
                   />
                 ) : room && rt && g.agent && speaker(rt, snap, butlerKey).kind === 'topic' ? (
-                  <RelayTurn t={rt} topic={turnTopic(rt.topic_key)} hl={hl === rt.seq} onQuote={() => quoteOf(rt)} />
+                  <>
+                    {line}
+                    <RelayTurn t={rt} topic={turnTopic(rt.topic_key)} hl={hl === rt.seq} onQuote={() => quoteOf(rt)} />
+                  </>
                 ) : room ? (
                   <>
                     {g.owner.map((o: TurnView) => (
                       <OwnerBubble key={o.key} o={o} answers={g.agent?.answers} hl={hl === o.seq} route={(o as RoomTurn).route ? <RouteWho t={o as RoomTurn} snap={snap} butler={butlerKey} /> : undefined} />
                     ))}
+                    {line}
                     {g.agent && rt ? (
                       <AgentTurn
                         turn={g.agent}
@@ -841,7 +968,11 @@ export const Conversation: React.FC<{
         <JumpRail marks={marks} feed={box} onJump={(seq: number) => setJump((j) => ({ seq, id: (j?.id ?? 0) + 1, at: location.key }))} />
       ) : null}
       {sel ? <SelectionQuote at={{ x: sel.x, y: sel.y }} onClick={() => quoteOf(sel.turn, sel.text)} /> : null}
-      {latest ? (
+      {stage === 'unread' ? (
+        <button type="button" className="btn sm to-latest to-unread" onClick={toUnread} data-testid="to-unread">
+          <ArrowDown /> {U.unreadWords(unread.n)}
+        </button>
+      ) : stage === 'latest' ? (
         <button type="button" className="btn sm to-latest" onClick={toLatest} data-testid="to-latest">
           <ArrowDown /> 回到最新
         </button>

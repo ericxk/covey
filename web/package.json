@@ -38,6 +38,8 @@
     "test:report": "node --test scripts/report-view.test.mjs",
     "test:tags": "node --test scripts/short-tags.test.mjs",
     "test:scroll": "node --test scripts/scroll-follow.test.mjs",
+    "test:unread": "node --import ./scripts/alias.mjs --test scripts/unread.test.mjs",
+    "test:snapcache": "node --import ./scripts/alias.mjs --test scripts/snap-cache.test.mjs",
     "test:composer": "node --test scripts/composer-text.test.mjs",
     "test:switch": "node --test scripts/switch-config.test.mjs",
     "test:rich": "node --test scripts/rich-text.test.mjs",

@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
 import { prefetchTurns, useSettings, useSnapshot, useTidy, useWarmup, useMemoryMode, useQuota, useSchedules, useUpgrade } from '@client/src/hooks/use-workbench';
 import { ageMs, errorText } from '@client/src/lib/workbench-format';
 import { byNumberDesc, byRecent, isRunning, isWaiting, pref, setPref, steadyAt, toneOf, toneWord, topicNumberOf, type ToneKey } from './lib';
@@ -691,6 +692,7 @@ const Shell: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const ui = useUi();
   const { isLoading, isError, error, refetch, data } = useSnapshot();
+  useSnapshotCache();
   const loc = useLocation();
   // 只看打开网页时的首屏：之后在页面间切换不再重排一轮预热（T870 Wave 3.5 复核）
   const [warmDelay] = useState<number>(() => warmupDelay(loc.pathname));

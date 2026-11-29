@@ -16,6 +16,7 @@ import type {
 import { fetchMe, fetchReport, fetchRoom, fetchSearch, fetchSettings, fetchStats, fetchTidy, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSchedules, fetchSnapshot, fetchTurns, fetchUsage, postOutbox } from '@client/src/api/workbench';
 import { mergeCollabs } from '@client/src/cv/collab';
 import { needsWarm, warmList, warmSig, WARM_STALE_MS } from '@client/src/cv/warmup';
+import { bootEntry } from '@client/src/cv/snapCache';
 import { calibFailed, calibGotFull, calibHidden, calibOnline, calibStart, calibVisible, isSnapshot, mergeSnapshot, planSnapshot, type Calib } from '@client/src/cv/snapshotMerge';
 
 /**
@@ -36,7 +37,7 @@ export const turnsKey = (key: string): readonly unknown[] => ['turns', key];
 
 /** 当前登录的人（头像用）；取不到就是 null，页面画中性图标 */
 export const useMe = () =>
-  useQuery<{ name: string | null }>({ queryKey: ['me'], queryFn: fetchMe, staleTime: Infinity, gcTime: Infinity, retry: 1 });
+  useQuery<{ name: string | null; id?: string }>({ queryKey: ['me'], queryFn: fetchMe, staleTime: Infinity, gcTime: Infinity, retry: 1 });
 
 /** 快照校准的状态（上一次整份的时刻、待校准的理由、切到后台的时刻，cv/snapshotMerge.ts）和上一份响应的游标。游标不放进缓存的数据里：
  * 它每次都变，放进去的话快照没变也会让所有用它的页面每秒重画一遍（数据一样时 react-query 沿用旧对象，页面不动） */
@@ -124,6 +125,9 @@ export const useSnapshot = () => {
     refetchInterval: POLL_MS,
     staleTime: 500,
     gcTime: KEEP_MS,
+    // 首屏本地快照（T992，cv/snapCache.ts）：冷启动先用上一次存下的画出来；更新时刻是存下的那一刻，已经过了 staleTime，所以马上照常取整份
+    initialData: (): SnapshotResponse | undefined => bootEntry()?.snapshot,
+    initialDataUpdatedAt: (): number | undefined => bootEntry()?.at,
   });
 };
 
@@ -198,6 +202,9 @@ export function useRoomTurns(enabled = true) {
     refetchInterval: SLOW_POLL_MS,
     staleTime: 1000,
     gcTime: KEEP_MS,
+    // 同上：大厅最近的一段（游标没存，所以第一次取整份，和快照里的轮次按 key 合并）
+    initialData: (): RoomResponse | undefined => bootEntry()?.room ?? undefined,
+    initialDataUpdatedAt: (): number | undefined => bootEntry()?.roomAt || undefined,
   });
 }
 

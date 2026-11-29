@@ -22,9 +22,9 @@ import type {
   UploadStartResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryKeyResponse, SchedulesResponse,
 } from '@shared/api.interface';
 
-export async function fetchMe(): Promise<{ name: string | null }> {
+export async function fetchMe(): Promise<{ name: string | null; id?: string }> {
   const res = await axiosForBackend({ url: '/api/me', method: 'GET' });
-  return res.data as { name: string | null };
+  return res.data as { name: string | null; id?: string };
 }
 
 /** since：上一份响应的 cursor（v38），只取这之后变过的话题；null 是整份。旧服务端不认 since，回的就是整份 */

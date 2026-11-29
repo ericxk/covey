@@ -5,6 +5,7 @@
 import React, { useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { axiosForBackend, UNAUTHORIZED_EVENT } from './getAxiosForBackend';
+import { clearStored, dropBoot, hasBoot } from '@client/src/cv/snapCache';
 import LoginPage from './LoginPage';
 import './selfhost.css';
 
@@ -15,14 +16,27 @@ const queryClient = new QueryClient({
 type Gate = 'checking' | 'in' | 'out' | 'error';
 
 const Gated: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [gate, setGate] = useState<Gate>('checking');
+  // 本地有上一次的快照（cv/snapCache.ts）就先当已登录画出来，不等 /api/me 一来一回；/api/me 或后面任何接口回 401 再换成登录页并清掉快照
+  const [gate, setGate] = useState<Gate>(() => (hasBoot() ? 'in' : 'checking'));
   useEffect(() => {
     let live = true;
+    const out = (): void => {
+      dropBoot();
+      clearStored();
+    };
     axiosForBackend
       .get('/api/me')
       .then(() => live && setGate('in'))
-      .catch((e: unknown) => live && setGate((e as { response?: { status?: number } })?.response?.status === 401 ? 'out' : 'error'));
-    const onOut = (): void => setGate('out');
+      .catch((e: unknown) => {
+        const unauthorized: boolean = (e as { response?: { status?: number } })?.response?.status === 401;
+        if (unauthorized) out();
+        // 连不上但本地有快照：留在快照上，页面里各处的取数自己会报错重试
+        if (live && (unauthorized || !hasBoot())) setGate(unauthorized ? 'out' : 'error');
+      });
+    const onOut = (): void => {
+      out();
+      setGate('out');
+    };
     window.addEventListener(UNAUTHORIZED_EVENT, onOut);
     return () => {
       live = false;

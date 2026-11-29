@@ -63,12 +63,14 @@ export class WorkbenchController {
     private readonly uploads: WorkbenchUploadsService,
   ) {}
 
-  /** 当前登录的人：页面左下角头像用。没有名字就是 null，页面画中性图标 */
+  /** 当前登录的人：页面左下角头像用。没有名字就是 null，页面画中性图标。
+   *  id（T992）：登录身份的编号，页面只拿它算哈希、给首屏本地快照的键分身份（cv/snapCache.ts）；旧服务端没有，页面就只认名字 */
   @Get('me')
-  me(@Req() req: Request): { name: string | null } {
+  me(@Req() req: Request): { name: string | null; id?: string } {
     mustBeOwner(req);
     const name: string = String(req.userContext?.userName ?? '').trim();
-    return { name: name || null };
+    const id: string = String(req.userContext?.userId ?? '').trim();
+    return { name: name || null, ...(id ? { id } : {}) };
   }
 
   /** v7：设置页的快照；Covey 还没推过就是 null */

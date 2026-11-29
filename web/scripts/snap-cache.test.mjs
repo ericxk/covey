@@ -1,0 +1,199 @@
+// 首屏本地快照的单测（T992，cv/snapCache.ts）。跑：npm run test:snapcache
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as S from '../client/src/cv/snapCache.ts';
+
+const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
+const bytes = (s) => new TextEncoder().encode(s).length;
+
+/** 一个 localStorage：quota 是字节上限（超了 setItem 抛 QuotaExceededError） */
+function fakeStore(quota = Infinity) {
+  const m = new Map();
+  const used = () => [...m].reduce((n, [k, v]) => n + k.length + bytes(v), 0);
+  return {
+    m,
+    get length() { return m.size; },
+    key: (i) => [...m.keys()][i] ?? null,
+    getItem: (k) => m.get(k) ?? null,
+    removeItem: (k) => void m.delete(k),
+    setItem(k, v) {
+      const prev = m.get(k);
+      m.set(k, String(v));
+      if (used() > quota) {
+        if (prev === undefined) m.delete(k); else m.set(k, prev);
+        const e = new Error('quota');
+        e.name = 'QuotaExceededError';
+        throw e;
+      }
+    },
+  };
+}
+
+const topic = (i, state = '做完', extra = {}) => ({
+  key: `t${i}`, number: i, title: `话题 ${i}`, kind: 'topic', project_key: 'p1', state, unseen: false, updated_at: 1000 - i,
+  harness: 'claude', model: 'opus', latest: '这一轮的结论'.repeat(20), latest_role: 'agent', ...extra,
+});
+const snapshot = (n = 400) => ({
+  synced_at: null, butler_key: 'b', cursor: '2026-11-29T00:00:00Z', partial: true, keys: ['t1'],
+  projects: Array.from({ length: 50 }, (_, i) => ({ key: `p${i}`, title: `专项${i}`, status: '在做', memory: [], library: [] })),
+  topics: [
+    { ...topic(0, '空闲', { key: 'b', kind: 'butler' }) },
+    ...Array.from({ length: n }, (_, i) => topic(i + 1, i === 300 ? '等你' : i === 350 ? '在做' : '做完', i === 380 ? { unseen: true } : {})),
+  ],
+  questions: [{ key: 'q1', token: 'q1', topic_key: 't301', state: 'open', questions: [] }],
+});
+const turn = (i, role = 'agent') => ({ key: `b:${i}`, seq: i, role, status: 'done', body: `第 ${i} 轮`.repeat(30), started_at: 1000 + i, ended_at: 1000 + i, topic_key: 'b' });
+const room = (n = 200) => ({ butler_key: 'b', cursor: 'c1', turns: Array.from({ length: n }, (_, i) => turn(i + 1)), outbox: Array.from({ length: 30 }, (_, i) => ({ op_id: `o${i}` })), collabs: [{ key: 'c1' }] });
+
+const SITE = 'https://example.test/app/app_x';
+const WHO = S.whoOf({ id: 'u1', name: null });
+const NOW = 1_800_000_000_000;
+
+test('键 = 站点 + 身份的哈希：不出现身份原文，换身份、换站点键不同', () => {
+  const k1 = S.keyOf(SITE, WHO);
+  assert.ok(k1.startsWith('covey.snap.'));
+  assert.doesNotMatch(k1, /u1/u);
+  assert.notEqual(k1, S.keyOf(SITE, S.whoOf({ id: 'u2', name: null })));
+  assert.notEqual(k1, S.keyOf('https://other.test', WHO));
+  assert.equal(S.siteOf({ origin: 'https://a.test', pathname: '/app/app_x/butler' }), 'https://a.test/app/app_x');
+  assert.equal(S.siteOf({ origin: 'http://127.0.0.1:1', pathname: '/butler' }), 'http://127.0.0.1:1');
+});
+
+test('存下的不超过 200 KB，条数有上限，去掉游标和增量记号；要你处理的话题、管家一定在', () => {
+  const store = fakeStore();
+  assert.ok(S.save(store, SITE, WHO, snapshot(), room(), NOW, NOW));
+  const raw = store.getItem(S.keyOf(SITE, WHO));
+  assert.ok(bytes(raw) <= S.SNAP_MAX_BYTES, `大小 ${bytes(raw)}`);
+  const e = JSON.parse(raw);
+  assert.equal(e.v, S.SNAP_VERSION);
+  assert.ok(e.snapshot.topics.length <= 150);
+  assert.ok(e.snapshot.projects.length <= 40);
+  assert.equal(e.snapshot.cursor, undefined);
+  assert.equal(e.snapshot.partial, undefined);
+  assert.equal(e.snapshot.keys, undefined);
+  assert.equal(e.room.cursor, undefined);
+  assert.ok(e.room.turns.length <= 60 && e.room.turns.length > 0);
+  assert.equal(e.room.turns.at(-1).seq, 200, '留下的是最近的几轮');
+  const keys = e.snapshot.topics.map((t) => t.key);
+  for (const k of ['b', 't301', 't351', 't381']) assert.ok(keys.includes(k), `${k} 该留`);
+  // 顺序不变：最近动过的在前
+  const nums = e.snapshot.topics.filter((t) => t.kind === 'topic').map((t) => t.number);
+  assert.deepEqual(nums, [...nums].sort((a, b) => a - b));
+});
+
+test('装不下就按档位往下缩；缩到底也装不下就不存', () => {
+  const big = snapshot(400);
+  big.topics.forEach((t) => { t.latest = '很长的内容'.repeat(400); });
+  const b = S.fit(SITE, WHO, big, null, NOW, 0);
+  assert.ok(b && b.stage > 0, `缩到了第 ${b?.stage} 档`);
+  assert.ok(bytes(b.json) <= S.SNAP_MAX_BYTES);
+  assert.equal(S.fit(SITE, WHO, big, null, NOW, 0, 0, 100), null);
+  const store = fakeStore();
+  assert.equal(S.save(store, SITE, WHO, big, null, NOW, 0), true);
+  assert.equal(S.save(fakeStore(), SITE, WHO, big, null, NOW, 0, ), true);
+});
+
+test('配额满：缩小再试；最小的一档也写不进就清掉旧的、返回 false', () => {
+  const full = snapshot();
+  const roomed = room();
+  const first = S.fit(SITE, WHO, full, roomed, NOW, NOW);
+  const store = fakeStore(bytes(first.json) - 1000); // 比第一档小一点：第一档写不进
+  assert.ok(S.save(store, SITE, WHO, full, roomed, NOW, NOW));
+  const e = JSON.parse(store.getItem(S.keyOf(SITE, WHO)));
+  assert.ok(e.snapshot.topics.length < 150, `缩了：${e.snapshot.topics.length}`);
+  const tiny = fakeStore(50);
+  tiny.setItem('covey.snap.old', 'x');
+  assert.equal(S.save(tiny, SITE, WHO, full, roomed, NOW, NOW), false);
+  assert.equal(tiny.getItem(S.keyOf(SITE, WHO)), null);
+});
+
+test('读：对得上才给；30 天过期、版本、站点、身份不对、坏数据都丢并删掉', () => {
+  const store = fakeStore();
+  S.save(store, SITE, WHO, snapshot(), room(), NOW, NOW);
+  assert.ok(S.load(store, SITE, WHO, NOW + 1000));
+  assert.ok(S.load(store, SITE, WHO, NOW + S.SNAP_TTL_MS - 1000));
+  assert.equal(S.load(store, SITE, WHO, NOW + S.SNAP_TTL_MS + 1000), null, '过期');
+  assert.equal(store.getItem(S.keyOf(SITE, WHO)), null, '过期的当场删');
+  // 版本
+  S.save(store, SITE, WHO, snapshot(), room(), NOW, NOW);
+  const k = S.keyOf(SITE, WHO);
+  store.setItem(k, store.getItem(k).replace(`"v":${S.SNAP_VERSION}`, '"v":99'));
+  assert.equal(S.load(store, SITE, WHO, NOW), null);
+  // 站点、身份写在里面的也要对
+  S.save(store, SITE, WHO, snapshot(), room(), NOW, NOW);
+  const e = JSON.parse(store.getItem(k));
+  store.setItem(k, JSON.stringify({ ...e, site: 'https://evil.test' }));
+  assert.equal(S.load(store, SITE, WHO, NOW), null);
+  S.save(store, SITE, WHO, snapshot(), room(), NOW, NOW);
+  store.setItem(k, JSON.stringify({ ...e, who: 'other' }));
+  assert.equal(S.load(store, SITE, WHO, NOW), null);
+  // 坏数据
+  store.setItem(k, '{坏的');
+  assert.equal(S.load(store, SITE, WHO, NOW), null);
+  assert.equal(store.getItem(k), null);
+  store.setItem(k, JSON.stringify({ ...e, snapshot: { topics: 1 } }));
+  assert.equal(S.load(store, SITE, WHO, NOW), null);
+  // 时钟在将来
+  S.save(store, SITE, WHO, snapshot(), room(), NOW + 10 * 86400000, NOW);
+  assert.equal(S.load(store, SITE, WHO, NOW), null);
+});
+
+test('大厅那份过期、没有时，快照照样能读', () => {
+  const store = fakeStore();
+  S.save(store, SITE, WHO, snapshot(), room(), NOW, NOW - S.SNAP_TTL_MS - 5000);
+  const e = S.load(store, SITE, WHO, NOW);
+  assert.ok(e && e.snapshot);
+  assert.equal(e.room, null);
+  const none = fakeStore();
+  S.save(none, SITE, WHO, snapshot(), null, NOW, 0);
+  assert.equal(S.load(none, SITE, WHO, NOW).room, null);
+});
+
+test('冷启动靠最近验过的身份找键；/api/me 回来身份不同就清掉并撤掉画出来的', () => {
+  const store = fakeStore();
+  assert.equal(S.loadBoot(store, SITE, NOW), null);
+  S.save(store, SITE, WHO, snapshot(), room(), NOW, NOW);
+  assert.ok(S.loadBoot(store, SITE, NOW + 1000));
+  assert.equal(S.settle(store, WHO, WHO), false, '一样：不动');
+  assert.ok(S.loadBoot(store, SITE, NOW + 1000));
+  const other = S.whoOf({ id: 'u2', name: null });
+  assert.equal(S.settle(store, other, WHO), true, '换了人');
+  assert.equal(S.loadBoot(store, SITE, NOW + 1000), null);
+  assert.equal([...store.m.keys()].filter((k) => k.startsWith('covey.snap.') && k !== S.SNAP_WHO).length, 0);
+  assert.equal(store.getItem(S.SNAP_WHO), other);
+  // 第一次验（冷启动没读到任何东西）：不用撤
+  assert.equal(S.settle(fakeStore(), WHO, null), false);
+});
+
+test('写成功后别的身份、别的站点留下的键一并删掉；退出登录整份清', () => {
+  const store = fakeStore();
+  store.setItem('covey.theme', 'light');
+  store.setItem('covey.draft.t1', '{}');
+  S.save(store, 'https://a.test', WHO, snapshot(), null, NOW, 0);
+  S.save(store, 'https://b.test', WHO, snapshot(), null, NOW, 0);
+  const snaps = [...store.m.keys()].filter((k) => k.startsWith('covey.snap.') && k !== S.SNAP_WHO);
+  assert.equal(snaps.length, 1);
+  S.clearAll(store);
+  assert.deepEqual([...store.m.keys()].sort(), ['covey.draft.t1', 'covey.theme']);
+});
+
+test('不存密钥和令牌：存下的里面没有 cookie、csrf、授权头、密钥这些字', () => {
+  const store = fakeStore();
+  S.save(store, SITE, WHO, snapshot(), room(), NOW, NOW);
+  const raw = store.getItem(S.keyOf(SITE, WHO));
+  assert.doesNotMatch(raw, /covey_session|covey_login|x-covey-csrf|authorization|bearer|api[_-]?key|secret|password/iu);
+  const src = readFileSync(join(CV, 'cv', 'snapCache.ts'), 'utf8') + readFileSync(join(CV, 'hooks', 'use-snapshot-cache.ts'), 'utf8');
+  assert.doesNotMatch(src, /document\.cookie|sessionStorage/u);
+});
+
+test('接线：快照和大厅用它做初始数据，Shell 挂写入，自托管退出登录清掉', () => {
+  const hook = readFileSync(join(CV, 'hooks', 'use-workbench.ts'), 'utf8');
+  assert.match(hook, /initialData: \(\): SnapshotResponse \| undefined => bootEntry\(\)\?\.snapshot/u);
+  assert.match(hook, /initialData: \(\): RoomResponse \| undefined => bootEntry\(\)\?\.room/u);
+  assert.match(readFileSync(join(CV, 'cv', 'Shell.tsx'), 'utf8'), /useSnapshotCache\(\);/u);
+  assert.match(readFileSync(join(CV, 'selfhost', 'SessionsPanel.tsx'), 'utf8'), /clearStored\(\);/u);
+  assert.match(readFileSync(join(CV, 'selfhost', 'AppContainer.tsx'), 'utf8'), /clearStored\(\);/u);
+});

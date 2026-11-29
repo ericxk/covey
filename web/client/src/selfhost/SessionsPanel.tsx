@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { clearStored } from '@client/src/cv/snapCache';
 import { axiosForBackend } from './getAxiosForBackend';
 
 interface Row {
@@ -37,6 +38,7 @@ const SessionsPanel: React.FC = () => {
     setBusy(true);
     try {
       await axiosForBackend.post('/api/auth/logout-all');
+      clearStored();
       window.location.reload();
     } catch {
       setErr('登出失败');
