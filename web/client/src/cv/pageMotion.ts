@@ -1,0 +1,112 @@
+/** 切页的方向和软键盘（T1002 第二期，主人选的）。
+ *
+ * 切页：手机上进有返回键的二级页（话题、专项详情）从右推入，返回从左推回来，底部标签栏之间（看板、大厅、专项、设置……）淡入；
+ * 电脑上只做很轻的淡入。只动新页面（transform、透明度，约 0.25 秒），旧页面照旧当场换掉：不拍快照、不依赖浏览器的 View Transitions，
+ * 飞书内置浏览器、旧版 Safari 都一样。同一页里换页签（设置的各页、专项的简报和对话）不动。系统开了“减少动态效果”时不动。
+ *
+ * 软键盘：iOS（Safari、飞书内置浏览器）弹出键盘时不缩布局视口，只缩可视区，还会把整页往上推，页头被顶出屏幕；
+ * 安卓 Chrome 默认也只缩可视区，输入框被键盘盖住。键盘开着（有输入框在打字、可视区比窗口矮一截、没在捏合缩放）时，
+ * 把工作台的高和上沿对齐到可视区（--app-h、--app-top，feel.css），收起再还原。
+ */
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { useLocation, useNavigationType } from 'react-router-dom';
+
+export type Motion = 'push' | 'back' | 'fade' | 'none';
+
+/** 二级页：有返回键的话题页和专项详情（`/projects/<key>` 和它下面的页签） */
+const SECOND = /^\/(topics|projects)\/[^/]+/u;
+
+/** 同一页（不动）的判断用的“哪一页”：二级页按到 key 为止，一级页按第一段 */
+function pageOf(path: string): string {
+  const m: RegExpMatchArray | null = path.match(SECOND);
+  return m ? m[0] : `/${path.split('/')[1] ?? ''}`;
+}
+
+/** 从 from 切到 to 怎么动（纯函数，单测见 web/scripts/page-motion.test.mjs）。backward：在历史记录里往回走（后退） */
+export function motionOf(from: string, to: string, backward: boolean, phone: boolean): Motion {
+  if (pageOf(from) === pageOf(to)) return 'none';
+  if (!phone) return 'fade';
+  const fromSecond: boolean = SECOND.test(from);
+  const toSecond: boolean = SECOND.test(to);
+  if (backward) return fromSecond || toSecond ? 'back' : 'fade';
+  if (toSecond) return 'push';
+  // 从二级页往上走（返回键在没有上一页时跳到固定的上一级）也是“回去”
+  if (fromSecond) return 'back';
+  return 'fade';
+}
+
+/** React Router 在 history.state 里记的第几条；拿不到是 null */
+function historyIdx(): number | null {
+  const idx: unknown = (window.history.state as { idx?: unknown } | null)?.idx;
+  return typeof idx === 'number' ? idx : null;
+}
+
+const FRAMES: Record<Exclude<Motion, 'none'>, Keyframe[]> = {
+  push: [{ transform: 'translateX(32%)', opacity: 0.4 }, { transform: 'none', opacity: 1 }],
+  back: [{ transform: 'translateX(-24%)', opacity: 0.4 }, { transform: 'none', opacity: 1 }],
+  fade: [{ opacity: 0 }, { opacity: 1 }],
+};
+
+/** 主栏换页时按方向动一下：挂在主栏上（`ref`），新页面画好、浏览器还没画这一帧之前起动画 */
+export function usePageMotion<T extends HTMLElement>(phone: boolean): RefObject<T | null> {
+  const ref = useRef<T | null>(null);
+  const loc = useLocation();
+  const how = useNavigationType();
+  const last = useRef<string>(loc.pathname);
+  const lastIdx = useRef<number | null>(historyIdx());
+  useLayoutEffect(() => {
+    const from: string = last.current;
+    last.current = loc.pathname;
+    const idx: number | null = historyIdx();
+    const backward: boolean = how === 'POP' && (idx === null || lastIdx.current === null ? true : idx < lastIdx.current);
+    lastIdx.current = idx;
+    const el: T | null = ref.current;
+    if (!el || from === loc.pathname || typeof el.animate !== 'function') return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const m: Motion = motionOf(from, loc.pathname, backward, phone);
+    if (m === 'none') return;
+    for (const a of el.getAnimations()) if (a.id === 'cv-page') a.cancel();
+    const a: Animation = el.animate(FRAMES[m], m === 'fade'
+      ? { duration: phone ? 180 : 120, easing: 'ease-out' }
+      : { duration: 260, easing: 'cubic-bezier(.22,1,.36,1)' });
+    a.id = 'cv-page';
+  }, [loc.pathname, how, phone]);
+  return ref;
+}
+
+const EDITABLE = 'input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button]):not([type=submit]), textarea, select, [contenteditable=true]';
+
+/** 键盘开着时工作台对齐可视区（只在手机布局） */
+export function useKeyboardFit(phone: boolean): void {
+  useEffect(() => {
+    const vv: VisualViewport | null | undefined = window.visualViewport;
+    if (!phone || !vv) return undefined;
+    const root: HTMLElement = document.documentElement;
+    const clear = (): void => {
+      root.style.removeProperty('--app-h');
+      root.style.removeProperty('--app-top');
+    };
+    const fit = (): void => {
+      const typing: boolean = !!document.activeElement?.matches?.(EDITABLE);
+      const keyboard: boolean = typing && Math.abs(vv.scale - 1) < 0.01 && window.innerHeight - vv.height > 80;
+      if (!keyboard) {
+        clear();
+        return;
+      }
+      root.style.setProperty('--app-h', `${Math.round(vv.height)}px`);
+      root.style.setProperty('--app-top', `${Math.round(vv.offsetTop)}px`);
+    };
+    vv.addEventListener('resize', fit);
+    vv.addEventListener('scroll', fit);
+    document.addEventListener('focusin', fit);
+    document.addEventListener('focusout', fit);
+    fit();
+    return () => {
+      vv.removeEventListener('resize', fit);
+      vv.removeEventListener('scroll', fit);
+      document.removeEventListener('focusin', fit);
+      document.removeEventListener('focusout', fit);
+      clear();
+    };
+  }, [phone]);
+}

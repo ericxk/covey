@@ -52,6 +52,11 @@ html:has(.cv),body:has(.cv){height:100%;overflow:hidden;overscroll-behavior:none
 .cv.m.notabs .mcomp{margin-bottom:calc(8px + env(safe-area-inset-bottom) + var(--badge-lift, 0px))}
 @media (min-width:768px){.cv.m.notabs .main{padding-bottom:0}}
 
+/* 9. 手机弹出软键盘：工作台对齐可视区（pageMotion.ts 的 useKeyboardFit 写 --app-h、--app-top；键盘收起就去掉），
+   页头不被顶出屏幕、输入框贴着键盘上沿 */
+.cv.m{height:var(--app-h,100dvh);top:var(--app-top,0px)}
+.cv .app{height:100%}
+
 /* 8. 冷启动骨架：手机是顶栏 + 几块卡片 + 标签栏，和成品同样的位置（以前手机上也画电脑侧栏） */
 .cv .boot{display:grid;gap:12px;padding:12px}
 .cv:not(.m) .boot{padding:22px 28px}

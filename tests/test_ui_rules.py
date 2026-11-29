@@ -796,11 +796,33 @@ class AppFeelTest(unittest.TestCase):
             self.assertNotIn("nb-breathe", (self.WEB_CV / name).read_text(encoding="utf-8"), name)
 
 
+class AppFrameTest(unittest.TestCase):
+    """U25: the web page's frame. A computer's page head has its sub line on the title's line, right of it, so a title is at
+    the same place on every page; on a phone a page with a back key slides in from the right and back out, the tabs fade
+    into each other, a computer's pages fade; another tab of the same page does not move."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def test_the_sub_line_is_on_the_title_line(self):
+        css = (self.WEB_CV / "covey.css").read_text(encoding="utf-8")
+        self.assertIn(".hd .ttl{display:flex;align-items:center;gap:12px;min-width:0}", css)
+        self.assertNotIn(".hd .ttl{display:flex;flex-direction:column", css)
+
+    def test_pages_move_by_where_they_go(self):
+        motion = (self.WEB_CV / "pageMotion.ts").read_text(encoding="utf-8")
+        self.assertIn("const SECOND = /^\\/(topics|projects)\\/[^/]+/u;", motion)
+        self.assertIn("if (pageOf(from) === pageOf(to)) return 'none';", motion)
+        self.assertIn("if (!phone) return 'fade';", motion)
+        shell = (self.WEB_CV / "Shell.tsx").read_text(encoding="utf-8")
+        self.assertIn('<main className="main" ref={pageRef}>', shell)
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
          "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest", "U22": "ProgressLineTest",
-         "U23": "MemoryCanvasTest", "U24": "AppFeelTest"}
+         "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
+         "U25": "AppFrameTest"}
 
 
 def decisions() -> list:
