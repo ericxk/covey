@@ -18,7 +18,7 @@ import time
 OK, FAULT, NOTE, INFO = "✓", "✗", "!", "·"
 ENTRY = "python3 -B bin/covey_doctor.py"
 SERVICE = "python3 -B bin/covey_service.py"
-HARNESS_NAMES = {"claude": "Claude Code", "codex": "Codex"}
+HARNESS_NAMES = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
 BOOT_MODES = {"systemd-user": "systemd 用户服务", "launchd": "launchd 用户代理", "cron": "crontab 的 @reboot 一行"}
 LOST = {"stalled": "卡住了", "disconnected": "断开了", "unresponsive": "没有回应"}
 REQUIRED = ("im.message.receive_v1", "card.action.trigger")
@@ -151,13 +151,13 @@ def service_rows(row, state, root_arg) -> list:
 
 
 def agy_rows(agy) -> list:
-    """agy 多账号's rows (service/doctor.py agy_row): on with how many accounts, or a file that cannot be used; [] when it is
+    """Antigravity 多账号's rows (service/doctor.py agy_row): on with how many accounts, or a file that cannot be used; [] when it is
     not set up."""
     if not agy:
         return []
     if agy.get("error"):
-        return [(NOTE, f"agy 多账号的配置用不了：{agy['error']}", "看 docs/quota.md「agy 多账号」")]
-    return [(OK, f"agy 多账号已开（{int(agy['accounts'])} 个号）", "")] if agy.get("accounts") else []
+        return [(NOTE, f"Antigravity 多账号的配置用不了：{agy['error']}", "看 docs/quota.md「Antigravity 多账号」")]
+    return [(OK, f"Antigravity 多账号已开（{int(agy['accounts'])} 个号）", "")] if agy.get("accounts") else []
 
 
 LEDGER_WORDS = (("waiting", "等你"), ("stopped", "停住了"), ("stuck", "可能卡住"), ("result", "有结果"))

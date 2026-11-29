@@ -536,15 +536,15 @@ class AntigravityBackend(BackendRuntime):
                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=MODELS_SECONDS,
                                   start_new_session=True, check=False)
         except subprocess.TimeoutExpired:
-            raise RuntimeError("agy models 没有回应") from None
+            raise RuntimeError("Antigravity（agy models）没有回应") from None
         except OSError as exc:
-            raise ValueError(f"agy 不能运行：{exc.strerror or exc}") from None
+            raise ValueError(f"Antigravity（agy）不能运行：{exc.strerror or exc}") from None
         if done.returncode != 0:
             raise ValueError(NOT_LOGGED_IN if AUTH_RE.search(done.stderr + done.stdout) else
-                             f"agy models 失败（退出码 {done.returncode}）")
+                             f"Antigravity（agy models）失败（退出码 {done.returncode}）")
         catalog = models_from_listing(done.stdout)
         if not catalog:
-            raise ValueError("agy models 没有列出模型")
+            raise ValueError("Antigravity（agy models）没有列出模型")
         return catalog
 
     def normalize_model_settings(self, ctx, model, effort):
@@ -1136,7 +1136,7 @@ def said_words(rows, stderr, rc=None) -> str:
                 break
     if not said:
         lines = stderr_lines(stderr)
-        said = lines[-1] if lines else (f"agy 退出码 {rc}" if type(rc) is int and rc else "")
+        said = lines[-1] if lines else (f"Antigravity 退出码 {rc}" if type(rc) is int and rc else "")
     return said_of(said)
 
 

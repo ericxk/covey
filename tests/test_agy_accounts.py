@@ -464,7 +464,7 @@ class MovedRulesTests(TurnSetup):
         self.assertFalse(self.probes.exists())  # Made from the state: no account asked.
         store = quota.Store(self.ctx.state_dir)
         gemini, third = store.read("agy.gemini"), store.read("agy.3p")
-        self.assertEqual((gemini["kind"], gemini["title"], gemini["switched"]["to"]), ("agy", "agy · Gemini", "副号"))
+        self.assertEqual((gemini["kind"], gemini["title"], gemini["switched"]["to"]), ("agy", "Antigravity · Gemini", "副号"))
         main, b = gemini["snapshot"]["accounts"]
         self.assertEqual((main["alias"], main["state"], b["state"], b.get("active")), ("主号", "spent", "ok", True))
         self.assertAlmostEqual(main["available_at"], reset, delta=2)

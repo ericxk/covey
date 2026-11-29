@@ -40,7 +40,7 @@ class Base(TestCase):
     def agy(self, gemini, third=None, recent=("主号",), recent3=()):
         """The two agy entries as accounts.snapshots writes them; ``third`` defaults to a copy of ``gemini``."""
         for group, accounts, used in (("gemini", gemini, recent), ("3p", third or gemini, recent3)):
-            self.store.saved(f"agy.{group}", "agy", snap(*accounts), title=f"agy · {group}", now=NOW, group=group, switched=None,
+            self.store.saved(f"agy.{group}", "agy", snap(*accounts), title=f"Antigravity · {group}", now=NOW, group=group, switched=None,
                              recent=list(used))
 
     def view(self, now=NOW):
@@ -66,7 +66,7 @@ class ViewTest(Base):
         both = [row("主号", five=0.64, week=0.71, active=True, login="main@example.com"), row("副号", five=1.0, week=0.9)]
         self.agy(both, recent=("主号",))
         source = self.source()
-        self.assertEqual((source["kind"], source["title"], source["expand"], len(source["accounts"])), ("agy", "agy", True, 2))
+        self.assertEqual((source["kind"], source["title"], source["expand"], len(source["accounts"])), ("agy", "Antigravity", True, 2))
         main, spare = source["accounts"]
         self.assertEqual(([p["key"] for p in main["pools"]], main["login"], main.get("active")), (["gemini"], "main@example.com", None))
         self.assertTrue(main["pools"][0]["active"])
@@ -84,7 +84,7 @@ class ViewTest(Base):
         self.agy([row("主号", state="login_required"), row("副号", state="paused"), row("三号", five=0.5)])
         source = self.source()
         self.assertEqual([a["state"] for a in source["accounts"]], ["login_required", "paused", "ok"])
-        self.assertEqual(self.view()["relogin"], [{"source": "agy", "name": "主号"}])
+        self.assertEqual(self.view()["relogin"], [{"source": "Antigravity", "name": "主号"}])
         self.assertEqual(source["relogin"], ["主号"])
 
     def test_low_and_dry_say_when_a_source_is_at_its_bottom(self):
@@ -215,7 +215,7 @@ class PageTest(WebCase):
         return [each for batch in self.web.upserts for each in batch["items"] if each["key"] == "quota"]
 
     def put(self, **kw):
-        self.quota.saved("agy.gemini", "agy", snap(row("主号", login="main@example.com", active=True), row("副号")), title="agy · Gemini",
+        self.quota.saved("agy.gemini", "agy", snap(row("主号", login="main@example.com", active=True), row("副号")), title="Antigravity · Gemini",
                          now=time.time(), group="gemini", recent=["主号"])
 
     def test_pushed_when_a_snapshot_changed_and_dropped_when_the_sources_are_gone(self):
@@ -306,7 +306,7 @@ class NoticeTest(Base):
         self.dry()
         said = self.step(NOW + 60)
         self.assertEqual(self.sent, [said])
-        self.assertIn("agy 现在没有能用的号，最早 ", said)
+        self.assertIn("Antigravity 现在没有能用的号，最早 ", said)
         self.assertIn(web_quota.clock(NOW + 600), said)
         self.assertEqual(self.step(NOW + 120), "")
         self.assertEqual(self.step(NOW + 180), "")
@@ -324,8 +324,8 @@ class NoticeTest(Base):
         with mock.patch.dict(os.environ, {web_sync.ENV: "1"}), mock.patch.object(web_sync, "page_url", return_value="https://covey.example.com/"):
             said = self.step(NOW + 60)
         self.assertEqual(self.sent, [said])
-        self.assertIn("agy 的 main@example.com 要重新登录", said)
-        self.assertIn("agy 的 副号 要重新登录", said)
+        self.assertIn("Antigravity 的 main@example.com 要重新登录", said)
+        self.assertIn("Antigravity 的 副号 要重新登录", said)
         self.assertTrue(said.endswith("去网页看：https://covey.example.com/settings/quota"), said)
         self.assertEqual(self.step(NOW + 120), "")
         self.assertNotIn("现在没有能用的号", said)  # All of them need a sign-in: one notice, not two.

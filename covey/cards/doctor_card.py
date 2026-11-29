@@ -16,7 +16,7 @@ TITLE = "诊断"
 ICON = "setting_outlined"
 NOTE = ("只读：不改任何东西，也不调模型。完整报告在服务器上运行 python3 -B bin/covey_doctor.py。"
         "再点一下「诊断」收起，展开时重新检查。")
-HARNESS_NAMES = {"claude": "Claude Code", "codex": "Codex"}
+HARNESS_NAMES = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
 BOOT_MODES = {"systemd-user": "systemd 用户服务", "launchd": "launchd", "cron": "crontab 的 @reboot"}
 LOST = {"stalled": "卡住了", "disconnected": "断开了", "unresponsive": "没有回应"}
 # The row's dot (core/look.py STATES): green fine, red a fault, orange to know, grey (INFO) only said.

@@ -72,7 +72,7 @@ class HookTests(unittest.TestCase):
 
 
 # A deployment's own package gives these (its own model sources, docs/architecture.md 扩展), not the company extension;
-# agy_turn too since agy 多账号 moved into the core (backends/agy/accounts.py, T831): the hook stays for other packages.
+# agy_turn too since Antigravity 多账号 moved into the core (backends/agy/accounts.py, T831): the hook stays for other packages.
 OWN_HOOKS = {"claude_models", "agy_turn"}
 
 

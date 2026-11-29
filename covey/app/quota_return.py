@@ -50,7 +50,7 @@ def write(state_dir, entries) -> None:
 
 
 def source_name(job, limit) -> str:
-    """Which quota source ran out, as the line names it: the pool behind Claude Code's login (its title), agy with the model
+    """Which quota source ran out, as the line names it: the pool behind Claude Code's login (its title), Antigravity with the model
     group when the limit says it (``limit.group``), else the Harness's own name."""
     backend = str(getattr(job, "backend", "") or "")
     if backend == "claude":
@@ -58,7 +58,7 @@ def source_name(job, limit) -> str:
         return (found.title if found is not None else "") or "Claude"
     if backend == "agy":
         group = limit.get("group") if isinstance(limit, dict) else ""
-        return f"agy {agy_accounts.label_of(group)}" if group else "agy"
+        return f"Antigravity {agy_accounts.label_of(group)}" if group else "Antigravity"
     return backend
 
 

@@ -136,7 +136,7 @@ def agy_source(entries) -> dict | None:
             back.append(at)
     counted = quota.pool(first)
     ents = [groups[g] for g in order]
-    return {"id": "agy", "kind": "agy", "title": "agy", "collected_at": min(e["snapshot"]["collected_at"] for e in ents),
+    return {"id": "agy", "kind": "agy", "title": "Antigravity", "collected_at": min(e["snapshot"]["collected_at"] for e in ents),
             "ttl": first.get("ttl") or quota.MIN_TTL, "stale_after": AGY_STALE,
             "read_at": max(float(e.get("read_at") or 0) for e in ents), "failing": False, "why": "",
             "usable": counted["usable"], "total": counted["total"],

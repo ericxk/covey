@@ -32,7 +32,7 @@ export const TONE_RANK: Record<ToneKey, number> = { waiting: 0, stopped: 1, stuc
 export const isFinished = (t: Parameters<typeof toneOf>[0]): boolean => ['result', 'done'].includes(toneOf(t));
 
 export const harnessKind = (h: string): 'cx' | 'cl' => (/codex/iu.test(h) ? 'cx' : 'cl');
-export const harnessName = (h: string): string => (h ? (/codex/iu.test(h) ? 'Codex' : /claude/iu.test(h) ? 'Claude Code' : h) : '');
+export const harnessName = (h: string): string => (h ? (/codex/iu.test(h) ? 'Codex' : /claude/iu.test(h) ? 'Claude Code' : /^agy\b|antigravity/iu.test(h) ? 'Antigravity' : h) : '');
 /** “Claude Code · Opus 5.5”：模型用 Covey 推的可读名（v7 model_name），旧数据没有时才用原值 */
 export const engineText = (t: { harness?: string; model?: string; model_name?: string } | null | undefined): string =>
   t ? [harnessName(t.harness ?? ''), t.model_name ?? t.model ?? ''].filter(Boolean).join(' · ') : '';

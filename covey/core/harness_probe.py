@@ -124,7 +124,7 @@ def _probe_agy(executable, *, env, timeout, cwd):
     对话一起删掉。临时目录放在 ``cwd``（没有就放探测缓存目录）下面。"""
     source = env if env is not None else os.environ
     if not agy_home.signed_in(source):
-        return {**_result(False, 'not_logged_in', 'agy is not signed in: run agy once and sign in with Google'),
+        return {**_result(False, 'not_logged_in', 'Antigravity is not signed in: run agy once and sign in with Google'),
                 'probed': True}
     parent = Path(cwd) if cwd else probe_directory()
     with agy_home.ScratchHome(parent, source) as home:

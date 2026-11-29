@@ -93,7 +93,7 @@ def agy_switching(loaded, environ=None) -> str:
     packages = [extension.package for extension in loaded if "agy_turn" in extension.hooks]
     if not packages or not accounts.configured(environ):
         return ""
-    return (f"{packages[0]} 的 agy_turn 钩子也给 agy 换号，和核心自带的 agy 多账号（{accounts.CONFIG_FILE}）不能同时开："
+    return (f"{packages[0]} 的 agy_turn 钩子也给 Antigravity 换号，和核心自带的 Antigravity 多账号（{accounts.CONFIG_FILE}）不能同时开："
             f"停用这个扩展，或在 {accounts.CONFIG_FILE} 里写 \"enabled\": false")
 
 

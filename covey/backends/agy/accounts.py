@@ -1,4 +1,4 @@
-"""Several Google accounts for Antigravity on this machine (docs/quota.md agy 多账号): when a turn's account has spent
+"""Several Google accounts for Antigravity on this machine (docs/quota.md Antigravity 多账号): when a turn's account has spent
 its 5-hour or weekly quota of the model's group, or its login stopped working, the turn goes on in the same
 conversation on another account (backends/agy/bridge.py ``switch``).
 
@@ -730,7 +730,7 @@ def snapshot(state, accounts, group, now, real=None, emails=None) -> dict:
         rows.append({"alias": alias_of(account, number), **row, "windows": windows,
                      **({"active": True} if account.name == active else {}),
                      **({"login": emails[account.name]} if (emails or {}).get(account.name) else {})})
-    data = {"schema": quota.SCHEMA, "title": f"agy · {label_of(group)}", "collected_at": now, "ttl": SNAPSHOT_TTL,
+    data = {"schema": quota.SCHEMA, "title": f"Antigravity · {label_of(group)}", "collected_at": now, "ttl": SNAPSHOT_TTL,
             "accounts": rows}
     return quota.parse(data)
 
@@ -761,7 +761,7 @@ def snapshots(state_dir, environ=None, now=None) -> list:
                  "why": quota.scrub(moved.get("why"), 80)} if moved.get("at") else None)
         recent = [alias_of(account, number) for number, account in enumerate(accounts, 1)
                   if account.name in used.get(group, ())]  # Who ran a turn in this group lately (the page draws only those).
-        store.saved(source, "agy", snapshot(state, accounts, group, now, real, emails), title=f"agy · {label_of(group)}",
+        store.saved(source, "agy", snapshot(state, accounts, group, now, real, emails), title=f"Antigravity · {label_of(group)}",
                     now=now, group=group, switched=last, recent=recent)
         written.append(source)
     return written

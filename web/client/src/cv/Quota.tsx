@@ -142,7 +142,7 @@ export const QuotaPanel: React.FC = () => {
             type="button"
             className="st-link"
             disabled={busy}
-            title="Covey 立刻重读所有来源，agy 查一遍每个号的额度（5 分钟内只查一次）"
+            title="Covey 立刻重读所有来源，Antigravity 查一遍每个号的额度（5 分钟内只查一次）"
             onClick={() => void refresh.run({ op_id: newOpId(), kind: 'quota_refresh', payload: {} })}
           >
             {busy ? '读取中…' : '刷新'}

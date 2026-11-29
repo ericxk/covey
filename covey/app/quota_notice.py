@@ -3,7 +3,7 @@ address (W1b, docs/quota.md 页面和提醒; core/web_sync.py ``page_url``, none
 (app/web_quota.py), so what the page shows and what the owner is told cannot differ.
 
 - a source has no account that can be used and some come back by themselves (``dry``): "Claude · 我的 VPS 现在没有能用的号，最早 17:10 恢复";
-- an account needs a sign-in again (``relogin``): "agy 的 a@example.com 要重新登录".
+- an account needs a sign-in again (``relogin``): "Antigravity 的 a@example.com 要重新登录".
 
 The same thing is never said twice: ``<state>/quota/notices.json`` keeps what has been said and drops it when it stops being true,
 so it is news again if it comes back. The first look of a state directory only records what is already so (a deployment does

@@ -87,12 +87,12 @@ class ReturnTest(unittest.TestCase):
         quota_return.register(self.ctx, self.job(3, backend="agy"), self.turn(), None, now=NOW)
         quota_return.register(self.ctx, self.job(4, backend="codex"), self.turn(), None, now=NOW)
         sources = sorted(e["source"] for e in quota_return.read(self.state).values())
-        self.assertEqual(sources, ["Claude 网关", "agy", "agy Claude/GPT", "codex"])
+        self.assertEqual(sources, ["Antigravity", "Antigravity Claude/GPT", "Claude 网关", "codex"])
         self.look(RESET + 5)
         [(_chat, text, _key)] = self.sent
         self.assertIn("Claude 网关额度已恢复（", text)
         self.assertIn(" 停在额度用完，可以接着做。", text)
-        self.assertIn("agy Claude/GPT额度已恢复", text)
+        self.assertIn("Antigravity Claude/GPT额度已恢复", text)
 
     def test_two_topics_of_one_source_are_listed_under_it_and_an_old_entry_has_no_source_name(self):
         with mock.patch("covey.app.quota_return.quota_sources.claude_source", return_value=None):

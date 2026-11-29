@@ -109,5 +109,5 @@ def compact_before_turn(ctx, argv, env, session_id, steps, *, add_usage, cancel_
     before = context_of(usage)
     steps.finish(STEP, done, time.time(), detail=head + " · " + (
         (f"压缩前上下文 {short_count(before)} token" if before else "已压缩") if done
-        else "agy 没有压缩，本轮按原上下文继续"))
+        else "Antigravity 没有压缩，本轮按原上下文继续"))
     return done
