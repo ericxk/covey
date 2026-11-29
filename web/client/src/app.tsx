@@ -28,7 +28,7 @@ const RoutesComponent = () => {
         <Route path="topics/:key" element={<TopicPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="settings/:tab" element={<SettingsPage />} />
-        {/* 「记忆」在设置左侧目录里（T985）：/settings/memory、/settings/memory/paths（和旧页签名）；以前的 /memory 带着参数跳过去 */}
+        {/* 「工作空间」「记忆」在设置左侧目录里：/settings/workspace、/settings/memory[/review|log]；以前的 /memory、/settings/memory/paths（和旧页签名）带着参数跳过去 */}
         <Route path="settings/:tab/:sub" element={<SettingsPage />} />
         <Route path="memory" element={<MemoryMoved />} />
         <Route path="memory/:tab" element={<MemoryMoved />} />
