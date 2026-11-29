@@ -15,11 +15,13 @@ import type {
   MemoryTopicsData,
   SnapshotProject,
 } from '@shared/api.interface';
-import { newOpId, useMemoryIndex, useMemoryKeys, useMemoryMode, useSnapshot } from '@client/src/hooks/use-workbench';
+import { newOpId, useMemoryIndex, useMemoryKeys, useMemoryMode, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { Head } from './Shell';
 import { MainMemory } from './MainMemory';
 import { sendOp, type OpResult } from './sendOp';
 import { opWords } from './opWords';
+import { PathsDevices } from './PathsDevices';
+import * as PD from './pathsDevices';
 import {
   KIND_WORD,
   acceptOp, addOp, buildGroups, charCount, decisionHit, defaultOpen, draftProblem, editOp, groupLine, keepOp, keysToLoad, limitsOf, locate, logLine, mmdd,
@@ -29,10 +31,24 @@ import {
 } from './memoryCenter';
 import './memorycenter.css';
 
-/* 记忆页（数据约定 v45，路由 /memory，一页式）。侧栏「记忆」只轮询小键 memory:index（角标是待审核数）；这一页按 index.revs
-   取 memory:global、memory:topics、有记忆的专项 memory:p:<专项>。第一屏：标题、搜索框、「＋ 记一条」、待审核块（有才画）、分组列表
-   （全局、各专项、话题；决定不在分组里，只在搜索里以“上次你答过”出现）；页底「记录」。旧路径 /memory/<页签> 照样画这一页。
-   没收到 memory:index（旧 Covey 只推 v37 的 memory）时整页退回原来的主记忆页（MainMemory）。 */
+/* 记忆页（数据约定 v45，路由 /memory）。顶上两段：「规矩与资料」（默认，/memory，一页式）和「路径与设备」（/memory/paths，T985 从设置页
+   并进来的主目录、常用设备、常用路径，组件在 PathsDevices.tsx）。侧栏「记忆」只轮询小键 memory:index（角标是待审核数）；规矩与资料按
+   index.revs 取 memory:global、memory:topics、有记忆的专项 memory:p:<专项>。第一屏：两段切换、搜索框、「＋ 记一条」、待审核块（有才画）、
+   分组列表（全局、各专项、话题；决定不在分组里，只在搜索里以“上次你答过”出现）；页底「记录」。搜索同时搜常用路径，点一条去「路径与设备」
+   并标出那一条。旧路径 /memory/<页签> 照样画规矩与资料（/memory/repos、/memory/devices 认作路径与设备）。
+   没收到 memory:index（旧 Covey 只推 v37 的 memory）时规矩与资料退回原来的主记忆页（MainMemory）；记忆关着也照样能进路径与设备。 */
+
+/** 两段切换：规矩与资料 | 路径与设备（一个链接一段，地址就是状态，能直达、能后退） */
+export const SegBar: React.FC<{ seg: PD.Seg; pending?: number }> = ({ seg, pending = 0 }) => (
+  <nav className="mc-seg" aria-label="记忆的两段">
+    {PD.SEGS.map((x) => (
+      <Link key={x.key} to={x.to} className={seg === x.key ? 'on' : ''} aria-current={seg === x.key ? 'page' : undefined} data-testid={`memory-seg-${x.key}`}>
+        {x.label}
+        {x.key === 'memory' && pending ? <em className="mc-n wait" title="待审核：要你定记不记">{pending}</em> : null}
+      </Link>
+    ))}
+  </nav>
+);
 
 /* ---------- 发一条 memory_edit ---------- */
 interface Receipt {
@@ -377,7 +393,7 @@ const LogView: React.FC<{ rows: MemoryLogItem[]; ctx: Ctx }> = ({ rows, ctx }) =
 };
 
 /* ---------- 整页 ---------- */
-export const MemoryCenter: React.FC<{ index: MemoryIndex }> = ({ index }) => {
+export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean }> = ({ index, segs }) => {
   const params = useParams<{ tab?: string }>();
   const [sp, setSp] = useSearchParams();
   const send = useMemoryOp();
@@ -471,6 +487,9 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex }> = ({ index }) => {
   // 搜索结果；?code= 是决定时，当作一条展开的搜索结果
   const asDecision: SearchHit | null = !q && hit?.decision ? decisionHit(pool, link.code) : null;
   const hits: SearchHit[] = useMemo(() => (q ? searchMemory(pool, index.titles, q) : []), [pool, index.titles, q]);
+  // 搜索也搜常用路径（项目名、路径尾巴、用途、所在设备），点一条去「路径与设备」并标出它
+  const repos = PD.reposOf(useSettings().data?.data);
+  const pathHits: PD.PathHit[] = useMemo(() => (q ? PD.searchPaths(repos, q) : []), [repos, q]);
   const shown: SearchHit[] = asDecision ? [asDecision] : hits;
   const searching: boolean = !!q || !!asDecision;
   const todo: number = todoPending(index.counts);
@@ -482,6 +501,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex }> = ({ index }) => {
       <Head title="记忆" />
       <div className="scroll">
         <div className="mc" data-testid="memory-center">
+          {segs ? <SegBar seg="memory" pending={todo} /> : null}
           {link.log ? (
             <>
               <div className="mc-top">
@@ -495,7 +515,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex }> = ({ index }) => {
               <div className="mc-top">
                 <label className="mc-search">
                   <Search aria-hidden="true" />
-                  <input type="search" value={query} placeholder="搜索记忆" aria-label="搜索记忆" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)} />
+                  <input type="search" value={query} placeholder={segs ? '搜索规矩、资料和常用路径' : '搜索记忆'} aria-label="搜索记忆" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)} />
                 </label>
                 <button type="button" className="mc-btn pri" onClick={() => { setEditing(''); setAdding(true); }} data-testid="memory-new"><Plus />记一条</button>
               </div>
@@ -526,6 +546,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex }> = ({ index }) => {
               {loading ? <p className="mc-empty">读取中…</p> : searching ? (
                 <section className="mc-results" data-testid="memory-results">
                   {asDecision ? <div className="mc-focus"><span>打开的是你答过的一条决定</span><button type="button" className="mc-link" onClick={clearCode}>回到列表</button></div> : null}
+                  {shown.length && pathHits.length ? <h3 className="mc-h mc-rh">规矩与资料 · {shown.length}</h3> : null}
                   {shown.length ? (
                     <ul className="mc-list">
                       {shown.map((h: SearchHit) => (h.entry
@@ -536,7 +557,23 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex }> = ({ index }) => {
                           </li>
                         )))}
                     </ul>
-                  ) : <p className="mc-empty">没有搜到“{q}”</p>}
+                  ) : null}
+                  {pathHits.length ? (
+                    <>
+                      <h3 className="mc-h mc-rh">常用路径 · {pathHits.length}</h3>
+                      <ul className="mc-list" data-testid="memory-path-hits">
+                        {pathHits.map((h: PD.PathHit) => (
+                          <li key={`path:${h.name}`} className="mc-row">
+                            <Link to={PD.pathHref(h.name)} className="mc-main" data-testid="memory-path-hit">
+                              <span className="mc-t1"><span className="mc-title">{h.name}</span><span className="mc-off short">去路径与设备</span></span>
+                              <span className="mc-meta">{h.line}</span>
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  ) : null}
+                  {!shown.length && !pathHits.length ? <p className="mc-empty">没有搜到“{q}”</p> : null}
                 </section>
               ) : (
                 <>
@@ -566,16 +603,35 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex }> = ({ index }) => {
   );
 };
 
-/** 路由 /memory（和旧的 /memory/<页签>）：收到 memory:index 是记忆页；旧 Covey（只推 v37 的 memory）退回原来的主记忆页 */
+/** 路由 /memory（和旧的 /memory/<页签>）：/memory/paths 是路径与设备（不看记忆开没开）；别的收到 memory:index 是规矩与资料，
+ *  旧 Covey（只推 v37 的 memory）退回原来的主记忆页。Covey 推了常用路径或设备才画两段切换 */
 const MemoryCenterPage: React.FC = () => {
+  const { tab } = useParams<{ tab?: string }>();
+  const seg: PD.Seg = PD.segOf(tab);
   const { mode, index } = useMemoryMode();
   const idx = useMemoryIndex();
-  if (mode === 'v43' && index) return <MemoryCenter index={index} />;
+  const segs: boolean = PD.hasPaths(useSettings().data?.data);
+  const pending: number = mode === 'v43' ? todoPending(index?.counts) : 0;
+  if (seg === 'paths') {
+    return (
+      <div className="mc-page">
+        <Head title="记忆" />
+        <div className="scroll">
+          <div className="mc" data-testid="memory-center">
+            <SegBar seg="paths" pending={pending} />
+            <PathsDevices />
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (mode === 'v43' && index) return <MemoryCenter index={index} segs={segs} />;
   return (
     <div className="mc-page">
       <Head title="记忆" />
       <div className="scroll">
         <div className="mc">
+          {segs ? <SegBar seg="memory" /> : null}
           {mode === 'v37' ? <MainMemory /> : mode === 'loading' || idx.isLoading ? <p className="mc-empty">读取中…</p> : <p className="mc-empty">记忆没开，或者 Covey 还没推送记忆。</p>}
         </div>
       </div>

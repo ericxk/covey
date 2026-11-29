@@ -7,16 +7,12 @@ import type {
   SettingsConfigAssist,
   SettingsConfigPage,
   SettingsData,
-  SettingsDeviceRow,
   SettingsError,
   SettingsGroupItem,
   SettingsGroupsPage,
   SettingsMainPage,
-  SettingsNodesPage,
   SettingsProxyContact,
   SettingsProxyPage,
-  SettingsRepoItem,
-  SettingsReposPage,
   SettingsRow,
   SettingsTone,
   SettingsTopicPage,
@@ -37,23 +33,22 @@ import { pickKind } from './launch';
 import { opWords, plainReceipt } from './opWords';
 import { sendOp, type OpResult } from './sendOp';
 import * as RP from './reposPage';
-import * as DV from './devicesPage';
+import { movedTo, settingsTabsLeft } from './pathsDevices';
 import { recentLines, type RecentLine } from './assistRecent';
 import './settings.css';
-import './repos.css';
 
 /* ---------- 发件：每个动作一个 id，保存中 → 回执（Covey 回的话，回执前 Covey 已推新快照）→ 立刻重拉快照，2 秒后再拉一次保险 ---------- */
 /** late：等满了 Covey 还没回音（不是失败：操作还在发件箱里，Covey 回来会照做；说法同 opWords，P1-C2） */
-interface Phase {
+export interface Phase {
   phase: 'saving' | 'done' | 'failed' | 'late';
   message: string;
 }
-interface Ops {
+export interface Ops {
   st: Record<string, Phase>;
   run: (id: string, payload: Record<string, unknown>) => Promise<void>;
 }
 
-function useOps(): Ops {
+export function useOps(): Ops {
   const qc = useQueryClient();
   const [st, setSt] = useState<Record<string, Phase>>({});
   const alive = useRef<boolean>(true);
@@ -100,7 +95,7 @@ function useOps(): Ops {
   return { st, run };
 }
 
-const Receipt: React.FC<{ s?: Phase; cell?: boolean }> = ({ s, cell }) => {
+export const Receipt: React.FC<{ s?: Phase; cell?: boolean }> = ({ s, cell }) => {
   if (!s) return null;
   if (cell) {
     // 配置页的格子：保存中、成功都不占位（格子自己有转圈和半透明）；失败是格子下方浮着的一条，不撑高格子
@@ -132,7 +127,7 @@ const Top: React.FC<{ summary: string; extra?: React.ReactNode }> = ({ summary, 
   ) : null;
 
 /** 两步确认：先点“移除”，行内换成“确认移除 / 取消”；文案写清楚丢什么 */
-const Confirm: React.FC<{ text: string; ok: string; busy?: boolean; onOk: () => void; onNo: () => void }> = ({ text, ok, busy, onOk, onNo }) => (
+export const Confirm: React.FC<{ text: string; ok: string; busy?: boolean; onOk: () => void; onNo: () => void }> = ({ text, ok, busy, onOk, onNo }) => (
   <div className="st-edit st-ask">
     <span className="st-usev">{text}</span>
     <button type="button" className={`btn sm${ok === "确定改" ? " pri" : " danger"}`} disabled={busy} onClick={onOk}>{ok}</button>
@@ -252,7 +247,7 @@ const PROXY_LAYOUT: string[][] = [['p_harness', 'p_provider', 'p_model', 'p_effo
 /** 辅助模型（T884）：分流、整理专项、记忆自己长这些后台活都用这一个；T924 起和上面几段一样，选了 Harness 再选供应商、模型、思考预算；管家关着也能改 */
 const ASSIST_LAYOUT: string[][] = [['assist', 'a_provider', 'a_model', 'a_effort']];
 
-const Note: React.FC<{ text?: string }> = ({ text }) => (text ? <p className="st-note">{text}</p> : null);
+export const Note: React.FC<{ text?: string }> = ({ text }) => (text ? <p className="st-note">{text}</p> : null);
 
 const ErrorPage: React.FC<{ error: string }> = ({ error }) => (
   <div className="st-empty">
@@ -575,221 +570,6 @@ const WorkspaceTab: React.FC<{ p: SettingsWorkspacePage; ops: Ops }> = ({ p, ops
   );
 };
 
-/* ---------- 常用路径页（v43 仓库页，v46 加目录和设备上的路径）：纯函数在 reposPage.ts，样式在 repos.css（类名前缀 rp-） ---------- */
-const RepoRow: React.FC<{ it: SettingsRepoItem; ops: Ops; now: number; devices?: RP.PathDevice[] }> = ({ it, ops, now, devices }) => {
-  const [edit, setEdit] = useState<boolean>(false);
-  const [ask, setAsk] = useState<boolean>(false);
-  const [d, setD] = useState<RP.RepoDraft>(RP.draftOf(it));
-  const sid = `repo:set:${it.name}`;
-  const rid = `repo:rm:${it.name}`;
-  const busy: boolean = ops.st[sid]?.phase === 'saving';
-  const payload = RP.repoSetPayload(it, d);
-  const save = (): void => {
-    if (!payload) return;
-    setEdit(false);
-    void ops.run(sid, payload);
-  };
-  const label: string = RP.statusLabel(it.status);
-  return (
-    <div className={`rp-row${it.status !== 'active' ? ' dim' : ''}`}>
-      <div className="rp-main">
-        <div className="rp-hd">
-          <b className="rp-name">{it.name}</b>
-          {RP.placeTags(it, devices).map((t: string) => <span key={t} className="pill tone-running">{t}</span>)}
-          {label ? <span className="pill tone-queued">{label}</span> : null}
-        </div>
-        {it.note ? <div className="rp-note">{it.note}</div> : null}
-        <div className="rp-meta">{RP.repoMeta(it, now, ago).join(' · ')}</div>
-      </div>
-      {!edit && !ask ? (
-        <div className="rp-act">
-          <button type="button" className="st-link" disabled={busy} onClick={() => { setD(RP.draftOf(it)); setEdit(true); }}>改</button>
-          <button type="button" className="st-link danger" disabled={ops.st[rid]?.phase === 'saving'} onClick={() => setAsk(true)}>移除</button>
-        </div>
-      ) : null}
-      {edit ? (
-        <div className="rp-edit">
-          <div className="rp-f">
-            <input
-              className="st-in-t"
-              value={d.note}
-              maxLength={RP.NOTE_MAX}
-              autoFocus
-              placeholder="写一句它是干什么的"
-              aria-label="用途"
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, note: e.target.value })}
-              onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') setEdit(false); }}
-            />
-            <span className="st-cnt">{Array.from(d.note).length}/{RP.NOTE_MAX}</span>
-          </div>
-          <div className="rp-f">
-            <select className="st-sel" aria-label="状态" value={d.status} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setD({ ...d, status: e.target.value as RP.RepoStatus })}>
-              {RP.STATUS_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.text}</option>)}
-            </select>
-            <select className="st-sel" aria-label="写法" value={d.write_mode} disabled={RP.fixedInPlace(it)} title={RP.fixedInPlace(it) ? '目录和设备上的路径只能原地改' : undefined}
-              onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setD({ ...d, write_mode: e.target.value as RP.RepoWriteMode })}>
-              {RP.MODE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.text}</option>)}
-            </select>
-          </div>
-          <div className="rp-f">
-            <button type="button" className="btn pri sm" disabled={!payload} onClick={save}>保存</button>
-            <button type="button" className="btn sm st-quiet" onClick={() => setEdit(false)}>取消</button>
-          </div>
-        </div>
-      ) : null}
-      {ask ? (
-        <Confirm
-          text="只是不再登记，目录不删"
-          ok="确认移除"
-          busy={ops.st[rid]?.phase === 'saving'}
-          onOk={() => { setAsk(false); void ops.run(rid, RP.repoRemovePayload(it.name)); }}
-          onNo={() => setAsk(false)}
-        />
-      ) : null}
-      <Receipt s={ops.st[sid]} />
-      <Receipt s={ops.st[rid]} />
-    </div>
-  );
-};
-
-const RepoAdd: React.FC<{ ops: Ops; devices?: RP.PathDevice[] }> = ({ ops, devices }) => {
-  const [path, setPath] = useState<string>('');
-  const [name, setName] = useState<string>('');
-  const [note, setNote] = useState<string>('');
-  const [device, setDevice] = useState<string>('');
-  const [more, setMore] = useState<boolean>(false);
-  const s: Phase | undefined = ops.st['repo:add'];
-  const busy: boolean = s?.phase === 'saving';
-  const list: RP.PathDevice[] = devices ?? [];
-  const where: string = list.some((d) => d.alias === device) ? device : '';
-  const payload = RP.repoAddPayload(path, name, note, where);
-  const add = (): void => {
-    if (!payload) return;
-    void ops.run('repo:add', payload);
-    setPath(''); setName(''); setNote('');
-  };
-  const onKey = (e: React.KeyboardEvent): void => { if (e.key === 'Enter') add(); };
-  return (
-    <>
-      <h3 className="st-h">添加常用路径</h3>
-      <div className="st-list">
-        <div className="rp-add">
-          <div className="rp-addrow">
-            {list.length ? (
-              <select className="st-sel rp-where" aria-label="在哪台机器上" value={where} disabled={busy} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setDevice(e.target.value)}>
-                <option value="">本机</option>
-                {list.map((d: RP.PathDevice) => <option key={d.alias} value={d.alias}>{d.title || d.alias}</option>)}
-              </select>
-            ) : null}
-            <input className="st-in-t" value={path} maxLength={RP.PATH_MAX} disabled={busy} placeholder={RP.addHint(where, list)} aria-label="仓库路径"
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPath(e.target.value)} onKeyDown={onKey} />
-            <button type="button" className="btn pri" disabled={busy || !payload} onClick={add}>添加</button>
-          </div>
-          {more ? (
-            <div className="rp-addrow">
-              <input className="st-in-t" value={name} maxLength={RP.NAME_MAX} disabled={busy} placeholder="名字（可不填）" aria-label="仓库名字"
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setName(e.target.value)} onKeyDown={onKey} />
-              <input className="st-in-t" value={note} maxLength={RP.NOTE_MAX} disabled={busy} placeholder="用途（可不填）" aria-label="仓库用途"
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setNote(e.target.value)} onKeyDown={onKey} />
-            </div>
-          ) : <button type="button" className="st-link rp-more" onClick={() => setMore(true)}>更多</button>}
-        </div>
-      </div>
-      <Receipt s={s} />
-      <Note text={list.length ? '有 .git 的记成仓库，没有的记成目录（只能原地改）。设备上的路径由那台设备查，最多等 5 秒。' : '有 .git 的记成仓库，没有的记成目录（只能原地改）。'} />
-    </>
-  );
-};
-
-const RepoPrune: React.FC<{ p: SettingsReposPage; ops: Ops }> = ({ p, ops }) => {
-  const list = p.worktrees?.prunable ?? [];
-  const [sel, setSel] = useState<string[]>([]);
-  const [ask, setAsk] = useState<boolean>(false);
-  const s: Phase | undefined = ops.st['wt:prune'];
-  const busy: boolean = s?.phase === 'saving';
-  // 快照变了，没了的勾选自动丢掉
-  const picked: string[] = RP.keepSelected(sel, list);
-  const batch = RP.pruneBatch(picked, list);
-  if (!list.length) {
-    return (
-      <>
-        <div className="rp-none">{RP.pruneEmptyText(p.worktrees?.total ?? 0)}</div>
-        <Receipt s={s} />
-      </>
-    );
-  }
-  const all: boolean = picked.length === list.length;
-  return (
-    <>
-      <h3 className="st-h">可清理的 worktree（{list.length}）</h3>
-      <div className="st-list">
-        <div className="rp-pr-hd">
-          <label className="rp-chk"><input type="checkbox" checked={all} onChange={() => { setAsk(false); setSel(RP.toggleAll(picked, list)); }} />全选</label>
-        </div>
-        {list.map((w) => {
-          const k: string = RP.pruneKey(w);
-          return (
-            <label key={k} className="rp-pr">
-              <input type="checkbox" checked={picked.includes(k)} onChange={() => { setAsk(false); setSel(RP.toggleKey(picked, k)); }} />
-              <span className="rp-prt">{RP.pruneLine(w)}</span>
-            </label>
-          );
-        })}
-        <div className="rp-pr-ft">
-          {ask && picked.length ? (
-            <Confirm
-              text={RP.pruneAskText(batch.paths.length, batch.rest)}
-              ok="确认清理"
-              busy={busy}
-              onOk={() => { setAsk(false); setSel(picked.filter((x) => !batch.paths.includes(x))); void ops.run('wt:prune', RP.prunePayload(batch.paths)); }}
-              onNo={() => setAsk(false)}
-            />
-          ) : (
-            <button type="button" className="btn" disabled={busy || !picked.length} onClick={() => setAsk(true)}>清理选中的 {picked.length} 个</button>
-          )}
-        </div>
-      </div>
-      <Receipt s={s} />
-    </>
-  );
-};
-
-/** 一组小筛选（全部 / 本机 / 各台设备，或 全部 / 仓库 / 目录） */
-const Filter: React.FC<{ label: string; value: string; options: { value: string; text: string }[]; onPick: (v: string) => void }> = ({ label, value, options, onPick }) => (
-  <div className="st-opts rp-filter" role="radiogroup" aria-label={label}>
-    {options.map((o) => (
-      <button key={o.value || 'all'} type="button" role="radio" aria-checked={value === o.value} className={`st-opt sm${value === o.value ? ' on' : ''}`} onClick={() => onPick(o.value)}>{o.text}</button>
-    ))}
-  </div>
-);
-
-const ReposTab: React.FC<{ p: SettingsReposPage; ops: Ops }> = ({ p, ops }) => {
-  const now: number = useTick(60000);
-  const [place, setPlace] = useState<string>('');
-  const [kind, setKind] = useState<RP.KindFilter>('');
-  const places = RP.placeOptions(p);
-  const kinds: boolean = RP.showKindFilter(p.items);
-  const at: string = places.some((o) => o.value === place) ? place : '';
-  const shown: SettingsRepoItem[] = RP.filterItems(p.items, at, kinds ? kind : '');
-  return (
-    <>
-      <Top summary={RP.summaryText(p)} />
-      {places.length || kinds ? (
-        <div className="rp-filters">
-          {places.length ? <Filter label="在哪" value={at} options={places} onPick={setPlace} /> : null}
-          {kinds ? <Filter label="类型" value={kind} options={RP.KIND_FILTERS} onPick={(v: string) => setKind(v as RP.KindFilter)} /> : null}
-        </div>
-      ) : null}
-      <div className="st-list rp-list">
-        {shown.length ? shown.map((it) => <RepoRow key={it.name} it={it} ops={ops} now={now} devices={p.devices} />)
-          : <div className="st-r st-tr"><span className="st-faint">{p.items.length ? '没有符合筛选的' : '还没有常用路径'}</span></div>}
-      </div>
-      <RepoAdd ops={ops} devices={p.devices} />
-      <RepoPrune p={p} ops={ops} />
-    </>
-  );
-};
-
 const GroupRow: React.FC<{ g: SettingsGroupItem; ops: Ops }> = ({ g, ops }) => {
   const [ask, setAsk] = useState<boolean>(false);
   const s: Phase | undefined = ops.st[`group:${g.key}`];
@@ -854,264 +634,6 @@ const GroupsTab: React.FC<{ p: SettingsGroupsPage; ops: Ops }> = ({ p, ops }) =>
     <Note text="免@ 里“你和选中的人”“群里所有人”请到飞书设置卡上改。" />
   </>
 );
-
-const DOT: Record<string, string> = { ok: 'ok', tight: 'tight', down: 'down', never: 'never' };
-const NODE_NAME = /^[a-z][a-z0-9-]{0,23}$/u;
-
-const NodeRow: React.FC<{ n: SettingsNodesPage['items'][number]; ops: Ops }> = ({ n, ops }) => {
-  const [ask, setAsk] = useState<boolean>(false);
-  const id = `node:${n.alias}`;
-  const s: Phase | undefined = ops.st[id];
-  return (
-    <div className="st-ws">
-      <div className="st-wh">
-        <i className={`st-dot ${DOT[n.dot ?? (n.grey ? 'never' : 'ok')] ?? 'never'}`} aria-hidden="true" />
-        <b className="st-wn">{n.title}</b>
-        <span className={`st-nl ${n.grey ? 'st-faint' : 'st-usev'}`}>{n.line}</span>
-        {!n.local && !ask ? <button type="button" className="st-link danger st-end" disabled={s?.phase === 'saving'} onClick={() => setAsk(true)}>移除</button> : null}
-      </div>
-      {ask ? (
-        <Confirm text={`移除设备 ${n.title}？`} ok="确认移除" busy={s?.phase === 'saving'} onOk={() => { setAsk(false); void ops.run(id, { what: 'node_remove', alias: n.alias }); }} onNo={() => setAsk(false)} />
-      ) : null}
-      <Receipt s={s} />
-    </div>
-  );
-};
-
-const NodeAdd: React.FC<{ can: boolean; ops: Ops }> = ({ can, ops }) => {
-  const [name, setName] = useState<string>('');
-  const [title, setTitle] = useState<string>('');
-  const [ssh, setSsh] = useState<string>('');
-  const s: Phase | undefined = ops.st['node:add'];
-  const busy: boolean = s?.phase === 'saving';
-  const nameOk: boolean = NODE_NAME.test(name);
-  const ok: boolean = can && nameOk && !!ssh.trim() && !busy;
-  const send = (): void => {
-    if (!ok) return;
-    void ops.run('node:add', { what: 'node_add', name, title: title.trim(), ssh: ssh.trim() });
-    setName('');
-    setTitle('');
-    setSsh('');
-  };
-  return (
-    <>
-      <h3 className="st-h">添加设备</h3>
-      <div className="st-list">
-        <div className="st-form">
-          <label className="st-fl">名字<input className="st-in-t" value={name} maxLength={24} disabled={!can || busy} placeholder="小写字母开头，如 buildbox" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setName(e.target.value.trim())} /></label>
-          <label className="st-fl">显示名<input className="st-in-t" value={title} maxLength={40} disabled={!can || busy} placeholder="可不填" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setTitle(e.target.value)} /></label>
-          <label className="st-fl">ssh 地址<input className="st-in-t" value={ssh} maxLength={200} disabled={!can || busy} placeholder="user@host -p 22" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSsh(e.target.value)} onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') send(); }} /></label>
-          <div className="st-bar st-bar-in">
-            <span className={`st-why${name && !nameOk ? ' bad' : ''}`}>
-              {!can ? 'Hub 还没开始监听' : name && !nameOk ? '名字只用小写字母、数字和 -，小写字母开头，最多 24 个' : '名字只用小写字母、数字和 -，最多 24 个'}
-            </span>
-            <button type="button" className="btn pri" disabled={!ok} onClick={send}>添加</button>
-          </div>
-        </div>
-      </div>
-      <Receipt s={s} />
-      <Note text="网页上只能经 ssh 添加；不填 ssh 的方式请到飞书设置卡上拿命令。" />
-    </>
-  );
-};
-
-/* ---------- 设备页（v46）：devices.json 和监控节点按别名并成一行；纯函数在 devicesPage.ts，样式在 repos.css（类名前缀 dv-） ---------- */
-const AccessSwitch: React.FC<{ r: SettingsDeviceRow; ops: Ops }> = ({ r, ops }) => {
-  const id = `device:access:${r.alias}`;
-  const s: Phase | undefined = ops.st[id];
-  const [want, setWant] = useState<DV.Access | null>(null);
-  useEffect(() => setWant(null), [r.access]);
-  const cur: string = want !== null && s?.phase !== 'failed' ? want : r.access;
-  return (
-    <div className="st-opts dv-access" role="radiogroup" aria-label={`${r.title} 可写还是只读`}>
-      {(['read', 'write'] as DV.Access[]).map((a: DV.Access) => (
-        <button key={a} type="button" role="radio" aria-checked={cur === a} disabled={s?.phase === 'saving'} className={`st-opt sm${cur === a ? ' on' : ''}`}
-          onClick={() => { if (cur === a) return; setWant(a); void ops.run(id, DV.accessPayload(r, a)); }}>{DV.accessText(a)}</button>
-      ))}
-    </div>
-  );
-};
-
-const DeviceRow: React.FC<{ r: SettingsDeviceRow; ops: Ops; now: number; canNode: boolean }> = ({ r, ops, now, canNode }) => {
-  const [ask, setAsk] = useState<boolean>(false);
-  const [edit, setEdit] = useState<boolean>(false);
-  const [d, setD] = useState<DV.EditDraft>(DV.editDraftOf(r));
-  const cid = `device:check:${r.alias}`;
-  const sid = `device:set:${r.alias}`;
-  const rid = `device:rm:${r.alias}`;
-  const nid = `device:node:${r.alias}`;
-  const check = DV.checkLine(r, now, ago);
-  const link: string = DV.linkLine(r);
-  const node: string = DV.nodeLine(r);
-  const payload = DV.deviceSetPayload(r, d);
-  const removable: boolean = !r.local && (r.listed || !!r.node);
-  const save = (): void => {
-    if (!payload) return;
-    setEdit(false);
-    void ops.run(sid, payload);
-  };
-  return (
-    <div className="rp-row dv-row">
-      <div className="rp-main">
-        <div className="rp-hd">
-          <i className={`st-dot ${DV.busy(r) ? 'busy' : DV.rowDot(r)}`} aria-hidden="true" />
-          <b className="rp-name">{r.title}</b>
-          {r.title !== r.alias && !r.local ? <span className="st-faint dv-alias">{r.alias}</span> : null}
-          {DV.rowTags(r).map((t: string) => <span key={t} className={`pill ${t === '可写' ? 'tone-result' : 'tone-queued'}`}>{t}</span>)}
-        </div>
-        {r.note ? <div className="rp-note">{r.note}</div> : null}
-        {link ? <div className="rp-meta">{link}</div> : null}
-        {node ? <div className="rp-meta">{node}</div> : null}
-        {check.text ? <div className={`rp-meta${check.bad ? ' dv-bad' : ''}`}>{check.text}</div> : null}
-      </div>
-      {!edit && !ask ? (
-        <div className="rp-act">
-          {r.listed ? <AccessSwitch r={r} ops={ops} /> : null}
-          {r.listed && r.runs ? <button type="button" className="st-link" disabled={DV.busy(r) || ops.st[cid]?.phase === 'saving'} onClick={() => void ops.run(cid, { what: 'device_check', alias: r.alias })}>体检</button> : null}
-          {DV.canInstallNode(r, canNode) ? <button type="button" className="st-link" disabled={ops.st[nid]?.phase === 'saving'} onClick={() => void ops.run(nid, DV.nodeAddPayload(r))}>装监控节点</button> : null}
-          {r.listed ? <button type="button" className="st-link" onClick={() => { setD(DV.editDraftOf(r)); setEdit(true); }}>改</button> : null}
-          {removable ? <button type="button" className="st-link danger" disabled={ops.st[rid]?.phase === 'saving'} onClick={() => setAsk(true)}>移除</button> : null}
-        </div>
-      ) : null}
-      {edit ? (
-        <div className="rp-edit">
-          <div className="rp-f">
-            <input className="st-in-t" value={d.title} maxLength={DV.TITLE_MAX} placeholder="名字" aria-label="名字" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, title: e.target.value })} />
-            <input className="st-in-t" value={d.note} maxLength={DV.NOTE_MAX} placeholder="用途（一行）" aria-label="用途" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, note: e.target.value })} />
-          </div>
-          {r.runs ? (
-            <div className="rp-f">
-              <input className="st-in-t" value={d.ssh} maxLength={DV.SSH_MAX} placeholder="ssh 地址，如 me@host -p 22" aria-label="ssh 地址" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, ssh: e.target.value })} />
-            </div>
-          ) : null}
-          <div className="rp-f">
-            <button type="button" className="btn pri sm" disabled={!payload} onClick={save}>保存</button>
-            <button type="button" className="btn sm st-quiet" onClick={() => setEdit(false)}>取消</button>
-          </div>
-        </div>
-      ) : null}
-      {ask ? (
-        <Confirm text={DV.removeAsk(r)} ok="确认移除" busy={ops.st[rid]?.phase === 'saving'} onOk={() => { setAsk(false); void ops.run(rid, { what: 'device_remove', alias: r.alias }); }} onNo={() => setAsk(false)} />
-      ) : null}
-      {r.checking?.state === 'done' && r.checking.message ? <div className="st-rc">{r.checking.message}</div> : null}
-      <Receipt s={ops.st[cid]} />
-      <Receipt s={ops.st[sid]} />
-      <Receipt s={ops.st[rid]} />
-      <Receipt s={ops.st[nid]} />
-      <Receipt s={ops.st[`device:access:${r.alias}`]} />
-    </div>
-  );
-};
-
-const DeviceAdd: React.FC<{ ops: Ops }> = ({ ops }) => {
-  const [d, setD] = useState<DV.DeviceDraft>(DV.emptyDraft());
-  const s: Phase | undefined = ops.st['device:add'];
-  const busy: boolean = s?.phase === 'saving';
-  const payload = DV.deviceAddPayload(d);
-  const bad: boolean = !!d.name && !DV.NAME.test(d.name);
-  const send = (): void => {
-    if (!payload || busy) return;
-    void ops.run('device:add', payload);
-    setD(DV.emptyDraft());
-  };
-  return (
-    <>
-      <h3 className="st-h">添加设备</h3>
-      <div className="st-list">
-        <div className="st-form">
-          <label className="st-fl">名字<input className="st-in-t" value={d.name} maxLength={24} disabled={busy} placeholder="小写字母开头，如 buildbox" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, name: e.target.value.trim() })} /></label>
-          <label className="st-fl">显示名<input className="st-in-t" value={d.title} maxLength={DV.TITLE_MAX} disabled={busy} placeholder="可不填" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, title: e.target.value })} /></label>
-          <label className="st-fl">ssh 地址<input className="st-in-t" value={d.ssh} maxLength={DV.SSH_MAX} disabled={busy} placeholder="~/.ssh/config 的别名或 user@host -p 22；可不填" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, ssh: e.target.value })} /></label>
-          <label className="st-fl">用途<input className="st-in-t" value={d.note} maxLength={DV.NOTE_MAX} disabled={busy} placeholder="一行，可不填" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, note: e.target.value })} /></label>
-          <div className="st-fl dv-fl">读写
-            <div className="st-opts dv-access" role="radiogroup" aria-label="新设备可写还是只读">
-              {(['read', 'write'] as DV.Access[]).map((a: DV.Access) => (
-                <button key={a} type="button" role="radio" aria-checked={d.access === a} disabled={busy} className={`st-opt sm${d.access === a ? ' on' : ''}`} onClick={() => setD({ ...d, access: a })}>{DV.accessText(a)}</button>
-              ))}
-            </div>
-          </div>
-          <div className="st-bar st-bar-in">
-            <span className={`st-why${bad ? ' bad' : ''}`}>{bad ? '名字只用小写字母、数字和 -，小写字母开头，最多 24 个' : d.ssh.trim() ? '先体检（ssh、设备端小程序、hello），过了才加进名单' : '不填 ssh：只能看状况，不能执行'}</span>
-            <button type="button" className="btn pri" disabled={!payload || busy} onClick={send}>{DV.addLabel(d)}</button>
-          </div>
-        </div>
-      </div>
-      <Receipt s={s} />
-      <Note text="新加的设备默认只读。网页不收密码和私钥：ssh 要能免密登录，钥匙留在 ~/.ssh。只装监控节点不填 ssh 的方式，请到飞书设置卡上拿命令。" />
-    </>
-  );
-};
-
-const DevicesTab: React.FC<{ p: SettingsNodesPage; ops: Ops }> = ({ p, ops }) => {
-  const now: number = useTick(30000);
-  const rs: Phase | undefined = ops.st['node:refresh'];
-  const rows: SettingsDeviceRow[] = p.rows ?? [];
-  return (
-    <>
-      <Top
-        summary={p.summary}
-        extra={<button type="button" className="btn" disabled={rs?.phase === 'saving'} onClick={() => void ops.run('node:refresh', { what: 'refresh' })}>刷新</button>}
-      />
-      <Receipt s={rs} />
-      {p.error ? <ul className="st-problems"><li>devices.json 有问题，先手工改好：{p.error}</li></ul> : null}
-      <div className="st-list rp-list">
-        {rows.length ? rows.map((r: SettingsDeviceRow) => <DeviceRow key={r.alias} r={r} ops={ops} now={now} canNode={!!p.can_add} />)
-          : <div className="st-r st-tr"><span className="st-faint">还没有设备</span></div>}
-        {(p.adding ?? []).filter((j) => j.state !== 'done').map((j) => (
-          <div key={`add-${j.alias}`} className="st-ws">
-            <div className="st-wh">
-              <i className={`st-dot ${j.state === 'checking' ? 'busy' : 'down'}`} aria-hidden="true" />
-              <b className="st-wn">{j.alias}</b>
-              <span className={`st-nl ${j.state === 'failed' ? 'st-fail' : 'st-usev'}`}>{j.state === 'checking' ? '体检中…' : `没加上：${j.message}`}</span>
-            </div>
-          </div>
-        ))}
-        {(p.joins ?? []).filter((j) => j.state !== 'done').map((j) => (
-          <div key={`join-${j.alias}`} className="st-ws">
-            <div className="st-wh">
-              <i className={`st-dot ${j.state === 'joining' ? 'busy' : 'down'}`} aria-hidden="true" />
-              <b className="st-wn">{j.alias}</b>
-              <span className={`st-nl ${j.state === 'failed' ? 'st-fail' : 'st-usev'}`}>{j.state === 'joining' ? '监控节点安装中…' : `监控节点没装上：${j.message}`}</span>
-            </div>
-          </div>
-        ))}
-      </div>
-      {p.can_add_device ? <DeviceAdd ops={ops} /> : <Note text="多设备没开（COVEY_DEVICES=1）：这里只看监控节点，加不了设备。" />}
-    </>
-  );
-};
-
-const NodesTab: React.FC<{ p: SettingsNodesPage; ops: Ops }> = ({ p, ops }) => {
-  if (DV.hasRows(p)) return <DevicesTab p={p} ops={ops} />;
-  return <OldNodesTab p={p} ops={ops} />;
-};
-
-/** 旧 Covey（v45 及以前）：只有节点 */
-const OldNodesTab: React.FC<{ p: SettingsNodesPage; ops: Ops }> = ({ p, ops }) => {
-  const rs: Phase | undefined = ops.st['node:refresh'];
-  return (
-    <>
-      <Top
-        summary={p.summary}
-        extra={<button type="button" className="btn" disabled={rs?.phase === 'saving'} onClick={() => void ops.run('node:refresh', { what: 'refresh' })}>刷新</button>}
-      />
-      <Receipt s={rs} />
-      <div className="st-list">
-        {p.items.length ? p.items.map((n) => <NodeRow key={n.alias} n={n} ops={ops} />) : <div className="st-r st-tr"><span className="st-faint">还没有设备</span></div>}
-        {(p.joins ?? []).filter((j) => j.state !== 'done').map((j) => (
-          <div key={`join-${j.alias}`} className="st-ws">
-            <div className="st-wh">
-              <i className={`st-dot ${j.state === 'joining' ? 'busy' : 'down'}`} aria-hidden="true" />
-              <b className="st-wn">{j.alias}</b>
-              <span className={`st-nl ${j.state === 'failed' ? 'st-fail' : 'st-usev'}`}>{j.state === 'joining' ? '安装中…' : `没装上：${j.message}`}</span>
-            </div>
-          </div>
-        ))}
-      </div>
-      <NodeAdd can={p.can_add !== false} ops={ops} />
-    </>
-  );
-};
 
 /* ---------- 代答（v15）：开关、登录状态、问题、模型几行、白名单 ---------- */
 const ContactRow: React.FC<{ c: SettingsProxyContact; ops: Ops }> = ({ c, ops }) => {
@@ -1190,10 +712,8 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops }> = ({ data, t
     case 'config': return <ConfigTab p={page as SettingsConfigPage} ops={ops} />;
     case 'topic': return <TopicTab p={page as SettingsTopicPage} ops={ops} />;
     case 'main': return <MainTab p={page as SettingsMainPage} ops={ops} />;
-    case 'repos': return <ReposTab p={page as SettingsReposPage} ops={ops} />;
     case 'workspace': return <WorkspaceTab p={page as SettingsWorkspacePage} ops={ops} />;
     case 'groups': return <GroupsTab p={page as SettingsGroupsPage} ops={ops} />;
-    case 'nodes': return <NodesTab p={page as SettingsNodesPage} ops={ops} />;
     case 'proxy': return <ProxyTab p={page as SettingsProxyPage} ops={ops} feishu={f} />;
     default: return <ErrorPage error="这一页网页还不会画" />;
   }
@@ -1214,8 +734,8 @@ const SettingsPage: React.FC = () => {
   const upgradable: boolean = canDo(snap?.data.ops, 'upgrade');
   const up = useUpgrade(upgradable);
   const upgradeShown: boolean = upgradeOn(snap?.data.ops, up.data);
-  // v43：Covey 推了 repos 就把「工作区」换成「仓库」（旧 Covey 照旧）
-  const covTabs: { key: string; label: string }[] = snap ? RP.tabsWithRepos(snap.data.tabs, snap.data) : [];
+  // v43：Covey 推了 repos 就把「工作区」换成「仓库」（旧 Covey 照旧）；T985：「常用路径」「设备」两页搬去「记忆」页的「路径与设备」，这里不画
+  const covTabs: { key: string; label: string }[] = snap ? settingsTabsLeft(RP.tabsWithRepos(snap.data.tabs, snap.data)) : [];
   const base: { key: string; label: string }[] = snap
     ? (memoryOn ? [...covTabs.slice(0, 1), MEMORY_TAB, ...covTabs.slice(1)] : covTabs)
     : [];
@@ -1229,9 +749,9 @@ const SettingsPage: React.FC = () => {
   const mark: boolean = !!upgradeMark(up.data?.data);
   const first: string | undefined = tabs[0]?.key;
   // 「记忆」「更新」要等各自的数据取回来再判断有没有，免得刷新时先被跳到第一页
-  // 仓库模式下旧地址 /settings/workspace 跳到 /settings/repos
-  const toRepos: string | null = snap ? RP.repoRedirect(tab, tabs) : null;
-  if (toRepos) return <Navigate to={`/settings/${toRepos}`} replace />;
+  // 旧地址 /settings/repos（仓库模式下的 /settings/workspace）、/settings/nodes、/settings/devices 跳到「记忆」页的「路径与设备」（T985）
+  const moved: string | null = movedTo(tab, !!snap && RP.reposMode(snap.data));
+  if (moved) return <Navigate to={moved} replace />;
   if (tab === MEMORY_TAB.key && mem.mode === 'v43') return <Navigate to="/memory" replace />;
   const waiting: boolean = (tab === MEMORY_TAB.key && mem.mode === 'loading') || (tab === UPGRADE_TAB.key && upgradable && up.isLoading) || (tab === QUOTA_TAB.key && quotable && (qt.isLoading || (qt.isError && !qt.data)));
   if (snap && first && !waiting && (!tab || !tabs.some((t) => t.key === tab))) return <Navigate to={`/settings/${first}`} replace />;

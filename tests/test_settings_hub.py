@@ -439,7 +439,7 @@ class SixTabsTests(HubCase):
             self.assertEqual(self.press(self.tab('群聊'), 'ev-t2'), 'settings_tab')
             self.assertEqual(self.press(self.tab('仓库'), 'ev-t3'), 'settings_tab')
             text = json.dumps(self.card(), ensure_ascii=False)
-        self.assertIn('(https://web.example/settings/repos)', text)
+        self.assertIn('(https://web.example/memory/paths)', text)
         for part in ('**alpha**', '甲', '改状态'):
             self.assertNotIn(part, text)
         self.assertIn('2 个', text)

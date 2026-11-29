@@ -1,4 +1,5 @@
-// 设置页「仓库」页的纯函数：页签替换、概要、灰字、repos_set 只带改动、清理 worktree 的选择与分批。
+// 常用路径（T985 起在「记忆」页的「路径与设备」）的纯函数：页签替换、灰字、repos_set 只带改动、清理 worktree 的选择与分批。
+// 段里的标签、搜索、旧地址跳转在 paths-devices.test.mjs。
 // 跑：node --import ./scripts/alias.mjs --test scripts/repos-page.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -33,24 +34,13 @@ test('页签：既没有 repos 也没有 workspace 不加', () => {
   const tabs = [tab('config')];
   assert.equal(R.tabsWithRepos(tabs, { repos: page }), tabs);
 });
-test('旧地址 /settings/workspace 仅在仓库模式下跳走', () => {
-  assert.equal(R.repoRedirect('workspace', [tab('config'), tab('repos')]), 'repos');
-  assert.equal(R.repoRedirect('workspace', [tab('config'), tab('workspace')]), null);
-  assert.equal(R.repoRedirect('config', [tab('repos')]), null);
-});
-
-test('概要：主目录 · 常用路径 · 可清理', () => {
-  assert.equal(R.summaryText(page), '主目录 …/absolute/home · 常用路径 1 个 · 可清理 worktree 2 个');
-  assert.equal(R.summaryText({ ...page, home: { tail: '' } }), '常用路径 1 个 · 可清理 worktree 2 个');
-  const mixed = { ...page, items: [item(), item({ name: 'notes', kind: 'dir' }), item({ name: 'far', device: 'macmini' })] };
-  assert.equal(R.summaryText(mixed), '主目录 …/absolute/home · 常用路径 3 个（目录 1 个、在设备上 1 个） · 可清理 worktree 2 个');
+test('T985：搬走的旧函数不再导出（跳转、标签、概要在 pathsDevices.ts）', () => {
+  for (const k of ['repoRedirect', 'summaryText', 'statusLabel', 'placeTags', 'reposPageOf']) assert.equal(R[k], undefined, k);
   assert.equal(R.tailText('…/a/b'), '…/a/b');
   assert.equal(R.tailText('/a/b'), '…/a/b');
 });
-test('状态标签：active 不画', () => {
-  assert.equal(R.statusLabel('active'), '');
-  assert.equal(R.statusLabel('readonly'), '只读');
-  assert.equal(R.statusLabel('frozen'), '冻结');
+test('状态下拉：可用、只读、已冻结', () => {
+  assert.deepEqual(R.STATUS_OPTIONS.map((o) => o.text), ['可用', '只读', '已冻结']);
 });
 test('灰字：为 0 的、空的不写', () => {
   assert.deepEqual(R.repoMeta(item({ branch: '' }), 1000, ago), ['…/work/demo-repo', '写法 独立 worktree']);
@@ -128,12 +118,7 @@ test('v46：筛选「在哪」列出本机和设备（列表里的、能加路�
   assert.deepEqual(R.filterItems(items, 'local', 'git').map((i) => i.name), ['a']);
   assert.equal(R.showKindFilter(items), true);
 });
-test('v46：行上的标签和写法', () => {
-  const devices = [{ alias: 'macmini', title: 'Mac mini', access: 'write' }];
-  assert.deepEqual(R.placeTags(item(), devices), []);
-  assert.deepEqual(R.placeTags(item({ kind: 'dir' }), devices), ['目录']);
-  assert.deepEqual(R.placeTags(item({ device: 'macmini' }), devices), ['Mac mini']);
-  assert.deepEqual(R.placeTags(item({ device: 'gone' }), devices), ['gone']);
+test('v46：写法', () => {
   assert.equal(R.modeText(item({ kind: 'dir', write_mode: 'inplace' })), '原目录');
   assert.equal(R.modeText(item({ device: 'macmini', write_mode: 'inplace' })), '在设备上改');
   assert.deepEqual(R.repoMeta(item({ branch: '', device: 'macmini', write_mode: 'inplace' }), 1000, ago), ['…/work/demo-repo', '写法 在设备上改']);

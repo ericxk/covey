@@ -70,6 +70,7 @@
     "test:repos": "node --import ./scripts/alias.mjs --test scripts/repos-page.test.mjs",
     "test:launchrepos": "node --import ./scripts/alias.mjs --test scripts/launch-repos.test.mjs",
     "test:devices": "node --import ./scripts/alias.mjs --test scripts/devices-page.test.mjs",
+    "test:paths": "node --import ./scripts/alias.mjs --test scripts/paths-devices.test.mjs",
     "test:quota": "node --import ./scripts/alias.mjs --test scripts/quota.test.mjs",
     "test:boardrail": "node --import ./scripts/alias.mjs --test scripts/rail-data.test.mjs",
     "test:progress": "node --import ./scripts/alias.mjs --test scripts/progress.test.mjs",

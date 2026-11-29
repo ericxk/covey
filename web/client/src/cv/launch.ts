@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { LaunchData, LaunchModel, LaunchPayload, LaunchWorkspace, SayFile, SettingsOption, SnapshotResponse } from '@shared/api.interface';
 import { newOpId, SNAPSHOT_KEY, useSettings } from '@client/src/hooks/use-workbench';
 import { pref, setPref } from './lib';
-import { isRepoMode, launchPayload, repoLabel } from './launchRepos';
+import { isRepoMode, launchPayload } from './launchRepos';
 import { opWords } from './opWords';
 import { sendOp, type OpResult } from './sendOp';
 
@@ -74,19 +74,15 @@ export function pickWorkspace(d: LaunchData, sel: Sel, name: string): Sel {
 }
 export const onDevice = (d: LaunchData, sel: Sel): boolean => !!workspaceOf(d, sel.workspace)?.device;
 
-/** 一行标签：Harness · 模型 · 思考 <预算> · 工作区 · 运行方式 （有工作模式加一个） */
+/** 一行标签：Harness · 模型 · 思考 <预算>（有工作模式加一个；旧 Covey 再加工作区 · 运行方式） */
 export function summaryTags(d: LaunchData, sel: Sel): string[] {
   const m: LaunchModel | undefined = modelOf(d, sel.model);
   const out: string[] = [m?.harness_title ?? sel.model, m?.label ?? sel.model];
   out.push(`思考 ${m?.budgets.find((b: SettingsOption) => b.value === sel.effort)?.text ?? sel.effort}`);
   // 卡上的叫法去掉括号里的说明（“自适应（按任务自己定）”→“自适应”）
   if (sel.work_mode) out.push((m?.work_mode_texts?.[sel.work_mode] ?? sel.work_mode).split('（')[0]);
-  if (isRepoMode(d)) {
-    // 新 Covey：没有工作区和运行方式，也不写执行设备（D2Y4T）；选了仓库写仓库
-    if (sel.repos?.length) out.push(repoLabel(sel.repos));
-  } else {
-    out.push(sel.workspace ?? '', (d.run_modes ?? []).find((r: SettingsOption) => r.value === sel.run_mode)?.text ?? sel.run_mode ?? '');
-  }
+  // 新 Covey：没有工作区和运行方式，不写执行设备（D2Y4T），也不选仓库（T985：从主目录开工，用到哪个由 Covey 记下）
+  if (!isRepoMode(d)) out.push(sel.workspace ?? '', (d.run_modes ?? []).find((r: SettingsOption) => r.value === sel.run_mode)?.text ?? sel.run_mode ?? '');
   return out;
 }
 

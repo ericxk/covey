@@ -36,6 +36,7 @@ import './v2.css';
 import './tags.css';
 import { warmupDelay } from './warmup';
 import { todoPending } from './memoryCenter';
+import { hasPaths, PATHS_TO } from './pathsDevices';
 import './sidebar.css';
 import './unify.css';
 import './v3.css';
@@ -288,10 +289,12 @@ function useQuotaCapsule(): string {
 }
 
 const Sidebar: React.FC<{ mini: boolean; drawer?: boolean }> = ({ mini, drawer }) => {
-  // 记忆：v43 只轮询小键 memory:index（角标是待审核数），去记忆中心；旧 Covey 只推 v37 的 memory，照旧去设置页「记忆」
+  // 记忆：v43 只轮询小键 memory:index（角标是待审核数），去记忆页；旧 Covey 只推 v37 的 memory，照旧去设置页「记忆」。
+  // T985：常用路径和设备也在记忆页（「路径与设备」一段），记忆关着、Covey 推了它们时这一项照样在，直接去那一段
   const mem = useMemoryMode();
-  const memoryOn: boolean = mem.mode === 'v43' || mem.mode === 'v37';
-  const memoryTo: string = mem.mode === 'v43' ? '/memory' : '/settings/memory';
+  const paths: boolean = hasPaths(useSettings().data?.data);
+  const memoryOn: boolean = mem.mode === 'v43' || mem.mode === 'v37' || paths;
+  const memoryTo: string = mem.mode === 'v43' ? '/memory' : mem.mode === 'v37' ? '/settings/memory' : PATHS_TO;
   const pending: number = mem.mode === 'v43' ? todoPending(mem.index?.counts) : 0;
   // 鼠标在侧栏里时先画它进来那刻的快照，移出或停着不动几秒再换新的：每秒的同步不让正要点的那行从鼠标底下挪走（sideHold.ts）
   const hold = useHeld(useSnapshot().data);
@@ -427,8 +430,8 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean }> = ({ mini, drawer }
           {memoryOn ? (
             <Link
               to={memoryTo}
-              className={`row a-nav ${loc.pathname === memoryTo || loc.pathname.startsWith('/memory/') ? 'on' : ''}`}
-              title={mem.mode === 'v43' ? `记忆：规矩、资料${pending ? ` · 待审核 ${pending} 条` : ''}` : '记忆：全局和各工作区的原则、知识条目'}
+              className={`row a-nav ${loc.pathname === memoryTo || loc.pathname === '/memory' || loc.pathname.startsWith('/memory/') ? 'on' : ''}`}
+              title={mem.mode === 'v43' ? `记忆：规矩、资料${paths ? '，常用路径和设备' : ''}${pending ? ` · 待审核 ${pending} 条` : ''}` : mem.mode === 'v37' ? '记忆：全局和各工作区的原则、知识条目' : '记忆：常用路径和设备'}
               data-testid="nav-memory"
             >
               <Brain className="ic" />

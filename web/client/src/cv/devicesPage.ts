@@ -1,4 +1,4 @@
-// 设置页「设备」页（v46）的纯函数：一台机器一行（devices.json 和监控节点按别名并成一行）的点、几行灰字，
+// 设备（v46；T985 起是「记忆」页「路径与设备」里的常用设备）的纯函数：一台机器一行（devices.json 和监控节点按别名并成一行）的点、几行灰字，
 // 添加、改、装监控节点的 payload。不碰 DOM，测试直接导入（scripts/devices-page.test.mjs）。
 import type { SettingsDeviceRow, SettingsNodeDot, SettingsNodesPage } from '@shared/api.interface';
 

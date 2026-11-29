@@ -3,13 +3,14 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowRight } from 'lucide-react';
 import type { SearchHit, SnapshotTopic } from '@shared/api.interface';
-import { prefetchTurns, useMemoryIndex, useSearch, useSnapshot } from '@client/src/hooks/use-workbench';
+import { prefetchTurns, useMemoryIndex, useSearch, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { shortTime } from '@client/src/lib/workbench-format';
 import { Head } from './Shell';
 import { Dot } from './ui';
 import { toneOf, toneWord, topicNumberOf } from './lib';
 import { TopicBadge } from './RoleAvatar';
 import { codeHref, KIND_WORD, kindOf, searchTitles, type TitleHit } from './memoryCenter';
+import { pathHref, reposOf, searchPaths, type PathHit } from './pathsDevices';
 
 const Marked: React.FC<{ text: string; q: string }> = ({ text, q }) => {
   const i: number = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
@@ -40,7 +41,9 @@ const SearchPage: React.FC = () => {
   // v43：记忆的标题表在 memory:index 里（侧栏一直在取），客户端直接筛，不等服务端
   const memIdx = useMemoryIndex().data?.data;
   const memHits: TitleHit[] = memIdx?.on ? searchTitles(memIdx.titles, term, 8) : [];
-  const total: number = hits.length + (direct ? 1 : 0) + memHits.length;
+  // T985：常用路径（设置条目里的 repos，侧栏一直在取）也在页面里直接筛，点了去「记忆」页的「路径与设备」并标出那一条
+  const pathHits: PathHit[] = searchPaths(reposOf(useSettings().data?.data), term, 8);
+  const total: number = hits.length + (direct ? 1 : 0) + memHits.length + pathHits.length;
   // 页面上（不在输入框里）按回车：打开直达的那个话题
   useEffect(() => {
     if (!direct) return undefined;
@@ -62,7 +65,7 @@ const SearchPage: React.FC = () => {
       <Head title="搜索" sub={term ? `“${term}” · ${isFetching && !data ? '搜索中…' : `${total} 条`}` : undefined} back={undefined} />
       <div className="scroll">
         <div className="col" style={{ paddingTop: 12 }}>
-          {!term ? <p className="t3" style={{ padding: 24, textAlign: 'center' }}>输入关键词搜索话题标题、对话内容和记忆标题；输入 T 号（如 T514）回车直接打开那个话题。</p> : null}
+          {!term ? <p className="t3" style={{ padding: 24, textAlign: 'center' }}>输入关键词搜索话题标题、对话内容、记忆标题和常用路径；输入 T 号（如 T514）回车直接打开那个话题。</p> : null}
           {direct ? (
             <Link
               to={`/topics/${encodeURIComponent(direct.key)}`}
@@ -87,6 +90,16 @@ const SearchPage: React.FC = () => {
                 <b><Marked text={m.title} q={term} /></b>
                 <span>{m.code}</span>
               </div>
+            </Link>
+          ))}
+          {pathHits.length ? <h3 className="a-ssec">常用路径<em>{pathHits.length}</em></h3> : null}
+          {pathHits.map((h: PathHit) => (
+            <Link key={`path:${h.name}`} to={pathHref(h.name)} className="old a-shit" data-testid="search-path-hit">
+              <div className="tl1">
+                <span className="a-sst">路径</span>
+                <b><Marked text={h.name} q={term} /></b>
+              </div>
+              <p>{h.line}</p>
             </Link>
           ))}
           {topicHits.length ? <h3 className="a-ssec">话题<em>{topicHits.length}</em></h3> : null}

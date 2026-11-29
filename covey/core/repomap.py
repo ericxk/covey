@@ -256,7 +256,7 @@ def device_rows(config=None) -> list[dict]:
 def render_md(repos, *, home="", devices=()) -> str:
     """``repos.md``: the home, a row per entry (仓库 or 目录, here or on a device) and, with devices listed (``device_rows``),
     the 常用设备 table. Read by a Harness on demand, never part of the rules a turn starts with."""
-    lines = ["# 常用路径", "", "由 Covey 从 repos.json 生成，不要手改；改用途、状态用设置里的「常用路径」页。", ""]
+    lines = ["# 常用路径", "", "由 Covey 从 repos.json 生成，不要手改；改用途、状态在网页「记忆」页的「路径与设备」里改。", ""]
     if home:
         lines += [f"主目录：`{home}`", ""]
     if not repos:
@@ -820,7 +820,7 @@ def _use_device(state, repo, out, write, now) -> dict:
         config = None
     device = (config.devices.get(alias) or config.watched.get(alias)) if config is not None else None
     if write and device is not None and device.access == "read":
-        raise RepoError(f"设备 {alias} 是只读的（设置里「设备」页可以改），{repo.name} 不能改。", code=3)
+        raise RepoError(f"设备 {alias} 是只读的（网页「记忆」页的「路径与设备」里可以改），{repo.name} 不能改。", code=3)
     title = f"{device.title}（{alias}）" if device is not None and device.title != alias else alias
     out.update(device=alias, remote_path=where, note=DEVICE_HINT.format(title=title))
     name, text, cut = "", "", False

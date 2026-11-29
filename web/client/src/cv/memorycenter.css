@@ -5,6 +5,14 @@
 .cv .mc .sp{flex:1}
 .cv .mc .mono{font-family:var(--mono);font-size:11.5px;color:var(--t2)}
 
+/* 两段切换（T985）：规矩与资料 | 路径与设备，一组轻的分段按钮，标签不折行 */
+.cv .mc-seg{display:inline-flex;align-self:flex-start;gap:2px;margin-top:12px;padding:2px;border:1px solid var(--line2);border-radius:9px;background:var(--s1)}
+.cv .mc-seg a{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 14px;border-radius:7px;color:var(--t2);font-size:13px;white-space:nowrap;flex-shrink:0;text-decoration:none}
+.cv .mc-seg a:hover{color:var(--t1)}
+.cv .mc-seg a.on{background:color-mix(in srgb,var(--a1) 20%,var(--s1));color:var(--t1);font-weight:600}
+.cv .mc-seg a:focus-visible{outline:2px solid var(--a1);outline-offset:1px}
+/* 搜索结果分两组时的小标题 */
+.cv .mc-rh{padding:10px 2px 2px;color:var(--t2);font-weight:500}
 /* 顶栏：搜索、记一条（手机上搜索独占一行宽） */
 .cv .mc-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0 6px;background:var(--bg)}
 .cv .mc-sel{height:32px;max-width:220px;min-width:0;padding:0 8px;border:1px solid var(--line2);border-radius:8px;background:var(--s1);color:var(--t1);font-size:13px;text-overflow:ellipsis}
@@ -126,6 +134,8 @@
 .cv .ml-more:hover{color:var(--t1)}
 
 @media (max-width:640px){
+  .cv .mc-seg{align-self:stretch}
+  .cv .mc-seg a{flex:1 1 0;justify-content:center;height:38px}
   .cv .mc{padding:0 12px 40px;gap:8px}
   .cv .mc-top{gap:6px}
   .cv .mc-sel{flex:1 1 40%;max-width:none;height:40px;padding-right:30px}

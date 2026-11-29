@@ -1384,7 +1384,7 @@ def settings_cards():
         # 仓库 (cards/workspace_manager.py repos_card): the home, the count and the web page's link; without the page the
         # repositories with their states and 用途; with none.
         "repos": repos_card("c" * 24, view, home="/absolute/home", items=repos, top=row("repos")),
-        "repos_web": repos_card("c" * 24, view, home="/absolute/home", items=repos, link="https://web.example/settings/repos",
+        "repos_web": repos_card("c" * 24, view, home="/absolute/home", items=repos, link="https://web.example/memory/paths",
                                 top=row("repos")),
         "repos_empty": repos_card("c" * 24, view, home="/absolute/home", items=[], top=row("repos")),
         "repos_notice": repos_card("c" * 24, {**view, "notice": "⚠️ 只有机器人主人能改设置。"}, home="/absolute/home", items=repos[:1],

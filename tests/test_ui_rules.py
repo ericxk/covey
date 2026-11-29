@@ -489,10 +489,73 @@ class IconsTest(unittest.TestCase):
         self.assertTrue((REPO / "web" / "client" / "public" / "favicon.png").is_file())
 
 
+class MemoryPathsTest(unittest.TestCase):
+    """U18: the web page's 记忆 has two parts, 规矩与资料 and 路径与设备 (the home, the devices, the paths; the devices one line
+    when there is no other machine), its search and ⌘K find the paths too, and 设置 has no 常用路径 or 设备 tab any more, its old
+    addresses sent to 路径与设备 (read off the page's source, as the page's own tests do)."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def read(self, name):
+        return (self.WEB_CV / name).read_text(encoding="utf-8")
+
+    def test_two_parts_with_the_paths_and_devices(self):
+        logic = self.read("pathsDevices.ts")
+        self.assertIn("{ key: 'memory', label: '规矩与资料', to: '/memory' }", logic)
+        self.assertIn("{ key: 'paths', label: '路径与设备', to: '/memory/paths' }", logic)
+        page = self.read("MemoryCenter.tsx")
+        self.assertIn('<SegBar seg="paths"', page)
+        self.assertIn("<PathsDevices />", page)
+        self.assertNotIn("mc-tabs", page)
+        part = self.read("PathsDevices.tsx")
+        for words in ('data-testid="paths-home"', "常用设备", "常用路径", "添加远端设备", "添加常用路径"):
+            with self.subTest(words=words):
+                self.assertIn(words, part)
+        self.assertRegex(part, r"if \(!err && PD\.devicesFolded\(p\)\)")
+
+    def test_search_finds_the_paths(self):
+        self.assertIn("PD.searchPaths(repos, q)", self.read("MemoryCenter.tsx"))
+        self.assertIn("searchPaths(reposOf(useSettings().data?.data), term, 8)", self.read("Search.tsx"))
+
+    def test_settings_lost_the_two_tabs_and_sends_their_addresses_on(self):
+        tsx = self.read("Settings.tsx")
+        for gone in ("ReposTab", "NodesTab", "DevicesTab", "case 'repos'", "case 'nodes'"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, tsx)
+        self.assertIn("settingsTabsLeft(RP.tabsWithRepos(", tsx)
+        self.assertIn("if (moved) return <Navigate to={moved} replace />;", tsx)
+        logic = self.read("pathsDevices.ts")
+        self.assertIn("export const MOVED_TABS: Set<string> = new Set(['repos', 'nodes']);", logic)
+        self.assertIn("if (tab === 'nodes' || tab === 'devices') return `${PATHS_TO}?at=${DEVICES_AT}`;", logic)
+
+
+class LaunchNoReposTest(unittest.TestCase):
+    """U19: the web page's 开新话题 and 换配置 choose the Harness, the provider, the model and the budget (and the work mode),
+    never the repositories: no block of them, no 调整仓库, and their requests carry no ``repos``."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def test_no_repository_choice(self):
+        panel = (self.WEB_CV / "LaunchPanel.tsx").read_text(encoding="utf-8")
+        for gone in ("RepoPicker", "调整仓库", "lx-repo", "lx-fold", "cycleRepo", "repoChoices"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, panel)
+        for label in ("Harness", "供应商", "模型", "思考预算", "工作模式"):
+            with self.subTest(label=label):
+                self.assertIn(f"row('{label}'", panel)
+        repos = (self.WEB_CV / "launchRepos.ts").read_text(encoding="utf-8")
+        self.assertIn("delete out.repos;", repos)
+        self.assertNotIn("cycleRepo", repos)
+        bar = (self.WEB_CV / "ConfigBar.tsx").read_text(encoding="utf-8")
+        self.assertIn("switchPayload(all, cur)", bar)
+        self.assertNotIn("withTopicRepos", bar)
+
+
 # The rules of this module, by their number in docs/ui.md 13.
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
-         "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest"}
+         "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
+         "U19": "LaunchNoReposTest"}
 
 
 def decisions() -> list:

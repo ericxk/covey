@@ -272,7 +272,7 @@ MOVED_CARDS.update({(kind, kind): text for kind, text in MEMORY_RETIRED.items()}
 # the web settings' 常用路径. A click on an older card changes nothing.
 WORKSPACE_KINDS = ("bridge_main_workspace", "bridge_main_topic_workspace", "bridge_main_topic_run_mode", "bridge_main_notes",
                    "bridge_main_untrust")
-WORKSPACE_RETIRED = "这个选项已下线，这次点击没有改任何设置：新话题一律从主目录开始，常用路径在网页设置的「常用路径」页管。"
+WORKSPACE_RETIRED = "这个选项已下线，这次点击没有改任何设置：新话题一律从主目录开始，常用路径在网页「记忆」页的「路径与设备」里管。"
 MOVED_CARDS.update({(kind, kind): WORKSPACE_RETIRED for kind in WORKSPACE_KINDS})
 
 

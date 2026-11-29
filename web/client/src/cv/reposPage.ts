@@ -1,4 +1,5 @@
-// 设置页「常用路径」页（v43 起，v46 加目录和设备上的路径）的纯函数：页签替换、概要、筛选、灰字、改动字段、清理 worktree 的选择与分批。
+// 常用路径（v43 起，v46 加目录和设备上的路径；T985 起在「记忆」页的「路径与设备」，见 pathsDevices.ts）的纯函数：页签替换、筛选、灰字、改动字段、
+// 清理 worktree 的选择与分批。
 // 不碰 DOM，测试直接导入。
 import type { SettingsData, SettingsRepoItem, SettingsReposPage, SettingsTab } from '@shared/api.interface';
 
@@ -35,23 +36,15 @@ export const KIND_FILTERS: { value: KindFilter; text: string }[] = [
 
 /** 状态下拉的叫法 */
 export const STATUS_OPTIONS: { value: RepoStatus; text: string }[] = [
-  { value: 'active', text: '正常' },
+  { value: 'active', text: '可用' },
   { value: 'readonly', text: '只读' },
-  { value: 'frozen', text: '冻结' },
+  { value: 'frozen', text: '已冻结' },
 ];
 /** 写法下拉的叫法 */
 export const MODE_OPTIONS: { value: RepoWriteMode; text: string }[] = [
   { value: 'worktree', text: '独立 worktree' },
   { value: 'inplace', text: '原目录' },
 ];
-
-const isErr = (p: unknown): boolean => !!p && typeof p === 'object' && typeof (p as { error?: unknown }).error === 'string';
-
-/** 仓库页能用的数据：Covey 推了 repos 且不是错误条目；错误条目也算“有仓库页”（页里显示错误），见 reposMode */
-export function reposPageOf(data: Pick<SettingsData, 'repos'> | null | undefined): SettingsReposPage | null {
-  const p: unknown = data?.repos;
-  return p && !isErr(p) ? (p as SettingsReposPage) : null;
-}
 
 /** 仓库模式：Covey 推了 repos（含错误条目：错误显示在仓库页里，不退回旧的「工作区」页） */
 export function reposMode(data: Pick<SettingsData, 'repos'> | null | undefined): boolean {
@@ -68,25 +61,10 @@ export function tabsWithRepos(tabs: SettingsTab[], data: Pick<SettingsData, 'rep
   return tabs.map((t) => (t.key === 'workspace' ? { ...REPOS_TAB } : t));
 }
 
-/** 仓库模式下访问 /settings/workspace 要跳去 /settings/repos：返回该跳的 tab key，不用跳返回 null */
-export function repoRedirect(tab: string | undefined, tabs: SettingsTab[]): string | null {
-  return tab === 'workspace' && tabs.some((t) => t.key === REPOS_TAB.key) && !tabs.some((t) => t.key === 'workspace') ? REPOS_TAB.key : null;
-}
-
 /** …/tail：tail 已经是尾部几段；空的不写 */
 export function tailText(tail: string): string {
   const t: string = (tail ?? '').trim().replace(/^(?:…|\.\.\.)?\/*/u, '');
   return t ? `…/${t}` : '';
-}
-
-/** 概要一行：主目录 …/x · 常用路径 N 个（目录 a 个、在设备上 b 个） · 可清理 worktree M 个 */
-export function summaryText(p: SettingsReposPage): string {
-  const home: string = tailText(p.home?.tail ?? '');
-  const dirs: number = p.items.filter((it) => kindOf(it) === 'dir').length;
-  const remote: number = p.items.filter((it) => !!deviceOf(it)).length;
-  const more: string[] = [dirs ? `目录 ${dirs} 个` : '', remote ? `在设备上 ${remote} 个` : ''].filter(Boolean);
-  const count = `常用路径 ${p.items.length} 个${more.length ? `（${more.join('、')}）` : ''}`;
-  return [home ? `主目录 ${home}` : '', count, `可清理 worktree ${p.worktrees?.prunable?.length ?? 0} 个`].filter(Boolean).join(' · ');
 }
 
 /** 「在哪」的选项：全部、本机，再是名单里出现过的设备（列表里的和能加路径的都算）；没有设备是空（不画这一组） */
@@ -108,11 +86,6 @@ export function filterItems(items: SettingsRepoItem[], place: string, kind: Kind
 /** 「类型」这一组只在两种都有时才画 */
 export const showKindFilter = (items: SettingsRepoItem[]): boolean => items.some((it) => kindOf(it) === 'dir') && items.some((it) => kindOf(it) === 'git');
 
-/** 状态标签字样；正常（active）不画 */
-export function statusLabel(s: RepoStatus): string {
-  return s === 'readonly' ? '只读' : s === 'frozen' ? '冻结' : '';
-}
-
 /** 规范文件名的简短说法：1 个写名字，多个“规范 AGENTS.md 等 N 个” */
 export function rulesText(rules: string[] | undefined): string {
   const r: string[] = (rules ?? []).filter(Boolean);
@@ -124,15 +97,6 @@ export function rulesText(rules: string[] | undefined): string {
 export function modeText(it: SettingsRepoItem): string {
   if (deviceOf(it)) return '在设备上改';
   return it.write_mode === 'inplace' || kindOf(it) === 'dir' ? '原目录' : '独立 worktree';
-}
-
-/** 行上的小标签：类型（目录才画）和设备（设备上的才画），状态另画 */
-export function placeTags(it: SettingsRepoItem, devices: PathDevice[] | undefined): string[] {
-  const out: string[] = [];
-  if (kindOf(it) === 'dir') out.push('目录');
-  const dv: string = deviceOf(it);
-  if (dv) out.push((devices ?? []).find((d) => d.alias === dv)?.title || dv);
-  return out;
 }
 
 /** 每行灰字的各段：…/tail、分支、写法、规范、最近、在跑话题；空的、为 0 的不写。agoOf 由调用方传（现有的 ago） */

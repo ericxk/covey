@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
-import { ChevronDown, ChevronUp, Eye, PencilLine, Plus } from 'lucide-react';
-import type { LaunchModel, LaunchRepo, SettingsOption } from '@shared/api.interface';
-import { useSettings } from '@client/src/hooks/use-workbench';
+import React from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
+import type { LaunchModel, SettingsOption } from '@shared/api.interface';
 import {
   harnessOptions,
   pickKind,
@@ -15,15 +14,7 @@ import {
   summaryTags,
   type LaunchBox,
 } from './launch';
-import {
-  cycleRepo,
-  isRepoMode,
-  MAX_REPOS,
-  placeSummary,
-  repoChoices,
-  repoModeOf,
-  type RepoMode,
-} from './launchRepos';
+import { isRepoMode } from './launchRepos';
 import './settings.css';
 import './launch.css';
 
@@ -47,59 +38,11 @@ const Pick: React.FC<{
   );
 };
 
-/** 话题页换配置（T879）用的：话题在哪台机器上（'' 本机；undefined 是旧 Covey 没说）、仓库这一块改过没有，
- *  负责人的仓库（跟着专项，只读显示） */
-export interface SwitchPlace {
-  device?: string;
-  changed?: boolean;
-  leadRepos?: LaunchRepo[];
-}
-
 /** 面板只用到的那几样：开新话题的 LaunchBox 是，话题页换配置（v20）也拼得出。
- *  fixedPlace（v36，负责人的换配置）：不画工作区、运行方式两行，选择里照带原值（负责人留在它读的地方），仓库只读。
- *  switching（T879，话题页换配置）：模型几项在上；执行设备只读（换配置换不了机器），设备和仓库默认折成一行摘要 */
-export type PanelBox = Pick<LaunchBox, 'data' | 'sel' | 'edit'> & { fixedPlace?: boolean; switching?: SwitchPlace };
-
-const REPO_WORD: Record<RepoMode, string> = { none: '不用', read: '只读', write: '可写' };
-
-/** 仓库选择：一块一个仓库，点一下 不用 → 只读 → 可写 → 不用；已选的实底、有图标和角标，未选的只有边框和加号 */
-const RepoPicker: React.FC<{ box: PanelBox; choices: ReturnType<typeof repoChoices> }> = ({ box, choices }) => {
-  const picked: number = (box.sel.repos ?? []).length;
-  return (
-    <div className="lx-repo-box">
-      <div className="lx-repo-head">
-        <span className="lx-l">仓库</span>
-        <span className="lx-repo-count">{picked ? `已选 ${picked} 个` : '未选仓库（从主目录起）'}</span>
-        <span className="lx-repo-legend" aria-hidden="true">
-          <i className="lx-rk read"><Eye />只读</i>
-          <i className="lx-rk write"><PencilLine />可写</i>
-          <span>点一下切换，最多 {MAX_REPOS} 个</span>
-        </span>
-      </div>
-      <div className="lx-repos" role="group" aria-label="仓库">
-        {choices.map((c) => {
-          const mode: RepoMode = repoModeOf(box.sel.repos, c.name);
-          return (
-            <button
-              key={c.name}
-              type="button"
-              className={`lx-rp ${mode}`}
-              aria-pressed={mode !== 'none'}
-              aria-label={`${c.name}：${REPO_WORD[mode]}，点一下切换`}
-              title={[c.where, c.note || (c.readonly ? '只读仓库：不用 → 只读' : '点一下：不用 → 只读 → 可写')].filter(Boolean).join(' · ')}
-              data-mode={mode}
-              onClick={() => box.edit((_d, s) => ({ ...s, repos: cycleRepo(s.repos, c.name, c.readonly) }))}
-            >
-              {mode === 'write' ? <PencilLine /> : mode === 'read' ? <Eye /> : <Plus />}
-              <span className="lx-rn">{c.name}</span>
-              {mode === 'none' ? null : <span className="lx-rm">{REPO_WORD[mode]}</span>}
-            </button>
-          );
-        })}
-      </div>
-    </div>
-  );
-};
+ *  fixedPlace（v36，负责人的换配置）：不画工作区、运行方式两行，选择里照带原值（负责人留在它读的地方）。
+ *  T985 起新 Covey 的面板只有 Harness、供应商、模型、思考预算（和工作模式）：不选仓库（话题从主目录开工，用到哪个由 Covey 记下），
+ *  也不选执行设备（D2Y4T）；旧 Covey（推了 workspaces）照旧多工作区、运行方式两行 */
+export type PanelBox = Pick<LaunchBox, 'data' | 'sel' | 'edit'> & { fixedPlace?: boolean };
 
 /** 配置面板：飞书启动卡的各行，A 版展开时、B 版一直在；话题页换配置也用它（v20） */
 export const LaunchPanel: React.FC<{ box: PanelBox; className?: string; foot?: React.ReactNode }> = ({ box, className, foot }) => {
@@ -107,19 +50,10 @@ export const LaunchPanel: React.FC<{ box: PanelBox; className?: string; foot?: R
   const m: LaunchModel | undefined = data.models.find((x: LaunchModel) => x.key === sel.model);
   const modes: SettingsOption[] = (m?.work_modes ?? []).map((v: string) => ({ value: v, text: m?.work_mode_texts?.[v] ?? v }));
   const device: boolean = onDevice(data, sel);
-  const place: boolean = !box.fixedPlace;
-  const repoMode: boolean = isRepoMode(data);
-  const switching: SwitchPlace | undefined = box.switching;
-  // 话题页换配置（新 Covey）：设备和仓库默认折起来，只写摘要；点开才能动仓库（负责人的点不开）
-  const folded: boolean = !!switching && repoMode;
-  const [open, setOpen] = useState<boolean>(false);
-  // 新 Covey：仓库名单来自设置的 repos（出错或没有就不画仓库行）
-  const { data: settings } = useSettings();
-  const reposPage = settings?.data?.repos;
-  const items = reposPage && 'items' in reposPage ? reposPage.items : [];
-  const choices = repoMode && place ? repoChoices(items, sel.repos) : [];
-  const row = (label: string, body: React.ReactNode, note?: string, wide = false): React.ReactNode => (
-    <div className={`lx-r st-cell${['模型', '工作区'].includes(label) ? ' wd' : ''}${wide ? ' lx-full' : ''}`}>
+  // 旧 Covey 的工作区、运行方式两行：新 Covey 不推 workspaces，负责人的换配置也不画
+  const place: boolean = !box.fixedPlace && !isRepoMode(data);
+  const row = (label: string, body: React.ReactNode, note?: string): React.ReactNode => (
+    <div className={`lx-r st-cell${['模型', '工作区'].includes(label) ? ' wd' : ''}`}>
       <div className="lx-l st-l">{label}</div>
       <div className="lx-c">
         {body}
@@ -127,72 +61,17 @@ export const LaunchPanel: React.FC<{ box: PanelBox; className?: string; foot?: R
       </div>
     </div>
   );
-  // 模型那一组：Harness、供应商、模型、思考预算，模型有的话再加工作模式（换个模型只要改这一组）
-  const modelRows = (
-    <div className="st-gr cfg">
-      {row('Harness', <Pick label="Harness" options={harnessOptions(data)} value={m?.harness ?? ''} onPick={(v: string) => box.edit((d, s) => pickHarness(d, s, v))} />)}
-      {row('供应商', <Pick label="供应商" options={providerOptions(data, m?.harness ?? '')} value={m?.provider ?? ''} onPick={(v: string) => box.edit((d, s) => pickProvider(d, s, v))} />)}
-      {row('模型', <Pick label="模型" options={modelOptions(data, m?.harness ?? '', m?.provider ?? '')} value={sel.model} onPick={(v: string) => box.edit((d, s) => pickModel(d, s, v))} />)}
-      {row('思考预算', <Pick label="思考预算" options={m?.budgets ?? []} value={sel.effort} onPick={(v: string) => box.edit((_d, s) => ({ ...s, effort: v }))} />)}
-      {modes.length ? row('工作模式', <Pick label="工作模式" options={modes} value={sel.work_mode} onPick={(v: string) => box.edit((_d, s) => ({ ...s, work_mode: v }))} />) : null}
-    </div>
-  );
-  if (folded && switching) {
-    // 换配置：执行设备只读（Covey 的换配置换不了机器，话题在哪台就写哪台，不知道就不写）；负责人的仓库跟着专项
-    const lead: boolean = !!box.fixedPlace;
-    const sum = placeSummary(data, switching.device, lead ? switching.leadRepos : sel.repos);
-    const canOpen: boolean = !lead && choices.length > 0;
-    const shown: boolean = canOpen && open;
-    const bar = (
-      <>
-        <span className="lx-fold-sum">
-          {sum.device !== null ? (
-            <span className="lx-fold-it"><span className="lx-fold-k">执行设备</span><b data-testid="switch-device">{sum.device}</b></span>
-          ) : null}
-          <span className="lx-fold-it"><span className="lx-fold-k">仓库</span><b data-testid="switch-repos">{sum.repos}</b></span>
-        </span>
-        <span className={`lx-fold-tag${switching.changed ? ' on' : ''}`}>{switching.changed ? '已改' : '不变'}</span>
-        {canOpen ? (
-          <span className="lx-fold-go">
-            {shown ? '收起' : '调整仓库'}
-            {shown ? <ChevronUp /> : <ChevronDown />}
-          </span>
-        ) : null}
-      </>
-    );
-    return (
-      <div className={`lx-panel${className ? ` ${className}` : ''}`}>
-        {modelRows}
-        <div className={`lx-fold${shown ? ' open' : ''}`}>
-          {canOpen ? (
-            <button type="button" className="lx-fold-bar" aria-expanded={shown} onClick={() => setOpen(!shown)} data-testid="switch-place">
-              {bar}
-            </button>
-          ) : (
-            <div className="lx-fold-bar ro" data-testid="switch-place">{bar}</div>
-          )}
-          {lead ? <div className="lx-fold-note">负责人用的仓库跟着专项，这里不能换；执行设备也不能换</div> : null}
-          {shown ? (
-            <div className="lx-fold-body">
-              {sum.device !== null ? (
-                <div className="lx-fold-ro">
-                  <span className="lx-l">执行设备</span>
-                  <b>{sum.device}</b>
-                  <span className="lx-n">换配置换不了机器；要用别的设备，在话题里用 covey device</span>
-                </div>
-              ) : null}
-              <RepoPicker box={box} choices={choices} />
-            </div>
-          ) : null}
-        </div>
-        {foot}
-      </div>
-    );
-  }
   return (
     <div className={`lx-panel${className ? ` ${className}` : ''}`}>
-      {modelRows}
-      {place && !repoMode ? (
+      {/* 模型那一组：Harness、供应商、模型、思考预算，模型有的话再加工作模式（换个模型只要改这一组） */}
+      <div className="st-gr cfg">
+        {row('Harness', <Pick label="Harness" options={harnessOptions(data)} value={m?.harness ?? ''} onPick={(v: string) => box.edit((d, s) => pickHarness(d, s, v))} />)}
+        {row('供应商', <Pick label="供应商" options={providerOptions(data, m?.harness ?? '')} value={m?.provider ?? ''} onPick={(v: string) => box.edit((d, s) => pickProvider(d, s, v))} />)}
+        {row('模型', <Pick label="模型" options={modelOptions(data, m?.harness ?? '', m?.provider ?? '')} value={sel.model} onPick={(v: string) => box.edit((d, s) => pickModel(d, s, v))} />)}
+        {row('思考预算', <Pick label="思考预算" options={m?.budgets ?? []} value={sel.effort} onPick={(v: string) => box.edit((_d, s) => ({ ...s, effort: v }))} />)}
+        {modes.length ? row('工作模式', <Pick label="工作模式" options={modes} value={sel.work_mode} onPick={(v: string) => box.edit((_d, s) => ({ ...s, work_mode: v }))} />) : null}
+      </div>
+      {place ? (
         <div className="st-gr cfg">
           {row(
             '工作区',
@@ -210,7 +89,6 @@ export const LaunchPanel: React.FC<{ box: PanelBox; className?: string; foot?: R
           )}
         </div>
       ) : null}
-      {choices.length ? <RepoPicker box={box} choices={choices} /> : null}
       {foot}
     </div>
   );

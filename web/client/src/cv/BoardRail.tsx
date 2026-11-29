@@ -9,6 +9,7 @@ import { TopicBadge } from './RoleAvatar';
 import { useTick } from './ui';
 import { canDo } from './v34';
 import { RevisitPanel } from './V34Bits';
+import { DEVICES_AT, PATHS_TO } from './pathsDevices';
 import './boardrail.css';
 
 /* 看板右栏（T973 第二版，主人选的样张 A「交付优先」）：最近交付 → Covey 定时回看 → 机器 → 额度 → 用量一行。
@@ -59,7 +60,7 @@ const Machines: React.FC = () => {
   const up: number = rows.filter((r: MachineRow) => r.dot === 'ok' || r.dot === 'tight').length;
   return (
     <section className="br-card">
-      <Head title="机器" sub={`${up}/${rows.length} 在线`} to="/settings/nodes" more="设备" />
+      <Head title="机器" sub={`${up}/${rows.length} 在线`} to={`${PATHS_TO}?at=${DEVICES_AT}`} more="设备" />
       {rows.map((r: MachineRow) => (
         <div key={r.key} className="br-mrow">
           <span className={`br-dot ${r.dot}`} />
