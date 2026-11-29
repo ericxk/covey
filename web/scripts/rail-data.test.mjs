@@ -42,6 +42,7 @@ test('机器：监控那行拆成格，读不到写 null，80% 起算吃紧；�
   assert.deepEqual(meters('CPU 9% · 内存 80% · 盘 51%'), [
     { label: 'CPU', value: 9, hot: false }, { label: '内存', value: 80, hot: true }, { label: '盘', value: 51, hot: false }]);
   assert.deepEqual(meters('CPU ? · 内存 26%')[0], { label: 'CPU', value: null, hot: false });
+  assert.deepEqual(meters('CPU 0% · 内存 <1% · 盘 14%')[1], { label: '内存', value: 0.4, hot: false }); // 空着的容器：不是 0%，也不丢这一格
   const rows = machineRows([
     { alias: 'local', title: '本机', note: '', access: '', listed: false, ssh: '', runs: false, link: null, node: { dot: 'ok', line: 'CPU 9% · 内存 80% · 盘 51%', grey: false }, check: null, checking: null, local: true },
     { alias: 'gpu1', title: '', note: '', access: 'write', listed: true, ssh: 'gpu1', runs: true, link: { state: 'down', text: '连不上' }, node: null, check: null, checking: null, local: false },

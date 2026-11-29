@@ -9,12 +9,14 @@ import { useTick } from './ui';
 import * as RP from './reposPage';
 import * as DV from './devicesPage';
 import * as PD from './pathsDevices';
+import * as DM from './deviceMonitor';
+import { DeviceMonitor } from './DeviceMonitor';
 import './settings.css';
 import './repos.css';
 import './pathsdevices.css';
 
 /* 「记忆」的「路径与设备」一段（/settings/memory/paths，T985；记忆整体在设置左侧目录里）：设置页原来的「常用路径」「设备」两页并成一页，从上到下是主目录一行、
-   常用设备（没开多设备或没有远端机器时收成一行「＋ 添加远端设备」）、常用路径。数据还是设置条目里的 repos、nodes，操作还是
+   常用设备（没开多设备或没有远端机器时收成一行「＋ 添加远端设备」；装了监控节点的每台下面是 CPU、内存、磁盘三张监控图，v50，DeviceMonitor.tsx）、常用路径。数据还是设置条目里的 repos、nodes，操作还是
    设置的 repos_*、device_*、node_* 几种，读写 repos.json、devices.json 的护栏都在 Covey 那头，这里一个没少。
    纯函数在 pathsDevices.ts、reposPage.ts、devicesPage.ts，样式 pathsdevices.css（pd-）、repos.css（rp-、dv-）。 */
 
@@ -262,7 +264,7 @@ const AccessSwitch: React.FC<{ r: SettingsDeviceRow; ops: Ops }> = ({ r, ops }) 
   );
 };
 
-const DeviceRow: React.FC<{ r: SettingsDeviceRow; ops: Ops; now: number; canNode: boolean; hit: boolean }> = ({ r, ops, now, canNode, hit }) => {
+const DeviceRow: React.FC<{ r: SettingsDeviceRow; ops: Ops; now: number; canNode: boolean; hit: boolean; range: DM.Range }> = ({ r, ops, now, canNode, hit, range }) => {
   const [ask, setAsk] = useState<boolean>(false);
   const [edit, setEdit] = useState<boolean>(false);
   const [d, setD] = useState<DV.EditDraft>(DV.editDraftOf(r));
@@ -271,8 +273,9 @@ const DeviceRow: React.FC<{ r: SettingsDeviceRow; ops: Ops; now: number; canNode
   const rid = `device:rm:${r.alias}`;
   const nid = `device:node:${r.alias}`;
   const check = DV.checkLine(r, now, ago);
-  // 紧凑：连接、监控、体检并成一行灰字；体检没过另起一行红字
-  const meta: string = [DV.linkLine(r), DV.nodeLine(r), check.bad ? '' : check.text].filter(Boolean).join(' · ');
+  // 紧凑：连接、监控、体检并成一行灰字；体检没过另起一行红字。监控的数字画成图时（v50）灰字里不再写一遍
+  const charted: boolean = DM.showMonitor(r);
+  const meta: string = [DV.linkLine(r), DV.nodeLine(r, charted), check.bad ? '' : check.text].filter(Boolean).join(' · ');
   const payload = DV.deviceSetPayload(r, d);
   const removable: boolean = !r.local && (r.listed || !!r.node);
   const save = (): void => {
@@ -322,6 +325,7 @@ const DeviceRow: React.FC<{ r: SettingsDeviceRow; ops: Ops; now: number; canNode
       {ask ? (
         <Confirm text={DV.removeAsk(r)} ok="确认移除" busy={ops.st[rid]?.phase === 'saving'} onOk={() => { setAsk(false); void ops.run(rid, { what: 'device_remove', alias: r.alias }); }} onNo={() => setAsk(false)} />
       ) : null}
+      {charted ? <DeviceMonitor r={r} range={range} now={now} /> : null}
       {r.checking?.state === 'done' && r.checking.message ? <div className="st-rc">{r.checking.message}</div> : null}
       <Receipt s={ops.st[cid]} />
       <Receipt s={ops.st[sid]} />
@@ -425,9 +429,36 @@ const Pending: React.FC<{ p: SettingsNodesPage }> = ({ p }) => (
   </>
 );
 
+/** 监控图看近 1 小时还是近 24 小时：记在这台浏览器上 */
+function useRange(): [DM.Range, (r: DM.Range) => void] {
+  const [range, set] = useState<DM.Range>(() => {
+    try {
+      const kept: string | null = window.localStorage.getItem(DM.RANGE_KEY);
+      return DM.isRange(kept) ? kept : 'h1';
+    } catch {
+      return 'h1';
+    }
+  });
+  const pick = (r: DM.Range): void => {
+    set(r);
+    try { window.localStorage.setItem(DM.RANGE_KEY, r); } catch { /* 存不下就只管这一次 */ }
+  };
+  return [range, pick];
+}
+
+const RangeSwitch: React.FC<{ range: DM.Range; onPick: (r: DM.Range) => void }> = ({ range, onPick }) => (
+  <div className="st-opts dv-access pd-end pd-range" role="radiogroup" aria-label="监控图的时间范围">
+    {DM.RANGES.map((x) => (
+      <button key={x.key} type="button" role="radio" aria-checked={range === x.key} className={`st-opt sm${range === x.key ? ' on' : ''}`}
+        onClick={() => onPick(x.key)}>{x.label}</button>
+    ))}
+  </div>
+);
+
 const DevicesBlock: React.FC<{ p: SettingsNodesPage | null; err: string; ops: Ops; focus: string }> = ({ p, err, ops, focus }) => {
   const now: number = useTick(30000);
   const [adding, setAdding] = useState<boolean>(false);
+  const [range, setRange] = useRange();
   const rs: Phase | undefined = ops.st['node:refresh'];
   const can: boolean = PD.canAddDevice(p);
   const addLine = adding ? (can ? <DeviceAdd p={p} ops={ops} onClose={() => setAdding(false)} /> : (
@@ -449,7 +480,8 @@ const DevicesBlock: React.FC<{ p: SettingsNodesPage | null; err: string; ops: Op
       <div className="pd-h">
         <h3 className="pd-t">常用设备</h3>
         {count ? <span className="pd-n">{count}</span> : null}
-        {p ? <button type="button" className="st-link pd-end" disabled={rs?.phase === 'saving'} onClick={() => void ops.run('node:refresh', { what: 'refresh' })}>刷新</button> : null}
+        {p && DM.anyMonitor(rows) ? <RangeSwitch range={range} onPick={setRange} /> : null}
+        {p ? <button type="button" className={`st-link${DM.anyMonitor(rows) ? '' : ' pd-end'}`} disabled={rs?.phase === 'saving'} onClick={() => void ops.run('node:refresh', { what: 'refresh' })}>刷新</button> : null}
       </div>
       <Receipt s={rs} />
       {err ? <p className="pd-err">设备这一块 Covey 没读出来：{err}</p> : null}
@@ -457,7 +489,7 @@ const DevicesBlock: React.FC<{ p: SettingsNodesPage | null; err: string; ops: Op
       {p ? (
         <div className="pd-list rp-list">
           {DV.hasRows(p)
-            ? rows.map((r: SettingsDeviceRow) => <DeviceRow key={r.alias} r={r} ops={ops} now={now} canNode={!!p.can_add} hit={focus === r.alias} />)
+            ? rows.map((r: SettingsDeviceRow) => <DeviceRow key={r.alias} r={r} ops={ops} now={now} canNode={!!p.can_add} hit={focus === r.alias} range={range} />)
             : p.items.map((n) => <NodeRow key={n.alias} n={n} ops={ops} />)}
           <Pending p={p} />
           {addLine}

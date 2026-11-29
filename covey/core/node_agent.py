@@ -7,7 +7,8 @@ on Python 3.9 with the standard library only; ``scripts/check_shim_compat.py`` c
 
 What it does, in one process (``run``):
 - **samples** the machine every ``INTERVAL`` seconds (``BURST`` while memory is tight or growing fast, for at least
-  ``BURST_HOLD``): CPU and memory of the container (cgroup v1 or v2; the machine's /proc when there is no limit),
+  ``BURST_HOLD``): CPU and memory of the container (cgroup v1 or v2; the machine's /proc when there is no limit; on
+  macOS the CPU from Mach's ``host_statistics`` through ctypes, ``mach_cpu_ticks``),
   pressure, load, the disks of ``paths``, GPUs when ``nvidia-smi`` is there, and the processes using the most memory
   and CPU, each with the Covey task it belongs to (the ``COVEY_TASK_DIR`` of its environment, the only variable
   read). For the disks also: the processes that wrote the most (``writers``, from ``/proc/<pid>/io`` every
@@ -86,6 +87,7 @@ SHAPES_MAX = 2000  # Name shapes kept a folder of loose files.
 HOOK_BEGIN = "# >>> covey node >>>"
 HOOK_END = "# <<< covey node <<<"
 LAUNCHD_LABEL = "com.covey.node"
+HOST_CPU_LOAD_INFO = 3  # Mach's flavor for host_statistics: (user, system, idle, nice) ticks of the whole machine.
 
 HOME = os.path.expanduser("~")
 ROOT = os.path.join(HOME, ".covey", "node")
@@ -284,6 +286,38 @@ def cpu_counters():
             usage = (sum(ticks) - ticks[3] - (ticks[4] if len(ticks) > 4 else 0)) / HZ
     return usage, cores, throttled
 
+
+_MACH = []  # [(libSystem, host port)] once opened: each mach_host_self() call adds a send right, so it is asked once.
+
+
+def mach_cpu_ticks():
+    """macOS: the whole machine's CPU ticks since boot, (user, system, idle, nice), from Mach's ``host_statistics``
+    (HOST_CPU_LOAD_INFO) through ctypes. None elsewhere or when it cannot be read. Each counter wraps at 2**32."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+        if not _MACH:
+            lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            lib.mach_host_self.restype = ctypes.c_uint
+            lib.host_statistics.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_uint),
+                                            ctypes.POINTER(ctypes.c_uint)]
+            lib.host_statistics.restype = ctypes.c_int
+            _MACH.append((lib, lib.mach_host_self()))
+        lib, host = _MACH[0]
+        info, count = (ctypes.c_uint * 4)(), ctypes.c_uint(4)
+        if lib.host_statistics(host, HOST_CPU_LOAD_INFO, info, ctypes.byref(count)) != 0:
+            return None
+        return tuple(int(value) for value in info)
+    except (OSError, AttributeError, TypeError, ValueError):
+        return None
+
+
+def busy_share(before, after):
+    """The share (0 to 1) of CPU time spent busy between two ``mach_cpu_ticks`` readings; None when no tick passed."""
+    delta = [(b - a) % (1 << 32) for a, b in zip(before, after)]
+    total = sum(delta)
+    return (delta[0] + delta[1] + delta[3]) / total if total else None
 
 def disks(paths):
     out = []
@@ -487,6 +521,7 @@ class Sampler:
     def __init__(self, paths=(), probe=(), clock=time.time):
         self.paths, self.probe_paths, self.clock = list(paths), list(probe), clock
         self.last_cpu = None
+        self.last_mach = None  # macOS: the last mach_cpu_ticks().
         self.last_ticks = {}
         self.history = []  # (time, used) for GROWTH_WINDOW.
         self.burst_until = 0.0
@@ -520,6 +555,13 @@ class Sampler:
             if throttled is not None and th0 is not None:
                 cpu["throttled_pct"] = round(100.0 * max(0.0, throttled - th0) / span, 1)
         self.last_cpu = (now, usage, throttled) if usage is not None else None
+        if usage is None:  # No cgroup and no /proc/stat: macOS, where Mach counts the ticks.
+            ticks = mach_cpu_ticks()
+            share = busy_share(self.last_mach, ticks) if ticks is not None and self.last_mach is not None else None
+            if share is not None:
+                cpu["used"] = round(share * cores, 2)
+                cpu["pct"] = round(100.0 * share, 1)
+            self.last_mach = ticks
         out["cpu"] = cpu
         out["io"] = {"psi": pressure("io")}
         out["disk"] = disks(self.paths)

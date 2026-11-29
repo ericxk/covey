@@ -624,8 +624,9 @@ class WebSettings:
         }
 
     def node_files(self, state) -> list:
-        """The link and latest sample of each node of the registry (the 设备 lines): the aliases are read from the registry only when
-        its mtime moved, kept in between (``node_aliases``)."""
+        """The link and latest sample of each node of the registry (the 设备 lines) and its folder of minute rows (the charts, data
+        contract v50: a new day's file moves it; the rows a minute brings come with the latest sample's stamp, ``coarse``): the
+        aliases are read from the registry only when its mtime moved, kept in between (``node_aliases``)."""
         from covey.core import nodes
         registry = nodes.nodes_dir(state) / "registry.json"
         try:
@@ -635,7 +636,7 @@ class WebSettings:
         kept = self.node_aliases
         if kept is None or kept[0] != (str(state), stamp):
             kept = self.node_aliases = ((str(state), stamp), [alias for alias in nodes.active(state) if nodes.ALIAS.match(alias)])  # Never raises: read_object.
-        return [nodes.node_dir(state, alias) / name for alias in kept[1] for name in ("link.json", "latest.json")]
+        return [nodes.node_dir(state, alias) / name for alias in kept[1] for name in ("link.json", "latest.json", "minutes")]
 
     @staticmethod
     def device_files(state) -> list:

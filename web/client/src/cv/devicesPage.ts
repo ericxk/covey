@@ -1,4 +1,5 @@
-// 设备（v46；T985 起是「记忆」页「路径与设备」里的常用设备）的纯函数：一台机器一行（devices.json 和监控节点按别名并成一行）的点、几行灰字，
+// 设备（v46；T985 起是「记忆」页「路径与设备」里的常用设备）的纯函数：一台机器一行（devices.json 和监控节点按别名并成一行）的点、几行灰字
+// （v50 起监控的数字画成图，见 deviceMonitor.ts），
 // 添加、改、装监控节点的 payload。不碰 DOM，测试直接导入（scripts/devices-page.test.mjs）。
 import type { SettingsDeviceRow, SettingsNodeDot, SettingsNodesPage } from '@shared/api.interface';
 
@@ -41,9 +42,11 @@ export function linkLine(r: SettingsDeviceRow): string {
   return [r.ssh ? `ssh ${r.ssh}` : '', r.link?.text ?? ''].filter(Boolean).join(' · ');
 }
 
-/** 监控这一行：节点在线的写它的数字；没装节点写“没装监控” */
-export function nodeLine(r: SettingsDeviceRow): string {
+/** 监控这一行：节点在线的写它的数字；没装节点写“没装监控”。下面画了监控图（v50，charted）时数字在图上，这里只在失联、
+ * 从没连上时写一句 */
+export function nodeLine(r: SettingsDeviceRow, charted = false): string {
   if (!r.node) return r.local ? '' : '没装监控';
+  if (charted && r.node.dot !== 'down' && r.node.dot !== 'never') return '';
   return `监控 ${r.node.line || (r.node.dot === 'down' ? '失联' : '在线')}`;
 }
 

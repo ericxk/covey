@@ -39,7 +39,8 @@ def ssh_args(text):
 
 
 def facts(state_dir, address, now=None):
-    """The rows of the card: the hub's own node first, then the others by name."""
+    """The rows of the card: the hub's own node first, then the others by name; ``gauges`` is the newest sample's numbers
+    (core/nodes.py ``gauges``), for the web page's charts."""
     now = time.time() if now is None else now
     rows = []
     active = nodes.active(state_dir)
@@ -50,7 +51,8 @@ def facts(state_dir, address, now=None):
         if alias != nodes.LOCAL and title != alias:
             title = f'{title}（{alias}）'
         line, grey = machine_lines(title, link, latest, online=nodes.online(link, now), now=now)
-        rows.append({'alias': alias, 'title': title, 'line': line, 'grey': grey, 'local': alias == nodes.LOCAL})
+        rows.append({'alias': alias, 'title': title, 'line': line, 'grey': grey, 'local': alias == nodes.LOCAL,
+                     'gauges': nodes.gauges(latest)})
     return {'address': address, 'rows': rows, **device_summary()}
 
 

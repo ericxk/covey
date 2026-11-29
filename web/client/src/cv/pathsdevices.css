@@ -52,3 +52,6 @@
   .cv .pd-form-ft .st-link{min-height:40px;padding:0 10px}
   .cv .pd-end{min-height:40px;padding:0 10px}
 }
+
+/* 常用设备标题行右边：监控图看近 1 小时还是近 24 小时（有监控图才有，沿用可写 / 只读的分段按钮），再是「刷新」 */
+.cv .pd-range{margin-right:10px}

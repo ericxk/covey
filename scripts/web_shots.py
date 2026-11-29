@@ -9,11 +9,13 @@ the page logs in (a login request, the owner's approval pushed as Covey pushes i
     <python with Pillow> -B scripts/web_shots.py --out /absolute/shots --install   # the four README ones into docs/media/screenshots
 
 Every page (看板, 专项, 大厅, a topic) at a desktop and a phone size, dark and light: web-<page>-<size>-<theme>.png.
-More, asked by name (``--pages assist,proxy,tidy,memory,quota,rail,schedules,schedule_form,session,leadsession``; their demo data is pushed only then, so the README's four
+More, asked by name (``--pages assist,proxy,tidy,memory,quota,rail,schedules,schedule_form,session,leadsession,devices``; their demo data is pushed only then, so the README's four
 stay as they are): 设置's 模型 with 辅助模型 and its latest outcomes (``assist``) and 代答 logged out (``proxy``), the 看板's 整理专项 after a 整理 that
 failed (``tidy``), the one-page 记忆 (``memory``: 待审核 on top, 全局, three projects, a topic's rule; ``demo_memory``), 设置's
 账号与额度 (``quota``: a gateway pool with one account spent on its week, opened; a source that stopped reading; ``demo_quota``)
-and the 看板 with every part of its right rail (``rail``: the same 额度 and a Covey 定时回看; ``demo_rail``), and the 会话体检 opened on the 大厅's head (``session``) and on a project's 对话 (``leadsession``).
+and the 看板 with every part of its right rail (``rail``: the same 额度 and a Covey 定时回看; ``demo_rail``), and the 会话体检 opened on the 大厅's head (``session``) and on a project's 对话 (``leadsession``),
+and 记忆's 路径与设备 with each machine's 监控图 (``devices``: five made-up machines, one tight, one offline, one idle, one whose CPU only
+began to be measured; ``demo_devices``).
 ``--variants`` shoots the samples of docs/ui.md 第 12 节 too (VARIANTS: A is the page as built, B and C are drawn
 over it in the browser only, never in the page's code): web-<page>-<variant>-<size>-<theme>.png.
 Only demo data: a demo-app story (a topic waiting on a question, one running, one stopped, one with an unseen result, a
@@ -47,6 +49,7 @@ UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML,
 PAGES = {"board": "/", "project": f"/projects/{PID}", "hall": "/butler", "topic": "/topics/" + "7" * 32}
 README_PAGES = ("board", "project", "hall", "topic")  # The default: the README's.
 EXTRA = {"assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
+         "devices": "/settings/memory/paths?at=devices",
          "schedules": "/schedules", "schedule_form": "/schedules",
          "session": "/butler", "leadsession": f"/projects/{PID}/chat"}  # Shot only when named.
 FOCUS = {"tidy": ".td-panel", "rail": ".br-del"}  # What of the page is shot (scrolled to).
@@ -268,6 +271,62 @@ def demo_assist(state, now):
                          "via": "codex", "model": "gpt-6-astra", "retry": False, "origin": "web", "at": now - 120,
                          "progress": {"done": 0, "total": 0, "current": ""}}}
     return [web_sync.item("settings", web_sync.SETTINGS_KEY, settings), web_sync.item("settings", web_sync.TIDY_KEY, tidy)]
+
+
+def demo_devices(state, now, scratch):
+    """路径与设备's demo (data contract v50): five made-up machines as the Bridge records them -- the node registry, each node's
+    link, latest sample and a day of minute rows (core/nodes.py's writers) -- and a devices.json under ``scratch`` (COVEY_DEVICES on):
+    本机; gpu-a, a training machine whose memory is tight; mini, a Mac whose CPU its node measures only from three hours ago;
+    nas, watched only and offline for 40 minutes; idle, a container using 0.6 GiB of 230 GiB. Returns the 设置 parts ``nodes`` and
+    ``repos`` (app/web_panels.py nodes_tab, as the Bridge builds them)."""
+    import math
+    from covey.app import web_panels
+    from covey.core import nodes
+    from covey.core.state import write_json
+    gib = 1 << 30
+    machines = {  # alias: (title, cores, memory limit, disk total, cpu(minute ago), mem, disk, offline minutes)
+        nodes.LOCAL: ("本机", 56.0, 230 * gib, 491 * gib, lambda m: 14 + 9 * math.sin(m / 37) + (22 if 300 < m < 330 else 0),
+                      lambda m: 62 + 6 * math.sin(m / 180), lambda m: 48.0, 0),
+        "gpu-a": ("训练机", 96.0, 1024 * gib, 3500 * gib, lambda m: 58 + 30 * math.sin(m / 23) ** 2, lambda m: 70 + 17 * (1 - m / 1440),
+                  lambda m: 71.5, 0),
+        "mini": ("Mac mini", 18.0, 64 * gib, 926 * gib, lambda m: None if m > 180 else 3 + 2 * math.sin(m / 9), lambda m: 26.0,
+                 lambda m: 8.3, 0),
+        "nas": ("家里 NAS", 4.0, 8 * gib, 16000 * gib, lambda m: 6 + 3 * math.sin(m / 50), lambda m: 41.0, lambda m: 77.0, 40),
+        "idle": ("测试机", 56.0, 230 * gib, 491 * gib, lambda m: 0.1, lambda m: 0.2, lambda m: 14.0, 0),
+    }
+    registry = {}
+    for alias, (title, cores, limit, total, cpu, mem, disk, off) in machines.items():
+        registry[alias] = {"title": title, "key_sha256": "0" * 64, "joined_at": now - 30 * 86400, "via": "paste", "info": {}}
+        heard = now - off * 60
+        nodes.write_link(state, alias, connected=not off, heard=heard)
+        start = int(now // 60) * 60 - 1440 * 60
+        folder = nodes.node_dir(state, alias) / "minutes"
+        for t in range(start, int(heard // 60) * 60, 60):
+            ago = (now - t) / 60
+            used = mem(ago)
+            nodes.append_line(folder / ("%s.jsonl" % nodes.day(t)),
+                              {"t": t, "n": 6, "cpu": None if cpu(ago) is None else round(cpu(ago), 1), "mem": round(used, 1),
+                               "disk": {"/": round(disk(ago), 1)}})
+        last_cpu, last_mem = cpu(off), mem(off)
+        write_json(nodes.node_dir(state, alias) / "latest.json",
+                   {"t": heard - 5, "got": heard - 5, "mem": {"pct": round(last_mem, 1), "used": int(limit * last_mem / 100), "limit": limit},
+                    "cpu": {"cores": cores, **({} if last_cpu is None else {"pct": round(last_cpu, 1)})},
+                    "disk": [{"path": "/", "pct": disk(off), "free": int(total * (1 - disk(off) / 100)), "total": total}]})
+    write_json(nodes.nodes_dir(state) / "registry.json", {"schema": 1, "nodes": registry})
+    devices_file = scratch / "devices.json"
+    devices_file.write_text(json.dumps({"schema": 1, "devices": {
+        "gpu-a": {"title": "训练机", "ssh": {"host": "gpu-a"}, "access": "write", "note": "跑训练和评测"},
+        "mini": {"title": "Mac mini", "ssh": {"host": "mini"}, "access": "read", "note": "打包 iOS"},
+        "idle": {"title": "测试机", "ssh": {"host": "idle", "options": ["-p", "2222"]}, "access": "write", "note": "个人测试机"},
+        "nas": {"title": "家里 NAS", "access": "read", "note": "只看状况"}}}, ensure_ascii=False))  # No ssh: watched only.
+    os.environ.update({"COVEY_DEVICES": "1", "COVEY_DEVICES_FILE": str(devices_file)})
+    for alias, ok, ago in (("gpu-a", True, 60), ("mini", True, 300), ("idle", True, 30)):
+        write_json(state / "devices" / alias / "health.json", {"at": now - ago, "ok": ok})
+        write_json(state / "devices" / alias / "profile.json", {"check": {"at": now - 15 * 3600, "ok": True, "text": "体检通过", "steps": 3}})
+    repos = {"home": {"tail": "…/absolute/work"}, "items": [], "worktrees": {"total": 0, "prunable": []},
+             "devices": [{"alias": "gpu-a", "title": "训练机", "access": "write"}, {"alias": "mini", "title": "Mac mini", "access": "read"},
+                         {"alias": "idle", "title": "测试机", "access": "write"}]}
+    return {"nodes": web_panels.nodes_tab(state, None, now), "repos": repos}
 
 
 def demo_quota(state, now):
@@ -514,6 +573,13 @@ def main(argv=None):
                 extra = [*extra, *demo_quota(state, now)]
             if "schedules" in pages or "schedule_form" in pages:
                 extra = [*extra, *demo_schedules(state, now)]
+            if "devices" in pages:  # 路径与设备: its parts go into the 设置 item demo_assist made.
+                from covey.core import web_sync
+                parts = demo_devices(state, now, scratch)
+                extra = [web_sync.item("settings", web_sync.SETTINGS_KEY,
+                                       {**each["data"], **parts, "tabs": [*each["data"]["tabs"], {"key": "repos", "label": "常用路径"},
+                                                                          {"key": "nodes", "label": "设备"}]})
+                         if each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY else each for each in extra]
             print("pushed", push(state, base, key_file, now, extra), "items")
             shoot(base, login(base, key_file.read_text().strip()), out, args.browser, pages, args.variants)
         finally:

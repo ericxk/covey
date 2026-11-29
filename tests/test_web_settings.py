@@ -1198,6 +1198,9 @@ class DevicesPageTest(SettingsCase):
         self.assertIn("连得上", mac["link"]["text"])
         self.assertEqual((mac["check"]["ok"], mac["check"]["steps"]), (True, 3))
         self.assertIsNotNone(mac["node"])
+        self.assertEqual(set(mac["node"]), {"dot", "line", "grey", "now", "trend"})  # v50: the charts' numbers.
+        self.assertIsNone(mac["node"]["now"])  # No sample yet.
+        self.assertEqual((len(mac["node"]["trend"]["h1"]["cpu"]), len(mac["node"]["trend"]["d1"]["mem"])), (60, 144))
         self.assertEqual((rows["testbox"]["link"]["state"], rows["testbox"]["access"], rows["testbox"]["node"]), ("down", "", None))
         self.assertIn("ssh 连不上", rows["testbox"]["link"]["text"])
         self.assertEqual((rows["nas"]["listed"], rows["nas"]["title"], rows["nas"]["link"]), (False, "NAS", None))

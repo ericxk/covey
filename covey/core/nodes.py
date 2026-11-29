@@ -15,6 +15,9 @@ Everything is under ``<state>/nodes/``:
   (one row a minute: ``minute_row``), ``alerts.json`` (each rule's state, core/node_rules.py) and ``alerts.jsonl``.
 - ``events/``: alert events for the Bridge to send (app/node_alerts.py), one file each.
 
+The 设备 page draws each node's state as charts (``gauges``: the newest sample's CPU, memory and fullest disk; ``trend``: the
+last hour a minute a point and the last day ten minutes a point, read from ``minutes/``, a file's new lines only, ``Trends``).
+
 Standard library plus core/state, core/file_lock and core/env.
 """
 from __future__ import annotations
@@ -27,6 +30,7 @@ import os
 import re
 import secrets
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +49,7 @@ RAW_DAYS = 3
 MINUTE_DAYS = 30
 CERT_DAYS = 3650
 ONLINE_SECONDS = 45.0  # A node heard from within this is online.
+TREND_SPANS = {"h1": (3600, 60), "d1": (86400, 600)}  # The 设备 page's charts: (seconds shown, seconds a point).
 
 
 def listen_spec(environ=None):
@@ -369,3 +374,108 @@ def prune(state_dir, *, now=None):
                     except OSError:
                         pass
     return removed
+
+
+# ---------------------------------------------------------------- what the 设备 page draws
+
+def _number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def gauges(latest):
+    """A node's newest sample as the 设备 page's charts read it: {at, cpu, cores, mem, mem_used, mem_limit, disk, disk_path,
+    disk_free, disk_total}, percentages and bytes; None where the node did not measure it (a CPU before its second sample, a
+    machine with no disk listed). None for no sample at all."""
+    if not isinstance(latest, dict) or not latest:
+        return None
+    cpu, mem = latest.get("cpu") or {}, latest.get("mem") or {}
+    disks = [d for d in latest.get("disk") or [] if isinstance(d, dict) and _number(d.get("pct")) is not None]
+    fullest = max(disks, key=lambda d: d["pct"]) if disks else {}
+    return {"at": _number(latest.get("t")), "cpu": _number(cpu.get("pct")), "cores": _number(cpu.get("cores")),
+            "mem": _number(mem.get("pct")), "mem_used": _number(mem.get("used")), "mem_limit": _number(mem.get("limit")),
+            "disk": _number(fullest.get("pct")), "disk_path": str(fullest["path"]) if fullest.get("path") else None,
+            "disk_free": _number(fullest.get("free")), "disk_total": _number(fullest.get("total"))}
+
+
+def _point(row):
+    """(CPU, memory, fullest disk) of a minute row, None where it has none."""
+    disk = [v for v in (row.get("disk") or {}).values() if _number(v) is not None] if isinstance(row.get("disk"), dict) else []
+    return _number(row.get("cpu")), _number(row.get("mem")), (max(disk) if disk else None)
+
+
+class Trends:
+    """The minute rows of every node the 设备 page asked for, kept since the oldest a chart shows: a day file is read from where
+    the last read stopped (a line not ended yet waits), so the page built every minute reads a minute's new lines, not the day."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.nodes = {}  # minutes folder -> {"read": {file name: bytes read}, "rows": {minute start: (cpu, mem, disk)}}
+
+    def rows(self, folder, since, now):
+        """{minute start: (cpu, mem, disk)} of ``folder``'s rows from ``since`` on."""
+        with self.lock:
+            seen = self.nodes.setdefault(str(folder), {"read": {}, "rows": {}})
+            day_at = dt.datetime.fromtimestamp(since).date()
+            last = dt.datetime.fromtimestamp(now).date()
+            wanted = set()
+            while day_at <= last:
+                name = "%s.jsonl" % day_at.strftime("%Y%m%d")
+                wanted.add(name)
+                self._read(folder / name, name, seen)
+                day_at += dt.timedelta(days=1)
+            seen["read"] = {name: at for name, at in seen["read"].items() if name in wanted}
+            seen["rows"] = {t: v for t, v in seen["rows"].items() if t >= since}
+            return dict(seen["rows"])
+
+    @staticmethod
+    def _read(path, name, seen):
+        at = seen["read"].get(name, 0)
+        try:
+            with open(path, "rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() < at:  # The file is shorter than what was read: written again, read it whole.
+                    at = 0
+                handle.seek(at)
+                chunk = handle.read()
+        except OSError:
+            return
+        end = chunk.rfind(b"\n") + 1
+        for line in chunk[:end].splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and _number(row.get("t")) is not None:
+                seen["rows"][int(row["t"])] = _point(row)
+        seen["read"][name] = at + end
+
+
+TRENDS = Trends()
+
+
+def _bucket(values, fold):
+    values = [v for v in values if v is not None]
+    return round(fold(values), 1) if values else None
+
+
+def trend(state_dir, alias, now=None, *, trends=None):
+    """A node's charts on the 设备 page, by TREND_SPANS key: {t0, step, cpu, mem, disk}, from ``t0`` (epoch seconds) one value a
+    ``step`` seconds, None where no minute row is (the node was off or not yet there). ``h1``: the last hour's ended minutes, each
+    as its row (CPU and memory the minute's average); ``d1``: the last day by ten minutes up to the one under way, CPU the average
+    of its minutes, memory and disk their highest."""
+    now = time.time() if now is None else now
+    widest = max(span for span, _ in TREND_SPANS.values())
+    rows = (trends or TRENDS).rows(node_dir(state_dir, alias) / "minutes", now - widest - 600, now)
+    out = {}
+    for key, (span, step) in TREND_SPANS.items():
+        count = span // step
+        end = int(now // step) * step - (step if step == 60 else 0)  # The minute rows are written when the minute ends.
+        t0 = end - (count - 1) * step
+        cpu, mem, disk = [], [], []
+        for start in range(t0, end + 1, step):
+            inside = [rows[t] for t in range(start, start + step, 60) if t in rows]
+            cpu.append(_bucket([p[0] for p in inside], lambda v: sum(v) / len(v)))
+            mem.append(_bucket([p[1] for p in inside], max))
+            disk.append(_bucket([p[2] for p in inside], max))
+        out[key] = {"t0": t0, "step": step, "cpu": cpu, "mem": mem, "disk": disk}
+    return out

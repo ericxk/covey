@@ -133,10 +133,21 @@ def check_state(state_dir, alias) -> dict | None:
             **({"steps": check["steps"]} if isinstance(check.get("steps"), int) else {})}
 
 
+def monitor(state_dir, alias, node, now) -> dict:
+    """The charts of a node's row (data contract v50): ``now``, its newest sample's numbers (core/nodes.py ``gauges``, None before
+    the first), and ``trend``, the last hour and the last day (``nodes.trend``; {} when the minute rows cannot be read)."""
+    from covey.core import nodes
+    try:
+        trend = nodes.trend(state_dir, alias, now)
+    except (OSError, ValueError):
+        trend = {}
+    return {"now": node.get("gauges"), "trend": trend}
+
+
 def device_rows(state_dir, now=None) -> tuple[list, str]:
     """(the 设备 page's rows, why devices.json cannot be read or ''): the hub's own node first, then every machine of devices.json
     (its ssh entries and the watched ones) and of the node registry, joined by alias, by alias. A row: {alias, title, note, access,
-    listed, ssh, runs, link, node, check, checking, local}."""
+    listed, ssh, runs, link, node, check, checking, local}; ``node`` is {dot, line, grey, now, trend} (``monitor``)."""
     from covey.app.node_panel import facts
     from covey.core import devices, nodes
     now = time.time() if now is None else now
@@ -163,7 +174,8 @@ def device_rows(state_dir, now=None) -> tuple[list, str]:
                      "access": device.access if device is not None else "", "listed": device is not None,
                      "ssh": devices.ssh_text(device) if device is not None else "", "runs": runs,
                      "link": link_state(state_dir, alias, now) if runs else None,
-                     "node": {key: shown[key] for key in ("dot", "line", "grey")} if shown else None,
+                     "node": {**{key: shown[key] for key in ("dot", "line", "grey")}, **monitor(state_dir, alias, node, now)}
+                     if shown else None,
                      "check": check_state(state_dir, alias) if device is not None else None,
                      "checking": {"state": check.get("state"), "message": check.get("message") or ""}
                      if check and not check.get("adding") else None, "local": local})

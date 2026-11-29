@@ -183,7 +183,10 @@ def alert_text(event, name, tasks):
 
 
 def percent(value):
-    return f"{value:.0f}%" if isinstance(value, (int, float)) else "?"
+    """12%; under half a percent but not 0 is <1% (a container using 0.6 GiB of 230 GiB is not at 0%)."""
+    if not isinstance(value, (int, float)):
+        return "?"
+    return "<1%" if 0 < value < 0.5 else f"{value:.0f}%"
 
 
 def machine_lines(name, link, latest, *, online, now=None):

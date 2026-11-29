@@ -31,7 +31,7 @@ export function deliveryState(d: Pick<DeliveryItem, 'deployed' | 'commit' | 'art
   return { state: 'done', text: '做完' };
 }
 
-/** 机器一行里的几个数：监控节点那行“CPU 9% · 内存 80% · 盘 51%”拆成格；读不到（?）是 null；80% 及以上算吃紧 */
+/** 机器一行里的几个数：监控节点那行“CPU 9% · 内存 80% · 盘 51%”拆成格；读不到（?）是 null，不到 0.5% 的“<1%”记成 0.4；80% 及以上算吃紧 */
 export interface Meter {
   label: string;
   value: number | null;
@@ -39,8 +39,8 @@ export interface Meter {
 }
 export function meters(line: string): Meter[] {
   const out: Meter[] = [];
-  for (const m of String(line || '').matchAll(/(CPU|GPU|内存|显存|盘)\s*([\d.]+%|\?)/g)) {
-    const value: number | null = m[2] === '?' ? null : Math.round(Number(m[2].replace('%', '')));
+  for (const m of String(line || '').matchAll(/(CPU|GPU|内存|显存|盘)\s*([\d.]+%|<1%|\?)/g)) {
+    const value: number | null = m[2] === '?' ? null : m[2] === '<1%' ? 0.4 : Math.round(Number(m[2].replace('%', '')));
     out.push({ label: m[1], value, hot: value !== null && value >= 80 });
   }
   return out;

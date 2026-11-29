@@ -1124,6 +1124,34 @@ export interface SettingsNodesPage {
   /** v46：devices.json 读不出来时的原因 */
   error?: string;
 }
+/** v50：监控节点最新一次采样（Covey core/nodes.py 的 gauges）：百分比和字节；null 是这台没测（如旧节点在 macOS 上不测 CPU） */
+export interface SettingsNodeGauges {
+  /** 采样时刻（epoch 秒） */
+  at: number | null;
+  cpu: number | null;
+  cores: number | null;
+  mem: number | null;
+  mem_used: number | null;
+  mem_limit: number | null;
+  /** 最满的那块盘 */
+  disk: number | null;
+  disk_path: string | null;
+  disk_free: number | null;
+  disk_total: number | null;
+}
+/** v50：一段时间的曲线：从 t0（epoch 秒）起每 step 秒一个值，三条一样长；null 是那段没有记录（节点没开、还没装） */
+export interface SettingsNodeTrend {
+  t0: number;
+  step: number;
+  cpu: (number | null)[];
+  mem: (number | null)[];
+  disk: (number | null)[];
+}
+/** v50：h1 近 1 小时（每分钟一点）、d1 近 24 小时（每 10 分钟一点）；读不出分钟记录时是 {} */
+export interface SettingsNodeTrends {
+  h1?: SettingsNodeTrend;
+  d1?: SettingsNodeTrend;
+}
 /** v46：设备页的一行：一台机器（devices.json 里的、只装了监控节点的，或两者都有） */
 export interface SettingsDeviceRow {
   alias: string;
@@ -1140,8 +1168,8 @@ export interface SettingsDeviceRow {
   runs: boolean;
   /** Covey 上次经 ssh 看它：ok 连得上，down 连不上，never 还没连过；没有 ssh 是 null */
   link: { state: 'ok' | 'down' | 'never'; text: string } | null;
-  /** 监控节点的状况；没装节点是 null */
-  node: { dot: SettingsNodeDot; line: string; grey: string | boolean } | null;
+  /** 监控节点的状况；没装节点是 null。v50 另带 now、trend（画监控图），旧 Covey 没有，照旧写 line */
+  node: { dot: SettingsNodeDot; line: string; grey: string | boolean; now?: SettingsNodeGauges | null; trend?: SettingsNodeTrends } | null;
   /** 上次体检（或自检）：steps 3 是网页上的体检（ssh、设备端小程序、hello） */
   check: { ok: boolean; at: number; text: string; steps?: number } | null;
   /** 网页上点的体检正在跑或刚结束 */

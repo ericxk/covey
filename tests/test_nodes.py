@@ -148,6 +148,40 @@ class RecordsTest(unittest.TestCase):
         self.assertFalse(old.exists())
 
 
+    def test_gauges_read_the_newest_sample_and_leave_what_was_not_measured_none(self):
+        latest = {"t": 50.0, "cpu": {"cores": 18.0}, "mem": {"pct": 0.2, "used": 600 << 20, "limit": 230 << 30},
+                  "disk": [{"path": "/", "pct": 8.3, "free": 9, "total": 10}, {"path": "/data", "pct": 51.5, "free": 4, "total": 8},
+                           {"path": "/gone", "error": "OSError"}]}
+        got = nodes.gauges(latest)
+        self.assertEqual((got["cpu"], got["cores"], got["mem"], got["disk"], got["disk_path"], got["disk_free"]),
+                         (None, 18.0, 0.2, 51.5, "/data", 4))  # macOS before its node measured CPU: None, not 0.
+        self.assertIsNone(nodes.gauges({}))
+        self.assertIsNone(nodes.gauges({"t": 1, "disk": []})["disk"])
+
+    def test_trend_buckets_the_minute_rows_and_reads_only_new_lines(self):
+        now = 1_800_000_000 + 330  # Thirty seconds into a minute, five and a half into a ten-minute bucket.
+        folder = self.state / "nodes" / "box" / "minutes"
+        day = folder / ("%s.jsonl" % nodes.day(now))
+        last = now // 60 * 60 - 60  # The last minute that ended.
+        rows = [{"t": last - 60 * i, "cpu": 10.0 + i, "mem": 40.0 + i, "disk": {"/": 50.0, "/data": 70.0 - i}} for i in (0, 1, 2)]
+        for row in reversed(rows):
+            nodes.append_line(day, row)
+        trends = nodes.Trends()
+        got = nodes.trend(self.state, "box", now, trends=trends)
+        hour, daily = got["h1"], got["d1"]
+        self.assertEqual((hour["step"], len(hour["cpu"]), hour["t0"] + 59 * 60), (60, 60, last))
+        self.assertEqual((hour["cpu"][-3:], hour["mem"][-1], hour["disk"][-3:]), ([12.0, 11.0, 10.0], 40.0, [68.0, 69.0, 70.0]))
+        self.assertTrue(all(v is None for v in hour["cpu"][:-3]))  # Gaps stay gaps, never 0.
+        self.assertEqual((daily["step"], len(daily["cpu"]), daily["t0"] + 143 * 600), (600, 144, now // 600 * 600))
+        self.assertEqual((daily["cpu"][-1], daily["mem"][-1], daily["disk"][-1]), (11.0, 42.0, 70.0))  # Average CPU, highest memory and disk.
+        with open(day, "a") as handle:  # A new minute, and half of the next one's line.
+            handle.write(json.dumps({"t": last + 60, "cpu": 99.0, "mem": 1.0, "disk": {}}) + "\n" + '{"t": ')
+        again = nodes.trend(self.state, "box", now + 60, trends=trends)["h1"]
+        self.assertEqual((again["cpu"][-1], again["disk"][-1], again["cpu"][-4]), (99.0, None, 12.0))
+        self.assertEqual(trends.nodes[str(folder)]["read"][day.name], day.stat().st_size - len('{"t": '))  # The unended line waits.
+        self.assertEqual(nodes.trend(self.state, "nobody", now)["h1"]["cpu"], [None] * 60)
+
+
 class AgentTest(unittest.TestCase):
     def test_ring_reads_back_from_memory_and_from_files(self):
         folder = tempfile.mkdtemp()
@@ -173,6 +207,22 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(sampler.interval(), node_agent.BURST)
         clock[0] = 10 + node_agent.BURST_HOLD + 1
         self.assertEqual(sampler.interval(), node_agent.INTERVAL)
+
+    def test_macos_cpu_from_mach_ticks(self):
+        ticks = iter([(100, 50, 1000, 0), (130, 60, 1060, 10), None])
+        with mock.patch.object(node_agent, "cpu_counters", return_value=(None, 4.0, None)), \
+                mock.patch.object(node_agent, "mach_cpu_ticks", side_effect=lambda: next(ticks)), \
+                mock.patch.object(node_agent, "memory", return_value={}), mock.patch.object(node_agent, "processes_ps", return_value=[]), \
+                mock.patch.object(node_agent, "processes_linux", return_value=[]), mock.patch.object(node_agent, "gpus", return_value=None):
+            sampler = node_agent.Sampler()
+            self.assertNotIn("pct", sampler.sample()["cpu"])  # The first reading has nothing to compare with.
+            cpu = sampler.sample()["cpu"]
+            self.assertEqual((cpu["pct"], cpu["used"]), (45.5, 1.82))  # 50 busy ticks of 110.
+            self.assertNotIn("pct", sampler.sample()["cpu"])  # Mach could not be read: no number, never 0.
+        self.assertEqual(node_agent.busy_share((2 ** 32 - 10, 0, 0, 0), (10, 0, 20, 0)), 0.5)  # A counter wrapped.
+        self.assertIsNone(node_agent.busy_share((1, 1, 1, 1), (1, 1, 1, 1)))
+        if sys.platform != "darwin":
+            self.assertIsNone(node_agent.mach_cpu_ticks())
 
     def test_a_real_sample_has_the_parts(self):
         got = node_agent.Sampler(["/"]).sample()
@@ -554,6 +604,9 @@ class CardsTest(unittest.TestCase):
         line, _ = node_cards.machine_lines("gpu1", {"heard": time.time() - 3600}, latest, online=False)
         self.assertTrue(line.startswith("🔴 gpu1 · 失联 1 小时"))
         self.assertTrue(node_cards.machine_lines("x", {}, {}, online=False)[0].startswith("⚪"))
+
+    def test_a_share_under_half_a_percent_is_not_0(self):
+        self.assertEqual([node_cards.percent(v) for v in (0, 0.2, 0.6, 76.1, None)], ["0%", "<1%", "1%", "76%", "?"])
 
     def test_a_disk_card_shows_growth_writers_and_places(self):
         event = {"rule": "disk:/", "kind": "raise", "at": 0, "path": "/", "pct": 90.0, "free": 49 << 30,

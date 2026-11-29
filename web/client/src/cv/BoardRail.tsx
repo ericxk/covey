@@ -10,6 +10,7 @@ import { useTick } from './ui';
 import { canDo } from './v34';
 import { RevisitPanel } from './V34Bits';
 import { DEVICES_AT, PATHS_TO } from './pathsDevices';
+import { pctText } from './deviceMonitor';
 import './boardrail.css';
 
 /* 看板右栏（T973 第二版，主人选的样张 A「交付优先」）：最近交付 → Covey 定时回看 → 机器 → 额度 → 用量一行。
@@ -67,7 +68,7 @@ const Machines: React.FC = () => {
           <span className="br-mt">{r.title}</span>
           <span className="br-ms">
             {r.meters.length
-              ? r.meters.map((m: Meter) => <span key={m.label} className={`br-m${m.hot ? ' hot' : ''}`}><em>{m.label}</em>{m.value === null ? '—' : `${m.value}%`}</span>)
+              ? r.meters.map((m: Meter) => <span key={m.label} className={`br-m${m.hot ? ' hot' : ''}`}><em>{m.label}</em>{pctText(m.value)}</span>)
               : <span className="br-meta">{r.note}</span>}
           </span>
         </div>
