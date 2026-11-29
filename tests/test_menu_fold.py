@@ -233,7 +233,7 @@ class MenuFoldTests(ProxyCase):
         card_id, folded, sequence = self.puts[-1]
         self.assertEqual((card_id, sequence, folded['header']['title']['content']), ('cid1', 1, '配置'))
         self.assertEqual([v['tab'] for v in tab_values(folded)],
-                         ['config', 'repos', 'groups', 'doctor'])  # 诊断: always (能做什么 is under it, T898).
+                         ['config', 'repos', 'doctor'])  # 诊断: always (能做什么 is under it, T898); 群聊 is gone (T987).
         self.assertEqual(len(folded['body']['elements']), 2)  # The tab row and the line, none of the panel.
         record = read_json(path)
         self.assertEqual((record[FOLDED], record['tab'], record['turned']), (True, 'config', ['ev-t1']))
@@ -245,18 +245,18 @@ class MenuFoldTests(ProxyCase):
         self.assertNotIn(FOLDED, read_json(path))
         self.assertEqual(self.press(main, 'ev-t3', 'om_1'), 'settings_fold')
         # Another tab, from the folded card: that tab, unfolded.
-        groups = next(v for v in tab_values(self.card()) if v['tab'] == 'groups')
-        self.assertEqual(self.press(groups, 'ev-t4', 'om_1'), 'settings_tab')
+        other = next(v for v in tab_values(self.card()) if v['tab'] == 'repos')  # 群聊 was this tab until T987.
+        self.assertEqual(self.press(other, 'ev-t4', 'om_1'), 'settings_tab')
         self.assertEqual((self.puts[-1][0], self.puts[-1][2], self.card()['header']['title']['content']),
-                         ('cid1', 4, '群聊'))
+                         ('cid1', 4, '仓库'))
         self.assertNotIn('已收起', self.text())
         record = read_json(path)
-        self.assertEqual((FOLDED in record, record['tab'], record['sequence']), (False, 'groups', 4))
+        self.assertEqual((FOLDED in record, record['tab'], record['sequence']), (False, 'repos', 4))
         # The menu's 设置 folds it on the tab it shows; the tab unfolds it.
         self.assertEqual(self.click(MENU_KEY, 'ev2'), (MENU_KEY, 'fold'))
-        self.assertEqual((self.card()['header']['title']['content'], self.puts[-1][2]), ('群聊', 5))
-        self.assertIn('再点「群聊」或菜单「设置」展开', self.text())
-        self.assertEqual(self.press(groups, 'ev-t5', 'om_1'), 'settings_unfold')
+        self.assertEqual((self.card()['header']['title']['content'], self.puts[-1][2]), ('仓库', 5))
+        self.assertIn('再点「仓库」或菜单「设置」展开', self.text())
+        self.assertEqual(self.press(other, 'ev-t5', 'om_1'), 'settings_unfold')
         self.assertEqual(self.puts[-1][2], 6)
         self.assertEqual(self.count, 1)
         self.app.messenger.recall.assert_not_called()
