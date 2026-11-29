@@ -1,6 +1,6 @@
 /* 周期任务页（数据约定 v48）的纯函数：时刻怎么写、表单的草稿和校验、每一条和每一次结果写什么。规则的中文写法和下一次时刻
  * 在 shared/schedules.ts（和 Covey 一样算），这里只管页面上的字。单测在 scripts/schedules.test.mjs。 */
-import type { ScheduleEvery, ScheduleItem, ScheduleLimits, ScheduleRule, ScheduleRun, SchedulesData, SchedulesResponse, ScheduleTarget, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { ScheduleEvery, ScheduleItem, ScheduleLimits, ScheduleRule, ScheduleRun, SchedulesData, SchedulesResponse } from '@shared/api.interface';
 import { DAY_NAMES, SCHEDULE_LIMITS, ZONE_SECONDS, dayStart, nextAfter, ruleOf, ruleText, weekdayOf } from '@shared/schedules';
 import { canDo } from './v34';
 
@@ -40,7 +40,6 @@ export function previewLine(rule: ScheduleRule | string, now: number): { text: s
 
 /** 表单的草稿：规则拆成几个控件各自的值，换种类时别的种类填过的不丢 */
 export interface Draft {
-  target: string;
   title: string;
   prompt: string;
   every: ScheduleEvery;
@@ -50,15 +49,11 @@ export interface Draft {
   enabled: boolean;
 }
 
-/** 新建从这里起：交给能选的第一个（管家在时是管家；快照还没到是空串，表单用下拉的第一个补上，见 withTarget）、工作日 09:00；
- *  改一条从它现在的样子起 */
-export function draftOf(item: ScheduleItem | null, targets: readonly ScheduleTarget[]): Draft {
-  if (!item) {
-    return { target: targets[0]?.key ?? '', title: '', prompt: '', every: 'workday', at: '09:00', days: [1], hours: 2, enabled: true };
-  }
+/** 新建从这里起：工作日 09:00；改一条从它现在的样子起。交给谁不选：到点由管家判断（自己答、开话题、交给已有话题或专项负责人） */
+export function draftOf(item: ScheduleItem | null): Draft {
+  if (!item) return { title: '', prompt: '', every: 'workday', at: '09:00', days: [1], hours: 2, enabled: true };
   const r: ScheduleRule | null = item.rule;
   return {
-    target: item.target.key,
     title: item.title,
     prompt: item.prompt,
     every: r?.every ?? 'workday',
@@ -69,16 +64,12 @@ export function draftOf(item: ScheduleItem | null, targets: readonly ScheduleTar
   };
 }
 
-/** 草稿还没选交给谁（新建时快照还没到）就用下拉现在显示的第一个 */
-export const withTarget = (d: Draft, options: readonly { value: string }[]): Draft => (d.target ? d : { ...d, target: options[0]?.value ?? '' });
-
 /** 草稿的规则（照 Covey 的认法）：认不了是一句说哪里不对的话 */
 export const draftRule = (d: Draft, hoursMax: number = SCHEDULE_LIMITS.hours_max): ScheduleRule | string =>
   ruleOf({ every: d.every, at: d.at, ...(d.every === 'week' ? { days: d.days } : {}), ...(d.every === 'hours' ? { hours: d.hours } : {}) }, hoursMax);
 
 /** 草稿还差什么（按表单从上到下），都齐了是空串 */
 export function draftProblem(d: Draft, lim: ScheduleLimits = SCHEDULE_LIMITS): string {
-  if (!d.target) return '选交给谁';
   const title: string = d.title.trim();
   if (!title) return '写一个标题';
   if (chars(title) > lim.title) return `标题最多 ${lim.title} 字`;
@@ -97,7 +88,6 @@ export function savePayload(d: Draft, id?: string): Record<string, unknown> {
     ...(id ? { id } : {}),
     title: d.title.trim(),
     prompt: d.prompt.trim(),
-    target: d.target,
     rule: typeof rule === 'string' ? null : rule,
   };
 }
@@ -115,36 +105,6 @@ export function sortItems(items: readonly ScheduleItem[]): ScheduleItem[] {
     if (a.enabled) return (a.next_at ?? Infinity) - (b.next_at ?? Infinity);
     return b.updated_at - a.updated_at;
   });
-}
-
-/** “交给”最多列几个话题 */
-export const TARGET_TOPICS = 40;
-const TOPIC_KEY_RE = /^[0-9a-f]{16,128}$/u;
-
-/** 话题在下拉里的写法：T12 标题（没有号的只写标题） */
-export const topicLabel = (t: Pick<SnapshotTopic, 'number' | 'title'>): string =>
-  [t.number ? `T${t.number}` : '', Array.from(t.title.trim()).slice(0, 30).join('')].filter(Boolean).join(' ') || '（没有标题的话题）';
-
-/** “交给谁”能选的，页面从快照拼（Covey 不推）：管家在（快照有管家）时第一个是管家；再是普通话题（不是专项的、不是管家和负责人），
- *  更新时间新的在前，最多 TARGET_TOPICS 个 */
-export function targetsOf(snap: Pick<SnapshotResponse, 'butler_key' | 'topics'> | null | undefined): ScheduleTarget[] {
-  if (!snap) return [];
-  const out: ScheduleTarget[] = snap.butler_key ? [{ key: 'butler', label: '管家' }] : [];
-  const topics: SnapshotTopic[] = snap.topics
-    .filter((t: SnapshotTopic) => t.kind === 'topic' && !t.project_key && TOPIC_KEY_RE.test(t.key))
-    .sort((a: SnapshotTopic, b: SnapshotTopic) => b.updated_at - a.updated_at)
-    .slice(0, TARGET_TOPICS);
-  for (const t of topics) out.push({ key: t.key, label: topicLabel(t) });
-  return out;
-}
-
-/** 表单的“交给”下拉：能选的（targetsOf）；改一条时它现在交给的不在里面（话题久没动、成了专项的、不在了）也列上，用 Covey 给的写法 */
-export function targetOptions(targets: readonly ScheduleTarget[], item: ScheduleItem | null): { value: string; label: string }[] {
-  const out: { value: string; label: string }[] = targets.map((t: ScheduleTarget) => ({ value: t.key, label: t.label }));
-  if (item && !out.some((o) => o.value === item.target.key)) {
-    out.push({ value: item.target.key, label: `${item.target.label}${item.target.gone ? '（不在了）' : ''}` });
-  }
-  return out;
 }
 
 export type RunTone = 'ok' | 'bad' | 'run' | 'faint';

@@ -124,12 +124,13 @@ MEMORY_TOOLS = (
 SCHEDULES_ENV = "COVEY_SCHEDULES"
 SCHEDULE_TOOLS = (
     {"name": "schedules_list",
-     "description": "列出主人的周期任务：id、标题、规则（如“工作日 09:00”）、交给谁、下一次时间、上一次怎样、要做的事。"
+     "description": "列出主人的周期任务：id、标题、规则（如“工作日 09:00”）、下一次时间、上一次怎样、要做的事。"
                     "主人问有哪些定时、周期任务，或要改、停、删某一个前先用它。",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "schedule_set",
      "description": "主人明说要定期做一件事时（“每个工作日 9 点帮我看一下 X”“每周五下午让 T12 出周报”）建一个周期任务："
-                    "到点 Bridge 自己发起一轮，交给你（管家）或某个普通话题。只要等一次外部结果的，让话题写到点回来看，不用它。"
+                    "到点 Bridge 起你（管家）一轮，那时由你判断自己答、开新话题、交给已有话题还是专项负责人，不用现在定交给谁；"
+                    "主人点名了话题或专项的，写进 prompt（如“交给 T12”）。只要等一次外部结果的，让话题写到点回来看，不用它。"
                     "到点那一轮看不到现在的对话：prompt 里把背景写全（为什么做、看哪里、怎么算做完、做完怎么交给主人），"
                     "用主人的说法，不写本机路径。上一次还没跑完的，这一次跳过；Covey 停着时错过的只补最近一次。"
                     "给 id 是改：只改给了的字段；enabled false 停用、true 启用；remove true 删掉（主人说删才删）。"
@@ -138,7 +139,6 @@ SCHEDULE_TOOLS = (
          "id": {"type": "string", "description": "改、停、删时填：schedules_list 里的 id；新建不填"},
          "title": {"type": "string", "description": "标题，说是哪件事：中文，20 字以内"},
          "prompt": {"type": "string", "description": "到点要做的事和全部背景（最多 2000 字）：到点那一轮看不到现在的对话"},
-         "target": {"type": "string", "description": "交给谁：butler（你自己，管家）或话题的 T 号（如 T412）；专项的话题不行"},
          "every": {"type": "string", "enum": ["day", "workday", "week", "hours"],
                    "description": "day 每天，workday 工作日（周一到周五，不认节假日），week 每周的某几天（填 days），"
                                   "hours 每天从 at 起每隔几小时（填 hours）"},

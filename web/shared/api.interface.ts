@@ -1744,7 +1744,7 @@ export interface QuotaResponse {
   at: string;
 }
 
-/* ===== v48：周期任务（docs/web.md 数据约定 v48）。到点 Covey 自己发起一轮，交给管家或某个话题做一件事；
+/* ===== v48：周期任务（docs/web.md 数据约定 v48）。到点 Covey 自己发起一轮交给管家，由管家判断自己答、开话题、交给已有话题或专项负责人；
  * 规则的中文写法和下一次时刻在 shared/schedules.ts（两边一样算），旧 Covey 不推 schedules、ops 里没有 schedule_save 时页面不画入口 ===== */
 
 /** 规则的种类：每天、工作日（周一到周五）、每周几、每天从 at 起每隔几小时 */
@@ -1775,7 +1775,7 @@ export interface ScheduleRun {
   /** 那一轮在哪个话题（管家的是管家话题的 key）；没排是空串 */
   topic_key: string;
 }
-/** 交给谁：key 是 butler 或话题 id，label 是“管家”或“T123 标题”；gone：话题已经不在了（不是普通话题了） */
+/** 旧约定（T991 第一版）的交给谁：Covey 现在总推管家，页面不画；留着让旧数据照样认 */
 export interface ScheduleTarget {
   key: string;
   label: string;
@@ -1786,16 +1786,17 @@ export interface ScheduleItem {
   title: string;
   /** 要做的事和背景：到点那一轮只看得到它 */
   prompt: string;
-  target: ScheduleTarget;
+  /** 旧约定留下的，页面不画（到点都交管家判断） */
+  target?: ScheduleTarget;
   /** 形状不对时是 null（页面照写 rule_text，编辑时从默认规则起） */
   rule: ScheduleRule | null;
   rule_text: string;
   enabled: boolean;
-  /** Covey 自己停的原因（话题不在了…），主人停的是空串 */
+  /** 不是主人停的原因，主人停的是空串 */
   paused_why: string;
   /** 下一次（秒）；停着是 null */
   next_at: number | null;
-  /** 上一次排出去的那一轮还没结束 */
+  /** 上一次排出去的那一轮（或管家从它交出去的那一轮）还没结束 */
   running: boolean;
   created_at: number;
   updated_at: number;
@@ -1811,7 +1812,7 @@ export interface ScheduleLimits {
   hours_max: number;
 }
 /** settings 条目 schedules：on 为 false（COVEY_SCHEDULES=0）时页面不画入口。一条都没有、也从没推过时 Covey 不推这个条目，
- * 页面照空列表画（limits 用 shared/schedules.ts 的 SCHEDULE_LIMITS）。表单“交给谁”的选项页面从快照自己拼（schedules.ts targetsOf） */
+ * 页面照空列表画（limits 用 shared/schedules.ts 的 SCHEDULE_LIMITS）。表单不问交给谁：到点由管家判断 */
 export interface SchedulesData {
   on: boolean;
   limits: ScheduleLimits;

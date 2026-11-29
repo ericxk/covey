@@ -1,6 +1,6 @@
 """周期任务 (COVEY_SCHEDULES, on unless 0; docs/usage.md 周期任务): 到点回来看 made to repeat. The owner (on the web page, or
 the butler for him with schedule_set) sets a rule, such as 工作日 09:00, and what to do; at each time the Bridge starts one
-turn of the butler or of an ordinary topic with it (app/schedules.py).
+turn of the butler with it, which decides who does it (app/schedules.py).
 
 A rule is ``{"every": "day"|"workday"|"week"|"hours", "at": "HH:MM", "days": [1..7], "hours": N}`` in UTC+8 (core/quiet_hours.py
 ZONE, no summer time): ``days`` (1 Monday … 7 Sunday) only for ``week``, ``hours`` (1..HOURS_MAX) only for ``hours``, which is
@@ -10,12 +10,12 @@ schedules.ts says and finds the same.
 
 The record, one per schedule, ``schedules/<id>.json`` (only the Bridge writes it, under the ``schedule`` lock of its id; no
 Feishu call under it): ``id``, ``chat_id``, ``title``, ``prompt`` (what to do, with the background its turn needs: it does not
-see the chat it was set in), ``target`` (``{"kind": "butler"}``, the butler of ``chat_id`` whatever session it has when the time
-comes, or ``{"kind": "topic", "topic_id": …}``), ``rule``, ``enabled``, ``paused_why`` (why the Bridge turned it off), ``next_at``
+see the chat it was set in), ``rule``, ``enabled``, ``paused_why`` (why it was turned off other than by the owner), ``next_at``
 (None while off), ``created_at``, ``created_by`` (``web`` or ``butler``), ``updated_at``, ``current`` (the turn it queued last:
 ``occurrence``, ``message``, ``fired_at``, ``topic_id``) and ``runs`` (the last RUNS_KEPT, newest first: ``at`` the time it was
-due, ``fired_at``, ``state`` FIRED / SKIPPED / FAILED, ``why``, ``message``, ``topic_id``, ``late``, ``missed``). Off, nothing
-reads or writes the folder. Standard library and core only.
+due, ``fired_at``, ``state`` FIRED / SKIPPED / FAILED, ``why``, ``message``, ``topic_id``, ``late``, ``missed``). One set before
+T991's second round may have ``target`` (``{"kind": "butler"}`` or ``{"kind": "topic", "topic_id": …}``) and ``held``: read as a
+hint, never written again. Off, nothing reads or writes the folder. Standard library and core only.
 """
 from __future__ import annotations
 
@@ -32,7 +32,6 @@ from covey.core.state import read_for_write, read_object, write_json
 
 SWITCH = "COVEY_SCHEDULES"
 FOLDER = "schedules"
-PREFIX = "schedule-"  # A topic's schedule turn's message id: ``schedule-<id>-<due time>`` (``message_id``).
 EVERY = ("day", "workday", "week", "hours")
 HOURS_MAX = 12
 TITLE_CHARS, PROMPT_CHARS, COUNT = 20, 2000, 30
@@ -40,7 +39,6 @@ RUNS_KEPT = 20
 FIRED, SKIPPED, FAILED = "fired", "skipped", "failed"
 BUTLER = "butler"
 ID = re.compile(r"[0-9a-f]{8}")
-TOPIC_ID = re.compile(r"[0-9a-f]{16,128}")
 AT = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
 DAY_NAMES = "一二三四五六日"
 LOOK_DAYS = 8  # Days a search for the next or the last time looks through: every rule has one within a week.
@@ -169,16 +167,6 @@ def path(state_dir, schedule_id) -> Path:
     return Path(state_dir) / FOLDER / f"{schedule_id}.json"
 
 
-def message_id(schedule_id, occurrence) -> str:
-    """The message id of a topic's turn the schedule queues for its time ``occurrence``."""
-    return f"{PREFIX}{schedule_id}-{int(occurrence)}"
-
-
-def is_schedule(message) -> bool:
-    """Whether a job's message id is a topic's schedule turn's (a butler's has the bot's message of its own)."""
-    return isinstance(message, str) and message.startswith(PREFIX)
-
-
 def new_id() -> str:
     return secrets.token_hex(4)
 
@@ -231,21 +219,9 @@ def change(state_dir, schedule_id, edit):
         return new
 
 
-def target_of(raw) -> dict | str:
-    """``raw`` (``butler``, a topic id, or a target record) as a target record; a str that says what is wrong otherwise."""
-    if isinstance(raw, dict):
-        raw = BUTLER if raw.get("kind") == BUTLER else raw.get("topic_id")
-    raw = str(raw or "").strip()
-    if raw == BUTLER:
-        return {"kind": BUTLER}
-    if TOPIC_ID.fullmatch(raw):
-        return {"kind": "topic", "topic_id": raw}
-    return "交给谁要写 butler（管家）或话题"
-
-
-def made(chat_id, title, prompt, target, rule, *, by, now, enabled_=True) -> dict:
+def made(chat_id, title, prompt, rule, *, by, now, enabled_=True) -> dict:
     """A new schedule's record, its first time after ``now``."""
-    return {"id": new_id(), "chat_id": chat_id, "title": title, "prompt": prompt, "target": target, "rule": rule,
+    return {"id": new_id(), "chat_id": chat_id, "title": title, "prompt": prompt, "rule": rule,
             "enabled": bool(enabled_), "paused_why": "", "next_at": next_after(rule, now) if enabled_ else None,
             "created_at": now, "created_by": by, "updated_at": now, "current": {}, "runs": []}
 

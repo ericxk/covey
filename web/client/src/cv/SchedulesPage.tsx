@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronRight } from 'lucide-react';
-import type { ScheduleItem, ScheduleLimits, ScheduleRule, ScheduleRun, SchedulesData, ScheduleTarget } from '@shared/api.interface';
+import type { ScheduleItem, ScheduleLimits, ScheduleRule, ScheduleRun, SchedulesData } from '@shared/api.interface';
 import { newOpId, useSchedules, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { Head } from './Shell';
 import { useOutboxOp, type OpResult, type OutboxOp } from './sendOp';
@@ -22,17 +22,15 @@ import {
   runWords,
   savePayload,
   sortItems,
-  targetOptions,
-  targetsOf,
-  withTarget,
   type Draft,
 } from './schedules';
 import './memorycenter.css';
 import './settings.css';
 import './schedules.css';
 
-/* 周期任务（数据约定 v48）：到点 Covey 自己发起一轮，交给管家或某个话题做一件事。一条一行：标题、交给谁、规则和下一次、开关；
- * 点「编辑」就地换成表单，「新建」的表单在列表上面。能不能建、话题还在不在由 Covey 定，页面只照它的回执说。 */
+/* 周期任务（数据约定 v48）：到点 Covey 自己发起一轮交给管家，由管家判断自己答、开新话题、交给已有话题还是专项负责人，
+ * 所以表单不问交给谁。一条一行：标题、规则和下一次、开关；点「编辑」就地换成表单，「新建」的表单在列表上面。
+ * 能不能建由 Covey 定，页面只照它的回执说。 */
 
 const DAYS = [1, 2, 3, 4, 5, 6, 7];
 const DAY_WORD = '一二三四五六日';
@@ -48,14 +46,12 @@ const OpLine: React.FC<{ op: OutboxOp }> = ({ op }) => {
 };
 
 /** 新建或改一条的表单；⌘/Ctrl+Enter 存，Esc 取消。存好了交给 onDone（回执原文），没办成留在表单里写原因 */
-const Editor: React.FC<{ data: SchedulesData; targets: ScheduleTarget[]; item: ScheduleItem | null; now: number; onDone: (said: string) => void; onCancel: () => void }> = ({ data, targets, item, now, onDone, onCancel }) => {
-  const [raw, setD] = useState<Draft>(() => draftOf(item, targets));
+const Editor: React.FC<{ data: SchedulesData; item: ScheduleItem | null; now: number; onDone: (said: string) => void; onCancel: () => void }> = ({ data, item, now, onDone, onCancel }) => {
+  const [d, setD] = useState<Draft>(() => draftOf(item));
   const [tried, setTried] = useState<boolean>(false);
   const op: OutboxOp = useOutboxOp();
   const lim: ScheduleLimits = data.limits;
-  const options = targetOptions(targets, item);
-  const d: Draft = withTarget(raw, options);
-  const set = (patch: Partial<Draft>): void => setD((prev: Draft) => ({ ...withTarget(prev, options), ...patch }));
+  const set = (patch: Partial<Draft>): void => setD((prev: Draft) => ({ ...prev, ...patch }));
   const rule: ScheduleRule | string = draftRule(d, lim.hours_max);
   const preview = previewLine(rule, now);
   const problem: string = draftProblem(d, lim);
@@ -72,13 +68,6 @@ const Editor: React.FC<{ data: SchedulesData; targets: ScheduleTarget[]; item: S
   const toggleDay = (n: number): void => set({ days: d.days.includes(n) ? d.days.filter((x: number) => x !== n) : [...d.days, n].sort((a: number, b: number) => a - b) });
   return (
     <div className="mc-ed sc-ed" onKeyDown={keys} data-testid="schedule-editor">
-      <div className="sc-row">
-        <span className="sc-lab">交给</span>
-        <select className="mc-sel wide" value={d.target} disabled={op.busy} aria-label="交给谁" onChange={(e: React.ChangeEvent<HTMLSelectElement>) => set({ target: e.target.value })}>
-          {options.length ? null : <option value="">没有能交的：管家关着，也还没有话题</option>}
-          {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-        </select>
-      </div>
       <div className="sc-row">
         <span className="sc-lab">标题</span>
         <label className="mc-field sc-grow">
@@ -192,8 +181,6 @@ const Item: React.FC<{ item: ScheduleItem; now: number; butlerKey: string | null
             {item.running ? <span title="上一次还没做完：下一次到点时它还没做完，就跳过那一次"><Pill tone="running" text="在做" /></span> : null}
           </div>
           <div className="sc-l2">
-            <span className={item.target.gone ? 'gone' : undefined}>交给 {item.target.label}{item.target.gone ? '（不在了）' : ''}</span>
-            <span className="sc-sep" aria-hidden="true">｜</span>
             <span>{itemLine(item, now)}</span>
           </div>
           {prompt ? <div className="sc-l3" title={item.prompt}>{prompt}</div> : null}
@@ -227,7 +214,7 @@ const Item: React.FC<{ item: ScheduleItem; now: number; butlerKey: string | null
   );
 };
 
-const Body: React.FC<{ data: SchedulesData; targets: ScheduleTarget[]; now: number; butlerKey: string | null; editing: string | null; setEditing: (v: string | null) => void }> = ({ data, targets, now, butlerKey, editing, setEditing }) => {
+const Body: React.FC<{ data: SchedulesData; now: number; butlerKey: string | null; editing: string | null; setEditing: (v: string | null) => void }> = ({ data, now, butlerKey, editing, setEditing }) => {
   const [said, setSaid] = useState<string>('');
   const done = (text: string): void => {
     setSaid(text);
@@ -237,11 +224,11 @@ const Body: React.FC<{ data: SchedulesData; targets: ScheduleTarget[]; now: numb
   return (
     <>
       {said ? <div className="st-rc sc-said" role="status">{said}</div> : null}
-      {editing === 'new' ? <Editor data={data} targets={targets} item={null} now={now} onDone={done} onCancel={() => setEditing(null)} /> : null}
+      {editing === 'new' ? <Editor data={data} item={null} now={now} onDone={done} onCancel={() => setEditing(null)} /> : null}
       {items.length ? (
         <div className="sc-list">
           {items.map((x: ScheduleItem) => (editing === x.id ? (
-            <Editor key={x.id} data={data} targets={targets} item={x} now={now} onDone={done} onCancel={() => setEditing(null)} />
+            <Editor key={x.id} data={data} item={x} now={now} onDone={done} onCancel={() => setEditing(null)} />
           ) : (
             <Item key={x.id} item={x} now={now} butlerKey={butlerKey} onEdit={() => { setSaid(''); setEditing(x.id); }} />
           )))}
@@ -267,7 +254,6 @@ const SchedulesPage: React.FC = () => {
   const now: number = useTick(30000);
   const snap = useSnapshot().data;
   const butlerKey: string | null = snap?.butler_key ?? null;
-  const targets: ScheduleTarget[] = useMemo(() => targetsOf(snap), [snap]);
   const [editing, setEditing] = useState<string | null>(null);
   // 一条都没有时 Covey 不推 schedules：取到的是 null，照空列表画；没取到（出错）才说
   const d: SchedulesData | undefined = q.data || !q.isError ? dataOf(q.data) : undefined;
@@ -280,10 +266,10 @@ const SchedulesPage: React.FC = () => {
   else if (!allowed) body = <div className="st-empty"><p>这台 Covey 还没有周期任务（要部署新版 Covey）</p></div>;
   else if (!d) body = <p className="st-faint">这次没取到周期任务，30 秒后自动再取</p>;
   else if (!d.on) body = <div className="st-empty"><p>这台 Covey 关了周期任务</p></div>;
-  else body = <Body data={d} targets={targets} now={now} butlerKey={butlerKey} editing={editing} setEditing={setEditing} />;
+  else body = <Body data={d} now={now} butlerKey={butlerKey} editing={editing} setEditing={setEditing} />;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <Head title="周期任务" sub="到点 Covey 自己发起一轮，交给管家或某个话题做一件事" right={right} />
+      <Head title="周期任务" sub="到点 Covey 自己发起一轮，管家看情况自己答、开新话题，或交给已有话题、专项负责人" right={right} />
       <div className="st-wrap">
         <div className="st-in sc">{body}</div>
       </div>

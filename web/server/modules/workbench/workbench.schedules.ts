@@ -21,7 +21,7 @@ const chars = (s: string): number => Array.from(s).length;
 
 /** 周期任务的编号：8 位小写十六进制 */
 export const SCHEDULE_ID_RE = /^[0-9a-f]{8}$/u;
-/** 交给谁：butler（管家）或话题 id */
+/** 旧约定（T991 第一版）的交给谁：butler（管家）或话题 id；旧页面发来的照收、不转给 Covey */
 export const TARGET_RE = /^(butler|[0-9a-f]{16,128})$/u;
 /** 最多几条、每条最多带几次结果 */
 const MAX = { items: 60, runs: 20 } as const;
@@ -64,7 +64,7 @@ function itemOf(v: unknown, hoursMax: number): ScheduleItem | null {
   const d: Record<string, unknown> = obj(v);
   const id: string = str(d.id);
   const target: ScheduleTarget | null = targetOf(d.target);
-  if (!SCHEDULE_ID_RE.test(id) || !target) return null;
+  if (!SCHEDULE_ID_RE.test(id)) return null;
   const got: ScheduleRule | string = ruleOf(d.rule, hoursMax);
   const rule: ScheduleRule | null = typeof got === 'string' ? null : got;
   const enabled: boolean = d.enabled === true;
@@ -72,7 +72,7 @@ function itemOf(v: unknown, hoursMax: number): ScheduleItem | null {
     id,
     title: cut(d.title, 40),
     prompt: cut(d.prompt, 4000),
-    target,
+    ...(target ? { target } : {}),
     rule,
     rule_text: cut(d.rule_text, 60) || (rule ? ruleText(rule) : ''),
     enabled,
@@ -103,7 +103,8 @@ export function schedulesOf(v: unknown): SchedulesData | undefined {
 const SAVE_KEYS = ['id', 'title', 'prompt', 'target', 'rule', 'enabled'] as const;
 
 /**
- * v48：发件 schedule_save：不带 topic_key、project_key。没有 id 是新建，title、prompt、target、rule 都要有（enabled 默认开）；
+ * v48：发件 schedule_save：不带 topic_key、project_key。没有 id 是新建，title、prompt、rule 都要有（enabled 默认开）；不问交给谁
+ * （到点由管家判断），旧页面带的 target 只核对格式、不转给 Covey；
  * 有 id 是改，只改带了的字段（只带 enabled 就是停用、启用）。给回去的 payload 是理过的：标题、要做的事去掉首尾空白，规则按 ruleOf 补齐
  */
 export function scheduleSaveShape(
@@ -119,9 +120,9 @@ export function scheduleSaveShape(
   if (has('id')) {
     if (!SCHEDULE_ID_RE.test(str(payload.id))) return { error: 'schedule_save 的 id 不合法' };
     out.id = payload.id;
-    if (!SAVE_KEYS.some((k: string) => k !== 'id' && has(k))) return { error: 'schedule_save 要改哪一项' };
+    if (!SAVE_KEYS.some((k: string) => k !== 'id' && k !== 'target' && has(k))) return { error: 'schedule_save 要改哪一项' };
   } else {
-    const miss: string | undefined = ['title', 'prompt', 'target', 'rule'].find((k: string) => !has(k));
+    const miss: string | undefined = ['title', 'prompt', 'rule'].find((k: string) => !has(k));
     if (miss) return { error: `新建周期任务要 ${miss}` };
   }
   if (has('title')) {
@@ -138,10 +139,7 @@ export function scheduleSaveShape(
     if (chars(prompt) > SCHEDULE_LIMITS.prompt) return { error: `要做的事最多 ${SCHEDULE_LIMITS.prompt} 字` };
     out.prompt = prompt;
   }
-  if (has('target')) {
-    if (!TARGET_RE.test(str(payload.target))) return { error: '交给谁要是管家或一个话题' };
-    out.target = payload.target;
-  }
+  if (has('target') && !TARGET_RE.test(str(payload.target))) return { error: '交给谁要是管家或一个话题' };
   if (has('rule')) {
     const rule: ScheduleRule | string = ruleOf(payload.rule);
     if (typeof rule === 'string') return { error: rule };

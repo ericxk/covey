@@ -11,8 +11,6 @@
 .cv .sc-l1{display:flex;align-items:center;gap:8px;min-width:0}
 .cv .sc-t{min-width:0;font-size:14px;font-weight:600;color:var(--t1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cv .sc-l2{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 6px;font-size:12.5px;line-height:1.5;color:var(--t2)}
-.cv .sc-l2 .gone{color:var(--stop)}
-.cv .sc-sep{color:var(--t3)}
 .cv .sc-l3{font-size:12.5px;line-height:1.5;color:var(--t3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cv .sc-item.off .sc-t,.cv .sc-item.off .sc-l2{color:var(--t3)}
 .cv .sc-acts{display:flex;align-items:center;gap:10px;flex-wrap:wrap}

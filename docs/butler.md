@@ -194,8 +194,8 @@ Bridge 进程 ── app/butler_tools.py：pending → claim → 核对 job_key 
 | `settings_panel` | 无 | 在私聊发设置卡（`app/butler_panel.py`） |
 | `topics_switch` | topics*、basis*、harness、model、effort | 在私聊发批量换配置卡，主人点「确认更换」后才逐个换（[批量换配置](usage.md#批量换配置)） |
 | `history_search` | query*、workspace、since | 搜 Claude、Codex、Bridge 的历史轮次（只有 `COVEY_HISTORY_CMD` 是绝对路径才列） |
-| `schedules_list` | 无 | 列周期任务：id、标题、规则、交给谁、下一次、上一次怎样（[周期任务](usage.md#周期任务)，`COVEY_SCHEDULES=0` 时不列） |
-| `schedule_set` | id、title、prompt、target、every、at、days、hours、enabled、remove | 主人明说要定期做时建周期任务（交给管家自己或普通话题），给 `id` 是改、停、启用、删；描述里写明到点那一轮看不到现在的对话，背景写进 `prompt`（`COVEY_SCHEDULES=0` 时不列） |
+| `schedules_list` | 无 | 列周期任务：id、标题、规则、下一次、上一次怎样（[周期任务](usage.md#周期任务)，`COVEY_SCHEDULES=0` 时不列） |
+| `schedule_set` | id、title、prompt、every、at、days、hours、enabled、remove | 主人明说要定期做时建周期任务，给 `id` 是改、停、启用、删；不选交给谁：到点起管家一轮，由它判断自己答、开话题、交给已有话题还是专项负责人（主人点名的写进 `prompt`）；描述里写明到点那一轮看不到现在的对话，背景写进 `prompt`（`COVEY_SCHEDULES=0` 时不列；旧会话带的 `target` 不保留） |
 | `projects_list` | 无 | 列专项：id、名字、状态、专项的话题的 T 号、负责人最近一句（专项没关才列） |
 | `project_send` | pid*、text*、attachments、message、topics | 把主人的话交给专项的负责人，按主人触发的一轮处理（同上）；`attachments` 挑主人这条消息的哪些附件给负责人（不写全给，`["none"]` 不给）；`topics` 里的已有话题先直接收进这个专项 |
 | `projects_tidy` | scope | 整理一遍专项（只在开了[整理专项](projects.md#整理专项)时列） |

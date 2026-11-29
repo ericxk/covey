@@ -81,21 +81,19 @@ test('页面上的时刻和预览：今天、明天、昨天只写时刻，其�
   assert.deepEqual(P.previewLine('时间要写成 HH:MM（00:00 到 23:59）', now), { text: '时间要写成 HH:MM（00:00 到 23:59）', bad: true });
 });
 
-test('表单：新建从交给第一个、工作日 09:00 起；按表单从上到下说还差什么；payload 带理过的规则', () => {
-  const targets = [{ key: 'butler', label: '管家' }, { key: TOPIC, label: 'T12 看 CI' }];
-  const d = P.draftOf(null, targets);
-  assert.equal(d.target, 'butler');
+test('表单：新建从工作日 09:00 起、不问交给谁（到点管家判断）；按表单从上到下说还差什么；payload 带理过的规则', () => {
+  const d = P.draftOf(null);
+  assert.equal('target' in d, false);
   assert.equal(d.every, 'workday');
   assert.equal(d.at, '09:00');
   assert.equal(P.draftProblem(d), '写一个标题');
-  assert.equal(P.draftProblem({ ...d, target: '' }), '选交给谁');
   assert.equal(P.draftProblem({ ...d, title: '一'.repeat(21) }), '标题最多 20 字');
   assert.equal(P.draftProblem({ ...d, title: '晨会前看 CI' }), '写要做的事');
   assert.match(P.draftProblem({ ...d, title: '晨会前看 CI', every: 'week', days: [] }), /星期几/u);
   assert.equal(P.draftProblem({ ...d, title: '晨会前看 CI', prompt: '字'.repeat(2001) }), '要做的事最多 2000 字');
   const ok = { ...d, title: ' 晨会前看 CI ', prompt: ' 看一遍 CI ', every: 'week', days: [5, 1] };
   assert.equal(P.draftProblem(ok), '');
-  assert.deepEqual(P.savePayload(ok), { title: '晨会前看 CI', prompt: '看一遍 CI', target: 'butler', rule: { every: 'week', at: '09:00', days: [1, 5], hours: 0 } });
+  assert.deepEqual(P.savePayload(ok), { title: '晨会前看 CI', prompt: '看一遍 CI', rule: { every: 'week', at: '09:00', days: [1, 5], hours: 0 } });
   assert.equal(P.savePayload(ok, 'ab12cd34').id, 'ab12cd34');
   // 换了种类，星期、小时还留着：再换回来不用重填
   const hours = { ...ok, every: 'hours', hours: 3 };
@@ -103,37 +101,17 @@ test('表单：新建从交给第一个、工作日 09:00 起；按表单从上�
   assert.deepEqual(P.draftRule({ ...hours, every: 'week' }).days, [1, 5]);
   // 改一条：从它现在的样子起
   const item = { id: 'ab12cd34', title: '周报', prompt: '写周报', target: { key: TOPIC, label: 'T12 看 CI' }, rule: rule({ every: 'week', days: [5], at: '17:00' }), rule_text: '每周五 17:00', enabled: true, paused_why: '', next_at: null, running: false, created_at: 1, updated_at: 1, created_by: 'web', runs: [] };
-  assert.deepEqual(P.draftOf(item, targets), { target: TOPIC, title: '周报', prompt: '写周报', every: 'week', at: '17:00', days: [5], hours: 2, enabled: true });
+  assert.deepEqual(P.draftOf(item), { title: '周报', prompt: '写周报', every: 'week', at: '17:00', days: [5], hours: 2, enabled: true });
+  assert.equal('target' in P.savePayload(P.draftOf(item), item.id), false); // 旧数据的 target 不再发回去
 });
 
-test('“交给”的选项从快照拼：管家在时排第一，再是普通话题（不是专项的、不是管家和负责人）新的在前，最多 40 个', () => {
-  const t = (n, over = {}) => ({ key: n.toString(16).padStart(32, '0'), number: n, title: `话题 ${n}`, kind: 'topic', project_key: null, updated_at: n, ...over });
-  const snap = {
-    butler_key: 'b'.repeat(32),
-    topics: [t(1), t(3), t(2, { project_key: 'p1' }), t(4, { kind: 'lead' }), t(5, { kind: 'butler' }), t(6, { key: 'not-hex' }), t(7, { number: null, title: '  没号的 ' })],
-  };
-  assert.deepEqual(P.targetsOf(snap), [
-    { key: 'butler', label: '管家' }, { key: t(7).key, label: '没号的' }, { key: t(3).key, label: 'T3 话题 3' }, { key: t(1).key, label: 'T1 话题 1' },
-  ]);
-  assert.deepEqual(P.targetsOf({ ...snap, butler_key: null }).map((x) => x.key)[0], t(7).key); // 管家关着：没有管家这一项
-  assert.deepEqual(P.targetsOf(null), []);
-  const many = { butler_key: null, topics: Array.from({ length: 60 }, (_, i) => t(i + 1)) };
-  assert.equal(P.targetsOf(many).length, P.TARGET_TOPICS);
-  assert.equal(P.targetsOf(many)[0].label, 'T60 话题 60');
-  assert.equal(P.topicLabel({ number: 12, title: '一'.repeat(40) }), `T12 ${'一'.repeat(30)}`);
-});
-
-test('“交给”下拉：改一条时它交给的不在能选的里也列上（用 Covey 给的写法），不在了写明；快照没到时新建用下拉第一个', () => {
-  const targets = [{ key: 'butler', label: '管家' }];
-  assert.deepEqual(P.targetOptions(targets, null), [{ value: 'butler', label: '管家' }]);
-  const item = { target: { key: TOPIC, label: 'T9 旧话题', gone: true } };
-  assert.deepEqual(P.targetOptions(targets, item).map((o) => o.label), ['管家', 'T9 旧话题（不在了）']);
-  assert.deepEqual(P.targetOptions([], { target: { key: TOPIC, label: 'T9 旧话题' } }), [{ value: TOPIC, label: 'T9 旧话题' }]);
-  const d = P.draftOf(null, []);
-  assert.equal(d.target, ''); // 快照还没到
-  assert.equal(P.withTarget(d, [{ value: 'butler' }]).target, 'butler');
-  assert.equal(P.withTarget({ ...d, target: TOPIC }, [{ value: 'butler' }]).target, TOPIC); // 选过的不动
-  assert.equal(P.draftProblem(P.withTarget(d, [])), '选交给谁');
+test('表单和页面不问交给谁：选项、下拉和补全的函数都没有了，副标题说管家到点判断', () => {
+  for (const name of ['targetsOf', 'targetOptions', 'withTarget', 'TARGET_TOPICS']) assert.equal(name in P, false, name);
+  const page = read('SchedulesPage.tsx');
+  assert.doesNotMatch(page, /交给 \{item\.target/u);
+  assert.doesNotMatch(page, /aria-label="交给谁"/u);
+  assert.match(page, /管家看情况自己答、开新话题，或交给已有话题、专项负责人/u);
+  assert.match(page, /PROMPT_HINT/u); // 背景提示还在
 });
 
 test('一条的第二行、先后；每一次结果的字和颜色；打开去哪', () => {
@@ -201,12 +179,16 @@ test('Covey 推来的条目理成页面要的形状：坏的条目和不认识�
       { id: 'ab12cd36', title: '坏规则', prompt: 'x', target: { key: 'butler', label: '管家' }, rule: { every: 'month' }, rule_text: '每月 1 日', enabled: true },
       { id: 'BAD', target: { key: 'butler' } },
       { id: 'ab12cd37', target: { key: '../etc' } },
+      { id: 'ab12cd38', title: '新的', prompt: 'x', rule: { every: 'day', at: '08:00' }, rule_text: '每天 08:00', enabled: true },
     ],
   });
   assert.equal(d.on, true);
   assert.equal(d.limits.count, 5);
-  assert.equal('targets' in d, false); // 旧约定的 targets 不认：“交给谁”页面从快照拼
-  assert.deepEqual(d.items.map((x) => x.id), ['ab12cd34', 'ab12cd35', 'ab12cd36']);
+  assert.equal('targets' in d, false); // 旧约定的 targets 不认
+  // 旧约定的 target 不对不再丢掉整条（页面不画它）；没有 target 的照常认
+  assert.deepEqual(d.items.map((x) => x.id), ['ab12cd34', 'ab12cd35', 'ab12cd36', 'ab12cd37', 'ab12cd38']);
+  assert.equal('target' in d.items[3], false);
+  assert.equal('target' in d.items[4], false);
   const [a, b, c] = d.items;
   assert.equal(a.running, true);
   assert.deepEqual(a.runs.map((r) => r.state), ['done', 'skipped']); // 不认识的结果不画
@@ -221,13 +203,14 @@ test('Covey 推来的条目理成页面要的形状：坏的条目和不认识�
   assert.equal(c.rule_text, '每月 1 日');
 });
 
-test('发件 schedule_save：新建四项都要、改一条至少一项；不带话题和专项；给回去的是理过的', () => {
-  const good = { title: ' 晨会前看 CI ', prompt: ' 看一遍 CI ', target: 'butler', rule: { every: 'workday', at: '9:00' } };
-  assert.deepEqual(S.scheduleSaveShape(good, '', ''), { payload: { title: '晨会前看 CI', prompt: '看一遍 CI', target: 'butler', rule: { every: 'workday', at: '09:00', days: [], hours: 0 } } });
+test('发件 schedule_save：新建三项都要（不问交给谁）、改一条至少一项；不带话题和专项；给回去的是理过的', () => {
+  const good = { title: ' 晨会前看 CI ', prompt: ' 看一遍 CI ', rule: { every: 'workday', at: '9:00' } };
+  assert.deepEqual(S.scheduleSaveShape(good, '', ''), { payload: { title: '晨会前看 CI', prompt: '看一遍 CI', rule: { every: 'workday', at: '09:00', days: [], hours: 0 } } });
   assert.deepEqual(S.scheduleSaveShape({ ...good, target: TOPIC, enabled: false }, '', '').payload.enabled, false);
+  assert.equal('target' in S.scheduleSaveShape({ ...good, target: 'butler' }, '', '').payload, false); // 旧页面带的：收下、不转给 Covey
   assert.match(S.scheduleSaveShape(good, 't1', '').error, /不带 topic_key/u);
   assert.match(S.scheduleSaveShape(good, '', 'p1').error, /不带 topic_key/u);
-  for (const k of ['title', 'prompt', 'target', 'rule']) {
+  for (const k of ['title', 'prompt', 'rule']) {
     const less = { ...good };
     delete less[k];
     assert.match(S.scheduleSaveShape(less, '', '').error, new RegExp(`新建周期任务要 ${k}`, 'u'), k);

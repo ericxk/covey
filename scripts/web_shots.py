@@ -308,7 +308,7 @@ def demo_rail(state, now):
 
 
 def demo_schedules(state, now):
-    """周期任务 (T991): one for the butler on workdays, one for T6 on Fridays turned off, one every 2 hours; their runs as the
+    """周期任务 (T991): one on workdays, one on Fridays turned off, one every 2 hours (each goes to the butler, who routes it); their runs as the
     Bridge writes them (core/schedules.py's records). Returns the ``schedules`` item, pushed as the Bridge pushes it."""
     from unittest import mock
 
@@ -316,21 +316,21 @@ def demo_schedules(state, now):
     from covey.core import butler, schedules as records, web_sync
     from covey.core.state import write_json
 
-    def made(title, prompt, target, rule, runs=(), **fields):
-        record = {**records.made(CHAT, title, prompt, target, records.rule_of(rule), by="web", now=now), "created_at": now - 7 * 86400,
+    def made(title, prompt, rule, runs=(), **fields):
+        record = {**records.made(CHAT, title, prompt, records.rule_of(rule), by="web", now=now), "created_at": now - 7 * 86400,
                   **fields}
         record["runs"] = list(runs)
         write_json(records.path(state, record["id"]), {"schema_version": 1, **record})
     day = 86400
     last = records.latest(records.rule_of({"every": "workday", "at": "09:00"}), now)
     made("晨会前过一遍", "每个工作日早上把昨晚没做完的话题过一遍：哪些在等我回答、哪些停住了，各一句话列给我；没有就说没有。",
-         {"kind": "butler"}, {"every": "workday", "at": "09:00"},
+         {"every": "workday", "at": "09:00"},
          runs=[{"at": last, "fired_at": last + 3, "state": records.SKIPPED, "why": "上一次（昨天 09:00）还没跑完，这一次跳过"},
                {"at": last - day, "fired_at": last - day + 2 * 3600, "state": records.FAILED, "why": "提醒消息没发出去",
                 "late": True, "missed": 2}])
-    made("周报", "汇总本周 T6 的进展：做完了什么、还差什么、下周先做什么，写成五行以内发给我。", {"kind": "topic", "topic_id": "6" * 32},
+    made("周报", "汇总本周 T6 的进展：做完了什么、还差什么、下周先做什么，写成五行以内发给我。",
          {"every": "week", "at": "17:00", "days": [5]}, enabled=False, next_at=None)
-    made("看训练曲线", "看 demo-app 的训练 loss 和验证集准确率，比上次差了就说哪里不对。", {"kind": "butler"},
+    made("看训练曲线", "看 demo-app 的训练 loss 和验证集准确率，比上次差了就说哪里不对。",
          {"every": "hours", "at": "09:00", "hours": 2})
     with mock.patch.object(butler, "enabled", return_value=True):
         return [web_sync.item("settings", web_sync.SCHEDULES_KEY, schedules.view(state, CHAT, now))]
