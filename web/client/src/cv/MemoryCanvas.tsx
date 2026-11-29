@@ -20,7 +20,8 @@ import {
 } from './canvasNodes';
 import './memorycanvas.css';
 
-/* 记忆画布（T1000，方案 A）：设置里「记忆 → 规矩与资料」整页是一篇文档。点哪改哪、回车新加、退格删空、跨条选删、粘贴拆条、拖把手换节
+/* 记忆画布（T1000，方案 A）：设置里「记忆 → 规矩与资料」整页是一篇文档（B3 起按页面范围画：设置里 scope='global' 画全局和话题，
+   专项页「记忆」页签 scope='p:<专项>' 只画那个专项；挪到画布外的去处单独存一处、从画布上拿掉、给一个能撤销的提示）。点哪改哪、回车新加、退格删空、跨条选删、粘贴拆条、拖把手换节
    （必带 ↔ 按需 ↔ 专项）、⌘Z；停笔约 1.2 秒或失焦自动存（组字中、超字数的不存），⌘S 立即存，一次存成一个 memory_edit batch
    （Covey 先全量校验、逐条乐观锁，一处不行整批不存；整批一个撤销码）。后台新学的、别处改的并进来不盖掉正在打的字，撞了就标出来让你选。
    纯函数在 memoryCanvas.ts，编辑器零件在 canvasNodes.ts。 */
@@ -56,11 +57,17 @@ interface Props {
   /** 搜索时画布藏起来（不卸掉：没存的字和 ⌘Z 都还在） */
   hidden: boolean;
   onState: (s: SaveState) => void;
+  /** 画哪些（B3）：global 设置里的「记忆」、p:<专项> 专项页的「记忆」页签；不给是旧的全部摊开 */
+  scope?: V.CanvasScope;
+  /** 「挪到别的专项…」「挪进专项…」还能挪去的专项（快照里的，还没有记忆的也算）：index.scopes 里没有的补上 */
+  projects?: { key: string; title: string }[];
 }
 interface Menu {
   id: string;
   x: number;
   y: number;
+  /** 打开的是二级菜单（挪到别的专项…） */
+  sub?: boolean;
 }
 const AUTOSAVE_MS = 1200;
 const SAVED_MS = 5000;
@@ -69,14 +76,16 @@ const failWords = (r: OpResult): string => opWords(r.phase === 'timeout' ? 'time
 const groupOfSid = (sid: string): string => (sid.startsWith('g:') ? 'global' : sid.startsWith('t:') ? 'topics' : sid.slice(0, sid.lastIndexOf(':')));
 const ruleSid = (where: string): string => (where === 'global' ? 'g:rule' : where === 'topics' ? 't:rule' : where.startsWith('p:') && where.split(':').length === 2 ? `${where}:rule` : where);
 
-export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool, stale = false, index, order, updated, hidden, onState }, ref) => {
+export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool: whole, stale = false, index, order, updated, hidden, onState, scope = 'all', projects }, ref) => {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const limit: number = V.limitOf(index);
   const max: number = V.batchMax(index);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [extra, setExtra] = useState<Record<string, string>>({});
-  const groups: V.CanvasGroup[] = useMemo(() => V.buildCanvas(pool, order, updated, extra), [pool, order, updated, extra]);
+  // 画布只看这个范围的条目：并快照、比改动都按它（范围外的条目既不画，也不会被当成在页面上删掉了）
+  const pool: Pool = useMemo(() => V.scopePool(whole, scope), [whole, scope]);
+  const groups: V.CanvasGroup[] = useMemo(() => V.buildCanvas(pool, order, updated, extra, scope), [pool, order, updated, extra, scope]);
   const groupsRef = useRef<V.CanvasGroup[]>(groups);
   groupsRef.current = groups;
   const poolRef = useRef<Pool>(pool);
@@ -94,6 +103,8 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool, stale = fal
   const outbox = useRef<Map<string, { sent: V.Sent; key: string; code: string }>>(new Map());
   const edRef = useRef<Editor | null>(null);
   const reported = useRef<string>('');
+  /** 挪到画布外、还没在快照里见到它离开的条目 key：期间的快照里它还在，不放回来 */
+  const away = useRef<Set<string>>(new Set());
 
   /* ---------- 页面交给编辑器的 ---------- */
   const sigOf = useCallback((g: string): string => {
@@ -167,7 +178,7 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool, stale = fal
   const ensureSection = useCallback((tr: Transaction, sid: string, name = ''): boolean => {
     if (findSection(tr.doc, sid)) return true;
     let m = sectionModel(sid);
-    if (!m && sid.startsWith('p:')) {
+    if (!m && sid.startsWith('p:') && scope === 'all') {
       const pid: string = groupOfSid(sid).slice(2);
       const gs: V.CanvasGroup[] = V.buildCanvas(poolRef.current, order, updated, { ...extra, [pid]: name || poolRef.current.projects[pid] || '专项' });
       const g: V.CanvasGroup | undefined = gs.find((x) => x.key === `p:${pid}`);
@@ -212,7 +223,7 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool, stale = fal
       });
     }
     return true;
-  }, [extra, order, sectionModel, sigOf, updated]);
+  }, [extra, order, scope, sectionModel, sigOf, updated]);
   const setOpen = useCallback((tr: Transaction, sid: string, open: { s?: boolean; g?: boolean }): void => {
     const f = findSection(tr.doc, sid);
     if (!f) return;
@@ -369,7 +380,9 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool, stale = fal
       for (const it of g.set) baseline.current.set(it.key, it);
       for (const i of g.done) outbox.current.delete(ghosts[i][0]);
     }
-    const patches: V.Patch[] = V.mergePlan(items.map((x) => x.it), baseline.current, p.entries, p);
+    // 挪到画布外的：快照里已经没有了就不用再挡；还在（回音还没到）的不放回来
+    for (const k of [...away.current]) if (!server.current.has(k)) away.current.delete(k);
+    const patches: V.Patch[] = V.mergePlan(items.map((x) => x.it), baseline.current, p.entries, p).filter((pt) => pt.t !== 'insert' || !away.current.has(pt.item.key));
     const tr: Transaction = sys(ed);
     const composing: string = ed.view.composing ? ((ed.state.selection.$head.parent.attrs.it as ItemMeta | null)?.id ?? '') : '';
     const schema = ed.schema;
@@ -447,6 +460,8 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool, stale = fal
     if (tr.docChanged || patches.length) ed.view.dispatch(tr.setMeta(REFRESH, true));
     report();
   }, [allItems, ensureSection, report, sigOf]);
+  const mergeRef = useRef(merge);
+  mergeRef.current = merge;
 
   /* ---------- 一条上的操作 ---------- */
   const flash = useCallback((id: string): void => {
@@ -461,7 +476,101 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool, stale = fal
       window.setTimeout(() => dom.classList.remove('flash'), 2200);
     });
   }, []);
+  /** 放回一节末尾（收着的节放进 parked）：挪走没成时用 */
+  const putBack = useCallback((sid: string, it: V.CanvasItem): void => {
+    const ed: Editor | null = edRef.current;
+    if (!ed || ed.isDestroyed) return;
+    const tr: Transaction = sys(ed);
+    const s = findSection(tr.doc, sid);
+    if (!s) return;
+    const a: SecAttrs = secFrom(s.node);
+    if (!a.open || !a.gopen) parked.current.set(sid, [...(parked.current.get(sid) ?? []), it]);
+    else tr.insert(s.pos + 1 + s.node.content.size, itemNode(ed.schema, it));
+    ed.view.dispatch(tr.setMeta(REFRESH, true));
+  }, []);
+  /** 挪到画布外（提到全局、挪到别的专项、挪进专项）：这一处单独存（和画布上别的改动分开），先从画布上拿掉；存成了给一个能撤销的提示，
+   *  没成就放回原来那一节 */
+  const awayMove = useCallback(async (id: string, dest: V.Dest): Promise<void> => {
+    const ed: Editor | null = edRef.current;
+    if (!ed || ed.isDestroyed) return;
+    const f: Found | null = findItem(ed.state.doc, id);
+    if (!f) return;
+    const it: V.CanvasItem = itemFrom(f.node);
+    const b: V.CanvasItem | undefined = it.key ? baseline.current.get(it.key) : undefined;
+    const d: V.Diff = V.awayPlan(it, b, dest, limit);
+    if (d.blocked.length) {
+      toast(V.BLOCK_WORDS[d.blocked[0].why]);
+      return;
+    }
+    const sid: string = f.sec.sid;
+    ed.view.dispatch(sys(ed).delete(f.pos, f.pos + f.node.nodeSize).setMeta(REFRESH, true));
+    if (it.key) {
+      baseline.current.delete(it.key);
+      away.current.add(it.key);
+    }
+    report();
+    if (!d.ops.length) return; // 还没写字的空行：拿掉就完
+    const where: string = V.awayWord(dest);
+    const tokens: string[] = [];
+    let phase: OpResult['phase'] = 'done';
+    let message = '';
+    if (max) {
+      const op: string = newOpId();
+      const r: OpResult = await post(V.batchOp(d.ops), op);
+      phase = r.phase;
+      message = failWords(r);
+      if (r.phase === 'done') tokens.push(V.tokenOf(op));
+    } else {
+      for (const p of V.serialOps(d.ops)) {
+        const sub: string = newOpId();
+        const r: OpResult = await post(p, sub);
+        if (r.phase !== 'done') {
+          phase = r.phase;
+          message = failWords(r);
+          break;
+        }
+        tokens.push(V.tokenOf(sub));
+      }
+    }
+    if (phase === 'timeout') {
+      // 还在发件箱里：先不放回；一分钟后还没见它离开就不再挡（那时快照里还有它就照常并回来）
+      toast(message);
+      window.setTimeout(() => {
+        if (it.key) away.current.delete(it.key);
+        mergeRef.current();
+      }, SENT_STALE_MS);
+      return;
+    }
+    if (phase !== 'done') {
+      if (it.key) {
+        away.current.delete(it.key);
+        if (b) baseline.current.set(it.key, b);
+      }
+      putBack(sid, it);
+      report();
+      toast.error(`没挪成：${message}`);
+      return;
+    }
+    const undo = (): void => {
+      if (it.key) away.current.delete(it.key);
+      void (async () => {
+        for (const t of [...tokens].reverse()) {
+          const r: OpResult = await post(undoOp(t), newOpId());
+          if (r.phase !== 'done') {
+            toast.error(`没撤销成：${failWords(r)}`);
+            return;
+          }
+        }
+        toast.success('已撤销，放回原处了');
+      })();
+    };
+    toast.success(`已挪到${where}`, tokens.length ? { action: { label: '撤销', onClick: undo }, duration: 8000 } : undefined);
+  }, [limit, max, post, putBack, report]);
   const moveTo = useCallback((id: string, dest: V.Dest): void => {
+    if (dest.away) {
+      void awayMove(id, dest);
+      return;
+    }
     const ed: Editor | null = edRef.current;
     if (!ed) return;
     const pre: Transaction = sys(ed);
@@ -481,7 +590,7 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool, stale = fal
     tr.insert(t2.pos + 1 + t2.node.content.size, itemNode(ed.schema, it));
     ed.view.dispatch(tr);
     flash(id);
-  }, [ensureSection, flash, setOpen]);
+  }, [awayMove, ensureSection, flash, setOpen]);
   const act = useCallback((id: string, what: string, el: HTMLElement): void => {
     const ed: Editor | null = edRef.current;
     if (!ed) return;
@@ -803,17 +912,20 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool, stale = fal
   }), [addLine, flash, onState, post, report, setOpen, toggleGroup]);
 
   /* ---------- 挪到… ---------- */
-  const dests: V.Dest[] = useMemo(() => V.destinations(groups, index.scopes, pool), [groups, index.scopes, pool]);
   const menuItem: V.CanvasItem | null = useMemo(() => {
     if (!menu || !editor) return null;
     const f: Found | null = findItem(editor.state.doc, menu.id);
     return f ? itemFrom(f.node) : null;
   }, [menu, editor]);
+  const scopes = useMemo(() => [...index.scopes, ...(projects ?? []).map((p) => ({ key: `p:${p.key}`, title: p.title }))], [index.scopes, projects]);
+  const dests: V.Dest[] = useMemo(() => V.destinations(groups, scopes, pool, { scope, kind: menuItem?.kind }), [groups, scopes, pool, scope, menuItem?.kind]);
+  const top: V.Dest[] = dests.filter((d) => !d.sub);
+  const subs: V.Dest[] = dests.filter((d) => d.sub);
   useEffect(() => {
     if (!menu) return;
     const close = (e: Event): void => {
       if (e instanceof KeyboardEvent && e.key !== 'Escape') return;
-      if (e.type === 'mousedown' && (e.target as HTMLElement).closest?.('.mcv-menu')) return;
+      if ((e.type === 'mousedown' || e.type === 'scroll') && (e.target as HTMLElement).closest?.('.mcv-menu')) return;
       setMenu(null);
     };
     window.addEventListener('mousedown', close);
@@ -833,8 +945,13 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool, stale = fal
       {menu && menuItem
         ? createPortal(
             <div className="mcv-menu" role="menu" style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 300)), top: Math.min(menu.y, window.innerHeight - 320) }} data-testid="memory-move-menu">
-              <div className="mcv-menu-h">挪到…</div>
-              {dests.map((d: V.Dest) => {
+              {menu.sub ? (
+                <>
+                  <button type="button" className="mcv-menu-back" onClick={() => setMenu({ ...menu, sub: false })} data-testid="memory-move-back">‹ {V.subWord(scope)}</button>
+                  {subs.length ? null : <div className="mcv-menu-h">还没有别的专项</div>}
+                </>
+              ) : <div className="mcv-menu-h">挪到…</div>}
+              {(menu.sub ? subs : top).map((d: V.Dest) => {
                 const on: boolean = d.section === here && (!d.place || V.placeKey(d.place) === V.placeKey(menuItem.place));
                 return (
                   <button key={`${d.section}:${V.placeKey(d.place)}`} type="button" role="menuitem" className={on ? 'on' : ''} disabled={on}
@@ -846,6 +963,11 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool, stale = fal
                   </button>
                 );
               })}
+              {!menu.sub && subs.length ? (
+                <button type="button" role="menuitem" className="mcv-menu-sub" onClick={() => setMenu({ ...menu, sub: true })} data-testid="memory-move-sub">
+                  {V.subWord(scope)}<span aria-hidden="true">›</span>
+                </button>
+              ) : null}
             </div>,
             document.querySelector('.cv') ?? document.body,
           )

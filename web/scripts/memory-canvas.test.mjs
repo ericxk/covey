@@ -246,3 +246,111 @@ test('存出去还没认回来就在页面上删掉的行：服务端那条认�
   assert.deepEqual(V.diff([], bl).ops.map((o) => [o.action, o.key]), [['void', 'global:n1'], ['void', 'global:m1'], ['void', 'global:e']], '下一次存把它们删掉');
   assert.deepEqual(V.mergePlan([], bl, [added, moved, edited], P), [], '不会再放回来');
 });
+
+/* ---------- B3：画布按页面范围画 ---------- */
+const lead1 = () => entry({ key: 'project:demo01:l1', code: 'RLEAD1', scope: 'project', project_key: 'demo01', said: 'summary', by: 'lead', text: '导出都用旧版', rev: 'rl1' });
+const proj1 = () => entry({ key: 'project:demo01:r1', code: 'RPRJ01', scope: 'project', project_key: 'demo01', text: '登录页先给设计看', rev: 'rp1' });
+const withProject = () => {
+  const p = pool();
+  return { ...p, entries: [...p.entries, lead1(), proj1()] };
+};
+
+test('范围：设置里（global）只画全局两节和话题组，看不到专项分组；专项页（p:<专项>）只画这个专项，不画组头，没有条目也画', () => {
+  const p = withProject();
+  const g = V.buildCanvas(p, ['demo01'], {}, { zz9zz9: '新专项' }, 'global');
+  assert.deepEqual(g.map((x) => x.key), ['global', 'topics']);
+  assert.ok(!g.some((x) => x.kind === 'project'), '设置里看不到专项分组（挪进去的 extra 也不画）');
+  const pj = V.buildCanvas(p, [], {}, {}, 'p:demo01');
+  assert.deepEqual(pj.map((x) => x.key), ['p:demo01']);
+  assert.equal(pj[0].title, '', '专项页的标题栏已经写了是哪个专项：不再画组头');
+  assert.equal(pj[0].open, true);
+  assert.deepEqual(pj[0].sections.map((s) => s.id), ['p:demo01:rule', 'p:demo01:lead', 'p:demo01:note']);
+  assert.deepEqual(pj[0].sections[0].items.map((i) => i.code), ['RPRJ01']);
+  const none = V.buildCanvas(pool(), [], {}, {}, 'p:empty1');
+  assert.deepEqual(none.map((x) => [x.key, x.sections.map((s) => s.id)]), [['p:empty1', ['p:empty1:rule', 'p:empty1:note']]], '还没有条目的专项照样有两节能写');
+  // 不给范围的旧调用照旧全摊开
+  assert.deepEqual(V.buildCanvas(p, ['demo01']).map((x) => x.key), ['global', 'p:demo01', 'topics']);
+  // 负责人记的超过 6 条默认收着
+  const many = Array.from({ length: 7 }, (_, i) => entry({ key: `project:demo01:m${i}`, code: `RM${i}`, scope: 'project', project_key: 'demo01', said: 'summary', by: 'lead', text: `第 ${i} 条` }));
+  assert.equal(V.buildCanvas({ ...p, entries: many }, [], {}, {}, 'p:demo01')[0].sections.find((s) => s.id === 'p:demo01:lead').open, false);
+});
+
+test('范围：画布只看这个范围的条目，范围外的既不画也不会被当成删掉（比改动、并快照都按它）', () => {
+  const p = withProject();
+  assert.equal(V.inScope(lead1(), 'p:demo01'), true);
+  assert.equal(V.inScope(lead1(), 'global'), false);
+  assert.equal(V.inScope(entry({ scope: 'topic', topic_key: 't001' }), 'global'), true);
+  assert.equal(V.inScope(entry({}), 'p:demo01'), false);
+  assert.equal(V.inScope(lead1(), 'p:demo0'), false, '专项 id 要整个对上');
+  const sg = V.scopePool(p, 'global');
+  assert.ok(sg.entries.every((e) => e.scope !== 'project'));
+  assert.equal(sg.projects, p.projects, '专项名照旧全带（挪进专项的菜单要用）');
+  assert.equal(V.scopePool(p, 'all'), p);
+  for (const scope of ['global', 'p:demo01']) {
+    const sp = V.scopePool(p, scope);
+    const items = V.buildCanvas(sp, [], {}, {}, scope).flatMap((x) => x.sections).flatMap((s) => s.items);
+    const bl = base(items);
+    assert.deepEqual(V.diff(items, bl).ops, [], `${scope}：没改就没有改动`);
+    assert.deepEqual(V.mergePlan(items, bl, sp.entries, sp), [], `${scope}：范围外的不会被当成新来的插进来`);
+  }
+});
+
+test('范围：专项页里编辑记在这个专项；挪到全局、别的专项单独存一处 move（顺带改过的字），撤销码照常；新写的挪走是在那边记一条', () => {
+  const sp = V.scopePool(withProject(), 'p:demo01');
+  const items = V.buildCanvas(sp, [], {}, {}, 'p:demo01').flatMap((x) => x.sections).flatMap((s) => s.items);
+  const bl = base(items);
+  const it = items.find((i) => i.code === 'RPRJ01');
+  // 就地改字、在这一节新写一条：去处都是这个专项
+  const fresh = { ...V.blankItem({ kind: 'note', place: { scope: 'project', project_key: 'demo01' } }), text: '预发账号在团队密码库' };
+  const d = V.diff([...items.map((x) => (x.id === it.id ? { ...x, text: '登录页的改动先给设计看一眼再合' } : x)), fresh], bl);
+  assert.deepEqual(d.ops, [
+    { action: 'edit', key: it.key, base: 'rp1', text: '登录页的改动先给设计看一眼再合' },
+    { action: 'add', kind: 'note', scope: 'project', project_key: 'demo01', text: '预发账号在团队密码库' },
+  ]);
+  // 提到全局：类别不变（规矩进每一轮都带）
+  assert.deepEqual(V.awayPlan(it, bl.get(it.key), { section: 'g:rule' }).ops, [{ action: 'move', key: it.key, base: 'rp1', scope: 'global' }]);
+  // 挪到别的专项、顺带改过的字
+  assert.deepEqual(V.awayPlan({ ...it, text: '改过的字' }, bl.get(it.key), { section: 'p:other1:rule' }).ops,
+    [{ action: 'move', key: it.key, base: 'rp1', scope: 'project', project_key: 'other1', text: '改过的字' }]);
+  // 资料挪成另一个专项的资料；负责人记的提到全局：谁定的不变（不顺带确认）
+  const l = items.find((i) => i.code === 'RLEAD1');
+  assert.deepEqual(V.awayPlan(l, bl.get(l.key), { section: 'g:rule' }).ops, [{ action: 'move', key: l.key, base: 'rl1', scope: 'global' }]);
+  // 新写还没存的一行挪走：在那边记一条；空行没有改动；超字数的拦下
+  assert.deepEqual(V.awayPlan(fresh, undefined, { section: 'g:note' }).ops, [{ action: 'add', kind: 'note', scope: 'global', text: '预发账号在团队密码库' }]);
+  assert.deepEqual(V.awayPlan({ ...fresh, text: '' }, undefined, { section: 'g:note' }).ops, []);
+  assert.equal(V.awayPlan({ ...it, text: '字'.repeat(201) }, bl.get(it.key), { section: 'g:rule' }).blocked[0].why, 'over');
+  // 一处存成一个 batch，撤销码是那一次操作的
+  assert.deepEqual(V.batchOp(V.awayPlan(it, bl.get(it.key), { section: 'g:rule' }).ops), { v: 43, action: 'batch', keys: [], ops: [{ action: 'move', key: it.key, base: 'rp1', scope: 'global' }] });
+  assert.equal(V.tokenOf('op-away-1'), 'w-op-away-1');
+  // 挪走以后：快照里这个专项没有它了，画布上也没有、基线里也去掉了 → 没有改动、没有补丁；撤销以后它回来 → 接在原来那一节末尾
+  const left = items.filter((i) => i.key !== it.key);
+  const bl2 = new Map([...bl].filter(([k]) => k !== it.key));
+  const gone = { ...sp, entries: sp.entries.filter((e) => e.key !== it.key) };
+  assert.deepEqual(V.diff(left, bl2).ops, []);
+  assert.deepEqual(V.mergePlan(left, bl2, gone.entries, gone), []);
+  const back = V.mergePlan(left, bl2, sp.entries, sp);
+  assert.deepEqual(back.map((x) => [x.t, x.section, x.item?.key]), [['insert', 'p:demo01:rule', it.key]]);
+});
+
+test('范围：「挪到…」的去处跟着页面走——专项页是本专项规矩↔资料、提到全局、挪到别的专项（二级菜单）；设置里是全局规矩↔资料、话题、挪进专项', () => {
+  const p = withProject();
+  const scopes = [{ key: 'global', title: '全局' }, { key: 'topics', title: '话题' }, { key: 'p:demo01', title: '演示专项' }, { key: 'p:zz9zz9', title: '别的专项' }];
+  const pd = V.destinations(V.buildCanvas(V.scopePool(p, 'p:demo01'), [], {}, {}, 'p:demo01'), scopes, p, { scope: 'p:demo01', kind: 'rule' });
+  assert.deepEqual(pd.filter((d) => !d.sub).map((d) => [d.section, d.label, !!d.away]), [
+    ['p:demo01:rule', '你定的规矩', false], ['p:demo01:note', '专项资料', false], ['g:rule', '提到全局', true],
+  ]);
+  assert.deepEqual(pd.filter((d) => d.sub).map((d) => [d.section, d.label, d.away]), [['p:zz9zz9:rule', '别的专项', true]], '二级菜单里没有自己这个专项');
+  const pn = V.destinations([], [...scopes, { key: 'p:zz9zz9', title: '重复的' }], p, { scope: 'p:demo01', kind: 'note' });
+  assert.deepEqual(pn.filter((d) => d.away).map((d) => d.section), ['g:note', 'p:zz9zz9:note'], '资料提到全局是「相关时才带」，挪过去还是资料；同一个专项只列一次');
+  const gd = V.destinations(V.buildCanvas(V.scopePool(p, 'global'), [], {}, {}, 'global'), scopes, p, { scope: 'global', kind: 'rule' });
+  assert.deepEqual(gd.filter((d) => !d.sub && !d.place).map((d) => d.section), ['g:rule', 'g:note']);
+  assert.ok(gd.some((d) => d.section === 't:rule' && d.place?.topic_key === 't001'), '话题组在设置的画布上：照旧能挪进话题');
+  assert.deepEqual(gd.filter((d) => d.sub).map((d) => [d.section, d.label]), [['p:demo01:rule', '演示专项'], ['p:zz9zz9:rule', '别的专项']]);
+  assert.ok(gd.filter((d) => d.sub).every((d) => d.away));
+  assert.equal(V.subWord('p:demo01'), '挪到别的专项…');
+  assert.equal(V.subWord('global'), '挪进专项…');
+  assert.equal(V.awayWord({ section: 'g:note', label: '提到全局' }), '全局 · 相关时才带');
+  assert.equal(V.awayWord({ section: 'p:zz9zz9:rule', label: '别的专项' }), '专项「别的专项」');
+  assert.deepEqual(V.sectionPlace('p:zz9zz9:note'), { kind: 'note', place: { scope: 'project', project_key: 'zz9zz9' } });
+  assert.deepEqual(V.sectionPlace('t:rule'), { kind: 'rule', place: null });
+});

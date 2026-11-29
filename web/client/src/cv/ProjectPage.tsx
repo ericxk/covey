@@ -9,6 +9,7 @@ import { Conversation } from './Conversation';
 import { SessionChip } from './SessionChip';
 import ProjectBriefOne from './ProjectBriefOne';
 import ProjectRail from './ProjectRail';
+import ProjectMemory from './ProjectMemory';
 import { PaneHandle } from './PaneHandle';
 import { PROJECT_RAIL } from './panes';
 import { TIMELINE_ID } from './ProjectReport';
@@ -26,13 +27,14 @@ import './projects.css';
 import './projectmenu.css';
 
 
-/** 专项页（T971 第二期）：「简报」（默认，/projects/<key>）和「对话」（/chat）两个页签。全图下线、并进简报；复盘 · 时间轴和明细也直接
+/** 专项页（T971 第二期）：「简报」（默认，/projects/<key>）、「对话」（/chat）和「记忆」（/memory，B3：这个专项的规矩、资料和决定，
+ * 就地改；?code= 滚到那一条并高亮，ProjectMemory.tsx）三个页签。全图下线、并进简报；复盘 · 时间轴和明细也直接
  * 在简报里（进展下面，ProjectReport.tsx ProjectTimeline）；rail：手机上负责人对话的右栏（此刻、规矩、文件），从简报页尾进。
  * 旧地址：/graph、/brief、/progress 跳到简报，/report 跳到简报的时间轴那块；不带子路径却带 turn= 或 switch= 的（以前指对话）跳到 /chat */
-type View = 'chat' | 'brief' | 'rail';
+type View = 'chat' | 'brief' | 'rail' | 'memory';
 
 const ProjectTabs: React.FC<{ base: string; view: View; mobile?: boolean }> = ({ base, view, mobile }) => {
-  const items: [View, string, string][] = [['brief', '', '简报'], ['chat', '/chat', '对话']];
+  const items: [View, string, string][] = [['brief', '', '简报'], ['chat', '/chat', '对话'], ['memory', '/memory', '记忆']];
   const on = (v: View): string => (view === v ? 'on' : '');
   return (
     <div className={mobile ? 'mseg' : 'tabs'}>
@@ -105,7 +107,9 @@ const ProjectPage: React.FC = () => {
     ? 'chat'
     : rest.startsWith('/rail')
         ? 'rail'
-        : 'brief';
+        : rest.startsWith('/memory')
+            ? 'memory'
+            : 'brief';
   const topics: SnapshotTopic[] = ownTopics(snap, p);
   const lead: SnapshotTopic | undefined = leadOf(snap, p);
   // 电脑上右栏常驻，“记忆与文件”只是对话；没有负责人那一路时也没有右栏
@@ -149,6 +153,9 @@ const ProjectPage: React.FC = () => {
           <ProjectBriefOne key={p.key} p={p} snap={snap} lead={lead} base={base} rep={rep} topics={topics} />
         ) : view === 'rail' ? (
           <ProjectRail p={p} topics={topics} mobile />
+        ) : view === 'memory' ? (
+          // 换专项时整个重建：不沿用上一个专项的画布、搜索和滚动位置
+          <ProjectMemory key={p.key} p={p} />
         ) : lead ? (
           <>
             {/* 手机上输入框旁还有加号、停止和发送，长占位折成两行把输入框撑高：只留前半句 */}

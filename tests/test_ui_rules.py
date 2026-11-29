@@ -717,7 +717,11 @@ class ProgressLineTest(unittest.TestCase):
 
 # The rules of this module, by their number in docs/ui.md 13.
 class MemoryCanvasTest(unittest.TestCase):
-    """U23: 规矩与资料 in the web page's 记忆 is the 记忆画布 (a TipTap document): sections by scope, one line an entry with its
+    """U23: the 记忆画布 (a TipTap document) is drawn by the page's scope: 设置's 记忆 draws 全局 and the topics, the projects
+    only a folding index under it, each row to its project's page; a project page's 记忆 tab (/projects/<id>/memory) draws that
+    project alone, with its decisions read only; 挪到… offers what the page holds (设置: 全局 rules ↔ notes, topics, 挪进专项…;
+    a project: its rules ↔ notes, 提到全局, 挪到别的专项…) and a line moved off the canvas leaves it with a notice to undo.
+    Sections by scope, one line an entry with its
     title and words as one and never cut short, edited where it stands (Enter adds, Backspace on an empty line deletes, a
     selection over several lines deletes them, a paste of lines makes lines, the grip or 挪到… changes the section, ⌘Z); the
     owner's lines bear no tag; saved on a pause or ⌘S as one ``memory_edit`` ``batch`` (all checked before anything is
@@ -761,6 +765,29 @@ class MemoryCanvasTest(unittest.TestCase):
         self.assertIn("const AUTOSAVE_MS = 1200;", canvas)
         self.assertIn("e.key.toLowerCase() === 's'", canvas)  # ⌘S / Ctrl+S.
         self.assertIn("if (ed.view.composing) return;", canvas)  # Never saved in the middle of an IME's composition.
+
+    def test_drawn_by_the_page_s_scope(self):
+        logic = self.read("memoryCanvas.ts")
+        self.assertIn("export type CanvasScope = 'all' | 'global' | `p:${string}`;", logic)
+        self.assertIn("if (scope === 'global') return e.scope === 'global' || e.scope === 'topic';", logic)
+        self.assertIn("const ids: string[] = only ? [only] : scope === 'global' ? [] : [...order];", logic)  # 设置: no project group.
+        for words in ("'提到全局'", "'挪到别的专项…'", "'挪进专项…'", "away: true, sub: true"):
+            with self.subTest(words=words):
+                self.assertIn(words, logic)
+        center = self.read("MemoryCenter.tsx")
+        self.assertIn('scope="global"', center)
+        self.assertIn('data-testid="memory-project-index"', center)
+        self.assertIn("projectMemoryHref(", center)
+        page = self.read("ProjectMemory.tsx")
+        self.assertIn("<MemoryCanvas ref={canvas}", page)
+        self.assertIn("scope={scope}", page)
+        self.assertIn('data-testid="project-decisions"', page)
+        tabs = self.read("ProjectPage.tsx")
+        self.assertIn("[['brief', '', '简报'], ['chat', '/chat', '对话'], ['memory', '/memory', '记忆']]", tabs)
+        self.assertIn("<ProjectMemory key={p.key} p={p} />", tabs)
+        canvas = self.read("MemoryCanvas.tsx")
+        self.assertIn("if (dest.away) {", canvas)
+        self.assertIn("action: { label: '撤销', onClick: undo }", canvas)  # Moved off the canvas: a notice to undo.
 
     def test_saved_as_one_batch(self):
         from covey.app import web_memory

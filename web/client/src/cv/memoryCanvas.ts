@@ -4,6 +4,7 @@
  * 这里只管数据：分节（buildCanvas）、一条怎么显示（displayText：标题没被正文开头说到时合成“标题：正文”，一个字不丢）、
  * 画布和服务端基线比出最小改动（diff → memory_edit batch 的 ops）、粘贴多行拆条（splitPaste）、后台新快照怎么并进来不盖掉
  * 正在打的字（mergePlan）、旧 Covey 没有 batch 时一条条发（serialOps）。不碰 DOM、不引 TipTap：单测 scripts/memory-canvas.test.mjs。
+ * B3 起画布按页面范围画（CanvasScope）：设置里的「记忆」只画全局和话题，专项页的「记忆」页签只画那个专项；挪到画布外的去处见 awayPlan。
  * 编辑器（TipTap 节点、键位、拖拽）在 MemoryCanvas.tsx。
  */
 import type { MemoryBatchOp, MemoryEditPayloadV43, MemoryEntry, MemoryIndex, MemoryKind, MemoryScope } from '@shared/api.interface';
@@ -212,24 +213,49 @@ function sec(id: string, group: string, kind: CanvasKind, place: Place | null, s
 /** 一节的标题加条数（数的是有字的行） */
 export const sectionTitle = (s: Pick<CanvasSection, 'title'>, n: number): string => `${s.title} · ${n} 条`;
 
+/* ---------- 画布按页面范围画（B3） ---------- */
+/** 画布画哪些：all 全部（旧的一页式）；global 设置里的「记忆」，只画全局两节和底部的话题组；p:<专项> 专项页的「记忆」页签，只画这个专项 */
+export type CanvasScope = 'all' | 'global' | `p:${string}`;
+/** 一条在不在这个范围的画布上（决定不画，但同一范围的决定也算在内，搜索和只读的「决定」一节用） */
+export function inScope(e: Pick<MemoryEntry, 'scope' | 'project_key'>, scope: CanvasScope = 'all'): boolean {
+  if (scope === 'all') return true;
+  if (scope === 'global') return e.scope === 'global' || e.scope === 'topic';
+  return e.scope === 'project' && `p:${e.project_key ?? ''}` === scope;
+}
+/** 画布用的池子：只留这个范围的条目（并快照、比改动都只看它们，范围外的条目不会被当成“在页面上删掉了”）；专项名、话题名照旧全带 */
+export const scopePool = (pool: Pool, scope: CanvasScope = 'all'): Pool => (scope === 'all' ? pool : { ...pool, entries: pool.entries.filter((e) => inScope(e, scope)) });
+/** 节 id 的类别和去处：g:rule → 全局规矩；p:<专项>:note → 那个专项的资料；话题一节没有自己的去处（null） */
+export function sectionPlace(sid: string): { kind: CanvasKind; place: Place | null } {
+  const kind: CanvasKind = sid.endsWith(':note') ? 'note' : 'rule';
+  if (sid.startsWith('g:')) return { kind, place: { scope: 'global' } };
+  if (sid.startsWith('p:')) return { kind, place: { scope: 'project', project_key: sid.slice(2, sid.lastIndexOf(':')) } };
+  return { kind, place: null };
+}
+
 /**
  * 分节：全局（每一轮都带、相关时才带）→ 各专项（按最近活跃排，前两个展开；你定的规矩、负责人记的、专项资料）→ 话题（收着；规矩、资料）。
  * order 是 index.scopes 里专项 id 的顺序，updated 是专项最近活跃时刻；没有在用规矩和资料的专项不画（要记进去用「挪到…」）。
  * extra 是这一页里刚挪进去、还没有条目的专项（id → 名字），照样画出它的一组。
+ * scope（B3）：global 只画全局两节和话题组（不画各专项）；p:<专项> 只画这个专项（没有条目也画，组头不画：专项页标题栏已经写了是哪个专项）。
  */
-export function buildCanvas(pool: Pool, order: string[] = [], updated: Record<string, number> = {}, extra: Record<string, string> = {}): CanvasGroup[] {
+export function buildCanvas(pool: Pool, order: string[] = [], updated: Record<string, number> = {}, extra: Record<string, string> = {}, scope: CanvasScope = 'all'): CanvasGroup[] {
   const out: CanvasGroup[] = [];
-  const g: MemoryEntry[] = pool.entries.filter((e) => e.scope === 'global');
-  out.push({
-    key: 'global', kind: 'global', name: '全局', title: '全局', open: true, shelf: g.filter(shelved),
-    sections: [
-      sec('g:rule', 'global', 'rule', { scope: 'global' }, '', '全局 · 每一轮都带', '', g.filter((e) => live(e) && e.kind === 'rule'), pool),
-      sec('g:note', 'global', 'note', { scope: 'global' }, '', '全局 · 相关时才带', '管家和负责人看得到，派活时挑给话题', g.filter((e) => live(e) && e.kind === 'note'), pool),
-    ],
-  });
-  const ids: string[] = [...order];
-  for (const e of pool.entries) if (e.scope === 'project' && e.project_key && !ids.includes(e.project_key)) ids.push(e.project_key);
-  for (const id of Object.keys(extra)) if (!ids.includes(id)) ids.push(id);
+  const only: string = scope.startsWith('p:') ? scope.slice(2) : '';
+  if (!only) {
+    const g: MemoryEntry[] = pool.entries.filter((e) => e.scope === 'global');
+    out.push({
+      key: 'global', kind: 'global', name: '全局', title: '全局', open: true, shelf: g.filter(shelved),
+      sections: [
+        sec('g:rule', 'global', 'rule', { scope: 'global' }, '', '全局 · 每一轮都带', '', g.filter((e) => live(e) && e.kind === 'rule'), pool),
+        sec('g:note', 'global', 'note', { scope: 'global' }, '', '全局 · 相关时才带', '管家和负责人看得到，派活时挑给话题', g.filter((e) => live(e) && e.kind === 'note'), pool),
+      ],
+    });
+  }
+  const ids: string[] = only ? [only] : scope === 'global' ? [] : [...order];
+  if (scope === 'all') {
+    for (const e of pool.entries) if (e.scope === 'project' && e.project_key && !ids.includes(e.project_key)) ids.push(e.project_key);
+    for (const id of Object.keys(extra)) if (!ids.includes(id)) ids.push(id);
+  }
   const pos = new Map<string, number>(ids.map((id, i) => [id, i]));
   const ranked: string[] = [...ids].sort((a, b) => (updated[b] ?? -1) - (updated[a] ?? -1) || (pos.get(a) ?? 0) - (pos.get(b) ?? 0));
   let opened = 0;
@@ -237,7 +263,7 @@ export function buildCanvas(pool: Pool, order: string[] = [], updated: Record<st
     const mine: MemoryEntry[] = pool.entries.filter((e) => e.scope === 'project' && e.project_key === id);
     const rules: MemoryEntry[] = mine.filter((e) => live(e) && e.kind === 'rule');
     const notes: MemoryEntry[] = mine.filter((e) => live(e) && e.kind === 'note');
-    if (!rules.length && !notes.length && !(id in extra)) continue;
+    if (!rules.length && !notes.length && !(id in extra) && !only) continue;
     const owner: MemoryEntry[] = rules.filter((e) => e.said === 'owner');
     const others: MemoryEntry[] = rules.filter((e) => e.said !== 'owner');
     const place: Place = { scope: 'project', project_key: id };
@@ -246,9 +272,10 @@ export function buildCanvas(pool: Pool, order: string[] = [], updated: Record<st
     const sections: CanvasSection[] = [sec(`${key}:rule`, key, 'rule', place, 'owner', '你定的规矩', '只在这个专项照做', owner, pool)];
     if (others.length) sections.push(sec(`${key}:lead`, key, 'rule', place, 'summary', '负责人记的', '只在这个专项照做；拖到「你定的规矩」就算你定的', others, pool, others.length <= LEAD_OPEN));
     sections.push(sec(`${key}:note`, key, 'note', place, '', '专项资料', '相关时才带', notes, pool));
-    out.push({ key, kind: 'project', name, title: `专项「${name}」`, open: opened < 2, sections, shelf: mine.filter(shelved) });
+    out.push({ key, kind: 'project', name, title: only ? '' : `专项「${name}」`, open: only ? true : opened < 2, sections, shelf: mine.filter(shelved) });
     opened += 1;
   }
+  if (only) return out;
   const t: MemoryEntry[] = pool.entries.filter((e) => e.scope === 'topic');
   const trules: MemoryEntry[] = t.filter((e) => live(e) && e.kind === 'rule');
   const tnotes: MemoryEntry[] = t.filter((e) => live(e) && e.kind === 'note');
@@ -561,9 +588,43 @@ export interface Dest {
   label: string;
   /** 话题一节要挑哪个话题 */
   place?: Place;
+  /** 去处不在这张画布上（B3：专项页里提到全局、挪到别的专项，设置里挪进专项）：这一处单独存，存完从画布上拿掉，给一个能撤销的提示 */
+  away?: boolean;
+  /** 收进二级菜单「挪到别的专项…」「挪进专项…」的一项（label 只写专项名） */
+  sub?: boolean;
 }
-/** 「挪到…」的去处：全局两节、各专项（画着的和 index 里别的）的你定的规矩和专项资料、话题（近 30 天有记忆的话题，挑一个） */
-export function destinations(groups: Pick<CanvasGroup, 'key' | 'kind' | 'name' | 'sections'>[], scopes: { key: string; title: string }[], pool: Pick<Pool, 'topics' | 'projects'>): Dest[] {
+/** 二级菜单的名字：专项页里是“挪到别的专项…”，设置里是“挪进专项…” */
+export const subWord = (scope: CanvasScope): string => (scope.startsWith('p:') ? '挪到别的专项…' : '挪进专项…');
+/** 挪走以后提示里写的去处 */
+export function awayWord(d: Pick<Dest, 'section' | 'label'>): string {
+  if (d.section.startsWith('g:')) return d.section === 'g:note' ? '全局 · 相关时才带' : '全局 · 每一轮都带';
+  return `专项「${d.label}」`;
+}
+/**
+ * 「挪到…」的去处：全局两节、各专项（画着的和 index 里别的）的你定的规矩和专项资料、话题（近 30 天有记忆的话题，挑一个）。
+ * opts.scope（B3）按页面范围给：
+ * - global（设置里）：全局规矩 ↔ 资料、话题（画着的话题组）、「挪进专项…」二级菜单（一个专项一项，类别不变：规矩进你定的规矩、资料进专项资料）；
+ * - p:<专项>（专项页里）：本专项你定的规矩 ↔ 专项资料、「提到全局」（类别不变）、「挪到别的专项…」二级菜单。
+ * 不在这张画布上的去处带 away。opts.kind 是要挪的那一条现在的类别（缺省按规矩）。
+ */
+export function destinations(groups: Pick<CanvasGroup, 'key' | 'kind' | 'name' | 'sections'>[], scopes: { key: string; title: string }[], pool: Pick<Pool, 'topics' | 'projects'>,
+  opts: { scope?: CanvasScope; kind?: CanvasKind } = {}): Dest[] {
+  const scope: CanvasScope = opts.scope ?? 'all';
+  const kind: CanvasKind = opts.kind ?? 'rule';
+  if (scope !== 'all') {
+    const only: string = scope.startsWith('p:') ? scope : '';
+    const out: Dest[] = only
+      ? [{ section: `${only}:rule`, label: '你定的规矩' }, { section: `${only}:note`, label: '专项资料' }, { section: kind === 'note' ? 'g:note' : 'g:rule', label: '提到全局', away: true }]
+      : [{ section: 'g:rule', label: '全局 · 每一轮都带' }, { section: 'g:note', label: '全局 · 相关时才带' }];
+    if (!only) out.push(...topicDests(pool));
+    const seen = new Set<string>(only ? [only] : []);
+    for (const s of scopes) {
+      if (!s.key.startsWith('p:') || s.key.length < 3 || seen.has(s.key)) continue;
+      seen.add(s.key);
+      out.push({ section: `${s.key}:${kind}`, label: s.title || pool.projects[s.key.slice(2)] || '专项', away: true, sub: true });
+    }
+    return out;
+  }
   const out: Dest[] = [{ section: 'g:rule', label: '全局 · 每一轮都带' }, { section: 'g:note', label: '全局 · 相关时才带' }];
   const seen = new Set<string>();
   for (const g of groups) {
@@ -576,11 +637,24 @@ export function destinations(groups: Pick<CanvasGroup, 'key' | 'kind' | 'name' |
     const name: string = s.title || pool.projects[s.key.slice(2)] || '专项';
     out.push({ section: `${s.key}:rule`, label: `专项「${name}」 · 你定的规矩` }, { section: `${s.key}:note`, label: `专项「${name}」 · 专项资料` });
   }
+  out.push(...topicDests(pool));
+  return out;
+}
+/** 话题的去处：近 30 天有记忆的话题（最多 12 个，新的在前），挑一个 */
+function topicDests(pool: Pick<Pool, 'topics'>): Dest[] {
   const topics = Object.entries(pool.topics).sort((a, b) => (b[1].number ?? 0) - (a[1].number ?? 0)).slice(0, 12);
-  for (const [key, t] of topics) {
+  return topics.map(([key, t]) => {
     const tn: string = t.number ? `T${t.number}` : '';
     const name: string = Array.from(t.title).slice(0, 16).join('');
-    out.push({ section: 't:rule', label: `话题 ${[tn, name !== tn ? name : ''].filter(Boolean).join(' ')} · 规矩`, place: { scope: 'topic', topic_key: key } });
-  }
-  return out;
+    return { section: 't:rule', label: `话题 ${[tn, name !== tn ? name : ''].filter(Boolean).join(' ')} · 规矩`, place: { scope: 'topic', topic_key: key } };
+  });
+}
+/**
+ * 挪到不在这张画布上的去处（away）要存的那一处：这一条放进去处以后（类别、去处跟着去处走，谁定的不变）和它的基线比出 ops：
+ * 有 key 的是一处 move（顺带改过的字、类别），新写还没存的是一处 add（记在去处），空行没有改动。超字数、撞了的照 diff 一样拦下（blocked）。
+ */
+export function awayPlan(it: CanvasItem, b: CanvasItem | undefined, dest: Pick<Dest, 'section'>, limit = TEXT_MAX): Diff {
+  const { kind, place } = sectionPlace(dest.section);
+  const moved: CanvasItem = settleIn(it, { kind, place: place ?? it.place, said: '' });
+  return diff([moved], b && it.key ? new Map([[it.key, b]]) : new Map(), limit);
 }

@@ -438,6 +438,15 @@ export function reviewLine(r: Pick<MemoryReviewItem, 'type' | 'suggest' | 'items
   return REVIEW_WORDS[`${r.type}:${r.suggest?.scope ?? ''}`] ?? REVIEW_WORDS[r.type] ?? REVIEW_OTHER;
 }
 export const FLAG_WORD: Record<string, string> = { vague: '过后可能读不懂', dynamic: '写的是会变的现状', repeat: '说过不止一次', old_repo: '旧仓库' };
+/** 待审核一条前面的小标签（B3）：放行类「授权」（橙），推断要管全局和说法冲突的规矩「规矩」（品牌色），资料「资料」（灰）；
+ *  常用路径建议有自己的标签，迁移项折在组里，都不给 */
+export function reviewTag(r: Pick<MemoryReviewItem, 'type' | 'suggest'>): { word: string; tone: 'grant' | 'rule' | 'note' } | null {
+  if (r.type !== 'learn' && r.type !== 'conflict') return null;
+  if (r.suggest?.grant) return { word: '授权', tone: 'grant' };
+  return r.suggest?.kind === 'note' ? { word: '资料', tone: 'note' } : { word: '规矩', tone: 'rule' };
+}
+/** 专项页的待审核：建议的去处是这个专项的那几条（迁移项照旧折成组） */
+export const reviewOf = (rows: MemoryReviewItem[], scope: string): MemoryReviewItem[] => rows.filter((r) => reviewScope(r) === scope);
 
 /* ---------- 15 个动作 ---------- */
 type Extra = Omit<MemoryEditPayloadV43, 'v' | 'action' | 'keys'>;
@@ -530,6 +539,46 @@ export function searchTitles(titles: MemoryIndex['titles'] | null | undefined, q
 /** 记忆里一条（?code=）、一组（?scope=）的地址：「记忆」在设置页左侧目录里（/settings/memory，T985） */
 export const codeHref = (code: string): string => `/settings/memory?code=${encodeURIComponent(code)}`;
 export const scopeHref = (scope: string): string => `/settings/memory?scope=${encodeURIComponent(scope)}`;
+/** 专项页的「记忆」页签（B3）：/projects/<专项>/memory，?code= 滚到那一条并高亮 */
+export const projectMemoryHref = (id: string, code = ''): string =>
+  `/projects/${encodeURIComponent(id)}/memory${code ? `?code=${encodeURIComponent(code)}` : ''}`;
+/** 一个范围（global、topics、p:<专项>）里一条的地址：专项的去专项页，全局和话题的留在设置里 */
+export const hrefIn = (scope: string, code = ''): string =>
+  scope.startsWith('p:') ? projectMemoryHref(scope.slice(2), code) : code ? codeHref(code) : scopeHref(scope);
+
+/**
+ * ⌘K 标题表一行属于哪个范围（global、topics、p:<专项>）：先读 Covey 给的 scope（第 5 项，或对象的 scope 字段；第二波 A5 补齐），
+ * 旧 Covey 没有就按条目 key 推：global:… 全局，project:<专项>:… 那个专项，topic:… 话题，decision:<专项或话题>:… 看那一段是不是已知的专项。
+ * 推不出来是空串。
+ */
+export function titleScope(row: unknown, projects: ReadonlySet<string> = new Set()): string {
+  let key = '';
+  let given: unknown;
+  if (Array.isArray(row)) {
+    key = String(row[2] ?? '');
+    given = row[4];
+  } else if (row && typeof row === 'object') {
+    const o = row as { key?: unknown; scope?: unknown };
+    key = String(o.key ?? '');
+    given = o.scope;
+  }
+  if (typeof given === 'string' && SCOPE_RE.test(given)) return given;
+  if (key.startsWith('global:')) return 'global';
+  if (key.startsWith('topic:')) return 'topics';
+  const m: RegExpExecArray | null = /^(project|decision):([^:]+):/u.exec(key);
+  if (!m) return '';
+  if (m[1] === 'project') return `p:${m[2]}`;
+  return projects.has(m[2]) ? `p:${m[2]}` : 'topics';
+}
+/** 一个短码属于哪个范围：先看取到的条目，再看标题表；都没有是空串 */
+export function codeScope(pool: Pick<Pool, 'entries'>, titles: MemoryIndex['titles'] | null | undefined, code: string, projects: ReadonlySet<string> = new Set()): string {
+  const c: string = code.trim().toLowerCase();
+  if (!c) return '';
+  const e: MemoryEntry | undefined = pool.entries.find((x) => x.code.toLowerCase() === c);
+  if (e) return scopeOfEntry(e);
+  const row = (titles ?? []).find((r) => Array.isArray(r) ? String(r[0]).toLowerCase() === c : String((r as { code?: unknown })?.code ?? '').toLowerCase() === c);
+  return row ? titleScope(row, projects) : '';
+}
 
 /** 短码 → 标题：先查已经拉到的条目，再查 ⌘K 的标题表 */
 export function titleIndex(entries: Pick<MemoryEntry, 'code' | 'title'>[], titles: MemoryIndex['titles'] | null | undefined): Map<string, string> {
@@ -556,6 +605,88 @@ export function turnMemoryRows(
     carried.push({ code, title: known.get(code) ?? '' });
   }
   return { used, carried };
+}
+
+/* ---------- 专项页「记忆」页签的只读「决定」一节（B3） ---------- */
+/** 这个专项答过的决定：在办和办完的（作废、归档的不算），新的在前 */
+export function decisionsOf(entries: MemoryEntry[]): MemoryEntry[] {
+  return entries.filter((e) => e.kind === 'decision' && (e.status === 'active' || e.status === 'done')).sort(byNew);
+}
+/** 一条决定画成的字：正文（没有就标题），去掉 Covey 记的“主人答：”开头，箭头两边留空 */
+export function decisionWords(e: Pick<MemoryEntry, 'text' | 'title'>): string {
+  const t: string = (e.text || e.title || '').replace(/\s+/gu, ' ').trim().replace(/^主人答[:：]\s*/u, '');
+  return t.replace(/\s*→\s*/gu, ' → ');
+}
+
+/* ---------- 设置里的「专项记忆」索引（B3） ---------- */
+export interface ProjectRow {
+  id: string;
+  title: string;
+  avatar?: string;
+  rule: number;
+  note: number;
+  decision: number;
+  /** 在用的规矩、资料、决定一共几条 */
+  total: number;
+  /** 这个专项的记忆最近一次变（记下或改动）的时刻，秒；不知道是 0 */
+  at: number;
+}
+/** 索引默认列几个专项，多的收成“再看 N 个” */
+export const INDEX_SHOWN = 8;
+/** 条目 key 属于哪个专项（project:<专项>:…、decision:<专项>:…；决定的那一段要是已知的专项） */
+const projectOfKey = (key: string, ids: ReadonlySet<string>): string => {
+  const m: RegExpExecArray | null = /^(project|decision):([^:]+):/u.exec(key);
+  return m && (m[1] === 'project' || ids.has(m[2])) ? m[2] : '';
+};
+/**
+ * 专项记忆索引的行：index.scopes 里的专项（有记忆的）和快照里的专项（没有记忆的写“还没有”）。条数读 index.scopes 的 counts；
+ * 最近改动取已拉到的条目的记下时刻和变更记录里的时刻，最新的那个。有记忆的在前（最近改动新到旧），没有的在后（专项最近活跃新到旧）。
+ */
+export function projectRows(
+  scopes: Pick<MemoryIndex['scopes'][number], 'key' | 'title' | 'counts'>[],
+  pool: Pick<Pool, 'entries' | 'log' | 'projects'>,
+  projects: { key: string; title: string; avatar?: string; updated_at?: number }[] = [],
+): ProjectRow[] {
+  const by = new Map<string, ProjectRow>();
+  const active = new Map<string, number>();
+  for (const p of projects) {
+    active.set(p.key, typeof p.updated_at === 'number' ? p.updated_at : 0);
+    by.set(p.key, { id: p.key, title: p.title || '专项', ...(p.avatar ? { avatar: p.avatar } : {}), rule: 0, note: 0, decision: 0, total: 0, at: 0 });
+  }
+  for (const s of scopes) {
+    if (!s.key.startsWith('p:') || s.key.length < 3) continue;
+    const id: string = s.key.slice(2);
+    const c = s.counts;
+    const row: ProjectRow = by.get(id) ?? { id, title: s.title || pool.projects[id] || '专项', rule: 0, note: 0, decision: 0, total: 0, at: 0 };
+    row.rule = c?.rule || 0;
+    row.note = c?.note || 0;
+    row.decision = c?.decision || 0;
+    row.total = row.rule + row.note + row.decision;
+    by.set(id, row);
+  }
+  const ids = new Set<string>(by.keys());
+  for (const e of pool.entries) {
+    const id: string = e.scope === 'project' ? e.project_key ?? '' : '';
+    const row: ProjectRow | undefined = id ? by.get(id) : undefined;
+    if (row) row.at = Math.max(row.at, atOf(e));
+  }
+  for (const l of pool.log) {
+    for (const ref of l.refs ?? []) {
+      const row: ProjectRow | undefined = by.get(projectOfKey(ref, ids));
+      if (row) row.at = Math.max(row.at, l.at || 0);
+    }
+  }
+  return [...by.values()].sort((a, b) => Number(b.total > 0) - Number(a.total > 0)
+    || (a.total > 0 ? b.at - a.at : (active.get(b.id) ?? 0) - (active.get(a.id) ?? 0))
+    || a.title.localeCompare(b.title));
+}
+/** 一行的条数：规矩 6 · 资料 2 · 决定 3（0 的不写）；一条都没有写“还没有” */
+export const rowCounts = (r: Pick<ProjectRow, 'rule' | 'note' | 'decision'>): string =>
+  [r.rule ? `规矩 ${r.rule}` : '', r.note ? `资料 ${r.note}` : '', r.decision ? `决定 ${r.decision}` : ''].filter(Boolean).join(' · ') || '还没有';
+/** 索引的标题行：专项记忆 · 3 个专项 · 14 条（数的是有记忆的专项） */
+export function indexTitle(rows: Pick<ProjectRow, 'total'>[]): string {
+  const have: Pick<ProjectRow, 'total'>[] = rows.filter((r) => r.total > 0);
+  return `专项记忆 · ${have.length} 个专项 · ${have.reduce((n, r) => n + r.total, 0)} 条`;
 }
 
 /* ---------- 记录 ---------- */

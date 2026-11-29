@@ -3,11 +3,11 @@ import { Link } from 'react-router-dom';
 import { ChevronRight } from 'lucide-react';
 import type { MemoryEntry, MemoryIndex, MemoryProjectData, MemoryTopicsData } from '@shared/api.interface';
 import { useMemoryIndex, useMemoryKey } from '@client/src/hooks/use-workbench';
-import { briefLine, briefOf, codeHref, scopeHref, type Brief } from './memoryCenter';
+import { briefLine, briefOf, hrefIn, type Brief } from './memoryCenter';
 import './memorycenter.css';
 
-/* 专项页、话题页右栏的精简记忆（数据约定 v43、v45）：一行“这个专项的规矩 N 条 ›”（点了去记忆页那一组），
-   下面至多 6 条规矩，你定的在前，每条点了去记忆页那一条；超额只带标题的标一个小“只带标题”。不列决定，不写资料数。
+/* 专项页、话题页右栏的精简记忆（数据约定 v43、v45）：一行“这个专项的规矩 N 条 ›”（专项的点了去专项页的「记忆」页签，B3；
+   话题的去设置里的记忆页那一组），下面至多 6 条规矩，你定的在前，每条点了去那一条（专项的在专项页里高亮）；超额只带标题的标一个小“只带标题”。不列决定，不写资料数。
    没收到 memory:index（旧 Covey）时 useV43ProjectEntries / useV43TopicEntries 返回 null，调用方照旧画 v37 的面板。 */
 
 /** 专项 id 的 v43 条目：index 里有 memory:p:<id> 就取，取到前是 undefined；不是 v43（或没这个专项的键）是 null */
@@ -36,7 +36,7 @@ export function useV43TopicEntries(topicKey: string | null | undefined): MemoryE
 /** 精简清单：scope 是记忆页的范围（p:<专项 id> 或 topics）。一行“这个专项的规矩 N 条 ›”，下面至多 6 条规矩（你定的在前），不列决定、不写资料数 */
 export const MemoryList: React.FC<{ entries: MemoryEntry[]; scope: string }> = ({ entries, scope }) => {
   const b: Brief = briefOf(entries);
-  const href: string = scopeHref(scope);
+  const href: string = hrefIn(scope);
   return (
     <div className="ml" data-testid="memory-list">
       <Link to={href} className="ml-head" title="在记忆页看全部">
@@ -44,7 +44,7 @@ export const MemoryList: React.FC<{ entries: MemoryEntry[]; scope: string }> = (
         <ChevronRight />
       </Link>
       {b.rules.map((e: MemoryEntry) => (
-        <Link key={e.key} to={codeHref(e.code)} className="ml-row" title={e.text}>
+        <Link key={e.key} to={hrefIn(scope, e.code)} className="ml-row" title={e.text}>
           <span className="ml-t">{e.title}</span>
           {e.over_cap ? <span className="mc-off short">只带标题</span> : null}
         </Link>

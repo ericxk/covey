@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronRight, Plus, Search, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Plus, Search, X } from 'lucide-react';
 import { MemoryCanvas, type CanvasHandle, type SaveState } from './MemoryCanvas';
 import type {
   MemoryEditPayloadV43,
@@ -18,21 +18,27 @@ import type {
   SnapshotProject,
 } from '@shared/api.interface';
 import { newOpId, useMemoryIndex, useMemoryKeys, useMemoryMode, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { shortTime } from '@client/src/lib/workbench-format';
+import { pref, setPref } from './lib';
+import { RoleAvatar } from './RoleAvatar';
 import { sendOp, type OpResult } from './sendOp';
 import { opWords } from './opWords';
 import { PathsDevices } from './PathsDevices';
 import * as PD from './pathsDevices';
 import {
-  DECISIONS_SHOWN, PATH_LABEL,
-  acceptOp, acceptPathOp, charCount, decisionHit, groupLine, keepOp, keysToLoad, locate, logLine, mmdd,
-  parseLink, pathFacts, pathNoteEditable, pathOf, poolOf, projectKeyOf, rejectOp, restoreOp, reviewLine, reviewSplit, searchMemory,
-  splitHits, titleShown, todoPending, undoOp, updatedOf, voidOp,
-  type Located, type Pool, type ReviewGroup, type SearchHit,
+  DECISIONS_SHOWN, INDEX_SHOWN, PATH_LABEL,
+  acceptOp, acceptPathOp, charCount, codeScope, decisionHit, groupLine, indexTitle, keepOp, keysToLoad, locate, logLine, mmdd,
+  parseLink, pathFacts, pathNoteEditable, pathOf, poolOf, projectKeyOf, projectMemoryHref, projectRows, rejectOp, restoreOp, reviewLine, reviewSplit,
+  reviewTag, rowCounts, scopeOfEntry, searchMemory, splitHits, titleScope, titleShown, todoPending, undoOp, updatedOf, voidOp,
+  type Located, type Pool, type ProjectRow, type ReviewGroup, type SearchHit,
 } from './memoryCenter';
 import { displayText } from './memoryCanvas';
 import './memorycenter.css';
 
-/* 记忆（数据约定 v45）。T985 起整体收在设置页左侧目录「记忆」里（配置下面，/settings/memory），由 Settings.tsx 把 MemoryPane 嵌在右边，
+/* 记忆（数据约定 v45）。B3：画布只画全局和话题（scope='global'），专项的记忆搬到各专项页的「记忆」页签（ProjectMemory.tsx，
+   /projects/<专项>/memory），这里画布下面留一张可折叠的「专项记忆」索引；搜索照旧搜全部，点专项里的一条去专项页并高亮；
+   ?scope=p:<专项>、?code=<专项里的短码> 也带过去。两段切换和路径类待审核卡先留着（「工作空间」页建出来的那一批再挪走）。
+   T985 起整体收在设置页左侧目录「记忆」里（配置下面，/settings/memory），由 Settings.tsx 把 MemoryPane 嵌在右边，
    不另画页头。顶上两段：「规矩与资料」（默认，/settings/memory，一页式）和「路径与设备」（/settings/memory/paths：主目录、常用设备、
    常用路径，组件在 PathsDevices.tsx）。侧栏只轮询小键 memory:index（待审核数挂在「设置」入口和目录「记忆」一行上）；规矩与资料按
    index.revs 取 memory:global、memory:topics、有记忆的专项 memory:p:<专项>。第一屏：两段切换、搜索框、「＋ 记一条」和保存状态条、
@@ -55,7 +61,7 @@ export const SegBar: React.FC<{ seg: PD.Seg; pending?: number }> = ({ seg, pendi
 );
 
 /* ---------- 发一条 memory_edit ---------- */
-interface Receipt {
+export interface Receipt {
   phase: 'sending' | 'done' | 'failed';
   message: string;
 }
@@ -71,7 +77,7 @@ function useMemoryOp(): (payload: MemoryEditPayloadV43) => Promise<OpResult> {
 const failWords = (r: OpResult): string => (r.phase === 'done' ? '' : opWords(r.phase === 'timeout' ? 'timeout' : r.phase, r.message));
 
 /** 页面里共用的：池子、发操作、回执 */
-interface Ctx {
+export interface Ctx {
   pool: Pool;
   index: MemoryIndex;
   receipts: Record<string, Receipt>;
@@ -89,7 +95,7 @@ const ReceiptLine: React.FC<{ r?: Receipt }> = ({ r }) => {
 };
 
 /* ---------- 搜索结果里的一条（决定、已收起的规矩和资料；在用的规矩和资料点了去画布里那一条） ---------- */
-const EntryRow: React.FC<{ e: MemoryEntry; ctx: Ctx; meta?: string; shelf?: boolean }> = ({ e, ctx, meta, shelf }) => {
+export const EntryRow: React.FC<{ e: MemoryEntry; ctx: Ctx; meta?: string; shelf?: boolean }> = ({ e, ctx, meta, shelf }) => {
   const [open, setOpen] = useState<boolean>(ctx.focus === e.code);
   const decision: boolean = e.kind === 'decision';
   const r: Receipt | undefined = ctx.receipts[e.key];
@@ -179,10 +185,12 @@ const PlainReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx }> = ({ r, ctx }
   const source = from ? (
     <span className="mc-sub">出处：{r.from?.topic_key ? <Link to={`/topics/${encodeURIComponent(r.from.topic_key)}`}>{from}</Link> : from}</span>
   ) : null;
+  const tag = reviewTag(r);
+  const tagEl = tag ? <span className={`mc-rtag ${tag.tone}`} data-testid="memory-review-tag">{tag.word}</span> : null;
   if (r.type === 'conflict') {
     return (
       <li className="mc-rv">
-        <div className="mc-t1"><span className="mc-title wrap">{r.title}</span></div>
+        <div className="mc-t1">{tagEl}<span className="mc-title wrap">{r.title}</span></div>
         <div className="mc-meta wrap">{line}</div>
         <div className="mc-pair">
           <div><span className="mc-sub">已有的</span><b>{left?.title ?? r.conflict_with}</b><p>{left?.text ?? ''}</p></div>
@@ -200,7 +208,7 @@ const PlainReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx }> = ({ r, ctx }
   }
   return (
     <li className="mc-rv">
-      <div className="mc-t1"><span className="mc-title wrap">{titleShown(r) ? r.title : r.text}</span></div>
+      <div className="mc-t1">{tagEl}<span className="mc-title wrap">{titleShown(r) ? r.title : r.text}</span></div>
       <div className="mc-meta wrap">{line}</div>
       {titleShown(r) && r.text ? <p className="mc-text">{r.text}</p> : null}
       {r.quote ? <p className="mc-sub">你的原话：“{r.quote}”</p> : null}
@@ -232,7 +240,7 @@ const MigrateGroup: React.FC<{ g: ReviewGroup; ctx: Ctx }> = ({ g, ctx }) => {
   );
 };
 
-const ReviewBlock: React.FC<{ rows: MemoryReviewItem[]; ctx: Ctx }> = ({ rows: all, ctx }) => {
+export const ReviewBlock: React.FC<{ rows: MemoryReviewItem[]; ctx: Ctx }> = ({ rows: all, ctx }) => {
   const { todo, groups } = useMemo(() => reviewSplit(all, ctx.pool), [all, ctx.pool]);
   if (!todo.length && !groups.length) return null;
   return (
@@ -276,9 +284,100 @@ const LogView: React.FC<{ rows: MemoryLogItem[]; ctx: Ctx }> = ({ rows, ctx }) =
   );
 };
 
+/* ---------- 发操作、回执和一行页面提示（设置里的记忆页、专项页的记忆页签共用） ---------- */
+export function useMemoryActions(pool: Pool): { receipts: Record<string, Receipt>; run: Ctx['run']; notice: React.ReactNode } {
+  const send = useMemoryOp();
+  const [receipts, setReceipts] = useState<Record<string, Receipt>>({});
+  const [notice, setNotice] = useState<{ id: number; text: string; undo?: string } | null>(null);
+  const timer = useRef<number>(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const run = useCallback(async (id: string, payload: MemoryEditPayloadV43, done?: string): Promise<boolean> => {
+    setReceipts((r) => ({ ...r, [id]: { phase: 'sending', message: '' } }));
+    const res: OpResult = await send(payload);
+    const ok: boolean = res.phase === 'done';
+    const message: string = ok ? res.message || done || '已办好' : failWords(res);
+    setReceipts((r) => ({ ...r, [id]: { phase: ok ? 'done' : 'failed', message } }));
+    // 撤销条已经关了，回执只在别处画：撤销失败（“这条后来又改过了”）用页面提示告诉用户
+    if (!ok && id.startsWith('undo:')) toast.error(`没撤销成：${message}`);
+    if (ok) {
+      window.setTimeout(() => setReceipts((r) => {
+        if (r[id]?.phase !== 'done') return r;
+        const next = { ...r };
+        delete next[id];
+        return next;
+      }), 4000);
+      if (done) {
+        // 放回、作废决定这类：一行页面提示，5 秒内能撤销（撤销码从变更记录里找这一条的）
+        window.clearTimeout(timer.current);
+        setNotice((n) => ({ id: (n?.id ?? 0) + 1, text: message, undo: payload.keys[0] }));
+        timer.current = window.setTimeout(() => setNotice(null), 5000);
+      }
+    }
+    return ok;
+  }, [send]);
+  const undoFor = (key: string | undefined): string => {
+    if (!key) return '';
+    const l: MemoryLogItem | undefined = [...pool.log].sort((a, b) => b.at - a.at).find((x: MemoryLogItem) => x.refs.includes(key) && !!x.undo_token);
+    return l?.undo_token ?? '';
+  };
+  const noticeUndo: string = undoFor(notice?.undo);
+  const el: React.ReactNode = notice ? (
+    <div key={notice.id} className="mc-notice" role="status">
+      <Check aria-hidden="true" /><span>{notice.text}</span>
+      {noticeUndo ? <button type="button" className="mc-link" onClick={() => { setNotice(null); void run(`undo:${noticeUndo}`, undoOp(noticeUndo)); }}>撤销</button> : <span className="mc-sub">可在记录里找回</span>}
+      <button type="button" className="mc-ic" aria-label="知道了" onClick={() => setNotice(null)}><X /></button>
+    </div>
+  ) : null;
+  return { receipts, run, notice: el };
+}
+
+/* ---------- 设置里的「专项记忆」索引（B3）：画布下面一张可折叠的小块，一个专项一行，点了去专项页的「记忆」页签 ---------- */
+const INDEX_PREF = 'mem.projects';
+const ProjectIndex: React.FC<{ rows: ProjectRow[]; topics: number }> = ({ rows, topics }) => {
+  const [open, setOpenRaw] = useState<boolean>(() => pref(INDEX_PREF, '1') !== '0');
+  const [all, setAll] = useState<boolean>(false);
+  const setOpen = (v: boolean): void => {
+    setOpenRaw(v);
+    setPref(INDEX_PREF, v ? '1' : '0');
+  };
+  if (!rows.length && !topics) return null;
+  const shown: ProjectRow[] = all ? rows : rows.slice(0, INDEX_SHOWN);
+  return (
+    <section className="mc-pidx" data-testid="memory-project-index">
+      <button type="button" className="mc-pidx-h" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="memory-project-index-toggle">
+        <ChevronDown aria-hidden="true" className={open ? 'open' : ''} />
+        <span className="mc-pidx-t">{indexTitle(rows)}</span>
+        <span className="mc-sub mc-pidx-r">在各专项页里看和改</span>
+      </button>
+      {open ? (
+        <div className="mc-pidx-box">
+          {shown.length ? (
+            <ul className="mc-pidx-list">
+              {shown.map((r: ProjectRow) => (
+                <li key={r.id} className={r.total ? '' : 'none'}>
+                  <Link to={projectMemoryHref(r.id)} className="mc-pidx-row" data-testid="memory-project-row">
+                    <span className="mc-pidx-av"><RoleAvatar name={r.avatar} size={20} /></span>
+                    <span className="mc-pidx-name">{r.title}</span>
+                    <span className="mc-pidx-n">{rowCounts(r)}</span>
+                    <span className="mc-pidx-at">{[r.at && r.total ? shortTime(r.at) : '', '打开'].filter(Boolean).join(' · ')}<ChevronRight aria-hidden="true" /></span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {rows.length > shown.length ? (
+            <button type="button" className="mc-link mc-pidx-more" onClick={() => setAll(true)} data-testid="memory-project-index-more">再看 {rows.length - shown.length} 个</button>
+          ) : null}
+          {topics ? <p className="mc-pidx-foot">话题里的记忆 {topics} 条，只在那个话题里管用 · 收在画布最下面</p> : null}
+        </div>
+      ) : null}
+    </section>
+  );
+};
+
 /* ---------- 整页 ---------- */
 /** 顶栏下面一行轻的保存状态：未保存 N 处 · 保存 · 还原 → 保存中… → 已保存 · 撤销（5 秒） */
-const SaveBar: React.FC<{ s: SaveState; canvas: React.RefObject<CanvasHandle | null> }> = ({ s, canvas }) => {
+export const SaveBar: React.FC<{ s: SaveState; canvas: React.RefObject<CanvasHandle | null> }> = ({ s, canvas }) => {
   if (s.phase === 'idle') return <div className="mc-save idle" data-testid="memory-save-state">直接点字改，回车新起一条，停笔自动保存 · ⌘S 立即存</div>;
   return (
     <div className={`mc-save ${s.phase}`} role={s.phase === 'failed' ? 'alert' : 'status'} data-testid="memory-save-state">
@@ -292,7 +391,7 @@ const SaveBar: React.FC<{ s: SaveState; canvas: React.RefObject<CanvasHandle | n
 
 export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: string }> = ({ index, segs, sub }) => {
   const [sp, setSp] = useSearchParams();
-  const send = useMemoryOp();
+  const navigate = useNavigate();
   const snap = useSnapshot();
   const keys = useMemo(() => keysToLoad(index), [index]);
   const got = useMemoryKeys(keys);
@@ -303,17 +402,25 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: s
   ), [got.data, keys]);
   const link = parseLink(sub, sp);
   const [query, setQuery] = useState<string>('');
-  const [receipts, setReceipts] = useState<Record<string, Receipt>>({});
-  const [notice, setNotice] = useState<{ id: number; text: string; undo?: string } | null>(null);
+  const { receipts, run, notice } = useMemoryActions(pool);
   const [saveState, setSaveState] = useState<SaveState>({ phase: 'idle', text: '', changed: 0, canSave: false, canUndo: false });
   const canvas = useRef<CanvasHandle | null>(null);
-  const timer = useRef<number>(0);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
 
   const order: string[] = useMemo(() => index.scopes.filter((s) => s.key.startsWith('p:')).map((s) => s.key.slice(2)), [index.scopes]);
   const updated = useMemo(() => updatedOf(snap.data?.projects as Pick<SnapshotProject, 'key' | 'updated_at'>[] | undefined), [snap.data]);
   const hit: Located | null = useMemo(() => (link.code ? locate(pool, [], link.code) : null), [pool, link.code]);
   const loading: boolean = got.loading && !pool.entries.length && !pool.review.length;
+  const snapProjects = useMemo(() => (snap.data?.projects ?? []).map((p: SnapshotProject) => ({ key: p.key, title: p.title, avatar: p.avatar, updated_at: p.updated_at })), [snap.data]);
+  const known: Set<string> = useMemo(() => new Set<string>([...order, ...snapProjects.map((p) => p.key)]), [order, snapProjects]);
+  // 专项的记忆在专项页里（B3）：?scope=p:<专项>、?code=<专项里的短码> 带过去（专项在快照里才去，不然留在这里当搜索结果看）
+  const away: string = useMemo(() => {
+    const scope: string = link.scope.startsWith('p:') ? link.scope : link.code && !(hit?.decision) ? codeScope(pool, index.titles, link.code, known) : '';
+    const id: string = scope.startsWith('p:') ? scope.slice(2) : '';
+    return id && snapProjects.some((p) => p.key === id) ? projectMemoryHref(id, link.code) : '';
+  }, [link.scope, link.code, hit, pool, index.titles, known, snapProjects]);
+  useEffect(() => {
+    if (away) navigate(away, { replace: true });
+  }, [away, navigate]);
 
   // 链接进来：?code= 是规矩或资料就滚到画布上那一条并高亮，?scope= 打开那一组并滚过去，/settings/memory/review 滚到待审核块（数据到了才滚；每个链接只滚一次）
   const scrolled = useRef<string>('');
@@ -347,38 +454,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: s
     setSp(q, { replace: true });
   };
 
-  const run = useCallback(async (id: string, payload: MemoryEditPayloadV43, done?: string): Promise<boolean> => {
-    setReceipts((r) => ({ ...r, [id]: { phase: 'sending', message: '' } }));
-    const res: OpResult = await send(payload);
-    const ok: boolean = res.phase === 'done';
-    const message: string = ok ? res.message || done || '已办好' : failWords(res);
-    setReceipts((r) => ({ ...r, [id]: { phase: ok ? 'done' : 'failed', message } }));
-    // 撤销条已经关了，回执只在别处画：撤销失败（“这条后来又改过了”）用页面提示告诉用户
-    if (!ok && id.startsWith('undo:')) toast.error(`没撤销成：${message}`);
-    if (ok) {
-      window.setTimeout(() => setReceipts((r) => {
-        if (r[id]?.phase !== 'done') return r;
-        const next = { ...r };
-        delete next[id];
-        return next;
-      }), 4000);
-      if (done) {
-        // 放回、作废决定这类：一行页面提示，5 秒内能撤销（撤销码从变更记录里找这一条的）
-        window.clearTimeout(timer.current);
-        setNotice((n) => ({ id: (n?.id ?? 0) + 1, text: message, undo: payload.keys[0] }));
-        timer.current = window.setTimeout(() => setNotice(null), 5000);
-      }
-    }
-    return ok;
-  }, [send]);
-
   const ctx: Ctx = { pool, index, receipts, run, focus: hit?.decision ? hit.entry.code : '' };
-  const undoFor = (key: string | undefined): string => {
-    if (!key) return '';
-    const l: MemoryLogItem | undefined = [...pool.log].sort((a, b) => b.at - a.at).find((x: MemoryLogItem) => x.refs.includes(key) && !!x.undo_token);
-    return l?.undo_token ?? '';
-  };
-  const noticeUndo: string = undoFor(notice?.undo);
   const total: number = index.counts.rule + index.counts.decision + index.counts.note;
   const q: string = query.trim();
   // 搜索结果；?code= 是决定时，当作一条展开的搜索结果
@@ -393,8 +469,13 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: s
   const [allDecisions, setAllDecisions] = useState<boolean>(false);
   useEffect(() => setAllDecisions(false), [q]);
   const decisionsShown: SearchHit[] = allDecisions || asDecision ? decisionHits : decisionHits.slice(0, DECISIONS_SHOWN);
-  /** 点搜索里在用的一条规矩或资料：回到画布、滚到那一条并短暂高亮 */
+  /** 点搜索里在用的一条规矩或资料：回到画布、滚到那一条并短暂高亮；专项里的去专项页的「记忆」页签（B3） */
   const locateHit = (h: SearchHit): void => {
+    const scope: string = h.entry ? scopeOfEntry(h.entry) : titleScope(index.titles.find((r) => r[0] === h.code), known);
+    if (scope.startsWith('p:')) {
+      navigate(projectMemoryHref(scope.slice(2), h.code));
+      return;
+    }
     setQuery('');
     window.requestAnimationFrame(() => {
       if (!canvas.current?.reveal(h.code)) toast('这一条不在画布上（可能刚收起或删掉了）');
@@ -416,11 +497,18 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: s
   const searching: boolean = !!q || !!asDecision;
   const todo: number = todoPending(index.counts);
   const onState = useCallback((s: SaveState) => setSaveState(s), []);
-  const empty: boolean = !pool.entries.some((e) => e.kind !== 'decision' && e.status === 'active') && !pool.review.length;
+  const empty: boolean = !pool.entries.some((e) => e.kind !== 'decision' && e.status === 'active' && e.scope !== 'project') && !pool.review.length;
+  const rows: ProjectRow[] = useMemo(() => projectRows(index.scopes, pool, snapProjects), [index.scopes, pool, snapProjects]);
+  const topicCount: number = useMemo(() => {
+    const c = index.scopes.find((x) => x.key === 'topics')?.counts;
+    return c ? (c.rule || 0) + (c.note || 0) : 0;
+  }, [index.scopes]);
+  if (away) return <div className="mc mc-embed" data-testid="memory-center"><p className="mc-empty">去专项页…</p></div>;
 
   return (
         <div className="mc mc-embed" data-testid="memory-center">
           {segs ? <SegBar seg="memory" pending={todo} /> : null}
+          <p className="mc-intro" data-testid="memory-intro">跨任务的个人偏好和放行授权：怎么跟你配合、哪些事不用再问。这台机器的目录、工具和工程规范写在主目录的 AGENTS.md；各专项的记忆在各自的专项页里。</p>
           {link.log ? (
             <>
               <div className="mc-top">
@@ -434,18 +522,12 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: s
               <div className="mc-top">
                 <label className="mc-search">
                   <Search aria-hidden="true" />
-                  <input type="search" value={query} placeholder={segs ? '搜索规矩、资料和常用路径' : '搜索记忆'} aria-label="搜索记忆" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)} />
+                  <input type="search" value={query} placeholder="搜全部记忆（含各专项、话题）" aria-label="搜索记忆" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)} />
                 </label>
                 <button type="button" className="mc-btn" onClick={() => { setQuery(''); window.requestAnimationFrame(() => canvas.current?.addLine(link.scope || 'global')); }} data-testid="memory-new"><Plus />记一条</button>
                 {!loading ? <SaveBar s={saveState} canvas={canvas} /> : null}
               </div>
-              {notice ? (
-                <div key={notice.id} className="mc-notice" role="status">
-                  <Check aria-hidden="true" /><span>{notice.text}</span>
-                  {noticeUndo ? <button type="button" className="mc-link" onClick={() => { setNotice(null); void run(`undo:${noticeUndo}`, undoOp(noticeUndo)); }}>撤销</button> : <span className="mc-sub">可在记录里找回</span>}
-                  <button type="button" className="mc-ic" aria-label="知道了" onClick={() => setNotice(null)}><X /></button>
-                </div>
-              ) : null}
+              {notice}
               {loading ? <p className="mc-empty">读取中…</p> : searching ? (
                 <section className="mc-results" data-testid="memory-results">
                   {asDecision ? <div className="mc-focus"><span>打开的是你答过的一条决定</span><button type="button" className="mc-link" onClick={clearCode}>回到列表</button></div> : null}
@@ -476,10 +558,12 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: s
               ) : <ReviewBlock rows={pool.review} ctx={ctx} />}
               {!loading ? (
                 <>
-                  <MemoryCanvas ref={canvas} pool={pool} stale={got.stale} index={index} order={order} updated={updated} hidden={searching} onState={onState} />
+                  <MemoryCanvas ref={canvas} pool={pool} stale={got.stale} index={index} order={order} updated={updated} hidden={searching} onState={onState}
+                    scope="global" projects={snapProjects} />
                   {!searching && empty ? (
-                    <p className="mc-empty">{total ? '还没有规矩或资料。' : '还没有记忆。'}在对话里说“以后……”“记住……”“记一下……”，或直接在上面一节里写。</p>
+                    <p className="mc-empty">{total ? '还没有全局的规矩或资料。' : '还没有记忆。'}在对话里说“以后……”“记住……”“记一下……”，或直接在上面一节里写。</p>
                   ) : null}
+                  {!searching ? <ProjectIndex rows={rows} topics={topicCount} /> : null}
                   {!searching ? <div className="mc-foot"><button type="button" className="mc-link" onClick={() => setView('log')} data-testid="memory-log-link">记录</button>{todo ? <span className="mc-sub">待审核 {todo}</span> : null}</div> : null}
                 </>
               ) : null}

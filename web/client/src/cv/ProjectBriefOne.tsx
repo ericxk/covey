@@ -8,9 +8,9 @@
  * 手机第一屏把“在负责人手上”“在跑”各收成一行，点开再看，页尾是和负责人说、规矩和文件的入口。 */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import type { ReportResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
+import type { MemoryIndex, ReportResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useTurns } from '@client/src/hooks/use-workbench';
+import { useMemoryIndex, useTurns } from '@client/src/hooks/use-workbench';
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
 import { TopicBadge } from './RoleAvatar';
 import { useTick } from './ui';
@@ -127,7 +127,15 @@ const Block: React.FC<{ title: string; n: number; tone: string; empty: string; c
 );
 
 /** 负责人小面板（电脑右栏）：状态、最近一句、直接发出的输入框（发出后在这里看它在想、它的回复）、规矩和资料 */
+/** 右栏底部“记忆 N 条”：记忆页（v45）推了这个专项的条数就数在用的规矩、资料和决定，旧 Covey 数快照里专项带的规矩 */
+const memoryCount = (p: Pick<SnapshotProject, 'key' | 'memory'>, idx: MemoryIndex | null | undefined): number => {
+  const c = idx?.on ? idx.scopes.find((x) => x.key === `p:${p.key}`)?.counts : undefined;
+  if (idx?.on) return c ? (c.rule || 0) + (c.note || 0) + (c.decision || 0) : 0;
+  return p.memory?.length ?? 0;
+};
+
 const LeadPanel: React.FC<{ lead: SnapshotTopic; p: SnapshotProject; base: string; now: number }> = ({ lead, p, base, now }) => {
+  const mem: MemoryIndex | null | undefined = useMemoryIndex().data?.data;
   const [text, setText] = useState<string>('');
   const [sentAt, setSentAt] = useState<number>(0);
   const { data } = useTurns(lead.key);
@@ -165,7 +173,11 @@ const LeadPanel: React.FC<{ lead: SnapshotTopic; p: SnapshotProject; base: strin
         rows={3}
       />
       <div className="bo-railfoot">
-        <span>规矩 {p.memory?.length ?? 0} 条 · 资料 {p.library?.length ?? 0} 份</span>
+        {/* B3：拆成两个链接，记忆进「记忆」页签，文件去放资料库的右栏（电脑上在对话页右边，手机上是「规矩、资料和文件」那页） */}
+        <span className="bo-railln">
+          <Link to={`${base}/memory`} data-testid="brief-memory-link">记忆 {memoryCount(p, mem)} 条 ›</Link>
+          <Link to={`${base}/chat`} data-testid="brief-files-link">文件 {p.library?.length ?? 0} 份 ›</Link>
+        </span>
         <button type="button" className="btn sm pri" disabled={!text.trim()} onClick={send}>发出</button>
       </div>
     </aside>

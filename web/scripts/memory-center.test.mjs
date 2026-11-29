@@ -397,7 +397,9 @@ test('右栏精简：一行“这个专项的规矩 N 条”，下面至多 n �
   const list = readFileSync(join(SRC, 'cv', 'MemoryList.tsx'), 'utf8');
   assert.doesNotMatch(list, /在办的决定|carried_next|资料 /u);
   assert.match(list, /只带标题/u);
-  assert.match(list, /scopeHref\(scope\)/u);
+  // B3：专项的那一行和每条指向专项页的「记忆」页签，话题的照旧去设置里的记忆页
+  assert.match(list, /hrefIn\(scope\)/u);
+  assert.match(list, /hrefIn\(scope, e\.code\)/u);
 });
 
 test('一页式：页面没有页签、范围下拉、体检、配额条、预览、导入的残留；有待审核块、记录链接、搜索、记一条', () => {
@@ -476,4 +478,86 @@ test('搜索结果顺序（T994）：常用路径在最前，规矩资料其次�
   const order = ['memory-path-hits', 'memory-hits', 'memory-decision-hits', 'memory-decisions-more'].map((id) => src.indexOf(`data-testid="${id}"`));
   assert.ok(order.every((at) => at > 0), '四块都在');
   assert.deepEqual([...order].sort((a, b) => a - b), order, '常用路径 → 规矩与资料 → 上次你答过 → 再看更多');
+});
+
+/* ---------- B3：设置里的记忆页瘦身、专项页的「记忆」页签 ---------- */
+test('B3：短码属于哪个范围——先读标题表的 scope（第 5 项或对象字段），旧 Covey 按条目 key 推；专项里的一条去专项页', () => {
+  const ids = new Set(['demo01']);
+  assert.equal(C.titleScope(['RK7M2Q', 't', 'global:g1a2b3', 'rule']), 'global');
+  assert.equal(C.titleScope(['RX', 't', 'project:demo01:x', 'rule']), 'p:demo01');
+  assert.equal(C.titleScope(['RT', 't', 'topic:t001:r1', 'rule']), 'topics');
+  assert.equal(C.titleScope(['DB2H5W', 't', 'decision:demo01:d7f8a9', 'decision'], ids), 'p:demo01', '决定那一段是已知的专项');
+  assert.equal(C.titleScope(['DQ', 't', 'decision:t001:d1', 'decision'], ids), 'topics', '不是专项就是话题');
+  assert.equal(C.titleScope(['RX', 't', 'global:x', 'rule', 'p:demo01']), 'p:demo01', 'Covey 给了 scope 就照它');
+  assert.equal(C.titleScope({ code: 'RX', key: 'global:x', scope: 'topics' }), 'topics');
+  assert.equal(C.titleScope(['RX', 't', 'global:x', 'rule', 'nonsense']), 'global', '不认的 scope 不用');
+  assert.equal(C.titleScope(null), '');
+  const p = { ...pool(), entries: [...pool().entries, P1('RPRJ01', 'demo01', { key: 'project:demo01:r1' })] };
+  assert.equal(C.codeScope(p, idx.titles, 'rprj01'), 'p:demo01', '取到的条目里先找');
+  assert.equal(C.codeScope(p, idx.titles, 'RK7M2Q'), 'global');
+  assert.equal(C.codeScope({ entries: [] }, idx.titles, 'DB2H5W', ids), 'p:demo01', '没取到就看标题表');
+  assert.equal(C.codeScope({ entries: [] }, idx.titles, 'NOPE'), '');
+  assert.equal(C.projectMemoryHref('demo01'), '/projects/demo01/memory');
+  assert.equal(C.projectMemoryHref('demo01', 'RPRJ01'), '/projects/demo01/memory?code=RPRJ01');
+  assert.equal(C.hrefIn('p:demo01', 'RPRJ01'), '/projects/demo01/memory?code=RPRJ01');
+  assert.equal(C.hrefIn('p:demo01'), '/projects/demo01/memory');
+  assert.equal(C.hrefIn('topics', 'RT4P8D'), '/settings/memory?code=RT4P8D');
+  assert.equal(C.hrefIn('topics'), '/settings/memory?scope=topics');
+});
+
+test('B3：待审核的小标签——放行类「授权」、推断全局和冲突的规矩「规矩」、资料「资料」；路径建议、迁移项不给；专项页只列建议去它那儿的', () => {
+  const rv = K['memory:global'].review;
+  assert.deepEqual(C.reviewTag({ type: 'learn', suggest: { kind: 'rule', scope: 'global', grant: 'deploy' } }), { word: '授权', tone: 'grant' });
+  assert.deepEqual(C.reviewTag(rv[0]), { word: '规矩', tone: 'rule' });
+  assert.deepEqual(C.reviewTag(rv[1]), { word: '资料', tone: 'note' }, '冲突的是一条资料');
+  assert.equal(C.reviewTag({ type: 'path', suggest: { kind: 'note', scope: 'global' } }), null);
+  assert.equal(C.reviewTag({ type: 'migrate', suggest: { kind: 'rule', scope: 'project', project_key: 'demo01' } }), null);
+  const rows = [...rv, { key: 'review:learn:p1', type: 'learn', title: 'x', text: 'x', suggest: { kind: 'rule', scope: 'project', project_key: 'demo01' }, created_at: 1 }];
+  assert.deepEqual(C.reviewOf(rows, 'p:demo01').map((r) => r.key), ['review:learn:d4', 'review:learn:p1'], '合成数据里本来就有一条建议去 demo01');
+  assert.deepEqual(C.reviewOf(rows, 'p:other').map((r) => r.key), []);
+});
+
+test('B3：专项记忆索引——有记忆的在前按最近改动排，没有的写“还没有”排后面；条数读 index，标题行数有记忆的专项', () => {
+  const scopes = [
+    { key: 'global', title: '全局', counts: { rule: 5, decision: 0, note: 2, pending: 0 } },
+    { key: 'p:aaa111', title: '账号体系', counts: { rule: 6, decision: 3, note: 2, pending: 1 } },
+    { key: 'p:bbb222', title: '发布流程', counts: { rule: 2, decision: 1, note: 0, pending: 0 } },
+  ];
+  const pl = {
+    entries: [P1('RA1', 'aaa111', { origin: { at: 100 } }), P1('RB1', 'bbb222', { origin: { at: 300 } })],
+    log: [{ at: 500, who: 'owner', action: 'edit', refs: ['project:aaa111:x'], title: 't' }, { at: 900, who: 'owner', action: 'add', refs: ['global:g'], title: 'g' }],
+    projects: {},
+  };
+  const snapProjects = [
+    { key: 'ccc333', title: '数据看板', avatar: 'cat', updated_at: 50 },
+    { key: 'ddd444', title: '没动过的', updated_at: 10 },
+    { key: 'aaa111', title: '账号体系', avatar: 'dog', updated_at: 1 },
+  ];
+  const rows = C.projectRows(scopes, pl, snapProjects);
+  assert.deepEqual(rows.map((r) => [r.id, r.total, r.at]), [['aaa111', 11, 500], ['bbb222', 3, 300], ['ccc333', 0, 0], ['ddd444', 0, 0]]);
+  assert.equal(rows[0].avatar, 'dog', '头像取快照里的');
+  assert.equal(C.rowCounts(rows[0]), '规矩 6 · 资料 2 · 决定 3');
+  assert.equal(C.rowCounts(rows[1]), '规矩 2 · 决定 1');
+  assert.equal(C.rowCounts(rows[2]), '还没有');
+  assert.equal(C.indexTitle(rows), '专项记忆 · 2 个专项 · 14 条');
+  assert.equal(C.INDEX_SHOWN, 8);
+  const page = readFileSync(join(SRC, 'cv', 'MemoryCenter.tsx'), 'utf8');
+  assert.match(page, /rows\.slice\(0, INDEX_SHOWN\)/u);
+  assert.match(page, /再看 \{rows\.length - shown\.length\} 个/u);
+  assert.match(page, /pref\(INDEX_PREF, '1'\) !== '0'/u, '默认展开，折起来记在本浏览器');
+  assert.match(page, /placeholder="搜全部记忆（含各专项、话题）"/u);
+  assert.match(page, /scope="global"/u);
+  assert.match(page, /<SegBar seg="memory"/u, '「工作空间」页建出来之前两段切换照旧');
+});
+
+test('B3：专项页的只读「决定」——在办和办完的，新的在前；字去掉“主人答：”开头', () => {
+  const es = [
+    P1('D1', 'aaaaaa', { kind: 'decision', text: '主人答：登录成功跳哪？→跳首页', origin: { at: 1 } }),
+    P1('D2', 'aaaaaa', { kind: 'decision', text: '找回密码先只做邮箱', status: 'done', origin: { at: 3 } }),
+    P1('D3', 'aaaaaa', { kind: 'decision', text: '作废的', status: 'void', origin: { at: 2 } }),
+    P1('R1', 'aaaaaa', { kind: 'rule', text: '不是决定' }),
+  ];
+  assert.deepEqual(C.decisionsOf(es).map((e) => e.code), ['D2', 'D1']);
+  assert.equal(C.decisionWords(es[0]), '登录成功跳哪？ → 跳首页');
+  assert.equal(C.decisionWords({ text: '', title: '只有标题' }), '只有标题');
 });

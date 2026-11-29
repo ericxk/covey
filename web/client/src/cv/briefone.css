@@ -50,7 +50,10 @@
 .cv .bo-latest small{color:var(--t3)}
 .cv .bo-latest a{color:var(--accent-t);font-size:12.5px;text-decoration:none}
 .cv .bo-input{width:100%;resize:none;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--t1);padding:8px 10px;font:inherit;font-size:13px}
-.cv .bo-railfoot{display:flex;justify-content:space-between;font-size:12.5px;color:var(--t3)}
+.cv .bo-railfoot{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12.5px;color:var(--t3)}
+.cv .bo-railln{display:inline-flex;flex-wrap:wrap;gap:4px 12px;min-width:0}
+.cv .bo-railln a{color:var(--t2);text-decoration:none;white-space:nowrap}
+.cv .bo-railln a:hover{color:var(--t1)}
 .cv .bo-say{background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:10px 14px;text-align:left;color:var(--t3);font-size:13.5px}
 /* 手机 */
 @media (max-width: 760px){
