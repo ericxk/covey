@@ -2,7 +2,7 @@
  * 只从简报的数据（briefData.ts briefOf：检查表条目的 needs、反查的 rev、话题交付哪些条目 deliver、话题挂在哪些动作 byTopic）现算，
  * 不碰页面。页面上一律写条目名、动作名和 T 号，不露 c6、a1 这类编号。单测在 scripts/brief-one.test.mjs。 */
 import type { ChecklistItem, SnapshotTopic } from '@shared/api.interface';
-import { ACT_WORD, ITEM_WORD, edgeOn, itemKind, itemName, topicRefs, type ActState, type ActionView, type Brief, type GEdge, type ItemKind, type Trace } from './briefData';
+import { ACT_WORD, ITEM_WORD, edgeOn, isDoing, itemKind, itemName, itemTitled, topicRefs, type ActState, type ActionView, type Brief, type GEdge, type ItemKind, type Trace } from './briefData';
 import { byId, cut, isMet } from './progressData';
 
 const uniq = <T>(list: readonly T[]): T[] => [...new Set(list)];
@@ -70,6 +70,9 @@ export interface FlowItem {
   topics: SnapshotTopic[];
   /** 还没满足时的缺口（负责人写的） */
   gap: string;
+  /** 完整的完成标准；titled 为假时名字是从它截出来的，界面另起一行给全文 */
+  criterion: string;
+  titled: boolean;
 }
 export interface Flow {
   /** 看的是哪个话题；看条目时空 */
@@ -88,11 +91,15 @@ export interface Flow {
   acts: { title: string; word: string; state: ActState }[];
 }
 
+/** 负责人写的话里偶尔带条目编号（c3）：换成「条目名」，界面上不露编号 */
+const withNames = (b: Brief, text: string): string =>
+  text.replace(/\bc\d+\b/gu, (m: string) => { const x = b.ctx.items.get(m); return x ? `「${itemName(x)}」` : m; });
+
 export function flowItem(b: Brief, id: string): FlowItem {
   const it = b.ctx.items.get(id) as ChecklistItem;
   const kind: ItemKind = itemKind(it);
   const topics: SnapshotTopic[] = uniq(topicRefs(it).map(b.ctx.keyOf)).map((k: string) => b.ctx.topics.get(k)).filter((t): t is SnapshotTopic => !!t);
-  return { id, name: itemName(it), kind, word: ITEM_WORD[kind], topics, gap: isMet(it.state) ? '' : (it.gap ?? '').trim() };
+  return { id, name: itemName(it), kind, word: ITEM_WORD[kind], topics, gap: isMet(it.state) ? '' : withNames(b, (it.gap ?? '').trim()), criterion: (it.criterion || '').trim(), titled: itemTitled(it) };
 }
 
 export function flowOf(b: Brief, focus: Focus): Flow {
@@ -191,3 +198,139 @@ export function chainOf(b: Brief, id: string): Trace {
 export const onChain = (t: Trace, id: string): boolean => t.self.has(id) || t.up.has(id) || t.down.has(id);
 /** 主线上的连线（亮着的）：同任务图 edgeOn */
 export const edgeOnChain = (t: Trace, e: GEdge): boolean => edgeOn(t, e);
+
+/* ---- 脉络 D 前沿优先 + 全景 B（主人 11-29 定，算法照 T1003 样张）：只读简报数据，界面在 BriefFlow.tsx ---- */
+const allEdges = (b: Brief): GEdge[] => [...b.ctx.items.keys()].flatMap((c: string) => needsOf(b, c).map((n: string) => ({ from: n, to: c })));
+
+/** 传递约简：去掉 a→c 以后从 a 还能走到 c，这条线就是多余的，不画 */
+export function reducedEdges(b: Brief): GEdge[] {
+  const edges: GEdge[] = allEdges(b);
+  const reach = (a: string, c: string, skip: GEdge): boolean => {
+    const todo: string[] = unlocksOf(b, a).filter((x: string) => !(a === skip.from && x === skip.to));
+    const seen = new Set<string>();
+    while (todo.length) {
+      const x = todo.pop() as string;
+      if (x === c) return true;
+      if (seen.has(x)) continue;
+      seen.add(x);
+      todo.push(...unlocksOf(b, x));
+    }
+    return false;
+  };
+  return edges.filter((e: GEdge) => !reach(e.from, e.to, e));
+}
+
+/** 没做完的条目分三类：前沿（前置都满足了，能动或卡着）、接下来（没满足的前置全在前沿里）、再往后（其余） */
+export interface Frontier {
+  front: string[];
+  next: string[];
+  later: string[];
+}
+export function frontierOf(b: Brief): Frontier {
+  const undone: string[] = [...b.ctx.items.keys()].filter((c: string) => !met(b, c)).sort(byId);
+  const open = (c: string): string[] => needsOf(b, c).filter((n: string) => !met(b, n));
+  const front: string[] = undone.filter((c: string) => !open(c).length);
+  const fs = new Set<string>(front);
+  const next: string[] = undone.filter((c: string) => !fs.has(c) && open(c).every((n: string) => fs.has(n)));
+  const ns = new Set<string>(next);
+  return { front, next, later: undone.filter((c: string) => !fs.has(c) && !ns.has(c)) };
+}
+
+/** 一个条目现在怎样：卡住 → 等你 → 在跑（挂的话题里有在跑的）→ 在等前置 → 待核对（挂过话题、话题都结束了）→ 可以开始（还没话题）；做完、不做了 */
+export type ItemState = 'stop' | 'wait' | 'run' | 'later' | 'check' | 'ready' | 'done' | 'gone';
+export const STATE_WORD: Record<ItemState, string> = { stop: '卡住', wait: '等你', run: '在跑', later: '在等前置', check: '待核对', ready: '可以开始', done: '做完', gone: '不做了' };
+/** 前沿卡片的先后：等你、卡住、在跑、待核对、可以开始 */
+export const STATE_RANK: Record<ItemState, number> = { wait: 0, stop: 1, run: 2, check: 3, ready: 4, later: 5, done: 6, gone: 7 };
+export function itemState(b: Brief, id: string): ItemState {
+  const it = b.ctx.items.get(id) as ChecklistItem;
+  const kind: ItemKind = itemKind(it);
+  if (kind === 'done' || kind === 'gone' || kind === 'stop' || kind === 'wait') return kind;
+  const ts: SnapshotTopic[] = flowItem(b, id).topics;
+  if (ts.some(isDoing)) return 'run';
+  if (needsOf(b, id).some((n: string) => !met(b, n))) return 'later';
+  return ts.length ? 'check' : 'ready';
+}
+
+/** 前沿卡片上的一句灰字：前置 n 项已齐 / 在等「X」等 n 项 / 没有前置，加上 做完解锁「Y」/ 挡住后面 n 项。只写条目名，不露编号 */
+export function relLine(b: Brief, id: string): string {
+  const ups: string[] = needsOf(b, id);
+  const wait: string[] = ups.filter((n: string) => !met(b, n));
+  const downs: string[] = unlocksOf(b, id).filter((n: string) => !met(b, n));
+  const parts: string[] = [ups.length ? (wait.length ? `在等${quoteItem(b, wait[0], 12)}${wait.length > 1 ? ` 等 ${wait.length} 项` : ''}` : `前置 ${ups.length} 项已齐`) : '没有前置'];
+  if (downs.length) parts.push(downs.length === 1 ? `做完解锁${quoteItem(b, downs[0], 12)}` : `挡住后面 ${downs.length} 项`);
+  return parts.join(' · ');
+}
+
+/** 一个条目在先后关系里的深度（最长的前置链；成环处当 0） */
+function depthsOf(b: Brief): Map<string, number> {
+  const depth = new Map<string, number>();
+  const visiting = new Set<string>();
+  const dep = (c: string): number => {
+    const known: number | undefined = depth.get(c);
+    if (known !== undefined) return known;
+    if (visiting.has(c)) return 0;
+    visiting.add(c);
+    const d: number = Math.max(0, ...needsOf(b, c).map((n: string) => dep(n) + 1));
+    visiting.delete(c);
+    depth.set(c, d);
+    return d;
+  };
+  for (const c of b.ctx.items.keys()) dep(c);
+  return depth;
+}
+
+/** 做完（含不做了）的条目按完成先后：有 done_at 的按它，没有的按深度、再按条目先后 */
+export function doneOrder(b: Brief): string[] {
+  const depth: Map<string, number> = depthsOf(b);
+  const at = (c: string): number => b.ctx.items.get(c)?.done_at || 0;
+  return [...b.ctx.items.keys()].filter((c: string) => met(b, c))
+    .sort((x: string, y: string) => (at(x) && at(y) ? at(x) - at(y) : 0) || (depth.get(x) ?? 0) - (depth.get(y) ?? 0) || byId(x, y));
+}
+
+/** 全景用：约简后的图里，“只有一个前置、前置也只解锁它”的条目并成一段（同一行用 → 连接），段按深度分行；没有先后关系的单列 */
+export interface ChainMap {
+  /** 每行若干段，每段若干条目（先后连着） */
+  rows: string[][][];
+  /** 要画的线：约简后、不在同一段里的 */
+  edges: GEdge[];
+  /** 约简掉了几条（能由别的路推出的） */
+  removed: number;
+  /** 没有先后关系的：没做完的在前 */
+  loose: string[];
+}
+export function chainSegments(b: Brief): ChainMap {
+  const edges: GEdge[] = reducedEdges(b);
+  const ins = (c: string): string[] => edges.filter((e: GEdge) => e.to === c).map((e: GEdge) => e.from);
+  const outs = (c: string): string[] => edges.filter((e: GEdge) => e.from === c).map((e: GEdge) => e.to);
+  const linked = new Set<string>(edges.flatMap((e: GEdge) => [e.from, e.to]));
+  const depth: Map<string, number> = depthsOf(b);
+  const actOf = (c: string): number => b.actions.find((v: ActionView) => v.action.items.includes(c))?.n ?? Number.MAX_SAFE_INTEGER;
+  const order: string[] = [...linked].sort((x: string, y: string) => (depth.get(x) ?? 0) - (depth.get(y) ?? 0) || actOf(x) - actOf(y) || byId(x, y));
+  const taken = new Set<string>();
+  const segs: { ids: string[]; layer: number }[] = [];
+  for (const c of order) {
+    if (taken.has(c)) continue;
+    const ids: string[] = [c];
+    taken.add(c);
+    let cur: string = c;
+    for (;;) {
+      const s: string[] = outs(cur);
+      if (s.length !== 1 || ins(s[0]).length !== 1 || taken.has(s[0])) break;
+      cur = s[0];
+      ids.push(cur);
+      taken.add(cur);
+    }
+    segs.push({ ids, layer: depth.get(c) ?? 0 });
+  }
+  const byLayer = new Map<number, string[][]>();
+  for (const sg of segs) byLayer.set(sg.layer, [...(byLayer.get(sg.layer) ?? []), sg.ids]);
+  const segOf = new Map<string, number>();
+  segs.forEach((sg, i: number) => sg.ids.forEach((c: string) => segOf.set(c, i)));
+  return {
+    rows: [...byLayer.entries()].sort(([x], [y]) => x - y).map(([, ss]) => ss),
+    edges: edges.filter((e: GEdge) => segOf.get(e.from) !== segOf.get(e.to)),
+    removed: allEdges(b).length - edges.length,
+    loose: [...b.ctx.items.keys()].filter((c: string) => !linked.has(c))
+      .sort((x: string, y: string) => Number(met(b, x)) - Number(met(b, y)) || actOf(x) - actOf(y) || byId(x, y)),
+  };
+}

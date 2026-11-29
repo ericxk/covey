@@ -115,10 +115,10 @@ export function waited(sec: number): string {
 }
 
 /** 自动那行里的条目编号（c3、c7）换成条目名：页面上不露编号 */
-export const named = (text: string, items: readonly { id: string; title?: string; criterion: string }[]): string =>
+export const named = (text: string, items: readonly ChecklistItem[]): string =>
   text.replace(/\bc(\d+)\b/gu, (m: string) => {
     const it = items.find((x) => x.id === m);
-    return it ? `「${it.title || it.criterion}」` : m;
+    return it ? `「${itemName(it)}」` : m;
   });
 
 /** 复盘条的数：找你几次（负责人代答几次）、返工几次、等你最久的三次 */

@@ -39,7 +39,19 @@ export function itemKind(it: ChecklistItem): ItemKind {
   return it.state === 'blocked' ? 'stop' : 'next';
 }
 /** 页面和任务图上叫它的名字：负责人写的短标题，没有就用完成标准 */
-export const itemName = (it: ChecklistItem): string => it.title || it.criterion;
+/** 条目的短名：有短标题（title）就用它；没有时从完成标准里取第一个 ：:，,（(；;。 之前的部分，超过 16 字截成 15 字加“…”
+ *  （主人 11-29 定的兜底：负责人另外必须写不超过 14 字的短标题）。完整的完成标准在前沿卡片第二行和上下游抽屉里 */
+const NAME_CUT = /[：:，,（(；;。]/u;
+const NAME_MAX = 16;
+export function shortCriterion(criterion: string): string {
+  const s: string = (criterion || '').replace(/\s+/gu, ' ').trim();
+  const at: number = s.search(NAME_CUT);
+  const head: string = at > 0 ? s.slice(0, at).trim() : s;
+  const chars: string[] = Array.from(head);
+  return chars.length > NAME_MAX ? `${chars.slice(0, NAME_MAX - 1).join('')}…` : head;
+}
+export const itemTitled = (it: Pick<ChecklistItem, 'title'>): boolean => !!(it.title ?? '').trim();
+export const itemName = (it: ChecklistItem): string => (itemTitled(it) ? (it.title as string).trim() : shortCriterion(it.criterion));
 
 /* ---- 话题身上读出来的几样（Bridge 垫的阶段不是模型写的，不给人看，同 docs/ui.md 停住的卡） ---- */
 const PLACEHOLDER: readonly string[] = ['准备处理本轮请求', '检查任务要求与已有状态', '尚无记录'];

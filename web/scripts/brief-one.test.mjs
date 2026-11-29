@@ -233,8 +233,94 @@ test('页面：进展有「列表 | 脉络」切换、默认列表；点 T 号�
   assert.doesNotMatch(flow, /GBOX|graphOf|width=\{/u);
   // 压暗的条目底色不透明（盖住后面的连线），只淡化字和边框（主人看到压暗的条目透出后面的线）
   const css = readFileSync(join(CV, 'briefone.css'), 'utf8');
-  assert.match(css, /\.cv \.bf-node\.dim>\*\{opacity:\.35\}/u);
-  assert.doesNotMatch(css, /\.bf-node\.dim\{[^}]*opacity/u);
+  assert.match(css, /\.cv \.fd-card\.dim>\*,\.cv \.fm-card\.dim>\*,\.cv \.fm-pill\.dim>\*,\.cv \.fd-chip\.dim>\*\{opacity:\.35\}/u);
+  assert.doesNotMatch(css, /\.(?:fd-card|fm-card|fm-pill|fd-chip)\.dim\{[^}]*opacity/u);
   // 抽屉、脉络、行内灰字里给人看的字不拼条目 id（只用 name、title、T 号）
   assert.doesNotMatch(flow, /\{(?:it|x|e)\.id\}<|>\{id\}</u);
+});
+
+// 脉络 D 前沿优先 + 全景 B（主人 11-29 定；算法照 T1003 样张）
+function shaped(list, actions = [], tps = []) {
+  const ts = [...tps, { ...topic('lead', 0, 'done'), kind: 'lead' }];
+  const p = { key: 'p1', goal: '', checklist: list, actions };
+  return B.briefOf(p, { topics: ts, questions: [] }, NOW);
+}
+const it = (id, needs = [], extra = {}) => item(id, { title: `名${id}`, needs, ...extra });
+
+test('传递约简：c25 依赖 c22、c23、c24、c26、c27，而 c23→c24→c26→c27 已经连着：只剩 c27→c25 和 c22→c25', () => {
+  const b = shaped([it('c22'), it('c23'), it('c24', ['c23']), it('c26', ['c24']), it('c27', ['c26']), it('c25', ['c22', 'c23', 'c24', 'c26', 'c27'])]);
+  const into25 = K.reducedEdges(b).filter((e) => e.to === 'c25').map((e) => e.from).sort();
+  assert.deepEqual(into25, ['c22', 'c27']);
+  assert.equal(K.reducedEdges(b).length, 5);  // c23→c24、c24→c26、c26→c27、c27→c25、c22→c25
+});
+
+test('前沿三分：Trae 形态（1 项做完 + 4 项串行）前沿 1、接下来 1、再往后 2；全部做完时前沿为空', () => {
+  const b = shaped([it('c1', [], { state: 'done' }), it('c2', ['c1']), it('c3', ['c2']), it('c4', ['c3']), it('c5', ['c4'])]);
+  assert.deepEqual(K.frontierOf(b), { front: ['c2'], next: ['c3'], later: ['c4', 'c5'] });
+  const all = shaped([it('c1', [], { state: 'done' }), it('c2', ['c1'], { state: 'done' })]);
+  assert.deepEqual(K.frontierOf(all), { front: [], next: [], later: [] });
+});
+
+test('条目状态：卡住、等你、在跑、在等前置、待核对、可以开始、做完、不做了', () => {
+  const ts = [topic('k1', 1, 'running'), topic('k2', 2, 'done')];
+  const b = shaped([
+    it('c1', [], { state: 'blocked' }), it('c2', [], { waiting_on: 'owner', gap: '等主人定' }), it('c3', [], { topic: 'k1' }),
+    it('c4', ['c9']), it('c5', [], { topic: 'k2' }), it('c6'), it('c7', [], { state: 'done' }), it('c8', [], { state: 'dropped' }), it('c9'),
+  ], [], ts);
+  assert.deepEqual(['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8'].map((c) => K.itemState(b, c)), ['stop', 'wait', 'run', 'later', 'check', 'ready', 'done', 'gone']);
+  assert.deepEqual(['c1', 'c4', 'c6'].map((c) => K.STATE_WORD[K.itemState(b, c)]), ['卡住', '在等前置', '可以开始']);
+});
+
+test('关系一句：前置齐没齐、做完解锁谁或挡住后面几项；没有前置写没有前置；只写条目名，不露编号', () => {
+  const b = shaped([it('c1'), it('c2', [], { state: 'done' }), it('c3', ['c1', 'c2']), it('c4', ['c3']), it('c5', ['c3']), it('c6', ['c2'])]);
+  assert.equal(K.relLine(b, 'c3'), '在等「名c1」 · 挡住后面 2 项');
+  assert.equal(K.relLine(b, 'c6'), '前置 1 项已齐');
+  assert.equal(K.relLine(b, 'c1'), '没有前置 · 做完解锁「名c3」');
+  const plain = shaped([item('c1', { title: '', criterion: '选定池子' }), item('c2', { title: '', criterion: '压测', needs: ['c1'] })]);
+  for (const c of ['c1', 'c2']) assert.doesNotMatch(K.relLine(plain, c), /\b[ca]\d+\b/u);
+});
+
+test('做完的顺序：按 done_at；没有 done_at 的按深度、再按编号，不报错', () => {
+  const b = shaped([it('c1', [], { state: 'done', done_at: NOW - 100 }), it('c2', [], { state: 'done', done_at: NOW - 900 }), it('c3', ['c1'], { state: 'done' }), it('c4', [], { state: 'done' })]);
+  const o = K.doneOrder(b);
+  assert.deepEqual(o.slice(0, 2), ['c2', 'c1']);
+  assert.deepEqual(new Set(o), new Set(['c1', 'c2', 'c3', 'c4']));
+  assert.deepEqual(K.doneOrder(shaped([it('c4', [], { state: 'done' }), it('c3', ['c4'], { state: 'done' })])), ['c4', 'c3']);
+});
+
+test('全景的串行段：约简后 1→1→1 的链并成一段（同一行 → 连着），分叉处另起；段内的线不画；没有先后的单列、没做完的在前', () => {
+  const b = shaped([it('c1'), it('c2', ['c1']), it('c3', ['c2']), it('c4', ['c3']), it('c5', ['c3']), it('c6', [], { state: 'done' }), it('c7')]);
+  const m = K.chainSegments(b);
+  assert.deepEqual(m.rows, [[['c1', 'c2', 'c3']], [['c4'], ['c5']]]);
+  assert.deepEqual(m.edges.map((e) => `${e.from}>${e.to}`).sort(), ['c3>c4', 'c3>c5']);
+  assert.deepEqual(m.loose, ['c7', 'c6']);
+  const red = K.chainSegments(shaped([it('c1'), it('c2', ['c1']), it('c3', ['c1', 'c2'])]));
+  assert.deepEqual([red.rows, red.removed], [[[['c1', 'c2', 'c3']]], 1]);
+});
+
+test('条目名兜底：有短标题用短标题；没有时截到完成标准的第一个标点，超过 16 字截成 15 字加省略号', () => {
+  assert.equal(B.itemName({ title: '选池子', criterion: '很长的完成标准' }), '选池子');
+  assert.equal(B.itemName({ title: '  ', criterion: '建服务元信息硬约定（P1-M）：确认平台写入方式' }), '建服务元信息硬约定');
+  assert.equal(B.itemName({ criterion: 'P0-1 PD 池提速：RDMA 按 P 并发批量探针' }), 'P0-1 PD 池提速');
+  assert.equal(B.itemName({ criterion: '一二三四五六七八九十一二三四五六七八九十，后面' }), '一二三四五六七八九十一二三四五…');
+  assert.equal(B.itemName({ criterion: '短的' }), '短的');
+  assert.equal(B.itemTitled({ title: '有' }), true);
+  // 前沿卡片、抽屉里拿得到完整完成标准；缺口里的编号换成条目名
+  const b = shaped([item('c1', { title: '', criterion: '建服务元信息硬约定（P1-M）：确认平台写入方式' }), item('c2', { title: '', criterion: '压测', needs: ['c1'], gap: '等 c1 先定' })]);
+  assert.deepEqual([K.flowItem(b, 'c1').titled, K.flowItem(b, 'c1').criterion], [false, '建服务元信息硬约定（P1-M）：确认平台写入方式']);
+  assert.equal(K.flowItem(b, 'c2').gap, '等 「建服务元信息硬约定」 先定');
+});
+
+test('页面：脉络默认前沿（做完小点轨 + 全景 › + 前沿卡片 + 接下来 + 再往后），一键切全景（‹ 回到前沿），只记页面状态；两种共用抽屉和悬停主线', () => {
+  const flow = readFileSync(join(CV, 'BriefFlow.tsx'), 'utf8');
+  assert.match(flow, /export const FrontierView: React\.FC/u);
+  assert.match(flow, /export const CompactMap: React\.FC/u);
+  assert.match(flow, /const \[pan, setPan\] = useState<boolean>\(false\);/u);
+  assert.match(flow, /pan \? <CompactMap \{\.\.\.props\} onBack=\{\(\) => setPan\(false\)\} \/> : <FrontierView \{\.\.\.props\} onPan=\{\(\) => setPan\(true\)\} \/>/u);
+  for (const w of ['✓ 做完 {done.length}/{b.ctx.items.size}', '>全景 ›</button>', '前沿 · {front.length} 项能动或卡着', '↓ 接下来', '再往后还有 {fr.later.length} 项', '‹ 回到前沿', '完成标准：']) assert.ok(flow.includes(w), w);
+  assert.equal((flow.match(/useChain\(b, picked\)/gu) || []).length, 2);
+  assert.doesNotMatch(flow, /useNavigate|searchParams|location\.search/u);  // 全景不进地址
+  assert.doesNotMatch(flow, /第 \$\{l\.depth \+ 1\} 步|flowMap\(/u);       // 不再有「第 N 步」独占行
+  const css = readFileSync(join(CV, 'briefone.css'), 'utf8');
+  for (const v of ['#', 'rgb(']) assert.ok(!css.slice(css.indexOf('/* 脉络：D 前沿优先'), css.indexOf('/* 上下游抽屉 */')).includes(v), `脉络样式只用主题变量：${v}`);
 });

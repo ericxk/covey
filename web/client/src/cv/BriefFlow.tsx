@@ -1,16 +1,21 @@
 /* 简报里“话题和话题之间的联系”的两样界面（数据在 briefLinks.ts）：
- * - FlowView：进展区切到「脉络」时的竖向脉络。有先后关系的条目按深度从上往下一层一层排，只在真有前置/解锁的条目之间画线；
- *   没有先后关系的按动作归组放在下面。悬停或点选一个条目，它的整条上下游主线亮起、其余压暗；点选同时打开上下游抽屉。
+ * - FlowView：进展区切到「脉络」时的样子（主人 11-29 定）。默认是 D 前沿优先（FrontierView）：做完的缩成一排小点，
+ *   能动或卡着的条目（前沿）是醒目的卡片，下面是“接下来”和一行“再往后”；右上角「全景 ›」切到 B 紧凑整图（CompactMap）：
+ *   串行的条目同一行用 → 连着，做完的是低对比小胶囊，没做完的高亮，只画传递约简后的线。看哪种只记在页面上，不进地址。
+ *   两种都能悬停或点选一项：它的整条上下游主线亮起、其余压暗；点选打开上下游抽屉。
  * - FlowDrawer：上下游抽屉。上游前置 → 当前交付 → 下游解锁，关联的条目、话题点了就换成看它；顶上「打开话题」才离开简报。
- * 宽度跟着容器走（电脑、手机一样竖着排），没有横向拖动。 */
+ * 宽度跟着容器走（电脑、手机一样），没有横向拖动。条目一律写名字（没有短标题时截短完成标准，全文另起一行），不露编号。 */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { SnapshotTopic } from '@shared/api.interface';
-import { ACT_CLS, ITEM_ICON, TONE_CLS, lastWord, phaseOf, stepLine, toneWordOf, type Brief, type GEdge } from './briefData';
-import { chainOf, edgeOnChain, flowItem, flowMap, flowOf, onChain, type Flow, type FlowItem, type FlowMap, type Focus } from './briefLinks';
+import { ACT_CLS, ITEM_ICON, TONE_CLS, lastWord, phaseOf, stepLine, toneWordOf, type ActionView, type Brief, type GEdge } from './briefData';
+import {
+  STATE_RANK, STATE_WORD, chainOf, chainSegments, doneOrder, edgeOnChain, flowItem, flowOf, frontierOf, itemState, onChain, quoteItem, relLine,
+  type ChainMap, type Flow, type FlowItem, type Focus, type Frontier, type ItemState,
+} from './briefLinks';
 import { listTone } from './topicText';
 import { topicHref } from './lib';
-import { cut } from './progressData';
+import { byId, cut } from './progressData';
 
 /** 话题的 T 号，带状态色；给了 onPick 就是按钮（点了看它的上下游） */
 export const TChip: React.FC<{ t: SnapshotTopic; onPick?: (f: Focus) => void }> = ({ t, onPick }) => {
@@ -21,27 +26,118 @@ export const TChip: React.FC<{ t: SnapshotTopic; onPick?: (f: Focus) => void }> 
   ) : <span className={cls} title={title}>T{t.number}</span>;
 };
 
-/* ---- 竖向脉络 ---- */
+/* ---- 脉络：D 前沿优先（默认）+ 全景 B ---- */
 interface Line {
   e: GEdge;
   d: string;
 }
+interface FlowProps {
+  b: Brief;
+  /** 抽屉里正在看的条目（点选的），主线跟着它亮 */
+  picked: string;
+  onPick: (f: Focus) => void;
+}
 
-export const FlowView: React.FC<{ b: Brief; picked: string; onPick: (f: Focus) => void }> = ({ b, picked, onPick }) => {
-  const map: FlowMap = useMemo(() => flowMap(b), [b]);
+/** 悬停的（没有就点选的）条目的整条上下游主线 */
+function useChain(b: Brief, picked: string): { chain: ReturnType<typeof chainOf> | null; hoverOf: (id: string) => { onMouseEnter: () => void; onMouseLeave: () => void } } {
   const [hover, setHover] = useState<string>('');
+  const focus: string = hover || picked;
+  const chain = useMemo(() => (focus && b.ctx.items.has(focus) ? chainOf(b, focus) : null), [b, focus]);
+  const hoverOf = useCallback((id: string) => ({ onMouseEnter: () => setHover(id), onMouseLeave: () => setHover('') }), []);
+  return { chain, hoverOf };
+}
+/** 能点的一块（卡片、胶囊、小点）：回车和空格也算点 */
+const pickProps = (id: string, onPick: (f: Focus) => void) => ({
+  role: 'button' as const,
+  tabIndex: 0,
+  onClick: () => onPick({ item: id }),
+  onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick({ item: id }); } },
+});
+const actOf = (b: Brief, id: string): ActionView | undefined => b.actions.find((v: ActionView) => v.action.items.includes(id));
+const actN = (b: Brief, id: string): number => actOf(b, id)?.n ?? Number.MAX_SAFE_INTEGER;
+
+/** D 前沿优先：做完 n/N 的小点轨 → 前沿卡片 → 接下来 → 再往后 */
+export const FrontierView: React.FC<FlowProps & { onPan: () => void }> = ({ b, picked, onPick, onPan }) => {
+  const { chain, hoverOf } = useChain(b, picked);
+  const fr: Frontier = useMemo(() => frontierOf(b), [b]);
+  const done: string[] = useMemo(() => doneOrder(b), [b]);
+  const dim = (id: string): string => (chain && !onChain(chain, id) ? ' dim' : '');
+  const front: string[] = [...fr.front].sort((x: string, y: string) => STATE_RANK[itemState(b, x)] - STATE_RANK[itemState(b, y)] || actN(b, x) - actN(b, y) || byId(x, y));
+  const card = (id: string): React.ReactNode => {
+    const it: FlowItem = flowItem(b, id);
+    const st: ItemState = itemState(b, id);
+    const v: ActionView | undefined = actOf(b, id);
+    return (
+      <div key={id} className={`fd-card st-${st}${dim(id)}`} title={it.criterion} {...pickProps(id, onPick)} {...hoverOf(id)}>
+        <div className="fd-top">
+          <span className="fd-st">● {STATE_WORD[st]}</span>
+          <b className="lbl">{it.name}</b>
+          {it.topics.slice(0, 2).map((t: SnapshotTopic) => <TChip key={t.key} t={t} onPick={onPick} />)}
+          {it.topics.length > 2 ? <i className="fd-more">+{it.topics.length - 2}</i> : null}
+        </div>
+        {it.titled ? null : <div className="fd-crit">完成标准：{cut(it.criterion, 80)}</div>}
+        <div className="fd-rel">{relLine(b, id)}</div>
+        {it.gap ? <div className="fd-gap">缺口：{cut(it.gap, 90)}</div> : null}
+        {v ? <div className="fd-act">动作「{v.action.title}」</div> : null}
+      </div>
+    );
+  };
+  return (
+    <div className="fd">
+      <div className="fd-done">
+        <b>✓ 做完 {done.length}/{b.ctx.items.size}</b>
+        {done.length ? (
+          <span className="fd-dots">
+            {done.map((id: string) => {
+              const it: FlowItem = flowItem(b, id);
+              return <span key={id} className={`fd-dot ${it.kind}${dim(id)}`} title={`${it.name} · ${it.word}`} aria-label={it.name} {...pickProps(id, onPick)} {...hoverOf(id)} />;
+            })}
+          </span>
+        ) : null}
+        {done.length ? <span className="fd-note">按完成先后</span> : null}
+        <button type="button" className="fd-pan" onClick={onPan}>全景 ›</button>
+      </div>
+      {front.length ? (
+        <>
+          <div className="fd-h">前沿 · {front.length} 项能动或卡着</div>
+          <div className="fd-cards">{front.map(card)}</div>
+        </>
+      ) : <div className="fd-h">全部条目都做完了</div>}
+      {fr.next.length ? (
+        <div className="fd-next">
+          <span>↓ 接下来</span>
+          {[...fr.next].sort((x: string, y: string) => actN(b, x) - actN(b, y) || byId(x, y)).map((id: string) => {
+            const it: FlowItem = flowItem(b, id);
+            return (
+              <span key={id} className={`fd-chip${dim(id)}`} title={`${it.name} · ${relLine(b, id)}`} {...pickProps(id, onPick)} {...hoverOf(id)}>
+                <span className="fd-ring" /><span className="lbl">{it.name}</span>
+                {it.topics[0] ? <TChip t={it.topics[0]} /> : null}
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+      {fr.later.length ? (
+        <div className="fd-later">再往后还有 {fr.later.length} 项：{fr.later.slice(0, 4).map((id: string) => quoteItem(b, id, 10)).join(' → ')}{fr.later.length > 4 ? ' …' : ''}</div>
+      ) : null}
+    </div>
+  );
+};
+
+/** 全景 B：按深度一行一行，串行的同一行 → 连着；做完的低对比小胶囊，没做完的高亮卡片；只画约简后的线，连着没做完的线醒目 */
+export const CompactMap: React.FC<FlowProps & { onBack: () => void }> = ({ b, picked, onPick, onBack }) => {
+  const { chain, hoverOf } = useChain(b, picked);
+  const cm: ChainMap = useMemo(() => chainSegments(b), [b]);
   const box = useRef<HTMLDivElement>(null);
   const nodes = useRef(new Map<string, HTMLElement>());
   const [lines, setLines] = useState<Line[]>([]);
-  const focus: string = hover || picked;
-  const chain = useMemo(() => (focus && b.ctx.items.has(focus) ? chainOf(b, focus) : null), [b, focus]);
-  // 连线：量出每个条目在容器里的位置，从前置的下沿中点连到后面那项的上沿中点；容器宽度一变就重量
+  const finished = (id: string): boolean => ['done', 'gone'].includes(itemState(b, id));
   const measure = useCallback((): void => {
     const root: HTMLDivElement | null = box.current;
     if (!root) return;
     const r: DOMRect = root.getBoundingClientRect();
     const out: Line[] = [];
-    for (const e of map.edges) {
+    for (const e of cm.edges) {
       const a: HTMLElement | undefined = nodes.current.get(e.from);
       const z: HTMLElement | undefined = nodes.current.get(e.to);
       if (!a || !z) continue;
@@ -51,12 +147,12 @@ export const FlowView: React.FC<{ b: Brief; picked: string; onPick: (f: Focus) =
       const y1: number = p.bottom - r.top;
       const x2: number = q.left + q.width / 2 - r.left;
       const y2: number = q.top - r.top;
-      if (y2 <= y1) continue; // 成环时同层或往回的线不画
-      const k: number = Math.max(12, (y2 - y1) / 2);
+      if (y2 <= y1) continue;
+      const k: number = Math.max(8, (y2 - y1) / 2);
       out.push({ e, d: `M${x1.toFixed(1)},${y1.toFixed(1)} C${x1.toFixed(1)},${(y1 + k).toFixed(1)} ${x2.toFixed(1)},${(y2 - k).toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}` });
     }
     setLines(out);
-  }, [map]);
+  }, [cm]);
   useLayoutEffect(() => {
     measure();
     const root: HTMLDivElement | null = box.current;
@@ -65,57 +161,58 @@ export const FlowView: React.FC<{ b: Brief; picked: string; onPick: (f: Focus) =
     ro.observe(root);
     return () => ro.disconnect();
   }, [measure]);
-  const node = (id: string): React.ReactNode => {
+  const ref = (id: string) => (el: HTMLElement | null) => { if (el) nodes.current.set(id, el); else nodes.current.delete(id); };
+  const el = (id: string): React.ReactNode => {
     const it: FlowItem = flowItem(b, id);
-    const dim: boolean = !!chain && !onChain(chain, id);
+    const st: ItemState = itemState(b, id);
+    const dim: string = chain && !onChain(chain, id) ? ' dim' : '';
+    if (finished(id)) {
+      return <span key={id} ref={ref(id)} className={`fm-pill ${st}${dim}`} title={`${it.name} · ${it.word}`} {...pickProps(id, onPick)} {...hoverOf(id)}><i /><span className="lbl">{it.name}</span></span>;
+    }
     return (
-      <div
-        key={id}
-        ref={(el: HTMLDivElement | null) => { if (el) nodes.current.set(id, el); else nodes.current.delete(id); }}
-        role="button"
-        tabIndex={0}
-        className={`bf-node pb-k-${it.kind}${dim ? ' dim' : ''}${chain?.self.has(id) ? ' on' : ''}`}
-        title={`${it.name} · ${it.word}`}
-        onMouseEnter={() => setHover(id)}
-        onMouseLeave={() => setHover('')}
-        onClick={() => onPick({ item: id })}
-        onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick({ item: id }); } }}
-      >
-        <span className="bf-ic">{ITEM_ICON[it.kind]}</span>
-        <span className="bf-nm">{it.name}</span>
-        {it.topics.length ? <span className="bf-ts">{it.topics.slice(0, 3).map((t: SnapshotTopic) => <TChip key={t.key} t={t} onPick={onPick} />)}{it.topics.length > 3 ? <i>+{it.topics.length - 3}</i> : null}</span> : null}
-      </div>
+      <span key={id} ref={ref(id)} className={`fm-card st-${st}${dim}${chain?.self.has(id) ? ' on' : ''}`} title={it.criterion} {...pickProps(id, onPick)} {...hoverOf(id)}>
+        <span className="fd-st">●</span><span className="lbl">{it.name}</span>
+        {it.topics.slice(0, 2).map((t: SnapshotTopic) => <TChip key={t.key} t={t} onPick={onPick} />)}
+        <small>{STATE_WORD[st]}</small>
+      </span>
     );
   };
-  if (!b.ctx.items.size) return <div className="bo-muted bf-none">负责人还没写目标检查表，脉络里没有可排的条目</div>;
+  const nDone: number = [...b.ctx.items.keys()].filter(finished).length;
+  const lineCls = (e: GEdge): string => (chain ? (edgeOnChain(chain, e) ? 'on' : 'dim') : !finished(e.from) || !finished(e.to) ? 'hot' : '');
   return (
-    <div className="bf">
-      {map.linked ? (
-        <div className="bf-map" ref={box}>
-          <svg className="bf-lines" aria-hidden="true">
-            {lines.map(({ e, d }: Line) => <path key={`${e.from}>${e.to}`} d={d} className={chain ? (edgeOnChain(chain, e) ? 'on' : 'dim') : ''} />)}
-          </svg>
-          {map.layers.map((l) => (
-            <div key={l.depth} className="bf-layer">
-              <span className="bf-step">{l.depth === 0 ? '先做' : `第 ${l.depth + 1} 步`}</span>
-              <div className="bf-row">{l.ids.map(node)}</div>
-            </div>
-          ))}
-        </div>
-      ) : <div className="bo-muted bf-none">负责人还没给条目写先后依赖，下面按动作分组列出</div>}
-      {map.loose.length ? (
-        <div className="bf-loose">
-          {map.linked ? <span className="bf-step">没有先后关系的</span> : null}
-          {map.loose.map((g) => (
-            <div key={g.title} className="bf-grp">
-              <small>{g.title}</small>
-              <div className="bf-row">{g.ids.map(node)}</div>
-            </div>
-          ))}
-        </div>
-      ) : null}
+    <div className="fm">
+      <div className="fd-done">
+        <button type="button" className="fd-back" onClick={onBack}>‹ 回到前沿</button>
+        <b>全景 · 做完 {nDone}/{b.ctx.items.size}</b>
+        <span className="fd-note">做完的缩成小胶囊，没做完的高亮{cm.removed ? `；去掉了 ${cm.removed} 条能由别的路推出的线` : ''}</span>
+      </div>
+      {cm.rows.length ? null : <div className="bo-muted bf-none">负责人还没给条目写先后依赖，下面按条目列出</div>}
+      <div className="fm-map" ref={box}>
+        <svg className="fm-lines" aria-hidden="true">
+          {lines.map(({ e, d }: Line) => <path key={`${e.from}>${e.to}`} d={d} className={lineCls(e)} />)}
+        </svg>
+        {cm.rows.map((segs: string[][], i: number) => (
+          <div key={i} className="fm-row">
+            {segs.map((seg: string[]) => (
+              <span key={seg[0]} className="fm-seg">
+                {seg.map((id: string, k: number) => <React.Fragment key={id}>{k ? <span className="fm-arr">→</span> : null}{el(id)}</React.Fragment>)}
+              </span>
+            ))}
+          </div>
+        ))}
+        {cm.loose.length ? (
+          <div className="fm-row fm-loose">{cm.rows.length ? <span className="fm-loosehd">没有先后的</span> : null}{cm.loose.map(el)}</div>
+        ) : null}
+      </div>
     </div>
   );
+};
+
+/** 进展区的「脉络」：默认前沿，一键切全景；看哪种只记在页面上（换专项时整页重建，回到前沿） */
+export const FlowView: React.FC<FlowProps> = (props: FlowProps) => {
+  const [pan, setPan] = useState<boolean>(false);
+  if (!props.b.ctx.items.size) return <div className="bo-muted bf-none">负责人还没写目标检查表，脉络里没有可排的条目</div>;
+  return pan ? <CompactMap {...props} onBack={() => setPan(false)} /> : <FrontierView {...props} onPan={() => setPan(true)} />;
 };
 
 /* ---- 上下游抽屉 ---- */
@@ -126,7 +223,8 @@ const ItemRow: React.FC<{ it: FlowItem; onPick: (f: Focus) => void; current?: bo
       <span>{it.name}</span>
       <em>{it.word}</em>
     </button>
-    {it.gap && current ? <small>{cut(it.gap, 80)}</small> : null}
+    {current && !it.titled && it.criterion ? <small>完成标准：{cut(it.criterion, 200)}</small> : null}
+    {it.gap && current ? <small>缺口：{cut(it.gap, 120)}</small> : null}
     {it.topics.length ? <span className="bf-ts">{it.topics.map((t: SnapshotTopic) => <TChip key={t.key} t={t} onPick={onPick} />)}</span> : null}
   </div>
 );
