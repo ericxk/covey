@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { bodyBytes, bodyLimit, imageBytes, partBytes, parseBytes, memLimitMb, LEGACY_IMAGE_BYTES, LEGACY_PART_BYTES } from '../server/modules/workbench/workbench.limits.ts';
 import { Batcher, Gate, GateBusy, MemoryGuard, gated, inLane, laneOfPath, currentLane } from '../server/modules/workbench/workbench.guard.ts';
 import { MAX_HELD, heldNow, setPressureForTest, wake, waitFor } from '../server/modules/workbench/workbench.wake.ts';
-import { BlobPlace, FAIL_OFF, PlatformBlobs, SIGN_REUSE_SECONDS, imagePath, missingColumn, partPath } from '../server/modules/workbench/workbench.blobs.ts';
+import { BlobPlace, BlobUnavailable, FAIL_OFF, PlatformBlobs, SIGN_REUSE_SECONDS, imagePath, missingColumn, partPath } from '../server/modules/workbench/workbench.blobs.ts';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MIB = 1024 * 1024;
@@ -213,6 +213,29 @@ test('文件存储：签名地址进程里复用、过期或 403 重签；404 �
   assert.equal(signs.length, 2, '过了复用期重签');
   assert.deepEqual([...(await b.get('/stale'))], [1, 2, 3], '403 重签一次');
   assert.equal(await b.get('/missing'), null);
+});
+
+test('文件存储连不上、超时、5xx：重签再取一次；还不行是“暂时取不到”，不是“没有”（2026-11-30 现网 ETIMEDOUT 被说成图已过期）', async () => {
+  let signs = 0;
+  const fs = {
+    async upload() { return { filePath: '/x' }; },
+    async createSignedUrl(p) { signs += 1; return `https://tos/${p}?sig=${signs}`; },
+    async remove() { return []; },
+  };
+  let calls = 0;
+  const flaky = async () => {
+    calls += 1;
+    if (calls === 1) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ETIMEDOUT' } });
+    return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([7]).buffer };
+  };
+  assert.deepEqual([...(await new PlatformBlobs(fs, flaky).get('/a'))], [7], '第一次超时，重签后取到');
+  assert.equal(signs, 2);
+  const down = async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ETIMEDOUT' } }); };
+  await assert.rejects(new PlatformBlobs(fs, down).get('/a'), (e) => e instanceof BlobUnavailable && /ETIMEDOUT/u.test(e.message));
+  const busy = async () => ({ ok: false, status: 502, arrayBuffer: async () => new ArrayBuffer(0) });
+  await assert.rejects(new PlatformBlobs(fs, busy).get('/a'), BlobUnavailable);
+  const gone = async () => ({ ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) });
+  assert.equal(await new PlatformBlobs(fs, gone).get('/a'), null, '404 才是没有这个文件');
 });
 
 test('退回 bytea：没有文件存储、库没有路径列、连着失败几次都走库；路径不含主人信息', () => {

@@ -49,6 +49,7 @@
     "test:hoveronly": "node --test scripts/hover-only.test.mjs",
     "test:flip": "node --import ./scripts/alias.mjs --test scripts/flip.test.mjs",
     "test:pagemotion": "node --import ./scripts/alias.mjs --test scripts/page-motion.test.mjs",
+    "test:zoom": "node --import ./scripts/alias.mjs --test scripts/image-zoom.test.mjs",
     "precommit": "node scripts/hooks/run-precommit.js",
     "upgrade": "npx -y @lark-apaas/fullstack-cli sync --disable-gen-openapi",
     "test:room": "node --test scripts/room.test.mjs",

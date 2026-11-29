@@ -40,7 +40,18 @@
 .lbx-btn svg{width:18px;height:18px}
 .lbx-stage{display:grid;place-items:center;min-height:0;overflow:hidden;padding:0 64px}
 .lbx-stage img{max-width:100%;max-height:calc(100dvh - 150px);object-fit:contain;border-radius:4px;box-shadow:0 10px 40px rgba(0,0,0,.5);cursor:default}
-.lbx-gone{display:flex;align-items:center;gap:8px;color:rgba(255,255,255,.7);font-size:14px}
+.lbx-gone{display:flex;align-items:center;flex-wrap:wrap;justify-content:center;gap:8px;color:rgba(255,255,255,.7);font-size:14px;text-align:center}
+.lbx-again{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:8px;border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#fff;font-size:13px;cursor:pointer}
+.lbx-again:hover{background:rgba(255,255,255,.16)}
+.lbx-again svg{width:14px;height:14px}
+/* 看大图能放大（ZoomStage.tsx）：整页仍不缩放（feel.css、pageMotion.ts），舞台和图不交给浏览器（touch-action:none），
+   捏合、双击、拖动、左右滑都由脚本接；放大后图可以超出舞台，舞台裁掉（overflow:hidden）。双击、松手回弹带过渡，手指跟着动时不带 */
+.lbx-stage.zoomable{touch-action:none;-webkit-user-select:none;user-select:none;overscroll-behavior:contain}
+.lbx-stage.zoomable img{touch-action:none;transform-origin:50% 50%;will-change:transform;-webkit-user-drag:none;cursor:zoom-in}
+.lbx-stage.zoomable.zoomed img{cursor:grab}
+.lbx-stage.zoomable.dragging img{cursor:grabbing}
+.lbx-stage.zoomable img.lbx-anim{transition:transform .22s cubic-bezier(.22,1,.36,1)}
+@media (prefers-reduced-motion:reduce){.lbx-stage.zoomable img.lbx-anim{transition:none}}
 .lbx-nav{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:44px;border-radius:22px;border:0;display:grid;place-items:center;background:rgba(255,255,255,.08);color:#fff;cursor:pointer}
 .lbx-nav:hover{background:rgba(255,255,255,.18)}
 .lbx-nav.l{left:12px}.lbx-nav.r{right:12px}

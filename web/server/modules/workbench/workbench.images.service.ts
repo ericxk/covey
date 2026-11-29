@@ -30,7 +30,12 @@ interface ImageRow {
   mime: string;
   path: string | null;
   data: string | null;
+  expired: boolean | null;
 }
+
+/** 取一份的结果：字节；'expired' 过了消息之后 90 天（控制器回 410）；null 网页上没有这张图（404）。
+ *  文件存储这会儿取不到时 get 抛 ServiceUnavailableException（503），页面过一会儿再取，不说成过期或没有 */
+export type ImageGot = StoredImage | 'expired' | null;
 
 @Injectable()
 export class WorkbenchImagesService {
@@ -128,48 +133,54 @@ export class WorkbenchImagesService {
     return { have: asRows<{ id: string }>(res).map((r: { id: string }) => r.id) };
   }
 
-  /** 页面取一份；没有、过期了都是 null（控制器回 404，页面画“已过期”） */
-  async get(id: string, v: 'thumb' | 'full'): Promise<StoredImage | null> {
+  /** 页面取一份：过期了是 'expired'（还没清掉的行；清掉了就和没有一样是 null，过没过期由 Covey 推的 gone 说），没有是 null；
+   *  有这一行、字节在文件存储里却取不到（连不上、超时）抛 503。以前这三种都回 404，页面全画成“已过期，网页上只留 90 天”
+   *  （2026-11-30 现网：文件存储 ETIMEDOUT，刚发的图显示已过期） */
+  async get(id: string, v: 'thumb' | 'full'): Promise<ImageGot> {
     if (!ID.test(id)) return null;
     const res = await this.withColumns(
       () => this.db.execute(
         v === 'thumb'
-          ? sql`select mime, thumb_path as path, case when thumb_path is null then encode(thumb_data, 'base64') end as data
-              from images where id = ${id} and expires_at > now()`
+          ? sql`select mime, thumb_path as path, case when thumb_path is null then encode(thumb_data, 'base64') end as data,
+              expires_at <= now() as expired from images where id = ${id}`
           : sql`select mime, coalesce(full_path, case when full_data is null then thumb_path end) as path,
-              case when full_path is null then encode(coalesce(full_data, case when thumb_path is null then thumb_data end), 'base64') end as data
-              from images where id = ${id} and expires_at > now()`,
+              case when full_path is null then encode(coalesce(full_data, case when thumb_path is null then thumb_data end), 'base64') end as data,
+              expires_at <= now() as expired from images where id = ${id}`,
       ),
       () => this.db.execute(
         v === 'thumb'
-          ? sql`select mime, null as path, encode(thumb_data, 'base64') as data from images where id = ${id} and expires_at > now()`
-          : sql`select mime, null as path, encode(coalesce(full_data, thumb_data), 'base64') as data from images where id = ${id} and expires_at > now()`,
+          ? sql`select mime, null as path, encode(thumb_data, 'base64') as data, expires_at <= now() as expired from images where id = ${id}`
+          : sql`select mime, null as path, encode(coalesce(full_data, thumb_data), 'base64') as data, expires_at <= now() as expired from images where id = ${id}`,
       ),
     );
     const row: ImageRow | undefined = asRows<ImageRow>(res)[0];
     if (!row) return null;
+    if (row.expired === true) return 'expired';
     const mime: string = MIMES.includes(row.mime) ? row.mime : 'application/octet-stream';
     if (row.path) {
-      const got: Buffer | null = await this.fetchBlob(row.path);
-      if (got) return { mime, data: got };
-      // 文件存储取不到：回迁复制过的行 bytea 还在，再读一次 bytea
+      const got: Buffer | null | 'unavailable' = await this.fetchBlob(row.path);
+      if (got && got !== 'unavailable') return { mime, data: got };
+      // 文件存储里没有或取不到：回迁复制过的行 bytea 还在，再读一次 bytea
       const old = asRows<{ data: string | null }>(await this.db.execute(
         v === 'thumb'
           ? sql`select encode(thumb_data, 'base64') as data from images where id = ${id}`
           : sql`select encode(coalesce(full_data, thumb_data), 'base64') as data from images where id = ${id}`,
       ))[0];
-      return old?.data ? { mime, data: decode64(old.data) } : null;
+      if (old?.data) return { mime, data: decode64(old.data) };
+      if (got === 'unavailable') throw new ServiceUnavailableException('图片暂时取不到，稍后再试');
+      return null;
     }
     return row.data ? { mime, data: decode64(row.data) } : null;
   }
 
-  private async fetchBlob(path: string): Promise<Buffer | null> {
-    if (!this.blobs.store) return null;
+  /** 文件存储里的一份；没有这个文件是 null，这会儿取不到（连不上、超时、平台报错）是 'unavailable' */
+  private async fetchBlob(path: string): Promise<Buffer | null | 'unavailable'> {
+    if (!this.blobs.store) return 'unavailable';
     try {
       return await this.blobs.store.get(path);
     } catch (e) {
       this.blobs.failed('取图', e);
-      return null;
+      return 'unavailable';
     }
   }
 

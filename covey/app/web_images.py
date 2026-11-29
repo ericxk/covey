@@ -9,7 +9,10 @@ words and the ones a task showed him (its checkpoint's ``show_images``), sent up
   data contract v44 that says more); Pillow makes them. Without Pillow a PNG, JPEG, WebP or GIF of at most that many bytes goes up as it is, both
   sizes the same file; a larger one is not sent. The id is the SHA-256 of the file (its first ID_CHARS hex digits): the same image goes
   up once. The page keeps an image KEEP_DAYS after the message it came with (``expires_at``), and so does this side: an image of an
-  older message is not sent and its ref says ``gone``.
+  older message is not sent and its ref says ``gone``. The same image in a later message (a screenshot shown again, a picture sent
+  twice) needs the page to keep it longer: it goes up again with the later expiry (the page keeps the later one) once that is more than
+  EXTEND_SLACK later than what the page has, and a ref to an image the page has already dropped waits for that upload, so the page is
+  never asked for an image it no longer has while its message is younger than KEEP_DAYS.
 - Never on the page: a local path. ``scrub`` takes them out of the words (the attachment blocks become their "附件：…" line).
 - ``<state>/web/images.json``: the ids the page has (with their size and expiry) and which file was which id, so a restart neither
   sends nor hashes them again."""
@@ -38,6 +41,7 @@ THUMB_SIDE, FULL_SIDE = 480, 2048
 MAX_PIXELS = 60_000_000
 ID_CHARS = 32
 KEEP_DAYS = 90
+EXTEND_SLACK = 86400  # Seconds: a later message's expiry this much past the page's sends the image again (WebImages.lasts).
 UPLOADS_PER_STEP = 8  # Images sent in one push step, and at most UPLOAD_SECONDS of it: a step must keep moving (web_sync STUCK_SECONDS).
 UPLOAD_SECONDS = 20.0
 TOUCH_UPLOAD_SECONDS = 8.0  # The touch's upload of what the page just sent (web_sync.WebSync.touch_once): its step is stuck after 15 s.
@@ -189,7 +193,8 @@ class WebImages:
         self.ids = {}  # id -> [width, height, expires_at]: on the page.
         self.files = {}  # str(path) -> [size, mtime_ns, id]
         self.bad = {}  # id -> why it is not sent (not an image, too large, refused)
-        self.pending = {}  # str(path) -> (topic, expires_at), in the order the turns asked
+        self.pending = {}  # str(path) -> (topic, expires_at), in the order the turns asked; the latest expiry a turn asked for
+        self.unextended = set()  # ids on the page the page refused to take again (a later expiry): not asked again in this process
         self.checkpoints = {}  # (checkpoint path, mtime_ns) -> [(path, note)]
         self.named = {}  # an owner line's words -> media_paths of them (a hot topic is built every second: no path resolved again)
         self.backfilled = 0.0  # When every topic's turns were built once with their images (the first pass after this came).
@@ -283,13 +288,28 @@ class WebImages:
             if note:
                 ref["note"] = note
             have = self.ids.get(ident)
-            if have is None:
-                self.pending.setdefault(str(path), (topic, expires))
+            if have is None or (have[2] and have[2] <= now):  # Not on the page, or the page has dropped it: it waits for the upload.
+                self.want(path, topic, expires)
                 continue
+            if not self.lasts(ident, expires, now) and ident not in self.unextended:
+                self.want(path, topic, expires)  # On the page, but not as long as this message needs: sent again, the ref goes on.
             if have[0] and have[1]:
                 ref.update(w=have[0], h=have[1])
             out.append(ref)
         return out
+
+    def want(self, path, topic, expires) -> None:
+        """``path`` waits for ``upload``, with the latest expiry a turn asked for (and that turn's topic)."""
+        key = str(path)
+        old = self.pending.get(key)
+        if old is None or old[1] < expires:
+            self.pending[key] = (topic, expires)
+
+    def lasts(self, ident, expires, now) -> bool:
+        """Whether the page has ``ident`` now and keeps it until ``expires`` (EXTEND_SLACK early is close enough: the same image of
+        two messages a few minutes apart is not sent twice)."""
+        have = self.ids.get(ident)
+        return have is not None and (not have[2] or (have[2] > now and have[2] >= expires - EXTEND_SLACK))
 
     def known(self, path, stable=False):
         """The id of the file at ``path`` (hashed once per size and modification time); None for one that is not sent. ``stable``: a
@@ -334,7 +354,8 @@ class WebImages:
                 raise
             if moved is not None:
                 moved()
-        self.ids[ident] = [width, height, int(expires)]
+        before = self.ids.get(ident)
+        self.ids[ident] = [width, height, int(max(expires, before[2] if before else 0))]  # The page keeps the later expiry too.
         self.changed = True
 
     def upload(self, client, now=None, moved=None, only=None) -> set:
@@ -376,12 +397,16 @@ class WebImages:
             if ident is not None and ident not in self.ids and ident in have:
                 self.ids[ident] = [0, 0, int(expires)]  # On the page already (sent before this ledger): its size is the page's.
                 self.changed = True
-            if ident is not None and ident not in self.ids:
+            if ident is not None and not self.lasts(ident, expires, now):
+                again = ident in self.ids and bool(self.ids[ident][2]) and self.ids[ident][2] > now
                 try:
                     self.send(client, raw, ident, expires, moved)
                 except BadImage as exc:
-                    self.bad[ident] = str(exc)[:80]
-                    self.changed = True
+                    if again:  # Still on the page until its old expiry: its refs stay, it is not asked again.
+                        self.unextended.add(ident)
+                    else:
+                        self.bad[ident] = str(exc)[:80]
+                        self.changed = True
                     ident = None
             self.pending.pop(raw, None)  # Only now: a request that failed leaves it to the next step.
             if ident is not None:

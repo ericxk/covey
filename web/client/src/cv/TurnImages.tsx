@@ -1,14 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronLeft, ChevronRight, ExternalLink, ImageOff, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ExternalLink, ImageOff, RotateCw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { axiosForBackend } from '@lark-apaas/client-toolkit/utils/getAxiosForBackend';
 import type { TurnImage } from '@shared/api.interface';
+import { RETRY_MS, gotOf, keep, notLoaded, type Got } from './imageGot';
+import { ZoomStage, type ZoomHandle } from './ZoomStage';
 
 /** 一轮带的图片（Covey 数据约定 v19）：主人发的图（sent）、任务用 show_images 推给主人的图（shown）。
  *  图片只走本应用的 /api/images/:id（要登录、只有主人），页面拿不到本机路径，也没有公开直链。
  *  /api 每个请求都要带 CSRF 头，<img src> 带不上（现网 403），所以和别的接口一样用 axios 取成 blob，再给 <img> 一个 blob: 地址。 */
 type Size = 'thumb' | 'full';
-type Got = { url: string } | 'gone' | 'failed';
+
 /** 一张要画的图：Covey 推来的按 id 取；刚发出、Covey 的图还没到的带本页的地址 src（T933），直接画 */
 export type DrawnImage = TurnImage & { src?: string };
 const KEPT = 300;
@@ -21,9 +23,9 @@ function load(id: string, v: Size): Promise<Got> {
   got = axiosForBackend({ url: `/api/images/${encodeURIComponent(id)}`, method: 'GET', params: { v }, responseType: 'blob' })
     .then((res: { data: unknown }): Got => ({ url: URL.createObjectURL(res.data as Blob) }))
     .catch((err: { response?: { status?: number } }): Got => {
-      if (err?.response?.status === 404) return 'gone';
-      loaded.delete(key); // 网络出错：下次再取
-      return 'failed';
+      const g: Got = gotOf(err?.response?.status);
+      if (!keep(g)) loaded.delete(key); // 没有、取不到：不记住，下次再取
+      return g;
     });
   loaded.set(key, got);
   if (loaded.size > KEPT) {
@@ -34,20 +36,34 @@ function load(id: string, v: Size): Promise<Got> {
   return got;
 }
 
-/** 一张图的 blob: 地址；``on`` 为 false 时先不取（还没滚到眼前） */
-function useImage(id: string | undefined, v: Size, on = true): Got | null {
+/** 一张图的 blob: 地址和“再试一次”；``on`` 为 false 时先不取（还没滚到眼前）。没取到时按 RETRY_MS 自己再取几次，
+ *  其间照旧显示“没加载出来”，不闪回加载中 */
+function useImage(id: string | undefined, v: Size, on = true): [Got | null, () => void] {
   const [got, setGot] = useState<Got | null>(null);
+  const [round, setRound] = useState<number>(0);
   useEffect(() => {
     if (!id || !on) return undefined;
     let live = true;
+    let tries = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     setGot(null);
-    void load(id, v).then((g: Got) => live && setGot(g));
+    const go = (): void => {
+      void load(id, v).then((g: Got) => {
+        if (!live) return;
+        setGot(g);
+        if (notLoaded(g) && tries < RETRY_MS.length) timer = setTimeout(go, RETRY_MS[tries++]);
+      });
+    };
+    go();
     return () => {
       live = false;
+      if (timer) clearTimeout(timer);
     };
-  }, [id, v, on]);
-  return id ? got : 'gone';
+  }, [id, v, on, round]);
+  const again = useCallback((): void => setRound((r: number) => r + 1), []);
+  return [id ? got : 'gone', again];
 }
+
 
 /** 元素进入视口附近才为 true（缩略图不一次全取） */
 function useNear<T extends Element>(): [React.RefObject<T>, boolean] {
@@ -76,20 +92,24 @@ export function withoutImageLine(text: string, images?: TurnImage[]): string {
   return text.replace(/\n?附件：图片 (\d+) 张(?=$|\n)/u, (line: string, n: string) => (Number(n) === sent ? '' : line)).trimEnd();
 }
 
-/** 过期了（Covey 说 gone）或网页上已经没有了（取图 404）都画成“已过期” */
+/** 真过期了（Covey 说 gone，或网页回 410）才画“已过期” */
 const Gone: React.FC = () => (
   <span className="ti-gone"><ImageOff />已过期</span>
 );
 
 const Tile: React.FC<{ img: DrawnImage; cls: string; style?: React.CSSProperties; onOpen: () => void; more?: number }> = ({ img, cls, style, onOpen, more }) => {
   const [ref, near] = useNear<HTMLButtonElement>();
-  const fetched: Got | null = useImage(img.gone || img.src ? undefined : img.id, 'thumb', near && !img.src);
+  const [fetched, again] = useImage(img.gone || img.src ? undefined : img.id, 'thumb', near && !img.src);
   const got: Got | null = img.src ? { url: img.src } : fetched;
   const gone: boolean = got === 'gone';
+  const open = (): void => {
+    if (notLoaded(got)) again(); // 小图没取到：点开大图的同时小图也再取一次
+    onOpen();
+  };
   return (
-    <button ref={ref} type="button" className={`ti ${cls}${gone ? ' gone' : ''}`} style={style} onClick={onOpen} aria-label={gone ? '图片已过期' : img.note || '看大图'}
-      title={gone ? '网页上只留 90 天，飞书里还能看' : undefined}>
-      {gone ? <Gone /> : got === 'failed' ? (
+    <button ref={ref} type="button" className={`ti ${cls}${gone ? ' gone' : ''}`} style={style} onClick={open} aria-label={gone ? '图片已过期' : img.note || '看大图'}
+      title={gone ? '网页上只留 90 天，飞书里还能看' : notLoaded(got) ? '没加载出来，点开再试' : undefined}>
+      {gone ? <Gone /> : notLoaded(got) ? (
         <span className="ti-gone"><ImageOff />没加载出来</span>
       ) : got && typeof got === 'object' ? (
         <img src={got.url} alt={img.note || ''} decoding="async" draggable={false} />
@@ -154,19 +174,26 @@ export const ShownImages: React.FC<{ images: TurnImage[] }> = ({ images }) => {
   );
 };
 
-/** 看大图：全屏遮罩，左右切换（← → 键、两侧按钮、下方缩略条），Esc 或点空白处关 */
+/** 看大图：全屏遮罩，左右切换（← → 键、两侧按钮、下方缩略条、手机上左右滑），Esc 或点空白处关；
+ *  能放大（ZoomStage）：手机双指捏合、双击，电脑双击、滚轮，顶栏的放大钮，键盘 + - 0；放大后拖着看 */
 export const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: number) => void; onClose: () => void }> = ({ images, at, onAt, onClose }) => {
   const img: DrawnImage = images[at];
   const n: number = images.length;
-  const fetched: Got | null = useImage(img.gone || img.src ? undefined : img.id, 'full', !img.src);
+  const [fetched, again] = useImage(img.gone || img.src ? undefined : img.id, 'full', !img.src);
   const got: Got | null = img.src ? { url: img.src } : fetched;
   const gone: boolean = got === 'gone';
+  const zoom = useRef<ZoomHandle>(null);
+  const [big, setBig] = useState<boolean>(false);
   const go = useCallback((d: number) => onAt((at + d + n) % n), [at, n, onAt]);
+  useEffect(() => setBig(false), [at]);
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') onClose();
       else if (e.key === 'ArrowLeft' && n > 1) go(-1);
       else if (e.key === 'ArrowRight' && n > 1) go(1);
+      else if ((e.key === '+' || e.key === '=') && !e.ctrlKey && !e.metaKey) zoom.current?.zoomBy(1.5);
+      else if (e.key === '-' && !e.ctrlKey && !e.metaKey) zoom.current?.zoomBy(1 / 1.5);
+      else if (e.key === '0' && !e.ctrlKey && !e.metaKey) zoom.current?.reset();
     };
     window.addEventListener('keydown', key);
     const overflow: string = document.body.style.overflow;
@@ -182,25 +209,35 @@ export const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: nu
         <span className="lbx-n">{n > 1 ? `${at + 1} / ${n}` : ''}</span>
         <span className="lbx-note">{img.note || (img.w && img.h ? `${img.w} × ${img.h}` : '')}</span>
         {got && typeof got === 'object' ? (
-          <a className="lbx-btn" href={got.url} target="_blank" rel="noreferrer" title="新标签页打开">
-            <ExternalLink />
-          </a>
+          <>
+            <button type="button" className="lbx-btn" onClick={() => zoom.current?.toggle()} title={big ? '回原样（双击图片也行）' : '放大（双指捏合、双击图片也行）'} aria-label={big ? '回原样' : '放大'}>
+              {big ? <ZoomOut /> : <ZoomIn />}
+            </button>
+            <a className="lbx-btn" href={got.url} target="_blank" rel="noreferrer" title="新标签页打开">
+              <ExternalLink />
+            </a>
+          </>
         ) : null}
         <button type="button" className="lbx-btn" onClick={onClose} title="关闭（Esc）" aria-label="关闭">
           <X />
         </button>
       </div>
-      <div className="lbx-stage">
-        {gone ? (
-          <span className="lbx-gone" onClick={(e: React.MouseEvent) => e.stopPropagation()}><ImageOff />这张图已过期，网页上只留 90 天；飞书里还能看</span>
-        ) : got === 'failed' ? (
-          <span className="lbx-gone" onClick={(e: React.MouseEvent) => e.stopPropagation()}><ImageOff />没加载出来，稍后再点开试试</span>
-        ) : got && typeof got === 'object' ? (
-          <img key={img.id} src={got.url} alt={img.note || ''} onClick={(e: React.MouseEvent) => e.stopPropagation()} />
-        ) : (
-          <span className="lbx-gone">加载中…</span>
-        )}
-      </div>
+      {got && typeof got === 'object' ? (
+        <ZoomStage ref={zoom} src={got.url} alt={img.note || ''} resetKey={`${img.id}-${at}`} onBackdrop={onClose} onSwipe={n > 1 ? go : undefined} onZoomed={setBig} />
+      ) : (
+        <div className="lbx-stage">
+          {gone ? (
+            <span className="lbx-gone" onClick={(e: React.MouseEvent) => e.stopPropagation()}><ImageOff />这张图已过期，网页上只留 90 天；飞书里还能看</span>
+          ) : notLoaded(got) ? (
+            <span className="lbx-gone" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
+              <ImageOff />{got === 'missing' ? '网页上暂时没有这张图，飞书里能看' : '没加载出来，可能是网络慢'}
+              <button type="button" className="lbx-again" onClick={again}><RotateCw />再试一次</button>
+            </span>
+          ) : (
+            <span className="lbx-gone">加载中…</span>
+          )}
+        </div>
+      )}
       {n > 1 ? (
         <>
           <button type="button" className="lbx-nav l" onClick={(e: React.MouseEvent) => { e.stopPropagation(); go(-1); }} aria-label="上一张"><ChevronLeft /></button>
@@ -220,7 +257,7 @@ export const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: nu
 };
 
 const StripThumb: React.FC<{ img: DrawnImage }> = ({ img }) => {
-  const fetched: Got | null = useImage(img.gone || img.src ? undefined : img.id, 'thumb', !img.src);
+  const [fetched] = useImage(img.gone || img.src ? undefined : img.id, 'thumb', !img.src);
   const got: Got | null = img.src ? { url: img.src } : fetched;
   return got && typeof got === 'object' ? <img src={got.url} alt="" draggable={false} /> : <ImageOff />;
 };

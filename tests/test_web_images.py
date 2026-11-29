@@ -228,6 +228,73 @@ class SentImageTest(ImagesCase):
         self.assertEqual(len(base64.b64decode(self.web.images[(ident, "full")]["data"])), 800_004)
 
 
+class Recorder:
+    """A client that takes every image (``sent`` (id, v, expires_at)) and says the page has the ids of ``have``."""
+
+    def __init__(self, have=()):
+        self.sent, self.have = [], set(have)
+
+    def request(self, method, path, body=None):
+        if path == "/sync/images/have":
+            return {"have": [each for each in body["ids"] if each in self.have]}
+        self.sent.append((body["id"], body["v"], body["expires_at"]))
+        return {"ok": True}
+
+
+class ExpiryTest(ImagesCase):
+    """The page keeps an image until KEEP_DAYS after the message it first came with: the same image in a later message goes up again
+    with the later expiry (else the page drops it while that message is young and shows it as gone), and a ref to an image the page has
+    already dropped waits for that upload instead of sending the page to a 404."""
+
+    def ledger(self, path, until):
+        images = web_images.WebImages(self.state)
+        ident = images.known(path, stable=True)
+        images.ids[ident] = [1200, 800, int(until)]
+        return images, ident
+
+    @needs_pillow
+    def test_the_same_image_in_a_much_later_message_goes_up_again_with_the_later_expiry_and_its_ref_stays(self):
+        path = png(self.media / "om_1-1-img.png")
+        images, ident = self.ledger(path, T0 + 2 * 86400)  # The first message's: the page drops it in two days.
+        refs = images.refs([(path, "")], "sent", TOPIC, T0, T0, stable=True)
+        self.assertEqual([ref["id"] for ref in refs], [ident])  # Still on the page meanwhile.
+        self.assertEqual(images.pending, {str(path): (TOPIC, T0 + web_images.KEEP_DAYS * 86400)})
+        client = Recorder(have={ident})  # The page has it (until its old expiry): the have shortcut must not skip the upload.
+        self.assertEqual(images.upload(client, T0), {TOPIC})
+        later = int(T0 + web_images.KEEP_DAYS * 86400)
+        self.assertEqual(sorted(client.sent), [(ident, "full", later), (ident, "thumb", later)])
+        self.assertEqual(images.ids[ident][2], later)
+        images.refs([(path, "")], "sent", TOPIC, T0, T0, stable=True)
+        self.assertEqual(images.pending, {})  # Lasts now: not again.
+
+    def test_an_image_of_two_messages_minutes_apart_goes_up_once(self):
+        path = png(self.media / "om_1-1-img.png")
+        images, ident = self.ledger(path, T0 + web_images.KEEP_DAYS * 86400)
+        refs = images.refs([(path, "")], "sent", TOPIC, T0 + 600, T0 + 600, stable=True)
+        self.assertEqual([ref["id"] for ref in refs], [ident])
+        self.assertEqual(images.pending, {})
+
+    @needs_pillow
+    def test_an_image_the_page_has_dropped_waits_for_its_upload_instead_of_a_ref_the_page_cannot_answer(self):
+        path = png(self.media / "om_1-1-img.png")
+        images, ident = self.ledger(path, T0 - 3600)  # Dropped an hour ago with the first message; this one is young.
+        self.assertEqual(images.refs([(path, "")], "sent", TOPIC, T0, T0, stable=True), [])
+        client = Recorder()
+        self.assertEqual(images.upload(client, T0), {TOPIC})
+        self.assertEqual(len(client.sent), 2)
+        self.assertEqual([ref["id"] for ref in images.refs([(path, "")], "sent", TOPIC, T0, T0, stable=True)], [ident])
+
+    def test_a_refused_upload_of_a_later_expiry_keeps_the_ref_and_is_not_asked_again(self):
+        path = png(self.media / "om_1-1-img.png")
+        images, ident = self.ledger(path, T0 + 2 * 86400)
+        images.refs([(path, "")], "sent", TOPIC, T0, T0, stable=True)
+        with mock.patch.object(web_images.WebImages, "send", side_effect=web_images.BadImage("refused 413")):
+            images.upload(Recorder(), T0)
+        self.assertNotIn(ident, images.bad)
+        self.assertEqual([ref["id"] for ref in images.refs([(path, "")], "sent", TOPIC, T0, T0, stable=True)], [ident])
+        self.assertEqual(images.pending, {})
+
+
 class ShownImageTest(ImagesCase):
     @needs_pillow
     def test_the_images_a_task_showed_go_under_its_answer_with_their_notes(self):

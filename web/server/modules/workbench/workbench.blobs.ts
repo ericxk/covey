@@ -27,8 +27,13 @@ export interface BlobStore {
 export const SIGN_SECONDS = 600;
 export const SIGN_REUSE_SECONDS = 480;
 const SIGNED_KEPT = 2000;
+/** 取一份最多等多久（毫秒）：文件存储连不上时不挂到平台的请求超时，两次加起来也在页面等得起的时间里 */
+export const FETCH_MS = 8000;
 
 type Fetch = (url: string) => Promise<{ ok: boolean; status: number; arrayBuffer: () => Promise<ArrayBuffer> }>;
+
+/** 文件存储这会儿取不到（连不上、超时、5xx）：不是没有这个文件，过一会儿再取多半就有 */
+export class BlobUnavailable extends Error {}
 
 export class PlatformBlobs implements BlobStore {
   private readonly signed: Map<string, { url: string; until: number }> = new Map();
@@ -37,7 +42,7 @@ export class PlatformBlobs implements BlobStore {
   private readonly fetchUrl: Fetch;
   private readonly now: () => number;
 
-  constructor(fs: FileServiceLike, fetchUrl: Fetch = (u: string) => fetch(u), now: () => number = () => Date.now()) {
+  constructor(fs: FileServiceLike, fetchUrl: Fetch = (u: string) => fetch(u, { signal: AbortSignal.timeout(FETCH_MS) }), now: () => number = () => Date.now()) {
     this.fs = fs;
     this.fetchUrl = fetchUrl;
     this.now = now;
@@ -52,18 +57,28 @@ export class PlatformBlobs implements BlobStore {
     return stored;
   }
 
+  /** 取一份：没有这个文件是 null；签名过期（403）、连不上或超时（2026-11-30 现网 ETIMEDOUT）、5xx 都重签再取一次，
+   *  还不行抛 BlobUnavailable（调用方回 503 让页面稍后再取，不说成“没有”） */
   async get(path: string): Promise<Buffer | null> {
+    let why = '';
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const url: string = await this.url(path, attempt > 0);
       if (!url) return null;
-      const res = await this.fetchUrl(url);
-      if (res.ok) return Buffer.from(await res.arrayBuffer());
+      let res: Awaited<ReturnType<Fetch>>;
+      try {
+        res = await this.fetchUrl(url);
+        if (res.ok) return Buffer.from(await res.arrayBuffer());
+      } catch (e) {
+        this.signed.delete(path);
+        const err = e as { message?: unknown; cause?: { code?: unknown } } | null;
+        why = [err?.message, err?.cause?.code].filter(Boolean).map(String).join(' ') || String(e);
+        continue;
+      }
       this.signed.delete(path);
-      // 签名过期（403）再签一次；404 是没有这个文件
       if (res.status === 404) return null;
-      if (res.status !== 403 || attempt > 0) throw new Error(`文件存储取不到（${res.status}）`);
+      why = String(res.status);
     }
-    return null;
+    throw new BlobUnavailable(`文件存储取不到（${why}）`);
   }
 
   async remove(paths: string[]): Promise<void> {
@@ -133,7 +148,7 @@ export class BlobPlace {
     const key: string = `${what}:${msg.slice(0, 60)}`;
     if (!this.logged.has(key) && this.logged.size < 50) {
       this.logged.add(key);
-      this.log(`[workbench] 文件存储${what}失败，这一份退回库里（${msg.slice(0, 200)}）`);
+      this.log(`[workbench] 文件存储${what}失败，${what === '取图' ? '先读库里有没有，没有就回 503 让页面稍后再取' : '这一份退回库里'}（${msg.slice(0, 200)}）`);
     }
   }
 

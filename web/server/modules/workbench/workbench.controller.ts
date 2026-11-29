@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, NotFoundException, Param, Post, Query, Req, Res } from '@nestjs/common';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, GoneException, NotFoundException, Param, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { NeedLogin } from '@lark-apaas/fullstack-nestjs-core';
 import type {
@@ -219,12 +219,15 @@ export class WorkbenchController {
     return this.svc.topic(key);
   }
 
-  /** v19：一轮的图片。只有主人；浏览器只在本机缓存（private），id 是内容哈希所以不变（immutable）；没有或过期了 404 */
+  /** v19：一轮的图片。只有主人；浏览器只在本机缓存（private），id 是内容哈希所以不变（immutable）。
+   *  过期了 410，网页上没有 404，文件存储这会儿取不到 503（页面照这三种分别写“已过期”“没加载出来”并稍后再取）；出错的回答不缓存 */
   @Get('images/:id')
   async image(@Req() req: Request, @Res() res: Response, @Param('id') id: string, @Query('v') v?: string): Promise<void> {
     mustBeOwner(req);
+    res.setHeader('Cache-Control', 'no-store');
     const found = await this.images.get(id, v === 'full' ? 'full' : 'thumb');
-    if (!found) throw new NotFoundException('图片已过期或不存在');
+    if (found === 'expired') throw new GoneException('图片已过期');
+    if (!found) throw new NotFoundException('网页上没有这张图');
     res.setHeader('Content-Type', found.mime);
     res.setHeader('Content-Length', String(found.data.length));
     res.setHeader('Cache-Control', 'private, max-age=604800, immutable');

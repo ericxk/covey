@@ -14,6 +14,7 @@ import type { LaunchBox } from './launch';
 import { LaunchLine, LaunchNote, LaunchPanel } from './LaunchPanel';
 import { pref, setPref } from './lib';
 import { RichText, type EditHandle, type Trigger } from './RichText';
+import { ZoomStage } from './ZoomStage';
 import { mentionAt } from './room';
 import { mentionToken, plainMentions } from './mention';
 import type { MentionAttrs } from './mention';
@@ -100,7 +101,7 @@ const Chip: React.FC<{ a: Attachment; onRemove: () => void; onRetry: () => void;
   </div>
 );
 
-/** 草稿附件里的图点开看大图：有原文件就看原图，刷新过页面只剩小图；Esc、点空白处关，左右键换一张 */
+/** 草稿附件里的图点开看大图：有原文件就看原图，刷新过页面只剩小图；Esc、点空白处关，左右键（手机左右滑）换一张；能捏合、双击放大（ZoomStage） */
 const DraftLightbox: React.FC<{ items: Attachment[]; at: number; onAt: (i: number) => void; onClose: () => void }> = ({ items, at, onAt, onClose }) => {
   const a: Attachment = items[at];
   const n: number = items.length;
@@ -136,9 +137,11 @@ const DraftLightbox: React.FC<{ items: Attachment[]; at: number; onAt: (i: numbe
         ) : null}
         <button type="button" className="lbx-btn" onClick={onClose} title="关闭（Esc）" aria-label="关闭"><X /></button>
       </div>
-      <div className="lbx-stage">
-        {url ? <img src={url} alt={a.name} onClick={(e: React.MouseEvent) => e.stopPropagation()} /> : <span className="lbx-gone">没有预览</span>}
-      </div>
+      {url ? (
+        <ZoomStage src={url} alt={a.name} resetKey={`${a.key}-${at}`} onBackdrop={onClose} onSwipe={n > 1 ? (d: -1 | 1) => onAt((at + d + n) % n) : undefined} />
+      ) : (
+        <div className="lbx-stage"><span className="lbx-gone">没有预览</span></div>
+      )}
     </div>,
     document.body,
   );
