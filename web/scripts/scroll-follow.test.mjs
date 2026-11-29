@@ -197,3 +197,17 @@ test('键盘方向', () => {
   assert.equal(F.keyDir(' '), 'down');
   assert.equal(F.keyDir('a'), null);
 });
+
+test('问题卡露在可视区里（哪怕只露上沿一截）不画「回到最新」：窄屏话题页按钮会压住问题卡上沿', () => {
+  const view = { top: 52, bottom: 660 };
+  assert.equal(F.questionInView(null, view), false, '没有问题卡照旧');
+  assert.equal(F.questionInView({ top: 640, bottom: 980 }, view), true, '只露出上沿 20px');
+  assert.equal(F.questionInView({ top: 100, bottom: 500 }, view), true, '整块在可视区里');
+  assert.equal(F.questionInView({ top: -400, bottom: 300 }, view), true, '长问题卡，看着中间一段');
+  assert.equal(F.questionInView({ top: 700, bottom: 1000 }, view), false, '还在可视区下面：按钮照常，浮在别的对话上');
+  assert.equal(F.questionInView({ top: 660, bottom: 1000 }, view), false, '上沿正好贴着可视区底边不算露出');
+  assert.equal(F.questionInView({ top: -300, bottom: 52 }, view), false, '已经滚到上面去了');
+  const conv = readFileSync(join(CV, 'Conversation.tsx'), 'utf8');
+  assert.match(conv, /setAskSeen\(F\.questionInView\(panel \? panel\.getBoundingClientRect\(\) : null, el\.getBoundingClientRect\(\)\)\)/u);
+  assert.match(conv, /\{askSeen \? null : stage === 'unread' \?/u, '两种浮动按钮（回到最新、N 条未读）都让开');
+});

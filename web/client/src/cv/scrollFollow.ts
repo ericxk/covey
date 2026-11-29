@@ -116,6 +116,17 @@ export const clickedResize = (s: Follow, m: Metrics): Follow => (s.follow && dis
 /** 「回到最新」按钮：没在跟随，而且下面还有东西 */
 export const showLatest = (s: Follow, m: Metrics): boolean => !s.follow && !s.homing && distance(m) > 1;
 
+/** 上下两条边（视口坐标）：滚动区、问题卡 */
+export interface Edges {
+  top: number;
+  bottom: number;
+}
+
+/** 问题卡露在滚动区的可视区里（哪怕只露出上沿一截）：这时不画「回到最新」。按钮浮在滚动区底边上方，
+ *  问题卡在最底下只露一截时正好被它压住上沿（窄屏话题页）；问题卡就是最新、要你处理的那块，看得见它就不用“回到最新”。没有问题卡是 null */
+export const questionInView = (panel: Edges | null, view: Edges): boolean =>
+  !!panel && panel.top < view.bottom - 1 && panel.bottom > view.top + 1;
+
 /** 键盘上哪些键是往上、往下看 */
 export const keyDir = (key: string, shift: boolean = false): 'up' | 'down' | null => {
   if (key === 'ArrowUp' || key === 'PageUp' || key === 'Home' || (key === ' ' && shift)) return 'up';

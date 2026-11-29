@@ -199,6 +199,8 @@ export const Conversation: React.FC<{
   // 跟随到底和总览收起的状态（scrollFollow.ts）；latest：要不要显示「回到最新」
   const fs = useRef<F.Follow>(F.start(true));
   const [latest, setLatest] = useState<boolean>(false);
+  // 问题卡露在可视区里时「回到最新」不画（scrollFollow.ts questionInView）：窄屏话题页按钮会压住问题卡上沿
+  const [askSeen, setAskSeen] = useState<boolean>(false);
   const restored = useRef<boolean>(false);
   const userAt = useRef<number>(0);
   // 大厅的未读位置（T992，cv/unread.ts）：只在大厅（不是专项页里的负责人对话）。read 是推到哪儿了，anchor 是分界线认的位置（回到这一页、切回标签页时取 read，之后留着不动）
@@ -291,6 +293,8 @@ export const Conversation: React.FC<{
     const el: HTMLDivElement | null = box.current;
     if (!el) return;
     setLatest(F.showLatest(fs.current, metrics(el)));
+    const panel: HTMLElement | null = el.querySelector<HTMLElement>('#a-question');
+    setAskSeen(F.questionInView(panel ? panel.getBoundingClientRect() : null, el.getBoundingClientRect()));
     if (hall) {
       // 分界线（第一条未读）还在可视区下面：浮动按钮写“↓ N 条未读”，点了滚过去
       const ln: Element | null = el.querySelector('[data-unread-line]');
@@ -971,7 +975,7 @@ export const Conversation: React.FC<{
         <JumpRail marks={marks} feed={box} onJump={(seq: number) => setJump((j) => ({ seq, id: (j?.id ?? 0) + 1, at: location.key }))} />
       ) : null}
       {sel ? <SelectionQuote at={{ x: sel.x, y: sel.y }} onClick={() => quoteOf(sel.turn, sel.text)} /> : null}
-      {stage === 'unread' ? (
+      {askSeen ? null : stage === 'unread' ? (
         <button type="button" className="btn sm to-latest to-unread" onClick={toUnread} data-testid="to-unread">
           <ArrowDown /> {U.unreadWords(unread.n)}
         </button>
