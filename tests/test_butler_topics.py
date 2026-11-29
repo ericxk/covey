@@ -81,6 +81,9 @@ class HomeStartTest(ButlerTopicsCase):
         # Its start and slug written with it (T870, core/topics.py mark_home): the outputs directory never moves.
         self.assertIsInstance(topic["started_at"], float)
         self.assertTrue(topic["slug"])
+        # And the home it starts in (A2, DESIGN 6.5); no home.json then, so no template recorded.
+        self.assertEqual(topic["home"], topic["workdir"])
+        self.assertNotIn("runs_template", topic)
         from covey.app import home_turn
         from covey.core import home
         home.write(self.ctx.state_dir, home.HomeConfig())

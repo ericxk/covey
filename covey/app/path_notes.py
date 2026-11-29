@@ -51,6 +51,8 @@ def is_path(entry_id) -> bool:
 
 
 def home_of(ctx) -> str:
+    """The home ``ctx``'s topic works from (core/home.py of): the map file its rules name is the one rendered after a
+    change (``repos.md`` of the home it started in); the service's ``default_workdir`` when it cannot be had."""
     try:
         return str(homes.of(ctx))
     except Exception:  # noqa: BLE001 - no home known: the map's file only

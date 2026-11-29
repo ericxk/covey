@@ -1,6 +1,7 @@
 """The deployment's home (主目录): where every topic starts, and where its outputs go (``<state>/home.json``).
 
-The home is the service's ``--workdir``: one way to start, no second path (docs/configuration.md 主目录与常用路径). A
+The home is the service's ``--workdir``: one way to start, no second path (docs/configuration.md 主目录与常用路径); a
+topic goes on in the one it started in (``of``, with the outputs template it started with, ``for_topic``). A
 taken-over directory gets no file written into it; a home Covey made (``seed_home``: a new install's ``<数据根>/home``)
 has a short AGENTS.md (and the same CLAUDE.md: Covey's standard part between two marks, then the user's own), the
 rendered repo map, ``.ignore``, ``.skills``, ``tasks/`` with its README, and a mark (``SEED_MARK``) that says so;
@@ -19,11 +20,11 @@ import json
 import os
 import re
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from covey.core.paths import BIN_DIR, data_home
-from covey.core.state import write_private_text
+from covey.core.state import read_json, write_private_text
 
 HOME_FILE = "home.json"
 RUN_SCOPES = ("topic_day", "turn")
@@ -185,15 +186,46 @@ def home_dir(workdir) -> Path:
     return Path(workdir)
 
 
-def of(ctx) -> Path:
-    """The home of ``ctx``'s deployment: its service's ``--workdir`` (``default_workdir``)."""
+def service(ctx) -> Path:
+    """The home of ``ctx``'s deployment: its service's ``--workdir`` (``default_workdir``), where a new topic starts."""
     return home_dir(getattr(ctx, "default_workdir", None) or ctx.workdir)
 
 
+def _topic_of(ctx) -> dict:
+    """``ctx``'s topic.json (beside its ``history_path``); {} when it has none or it cannot be read. No lock: rule 2."""
+    try:
+        data = read_json(Path(ctx.history_path).parent / "topic.json")
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def started_in(topic) -> str:
+    """The home a topic (its topic.json ``topic``) started in when it started in the home (``home_start``): the ``home``
+    core/topics.py mark_home wrote, else (a topic from before that was written) its ``workdir``, the home then; '' for
+    any other topic, or one whose value is no absolute path (a device's ``alias:/path``)."""
+    if not isinstance(topic, dict) or topic.get("home_start") is not True:
+        return ""
+    for key in ("home", "workdir"):
+        value = topic.get(key)
+        if isinstance(value, str) and os.path.isabs(value.strip()):
+            return value.strip()
+    return ""
+
+
+def of(ctx, topic=None) -> Path:
+    """The home ``ctx``'s topic works from: the one it started in (``started_in``) for a topic that started in the home,
+    so a service moved to another home leaves its rules, ``COVEY_HOME``, search hook and outputs directory where they
+    were (DESIGN 6.5); for any other (a topic from before the home, no topic at all) the deployment's, ``service``.
+    ``topic`` is its topic.json when the caller has read it; read beside ``ctx.history_path`` else."""
+    return home_dir(started_in(_topic_of(ctx) if topic is None else topic) or service(ctx))
+
+
 def resolved(ctx) -> Path:
-    """``of(ctx)`` as a new topic starts in it and is compared with: ``~`` expanded, symbolic links resolved
-    (app/launch_submit.py home_selection, app/submission.py start_workspace)."""
-    return of(ctx).expanduser().resolve()
+    """``service(ctx)`` as a new topic starts in it and is compared with: ``~`` expanded, symbolic links resolved
+    (app/launch_submit.py home_selection, app/submission.py start_workspace). Never a topic's own: a new topic always
+    starts in the deployment's home of now."""
+    return service(ctx).expanduser().resolve()
 
 
 def render(template: str, **values) -> str:
@@ -315,22 +347,38 @@ def run_dir_for(config: HomeConfig, home, *, number, topic_id, title="", started
                   slug=slug(title), topic8=str(topic_id or "")[:8], run=run)
 
 
+def started_template(topic) -> str:
+    """The ``runs_template`` a topic (its topic.json ``topic``) recorded when it started (core/topics.py mark_home); ''
+    for one from before that was written, or one that started with no ``home.json``."""
+    value = topic.get("runs_template") if isinstance(topic, dict) else None
+    return value if isinstance(value, str) and value.strip() else ""
+
+
+def for_topic(config: HomeConfig, topic) -> HomeConfig:
+    """``config`` with the ``runs_template`` ``topic`` started with (``started_template``), when it recorded one: its
+    outputs never move when ``home.json`` changes after. The rest of ``config`` is as it is now."""
+    template = started_template(topic)
+    return replace(config, runs_template=template) if template and template != config.runs_template else config
+
+
 def outputs_for(ctx, topic, *, config: HomeConfig | None = None, task_key: str | None = None) -> str:
     """The outputs directory of ``ctx``'s topic (``topic_dir``; ``topic`` its topic.json: its ``topic_number``,
-    ``slug`` and ``started_at`` name it), or with ``task_key`` the run's under it (``run_dir_for``), by ``config``
-    (``home.json``, read when not given) and ``of(ctx)``; '' when ``home.json`` is not there and no ``config`` is
-    given (a taken-over home's own AGENTS.md says where outputs go)."""
+    ``slug`` and ``started_at`` name it), or with ``task_key`` the run's under it (``run_dir_for``), by the template it
+    started with (``for_topic``; a topic from before that was recorded, ``config``: ``home.json``, read when not given)
+    in the home it started in (``of``); '' when the topic recorded no template, ``home.json`` is not there and no
+    ``config`` is given (a taken-over home's own AGENTS.md says where outputs go)."""
+    topic = topic if isinstance(topic, dict) else {}
     if config is None:
-        if not configured(ctx.state_dir):
+        if not configured(ctx.state_dir) and not started_template(topic):
             return ""
         config = read(ctx.state_dir)
-    topic = topic if isinstance(topic, dict) else {}
+    config = for_topic(config, topic)
     number = topic.get("topic_number") if type(topic.get("topic_number")) is int else 0
     named = {"number": number, "topic_id": ctx.topic_id, "title": topic.get("slug") or "",
              "started": topic.get("started_at")}
     if task_key is None:
-        return topic_dir(config, of(ctx), **named)
-    return run_dir_for(config, of(ctx), task_key=task_key, **named)
+        return topic_dir(config, of(ctx, topic), **named)
+    return run_dir_for(config, of(ctx, topic), task_key=task_key, **named)
 
 
 def task_roots(config: HomeConfig, home) -> tuple[str, ...]:
@@ -640,9 +688,10 @@ TURN_ENV = ("COVEY_HOME", "COVEY_TOPIC", "COVEY_STATE")  # What ``env`` adds for
 
 
 def env(ctx) -> dict:
-    """What the Harness process of ``ctx``'s turn gets on top of the Bridge's environment: ``COVEY_HOME`` (the home),
-    ``COVEY_TOPIC`` (the topic, '' for none), ``COVEY_STATE`` (the state directory) and ``PATH`` with ``<数据根>/bin``
-    first. Nothing for a device's turn: its process has the device's environment, never the hub's names."""
+    """What the Harness process of ``ctx``'s turn gets on top of the Bridge's environment: ``COVEY_HOME`` (the home its
+    topic works from, ``of``), ``COVEY_TOPIC`` (the topic, '' for none), ``COVEY_STATE`` (the state directory) and
+    ``PATH`` with ``<数据根>/bin`` first. Nothing for a device's turn: its process has the device's environment, never
+    the hub's names."""
     if getattr(ctx, "device", ""):
         return {}
     first = str(bin_dir())

@@ -290,9 +290,10 @@ class MemoryTidy:
 
 
 def home_of(ctx) -> str:
-    """The home of ``ctx``'s deployment (core/home.py of), '' when it has none."""
+    """The home of ``ctx``'s deployment (core/home.py service: 整理记忆 is the deployment's, never a topic's, so an old
+    topic's home from before the service moved never stands in for it), '' when it has none."""
     try:
-        return str(homes.of(ctx))
+        return str(homes.service(ctx))
     except Exception:  # noqa: BLE001 - the paths are then checked without the home's roots
         return ""
 

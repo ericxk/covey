@@ -115,16 +115,20 @@ def works_with(repo: TopicRepo) -> bool:
     return repo.source != "touched" or repo.mode == "write"
 
 
-def skip_roots(state_dir, home) -> tuple[str, ...]:
+def skip_roots(state_dir, home, topic=None) -> tuple[str, ...]:
     """Where a git repository the map does not list is never noted (``touched``'s ``skip``, core/path_memory.py eligible):
     the data root, and the home's run and session roots (core/home.py task_roots, by ``home.json``'s templates; a
-    seed home's ``tasks/runs`` and ``tasks/sessions``), whose repositories are topics' drafts and fixtures."""
+    seed home's ``tasks/runs`` and ``tasks/sessions``), whose repositories are topics' drafts and fixtures; with
+    ``topic`` (a topic.json), the roots of the template it started with too (core/home.py for_topic)."""
     from covey.core import home as homes
     from covey.core.paths import data_home
 
     found = [str(data_home())]
     if home:
-        found += homes.task_roots(homes.read(state_dir), home)
+        config = homes.read(state_dir)
+        found += homes.task_roots(config, home)
+        if homes.started_template(topic):
+            found += homes.task_roots(homes.for_topic(config, topic), home)
     return tuple(dict.fromkeys(found))
 
 

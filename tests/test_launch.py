@@ -176,6 +176,7 @@ class LaunchTests(LaunchCase):
         self.assertEqual(topic['workdir'], str(self.work.resolve()))
         # A home start (T870, core/topics.py mark_home): marked, with its start and slug, as the butler's topics are.
         self.assertEqual((topic['home_start'], type(topic['started_at']), topic['slug']), (True, float, 'hello'))  # Its first line.
+        self.assertEqual(topic['home'], str(self.work.resolve()))  # A2: the home it started in, read back by core/home.py of.
 
     def test_a_home_start_neither_looks_up_nor_rewrites_the_workspace_list(self):
         # T930 F0 R1, R2: the home is named after its directory, not looked up in workspace-config.json (here it lists

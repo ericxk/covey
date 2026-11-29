@@ -198,9 +198,9 @@ def settle(ctx, job, task_dir, *, later=False):
     now = time.time()
     asked = topic_repos.requests(task_dir) if task_dir else []
     repos = repomap.read(ctx.state_dir)
-    where = home.of(ctx)
+    where = home.of(ctx, data)  # The home the topic started in, and the outputs roots of the template it started with.
     found = topic_repos.touched(getattr(job, "tool_trace", None), repos, workdir=start_of(ctx, job, data), home=where,
-                                skip=topic_repos.skip_roots(ctx.state_dir, where), now=now)
+                                skip=topic_repos.skip_roots(ctx.state_dir, where, data), now=now)
     listed, patterns = {os.path.normpath(repo.path) for repo in repos}, repomap.exclude(ctx.state_dir)
     found = [repo for repo in found
              if os.path.normpath(repo.path) in listed or not repomap.excluded(os.path.basename(repo.path), patterns)]
@@ -376,8 +376,8 @@ def settle_devices(ctx, job, task_dir, *, later=False, stopped=False, log=None):
 def repos_list(ctx) -> dict:
     """The Bridge tool ``repos_list``'s answer: the home, where the map is, each repository of it (whether this topic
     uses it, and how) and the topic's repositories the map does not list (``unmapped``)."""
-    where = home.of(ctx)
     _, data = _topic(ctx, None)
+    where = home.of(ctx, data)
     used = {entry.name: entry for entry in topic_repos.of_topic(data)}
     rows = []
     for repo in repomap.read(ctx.state_dir):

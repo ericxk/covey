@@ -1266,6 +1266,140 @@ class HomeBlockTest(Sandbox):
         self.assertEqual(os.environ["PATH"].split(os.pathsep)[0], str(self.data / "bin"))
 
 
+class StartedHomeTest(Sandbox):
+    """DESIGN 6.5 (A2): the service's ``--workdir`` (``default_workdir``) moved from A to B. A topic that started in A goes
+    on in A, its rules' home block, ``COVEY_HOME``, Claude's search hook and outputs directory all A's, byte for byte what
+    they were before the move (its prompt cache prefix); a topic started after the move is B's."""
+
+    START = time.mktime((2026, 11, 27, 3, 0, 0, 0, 0, -1))
+
+    def setUp(self):
+        super().setUp()
+        self.a, self.b = self.root / "A", self.root / "B"
+        for folder in (self.a, self.b):
+            folder.mkdir()
+            home.seed_home(folder)  # Covey's homes both: each has its own repos.md, so the map's path tells them apart.
+        home.write(self.state, home.HomeConfig(cache_env=True))
+        repomap.write(self.state, [repomap.Repo(name="covey", path=str(self.root / "covey"), note="核心")])
+
+    def old_topic(self, **fields):
+        """A topic that started in A, before ``home`` and ``runs_template`` were recorded: its topic.json's ``workdir`` is A."""
+        self.topic(home_start=True, workdir=str(self.a), started_at=self.START, slug="fix-diff", **fields)
+        return self.topic_data()
+
+    def moved(self, **overrides):
+        """A turn of the topic once the service runs with ``--workdir`` B: the task runner's ``default_workdir`` is B, the
+        topic's workdir (topic.json) still A."""
+        return self.ctx(default_workdir=self.b, workdir=self.a, **overrides)
+
+    def hook_home(self, ctx) -> str:
+        import shlex
+        from covey.backends.claude import argv as claude_argv
+        hooks = claude_argv.home_hooks(ctx)
+        if not hooks:
+            return ""
+        [entry] = hooks["PreToolUse"]
+        words = shlex.split(entry["hooks"][0]["command"])
+        return words[words.index("--home") + 1]
+
+    def test_an_old_topic_goes_on_in_the_home_it_started_in_and_a_new_one_starts_in_the_new_home(self):
+        from covey.app.launch_submit import home_selection
+        from covey.core.topics import bind_home
+
+        self.old_topic()
+        before = home_turn.static_block(self.ctx(default_workdir=self.a, workdir=self.a))
+        block = home_turn.static_block(self.moved())
+        self.assertEqual(block, before)  # Byte for byte: the topic's prompt cache prefix survives the move.
+        self.assertIn(f"主目录：{self.a}（", block)
+        self.assertIn(f"常用路径：{self.a / 'repos.md'}", block)
+        self.assertIn(f"本话题产物目录：{self.a}/tasks/runs/20261127-T7-fix-diff", block)
+        self.assertNotIn(str(self.b), block)
+        self.assertEqual(home.of(self.moved()), self.a)
+        environment = home_turn.env(self.moved())
+        self.assertEqual(environment["COVEY_HOME"], str(self.a))
+        self.assertTrue(environment["TMPDIR"].startswith(f"{self.a}/tasks/runs/20261127-T7-fix-diff/"), environment)
+        self.assertEqual(self.hook_home(self.moved()), str(self.a))  # cwd and hook agree: the hook is still put in.
+        self.assertEqual(home.outputs_for(self.moved(), self.topic_data()), f"{self.a}/tasks/runs/20261127-T7-fix-diff")
+
+        # A new topic: the launch card starts it in B, and it records B and the template of now.
+        self.assertEqual(home_selection(self.moved()), str(self.b))
+        new = "1234567890abcdef"
+        ctx = self.ctx(default_workdir=self.b, workdir=self.b, topic_id=new,
+                       history_path=self.state / "topics" / new / "history.jsonl",
+                       session_path=self.state / "topics" / new / "session")
+        (self.state / "topics" / new).mkdir(parents=True)
+        (self.state / "topics" / new / "topic.json").write_text(json.dumps({"topic_id": new, "topic_number": 8}))
+        bind_home(ctx, self.b, title="new work", now=self.START)
+        data = json.loads((self.state / "topics" / new / "topic.json").read_text())
+        self.assertEqual((data["home"], data["runs_template"], data["workdir"]),
+                         (str(self.b), home.HomeConfig().runs_template, str(self.b)))
+        block = home_turn.static_block(ctx)
+        self.assertIn(f"主目录：{self.b}（", block)
+        self.assertIn(f"常用路径：{self.b / 'repos.md'}", block)
+        self.assertIn(f"本话题产物目录：{self.b}/tasks/runs/20261127-T8-new-work", block)
+        self.assertNotIn(str(self.a), block)
+        self.assertEqual(home_turn.env(ctx)["COVEY_HOME"], str(self.b))
+        self.assertEqual(self.hook_home(ctx), str(self.b))
+
+    def test_a_recorded_home_and_template_win_over_the_service_and_home_json_of_now(self):
+        self.old_topic(home=str(self.a), runs_template="{home}/work/{date}-T{no}/{run}")
+        home.write(self.state, home.HomeConfig(runs_template="{home}/elsewhere/T{no}-{slug}/{run}", cache_env=True))
+        self.assertIn(f"本话题产物目录：{self.a}/work/20261127-T7", home_turn.static_block(self.moved()))
+        self.assertTrue(home_turn.env(self.moved())["TMPDIR"].startswith(f"{self.a}/work/20261127-T7/"))
+        self.assertIn(os.path.join(str(self.a), "work"), topic_repos.skip_roots(self.state, self.a, self.topic_data()))
+        home.path(self.state).unlink()  # home.json gone: the topic still names the directory it started with.
+        self.assertIn(f"本话题产物目录：{self.a}/work/20261127-T7", home_turn.static_block(self.moved()))
+        # Without the template recorded, home.json of now (as before), in the home it started in.
+        self.old_topic(home=str(self.a))
+        self.assertNotIn("产物目录", home_turn.static_block(self.moved()))
+
+    def test_any_other_topic_and_a_device_turn_take_the_services_home(self):
+        self.topic(workdir=str(self.a))  # A topic from before the home: its workspace block, the service's home.
+        self.assertEqual((home_turn.static_block(self.moved()), home.of(self.moved())), ("", self.b))
+        self.old_topic(home="gpu1:/srv/x")  # No absolute path recorded: its workdir.
+        self.assertEqual(home.of(self.moved()), self.a)
+        self.topic(home_start=True, workdir="gpu1:/srv/x")
+        self.assertEqual(home.of(self.moved()), self.b)
+        self.assertEqual(home.of(SimpleNamespace(default_workdir=self.b, workdir=self.b)), self.b)  # No topic at all.
+        self.assertEqual(home.resolved(self.moved()), self.b)  # Where a new topic starts is never a topic's own.
+
+    def test_mark_home_records_where_it_starts_once(self):
+        from covey.core.topics import mark_home, start_marks
+        data = mark_home({}, title="x", now=1.0, **start_marks(self.state, self.a))
+        self.assertEqual((data["home"], data["runs_template"]), (str(self.a), home.HomeConfig().runs_template))
+        mark_home(data, title="y", now=2.0, home=str(self.b), runs_template="{home}/other/{run}")
+        self.assertEqual((data["home"], data["runs_template"], data["started_at"]),
+                         (str(self.a), home.HomeConfig().runs_template, 1.0))
+        home.path(self.state).unlink()
+        self.assertEqual(start_marks(self.state, self.b), {"home": str(self.b), "runs_template": ""})
+        self.assertNotIn("runs_template", mark_home({}, **start_marks(self.state, self.b)))
+        self.assertNotIn("home", mark_home({}))  # Nothing given: an older caller writes what it wrote before.
+
+    def test_a_fork_goes_on_in_the_home_and_template_of_its_source(self):
+        from covey.app.forks import home_fields
+        fields = home_fields({"home_start": True, "workdir": str(self.a), "slug": "s", "runs_template": "{home}/r/{run}"},
+                             now=5.0)
+        self.assertEqual((fields["home"], fields["runs_template"], fields["started_at"]),
+                         (str(self.a), "{home}/r/{run}", 5.0))
+        fields = home_fields({"home_start": True, "workdir": str(self.a)}, now=5.0)  # An old source: its workdir.
+        self.assertEqual(fields["home"], str(self.a))
+        self.assertNotIn("runs_template", fields)
+
+    def test_the_repos_list_tool_answers_a_topic_with_the_home_it_started_in(self):
+        from covey.app import butler_tools
+        self.old_topic()
+        harness = SimpleNamespace(context=SimpleNamespace(default_workdir=self.b))
+        env = SimpleNamespace(state_dir=self.state, topics=SimpleNamespace(harnesses={"claude": harness}, default="claude"))
+        request = SimpleNamespace(job_key="job-1", args={})
+        with mock.patch.object(butler_tools, "read_job_record", return_value={"topic_id": TOPIC}):
+            found = butler_tools.repos_list(env, request)
+        self.assertEqual(found["data"]["home"], str(self.a))
+        self.assertEqual(found["data"]["map"], str(self.a / "repos.md"))
+        self.assertIn(f"主目录：{self.a}", found["text"])
+        with mock.patch.object(butler_tools, "read_job_record", return_value=None):  # No topic: the service's home.
+            self.assertEqual(butler_tools.repos_list(env, request)["data"]["home"], str(self.b))
+
+
 class MultiRepoDiffTest(Sandbox):
     def test_a_worktree_made_in_the_turn_has_its_diff_from_the_commit_it_started_from(self):
         repo = make_repo(self.home / "core")

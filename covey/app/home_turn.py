@@ -3,8 +3,9 @@
 ``static_block`` is what app/prompts.py bridge_rules puts where the workspace block was, for a topic that started in
 the home (core/topics.py ``home_start``): the home, the repo map's path, the topic's outputs directory when
 ``home.json`` names one, and the rules of working from the home. It never changes within a topic, so the rules stay
-one cacheable prefix; what changes turn by turn is app/repos_turn.py's. A topic from before the home gets '' and keeps
-its workspace block. ``env`` is what every Harness process gets (core/home.py ``env``: ``COVEY_HOME``, ``COVEY_TOPIC``,
+one cacheable prefix; what changes turn by turn is app/repos_turn.py's. The home and the outputs directory are those it
+started with (core/home.py ``of`` and ``outputs_for``), so a service moved to another home after leaves it as it was. A
+topic from before the home gets '' and keeps its workspace block. ``env`` is what every Harness process gets (core/home.py ``env``: ``COVEY_HOME``, ``COVEY_TOPIC``,
 ``COVEY_STATE``, ``<数据根>/bin`` first on ``PATH``), and the cache variables in the run's directory when ``home.json``
 says ``cache_env`` (docs/configuration.md 主目录与常用路径).
 
@@ -55,10 +56,9 @@ def local(data) -> bool:
 
 
 def outputs_dir(ctx, data=None) -> str:
-    """The topic's outputs directory (core/home.py ``topic_dir``) when ``home.json`` is there; '' else."""
-    if not home.configured(ctx.state_dir):
-        return ""
-    return home.outputs_for(ctx, _topic(ctx) if data is None else data, config=home.read(ctx.state_dir))
+    """The topic's outputs directory (core/home.py ``outputs_for``: by the template it started with, in the home it started
+    in) when it recorded a template or ``home.json`` is there; '' else."""
+    return home.outputs_for(ctx, _topic(ctx) if data is None else data)
 
 
 def static_block(ctx) -> str:
@@ -71,7 +71,7 @@ def static_block(ctx) -> str:
         return ""
     if not local(data):  # Its outputs directory and EXTERNAL: no repo map, no home AGENTS.md, no write command.
         return OUTPUTS_LINE.format(outputs_of(ctx, data)) + "\n" + EXTERNAL
-    where = home.of(ctx)
+    where = home.of(ctx, data)  # The one it started in: a service moved to another home leaves this block as it was.
     rendered = repomap.render(ctx.state_dir, where) or repomap.rendered_path(ctx.state_dir, where)
     lines = [home.RULE_LINES["home"]["turn"].format(where), home.RULE_LINES["map"]["turn"].format(rendered)]
     outputs = outputs_dir(ctx, data)
@@ -105,7 +105,7 @@ def external(ctx, data=None, *, make=True) -> dict:
             Path(folder).mkdir(parents=True, exist_ok=True)
         except OSError:
             folder = ""
-    return {"home": str(home.of(ctx)), "dir": folder}
+    return {"home": str(home.of(ctx, data)), "dir": folder}
 
 
 def isolated(ctx):

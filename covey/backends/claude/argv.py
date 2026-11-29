@@ -11,7 +11,7 @@ from covey.backends.claude import subagents, tool_guard, upstream
 from covey.backends.claude.sessions import ClaudeSessionStore, claude_projects_root
 from covey.core.harness import CONSULT, EXTERNAL, LEAD, PROXY, READ, TOOL_LIMIT, TOOL_NOTES
 from covey.core import device_tools
-from covey.core.home import home_dir
+from covey.core import home as homes
 
 # No MCP server at all: the catalog's probe, and a turn held to READ, PROXY or CONSULT (none of the owner's MCP servers).
 NO_MCP = ["--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
@@ -51,12 +51,13 @@ def merge_hooks(*given) -> dict:
 
 
 def home_hooks(ctx) -> dict:
-    """The home-search hook (backends/claude/tool_guard.py) of a turn started from the home, the service's --workdir
-    (core/home.py home_dir): no Bash, Grep or Glob call of it walks the whole home unbounded. Empty for a turn in another
-    directory, or on a device (the hook would run there, where this machine's script is not)."""
+    """The home-search hook (backends/claude/tool_guard.py) of a turn started from the home its topic works from
+    (core/home.py ``of``: the one a topic that started in the home started in, so a service moved to another home keeps
+    it; the service's --workdir for any other): no Bash, Grep or Glob call of it walks the whole home unbounded. Empty
+    for a turn in another directory, or on a device (the hook would run there, where this machine's script is not)."""
     if getattr(ctx, "device", "") or not getattr(ctx, "default_workdir", None) or not getattr(ctx, "workdir", None):
         return {}
-    home = home_dir(ctx.default_workdir)
+    home = homes.of(ctx)
     try:
         started_there = Path(ctx.workdir).resolve() == Path(home).resolve()
     except (OSError, RuntimeError):

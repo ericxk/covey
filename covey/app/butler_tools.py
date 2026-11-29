@@ -609,14 +609,18 @@ def home_of(env) -> str:
 
 
 def repos_context(env, request):
-    """What app/repos_turn.py repos_list reads of a turn (``state_dir``, ``topic_id``, ``default_workdir``) for the job of
-    ``request``: its topic, '' when the record is gone. Without a home known the state directory stands in for it, so the
-    map's path is still the one a taken-over home has (core/repomap.py rendered_path)."""
+    """What app/repos_turn.py repos_list reads of a turn (``state_dir``, ``topic_id``, ``default_workdir``,
+    ``history_path``) for the job of ``request``: its topic, '' when the record is gone, whose topic.json says the home
+    it started in (core/home.py of: a lead that started before the service moved to another home is answered with its
+    own). Without a home known the state directory stands in for it, so the map's path is still the one a taken-over
+    home has (core/repomap.py rendered_path)."""
     from types import SimpleNamespace
     record = read_job_record(job_path(env.state_dir, request.job_key)) if request.job_key else None
     home = home_of(env) or str(env.state_dir)
-    return SimpleNamespace(state_dir=Path(env.state_dir), topic_id=str((record or {}).get("topic_id") or ""),
-                           default_workdir=home, workdir=home, device="")
+    topic = str((record or {}).get("topic_id") or "")
+    history = topic_file(Path(env.state_dir), topic).parent / "history.jsonl" if topic else None
+    return SimpleNamespace(state_dir=Path(env.state_dir), topic_id=topic, default_workdir=home, workdir=home, device="",
+                           history_path=history)
 
 
 def repo_line(row) -> str:
@@ -630,8 +634,9 @@ def repo_line(row) -> str:
 
 def repos_list(env, request):
     from covey.app import repos_turn
-    home = home_of(env)
-    found = {**repos_turn.repos_list(repos_context(env, request)), "home": home}
+    found = repos_turn.repos_list(repos_context(env, request))
+    home = found["home"] if home_of(env) else ""  # The home its topic works from (core/home.py of); '' when none is known.
+    found["home"] = home
     rows, extra = list(found.get("repos") or ()), list(found.get("unmapped") or ())
     found["count"] = len(rows)
     if not rows:

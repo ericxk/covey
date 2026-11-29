@@ -21,6 +21,7 @@ from pathlib import Path
 
 from covey.core.defaults import work_mode_tag
 from covey.core.harness import backend_capabilities
+from covey.core.home import started_in, started_template
 from covey.core.locks import LOCK, resource_lock
 from covey.core.state import read_json, write_json
 from covey.core.history_storage import recent_history
@@ -39,12 +40,14 @@ THREAD_PAGE = 50
 
 def home_fields(source, now=None):
     """What a fork takes from the source's ``topic.json`` about the home: ``home_start`` (with a start of its own, ``now``, and
-    the source's ``slug``: core/topics.py mark_home), and the repos it touched as read-only ones (a fork never carries on in the
-    source's worktree: ``worktree``, ``branch``, ``base`` and ``base_oid`` go, ``source`` becomes ``touched``). Nothing for a
-    topic that has neither."""
+    the source's ``slug``, home and outputs template: core/topics.py mark_home; it goes on in the source's workdir, so in the
+    home that one started in, core/home.py started_in), and the repos it touched as read-only ones (a fork never carries on
+    in the source's worktree: ``worktree``, ``branch``, ``base`` and ``base_oid`` go, ``source`` becomes ``touched``).
+    Nothing for a topic that has neither."""
     fields = {}
     if source.get("home_start") is True:
-        mark_home(fields, title=str(source.get("slug") or ""), now=now)
+        mark_home(fields, title=str(source.get("slug") or ""), now=now, home=started_in(source),
+                  runs_template=started_template(source))
     elif "home_start" in source:
         fields["home_start"] = source["home_start"]
     repos = source.get("repos")

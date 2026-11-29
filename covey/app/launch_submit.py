@@ -29,7 +29,7 @@ from covey.core.menu_choice import budget_effort, chosen_work_mode
 from covey.app import model_usage
 from covey.app.topics import route_locked, topic_target
 from covey.core.jobs import topic_job_records, upsert_job_record
-from covey.core.topics import load_topic, mark_home, read_topic, topic_label, topic_title, workspace_locked
+from covey.core.topics import load_topic, mark_home, read_topic, start_marks, topic_label, topic_title, workspace_locked
 from covey.core.statuses import WORKTREE_STATUS
 from covey.app.launch import (CLOSED, LATEST_DEFAULTS, RETIRED_TEXT, card_selection, chat_defaults_path, form_draft,
                               rebuild_launch_card, retired_form, selected_effort)
@@ -319,6 +319,8 @@ def _bind_topic(app, ctx, plan, directory, *, on_bound=None):
     mode = {'work_mode': plan['work_mode']} if plan.get('work_mode') else {}
     # Its slug's title read before LOCK (rule 2: no history read under it).
     title = topic_title(ctx.state_dir, ctx.topic_id) if plan.get('home_start') else ''
+    # The home it starts in and the outputs template it starts with, read before LOCK too (core/topics.py start_marks).
+    marks = start_marks(ctx.state_dir, directory) if plan.get('home_start') else {}
     # One topic is the authority for future messages, including after restart.
     with LOCK:
         topic = read_topic(target)
@@ -326,7 +328,7 @@ def _bind_topic(app, ctx, plan, directory, *, on_bound=None):
         topic.pop('work_mode', None)
         topic.update(model=plan['model'], effort=plan['effort'], model_settings_snapshot=True, **mode)
         if plan.get('home_start'):  # Once, with its start and slug: its outputs directory never moves after (app/home_turn.py).
-            mark_home(topic, title=title, now=plan['submitted_at'])
+            mark_home(topic, title=title, now=plan['submitted_at'], **marks)
         save_record(target.history_path.parent / 'topic.json', topic)
     for job in pending:
         upsert_job_record(ctx.state_dir, job['key'], backend=name, harness_id=name,

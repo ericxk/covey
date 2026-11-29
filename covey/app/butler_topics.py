@@ -60,7 +60,7 @@ from covey.core.state import read_object, write_json
 from covey.core.history_storage import append_history
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.topics import (claim_area_root, load_topic, mark_home, message_topic, read_topic, topic_label,
-                                       retired_topic, topic_title, workspace_locked)
+                                       retired_topic, start_marks, topic_title, workspace_locked)
 from covey.core.workspaces import RUN_MODES, config_path, load_config, topic_context, touch_workspace
 
 NO_CHAT = "还不知道主人和机器人的私聊（主人还没在私聊里发过消息），没有执行。"
@@ -624,6 +624,9 @@ def bind_topic(env, app, request, path, record, args, event, config, kind="main"
         # 派活时挑带 (app/memory_picks.py): checked before the lock.
         taken, refused = memory_picks.check(env.state_dir, args.get("memory"), project=lead[0] if lead is not None else "")
         record["memory_said"] = memory_picks.said(taken, refused)
+        # Where it starts and with which outputs template, read before the lock (rule 2), recorded once with its workdir:
+        # one that waits for its launch card records them there (app/launch_submit.py).
+        marks = start_marks(env.state_dir, plan["workdir"]) if plan.get("home_start") and plan["start"] else {}
         with topic_lock(target), LOCK:
             data = read_topic(target)
             data.update(harness_id=plan["harness"], binding_revision=1, origin=origin)
@@ -634,7 +637,7 @@ def bind_topic(env, app, request, path, record, args, event, config, kind="main"
             if lead is not None:  # Written with the binding: the thread's first turn is queued only after it.
                 data["project"] = projects.project_field(lead[0], projects.MEMBER)
             if plan.get("home_start"):  # 主目录启动 (core/topic_repos.py): where it started (once, with its slug) and what it uses.
-                mark_home(data, title=title, now=record["at"])
+                mark_home(data, title=title, now=record["at"], **marks)
             if plan.get("repos"):
                 data["repos"] = [dict(repo) for repo in plan["repos"]]
             if plan["start"]:

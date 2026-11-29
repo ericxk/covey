@@ -25,6 +25,7 @@ taken before LOCK (``set_topic_project`` takes LOCK inside it) and the card's lo
 from __future__ import annotations
 
 import hashlib
+import os
 import threading
 import time
 from pathlib import Path
@@ -45,7 +46,8 @@ from covey.core.locks import LOCK, resource_lock, topic_lock
 from covey.core.loops import every
 from covey.core.state import read_object, write_json
 from covey.core.text import cut
-from covey.core.topics import mark_home, move_topic_message, route_message, set_topic_project, topic_file, topic_label, topic_title
+from covey.core.topics import (mark_home, move_topic_message, route_message, set_topic_project, start_marks, topic_file,
+                               topic_label, topic_title)
 
 ENV = "COVEY_PROJECT_UPGRADE"
 OFF, BUTLER, AUTO = "off", "butler", "auto"
@@ -61,7 +63,10 @@ RESUME_TICK = 30.0  # Seconds between two looks for a project whose steps a cras
 RESUME_AFTER = 60.0  # A project written to this recently is still being worked on (by a tool call): left alone.
 RESUME_GIVE_UP = 600.0  # The longest wait between two tries of one project.
 NOTES = {"butler": "由管家转成专项", "rounds": "来回 {} 轮后转成专项"}
-LEAD_DROPS = ("topic_id", "main_thread", "track", "project", "origin", "root_id", "thread_id", "topic_number", "retired")
+# The butler's topic.json fields a lead never takes: ``home`` and ``runs_template`` are where the butler started
+# (core/topics.py mark_home), a lead that starts in the home records its own.
+LEAD_DROPS = ("topic_id", "main_thread", "track", "project", "origin", "root_id", "thread_id", "topic_number", "retired",
+              "home", "runs_template")
 
 
 def mode() -> str:
@@ -355,8 +360,10 @@ class Projects:
         if source.get("home_start") or origin.get("home_start") or (not source and root.get("home_start")):
             data.pop("started_at", None), data.pop("slug", None)  # The lead's own, not the butler's or the source topic's.
             made = record.get("created_at")
+            # Where it starts (its workdir) and its outputs template now (core/topics.py start_marks).
             mark_home(data, title=str(record.get("name") or ""),
-                      now=made if isinstance(made, (int, float)) and not isinstance(made, bool) and made > 0 else None)
+                      now=made if isinstance(made, (int, float)) and not isinstance(made, bool) and made > 0 else None,
+                      **start_marks(state, workdir if os.path.isabs(str(workdir)) else ""))
         with LOCK:
             write_json(path, {**read_object(path), **data}, ensure_ascii=False, indent=2)
         self.env.runtime.log(f"project lead bound project={pid[:8]} harness={chosen['harness_id']} from={chosen['source']}")

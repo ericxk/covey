@@ -666,6 +666,21 @@ class DirectTest(UpCase):
             answer = self.start("q3", project=True)
         self.assertIn("project_id", answer["data"])
 
+    def test_a_lead_of_the_home_records_its_own_start_not_the_butlers(self):
+        """A2 (DESIGN 6.5): a lead that starts in the home records the home it starts in (its workdir) and the template of
+        now; the butler's ``home`` and ``runs_template``, where the butler started, never come along."""
+        from covey.core import home
+        butler_id = butler.butler_topic_id(CHAT)
+        write_topic(self.state, load_topic(self.state, butler_id), topic_id=butler_id, home_start=True, started_at=1.0,
+                    slug="butler", home="/absolute/old-home", runs_template="{home}/old/{run}")
+        home.write(self.state, home.HomeConfig())
+        answer = self.start("q4", project=True)
+        project = projects.read_record(self.state, answer["data"]["project_id"])
+        lead = load_topic(self.state, project["lead_topic_id"])
+        self.assertTrue(lead["home_start"])
+        self.assertEqual((lead["home"], lead["runs_template"]), (lead["workdir"], home.HomeConfig().runs_template))
+        self.assertNotEqual((lead["started_at"], lead["slug"]), (1.0, "butler"))
+
 
 class StyleKeepTest(UpCase):
     """The style last set on any project is the next one's start, on the project's two entrances (T813: no switch). The
