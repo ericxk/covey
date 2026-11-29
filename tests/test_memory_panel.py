@@ -123,7 +123,7 @@ class MemoryTabTests(MemoryCase):
         self.assertIn('发布前跑冒烟', text)  # 待审核 is listed, with what it is and what the buttons do.
         self.assertIn(cards.REVIEW_WORDS[('learn', 'global')], text)
         self.assertNotIn('回答先给结论', text)  # The rules are the web page's.
-        self.assertEqual(self.urls(), [(cards.URL_LABEL, URL + '/memory')])
+        self.assertEqual(self.urls(), [(cards.URL_LABEL, URL + '/settings/memory')])
         # The URL buttons carry no kind; the older tab's parts are gone.
         for gone in ('下一轮带上什么', '常驻', '升为全局', '工作区 ', '看原文'):
             self.assertNotIn(gone, text)

@@ -629,6 +629,7 @@ a{color:inherit;text-decoration:none}
 .cv .side.mini .sidefoot .theme-tg{order:-1;width:40px;height:40px;margin-left:0}
 .cv .side.mini .sidelink{height:40px;width:40px;justify-content:center;padding:0}
 .cv .side.mini .sidelink .up-dot{top:8px}
+.cv .side.mini .sidelink .mem-dot{top:8px}
 .cv .drawer-side{position:fixed;left:0;top:0;bottom:0;z-index:50;width:288px;box-shadow:20px 0 50px rgba(0,0,0,.5)}
 .cv .scrim{position:fixed;inset:0;z-index:49;background:rgba(0,0,0,.5)}
 /* 手机抽屉（T626）：宽到屏幕的 86%（最多 320px），话题名少截一点；行高 34px，展开箭头和负责人图标的点按区各向外扩 6px */

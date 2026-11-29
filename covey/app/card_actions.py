@@ -256,18 +256,18 @@ MOVED_CARDS.update({(kind, kind): REDACTION_RETIRED for kind in REDACTION_KINDS}
 # 记忆 tab, that tab's 工作区 row, a 专项卡's 删 on its 专项记忆 rows, and the evening digest's 你反复说的 记下 / 不用. Managing
 # the memory is the web page's 记忆; a click on an older card changes nothing.
 MEMORY_RETIRED = {
-    "bridge_memory_promote": "升为全局已下线，这次点击没有改任何东西：到网页的「记忆」页把它提到更大的范围。",
-    "bridge_memory_to_global": "升为全局已下线，这次点击没有改任何东西：到网页的「记忆」页把它提到更大的范围。",
-    "bridge_memory_workspace": "这个选项已下线：记忆按全局、专项、话题管，改动到网页的「记忆」页。",
-    "bridge_project_mem_del": "专项卡上的删除已下线，这次点击没有删任何东西：到网页的「记忆」页收起或作废。",
-    "bridge_digest_remember": "汇总里的「记下」「不用」已下线，没有记任何东西：待审核的记忆在设置卡「记忆」页签或网页的「记忆」页里处理。",
+    "bridge_memory_promote": "升为全局已下线，这次点击没有改任何东西：到网页设置里的「记忆」把它提到更大的范围。",
+    "bridge_memory_to_global": "升为全局已下线，这次点击没有改任何东西：到网页设置里的「记忆」把它提到更大的范围。",
+    "bridge_memory_workspace": "这个选项已下线：记忆按全局、专项、话题管，改动到网页设置里的「记忆」。",
+    "bridge_project_mem_del": "专项卡上的删除已下线，这次点击没有删任何东西：到网页设置里的「记忆」收起或作废。",
+    "bridge_digest_remember": "汇总里的「记下」「不用」已下线，没有记任何东西：待审核的记忆在设置卡「记忆」页签或网页设置里的「记忆」里处理。",
 }
 MOVED_CARDS.update({(kind, kind): text for kind, text in MEMORY_RETIRED.items()})
 # The 设置 card's 工作区 rows, 运行方式 row, 保存用途 and 记住的工作区 (T980): a new topic starts in the home, the repositories are
 # the web settings' 常用路径. A click on an older card changes nothing.
 WORKSPACE_KINDS = ("bridge_main_workspace", "bridge_main_topic_workspace", "bridge_main_topic_run_mode", "bridge_main_notes",
                    "bridge_main_untrust")
-WORKSPACE_RETIRED = "这个选项已下线，这次点击没有改任何设置：新话题一律从主目录开始，常用路径在网页「记忆」页的「路径与设备」里管。"
+WORKSPACE_RETIRED = "这个选项已下线，这次点击没有改任何设置：新话题一律从主目录开始，常用路径在网页设置里「记忆」的「路径与设备」里管。"
 MOVED_CARDS.update({(kind, kind): WORKSPACE_RETIRED for kind in WORKSPACE_KINDS})
 # The 群聊 card (the 设置 card's 群聊 tab: 启用 / 停用, 设为只读, 免@ and its pages) and the confirmation card the owner's first
 # @ in a group sent to his private chat (启用 / 先不启用) were taken out (T987, docs/legacy.md): a group the owner is in opens

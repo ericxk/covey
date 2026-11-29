@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronRight, Plus, Search, X } from 'lucide-react';
 import type {
@@ -17,8 +17,6 @@ import type {
   SnapshotProject,
 } from '@shared/api.interface';
 import { newOpId, useMemoryIndex, useMemoryKeys, useMemoryMode, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
-import { Head } from './Shell';
-import { MainMemory } from './MainMemory';
 import { sendOp, type OpResult } from './sendOp';
 import { opWords } from './opWords';
 import { PathsDevices } from './PathsDevices';
@@ -32,12 +30,14 @@ import {
 } from './memoryCenter';
 import './memorycenter.css';
 
-/* 记忆页（数据约定 v45，路由 /memory）。顶上两段：「规矩与资料」（默认，/memory，一页式）和「路径与设备」（/memory/paths，T985 从设置页
-   并进来的主目录、常用设备、常用路径，组件在 PathsDevices.tsx）。侧栏「记忆」只轮询小键 memory:index（角标是待审核数）；规矩与资料按
+/* 记忆（数据约定 v45）。T985 起整体收在设置页左侧目录「记忆」里（配置下面，/settings/memory），由 Settings.tsx 把 MemoryPane 嵌在右边，
+   不另画页头。顶上两段：「规矩与资料」（默认，/settings/memory，一页式）和「路径与设备」（/settings/memory/paths：主目录、常用设备、
+   常用路径，组件在 PathsDevices.tsx）。侧栏只轮询小键 memory:index（待审核数挂在「设置」入口和目录「记忆」一行上）；规矩与资料按
    index.revs 取 memory:global、memory:topics、有记忆的专项 memory:p:<专项>。第一屏：两段切换、搜索框、「＋ 记一条」、待审核块（有才画）、
    分组列表（全局、各专项、话题；决定不在分组里，只在搜索里以“上次你答过”出现）；页底「记录」。搜索同时搜常用路径，点一条去「路径与设备」
-   并标出那一条。旧路径 /memory/<页签> 照样画规矩与资料（/memory/repos、/memory/devices 认作路径与设备）。
-   没收到 memory:index（旧 Covey 只推 v37 的 memory）时规矩与资料退回原来的主记忆页（MainMemory）；记忆关着也照样能进路径与设备。 */
+   并标出那一条。/settings/memory/<页签>（review、log 这些旧页签）照样画规矩与资料，repos、devices 认作路径与设备；
+   以前的 /memory、/memory/<页签> 由 MemoryMoved 带着参数跳过来。没收到 memory:index（旧 Covey 只推 v37 的 memory）时设置页照旧画
+   原来的主记忆页（MainMemory）；记忆关着也照样能进路径与设备。 */
 
 /** 两段切换：规矩与资料 | 路径与设备（一个链接一段，地址就是状态，能直达、能后退） */
 export const SegBar: React.FC<{ seg: PD.Seg; pending?: number }> = ({ seg, pending = 0 }) => (
@@ -432,8 +432,7 @@ const LogView: React.FC<{ rows: MemoryLogItem[]; ctx: Ctx }> = ({ rows, ctx }) =
 };
 
 /* ---------- 整页 ---------- */
-export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean }> = ({ index, segs }) => {
-  const params = useParams<{ tab?: string }>();
+export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: string }> = ({ index, segs, sub }) => {
   const [sp, setSp] = useSearchParams();
   const send = useMemoryOp();
   const snap = useSnapshot();
@@ -444,7 +443,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean }> = ({ 
     got.data['memory:topics'] as MemoryTopicsData | undefined,
     keys.filter((k) => projectKeyOf(k.key)).map((k) => got.data[k.key] as MemoryProjectData | undefined),
   ), [got.data, keys]);
-  const link = parseLink(params.tab, sp);
+  const link = parseLink(sub, sp);
   const [query, setQuery] = useState<string>('');
   const [editing, setEditing] = useState<string>('');
   const [adding, setAdding] = useState<boolean>(false);
@@ -464,7 +463,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean }> = ({ 
   const isOpenS = (g: MemGroup, s: string): boolean => openS[`${g.key}/${s}`]
     ?? ((hit?.group === g.key && hit.section === s) || !!g.sections.find((x: MemSection) => x.key === s)?.open);
 
-  // 链接进来：?scope= 滚到那一组，/memory/review 滚到待审核块（数据到了才滚；每个链接只滚一次）
+  // 链接进来：?scope= 滚到那一组，/settings/memory/review 滚到待审核块（数据到了才滚；每个链接只滚一次）
   const scrolled = useRef<string>('');
   useEffect(() => {
     const id: string = link.review ? 'mc-review' : link.scope ? `mcg-${link.scope}` : '';
@@ -548,10 +547,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean }> = ({ 
   const addPlace: string = link.scope && places.some((p) => p.value === link.scope) ? link.scope : 'global';
 
   return (
-    <div className="mc-page">
-      <Head title="记忆" />
-      <div className="scroll">
-        <div className="mc" data-testid="memory-center">
+        <div className="mc mc-embed" data-testid="memory-center">
           {segs ? <SegBar seg="memory" pending={todo} /> : null}
           {link.log ? (
             <>
@@ -644,44 +640,39 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean }> = ({ 
             </>
           )}
         </div>
-      </div>
-    </div>
   );
 };
 
-/** 路由 /memory（和旧的 /memory/<页签>）：/memory/paths 是路径与设备（不看记忆开没开）；别的收到 memory:index 是规矩与资料，
- *  旧 Covey（只推 v37 的 memory）退回原来的主记忆页。Covey 推了常用路径或设备才画两段切换 */
-const MemoryCenterPage: React.FC = () => {
-  const { tab } = useParams<{ tab?: string }>();
-  const seg: PD.Seg = PD.segOf(tab);
+/** 设置页右边的「记忆」（/settings/memory、/settings/memory/<sub>）：sub 是 paths（和旧页签名 repos、devices、nodes）时是路径与设备
+ *  （不看记忆开没开）；别的收到 memory:index 是规矩与资料。旧 Covey（只推 v37 的 memory）由设置页照旧画 MainMemory，不进这里。
+ *  Covey 推了常用路径或设备才画两段切换 */
+export const MemoryPane: React.FC<{ sub?: string }> = ({ sub }) => {
+  const seg: PD.Seg = PD.segOf(sub);
   const { mode, index } = useMemoryMode();
   const idx = useMemoryIndex();
   const segs: boolean = PD.hasPaths(useSettings().data?.data);
   const pending: number = mode === 'v43' ? todoPending(index?.counts) : 0;
   if (seg === 'paths') {
     return (
-      <div className="mc-page">
-        <Head title="记忆" />
-        <div className="scroll">
-          <div className="mc" data-testid="memory-center">
-            <SegBar seg="paths" pending={pending} />
-            <PathsDevices />
-          </div>
-        </div>
+      <div className="mc mc-embed" data-testid="memory-center">
+        <SegBar seg="paths" pending={pending} />
+        <PathsDevices />
       </div>
     );
   }
-  if (mode === 'v43' && index) return <MemoryCenter index={index} segs={segs} />;
+  if (mode === 'v43' && index) return <MemoryCenter index={index} segs={segs} sub={sub} />;
   return (
-    <div className="mc-page">
-      <Head title="记忆" />
-      <div className="scroll">
-        <div className="mc">
-          {segs ? <SegBar seg="memory" /> : null}
-          {mode === 'v37' ? <MainMemory /> : mode === 'loading' || idx.isLoading ? <p className="mc-empty">读取中…</p> : <p className="mc-empty">记忆没开，或者 Covey 还没推送记忆。</p>}
-        </div>
-      </div>
+    <div className="mc mc-embed">
+      {segs ? <SegBar seg="memory" /> : null}
+      {mode === 'loading' || idx.isLoading ? <p className="mc-empty">读取中…</p> : <p className="mc-empty">记忆没开，或者 Covey 还没推送记忆。</p>}
     </div>
   );
 };
-export default MemoryCenterPage;
+
+/** 以前的记忆页地址 /memory、/memory/<页签>：带着全部参数（code、scope、path、device、at、view……）跳到设置页里的「记忆」 */
+const MemoryMoved: React.FC = () => {
+  const { tab } = useParams<{ tab?: string }>();
+  const loc = useLocation();
+  return <Navigate to={PD.withSearch(PD.memoryMoved(tab), loc.search)} replace />;
+};
+export default MemoryMoved;

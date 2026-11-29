@@ -932,7 +932,7 @@ def answer_tail_cards():
             # With the web page on, 改 opens that entry on the page's 记忆 (?code=, a URL button); a note with a title says the title.
             "answer_card_memory_web": answer_card(text, "✅ T439 · 结论", [*tail(files, inputs, outputs), memory_element([
                 {"kind": "remembered", "text": "选型类的事不用先问侧重点，直接开工", "title": "选型不先问侧重点", "code": "R4K2M",
-                 "scope": "管这个专项", "entry_id": "a1b2c3"}], "tf0001", 439, url="https://covey.example.test/memory")]),
+                 "scope": "管这个专项", "entry_id": "a1b2c3"}], "tf0001", 439, url="https://covey.example.test/settings/memory")]),
             # A line of 管全局 (the 升为全局 button is gone: moving to a larger scope is the web page's).
             "answer_card_memory_global": answer_card(text, "✅ T439 · 结论", [*tail(files, inputs, outputs), memory_element([
                 {"kind": "remembered", "text": "回答先给结论", "scope": "管全局", "entry_id": "p1a2b3c"},
@@ -945,14 +945,14 @@ def answer_tail_cards():
                  "review": "review:learn:9f8e7d"},
                 {"kind": "pending", "text": "以后改完直接部署到本机", "scope": "涉及要你点头的事，采纳后才生效", "entry_id": "review:learn:1a2b3c"},
                 {"kind": "remembered", "by": "lead", "text": "发版先灰度再全量", "code": "R3K8W", "scope": "管这个专项",
-                 "entry_id": "d4e5f6"}], "tf0001", 439, url="https://covey.example.test/memory")]),
+                 "entry_id": "d4e5f6"}], "tf0001", 439, url="https://covey.example.test/settings/memory")]),
             # 常用路径 (T994, app/path_notes.py): a change the owner asked for (不对, 去记忆页 with the page on), and the light hint of an
             # empty map (记下, 不用), one grey line each under the memory's.
             "answer_card_paths": answer_card(text, "✅ T439 · 结论", [*tail(files, inputs, outputs), memory_element([
                 {"kind": "remembered", "text": "以后回复都用中文", "scope": "管这个话题", "entry_id": "a1b2c3"},
                 {"kind": "path_done", "text": "已记下常用路径：rec-service（推荐服务）", "name": "rec-service", "entry_id": "path:0"},
                 {"kind": "path_hint", "text": "发现新仓库 rank-lab，要记进记忆里的常用路径吗？", "name": "rank-lab", "entry_id": "path:hint"}],
-                "tf0001", 439, url="https://covey.example.test/memory")]),
+                "tf0001", 439, url="https://covey.example.test/settings/memory")]),
             "answer_card_paths_local": answer_card(text, "✅ T439 · 结论", [*tail(files, inputs, outputs), memory_element([
                 {"kind": "path_done", "text": "已改常用路径：rec-service（只读）", "name": "rec-service", "entry_id": "path:0"},
                 {"kind": "path_undone", "text": "已撤销：old-repo 回到常用路径", "entry_id": "path:1"},
@@ -1321,7 +1321,7 @@ def settings_cards():
         # 仓库 (cards/workspace_manager.py repos_card): the home, the count and the web page's link; without the page the
         # repositories with their states and 用途; with none.
         "repos": repos_card("c" * 24, view, home="/absolute/home", items=repos, top=row("repos")),
-        "repos_web": repos_card("c" * 24, view, home="/absolute/home", items=repos, link="https://web.example/memory/paths",
+        "repos_web": repos_card("c" * 24, view, home="/absolute/home", items=repos, link="https://web.example/settings/memory/paths",
                                 top=row("repos")),
         "repos_empty": repos_card("c" * 24, view, home="/absolute/home", items=[], top=row("repos")),
         "repos_notice": repos_card("c" * 24, {**view, "notice": "⚠️ 只有机器人主人能改设置。"}, home="/absolute/home", items=repos[:1],
@@ -1396,7 +1396,7 @@ def memory_tab_cards():
              {"key": "topic:t0a1:r1b2c3", "code": "R2N6W", "title": "这个话题只读 demo-repo", "scope": "topic", "over_cap": False,
               "project_key": "", "topic_number": 12}]
     base = {"counts": counts, "rules_by": {"global": 2, "project": 2, "topic": 1}, "scopes": scopes, "review": review, "rules": rules}
-    web = {**base, "url": "https://covey.example.test/memory"}
+    web = {**base, "url": "https://covey.example.test/settings/memory"}
     local = {**base, "url": ""}
     empty = {"counts": {"rule": 0, "decision": 0, "note": 0, "pending": 0}, "rules_by": {}, "scopes": scopes[:2], "review": [],
              "rules": [], "url": ""}
@@ -1564,7 +1564,7 @@ def digest_cards():
             "done_only": digest_card({**view, "waiting": [], "running": [], "done": view["done"][:1]}),
             # 记忆：待审核 N 条 with the link to the page's 记忆, 待审核 on its top (app/digest.py review_view).
             "memory_review": digest_card({**view, "waiting": [], "running": [], "done": view["done"][:1],
-                                          "review": {"pending": 3, "url": "https://covey.example.test/memory"}}),
+                                          "review": {"pending": 3, "url": "https://covey.example.test/settings/memory"}}),
             # Results not seen that ended before the digest before are listed too, the heading says how many.
             "older_unseen": digest_card({**view, "waiting": [], "running": [], "done": view["done"][:2], "older": 1}),
             "old_questions": digest_card(old),
@@ -1701,7 +1701,7 @@ def evening_digest_cards(view):
 
     tidied = {"run": "t0a1b2c3d", "away": {"idle": 1, "done": 8, "foreign": 2}, "undone": False}
     evening = {**view, "reached": {"questions": 9, "stopped": 3}, "proxy": {"sent": 5, "unsent": 1}, "memory_tidy": tidied,
-               "review": {"pending": 3, "url": "https://covey.example.com/memory"}}
+               "review": {"pending": 3, "url": "https://covey.example.com/settings/memory"}}
     alone = {"slot": FROZEN, "since": FROZEN - 9.5 * 3600, "waiting": [], "stale": [], "running": [], "done": [],
              "reached": {"questions": 0, "stopped": 0}, "memory_tidy": tidied}
     undone = {**alone, "memory_tidy": {**tidied, "undone": True}}
@@ -1784,7 +1784,7 @@ def project_cards():
         ask_at="09:10", ask_url=ask)
     full = pc.Project(**{**work.__dict__, "triage": ("09:40 答了：用哪个库版本？", "10:05 转给你：能不能停服务？"),
                          "memory": (("m1", "迁移窗口在周六凌晨"), ("m2", "旧集群只读到周日")), "memory_counts": (2, 1),
-                         "memory_url": "https://covey.example.test/memory?scope=p%3Aa1b2c3d4e5f6",
+                         "memory_url": "https://covey.example.test/settings/memory?scope=p%3Aa1b2c3d4e5f6",
                          "library": (("迁移方案.md",), ("表清单.csv",))})
     many = tuple(pc.Member(f"{index:02x}" * 3 + "0" * 10, pc.DONE if index % 3 else pc.RUNNING, f"T{600 + index}", f"话题 {index}",
                            "做完了", "5分00秒") for index in range(11))

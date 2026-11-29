@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { ChevronRight } from 'lucide-react';
 import type { MemoryEntry, MemoryIndex, MemoryProjectData, MemoryTopicsData } from '@shared/api.interface';
 import { useMemoryIndex, useMemoryKey } from '@client/src/hooks/use-workbench';
-import { briefLine, briefOf, codeHref, type Brief } from './memoryCenter';
+import { briefLine, briefOf, codeHref, scopeHref, type Brief } from './memoryCenter';
 import './memorycenter.css';
 
 /* 专项页、话题页右栏的精简记忆（数据约定 v43、v45）：一行“这个专项的规矩 N 条 ›”（点了去记忆页那一组），
@@ -36,7 +36,7 @@ export function useV43TopicEntries(topicKey: string | null | undefined): MemoryE
 /** 精简清单：scope 是记忆页的范围（p:<专项 id> 或 topics）。一行“这个专项的规矩 N 条 ›”，下面至多 6 条规矩（你定的在前），不列决定、不写资料数 */
 export const MemoryList: React.FC<{ entries: MemoryEntry[]; scope: string }> = ({ entries, scope }) => {
   const b: Brief = briefOf(entries);
-  const href: string = `/memory?scope=${encodeURIComponent(scope)}`;
+  const href: string = scopeHref(scope);
   return (
     <div className="ml" data-testid="memory-list">
       <Link to={href} className="ml-head" title="在记忆页看全部">

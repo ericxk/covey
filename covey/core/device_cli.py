@@ -124,7 +124,7 @@ def _say(args, payload, text="") -> None:
 
 def _list_text(rows) -> str:
     if not rows:
-        return "devices.json 里还没有设备（在网页「记忆」页的「路径与设备」里加）。"
+        return "devices.json 里还没有设备（在网页设置里「记忆」的「路径与设备」里加）。"
     lines = []
     for row in rows:
         state = ("可写" if row["writable"] else "只读") if row["usable"] else f"不能用：{row['why']}"

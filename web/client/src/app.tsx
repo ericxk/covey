@@ -11,7 +11,7 @@ import SettingsPage from './cv/Settings';
 import SearchPage from './cv/Search';
 import TopicPage from './cv/TopicPage';
 import UsagePage from './cv/UsagePage';
-import MemoryCenterPage from './cv/MemoryCenter';
+import MemoryMoved from './cv/MemoryCenter';
 import SchedulesPage from './cv/SchedulesPage';
 import NotFound from './pages/NotFound/NotFound';
 
@@ -28,8 +28,10 @@ const RoutesComponent = () => {
         <Route path="topics/:key" element={<TopicPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="settings/:tab" element={<SettingsPage />} />
-        <Route path="memory" element={<MemoryCenterPage />} />
-        <Route path="memory/:tab" element={<MemoryCenterPage />} />
+        {/* 「记忆」在设置左侧目录里（T985）：/settings/memory、/settings/memory/paths（和旧页签名）；以前的 /memory 带着参数跳过去 */}
+        <Route path="settings/:tab/:sub" element={<SettingsPage />} />
+        <Route path="memory" element={<MemoryMoved />} />
+        <Route path="memory/:tab" element={<MemoryMoved />} />
         <Route path="search" element={<SearchPage />} />
         <Route path="usage" element={<UsagePage />} />
         <Route path="schedules" element={<SchedulesPage />} />

@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import type { TurnRanWith, TurnView } from '@shared/api.interface';
 import { useMemoryIndex } from '@client/src/hooks/use-workbench';
-import { turnMemoryRows, type TurnMemoryRow } from './memoryCenter';
+import { codeHref, turnMemoryRows, type TurnMemoryRow } from './memoryCenter';
 import { fmtDur, fmtTok, turnStats } from './lib';
 import { criteriaSummary, deliveryBits } from './v34';
 import './v34.css';
@@ -85,7 +85,7 @@ export const AnswerFoot: React.FC<{
   const memText: string = mem ? `带了 ${memCount} 条记忆${mem.used.length ? ` · 用到 ${mem.used.length} 条` : ''}` : '';
   const memItem = (r: TurnMemoryRow, i: number): React.ReactNode => (
     <span key={`${r.code}-${i}`}>
-      {r.code ? <Link to={`/memory?code=${encodeURIComponent(r.code)}`}><span className="st">{r.code}</span>{r.title}</Link> : r.title}
+      {r.code ? <Link to={codeHref(r.code)}><span className="st">{r.code}</span>{r.title}</Link> : r.title}
     </span>
   );
   const memRow: React.ReactNode = mem && memRows ? (

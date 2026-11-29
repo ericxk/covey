@@ -1,6 +1,5 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Navigate, NavLink, useParams } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { Navigate, NavLink, useLocation, useParams } from 'react-router-dom';
 import { Clock, ExternalLink, Search, X } from 'lucide-react';
 import { SELFHOST } from '@client/src/selfhost/flag';
 import type {
@@ -19,7 +18,7 @@ import type {
   SettingsWorkspaceItem,
   SettingsWorkspacePage,
 } from '@shared/api.interface';
-import { newOpId, useMemoryMode, useQuota, useSettings, useUpgrade } from '@client/src/hooks/use-workbench';
+import { useMemoryMode, useQuota, useSettings, useUpgrade } from '@client/src/hooks/use-workbench';
 import { MainMemory } from './MainMemory';
 import { UpgradePanel } from './Upgrade';
 import { QuotaPanel } from './Quota';
@@ -30,82 +29,14 @@ import { Head } from './Shell';
 import { ago } from './topicText';
 import { useTick } from './ui';
 import { pickKind } from './launch';
-import { opWords, plainReceipt } from './opWords';
-import { sendOp, type OpResult } from './sendOp';
 import * as RP from './reposPage';
-import { movedTo, settingsTabsLeft } from './pathsDevices';
+import { hasPaths, movedTo, settingsTabsLeft, withSearch } from './pathsDevices';
+import { Confirm, Note, Receipt, useOps, type Ops, type Phase } from './settingsOps';
+import { MemoryPane } from './MemoryCenter';
+import { todoPending } from './memoryCenter';
 import { recentLines, type RecentLine } from './assistRecent';
 import { countByTab, filterGroups, sameWhen, searchGroups, whenLine, type SearchGroup, type SearchItem } from './settingsSearch';
 import './settings.css';
-
-/* ---------- 发件：每个动作一个 id，保存中 → 回执（Covey 回的话，回执前 Covey 已推新快照）→ 立刻重拉快照，2 秒后再拉一次保险 ---------- */
-/** late：等满了 Covey 还没回音（不是失败：操作还在发件箱里，Covey 回来会照做；说法同 opWords，P1-C2） */
-export interface Phase {
-  phase: 'saving' | 'done' | 'failed' | 'late';
-  message: string;
-}
-export interface Ops {
-  st: Record<string, Phase>;
-  run: (id: string, payload: Record<string, unknown>) => Promise<void>;
-}
-
-export function useOps(): Ops {
-  const qc = useQueryClient();
-  const [st, setSt] = useState<Record<string, Phase>>({});
-  const alive = useRef<boolean>(true);
-  // 同一格连点几次：只认最后一次的进度和回执，前一次晚到的回执不再改这一格（T970：点了不锁，可以接着改）
-  const seq = useRef<Record<string, number>>({});
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
-  const run = useCallback(
-    async (id: string, payload: Record<string, unknown>): Promise<void> => {
-      const mine: number = (seq.current[id] = (seq.current[id] ?? 0) + 1);
-      const put = (p: Phase): void => {
-        if (alive.current && seq.current[id] === mine) setSt((s: Record<string, Phase>) => ({ ...s, [id]: p }));
-      };
-      // 失败的提示 8 秒后收起（还是这一条才收）
-      const fade = (message: string): void => {
-        window.setTimeout(() => {
-          if (alive.current) setSt((s: Record<string, Phase>) => (s[id]?.phase === 'failed' && s[id].message === message ? { ...s, [id]: { phase: 'done', message: '' } } : s));
-        }, 8000);
-      };
-      put({ phase: 'saving', message: '' });
-      // Covey 回执前已经推了新快照：跟踪器问到回执就重取设置（opTrack.pullPlan），取回来了才算保存完（格子在这之前显示“保存中”）
-      const r: OpResult = await sendOp({ op_id: newOpId(), kind: 'settings', payload }, qc);
-      if (r.phase === 'unsent') {
-        const message = opWords('unsent', r.message);
-        put({ phase: 'failed', message });
-        fade(message);
-        return;
-      }
-      if (r.phase === 'timeout') {
-        put({ phase: 'late', message: opWords('timeout') });
-        return;
-      }
-      await r.settled;
-      const message = r.phase === 'done' ? plainReceipt(r.message) : opWords('failed', r.message);
-      put({ phase: r.phase, message });
-      if (r.phase === 'failed') fade(message);
-    },
-    [qc],
-  );
-  return { st, run };
-}
-
-export const Receipt: React.FC<{ s?: Phase; cell?: boolean }> = ({ s, cell }) => {
-  if (!s) return null;
-  if (cell) {
-    // 配置页的格子：保存中、成功都不占位（格子自己有转圈和半透明）；失败是格子下方浮着的一条，不撑高格子
-    return s.phase === 'failed' ? <div className="st-pop" role="alert">{s.message}</div> : s.phase === 'late' ? <div className="st-pop late" role="status">{s.message}</div> : null;
-  }
-  if (s.phase === 'saving') return <div className="st-rc">保存中…</div>;
-  if (s.phase === 'failed') return <div className="st-rc bad">{s.message}</div>;
-  return s.message ? <div className="st-rc">{s.message}</div> : null;
-};
 
 /* ---------- 零件 ---------- */
 const TONE: Record<SettingsTone, string> = { green: 'result', orange: 'waiting', red: 'stopped', neutral: 'queued', blue: 'running' };
@@ -126,15 +57,6 @@ const Top: React.FC<{ summary: string; extra?: React.ReactNode }> = ({ summary, 
       {extra}
     </div>
   ) : null;
-
-/** 两步确认：先点“移除”，行内换成“确认移除 / 取消”；文案写清楚丢什么 */
-export const Confirm: React.FC<{ text: string; ok: string; busy?: boolean; onOk: () => void; onNo: () => void }> = ({ text, ok, busy, onOk, onNo }) => (
-  <div className="st-edit st-ask">
-    <span className="st-usev">{text}</span>
-    <button type="button" className={`btn sm${ok === "确定改" ? " pri" : " danger"}`} disabled={busy} onClick={onOk}>{ok}</button>
-    <button type="button" className="btn sm st-quiet" onClick={onNo}>取消</button>
-  </div>
-);
 
 const Choice: React.FC<{ row: SettingsRow; busy: boolean; onPick: (v: string) => void; compact?: boolean }> = ({ row, busy, onPick, compact }) => {
   // 配置页的格子（compact）：一个选项是只读文字，其余一律下拉；别处照旧：多于 5 个下拉
@@ -248,7 +170,6 @@ const PROXY_LAYOUT: string[][] = [['p_harness', 'p_provider', 'p_model', 'p_effo
 /** 辅助模型（T884）：分流、整理专项、记忆自己长这些后台活都用这一个；T924 起和上面几段一样，选了 Harness 再选供应商、模型、思考预算；管家关着也能改 */
 const ASSIST_LAYOUT: string[][] = [['assist', 'a_provider', 'a_model', 'a_effort']];
 
-export const Note: React.FC<{ text?: string }> = ({ text }) => (text ? <p className="st-note">{text}</p> : null);
 
 /** 生效时机（T970）：一组设置下面一行灰字，前面一个小钟；Covey 推了 when 才有（settingsSearch.whenLine 拼这一句） */
 const Eff: React.FC<{ text: string }> = ({ text }) => (text ? <p className="st-eff"><Clock aria-hidden="true" />{text}</p> : null);
@@ -916,18 +837,21 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops }> = ({ data, t
   }
 };
 
-/** 「记忆」页签（v37）：Covey 推了主记忆（key memory）且开着才有，排在「配置」后面；数据不在 settings 条目里，自己取 */
+/** 「记忆」（T985：整体收进设置左侧目录，排在「配置」下面）：记忆开着（v43 一页式，旧 Covey v37 照旧画 MainMemory），或记忆关着但
+ *  Covey 推了常用路径、设备（只有路径与设备一段）时才有；数据不在 settings 条目里，自己取。右边嵌 MemoryPane，地址 /settings/memory[/paths] */
 const MEMORY_TAB = { key: 'memory', label: '记忆' };
 
 const SettingsPage: React.FC = () => {
-  const { tab } = useParams<{ tab: string }>();
+  const { tab, sub } = useParams<{ tab: string; sub?: string }>();
+  const loc = useLocation();
   const q = useSettings();
   const mem = useMemoryMode();
   const ops: Ops = useOps();
   const snap = q.data ?? null;
   const [query, setQuery] = useState<string>('');
-  // v43：记忆搬到了记忆中心（/memory），设置页不再有「记忆」页签；旧 Covey（只推 v37 的 memory）照旧
-  const memoryOn: boolean = mem.mode === 'v37';
+  // 「记忆」一类：记忆开着（v43、旧 Covey 的 v37），或推了常用路径、设备；待审核数（不算迁移带来的）挂在这一行右边
+  const memoryOn: boolean = mem.mode === 'v43' || mem.mode === 'v37' || hasPaths(snap?.data);
+  const pending: number = mem.mode === 'v43' ? todoPending(mem.index?.counts) : 0;
   // 「更新」（v39）：Covey 认 upgrade 操作、也推过版本条目才有，排在最后
   const upgradable: boolean = canDo(snap?.data.ops, 'upgrade');
   const up = useUpgrade(upgradable);
@@ -952,10 +876,11 @@ const SettingsPage: React.FC = () => {
   const counts: Record<string, number> = countByTab(found);
   const moreNote: string = snap && snap.data.config && !('error' in snap.data.config) ? snap.data.config.more_note : '';
   // 「记忆」「更新」要等各自的数据取回来再判断有没有，免得刷新时先被跳到第一页
-  // 旧地址 /settings/repos（仓库模式下的 /settings/workspace）、/settings/nodes、/settings/devices 跳到「记忆」页的「路径与设备」（T985）
+  // 旧地址 /settings/repos（仓库模式下的 /settings/workspace）、/settings/nodes、/settings/devices 跳到「记忆」的「路径与设备」（T985），参数全带上
   const moved: string | null = movedTo(tab, !!snap && RP.reposMode(snap.data));
-  if (moved) return <Navigate to={moved} replace />;
-  if (tab === MEMORY_TAB.key && mem.mode === 'v43') return <Navigate to="/memory" replace />;
+  if (moved) return <Navigate to={withSearch(moved, loc.search)} replace />;
+  // /settings/<别的>/<子路径>：只有「记忆」有下一级（paths 和旧页签），别的去掉子路径
+  if (sub && tab !== MEMORY_TAB.key) return <Navigate to={withSearch(`/settings/${tab}`, loc.search)} replace />;
   const waiting: boolean = (tab === MEMORY_TAB.key && mem.mode === 'loading') || (tab === UPGRADE_TAB.key && upgradable && up.isLoading) || (tab === QUOTA_TAB.key && quotable && (qt.isLoading || (qt.isError && !qt.data)));
   if (snap && first && !waiting && (!tab || !tabs.some((t) => t.key === tab))) return <Navigate to={`/settings/${first}`} replace />;
   return (
@@ -974,6 +899,7 @@ const SettingsPage: React.FC = () => {
                       className={({ isActive }) => ['st-nv', isActive && !searching ? 'on' : '', searching && !counts[t.key] ? 'dim' : ''].filter(Boolean).join(' ')}>
                       <span className="st-nv-t">{t.label}</span>
                       {searching && counts[t.key] ? <span className="st-tabn">{counts[t.key]}</span> : null}
+                      {t.key === MEMORY_TAB.key && pending && !searching ? <em className="a-badge wait" title={`待审核 ${pending} 条：要你定记不记`} data-testid="settings-memory-pending">{pending}</em> : null}
                       {t.key === UPGRADE_TAB.key && mark ? <i className="up-tabdot" aria-label="有新版本" /> : null}
                       {t.key === QUOTA_TAB.key && qMark ? <i className="q-tabdot" aria-label="有号要处理" /> : null}
                     </NavLink>
@@ -982,7 +908,12 @@ const SettingsPage: React.FC = () => {
               </aside>
               <div className="st-body">
                 {searching ? <SearchResults found={found} q={query} ops={ops} moreNote={moreNote} />
-                  : tab === MEMORY_TAB.key ? <MainMemory /> : tab === UPGRADE_TAB.key ? <UpgradePanel /> : tab === QUOTA_TAB.key ? <QuotaPanel /> : (
+                  : tab === MEMORY_TAB.key ? (
+                    <>
+                      <h2 className="st-ph">{MEMORY_TAB.label}</h2>
+                      {mem.mode === 'v37' ? <MainMemory /> : <MemoryPane sub={sub} />}
+                    </>
+                  ) : tab === UPGRADE_TAB.key ? <UpgradePanel /> : tab === QUOTA_TAB.key ? <QuotaPanel /> : (
                     <>
                       <h2 className="st-ph">{tabs.find((t) => t.key === tab)?.label ?? ''}</h2>
                       <Body data={snap.data} tab={tab ?? ''} ops={ops} />

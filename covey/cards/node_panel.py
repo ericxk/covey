@@ -60,7 +60,7 @@ def node_panel_card(token, view, data, *, top=()):
     if not data['rows']:
         elements.append(md('还没有设备。'))
     if data.get('devices'):  # devices.json, with devices on: shown here, changed on the web page only.
-        manage = f" · [去网页管理]({data['manage']})" if data.get('manage') else ' · 在网页工作台「记忆」页的「路径与设备」里管理'
+        manage = f" · [去网页管理]({data['manage']})" if data.get('manage') else ' · 在网页工作台设置里「记忆」的「路径与设备」里管理'
         elements.append(note(safe_text(data['devices'], 300) + manage))
     adding = view.get('adding') if isinstance(view.get('adding'), dict) else None
     elements.append(md('**添加设备**'))

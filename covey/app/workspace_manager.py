@@ -29,7 +29,7 @@ from covey.core.workspaces import config_path, directory_status
 
 MANAGING = statuses.MANAGING  # A launch card that became the manager: cards sent before still name it.
 LOCK = 'workspace-manager'
-RETIRED_TEXT = '这个选项已下线：新话题一律从主目录开始，仓库在网页「记忆」页的「路径与设备」里管。'
+RETIRED_TEXT = '这个选项已下线：新话题一律从主目录开始，仓库在网页设置里「记忆」的「路径与设备」里管。'
 OWNER_ONLY = '⚠️ 只有机器人主人能改设置。'
 HOME_SIZE = 80  # Characters of the home's path the tab shows (its tail).
 
@@ -151,7 +151,7 @@ class WorkspaceManager(CardActionQueue):
         link = web_sync.page_url()
         return repos_card(token, record['view'], home=tail(str(ctx.default_workdir or ''), HOME_SIZE),
                           items=[{'name': repo.name, 'status': repo.status, 'note': repo.note} for repo in repos],
-                          link=link.rstrip('/') + '/memory/paths' if link else '', top=hub_top(REPOS, token, record['view']))
+                          link=link.rstrip('/') + '/settings/memory/paths' if link else '', top=hub_top(REPOS, token, record['view']))
 
     def tab_shown(self, ctx, token):
         self.topics.runtime.log(f'repos tab shown on the settings card token={token[:8]}')

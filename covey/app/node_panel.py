@@ -71,7 +71,7 @@ def device_summary():
              for _, device in sorted(found)]
     from covey.core import web_sync
     url = web_sync.page_url()
-    return {'devices': '设备名单：' + ('、'.join(words) if words else '还没有'), **({'manage': url.rstrip('/') + '/memory/paths?at=devices'} if url else {})}
+    return {'devices': '设备名单：' + ('、'.join(words) if words else '还没有'), **({'manage': url.rstrip('/') + '/settings/memory/paths?at=devices'} if url else {})}
 
 
 class NodePanel:

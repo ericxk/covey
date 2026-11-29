@@ -387,7 +387,7 @@ HINT_TAKE, HINT_SKIP = "记下", "不用"
 
 
 def path_url(url, name="") -> str:
-    """The web page's 「路径与设备」 of 记忆 (``url`` the page's /memory, cards/memory_panel.py center_url), at the entry
+    """The web page's 「路径与设备」 of 记忆 (``url`` the page's /settings/memory, cards/memory_panel.py center_url), at the entry
     ``name`` (``?path=``); '' without the page."""
     from urllib.parse import quote
 

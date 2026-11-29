@@ -170,7 +170,7 @@ def _device_target(where):
     try:
         devices.current().device(alias)
     except Exception:  # noqa: BLE001 - UnknownDevice, or devices.json that cannot be read
-        raise PathError(f"设备 {alias} 不在设备名单里：先在网页「记忆」页的「路径与设备」里加这台设备（要你确认），再记这条路径") from None
+        raise PathError(f"设备 {alias} 不在设备名单里：先在网页设置里「记忆」的「路径与设备」里加这台设备（要你确认），再记这条路径") from None
     return alias, remote
 
 

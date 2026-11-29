@@ -2,7 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate, useMatch } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Brain, CalendarClock, ChevronDown, ChevronRight, FolderOpen, Gauge, LayoutDashboard, ListTree, Menu, MessagesSquare, PanelLeft, Plus, Search, Settings, Share2 } from 'lucide-react';
+import { ArrowLeft, CalendarClock, ChevronDown, ChevronRight, FolderOpen, Gauge, LayoutDashboard, ListTree, Menu, MessagesSquare, PanelLeft, Plus, Search, Settings, Share2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
@@ -38,7 +38,7 @@ import './v2.css';
 import './tags.css';
 import { warmupDelay } from './warmup';
 import { todoPending } from './memoryCenter';
-import { hasPaths, PATHS_TO } from './pathsDevices';
+import { MEMORY_TO } from './pathsDevices';
 import './sidebar.css';
 import './unify.css';
 import './v3.css';
@@ -274,6 +274,15 @@ export const SyncDot: React.FC<{ at: string | null | undefined }> = ({ at }) => 
   return <i className="sync" title={at ? `最后同步 ${at}` : '还没同步'} style={fresh ? undefined : { background: 'var(--stop)', animation: 'none' }} />;
 };
 
+/** 记忆待审核的数（T985：记忆收进设置目录后挂在「设置」入口上）：和以前侧栏「记忆」的角标同一个数，v45 的 memory:index 才有，不算迁移带来的 */
+function useMemoryPending(): number {
+  const mem = useMemoryMode();
+  return mem.mode === 'v43' ? todoPending(mem.index?.counts) : 0;
+}
+
+/** 点「设置」去哪：有记忆待审核先去「记忆」（等你定的），再是有新版本去「更新」（upMark 非空），都没有就是设置首页 */
+const settingsTo = (pending: number, upMark: string): string => (pending ? MEMORY_TO : upMark ? '/settings/upgrade' : '/settings');
+
 /** v39：「设置」旁的“有新版本”“更新中”：Covey 认 upgrade 操作才去取版本条目；没有就是空串，什么都不画 */
 function useUpgradeMark(): string {
   const ops: readonly string[] | undefined = useSettings().data?.data?.ops;
@@ -298,13 +307,8 @@ function useSchedulesNav(): boolean {
 }
 
 const Sidebar: React.FC<{ mini: boolean; drawer?: boolean }> = ({ mini, drawer }) => {
-  // 记忆：v43 只轮询小键 memory:index（角标是待审核数），去记忆页；旧 Covey 只推 v37 的 memory，照旧去设置页「记忆」。
-  // T985：常用路径和设备也在记忆页（「路径与设备」一段），记忆关着、Covey 推了它们时这一项照样在，直接去那一段
-  const mem = useMemoryMode();
-  const paths: boolean = hasPaths(useSettings().data?.data);
-  const memoryOn: boolean = mem.mode === 'v43' || mem.mode === 'v37' || paths;
-  const memoryTo: string = mem.mode === 'v43' ? '/memory' : mem.mode === 'v37' ? '/settings/memory' : PATHS_TO;
-  const pending: number = mem.mode === 'v43' ? todoPending(mem.index?.counts) : 0;
+  // 记忆（T985）：不在主导航里，整体收进设置左侧目录（配置下面）；待审核数（和以前侧栏角标同一个数，不算迁移带来的）挂在左下角「设置」上
+  const pending: number = useMemoryPending();
   // 鼠标在侧栏里时先画它进来那刻的快照，移出或停着不动几秒再换新的：每秒的同步不让正要点的那行从鼠标底下挪走（sideHold.ts）
   const hold = useHeld(useSnapshot().data);
   const data = hold.view;
@@ -443,22 +447,6 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean }> = ({ mini, drawer }
               {mini ? null : <span className="t">周期任务</span>}
             </Link>
           ) : null}
-          {memoryOn ? (
-            <Link
-              to={memoryTo}
-              className={`row a-nav ${loc.pathname === memoryTo || loc.pathname === '/memory' || loc.pathname.startsWith('/memory/') ? 'on' : ''}`}
-              title={mem.mode === 'v43' ? `记忆：规矩、资料${paths ? '，常用路径和设备' : ''}${pending ? ` · 待审核 ${pending} 条` : ''}` : mem.mode === 'v37' ? '记忆：全局和各工作区的原则、知识条目' : '记忆：常用路径和设备'}
-              data-testid="nav-memory"
-            >
-              <Brain className="ic" />
-              {mini ? null : (
-                <>
-                  <span className="t">记忆</span>
-                  {pending ? <span className="r"><em className="a-badge wait" title="待审核：要你定记不记">{pending}</em></span> : null}
-                </>
-              )}
-            </Link>
-          ) : null}
           {mini ? (
             topics.filter(hot).sort(byNumberDesc).slice(0, 12).map((t: SnapshotTopic) => <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} mini />)
           ) : (
@@ -525,9 +513,12 @@ const Sidebar: React.FC<{ mini: boolean; drawer?: boolean }> = ({ mini, drawer }
         </div>
       </div>
       <div className="sidefoot">
-        <Link to={mini && upMark ? '/settings/upgrade' : '/settings'} className={`sidelink${loc.pathname.startsWith('/settings') ? ' on' : ''}`} title={mini && upMark ? `设置 · ${upMark}` : '设置'} aria-label="设置">
+        <Link to={settingsTo(pending, mini ? upMark : '')} className={`sidelink${loc.pathname.startsWith('/settings') ? ' on' : ''}`}
+          title={['设置', pending ? `记忆待审核 ${pending} 条` : '', mini && upMark ? upMark : ''].filter(Boolean).join(' · ')} aria-label="设置" data-testid="nav-settings">
           <Settings />
           {mini ? null : <span>设置</span>}
+          {pending && !mini ? <em className="a-badge wait" title={`记忆待审核 ${pending} 条：要你定记不记`} data-testid="settings-pending">{pending}</em> : null}
+          {pending && mini ? <i className="mem-dot" aria-label={`记忆待审核 ${pending} 条`} data-testid="settings-pending" /> : null}
           {mini && upMark ? <i className="up-dot" aria-label={upMark} /> : null}
         </Link>
         {!mini && upMark ? (
@@ -590,6 +581,7 @@ const TabBar: React.FC = () => {
   const act: number = data ? askSum(askCounts(asks(data, now, tidy))) : 0;
   const on = (focus: 'topics'): boolean => ui.menu && ui.focus === focus;
   const upMark: string = useUpgradeMark();
+  const pending: number = useMemoryPending();
   return (
     <nav className="nb-tabs" aria-label="主导航" style={gap ? { paddingRight: gap } : undefined}>
       <Link to="/" className={loc.pathname === '/' && !ui.menu ? 'on' : ''}>
@@ -609,10 +601,11 @@ const TabBar: React.FC = () => {
         <ListTree />
         <span>话题</span>
       </button>
-      <Link to={upMark ? '/settings/upgrade' : '/settings'} className={loc.pathname.startsWith('/settings') && !ui.menu ? 'on' : ''}>
+      <Link to={settingsTo(pending, upMark)} className={loc.pathname.startsWith('/settings') && !ui.menu ? 'on' : ''}>
         <Settings />
         <span>设置</span>
-        {upMark ? <i className="up-dot" aria-label={upMark} /> : null}
+        {pending ? <em className="wait" title={`记忆待审核 ${pending} 条`} data-testid="tab-settings-pending">{pending}</em> : null}
+        {upMark ? <i className={`up-dot${pending ? ' l' : ''}`} aria-label={upMark} /> : null}
       </Link>
     </nav>
   );

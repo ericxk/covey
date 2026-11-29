@@ -10,7 +10,7 @@ and what his clicks on them do.
   (no question card: it waits for nobody). Never for the butler's own topic (its card is its task card).
 - The lines go with the turn's memory lines (app/memory_collect.py ``show``, cards/answer_card.py memory_element, one
   element at the bottom): "已记下常用路径：foo（推荐服务）" with 不对 (``revert``) and, with the web page on, 去记忆页
-  (``/memory/paths?path=foo``).
+  (``/settings/memory/paths?path=foo``).
 - The clicks keep the memory lines' kinds (no kind is new): 不对 (``bridge_memory_wrong``, app/memory_collect.py undo) on a
   receipt takes the change back while nobody changed the entry since, on a hint it is 不用 (the path on the ledger's ignored
   list, never hinted or proposed again); 采纳's kind (``bridge_memory_pin``, app/memory_collect.py accept_click) on a hint is

@@ -42,21 +42,23 @@ RULE_PAGE = 8  # Rules a page shows.
 TITLE_CHARS = 30  # Characters of an item's or a rule's title.
 TEXT = 60  # Characters of an item's line of text.
 URL_LABEL = "打开网页"
-URL_NOTE = "看全部、改、删、换管哪儿，在网页的「记忆」"
-OFFLINE = "这个选项已下线：记忆按范围管，改动到网页的「记忆」"
+URL_NOTE = "看全部、改、删、换管哪儿，在网页设置里的「记忆」"
+MEMORY_PATH = "/settings/memory"  # The web page's 记忆, under its 设置 (web/client/src/cv/pathsDevices.ts MEMORY_TO).
+OFFLINE = "这个选项已下线：记忆按范围管，改动到网页设置里的「记忆」"
 EMPTY = "还没有记忆：你在话题里说“以后…”“别再…”这类长期要求，那一轮结束后会记下。"
 
 
 def center_url(code="", scope="") -> str:
-    """The web page's 记忆 (app/web_memory.py center_url, the same rule: a card may not import app/): ``page_url`` + /memory,
-    with ``?code=<short code>`` opening that entry or ``?scope=<global|topics|p:id>`` that group; '' without the web page."""
+    """The web page's 记忆 (app/web_memory.py center_url, the same rule: a card may not import app/): ``page_url`` +
+    /settings/memory (记忆 is a part of the page's 设置 since T985; the old /memory still sends there), with ``?code=<short code>``
+    opening that entry or ``?scope=<global|topics|p:id>`` that group; '' without the web page."""
     from urllib.parse import quote
 
     url = web_sync.page_url()
     if not url or "?" in url or "#" in url:
         return url
     query = f"?code={quote(code)}" if code else f"?scope={quote(scope)}" if scope else ""
-    return url.rstrip("/") + "/memory" + query
+    return url.rstrip("/") + MEMORY_PATH + query
 
 
 def url_button(label, url):

@@ -243,7 +243,7 @@ test('搜索：规矩、资料写它属于哪一组；决定写成“上次你�
   assert.equal(C.decisionHit(pool, 'R1'), null);
 });
 
-test('链接：?code= 展开它所在的组和小节，决定当作搜索结果；?scope= 认三种范围；旧路径 /memory/<页签> 照样是这一页', () => {
+test('链接：?code= 展开它所在的组和小节，决定当作搜索结果；?scope= 认三种范围；/settings/memory/<页签>（以前的 /memory/<页签>）照样是这一页', () => {
   const entries = [E('R1'), P1('P1', 'aaaaaa'), P1('P2', 'aaaaaa', { said: 'summary', by: 'lead' }), P1('PS', 'aaaaaa', { status: 'archived' }), P1('D1', 'aaaaaa', { kind: 'decision' })];
   const pool = synth(entries);
   const groups = C.buildGroups(pool, ['aaaaaa']);
@@ -263,7 +263,9 @@ test('链接：?code= 展开它所在的组和小节，决定当作搜索结果�
   assert.equal(C.parseLink('review', q('')).review, true, '/memory/review 滚到待审核块');
   assert.equal(C.parseLink('log', q('')).log, true);
   assert.equal(C.parseLink(undefined, q('view=log')).log, true, '?view=log 记住在看记录');
-  assert.equal(C.codeHref('RK7M2Q'), '/memory?code=RK7M2Q');
+  // T985：记忆收进设置左侧目录，链接都指 /settings/memory（以前的 /memory 带着参数跳过来）
+  assert.equal(C.codeHref('RK7M2Q'), '/settings/memory?code=RK7M2Q');
+  assert.equal(C.scopeHref('p:abc'), '/settings/memory?scope=p%3Aabc');
 });
 
 test('待审核：迁移项按专项折成一行汇总，其余逐条；每条一行灰字写是哪一种、采纳后会怎样；标题是正文开头就不重复', () => {
@@ -393,7 +395,7 @@ test('右栏精简：一行“这个专项的规矩 N 条”，下面至多 n �
   const list = readFileSync(join(SRC, 'cv', 'MemoryList.tsx'), 'utf8');
   assert.doesNotMatch(list, /在办的决定|carried_next|资料 /u);
   assert.match(list, /只带标题/u);
-  assert.match(list, /\/memory\?scope=/u);
+  assert.match(list, /scopeHref\(scope\)/u);
 });
 
 test('一页式：页面没有页签、范围下拉、体检、配额条、预览、导入的残留；有待审核块、记录链接、搜索、记一条', () => {

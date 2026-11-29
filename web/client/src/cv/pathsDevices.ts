@@ -1,17 +1,20 @@
-// 「记忆」页的「路径与设备」一段（T985：设置页的「常用路径」「设备」两页并进来）的纯函数：两段怎么认、旧设置地址跳到哪、
+// 「记忆」的「路径与设备」一段（T985：设置页的「常用路径」「设备」两页并进来）的纯函数：两段怎么认、旧地址跳到哪（带着原来的参数）、
 // 主目录一行、常用设备收不收成一行、常用路径每行的标签，以及记忆页搜索和 ⌘K 搜索里的常用路径命中。
+// 「记忆」整体在设置页左侧目录里（配置下面），地址收在 /settings/memory 下；以前的 /memory、/memory/<页签> 和设置页的旧页签都跳过来。
 // 不碰 DOM、只引类型：测试直接导入（scripts/paths-devices.test.mjs）。数据还是设置条目里的 repos、nodes，一个字段都没加。
 import type { SettingsData, SettingsDeviceRow, SettingsNodesPage, SettingsRepoItem, SettingsReposPage, SettingsTab } from '@shared/api.interface';
 
-/** 记忆页的两段：规矩与资料（默认，/memory）、路径与设备（/memory/paths） */
+/** 「记忆」的地址：设置页的一类（/settings/memory），路径与设备是它下面一段（/settings/memory/paths） */
+export const MEMORY_TO = '/settings/memory';
+export const PATHS_TO = '/settings/memory/paths';
+/** 记忆的两段：规矩与资料（默认）、路径与设备 */
 export type Seg = 'memory' | 'paths';
 export const SEGS: { key: Seg; label: string; to: string }[] = [
-  { key: 'memory', label: '规矩与资料', to: '/memory' },
-  { key: 'paths', label: '路径与设备', to: '/memory/paths' },
+  { key: 'memory', label: '规矩与资料', to: MEMORY_TO },
+  { key: 'paths', label: '路径与设备', to: PATHS_TO },
 ];
-export const PATHS_TO = '/memory/paths';
 export const DEVICES_AT = 'devices';
-/** /memory/<页签> 里认作「路径与设备」的：paths，和直接写旧页签名的 repos、devices、nodes */
+/** 记忆下面一级地址里认作「路径与设备」的：paths，和直接写旧页签名的 repos、devices、nodes */
 const PATH_TABS: Set<string> = new Set(['paths', 'repos', 'devices', 'nodes']);
 export const segOf = (tab: string | undefined): Seg => (tab && PATH_TABS.has(tab) ? 'paths' : 'memory');
 
@@ -25,6 +28,24 @@ export function movedTo(tab: string | undefined, reposMode: boolean): string | n
   if (tab === 'repos' || (tab === 'workspace' && reposMode)) return PATHS_TO;
   if (tab === 'nodes' || tab === 'devices') return `${PATHS_TO}?at=${DEVICES_AT}`;
   return null;
+}
+
+/** 以前的记忆页 /memory、/memory/<页签> 该跳到哪：路径与设备的几个（paths、repos、devices、nodes）去 /settings/memory/paths（设备的两个
+ *  再滚到常用设备），别的页签（review、log 这些）原样接在 /settings/memory 后面，没有页签就是 /settings/memory */
+export function memoryMoved(tab: string | undefined): string {
+  if (tab === 'devices' || tab === 'nodes') return `${PATHS_TO}?at=${DEVICES_AT}`;
+  if (segOf(tab) === 'paths') return PATHS_TO;
+  return tab ? `${MEMORY_TO}/${encodeURIComponent(tab)}` : MEMORY_TO;
+}
+
+/** 跳转不丢参数：目标自带的参数（如 at=devices）在前，原地址的参数全都带上（同名的以原地址为准）。search 是 location.search */
+export function withSearch(target: string, search: string): { pathname: string; search: string } {
+  const i: number = target.indexOf('?');
+  const pathname: string = i < 0 ? target : target.slice(0, i);
+  const q = new URLSearchParams(i < 0 ? '' : target.slice(i + 1));
+  new URLSearchParams(search).forEach((v: string, k: string) => q.set(k, v));
+  const out: string = q.toString();
+  return { pathname, search: out ? `?${out}` : '' };
 }
 
 /** 有没有「路径与设备」可看：Covey 推了常用路径或设备（含出错的条目：错误画在段里） */

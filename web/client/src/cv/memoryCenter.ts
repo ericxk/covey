@@ -256,7 +256,7 @@ export function updatedOf(projects: { key: string; updated_at?: number }[] | nul
   return out;
 }
 
-/* ---------- 链接进来：/memory?code=…&scope=…、/memory/review、?view=log ---------- */
+/* ---------- 链接进来：/settings/memory?code=…&scope=…、/settings/memory/review、?view=log（以前的 /memory… 跳过来） ---------- */
 export interface MemoryLink {
   code: string;
   scope: string;
@@ -264,7 +264,7 @@ export interface MemoryLink {
   log: boolean;
 }
 export const SCOPE_RE = /^(global|topics|p:[0-9a-z]{1,32})$/u;
-/** tab 是旧路径 /memory/<页签> 的那一段（review 滚到待审核块，log 打开记录，别的照样画这一页）；query 是地址栏的参数 */
+/** tab 是 /settings/memory/<页签>（以前的 /memory/<页签>）的那一段（review 滚到待审核块，log 打开记录，别的照样画这一页）；query 是地址栏的参数 */
 export function parseLink(tab: string | undefined, query: { get: (k: string) => string | null }): MemoryLink {
   const scope: string = query.get('scope') ?? '';
   return {
@@ -527,8 +527,9 @@ export function searchTitles(titles: MemoryIndex['titles'] | null | undefined, q
   }
   return scored.sort((a, b) => a[0] - b[0]).slice(0, n).map((x) => x[1]);
 }
-/** 记忆中心里某一条的链接 */
-export const codeHref = (code: string): string => `/memory?code=${encodeURIComponent(code)}`;
+/** 记忆里一条（?code=）、一组（?scope=）的地址：「记忆」在设置页左侧目录里（/settings/memory，T985） */
+export const codeHref = (code: string): string => `/settings/memory?code=${encodeURIComponent(code)}`;
+export const scopeHref = (scope: string): string => `/settings/memory?scope=${encodeURIComponent(scope)}`;
 
 /** 短码 → 标题：先查已经拉到的条目，再查 ⌘K 的标题表 */
 export function titleIndex(entries: Pick<MemoryEntry, 'code' | 'title'>[], titles: MemoryIndex['titles'] | null | undefined): Map<string, string> {

@@ -31,3 +31,8 @@
 /* 设置页签「更新」字后面的小圆点 */
 .cv .up-tabdot{display:inline-block;width:6px;height:6px;margin-left:4px;vertical-align:super;border-radius:50%;background:var(--accent-t)}
 .cv .sidelink .up-dot{top:14px;left:calc(50% + 4px)}
+/* 记忆待审核（T985：「记忆」收进设置目录后挂在「设置」上）：橙色，等你定的；展开的侧栏是字后面的小数字，收窄的侧栏是图标左上角的小圆点
+   （更新的圆点在右上，两样同时有也不叠），手机底栏是右上角的数字，同时有新版本时更新的圆点挪到左上 */
+.cv .sidelink .a-badge{margin-left:2px}
+.cv .mem-dot{position:absolute;top:14px;left:calc(50% - 11px);width:7px;height:7px;border-radius:50%;background:var(--wait)}
+.cv .nb-tabs .up-dot.l{left:auto;right:calc(50% + 6px)}

@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import type { SettingsDeviceRow, SettingsNodesPage, SettingsRepoItem, SettingsReposPage } from '@shared/api.interface';
 import { useSettings } from '@client/src/hooks/use-workbench';
-import { Confirm, Note, Receipt, useOps, type Ops, type Phase } from './Settings';
+import { Confirm, Note, Receipt, useOps, type Ops, type Phase } from './settingsOps';
 import { ago } from './topicText';
 import { useTick } from './ui';
 import * as RP from './reposPage';
@@ -13,7 +13,7 @@ import './settings.css';
 import './repos.css';
 import './pathsdevices.css';
 
-/* 「记忆」页的「路径与设备」一段（/memory/paths，T985）：设置页原来的「常用路径」「设备」两页并成一页，从上到下是主目录一行、
+/* 「记忆」的「路径与设备」一段（/settings/memory/paths，T985；记忆整体在设置左侧目录里）：设置页原来的「常用路径」「设备」两页并成一页，从上到下是主目录一行、
    常用设备（没开多设备或没有远端机器时收成一行「＋ 添加远端设备」）、常用路径。数据还是设置条目里的 repos、nodes，操作还是
    设置的 repos_*、device_*、node_* 几种，读写 repos.json、devices.json 的护栏都在 Covey 那头，这里一个没少。
    纯函数在 pathsDevices.ts、reposPage.ts、devicesPage.ts，样式 pathsdevices.css（pd-）、repos.css（rp-、dv-）。 */

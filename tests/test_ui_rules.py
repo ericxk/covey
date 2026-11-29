@@ -535,22 +535,32 @@ class IconsTest(unittest.TestCase):
 
 
 class MemoryPathsTest(unittest.TestCase):
-    """U18: the web page's 记忆 has two parts, 规矩与资料 and 路径与设备 (the home, the devices, the paths; the devices one line
-    when there is no other machine), its search and ⌘K find the paths too, and 设置 has no 常用路径 or 设备 tab any more, its old
-    addresses sent to 路径与设备 (read off the page's source, as the page's own tests do)."""
+    """U18: 记忆 is not in the sidebar's main navigation but a category of 设置, under 配置 (/settings/memory), drawn on the right
+    with no page head of its own; it has two parts, 规矩与资料 and 路径与设备 (the home, the devices, the paths; the devices one
+    line when there is no other machine), its search and ⌘K find the paths too, its 待审核 count shows on its category and on 设置
+    in the sidebar and the phone's tab bar, 设置 has no 常用路径 or 设备 tab any more, and every old address (/memory…,
+    /settings/repos…) is sent on with its parameters (read off the page's source, as the page's own tests do)."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
     def read(self, name):
         return (self.WEB_CV / name).read_text(encoding="utf-8")
 
-    def test_two_parts_with_the_paths_and_devices(self):
+    def test_in_settings_under_config_with_two_parts(self):
         logic = self.read("pathsDevices.ts")
-        self.assertIn("{ key: 'memory', label: '规矩与资料', to: '/memory' }", logic)
-        self.assertIn("{ key: 'paths', label: '路径与设备', to: '/memory/paths' }", logic)
+        self.assertIn("export const MEMORY_TO = '/settings/memory';", logic)
+        self.assertIn("export const PATHS_TO = '/settings/memory/paths';", logic)
+        self.assertIn("{ key: 'memory', label: '规矩与资料', to: MEMORY_TO }", logic)
+        self.assertIn("{ key: 'paths', label: '路径与设备', to: PATHS_TO }", logic)
+        tsx = self.read("Settings.tsx")
+        self.assertIn("[...covTabs.slice(0, 1), MEMORY_TAB, ...covTabs.slice(1)]", tsx)  # Right under 配置.
+        self.assertIn("mem.mode === 'v43' || mem.mode === 'v37' || hasPaths(snap?.data)", tsx)
+        self.assertIn("<MemoryPane sub={sub} />", tsx)
+        self.assertIn('data-testid="settings-memory-pending"', tsx)
         page = self.read("MemoryCenter.tsx")
         self.assertIn('<SegBar seg="paths"', page)
         self.assertIn("<PathsDevices />", page)
+        self.assertNotIn("<Head", page)  # Embedded in 设置: no page head of its own.
         self.assertNotIn("mc-tabs", page)
         part = self.read("PathsDevices.tsx")
         for words in ('data-testid="paths-home"', "常用设备", "常用路径", "添加远端设备", "添加常用路径"):
@@ -558,17 +568,31 @@ class MemoryPathsTest(unittest.TestCase):
                 self.assertIn(words, part)
         self.assertRegex(part, r"if \(!err && PD\.devicesFolded\(p\)\)")
 
+    def test_not_in_the_main_navigation_and_its_count_on_settings(self):
+        shell = self.read("Shell.tsx")
+        self.assertNotIn("nav-memory", shell)
+        self.assertNotIn("Brain", shell)
+        self.assertIn('data-testid="settings-pending"', shell)
+        self.assertIn('data-testid="tab-settings-pending"', shell)
+        self.assertIn("pending ? MEMORY_TO", shell)
+
     def test_search_finds_the_paths(self):
         self.assertIn("PD.searchPaths(repos, q)", self.read("MemoryCenter.tsx"))
         self.assertIn("searchPaths(reposOf(useSettings().data?.data), term, 8)", self.read("Search.tsx"))
 
-    def test_settings_lost_the_two_tabs_and_sends_their_addresses_on(self):
+    def test_old_addresses_go_on_with_their_parameters(self):
         tsx = self.read("Settings.tsx")
-        for gone in ("ReposTab", "NodesTab", "DevicesTab", "case 'repos'", "case 'nodes'"):
+        for gone in ("ReposTab", "NodesTab", "DevicesTab", "case 'repos'", "case 'nodes'", 'to="/memory"'):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, tsx)
         self.assertIn("settingsTabsLeft(RP.tabsWithRepos(", tsx)
-        self.assertIn("if (moved) return <Navigate to={moved} replace />;", tsx)
+        self.assertIn("if (moved) return <Navigate to={withSearch(moved, loc.search)} replace />;", tsx)
+        self.assertIn("<Navigate to={PD.withSearch(PD.memoryMoved(tab), loc.search)} replace />", self.read("MemoryCenter.tsx"))
+        app = (REPO / "web" / "client" / "src" / "app.tsx").read_text(encoding="utf-8")
+        for route in ('<Route path="settings/:tab/:sub" element={<SettingsPage />} />', '<Route path="memory" element={<MemoryMoved />} />',
+                      '<Route path="memory/:tab" element={<MemoryMoved />} />'):
+            with self.subTest(route=route):
+                self.assertIn(route, app)
         logic = self.read("pathsDevices.ts")
         self.assertIn("export const MOVED_TABS: Set<string> = new Set(['repos', 'nodes']);", logic)
         self.assertIn("if (tab === 'nodes' || tab === 'devices') return `${PATHS_TO}?at=${DEVICES_AT}`;", logic)

@@ -130,11 +130,11 @@ def _resolve(state_dir, code: str, table: dict, *, inner: bool = True) -> Shown 
 
 
 def memory_url() -> str:
-    """The web page's 记忆 (``page_url`` + /memory, as cards/memory_panel.py center_url makes it), '' without the page."""
+    """The web page's 记忆 (``page_url`` + /settings/memory, as cards/memory_panel.py center_url makes it), '' without the page."""
     url = web_sync.page_url()
     if not url or "?" in url or "#" in url:
         return ""
-    return url.rstrip("/") + "/memory"
+    return url.rstrip("/") + "/settings/memory"
 
 
 def owner_chat(state_dir) -> str:
