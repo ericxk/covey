@@ -181,7 +181,7 @@ Bridge 进程 ── app/butler_tools.py：pending → claim → 核对 job_key 
 | `topics_search` | clues*、limit | 按线索找是哪个话题哪一轮做的 |
 | `topic_read` | topic*、job、turns | 读话题最近几轮：问题、结论、检查点、没答的问题 |
 | `repos_list` | 无 | 列主目录、常用路径（名字、状态：可写、只读、冻结，原地改的标出，用途、路径）和调用的这个话题在改、在读的仓库（`app/repos_turn.py` 的 `repos_list`，结构化结果另放在 `data` 里）；常用路径里还没有仓库时列登记的工作区 |
-| `repos_edit` | `action`（`add` 记下、`set` 改用途或状态、`remove` 去掉）、`path`（`add` 的绝对路径，设备上的写 `别名:/绝对路径`）或 `name`、可选 `note`、`status`（`set` 的 `active`、`readonly`、`frozen`） | 主人明说要记住、改、去掉一个常用路径时当场改，回执是那一句“已记下常用路径：foo（推荐服务）”，没给用途时按它的 README、`AGENTS.md` 开头补一句（`app/path_notes.py` 的 `repos_edit`，经 `core/path_memory.py`）；设备要已在设备名单里，设备本身的可写、只读不改；管家这一轮的任务记录里也记一行（`repo_notes`），答案卡另发时带「不对」 |
+| `repos_edit` | `action`（`add` 记下、`set` 改用途或状态、`remove` 去掉）、`path`（`add` 的绝对路径，设备上的写 `别名:/绝对路径`）或 `name`、可选 `note`、`status`（`set` 的 `active`、`readonly`、`frozen`） | 主人明说要记住、改、去掉一个常用路径时当场改，回执是那一句“已记下常用路径：foo（推荐服务）”，没给用途时按它的 README、`AGENTS.md` 开头补一句（`app/butler_tools.py` 的 `repos_edit`，经 `app/path_notes.py` 的 `apply_edit` 和 `core/path_memory.py` 执行）；设备要已在设备名单里，设备本身的可写、只读不改；管家这一轮的任务记录里也记一行（`repo_notes`），答案卡另发时带「不对」 |
 | `topic_start` | title*、prompt*、user_requested*、why*、repos、workspace、local、memory、attachments、message、criteria、harness、model、effort、basis | 为新的事开话题，从主目录直接开工；`local: false` 是用不上本机仓库和文件的外部话题（见[外部话题](#外部话题)）；`memory` 是带给它的记忆短码（见[派活时挑带](#派活时挑带)）；`repos` 是要用的仓库（`[{name, mode: read|write}]`，最多 10 项，冻结或只读的仓库不能写）；旧参数 `workspace` 当作一项只读仓库；`message` 见[一轮几条消息](#一轮几条消息)；填了 harness、model、effort 要写 basis（见下面[点名配置的依据](#点名配置的依据)） |
 | `topic_send` | topic*、text*、note、title、criteria、attachments、message、memory | 把主人的话追加给已有话题；`memory` 同 `topic_start`，追加进它带的那几条 |
 | `topic_fork` | topic*、title*、prompt*、attachments、message、memory | 从已有话题分叉 |

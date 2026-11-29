@@ -548,9 +548,14 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 「规矩与资料」是记忆画布（`web/client/src/cv/MemoryCanvas.tsx`，编辑器零件 `canvasNodes.ts`，纯函数 `memoryCanvas.ts`，单测 `npm run test:canvas-edit`）。不加 outbox kind、环境变量和名词：还是 `memory_edit`（`v: 43`），多一个动作 `batch`，`memory:index` 多一个可选字段。代码在 `app/web_memory.py` 的 `batch`、`batch_plan`，`core/memstore.py` 的 `move`（能顺带改类别和正文）、`undo`；服务端形状校验在 `workbench.memory-edit.ts` 的 `checkBatchOps`。
 
 - **`memory:index.limits.batch`**：一次 `batch` 最多几处（100）。网页看到它才发 `batch`；旧 Covey 没有，网页就把同样的改动一处一处发（`add`、`edit`、`void`、`move`，确认这一种旧 Covey 不认、略过），不报错。
-- **`batch` 的 payload**：`{v: 43, action: 'batch', keys: [], ops: [...]}`，`ops` 有序、1–100 处，每处 `action` 是 `add`（`kind` 只能 rule 或 note、`scope` 和 `project_key`/`topic_key`、`text`；不带 `title`，Covey 按正文起）、`edit`（`key`、`base`、`text` 和/或 `kind`；只带 `text` 时标题跟着重起，来源、`said`、`by` 不变）、`void`（`key`、`base`，软作废，能放回）、`move`（`key`、`base`、去处，可同时带 `kind`、`text`：一步完成换范围、必带 ↔ 按需和改字，短码、来源、谁定的都留着）、`confirm`（`key`、`base`：主人明确把别人记的确认成你定的；`edit`、`move` 带 `confirm: true` 是顺带确认）。决定不进 `batch`。
+- **`batch` 的 payload**：`{v: 43, action: 'batch', keys: [], ops: [...]}`，`ops` 有序、1–100 处。每处只认 `action`、`key`、`base`、`kind`、`text`、`title`、`why`、`scope`、`project_key`、`topic_key`、`confirm` 这几个字段（多一个整批拒）；上限是 `text` 200 字、`title` 40 字、`why` 200 字，`kind` 只能 `rule` 或 `note`。决定不进 `batch`。每处的 `action`：
+  - `add`：`kind`、`scope` 和 `project_key`/`topic_key`、`text`，可带 `title`、`why`；不带 `title` 时 Covey 按正文起（网页不带）。
+  - `edit`：`key`、`base`，再带 `text`、`title`、`why`、`kind` 中的一个或几个，只改带了的。带了新 `text` 没带 `title` 时标题按新正文重起，同时带了 `title` 就用它；`text` 没变时单带 `title` 只改标题；`text` 不能是空的（要删用 `void`）。来源、`said`、`by` 不变；带的都和现在一样时这一处算没变化。
+  - `void`：`key`、`base`，软作废，能放回。
+  - `move`：`key`、`base`、去处（`scope` 和 `project_key`/`topic_key`），可同时带 `kind`、`text`：一步完成换范围、必带 ↔ 按需和改字（改了字标题按新正文重起；真挪走时不看 `title`、`why`，原因沿用原条目；去处就是原处时按 `edit` 办）。来源、谁定的都留着。短码看去处：去处没有正文相同的同类条目（在用或待审核的）时，挪成去处的一条新条目、保留原短码；去处已有这样一条时并进那一条（用它自己的短码），原条目归档、`superseded_by` 指向它。
+  - `confirm`：`key`、`base`，主人明确把别人记的确认成你定的；`edit`、`move` 带 `confirm: true` 是顺带确认。
 - **先全量校验、再落盘**：每处的条目在不在、`base` 是不是它现在的 `rev`（逐条乐观锁）、字数、类别、去处（专项还在）、同一条不出现两次，全过了才写；有一处不行整批不写，回 failed，话里写原因和那一条的「标题」（短码），网页按短码标出那一行。写到一半撞上别人的改动（校验之后才改的）时，把这一批已写的按撤销码退回，再回 failed。
-- **整批一个撤销码**：整批的每一处都用这次操作的 `w-<op_id>`，`undo` 带它就一次退回整批（新记的作废、改的回到原来的字和标题、删的放回、挪的回原处并拿回短码、确认的回成别人记的；因此关掉的待审核也回到待审核）。一步里同一条被改过几次时按最早的样子退回；中间被别处改过的整批不退（“这条后来又改过了”）。`memory:global.log` 把同一次网页操作改的几条并成一行（标题写“第一条 等 N 处”，动作相同就写那个动作，不同写改了），一个「撤销」。
+- **整批一个撤销码**：整批的每一处都用这次操作的 `w-<op_id>`，`undo` 带它就一次退回整批（新记的作废、改的回到原来的字和标题、删的放回、挪的回原处并拿回短码、并进去处已有那条的把那一条也退回原样、确认的回成别人记的；因此关掉的待审核也回到待审核）。一步里同一条被改过几次时按最早的样子退回；中间被别处改过的整批不退（“这条后来又改过了”）。`memory:global.log` 把同一次网页操作改的几条并成一行（标题写“第一条 等 N 处”，动作相同就写那个动作，不同写改了），一个「撤销」。
 - **回执**：`已保存：新记 1 条、改了 2 条、挪了 1 条、确认 1 条、删了 1 条`（只列有的）；什么都没变回“没有变化”、不给撤销码。回执之前照旧先推记忆各键，网页看到“已保存”时读到的已是新的。
 - **网页这头**：只发改了的（按条目 key 比画布和服务端基线；改回原样或 ⌘Z 撤回就不发，空行不发）；超过字数的、和别处撞了的、上一次存出去还没见到回音又改了的先不发、别的照发；一次要删 10 条以上不自动存，等点「保存」。新快照到了：没改过的跟着服务端走，改过的服务端没动就留着，服务端也动了就标冲突（「用我的」带新版本覆盖、「用那边的」放弃自己的；已经不在了的能「另存成新的一条」）；自己存出去的按 去处 + 类别 + 字（新记的）、短码（挪走的）认回来。离开页面、切到设置的别的分类前把没存的发出去。
 

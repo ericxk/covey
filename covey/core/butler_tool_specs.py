@@ -185,7 +185,8 @@ TOOLS = (
     {"name": "repos_list",
      "description": "列出常用路径：名字、状态（可写/只读/冻结）、用途、路径、最近用它的话题。开话题要写 repos 前用它。",
      "input_schema": {"type": "object", "properties": {}}},
-    # T994: the owner's word to the butler about a path of the map, done at once (app/path_notes.py repos_edit).
+    # T994: the owner's word to the butler about a path of the map, done at once (app/butler_tools.py repos_edit, through
+    # app/path_notes.py apply_edit and core/path_memory.py).
     {"name": "repos_edit",
      "description": "主人明说要记住、改用途、改状态或去掉一个常用路径时用（“记住我项目在 /a/b/foo，做推荐服务的”“把 foo 改成只读”），"
                     "当场改，回执写进回复。没写用途时按它的 README、AGENTS.md 开头补一句；设备上的路径要那台设备已在设备名单里，"
