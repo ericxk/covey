@@ -38,9 +38,10 @@ html:has(.cv),body:has(.cv){height:100%;overflow:hidden;overscroll-behavior:none
 .cv .drawer-side.out{animation:cv-drawer-out .16s ease-in both;pointer-events:none}
 .cv .scrim.out{animation:cv-fade-out .16s ease-in both;pointer-events:none}
 
-/* 7. 对话还没到：占位撑满对话区、字晚一点才出来。以前一行“载入对话…”贴在底下，对话一到整块从底下跳到顶上 */
-.cv .feed.wait>.col{flex:1 0 auto;margin-top:0;display:flex;flex-direction:column}
-.cv .feed.wait .feed-wait{flex:1;display:flex;align-items:center;justify-content:center;margin:0;padding:24px;animation:cv-fade-in .2s .4s both}
+/* 7. 对话还没到：“载入对话…”浮在对话区中间、不占位置，晚一点才出来（数据在缓存里时根本看不到）。
+   以前它是贴底的一行，对话一到整块从底下跳到顶上（手机大厅首屏位移 0.51） */
+.cv .feed.wait{position:relative}
+.cv .feed.wait .feed-wait{position:absolute;left:0;right:0;top:38%;margin:0;padding:0 24px;text-align:center;pointer-events:none;animation:cv-fade-in .2s .4s both}
 /* 手机话题页从顶上排（打开时本来就停在顶上看总览）用 covey.css 已有的 .feed.top：总览第一帧就在顶上，对话到了接在下面，不再先贴底再跳 */
 
 /* 8. 冷启动骨架：手机是顶栏 + 几块卡片 + 标签栏，和成品同样的位置（以前手机上也画电脑侧栏） */
