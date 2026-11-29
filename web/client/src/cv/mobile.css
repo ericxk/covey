@@ -26,6 +26,11 @@
 /* 4. 触屏上的小文字按钮（白名单的暂停、移除这类）：点区至少 40px 高 */
 @media (pointer:coarse){
   .cv.m .st-link{min-height:40px;padding:0 6px}
+  /* 用量页的分段按钮（今天 / 7 天…、token / 话题 / 任务）、回答下的「复制」、输入区的「交给管家 / 开新话题」：手指点得准 */
+  .cv.m .us-seg button{min-height:34px;padding:0 12px}
+  .cv.m .afoot-copy{position:relative}
+  .cv.m .afoot-copy::after{content:"";position:absolute;inset:-6px -4px}
+  .cv.m .lx-switch button{min-height:32px;padding:0 12px}
 }
 
 /* 5. 一级页（底部标签那几页）的顶栏：左边没有汉堡，标题从 16px 起；二级页照旧是返回键 */

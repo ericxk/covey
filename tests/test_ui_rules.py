@@ -605,7 +605,10 @@ class MemoryPathsTest(unittest.TestCase):
         self.assertIn('data-testid="settings-pending"', shell)
         self.assertIn('data-testid="tab-settings-pending"', shell)
         self.assertIn("return { memory, workspace, total: memory + workspace };", shell)
-        self.assertEqual(shell.count("settingsTo(pend.memory, pend.workspace, "), 2)
+        # 侧栏左下角的「设置」先去待处理的那一类；手机底栏的「设置」去设置首页（U27），待处理数标在列表那一行上
+        self.assertEqual(shell.count("settingsTo(pend.memory, pend.workspace, "), 1)
+        self.assertIn('<Link to="/settings" className=', shell)
+        self.assertIn("marks={{ pending, workspace: oldWorkspace ? 0 : wsPending, upgrade: mark, quota: qMark }}", self.read("Settings.tsx"))
         logic = self.read("pathsDevices.ts")
         self.assertIn("(memory ? MEMORY_TO : workspace ? WORKSPACE_TO : upMark ? '/settings/upgrade' : '/settings')", logic)
         self.assertIn("Math.max(0, num(c?.pending) - num(c?.migrate) - workspacePending(c))", logic)
@@ -967,12 +970,64 @@ class AppFrameTest(unittest.TestCase):
         self.assertIn('<main className="main" ref={pageRef}>', shell)
 
 
+class PhoneNavTest(unittest.TestCase):
+    """U27: a phone's navigation is its tab bar alone (no menu key, no sidebar drawer, no theme key on the head); 话题 is a page of
+    its own (/topics) with every topic; a new topic starts in the 大厅 only (/new goes there while there is one); a phone's 设置
+    opens on a list a category a row, 外观 among them; its pickers open at the bottom over a scrim; a phone's composer is one dock
+    (read off the page's source, as the page's own tests do)."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def read(self, name):
+        return (self.WEB_CV / name).read_text(encoding="utf-8")
+
+    def test_the_tab_bar_alone(self):
+        shell = self.read("Shell.tsx")
+        for gone in ("setMenu", "drawer-side", 'aria-label="菜单"', "useDrawerPhase"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, shell)
+        self.assertIn('<Link to="/topics"', shell)
+        head = shell[shell.index("export const Head"):]
+        mobile = head[head.index("<div className={`mtop"):head.index("// 两侧栏拖过的宽度")]
+        self.assertNotIn("ThemeToggle", mobile)
+        self.assertNotIn("drawer-side", self.read("covey.css"))
+
+    def test_topics_is_a_page(self):
+        app = (REPO / "web" / "client" / "src" / "app.tsx").read_text(encoding="utf-8")
+        self.assertIn('<Route path="topics" element={<TopicsPage />} />', app)
+        page = self.read("TopicsPage.tsx")
+        self.assertIn('<Head title="话题"', page)
+        self.assertIn('className="tl-search"', page)
+        self.assertIn("FILTERS.map(", page)
+        self.assertIn("{ key: 'act', label: '要你处理' }", self.read("topicsList.ts"))
+
+    def test_new_topics_start_in_the_hall(self):
+        self.assertIn('if (hall && box) return <Navigate to="/butler" replace />;', self.read("NewTopic.tsx"))
+        self.assertIn("{launchOn && !data.butler_key ? (", self.read("Shell.tsx"))
+
+    def test_settings_home_is_a_list(self):
+        tsx = self.read("Settings.tsx")
+        self.assertIn("if (!desktop && !tab) {", tsx)
+        self.assertIn("<SettingsHome", tsx)
+        self.assertIn('<Head title={label} back="/settings" />', tsx)
+        home = self.read("SettingsHome.tsx")
+        self.assertIn('<span className="shome-t">外观</span>', home)
+        self.assertIn('data-testid="settings-home-schedules"', home)
+        self.assertIn('<div className="st-scrim" aria-hidden="true" onClick={() => setOpen(false)} />', tsx)
+        self.assertIn(".cv.m .st-popx{left:0;right:0;bottom:0;", self.read("mobile.css"))
+
+    def test_the_composer_is_one_dock(self):
+        self.assertIn('<div className="mdock">', self.read("Composer.tsx"))
+        self.assertIn(".cv .mdock{flex:none;display:flex;flex-direction:column;min-width:0;padding-top:8px;border-top:1px solid var(--line)}",
+                      self.read("mobile.css"))
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
          "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest", "U22": "ProgressLineTest",
          "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
-         "U25": "AppFrameTest", "U26": "WorkspacePageTest"}
+         "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U27": "PhoneNavTest"}
 
 
 def decisions() -> list:

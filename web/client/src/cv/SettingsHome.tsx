@@ -1,13 +1,14 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { BarChart3, Bot, BookMarked, CalendarClock, ChevronRight, Download, Gauge, MessageSquareReply, Moon, Settings2, Sun } from 'lucide-react';
+import { BarChart3, Bot, BookMarked, CalendarClock, ChevronRight, Download, FolderTree, Gauge, MessageSquareReply, Moon, Settings2, Sun } from 'lucide-react';
 import { setLight, useUi } from './store';
 
 /** 手机的设置首页（T1022）：像手机系统的设置，一类一行，点进去是带返回键的一页（/settings/<类>）；不再是顶上一排横着滑的分类加下面的内容。
- *  记忆待审核、有新版本、账号要处理标在那一行上；周期任务从这里进（手机没有侧栏）；深色、浅色在最下面一行（手机顶栏不再放切换按钮）。
+ *  工作空间和记忆的待处理数、有新版本、账号要处理标在那一行上；周期任务从这里进（手机没有侧栏）；深色、浅色在最下面一行（手机顶栏不再放切换按钮）。
  *  电脑上的设置页不变：左边一列分类、右边内容。 */
 const ICONS: Record<string, React.FC<{ 'aria-hidden'?: boolean }>> = {
   config: Bot,
+  workspace: FolderTree,
   memory: BookMarked,
   proxy: MessageSquareReply,
   usage: BarChart3,
@@ -18,6 +19,8 @@ const ICONS: Record<string, React.FC<{ 'aria-hidden'?: boolean }>> = {
 export interface HomeMarks {
   /** 记忆待审核几条 */
   pending: number;
+  /** 工作空间待处理几条（常用路径、AGENTS.md 建议） */
+  workspace: number;
   /** 有新版本 */
   upgrade: boolean;
   /** 账号与额度有要处理的 */
@@ -44,6 +47,7 @@ export const SettingsHome: React.FC<{
                 <Link key={t.key} to={`/settings/${t.key}`} className="shome-row" data-testid={`settings-home-${t.key}`}>
                   <Icon aria-hidden />
                   <span className="shome-t">{t.label}</span>
+                  {t.key === 'workspace' && marks.workspace ? <em className="a-badge wait" title={`有 ${marks.workspace} 条常用路径或 AGENTS.md 建议待处理`}>{marks.workspace}</em> : null}
                   {t.key === 'memory' && marks.pending ? <em className="a-badge wait" title={`有 ${marks.pending} 条记忆待审核`}>{marks.pending}</em> : null}
                   {t.key === 'upgrade' && marks.upgrade ? <i className="up-tabdot" aria-label="有新版本" /> : null}
                   {t.key === 'quota' && marks.quota ? <i className="q-tabdot" aria-label="有账号待处理" /> : null}

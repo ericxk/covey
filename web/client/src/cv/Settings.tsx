@@ -998,7 +998,7 @@ const SettingsPage: React.FC = () => {
           {q.isLoading ? <p className="st-faint">读取中…</p> : snap ? (
             <SettingsHome
               tabs={tabs}
-              marks={{ pending, upgrade: mark, quota: qMark }}
+              marks={{ pending, workspace: oldWorkspace ? 0 : wsPending, upgrade: mark, quota: qMark }}
               schedules={schedOn}
               search={<SearchBox q={query} onChange={setQuery} />}
               results={searching ? <div className="st-body"><SearchResults found={found} q={query} ops={ops} moreNote={moreNote} /></div> : null}

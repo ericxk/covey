@@ -206,7 +206,8 @@ test('页面：设置左侧目录模型下面是工作空间、记忆，各挂�
   const shell = src('Shell.tsx');
   assert.ok(!shell.includes('nav-memory') && !shell.includes('<span className="t">记忆</span>'), '侧栏主导航没有记忆');
   assert.ok(shell.includes('data-testid="settings-pending"') && shell.includes('data-testid="tab-settings-pending"'), '左下角和手机底栏的「设置」透出待审核');
-  assert.equal((shell.match(/settingsTo\(pend\.memory, pend\.workspace, /gu) ?? []).length, 2, '左下和手机底栏同一个去处');
+  assert.equal((shell.match(/settingsTo\(pend\.memory, pend\.workspace, /gu) ?? []).length, 1, '左下角的「设置」先去待处理的那一类');
+  assert.ok(shell.includes('<Link to="/settings" className='), '手机底栏的「设置」去设置首页（T1022），待处理数标在列表那一行上');
   assert.match(shell, /return \{ memory, workspace, total: memory \+ workspace \};/u);
   const app = readFileSync(join(CV, '..', 'app.tsx'), 'utf8');
   assert.match(app, /<Route path="settings\/:tab\/:sub" element=\{<SettingsPage \/>\} \/>/u);
