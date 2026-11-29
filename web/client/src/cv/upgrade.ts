@@ -54,11 +54,17 @@ export function confirmWords(d: UpgradeData): string {
   return parts.length ? `${parts.join('；')}。` : '';
 }
 
+/** 文字里的本机绝对路径只留最后一段（新 Covey 推来时已经去掉了，旧的还带着） */
+export const noPaths = (text: string): string => text.replace(/(?<![\w.~/])\/(?:[\w.@+-]+\/)+([\w.@+-]+)\/?/gu, '$1');
+
+/** 不能更新的原因，页面上红字那一行 */
+export const blockedLine = (d: UpgradeData): string => noPaths(d.blocked);
+
 /** 「全部更新」能不能点；不能点时 why 是原因（按钮的悬停提示，页面上不再写一遍） */
 export function runState(d: UpgradeData): { ok: boolean; why: string } {
   if (d.running) return { ok: false, why: '正在更新，等它做完' };
   if (d.checking) return { ok: false, why: '正在检查更新' };
-  if (d.blocked) return { ok: false, why: d.blocked };
+  if (d.blocked) return { ok: false, why: blockedLine(d) };
   if (!d.available) return { ok: false, why: d.checked_at ? '已经是最新' : '先检查更新' };
   return { ok: true, why: '' };
 }

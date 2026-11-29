@@ -132,6 +132,13 @@ test('网页会不会跟着更新：只在有更新、在更新时说', () => {
   assert.match(U.webLine(view({ available: false, running: { op_id: 'o', started_at: NOW, log: '' } })), /重新发布/u);
 });
 
+test('不能更新的原因不露本机路径：旧 Covey 推来的绝对路径只留最后一段', () => {
+  const d = view({ available: false, blocked: '/mnt/x/worktrees/T971-abc/covey-internal 不在有上游的分支上，拉不到新提交：在终端里运行 ./install channel master' });
+  assert.equal(U.blockedLine(d), 'covey-internal 不在有上游的分支上，拉不到新提交：在终端里运行 ./install channel master');
+  assert.equal(U.runState(d).why, U.blockedLine(d));
+  assert.equal(U.noPaths('日志 /a/b/deploy-runs/20261129-1209'), '日志 20261129-1209');
+});
+
 test('按钮回执：办成了不再写一遍（结果在顶上和红字里），在发、在等、没办成才写', () => {
   assert.equal(U.receiptShown('done'), false);
   assert.equal(U.receiptShown(null), false);

@@ -6,11 +6,13 @@ import { clock, shortTime } from '@client/src/lib/workbench-format';
 import { useOutboxOp, type OutboxOp } from './sendOp';
 import { useTick } from './ui';
 import {
+  blockedLine,
   canCheck,
   checkedLine,
   confirmWords,
   lastLine,
   moreChanges,
+  noPaths,
   receiptShown,
   runState,
   upgradeHeadline,
@@ -114,8 +116,8 @@ export const UpgradePanel: React.FC = () => {
           </div>
           <Buttons d={d} run={run} check={check} />
           {said ? <div className={`st-rc${saidBad ? ' bad' : ''}`} role={saidBad ? 'alert' : 'status'}>{said}</div> : null}
-          {d.error ? <div className="st-rc bad">上次检查没成功：{d.error}</div> : null}
-          {d.blocked ? <div className="st-rc bad">{d.blocked}</div> : null}
+          {d.error ? <div className="st-rc bad">上次检查没成功：{noPaths(d.error)}</div> : null}
+          {d.blocked ? <div className="st-rc bad">{blockedLine(d)}</div> : null}
         </div>
         {d.running ? (
           <div className="st-r up-run">
