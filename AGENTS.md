@@ -32,7 +32,7 @@
 | --- | --- | --- |
 | 收消息、路由、建任务 | `app/card_routing.py`、`app/topics.py`、`app/submission.py` | [一条消息的数据流](docs/architecture.md#一条消息的数据流) |
 | 卡片按钮与点击 | `app/card_actions.py`、`app/card_routing.py`、`app/card_lanes.py` | [卡片点击的数据流](docs/architecture.md#卡片点击的数据流)、[cards.md](docs/cards.md) |
-| 谁被服务、群聊（群自己开放、群里直接开工 `app/launch_submit.py` 的 `start_at_once`）、别人私聊时回一句（`COVEY_STRANGER_REPLY`，默认开） | `app/access.py`、`core/groups.py`、`app/strangers.py` | [谁被服务](docs/architecture.md#谁被服务) |
+| 谁被服务、群聊（群自己开放、群里直接开工 `app/launch_submit.py` 的 `start_at_once`）、别人私聊时回一句（`COVEY_STRANGER_REPLY`，默认开）、群里 @ 时带上前面的聊天（`COVEY_GROUP_CONTEXT`，默认开） | `app/access.py`、`core/groups.py`、`app/strangers.py`、`app/group_context.py` | [谁被服务](docs/architecture.md#谁被服务) |
 | 管家 | `app/butler.py`、`core/butler.py`、`core/placement.py`、`app/butler_tools.py`；跑在哪个 Harness `app/butler_harness.py` | [butler.md](docs/butler.md) |
 | 辅助模型：后台的一问一答（分流、整理专项和整理时补的话题要点、记忆自己长；看看、整理记忆只按规则）的唯一出口，设置里一项（自动跟随管家 / 点名 / 不用模型），熔断、拒绝冷却和最近一次记在 `assist-state.json` | `app/assist.py`（`route`、`ask`、`judge`、`on_settings_changed`）、`core/assist.py`（记录、原因码）、`app/track_judge.py`（只管怎么问，每问现起一个进程）、`backends/codex/judge.py`、`backends/agy/judge.py`、`core/one_shot.py` | [配置 · 辅助模型](docs/configuration.md#辅助模型) |
 | 话题与回带 | `app/butler_topics.py`（新话题的 Harness、模型、预算在 `app/butler_model_choice.py`；请求幂等账本 `core/butler_opened.py`）、`app/butler_relay.py`、`app/relay_targets.py`、`app/relay_send.py`；停住卡的原因、按钮和点击 `app/relay_stops.py` | [butler.md](docs/butler.md) |
@@ -146,6 +146,7 @@
 | `app/forks.py` | Forks: a new topic that continues from another topic, opened by the butler's topic_fork |
 | `app/form_cards.py` | Form cards: a card with a record of its own that every click on it reads |
 | `app/group_boards.py` | 手上的事, the pinned board and 早晚汇总 in each personal group |
+| `app/group_context.py` | 群里前面的消息 (COVEY_GROUP_CONTEXT, default on) |
 | `app/group_menu.py` | The menu card of a personal group |
 | `app/harness_switch.py` | Change a topic's Harness, provider, model, workspace or run mode mid-conversation (🔁 换配置) |
 | `app/harnesses.py` | The Harnesses of one Bridge, one object each |

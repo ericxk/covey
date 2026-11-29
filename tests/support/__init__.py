@@ -48,8 +48,8 @@ os.environ["COVEY_AVATARS"] = "0"  # No test uploads an avatar to Feishu (covey/
 # switches it on itself, and tests/test_switches.py checks what each holds unset in an environment without them. A test
 # that clears the COVEY_ names puts these back (``UNSET_OFF``). The butler (COVEY_BUTLER, on unless 0) too: the tests were
 # written with it off unset (the private chat mode it once had, 私聊顶层的消息, read so); a test of it switches it on
-# (support/butler.py switch_on).
-UNSET_OFF = {"COVEY_BUTLER": "0", "COVEY_PROJECT_TIDY": "off", "COVEY_PROJECT_UPGRADE": "off", "COVEY_DIGEST_TIMES": "off",
+# (support/butler.py switch_on). So is COVEY_GROUP_CONTEXT, which reads the group's chat from Feishu (tests/test_group_context.py).
+UNSET_OFF = {"COVEY_BUTLER": "0", "COVEY_GROUP_CONTEXT": "0", "COVEY_PROJECT_TIDY": "off", "COVEY_PROJECT_UPGRADE": "off", "COVEY_DIGEST_TIMES": "off",
              **{name: "0" for name in ("COVEY_PROJECTS", "COVEY_PROJECT_AUTOWAKE", "COVEY_PROJECT_ASK", "COVEY_PROJECT_MEMORY",
                                        "COVEY_PROJECT_TRIAGE", "COVEY_REVISIT", "COVEY_SCHEDULES", "COVEY_MEMORY",
                                        "COVEY_MEMORY_LEARN", "COVEY_KNOWLEDGE",

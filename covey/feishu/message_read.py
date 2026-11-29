@@ -1,5 +1,5 @@
 """Reading from Feishu through lark-cli: a message's detail (fetch_message_detail, message_item,
-apply_message_metadata), a thread's newest messages (list_thread_messages), and the images and files a message
+apply_message_metadata), a thread's or a chat's newest messages (list_thread_messages, list_container_messages), and the images and files a message
 carries (download_resource)."""
 
 from __future__ import annotations
@@ -104,17 +104,43 @@ def fetch_message_detail(message_id: str, profile: str | None = None) -> dict[st
     return payload if isinstance(payload, dict) else {"ok": False, "error": "unexpected response shape"}
 
 
-def list_thread_messages(thread_id: str, profile: str | None = None, page_size: int = 50) -> list[dict[str, Any]]:
+def list_thread_messages(thread_id: str, profile: str | None = None, page_size: int = 50,
+                         timeout: float = 30) -> list[dict[str, Any]]:
     """A thread's newest ``page_size`` messages, oldest first; [] when they cannot be read."""
-    params = {"container_id_type": "thread", "container_id": thread_id, "sort_type": "ByCreateTimeDesc",
+    return list_container_messages("thread", thread_id, profile, page_size, timeout)[0]
+
+
+# Feishu's answers for an app that lacks the permission to read a container's messages (a group's whole chat needs
+# ``im:message.group_msg``), as lark-cli prints them.
+DENIED_CODES = ("99991672", "99991663", "230027")
+DENIED, FAILED = "denied", "failed"
+
+
+def denied_by(text: str) -> bool:
+    """Whether ``text`` (what a failed read printed) says the app lacks the permission, not that the read broke."""
+    return any(code in text for code in DENIED_CODES) or "im:message.group_msg" in text
+
+
+def list_container_messages(container_type: str, container_id: str, profile: str | None = None, page_size: int = 50,
+                            timeout: float = 30) -> tuple[list[dict[str, Any]], str]:
+    """(the container's newest ``page_size`` messages oldest first, ''), or ([], DENIED) when the app lacks the permission
+    to read them, or ([], FAILED) when they cannot be read. ``container_type``: ``thread`` or ``chat``."""
+    params = {"container_id_type": container_type, "container_id": container_id, "sort_type": "ByCreateTimeDesc",
               "page_size": page_size}
     argv = lark_argv(profile, "api", "GET", "/open-apis/im/v1/messages", "--as", "bot",
                      "--params", json.dumps(params, separators=(",", ":")), "--format", "json")
     try:
-        payload = cli_json(argv, timeout=30)
-    except (CliFailed, json.JSONDecodeError, OSError, subprocess.SubprocessError):
-        return []
-    return list(reversed(message_items(payload))) if isinstance(payload, dict) else []
+        payload = cli_json(argv, timeout=timeout)
+    except CliFailed as exc:
+        return [], DENIED if denied_by(f"{exc.proc.stdout or ''}\n{exc.proc.stderr or ''}") else FAILED
+    except (json.JSONDecodeError, OSError, subprocess.SubprocessError):
+        return [], FAILED
+    if not isinstance(payload, dict):
+        return [], FAILED
+    code = payload.get("code")
+    if code not in (None, 0, "0"):
+        return [], DENIED if denied_by(json.dumps(payload, ensure_ascii=False)) else FAILED
+    return list(reversed(message_items(payload))), ""
 
 
 def message_items(detail: dict[str, Any]) -> list[dict[str, Any]]:

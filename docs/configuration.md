@@ -43,6 +43,7 @@
 | [几个话题同因停下的合并提示](reference.md#自动重试) | `COVEY_LIMIT_NOTICE`（默认开） | 几个话题差不多同时因限流或临时故障停下、各自排好自动重试时，私聊里多一条提示，列出每个话题几点继续 | `COVEY_LIMIT_NOTICE=0`（没有这条提示，各话题的任务卡照旧） |
 | [账号与额度](quota.md) | `COVEY_QUOTA`（默认开） | 扩展给了额度来源、数据根有 `quota-sources.json` 或配了两个以上 agy 号时，Bridge 每分钟看一次额度来源，快照存在状态目录 `quota/`；号池用完时失败卡写清几点恢复，6 小时内到点自动接着做 | `COVEY_QUOTA=0`（不读额度来源、不问网关，失败卡照旧） |
 | [别人私聊时回一句](usage.md#基本概念) | `COVEY_STRANGER_REPLY`（默认开） | 让同事私聊你的机器人：他收到“这是你的个人助手，只处理你的消息”，同一个人每天最多一次；设了 `COVEY_INVITE_URL` 时后面带上安装说明的链接 | `COVEY_STRANGER_REPLY=0`（照旧不回） |
+| [群里被 @ 时带上前面的聊天](reference.md#群聊) | `COVEY_GROUP_CONTEXT`（默认开） | 群里 @ 机器人开新话题时，这条消息之前的几条群聊（话题串里的、或群里最近的）一并交给模型；群里最近的要应用有 `im:message.group_msg`，没有时只记一行日志、不带 | `COVEY_GROUP_CONTEXT=0`（和以前一样只有这一条和被回复的那条） |
 | [机器人停了告诉你](operations.md#机器人停了会告诉主人) | `COVEY_DOWN_NOTICE`（默认开） | Manager 连续 3 次拉不起机器人、启动出错持续 2 分钟，或机器人 10 分钟收不到飞书消息时，私聊里收到一条“⚠️ 机器人没起来…”，好了再收到一条“✅ 机器人恢复了” | `COVEY_DOWN_NOTICE=0` |
 | 菜单「看板」 | 没有开关 | 机器人菜单里一直有「看板」，应用里还没有这一项时「飞书应用待补」卡会补上（见[看板](usage.md#看板)） | 不能关 |
 | [代发](proxy.md#代发) | `COVEY_OWNER_SEND`（默认开） | 只在有代答发送器时才有：话题能起草“以主人身份发出”的消息，主人在卡上确认后发 | `COVEY_OWNER_SEND=0` |
@@ -211,6 +212,7 @@
 | [限流和临时故障后自动继续](reference.md#自动重试) | 默认开；`COVEY_AUTO_RETRY_LONG=0` 关 | 不多线程；任务记录多 `auto_retry_reset_at`、`auto_retry_progress`、`auto_retry_idle`、`auto_fault`、`auto_idle` |
 | [几个话题同因停下的合并提示](reference.md#自动重试) | 默认开；`COVEY_LIMIT_NOTICE=0` 关 | 不多线程；Bridge 的 outbox 循环里每 20 秒看一眼；`limit-notices/` 记录 |
 | [别人私聊时回一句](usage.md#基本概念) | 默认开；`COVEY_STRANGER_REPLY=0` 关 | 不多线程；别人私聊机器人时每人每天回一句纯文本，记在 `stranger-replies/` |
+| [群里被 @ 时带上前面的聊天](reference.md#群聊) | 默认开；`COVEY_GROUP_CONTEXT=0` 关 | 不多线程；新话题的第一条群消息交给模型前读一次飞书（限时 10 秒，失败只记日志），读到的拼进交给模型的话，不进历史和记忆 |
 | [内存看门狗](operations.md#内存看门狗) | `bin/covey_memguard.py enable` | 独立进程；`memguard` 后台线程转发告警 |
 | [本机运行锁](runtime-locks.md) | `COVEY_LOCK_ROOT` | 同机多个服务共用的锁 |
 | [到点回来看](usage.md#到点回来看)（默认开） | `COVEY_REVISIT=0` 关 | `revisits` 后台线程；普通话题每轮多一行规则；`revisits/` 记录；看板多“到点回来看”一组 |
@@ -608,6 +610,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_QUOTA` | `core/quota_sources.py`（`enabled`：Bridge 的额度线程 `app/quota_watch.py`、失败说明 `app/quota_failure.py` 据此决定读不读额度来源） | 开（默认，`0`、`off` 才关）：读扩展给的额度来源和数据根 `quota-sources.json` 里的命令和网址，写 Antigravity 多账号的快照，失败卡按快照说清几点恢复；`0`：都不读、不问，和原来一样。见 [quota.md](quota.md) | 否 |
 | `COVEY_STRANGER_REPLY` | `app/strangers.py`（`enabled`） | 开：别人私聊机器人时回一句纯文本“这是某某的个人助手，只处理某某的消息”，每人每天最多一次；`0` 关：和原来一样不回，只记一行 `ignored message … reason=not_owner` | 否 |
 | `COVEY_INVITE_URL` | `app/strangers.py`（`invite_url`） | 扩展的 `invite_url`，都没有时空：那句话不带链接。设了 http(s) 地址时末尾加“想要一个自己的：<地址>”，一般指向安装说明 | 否 |
+| `COVEY_GROUP_CONTEXT` | `app/group_context.py`（`enabled`；`app/app.py` 的 `handle_event` 据此决定读不读） | 开（默认，只有 `0`、`off`、`false`、`no` 关）：群里 @ 机器人开新话题时，把这条之前的群聊（最多 10 条、每条 300 字、共 2500 字）放在话题串里或群里最近的消息里一并交给模型；`0` 关：和原来一样只有“发送者”一行、这条消息和被回复的那条 | 否（读群里最近的消息要应用开通 `im:message.group_msg`，没有时自动不带；话题串里的不要新权限） |
 | `COVEY_DOWN_NOTICE` | `service/down_notice.py`（`enabled`：Manager 每轮从各服务清单的环境里读，`service/manager.py` 的 `tell`） | 开：Bridge 连续 3 次没能启动、同一个启动错误持续 2 分钟，或运行中 10 分钟收不到飞书消息时，Manager 用这个服务的 lark-cli profile 以机器人身份给主人发一条文字消息，恢复（正常运行 5 分钟）后再发一条；同一个服务的“停了”消息至少隔 1 小时；`0` 关：Manager 不读、不写、不发，和原来一样。见[运维 · 机器人停了会告诉主人](operations.md#机器人停了会告诉主人) | 否 |
 | `COVEY_PLAYWRIGHT_PYTHON` | `feishu/app_config.py`（`playwright_python`：自动补齐用的解释器） | `<数据根>/proxy-web/venv/bin/python` | 否 |
 | `COVEY_CONSOLE_URL` | `app/app_setup.py`（交给 `feishu/app_console.py` 的 `--console`） | `https://open.feishu.cn`（登录后跟着跳到租户的域名） | 否 |

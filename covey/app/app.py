@@ -59,7 +59,7 @@ from covey.app.stuck_check import StuckCheck
 from covey.app.diag_summary import DiagSummary
 from covey.app.worker import process_bridge_reply_job
 from covey.core.harness import BridgeContext, HarnessBackend, HarnessSpec, SessionStore
-from covey.app import butler_reactions, devices as device_turns, project_context, project_loop, source_watch
+from covey.app import butler_reactions, devices as device_turns, group_context, project_context, project_loop, source_watch
 from covey.core import device_reap, inbound_ledger, storage_watch, turn_words
 from covey.core.run_dir import run_dir
 from covey.core.jobs import BridgeReplyJob as ReplyJob
@@ -271,6 +271,10 @@ class BridgeApp:
         project_context.owner_files(ctx.state_dir, ctx.topic_id, chat_id, enriched.text, ctx.history_path.parent / "incoming_media",
                                     self.runtime.log)  # A file to a project's lead: into its library (COVEY_PROJECT_MEMORY=1).
         prompt = (access.sender_label(event) + "\n\n" + enriched.text) if group else enriched.text
+        # The chat before a group message that starts a topic goes to the model only (not into the history line, nor the
+        # words the memory reads as the owner's); read here, outside every lock (app/group_context.py).
+        sent = prompt + group_context.block(enriched.event, ctx, access, self.runtime.log) \
+            if group and supplement is None and fetch_message_details else prompt
         if supplement is not None:
             taken = supplement(ctx, prompt, message_id, content=content, sender=sender)
             if isinstance(taken, type(ctx)):
@@ -282,7 +286,7 @@ class BridgeApp:
         append_history(ctx.history_path, "user", prompt, {**enriched.event, "display_content": content})
         timing.mark("history")
         # A topic's message while its task runs goes into that task (app/submission.py steers_on_arrival).
-        submit = dict(prompt_content=prompt, received_at=received_at, sender_id=sender, steer=supplement is None,
+        submit = dict(prompt_content=sent, received_at=received_at, sender_id=sender, steer=supplement is None,
                       **({"hold": hold} if hold else {}), **({"top": top} if top else {}))
         try:
             try:
