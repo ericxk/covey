@@ -64,7 +64,7 @@ INBOUND = "inbound-messages"  # app/card_routing.py INBOUND_DIR: one marker per 
 # Without it (TOPIC_EXAMPLES) every message is a topic: the third is an ordinary question, and the card's grey line
 # points to the 看板.
 OPEN = "开个话题，"
-_TOPICS = ("把默认工作区过一遍，用三句话说清它是做什么的", "读一下默认工作区，列三个我可以先了解的部分，问我先看哪个")
+_TOPICS = ("把主目录过一遍，用三句话说清它是做什么的", "读一下主目录，列三个我可以先了解的部分，问我先看哪个")
 EXAMPLES = (OPEN + _TOPICS[0], OPEN + _TOPICS[1], "现在有哪些事在等我？菜单「看板」怎么看")
 TOPIC_EXAMPLES = (*_TOPICS, "Covey 能帮我做什么？举三个例子")
 REASONS = {"authentication": "没登录", "executable_missing": "找不到命令"}  # app/availability.py local_check reasons.
