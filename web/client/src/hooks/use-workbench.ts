@@ -371,7 +371,7 @@ export const useSchedules = (enabled = true) =>
   });
 
 /** v43：一次取几个记忆键（记忆中心用，键数随专项多少变，所以用 useQueries）。返回 键 → data（没取到是 undefined）和还有没有在取的 */
-export function useMemoryKeys(keys: readonly { key: string; rev: string }[]): { data: Record<string, unknown>; loading: boolean } {
+export function useMemoryKeys(keys: readonly { key: string; rev: string }[]): { data: Record<string, unknown>; loading: boolean; stale: boolean } {
   const res = useQueries({
     queries: keys.map((k: { key: string; rev: string }) => ({
       queryKey: ['memory', k.key, k.rev],
@@ -388,5 +388,6 @@ export function useMemoryKeys(keys: readonly { key: string; rev: string }[]): { 
     const d = res[i]?.data?.data;
     if (d !== undefined) data[k.key] = d;
   });
-  return { data, loading: res.some((r) => r.isLoading) };
+  // stale：有的键换了 rev、新的还在路上，data 里那一份是上一版（keepPreviousData）。记忆画布这时不并快照（T1000）
+  return { data, loading: res.some((r) => r.isLoading), stale: res.some((r) => r.isPlaceholderData) };
 }

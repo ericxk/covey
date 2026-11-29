@@ -781,5 +781,167 @@ class OriginM5Test(Case):
         self.assertEqual(core_memory.describe(edited)["level"], turn_source.LEVEL_AGENT)  # and it is still the lead's.
 
 
+class BatchTest(Case):
+    """``batch`` (the page's 记忆画布, T1000): its ops all checked before anything is written, then written in order under
+    the operation's one undo token; ``undo`` with it puts every entry back as it was (an add voided, an edit's words and
+    title, a void, a move with a new kind and words, its code, a confirm), the log shows the batch as one line with one 撤销,
+    memory:index says how many a batch takes."""
+
+    def setUp(self):
+        super().setUp()
+        self.seed()
+        runtime = SimpleNamespace(owner_open_id="ou_owner", access=SimpleNamespace(is_owner=lambda open_id: True), log=lambda line: None)
+        self.ops = SimpleNamespace(runtime=runtime)
+        self.lead, _ = project_memory.add(self.state, PID, "导出都用旧版，兼容现有脚本", "constraint", "lead")
+        self.lead_ref = f"project:{PID}:{self.lead['id']}"
+
+    run_op = ActionsTest.run_op
+
+    def find(self, key):
+        return memstore.find(self.state, key)
+
+    def store(self) -> dict:
+        """Every entry of the store (any status) by its ref, as a snapshot with its code: what an undo has to put back."""
+        return {e.ref: {**memstore.snapshot(e), "code": e.code} for e in memstore.entries(self.state, statuses=None)}
+
+    def batch(self, op_id, *ops):
+        return self.run_op(op_id, "batch", ops=list(ops))
+
+    def test_a_mixed_batch_is_written_under_one_token_and_one_undo_puts_everything_back(self):
+        rule, note, trule = self.find(self.rule.ref), self.find(self.note.ref), self.find(self.trule.ref)
+        lead = self.find(self.lead_ref)
+        self.assertEqual(lead.said, "summary")
+        before = self.store()
+        said = self.batch(
+            "op-b1",
+            {"action": "add", "kind": "rule", "scope": "global", "text": "回复先给结论。再展开原因，长的放进折叠。"},
+            {"action": "edit", "key": rule.ref, "base": memstore.rev_of(rule), "text": "提交代码前先跑全部相关测试，失败就不提交。"},
+            {"action": "void", "key": note.ref, "base": memstore.rev_of(note)},
+            {"action": "move", "key": trule.ref, "base": memstore.rev_of(trule), "scope": "global", "kind": "note",
+             "text": "demo-repo 只读，不在这里改它的代码。"},
+            {"action": "confirm", "key": lead.ref, "base": memstore.rev_of(lead)},
+        )
+        self.assertEqual(said, "已保存：新记 1 条、改了 1 条、挪了 1 条、确认 1 条、删了 1 条")
+        made = next(e for e in memstore.entries(self.state, scope="global") if e.text.startswith("回复先给结论"))
+        self.assertEqual((made.title, made.said, made.by, made.origin.get("message_id")), ("回复先给结论。再展开原因，长的放进折叠", "owner", "web", "web-op-b1"))
+        edited = self.find(rule.ref)
+        self.assertEqual(edited.title, "提交代码前先跑全部相关测试，失败就不提交")  # No title sent: made again from the new words.
+        self.assertEqual((edited.said, edited.by, edited.origin, edited.code), (rule.said, rule.by, rule.origin, rule.code))
+        self.assertEqual(self.find(note.ref).status, "void")
+        moved = self.find(trule.code)
+        self.assertEqual((moved.scope, moved.kind, moved.text), ("global", "note", "demo-repo 只读，不在这里改它的代码。"))
+        self.assertEqual((moved.said, moved.by, moved.code, moved.why), (trule.said, trule.by, trule.code, trule.why))
+        self.assertEqual(self.find(trule.ref).status, "archived")
+        self.assertEqual(self.find(lead.ref).said, "owner")
+        rows = [row for row in memstore.log_read(self.state, limit=500) if row.get("undo_token") == "w-op-b1"]
+        self.assertEqual(len(rows), 5)
+        log = [item for item in self.build()["memory:global"]["log"] if item.get("undo_token") == "w-op-b1"]
+        self.assertEqual(len(log), 1, log)  # One line of 记录 for the batch, one 撤销.
+        self.assertEqual(log[0]["title"], "回复先给结论。再展开原因，长的放进折叠 等 5 处")
+        self.assertLessEqual({rule.ref, note.ref, trule.ref, moved.ref, lead.ref, made.ref}, set(log[0]["refs"]))
+
+        self.assertTrue(self.run_op("op-u", "undo", undo_token="w-op-b1").startswith("已撤销"))
+        after = self.store()
+        self.assertEqual(after.pop(made.ref)["status"], "void")
+        self.assertEqual(after.pop(moved.ref)["status"], "void")
+        self.assertEqual(after, before)
+        self.assertEqual(self.find(trule.code).ref, trule.ref)  # The code names the line it was moved from again.
+        self.assertFalse([item for item in self.build()["memory:global"]["log"] if item.get("undo_token") == "w-op-b1"])
+        with self.assertRaisesRegex(ValueError, "撤销过了"):
+            self.run_op("op-u2", "undo", undo_token="w-op-b1")
+
+    def test_one_conflict_refuses_the_whole_batch_and_writes_nothing(self):
+        rule, note = self.find(self.rule.ref), self.find(self.note.ref)
+        before, lines = self.store(), len(memstore.log_read(self.state, limit=5000))
+        with self.assertRaisesRegex(ValueError, rf"刚在别处改过，这一批都没存：「.+」（{note.code}）"):
+            self.batch("op-b2",
+                       {"action": "add", "kind": "rule", "scope": "global", "text": "新的一条"},
+                       {"action": "edit", "key": rule.ref, "base": memstore.rev_of(rule), "text": "提交前先跑测试"},
+                       {"action": "void", "key": note.ref, "base": "stale"})
+        self.assertEqual(self.store(), before)
+        self.assertEqual(len(memstore.log_read(self.state, limit=5000)), lines)
+        checks = [
+            ([], "没有改动"),
+            ([{"action": "add", "kind": "rule", "scope": "global", "text": "x"}] * 101, "最多存 100 处"),
+            ([{"action": "pin", "key": rule.ref}], "不是认得的改动"),
+            ([{"action": "add", "kind": "decision", "scope": "project", "project_key": PID, "text": "x"}], "规矩或资料"),
+            ([{"action": "add", "kind": "rule", "scope": "global", "text": "字" * 201}], "最多 200 字"),
+            ([{"action": "add", "kind": "rule", "scope": "project", "project_key": "zz9zz9", "text": "x"}], "专项不在了"),
+            ([{"action": "edit", "key": rule.ref, "base": memstore.rev_of(rule), "text": "a"},
+              {"action": "void", "key": rule.code, "base": memstore.rev_of(rule)}], "出现了两次"),
+            ([{"action": "edit", "key": rule.ref, "text": "a"}], "没带这条的版本"),
+            ([{"action": "edit", "key": rule.ref, "base": memstore.rev_of(rule), "text": "  "}], "正文是空的"),
+            ([{"action": "void", "key": self.decision.ref, "base": memstore.rev_of(self.decision)}], "决定不在这里改"),
+            ([{"action": "void", "key": "global:gnothere", "base": "x"}], "已经不在了"),
+        ]
+        for ops, words in checks:
+            with self.subTest(words=words):
+                with self.assertRaisesRegex(ValueError, words):
+                    self.batch("op-b3", *ops) if ops else self.run_op("op-b3", "batch", ops=[])
+        self.assertEqual(self.store(), before)
+
+    def test_what_fails_after_the_checks_takes_back_what_the_batch_wrote(self):
+        rule, note = self.find(self.rule.ref), self.find(self.note.ref)
+        before = self.store()
+        real = memstore.void
+
+        def raced(*args, **kwargs):
+            raise ValueError("这条刚在别处改过，先看看现在的内容再改")
+
+        with mock.patch.object(memstore, "void", raced):
+            with self.assertRaisesRegex(ValueError, "这一批都没存"):
+                self.batch("op-b4",
+                           {"action": "add", "kind": "note", "scope": "global", "text": "演示机的端口是 8080"},
+                           {"action": "edit", "key": rule.ref, "base": memstore.rev_of(rule), "text": "提交前先跑测试"},
+                           {"action": "void", "key": note.ref, "base": memstore.rev_of(note)})
+        self.assertIs(memstore.void, real)
+        after = self.store()
+        made = [ref for ref in after if ref not in before]
+        self.assertEqual([after.pop(ref)["status"] for ref in made], ["void"])
+        self.assertEqual(after, before)
+
+    def test_a_move_onto_the_same_words_there_and_an_edit_of_the_same_place_undo_cleanly(self):
+        trule = self.find(self.trule.ref)
+        twin = memstore.add(self.state, kind="rule", scope="project", owner_key=PID, text=trule.text, now=NOW)
+        rule = self.find(self.rule.ref)
+        before = self.store()
+        self.batch("op-b5",
+                   {"action": "move", "key": trule.ref, "base": memstore.rev_of(trule), "scope": "project", "project_key": PID},
+                   {"action": "move", "key": rule.ref, "base": memstore.rev_of(rule), "scope": "global", "kind": "note"})
+        self.assertEqual(self.find(trule.ref).superseded_by, twin.ref)  # It ends on what said the same there.
+        self.assertEqual((self.find(rule.ref).kind, self.find(rule.ref).scope), ("note", "global"))  # Where it is: a change of kind.
+        self.run_op("op-u5", "undo", undo_token="w-op-b5")
+        self.assertEqual(self.store(), before)  # The twin was there before: it stays as it was.
+
+    def test_an_undo_of_one_step_that_changed_an_entry_twice_puts_it_back_once(self):
+        rule = self.find(self.rule.ref)
+        before = self.store()
+        memstore.edit(self.state, rule.ref, text="第一遍改的", token="u-twice", now=NOW + 1)
+        memstore.set_kind(self.state, rule.ref, "note", token="u-twice", now=NOW + 2)
+        self.assertEqual(memstore.undo(self.state, "u-twice", now=NOW + 3), [rule.ref])
+        self.assertEqual(self.store(), before)
+        memstore.edit(self.state, rule.ref, text="第一遍改的", token="u-thrice", now=NOW + 4)
+        memstore.edit(self.state, rule.ref, text="别人改的", now=NOW + 5)  # Somebody else's change between the two.
+        memstore.edit(self.state, rule.ref, text="第三遍改的", token="u-thrice", now=NOW + 6)
+        with self.assertRaisesRegex(ValueError, "后来又改过了"):
+            memstore.undo(self.state, "u-thrice", now=NOW + 7)
+        self.assertEqual(self.find(rule.ref).text, "第三遍改的")
+
+    def test_a_line_held_by_review_voided_in_a_batch_closes_it_and_the_undo_opens_it_again(self):
+        trule = self.find(self.trule.ref)
+        self.batch("op-b7", {"action": "void", "key": trule.ref, "base": memstore.rev_of(trule)})
+        self.assertNotIn(self.wider, [item["key"] for item in memstore.review_items(self.state)])
+        self.assertIn("1 条回到待审核", self.run_op("op-u7", "undo", undo_token="w-op-b7"))
+        self.assertIn(self.wider, [item["key"] for item in memstore.review_items(self.state)])
+        self.assertEqual(self.find(trule.ref).status, "active")
+
+    def test_the_index_says_how_many_a_batch_takes_and_the_old_actions_still_work(self):
+        self.assertEqual(self.build()["memory:index"]["limits"]["batch"], web_memory.BATCH_MAX)
+        self.assertEqual(web_memory.off_index()["limits"]["batch"], web_memory.BATCH_MAX)
+        self.assertEqual(self.batch("op-b6", {"action": "edit", "key": self.rule.ref, "base": memstore.rev_of(self.find(self.rule.ref)),
+                                              "text": self.find(self.rule.ref).text}), "没有变化")
+        self.assertFalse([row for row in memstore.log_read(self.state, limit=500) if row.get("undo_token") == "w-op-b6"])
+
+
 if __name__ == "__main__":
     unittest.main()

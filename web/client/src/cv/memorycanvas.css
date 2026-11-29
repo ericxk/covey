@@ -1,0 +1,136 @@
+/* 记忆画布（T1000，MemoryCanvas.tsx、canvasNodes.ts）：设置里「记忆 → 规矩与资料」整页一篇文档。夜航：不框套框，组和组之间一条发丝线，
+   每条就是一行字（14/22，--t1），节名 12.5 用 --t2（不用 --t3：深色下对比不够），短标签不折行；深浅色一套 token。
+   电脑：悬停露行首把手和行尾的「挪到… · 删」，光标在的那一条下面一行写出处、为什么、原话和操作；手机（≤640）没有把手，
+   光标在的那一条下面一行操作，按钮 40px 高，不横向滚动。 */
+.cv .mcv{display:flex;flex-direction:column;min-width:0}
+.cv .mcv.hide{display:none}
+.cv .mcv .mcv-doc{outline:none;display:flex;flex-direction:column;padding:0 0 6px;min-width:0;caret-color:var(--a1)}
+
+/* 组：全局、专项「名」、话题（专项和话题能收起） */
+.cv .mcv-ghead:empty{display:none}
+.cv .mcv-gh{display:flex;align-items:center;gap:8px;width:100%;min-height:40px;padding:12px 2px 2px;border:0;border-top:1px solid var(--line);background:none;color:var(--t1);text-align:left;font:inherit;cursor:pointer;box-sizing:border-box}
+.cv .mcv-gh.static{cursor:default}
+.cv .mcv-sec:first-child .mcv-gh{border-top:0;padding-top:4px}
+.cv .mcv-gt{flex:0 1 auto;min-width:0;font-size:14px;line-height:20px;font-weight:600;overflow-wrap:anywhere}
+.cv .mcv-gn{flex-shrink:0;white-space:nowrap;font-size:12px;color:var(--t2)}
+.cv .mcv-chev{flex:none;width:6px;height:6px;margin:0 3px 2px 2px;border-right:1.5px solid var(--t2);border-bottom:1.5px solid var(--t2);transform:rotate(-45deg);transition:transform .15s}
+.cv .mcv-chev.open{transform:rotate(45deg);margin-bottom:5px}
+.cv .mcv-sec.gclosed:not(.first){display:none}
+.cv .mcv-sec.gclosed :is(.mcv-shead,.mcv-items,.mcv-foot,.mcv-shelfbox){display:none}
+
+/* 节：全局 · 每一轮都带 · 5 条 … */
+.cv .mcv-sh{display:flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap;width:100%;min-height:30px;padding:8px 2px 2px;border:0;background:none;color:var(--t2);font:inherit;font-size:12.5px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box}
+.cv .mcv-sh .mcv-chev{align-self:center;margin-bottom:0;width:5px;height:5px}
+.cv .mcv-sh .mcv-chev.open{margin-bottom:3px}
+.cv .mcv-sh:hover .mcv-st{color:var(--t1)}
+.cv .mcv-st{font-weight:500;white-space:nowrap;flex-shrink:0}
+.cv .mcv-hint{font-size:12px;color:var(--t2);min-width:0;overflow-wrap:anywhere}
+.cv .mcv-sec.closed :is(.mcv-items,.mcv-foot){display:none}
+.cv .mcv-items{display:flex;flex-direction:column}
+
+/* 一条 */
+.cv .mcv-item{position:relative;display:flex;flex-direction:column;padding:5px 8px 5px 24px;border-radius:8px;transition:background .15s}
+.cv .mcv-item+.mcv-item::before{content:'';position:absolute;left:24px;right:8px;top:0;height:1px;background:var(--line);pointer-events:none}
+/* 光标在的那一条（编辑器聚焦时）：淡底，下面一行操作 */
+.cv .ProseMirror-focused .mcv-item.cur{background:color-mix(in srgb,var(--a1) 6%,transparent)}
+.cv .ProseMirror-focused .mcv-item.cur::before,.cv .ProseMirror-focused .mcv-item.cur+.mcv-item::before{opacity:0}
+.cv .mcv-body{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.cv .mcv-text{flex:1;min-width:0;font-size:14px;line-height:22px;color:var(--t1);white-space:pre-wrap;overflow-wrap:anywhere;outline:none}
+.cv .mcv-item.is-empty .mcv-text::before{content:attr(data-ph);float:left;height:0;color:var(--t2);opacity:.7;pointer-events:none;white-space:nowrap}
+.cv .mcv-tags{display:flex;align-items:center;gap:4px;flex-shrink:0;padding-top:2px;user-select:none}
+.cv .mcv-tags:empty{display:none}
+.cv .mcv-tag{flex-shrink:0;white-space:nowrap;font-size:11px;line-height:18px;padding:0 6px;border-radius:5px;background:var(--s3);color:var(--t2)}
+.cv .mcv-count{flex-shrink:0;white-space:nowrap;font:11px/18px var(--mono);color:var(--t2)}
+.cv .mcv-count.over{color:var(--fail)}
+/* 改过没存：行首一个小点（存出去等回音时淡一点；超字数是红的） */
+.cv .mcv-item.is-dirty::after,.cv .mcv-item.is-sent::after{content:'';position:absolute;left:10px;top:13px;width:6px;height:6px;border-radius:3px;background:var(--a1);opacity:.75;pointer-events:none}
+.cv .mcv-item.is-sent::after{opacity:.3}
+.cv .mcv-item.is-over::after{background:var(--fail);opacity:1}
+.cv .mcv-item.has-conflict{box-shadow:inset 2px 0 0 var(--wait)}
+.cv .mcv-item.flash{animation:mcv-flash 2.2s ease-out}
+@keyframes mcv-flash{0%,30%{background:color-mix(in srgb,var(--a1) 22%,transparent)}100%{background:transparent}}
+
+/* 行首把手（电脑悬停才有） */
+.cv .mcv-grip{position:absolute;left:4px;top:6px;width:14px;height:20px;border-radius:4px;cursor:grab;opacity:0;user-select:none;
+  background-image:radial-gradient(circle,var(--t3) 1.1px,transparent 1.3px);background-size:5px 5px;background-position:2px 2px;transition:opacity .12s}
+.cv .mcv-grip:active{cursor:grabbing}
+.cv .mcv-drop{background:var(--a1)}
+
+/* 悬停时行尾的微操作（电脑） */
+.cv .mcv-hov{position:absolute;right:4px;top:3px;display:none;align-items:center;gap:4px;padding:1px 2px 1px 10px;border-radius:7px;
+  background:linear-gradient(90deg,transparent,var(--bg) 10px);user-select:none}
+@media (hover:hover){
+  .cv .mcv-item:hover .mcv-grip{opacity:.9}
+  .cv .mcv-item:hover .mcv-hov{display:flex}
+  .cv .ProseMirror-focused .mcv-item.cur:hover .mcv-hov{display:none}
+  .cv .mcv-item.is-dirty:hover::after{opacity:0}
+}
+
+/* 光标在的那一条下面一行：出处、为什么、原话、操作；撞了时写清楚、让你选 */
+.cv .mcv-meta{display:none;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:4px 0 2px;font-size:12px;line-height:18px;color:var(--t2);user-select:none}
+.cv .ProseMirror-focused .mcv-item.cur .mcv-meta,.cv .mcv-item.has-conflict .mcv-meta{display:flex}
+.cv .mcv-meta:empty{display:none}
+.cv .mcv-why{min-width:0;overflow-wrap:anywhere}
+.cv .mcv-warn{color:var(--wait);min-width:0;overflow-wrap:anywhere}
+.cv .mcv-from{flex-shrink:0;white-space:nowrap;color:var(--t2);font-size:12px}
+.cv a.mcv-from{text-decoration:underline;text-underline-offset:2px}
+.cv a.mcv-from:hover{color:var(--t1)}
+.cv .mcv-code{flex-shrink:0;white-space:nowrap;font-size:11px;color:var(--t2)}
+.cv .mcv-mini{flex-shrink:0;white-space:nowrap;height:24px;padding:0 8px;border:1px solid var(--line2);border-radius:6px;background:var(--s1);color:var(--t1);font:inherit;font-size:12px;line-height:22px;cursor:pointer}
+.cv .mcv-mini:hover:not(:disabled){background:var(--hover)}
+.cv .mcv-mini:disabled{opacity:.5;cursor:not-allowed}
+.cv .mcv-mini.danger{color:var(--fail)}
+.cv :is(.mcv-mini,.mcv-gh,.mcv-sh,.mcv-add):focus-visible{outline:2px solid var(--a1);outline-offset:1px}
+
+/* 每节末尾一行「＋ 记一条」 */
+.cv .mcv-foot{display:flex;padding:0 0 2px}
+.cv .mcv-add{border:0;background:none;padding:3px 8px 3px 24px;min-height:26px;color:var(--t2);font:inherit;font-size:12.5px;cursor:pointer;white-space:nowrap;border-radius:6px;opacity:.75}
+.cv .mcv-add:hover{opacity:1;color:var(--t1)}
+
+/* 每组最后：已收起 N 条（放回） */
+.cv .mcv-shelfbox:empty{display:none}
+.cv .mcv-shelf summary{list-style:none;cursor:pointer;padding:4px 2px 4px 24px;color:var(--t2);font-size:12.5px;white-space:nowrap}
+.cv .mcv-shelf summary::-webkit-details-marker{display:none}
+.cv .mcv-shelf summary::before{content:'›';display:inline-block;margin-right:6px;transition:transform .15s}
+.cv .mcv-shelf[open] summary::before{transform:rotate(90deg)}
+.cv .mcv-shelf ul{list-style:none;margin:0;padding:0}
+.cv .mcv-shelf li{display:flex;align-items:center;gap:8px;padding:4px 4px 4px 24px;font-size:13px;line-height:20px;color:var(--t2)}
+.cv .mcv-shelf-t{flex:1;min-width:0;overflow-wrap:anywhere}
+
+/* 挪到…：一列去处（手机上是底部的一张） */
+.cv .mcv-menu{position:fixed;z-index:80;width:300px;max-height:340px;overflow:auto;padding:4px;border:1px solid var(--line2);border-radius:10px;background:var(--s1);box-shadow:0 10px 30px rgba(0,0,0,.28)}
+.cv .mcv-menu-h{padding:6px 10px 4px;font-size:11px;letter-spacing:.06em;color:var(--t2)}
+.cv .mcv-menu button{display:block;width:100%;min-height:32px;padding:6px 10px;border:0;border-radius:7px;background:none;color:var(--t1);font:inherit;font-size:13px;text-align:left;cursor:pointer;overflow-wrap:anywhere}
+.cv .mcv-menu button:hover:not(:disabled){background:var(--hover)}
+.cv .mcv-menu button.on{color:var(--t2)}
+
+/* 顶栏下面的保存状态条（MemoryCenter.tsx SaveBar） */
+.cv .mc-save{flex:1 1 100%;display:flex;align-items:center;flex-wrap:wrap;gap:2px 10px;min-height:22px;font-size:12px;line-height:18px;color:var(--t2)}
+.cv .mc-save.idle{opacity:.8}
+.cv .mc-save.dirty .mc-save-t{color:var(--t1)}
+.cv .mc-save.failed .mc-save-t{color:var(--fail)}
+.cv .mc-save .mc-link{padding:0 2px;font-size:12px}
+.cv .mc-save .mc-link:not(:hover){color:var(--a1)}
+.cv .mc-save-t{min-width:0;overflow-wrap:anywhere}
+
+@media (max-width:640px){
+  .cv .mcv-item{padding:6px 6px 6px 14px}
+  .cv .mcv-item+.mcv-item::before{left:14px;right:6px}
+  .cv .mcv-grip,.cv .mcv-hov{display:none}
+  .cv .mcv-item.is-dirty::after,.cv .mcv-item.is-sent::after{left:4px;top:14px}
+  .cv .mcv-text{font-size:15px;line-height:24px}
+  .cv .mcv-meta{gap:6px 8px;padding-top:6px}
+  .cv .mcv-mini{height:40px;min-width:40px;padding:0 12px;font-size:13px}
+  .cv .mcv-gh,.cv .mcv-sh{min-height:40px}
+  .cv .mcv-add{min-height:40px;padding-left:14px}
+  .cv .mcv-shelf summary{padding:10px 2px 10px 14px}
+  .cv .mcv-shelf li{padding-left:14px}
+  .cv .mcv-menu{left:8px!important;right:8px;top:auto!important;bottom:8px;width:auto;max-height:60vh}
+  .cv .mcv-menu button{min-height:44px}
+  .cv .mc-save{font-size:12.5px}
+  .cv .mc-save .mc-link{min-height:32px;padding:0 6px}
+}
+@media (prefers-reduced-motion:reduce){
+  .cv .mcv-chev,.cv .mcv-item,.cv .mcv-grip{transition:none}
+  .cv .mcv-item.flash{animation:none;background:color-mix(in srgb,var(--a1) 14%,transparent)}
+}

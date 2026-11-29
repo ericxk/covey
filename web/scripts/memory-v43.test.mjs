@@ -47,8 +47,8 @@ test('memory_edit v43：golden 里每个 edit 都过，每个 action 至少一�
   for (const e of golden.edits) ok(e);
   const seen = new Set(golden.edits.map((e) => e.action));
   for (const a of MEMORY_EDIT_ACTIONS_V43) assert.ok(seen.has(a), `golden 缺 ${a}`);
-  // v45：去掉 import、ignore，剩 15 个
-  assert.equal(MEMORY_EDIT_ACTIONS_V43.length, 15);
+  // v45：去掉 import、ignore，剩 15 个；T1000 加 batch（记忆画布一次存一批）
+  assert.equal(MEMORY_EDIT_ACTIONS_V43.length, 16);
   for (const a of ['import', 'ignore']) {
     assert.equal(seen.has(a), false, a);
     bad({ v: 43, action: a, keys: ['fp1'] }, /action/u);
@@ -66,7 +66,8 @@ test('memory_edit v43：拒绝超长、缺字段、不认识的值', () => {
   bad({ v: 43, action: 'undo', keys: [] }, /undo_token/u);
   bad({ v: 43, action: 'undo', keys: [], undo_token: 'x'.repeat(65) }, /undo_token/u);
   bad({ v: 43, action: 'add', keys: [], title: 't', text: 'x', kind: 'rule' }, /kind 和 scope/u);
-  bad({ v: 43, action: 'add', keys: [], text: 'x', kind: 'rule', scope: 'global' }, /title/u);
+  ok({ v: 43, action: 'add', keys: [], text: 'x', kind: 'rule', scope: 'global' });  // T1000：标题可以不带，Covey 按正文起
+  bad({ v: 43, action: 'add', keys: [], title: 't', kind: 'rule', scope: 'global' }, /text/u);
   bad({ v: 43, action: 'pin', keys: ['a'] }, /action/u);
   bad({ v: 43, action: 'archive', keys: [] }, /keys/u);
   bad({ v: 43, action: 'archive', keys: Array(201).fill('a') }, /200/u);
@@ -125,4 +126,24 @@ test('一轮的 memory：Covey 推来的 {count, used, codes} 原样留下（截
   assert.equal(M.turnMemoryOf({ count: 0, used: [], codes: [] }), null);
   assert.deepEqual(M.turnMemoryOf({ count: -1, used: [1, 'x'], codes: 'R1' }), { count: 0, used: [{ code: '', title: 'x' }], codes: [] });
   assert.equal(M.turnMemoryOf({ count: 2, used: ['a'.repeat(200)], codes: [] }).used[0].title.length, 80);
+});
+
+test('memory_edit batch（T1000 记忆画布）：每处的形状过了才进发件箱，条目在不在、版本对不对由 Covey 说', () => {
+  const b = golden.edits.find((e) => e.action === 'batch');
+  ok(b);
+  assert.deepEqual(new Set(b.ops.map((o) => o.action)), new Set(['add', 'edit', 'move', 'void', 'confirm']));
+  const add = { action: 'add', kind: 'rule', scope: 'global', text: '先给结论' };
+  ok({ v: 43, action: 'batch', keys: [], ops: Array(100).fill(add) });
+  bad({ v: 43, action: 'batch', keys: [], ops: Array(101).fill(add) }, /100/u);
+  bad({ v: 43, action: 'batch', keys: [], ops: [] }, /ops/u);
+  bad({ v: 43, action: 'batch', keys: [] }, /ops/u);
+  bad({ v: 43, action: 'batch', keys: [], ops: [{ ...add, kind: 'decision' }] }, /规矩或资料/u);
+  bad({ v: 43, action: 'batch', keys: [], ops: [{ ...add, text: '字'.repeat(201) }] }, /200/u);
+  bad({ v: 43, action: 'batch', keys: [], ops: [{ ...add, text: ' ' }] }, /text/u);
+  bad({ v: 43, action: 'batch', keys: [], ops: [{ action: 'edit', key: 'global:g1', text: 'x' }] }, /base/u);
+  bad({ v: 43, action: 'batch', keys: [], ops: [{ action: 'move', key: 'global:g1', base: 'r1' }] }, /scope/u);
+  bad({ v: 43, action: 'batch', keys: [], ops: [{ action: 'pin', key: 'global:g1', base: 'r1' }] }, /action/u);
+  bad({ v: 43, action: 'batch', keys: [], ops: [{ ...add, extra: 1 }] }, /不认识的字段/u);
+  bad({ v: 43, action: 'batch', keys: [], ops: [{ action: 'confirm', key: 'global:g1', base: 'r1', confirm: 'yes' }] }, /confirm/u);
+  bad({ v: 43, action: 'edit', keys: ['global:g1'], ops: [add] }, /只有 batch/u);
 });

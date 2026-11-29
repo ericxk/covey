@@ -54,7 +54,8 @@
       "limits": {
         "title": 40,
         "text": 200,
-        "decision_text": 600
+        "decision_text": 600,
+        "batch": 100
       },
       "titles": [
         [
@@ -467,6 +468,42 @@
       "action": "undo",
       "keys": [],
       "undo_token": "u-0001"
+    },
+    {
+      "v": 43,
+      "action": "batch",
+      "keys": [],
+      "ops": [
+        {
+          "action": "add",
+          "kind": "rule",
+          "scope": "global",
+          "text": "回复先给结论，再展开原因。"
+        },
+        {
+          "action": "edit",
+          "key": "global:g1a2b3",
+          "base": "rrk7m2q",
+          "text": "提交代码之前先跑相关测试，失败就不提交。"
+        },
+        {
+          "action": "move",
+          "key": "topic:t001:r1b2c3",
+          "base": "rrt4p8d",
+          "scope": "global",
+          "kind": "note"
+        },
+        {
+          "action": "void",
+          "key": "global:g4d5e6",
+          "base": "rnq3x9a"
+        },
+        {
+          "action": "confirm",
+          "key": "topic:t001:n4e5f6",
+          "base": "rnt6b3y"
+        }
+      ]
     }
   ],
   "settings": {

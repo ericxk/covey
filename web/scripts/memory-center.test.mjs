@@ -1,5 +1,5 @@
 // 记忆页（数据约定 v45，一页式，client/src/cv/memoryCenter.ts）的纯函数：拉哪些键、条目按“管哪儿”分组（全局、专项按最近活跃、话题）、
-// 组内排序与小节、超额提示、搜索（含你答过的决定）、?code= 和 ?scope= 定位、待审核每条的说明、15 个动作的 payload
+// 组内排序与小节、超额提示、搜索（含你答过的决定）、?code= 和 ?scope= 定位、待审核每条的说明、16 个动作的 payload
 // （过服务端 checkMemoryEdit 的 v43 校验）、⌘K 标题秒搜、记录。数据用 tests/golden/web_memory_v43.json（v45 形状，合成数据）。
 // 跑：npm run test:memcenter
 import { test } from 'node:test';
@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as C from '../client/src/cv/memoryCenter.ts';
+import * as V from '../client/src/cv/memoryCanvas.ts';
 import * as P from '../client/src/cv/progressData.ts';
 import { checkMemoryEdit } from '../server/modules/workbench/workbench.memory-edit.ts';
 import { MEMORY_EDIT_ACTIONS_V43, MEMORY_KEY_RE } from '../shared/api.interface.ts';
@@ -299,7 +300,7 @@ test('待审核：迁移项按专项折成一行汇总，其余逐条；每条�
   assert.match(readFileSync(join(SRC, 'cv', 'Shell.tsx'), 'utf8'), /todoPending\(mem\.index\?\.counts\)/u);
 });
 
-test('15 个动作：payload 都带 v: 43，都过服务端校验；动一条的带 base = 条目 rev；没有 import、ignore', () => {
+test('16 个动作：payload 都带 v: 43，都过服务端校验；动一条的带 base = 条目 rev；没有 import、ignore；batch 是记忆画布一次存的一批', () => {
   const p = pool();
   const rule = p.entries.find((e) => e.code === 'RK7M2Q');
   const topicNote = p.entries.find((e) => e.code === 'NT6B3Y');
@@ -321,6 +322,7 @@ test('15 个动作：payload 都带 v: 43，都过服务端校验；动一条的
     C.keepOp('keep_both', conflict),
     C.promoteOp(topicNote, C.promoteTarget(topicNote, 'demo01')),
     C.undoOp('u-0001'),
+    V.batchOp([{ action: 'add', kind: 'rule', scope: 'global', text: '先给结论' }, { action: 'void', key: rule.key, base: rule.rev }]),
   ];
   assert.deepEqual(made.map((x) => x.action).sort(), [...MEMORY_EDIT_ACTIONS_V43].sort());
   for (const x of made) {
@@ -402,8 +404,9 @@ test('一页式：页面没有页签、范围下拉、体检、配额条、预�
   const src = readFileSync(join(SRC, 'cv', 'MemoryCenter.tsx'), 'utf8');
   for (const gone of ['TABS', 'mc-tabs', 'Health', 'Rooms', 'PreviewDrawer', 'ImportDrawer', '全部采纳', '全部不要', '下一轮带什么', 'carried_next', 'memory:previews', 'memory:import']) assert.doesNotMatch(src, new RegExp(gone, 'u'), gone);
   for (const have of ['memory-review', 'memory-log-link', 'memory-new', '搜索记忆', 'id="mc-review"']) assert.ok(src.includes(have), have);
-  // 记一条只有规矩、资料
-  assert.match(src, /\(\['rule', 'note'\] as MemoryKind\[\]\)/u);
+  // 记一条（T1000 起在记忆画布里直接写）只有规矩、资料
+  assert.ok(src.includes('<MemoryCanvas ref={canvas}'), '规矩与资料是记忆画布');
+  assert.match(readFileSync(join(SRC, 'cv', 'memoryCanvas.ts'), 'utf8'), /export type CanvasKind = 'rule' \| 'note';/u);
   // 撤销失败有页面提示
   assert.match(src, /id\.startsWith\('undo:'\)\) toast\.error/u);
   const turn = readFileSync(join(SRC, 'cv', 'turnBits.tsx'), 'utf8');

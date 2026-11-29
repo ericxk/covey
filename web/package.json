@@ -69,6 +69,7 @@
     "test:upgrade": "node --import ./scripts/alias.mjs --test scripts/upgrade.test.mjs",
     "test:memv43": "node --import ./scripts/alias.mjs --test scripts/memory-v43.test.mjs",
     "test:memcenter": "node --import ./scripts/alias.mjs --test scripts/memory-center.test.mjs",
+    "test:canvas-edit": "node --import ./scripts/alias.mjs --test scripts/memory-canvas.test.mjs",
     "test:repos": "node --import ./scripts/alias.mjs --test scripts/repos-page.test.mjs",
     "test:launchrepos": "node --import ./scripts/alias.mjs --test scripts/launch-repos.test.mjs",
     "test:devices": "node --import ./scripts/alias.mjs --test scripts/devices-page.test.mjs",

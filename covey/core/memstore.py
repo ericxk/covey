@@ -1207,9 +1207,12 @@ def confirm(state_dir, key: str, *, who: str = "owner", because=None, token: str
 
 
 def move(state_dir, key: str, *, scope: str, owner_key: str = "", base: str = "", who: str = "", because=None,
-         token: str = "", now=None) -> Entry:
+         token: str = "", now=None, kind: str | None = None, text: str | None = None, said: str | None = None) -> Entry:
     """The entry ``key`` moved to ``scope``/``owner_key``: a new entry there with its words, fields and code, the old one
-    archived with ``superseded_by`` and an alias of the new one. The new entry. A decision does not move."""
+    archived with ``superseded_by`` and an alias of the new one. The new entry. A decision does not move. ``kind``, ``text``
+    and ``said`` (only ``owner``: confirmed on the way), given, are what the new entry has instead of the old one's (its
+    title made again from new words), in the same one change: the page's 记忆画布 drags a line to another section and
+    retypes it in one step. Logged as one change; ``undo`` puts the old entry, its code and what said the same there back."""
     stamp = time.time() if now is None else now
     old = _need(state_dir, key)
     if base and base != rev_of(old):
@@ -1218,21 +1221,61 @@ def move(state_dir, key: str, *, scope: str, owner_key: str = "", base: str = ""
         raise ValueError("决定记录不挪范围")
     if (scope, owner_key or "") == (old.scope, old.owner_key):
         return old
-    new = add(state_dir, kind=old.kind, scope=scope, owner_key=owner_key, text=old.text, title=old.title, why=old.why,
-              said=old.said, by=old.by, origin=old.origin, repos=old.repos, device=old.device, verified_at=old.verified_at,
-              aliases=(*old.aliases, old.ref), log=False, now=stamp)
+    kind = old.kind if kind in (None, "", old.kind) else kind
+    if kind not in ("rule", "note"):
+        raise ValueError("只能挪成规矩或资料")
+    words = old.text if text is None else clean(text)
+    title = old.title if words == old.text else ""
+    said = "owner" if said == "owner" else old.said
+    same = same_key(words)  # What says the same there already is the one the move ends on (``put``): logged as it was.
+    prior = next((e for e in entries(state_dir, scope=scope, owner_key=owner_key, kinds=(kind,), statuses=("active", "pending"))
+                  if same_key(e.text) == same), None) if scope != "project" or projects.valid_id(owner_key) else None
+    new, what = put(state_dir, kind=kind, scope=scope, owner_key=owner_key, text=words, title=title, why=old.why, said=said,
+                    by=old.by, origin=old.origin, repos=old.repos, device=old.device, verified_at=old.verified_at,
+                    aliases=(*old.aliases, old.ref), log=False, now=stamp)
+    if what == NEW:
+        was = None
+    elif prior is not None and prior.ref == new.ref:
+        was = snapshot(prior)
+    else:
+        was = dict(snapshot(new), said="summary") if what == CONFIRMED else snapshot(new)
     archived = _update(state_dir, old, {"status": "archived", "superseded_by": new.ref}, stamp)
-    if old.code and old.ref in new.aliases:  # Made now (not one that said the same there already): it keeps the code.
+    kept = {}
+    if old.code and what == NEW and old.ref in new.aliases:  # Made now (not one that said the same there): it keeps the code.
         try:
             _keep_code(state_dir, old, new)
             new = find(state_dir, new.ref) or new
+            kept = {"code": {"code": old.code, "from": old.ref, "to": new.ref}}
         except OSError:
             pass
     log_change(state_dir, who=who, action="move", refs=[old.ref, new.ref], title=new.title,
-               before={old.ref: snapshot(old), new.ref: None}, after={old.ref: snapshot(archived), new.ref: snapshot(new)},
-               because=because, token=token, now=stamp)
+               before={old.ref: snapshot(old), new.ref: was}, after={old.ref: snapshot(archived), new.ref: snapshot(new)},
+               because=because, token=token, now=stamp, extra=kept)
     _done(state_dir, stamp, scope=scope, owner_key=owner_key)
     return new
+
+
+def _code_back(state_dir, moved: dict) -> None:
+    """``undo`` of a move: the code the moved entry kept (``_keep_code``) names the entry it was moved from again, and the
+    code that one was given meanwhile is let go (reserved, never given again). Never raises."""
+    code, old, new = str(moved.get("code") or ""), str(moved.get("from") or ""), str(moved.get("to") or "")
+    if not (code and old and new):
+        return
+    try:
+        with shared_file_lock(codes_path(state_dir)):
+            data = _codes_parse(read_for_write(codes_path(state_dir)))
+            if data["codes"].get(code) != new:
+                return
+            for other, ref in list(data["codes"].items()):
+                if ref == old and other != code:
+                    data["codes"][other] = ""
+            data["codes"][code] = old
+            if data["aliases"].get(old) == new:
+                data["aliases"].pop(old)
+            _write_codes(state_dir, data)
+            _cache.pop(str(codes_path(state_dir)), None)
+    except OSError:
+        pass
 
 
 def _keep_code(state_dir, old: Entry, new: Entry) -> None:
@@ -1270,13 +1313,15 @@ def promote(state_dir, key: str, *, scope: str, owner_key: str = "", repos=None,
 
 
 def log_change(state_dir, *, who: str, action: str, refs, title: str = "", before: dict | None = None,
-               after: dict | None = None, because: dict | None = None, token: str = "", now: float | None = None) -> str:
-    """One line of memory/log.jsonl: {at, who, action, refs, title, before, after, because?, undo_token}; the token (``token``
-    when given, else a new one). Never raises: a log that cannot be written loses the line, not the change."""
+               after: dict | None = None, because: dict | None = None, token: str = "", now: float | None = None,
+               extra: dict | None = None) -> str:
+    """One line of memory/log.jsonl: {at, who, action, refs, title, before, after, because?, undo_token} and ``extra`` (a
+    move's ``code``, which ``undo`` gives back); the token (``token`` when given, else a new one). Never raises: a log that
+    cannot be written loses the line, not the change."""
     token = clean(token, 64) or "u-" + secrets.token_hex(6)
     row = {"at": time.time() if now is None else now, "who": clean(who, 40) or "bridge", "action": clean(action, 20),
            "refs": [str(ref) for ref in refs], "title": clean(title, TITLE_CHARS), "before": before or {}, "after": after or {},
-           **({"because": dict(because)} if because else {}), "undo_token": token}
+           **({"because": dict(because)} if because else {}), **dict(extra or {}), "undo_token": token}
     try:
         _append_line(log_path(state_dir), row)
     except OSError:
@@ -1315,7 +1360,10 @@ def log_read(state_dir, *, limit: int = 100, since: float = 0.0) -> list:
 def undo(state_dir, token: str, *, who: str = "owner", now: float | None = None) -> list[str]:
     """Every change logged with ``token`` put back as it was, the newest first: an entry made by it voided, one changed by it
     given its words, kind and status again. ValueError when the token names nothing, was undone already, or one of its
-    entries changed since (nothing is put back then). The refs put back."""
+    entries changed since (nothing is put back then). The refs put back. One step may change an entry more than once (the
+    page's 记忆画布 saves a batch under one token): the entry is checked against the newest change's after, each older
+    change's after against the newer one's before (something else changing it between them refuses the whole undo), and it
+    is put back once, as the oldest change found it. A move's code names the entry it was moved from again (``_code_back``)."""
     stamp = time.time() if now is None else now
     token = clean(token, 64)
     rows = _lines(log_path(state_dir))
@@ -1324,23 +1372,31 @@ def undo(state_dir, token: str, *, who: str = "owner", now: float | None = None)
     mine = [row for row in rows if row.get("undo_token") == token and row.get("action") != "undo"]
     if not mine:
         raise ValueError("找不到这一步")
-    plan = []
-    for row in reversed(mine):
+    currents, wanted = {}, {}  # ref -> the entry now; ref -> what it is put back to (the oldest change's before)
+    for row in reversed(mine):  # The newest first.
         for ref in row.get("refs") or ():
-            current = find(state_dir, ref)
             after = (row.get("after") or {}).get(ref)
-            if after is not None and (current is None or snapshot(current) != after):
+            if ref not in currents:
+                current = find(state_dir, ref)
+                if after is not None and (current is None or snapshot(current) != after):
+                    raise ValueError("这条后来又改过了，撤销不了")
+                currents[ref] = current
+            elif after is not None and wanted[ref] != after:
                 raise ValueError("这条后来又改过了，撤销不了")
-            plan.append((ref, current, (row.get("before") or {}).get(ref)))
+            wanted[ref] = (row.get("before") or {}).get(ref)
     done = []
-    for ref, current, before in plan:
+    for ref, current in currents.items():
         if current is None:
             continue
-        wanted = {"status": "void"} if before is None else {key: before.get(key) for key in _SNAP}
+        before = wanted[ref]
+        fields = {"status": "void"} if before is None else {key: before.get(key) for key in _SNAP}
         if before is not None:
-            wanted["repos"] = tuple(before.get("repos") or ())
-        _update(state_dir, current, wanted, stamp)
+            fields["repos"] = tuple(before.get("repos") or ())
+        _update(state_dir, current, fields, stamp)
         done.append(ref)
+    for row in mine:
+        if row.get("action") == "move" and isinstance(row.get("code"), dict):
+            _code_back(state_dir, row["code"])
     try:
         title = next((str(row.get("title") or "") for row in reversed(mine) if row.get("title")), "")  # 记录页写撤销了哪条。
         _append_line(log_path(state_dir), {"at": stamp, "who": who, "action": "undo", "refs": done, "undid": token,

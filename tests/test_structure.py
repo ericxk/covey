@@ -1234,6 +1234,7 @@ class MemoryWriteTest(unittest.TestCase):
         "covey/app/project_tools.py::revise_decision::memstore.supersede": 1,
         "covey/app/web_memory.py::edit_v43::memstore.add": 1,
         "covey/app/web_memory.py::edit_v43::memstore.add_decision": 1,
+        "covey/app/web_memory.py::_batch_step::memstore.put": 1,  # 记忆画布一批里新写的一条：同 edit_v43 的 add，主人在网页上自己写的
     }
 
     @classmethod

@@ -64,7 +64,7 @@ KINDS) as the owner's own and says (state, message) for the ack.
 - ``memory_undo`` (data contract v34): 不对 on a turn's "记下了" line as on its answer card (app/memory_collect.py take_back); a line taken
   back already says so, ``done``.
 - ``memory_edit`` with ``v: 43`` (the page's 记忆, the owner's only): add, edit, move, archive, restore, void, accept, reject,
-  accept_all, reject_all, keep_left, keep_right, keep_both, promote, undo of the one store (app/web_memory.py edit_v43; import
+  accept_all, reject_all, keep_left, keep_right, keep_both, promote, undo and batch (the 记忆画布's changes at once) of the one store (app/web_memory.py edit_v43; import
   and ignore are gone since v45), the operation's id the change's ``undo_token``. v31's ``memory_fix`` and v37's ``memory_edit``
   without ``v`` are gone (T908 M3b): an older page's is refused as an operation not known.
 - ``revisit_cancel`` (data contract v35): 取消 on a topic's 定时回看, ``payload.set_at`` the time it was asked for (core/revisits.py cancel);
@@ -886,7 +886,7 @@ class Ops:
         return refresher.ask()
 
     def memory_edit(self, state, chat, row, payload) -> str:
-        """The page's memory, the owner's only (``v`` 43, data contracts v43/v45): one of the 15 actions through core/memstore.py
+        """The page's memory, the owner's only (``v`` 43, data contracts v43/v45): one of the 16 actions through core/memstore.py (``batch``: the 记忆画布's changes at once, one undo token)
         (app/web_memory.py edit_v43), the operation's id the change's undo token (the receipt says so in the log the page reads).
         An older page's 记忆 tab (v37, no ``v``) is refused: it only read since T908 M3b."""
         if not web_memory.enabled():

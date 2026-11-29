@@ -11,7 +11,8 @@ v45 (``Center``, ``edit_v43``; docs/web.md 数据约定 v45, tests/golden/web_me
 a key of core/web_sync.py ``MEMORY_KEY_RE`` read from the one store (core/memstore.py):
 
 - ``memory:index``, the small key the page polls: the counts (``counts.pending`` is the badge: the open items of 待审核), each
-  scope's counts, every other key's ``rev`` and the ⌘K title table (``titles``: [code, title, key, kind], at most TITLES; the
+  scope's counts, every other key's ``rev``, the limits (``batch``: how many changes one ``batch`` takes; an older Covey has
+  none, and the page saves one change at a time) and the ⌘K title table (``titles``: [code, title, key, kind], at most TITLES; the
   kind since P2, a code keeps its letter when its entry changes kind, R6M64 a 资料).
 - ``memory:global``: the 全局 entries, the open items of 待审核 (``review``) and the latest LOG_SHOWN changes (``log``, without
   the Bridge's own notes of the owner's answers); past KEY_BYTES the log alone is cut, never the review.
@@ -24,13 +25,14 @@ Harnesses' memory import (memory/imports.json stays as it is; nothing reads it).
 
 What a turn did with an entry (how often it was carried, used) is never in an entry: an entry's ``rev`` moves only when what
 the page shows of it does, so a turn does not make every key go again. ``stamps`` stats the one sentinel ``memory/.rev`` that
-every memory write touches (core/memory_rev.py). ``edit_v43`` does the 15 actions of a ``memory_edit`` with ``v: 43`` through
+every memory write touches (core/memory_rev.py). ``edit_v43`` does the 16 actions of a ``memory_edit`` with ``v: 43`` (``batch``: several at once, under one undo token) through
 core/memstore.py and, for 待审核, core/memory_review.py ``decide``/``decide_all`` (``review_decide``); the operation's id is
 the change's ``undo_token``. No model, no Feishu call.
 """
 from __future__ import annotations
 
 import json
+import secrets
 import time
 from pathlib import Path
 
@@ -488,13 +490,45 @@ def answered(row) -> bool:
             and not str(row.get("undo_token") or "").startswith("w-"))
 
 
+def _batched(rows) -> list:
+    """``rows`` (newest first) with the rows of one page operation that changed several entries (its ``w-`` token, not an undo,
+    not what it did to 待审核) put together into one, where its newest row was."""
+    def batched(row) -> bool:  # A change of an entry by a page operation; what it did to 待审核 stays a line of its own.
+        refs = [str(ref) for ref in row.get("refs") or ()]
+        return (str(row.get("undo_token") or "").startswith("w-") and row.get("action") != "undo" and bool(refs)
+                and not all(ref.startswith("review:") for ref in refs))
+
+    groups = {}
+    for row in rows:
+        if batched(row):
+            groups.setdefault(str(row["undo_token"]), []).append(row)
+    out = []
+    for row in rows:
+        found = groups.get(str(row["undo_token"])) if batched(row) else None
+        if not found or len(found) < 2:
+            out.append(row)
+            continue
+        if found[0] is not row:
+            continue
+        oldest = found[-1]
+        actions = {str(r.get("action") or "") for r in found}
+        title = memstore.clean(oldest.get("title") or next((r.get("title") for r in found if r.get("title")), ""), 30)
+        out.append({**row, "action": actions.pop() if len(actions) == 1 else "edit",
+                    "refs": list(dict.fromkeys(str(ref) for r in found for ref in r.get("refs") or ())),
+                    "title": f"{title} 等 {len(found)} 处" if title else f"{len(found)} 处",
+                    **({"because": oldest["because"]} if isinstance(oldest.get("because"), dict) else {})})
+    return out
+
+
 def log_view(rows) -> list:
     """The latest changes (memory/log.jsonl, newest first) as the page reads them (MemoryLogItem), without the answers' own notes
     (``answered``: 记录 is what changed what Covey does, not every question answered): an ``undo_token`` only on a change that
-    can still be taken back (not one undone already, not an undo itself)."""
+    can still be taken back (not one undone already, not an undo itself). The changes of one operation of the page (its ``w-``
+    token: a 记忆画布 batch) are one item: their refs together, the oldest one's title with how many there were, their action
+    when they share one (else ``edit``, 改了), one 撤销 for them all."""
     undone = {str(row.get("undid")) for row in rows if row.get("action") == "undo" and row.get("undid")}
     out = []
-    for row in rows:
+    for row in _batched(rows):
         if answered(row):
             continue
         item = {"at": float(memstore._number(row.get("at"))), "who": str(row.get("who") or "bridge"),
@@ -557,7 +591,8 @@ class Center:
 def off_index() -> dict:
     """memory:index with the memory off: the page shows that it is, the other keys are taken back."""
     return {"on": False, "version": V45, "counts": {"rule": 0, "decision": 0, "note": 0, "pending": 0}, "scopes": [], "revs": {},
-            "limits": {"title": memstore.TITLE_CHARS, "text": memstore.TEXT_CHARS, "decision_text": memstore.DECISION_CHARS},
+            "limits": {"title": memstore.TITLE_CHARS, "text": memstore.TEXT_CHARS, "decision_text": memstore.DECISION_CHARS,
+                       "batch": BATCH_MAX},
             "titles": []}
 
 
@@ -567,10 +602,10 @@ def keys(state_dir, store, *, now=None) -> dict:
     views = {entry.ref: store.view(entry) for entry in store.all()}
     pending = store.pending()
     out = {}
-    log = [row for row in memstore.log_read(state_dir, limit=LOG_READ) if not answered(row)][:LOG_SHOWN]
+    log = log_view([row for row in memstore.log_read(state_dir, limit=LOG_READ) if not answered(row)])[:LOG_SHOWN]
     out[GLOBAL_KEY] = fit({"key": "global", "entries": _shelved_last([views[e.ref] for e in store.globals]),
                            "review": [review_view(item, views) for item in store.review],
-                           "log": log_view(log)}, ("log", "entries"))
+                           "log": log}, ("log", "entries"))
     topics = []
     for tid, found in store.topics.items():
         facts = store.topic(tid)
@@ -599,7 +634,8 @@ def keys(state_dir, store, *, now=None) -> dict:
     titled = sorted((e for e in store.all() if e.code and e.status != "void"), key=lambda e: (e.status not in LIVE, -e.at))
     index = {"on": True, "version": V45, "counts": _counts(store.all(), len(store.review), sum(migrating.values())), "scopes": scopes,
              "revs": dict(revs),
-             "limits": {"title": memstore.TITLE_CHARS, "text": memstore.TEXT_CHARS, "decision_text": memstore.DECISION_CHARS},
+             "limits": {"title": memstore.TITLE_CHARS, "text": memstore.TEXT_CHARS, "decision_text": memstore.DECISION_CHARS,
+                        "batch": BATCH_MAX},
              "titles": [[e.code, e.title[:memstore.TITLE_CHARS], e.ref, e.kind] for e in titled[:TITLES]]}
     index["revs"][INDEX_KEY] = web_sync.rev(index)
     out[INDEX_KEY] = index
@@ -736,9 +772,13 @@ def _decide_one(state_dir, key, action, *, edits, who, token, now) -> list:
 
 
 ACTIONS_V43 = ("add", "edit", "move", "archive", "restore", "void", "accept", "reject", "accept_all", "reject_all",
-               "keep_left", "keep_right", "keep_both", "promote", "undo")  # web/shared/api.interface.ts (v45: no import, ignore)
+               "keep_left", "keep_right", "keep_both", "promote", "undo", "batch")  # web/shared/api.interface.ts (v45: no import, ignore)
 DONE_WORDS = {"archive": "已归档", "restore": "已放回", "void": "已作废", "accept": "已采纳", "reject": "不要了", "keep_left": "留了原来的",
               "keep_right": "换成了新的", "keep_both": "两条都留了", "accept_all": "全部采纳", "reject_all": "全部不要"}
+BATCH_MAX = 100  # Changes of one ``batch`` (the page's 记忆画布 saving what was typed since its last save); memory:index limits.batch.
+BATCH_ACTIONS = ("add", "edit", "void", "move", "confirm")
+BATCH_KINDS = ("rule", "note")  # A batch writes rules and notes; a decision is never one of its lines.
+BATCH_WORDS = (("add", "新记"), ("edit", "改了"), ("move", "挪了"), ("confirm", "确认"), ("void", "删了"))
 
 
 def token_of(op_id) -> str:
@@ -781,15 +821,171 @@ def web_origin(op_id) -> dict:
     return {"message_id": web_sync.PREFIX + str(op_id), "via": "web"} if op_id else {}
 
 
+# ---------------------------------------------------------------------------------------------- memory_edit batch (记忆画布)
+
+
+def _named(entry) -> str:
+    """「its short title」（its code）: how a refusal names the entry it is about (the page marks the line by the code)."""
+    return f"「{_short_entry(entry)}」" + (f"（{entry.code}）" if entry.code else "")
+
+
+def _place(state_dir, op, n) -> tuple[str, str]:
+    """(scope, owner key) an ``add`` or a ``move`` of a batch names, checked: a project that is there, a topic's id."""
+    scope = str(op.get("scope") or "")
+    if scope not in memstore.SCOPES:
+        raise ValueError(f"第 {n} 处没选记在哪个范围，这一批都没存")
+    owner = _owner_of(op, scope)
+    if scope == "project" and (not projects.valid_id(owner) or not projects.read_record(state_dir, owner)):
+        raise ValueError(f"第 {n} 处要记进的专项不在了，这一批都没存")
+    if scope == "topic" and not memstore._ID.match(owner):
+        raise ValueError(f"第 {n} 处的话题不对，这一批都没存")
+    return scope, owner
+
+
+def batch_plan(state_dir, ops) -> list:
+    """Every change of a ``batch`` checked against the store as it is now, before anything is written: each entry there, its
+    ``base`` its rev (乐观锁, one line at a time), the words within their room, the kinds and the places right, no entry
+    twice. ValueError names the first that is not, with the entry's 「title」（code） when it is about one; nothing is written
+    then. The steps, in order: {action, n, entry (None for an add), base, kind, text, title, why, confirm, scope, owner}."""
+    if not isinstance(ops, list) or not ops:
+        raise ValueError("这一批没有改动")
+    if len(ops) > BATCH_MAX:
+        raise ValueError(f"一次最多存 {BATCH_MAX} 处，这一批有 {len(ops)} 处：分几次存")
+    plan, seen = [], set()
+    for n, op in enumerate(ops, 1):
+        if not isinstance(op, dict) or str(op.get("action") or "") not in BATCH_ACTIONS:
+            raise ValueError(f"第 {n} 处不是认得的改动，这一批都没存")
+        action = str(op["action"])
+        kind = str(op.get("kind") or "") or None
+        if kind is not None and kind not in BATCH_KINDS:
+            raise ValueError(f"第 {n} 处只能记成规矩或资料，这一批都没存")
+        text = memstore.clean(op["text"]) if isinstance(op.get("text"), str) else None
+        title = memstore.clean(op["title"]) if isinstance(op.get("title"), str) else None
+        why = memstore.clean(op["why"]) if isinstance(op.get("why"), str) else None
+        if title and len(title) > memstore.TITLE_CHARS:
+            raise ValueError(f"第 {n} 处的标题最多 {memstore.TITLE_CHARS} 字，这一批都没存")
+        if why and len(why) > memstore.TEXT_CHARS:
+            raise ValueError(f"第 {n} 处的原因最多 {memstore.TEXT_CHARS} 字，这一批都没存")
+        step = {"action": action, "n": n, "entry": None, "base": "", "kind": kind, "text": text, "title": title, "why": why,
+                "confirm": op.get("confirm") is True, "scope": "", "owner": ""}
+        if action == "add":
+            if kind is None:
+                raise ValueError(f"第 {n} 处没选记成规矩还是资料，这一批都没存")
+            step["scope"], step["owner"] = _place(state_dir, op, n)
+            if not text:
+                raise ValueError(f"第 {n} 处是空的，这一批都没存")
+            if len(text) > memstore.limit_of(kind):
+                raise ValueError(f"一条最多 {memstore.limit_of(kind)} 字，第 {n} 处有 {len(text)} 字，这一批都没存")
+            plan.append(step)
+            continue
+        key = str(op.get("key") or "").strip()
+        entry = memstore.find(state_dir, key) if key else None
+        if entry is None:
+            raise ValueError("有一条已经不在了（可能刚在别处删掉或挪走），这一批都没存")
+        if entry.ref in seen:
+            raise ValueError(f"同一条在这一批里出现了两次：{_named(entry)}")
+        seen.add(entry.ref)
+        if entry.kind == "decision":
+            raise ValueError(f"决定不在这里改：{_named(entry)}")
+        step["base"] = str(op.get("base") or "")
+        if not step["base"]:
+            raise ValueError(f"第 {n} 处没带这条的版本，这一批都没存：{_named(entry)}")
+        if step["base"] != memstore.rev_of(entry):
+            raise ValueError(f"这条刚在别处改过，这一批都没存：{_named(entry)}")
+        if action != "void" and entry.status not in LIVE:
+            raise ValueError(f"这条已经不在用了，这一批都没存：{_named(entry)}")
+        if text is not None and not text:
+            raise ValueError(f"正文是空的（要删就删掉这一行），这一批都没存：{_named(entry)}")
+        if text and len(text) > memstore.limit_of(kind or entry.kind):
+            raise ValueError(f"一条最多 {memstore.limit_of(kind or entry.kind)} 字，这一批都没存：{_named(entry)}")
+        if action == "move":
+            step["scope"], step["owner"] = _place(state_dir, op, n)
+        step["entry"] = entry
+        plan.append(step)
+    return plan
+
+
+def _batch_step(state_dir, step, *, token, now, op_id) -> tuple[str, list]:
+    """One checked step written: (what it did, one of BATCH_ACTIONS, '' for nothing; the refs written)."""
+    action, entry = step["action"], step["entry"]
+    if action == "add":
+        made, what = memstore.put(state_dir, kind=step["kind"], scope=step["scope"], owner_key=step["owner"], text=step["text"],
+                                  title=step["title"] or "", why=step["why"] or "", said="owner", by="web", origin=web_origin(op_id),
+                                  who="owner", token=token, now=now)
+        return {memstore.NEW: "add", memstore.CONFIRMED: "confirm"}.get(what, ""), [made.ref]
+    if action == "void":
+        if entry.status == "void":
+            return "", []
+        return "void", [memstore.void(state_dir, entry.ref, base=step["base"], who="owner", token=token, now=now).ref]
+    if action == "move" and (step["scope"], step["owner"]) != (entry.scope, entry.owner_key):
+        new = memstore.move(state_dir, entry.ref, scope=step["scope"], owner_key=step["owner"], base=step["base"], who="owner",
+                            token=token, now=now, kind=step["kind"], text=step["text"], said="owner" if step["confirm"] else None)
+        return "move", [entry.ref, new.ref]
+    changes = {}  # An edit, a confirm, or a move to where it is: one change of the entry.
+    if step["text"] is not None and step["text"] != entry.text:
+        changes.update(text=step["text"], title=step["title"] or "")  # No title given: made again from the new words.
+    elif step["title"] and step["title"] != entry.title:
+        changes["title"] = step["title"]
+    if step["kind"] and step["kind"] != entry.kind:
+        changes["kind"] = step["kind"]
+    if step["why"] is not None and step["why"] != entry.why:
+        changes["why"] = step["why"]
+    if (action == "confirm" or step["confirm"]) and entry.said != "owner":
+        changes["said"] = "owner"
+    if not changes:
+        return "", []
+    confirm = set(changes) == {"said"}
+    after = memstore.change(state_dir, entry.ref, action="confirm" if confirm else "edit", base=step["base"], who="owner",
+                            token=token, now=now, **changes)
+    if memstore.snapshot(after) == memstore.snapshot(entry):
+        return "", []
+    return ("confirm" if confirm else "edit"), [after.ref]
+
+
+def batch(state_dir, payload, *, token="", now=None, op_id="") -> dict:
+    """``memory_edit``'s ``batch`` (the page's 记忆画布 saving what was typed since its last save): its ordered ``ops`` (each an
+    add, edit, void, move or confirm of a rule or a note, at most BATCH_MAX) all checked first (``batch_plan``), then
+    written in order under the one ``token``, so that ``undo`` with it takes the whole batch back. An add needs no title (made
+    from its words); an edit or a move with new words and no title gets one made again from them, and keeps the entry's
+    origin, said and by; a move may change the kind and the words on the way (one change). What could not be written after
+    the checks (somebody else's change in between) takes back what this batch wrote and refuses it all."""
+    stamp = time.time() if now is None else now
+    token = memstore.clean(token, 64) or "u-" + secrets.token_hex(6)  # One token for the whole batch, whoever calls.
+    plan = batch_plan(state_dir, payload.get("ops"))
+    counts, refs, step = {}, [], None
+    try:
+        for step in plan:
+            what, written = _batch_step(state_dir, step, token=token, now=stamp, op_id=op_id)
+            if what:
+                counts[what] = counts.get(what, 0) + 1
+                refs += written
+    except (ValueError, OSError) as exc:
+        if refs:
+            try:
+                memstore.undo(state_dir, token, who="owner", now=stamp)
+                reopen(state_dir, token, who="owner", now=stamp)
+            except ValueError:
+                raise ValueError(f"存到一半没存下去（{exc}），已存的几处没能退回，去「记录」里看看") from None
+        named = f"：{_named(step['entry'])}" if step and step.get("entry") is not None else ""
+        raise ValueError(f"{str(exc).rstrip('，。')}，这一批都没存{named}") from None
+    if not refs:
+        return {"message": "没有变化", "undo_token": "", "refs": []}
+    words = "、".join(f"{word} {counts[what]} 条" for what, word in BATCH_WORDS if counts.get(what))
+    return {"message": f"已保存：{words}", "undo_token": token, "refs": list(dict.fromkeys(refs))}
+
+
 def edit_v43(state_dir, payload, *, token="", now=None, op_id="") -> dict:
     """One ``memory_edit`` of data contract v43 (``payload["action"]`` one of ACTIONS_V43), as the owner: {message (the
     receipt the page shows), undo_token (``token``, what ``undo`` takes back; '' for an undo, an ignore or nothing written),
     refs (the entries written)}. ValueError says why nothing changed. ``op_id``: the page's operation, the origin of what
-    ``add`` writes (``web_origin``); an ``edit`` keeps the origin the entry had."""
+    ``add`` writes (``web_origin``); an ``edit`` keeps the origin the entry had. ``batch`` is several of them at once
+    (``batch``)."""
     action = str(payload.get("action") or "")
     if action not in ACTIONS_V43:
         raise ValueError("不认识的记忆操作")
     stamp = time.time() if now is None else now
+    if action == "batch":
+        return batch(state_dir, payload, token=token, now=stamp, op_id=op_id)
     who, base = "owner", str(payload.get("base") or "")
     text = payload.get("text") if isinstance(payload.get("text"), str) else None
     title = payload.get("title") if isinstance(payload.get("title"), str) else None

@@ -701,10 +701,66 @@ class ProgressLineTest(unittest.TestCase):
 
 
 # The rules of this module, by their number in docs/ui.md 13.
+class MemoryCanvasTest(unittest.TestCase):
+    """U23: 规矩与资料 in the web page's 记忆 is the 记忆画布 (a TipTap document): sections by scope, one line an entry with its
+    title and words as one and never cut short, edited where it stands (Enter adds, Backspace on an empty line deletes, a
+    selection over several lines deletes them, a paste of lines makes lines, the grip or 挪到… changes the section, ⌘Z); the
+    owner's lines bear no tag; saved on a pause or ⌘S as one ``memory_edit`` ``batch`` (all checked before anything is
+    written, one undo token); no form of a title box and a words box (read off the page's source, as the page's tests do)."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def read(self, name):
+        return (self.WEB_CV / name).read_text(encoding="utf-8")
+
+    def test_the_page_is_the_canvas_and_the_two_box_form_is_gone(self):
+        page = self.read("MemoryCenter.tsx")
+        self.assertIn("<MemoryCanvas ref={canvas}", page)
+        for gone in ("<Editor", "标题（一句话说清是什么）", "GroupBox", "SectionBox", "换管哪儿"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, page)
+        self.assertIn("canvas.current?.reveal(", page)  # A hit of the search, ?code=: the line on the canvas.
+
+    def test_sections_by_scope_and_one_line_an_entry(self):
+        logic = self.read("memoryCanvas.ts")
+        for title in ("'全局 · 每一轮都带'", "'全局 · 相关时才带'", "'你定的规矩'", "'负责人记的'", "'专项资料'", "'话题的规矩'"):
+            with self.subTest(title=title):
+                self.assertIn(title, logic)
+        self.assertIn("return text ? `${t}：${text}` : t;", logic)  # 标题：正文 when the title says what the words do not.
+        self.assertIn("if (it.said !== 'owner' && sec?.said !== 'summary') out.push(", logic)  # Only others' lines bear a tag.
+        css = (self.WEB_CV / "memorycanvas.css").read_text(encoding="utf-8")
+        self.assertRegex(css, r"\.cv \.mcv-text\{[^}]*white-space:pre-wrap")
+        self.assertNotIn("text-overflow:ellipsis", css)
+        self.assertRegex(css, r"\.cv \.mcv-tag\{flex-shrink:0;white-space:nowrap")
+        self.assertRegex(css, r"@media \(max-width:640px\)\{[^@]*\.cv \.mcv-mini\{height:40px")
+
+    def test_edited_where_it_stands(self):
+        nodes = self.read("canvasNodes.ts")
+        for words in ("content: 'memSection+'", "content: 'memItem*'", "content: 'text*'", "Enter: run(enter)", "Backspace: run(backspace)",
+                      "Delete: run(forwardDelete)", "handlePaste:", "V.splitPaste(text)", "filterTransaction:", "handleDrop:",
+                      "if (from <= s && to >= e) tr.delete(x.pos, x.pos + x.node.nodeSize);"):
+            with self.subTest(words=words):
+                self.assertIn(words, nodes)
+        canvas = self.read("MemoryCanvas.tsx")
+        self.assertIn("UndoRedo.configure(", canvas)
+        self.assertIn("const AUTOSAVE_MS = 1200;", canvas)
+        self.assertIn("e.key.toLowerCase() === 's'", canvas)  # ⌘S / Ctrl+S.
+        self.assertIn("if (ed.view.composing) return;", canvas)  # Never saved in the middle of an IME's composition.
+
+    def test_saved_as_one_batch(self):
+        from covey.app import web_memory
+        logic = self.read("memoryCanvas.ts")
+        self.assertIn("({ v: 43, action: 'batch', keys: [], ops })", logic)
+        self.assertIn("batch", web_memory.ACTIONS_V43)
+        self.assertEqual(web_memory.BATCH_MAX, 100)
+        self.assertIn('"batch": BATCH_MAX', (REPO / "covey" / "app" / "web_memory.py").read_text(encoding="utf-8"))
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
-         "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest", "U22": "ProgressLineTest"}
+         "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest", "U22": "ProgressLineTest",
+         "U23": "MemoryCanvasTest"}
 
 
 def decisions() -> list:

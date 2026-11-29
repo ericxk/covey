@@ -1913,7 +1913,8 @@ export interface MemoryIndex {
   counts: MemoryCounts;     // counts.pending 就是侧栏角标
   scopes: MemoryScopeSummary[];
   revs: Record<string, string>;   // 每个 memory:* 键 → rev；网页据此决定拉哪些键
-  limits: { title: number; text: number; decision_text: number };
+  /** batch：一次 memory_edit batch 最多几处（T1000，记忆画布）；旧 Covey 没有，网页就一处一处发 */
+  limits: { title: number; text: number; decision_text: number; batch?: number };
   /** ⌘K 搜记忆的精简标题表：[code, title, key, kind]，≤2000 条，标题已截到 40 字；kind 是后加的，旧 Covey 只有前三项 */
   titles: ([string, string, string] | [string, string, string, MemoryKind])[];
 }
@@ -1928,8 +1929,20 @@ export interface MemoryTopicsData {
 /** v43：memory_edit 的新 payload（带 v: 43；没有 v 的是 v37 的 MemoryEditPayload） */
 export const MEMORY_EDIT_ACTIONS_V43 = [
   'add', 'edit', 'move', 'archive', 'restore', 'void', 'accept', 'reject', 'accept_all', 'reject_all',
-  'keep_left', 'keep_right', 'keep_both', 'promote', 'undo',
+  'keep_left', 'keep_right', 'keep_both', 'promote', 'undo', 'batch',
 ] as const;
+/** batch 里每一处的动作（T1000 记忆画布）：记、改、删（软作废）、挪（可同时改类别和正文）、确认是你定的 */
+export const MEMORY_BATCH_ACTIONS = ['add', 'edit', 'void', 'move', 'confirm'] as const;
+/** batch 的一处：add 带 kind（rule、note）、scope 和 project_key/topic_key、text（不带 title，Covey 按正文起）；
+ *  edit、void、move、confirm 带 key 和 base（条目 rev，逐条乐观锁）；edit 带 text 和/或 kind（只带 text 时标题跟着重起，来源、谁定的不变）；
+ *  move 带去处，可同时带 kind、text；confirm: true 是顺带确认成你定的（只在主人明确这么做时带） */
+export interface MemoryBatchOp {
+  action: (typeof MEMORY_BATCH_ACTIONS)[number];
+  key?: string; base?: string;
+  kind?: 'rule' | 'note'; text?: string; title?: string; why?: string;
+  scope?: MemoryScope; project_key?: string; topic_key?: string;
+  confirm?: boolean;
+}
 export interface MemoryEditPayloadV43 {
   v: 43;
   action: (typeof MEMORY_EDIT_ACTIONS_V43)[number];
@@ -1941,6 +1954,8 @@ export interface MemoryEditPayloadV43 {
   repos?: string[];         // ≤10 个，每个 ≤64
   undo_token?: string;      // ≤64
   base?: string;            // 条目 rev（乐观锁，不是正文）
+  /** action 是 batch 时：有序的改动，1–100 处（index.limits.batch）；先全量校验再落盘，一处不行整批不存，整批共用一个撤销码 */
+  ops?: MemoryBatchOp[];
 }
 
 /** v43：话题带的仓库（话题条目 repos；workspace 保留只读，旧话题显示用） */

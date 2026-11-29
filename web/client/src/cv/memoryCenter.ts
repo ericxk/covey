@@ -562,6 +562,8 @@ export function turnMemoryRows(
 export const ACTION_WORD: Record<string, string> = {
   add: '记下', edit: '改了', move: '换了范围', archive: '归档', restore: '放回', void: '作废', accept: '采纳', reject: '不要',
   accept_all: '全部采纳', reject_all: '全部不要', keep_left: '留旧的', keep_right: '留新的', keep_both: '两条都留', promote: '提到更大范围',
+  // 记忆画布一次存的一批（T1000）：记录里并成一行时写的是它们共同的动作，不同就是“改了”
+  batch: '改了',
   // v45 起不再有导入，但旧的变更记录里还有这两个词
   import: '导入', ignore: '留在原工具', undo: '撤销',
   // Bridge 的 memstore 还会写这几个动作（change/set_status 的 action）
