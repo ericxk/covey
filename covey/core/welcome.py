@@ -155,6 +155,6 @@ def bare_workspace(path) -> bool:
         if names == {GUIDE}:
             with open(folder / GUIDE, errors="replace") as guide:
                 return guide.readline().rstrip("\n") == GUIDE_TITLE
-        return home.seeded(folder) and names <= SEEDED
+        return home.kind(folder) == "seeded" and names <= SEEDED
     except OSError:
         return False

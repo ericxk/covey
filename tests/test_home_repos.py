@@ -24,6 +24,9 @@ from covey.core.task_processes import TASK_DIR_ENV
 from covey.core.trace import ToolTrace
 
 TOPIC = "abcdef1234567890"
+# The digests HomeRulesTest freezes: each turn's home block (the prompt cache prefix) and AGENTS.md's standard part.
+TURN_RULES_DIGEST = "23af62873d4d42b6"
+STANDARD_PART_DIGEST = "25f2e3cbc07fcc14"
 
 
 def make_repo(root: Path, rules="# 规范\n只在 worktree 里改。\n") -> Path:
@@ -1057,6 +1060,163 @@ class ReadWorktreeTest(Sandbox):
         self.assertEqual((again["worktree"], again["created"]), (first, False))
         self.assertTrue(Path(first + repomap.READ_USED).exists())
 
+
+
+class HomeRulesTest(Sandbox):
+    def test_the_standard_part_and_the_turns_rules_are_put_together_from_one_set_of_words(self):
+        """A1 (DESIGN 6.7): every rule's words are core/home.py RULE_LINES'; the turn's home block is every topic's
+        prompt cache prefix, so its words are frozen here: change them on purpose and update the digest."""
+        for key, said in home.RULE_LINES.items():
+            if "agents" in said and key != "home":
+                self.assertIn(f"- {said['agents']}\n", home.RULES)
+        self.assertIn(home.RULE_LINES["home"]["agents"], home.RULES)
+        for key in ("search", "read_guide", "repo_use", "repo_map"):
+            self.assertIn(f"- {home.RULE_LINES[key]['turn']}", home_turn.RULES)
+        self.assertEqual(home_turn.EXTERNAL.splitlines(),
+                         [home.RULE_LINES[key]["external"] for key in ("scope", "repo_use", "search")])
+        import hashlib
+
+        turn = "\x00".join((home_turn.RULES, home_turn.EXTERNAL, home_turn.OUTPUTS_LINE, home_turn.DEVICE_RULE,
+                            home.RULE_LINES["home"]["turn"], home.RULE_LINES["map"]["turn"]))
+        self.assertEqual(hashlib.sha256(turn.encode()).hexdigest()[:16], TURN_RULES_DIGEST)
+        self.assertEqual(hashlib.sha256(home.RULES.encode()).hexdigest()[:16], STANDARD_PART_DIGEST)
+
+    def test_kind_says_whether_covey_made_the_home(self):
+        self.assertEqual(home.kind(self.home), "adopted")
+        home.seed_home(self.root / "fresh")
+        self.assertEqual(home.kind(self.root / "fresh"), "seeded")
+
+    def test_resolved_is_the_home_a_new_topic_starts_in(self):
+        (self.root / "link").symlink_to(self.home)
+        ctx = self.ctx(default_workdir=self.root / "link")
+        self.assertEqual(home.of(ctx), self.root / "link")
+        self.assertEqual(home.resolved(ctx), self.home)
+
+    def test_outputs_for_names_the_topics_directory_and_a_runs_under_it(self):
+        self.topic(home_start=True, started_at=time.mktime((2026, 11, 27, 3, 0, 0, 0, 0, -1)), slug="fix-diff")
+        data = self.topic_data()
+        self.assertEqual(home.outputs_for(self.ctx(), data), "")  # No home.json.
+        home.write(self.state, home.HomeConfig(run_scope="turn"))
+        self.assertEqual(home.outputs_for(self.ctx(), data), f"{self.home}/tasks/runs/20261127-T7-fix-diff")
+        run = home.outputs_for(self.ctx(), data, task_key="ab-cd12")
+        self.assertTrue(run.startswith(f"{self.home}/tasks/runs/20261127-T7-fix-diff/"), run)
+        self.assertTrue(run.endswith("-abcd"), run)
+        today = time.strftime("%Y%m%d")
+        self.assertEqual(home.outputs_for(self.ctx(), None, config=home.HomeConfig()),
+                         f"{self.home}/tasks/runs/{today}-T0-topic")  # A config given: home.json not read.
+
+
+class CheckHomeTest(Sandbox):
+    """check_home (DESIGN 6.3): the nine rules, the new install's <数据根>/home and a home that holds the data root."""
+
+    def setUp(self):
+        super().setUp()
+        # The sandbox may itself be in a temporary directory (/dev/shm, /tmp): keep that root out of the rules here.
+        self.temp_roots = home.TEMP_ROOTS
+        kept = tuple(root for root in home.TEMP_ROOTS
+                     if not any(str(self.root).startswith(form.rstrip("/") + "/") for form in home._forms(root)))
+        for patcher in (mock.patch.object(home, "TEMP_ROOTS", kept),
+                        mock.patch.dict(os.environ, {"HOME": str(self.root / "me")})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        (self.root / "me").mkdir()
+        self.install = self.root / "covey"
+        self.install.mkdir()
+
+    def check(self, path, **given):
+        values = {"state_dir": self.state, "data_root": self.data, "install_dirs": (self.install,),
+                  "current": self.home}
+        return home.check_home(path, **{**values, **given})
+
+    def failed(self, path, **given) -> dict:
+        return {item["key"]: item["words"] for item in self.check(path, **given).items if not item["ok"]}
+
+    def test_1_a_path_that_is_not_absolute_is_looked_at_no_further(self):
+        for path in ("work/home", "", None, "./x"):
+            found = self.check(path)
+            self.assertEqual((found.ok, [item["key"] for item in found.items]), (False, ["absolute"]), path)
+            self.assertEqual(found.items[0]["words"], "要写完整路径，从 / 开头")
+            self.assertEqual(found.facts, home.NO_FACTS)
+        self.assertTrue(self.check("~/proj").ok)  # ~ expanded: the user's home directory is HOME.
+
+    def test_2_never_the_root_or_a_users_home_directory(self):
+        self.assertIn("家目录", self.failed(self.root / "me")["home_dir"])
+        self.assertIn("家目录", self.failed("~")["home_dir"])
+        self.assertIn("家目录", self.failed("/root")["home_dir"])
+        self.assertIn("根目录", self.failed("/")["home_dir"])
+        self.assertNotIn("home_dir", self.failed(self.root / "me" / "work"))  # Below it is what it asks for.
+
+    def test_3_never_in_a_temporary_or_system_directory(self):
+        with mock.patch.object(home, "TEMP_ROOTS", self.temp_roots):  # All of them: no path here is the sandbox.
+            for path in ("/tmp/x", "/var/tmp", "/dev/shm/a/b", "/proc/1", "/usr/local/x", "/etc", "/boot/x"):
+                self.assertEqual(self.failed(path).get("system"), "这是系统目录", path)
+                self.assertNotIn("writable", [item["key"] for item in self.check(path).items], path)  # No probe there.
+
+    def test_4_never_the_data_root_its_parts_or_the_state_directory(self):
+        (self.data / "releases").mkdir()
+        for path in (self.data, self.data / "releases" / "abc", self.data / "worktrees", self.data / "bridge-services",
+                     self.state, self.state / "topics"):
+            self.assertEqual(self.failed(path), {"data": "这是 Covey 自己的数据目录"}, path)
+
+    def test_5_never_in_a_release_or_a_checkout(self):
+        for path in (self.install, self.install / "covey"):
+            self.assertEqual(self.failed(path), {"install": "这是 Covey 的安装目录"}, path)
+
+    def test_6_a_directory_or_one_whose_parent_is_there(self):
+        self.assertTrue(self.check(self.root / "new").ok)  # Not there yet: its parent is.
+        self.assertEqual(self.failed(self.root / "no" / "such"), {"parent": "父目录不存在"})
+        (self.root / "file").write_text("x")
+        self.assertEqual(self.failed(self.root / "file"), {"parent": "这是一个文件，不是目录"})
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root writes into a read-only directory")
+    def test_7_covey_can_write_in_it_and_leaves_no_probe(self):
+        work = self.root / "work"
+        work.mkdir()
+        self.assertTrue(self.check(work).ok)
+        self.assertEqual(list(work.iterdir()), [])  # The probe was removed.
+        work.chmod(0o500)
+        self.addCleanup(work.chmod, 0o700)
+        self.assertEqual(self.failed(work), {"writable": "Covey 写不进"})
+        self.assertEqual(self.failed(work / "new"), {"writable": "Covey 写不进"})  # Made in its parent, which it cannot.
+
+    def test_8_not_the_home_it_is_now(self):
+        self.assertEqual(self.failed(self.home), {"same": "和现在的一样"})
+        (self.root / "link").symlink_to(self.home)
+        self.assertEqual(self.failed(self.root / "link"), {"same": "和现在的一样"})  # Resolved first.
+        self.assertTrue(self.check(self.home, current="").ok)
+
+    def test_9_only_a_path_of_this_machine(self):
+        found = self.check("gpu1:/data/proj")
+        self.assertEqual((found.ok, found.items), (False, [{"key": "local", "ok": False, "words": "只能是本机路径"}]))
+        self.assertEqual([item["key"] for item in self.check(self.root / "new").items], list(home.CHECKS))
+
+    def test_a_new_installs_home_in_the_data_root_may_be_chosen(self):
+        self.assertTrue(self.check(self.data / "home").ok)
+        (self.data / "home").mkdir()
+        self.assertTrue(self.check(self.data / "home" / "sub").ok)
+        self.assertEqual(self.failed(self.data / "homework"), {"data": "这是 Covey 自己的数据目录"})
+
+    def test_a_home_that_holds_the_data_root_may_be_chosen(self):
+        found = self.check(self.root, current=self.home)
+        self.assertTrue(found.ok, found.items)
+        self.assertTrue(found.facts["exists"])
+
+    def test_the_facts_read_the_first_level_only(self):
+        work = self.root / "work"
+        (work / "deep" / "deeper").mkdir(parents=True)
+        for name in ("AGENTS.md", home.SEED_MARK):
+            (work / name).write_text("x")
+        (work / ".git").mkdir()
+        facts = self.check(work).facts
+        shown = ("exists", "empty", "entries", "agents", "claude", "seeded", "git")
+        self.assertEqual({key: facts[key] for key in shown},
+                         {"exists": True, "empty": False, "entries": 4, "agents": True, "claude": False, "seeded": True,
+                          "git": True})
+        self.assertIsInstance(facts["free"], int)
+        empty = self.root / "empty"
+        empty.mkdir()
+        self.assertTrue(self.check(empty).facts["empty"])
+        self.assertFalse(self.check(self.root / "new").facts["exists"])
 
 
 class HomeBlockTest(Sandbox):

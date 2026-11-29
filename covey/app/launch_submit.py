@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from covey.core import devices, timing
+from covey.core import home as homes
 from covey.core.state import read_each, read_json
 from covey.core.locks import LOCK, resource_lock, topic_lock
 from covey.core.workspaces import RUN_MODES, add_topic_worktree, plan_topic_worktree, resolve_binding
@@ -40,9 +41,9 @@ RESTART_ABANDONED = '服务重启时 worktree 尚未创建完成'
 
 def home_selection(ctx) -> str:
     """Where a new topic starts (docs/configuration.md 主目录与常用路径: one way to start, no workspace to pick): the
-    home, the service's ``--workdir`` (``ctx.default_workdir``), resolved. Never a device (主人 D2Y4T,
-    core/devices.py START_RETIRED): a topic uses one from the home (``covey device``)."""
-    return str(Path(ctx.default_workdir).expanduser().resolve())
+    home, the service's ``--workdir`` (``ctx.default_workdir``), resolved (core/home.py ``resolved``). Never a device
+    (主人 D2Y4T, core/devices.py START_RETIRED): a topic uses one from the home (``covey device``)."""
+    return str(homes.resolved(ctx))
 
 
 def home_binding(ctx) -> tuple:

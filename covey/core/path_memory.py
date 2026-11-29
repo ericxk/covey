@@ -23,6 +23,7 @@ import time
 from dataclasses import asdict, dataclass
 
 from covey.core import path_ledger, repomap, topic_repos
+from covey.core.home import TEMP_ROOTS
 from covey.core.path_probe import PROBE_SECONDS, describe, exists, project_of
 from covey.core.path_probe import bounded as _bounded
 
@@ -32,7 +33,6 @@ IDLE_DAYS = 60  # An entry no turn used this long (nor added this recently) is p
 PER_KIND = 5  # Items of each kind 整理记忆 proposes in a day.
 MIN_TOPICS = 2  # A path the ledger saw in this many topics (or one written to) is proposed for the map.
 STATUS_INPUT = repomap.STATUS_INPUT
-TEMP_ROOTS = ("/tmp", "/var/tmp", "/dev/shm", "/proc", "/sys", "/dev", "/run")
 OPS = ("add", "note", "remove")  # What an item of 待审核 of type path proposes: 记进来, 补用途, 去掉.
 OP_TITLES = {"add": "常用路径建议", "note": "补用途描述", "remove": "失效或久未用路径"}
 GONE, IDLE = "missing", "idle"  # Why ``remove`` is proposed.

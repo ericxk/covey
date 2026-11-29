@@ -470,7 +470,7 @@ class Submission:
         A message sent meanwhile releases them before itself (submit_topic_job), so order holds.
         A `directory` that is the home (app/launch_submit.py home_binding) is bound as it is: the workspace list is
         neither read nor written (no ``recent``)."""
-        at_home = directory is not None and Path(directory).resolve() == home.of(ctx).resolve()
+        at_home = directory is not None and Path(directory).resolve() == home.resolved(ctx)
         with topic_lock(ctx):
             with LOCK:
                 if at_home:

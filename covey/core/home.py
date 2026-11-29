@@ -34,40 +34,64 @@ SEARCH_SHIMS = ("rg", "find", "fd", "du", "tree", "grep", "ls")  # <数据根>/b
 SHIM_MARK = "Covey 的搜索垫片"  # In every search shim: ensure_shim never overwrites a file without it.
 SLUG_CHARS = 24
 CACHE_VARS = ("TMPDIR", "XDG_CACHE_HOME", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache")
+# Each rule of working from the home, word for word, by key and by where it is said: ``agents`` its line in the home's
+# AGENTS.md standard part (RULES), ``turn`` its line in each turn's home block of a topic that uses this machine and
+# ``external`` of one that keeps off it (app/home_turn.py RULES, DEVICE_RULE, OUTPUTS_LINE, EXTERNAL). Without the "- "
+# of a list. The one place their words are written: change a rule here and both say it. A turn's lines are the prompt
+# cache's prefix of every topic: changing one changes every topic's rules (and the standard part changes every home
+# Covey made at its next refresh).
+RULE_LINES = {
+    "home": {"agents": "这是 Covey 的主目录：每个话题都从这里启动。常用的仓库、目录和设备在常用路径里（`repos.md`，Covey 生成，不要手改）。",
+             "turn": "主目录：{}（本话题从这里启动，先遵守这里的 AGENTS.md）"},
+    "map": {"turn": "常用路径：{}（要动的代码先在这里找仓库）"},
+    "sessions": {"agents": "`tasks/sessions/<话题>/`：一次性脚本、排查工具和交接说明（`README.md`：用途、入口命令、怎么接着做）。"},
+    "outputs": {"agents": "`tasks/runs/<话题>/<运行>/`：输入、输出、日志、缓存、临时文件，每次运行一个子目录。",
+                "turn": "本话题产物目录：{}（输出、日志、临时文件都放这里，每次运行在它下面另建子目录）"},
+    "shared": {"agents": "`tasks/shared/<工具>/`：确认要跨任务复用的工具，附用法说明。"},
+    "no_tmp": {"agents": "不写系统 `/tmp` 和主目录根：临时目录和缓存显式指到本次运行的目录下。"},
+    "scope": {"external": "本话题不用本机的仓库和工作区：只用任务给的材料和外部来源；主人没要求时，不翻本地仓库，也不把结论往本地项目上引。"},
+    "search": {"agents": "不在主目录根或数据目录递归搜索（`rg`、`grep -r`、`find`、`ls -R`、`du`）：先查常用路径，只搜具体的仓库或子目录，"
+                         "限深度、设超时（如 `timeout 30s`），跳过数据、依赖和产物目录。",
+               "turn": "不要在主目录根递归搜索（rg、grep -r、find、ls -R、du），先查常用路径，只搜具体的仓库或子目录。",
+               "external": "不要递归搜索主目录或家目录这类大目录。"},
+    "read_guide": {"agents": "进仓库先读它的 `AGENTS.md` 或 `CLAUDE.md`，照它的规矩做；已有项目的正式代码和测试留在各自仓库，不散落到主目录根。",
+                   "turn": "进一个仓库干活之前先读它的 AGENTS.md 或 CLAUDE.md，照它的规矩做。"},
+    "repo_use": {"agents": "改仓库：`covey repo use <名字> --write`，按话题建（或复用）worktree，在打印的目录里改；只读看：`covey repo use <名字>`。",
+                 "turn": "要改仓库：covey repo use <仓库> --write，在它打印的目录里改（按话题建 worktree，不动仓库的主检出；"
+                         "常用路径里写着原地改的除外）。只读：covey repo use <仓库>；本话题用到的：covey repo status。",
+                 "external": "主人点名要看本地代码时，先 covey repo use <仓库>（不知道名字用 covey repo list），按它打印的目录和规范读。"},
+    "repo_map": {"turn": "主人明说要记住、改用途或状态、去掉一个常用路径时：covey repo add <路径> [用途]、"
+                         "covey repo set <名字> <用途|可用|只读|冻结>、covey repo remove <名字>（一轮结束后生效，不用另写进记忆）。"},
+    "device": {"agents": "去别的机器用 `covey device`：先读那边仓库或目录的规范，只读的设备只看不改。",
+               "turn": "要用别的设备：设备和设备上的目录在常用路径末尾，用 covey device（covey device --help 看用法）；只读设备只能看，不能改。"},
+    "secrets": {"agents": "不读、不打印、不保存密钥和凭据（令牌、密码、登录文件），也不写进代码、日志和文档。"},
+    "stop": {"agents": "停命令停整个进程组（`kill -TERM -- -<PGID>`），停完确认没有留下的进程。"},
+    "lessons_memory": {"agents": "个人的长期偏好、协作规矩：请主人跟 Covey 说“记住……”，记进记忆。"},
+    "lessons_repo": {"agents": "某个仓库的工程坑和约定：写回那个仓库的 `AGENTS.md`。"},
+    "lessons_skills": {"agents": "反复用到的流程：做成 Skill 放 `.skills/`。"},
+}
+# The sections of the standard part, each a heading and the keys of RULE_LINES its list says.
+AGENTS_SECTIONS = (("目录分工", ("sessions", "outputs", "shared", "no_tmp")),
+                   ("仓库与设备", ("read_guide", "repo_use", "device")),
+                   ("安全与搜索", ("secrets", "search", "stop")),
+                   ("经验写回哪", ("lessons_memory", "lessons_repo", "lessons_skills")))
+
+
+def rule_lines(where: str, keys, *, bullet: str = "") -> str:
+    """The lines of RULE_LINES ``keys`` as ``where`` (``agents``, ``turn``, ``external``) says them, in order, each
+    after ``bullet``, joined by newlines."""
+    return "\n".join(bullet + RULE_LINES[key][where] for key in keys)
+
+
 # The home's AGENTS.md (and CLAUDE.md, the same text) in a home Covey made: ≤45 lines, RULES (the standard part, between
 # RULES_BEGIN and RULES_END, which ``sync_rules`` puts this release's into) and OWN (the user's part, never touched again).
 RULES_BEGIN = "<!-- covey-home-rules:begin"
 RULES_END = "<!-- covey-home-rules:end -->"
-RULES = RULES_BEGIN + """（Covey 的标准段：升级时整段换成新版，别在段里改） -->
-# 主目录
-
-这是 Covey 的主目录：每个话题都从这里启动。常用的仓库、目录和设备在常用路径里（`repos.md`，Covey 生成，不要手改）。
-
-## 目录分工
-
-- `tasks/sessions/<话题>/`：一次性脚本、排查工具和交接说明（`README.md`：用途、入口命令、怎么接着做）。
-- `tasks/runs/<话题>/<运行>/`：输入、输出、日志、缓存、临时文件，每次运行一个子目录。
-- `tasks/shared/<工具>/`：确认要跨任务复用的工具，附用法说明。
-- 不写系统 `/tmp` 和主目录根：临时目录和缓存显式指到本次运行的目录下。
-
-## 仓库与设备
-
-- 进仓库先读它的 `AGENTS.md` 或 `CLAUDE.md`，照它的规矩做；已有项目的正式代码和测试留在各自仓库，不散落到主目录根。
-- 改仓库：`covey repo use <名字> --write`，按话题建（或复用）worktree，在打印的目录里改；只读看：`covey repo use <名字>`。
-- 去别的机器用 `covey device`：先读那边仓库或目录的规范，只读的设备只看不改。
-
-## 安全与搜索
-
-- 不读、不打印、不保存密钥和凭据（令牌、密码、登录文件），也不写进代码、日志和文档。
-- 不在主目录根或数据目录递归搜索（`rg`、`grep -r`、`find`、`ls -R`、`du`）：先查常用路径，只搜具体的仓库或子目录，限深度、设超时（如 `timeout 30s`），跳过数据、依赖和产物目录。
-- 停命令停整个进程组（`kill -TERM -- -<PGID>`），停完确认没有留下的进程。
-
-## 经验写回哪
-
-- 个人的长期偏好、协作规矩：请主人跟 Covey 说“记住……”，记进记忆。
-- 某个仓库的工程坑和约定：写回那个仓库的 `AGENTS.md`。
-- 反复用到的流程：做成 Skill 放 `.skills/`。
-""" + RULES_END + "\n"
+RULES = (RULES_BEGIN + "（Covey 的标准段：升级时整段换成新版，别在段里改） -->\n# 主目录\n\n"
+         + RULE_LINES["home"]["agents"] + "\n\n"
+         + "\n".join(f"## {title}\n\n" + rule_lines("agents", keys, bullet="- ") + "\n"
+                     for title, keys in AGENTS_SECTIONS)
+         + RULES_END + "\n")
 OWN = """
 ## 自己的约定
 
@@ -166,6 +190,12 @@ def of(ctx) -> Path:
     return home_dir(getattr(ctx, "default_workdir", None) or ctx.workdir)
 
 
+def resolved(ctx) -> Path:
+    """``of(ctx)`` as a new topic starts in it and is compared with: ``~`` expanded, symbolic links resolved
+    (app/launch_submit.py home_selection, app/submission.py start_workspace)."""
+    return of(ctx).expanduser().resolve()
+
+
 def render(template: str, **values) -> str:
     """``template`` with ``TEMPLATE_VARS`` filled; a variable not given stays as written."""
     out = str(template)
@@ -178,6 +208,13 @@ def render(template: str, **values) -> str:
 def seeded(home) -> bool:
     """Whether Covey made ``home`` (``seed_home``): a taken-over directory is never written into."""
     return (Path(home) / SEED_MARK).is_file()
+
+
+def kind(home) -> str:
+    """``seeded``, a home Covey made (``seed_home``, its mark ``SEED_MARK``: its standard part kept up to date, its
+    repo map in it, its repositories written in place), or ``adopted``, a directory taken over as it was (never
+    written into)."""
+    return "seeded" if seeded(home) else "adopted"
 
 
 def sync_rules(text: str) -> str | None:
@@ -276,6 +313,24 @@ def run_dir_for(config: HomeConfig, home, *, number, topic_id, title="", started
         run = datetime.datetime.fromtimestamp(now).strftime("%Y%m%d-%H%M") + "-" + re.sub(r"[^0-9A-Za-z]", "", task_key)[:4]
     return render(config.runs_template, home=str(home), date=_day(started if started else now), no=number or 0,
                   slug=slug(title), topic8=str(topic_id or "")[:8], run=run)
+
+
+def outputs_for(ctx, topic, *, config: HomeConfig | None = None, task_key: str | None = None) -> str:
+    """The outputs directory of ``ctx``'s topic (``topic_dir``; ``topic`` its topic.json: its ``topic_number``,
+    ``slug`` and ``started_at`` name it), or with ``task_key`` the run's under it (``run_dir_for``), by ``config``
+    (``home.json``, read when not given) and ``of(ctx)``; '' when ``home.json`` is not there and no ``config`` is
+    given (a taken-over home's own AGENTS.md says where outputs go)."""
+    if config is None:
+        if not configured(ctx.state_dir):
+            return ""
+        config = read(ctx.state_dir)
+    topic = topic if isinstance(topic, dict) else {}
+    number = topic.get("topic_number") if type(topic.get("topic_number")) is int else 0
+    named = {"number": number, "topic_id": ctx.topic_id, "title": topic.get("slug") or "",
+             "started": topic.get("started_at")}
+    if task_key is None:
+        return topic_dir(config, of(ctx), **named)
+    return run_dir_for(config, of(ctx), task_key=task_key, **named)
 
 
 def task_roots(config: HomeConfig, home) -> tuple[str, ...]:
@@ -446,6 +501,139 @@ def _write_shim(target, text, tool_bin, script, force, mark="") -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     write_private_text(target, text)
     target.chmod(0o755)
+
+
+# The temporary directories: never a home (check_home) nor a 常用路径 (core/path_memory.py, which takes them from here).
+TEMP_ROOTS = ("/tmp", "/var/tmp", "/dev/shm", "/proc", "/sys", "/dev", "/run")
+# With TEMP_ROOTS, the directories a home is never in or under (check_home).
+SYSTEM_ROOTS = ("/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64", "/boot")
+# check_home's items, in order: one a rule of DESIGN 6.3.
+CHECKS = ("absolute", "home_dir", "system", "data", "install", "parent", "writable", "same", "local")
+CHECK_WORDS = {  # Why an item of check_home failed, by its key; "root" and "not_dir" are two more ways to fail one.
+    "absolute": "要写完整路径，从 / 开头",
+    "home_dir": "这是家目录：话题会在家目录里到处放东西，Harness 的配置也在这里。换一个它下面的子目录",
+    "root": "这是根目录：话题会在整台机器上到处放东西。换一个具体的子目录",
+    "system": "这是系统目录",
+    "data": "这是 Covey 自己的数据目录",
+    "install": "这是 Covey 的安装目录",
+    "parent": "父目录不存在",
+    "not_dir": "这是一个文件，不是目录",
+    "writable": "Covey 写不进",
+    "same": "和现在的一样",
+    "local": "只能是本机路径",
+}
+NO_FACTS = {"exists": False, "empty": False, "entries": 0, "agents": False, "claude": False, "seeded": False,
+            "git": False, "free": None}
+
+
+@dataclass(frozen=True)
+class Check:
+    """What ``check_home`` found: ``ok`` when every item is; ``items`` the rules looked at, in CHECKS order, each
+    {"key", "ok", "words"} (``words`` why not, '' when ok); ``facts`` what the path holds (NO_FACTS's keys), said and
+    never refused."""
+    ok: bool
+    items: list
+    facts: dict
+
+
+def _inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def _forms(folder) -> set:
+    """``folder`` as written (``~`` expanded, normalised) and resolved: a root is compared both ways (/tmp is
+    /private/tmp on macOS; a home directory may be a link)."""
+    plain = os.path.normpath(os.path.expanduser(str(folder)))
+    return {plain, os.path.realpath(plain)}
+
+
+def _under_any(path: str, folders) -> bool:
+    return any(_inside(path, root) for folder in folders if folder for root in _forms(folder))
+
+
+def _facts(target: Path) -> dict:
+    """What the first level of ``target`` holds (never deeper) and the free bytes of its disk (of the nearest folder
+    above it that is there); reads, writes nothing."""
+    import shutil
+
+    facts = dict(NO_FACTS)
+    try:
+        if target.is_dir():
+            with os.scandir(target) as found:
+                names = {entry.name for entry in found}
+            facts.update(exists=True, empty=not names, entries=len(names), agents=(target / "AGENTS.md").is_file(),
+                         claude=(target / "CLAUDE.md").is_file(), seeded=(target / SEED_MARK).is_file(),
+                         git=".git" in names)
+        elif target.exists():
+            facts["exists"] = True
+        there = target
+        while not there.exists() and there != there.parent:
+            there = there.parent
+        facts["free"] = shutil.disk_usage(there).free
+    except OSError:
+        pass
+    return facts
+
+
+def _probe(folder: Path) -> bool:
+    """Whether a file can be made in ``folder``: ``.covey-probe-<random>`` made and removed."""
+    import secrets
+
+    probe = folder / f".covey-probe-{secrets.token_hex(4)}"
+    try:
+        os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        probe.unlink()
+    except OSError:
+        return False
+    return True
+
+
+def check_home(path, *, state_dir=None, data_root=None, install_dirs=(), current=None) -> Check:
+    """Whether ``path`` may become the home, as the web page's change of home checks it (DESIGN 6.3), never at the
+    start: a deployment whose home is the user's own home directory still starts. Each rule an item of CHECKS:
+
+    - ``absolute``: a full path; ``~`` expanded, then resolved (links followed), and every rule after compares that;
+    - ``home_dir``: not ``/``, the user's home directory (``$HOME`` and resolved) or /root;
+    - ``system``: not in or under a temporary or system directory (TEMP_ROOTS, SYSTEM_ROOTS);
+    - ``data``: not ``data_root`` nor anything in it but ``<data_root>/home`` (a new install's home) and what is under
+      that, and not in ``state_dir``; a home that holds the data root is fine (a deployment's often does);
+    - ``install``: not in a release or a checkout of ``install_dirs``;
+    - ``parent``: a directory, or when it is not there yet, its parent one;
+    - ``writable``: a file can be made in it (or in that parent): a probe written and removed, only when the rules
+      before passed, so nothing is ever tried in a home, system or data directory;
+    - ``same``: not ``current``, the home now;
+    - ``local``: a path of this machine, never a device's ``alias:path``.
+
+    A device's path or one that is not absolute is looked at no further (its one item, NO_FACTS). The facts (``_facts``)
+    read the first level only. Takes no lock: call it outside LOCK, it reads (and probes) the disk."""
+    from covey.core.devices import device_shaped
+
+    raw = "" if path is None else str(path)
+    if device_shaped(raw):
+        return Check(False, [{"key": "local", "ok": False, "words": CHECK_WORDS["local"]}], dict(NO_FACTS))
+    if not raw.strip() or not os.path.isabs(os.path.expanduser(raw)):
+        return Check(False, [{"key": "absolute", "ok": False, "words": CHECK_WORDS["absolute"]}], dict(NO_FACTS))
+    target = Path(os.path.expanduser(raw)).resolve()
+    where = str(target)
+    found = {"absolute": ""}  # Key -> why it failed ('' passed), in CHECKS order.
+    found["home_dir"] = "root" if where == "/" else ("home_dir" if where in _forms("~") | {"/root"} else "")
+    found["system"] = "system" if _under_any(where, (*TEMP_ROOTS, *SYSTEM_ROOTS)) else ""
+    in_data = bool(data_root) and _under_any(where, [data_root]) and not _under_any(where, [Path(data_root) / "home"])
+    found["data"] = "data" if in_data or _under_any(where, [state_dir]) else ""
+    found["install"] = "install" if _under_any(where, install_dirs) else ""
+    placed = not any(found.values())
+    folder = target if target.exists() else target.parent
+    if target.exists():
+        found["parent"] = "" if target.is_dir() else "not_dir"
+    else:
+        found["parent"] = "" if folder.is_dir() else "parent"
+    if placed and not found["parent"]:
+        found["writable"] = "" if _probe(folder) else "writable"
+    found["same"] = "same" if current and where in _forms(current) else ""
+    found["local"] = ""
+    items = [{"key": key, "ok": not found[key], "words": CHECK_WORDS[found[key]] if found[key] else ""}
+             for key in CHECKS if key in found]
+    return Check(all(entry["ok"] for entry in items), items, _facts(target))
 
 
 TURN_ENV = ("COVEY_HOME", "COVEY_TOPIC", "COVEY_STATE")  # What ``env`` adds for a turn: never a service's setting.

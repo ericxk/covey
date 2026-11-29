@@ -29,21 +29,14 @@ from covey.core.harness import EXTERNAL as EXTERNAL_OPTION
 from covey.core.state import read_json
 from covey.core.topics import home_start
 
-RULES = ("主目录的规矩：\n"
-         "- 不要在主目录根递归搜索（rg、grep -r、find、ls -R、du），先查常用路径，只搜具体的仓库或子目录。\n"
-         "- 进一个仓库干活之前先读它的 AGENTS.md 或 CLAUDE.md，照它的规矩做。\n"
-         "- 要改仓库：covey repo use <仓库> --write，在它打印的目录里改（按话题建 worktree，不动仓库的主检出；"
-         "常用路径里写着原地改的除外）。只读：covey repo use <仓库>；本话题用到的：covey repo status。\n"
-         "- 主人明说要记住、改用途或状态、去掉一个常用路径时：covey repo add <路径> [用途]、"
-         "covey repo set <名字> <用途|可用|只读|冻结>、covey repo remove <名字>（一轮结束后生效，不用另写进记忆）。")
+# The words are core/home.py RULE_LINES', put together here: this block is every topic's prompt cache prefix, so each
+# constant must stay byte for byte what it was (a change here changes the rules of every topic that starts after it).
+RULES = "主目录的规矩：\n" + home.rule_lines("turn", ("search", "read_guide", "repo_use", "repo_map"), bullet="- ")
 # The home block of a topic that keeps off this machine's files (``local``), after its outputs directory's line.
-EXTERNAL = ("本话题不用本机的仓库和工作区：只用任务给的材料和外部来源；主人没要求时，不翻本地仓库，也不把结论往本地项目上引。\n"
-            "主人点名要看本地代码时，先 covey repo use <仓库>（不知道名字用 covey repo list），按它打印的目录和规范读。\n"
-            "不要递归搜索主目录或家目录这类大目录。")
-OUTPUTS_LINE = "本话题产物目录：{}（输出、日志、临时文件都放这里，每次运行在它下面另建子目录）"
+EXTERNAL = home.rule_lines("external", ("scope", "repo_use", "search"))
+OUTPUTS_LINE = home.RULE_LINES["outputs"]["turn"]
 # The home block's line on devices (core/device_access.py), with COVEY_DEVICES on; never in an EXTERNAL topic's block.
-DEVICE_RULE = ("- 要用别的设备：设备和设备上的目录在常用路径末尾，用 covey device（covey device --help 看用法）；"
-               "只读设备只能看，不能改。")
+DEVICE_RULE = home.rule_lines("turn", ("device",), bullet="- ")
 
 
 def _topic(ctx) -> dict:
@@ -65,10 +58,7 @@ def outputs_dir(ctx, data=None) -> str:
     """The topic's outputs directory (core/home.py ``topic_dir``) when ``home.json`` is there; '' else."""
     if not home.configured(ctx.state_dir):
         return ""
-    data = _topic(ctx) if data is None else data
-    number = data.get("topic_number") if type(data.get("topic_number")) is int else 0
-    return home.topic_dir(home.read(ctx.state_dir), home.of(ctx), number=number, topic_id=ctx.topic_id,
-                          title=data.get("slug") or "", started=data.get("started_at"))
+    return home.outputs_for(ctx, _topic(ctx) if data is None else data, config=home.read(ctx.state_dir))
 
 
 def static_block(ctx) -> str:
@@ -83,8 +73,7 @@ def static_block(ctx) -> str:
         return OUTPUTS_LINE.format(outputs_of(ctx, data)) + "\n" + EXTERNAL
     where = home.of(ctx)
     rendered = repomap.render(ctx.state_dir, where) or repomap.rendered_path(ctx.state_dir, where)
-    lines = [f"主目录：{where}（本话题从这里启动，先遵守这里的 AGENTS.md）",
-             f"常用路径：{rendered}（要动的代码先在这里找仓库）"]
+    lines = [home.RULE_LINES["home"]["turn"].format(where), home.RULE_LINES["map"]["turn"].format(rendered)]
     outputs = outputs_dir(ctx, data)
     if outputs:
         lines.append(OUTPUTS_LINE.format(outputs))
@@ -94,8 +83,9 @@ def static_block(ctx) -> str:
 
 
 def outputs_of(ctx, data=None) -> str:
-    """The topic's outputs directory: the home's (``outputs_dir``), else ``<state>/topics/<id>/outputs`` (as
-    app/tool_limits.py outputs_of)."""
+    """The topic's outputs directory, never '': the home's (``outputs_dir``), else ``<state>/topics/<id>/outputs`` (a
+    taken-over home without ``home.json``). For what must name one anyway: an EXTERNAL topic's block and ``external``'s
+    ``dir``, and the one ``covey device get`` writes into on a device turn (app/repos_turn.py start_devices)."""
     found = outputs_dir(ctx, data)
     return found or str(Path(ctx.state_dir) / "topics" / (ctx.topic_id or "topic") / "outputs")
 
@@ -136,8 +126,6 @@ def env(ctx) -> dict:
     data = _topic(ctx)
     if not home_start(data):
         return found
-    number = data.get("topic_number") if type(data.get("topic_number")) is int else 0
     task = topic_repos.task_dir_of(ctx.state_dir)
-    run = home.run_dir_for(config, home.of(ctx), number=number, topic_id=ctx.topic_id, title=data.get("slug") or "",
-                           started=data.get("started_at"), task_key=task.name if task else "")
+    run = home.outputs_for(ctx, data, config=config, task_key=task.name if task else "")
     return {**found, **home.cache_env(run)}

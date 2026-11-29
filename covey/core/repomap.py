@@ -241,7 +241,7 @@ def replace(repo: Repo, **changes) -> Repo:
 
 def rendered_path(state_dir, home) -> Path:
     """Where ``repos.md`` is: in a home Covey made, the home; else the state directory (a taken-over home gets no file)."""
-    return Path(home) / RENDERED_FILE if home and homes.seeded(home) else Path(state_dir) / RENDERED_FILE
+    return Path(home) / RENDERED_FILE if home and homes.kind(home) == "seeded" else Path(state_dir) / RENDERED_FILE
 
 
 def _cell(text) -> str:
@@ -367,7 +367,7 @@ def migrate_v1(state_dir, workdir) -> str:
         render(state_dir, workdir)
         return "repos_v1: repos.json already there"
     home = homes.home_dir(workdir)
-    mode = "inplace" if homes.seeded(home) else "worktree"
+    mode = "inplace" if homes.kind(home) == "seeded" else "worktree"
     repos = migrate_from_workspaces(state_dir, home, write_mode=mode)
     names = {repo.name for repo in repos}
     paths = {os.path.normpath(repo.path) for repo in repos}
