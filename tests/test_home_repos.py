@@ -82,13 +82,63 @@ class HomeTest(Sandbox):
         self.assertLessEqual({"AGENTS.md", "CLAUDE.md", ".ignore", home.SEED_MARK, ".skills/", "tasks/runs/",
                               ".claude/skills", ".agents/skills"}, set(made))
         self.assertEqual((fresh / "AGENTS.md").read_text(), (fresh / "CLAUDE.md").read_text())
-        self.assertLessEqual(len((fresh / "AGENTS.md").read_text().splitlines()), 60)
+        self.assertLessEqual(len((fresh / "AGENTS.md").read_text().splitlines()), 45)
+        self.assertIn(home.TASKS_README, made)
         self.assertEqual(os.readlink(fresh / ".claude" / "skills"), "../.skills")
         self.assertTrue(home.seeded(fresh))
         self.assertEqual(home.seed_home(fresh), [])  # Again: everything is there.
         (self.home / "notes.txt").write_text("mine")
         self.assertEqual(home.seed_home(self.home), [])  # Taken over: nothing written into it.
         self.assertEqual(sorted(p.name for p in self.home.iterdir()), ["notes.txt"])
+
+    def test_the_standard_rules_cover_the_homes_care_and_name_nothing_of_one_deployment(self):
+        """T984: AGENTS.md (≤45 lines) and tasks/README.md say where scripts, run data and shared tools go, keep off /tmp
+        and secrets, bound every search, send project code to its repository and devices through ``covey device``, and
+        where a lesson is written back; Covey's part between the marks, the user's after it."""
+        text = home.AGENTS_TEXT
+        for part in ("tasks/sessions/", "tasks/runs/", "tasks/shared/", "/tmp", "密钥", "凭据", "timeout", "进程组",
+                     "covey repo use <名字> --write", "covey repo use <名字>", "covey device", "只读", "记忆",
+                     "仓库的 `AGENTS.md`", ".skills/", "常用路径"):
+            self.assertIn(part, text)
+        self.assertTrue(text.startswith(home.RULES_BEGIN))
+        self.assertLess(text.index(home.RULES_END), text.index("## 自己的约定"))
+        for part in ("sessions/", "runs/", "shared/", "README.md"):
+            self.assertIn(part, home.TASKS_TEXT)
+        for words in (text, home.TASKS_TEXT):
+            self.assertNotRegex(words, r"/mnt/|/home/|/Users/|/data/|@\w+\.com")
+
+    def test_sync_rules_brings_the_standard_part_up_to_date_and_keeps_the_rest(self):
+        own = "\n## 自己的约定\n\n- 回复先给结论\n"
+        older = "# 我的主目录\n" + home.RULES_BEGIN + " 旧说明 -->\n旧的一条\n" + home.RULES_END + "\n" + own
+        synced = home.sync_rules(older)
+        self.assertEqual(synced, "# 我的主目录\n" + home.RULES + own)
+        self.assertIsNone(home.sync_rules(synced))  # Already this release's: nothing to write.
+        self.assertEqual(home.sync_rules(home.OLD_AGENTS_TEXTS[0]), home.AGENTS_TEXT)  # The old five rules, untouched.
+        for kept in (home.OLD_AGENTS_TEXTS[0] + "6. 我加的\n", "# 我自己写的规矩\n",
+                     home.RULES_END + "\n" + home.RULES_BEGIN + " -->\n", home.RULES + home.RULES):
+            self.assertIsNone(home.sync_rules(kept))  # By hand without the marks, or the marks broken.
+
+    def test_refresh_updates_a_home_covey_made_and_writes_nothing_into_one_taken_over(self):
+        fresh = self.root / "fresh"
+        home.seed_home(fresh)
+        (fresh / "AGENTS.md").write_text(home.OLD_AGENTS_TEXTS[0])
+        mine = home.AGENTS_TEXT.replace("原样保留。\n", "原样保留。\n\n- 只在 worktree 里改\n")
+        (fresh / "CLAUDE.md").write_text(mine.replace("这是 Covey 的主目录", "旧的标准段"))
+        (fresh / home.TASKS_README).unlink()
+        self.assertEqual(sorted(home.refresh(fresh)), ["AGENTS.md", "CLAUDE.md", home.TASKS_README])
+        self.assertEqual((fresh / "AGENTS.md").read_text(), home.AGENTS_TEXT)
+        self.assertEqual((fresh / "CLAUDE.md").read_text(), mine)
+        self.assertEqual(home.refresh(fresh), [])  # Idempotent.
+        (fresh / "AGENTS.md").write_text("# 全是我自己写的\n")
+        self.assertEqual(home.refresh(fresh), [])
+        self.assertEqual((fresh / "AGENTS.md").read_text(), "# 全是我自己写的\n")
+        taken = self.home
+        (taken / "AGENTS.md").write_text(home.OLD_AGENTS_TEXTS[0])  # Even the old text: not Covey's home.
+        before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in taken.iterdir()}
+        self.assertEqual(home.refresh(taken), [])
+        self.assertEqual({p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in taken.iterdir()}, before)
+        self.assertEqual(home.refresh(self.root / "missing"), [])
+        self.assertFalse((self.root / "missing").exists())
 
     def test_home_json_is_written_only_for_a_home_covey_made(self):
         self.assertIn("taken-over", home.migrate_v1(self.state, self.home))

@@ -412,6 +412,11 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # Old records migrated before anything reads them (core/migrate.py); once done, one file read.
             from covey.core.migrate import migrate
             migrate(ctx.state_dir, log=self.runtime.log, workdir=ctx.default_workdir)  # The home's steps too.
+            # A home Covey made gets this release's standard rules (core/home.py refresh); a taken-over one nothing.
+            from covey.core import home as homes
+            synced = homes.refresh(homes.of(ctx))
+            if synced:
+                self.runtime.log(f"home refreshed: {', '.join(synced)}")
             warm_records(ctx.state_dir)  # Read meanwhile: the recovery below reads every job and question record.
             self.butler.settle(ctx, self.runtime.log)  # An idle compaction the last Bridge left (app/butler.py).
             self.welcome.settle(ctx)  # Whether this deployment gets its welcome card, once (app/welcome.py).

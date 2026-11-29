@@ -1,9 +1,10 @@
 """./install 的安装器本体：一遍跑完，手机扫码，官方斜杠命令自动注册，最后发一句话就有回答（docs/install.md）。
 
 步骤（每步一行标题，之后只有必要的提示）：
-  1 检查环境和目录   Python、平台；数据根、工作区、临时目录、浏览器和 lark-cli 的安装位置都给默认值并自动建；在检出里运行、
-                    没给 --workdir 时终端里问一次默认工作区（回车用 <数据根>/home，新建的空目录里放一份说明
-                    core/home.py seed_home）；重跑沿用上次注册的工作区（install.json）
+  1 检查环境和目录   Python、平台；数据根、主目录、临时目录、浏览器和 lark-cli 的安装位置都给默认值并自动建；没给
+                    --workdir 时主目录直接用 <数据根>/home（Covey 建的普通目录，不问、不看在哪运行、不 git init，里面放
+                    打理规范 core/home.py seed_home）；给了 --workdir 就接管那个目录、一个文件都不写；重跑沿用上次注册的
+                    主目录（install.json），Covey 建的那个顺带刷新规范的标准段（core/home.py refresh）
   2 准备 lark-cli   没有就装（npm 全局，不行装到数据根下 tools/）；``--skills`` 才同步 Skills
   3 检查 Harness    对 claude、codex、agy 各做一次真实调用（service/install_probe.py），分清没登录、网络不通、其他；PATH 里
                     没有的再看 ~/.local/bin、~/.claude/local（找到就把目录加进服务的 PATH）；没装的合成一句“不用每个都装”；
@@ -21,7 +22,7 @@
   6 等待就绪        bin/covey_doctor.py 退出码 0（没就绪时打出它的中文摘要）；在终端里运行时接着等私聊里第一句话真的有了回答
                     （core/welcome.py first_answer，最多 ANSWER_SECONDS，每到一步一行；Ctrl-C 不等，超时不算失败，只说该查什么）
 
-停下时（Fail，或命令超时、文件写不了）打印停在哪、下一步做什么和安装日志在哪；装好时最后几行写数据根、状态目录、默认工作区、
+停下时（Fail，或命令超时、文件写不了）打印停在哪、下一步做什么和安装日志在哪；装好时最后几行写数据根、状态目录、主目录、
 服务开着的功能和多开的命令（演示套餐、单个开关），再请主人去私聊发一句话。
 幂等：已有的 lark-cli profile、授权、应用配置、服务都复用，只做缺的；``--reconfigure`` 才重来。
 浏览器登录态放本次运行的临时目录，结束时删掉（``--keep-login`` 留下并说明路径）。
@@ -175,7 +176,7 @@ def parser():
     p.add_argument("--skills", action="store_true", help="同时把 skills/ 同步到 Codex 和 Claude 的 Skills 目录（默认不做）")
     p.add_argument("--non-interactive", action="store_true", help="不提问（代理地址等）；缺什么就报什么退出")
     p.add_argument("--data-home", help="数据根（默认：COVEY_DATA_HOME，没设时是仓库同级的 <仓库目录名>-data）")
-    p.add_argument("--workdir", help="默认工作区（默认：当前目录；在仓库里运行时用 <数据根>/home）")
+    p.add_argument("--workdir", help="主目录：每个话题从这里启动（默认 <数据根>/home，Covey 新建的普通目录；给了就接管这个目录，不往里写文件）")
     p.add_argument("--keep-login", action="store_true", help="结束后不删浏览器里主人的网页登录（默认删）")
     p.add_argument("--browser", action="store_true", help="改用无头浏览器扫一次码完成建应用和授权（默认不用浏览器、直接手机扫码，"
                    "避免无头 Linux 触发条件访问设备认证；若遇条件访问仍会自动切回手机扫码）")
@@ -386,15 +387,17 @@ class Installer:
         try:
             self.workdir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            raise Fail(f"默认工作区建不了：{self.workdir}（{exc.strerror or type(exc).__name__}）",
-                       next="换一个能写的目录：./install --workdir <你的项目目录>") from None
-        self.note(f"数据根 {self.data}；默认工作区 {self.workdir}")
+            raise Fail(f"主目录建不了：{self.workdir}（{exc.strerror or type(exc).__name__}）",
+                       next="换一个能写的目录：./install --workdir <目录>") from None
+        self.note(f"数据根 {self.data}；主目录 {self.workdir}")
         if made and home.seed_home(self.workdir):
-            self.note("主目录是新建的空目录，里面放了一份说明（AGENTS.md）。要它在你的项目里干活：飞书里「设置」→「工作区」"
-                      "添加项目目录，或 ./install --workdir <项目目录>")
+            self.note("主目录是 Covey 新建的普通目录，放了打理规范（AGENTS.md）和 tasks/。要在你的项目里干活：飞书里把项目路径"
+                      "发给它，用过就记进记忆里的常用路径；要换主目录：./install --workdir <目录>")
+        elif not made and home.refresh(self.workdir):
+            self.note("主目录的打理规范已换成这一版的标准段（你自己写的部分原样保留）")
 
     def recorded_workdir(self):
-        """The default workspace this data root's last run registered (install.json, the fingerprint), when it is still a
+        """The home this data root's last run registered (install.json, the fingerprint), when it is still a
         directory; else None."""
         try:
             recorded = json.loads((self.data / "install.json").read_text()).get("workdir")
@@ -403,29 +406,16 @@ class Installer:
         return Path(recorded) if isinstance(recorded, str) and recorded and Path(recorded).is_dir() else None
 
     def choose_workdir(self):
-        """(the default workspace, whether it is the <data>/home this run makes): ``--workdir``; else the one the last
-        run registered (a re-run keeps what was chosen); else the current directory, or in the checkout <data>/home,
-        which a run in a terminal offers to change once (docs/install.md 它做了什么)."""
+        """(the home, whether it is the <data>/home Covey makes): ``--workdir``, taken over as it is (<data>/home given so
+        counts as the one Covey makes); else the one the last run registered (a re-run keeps what was chosen); else
+        <data>/home, never asked and never the directory the run is in (docs/install.md 它做了什么)."""
+        default = self.data / "home"
         if self.args.workdir:
-            return Path(self.args.workdir).expanduser().resolve(), False
+            chosen = Path(self.args.workdir).expanduser().resolve()
+            return chosen, chosen == default.resolve()
         recorded = self.recorded_workdir()
         if recorded is not None:
             return recorded, False
-        here = Path.cwd().resolve()
-        if here != REPO_ROOT.resolve():
-            return here, False
-        default = self.data / "home"
-        if not self.interactive:
-            return default, True
-        for _ in range(2):
-            answer = self.ask(f"    新话题默认在哪个目录干活？输入你的项目目录（如 ~/code/myapp），直接回车用 {default}"
-                              "（新建的空目录，之后在飞书「设置」→「工作区」也能加）：").strip()
-            if not answer:
-                break
-            chosen = Path(answer).expanduser().resolve()
-            if chosen.is_dir():
-                return chosen, False
-            self.note(f"没有这个目录：{chosen}")
         return default, True
 
     # 2 -----------------------------------------------------------------------------------------
@@ -1539,7 +1529,7 @@ class Installer:
         service = self.entry("covey_service.py")
         lines = ["", "装在这里：", f"    数据根      {self.data}", f"    状态目录    {state}（日志 {state / 'bridge.log'}）"]
         if self.workdir:
-            lines.append(f"    默认工作区  {self.workdir}")
+            lines.append(f"    主目录      {self.workdir}")
         words = self.feature_words(environment)
         if words:
             lines.append("已经开着：" + "、".join(words))

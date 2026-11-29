@@ -187,8 +187,10 @@ class CardTest(unittest.TestCase):
         words = texts(cards.welcome_card({**VIEW, "bare_workspace": True}))
         self.assertIn(cards.BARE_WORKSPACE, words)
         self.assertLess(words.index("/absolute/work"), words.index(cards.BARE_WORKSPACE))
-        self.assertIn("「常用路径」", cards.BARE_WORKSPACE)
-        self.assertNotIn("工作区", cards.BARE_WORKSPACE)
+        for part in ("项目路径直接发给我", "常用路径", "设备"):  # T984: send the path; no page of the settings named.
+            self.assertIn(part, cards.BARE_WORKSPACE)
+        for gone in ("工作区", "设置的「常用路径」页"):
+            self.assertNotIn(gone, cards.BARE_WORKSPACE)
         self.assertNotIn(cards.BARE_WORKSPACE, texts(cards.welcome_card(VIEW)))
 
     def test_an_example_tried_is_off_and_one_that_failed_is_offered_again(self):

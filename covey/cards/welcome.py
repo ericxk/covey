@@ -9,7 +9,7 @@ the launch card), 这台机器 (the Harnesses, those unavailable now, the home),
 
 - ``host``: the machine's name; ``harnesses``: the titles of the Harnesses this Bridge enables; ``down``: [title, why] of
   those the availability watch found unavailable;
-- ``workspace``, ``workdir``: the default workspace's name and directory, the deployment's home (shown as 主目录, its directory);
+- ``workspace``, ``workdir``: the name and directory of the deployment's home (shown as 主目录, its directory);
   ``bare_workspace``: True while it holds no project (BARE_WORKSPACE under it);
 - ``butler``: '' with the butler, else why not: NO_CLAUDE, OFF, DOWN (BUTLER_WORDS);
 - ``examples``: their words; ``tried``: the examples clicked, by their index as a string, and what came of each
@@ -26,7 +26,7 @@ ICON = "start_outlined"
 TITLE = "欢迎使用 Covey"
 TRY, TRIED_LABEL = "发这句", "已发出"
 # Under the home while it holds no project (``bare_workspace``): how to put one in its place.
-BARE_WORKSPACE = "里面还没有项目：把你的项目放进主目录，或在网页设置的「常用路径」页加上；新话题都从主目录开始"
+BARE_WORKSPACE = "里面还没有项目：把项目路径直接发给我，用过就记进记忆里的常用路径；开了网页的，也能在网页上管常用路径和设备。新话题都从主目录开始"
 STARTING, SENT, FAILED, UNCERTAIN = "starting", "sent", "failed", "uncertain"  # What became of a click on an example.
 TRIED = frozenset({STARTING, SENT, UNCERTAIN})  # The button is off: never sent twice (a failed one is offered again).
 NO_CLAUDE, OFF, DOWN = "no_claude", "off", "down"  # Why the private chat has no butler.

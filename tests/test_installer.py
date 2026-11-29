@@ -984,9 +984,10 @@ class UpgraderTest(InstallerCase):
 
 
 class WorkspaceTest(InstallerCase):
-    """D1 (T647): in the checkout without --workdir a terminal run asks once where new topics work; Enter (or a directory that
-    is not there, twice) keeps <data>/home, which is seeded (core/home.py seed_home) while it is empty; a re-run
-    keeps the workspace the last run registered (install.json); a project directory is never written to."""
+    """T984 (was D1, T647): without --workdir the home is <data>/home, a plain directory Covey makes and seeds (core/home.py
+    seed_home), never asked and never the directory the run is in, never a git repository; --workdir takes a directory
+    over as it is (nothing written into it); a re-run keeps the home the last run registered (install.json) and brings a
+    home Covey made up to this release's rules (core/home.py refresh)."""
 
     def check(self, *, interactive, answers=(), here=REPO, argv=()):
         args = installer.parser().parse_args(["--data-home", str(self.data), *argv])
@@ -1000,42 +1001,62 @@ class WorkspaceTest(InstallerCase):
             ins.check_environment()
         return ins, asked
 
-    def test_a_terminal_run_in_the_checkout_asks_once_and_takes_a_project_as_it_is(self):
+    def test_without_workdir_the_home_is_made_under_the_data_root_without_a_question(self):
         project = self.root / "myapp"
         project.mkdir()
-        ins, asked = self.check(interactive=True, answers=[str(project)])
-        self.assertEqual((ins.workdir, len(asked)), (project.resolve(), 1))
-        self.assertIn("新话题默认在哪个目录干活", asked[0])
-        self.assertEqual(list(project.iterdir()), [])  # Nothing is written into a project.
-        self.assertFalse((self.data / "home").exists())
-
-    def test_enter_or_a_missing_directory_twice_keeps_the_new_workspace_with_its_guide(self):
-        for number, answers in enumerate(([""], ["/absolute/nowhere", "/absolute/nowhere-either"])):
-            with self.subTest(answers=answers):
+        for number, (interactive, here) in enumerate(((True, REPO), (True, project), (False, project))):
+            with self.subTest(interactive=interactive, here=here):
                 self.data = self.root / f"data-{number}"
                 self.lines.clear()
-                ins, asked = self.check(interactive=True, answers=answers)
-                self.assertEqual((ins.workdir, len(asked)), (self.data / "home", len(answers)))
+                ins, asked = self.check(interactive=interactive, here=here)
+                self.assertEqual((ins.workdir, asked), (self.data / "home", []))
                 self.assertTrue(home.seeded(ins.workdir))
-                self.assertTrue((ins.workdir / "AGENTS.md").is_file())
+                for name in ("AGENTS.md", "CLAUDE.md", home.TASKS_README):
+                    self.assertTrue((ins.workdir / name).is_file(), name)
+                self.assertFalse((ins.workdir / ".git").exists())  # A plain directory: no git init.
                 self.assertTrue(welcome.bare_workspace(ins.workdir))
-                self.assertIn("「设置」→「工作区」", self.text())
+                self.assertIn("主目录", self.text())
                 self.assertIn("--workdir", self.text())
-        self.assertIn("没有这个目录：/absolute/nowhere", self.text())
+                self.assertNotIn("工作区", self.text())
+        self.assertEqual(list(project.iterdir()), [])  # The directory the run is in is never the home.
 
-    def test_no_terminal_asks_nothing_and_a_rerun_keeps_the_workspace_it_registered(self):
-        ins, asked = self.check(interactive=False)
-        self.assertEqual((asked, ins.workdir), ([], self.data / "home"))
+    def test_a_rerun_keeps_the_home_it_registered_and_workdir_takes_one_over(self):
         project = self.root / "proj"
         project.mkdir()
+        (project / "main.py").write_text("print(1)\n")
+        self.data.mkdir(parents=True, exist_ok=True)
         (self.data / "install.json").write_text(json.dumps({"workdir": str(project)}))
-        ins, asked = self.check(interactive=True)  # A terminal in the checkout: still no question.
+        ins, asked = self.check(interactive=True)
         self.assertEqual((asked, ins.workdir), ([], project))
-        ins, _ = self.check(interactive=True, argv=["--workdir", str(self.root / "other")])  # --workdir wins.
-        self.assertEqual(ins.workdir, (self.root / "other").resolve())
+        other = self.root / "other"
+        ins, _ = self.check(interactive=True, argv=["--workdir", str(other)])  # --workdir wins, taken over.
+        self.assertEqual(ins.workdir, other.resolve())
+        self.assertEqual(list(other.iterdir()), [])
+        self.assertEqual(sorted(p.name for p in project.iterdir()), ["main.py"])
         (self.data / "install.json").write_text(json.dumps({"workdir": "/absolute/gone"}))  # Not a directory any more.
-        ins, asked = self.check(interactive=False, here=project)  # Outside the checkout: the current directory.
-        self.assertEqual((asked, ins.workdir), ([], project))
+        ins, asked = self.check(interactive=False, here=project)
+        self.assertEqual((asked, ins.workdir), ([], self.data / "home"))
+        self.assertTrue(home.seeded(ins.workdir))
+
+    def test_workdir_naming_the_data_roots_home_is_the_one_covey_makes(self):
+        ins, _ = self.check(interactive=False, argv=["--workdir", str(self.data / "home")])
+        self.assertEqual(ins.workdir, (self.data / "home").resolve())
+        self.assertTrue(home.seeded(ins.workdir))
+
+    def test_a_rerun_brings_a_home_covey_made_up_to_this_releases_rules(self):
+        made = self.data / "home"
+        home.seed_home(made)
+        (made / "AGENTS.md").write_text(home.OLD_AGENTS_TEXTS[0])  # An older release's, word for word.
+        (made / "CLAUDE.md").write_text(home.AGENTS_TEXT + "我自己的一条\n")
+        (made / home.TASKS_README).unlink()
+        (self.data / "install.json").write_text(json.dumps({"workdir": str(made)}))
+        self.lines.clear()
+        ins, _ = self.check(interactive=False)
+        self.assertEqual(ins.workdir, made)
+        self.assertEqual((made / "AGENTS.md").read_text(), home.AGENTS_TEXT)
+        self.assertEqual((made / "CLAUDE.md").read_text(), home.AGENTS_TEXT + "我自己的一条\n")
+        self.assertTrue((made / home.TASKS_README).is_file())
+        self.assertIn("标准段", self.text())
 
     def test_a_home_with_anything_in_it_is_taken_over_and_written_nothing(self):
         folder = self.data / "home"
@@ -1163,7 +1184,7 @@ class ClosingTest(InstallerCase):
         text = self.closing()
         state = self.data / "harness-cli_fake"
         for words in (f"数据根      {self.data}", f"状态目录    {state}（日志 {state / 'bridge.log'}）",
-                      f"默认工作区  {self.root / 'work'}",
+                      f"主目录      {self.root / 'work'}",
                       "已经开着：管家、专项（叫醒负责人、停住问你、专项记忆、问题分流）、整理专项（只提议）、"
                       "到点回来看、记忆、知识条目、置顶的「手上的事」、话题看板、早晚汇总（09:30、21:30）、管家同时做几件事、派发卡、"
                       "飞书 SDK 收消息（收下先落盘，重启不丢）、飞书 SDK 写卡片",

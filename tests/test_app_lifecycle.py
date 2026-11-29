@@ -270,7 +270,7 @@ class StartOrderTest(unittest.TestCase):
     the identity check and before the recovery (its events wait for their consumers, which start with the workers);
     with lark-cli's consumers it starts with the workers, as before. The job and question records are read meanwhile."""
 
-    def start(self, env):
+    def start(self, env, home=None):
         from covey.feishu import ws_intake
         self.addCleanup(ws_intake.reset)
         app = UnifiedBridgeApp(script_path=REPO / "bin/covey_bridge.py")
@@ -294,8 +294,44 @@ class StartOrderTest(unittest.TestCase):
                 mock.patch.object(app, "notify_stale_jobs", step("adopt and interrupt")), \
                 mock.patch("covey.app.unified.supervised", step("workers", mock.Mock())), \
                 mock.patch.object(app, "consume_loop", step("consume")):
-            app.main(["--state-dir", str(Path(tmp) / "state"), "--workdir", tmp, "--profile", "unit"])
+            workdir = home(Path(tmp)) if home else tmp
+            app.main(["--state-dir", str(Path(tmp) / "state"), "--workdir", str(workdir), "--profile", "unit"])
         return [name for n, name in enumerate(calls) if not n or calls[n - 1] != name]
+
+    def test_the_start_brings_a_home_covey_made_up_to_date_and_leaves_a_taken_over_one_alone(self):
+        """T984: core/home.py refresh at the Bridge's start, after the migration: the old five rules become this
+        release's standard rules, the user's part kept; a home without the mark is never written into."""
+        from covey.core import home as homes
+        seen = {}
+
+        def seeded(tmp):
+            made = tmp / "home"
+            homes.seed_home(made)
+            (made / "AGENTS.md").write_text(homes.OLD_AGENTS_TEXTS[0])
+            (made / "CLAUDE.md").write_text(homes.AGENTS_TEXT + "- 我自己的\n")
+            seen["seeded"] = lambda: ((made / "AGENTS.md").read_text(), (made / "CLAUDE.md").read_text())
+            return made
+
+        def taken(tmp):
+            mine = tmp / "mine"
+            mine.mkdir()
+            (mine / "AGENTS.md").write_text(homes.OLD_AGENTS_TEXTS[0])
+            seen["taken"] = lambda: sorted((p.name, p.read_text()) for p in mine.iterdir())
+            return mine
+
+        original = homes.refresh
+
+        def refresh(where):
+            found = original(where)
+            seen.setdefault("results", []).append((seen[key](), found))
+            return found
+        for key, home in (("seeded", seeded), ("taken", taken)):
+            with mock.patch.object(homes, "refresh", side_effect=refresh):
+                self.start({}, home=home)
+        (agents, claude), made = seen["results"][0]
+        self.assertEqual((agents, claude), (homes.AGENTS_TEXT, homes.AGENTS_TEXT + "- 我自己的\n"))
+        self.assertEqual(made, ["AGENTS.md"])
+        self.assertEqual(seen["results"][1], ([("AGENTS.md", homes.OLD_AGENTS_TEXTS[0])], []))
 
     def test_the_sdk_connection_starts_once_the_identity_is_checked_and_before_the_recovery(self):
         self.assertEqual(self.start({"COVEY_EVENT_TRANSPORT": "sdk"}),

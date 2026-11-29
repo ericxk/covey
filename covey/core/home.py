@@ -2,8 +2,10 @@
 
 The home is the service's ``--workdir``: one way to start, no second path (docs/configuration.md 主目录与常用路径). A
 taken-over directory gets no file written into it; a home Covey made (``seed_home``: a new install's ``<数据根>/home``)
-has a short AGENTS.md (and the same CLAUDE.md), the rendered repo map, ``.ignore``, ``.skills`` and ``tasks/``, and a
-mark (``SEED_MARK``) that says so. ``home.json`` holds the templates of a topic's run and session directories and
+has a short AGENTS.md (and the same CLAUDE.md: Covey's standard part between two marks, then the user's own), the
+rendered repo map, ``.ignore``, ``.skills``, ``tasks/`` with its README, and a mark (``SEED_MARK``) that says so;
+``refresh`` (the Bridge's start, a re-run of ./install) brings the standard part to this release's and keeps the rest
+(``sync_rules``). ``home.json`` holds the templates of a topic's run and session directories and
 whether the Harness's cache variables point into the run directory; a taken-over home without one shows no outputs
 directory (its own AGENTS.md says where outputs go). ``env`` is what every Harness process gets: ``COVEY_HOME``,
 ``COVEY_TOPIC``, ``COVEY_STATE`` and ``<数据根>/bin`` (where ``ensure_shim`` puts the ``covey`` command) first on
@@ -32,8 +34,48 @@ SEARCH_SHIMS = ("rg", "find", "fd", "du", "tree", "grep", "ls")  # <数据根>/b
 SHIM_MARK = "Covey 的搜索垫片"  # In every search shim: ensure_shim never overwrites a file without it.
 SLUG_CHARS = 24
 CACHE_VARS = ("TMPDIR", "XDG_CACHE_HOME", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache")
-# The home's AGENTS.md (and CLAUDE.md, the same text) in a home Covey made: ≤60 lines, the home's few rules.
-AGENTS_TEXT = """# 主目录
+# The home's AGENTS.md (and CLAUDE.md, the same text) in a home Covey made: ≤45 lines, RULES (the standard part, between
+# RULES_BEGIN and RULES_END, which ``sync_rules`` puts this release's into) and OWN (the user's part, never touched again).
+RULES_BEGIN = "<!-- covey-home-rules:begin"
+RULES_END = "<!-- covey-home-rules:end -->"
+RULES = RULES_BEGIN + """（Covey 的标准段：升级时整段换成新版，别在段里改） -->
+# 主目录
+
+这是 Covey 的主目录：每个话题都从这里启动。常用的仓库、目录和设备在常用路径里（`repos.md`，Covey 生成，不要手改）。
+
+## 目录分工
+
+- `tasks/sessions/<话题>/`：一次性脚本、排查工具和交接说明（`README.md`：用途、入口命令、怎么接着做）。
+- `tasks/runs/<话题>/<运行>/`：输入、输出、日志、缓存、临时文件，每次运行一个子目录。
+- `tasks/shared/<工具>/`：确认要跨任务复用的工具，附用法说明。
+- 不写系统 `/tmp` 和主目录根：临时目录和缓存显式指到本次运行的目录下。
+
+## 仓库与设备
+
+- 进仓库先读它的 `AGENTS.md` 或 `CLAUDE.md`，照它的规矩做；已有项目的正式代码和测试留在各自仓库，不散落到主目录根。
+- 改仓库：`covey repo use <名字> --write`，按话题建（或复用）worktree，在打印的目录里改；只读看：`covey repo use <名字>`。
+- 去别的机器用 `covey device`：先读那边仓库或目录的规范，只读的设备只看不改。
+
+## 安全与搜索
+
+- 不读、不打印、不保存密钥和凭据（令牌、密码、登录文件），也不写进代码、日志和文档。
+- 不在主目录根或数据目录递归搜索（`rg`、`grep -r`、`find`、`ls -R`、`du`）：先查常用路径，只搜具体的仓库或子目录，限深度、设超时（如 `timeout 30s`），跳过数据、依赖和产物目录。
+- 停命令停整个进程组（`kill -TERM -- -<PGID>`），停完确认没有留下的进程。
+
+## 经验写回哪
+
+- 个人的长期偏好、协作规矩：请主人跟 Covey 说“记住……”，记进记忆。
+- 某个仓库的工程坑和约定：写回那个仓库的 `AGENTS.md`。
+- 反复用到的流程：做成 Skill 放 `.skills/`。
+""" + RULES_END + "\n"
+OWN = """
+## 自己的约定
+
+写在这下面：Covey 升级只换上面标准段里的内容，这一段原样保留。
+"""
+AGENTS_TEXT = RULES + OWN
+# The whole AGENTS.md an older release's seed_home wrote: one still word for word this becomes AGENTS_TEXT (sync_rules).
+OLD_AGENTS_TEXTS = ("""# 主目录
 
 这是 Covey 的主目录：每个话题都从这里启动。代码仓库和常用目录在常用路径里（`repos.md`，由 Covey 生成，不要手改）。
 
@@ -44,6 +86,18 @@ AGENTS_TEXT = """# 主目录
 3. 不要在主目录根递归搜索（`rg`、`grep -r`、`find`、`ls -R`、`du`）：先查常用路径，只搜具体的仓库或子目录。
 4. 任务的输出、日志、临时文件放 `tasks/runs/` 下本话题的目录，不要散落在主目录根。
 5. 自己的 Skill 放 `.skills/`。
+""",)
+RULE_FILES = ("AGENTS.md", "CLAUDE.md")  # Both AGENTS_TEXT; their standard part is kept up to date (sync_rules).
+TASKS_README = "tasks/README.md"
+# tasks/README.md in a home Covey made: written when missing, never rewritten (the folders' templates: HomeConfig).
+TASKS_TEXT = """# tasks：话题的脚本和运行数据
+
+Covey 建主目录时生成；可以改，Covey 不会覆盖这份。
+
+- `sessions/<日期>-T<话题号>-<短名>/`：这个话题的脚本、排查工具和 `README.md`（用途、入口命令、依赖、运行数据在哪、现在的状态、怎么接着做）。同一话题续做时复用原目录。
+- `runs/<日期>-T<话题号>-<短名>/<运行>/`：输入、输出、日志、缓存、临时文件、虚拟环境和下载；每次运行一个子目录，不覆盖别的运行。
+- `shared/<工具名>/`：确认要跨任务复用的工具，附 `README.md` 写用法；一次性的脚本仍留在各自话题的目录里。
+- 已有项目的正式代码回各自仓库，这里只放不属于任何仓库的杂活。`runs/` 不进 git，搜索时跳过（主目录的 `.ignore` 已写）。
 """
 IGNORE_TEXT = """# Covey 主目录：搜索时跳过数据、依赖和产物
 *-data/
@@ -126,10 +180,29 @@ def seeded(home) -> bool:
     return (Path(home) / SEED_MARK).is_file()
 
 
+def sync_rules(text: str) -> str | None:
+    """What an AGENTS.md (or CLAUDE.md) of a home Covey made holding ``text`` becomes: the lines from RULES_BEGIN to
+    RULES_END replaced by this release's RULES, every line outside kept as it is; AGENTS_TEXT for one still word for word
+    an older release's whole text (OLD_AGENTS_TEXTS). None to leave it: already this release's, written by hand without
+    the marks, or the marks not one begin before one end."""
+    if text in OLD_AGENTS_TEXTS:
+        return AGENTS_TEXT
+    lines = text.splitlines(keepends=True)
+    begins = [n for n, line in enumerate(lines) if line.lstrip().startswith(RULES_BEGIN)]
+    ends = [n for n, line in enumerate(lines) if line.strip() == RULES_END]
+    if len(begins) != 1 or len(ends) != 1 or begins[0] > ends[0]:
+        return None
+    tail = "".join(lines[ends[0] + 1:])
+    out = "".join(lines[:begins[0]]) + RULES + tail
+    return None if out == text else out
+
+
 def seed_home(home) -> list[str]:
-    """Make the home's few files (AGENTS.md, CLAUDE.md, .ignore, .skills with the Harnesses' links to it, tasks/) in
-    ``home`` when it is missing, empty or one Covey made; a file already there is kept. A directory with anything else
-    in it is taken over: nothing is written and [] comes back. The paths made, relative to ``home``."""
+    """Make the home's few files (AGENTS.md, CLAUDE.md, .ignore, tasks/README.md, .skills with the Harnesses' links to
+    it, tasks/) in ``home`` when it is missing, empty or one Covey made; a file already there is kept, but for the
+    standard part of AGENTS.md and CLAUDE.md, which ``sync_rules`` brings to this release's. A directory with anything
+    else in it is taken over: nothing is written and [] comes back. The paths made or brought up to date, relative to
+    ``home``."""
     home = Path(home)
     try:
         if home.exists() and not seeded(home) and any(home.iterdir()):
@@ -138,17 +211,22 @@ def seed_home(home) -> list[str]:
         return []
     made = []
     home.mkdir(parents=True, exist_ok=True)
+    for folder in (".skills", "tasks/sessions", "tasks/runs", "tasks/shared"):
+        if not (home / folder).is_dir():
+            (home / folder).mkdir(parents=True, exist_ok=True)
+            made.append(folder + "/")
     files = {SEED_MARK: json.dumps({"version": 1, "seeded_at": int(time.time())}) + "\n", "AGENTS.md": AGENTS_TEXT,
-             "CLAUDE.md": AGENTS_TEXT, ".ignore": IGNORE_TEXT}
+             "CLAUDE.md": AGENTS_TEXT, ".ignore": IGNORE_TEXT, TASKS_README: TASKS_TEXT}
     for name, text in files.items():
         target = home / name
         if not target.exists():
             write_private_text(target, text)
             made.append(name)
-    for folder in (".skills", "tasks/sessions", "tasks/runs", "tasks/shared"):
-        if not (home / folder).is_dir():
-            (home / folder).mkdir(parents=True, exist_ok=True)
-            made.append(folder + "/")
+        elif name in RULE_FILES and target.is_file() and not target.is_symlink():
+            synced = sync_rules(target.read_text(encoding="utf-8", errors="replace"))
+            if synced is not None:
+                write_private_text(target, synced)
+                made.append(name)
     for link in (".claude/skills", ".agents/skills"):
         target = home / link
         if not target.exists() and not target.is_symlink():
@@ -156,6 +234,16 @@ def seed_home(home) -> list[str]:
             target.symlink_to("../.skills")
             made.append(link)
     return made
+
+
+def refresh(home) -> list[str]:
+    """At the Bridge's start and a re-run of ./install: ``seed_home`` on a home Covey made (its mark, ``SEED_MARK``), so an
+    upgrade brings its AGENTS.md and CLAUDE.md standard part and its missing files up to this release's; a taken-over
+    home is only looked at for the mark, never written into. What ``seed_home`` made; [] when it could not."""
+    try:
+        return seed_home(home) if seeded(home) else []
+    except OSError:
+        return []
 
 
 def slug(title) -> str:
