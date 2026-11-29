@@ -1328,8 +1328,8 @@ class WebSync:
     def push_home_files(self, full=False, wait=0.0) -> int:
         """The ``settings`` item ``home_files`` (HomeFiles: AGENTS.md's text and its owner's part, the snapshots, the log, the
         repositories' previews, the last save's outcome) posted on its own when what it is built from moved and its hash with it:
-        from ``home_files_due``'s thread, and from the inbox thread before the ack of a ``home_file_save``, ``home_file_restore``
-        or ``repo_rules_peek`` (``wait``: seconds it waits for the other thread's). A page older than v52 refuses the key: logged
+        from ``home_files_due``'s thread, and from the inbox thread before the ack of a ``home_file_save``, ``home_file_restore``,
+        ``repo_rules_peek`` or ``home_snapshot_peek`` (``wait``: seconds it waits for the other thread's). A page older than v52 refuses the key: logged
         the first time and every tenth, tried again on a change or a full pass. How many went (0 or 1)."""
         builder = getattr(self.ops, "web_settings", None)
         if builder is None or getattr(self.env, "settings", None) is None:

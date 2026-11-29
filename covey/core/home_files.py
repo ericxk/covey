@@ -42,6 +42,7 @@ SNAPSHOT = re.compile(r"\d{8}-\d{6}-[0-9a-f]{8}\.md")
 IGNORE_LINES = 200  # The lines of .ignore the home block carries.
 SKILLS_MAX, SKILLS_SCAN, SKILL_WORDS = 60, 200, 30  # Skills listed; folders looked at; characters of a description.
 PEEK_LINES, PEEK_BYTES = 60, 1024 * 1024  # A repository's AGENTS.md as the page previews it (``peek``).
+SHOT_BYTES = 256 * 1024  # A snapshot's text as the page compares it (``shot``, v55): at most this much of it.
 TEMPLATE_MAX = 300
 TEMPLATE_VAR = re.compile(r"\{([^{}]*)\}")
 TOPIC_VARS = ("no", "topic8")  # One of them names a topic's own directory.
@@ -290,10 +291,11 @@ def page(state_dir, home, reader: Reader) -> dict:
             "can": {"switch": False, "edit": is_dir and os.access(home, os.W_OK)}}
 
 
-def files(state_dir, home, reader: Reader, peeks=None, result=None) -> dict:
+def files(state_dir, home, reader: Reader, peeks=None, result=None, shots=None) -> dict:
     """The ``home_files`` item (HomeFiles): ``agents`` {sha, text, own} (None when AGENTS.md is not there; ``own`` the owner's
     part of one with one pair of marks, else None); ``snapshots`` {file: [{name, at, size}]} newest first; ``history`` the
     last HISTORY lines of log.jsonl, newest first; ``peek`` the repositories' AGENTS.md the page asked to see (``peeks``);
+    ``shots`` the snapshots' texts the page asked to compare (v55, ``shot``: "<file>/<name>" -> {file, name, sha, text, size});
     ``result`` the last save's or restore's outcome (``op``: the page's op_id)."""
     found = reader.read(Path(home) / AGENTS)
     text = found.text if found.exists else None
@@ -302,7 +304,8 @@ def files(state_dir, home, reader: Reader, peeks=None, result=None) -> dict:
         agents = {"sha": found.sha, "text": text if text is not None else "", "own": own_of(text) if text is not None else None,
                   **({} if text is not None else {"error": "不是 UTF-8 文本，网页上改不了"})}
     return {"agents": agents, "snapshots": {name: snapshots(state_dir, name) for name in FILES},
-            "history": history(state_dir), "peek": dict(peeks or {}), **({"result": result} if result else {})}
+            "history": history(state_dir), "peek": dict(peeks or {}), "shots": dict(shots or {}),
+            **({"result": result} if result else {})}
 
 
 # -- writes ------------------------------------------------------------------------------------------------------------------
@@ -348,6 +351,26 @@ def _listed(state_dir, file) -> list:
 def snapshots(state_dir, file) -> list:
     """``file``'s snapshots as the page lists them, newest first: [{name, at, size}]."""
     return [{"name": name, "at": int(stat.st_mtime), "size": stat.st_size} for name, stat in _listed(state_dir, file)[:KEPT]]
+
+
+def shot(state_dir, file, name) -> dict:
+    """One of ``file``'s snapshots as the page compares it with the file now (``home_snapshot_peek``, v55): {file, name, sha,
+    text, size} (``text`` at most SHOT_BYTES of it, ``cut`` when there was more). ValueError when it is not one or is gone."""
+    if file not in FILES:
+        raise ValueError("只能看主目录的 AGENTS.md 和 .ignore 的历史")
+    if not isinstance(name, str) or not SNAPSHOT.fullmatch(name):
+        raise ValueError("没有这一版")
+    try:
+        with open(folder(state_dir, file) / name, "rb") as handle:
+            data = handle.read(SHOT_BYTES + 1)
+    except FileNotFoundError:
+        raise ValueError("这一版已经不在了（超过 30 份或 30 天的会删掉）") from None
+    except OSError as exc:
+        raise ValueError(f"这一版读不出来（{type(exc).__name__}）") from None
+    cut = len(data) > SHOT_BYTES
+    data = data[:SHOT_BYTES]
+    return {"file": file, "name": name, "sha": digest(data), "text": data.decode("utf-8", "replace"), "size": len(data),
+            **({"cut": True} if cut else {})}
 
 
 def log(state_dir, entry: dict) -> None:

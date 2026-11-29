@@ -3,7 +3,7 @@ import type { SettingsDeviceRow, SettingsNodeGauges, SettingsNodeTrend } from '@
 import * as DM from './deviceMonitor';
 import './devicemonitor.css';
 
-/* 常用设备一行下面的监控图（数据约定 v50，PathsDevices.tsx 的 DeviceRow 画它）：CPU、内存、磁盘三张小图并排（手机上一张一行），
+/* 工作空间「本机与设备」每台机器卡里的监控图（数据约定 v50，MachineCard.tsx 画它）：CPU、内存、磁盘三张小图并排（手机上一张一行），
    每张是名字、读数、一行小字和一条近 1 小时或近 24 小时的曲线。照 Persona 的机器监控图：纵轴固定 0–100%，没记录的时段断开，
    鼠标或手指放在曲线上，三张一起读那一刻的数（左右键也能挪，Esc 收起）。纯函数在 deviceMonitor.ts。 */
 

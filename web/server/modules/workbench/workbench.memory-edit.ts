@@ -131,7 +131,7 @@ export function devicesSettingsError(what: string, payload: Record<string, unkno
 }
 
 /* v52：settings 的 home_config、home_file_save、home_file_restore、repo_rules_peek（主目录）；v54 加 home_check、home_set、home_switch_cancel
-   （换主目录）。返回错误文字，没问题返回 null。
+   （换主目录）；v55 加 home_snapshot_peek（历史里读一份快照的全文）。返回错误文字，没问题返回 null。
    这里只核形状；模板里的变量、文件哈希对不对、64 KB 以内由 Covey 核（core/home_files.py） */
 const HOME_FILE_NAMES: readonly string[] = ['AGENTS.md', '.ignore'];
 const HOME_SHA = /^([0-9a-f]{64})?$/u;
@@ -183,6 +183,12 @@ export function homeSettingsError(what: string, payload: Record<string, unknown>
     return null;
   }
   if (!HOME_FILE_NAMES.includes(str(payload.file))) return `${what} 的 file 要是 AGENTS.md 或 .ignore`;
+  if (what === 'home_snapshot_peek') {
+    // v55：历史里要对比时读一份快照的全文，什么都不改
+    if (extra(['file', 'snapshot'])) return 'home_snapshot_peek 只带 file、snapshot';
+    if (!isStr(payload.snapshot) || !HOME_SNAPSHOT.test(payload.snapshot)) return 'home_snapshot_peek 要 snapshot（历史里的一份）';
+    return null;
+  }
   if (!isStr(payload.base_sha) || !HOME_SHA.test(payload.base_sha)) return `${what} 要 base_sha（打开时的 sha256，文件不存在是空串）`;
   if (what === 'home_file_save') {
     if (extra(['file', 'base_sha', 'own', 'text'])) return 'home_file_save 只带 file、base_sha、own 或 text';

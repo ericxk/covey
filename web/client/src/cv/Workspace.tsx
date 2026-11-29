@@ -1,119 +1,366 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import type { MemoryGlobalData, MemoryIndex, MemoryReviewItem, SettingsHomePage } from '@shared/api.interface';
-import { useHomeFiles, useMemoryKeys, useMemoryMode, useSettings } from '@client/src/hooks/use-workbench';
-import { PathsDevices } from './PathsDevices';
-import { ReceiptLine, ReviewCard, useMemoryActions, type Ctx, type Receipt } from './MemoryCenter';
-import { ENV_HERE_WORDS, agentsTail, isWorkspaceReview, keepInMemoryOp, poolOf, rejectOp, titleShown, writeAgentsOp, type Pool } from './memoryCenter';
+import { Copy, Folder, History, Plus } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import type {
+  HomeFiles, MemoryGlobalData, MemoryIndex, MemoryReviewItem, SettingsHomePage, SettingsNodesPage, SettingsReposPage, SnapshotTopic,
+} from '@shared/api.interface';
+import { HOME_FILES_KEY, SETTINGS_KEY, useMemoryKeys, useMemoryMode, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { Receipt, useOps, type Ops, type Phase } from './settingsOps';
+import { ReviewCard, useMemoryActions, type Ctx } from './MemoryCenter';
+import { isWorkspaceReview, poolOf, type Pool } from './memoryCenter';
+import { isRunning } from './lib';
+import { useTick } from './ui';
+import { HomeDocBlock, HistoryPanel, useHomeFilesLive } from './HomeDoc';
+import { HomeDrawer } from './HomeDrawer';
+import { DeviceAdd, MachineCard, Pending, RangeSwitch, useRange, type MachineCtx } from './MachineCard';
 import * as PD from './pathsDevices';
+import * as DM from './deviceMonitor';
+import * as W from './workspace';
+import './settings.css';
+import './repos.css';
 import './memorycenter.css';
+import './workspace.css';
 
-/* 设置左侧目录里的「工作空间」（/settings/workspace，B1：排在「模型」后、「记忆」前，DESIGN 2.1）：Covey 在哪儿开工、用哪些机器和目录。
-   这一包是过渡的样子（B2 建出主目录、AGENTS.md、技能和搜索排除、按机器分组的本机与设备之前）：一句说明 → 待审核里归工作空间的两种
-   （常用路径建议、AGENTS.md 建议；A5 暂挂在记忆页的卡挪过来，id ws-suggest，?at=suggest 滚到这里）→ 原来的路径与设备（PathsDevices.tsx：
-   主目录一行、常用设备、常用路径，认 ?path=、?device=、?at=devices、?at=home）。待审核从 memory:global 里筛（memoryCenter.ts isWorkspaceReview），
-   操作还是 memory_edit；角标是 memory:index.counts.workspace（pathsDevices.ts workspacePending）。 */
+/* 设置左侧目录里的「工作空间」（/settings/workspace，B1 拆出来，B2 照定稿样张 s1、s2、s2b 建成整页，DESIGN 3.1–3.6）：
+   页首一句说明 → 换主目录的状态横幅（v54 home.switch）→ 主目录（路径、Covey 新建 / 接管、产物目录模板行内改、缓存和临时文件、「更改…」抽屉
+   HomeDrawer.tsx）→ 主目录的 AGENTS.md（AGENTS.md 建议 + 文档块编辑器、标准段、冲突三选一、历史，HomeDoc.tsx）→ 技能和搜索排除（电脑并排、
+   手机叠放）→ 本机与设备（块头台数、条数和监控图时间范围，路径建议，一台机器一张卡 MachineCard.tsx，块尾加设备）。
+   认 ?path=、?device=、?at=home|agents|skills|devices|suggest（滚过去，指到的那条标出来）和 ?change=home（直接打开抽屉）。
+   数据：设置条目的 home、repos、nodes，主目录文件条目 home_files，待审核从 memory:global 里筛归工作空间的两种；纯函数在 workspace.ts、homeDoc.ts，
+   样式 workspace.css（ws-）。 */
 
-/** AGENTS.md 建议（type env）：「写进 AGENTS.md」先在下面展开预览（主目录文件条目 home_files 里 AGENTS.md 最后几行 + 要加的那一行），
- *  确认时带着预览时的 sha（终端里有人改过就不写，回执写原因）；「改记进记忆」以你的决定为准记进全局；「不要」 */
-const EnvCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx; home: SettingsHomePage | null }> = ({ r, ctx, home }) => {
-  const [open, setOpen] = useState<boolean>(false);
-  const files = useHomeFiles(open);
-  const agents = files.data?.data.agents ?? null;
-  const rc: Receipt | undefined = ctx.receipts[r.key];
-  const busy: boolean = rc?.phase === 'sending';
-  // 写进去的那一行：Covey 给的 env.line（core/memory_review.py env_line：一条列表项）；旧推送没有就照它的写法拼
-  const line: string = (r.env?.line || (r.text ? `- ${r.text.split(/\s+/u).join(' ')}` : '')).trim();
-  const why: string = r.env?.why ?? '';
-  const noFile: string = !home ? '这个版本的 Covey 还没推主目录，网页写不进 AGENTS.md'
-    : !home.can.edit ? '主目录现在写不进，网页上改不了 AGENTS.md'
-      : !home.agents ? '主目录还没有 AGENTS.md，先在终端里建一份'
-        : home.agents.error ? `AGENTS.md ${home.agents.error}` : '';
-  const tail = agentsTail(agents);
-  const from: string = r.from?.topic_number ? `T${r.from.topic_number}` : '';
-  return (
-    <li className="mc-rv" data-testid="workspace-review-env">
-      <div className="mc-t1">
-        <span className="mc-off short">AGENTS.md 建议</span>
-        <span className="mc-title wrap">{titleShown(r) ? r.title : r.text}</span>
-      </div>
-      <div className="mc-meta wrap">{ENV_HERE_WORDS}</div>
-      <p className="mc-text mono wrap">{line}</p>
-      {why ? <span className="mc-sub">为什么像环境说明：{why}</span> : null}
-      {r.quote ? <span className="mc-sub">你的原话：“{r.quote}”</span> : null}
-      {from ? <span className="mc-sub">出处：{r.from?.topic_key ? <Link to={`/topics/${encodeURIComponent(r.from.topic_key)}`}>{from}</Link> : from}</span> : null}
-      {open ? (
-        <div className="ws-preview" data-testid="workspace-env-preview">
-          {files.isLoading ? <span className="mc-sub">读取 AGENTS.md…</span> : !agents ? <span className="mc-sub">没读到 AGENTS.md 的内容，稍后再试</span> : (
-            <>
-              <span className="mc-sub">{tail.where}，写之前存一份快照，写完能撤销</span>
-              <pre className="ws-pre">{tail.lines.length ? <>{tail.lines.join('\n')}{'\n'}</> : null}<mark>{line}</mark></pre>
-            </>
-          )}
-        </div>
-      ) : null}
-      <div className="mc-rv-acts">
-        {open ? (
-          <>
-            <button type="button" className="mc-btn pri" disabled={busy || !agents} data-testid="workspace-env-write"
-              onClick={() => { if (agents) void ctx.run(r.key, writeAgentsOp(r, agents.sha), '已写进 AGENTS.md').then((ok: boolean) => { if (ok) setOpen(false); }); }}>确认写进</button>
-            <button type="button" className="mc-btn" disabled={busy} onClick={() => setOpen(false)}>取消</button>
-          </>
-        ) : (
-          <>
-            <button type="button" className="mc-btn pri" disabled={busy || !!noFile} title={noFile || undefined} onClick={() => setOpen(true)} data-testid="workspace-env-open">写进 AGENTS.md</button>
-            <button type="button" className="mc-btn" disabled={busy} onClick={() => void ctx.run(r.key, keepInMemoryOp(r), '已记进记忆')}>改记进记忆</button>
-            <button type="button" className="mc-btn" disabled={busy} onClick={() => void ctx.run(r.key, rejectOp(r), '已不要')}>不要</button>
-          </>
-        )}
-      </div>
-      {noFile && !open ? <span className="mc-sub">{noFile}</span> : null}
-      <ReceiptLine r={rc} />
-    </li>
-  );
-};
-
-/** 待审核里归工作空间的（常用路径建议、AGENTS.md 建议），新的在前；一条都没有不画 */
-const WorkspaceReview: React.FC<{ index: MemoryIndex; home: SettingsHomePage | null; at: string }> = ({ index, home, at }) => {
-  const rev: string | undefined = index.revs['memory:global'];
+/* ---------- 待审核里归工作空间的两种：AGENTS.md 建议（env）挂 AGENTS.md 一块，路径建议（path）挂本机与设备块头 ---------- */
+function useWorkspaceReview(index: MemoryIndex | null): { env: MemoryReviewItem[]; path: MemoryReviewItem[]; ctx: Ctx | null; notice: React.ReactNode; loading: boolean } {
+  const rev: string | undefined = index?.revs['memory:global'];
   const keys = useMemo(() => (rev ? [{ key: 'memory:global', rev }] : []), [rev]);
   const got = useMemoryKeys(keys);
   const pool: Pool = useMemo(() => poolOf(got.data['memory:global'] as MemoryGlobalData | undefined, undefined, []), [got.data]);
   const rows: MemoryReviewItem[] = useMemo(() => pool.review.filter(isWorkspaceReview).sort((a, b) => b.created_at - a.created_at), [pool.review]);
   const { receipts, run, notice } = useMemoryActions(pool);
-  // ?at=suggest（早晚汇总、记忆页“另有 N 条在工作空间”的链接）：数据到了滚过来一次
-  const scrolled = useRef<boolean>(false);
+  const ctx: Ctx | null = index ? { pool, index, receipts, run, focus: '' } : null;
+  return { env: rows.filter((r) => r.type === 'env'), path: rows.filter((r) => r.type !== 'env'), ctx, notice, loading: got.loading };
+}
+
+/* ---------- 换主目录的状态横幅 ---------- */
+const SwitchBanner: React.FC<{ home: SettingsHomePage; ops: Ops; onRetry: (to: string) => void }> = ({ home, ops, onRetry }) => {
+  const now: number = useTick(1000);
+  const qc = useQueryClient();
+  const sw = home.switch;
+  const moving: boolean = W.switching(sw);
+  // 在换的时候勤一点取设置：重启前后页面跟着走
   useEffect(() => {
-    if (at !== 'suggest' || scrolled.current || !rows.length) return;
-    scrolled.current = true;
-    window.requestAnimationFrame(() => document.getElementById('ws-suggest')?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
-  }, [at, rows.length]);
-  if (!rows.length) return notice ? <>{notice}</> : null;
-  const ctx: Ctx = { pool, index, receipts, run, focus: '' };
+    if (!moving) return undefined;
+    const t: number = window.setInterval(() => void qc.invalidateQueries({ queryKey: SETTINGS_KEY }), 3000);
+    return () => window.clearInterval(t);
+  }, [moving, qc]);
+  const b: W.Banner | null = W.switchBanner(sw, now);
+  if (!b || !sw) return null;
+  const s: Phase | undefined = ops.st['home:switch'];
+  const act = (a: W.BannerAct): void => {
+    if (a === 'retry') onRetry(sw.to);
+    else if (a === 'wait') void ops.run('home:switch', { what: 'home_set', path: sw.to, mode: sw.mode, ...(sw.add_rules ? { add_rules: true } : {}) });
+    else void ops.run('home:switch', { what: 'home_switch_cancel', id: sw.id });
+  };
   return (
-    <section className="mc-review" id="ws-suggest" data-testid="workspace-review">
-      <h3 className="mc-h">待审核 · {rows.length}</h3>
-      {notice}
-      <ul className="mc-list">
-        {rows.map((r: MemoryReviewItem) => (r.type === 'env' ? <EnvCard key={r.key} r={r} ctx={ctx} home={home} /> : <ReviewCard key={r.key} r={r} ctx={ctx} here />))}
-      </ul>
+    <div className={`ws-banner ${b.tone}`} role="status" data-testid="home-switch-banner" data-state={sw.state}>
+      <span className="t">{b.text}</span>
+      <span className="ws-acts">
+        {b.acts.map((a: W.BannerAct) => (
+          <button key={a} type="button" className={`btn sm${a === 'retry' || a === 'wait' ? ' pri' : ''}`} disabled={s?.phase === 'saving'} onClick={() => act(a)}>{W.BANNER_ACT_WORDS[a]}</button>
+        ))}
+      </span>
+      <Receipt s={s} />
+    </div>
+  );
+};
+
+/* ---------- 主目录 ---------- */
+const Tpl: React.FC<{ t: string }> = ({ t }) => (
+  <span className="ws-tpl">{W.templateParts(t).map((p: W.TplPart, i: number) => (p.v ? <span key={i} className="ws-var">{`{${p.text}}`}</span> : <span key={i}>{p.text}</span>))}</span>
+);
+
+const HomeBlock: React.FC<{ home: SettingsHomePage; ops: Ops; running: number; onChange: () => void }> = ({ home, ops, running, onChange }) => {
+  const now: number = useTick(60000);
+  const c = home.config;
+  const [edit, setEdit] = useState<boolean>(false);
+  const [d, setD] = useState({ runs: W.templateOut(c.runs_template), sessions: W.templateOut(c.sessions_template), scope: c.run_scope });
+  const [copied, setCopied] = useState<boolean>(false);
+  const runsErr: string = W.templateError(W.templateIn(d.runs), true);
+  const sessErr: string = W.templateError(W.templateIn(d.sessions), false);
+  const payload = W.configPayload(c, d);
+  const open = (): void => {
+    setD({ runs: W.templateOut(c.runs_template), sessions: W.templateOut(c.sessions_template), scope: c.run_scope });
+    setEdit(true);
+  };
+  const save = (): void => {
+    if (!payload) return;
+    setEdit(false);
+    void ops.run('home:config', payload);
+  };
+  const copy = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(home.path);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+    }
+  };
+  const example: string = W.shortExample(W.templateExample(c.runs_template, { home: home.path, scope: c.run_scope, now }), home.path);
+  const cs: Phase | undefined = ops.st['home:cache'];
+  return (
+    <section className="pd-sec ws-sec" id="ws-home" aria-label="主目录" data-testid="home-block">
+      <div className="pd-h">
+        <h3 className="pd-t">主目录</h3>
+        <span className="pill tone-result" data-testid="home-kind">{W.KIND_WORD[home.kind]}</span>
+        <button type="button" className="btn sm ws-end" onClick={onChange} data-testid="home-change">更改…</button>
+      </div>
+      <div className="ws-card">
+        <div className="ws-home">
+          <div className="ws-hp">
+            <Folder aria-hidden="true" />
+            <span className="ws-path" data-testid="home-path">{home.path}</span>
+            <button type="button" className="st-link" onClick={() => void copy()}><Copy aria-hidden="true" />{copied ? '已复制' : '复制'}</button>
+          </div>
+          <div className="ws-hn">{W.homeFacts(home, running)}</div>
+        </div>
+        <div className="ws-cell" data-testid="home-runs">
+          <span className="k">产物目录</span>
+          <span className="v">{c.configured ? <Tpl t={c.runs_template} /> : <span className="ws-faint">还没配：话题的输出放在 Covey 状态目录里</span>}</span>
+          {!edit ? <button type="button" className="st-link" onClick={open} data-testid="home-runs-edit">{c.configured ? '改' : '配置'}</button> : <span />}
+          {c.configured && !edit ? <span className="s">{W.SCOPE_WORDS[c.run_scope]}。例：<span className="mono">{example}</span></span> : null}
+          {edit ? (
+            <div className="ws-tedit" data-testid="home-runs-form">
+              <label className="ws-fl">产物目录
+                <input className={`st-in-t mono${runsErr ? ' bad' : ''}`} value={d.runs} spellCheck={false} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, runs: e.target.value })} />
+              </label>
+              {runsErr ? <span className="ws-hint bad">{runsErr}</span> : <span className="ws-hint">例：<span className="mono">{W.shortExample(W.templateExample(W.templateIn(d.runs), { home: home.path, scope: d.scope, now }), home.path)}</span></span>}
+              <label className="ws-fl">脚本目录
+                <input className={`st-in-t mono${sessErr ? ' bad' : ''}`} value={d.sessions} spellCheck={false} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, sessions: e.target.value })} />
+              </label>
+              {sessErr ? <span className="ws-hint bad">{sessErr}</span> : <span className="ws-hint">话题的脚本、排查工具和 README 放这里</span>}
+              <div className="st-opts" role="radiogroup" aria-label="一个话题的产物怎么分层">
+                {W.SCOPE_OPTIONS.map((o) => (
+                  <button key={o.value} type="button" role="radio" aria-checked={d.scope === o.value} className={`st-opt sm${d.scope === o.value ? ' on' : ''}`} onClick={() => setD({ ...d, scope: o.value })}>{o.text}</button>
+                ))}
+              </div>
+              <span className="ws-hint">可用 {W.TEMPLATE_VARS.map((v: string) => `{${W.VAR_WORDS[v]}}`).join(' ')}；必须在 {'{主目录}'}/ 下面。只管新开的话题，在跑的照旧</span>
+              <div className="rp-f">
+                <button type="button" className="btn pri sm" disabled={!payload} onClick={save} data-testid="home-runs-save">保存</button>
+                <button type="button" className="btn sm st-quiet" onClick={() => setEdit(false)}>取消</button>
+              </div>
+            </div>
+          ) : null}
+          <Receipt s={ops.st['home:config']} />
+        </div>
+        <div className="ws-cell" data-testid="home-cache">
+          <span className="k">缓存和临时文件</span>
+          <span className="v ws-plain">{c.cache_env ? '放产物目录' : '系统默认'}</span>
+          <div className="st-opts" role="radiogroup" aria-label="缓存和临时文件">
+            {[true, false].map((v: boolean) => (
+              <button key={String(v)} type="button" role="radio" aria-checked={c.cache_env === v} disabled={cs?.phase === 'saving'} className={`st-opt sm${c.cache_env === v ? ' on' : ''}`}
+                onClick={() => { if (c.cache_env !== v) void ops.run('home:cache', { what: 'home_config', cache_env: v }); }}>{v ? '放产物目录' : '系统默认'}</button>
+            ))}
+          </div>
+          <span className="s">{W.CACHE_WORDS[c.cache_env ? 'on' : 'off']}</span>
+          <Receipt s={cs} />
+        </div>
+      </div>
     </section>
   );
 };
 
-/** 设置页右边的「工作空间」 */
+/* ---------- 技能和搜索排除 ---------- */
+const SkillsIgnore: React.FC<{ home: SettingsHomePage; ops: Ops; files: HomeFiles | null }> = ({ home, ops, files }) => {
+  const ig = home.ignore;
+  const [edit, setEdit] = useState<boolean>(false);
+  const [text, setText] = useState<string>(ig?.text ?? '');
+  const [hist, setHist] = useState<boolean>(false);
+  const s: Phase | undefined = ops.st['home:ignore'];
+  const long: boolean = !!ig && ig.lines > 200;
+  const save = (): void => {
+    void ops.run('home:ignore', { what: 'home_file_save', file: '.ignore', base_sha: ig?.sha ?? '', text: text.endsWith('\n') || !text ? text : `${text}\n` }).then(() => setEdit(false));
+  };
+  return (
+    <section className="pd-sec ws-sec" id="ws-skills" aria-label="技能和搜索排除">
+      <div className="ws-two">
+        <div className="ws-col" data-testid="home-skills">
+          <div className="pd-h">
+            <h3 className="pd-t">技能</h3>
+            <span className="ws-code">.skills/</span>
+            <span className="pd-n">{home.skills.length} 个</span>
+          </div>
+          <div className="ws-card">
+            {home.skills.length ? home.skills.slice(0, W.SKILLS_SHOWN).map((k) => (
+              <div key={k.name} className={`ws-li${k.depth === 2 ? ' sub' : ''}`}>
+                <span className="n">{k.name}/</span>
+                <span className="d">{k.desc}</span>
+                <span className="in">SKILL.md</span>
+              </div>
+            )) : <div className="ws-li"><span className="d">没有 .skills/</span></div>}
+            <div className="ws-foot">只列两层 · 增删在终端里做，话题开工自动带上</div>
+          </div>
+        </div>
+        <div className="ws-col" data-testid="home-ignore">
+          <div className="pd-h">
+            <h3 className="pd-t">搜索排除</h3>
+            <span className="ws-code">.ignore</span>
+            <button type="button" className="st-link ws-end" onClick={() => setHist(!hist)}><History aria-hidden="true" />历史</button>
+            {home.can.edit && !edit && !long ? <button type="button" className="st-link" onClick={() => { setText(ig?.text ?? ''); setEdit(true); }} data-testid="home-ignore-edit">{ig ? '改' : '新建'}</button> : null}
+          </div>
+          {hist ? <HistoryPanel file=".ignore" files={files} now={ig?.text ?? ''} sha={ig?.sha ?? ''} blocked={edit ? '先存好或取消再换回' : ''} onClose={() => setHist(false)} onRestored={() => setEdit(false)} /> : null}
+          <div className="ws-card">
+            {edit ? (
+              <div className="ws-igedit">
+                <textarea className="ws-ta mono" value={text} rows={Math.min(16, Math.max(6, text.split('\n').length + 1))} spellCheck={false}
+                  onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setText(e.target.value)} aria-label=".ignore" />
+                <div className="rp-f">
+                  <button type="button" className="btn pri sm" disabled={s?.phase === 'saving'} onClick={save}>保存</button>
+                  <button type="button" className="btn sm st-quiet" onClick={() => setEdit(false)}>取消</button>
+                  {s?.phase === 'failed' ? <button type="button" className="st-link" onClick={() => setText(ig?.text ?? '')}>换成磁盘上的</button> : null}
+                </div>
+              </div>
+            ) : ig ? (
+              <pre className="ws-ign">{W.ignoreLines(ig.text).map((l: W.IgnoreLine, i: number) => <span key={i} className={l.comment ? 'c' : ''}>{l.text}{'\n'}</span>)}</pre>
+            ) : <div className="ws-li"><span className="d">没有 .ignore</span></div>}
+            <div className="ws-foot">{long ? `只显示前 200 行（共 ${ig?.lines} 行），太长了在终端里改` : 'rg 和话题里的搜索都跳过这些'}</div>
+          </div>
+          <Receipt s={s} />
+        </div>
+      </div>
+    </section>
+  );
+};
+
+/* ---------- 本机与设备 ---------- */
+const MachinesBlock: React.FC<{ nodes: SettingsNodesPage | null; nodesErr: string; repos: SettingsReposPage | null; reposErr: string; ops: Ops;
+  link: PD.PathsLink; review: { path: MemoryReviewItem[]; ctx: Ctx | null }; peeks: HomeFiles['peek'] }> = ({ nodes, nodesErr, repos, reposErr, ops, link, review, peeks }) => {
+  const now: number = useTick(30000);
+  const qc = useQueryClient();
+  const [range, setRange] = useRange();
+  const [adding, setAdding] = useState<boolean>(false);
+  const [peekSt, setPeekSt] = useState<Record<string, Phase>>({});
+  const ms: W.Machine[] = useMemo(() => W.machines(nodes, repos), [nodes, repos]);
+  const rows = nodes?.rows ?? [];
+  const onPeek = useCallback((name: string): void => {
+    setPeekSt((s) => ({ ...s, [name]: { phase: 'saving', message: '' } }));
+    void ops.run(`peek:${name}`, { what: 'repo_rules_peek', name }).then(async () => {
+      await qc.invalidateQueries({ queryKey: HOME_FILES_KEY });
+    });
+  }, [ops, qc]);
+  useEffect(() => {
+    // 预览的回执：失败写在那一行（成功的看 home_files.peek）
+    setPeekSt((s) => {
+      const next: Record<string, Phase> = { ...s };
+      for (const k of Object.keys(s)) {
+        const r: Phase | undefined = ops.st[`peek:${k}`];
+        if (r && r.phase !== 'saving') next[k] = r;
+      }
+      return next;
+    });
+  }, [ops.st]);
+  const c: MachineCtx = { ops, now, range, repos, canNode: !!nodes?.can_add, focusPath: link.path, focusDevice: link.device, peeks, peekSt, onPeek };
+  const rs: Phase | undefined = ops.st['node:refresh'];
+  const can: boolean = PD.canAddDevice(nodes);
+  return (
+    <section className="pd-sec ws-sec" id="ws-devices" aria-label="本机与设备" data-testid="machines">
+      <div className="pd-h">
+        <h3 className="pd-t">本机与设备</h3>
+        <span className="pd-n" data-testid="machines-head">{W.machinesHead(ms)}</span>
+        <span className="ws-end" />
+        {DM.anyMonitor(rows) ? <RangeSwitch range={range} onPick={setRange} /> : null}
+        {nodes ? <button type="button" className="st-link" disabled={rs?.phase === 'saving'} onClick={() => void ops.run('node:refresh', { what: 'refresh' })}>刷新</button> : null}
+      </div>
+      <Receipt s={rs} />
+      {nodesErr ? <p className="pd-err">设备信息读取失败：{nodesErr}</p> : null}
+      {nodes?.error ? <p className="pd-err">设备配置解析失败：{nodes.error}</p> : null}
+      {reposErr ? <p className="pd-err">常用路径读取失败：{reposErr}</p> : null}
+      {review.path.length && review.ctx ? (
+        <ul className="mc-list ws-sgs" id="ws-suggest-path" data-testid="workspace-review-path">
+          {review.path.map((r: MemoryReviewItem) => <ReviewCard key={r.key} r={r} ctx={review.ctx as Ctx} here />)}
+        </ul>
+      ) : null}
+      {ms.map((m: W.Machine) => <MachineCard key={m.orphan ? '?' : m.alias || 'local'} m={m} c={c} />)}
+      {nodes ? <Pending p={nodes} /> : null}
+      {adding ? (can ? <DeviceAdd p={nodes} ops={ops} onClose={() => setAdding(false)} /> : (
+        <div className="pd-form pd-form-ft">
+          <span className="pd-hint">{PD.NO_DEVICES}</span>
+          <button type="button" className="st-link" onClick={() => setAdding(false)}>收起</button>
+        </div>
+      )) : (
+        <button type="button" className="pd-more" onClick={() => setAdding(true)} data-testid="device-add-open"><Plus aria-hidden="true" />添加远端设备</button>
+      )}
+      <p className="ws-hint">{W.NO_SECRETS}</p>
+    </section>
+  );
+};
+
+/* ---------- 整页 ---------- */
 export const WorkspacePane: React.FC = () => {
   const { mode, index } = useMemoryMode();
-  const [sp] = useSearchParams();
-  const data = useSettings().data?.data;
+  const [sp, setSp] = useSearchParams();
+  const q = useSettings();
+  const ops: Ops = useOps();
+  const snap = useSnapshot();
+  const data = q.data?.data ?? null;
   const home: SettingsHomePage | null = data?.home && !('error' in data.home) ? data.home : null;
+  const repos: SettingsReposPage | null = PD.reposOf(data);
+  const nodes: SettingsNodesPage | null = PD.nodesOf(data);
+  const link: PD.PathsLink = PD.parsePathsLink(sp);
+  const review = useWorkspaceReview(mode === 'v43' ? index : null);
+  const files = useHomeFilesLive(!!home);
+  const running: number = useMemo(() => (snap.data?.topics ?? []).filter((t: SnapshotTopic) => t.kind === 'topic' && isRunning(t)).length, [snap.data]);
+  const [drawer, setDrawer] = useState<string | null>(null);
+  // ?change=home：打开抽屉一次，地址上去掉它（关了不再弹）
+  useEffect(() => {
+    if (!home || !W.wantsDrawer(sp)) return;
+    setDrawer('');
+    const next = new URLSearchParams(sp);
+    next.delete('change');
+    setSp(next, { replace: true });
+  }, [home, sp, setSp]);
+  // 链接指到的那一块、那一条：上面几块（AGENTS.md 全文、建议）都取回来、高度定了再滚过去一次，同一个目标只滚一次；
+  // 滚完半秒后再对一次（监控图、预览后画出来会把下面的往下推），其间你自己滚过就不再动
+  const target: string = W.targetOf(link, { env: review.env.length > 0, path: review.path.length > 0 });
+  const ready: boolean = (!home || files.isFetched) && !review.loading;
+  const scrolled = useRef<string>('');
+  useEffect(() => {
+    if (!target || !ready || scrolled.current === target) return undefined;
+    const el: HTMLElement | null = document.getElementById(target);
+    if (!el) return undefined;
+    scrolled.current = target;
+    const block: ScrollLogicalPosition = link.path || link.device ? 'center' : 'start';
+    let moved = false;
+    const mine = (): void => { moved = true; };
+    window.addEventListener('wheel', mine, { passive: true, once: true });
+    window.addEventListener('touchmove', mine, { passive: true, once: true });
+    window.requestAnimationFrame(() => el.scrollIntoView({ block, behavior: 'smooth' }));
+    window.setTimeout(() => {
+      window.removeEventListener('wheel', mine);
+      window.removeEventListener('touchmove', mine);
+      if (!moved && scrolled.current === target) document.getElementById(target)?.scrollIntoView({ block });
+    }, 900);
+    return undefined;
+  }, [target, ready, link.path, link.device, data, review.env.length, review.path.length]);
+  if (q.isLoading) return <p className="mc-empty">读取中…</p>;
+  if (!data || !(PD.hasPaths(data) || home)) return <p className="mc-empty">尚未同步工作空间数据，请确认服务已升级。</p>;
+  const oldHome: string = home ? '' : PD.homeLine(repos);
   return (
     <div className="mc mc-embed ws" data-testid="workspace">
       <p className="mc-intro" data-testid="workspace-intro">
         Covey 在哪儿开工、用哪些机器和目录。怎么跟你配合、哪些事不用再问，在<Link to={PD.MEMORY_TO}>「记忆」</Link>里。
       </p>
-      {mode === 'v43' && index ? <WorkspaceReview index={index} home={home} at={PD.parsePathsLink(sp).at} /> : null}
-      <PathsDevices />
+      {review.notice}
+      {home ? <SwitchBanner home={home} ops={ops} onRetry={(to: string) => setDrawer(to)} /> : null}
+      {home ? <HomeBlock home={home} ops={ops} running={running} onChange={() => setDrawer('')} /> : oldHome ? (
+        <div className="pd-home" id="ws-home" data-testid="paths-home"><span className="pd-k">主目录</span><b className="pd-hv">{oldHome}</b></div>
+      ) : null}
+      {home ? <HomeDocBlock home={home} envRows={review.env} ctx={review.ctx} /> : null}
+      {home ? <SkillsIgnore home={home} ops={ops} files={files.data?.data ?? null} /> : null}
+      <MachinesBlock nodes={nodes} nodesErr={PD.errorOf(data.nodes)} repos={repos} reposErr={PD.errorOf(data.repos)} ops={ops} link={link}
+        review={review} peeks={files.data?.data.peek ?? {}} />
+      {drawer !== null && home ? <HomeDrawer home={home} running={running} start={drawer} onClose={() => setDrawer(null)} /> : null}
     </div>
   );
 };

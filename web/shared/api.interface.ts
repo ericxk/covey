@@ -1437,6 +1437,8 @@ export const SETTINGS_WHATS = [
   'home_config', 'home_file_save', 'home_file_restore', 'repo_rules_peek',
   // v54：换主目录（只读检查、保存并重启、取消或收起）
   'home_check', 'home_set', 'home_switch_cancel',
+  // v55：工作空间「历史」要对比时读一份快照的全文（放进 home_files.shots，不进设置快照）
+  'home_snapshot_peek',
 ] as const;
 export type SettingsWhat = (typeof SETTINGS_WHATS)[number];
 /** v15：proxy 的 op；add（T1001）：按邮箱加白名单；login（T1001）：在网页上扫码登录 */
@@ -2160,8 +2162,12 @@ export interface HomeFiles {
   history?: HomeFileLog[];
   /** repo_rules_peek 读过的本机仓库（常用路径的名字 → 前 60 行），最多 20 个 */
   peek?: Record<string, { file: string; sha: string; head: string; lines: number; at: number; cut?: boolean }>;
+  /** v55：home_snapshot_peek 读过的快照全文（键是 "<文件>/<快照名>"），最多 3 份，Covey 重启就清空；旧 Covey 没有 */
+  shots?: Record<string, HomeShot>;
   result?: HomeFileResult;
 }
+/** v55：一份快照的全文（最多 256 KB，cut 是还有没读的） */
+export interface HomeShot { file: HomeFile; name: string; sha: string; text: string; size: number; at: number; cut?: boolean }
 export interface HomeFilesResponse {
   rev: string;
   data: HomeFiles;
@@ -2173,6 +2179,8 @@ export interface HomeConfigPayload { runs_template?: string; sessions_template?:
 export interface HomeFileSavePayload { file: HomeFile; base_sha: string; own?: string; text?: string }
 export interface HomeFileRestorePayload { file: HomeFile; snapshot: string; base_sha: string }
 export interface RepoRulesPeekPayload { name: string }
+/** settings 的 v55 payload：读一份快照的全文（历史里对比用），什么都不改 */
+export interface HomeSnapshotPeekPayload { file: HomeFile; snapshot: string }
 /** settings 的 v54 payload：home_check 只读检查一个路径；home_set 记下切换（seed 是 Covey 新建，adopt 是接管；add_rules 只对接管有用：
  * 在 AGENTS.md 开头加 Covey 标准段，加之前先存快照；config 是顺手改的产物目录设置），回执后 Covey 等到没有会被打断的任务再重启；
  * home_switch_cancel 取消还在排队或等待的切换，对已结束的切换是收起横幅 */

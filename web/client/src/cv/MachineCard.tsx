@@ -1,0 +1,247 @@
+import React, { useEffect, useState } from 'react';
+import { ChevronRight, Plus } from 'lucide-react';
+import type { HomeFiles, SettingsDeviceRow, SettingsNodesPage, SettingsReposPage } from '@shared/api.interface';
+import { Confirm, Receipt, type Ops, type Phase } from './settingsOps';
+import { ago } from './topicText';
+import * as DV from './devicesPage';
+import * as DM from './deviceMonitor';
+import * as W from './workspace';
+import { DeviceMonitor } from './DeviceMonitor';
+import { PathAdd, PathRow, Prunable } from './PathRows';
+
+/* 工作空间「本机与设备」的一台机器一张卡（B2，DESIGN 3.5）：机器头（状态点、名字、别名、Covey 所在 / 只读 / 可写、用途，右边只读 / 可写切换、
+   体检、装监控节点、改、移除；手机上操作换到第二行）→ 一行事实（本机：主目录在这台 · 监控几分钟前；设备：ssh、连得上没有、上次体检，
+   体检没过整行标红）→ T1007 的监控图原样（DeviceMonitor；没装监控是一行灰底和「装监控节点」）→ 这台上的常用路径（超过 8 条收起、
+   已冻结的折成一行，「＋ 记一条」）→ 本机卡底部可清理的 worktree。不在设备名单里的常用路径单列一张橙头卡。 */
+
+/** 监控图看近 1 小时还是近 24 小时：记在这台浏览器上（键沿用 T1007 的 cv.devices.range） */
+export function useRange(): [DM.Range, (r: DM.Range) => void] {
+  const [range, set] = useState<DM.Range>(() => {
+    try {
+      const kept: string | null = window.localStorage.getItem(DM.RANGE_KEY);
+      return DM.isRange(kept) ? kept : 'h1';
+    } catch {
+      return 'h1';
+    }
+  });
+  const pick = (r: DM.Range): void => {
+    set(r);
+    try { window.localStorage.setItem(DM.RANGE_KEY, r); } catch { /* 存不下就只管这一次 */ }
+  };
+  return [range, pick];
+}
+
+export const RangeSwitch: React.FC<{ range: DM.Range; onPick: (r: DM.Range) => void }> = ({ range, onPick }) => (
+  <div className="st-opts dv-access ws-rng" role="radiogroup" aria-label="监控图的时间范围">
+    {DM.RANGES.map((x) => (
+      <button key={x.key} type="button" role="radio" aria-checked={range === x.key} className={`st-opt sm${range === x.key ? ' on' : ''}`} onClick={() => onPick(x.key)}>{x.label}</button>
+    ))}
+  </div>
+);
+
+const AccessSwitch: React.FC<{ r: SettingsDeviceRow; ops: Ops }> = ({ r, ops }) => {
+  const id = `device:access:${r.alias}`;
+  const s: Phase | undefined = ops.st[id];
+  const [want, setWant] = useState<DV.Access | null>(null);
+  useEffect(() => setWant(null), [r.access]);
+  const cur: string = want !== null && s?.phase !== 'failed' ? want : r.access;
+  return (
+    <div className="st-opts dv-access" role="radiogroup" aria-label={`${r.title} 可写还是只读`}>
+      {(['read', 'write'] as DV.Access[]).map((a: DV.Access) => (
+        <button key={a} type="button" role="radio" aria-checked={cur === a} disabled={s?.phase === 'saving'} className={`st-opt sm${cur === a ? ' on' : ''}`}
+          onClick={() => { if (cur === a) return; setWant(a); void ops.run(id, DV.accessPayload(r, a)); }}>{DV.accessText(a)}</button>
+      ))}
+    </div>
+  );
+};
+
+export interface MachineCtx {
+  ops: Ops;
+  now: number;
+  range: DM.Range;
+  repos: SettingsReposPage | null;
+  canNode: boolean;
+  focusPath: string;
+  focusDevice: string;
+  peeks: HomeFiles['peek'];
+  peekSt: Record<string, Phase>;
+  onPeek: (name: string) => void;
+}
+
+export const MachineCard: React.FC<{ m: W.Machine; c: MachineCtx }> = ({ m, c }) => {
+  const { ops, now } = c;
+  const r: SettingsDeviceRow | null = m.row;
+  const [ask, setAsk] = useState<boolean>(false);
+  const [edit, setEdit] = useState<boolean>(false);
+  const [adding, setAdding] = useState<boolean>(false);
+  const [open, setOpen] = useState<boolean>(false);
+  const [frozenOpen, setFrozenOpen] = useState<boolean>(false);
+  const [d, setD] = useState<DV.EditDraft>(r ? DV.editDraftOf(r) : { title: '', note: '', ssh: '' });
+  const alias: string = r?.alias ?? m.alias;
+  const cid = `device:check:${alias}`;
+  const sid = `device:set:${alias}`;
+  const rid = `device:rm:${alias}`;
+  const nid = `device:node:${alias}`;
+  const charted: boolean = !!r && DM.showMonitor(r);
+  const check = r ? DV.checkLine(r, now, ago) : { text: '', bad: false };
+  const facts: string = m.local ? W.localFacts(r, now, ago) : r ? [DV.linkLine(r), DV.nodeLine(r, charted), check.bad ? '' : check.text].filter(Boolean).join(' · ') : '';
+  const payload = r ? DV.deviceSetPayload(r, d) : null;
+  const removable: boolean = !!r && !r.local && (r.listed || !!r.node);
+  const fold: W.Folded = W.foldPaths(m.paths, { open, frozenOpen, focus: c.focusPath });
+  const key: string = m.row?.alias || m.alias || 'local';
+  const hit: boolean = !!c.focusDevice && !m.orphan && c.focusDevice === key;
+  const save = (): void => {
+    if (!payload) return;
+    setEdit(false);
+    void ops.run(sid, payload);
+  };
+  const tags: string[] = m.local ? ['Covey 所在', '可写'] : r ? DV.rowTags(r) : [];
+  return (
+    <div className={`ws-mach${m.orphan ? ' orphan' : ''}${hit ? ' pd-hit' : ''}`} id={m.orphan ? 'ws-mach-orphan' : W.machineId(key)} data-testid={m.local ? 'machine-local' : m.orphan ? 'machine-orphan' : 'machine'}>
+      <div className="ws-mh">
+        {m.orphan ? null : <i className={`st-dot ${r ? (DV.busy(r) ? 'busy' : DV.rowDot(r)) : 'never'}`} aria-hidden="true" />}
+        <b className="rp-name">{m.title}</b>
+        {r && r.title !== r.alias && !m.local ? <span className="st-faint dv-alias">{r.alias}</span> : null}
+        {tags.map((t: string) => <span key={t} className={`pill ${t === '可写' || t === 'Covey 所在' ? 'tone-result' : 'tone-queued'}`}>{t}</span>)}
+        {r?.note ? <span className="rp-note ws-mnote">{r.note}</span> : null}
+        {m.orphan ? <span className="ws-mnote">设备名单里没有这些路径所在的设备：把设备加回名单，或移除这些路径</span> : null}
+        {r && !m.local && !edit && !ask ? (
+          <div className="ws-macts">
+            {r.listed ? <AccessSwitch r={r} ops={ops} /> : null}
+            {r.listed && r.runs ? <button type="button" className="st-link" disabled={DV.busy(r) || ops.st[cid]?.phase === 'saving'} onClick={() => void ops.run(cid, { what: 'device_check', alias: r.alias })}>体检</button> : null}
+            {r.listed ? <button type="button" className="st-link" onClick={() => { setD(DV.editDraftOf(r)); setEdit(true); }}>改</button> : null}
+            {removable ? <button type="button" className="st-link danger" disabled={ops.st[rid]?.phase === 'saving'} onClick={() => setAsk(true)}>移除</button> : null}
+          </div>
+        ) : null}
+      </div>
+      {facts ? <div className="ws-mm">{facts}</div> : null}
+      {check.bad ? <div className="ws-mm bad">{check.text}</div> : null}
+      {edit && r ? (
+        <div className="rp-edit ws-medit">
+          <div className="rp-f">
+            <input className="st-in-t" value={d.title} maxLength={DV.TITLE_MAX} placeholder="名字" aria-label="名字" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, title: e.target.value })} />
+            <input className="st-in-t" value={d.note} maxLength={DV.NOTE_MAX} placeholder="用途（一行）" aria-label="用途" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, note: e.target.value })} />
+          </div>
+          {r.runs ? (
+            <div className="rp-f">
+              <input className="st-in-t" value={d.ssh} maxLength={DV.SSH_MAX} placeholder="ssh 地址，如 me@host -p 22" aria-label="ssh 地址" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, ssh: e.target.value })} />
+            </div>
+          ) : null}
+          <div className="rp-f">
+            <button type="button" className="btn pri sm" disabled={!payload} onClick={save}>保存</button>
+            <button type="button" className="btn sm st-quiet" onClick={() => setEdit(false)}>取消</button>
+          </div>
+        </div>
+      ) : null}
+      {ask && r ? (
+        <div className="ws-medit">
+          <Confirm text={DV.removeAsk(r)} ok="确认移除" busy={ops.st[rid]?.phase === 'saving'} onOk={() => { setAsk(false); void ops.run(rid, { what: 'device_remove', alias: r.alias }); }} onNo={() => setAsk(false)} />
+        </div>
+      ) : null}
+      {r?.checking?.state === 'done' && r.checking.message ? <div className="ws-mm">{r.checking.message}</div> : null}
+      <div className="ws-rcs">
+        <Receipt s={ops.st[cid]} />
+        <Receipt s={ops.st[sid]} />
+        <Receipt s={ops.st[rid]} />
+        <Receipt s={ops.st[nid]} />
+        <Receipt s={ops.st[`device:access:${alias}`]} />
+      </div>
+      {m.orphan ? null : charted && r ? (
+        <div className="ws-mon"><DeviceMonitor r={r} range={c.range} now={now} /></div>
+      ) : (
+        <div className="ws-nomon" data-testid="machine-no-monitor">
+          <span>{W.NO_MONITOR}</span>
+          {r && DV.canInstallNode(r, c.canNode) ? <button type="button" className="st-link" disabled={ops.st[nid]?.phase === 'saving'} onClick={() => void ops.run(nid, DV.nodeAddPayload(r))}>装监控节点</button> : null}
+        </div>
+      )}
+      {c.repos ? (
+        <>
+          <div className="ws-ph">
+            <span>{W.pathsTitle(m, m.paths.length)}</span>
+            {m.orphan ? null : <button type="button" className="st-link" onClick={() => setAdding(true)} data-testid="path-add-open"><Plus aria-hidden="true" />记一条</button>}
+          </div>
+          {fold.shown.map((it) => (
+            <PathRow key={it.name} it={it} ops={ops} now={now} hit={c.focusPath === it.name} peek={c.peeks?.[it.name]} peekState={c.peekSt[it.name]} onPeek={c.onPeek} />
+          ))}
+          {fold.hidden ? <button type="button" className="ws-fold" onClick={() => setOpen(true)} data-testid="machine-more"><ChevronRight aria-hidden="true" />再看 {fold.hidden} 条</button> : null}
+          {open && m.paths.filter((p) => p.status !== 'frozen').length > W.FOLD_AT ? <button type="button" className="ws-fold" onClick={() => setOpen(false)}>收起</button> : null}
+          {fold.frozen.length ? (
+            <button type="button" className="ws-fold" onClick={() => setFrozenOpen(true)} data-testid="machine-frozen">
+              <ChevronRight aria-hidden="true" />另有 {fold.frozen.length} 条已冻结：{fold.frozen.map((p) => p.name).join('、')}
+            </button>
+          ) : null}
+          {!m.paths.length ? <div className="ws-empty">{W.EMPTY_PATHS}</div> : null}
+          {adding ? <PathAdd ops={ops} device={m.local ? '' : m.alias} devices={c.repos.devices} onClose={() => setAdding(false)} /> : null}
+          {m.local ? <Prunable p={c.repos} ops={ops} /> : null}
+        </>
+      ) : null}
+    </div>
+  );
+};
+
+/** 加一台设备（v46：devices.json，填了 ssh 先体检、默认只读；旧 Covey：经 ssh 装监控节点）：块尾展开 */
+export const DeviceAdd: React.FC<{ p: SettingsNodesPage | null; ops: Ops; onClose: () => void }> = ({ p, ops, onClose }) => {
+  const v46: boolean = !p || DV.hasRows(p);
+  const [d, setD] = useState<DV.DeviceDraft>(DV.emptyDraft());
+  const id: string = v46 ? 'device:add' : 'node:add';
+  const s: Phase | undefined = ops.st[id];
+  const busy: boolean = s?.phase === 'saving';
+  const bad: boolean = !!d.name && !DV.NAME.test(d.name);
+  const payload: Record<string, unknown> | null = v46
+    ? DV.deviceAddPayload(d)
+    : DV.NAME.test(d.name) && d.ssh.trim() ? { what: 'node_add', name: d.name, title: d.title.trim(), ssh: d.ssh.trim() } : null;
+  const send = (): void => {
+    if (!payload || busy) return;
+    void ops.run(id, payload);
+    setD(DV.emptyDraft());
+  };
+  return (
+    <div className="st-form pd-form" data-testid="device-add">
+      <label className="st-fl">名字<input className="st-in-t" value={d.name} maxLength={24} disabled={busy} autoFocus placeholder="小写字母开头，如 buildbox" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, name: e.target.value.trim() })} /></label>
+      <label className="st-fl">显示名<input className="st-in-t" value={d.title} maxLength={DV.TITLE_MAX} disabled={busy} placeholder="可不填" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, title: e.target.value })} /></label>
+      <label className="st-fl">ssh 地址<input className="st-in-t" value={d.ssh} maxLength={DV.SSH_MAX} disabled={busy} placeholder={v46 ? '~/.ssh/config 的别名或 user@host -p 22；可不填' : 'user@host -p 22'} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, ssh: e.target.value })} /></label>
+      {v46 ? (
+        <>
+          <label className="st-fl">用途<input className="st-in-t" value={d.note} maxLength={DV.NOTE_MAX} disabled={busy} placeholder="一行，可不填" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, note: e.target.value })} /></label>
+          <div className="st-fl dv-fl">读写
+            <div className="st-opts dv-access" role="radiogroup" aria-label="新设备可写还是只读">
+              {(['read', 'write'] as DV.Access[]).map((a: DV.Access) => (
+                <button key={a} type="button" role="radio" aria-checked={d.access === a} disabled={busy} className={`st-opt sm${d.access === a ? ' on' : ''}`} onClick={() => setD({ ...d, access: a })}>{DV.accessText(a)}</button>
+              ))}
+            </div>
+          </div>
+        </>
+      ) : null}
+      <div className="pd-form-ft">
+        <span className={`pd-hint${bad ? ' bad' : ''}`}>
+          {bad ? '名称需以小写字母开头，仅含小写字母、数字和 -，最多 24 个字符'
+            : !v46 ? '经 SSH 安装监控节点'
+              : d.ssh.trim() ? '需支持 SSH 免密登录（不收集密码与私钥）；验证连接后添加（默认只读）' : '未填 SSH 时仅支持状态查看，不执行任务；仅装监控节点请在飞书设置卡获取命令'}
+        </span>
+        <button type="button" className="st-link" onClick={onClose}>收起</button>
+        <button type="button" className="btn pri" disabled={!payload || busy} onClick={send}>{v46 ? DV.addLabel(d) : '添加'}</button>
+      </div>
+      <Receipt s={s} />
+    </div>
+  );
+};
+
+/** 正在加的设备、正在装的监控节点（体检中、失败及原因） */
+export const Pending: React.FC<{ p: SettingsNodesPage }> = ({ p }) => (
+  <>
+    {(p.adding ?? []).filter((j) => j.state !== 'done').map((j) => (
+      <div key={`add-${j.alias}`} className="ws-pend">
+        <i className={`st-dot ${j.state === 'checking' ? 'busy' : 'down'}`} aria-hidden="true" />
+        <b className="rp-name">{j.alias}</b>
+        <span className={`rp-meta${j.state === 'failed' ? ' dv-bad' : ''}`}>{j.state === 'checking' ? '连接检测中…' : `添加失败：${j.message}`}</span>
+      </div>
+    ))}
+    {(p.joins ?? []).filter((j) => j.state !== 'done').map((j) => (
+      <div key={`join-${j.alias}`} className="ws-pend">
+        <i className={`st-dot ${j.state === 'joining' ? 'busy' : 'down'}`} aria-hidden="true" />
+        <b className="rp-name">{j.alias}</b>
+        <span className={`rp-meta${j.state === 'failed' ? ' dv-bad' : ''}`}>{j.state === 'joining' ? '监控节点安装中…' : `监控节点安装失败：${j.message}`}</span>
+      </div>
+    ))}
+  </>
+);

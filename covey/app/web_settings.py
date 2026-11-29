@@ -44,7 +44,9 @@ itself draws and writes with. Nothing here is a second copy of a rule.
   (``warm``), so the first push before a setting's ack does not wait PART_SECONDS on it. AGENTS.md's text and the
   repositories' previews are the ``home_files`` item (``home_files``, app/web_sync.py push_home_files), never this one. The
   page's changes ``home_config`` (home.json's templates), ``home_file_save``, ``home_file_restore`` (core/home_files.py: the
-  hash checked, the old text kept, outside LOCK) and ``repo_rules_peek`` (a local repository's AGENTS.md, its first lines).
+  hash checked, the old text kept, outside LOCK) and ``repo_rules_peek`` (a local repository's AGENTS.md, its first lines);
+  ``home_snapshot_peek`` (v55) a snapshot's text, read when the page's 历史 compares it with the file now (SHOTS_KEPT, the
+  ``home_files`` item's ``shots``), never pushed before it is asked for.
 """
 from __future__ import annotations
 
@@ -90,13 +92,14 @@ CHANGES = ("row", "untrust", "note", "redaction", "terms", "group", "free", "wor
            "node_add", "node_remove", "refresh", "proxy", "repos_set", "repos_add", "repos_remove",
            "worktrees_prune", "device_add", "device_set", "device_remove", "device_check",
            "home_config", "home_file_save", "home_file_restore", "repo_rules_peek",
-           "home_check", "home_set", "home_switch_cancel")  # payload["what"].
+           "home_check", "home_set", "home_switch_cancel", "home_snapshot_peek")  # payload["what"].
 PAGE_LABELS = {REPOS: "常用路径"}  # The page's own word for a tab where it is not the card's (the card's 仓库 tab is read only).
 PROXY_TAB, PROXY_LABEL = "proxy", "代答"  # The bot menu's own 代答 card, a tab of the page's 设置 (not of the card's).
 HOME = "home"  # The home block (data contract v52, SettingsHomePage): a part of the item, no tab of the card.
 HOME_SECONDS = 10.0  # ``home_stamps``: the home's files (on the network disk) are looked at this often,
 HOME_STAT_SECONDS = 0.5  # and a look slower than this is left to its thread: the round keeps the stamps it had.
 PEEKS_KEPT = 20  # The repositories' previews (repo_rules_peek) the ``home_files`` item carries, the latest asked.
+SHOTS_KEPT = 3  # The snapshots' texts (home_snapshot_peek, v55) the ``home_files`` item carries, the latest asked.
 APPLINK = "https://applink.feishu.cn/client/bot/open?appId="
 OWNER_ONLY = "只有机器人主人能改设置"
 GONE = "这个选项已不可用，页面会按最新设置重画"
@@ -152,8 +155,10 @@ PARTS_OF = {"row": (CONFIG,), "untrust": (CONFIG,), "proxy": (PROXY_TAB,), "note
             "home_config": (HOME,), "home_file_save": (HOME,), "home_file_restore": (HOME,), "repo_rules_peek": (),
             # v54: the change of home (app/home_switch.py): its record is the home block's ``switch``. The 常用路径 page and the launch
             # move with the home only once the Bridge restarted in it, and the new Bridge pushes everything.
-            "home_check": (HOME,), "home_set": (HOME,), "home_switch_cancel": (HOME,)}
-HOME_FILES_WHATS = ("home_file_save", "home_file_restore", "repo_rules_peek")  # Their ack waits for the ``home_files`` item.
+            "home_check": (HOME,), "home_set": (HOME,), "home_switch_cancel": (HOME,),
+            # v55: a snapshot's text for the page's 历史, in the ``home_files`` item alone.
+            "home_snapshot_peek": ()}
+HOME_FILES_WHATS = ("home_file_save", "home_file_restore", "repo_rules_peek", "home_snapshot_peek")  # Their ack waits for ``home_files``.
 
 
 def parts_of(payload):
@@ -600,10 +605,10 @@ class WebSettings:
         # The home (v52): its files read again only when they moved (core/home_files.py Reader), shared with the home_files item;
         # the stamps of its files (``home_stamps``: (monotonic when, the home, stamps)) and whether a look at them is under way;
         # ``home_gen`` moved by each write of the page's to them or to home.json; the repositories' previews (repo_rules_peek); the
-        # last save's or restore's outcome (the home_files item's ``result``).
+        # last save's or restore's outcome (the home_files item's ``result``); the snapshots' texts the 历史 compares (v55).
         self.reader = home_files.Reader()
         self.home_lock, self.home_seen, self.home_looking, self.home_gen = threading.Lock(), None, False, 0
-        self.peeks, self.home_result = {}, None
+        self.peeks, self.home_result, self.shots = {}, None, {}
 
     @property
     def hub(self):
@@ -931,24 +936,26 @@ class WebSettings:
 
     def home_files(self) -> dict | None:
         """The ``home_files`` item (v52, HomeFiles: core/home_files.py ``files``): AGENTS.md's text and its owner's part, the
-        snapshots, the log, the repositories' previews and the last save's outcome; None without a home."""
+        snapshots, the log, the repositories' previews, the snapshots' texts asked for (v55) and the last save's outcome; None
+        without a home."""
         home = self.workdir()
         if not home:
             return None
         with self.home_lock:
-            peeks, result = dict(self.peeks), self.home_result
-        return home_files.files(self.env.state_dir, homes.home_dir(home), self.reader, peeks, result)
+            peeks, result, shots = dict(self.peeks), self.home_result, dict(self.shots)
+        return home_files.files(self.env.state_dir, homes.home_dir(home), self.reader, peeks, result, shots)
 
     def home_files_stamps(self) -> tuple:
-        """What the ``home_files`` item is built from: the home's stamps (``home_stamps``, coarse), log.jsonl's, the previews and the
-        last outcome. Never raises."""
+        """What the ``home_files`` item is built from: the home's stamps (``home_stamps``, coarse), log.jsonl's, the previews, the
+        snapshots' texts asked for and the last outcome. Never raises."""
         state = Path(self.env.state_dir)
         ctx = SimpleNamespace(state_dir=state, default_workdir=self.workdir())
         home = self.home_stamps(ctx)
         with self.home_lock:
             peeks = tuple((name, peek.get("sha"), peek.get("at")) for name, peek in self.peeks.items())
+            shots = tuple((key, shot.get("sha")) for key, shot in self.shots.items())
             result = dict(self.home_result or {})
-        return (home, self.stamp(state / home_files.FOLDER / home_files.LOG), peeks, result.get("op"), result.get("at"))
+        return (home, self.stamp(state / home_files.FOLDER / home_files.LOG), peeks, shots, result.get("op"), result.get("at"))
 
     def feishu(self) -> str:
         app_id = str(getattr(self.env.runtime.access, "app_id", "") or "")
@@ -1508,3 +1515,29 @@ class WebSettings:
             while len(self.peeks) > PEEKS_KEPT:
                 self.peeks.pop(next(iter(self.peeks)))
         return f"已读 {name} 的 {found['peek']['file']} 前 {min(found['peek']['lines'], home_files.PEEK_LINES)} 行"
+
+    def change_home_snapshot_peek(self, ctx, payload) -> str:
+        """home_snapshot_peek (v55): one snapshot of the home's AGENTS.md or .ignore read (core/home_files.py ``shot``) for at most
+        DIR_SECONDS and kept in the ``home_files`` item's ``shots`` (SHOTS_KEPT, the latest asked), the page's 历史 comparing it with
+        the file now; nothing is written."""
+        file = str(payload.get("file") or "")
+        name = payload.get("snapshot")
+        found = {}
+
+        def read():
+            try:
+                found["shot"] = home_files.shot(ctx.state_dir, file, name)
+            except ValueError as exc:
+                found["error"] = str(exc)
+        worker = threading.Thread(target=read, name="home-snapshot-peek", daemon=True)
+        worker.start()
+        worker.join(DIR_SECONDS)
+        if "shot" not in found:
+            raise ValueError(found.get("error") or f"{DIR_SECONDS} 秒内没读出来，稍后再试")
+        key = f"{file}/{name}"
+        with self.home_lock:
+            self.shots.pop(key, None)
+            self.shots[key] = {**found["shot"], "at": int(time.time())}
+            while len(self.shots) > SHOTS_KEPT:
+                self.shots.pop(next(iter(self.shots)))
+        return f"已读 {file} 的这一版（{name[:8]} {name[9:11]}:{name[11:13]}）"

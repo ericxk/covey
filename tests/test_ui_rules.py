@@ -591,13 +591,12 @@ class MemoryPathsTest(unittest.TestCase):
         self.assertIn("「工作空间」</Link>的 AGENTS.md", page)
         self.assertIn('data-testid="memory-review-elsewhere"', page)
         workspace = self.read("Workspace.tsx")
-        self.assertIn("<PathsDevices />", workspace)
+        self.assertNotIn("PathsDevices", workspace)  # B2: grouped by machine (MachineCard.tsx, PathRows.tsx).
         self.assertNotIn("<Head", workspace)
-        part = self.read("PathsDevices.tsx")
-        for words in ('data-testid="paths-home"', "常用设备", "常用路径", "添加远端设备", "添加常用路径"):
+        part = workspace + self.read("MachineCard.tsx") + self.read("PathRows.tsx")
+        for words in ('data-testid="paths-home"', "本机与设备", "上的常用路径", "添加远端设备", "记一条"):
             with self.subTest(words=words):
-                self.assertIn(words, part)
-        self.assertRegex(part, r"if \(!err && PD\.devicesFolded\(p\)\)")
+                self.assertIn(words, part + self.read("workspace.ts"))
 
     def test_not_in_the_main_navigation_and_the_counts_split(self):
         shell = self.read("Shell.tsx")
@@ -654,37 +653,69 @@ class MemoryPathsTest(unittest.TestCase):
 
 
 class WorkspacePageTest(unittest.TestCase):
-    """U26: 设置's 工作空间 (/settings/workspace): its line of grey words, the 待审核 that are its own on top (常用路径建议 and
-    AGENTS.md 建议, the newest first; an AGENTS.md 建议 written only after its preview, with the version previewed), then the home's
-    line, the devices and the paths as before; 设置's search finds its parts and goes there."""
+    """U26: 设置's 工作空间 (/settings/workspace) as the owner's chosen samples s1, s2, s2b have it: its line of grey words, the
+    change of home's banner, then 主目录 (the template's variables in Chinese, 「更改…」's drawer: 520px on the right, 92% from
+    the bottom on a phone, the check item by item, the two cards, the restart warning above the buttons, 先改好路径), the home's
+    AGENTS.md (its 建议 on top, written only after their preview; the document edited in place and saved as you stop, the blocks not
+    touched kept byte for byte, the standard part folded and read only, a terminal's change never overwritten: 看对比 / 用磁盘上的重来 /
+    在磁盘版上接着改; 历史), 技能和搜索排除, 本机与设备 (one card a machine, 本机 first, the monitor charts, the paths under it, folded
+    past 8, the frozen on a line, the ones of no listed device on a card of their own); 设置's search finds its parts."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
+    def read(self, name):
+        return (self.WEB_CV / name).read_text(encoding="utf-8")
+
     def test_its_parts_in_order(self):
-        page = (self.WEB_CV / "Workspace.tsx").read_text(encoding="utf-8")
-        order = ['data-testid="workspace-intro"', "<WorkspaceReview ", "<PathsDevices />"]
+        page = self.read("Workspace.tsx")
+        order = ['data-testid="workspace-intro"', "<SwitchBanner ", "<HomeBlock ", "<HomeDocBlock ", "<SkillsIgnore ", "<MachinesBlock "]
         at = [page.index(part) for part in order]
         self.assertEqual(at, sorted(at))
         self.assertIn("pool.review.filter(isWorkspaceReview).sort((a, b) => b.created_at - a.created_at)", page)
-        self.assertIn('id="ws-suggest"', page)
+        self.assertIn('id="ws-suggest-path"', page)
+        logic = self.read("workspace.ts")
+        self.assertIn("export const FOLD_AT = 8;", logic)
+        self.assertIn("export const VAR_WORDS: Record<string, string> = { home: '主目录', date: '日期', no: '话题号', slug: '短名', topic8: '话题8位', run: '这一轮' };", logic)
+        self.assertIn("<DeviceMonitor r={r} range={c.range} now={now} />", self.read("MachineCard.tsx"))
+
+    def test_the_agents_md_is_edited_in_place_and_never_overwrites_the_disk(self):
+        doc = self.read("HomeDoc.tsx")
+        self.assertIn('id="ws-suggest-env"', doc)
         # 写进 AGENTS.md: a preview first, then 确认写进 with the sha it previewed.
-        self.assertIn("writeAgentsOp(r, agents.sha)", page)
-        self.assertLess(page.index('data-testid="workspace-env-preview"'), page.index("确认写进"))
-        for words in ("写进 AGENTS.md", "改记进记忆", "不要"):
+        self.assertIn("writeAgentsOp(r, agents.sha)", doc)
+        self.assertLess(doc.index('data-testid="workspace-env-preview"'), doc.index("确认写进"))
+        for words in ("写进 AGENTS.md", "改记进记忆", "不要", "Covey 标准段", "自己的约定 · 升级不动这里", "新开的话题读新版", "看对比", "用磁盘上的重来",
+                      "在磁盘版上接着改", "换回这一版", "H.assemble(", "base_sha: s.saved.sha"):
             with self.subTest(words=words):
-                self.assertIn(words, page)
+                self.assertIn(words, doc)
+        self.assertIn("const SAVE_MS = 1500;", doc)
+
+    def test_the_drawer(self):
+        drawer = self.read("HomeDrawer.tsx")
+        for words in ("const CHECK_MS = 400;", "Covey 新建", "接管已有目录", "在 AGENTS.md 开头加上 Covey 标准段", "保存后 Covey 重启一次，十几秒。", "保存并重启 Covey"):
+            with self.subTest(words=words):
+                self.assertIn(words, drawer)
+        self.assertIn("if (o.check && !o.check.ok) return '先改好路径';", self.read("workspace.ts"))
+        css = self.read("workspace.css")
+        self.assertRegex(css, r"\.cv \.ws-drawer\{[^}]*width:520px")
+        self.assertRegex(css.split("@media (max-width:640px)")[1], r"\.cv \.ws-drawer\{[^}]*height:92vh")
 
     def test_settings_search_finds_its_parts(self):
-        logic = (self.WEB_CV / "settingsSearch.ts").read_text(encoding="utf-8")
+        logic = self.read("settingsSearch.ts")
         for label in ("'主目录'", "'产物目录'", "'缓存和临时文件'", "'AGENTS.md'", "'搜索排除'", "'技能'", "'常用路径'", "'本机与设备'"):
             with self.subTest(label=label):
                 self.assertIn(label, logic)
-        self.assertIn('data-testid="settings-workspace-hit"', (self.WEB_CV / "Settings.tsx").read_text(encoding="utf-8"))
+        self.assertIn('data-testid="settings-workspace-hit"', self.read("Settings.tsx"))
 
     def test_phone_and_colours(self):
-        css = (self.WEB_CV / "memorycenter.css").read_text(encoding="utf-8")
+        css = self.read("memorycenter.css")
         self.assertRegex(css, r"\.cv \.ws-pre\{[^}]*white-space:pre-wrap;overflow-wrap:anywhere\}")
         self.assertNotRegex(css.split(".cv .ws-preview")[1].split("/* 待审核块里")[0], r"#[0-9a-fA-F]{3,8}\b")
+        ws = self.read("workspace.css")
+        self.assertNotRegex(ws, r"#[0-9a-fA-F]{3,8}\b")
+        phone = ws.split("@media (max-width:640px)")[1]
+        self.assertIn(".cv .ws .btn,.cv .ws-drawer .btn{min-height:40px}", phone)
+        self.assertIn(".cv .ws-macts{margin-left:0;flex-basis:100%;gap:8px}", phone)
 
 
 class LaunchNoReposTest(unittest.TestCase):

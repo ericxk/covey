@@ -186,7 +186,7 @@ test('页面：设置左侧目录模型下面是工作空间、记忆，各挂�
   assert.match(st, /<WorkspacePane \/>/u);
   assert.match(st, /mem\.mode === 'v37' \? <MainMemory \/>/u);
   assert.ok(st.includes('data-testid="settings-memory-pending"') && st.includes('data-testid="settings-workspace-pending"'));
-  assert.ok(!st.includes("from './Settings'") && !src('PathsDevices.tsx').includes("from './Settings'"), '设置页和记忆不互相引用，共用的在 settingsOps.tsx');
+  for (const f of ['Workspace.tsx', 'MachineCard.tsx', 'PathRows.tsx']) assert.ok(!src(f).includes("from './Settings'"), `${f}：设置页和工作空间不互相引用，共用的在 settingsOps.tsx`);
   const mc = src('MemoryCenter.tsx');
   for (const gone of ['SegBar', '<PathsDevices', '去路径与设备', 'segs']) assert.ok(!mc.includes(gone), gone);
   assert.match(mc, /PD\.searchPaths\(repos, q\)/u);
@@ -196,13 +196,13 @@ test('页面：设置左侧目录模型下面是工作空间、记忆，各挂�
   assert.ok(mc.includes('mc mc-embed'));
   assert.ok(mc.includes('data-testid="memory-path-hit"'));
   const ws = src('Workspace.tsx');
-  assert.match(ws, /<PathsDevices \/>/u);
+  assert.ok(!ws.includes('PathsDevices'), 'B2：路径与设备拆成按机器分组的卡（MachineCard.tsx、PathRows.tsx）');
   assert.match(ws, /pool\.review\.filter\(isWorkspaceReview\)/u);
-  assert.ok(ws.includes('id="ws-suggest"') && ws.includes('data-testid="workspace-review-env"'));
+  assert.ok(ws.includes('id="ws-suggest-path"') && src('HomeDoc.tsx').includes('id="ws-suggest-env"') && src('HomeDoc.tsx').includes('data-testid="workspace-review-env"'));
   const search = src('Search.tsx');
   for (const have of ['data-testid="search-path-hit"', 'data-testid="search-device-hit"', 'hrefIn(m.scope, m.code)']) assert.ok(search.includes(have), have);
-  const pd = src('PathsDevices.tsx');
-  for (const have of ['data-testid="paths-home"', '添加远端设备', '添加常用路径', 'id="pd-devices"', 'pd-path-', "what: 'device_check'", 'DV.accessPayload', 'RP.repoSetPayload', 'RP.prunePayload']) assert.ok(pd.includes(have), have);
+  const pd = ws + src('MachineCard.tsx') + src('PathRows.tsx');
+  for (const have of ['data-testid="paths-home"', '添加远端设备', '记一条', 'id="ws-devices"', 'W.pathId(it.name)', "what: 'device_check'", 'DV.accessPayload', 'RP.repoSetPayload', 'RP.prunePayload']) assert.ok(pd.includes(have), have);
   const shell = src('Shell.tsx');
   assert.ok(!shell.includes('nav-memory') && !shell.includes('<span className="t">记忆</span>'), '侧栏主导航没有记忆');
   assert.ok(shell.includes('data-testid="settings-pending"') && shell.includes('data-testid="tab-settings-pending"'), '左下角和手机底栏的「设置」透出待审核');
@@ -214,8 +214,8 @@ test('页面：设置左侧目录模型下面是工作空间、记忆，各挂�
   assert.match(app, /<Route path="memory\/:tab" element=\{<MemoryMoved \/>\} \/>/u);
 });
 
-test('样式：路径与设备不写死颜色，不横向滚动；记忆页没有两段切换的样式了，手机专项索引名字长时时间不换行', () => {
-  const css = src('pathsdevices.css');
+test('样式：工作空间不写死颜色，不横向滚动；记忆页没有两段切换的样式了，手机专项索引名字长时时间不换行', () => {
+  const css = src('workspace.css').replace(/rgba\([^)]*\)/gu, '');
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b/iu);
   assert.doesNotMatch(css, /overflow-x:\s*(auto|scroll)/u);
   assert.match(css, /prefers-reduced-motion/u);

@@ -1408,6 +1408,31 @@ class HomeSettingsTest(SettingsCase):
         self.assertEqual((self.home / "AGENTS.md").read_text(), "# 一\n")
         self.assertEqual(self.web.home_files()["result"]["op"], "op2")
 
+    def test_v55_home_snapshot_peek_reads_a_snapshots_text_into_the_item_alone(self):
+        """历史 (v55): a snapshot's text is read only when the page asks (``home_snapshot_peek``), kept in ``home_files.shots`` (the
+        latest SHOTS_KEPT), never in the 设置 item; its ack waits for the ``home_files`` item alone; nothing is written."""
+        (self.home / "AGENTS.md").write_text("# 一\n")
+        self.assertEqual(self.web.home_files()["shots"], {})
+        names = []
+        for n in range(4):
+            self.assertEqual(self.op(f"s{n}", what="home_file_save", file="AGENTS.md", base_sha=self.sha(), text=f"# 版 {n}\n")[0], "done")
+            names.append(next(s["name"] for s in self.web.home_files()["snapshots"]["AGENTS.md"] if s["name"] not in names))
+        before = (self.home / "AGENTS.md").read_text()
+        state, words = self.op(what="home_snapshot_peek", file="AGENTS.md", snapshot=names[0])
+        self.assertEqual(state, "done", words)
+        shot = self.web.home_files()["shots"][f"AGENTS.md/{names[0]}"]
+        self.assertEqual((shot["text"], shot["file"], shot["name"]), ("# 一\n", "AGENTS.md", names[0]))
+        self.assertEqual((self.home / "AGENTS.md").read_text(), before)
+        self.assertNotIn("shots", json.dumps(self.snap()["home"]))
+        for name in names[1:]:
+            self.assertEqual(self.op(what="home_snapshot_peek", file="AGENTS.md", snapshot=name)[0], "done")
+        self.assertEqual(list(self.web.home_files()["shots"]), [f"AGENTS.md/{name}" for name in names[1:]])
+        self.assertEqual(self.op(what="home_snapshot_peek", file="AGENTS.md", snapshot="20990101-000000-deadbeef.md")[0], "failed")
+        self.assertEqual(self.op(what="home_snapshot_peek", file="CLAUDE.md", snapshot=names[0])[0], "failed")
+        self.assertEqual(self.op(what="home_snapshot_peek", file="AGENTS.md", snapshot="../x.md")[0], "failed")
+        self.assertEqual(web_settings.parts_of({"what": "home_snapshot_peek"}), frozenset())
+        self.assertIn("home_snapshot_peek", web_settings.HOME_FILES_WHATS)
+
     def test_a_conflict_writes_nothing_and_the_item_has_the_disks_text(self):
         (self.home / "AGENTS.md").write_text("# 一\n")
         opened = self.sha()

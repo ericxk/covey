@@ -175,6 +175,19 @@ test('settings v54：换主目录的 3 个 what 在清单里；形状对的过�
   for (const [w, p, re] of bad) assert.match(M.homeSettingsError(w, p) ?? '', re, `${w} ${JSON.stringify(p)}`);
 });
 
+test('settings v55：历史读快照全文的 what 在清单里；只带 file、snapshot，快照名照 Covey 的格式', () => {
+  assert.ok(SETTINGS_WHATS.includes('home_snapshot_peek'));
+  assert.equal(M.homeSettingsError('home_snapshot_peek', { file: 'AGENTS.md', snapshot: '20261129-201400-0123abcd.md' }), null);
+  assert.equal(M.homeSettingsError('home_snapshot_peek', { file: '.ignore', snapshot: '20261129-201400-0123abcd.md' }), null);
+  const bad = [
+    ['home_snapshot_peek', { file: 'CLAUDE.md', snapshot: '20261129-201400-0123abcd.md' }, /file/u],
+    ['home_snapshot_peek', { file: 'AGENTS.md' }, /snapshot/u],
+    ['home_snapshot_peek', { file: 'AGENTS.md', snapshot: '../../etc/passwd' }, /snapshot/u],
+    ['home_snapshot_peek', { file: 'AGENTS.md', snapshot: '20261129-201400-0123abcd.md', base_sha: '' }, /只带/u],
+  ];
+  for (const [w, p, re] of bad) assert.match(M.homeSettingsError(w, p) ?? '', re, `${w} ${JSON.stringify(p)}`);
+});
+
 test('launch、switch 的 repos：golden 过，超过 10 项、name 太长、mode 不对拒绝；不带照旧', () => {
   assert.equal(M.launchReposError(undefined), null);
   assert.equal(M.launchReposError(golden.settings.launch.repos), null);
