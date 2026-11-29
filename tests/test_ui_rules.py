@@ -824,6 +824,18 @@ class AppFeelTest(unittest.TestCase):
         self.assertIn("html:has(.cv){touch-action:pan-x pan-y}", (self.WEB_CV / "feel.css").read_text(encoding="utf-8"))
         self.assertIn("useNoZoom();", (self.WEB_CV / "Shell.tsx").read_text(encoding="utf-8"))
 
+    def test_it_goes_on_a_home_screen(self):
+        for html in (REPO / "web" / "client" / "index.html", REPO / "web" / "client" / "selfhost" / "index.html"):
+            text = html.read_text(encoding="utf-8")
+            for tag in ('<link rel="manifest" href="/manifest.webmanifest">', '<link rel="apple-touch-icon" href="/apple-touch-icon.png">',
+                        '<meta name="apple-mobile-web-app-capable" content="yes">'):
+                self.assertIn(tag, text, html.name)
+        manifest = json.loads((REPO / "web" / "client" / "public" / "manifest.webmanifest").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["display"], "standalone")
+        for icon in manifest["icons"]:
+            self.assertTrue((REPO / "web" / "client" / "public" / icon["src"]).is_file(), icon)
+        self.assertTrue((REPO / "web" / "client" / "public" / "apple-touch-icon.png").is_file())
+
     def test_waiting_dots_do_not_breathe(self):
         for name in ("night.css", "unify.css", "covey.css"):
             self.assertNotIn("nb-breathe", (self.WEB_CV / name).read_text(encoding="utf-8"), name)
