@@ -464,7 +464,7 @@ COLLAB_ENV = "COVEY_COLLAB"
 CHECKLIST_ITEM = {"type": "object", "properties": {
     "id": {"type": "string", "description": "条目 id（如 c2）；新加的不填"},
     "criterion": {"type": "string", "description": "完成标准，一句话；新加的必填"},
-    "title": {"type": "string", "description": "短标题"},
+    "title": {"type": "string", "description": "短标题，不超过 14 字，网页上就用它叫这一条；新加的必填，已有条目缺的要补"},
     "topic": {"type": "string", "description": "主要交付它的话题（T 号）；没派的不填，空串清掉"},
     "topics": {"type": "array", "items": {"type": "string"}, "description": "也参与的话题，整组替换，最多 6 个"},
     "needs": {"type": "array", "items": {"type": "string"}, "description": "依赖的条目 id，最多 6 个"},

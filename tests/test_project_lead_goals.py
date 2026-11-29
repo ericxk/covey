@@ -268,6 +268,33 @@ class ChecklistItemTest(unittest.TestCase):
         self.assertEqual(record, before)
         self.assertEqual(self.pc.topics_of({"topic": "", "topics": []}), [])
 
+    def test_a_new_item_must_have_a_short_title_when_the_tool_asks_and_a_long_one_is_taken_and_named(self):
+        """T1003: the lead's tool asks a new item for a short title (``titled``); a long one is taken, to be cut, not refused."""
+        record = {"id": PID}
+        for rows in ([{"criterion": "导出"}], [{"criterion": "导出", "title": "  "}]):
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "新加的条目要写 title（不超过 14 字的短标题"):
+                self.pc.apply(record, rows, titled=True, now=NOW)
+        self.assertEqual(record, {"id": PID})  # Nothing written.
+        long = "导出 2024 年全部账单并核对金额"
+        self.pc.apply(record, [{"criterion": "导出", "title": long}, {"criterion": "对账", "title": "对账"}], titled=True, now=NOW)
+        entries = self.pc.items(record)
+        self.assertEqual([item["title"] for item in entries], [long, "对账"])  # Within what the record keeps: as written.
+        self.assertEqual((self.pc.long_titles(entries), self.pc.long_titles(entries, ["c2"]), self.pc.untitled(entries)),
+                         (["c1"], [], []))
+        # An item from before with no title is changed as before; its title, once given, is not cleared.
+        kept = {"id": PID, "checklist": copy.deepcopy(CHECKLIST)}
+        self.assertEqual(self.pc.untitled(self.pc.items(kept)), ["c1", "c2"])
+        self.pc.apply(kept, [{"id": "c1", "gap": "等 T41 重跑"}], titled=True, now=NOW + 1)
+        self.pc.apply(kept, [{"id": "c1", "title": "导出账单"}], titled=True, now=NOW + 2)
+        self.assertEqual(self.pc.untitled(self.pc.items(kept)), ["c2"])
+        before = copy.deepcopy(kept)
+        with self.assertRaisesRegex(ValueError, "c1 的 title 不能清空"):
+            self.pc.apply(kept, [{"id": "c1", "title": ""}], titled=True, now=NOW + 3)
+        self.assertEqual(kept, before)
+        # Not asked (the record's own callers before): as it was.
+        self.pc.apply(kept, [{"criterion": "上线"}, {"id": "c1", "title": ""}], now=NOW + 4)
+        self.assertEqual(self.pc.untitled(self.pc.items(kept)), ["c1", "c2", "c3"])
+
     def test_a_record_from_before_reads_with_none_of_them_and_is_written_back_as_it_was(self):
         old = {"id": "c1", "criterion": "导出", "topic": "t1", "needs": [], "evidence": "", "gap": "", "state": "open", "at": NOW, "job": "j"}
         record = {"id": PID, "checklist": {"items": [old], "closed": {}, "next": "c2", "at": NOW, "job": "j"}}
@@ -454,12 +481,13 @@ class ChecklistToolTest(ToolsCase):
         self.ended("a")
         self.ended("b")
         answer = self.tool("project_checklist", items=[
-            {"criterion": "新版结果导出", "topic": first, "state": "done", "evidence": "/absolute/out.csv"},
-            {"criterion": "新版对比报告", "topic": second, "state": "done", "evidence": "提交 abc123"},
-            {"criterion": "和原版基线对照", "gap": "还没有话题做"}])
+            {"criterion": "新版结果导出", "title": "新版结果导出", "topic": first, "state": "done", "evidence": "/absolute/out.csv"},
+            {"criterion": "新版对比报告", "title": "新版对比报告", "topic": second, "state": "done", "evidence": "提交 abc123"},
+            {"criterion": "和原版基线对照", "title": "基线对照", "gap": "还没有话题做"}])
         self.assertTrue(answer["ok"], answer)
         self.assertEqual(answer["data"]["unmet"], ["c3"])
-        self.assertIn("- c3 · 没满足 · 和原版基线对照 · 还没有话题 · 缺口：还没有话题做", answer["text"])
+        self.assertIn("- c3 · 没满足 · 「基线对照」 · 和原版基线对照 · 还没有话题 · 缺口：还没有话题做", answer["text"])
+        self.assertNotIn("缺短标题", answer["text"])
         refused = self.tool("project_finish", summary="两个话题都做完了")
         self.assertFalse(refused["ok"])
         self.assertEqual((refused["data"]["gate"], refused["data"]["unmet"], refused["data"]["gaps"]), ("checklist", ["c3"], []))
@@ -506,21 +534,51 @@ class ChecklistToolTest(ToolsCase):
         outside = "a" * 32  # An ordinary topic of the owner's, in no project.
         write_topic(self.state, {"topic_id": outside}, topic_id=outside, chat_id=CHAT, harness_id="claude", topic_number=88,
                     root_id="om_root88")
-        refused = self.tool("project_checklist", items=[{"criterion": "导出", "topic": "T88"}])
+        refused = self.tool("project_checklist", items=[{"criterion": "导出", "title": "导出", "topic": "T88"}])
         self.assertFalse(refused["ok"])
         self.assertIn("不是这个专项的话题", refused["text"])
         self.assertNotIn("checklist", self.reload())
-        self.assertIn("没有找到话题 T999", self.tool("project_checklist", items=[{"criterion": "导出", "topic": "T999"}])["text"])
+        self.assertIn("没有找到话题 T999", self.tool("project_checklist", items=[{"criterion": "导出", "title": "导出", "topic": "T999"}])["text"])
         before = self.reload()
         shown = self.tool("project_checklist")
         self.assertTrue(shown["ok"])
         self.assertIn(project_lead.CHECKLIST_EMPTY, shown["text"])
         self.assertEqual(self.reload(), before)
 
+    def test_a_new_item_needs_a_short_title_a_long_one_is_taken_with_a_word_to_cut_it_and_the_old_ones_are_named(self):
+        """T1003: the web page calls an item by its short title. The tool refuses a new item without one, takes a long one and
+        says to cut it, and names the items from before that have none until the lead gives each one."""
+        spec = next(row for row in butler_tool_specs.CHECKLIST_TOOLS if row["name"] == "project_checklist")
+        words = spec["input_schema"]["properties"]["items"]["items"]["properties"]["title"]["description"]
+        for part in ("不超过 14 字", "新加的必填", "已有条目缺的要补"):
+            self.assertIn(part, words)
+        self.assertIn("不超过 14 字的短标题", project_lead.lead_rules())
+        refused = self.tool("project_checklist", items=[{"criterion": "导出"}])
+        self.assertFalse(refused["ok"])
+        self.assertIn("目标检查表没有改：新加的条目要写 title（不超过 14 字的短标题", refused["text"])
+        self.assertNotIn("checklist", self.reload())
+        answer = self.tool("project_checklist", items=[{"criterion": "导出", "title": "导出 2024 年全部账单并核对金额"}])
+        self.assertTrue(answer["ok"], answer)
+        self.assertIn("c1 的短标题超过 14 字，先收下了；下次改检查表时缩到 14 字以内", answer["text"])
+        self.assertIn("- c1 · 没满足 · 「导出 2024 年全部账单并核对金额」 · 导出", answer["text"])
+        again = self.tool("project_checklist", items=[{"id": "c1", "gap": "等话题"}])
+        self.assertIn("c1 的短标题超过 14 字", again["text"])  # Changed again and still long: said again.
+        cut = self.tool("project_checklist", items=[{"id": "c1", "title": "导出账单"}])
+        self.assertNotIn("超过 14 字", cut["text"])
+        # A record from before titles were asked for: its items are changed as before and named until each has one.
+        projects.update(self.state, PID, lambda record: record.update(checklist=copy.deepcopy(CHECKLIST)))
+        changed = self.tool("project_checklist", items=[{"id": "c1", "gap": "等 T41 重跑"}])
+        self.assertTrue(changed["ok"], changed)
+        self.assertIn("缺短标题 2 条（c1、c2），下次改检查表时一并补上 title", changed["text"])
+        filled = self.tool("project_checklist", items=[{"id": "c1", "title": "导出账单"}, {"id": "c2", "title": "对账"}])
+        self.assertTrue(filled["ok"], filled)
+        self.assertNotIn("缺短标题", filled["text"])
+        self.assertEqual([item["title"] for item in checklist().items(self.reload())], ["导出账单", "对账"])
+
     def test_a_refused_change_writes_nothing_and_says_why(self):
-        self.tool("project_checklist", items=[{"criterion": "导出"}])
+        self.tool("project_checklist", items=[{"criterion": "导出", "title": "导出"}])
         before = self.reload()
-        answer = self.tool("project_checklist", items=[{"criterion": "对账"}, {"id": "c1", "state": "done"}])
+        answer = self.tool("project_checklist", items=[{"criterion": "对账", "title": "对账"}, {"id": "c1", "state": "done"}])
         self.assertFalse(answer["ok"])
         self.assertIn("目标检查表没有改：c1 标 done 要写 evidence", answer["text"])
         self.assertEqual(self.reload()["checklist"], before["checklist"])
@@ -528,8 +586,8 @@ class ChecklistToolTest(ToolsCase):
     def test_what_the_owner_let_go_is_named_when_the_project_is_finished(self):
         write_job(self.state, "om_said1", topic_id=LEAD, chat_id=CHAT, job_id=9, message_id="om_said1", status="done",
                   user_text="原版基线这次不做了")
-        written = self.tool("project_checklist", items=[{"criterion": "导出", "state": "done", "evidence": "/absolute/x.csv"},
-                                                        {"criterion": "原版基线", "state": "dropped", "gap": "主人说这次不做",
+        written = self.tool("project_checklist", items=[{"criterion": "导出", "title": "导出", "state": "done", "evidence": "/absolute/x.csv"},
+                                                        {"criterion": "原版基线", "title": "原版基线", "state": "dropped", "gap": "主人说这次不做",
                                                          "evidence": "msg:om_said1"}])
         self.assertTrue(written["ok"], written)
         done = self.tool("project_finish", summary="导出做完")
@@ -545,7 +603,7 @@ class ChecklistToolTest(ToolsCase):
     def test_a_drop_stands_only_on_the_owners_own_word_in_the_project(self):
         """W2-C: an item turned dropped names his message in the project (msg:) or a question of the project he answered himself
         (ask:), which the Bridge checks; anything else, or nothing, is refused and nothing is written."""
-        self.tool("project_checklist", items=[{"criterion": "导出"}, {"criterion": "原版基线"}])
+        self.tool("project_checklist", items=[{"criterion": "导出", "title": "导出"}, {"criterion": "原版基线", "title": "原版基线"}])
         write_job(self.state, "om_them", topic_id=LEAD, chat_id=CHAT, job_id=10, message_id="om_them", status="done",
                   user_text="不做了", sender_id="ou_someone_else")
         write_job(self.state, "om_mine", topic_id=LEAD, chat_id=CHAT, job_id=11, message_id="om_mine", status="done",
@@ -571,7 +629,7 @@ class ChecklistToolTest(ToolsCase):
         self.assertEqual([item["state"] for item in checklist().items(self.reload())], ["dropped", "dropped"])
 
     def test_the_owners_finish_on_the_pause_card_is_the_ground_its_receipt_names(self):
-        self.tool("project_checklist", items=[{"criterion": "导出"}])
+        self.tool("project_checklist", items=[{"criterion": "导出", "title": "导出"}])
         ask = {"reason": "wakes", "why": "叫醒太多", "at": NOW + 5, "choice": "finish", "chosen_at": NOW + 9}
         projects.update(self.state, PID, lambda data: data.update(pause_ask=ask))
         project_loop.pause_receipt(self.state, PID, "finish", ask)
@@ -582,7 +640,7 @@ class ChecklistToolTest(ToolsCase):
                                                         "evidence": ref}])
         self.assertTrue(answer["ok"], answer)
         projects.update(self.state, PID, lambda data: data["pause_ask"].update(choice="continue"))
-        self.tool("project_checklist", items=[{"criterion": "再一条"}])
+        self.tool("project_checklist", items=[{"criterion": "再一条", "title": "再一条"}])
         refused = self.tool("project_checklist", items=[{"id": "c2", "state": "dropped", "gap": "x", "evidence": ref}])
         self.assertFalse(refused["ok"])  # He chose to go on: no ground for a drop.
 
@@ -599,12 +657,12 @@ class ChecklistToolTest(ToolsCase):
 
     def test_a_finished_project_cannot_have_its_checklist_changed_but_it_can_be_read(self):
         self.assertTrue(self.tool("project_finish", summary="做完")["ok"])
-        self.assertIn("不能改目标检查表", self.refused("project_checklist", items=[{"criterion": "x"}]))
+        self.assertIn("不能改目标检查表", self.refused("project_checklist", items=[{"criterion": "x", "title": "x"}]))
         self.assertTrue(self.tool("project_checklist")["ok"])
 
     def test_off_there_is_no_checklist_and_the_finish_is_as_it_was(self):
         os.environ.pop(turn_source.SWITCH)
-        off = self.tool("project_checklist", items=[{"criterion": "导出"}])
+        off = self.tool("project_checklist", items=[{"criterion": "导出", "title": "导出"}])
         self.assertFalse(off["ok"])
         self.assertIn("协作没有开", off["text"])
         project_lead.add_receipt(self.state, PID, collab.RECEIPT_GAP, "缺口", thread=THREAD)
@@ -651,7 +709,7 @@ class BriefToolTest(ToolsCase):
 
     def test_an_item_that_turns_the_owners_reminds_the_lead_to_ask_him_with_a_card_once(self):
         first, first_label = self.member("a", "导出新版结果")
-        answer = self.tool("project_checklist", items=[{"criterion": "合入主干", "topics": [first_label]}])
+        answer = self.tool("project_checklist", items=[{"criterion": "合入主干", "title": "合入主干", "topics": [first_label]}])
         self.assertNotIn("只数问题卡", answer["text"])
         answer = self.tool("project_checklist", items=[{"id": "c1", "waiting_on": "owner", "gap": f"去 {first_label} 说要改哪里"}])
         self.assertTrue(answer["ok"], answer)
@@ -666,7 +724,7 @@ class BriefToolTest(ToolsCase):
         self.running("a")
         answer = self.tool("project_checklist",
                            items=[{"criterion": "新版结果导出", "title": "导出", "topic": first_label},
-                                  {"criterion": "对比报告", "topic": second_label, "topics": [first_label], "needs": ["c1"]}],
+                                  {"criterion": "对比报告", "title": "对比报告", "topic": second_label, "topics": [first_label], "needs": ["c1"]}],
                            actions=[{"title": "新版导出和对比", "note": "在做导出", "items": ["c1", "c2"], "topics": [first_label, second]}])
         self.assertTrue(answer["ok"], answer)
         record = self.reload()
@@ -678,8 +736,8 @@ class BriefToolTest(ToolsCase):
         self.assertEqual(answer["data"]["unmet"], ["c1", "c2"])
         # One bad row refuses the whole call, the items of the same call with it.
         before = self.reload()
-        for args, words in (({"items": [{"criterion": "新条目"}], "actions": [{"title": "x", "items": ["c9"]}]}, "c9 不在目标检查表里"),
-                            ({"items": [{"criterion": "新条目"}], "actions": [{"id": "a7", "note": "x"}]}, "没有动作 a7"),
+        for args, words in (({"items": [{"criterion": "新条目", "title": "新条目"}], "actions": [{"title": "x", "items": ["c9"]}]}, "c9 不在目标检查表里"),
+                            ({"items": [{"criterion": "新条目", "title": "新条目"}], "actions": [{"id": "a7", "note": "x"}]}, "没有动作 a7"),
                             ({"actions": [{"title": "x", "topics": ["T9999"]}]}, "没有找到话题 T9999")):
             with self.subTest(words=words):
                 refused = self.tool("project_checklist", **args)
@@ -695,7 +753,7 @@ class BriefToolTest(ToolsCase):
 
     def test_an_action_changed_alone_and_dropped_and_reading_shows_the_brief_with_its_groups(self):
         topic, label = self.member("a", "导出")
-        self.assertTrue(self.tool("project_checklist", items=[{"criterion": "导出"}], actions=[{"title": "导出", "items": ["c1"], "topics": [label]},
+        self.assertTrue(self.tool("project_checklist", items=[{"criterion": "导出", "title": "导出"}], actions=[{"title": "导出", "items": ["c1"], "topics": [label]},
                                                                                            {"title": "试试看"}])["ok"])
         before = self.reload()["checklist"]
         answer = self.tool("project_checklist", actions=[{"id": "a2", "state": "dropped", "note": "主人说不做了"}])
@@ -709,7 +767,7 @@ class BriefToolTest(ToolsCase):
         self.assertEqual(self.reload()["actions"]["items"][0]["topics"], [topic])
 
     def test_a_topic_opened_on_an_action_or_an_item_is_hung_on_them_once_it_is_a_member(self):
-        self.tool("project_checklist", items=[{"criterion": "导出"}, {"criterion": "对账", "needs": ["c1"]}],
+        self.tool("project_checklist", items=[{"criterion": "导出", "title": "导出"}, {"criterion": "对账", "title": "对账", "needs": ["c1"]}],
                   actions=[{"title": "导出和对账", "items": ["c1", "c2"]}, {"title": "对账再核", "items": ["c2"]}])
         topic, _ = self.member("s1", "导出", action="a1", item="c1")
         answer = self.tool("project_topic_start", request_id="s1", title="导出", prompt="导出", workspace="project", readonly=True, why="x",
@@ -729,7 +787,7 @@ class BriefToolTest(ToolsCase):
                                    readonly=True, why="x", action="a2")["text"].count("已挂到 a2"), 1)
 
     def test_ids_that_are_not_the_records_refuse_the_start_before_a_topic_is_opened(self):
-        self.tool("project_checklist", items=[{"criterion": "导出"}], actions=[{"title": "导出", "items": ["c1"]}, {"title": "弃", "state": "dropped"}])
+        self.tool("project_checklist", items=[{"criterion": "导出", "title": "导出"}], actions=[{"title": "导出", "items": ["c1"]}, {"title": "弃", "state": "dropped"}])
         for fields, words in (({"action": "a9"}, "没有动作 a9"), ({"item": "c9"}, "没有条目 c9"), ({"action": "a2"}, "已经不做了"),
                               ({"action": "a1", "item": "c9"}, "没有条目 c9")):
             with self.subTest(words=words):
@@ -747,7 +805,7 @@ class BriefToolTest(ToolsCase):
         job = self.job("open")
         self.app.runtime.unregister_reply_job(job)
         write_job(self.state, job.message_id, status="done")
-        self.tool("project_checklist", items=[{"criterion": "导出"}], actions=[{"title": "导出", "items": ["c1"]}, {"title": "另一个"}])
+        self.tool("project_checklist", items=[{"criterion": "导出", "title": "导出"}], actions=[{"title": "导出", "items": ["c1"]}, {"title": "另一个"}])
         answer = self.tool("project_topic_send", request_id="s1", thread=label, text="再核对一遍金额", action="a2", item="c1")
         self.assertTrue(answer["ok"], answer)
         self.assertIn("已挂到 a2、c1", answer["text"])
@@ -824,9 +882,9 @@ class PackTest(Case):
         self.addCleanup(mock.patch.stopall)
         entry, receipts = self.world()
         pack = project_lead.state_pack(self.state, self.reload(), "lead-1", full=True, receipts=receipts)
-        self.assertIn("目标检查表（2 条：1 条满足或不做了，1 条没满足）：", pack)
-        self.assertIn(f"- c1 · 没满足 · 导出 2024 年账单 · T41（{RESULTS['done']}）", pack)
-        self.assertIn("- c2 · 满足 · 对账一致 · 还没有话题 · 依赖 c1（没满足） · 证据：对账报告", pack)
+        self.assertIn("目标检查表（2 条：1 条满足或不做了，1 条没满足）：\n缺短标题 2 条（c1、c2），下次改检查表时一并补上 title", pack)
+        self.assertIn(f"- c1 · 没满足 · （缺短标题） · 导出 2024 年账单 · T41（{RESULTS['done']}）", pack)
+        self.assertIn("- c2 · 满足 · （缺短标题） · 对账一致 · 还没有话题 · 依赖 c1（没满足） · 证据：对账报告", pack)
         self.assertIn("⚠️ c2 标了满足，但它依赖的 c1 还没满足", pack)
         self.assertIn(f"⚠️ T41 已经结束（{RESULTS['done']}），它交付的 c1 还没满足", pack)
         self.assertIn(project_lead.GAPS_HEAD, pack)
@@ -880,8 +938,8 @@ class PackTest(Case):
         pc, pa = checklist(), actions()
 
         def change(record):
-            pc.apply(record, [{"criterion": "导出 2024 年账单", "topic": done, "state": "done", "evidence": "/absolute/out.csv"},
-                              {"criterion": "对账一致", "topic": running, "needs": ["c1"]},
+            pc.apply(record, [{"criterion": "导出 2024 年账单", "title": "导出账单", "topic": done, "state": "done", "evidence": "/absolute/out.csv"},
+                              {"criterion": "对账一致", "title": "对账", "topic": running, "needs": ["c1"]},
                               {"criterion": "旧库下线", "needs": ["c1"], "gap": "等主人点头", "waiting_on": "owner"}], now=NOW)
             pa.apply(record, [{"title": "导出", "items": ["c1"], "topics": [done], "note": "做完了"},
                               {"title": "对账", "items": ["c2"], "topics": [running], "note": "核对中：金额"},
@@ -940,15 +998,17 @@ class PackTest(Case):
         self.world()
         record = self.reload()
         resumed = project_lead.state_pack(self.state, record, "lead-1", full=False, receipts=[])
-        self.assertIn("目标检查表（2 条：1 条满足或不做了，1 条没满足）：\n- 满足或不做了：c2（续接的会话里只列 id）", resumed)
-        self.assertNotIn("- c2 · 满足 · 对账一致", resumed)
-        self.assertIn("- c1 · 没满足 · 导出 2024 年账单", resumed)
+        # The items with no short title are named under the head, a folded one too.
+        self.assertIn("目标检查表（2 条：1 条满足或不做了，1 条没满足）：\n缺短标题 2 条（c1、c2），下次改检查表时一并补上 title"
+                      "（不超过 14 字，网页上就用它叫这一条）。\n- 满足或不做了：c2（续接的会话里只列 id）", resumed)
+        self.assertNotIn("- c2 · 满足 · （缺短标题） · 对账一致", resumed)
+        self.assertIn("- c1 · 没满足 · （缺短标题） · 导出 2024 年账单", resumed)
         self.assertIn("⚠️ c2 标了满足，但它依赖的 c1 还没满足", resumed)  # What to look into stays.
         whole = project_lead.state_pack(self.state, record, "lead-1", full=True, receipts=[])
-        self.assertIn("- c2 · 满足 · 对账一致", whole)
+        self.assertIn("- c2 · 满足 · （缺短标题） · 对账一致", whole)
         self.assertNotIn("满足或不做了：c2", whole)
         rows = project_lead.member_rows(self.state, record)
-        self.assertIn("- c2 · 满足 · 对账一致", project_lead.checklist_block(self.state, record, rows, detail=True))
+        self.assertIn("- c2 · 满足 · （缺短标题） · 对账一致", project_lead.checklist_block(self.state, record, rows, detail=True))
 
     def test_an_item_says_the_topics_that_took_part_when_the_tool_shows_the_checklist_in_detail(self):
         mock.patch.dict(os.environ, COLLAB).start()
@@ -958,13 +1018,15 @@ class PackTest(Case):
         record = self.reload()
         rows = project_lead.member_rows(self.state, record)
         self.assertNotIn("参与的话题", project_lead.checklist_block(self.state, record, rows))
-        self.assertIn("- c2 · 没满足 · 对账一致 · T42（在做） · 参与的话题 T41 · 依赖 c1（满足）",
+        self.assertIn("- c2 · 没满足 · 「对账」 · 对账一致 · T42（在做） · 参与的话题 T41 · 依赖 c1（满足）",
                       project_lead.checklist_block(self.state, record, rows, detail=True))
         # An item with no main topic names the first that took part, and still says the others.
         projects.update(self.state, PID, lambda record: checklist().apply(record, [{"id": "c3", "topics": [done, running]}], now=NOW + 2))
         record = self.reload()
-        self.assertIn("- c3 · 没满足 · 旧库下线 · T41（做完） · 参与的话题 T42", project_lead.checklist_block(self.state, record, rows, detail=True))
-        self.assertIn("- c3 · 没满足 · 旧库下线 · T41（做完） · 依赖 c1", project_lead.checklist_block(self.state, record, rows))
+        self.assertIn("- c3 · 没满足 · （缺短标题） · 旧库下线 · T41（做完） · 参与的话题 T42",
+                      project_lead.checklist_block(self.state, record, rows, detail=True))
+        self.assertIn("- c3 · 没满足 · （缺短标题） · 旧库下线 · T41（做完） · 依赖 c1", project_lead.checklist_block(self.state, record, rows))
+        self.assertIn("缺短标题 1 条（c3），下次改检查表时一并补上 title（不超过 14 字", project_lead.checklist_block(self.state, record, rows))
 
     def test_a_delivery_that_ends_says_what_its_item_unlocks_and_what_those_still_wait_on(self):
         mock.patch.dict(os.environ, COLLAB).start()

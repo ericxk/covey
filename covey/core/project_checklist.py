@@ -9,8 +9,11 @@
   with its evidence, ``blocked`` held up (by ``needs`` or what ``gap`` says), ``dropped`` the owner let it go (``gap`` says
   why; an item turned dropped names in its ``evidence`` the owner's word for it, ``msg:<his message id>`` or
   ``ask:<a question he answered>``, which the lead's tool checks: ``bases``, W2-C; one dropped before is left as it is).
-  Ids are ``c1``, ``c2`` … in the order written and never given again; MAX_ITEMS of them not met at most, MAX_TOTAL in all. Optional, for the owner's 简报 and 进度表
-  (docs/web.md 专项条目): a short ``title`` (TITLE characters); ``waiting_on`` ``owner`` when the next step is the owner's
+  Ids are ``c1``, ``c2`` … in the order written and never given again; MAX_ITEMS of them not met at most, MAX_TOTAL in all.
+  ``title``: the short name the web page calls the item by (docs/web.md 专项条目), kept to TITLE characters; a new item the
+  lead's tool writes must have one (``apply``'s ``titled``), SHORT characters at most (a longer one is taken, and the tool
+  says to cut it: ``long_titles``); an item from before without one reads as before, and the pack marks it for the lead to
+  give it one (app/project_lead.py checklist_block, ``untitled``). Optional, for the owner's 简报 and 进度表: ``waiting_on`` ``owner`` when the next step is the owner's
   ('' when the lead says it is not, writing ``none`` or ''; None when it never said: the gap's words are read then, ``owners``); ``done_at``, written
   by ``apply`` when the item turns done and cleared when it turns back (0 for one done before it was kept); ``topics``, the
   other topics (TOPICS at most) that took part in it beside ``topic`` (``topics_of`` is all of them); ``waiting_since``, written
@@ -47,7 +50,8 @@ TEXT = 200  # Characters of a criterion, an evidence, a gap.
 HOW = 120  # Characters of how a gap was dealt with.
 NEEDS = 6  # Items one item may wait on.
 CLOSED_KEPT = 100  # Closed gaps the record remembers.
-TITLE = 24  # Characters of a short title.
+TITLE = 24  # Characters of a short title the record keeps.
+SHORT = 14  # Characters a short title is to keep to (the owner's word, T1003): the lead is told to cut a longer one.
 TOPICS = 6  # Topics besides ``topic`` that took part in one item.
 OWNER = "owner"
 WAITING_ON = (OWNER, "")  # What ``waiting_on`` may be: the owner does the next step, or not (None: the lead never said).
@@ -95,6 +99,9 @@ def _item(row) -> dict | None:
             "waiting_since": since if isinstance(since, (int, float)) and not isinstance(since, bool) else 0}
 
 
+NO_TITLE = f"新加的条目要写 title（不超过 {SHORT} 字的短标题，网页上就用它叫这一条）"
+
+
 ASK_LINE = "[Bridge] 这道题是主人本人答的：要据此把目标检查表的条目标 dropped，evidence 写 ask:{token}。"
 
 
@@ -136,6 +143,18 @@ def items(record) -> list:
     """The record's items, each well formed, in the order they were written; [] when the lead has written none."""
     rows = _field(record).get("items")
     return [item for item in map(_item, rows if isinstance(rows, list) else ()) if item is not None]
+
+
+def untitled(entries) -> list:
+    """The ids of the items among ``entries`` (``items``) with no short title, in order: the pack asks the lead to give each
+    one the next time it edits the checklist (an item from before titles were asked for has none)."""
+    return [item["id"] for item in entries if not item["title"]]
+
+
+def long_titles(entries, ids=None) -> list:
+    """The ids of the items among ``entries`` (``items``; only those in ``ids`` when given) whose short title is longer than
+    SHORT characters, in order: taken, and the tool asks the lead to cut each."""
+    return [item["id"] for item in entries if len(item["title"]) > SHORT and (ids is None or item["id"] in ids)]
 
 
 def topics_of(item) -> list:
@@ -259,14 +278,16 @@ def _number(item_id) -> int:
     return int(found.group(1)) if found else 0
 
 
-def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=None) -> list:
+def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=None, titled=False) -> list:
     """Edit ``record`` in place (core/projects.py update's ``change``): ``rows`` are items to add (no ``id``: a
     ``criterion`` at least) or to change (an ``id`` of one there: the keys given replace those it has; ``topic`` already a
     topic id or ''), ``close`` the gaps dealt with ({gap, how}; ``receipts`` the inbox, to know the open ones). Everything is
     checked first: ValueError says what does not fit and nothing is changed. The ids of the items added or changed and of the
     gaps closed, in order. ``bases``: the owner's words the Bridge found to be his (``BASIS`` refs; the lead's tool always
     gives them, app/project_tools.py): an item that turns ``dropped`` now must name one of them in its ``evidence``
-    (``NO_BASIS``); None checks none (the record's own tests)."""
+    (``NO_BASIS``); None checks none (the record's own tests). ``titled``: a new item must have a short ``title`` (the lead's
+    tool always asks it, app/project_tools.py; False asks none, the record's own tests); its length is not refused
+    (``long_titles``: the tool asks to cut one past SHORT), so a lead is not turned back again and again over it."""
     stamp = time.time() if now is None else now
     current = items(record)
     before = {item["id"]: item["state"] for item in current}
@@ -290,6 +311,9 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
             if not clean(row.get("criterion")):
                 problems.append("新加的条目要写 criterion（完成标准）")
                 continue
+            if titled and not clean(row.get("title"), TITLE):
+                problems.append(NO_TITLE)
+                continue
             number += 1
             item_id = f"c{number}"
             item = by_id[item_id] = {"id": item_id, "criterion": "", "topic": "", "needs": [], "evidence": "", "gap": "",
@@ -300,6 +324,9 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
             if key in row:
                 item[key] = clean(row.get(key))
         if "title" in row:
+            if titled and not clean(row.get("title"), TITLE):
+                problems.append(f"{item_id} 的 title 不能清空（不超过 {SHORT} 字的短标题）")
+                continue
             item["title"] = clean(row.get("title"), TITLE)
         if "waiting_on" in row:
             written = row.get("waiting_on") if row.get("waiting_on") is not None else ""

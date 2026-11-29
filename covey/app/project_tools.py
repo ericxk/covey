@@ -990,6 +990,12 @@ OWNER_ASK = ("{ids} 的下一步在主人手上，但看板、飞书和网页的
              "说清要他做的那一件事（能在卡上答就让他在卡上答），不然他看不到、专项会一直停在这里。")
 
 
+# A short title past core/project_checklist.py SHORT is taken (cut to what the record keeps): refused, a lead would be turned
+# back over its length again and again; told, it cuts it the next time (T1003: the owner's 14 字).
+LONG_TITLE = (f"{{ids}} 的短标题超过 {checklist.SHORT} 字，先收下了；下次改检查表时缩到 {checklist.SHORT} 字以内"
+              "（网页上就用它叫这一条，太长会被截断）。")
+
+
 def project_checklist(env, request):
     """The project's 目标检查表 (core/project_checklist.py, 协作 on): items added or changed (``items``; a ``topic`` or ``topics`` are
     this project's topics, T number or topic id), 协作 gaps closed (``close_gaps``), the 简报's actions added or changed
@@ -1014,7 +1020,8 @@ def project_checklist(env, request):
 
         def change(data):
             if rows or close:
-                changed[:] = checklist.apply(data, wanted, close, receipts=receipts, job=request.job_key, bases=bases)
+                changed[:] = checklist.apply(data, wanted, close, receipts=receipts, job=request.job_key, bases=bases,
+                                             titled=True)
             if acts:
                 changed.extend(project_actions.apply(data, wanted_actions, job=request.job_key))
         try:
@@ -1035,6 +1042,9 @@ def project_checklist(env, request):
               if item["id"] in changed and item["waiting_since"] and item["waiting_since"] == stamp]
     if turned:
         head += OWNER_ASK.format(ids="、".join(turned))
+    long = checklist.long_titles(checklist.items(record), changed)
+    if long:
+        head += LONG_TITLE.format(ids="、".join(long))
     left, gaps = checklist.unmet(record, project_lead.inbox_items(state, pid))
     return reply(True, head + "\n" + text if head else text, unmet=[item["id"] for item in left], gaps=[gap["id"] for gap in gaps])
 

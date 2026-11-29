@@ -271,8 +271,10 @@ TRIAGE_RULES = (
 # With 协作 on (COVEY_COLLAB=1): the lead answers for the project's goal (docs/projects.md 负责人对照目标跟进), not for
 # passing on what its topics said, and an answer it gives for the owner names its grounds (app/triage.py grounds).
 COLLAB_RULES = (
-    "- 目标检查表：用 project_checklist 把专项的完成标准拆成几条，每条写清由哪个话题交付、依赖哪几条、证据在哪、还缺什么；"
-    "第一轮写，目标变了再改。“专项状态”里的“目标检查表”是它现在的样子。",
+    f"- 目标检查表：用 project_checklist 把专项的完成标准拆成几条，每条写一个不超过 {project_checklist.SHORT} 字的短标题"
+    "（title，网页上就用它叫这一条），"
+    "写清由哪个话题交付、依赖哪几条、证据在哪、还缺什么；第一轮写，目标变了再改。“专项状态”里的“目标检查表”是它现在的样子，"
+    "标着“缺短标题”的条目下次改检查表时一并补上。",
     "- 收到话题的交付（thread_end）或协作缺口（collab_gap）时，对照目标检查表查：交付有没有覆盖那条标准、证据够不够"
     "（读文件、用 topic_read 抽查）、两个结果有没有冲突、后面的条目要的前置结果有没有；有漏项就安排补齐：project_topic_send 让原话题返工，"
     "或 project_topic_start 开新话题，并用 project_checklist 写明缺口和由谁补。协作缺口处理完用 close_gaps 写怎么处理的。",
@@ -926,8 +928,9 @@ def delivering(item) -> str:
 
 
 def checklist_block(state_dir, record, rows, detail=False, full=True) -> str:
-    """The 目标检查表 and the 协作 gaps not dealt with, as the pack says them (core/project_checklist.py): an item a line (its id,
-    state, criterion, the topic that delivers it and how that topic is, what it waits on, the evidence, the gap); then what to
+    """The 目标检查表 and the 协作 gaps not dealt with, as the pack says them (core/project_checklist.py): the items with no short
+    title under the head (``UNTITLED_HEAD``), an item a line (its id, state, short title or ``NO_TITLE_MARK``, criterion, the
+    topic that delivers it and how that topic is, what it waits on, the evidence, the gap); then what to
     look into: an item met while one it needs is not, an item not met whose topic has ended (its claim is to be checked
     against the criterion); then the open gaps. ``rows``: ``member_rows``. ``detail``: for the tool's answer, an item says the
     other topics on it too (``topics``), what a ``topics`` of a change replaces. The topic an item's line names is ``delivering``.
@@ -938,7 +941,10 @@ def checklist_block(state_dir, record, rows, detail=False, full=True) -> str:
         by_topic = {row["topic_id"]: row for row in rows}
         states = {item["id"]: item["state"] for item in entries}
         met = sum(1 for item in entries if item["state"] in project_checklist.MET)
+        missing = project_checklist.untitled(entries)
         out.append(f"目标检查表（{len(entries)} 条：{met} 条满足或不做了，{len(entries) - met} 条没满足）：")
+        if missing:
+            out.append(UNTITLED_HEAD.format(n=len(missing), ids=id_list(missing, FOLDED_SHOWN)))
         folded = [] if full else [item["id"] for item in entries if item["state"] in project_checklist.MET]
         if folded:
             out.append(f"- 满足或不做了：{id_list(folded, FOLDED_SHOWN)}（续接的会话里只列 id）")
@@ -947,7 +953,8 @@ def checklist_block(state_dir, record, rows, detail=False, full=True) -> str:
                 continue
             topic = delivering(item)
             row = by_topic.get(topic)
-            parts = [item["id"], project_checklist.STATE_WORDS[item["state"]], item["criterion"],
+            parts = [item["id"], project_checklist.STATE_WORDS[item["state"]],
+                     f"「{item['title']}」" if item["title"] else NO_TITLE_MARK, item["criterion"],
                      (f"{row['label'] if row else topic_label(state_dir, topic) or topic[:8]}"
                       f"（{row['status'] if row else '不在专项里了'}）") if topic else "还没有话题"]
             others = [each for each in project_checklist.topics_of(item) if each != topic]
@@ -976,6 +983,12 @@ def checklist_block(state_dir, record, rows, detail=False, full=True) -> str:
 
 
 UNLOCKS_SHOWN = 4  # The items a delivery says it unlocks.
+# An item with no short title (core/project_checklist.py untitled: one from before titles were asked for): marked in its
+# line, and counted in the head with its id (a met one folds into the ids), so the lead gives each one the next time it
+# edits the checklist, with no message of its own (T1003). The web page cuts a name from the criterion until then.
+NO_TITLE_MARK = "（缺短标题）"
+UNTITLED_HEAD = (f"缺短标题 {{n}} 条（{{ids}}），下次改检查表时一并补上 title（不超过 {project_checklist.SHORT} 字，"
+                 "网页上就用它叫这一条）。")
 FOLDED_SHOWN = 30  # The ids of the items met a resumed session's checklist folds into one line.
 
 
