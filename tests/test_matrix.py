@@ -334,8 +334,6 @@ GAPS = {
     (DEV_LEAD, "acp"): "ACP 上没有负责人（NO_BUTLER），也不在设备上跑（不在 DEVICE_HARNESSES）",
     (EXT_FILES, "acp"): "各 ACP agent 读不读工作目录的 AGENTS.md、有没有关掉的设置，各家不同，没实测过：外部话题只靠外部版主目录段和边界句",
     (EXT_GIT, "acp"): "同上：没有实测过的隔离办法",
-    ("话题 · 群成员只读", "acp"): "ACP 没有只读约束（session/request_permission 只能批准或拒绝每一次请求，Covey 不替 agent 的内置工具划只读线）："
-                                  "没声明 read_only，只读群里这一轮不启动（app/tool_limits.py refusal）",
     (RULE_ANCHOR, "acp"): "ACP 的 session/new 没有系统提示字段，规则只能放在每轮的 prompt 里（没声明 system_instructions）",
     (RULE_NUDGE, "acp"): "管家不跑在 ACP 上（NO_BUTLER），没有要提醒的管家轮；ACP 也不能执行中补充",
     (RULE_WALK, "acp"): "同上：垫片看不到程序内递归",

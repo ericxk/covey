@@ -219,7 +219,7 @@ ACP（Agent Client Protocol v1，stdio 上的 JSON-RPC 2.0）是编程 agent 和
 - **权限**：agent 的 `session/request_permission` 立即回答，不悬着等。全自动（默认，同别的 Harness）批准每一个请求；harnesses.json 里 ACP 的参数写 `--no-skip-permissions`（或某个 agent 写 `"permission": "safe"`）就是默认：只批准读取和搜索（`read`、`search`、`think`、`fetch`），写文件和执行命令拒绝，执行过程里写一句“默认权限拒绝了……”，没有选项可选时回答“取消”。Covey 核心没有话题级的工作模式（那是扩展的），所以权限按 Harness 和 agent 配置，不按话题。
 - **停止**：任务卡上点停止发 `session/cancel`；agent 8 秒内不答就停掉整个进程组。设了 `--acp-timeout` 超时同样先 `cancel`。
 - **失败**（`backends/acp/errors.py`）：ACP 没有错误码，按 agent 错误的话分类（`error_map` 先，内置的词表后；`-32000` 是认证）：登录、认证、401、403 记 `authentication_error`；额度、余额、402 记 `quota_exhausted`；限流、429 记 `rate_limited`；过载、5xx、超时、连接断开记 `server_fault`；其余 `root_failed`。词表是猜的，认不出来的归 `root_failed`，不自动重试（ACP 没声明 `rate_limit_retry`、`fault_retry`）。有的 agent 把错误当回答的文字发出来（Cursor 的 `Error: RetriableError: …`），以 `Error: <某>Error` 开头的整轮回复按失败算。stderr 最后几行和错误话进失败卡的技术详情。
-- **第一期没有**：管家和专项负责人不跑在 ACP 上（没有 Bridge 工具：`session/new` 的 `mcpServers` 留空，也没有只读约束，和 Collie 一样 ACP 只给干活的话题用）；只读群里群成员的一轮不启动；没有执行中补充、原生问答（问题经检查点）、图片（给路径）、分叉、回退、设备上运行；文件系统和终端能力不对 agent 开放（`initialize` 里声明为 false，agent 用自己的）。
+- **第一期没有**：管家和专项负责人不跑在 ACP 上（没有 Bridge 工具：`session/new` 的 `mcpServers` 留空，也没有只读约束，和 Collie 一样 ACP 只给干活的话题用）；没有执行中补充、原生问答（问题经检查点）、图片（给路径）、分叉、回退、设备上运行；文件系统和终端能力不对 agent 开放（`initialize` 里声明为 false，agent 用自己的）。
 - **验证**：升级或换 agent 版本后跑[真实环境验证](testing.md#真实环境验证)：开话题回一句固定文字、续接问上一句、中途停止。按 Cursor CLI 2026.11.19 验证过（`cursor-agent acp`）。
 
 ## 设备通道

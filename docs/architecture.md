@@ -304,7 +304,7 @@ CardKit 只接受比同一张卡已有写入（含结果不确定的）都大的
 
 - `core/roster.py` 的 `HARNESSES` 是唯一的后端表（核心表 `CORE_HARNESSES` 加上启用的[扩展](#扩展)的项），每行：`module`、`store`（会话存储类）、`live_questions`（等回答时回合保持打开：Claude）、`paused_questions`（中断回合、带回答续接：Codex）、`devices`（这一轮能在[设备](#设备多设备默认关)上跑：Claude、Codex、Antigravity）。派生的 `NAMES`（第一个是默认路由）、`LIVE_QUESTIONS`、`PAUSED_QUESTIONS` 供路由和问答证明使用，`DEVICE_HARNESSES` 是 `devices.json` 的 `harnesses` 能写的。
 - 模型从哪里来是供应商，不是 Harness：`core/providers.py` 的 `PROVIDERS` 记供应商属于哪个 Harness、模型 ID 前缀和登录在哪，`provider_of` 按前缀认出供应商。
-- **ACP**（`acp`，默认关）：一个 Harness 接任何说 ACP v1 的 agent（`backends/acp/`）。agent 由 `harnesses.json` 的 `acp_agents` 描述（`core/acp_agents.py`），每个是它下面的一个供应商（`providers()` 里的 `acp_providers`，前缀 `<agent 名>/`）；没有 agent 时 `app/harnesses.py` 的 `enabled_names` 不启用它，所以不起 app、线程和进程。名单里它没有自己的登录（`test_structure` 对“每个 Harness 一个无前缀供应商”的核对放过它），没声明 `bridge_tools`、`read_only`、`steering`、`questions`：管家和负责人不跑在它上面，`tests/test_matrix.py` 的 `NO_BUTLER` 写着原因，只读群里它的一轮不启动。会话指针是 `<agent 名>:<会话 ID>`（`HarnessSpec.session_pattern`），续接走 `session/load`。用法和限制见 [harnesses.md · ACP](harnesses.md#acp)。
+- **ACP**（`acp`，默认关）：一个 Harness 接任何说 ACP v1 的 agent（`backends/acp/`）。agent 由 `harnesses.json` 的 `acp_agents` 描述（`core/acp_agents.py`），每个是它下面的一个供应商（`providers()` 里的 `acp_providers`，前缀 `<agent 名>/`）；没有 agent 时 `app/harnesses.py` 的 `enabled_names` 不启用它，所以不起 app、线程和进程。名单里它没有自己的登录（`test_structure` 对“每个 Harness 一个无前缀供应商”的核对放过它），没声明 `bridge_tools`、`read_only`、`steering`、`questions`：管家和负责人不跑在它上面，`tests/test_matrix.py` 的 `NO_BUTLER` 写着原因。会话指针是 `<agent 名>:<会话 ID>`（`HarnessSpec.session_pattern`），续接走 `session/load`。用法和限制见 [harnesses.md · ACP](harnesses.md#acp)。
 - `RETIRED`、`RETIRED_PREFIXES` 记已下架的 Harness 和供应商；带这些前缀的模型由 `core/model_settings.py` 在入队前拒绝（[已下线的功能与旧配置](legacy.md)）。
 
 ### 扩展
