@@ -366,8 +366,8 @@ class ReviewFixesTest(LeadCase):
         self.assertEqual(butler_topics.lead_heard(self.state, "lead-job"), butler_handoff.Asked())
 
     def test_a_topics_hand_on_to_the_butler_keeps_his_words_not_its_reading(self):
-        message = "\n".join(("↪ T12 转给管家", "你在 T12 说：开个专项做题包", "T12 的理解：建一个题包专项"))
-        self.assertEqual(butler_topics.handover_words(message), "开个专项做题包")
+        message = "\n".join(("↪ T12 转给管家", "你在 T12 说：开个专项做报表", "T12 的理解：建一个报表专项"))
+        self.assertEqual(butler_topics.handover_words(message), "开个专项做报表")
         whole = message + "\n\n主人在 T12 的原话全文（含合并转发和引用的消息，上面只是开头）：\n> 第一行\n> 第二行"
         self.assertEqual(butler_topics.handover_words(whole), "第一行\n第二行")
         self.assertEqual(butler_topics.handover_words("就是一句话"), "就是一句话")
