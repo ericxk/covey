@@ -46,7 +46,7 @@ UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML,
 PAGES = {"board": "/", "project": f"/projects/{PID}", "hall": "/butler", "topic": "/topics/" + "7" * 32}
 README_PAGES = ("board", "project", "hall", "topic")  # The default: the README's.
 EXTRA = {"assist": "/settings/config", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/"}  # Shot only when named.
-FOCUS = {"assist": ".st-assist", "tidy": ".td-panel", "rail": ".nb-quota"}  # What of the page is shot (assist: that element alone; tidy, rail: scrolled to).
+FOCUS = {"assist": ".st-assist", "tidy": ".td-panel", "rail": ".br-del"}  # What of the page is shot (assist: that element alone; tidy, rail: scrolled to).
 # Done on the page before it is shot: 账号与额度 opens the gateway's pool (folded by default) to show its rows under the averages.
 PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }"}
 # The samples (docs/ui.md 第 12 节) drawn over the built page in the browser: (sizes, CSS, script). A is the page itself.

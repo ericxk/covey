@@ -13,8 +13,6 @@ import { byNumberDesc, byRecent, fmtTok, hhmm, staleWords, toneOf, waitText, typ
 import { BRAND, STATES } from './look.gen';
 import { TidyPanel } from './Tidy';
 import { etaText, FALLBACK_FAILURE, progressNote, splitTitle } from './topicText';
-import { UsageBars } from './UsageBars';
-import { cachePct, dayFigures, harnessShares, shownDays, spanOf, weekWord, type DayCell, type Share } from './usageData';
 import { askCounts, asks, askSum, haltWords, isHalted, type Asks } from './projectData';
 import { DismissButton, RecoverActions, useBoardOn } from './RecoverBits';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
@@ -22,8 +20,7 @@ import { PaneHandle } from './PaneHandle';
 import { BOARD_RAIL } from './panes';
 import { sendQuiet, useOutboxOp } from './sendOp';
 import { DraftPanel, ProjectOps, RevisitPanel } from './V34Bits';
-import { QuotaBrief } from './QuotaBrief';
-import './boardrail.css';
+import { BoardRail } from './BoardRail';
 
 const topicPath = (t: SnapshotTopic): string => `/topics/${encodeURIComponent(t.key)}`;
 const tno = (t: SnapshotTopic): string => (t.number ? `T${t.number}` : '');
@@ -222,77 +219,6 @@ const ResultRow: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
   );
 };
 
-const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-
-/** 近 24 小时（统计接口的 today_* 字段，窗口是往前 24 小时）：做完几轮、Agent 干了多久、答过的题平均等了你多久，三个数一排；
- *  有任务在排队时下面多一行。旧服务端没有这几个字段时不画 */
-const DayPanel: React.FC<{ st: StatsResponse | undefined; queued: number }> = ({ st, queued }) => {
-  const cells: DayCell[] = dayFigures(st);
-  if (!cells.length) return null;
-  return (
-    <section className="nb-panel nb-day">
-      <h3 className="nb-ph">近 24 小时</h3>
-      <div className="nd-cells">
-        {cells.map((c: DayCell) => (
-          <div key={c.label}>
-            <span className="nd-n">{c.n}{c.unit ? <small>{c.unit}</small> : null}</span>
-            <span className="nd-l">{c.label}</span>
-          </div>
-        ))}
-      </div>
-      {queued ? <div className="nd-q">{queued} 个话题在排队</div> : null}
-    </section>
-  );
-};
-
-/** 本周用量下面一行：各 Harness 占的 token，一条灰度的分段条加一行字（颜色只表示状态，这里不上色）；只有一个 Harness 时不画 */
-const HarnessShares: React.FC<{ rows: Share[] }> = ({ rows }) =>
-  rows.length ? (
-    <div className="nb-hs" title="近 7 天各 Harness 用的 token 占比">
-      <span className="nb-hsbar">{rows.map((r: Share) => <i key={r.title} style={{ flexGrow: Math.max(r.pct, 0.5) }} />)}</span>
-      <span className="nb-hst">{rows.map((r: Share) => `${r.title} ${r.text}`).join(' · ')}</span>
-    </div>
-  ) : null;
-
-/** 本周用量：近 7 天（含今天）的 token，下面一行任务、话题和缓存命中，底部每天一根柱子，停上去看那天的数；「明细」去用量页。
- *  Covey 推了按天的用量（v26）才这样画，旧 Covey 照原来的趋势线 */
-const WeekUsage: React.FC<{ st: StatsResponse | undefined }> = ({ st }) => {
-  const { data: u } = useUsage();
-  if (u) {
-    const span = spanOf(u, 7);
-    const pct: number | null = cachePct(span);
-    const today: string = u.days[u.days.length - 1]?.date ?? '';
-    return (
-      <section className="nb-panel nb-usage">
-        <h3 className="nb-ph">本周用量<em>近 7 天</em><Link className="nb-more" to="/usage">明细 ›</Link></h3>
-        <div className="nb-big">{fmtTok(span.tokens)} <small>token</small></div>
-        <div className="nb-meta">{span.tasks} 个任务{span.exact ? ` · ${span.topics} 个话题` : ''}{pct === null ? '' : ` · 缓存命中 ${pct}%`}</div>
-        <HarnessShares rows={harnessShares(span.harnesses)} />
-        <UsageBars
-          days={shownDays(u, 7)}
-          today={today}
-          height={44}
-          label={(d: UsageDay) => (d.date === today ? '今天' : weekWord(d.date))}
-          asOf={hhmm(u.at)}
-          name="近 7 天每天的 token，左右键看每一天"
-        />
-      </section>
-    );
-  }
-  if (!st || st.week_tokens === undefined) return null;
-  const days: string[] = Array.from({ length: 7 }, (_, i: number) => WEEKDAYS[new Date(Date.now() - (6 - i) * 86400000).getDay()]);
-  return (
-    <section className="nb-panel">
-      <h3 className="nb-ph">本周用量<em>近 7 天</em></h3>
-      <div className="nb-big">{fmtTok(st.week_tokens)} <small>token</small></div>
-      <div className="nb-meta">{st.week_turns ?? 0} 个任务{typeof st.week_topics === 'number' ? ` · ${st.week_topics} 个话题` : ''}{typeof st.week_cache_pct === 'number' ? ` · 缓存命中 ${st.week_cache_pct}%` : ''}</div>
-      <HarnessShares rows={harnessShares(st.week_harnesses)} />
-      {st.week_series ? <Spark series={st.week_series} color={BRAND} className="nb-spark" h={40} /> : null}
-      <div className="nb-days">{days.map((d: string, i: number) => <span key={i}>{d}</span>)}</div>
-    </section>
-  );
-};
-
 /** 最后同步的时刻；超过 3 分钟后面跟一句灰字“N 分钟没同步”（docs/ui.md 第 7 节，不用橙色） */
 const Updated: React.FC<{ at: string | null | undefined }> = ({ at }) => {
   const now: number = useTick(15000);
@@ -330,7 +256,6 @@ const Board: React.FC = () => {
   const act: number = askSum(c);
   const running: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => toneOf(t) === 'running' && !qBy.has(t.key)).sort(byNumberDesc);
   const unseen: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => toneOf(t) === 'result').sort(byRecent);
-  const queued: number = topics.filter((t: SnapshotTopic) => toneOf(t) === 'queued').length;
   // Covey 停推了（超过 3 分钟没同步）：右上和结论带都照实说，不再写“已同步”“都在掌握中”（T647 P1-C1）
   const stale: string = staleWords(snap.synced_at, now * 1000);
   const syncedAt: number | null = snap.synced_at ? Date.parse(snap.synced_at) / 1000 : null;
@@ -373,16 +298,8 @@ const Board: React.FC = () => {
       <StateBar legend={false} parts={[['waiting', c.waiting], ['stopped', c.stopped], ['stuck', c.stuck], ['result', unseen.length], ['running', running.length]]} />
     </ConclusionBand>
   );
-  // 右栏只放跨话题的资源和安排（T973）：额度（有来源才画）→ Covey 定时回看（有才画）→ 近 24 小时 → 本周用量。
-  // 话题、专项的清单在侧栏，这里不再列（原来的专项、最近动态和侧栏重复）
-  const rail = (
-    <>
-      <QuotaBrief />
-      <RevisitPanel topics={topics} />
-      <DayPanel st={st} queued={queued} />
-      <WeekUsage st={st} />
-    </>
-  );
+  // 右栏（T973 第二版，样张 A「交付优先」）：最近交付 → Covey 定时回看 → 机器 → 额度 → 用量一行；块的内容和样式在 BoardRail.tsx
+  const rail = <BoardRail st={st} topics={topics} />;
   // 卡和行里的 T 号头像一样宽（按最长的号码，至少 T 加三位），标题对成一条线（同侧栏 --tw）
   const logoChars: number = topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4);
   return (

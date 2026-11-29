@@ -742,6 +742,25 @@ export interface StatsResponse {
   /** v15：本周用量来自 Covey 的 usage 快照时带上：话题数、各 Harness */
   week_topics?: number;
   week_harnesses?: { title: string; tasks: number; tokens: number }[];
+  /** 看板右栏「最近交付」（T973）：近 24 小时做完过的普通话题；旧服务端没有 */
+  deliveries?: Deliveries;
+}
+/** 一个话题近 24 小时最近做完的一轮：head 是正文开头（≤400 字，页面取第一句），commit 是交付写的第一个提交，deployed 是交付里写了上线 */
+export interface DeliveryItem {
+  topic_key: string;
+  number: number | null;
+  title: string;
+  at: number;
+  head: string;
+  artifacts: number;
+  commit: string;
+  deployed: boolean;
+}
+/** items 是最近的几个（新的在前）；topics、live 按近 24 小时全部算 */
+export interface Deliveries {
+  items: DeliveryItem[];
+  topics: number;
+  live: number;
 }
 /** v26：用量按天，和飞书「用量」卡同一个算法（按任务开始的那天算，含子任务；token 含缓存命中），按 Covey 那台机器的本地自然日切开 */
 export interface UsageFigures {

@@ -72,7 +72,7 @@ test('定时回看的「取消」：Covey 认 revisit_cancel、带 set_at、还�
   assert.match(later, /kind: 'revisit_cancel'.*payload: \{ set_at: r\.set_at \}/u);
   assert.match(later, /useOutboxOp\(\)/u); // 点击有反馈（发送中 / 回执）
   assert.match(later, /putCancelled\(/u); // 办好后这一条消失
-  assert.match(bits, /Covey 定时回看<em>/u);
+  assert.match(bits, /<b>Covey 定时回看<\/b>/u);
   assert.doesNotMatch(bits.slice(bits.indexOf('export const LaterPanel')), /<Link className="nb-row[^>]*>[^]*?<LaterLine/u); // 按钮不放在链接里
 });
 

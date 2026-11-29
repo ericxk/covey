@@ -1,0 +1,91 @@
+// 看板右栏（client/src/cv/railData.ts）：最近交付的一句结论和状态、机器的几个数、额度每个号一行、用量一行。跑：npm run test:boardrail
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { deliveryHead, deliveryState, machineRows, meters, quotaRows, usageLine } from '../client/src/cv/railData.ts';
+import { deliveriesOf } from '../shared/deliveries.ts';
+
+// 2026-11-29 10:30（上海）
+const NOW = Date.parse('2026-11-29T10:30:00+08:00') / 1000;
+const at = (d, h, m = 0) => Date.parse(`2026-${d}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00+08:00`) / 1000;
+
+test('结论第一句：去掉小标题、Markdown 记号和“结论”二字，到第一个句号；太长截断', () => {
+  assert.equal(deliveryHead('## 结论\n\n修复已经上线，Bridge 和网页都是新版本。线上看板对得上。'), '修复已经上线，Bridge 和网页都是新版本。');
+  assert.equal(deliveryHead('结论：**F2b 已经上线**，现网是第 608 代 `bc97b4f8`。'), 'F2b 已经上线，现网是第 608 代 bc97b4f8。');
+  assert.equal(deliveryHead('```\nlog\n```\n- 第一条：[报告](https://x/y) 写好了'), '第一条：报告 写好了');
+  assert.equal(deliveryHead('| a | b |\n|---|---|\n| 1 | 2 |'), 'a b');
+  assert.equal(deliveryHead('甲'.repeat(100)).length, 80);
+  assert.equal(deliveryHead(''), '');
+});
+
+test('交付状态：写了上线是已上线；只写了提交是已合主干带短号；只有产物写几个；都没有是做完', () => {
+  assert.deepEqual(deliveryState({ deployed: true, commit: 'abc', artifacts: 2 }), { state: 'live', text: '已上线' });
+  assert.deepEqual(deliveryState({ deployed: false, commit: '49a4b6a0123456', artifacts: 4 }), { state: 'merged', text: '已合主干 49a4b6a' });
+  assert.deepEqual(deliveryState({ deployed: false, commit: '', artifacts: 3 }), { state: 'files', text: '3 个产物' });
+  assert.deepEqual(deliveryState({ deployed: false, commit: '', artifacts: 0 }), { state: 'done', text: '做完' });
+});
+
+test('服务端：每个话题一行，列最近 8 个；话题数、已上线数按全部算；提交只取第一个', () => {
+  const rows = Array.from({ length: 10 }, (_, i) => ({
+    topic_key: `k${i}`, number: 900 + i, title: `话题 ${i}`, at: NOW - i * 60, head: '结论', artifacts: i,
+    commit: i % 2 ? `c${i}aaaaaaa d${i}bbbbbbb` : '', deployed: i < 3 ? '本机现网第 609 代' : '',
+  }));
+  const d = deliveriesOf(rows);
+  assert.equal(d.items.length, 8);
+  assert.equal(d.topics, 10);
+  assert.equal(d.live, 3);
+  assert.equal(d.items[1].commit, 'c1aaaaaaa');
+  assert.equal(d.items[0].deployed, true);
+  assert.equal(d.items[5].deployed, false);
+});
+
+test('机器：监控那行拆成格，读不到写 null，80% 起算吃紧；没装监控写原因', () => {
+  assert.deepEqual(meters('CPU 9% · 内存 80% · 盘 51%'), [
+    { label: 'CPU', value: 9, hot: false }, { label: '内存', value: 80, hot: true }, { label: '盘', value: 51, hot: false }]);
+  assert.deepEqual(meters('CPU ? · 内存 26%')[0], { label: 'CPU', value: null, hot: false });
+  const rows = machineRows([
+    { alias: 'local', title: '本机', note: '', access: '', listed: false, ssh: '', runs: false, link: null, node: { dot: 'ok', line: 'CPU 9% · 内存 80% · 盘 51%', grey: false }, check: null, checking: null, local: true },
+    { alias: 'gpu1', title: '', note: '', access: 'write', listed: true, ssh: 'gpu1', runs: true, link: { state: 'down', text: '连不上' }, node: null, check: null, checking: null, local: false },
+  ]);
+  assert.equal(rows[0].dot, 'ok');
+  assert.equal(rows[0].meters.length, 3);
+  assert.deepEqual([rows[1].title, rows[1].dot, rows[1].note], ['gpu1', 'down', '连不上']);
+  assert.deepEqual(machineRows(undefined), []);
+});
+
+const win = (kind, left, over = {}) => ({ kind, label: kind === '5h' ? '5 小时' : '周', left, resets_at: at('12-03', 15), checked_at: NOW - 60, ...over });
+const pool = (windows, over = {}) => ({ key: '', label: '', active: false, state: 'ok', available_at: null, windows, ...over });
+const acc = (name, pools, over = {}) => ({ name, state: 'ok', available_at: null, pools, ...over });
+const src = (accounts, over = {}) => ({ id: 'g', kind: 'gateway', title: 'Claude 网关', collected_at: NOW - 60, ttl: 600, stale_after: 900, read_at: NOW - 60,
+  failing: false, usable: 0, total: accounts.length, next_available_at: null, low: false, dry: false, expand: false, relogin: [], accounts, ...over });
+
+test('额度：每个号一行，周剩余；偏紧红，5 小时偏紧另写；用完、要重新登录写原因', () => {
+  const rows = quotaRows(src([
+    acc('A1', [pool([win('5h', 0.99), win('7d', 0.08)])]),
+    acc('A2', [pool([win('5h', 0.1), win('7d', 0.6)])]),
+    acc('A3', [pool([win('7d', 0.01)], { state: 'spent', available_at: at('12-01', 3, 2) })], { state: 'spent', available_at: at('12-01', 3, 2) }),
+    acc('A4', [pool([win('7d', 0.5)])], { state: 'login_required' }),
+    acc('A5', [pool([win('7d', 0.87)])]),
+  ]), NOW);
+  assert.deepEqual(rows.map((r) => [r.name, r.tone, r.pct, r.h5]), [
+    ['A1', 'tight', 8, null], ['A2', 'tight', 60, 10], ['A3', 'off', null, null], ['A4', 'off', null, null], ['A5', 'ok', 87, null]]);
+  assert.match(rows[2].note, /用完.*12月1日 03:02 恢复/u);
+  assert.equal(rows[3].note, '要重新登录');
+});
+
+test('额度：agy 一个号几个池时每池一行，名字带池名；已重置还没新读数的格不算', () => {
+  const g = (left) => pool([win('5h', left, { resets_at: at('11-29', 10, 0), checked_at: at('11-29', 9, 0) }), win('7d', 0.4)], { key: 'gemini', label: 'Gemini' });
+  const t = pool([win('7d', 0.9)], { key: '3p', label: 'Claude/GPT' });
+  const rows = quotaRows(src([acc('主号', [g(0.05), t])], { kind: 'agy', title: 'agy' }), NOW);
+  assert.deepEqual(rows.map((r) => [r.name, r.tone, r.pct]), [['主号 · Gemini', 'ok', 40], ['主号 · Claude/GPT', 'ok', 90]]);
+});
+
+test('用量一行：近 7 天合计、今天、每天相对高度；没数据不画', () => {
+  const days = Array.from({ length: 9 }, (_, i) => ({ date: `2026-11-${String(21 + i).padStart(2, '0')}`, tokens: (i + 1) * 10, tasks: 0, topics: 0, input: 0, cache: 0, output: 0, untracked: 0 }));
+  const u = usageLine({ days });
+  assert.equal(u.week, 30 + 40 + 50 + 60 + 70 + 80 + 90);
+  assert.equal(u.today, 90);
+  assert.equal(u.bars.length, 7);
+  assert.equal(u.bars[6], 1);
+  assert.equal(usageLine({ days: [] }), null);
+  assert.equal(usageLine(null), null);
+});

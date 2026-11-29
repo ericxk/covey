@@ -53,6 +53,7 @@ import {
   type WaitingItem,
   type SettingsAsks, type MainMemoryData, type MainMemoryResponse, type UpgradeData, type UpgradeResponse, type QuotaData, type QuotaResponse, type MemoryKeyResponse } from '@shared/api.interface';
 import { usageFromSnapshot } from '@shared/usage';
+import { deliveriesOf } from '@shared/deliveries';
 import { collabOf, turnCollabOf } from '@shared/collab';
 import { arr, asRows, missingTable, num, obj, oneLine, str, unescapeHtml } from './workbench.util';
 import { wake, waitFor } from './workbench.wake';
@@ -840,7 +841,7 @@ export class WorkbenchQueryService {
 
   /** 看板指标：今天（Asia/Shanghai）的 token、话题共工作时长、平均等你，加最近动态 */
   async stats(): Promise<StatsResponse> {
-    const [turnRes, qRes, evRes, qevRes, openRes, weekRes] = await Promise.all([
+    const [turnRes, qRes, evRes, qevRes, openRes, weekRes, delRes] = await Promise.all([
       this.db.execute(sql`select ${NUMF('u.data', 'started_at')} as s, ${NUMF('u.data', 'ended_at')} as e,
           ${NUMF('u.data', 'seconds')} as sec, ${NUMF("u.data->'usage'", 'total')} as tok, u.status as status
         from turns u where u.role not in ('owner', 'event') and u._updated_at > now() - interval '36 hours' limit 4000`),
@@ -863,6 +864,18 @@ export class WorkbenchQueryService {
           where u.role not in ('owner', 'event') and u.status in ('done', 'failed')
             and ${NUMF('u.data', 'ended_at')} > extract(epoch from now()) - 8 * 86400) x
         group by 1`),
+      // 看板右栏「最近交付」（T973）：近 24 小时每个普通话题最近做完的一轮，正文开头（页面取第一句）、产物个数、交付的提交和上线
+      this.db.execute(sql`select x.* from (
+          select distinct on (t.key) t.key as topic_key, t.number, t.title, ${NUMF('u.data', 'ended_at')} as at,
+            left(coalesce(u.body, ''), 400) as head,
+            case when jsonb_typeof(u.data->'artifacts') = 'array' then jsonb_array_length(u.data->'artifacts') else 0 end as artifacts,
+            coalesce(u.data->'delivery'->>'commit', '') as commit, coalesce(u.data->'delivery'->>'deployed', '') as deployed
+          from turns u join topics t on t.key = u.topic_key
+          where u.role not in ('owner', 'event') and u.status = 'done'
+            and ${NUMF('u.data', 'ended_at')} > extract(epoch from now()) - 86400
+            and coalesce(t.data->>'kind', '') not in ('butler', 'lead')
+          order by t.key, ${NUMF('u.data', 'ended_at')} desc) x
+        order by x.at desc limit 200`),
     ]);
     const now: number = Date.now() / 1000;
     // 看板右栏的「近 24 小时」：往前 24 小时，不按 0 点切（主人常在 0 点以后干活，按自然日凌晨只剩一两个小时的数）
@@ -940,6 +953,7 @@ export class WorkbenchQueryService {
       work_series: workS,
       wait_series: waitS,
       activity: activity.slice(0, 14),
+      deliveries: deliveriesOf(asRows<{ topic_key: string; number: number | null; title: string; at: number; head: string; artifacts: number; commit: string; deployed: string }>(delRes)),
     };
   }
 

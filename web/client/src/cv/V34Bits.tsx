@@ -215,8 +215,8 @@ export const RevisitPanel: React.FC<{ topics: SnapshotTopic[] }> = ({ topics }) 
   const later: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => stillLater(t, gone)).sort((a, b) => (a.revisit?.at ?? 0) - (b.revisit?.at ?? 0));
   if (!later.length) return null;
   return (
-    <section className="nb-panel nb-revisit" aria-label="Covey 定时回看">
-      <h3 className="nb-ph">Covey 定时回看<em>{later.length}</em></h3>
+    <section className="br-card br-rev" aria-label="Covey 定时回看">
+      <h3 className="br-h"><b>Covey 定时回看</b><span className="br-sub">{later.length} 条</span></h3>
       {later.map((t: SnapshotTopic) => (
         <div className="nr-item" key={`r-${t.key}`}>
           <Link className="nr-t" to={`/topics/${encodeURIComponent(t.key)}`} title={t.title}>
