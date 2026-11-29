@@ -384,18 +384,23 @@ def memory_element(notes, topic_id="", job_id="", url=None):
 # the others are a grey line, with 去记忆页 when they name an entry of the map.
 PATH_LINES = ("path_done", "path_same", "path_failed", "path_undone", "path_hint", "path_ignored", "path_stuck")
 PATH_LINK = ("path_done", "path_same", "path_stuck")
-PATH_PAGE_LABEL = "去记忆页"
+PATH_PAGE_LABEL = "去工作空间"
 HINT_TAKE, HINT_SKIP = "记下", "不用"
 
 
 def path_url(url, name="") -> str:
-    """The web page's 「路径与设备」 of 记忆 (``url`` the page's /settings/memory, cards/memory_panel.py center_url), at the entry
-    ``name`` (``?path=``); '' without the page."""
+    """The web page's 工作空间 (B1, /settings/workspace: once the 「路径与设备」 of 记忆, whose old /settings/memory/paths the cards
+    sent still gets there), at the entry ``name`` (``?path=``); ``url`` is the page's 记忆 (cards/memory_panel.py center_url), the
+    page's address before its MEMORY_PATH. '' without the page."""
     from urllib.parse import quote
+
+    from covey.cards.memory_panel import MEMORY_PATH, WORKSPACE_PATH
 
     if not url or "?" in url or "#" in url:
         return ""
-    return url.rstrip("/") + "/paths" + (f"?path={quote(name)}" if name else "")
+    base = url.rstrip("/")
+    base = base[:-len(MEMORY_PATH)] if base.endswith(MEMORY_PATH) else base
+    return base + WORKSPACE_PATH + (f"?path={quote(name)}" if name else "")
 
 
 def path_line(note, topic_id="", job_id="", url=""):

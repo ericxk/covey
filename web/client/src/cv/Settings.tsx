@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
-import { Navigate, NavLink, useLocation, useParams } from 'react-router-dom';
+import { Link, Navigate, NavLink, useLocation, useParams } from 'react-router-dom';
 import { Clock, ExternalLink, Search, X } from 'lucide-react';
 import { SELFHOST } from '@client/src/selfhost/flag';
 import type {
@@ -31,10 +31,10 @@ import { ago } from './topicText';
 import { useTick } from './ui';
 import { pickKind } from './launch';
 import * as RP from './reposPage';
-import { hasPaths, movedTo, settingsTabsLeft, withSearch } from './pathsDevices';
+import { MEMORY_TAB, WORKSPACE_TAB, memoryPending, movedTo, settingsTabs, settingsTabsLeft, withSearch, workspaceOn, workspacePending } from './pathsDevices';
 import { Confirm, Note, Receipt, useOps, type Ops, type Phase } from './settingsOps';
 import { MemoryPane } from './MemoryCenter';
-import { todoPending } from './memoryCenter';
+import { WorkspacePane } from './Workspace';
 import { recentLines, type RecentLine } from './assistRecent';
 import { countByTab, filterGroups, sameWhen, searchGroups, whenLine, type SearchGroup, type SearchItem } from './settingsSearch';
 import './settings.css';
@@ -828,6 +828,14 @@ const FoundGroup: React.FC<{ g: SearchGroup; ops: Ops; moreNote: string }> = ({ 
     );
   } else if (g.look === 'contacts') {
     body = <div className="st-list st-card">{g.items.flatMap((it: SearchItem) => (it.kind === 'contact' ? [<ContactRow key={it.key} c={it.contact} ops={ops} />] : []))}</div>;
+  } else if (g.look === 'links') {
+    body = (
+      <div className="st-list st-card">
+        {g.items.flatMap((it: SearchItem) => (it.kind === 'link' ? [
+          <Item key={it.key} label={it.label} desc={it.value}><Link className="st-link" to={it.to} data-testid="settings-workspace-hit">去工作空间</Link></Item>,
+        ] : []))}
+      </div>
+    );
   } else if (g.look === 'proxy-switch') {
     const on: boolean = g.items.some((it: SearchItem) => it.kind === 'switch' && it.on);
     body = (
@@ -919,9 +927,11 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops }> = ({ data, t
   }
 };
 
-/** 「记忆」（T985：整体收进设置左侧目录，排在「配置」下面）：记忆开着（v43 一页式，旧 Covey v37 照旧画 MainMemory），或记忆关着但
- *  Covey 推了常用路径、设备（只有路径与设备一段）时才有；数据不在 settings 条目里，自己取。右边嵌 MemoryPane，地址 /settings/memory[/paths] */
-const MEMORY_TAB = { key: 'memory', label: '记忆' };
+/* 设置目录（B1，DESIGN 2.1）：模型 · 工作空间 · 记忆 · 代答 · 用量 · 账号与额度 · 更新。
+   「工作空间」（WORKSPACE_TAB，/settings/workspace）：Covey 推了常用路径、设备或主目录块就有，右边嵌 WorkspacePane（Workspace.tsx：常用路径建议、
+   AGENTS.md 建议和原来的路径与设备）；旧 Covey 没推 repos 时推的「工作区」页（key 也是 workspace）照旧由 Body 画 WorkspaceTab。
+   「记忆」（MEMORY_TAB，/settings/memory）：记忆开着（v43 一页式，旧 Covey v37 照旧画 MainMemory）才有，数据不在 settings 条目里，自己取，
+   右边嵌 MemoryPane。两项各挂自己的待审核数（pathsDevices.ts memoryPending、workspacePending）。 */
 /** 「用量」（T1001：从看板右栏的用量卡挪进设置，排在代答后、账号与额度前）：数据不在 settings 条目里，自己取；/usage 跳过来 */
 const USAGE_TAB = { key: 'usage', label: '用量' };
 
@@ -933,18 +943,18 @@ const SettingsPage: React.FC = () => {
   const ops: Ops = useOps();
   const snap = q.data ?? null;
   const [query, setQuery] = useState<string>('');
-  // 「记忆」一类：记忆开着（v43、旧 Covey 的 v37），或推了常用路径、设备；待审核数（不算迁移带来的）挂在这一行右边
-  const memoryOn: boolean = mem.mode === 'v43' || mem.mode === 'v37' || hasPaths(snap?.data);
-  const pending: number = mem.mode === 'v43' ? todoPending(mem.index?.counts) : 0;
+  // 「记忆」一类：记忆开着（v43、旧 Covey 的 v37）；「工作空间」：推了常用路径、设备或主目录块。各自的待审核数（迁移带来的不算）挂在那一行右边
+  const memoryOn: boolean = mem.mode === 'v43' || mem.mode === 'v37';
+  const pending: number = mem.mode === 'v43' ? memoryPending(mem.index?.counts) : 0;
+  const wsPending: number = mem.mode === 'v43' ? workspacePending(mem.index?.counts) : 0;
   // 「更新」（v39）：Covey 认 upgrade 操作、也推过版本条目才有，排在最后
   const upgradable: boolean = canDo(snap?.data.ops, 'upgrade');
   const up = useUpgrade(upgradable);
   const upgradeShown: boolean = upgradeOn(snap?.data.ops, up.data);
-  // v43：Covey 推了 repos 就把「工作区」换成「仓库」（旧 Covey 照旧）；T985：「常用路径」「设备」两页搬去「记忆」页的「路径与设备」，这里不画
+  // v43：Covey 推了 repos 就把「工作区」换成「仓库」（旧 Covey 照旧）；「常用路径」「设备」两页的内容在「工作空间」里，这里不画
   const covTabs: { key: string; label: string }[] = snap ? settingsTabsLeft(RP.tabsWithRepos(snap.data.tabs, snap.data)) : [];
-  const base: { key: string; label: string }[] = snap
-    ? (memoryOn ? [...covTabs.slice(0, 1), MEMORY_TAB, ...covTabs.slice(1)] : covTabs)
-    : [];
+  const oldWorkspace: boolean = covTabs.some((t) => t.key === WORKSPACE_TAB.key);
+  const base: { key: string; label: string }[] = snap ? settingsTabs(covTabs, { workspace: workspaceOn(snap.data), memory: memoryOn }) : [];
   // 「账号与额度」（v42）：Covey 认 quota_refresh 操作、也推了来源才有，排在「更新」前
   const quotable: boolean = canDo(snap?.data.ops, 'quota_refresh');
   const qt = useQuota(quotable);
@@ -961,8 +971,8 @@ const SettingsPage: React.FC = () => {
   const counts: Record<string, number> = countByTab(found);
   const moreNote: string = snap && snap.data.config && !('error' in snap.data.config) ? snap.data.config.more_note : '';
   // 「记忆」「更新」要等各自的数据取回来再判断有没有，免得刷新时先被跳到第一页
-  // 旧地址 /settings/repos（仓库模式下的 /settings/workspace）、/settings/nodes、/settings/devices 跳到「记忆」的「路径与设备」（T985），参数全带上
-  const moved: string | null = movedTo(tab, !!snap && RP.reposMode(snap.data));
+  // 旧地址 /settings/repos、/settings/nodes、/settings/devices 和 /settings/memory/paths（repos、devices、nodes）跳到「工作空间」，参数全带上（DESIGN 2.2）
+  const moved: string | null = movedTo(tab, sub);
   if (moved) return <Navigate to={withSearch(moved, loc.search)} replace />;
   // /settings/<别的>/<子路径>：只有「记忆」有下一级（paths 和旧页签），别的去掉子路径
   if (sub && tab !== MEMORY_TAB.key) return <Navigate to={withSearch(`/settings/${tab}`, loc.search)} replace />;
@@ -984,6 +994,7 @@ const SettingsPage: React.FC = () => {
                       className={({ isActive }) => ['st-nv', isActive && !searching ? 'on' : '', searching && !counts[t.key] ? 'dim' : ''].filter(Boolean).join(' ')}>
                       <span className="st-nv-t">{t.label}</span>
                       {searching && counts[t.key] ? <span className="st-tabn">{counts[t.key]}</span> : null}
+                      {t.key === WORKSPACE_TAB.key && !oldWorkspace && wsPending && !searching ? <em className="a-badge wait" title={`有 ${wsPending} 条常用路径或 AGENTS.md 建议待处理`} data-testid="settings-workspace-pending">{wsPending}</em> : null}
                       {t.key === MEMORY_TAB.key && pending && !searching ? <em className="a-badge wait" title={`有 ${pending} 条记忆待审核`} data-testid="settings-memory-pending">{pending}</em> : null}
                       {t.key === UPGRADE_TAB.key && mark ? <i className="up-tabdot" aria-label="有新版本" /> : null}
                       {t.key === QUOTA_TAB.key && qMark ? <i className="q-tabdot" aria-label="有账号待处理" /> : null}
@@ -993,7 +1004,12 @@ const SettingsPage: React.FC = () => {
               </aside>
               <div className="st-body">
                 {searching ? <SearchResults found={found} q={query} ops={ops} moreNote={moreNote} />
-                  : tab === MEMORY_TAB.key ? (
+                  : tab === WORKSPACE_TAB.key && !oldWorkspace ? (
+                    <>
+                      <h2 className="st-ph">{WORKSPACE_TAB.label}</h2>
+                      <WorkspacePane />
+                    </>
+                  ) : tab === MEMORY_TAB.key ? (
                     <>
                       <h2 className="st-ph">{MEMORY_TAB.label}</h2>
                       {mem.mode === 'v37' ? <MainMemory /> : <MemoryPane sub={sub} />}

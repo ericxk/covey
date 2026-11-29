@@ -71,9 +71,9 @@ def device_summary():
     found = [*config.devices.items(), *config.watched.items()]
     words = [f"{device.title}（{ACCESS_WORDS.get(device.access, '没设可写还是只读') if device.host else '只能看状况'}）"
              for _, device in sorted(found)]
-    from covey.core import web_sync
-    url = web_sync.page_url()
-    return {'devices': '设备名单：' + ('、'.join(words) if words else '还没有'), **({'manage': url.rstrip('/') + '/settings/memory/paths?at=devices'} if url else {})}
+    from covey.cards.memory_panel import workspace_url
+    url = workspace_url('devices')  # The web page's 工作空间 at 本机与设备 (B1; the old /settings/memory/paths?at=devices still gets there).
+    return {'devices': '设备名单：' + ('、'.join(words) if words else '还没有'), **({'manage': url} if url else {})}
 
 
 class NodePanel:

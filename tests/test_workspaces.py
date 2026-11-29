@@ -403,7 +403,7 @@ class RetiredWorkspaceManagerTests(UnifiedCase):
                           and 'bridge_settings_tab' not in json.dumps(e)], [])  # Only the tab row's buttons.
         with mock.patch('covey.core.web_sync.page_url', return_value='https://web.example'):
             text = json.dumps(self.manager.tab_card(ctx, 'a' * 24, record), ensure_ascii=False)
-        self.assertIn('(https://web.example/settings/memory/paths)', text)
+        self.assertIn('(https://web.example/settings/workspace)', text)
         self.assertNotIn('**docs**', text)
 
 

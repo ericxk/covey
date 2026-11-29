@@ -435,6 +435,19 @@ export const acceptPathOp = (r: Pick<MemoryReviewItem, 'key' | 'path'>, note?: s
 export const ENV_WORDS = '像本机环境说明，建议写进主目录的 AGENTS.md：到网页的工作空间里看过预览再写';
 /** 「改记进记忆」：以主人的决定为准记进全局记忆（Covey 只跳过本机环境那一道闸） */
 export const keepInMemoryOp = (r: Pick<MemoryReviewItem, 'key'>): MemoryEditPayloadV43 => op('accept', [r.key], { to: 'memory' });
+/** 工作空间里「写进 AGENTS.md」（B1）：看预览时 AGENTS.md 的 sha 作 base，Covey 重读磁盘对不上就不写（终端里有人改过） */
+export const writeAgentsOp = (r: Pick<MemoryReviewItem, 'key'>, sha: string): MemoryEditPayloadV43 => op('accept', [r.key], { to: 'agents', base: sha });
+/** 工作空间里 AGENTS.md 建议的一行灰字 */
+export const ENV_HERE_WORDS = '像本机环境说明，建议写进主目录的 AGENTS.md（先看预览再写），也可以改记进记忆';
+/** 预览里写进去之前的最后几行：Covey 新建的主目录接在「自己的约定」后面（own），接管的接在整份文件后面 */
+export function agentsTail(a: { text: string; own: string | null } | null | undefined, n = 4): { where: string; lines: string[] } {
+  if (!a) return { where: '', lines: [] };
+  const body: string = a.own !== null && a.own !== undefined ? a.own : a.text;
+  const lines: string[] = body.replace(/\s+$/u, '').split('\n');
+  const tail: string[] = lines.slice(Math.max(0, lines.length - n));
+  while (tail.length && !tail[0].trim()) tail.shift();  // 截出来的头上是空行就不画
+  return { where: a.own !== null && a.own !== undefined ? '追加在「自己的约定」末尾' : '追加在文件末尾', lines: tail };
+}
 export function reviewLine(r: Pick<MemoryReviewItem, 'type' | 'suggest' | 'items'> & Partial<Pick<MemoryReviewItem, 'path'>>, _pool?: Pick<Pool, 'projects'>): string {
   const p: MemoryReviewPath | null = pathOf({ type: r.type, path: r.path });
   if (p) return p.op === 'remove' && p.reason === 'missing' ? PATH_GONE : PATH_WORDS[p.op];
@@ -451,6 +464,8 @@ export function reviewTag(r: Pick<MemoryReviewItem, 'type' | 'suggest'>): { word
   if (r.suggest?.grant) return { word: '授权', tone: 'grant' };
   return r.suggest?.kind === 'note' ? { word: '资料', tone: 'note' } : { word: '规矩', tone: 'rule' };
 }
+/** 归「工作空间」的待审核（B1）：常用路径建议（path）和 AGENTS.md 建议（env），和 Covey 的 counts.workspace 数的是同一种（app/web_memory.py WORKSPACE_TYPES） */
+export const isWorkspaceReview = (r: Pick<MemoryReviewItem, 'type'>): boolean => r.type === 'path' || r.type === 'env';
 /** 专项页的待审核：建议的去处是这个专项的那几条（迁移项照旧折成组） */
 export const reviewOf = (rows: MemoryReviewItem[], scope: string): MemoryReviewItem[] => rows.filter((r) => reviewScope(r) === scope);
 
@@ -525,9 +540,11 @@ export interface TitleHit {
   key: string;
   /** 标题表第 4 项：这条的类别（旧 Covey 没有） */
   kind?: MemoryKind;
+  /** 在哪一页打开（titleScope：global、topics、p:<专项>；推不出来是空串），B1 的 ⌘K 按它跳全局页或专项页 */
+  scope: string;
 }
-/** 短码完全一样的最前，其次短码开头，再其次标题里有这几个字；最多 n 条 */
-export function searchTitles(titles: MemoryIndex['titles'] | null | undefined, query: string, n = 8): TitleHit[] {
+/** 短码完全一样的最前，其次短码开头，再其次标题里有这几个字；最多 n 条。projects 是知道的专项（推决定的范围用） */
+export function searchTitles(titles: MemoryIndex['titles'] | null | undefined, query: string, n = 8, projects: ReadonlySet<string> = new Set()): TitleHit[] {
   const q: string = query.trim().toLowerCase();
   if (!q || !titles) return [];
   const scored: [number, TitleHit][] = [];
@@ -538,11 +555,11 @@ export function searchTitles(titles: MemoryIndex['titles'] | null | undefined, q
     const t: string = String(title).toLowerCase();
     const s: number = c === q ? 0 : c.startsWith(q) ? 1 : t.startsWith(q) ? 2 : t.includes(q) ? 3 : -1;
     const k = KINDS.includes(kind as MemoryKind) ? { kind: kind as MemoryKind } : {};
-    if (s >= 0) scored.push([s, { code: String(code), title: String(title), key: String(key), ...k }]);
+    if (s >= 0) scored.push([s, { code: String(code), title: String(title), key: String(key), ...k, scope: titleScope(row, projects) }]);
   }
   return scored.sort((a, b) => a[0] - b[0]).slice(0, n).map((x) => x[1]);
 }
-/** 记忆里一条（?code=）、一组（?scope=）的地址：「记忆」在设置页左侧目录里（/settings/memory，T985） */
+/** 记忆里一条（?code=）、一组（?scope=）的地址：「记忆」在设置页左侧目录里（/settings/memory，工作空间下面） */
 export const codeHref = (code: string): string => `/settings/memory?code=${encodeURIComponent(code)}`;
 export const scopeHref = (scope: string): string => `/settings/memory?scope=${encodeURIComponent(scope)}`;
 /** 专项页的「记忆」页签（B3）：/projects/<专项>/memory，?code= 滚到那一条并高亮 */

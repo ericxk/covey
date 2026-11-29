@@ -23,42 +23,26 @@ import { pref, setPref } from './lib';
 import { RoleAvatar } from './RoleAvatar';
 import { sendOp, type OpResult } from './sendOp';
 import { opWords } from './opWords';
-import { PathsDevices } from './PathsDevices';
 import * as PD from './pathsDevices';
 import {
   DECISIONS_SHOWN, INDEX_SHOWN, PATH_LABEL,
   acceptOp, acceptPathOp, charCount, codeScope, decisionHit, groupLine, indexTitle, keepInMemoryOp, keepOp, keysToLoad, locate, logLine, mmdd,
   parseLink, pathFacts, pathNoteEditable, pathOf, poolOf, projectKeyOf, projectMemoryHref, projectRows, rejectOp, restoreOp, reviewLine, reviewSplit,
-  reviewTag, rowCounts, scopeOfEntry, searchMemory, splitHits, titleScope, titleShown, todoPending, undoOp, updatedOf, voidOp,
+  reviewTag, rowCounts, scopeOfEntry, isWorkspaceReview, searchMemory, splitHits, titleScope, titleShown, todoPending, undoOp, updatedOf, voidOp,
   type Located, type Pool, type ProjectRow, type ReviewGroup, type SearchHit,
 } from './memoryCenter';
 import { displayText } from './memoryCanvas';
 import './memorycenter.css';
 
-/* 记忆（数据约定 v45）。B3：画布只画全局和话题（scope='global'），专项的记忆搬到各专项页的「记忆」页签（ProjectMemory.tsx，
-   /projects/<专项>/memory），这里画布下面留一张可折叠的「专项记忆」索引；搜索照旧搜全部，点专项里的一条去专项页并高亮；
-   ?scope=p:<专项>、?code=<专项里的短码> 也带过去。两段切换和路径类待审核卡先留着（「工作空间」页建出来的那一批再挪走）。
-   T985 起整体收在设置页左侧目录「记忆」里（配置下面，/settings/memory），由 Settings.tsx 把 MemoryPane 嵌在右边，
-   不另画页头。顶上两段：「规矩与资料」（默认，/settings/memory，一页式）和「路径与设备」（/settings/memory/paths：主目录、常用设备、
-   常用路径，组件在 PathsDevices.tsx）。侧栏只轮询小键 memory:index（待审核数挂在「设置」入口和目录「记忆」一行上）；规矩与资料按
-   index.revs 取 memory:global、memory:topics、有记忆的专项 memory:p:<专项>。第一屏：两段切换、搜索框、「＋ 记一条」和保存状态条、
-   待审核块（有才画）、记忆画布（T1000，MemoryCanvas.tsx：全局、各专项、话题分节摊开成一篇能直接改的文档；决定不在画布里，只在搜索里以
-   “上次你答过”出现）；页底「记录」。搜索同时搜常用路径，点一条去「路径与设备」
-   并标出那一条。/settings/memory/<页签>（review、log 这些旧页签）照样画规矩与资料，repos、devices 认作路径与设备；
-   以前的 /memory、/memory/<页签> 由 MemoryMoved 带着参数跳过来。没收到 memory:index（旧 Covey 只推 v37 的 memory）时设置页照旧画
-   原来的主记忆页（MainMemory）；记忆关着也照样能进路径与设备。 */
-
-/** 两段切换：规矩与资料 | 路径与设备（一个链接一段，地址就是状态，能直达、能后退） */
-export const SegBar: React.FC<{ seg: PD.Seg; pending?: number }> = ({ seg, pending = 0 }) => (
-  <nav className="mc-seg" aria-label="记忆的两段">
-    {PD.SEGS.map((x) => (
-      <Link key={x.key} to={x.to} className={seg === x.key ? 'on' : ''} aria-current={seg === x.key ? 'page' : undefined} data-testid={`memory-seg-${x.key}`}>
-        {x.label}
-        {x.key === 'memory' && pending ? <em className="mc-n wait" title="有待审核的记忆">{pending}</em> : null}
-      </Link>
-    ))}
-  </nav>
-);
+/* 记忆（数据约定 v45），设置左侧目录里「工作空间」下面的一类（/settings/memory），由 Settings.tsx 把 MemoryPane 嵌在右边，不另画页头。
+   页上从上到下：一句说明（这台机器的环境在「工作空间」的 AGENTS.md，专项的记忆在专项页）、搜索框、「＋ 记一条」和保存状态条、待审核块（有才画：
+   规矩和授权的建议；常用路径建议和 AGENTS.md 建议在「工作空间」，这里只写一句“另有 N 条在工作空间”）、记忆画布（MemoryCanvas.tsx，scope='global'：
+   全局和话题两组摊开成一篇能直接改的文档）、「专项记忆」索引（一个专项一行，点了去专项页的「记忆」页签 /projects/<专项>/memory）、页底「记录」。
+   侧栏只轮询小键 memory:index（两项各自的待审核数挂在目录和「设置」入口上）；这页按 index.revs 取 memory:global、memory:topics、有记忆的专项
+   memory:p:<专项>（搜索要搜全部）。?scope=p:<专项>、?code=<专项里的短码> 带着参数去专项页；/settings/memory/review 滚到待审核块，
+   /settings/memory/log 或 ?view=log 是「记录」。以前的 /memory、/memory/<页签> 由 MemoryMoved 带着参数跳过来，「路径与设备」的旧地址
+   （/settings/memory/paths 这些）去「工作空间」（pathsDevices.ts memoryMoved、movedTo）。没收到 memory:index（旧 Covey 只推 v37 的 memory）时
+   设置页照旧画原来的主记忆页（MainMemory）。 */
 
 /* ---------- 发一条 memory_edit ---------- */
 export interface Receipt {
@@ -88,7 +72,7 @@ export interface Ctx {
 /* ---------- 零件 ---------- */
 const Counter: React.FC<{ n: number; max: number }> = ({ n, max }) => <span className={`mc-count${n > max ? ' over' : ''}`}>{n}/{max}</span>;
 
-const ReceiptLine: React.FC<{ r?: Receipt }> = ({ r }) => {
+export const ReceiptLine: React.FC<{ r?: Receipt }> = ({ r }) => {
   if (!r) return null;
   if (r.phase === 'sending') return <div className="mc-rc">发送中…</div>;
   return <div className={`mc-rc${r.phase === 'failed' ? ' bad' : ''}`} role={r.phase === 'failed' ? 'alert' : 'status'}>{r.message}</div>;
@@ -140,7 +124,7 @@ export const EntryRow: React.FC<{ e: MemoryEntry; ctx: Ctx; meta?: string; shelf
 /* ---------- 待审核 ---------- */
 /** 整理记忆给常用路径的一条建议（T994）：哪一种、名字、路径、类型 · 在哪 · 几个话题用过，建议的用途（记进来、补用途两种能先改），
  *  「采纳」「不要」；采纳后的页面提示里能撤销 */
-const PathReviewCard: React.FC<{ r: MemoryReviewItem; p: MemoryReviewPath; ctx: Ctx }> = ({ r, p, ctx }) => {
+const PathReviewCard: React.FC<{ r: MemoryReviewItem; p: MemoryReviewPath; ctx: Ctx; here?: boolean }> = ({ r, p, ctx, here }) => {
   const rc: Receipt | undefined = ctx.receipts[r.key];
   const busy: boolean = rc?.phase === 'sending';
   const [note, setNote] = useState<string>(p.note ?? '');
@@ -163,16 +147,17 @@ const PathReviewCard: React.FC<{ r: MemoryReviewItem; p: MemoryReviewPath; ctx: 
       <div className="mc-rv-acts">
         <button type="button" className="mc-btn pri" disabled={busy || charCount(note.trim()) > 200} onClick={() => void ctx.run(r.key, acceptPathOp(r, editable ? note : ''), '已采纳')}>采纳</button>
         <button type="button" className="mc-btn" disabled={busy} onClick={() => void ctx.run(r.key, rejectOp(r), '已不要')}>不要</button>
-        <Link className="mc-link" to={PD.pathHref(p.name)}>去路径与设备</Link>
+        {here ? null : <Link className="mc-link" to={PD.pathHref(p.name)}>去工作空间</Link>}
       </div>
       <ReceiptLine r={rc} />
     </li>
   );
 };
 
-const ReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx }> = ({ r, ctx }) => {
+/** 待审核的一条。here：画在「工作空间」页上（常用路径建议不再给「去工作空间」） */
+export const ReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx; here?: boolean }> = ({ r, ctx, here }) => {
   const p: MemoryReviewPath | null = pathOf(r);
-  if (p) return <PathReviewCard r={r} p={p} ctx={ctx} />;
+  if (p) return <PathReviewCard r={r} p={p} ctx={ctx} here={here} />;
   return <PlainReviewCard r={r} ctx={ctx} />;
 };
 
@@ -244,12 +229,18 @@ const MigrateGroup: React.FC<{ g: ReviewGroup; ctx: Ctx }> = ({ g, ctx }) => {
   );
 };
 
-export const ReviewBlock: React.FC<{ rows: MemoryReviewItem[]; ctx: Ctx }> = ({ rows: all, ctx }) => {
+/** 待审核块。elsewhere：另有几条在「工作空间」（常用路径建议、AGENTS.md 建议，B1），有就写一句带链接 */
+export const ReviewBlock: React.FC<{ rows: MemoryReviewItem[]; ctx: Ctx; elsewhere?: number }> = ({ rows: all, ctx, elsewhere = 0 }) => {
   const { todo, groups } = useMemo(() => reviewSplit(all, ctx.pool), [all, ctx.pool]);
-  if (!todo.length && !groups.length) return null;
+  if (!todo.length && !groups.length && !elsewhere) return null;
   return (
     <section className="mc-review" id="mc-review" data-testid="memory-review">
       {todo.length ? <h3 className="mc-h">待审核 · {todo.length}</h3> : null}
+      {elsewhere ? (
+        <p className="mc-sub mc-elsewhere" data-testid="memory-review-elsewhere">
+          另有 {elsewhere} 条在工作空间（常用路径建议、AGENTS.md 建议）<Link className="mc-link" to={PD.atHref('suggest')}>去工作空间 ›</Link>
+        </p>
+      ) : null}
       {todo.length ? <ul className="mc-list">{todo.map((r: MemoryReviewItem) => <ReviewCard key={r.key} r={r} ctx={ctx} />)}</ul> : null}
       {groups.length ? <div className="mc-grps" aria-label="迁移时带过来的">{groups.map((g: ReviewGroup) => <MigrateGroup key={g.key} g={g} ctx={ctx} />)}</div> : null}
     </section>
@@ -393,7 +384,7 @@ export const SaveBar: React.FC<{ s: SaveState; canvas: React.RefObject<CanvasHan
   );
 };
 
-export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: string }> = ({ index, segs, sub }) => {
+export const MemoryCenter: React.FC<{ index: MemoryIndex; sub?: string }> = ({ index, sub }) => {
   const [sp, setSp] = useSearchParams();
   const navigate = useNavigate();
   const snap = useSnapshot();
@@ -464,7 +455,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: s
   // 搜索结果；?code= 是决定时，当作一条展开的搜索结果
   const asDecision: SearchHit | null = !q && hit?.decision ? decisionHit(pool, link.code) : null;
   const hits: SearchHit[] = useMemo(() => (q ? searchMemory(pool, index.titles, q) : []), [pool, index.titles, q]);
-  // 搜索也搜常用路径（项目名、路径尾巴、用途、所在设备），点一条去「路径与设备」并标出它
+  // 搜索也搜常用路径（项目名、路径尾巴、用途、所在设备），点一条去「工作空间」并标出它
   const repos = PD.reposOf(useSettings().data?.data);
   const pathHits: PD.PathHit[] = useMemo(() => (q ? PD.searchPaths(repos, q) : []), [repos, q]);
   const shown: SearchHit[] = asDecision ? [asDecision] : hits;
@@ -499,7 +490,11 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: s
     );
   };
   const searching: boolean = !!q || !!asDecision;
-  const todo: number = todoPending(index.counts);
+  // 待审核：常用路径建议和 AGENTS.md 建议归「工作空间」（Covey 分了才不画，v53 起；旧 Covey 照旧画在这里），这里的数也不算它们
+  const split: boolean = PD.splitsWorkspace(index.counts);
+  const reviewRows: MemoryReviewItem[] = useMemo(() => (split ? pool.review.filter((r: MemoryReviewItem) => !isWorkspaceReview(r)) : pool.review), [split, pool.review]);
+  const todo: number = split ? PD.memoryPending(index.counts) : todoPending(index.counts);
+  const elsewhere: number = split ? PD.workspacePending(index.counts) : 0;
   const onState = useCallback((s: SaveState) => setSaveState(s), []);
   const empty: boolean = !pool.entries.some((e) => e.kind !== 'decision' && e.status === 'active' && e.scope !== 'project') && !pool.review.length;
   const rows: ProjectRow[] = useMemo(() => projectRows(index.scopes, pool, snapProjects), [index.scopes, pool, snapProjects]);
@@ -511,8 +506,9 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: s
 
   return (
         <div className="mc mc-embed" data-testid="memory-center">
-          {segs ? <SegBar seg="memory" pending={todo} /> : null}
-          <p className="mc-intro" data-testid="memory-intro">跨任务的个人偏好和放行授权：怎么跟你配合、哪些事不用再问。这台机器的目录、工具和工程规范写在主目录的 AGENTS.md；各专项的记忆在各自的专项页里。</p>
+          <p className="mc-intro" data-testid="memory-intro">
+            跨任务的个人偏好和放行授权：怎么跟你配合、哪些事不用再问。这台机器的目录、工具和工程规范写在<Link to={PD.atHref('agents')}>「工作空间」</Link>的 AGENTS.md；各专项的记忆在各自的专项页里。
+          </p>
           {link.log ? (
             <>
               <div className="mc-top">
@@ -542,7 +538,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: s
                         {pathHits.map((h: PD.PathHit) => (
                           <li key={`path:${h.name}`} className="mc-row">
                             <Link to={PD.pathHref(h.name)} className="mc-main" data-testid="memory-path-hit">
-                              <span className="mc-t1"><span className="mc-title">{h.name}</span><span className="mc-off short">去路径与设备</span></span>
+                              <span className="mc-t1"><span className="mc-title">{h.name}</span><span className="mc-off short">去工作空间</span></span>
                               <span className="mc-meta">{h.line}</span>
                             </Link>
                           </li>
@@ -559,7 +555,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: s
                   ) : null}
                   {!shown.length && !pathHits.length ? <p className="mc-empty">没有搜到“{q}”</p> : null}
                 </section>
-              ) : <ReviewBlock rows={pool.review} ctx={ctx} />}
+              ) : <ReviewBlock rows={reviewRows} ctx={ctx} elsewhere={elsewhere} />}
               {!loading ? (
                 <>
                   <MemoryCanvas ref={canvas} pool={pool} stale={got.stale} index={index} order={order} updated={updated} hidden={searching} onState={onState}
@@ -577,33 +573,21 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; segs: boolean; sub?: s
   );
 };
 
-/** 设置页右边的「记忆」（/settings/memory、/settings/memory/<sub>）：sub 是 paths（和旧页签名 repos、devices、nodes）时是路径与设备
- *  （不看记忆开没开）；别的收到 memory:index 是规矩与资料。旧 Covey（只推 v37 的 memory）由设置页照旧画 MainMemory，不进这里。
- *  Covey 推了常用路径或设备才画两段切换 */
+/** 设置页右边的「记忆」（/settings/memory、/settings/memory/<sub>，sub 是 review、log 这些）：收到 memory:index 就是一页式记忆。
+ *  「路径与设备」的旧下一级（paths、repos、devices、nodes）设置页先跳去「工作空间」，不到这里；旧 Covey（只推 v37 的 memory）由设置页照旧画 MainMemory */
 export const MemoryPane: React.FC<{ sub?: string }> = ({ sub }) => {
-  const seg: PD.Seg = PD.segOf(sub);
   const { mode, index } = useMemoryMode();
   const idx = useMemoryIndex();
-  const segs: boolean = PD.hasPaths(useSettings().data?.data);
-  const pending: number = mode === 'v43' ? todoPending(index?.counts) : 0;
-  if (seg === 'paths') {
-    return (
-      <div className="mc mc-embed" data-testid="memory-center">
-        <SegBar seg="paths" pending={pending} />
-        <PathsDevices />
-      </div>
-    );
-  }
-  if (mode === 'v43' && index) return <MemoryCenter index={index} segs={segs} sub={sub} />;
+  if (mode === 'v43' && index) return <MemoryCenter index={index} sub={sub} />;
   return (
     <div className="mc mc-embed">
-      {segs ? <SegBar seg="memory" /> : null}
       {mode === 'loading' || idx.isLoading ? <p className="mc-empty">读取中…</p> : <p className="mc-empty">记忆功能未开启，或尚未同步数据。</p>}
     </div>
   );
 };
 
-/** 以前的记忆页地址 /memory、/memory/<页签>：带着全部参数（code、scope、path、device、at、view……）跳到设置页里的「记忆」 */
+/** 以前的记忆页地址 /memory、/memory/<页签>：带着全部参数（code、scope、path、device、at、view……）一步跳到设置页里的「记忆」，
+ *  路径与设备的几个（paths、repos、devices、nodes）跳到「工作空间」 */
 const MemoryMoved: React.FC = () => {
   const { tab } = useParams<{ tab?: string }>();
   const loc = useLocation();

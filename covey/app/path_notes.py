@@ -9,8 +9,8 @@ and what his clicks on them do.
   named or worked in that the map does not list gets one line "发现新仓库 foo，要记进记忆里的常用路径吗？" with 记下 and 不用
   (no question card: it waits for nobody). Never for the butler's own topic (its card is its task card).
 - The lines go with the turn's memory lines (app/memory_collect.py ``show``, cards/answer_card.py memory_element, one
-  element at the bottom): "已记下常用路径：foo（推荐服务）" with 不对 (``revert``) and, with the web page on, 去记忆页
-  (``/settings/memory/paths?path=foo``).
+  element at the bottom): "已记下常用路径：foo（推荐服务）" with 不对 (``revert``) and, with the web page on, 去工作空间
+  (``/settings/workspace?path=foo``; the old ``/settings/memory/paths?path=foo`` of the cards sent before still gets there).
 - The clicks keep the memory lines' kinds (no kind is new): 不对 (``bridge_memory_wrong``, app/memory_collect.py undo) on a
   receipt takes the change back while nobody changed the entry since, on a hint it is 不用 (the path on the ledger's ignored
   list, never hinted or proposed again); 采纳's kind (``bridge_memory_pin``, app/memory_collect.py accept_click) on a hint is

@@ -392,7 +392,8 @@ class Installer:
         self.note(f"数据根 {self.data}；主目录 {self.workdir}")
         if made and home.seed_home(self.workdir):
             self.note("主目录是 Covey 新建的普通目录，放了打理规范（AGENTS.md）和 tasks/。要在你的项目里干活：飞书里把项目路径"
-                      "发给它，用过就记进记忆里的常用路径；要换主目录：./install --workdir <目录>")
+                      "发给它，常用路径还空着时它会问一句要不要记，平时说“记住这个路径”就记，开了网页的也能在设置的「工作空间」里管；"
+                      "要换主目录：./install --workdir <目录>")
         elif not made and home.refresh(self.workdir):
             self.note("主目录的打理规范已换成这一版的标准段（你自己写的部分原样保留）")
 

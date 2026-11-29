@@ -187,9 +187,9 @@ class CardTest(unittest.TestCase):
         words = texts(cards.welcome_card({**VIEW, "bare_workspace": True}))
         self.assertIn(cards.BARE_WORKSPACE, words)
         self.assertLess(words.index("/absolute/work"), words.index(cards.BARE_WORKSPACE))
-        for part in ("项目路径直接发给我", "常用路径", "设备"):  # T984: send the path; no page of the settings named.
+        for part in ("把项目路径发给我", "常用路径", "「工作空间」"):  # T984: send the path; B1: 工作空间 is where the web page keeps them.
             self.assertIn(part, cards.BARE_WORKSPACE)
-        for gone in ("工作区", "设置的「常用路径」页"):
+        for gone in ("工作区", "设置的「常用路径」页", "路径与设备", "用过就记"):
             self.assertNotIn(gone, cards.BARE_WORKSPACE)
         self.assertNotIn(cards.BARE_WORKSPACE, texts(cards.welcome_card(VIEW)))
 

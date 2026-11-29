@@ -44,6 +44,8 @@ TEXT = 60  # Characters of an item's line of text.
 URL_LABEL = "打开网页"
 URL_NOTE = "查看全部、编辑、删除或调整范围，请前往网页设置「记忆」"
 MEMORY_PATH = "/settings/memory"  # The web page's 记忆, under its 设置 (web/client/src/cv/pathsDevices.ts MEMORY_TO).
+WORKSPACE_PATH = "/settings/workspace"  # The web page's 工作空间, under its 设置 too (pathsDevices.ts WORKSPACE_TO): the home, paths, devices.
+PROJECT_MEMORY = "/projects/{}/memory"  # A project page's 记忆 tab (B3), where a project's memory is since.
 OFFLINE = "此选项已下线，请前往网页设置「记忆」管理"
 EMPTY = "暂无记忆。在话题中提出长期偏好或约束时，该轮结束后会自动记录。"
 
@@ -51,14 +53,30 @@ EMPTY = "暂无记忆。在话题中提出长期偏好或约束时，该轮结�
 def center_url(code="", scope="") -> str:
     """The web page's 记忆 (app/web_memory.py center_url, the same rule: a card may not import app/): ``page_url`` +
     /settings/memory (记忆 is a part of the page's 设置 since T985; the old /memory still sends there), with ``?code=<short code>``
-    opening that entry or ``?scope=<global|topics|p:id>`` that group; '' without the web page."""
+    opening that entry or ``?scope=<global|topics>`` that group; a project's (``scope`` p:<id>, no ``code``) is that project page's
+    记忆 tab, /projects/<id>/memory (B1: the old ?scope=p:<id> the cards sent still gets there); '' without the web page."""
     from urllib.parse import quote
 
     url = web_sync.page_url()
     if not url or "?" in url or "#" in url:
         return url
+    if scope.startswith("p:") and scope[2:] and not code:
+        return url.rstrip("/") + PROJECT_MEMORY.format(quote(scope[2:], safe=""))
     query = f"?code={quote(code)}" if code else f"?scope={quote(scope)}" if scope else ""
     return url.rstrip("/") + MEMORY_PATH + query
+
+
+def workspace_url(at="", **query) -> str:
+    """The web page's 工作空间 (B1): ``page_url`` + /settings/workspace, ``?at=<home|agents|skills|devices|suggest>`` scrolling to that
+    part, or the other keys of ``query`` (path=<name>, device=<alias>) as they are; '' without the web page (``page_url`` with ? or
+    # in it as it is, the rule of center_url). A card may not import app/: app/ reads it from here."""
+    from urllib.parse import urlencode
+
+    url = web_sync.page_url()
+    if not url or "?" in url or "#" in url:
+        return url
+    found = {**({"at": at} if at else {}), **{k: v for k, v in query.items() if v}}
+    return url.rstrip("/") + WORKSPACE_PATH + (f"?{urlencode(found)}" if found else "")
 
 
 def url_button(label, url):

@@ -20,7 +20,7 @@ import type {
   UploadDoneResponse,
   UploadPartRequest,
   UploadStartRequest,
-  UploadStartResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryKeyResponse, SchedulesResponse,
+  UploadStartResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryKeyResponse, SchedulesResponse, HomeFilesResponse,
 } from '@shared/api.interface';
 
 export async function fetchMe(): Promise<{ name: string | null; id?: string }> {
@@ -146,6 +146,13 @@ export async function fetchQuota(): Promise<QuotaResponse | null> {
 export async function fetchSchedules(): Promise<SchedulesResponse | null> {
   const res = await axiosForBackend({ url: '/api/schedules', method: 'GET' });
   const d = res.data as SchedulesResponse | '';
+  return d && typeof d === 'object' && d.data && typeof d.data === 'object' ? d : null;
+}
+
+/** v52：主目录的文件（设置条目 home_files：AGENTS.md 全文、快照、仓库预览）；Covey 没推过时是 null（空响应体） */
+export async function fetchHomeFiles(): Promise<HomeFilesResponse | null> {
+  const res = await axiosForBackend({ url: '/api/home-files', method: 'GET' });
+  const d = res.data as HomeFilesResponse | '';
   return d && typeof d === 'object' && d.data && typeof d.data === 'object' ? d : null;
 }
 

@@ -22,14 +22,14 @@ from covey.app.menu_panel import HUB_FOLDER, MenuPanel, hub_top
 from covey.cards.launch_config import MANAGE_OPTION, WORKSPACE_ACTION
 from covey.cards.settings_hub import REPOS, WORKSPACE
 from covey.cards.workspace_manager import MANAGER_PREFIX, repos_card, tail
-from covey.core import butler_settings, devices, repomap, web_sync
+from covey.core import butler_settings, devices, repomap
 from covey.core.state import read_object
 from covey.core import statuses
 from covey.core.workspaces import config_path, directory_status
 
 MANAGING = statuses.MANAGING  # A launch card that became the manager: cards sent before still name it.
 LOCK = 'workspace-manager'
-RETIRED_TEXT = '这个选项已下线：新话题一律从主目录开始，仓库在网页设置里「记忆」的「路径与设备」里管。'
+RETIRED_TEXT = '这个选项已下线：新话题一律从主目录开始，仓库在网页设置里的「工作空间」里管。'
 OWNER_ONLY = '⚠️ 只有机器人主人能改设置。'
 HOME_SIZE = 80  # Characters of the home's path the tab shows (its tail).
 
@@ -148,10 +148,11 @@ class WorkspaceManager(CardActionQueue):
     def tab_card(self, ctx, token, record, fresh=True):
         """The tab for the 设置 card's ``record``: the home, the count and the link, or the repositories themselves."""
         repos, _ = repo_entries(ctx.state_dir, ctx.default_workdir)
-        link = web_sync.page_url()
+        from covey.cards.memory_panel import workspace_url
+        link = workspace_url()  # The web page's 工作空间 (B1; the old /settings/memory/paths the cards sent still gets there).
         return repos_card(token, record['view'], home=tail(str(ctx.default_workdir or ''), HOME_SIZE),
                           items=[{'name': repo.name, 'status': repo.status, 'note': repo.note} for repo in repos],
-                          link=link.rstrip('/') + '/settings/memory/paths' if link else '', top=hub_top(REPOS, token, record['view']))
+                          link=link, top=hub_top(REPOS, token, record['view']))
 
     def tab_shown(self, ctx, token):
         self.topics.runtime.log(f'repos tab shown on the settings card token={token[:8]}')

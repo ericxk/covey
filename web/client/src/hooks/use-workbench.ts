@@ -13,8 +13,8 @@ import type {
   SnapshotResponse,
   SnapshotTopic,
   TurnView,
-  TurnsResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryIndex, MemoryKeyResponse, SchedulesResponse } from '@shared/api.interface';
-import { fetchMe, fetchReport, fetchRoom, fetchSearch, fetchSettings, fetchStats, fetchTidy, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSchedules, fetchSnapshot, fetchTurns, fetchUsage, fetchUsageDetail, postOutbox } from '@client/src/api/workbench';
+  TurnsResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryIndex, MemoryKeyResponse, SchedulesResponse, HomeFilesResponse } from '@shared/api.interface';
+import { fetchMe, fetchReport, fetchRoom, fetchSearch, fetchSettings, fetchStats, fetchTidy, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSchedules, fetchHomeFiles, fetchSnapshot, fetchTurns, fetchUsage, fetchUsageDetail, postOutbox } from '@client/src/api/workbench';
 import { mergeCollabs } from '@client/src/cv/collab';
 import { needsWarm, warmList, warmSig, WARM_STALE_MS } from '@client/src/cv/warmup';
 import { bootEntry } from '@client/src/cv/snapCache';
@@ -374,6 +374,11 @@ export const useSchedules = (enabled = true) =>
     gcTime: KEEP_MS,
     retry: 1,
   });
+
+export const HOME_FILES_KEY = ['home-files'] as const;
+/** v52：主目录的文件（AGENTS.md 全文等），只在要看的时候取（B1：工作空间里 AGENTS.md 建议「写进 AGENTS.md」的预览）；不轮询，打开预览时取一次 */
+export const useHomeFiles = (enabled = true) =>
+  useQuery<HomeFilesResponse | null>({ queryKey: HOME_FILES_KEY, queryFn: fetchHomeFiles, enabled, staleTime: 2000, gcTime: KEEP_MS, retry: 1 });
 
 /** v43：一次取几个记忆键（记忆中心用，键数随专项多少变，所以用 useQueries）。返回 键 → data（没取到是 undefined）和还有没有在取的 */
 export function useMemoryKeys(keys: readonly { key: string; rev: string }[]): { data: Record<string, unknown>; loading: boolean; stale: boolean } {

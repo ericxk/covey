@@ -66,3 +66,34 @@ test('生效时机一行：都一样写一句；不一样时多的在前，其�
   assert.equal(S.whenLine([row('x', 'X', 'x')]), '');
   assert.equal(S.sameWhen([{ when: '马上生效' }, { when: '马上生效' }, {}]), '马上生效');
 });
+
+test('工作空间（B1）：主目录、产物目录、缓存和临时文件、AGENTS.md、搜索排除、技能、常用路径、本机与设备都能搜，点了去工作空间那一块', () => {
+  const home = { path: '/absolute/work', kind: 'adopted', free: null, config: { runs_template: '{home}/tasks/runs/{date}-{slug}/{run}', sessions_template: '', cache_env: true, run_scope: 'topic_day', configured: true },
+    agents: { size: 10, mtime: 1, sha: 'x', rules: null, own_lines: 0, claude: 'absent' }, ignore: { sha: 'y', text: 'data/\n', lines: 1 }, skills: [{ name: 'a', desc: '', depth: 1 }], switch: null, can: { switch: false, edit: true } };
+  const data = { ...DATA, tabs: [...TABS, { key: 'workspace', label: '工作空间' }], home, repos: { home: { tail: 'absolute/work' }, items: [{ name: 'covey' }], worktrees: { total: 0, prunable: [] } }, nodes: { summary: '', items: [], rows: [{ alias: 'local' }, { alias: 'gpu-a' }] } };
+  const tabs = [...TABS, { key: 'workspace', label: '工作空间' }];
+  const g = S.searchGroups(data, tabs).find((x) => x.tab === 'workspace');
+  assert.deepEqual(g.items.map((it) => it.label), ['主目录', '产物目录', '缓存和临时文件', 'AGENTS.md', '搜索排除', '技能', '常用路径', '本机与设备']);
+  const hit = (q) => S.filterGroups(S.searchGroups(data, tabs), q).flatMap((x) => x.items).map((it) => it.label ?? it.key);
+  assert.deepEqual(hit('主目录'), ['主目录']);
+  assert.deepEqual(hit('缓存'), ['缓存和临时文件']);
+  assert.deepEqual(hit('tmpdir'), ['缓存和临时文件'], '别的叫法也能搜到');
+  assert.deepEqual(hit('agents.md'), ['AGENTS.md']);
+  assert.deepEqual(hit('.ignore'), ['搜索排除']);
+  assert.deepEqual(hit('技能'), ['技能']);
+  const item = (label) => g.items.find((it) => it.label === label);
+  assert.equal(item('主目录').value, '/absolute/work · 接管');
+  assert.equal(item('主目录').to, '/settings/workspace?at=home');
+  assert.equal(item('AGENTS.md').value, '整份自己管');
+  assert.equal(item('AGENTS.md').to, '/settings/workspace?at=agents');
+  assert.equal(item('缓存和临时文件').value, '放产物目录');
+  assert.equal(item('本机与设备').value, '2 台');
+  assert.equal(item('本机与设备').to, '/settings/workspace?at=devices');
+  // 没推主目录块的 Covey：只有主目录一行（取常用路径页上的尾巴）和常用路径、设备
+  const older = S.workspaceItems({ repos: data.repos });
+  assert.deepEqual(older.map((it) => [it.label, it.value]), [['主目录', '…/absolute/work'], ['常用路径', '1 条']]);
+  // 旧 Covey 推的「工作区」页（没推 repos）不是这一页，不搜
+  assert.equal(S.searchGroups({ ...DATA, tabs, workspace: { items: [] } }, tabs).some((x) => x.tab === 'workspace'), false);
+  // 不在页签里（没推工作空间）不搜
+  assert.equal(S.searchGroups(data, TABS).some((x) => x.tab === 'workspace'), false);
+});

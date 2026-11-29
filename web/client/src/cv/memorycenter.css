@@ -3,17 +3,10 @@
 .cv .mc-page{display:flex;flex-direction:column;flex:1;min-height:0}
 .cv .mc{display:flex;flex-direction:column;gap:10px;max-width:880px;margin:0 auto;width:100%;padding:0 20px 48px;box-sizing:border-box;min-width:0}
 .cv .mc .sp{flex:1}
-/* 嵌在设置页右边（T985：「记忆」收进设置左侧目录）：宽度、边距跟设置页的内容区，不另留页边 */
+/* 嵌在设置页右边（「记忆」「工作空间」都在设置左侧目录里）：宽度、边距跟设置页的内容区，不另留页边 */
 .cv .mc.mc-embed{max-width:none;margin:0;padding:0 0 32px}
-.cv .mc-embed>.mc-seg:first-child{margin-top:6px}
 .cv .mc .mono{font-family:var(--mono);font-size:11.5px;color:var(--t2)}
 
-/* 两段切换（T985）：规矩与资料 | 路径与设备，一组轻的分段按钮，标签不折行 */
-.cv .mc-seg{display:inline-flex;align-self:flex-start;gap:2px;margin-top:12px;padding:2px;border:1px solid var(--line2);border-radius:9px;background:var(--s1)}
-.cv .mc-seg a{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 14px;border-radius:7px;color:var(--t2);font-size:13px;white-space:nowrap;flex-shrink:0;text-decoration:none}
-.cv .mc-seg a:hover{color:var(--t1)}
-.cv .mc-seg a.on{background:color-mix(in srgb,var(--a1) 20%,var(--s1));color:var(--t1);font-weight:600}
-.cv .mc-seg a:focus-visible{outline:2px solid var(--a1);outline-offset:1px}
 /* 搜索结果分两组时的小标题 */
 .cv .mc-rh{padding:10px 2px 2px;color:var(--t2);font-weight:500}
 /* 顶栏：搜索、记一条（手机上搜索独占一行宽） */
@@ -143,6 +136,12 @@
 /* B3：页首一句说明；待审核前面的小标签（授权橙、规矩品牌色、资料灰） */
 .cv .mc-intro{margin:8px 0 0;font-size:13px;line-height:20px;color:var(--t2);overflow-wrap:anywhere}
 .cv .mc-intro a{color:var(--t1);text-decoration:underline;text-underline-offset:2px}
+/* 工作空间里 AGENTS.md 建议的预览（B1）：AGENTS.md 最后几行淡色，要加的那一行品牌色淡底；等宽、折行，不横向滚 */
+.cv .ws-preview{display:flex;flex-direction:column;gap:4px;margin-top:4px}
+.cv .ws-pre{margin:0;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--s1);font-family:var(--mono);font-size:12px;line-height:18px;color:var(--t2);white-space:pre-wrap;overflow-wrap:anywhere}
+.cv .ws-pre mark{background:color-mix(in srgb,var(--a1) 16%,transparent);color:var(--t1);border-radius:3px}
+/* 待审核块里“另有 N 条在工作空间”（B1）：一行灰字带文字链接，窄屏折行 */
+.cv .mc-elsewhere{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:2px 0 4px}
 .cv .mc-rtag{flex-shrink:0;white-space:nowrap;font-size:11px;line-height:18px;padding:0 6px;border-radius:5px;font-weight:600}
 .cv .mc-rtag.grant{background:color-mix(in srgb,var(--wait) 16%,transparent);color:var(--wait)}
 .cv .mc-rtag.rule{background:color-mix(in srgb,var(--a1) 15%,transparent);color:var(--a1)}
@@ -188,12 +187,12 @@
   .cv .mc.pm{padding:8px 14px 48px}
   .cv .mc-pidx-row{flex-wrap:wrap;gap:4px 10px;min-height:48px}
   .cv .mc-pidx-n{order:3;flex-basis:100%;padding-left:30px}
+  /* 专项名长时只截它自己，时间和「打开」留在同一行（B3 线上手机端名字一长时间就被挤到下一行） */
+  .cv .mc-pidx-name{flex:1 1 0}
   .cv .mc-pidx-r{display:none}
   .cv .pm-drow{padding-left:14px}
   .cv .pm-drow+.pm-drow::before{left:14px}
   .cv .pm-dt{min-height:40px}
-  .cv .mc-seg{align-self:stretch}
-  .cv .mc-seg a{flex:1 1 0;justify-content:center;height:38px}
   .cv .mc{padding:0 12px 40px;gap:8px}
   .cv .mc.mc-embed{padding:0 0 32px}
   .cv .mc-top{gap:6px}

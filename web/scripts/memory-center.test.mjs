@@ -300,7 +300,9 @@ test('待审核：迁移项按专项折成一行汇总，其余逐条；每条�
   assert.equal(C.todoPending({ pending: 90, migrate: 90 }), 0);
   assert.equal(C.todoPending({ pending: 5 }), 5);
   assert.equal(C.todoPending(undefined), 0);
-  assert.match(readFileSync(join(SRC, 'cv', 'Shell.tsx'), 'utf8'), /todoPending\(mem\.index\?\.counts\)/u);
+  // B1：「设置」上是记忆、工作空间两项之和（pathsDevices.ts memoryPending + workspacePending = todoPending）
+  assert.match(readFileSync(join(SRC, 'cv', 'Shell.tsx'), 'utf8'), /memoryPending\(mem\.index\?\.counts\)/u);
+  assert.match(readFileSync(join(SRC, 'cv', 'Shell.tsx'), 'utf8'), /workspacePending\(mem\.index\?\.counts\)/u);
 });
 
 test('16 个动作：payload 都带 v: 43，都过服务端校验；动一条的带 base = 条目 rev；没有 import、ignore；batch 是记忆画布一次存的一批', () => {
@@ -550,7 +552,8 @@ test('B3：专项记忆索引——有记忆的在前按最近改动排，没有
   assert.match(page, /pref\(INDEX_PREF, '1'\) !== '0'/u, '默认展开，折起来记在本浏览器');
   assert.match(page, /placeholder="搜全部记忆（含各专项、话题）"/u);
   assert.match(page, /scope="global"/u);
-  assert.match(page, /<SegBar seg="memory"/u, '「工作空间」页建出来之前两段切换照旧');
+  assert.doesNotMatch(page, /SegBar|去路径与设备|mc-seg/u, 'B1：两段切换去掉了，路径与设备在「工作空间」');
+  assert.match(page, /「工作空间」<\/Link>的 AGENTS\.md/u, '页首说明指向工作空间的 AGENTS.md');
 });
 
 test('B3：专项页的只读「决定」——在办和办完的，新的在前；字去掉“主人答：”开头', () => {
@@ -563,4 +566,21 @@ test('B3：专项页的只读「决定」——在办和办完的，新的在前
   assert.deepEqual(C.decisionsOf(es).map((e) => e.code), ['D2', 'D1']);
   assert.equal(C.decisionWords(es[0]), '登录成功跳哪？ → 跳首页');
   assert.equal(C.decisionWords({ text: '', title: '只有标题' }), '只有标题');
+});
+
+test('B1：⌘K 记忆命中带范围（专项的去专项页）；归工作空间的待审核是常用路径建议和 AGENTS.md 建议；写进 AGENTS.md 带预览时的 sha', () => {
+  const titles = [['RA1', '全局一条', 'global:x', 'rule', 'global'], ['RB2', '专项一条', 'project:p1:y', 'rule', 'p:p1'], ['DC3', '答过', 'decision:p2:z', 'decision']];
+  const hits = C.searchTitles(titles, '一条', 8);
+  assert.deepEqual(hits.map((h) => [h.code, h.scope]), [['RA1', 'global'], ['RB2', 'p:p1']]);
+  assert.equal(C.hrefIn(hits[1].scope, hits[1].code), '/projects/p1/memory?code=RB2');
+  assert.equal(C.hrefIn(hits[0].scope, hits[0].code), '/settings/memory?code=RA1');
+  assert.equal(C.searchTitles(titles, '答过', 8, new Set(['p2']))[0].scope, 'p:p2', '没带范围的旧行按已知专项推');
+  assert.equal(C.searchTitles(titles, '答过', 8)[0].scope, 'topics');
+  for (const [type, want] of [['path', true], ['env', true], ['learn', false], ['conflict', false], ['migrate', false]]) assert.equal(C.isWorkspaceReview({ type }), want, type);
+  assert.deepEqual(C.writeAgentsOp({ key: 'review:env:a1' }, 'sha1'), { v: 43, action: 'accept', keys: ['review:env:a1'], to: 'agents', base: 'sha1' });
+  assert.deepEqual(C.agentsTail({ text: '# 标准段\n...\n# 自己的约定\n- a\n', own: '- a\n- b\n' }), { where: '追加在「自己的约定」末尾', lines: ['- a', '- b'] });
+  assert.deepEqual(C.agentsTail({ text: '1\n2\n3\n4\n5\n', own: null }), { where: '追加在文件末尾', lines: ['2', '3', '4', '5'] });
+  assert.deepEqual(C.agentsTail({ text: '', own: null }).lines, []);
+  assert.deepEqual(C.agentsTail({ text: '# 头\n\n## 搜索\n- a\n- b\n', own: null }).lines, ['## 搜索', '- a', '- b'], '头上的空行不画');
+  assert.deepEqual(C.agentsTail(null), { where: '', lines: [] });
 });

@@ -42,7 +42,7 @@ The day's last digest time (``last_of_day``: with 09:30 and 21:30, the 21:30 one
 chat it has three parts more (``daily``): 本周找你 N 次 (app/weekly_usage.py ``reached``: the week's questions and stops, counted
 only) and 今天代答 (``proxy_view``, when there is a 代答 sender: today's replies sent and not sent); with COVEY_MEMORY=1 its
 记忆：待审核 N 条 line (``review_view``) says how many items wait. 整理记忆 (``memory_tidy``) has a button, 撤销, and so has
-话题 worktree (``worktrees_view``): the topic worktrees whose topic ended over a day ago, the 网页「路径与设备」's own rule
+话题 worktree (``worktrees_view``): the topic worktrees whose topic ended over a day ago, the 网页「工作空间」's own rule
 (app/web_settings.py worktrees_page), with 清掉 (``worktree_click``: the owner's; of the ones this card listed, those that still may
 go are removed without --force, their branches kept, and the card redrawn with what was done). The counts never make a card be
 sent; what 整理记忆 put away does; worktrees to clean do not either.
@@ -209,15 +209,19 @@ def board_since(times, now, last):
 
 def review_view(state_dir, log=lambda _: None) -> dict:
     """{"review": {pending, url}} when the memory has items waiting for the owner (app/web_memory.py overview ``counts.pending``,
-    ``url`` the web page's 记忆, 待审核 on its top, with the web page on, else ''): the line ``记忆：待审核 N 条`` of the 早晚汇总. {} with none
-    waiting, or when the memory cannot be read (the digest goes out without the line)."""
+    ``url`` the web page's 记忆, 待审核 on its top, with the web page on, else ''): the line ``记忆：待审核 N 条`` of the 早晚汇总. When
+    every one waiting is the 工作空间's (常用路径建议, AGENTS.md 建议: app/web_memory.py WORKSPACE_TYPES), ``url`` is the 工作空间's
+    instead, at those (B1, ?at=suggest). {} with none waiting, or when the memory cannot be read (the digest goes out without the line)."""
     from covey.app import web_memory
+    from covey.cards.memory_panel import workspace_url
 
     if not web_memory.enabled():
         return {}  # COVEY_MEMORY=0: the digest is as it was without the memory.
     try:
-        pending = int(web_memory.overview(state_dir)["counts"]["pending"])
-        url = web_memory.center_url()
+        found = web_memory.overview(state_dir)
+        pending = int(found["counts"]["pending"])
+        theirs = sum(1 for item in found.get("review") or () if item.get("type") in web_memory.WORKSPACE_TYPES)
+        url = workspace_url("suggest") if pending > 0 and theirs >= pending else web_memory.center_url()
     except Exception as exc:  # noqa: BLE001 - the digest goes out without the line
         log(f"digest review count unreadable: {type(exc).__name__}")
         return {}
@@ -226,7 +230,7 @@ def review_view(state_dir, log=lambda _: None) -> dict:
 
 def worktrees_view(state_dir, now, log=lambda _: None) -> dict:
     """话题 worktree of the evening digest: {"worktrees": {count, paths}} of the topic worktrees whose topic ended over a day ago,
-    as the 网页「路径与设备」 offers them for cleaning (app/web_settings.py worktrees_page: its scan, its rule, PRUNE_MAX at most);
+    as the 网页「工作空间」 offers them for cleaning (app/web_settings.py worktrees_page: its scan, its rule, PRUNE_MAX at most);
     ``paths`` are the paths under the worktree root that 清掉 takes. {} with none, or when it is not read within WORKTREE_SECONDS."""
     from covey.app.web_settings import worktrees_page
     found = []
@@ -844,7 +848,7 @@ class Digest:
             return
         part = claimed["part"]
         removed = kept = gone = 0
-        root = web_settings.worktree_root()  # The 网页「路径与设备」's root, the one worktrees_view scanned.
+        root = web_settings.worktree_root()  # The 网页「工作空间」's root, the one worktrees_view scanned.
         for tail in dict.fromkeys(str(each) for each in part.get("paths") or () if isinstance(each, str)):
             if not still_prunable(ctx.state_dir, tail, now):
                 gone += 1

@@ -9,8 +9,8 @@ import { Head } from './Shell';
 import { Dot } from './ui';
 import { toneOf, toneWord, topicNumberOf } from './lib';
 import { TopicBadge } from './RoleAvatar';
-import { codeHref, KIND_WORD, kindOf, searchTitles, type TitleHit } from './memoryCenter';
-import { pathHref, reposOf, searchPaths, type PathHit } from './pathsDevices';
+import { codeHref, hrefIn, KIND_WORD, kindOf, searchTitles, type TitleHit } from './memoryCenter';
+import { deviceHref, nodesOf, pathHref, reposOf, searchDevices, searchPaths, type DeviceHit, type PathHit } from './pathsDevices';
 
 const Marked: React.FC<{ text: string; q: string }> = ({ text, q }) => {
   const i: number = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
@@ -38,12 +38,16 @@ const SearchPage: React.FC = () => {
   const hits: SearchHit[] = (data ?? []).filter((h: SearchHit) => !(direct && h.seq === null && h.topic_key === direct.key));
   const topicHits: SearchHit[] = hits.filter((h: SearchHit) => h.seq === null);
   const msgHits: SearchHit[] = hits.filter((h: SearchHit) => h.seq !== null);
-  // v43：记忆的标题表在 memory:index 里（侧栏一直在取），客户端直接筛，不等服务端
+  // v43：记忆的标题表在 memory:index 里（侧栏一直在取），客户端直接筛，不等服务端；B1：按标题表的范围（v53 的第 5 项）跳，
+  // 全局和话题的去设置的「记忆」，专项的去那个专项页的「记忆」页签
   const memIdx = useMemoryIndex().data?.data;
-  const memHits: TitleHit[] = memIdx?.on ? searchTitles(memIdx.titles, term, 8) : [];
-  // T985：常用路径（设置条目里的 repos，侧栏一直在取）也在页面里直接筛，点了去「记忆」页的「路径与设备」并标出那一条
-  const pathHits: PathHit[] = searchPaths(reposOf(useSettings().data?.data), term, 8);
-  const total: number = hits.length + (direct ? 1 : 0) + memHits.length + pathHits.length;
+  const projects: Set<string> = new Set((snap?.projects ?? []).map((p) => p.key));
+  const memHits: TitleHit[] = memIdx?.on ? searchTitles(memIdx.titles, term, 8, projects) : [];
+  // 常用路径和设备（设置条目里的 repos、nodes，侧栏一直在取）也在页面里直接筛，点了去「工作空间」并标出那一条
+  const settings = useSettings().data?.data;
+  const pathHits: PathHit[] = searchPaths(reposOf(settings), term, 8);
+  const deviceHits: DeviceHit[] = searchDevices(nodesOf(settings), term, 8);
+  const total: number = hits.length + (direct ? 1 : 0) + memHits.length + pathHits.length + deviceHits.length;
   // 页面上（不在输入框里）按回车：打开直达的那个话题
   useEffect(() => {
     if (!direct) return undefined;
@@ -65,7 +69,7 @@ const SearchPage: React.FC = () => {
       <Head title="搜索" sub={term ? `“${term}” · ${isFetching && !data ? '搜索中…' : `${total} 条`}` : undefined} back={undefined} />
       <div className="scroll">
         <div className="col" style={{ paddingTop: 12 }}>
-          {!term ? <p className="t3" style={{ padding: 24, textAlign: 'center' }}>输入关键词搜索话题、对话、记忆与常用路径，或输入 T 号（如 T514）直达话题。</p> : null}
+          {!term ? <p className="t3" style={{ padding: 24, textAlign: 'center' }}>输入关键词搜索话题、对话、记忆、常用路径与设备，或输入 T 号（如 T514）直达话题。</p> : null}
           {direct ? (
             <Link
               to={`/topics/${encodeURIComponent(direct.key)}`}
@@ -84,7 +88,7 @@ const SearchPage: React.FC = () => {
           {data && !total && !isFetching ? <p className="t3" style={{ padding: 24, textAlign: 'center' }}>没有找到。</p> : null}
           {memHits.length ? <h3 className="a-ssec">记忆<em>{memHits.length}</em></h3> : null}
           {memHits.map((m: TitleHit) => (
-            <Link key={`mem:${m.key}`} to={codeHref(m.code)} className="old a-shit" data-testid="search-memory-hit">
+            <Link key={`mem:${m.key}`} to={m.scope ? hrefIn(m.scope, m.code) : codeHref(m.code)} className="old a-shit" data-testid="search-memory-hit">
               <div className="tl1">
                 <span className="a-sst">{KIND_WORD[kindOf(m)]}</span>
                 <b><Marked text={m.title} q={term} /></b>
@@ -100,6 +104,16 @@ const SearchPage: React.FC = () => {
                 <b><Marked text={h.name} q={term} /></b>
               </div>
               <p>{h.line}</p>
+            </Link>
+          ))}
+          {deviceHits.length ? <h3 className="a-ssec">设备<em>{deviceHits.length}</em></h3> : null}
+          {deviceHits.map((h: DeviceHit) => (
+            <Link key={`device:${h.alias}`} to={deviceHref(h.alias)} className="old a-shit" data-testid="search-device-hit">
+              <div className="tl1">
+                <span className="a-sst">设备</span>
+                <b><Marked text={h.title} q={term} /></b>
+              </div>
+              {h.line ? <p>{h.line}</p> : null}
             </Link>
           ))}
           {topicHits.length ? <h3 className="a-ssec">话题<em>{topicHits.length}</em></h3> : null}

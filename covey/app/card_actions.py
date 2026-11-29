@@ -264,10 +264,10 @@ MEMORY_RETIRED = {
 }
 MOVED_CARDS.update({(kind, kind): text for kind, text in MEMORY_RETIRED.items()})
 # The 设置 card's 工作区 rows, 运行方式 row, 保存用途 and 记住的工作区 (T980): a new topic starts in the home, the repositories are
-# the web settings' 常用路径. A click on an older card changes nothing.
+# the web settings' 工作空间 (its 常用路径). A click on an older card changes nothing.
 WORKSPACE_KINDS = ("bridge_main_workspace", "bridge_main_topic_workspace", "bridge_main_topic_run_mode", "bridge_main_notes",
                    "bridge_main_untrust")
-WORKSPACE_RETIRED = "这个选项已下线，这次点击没有改任何设置：新话题一律从主目录开始，常用路径在网页设置里「记忆」的「路径与设备」里管。"
+WORKSPACE_RETIRED = "这个选项已下线，这次点击没有改任何设置：新话题一律从主目录开始，常用路径在网页设置里的「工作空间」里管。"
 MOVED_CARDS.update({(kind, kind): WORKSPACE_RETIRED for kind in WORKSPACE_KINDS})
 # The 群聊 card (the 设置 card's 群聊 tab: 启用 / 停用, 设为只读, 免@ and its pages) and the confirmation card the owner's first
 # @ in a group sent to his private chat (启用 / 先不启用) were taken out (T987, docs/legacy.md): a group the owner is in opens

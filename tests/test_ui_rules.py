@@ -19,6 +19,7 @@ import re
 import sys
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -442,7 +443,7 @@ class MoreFoldTest(unittest.TestCase):
 
 
 class WebSettingsLayoutTest(unittest.TestCase):
-    """U16: the web page's 设置 is the A look the owner chose (T970): its categories down the left with the search box above them,
+    """U16: the web page's 设置 is the A look the owner chose (T970): its categories down the left (模型, 工作空间, 记忆, …) with the search box above them,
     one width; a setting a row in a card (its name on the left, its control on the right; one frame, none in another); T1001: 「模型」
     (once 配置) is one card, a row a role (新话题, 子 Agent only while Claude Code is used, 管家和负责人 with 压缩阈值 in its popover,
     代答, 辅助模型 with its latest outcome always open under it), a button each that opens their linked choices; no line of words
@@ -455,7 +456,11 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.css = (cv / "settings.css").read_text(encoding="utf-8")
 
     def test_categories_on_the_left_one_width(self):
+        """B1: 模型 · 工作空间 · 记忆, then the rest as Covey sends them (web/client/src/cv/pathsDevices.ts settingsTabs)."""
         self.assertIn('<div className="st-in st-a">', self.tsx)
+        logic = (REPO / "web" / "client" / "src" / "cv" / "pathsDevices.ts").read_text(encoding="utf-8")
+        self.assertIn("return [...covTabs.slice(0, 1), ...mid, ...covTabs.slice(1)];", logic)
+        self.assertIn("const mid: SettingsTab[] = [...(on.workspace && !oldWorkspace ? [WORKSPACE_TAB] : []), ...(on.memory ? [MEMORY_TAB] : [])];", logic)
         self.assertIn('<aside className="st-side">', self.tsx)
         self.assertIn('<nav className="st-nav" aria-label="设置分类">', self.tsx)
         self.assertNotIn("' wide'", self.tsx)
@@ -550,50 +555,72 @@ class IconsTest(unittest.TestCase):
 
 
 class MemoryPathsTest(unittest.TestCase):
-    """U18: 记忆 is not in the sidebar's main navigation but a category of 设置, under 模型 (once 配置; /settings/memory), drawn on the right
-    with no page head of its own; it has two parts, 规矩与资料 and 路径与设备 (the home, the devices, the paths; the devices one
-    line when there is no other machine), its search and ⌘K find the paths too, its 待审核 count shows on its category and on 设置
-    in the sidebar and the phone's tab bar, 设置 has no 常用路径 or 设备 tab any more, and every old address (/memory…,
-    /settings/repos…) is sent on with its parameters (read off the page's source, as the page's own tests do)."""
+    """U18: 工作空间 and 记忆 are not in the sidebar's main navigation but two categories of 设置, under 模型 in that order
+    (/settings/workspace, /settings/memory), drawn on the right with no page head of their own; 记忆 has no parts to switch
+    between any more and its first line points to the 工作空间's AGENTS.md; the 待审核 counts are split by where an item is
+    decided (常用路径建议 and AGENTS.md 建议 on 工作空间, the rest on 记忆, 迁移 on neither), 设置 in the sidebar and the phone's tab
+    bar showing their sum and going to 记忆, then 工作空间, then 更新; the searches find the paths (⌘K the devices too) and go to
+    工作空间; 设置 has no 常用路径 or 设备 tab, and every old address (/memory…, /settings/repos…, /settings/memory/paths…) is sent
+    on with its parameters in one step (read off the page's source, as the page's own tests do)."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
     def read(self, name):
         return (self.WEB_CV / name).read_text(encoding="utf-8")
 
-    def test_in_settings_under_config_with_two_parts(self):
+    def test_two_categories_under_config(self):
         logic = self.read("pathsDevices.ts")
         self.assertIn("export const MEMORY_TO = '/settings/memory';", logic)
-        self.assertIn("export const PATHS_TO = '/settings/memory/paths';", logic)
-        self.assertIn("{ key: 'memory', label: '规矩与资料', to: MEMORY_TO }", logic)
-        self.assertIn("{ key: 'paths', label: '路径与设备', to: PATHS_TO }", logic)
+        self.assertIn("export const WORKSPACE_TO = '/settings/workspace';", logic)
+        self.assertIn("export const WORKSPACE_TAB: SettingsTab = { key: 'workspace', label: '工作空间' };", logic)
+        for gone in ("PATHS_TO", "SEGS", "'路径与设备'"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, logic)
         tsx = self.read("Settings.tsx")
-        self.assertIn("[...covTabs.slice(0, 1), MEMORY_TAB, ...covTabs.slice(1)]", tsx)  # Right under 模型.
-        self.assertIn("mem.mode === 'v43' || mem.mode === 'v37' || hasPaths(snap?.data)", tsx)
+        self.assertIn("settingsTabs(covTabs, { workspace: workspaceOn(snap.data), memory: memoryOn })", tsx)
+        self.assertIn("const memoryOn: boolean = mem.mode === 'v43' || mem.mode === 'v37';", tsx)
         self.assertIn("<MemoryPane sub={sub} />", tsx)
+        self.assertIn("<WorkspacePane />", tsx)
         self.assertIn('data-testid="settings-memory-pending"', tsx)
+        self.assertIn('data-testid="settings-workspace-pending"', tsx)
         page = self.read("MemoryCenter.tsx")
-        self.assertIn('<SegBar seg="paths"', page)
-        self.assertIn("<PathsDevices />", page)
+        for gone in ("SegBar", "<PathsDevices", "mc-seg"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, page)
         self.assertNotIn("<Head", page)  # Embedded in 设置: no page head of its own.
-        self.assertNotIn("mc-tabs", page)
+        self.assertIn("「工作空间」</Link>的 AGENTS.md", page)
+        self.assertIn('data-testid="memory-review-elsewhere"', page)
+        workspace = self.read("Workspace.tsx")
+        self.assertIn("<PathsDevices />", workspace)
+        self.assertNotIn("<Head", workspace)
         part = self.read("PathsDevices.tsx")
         for words in ('data-testid="paths-home"', "常用设备", "常用路径", "添加远端设备", "添加常用路径"):
             with self.subTest(words=words):
                 self.assertIn(words, part)
         self.assertRegex(part, r"if \(!err && PD\.devicesFolded\(p\)\)")
 
-    def test_not_in_the_main_navigation_and_its_count_on_settings(self):
+    def test_not_in_the_main_navigation_and_the_counts_split(self):
         shell = self.read("Shell.tsx")
         self.assertNotIn("nav-memory", shell)
         self.assertNotIn("Brain", shell)
         self.assertIn('data-testid="settings-pending"', shell)
         self.assertIn('data-testid="tab-settings-pending"', shell)
-        self.assertIn("pending ? MEMORY_TO", shell)
+        self.assertIn("return { memory, workspace, total: memory + workspace };", shell)
+        self.assertEqual(shell.count("settingsTo(pend.memory, pend.workspace, "), 2)
+        logic = self.read("pathsDevices.ts")
+        self.assertIn("(memory ? MEMORY_TO : workspace ? WORKSPACE_TO : upMark ? '/settings/upgrade' : '/settings')", logic)
+        self.assertIn("Math.max(0, num(c?.pending) - num(c?.migrate) - workspacePending(c))", logic)
+        self.assertIn("export const workspacePending = (c: Pick<MemoryCounts, 'workspace'> | null | undefined): number => num(c?.workspace);", logic)
 
-    def test_search_finds_the_paths(self):
+    def test_search_finds_the_paths_and_the_devices(self):
         self.assertIn("PD.searchPaths(repos, q)", self.read("MemoryCenter.tsx"))
-        self.assertIn("searchPaths(reposOf(useSettings().data?.data), term, 8)", self.read("Search.tsx"))
+        search = self.read("Search.tsx")
+        self.assertIn("searchPaths(reposOf(settings), term, 8)", search)
+        self.assertIn("searchDevices(nodesOf(settings), term, 8)", search)
+        self.assertIn("to={m.scope ? hrefIn(m.scope, m.code) : codeHref(m.code)}", search)
+        logic = self.read("pathsDevices.ts")
+        self.assertIn("export const pathHref = (name: string): string => `${WORKSPACE_TO}?path=${encodeURIComponent(name)}`;", logic)
+        self.assertIn("export const deviceHref = (alias: string): string => `${WORKSPACE_TO}?device=${encodeURIComponent(alias)}`;", logic)
 
     def test_old_addresses_go_on_with_their_parameters(self):
         tsx = self.read("Settings.tsx")
@@ -601,6 +628,7 @@ class MemoryPathsTest(unittest.TestCase):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, tsx)
         self.assertIn("settingsTabsLeft(RP.tabsWithRepos(", tsx)
+        self.assertIn("const moved: string | null = movedTo(tab, sub);", tsx)
         self.assertIn("if (moved) return <Navigate to={withSearch(moved, loc.search)} replace />;", tsx)
         self.assertIn("<Navigate to={PD.withSearch(PD.memoryMoved(tab), loc.search)} replace />", self.read("MemoryCenter.tsx"))
         app = (REPO / "web" / "client" / "src" / "app.tsx").read_text(encoding="utf-8")
@@ -610,7 +638,53 @@ class MemoryPathsTest(unittest.TestCase):
                 self.assertIn(route, app)
         logic = self.read("pathsDevices.ts")
         self.assertIn("export const MOVED_TABS: Set<string> = new Set(['repos', 'nodes']);", logic)
-        self.assertIn("if (tab === 'nodes' || tab === 'devices') return `${PATHS_TO}?at=${DEVICES_AT}`;", logic)
+        self.assertIn("if (tab === 'nodes' || tab === 'devices') return `${WORKSPACE_TO}?at=${DEVICES_AT}`;", logic)
+        self.assertIn("if (sub === 'devices' || sub === 'nodes') return `${WORKSPACE_TO}?at=${DEVICES_AT}`;", logic)
+        self.assertIn("return memorySubMoved(tab) ?? (tab ? `${MEMORY_TO}/${encodeURIComponent(tab)}` : MEMORY_TO);", logic)
+
+    def test_the_cards_link_to_the_new_places(self):
+        """What the cards send (the old addresses above still go on, for the cards sent before)."""
+        from covey.cards import answer_card, memory_panel
+        with mock.patch("covey.core.web_sync.page_url", return_value="https://web.example"):
+            self.assertEqual(memory_panel.center_url(scope="p:a1b2"), "https://web.example/projects/a1b2/memory")
+            self.assertEqual(memory_panel.center_url(code="RK7M2Q"), "https://web.example/settings/memory?code=RK7M2Q")
+            self.assertEqual(memory_panel.workspace_url("devices"), "https://web.example/settings/workspace?at=devices")
+            self.assertEqual(answer_card.path_url(memory_panel.center_url(), "demo"), "https://web.example/settings/workspace?path=demo")
+        self.assertEqual(answer_card.PATH_PAGE_LABEL, "去工作空间")
+
+
+class WorkspacePageTest(unittest.TestCase):
+    """U26: 设置's 工作空间 (/settings/workspace): its line of grey words, the 待审核 that are its own on top (常用路径建议 and
+    AGENTS.md 建议, the newest first; an AGENTS.md 建议 written only after its preview, with the version previewed), then the home's
+    line, the devices and the paths as before; 设置's search finds its parts and goes there."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def test_its_parts_in_order(self):
+        page = (self.WEB_CV / "Workspace.tsx").read_text(encoding="utf-8")
+        order = ['data-testid="workspace-intro"', "<WorkspaceReview ", "<PathsDevices />"]
+        at = [page.index(part) for part in order]
+        self.assertEqual(at, sorted(at))
+        self.assertIn("pool.review.filter(isWorkspaceReview).sort((a, b) => b.created_at - a.created_at)", page)
+        self.assertIn('id="ws-suggest"', page)
+        # 写进 AGENTS.md: a preview first, then 确认写进 with the sha it previewed.
+        self.assertIn("writeAgentsOp(r, agents.sha)", page)
+        self.assertLess(page.index('data-testid="workspace-env-preview"'), page.index("确认写进"))
+        for words in ("写进 AGENTS.md", "改记进记忆", "不要"):
+            with self.subTest(words=words):
+                self.assertIn(words, page)
+
+    def test_settings_search_finds_its_parts(self):
+        logic = (self.WEB_CV / "settingsSearch.ts").read_text(encoding="utf-8")
+        for label in ("'主目录'", "'产物目录'", "'缓存和临时文件'", "'AGENTS.md'", "'搜索排除'", "'技能'", "'常用路径'", "'本机与设备'"):
+            with self.subTest(label=label):
+                self.assertIn(label, logic)
+        self.assertIn('data-testid="settings-workspace-hit"', (self.WEB_CV / "Settings.tsx").read_text(encoding="utf-8"))
+
+    def test_phone_and_colours(self):
+        css = (self.WEB_CV / "memorycenter.css").read_text(encoding="utf-8")
+        self.assertRegex(css, r"\.cv \.ws-pre\{[^}]*white-space:pre-wrap;overflow-wrap:anywhere\}")
+        self.assertNotRegex(css.split(".cv .ws-preview")[1].split("/* 待审核块里")[0], r"#[0-9a-fA-F]{3,8}\b")
 
 
 class LaunchNoReposTest(unittest.TestCase):
@@ -867,7 +941,7 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
          "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest", "U22": "ProgressLineTest",
          "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
-         "U25": "AppFrameTest"}
+         "U25": "AppFrameTest", "U26": "WorkspacePageTest"}
 
 
 def decisions() -> list:

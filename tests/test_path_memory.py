@@ -227,8 +227,8 @@ class ExplicitTests(Base):
         line = text_of(self.shown[-1])
         self.assertIn("已记下常用路径：foo（做推荐服务的）", line)
         self.assertIn('"不对"', line)
-        self.assertIn(f"{URL}/settings/memory/paths?path=foo", line)
-        self.assertIn('"去记忆页"', line)
+        self.assertIn(f"{URL}/settings/workspace?path=foo", line)
+        self.assertIn('"去工作空间"', line)
         self.assertNotIn("details", line)
         path_notes.collect(self.runtime, object(), job, self.ctx)  # Once a job.
         self.assertEqual(len(self.record()["repo_notes"]), 1)
@@ -478,14 +478,16 @@ class TidyTests(Base):
 
 class CardWordsTests(Base):
     def test_the_welcome_card_names_the_memory_pages_paths_and_devices(self):
-        self.assertIn("网页设置「记忆 · 路径与设备」", welcome_cards.BARE_WORKSPACE)
-        self.assertIn("把项目路径直接发给我", welcome_cards.BARE_WORKSPACE)
+        self.assertIn("设置的「工作空间」", welcome_cards.BARE_WORKSPACE)
+        self.assertIn("把项目路径发给我", welcome_cards.BARE_WORKSPACE)
+        self.assertIn("常用路径还空着时我会问一句要不要记", welcome_cards.BARE_WORKSPACE)  # Not 用过就记: only what the owner says is kept.
+        self.assertNotIn("路径与设备", welcome_cards.BARE_WORKSPACE)
 
     def test_the_lines_without_the_page_have_no_link_and_the_grey_ones_no_buttons(self):
         with mock.patch("covey.core.web_sync.page_url", return_value=""):
             done = text_of(cards.memory_element([{"kind": path_notes.DONE, "entry_id": "path:0", "text": "已记下常用路径：foo", "name": "foo"}],
                                                 TOPIC, 7))
-        self.assertNotIn("去记忆页", done)
+        self.assertNotIn("去工作空间", done)
         self.assertIn('"不对"', done)
         for kind in (path_notes.FAILED, path_notes.UNDONE, path_notes.IGNORED):
             line = text_of(cards.memory_element([{"kind": kind, "entry_id": "path:0", "text": "x"}], TOPIC, 7))

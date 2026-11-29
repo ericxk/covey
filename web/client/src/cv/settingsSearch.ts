@@ -1,15 +1,20 @@
 /* 设置页的搜索（T970，借 AgentDock 的设置中心）：顶上一个搜索框，按设置的名字、说明、当前值和生效时机过滤，跨页签列出命中的；
  * 命中的那一段（分组）整段列出（段名或说明命中），否则只列命中的几项。纯函数，单测 npm run test:settings-search。 */
-import type { SettingsConfigPage, SettingsData, SettingsError, SettingsGroupItem, SettingsGroupsPage, SettingsProxyContact, SettingsProxyPage, SettingsRow } from '@shared/api.interface';
+import type {
+  SettingsConfigPage, SettingsData, SettingsError, SettingsGroupItem, SettingsGroupsPage, SettingsHomePage, SettingsNodesPage, SettingsProxyContact, SettingsProxyPage,
+  SettingsReposPage, SettingsRow,
+} from '@shared/api.interface';
 
 /** 一段怎么画：几种格子（同配置页各段的 layout）、一项一行、群、白名单、代答开关 */
-export type GroupLook = 'topic' | 'main' | 'lead' | 'assist' | 'proxy' | 'line' | 'groups' | 'contacts' | 'proxy-switch';
+export type GroupLook = 'topic' | 'main' | 'lead' | 'assist' | 'proxy' | 'line' | 'groups' | 'contacts' | 'proxy-switch' | 'links';
 
 export type SearchItem =
   | { kind: 'row'; key: string; row: SettingsRow; hay: string }
   | { kind: 'group'; key: string; group: SettingsGroupItem; hay: string }
   | { kind: 'contact'; key: string; contact: SettingsProxyContact; hay: string }
-  | { kind: 'switch'; key: string; on: boolean; hay: string };
+  | { kind: 'switch'; key: string; on: boolean; hay: string }
+  /** 工作空间的一项（B1）：名字、现在的样子，点了去工作空间那一块（to） */
+  | { kind: 'link'; key: string; label: string; value: string; to: string; hay: string };
 
 export interface SearchGroup {
   /** 'config:topic'、'groups:list'… */
@@ -53,6 +58,11 @@ export function searchGroups(data: SettingsData, tabs: ReadonlyArray<{ key: stri
     if (c.assist) add('assist', c.assist.title, 'assist', [c.assist.note ?? '', c.assist.words].join(' '), rows(c.assist.rows));
     add('more', '子 Agent', 'line', c.more_note ?? '', rows(c.more)); // Claude Code 子 Agent（配置页里排在“用哪个模型”一段）
   }
+  const wsLabel: string | null = label('workspace');
+  if (wsLabel && !(isPage(data.workspace) && !data.repos)) {  // 旧 Covey 的「工作区」页（没推 repos）不是这一页
+    const items: SearchItem[] = workspaceItems(data);
+    if (items.length) out.push({ id: 'workspace:all', tab: 'workspace', tabLabel: wsLabel, title: '工作空间', look: 'links', note: '主目录 产物目录 缓存和临时文件 AGENTS.md 搜索排除 技能 常用路径 设备', items });
+  }
   const grpLabel: string | null = label('groups');
   if (grpLabel && isPage<SettingsGroupsPage>(data.groups)) {
     const items: SearchItem[] = data.groups.items.map((g: SettingsGroupItem) => ({
@@ -71,6 +81,38 @@ export function searchGroups(data: SettingsData, tabs: ReadonlyArray<{ key: stri
       kind: 'contact' as const, key: c.key, contact: c, hay: norm([c.name, c.kind, c.from ?? '', c.paused ? '已暂停' : ''].join(' ')),
     }));
     if (people.length) out.push({ id: 'proxy:contacts', tab: 'proxy', tabLabel: pxLabel, title: '白名单', look: 'contacts', note: '暂停 恢复 移除', items: people });
+  }
+  return out;
+}
+
+/* ---------- 工作空间（B1）：主目录、产物目录、缓存和临时文件、AGENTS.md、搜索排除、技能、常用路径、本机与设备，一项一行，点了去那一块 ---------- */
+const WS_TO = '/settings/workspace';
+const at = (where: string): string => `${WS_TO}?at=${where}`;
+/** 工作空间能搜的几行：主目录块（v52 home）有才有主目录那几项，常用路径、设备推了才有；每项另带几个别的叫法，“缓存”“tmpdir”“.ignore”也能搜到 */
+export function workspaceItems(data: Pick<SettingsData, 'home' | 'repos' | 'nodes'>): SearchItem[] {
+  const out: SearchItem[] = [];
+  const add = (key: string, label: string, value: string, to: string, also: string): void => {
+    out.push({ kind: 'link', key: `workspace:${key}`, label, value, to, hay: norm([label, value, also].join(' ')) });
+  };
+  const home: SettingsHomePage | null = isPage<SettingsHomePage>(data.home) ? data.home : null;
+  const repos: SettingsReposPage | null = isPage<SettingsReposPage>(data.repos) && Array.isArray(data.repos.items) ? data.repos : null;
+  const nodes: SettingsNodesPage | null = isPage<SettingsNodesPage>(data.nodes) && Array.isArray(data.nodes.items) ? data.nodes : null;
+  const homePath: string = home?.path || (repos?.home?.tail ? `…/${repos.home.tail.replace(/^(?:…|\.\.\.)?\/*/u, '')}` : '');
+  if (homePath) add('home', '主目录', [homePath, home ? (home.kind === 'seeded' ? 'Covey 新建' : '接管') : ''].filter(Boolean).join(' · '), at('home'), 'home 工作目录 workdir 开工');
+  if (home) {
+    const c = home.config;
+    add('runs', '产物目录', c.configured ? c.runs_template : '还没配：话题的输出放在 Covey 状态目录里', at('home'), 'runs 输出 产物 模板 脚本目录 sessions');
+    add('cache', '缓存和临时文件', c.cache_env ? '放产物目录' : '系统默认', at('home'), 'cache tmp tmpdir 临时 缓存 pip npm uv');
+    const a = home.agents;
+    add('agents', 'AGENTS.md', a ? (a.rules ? `Covey 标准段第 ${a.rules.version} 版 + 自己的约定 ${a.own_lines} 行` : '整份自己管') : '还没有', at('agents'),
+      'claude.md 打理规范 标准段 自己的约定 环境 规范');
+    add('ignore', '搜索排除', home.ignore ? `.ignore · ${home.ignore.lines} 行` : '没有 .ignore', at('skills'), '.ignore ignore rg 忽略 排除');
+    add('skills', '技能', home.skills.length ? `.skills/ · ${home.skills.length} 项` : '没有 .skills/', at('skills'), 'skills skill .skills 技能');
+  }
+  if (repos) add('paths', '常用路径', `${repos.items.length} 条`, WS_TO, '仓库 目录 repos 路径 worktree');
+  if (nodes) {
+    const n: number = Array.isArray(nodes.rows) ? nodes.rows.length : nodes.items.length;
+    add('devices', '本机与设备', `${n} 台`, at('devices'), '设备 机器 节点 监控 ssh devices nodes');
   }
   return out;
 }

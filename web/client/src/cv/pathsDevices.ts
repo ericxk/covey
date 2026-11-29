@@ -1,41 +1,55 @@
-// 「记忆」的「路径与设备」一段（T985：设置页的「常用路径」「设备」两页并进来）的纯函数：两段怎么认、旧地址跳到哪（带着原来的参数）、
-// 主目录一行、常用设备收不收成一行、常用路径每行的标签，以及记忆页搜索和 ⌘K 搜索里的常用路径命中。
-// 「记忆」整体在设置页左侧目录里（配置下面），地址收在 /settings/memory 下；以前的 /memory、/memory/<页签> 和设置页的旧页签都跳过来。
-// 不碰 DOM、只引类型：测试直接导入（scripts/paths-devices.test.mjs）。数据还是设置条目里的 repos、nodes，一个字段都没加。
-import type { SettingsData, SettingsDeviceRow, SettingsNodesPage, SettingsRepoItem, SettingsReposPage, SettingsTab } from '@shared/api.interface';
+// 设置里「工作空间」（/settings/workspace，B1：从「记忆」拆出来，排在「模型」后、「记忆」前）的纯函数：设置目录怎么排、旧地址跳到哪（带着原来的参数）、
+// 两处角标各算哪几条、主目录一行、常用设备收不收成一行、常用路径每行的标签，以及 ⌘K 搜索里的常用路径、设备命中。
+// 以前「路径与设备」是「记忆」下面的一段（/settings/memory/paths，T985），已经发出去的卡片、答案卡上还是它，永久跳过来。
+// 不碰 DOM、只引类型：测试直接导入（scripts/paths-devices.test.mjs）。数据还是设置条目里的 repos、nodes、home，一个字段都没加。
+import type { MemoryCounts, SettingsData, SettingsDeviceRow, SettingsNodesPage, SettingsRepoItem, SettingsReposPage, SettingsTab } from '@shared/api.interface';
 
-/** 「记忆」的地址：设置页的一类（/settings/memory），路径与设备是它下面一段（/settings/memory/paths） */
+/** 「记忆」和「工作空间」的地址：设置页的两类 */
 export const MEMORY_TO = '/settings/memory';
-export const PATHS_TO = '/settings/memory/paths';
-/** 记忆的两段：规矩与资料（默认）、路径与设备 */
-export type Seg = 'memory' | 'paths';
-export const SEGS: { key: Seg; label: string; to: string }[] = [
-  { key: 'memory', label: '规矩与资料', to: MEMORY_TO },
-  { key: 'paths', label: '路径与设备', to: PATHS_TO },
-];
+export const WORKSPACE_TO = '/settings/workspace';
+export const MEMORY_TAB: SettingsTab = { key: 'memory', label: '记忆' };
+export const WORKSPACE_TAB: SettingsTab = { key: 'workspace', label: '工作空间' };
 export const DEVICES_AT = 'devices';
-/** 记忆下面一级地址里认作「路径与设备」的：paths，和直接写旧页签名的 repos、devices、nodes */
+/** 记忆下面一级的旧地址里认作「路径与设备」的：paths，和直接写旧页签名的 repos、devices、nodes（都去工作空间） */
 const PATH_TABS: Set<string> = new Set(['paths', 'repos', 'devices', 'nodes']);
-export const segOf = (tab: string | undefined): Seg => (tab && PATH_TABS.has(tab) ? 'paths' : 'memory');
 
-/** 设置页搬走的两个页签（「常用路径」repos、「设备」nodes），设置页不再画 */
+/** 设置页搬走的两个页签（「常用路径」repos、「设备」nodes），设置页不再画，内容在「工作空间」里 */
 export const MOVED_TABS: Set<string> = new Set(['repos', 'nodes']);
 export const settingsTabsLeft = (tabs: SettingsTab[]): SettingsTab[] => tabs.filter((t: SettingsTab) => !MOVED_TABS.has(t.key));
 
-/** 设置页的旧地址该跳到哪：/settings/repos（仓库模式下的 /settings/workspace 也是）去「路径与设备」，/settings/nodes、/settings/devices
- *  去它的「常用设备」；别的返回 null（不跳）。reposMode：Covey 推了 repos（旧 Covey 的「工作区」页照旧留在设置里） */
-export function movedTo(tab: string | undefined, reposMode: boolean): string | null {
-  if (tab === 'repos' || (tab === 'workspace' && reposMode)) return PATHS_TO;
-  if (tab === 'nodes' || tab === 'devices') return `${PATHS_TO}?at=${DEVICES_AT}`;
+/** 有没有「工作空间」：Covey 推了常用路径、设备或主目录块（v52 的 home） */
+export const workspaceOn = (data: Pick<SettingsData, 'repos' | 'nodes' | 'home'> | null | undefined): boolean =>
+  !!data && (hasPaths(data) || (data.home !== undefined && data.home !== null));
+
+/** 设置目录的前三项：模型 · 工作空间 · 记忆，其余（代答，旧 Covey 的几页）照 Covey 推的顺序接在后面。covTabs 是去掉搬走两页后的 Covey 页签；
+ *  旧 Covey 没推 repos 时推的「工作区」页（key 也是 workspace）照旧由它自己画，不再插新的 */
+export function settingsTabs(covTabs: SettingsTab[], on: { workspace: boolean; memory: boolean }): SettingsTab[] {
+  const oldWorkspace: boolean = covTabs.some((t: SettingsTab) => t.key === WORKSPACE_TAB.key);
+  const mid: SettingsTab[] = [...(on.workspace && !oldWorkspace ? [WORKSPACE_TAB] : []), ...(on.memory ? [MEMORY_TAB] : [])];
+  return [...covTabs.slice(0, 1), ...mid, ...covTabs.slice(1)];
+}
+
+/** /settings/memory/<sub> 里以前「路径与设备」的几个：paths、repos 去工作空间，devices、nodes 去工作空间的「本机与设备」；
+ *  别的（review、log 这些）留在记忆里，是 null */
+export function memorySubMoved(sub: string | undefined): string | null {
+  if (sub === 'devices' || sub === 'nodes') return `${WORKSPACE_TO}?at=${DEVICES_AT}`;
+  if (sub && PATH_TABS.has(sub)) return WORKSPACE_TO;
   return null;
 }
 
-/** 以前的记忆页 /memory、/memory/<页签> 该跳到哪：路径与设备的几个（paths、repos、devices、nodes）去 /settings/memory/paths（设备的两个
- *  再滚到常用设备），别的页签（review、log 这些）原样接在 /settings/memory 后面，没有页签就是 /settings/memory */
+/** 设置页的旧地址该跳到哪：/settings/repos 去工作空间，/settings/nodes、/settings/devices 去它的「本机与设备」，/settings/memory/paths（和
+ *  repos、devices、nodes）也一样（DESIGN 2.2）；别的返回 null（不跳）。/settings/workspace 现在就是工作空间，不跳 */
+export function movedTo(tab: string | undefined, sub?: string): string | null {
+  if (tab === 'repos') return WORKSPACE_TO;
+  if (tab === 'nodes' || tab === 'devices') return `${WORKSPACE_TO}?at=${DEVICES_AT}`;
+  if (tab === MEMORY_TAB.key) return memorySubMoved(sub);
+  return null;
+}
+
+/** 以前的记忆页 /memory、/memory/<页签> 该跳到哪（一步到位）：路径与设备的几个（paths、repos、devices、nodes）去工作空间（设备的两个再滚到
+ *  本机与设备），别的页签（review、log 这些）原样接在 /settings/memory 后面，没有页签就是 /settings/memory */
 export function memoryMoved(tab: string | undefined): string {
-  if (tab === 'devices' || tab === 'nodes') return `${PATHS_TO}?at=${DEVICES_AT}`;
-  if (segOf(tab) === 'paths') return PATHS_TO;
-  return tab ? `${MEMORY_TO}/${encodeURIComponent(tab)}` : MEMORY_TO;
+  return memorySubMoved(tab) ?? (tab ? `${MEMORY_TO}/${encodeURIComponent(tab)}` : MEMORY_TO);
 }
 
 /** 跳转不丢参数：目标自带的参数（如 at=devices）在前，原地址的参数全都带上（同名的以原地址为准）。search 是 location.search */
@@ -48,18 +62,32 @@ export function withSearch(target: string, search: string): { pathname: string; 
   return { pathname, search: out ? `?${out}` : '' };
 }
 
-/** 有没有「路径与设备」可看：Covey 推了常用路径或设备（含出错的条目：错误画在段里） */
+/** 有没有路径与设备可看：Covey 推了常用路径或设备（含出错的条目：错误画在页里） */
 export const hasPaths = (data: Pick<SettingsData, 'repos' | 'nodes'> | null | undefined): boolean =>
   !!data && ((data.repos !== undefined && data.repos !== null) || (data.nodes !== undefined && data.nodes !== null));
 
-/** 链接里指到的那一条：?path=<名字> 是常用路径，?device=<别名> 是设备，?at=devices 滚到常用设备 */
+/* ---------- 两处角标（DESIGN 2.4）：待审核按去处分，常用路径建议和 AGENTS.md 建议归「工作空间」，其余（迁移项不算）归「记忆」 ---------- */
+const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : 0);
+/** 「工作空间」的角标：memory:index.counts.workspace（v53，path + env 的条数）；旧 Covey 没有就是 0 */
+export const workspacePending = (c: Pick<MemoryCounts, 'workspace'> | null | undefined): number => num(c?.workspace);
+/** 「记忆」的角标：pending 去掉迁移项和归工作空间的 */
+export const memoryPending = (c: Pick<MemoryCounts, 'pending' | 'migrate' | 'workspace'> | null | undefined): number =>
+  Math.max(0, num(c?.pending) - num(c?.migrate) - workspacePending(c));
+/** Covey 分没分（v53 起 counts 带 workspace）：分了，记忆页就不再画常用路径建议和 AGENTS.md 建议（它们在工作空间）；旧 Covey 照旧画在记忆页 */
+export const splitsWorkspace = (c: Pick<MemoryCounts, 'workspace'> | null | undefined): boolean => typeof c?.workspace === 'number';
+/** 点左下「设置」去哪：记忆有待审核先去「记忆」，再是工作空间有建议去「工作空间」，再是有新版本去「更新」（upMark 非空），都没有就是设置首页 */
+export const settingsTo = (memory: number, workspace: number, upMark: string): string =>
+  (memory ? MEMORY_TO : workspace ? WORKSPACE_TO : upMark ? '/settings/upgrade' : '/settings');
+
+/** 链接里指到的那一条：?path=<名字> 是常用路径，?device=<别名> 是设备，?at=devices 滚到本机与设备（以后 home、agents、skills、suggest 各一块） */
 export interface PathsLink { path: string; device: string; at: string }
 export function parsePathsLink(query: { get: (k: string) => string | null }): PathsLink {
   const cut = (v: string | null, n: number): string => (v ?? '').trim().slice(0, n);
   return { path: cut(query.get('path'), 64), device: cut(query.get('device'), 24), at: cut(query.get('at'), 16) };
 }
-export const pathHref = (name: string): string => `${PATHS_TO}?path=${encodeURIComponent(name)}`;
-export const deviceHref = (alias: string): string => `${PATHS_TO}?device=${encodeURIComponent(alias)}`;
+export const pathHref = (name: string): string => `${WORKSPACE_TO}?path=${encodeURIComponent(name)}`;
+export const deviceHref = (alias: string): string => `${WORKSPACE_TO}?device=${encodeURIComponent(alias)}`;
+export const atHref = (at: string): string => `${WORKSPACE_TO}?at=${encodeURIComponent(at)}`;
 
 /** …/tail；空的不写 */
 export function tailText(tail: string | undefined): string {
@@ -110,7 +138,7 @@ export function rowTags(it: SettingsRepoItem, p: Pick<SettingsReposPage, 'items'
   return out;
 }
 
-/* ---------- 搜索：记忆页的搜索框和 ⌘K 一起搜常用路径 ---------- */
+/* ---------- 搜索：⌘K（和记忆页的搜索框）搜常用路径，⌘K 另搜设备 ---------- */
 export interface PathHit {
   name: string;
   /** 灰字：在哪 · 类型 · 用途或路径尾巴 */
@@ -132,6 +160,37 @@ export function searchPaths(p: Pick<SettingsReposPage, 'items' | 'devices'> | nu
   return scored.slice(0, n).map(([, it]) => ({
     name: it.name,
     line: [showPlace(p) ? placeWord(it, p.devices) : '', KIND_WORD[kindOf(it)], it.note || tailText(it.tail)].filter(Boolean).join(' · '),
+  }));
+}
+
+/** ⌘K 搜到的一台设备（B1）：别名在 ?device= 里，点了去工作空间那台 */
+export interface DeviceHit {
+  alias: string;
+  title: string;
+  /** 灰字：本机或可写、只读 · 用途 */
+  line: string;
+}
+const ACCESS_WORD: Record<string, string> = { write: '可写', read: '只读' };
+/** 名字、别名、用途里有这个词的设备（设置条目 nodes 的 rows；旧 Covey 只有 items 时按 items）；别名或名字开头一样的在前，最多 n 条 */
+export function searchDevices(p: SettingsNodesPage | null | undefined, query: string, n = 8): DeviceHit[] {
+  const q: string = query.trim().toLowerCase();
+  if (!q || !p) return [];
+  const rows: { alias: string; title: string; note: string; local: boolean; access: string }[] = Array.isArray(p.rows)
+    ? p.rows.map((r: SettingsDeviceRow) => ({ alias: r.alias, title: r.title || r.alias, note: r.note ?? '', local: !!r.local, access: r.access ?? '' }))
+    : (p.items ?? []).map((it) => ({ alias: it.alias, title: it.title || it.alias, note: '', local: !!it.local, access: '' }));
+  const scored: [number, (typeof rows)[number]][] = [];
+  for (const r of rows) {
+    const a: string = r.alias.toLowerCase();
+    const t: string = r.title.toLowerCase();
+    const s: number = a === q || t === q ? 0 : a.startsWith(q) || t.startsWith(q) ? 1 : a.includes(q) || t.includes(q) ? 2
+      : r.note.toLowerCase().includes(q) || (r.local && '本机'.includes(q)) ? 3 : -1;
+    if (s >= 0) scored.push([s, r]);
+  }
+  scored.sort((x, y) => x[0] - y[0] || Number(y[1].local) - Number(x[1].local) || x[1].alias.localeCompare(y[1].alias));
+  return scored.slice(0, n).map(([, r]) => ({
+    alias: r.alias,
+    title: r.title,
+    line: [r.local ? '本机' : ACCESS_WORD[r.access] ?? '', r.title !== r.alias ? r.alias : '', r.note].filter(Boolean).join(' · '),
   }));
 }
 

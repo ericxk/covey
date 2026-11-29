@@ -14,7 +14,7 @@ stay as they are): 设置's 模型 with 辅助模型 and its latest outcomes (``
 failed (``tidy``), the one-page 记忆 (``memory``: 待审核 on top, 全局, three projects, a topic's rule; ``demo_memory``), 设置's
 账号与额度 (``quota``: a gateway pool with one account spent on its week, opened; a source that stopped reading; ``demo_quota``)
 and the 看板 with every part of its right rail (``rail``: the same 额度 and a Covey 定时回看; ``demo_rail``), and the 会话体检 opened on the 大厅's head (``session``) and on a project's 对话 (``leadsession``),
-and 记忆's 路径与设备 with each machine's 监控图 (``devices``: five made-up machines, one tight, one offline, one idle, one whose CPU only
+and 设置's 工作空间 with each machine's 监控图 (``devices``: five made-up machines, one tight, one offline, one idle, one whose CPU only
 began to be measured; ``demo_devices``), and 设置's 用量 on today (``usage``), on the last 30 days (``usage30``), with its calendar open (``usage_cal``) and at its table of
 days (``usage_table``): six weeks of made-up turns over the demo's topics and models, ``demo_usage``.
 ``--stability`` shoots nothing and checks instead that the page holds still (docs/testing.md 网页稳定性检查; docs/ui.md 第 8 节
@@ -60,7 +60,7 @@ UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML,
 PAGES = {"board": "/", "project": f"/projects/{PID}", "hall": "/butler", "topic": "/topics/" + "7" * 32}
 README_PAGES = ("board", "project", "hall", "topic")  # The default: the README's.
 EXTRA = {"assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
-         "devices": "/settings/memory/paths?at=devices", "usage": "/settings/usage?r=today", "usage30": "/settings/usage?r=30",
+         "devices": "/settings/workspace?at=devices", "usage": "/settings/usage?r=today", "usage30": "/settings/usage?r=30",
          "usage_cal": "/settings/usage?r=7", "usage_table": "/settings/usage?r=7",
          "schedules": "/schedules", "schedule_form": "/schedules",
          "session": "/butler", "leadsession": f"/projects/{PID}/chat"}  # Shot only when named.
@@ -288,7 +288,7 @@ def demo_assist(state, now):
 
 
 def demo_devices(state, now, scratch):
-    """路径与设备's demo (data contract v50): five made-up machines as the Bridge records them -- the node registry, each node's
+    """工作空间's demo (路径与设备, data contract v50): five made-up machines as the Bridge records them -- the node registry, each node's
     link, latest sample and a day of minute rows (core/nodes.py's writers) -- and a devices.json under ``scratch`` (COVEY_DEVICES on):
     本机; gpu-a, a training machine whose memory is tight; mini, a Mac whose CPU its node measures only from three hours ago;
     nas, watched only and offline for 40 minutes; idle, a container using 0.6 GiB of 230 GiB. Returns the 设置 parts ``nodes`` and
@@ -853,7 +853,7 @@ def main(argv=None):
                 extra = [*extra, *demo_quota(state, now)]
             if "schedules" in pages or "schedule_form" in pages:
                 extra = [*extra, *demo_schedules(state, now)]
-            if "devices" in pages:  # 路径与设备: its parts go into the 设置 item demo_assist made.
+            if "devices" in pages:  # 工作空间 (路径与设备): its parts go into the 设置 item demo_assist made.
                 from covey.core import web_sync
                 parts = demo_devices(state, now, scratch)
                 extra = [web_sync.item("settings", web_sync.SETTINGS_KEY,

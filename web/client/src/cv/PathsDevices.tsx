@@ -15,9 +15,10 @@ import './settings.css';
 import './repos.css';
 import './pathsdevices.css';
 
-/* 「记忆」的「路径与设备」一段（/settings/memory/paths，T985；记忆整体在设置左侧目录里）：设置页原来的「常用路径」「设备」两页并成一页，从上到下是主目录一行、
-   常用设备（没开多设备或没有远端机器时收成一行「＋ 添加远端设备」；装了监控节点的每台下面是 CPU、内存、磁盘三张监控图，v50，DeviceMonitor.tsx）、常用路径。数据还是设置条目里的 repos、nodes，操作还是
-   设置的 repos_*、device_*、node_* 几种，读写 repos.json、devices.json 的护栏都在 Covey 那头，这里一个没少。
+/* 「工作空间」（/settings/workspace，B1；以前是「记忆」的「路径与设备」一段 /settings/memory/paths，那些地址带着参数跳过来）里原来的路径与设备：
+   设置页原来的「常用路径」「设备」两页并成一块，从上到下是主目录一行、常用设备（没开多设备或没有远端机器时收成一行「＋ 添加远端设备」；
+   装了监控节点的每台下面是 CPU、内存、磁盘三张监控图，v50，DeviceMonitor.tsx）、常用路径。由 Workspace.tsx 嵌进来，B2 再拆成按机器分组。
+   数据还是设置条目里的 repos、nodes，操作还是设置的 repos_*、device_*、node_* 几种，读写 repos.json、devices.json 的护栏都在 Covey 那头。
    纯函数在 pathsDevices.ts、reposPage.ts、devicesPage.ts，样式 pathsdevices.css（pd-）、repos.css（rp-、dv-）。 */
 
 /* ---------- 常用路径：一条一行 ---------- */
@@ -512,7 +513,7 @@ export const PathsDevices: React.FC = () => {
   const nodesErr: string = PD.errorOf(data?.nodes);
   // 链接指到的那一条（或常用设备那一块）：数据到了滚过去一次，同一个链接只滚一次
   const scrolled = useRef<string>('');
-  const target: string = link.path ? `pd-path-${link.path}` : link.device ? `pd-device-${link.device}` : link.at === PD.DEVICES_AT ? 'pd-devices' : '';
+  const target: string = link.path ? `pd-path-${link.path}` : link.device ? `pd-device-${link.device}` : link.at === PD.DEVICES_AT ? 'pd-devices' : link.at === 'home' ? 'paths-home' : '';
   useEffect(() => {
     if (!target || scrolled.current === target) return;
     const el: HTMLElement | null = document.getElementById(target);
@@ -526,7 +527,7 @@ export const PathsDevices: React.FC = () => {
   return (
     <div className="pd" data-testid="paths-devices">
       {home ? (
-        <div className="pd-home" data-testid="paths-home" title="话题默认从主目录启动，使用到的仓库会自动记录">
+        <div className="pd-home" id="paths-home" data-testid="paths-home" title="话题默认从主目录启动，使用到的仓库会自动记录">
           <span className="pd-k">主目录</span>
           <b className="pd-hv">{home}</b>
         </div>

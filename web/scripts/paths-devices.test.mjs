@@ -1,5 +1,5 @@
-// 「记忆」页的「路径与设备」一段（T985）：两段怎么认、设置页旧地址跳到哪、常用设备收不收成一行、常用路径每行的标签、
-// 记忆页搜索和 ⌘K 里的常用路径命中；再读页面源码核对设置页摘掉了两个页签、记忆页有两段切换。
+// 设置里的「工作空间」（B1，原来「记忆」的「路径与设备」一段，T985）：设置目录怎么排、旧地址跳到哪、两处角标各算哪几条、常用设备收不收成一行、
+// 常用路径每行的标签、⌘K 里的常用路径和设备命中；再读页面源码核对设置页摘掉了两个页签、记忆页没有两段切换、工作空间嵌着路径与设备。
 // 跑：node --import ./scripts/alias.mjs --test scripts/paths-devices.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,50 +17,77 @@ const row = (extra = {}) => ({ alias: 'gpu-a', title: '训练机 A', note: '', a
 const LOCAL = row({ alias: 'local', title: '本机', listed: false, ssh: '', runs: false, local: true });
 const nodes = (rows, extra = {}) => ({ summary: '', items: [], rows, can_add: true, can_add_device: true, adding: [], joins: [], ...extra });
 
-test('两段：/settings/memory 是规矩与资料，/settings/memory/paths（和旧页签名 repos、devices、nodes）是路径与设备', () => {
+test('设置目录：模型 · 工作空间 · 记忆，其余照 Covey 的顺序；旧 Covey 推的「工作区」页不再插新的', () => {
   assert.equal(P.MEMORY_TO, '/settings/memory');
-  assert.equal(P.PATHS_TO, '/settings/memory/paths');
-  assert.deepEqual(P.SEGS.map((s) => [s.key, s.label, s.to]), [['memory', '规矩与资料', '/settings/memory'], ['paths', '路径与设备', '/settings/memory/paths']]);
-  assert.equal(P.segOf(undefined), 'memory');
-  assert.equal(P.segOf('review'), 'memory');
-  assert.equal(P.segOf('log'), 'memory');
-  for (const t of ['paths', 'repos', 'devices', 'nodes']) assert.equal(P.segOf(t), 'paths', t);
+  assert.equal(P.WORKSPACE_TO, '/settings/workspace');
+  assert.deepEqual([P.WORKSPACE_TAB.key, P.WORKSPACE_TAB.label], ['workspace', '工作空间']);
+  const cov = [{ key: 'config', label: '模型' }, { key: 'proxy', label: '代答' }];
+  assert.deepEqual(P.settingsTabs(cov, { workspace: true, memory: true }).map((t) => t.label), ['模型', '工作空间', '记忆', '代答']);
+  assert.deepEqual(P.settingsTabs(cov, { workspace: true, memory: false }).map((t) => t.key), ['config', 'workspace', 'proxy'], '记忆关着');
+  assert.deepEqual(P.settingsTabs(cov, { workspace: false, memory: true }).map((t) => t.key), ['config', 'memory', 'proxy']);
+  const old = [{ key: 'config', label: '配置' }, { key: 'workspace', label: '工作区' }, { key: 'groups', label: '群聊' }];
+  assert.deepEqual(P.settingsTabs(old, { workspace: true, memory: true }).map((t) => t.label), ['配置', '记忆', '工作区', '群聊'], '旧 Covey 的工作区页照旧');
+  assert.equal(P.workspaceOn(null), false);
+  assert.equal(P.workspaceOn({}), false);
+  assert.equal(P.workspaceOn({ repos: repos([]) }), true);
+  assert.equal(P.workspaceOn({ nodes: { error: 'x' } }), true);
+  assert.equal(P.workspaceOn({ home: { path: '/absolute/work' } }), true, '只推了主目录块');
 });
 
-test('设置页的旧地址：常用路径、工作区（仓库模式下）去路径与设备，设备页去它的常用设备，别的不跳', () => {
-  assert.equal(P.movedTo('repos', true), '/settings/memory/paths');
-  assert.equal(P.movedTo('repos', false), '/settings/memory/paths');
-  assert.equal(P.movedTo('workspace', true), '/settings/memory/paths');
-  assert.equal(P.movedTo('workspace', false), null, '旧 Covey 没推 repos：「工作区」页照旧留在设置里');
-  assert.equal(P.movedTo('nodes', true), '/settings/memory/paths?at=devices');
-  assert.equal(P.movedTo('devices', false), '/settings/memory/paths?at=devices');
-  for (const t of ['config', 'groups', 'proxy', 'quota', 'upgrade', 'memory', undefined]) assert.equal(P.movedTo(t, true), null, String(t));
+test('设置页的旧地址：常用路径去工作空间，设备页去它的本机与设备，/settings/memory/paths 这些也去工作空间；别的不跳', () => {
+  assert.equal(P.movedTo('repos'), '/settings/workspace');
+  assert.equal(P.movedTo('nodes'), '/settings/workspace?at=devices');
+  assert.equal(P.movedTo('devices'), '/settings/workspace?at=devices');
+  assert.equal(P.movedTo('workspace'), null, '现在就是工作空间');
+  assert.equal(P.movedTo('memory', 'paths'), '/settings/workspace');
+  assert.equal(P.movedTo('memory', 'repos'), '/settings/workspace');
+  assert.equal(P.movedTo('memory', 'devices'), '/settings/workspace?at=devices');
+  assert.equal(P.movedTo('memory', 'nodes'), '/settings/workspace?at=devices');
+  for (const sub of [undefined, 'review', 'log']) assert.equal(P.movedTo('memory', sub), null, String(sub));
+  for (const t of ['config', 'groups', 'proxy', 'quota', 'upgrade', 'memory', 'usage', undefined]) assert.equal(P.movedTo(t), null, String(t));
   const tabs = [{ key: 'config', label: '配置' }, { key: 'repos', label: '常用路径' }, { key: 'groups', label: '群聊' }, { key: 'nodes', label: '设备' }, { key: 'proxy', label: '代答' }];
   assert.deepEqual(P.settingsTabsLeft(tabs).map((t) => t.key), ['config', 'groups', 'proxy']);
 });
 
-test('以前的记忆页地址：/memory、/memory/<页签> 都跳进设置里的「记忆」，路径与设备的几个去那一段，设备的再滚到常用设备', () => {
+test('以前的记忆页地址一步到位：/memory、/memory/<页签> 进设置里的「记忆」，路径与设备的几个去工作空间，设备的再滚到本机与设备', () => {
   assert.equal(P.memoryMoved(undefined), '/settings/memory');
   assert.equal(P.memoryMoved(''), '/settings/memory');
-  assert.equal(P.memoryMoved('paths'), '/settings/memory/paths');
-  assert.equal(P.memoryMoved('repos'), '/settings/memory/paths');
-  assert.equal(P.memoryMoved('devices'), '/settings/memory/paths?at=devices');
-  assert.equal(P.memoryMoved('nodes'), '/settings/memory/paths?at=devices');
+  assert.equal(P.memoryMoved('paths'), '/settings/workspace');
+  assert.equal(P.memoryMoved('repos'), '/settings/workspace');
+  assert.equal(P.memoryMoved('devices'), '/settings/workspace?at=devices');
+  assert.equal(P.memoryMoved('nodes'), '/settings/workspace?at=devices');
   assert.equal(P.memoryMoved('review'), '/settings/memory/review');
   assert.equal(P.memoryMoved('log'), '/settings/memory/log');
+});
+
+test('两处角标：常用路径建议和 AGENTS.md 建议归工作空间（counts.workspace），记忆是其余的（迁移项都不算），「设置」上是两者之和；点「设置」先记忆、再工作空间、再更新', () => {
+  const c = { rule: 1, decision: 0, note: 0, pending: 7, migrate: 2, workspace: 3 };
+  assert.equal(P.workspacePending(c), 3);
+  assert.equal(P.memoryPending(c), 2);
+  assert.equal(P.memoryPending({ pending: 4, migrate: 1 }), 3, '旧 Covey 没有 workspace：全算记忆');
+  assert.equal(P.workspacePending({ pending: 4 }), 0);
+  assert.equal(P.memoryPending({ pending: 2, migrate: 0, workspace: 5 }), 0, '不出负数');
+  assert.equal(P.memoryPending(null) + P.workspacePending(undefined), 0);
+  assert.equal(P.splitsWorkspace(c), true);
+  assert.equal(P.splitsWorkspace({ pending: 1 }), false);
+  assert.equal(P.settingsTo(1, 3, '有新版本'), '/settings/memory');
+  assert.equal(P.settingsTo(0, 3, '有新版本'), '/settings/workspace');
+  assert.equal(P.settingsTo(0, 0, '有新版本'), '/settings/upgrade');
+  assert.equal(P.settingsTo(0, 0, ''), '/settings');
 });
 
 test('跳转不丢参数：原地址的参数全带上，目标自带的（at=devices）留着，同名的以原地址为准', () => {
   assert.deepEqual(P.withSearch('/settings/memory', '?code=RK7M2Q'), { pathname: '/settings/memory', search: '?code=RK7M2Q' });
   assert.deepEqual(P.withSearch('/settings/memory', ''), { pathname: '/settings/memory', search: '' });
-  assert.deepEqual(P.withSearch('/settings/memory/paths', '?path=covey'), { pathname: '/settings/memory/paths', search: '?path=covey' });
-  assert.deepEqual(P.withSearch('/settings/memory/paths?at=devices', '?device=gpu-a'), { pathname: '/settings/memory/paths', search: '?at=devices&device=gpu-a' });
-  assert.deepEqual(P.withSearch('/settings/memory/paths?at=devices', '?at=x'), { pathname: '/settings/memory/paths', search: '?at=x' });
+  assert.deepEqual(P.withSearch('/settings/workspace', '?path=covey'), { pathname: '/settings/workspace', search: '?path=covey' });
+  assert.deepEqual(P.withSearch('/settings/workspace?at=devices', '?device=gpu-a'), { pathname: '/settings/workspace', search: '?at=devices&device=gpu-a' });
+  assert.deepEqual(P.withSearch('/settings/workspace?at=devices', '?at=devices'), { pathname: '/settings/workspace', search: '?at=devices' }, '/settings/memory/paths?at=devices');
+  assert.deepEqual(P.withSearch('/settings/workspace?at=devices', '?at=x'), { pathname: '/settings/workspace', search: '?at=x' });
   const many = P.withSearch('/settings/memory', '?scope=p%3Aabc&view=log&code=R1');
   assert.equal(many.pathname, '/settings/memory');
   assert.deepEqual(Object.fromEntries(new URLSearchParams(many.search)), { scope: 'p:abc', view: 'log', code: 'R1' });
   // 中文名字也原样
-  assert.equal(new URLSearchParams(P.withSearch(P.PATHS_TO, `?path=${encodeURIComponent('推荐服务')}`).search).get('path'), '推荐服务');
+  assert.equal(new URLSearchParams(P.withSearch(P.WORKSPACE_TO, `?path=${encodeURIComponent('推荐服务')}`).search).get('path'), '推荐服务');
 });
 
 test('有没有路径与设备：推了 repos 或 nodes（错误条目也算），都没推就没有', () => {
@@ -78,8 +105,9 @@ test('链接：?path= 指常用路径，?device= 指设备，?at=devices 滚到�
   const q = (o) => ({ get: (k) => o[k] ?? null });
   assert.deepEqual(P.parsePathsLink(q({ path: ' covey ' })), { path: 'covey', device: '', at: '' });
   assert.equal(P.parsePathsLink(q({ path: 'x'.repeat(200) })).path.length, 64);
-  assert.equal(P.pathHref('a b/c'), '/settings/memory/paths?path=a%20b%2Fc');
-  assert.equal(P.deviceHref('gpu-a'), '/settings/memory/paths?device=gpu-a');
+  assert.equal(P.pathHref('a b/c'), '/settings/workspace?path=a%20b%2Fc');
+  assert.equal(P.deviceHref('gpu-a'), '/settings/workspace?device=gpu-a');
+  assert.equal(P.atHref('suggest'), '/settings/workspace?at=suggest');
   assert.equal(P.homeLine(repos([])), '…/absolute/work');
   assert.equal(P.homeLine(null), '');
 });
@@ -133,43 +161,65 @@ test('搜索：名字、用途、路径尾巴、所在设备都能搜到，名�
   assert.equal(P.searchPaths(p, 'o', 2).length, 2);
 });
 
-test('页面：「记忆」收进设置左侧目录（配置下面）、右边嵌记忆，侧栏没有记忆、待审核挂在「设置」上；设置页摘掉了常用路径、设备两页签，旧地址带参数跳走', () => {
+test('⌘K 搜设备：别名、名字、用途都能搜到，本机写“本机”，别名或名字开头一样的在前；旧 Covey 只有 items 也认', () => {
+  const p = nodes([LOCAL, row(), row({ alias: 'mac', title: 'Mac mini', note: '个人 Mac mini', access: 'write' })]);
+  assert.deepEqual(P.searchDevices(p, 'gpu').map((h) => h.alias), ['gpu-a']);
+  assert.deepEqual(P.searchDevices(p, '训练').map((h) => h.alias), ['gpu-a'], '名字');
+  assert.equal(P.searchDevices(p, 'gpu')[0].line, '只读 · gpu-a');
+  assert.equal(P.searchDevices(p, '个人')[0].line, '可写 · mac · 个人 Mac mini', '用途');
+  assert.deepEqual(P.searchDevices(p, '本机').map((h) => h.alias), ['local']);
+  assert.equal(P.searchDevices(p, '本机')[0].line, '本机 · local');
+  assert.deepEqual(P.searchDevices(p, ''), []);
+  assert.deepEqual(P.searchDevices(null, 'gpu'), []);
+  const old = { summary: '', items: [{ alias: 'gpu-b', title: '训练机 B', line: '', grey: false, local: false }] };
+  assert.deepEqual(P.searchDevices(old, 'gpu').map((h) => h.alias), ['gpu-b']);
+});
+
+test('页面：设置左侧目录模型下面是工作空间、记忆，各挂自己的角标；工作空间嵌路径与设备和归它的待审核，记忆页没有两段切换；旧地址带参数跳走', () => {
   const st = src('Settings.tsx');
-  for (const gone of ['ReposTab', 'DevicesTab', 'NodesTab', 'RepoRow', 'DeviceAdd', "case 'repos'", "case 'nodes'", 'repoRedirect', 'to="/memory"']) assert.ok(!st.includes(gone), gone);
+  for (const gone of ['ReposTab', 'DevicesTab', 'NodesTab', 'RepoRow', 'DeviceAdd', "case 'repos'", "case 'nodes'", 'repoRedirect', 'to="/memory"', 'hasPaths(snap']) assert.ok(!st.includes(gone), gone);
   assert.match(st, /settingsTabsLeft\(RP\.tabsWithRepos\(/u);
-  assert.match(st, /const moved: string \| null = movedTo\(tab,/u);
+  assert.match(st, /const moved: string \| null = movedTo\(tab, sub\);/u);
   assert.match(st, /if \(moved\) return <Navigate to=\{withSearch\(moved, loc\.search\)\} replace \/>;/u);
-  assert.match(st, /\[\.\.\.covTabs\.slice\(0, 1\), MEMORY_TAB, \.\.\.covTabs\.slice\(1\)\]/u);
+  assert.match(st, /settingsTabs\(covTabs, \{ workspace: workspaceOn\(snap\.data\), memory: memoryOn \}\)/u);
   assert.match(st, /<MemoryPane sub=\{sub\} \/>/u);
+  assert.match(st, /<WorkspacePane \/>/u);
   assert.match(st, /mem\.mode === 'v37' \? <MainMemory \/>/u);
-  assert.ok(st.includes('data-testid="settings-memory-pending"'));
+  assert.ok(st.includes('data-testid="settings-memory-pending"') && st.includes('data-testid="settings-workspace-pending"'));
   assert.ok(!st.includes("from './Settings'") && !src('PathsDevices.tsx').includes("from './Settings'"), '设置页和记忆不互相引用，共用的在 settingsOps.tsx');
   const mc = src('MemoryCenter.tsx');
-  assert.match(mc, /<SegBar seg="paths"/u);
-  assert.match(mc, /<PathsDevices \/>/u);
+  for (const gone of ['SegBar', '<PathsDevices', '去路径与设备', 'segs']) assert.ok(!mc.includes(gone), gone);
   assert.match(mc, /PD\.searchPaths\(repos, q\)/u);
+  assert.match(mc, /<ReviewBlock rows=\{reviewRows\} ctx=\{ctx\} elsewhere=\{elsewhere\} \/>/u);
+  assert.ok(mc.includes('data-testid="memory-review-elsewhere"'));
   assert.ok(!mc.includes('<Head'), '嵌在设置页里，不另画页头');
   assert.ok(mc.includes('mc mc-embed'));
   assert.ok(mc.includes('data-testid="memory-path-hit"'));
-  assert.ok(src('Search.tsx').includes('data-testid="search-path-hit"'));
+  const ws = src('Workspace.tsx');
+  assert.match(ws, /<PathsDevices \/>/u);
+  assert.match(ws, /pool\.review\.filter\(isWorkspaceReview\)/u);
+  assert.ok(ws.includes('id="ws-suggest"') && ws.includes('data-testid="workspace-review-env"'));
+  const search = src('Search.tsx');
+  for (const have of ['data-testid="search-path-hit"', 'data-testid="search-device-hit"', 'hrefIn(m.scope, m.code)']) assert.ok(search.includes(have), have);
   const pd = src('PathsDevices.tsx');
   for (const have of ['data-testid="paths-home"', '添加远端设备', '添加常用路径', 'id="pd-devices"', 'pd-path-', "what: 'device_check'", 'DV.accessPayload', 'RP.repoSetPayload', 'RP.prunePayload']) assert.ok(pd.includes(have), have);
   const shell = src('Shell.tsx');
   assert.ok(!shell.includes('nav-memory') && !shell.includes('<span className="t">记忆</span>'), '侧栏主导航没有记忆');
   assert.ok(shell.includes('data-testid="settings-pending"') && shell.includes('data-testid="tab-settings-pending"'), '左下角和手机底栏的「设置」透出待审核');
-  assert.match(shell, /pending \? MEMORY_TO : upMark \? '\/settings\/upgrade' : '\/settings'/u);
+  assert.equal((shell.match(/settingsTo\(pend\.memory, pend\.workspace, /gu) ?? []).length, 2, '左下和手机底栏同一个去处');
+  assert.match(shell, /return \{ memory, workspace, total: memory \+ workspace \};/u);
   const app = readFileSync(join(CV, '..', 'app.tsx'), 'utf8');
   assert.match(app, /<Route path="settings\/:tab\/:sub" element=\{<SettingsPage \/>\} \/>/u);
   assert.match(app, /<Route path="memory" element=\{<MemoryMoved \/>\} \/>/u);
   assert.match(app, /<Route path="memory\/:tab" element=\{<MemoryMoved \/>\} \/>/u);
 });
 
-test('样式：路径与设备不写死颜色，不横向滚动；两段切换的字不折行，手机上点按区够高', () => {
+test('样式：路径与设备不写死颜色，不横向滚动；记忆页没有两段切换的样式了，手机专项索引名字长时时间不换行', () => {
   const css = src('pathsdevices.css');
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b/iu);
   assert.doesNotMatch(css, /overflow-x:\s*(auto|scroll)/u);
   assert.match(css, /prefers-reduced-motion/u);
   const mc = src('memorycenter.css');
-  assert.match(mc, /\.cv \.mc-seg a\{[^}]*white-space:nowrap/u);
-  assert.match(mc.slice(mc.indexOf('@media (max-width:640px)')), /\.cv \.mc-seg a\{[^}]*height:38px/u);
+  assert.ok(!mc.includes('.mc-seg'));
+  assert.match(mc.slice(mc.indexOf('@media (max-width:640px)')), /\.cv \.mc-pidx-name\{flex:1 1 0\}/u);
 });

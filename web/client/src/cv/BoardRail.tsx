@@ -9,7 +9,7 @@ import { TopicBadge } from './RoleAvatar';
 import { useTick } from './ui';
 import { canDo } from './v34';
 import { RevisitPanel } from './V34Bits';
-import { DEVICES_AT, PATHS_TO } from './pathsDevices';
+import { DEVICES_AT, WORKSPACE_TO } from './pathsDevices';
 import { pctText } from './deviceMonitor';
 import './boardrail.css';
 
@@ -61,7 +61,7 @@ const Machines: React.FC = () => {
   const up: number = rows.filter((r: MachineRow) => r.dot === 'ok' || r.dot === 'tight').length;
   return (
     <section className="br-card">
-      <Head title="机器" sub={`${up}/${rows.length} 在线`} to={`${PATHS_TO}?at=${DEVICES_AT}`} more="设备" />
+      <Head title="机器" sub={`${up}/${rows.length} 在线`} to={`${WORKSPACE_TO}?at=${DEVICES_AT}`} more="设备" />
       {rows.map((r: MachineRow) => (
         <div key={r.key} className="br-mrow">
           <span className={`br-dot ${r.dot}`} />

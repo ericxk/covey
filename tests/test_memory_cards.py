@@ -248,12 +248,12 @@ class ProjectMemoryTests(unittest.TestCase):
         memstore.add(self.state, kind="rule", scope="project", owner_key=self.pid, title="发布前跑冒烟", text="发布前跑一遍冒烟")
         with mock.patch("covey.core.web_sync.page_url", return_value=URL):
             shown = project_facts.facts(self.state, projects.read_record(self.state, self.pid), 1100.0, {})
-        self.assertEqual((shown.memory_counts, shown.memory_url), ((1, 0), f"{URL}/settings/memory?scope=p%3A{self.pid}"))
+        self.assertEqual((shown.memory_counts, shown.memory_url), ((1, 0), f"{URL}/projects/{self.pid}/memory"))
         line = memory_line(shown)["content"]
         self.assertIn("记忆 · 规矩 1", line)
         self.assertNotIn("决定", line)
         self.assertNotIn("资料", line)  # Not to be read as the 资料库 under it.
-        self.assertIn(f"{URL}/settings/memory?scope=p%3A{self.pid}", line)  # This project's group on the page.
+        self.assertIn(f"{URL}/projects/{self.pid}/memory", line)  # This project page's 记忆 tab (B1; the old ?scope=p: still gets there).
 
     def test_a_memory_that_cannot_be_read_is_no_counts_not_a_failure(self):
         with mock.patch.object(project_facts.memstore, "entries", side_effect=OSError("nfs")):
