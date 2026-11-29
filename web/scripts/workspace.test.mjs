@@ -223,6 +223,9 @@ test('历史：一行一份快照（新的在前、最多 30 份），配上存�
   assert.deepEqual([rows[0].added, rows[0].removed, rows[1].added], [3, 1, 0], '.ignore 的那行不算到 AGENTS.md 上');
   assert.match(W.historyLine(rows[0]), /改之前的样子 · 6\.2 KB · 那次 \+3 −1$/u);
   assert.deepEqual(W.ignoreLines('# 注释\n*-data/\n').map((l) => l.comment), [true, false]);
+  assert.deepEqual(W.pruneShown([1, 2, 3, 4, 5], false), { shown: [1, 2, 3], more: 2 }, '可清理的 worktree 多于 3 个只露 3 个');
+  assert.deepEqual(W.pruneShown([1, 2, 3, 4, 5], true), { shown: [1, 2, 3, 4, 5], more: 0 });
+  assert.deepEqual(W.pruneShown([1, 2], false), { shown: [1, 2], more: 0 });
   assert.deepEqual(W.peekLines({ head: Array.from({ length: 20 }, (_, i) => `l${i}`).join('\n'), lines: 46 }, 12).lines.length, 12);
 });
 

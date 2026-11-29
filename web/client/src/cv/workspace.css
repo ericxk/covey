@@ -207,6 +207,8 @@
 .cv .ws-wt-h{display:flex;align-items:center;gap:6px}
 .cv .ws-wt-h svg{width:13px;height:13px;stroke:var(--t3)}
 .cv .ws-wt-h b{font-weight:600}
+.cv .ws-wt-h .st-link{font-weight:400}
+.cv .ws-wt .ws-fold.ws-wt-more{border-top:0;padding:4px 0;background:none}
 .cv .ws-wt-r{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
 .cv .ws-wt-r .st-path{flex:1 1 220px;min-width:0;font:12px var(--mono);color:var(--t2);overflow-wrap:anywhere}
 .cv .ws-wt-r .st-ask,.cv .ws-wt-r .st-rc{flex-basis:100%}

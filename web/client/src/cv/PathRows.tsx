@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FileText, GitBranch } from 'lucide-react';
+import { ChevronRight, FileText, GitBranch } from 'lucide-react';
 import type { SettingsRepoItem, SettingsReposPage } from '@shared/api.interface';
 import { Confirm, Receipt, type Ops, type Phase } from './settingsOps';
 import { ago } from './topicText';
@@ -143,16 +143,29 @@ export const PathAdd: React.FC<{ ops: Ops; device: string; devices: SettingsRepo
   );
 };
 
-/** 本机卡底部：worktree 几个、几个可清理；每个可清理的写哪个仓库、分支、哪个话题、结束于哪天，旁边一个「清理」（先确认） */
+/** 本机卡底部：worktree 几个、几个可清理；每个可清理的写哪个仓库、分支、哪个话题、结束于哪天，旁边一个「清理」（先确认）；
+ *  多于 3 个时只露前 3 个、「再看 N 个」，右上「全部清理」（一次最多 50 个，先确认） */
 export const Prunable: React.FC<{ p: SettingsReposPage; ops: Ops }> = ({ p, ops }) => {
   const list = p.worktrees?.prunable ?? [];
   const total: number = p.worktrees?.total ?? 0;
   const [ask, setAsk] = useState<string>('');
+  const [open, setOpen] = useState<boolean>(false);
   if (!total && !list.length) return null;
+  const { shown, more } = W.pruneShown(list, open);
+  const all = RP.pruneBatch(list.map(RP.pruneKey), list);
+  const aid = 'wt:prune:all';
   return (
     <div className="ws-wt" data-testid="worktree-prune">
-      <div className="ws-wt-h"><GitBranch aria-hidden="true" /><b>worktree {total} 个{list.length ? `，${list.length} 个可清理` : '，都在用'}</b></div>
-      {list.map((w) => {
+      <div className="ws-wt-h">
+        <GitBranch aria-hidden="true" /><b>worktree {total} 个{list.length ? `，${list.length} 个可清理` : '，都在用'}</b>
+        {list.length > 1 && ask !== '*' ? <button type="button" className="st-link ws-end" disabled={ops.st[aid]?.phase === 'saving'} onClick={() => setAsk('*')}>全部清理</button> : null}
+      </div>
+      {ask === '*' ? (
+        <Confirm text={RP.pruneAskText(all.paths.length, all.rest).replace('选中的', '这')} ok="确认清理" busy={ops.st[aid]?.phase === 'saving'}
+          onOk={() => { setAsk(''); void ops.run(aid, RP.prunePayload(all.paths)); }} onNo={() => setAsk('')} />
+      ) : null}
+      <Receipt s={ops.st[aid]} />
+      {shown.map((w) => {
         const k: string = RP.pruneKey(w);
         const id = `wt:prune:${k}`;
         return (
@@ -166,6 +179,8 @@ export const Prunable: React.FC<{ p: SettingsReposPage; ops: Ops }> = ({ p, ops 
           </div>
         );
       })}
+      {more ? <button type="button" className="ws-fold ws-wt-more" onClick={() => setOpen(true)} data-testid="worktree-more"><ChevronRight aria-hidden="true" />再看 {more} 个</button> : null}
+      {open && list.length > W.PRUNE_SHOWN ? <button type="button" className="ws-fold ws-wt-more" onClick={() => setOpen(false)}>收起</button> : null}
     </div>
   );
 };

@@ -298,6 +298,12 @@ export function peekLines(p: { head: string; lines: number } | null | undefined,
   if (!p) return { lines: [], total: 0 };
   return { lines: p.head.replace(/\n$/u, '').split('\n').slice(0, n), total: p.lines };
 }
+/** 本机卡底部可清理的 worktree：多于 PRUNE_SHOWN 个时只露前几个，其余「再看 N 个」（现网常有几十个结束了的话题留下的） */
+export const PRUNE_SHOWN = 3;
+export function pruneShown<T>(list: readonly T[], open: boolean): { shown: T[]; more: number } {
+  const shown: T[] = open || list.length <= PRUNE_SHOWN ? [...list] : list.slice(0, PRUNE_SHOWN);
+  return { shown, more: list.length - shown.length };
+}
 export const EMPTY_PATHS = '这台上还没有常用路径。话题里用到这台的目录时，会在这里提示你记下。';
 export const NO_MONITOR = '没装监控，这里画不出 CPU、内存、磁盘';
 export const NO_SECRETS = '网页不收密码和私钥：ssh 要能免密登录，钥匙留在 ~/.ssh。';
