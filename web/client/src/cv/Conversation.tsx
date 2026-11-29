@@ -866,7 +866,7 @@ export const Conversation: React.FC<{
         sendLabel={answering ? '提交回答' : '发送'}
         onStop={running && !butler ? stop : undefined}
         stopping={stopping}
-        extra={extra !== undefined ? extra : topic?.context ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
+        extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
       />
     </div>
   );

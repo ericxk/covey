@@ -573,11 +573,42 @@ class LaunchNoReposTest(unittest.TestCase):
         self.assertNotIn("withTopicRepos", bar)
 
 
+
+class SessionChipTest(unittest.TestCase):
+    """U21: the 会话体检 of the butler and a lead is a chip on the web page's head (the 大厅's, a project's 对话), its ring and how much
+    is used; open, a line each for 上下文, 压缩, 会话 and 下一轮. Its colours say states only (grey, the brand's indigo with a dot when the
+    next turn compacts or starts anew, the running blue): never the waiting orange. The composer's 上下文 line gives way to it."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def test_where_it_is(self):
+        self.assertIn("right={key ? <><SessionChip topic={t} /><MemberMenu /></> : undefined}", (self.WEB_CV / "ButlerPage.tsx").read_text(encoding="utf-8"))
+        project = (self.WEB_CV / "ProjectPage.tsx").read_text(encoding="utf-8")
+        self.assertRegex(project, r'<div className="rm-lead-head">[\s\S]*?<SessionChip topic=\{lead\} />\s*</div>')
+        self.assertIn("topic?.context && !topic.session ? <ContextMeter", (self.WEB_CV / "Conversation.tsx").read_text(encoding="utf-8"))
+
+    def test_a_chip_and_a_line_each(self):
+        chip = (self.WEB_CV / "SessionChip.tsx").read_text(encoding="utf-8")
+        self.assertIn('className={`sx-btn${open ? \' on\' : \'\'}`}', chip)
+        self.assertIn('<span className="sx-n">{v.short}</span>', chip)
+        words = (self.WEB_CV / "sessionHealth.ts").read_text(encoding="utf-8")
+        self.assertIn("const rows: HealthRow[] = [ctx, compactWords(s, now), start, { label: '下一轮'", words)
+        for label in ("上下文", "压缩", "会话"):
+            self.assertIn(f"label: '{label}'", words)
+
+    def test_colours_say_states_only(self):
+        css = (self.WEB_CV / "session.css").read_text(encoding="utf-8")
+        self.assertNotIn("--wait", css)
+        self.assertNotIn("--fail", css)
+        self.assertIn(".sx-ring.near .sx-arc,.sx-ring.due .sx-arc{stroke:var(--a1)}", css)
+        self.assertIn(".sx-ring.now .sx-arc{stroke:var(--run)}", css)
+
+
 # The rules of this module, by their number in docs/ui.md 13.
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
-         "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest"}
+         "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest"}
 
 
 def decisions() -> list:

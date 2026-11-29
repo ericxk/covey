@@ -9,11 +9,11 @@ the page logs in (a login request, the owner's approval pushed as Covey pushes i
     <python with Pillow> -B scripts/web_shots.py --out /absolute/shots --install   # the four README ones into docs/media/screenshots
 
 Every page (看板, 专项, 大厅, a topic) at a desktop and a phone size, dark and light: web-<page>-<size>-<theme>.png.
-Five more, asked by name (``--pages assist,tidy,memory,quota,rail``; their demo data is pushed only then, so the README's four
+More, asked by name (``--pages assist,tidy,memory,quota,rail,schedules,schedule_form,session,leadsession``; their demo data is pushed only then, so the README's four
 stay as they are): 设置's 辅助模型 with its 后台活最近一次 (``assist``, the section alone), the 看板's 整理专项 after a 整理 that
 failed (``tidy``), the one-page 记忆 (``memory``: 待审核 on top, 全局, three projects, a topic's rule; ``demo_memory``), 设置's
 账号与额度 (``quota``: a gateway pool with one account spent on its week, opened; a source that stopped reading; ``demo_quota``)
-and the 看板 with every part of its right rail (``rail``: the same 额度 and a Covey 定时回看; ``demo_rail``).
+and the 看板 with every part of its right rail (``rail``: the same 额度 and a Covey 定时回看; ``demo_rail``), and the 会话体检 opened on the 大厅's head (``session``) and on a project's 对话 (``leadsession``).
 ``--variants`` shoots the samples of docs/ui.md 第 12 节 too (VARIANTS: A is the page as built, B and C are drawn
 over it in the browser only, never in the page's code): web-<page>-<variant>-<size>-<theme>.png.
 Only demo data: a demo-app story (a topic waiting on a question, one running, one stopped, one with an unseen result, a
@@ -39,21 +39,26 @@ REPO = Path(__file__).resolve().parents[1]
 SHOTS_DIR = REPO / "docs" / "media" / "screenshots"
 CHAT = "oc_demo_owner"
 PID = "d3m0a1b2c3d4"
+# The butler on, as in a deployment that never set COVEY_BUTLER=0 (the tests' support package turns it off): its 会话体检 shows.
 SWITCHES = {"COVEY_PROJECTS": "1", "COVEY_REVISIT": "1", "COVEY_SCHEDULES": "1", "COVEY_MEMORY": "1",
-            "COVEY_KNOWLEDGE": "1", "COVEY_PROJECT_MEMORY": "1"}
+            "COVEY_KNOWLEDGE": "1", "COVEY_PROJECT_MEMORY": "1", "COVEY_BUTLER": "1"}
 TITLES = {"claude": "Claude Code", "codex": "Codex"}  # The Harnesses the demo routes, as the Bridge's apps name them.
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 PAGES = {"board": "/", "project": f"/projects/{PID}", "hall": "/butler", "topic": "/topics/" + "7" * 32}
 README_PAGES = ("board", "project", "hall", "topic")  # The default: the README's.
 EXTRA = {"assist": "/settings/config", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
-         "schedules": "/schedules", "schedule_form": "/schedules"}  # Shot only when named.
+         "schedules": "/schedules", "schedule_form": "/schedules",
+         "session": "/butler", "leadsession": f"/projects/{PID}/chat"}  # Shot only when named.
 FOCUS = {"assist": ".st-assist", "tidy": ".td-panel", "rail": ".br-del"}  # What of the page is shot (assist: that element alone; tidy, rail: scrolled to).
 # Done on the page before it is shot: 账号与额度 opens the gateway's pool (folded by default) to show its rows under the averages.
 PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }",
            # 周期任务's form: 新建 opened, a rule picked, so its preview and the hint under 要做的事 show.
            "schedule_form": "() => { document.querySelector('[data-testid=schedule-new]')?.click(); }",
            # The list with a schedule's 最近 N 次 opened: a time skipped and why, a catch-up that failed.
-           "schedules": "() => { for (const b of document.querySelectorAll('button')) { if (b.textContent.includes('最近')) b.click(); } }"}
+           "schedules": "() => { for (const b of document.querySelectorAll('button')) { if (b.textContent.includes('最近')) b.click(); } }",
+           # 会话体检 (docs/ui.md U21): the chip on the 大厅's head and on a project's 对话, opened.
+           "session": "() => document.querySelector('[data-testid=session-chip]')?.click()",
+           "leadsession": "() => document.querySelector('[data-testid=session-chip]')?.click()"}
 # The samples (docs/ui.md 第 12 节) drawn over the built page in the browser: (sizes, CSS, script). A is the page itself.
 SAMPLE_CSS = {
     "assist-B": ".cv .st-sample-b summary{display:flex;align-items:center;gap:6px;margin:14px 2px 6px;font-size:13px;font-weight:600;"
@@ -115,7 +120,10 @@ def demo_state(state, now):
                 workdir="/absolute/demo-app")
     write_job(state, "k-butler", topic_id=owner, chat_id=CHAT, job_id=31, status="done", model="claude-opus-5-5",
               harness_id="claude", message_id="om_butler_1", started_at=now - 1500, finished_at=now - 1480,
-              input_tokens=42_000, output_tokens=1_200, cache_read_tokens=38_000)
+              input_tokens=42_000, output_tokens=1_200, cache_read_tokens=38_000,
+              # 会话体检 (app/web_session.py): its session and where its next turn starts from.
+              session_id="demo-butler-session", context_tokens=67_000,
+              timings={"backend_started": now - 1500, "execution_finished": now - 1480})
     history(owner, [("user", "今天把 demo-app 的登录页做掉，顺便给订单接口补集成测试"),
                     ("assistant", "开了两件：T7 做登录页，T8 补订单接口的集成测试。T5 停在模型额度上，等你决定换不换模型。")])
 
@@ -125,7 +133,9 @@ def demo_state(state, now):
     write_topic(state, topic_id=lead, chat_id=CHAT, harness_id="claude", project=projects.project_field(PID, projects.LEAD))
     write_job(state, "k-lead", topic_id=lead, chat_id=CHAT, job_id=41, status="done", model="claude-opus-5-5",
               harness_id="claude", message_id="om_lead_1", started_at=now - 900, finished_at=now - 870,
-              input_tokens=64_000, output_tokens=2_100, cache_read_tokens=55_000)
+              input_tokens=64_000, output_tokens=2_100, cache_read_tokens=55_000,
+              session_id="demo-lead-session", context_tokens=228_000, session_rebuild_reason="tokens",
+              timings={"backend_started": now - 900, "execution_finished": now - 870})
     history(lead, [("user", "这个专项先把登录页做出来"),
                    ("assistant", "目标检查表 4 条：注册、登录、找回密码、测试覆盖。登录页交给 T7；找回密码的邮件模板 T9 已做完，"
                                  "等登录页合进去再一起验。")])
