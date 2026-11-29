@@ -52,6 +52,7 @@ import time
 
 from covey.backends.agy import accounts
 from covey.backends.agy import compaction as agy_compaction
+from covey.backends.agy.custom_agents import BUILTIN_SUBAGENTS, custom_subagent
 from covey.backends.agy.home import EAGER_ENV, PrivateHome
 from covey.core.harness import (BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec,
                                 CONSULT, EXTERNAL, JobCancelled, LEAD, READ, TOOL_LIMIT, UUID_RE,
@@ -146,7 +147,10 @@ TOOL_NAMES = {"run_command": "bash", "view_file": "read", "read_file": "read", "
               "write_to_file": "write", "write_file": "write", "replace_file_content": "edit", "multi_replace_file_content": "edit",
               "edit_file": "edit", "grep_search": "grep", "find_by_name": "glob", "list_dir": "glob", "read_url_content": "webfetch",
               "search_web": "websearch", "invoke_subagent": "agent", "schedule": "定时等待", "update_steps": "更新计划",
-              "manage_task": "后台任务"}
+              "manage_task": "后台任务", "define_subagent": "定义子 agent"}
+# A define_subagent or invoke_subagent step about a custom agent (backends/agy/custom_agents.py): what its line in 执行过程
+# leads with, since agy bills that agent's requests at four times the quota (antigravity-cli#1890).
+CUSTOM_AGENT_WORDS = "自定义 agent「{name}」，按 4 倍扣额度"
 # Where agy keeps a conversation under a HOME: one SQLite database each, ``<id>.db`` (``tool_summary``).
 CONVERSATIONS = Path(".gemini") / "antigravity-cli" / "conversations"
 SUMMARY_ROWS = 8  # Rows before a tool step's own looked at for its call: one model response may call several tools.
@@ -302,6 +306,7 @@ class AntigravityEventAdapter:
         # conversation its init row named: a tool step's detail leads with its call's toolSummary when they find it.
         self.home, self.conversation = None, None
         self.summarized = set()  # The step keys whose detail has the call's toolSummary.
+        self.custom = set()  # The custom agents (custom_subagent) the turn's steps named, each written to the log once.
         self.texts = {}  # step key -> the text streamed so far
         self.segment = 0  # Which agy process of the turn (a supplement starts the next one).
         self.tokens = TurnTokens()
@@ -351,27 +356,40 @@ class AntigravityEventAdapter:
             parameters = info.get("parameters") if isinstance(info.get("parameters"), dict) else {}
             if key not in self.steps:
                 self.notes.to_notes(now)
-                self.steps.start(key, TOOL_NAMES.get(native, native), self.detail(key, native, parameters, index), now)
+                self.steps.start(key, TOOL_NAMES.get(native, native),
+                                 self.detail(key, native, parameters, index, step.get("subagent_info")), now)
                 if self.control is not None:
                     # The command a shell tool runs (``keeps_running`` looks at it); "" for any other step.
                     command = tool_inputs(parameters).get("command", "") if TOOL_NAMES.get(native) == "bash" else ""
                     self.control.step_started(key, command)
             if step.get("state") == "DONE":
                 # A call agy had not written down when it started: its summary is looked for once more.
-                again = {} if key in self.summarized else {"detail": self.detail(key, native, parameters, index)}
+                again = ({} if key in self.summarized
+                         else {"detail": self.detail(key, native, parameters, index, step.get("subagent_info"))})
                 self.steps.finish(key, not info.get("error"), now, **again)
                 if self.control is not None:
                     self.control.step_done(key)
 
-    def detail(self, key, native, parameters, index):
+    def detail(self, key, native, parameters, index, subagents=None):
         """A tool step's detail: a schedule's words (``schedule_words``), else its parameter (core/text.py tool_detail),
-        led by what the model said the call is for (``tool_summary``, when it is found)."""
+        led by what the model said the call is for (``tool_summary``, when it is found); a step about a custom agent
+        (``custom_subagent``, ``subagents`` a subagent step's ``subagent_info``) leads with CUSTOM_AGENT_WORDS, and the log
+        says it once a turn."""
         if native == "schedule":
             return schedule_words(parameters)[:DETAIL_CHARS]
         said = tool_summary(self.home, self.conversation, index, parameters) if self.home else None
         if said:
             self.summarized.add(key)
-        return tool_detail(tool_inputs(parameters), DETAIL_KEYS, said or "", said=said or "")[:DETAIL_CHARS]
+        text = tool_detail(tool_inputs(parameters), DETAIL_KEYS, said or "", said=said or "")
+        custom = custom_subagent(native, parameters, subagents)
+        if custom:
+            if custom not in self.custom:
+                self.custom.add(custom)
+                logging.getLogger(__name__).warning(
+                    "agy %s custom agent %r: its requests take four times the quota of the default agent's "
+                    "(antigravity-cli#1890); agy's own subagents are %s", native, custom, ", ".join(sorted(BUILTIN_SUBAGENTS)))
+            text = CUSTOM_AGENT_WORDS.format(name=custom) + (f"：{text}" if text else "")
+        return text[:DETAIL_CHARS]
 
     def stopped(self, now):
         """The process was stopped for a supplement, or failed and the turn goes on in another environment: its steps

@@ -84,6 +84,15 @@ def cleanup_row(found) -> tuple:
     return INFO, "没读出 Claude Code 保留会话几天", f"{found.get('path') or 'settings.json'} 读不了或不是 JSON；Claude Code 默认只留 30 天"
 
 
+def agy_custom_row(found) -> tuple:
+    """Antigravity's custom agents (``agy_custom_agents`` of the summary, service/doctor.py agy_custom_row): to know (orange),
+    where they are and what to do instead."""
+    places = [str(line) for line in found.get("found") or ()]
+    count = int(found.get("count") or len(places))
+    where = "；".join(places) + (f" 等 {count} 处" if count > len(places) else "")
+    return None, "Antigravity 有自定义 agent，用到它的对话按 4 倍扣额度", "｜".join(filter(None, [where, found.get("advice") or ""]))
+
+
 LEDGER_WORDS = (("waiting", "等你"), ("stopped", "停住了"), ("stuck", "可能卡住"), ("result", "有结果"))
 
 
@@ -134,6 +143,7 @@ def doctor_rows(data) -> list:
     rows = [manager_row(data.get("manager") or {}), service_row(data.get("service")),
             *([switch_row(data["service"])] if data.get("service") else []),
             *([cleanup_row(data["claude_cleanup"])] if data.get("claude_cleanup") else []),
+            *([agy_custom_row(data["agy_custom_agents"])] if data.get("agy_custom_agents") else []),
             *([ledger_row(data["owner_ledger"])] if data.get("owner_ledger") else []), boot_row(data.get("boot") or {}),
             *harness_rows(data.get("harnesses"))]
     if data.get("others"):

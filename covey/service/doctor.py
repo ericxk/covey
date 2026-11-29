@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -157,6 +158,32 @@ def agy_row(manifest):
     return {'accounts': len(found), 'error': error[:200]}
 
 
+def agy_custom_row(manifest):
+    """Antigravity's custom agents on this machine (backends/agy/custom_agents.py ``found``: the service's HOME's
+    ``~/.gemini/config``, and the workspace roots of its workdir and of each repository of the repo map on this machine), and
+    an agy command in harnesses.json (``--agy-cmd``) that picks one with ``--agent``: agy bills their requests at four times
+    the quota of its default agent. None without the agy Harness or with none found, so the report is the same as before.
+    Said, never makes the service degraded."""
+    try:
+        if not harness_enabled(manifest, 'agy'):
+            return None
+        from covey.backends.agy import custom_agents
+        from covey.core import repomap
+        environment = {**os.environ, **(manifest.get('environment') or {})}
+        home = str(environment.get('HOME') or '').strip() or str(Path.home())
+        repos = [repo.path for repo in repomap.read(manifest['state_dir']) if not repo.device and Path(repo.path).is_absolute()]
+        rows = custom_agents.found(home, [manifest.get('workdir'), *repos])
+        path = harness_config_path(manifest)
+        config = read_json(path, {})
+        args = [str(arg) for arg in ((((config.get('harnesses') if isinstance(config, dict) else None) or {}).get('agy')
+                                      or {}).get('args') or ())]
+        if '--agy-cmd' in args[:-1] and custom_agents.names_agent(shlex.split(args[args.index('--agy-cmd') + 1])):
+            rows.insert(0, {'path': str(path), 'agents': [], 'kind': 'command'})
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None  # a check that cannot be made is left out
+    return {'found': [custom_agents.said(row) for row in rows], 'advice': custom_agents.ADVICE} if rows else None
+
+
 def web_selfhost_row(manifest):
     """The self-hosted page's check (service/web_selfhost.py ``check``) for a running service whose manifest has COVEY_WEB_SELFHOST=1;
     None otherwise, so nothing is asked and the report is the same as before. Never makes the service degraded."""
@@ -171,18 +198,18 @@ def web_selfhost_row(manifest):
         return {'status': 'degraded', 'problems': [{'what': f'自托管网页的体检出错了：{type(exc).__name__}', 'next': '', 'level': 'fault'}]}
 
 
-def claude_enabled(manifest):
-    """Whether the Claude Harness is enabled for the service ``manifest``: its harnesses.json (the ``--harness-config`` of its
-    command, else the data root's) has no ``enabled_harnesses`` or lists it; a file that cannot be read counts as enabled."""
-    command = [str(part) for part in manifest.get('command') or ()]
-    if '--harness-config' in command[:-1]:
-        path = Path(command[command.index('--harness-config') + 1])
-    else:
-        from covey.core.paths import data_home
-        path = data_home() / 'harnesses.json'
-    config = read_json(path, {})
+def harness_enabled(manifest, name):
+    """Whether the Harness ``name`` is enabled for the service ``manifest``: its harnesses.json (``harness_config_path``: the
+    ``--harness-config`` of its command, else the data root's) has no ``enabled_harnesses`` or lists it; a file that cannot be
+    read counts as enabled."""
+    config = read_json(harness_config_path(manifest), {})
     names = config.get('enabled_harnesses') if isinstance(config, dict) else None
-    return not isinstance(names, list) or 'claude' in names
+    return not isinstance(names, list) or name in names
+
+
+def claude_enabled(manifest):
+    """Whether the Claude Harness is enabled for the service ``manifest`` (``harness_enabled``)."""
+    return harness_enabled(manifest, 'claude')
 
 
 def harness_config_path(manifest):
@@ -284,6 +311,8 @@ def diagnose(root, *, check_events=True, probe=False):
         row['switches'] = [list(pair) for pair in switches_set(manifest.get('environment') or {})]
         if (retention := retention_row(manifest)) is not None:
             row['claude_cleanup'] = retention  # Said on the 诊断 tab; never makes the service degraded.
+        if (custom := agy_custom_row(manifest)) is not None:
+            row['agy_custom_agents'] = custom  # Antigravity's custom agents (4x the quota): said, never degraded.
         if dropped := dropped_row(manifest):
             row['dropped_config'] = dropped  # Set up and no longer used (an upgrade retired it): said, never degraded.
         if manifest['desired_state'] != 'running':
