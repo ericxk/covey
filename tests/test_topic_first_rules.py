@@ -334,9 +334,10 @@ class DowngradeToolTest(upgrade_tests.UpCase):
         self.project = projects.read_record(self.state, upgrades.project_id("upgrade", self.dispatch["token"]))
         self.lead = self.project["lead_topic_id"]
 
-    def lead_job(self, number, pid=None, lead=None):
-        """The lead's job ``number``, registered and on disk (running)."""
-        message = f"lead-{pid or self.project['id']}-{number}"
+    def lead_job(self, number, pid=None, lead=None, present=True):
+        """The lead's job ``number``, registered and on disk (running): a turn the owner is in (his message to the lead),
+        or with ``present`` false a wake-up of the lead's."""
+        message = f"om_lead_{number}" if present else f"lead-{pid or self.project['id']}-{number}"
         job = BridgeReplyJob(job_id=number, user_text="x", chat_id=upgrade_tests.CHAT, message_id=message, timeout=0,
                              topic_id=lead or self.lead)
         job.execution_started = True
@@ -348,10 +349,16 @@ class DowngradeToolTest(upgrade_tests.UpCase):
     def call(self, key, why="拆下来只有一条线"):
         return project_tools.TOOLS["project_downgrade"](self.env, Request("d1", "project_downgrade", {"why": why}, key, 0.0))
 
+    def test_a_wake_up_the_owner_is_not_in_does_not_downgrade(self):
+        answer = self.call(self.lead_job(5, present=False))
+        self.assertFalse(answer["ok"])
+        self.assertEqual(answer["text"], project_tools.DOWNGRADE_AWAY)
+        self.assertEqual(projects.read_record(self.state, self.project["id"])["state"], projects.ACTIVE)
+
     def test_one_topic_the_project_is_an_ordinary_topic_again_and_the_calling_turn_goes_on(self):
         self.assertEqual(self.project["threads"], [self.topic])
         calling = self.lead_job(5)
-        self.lead_job(6)  # Queued behind it: stopped as 不要专项 stops it.
+        self.lead_job(6, present=False)  # Queued behind it: stopped as 不要专项 stops it.
         with mock.patch.object(self.claude.controls, "cancel_reply_job_from_card", return_value=True) as cancel:
             answer = self.call(calling)
         self.assertTrue(answer["ok"], answer)

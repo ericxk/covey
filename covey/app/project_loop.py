@@ -152,7 +152,7 @@ GATHER_SECONDS = 120  # A member's turn that ended done waits this long at most 
 RETRY_AHEAD = (*RETRY_COMING, "queued")  # A member's failed turn whose retry is to come or is out: its thread_end waits.
 RETRY_HELD = "retry_held"  # The record's [{key, topic, at}]: the member turns whose thread_end waits for their retry.
 RETRY_HELD_KEPT = 50
-TAKEN_OVER = ("manual", "new_message")  # app/auto_retry.py CANCELLED: a newer turn of the topic went on instead of the retry.
+TAKEN_OVER = ("manual", "new_message", "stopped")  # app/auto_retry.py CANCELLED: a newer turn went on, or the topic was stopped.
 DOWN_LADDER = (60, 180, 600)  # The lead's turns that did not start, 1, 2, 3 or more in a row: the next wake waits this long.
 # A lead's turn that failed in a way the next one fails the same (``stuck``): a refusal of its content, a model its
 # account cannot use, a login or an account block. T872, 2026-11-27: a lead on a model its account had lost woke every
@@ -400,6 +400,8 @@ def receipts(state_dir, project_id) -> list:
 def resting(state_dir, record, pending) -> bool:
     """Whether ``record``'s project has nothing the lead or the Bridge could move: nothing to do, or only the owner's answer
     awaited (``ProjectLoop.look`` folds such a one away after the idle days, ``rest``)."""
+    if record.get(RETRY_HELD):
+        return False  # 话题优先: a member turn's end still waits for its retry (``held_ends`` only looks at active projects).
     topics = [str(record.get("lead_topic_id") or ""), *(record.get("threads") or ())]
     return not has_work(state_dir, record, pending) or not (running_turns(state_dir, topics) or movable(state_dir, topics, pending))
 

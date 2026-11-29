@@ -649,9 +649,10 @@ def lead_tools(environ=None) -> tuple:
     arguments (``with_brief``). An ``environ`` without
     COVEY_PROJECT_AUTOWAKE=1 (the Bridge hands it on, core/butler.py mcp_config) has project_topic_start say no turn comes
     when its topic ends (NOT_WOKEN). With COVEY_TOPIC_FIRST on in ``environ``, project_downgrade last (TOPIC_FIRST_TOOLS)."""
-    triage = environ is not None and env_flag(TRIAGE_ENV, True, environ)
-    collab = environ is not None and str(cenv.get(COLLAB_ENV, "", environ)).strip() == "1"
     first = environ is not None and topic_first.enabled(environ)
+    # Unset, the triage is on unless 话题优先 is (core/triage.py enabled), as the Bridge reads it.
+    triage = environ is not None and env_flag(TRIAGE_ENV, not first, environ)
+    collab = environ is not None and str(cenv.get(COLLAB_ENV, "", environ)).strip() == "1"
     asked = tuple(map(with_evidence, TRIAGE_TOOLS))
     tools = PROJECT_TOOLS
     if environ is not None and not env_flag(AUTOWAKE_ENV, True, environ):

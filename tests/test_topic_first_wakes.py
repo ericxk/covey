@@ -330,11 +330,6 @@ class WakeTest(Loop):
         self.loop.tick(NOW + 5)
         self.assertEqual(len(self.queued), 1)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
 class AskedReceiptTest(Case):
     """话题优先 with 专项的问题分流 off: a member turn that ends waiting for the owner leaves its lead a quiet ``asked``."""
 
@@ -367,3 +362,19 @@ class AskedReceiptTest(Case):
     def test_off_nothing_as_before(self):
         self.ask(questions=[{"id": "q1", "header": "扩几台"}])
         self.assertEqual(project_loop.unread(self.state, PID), [])
+
+
+class RestingTest(Loop):
+    """话题优先: a project with a member turn's end waiting for its retry does not fold away, and a topic stopped by its lead
+    counts as taken over (its held end is not written again)."""
+
+    def test_a_held_end_keeps_it_from_resting(self):
+        record = {**self.reload(), project_loop.RETRY_HELD: [{"key": "k", "topic": THREAD, "at": 1.0}]}
+        self.assertFalse(project_loop.resting(self.state, record, []))
+
+    def test_stopped_is_taken_over(self):
+        self.assertIn("stopped", project_loop.TAKEN_OVER)
+
+
+if __name__ == "__main__":
+    unittest.main()

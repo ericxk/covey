@@ -22,7 +22,7 @@ from covey.app.card_lanes import after_ack
 from covey.core.turn_words import retry_hint
 from covey.app.outbox import AUDIT_REFUSED_NOTE
 from covey.core.jobs import find_job_record, transition_job_record, upsert_job_record, list_job_records
-from covey.core import background, project_checklist, triage, turn_source
+from covey.core import background, project_checklist, topic_first, triage, turn_source
 from covey.core.locks import resource_lock
 from covey.core.providers import retired_provider, retired_provider_notice
 from covey.core.run_dir import run_dir, runner_alive
@@ -302,7 +302,9 @@ class Questions:
             # Persist intent first, who gave it in the same write (WAVE12 C2). Never retry an ambiguous write as another task.
             given_by = by_fields(by)
             # Whether he picked what was recommended (T993): his answer's, not a lead's in his place (project_answer).
-            picks = chose_recommended(record["questions"], answers) if given_by.get("party") != PARTY_LEAD else {}
+            # Only with 话题优先 on (core/topic_first.py): off, the record is written as before.
+            picks = (chose_recommended(record["questions"], answers)
+                     if topic_first.enabled() and given_by.get("party") != PARTY_LEAD else {})
             record = transition_question(path, {"pending"}, status="submitting", answers=answers, answer_event=event_id,
                                          **({"answer_by": given_by} if given_by else {}),
                                          **({CHOSE_RECOMMENDED: picks} if picks else {}), **response)

@@ -189,7 +189,6 @@ class OwnerWordsTest(LeadCase):
             "lead-pid-2": {},  # A wake-up of the lead's.
             "lead-pid-3": {"owner_present": True},  # One he spoke into: still the lead's own.
             "main-x": {"turn_source": turn_source.stamp(turn_source.RELAY, via="butler")},  # No message of his.
-            "answer-tok": {"turn_source": turn_source.stamp(turn_source.ANSWER, origin={"question": "tok"})},
             "revisit-1": {},  # 到点回来看 and anything else no message of his started.
         }
         for number, (message_id, fields) in enumerate(turns.items(), 1):
@@ -295,7 +294,14 @@ class ChoseRecommendedTest(TopicFixture, unittest.TestCase):
         self.app.questions.submit_answer(self.ctx_topic, "oc_chat", token, fields, "ev-" + token, by=by)
         return json.loads(path.read_text())
 
+    def test_off_the_record_is_written_as_before(self):
+        saved = self.submit({"option_0": "0", **self.FORM}, by=AnswerBy("owner", "card", open_id="ou_user"))
+        self.assertNotIn(CHOSE_RECOMMENDED, saved)
+
     def test_his_pick_of_the_recommended_one_is_true_and_of_another_false_the_rest_not_kept(self):
+        patch = mock.patch.dict(os.environ, ON)
+        patch.start()
+        self.addCleanup(patch.stop)
         card = AnswerBy("owner", "card", open_id="ou_user")
         self.assertEqual(self.submit({"option_0": "0", **self.FORM}, by=card)[CHOSE_RECOMMENDED], {"fmt": True})
         saved = self.submit({"option_0": "1", **self.FORM}, by=AnswerBy("owner", "web", message_id="web-op1"))
@@ -311,6 +317,9 @@ class ChoseRecommendedTest(TopicFixture, unittest.TestCase):
             self.assertEqual(saved.get(key), before.get(key), key)
 
     def test_a_leads_answer_in_his_place_and_a_typed_one_keep_none(self):
+        patch = mock.patch.dict(os.environ, ON)
+        patch.start()
+        self.addCleanup(patch.stop)
         saved = self.submit({"option_0": "0", **self.FORM}, by=AnswerBy("lead", "tool", message_id="lead-r1"))
         self.assertNotIn(CHOSE_RECOMMENDED, saved)
         self.assertEqual(saved["answers"]["fmt"], {"answers": ["表格（推荐）"]})
@@ -332,3 +341,39 @@ class ChoseRecommendedTest(TopicFixture, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewFixesTest(LeadCase):
+    """The cases the second model's review found (T993): his answer to the lead, the first turn of a project he opened, a
+    topic's hand-on to the butler, the lead's tools with the triage left unset."""
+
+    def test_his_answer_to_the_leads_question_is_quoted(self):
+        self.lead_turn("answer-tok", user_text="都按你的推荐来", prompt="都按你的推荐来",
+                       turn_source=turn_source.stamp(turn_source.ANSWER, origin={"question": "tok"}))
+        self.assertIn("都按你的推荐来", butler_topics.lead_heard(self.state, "lead-job").words)
+
+    def test_the_first_turn_of_a_project_he_opened_quotes_his_words_that_opened_it(self):
+        start = {"turn_source": turn_source.stamp(turn_source.WAKE, origin={"message_id": "om_open"})}
+        self.lead_turn(f"lead-{PID}-1", topic_id=LEAD, **start)
+        heard = butler_handoff.Asked(said=(("开个专项把 X 做完", 0),), full=("开个专项把 X 做完",))
+        with mock.patch.object(projects, "read_record", return_value={"origin": {"job_key": "main-open"}}), \
+                mock.patch.object(butler_handoff, "asked", return_value=heard) as asked:
+            self.assertEqual(butler_topics.lead_heard(self.state, "lead-job").words, "开个专项把 X 做完")
+        asked.assert_called_once_with(self.state, "main-open")
+
+    def test_another_wake_up_quotes_nothing(self):
+        self.lead_turn(f"lead-{PID}-2", topic_id=LEAD, turn_source=turn_source.stamp(turn_source.WAKE))
+        self.assertEqual(butler_topics.lead_heard(self.state, "lead-job"), butler_handoff.Asked())
+
+    def test_a_topics_hand_on_to_the_butler_keeps_his_words_not_its_reading(self):
+        message = "\n".join(("↪ T12 转给管家", "你在 T12 说：开个专项做题包", "T12 的理解：建一个题包专项"))
+        self.assertEqual(butler_topics.handover_words(message), "开个专项做题包")
+        whole = message + "\n\n主人在 T12 的原话全文（含合并转发和引用的消息，上面只是开头）：\n> 第一行\n> 第二行"
+        self.assertEqual(butler_topics.handover_words(whole), "第一行\n第二行")
+        self.assertEqual(butler_topics.handover_words("就是一句话"), "就是一句话")
+
+    def test_the_leads_tools_follow_the_triage_default(self):
+        names = lambda environ: {tool["name"] for tool in butler_tool_specs.lead_tools(environ)}  # noqa: E731
+        self.assertNotIn("project_answer", names({topic_first.SWITCH: "1"}))
+        self.assertIn("project_answer", names({topic_first.SWITCH: "1", "COVEY_PROJECT_TRIAGE": "1"}))
+        self.assertIn("project_answer", names({}))

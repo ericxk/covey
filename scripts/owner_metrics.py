@@ -54,7 +54,7 @@ REJECT = re.compile(r"(?<!对)不对|不太对|重做|返工|(?<!是)不是这�
                     r"|不满意|(?<!没)有问题")
 # What the owner says when he asks how far a thing got (the last round's counts used the same words).
 PROGRESS = re.compile(r"咋样|怎么样了|如何了|进度|进展|多久|跑完|做完了吗|弄完|出结果|好了没|好了吗|到哪了")
-RECOMMENDED = re.compile(r"(?<!不)推荐")
+RECOMMENDED = re.compile(r"[（(]\s*(?:推荐|recommended)\s*[）)]", re.IGNORECASE)  # covey/app/answers.py RECOMMENDED_MARK
 OWNER_PREFIXES = ("om_", "web-", "steer-form-")  # His Feishu message, his words on the web page, his 补充 form.
 ANSWER_HEAD = "用户补充回答"  # A history row that is a question's answer, not a message.
 # What the Bridge adds after the owner's words (core/attachments.py _ADDED_BLOCKS): the message he replied to, the topic's
@@ -506,8 +506,9 @@ def kind_of(question: dict) -> str:
 
 
 def picks(card: dict):
-    """(kind, picked the recommended option, from the record's ``recommended``) of each single-choice question of ``card``
-    with a 推荐 option that was answered with one of its options."""
+    """(kind, picked the recommended option, from the record's ``chose_recommended``) of each single-choice question of
+    ``card`` with exactly one 推荐 option that was answered with one of its options (the label read when the record keeps
+    none: before 话题优先, or with it off)."""
     answers = card.get("answers") if isinstance(card.get("answers"), dict) else {}
     for question in card.get("questions") or ():
         if not isinstance(question, dict) or question.get("multiple") is True:
@@ -517,9 +518,10 @@ def picks(card: dict):
         answer = answers.get(question.get("id"))
         given = answer.get("answers") if isinstance(answer, dict) else None
         given = [given] if isinstance(given, str) else given
-        if not recommended or not isinstance(given, list) or len(given) != 1 or str(given[0]) not in labels:
-            continue
-        flag = answer.get("recommended")
+        if len(recommended) != 1 or not isinstance(given, list) or len(given) != 1 or str(given[0]) not in labels:
+            continue  # As covey/app/answers.py chose_recommended: exactly one option marked, answered with one of them.
+        kept = card.get("chose_recommended") if isinstance(card.get("chose_recommended"), dict) else {}
+        flag = kept.get(str(question.get("id")))
         yield kind_of(question), (flag if isinstance(flag, bool) else str(given[0]) in recommended), isinstance(flag, bool)
 
 

@@ -1137,6 +1137,8 @@ def project_downgrade(env, request):
         raise ValueError(ended_words(record, "降为普通话题"))
     why = text_of(request.args, "why", limit=DOWNGRADE_WHY)
     state = Path(env.state_dir)
+    if not owner_there(state, request.job_key):
+        return reply(False, DOWNGRADE_AWAY)
     origin = record.get("origin") if isinstance(record.get("origin"), dict) else {}
     topics = [topic for topic in dict.fromkeys([origin.get("topic_id"), *(record.get("threads") or ())])
               if isinstance(topic, str) and topic]
@@ -1158,10 +1160,26 @@ def project_downgrade(env, request):
         log(f"project downgraded by its lead project={pid[:8]} topics={len(topics)} job={request.job_key[-12:]}")
     if labels:
         nxt = (f"{labels[0]} 现在是普通话题，自己做完；你在主人在场的一轮里开它、给它加话的，它的结论照常直接发给主人。"
-               f"回复里一句话告诉主人降了、{labels[0]} 接着做（叫醒你的轮用 project_note 标 report 说），然后结束这一轮。")
+               f"回复里一句话告诉主人降了、{labels[0]} 接着做，然后结束这一轮。")
     else:
         nxt = "它没有话题，这件事还没交给任何话题：回复里告诉主人，请他对管家说一句由管家开普通话题，然后结束这一轮。"
     return reply(True, "专项已降为普通话题，专项卡缩成一行，之后不会再叫醒你。" + nxt, topics=labels, said=said)
 
 
 TOOLS["project_downgrade"] = project_downgrade
+# A wake-up turn the owner is not in (app/project_loop.py WAKE_TEXT): a downgrade there would leave its topic's conclusions
+# nowhere he looks (no relay target), so the lead tells him instead, in a report no style keeps back.
+DOWNGRADE_AWAY = ("叫醒你的这一轮主人不在场，没有降级：降了以后这个话题的结论没有地方发给主人。用 project_note（kind 写 milestone、"
+                  "report 为 true）告诉主人这件事只有一条线、建议降为普通话题，主人点专项卡上的「不要专项」就降；或者等主人在场的那一轮再降。")
+
+
+def owner_there(state_dir, job_key) -> bool:
+    """Whether the lead's turn ``job_key`` is one the owner is in: his own (his message, the butler's project_send, the web
+    page), the first turn of a project he opened (a wake-up carrying his message, app/project_loop.py started_by), or a
+    wake-up he spoke into (``owner_present``). A record gone counts as not."""
+    record = find_job_record(Path(state_dir), job_key) if job_key else None
+    if not record:
+        return False
+    if not projects.wake_turn(record):
+        return True
+    return bool(record.get("owner_present")) or str(turn_source.origin(record).get("message_id") or "").startswith(("om_", "web-"))

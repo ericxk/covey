@@ -414,12 +414,14 @@
 
 ### 派活带原话和分流
 
-`COVEY_TOPIC_FIRST=1` 时，负责人派活和专项的话题提问各改了一处，问题记录多记一项（这一项不看开关）。
+`COVEY_TOPIC_FIRST=1` 时，负责人派活和专项的话题提问各改了一处，问题记录多记一项。
 
 - **派活带原话**：负责人在你在场的那一轮用 `project_topic_start`、`project_topic_send` 派活（开话题、给话题下一轮、给在跑的话题加补充）时，Bridge 在负责人写的任务说明后面附上你这一轮的原话，前面一句“负责人派活时主人在场……原话里如果还有别的事，负责人另有安排，你只做任务说明里的这件”（和管家派活同一句，`app/butler_handoff.py` 的 `only_this`、`LEAD_QUOTE`）。原话的样子和管家派活一样：每条一段、带时间，合并转发、引用的消息这类随附材料单列并注明不是你的指令（`quote_lines`），不截断。“你在场”的轮有三种：你在负责人话题里说的、网页上对负责人说的（消息 id 是你自己的，自动重试接着的那一轮也算），管家 `project_send` 转来的（取管家那一轮你的原话，沿请求记录往上找，`relay_targets._handed_up`；管家只转了其中一条（`message`）时只附那一条，`project_send` 的请求记录多记一个 `message`）。负责人自己醒来的轮（`lead-…`，你中途插了话的也算）、到点回来看的轮、你答完负责人问题的续接轮不附。经管家转进负责人在跑那一轮的补充，附的是管家引用的你的原话，不是管家给负责人的说明。代码在 `app/butler_topics.py` 的 `lead_heard`，同文件的 `handed` 只在开关开着时调它。附件照旧只转负责人在 `attachments` 里点名的；话题卡、历史、串里那一行和网页仍只显示负责人的任务说明。
+  - 你直接开的专项，负责人的第一轮（叫醒轮，来源里带着你那条消息）附的是你开专项的那句话（专项记录 `origin.job_key` 那一轮，`app/butler_topics.py` 的 `start_words`）；你答了负责人的问题卡后接着的那一轮（`answer-…`），附你的回答。别的叫醒轮、到点回来看不附。
+  - 话题转给管家、管家再交给负责人的（“↪ T12 转给管家”那条），只附“你在 T12 说”的原话（有全文时附全文），不附话题自己的理解（`handover_words`）。
 - **分流默认关**：没设 `COVEY_PROJECT_TRIAGE` 时分流关（`core/triage.py` 的 `enabled`：默认值是 `COVEY_TOPIC_FIRST` 开没开的反面），专项的话题的选择题直接发给你，不先压给负责人 3 分钟；设了 `1` 或 `0` 照设的。负责人的 MCP 服务按同样的结果列工具：`core/butler.py` 的 `mcp_config` 在没设时交给它 `COVEY_PROJECT_TRIAGE=0`（`triage.handed_value`），开关开着时也把 `COVEY_TOPIC_FIRST` 交过去。
 - **问了你什么的回执**：分流关着时，成员话题这一轮停在等你回答，Bridge 在负责人收件箱写一条 `asked` 回执（“T12 的任务 #41 在等主人回答：题目……”，`app/project_loop.py` 的 `asked_receipt`），它在 `QUIET_KINDS` 里，不叫醒负责人，下次醒来一起读，用来看这道题会不会影响别的线。分流开着时照旧走扣住的问题。
-- **记下你选的是不是推荐**（不看开关）：你提交问题卡回答时，每道单选题里恰好一个选项带“（推荐）”的，问题记录的 `chose_recommended` 记这道题选的是不是它（`{题目 id: true/false}`，见[问题与回答 · 记录与状态](architecture.md#记录与状态)）。负责人替答的不记。
+- **记下你选的是不是推荐**（开着才记，关着时问题记录和原来一样）：你提交问题卡回答时，每道单选题里恰好一个选项带“（推荐）”的，问题记录的 `chose_recommended` 记这道题选的是不是它（`{题目 id: true/false}`，见[问题与回答 · 记录与状态](architecture.md#记录与状态)）。负责人替答的不记。
 
 ### 规则和单线降级
 
@@ -432,7 +434,7 @@
   - 管家和负责人自己的一轮不变：管家照旧是精简的执行约定，负责人照旧是 `app/runs.py` 的 `LEAD_RULE`。
 - **管家开专项的门槛**：管家规则在 `PROJECT_RULE` 前面多一条 `app/prompts.py` 的 `OPEN_RULE`：有终点、要拆成几条互相咬合的线，并且五种情形至少占一种（几条线要各自跑几小时到几天、某条线要单独和主人来回、要换一家模型做或审、改动或副作用要隔开、一件事要分阶段换新会话接力）；不占的开普通话题；讲措辞、口味、要主人高频微调的活直接开普通话题，不交给负责人。`topic_start`、`topic_send` 的 `project` 说明换成 `core/butler_tool_specs.py` 的 `START_PROJECT_FIRST`、`SEND_PROJECT_FIRST`，指向这条规则，篇幅和原来差不多（Antigravity 先加载的那部分仍在预算内）。话题请管家另开只读话题、换一家看的，管家开普通话题（`ASKED_LOOK`）。`core/butler.py` 的 `mcp_config` 把 `COVEY_TOPIC_FIRST` 交给管家和负责人的 MCP 服务，工具清单和说明才跟着变。
 - **负责人的规则**：`app/project_lead.py` 的 `TOPIC_FIRST_LINES` 写着原来的哪一条换成哪几条，`lead_rules` 开着时照它换（`topic_first_lines`）。身份写成跨线收口；派活只写薄边界（范围、约束、交付什么、和哪条线咬合，几百字以内），主人这一轮的原话由 Bridge 附给话题，负责人不转述；开工第一轮先拆线，写清几条线怎么咬合，用 `project_ask` 发一张问题卡把高代价的事一次问清；只在一条线的结果影响别的线、两个方案冲突、整体验收时介入；提问三档同话题，部署攒批那条不变；收尾前几条线里没有专门审的，开一个只读的验收话题（换一家模型，或至少是没看过实现的新话题），这条只写进规则，`project_finish` 的门禁不变。
-- **单线降级**：负责人多一个 Bridge 工具 `project_downgrade`（参数 `why`；只在开关开着时列给负责人，Antigravity 上用到才读它的说明）。`app/project_tools.py` 的 `project_downgrade` 走主人点「不要专项」的同一条路（`app/project_clicks.py` 的 `downgrade`）：专项取消（`state_reason: downgraded`），话题变回普通话题，专项卡缩成一行，卡的消息回到那个话题，负责人排着的别的任务停下；调这个工具的那一轮不停（`downgrade` 的 `spare`），照常结束。专项里（专项的话题加上它长出来的那个话题）最多一个话题才降，两个以上拒绝并列出是哪几个；`why` 记在专项记录的 `downgrade_why`。没有话题的专项也能降，回话让负责人告诉主人这件事还没交给话题。
+- **单线降级**：负责人多一个 Bridge 工具 `project_downgrade`（参数 `why`；只在开关开着时列给负责人，Antigravity 上用到才读它的说明）。`app/project_tools.py` 的 `project_downgrade` 走主人点「不要专项」的同一条路（`app/project_clicks.py` 的 `downgrade`）：专项取消（`state_reason: downgraded`），话题变回普通话题，专项卡缩成一行，卡的消息回到那个话题，负责人排着的别的任务停下；调这个工具的那一轮不停（`downgrade` 的 `spare`），照常结束。专项里（专项的话题加上它长出来的那个话题）最多一个话题才降，两个以上拒绝并列出是哪几个；`why` 记在专项记录的 `downgrade_why`。没有话题的专项也能降，回话让负责人告诉主人这件事还没交给话题。只在你在场的那一轮降（你说的、管家转来的、网页上说的，或你直接开的专项的第一轮，`app/project_tools.py` 的 `owner_there`）：叫醒轮里降了，这个话题的结论没有地方发给你，所以那时工具拒绝，负责人改用 `project_note`（kind 写 milestone、标 report）告诉你只有一条线、建议点「不要专项」。
   - **降级后回带照常**：负责人在主人在场的一轮里开的（或加了话的）话题，作为专项的话题时走[主人在等的结果](#主人在等的结果)（`app/relay_targets.py` 的 `awaited_target`），降成普通话题后走普通话题的回带（`relay_target`），引用的是同一张卡，结论和停住照常直接发给主人（`tests/test_topic_first_rules.py` 的 `RelayAfterDowngradeTest`）。负责人在叫醒的轮里开的话题，降级前后都不回带（原来就由负责人按风格汇报），所以规则让它在叫醒的轮里降之前先用 `project_note` 标 report 说一句。
 
 ### 回看和叫醒

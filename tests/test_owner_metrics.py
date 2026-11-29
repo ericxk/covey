@@ -134,7 +134,8 @@ class OwnerMetricsTest(unittest.TestCase):
         self.card("q4", "ta", [single("o", "顺序", "先 A（推荐）", "先 B")], {"o": {"answers": ["先 B"]}},
                   answer_by={"party": "lead", "channel": "tool"})
         self.card("q5", "ta", [single("o", "顺序", "先 A（推荐）", "先 B")], {"o": {"answers": ["我自己写的"]}})
-        self.card("q6", "ta", [single("s", "顺序", "先 A（推荐）", "先 B")], {"s": {"answers": ["先 B"], "recommended": False}})
+        self.card("q6", "ta", [single("s", "顺序", "先 A（推荐）", "先 B")], {"s": {"answers": ["先 B"]}},
+                  chose_recommended={"s": False})  # As the Bridge keeps it (covey/app/questions.py, 话题优先 on).
         self.card("q7", "ta", [single("w", "方式", "这样（不推荐）", "那样")], {"w": {"answers": ["那样"]}})
         self.card("q8", "ta", [single("u", "顺序", "先 A（推荐）", "先 B")], {}, status="pending")
         found = self.run_json(WINDOW)["windows"][0]["mind"]

@@ -47,7 +47,7 @@ from covey.app.launch_models import available_models
 from covey.cards.topic_card import topic_card
 from covey.app.relay_targets import said_message as said_message_of
 from covey.core import criteria, devices, butler, butler_settings, dispatch_records, projects, triage, turn_source
-from covey.core import topic_first
+from covey.core import placement, topic_first
 from covey.core.store import directory_store
 from covey.core.attachments import attachment_block
 from covey.core.card_sequence import file_card, reserve
@@ -229,15 +229,49 @@ def lead_heard(state_dir, job_key) -> butler_handoff.Asked:
     if first != str(record.get("message_id") or ""):
         origin = find_job_record(Path(state_dir), key_of(first, job_id))
         key, record = (key_of(first, job_id), origin) if origin else (key, record)
-    if projects.wake_turn(chain[0][1]) or projects.wake_turn(record) or turn_source.level(record) != turn_source.LEVEL_OWNER:
+    if projects.wake_turn(chain[0][1]) or projects.wake_turn(record):
+        return start_words(state_dir, chain[0][1])  # The first turn of a project he opened: his words that opened it.
+    if turn_source.level(record) != turn_source.LEVEL_OWNER:
         return Asked()
-    if len(chain) == 1:  # No hand-on started it: his own message, if it is one.
-        return _spoken(asked(state_dir, key)) if first.startswith(turn_source.DIRECT) else Asked()
+    if len(chain) == 1:  # No hand-on started it: his own message (or his answer to the lead's question), if it is one.
+        own = first.startswith(turn_source.DIRECT) or (
+            first.startswith(placement.CONTINUATION) and turn_source.kind(record) == turn_source.ANSWER)
+        return _spoken(asked(state_dir, key)) if own else Asked()
     owner = asked(state_dir, chain[1][0])  # The butler's turn that took his message.
     if not owner.message_id:
         return Asked()
     number = butler_handoff.message_number(by_token(state_dir, first.removeprefix(relay_targets.PREFIX)).get("message"))
     return _spoken(owner.only(number) if number is not None else owner)
+
+
+def start_words(state_dir, job) -> butler_handoff.Asked:
+    """话题优先: the owner's words of the butler's turn that opened the project whose lead's first turn ``job`` is (a wake-up
+    that carries his message in its source, app/project_loop.py started_by; the project's ``origin.job_key``, the butler's
+    turn of a direct start, app/projects.py); Asked() for any other wake-up (a receipt's, a 到点回来看's) or a record gone."""
+    origin = turn_source.origin(job) if isinstance(job, dict) else {}
+    if not str(origin.get("message_id") or "").startswith(("om_", "web-")):
+        return butler_handoff.Asked()
+    try:
+        found = projects.topic_project(state_dir, str(job.get("topic_id") or ""))
+        record = projects.read_record(state_dir, found.id) if found is not None else {}
+    except (KeyError, OSError, ValueError):
+        return butler_handoff.Asked()
+    key = str((record.get("origin") or {}).get("job_key") or "") if isinstance(record.get("origin"), dict) else ""
+    return _spoken(butler_handoff.asked(state_dir, key)) if key else butler_handoff.Asked()
+
+
+def handover_words(text) -> str:
+    """The owner's words of a 话题转交管家 message (app/butler_asks.py ``message_text``: "↪ T12 转给管家", "你在 T12 说：…",
+    "T12 的理解：…", then his message whole after ``WHOLE_HEAD`` when it was longer): his message whole when it is there,
+    else what follows 说：; never the topic's reading of it. ``text`` as it is for any other message."""
+    lines = str(text or "").split("\n")
+    if not lines or not lines[0].startswith("↪ ") or "转给管家" not in lines[0]:
+        return text
+    for at, line in enumerate(lines):
+        if line.startswith("主人在 ") and "的原话全文" in line:
+            return "\n".join(line[2:] if line.startswith("> ") else line for line in lines[at + 1:]).strip()
+    said = [line.split("说：", 1)[1] for line in lines[1:2] if line.startswith("你在 ") and "说：" in line]
+    return "\n".join(said).strip()
 
 
 def _spoken(owner) -> butler_handoff.Asked:
@@ -252,6 +286,7 @@ def _spoken(owner) -> butler_handoff.Asked:
             words = whole = butler_handoff.quoted_words(whole or words)
             if not words:
                 continue
+        words, whole = handover_words(words), handover_words(whole)  # A topic's hand-on to the butler: his words alone.
         said.append((words, at))
         kept.append(whole)
     found = Asked(said=tuple(said), full=tuple(kept))
