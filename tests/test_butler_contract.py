@@ -121,9 +121,9 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual((loaded.harness, loaded.model, loaded.effort), ("", "", ""))
         self.assertEqual((loaded.topic_defaults.harness, loaded.topic_defaults.model, loaded.topic_defaults.run_mode),
                          ("", "", "worktree"))
-        self.assertEqual(loaded.lead, settings.LeadModel())
+        self.assertFalse(hasattr(loaded, "lead"))  # 专项负责人 is retired (T982): a lead runs on the butler's.
         kept = settings.from_json({"harness": "codex", "model": "gpt-x", "lead": {"harness": "agy", "model": "n"}})
-        self.assertEqual((kept.harness, kept.model, kept.lead.harness, kept.lead.model), ("codex", "gpt-x", "agy", "n"))
+        self.assertEqual((kept.harness, kept.model), ("codex", "gpt-x"))
 
 
 class RequestsTest(unittest.TestCase):

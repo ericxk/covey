@@ -53,7 +53,7 @@ MATRIX = {
     "U11": {"看板": ("digest.board", "digest.board_butler_waiting", "digest.board_stops", "digest.board_empty"),
             "手上的事": ("overview.overview_butler_waiting", "overview.overview_stopped_stuck", "overview.pinned_board"),
             "早晚汇总": ("digest.evening", "digest.three_parts")},
-    "U5": {BUTLER: ("settings.config_butler",), LEAD: ("settings.config_lead", "settings.config_lead_chosen", "switch.card_lead"),
+    "U5": {BUTLER: ("settings.config_butler",), LEAD: ("settings.config_roles", "settings.config_roles_no_butler", "switch.card_lead"),
            "新话题默认": ("settings.config",),
            "代答": ("proxy.panel",), WEB: ("main_topic.numbered",),
            TOPIC: ("launch.codex", "launch.claude", "launch.maso_expanded", "switch.card", "switch.card_old_record"),
@@ -437,13 +437,14 @@ class MoreFoldTest(unittest.TestCase):
         inside = {node["value"]["kind"] for node in walk(opened) if isinstance(node.get("value"), dict)}
         self.assertTrue({PROVIDER} <= inside)
         # 10 till 独立复核's 模型 and 供应商 went with its section (T937), 8 till the 脱敏 rows went (T947), 6 till
-        # 私聊顶层的消息 was taken out (T946).
-        self.assertEqual(len(FOLDED), 5)
+        # 私聊顶层的消息 was taken out (T946), 5 till 专项负责人's own section went into the butler's (T982).
+        self.assertEqual(len(FOLDED), 2)
 
 
 class WebSettingsLayoutTest(unittest.TestCase):
-    """U16: the web page's 设置 is one width on every tab, 管家 and 专项负责人 are one section with a block each, 更多 is 其他 with
-    a row a setting, and no tab has 去飞书改 at its top (read off the page's source, as the page's own tests do)."""
+    """U16: the web page's 设置 is one width on every tab, 管家 and 负责人 are one section with one setting (T982: the 管家和负责人
+    section, one grid; an older Covey's ``lead`` still drawn as T970's two blocks), 更多 is 其他 with a row a setting, and no tab
+    has 去飞书改 at its top (read off the page's source, as the page's own tests do)."""
 
     def setUp(self):
         cv = REPO / "web" / "client" / "src" / "cv"
@@ -457,8 +458,9 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r"\.st-in\{max-width:", self.css)), 1)
 
     def test_roles_together_other_as_lines_and_no_feishu_button(self):
-        self.assertIn("'管家与负责人'", self.tsx)
+        self.assertIn("'管家与负责人'", self.tsx)  # An older Covey's two sections, drawn together.
         self.assertRegex(self.tsx, r"<RolesSection main=\{p\.main\} lead=\{p\.lead\}")
+        self.assertRegex(self.tsx, r"if \(main && !lead\) \{")  # T982: one setting for both, one grid.
         self.assertIn('<h3 className="st-h">其他</h3>', self.tsx)
         self.assertNotIn('<h3 className="st-h">更多</h3>\n        <Grid', self.tsx)
         self.assertNotIn("去飞书改", self.tsx.replace("「去飞书改」已下线", ""))

@@ -3,7 +3,8 @@ draws (``snapshot``), and the few changes the page may make (``change``, app/web
 itself draws and writes with. Nothing here is a second copy of a rule.
 
 - What is pushed: the tabs ``hub_tabs`` shows (app/menu_panel.py): 配置 as the card has it (v22 ``config``: its sections 新话题,
-  管家 unless COVEY_BUTLER=0, 专项负责人 with COVEY_PROJECTS=1 (v36 ``lead``), and 更多, all open: the
+  管家 unless COVEY_BUTLER=0 and projects off (titled 管家和负责人 with COVEY_PROJECTS=1: a lead runs on the same, T982; the v36
+  ``lead`` section is no longer pushed), and 更多, all open: the
   page has no card's size), 常用路径 (v43 ``repos``, the card's 仓库: the home, the repository map, the worktrees; v46 a plain directory's
   ``kind`` and a device's path, the devices a path may be added on; the old 工作区 page ``workspace`` is still pushed, for a page that
   draws it, but is no tab), 群聊, 设备 with COVEY_NODE_LISTEN, with devices on or with a node (v46 ``devices_page``: devices.json
@@ -76,7 +77,7 @@ NOTE_LENGTH = cards.NOTE_LENGTH
 EDITABLE = frozenset({cards.TOPIC_HARNESS, cards.TOPIC_PROVIDER, cards.TOPIC_MODEL, cards.TOPIC_EFFORT,
                       cards.SUBAGENTS,
                       cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT,
-                      cards.LEAD_HARNESS, cards.LEAD_PROVIDER, cards.LEAD_MODEL, cards.LEAD_EFFORT, cards.ASSIST,
+                      cards.ASSIST,
                       cards.ASSIST_PROVIDER, cards.ASSIST_MODEL, cards.ASSIST_EFFORT})
 BUTLER_KINDS = frozenset({cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT})
 CHANGES = ("row", "untrust", "note", "redaction", "terms", "group", "free", "workspace_add", "workspace_remove", "workspace_prune",
@@ -89,9 +90,6 @@ APPLINK = "https://applink.feishu.cn/client/bot/open?appId="
 OWNER_ONLY = "只有机器人主人能改设置"
 GONE = "这个选项已不可用，页面会按最新设置重画"
 READ_ONLY = "这一项网页上只读，请到飞书设置卡上改"
-# The page's line under 专项负责人 (T970: it sits under 管家 in one section, whose Harness row already says 跟管家一样); the card keeps
-# cards/butler_panel.py LEAD_NOTE.
-LEAD_NOTE = "负责人只管新建的专项，已有的在专项卡上「换配置」；只列能接 Bridge 工具的 Harness。"
 # 敏感词脱敏 is retired: what a page drawn before it was taken out asks for is refused with this (the rows' kinds as the cards had them).
 REDACTION_RETIRED = "敏感词脱敏已下线，这次没有改任何设置"
 REDACTION_KINDS = frozenset({"bridge_main_redaction", "bridge_main_topic_redaction"})
@@ -807,17 +805,16 @@ class WebSettings:
 
     def config(self, ctx, settings, choices, chat) -> dict:
         """配置 (v22), as the card's page (cards/butler_panel.py config_page) with every section open: ``topic`` (新话题), ``main``
-        (管家, unless COVEY_BUTLER=0), ``lead`` (专项负责人, with COVEY_PROJECTS=1, v36; no ``review`` since 独立复核 was taken out),
+        (管家, unless COVEY_BUTLER=0 and projects off; titled 管家和负责人 with COVEY_PROJECTS=1, its ``note`` the card's
+        ROLES_NOTE; no ``lead`` since T982, no ``review`` since 独立复核 was taken out),
         ``assist`` (辅助模型, always: ``assist``; an older page leaves it out), each with its ``title``; under 更多 (``more``) 子
         Agent; ``summary`` the card's title bar."""
-        on = butler.enabled()
-        found = {"summary": cards.config_subtitle(settings, choices, on, projects.enabled()),
+        on, leads = butler.enabled(), projects.enabled()
+        found = {"summary": cards.config_subtitle(settings, choices, on, leads),
                  "topic": {"title": cards.SECTIONS[cards.TOPIC_PART], **self.topic(ctx, settings, choices, chat)}}
-        if on:
-            found["main"] = {"title": cards.SECTIONS[cards.BUTLER_PART], **self.butler(ctx, settings, choices)}
-        if projects.enabled():
-            found["lead"] = {"title": cards.SECTIONS[cards.LEAD_PART], "note": LEAD_NOTE,
-                             "rows": rows_of(cards.lead_setting_list(settings, choices, LIMIT))}
+        if on or leads:
+            found["main"] = {"title": cards.section_title(cards.BUTLER_PART, on, leads), **self.butler(ctx, settings, choices),
+                             **({"note": cards.ROLES_NOTE} if leads else {})}
         try:  # 辅助模型: whether the butler is on or not (the background calls run without it).
             found["assist"] = self.assist(ctx, settings, choices)
         except Exception as exc:  # noqa: BLE001 - the rest of 配置 goes on
@@ -1000,11 +997,13 @@ class WebSettings:
             raise ValueError(REVIEW_RETIRED)
         if kind in cards.MODE_KINDS:  # 私聊顶层的消息 on a page drawn before it was taken out.
             raise ValueError(cards.MODE_RETIRED)
+        if kind in cards.LEAD_KINDS:  # 专项负责人's own rows on a page drawn before T982.
+            raise ValueError(cards.LEAD_RETIRED)
         if kind not in EDITABLE:
             raise ValueError(READ_ONLY)
         if not isinstance(option, str):
             raise ValueError(GONE)
-        if kind in BUTLER_KINDS and not butler.enabled():
+        if kind in BUTLER_KINDS and not butler.enabled() and not projects.enabled():
             raise ValueError("管家没开，这一项现在不起作用")
         return self.apply(ctx, kind, {"option": option})
 

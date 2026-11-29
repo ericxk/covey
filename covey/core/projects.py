@@ -43,6 +43,10 @@ PROJECT_TRANSITIONS = {ACTIVE: {PAUSED, DONE, CANCELLED}, PAUSED: {ACTIVE, DONE,
 STATES = frozenset(PROJECT_TRANSITIONS)
 
 LEAD, MEMBER = "lead", "thread"  # topic.json project.role. A project topic is a ``member`` in the code; its role stays "thread" on disk, as an older release's task runner reads it.
+# topic.json of a lead the owner gave its own Harness, model and budget (换配置, or the butler's call naming them): the butler's
+# {harness, model, effort} as they were then (app/butler_harness.py current). The lead keeps its own while the butler's are
+# those; once they change it runs on the butler's again (app/lead_harness.py follow, T982).
+LEAD_OWN = "lead_own"
 ROLES = (LEAD, MEMBER)
 
 # The wake-up guard (app/project_loop.py hold): not read here. A lead's wake-up turn that handed out nothing, asked nothing and

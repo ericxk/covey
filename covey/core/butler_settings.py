@@ -8,7 +8,8 @@ loads, they are not read and not written back. 独立复核 is retired too (docs
 read, and a write keeps what the file has (``KEPT``) so an older release goes on reading it. So is 敏感词脱敏: ``redaction``
 and ``topic_defaults.redaction`` are not read, and a write keeps them as the file has them (``KEPT``, ``KEPT_TOPIC``).
 So is the private chat mode (私聊顶层的消息, ``mode`` and ``enabled``): whether the butler serves the chat is COVEY_BUTLER's
-alone (core/butler.py ``enabled``); the file's mode is kept, unread.
+alone (core/butler.py ``enabled``); the file's mode is kept, unread. So is 专项负责人 (``lead``, T982): a project's lead runs on
+the butler's Harness, model and budget, one setting for both (app/lead_harness.py); the file's ``lead`` is kept, unread.
 """
 from __future__ import annotations
 
@@ -41,16 +42,6 @@ class TopicDefaults:
 
 
 @dataclasses.dataclass(frozen=True)
-class LeadModel:
-    """What a new project's lead (core/projects.py, COVEY_PROJECTS=1) runs on, set on the 设置 card's 配置, 专项负责人: ""
-    harness follows the butler (its Harness, model and budget as they are when the project is made); else this Harness's
-    ``model`` with ``effort`` while it can run a lead (enabled, takes the Bridge's tools), the butler's otherwise (app/lead_harness.py). A lead that is there keeps its own: 换配置 on the 专项卡 changes it."""
-    harness: str = ""
-    model: str = ""
-    effort: str = ""
-
-
-@dataclasses.dataclass(frozen=True)
 class AssistChoice:
     """辅助模型 (app/assist.py): what the background model calls (分流, 整理专项 and its 补话题要点, 记忆自己长) run on, one
     setting for all of them, set on the 设置 card's 配置 and the web page as the sections above it. ``harness`` "" and
@@ -69,7 +60,7 @@ class Settings:
     # The butler's own Harness (core/roster.py NAMES; "" follows what is enabled: Claude Code while it can run the butler,
     # else the first enabled Harness that can, app/butler_harness.py), model and budget; "" the Harness's default model. A
     # Harness named here that cannot run the butler (no Bridge tools, not enabled) is not replaced: app/butler.py says so
-    # and the chat's messages open topics.
+    # and the chat's messages open topics. A project's lead runs on the same (app/lead_harness.py ``butler_choice``).
     harness: str = ""
     model: str = ""
     effort: str = ""
@@ -78,7 +69,6 @@ class Settings:
     topic_defaults: TopicDefaults = TopicDefaults()
     workspace_notes: tuple = ()  # (workspace name, one line on what it is for), in the owner's order.
     subagents: str = SUBAGENTS[0]  # SUBAGENTS.
-    lead: LeadModel = LeadModel()  # A new project's lead's model (LeadModel); saved as ``lead``.
     assist: AssistChoice = AssistChoice()  # 辅助模型 (AssistChoice); saved as ``assist``, an older release ignores it.
     # Retired: main-thread.json's desk_topics opened front-desk topics in older releases, frozen since
     # (core/migrate.py desk-retire). It is no longer read, so every topic the butler
@@ -114,7 +104,6 @@ def from_json(data) -> Settings:
     run_mode = _text(topic.get("run_mode"), "direct")
     compact = data.get("compact_tokens")
     notes = data.get("workspace_notes")
-    lead = data.get("lead") if isinstance(data.get("lead"), dict) else {}
     assist = data.get("assist") if isinstance(data.get("assist"), dict) else {}
     harness, model, effort = _choice(data)
     return Settings(
@@ -128,7 +117,6 @@ def from_json(data) -> Settings:
         workspace_notes=tuple((str(k), str(v)) for k, v in notes.items() if isinstance(v, str))
         if isinstance(notes, dict) else (),
         subagents=data["subagents"] if data.get("subagents") in SUBAGENTS else base.subagents,
-        lead=LeadModel(*_choice(lead)),
         # Not through _choice: a retired Harness named here stays named (the calls say it is gone), never 自动.
         assist=AssistChoice(harness=_text(assist.get("harness")), off=assist.get("off") is True,
                             **({"model": _text(assist.get("model")), "effort": _text(assist.get("effort"))}
@@ -175,9 +163,10 @@ def _for_write(state_dir) -> dict:
 
 
 # Keys of retired settings no Settings field reads, written back as the file has them so an older release goes on
-# reading what it wrote: desk_topics (front-desk topics), review (独立复核's model), redaction (敏感词脱敏 of the butler)
-# and the private chat mode (``mode``, and ``enabled`` an older release wrote beside it).
-KEPT = ("desk_topics", "review", "redaction", "mode", "enabled")
+# reading what it wrote: desk_topics (front-desk topics), review (独立复核's model), redaction (敏感词脱敏 of the butler),
+# the private chat mode (``mode``, and ``enabled`` an older release wrote beside it) and 专项负责人 (``lead``: a lead runs on
+# the butler's, T982).
+KEPT = ("desk_topics", "review", "redaction", "mode", "enabled", "lead")
 KEPT_TOPIC = ("redaction",)  # The same inside topic_defaults (敏感词脱敏 of the topics it opens).
 
 

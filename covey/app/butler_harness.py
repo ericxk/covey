@@ -68,6 +68,17 @@ def model_of(settings, name) -> tuple:
     return settings.model, settings.effort
 
 
+def current(state_dir, apps) -> dict:
+    """{harness, model, effort} the butler runs on now by its settings (``chosen``, ``model_of``: what its next message
+    writes into its topic.json), the one setting a project's lead runs on too (app/lead_harness.py follow, T982). {} when
+    no enabled Harness can run it."""
+    name, app = chosen(state_dir, apps)
+    if app is None:
+        return {}
+    model, effort = model_of(butler_settings.load(state_dir), name)
+    return {"harness": name, "model": model, "effort": effort}
+
+
 def drawn(settings, apps):
     """``settings`` with an empty ``harness`` as the one the butler runs on now (``default_name``), and its model as that
     Harness runs it (``model_of``): what the 设置 card and the web page draw and compute a model choice with. Never saved:

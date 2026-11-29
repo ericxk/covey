@@ -2,9 +2,9 @@
  settings (core/butler_settings.py) on it, on one page, the 设置 card's tab 配置 (cards/settings_hub.py CONFIG; the pages
 管家, 新话题 and 模型 it took the place of are retired into it), a section a use (``config_page``): 新话题 (what every
 new topic is preselected with, the launch card's and the topics the butler opens alike: line one Harness, 供应商, 模型,
-思考预算), 管家 (line one the same four, when to compact; its 私聊顶层的消息 row is retired, MODE_KINDS),
-专项负责人 (``lead_setting_list``, with COVEY_PROJECTS=1: what a new project's
-lead runs on) and under 更多 子 Agent, which every Claude Code turn the Bridge starts
+思考预算), 管家 (line one the same four, when to compact; its 私聊顶层的消息 row is retired, MODE_KINDS), titled 管家和负责人
+with COVEY_PROJECTS=1: a project's lead runs on the same (app/lead_harness.py, T982; the 专项负责人 section of its own is
+retired, LEAD_KINDS) and under 更多 子 Agent, which every Claude Code turn the Bridge starts
 follows, the butler's too (backends/claude/subagents.py). The Harness, 供应商, 模型 and 思考预算 rows offer what the launch card's do
 (core/menu_choice.py tiers, budget_options). There is no 工作区 row, 运行方式 row or 用途 input any more (a new topic starts in the home;
 the repositories are the 设置 card's 仓库 tab and the web page's): a click on an old button gets app/card_actions.py
@@ -49,11 +49,13 @@ RETIRED_KINDS = frozenset({START, START_ROW})
 MODE = 'bridge_main_mode'
 MODE_KINDS = frozenset({MODE, ENABLE})
 SECTION = 'bridge_main_section'  # 配置's 展开 of a closed section (SECTIONS): the view's ``open``, no setting.
-# 专项负责人 (core/butler_settings.py LeadModel): what a new project's lead runs on.
+# Retired (T982): 专项负责人's own rows. A lead runs on the butler's setting, one for both (app/lead_harness.py): a click on an
+# older card's row says LEAD_RETIRED, changes nothing and opens the 管家和负责人 section.
 LEAD_HARNESS = 'bridge_main_lead_harness'
 LEAD_PROVIDER = 'bridge_main_lead_provider'
 LEAD_MODEL = 'bridge_main_lead_model'
 LEAD_EFFORT = 'bridge_main_lead_effort'
+LEAD_KINDS = frozenset({LEAD_HARNESS, LEAD_PROVIDER, LEAD_MODEL, LEAD_EFFORT})
 # 辅助模型 (core/butler_settings.py AssistChoice, app/assist.py): which Harness the background model calls go through.
 ASSIST = 'bridge_main_assist_harness'
 # With a Harness named there, its 供应商, 模型 and 思考预算 as the sections above (T924: one setting for every background call).
@@ -63,19 +65,21 @@ ASSIST_EFFORT = 'bridge_main_assist_effort'
 ASSIST_AUTO, ASSIST_NONE = 'auto', 'none'  # app/assist.py AUTO, NONE: the row's two choices that are not a Harness.
 ASSIST_WORDS = {ASSIST_AUTO: '自动（跟随管家）', ASSIST_NONE: '不用模型（只按规则）'}
 ROWS = frozenset({ASSIST, HARNESS, MODEL, EFFORT, PROVIDER, COMPACT, TOPIC_HARNESS, TOPIC_PROVIDER, TOPIC_MODEL, TOPIC_EFFORT,
-                  SUBAGENTS, LEAD_HARNESS, LEAD_PROVIDER, LEAD_MODEL, LEAD_EFFORT, ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT})  # Settings-list rows: the value's ``option`` is the choice.
+                  SUBAGENTS, ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT})  # Settings-list rows: the value's ``option`` is the choice.
 # The 工作区 rows, the 运行方式 row, 保存用途 and 记住的工作区 are not kinds of this card any more (app/card_actions.py
 # WORKSPACE_KINDS): a click on an older card's gets MOVED_CARDS's line before any panel.
-KINDS = ROWS | RETIRED_KINDS | MODE_KINDS | {SECTION}
+KINDS = ROWS | RETIRED_KINDS | MODE_KINDS | LEAD_KINDS | {SECTION}
 # 配置's sections that open one at a time (the card has room for one's options, CardKit's element budget): the view's
 # ``open`` names it, OPEN_FIRST when it names none. A closed one is its heading, 展开 and one grey line of what it holds.
-TOPIC_PART, BUTLER_PART, LEAD_PART, ASSIST_PART = 'topic', 'butler', 'lead', 'assist'
-SECTIONS = {TOPIC_PART: '新话题', BUTLER_PART: '管家', LEAD_PART: '专项负责人', ASSIST_PART: '辅助模型'}
+TOPIC_PART, BUTLER_PART, ASSIST_PART = 'topic', 'butler', 'assist'
+SECTIONS = {TOPIC_PART: '新话题', BUTLER_PART: '管家', ASSIST_PART: '辅助模型'}
+# The 管家 section's title by who runs on it (``section_title``): the butler, the projects' leads, or both (T982).
+ROLES, LEAD_ONLY = '管家和负责人', '负责人'
+
 OPEN_FIRST = TOPIC_PART
 # The section a row is in: a click on it opens that section (a card drawn before the sections names any row).
 PART_OF = {**dict.fromkeys((TOPIC_HARNESS, TOPIC_PROVIDER, TOPIC_MODEL, TOPIC_EFFORT, *RETIRED_KINDS), TOPIC_PART),
-           **dict.fromkeys((HARNESS, PROVIDER, MODEL, EFFORT, COMPACT, MODE, ENABLE), BUTLER_PART),
-           **dict.fromkeys((LEAD_HARNESS, LEAD_PROVIDER, LEAD_MODEL, LEAD_EFFORT), LEAD_PART),
+           **dict.fromkeys((HARNESS, PROVIDER, MODEL, EFFORT, COMPACT, MODE, ENABLE, *LEAD_KINDS), BUTLER_PART),
            **dict.fromkeys((ASSIST, ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT), ASSIST_PART)}
 # The page each button is on: a click on a card drawn before the pages, on one of the retired pages 管家, 新话题 and 模型
 # or on the retired 其他 or 工作区 redraws the page of its row now (配置).
@@ -102,10 +106,10 @@ WORKSPACE_NOTE = '管家按用途挑工作区。'
 # 新话题's first line: the page preselects every new topic (app/preselection.py, app/butler_topics.py).
 TOPIC_NOTE = '你自己开的、管家开的话题都照这些预选；启动卡上还能改。'
 SUBAGENT_NOTE = '子 Agent 对所有 Claude Code 话题和管家都生效；改文件和拿主意仍由主模型做。'
-# 专项负责人's Harness row's empty choice, and the line under its rows (app/lead_harness.py binding).
-LEAD_FOLLOW = '跟管家一样'
-LEAD_NOTE = ('新建的专项，负责人用这里选的；没选就跟管家一样。已有的专项在专项卡上点「换配置」。'
-             '只列能接 Bridge 工具的 Harness（负责人用它们派话题，在哪个上都只读）。')
+# The line under the 管家和负责人 section's rows with COVEY_PROJECTS=1 (app/lead_harness.py follow).
+ROLES_NOTE = ('管家和各专项的负责人都用这一套，改了下一轮起生效（换 Harness 等手上那一轮做完、开新会话）；'
+              '专项卡上单独「换配置」过的负责人，下次改这里时一起跟上。')
+LEAD_RETIRED = '「专项负责人」一段已并进「管家和负责人」：负责人和管家用同一套配置，这次点击没有改设置。'
 # 辅助模型's line under its rows (app/assist.py), then what it runs on now (app/assist.py describe).
 ASSIST_NOTE = ('分流、整理专项、记忆自己长这些后台活都用这一个；自动就和管家一样（Harness、模型、思考预算），'
                '选了哪个就只用哪个，用不了就不调模型并说明原因。')
@@ -214,28 +218,10 @@ def assist_note(assist):
     return note(ASSIST_NOTE + (words if words else ''))
 
 
-def lead_setting_list(settings, choices, limit):
-    """专项负责人's rows (core/butler_settings.py LeadModel): its Harness, LEAD_FOLLOW first (the butler's), then the Harnesses
-    that can run a lead (those that can run the butler, butler_harnesses: they take the Bridge's tools, app/lead_harness.py; the saved one kept), and with one chosen
-    its 供应商, 模型 and 思考预算 as the butler's (tier_rows without empty choices: each names what it runs)."""
-    lead = settings.lead
-    offered = butler_harnesses(choices)
-    rows = [Setting('l_harness', 'Harness', LEAD_HARNESS, lead.harness,
-                    known([('', LEAD_FOLLOW), *offered.items()], lead.harness,
-                          tiers(choices, lead.harness)[0].get(lead.harness) or lead.harness))]
-    if lead.harness:
-        entry = entry_of(choices, lead.harness, lead.model) if lead.model else default_entry(choices, lead.harness)
-        rows += tier_rows(choices, lead.harness, lead.model, lead.effort, entry,
-                          keys=('l_provider', 'l_model', 'l_effort'), kinds=(LEAD_PROVIDER, LEAD_MODEL, LEAD_EFFORT),
-                          limit=limit, empty=False)
-    return rows
-
-
 # The rows of a section in the order the owner set, two tiles to a line (``tile_lines``): Harness, 供应商 / 模型, 思考预算 / then
 # the rest (管家: 压缩阈值). A choice whose words are long
 # (``wide``) takes a line of its own, as wide as the card.
 MODEL_KEYS = frozenset({'harness', 'provider', 'model', 'effort', 't_harness', 't_provider', 't_model', 't_effort',
-                        'l_harness', 'l_provider', 'l_model', 'l_effort',
                         'assist', 'a_provider', 'a_model', 'a_effort'})
 WIDE = 16  # Display width (a CJK character is two) of a choice past which its tile is a line of its own.
 
@@ -296,8 +282,8 @@ def summary(settings_):
 
 # The rows nobody changed in 30 days (U4, docs/ui.md 13 U15), each at the end of its open section in a fold of its own,
 # 更多, closed (``view['more']`` opens it: the click was on one of them, MORE_KINDS).
-FOLDED = frozenset({'provider', 't_provider', 'l_provider', 'l_model', 'l_effort'})
-MORE_KINDS = frozenset({PROVIDER, TOPIC_PROVIDER, LEAD_PROVIDER, LEAD_MODEL, LEAD_EFFORT})
+FOLDED = frozenset({'provider', 't_provider'})
+MORE_KINDS = frozenset({PROVIDER, TOPIC_PROVIDER})
 
 
 def folded(setting):
@@ -317,42 +303,50 @@ def heading(title):
     return {**section(title), 'margin': '6px 0px 0px 0px'}
 
 
-def closed_section(part, line, click):
-    """A section that is not open: its heading with 展开 beside it and ``line`` (``summary``) under, one tappable frame
-    (a tap calls back ``click``, SECTION)."""
-    return tap(click, [md(f"**{SECTIONS[part]}**　<font color='blue'>展开</font>"), note(line)], '8px 10px 8px 10px', border=True)
+def section_title(part, butler_on=True, lead_on=False):
+    """A section's heading: SECTIONS', but the 管家 section's says who runs on it, 管家和负责人 with the butler and projects
+    on, 负责人 with projects alone (COVEY_BUTLER=0)."""
+    if part == BUTLER_PART and lead_on:
+        return ROLES if butler_on else LEAD_ONLY
+    return SECTIONS[part]
+
+
+def closed_section(part, line, click, title=''):
+    """A section that is not open: its heading (``title``, else SECTIONS') with 展开 beside it and ``line`` (``summary``)
+    under, one tappable frame (a tap calls back ``click``, SECTION)."""
+    return tap(click, [md(f"**{title or SECTIONS[part]}**　<font color='blue'>展开</font>"), note(line)], '8px 10px 8px 10px',
+               border=True)
 
 
 def config_page(settings, choices, workspaces, limit, follows, models, fallback, rows, value, *,
                 butler_on, open_=OPEN_FIRST, lead_on=False, assist=None, more=False, stamp=''):
     """配置's body, a section a use (``rows`` draws a section's rows, ``value`` a button's value): 新话题 (topic_settings);
-    管家 while ``butler_on`` (the deployment allows the butler, COVEY_BUTLER not 0): its own rows (butler_setting_list);
-    专项负责人 (lead_setting_list) while ``lead_on`` (COVEY_PROJECTS=1); 辅助模型 (``assist``: app/assist.py's row
+    管家 while ``butler_on`` (the deployment allows the butler, COVEY_BUTLER not 0) or ``lead_on`` (COVEY_PROJECTS=1, a
+    project's lead runs on the same): its own rows (butler_setting_list), titled by ``section_title``; 辅助模型 (``assist``: app/assist.py's row
     data; with the butler off too: the background calls run without it); under 更多 子 Agent. Only the section
     ``open_`` (SECTIONS) shows its rows, those nobody changes (``folded``) in its 更多 at the end (``more_fold``, open with
     ``more``); each other is its heading with 展开 (SECTION) and a grey line of what it holds (``summary``)."""
     parts = {TOPIC_PART: topic_settings(settings.topic_defaults, choices, workspaces, limit, follows, models, fallback,
                                         butler=butler_on)}
-    if butler_on:
+    if butler_on or lead_on:
         parts[BUTLER_PART] = butler_setting_list(settings, choices, limit, workspaces)
-    if lead_on:
-        parts[LEAD_PART] = lead_setting_list(settings, choices, limit)
     if assist:
         parts[ASSIST_PART] = assist_setting_list(settings, choices, limit, assist)
     open_ = open_ if open_ in parts else OPEN_FIRST
     elements = []
     for part, settings_ in parts.items():
+        title = section_title(part, butler_on, lead_on)
         if part != open_:
-            elements.append(closed_section(part, summary(settings_), value(SECTION, open=part)))
+            elements.append(closed_section(part, summary(settings_), value(SECTION, open=part), title))
             continue
         rare = [s for s in settings_ if folded(s)]
-        elements += [heading(SECTIONS[part]), *rows([s for s in settings_ if not folded(s)])]
+        elements += [heading(title), *rows([s for s in settings_ if not folded(s)])]
         if rare:
             elements.append(more_fold(part, rare, rows, expanded=bool(more), stamp=stamp))
         if part == TOPIC_PART:
             elements.append(note(TOPIC_NOTE))
-        elif part == LEAD_PART:
-            elements.append(note(LEAD_NOTE))
+        elif part == BUTLER_PART and lead_on:
+            elements.append(note(ROLES_NOTE))
         elif part == ASSIST_PART:
             elements.append(assist_note(assist))
     elements += [heading('更多'), *rows([subagent_setting(settings)]), note(SUBAGENT_NOTE)]
@@ -368,7 +362,7 @@ def butler_panel_card(token, view, settings, choices, workspaces, top=(), follow
     (cards/settings_hub.py BUTLER_PAGES, a retired one as 配置) on the 设置 card, a card of its own (None, gen 286) as it
     was. ``top``: elements above the body (the 设置 card's tab row), within the same budget; ``follows`` and
     ``fallback`` as topic_settings. ``butler_on``: whether the deployment has the butler (COVEY_BUTLER not 0): without it
-    配置 has no 管家 section. ``lead_on``: whether projects are on (COVEY_PROJECTS=1), for 专项负责人's;
+    配置 has no 管家 section unless ``lead_on``: whether projects are on (COVEY_PROJECTS=1), whose leads run on it too;
     ``assist``: 辅助模型's row (app/assist.py: options, current, words), None without it.
     ``view['open']`` the section of 配置 that shows its rows (SECTIONS), ``view['more']`` its 更多 open. 整理专项 is not
     here: the 看板's alone (cards/board.py)."""
@@ -415,18 +409,16 @@ def butler_panel_card(token, view, settings, choices, workspaces, top=(), follow
 
 
 def config_subtitle(settings, choices, butler_on, lead_on=False):
-    """配置's title bar: each use's model in a word, '新话题 Claude Code · 管家 Opus · 负责人 跟管家' (no 管家 with
-    COVEY_BUTLER=0)."""
+    """配置's title bar: each use's model in a word, '新话题 Claude Code · 管家和负责人 Opus' (the 管家 section's title,
+    ``section_title``; none with COVEY_BUTLER=0 and projects off)."""
     def named(harness, model, empty):
         if model:
             return models_of(choices, harness).get(model, model)
         return tiers(choices, harness)[0].get(harness) or harness if harness else empty
     defaults = settings.topic_defaults
     parts = [f"新话题 {named(defaults.harness, defaults.model, FOLLOW['last'])}"]
-    if butler_on:
-        parts.append(f"管家 {named(settings.butler_harness, settings.model, '')}".strip())
-    if lead_on:
-        parts.append(f"负责人 {named(settings.lead.harness, settings.lead.model, '跟管家')}")
+    if butler_on or lead_on:
+        parts.append(f"{section_title(BUTLER_PART, butler_on, lead_on)} {named(settings.butler_harness, settings.model, '')}".strip())
     return ' · '.join(parts)
 
 

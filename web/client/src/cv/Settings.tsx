@@ -243,9 +243,9 @@ const Grid: React.FC<{ rows: SettingsRow[]; layout: string[][]; ops: Ops; mk?: (
   return bare ? <>{body}</> : <div className="st-list">{body}</div>;
 };
 const TOPIC_LAYOUT: string[][] = [['t_harness', 't_provider', 't_model', 't_effort'], ['t_space', 't_run_mode']];
-/** 管家与负责人（T970 并成一段）：每个角色一块、一组格子，压缩阈值接在思考预算后面（4 列放不下就换到下一行，不另起一组） */
+/** 管家和负责人（T982 起同一套配置）：一组格子，压缩阈值接在思考预算后面（4 列放不下就换到下一行，不另起一组） */
 const MAIN_LAYOUT: string[][] = [['harness', 'provider', 'model', 'effort', 'compact', 'space'], ['mode']];
-/** v36 专项负责人：新建的专项，负责人用的 Harness、模型、思考预算（开了专项才有） */
+/** v36 专项负责人自己的一段：T982 起新版不推，只给旧版 Covey 推来的用 */
 const LEAD_LAYOUT: string[][] = [['l_harness', 'l_provider', 'l_model', 'l_effort']];
 /** 代答话题的模型（T970）：和配置页同一套格子，Harness → 供应商 → 模型 → 思考预算联动 */
 const PROXY_LAYOUT: string[][] = [['p_harness', 'p_provider', 'p_model', 'p_effort']];
@@ -381,11 +381,21 @@ const LineView: React.FC<{ row: SettingsRow; ops: Ops; desc?: string }> = ({ row
 /** 说明开头重复了标签（“子 Agent 对所有……”）就去掉，放在标签下面不念两遍 */
 const descOf = (note: string, label: string): string => (note.startsWith(label) ? note.slice(label.length).trim() : note);
 
-/** 管家与负责人（T970）：两个角色一段，每个角色一块（左边角色名，右边它的格子），说明一句；只有其中一个时标题就是它 */
+/** 管家和负责人：T982 起两者用同一套配置，新版 Covey 只推 main 一段（标题“管家和负责人”，说明在 main.note），画成一组格子；
+ * 旧版 Covey 还推 lead 时照 T970 画成一段两块（左边角色名，右边它的格子） */
 const RolesSection: React.FC<{ main?: SettingsConfigPage['main']; lead?: SettingsConfigPage['lead']; ops: Ops }> = ({ main, lead, ops }) => {
   if (!main && !lead) return null;
-  const title: string = main && lead ? '管家与负责人' : main ? main.title : (lead?.title ?? '');
   const notes: string[] = [main?.note ?? '', lead?.note ?? ''].filter((t: string) => !!t);
+  if (main && !lead) {
+    return (
+      <section className="st-sec">
+        <h3 className="st-h">{main.title}</h3>
+        <Grid rows={main.rows} layout={MAIN_LAYOUT} ops={ops} />
+        {notes.map((t: string) => <Note key={t} text={t} />)}
+      </section>
+    );
+  }
+  const title: string = main && lead ? '管家与负责人' : main ? main.title : (lead?.title ?? '');
   return (
     <section className="st-sec">
       <h3 className="st-h">{title}</h3>
@@ -409,7 +419,7 @@ const RolesSection: React.FC<{ main?: SettingsConfigPage['main']; lead?: Setting
 };
 
 /** 配置（v22）：和飞书设置卡的「配置」同几项；卡片一次只展开一段（放不下），网页各段都展开。
- * T970：顶上的概况不再写（下面各段就是），管家和专项负责人并成一段，「更多」改叫「其他」、一项一行 */
+ * T970：顶上的概况不再写（下面各段就是），「更多」改叫「其他」、一项一行；T982：管家和负责人同一套配置，一段一组格子 */
 const ConfigTab: React.FC<{ p: SettingsConfigPage; ops: Ops }> = ({ p, ops }) => {
   const one: boolean = p.more.length === 1;
   return (

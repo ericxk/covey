@@ -3,7 +3,6 @@
 settings_panel sending it."""
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 import re
@@ -22,7 +21,6 @@ from covey.app import butler_panel as panel
 from covey.app.butler_panel import GONE, OWNER_ONLY, TOOLS, settings_panel
 from covey.app.card_actions import WORKSPACE_KINDS, WORKSPACE_RETIRED
 from covey.cards import butler_panel as panel_card
-from covey.core.roster import CORE_HARNESSES
 from covey.cards.settings_hub import REPOS, TAB, TITLES as HUB_TITLES, successor
 from covey.cards.elements import CARD_BYTES, CARD_NODES, element_count, json_size
 from covey.cards.launch_config import (BUDGET_ACTION, HARNESS_ACTION, MODEL_ACTION, PROVIDER_ACTION,
@@ -341,12 +339,10 @@ class ButlerPanelTests(UnifiedCase):
         self.assertEqual(len(folds), 8, folds)  # Every row there is: 4 of the butler's, 4 of a new topic's.
         self.assertEqual([f for f in folds if len(f) > 20], [])
         # The 设置 card's 配置 (T619), 管家 (a retired page) drawn as it, each of its sections open in turn: a new topic's
-        # rows, the butler's (its Harness and 工作区 too, T614) and the mode, a new lead's; 子 Agent always.
+        # rows, the butler's and the leads' (its Harness and 工作区 too, T614; one section since T982); 子 Agent always.
         current = settings.Settings(model='claude-model', topic_defaults=current.topic_defaults)
-        current = dataclasses.replace(current, lead=settings.LeadModel(harness='codex', model='codex-model'))
         keys = {'topic': ('t_harness', 't_provider', 't_model', 't_effort'),
-                'butler': ('harness', 'provider', 'model', 'effort', 'compact'),
-                'lead': ('l_harness', 'l_provider', 'l_model', 'l_effort')}
+                'butler': ('harness', 'provider', 'model', 'effort', 'compact')}
         for page in (panel_card.CONFIG, 'main'):
             for part, shown in keys.items():
                 card = panel_card.butler_panel_card('a' * 24, {'revision': 9999, 'open': part}, current,
@@ -360,48 +356,44 @@ class ButlerPanelTests(UnifiedCase):
                                  + [f'set_{key}_r9999' for key in (*rare, 'subagent')])
                 self.assertEqual([f for f in folds if len(f) > 20], [])
 
-    def test_the_lead_section_with_projects_on_saves_what_a_new_lead_runs_on(self):
-        """T700: 专项负责人 is a section of 配置 only with COVEY_PROJECTS=1; its Harness row offers 跟管家一样 and the Harnesses
-        that take the Bridge's tools; a choice saves the settings' ``lead`` (its first model and that model's budget), and ''
-        follows the butler again. A card drawn while projects were on changes nothing once they are off."""
+    def test_with_projects_on_the_butlers_section_is_the_leads_too(self):
+        """T982: the butler and the projects' leads have one setting. With COVEY_PROJECTS=1 the 管家 section is titled
+        管家和负责人 and says the leads follow it; there is no 专项负责人 section, and a click on an older card's row of it
+        changes nothing, says so and opens the 管家和负责人 section."""
         self.ask()
         self.assertNotIn('**专项负责人**', self.text())
-        self.assertEqual(self.values(panel_card.LEAD_HARNESS), [])
+        self.assertNotIn(panel_card.ROLES, self.text())
         with mock.patch.dict(os.environ, {'COVEY_PROJECTS': '1'}):
             self.ask('r2')
-            self.part('lead')
+            self.part('butler')
             text = self.text()
-            self.assertIn('**专项负责人**', text)
-            self.assertIn(panel_card.LEAD_NOTE, text)
-            self.assertIn('负责人 跟管家', self.cards[-1]['header']['subtitle']['content'])
-            # Every core Harness takes the Bridge's tools (DeepSeek Harness too since T700's second round).
-            # An enabled extension's Harness that takes them too (covey_internal's MASO) is listed among them.
-            self.assertEqual([v['option'] for v in self.values(panel_card.LEAD_HARNESS) if v['option'] in CORE_HARNESSES
-                              or not v['option']], ['', 'claude', 'codex', 'dsh', 'agy'])
-            self.click(self.option(panel_card.LEAD_HARNESS, 'codex'), event_id='lead1',
+            self.assertIn(f'**{panel_card.ROLES}**', text)
+            self.assertIn(panel_card.ROLES_NOTE, text)
+            self.assertNotIn('**专项负责人**', text)
+            self.assertIn('管家和负责人 ', self.cards[-1]['header']['subtitle']['content'])
+            self.assertEqual(self.values(panel_card.LEAD_HARNESS), [])
+            before = self.settings()
+            old = {**self.values(panel_card.HARNESS)[0], 'kind': panel_card.LEAD_HARNESS, 'option': 'codex'}
+            self.click(old, event_id='lead1', message=f'om_panel{self.app.messenger.create_and_send_card.call_count}')
+            self.assertEqual(self.settings(), before)
+            self.assertIn(panel_card.LEAD_RETIRED, self.text())
+            self.assertIn(f'**{panel_card.ROLES}**', self.text())
+            # A choice on the butler's rows says the leads follow too.
+            self.click(self.option(panel_card.HARNESS, 'codex'), event_id='lead2',
                        message=f'om_panel{self.app.messenger.create_and_send_card.call_count}')
-            lead = self.settings().lead
-            self.assertEqual((lead.harness, lead.model), ('codex', 'codex-model'))
-            self.assertIn(panel.SAVED[panel.LEAD], self.text())
-            self.assertEqual([v['option'] for v in self.values(panel_card.LEAD_MODEL)], ['codex-model'])
-            self.click(self.option(panel_card.LEAD_HARNESS, ''), event_id='lead2',
-                       message=f'om_panel{self.app.messenger.create_and_send_card.call_count}')
-            self.assertEqual(self.settings().lead, settings.LeadModel())
-            lead_card = self.cards[-1]
-        self.assertIsNone(panel.ButlerPanel(self.app.topics).changes(
-            self.ctx, {}, {'kind': panel_card.LEAD_HARNESS, 'option': 'codex', 'token': 't', 'revision': 1}))
-        self.assertIn('**专项负责人**', json.dumps(lead_card, ensure_ascii=False))
+            self.assertEqual(self.settings().harness, 'codex')
+            self.assertIn(panel.SAVED_ROLES_SESSION, self.text())
+        self.assertEqual(panel.ButlerPanel(self.app.topics).changes(
+            self.ctx, {}, {'kind': panel_card.LEAD_HARNESS, 'option': 'codex', 'token': 't', 'revision': 1}), {})
 
-    def test_the_lead_section_ignores_an_old_redaction_flag_of_the_butler(self):
-        # 敏感词脱敏 is retired (T947): main-thread.json's ``redaction`` no longer narrows the lead's Harnesses.
-        settings.update(self.ctx.state_dir, model='claude-model')
-        path = self.ctx.state_dir / settings.FILE
-        path.write_text(json.dumps({**json.loads(path.read_text()), 'redaction': True}))
-        rows = panel_card.lead_setting_list(self.settings(), available_models(self.app.topics, self.ctx), 12)
-        self.assertIn('codex', [option for option, _ in rows[0].options])
-        rows = panel.Rows('', '', '', False, lambda: None, lambda entry, option: option, lambda **fields: fields)
-        choices = available_models(self.app.topics, self.ctx)
-        self.assertEqual(panel.pick_lead_harness(rows, choices, 'codex', self.ctx.state_dir)['harness'], 'codex')
+    def test_with_the_butler_off_and_projects_on_the_section_is_the_leads(self):
+        card = panel_card.butler_panel_card('a' * 24, {'revision': 3, 'open': 'butler'}, settings.Settings(),
+                                            available_models(self.app.topics, self.ctx), [], page=panel_card.CONFIG,
+                                            butler_on=False, lead_on=True)
+        text = json.dumps(card, ensure_ascii=False)
+        self.assertIn(f'**{panel_card.LEAD_ONLY}**', text)
+        self.assertIn(panel_card.ROLES_NOTE, text)
+        self.assertNotIn(panel_card.LOCKED, text)
 
     def test_the_retired_buttons_change_nothing(self):
         settings.update(self.ctx.state_dir, workspace_notes=(('docs', '文档'), ('gone', '已删的工作区')))

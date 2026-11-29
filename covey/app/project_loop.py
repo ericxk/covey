@@ -75,7 +75,7 @@ from collections import namedtuple
 from contextlib import contextmanager
 from pathlib import Path
 
-from covey.app import auto_retry, butler_harness, project_context, project_lead, triage as triage_flow
+from covey.app import auto_retry, butler_harness, lead_harness, project_context, project_lead, triage as triage_flow
 from covey.app.artifacts import write_result_file
 from covey.core import board_read, collab, collab_records, failure, project_checklist, projects, quota_hold, triage, turn_source
 from covey.core import env as cenv
@@ -1119,7 +1119,8 @@ class ProjectLoop:
         return not self.behind()
 
     def tick(self, now=None, generation=None) -> None:
-        """One look at every active project (``generation``: the look's, ``step``; none, the current one)."""
+        """One look at every active project (``generation``: the look's, ``step``; none, the current one). The lead of an
+        active or paused one is brought to the butler's setting first (``follow``)."""
         if not projects.enabled() or not self.env.state_dir:
             return
         self.mine.generation = self.generation if generation is None else generation
@@ -1130,7 +1131,7 @@ class ProjectLoop:
             if not self.going("projects"):
                 return
             for record in projects.records(Path(self.env.state_dir)):
-                if record.get("state") != projects.ACTIVE:
+                if record.get("state") not in (projects.ACTIVE, projects.PAUSED):
                     continue
                 pid = str(record.get("id"))
                 if pid in self.stuck and self.stuck[pid].is_alive():
@@ -1139,10 +1140,20 @@ class ProjectLoop:
                     return
                 try:
                     with remembered():
-                        self.look(record, now)
+                        self.follow(record)
+                        if record.get("state") == projects.ACTIVE:
+                            self.look(record, now)
                 except Exception as exc:  # noqa: BLE001 - the others are looked at all the same
                     self.runtime.log(f"project loop failed project={pid[:8]}: {type(exc).__name__}")
             self.going("")
+
+    def follow(self, record) -> None:
+        """The lead brought to the butler's Harness, model and budget, the one setting for both (app/lead_harness.py follow).
+        Never raises: the look goes on with the lead as it is."""
+        try:
+            lead_harness.follow(self.env.topics, self.env.state_dir, record)
+        except Exception as exc:  # noqa: BLE001 - it tries again at the next look
+            self.runtime.log(f"project lead follow failed project={str(record.get('id'))[:8]}: {type(exc).__name__}")
 
     def pause(self, record, reason, now=None, idle=0) -> None:
         """The project paused by a guard (``reason``: tokens, wakes, stalled). With COVEY_PROJECT_ASK=1 the same write keeps

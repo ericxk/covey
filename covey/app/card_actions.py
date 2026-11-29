@@ -162,11 +162,12 @@ ACTIONS = {
     "bridge_main_assist_provider": CardAction("选择辅助模型供应商"),
     "bridge_main_assist_model": CardAction("选择辅助模型的模型"),
     "bridge_main_assist_effort": CardAction("选择辅助模型思考预算"),
-    # 专项负责人 (COVEY_PROJECTS=1): what a new project's lead runs on (core/butler_settings.py LeadModel).
-    "bridge_main_lead_harness": CardAction("选择专项负责人 Harness"),
-    "bridge_main_lead_provider": CardAction("选择专项负责人供应商"),
-    "bridge_main_lead_model": CardAction("选择专项负责人模型"),
-    "bridge_main_lead_effort": CardAction("选择专项负责人思考预算"),
+    # Retired (T982): 专项负责人's own rows on an older card; a lead runs on the butler's setting (cards/butler_panel.py
+    # LEAD_KINDS): the click says so and changes nothing.
+    "bridge_main_lead_harness": CardAction("选择专项负责人 Harness（已下线）"),
+    "bridge_main_lead_provider": CardAction("选择专项负责人供应商（已下线）"),
+    "bridge_main_lead_model": CardAction("选择专项负责人模型（已下线）"),
+    "bridge_main_lead_effort": CardAction("选择专项负责人思考预算（已下线）"),
     "bridge_main_section": CardAction("展开设置的一段"),
     "bridge_main_start": CardAction("直接开工（已下线）"),
     # The 设置 card's tab row (cards/settings_hub.py KINDS).

@@ -138,13 +138,13 @@ _busy_lock = threading.Lock()
 def lead_wanted(env, args, plan):
     """What topic_start with ``project`` true named for the project's lead: {harness, model, effort} as ``plan``
     (app/butler_topics.py plan_start) resolved them when the call named a ``harness`` or ``model``, {} when it named neither
-    (the lead then takes the settings' 专项负责人, else the butler's: app/lead_harness.py binding). A str saying why not when
+    (the lead then runs on the butler's setting, the one for both: app/lead_harness.py binding). A str saying why not when
     that Harness cannot run a lead here."""
     if not (arg_text(args.get("harness")) or arg_text(args.get("model"))):
         return {}
     why = lead_harness.refusal(env.topics.apps, plan["harness"])
     if why:
-        return (f"{why}；这次没开专项。harness、model 在开专项时是负责人用的：负责人照默认就不填；"
+        return (f"{why}；这次没开专项。harness、model 在开专项时是负责人用的：负责人跟管家用同一套配置，照默认就不填；"
                 "主人要专项的话题用哪个模型，写进 prompt，负责人开话题时照办。")
     return {"harness": plan["harness"], "model": plan["model"], "effort": plan["effort"]}
 
@@ -307,8 +307,9 @@ class Projects:
 
     def step_lead(self, record) -> bool:
         """The lead's topic: topic.json with ``project`` {id, role lead}; its Harness, model and budget as app/lead_harness.py
-        ``binding`` picks them (what the butler's call named for it, else the settings' 专项负责人, else the butler's own, from
-        the butler's topic.json or as its first message would write them); the workspace of the topic the
+        ``binding`` picks them (what the butler's call named for it, kept as the lead's own while the butler's setting stays as
+        it is, ``OWN``; else the butler's setting, the lead's too, else the butler's topic.json or what its first message would
+        write); the workspace of the topic the
         project grew from (else the one the direct start chose, the home, else the butler's), locked, and the repositories
         of both, read."""
         state, chat, pid = Path(self.env.state_dir), str(record["chat_id"]), record["id"]
@@ -326,10 +327,13 @@ class Projects:
                 raise RuntimeError("no enabled Harness can run the lead: none takes the Bridge tools")
         source = read_object(topic_file(state, origin["topic_id"])) if origin.get("topic_id") else {}
         data = {key: value for key, value in root.items() if key not in LEAD_DROPS}
-        chosen = lead_harness.binding(self.env.topics.apps, root, origin.get("lead"), butler_settings.load(state).lead)
+        chosen = lead_harness.binding(self.env.topics.apps, root, origin.get("lead"))
         if (chosen["harness_id"], chosen["model"]) != (root.get("harness_id"), root.get("model")):
             data.pop("work_mode", None)  # The butler's model's own mode, if any: not the lead's model's.
         data.update(harness_id=chosen["harness_id"], model=chosen["model"], effort=chosen["effort"])
+        butler_now = butler_harness.current(state, self.env.topics.apps) if chosen["source"] == "call" else {}
+        if butler_now:
+            data[projects.LEAD_OWN] = butler_now  # Its own until the butler's setting changes (app/lead_harness.py follow).
         name = source.get("workspace_name") or origin.get("workspace") or root.get("workspace_name") or ""
         workdir = source.get("workdir") or origin.get("workdir") or root.get("workdir") or ""
         if devices.is_device_value(workdir):

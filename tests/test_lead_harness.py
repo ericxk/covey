@@ -1,5 +1,5 @@
-"""A project's lead on a Harness of its own (T700): what a new lead runs on (app/lead_harness.py binding: the butler's call, the
-设置 card's 专项负责人, else the butler's), the 专项卡's 换配置 (app/harness_switch.py with the project named: only models a lead
+"""A project's lead and its Harness (T700, T982): what a new lead runs on (app/lead_harness.py binding: the butler's call, else
+the butler's: one setting for both), how a lead follows the butler's setting (``follow``), the 专项卡's 换配置 (app/harness_switch.py with the project named: only models a lead
 can run on, no workspace rows, a reply to the 专项卡), the card's input box after it (app/project_facts.py), and the web page's
 side (data contract v36: the lead's ``config``, its ``switch``, a failed lead turn's 换个模型, the models' ``bridge_tools``)."""
 from __future__ import annotations
@@ -46,23 +46,20 @@ class BindingTest(unittest.TestCase):
         self.apps = {"claude": app("claude"), "codex": app("codex"), "dsh": app("dsh", tools=False)}
         self.root = {"harness_id": "claude", "model": "opus-x", "effort": "max"}
 
-    def test_the_calls_choice_then_the_settings_then_the_butlers(self):
+    def test_the_calls_choice_then_the_butlers(self):
         call = {"harness": "codex", "model": "gpt-x", "effort": "high"}
-        settings = butler_settings.LeadModel(harness="claude", model="sonnet-x", effort="low")
-        self.assertEqual(lead_harness.binding(self.apps, self.root, call, settings),
+        self.assertEqual(lead_harness.binding(self.apps, self.root, call),
                          {"harness_id": "codex", "model": "gpt-x", "effort": "high", "source": "call"})
-        self.assertEqual(lead_harness.binding(self.apps, self.root, {}, settings),
-                         {"harness_id": "claude", "model": "sonnet-x", "effort": "low", "source": "settings"})
-        self.assertEqual(lead_harness.binding(self.apps, self.root, None, butler_settings.LeadModel()),
+        self.assertEqual(lead_harness.binding(self.apps, self.root, {}),
                          {"harness_id": "claude", "model": "opus-x", "effort": "max", "source": "butler"})
 
     def test_a_harness_that_cannot_run_a_lead_here_gives_way(self):
         for name in ("dsh", "agy"):  # No Bridge tools; not enabled.
             with self.subTest(name=name):
-                found = lead_harness.binding(self.apps, self.root, None, butler_settings.LeadModel(harness=name))
+                found = lead_harness.binding(self.apps, self.root, {"harness": name})
                 self.assertEqual((found["harness_id"], found["source"]), ("claude", "butler"))
         # 敏感词脱敏 is retired (T947): a butler topic.json that still has the flag does not narrow the lead's Harness.
-        found = lead_harness.binding(self.apps, {**self.root, "redaction": True}, {"harness": "codex"}, None)
+        found = lead_harness.binding(self.apps, {**self.root, "redaction": True}, {"harness": "codex"})
         self.assertEqual((found["harness_id"], found["source"]), ("codex", "call"))
 
     def test_why_a_harness_cannot_run_a_lead(self):
@@ -75,21 +72,29 @@ class BindingTest(unittest.TestCase):
         self.assertEqual(list(lead_harness.lead_choices(menu)), ["claude:a", "codex:b"])
         self.assertFalse(lead_harness.can_lead(None))
 
-    def test_the_saved_choice_is_read_from_either_shape(self):
-        self.assertEqual(lead_harness.wanted_of(butler_settings.LeadModel(harness=" codex ", model="m")),
+    def test_the_calls_choice_is_read_stripped(self):
+        self.assertEqual(lead_harness.wanted_of({"harness": " codex ", "model": "m"}),
                          {"harness": "codex", "model": "m", "effort": ""})
         self.assertEqual(lead_harness.wanted_of({"harness": "", "model": "m"}), {})
         self.assertEqual(lead_harness.wanted_of("codex"), {})
 
+    def test_a_lead_keeps_its_own_only_while_the_butlers_is_what_it_was(self):
+        butler_now = {"harness": "claude", "model": "opus-x", "effort": "max"}
+        self.assertTrue(lead_harness.keeps_own({"lead_own": dict(butler_now)}, butler_now))
+        self.assertFalse(lead_harness.keeps_own({"lead_own": {**butler_now, "effort": "low"}}, butler_now))
+        self.assertFalse(lead_harness.keeps_own({}, butler_now))
+
 
 class SettingsFileTest(unittest.TestCase):
-    def test_the_leads_model_is_saved_and_read_back_and_a_bad_field_reads_as_none(self):
+    def test_the_retired_lead_setting_is_not_read_and_a_write_keeps_it_for_an_older_release(self):
         with tempfile.TemporaryDirectory() as tmp:
-            butler_settings.update(tmp, lead=butler_settings.LeadModel(harness="codex", model="gpt-x", effort="high"))
-            self.assertEqual(json.loads((Path(tmp) / butler_settings.FILE).read_text())["lead"],
-                             {"harness": "codex", "model": "gpt-x", "effort": "high"})
-            self.assertEqual(butler_settings.load(tmp).lead.harness, "codex")
-        self.assertEqual(butler_settings.from_json({"lead": "codex"}).lead, butler_settings.LeadModel())
+            old = {"harness": "codex", "model": "gpt-x", "effort": "high"}
+            write_json(Path(tmp) / butler_settings.FILE, {"lead": old, "model": "opus-x"})
+            loaded = butler_settings.load(tmp)
+            self.assertFalse(hasattr(loaded, "lead"))
+            butler_settings.update(tmp, effort="max")
+            saved = json.loads((Path(tmp) / butler_settings.FILE).read_text())
+            self.assertEqual((saved["lead"], saved["model"], saved["effort"]), (old, "opus-x", "max"))
 
 
 class StartTest(UpCase):
@@ -100,29 +105,109 @@ class StartTest(UpCase):
         project = projects.read_record(self.state, answer["data"]["project_id"])
         return project, load_topic(self.state, project["lead_topic_id"])
 
-    def test_the_settings_lead_model_makes_the_new_lead(self):
-        butler_settings.update(self.state, lead=butler_settings.LeadModel(harness="codex", model="codex-model", effort="high"))
+    def test_the_new_lead_runs_on_the_butlers_and_an_old_lead_setting_is_not_read(self):
+        write_json(self.state / butler_settings.FILE, {"lead": {"harness": "codex", "model": "codex-model", "effort": "high"}})
         project, lead = self.lead_of(self.start("p1", project=True, title="迁移订单库", prompt="把订单库迁到新集群"))
-        self.assertEqual((lead["harness_id"], lead["model"], lead["effort"]), ("codex", "codex-model", "high"))
+        self.assertEqual((lead["harness_id"], lead["model"], lead["effort"]), ("claude", "claude-opus-x", "medium"))
         self.assertEqual((lead["workspace_name"], lead["binding_revision"]), ("project", 1))  # Where it reads: unchanged.
         self.assertNotIn("lead", project["origin"])
-        self.assertTrue(any("harness=codex from=settings" in line for line in self.logs), self.logs[-5:])
+        self.assertNotIn(projects.LEAD_OWN, lead)
+        self.assertTrue(any("harness=claude from=butler" in line for line in self.logs), self.logs[-5:])
 
-    def test_a_harness_the_call_names_is_the_leads_and_one_that_cannot_lead_opens_nothing(self):
-        butler_settings.update(self.state, lead=butler_settings.LeadModel(harness="agy"))
+    def test_a_harness_the_call_names_is_the_leads_own_and_one_that_cannot_lead_opens_nothing(self):
         project, lead = self.lead_of(self.start("p1", project=True, title="迁移订单库", prompt="x", harness="codex"))
         self.assertEqual(lead["harness_id"], "codex")
         self.assertEqual(project["origin"]["lead"]["harness"], "codex")
+        # Its own while the butler's setting stays as it is now (app/lead_harness.py follow).
+        self.assertEqual(lead[projects.LEAD_OWN]["harness"], "claude")
         with without_tools():
             refused = self.start("p2", project=True, title="另一个", prompt="x", harness="dsh")
         self.assertFalse(refused["ok"])
         self.assertIn(lead_harness.CANNOT_LEAD, refused["text"])
         self.assertEqual(len(projects.records(self.state)), 1)
 
-    def test_none_chosen_or_one_not_enabled_is_the_butlers_as_before(self):
-        butler_settings.update(self.state, lead=butler_settings.LeadModel(harness="gone", model="x"))
-        _, lead = self.lead_of(self.start("p1", project=True, title="迁移订单库", prompt="x"))
-        self.assertEqual((lead["harness_id"], lead["model"], lead["effort"]), ("claude", "claude-opus-x", "medium"))
+
+class FollowTest(UpCase):
+    """A lead that is there follows the butler's setting (T982: one setting for both)."""
+
+    def setUp(self):
+        super().setUp()
+        butler_settings.update(self.state, harness="claude", model="claude-opus-x", effort="medium")
+        answer = self.start("p1", project=True, title="迁移订单库", prompt="把订单库迁到新集群")
+        self.assertTrue(answer["ok"], answer)
+        self.pid = answer["data"]["project_id"]
+        self.lead = projects.read_record(self.state, self.pid)["lead_topic_id"]
+        idle = mock.patch.object(self.app.topics.runtime.jobs, "in_topic", return_value=False)
+        idle.start()
+        self.addCleanup(idle.stop)
+
+    def follow(self):
+        return lead_harness.follow(self.app.topics, self.state, projects.read_record(self.state, self.pid))
+
+    def topic(self):
+        return load_topic(self.state, self.lead)
+
+    def test_the_same_setting_changes_nothing(self):
+        before = self.topic()
+        self.assertEqual(self.follow(), "")
+        self.assertEqual(self.topic(), before)
+
+    def test_a_new_model_or_budget_is_written_for_the_next_turn_on_the_same_session(self):
+        butler_settings.update(self.state, model="claude-model", effort="high")
+        self.assertEqual(self.follow(), "model")
+        topic = self.topic()
+        self.assertEqual((topic["harness_id"], topic["model"], topic["effort"], topic["binding_revision"]),
+                         ("claude", "claude-model", "high", 1))
+        self.assertEqual(self.follow(), "")
+
+    def test_a_new_harness_rebinds_the_lead_as_a_switch_does_once_it_is_idle(self):
+        butler_settings.update(self.state, harness="codex", model="codex-model", effort="high")
+        upsert_job_record(self.state, "lead-busy", topic_id=self.lead, chat_id=CHAT, job_id=9, status="running",
+                          harness_id="claude")
+        self.assertEqual(self.follow(), "wait")
+        self.assertEqual(self.topic()["harness_id"], "claude")
+        upsert_job_record(self.state, "lead-busy", status="done")
+        self.assertEqual(self.follow(), "harness", self.logs[-3:])
+        topic = self.topic()
+        self.assertEqual((topic["harness_id"], topic["model"], topic["effort"], topic["binding_revision"]),
+                         ("codex", "codex-model", "high", 2))
+        self.assertEqual([each["to"]["harness_id"] for each in topic["switches"]], ["codex"])
+        self.assertNotIn(projects.LEAD_OWN, topic)  # It follows on.
+        self.assertTrue(projects.is_lead_topic(self.state, self.lead, CHAT))
+
+    def test_a_question_the_owner_has_not_answered_holds_a_new_harness(self):
+        folder = self.state / "questions"
+        folder.mkdir(parents=True, exist_ok=True)
+        write_json(folder / "q1.json", {"topic_id": self.lead, "chat_id": CHAT, "status": "pending"})
+        butler_settings.update(self.state, harness="codex", model="codex-model", effort="high")
+        self.assertEqual(self.follow(), "wait")
+        self.assertEqual(self.topic()["harness_id"], "claude")
+
+    def test_a_lead_switched_by_hand_keeps_its_own_until_the_setting_changes(self):
+        from covey.app.binding import switch_topic
+        found = lead_harness.target(self.app.topics, self.state, self.lead, CHAT)
+        self.assertIsNotNone(found)
+        _, context, topic, _ = found
+        form = {"harness_id": topic["harness_id"], "binding_revision": topic["binding_revision"], "job_id": None}
+        switch_topic(self.app.topics, context, CHAT, form, "codex", "codex-model", "high")
+        self.assertEqual(self.topic()[projects.LEAD_OWN], {"harness": "claude", "model": "claude-opus-x", "effort": "medium"})
+        self.assertEqual(self.follow(), "")
+        self.assertEqual(self.topic()["harness_id"], "codex")
+        butler_settings.update(self.state, harness="agy", model="agy-model", effort="")
+        self.assertEqual(self.follow(), "harness")
+        topic = self.topic()
+        self.assertEqual((topic["harness_id"], topic["model"]), ("agy", "agy-model"))
+        self.assertNotIn(projects.LEAD_OWN, topic)
+
+    def test_the_loop_brings_active_and_paused_leads_along(self):
+        from covey.app import project_loop
+        butler_settings.update(self.state, model="claude-model")
+        projects.update(self.state, self.pid, lambda data: data.update(state=projects.PAUSED))
+        loop = project_loop.ProjectLoop(self.app.runtime, self.env)
+        with mock.patch.object(project_loop.ProjectLoop, "look") as look:
+            loop.tick(now=1_900_000_000.0)
+        self.assertEqual(self.topic()["model"], "claude-model")
+        look.assert_not_called()  # A paused project is not looked at; its lead follows all the same.
 
 
 class CardSwitchTest(UpCase):
@@ -190,6 +275,8 @@ class CardSwitchTest(UpCase):
         self.assertEqual((topic["project"]["role"], topic["workspace_name"]), ("lead", "project"))
         self.assertEqual([s["to"]["harness_id"] for s in topic["switches"]], ["codex"])
         self.assertTrue(projects.is_lead_topic(self.state, self.lead, CHAT))
+        # Its own while the butler's setting stays as it is (app/lead_harness.py follow).
+        self.assertEqual(topic[projects.LEAD_OWN]["harness"], "claude")
         words = hs.done_text(done, done["models"]["codex:codex-model"], topic["effort"], "", None,
                              (done["switched"]["from"], done["switched"]["to"]))
         self.assertIn("专项「迁移订单库」的负责人", words)

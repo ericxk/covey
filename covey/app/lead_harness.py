@@ -1,25 +1,38 @@
 """What Harness, model and budget a project's lead runs with (docs/projects.md 负责人用哪个 Harness), COVEY_PROJECTS=1.
 
-A new lead (app/projects.py step_lead) takes, in this order, the first of these that can run it: what the butler's call
-named for it (topic_start with ``project`` true and a ``harness`` or ``model``, kept in the record's origin as ``lead``),
-the settings' (core/butler_settings.py LeadModel, the 设置 card's 专项负责人), else the butler's own (its topic.json, else
-what its first message would write). A Harness can run a lead when it is enabled here, takes the Bridge's tools
-(core/harness.py bridge_tools: the lead's tools, and the read-only hold app/tool_limits.py puts on its turn).
+The lead and the butler have one setting (T982): the 设置 card's and the web page's 管家和负责人 section, the butler's own
+Harness, model and budget (core/butler_settings.py; app/butler_harness.py current). There is no 专项负责人 setting of its own any more.
 
-A lead that is there keeps its own until the owner changes it: 换配置 on the 专项卡 (app/harness_switch.py) or on the web page
-(app/web_switch.py), both of which offer only the menu's models ``can_lead`` allows, and a workspace the lead keeps.
+A new lead (app/projects.py step_lead) takes what the butler's call named for it (topic_start with ``project`` true and a
+``harness`` or ``model``, kept in the record's origin as ``lead``) while that can run it, else the butler's (``binding``). A
+Harness can run a lead when it is enabled here and takes the Bridge's tools (core/harness.py bridge_tools: the lead's tools,
+and the read-only hold app/tool_limits.py puts on its turn).
+
+A lead that is there follows the butler's setting (``follow``, from app/project_loop.py at each look of a live project): a
+new model or budget is written into its topic.json for its next turn, as the butler's are (app/butler.py keep_topic); a new
+Harness waits until the lead has nothing queued, running or asked and then rebinds it as 换配置 does (app/binding.py
+switch_topic: a new session, handed the conversation). A lead given its own (换配置 on the 专项卡, app/harness_switch.py, or
+on the web page, app/web_switch.py, both offering only the menu's models ``can_lead`` allows, and the butler's call naming
+one) keeps it while the butler's setting stays what it was then (core/projects.py LEAD_OWN, in its topic.json); the
+next change of the setting takes it along again.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
+from covey.app import butler_harness
+from covey.app.binding import OPEN_FOR_THE_OWNER, switch_topic
 from covey.core import projects
 from covey.core.harness import backend_capabilities
+from covey.core.locks import LOCK
+from covey.core.state import Unreadable, read_for_write, write_json
+from covey.core.store import directory_store
 from covey.core.text import cut
-from covey.core.topics import load_topic
+from covey.core.topics import load_topic, topic_file
 
 # Said where a model cannot run a lead: on the 换配置 card, by the web page's switch, to the butler's topic_start.
 CANNOT_LEAD = "负责人只能用能接 Bridge 工具的 Harness（和管家能选的一样），它要用这些工具派话题，并在上面守住只读"
+OWN = projects.LEAD_OWN  # topic.json of a lead given its own Harness, model and budget (``keeps_own``).
 
 
 def can_lead(entry) -> bool:
@@ -52,26 +65,113 @@ def refusal(apps, name) -> str:
 
 
 def wanted_of(value) -> dict:
-    """{harness, model, effort} of a choice saved for a lead (the record's origin ``lead``, or the settings' LeadModel as a
-    mapping), the texts stripped; {} when it names no Harness."""
-    if hasattr(value, "harness"):
-        value = {"harness": value.harness, "model": value.model, "effort": value.effort}
+    """{harness, model, effort} of a choice saved for a lead (the record's origin ``lead``), the texts stripped; {} when it
+    names no Harness."""
     if not isinstance(value, dict):
         return {}
     found = {key: value.get(key).strip() if isinstance(value.get(key), str) else "" for key in ("harness", "model", "effort")}
     return found if found["harness"] else {}
 
 
-def binding(apps, root, call=None, settings=None) -> dict:
-    """{harness_id, model, effort, source} a new lead runs with: ``call`` (what the butler's call named for it), else
-    ``settings`` (the settings' LeadModel), each as ``wanted_of`` reads it and taken only while its Harness can run a lead
-    (``runs_lead``); else ``root``'s own, the butler's. ``source``
-    says which: "call", "settings" or "butler"."""
-    for source, choice in (("call", wanted_of(call)), ("settings", wanted_of(settings))):
-        if choice and runs_lead(apps.get(choice["harness"])):
-            return {"harness_id": choice["harness"], "model": choice["model"], "effort": choice["effort"], "source": source}
+def binding(apps, root, call=None) -> dict:
+    """{harness_id, model, effort, source} a new lead runs with: ``call`` (what the butler's call named for it), taken
+    while its Harness can run a lead (``runs_lead``); else ``root``'s own, the butler's topic.json (what the butler runs on,
+    by the setting both share; ``follow`` brings it along where the setting changed since). ``source`` says which: "call" or
+    "butler"."""
+    choice = wanted_of(call)
+    if choice and runs_lead(apps.get(choice["harness"])):
+        return {"harness_id": choice["harness"], "model": choice["model"], "effort": choice["effort"], "source": "call"}
     return {"harness_id": str(root.get("harness_id") or ""), "model": str(root.get("model") or ""),
             "effort": str(root.get("effort") or ""), "source": "butler"}
+
+
+def triple(data) -> tuple:
+    """(harness, model, effort) of a topic.json ``data`` (harness_id) or an app/butler_harness.py ``current``-shaped mapping."""
+    return (str(data.get("harness_id", data.get("harness")) or ""), str(data.get("model") or ""), str(data.get("effort") or ""))
+
+
+def keeps_own(data, butler) -> bool:
+    """Whether the lead whose topic.json is ``data`` keeps its own Harness, model and budget against the butler's ``butler``:
+    it was given them (``OWN``) while the butler's were what they are still."""
+    own = data.get(OWN)
+    return isinstance(own, dict) and triple(own) == triple(butler)
+
+
+def stale_questions(state_dir, topic_id) -> bool:
+    """Whether the lead ``topic_id`` has a question the owner has not answered (or set aside): a new Harness would void it
+    (app/binding.py retire_open_questions), so the switch waits for the answer."""
+    return any(record.get("status") in OPEN_FOR_THE_OWNER
+               for _, record in directory_store(Path(state_dir) / "questions").query(topic_id=topic_id))
+
+
+def rewrite(path, change) -> bool:
+    """topic.json at ``path`` changed in place under LOCK by ``change(data)`` (False: leave it), read with read_for_write so a
+    file that cannot be read now is not written. Whether it was written."""
+    with LOCK:
+        try:
+            fresh = read_for_write(path)
+        except Unreadable:
+            return False
+        if not fresh or not change(fresh):
+            return False
+        write_json(path, fresh, ensure_ascii=False, indent=2)
+    return True
+
+
+def same_harness(data, butler) -> bool:
+    """``data`` (a lead's topic.json) given the butler's model and budget while it is on the butler's Harness still; the old
+    model's own work mode, if any, goes with it, as does a choice of its own (``OWN``). Whether it applies."""
+    if data.get("harness_id") != butler["harness"]:
+        return False
+    if data.get("model") != butler["model"]:
+        data.pop("work_mode", None)
+    data.update(model=butler["model"], effort=butler["effort"])
+    data.pop(OWN, None)
+    return True
+
+
+def follow(topics, state_dir, record) -> str:
+    """The lead of the live project ``record`` brought to the butler's setting (app/butler_harness.py current) unless it keeps its own
+    (``keeps_own``): a new model or budget written into its topic.json under LOCK (its next turn takes it, as the butler's
+    does), a new Harness through app/binding.py switch_topic (a new session, handed the conversation) once it has nothing
+    queued, running or waiting for the owner and its 专项卡 was sent. What it did: "" nothing, "model", "harness", or "wait"
+    (a new Harness that waits). Never raises past a ValueError of the switch (busy: "wait")."""
+    state, lead, chat = Path(state_dir), str(record.get("lead_topic_id") or ""), str(record.get("chat_id") or "")
+    if not lead or not chat:
+        return ""
+    path = topic_file(state, lead)
+    try:
+        data = read_for_write(path)  # Read for a write: one that cannot be read now changes nothing.
+    except Unreadable:
+        return ""
+    if not data.get("harness_id") or not isinstance(data.get("project"), dict):
+        return ""  # Not bound yet (app/projects.py step_lead writes it).
+    butler = butler_harness.current(state, topics.apps)
+    if not butler or not runs_lead(topics.apps.get(butler["harness"])) or keeps_own(data, butler):
+        return ""
+    if triple(data) == triple(butler):
+        if OWN in data:  # Given its own once, and the butler's caught up with it since: it follows from now on.
+            rewrite(path, lambda fresh: fresh.pop(OWN, None) or True)
+        return ""
+    if data["harness_id"] == butler["harness"]:
+        if not rewrite(path, lambda fresh: same_harness(fresh, butler)):
+            return ""
+        topics.runtime.log(f"project lead follows butler project={str(record.get('id'))[:8]} model={butler['model'] or '-'}")
+        return "model"
+    if stale_questions(state, lead):
+        return "wait"
+    found = target(topics, state, lead, chat)
+    if found is None:
+        return "wait"
+    _, context, topic, _ = found
+    form = {"harness_id": topic.get("harness_id"), "binding_revision": topic.get("binding_revision", 1), "job_id": None}
+    try:
+        switch_topic(topics, context, chat, form, butler["harness"], butler["model"], butler["effort"], following=True)
+    except ValueError as exc:  # Busy, or changed meanwhile: a later look tries again.
+        topics.runtime.log(f"project lead follow waits project={str(record.get('id'))[:8]}: {exc}"[:300])
+        return "wait"
+    topics.runtime.log(f"project lead follows butler project={str(record.get('id'))[:8]} harness={butler['harness']}")
+    return "harness"
 
 
 def target(topics, state_dir, topic_id, chat, project=None):

@@ -3,8 +3,8 @@ chat. The butler only sends it (the tool ``settings_panel``, TOOLS); it cannot c
 
 It is the bot menu's 设置 card's tab 配置 (app/settings_hub.py, cards/settings_hub.py CONFIG), one section a use: 新话题
 (every new topic's preselection), 管家 (the butler's own; its 私聊顶层的消息 row is retired, MODE_KINDS: an older card's
-click says MODE_RETIRED and changes nothing), 专项负责人 (what a new
-project's lead runs on, with COVEY_PROJECTS=1: app/lead_harness.py) and 子 Agent; the
+click says MODE_RETIRED and changes nothing; titled 管家和负责人 with COVEY_PROJECTS=1, a project's lead runs on the same:
+app/lead_harness.py; the 专项负责人 section's rows are retired, LEAD_KINDS: an older card's click says LEAD_RETIRED) and 子 Agent; the
 pages 管家, 新话题 and 模型 it took the place of are retired into it. Its 工作区 and 运行方式 rows and the 工作区 tab's 保存用途 are gone
 (app/card_actions.py WORKSPACE_KINDS): an older card's click on one gets MOVED_CARDS's line and changes nothing; the repositories are the 设置 card's
 仓库 tab (app/workspace_manager.py; ``pages``: this panel redraws that tab through it for a record still on it) and the web page's.
@@ -36,7 +36,7 @@ from covey.cards.butler_panel import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSIS
                                                     RETIRED_KINDS, RETIRED_NOTICE, SUBAGENTS,
                                                     TOPIC_EFFORT, TOPIC_HARNESS, TOPIC_MODEL, TOPIC_PROVIDER,
                                                     CLAUDE, follow_text,
-                                                    LEAD_EFFORT, LEAD_HARNESS, LEAD_MODEL, LEAD_PROVIDER, MORE_KINDS,
+                                                    LEAD_KINDS, LEAD_RETIRED, MORE_KINDS,
                                                     PART_OF, SECTION, SECTIONS,
                                                     butler_panel_card)
 from covey.cards.launch_config import effort_choices
@@ -53,14 +53,15 @@ MENU_KEY = 'main_thread_settings'  # The bot menu's event key that opens the 设
 OWNER_ONLY = '⚠️ 只有机器人主人能改管家的设置。'
 GONE = '⚠️ 这个选项已不可用，卡片已按最新设置重画。'
 UNREADABLE_NOTICE = '⚠️ ' + butler_settings.UNREADABLE + '。'
-LEAD = 'lead'  # The scope of 专项负责人's rows (ROW_CHANGES).
 ASSIST_SCOPE = 'assist'  # The scope of 辅助模型's 供应商, 模型 and 思考预算 rows (ROW_CHANGES).
 # Said on the card once another setting was saved (docs/ui.md 5.2: 保存后用一句灰字回执), by the scope of the row
 # (ROW_CHANGES), else its page.
-SAVED = {BUTLER: '已保存：管家下一轮起照这个来。', TOPIC: '已保存：之后新开的话题照这个来。', WORKSPACE: '已保存。',
-         LEAD: '已保存：之后新建的专项，负责人照这个来；已有的专项在专项卡上点「换配置」。'}
+SAVED = {BUTLER: '已保存：管家下一轮起照这个来。', TOPIC: '已保存：之后新开的话题照这个来。', WORKSPACE: '已保存。'}
 # A row whose change waits for the butler to be idle and starts a new session (app/butler.py write_topic).
 SAVED_NEW_SESSION = '已保存：管家手上这一轮做完后换过去，开一个新会话，最近的对话会带上。'
+# The same two with COVEY_PROJECTS=1: the projects' leads run on the butler's setting (app/lead_harness.py follow).
+SAVED_ROLES = '已保存：管家和各专项的负责人下一轮起照这个来。'
+SAVED_ROLES_SESSION = '已保存：管家和各专项的负责人手上这一轮做完后换过去，各开一个新会话，最近的对话会带上。'
 SAVED_OF = {HARNESS: SAVED_NEW_SESSION,
             **dict.fromkeys((ASSIST, ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT), '已保存：后台活从下一次起照这个来。')}
 
@@ -161,28 +162,16 @@ def pick_butler_harness(rows, choices, option, state_dir):
             'effort': budget_effort(entry, plain_budget(entry, rows.effort)) if entry else ''}
 
 
-def pick_lead_harness(rows, choices, option, state_dir):
-    """专项负责人's Harness: '' follows the butler, emptying the rest; another one that can run a lead (the butler's list, app/lead_harness.py) takes its first model by name and
-    that model's budget, as the butler's (pick_butler_harness)."""
-    if option == rows.harness:
-        return {}
-    if not option:
-        return rows.save(harness='', model='', effort='')
-    if option not in butler_harnesses(choices):
-        return None
-    first = next(iter(models_of(explicit(choices), option)), '')
-    entry = entry_of(choices, option, first)
-    return rows.save(harness=option, model=first,
-                     effort=budget_effort(entry, plain_budget(entry, rows.effort)) if entry else '')
-
-
 def saved_notice(kind):
-    """What the card says once a row of ``kind`` was saved (SAVED_OF, else its scope's or its page's SAVED)."""
+    """What the card says once a row of ``kind`` was saved (SAVED_OF, else its scope's or its page's SAVED); the butler's
+    rows say the leads follow too with COVEY_PROJECTS=1 (SAVED_ROLES)."""
     scope = ROW_CHANGES.get(kind, (None,))[0]
+    if scope == BUTLER and projects.enabled():
+        return SAVED_ROLES_SESSION if kind == HARNESS else SAVED_ROLES
     return SAVED_OF.get(kind) or SAVED.get(scope) or SAVED.get(PAGE_OF.get(kind), '已保存。')
 
 
-# A settings row's kind -> (its scope, BUTLER the butler's own, TOPIC a new topic's or bot-wide, LEAD a new lead's; what a
+# A settings row's kind -> (its scope, BUTLER the butler's own and the leads', TOPIC a new topic's or bot-wide; what a
 # choice on it changes: rows, choices, option, state_dir -> the settings fields, {} for none, None when the choice is
 # no longer offered). The scopes share the 供应商, 模型 and 思考预算 rows'.
 ROW_CHANGES = {
@@ -194,8 +183,6 @@ ROW_CHANGES = {
     # 子 Agent: bot-wide (backends/claude/subagents.py), not a new topic's default, though on that page.
     SUBAGENTS: (TOPIC, lambda rows, choices, option, state_dir: (
         {'subagents': option} if option in SUBAGENT_MODES else None)),
-    LEAD_HARNESS: (LEAD, pick_lead_harness), LEAD_PROVIDER: (LEAD, pick_provider),
-    LEAD_MODEL: (LEAD, pick_model), LEAD_EFFORT: (LEAD, pick_effort),
     ASSIST_PROVIDER: (ASSIST_SCOPE, pick_provider), ASSIST_MODEL: (ASSIST_SCOPE, pick_model),
     ASSIST_EFFORT: (ASSIST_SCOPE, pick_effort),
 }
@@ -203,7 +190,7 @@ ROW_CHANGES = {
 
 def assist_pick(saved, picked, choices):
     """The 辅助模型 a click on its Harness row saves: 自动 and 不用模型 as they are; a Harness other than the one named
-    takes its first model by name and that model's budget, as 专项负责人's (pick_lead_harness), so the rows say what the
+    takes its first model by name and that model's budget, as the butler's (pick_butler_harness), so the rows say what the
     background calls run on; the one named already, nothing new."""
     if not picked.harness or picked.off:
         return picked
@@ -346,6 +333,8 @@ class ButlerPanel:
                 notice = RETIRED_NOTICE
             elif value['kind'] in MODE_KINDS:
                 notice = MODE_RETIRED
+            elif value['kind'] in LEAD_KINDS:
+                notice = LEAD_RETIRED
         with self.menu.lock(path):
             record = self.menu.clicked(path, event)  # Read again: another click may have drawn it since.
             if record is None:
@@ -375,8 +364,8 @@ class ButlerPanel:
         settings = butler_harness.drawn(saved, self.topics.apps)
         defaults = settings.topic_defaults
         kind, option = value['kind'], value.get('option')
-        if kind in RETIRED_KINDS or kind in MODE_KINDS:
-            # 直接开工 and 私聊顶层的消息 are gone: an older card's click changes nothing.
+        if kind in RETIRED_KINDS or kind in MODE_KINDS or kind in LEAD_KINDS:
+            # 直接开工, 私聊顶层的消息 and 专项负责人's own rows are gone: an older card's click changes nothing.
             return {}
         if not isinstance(option, str):
             return None
@@ -392,7 +381,7 @@ class ButlerPanel:
         if change is None:
             return None
         if page == ASSIST_SCOPE:
-            # 辅助模型's: as 专项负责人's, a model named once a Harness is chosen; none under 自动 or 不用模型.
+            # 辅助模型's: as the butler's, a model named once a Harness is chosen; none under 自动 or 不用模型.
             chosen = saved.assist
             if not chosen.harness or chosen.off:
                 return None
@@ -401,16 +390,6 @@ class ButlerPanel:
                                  else default_entry(choices, chosen.harness)),
                         lambda entry, option: budget_effort(entry, option) if option else '',
                         lambda **fields: {'assist': dataclasses.replace(chosen, **fields)})
-        elif page == LEAD:
-            if not projects.enabled():
-                return None  # A card drawn while projects were on: the section is gone.
-            # 专项负责人's: as the butler's rows, a model named once a Harness is chosen.
-            lead = settings.lead
-            rows = Rows(lead.harness, lead.model, lead.effort, False,
-                        lambda: (entry_of(choices, lead.harness, lead.model) if lead.model
-                                 else default_entry(choices, lead.harness)),
-                        lambda entry, option: budget_effort(entry, option) if option else '',
-                        lambda **fields: {'lead': dataclasses.replace(lead, **fields)})
         elif page == BUTLER:
             # The butler's own Harness; no model is its default model (default_entry), whose budgets the 思考预算 row
             # offers and the turn runs with. Its topic.json takes a budget as it is (app/butler.py keep_topic): 推荐 is

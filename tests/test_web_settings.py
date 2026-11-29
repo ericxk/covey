@@ -120,29 +120,19 @@ class WebSettingsTest(SettingsCase):
                     self.assertEqual(self.op(what="row", kind=kind, option="claude"), ("failed", REVIEW_RETIRED))
         self.assertEqual(json.loads(path.read_text())["review"], kept)
 
-    def test_the_lead_section_is_the_cards_and_its_model_changes_on_the_page(self):
-        """T700: with COVEY_PROJECTS=1 配置 has 专项负责人 as the card does (data contract v36 ``lead``), changed on the page
-        through the card's code; without it there is none."""
+    def test_with_projects_on_the_butlers_section_is_the_leads_too(self):
+        """T982: the butler and the projects' leads have one setting. With COVEY_PROJECTS=1 配置's ``main`` is titled 管家和负责人
+        with the card's ROLES_NOTE and there is no ``lead`` (v36's section); a row of it from an older page is refused with
+        LEAD_RETIRED, and the butler's rows say the leads follow too."""
         self.assertNotIn("lead", self.snap()["config"])
+        self.assertEqual(self.snap()["config"]["main"]["title"], "管家")
         with mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1"}):
-            lead = self.snap()["config"]["lead"]
-            self.assertEqual((lead["title"], lead["note"]), ("专项负责人", web_settings.LEAD_NOTE))
-            harness, = lead["rows"]  # Following the butler: the Harness row alone.
-            self.assertEqual((harness["kind"], harness["current"], harness["editable"]), (cards.LEAD_HARNESS, "", True))
-            from covey.core.roster import CORE_HARNESSES  # An enabled extension's (covey_internal's MASO) may be among them.
-            self.assertEqual([o["value"] for o in harness["options"] if not o["value"] or o["value"] in CORE_HARNESSES],
-                             ["", "claude", "codex", "dsh", "agy"])
-            self.assertEqual(self.op(what="row", kind=cards.LEAD_HARNESS, option="agy"),
-                             ("done", butler_panel.SAVED[butler_panel.LEAD]))
-            self.assertEqual(settings.load(self.ctx.state_dir).lead.harness, "agy")
-            self.assertEqual([r["kind"] for r in self.snap()["config"]["lead"]["rows"]],
-                             [cards.LEAD_HARNESS, cards.LEAD_PROVIDER, cards.LEAD_MODEL, cards.LEAD_EFFORT])
-            self.assertIn("负责人 ", self.snap()["config"]["summary"])
-            # One that cannot take the Bridge's tools is not offered (DeepSeek Harness made one for the test).
-            from covey.core.harness import HarnessCapabilities
-            with mock.patch("covey.backends.dsh.bridge.DshBackend.capabilities", lambda self, ctx: HarnessCapabilities()):
-                self.assertEqual(self.op(what="row", kind=cards.LEAD_HARNESS, option="dsh"), ("failed", web_settings.GONE))
-        self.assertEqual(self.op(what="row", kind=cards.LEAD_HARNESS, option="claude"), ("failed", web_settings.GONE))
+            found = self.snap()["config"]
+            self.assertNotIn("lead", found)
+            self.assertEqual((found["main"]["title"], found["main"]["note"]), (cards.ROLES, cards.ROLES_NOTE))
+            self.assertIn("管家和负责人 ", found["summary"])
+            self.assertEqual(self.op(what="row", kind=cards.LEAD_HARNESS, option="agy"), ("failed", cards.LEAD_RETIRED))
+            self.assertEqual(self.op(what="row", kind=cards.COMPACT, option="100000"), ("done", butler_panel.SAVED_ROLES))
 
     def test_the_assist_section_its_row_and_the_recent_calls_with_the_butler_on_or_off(self):
         """T884 辅助模型: 配置 has it whether the butler is on or not (the background calls run without it), its row changed on the

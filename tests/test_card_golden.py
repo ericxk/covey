@@ -1332,7 +1332,7 @@ def settings_cards():
     from covey.cards.proxy_panel import proxy_panel_card
     from covey.cards.settings_hub import folded_hub, tab_row
     from covey.cards.workspace_manager import repos_card
-    from covey.core.butler_settings import AssistChoice, LeadModel, Settings
+    from covey.core.butler_settings import AssistChoice, Settings
 
     tabs = ["config", "repos", "groups"]
     ASSIST_ROW = {"options": [("auto", "自动（跟随管家）"), ("claude", "Claude Code"), ("codex", "Codex"),
@@ -1358,18 +1358,17 @@ def settings_cards():
                                     page="config"),
         "config_butler": butler_panel_card("c" * 24, {**view, "open": "butler"}, Settings(), BUTLER_CHOICES,
                                            ["bridge", "docs"], top=row("config"), page="config"),
-        # T700: 专项负责人 with COVEY_PROJECTS=1, following the butler or a model chosen for it; its Harness row lists the
-        # Harnesses whose models take the Bridge's tools.
-        "config_lead": butler_panel_card("c" * 24, {**view, "open": "lead"}, Settings(), LEAD_CHOICES,
-                                         ["bridge", "docs"], top=row("config"), page="config", lead_on=True),
-        "config_lead_chosen": butler_panel_card(
-            "c" * 24, {**view, "open": "lead"},
-            Settings(lead=LeadModel(harness="codex", model="gpt-6", effort="high")),
-            LEAD_CHOICES, ["bridge", "docs"], top=row("config"), page="config", lead_on=True),
+        # T982: with COVEY_PROJECTS=1 the butler and the projects' leads have one setting, the 管家和负责人 section (no
+        # 专项负责人 section of its own); with the butler off it is the leads' alone, 负责人.
+        "config_roles": butler_panel_card("c" * 24, {**view, "open": "butler"}, Settings(), LEAD_CHOICES,
+                                          ["bridge", "docs"], top=row("config"), page="config", lead_on=True),
+        "config_roles_no_butler": butler_panel_card("c" * 24, {**view, "open": "butler"}, Settings(), LEAD_CHOICES,
+                                                    ["bridge", "docs"], top=row("config"), page="config", lead_on=True,
+                                                    butler_on=False),
         # T884: 辅助模型, a section of its own (the owner's choice A), shown with the butler off too.
         "config_assist": butler_panel_card("c" * 24, {**view, "open": "assist"}, Settings(), BUTLER_CHOICES,
                                            ["bridge", "docs"], top=row("config"), page="config", assist=ASSIST_ROW),
-        # T924: one setting for every background call; a Harness named there with its 供应商, 模型 and 思考预算 as 专项负责人's.
+        # T924: one setting for every background call; a Harness named there with its 供应商, 模型 and 思考预算 as the butler's.
         "config_assist_named": butler_panel_card(
             "c" * 24, {**view, "open": "assist"}, Settings(assist=AssistChoice(harness="codex", model="gpt-6", effort="high")),
             LEAD_CHOICES, ["bridge", "docs"], top=row("config"), page="config", assist=ASSIST_NAMED),

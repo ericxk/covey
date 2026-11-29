@@ -979,11 +979,11 @@ export interface SettingsConfigPage {
   main?: SettingsConfigMain;
   /** 独立复核：T937 下线，新版 Covey 不再推；旧版推来的页面也不画，改它的行新版回“独立复核已下线” */
   review?: SettingsConfigSection;
-  /** v36：专项负责人（开了 COVEY_PROJECTS 才有）：新建的专项，负责人用这里选的 Harness、模型、思考预算；行的 key 是 l_harness、l_provider、l_model、l_effort，
-   * 改行同管家一段（settings 的 row）。已有专项的负责人在它自己的配置栏换（话题条目 kind=lead 的 config） */
+  /** v36：专项负责人自己的一段。T982 起新版 Covey 不再推：负责人和管家用同一套配置，main 一段的标题是“管家和负责人”（开了 COVEY_PROJECTS 时），
+   * 说明在 main.note；旧版推来的照旧画，改它的行新版回“已并进管家和负责人”。单个专项的负责人仍可在它自己的配置栏换（话题条目 kind=lead 的 config） */
   lead?: SettingsConfigSection;
   /** 辅助模型（T884）：分流、整理专项、记忆自己长这些后台活都用这一套。行：key assist（kind bridge_main_assist_harness：自动、各 Harness、不用模型）；
-   * T924 起点名了 Harness 再有 a_provider、a_model、a_effort（kind bridge_main_assist_provider/model/effort，同专项负责人）；
+   * T924 起点名了 Harness 再有 a_provider、a_model、a_effort（kind bridge_main_assist_provider/model/effort，同管家一段）；
    * 改行同别的段：settings 的 row，管家关着也能改；旧版 Covey 只有 assist 一行，没有这一段的更旧 */
   assist?: SettingsConfigAssist;
   more: SettingsRow[];
