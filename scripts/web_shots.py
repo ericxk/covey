@@ -17,6 +17,11 @@ and the 看板 with every part of its right rail (``rail``: the same 额度 and 
 and 记忆's 路径与设备 with each machine's 监控图 (``devices``: five made-up machines, one tight, one offline, one idle, one whose CPU only
 began to be measured; ``demo_devices``), and 设置's 用量 on today (``usage``), on the last 30 days (``usage30``), with its calendar open (``usage_cal``) and at its table of
 days (``usage_table``): six weeks of made-up turns over the demo's topics and models, ``demo_usage``.
+``--stability`` shoots nothing and checks instead that the page holds still (docs/testing.md 网页稳定性检查; docs/ui.md 第 8 节
+手感, U24, U25): on a desktop and a phone, each page's first screen shifts (layout shift, CLS) at most MAX_SHIFT, the document
+itself neither scrolls nor overflows sideways, a computer's page titles sit at one height, a phone's composer is at least
+16px (iOS zooms the page into anything smaller), a phone's topic page has no tab bar, and the page cannot be zoomed;
+stability.json in --out says what was measured, and the exit code is 1 when a check fails.
 ``--variants`` shoots the samples of docs/ui.md 第 12 节 too (VARIANTS: A is the page as built, B and C are drawn
 over it in the browser only, never in the page's code): web-<page>-<variant>-<size>-<theme>.png.
 Only demo data: a demo-app story (a topic waiting on a question, one running, one stopped, one with an unseen result, a
@@ -547,6 +552,76 @@ def shoot(base, cookie, out, browser, pages, variants=False):
         chromium.close()
 
 
+# 网页稳定性检查（--stability）：每页首屏允许的布局位移。超过 0.1 人就看得出“跳了一下”（web.dev 的 CLS 好坏线）
+MAX_SHIFT = 0.1
+STABLE_PAGES = {**PAGES, "running": "/topics/" + "8" * 32}
+# 页面一载入就记布局位移（PerformanceObserver 的 layout-shift，最近有过输入的不算）
+SHIFTS = """(() => { window.__shifts = []; try { new PerformanceObserver((list) => { for (const e of list.getEntries())
+    if (!e.hadRecentInput) window.__shifts.push({ v: e.value, n: (e.sources || []).map((s) => s.node && s.node.className
+    ? String(s.node.className).slice(0, 40) : '').slice(0, 3) }); }).observe({ type: 'layout-shift', buffered: true }); } catch (e) {} })();"""
+LOOK = """() => { const de = document.documentElement; const h1 = document.querySelector('.cv .main .hd h1');
+    const box = document.querySelector('.cv .mcomp .ProseMirror, .cv .mcomp textarea, .cv .composer .ProseMirror, .cv .composer textarea');
+    return { shift: (window.__shifts || []).reduce((a, e) => a + e.v, 0), sources: (window.__shifts || []).slice(0, 3),
+             scrolls: de.scrollHeight > de.clientHeight + 1, overflows: de.scrollWidth > de.clientWidth + 1,
+             title_y: h1 ? Math.round(h1.getBoundingClientRect().top) : null, tabs: !!document.querySelector('.cv .nb-tabs a'),
+             input_px: box ? parseFloat(getComputedStyle(box).fontSize) : null,
+             viewport: (document.querySelector('meta[name=viewport]') || {}).content || '',
+             touch_action: getComputedStyle(de).touchAction }; }"""
+
+
+def stability_problems(looks):
+    """What of the measurements (``looks``: size -> page -> LOOK) breaks the rules; empty when the page holds still."""
+    bad = []
+    for size, pages in looks.items():
+        for name, look in pages.items():
+            if look["shift"] > MAX_SHIFT:
+                bad.append(f"{size} {name}: 首屏位移 {look['shift']:.3f}，超过 {MAX_SHIFT}（{look['sources']}）")
+            if look["scrolls"] or look["overflows"]:
+                bad.append(f"{size} {name}: 整页{'能上下滚' if look['scrolls'] else ''}{'横向溢出' if look['overflows'] else ''}")
+            if "user-scalable=no" not in look["viewport"].replace(" ", ""):
+                bad.append(f"{size} {name}: viewport 没禁缩放（{look['viewport']}）")
+        if size == "desktop":
+            ys = {name: look["title_y"] for name, look in pages.items() if look["title_y"] is not None}
+            if ys and max(ys.values()) - min(ys.values()) > 1:
+                bad.append(f"desktop: 各页标题高度不一样 {ys}")
+        if size == "phone":
+            for name in ("topic", "running"):
+                look = pages.get(name)
+                if look and look["tabs"]:
+                    bad.append(f"phone {name}: 话题页还画着底部标签栏")
+                if look and (look["input_px"] or 0) < 16:
+                    bad.append(f"phone {name}: 输入框 {look['input_px']}px，小于 16px（iOS 聚焦会放大整页）")
+            if pages.get("board") and not pages["board"]["tabs"]:
+                bad.append("phone board: 看板没有底部标签栏")
+            if any(look["touch_action"] != "pan-x pan-y" for look in pages.values()):
+                bad.append(f"phone: html 的 touch-action 不是 pan-x pan-y（{[look['touch_action'] for look in pages.values()]}）")
+    return bad
+
+
+def stability(base, cookie, out, browser):
+    """Measure every page of STABLE_PAGES on a desktop and a phone (dark), write stability.json, say what breaks the rules."""
+    from playwright.sync_api import sync_playwright
+    looks = {}
+    with sync_playwright() as pw:
+        chromium = pw.chromium.launch(**({"executable_path": browser} if browser else {}))
+        for size, options in SIZES.items():
+            context = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
+            context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
+            context.add_init_script("try { localStorage.setItem('covey.theme', 'dark'); } catch (e) {}")
+            context.add_init_script(SHIFTS)
+            page = context.new_page()
+            looks[size] = {}
+            for name, path in STABLE_PAGES.items():
+                page.goto(base + path, wait_until="load")
+                page.wait_for_timeout(4000)
+                looks[size][name] = page.evaluate(LOOK)
+            context.close()
+        chromium.close()
+    bad = stability_problems(looks)
+    (out / "stability.json").write_text(json.dumps({"looks": looks, "problems": bad}, ensure_ascii=False, indent=1), encoding="utf-8")
+    return bad
+
+
 def install(out):
     """The README's four (README) into docs/media/screenshots: scaled down, 256 colours by octree (median cut merges the
     page's orange and red), each well under 100 KB."""
@@ -569,6 +644,8 @@ def main(argv=None):
                         help=f"which of {', '.join([*PAGES, *EXTRA])} (default the README's: {', '.join(README_PAGES)})")
     parser.add_argument("--variants", action="store_true", help="the samples of assist and tidy too (VARIANTS)")
     parser.add_argument("--install", action="store_true", help="put the README's four into docs/media/screenshots (needs Pillow)")
+    parser.add_argument("--stability", action="store_true",
+                        help="shoot nothing: check the page holds still (first-screen shift, title height, no page scroll or zoom, 16px phone input); exit 1 when it does not")
     args = parser.parse_args(argv)
     out = Path(args.out).expanduser().resolve()
     if args.install:
@@ -625,6 +702,10 @@ def main(argv=None):
                                                                           {"key": "nodes", "label": "设备"}]})
                          if each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY else each for each in extra]
             print("pushed", push(state, base, key_file, now, extra), "items")
+            if args.stability:
+                bad = stability(base, login(base, key_file.read_text().strip()), out, args.browser)
+                print("\n".join(bad) if bad else "页面稳定：首屏位移、标题高度、整页滚动和缩放、手机输入框和标签栏都在规矩内", out / "stability.json")
+                return 1 if bad else 0
             shoot(base, login(base, key_file.read_text().strip()), out, args.browser, pages, args.variants)
         finally:
             os.killpg(server.pid, signal.SIGTERM)  # Its whole process group (start_new_session).

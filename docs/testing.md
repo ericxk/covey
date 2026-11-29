@@ -152,6 +152,20 @@ python3 -B scripts/web_shots.py --out /absolute/shots --install                 
 - 构建目录放在检出之外：检出里留着 `web/dist*` 会让隐私检查报错。
 - 只用演示数据，改数据改脚本里的 `demo_state`；换了图同样核对两份 README 的图注。
 
+### 网页稳定性检查
+
+`scripts/web_shots.py --stability` 不截图，用同一套自托管网页和演示数据量“页面跑不跑”：电脑和手机上看板、专项、大厅、等你的话题、在做的话题各打开一次，量首屏 4 秒里的布局位移，再看几条规矩。有一条不对就列出来、退出码 1，量到的数写在 `--out` 下的 `stability.json`：
+
+```bash
+/absolute/venv/bin/python -B scripts/web_shots.py --build /absolute/covey-web --out /absolute/check --stability [--browser /absolute/headless_shell]
+```
+
+- 每页首屏的布局位移（CLS）不超过 `MAX_SHIFT`（0.1，超过人就看得出“跳了一下”）；
+- 整页不能上下滚、不横向溢出（工作台自己管滚动）；电脑各页标题在同一高度（[UI 规范](ui.md#13-拍板记录) U25）；
+- 手机上：看板有底部标签栏、话题页没有（U24），话题页输入框至少 16px（iOS 对更小的字聚焦时整页放大），`viewport` 禁缩放、`html` 的 `touch-action` 只留滑动。
+
+改了网页的样子或外壳（`web/client/src/cv/` 的页面、`Shell.tsx`、`feel.css`、入口 HTML）时，截图验收前跑一次；规则本身的单测在 `tests/test_web_stability.py`。
+
 ### 门面素材
 
 README 顶部的横幅、工作流图，仓库的分享封面和 README 里的流程动图都从仓库里重新生成，只用演示数据：

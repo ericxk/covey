@@ -825,7 +825,8 @@ export const Conversation: React.FC<{
       >
         <div className="col">
           {loaded && !turns.length && !pending.length ? <p className="t3" style={{ textAlign: 'center', padding: 24 }}>还没有对话。</p> : null}
-          {lead}
+          {/* 手机话题页从顶上排，总览第一帧就在它最终的位置；电脑上对话贴底排，对话没到时总览会单独贴在底下、对话一到整块跳上去，所以等对话到了和它一起出来 */}
+          {loaded || (mode === 'topic' && !desktop) ? lead : null}
           {/* 占位放在总览后面：总览第一帧就在它最终的位置 */}
           {!loaded && !turns.length ? <p className="t3 feed-wait">载入对话…</p> : null}
           {foldBelow > 0 ? <div className="daysep">更早的 {Math.max(0, foldBelow)} 轮</div> : null}
