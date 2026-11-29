@@ -1921,9 +1921,9 @@ export const MEMORY_STATUS = ['active', 'pending', 'done', 'archived', 'void'] a
 export type MemoryStatus = (typeof MEMORY_STATUS)[number];
 export const MEMORY_BY = ['owner', 'lead', 'butler', 'learn', 'import', 'bridge', 'web'] as const;
 export type MemoryBy = (typeof MEMORY_BY)[number];
-/** 待审核的类型：learn（推断全局、放行类）、conflict（回滚冲突）、migrate（旧版迁移）、path（整理记忆给常用路径的建议，T994）；
- *  旧 Covey 留下的别的类型按已过期算、不再推 */
-export const MEMORY_REVIEW_TYPES = ['learn', 'conflict', 'migrate', 'path'] as const;
+/** 待审核的类型：learn（推断全局、放行类）、conflict（回滚冲突）、migrate（旧版迁移）、path（整理记忆给常用路径的建议，T994）、
+ *  env（v53，AGENTS.md 建议：像本机环境说明的全局一条，见 MemoryReviewEnv）；旧 Covey 留下的别的类型按已过期算、不再推 */
+export const MEMORY_REVIEW_TYPES = ['learn', 'conflict', 'migrate', 'path', 'env'] as const;
 export type MemoryReviewType = (typeof MEMORY_REVIEW_TYPES)[number];
 
 export interface MemoryEntryOrigin {
@@ -1955,8 +1955,10 @@ export interface MemoryEntry {
   in_progress?: boolean;    // 决定：在办
   rev: string;              // 条目 rev，memory_edit 的 base 用它做乐观锁
 }
-/** migrate：pending 里“迁移时带过来的”还没处理的条数（Bridge 新增，旧的没有这个字段就当 0）；它们不算待办，不进侧栏角标 */
-export interface MemoryCounts { rule: number; decision: number; note: number; pending: number; migrate?: number }
+/** migrate：pending 里“迁移时带过来的”还没处理的条数（Bridge 新增，旧的没有这个字段就当 0）；它们不算待办，不进侧栏角标。
+ *  workspace（v53，只在 memory:index.counts）：pending 里归「工作空间」的条数（path 常用路径建议 + env AGENTS.md 建议），
+ *  记忆自己的角标 = pending − migrate − workspace；旧 Covey 没有就当 0 */
+export interface MemoryCounts { rule: number; decision: number; note: number; pending: number; migrate?: number; workspace?: number }
 export interface MemoryScopeSummary {
   key: string;              // 'global' | 'topics' | 'p:<专项 id>'
   title: string;
@@ -1975,6 +1977,20 @@ export interface MemoryReviewItem {
   created_at: number;
   /** type 是 path 时（T994）：要对哪个常用路径做什么；旧 Covey 不推 */
   path?: MemoryReviewPath;
+  /** type 是 env 时（v53）：AGENTS.md 建议从哪来、为什么像本机环境、写进去的那一行、要替掉的全局条目；旧 Covey 不推 */
+  env?: MemoryReviewEnv;
+}
+/** AGENTS.md 建议（v53，Covey core/memory_gate.py local_env）：像本机环境说明（路径、工具装在哪、环境变量、端口）的全局一条，不进记忆，
+ *  等主人在工作空间里写进主目录的 AGENTS.md。source：learn 记忆自己长、collect 一轮的检查点、butler 管家的 memory_save、tidy 整理记忆
+ *  （带 from_code：已在全局记忆里的那条，采纳后作废）。line 是写进去的那一行（追加在「自己的约定」末尾，接管的主目录追加在文件末尾）；
+ *  topic 是出处话题的 T 号。采纳：memory_edit accept 带 to: 'agents' 和 base（看预览时 AGENTS.md 的 sha，home_files.agents.sha），
+ *  text 可改；「改记进记忆」：accept 带 to: 'memory'（可带 kind）；不要：reject。全部采纳不含它 */
+export interface MemoryReviewEnv {
+  source: 'learn' | 'collect' | 'butler' | 'tidy';
+  line: string;
+  why?: string;
+  from_code?: string;
+  topic?: string;
 }
 /** 整理记忆给常用路径的一条建议：add 记进常用路径（几个话题用过、或写过它），note 补用途描述，remove 失效（missing）或久未用（idle）
  *  的去掉。note 是建议写成的用途（add、note），采纳前能改（accept 带 text） */
@@ -1997,9 +2013,12 @@ export interface MemoryIndex {
   revs: Record<string, string>;   // 每个 memory:* 键 → rev；网页据此决定拉哪些键
   /** batch：一次 memory_edit batch 最多几处（T1000，记忆画布）；旧 Covey 没有，网页就一处一处发 */
   limits: { title: number; text: number; decision_text: number; batch?: number };
-  /** ⌘K 搜记忆的精简标题表：[code, title, key, kind]，≤2000 条，标题已截到 40 字；kind 是后加的，旧 Covey 只有前三项 */
-  titles: ([string, string, string] | [string, string, string, MemoryKind])[];
+  /** ⌘K 搜记忆的精简标题表：[code, title, key, kind, scope]，≤2000 条，标题已截到 40 字；kind 是后加的，旧 Covey 只有前三项；
+   *  scope 是 v53 加的（MemoryTitleScope：短码在哪一页打开），旧 Covey 没有就按 key 推 */
+  titles: ([string, string, string] | [string, string, string, MemoryKind] | [string, string, string, MemoryKind, MemoryTitleScope])[];
 }
+/** ⌘K 标题表一行的范围（v53）：global 全局、topics 话题（都在设置的「记忆」）、p:<专项 id>（那个专项页的「记忆」） */
+export type MemoryTitleScope = 'global' | 'topics' | `p:${string}`;
 /** memory:global */
 export interface MemoryGlobalData { key: 'global'; entries: MemoryEntry[]; review: MemoryReviewItem[]; log: MemoryLogItem[] }
 /** memory:p:<专项 id> */
@@ -2035,7 +2054,10 @@ export interface MemoryEditPayloadV43 {
   kind?: MemoryKind; scope?: MemoryScope; project_key?: string; topic_key?: string;
   repos?: string[];         // ≤10 个，每个 ≤64
   undo_token?: string;      // ≤64
-  base?: string;            // 条目 rev（乐观锁，不是正文）
+  base?: string;            // 条目 rev（乐观锁，不是正文）；采纳 AGENTS.md 建议（to: 'agents'）时是看预览时 AGENTS.md 的 sha
+  /** v53：只在 accept 一条 AGENTS.md 建议（type env）时带：agents 写进主目录 AGENTS.md（要 base；text 可改，≤600 字），
+   *  memory 改记进全局记忆（kind 可选 rule、note；整理记忆提的、原条目还在的就留在记忆里不动）；不带当 agents */
+  to?: 'agents' | 'memory';
   /** action 是 batch 时：有序的改动，1–100 处（index.limits.batch）；先全量校验再落盘，一处不行整批不存，整批共用一个撤销码 */
   ops?: MemoryBatchOp[];
 }

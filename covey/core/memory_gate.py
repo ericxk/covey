@@ -13,8 +13,11 @@ app/knowledge_collect.py) and the butler's memory_save (app/butler_knowledge.py)
 ``accept`` takes the rewrite offered, ``strict`` hands the refusal back), counts the entry the owner's only with his words
 proven, keeps a learned rule or 资料 that would let a turn skip asking him (``grants``: a 资料 the butler or a lead may pick
 for a topic, app/memory_picks.py, whose turns then read it as his) out of force until he accepts it, and puts
-the question whether a rule is for every topic (``wider``) in 待审核 while it holds where it was said. What it writes is
-byte for byte what the same core/memstore.py call writes.
+the question whether a rule is for every topic (``wider``) in 待审核 while it holds where it was said. A line of 全局 that
+reads as this machine's environment (``local_env``: a path, a variable, a port; not one that lets a turn skip asking him,
+``authorizes``) goes nowhere in the memory: it waits as an AGENTS.md 建议 (type env, ``env_row``), the home's AGENTS.md being
+where how this machine is used is written (DESIGN 6.8). What it writes is byte for byte what the same core/memstore.py call
+writes.
 """
 from __future__ import annotations
 
@@ -112,7 +115,7 @@ class Written:
     review: str = ""  # The review item's key: the item it went to, or the one asking whether it is to hold 全局.
     said: str = ""  # Whose the entry is counted as (core/memstore.py SAID).
     scope: str = ""  # The scope it went to.
-    reason: str = ""  # Why it was refused or narrowed: the gate's words, or GRANT.
+    reason: str = ""  # Why it was refused or narrowed: the gate's words, GRANT, PENDING or LOCAL.
     rewrite: str = ""  # A refused text's rewrite the gate offers (``strict``).
     flags: tuple = ()  # Of FLAGS.
     done: str = ""  # core/memstore.py put's NEW, CONFIRMED or SAME.
@@ -133,6 +136,85 @@ def grants(text, title="") -> str:
     secrets, quota…); '' for none. The lists lean to hits: one costs the owner a click in 待审核."""
     seen = f"{title or ''} {text or ''}"
     return ask_kinds.classify(seen) or next(iter(project_gates.words(seen)), "")
+
+
+# 本机环境 (DESIGN 6.8): what a line says of this machine rather than of how the owner works. A path of it (absolute, under ~/,
+# or one of a few parts whose names look like a directory's), a variable (``$X``, ``${X}``, ``*_HOME``, ``PATH=``), a local
+# address with its port; a short path or a bare port only with a word that says where something is (ENV_WORDS).
+LOCAL = "local"  # Written.reason of a 全局 line that is this machine's environment: it waits as an AGENTS.md 建议 (type env).
+ENV_SOURCES = ("learn", "collect", "butler", "tidy")  # Where an AGENTS.md 建议 came from (its ``suggest.env.source``).
+_ENV_SOURCE = {"learn": "learn", "checkpoint": "collect", "memory_save": "butler", "tidy": "tidy"}  # write's ``source`` -> it.
+ENV_WORDS = ("装在", "安装在", "放在", "位于", "端口", "缓存目录", "数据目录", "临时目录")
+# Words that say a turn may go ahead without asking (a grant's, ``authorizes``): a line that names a deletion as a step of a
+# procedure (用完删副本) grants nothing.
+PERMIT_WORDS = ("直接", "不用问", "不用再", "无需", "不必问", "不用等", "已授权", "放行", "照常问", "再问", "先问", "不问", "点头", "批准")
+_SEG = r"[A-Za-z0-9_.\-]"
+_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://\S+")
+_ABSOLUTE = re.compile(rf"(?<![A-Za-z0-9_.:/~\-])/{_SEG}+(?:/{_SEG}*)+")  # /opt/x, /mnt/a/b/: two parts at least.
+_ROOT = re.compile(r"(?<![A-Za-z0-9_.:/~\-])/(?:tmp|opt|home|mnt|usr|var|etc|srv|root|Users|Volumes)(?![A-Za-z0-9_.\-])")
+_TILDE = re.compile(r"(?<![A-Za-z0-9_/])~/")
+_WINDOWS = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:\\[A-Za-z0-9_.\-]")
+_RELATIVE = re.compile(rf"(?<![A-Za-z0-9_./:~\-]){_SEG}+(?:/{_SEG}*)+")
+_VARIABLE = re.compile(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|(?<![A-Za-z0-9_])(?:[A-Z][A-Z0-9_]*_HOME(?![A-Za-z0-9_])|PATH=)")
+_ADDRESS = re.compile(r"(?<![A-Za-z0-9_.])(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::\]):\d{2,5}(?!\d)")
+_PORT = re.compile(r"端口\s*[:：号是为]?\s*\d{2,5}(?!\d)|(?<![\d.:])\d{2,5}\s*(?:号)?端口")
+
+
+def _pathish(token: str) -> bool:
+    """Whether the relative ``token`` (a/b, a/b/c/) looks like a directory's path, not words with slashes (部署/删除, A/B,
+    Claude Code/Codex): it ends with a slash, a part has a dot, a dash or an underscore, or every part is lowercase."""
+    parts = [part for part in token.split("/") if part]
+    return token.endswith("/") or any(ch in part for part in parts for ch in "._-") or all(part.islower() for part in parts)
+
+
+def local_env(text) -> str:
+    """Why ``text`` reads as this machine's environment (where a tool is, where data and caches go, a directory's convention,
+    a port) rather than as how the owner works: a short reason ('' for none). Pure, words only (no disk read). A link
+    (``https://…``) is no path of this machine. The lists lean to hits as ``grants`` does: one costs the owner a click
+    (「改记进记忆」)."""
+    body = _URL.sub(" ", str(text or ""))
+    if _TILDE.search(body):
+        return "写了家目录下的路径"
+    if _ABSOLUTE.search(body) or _ROOT.search(body) or _WINDOWS.search(body):
+        return "写了本机路径"
+    if _VARIABLE.search(body):
+        return "写了环境变量"
+    if _ADDRESS.search(body) or _PORT.search(body):
+        return "写了本机端口"
+    paths = [token for token in _RELATIVE.findall(body) if _pathish(token)]
+    if any(token.strip("/").count("/") >= 2 for token in paths):
+        return "写了本机路径"
+    if paths and any(word in body for word in ENV_WORDS):
+        return "写了东西放在哪个目录"
+    return ""
+
+
+def authorizes(text, title="") -> str:
+    """What of ``grants`` a line saying ``text`` lets a turn do without asking the owner, when its words also say so
+    (PERMIT_WORDS: 直接、不用再问、照常问…); '' for none. Such a line stays in the memory however much of a path it has
+    (放行授权优先, DESIGN 6.8)."""
+    found = grants(text, title)
+    seen = f"{title or ''} {text or ''}"
+    return found if found and any(word in seen for word in PERMIT_WORDS) else ""
+
+
+def env_row(text, *, kind="note", title="", source="collect", why="", from_code="", quote="", origin=None,
+            flags=(), now=None) -> dict:
+    """An item of 待审核 of type env (an AGENTS.md 建议, core/memory_review.py): ``text`` to be written into the home's AGENTS.md,
+    ``kind`` what it is if the owner keeps it in the memory instead (「改记进记忆」), ``source`` of ENV_SOURCES, ``why`` it reads
+    as the machine's (``local_env``), ``from_code`` the 全局 entry it would replace (整理记忆's). The fields of
+    core/memory_review.py ReviewItem, for core/memstore.py review_put."""
+    import time
+
+    from covey.core import memstore
+
+    told = {"source": source if source in ENV_SOURCES else "collect",
+            **({"why": str(why)[:60]} if why else {}), **({"from_code": str(from_code)[:16]} if from_code else {})}
+    where = {key: (origin or {})[key] for key in ("topic_key", "topic_number") if (origin or {}).get(key) not in (None, "")}
+    return {"type": "env", "title": title or memstore.auto_title(text, kind), "text": text,
+            "suggest": {"kind": kind if kind in ("rule", "note") else "note", "scope": GLOBAL, "env": told},
+            "created_at": time.time() if now is None else now, "quote": str(quote or ""), "origin": where,
+            "flags": list(flags)}
 
 
 def everywhere(quote) -> bool:
@@ -181,7 +263,7 @@ def _review(state_dir, *, kind, text, title, suggest, proof, origin, flags, item
 def write(state_dir, *, kind, scope, owner_key="", text, title="", why="", repos=(), proof: Proven | None, by: str,
           source: str, place: str = "", decision: dict | None = None, supersedes: str = "",
           origin: dict | None = None, strict: bool = False, learned: bool = False, wider: str = "", pending: bool = False,
-          now=None) -> Written:
+          local: bool = False, owner_override: bool = False, token: str = "", now=None) -> Written:
     """A new entry, through to core/memstore.py: ``put`` (``add_decision`` for kind ``decision``, with ``decision``'s
     fields of DECISION_FIELDS), counted as the owner's when ``proof`` is his level, else as a summary by ``by``; its origin
     ``origin`` (where: topic_key, job, topic_number) with the proof's parts over it, its log line's ``because`` ``source``
@@ -194,8 +276,12 @@ def write(state_dir, *, kind, scope, owner_key="", text, title="", why="", repos
     ``grant`` suggested; reason ``GRANT``) and holds once he accepts it, never before, so a learned rule never lets a turn
     skip asking him. ``wider`` "global": a rule the model says is for every topic, written where it was said, and 待审核
     asks whether it is to hold 全局 (``review``; the item's ``items`` the line written, which an accept moves there). ``pending``: nothing is written, the entry waits in 待审核 at its scope (reason
-    ``PENDING``; the butler's 全局 the owner's words did not ask for). ValueError from core/memstore.py says why nothing was
-    written."""
+    ``PENDING``; the butler's 全局 the owner's words did not ask for). A rule or note of 全局 that reads as this machine's
+    environment (``local_env``; ``local``: the caller's model said so) and lets no turn skip asking him (``authorizes``) is not
+    written: it waits as an AGENTS.md 建议 (type env, ``env_row``; reason ``LOCAL``); a project's or a topic's is never held
+    back (its environment is often that matter's own). ``owner_override``: the owner's own word on the page (「改记进记忆」)
+    passes that one gate, never the others. ``token``: core/memstore.py's undo token of the change. ValueError from
+    core/memstore.py says why nothing was written."""
     from covey.core import memstore
 
     said, because = _said(proof), _because(source, place)
@@ -209,6 +295,13 @@ def write(state_dir, *, kind, scope, owner_key="", text, title="", why="", repos
             if not kept:
                 return Written(entry=None, scope=scope, reason=verdict.reason or "gate", rewrite=verdict.text, flags=flags)
             text = kept
+        machine = local_env(text) or ("像本机环境说明" if local else "")
+        if scope == GLOBAL and machine and not owner_override and not authorizes(text, title):
+            given = proof.proof if isinstance(proof, Proven) else None
+            key, fresh = memstore.review_put(state_dir, env_row(
+                text, kind=kind, title=title, source=_ENV_SOURCE.get(source, "collect"), why=machine, origin=origin,
+                quote=getattr(given, "quote", "") or "", flags=flags, now=now), now=now)
+            return Written(entry=None, review=key, said=said, scope=GLOBAL, reason=LOCAL, flags=flags, fresh=fresh)
         # A 资料 of 全局 or a project's too: the butler or a lead may pick it for a topic (app/memory_picks.py), whose turns
         # read it as the owner's; a topic's own never goes anywhere else.
         grant = grants(text, title) if learned and (kind == "rule" or (kind == "note" and scope in (GLOBAL, "project"))) else ""
@@ -222,11 +315,11 @@ def write(state_dir, *, kind, scope, owner_key="", text, title="", why="", repos
     if kind == "decision":
         fields = {key: value for key, value in dict(decision or {}).items() if key in DECISION_FIELDS}
         entry = memstore.add_decision(state_dir, scope=scope, owner_key=owner_key, text=text, title=title, said=said, by=by,
-                                      origin=origin, who=by, because=because, now=now, **fields)
+                                      origin=origin, who=by, because=because, token=token, now=now, **fields)
         done = memstore.NEW
     else:
         entry, done = memstore.put(state_dir, kind=kind, scope=scope, owner_key=owner_key, text=text, title=title, why=why,
-                                   said=said, by=by, origin=origin, repos=repos, who=by, because=because,
+                                   said=said, by=by, origin=origin, repos=repos, who=by, because=because, token=token,
                                    now=now)
     if supersedes:
         memstore.supersede(state_dir, supersedes, entry.ref, who=by, because=because, now=now)

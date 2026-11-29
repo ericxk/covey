@@ -94,6 +94,8 @@ PATH_WORDS = {
     "remove": "路径长期未使用，移除仅取消登记，不删目录",
 }
 PATH_GONE = "本地目录已不存在，建议从常用路径移除"
+# An AGENTS.md 建议 (type env): written into the home's AGENTS.md from the page, once previewed; here only 不要.
+ENV_WORDS = "像本机环境说明，建议写进主目录的 AGENTS.md：到网页的工作空间里看过预览再写"
 
 
 def review_words(row) -> str:
@@ -109,6 +111,8 @@ def review_words(row) -> str:
             return PATH_GONE
         words = PATH_WORDS.get(str(found.get("op") or ""), REVIEW_OTHER)
         return words + (f"（用途：{found['note']}）" if found.get("op") in ("add", "note") and found.get("note") else "")
+    if kind == "env":
+        return ENV_WORDS
     if kind == "learn" and suggest.get("grant"):
         return GRANT_WORDS
     if kind == "learn" and row.get("items"):
@@ -144,8 +148,8 @@ def review_elements(review, view, value, data, size=REVIEW_PAGE):
         if text and text != literal(cut(row.get("title") or "", TITLE_CHARS)):
             line += "\n" + text
         line += "\n" + grey(review_words(row))
-        elements.append(item(md(line, size="normal_v2"), text_button("采纳", value(ACCEPT, key=key, op="accept")),
-                             text_button("不要", value(DELETE, key=key, op="reject"))))
+        accept = () if row.get("type") == "env" else (text_button("采纳", value(ACCEPT, key=key, op="accept")),)
+        elements.append(item(md(line, size="normal_v2"), *accept, text_button("不要", value(DELETE, key=key, op="reject"))))
     if pages > 1:
         elements.append(pager(REVIEW, page, pages, value))
     return elements

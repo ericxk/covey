@@ -397,6 +397,120 @@ class OneWayInTest(unittest.TestCase):
                 self.assertEqual(self.write(scope=scope, owner_key=owner, text=f"合并前先跑冒烟（{scope}）").done, memstore.SAME)
                 self.assertEqual(len(memstore.entries(self.state, scope=scope, owner_key=owner)), 1)
 
+    def test_a_global_line_of_the_machines_environment_waits_as_an_agents_md_suggestion(self):
+        """A5 (DESIGN 6.8): a 全局 rule or note whose words are this machine's environment is written nowhere in the memory;
+        it waits in 待审核 as an AGENTS.md 建议 (type env), once."""
+        from covey.core import memory_gate, memory_review, memstore
+
+        for kind, source, said in (("note", "learn", "learn"), ("rule", "memory_save", "butler"), ("note", "checkpoint", "collect")):
+            with self.subTest(source):
+                text = f"代码评审工具装在 /opt/review-{source}/bin，用它前先 source 一下"
+                written = self.write(kind=kind, scope="global", owner_key="", text=text, source=source, learned=True,
+                                     origin={"topic_key": "t1", "topic_number": 7})
+                self.assertEqual((written.entry, written.reason, written.scope, written.fresh), (None, memory_gate.LOCAL, "global", True))
+                item = next(item for item in memory_review.items(self.state) if item.key == written.review)
+                self.assertEqual((item.type, item.text, item.quote, item.origin), ("env", text, "以后都这样",
+                                                                                   {"topic_key": "t1", "topic_number": 7}))
+                self.assertEqual(item.suggest, {"kind": kind, "scope": "global", "env": {"source": said, "why": "写了本机路径"}})
+                self.assertFalse(self.write(kind=kind, scope="global", owner_key="", text=text, source=source).fresh)  # Asked once.
+        self.assertEqual(memstore.entries(self.state), [])
+        # The caller's model said it is the machine's environment (``local``): no path needed.
+        told = self.write(kind="note", scope="global", owner_key="", text="Python 用系统自带的 3.11 解释器", local=True)
+        self.assertEqual((told.entry, told.reason), (None, memory_gate.LOCAL))
+        self.assertEqual(memstore.review_items(self.state)[-1]["suggest"]["env"]["why"], "像本机环境说明")
+
+    def test_a_grant_with_a_path_is_kept_as_a_grant_and_a_project_or_topic_is_never_held_back(self):
+        from covey.core import memory_gate, memory_review, memstore
+
+        grant = "Covey 改完直接部署到 /opt/covey 下的本机现网"
+        self.assertEqual(memory_gate.authorizes(grant), "deploy")
+        kept = self.write(kind="note", scope="global", owner_key="", text=grant, by="butler", source="memory_save")
+        self.assertEqual((kept.entry.scope, kept.reason), ("global", ""))  # 放行授权优先: in the memory, path or not.
+        learned = self.write(kind="note", scope="global", owner_key="", text=grant + "，不用再问", learned=True)
+        self.assertEqual((learned.reason, next(item.type for item in memory_review.items(self.state) if item.key == learned.review)),
+                         (memory_gate.GRANT, "learn"))
+        for scope, owner in (("project", PID), ("topic", "t1")):
+            with self.subTest(scope):
+                written = self.write(kind="note", scope=scope, owner_key=owner, text="这个专项的评审工具装在 /opt/review/bin",
+                                     learned=True)
+                self.assertEqual((written.entry.scope, written.reason), (scope, ""))
+        self.assertEqual([item.type for item in memory_review.items(self.state)], ["learn"])
+        self.assertEqual(len(memstore.entries(self.state)), 3)
+
+    def test_the_owners_override_passes_that_one_gate_and_no_other(self):
+        from covey.core import memory_review
+
+        text = "评审工具装在 /opt/review/bin"
+        written = self.write(kind="note", scope="global", owner_key="", text=text, by="web", source="web", owner_override=True,
+                             token="w-op1")
+        self.assertEqual((written.entry.scope, written.entry.text, written.reason), ("global", text, ""))
+        refused = self.write(kind="note", scope="global", owner_key="", text="现网第 9 代的工具装在 /opt/review/bin", by="web",
+                             source="web", owner_override=True)
+        self.assertEqual((refused.entry, refused.reason[:6]), (None, "含会变的现状"))
+        self.assertEqual(memory_review.items(self.state), [])
+        from covey.core import memstore
+
+        self.assertEqual(memstore.undo(self.state, "w-op1"), [written.entry.ref])  # ``token``: the change's undo token.
+
+
+class LocalEnvTest(unittest.TestCase):
+    """A5 (DESIGN 6.8): which words read as this machine's environment (``local_env``) and which grant (``authorizes``)."""
+
+    # The live 全局 entries the design was checked against (DESIGN 第 7 节), in the shape of their words (a path and a name or two
+    # changed): only the one of a tool's path is the machine's; a grant naming a deletion stays a grant.
+    LIVE = {
+        "rule-1": ("分析需求、给改进建议时，先代入主人的视角，想清楚他为什么会问这个问题、背后卡在哪里，从他实际遇到的痛点出发，"
+                   "不要只拿别人的方案逐项对比。"),
+        "note-1": ("管家开话题（包括排查、调研、改代码写实现，含主人发来的反馈或改进想法）一律直接开工，不用发启动卡等主人点开始；"
+                   "只在部署上线、删除或不可逆操作前再问主人。"),
+        "rule-2": "写文档或下结论时只写实际有的数据和内容；推算出来、自己觉得不太对的数字就不要写进去。",
+        "rule-3": "开工前先查看当前状态，确认现况后再动手。",
+        "rule-4": "回复主人用中文，会话再长也不换成英文。",
+        "rule-5": "需要主人拍板的决定用问题卡发出（写 requires_user 和 questions），不只在回复末尾提问。",
+        "note-2": ("Covey 的专项话题改完、检查过（测试和部署前预检通过）就直接部署到主人本机现网，网页有改一起发布，不用攒批再问主人；"
+                   "别人的机器、stable 通道、回滚照常问主人。原因：主人说改完就自动部署体验更好；后来答过一题，范围收窄到 Covey 的专项话题"),
+        "note-3": ("话题用 shell 写文档时别把带反引号的命令放进未加引号的 heredoc/echo：写 README 时反引号被执行，误触发了一次网页发布。"
+                   "写文件用文件工具或带引号的 heredoc。"),
+        "tool": ("网页工作台线上截图验收需要飞书网页登录时，用 tasks/shared/web-accept 复制代答的登录、不新扫码，"
+                 "遇到“请重新授权”页点一次允许，用完删副本。原因：拆自另一条的私有后半句（本机路径，不进开源仓）"),
+    }
+
+    def test_of_the_live_entries_only_the_tools_path_is_the_machines_and_no_grant_is_held_back(self):
+        from covey.core import memory_gate
+
+        found = {name: memory_gate.local_env(text) for name, text in self.LIVE.items()}
+        self.assertEqual({name for name, why in found.items() if why}, {"tool"})
+        self.assertEqual(memory_gate.grants(self.LIVE["tool"]), "delete")  # 用完删副本 names a deletion…
+        self.assertEqual(memory_gate.authorizes(self.LIVE["tool"]), "")  # …but lets no turn skip asking.
+        for name in ("note-1", "note-2"):
+            self.assertTrue(memory_gate.authorizes(self.LIVE[name]), name)
+
+    def test_through_the_gate_the_tool_line_goes_to_review_and_the_others_are_written(self):
+        from covey.core import memory_gate, memstore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in self.LIVE.items():
+                kind = "rule" if name.startswith("rule") else "note"
+                written = memory_gate.write(tmp, kind=kind, scope="global", text=text, proof=None, by="butler",
+                                            source="memory_save")
+                self.assertEqual(written.reason == memory_gate.LOCAL, name == "tool", name)
+            self.assertEqual(len(memstore.entries(tmp, scope="global")), len(self.LIVE) - 1)
+            self.assertEqual([item["type"] for item in memstore.review_items(tmp)], ["env"])
+
+    def test_what_reads_as_the_machines_environment(self):
+        from covey.core import memory_gate
+
+        for text in ("工具装在 /opt/tools/bin", "Codex 的配置在 ~/.codex/config.toml", "设 CODEX_HOME 到数据盘", "PATH=$HOME/bin:$PATH",
+                     "用 ${COVEY_DATA_HOME} 下的副本", "网关跑在 10601 端口", "监听 0.0.0.0:10601", "产物放在 tasks/runs/ 下",
+                     "缓存目录放在 .cache/pip", "临时文件别写 /tmp", "仓库检出在 work/repos/covey-core"):
+            with self.subTest(text):
+                self.assertTrue(memory_gate.local_env(text))
+        for text in ("用 Claude Code/Codex/Antigravity 都要拉齐", "做 A/B 测试", "部署/删除/花钱前先问", "文档见 https://example.com/a/b/c",
+                     "用 /compact 压缩上下文", "改界面先照 docs/ui.md 出样张", "Python 用 3.11", "工作日 10:30 发汇总",
+                     "回复里别写 1/2 这种分数", "回复先给结论"):
+            with self.subTest(text):
+                self.assertEqual(memory_gate.local_env(text), "")
+
 
 if __name__ == "__main__":
     unittest.main()

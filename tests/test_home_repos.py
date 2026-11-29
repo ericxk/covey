@@ -26,7 +26,7 @@ from covey.core.trace import ToolTrace
 TOPIC = "abcdef1234567890"
 # The digests HomeRulesTest freezes: each turn's home block (the prompt cache prefix) and AGENTS.md's standard part.
 TURN_RULES_DIGEST = "23af62873d4d42b6"
-STANDARD_PART_DIGEST = "9f254bafcf19a976"  # A3: the begin mark says the version (v1); the words are as they were.
+STANDARD_PART_DIGEST = "719e5cbe8f677c23"  # A5: v2, the outputs line says the topic's 产物目录, 经验写回哪 has the machine's environment.
 
 
 def make_repo(root: Path, rules="# 规范\n只在 worktree 里改。\n") -> Path:
@@ -99,10 +99,14 @@ class HomeTest(Sandbox):
         and secrets, bound every search, send project code to its repository and devices through ``covey device``, and
         where a lesson is written back; Covey's part between the marks, the user's after it."""
         text = home.AGENTS_TEXT
-        for part in ("tasks/sessions/", "tasks/runs/", "tasks/shared/", "/tmp", "密钥", "凭据", "timeout", "进程组",
+        for part in ("tasks/sessions/", "本话题产物目录（每轮规则里写着）", "tasks/shared/", "/tmp", "密钥", "凭据", "timeout", "进程组",
                      "covey repo use <名字> --write", "covey repo use <名字>", "covey device", "只读", "记忆",
-                     "仓库的 `AGENTS.md`", ".skills/", "常用路径"):
+                     "仓库的 `AGENTS.md`", ".skills/", "常用路径", "本机环境", "主目录的 AGENTS.md"):
             self.assertIn(part, text)
+        # R5 (A5): the outputs are where the turn's rules say (home.json's template), never a fixed directory of the home.
+        for fixed in ("tasks/runs/", "<日期>-T<话题号>-<短名>"):
+            self.assertNotIn(fixed, home.RULES)
+            self.assertNotIn(fixed, home.TASKS_TEXT)
         self.assertTrue(text.startswith(home.RULES_BEGIN))
         self.assertLess(text.index(home.RULES_END), text.index("## 自己的约定"))
         for part in ("sessions/", "runs/", "shared/", "README.md"):

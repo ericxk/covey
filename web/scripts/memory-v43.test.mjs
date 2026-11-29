@@ -79,6 +79,17 @@ test('memory_edit v43：拒绝超长、缺字段、不认识的值', () => {
   assert.throws(() => M.checkMemoryEdit({ v: 43, action: 'archive', keys: ['a'] }, { topic_key: 't1' }), /topic_key/u);
 });
 
+test('memory_edit v53：采纳 AGENTS.md 建议带 to（agents 正文到 600 字、带 base；memory 改记进记忆），别的动作不带', () => {
+  const key = 'review:env:a1b2c3';
+  ok({ v: 43, action: 'accept', keys: [key], to: 'agents', base: 'f'.repeat(64) });
+  ok({ v: 43, action: 'accept', keys: [key], to: 'agents', base: 'f'.repeat(64), text: '字'.repeat(600) });
+  bad({ v: 43, action: 'accept', keys: [key], to: 'agents', base: 'f'.repeat(64), text: '字'.repeat(601) }, /600/u);
+  ok({ v: 43, action: 'accept', keys: [key], to: 'memory', kind: 'rule' });
+  bad({ v: 43, action: 'accept', keys: [key], to: 'memory', text: '字'.repeat(201) }, /200/u);
+  bad({ v: 43, action: 'accept', keys: [key], to: 'disk' }, /to/u);
+  bad({ v: 43, action: 'reject', keys: [key], to: 'agents' }, /accept/u);
+});
+
 test('memory_edit 旧 v37（没有 v）：原规则不变', () => {
   ok({ action: 'add', what: 'principle', scope: 'global', text: '先跑测试' });
   ok({ action: 'pin', key: 'principle:pabcdef' });

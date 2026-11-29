@@ -27,7 +27,7 @@ import { PathsDevices } from './PathsDevices';
 import * as PD from './pathsDevices';
 import {
   DECISIONS_SHOWN, INDEX_SHOWN, PATH_LABEL,
-  acceptOp, acceptPathOp, charCount, codeScope, decisionHit, groupLine, indexTitle, keepOp, keysToLoad, locate, logLine, mmdd,
+  acceptOp, acceptPathOp, charCount, codeScope, decisionHit, groupLine, indexTitle, keepInMemoryOp, keepOp, keysToLoad, locate, logLine, mmdd,
   parseLink, pathFacts, pathNoteEditable, pathOf, poolOf, projectKeyOf, projectMemoryHref, projectRows, rejectOp, restoreOp, reviewLine, reviewSplit,
   reviewTag, rowCounts, scopeOfEntry, searchMemory, splitHits, titleScope, titleShown, todoPending, undoOp, updatedOf, voidOp,
   type Located, type Pool, type ProjectRow, type ReviewGroup, type SearchHit,
@@ -217,7 +217,11 @@ const PlainReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx }> = ({ r, ctx }
       ) : null}
       {source}
       <div className="mc-rv-acts">
-        <button type="button" className="mc-btn pri" disabled={busy} onClick={() => void ctx.run(r.key, acceptOp(r), '已采纳')}>采纳</button>
+        {r.type === 'env' ? (
+          <button type="button" className="mc-btn" disabled={busy} onClick={() => void ctx.run(r.key, keepInMemoryOp(r), '已记进记忆')}>改记进记忆</button>
+        ) : (
+          <button type="button" className="mc-btn pri" disabled={busy} onClick={() => void ctx.run(r.key, acceptOp(r), '已采纳')}>采纳</button>
+        )}
         <button type="button" className="mc-btn" disabled={busy} onClick={() => void ctx.run(r.key, rejectOp(r), '已不要')}>不要</button>
       </div>
       <ReceiptLine r={rc} />

@@ -411,6 +411,29 @@ class TidyTests(Base):
         self.assertEqual((item["type"], item["title"]), ("path", "常用路径建议：foo"))
         self.assertEqual(repomap.read(self.state), [], "只进待审核，不自己改常用路径")
 
+    def test_the_daily_tidy_proposes_a_global_note_of_the_machines_environment_for_agents_md_once(self):
+        """A5 (DESIGN 6.8): a 资料 of 全局 whose words are this machine's (a path) and grant nothing becomes an AGENTS.md 建议
+        naming the entry (``from_code``); a rule, a grant with a path, a project's note are never proposed; the entry is not
+        touched; 不要 keeps it out for good."""
+        tool = memstore.add(self.state, kind="note", scope="global", text="评审工具装在 /opt/review/bin", said="owner", by="owner")
+        memstore.add(self.state, kind="rule", scope="global", text="评审前先跑 /opt/review/bin/lint", said="owner", by="owner")
+        memstore.add(self.state, kind="note", scope="global", text="改完直接部署到 /opt/covey 下的本机现网", said="owner", by="owner")
+        memstore.add(self.state, kind="note", scope="global", text="回复先给结论", said="owner", by="owner")
+        ctx = make_context(self.root, default_workdir=self.home, workdir=self.home, state_dir=self.state)
+        with mock.patch.dict(os.environ, {"COVEY_MEMORY": "1"}):
+            run = memory_tidy.MemoryTidy(SimpleNamespace(log=self.logs.append)).run(ctx, None, "2026-11-29", now=self.now)
+        self.assertEqual(run.get("env"), 1)
+        [item] = memstore.review_items(self.state)
+        self.assertEqual((item["type"], item["text"], item["suggest"]["env"]),
+                         ("env", tool.text, {"source": "tidy", "why": "写了本机路径", "from_code": tool.code}))
+        self.assertEqual(memstore.find(self.state, tool.ref).status, "active")
+        memstore.review_set(self.state, item["key"], "rejected")
+        with mock.patch.dict(os.environ, {"COVEY_MEMORY": "1"}):
+            again = memory_tidy.MemoryTidy(SimpleNamespace(log=self.logs.append)).run(ctx, None, "2026-11-30", now=self.now + DAY)
+        self.assertNotIn("env", again)
+        self.assertEqual(memstore.review_items(self.state), [])
+        self.assertFalse(any("/opt" in line for line in self.logs))
+
     def put(self, items):
         return [key for key, _ in memstore.review_put_many(self.state, items)]
 

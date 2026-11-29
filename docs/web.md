@@ -597,6 +597,21 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **`repo_rules_peek`**（`name`）：读常用路径里这个本机仓库的规范文件（它登记的 `rules`，默认 AGENTS.md）前 60 行，至多 5 秒，放进 `home_files.peek`，不改任何东西。设备上的仓库回 failed“在 <设备> 上，网页不读远端文件”。
 - 标准段开始标记从这一版起带版本号。找标记一直是按前缀 `<!-- covey-home-rules:begin` 认的，所以带版本的新标记和旧版本的 Covey 互相都能升级；Covey 新建的主目录下次启动会把标准段换成带版本号的（正文没变）。`refresh` 现在也管接管的主目录：AGENTS.md、CLAUDE.md 是普通文件、里面标记恰好一对的，标准段照样升级（权限位不变），别的一个字不写。
 
+### 数据约定 v53：记忆分流与 AGENTS.md 建议
+
+本机环境（工具装在哪、数据和缓存放哪、目录约定、端口）不进全局记忆，转成「AGENTS.md 建议」等主人写进主目录的 AGENTS.md（主目录的 AGENTS.md 管这台机器怎么用，记忆管个人偏好和放行授权）。新字段都可选；不加 outbox kind、动作、环境变量和名词。代码在 `core/memory_gate.py`（`local_env`、`authorizes`、`env_row`，`write` 的 `owner_override`）、`core/memory_review.py`（采纳、撤销）、`app/web_memory.py`（`edit_v43`、`review_view`、`keys`），服务端校验 `workbench.memory-edit.ts` 的 `checkMemoryEditV43`，类型 `MemoryReviewEnv`、`MemoryTitleScope`。
+
+- **哪些算本机环境**（`local_env`，只看字，不读盘）：绝对路径（至少两层，或 `/tmp`、`/opt` 这类根目录）、`~/`、`$VAR`、`${VAR}`、`*_HOME`、`PATH=`、`localhost:端口` 这类本机地址和“端口 10601”；相对路径要有两层以上且像目录（带 `-`、`_`、`.`，或全小写，或以 `/` 结尾），一层的要和“装在、放在、位于、端口、缓存目录、数据目录、临时目录”同时出现。链接（`https://…`）不算。`A/B`、`部署/删除`、`Claude Code/Codex` 这类不算。
+- **怎么分流**：记忆唯一的写口 `memory_gate.write` 里，只拦 `scope` 是全局的规矩和资料；说的是要主人点头的事、而且字里说了可以不问（`authorizes`：命中五类或闸词，并带“直接”“不用再问”“照常问”这类话）的，带着路径也照旧进记忆。命中时不写，回 `reason: "local"`，同时放一条 `type: "env"` 的待审核（同样的字只放一次）。专项、话题的不拦。记忆自己长另有两道：提示词让小模型把本机环境标成 `kind: "env"`，`refusal` 对它和“管全局又像本机环境”的给出 `local-env`，转成待审核而不是丢掉。管家的 `memory_save` 拿到 `local` 时回主人一句“这条更像本机环境说明，放进了工作空间的 AGENTS.md 建议”。整理记忆每天看一遍全局资料，命中的提一条带 `from_code` 的建议（只提一次，不要就不再提），原条目先不动。
+- **`memory:global.review` 的一条 `type: env`** 多一个 `env`：`{source, line, why?, from_code?, topic?}`。`source` 是 `learn`（记忆自己长）、`collect`（一轮的检查点）、`butler`（管家）、`tidy`（整理记忆）；`line` 是写进 AGENTS.md 的那一行（列表的一项）；`why` 是为什么像本机环境；`from_code` 是已在全局记忆里的那条；`topic` 是出处话题的 T 号。
+- **`memory:index`**：`counts.workspace` 是 `counts.pending` 里归「工作空间」的条数（`path` 常用路径建议和 `env`），记忆自己的角标是 `pending − migrate − workspace`；`titles` 每行多第 5 项 `scope`：`global`、`topics`、`p:<专项 id>`，网页据此把短码直接开到专项页。旧 Covey 没有这两个，网页照旧按 key 推范围。
+- **采纳**：`memory_edit`（`v: 43`）的 `accept` 多一个可选字段 `to`：
+  - `agents`（不带 `to` 也是它）：要 `base`（看预览时 AGENTS.md 的 sha，`home_files.agents.sha`），可带改过的 `text`（≤600 字）。Covey 重读磁盘，哈希对不上回 failed“终端里有人改过这份文件，没有覆盖”、什么都不写、条目留在待审核，同时重推 `home_files`。对得上就把这一行追加到「自己的约定」末尾（接管的主目录追加到文件末尾；前面是列表就紧接着，不是就空一行），走 `home_file_save` 同一套写法（写前存快照、CLAUDE.md 照表同步、记一行 `home-files/log.jsonl`）。带 `from_code` 的把原条目作废，原因写“已写进主目录 AGENTS.md”。回执“已采纳：已写进主目录 AGENTS.md（，原来那条记忆作废了）”。主目录没有 AGENTS.md 时回 failed。飞书的设置卡、答案卡上这种待审核只有「不要」（写进去要先看预览）。
+  - `memory`（「改记进记忆」）：以主人的决定为准记成全局一条（可带 `kind`：`rule`、`note`），经 `memory_gate.write` 只跳过本机环境这一道闸，别的闸照旧。整理记忆提的、原条目还在的，原条目留着不动，这一条按“不要”关掉、以后不再提。
+  - 「全部采纳」不含这种；「不要」照旧。
+- **撤销**：`undo` 先把 AGENTS.md 换回写进去之前的那份快照（只在文件还是那次写完的样子时；之后又改过的回 failed，告诉主人到 AGENTS.md 的「历史」里换回），再放回作废的条目、把这条放回待审核。
+- **网页这头**（工作空间页另做）：现在的「记忆」页上这种待审核画成普通一条，一行灰字（和设置卡同一句），按钮是「改记进记忆」和「不要」。
+
 ### 协作与三层记忆（契约，开发中）
 
 本节已实现（数据约定 v31），开关 `COVEY_COLLAB`（规则见[多参与者协作](architecture.md#多参与者协作开发中默认关)）。旧网页不认的字段和条目忽略；没带这些字段的操作和 v30 一样。**开关没开时**：不读 `collab/`，不推 `collab` 条目，一轮不带 `collab`，已推过的 `collab` 条目在下一次全量对时删掉；`say` 带了新字段也照单目标处理，要多选或引用协作的回 failed“协作没有打开（COVEY_COLLAB）”，`stop` 带了 `collab` 回 failed，**绝不**退成普通停止（那会停掉汇总方在跑的任务）。
@@ -693,5 +708,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v50 | 设置页 `nodes` 的 `rows[].node` 多 `now`（最新采样的数）和 `trend`（近 1 小时、近 24 小时的曲线），网页「常用设备」画成监控图（[数据约定 v46](#数据约定-v46常用路径与设备)末条），可选 |
 | v51 | `settings` 的 `usage_detail` 条目（用量明细：每天按话题、按模型拆开）和 `GET /api/usage/detail`，用量页按它选任意几天、按话题 / 专项 / 模型 / Harness 排；旧 Covey 没推时用量页照旧只有按天的数 |
 | v52 | 主目录（[数据约定 v52](#数据约定-v52主目录块与主目录的文件)）：设置快照的 `home` 块，`settings` 的 `home_files` 条目和 `GET /api/home-files`，`home_config`、`home_file_save`、`home_file_restore`、`repo_rules_peek` 设置操作，都可选；网页页面还没画（工作空间页另做） |
+| v53 | 记忆分流（[数据约定 v53](#数据约定-v53记忆分流与-agentsmd-建议)）：待审核多 `env`（AGENTS.md 建议，带 `env`），`memory:index` 的 `counts.workspace` 和 `titles` 第 5 项 `scope`，`memory_edit` 的 `accept` 多 `to`（`agents` 带 `base` 写进主目录 AGENTS.md，`memory` 改记进记忆），都可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

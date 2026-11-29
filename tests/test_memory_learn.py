@@ -321,8 +321,36 @@ class RefusalTest(Case):
         self.assertEqual(memory_learn.refusal("报错时先贴日志", "以后报错了先贴日志"), "")
 
     def test_the_prompt_says_what_is_not_remembered(self):
-        for words in ("报 Bug", "纯提问", "上午", "这一轮", "这批", "这类", "上次", "今天", "supersede"):
+        for words in ("报 Bug", "纯提问", "上午", "这一轮", "这批", "这类", "上次", "今天", "supersede", "kind 写 env", "AGENTS.md"):
             self.assertIn(words, memory_learn.SYSTEM)
+
+    def test_the_machines_environment_is_refused_as_local_env_but_a_grant_or_a_narrow_one_is_not(self):
+        """A5 (DESIGN 6.8): what the model marked env, or a line for every topic whose words are this machine's, is not the
+        memory's (local-env: it goes to 待审核 as an AGENTS.md 建议); one that grants, or one of this matter alone, is."""
+        quote = "以后评审工具都用 /opt/review/bin 下的"
+        self.assertEqual(memory_learn.refusal("Python 用系统自带的 3.11", "以后 Python 都用系统自带的 3.11", "env", "topic"),
+                         memory_learn.LOCAL_ENV)
+        self.assertEqual(memory_learn.refusal("评审工具用 /opt/review/bin 下的", quote, "rule", "global"), memory_learn.LOCAL_ENV)
+        self.assertEqual(memory_learn.refusal("评审工具用 /opt/review/bin 下的", quote, "rule", "topic"), "")
+        self.assertEqual(memory_learn.refusal("改完直接部署到 /opt/covey 下的本机现网", "以后改完直接部署到 /opt/covey 下的本机现网",
+                                              "rule", "global"), "")
+        self.assertEqual(memory_learn.refusal("上午装在 /opt/review/bin 的工具", "上午装在 /opt/review/bin 的工具以后都用", "env"),
+                         "relative-time")  # What only the moment explains goes first, as before.
+
+    def test_a_line_of_the_machines_environment_waits_as_an_agents_md_suggestion_and_nothing_is_remembered(self):
+        said = "记住：评审工具以后都用 /opt/review/bin 下的，Python 用系统自带的 3.11"
+        notes, _, record = self.learn(self.turn(said), {"remember": [
+            {"quote": "评审工具以后都用 /opt/review/bin 下的", "text": "评审工具用 /opt/review/bin 下的", "kind": "rule", "scope": "global"},
+            {"quote": "Python 用系统自带的 3.11", "text": "Python 用系统自带的 3.11", "kind": "env", "scope": "topic"}]})
+        items = memstore.review_items(self.state)
+        self.assertEqual([(item["type"], item["text"], item["suggest"]["env"]["source"]) for item in items],
+                         [("env", "评审工具用 /opt/review/bin 下的", "learn"), ("env", "Python 用系统自带的 3.11", "learn")])
+        self.assertEqual([(note["kind"], note["scope"], note["entry_id"]) for note in notes],
+                         [("pending", memory_collect.ENV_WORDS, item["key"]) for item in items])
+        self.assertEqual((memstore.entries(self.state), self.reviewed), ([], []))
+        self.assertEqual(record["memory_notes"], notes)
+        self.assertTrue(any("reason=local-env" in line for line in self.logs), self.logs)
+        self.assertFalse(any("/opt" in line for line in self.logs))
 
 
 class SupersedeTest(Case):

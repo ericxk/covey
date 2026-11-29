@@ -430,9 +430,15 @@ export const acceptPathOp = (r: Pick<MemoryReviewItem, 'key' | 'path'>, note?: s
   const n: string = (note ?? '').trim();
   return op('accept', [r.key], n && n !== (r.path?.note ?? '') ? { text: n } : {});
 };
+/* AGENTS.md 建议（type env，v53）：一行灰字（和 covey/cards/memory_panel.py ENV_WORDS 同一句）；写进 AGENTS.md 要看预览，在「工作空间」页做，
+   这里只有「改记进记忆」和「不要」 */
+export const ENV_WORDS = '像本机环境说明，建议写进主目录的 AGENTS.md：到网页的工作空间里看过预览再写';
+/** 「改记进记忆」：以主人的决定为准记进全局记忆（Covey 只跳过本机环境那一道闸） */
+export const keepInMemoryOp = (r: Pick<MemoryReviewItem, 'key'>): MemoryEditPayloadV43 => op('accept', [r.key], { to: 'memory' });
 export function reviewLine(r: Pick<MemoryReviewItem, 'type' | 'suggest' | 'items'> & Partial<Pick<MemoryReviewItem, 'path'>>, _pool?: Pick<Pool, 'projects'>): string {
   const p: MemoryReviewPath | null = pathOf({ type: r.type, path: r.path });
   if (p) return p.op === 'remove' && p.reason === 'missing' ? PATH_GONE : PATH_WORDS[p.op];
+  if (r.type === 'env') return ENV_WORDS;
   if (r.type === 'learn' && r.suggest?.grant) return GRANT_WORDS;
   if (r.type === 'learn' && r.items?.length) return WIDER_WORDS;
   return REVIEW_WORDS[`${r.type}:${r.suggest?.scope ?? ''}`] ?? REVIEW_WORDS[r.type] ?? REVIEW_OTHER;

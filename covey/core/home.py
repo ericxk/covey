@@ -46,7 +46,7 @@ RULE_LINES = {
              "turn": "主目录：{}（本话题从这里启动，先遵守这里的 AGENTS.md）"},
     "map": {"turn": "常用路径：{}（要动的代码先在这里找仓库）"},
     "sessions": {"agents": "`tasks/sessions/<话题>/`：一次性脚本、排查工具和交接说明（`README.md`：用途、入口命令、怎么接着做）。"},
-    "outputs": {"agents": "`tasks/runs/<话题>/<运行>/`：输入、输出、日志、缓存、临时文件，每次运行一个子目录。",
+    "outputs": {"agents": "本话题产物目录（每轮规则里写着）：输入、输出、日志、缓存、临时文件，每次运行一个子目录。",
                 "turn": "本话题产物目录：{}（输出、日志、临时文件都放这里，每次运行在它下面另建子目录）"},
     "shared": {"agents": "`tasks/shared/<工具>/`：确认要跨任务复用的工具，附用法说明。"},
     "no_tmp": {"agents": "不写系统 `/tmp` 和主目录根：临时目录和缓存显式指到本次运行的目录下。"},
@@ -68,6 +68,7 @@ RULE_LINES = {
     "secrets": {"agents": "不读、不打印、不保存密钥和凭据（令牌、密码、登录文件），也不写进代码、日志和文档。"},
     "stop": {"agents": "停命令停整个进程组（`kill -TERM -- -<PGID>`），停完确认没有留下的进程。"},
     "lessons_memory": {"agents": "个人的长期偏好、协作规矩：请主人跟 Covey 说“记住……”，记进记忆。"},
+    "lessons_home": {"agents": "本机环境：工具装在哪、数据和缓存放哪、目录约定，写进主目录的 AGENTS.md（下面「自己的约定」）。"},
     "lessons_repo": {"agents": "某个仓库的工程坑和约定：写回那个仓库的 `AGENTS.md`。"},
     "lessons_skills": {"agents": "反复用到的流程：做成 Skill 放 `.skills/`。"},
 }
@@ -75,7 +76,7 @@ RULE_LINES = {
 AGENTS_SECTIONS = (("目录分工", ("sessions", "outputs", "shared", "no_tmp")),
                    ("仓库与设备", ("read_guide", "repo_use", "device")),
                    ("安全与搜索", ("secrets", "search", "stop")),
-                   ("经验写回哪", ("lessons_memory", "lessons_repo", "lessons_skills")))
+                   ("经验写回哪", ("lessons_memory", "lessons_home", "lessons_repo", "lessons_skills")))
 
 
 def rule_lines(where: str, keys, *, bullet: str = "") -> str:
@@ -88,8 +89,10 @@ def rule_lines(where: str, keys, *, bullet: str = "") -> str:
 # RULES_BEGIN and RULES_END, which ``sync_rules`` puts this release's into) and OWN (the user's part, never touched again).
 # The begin mark says the standard part's version (`` v<RULES_VERSION>``, none before A3: version 0); ``sync_rules`` finds
 # the mark by its prefix RULES_BEGIN alone, so a release before the version and one after it each bring the other's to theirs.
-# Add one to RULES_VERSION whenever the words of RULES change.
-RULES_VERSION = 1
+# Add one to RULES_VERSION whenever the words of RULES change. v2 (A5): the outputs line says the topic's 产物目录 of each
+# turn's rules instead of a fixed tasks/runs/…, and 经验写回哪 has the machine's environment (core/memory_gate.py local_env
+# says the same thing for the memory: change one, look at the other).
+RULES_VERSION = 2
 RULES_BEGIN = "<!-- covey-home-rules:begin"
 RULES_END = "<!-- covey-home-rules:end -->"
 RULES_MARK = re.compile(re.escape(RULES_BEGIN) + r"(?: v(\d{1,6}))?")
@@ -124,8 +127,8 @@ TASKS_TEXT = """# tasks：话题的脚本和运行数据
 
 Covey 建主目录时生成；可以改，Covey 不会覆盖这份。
 
-- `sessions/<日期>-T<话题号>-<短名>/`：这个话题的脚本、排查工具和 `README.md`（用途、入口命令、依赖、运行数据在哪、现在的状态、怎么接着做）。同一话题续做时复用原目录。
-- `runs/<日期>-T<话题号>-<短名>/<运行>/`：输入、输出、日志、缓存、临时文件、虚拟环境和下载；每次运行一个子目录，不覆盖别的运行。
+- `sessions/`：话题的脚本、排查工具和 `README.md`（用途、入口命令、依赖、运行数据在哪、现在的状态、怎么接着做），一个话题一个目录；同一话题续做时复用原目录。
+- `runs/`：话题的产物（输入、输出、日志、缓存、临时文件、虚拟环境和下载），放在本话题产物目录（每轮规则里写着）；每次运行一个子目录，不覆盖别的运行。
 - `shared/<工具名>/`：确认要跨任务复用的工具，附 `README.md` 写用法；一次性的脚本仍留在各自话题的目录里。
 - 已有项目的正式代码回各自仓库，这里只放不属于任何仓库的杂活。`runs/` 不进 git，搜索时跳过（主目录的 `.ignore` 已写）。
 """

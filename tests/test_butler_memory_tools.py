@@ -76,6 +76,24 @@ class SaveTest(Case):
         self.assertEqual((item.type, item.text, item.suggest, item.quote), ("learn", "这件事不先问", {"kind": "rule", "scope": "global"},
                                                                           "这件事别再先问"))
 
+    def test_a_global_line_of_the_machines_environment_is_an_agents_md_suggestion_and_the_reply_says_so(self):
+        """A5 (DESIGN 6.8): no new tool; the butler's memory_save of 全局 that is this machine's environment waits as an
+        AGENTS.md 建议 of the 工作空间, a project's is written as it is."""
+        said = "记住：评审工具以后都装在 /opt/review/bin"
+        for kind in ("note", "rule"):
+            with self.subTest(kind):
+                answer = self.save(kind=kind, text=f"评审工具装在 /opt/review/bin（{kind}）", said=said, quote=said)
+                self.assertTrue(answer["ok"], answer)
+                self.assertEqual((answer["text"], answer["data"]["local"]), (butler_knowledge.LOCAL_SAID, True))
+                self.assertIn("更像本机环境说明", answer["text"])
+                self.assertIn("工作空间的 AGENTS.md 建议", answer["text"])
+        self.assertEqual(memstore.entries(self.state), [])
+        self.assertEqual([(item["type"], item["suggest"]["env"]["source"]) for item in memstore.review_items(self.state)],
+                         [("env", "butler"), ("env", "butler")])
+        write_json(self.state / "projects" / f"{PID}.json", {"id": PID, "name": "评审", "chat_id": "oc"})
+        kept = self.save(kind="note", scope="project", project=PID, text="评审工具装在 /opt/review/bin", said=said, quote=said)
+        self.assertTrue(kept["ok"] and kept["text"].startswith("记下了"), kept)
+
     def test_without_his_words_of_this_turn_nothing_is_written_and_it_is_told_to_quote_them(self):
         for name, args in (("no-quote", dict(quote="")), ("not-his-words", dict(quote="以后都用英文")),
                            ("not-his-turn", dict(quote="以后都汇报先给结论", sender="ou_other"))):

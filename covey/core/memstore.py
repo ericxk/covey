@@ -75,10 +75,11 @@ REVIEW_STATES = ("open", "accepted", "rejected", "expired")
 REVIEW_DAYS = 14  # An item of 待审核 left open this long is closed as expired (review_expire, the daily upkeep).
 REVIEW_HELD = ("open", "accepted", "rejected")  # An item in these keeps the same proposal out (review_put); an expired one does not.
 # The types of 待审核 (core/memory_review.py TYPES): learn (推断全局 and 放行类, T908 M3b), and the one-time sources, a rollback's
-# conflict and an older release's workspace line (migrate); and 整理记忆's word about a path of 常用路径 (path, T994: core/path_memory.py
-# proposals; a release before it reads one as expired). An open item of a type older releases put there (a lead's rule, an evening
+# conflict and an older release's workspace line (migrate); 整理记忆's word about a path of 常用路径 (path, T994: core/path_memory.py
+# proposals); and an AGENTS.md 建议 (env, A5: a line of 全局 that is this machine's environment, core/memory_gate.py env_row). A release
+# before a type reads an item of it as expired. An open item of a type older releases put there (a lead's rule, an evening
 # candidate, a Harness's import, a tidy proposal of memory, the third same-class question) reads as expired: kept, never written.
-REVIEW_TYPES = ("learn", "conflict", "migrate", "path")
+REVIEW_TYPES = ("learn", "conflict", "migrate", "path", "env")
 LOG_DAYS = 90  # Of memory/log.jsonl (core/maintenance_rules.py MemoryLog).
 VOID_DAYS = 30  # A void decision's events go from decisions.jsonl after this (core/maintenance_rules.py Decisions).
 _SNAP = ("title", "text", "why", "kind", "said", "status", "superseded_by", "repos")

@@ -290,6 +290,9 @@ test('待审核：迁移项按专项折成一行汇总，其余逐条；每条�
   assert.equal(C.reviewLine(mk({ type: 'learn', suggest: { kind: 'rule', scope: 'project', project_key: 'demo01' } }), pool), '自动学习候选，采纳后生效');
   assert.equal(C.reviewLine(mk({ type: 'migrate', suggest: { kind: 'rule', scope: 'project', project_key: 'demo01' } }), pool), '迁移自旧版，采纳后转为你定的规矩');
   assert.equal(C.reviewLine(conflict, pool), '与已有条目存在冲突');
+  // v53：AGENTS.md 建议一行灰字和设置卡同一句；这一页只有「改记进记忆」（accept 带 to: 'memory'）和「不要」
+  assert.equal(C.reviewLine(mk({ type: 'env', suggest: { kind: 'note', scope: 'global' } }), pool), C.ENV_WORDS);
+  assert.deepEqual(C.keepInMemoryOp({ key: 'review:env:a1' }), { v: 43, action: 'accept', keys: ['review:env:a1'], to: 'memory' });
   for (const gone of ['lead', 'tidy', 'class3', 'candidate', 'import']) assert.equal(C.REVIEW_WORDS[gone], undefined, gone);
   assert.equal(C.reviewLine(mk({ type: 'nope' }), pool), C.REVIEW_OTHER);
   for (const r of [learn, conflict, wider, grant, ...rows]) assert.doesNotMatch(C.reviewLine(r, pool), /undefined|导入|体检|预览|改成资料|只关掉这一项/u, r.key);

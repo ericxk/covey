@@ -13,6 +13,15 @@ written to), a 用途 to fill in from the path's own guide, an entry whose direc
 it to the repo map (core/path_memory.py decide; the change kept on the item as ``path_done``, so 撤销 puts it back), 不要 of a
 path to take in puts it on the ignored list (never proposed again); nothing of it is in the memory store.
 
+A fourth is an AGENTS.md 建议 (A5, type env, core/memory_gate.py env_row): a line of 全局 that is this machine's environment (where a
+tool is, where data and caches go, a port), from the gate (记忆自己长, a checkpoint's, the butler's memory_save) or 整理记忆 (an
+entry of 全局 already, its ``from_code``). 采纳 (``to`` agents, the page's only: it needs the home and the hash of AGENTS.md the
+owner previewed, ``base``) appends it to the home's AGENTS.md, at the end of 「自己的约定」 (a taken-over home's: of the file),
+through core/home_files.py save (the hash checked, the old text kept), and voids the entry it came from (ENV_DONE); 「改记进记忆」
+(``to`` memory) keeps the entry it came from where it is, else records what the page wrote 全局 through core/memory_gate.py
+write as the owner's (``kept``: app/web_memory.py writes it, past that one gate alone, ``owner_override``); 不要 leaves
+everything as it is. ``undecide_env`` puts AGENTS.md back for 撤销.
+
 不要 always means the same: the proposal is not followed, everything stays as it is. Two one-time sources wait here too: a
 rollback's conflict (two words for one entry: 采纳 the new, 不要 the old) and an older release's workspace line (migrate:
 采纳 makes it 全局, or the owner's where it is; 不要 leaves it). A lead's rule never waits here (负责人记的, in force in its
@@ -29,7 +38,9 @@ from dataclasses import dataclass, field
 
 from covey.core import memory_usage, memstore
 
-TYPES = memstore.REVIEW_TYPES  # learn, conflict, migrate
+TYPES = memstore.REVIEW_TYPES  # learn, conflict, migrate, path, env
+ENV_DONE = "已写进主目录 AGENTS.md"  # Why the entry an accepted AGENTS.md 建议 came from was voided.
+ENV_PAGE = "这条是 AGENTS.md 建议：到网页的工作空间里看过预览再写进去"  # 采纳 of one anywhere but the page.
 
 
 @dataclass(frozen=True)
@@ -134,11 +145,13 @@ def _written(state_dir, row: dict, action: str, who, token, now) -> list[str]:
     return _add(state_dir, row, who, token, now, by=_BY.get(kind, "bridge"))
 
 
-def decide(state_dir, key: str, action: str, *, who: str = "owner", token: str = "", now: float | None = None) -> dict:
+def decide(state_dir, key: str, action: str, *, who: str = "owner", token: str = "", now: float | None = None,
+           home=None, base: str = "", to: str = "", kept=()) -> dict:
     """The owner's ``action`` (``ACTIONS``) on item ``key``, one memstore token over every write so one ``memstore.undo`` takes
     it all back: {ok, key, state (accepted/rejected), refs written, undo_token}. ValueError (a Chinese reason) for a key that
     is not there or was decided already. Only the owner's submit gets here; a lead answering for him never writes a rule.
-    Each entry written counts as a strong sign of use (``memory_usage.signal`` confirm)."""
+    Each entry written counts as a strong sign of use (``memory_usage.signal`` confirm). An AGENTS.md 建议's (type env, ``_env``)
+    reads ``home``, ``base``, ``to`` and ``kept`` (the refs 「改记进记忆」 wrote)."""
     if action not in ACTIONS:
         raise ValueError("不认识这个操作")
     row = _need(state_dir, key)
@@ -146,6 +159,8 @@ def decide(state_dir, key: str, action: str, *, who: str = "owner", token: str =
     stamp = time.time() if now is None else now
     if row["type"] == "path":
         return _path(state_dir, row, action, who, token, stamp)
+    if row["type"] == "env":
+        return _env(state_dir, row, action, who, token, stamp, home=home, base=base, to=to, kept=kept)
     refs = _written(state_dir, row, action, who, token, stamp)
     if refs:
         memory_usage.signal(state_dir, refs, "confirm")
@@ -171,14 +186,115 @@ def _path(state_dir, row, action, who, token, now) -> dict:
             **({"words": done.words} if done is not None else {})}
 
 
+def env_of(row) -> dict:
+    """The ``suggest.env`` of an item of 待审核 of type env ({source, why?, from_code?}); {} for any other."""
+    suggest = row.get("suggest") if isinstance(row.get("suggest"), dict) else {}
+    found = suggest.get("env") if isinstance(suggest.get("env"), dict) else {}
+    return found if row.get("type") == "env" else {}
+
+
+def env_line(text) -> str:
+    """The line an AGENTS.md 建议 saying ``text`` is in AGENTS.md: one item of a list, on one line."""
+    line = " ".join(str(text or "").split())
+    return line if line.startswith(("- ", "* ")) else "- " + line
+
+
+def appended(before: str, text) -> str:
+    """``before`` (「自己的约定」, or a taken-over home's whole AGENTS.md) with ``env_line`` of ``text`` at its end: right after a
+    list it ends with, else after a blank line."""
+    line = env_line(text) + "\n"
+    body = before.rstrip("\n")
+    if not body.strip():
+        return before + line
+    last = body.splitlines()[-1].lstrip()
+    return body + ("\n" if last.startswith(("- ", "* ")) else "\n\n") + line
+
+
+def _env(state_dir, row, action, who, token, now, *, home, base, to, kept) -> dict:
+    """``decide`` of an AGENTS.md 建议 (type env; the module's docstring): {ok, key, state, refs, undo_token, words, home}
+    (``home`` true when AGENTS.md was written). ValueError says why nothing changed (the item stays open): not the page, a
+    hash the disk no longer has (core/home_files.py Conflict, a ValueError: the page is drawn again from the disk), no
+    AGENTS.md, 「改记进记忆」 with nothing written."""
+    if action not in ("accept", "reject"):
+        raise ValueError("这一项只能采纳或不要")
+    found, extra, refs, words, wrote = env_of(row), {}, [], "", False
+    code = str(found.get("from_code") or "")
+    origin = memstore.find(state_dir, code) if code else None
+    if action == "reject":
+        state = "rejected"
+    elif to == "memory" and origin is not None and origin.status == "active":
+        state, words = "rejected", "那条留在记忆里了"  # 整理记忆's: the entry is in the memory already, nothing is written.
+    elif to == "memory":
+        if not kept:
+            raise ValueError("「改记进记忆」要在网页上点")
+        state, refs, words = "accepted", [str(ref) for ref in kept], "记进了全局记忆"
+        memory_usage.signal(state_dir, refs, "confirm")
+    else:
+        if home is None:
+            raise ValueError(ENV_PAGE)
+        done = _env_agents(state_dir, row, home, base, now)
+        state, wrote, words = "accepted", True, ENV_DONE
+        extra["env_done"] = {"sha": done["sha"], "snapshot": done["snapshot"]}
+        if origin is not None and origin.status == "active" and origin.scope == "global":
+            refs = [memstore.void(state_dir, origin.ref, who=who, because={"quote": ENV_DONE}, token=token, now=now).ref]
+            words += "，原来那条记忆作废了"
+    memstore.review_set(state_dir, row["key"], state, by=who, now=now, refs=refs, token=token, **extra)
+    return {"ok": True, "key": row["key"], "state": state, "refs": refs, "undo_token": token, "words": words, "home": wrote}
+
+
+def _env_agents(state_dir, row, home, base, now) -> dict:
+    """AGENTS.md with the item's line at the end of 「自己的约定」 (``appended``; a taken-over home's file at its end), written by
+    core/home_files.py save under the hash ``base`` the page previewed; its outcome."""
+    from pathlib import Path
+
+    from covey.core import home as homes
+    from covey.core import home_files
+
+    if not base:
+        raise ValueError("要带看预览时 AGENTS.md 的版本（base），刷新页面再试")
+    disk = home_files.read_disk(Path(home) / home_files.AGENTS)
+    if not disk.exists:
+        raise ValueError("主目录还没有 AGENTS.md：先在工作空间里建一份再写进去")
+    if disk.text is None:
+        raise ValueError("AGENTS.md 不是 UTF-8 文本，网页上改不了")
+    if disk.sha != base:
+        raise home_files.Conflict(disk.sha, disk.text)
+    if homes.rules_span(disk.text) is not None:
+        return home_files.save(state_dir, home, home_files.AGENTS, base_sha=base,
+                               own=appended(home_files.own_of(disk.text), row.get("text")), now=now)
+    return home_files.save(state_dir, home, home_files.AGENTS, base_sha=base, text=appended(disk.text, row.get("text")), now=now)
+
+
+def undecide_env(state_dir, row, home) -> str:
+    """撤销 of an accepted AGENTS.md 建议 (``row``, its ``env_done``): AGENTS.md set back to the text it had before (core/home_files.py
+    restore of the snapshot the write kept) when it is still as that write left it; the words. '' when the item wrote nothing
+    there. ValueError, nothing put back, when it changed since or there is no home."""
+    from pathlib import Path
+
+    from covey.core import home_files
+
+    done = row.get("env_done") if isinstance(row.get("env_done"), dict) else {}
+    if row.get("type") != "env" or not done.get("sha"):
+        return ""
+    if home is None:
+        raise ValueError("这条写进了主目录的 AGENTS.md，要在网页上撤销")
+    disk = home_files.read_disk(Path(home) / home_files.AGENTS)
+    if disk.sha != done["sha"] or not done.get("snapshot"):
+        raise ValueError("AGENTS.md 在那之后又改过，没有撤销：要撤就到工作空间里 AGENTS.md 的「历史」换回")
+    home_files.restore(state_dir, home, home_files.AGENTS, done["snapshot"], base_sha=disk.sha)
+    return "AGENTS.md 换回了写进去之前的样子"
+
+
 def decide_all(state_dir, action: str, *, keys: list[str] | None = None, who: str = "owner", token: str = "",
                now: float | None = None) -> dict:
-    """``accept_all`` / ``reject_all`` on ``keys`` (every open item when empty), under one token: {ok, decided, failed [{key,
-    error}], refs, undo_token}."""
+    """``accept_all`` / ``reject_all`` on ``keys`` (every open item when empty; an AGENTS.md 建议 is not one of them for
+    ``accept_all``: it is written only once previewed), under one token: {ok, decided, failed [{key, error}], refs,
+    undo_token}."""
     if action not in ("accept_all", "reject_all"):
         raise ValueError("不认识这个操作")
     token = token or "u-" + secrets.token_hex(6)
-    wanted = list(keys) if keys else [item.key for item in items(state_dir)]
+    wanted = list(keys) if keys else [item.key for item in items(state_dir)
+                                      if not (action == "accept_all" and item.type == "env")]
     out = {"ok": True, "decided": [], "failed": [], "refs": [], "undo_token": token}
     for key in wanted:
         try:

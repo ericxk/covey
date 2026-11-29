@@ -8,7 +8,9 @@ const len = (v: unknown): number => Array.from(str(v)).length;
 const isStr = (v: unknown): v is string => typeof v === 'string';
 
 /* v43：memory_edit 的新 payload（payload.v === 43）。只挡形状不对的；能不能记、有没有冲突由 Covey 回执说 */
-const MEMORY_FIELDS_V43: readonly string[] = ['v', 'action', 'keys', 'title', 'text', 'why', 'kind', 'scope', 'project_key', 'topic_key', 'repos', 'undo_token', 'base', 'ops'];
+const MEMORY_FIELDS_V43: readonly string[] = ['v', 'action', 'keys', 'title', 'text', 'why', 'kind', 'scope', 'project_key', 'topic_key', 'repos', 'undo_token', 'base', 'ops', 'to'];
+/* v53：accept 一条 AGENTS.md 建议时带的 to：agents 写进主目录 AGENTS.md（正文最多 600 字，一行要写清环境），memory 改记进记忆 */
+const MEMORY_TO: readonly string[] = ['agents', 'memory'];
 const NO_KEYS_V43: readonly string[] = ['add', 'accept_all', 'reject_all', 'undo', 'batch'];
 /* batch（T1000 记忆画布）：一次最多几处（和 Covey 的 web_memory.BATCH_MAX 一样）；每处的字段 */
 export const MEMORY_BATCH_MAX = 100;
@@ -51,9 +53,14 @@ function checkMemoryEditV43(payload: Record<string, unknown>): void {
   }
   if (payload.kind !== undefined && !(MEMORY_KINDS as readonly string[]).includes(str(payload.kind))) throw new BadRequestException('memory_edit 的 kind 不认识');
   if (payload.scope !== undefined && !(MEMORY_SCOPES as readonly string[]).includes(str(payload.scope))) throw new BadRequestException('memory_edit 的 scope 不认识');
+  if (payload.to !== undefined) {
+    if (!MEMORY_TO.includes(str(payload.to))) throw new BadRequestException('memory_edit 的 to 要是 agents 或 memory');
+    if (action !== 'accept') throw new BadRequestException('只有 accept 带 to');
+  }
   if (payload.text !== undefined) {
-    const max: number = payload.kind === 'decision' ? 600 : 200;
-    if (!isStr(payload.text) || len(payload.text) > max) throw new BadRequestException(`一条${payload.kind === 'decision' ? '决定' : '记忆'}最多 ${max} 字`);
+    const long: boolean = payload.kind === 'decision' || payload.to === 'agents';
+    const max: number = long ? 600 : 200;
+    if (!isStr(payload.text) || len(payload.text) > max) throw new BadRequestException(`一条${payload.kind === 'decision' ? '决定' : payload.to === 'agents' ? 'AGENTS.md 建议' : '记忆'}最多 ${max} 字`);
   }
   if (payload.repos !== undefined) {
     const r: unknown = payload.repos;

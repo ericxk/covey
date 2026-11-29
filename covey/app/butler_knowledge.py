@@ -11,7 +11,8 @@ of (``quote``): app/memory_proof.py proves them in the butler's turn, and one it
 again with his words; it goes through core/memory_gate.py write (the one way in, ``strict``: a refusal comes back with
 the rewrite offered) as the owner's own, by the butler, in the scope it chose by what it is about: 全局 only when his words
 say so (core/memory_gate.py EVERYWHERE: 所有、以后都、处处), else a rule waits in 待审核 for his accept (a note, carried
-only when related, goes 全局 as asked).
+only when related, goes 全局 as asked). One of 全局 that is this machine's environment (core/memory_gate.py LOCAL: a path,
+where a tool is, a port) is not written: it waits as an AGENTS.md 建议 of the 工作空间, and the reply says so (``LOCAL_SAID``).
 
 history_search runs ``<cmd> search [--workspace W] [--since Nd] -- <query>`` as a subprocess of its own in its own
 process group, waits HISTORY_TIMEOUT seconds at most (the command has its own 60 s limit; this one is the Bridge's)
@@ -223,6 +224,9 @@ SAVE_KINDS = ("rule", "note")
 UNPROVEN = ("核对不到主人这一轮的原话：quote 要照抄主人这一轮说这件事的一段（一字不改，不是你的转述），照他的原话再记一次。"
             "没有记。")
 NO_DECISION = "kind 只能是 rule（规矩）或 note（资料）：主人答过的题 Bridge 已记成决定，不用记。没有记。"
+# What the butler tells the owner of a 全局 line that is this machine's environment (core/memory_gate.py LOCAL).
+LOCAL_SAID = ("这条更像本机环境说明，没有记进记忆，放进了工作空间的 AGENTS.md 建议：主人到网页的工作空间看过预览，就能写进主目录的 "
+              "AGENTS.md；他要记进记忆的话，在那里点「改记进记忆」。用一句话这样告诉主人，不用再记一次。")
 
 
 def memory_save(env, args, request=None):
@@ -251,6 +255,8 @@ def memory_save(env, args, request=None):
                                     pending=asked)
     except ValueError as exc:
         return reply(False, str(exc))
+    if written.reason == memory_gate.LOCAL:
+        return reply(True, LOCAL_SAID, review=written.review, local=True, flags=list(written.flags))
     if written.reason == memory_gate.PENDING:
         return reply(True, "主人原话没说“所有”“以后都”“处处”，这条放进了待审核，主人采纳后才管全局；只关某个专项或话题的，"
                            "改记到那个专项或话题（scope project 或 topic）。", review=written.review, flags=list(written.flags))

@@ -266,11 +266,12 @@ class GoldenShapeTest(Case):
         with mock.patch.object(web_memory, "TITLES", 3):
             titles = self.build()["memory:index"]["titles"]
         self.assertEqual(len(titles), 3)
-        for code, title, key, kind in titles:
+        for code, title, key, kind, scope in titles:
             self.assertTrue(memstore.is_code(code))
             self.assertLessEqual(len(title), 40)
             self.assertIsNotNone(memstore.find(self.state, key))
             self.assertEqual(kind, memstore.find(self.state, key).kind)  # P2: the kind, not the code's first letter.
+            self.assertIn(scope, ("global", "topics", f"p:{PID}"))  # v53: where the page opens the code.
 
     def test_a_rule_turned_note_keeps_its_code_and_the_title_table_says_note(self):
         """P2: R6M64 made a 资料 (core/memstore.py set_kind) keeps its R code; the page reads the kind the table gives."""
@@ -945,3 +946,149 @@ class BatchTest(Case):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EnvSuggestionTest(Case):
+    """A5 (DESIGN 2.4、3.3、6.8): an AGENTS.md 建议 (待审核 of type env) as the page reads it and decides it through app/web_ops.py:
+    counted for the 工作空间's badge, written into the home's AGENTS.md (the hash the page previewed, the old text kept, the entry
+    it came from voided), 改记进记忆 past that one gate, 不要, and 撤销 that puts AGENTS.md back."""
+
+    def setUp(self):
+        super().setUp()
+        from covey.core import home as homes
+
+        self.homes = homes
+        runtime = SimpleNamespace(owner_open_id="ou_owner", access=SimpleNamespace(is_owner=lambda open_id: True), log=lambda line: None)
+        self.moved = []
+        self.where = {"home": None}
+        settings = SimpleNamespace(context=lambda: None, home_moved=lambda: self.moved.append(1),
+                                   home_of=lambda ctx: self.where["home"] or (_ for _ in ()).throw(ValueError("这个部署没有主目录")))
+        self.ops = SimpleNamespace(runtime=runtime, web_settings=settings)
+
+    def run_op(self, op_id, action, keys=(), **payload):
+        row = {"op_id": op_id, "kind": "memory_edit"}
+        return Ops.memory_edit(self.ops, self.state, CHAT, row, {"v": 43, "action": action, "keys": list(keys), **payload})
+
+    def suggestion(self, text="评审工具装在 /opt/review/bin", **more):
+        from covey.core import memory_gate
+
+        key, _ = memstore.review_put(self.state, memory_gate.env_row(text, source="learn", why="写了本机路径",
+                                                                     origin={"topic_key": TID, "topic_number": 12}, **more))
+        return key
+
+    def seeded(self):
+        home = self.state / "seeded-home"
+        self.homes.seed_home(home)
+        self.where["home"] = home
+        return home
+
+    def adopted(self, text="# 我的主目录\n\n- 先读这份\n"):
+        home = self.state / "adopted-home"
+        home.mkdir()
+        (home / "AGENTS.md").write_text(text, encoding="utf-8")
+        self.where["home"] = home
+        return home
+
+    def sha(self, home):
+        from covey.core import home_files
+
+        return home_files.read_disk(home / "AGENTS.md").sha
+
+    def test_the_index_counts_the_workspaces_items_and_the_titles_say_their_scope(self):
+        self.seed()
+        self.suggestion()
+        memstore.review_put(self.state, {"type": "path", "title": "加入常用路径：demo", "text": "多个话题用过", "suggest": {
+            "kind": "note", "scope": "global", "path": {"op": "add", "name": "demo", "path": "/absolute/demo", "kind": "git", "note": ""}}})
+        built = self.build()
+        index = built["memory:index"]
+        self.assertEqual((index["counts"]["pending"], index["counts"]["workspace"]), (6, 2))
+        scopes = {row[2]: row[4] for row in index["titles"]}
+        self.assertEqual((scopes[self.rule.ref], scopes[self.trule.ref], scopes[self.decision.ref]), ("global", "topics", f"p:{PID}"))
+        item = next(row for row in built["memory:global"]["review"] if row["type"] == "env")
+        self.assertEqual(item["env"], {"source": "learn", "line": "- 评审工具装在 /opt/review/bin", "why": "写了本机路径", "topic": "T12"})
+        self.assertEqual(item["from"], {"topic_key": TID, "topic_number": 12})
+
+    def test_accepted_it_goes_at_the_end_of_the_owners_part_and_the_entry_it_came_from_is_voided(self):
+        home = self.seeded()
+        before = (home / "AGENTS.md").read_text(encoding="utf-8")
+        entry = memstore.add(self.state, kind="note", scope="global", text="评审工具装在 /opt/review/bin", said="owner", by="owner")
+        key = self.suggestion(from_code=entry.code)
+        with self.assertRaisesRegex(ValueError, "base"):
+            self.run_op("op-e0", "accept", [key], to="agents")
+        said = self.run_op("op-e1", "accept", [key], to="agents", base=self.sha(home))
+        self.assertEqual(said, "已采纳：已写进主目录 AGENTS.md，原来那条记忆作废了")
+        after = (home / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertEqual(after, before + "\n- 评审工具装在 /opt/review/bin\n")
+        self.assertTrue(after.startswith(self.homes.RULES))  # The standard part as it was, its marks one pair.
+        self.assertEqual((home / "CLAUDE.md").read_text(encoding="utf-8"), after)
+        self.assertEqual(memstore.find(self.state, entry.ref).status, "void")
+        voided = next(row for row in memstore.log_read(self.state) if row.get("action") == "void")
+        self.assertEqual((voided["refs"], voided["because"]["quote"]), ([entry.ref], memory_review.ENV_DONE))
+        self.assertEqual((memstore.review_items(self.state), self.moved), ([], [1]))
+        # 撤销: AGENTS.md as it was, the entry back, the item in 待审核 again.
+        undone = self.run_op("op-e2", "undo", undo_token="w-op-e1")
+        self.assertIn("AGENTS.md 换回了写进去之前的样子", undone)
+        self.assertEqual((home / "AGENTS.md").read_text(encoding="utf-8"), before)
+        self.assertEqual(memstore.find(self.state, entry.ref).status, "active")
+        self.assertEqual([row["key"] for row in memstore.review_items(self.state)], [key])
+
+    def test_a_taken_over_home_gets_it_at_the_end_of_its_file_and_a_changed_file_is_never_overwritten(self):
+        from covey.core import home_files
+
+        home = self.adopted()
+        key = self.suggestion()
+        stale = self.sha(home)
+        (home / "AGENTS.md").write_text("# 我的主目录\n\n终端里改过\n", encoding="utf-8")
+        with self.assertRaises(home_files.Conflict):
+            self.run_op("op-a1", "accept", [key], to="agents", base=stale)
+        self.assertEqual(((home / "AGENTS.md").read_text(encoding="utf-8"), self.moved), ("# 我的主目录\n\n终端里改过\n", [1]))
+        self.assertEqual([row["key"] for row in memstore.review_items(self.state)], [key])  # Still waiting.
+        said = self.run_op("op-a2", "accept", [key], text="评审工具装在 /opt/review/bin（2.0 版）", base=self.sha(home))
+        self.assertEqual(said, "已采纳：已写进主目录 AGENTS.md")
+        self.assertEqual((home / "AGENTS.md").read_text(encoding="utf-8"),
+                         "# 我的主目录\n\n终端里改过\n\n- 评审工具装在 /opt/review/bin（2.0 版）\n")
+        self.assertFalse((home / "CLAUDE.md").exists())  # A taken-over home without one gets none.
+        self.assertEqual(len(home_files.snapshots(self.state, "AGENTS.md")), 1)
+        # Changed again since: 撤销 says so and puts nothing back.
+        (home / "AGENTS.md").write_text("又改了\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "又改过"):
+            self.run_op("op-a3", "undo", undo_token="w-op-a2")
+        self.assertEqual((home / "AGENTS.md").read_text(encoding="utf-8"), "又改了\n")
+
+    def test_it_is_written_from_the_page_alone_and_kept_in_the_memory_by_the_owners_word(self):
+        key = self.suggestion()
+        with self.assertRaisesRegex(ValueError, "工作空间"):
+            memory_review.decide(self.state, key, "accept")  # The 设置 card's or an answer card's 采纳: no home, no preview.
+        with self.assertRaisesRegex(ValueError, "没有要处理"):
+            self.run_op("op-m0", "accept_all")  # 全部采纳 leaves it: it is written once previewed.
+        said = self.run_op("op-m1", "accept", [key], to="memory", kind="rule")
+        self.assertEqual(said, "已采纳：记进了全局记忆")
+        [entry] = memstore.entries(self.state, scope="global")
+        self.assertEqual((entry.text, entry.kind, entry.said, entry.by), ("评审工具装在 /opt/review/bin", "rule", "owner", "web"))
+        self.run_op("op-m2", "undo", undo_token="w-op-m1")
+        self.assertEqual(memstore.entries(self.state, scope="global"), [])
+        self.assertEqual([row["key"] for row in memstore.review_items(self.state)], [key])
+        self.assertEqual(self.run_op("op-m3", "reject", [key]), "不要了")
+        self.assertEqual((memstore.review_items(self.state), memstore.entries(self.state, scope="global")), ([], []))
+
+    def test_tidys_suggestion_kept_in_the_memory_leaves_its_entry_as_it_is(self):
+        entry = memstore.add(self.state, kind="note", scope="global", text="评审工具装在 /opt/review/bin", said="owner", by="owner")
+        key = self.suggestion(from_code=entry.code)
+        self.assertEqual(self.run_op("op-t1", "accept", [key], to="memory"), "已采纳：那条留在记忆里了")
+        self.assertEqual([e.ref for e in memstore.entries(self.state, scope="global")], [entry.ref])
+        self.assertEqual(memstore.review_items(self.state, states=("rejected",))[0]["key"], key)  # Never proposed again.
+
+    def test_the_cards_offer_no_accept_for_it(self):
+        from covey.cards import answer_card
+        from covey.cards import memory_panel as panel
+
+        key = self.suggestion()
+        row = web_memory.review_view(memstore.review_items(self.state)[0], {})
+        self.assertEqual(panel.review_words(row), panel.ENV_WORDS)
+        elements = panel.review_elements([row], {}, lambda kind, **value: {"kind": kind, **value}, {})
+        self.assertNotIn('"采纳"', json.dumps(elements, ensure_ascii=False))
+        self.assertIn('"不要"', json.dumps(elements, ensure_ascii=False))
+        lines = answer_card.memory_element([{"kind": "pending", "text": "评审工具装在 /opt/review/bin", "scope": "像本机环境说明",
+                                             "entry_id": key}], "t1", "j1", url="")
+        self.assertNotIn('"采纳"', json.dumps(lines, ensure_ascii=False))
+        self.assertIn('"不对"', json.dumps(lines, ensure_ascii=False))

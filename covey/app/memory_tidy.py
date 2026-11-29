@@ -18,6 +18,11 @@ the lead's that is a limit (``KEPT_KINDS``) or the style line:
    of 待审核 (type path, core/path_memory.py proposals, at most PER_KIND of each a day): nothing of the map changes until the owner
    says 采纳; a device's entry is never looked at, a device never added, its 可写 never changed. The run's ``paths`` says how
    many went in.
+3a. 本机环境 (A5, DESIGN 6.8): a 资料 of 全局 in use whose words are this machine's environment (core/memory_gate.py local_env:
+   a path, where a tool is, a port) and let no turn skip asking him (``authorizes``) becomes an AGENTS.md 建议 of 待审核 (type
+   env, its ``from_code`` the entry's): 采纳 writes it into the home's AGENTS.md and voids the entry (core/memory_review.py),
+   不要 keeps it out of the proposals for good. The entry itself is not touched before that. The run's ``env`` says how many
+   went in.
 4. Nothing is deleted. A line of memory.json is put away by core/project_memory.py settle (only the ids it was given, only
    those parts) and is one line of 记录 with the others of its run (core/memstore.py ``log_change``, the entries as they
    were); a decision of decisions.jsonl is settled through core/memory_gate.py revise (each its own line, which 记录 leaves
@@ -169,6 +174,9 @@ class MemoryTidy:
             found = self._paths(state, home_of(ctx), now)
             if found:
                 run["paths"] = found
+            moved = self._env(state, now)
+            if moved:
+                run["env"] = moved
             data = load(state)
             data["runs"].append(run)
             _save(state, data)
@@ -219,6 +227,22 @@ class MemoryTidy:
         count = sum(1 for _, new in put if new)
         if count:
             self.runtime.log(f"memory tidy paths proposed={count}")
+        return count
+
+    def _env(self, state, now) -> int:
+        """本机环境's items of 待审核 for the day (the module's docstring, 3a.): how many are new. Never raises."""
+        try:
+            rows = [memory_gate.env_row(entry.text, kind=entry.kind, title=entry.title, source="tidy",
+                                        why=memory_gate.local_env(entry.text), from_code=entry.code, now=now)
+                    for entry in memstore.entries(state, scope="global", kinds=("note",))
+                    if entry.code and memory_gate.local_env(entry.text) and not memory_gate.authorizes(entry.text, entry.title)]
+            put = memstore.review_put_many(state, rows, now=now) if rows else []
+        except Exception as exc:  # noqa: BLE001 - the memory's tidying stands without it
+            self.runtime.log(f"memory tidy env failed: {type(exc).__name__}")
+            return 0
+        count = sum(1 for _, new in put if new)
+        if count:
+            self.runtime.log(f"memory tidy env proposed={count}")
         return count
 
     def _settle(self, state, ref, reason) -> bool:

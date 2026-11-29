@@ -65,8 +65,10 @@ KINDS) as the owner's own and says (state, message) for the ack.
   back already says so, ``done``.
 - ``memory_edit`` with ``v: 43`` (the page's 记忆, the owner's only): add, edit, move, archive, restore, void, accept, reject,
   accept_all, reject_all, keep_left, keep_right, keep_both, promote, undo and batch (the 记忆画布's changes at once) of the one store (app/web_memory.py edit_v43; import
-  and ignore are gone since v45), the operation's id the change's ``undo_token``. v31's ``memory_fix`` and v37's ``memory_edit``
-  without ``v`` are gone (T908 M3b): an older page's is refused as an operation not known.
+  and ignore are gone since v45), the operation's id the change's ``undo_token``; an AGENTS.md 建议's accept (v53) gets the
+  home (app/web_settings.py home_of) and the owner's click as its proof, and a write of AGENTS.md builds the home block again.
+  v31's ``memory_fix`` and v37's ``memory_edit`` without ``v`` are gone (T908 M3b): an older page's is refused as an operation
+  not known.
 - ``revisit_cancel`` (data contract v35): 取消 on a topic's 定时回看, ``payload.set_at`` the time it was asked for (core/revisits.py cancel);
   gone already says so, ``done``; one Covey is looking at now, or a newer one that replaced it, is ``failed`` and stays.
 - ``schedule_save``, ``schedule_remove`` (data contract v48, the owner's only): a 周期任务 set, changed, turned off or on, or removed
@@ -83,14 +85,14 @@ import re
 import time
 from pathlib import Path
 
-from covey.app import auto_retry, memory_collect, project_clicks, project_lead, project_loop, project_tools
+from covey.app import auto_retry, memory_collect, memory_proof, project_clicks, project_lead, project_loop, project_tools
 from covey.app.answers import WEB, AnswerBy, AnswerIncomplete, answer_fields, skip_all_fields, submitted_answer
 from covey.app.binding import stale_job_card
 from covey.app.runtime import job_stage, supplement_target_of
 from covey.app import quota_watch, schedules, self_upgrade, web_files, web_memory, web_quota
 from covey.app.web_settings import WebSettings
 from covey.app.web_turns import STOP_AUTO_RETRY
-from covey.core import board_read, inbound_ledger, collab, collab_records, failure, project_memory, projects, revisits, triage, turn_source, web_sync
+from covey.core import board_read, inbound_ledger, collab, collab_records, failure, home_files, project_memory, projects, revisits, triage, turn_source, web_sync
 from covey.core.attachments import message_words
 from covey.core.butler import is_butler_root
 from covey.core.history_storage import append_history
@@ -896,7 +898,21 @@ class Ops:
             raise ValueError("只有主人能改记忆")
         if payload.get("v") != web_memory.V43:
             raise ValueError("这个页面版本太旧，刷新网页后到「记忆」里改")
-        done = web_memory.edit_v43(state, payload, token=web_memory.token_of(row.get("op_id")), op_id=str(row.get("op_id") or ""))
+        settings = getattr(self, "web_settings", None)
+        try:
+            home = settings.home_of(settings.context()) if settings is not None else None
+        except (ValueError, AttributeError, TypeError):
+            home = None  # No home: an AGENTS.md 建议 is not written (core/memory_review.py says why).
+        proof = memory_proof.by_click(self.runtime.access, self.runtime.owner_open_id or "", "web")
+        try:
+            done = web_memory.edit_v43(state, payload, token=web_memory.token_of(row.get("op_id")), op_id=str(row.get("op_id") or ""),
+                                       home=home, proof=proof)
+        except home_files.Conflict:
+            if settings is not None:
+                settings.home_moved()  # The page gets the disk's AGENTS.md (the home_files item) and previews again.
+            raise
+        if done.get("home") and settings is not None:
+            settings.home_moved()  # An AGENTS.md 建议 written into AGENTS.md, or put back: the home block and home_files again.
         if done["undo_token"]:
             self.runtime.log(f"web memory_edit {payload.get('action')} refs={len(done['refs'])} token={done['undo_token']}")
         return done["message"]

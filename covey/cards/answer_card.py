@@ -361,7 +361,9 @@ def memory_element(notes, topic_id="", job_id="", url=None):
         if kind in UNDOABLE:
             value = {"topic_id": topic_id, "job_id": job_id, "entry_id": str(note.get("entry_id") or "")}
             buttons = []
-            if asks or (kind == "pending" and value["entry_id"].startswith("review:")):
+            # An AGENTS.md 建议 (review:env:…) is written from the page once previewed: no 采纳 here.
+            if asks or (kind == "pending" and value["entry_id"].startswith("review:")
+                        and not value["entry_id"].startswith("review:env:")):
                 buttons.append(text_button(ACCEPT_LABEL, {"kind": MEMORY_ACCEPT_KIND, **value}))
             buttons.append(text_button("不对", {"kind": MEMORY_WRONG_KIND, **value}))
             if url:

@@ -60,6 +60,9 @@ WORKSPACE_WORDS = "管这个工作区"  # A line an older release learned as a p
 PRINCIPLE_WORDS = (GLOBAL_WORDS, WORKSPACE_WORDS)  # A note whose entry is a principle: 不对 removes the principle.
 WIDER_WORDS = "要不要管全局等你采纳"  # An older release's 待审核 line of a rule held where it was said (``review`` on its line now).
 GRANT_WORDS = "涉及要你点头的事，采纳后才生效"  # A learned rule that would let a turn skip asking (core/memory_gate.py GRANT).
+# A line of 全局 that is this machine's environment (core/memory_gate.py LOCAL): an AGENTS.md 建议, written there from the page.
+ENV_WORDS = "像本机环境说明，转成了主目录 AGENTS.md 的建议，到网页的工作空间里写进去"
+ENV = "env"  # take's ``kind`` of a line the caller's model said is the machine's environment: 全局, the gate's LOCAL.
 KINDS = ("rule", "note")
 SCOPES = ("topic", "project", "global")  # A line's suggested scope, narrowest first.
 
@@ -109,12 +112,14 @@ def place(state_dir, topic_id, scope) -> tuple[str, str, str]:
 def take(ctx, record, text, quote="", *, kind="rule", scope="", access=None, source="checkpoint", log=None) -> list:
     """The notes of one line of the owner's words of the turn of ``record`` (the module's docstring), through
     core/memory_gate.py write: [] when his ``quote`` is not proven his (app/memory_proof.py prove, by ``access``), the gate
-    refuses it (logged by ``log``, never the words) or the words were there already as his. ``kind`` rule or note; ``scope``
-    the suggestion (``SCOPES``); ``source`` the log line's (checkpoint, learn)."""
+    refuses it (logged by ``log``, never the words) or the words were there already as his. ``kind`` rule or note (``ENV``:
+    a line the model said is this machine's environment, an AGENTS.md 建议 of 全局); ``scope`` the suggestion (``SCOPES``);
+    ``source`` the log line's (checkpoint, learn)."""
     log = log or (lambda line: None)
     state, topic_id, job = ctx.state_dir, str(record.get("topic_id") or ""), record.get("job_id")
-    kind = kind if kind in KINDS else "rule"
-    scope = scope if scope in SCOPES else ""
+    local = kind == ENV
+    kind = "note" if local else kind if kind in KINDS else "rule"
+    scope = "global" if local else scope if scope in SCOPES else ""
     proof = memory_proof.prove(access, state, memory_gate.Proof(message_id=str(record.get("message_id") or ""),
                                                                 quote=str(quote or "")),
                                job_key=str(record.get("key") or "")) if access is not None else None
@@ -131,11 +136,14 @@ def take(ctx, record, text, quote="", *, kind="rule", scope="", access=None, sou
         origin["topic_number"] = number
     try:
         written = memory_gate.write(state, kind=kind, scope=where, owner_key=owner, text=text, proof=proof, by="owner",
-                                    source=source, place="topic", origin=origin, learned=True,
+                                    source=source, place="topic", origin=origin, learned=True, local=local,
                                     wider="global" if scope == "global" and kind == "rule" else "")
     except ValueError as exc:
         log(f"memory line skipped job=#{job}: {exc}")
         return []
+    if written.reason == memory_gate.LOCAL:
+        log(f"memory line sent to the home's AGENTS.md suggestions reason=local-env job=#{job}")
+        return [{"kind": "pending", "text": text, "scope": ENV_WORDS, "entry_id": written.review}] if written.fresh else []
     if written.reason == memory_gate.GRANT:
         log(f"memory line waits for the owner reason=grant kind={written.grant} job=#{job}")
         return [{"kind": "pending", "text": text, "scope": GRANT_WORDS, "entry_id": written.review}] if written.fresh else []

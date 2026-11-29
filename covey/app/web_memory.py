@@ -10,10 +10,12 @@ page writes through v43's).
 v45 (``Center``, ``edit_v43``; docs/web.md 数据约定 v45, tests/golden/web_memory_v43.json): the page's ``settings`` items, each
 a key of core/web_sync.py ``MEMORY_KEY_RE`` read from the one store (core/memstore.py):
 
-- ``memory:index``, the small key the page polls: the counts (``counts.pending`` is the badge: the open items of 待审核), each
+- ``memory:index``, the small key the page polls: the counts (``counts.pending`` is the badge: the open items of 待审核;
+  ``counts.workspace`` since v53 how many of them are the 工作空间's, 常用路径's and AGENTS.md 建议, types path and env), each
   scope's counts, every other key's ``rev``, the limits (``batch``: how many changes one ``batch`` takes; an older Covey has
-  none, and the page saves one change at a time) and the ⌘K title table (``titles``: [code, title, key, kind], at most TITLES; the
-  kind since P2, a code keeps its letter when its entry changes kind, R6M64 a 资料).
+  none, and the page saves one change at a time) and the ⌘K title table (``titles``: [code, title, key, kind, scope], at most
+  TITLES; the kind since P2, a code keeps its letter when its entry changes kind, R6M64 a 资料; the scope since v53: global,
+  topics or p:<project id>, where the page opens the code).
 - ``memory:global``: the 全局 entries, the open items of 待审核 (``review``) and the latest LOG_SHOWN changes (``log``, without
   the Bridge's own notes of the owner's answers); past KEY_BYTES the log alone is cut, never the review.
 - ``memory:topics``: the entries of the topics with memory written in the last TOPIC_DAYS days (core/memstore.py ``topics``:
@@ -39,7 +41,8 @@ from pathlib import Path
 from covey.app import memory_turn
 from covey.app.prompts import memory_block
 from covey.cards.memory_panel import center_url as memory_card_url
-from covey.core import knowledge, memory, memory_review, memory_rev, memory_usage, memstore, path_memory, principles, projects, web_sync
+from covey.core import (knowledge, memory, memory_gate, memory_review, memory_rev, memory_usage, memstore, path_memory, principles,
+                        projects, web_sync)
 from covey.core.jobs import job_path, read_job_record
 from covey.core.state import read_object
 from covey.core.topics import topic_file
@@ -262,6 +265,8 @@ REBUILD_SECONDS = 300  # A full pass builds the keys again at most this often wh
 ORIGIN_TEXT = ("topic_key", "quote", "message_id", "question", "file", "harness")
 FLAGS = ("vague", "dynamic", "repeat", "old_repo")
 LIVE = ("active", "pending")
+ENV_SOURCES = memory_gate.ENV_SOURCES
+ENV_TO = ("agents", "memory")  # accept's ``to`` of an AGENTS.md 建议 (v53): written into AGENTS.md, or 改记进记忆.
 
 
 def _shown_origin(origin) -> dict:
@@ -330,12 +335,18 @@ def over_room(entries, scope) -> set:
     return {e.ref for e in left}
 
 
-def _counts(entries, pending=0, migrate=None) -> dict:
+WORKSPACE_TYPES = ("path", "env")  # The items of 待审核 the page's 工作空间 shows (常用路径's, AGENTS.md 建议): counts.workspace.
+
+
+def _counts(entries, pending=0, migrate=None, workspace=None) -> dict:
     """The active entries by kind and the open items of 待审核 (``pending``); ``migrate``, given, how many of those are what
-    memory_v2 carried over (type migrate: rules carried as before, not the owner's to do; the page's badge leaves them out)."""
+    memory_v2 carried over (type migrate: rules carried as before, not the owner's to do; the page's badge leaves them out);
+    ``workspace``, given, how many are the 工作空间's (WORKSPACE_TYPES: its badge, not 记忆's)."""
     found = {"rule": 0, "decision": 0, "note": 0, "pending": pending}
     if migrate is not None:
         found["migrate"] = migrate
+    if workspace is not None:
+        found["workspace"] = workspace
     for entry in entries:
         if entry.status == "active":
             found[entry.kind] += 1
@@ -472,6 +483,13 @@ def review_view(item, views) -> dict:
     flags = [flag for flag in item.get("flags") or () if flag in FLAGS]
     if flags:
         out["flags"] = flags
+    told = memory_review.env_of(item)
+    if told:  # An AGENTS.md 建议 (A5): where it came from, why it reads as the machine's, the line AGENTS.md gets, the entry it replaces.
+        out["env"] = {"source": told.get("source") if told.get("source") in ENV_SOURCES else "collect",
+                      "line": memory_review.env_line(item.get("text")),
+                      **({"why": memstore.clean(told["why"], 60)} if told.get("why") else {}),
+                      **({"from_code": str(told["from_code"])[:16]} if told.get("from_code") else {}),
+                      **({"topic": f"T{where['topic_number']}"} if "topic_number" in where else {})}
     found = path_memory.path_of(item)
     if found:  # 整理记忆's word about a path of 常用路径 (T994): what it proposes, for the page to say and to let the 用途 be changed.
         out["path"] = {"op": found["op"], "name": str(found.get("name") or "")[:64], "path": str(found.get("path") or "")[:400],
@@ -632,14 +650,23 @@ def keys(state_dir, store, *, now=None) -> dict:
               scope("topics", "话题", [e for found in store.topics.values() for e in found], pending.get("topics", 0)),
               *(scope(f"p:{pid}", title, found, pending.get(f"p:{pid}", 0)) for pid, (title, found) in store.projects.items())]
     titled = sorted((e for e in store.all() if e.code and e.status != "void"), key=lambda e: (e.status not in LIVE, -e.at))
-    index = {"on": True, "version": V45, "counts": _counts(store.all(), len(store.review), sum(migrating.values())), "scopes": scopes,
-             "revs": dict(revs),
+    workspace = sum(1 for item in store.review if item.get("type") in WORKSPACE_TYPES)
+    index = {"on": True, "version": V45, "counts": _counts(store.all(), len(store.review), sum(migrating.values()), workspace),
+             "scopes": scopes, "revs": dict(revs),
              "limits": {"title": memstore.TITLE_CHARS, "text": memstore.TEXT_CHARS, "decision_text": memstore.DECISION_CHARS,
                         "batch": BATCH_MAX},
-             "titles": [[e.code, e.title[:memstore.TITLE_CHARS], e.ref, e.kind] for e in titled[:TITLES]]}
+             "titles": [[e.code, e.title[:memstore.TITLE_CHARS], e.ref, e.kind, title_scope(e)] for e in titled[:TITLES]]}
     index["revs"][INDEX_KEY] = web_sync.rev(index)
     out[INDEX_KEY] = index
     return out
+
+
+def title_scope(entry) -> str:
+    """Where the page opens the entry ``entry`` of the ⌘K title table (v53): ``global``, ``topics`` (a topic's), ``p:<id>`` (a
+    project's, its page's 记忆)."""
+    if entry.scope == "project":
+        return f"p:{entry.owner_key}"
+    return "topics" if entry.scope == "topic" else "global"
 
 
 def center_url(code="", scope="") -> str:
@@ -708,16 +735,19 @@ def reopen(state_dir, token, *, who="owner", now=None) -> list:
     return done
 
 
-def review_decide(state_dir, keys, action, *, edits=None, who="owner", token="", now=None) -> dict:
+def review_decide(state_dir, keys, action, *, edits=None, who="owner", token="", now=None, agents=None) -> dict:
     """待审核 decided by the owner: ``action`` one of REVIEW_ACTIONS on the item among ``keys`` (keep_*: the review key of the
-    pair [the entry, the item]), or ALL_ACTIONS on ``keys`` (empty: every open item). ``edits`` {title, text, kind, scope,
-    project_key, topic_key}: what the owner changed before accepting, laid on the item first. Through core/memory_review.py
-    ``decide``/``decide_all``. {decided: [keys], refs: [written]}."""
+    pair [the entry, the item]), or ALL_ACTIONS on ``keys`` (empty: every open item; an AGENTS.md 建议 never by accept_all:
+    it is written once previewed). ``edits`` {title, text, kind, scope, project_key, topic_key}: what the owner changed before
+    accepting, laid on the item first. ``agents`` {home, base, to, proof}: what an AGENTS.md 建议's accept reads
+    (core/memory_review.py decide). Through core/memory_review.py ``decide``/``decide_all``. {decided: [keys], refs:
+    [written], words?, home?}."""
     stamp = time.time() if now is None else now
     edits = {k: v for k, v in dict(edits or {}).items() if v not in (None, "")}
     if action in ALL_ACTIONS:
         wanted = [str(k) for k in keys or () if str(k).startswith("review:")]
-        open_keys = [str(item["key"]) for item in memstore.review_items(state_dir)]
+        open_keys = [str(item["key"]) for item in memstore.review_items(state_dir)
+                     if not (action == "accept_all" and item.get("type") == "env")]
         chosen = [k for k in open_keys if not wanted or k in wanted]
         if not chosen:
             raise ValueError("没有要处理的待审核")
@@ -731,7 +761,49 @@ def review_decide(state_dir, keys, action, *, edits=None, who="owner", token="",
     key = next((str(k) for k in keys or () if str(k).startswith("review:")), "")
     if not key:
         raise ValueError("要选一条待审核")
+    if _review_item(state_dir, key).get("type") == "env":
+        done = _decide_env(state_dir, key, action, edits=edits, who=who, token=token, now=stamp, agents=dict(agents or {}))
+        return {"decided": [key], "refs": [str(r) for r in done["refs"]], "words": done["words"], "home": done["home"]}
     return {"decided": [key], "refs": _decide_one(state_dir, key, action, edits=edits, who=who, token=token, now=stamp)}
+
+
+def _decide_env(state_dir, key, action, *, edits, who, token, now, agents) -> dict:
+    """An AGENTS.md 建议 decided (core/memory_review.py decide): the words the owner changed before 采纳 (``edits`` text, kind)
+    laid on the item first, then written where ``agents`` ``to`` says."""
+    if action not in ("accept", "reject"):
+        raise ValueError("这一项只能采纳或不要")
+    to = str(agents.get("to") or "agents")
+    if to not in ENV_TO:
+        raise ValueError("要写进 AGENTS.md（agents）还是改记进记忆（memory）")
+    if action == "accept" and (edits.get("text") or edits.get("kind") in ("rule", "note")):
+        item = _review_item(state_dir, key)
+        suggest = dict(item.get("suggest") or {})
+        if edits.get("kind") in ("rule", "note"):
+            suggest["kind"] = edits["kind"]
+        memstore.review_set(state_dir, key, "open", by=who, now=now, suggest=suggest,
+                            **({"text": memstore.clean(edits["text"], memstore.DECISION_CHARS)} if edits.get("text") else {}))
+    kept = _kept(state_dir, key, who=who, token=token, now=now, proof=agents.get("proof")) if action == "accept" and to == "memory" else ()
+    return memory_review.decide(state_dir, key, action, who=who, token=token, now=now, home=agents.get("home"),
+                                base=str(agents.get("base") or ""), to=to, kept=kept)
+
+
+def _kept(state_dir, key, *, who, token, now, proof) -> list:
+    """「改记进记忆」 of an AGENTS.md 建议: its words written 全局 as the owner's (``proof``, his click), through core/memory_gate.py
+    write past its one gate of the machine's environment (``owner_override``, the others as ever), under ``token``; [] when the
+    entry it came from is still in the memory (it stays as it is). ValueError with the gate's reason when it refuses."""
+    item = _review_item(state_dir, key)
+    code = str(memory_review.env_of(item).get("from_code") or "")
+    origin = memstore.find(state_dir, code) if code else None
+    if origin is not None and origin.status == "active":
+        return []
+    suggest = item.get("suggest") if isinstance(item.get("suggest"), dict) else {}
+    kind = str(suggest.get("kind") or "note")
+    written = memory_gate.write(state_dir, kind=kind if kind in BATCH_KINDS else "note", scope="global",
+                                text=str(item.get("text") or ""), title=str(item.get("title") or ""), proof=proof, by="web",
+                                source="web", origin=dict(item.get("origin") or {}), owner_override=True, token=token, now=now)
+    if written.entry is None:
+        raise ValueError((written.reason or "这条写法不合适") + (f"。可以改成：{written.rewrite}" if written.rewrite else ""))
+    return [written.entry.ref]
 
 
 def path_words(state_dir, keys) -> list:
@@ -974,12 +1046,14 @@ def batch(state_dir, payload, *, token="", now=None, op_id="") -> dict:
     return {"message": f"已保存：{words}", "undo_token": token, "refs": list(dict.fromkeys(refs))}
 
 
-def edit_v43(state_dir, payload, *, token="", now=None, op_id="") -> dict:
+def edit_v43(state_dir, payload, *, token="", now=None, op_id="", home=None, proof=None) -> dict:
     """One ``memory_edit`` of data contract v43 (``payload["action"]`` one of ACTIONS_V43), as the owner: {message (the
     receipt the page shows), undo_token (``token``, what ``undo`` takes back; '' for an undo, an ignore or nothing written),
-    refs (the entries written)}. ValueError says why nothing changed. ``op_id``: the page's operation, the origin of what
-    ``add`` writes (``web_origin``); an ``edit`` keeps the origin the entry had. ``batch`` is several of them at once
-    (``batch``)."""
+    refs (the entries written), home (true when the home's AGENTS.md was written or put back)}. ValueError says why nothing
+    changed. ``op_id``: the page's operation, the origin of what ``add`` writes (``web_origin``); an ``edit`` keeps the origin
+    the entry had. ``batch`` is several of them at once (``batch``). ``home`` (the home's directory) and ``proof`` (the owner's
+    click, app/memory_proof.py by_click) are what an AGENTS.md 建议 reads (v53: accept with ``to`` and ``base``, the hash of
+    AGENTS.md the page previewed)."""
     action = str(payload.get("action") or "")
     if action not in ACTIONS_V43:
         raise ValueError("不认识的记忆操作")
@@ -1049,10 +1123,15 @@ def edit_v43(state_dir, payload, *, token="", now=None, op_id="") -> dict:
     elif action in REVIEW_ACTIONS or action in ALL_ACTIONS:
         edits = {name: payload.get(name) for name in ("title", "text", "kind", "scope", "project_key", "topic_key")
                  if isinstance(payload.get(name), str) and payload.get(name).strip()}
-        found = review_decide(state_dir, _keys(payload), action, edits=edits, who=who, token=token, now=stamp)
+        agents = {"home": home, "base": base, "to": str(payload.get("to") or ""), "proof": proof}
+        found = review_decide(state_dir, _keys(payload), action, edits=edits, who=who, token=token, now=stamp, agents=agents)
         refs = found["refs"]
         count = len(found["decided"])
         message = f"{DONE_WORDS[action]} {count} 条" if action in ALL_ACTIONS else DONE_WORDS[action]
+        if "words" in found:  # An AGENTS.md 建议 (A5): where it went; 撤销 for it though no entry of the memory was written.
+            if found["words"]:
+                message = f"{message}：{found['words']}"
+            return {"message": message, "undo_token": token, "refs": refs, "home": bool(found.get("home"))}
         said = path_words(state_dir, found["decided"])
         if said:  # An item of 常用路径 (T994): what the map got, and 撤销 for it though no entry of the memory was written.
             if action not in ALL_ACTIONS:
@@ -1063,12 +1142,15 @@ def edit_v43(state_dir, payload, *, token="", now=None, op_id="") -> dict:
         if not wanted:
             raise ValueError("没有要撤销的")
         decided = [item for item in memstore.review_items(state_dir, states=("accepted", "rejected")) if item.get("token") == wanted]
+        home_back = ""
         for item in decided:
             if item.get("type") == "path":  # The repo map put back first (T994): an entry changed since keeps the item decided.
                 try:
                     path_memory.undecide(state_dir, item)
                 except path_memory.PathError as exc:
                     raise ValueError(str(exc)) from None
+            elif item.get("type") == "env":  # AGENTS.md put back first (A5): one changed since keeps the item decided.
+                home_back = memory_review.undecide_env(state_dir, item, home) or home_back
         try:
             back = memstore.undo(state_dir, wanted, who=who, now=stamp)
         except ValueError as exc:
@@ -1076,6 +1158,8 @@ def edit_v43(state_dir, payload, *, token="", now=None, op_id="") -> dict:
                 raise  # A change made since, or undone already: nothing is put back, the item stays decided too.
             back = []  # 不要 on 待审核 wrote nothing: its item alone goes back.
         opened = reopen(state_dir, wanted, who=who, now=stamp)
-        words = "、".join(part for part in (f"{len(back)} 条放回原样" if back else "", f"{len(opened)} 条回到待审核" if opened else "") if part)
-        return {"message": f"已撤销（{words}）" if words else "已撤销", "undo_token": "", "refs": back}
+        words = "、".join(part for part in (f"{len(back)} 条放回原样" if back else "", f"{len(opened)} 条回到待审核" if opened else "",
+                                            home_back) if part)
+        return {"message": f"已撤销（{words}）" if words else "已撤销", "undo_token": "", "refs": back,
+                **({"home": True} if home_back else {})}
     return {"message": message, "undo_token": token if refs else "", "refs": refs}
