@@ -113,6 +113,11 @@ class CompareTest(unittest.TestCase):
                 self.assertEqual(None if seen is None else seen[0], changed, color)
             self.assertEqual(seen[1], (5, 2, 6, 3))
 
+    def test_words_that_moved_say_where(self):
+        self.assertIsNone(web_shots.text_change("看板\n刚刚", "看板\n刚刚"))
+        self.assertEqual(web_shots.text_change("看板\n最近使用 05:52", "看板\n最近使用 05:53"), ["最近使用 05:52", "最近使用 05:53"])
+        self.assertEqual(web_shots.text_change("看板", "看板\n多一行"), ["1 行", "2 行"])
+
     def test_different_elements_are_a_change_of_the_page_not_of_its_styles(self):
         changed = web_shots.style_changes([["div.cv", "a1"]], [["div.cv", "a1"], ["i.dot", "b2"]], None, None)
         self.assertIn("元素不一样", changed["dom"])

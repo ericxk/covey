@@ -25,7 +25,7 @@ stability.json in --out says what was measured, and the exit code is 1 when a ch
 ``--against <an older build>`` checks that a change of styles changed nothing on the page (docs/testing.md 改样式不改样子):
 each of --pages at each size and theme, as the older build's files draw it and as --build's do, on the same server and
 data with the page's clock held, animations held still; every pixel of the two screenshots and every element's computed
-style are compared (a pair that differs is shot again the other way round: only what differs twice counts),
+style are compared (a pair that differs is shot again, up to twice, the order turned round: only what differs every time counts),
 compare.json and diff-*.png in --out say what differs, and the exit code is 1 when anything does.
 ``--variants`` shoots the samples of docs/ui.md 第 12 节 too (VARIANTS: A is the page as built, B and C are drawn
 over it in the browser only, never in the page's code): web-<page>-<variant>-<size>-<theme>.png.
@@ -63,7 +63,9 @@ EXTRA = {"assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/", 
          "devices": "/settings/workspace?at=devices", "usage": "/settings/usage?r=today", "usage30": "/settings/usage?r=30",
          "usage_cal": "/settings/usage?r=7", "usage_table": "/settings/usage?r=7",
          "schedules": "/schedules", "schedule_form": "/schedules",
-         "session": "/butler", "leadsession": f"/projects/{PID}/chat"}  # Shot only when named.
+         "session": "/butler", "leadsession": f"/projects/{PID}/chat",
+         # The rest of the page's routes, for --against (a change of styles reaches every page): 专项一览, 搜索, 新话题, 话题.
+         "projects": "/projects", "search": "/search", "new": "/new", "topics": "/topics"}  # Shot only when named.
 FOCUS = {"tidy": ".td-panel", "rail": ".br-del", "usage_table": ".us-table"}  # What of the page is shot (scrolled to).
 # Done on the page before it is shot: 账号与额度 opens the gateway's pool (folded by default) to show its rows under the averages.
 PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }",
@@ -705,11 +707,23 @@ def style_changes(before_prints, after_prints, before_styles, after_styles):
         for i, old, new in zip(shown, olds, news)]}
 
 
+def text_change(before, after):
+    """Two pages' text (innerText) -> None when the same, else the first line that differs, as [before, after]."""
+    if before == after:
+        return None
+    one, two = before.splitlines(), after.splitlines()
+    for a, b in zip(one, two):
+        if a != b:
+            return [a[:80], b[:80]]
+    return [f"{len(one)} 行", f"{len(two)} 行"]
+
+
 def compare(base, cookie, out, browser, pages, against, current, now):
     """Each page at each size and theme, as ``against``'s files draw it and as ``current``'s (this build's) do, on the same
     server and data, both pages' files from their directory the same way, the page's clock (Date) held at the demo's
     ``now``: their screenshots pixel by pixel and every element's computed style. A pair that differs is shot again, the
-    other one first: only what differs both times is a change (the first, when the second agrees, is noted as unsteady).
+    other one first, and once more: only what differs every time is a change (the first, when a later one agrees, is noted
+    as unsteady).
     -> what differs (empty: no change)."""
     from playwright.sync_api import sync_playwright
     paths = {**PAGES, **EXTRA, "running": STABLE_PAGES["running"]}
@@ -727,11 +741,15 @@ def compare(base, cookie, out, browser, pages, against, current, now):
         page.evaluate("() => document.fonts.ready")
         page.evaluate(HOLD)
         prints = page.evaluate(STYLE_PRINT)
+        words = page.evaluate("() => document.body.innerText")
         page.screenshot(path=str(path), animations="disabled", caret="hide")
-        return path, prints
+        return path, prints, words
 
     with sync_playwright() as pw:
-        chromium = pw.chromium.launch(**({"executable_path": browser} if browser else {}))
+        # Text antialiased one way everywhere (grayscale), on a layer of its own or not: else a block that is a layer in one
+        # paint and not in the next draws its CJK glyphs a shade apart.
+        chromium = pw.chromium.launch(args=["--disable-lcd-text", "--font-render-hinting=none"],
+                                      **({"executable_path": browser} if browser else {}))
 
         def fresh(options, theme, files):
             """A page of its own (nothing a page before it left in the browser's storage), files from ``files``."""
@@ -747,7 +765,7 @@ def compare(base, cookie, out, browser, pages, against, current, now):
                 for name in pages:
                     key = f"{name}-{size}-{theme}"
                     unsteady, pairs = None, {}
-                    for order in (("before", "after"), ("after", "before")):
+                    for order in (("before", "after"), ("after", "before"), ("before", "after")):
                         for each in pairs.values():
                             each.context.close()
                         pairs = {"before": fresh(options, theme, against), "after": fresh(options, theme, current)}
@@ -756,18 +774,24 @@ def compare(base, cookie, out, browser, pages, against, current, now):
                         styles = style_changes(shot["before"][1], shot["after"][1],
                                                lambda at: pairs["before"].evaluate(STYLE_OF, at),
                                                lambda at: pairs["after"].evaluate(STYLE_OF, at))
-                        said = ([f"{seen[0]} 个像素不一样（{seen[1]}）"] if seen else []) + ([styles["dom"]] if "dom" in styles else []) \
+                        moved = text_change(shot["before"][2], shot["after"][2])
+                        # Same elements, same styles, other words (a time, a list read a moment later): the pixels follow
+                        # the words, not the styles.
+                        shown = seen if styles or not moved else None
+                        said = ([f"{seen[0]} 个像素不一样（{seen[1]}）"] if shown else []) + ([styles["dom"]] if "dom" in styles else []) \
                             + ([f"{styles['elements']} 个元素的样式不一样"] if "elements" in styles else [])
                         if not said:
                             break
                         unsteady = unsteady or "，".join(said)
                     report[key] = {"pixels": 0 if seen is None else seen[0], "box": None if seen is None else seen[1], **styles,
-                                   **({"unsteady": unsteady} if unsteady and not said else {})}
+                                   **({"unsteady": unsteady} if unsteady and not said else {}),
+                                   **({"words": moved} if moved and seen and not said else {})}
                     if seen is not None and seen[2] is not None:
                         seen[2].save(out / f"diff-{key}.png")
                     if said:
                         bad.append(f"{key}: " + "，".join(said))
-                    print(key, "DIFFERENT" if said else ("same (第一次不一样，重拍一样：" + unsteady + ")" if unsteady else "same"),
+                    print(key, "DIFFERENT" if said else ("same (第一次不一样，重拍一样：" + unsteady + ")" if unsteady
+                                                         else f"same (样式全一样，只有字不一样：{moved})" if moved and seen else "same"),
                           json.dumps(styles, ensure_ascii=False)[:600] if said else "", flush=True)
                     for each in pairs.values():
                         each.context.close()
