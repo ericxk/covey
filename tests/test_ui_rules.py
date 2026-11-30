@@ -1086,12 +1086,37 @@ class AlongsideTest(unittest.TestCase):
             self.assertNotIn(ALONGSIDE_ID, ids)
 
 
+class DayQuotaTableTest(unittest.TestCase):
+    """U29: 账号与额度 puts a source with day windows only (a model's daily quota each) in a table of its own, 账号｜日剩余,
+    under the 5-hour and week one, which keeps its two columns; a source whose accounts each have their own quota
+    (``pooled`` false) sums nothing up."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def test_day_windows_have_a_table_of_their_own(self):
+        quota = (self.WEB_CV / "quota.ts").read_text(encoding="utf-8")
+        self.assertIn("export const COL_HEAD: Record<QuotaCol, string> = { '5h': '5 小时剩余', '7d': '周剩余', day: '日剩余' };", quota)
+        self.assertIn("if (source.kind === 'agy' || source.kind === 'gateway' || !has.length || has.includes('5h') || has.includes('7d')) return ['5h', '7d'];", quota)
+        self.assertIn("const order = (t: QuotaTable): number => (t.cols.includes('5h') ? 0 : 1);", quota)
+        panel = (self.WEB_CV / "Quota.tsx").read_text(encoding="utf-8")
+        self.assertIn("{tablesOf(d.sources).map((t: QuotaTable) => (", panel)
+        self.assertNotIn("'day'] : ['5h', '7d']", quota)  # Not one table with a third column (sample C).
+
+    def test_a_source_of_separate_quotas_sums_nothing_up(self):
+        quota = (self.WEB_CV / "quota.ts").read_text(encoding="utf-8")
+        self.assertIn("export const sumsOf = (source: QuotaSource): boolean => source.pooled !== false;", quota)
+        self.assertIn("if (source.pooled === false) return `${n} 项`;", quota)
+        panel = (self.WEB_CV / "Quota.tsx").read_text(encoding="utf-8")
+        self.assertIn("const sums: boolean = foldable && sumsOf(s) && ", panel)
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
          "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest", "U22": "ProgressLineTest",
          "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
-         "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U27": "PhoneNavTest", "U28": "AlongsideTest"}
+         "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U27": "PhoneNavTest", "U28": "AlongsideTest",
+         "U29": "DayQuotaTableTest"}
 
 
 def decisions() -> list:
