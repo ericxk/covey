@@ -507,6 +507,13 @@ class Access:
             return None
         return any(isinstance(m, dict) and self.is_owner(str(m.get('id') or '')) for m in found)
 
+    def needs_at(self, chat_id) -> bool:
+        """Whether what is said in ``chat_id`` reaches the Bridge only with the bot's @ (Feishu sends this app a group's
+        messages that @ it, ``unmentioned``), so a card asking for the next message there says so: a group the Bridge keeps a
+        record of, not a personal group (where the owner's may come without it)."""
+        chat_id = str(chat_id or '')
+        return bool(self.group(chat_id)) and chat_id not in self.spaces.personal_groups
+
     def starts_at_once(self, chat_id) -> bool:
         """Whether a topic a message opens in ``chat_id`` starts with what its launch card would preselect, without the
         card (app/launch_submit.py start_at_once): a group the Bridge keeps a record of (every group a message was served

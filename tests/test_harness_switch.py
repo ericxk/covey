@@ -443,6 +443,7 @@ class HarnessSwitchTests(UnifiedCase):
         from covey.app import relay_stops
         from covey.cards.elements import find_element
         record = self.stopped_relay()
+        self.app.runtime.jobs.counter = 10  # As the Bridge's, past every job on record: the turn that goes on is a new one.
         value = relay_stops.buttons(record, {'actions': ['switch_model']})['columns'][0]['elements'][0]['value']
         with mock.patch('covey.feishu.messenger.Messenger.patch_card', return_value=True) as patch:
             form, path, send = self.open(click='relay-quota', **{k: v for k, v in value.items() if k != 'kind'})
@@ -454,12 +455,84 @@ class HarnessSwitchTests(UnifiedCase):
             self.assertEqual(patch.call_args.args[1], 'om_relay')
             label = form['models']['claude:claude-model']['label']
             area = find_element(patch.call_args.args[2], relay_stops.AREA_ID)
-            self.assertEqual(area['content'], f"<font color='grey'>{relay_stops.SWITCHED.format('：' + label)}</font>")
-            self.assertEqual(self.said(), [])
+            # The stopped turn went on at once on the new model (T1056): the relay names its task.
+            job = self.app.runtime.jobs.queue.get_nowait()
+            self.assertEqual((job.harness_id, job.user_text), ('claude', '换个模型接着做：任务 #2'))
+            self.assertEqual(area['content'],
+                             f"<font color='grey'>{relay_stops.GONE_ON.format('：' + label, job.job_id)}</font>")
+            # Nothing said but what stands for that task's card here (UnifiedCase sends no task card): in its thread.
+            said = self.said()
+            self.assertTrue(all(f"任务 #{job.job_id}" in text for text in said), said)
+            self.assertNotIn('', self.top_sends())
             # Its old 换个模型 clicked again (another client still showing it): said on the relay, redrawn; nothing opens.
             forms = self.forms()
             self.open(click='relay-stale', **{k: v for k, v in value.items() if k != 'kind'})
-            self.assertEqual((patch.call_count, self.forms(), self.said()), (2, forms, []))
+            self.assertEqual((patch.call_count, self.forms(), self.said()), (2, forms, said))
+
+    def stopped_turn(self, job_id=2, **fields):
+        """The topic's turn ``job_id``, stopped by a safety refusal of its main task (core/failure.py: 拆小再试, 换个模型), sent
+        by the owner. Its record."""
+        fields = {'backend': 'codex', 'harness_id': 'codex', 'binding_revision': self.topic().get('binding_revision', 1),
+                  **fields}
+        return upsert_job_record(self.ctx.state_dir, f'job-{job_id}', topic_id=self.source.topic_id, chat_id='chat',
+                                 job_id=job_id, message_id=f'om_m{job_id}', status='cancelled', kind='chat',
+                                 sender_id='owner', policy_stop={'kind': 'refusal', 'category': 'cyber', 'scope': 'main'},
+                                 **fields)
+
+    def confirmed(self, click, **raw):
+        """The switch card ``raw`` opens, switched to Claude Code: (its record, the 已换配置 card's text)."""
+        form, path, _ = self.open(click=click, **raw)
+        self.click(form, hs.MODEL, 'claude:claude-model', click)
+        with mock.patch.object(self.switch, 'replace', wraps=self.switch.replace) as replace:
+            self.click(json.loads(path.read_text()), hs.CONFIRM, tag=click)
+        self.assertEqual(self.topic()['harness_id'], 'claude')
+        return form, json.dumps(replace.call_args.args[4], ensure_ascii=False)
+
+    def test_a_stopped_turns_switch_goes_on_with_it_at_once(self):
+        """T1056: 换个模型 under a turn a safety refusal stopped switched the topic and said 下一条消息由新会话接手, so nothing
+        went on; in a group the owner's 继续 without the bot's @ never even reached the Bridge. Its button (GO_ON) now goes on
+        with that turn once the switch is confirmed: a turn of its own on the new binding, in the topic's thread, still the
+        owner's, the 已换配置 card naming it."""
+        from covey.cards.recovery import result_actions
+        self.stopped_turn()
+        self.app.runtime.jobs.counter = 10  # As the Bridge's, past every job on record.
+        row = result_actions(self.source.topic_id, 2, '', follow_ups=('split', 'switch_model'),
+                             route=('codex', self.topic().get('binding_revision', 1)))
+        value = row['columns'][-1]['elements'][0]['value']
+        self.assertEqual((value['kind'], value['go_on']), (hs.OPEN, True))
+        form, done = self.confirmed('go', **{k: v for k, v in value.items() if k not in ('kind', 'topic_id')})
+        self.assertEqual(form['go_on'], 2)
+        job = self.app.runtime.jobs.queue.get_nowait()
+        self.assertEqual((job.harness_id, job.model, job.user_text), ('claude', 'claude-model', '换个模型接着做：任务 #2'))
+        self.assertIn('上一轮（任务 #2）的结局', job.prompt_text)
+        self.assertEqual(job.reply_to_message_id, self.source.reply_to_message_id)  # In the topic's thread.
+        self.assertEqual(job.sender_id, 'owner')
+        self.assertIn(hs.WENT_ON.format(job.job_id), done)
+        self.assertNotIn('下一条消息由新会话接手', done)
+
+    def test_a_plain_switch_or_a_turn_that_moved_on_goes_on_with_nothing(self):
+        """换配置 itself (no GO_ON) only switches; so does 换个模型 once the topic has a newer turn or its turn offers it no more."""
+        self.stopped_turn()
+        _, done = self.confirmed('plain', job_id=2)
+        self.assertTrue(self.app.runtime.jobs.queue.empty())
+        self.assertIn('下一条消息由新会话接手', done)
+        self.stopped_turn(job_id=3, binding_revision=self.topic()['binding_revision'], backend='claude', harness_id='claude')
+        self.stopped_turn(job_id=4, binding_revision=self.topic()['binding_revision'], backend='claude', harness_id='claude')
+        topic = self.topic()
+        value = {'job_id': 3, 'go_on': True, 'harness_id': topic['harness_id'], 'binding_revision': topic['binding_revision']}
+        form, path, _ = self.open(click='moved', **value)
+        self.click(form, hs.MODEL, 'codex:codex-model', 'moved')
+        self.click(json.loads(path.read_text()), hs.CONFIRM, tag='moved')
+        self.assertEqual(self.topic()['harness_id'], 'codex')
+        self.assertTrue(self.app.runtime.jobs.queue.empty())  # Turn 4 came after it.
+        self.assertTrue(any('switch go-on skipped' in line and 'a newer turn' in line for line in self.logs), self.logs[-5:])
+
+    def test_in_a_group_the_next_message_is_one_with_the_bots_at(self):
+        """In a group Feishu sends the Bridge only the messages that @ it (app/access.py): the 已换配置 card says so."""
+        with mock.patch.object(type(self.app.runtime.access), 'needs_at', return_value=True):
+            form, done = self.confirmed('group')
+        self.assertTrue(form['at'])
+        self.assertIn(hs.AT_NEXT, done)
 
     def test_a_cancel_or_a_switch_from_a_done_relay_redraws_no_relay(self):
         self.stopped_relay()

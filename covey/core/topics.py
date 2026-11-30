@@ -435,13 +435,23 @@ def _place(ctx, event, base: Path, legacy_harness_id, *, write: bool, make: bool
         # message, the butler's, so the quoted message decides, and only this message becomes the topic's
         # alias.
         topic_id, identifiers = quoted, [message_id]
+    found = bool(quoted)
     for identifier in [] if quoted else [*identifiers, parent_id]:
         if not identifier:
             continue
         alias = _alias_path(base, chat_id, identifier)
         if alias.exists():
-            topic_id = json.loads(alias.read_text())["topic_id"]
+            topic_id, found = json.loads(alias.read_text())["topic_id"], True
             break
+    above = root_id or parent_id
+    if (not found and not thread_id and above and above != message_id
+            and not (base / topic_id / "topic.json").exists()):
+        # A reply at the chat's top level quoting a message no topic knows (a group member's, an older one; T1056): the
+        # topic is this message's own, its cards under it where the @ was, not in the quoted message's thread. Only this
+        # message becomes its alias: a later reply to the quoted one is no turn of it. What it quotes still reaches the
+        # model (enrich_incoming_event reads parent_id from the event, not from the topic).
+        root_id = parent_id = ""
+        topic_id, identifiers = _key(chat_id, message_id), [message_id]
     if not thread_id and butler.is_butler_topic(topic_id, chat_id) and not butler.enabled():
         # The butler off (COVEY_BUTLER=0; its records stay): a top-level reply quoting one of the butler's
         # messages is a new message like any other, its own topic; the butler's messages stay its own.

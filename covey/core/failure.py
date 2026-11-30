@@ -296,12 +296,18 @@ def card_body(view):
 
 def follow_up(name, record, view):
     """(what the topic shows as the owner's message, what the model reads) for the follow-up ``name`` (DIAGNOSE,
-    SPLIT) of ``record``'s task, whose ``view`` is failure_view's. 看原因 is a read-only look into why; 拆小再试
-    does the same work in smaller steps, the refused part left for last."""
+    SPLIT, SWITCH_MODEL) of ``record``'s task, whose ``view`` is failure_view's. 看原因 is a read-only look into why; 拆小再试
+    does the same work in smaller steps, the refused part left for last; 换个模型, once the owner confirmed the switch it
+    opened (app/harness_switch.py go_on), does that turn's work on the new binding."""
     number = record.get("job_id")
     title = (view or {}).get("title") or "这一轮没有成功"
     detail = (view or {}).get("detail") or ""
     said = f"上一轮（任务 #{number}）的结局：{title}" + (f"\n技术详情：{detail}" if detail else "")
+    if name == SWITCH_MODEL:
+        return (f"换个模型接着做：任务 #{number}",
+                f"主人点了「换个模型」并确认了换配置：上一轮没做成，话题已经换了模型，由你接着把上一轮要做的事做完。\n\n{said}\n\n"
+                "先核对上一轮已经做完的部分（交接摘要、检查点、输出和文件），不重复做；再接着做剩下的。"
+                "上一轮被安全策略拦下的那块，换个做法完成；还是做不了就跳过，最后告诉主人跳过了什么、为什么。")
     if name == DIAGNOSE:
         return (f"看原因：任务 #{number} 为什么没成功",
                 f"主人点了「看原因」，想知道上一轮为什么没成功。\n\n{said}\n\n"

@@ -84,6 +84,32 @@ class TopicTest(TopicFixture, unittest.TestCase):
         root_only = self.topic("om_d", root_id="om_a")
         self.assertEqual(root_only.session_path, a.session_path)
 
+    def test_a_top_level_quote_of_a_message_no_topic_knows_is_a_topic_of_its_own(self):
+        """T1056: in a group the owner quoted a member's older message and @ the bot (Feishu: root_id and parent_id that
+        message, no thread_id); the topic opened on the quoted message, so its card went into that message's thread, not
+        under the @. It is the message's own now, its cards under it; a quote of a topic's message still goes there."""
+        from covey.app.butler_reactions import top_message
+        event = {"chat_id": "oc_chat", "message_id": "om_at", "root_id": "om_old", "parent_id": "om_old"}
+        quote = context_for_topic(self.ctx, event, lambda _: self.root)
+        self.assertEqual(quote.reply_to_message_id, "om_at")
+        self.assertEqual(json.loads((quote.history_path.parent / "topic.json").read_text())["root_id"], "om_at")
+        self.assertEqual(top_message(quote, event), "")  # Its card is under it: no reactions to say how it stands.
+        # Its thread is its own; another reply to the quoted message is no turn of it.
+        self.assertEqual(self.topic("om_next", root_id="om_at", thread_id="omt_at").topic_id, quote.topic_id)
+        self.assertNotEqual(self.topic("om_again", root_id="om_old", parent_id="om_old").topic_id, quote.topic_id)
+        # A quote of the topic's message, at the top level or down a quote chain, still goes to it.
+        self.assertEqual(self.topic("om_q", root_id="om_at", parent_id="om_at").topic_id, quote.topic_id)
+        self.assertEqual(self.topic("om_q2", root_id="om_older", parent_id="om_at").topic_id, quote.topic_id)
+        # In a thread (a thread on a member's message) the topic is its root's, as before.
+        thread = self.topic("om_in", root_id="om_t", parent_id="om_t", thread_id="omt_t")
+        self.assertEqual(thread.reply_to_message_id, "om_t")
+        # A topic opened on its root before (its topic.json under the root's key) keeps it.
+        older = self.topic("om_root")
+        for alias in (older.history_path.parent.parent / "aliases").glob("*.json"):
+            if json.loads(alias.read_text())["topic_id"] == older.topic_id:
+                alias.unlink()
+        self.assertEqual(self.topic("om_late", root_id="om_root", parent_id="om_root").topic_id, older.topic_id)
+
     def test_queued_jobs_keep_topic_paths(self):
         self.receive("om_a", "甲")
         self.receive("om_b", "乙")

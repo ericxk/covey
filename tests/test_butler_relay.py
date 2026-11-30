@@ -1294,7 +1294,7 @@ class StopButtonsTest(Case):
         card, _ = self.relayed(failure_code="quota_exhausted", harness_id="codex", binding_revision=2)
         self.assertEqual(labels_of(area_of(card)), [("换个模型", "primary", {
             "kind": "bridge_switch_open", "topic_id": TOPIC, "job_id": 9, "harness_id": "codex", "binding_revision": 2,
-            "relay": True, "prefer_other": True})])
+            "relay": True, "prefer_other": True, "go_on": True})])
 
     def test_a_switch_from_it_redraws_it_as_one_line_a_reply_goes_on_with(self):
         """Once the owner confirmed the 换配置 its 换个模型 opened (app/harness_switch.py finish): the buttons become one line, the
@@ -1318,6 +1318,17 @@ class StopButtonsTest(Case):
         self.assertEqual((saved["clicked"]["action"], saved["clicked"]["to"]), ("switch_model", "Claude · Opus 5.5"))
         self.assertEqual(area_of(saved["card"]), area_of(built))
         self.assertEqual(message_topic(self.state, CHAT, "om_relay"), TOPIC)  # A reply to it is the topic's.
+
+    def test_a_switch_that_went_on_names_the_task_that_did(self):
+        """T1056: the stopped turn went on at once on the new binding (app/harness_switch.py go_on): its line names that task."""
+        self.relayed(failure_code="quota_exhausted", harness_id="codex", binding_revision=1)
+        part = self.part()
+        self.topic(TOPIC, topic_id=TOPIC, topic_number=410, binding_revision=2, switches=[{"revision": 2, "at": 1.0}])
+        form = {"topic_id": TOPIC, "chat_id": CHAT, "job_id": 9, "top_level": True}
+        self.assertTrue(relay_stops.switched(self.state, part.messenger, "unit", form, "Claude · Opus 5.5", 12))
+        self.assertEqual(area_of(part.messenger.patch_card.call_args.args[2])["content"],
+                         "<font color='grey'>↪ 已换配置：Claude · Opus 5.5，按新配置接着做 · 任务 #12</font>")
+        self.assertEqual(read_object(relay_send.relay_path(self.state, self.KEY))["clicked"]["job_id"], 12)
 
     def test_only_a_stopped_relay_with_its_card_is_redrawn(self):
         part = self.part()

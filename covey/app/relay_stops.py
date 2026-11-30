@@ -15,8 +15,10 @@ with no automatic retry planned; docs/butler.md 结论回到顶层): what its ca
   says why on the card's last line (cards/relay_card.py stop_note). Nothing is replied in the topic's thread unless the card
   cannot be written.
 - 换个模型 (T669) opens the 换配置 card at the top level, under the relay (cards/topic_actions.py RELAY), a model of another
-  Harness usable now preselected when there is one (PREFER_OTHER); once the owner confirms a switch there, the relay's card is
-  redrawn (``switched``): the area is one line, ↪ 已换配置：<the new model>, and a reply to the card goes on with it.
+  Harness usable now preselected when there is one (PREFER_OTHER); once the owner confirms a switch there, the stopped turn goes
+  on at once on the new binding (GO_ON, app/harness_switch.py go_on, T1056) and the relay's card is redrawn (``switched``): the
+  area is one line, ↪ 已换配置：<the new model>，按新配置接着做 · 任务 #N (without a task that went on: a reply to the card
+  goes on with it).
 - The relay record (main-thread/relays/<job key>.json, app/relay_send.py) keeps the card as it was sent (``card``) and what was
   started from it (``clicked``), so the area is drawn from the records as they are now (``area``): a second click, a repeated event
   or a card clicked after the task went on by another way says what became of it and starts nothing new."""
@@ -31,7 +33,7 @@ from covey.app.binding import stale_job_card
 from covey.cards.elements import button_row, grey, md, replace_element, topic_button
 from covey.cards.recovery import DIAGNOSE_KIND, RETRY_KIND, SPLIT_KIND, switch_route
 from covey.cards.relay_card import NOTE_ID, STOPPED, stop_note
-from covey.cards.topic_actions import PREFER_OTHER, RELAY, SWITCH_OPEN, switch_value
+from covey.cards.topic_actions import GO_ON, PREFER_OTHER, RELAY, SWITCH_OPEN, switch_value
 from covey.core import failure
 from covey.core.jobs import find_job_record, job_field, job_key, topic_job_records
 from covey.core.state import read_object, write_json
@@ -51,6 +53,8 @@ MOVED_ON = "↪ 话题后来又有了新的一轮，这里的按钮不再用；�
 STALE = "↪ 话题之后换过配置，这一轮不再接着做；进话题说一句，就按新配置开下一轮"
 # Switched from this card's 换个模型 (``switched``): a reply to the relay goes to its topic (app/relay_send.py remember_sent).
 SWITCHED = "↪ 已换配置{}；回复这张卡说一句，就按新配置接着做"
+# Switched from it and the turn went on at once on the new binding (app/harness_switch.py go_on, T1056).
+GONE_ON = "↪ 已换配置{}，按新配置接着做 · 任务 #{}"
 
 
 def facts(state_dir, job, now=None) -> dict:
@@ -80,7 +84,8 @@ def buttons(record, view):
 
     def value(name):
         if name == failure.SWITCH_MODEL:
-            return switch_value(record.get("topic_id"), record.get("job_id"), *route, **{RELAY: True, PREFER_OTHER: True})
+            return switch_value(record.get("topic_id"), record.get("job_id"), *route,
+                                **{RELAY: True, PREFER_OTHER: True, GO_ON: True})
         return {"kind": KINDS[name], "topic_id": record.get("topic_id"), "job_id": record.get("job_id"), RELAY: True}
     return button_row([topic_button(failure.label(record, name), tone="primary" if not index else "", value=value(name))
                        for index, name in enumerate(offered)], AREA_ID)
@@ -102,6 +107,9 @@ def area(state_dir, record, relay, *, view=None):
         found = find_job_record(Path(state_dir), moved) or {}
         return line(f"↪ 已接着做 · 任务 #{found.get('job_id') or '?'}")
     started = relay.get("clicked") if isinstance(relay.get("clicked"), dict) else {}
+    if started.get("action") == failure.SWITCH_MODEL and started.get("job_id"):
+        to = " ".join(str(started.get("to") or "").split())
+        return line(GONE_ON.format(f"：{to}" if to else "", started["job_id"]))
     if started.get("action") in STARTED:
         return line(f"↪ {STARTED[started['action']]} · 任务 #{started.get('job_id') or '?'}")
     view = failure.failure_view(record) if view is None else view
@@ -223,16 +231,18 @@ def redraw(state_dir, messenger, profile, topic_id, chat_id, job_id, *, clicked=
     return settle(state_dir, messenger, profile, key, record, clicked=clicked)
 
 
-def switched(state_dir, messenger, profile, form, to="") -> bool:
+def switched(state_dir, messenger, profile, form, to="", went_on=None) -> bool:
     """After the owner confirmed a 换配置 the 停住了 relay's 换个模型 opened (``form``: its switch record, app/harness_switch.py
-    finish, ``to`` the new model's name): the relay's card redrawn, its buttons a line (SWITCHED), as a click here keeps it
-    (``clicked``); nothing while its task is not from before the topic's latest switch (``stale``: the binding did not
-    change). Whether it was written; never raises: the switch is done whatever becomes of the card."""
+    finish, ``to`` the new model's name, ``went_on`` the number of the task that went on at once, go_on): the relay's card
+    redrawn, its buttons a line (GONE_ON, SWITCHED without one), as a click here keeps it (``clicked``); nothing while its
+    task is not from before the topic's latest switch (``stale``: the binding did not change). Whether it was written;
+    never raises: the switch is done whatever becomes of the card."""
     try:
         topic, chat, number = form.get("topic_id"), form.get("chat_id"), form.get("job_id")
         if not stale(state_dir, job_record(state_dir, topic, chat, number)):
             return False
         return redraw(state_dir, messenger, profile, topic, chat, number,
-                      clicked={"action": failure.SWITCH_MODEL, "to": str(to or ""), "at": time.time()})
+                      clicked={"action": failure.SWITCH_MODEL, "to": str(to or ""), "at": time.time(),
+                               **({"job_id": went_on} if went_on else {})})
     except Exception:  # noqa: BLE001 - the card keeps its buttons; a click on them says the topic was switched (STALE)
         return False

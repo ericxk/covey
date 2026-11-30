@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from covey.cards.elements import card, column_button, fold, grey, markdown_panel, md, plain
 from covey.cards.streaming import task_head
-from covey.cards.topic_actions import SWITCH_OPEN, switch_panel
+from covey.cards.topic_actions import GO_ON, SWITCH_OPEN, switch_panel
 from covey.cards.ui import BODY_PADDING, BODY_SPACING, banded
 from covey.core import look
 from covey.core.text import literal
@@ -83,7 +83,7 @@ def result_actions(topic_id, job_id, label, *, stop_kind="", follow_ups=(), rout
     """The row after a failed task's answer: ``label`` (检查并继续, 现在重试, 重新投递结果; "" for none), with
     ``stop_kind`` 停止自动重试, then ``follow_ups`` (FOLLOW_UPS: 看原因, with 复制诊断 after it, 拆小再试; SWITCH_MODEL:
     换个模型 and OTHER_HARNESS: 换个 Harness, both with the topic's ``route``, its (harness_id, binding_revision), and left
-    out without one)."""
+    out without one; both GO_ON: the turn goes on once the switch is confirmed)."""
     value = {"topic_id": topic_id, "job_id": job_id}
     columns = [column_button(label, {"kind": RETRY_KIND, **value})] if label else []
     if stop_kind:
@@ -95,7 +95,7 @@ def result_actions(topic_id, job_id, label, *, stop_kind="", follow_ups=(), rout
                 columns.append(column_button(REPORT_LABEL, {"kind": REPORT_KIND, **value}))
         elif name in (SWITCH_MODEL, OTHER_HARNESS) and route:
             columns.append(column_button(SWITCH_LABEL if name == SWITCH_MODEL else OTHER_LABEL, {
-                "kind": SWITCH_OPEN, **value, "harness_id": route[0], "binding_revision": route[1],
+                "kind": SWITCH_OPEN, **value, "harness_id": route[0], "binding_revision": route[1], GO_ON: True,
                 **({"other": True} if name == OTHER_HARNESS else {})}))
     return {"tag": "column_set", "element_id": "result_actions", "columns": columns}
 

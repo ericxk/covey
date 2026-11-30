@@ -47,11 +47,11 @@ from covey.core.state import keyed_json_path, read_json, write_json
 from covey.core import devices
 from covey.core.workspaces import RUN_MODES, add_topic_worktree, plan_topic_worktree, resolve_binding
 from covey.app.card_actions import action_value
-from covey.cards.topic_actions import PREFER_OTHER, RELAY, SWITCH_OPEN
+from covey.cards.topic_actions import GO_ON, PREFER_OTHER, RELAY, SWITCH_OPEN
 from covey.app.launch_models import available_models, catalog_changed, run_choice
 from covey.app.preselection import switch_selection
 from covey.app import lead_harness, model_usage
-from covey.core import projects
+from covey.core import failure, projects
 from covey.core.topics import route_message, topic_label
 from covey.app.form_cards import click_token, publish_form, refused, replace_form_card
 
@@ -67,6 +67,10 @@ REBUILD_FAILED = "选项没有刷新成功，卡片上的选项可能还是之�
 NO_OTHER_HARNESS = "现在没有别的 Harness 能接着做（没启用、刚报过限流或额度用完）；可以稍后再试，或点「换个模型」。"
 # What a switch confirmed at the top level says comes next: a top-level message is the butler's, a reply to this card the topic's.
 TOP_NEXT = "回复这张卡说一句，就由新会话接着做"
+# A stopped turn's 换个模型 confirmed (GO_ON): that turn went on at once on the new binding, task #{} (``go_on``, T1056).
+WENT_ON = "已按新配置接着做上一轮 · 任务 #{}"
+# A group's next message reaches the Bridge only with the bot's @ (app/access.py: the app has group_at_msg, not group_msg).
+AT_NEXT = "下一条 @机器人 的消息由新会话接手"
 LEAD = SWITCH_LEAD  # In a 换配置 click from a 专项卡: the project whose lead it changes (cards/project_card.py ``buttons``).
 # What a lead's switch says comes next: its next turn (a wake-up, or the owner's words) starts a new session.
 LEAD_NEXT = ("负责人下一轮起由新会话接着做：它重新读一遍专项的状态，最近几轮对话一起带上，仍然只读。"
@@ -93,9 +97,10 @@ def other_harness_key(topics, state_dir, sel, topic) -> str:
     return ""
 
 
-def done_text(record, choice, effort, mode, place, switched):
+def done_text(record, choice, effort, mode, place, switched, went_on=None):
     """The 已换配置 card: each change, from what to what, and what the next message gets (a card at the private chat's top
-    level, ``top_level``: a reply to it, as a top-level message is the butler's)."""
+    level, ``top_level``: a reply to it, as a top-level message is the butler's; in a group, ``at``: one with the bot's
+    @), or the task that went on at once (``went_on``, its number: a stopped turn's 换个模型, ``go_on``)."""
     current, lead = record["current"], record.get("lead") or {}
     lines = ["**🔁 已换配置**" + (f" · 专项「{lead.get('name') or '专项'}」的负责人" if lead
                                   else f" · 话题 {record['topic']}" if record.get("topic") else "")]
@@ -119,9 +124,10 @@ def done_text(record, choice, effort, mode, place, switched):
     if lead:
         lines.append(LEAD_NEXT if switched else "会话不变，负责人下一轮起生效。")
         return "\n".join(lines)
-    lines.append(((TOP_NEXT if top else "下一条消息由新会话接手") + "，上下文不断：它拿到交接摘要和最近的问答，"
-                  "完整记录放在文件里，需要时自己去读；交接了什么写在下一张任务卡上。"
-                  "更换前的任务卡只能查看，不能再重试、回退或换配置。") if switched
+    lines.append(((WENT_ON.format(went_on) if went_on else TOP_NEXT if top else AT_NEXT if record.get("at")
+                   else "下一条消息由新会话接手") + "，上下文不断：它拿到交接摘要和最近的问答，"
+                  "完整记录放在文件里，需要时自己去读；交接了什么写在" + ("它的任务卡上。" if went_on else "下一张任务卡上。")
+                  + "更换前的任务卡只能查看，不能再重试、回退或换配置。") if switched
                  else "会话不变，话题的下一轮起生效。" if top else "会话不变，下一条消息起生效。")
     return "\n".join(lines)
 
@@ -354,6 +360,11 @@ class HarnessSwitch(CardActionQueue):
                       "active_task": active_task(self.topics, ctx.state_dir, target.topic_id),
                       # Opened from a relay card at the top level: it goes there, and so does what it answers.
                       **({"top_level": True} if top else {}),
+                      # A stopped turn's 换个模型 or 换个 Harness: once confirmed, that turn goes on at once (``go_on``).
+                      **({"go_on": raw["job_id"]} if not project and type(raw.get("job_id")) is int
+                         and (raw.get(GO_ON) or raw.get(PREFER_OTHER) or raw.get("other")) else {}),
+                      # In a group the next message needs the bot's @ (app/access.py needs_at).
+                      **({"at": True} if self.topics.runtime.access.needs_at(chat) else {}),
                       # Opened from a 专项卡: the project's lead (no workspace rows; its words name the project).
                       **({"lead": lead_harness.named(projects.read_record(ctx.state_dir, project))} if project else {})}
             _, mid = publish_form(path, record, lambda: app.messenger.create_and_send_card(
@@ -460,7 +471,9 @@ class HarnessSwitch(CardActionQueue):
                                        mode, "switch", form=path.stem)
                 except OSError as exc:
                     self.topics.runtime.log(f"model usage save failed: {type(exc).__name__}; the switch is done")
-            text = done_text(record, choice, effort, mode, place, switched)
+            # A stopped turn's 换个模型: it goes on now, on the new binding; its card follows in the topic's thread.
+            went_on = self.go_on(ctx, record, click) if switched is not None and record.get("go_on") else None
+            text = done_text(record, choice, effort, mode, place, switched, went_on)
             done = {**record, "status": "done", **({"switched": {"from": switched[0], "to": switched[1]}} if switched else {})}
             if not self.replace(ctx, path, record, done, notice_card(text, "已换配置"), "switch-done"):
                 # With the sequence that write reserved (record holds it), never the one before it (rule 3).
@@ -470,7 +483,41 @@ class HarnessSwitch(CardActionQueue):
             # A 停住了 relay whose 换个模型 opened this card: its buttons become one line (outside the form's lock).
             from covey.app import relay_stops
 
-            relay_stops.switched(ctx.state_dir, self.topics.messenger, ctx.profile, record, choice.get("label") or "")
+            relay_stops.switched(ctx.state_dir, self.topics.messenger, ctx.profile, record, choice.get("label") or "",
+                                 went_on)
+
+    def go_on(self, ctx, record, click):
+        """A stopped turn's 换个模型 (or 换个 Harness) confirmed and the topic switched (``record``: its switch record, ``go_on``
+        the number of the job it stopped on, GO_ON): that turn goes on at once on the new binding, a turn of its own as
+        拆小再试's is (core/failure.py follow_up SWITCH_MODEL; Submission.follow_up_job, which reads the record through its
+        own Harness and so would not find the old binding's), keyed on the confirm click (``click``), still the turn of
+        whoever sent the stopped one; its task card in the topic's thread. Its job number; None, logged, when nothing went
+        on: the record gone or no longer offering 换个模型 (an automatic retry planned since), the topic moved on to a newer
+        turn or has a task queued: the 已换配置 card then says the next message does it, as before. Never raises."""
+        from covey.app import relay_stops
+
+        chat, number = str(record.get("chat_id") or ""), record.get("go_on")
+        log = self.topics.runtime.log
+        try:
+            app, target, _ = self.topic_context(ctx, record["topic_id"], chat)
+            stopped = relay_stops.job_record(ctx.state_dir, record["topic_id"], chat, number) if app is not None else {}
+            view = failure.failure_view(stopped) if stopped else None
+            why = ("no topic" if app is None else "no record" if not stopped
+                   else "nothing to go on with" if view is None or failure.SWITCH_MODEL not in view["actions"]
+                   else "a newer turn" if relay_stops.newer_turn(ctx.state_dir, stopped)
+                   else "a task of the topic" if app.runtime.jobs.topic_jobs(target.topic_id, chat) else "")
+            if why:
+                log(f"switch go-on skipped topic={str(record['topic_id'])[:12]} job=#{number}: {why}")
+                return None
+            content, prompt = failure.follow_up(failure.SWITCH_MODEL, stopped, view)
+            job = app.submission.enqueue_chat_job(target, content, chat, click, prompt_content=prompt,
+                                                  sender_id=str(stopped.get("sender_id") or ""))
+        except Exception as exc:  # noqa: BLE001 - the switch is done; the next message goes on with it, as before
+            log(f"switch go-on failed topic={str(record.get('topic_id') or '')[:12]} job=#{number}: {type(exc).__name__}")
+            return None
+        went_on = getattr(job, "job_id", None) if job is not None else None
+        log(f"switch go-on topic={str(record['topic_id'])[:12]} job=#{number} -> #{went_on}")
+        return went_on
 
     @staticmethod
     def place(ctx, record):

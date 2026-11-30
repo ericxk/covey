@@ -16,6 +16,10 @@ RELAY = "relay"
 # The mark in a 停住了 relay's 换个模型 (app/relay_stops.py): its 换配置 card preselects a model of another Harness usable
 # now when there is one (app/harness_switch.py other_harness_key), else the topic's own; the owner still confirms.
 PREFER_OTHER = "prefer_other"
+# The mark in a stopped turn's 换个模型 and 换个 Harness (cards/recovery.py result_actions, app/relay_stops.py buttons): once
+# the owner confirms the switch it opens, that turn goes on on the new binding at once (app/harness_switch.py go_on, T1056),
+# no message of his needed first. A 停住了 relay's PREFER_OTHER and a limit's ``other`` say the same on cards sent before it.
+GO_ON = "go_on"
 RELAY_SWITCH_ID = "relay_switch"  # A 做完了 relay's 换配置 (``relay_switch``).
 RELAY_ROW_ID = "relay_switch_row"  # Its row of its own (``alone``).
 # The task card's buttons are the topic cards' bordered small ones (cards/elements.py topic_button) in rows that
@@ -42,7 +46,7 @@ def topic_panel(topic_id, job_id, route, *, rewind=False, switch=True):
 
 def switch_value(topic_id, job_id, harness_id, revision, **marks):
     """What a 换配置 click carries (app/harness_switch.py): the topic, the turn and the binding it was drawn under, and
-    ``marks`` (RELAY, PREFER_OTHER, ``other``)."""
+    ``marks`` (RELAY, PREFER_OTHER, GO_ON, ``other``)."""
     return {"kind": SWITCH_OPEN, "topic_id": topic_id, "job_id": job_id, "harness_id": harness_id,
             "binding_revision": revision, **marks}
 
