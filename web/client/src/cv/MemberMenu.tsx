@@ -3,7 +3,7 @@ import { Search, Users } from 'lucide-react';
 import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { TOPIC } from '@shared/collab';
 import { candidates, mentionInfo, searchCandidates, type Candidate } from './collab';
-import { requestMention } from './MentionNode';
+import { requestMention } from './mentionEnv';
 import { Who } from './RoomBits';
 import './collab.css';
 

@@ -29,7 +29,9 @@ test('停推灰字：3 分钟内不说；之后“N 分钟没同步”，再久�
 
 test('看板停推时不说“已同步”“暂无待处理”，页底时间不变橙', () => {
   const board = readFileSync(join(CV, 'Board.tsx'), 'utf8');
-  assert.match(board, /staleWords\(snap\.synced_at/u);
+  // T1081：同步时刻不在快照缓存里（lib/syncMeta.ts），看板单独订阅它
+  assert.match(board, /staleWords\(syncedAtIso/u);
+  assert.match(board, /const syncedAtIso: string \| null = useSyncedAt\(\);/u);
   assert.match(board, /stale \|\| \(desktop \? '已同步' : ''\)/u);
   const css = readFileSync(join(CV, 'unify.css'), 'utf8');
   assert.match(css, /\.nb-updated\.stale\{color:var\(--t3\)\}/u);

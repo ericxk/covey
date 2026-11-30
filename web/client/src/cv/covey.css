@@ -1,5 +1,5 @@
-@font-face{font-family:"Inter";src:url(./fonts/inter-latin-wght-normal.woff2) format("woff2");font-weight:100 900;font-display:block}
-@font-face{font-family:"JetBrains Mono";src:url(./fonts/jetbrains-mono-latin-wght-normal.woff2) format("woff2");font-weight:100 800;font-display:block}
+@font-face{font-family:"Inter";src:url(./fonts/inter-latin-wght-normal.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"JetBrains Mono";src:url(./fonts/jetbrains-mono-latin-wght-normal.woff2) format("woff2");font-weight:100 800;font-display:swap}
 /* 中文里的引号“”‘’用中文字体画（全角），不用排在前面的英文字体（半角、挤在字上）。和飞书网页模板的 LarkChineseQuote 同一个做法（T741） */
 @font-face{font-family:"Covey Quote";src:local("PingFang SC Regular"),local("PingFangSC-Regular"),local("Microsoft YaHei"),local("MicrosoftYaHei"),local("Noto Sans SC"),local("Noto Sans SC Regular"),local("NotoSansSC-Regular"),local("Noto Sans CJK SC Regular"),local("NotoSansCJKsc-Regular"),local("Source Han Sans SC Regular"),local("SourceHanSansSC-Regular");unicode-range:U+2018-2019,U+201C-201D;font-weight:100 900}
 @keyframes breathe{0%,100%{opacity:1}50%{opacity:.4}}

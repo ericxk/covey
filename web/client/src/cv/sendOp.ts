@@ -6,7 +6,10 @@ import { fetchOutboxStatus, postOutbox } from '@client/src/api/workbench';
 import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, turnsKey } from '@client/src/hooks/use-workbench';
 import { errorText } from '@client/src/lib/workbench-format';
 import { opWords, type OpPhase } from './opWords';
-import { applyOptimistic, expectation, isMemoryPullKey, pullPlan, settle, shouldUndo, trackReceipt, undoOptimistic, type Optimistic, type Pull, type TrackDeps, type View } from './opTrack';
+import {
+  applyOptimistic, expectation, isMemoryPullKey, patchedPulls, pullId, pullPlan, QUIET_MS, QUIET_WAIT_S, quietGap, settle, shouldUndo, trackReceipt, undoOptimistic,
+  type Optimistic, type Pull, type TrackDeps, type View,
+} from './opTrack';
 
 /* 发件箱的操作统一从这里发、在这里等回执和拉数据（T647 P1-C2，T765 F1）：说法在 opWords.ts，等法和拉数据的节奏在 opTrack.ts，
  * 各处不再自己写一套。发成功的操作都由 trackOp 跟踪：问回执、回执后重取这个话题的轮次和快照。 */
@@ -126,11 +129,14 @@ function dropOptimistic(qc: QueryClient, mark: Optimistic): void {
  * 这个话题的轮次、大厅、快照各取一次，之后约 3 秒内每 500 毫秒只取这个话题的轮次，直到看到预期的新状态）；返回值的 settled 是那段取数。
  * 结果也写进小仓库（useTrackedOp）。gone() 为真（组件卸了）就不再问回执；ms 是最长等多久。
  */
-export async function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: () => boolean; ms?: number } = {}): Promise<OpResult> {
+export async function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: () => boolean; ms?: number; quiet?: boolean } = {}): Promise<OpResult> {
   const { deps, before } = depsFor(qc, body);
   setTracked({ opId: body.op_id, phase: 'waiting', message: '', settled: false, at: Date.now() });
   const mark: Optimistic | null = putOptimistic(qc, body);
-  const r = await trackReceipt(deps, body.op_id, { ms: o.ms, gone: o.gone });
+  // 不在乎结果的（seen）：不挂长轮询，隔一会儿问几次（opTrack.quietGap）
+  const r = await trackReceipt(deps, body.op_id, o.quiet
+    ? { ms: o.ms ?? QUIET_MS, gone: o.gone, waitSec: QUIET_WAIT_S, gap: quietGap }
+    : { ms: o.ms, gone: o.gone });
   if (mark && shouldUndo(r.phase, !!o.gone?.())) dropOptimistic(qc, mark);
   if (r.phase === 'timeout') {
     patchTracked(body.op_id, { phase: 'timeout', settled: true });
@@ -138,7 +144,13 @@ export async function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: 
   }
   patchTracked(body.op_id, { phase: r.phase, message: r.message });
   const turnsActive: boolean = !body.topic_key || !!qc.getQueryCache().find({ queryKey: turnsKey(body.topic_key), type: 'active' });
-  const settled: Promise<boolean> = settle(deps, pullPlan(body, turnsActive), r, expectation(body, before, r.message)).catch(() => false);
+  const plan = pullPlan(body, turnsActive);
+  // 回执随带了改过的条目（K5）：照它补取对应的数据（这一次取到的就是新的，settle 不再勤取几秒）
+  if (r.patchedItems?.length) {
+    const have = new Set<string>(plan.all.map(pullId));
+    for (const p of patchedPulls(r.patchedItems, body.topic_key)) if (!have.has(pullId(p))) plan.all.push(p);
+  }
+  const settled: Promise<boolean> = settle(deps, plan, r, expectation(body, before, r.message)).catch(() => false);
   void settled.then(() => patchTracked(body.op_id, { settled: true }));
   return { phase: r.phase, message: r.message, settled };
 }
@@ -149,7 +161,7 @@ export async function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: 
  */
 export function sendQuiet(qc: QueryClient, body: OutboxRequest): void {
   postOutbox(body).then(
-    () => void trackOp(qc, body),
+    () => void trackOp(qc, body, { quiet: true }),
     () => undefined,
   );
 }

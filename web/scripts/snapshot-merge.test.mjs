@@ -83,3 +83,49 @@ test('游标不放进缓存的快照里（它每次都变，放进去会让用�
   assert.match(src, /const \{ cursor: _cursor, \.\.\.data \} = out;/u);
   assert.match(src, /planSnapshot\(snapCursor, !!qc\.getQueryData<SnapshotResponse>\(SNAPSHOT_KEY\), calib, Date\.now\(\)\)/u);
 });
+
+/* ---------- T1081 契约 K1：专项增量 ---------- */
+const proj = (key, extra = {}) => ({ key, title: key, counts: { topics: 1, waiting: 0, running: 0 }, ...extra });
+
+test('专项增量（K1，带 pinc=1）：变过的专项盖掉旧的、没变的沿用原来的对象、不在 project_keys 里的拿掉，顺序照 project_keys', () => {
+  const a = proj('a');
+  const b = proj('b');
+  const c = proj('c');
+  const prev = snap([topic('t', 1)], { projects: [a, b, c] });
+  const res = snap([], { partial: true, keys: ['t'], cursor: 'c2', projects: [proj('b', { title: '新 b' })], projects_partial: true, project_keys: ['b', 'a'] });
+  const m = S.mergeSnapshot(prev, res);
+  assert.deepEqual(m.projects.map((p) => p.key), ['b', 'a']);
+  assert.equal(m.projects[0].title, '新 b');
+  assert.equal(m.projects[1], a, '没变的专项沿用原来的对象');
+  for (const k of ['projects_partial', 'project_keys', 'project_counts', 'partial', 'keys']) assert.equal(k in m, false, `${k} 不进缓存`);
+  assert.equal(m.topics, prev.topics, '话题也没变：沿用上一份的数组');
+});
+
+test('专项什么都没变：沿用上一份的数组；只有计数变了的换成带新计数的对象', () => {
+  const a = proj('a');
+  const b = proj('b');
+  const prev = snap([], { projects: [a, b] });
+  const same = S.mergeSnapshot(prev, snap([], { partial: true, keys: [], projects: [], projects_partial: true, project_keys: ['a', 'b'], project_counts: { a: a.counts } }));
+  assert.equal(same.projects, prev.projects);
+  const cnt = S.mergeSnapshot(prev, snap([], { partial: true, keys: [], projects: [], projects_partial: true, project_keys: ['a', 'b'], project_counts: { b: { topics: 3, waiting: 1, running: 1 } } }));
+  assert.equal(cnt.projects[0], a);
+  assert.deepEqual(cnt.projects[1].counts, { topics: 3, waiting: 1, running: 1 });
+  assert.notEqual(cnt.projects[1], b);
+});
+
+test('专项增量并不进去（project_keys 里有上一份和响应里都没有的、或没带 project_keys）：返回 null，改取整份；旧服务端（没有 projects_partial）照旧整份替换专项', () => {
+  const prev = snap([], { projects: [proj('a')] });
+  assert.equal(S.mergeSnapshot(prev, snap([], { partial: true, keys: [], projects: [], projects_partial: true, project_keys: ['a', 'zz'] })), null);
+  assert.equal(S.mergeSnapshot(prev, snap([], { partial: true, keys: [], projects: [], projects_partial: true })), null);
+  const old = S.mergeSnapshot(prev, snap([], { partial: true, keys: [], projects: [proj('x')] }));
+  assert.deepEqual(old.projects.map((p) => p.key), ['x']);
+});
+
+test('use-workbench：请求带 pinc=1（声明会并专项增量）；没变（unchanged）时沿用上一份对象，不重画', () => {
+  const api = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'api', 'workbench.ts'), 'utf8');
+  assert.match(api, /const params: Record<string, string \| number> = \{ pinc: 1 \};/u);
+  assert.match(api, /if \(since && o\.rev\) params\.rev = o\.rev;/u);
+  const hook = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'hooks', 'use-workbench.ts'), 'utf8');
+  assert.match(hook, /if \(res\.unchanged === true\) \{/u);
+  assert.match(hook, /if \(prev\) return prev;/u);
+});

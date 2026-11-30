@@ -1,5 +1,6 @@
-/* 预热话题轮次什么时候开始（P1-9）：话题页、大厅马上开始；记忆中心、设置这类非话题页让出首屏，3 秒后再开始，
- * 免得 24 个话题请求抢在记忆首屏数据前面占满并发连接。 */
+/* 预热话题轮次什么时候开始（P1-9，T1081 收紧）：首次快照从线上取到、浏览器空闲以后才开始（use-workbench.ts useWarmup），
+ * 记忆中心、设置这类非话题页再晚 3 秒，免得话题请求抢在页面首屏数据前面占满并发连接。
+ * 以前打开网页 0 毫秒起每 150 毫秒发一个、最多 24 个、每个 200 轮，冷启前 10 秒点按钮要排在它们后面（现网实测 INP 1.7–8.6 秒）。 */
 export const WARMUP_LATE_MS = 3000;
 export const warmupDelay = (pathname: string): number => (/^\/(memory|settings)(\/|$)/u.test(pathname) ? WARMUP_LATE_MS : 0);
 
@@ -14,14 +15,19 @@ import type { SnapshotTopic } from '@shared/api.interface';
 
 /** 预取过的话题多久以后才再预取 */
 export const WARM_STALE_MS = 5 * 60 * 1000;
-export const WARM_MAX = 24;
+/** 预取几个话题：电脑 6 个、手机 3 个（T1081；以前一律 24 个） */
+export const WARM_MAX_DESKTOP = 6;
+export const WARM_MAX_PHONE = 3;
+/** 同时最多几个预取在路上 */
+export const WARM_CONCURRENCY = 2;
+export const warmMax = (phone: boolean): number => (phone ? WARM_MAX_PHONE : WARM_MAX_DESKTOP);
 
-/** 要预取的话题 key，要紧的在前：等你、在做、没看过、管家，再加最近的 8 个，共最多 WARM_MAX 个 */
-export function warmList(topics: readonly SnapshotTopic[]): string[] {
-  const ts: SnapshotTopic[] = [...topics].sort((a: SnapshotTopic, b: SnapshotTopic) => b.updated_at - a.updated_at);
-  const hot: SnapshotTopic[] = ts.filter((t: SnapshotTopic) => t.state === '等你' || t.state === '在做' || t.unseen || t.kind === 'butler');
+/** 要预取的话题 key，要紧的在前：等你、在做、没看过，再加最近的几个，共最多 max 个。管家不预取（大厅走 /api/room，不读它的轮次） */
+export function warmList(topics: readonly SnapshotTopic[], max: number = WARM_MAX_DESKTOP): string[] {
+  const ts: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => t.kind !== 'butler').sort((a: SnapshotTopic, b: SnapshotTopic) => b.updated_at - a.updated_at);
+  const hot: SnapshotTopic[] = ts.filter((t: SnapshotTopic) => t.state === '等你' || t.state === '在做' || t.unseen);
   const rest: SnapshotTopic[] = ts.filter((t: SnapshotTopic) => !hot.includes(t)).slice(0, 8);
-  return [...hot, ...rest].slice(0, WARM_MAX).map((t: SnapshotTopic) => t.key);
+  return [...hot, ...rest].slice(0, max).map((t: SnapshotTopic) => t.key);
 }
 
 /** effect 的依赖：这组话题的集合（和顺序无关） */

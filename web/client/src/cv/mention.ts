@@ -73,6 +73,28 @@ export function participants(prev: readonly string[], md: string): string[] {
   return [...prev.filter((k: string) => now.includes(k)), ...now.filter((k: string) => !prev.includes(k))];
 }
 
+/** 轻输入框（原生文本框，T1081 LiteComposer）里显示的字：同发出去的样子，记号换成 @名字（plainMentions） */
+export const liteText = (md: string): string => plainMentions(md);
+
+const escRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+
+/**
+ * 轻输入框里改过的字换回草稿（Markdown）：认得的几位（known：草稿里原有的胶囊，加刚插入的）的“@名字”换回记号；
+ * 名字长的先认（@T58 不会吃掉 @T586 的前半），后面紧跟英文字母数字的不算（@T5867 不是 @T586）；代码里的不动。
+ * 删掉“@名字”里的一个字它就不再是胶囊（同在编辑器里删掉胶囊：移出这一位）
+ */
+export function fromLite(text: string, known: readonly MentionRef[]): string {
+  const byLabel = new Map<string, MentionRef>();
+  for (const m of known) if (m.label && !byLabel.has(m.label)) byLabel.set(m.label, m);
+  if (!byLabel.size) return text;
+  const labels: string[] = [...byLabel.keys()].sort((a: string, b: string) => b.length - a.length);
+  const re = new RegExp(`@(?:${labels.map(escRe).join('|')})(?![A-Za-z0-9_])`, 'gu');
+  return outsideCode(text, (plain: string) => plain.replace(re, (m: string) => {
+    const ref: MentionRef | undefined = byLabel.get(m.slice(1));
+    return ref ? mentionToken(ref.key, ref.label) : m;
+  }));
+}
+
 /** 发出去的正文：记号换成纯文字 @T586、@管家、@习题专项 负责人 */
 export const plainMentions = (md: string): string => outsideCode(
   md,

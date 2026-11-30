@@ -107,7 +107,11 @@ test('首屏：非话题页（记忆中心、设置）晚 3 秒再预热话题�
   const shell = readFileSync(join(SRC, 'cv', 'Shell.tsx'), 'utf8');
   assert.match(shell, /useState<number>\(\(\) => warmupDelay\(loc\.pathname\)\)/u);
   assert.match(shell, /useWarmup\(warmDelay\)/u);
-  assert.match(readFileSync(join(SRC, 'hooks', 'use-workbench.ts'), 'utf8'), /delayMs \+ 150 \* i/u);
+  // T1081：首次快照从线上取到、浏览器空闲以后才预热，走预取队列（同时最多 2 个、导航时取消）
+  const wb = readFileSync(join(SRC, 'hooks', 'use-workbench.ts'), 'utf8');
+  assert.match(wb, /cancelIdle = whenIdle\(\(\) => \{/u);
+  assert.match(wb, /\}, delayMs\);/u);
+  assert.match(wb, /const ready: boolean = snapFetched && !!data;/u);
 });
 
 

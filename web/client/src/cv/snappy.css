@@ -1,0 +1,44 @@
+/* 点了就有反馈、动画不占主线程（T1081 灵敏度根治）：Shell.tsx 最后导入，只改行为和动效，不改颜色、尺寸和排版。 */
+
+/* 1. 按钮、标签、胶囊不再 transition:all（按下变淡被拖成 0.18 秒的渐变，快速点按几乎看不到反馈；all 还连带尺寸、位置一起过渡）：
+   只过渡颜色这几样；按下那一刻（:active）不过渡，当场变 */
+.cv .btn,.cv .chip,.cv .tabs a{transition-property:color,background-color,border-color,box-shadow,opacity;transition-duration:.15s}
+/* 这两样的样式在按需加载的分块里（排在这份后面），选择器加重一档才盖得住 */
+.cv.cv .pj-mbtn,.cv.cv .st-opt{transition-property:color,background-color,border-color,opacity}
+.cv :is(a,button,[role=button],summary,.btn,.chip,.tabs a,.pj-mbtn,.st-opt):active{transition-duration:0s}
+.cv :is(.btn,.chip,.tabs a,.pj-mbtn,.st-opt,.nb-tabs a,.a-tp,.row){touch-action:manipulation}
+
+/* 2. 手机看板的卡片不再挂上时从透明滑入 0.35 秒（每次点底栏回看板都要等它；新出现的卡由 flip.ts 淡入），同电脑 */
+.cv.m .nb-act{animation:none}
+
+/* 3. 常驻动画只动 transform、opacity（合成线程跑，不每帧样式重算、重绘）：进度条和在做那一步的流光改成一条滑过的高光 */
+.cv .tl .bar.live,.cv .bc .prog i,.cv .wfa .bb.live{animation:none;background-size:auto;overflow:hidden;position:relative}
+.cv .tl .bar.live::after,.cv .bc .prog i::after,.cv .wfa .bb.live::after{content:"";position:absolute;top:0;bottom:0;left:0;width:40%;
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.45),transparent);animation:sweep 1.6s linear infinite;will-change:transform;pointer-events:none}
+.cv .stp.cur .nm{animation:breathe 1.8s ease-in-out infinite;background:none;color:var(--t1);-webkit-background-clip:border-box;background-clip:border-box}
+.cv .tl .bar.hold{animation:none}
+/* 页面在后台时一律停下（visibilitychange 给 .cv 加 .bg） */
+.cv.bg *,.cv.bg *::before,.cv.bg *::after{animation-play-state:paused!important}
+/* 切深浅色那一帧不过渡（不然几千个元素各起一段颜色过渡，整树样式每帧重算，ThemeToggle 加 .no-tr 一帧后去掉） */
+.cv.no-tr *,.cv.no-tr *::before,.cv.no-tr *::after{transition:none!important}
+
+/* 4. 点了导航、新页面还没出来：主栏顶上一条细进度条（Shell.tsx NavProgress）。延迟 120 毫秒才显出来（快的导航不闪），只动 transform */
+.cv .nav-prog{position:fixed;left:0;right:0;top:0;height:2px;z-index:40;overflow:hidden;pointer-events:none;opacity:0;animation:cv-fade-in .12s .12s both}
+.cv .nav-prog::after{content:"";position:absolute;top:0;bottom:0;left:0;width:35%;background:var(--a1);border-radius:2px;animation:sweep 1s cubic-bezier(.4,0,.2,1) infinite;will-change:transform}
+
+/* 5. 页还在加载时（按需分包，cv/pages.tsx）主栏里的占位：几条灰条，和成品同样的位置 */
+.cv .pg-wait{display:flex;flex-direction:column;gap:12px;padding:16px 20px;flex:1;min-height:0}
+.cv .pg-wait>div{border-radius:8px;background:var(--s2);opacity:.7}
+.cv .pg-wait-h{height:22px;width:160px}
+.cv .pg-wait-b{height:88px}
+.cv .pg-wait-b.s{height:56px;width:70%}
+
+/* 6. 对话往上翻到顶：更早的一段（末屏窗口化，Conversation.tsx） */
+.cv .feed-older{display:flex;justify-content:center;margin:4px 0 8px}
+.cv .feed-older-btn{background:none;border:0;cursor:pointer}
+.cv .feed-older-btn:disabled{cursor:default;opacity:.7}
+
+/* 7. 轻量输入框（原生文本框，Composer.tsx）：随内容长高交给浏览器（field-sizing），不用每个按键量一遍；富文本切换钮 */
+.cv textarea.cp-lite{field-sizing:content;resize:none}
+.cv .mcomp .cp-mode{color:var(--t3)}
+.cv .mcomp .cp-mode.on{color:var(--accent-t)}

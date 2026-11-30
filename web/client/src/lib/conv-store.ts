@@ -12,34 +12,9 @@ export const setScroll = (key: string, s: ScrollState): void => {
   scrolls.set(key, s);
 };
 
-/** 草稿（T616）：内存里一份，另存进 localStorage，切换对话、刷新页面、关了再开都在；发出去或清空就删 */
-const DRAFT_PREFIX = 'covey.draft.';
-const DRAFT_DAYS = 14;
-const drafts = new Map<string, string>();
-function readStored(key: string): string {
-  try {
-    const raw: string | null = window.localStorage.getItem(DRAFT_PREFIX + key);
-    if (!raw) return '';
-    const v = JSON.parse(raw) as { text?: unknown; at?: unknown };
-    if (typeof v.text !== 'string' || typeof v.at !== 'number' || Date.now() - v.at > DRAFT_DAYS * 86400000) return '';
-    return v.text;
-  } catch {
-    return '';
-  }
-}
-export const getDraft = (key: string): string => {
-  if (!drafts.has(key)) drafts.set(key, readStored(key));
-  return drafts.get(key) ?? '';
-};
-export const setDraft = (key: string, v: string): void => {
-  drafts.set(key, v);
-  try {
-    if (v.trim()) window.localStorage.setItem(DRAFT_PREFIX + key, JSON.stringify({ text: v, at: Date.now() }));
-    else window.localStorage.removeItem(DRAFT_PREFIX + key);
-  } catch {
-    /* 存不下（隐私模式、满了）就只在内存里 */
-  }
-};
+/** 草稿（T616）：内存里一份，另存进 localStorage，切换对话、刷新页面、关了再开都在；发出去或清空就删。
+ *  T1081：放进 composerStore（按话题订阅、合并着写盘），这里转一下，老的调用照旧 */
+export { getDraft, setDraft, useDraft, flushDrafts } from './composerStore';
 
 /** 每个会话只发一次 seen */
 const seenSent = new Set<string>();

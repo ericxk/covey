@@ -18,8 +18,16 @@
  *   问题的 token 是问题的编号（QuestionView.token，“key 即问题 token”），不是凭据。
  *
  * 纯函数加一点 localStorage 存取，不碰 React：use-workbench.ts 和 Shell.tsx 把它接进查询缓存。防回归：scripts/snap-cache.test.mjs。
+ *
+ * T1081 改存 IndexedDB（idb-keyval，异步、结构化克隆，不再每次 JSON.stringify 一两百 KB 再同步写 localStorage）：
+ * - 存什么：快照、大厅最后 ROOM_TAIL 轮，外加最近打开过的 RECENT_TOPICS 个话题各自最后 TAIL_TURNS 轮（手机冷启、二次进话题当场就有）；
+ * - 什么时候写：页面切到后台、关页面时，另外每 SAVE_EVERY_MS 最多一次（数据真变了才写），都在空闲时做；
+ * - 读：入口在渲染前读一次（primeBoot，最多等 BOOT_WAIT_MS，读不到就退回老的 localStorage 那份：留一版过渡，之后去掉）；
+ * - 身份指针 covey.snap.who 还在 localStorage（几个字节，冷启要同步读）。
  */
+import { clear as idbClear, createStore, del as idbDel, get as idbGet, keys as idbKeys, set as idbSet, type UseStore } from 'idb-keyval';
 import type { QuestionView, RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
+import type { TurnsWire } from '@client/src/api/workbench';
 
 export const SNAP_VERSION = 1;
 export const SNAP_MAX_BYTES = 200 * 1024;
@@ -265,10 +273,169 @@ export function settle(store: Store | null, who: string, booted: string | null):
   return booted !== null && booted !== who;
 }
 
+/* -- IndexedDB（T1081） ----------------------------------------------------------------------------------- */
+
+export const IDB_VERSION = 2;
+/** 存最近打开过的几个话题、每个存最后几轮 */
+export const RECENT_TOPICS = 8;
+export const TAIL_TURNS = 25;
+/** 大厅存最后几轮 */
+export const ROOM_TAIL = 25;
+/** 冷启最多等 IndexedDB 多久（再慢就先画骨架、照常取线上的） */
+export const BOOT_WAIT_MS = 150;
+/** 在前台时最多多久写一次（数据变了才写） */
+export const SAVE_EVERY_MS = 60_000;
+/** IndexedDB 那份用的档位：快照同 localStorage 第一档，大厅只留最后 ROOM_TAIL 轮 */
+export const IDB_LIMITS: Limits = { ...LADDER[0], roomTurns: ROOM_TAIL };
+
+/** 一个话题最后几轮（存下去的那份） */
+export interface TopicTail {
+  at: number;
+  data: TurnsWire;
+}
+
+export interface IdbEntry extends Entry {
+  /** 最近打开过的话题：key → 最后几轮 */
+  turns: Record<string, TopicTail>;
+}
+
+/** 一个话题的对话只留最后 n 轮：去掉游标；裁掉了前面的就标 has_more（往上翻再按 K2 取，旧服务端回最近 200 轮） */
+export function tailTurns(r: TurnsWire, n: number = TAIL_TURNS): TurnsWire {
+  const { cursor: _cursor, ...rest } = r;
+  if (r.turns.length <= n) return rest;
+  return { ...rest, turns: r.turns.slice(-n), has_more: true };
+}
+
+/** 存进 IndexedDB 的一份：快照、大厅按 IDB_LIMITS 裁，话题按最近更新的留 RECENT_TOPICS 个、各留最后 TAIL_TURNS 轮 */
+export function buildIdbEntry(
+  site: string, who: string, snapshot: SnapshotResponse, room: RoomResponse | null, at: number, roomAt: number,
+  topics: readonly { key: string; at: number; data: TurnsWire }[],
+): IdbEntry {
+  const turns: Record<string, TopicTail> = {};
+  [...topics].sort((a, b) => b.at - a.at).slice(0, RECENT_TOPICS).forEach((t) => {
+    turns[t.key] = { at: t.at, data: tailTurns(t.data) };
+  });
+  return {
+    v: IDB_VERSION, site, who, at, roomAt: room ? roomAt : 0,
+    snapshot: trimSnapshot(snapshot, IDB_LIMITS), room: room ? trimRoom(room, IDB_LIMITS) : null, turns,
+  };
+}
+
+/** 读回来的那份对不对得上（版本、站点、身份、过期、形状）；对得上给出来（大厅、话题过期的去掉），不对是 null */
+export function checkIdb(e: unknown, site: string, who: string, now: number): IdbEntry | null {
+  const x = e as Partial<IdbEntry> | null;
+  const fresh = (t: unknown): boolean => typeof t === 'number' && t <= now + 60000 && now - t <= SNAP_TTL_MS;
+  if (!x || typeof x !== 'object' || x.v !== IDB_VERSION || x.site !== site || x.who !== who || !fresh(x.at)
+    || !x.snapshot || !isArr(x.snapshot.topics) || !isArr(x.snapshot.projects) || !isArr(x.snapshot.questions)) return null;
+  const roomOk: boolean = !!x.room && isArr(x.room.turns) && isArr(x.room.outbox) && fresh(x.roomAt);
+  const turns: Record<string, TopicTail> = {};
+  for (const [k, t] of Object.entries(x.turns ?? {})) if (t && fresh(t.at) && t.data && isArr(t.data.turns)) turns[k] = t;
+  return { ...(x as IdbEntry), room: roomOk ? (x.room as RoomResponse) : null, roomAt: roomOk ? (x.roomAt as number) : 0, turns };
+}
+
+let idbStore: UseStore | null | undefined;
+function idb(): UseStore | null {
+  if (idbStore === undefined) {
+    try {
+      idbStore = typeof indexedDB === 'undefined' ? null : createStore('covey-snap', 'kv');
+    } catch {
+      idbStore = null;
+    }
+  }
+  return idbStore;
+}
+
+/** 写一份进 IndexedDB；写成了就把老的 localStorage 那份删掉（只留身份指针）。写不进（隐私模式、配额）返回 false，不报错 */
+export async function saveIdb(e: IdbEntry): Promise<boolean> {
+  const st: UseStore | null = idb();
+  if (!st) return false;
+  try {
+    await idbSet(keyOf(e.site, e.who), e, st);
+    const store: Store | null = browserStore();
+    try {
+      store?.setItem(SNAP_WHO, e.who);
+    } catch {
+      /* 隐私模式 */
+    }
+    clearAll(store, '__none__');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 身份验过以后：IndexedDB 里别的身份、别的站点留下的都删掉（同 localStorage 写成功后清别的键） */
+export async function pruneIdb(site: string, who: string): Promise<void> {
+  const st: UseStore | null = idb();
+  if (!st) return;
+  try {
+    const mine: string = keyOf(site, who);
+    for (const k of await idbKeys(st)) if (k !== mine) await idbDel(k, st);
+  } catch {
+    /* 读不了就算了 */
+  }
+}
+
 /* -- 进程内：冷启动读到的那一份（读一次） ---------------------------------------------------------------- */
 
-let boot: Entry | null | undefined;
-/** 冷启动读到的快照；没有、过期、对不上都是 null。整个页面生命里只读一次 */
+let boot: IdbEntry | Entry | null | undefined;
+/** IndexedDB 那份来晚了（超过 BOOT_WAIT_MS 才读到）：先画了骨架，读到了再交给订阅的人补进查询缓存（慢设备上最需要它） */
+let late: IdbEntry | null = null;
+const lateSubs = new Set<(e: IdbEntry) => void>();
+/** 订阅来晚了的那份（读到时还没订阅的，订阅时马上给） */
+export function onLateBoot(cb: (e: IdbEntry) => void): () => void {
+  if (late) cb(late);
+  lateSubs.add(cb);
+  return () => lateSubs.delete(cb);
+}
+
+/**
+ * 入口在渲染前调一次（index.tsx、自托管 main.tsx）：按最近验过的身份从 IndexedDB 读；最多等 BOOT_WAIT_MS，
+ * 读不到、对不上就退回老的 localStorage 那份（过渡一版）
+ */
+export async function primeBoot(waitMs: number = BOOT_WAIT_MS): Promise<void> {
+  if (boot !== undefined || typeof window === 'undefined') return;
+  const store: Store | null = browserStore();
+  const site: string = siteOf(window.location);
+  let who: string | null = null;
+  try {
+    who = store?.getItem(SNAP_WHO) ?? null;
+  } catch {
+    who = null;
+  }
+  if (!who) {
+    boot = null;
+    return;
+  }
+  const st: UseStore | null = idb();
+  if (st) {
+    try {
+      const reading: Promise<unknown> = idbGet(keyOf(site, who), st);
+      const got: unknown = await Promise.race([reading, new Promise<'late'>((r) => window.setTimeout(() => r('late'), waitMs))]);
+      if (boot !== undefined) return;
+      if (got === 'late') {
+        // 先不等它：读到了再交给 onLateBoot 的订阅者（use-snapshot-cache.ts 补进还空着的查询）
+        void reading.then((v: unknown) => {
+          const e: IdbEntry | null = checkIdb(v, site, who, Date.now());
+          if (!e || (boot === null && dropped)) return;
+          late = e;
+          lateSubs.forEach((cb) => cb(e));
+        }, () => undefined);
+      } else {
+        const e: IdbEntry | null = checkIdb(got, site, who, Date.now());
+        if (e) {
+          boot = e;
+          return;
+        }
+      }
+    } catch {
+      /* 读不了 IndexedDB：退回 localStorage */
+    }
+  }
+  if (boot === undefined) boot = load(store, site, who, Date.now());
+}
+
+/** 冷启动读到的快照；没有、过期、对不上都是 null。整个页面生命里只读一次（入口没先 primeBoot 时同步读老的 localStorage 那份） */
 export function bootEntry(): Entry | null {
   if (boot === undefined) {
     const store: Store | null = browserStore();
@@ -276,11 +443,24 @@ export function bootEntry(): Entry | null {
   }
   return boot;
 }
+/** 冷启动读到的最近几个话题的最后几轮（只有 IndexedDB 那份有） */
+export function bootTurns(): Record<string, TopicTail> {
+  const b = bootEntry() as IdbEntry | null;
+  return b && 'turns' in b && b.turns ? b.turns : {};
+}
 /** 撤掉冷启动读到的（身份不对、退出登录） */
+let dropped = false;
 export function dropBoot(): void {
   boot = null;
+  late = null;
+  dropped = true;
 }
-export const clearStored = (): void => clearAll(browserStore());
+/** 整份清掉：localStorage 的和 IndexedDB 的 */
+export const clearStored = (): void => {
+  clearAll(browserStore());
+  const st: UseStore | null = idb();
+  if (st) void idbClear(st).catch(() => undefined);
+};
 export const hasBoot = (): boolean => bootEntry() !== null;
 export const bootWho = (): string | null => bootEntry()?.who ?? null;
 export const storeNow = (): Store | null => browserStore();

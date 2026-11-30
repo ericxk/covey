@@ -44,11 +44,13 @@ const isAnswer = (o: TurnView): boolean => !!o.answers?.length || isAnswerBody(o
 const JUMP_RING = '0 0 0 2px color-mix(in srgb, var(--a1) 70%, transparent)';
 
 /** 你说的一句（或负责人、管家替你说的）：靠右的气泡。答题的那句画成“问题 → 选择”的表，选项外写的字跟在下面；改过的能看原文 */
-export const OwnerBubble: React.FC<{
+/* 这几个行组件都是 memo（T1081）：对话每 1–2 秒轮询、快照每秒更新，没变的那一轮（同一个对象、同样的标记）不重画。
+ * 调用方要传稳定的 props（Conversation 里头像、失败块、引用按钮的回调都按内容缓存成同一个对象）。 */
+export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, route }: {
   o: TurnView; answers?: TurnAnswer[] | null; hl?: boolean;
   /** 大厅（T624）：这句交给了谁（“→ 管家 → T12”），写在时间后面 */
   route?: React.ReactNode;
-}> = ({ o, answers, hl, route }) => {
+}) {
   const [raw, setRaw] = useState<boolean>(false);
   const answer: boolean = isAnswer(o);
   const qa: TurnAnswer[] | null = answer ? (o.answers?.length ? o.answers : answers ?? null) : null;
@@ -88,7 +90,7 @@ export const OwnerBubble: React.FC<{
       {imgs?.length ? <SentImages images={imgs} /> : null}
     </div>
   );
-};
+});
 
 /** 过程面板下面的数：token、速度、上下文 */
 const Figures: React.FC<{ turn: TurnView }> = ({ turn }) => {
@@ -115,7 +117,7 @@ const Figures: React.FC<{ turn: TurnView }> = ({ turn }) => {
 };
 
 /** 回答的那一轮：谁、几点 → 工具（点开是过程）→ 正文 → 图、说明、开的话题、产物 → 没做完时的那一块 */
-export const AgentTurn: React.FC<{
+export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, roomKey, topicKey }: {
   turn: TurnView;
   hl: boolean;
   who: string;
@@ -130,7 +132,7 @@ export const AgentTurn: React.FC<{
   roomKey?: string;
   /** 这一轮所在的话题（记忆的「不对」发给它，v34）；大厅里的轮次自己带 topic_key */
   topicKey?: string;
-}> = ({ turn, hl, who, avatar, fail, hideBody, onQuote, roomKey, topicKey }) => {
+}) {
   const live: boolean = turn.status === 'running';
   const now: number = useTick(live ? 1000 : 3600000);
   const [open, setOpen] = useState<boolean>(false);
@@ -200,10 +202,10 @@ export const AgentTurn: React.FC<{
       {turn.status === 'stopped' ? <p className="t3" style={{ fontSize: 12 }}>这一轮已停止</p> : null}
     </div>
   );
-};
+});
 
 /** 一轮：你说的几句（气泡）和回答 */
-export const ChatRound: React.FC<{
+export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, topicKey }: {
   owner: TurnView[];
   agent: TurnView | null;
   hl: number | null;
@@ -212,11 +214,13 @@ export const ChatRound: React.FC<{
   fail?: React.ReactNode;
   hideBody?: boolean;
   topicKey?: string;
-}> = ({ owner, agent, hl, who, avatar, fail, hideBody, topicKey }) => (
-  <>
-    {owner.map((o: TurnView) => (
-      <OwnerBubble key={o.key} o={o} answers={agent?.answers} hl={hl === o.seq} />
-    ))}
-    {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} /> : null}
-  </>
-);
+}) {
+  return (
+    <>
+      {owner.map((o: TurnView) => (
+        <OwnerBubble key={o.key} o={o} answers={agent?.answers} hl={hl === o.seq} />
+      ))}
+      {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} /> : null}
+    </>
+  );
+});

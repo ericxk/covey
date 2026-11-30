@@ -1,24 +1,41 @@
-import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowUp, Code2, ExternalLink, FileText, Maximize2, Minimize2, Plus, RotateCw, Square, X } from 'lucide-react';
+import { ArrowUp, Code2, ExternalLink, FileText, Maximize2, Minimize2, Plus, RotateCw, Square, Type, X } from 'lucide-react';
 import { toast } from 'sonner';
+import { ErrorBoundary } from 'react-error-boundary';
 import type { SayFile, SayPayload } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { useSendOutbox } from './sendOp';
-import { addPending, getDraft, patchPending, setDraft, type PendingFile } from '@client/src/lib/conv-store';
+import { addPending, patchPending, setDraft, useDraft, type PendingFile } from '@client/src/lib/conv-store';
+import { afterSend, perFrame, whenIdle } from '@client/src/lib/idle';
 import { errorText } from '@client/src/lib/workbench-format';
 import { blobOf, localImage, useAttachments, type Attachment } from './attachments';
 import { BIG_HINT, ENTER_HINT, enterAction, fmtSize, lineBreak, listEnter, listIndent, SEND_KEY, type TextEdit } from './composerText';
 import type { LaunchBox } from './launch';
 import { LaunchLine, LaunchNote, LaunchPanel } from './LaunchPanel';
 import { pref, setPref } from './lib';
-import { RichText, type EditHandle, type Trigger } from './RichText';
+import type { EditHandle, Trigger } from './RichText';
 import { ZoomStage } from './ZoomStage';
 import { mentionAt } from './room';
-import { mentionToken, plainMentions } from './mention';
+import { fromLite, liteText, mentionsIn, mentionToken, plainMentions } from './mention';
 import type { MentionAttrs } from './mention';
 import './composer.css';
+
+/* 富文本编辑器（TipTap 3）按需加载（T1081 LiteComposer）：手机默认用原生文本框（挂上不到 1 毫秒，@、附件、贴图都在），
+ * 电脑先画文本框、浏览器空闲时换成编辑器（在打字就等失焦再换）；编辑器的代码单独一个包，用到才下载。 */
+const loadRich = (): Promise<typeof import('./RichText')> => import('./RichText');
+const RichLazy = React.lazy(() => loadRich().then((m) => ({ default: m.RichText })));
+/** 先把编辑器的代码取好（电脑上首屏以后空闲时） */
+export const preloadRich = (): void => {
+  void loadRich().catch(() => undefined);
+};
+/** 输入框用哪种：rich 富文本（TipTap），lite 原生文本框（@ 显示成“@名字”），source 原生文本框看 Markdown 源码 */
+export type ComposerMode = 'rich' | 'lite' | 'source';
+/** 手机上输入框默认轻量；点“Aa”换成富文本，记在本机（composer_rich=1） */
+const RICH_PREF = 'composer_rich';
+/** 浏览器支持 CSS field-sizing（文本框随内容长高，不用每个按键量一遍整页） */
+const fieldSizing: boolean = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('field-sizing', 'content');
 
 /** 对话题说一句（发件箱 say）：先进“刚发出”的气泡，结果跟着发件行走。输入框和「继续」这类按钮共用。v20：可带附件（已传完的） */
 export function useSay(topicKey: string): (text: string, baseSeq: number, files?: SayFile[]) => void {
@@ -28,12 +45,14 @@ export function useSay(topicKey: string): (text: string, baseSeq: number, files?
     if (!value && !files.length) return;
     const id: string = newOpId();
     const shown: PendingFile[] = files.map((f: SayFile) => ({ name: f.name, mime: f.mime, ...(f.mime.startsWith('image/') ? localImage(f.id) ?? {} : {}) }));
-    addPending(topicKey, { id, text: value, at: Date.now(), baseSeq, phase: 'sending', ...(shown.length ? { files: shown } : {}) });
+    const at: number = Date.now();
     const payload: SayPayload = { text: value, ...(files.length ? { files } : {}) };
+    // 先发请求、下一个任务再画“发送中”的气泡（T1081，同停止按钮）：气泡区单独订阅（Conversation 的 PendingList），不带整段对话重画
     send.mutate(
       { op_id: id, kind: 'say', topic_key: topicKey, payload: { ...payload } },
       { onSuccess: () => patchPending(topicKey, id, { phase: 'sent' }), onError: (e: Error) => patchPending(topicKey, id, { phase: 'failed', error: errorText(e) }) },
     );
+    afterSend(() => addPending(topicKey, { id, text: value, at, baseSeq, phase: 'sending', ...(shown.length ? { files: shown } : {}) }));
   };
 }
 
@@ -172,6 +191,10 @@ export const Composer: React.FC<{
   onValue?: (v: string) => void;
   onSubmit?: (text: string) => boolean;
   canSubmit?: boolean;
+  /** 有题在等时：按输入框里的字算能不能交（不给就看 canSubmit）。字在输入框自己这里，外面不用跟着每个按键重画 */
+  canSubmitFor?: (text: string) => boolean;
+  /** 有题在等时：按输入框里的字算占位字和提示（不给就用 placeholder、hint） */
+  wordsFor?: (text: string) => { placeholder: string; hint: string };
   sendLabel?: string;
   inputRef?: React.Ref<ComposerHandle>;
   /** 大厅给：输入框上沿多一行“交给管家 / 开新话题”，切到开新话题时发出走 launch */
@@ -180,9 +203,15 @@ export const Composer: React.FC<{
   launchOnly?: boolean;
   /** 大厅给（T624）：输入框上沿的 @、引用条和 @ 候选；发出交给 route.send（它决定交给谁），返回 true 才清空 */
   route?: ComposerRoute | null;
-}> = ({ topicKey, maxSeq, placeholder: basePlaceholder, hint, onStop, stopping = false, extra, config, value, onValue, onSubmit, canSubmit, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false }) => {
-  const [own, setOwn] = useState<string>(() => getDraft(topicKey));
-  const text: string = value ?? own;
+}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false }) => {
+  // 草稿在 lib/composerStore.ts，按话题订阅：打字只有输入框自己（和读它的问题面板）重画
+  const draft: string = useDraft(topicKey);
+  const text: string = value ?? draft;
+  const textNow: string = text;
+  const words = wordsFor ? wordsFor(text) : null;
+  const basePlaceholder: string = words ? words.placeholder : givenPlaceholder;
+  const hint: React.ReactNode = words ? words.hint : givenHint;
+  const canSubmit: boolean | undefined = canSubmitFor ? canSubmitFor(text) : givenCan;
   const desktop: boolean = useIsDesktop();
   const say = useSay(topicKey);
   const att = useAttachments(topicKey);
@@ -195,6 +224,19 @@ export const Composer: React.FC<{
     setPref('composer_source', v ? '1' : '0');
     setSourceState(v);
   };
+  // 富文本还是轻量（T1081）：电脑要富文本，先轻量、空闲时换（upgraded）；手机默认轻量，“Aa”换成富文本（记在本机）
+  const [richPref, setRichPrefState] = useState<string>(() => pref(RICH_PREF, ''));
+  const wantRich: boolean = richPref === '1' || (richPref === '' && desktop);
+  const [upgraded, setUpgraded] = useState<boolean>(false);
+  // 编辑器的代码没取到（发了新版、旧分块 404，断网）：这一页退回文本框，不让整页报错
+  const [richBroken, setRichBroken] = useState<boolean>(false);
+  const mode: ComposerMode = source ? 'source' : wantRich && upgraded && !richBroken ? 'rich' : 'lite';
+  const plain: boolean = mode !== 'rich';
+  const setRichPref = (on: boolean): void => {
+    setPref(RICH_PREF, on ? '1' : '0');
+    setRichPrefState(on ? '1' : '0');
+    if (on) setUpgraded(true);
+  };
   const [drag, setDrag] = useState<boolean>(false);
   const [viewing, setViewing] = useState<number | null>(null);
   const localRef = useRef<HTMLTextAreaElement | null>(null);
@@ -204,43 +246,58 @@ export const Composer: React.FC<{
   const pick = useRef<HTMLInputElement | null>(null);
   /** 改写后要放回的光标（列表续行、缩进） */
   const caret = useRef<{ start: number; end: number } | null>(null);
+  // 电脑：空闲时把轻量换成编辑器；正在文本框里打字就等它失焦再换（不在打字中途换掉、丢光标）
+  useEffect(() => {
+    if (!wantRich || upgraded || source) return undefined;
+    preloadRich();
+    return whenIdle(() => {
+      if (document.activeElement && document.activeElement === localRef.current) return;
+      setUpgraded(true);
+    }, 2500);
+  }, [wantRich, upgraded, source]);
+  const onLiteBlur = (): void => {
+    if (wantRich && !upgraded) setUpgraded(true);
+  };
   const focus = (): void => {
-    if (source) localRef.current?.focus();
+    if (plain) localRef.current?.focus();
     else rich.current?.focus();
   };
-  // 插字：边写边渲染时交给编辑器（走它的 onUpdate），源码框直接改值、光标放到最后
+  // 文本框里显示的字：源码模式是草稿原样（记号也照写），轻量模式把记号写成“@名字”（liteText），改了再换回记号（fromLite）
+  const shownText: string = mode === 'lite' ? liteText(text) : text;
+  const fromShown = (v: string, extra: { key: string; label: string }[] = []): string =>
+    (mode === 'lite' ? fromLite(v, [...mentionsIn(text), ...extra]) : v);
+  // 插字：边写边渲染时交给编辑器（走它的 onUpdate），文本框直接改值、光标放到最后
   const insert = (s: string): void => {
-    if (!source) {
+    if (!plain) {
       rich.current?.insert(s);
       return;
     }
-    const v: string = text + s;
-    change(v);
+    const v: string = shownText + s;
+    change(fromShown(v));
     route?.onTrigger?.(mentionTrigger(v, v.length));
     caret.current = { start: v.length, end: v.length };
     localRef.current?.focus();
   };
-  // 源码模式：把“@查询词”（或光标处）换成胶囊记号
+  // 文本框：把“@查询词”（或光标处）换成胶囊（源码模式写记号，轻量模式写“@名字”，草稿里存记号）
   const mention = (attrs: MentionAttrs, range?: Trigger): void => {
-    if (!source) {
+    if (!plain) {
       rich.current?.mention(attrs, range);
       return;
     }
-    const at: number = localRef.current?.selectionStart ?? text.length;
+    const at: number = localRef.current?.selectionStart ?? shownText.length;
     const from: number = range?.from ?? at;
     const to: number = range?.to ?? at;
-    const put: string = `${mentionToken(attrs.key, attrs.label)} `;
-    const v: string = text.slice(0, from) + put + text.slice(to);
-    change(v);
+    const put: string = mode === 'lite' ? `@${attrs.label} ` : `${mentionToken(attrs.key, attrs.label)} `;
+    const v: string = shownText.slice(0, from) + put + shownText.slice(to);
+    change(fromShown(v, [{ key: attrs.key, label: attrs.label }]));
     route?.onTrigger?.(null);
     caret.current = { start: from + put.length, end: from + put.length };
     localRef.current?.focus();
   };
   useImperativeHandle(inputRef, () => ({ focus, insert, mention }));
   const change = (v: string): void => {
-    if (onValue) onValue(v);
-    else setOwn(v);
     setDraft(topicKey, v);
+    if (onValue) onValue(v);
   };
   const box: LaunchBox | null = launch && !onSubmit ? launch : null;
   const fresh: boolean = !!box && (launchOnly || box.mode === 'new');
@@ -249,10 +306,13 @@ export const Composer: React.FC<{
   // 开新话题、答题时不带附件
   const noFiles: string = onSubmit ? '答题时不带附件，答完再发' : '';
 
-  // 随内容长高：先放开高度量 scrollHeight，再夹到上限；放大时取能放下的最大高度。
+  // 随内容长高：编辑器（contenteditable）本来就随内容长高，文本框用 CSS field-sizing（不支持的浏览器按帧量一次文本框自己）；
+  // 这里只在对话区变高变矮、放大收回、换模式、附件增减时算一次上限（max-height），不再每个按键先放开高度、量 scrollHeight、
+  // 再读几次位置（T1081：每键一次整页强制布局）。放大时取能放下的最大高度。
   // 上限按对话区（.conv）实际的高算，不按窗口：飞书里嵌着的页面窗口比看得见的区域高，按窗口算会把底下的按钮栏顶出去（T616 17:30）。
+  const [richReady, setRichReady] = useState<number>(0);
   useLayoutEffect(() => {
-    const el: HTMLElement | null = source ? localRef.current : (rich.current?.box() ?? null);
+    const el: HTMLElement | null = plain ? localRef.current : (rich.current?.box() ?? null);
     if (!el) return;
     const shell: HTMLElement | null = el.closest('.composer, .mcomp');
     const conv: HTMLElement | null = el.closest('.conv');
@@ -265,22 +325,40 @@ export const Composer: React.FC<{
     const limit: number = conv ? space - chrome - (big ? 24 : 120) : Math.max(120, vh - el.getBoundingClientRect().top - below - 16);
     const fit = (want: number): number => Math.max(48, Math.min(want, limit));
     if (big) {
+      el.style.maxHeight = '';
       el.style.height = `${fit(Math.round(space * 0.85))}px`;
       el.style.overflowY = 'auto';
       return;
     }
-    el.style.height = 'auto';
     const max: number = fit(Math.round(vh * (desktop ? 0.4 : 0.3)));
-    el.style.height = `${Math.min(el.scrollHeight + 2, max)}px`;
-    el.style.overflowY = el.scrollHeight + 2 > max ? 'auto' : 'hidden';
-  }, [text, big, desktop, source, room, att.items.length]);
+    el.style.maxHeight = `${max}px`;
+    el.style.overflowY = 'auto';
+    if (!plain || fieldSizing) el.style.height = '';
+    else fitArea();
+  }, [big, desktop, mode, room, att.items.length, richReady]);
+  // 不支持 field-sizing 的浏览器：文本框按帧量一次自己的高（只量这一个框，不再连带读整页的位置）
+  const fitArea = useMemo(() => perFrame(() => {
+    const ta: HTMLTextAreaElement | null = localRef.current;
+    if (!ta || fieldSizing || ta.classList.contains('big')) return;
+    ta.style.height = 'auto';
+    ta.style.height = `${ta.scrollHeight + 2}px`;
+  }), []);
+  useEffect(() => () => fitArea.cancel(), [fitArea]);
   useEffect(() => {
-    const conv: Element | null | undefined = (source ? localRef.current : rich.current?.box())?.closest('.conv');
+    if (plain && !fieldSizing) fitArea();
+  }, [shownText, plain, fitArea]);
+  useEffect(() => {
+    const conv: Element | null | undefined = (plain ? localRef.current : rich.current?.box())?.closest('.conv');
     if (!conv || typeof ResizeObserver === 'undefined') return undefined;
     const ro = new ResizeObserver(() => setRoom(conv.clientHeight));
     ro.observe(conv);
     return () => ro.disconnect();
-  }, [source]);
+  }, [plain, richReady]);
+  // 编辑器挂上了（按需加载完）：重算一次上限、接上对话区的高
+  const richRef = useCallback((h: EditHandle | null): void => {
+    rich.current = h;
+    if (h) setRichReady((n: number) => n + 1);
+  }, []);
   useLayoutEffect(() => {
     const el: HTMLTextAreaElement | null = localRef.current;
     const c = caret.current;
@@ -309,7 +387,7 @@ export const Composer: React.FC<{
     if (!r) return false;
     e.preventDefault();
     caret.current = { start: r.start, end: r.end };
-    change(r.value);
+    change(fromShown(r.value));
     return true;
   };
   const done = (): void => {
@@ -318,6 +396,9 @@ export const Composer: React.FC<{
     setBig(false);
   };
   const submit = (): void => {
+    // 编辑器里的字是空闲时才转成 Markdown 的（RichText flush）：发之前先要一份最新的
+    const flushed: string | undefined = !plain ? rich.current?.flush?.() : undefined;
+    const text: string = flushed ?? textNow;
     if (box && fresh) {
       if (!att.ready) {
         toast.message(att.items.some((a: Attachment) => a.phase === 'failed') ? '有附件没传上，重传或删掉再发' : '附件还在传，传完再发');
@@ -410,29 +491,18 @@ export const Composer: React.FC<{
       addFiles(e.dataTransfer.files);
     },
   };
-  const area = !source ? (
-    <RichText
-      ref={rich}
-      value={text}
-      onChange={change}
-      placeholder={placeholder}
-      onSubmit={submit}
-      sendOnEnter={sendOnEnter}
-      onKey={route?.keys}
-      onTrigger={route?.onTrigger}
-      onFiles={addFiles}
-      className={big ? 'big' : undefined}
-    />
-  ) : (
+  // 原生文本框（轻量、源码，也是编辑器还没加载到时先顶上的那个）
+  const textArea = (
     <textarea
       ref={localRef}
-      value={text}
+      value={shownText}
       rows={1}
       placeholder={placeholder}
       aria-label={placeholder}
-      className={big ? 'big' : undefined}
+      className={`${big ? 'big ' : ''}cp-lite`}
+      data-mode={mode}
       onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => {
-        change(e.target.value);
+        change(fromShown(e.target.value));
         // 组字（中文输入法）时不弹候选
         route?.onTrigger?.((e.nativeEvent as InputEvent).isComposing ? null : mentionTrigger(e.target.value, e.target.selectionStart ?? e.target.value.length));
       }}
@@ -440,8 +510,27 @@ export const Composer: React.FC<{
       onCompositionEnd={route?.onTrigger ? (e: React.CompositionEvent<HTMLTextAreaElement>) => route.onTrigger?.(mentionTrigger(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)) : undefined}
       onKeyDown={onKeyDown}
       onPaste={onPaste}
+      onBlur={mode === 'lite' ? onLiteBlur : undefined}
     />
   );
+  const area = !plain ? (
+    <ErrorBoundary fallback={textArea} onError={() => setRichBroken(true)}>
+    <Suspense fallback={textArea}>
+      <RichLazy
+        ref={richRef}
+        value={text}
+        onChange={change}
+        placeholder={placeholder}
+        onSubmit={submit}
+        sendOnEnter={sendOnEnter}
+        onKey={route?.keys}
+        onTrigger={route?.onTrigger}
+        onFiles={addFiles}
+        className={big ? 'big' : undefined}
+      />
+    </Suspense>
+    </ErrorBoundary>
+  ) : textArea;
   const images: Attachment[] = att.items.filter((a: Attachment) => a.image && (a.thumb || blobOf(a.key)));
   const openChip = (a: Attachment): void => {
     const i: number = images.findIndex((x: Attachment) => x.key === a.key);
@@ -490,7 +579,7 @@ export const Composer: React.FC<{
   );
   const tools = (
     <>
-      <button type="button" className={`cp-ic${source ? ' on' : ''}`} onClick={() => { setSource(!source); window.requestAnimationFrame(() => (source ? rich.current?.focus() : localRef.current?.focus())); }} aria-pressed={source} aria-label="Markdown 源码" title={source ? '切换到富文本预览' : '查看 Markdown 源码'}>
+      <button type="button" className={`cp-ic${source ? ' on' : ''}`} onClick={() => { setSource(!source); if (source) setUpgraded(true); window.requestAnimationFrame(() => (source ? rich.current?.focus() : localRef.current?.focus())); }} aria-pressed={source} aria-label="Markdown 源码" title={source ? '切换到富文本预览' : '查看 Markdown 源码'}>
         <Code2 />
       </button>
       <button type="button" className={`cp-ic${big ? ' on' : ''}`} onClick={toggleBig} aria-pressed={big} aria-label={big ? '收回' : '放大'} title={big ? '收回（Esc）' : '放大编辑'}>
@@ -522,6 +611,13 @@ export const Composer: React.FC<{
           <button type="button" className="pl" onClick={() => pick.current?.click()} disabled={!!noFiles} aria-label="添加图片或文件" title={noFiles || '添加图片或文件'} style={{ border: 0 }}>
             <Plus />
           </button>
+          {/* 轻量和富文本两种输入框（T1081）：手机默认轻量（原生文本框，打字不卡），点这里换成边写边渲染，记在本机 */}
+          {source ? null : (
+            <button type="button" className={`pl cp-mode${mode === 'rich' ? ' on' : ''}`} onClick={() => { setRichPref(mode !== 'rich'); window.requestAnimationFrame(focus); }}
+              aria-pressed={mode === 'rich'} aria-label={mode === 'rich' ? '换成轻量输入' : '换成富文本输入'} title={mode === 'rich' ? '换成轻量输入（原生文本框）' : '换成富文本输入（边写边渲染）'} style={{ border: 0 }}>
+              <Type />
+            </button>
+          )}
           <div className="in" style={{ padding: '6px 14px', display: 'flex', alignItems: 'center' }}>
             {area}
           </div>

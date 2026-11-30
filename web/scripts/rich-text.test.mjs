@@ -31,9 +31,13 @@ const hookAround = (code, marker) => {
   const lay = before.lastIndexOf('useLayoutEffect(');
   return lay > eff ? 'useLayoutEffect' : 'useEffect';
 };
-test('外面换的字先写进编辑器、Composer 再量高：发出后清空，输入框回到一行高', () => {
+test('外面换的字先写进编辑器；输入框不钉死高度（T1081）：发出后清空，输入框自己回到一行高', () => {
   assert.equal(hookAround(src, 'editor.commands.setContent(value'), 'useLayoutEffect', 'RichText 同步外部 value 要在 layout effect 里');
   const composer = readFileSync(new URL('../client/src/cv/Composer.tsx', import.meta.url), 'utf8');
-  assert.equal(hookAround(composer, 'el.style.height = `${Math.min(el.scrollHeight'), 'useLayoutEffect', 'Composer 量高度在 layout effect 里');
-  assert.match(composer, /<RichText\b/u, 'RichText 是 Composer 画出来的子组件（子组件的 layout effect 先跑）');
+  // 以前每个按键把编辑区高度量出来写死在 style.height 上（T789 清空后卡在半屏高）；现在只设上限，编辑区随内容自己长高、清空就缩回
+  assert.doesNotMatch(composer, /el\.style\.height = `\$\{Math\.min\(el\.scrollHeight/u);
+  assert.match(composer, /el\.style\.maxHeight = `\$\{max\}px`;/u);
+  assert.match(composer, /if \(!plain \|\| fieldSizing\) el\.style\.height = '';/u);
+  assert.match(composer, /\}, \[big, desktop, mode, room, att\.items\.length, richReady\]\);/u, '上限不随每个按键重算');
+  assert.match(composer, /<RichLazy\b/u, '编辑器按需加载，仍是 Composer 画出来的子组件');
 });

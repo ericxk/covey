@@ -3,17 +3,10 @@ import { Route, Routes } from 'react-router-dom';
 
 import Shell from './cv/Shell';
 import Board from './cv/Board';
-import ButlerPage from './cv/ButlerPage';
-import NewTopicPage from './cv/NewTopic';
-import ProjectPage from './cv/ProjectPage';
-import ProjectsPage from './cv/ProjectsPage';
-import SettingsPage from './cv/Settings';
-import SearchPage from './cv/Search';
-import TopicPage from './cv/TopicPage';
-import TopicsPage from './cv/TopicsPage';
-import UsageMoved from './cv/UsagePage';
-import MemoryMoved from './cv/MemoryCenter';
-import SchedulesPage from './cv/SchedulesPage';
+// 除外壳和看板（首屏）外，各页按需加载（T1081，cv/pages.tsx：每页自带 Suspense，首屏以后空闲时再先取常去的几页）
+import {
+  ButlerPage, MemoryMoved, NewTopicPage, ProjectPage, ProjectsPage, SchedulesPage, SearchPage, SettingsPage, TopicPage, TopicsPage, UsageMoved,
+} from './cv/pages';
 import NotFound from './pages/NotFound/NotFound';
 
 const RoutesComponent = () => {

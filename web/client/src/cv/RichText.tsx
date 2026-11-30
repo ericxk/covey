@@ -33,7 +33,12 @@ export interface EditHandle {
   insert: (s: string) => void;
   /** 插一枚 @ 胶囊：给了 range（正在打的“@查询词”）就换掉它，没给就插在光标处（没点过输入框时在末尾） */
   mention: (attrs: MentionAttrs, range?: Trigger) => void;
+  /** 马上把编辑器里的字转成 Markdown 交出去（发送前要最新的一份）；返回这份 */
+  flush?: () => string;
 }
+
+/** 打字时最多多久把整篇转一次 Markdown（T1081：以前每个按键都 getMarkdown 整篇序列化）；空和非空切换时马上转（发送钮马上能点） */
+export const SERIALIZE_MS = 150;
 
 /** 光标前正在打的 @：@ 后面的字，和“@查询词”在文档里的位置 */
 export interface Trigger {
@@ -99,6 +104,21 @@ export const RichText = forwardRef<
   const trig = (ed: Editor | null): void => {
     if (ed) cb.current.onTrigger?.(triggerOf(ed));
   };
+  // 转 Markdown 按节拍做（SERIALIZE_MS），空和非空切换时、失焦、发送前、卸下时马上做
+  const timer = useRef<number>(0);
+  const wasEmpty = useRef<boolean>(!value);
+  const serialize = (ed: Editor | null): string => {
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = 0;
+    if (!ed || ed.isDestroyed) return last.current;
+    const md: string = ed.isEmpty ? '' : tidyMarkdown(ed.getMarkdown());
+    wasEmpty.current = !md;
+    if (md !== last.current) {
+      last.current = md;
+      cb.current.onChange(md);
+    }
+    return md;
+  };
   const editor: Editor | null = useEditor({
     extensions: [
       StarterKit.configure({ link: false, underline: false }),
@@ -122,6 +142,10 @@ export const RichText = forwardRef<
         },
         focus: () => {
           focused.current = true;
+          return false;
+        },
+        blur: () => {
+          serialize(edRef.current);
           return false;
         },
       },
@@ -161,15 +185,22 @@ export const RichText = forwardRef<
       },
     },
     onUpdate: ({ editor: ed }: { editor: Editor }) => {
-      const md: string = ed.isEmpty ? '' : tidyMarkdown(ed.getMarkdown());
-      last.current = md;
-      cb.current.onChange(md);
       trig(ed);
+      if (ed.isEmpty !== wasEmpty.current) {
+        serialize(ed);
+        return;
+      }
+      if (!timer.current) timer.current = window.setTimeout(() => serialize(edRef.current), SERIALIZE_MS);
     },
     onSelectionUpdate: ({ editor: ed }: { editor: Editor }) => trig(ed),
     onBlur: () => cb.current.onTrigger?.(null),
   });
   edRef.current = editor;
+  // 卸下（换话题、换成文本框）前把最后几个字交出去
+  useEffect(() => () => {
+    if (timer.current) serialize(edRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // 外面换了字（发出后清空、换对话、“先问一句”清掉）：整段换掉，不触发 onChange。
   // 要在 useLayoutEffect 里换：Composer 在它自己的 useLayoutEffect 里按编辑区的 scrollHeight 定高，子组件的 layout effect 先于父组件跑，
   // 这里先把字换掉，量到的才是新字的高。原来写在 useEffect 里（晚于父组件的 layout effect），发完一段长消息后量到的还是旧字的高、
@@ -185,6 +216,7 @@ export const RichText = forwardRef<
     editor.view.dispatch(editor.state.tr); // 让占位字重画
   }, [editor, placeholder]);
   useImperativeHandle(ref, () => ({
+    flush: () => serialize(editor),
     focus: () => editor?.commands.focus('end'),
     box: () => box.current,
     // 在末尾插几个字，和打字一样走 onUpdate（“请人一起看”打一个 @）

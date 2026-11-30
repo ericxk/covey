@@ -8,6 +8,7 @@ import { errorText } from '@client/src/lib/workbench-format';
 import { BREAK_KEY, SEND_KEY } from './composerText';
 import { opWords } from './opWords';
 import { answerAct, priorAnswer } from './opTrack';
+import { afterSend } from '@client/src/lib/idle';
 
 const REC = /[（(]?推荐[）)]?/u;
 export const isRec = (o: QuestionOption): boolean => REC.test(o.label);
@@ -41,14 +42,17 @@ export function useAnswer(topicKey: string): {
   const [postedId, setPostedId] = useState<string>('');
   const [act, setAct] = useState<QuestionAct | ''>('');
   const fire = (what: QuestionAct, payload: Record<string, unknown>): void => {
-    setError('');
     const id: string = newOpId();
-    setOpId(id);
-    setAct(what);
+    // 先发请求、下一个任务再改界面（T1081，同停止按钮）：点击里直接改状态，整段对话重画排在请求前面
     m.mutate(
       { op_id: id, kind: what === 'stop' ? 'stop' : 'answer', topic_key: topicKey, payload },
       { onSuccess: () => setPostedId(id), onError: (e: Error) => setError(errorText(e)) },
     );
+    afterSend(() => {
+      setError('');
+      setOpId(id);
+      setAct(what);
+    });
   };
   return {
     pending: m.isPending,
@@ -157,9 +161,12 @@ export function useQuestionForm(topicKey: string, question: QuestionView | null,
     return missing === 0 || text.trim().length > 0;
   };
   const fire = (f: () => void): void => {
-    setAskedFor(token);
     f();
-    setState({ token, choices: {}, nudged: false });
+    // 请求已经发出去（useAnswer.fire），下一个任务再锁面板、清掉选过的
+    afterSend(() => {
+      setAskedFor(token);
+      setState({ token, choices: {}, nudged: false });
+    });
   };
   const value = (q: QuestionItem): AnswerValue => {
     const c: Choice = choice(q);
@@ -207,17 +214,17 @@ export function useQuestionForm(topicKey: string, question: QuestionView | null,
     },
     aside: (): void => {
       if (!question) return;
-      setAskedFor(token);
       ans.aside(question);
+      afterSend(() => setAskedFor(token));
     },
     restore: (): void => {
       if (!question) return;
-      setAskedFor(token);
       ans.restore(question);
+      afterSend(() => setAskedFor(token));
     },
     stop: (): void => {
-      setAskedFor(token);
       ans.stop();
+      afterSend(() => setAskedFor(token));
     },
     act: own ? ans.act : prior ? answerAct(prior) : '',
     phase,

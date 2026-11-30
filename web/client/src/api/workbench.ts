@@ -23,31 +23,84 @@ import type {
   UploadStartResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryKeyResponse, SchedulesResponse, HomeFilesResponse,
 } from '@shared/api.interface';
 
+/* ---- 灵敏度根治的几项可选契约（T1081，K1–K5）：类型由服务端一侧统一维护（shared/api.interface.ts，T1082 落地）。
+ * 字段全是可选的：旧服务端不带，页面照旧；新服务端认得请求里的新参数才带。 ---- */
+
+/** 请求意图（K4，请求头 X-Covey-Intent）：user 点了以后要的，poll 轮询，prefetch 预取（忙时让路）。旧服务端不认，按默认处理 */
+export type Intent = 'user' | 'poll' | 'prefetch';
+export const INTENT_HEADER = 'X-Covey-Intent';
+
+/** 取数的附加项：意图头、取消（预取在用户点别处时取消） */
+export interface ReqOpts {
+  intent?: Intent;
+  signal?: AbortSignal;
+}
+const extra = (o?: ReqOpts): { headers?: Record<string, string>; signal?: AbortSignal } => ({
+  ...(o?.intent ? { headers: { [INTENT_HEADER]: o.intent } } : {}),
+  ...(o?.signal ? { signal: o.signal } : {}),
+});
+
+/* 契约字段（K1 专项增量、K2/K3 has_more、K5 patched）已经进了 shared/api.interface.ts（T1082）：这里起几个别名，页面照用 */
+
+/** K1：快照（含专项增量、data_rev）；带 rev 且没变时服务端只回 { unchanged, data_rev, synced_at }（SnapshotUnchanged） */
+export type SnapshotWire = SnapshotResponse & { unchanged?: true };
+/** K2：话题轮次分页（limit、before），has_more 是还有更早的 */
+export type TurnsWire = TurnsResponse;
+/** K3：大厅分页（limit、before），has_more 是还有更早的 */
+export type RoomWire = RoomResponse;
+/** K5：回执随带的补丁（patched：{ items: [{type, key}], data_rev }，正文已在库里） */
+export type OutboxStatusWire = OutboxStatus;
+
 export async function fetchMe(): Promise<{ name: string | null; id?: string }> {
   const res = await axiosForBackend({ url: '/api/me', method: 'GET' });
   return res.data as { name: string | null; id?: string };
 }
 
-/** since：上一份响应的 cursor（v38），只取这之后变过的话题；null 是整份。旧服务端不认 since，回的就是整份 */
-export async function fetchSnapshot(since: string | null = null): Promise<SnapshotResponse> {
-  const res = await axiosForBackend({ url: '/api/snapshot', method: 'GET', params: since ? { since } : undefined });
-  return res.data as SnapshotResponse;
+/** since：上一份响应的 cursor（v38），只取这之后变过的话题；null 是整份。旧服务端不认 since，回的就是整份。
+ * pinc=1（K1）：声明页面会并专项增量，新服务端配 since 只回变过的专项；rev（K1）：上一份的 data_rev，没变时新服务端只回 unchanged */
+export async function fetchSnapshot(since: string | null = null, o: ReqOpts & { rev?: string | null } = {}): Promise<SnapshotWire> {
+  const params: Record<string, string | number> = { pinc: 1 };
+  if (since) params.since = since;
+  if (since && o.rev) params.rev = o.rev;
+  const res = await axiosForBackend({ url: '/api/snapshot', method: 'GET', params, ...extra(o) });
+  return res.data as SnapshotWire;
 }
 
-/** after：增量的起点（seq）；since：上一份响应的 cursor，这之后改过的轮次也一起回来（旧服务端不认，照旧只按 after） */
-export async function fetchTurns(key: string, after: number | null, since: string | null = null): Promise<TurnsResponse> {
+/** 首屏和预取只取最近这么多轮（K2）；往上翻再按 before 分段取 */
+export const TURNS_FIRST = 30;
+export const TURNS_PREFETCH = 25;
+export const TURNS_PAGE = 40;
+
+/** after：增量的起点（seq）；since：上一份响应的 cursor，这之后改过的轮次也一起回来（旧服务端不认，照旧只按 after）。
+ * 没有 after 时（第一次取、往上翻）可带 limit 和 before（K2）：新服务端只回 seq < before 的最近 limit 轮和 has_more；旧服务端不认，回最近 200 轮 */
+export async function fetchTurns(
+  key: string, after: number | null, since: string | null = null, o: ReqOpts & { limit?: number; before?: number } = {},
+): Promise<TurnsWire> {
+  const page: Record<string, number> = {};
+  if (o.limit) page.limit = o.limit;
+  if (o.before !== undefined) page.before = o.before;
   const res = await axiosForBackend({
     url: `/api/topics/${encodeURIComponent(key)}/turns`,
     method: 'GET',
-    params: after === null ? undefined : { after, ...(since ? { since } : {}) },
+    params: after === null ? (Object.keys(page).length ? page : undefined) : { after, ...(since ? { since } : {}) },
+    ...extra(o),
   });
-  return res.data as TurnsResponse;
+  return res.data as TurnsWire;
 }
 
-/** 大厅：after 是上次的 cursor，只取这之后改过的 */
-export async function fetchRoom(after: string | null): Promise<RoomResponse> {
-  const res = await axiosForBackend({ url: '/api/room', method: 'GET', params: after ? { after } : undefined });
-  return res.data as RoomResponse;
+/** 大厅首屏取最近这么多条（K3）；往上翻按 before（秒）分段取 */
+export const ROOM_FIRST = 40;
+
+/** 大厅：after 是上次的 cursor，只取这之后改过的。没有 after 时可带 limit、before（K3，秒）；旧服务端不认，照旧回最近的一大段 */
+export async function fetchRoom(after: string | null, o: ReqOpts & { limit?: number; before?: number } = {}): Promise<RoomWire> {
+  const params: Record<string, string | number> = {};
+  if (after) params.after = after;
+  else {
+    if (o.limit) params.limit = o.limit;
+    if (o.before !== undefined) params.before = o.before;
+  }
+  const res = await axiosForBackend({ url: '/api/room', method: 'GET', params: Object.keys(params).length ? params : undefined, ...extra(o) });
+  return res.data as RoomWire;
 }
 
 export async function fetchSearch(q: string): Promise<SearchHit[]> {
@@ -70,12 +123,12 @@ export async function fetchTopic(key: string): Promise<TopicDetailResponse> {
 }
 
 export async function postOutbox(body: OutboxRequest): Promise<OutboxResponse> {
-  const res = await axiosForBackend({ url: '/api/outbox', method: 'POST', data: body });
+  const res = await axiosForBackend({ url: '/api/outbox', method: 'POST', data: body, headers: { [INTENT_HEADER]: 'user' } });
   return res.data as OutboxResponse;
 }
 
 export async function fetchStats(): Promise<StatsResponse> {
-  const res = await axiosForBackend({ url: '/api/stats', method: 'GET' });
+  const res = await axiosForBackend({ url: '/api/stats', method: 'GET', headers: { [INTENT_HEADER]: 'prefetch' } });
   return res.data as StatsResponse;
 }
 /** v26：用量页的按天用量；Covey 还没推按天的是 null */
@@ -90,7 +143,7 @@ export async function fetchUsageDetail(): Promise<UsageDetailResponse | null> {
   return (res.data as UsageDetailResponse | null) ?? null;
 }
 export async function fetchReport(key: string): Promise<ReportResponse> {
-  const res = await axiosForBackend({ url: `/api/projects/${encodeURIComponent(key)}/report`, method: 'GET' });
+  const res = await axiosForBackend({ url: `/api/projects/${encodeURIComponent(key)}/report`, method: 'GET', headers: { [INTENT_HEADER]: 'user' } });
   return res.data as ReportResponse;
 }
 
@@ -101,9 +154,9 @@ export async function fetchLocate(q: { message_id?: string; question?: string })
 }
 
 /** wait（秒，v38）：新服务端还没回执就挂着等，旧服务端不认、马上回 */
-export async function fetchOutboxStatus(opId: string, wait = 0): Promise<OutboxStatus> {
-  const res = await axiosForBackend({ url: `/api/outbox/${encodeURIComponent(opId)}`, method: 'GET', params: wait > 0 ? { wait } : undefined });
-  return res.data as OutboxStatus;
+export async function fetchOutboxStatus(opId: string, wait = 0): Promise<OutboxStatusWire> {
+  const res = await axiosForBackend({ url: `/api/outbox/${encodeURIComponent(opId)}`, method: 'GET', params: wait > 0 ? { wait } : undefined, headers: { [INTENT_HEADER]: 'user' } });
+  return res.data as OutboxStatusWire;
 }
 
 /** v7：设置快照；Covey 还没推过时服务端返回 null（空响应体），这里统一成 null */

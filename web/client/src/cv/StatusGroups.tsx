@@ -3,19 +3,23 @@ import { Link, useLocation } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronRight, Sparkles } from 'lucide-react';
 import type { SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { prefetchTurns } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch } from '@client/src/hooks/use-workbench';
+import { intentProps, useNavOn } from '@client/src/lib/navIntent';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { pref, setPref } from './lib';
 import { Dot } from './ui';
 import type { Asks } from './projectData';
 import { shownRows, sinceWords, statusGroups, type StatusRow } from './statusGroups';
 
-/** 鼠标移上去（手机按下）就先取这个话题的对话，点下去时多半已经在了（同侧栏话题行 TopicRow）；专项行没有对话可取 */
-const Row: React.FC<{ r: StatusRow; now: number; on: boolean }> = ({ r, now, on }) => {
+/** 鼠标停一下就先取这个话题最近的几轮，点下去时多半已经在了（同侧栏话题行 TopicRow，触屏不预取）；专项行没有对话可取。
+ *  按下就高亮（lib/navIntent.ts），不等新页面画完 */
+const Row: React.FC<{ r: StatusRow; now: number; on: boolean }> = ({ r, now, on: here }) => {
   const qc = useQueryClient();
-  const warm = r.kind === 'project' || r.kind === 'tidy' ? undefined : () => prefetchTurns(qc, r.key);
+  const warm = r.kind === 'project' || r.kind === 'tidy' ? {} : hoverPrefetch(qc, r.key);
+  const path: string = r.to.split('?')[0];
+  const on: boolean = useNavOn((p: string) => p === path, here ? path : '');
   return (
-  <Link to={r.to} className={`ss-row${on ? ' on' : ''}`} title={`${r.title}\n${r.sub}`} onMouseEnter={warm} onTouchStart={warm}>
+  <Link to={r.to} className={`ss-row${on ? ' on' : ''}`} title={`${r.title}\n${r.sub}`} {...warm} {...intentProps(r.to)}>
     {r.kind === 'topic' ? (
       <span className="a-tlogo">
         <TopicBadge number={r.number} />

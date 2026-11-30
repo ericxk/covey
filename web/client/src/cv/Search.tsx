@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowRight } from 'lucide-react';
 import type { SearchHit, SnapshotTopic } from '@shared/api.interface';
-import { prefetchTurns, useMemoryIndex, useSearch, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch, useMemoryIndex, useSearch, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { shortTime } from '@client/src/lib/workbench-format';
 import { Head } from './Shell';
 import { Dot } from './ui';
@@ -74,8 +74,7 @@ const SearchPage: React.FC = () => {
             <Link
               to={`/topics/${encodeURIComponent(direct.key)}`}
               className="a-sdirect"
-              onMouseEnter={() => prefetchTurns(qc, direct.key)}
-              onTouchStart={() => prefetchTurns(qc, direct.key)}
+              {...hoverPrefetch(qc, direct.key)}
             >
               <span className="a-sdl">打开</span>
               <TopicBadge number={direct.number} />
@@ -118,7 +117,7 @@ const SearchPage: React.FC = () => {
           ))}
           {topicHits.length ? <h3 className="a-ssec">话题<em>{topicHits.length}</em></h3> : null}
           {topicHits.map((h: SearchHit, i: number) => (
-            <Link key={`t:${h.topic_key}:${i}`} to={hitPath(h)} className="old a-shit" onMouseEnter={() => prefetchTurns(qc, h.topic_key)} onTouchStart={() => prefetchTurns(qc, h.topic_key)}>
+            <Link key={`t:${h.topic_key}:${i}`} to={hitPath(h)} className="old a-shit" {...hoverPrefetch(qc, h.topic_key)}>
               <div className="tl1">
                 {h.number ? <TopicBadge number={h.number} /> : null}
                 <b><Marked text={h.title} q={term} /></b>
@@ -129,7 +128,7 @@ const SearchPage: React.FC = () => {
           ))}
           {msgHits.length && (topicHits.length || direct) ? <h3 className="a-ssec">对话里提到<em>{msgHits.length}</em></h3> : null}
           {msgHits.map((h: SearchHit, i: number) => (
-            <Link key={`m:${h.topic_key}:${h.seq}:${i}`} to={hitPath(h)} className="old a-shit" onMouseEnter={() => prefetchTurns(qc, h.topic_key)} onTouchStart={() => prefetchTurns(qc, h.topic_key)}>
+            <Link key={`m:${h.topic_key}:${h.seq}:${i}`} to={hitPath(h)} className="old a-shit" {...hoverPrefetch(qc, h.topic_key)}>
               <div className="tl1">
                 {h.number ? <TopicBadge number={h.number} /> : null}
                 <b>{h.title}</b>

@@ -4,7 +4,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Play } from 'lucide-react';
 import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, StatsResponse, UsageDay } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { newOpId, prefetchTurns, useSettings, useSnapshot, useStats, useTidy, useUsage } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch, newOpId, useSettings, useSnapshot, useStats, useTidy, useUsage } from '@client/src/hooks/use-workbench';
+import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { oneLineText } from '@client/src/lib/workbench-format';
 import { cleanLabel, isRec, quickAnswerable } from './Question';
 import { Head, SyncDot } from './Shell';
@@ -72,7 +73,7 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
   // 不管了：告诉 Covey 把话题从看板拿掉（同飞书看板卡），推回来 board 为空就不算要你处理了；不再在本机另记（P1-C3）
   const dismissBtn: React.ReactNode = board && t.kind === 'topic' ? <DismissButton topicKey={t.key} /> : null;
   return (
-    <article className={`nb-act tone-${tone}`} onMouseEnter={() => prefetchTurns(qc, t.key)} onTouchStart={() => prefetchTurns(qc, t.key)}>
+    <article className={`nb-act tone-${tone}`} {...hoverPrefetch(qc, t.key)}>
       <div className="nb-acth">
         <Pill tone={tone} />
         <span className="nb-meta">{meta}</span>
@@ -175,8 +176,7 @@ const RunRow: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
       tabIndex={0}
       onClick={() => nav(topicPath(t))}
       onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(topicPath(t)); }}
-      onMouseEnter={() => prefetchTurns(qc, t.key)}
-      onTouchStart={() => prefetchTurns(qc, t.key)}
+      {...hoverPrefetch(qc, t.key)}
     >
       <Dot tone="running" />
       <TopicBadge number={t.number} />
@@ -242,6 +242,8 @@ function firstAsk(a: Asks, qBy: Map<string, QuestionView>, snap: SnapshotRespons
 const Board: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
+  // 同步时刻单独订阅（lib/syncMeta.ts）：Covey 每推一批它就变，不再带着整份快照换新
+  const syncedAtIso: string | null = useSyncedAt();
   const { data: st } = useStats();
   const tidy = useTidy().data;
   const now: number = useTick(30000);
@@ -261,8 +263,8 @@ const Board: React.FC = () => {
   const running: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => toneOf(t) === 'running' && !qBy.has(t.key)).sort(byNumberDesc);
   const unseen: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => toneOf(t) === 'result').sort(byRecent);
   // Covey 停推了（超过 3 分钟没同步）：右上和结论带都照实说，不再写“已同步”“暂无待处理”（T647 P1-C1）
-  const stale: string = staleWords(snap.synced_at, now * 1000);
-  const syncedAt: number | null = snap.synced_at ? Date.parse(snap.synced_at) / 1000 : null;
+  const stale: string = staleWords(syncedAtIso, now * 1000);
+  const syncedAt: number | null = syncedAtIso ? Date.parse(syncedAtIso) / 1000 : null;
   // 结论带：按 look 的 PRESSING 说最急的；等你、停住了时数字旁的点慢慢呼吸
   const breathe: ToneKey | null = c.waiting ? 'waiting' : c.stopped ? 'stopped' : null;
   const sub: string[] = [];
@@ -309,7 +311,7 @@ const Board: React.FC = () => {
   return (
     <div className="a-board nb-board" style={{ '--tw': logoChars } as React.CSSProperties}>
       <div className="a-center">
-        <Head title="看板" right={<span className={`nb-synced${stale ? ' stale' : ''}`}><SyncDot at={snap.synced_at} />{stale || (desktop ? '已同步' : '')}</span>} />
+        <Head title="看板" right={<span className={`nb-synced${stale ? ' stale' : ''}`}><SyncDot at={syncedAtIso} />{stale || (desktop ? '已同步' : '')}</span>} />
         <div className="a-scroll nb-scroll" ref={flipMain}>
           {band}
           {waiting.length + stopped.length + halted.length + stuck.length ? (
@@ -343,7 +345,7 @@ const Board: React.FC = () => {
               <span>在飞书发一条任务，或点左侧新建话题。</span>
             </div>
           ) : null}
-          <Updated at={snap.synced_at} />
+          <Updated at={syncedAtIso} />
         </div>
       </div>
       {desktop ? <PaneHandle spec={BOARD_RAIL} /> : null}

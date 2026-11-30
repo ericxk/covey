@@ -18,6 +18,14 @@ export const SERVER_WAIT_S = 5;
 // 第一次马上问（T970：POST 已经回来、发件已在库里，服务端挂着等回执；以前先睡 250 毫秒），之后 250 毫秒起
 export const pollGap = (i: number): number => (i === 0 ? 0 : i < 4 ? 250 : i < 20 ? 500 : 1000);
 
+/**
+ * 不在乎结果的操作（seen：记为看过）怎么问回执（T1081）：不挂 ?wait=5 长轮询（以前每打开一个没看过的话题就有一条请求挂 5 秒，
+ * 自托管 HTTP/1.1 下占着浏览器 6 条连接里的一条），隔一会儿问一次、问几次就停
+ */
+export const QUIET_WAIT_S = 0;
+export const quietGap = (i: number): number => (i === 0 ? 1500 : i < 3 ? 3000 : 10000);
+export const QUIET_MS = OP_WAIT_MS;
+
 /** 回执到了以后，取这个话题的轮次最多再取多久、隔多久 */
 export const SETTLE_MS = 3000;
 export const SETTLE_GAP_MS = 500;
@@ -204,8 +212,8 @@ export function priorAnswer(ops: ReadonlyArray<OutboxView>, token: string): Outb
 export interface TrackDeps {
   now: () => number;
   sleep: (ms: number) => Promise<void>;
-  /** 问一次回执；waitSec 是带给服务端的 wait。网络出错就抛 */
-  status: (opId: string, waitSec: number) => Promise<{ state: string; message?: string }>;
+  /** 问一次回执；waitSec 是带给服务端的 wait。网络出错就抛。patched（K5）：Covey 在回执里一起写进了这次操作改的条目 */
+  status: (opId: string, waitSec: number) => Promise<{ state: string; message?: string; patched?: unknown }>;
   /** 取一份数据；上一次还没回来就跳过（不取消它） */
   pull: (p: Pull) => Promise<void>;
   /** 读缓存里这几份数据此刻的样子（预期的新状态用） */
@@ -216,6 +224,32 @@ export interface TrackResult {
   /** timeout：等满了还没回音（不是失败） */
   phase: 'done' | 'failed' | 'timeout';
   message: string;
+  /** 回执随带了改过的条目（K5，新服务端 + 新 Covey）：数据已经在库里，取一次就是新的，不用再勤取几秒等推送 */
+  patched?: boolean;
+  /** 随带的是哪几条（只有 type 和 key，正文在库里）：按它补取对应的数据（patchedPulls） */
+  patchedItems?: { type: string; key: string }[];
+}
+
+/**
+ * 回执随带的条目（K5，OutboxStatus.patched.items，只有 type、key）要补取哪些数据：话题、轮次、问题、专项、协作都在快照里（增量），
+ * 话题和轮次另取那个话题的轮次；settings 类条目按 key 取对应的那一份（tidy、记忆、版本与更新、额度、周期任务，其余是设置）
+ */
+export function patchedPulls(items: ReadonlyArray<{ type: string; key: string }>, topicKey?: string): Pull[] {
+  const out = new Map<string, Pull>();
+  const add = (p: Pull): void => {
+    out.set(pullId(p), p);
+  };
+  for (const it of items) {
+    if (it.type === 'settings') {
+      const k: string = it.key;
+      add(k === 'tidy' ? { t: 'tidy' } : k === 'upgrade' ? { t: 'upgrade' } : k === 'quota' ? { t: 'quota' } : k === 'schedules' ? { t: 'schedules' }
+        : k === 'memory' || k.startsWith('memory:') ? { t: 'memory' } : { t: 'settings' });
+    } else if (it.type !== 'login') {
+      add({ t: 'snapshot' });
+      if ((it.type === 'topic' && it.key) || (it.type === 'turn' && topicKey)) add({ t: 'turns', key: it.type === 'topic' ? it.key : topicKey ?? '' });
+    }
+  }
+  return [...out.values()];
 }
 
 /**
@@ -225,18 +259,26 @@ export interface TrackResult {
 export async function trackReceipt(
   d: Pick<TrackDeps, 'now' | 'sleep' | 'status'>,
   opId: string,
-  o: { ms?: number; gone?: () => boolean; waitSec?: number } = {},
+  o: { ms?: number; gone?: () => boolean; waitSec?: number; gap?: (i: number) => number } = {},
 ): Promise<TrackResult> {
   const ms: number = o.ms ?? OP_WAIT_MS;
+  const gap: (i: number) => number = o.gap ?? pollGap;
   const t0: number = d.now();
   let started: number = t0;
   for (let i = 0; d.now() - t0 < ms; i += 1) {
-    await d.sleep(Math.max(0, pollGap(i) - (d.now() - started)));
+    await d.sleep(Math.max(0, gap(i) - (d.now() - started)));
     if (o.gone?.()) break;
     started = d.now();
     try {
       const r = await d.status(opId, o.waitSec ?? SERVER_WAIT_S);
-      if (r.state === 'done' || r.state === 'failed') return { phase: r.state, message: r.message ?? '' };
+      if (r.state === 'done' || r.state === 'failed') {
+        const p = r.patched as { items?: unknown } | null | undefined;
+        if (!p || typeof p !== 'object') return { phase: r.state, message: r.message ?? '' };
+        const items = (Array.isArray(p.items) ? p.items : []).filter(
+          (x: unknown): x is { type: string; key: string } => !!x && typeof (x as { type?: unknown }).type === 'string' && typeof (x as { key?: unknown }).key === 'string',
+        );
+        return { phase: r.state, message: r.message ?? '', patched: true, patchedItems: items };
+      }
     } catch {
       /* 取不到就接着问 */
     }
@@ -258,6 +300,8 @@ export async function settle(
   expect: Expect | null,
 ): Promise<boolean> {
   await pullAll(d, plan.all);
+  // 回执随带了补丁（K5）：服务端在回执的同一个请求里已经把改过的条目写进库，取这一次就是新的，不再每 500 毫秒勤取几秒等推送
+  if (result.patched) return !expect || expect(d.view());
   if (result.phase !== 'done' || !plan.follow.length) return !expect || expect(d.view());
   if (expect && expect(d.view())) return true;
   const t0: number = d.now();

@@ -1,0 +1,77 @@
+// 话题对话、大厅分段取数（T1081，契约 K2、K3）和“没变的对象沿用上一次的”（lib/stable.ts）。纯函数，不碰网络。
+// 跑：npm run test:feedpage
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as P from '../client/src/cv/feedPage.ts';
+import { equalTo, shallowEqual, stableList } from '../client/src/lib/stable.ts';
+
+const turn = (seq, extra = {}) => ({ key: `k${seq}`, seq, role: seq % 2 ? 'owner' : 'agent', status: 'done', body: `b${seq}`, started_at: 1000 + seq, ended_at: 1000 + seq, artifacts: [], ...extra });
+const turns = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => turn(from + i));
+const topic = { key: 't1', title: 't', updated_at: 1, state: '空闲', kind: 'topic', workspace: '', project_title: null };
+const resp = (ts, extra = {}) => ({ topic, turns: ts, question: null, outbox: [], ...extra });
+
+test('增量（after）并进来：按 key 合并、按 seq 排，游标不进缓存，has_more 沿用上一份', () => {
+  const prev = resp(turns(11, 40), { has_more: true });
+  const res = resp([turn(40, { body: '新' }), turn(41)], { cursor: 'c9' });
+  const m = P.mergeTurnsInc(prev, res);
+  assert.deepEqual(m.turns.map((t) => t.seq), turns(11, 41).map((t) => t.seq));
+  assert.equal(m.turns.find((t) => t.seq === 40).body, '新');
+  assert.equal(m.turns[0], prev.turns[0], '没变的轮次沿用原来的对象');
+  assert.equal(m.has_more, true);
+  assert.equal('cursor' in m, false, '游标不进缓存（它每次都变，放进去对话会每秒整段重画）');
+  assert.equal('cursor' in P.mergeTurnsInc(undefined, res), false);
+});
+
+test('增量里什么都没变：轮次数组沿用上一份（依赖它的分组、行组件不重算）', () => {
+  const prev = resp(turns(1, 30));
+  const m = P.mergeTurnsInc(prev, resp([], { cursor: 'c2' }));
+  assert.equal(m.turns, prev.turns);
+});
+
+test('往上翻取到的更早一段：并在前面，话题和发件照上一份，has_more 照这一段；旧服务端（没有 has_more）就是到顶了', () => {
+  const prev = resp(turns(31, 60), { has_more: true, outbox: [{ op_id: 'o' }] });
+  const older = resp(turns(1, 30), { has_more: true, outbox: [] });
+  const m = P.mergeTurnsOlder(prev, older);
+  assert.deepEqual([m.turns[0].seq, m.turns.at(-1).seq, m.turns.length], [1, 60, 60]);
+  assert.equal(m.outbox, prev.outbox);
+  assert.equal(m.has_more, true);
+  assert.equal(P.mergeTurnsOlder(prev, resp(turns(1, 30))).has_more, false, '旧服务端不认 before：回最近 200 轮、没有 has_more');
+  assert.equal(P.mergeTurnsOlder(prev, resp([], { has_more: true })).has_more, false, '空的一段也算到顶');
+  assert.equal(P.olderTurnsBefore(prev), 31);
+  assert.equal(P.olderTurnsBefore(resp([])), null);
+  assert.equal(P.hasOlder(prev), true);
+  assert.equal(P.hasOlder(resp(turns(1, 3))), false);
+});
+
+test('大厅：增量按 key 合并、游标不进缓存；换了管家整份换掉；往上翻的起点是最早一轮的时刻（秒）', () => {
+  const room = (ts, extra = {}) => ({ butler_key: 'b', turns: ts, outbox: [], cursor: null, ...extra });
+  const prev = room([turn(1, { topic_key: 'b' }), turn(2, { topic_key: 'b' })], { has_more: true });
+  const m = P.mergeRoomInc(prev, room([turn(3, { topic_key: 'b' })], { cursor: 'c1' }));
+  assert.deepEqual(m.turns.map((t) => t.seq), [1, 2, 3]);
+  assert.equal(m.cursor, null);
+  assert.equal(m.has_more, true);
+  assert.equal(P.mergeRoomInc(prev, room([], { cursor: 'c2' })).turns, prev.turns, '什么都没变沿用上一份');
+  const other = P.mergeRoomInc(prev, room([turn(9)], { butler_key: 'x' }));
+  assert.deepEqual(other.turns.map((t) => t.seq), [9]);
+  assert.equal(P.olderRoomBefore(prev), 1001);
+  const older = P.mergeRoomOlder(prev, room([turn(0, { topic_key: 'b', started_at: 900, ended_at: 900 })], { has_more: false }));
+  assert.equal(older.turns.length, 3);
+  assert.equal(older.has_more, false);
+});
+
+test('没变的对象沿用上一次的：浅相等就用旧对象；大厅每次新建的 targets、routeView 按有限深度比', () => {
+  const a = { key: 'a', n: 1, targets: ['x'], routeView: { to: ['x'] } };
+  const b = { key: 'b', n: 2 };
+  const prev = [a, b];
+  const same = stableList(prev, [{ ...a, targets: ['x'], routeView: { to: ['x'] } }, { ...b }], (x) => x.key, 3);
+  assert.equal(same, prev, '整份一样返回上一份数组');
+  const changed = stableList(prev, [{ ...a, n: 5 }, { ...b }], (x) => x.key, 3);
+  assert.notEqual(changed, prev);
+  assert.equal(changed[1], b, '没变的那一项沿用');
+  assert.notEqual(changed[0], a);
+  assert.equal(stableList(prev, [{ ...a, targets: ['x'] }], (x) => x.key, 1)[0] === a, false, '深度 1 时新建的数组不算相等');
+  assert.equal(stableList(prev, [{ ...a }], (x) => x.key, 1)[0], a, '同一个数组对象算相等');
+  assert.equal(equalTo({ x: [1, { y: 2 }] }, { x: [1, { y: 2 }] }, 3), true);
+  assert.equal(equalTo({ x: [1, { y: 2 }] }, { x: [1, { y: 3 }] }, 3), false);
+  assert.equal(shallowEqual({ a: 1 }, { a: 1, b: undefined }), false);
+});

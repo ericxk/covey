@@ -173,7 +173,7 @@ export const RouteWho: React.FC<{ t: RoomTurn; snap: SnapshotResponse | undefine
 };
 
 /** 一条话题结论（发到私聊的那一轮）：收成一行，点开看全文；可以引用、打开话题 */
-export const RelayTurn: React.FC<{ t: RoomTurn; topic: SnapshotTopic | undefined; hl: boolean; onQuote: () => void }> = ({ t, topic, hl, onQuote }) => {
+export const RelayTurn = React.memo(function RelayTurn({ t, topic, hl, onQuote }: { t: RoomTurn; topic: SnapshotTopic | undefined; hl: boolean; onQuote: () => void }) {
   const [open, setOpen] = useState<boolean>(false);
   // 和飞书私聊区的回带一样：T 号是头像，名字只写标题
   const name: string = topic?.title || '话题';
@@ -202,10 +202,11 @@ export const RelayTurn: React.FC<{ t: RoomTurn; topic: SnapshotTopic | undefined
       ) : null}
     </div>
   );
-};
+});
 
 /** 一道等你回答的题：哪个话题在问、问的第一句，去答。onAnswer：题就在这页底下（专项页负责人自己的题，T952），去答是滚过去，不换页 */
-export const QuestionRow: React.FC<{ t: RoomTurn; topic: SnapshotTopic | undefined; butler: boolean; onAnswer?: () => void }> = ({ t, topic, butler, onAnswer }) => (
+export const QuestionRow = React.memo(function QuestionRow({ t, topic, butler, onAnswer }: { t: RoomTurn; topic: SnapshotTopic | undefined; butler: boolean; onAnswer?: () => void }) {
+  return (
   <div className="rm-ask" data-seq={t.seq} data-room-key={t.key}>
     {butler ? <RoleAvatar who={{ kind: 'butler' }} /> : <TopicBadge number={topic?.number} />}
     {butler ? <b>管家</b> : topic?.number ? null : <b>话题</b>}
@@ -220,7 +221,8 @@ export const QuestionRow: React.FC<{ t: RoomTurn; topic: SnapshotTopic | undefin
       <Link className="rm-act" to={`/topics/${encodeURIComponent(t.topic_key)}`}>去答 ›</Link>
     )}
   </div>
-);
+  );
+});
 
 /** 滚到底下的问题面板（Conversation 的 #a-question） */
 export const toQuestion = (): void => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -244,12 +246,14 @@ export const AskBand: React.FC<{ q: QuestionView }> = ({ q }) => {
 };
 
 /** 专项建好、做完或降级：负责人加入、离开 */
-export const ProjectEvent: React.FC<{ t: RoomTurn }> = ({ t }) => (
-  <div className="rm-event" data-seq={t.seq}>
-    <span>{t.body}</span>
-    <span className="t3">{hhmm(t.room_at)}</span>
-  </div>
-);
+export const ProjectEvent = React.memo(function ProjectEvent({ t }: { t: RoomTurn }) {
+  return (
+    <div className="rm-event" data-seq={t.seq}>
+      <span>{t.body}</span>
+      <span className="t3">{hhmm(t.room_at)}</span>
+    </div>
+  );
+});
 
 /** 回答下面的“引用”（管家、负责人的回答） */
 export const QuoteButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (

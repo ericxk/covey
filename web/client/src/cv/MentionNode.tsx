@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Node } from '@tiptap/core';
 import { NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from '@tiptap/react';
@@ -10,43 +10,11 @@ import './collab.css';
 
 /* 正文里的 @ 胶囊：TipTap 的行内原子节点（整块选中、整块删除），Markdown 里存成 [@T586](covey-mention:<key>)（cv/mention.ts） */
 
-/** 输入框外面告诉胶囊的：每位现在是什么样、谁是汇总方、点胶囊菜单能做什么 */
-interface Env {
-  info: ReadonlyMap<string, MentionInfo>;
-  /** 多人协作时当前的汇总方（带“汇总”角标）；没有就是 null */
-  summarizer: string | null;
-  /** 胶囊菜单里能不能“设为汇总方”（多人协作或管家归口时才有意义） */
-  canSet: boolean;
-  setIntegrator: (key: string) => void;
-  remove: (key: string) => void;
-}
+import { clearMentionEnv, onMentionRequest, requestMention, setMentionEnv, useEnv, type Env } from './mentionEnv';
 
-const NONE: Env = { info: new Map(), summarizer: null, canSet: false, setIntegrator: () => undefined, remove: () => undefined };
-let env: Env = NONE;
-const subs = new Set<() => void>();
-const subscribe = (fn: () => void): (() => void) => {
-  subs.add(fn);
-  return () => subs.delete(fn);
-};
+/* 环境和请求在 mentionEnv.ts（不依赖 TipTap）；这里转一下，老的引用照旧 */
+export { clearMentionEnv, onMentionRequest, requestMention, setMentionEnv };
 
-/** 换一份环境（只在有变化时通知，免得每次重画都重画所有胶囊） */
-export function setMentionEnv(next: Env): void {
-  if (env.info === next.info && env.summarizer === next.summarizer && env.canSet === next.canSet
-    && env.setIntegrator === next.setIntegrator && env.remove === next.remove) return;
-  env = next;
-  subs.forEach((f: () => void) => f());
-}
-export const clearMentionEnv = (): void => setMentionEnv(NONE);
-const useEnv = (): Env => useSyncExternalStore(subscribe, () => env, () => NONE);
-
-/** 顶栏「成员」和别处要往输入框插胶囊时，用这个递过去（输入框是唯一的接收方） */
-type Request = (attrs: MentionAttrs) => void;
-const requests = new Set<Request>();
-export const onMentionRequest = (fn: Request): (() => void) => {
-  requests.add(fn);
-  return () => requests.delete(fn);
-};
-export const requestMention = (attrs: MentionAttrs): void => requests.forEach((f: Request) => f(attrs));
 
 /** 点正文里的胶囊弹出的小菜单：设为汇总方、移出这次（删掉正文里它的所有 @） */
 const MentionMenu: React.FC<{ at: DOMRect; info: MentionInfo; summarizer: boolean; canSet: boolean; onClose: () => void }> = ({ at, info, summarizer, canSet, onClose }) => {

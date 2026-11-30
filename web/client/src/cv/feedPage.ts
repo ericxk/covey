@@ -1,0 +1,88 @@
+/* 话题对话、大厅的分段取数（T1081，契约 K2、K3）：首屏只取最近一段（话题 30 轮、大厅 40 条），往上翻到顶再按 before 取更早的一段，
+ * 并进同一份缓存。增量（after）照旧按 key 合并。游标不进缓存（每次都变，放进去对话会每秒整段重画），在 hooks/use-workbench.ts 的模块变量里。
+ * 纯函数，单测在 scripts/feed-page.test.mjs。 */
+import type { CollabView, TurnView } from '@shared/api.interface';
+import type { RoomWire, TurnsWire } from '@client/src/api/workbench';
+import { mergeCollabs } from './collab';
+import { turnAt } from './room';
+
+const bySeq = (a: TurnView, b: TurnView): number => a.seq - b.seq;
+
+/** 两段轮次按 key 合并：后来的盖掉先来的（同一轮的新内容），没变的沿用原来的对象 */
+function union(prev: readonly TurnView[], next: readonly TurnView[]): TurnView[] {
+  const byKey = new Map<string, TurnView>(prev.map((t: TurnView) => [t.key, t]));
+  for (const t of next) byKey.set(t.key, t);
+  return [...byKey.values()];
+}
+
+/** 一样的两个数组（逐个是同一个对象）：沿用上一份，免得依赖它的组件白重算 */
+function sameList<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a.length === b.length && a.every((x: T, i: number) => x === b[i]);
+}
+
+function withoutCursor<T extends { cursor?: string | null }>(r: T): Omit<T, 'cursor'> {
+  const { cursor: _cursor, ...rest } = r;
+  return rest;
+}
+
+/**
+ * 话题的增量（after）并进上一份：轮次按 key 合并、按 seq 排；协作按 key 合并；话题、问题、发件、记忆照响应的；
+ * 还有没有更早的（has_more）沿用上一份（增量不管更早的）。没有上一份就是响应自己。游标不留在缓存里。
+ */
+export function mergeTurnsInc(prev: TurnsWire | undefined, res: TurnsWire): TurnsWire {
+  const own = withoutCursor(res);
+  if (!prev) return own;
+  const merged: TurnView[] = union(prev.turns, res.turns).sort(bySeq);
+  const turns: TurnView[] = sameList(merged, prev.turns) ? prev.turns : merged;
+  const collabs: CollabView[] | undefined = prev.collabs || res.collabs ? mergeCollabs(prev.collabs, res.collabs) : undefined;
+  // 增量只管新的，不管还有没有更早的：has_more 一律沿用上一份（新服务端在 after 响应里带不带它都一样）
+  const { has_more: _hm, ...rest } = { ...own, turns, ...(collabs?.length ? { collabs } : {}) };
+  return prev.has_more === undefined ? rest : { ...rest, has_more: prev.has_more };
+}
+
+/** 往上翻取到的更早一段并进来：轮次合并排好；话题、问题、发件照上一份（它们是最新的）；has_more 照这一段的（旧服务端没有就是没有更多） */
+export function mergeTurnsOlder(prev: TurnsWire, res: TurnsWire): TurnsWire {
+  const turns: TurnView[] = union(res.turns, prev.turns).sort(bySeq);
+  return { ...prev, turns, has_more: res.has_more === true && res.turns.length > 0 };
+}
+
+/** 往上翻的起点：已有的最小 seq（取 seq 比它小的）；没有轮次是 null */
+export function olderTurnsBefore(prev: TurnsWire | undefined): number | null {
+  if (!prev || !prev.turns.length) return null;
+  let min: number = prev.turns[0].seq;
+  for (const t of prev.turns) if (t.seq < min) min = t.seq;
+  return min;
+}
+
+/** 大厅的增量（after）并进上一份：轮次按 key 合并（同一轮的新内容覆盖旧的），协作按 key 合并，发件取最新的；has_more 沿用上一份。
+ *  换了管家（butler_key 变了）就是响应自己 */
+export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire): RoomWire {
+  if (!prev || prev.butler_key !== res.butler_key) return { ...res, cursor: null };
+  const merged: TurnView[] = union(prev.turns, res.turns);
+  const turns: TurnView[] = sameList(merged, prev.turns) ? prev.turns : merged;
+  const collabs: CollabView[] | undefined = prev.collabs || res.collabs ? mergeCollabs(prev.collabs, res.collabs) : undefined;
+  const { has_more: _hm, ...rest } = { ...res, turns, cursor: null, ...(collabs?.length ? { collabs } : {}) };
+  return prev.has_more === undefined ? rest : { ...rest, has_more: prev.has_more };
+}
+
+/** 大厅往上翻取到的更早一段：轮次合并，发件、协作照上一份；has_more 照这一段的 */
+export function mergeRoomOlder(prev: RoomWire, res: RoomWire): RoomWire {
+  return { ...prev, turns: union(res.turns, prev.turns), has_more: res.has_more === true && res.turns.length > 0 };
+}
+
+/** 大厅往上翻的起点（秒）：已有轮次里最早的时刻（同 cv/room.ts turnAt）；没有轮次是 null */
+export function olderRoomBefore(prev: RoomWire | undefined): number | null {
+  if (!prev || !prev.turns.length) return null;
+  let min = Infinity;
+  for (const t of prev.turns) {
+    const at: number = turnAt(t);
+    if (at > 0 && at < min) min = at;
+  }
+  return Number.isFinite(min) ? min : null;
+}
+
+/**
+ * 首屏、预取只拿到最近一段（服务端认 limit 时）时，缓存里那份的 has_more 才可信；旧服务端回的是最近 200 轮、没有 has_more，
+ * 当没有更早的（和以前一样，往上翻到顶就是到顶）
+ */
+export const hasOlder = (r: { has_more?: boolean } | undefined): boolean => r?.has_more === true;

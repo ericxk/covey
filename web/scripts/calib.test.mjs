@@ -13,17 +13,18 @@ const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src')
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
 const MIN = 60_000;
 
-/** 假的页面：照 use-workbench.ts 的 fetchSnapshotMerged 走一遍（plan → 取 → 失败记 reconnect / 整份记时刻） */
+/** 假的页面：照 use-workbench.ts 的 fetchSnapshotMerged 走一遍（plan → 取 → 失败记下时刻和次数 / 成功清掉 / 整份记时刻） */
 function page() {
   const p = { c: S.calibStart(), cursor: null, has: false, log: [] };
   p.fetch = (now, { fail = false, gap = false, oldServer = false } = {}) => {
     const plan = S.planSnapshot(p.cursor, p.has, p.c, now);
     p.c = plan.next;
     if (fail) {
-      p.c = S.calibFailed(p.c);
+      p.c = S.calibFailed(p.c, now);
       p.log.push('fail');
       return;
     }
+    p.c = S.calibOk(p.c);
     p.cursor = oldServer ? null : `c@${now}`;
     p.has = true;
     let full = plan.since === null;
@@ -49,7 +50,7 @@ test('旧服务端（不给游标）：每次都是整份，和以前一样', ()
   assert.deepEqual(p.log, Array(5).fill('full:first'));
 });
 
-test('断线重连：取失败以后，第一次成功的那次是整份；连着失败几次也只补一次整份', () => {
+test('取失败（T1081）：短时间失败接着取增量，不再整份重取；连着失败满 10 分钟后的那次成功才整份，只补一次', () => {
   const p = page();
   p.fetch(0);
   p.fetch(1000);
@@ -57,7 +58,33 @@ test('断线重连：取失败以后，第一次成功的那次是整份；连�
   p.fetch(3000, { fail: true });
   p.fetch(4000);
   p.fetch(5000);
-  assert.deepEqual(p.log, ['full:first', 'inc', 'fail', 'fail', 'full:reconnect', 'inc']);
+  assert.deepEqual(p.log, ['full:first', 'inc', 'fail', 'fail', 'inc', 'inc']);
+  const q = page();
+  q.fetch(0);
+  q.fetch(1000, { fail: true });
+  q.fetch(5 * MIN, { fail: true });
+  q.fetch(1000 + S.OFFLINE_FULL_MS);
+  q.fetch(1000 + S.OFFLINE_FULL_MS + 1000);
+  assert.deepEqual(q.log, ['full:first', 'fail', 'fail', 'full:reconnect', 'inc']);
+  assert.equal(S.OFFLINE_FULL_MS, 10 * MIN);
+});
+
+test('失败后退避（T1081）：1、2、4……秒，最多 30 秒；成功一次就回到每秒；静置放慢到 3 秒', () => {
+  let c = S.calibStart();
+  assert.equal(S.pollMs(c, false), 1000);
+  assert.equal(S.pollMs(c, true), S.IDLE_POLL_MS);
+  c = S.calibFailed(c, 0);
+  assert.equal(S.pollMs(c, false), 2000);
+  c = S.calibFailed(c, 1);
+  c = S.calibFailed(c, 2);
+  assert.equal(S.pollMs(c, false), 8000);
+  for (let i = 0; i < 10; i += 1) c = S.calibFailed(c, 3 + i);
+  assert.equal(S.pollMs(c, true), S.BACKOFF_MAX_MS, '失败时退避优先于静置');
+  assert.equal(c.failedAt, 0, '记的是第一次失败的时刻');
+  c = S.calibOk(c);
+  assert.deepEqual([c.fails, c.failedAt, S.pollMs(c, false)], [0, null, 1000]);
+  assert.equal(S.IDLE_POLL_MS, 3000);
+  assert.equal(S.IDLE_AFTER_MS, 30_000);
 });
 
 test('增量并不进去（断档）当场再取整份，兜底的 30 分钟从这次重算', () => {
@@ -69,48 +96,63 @@ test('增量并不进去（断档）当场再取整份，兜底的 30 分钟从�
   assert.deepEqual(p.log, ['full:first', 'full:gap', 'inc', 'full:backstop']);
 });
 
-test('网络恢复（online）：下一次取整份，之后照常增量', () => {
+test('网络恢复（online，T1081）：离线不满 10 分钟接着取增量；离线满 10 分钟下一次整份，之后照常增量', () => {
   const p = page();
   p.fetch(0);
-  p.c = S.calibOnline(p.c);
-  p.fetch(1000);
-  p.fetch(2000);
-  assert.deepEqual(p.log, ['full:first', 'full:online', 'inc']);
+  p.c = S.calibOffline(p.c, 500);
+  p.c = S.calibOnline(p.c, 60_000);
+  p.fetch(61_000);
+  assert.deepEqual(p.log, ['full:first', 'inc']);
+  p.c = S.calibOffline(p.c, 100_000);
+  p.c = S.calibOffline(p.c, 200_000);
+  p.c = S.calibOnline(p.c, 100_000 + S.OFFLINE_FULL_MS);
+  assert.equal(p.c.offlineAt, null);
+  p.fetch(100_000 + S.OFFLINE_FULL_MS + 1000);
+  p.fetch(100_000 + S.OFFLINE_FULL_MS + 2000);
+  assert.deepEqual(p.log.slice(2), ['full:online', 'inc']);
+  // 没报过离线的 online 不整份
+  const q = page();
+  q.fetch(0);
+  q.c = S.calibOnline(q.c, 5000);
+  q.fetch(6000);
+  assert.deepEqual(q.log, ['full:first', 'inc']);
 });
 
-test('切到后台又回来：待满 30 秒的那次整份校准，不满 30 秒照常增量；连着几次 hidden 从第一次算', () => {
+test('切到后台又回来（T1081）：待满 10 分钟的那次整份校准，不满照常先取增量（以前满 30 秒就整份）；连着几次 hidden 从第一次算', () => {
   const p = page();
   p.fetch(0);
   p.c = S.calibHidden(p.c, 1000);
-  p.c = S.calibVisible(p.c, 1000 + 29_000);
-  p.fetch(31_000);
+  p.c = S.calibVisible(p.c, 1000 + 5 * MIN);
+  p.fetch(5 * MIN + 2000);
   assert.deepEqual(p.log, ['full:first', 'inc']);
-  p.c = S.calibHidden(p.c, 40_000);
-  p.c = S.calibHidden(p.c, 60_000);
-  p.c = S.calibVisible(p.c, 40_000 + S.AWAY_FULL_MS);
+  assert.equal(S.AWAY_FULL_MS, 10 * MIN);
+  p.c = S.calibHidden(p.c, 6 * MIN);
+  p.c = S.calibHidden(p.c, 7 * MIN);
+  p.c = S.calibVisible(p.c, 6 * MIN + S.AWAY_FULL_MS);
   assert.equal(p.c.hiddenAt, null);
   assert.equal(p.c.pending, 'back');
-  p.fetch(71_000);
-  p.fetch(72_000);
+  p.fetch(6 * MIN + S.AWAY_FULL_MS + 1000);
+  p.fetch(6 * MIN + S.AWAY_FULL_MS + 2000);
   assert.deepEqual(p.log.slice(2), ['full:back', 'inc']);
 });
 
-test('在后台时失败、回来又记了 back：只补一次整份，理由取先记下的', () => {
+test('在后台待满 10 分钟、其间取失败过：回来只补一次整份', () => {
   const p = page();
   p.fetch(0);
   p.c = S.calibHidden(p.c, 1000);
   p.fetch(2000, { fail: true }); // 后台时网页操作回执后的取数失败（opTrack 的 pull 不看前后台）
-  p.c = S.calibVisible(p.c, 100_000);
-  p.fetch(100_500);
-  p.fetch(101_500);
-  assert.deepEqual(p.log, ['full:first', 'fail', 'full:reconnect', 'inc']);
+  p.c = S.calibVisible(p.c, 1000 + S.AWAY_FULL_MS);
+  p.fetch(1000 + S.AWAY_FULL_MS + 500);
+  p.fetch(1000 + S.AWAY_FULL_MS + 1500);
+  assert.deepEqual(p.log, ['full:first', 'fail', 'full:back', 'inc']);
 });
 
-test('planSnapshot 领走待校准理由；这次失败了靠 calibFailed 再记上，理由不丢', () => {
+test('planSnapshot 领走待校准理由；这次失败了 calibFailed 记下失败（满 10 分钟再整份）', () => {
   const c = { ...S.calibStart(), lastFullAt: 0, pending: 'back' };
   const plan = S.planSnapshot('cur', true, c, 1000);
   assert.deepEqual([plan.since, plan.reason, plan.next.pending], [null, 'back', null]);
-  assert.equal(S.calibFailed(plan.next).pending, 'reconnect');
+  const failed = S.calibFailed(plan.next, 1000);
+  assert.deepEqual([failed.fails, failed.failedAt], [1, 1000]);
   const inc = S.planSnapshot('cur', true, { ...c, pending: null, lastFullAt: 1000 }, 2000);
   assert.deepEqual([inc.since, inc.reason], ['cur', null]);
   assert.equal(S.planSnapshot('cur', false, S.calibStart(), 0).reason, 'first', '缓存里没有上一份');
@@ -120,7 +162,9 @@ test('use-workbench：校准状态是模块变量；前后台、网络恢复只�
   const src = read('hooks/use-workbench.ts');
   assert.match(src, /let calib: Calib = calibStart\(\);/u);
   assert.match(src, /const plan = planSnapshot\(snapCursor, /u);
-  assert.match(src, /calib = calibFailed\(calib\)/u);
+  assert.match(src, /calib = calibFailed\(calib, Date\.now\(\)\)/u);
+  assert.match(src, /calib = calibOk\(calib\)/u);
+  assert.match(src, /window\.addEventListener\('offline', onOffline\)/u);
   assert.match(src, /document\.addEventListener\('visibilitychange', onVisibility\)/u);
   assert.match(src, /document\.removeEventListener\('visibilitychange', onVisibility\)/u);
   assert.match(src, /window\.addEventListener\('online', onOnline\)/u);
@@ -218,9 +262,9 @@ test('附件分段：新服务端给 part_bytes 且段数对得上就照它切�
 });
 
 // T876：首屏预取按集合、只补缺的和过期的（cv/warmup.ts）
-import { needsWarm, warmList, warmSig, WARM_STALE_MS } from '../client/src/cv/warmup.ts';
+import { needsWarm, warmList, warmMax, warmSig, WARM_CONCURRENCY, WARM_STALE_MS } from '../client/src/cv/warmup.ts';
 
-test('预取：要紧的在前，最多 24 个；顺序变了集合签名不变；只补缺的和超过 5 分钟的', () => {
+test('预取：要紧的在前，电脑最多 6 个、手机 3 个（T1081，以前 24 个）；不预取管家；顺序变了集合签名不变；只补缺的和超过 5 分钟的', () => {
   const t = (key, state, at, extra = {}) => ({ key, state, updated_at: at, unseen: false, kind: 'topic', ...extra });
   const topics = [t('a', '空闲', 10), t('b', '在做', 5), t('c', '等你', 1), t('d', '空闲', 20, { unseen: true })];
   const list = warmList(topics);
@@ -230,7 +274,11 @@ test('预取：要紧的在前，最多 24 个；顺序变了集合签名不变�
   assert.notDeepEqual(swapped, list, '在做的话题推进了，顺序变了');
   assert.equal(warmSig(swapped), warmSig(list), '集合没变，effect 不重跑');
   const many = Array.from({ length: 40 }, (_, i) => t(`k${i}`, '在做', i));
-  assert.equal(warmList(many).length, 24);
+  assert.equal(warmList(many).length, 6);
+  assert.equal(warmList(many, warmMax(true)).length, 3);
+  assert.equal(warmList(many, warmMax(false)).length, 6);
+  assert.equal(WARM_CONCURRENCY, 2);
+  assert.deepEqual(warmList([t('m', '在做', 99, { kind: 'butler' })]), [], '管家走大厅，不预取它的轮次');
   assert.equal(needsWarm(undefined, 1000), true);
   assert.equal(needsWarm(0, 1000), true);
   assert.equal(needsWarm(1000, 1000 + WARM_STALE_MS - 1), false);

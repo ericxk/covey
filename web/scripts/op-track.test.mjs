@@ -321,3 +321,31 @@ test('设置页的格子乐观更新（T970）：点了马上照选的画，不�
   assert.doesNotMatch(css, /\.st-cell\.saving::after|\.st-cell\.saving \.st-l/u); // 不转圈、不变灰
   assert.match(settings, /stale \? \(\s*<span className="st-one st-wait"[^>]*>更新中…<\/span>/u); // 联动的后几格等 Covey 算
 });
+
+/* ---------- T1081：回执随带补丁（K5）、seen 不挂长轮询 ---------- */
+test('回执随带补丁（K5，OutboxStatus.patched）：数据已经在库里，取齐一次就停，不再每 500 毫秒勤取几秒等推送', async () => {
+  // 服务端实落的形状（T1082）：patched = { items: [{type, key}], data_rev }，不带正文
+  const c = clock((t, n) => ({ state: 'done', message: '已记下', patched: { items: [{ type: 'topic', key: 't1' }, { type: 'settings', key: 'tidy' }, { bad: 1 }], data_rev: '9-1' } }));
+  const r = await K.trackReceipt(c, 'op9');
+  assert.deepEqual(r, { phase: 'done', message: '已记下', patched: true, patchedItems: [{ type: 'topic', key: 't1' }, { type: 'settings', key: 'tidy' }] });
+  assert.deepEqual(K.patchedPulls(r.patchedItems, 't1').map(K.pullId), ['snapshot', 'turns:t1', 'tidy']);
+  assert.deepEqual(K.patchedPulls([{ type: 'settings', key: 'memory:index' }, { type: 'settings', key: 'settings' }, { type: 'login', key: 'x' }, { type: 'question', key: 'q' }]).map(K.pullId), ['memory', 'settings', 'snapshot']);
+  const plan = K.pullPlan({ kind: 'say', topic_key: 't1', payload: { text: 'hi' } });
+  const p = clock(() => null);
+  const ok = await K.settle({ now: p.now, sleep: p.sleep, pull: p.pull, view: () => ({}) }, plan, r, () => false);
+  assert.equal(ok, false);
+  assert.deepEqual(p.pulls.map((x) => x.id), ['turns:t1', 'snapshot'], '只取齐一次');
+  // 旧服务端不带 patched：照旧勤取
+  const old = await K.trackReceipt(clock(() => ({ state: 'done', message: '' })), 'op8');
+  assert.equal('patched' in old, false);
+});
+
+test('seen 不挂长轮询（T1081）：wait=0，隔 1.5 秒、3 秒、再 10 秒问一次，等满 60 秒还没回音照旧算没回音', async () => {
+  const c = clock(() => ({ state: 'new' }));
+  const r = await K.trackReceipt(c, 'seen1', { waitSec: K.QUIET_WAIT_S, gap: K.quietGap, ms: K.QUIET_MS });
+  assert.equal(r.phase, 'timeout');
+  assert.ok(c.calls.every((x) => x.waitSec === 0), '不带 wait');
+  assert.deepEqual(c.calls.slice(0, 4).map((x) => x.at), [1500, 4500, 7500, 17500]);
+  assert.ok(c.calls.length <= 9, `问了 ${c.calls.length} 次`);
+  assert.match(read('cv/sendOp.ts'), /\(\) => void trackOp\(qc, body, \{ quiet: true \}\)/u);
+});

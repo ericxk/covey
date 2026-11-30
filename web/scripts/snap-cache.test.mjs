@@ -192,8 +192,44 @@ test('不存密钥和令牌：存下的里面没有 cookie、csrf、授权头、
 test('接线：快照和大厅用它做初始数据，Shell 挂写入，自托管退出登录清掉', () => {
   const hook = readFileSync(join(CV, 'hooks', 'use-workbench.ts'), 'utf8');
   assert.match(hook, /initialData: \(\): SnapshotResponse \| undefined => bootEntry\(\)\?\.snapshot/u);
-  assert.match(hook, /initialData: \(\): RoomResponse \| undefined => bootEntry\(\)\?\.room/u);
+  assert.match(hook, /initialData: \(\): RoomWire \| undefined => bootEntry\(\)\?\.room/u);
   assert.match(readFileSync(join(CV, 'cv', 'Shell.tsx'), 'utf8'), /useSnapshotCache\(\);/u);
   assert.match(readFileSync(join(CV, 'selfhost', 'SessionsPanel.tsx'), 'utf8'), /clearStored\(\);/u);
   assert.match(readFileSync(join(CV, 'selfhost', 'AppContainer.tsx'), 'utf8'), /clearStored\(\);/u);
+});
+
+/* ---------- T1081：存 IndexedDB（异步、结构化克隆），外加最近打开的话题 ---------- */
+test('IndexedDB 那份：快照同第一档、大厅只留最后 25 轮、最近 8 个话题各留最后 25 轮（裁掉前面的标 has_more），不带游标', async () => {
+  const C = await import('../client/src/cv/snapCache.ts');
+  const turnsOf = (n) => Array.from({ length: n }, (_, i) => ({ key: `k${i}`, seq: i + 1, role: 'agent', body: 'x', started_at: i, ended_at: i, status: 'done', artifacts: [] }));
+  const tp = { key: 't', title: 't', updated_at: 1, state: '空闲', kind: 'topic', workspace: '', project_title: null };
+  const topics = Array.from({ length: 10 }, (_, i) => ({ key: `t${i}`, at: 1000 + i, data: { topic: tp, turns: turnsOf(i === 9 ? 40 : 5), question: null, outbox: [], cursor: 'c' } }));
+  const snapshot = { synced_at: 's', butler_key: null, projects: [], topics: [], questions: [], cursor: 'x' };
+  const room = { butler_key: 'b', turns: turnsOf(60).map((t) => ({ ...t, topic_key: 'b' })), outbox: [], cursor: 'r' };
+  const e = C.buildIdbEntry('site', 'who', snapshot, room, 10, 20, topics);
+  assert.equal(e.v, C.IDB_VERSION);
+  assert.equal(e.room.turns.length, C.ROOM_TAIL);
+  assert.equal('cursor' in e.snapshot, false);
+  assert.deepEqual(Object.keys(e.turns).sort(), ['t2', 't3', 't4', 't5', 't6', 't7', 't8', 't9'], '只留最近更新的 8 个');
+  assert.equal(e.turns.t9.data.turns.length, C.TAIL_TURNS);
+  assert.equal(e.turns.t9.data.turns.at(-1).seq, 40, '留的是最后几轮');
+  assert.equal(e.turns.t9.data.has_more, true, '裁掉了前面的：往上翻再取');
+  assert.equal(e.turns.t2.data.has_more, undefined, '没裁的不标');
+  assert.equal('cursor' in e.turns.t9.data, false);
+  // 读回：版本、站点、身份、过期都对才给；过期的话题去掉
+  assert.equal(C.checkIdb(e, 'site', 'who', 100).turns.t9.at, 1009);
+  assert.equal(C.checkIdb(e, 'site', 'other', 100), null);
+  assert.equal(C.checkIdb({ ...e, v: 1 }, 'site', 'who', 100), null);
+  assert.equal(C.checkIdb(e, 'site', 'who', 10 + C.SNAP_TTL_MS + 1), null);
+  const old = { ...e, turns: { ...e.turns, t9: { ...e.turns.t9, at: -C.SNAP_TTL_MS } } };
+  assert.equal('t9' in C.checkIdb(old, 'site', 'who', 100).turns, false);
+});
+
+test('接线（T1081）：入口先读本地快照再渲染；写在后台、关页面时和每分钟最多一次；身份对上以后清掉别的身份留下的', () => {
+  for (const f of ['index.tsx', join('selfhost', 'main.tsx')]) assert.match(readFileSync(join(CV, f), 'utf8'), /void primeBoot\(\)\.finally\(\(\) => \{/u, f);
+  const hook = readFileSync(join(CV, 'hooks', 'use-snapshot-cache.ts'), 'utf8');
+  assert.match(hook, /void saveIdb\(e\);/u);
+  assert.match(hook, /\}, SAVE_EVERY_MS\);/u);
+  assert.match(hook, /pruneIdb\(siteOf\(window\.location\), who\)/u);
+  assert.doesNotMatch(hook, /SNAP_DEBOUNCE_MS/u, '不再有新数据就 350 毫秒写一次');
 });

@@ -1,11 +1,15 @@
 /* 快照按增量取（T765 D2，数据约定 v38）：带 ?since=<上次的 cursor> 只返回这之后变过的话题和现在所有话题的 key，
  * 页面把它按 key 并进上一份。旧服务端不认 since、响应里没有 partial，就是整份，直接替换。纯函数，单测在 scripts/snapshot-merge.test.mjs。
+ * 专项也按增量（T1081，契约 K1）：请求带 pinc=1，新服务端只回变过的专项（projects_partial）和全部专项的 key（project_keys），
+ * 计数（project_counts）单独带；页面按 key 并进上一份，没变的专项沿用原来的对象。旧服务端不认 pinc，照旧每次整份专项。
  *
- * 什么时候取整份（T876 校准，单测在 scripts/calib.test.mjs）：以前写的是“每分钟回整份一次兜底”，现在只在有理由时取——
- * 第一次（缓存里没有、或服务端从没给过游标）、并不进去（keys 里有话题上一份和响应里都没有，增量断了档）、上一次取快照失败后
- * 的第一次（断线重连）、浏览器报网络恢复（online）、页面在后台待了 AWAY_FULL_MS 以上又切回前台；另留 FULL_BACKSTOP_MS 的长兜底。
- * 状态（上一次整份的时刻、待校准的原因、切到后台的时刻）由 hooks/use-workbench.ts 的模块变量拿着，这里只算。 */
-import type { SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+ * 什么时候取整份（T876 校准，T1081 收紧，单测在 scripts/calib.test.mjs）：只在有理由时取——
+ * 第一次（缓存里没有、或服务端从没给过游标）、并不进去（keys 里有话题上一份和响应里都没有，增量断了档）、连着取失败满 10 分钟后的
+ * 第一次成功（断线重连）、离线满 10 分钟后网络恢复（online）、页面在后台待满 10 分钟又切回前台；另留 FULL_BACKSTOP_MS 的长兜底。
+ * 单次失败按退避接着取增量（pollMs），不再整份重取。
+ * 状态（上一次整份的时刻、待校准的原因、切到后台的时刻、失败的次数）由 hooks/use-workbench.ts 的模块变量拿着，这里只算。 */
+import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { SnapshotWire } from '@client/src/api/workbench';
 
 /**
  * 长兜底：没有别的理由时，距上一次整份满 30 分钟也取一次整份。增量靠服务端按 _updated_at 找变过的话题，照不到的边角
@@ -13,47 +17,84 @@ import type { SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
  * 去掉：改成 Infinity（只剩上面那几种理由）。
  */
 export const FULL_BACKSTOP_MS = 30 * 60 * 1000;
-/** 页面在后台待了这么久，切回前台的第一次取整份：后台时轮询停着，其间的变化增量也拿得到，整份是防它断档 */
-export const AWAY_FULL_MS = 30 * 1000;
+/**
+ * 断线、离线或在后台待满这么久才取整份（T1081）：以前取失败一次、网络一恢复、在后台待满 30 秒切回来都整份重取（现网约 1.93 MB），
+ * 飞书里切出去回个消息再回来正好撞上，回来第一下点击排在它后面。增量本来就能补齐这段时间的变化（服务端按游标找变过的），
+ * 短时间断开先接着取增量；断开超过 10 分钟再整份，防游标太旧、边角对不上。
+ */
+export const OFFLINE_FULL_MS = 10 * 60 * 1000;
+/** 页面在后台待了这么久，切回前台的第一次取整份；不满就先取增量（切回来马上就有，不等整份） */
+export const AWAY_FULL_MS = OFFLINE_FULL_MS;
+/** 取失败后隔多久再取：1 秒起每次翻倍，最多 30 秒（单次失败不再整份重取，见 calibFailed） */
+export const BACKOFF_MAX_MS = 30 * 1000;
+/** 静置（没有在跑的任务、30 秒没碰页面）时快照几秒取一次 */
+export const IDLE_POLL_MS = 3000;
+export const IDLE_AFTER_MS = 30 * 1000;
 
-/** 取整份的理由：first 第一次（或服务端不给游标），gap 增量并不进去，reconnect 上一次失败了，online 网络恢复，back 从后台回来，backstop 长兜底 */
+/** 取整份的理由：first 第一次（或服务端不给游标），gap 增量并不进去，reconnect 失败了好一阵（满 OFFLINE_FULL_MS），online 离线好一阵后网络恢复，back 在后台待了好一阵，backstop 长兜底 */
 export type CalibReason = 'first' | 'gap' | 'reconnect' | 'online' | 'back' | 'backstop';
 
 export interface Calib {
   /** 上一次拿到整份的时刻（毫秒）；0 是还没有 */
   lastFullAt: number;
-  /** 下一次取快照要整份的理由（断线重连、网络恢复、从后台回来）；null 是没有 */
+  /** 下一次取快照要整份的理由（网络恢复、从后台回来）；null 是没有 */
   pending: CalibReason | null;
   /** 页面切到后台的时刻；null 是在前台 */
   hiddenAt: number | null;
+  /** 连着取失败的第一次的时刻；null 是上一次成功了 */
+  failedAt: number | null;
+  /** 连着取失败了几次（退避用） */
+  fails: number;
+  /** 浏览器报离线（offline 事件）的时刻；null 是没离线 */
+  offlineAt: number | null;
 }
 
-export const calibStart = (): Calib => ({ lastFullAt: 0, pending: null, hiddenAt: null });
+export const calibStart = (): Calib => ({ lastFullAt: 0, pending: null, hiddenAt: null, failedAt: null, fails: 0, offlineAt: null });
 
 /**
  * 这次取快照怎么取：since 是增量的游标（null 是取整份），reason 是取整份的理由（增量时 null），next 是领走待校准理由以后的状态
- * （这次失败了由 calibFailed 再记上 reconnect，所以不会丢）。cursor 是上一份响应的游标，hasPrev 是缓存里有没有上一份。
+ * （这次失败了由 calibFailed 记下，理由在 failedAt 里，不会丢）。cursor 是上一份响应的游标，hasPrev 是缓存里有没有上一份。
  * since 是游标原样，不要自己算时间。
  */
 export function planSnapshot(cursor: string | null | undefined, hasPrev: boolean, c: Calib, now: number): { since: string | null; reason: CalibReason | null; next: Calib } {
   if (!hasPrev || !cursor) return { since: null, reason: 'first', next: { ...c, pending: null } };
   if (c.pending) return { since: null, reason: c.pending, next: { ...c, pending: null } };
+  if (c.failedAt !== null && now - c.failedAt >= OFFLINE_FULL_MS) return { since: null, reason: 'reconnect', next: c };
   if (now - c.lastFullAt >= FULL_BACKSTOP_MS) return { since: null, reason: 'backstop', next: c };
   return { since: cursor, reason: null, next: c };
 }
 
 /** 拿到了一份整份（直接取的，或并不进去再取的） */
 export const calibGotFull = (c: Calib, now: number): Calib => ({ ...c, lastFullAt: now });
-/** 这次取快照失败了（断线、网关 429、服务端 5xx）：下一次成功的那次取整份 */
-export const calibFailed = (c: Calib): Calib => ({ ...c, pending: c.pending ?? 'reconnect' });
-/** 浏览器报网络恢复（online 事件） */
-export const calibOnline = (c: Calib): Calib => ({ ...c, pending: c.pending ?? 'online' });
+/** 这次取快照成功了（增量或整份）：失败的记录清掉 */
+export const calibOk = (c: Calib): Calib => (c.fails || c.failedAt !== null ? { ...c, fails: 0, failedAt: null } : c);
+/**
+ * 这次取快照失败了（断线、网关 429、服务端 5xx）：记下第一次失败的时刻和次数。下一次照常取增量（按退避间隔，pollMs），
+ * 连着失败满 OFFLINE_FULL_MS 以后的第一次成功才取整份（planSnapshot 的 reconnect）
+ */
+export const calibFailed = (c: Calib, now: number): Calib => ({ ...c, fails: c.fails + 1, failedAt: c.failedAt ?? now });
+/** 浏览器报离线（offline 事件）：记下时刻，连着几次只记第一次 */
+export const calibOffline = (c: Calib, now: number): Calib => ({ ...c, offlineAt: c.offlineAt ?? now });
+/** 浏览器报网络恢复（online 事件）：离线满 OFFLINE_FULL_MS 才记下 online（下一次整份），不满马上照常取增量 */
+export function calibOnline(c: Calib, now: number): Calib {
+  const long: boolean = c.offlineAt !== null && now - c.offlineAt >= OFFLINE_FULL_MS;
+  return { ...c, offlineAt: null, pending: long ? (c.pending ?? 'online') : c.pending };
+}
 /** 页面切到后台（visibilitychange 到 hidden）：记下时刻，连着几次只记第一次 */
 export const calibHidden = (c: Calib, now: number): Calib => ({ ...c, hiddenAt: c.hiddenAt ?? now });
 /** 页面回到前台：在后台待满 AWAY_FULL_MS 就记下 back，下一次取整份；没满照常增量 */
 export function calibVisible(c: Calib, now: number): Calib {
   const away: boolean = c.hiddenAt !== null && now - c.hiddenAt >= AWAY_FULL_MS;
   return { ...c, hiddenAt: null, pending: away ? (c.pending ?? 'back') : c.pending };
+}
+
+/**
+ * 快照隔多久取一次：失败了按次数退避（1、2、4……秒，最多 BACKOFF_MAX_MS）；静置（idle：没有在跑的任务、IDLE_AFTER_MS 没碰页面）
+ * IDLE_POLL_MS；其余 base（1 秒）
+ */
+export function pollMs(c: Calib, idle: boolean, base = 1000): number {
+  if (c.fails > 0) return Math.min(BACKOFF_MAX_MS, base * 2 ** Math.min(c.fails, 5));
+  return idle ? Math.max(base, IDLE_POLL_MS) : base;
 }
 
 /**
@@ -66,14 +107,50 @@ export function isSnapshot(v: unknown): v is SnapshotResponse {
 }
 
 /**
+ * 专项并进上一份（K1）：响应不是专项增量（没有 projects_partial）就是它自己的整份；增量时变过的盖掉旧的、没变的留着、
+ * 不在 project_keys 里的拿掉，顺序照 project_keys；project_counts 里计数变了的换成带新计数的对象。
+ * 并不出来（没带 project_keys、或 project_keys 里有专项上一份和响应里都没有）是 null：调用方改取整份。
+ * 什么都没变时沿用上一份的数组（依赖它的侧栏、看板不重算）
+ */
+export function mergeProjects(prev: readonly SnapshotProject[], res: SnapshotWire): SnapshotProject[] | null {
+  let list: SnapshotProject[];
+  if (!res.projects_partial) list = res.projects;
+  else {
+    if (!res.project_keys) return null;
+    const byKey = new Map<string, SnapshotProject>(prev.map((p: SnapshotProject) => [p.key, p]));
+    for (const p of res.projects) byKey.set(p.key, p);
+    list = [];
+    for (const k of res.project_keys) {
+      const p: SnapshotProject | undefined = byKey.get(k);
+      if (!p) return null;
+      list.push(p);
+    }
+  }
+  const counts = res.project_counts;
+  if (counts) {
+    list = list.map((p: SnapshotProject) => {
+      const c = counts[p.key];
+      if (!c || (p.counts && p.counts.topics === c.topics && p.counts.waiting === c.waiting && p.counts.running === c.running)) return p;
+      return { ...p, counts: { topics: c.topics, waiting: c.waiting, running: c.running } };
+    });
+  }
+  const same: boolean = list.length === prev.length && list.every((p: SnapshotProject, i: number) => p === prev[i]);
+  return same ? (prev as SnapshotProject[]) : list;
+}
+
+/**
  * 把一次响应并进上一份：不是增量（没有 partial）就是它自己；增量时变过的话题盖掉旧的、没变的留着、不在 keys 里的拿掉，
  * 话题的顺序照 keys（服务端按 updated_at 倒序）；projects、questions、asks、同步时间照响应的（它们每次都是整份）。
  * 并不出来（没有上一份、响应没带 keys、keys 里有话题上一份和响应里都没有）返回 null：调用方改取整份。
  * 合出来的是一份和整份一样的数据（没有 partial、keys），游标是这次响应的。
  */
-export function mergeSnapshot(prev: SnapshotResponse | undefined, res: SnapshotResponse): SnapshotResponse | null {
-  if (!res.partial) return res;
-  if (!prev || !res.keys) return null;
+export function mergeSnapshot(prev: SnapshotResponse | undefined, res: SnapshotWire): SnapshotResponse | null {
+  if (!res.partial && !res.projects_partial) return strip(res);
+  if (!prev) return null;
+  const projects: SnapshotProject[] | null = mergeProjects(prev.projects, res);
+  if (!projects) return null;
+  if (!res.partial) return { ...strip(res), projects };
+  if (!res.keys) return null;
   const byKey = new Map<string, SnapshotTopic>(prev.topics.map((t: SnapshotTopic) => [t.key, t]));
   for (const t of res.topics) byKey.set(t.key, t);
   const topics: SnapshotTopic[] = [];
@@ -84,6 +161,13 @@ export function mergeSnapshot(prev: SnapshotResponse | undefined, res: SnapshotR
   }
   // 没有话题变过、顺序也没变：沿用上一份的数组，别让依赖它的组件白重算
   const same: boolean = !res.topics.length && topics.length === prev.topics.length && topics.every((t: SnapshotTopic, i: number) => t === prev.topics[i]);
-  const { partial: _partial, keys: _keys, ...rest } = res;
-  return { ...rest, topics: same ? prev.topics : topics };
+  return { ...strip(res), projects, topics: same ? prev.topics : topics };
+}
+
+/** 去掉增量的记号（partial、keys、专项增量的几项、unchanged、data_rev），合出来的是一份和整份一样的数据；游标留着（调用方另存） */
+const WIRE_ONLY: readonly string[] = ['partial', 'keys', 'projects_partial', 'project_keys', 'project_counts', 'unchanged', 'data_rev'];
+function strip(res: SnapshotWire): SnapshotResponse {
+  if (!WIRE_ONLY.some((k: string) => k in res)) return res;
+  const { partial: _p, keys: _k, projects_partial: _pp, project_keys: _pk, project_counts: _pc, unchanged: _u, data_rev: _r, ...rest } = res;
+  return rest;
 }

@@ -1,7 +1,8 @@
-/** 切页的方向和软键盘（T1002 第二期，主人选的）。
+/** 切页的方向和软键盘（T1002 第二期，主人选的；T1081 收短）。
  *
- * 切页：手机上进有返回键的二级页（话题、专项详情）从右推入，返回从左推回来，底部标签栏之间（看板、大厅、专项、设置……）淡入；
- * 电脑上只做很轻的淡入。只动新页面（transform、透明度，约 0.25 秒），旧页面照旧当场换掉：不拍快照、不依赖浏览器的 View Transitions，
+ * 切页：手机上进有返回键的二级页（话题、专项详情）从右推入，返回从左推回来（0.14 秒、起点不透明，内容一出来就看得清）；
+ * 底部标签栏之间（看板、大厅、专项、设置……）瞬切不动（以前淡入 0.18 秒，从全透明开始，点了要等它）；
+ * 电脑上只做很轻的淡入。只动新页面（transform、透明度），旧页面照旧当场换掉：不拍快照、不依赖浏览器的 View Transitions，
  * 飞书内置浏览器、旧版 Safari 都一样。同一页里换页签（电脑上设置的各页、专项的简报和对话）不动；手机的设置首页是列表，点进一类算进二级页（T1022）。
  * 系统开了“减少动态效果”时不动。
  *
@@ -35,11 +36,12 @@ export function motionOf(from: string, to: string, backward: boolean, phone: boo
   if (!phone) return 'fade';
   const fromSecond: boolean = isSecond(from, phone);
   const toSecond: boolean = isSecond(to, phone);
-  if (backward) return fromSecond || toSecond ? 'back' : 'fade';
+  if (backward) return fromSecond || toSecond ? 'back' : 'none';
   if (toSecond) return 'push';
   // 从二级页往上走（返回键在没有上一页时跳到固定的上一级）也是“回去”
   if (fromSecond) return 'back';
-  return 'fade';
+  // 底栏一级页之间瞬切（T1081，配合保活池：切回去就是原来那一页）
+  return 'none';
 }
 
 /** React Router 在 history.state 里记的第几条；拿不到是 null */
@@ -48,10 +50,14 @@ function historyIdx(): number | null {
   return typeof idx === 'number' ? idx : null;
 }
 
-const FRAMES: Record<Exclude<Motion, 'none'>, Keyframe[]> = {
-  push: [{ transform: 'translateX(32%)', opacity: 0.4 }, { transform: 'none', opacity: 1 }],
-  back: [{ transform: 'translateX(-24%)', opacity: 0.4 }, { transform: 'none', opacity: 1 }],
-  fade: [{ opacity: 0 }, { opacity: 1 }],
+/** 二级页推入、推回多久（T1081：以前 260 毫秒、从 0.4 透明开始） */
+export const PUSH_MS = 140;
+/** 电脑切页淡入多久、从多透明开始（以前 120 毫秒、从全透明开始） */
+export const FADE_MS = 90;
+export const FRAMES: Record<Exclude<Motion, 'none'>, Keyframe[]> = {
+  push: [{ transform: 'translateX(18%)', opacity: 1 }, { transform: 'none', opacity: 1 }],
+  back: [{ transform: 'translateX(-12%)', opacity: 1 }, { transform: 'none', opacity: 1 }],
+  fade: [{ opacity: 0.6 }, { opacity: 1 }],
 };
 
 /** 主栏换页时按方向动一下：挂在主栏上（`ref`），新页面画好、浏览器还没画这一帧之前起动画 */
@@ -74,8 +80,8 @@ export function usePageMotion<T extends HTMLElement>(phone: boolean): RefObject<
     if (m === 'none') return;
     for (const a of el.getAnimations()) if (a.id === 'cv-page') a.cancel();
     const a: Animation = el.animate(FRAMES[m], m === 'fade'
-      ? { duration: phone ? 180 : 120, easing: 'ease-out' }
-      : { duration: 260, easing: 'cubic-bezier(.22,1,.36,1)' });
+      ? { duration: FADE_MS, easing: 'ease-out' }
+      : { duration: PUSH_MS, easing: 'cubic-bezier(.22,1,.36,1)' });
     a.id = 'cv-page';
   }, [loc.pathname, how, phone]);
   return ref;
@@ -88,20 +94,36 @@ export function useKeyboardFit(phone: boolean): void {
   useEffect(() => {
     const vv: VisualViewport | null | undefined = window.visualViewport;
     if (!phone || !vv) return undefined;
-    const root: HTMLElement = document.documentElement;
+    // 写在工作台（.cv）上，不写 html 根（T1081：根上的变量一变，整棵树都要重算样式）；一帧最多写一次，值没变不写
+    const host = (): HTMLElement | null => document.querySelector<HTMLElement>('.cv');
+    let last = '';
+    let raf = 0;
     const clear = (): void => {
-      root.style.removeProperty('--app-h');
-      root.style.removeProperty('--app-top');
+      if (!last) return;
+      last = '';
+      const el: HTMLElement | null = host();
+      el?.style.removeProperty('--app-h');
+      el?.style.removeProperty('--app-top');
     };
-    const fit = (): void => {
+    const apply = (): void => {
+      raf = 0;
       const typing: boolean = !!document.activeElement?.matches?.(EDITABLE);
       const keyboard: boolean = typing && Math.abs(vv.scale - 1) < 0.01 && window.innerHeight - vv.height > 80;
       if (!keyboard) {
         clear();
         return;
       }
-      root.style.setProperty('--app-h', `${Math.round(vv.height)}px`);
-      root.style.setProperty('--app-top', `${Math.round(vv.offsetTop)}px`);
+      const h = `${Math.round(vv.height)}px`;
+      const top = `${Math.round(vv.offsetTop)}px`;
+      if (`${h}|${top}` === last) return;
+      const el: HTMLElement | null = host();
+      if (!el) return;
+      last = `${h}|${top}`;
+      el.style.setProperty('--app-h', h);
+      el.style.setProperty('--app-top', top);
+    };
+    const fit = (): void => {
+      if (!raf) raf = window.requestAnimationFrame(apply);
     };
     vv.addEventListener('resize', fit);
     vv.addEventListener('scroll', fit);
@@ -113,6 +135,7 @@ export function useKeyboardFit(phone: boolean): void {
       vv.removeEventListener('scroll', fit);
       document.removeEventListener('focusin', fit);
       document.removeEventListener('focusout', fit);
+      if (raf) window.cancelAnimationFrame(raf);
       clear();
     };
   }, [phone]);
