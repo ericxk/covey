@@ -1,8 +1,11 @@
 // T876：服务端的上限、内存水位、库查询闸门、回执合批、文件存储的退回（纯逻辑，假库假时钟）。npm run test:perf
+// T1082：闸门的三档排队和防饿死、请求定档、请求耗时拆分、大响应自己写出（res.end、Server-Timing、ETag/304）、几个参数解析
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bodyBytes, bodyLimit, imageBytes, partBytes, parseBytes, memLimitMb, LEGACY_IMAGE_BYTES, LEGACY_PART_BYTES } from '../server/modules/workbench/workbench.limits.ts';
-import { Batcher, Gate, GateBusy, MemoryGuard, gated, inLane, laneOfPath, currentLane } from '../server/modules/workbench/workbench.guard.ts';
+import { Batcher, Gate, GateBusy, MemoryGuard, gated, inLane, laneOfPath, currentLane, currentPrio, inRequest, newCost, requestPrio, AGE_MS, BULK_UPSERT_BYTES } from '../server/modules/workbench/workbench.guard.ts';
+import { etagMatches, forgetBody, sendJson, serverTiming, weakEtag } from '../server/modules/workbench/workbench.respond.ts';
+import { intParam, lastOfEach, numParam, parseSkip, revOf, touchesSnapshot } from '../server/modules/workbench/workbench.util.ts';
 import { MAX_HELD, heldNow, setPressureForTest, wake, waitFor } from '../server/modules/workbench/workbench.wake.ts';
 import { BlobPlace, BlobUnavailable, FAIL_OFF, PlatformBlobs, SIGN_REUSE_SECONDS, imagePath, missingColumn, partPath } from '../server/modules/workbench/workbench.blobs.ts';
 
@@ -260,4 +263,223 @@ test('退回 bytea：没有文件存储、库没有路径列、连着失败几�
   assert.equal(missingColumn({ code: '42P01' }), false);
   assert.match(imagePath('ab'.repeat(16), 'thumb', 'image/webp'), /^covey\/images\/[0-9a-f]{32}-thumb\.webp$/u);
   assert.equal(partPath('c'.repeat(32), 3), `covey/uploads/${'c'.repeat(32)}/3.part`);
+});
+
+/* ===== T1082：三档排队、定档、耗时拆分、大响应自己写出 ===== */
+
+test('闸门三档：满了以后空出来的连接先给交互、再普通、最后低档；同档先来先给', async () => {
+  const g = new Gate({ caps: { page: 1, sync: 1 }, queueMax: 100, waitMs: 5000 });
+  const order = [];
+  let release;
+  const hold = g.run('page', () => new Promise((r) => { release = r; }));
+  const job = (name, prio) => g.run('page', () => { order.push(name); }, prio);
+  const all = [job('low-1', 2), job('normal-1', 1), job('user-1', 0), job('low-2', 2), job('user-2', 0), job('normal-2', 1)];
+  await sleep(1);
+  assert.equal(g.waiting('page'), 6);
+  release();
+  await hold;
+  await Promise.all(all);
+  assert.deepEqual(order, ['user-1', 'user-2', 'normal-1', 'normal-2', 'low-1', 'low-2']);
+  assert.deepEqual(g.byPrio.page, [2, 2, 2]);
+  // 不带档是普通（旧调用照旧）
+  await inLane('page', async () => assert.equal(currentPrio(), 1));
+});
+
+test('闸门交接：空出来的连接直接记到排队的名下，它醒来之前新来的请求抢不走（并发不多出 1）', async () => {
+  const g = new Gate({ caps: { page: 1, sync: 1 }, queueMax: 100, waitMs: 5000 });
+  let now = 0;
+  let max = 0;
+  const job = () => g.run('page', async () => { now += 1; max = Math.max(max, now); await sleep(5); now -= 1; });
+  const a = job();
+  const b = job();
+  await sleep(1);
+  assert.equal(g.waiting('page'), 1);
+  await a;
+  const c = job();
+  await Promise.all([b, c]);
+  assert.equal(max, 1, `同时最多 ${max} 条`);
+  assert.equal(g.inflight.page, 0);
+});
+
+test('闸门防饿死：低档等够 2 × AGE_MS 以后排到刚来的交互请求前面', async () => {
+  let now = 0;
+  const g = new Gate({ caps: { page: 1, sync: 1 }, queueMax: 100, waitMs: 60000 }, () => now);
+  const order = [];
+  let release;
+  const hold = g.run('page', () => new Promise((r) => { release = r; }));
+  const low = g.run('page', () => { order.push('low'); }, 2);
+  now += 2 * AGE_MS + 1;
+  const user = g.run('page', () => { order.push('user'); }, 0);
+  await sleep(1);
+  release();
+  await Promise.all([hold, low, user]);
+  assert.deepEqual(order, ['low', 'user']);
+  // 没等够：交互的先
+  const order2 = [];
+  let release2;
+  const hold2 = g.run('page', () => new Promise((r) => { release2 = r; }));
+  const low2 = g.run('page', () => { order2.push('low'); }, 2);
+  now += AGE_MS;
+  const user2 = g.run('page', () => { order2.push('user'); }, 0);
+  await sleep(1);
+  release2();
+  await Promise.all([hold2, low2, user2]);
+  assert.deepEqual(order2, ['user', 'low']);
+});
+
+test('多标签压测（三档）：预取和统计排满时，发件和回执的查询照样先拿到连接，总连接不超 6', async () => {
+  const db = fakeDb(6);
+  const g = new Gate({ caps: { page: 4, sync: 2 }, queueMax: 400, waitMs: 15000 });
+  const gdb = gated(db, g);
+  const bg = [];
+  for (let i = 0; i < 80; i += 1) bg.push(inRequest(newCost('page', 2), () => gdb.execute({})));
+  await sleep(2);
+  const t0 = Date.now();
+  await inRequest(newCost('page', 0), () => gdb.execute({ ms: 1 }));
+  const hi = Date.now() - t0;
+  await Promise.all(bg);
+  const all = Date.now() - t0;
+  assert.ok(hi < all / 4, `交互 ${hi} 毫秒，整批 ${all} 毫秒`);
+  assert.ok(db.st.max <= 6);
+});
+
+test('定档（K4）：发件和问回执总是交互；X-Covey-Intent 认 user/poll/prefetch；统计、搜索默认低；Covey 小批推送先排、大批让路', () => {
+  assert.equal(requestPrio('page', 'POST', '/app/app_x/api/outbox', 'prefetch', undefined), 0);
+  assert.equal(requestPrio('page', 'GET', '/api/outbox/op-1', undefined, undefined), 0);
+  assert.equal(requestPrio('page', 'GET', '/api/snapshot', 'user', undefined), 0);
+  assert.equal(requestPrio('page', 'GET', '/api/snapshot', ' Poll ', undefined), 1);
+  assert.equal(requestPrio('page', 'GET', '/api/topics/x/turns', 'prefetch', undefined), 2);
+  assert.equal(requestPrio('page', 'GET', '/api/snapshot', undefined, undefined), 1);
+  assert.equal(requestPrio('page', 'GET', '/api/snapshot', 'whatever', undefined), 1);
+  assert.equal(requestPrio('page', 'GET', '/api/stats', undefined, undefined), 2);
+  assert.equal(requestPrio('page', 'GET', '/api/search', undefined, undefined), 2);
+  assert.equal(requestPrio('page', 'GET', '/api/stats', 'user', undefined), 0, '点了的统计按交互');
+  assert.equal(requestPrio('sync', 'GET', '/openapi/sync/inbox', undefined, undefined), 0);
+  assert.equal(requestPrio('sync', 'POST', '/app/app_x/openapi/sync/ack', 'prefetch', '999999'), 0);
+  assert.equal(requestPrio('sync', 'POST', '/openapi/sync/upsert', undefined, '2048'), 0);
+  assert.equal(requestPrio('sync', 'POST', '/openapi/sync/upsert', undefined, String(BULK_UPSERT_BYTES + 1)), 2);
+  assert.equal(requestPrio('sync', 'POST', '/openapi/sync/upsert', undefined, undefined), 2, '不知道多大当大批');
+  assert.equal(requestPrio('sync', 'POST', '/openapi/sync/upsert', 'user', String(4 * 1024 * 1024)), 0, 'Covey 说是交互就是交互');
+  assert.equal(requestPrio('sync', 'POST', '/openapi/sync/image', undefined, '100'), 1);
+  assert.equal(requestPrio('sync', 'POST', '/openapi/sync/blobs/backfill', undefined, '10'), 2);
+});
+
+test('请求耗时拆分：排队、跑库按墙钟算（并行的不重复算），查询条数照数；闸门拒收时也收得住', async () => {
+  const db = fakeDb(30);
+  const g = new Gate({ caps: { page: 2, sync: 1 }, queueMax: 100, waitMs: 5000 });
+  const gdb = gated(db, g);
+  const cost = newCost('page', 1);
+  const t0 = performance.now();
+  await inRequest(cost, () => Promise.all([gdb.execute({}), gdb.execute({}), gdb.execute({}), gdb.execute({})]));
+  const wall = performance.now() - t0;
+  assert.equal(cost.queries, 4);
+  assert.ok(cost.dbMs >= 50 && cost.dbMs <= wall + 1, `跑库 ${cost.dbMs.toFixed(1)}，墙钟 ${wall.toFixed(1)}`);
+  assert.ok(cost.gateMs >= 20 && cost.gateMs <= wall + 1, `排队 ${cost.gateMs.toFixed(1)}`);
+  assert.equal(cost.waiting, 0);
+  assert.equal(cost.running, 0);
+  const st = serverTiming(process.hrtime.bigint() - 5_000_000n, cost);
+  assert.match(st, /^gate;dur=\d+\.\d, db;dur=\d+\.\d;desc="4q", app;dur=\d+\.\d$/u);
+  // 拒收：排队计数照样收住
+  const tiny = new Gate({ caps: { page: 1, sync: 1 }, queueMax: 0, waitMs: 10 });
+  const tdb = gated(fakeDb(20), tiny);
+  const c2 = newCost('page', 1);
+  await inRequest(c2, async () => {
+    const first = tdb.execute({});
+    await assert.rejects(tdb.execute({}), GateBusy);
+    await first;
+  });
+  assert.equal(c2.waiting, 0);
+  assert.equal(c2.running, 0);
+  assert.equal(serverTiming(undefined, undefined), '');
+});
+
+/** 假的 Express 响应：记状态码、头和写出的正文 */
+function fakeRes() {
+  const headers = {};
+  return {
+    statusCode: 200,
+    headers,
+    body: null,
+    ended: false,
+    setHeader(k, v) { headers[k.toLowerCase()] = v; },
+    removeHeader(k) { delete headers[k.toLowerCase()]; },
+    getHeader(k) { return headers[k.toLowerCase()]; },
+    end(b) { this.body = b ?? null; this.ended = true; },
+  };
+}
+
+test('大响应自己写出：序列化一次成 Buffer，带长度、类型、Server-Timing；null 是 200 空正文（和 Nest 一样）', async () => {
+  const payload = { topics: Array.from({ length: 50 }, (_, i) => ({ key: `t${i}`, title: '话题' + i })), cursor: 'c' };
+  const res = fakeRes();
+  const cost = newCost('page', 1);
+  const n = inRequest(cost, () => sendJson({ headers: {} }, res, payload, { t0: process.hrtime.bigint() }));
+  assert.equal(res.statusCode, 200);
+  assert.ok(Buffer.isBuffer(res.body));
+  assert.deepEqual(JSON.parse(res.body.toString('utf8')), payload);
+  assert.equal(n, res.body.length);
+  assert.equal(res.headers['content-length'], String(res.body.length));
+  assert.equal(res.headers['content-type'], 'application/json; charset=utf-8');
+  assert.match(res.headers['server-timing'], /gate;dur=.*db;dur=.*app;dur=/u);
+  assert.equal(res.headers.etag, undefined, '不要 ETag 的不给');
+  const nul = fakeRes();
+  sendJson({ headers: {} }, nul, null);
+  assert.equal(nul.statusCode, 200);
+  assert.equal(nul.body, null);
+  assert.equal(nul.headers['content-length'], '0');
+});
+
+test('ETag：弱比较，没变回 304 不带正文，变了回 200；* 也算对上', () => {
+  const payload = { turns: [{ key: 'a', body: '你好' }], cursor: '2026-12-01T00:00:00.000Z' };
+  const first = fakeRes();
+  sendJson({ headers: {} }, first, payload, { etag: true });
+  const tag = first.headers.etag;
+  assert.match(tag, /^W\/"[0-9a-f]+-[A-Za-z0-9_-]{27}"$/u);
+  assert.equal(tag, weakEtag(first.body));
+  assert.equal(first.headers['cache-control'], 'private, no-cache');
+  const again = fakeRes();
+  assert.equal(sendJson({ headers: { 'if-none-match': tag } }, again, payload, { etag: true }), 0);
+  assert.equal(again.statusCode, 304);
+  assert.equal(again.body, null);
+  assert.equal(again.headers.etag, tag);
+  const changed = fakeRes();
+  sendJson({ headers: { 'if-none-match': tag } }, changed, { ...payload, cursor: 'x' }, { etag: true });
+  assert.equal(changed.statusCode, 200);
+  assert.ok(changed.body.length > 0);
+  assert.equal(etagMatches(`"other", ${tag.slice(2)}`, tag), true, '强写法也认');
+  assert.equal(etagMatches('*', tag), true);
+  assert.equal(etagMatches('', tag), false);
+  assert.equal(etagMatches(undefined, tag), false);
+});
+
+test('大请求体用完就丢：req.body 拿掉，平台拦截器拿不到', () => {
+  const req = { body: { items: [1, 2, 3] } };
+  forgetBody(req);
+  assert.equal(req.body, undefined);
+});
+
+test('参数和小工具：skip、去重、快照版本、哪些写入算快照变了', () => {
+  assert.deepEqual(parseSkip('3, 5,3,abc,-1,7.5,9', 64), [3, 5, 9]);
+  assert.deepEqual(parseSkip('', 64), []);
+  assert.deepEqual(parseSkip(undefined, 64), []);
+  assert.equal(parseSkip(Array.from({ length: 100 }, (_, i) => i).join(','), 64).length, 64);
+  const items = [{ type: 'turn', key: 'a', rev: '1' }, { type: 'turn', key: 'b', rev: '1' }, { type: 'turn', key: 'a', rev: '2' }];
+  assert.deepEqual(lastOfEach(items).map((x) => `${x.key}${x.rev}`), ['b1', 'a2']);
+  assert.equal(revOf(null), '0');
+  assert.equal(revOf({ n: 7, base: 'kq3x' }), 'kq3x.7');
+  assert.equal(revOf('{"n":3}'), '3');
+  assert.equal(revOf({ n: 'x' }), '0');
+  assert.equal(revOf({ n: 2, base: 'BAD base' }), '2');
+  for (const t of ['project', 'topic', 'turn', 'question']) assert.equal(touchesSnapshot(t, 'k'), true);
+  assert.equal(touchesSnapshot('settings', 'asks'), true);
+  assert.equal(touchesSnapshot('settings', 'usage'), false);
+  assert.equal(touchesSnapshot('collab', 'c'), false);
+  assert.equal(touchesSnapshot('login', 'l'), false);
+  assert.equal(intParam('30', 1, 200), 30);
+  assert.equal(intParam('0', 1, 200), null);
+  assert.equal(intParam('201', 1, 200), null);
+  assert.equal(intParam('2.5', 1, 200), null);
+  assert.equal(intParam(undefined, 1, 200), null);
+  assert.equal(numParam('1764547200.5'), 1764547200.5);
+  assert.equal(numParam('x'), null);
+  assert.equal(numParam(''), null);
 });

@@ -10,6 +10,11 @@
  *   只留 Covey 的推送、回执和取件（它们让页面有新状态，又都是小请求）。
  * - Gate：库查询的闸门，按车道限并发：page（浏览器 /api）、sync（Covey /openapi）各有上限，两边加起来小于连接池，谁都占不满；
  *   排队有上限和最长等待，超了回 503（不无限堆在内存里）。车道从 AsyncLocalStorage 取，中间件按路径设（workbench.module.ts）。
+ *   T1082：每条车道里排队分三档（PRIO：0 交互、1 普通、2 低），空出来的连接先给档高的；等得久的往前挪（每等 AGE_MS 毫秒升一档），
+ *   低档不会饿死。哪一档由中间件按请求定（requestPrio）：发件和问回执、点了按钮（X-Covey-Intent: user）是 0，预取、统计、搜索是 2；
+ *   Covey 那边取件、回执、小批推送是 0，大批推送是 2。总并发照旧是 page 4 + sync 2 = 6。
+ * - 请求的耗时拆分（T1082）：同一个请求的查询在闸门里排队、在库里跑的时间（多条并行的按墙钟合并，不重复算），控制器写进
+ *   Server-Timing 的 gate、db 两项（workbench.respond.ts）。
  * - Batcher：同一时刻好几个挂着等回执的请求，各自每 250 毫秒查一次库，合成一条 `op_id in (...)` 查询。
  */
 import { AsyncLocalStorage } from 'async_hooks';
@@ -71,20 +76,97 @@ export const memory = new MemoryGuard(realReader, (level: Pressure, rss: number,
 });
 
 export type Lane = 'page' | 'sync';
-const laneStore = new AsyncLocalStorage<Lane>();
+/** 排队的档：0 交互（先给）、1 普通、2 低（库忙时让路） */
+export type Prio = 0 | 1 | 2;
+export const PRIO_INTERACTIVE: Prio = 0;
+export const PRIO_NORMAL: Prio = 1;
+export const PRIO_LOW: Prio = 2;
 
-/** 在 lane 车道里跑 fn（中间件用；fn 里发起的查询都算这个车道） */
-export function inLane<T>(lane: Lane, fn: () => T): T {
-  return laneStore.run(lane, fn);
+/** 一个请求在闸门和库里花的时间（毫秒，墙钟：并行的几条查询重叠的部分只算一次） */
+export interface ReqCost {
+  lane: Lane;
+  prio: Prio;
+  gateMs: number;
+  dbMs: number;
+  queries: number;
+  /** 下面四个是内部计数：此刻有几条在排队、在跑，从什么时刻起 */
+  waiting: number;
+  waitSince: number;
+  running: number;
+  runSince: number;
+}
+const reqStore = new AsyncLocalStorage<ReqCost>();
+const clock = (): number => performance.now();
+
+export function newCost(lane: Lane, prio: Prio = PRIO_NORMAL): ReqCost {
+  return { lane, prio, gateMs: 0, dbMs: 0, queries: 0, waiting: 0, waitSince: 0, running: 0, runSince: 0 };
+}
+
+/** 在 lane 车道里跑 fn（中间件用；fn 里发起的查询都算这个车道、这一档） */
+export function inLane<T>(lane: Lane, fn: () => T, prio: Prio = PRIO_NORMAL): T {
+  return reqStore.run(newCost(lane, prio), fn);
+}
+
+/** 带着一份耗时记录跑 fn：fn 里的查询把排队、跑库的时间记进 cost */
+export function inRequest<T>(cost: ReqCost, fn: () => T): T {
+  return reqStore.run(cost, fn);
 }
 
 export function currentLane(): Lane {
-  return laneStore.getStore() ?? 'page';
+  return reqStore.getStore()?.lane ?? 'page';
+}
+
+export function currentPrio(): Prio {
+  return reqStore.getStore()?.prio ?? PRIO_NORMAL;
+}
+
+export function currentCost(): ReqCost | undefined {
+  return reqStore.getStore();
+}
+
+function costEnter(c: ReqCost, what: 'wait' | 'run'): void {
+  if (what === 'wait') {
+    if (c.waiting++ === 0) c.waitSince = clock();
+  } else if (c.running++ === 0) c.runSince = clock();
+}
+
+function costLeave(c: ReqCost, what: 'wait' | 'run'): void {
+  if (what === 'wait') {
+    if (--c.waiting === 0) c.gateMs += clock() - c.waitSince;
+  } else if (--c.running === 0) c.dbMs += clock() - c.runSince;
 }
 
 /** 请求路径属于哪个车道：/openapi/ 是 Covey，其余是页面 */
 export function laneOfPath(path: string): Lane {
   return /(^|\/)openapi\//u.test(path) ? 'sync' : 'page';
+}
+
+/** Covey 推来的一批多大算“大批”（字节，看 Content-Length）：小批是话题刚变、回执前后推的几条，先排；大批是后台整批推，让路 */
+export const BULK_UPSERT_BYTES = 128 * 1024;
+
+/**
+ * 一个请求排第几档（K4）。page：发件和问回执总是 0；有 X-Covey-Intent 时 user 0、poll 1、prefetch 2；没有时统计、搜索 2，其余 1。
+ * sync：取件、回执 0；推送不超过 BULK_UPSERT_BYTES 是 0，超了（或不知道多大）是 2；传图、取附件 1，搬历史图片 2；
+ * Covey 也可以带 X-Covey-Intent（同 page 的三种）。
+ */
+export function requestPrio(lane: Lane, method: string, path: string, intent: unknown, contentLength: unknown): Prio {
+  const p: string = path.toLowerCase();
+  const m: string = method.toUpperCase();
+  const it: string = typeof intent === 'string' ? intent.trim().toLowerCase() : '';
+  const byIntent: Prio | null = it === 'user' ? PRIO_INTERACTIVE : it === 'prefetch' ? PRIO_LOW : it === 'poll' ? PRIO_NORMAL : null;
+  if (lane === 'page') {
+    if ((m === 'POST' && /\/api\/outbox$/u.test(p)) || (m === 'GET' && /\/api\/outbox\/[^/]+$/u.test(p))) return PRIO_INTERACTIVE;
+    if (byIntent !== null) return byIntent;
+    return /\/api\/(stats|search)$/u.test(p) ? PRIO_LOW : PRIO_NORMAL;
+  }
+  if (/\/openapi\/sync\/(inbox|ack)$/u.test(p)) return PRIO_INTERACTIVE;
+  if (byIntent !== null) return byIntent;
+  if (/\/openapi\/sync\/upsert$/u.test(p)) {
+    const n: number = Number(contentLength);
+    return Number.isFinite(n) && n > 0 && n <= BULK_UPSERT_BYTES ? PRIO_INTERACTIVE : PRIO_LOW;
+  }
+  if (/\/openapi\/sync\/blobs\//u.test(p)) return PRIO_LOW;
+  return PRIO_NORMAL;
 }
 
 /** 闸门拒收（排队满了、等太久）：控制器把它变成 503 */
@@ -101,42 +183,60 @@ export class GateBusy extends Error {
 
 export interface GateOptions {
   caps: Record<Lane, number>;
-  /** 每条车道最多排多少个 */
+  /** 每条车道最多排多少个（三档加起来） */
   queueMax: number;
   /** 排队最久多少毫秒 */
   waitMs: number;
+  /** 排队每等这么多毫秒往前挪一档（低档不饿死）；不设是 AGE_MS */
+  ageMs?: number;
 }
 /** page 4 条 + sync 2 条 = 6 条，比平台包的 7 条池少 1 条，留给平台自己的查询 */
 export const GATE_DEFAULTS: GateOptions = { caps: { page: 4, sync: 2 }, queueMax: 400, waitMs: 15000 };
+/** 排队每等 1.5 秒升一档：低档最多等约 3 秒就和刚来的交互请求平起平坐 */
+export const AGE_MS = 1500;
 
 interface Waiter {
   go: () => void;
   timer: NodeJS.Timeout | null;
+  prio: Prio;
+  at: number;
 }
 
 export class Gate {
   readonly inflight: Record<Lane, number> = { page: 0, sync: 0 };
-  /** 观测：各车道同时在跑的最多几条、排过队的次数、拒过几次 */
+  /** 观测：各车道同时在跑的最多几条、排过队的次数、拒过几次；byPrio 是各档排过队的次数 */
   readonly peak: Record<Lane, number> = { page: 0, sync: 0 };
   readonly queued: Record<Lane, number> = { page: 0, sync: 0 };
   readonly refused: Record<Lane, number> = { page: 0, sync: 0 };
-  private readonly queues: Record<Lane, Waiter[]> = { page: [], sync: [] };
+  readonly byPrio: Record<Lane, [number, number, number]> = { page: [0, 0, 0], sync: [0, 0, 0] };
+  private readonly queues: Record<Lane, [Waiter[], Waiter[], Waiter[]]> = { page: [[], [], []], sync: [[], [], []] };
 
   readonly opts: GateOptions;
+  private readonly now: () => number;
 
-  constructor(opts: GateOptions = GATE_DEFAULTS) {
+  constructor(opts: GateOptions = GATE_DEFAULTS, now: () => number = clock) {
     this.opts = opts;
+    this.now = now;
   }
 
   get total(): number {
     return this.inflight.page + this.inflight.sync;
   }
 
-  async run<T>(lane: Lane, fn: () => PromiseLike<T> | T): Promise<T> {
-    if (this.inflight[lane] >= this.opts.caps[lane]) await this.wait(lane);
-    this.inflight[lane] += 1;
+  /** 这条车道此刻排着几个 */
+  waiting(lane: Lane): number {
+    const q = this.queues[lane];
+    return q[0].length + q[1].length + q[2].length;
+  }
+
+  /** 在 lane 车道里跑 fn；满了按 prio 排队。onGo：轮到它、真正开始跑之前调（耗时记录用）。
+   *  排队的轮到时，空出来的那条连接由 next() 直接记到它名下（inflight 先加上），醒来之前别的请求抢不走，并发不会多出 1 */
+  async run<T>(lane: Lane, fn: () => PromiseLike<T> | T, prio: Prio = PRIO_NORMAL, onGo?: () => void): Promise<T> {
+    if (this.inflight[lane] >= this.opts.caps[lane] || this.waiting(lane) > 0) await this.wait(lane, prio);
+    else this.inflight[lane] += 1;
     if (this.inflight[lane] > this.peak[lane]) this.peak[lane] = this.inflight[lane];
     try {
+      onGo?.();
       return await fn();
     } finally {
       this.inflight[lane] -= 1;
@@ -144,15 +244,17 @@ export class Gate {
     }
   }
 
-  private wait(lane: Lane): Promise<void> {
-    const q: Waiter[] = this.queues[lane];
-    if (q.length >= this.opts.queueMax) {
+  private wait(lane: Lane, prio: Prio): Promise<void> {
+    if (this.waiting(lane) >= this.opts.queueMax) {
       this.refused[lane] += 1;
       return Promise.reject(new GateBusy(lane, 'queue'));
     }
     this.queued[lane] += 1;
+    const p: Prio = prio === 0 || prio === 2 ? prio : PRIO_NORMAL;
+    this.byPrio[lane][p] += 1;
+    const q: Waiter[] = this.queues[lane][p];
     return new Promise<void>((resolve, reject) => {
-      const w: Waiter = { go: resolve, timer: null };
+      const w: Waiter = { go: resolve, timer: null, prio: p, at: this.now() };
       w.timer = setTimeout(() => {
         const i: number = q.indexOf(w);
         if (i >= 0) q.splice(i, 1);
@@ -160,14 +262,35 @@ export class Gate {
         reject(new GateBusy(lane, 'wait'));
       }, this.opts.waitMs);
       q.push(w);
+      // 万一此刻有空位（不该有：空位都由 next 直接交给排队的），马上按档分出去，不让排队的干等
+      if (this.inflight[lane] < this.opts.caps[lane]) this.next(lane);
     });
+  }
+
+  /** 下一个轮到谁：三档各自的队头里，档 × AGE_MS − 已等的毫秒 最小的那个（同分先给档高的）；档内先来先给 */
+  private pick(lane: Lane): Waiter[] | null {
+    const age: number = this.opts.ageMs ?? AGE_MS;
+    const now: number = this.now();
+    let best: Waiter[] | null = null;
+    let bestScore = Infinity;
+    for (const q of this.queues[lane]) {
+      const head: Waiter | undefined = q[0];
+      if (!head) continue;
+      const score: number = head.prio * age - (now - head.at);
+      if (score < bestScore) {
+        best = q;
+        bestScore = score;
+      }
+    }
+    return best;
   }
 
   private next(lane: Lane): void {
     if (this.inflight[lane] >= this.opts.caps[lane]) return;
-    const w: Waiter | undefined = this.queues[lane].shift();
+    const w: Waiter | undefined = this.pick(lane)?.shift();
     if (!w) return;
     if (w.timer) clearTimeout(w.timer);
+    this.inflight[lane] += 1;
     w.go();
   }
 }
@@ -175,18 +298,43 @@ export class Gate {
 /** 进程里共用的闸门 */
 export const gate = new Gate();
 
-/** 服务只用 db.execute（妙搭的 drizzle 和自托管的包装都是）：包一层，每条查询先过闸门，车道看当前请求 */
+/** 服务只用 db.execute（妙搭的 drizzle 和自托管的包装都是）：包一层，每条查询先过闸门，车道和档看当前请求；
+ *  排队、跑库的时间记进当前请求的耗时（currentCost） */
 export interface Executes {
   execute(query: unknown): PromiseLike<unknown>;
 }
-export function gated<D extends Executes>(db: D, g: Gate = gate, lane: () => Lane = currentLane, busy: (e: GateBusy) => Error = (e) => e): D {
+export function gated<D extends Executes>(
+  db: D,
+  g: Gate = gate,
+  lane: () => Lane = currentLane,
+  busy: (e: GateBusy) => Error = (e) => e,
+  prio: () => Prio = currentPrio,
+): D {
   return new Proxy(db, {
     get(target: D, prop: string | symbol, receiver: unknown): unknown {
       if (prop === 'execute') {
-        return (query: unknown): Promise<unknown> =>
-          g.run(lane(), () => target.execute(query)).catch((e: unknown) => {
-            throw e instanceof GateBusy ? busy(e) : e;
-          });
+        return (query: unknown): Promise<unknown> => {
+          const cost: ReqCost | undefined = currentCost();
+          let phase: 'wait' | 'run' | 'done' = 'wait';
+          if (cost) {
+            cost.queries += 1;
+            costEnter(cost, 'wait');
+          }
+          const go = (): void => {
+            if (!cost) return;
+            costLeave(cost, 'wait');
+            costEnter(cost, 'run');
+            phase = 'run';
+          };
+          return g.run(lane(), () => target.execute(query), prio(), go)
+            .finally(() => {
+              if (cost && phase !== 'done') costLeave(cost, phase);
+              phase = 'done';
+            })
+            .catch((e: unknown) => {
+              throw e instanceof GateBusy ? busy(e) : e;
+            });
+        };
       }
       return Reflect.get(target, prop, receiver);
     },

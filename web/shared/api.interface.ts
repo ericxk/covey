@@ -502,7 +502,21 @@ export interface OutboxStatus {
   state: string;
   message: string;
   created_at: string;
+  /** K5（T1082）：Covey 回执时随带写进库的条目（POST /openapi/sync/ack 的 items）。有它就说明这条操作改到的数据回执前已经在库里：
+   *  页面按 items 取一次增量（快照 ?since=、那个话题的轮次），不用再等 Covey 下一次推送；旧服务端、回执没带条目时没有这个键 */
+  patched?: OutboxPatched;
 }
+/** K5：回执随带的条目只给 type 和 key（正文已经落库，页面按它取增量）；data_rev 是写完这些条目之后的快照版本（见 SnapshotResponse.data_rev） */
+export interface OutboxPatched {
+  items: SyncRef[];
+  data_rev?: string;
+}
+
+/** K4（T1082）：请求头 X-Covey-Intent，告诉服务端这次取数为什么发：user 是点了按钮、进了页面（先排），poll 是定时轮询（默认），
+ *  prefetch 是预取（库忙时让路）。不带等于 poll；POST /api/outbox、GET /api/outbox/:opId 不看它，总是先排 */
+export const INTENT_HEADER = 'X-Covey-Intent';
+export const REQUEST_INTENTS = ['user', 'poll', 'prefetch'] as const;
+export type RequestIntent = (typeof REQUEST_INTENTS)[number];
 
 /* ---- v1：快照、增量 turns、搜索 ---- */
 export type TopicKind = 'topic' | 'butler' | 'lead';
@@ -700,7 +714,39 @@ export interface SnapshotResponse {
   partial?: true;
   /** v38：partial 时现在所有话题的 key（按 updated_at 倒序，管家只留最新那个）：不在里面的话题已经没了，顺序也照它排 */
   keys?: string[];
+  /** K1（T1082）：请求带 since 和 pinc=1 时为 true：projects 只有这个游标之后改过的专项（通常 0 到 1 个），其余专项按 project_keys
+   *  保留上一份的（计数换成 project_counts 里的）。没带 pinc=1 的旧页面照旧拿整份专项 */
+  projects_partial?: true;
+  /** K1：projects_partial 时现在所有专项的 key（按 updated_at 倒序）：不在里面的专项已经没了，顺序也照它排 */
+  project_keys?: string[];
+  /** K1：projects_partial 时所有专项的话题计数（专项本身没改、只是话题状态变了也要刷新数字） */
+  project_counts?: Record<string, ProjectCounts>;
+  /** K1：请求带 compact=1 时为 true：专项的 memory、library 是空数组（没下发，不是真的空），进专项页从 /api/projects/:key 取 */
+  compact?: true;
+  /** K1：请求带 rev 参数（可以是空串）时才有：库里数据的版本（Covey 每推来真的改动就变）。下次带 ?rev=<它>，没变就回 SnapshotUnchanged */
+  data_rev?: string;
 }
+
+/** K1：专项卡上的话题计数（SnapshotProject.counts 同一形状） */
+export interface ProjectCounts {
+  topics: number;
+  waiting: number;
+  running: number;
+}
+
+/** K1：请求带的 rev 和库里一样时，GET /api/snapshot 只回这几个字段：数据没变，上一份（和它的 cursor）照用；synced_at 照常刷新 */
+export interface SnapshotUnchanged {
+  unchanged: true;
+  data_rev: string;
+  synced_at: string | null;
+}
+export type SnapshotReply = SnapshotResponse | SnapshotUnchanged;
+export const isSnapshotUnchanged = (r: SnapshotReply | null | undefined): r is SnapshotUnchanged =>
+  !!r && (r as SnapshotUnchanged).unchanged === true;
+
+/** K2、K3（T1082）：轮次和大厅一次最多取多少（limit 的上限） */
+export const TURNS_LIMIT_MAX = 200;
+export const ROOM_LIMIT_MAX = 200;
 
 export interface TurnsResponse {
   topic: SnapshotTopic & { workspace: string; project_title: string | null };
@@ -711,8 +757,11 @@ export interface TurnsResponse {
   collabs?: CollabView[];
   /** v31：话题自己的记忆（Covey 推在话题条目的 memory 里；没有就不带） */
   memory?: MemoryItem[];
-  /** 下次增量取数带回来的 since：这之后改过的轮次也一起回来（排在在跑那一轮前面、后来补上图的那一行）。旧服务端不带 */
+  /** 下次增量取数带回来的 since：这之后改过的轮次也一起回来（排在在跑那一轮前面、后来补上图的那一行）。旧服务端不带。
+   *  K2：带 before 翻更早的轮次时不带（翻页不推进增量的游标） */
   cursor?: string;
+  /** K2（T1082）：不带 after 取最近一段（或带 before 往前翻）时才有：比这次最早那一轮还早的轮次还有没有 */
+  has_more?: boolean;
 }
 
 /** 大厅：管家、各负责人的对话和发到私聊的话题结论排在一条时间线上（按 room_at 排）；cursor 是增量取数的起点 */
@@ -724,6 +773,8 @@ export interface RoomResponse {
   cursor: string | null;
   /** v31：最近的协作（按 cursor 增量，同 turns），页面按 key 合并 */
   collabs?: CollabView[];
+  /** K3（T1082）：带 limit 或 before 时才有：时间线上比这一段最早那条还早的还有没有（再带 before=<这一段最早的时刻> 往前翻） */
+  has_more?: boolean;
 }
 
 export interface SearchHit {
@@ -932,6 +983,8 @@ export interface SyncDeleted {
   type: SyncType;
   key: string;
 }
+/** K5：一条同步条目的类型和 key（不带内容） */
+export type SyncRef = SyncDeleted;
 /** v19：Covey 传一张图的一份（POST /openapi/sync/image）；data 是 base64，解出来不超过 760 KB（v44：不超过服务端 limits.image_bytes） */
 export interface ImageUploadRequest {
   id: string;
@@ -991,7 +1044,12 @@ export interface InboxResponse {
   items: InboxItem[];
   /** 请求带了 wait 时才有：这个服务端认 wait（不管这次有没有真的等）。旧服务端没有，不带 wait 的旧 Covey 看到的和以前一样 */
   waited?: true;
+  /** K6（T1082）：请求带了 skip 时才有：这个服务端认 skip（这次跳过了几条取了几条不论）。旧服务端不认 skip、也没有这个键，
+   *  Covey 看到在途的 seq 又回来了就照旧短退避 */
+  skipping?: true;
 }
+/** K6：GET /openapi/sync/inbox?skip=<seq,seq,…> 最多带几个 seq（多了的不认） */
+export const INBOX_SKIP_MAX = 64;
 export interface AckResult {
   seq?: number;
   op_id: string;
@@ -1000,11 +1058,23 @@ export interface AckResult {
 }
 export interface SyncAckRequest {
   results: AckResult[];
+  /** K5（T1082）：这次操作直接改到的几条（答过的问题、改过的话题、新的一轮、设置分片…），和 upsert 的条目同一形状。
+   *  服务端先把它们写进库，再记回执、叫醒挂着等回执的页面，页面拿到 done 时数据已经在库里。最多 ACK_ITEMS_MAX 条、
+   *  合计 ACK_ITEMS_MAX_BYTES 字节；超了或形状不对时条目一条不写（回执照记），响应的 items_error 写原因，Covey 照旧推送兜底。
+   *  旧服务端不认，Covey 照旧靠下一次推送 */
+  items?: SyncItem[];
 }
 export interface SyncAckResponse {
   ok: boolean;
   updated: number;
+  /** K5：请求带了 items 时才有：写进库的条数（rev 没变跳过的不算） */
+  items_upserted?: number;
+  /** K5：items 没写的原因（超了上限、形状不对、写库出错）；写了就没有这个键 */
+  items_error?: string;
 }
+/** K5：一次回执最多随带几条、合计多少字节（JSON 序列化后的） */
+export const ACK_ITEMS_MAX = 10;
+export const ACK_ITEMS_MAX_BYTES = 256 * 1024;
 
 /* ---- v7：设置页（Covey 推一条 type=settings, key=settings；页面用 outbox kind=settings 改） ---- */
 export type SettingsTone = 'green' | 'orange' | 'red' | 'neutral' | 'blue';

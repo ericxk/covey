@@ -1,7 +1,8 @@
 /**
  * 自托管库的表：和 deploy/miaoda/schema.sql 同样的 10 张业务表（没有妙搭的 user_profile 审计列和行级权限，
  * 谁能看由服务端的登录和开放接口密钥决定），再加登录用的 login_requests、web_sessions。
- * 都是 CREATE ... IF NOT EXISTS，每次启动执行一遍。
+ * 都是 CREATE ... IF NOT EXISTS，每次启动执行一遍：老库启动时自己补上新加的索引（T1082 的四个索引就是这样到老库上的）。
+ * 自托管的 turns 早就有 (topic_key, seq) 复合索引（idx_turns_topic_key），不用再加妙搭的 idx_turns_topic_seq。
  */
 const TS = 'timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP';
 
@@ -10,6 +11,8 @@ export const SCHEMA: string[] = [
     key varchar(128) PRIMARY KEY, title text NOT NULL DEFAULT '', status varchar(16) NOT NULL DEFAULT '在做',
     rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at double precision NOT NULL DEFAULT 0,
     _created_at ${TS}, _updated_at ${TS})`,
+  // 快照的专项增量（?since=&pinc=1，T1082）
+  'CREATE INDEX IF NOT EXISTS idx_projects_touched ON projects(_updated_at)',
   `CREATE TABLE IF NOT EXISTS topics (
     key varchar(128) PRIMARY KEY, project_key varchar(128), number integer, title text NOT NULL DEFAULT '',
     state varchar(16) NOT NULL DEFAULT '空闲', unseen boolean NOT NULL DEFAULT false, rev varchar(64) NOT NULL DEFAULT '',
@@ -17,11 +20,16 @@ export const SCHEMA: string[] = [
     _created_at ${TS}, _updated_at ${TS})`,
   'CREATE INDEX IF NOT EXISTS idx_topics_project_key ON topics(project_key)',
   'CREATE INDEX IF NOT EXISTS idx_topics_state ON topics(state)',
+  // 快照增量（?since=）按它找变过的话题（同妙搭 schema.sql，T1082 补齐）
+  'CREATE INDEX IF NOT EXISTS idx_topics_touched ON topics(_updated_at)',
   `CREATE TABLE IF NOT EXISTS turns (
     key varchar(160) PRIMARY KEY, topic_key varchar(128) NOT NULL, seq integer NOT NULL DEFAULT 0,
     role varchar(16) NOT NULL DEFAULT 'agent', status varchar(16) NOT NULL DEFAULT 'done', body text NOT NULL DEFAULT '',
     rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at ${TS}, _updated_at ${TS})`,
   'CREATE INDEX IF NOT EXISTS idx_turns_topic_key ON turns(topic_key, seq)',
+  // 快照增量找变过的轮次；大厅里发到私聊的话题结论（部分索引，条件和 workbench.query.service.ts 的 RELAYED 一样，T1082）
+  'CREATE INDEX IF NOT EXISTS idx_turns_touched ON turns(_updated_at)',
+  "CREATE INDEX IF NOT EXISTS idx_turns_relayed ON turns(((data->>'relayed_at')::double precision) DESC) WHERE jsonb_typeof(data->'relayed_at') = 'number'",
   `CREATE TABLE IF NOT EXISTS questions (
     key varchar(160) PRIMARY KEY, topic_key varchar(128) NOT NULL, turn_key varchar(160), state varchar(16) NOT NULL DEFAULT 'open',
     rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at ${TS}, _updated_at ${TS})`,
@@ -52,6 +60,7 @@ export const SCHEMA: string[] = [
     _created_at ${TS}, _updated_at ${TS})`,
   'CREATE INDEX IF NOT EXISTS idx_collabs_integrator ON collabs(integrator)',
   'CREATE INDEX IF NOT EXISTS idx_collabs_updated ON collabs(updated_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_collabs_touched ON collabs(_updated_at)',
   // 登录：飞书点“允许”换一个浏览器会话。state：pending、approved、denied、used；库里只存令牌的 sha256
   `CREATE TABLE IF NOT EXISTS login_requests (
     id varchar(32) PRIMARY KEY, code varchar(8) NOT NULL, state varchar(12) NOT NULL DEFAULT 'pending',

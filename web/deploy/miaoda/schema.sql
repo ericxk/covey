@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS projects (
   _updated_by user_profile DEFAULT (CASE WHEN current_setting('app.user_id', TRUE) = '' THEN NULL ELSE concat('(', current_setting('app.user_id', TRUE), ')')::user_profile END)
 );
 COMMENT ON TABLE projects IS 'Covey 推来的专项';
+-- 快照的专项增量（?since=&pinc=1）按它找改过的专项（T1082）
+CREATE INDEX IF NOT EXISTS idx_projects_touched ON projects(_updated_at);
 
 CREATE TABLE IF NOT EXISTS topics (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -65,6 +67,10 @@ CREATE TABLE IF NOT EXISTS turns (
 COMMENT ON TABLE turns IS 'Covey 推来的每一轮（你说的和它答的）';
 CREATE INDEX IF NOT EXISTS idx_turns_topic_key ON turns(topic_key);
 CREATE INDEX IF NOT EXISTS idx_turns_touched ON turns(_updated_at);
+-- 话题的最近几轮、快照里每个话题的最新一轮（order by seq desc limit n）；现网库早就有，这里补上免得新建、重建的库丢了它（T1082）
+CREATE INDEX IF NOT EXISTS idx_turns_topic_seq ON turns(topic_key, seq DESC);
+-- 大厅里发到私聊的话题结论：只收 relayed_at 是数的那些行（几百行），按它倒序；查询条件写成一样的才用得上（T1082）
+CREATE INDEX IF NOT EXISTS idx_turns_relayed ON turns(((data->>'relayed_at')::double precision) DESC) WHERE jsonb_typeof(data->'relayed_at') = 'number';
 
 CREATE TABLE IF NOT EXISTS questions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

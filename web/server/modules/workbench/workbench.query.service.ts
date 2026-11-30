@@ -4,6 +4,7 @@ import { WB_DB } from './workbench.tokens';
 import { sql } from 'drizzle-orm';
 import {
   isOutboxKind,
+  isSyncType,
   MEMORY_FIXES,
   PROXY_OPS,
   LAUNCH_RUN_MODES,
@@ -40,8 +41,13 @@ import {
   type StepView,
   type PlanItem,
   type SnapshotProject,
+  type SnapshotReply,
   type SnapshotResponse,
   type SnapshotTopic,
+  type ProjectCounts,
+  type SyncRef,
+  TURNS_LIMIT_MAX,
+  ROOM_LIMIT_MAX,
   type TopicKind,
   type TurnsResponse,
   type RoomResponse,
@@ -59,6 +65,7 @@ import { usageDetailFromSnapshot, usageFromSnapshot } from '@shared/usage';
 import { deliveriesOf } from '@shared/deliveries';
 import { collabOf, turnCollabOf } from '@shared/collab';
 import { arr, asRows, missingTable, num, obj, oneLine, str, unescapeHtml } from './workbench.util';
+import { readRev, type RevNow } from './workbench.rev';
 import { wake, waitFor } from './workbench.wake';
 import { Batcher } from './workbench.guard';
 import {
@@ -192,6 +199,21 @@ const ID = /^[A-Za-z0-9_.:-]{1,128}$/u;
 const isId = (v: unknown): v is string => typeof v === 'string' && ID.test(v);
 /** v31：一句话最多点几位（汇总方 + 3 位协助方，再留一位给“在话题里”）；多了由 Covey 按 route 拒，这里只挡离谱的 */
 const SAY_TO_MAX = 8;
+
+/** K1（T1082）：GET /api/snapshot 的可选参数（见 snapshot()） */
+export interface SnapshotOptions {
+  pinc?: boolean;
+  compact?: boolean;
+  /** 带了（空串也算）就读 data_rev；和库里一样就只回 unchanged */
+  rev?: string | null;
+}
+/** K2、K3（T1082）：轮次和大厅的分页参数。limit 只在不带 after 时起作用；before 是往前翻（轮次是 seq，大厅是时刻，秒） */
+export interface PageOptions {
+  limit?: number | null;
+  before?: number | null;
+}
+/** K3：大厅只带 before 不带 limit 时一页多少条 */
+const ROOM_PAGE = 40;
 
 /** v31：say 的 to、integrator、quote、room。形状不对抛 400；旧网页发的 to（一个 key）、quote（{key, text}，Covey 从来不读）
  * 换成新形状或去掉，免得开着旧页面的人发不出去 */
@@ -361,6 +383,40 @@ function handedOf(v: unknown): HandedTarget[] {
 const ROOM_BUTLER = 160;
 const ROOM_LEAD = 60;
 const ROOM_RELAYED = 80;
+/** 发到私聊的话题结论：relayed_at 是数的行（部分索引 idx_turns_relayed 的条件，查询要写成一样的才用得上它），按它排 */
+const RELAYED = sql.raw(`jsonb_typeof(u.data->'relayed_at') = 'number'`);
+const RELAYED_AT = sql.raw(`((u.data->>'relayed_at')::double precision)`);
+/** K3：一行在大厅时间线上的时刻（秒），同页面 room.ts 的 turnAt：发到私聊的按 relayed_at，你说的按开始，回答按结束（在跑的按开始） */
+const ROOM_AT = sql.raw(`coalesce(
+    case when jsonb_typeof(u.data->'relayed_at') = 'number' and (u.data->>'relayed_at')::double precision <> 0 then (u.data->>'relayed_at')::double precision end,
+    case when u.role = 'owner'
+      then coalesce(case when jsonb_typeof(u.data->'started_at') = 'number' then (u.data->>'started_at')::double precision end,
+        case when jsonb_typeof(u.data->'ended_at') = 'number' then (u.data->>'ended_at')::double precision end)
+      else coalesce(nullif(case when jsonb_typeof(u.data->'ended_at') = 'number' then (u.data->>'ended_at')::double precision end, 0),
+        nullif(case when jsonb_typeof(u.data->'started_at') = 'number' then (u.data->>'started_at')::double precision end, 0)) end,
+    0)`);
+/** 发件的 payload 给页面时去掉 K5 记在里面的 _patched（回执随带了哪些条目，只给 GET /api/outbox/:opId 用） */
+const OUT_PAYLOAD = sql.raw(`payload - '_patched' as payload`);
+type RoomRow = TurnRow & { topic_key: string; at: string | Date };
+
+/** K5：发件 payload 里记的 _patched（{items: [{type, key}], data_rev}）→ OutboxStatus.patched；没有、形状不对是 undefined */
+function patchedOf(v: unknown): OutboxStatus['patched'] | undefined {
+  const o: Record<string, unknown> = obj(typeof v === 'string' ? safeJson(v) : v);
+  const items: SyncRef[] = arr<Record<string, unknown>>(o.items)
+    .map((x: Record<string, unknown>) => obj(x))
+    .filter((x: Record<string, unknown>) => isSyncType(str(x.type)) && !!str(x.key))
+    .map((x: Record<string, unknown>) => ({ type: str(x.type) as SyncRef['type'], key: str(x.key) }));
+  if (!items.length) return undefined;
+  return { items, ...(typeof o.data_rev === 'string' && o.data_rev ? { data_rev: o.data_rev } : {}) };
+}
+
+function safeJson(v: string): unknown {
+  try {
+    return JSON.parse(v);
+  } catch {
+    return null;
+  }
+}
 
 /** Covey 的本周用量快照 → 看板右栏的数：总 token = input + output（input 已含缓存读），缓存命中 = cache_read / input，每日取 daily 最后 7 天 */
 function weekFromUsage(u: Record<string, unknown>): {
@@ -404,9 +460,13 @@ export class WorkbenchQueryService {
 
   constructor(@Inject(WB_DB) private readonly db: PostgresJsDatabase) {
     this.acks = new Batcher<string, OutboxStatus>(async (ids: string[]): Promise<Map<string, OutboxStatus>> => {
-      const rows = asRows<OutboxStatus>(await this.db.execute(sql`select op_id, kind, state, coalesce(message, '') as message, _created_at as created_at
+      const rows = asRows<OutboxStatus & { patched?: unknown }>(await this.db.execute(sql`select op_id, kind, state, coalesce(message, '') as message,
+          _created_at as created_at, payload->'_patched' as patched
         from outbox where op_id in (${sql.join(ids.map((x: string) => sql`${x}`), sql`, `)})`));
-      return new Map(rows.map((r: OutboxStatus) => [r.op_id, r]));
+      return new Map(rows.map(({ patched, ...r }): [string, OutboxStatus] => {
+        const p: OutboxStatus['patched'] | undefined = patchedOf(patched);
+        return [r.op_id, p ? { ...r, patched: p } : r];
+      }));
     });
   }
 
@@ -453,9 +513,9 @@ export class WorkbenchQueryService {
   private async outboxFor(column: 'topic_key' | 'project_key', key: string, n: number): Promise<OutboxView[]> {
     const res =
       column === 'topic_key'
-        ? await this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, payload, state, message,
+        ? await this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
             _created_at as created_at from outbox where topic_key = ${key} order by seq desc limit ${n}`)
-        : await this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, payload, state, message,
+        : await this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
             _created_at as created_at from outbox where project_key = ${key} order by seq desc limit ${n}`);
     return asRows<OutboxView>(res);
   }
@@ -639,18 +699,40 @@ export class WorkbenchQueryService {
     };
   }
 
+  /** K1（T1082）：快照的数据版本和 synced_at，一条查询（workbench.rev.ts） */
+  private revAndSynced(): Promise<RevNow> {
+    return readRev(this.db);
+  }
+
   /**
    * 侧栏、看板、专项页的列表都从这里来：几条 SQL 并行，一次返回。
    * since（v38，上一次响应的 cursor）：只返回这之后变过的话题（话题行或它的轮次的 _updated_at 晚于 since），外加 keys（现在所有话题的 key）
    * 和新的 cursor，响应带 partial: true；projects、questions、asks 照旧整份。since 不合法就当没带，返回整份。每次响应都带 cursor。
    * cursor 是查询开始时数据库的 now() 往前留 CURSOR_OVERLAP_S 秒：并发写入、同一秒里的写入都不会漏，重叠的部分前端按 key 合并。
+   *
+   * K1（T1082，都是可选的，旧页面不带就和以前完全一样）：
+   * - pinc：和 since 一起带时，专项也只回 since 之后改过的（projects_partial），外加 project_keys（所有专项的 key）和 project_counts（所有专项的计数）；
+   * - compact：专项的 memory、library 不下发（空数组，响应带 compact: true），进专项页从 /api/projects/:key 取；
+   * - rev（不是 null 就算带了，空串也算）：先读库里的 data_rev；和带来的一样（且不是空串）就只回 { unchanged, data_rev, synced_at }，
+   *   一条查询；不一样照常取数，响应带 data_rev。data_rev 在取数之前读，取数期间又有写入的话下次 rev 对不上，再取一次增量，不会漏。
    */
-  async snapshot(sinceRaw: string | null = null): Promise<SnapshotResponse> {
+  async snapshotFor(sinceRaw: string | null = null, opts: SnapshotOptions = {}): Promise<SnapshotReply> {
     const sinceMs: number = sinceRaw ? Date.parse(sinceRaw) : NaN;
     const since: string | null = Number.isNaN(sinceMs) ? null : new Date(sinceMs).toISOString();
+    const wantRev: boolean = typeof opts.rev === 'string';
+    const head: RevNow | null = wantRev ? await this.revAndSynced() : null;
+    if (head && opts.rev && opts.rev === head.rev) return { unchanged: true, data_rev: head.rev, synced_at: head.syncedAt };
+    const pinc: boolean = !!(since && opts.pinc);
+    const compact: boolean = opts.compact === true;
     const changed = since
       ? sql` where t._updated_at > ${since}::timestamptz or t.key in (select topic_key from turns where _updated_at > ${since}::timestamptz)`
       : sql``;
+    // compact：专项的 memory、library 在库里就去掉，不读出来；pinc：没改过的专项只要 key、计数用的几列，不读 data
+    const pdata = compact ? sql`data - 'memory' - 'library'` : sql`data`;
+    const projectSql = pinc
+      ? sql`select key, title, status, updated_at, case when _updated_at > ${since}::timestamptz then ${pdata} end as data,
+          (_updated_at > ${since}::timestamptz) as changed from projects order by updated_at desc`
+      : sql`select key, title, status, updated_at, ${pdata} as data from projects order by updated_at desc`;
     // 游标和数据查询一起发：数据库的时钟，往前留的几秒盖得住它们之间的先后
     const [cursorRes, topicRes, lightRes, projectRes, questionRes, syncedAt, asks] = await Promise.all([
       this.db.execute(sql`select now() - make_interval(secs => ${CURSOR_OVERLAP_S}) as c`),
@@ -658,9 +740,9 @@ export class WorkbenchQueryService {
       since
         ? this.db.execute(sql`select key, project_key, state, coalesce(nullif(data->>'kind', ''), 'topic') as kind, updated_at from topics order by updated_at desc`)
         : Promise.resolve([]),
-      this.db.execute(sql`select key, title, status, updated_at, data from projects order by updated_at desc`),
+      this.db.execute(projectSql),
       this.db.execute(sql`select key, topic_key, turn_key, state, data from questions where state = 'open'`),
-      this.syncedAt(),
+      head ? Promise.resolve(head.syncedAt) : this.syncedAt(),
       this.snapshotData('asks'),
     ]);
     const cursor: string = new Date(asRows<{ c: string | Date }>(cursorRes)[0]?.c ?? Date.now()).toISOString();
@@ -672,9 +754,18 @@ export class WorkbenchQueryService {
     const topics: SnapshotTopic[] = all.filter((t: SnapshotTopic) => t.kind !== 'butler' || t.key === butlerKey);
     // 专项卡上的话题计数要算所有话题，不只是变过的
     const counted: Light[] = since ? lights.filter((t: Light) => t.kind !== 'butler' || t.key === butlerKey) : topics;
-    const projects: SnapshotProject[] = asRows<ProjectRow>(projectRes).map((p: ProjectRow): SnapshotProject => {
+    const countsOf = (key: string): ProjectCounts => {
+      const own: Light[] = counted.filter((t: Light) => (t.project_key || null) === key && t.kind !== 'lead');
+      return {
+        topics: own.length,
+        waiting: own.filter((t: Light) => t.state === '等你').length,
+        running: own.filter((t: Light) => t.state === '在做').length,
+      };
+    };
+    type ProjectSnapRow = ProjectRow & { changed?: boolean };
+    const projectRows: ProjectSnapRow[] = asRows<ProjectSnapRow>(projectRes);
+    const projects: SnapshotProject[] = projectRows.filter((p: ProjectSnapRow) => !pinc || p.changed === true).map((p: ProjectSnapRow): SnapshotProject => {
       const d: Record<string, unknown> = obj(p.data);
-      const own: Light[] = counted.filter((t: Light) => (t.project_key || null) === p.key && t.kind !== 'lead');
       // v40：「进度」标签的三样，按类型过滤；没推的不带这个键
       const checklist: ChecklistItem[] | undefined = checklistOf(d.checklist);
       const milestones: ProjectNote[] | undefined = projectNotesOf(d.milestones);
@@ -693,15 +784,11 @@ export class WorkbenchQueryService {
         lead_topic_key: str(d.lead_topic_key) || null,
         started_at: typeof d.started_at === 'number' ? d.started_at : null,
         topic_keys: arr<string>(d.topic_keys),
-        memory: arr<MemoryItem>(d.memory),
+        memory: compact ? [] : arr<MemoryItem>(d.memory),
         ...(/^[0-9a-f]{1,64}$/u.test(str(d.memory_version)) ? { memory_version: str(d.memory_version) } : {}),
-        library: arr<LibraryItem>(d.library),
+        library: compact ? [] : arr<LibraryItem>(d.library),
         updated_at: num(p.updated_at),
-        counts: {
-          topics: own.length,
-          waiting: own.filter((t: Light) => t.state === '等你').length,
-          running: own.filter((t: Light) => t.state === '在做').length,
-        },
+        counts: countsOf(p.key),
         ...(checklist ? { checklist } : {}),
         ...(milestones ? { milestones } : {}),
         ...(decisions ? { decisions } : {}),
@@ -721,7 +808,21 @@ export class WorkbenchQueryService {
       ...(asked ? { asks: asked } : {}),
       cursor,
       ...(since ? { partial: true as const, keys: counted.map((t: Light) => t.key) } : {}),
+      ...(pinc
+        ? {
+            projects_partial: true as const,
+            project_keys: projectRows.map((p: ProjectSnapRow) => p.key),
+            project_counts: Object.fromEntries(projectRows.map((p: ProjectSnapRow) => [p.key, countsOf(p.key)])),
+          }
+        : {}),
+      ...(compact ? { compact: true as const } : {}),
+      ...(head ? { data_rev: head.rev } : {}),
     };
+  }
+
+  /** 旧的调用（不带 K1 参数）：和以前一样的整份或增量快照 */
+  async snapshot(sinceRaw: string | null = null): Promise<SnapshotResponse> {
+    return (await this.snapshotFor(sinceRaw)) as SnapshotResponse;
   }
 
   /** 增量 turns：seq > after 的，加上在跑的那一轮（每次都带）；after 省略 = 最近 200 轮 */
@@ -729,17 +830,24 @@ export class WorkbenchQueryService {
    * after：增量取数的起点（seq），只取它之后的和在跑的。since（上一次响应的 cursor）：另外带上这之后改过的轮次，排在在跑那一轮
    * 前面、后来才补全的那几行（你那一行的图后传上来、编辑并进原消息、答题记上回答）也换成新的，不用刷新页面。每次响应都带 cursor，
    * 和快照一样是数据库的 now() 往前留 CURSOR_OVERLAP_S 秒；since 不合法就当没带。
+   * K2（T1082）：不带 after 时，limit（1..200，默认 200）是取最近几轮（按不同的 seq 数，同一个 seq 的几行一起给），before 是只取 seq
+   * 比它小的（往前翻）；响应带 has_more
+   * （比这次最早那一轮还早的有没有）。带 before 时不带 cursor：翻页不推进增量的游标。带 after 时 limit、before 不起作用。
    */
-  async turns(key: string, after: number | null, sinceRaw: string | null = null): Promise<TurnsResponse> {
+  async turns(key: string, after: number | null, sinceRaw: string | null = null, page: PageOptions = {}): Promise<TurnsResponse> {
     const sinceMs: number = sinceRaw ? Date.parse(sinceRaw) : NaN;
     const since: string | null = Number.isNaN(sinceMs) ? null : new Date(sinceMs).toISOString();
     const changed = since ? sql` or _updated_at > ${since}::timestamptz` : sql``;
+    const limit: number = Math.min(Math.max(Math.floor(page.limit ?? TURNS_LIMIT_MAX), 1), TURNS_LIMIT_MAX);
+    const before: number | null = after === null && typeof page.before === 'number' && Number.isInteger(page.before) && page.before >= 0 && page.before <= 2147483647 ? page.before : null;
+    const older = before === null ? sql`` : sql` and seq < ${before}`;
     const [cursorRes, headRes, turnRes, qRes, outbox] = await Promise.all([
       this.db.execute(sql`select now() - make_interval(secs => ${CURSOR_OVERLAP_S}) as c`),
       this.db.execute(sql`${SNAP_TOPICS} where t.key = ${key}`),
       after === null
-        ? this.db.execute(sql`select * from (select ${TURN_COLS} from turns where topic_key = ${key}
-            order by seq desc limit 200) x order by seq asc`)
+        ? this.db.execute(sql`select ${TURN_COLS} from turns where topic_key = ${key} and seq in (
+              select distinct seq from turns where topic_key = ${key}${older} order by seq desc limit ${limit + 1})
+            order by seq asc, key asc`)
         : this.db.execute(sql`select ${TURN_COLS} from turns where topic_key = ${key}
             and (seq > ${after} or status = 'running'${changed}) order by seq asc limit 500`),
       this.db.execute(sql`select key, topic_key, turn_key, state, data from questions
@@ -760,25 +868,37 @@ export class WorkbenchQueryService {
     const extra = asRows<{ workspace: string | null; project_title: string | null; memory: unknown }>(extraRes)[0];
     const q: QuestionRow | undefined = asRows<QuestionRow>(qRes)[0];
     const memory: MemoryItem[] = arr<MemoryItem>(extra?.memory);
+    let rows: TurnRow[] = asRows<TurnRow>(turnRes);
+    // 不带 after 时按“几个不同的 seq”取（协作的协助方那几行和话题里某一轮共用 seq，同一个 seq 的几行要么都在这一页、要么都不在，
+    // 下一页带 before=<这一页最早的 seq> 才不会漏），多取了一个 seq 用来看前面还有没有
+    const seqs: number[] = [...new Set(rows.map((r: TurnRow) => r.seq))];
+    const hasMore: boolean = after === null && seqs.length > limit;
+    if (hasMore) rows = rows.filter((r: TurnRow) => r.seq !== seqs[0]);
     return {
       topic: { ...this.snapTopic(head), workspace: extra?.workspace ?? '', project_title: extra?.project_title ?? null },
-      turns: asRows<TurnRow>(turnRes).map((r: TurnRow) => this.turnView(r)),
-      cursor: new Date(asRows<{ c: string | Date }>(cursorRes)[0]?.c ?? Date.now()).toISOString(),
+      turns: rows.map((r: TurnRow) => this.turnView(r)),
+      ...(before === null ? { cursor: new Date(asRows<{ c: string | Date }>(cursorRes)[0]?.c ?? Date.now()).toISOString() } : {}),
       question: q ? this.questionView(q) : null,
       outbox,
       ...(collabs.length ? { collabs } : {}),
       ...(memory.length ? { memory } : {}),
+      ...(after === null ? { has_more: hasMore } : {}),
     };
   }
 
   /** 大厅：管家的对话、各负责人的对话、结论发到私聊的话题轮次，一条时间线（前端按时间排）。
-   * after 省略 = 各取最近一段；after 是上次的 cursor（行的 _updated_at），只取这之后改过的和在跑的 */
-  async room(after: string | null): Promise<RoomResponse> {
+   * after 省略 = 各取最近一段；after 是上次的 cursor（行的 _updated_at），只取这之后改过的和在跑的。
+   * K3（T1082）：不带 after、带 limit 或 before 时按一条时间线分页（roomPage）：三类合在一起按时刻（同页面 room.ts 的 turnAt）
+   * 取最新的 limit 条（只带 before 时 40 条），before（秒）是只取比它早的；响应带 has_more。都不带和以前一样（各类各取一段）。
+   * 发到私聊的话题结论只看 relayed_at 是数的行（部分索引 idx_turns_relayed 只收这些，增量取时不再整表扫） */
+  async room(after: string | null, page: PageOptions = {}): Promise<RoomResponse> {
     const since = after && !Number.isNaN(Date.parse(after)) ? new Date(after).toISOString() : null;
-    const fresh = since ? sql`and (u._updated_at > ${since}::timestamptz or u.status = 'running')` : sql``;
+    const paged: boolean = !since && (typeof page.limit === 'number' || typeof page.before === 'number');
     const butlerRow = asRows<{ key: string }>(await this.db.execute(sql`select key from topics
       where data->>'kind' = 'butler' order by updated_at desc limit 1`))[0];
     const butler: string | null = butlerRow?.key ?? null;
+    if (paged) return this.roomPage(butler, page);
+    const fresh = since ? sql`and (u._updated_at > ${since}::timestamptz or u.status = 'running')` : sql``;
     const freshCollab = since ? sql`where _updated_at > ${since}::timestamptz` : sql``;
     const [mine, leads, relayed, outRes, collabRes] = await Promise.all([
       butler
@@ -789,16 +909,29 @@ export class WorkbenchQueryService {
           row_number() over (partition by u.topic_key order by u.seq desc) as rn
           from turns u where u.topic_key in (select key from topics where data->>'kind' = 'lead') ${fresh}) x where x.rn <= ${ROOM_LEAD}`),
       this.db.execute(sql`select u.topic_key, u.key, u.seq, u.role, u.status, u.body, u.data, u._updated_at as at from turns u
-          where u.data->>'relayed_at' is not null ${fresh} order by (u.data->>'relayed_at')::float desc limit ${ROOM_RELAYED}`),
-      this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, payload, state, message, _created_at as created_at
+          where ${RELAYED} ${fresh} order by ${RELAYED_AT} desc limit ${ROOM_RELAYED}`),
+      this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message, _created_at as created_at
           from outbox where kind = 'say' and (payload->>'room' = 'true' or topic_key = ${butler ?? ''}) order by seq desc limit 40`),
       // v31：最近的协作，和轮次一样按 cursor（行的 _updated_at）增量取
       this.db.execute(sql`select key, data, _updated_at as at from collabs ${freshCollab} order by updated_at desc limit 40`)
         .catch((e: unknown) => { if (missingTable(e)) return []; throw e; }),
     ]);
-    type RoomRow = TurnRow & { topic_key: string; at: string | Date };
     const rows: RoomRow[] = [...asRows<RoomRow>(mine), ...asRows<RoomRow>(leads), ...asRows<RoomRow>(relayed)];
-    let cursor: string | null = since;
+    const { turns, cursor: turnCursor } = this.roomTurns(rows, since);
+    let cursor: string | null = turnCursor;
+    const collabs: CollabView[] = [];
+    for (const r of asRows<{ key: string; data: unknown; at: string | Date }>(collabRes)) {
+      const at: string = new Date(r.at).toISOString();
+      if (!cursor || at > cursor) cursor = at;
+      const c: CollabView | null = collabOf(r.key, r.data);
+      if (c) collabs.push(c);
+    }
+    return { butler_key: butler, turns, outbox: asRows<OutboxView>(outRes), cursor, ...(collabs.length ? { collabs } : {}) };
+  }
+
+  /** 大厅的行 → TurnView（带 topic_key），按 key 去重；cursor 是这些行里最晚的 _updated_at（没有行就是 start） */
+  private roomTurns(rows: RoomRow[], start: string | null): { turns: TurnView[]; cursor: string | null } {
+    let cursor: string | null = start;
     const seen = new Set<string>();
     const turns: TurnView[] = [];
     for (const r of rows) {
@@ -808,14 +941,79 @@ export class WorkbenchQueryService {
       seen.add(r.key);
       turns.push({ ...this.turnView(r), topic_key: r.topic_key });
     }
+    return { turns, cursor };
+  }
+
+  /**
+   * K3：大厅按一条时间线分页。先只取 key 和时刻（三类各取 limit+1 条候选，合起来按时刻倒序取 limit+1），再按 key 取这几行的全部列：
+   * 不把几百行的正文和执行轨迹读出来再扔掉。第一页（不带 before）照旧带最近 40 条发件、40 条协作和 cursor（这一页行里最晚的
+   * _updated_at，之后照旧带 after 增量取）；往前翻的页（带 before）只带比 before 早的发件，cursor 是 null（不推进游标）。
+   */
+  private async roomPage(butler: string | null, page: PageOptions): Promise<RoomResponse> {
+    const n: number = Math.min(Math.max(Math.floor(page.limit ?? ROOM_PAGE), 1), ROOM_LIMIT_MAX);
+    const before: number | null = typeof page.before === 'number' && Number.isFinite(page.before) && page.before >= 0 && page.before < 1e11 ? page.before : null;
+    const older = before === null ? sql`` : sql` and ${ROOM_AT} < ${before}`;
+    const olderRelayed = before === null ? sql`` : sql` and ${RELAYED_AT} < ${before}`;
+    // 三类各自按时刻（不是 seq：一轮回答结束得晚，时刻可能比它后面那一轮还晚）取最新的 n+1 条，合起来的前 n+1 条一定在里面
+    const pick = (at: ReturnType<typeof sql>, olderThan: ReturnType<typeof sql>, cap: number) => sql`select key, room_at from (
+        (select u.key, ${ROOM_AT} as room_at from turns u where u.topic_key = ${butler ?? ''}${olderThan}${at} order by ${ROOM_AT} desc, u.key desc limit ${cap})
+        union all
+        (select x.key, x.room_at from (select u.key, ${ROOM_AT} as room_at,
+            row_number() over (partition by u.topic_key order by ${ROOM_AT} desc, u.key desc) as rn
+          from turns u where u.topic_key in (select key from topics where data->>'kind' = 'lead')${olderThan}${at}) x where x.rn <= ${cap})
+        union all
+        (select u.key, ${RELAYED_AT} as room_at from turns u where ${RELAYED}${before === null ? sql`` : olderRelayed}${at} order by ${RELAYED_AT} desc, u.key desc limit ${cap})
+      ) z order by room_at desc, key desc`;
+    const ranked = (rows: { key: string; room_at: number }[]): { key: string; at: number }[] => {
+      const seen = new Set<string>();
+      const out: { key: string; at: number }[] = [];
+      for (const r of rows) {
+        if (seen.has(r.key)) continue;
+        seen.add(r.key);
+        out.push({ key: r.key, at: Number(r.room_at) || 0 });
+      }
+      return out;
+    };
+    const cands = ranked(asRows<{ key: string; room_at: number }>(await this.db.execute(pick(sql``, older, n + 1))));
+    const hasMore: boolean = cands.length > n;
+    let take: string[] = cands.slice(0, n).map((c) => c.key);
+    if (hasMore) {
+      // 页边上同一时刻的几条（时刻按秒，并列常见）要么都在这一页、要么都不在：下一页带 before=<这一页最早的时刻>（严格小于）才不会漏。
+      // 整页都是同一时刻时，把这一时刻的全部取齐（最多 ROOM_LIMIT_MAX × 2 条）
+      const edge: number = cands[n].at;
+      if (cands[n - 1].at === edge) {
+        take = cands.slice(0, n).filter((c) => c.at !== edge).map((c) => c.key);
+        if (!take.length) {
+          const same = sql` and ${ROOM_AT} = ${edge}`;
+          take = ranked(asRows<{ key: string; room_at: number }>(await this.db.execute(pick(same, older, ROOM_LIMIT_MAX * 2)))).map((c) => c.key);
+        }
+      }
+    }
+    const outOlder = before === null ? sql`` : sql` and _created_at < to_timestamp(${before})`;
+    const [rowRes, outRes, collabRes] = await Promise.all([
+      take.length
+        ? this.db.execute(sql`select u.topic_key, u.key, u.seq, u.role, u.status, u.body, u.data, u._updated_at as at from turns u
+            where u.key in (${sql.join(take.map((k: string) => sql`${k}`), sql`, `)})`)
+        : Promise.resolve([]),
+      this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message, _created_at as created_at
+          from outbox where kind = 'say' and (payload->>'room' = 'true' or topic_key = ${butler ?? ''})${outOlder} order by seq desc limit ${before === null ? 40 : n}`),
+      before === null
+        ? this.db.execute(sql`select key, data, _updated_at as at from collabs order by updated_at desc limit 40`)
+            .catch((e: unknown) => { if (missingTable(e)) return []; throw e; })
+        : Promise.resolve([]),
+    ]);
+    const order = new Map<string, number>(take.map((k: string, i: number) => [k, i]));
+    const rows: RoomRow[] = asRows<RoomRow>(rowRes).sort((a: RoomRow, b: RoomRow) => (order.get(a.key) ?? 0) - (order.get(b.key) ?? 0));
+    const { turns, cursor: turnCursor } = this.roomTurns(rows, null);
+    let cursor: string | null = before === null ? turnCursor : null;
     const collabs: CollabView[] = [];
     for (const r of asRows<{ key: string; data: unknown; at: string | Date }>(collabRes)) {
       const at: string = new Date(r.at).toISOString();
-      if (!cursor || at > cursor) cursor = at;
+      if (before === null && (!cursor || at > cursor)) cursor = at;
       const c: CollabView | null = collabOf(r.key, r.data);
       if (c) collabs.push(c);
     }
-    return { butler_key: butler, turns, outbox: asRows<OutboxView>(outRes), cursor, ...(collabs.length ? { collabs } : {}) };
+    return { butler_key: butler, turns, outbox: asRows<OutboxView>(outRes), cursor, ...(collabs.length ? { collabs } : {}), has_more: hasMore };
   }
 
   /** v31：记忆的“查看原文”：一道题（question 是它的 token）或一条消息（message_id）在哪个话题的哪一轮。

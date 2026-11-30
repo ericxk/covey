@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -427,11 +428,62 @@ class DeployTest(unittest.TestCase):
     def test_render_schema(self):
         sql = deploy.render_schema("100000000042")
         self.assertTrue(sql.startswith("BEGIN;"))
+        self.assertTrue(sql.rstrip().endswith("COMMIT;"))
         self.assertEqual(sql.count("CREATE TABLE IF NOT EXISTS"), 10)
         self.assertEqual(sql.count("CREATE POLICY"), 20)
         self.assertNotIn("anon", sql)
+        # T1082：新建的库一步到位，带上现网已有的 (topic_key, seq) 复合索引和两个新索引
+        for name in ("idx_turns_topic_seq", "idx_projects_touched", "idx_turns_relayed", "idx_topics_touched", "idx_turns_touched"):
+            self.assertIn(f"CREATE INDEX IF NOT EXISTS {name} ", sql)
         with self.assertRaises(deploy.StepFailed):
             deploy.render_schema("1' OR '1'='1")
+
+
+class MigrationTest(unittest.TestCase):
+    """migrations/*.sql：老库升级用的迁移。和 schema.sql 不能漂移（迁移里建的索引 schema.sql 里要有一模一样的一句）。"""
+
+    MIGRATIONS = HERE.parent / "migrations"
+
+    @staticmethod
+    def statements(path: Path) -> list[str]:
+        lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.lstrip().startswith("--")]
+        return lines
+
+    def test_every_migration_is_one_transaction(self):
+        files = sorted(self.MIGRATIONS.glob("*.sql"))
+        self.assertTrue(files)
+        for f in files:
+            lines = self.statements(f)
+            self.assertEqual(lines[0], "BEGIN;", f.name)
+            self.assertEqual(lines[-1], "COMMIT;", f.name)
+            self.assertNotIn("CONCURRENTLY", "\n".join(lines), f"{f.name}：事务里不能 CREATE INDEX CONCURRENTLY")
+
+    def test_indexes_in_migrations_are_in_schema(self):
+        schema = {ln.strip() for ln in deploy.SCHEMA.read_text(encoding="utf-8").splitlines()}
+        for f in sorted(self.MIGRATIONS.glob("*.sql")):
+            for ln in self.statements(f):
+                if ln.startswith("CREATE INDEX"):
+                    self.assertIn(ln, schema, f"{f.name} 建的索引 schema.sql 里没有：{ln}")
+
+    def test_sensitivity_indexes(self):
+        lines = self.statements(self.MIGRATIONS / "20261201-sensitivity-indexes.sql")
+        body = lines[1:-1]
+        self.assertEqual(len(body), 3)
+        self.assertTrue(all(ln.startswith("CREATE INDEX IF NOT EXISTS ") for ln in body), body)
+        joined = "\n".join(body)
+        for name in ("idx_turns_topic_seq", "idx_projects_touched", "idx_turns_relayed"):
+            self.assertIn(f" {name} ", joined)
+        for bad in ("DROP", "ALTER", "DELETE", "UPDATE"):
+            self.assertIsNone(re.search(rf"\b{bad}\b", joined, re.IGNORECASE), bad)
+        # 部分索引的条件要和服务端查询写的一样（workbench.query.service.ts 的 RELAYED），planner 才用得上
+        query = (deploy.WEB / "server" / "modules" / "workbench" / "workbench.query.service.ts").read_text(encoding="utf-8")
+        self.assertIn("jsonb_typeof(u.data->'relayed_at') = 'number'", query)
+        self.assertIn("WHERE jsonb_typeof(data->'relayed_at') = 'number'", joined)
+
+    def test_selfhost_schema_has_the_same_indexes(self):
+        selfhost = (deploy.WEB / "server" / "selfhost" / "schema.ts").read_text(encoding="utf-8")
+        for name in ("idx_topics_touched", "idx_turns_touched", "idx_projects_touched", "idx_turns_relayed", "idx_collabs_touched"):
+            self.assertIn(f"CREATE INDEX IF NOT EXISTS {name} ", selfhost)
 
 
 if __name__ == "__main__":

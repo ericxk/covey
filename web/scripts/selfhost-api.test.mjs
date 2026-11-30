@@ -412,6 +412,207 @@ test('更快的取数（v38）：取件 wait 挂着等、快照 since 增量、�
   assert.ok(Date.now() - quick < 1000);
 });
 
+test('灵敏度（T1082）：K1 快照的专项增量、瘦身和版本短路，synced_at 空批节流；Server-Timing；旧页面不带参数和以前一样', async () => {
+  const cookie = approved.session;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const now = Date.now() / 1000;
+  const pushed = await (await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'project', key: 'p2', rev: 'k1-a', data: { title: '专项二', status: '在做', updated_at: now, memory: [{ id: 'm1', text: '记一条' }], library: [{ name: 'a.md' }], memory_version: 'abcd1234' } },
+  ] } })).json();
+  assert.equal(pushed.upserted, 1);
+  const res = await api('/api/snapshot?rev=', { cookie, headers: { 'x-covey-intent': 'user' } });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('server-timing') ?? '', /gate;dur=[\d.]+, db;dur=[\d.]+;desc="\d+q", app;dur=[\d.]+/u);
+  const full = await res.json();
+  assert.match(full.data_rev, /^[0-9a-z.]+-[0-9a-z]+$/u, '计数-最近改动的时刻');
+  assert.deepEqual(full.projects.find((p) => p.key === 'p2').memory, [{ id: 'm1', text: '记一条' }]);
+  // 旧页面：不带 rev、pinc、compact，响应里没有新键
+  const old = await (await api('/api/snapshot', { cookie })).json();
+  for (const k of ['data_rev', 'projects_partial', 'project_keys', 'project_counts', 'compact', 'unchanged']) assert.equal(k in old, false, k);
+  // 没变：只回三个字段
+  const same = await (await api(`/api/snapshot?rev=${full.data_rev}`, { cookie })).json();
+  assert.deepEqual(Object.keys(same).sort(), ['data_rev', 'synced_at', 'unchanged']);
+  assert.equal(same.unchanged, true);
+  assert.equal(same.synced_at, full.synced_at);
+  // 空批（rev 没变）、快照以外的条目（用量）：版本不变；空批 30 秒内也不刷新 synced_at
+  assert.equal((await (await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'project', key: 'p2', rev: 'k1-a', data: { title: '专项二', status: '在做', updated_at: now } },
+  ] } })).json()).upserted, 0);
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [{ type: 'settings', key: 'usage', rev: 'u-1', data: { tasks: 1 } }] } });
+  const still = await (await api(`/api/snapshot?rev=${full.data_rev}`, { cookie })).json();
+  assert.equal(still.unchanged, true, '没碰快照的写入不换版本');
+  await sleep(20);
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [{ type: 'project', key: 'p2', rev: 'k1-a', data: { title: '专项二' } }] } });
+  assert.equal((await (await api(`/api/snapshot?rev=${full.data_rev}`, { cookie })).json()).synced_at, still.synced_at, '空批 30 秒内不刷新 synced_at');
+  // 专项改了：版本变；pinc 只回改过的专项，外加所有专项的 key 和计数
+  const mark = new Date().toISOString();
+  await sleep(50);
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'project', key: 'p2', rev: 'k1-b', data: { title: '专项二（改）', status: '在做', updated_at: now + 1, memory: [{ id: 'm1', text: '记一条' }], library: [] } },
+  ] } });
+  const moved = await (await api(`/api/snapshot?rev=${full.data_rev}`, { cookie })).json();
+  assert.equal(moved.unchanged, undefined);
+  assert.notEqual(moved.data_rev, full.data_rev);
+  assert.ok(Array.isArray(moved.projects) && Array.isArray(moved.topics));
+  const inc = await (await api(`/api/snapshot?since=${encodeURIComponent(mark)}&pinc=1`, { cookie })).json();
+  assert.equal(inc.partial, true);
+  assert.equal(inc.projects_partial, true);
+  assert.deepEqual(inc.projects.map((p) => p.key), ['p2']);
+  assert.equal(inc.projects[0].title, '专项二（改）');
+  assert.ok(inc.project_keys.includes('p1') && inc.project_keys.includes('p2'));
+  assert.ok(inc.project_counts.p1.topics >= 1, JSON.stringify(inc.project_counts));
+  assert.deepEqual(Object.keys(inc.project_counts.p2).sort(), ['running', 'topics', 'waiting']);
+  // 不带 pinc 的增量（旧页面）：专项照旧整份
+  const incOld = await (await api(`/api/snapshot?since=${encodeURIComponent(mark)}`, { cookie })).json();
+  assert.ok(incOld.projects.some((p) => p.key === 'p1') && !('projects_partial' in incOld));
+  // compact：memory、library 不下发，其余照旧（memory_version 还在）
+  const compact = await (await api('/api/snapshot?compact=1', { cookie })).json();
+  assert.equal(compact.compact, true);
+  const cp2 = compact.projects.find((p) => p.key === 'p2');
+  assert.deepEqual([cp2.memory, cp2.library, cp2.title], [[], [], '专项二（改）']);
+  assert.ok(compact.projects.find((p) => p.key === 'p1'), '别的专项照旧在');
+  assert.equal((await (await api('/api/projects/p2', { cookie })).json()).memory.length, 1, '专项页照旧取得到记忆');
+});
+
+test('灵敏度（T1082）：K2 轮次分页、K3 大厅按时间线分页和 ETag/304；relayed_at 不是数的行不进大厅也不报错', async () => {
+  const cookie = approved.session;
+  const t0 = 1764547200;
+  const turns = [1, 2, 3, 4, 5].map((n) => ({ type: 'turn', key: `t9:${n}`, rev: 'r', data: { topic_key: 't9', seq: n, role: n % 2 ? 'owner' : 'agent', status: 'done', body: `第 ${n} 轮`, started_at: t0 + n * 10, ended_at: t0 + n * 10 + 5 } }));
+  const butler = [1, 2, 3, 4].map((n) => ({ type: 'turn', key: `bk:${n}`, rev: 'r', data: { topic_key: 'bk', seq: n, role: n % 2 ? 'owner' : 'agent', status: 'done', body: `管家 ${n}`, started_at: t0 + 100 + n * 10, ended_at: t0 + 100 + n * 10 + 5 } }));
+  const up = await (await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'topic', key: 't9', rev: 'r', data: { title: '分页话题', state: '空闲', number: 9, updated_at: t0 } },
+    { type: 'topic', key: 'bk', rev: 'r', data: { title: '管家', state: '空闲', kind: 'butler', updated_at: t0 + 500 } },
+    ...turns, ...butler,
+    { type: 'turn', key: 't9:6', rev: 'r', data: { topic_key: 't9', seq: 6, role: 'agent', status: 'done', body: '结论发到私聊', ended_at: t0 + 60, relayed_at: t0 + 300 } },
+    { type: 'turn', key: 't9:7', rev: 'r', data: { topic_key: 't9', seq: 7, role: 'agent', status: 'done', body: '坏的 relayed_at', relayed_at: '不是数' } },
+  ] } })).json();
+  assert.equal(up.upserted, 13, JSON.stringify(up));
+
+  // K2：最近两轮、往前翻、翻到头；不带参数是 200 轮；带 after 没有 has_more
+  const last = await (await api('/api/topics/t9/turns?limit=2', { cookie })).json();
+  assert.deepEqual(last.turns.map((t) => t.seq), [6, 7]);
+  assert.equal(last.has_more, true);
+  assert.ok(typeof last.cursor === 'string');
+  const page = await (await api('/api/topics/t9/turns?limit=2&before=6', { cookie })).json();
+  assert.deepEqual(page.turns.map((t) => t.seq), [4, 5]);
+  assert.equal(page.has_more, true);
+  assert.equal('cursor' in page, false, '往前翻不推进游标');
+  assert.equal(page.topic.key, 't9');
+  const head = await (await api('/api/topics/t9/turns?limit=5&before=3', { cookie })).json();
+  assert.deepEqual([head.turns.map((t) => t.seq), head.has_more], [[1, 2], false]);
+  const all = await (await api('/api/topics/t9/turns', { cookie })).json();
+  assert.deepEqual([all.turns.length, all.has_more], [7, false]);
+  const incr = await (await api('/api/topics/t9/turns?after=5&limit=1', { cookie })).json();
+  assert.deepEqual([incr.turns.map((t) => t.seq), 'has_more' in incr], [[6, 7], false]);
+  assert.equal((await api('/api/topics/t9/turns?limit=0', { cookie })).status, 200, 'limit 不合法当没带');
+
+  // K3：时间线上最新的 3 条（管家 4、3 和发到私聊的结论），再往前翻
+  const r1 = await api('/api/room?limit=3', { cookie });
+  assert.equal(r1.status, 200);
+  const room1 = await r1.json();
+  assert.deepEqual(room1.turns.map((t) => t.key), ['t9:6', 'bk:4', 'bk:3']);
+  assert.equal(room1.has_more, true);
+  assert.ok(typeof room1.cursor === 'string');
+  assert.ok(!room1.turns.some((t) => t.key === 't9:7'));
+  const room2 = await (await api(`/api/room?limit=3&before=${t0 + 130}`, { cookie })).json();
+  assert.deepEqual([room2.turns.map((t) => t.key), room2.has_more, room2.cursor], [['bk:2', 'bk:1'], false, null]);
+  // 不带 limit、before：和以前一样，没有 has_more；relayed_at 不是数的那行不在
+  const roomOld = await (await api('/api/room', { cookie })).json();
+  assert.equal('has_more' in roomOld, false);
+  assert.ok(roomOld.turns.some((t) => t.key === 't9:6') && !roomOld.turns.some((t) => t.key === 't9:7'));
+  // 协作的协助方那一行和第 4 轮共用 seq：同一个 seq 的几行一起进出，翻页不漏
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'turn', key: 't9:collab-x', rev: 'r', data: { topic_key: 't9', seq: 4, role: 'agent', status: 'done', body: '协助方的回答', collab: { role: 'helper' } } },
+  ] } });
+  const grp = await (await api('/api/topics/t9/turns?limit=2&before=5', { cookie })).json();
+  assert.deepEqual([grp.turns.map((t) => t.key), grp.has_more], [['t9:3', 't9:4', 't9:collab-x'], true]);
+  const cut = await (await api('/api/topics/t9/turns?limit=1&before=5', { cookie })).json();
+  assert.deepEqual(cut.turns.map((t) => t.key), ['t9:4', 't9:collab-x']);
+  // before 越界当没带（不是 500）
+  const huge = await api('/api/topics/t9/turns?before=10000000000', { cookie });
+  assert.equal(huge.status, 200);
+  assert.equal((await huge.json()).turns.length, 8);
+  assert.equal((await api('/api/room?before=1e15', { cookie })).status, 200);
+  // 大厅：同一时刻的两条（relayed_at 按秒，并列常见）要么都在这一页、要么都不在；整页都并列时整组给
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'turn', key: 't9:8', rev: 'r', data: { topic_key: 't9', seq: 8, role: 'agent', status: 'done', body: '同一秒发到私聊的另一条', ended_at: t0 + 70, relayed_at: t0 + 300 } },
+  ] } });
+  const tie = await (await api('/api/room?limit=1', { cookie })).json();
+  assert.deepEqual([tie.turns.map((t) => t.key).sort(), tie.has_more], [['t9:6', 't9:8'], true]);
+  const tie2 = await (await api('/api/room?limit=2', { cookie })).json();
+  assert.deepEqual(tie2.turns.map((t) => t.key).sort(), ['t9:6', 't9:8']);
+  const tie3 = await (await api('/api/room?limit=3', { cookie })).json();
+  assert.deepEqual(tie3.turns.map((t) => t.key), ['t9:8', 't9:6', 'bk:4']);
+  const next = await (await api(`/api/room?limit=3&before=${t0 + 300}`, { cookie })).json();
+  assert.deepEqual(next.turns.map((t) => t.key), ['bk:4', 'bk:3', 'bk:2']);
+  // ETag：没变回 304
+  const tagged = await api('/api/room', { cookie });
+  const tag = tagged.headers.get('etag');
+  assert.match(tag ?? '', /^W\//u);
+  await tagged.arrayBuffer();
+  const notModified = await api('/api/room', { cookie, headers: { 'if-none-match': tag } });
+  assert.equal(notModified.status, 304);
+  assert.match(notModified.headers.get('server-timing') ?? '', /app;dur=/u);
+  // 统计、专项报告也走自己写出，形状不变
+  const stats = await api('/api/stats', { cookie });
+  assert.equal(stats.status, 200);
+  assert.ok(Array.isArray((await stats.json()).activity));
+  const report = await api('/api/projects/p1/report', { cookie });
+  assert.equal(report.status, 200);
+  assert.ok(report.headers.get('etag'));
+  assert.equal((await report.json()).project_key, 'p1');
+  // 用量明细没推过：和以前一样 200、空正文
+  const detail = await api('/api/usage/detail', { cookie });
+  assert.equal(detail.status, 200);
+  assert.equal(await detail.text(), '');
+});
+
+test('灵敏度（T1082）：K5 回执随带条目先落库、回执状态带 patched；K6 取件跳过在途的 seq；旧 Covey 不带参数和以前一样', async () => {
+  const cookie = approved.session;
+  for (const op of ['k6-a', 'k6-b', 'k5-1']) {
+    assert.equal((await api('/api/outbox', { method: 'POST', cookie, body: { op_id: op, kind: 'say', topic_key: 't9', payload: { text: op } } })).status < 300, true);
+  }
+  const plain = await (await open('inbox', { key: SECOND_KEY })).json();
+  assert.equal('skipping' in plain, false);
+  const a = plain.items.find((i) => i.op_id === 'k6-a');
+  assert.ok(a && plain.items.some((i) => i.op_id === 'k6-b'));
+  const skipped = await (await open(`inbox?skip=${a.seq},abc`, { key: SECOND_KEY })).json();
+  assert.equal(skipped.skipping, true);
+  assert.ok(!skipped.items.some((i) => i.op_id === 'k6-a') && skipped.items.some((i) => i.op_id === 'k6-b'));
+  const waitSkip = await (await open(`inbox?skip=${a.seq}&wait=1`, { key: SECOND_KEY })).json();
+  assert.equal(waitSkip.waited, true);
+  assert.equal(waitSkip.skipping, true);
+
+  // K5：回执带一个问题条目，先落库，再记回执
+  const question = { type: 'question', key: 'q-k5', rev: 'q1', data: { topic_key: 't9', state: 'open', questions: [{ question: '选哪个？', header: '选择', options: [] }], asked_at: Date.now() / 1000 } };
+  const acked = await (await open('ack', { method: 'POST', key: SECOND_KEY, body: { results: [{ op_id: 'k5-1', state: 'done', message: '好' }], items: [question] } })).json();
+  assert.deepEqual([acked.updated, acked.items_upserted, 'items_error' in acked], [1, 1, false]);
+  const status = await (await api('/api/outbox/k5-1', { cookie })).json();
+  assert.equal(status.state, 'done');
+  assert.deepEqual(status.patched.items, [{ type: 'question', key: 'q-k5' }]);
+  assert.ok(typeof status.patched.data_rev === 'string');
+  const snap = await (await api('/api/snapshot', { cookie })).json();
+  assert.ok(snap.questions.some((q) => q.token === 'q-k5'), '回执前条目已在库里');
+  // 发件列表里看不到内部记的 _patched
+  const tt = await (await api('/api/topics/t9/turns?limit=1', { cookie })).json();
+  const ob = tt.outbox.find((o) => o.op_id === 'k5-1');
+  assert.ok(ob && !('_patched' in ob.payload), JSON.stringify(ob));
+  // 超了上限：条目不写，回执照记，说明原因
+  const many = Array.from({ length: 11 }, (_, i) => ({ type: 'turn', key: `t9:x${i}`, rev: 'r', data: { topic_key: 't9', seq: 100 + i, body: 'x' } }));
+  const over = await (await open('ack', { method: 'POST', key: SECOND_KEY, body: { results: [{ op_id: 'k6-a', state: 'done' }], items: many } })).json();
+  assert.equal(over.updated, 1);
+  assert.match(over.items_error, /最多 10 条/u);
+  assert.equal('items_upserted' in over, false);
+  const bad = await (await open('ack', { method: 'POST', key: SECOND_KEY, body: { results: [{ op_id: 'k6-b', state: 'done' }], items: [{ type: 'nope', key: 'x', data: {} }] } })).json();
+  assert.deepEqual([bad.updated, typeof bad.items_error], [1, 'string']);
+  // 旧 Covey：不带 items 的回执和以前一样，回执状态没有 patched
+  assert.equal((await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'k5-old', kind: 'say', topic_key: 't9', payload: { text: 'x' } } })).status < 300, true);
+  const oldAck = await (await open('ack', { method: 'POST', key: SECOND_KEY, body: { results: [{ op_id: 'k5-old', state: 'failed', message: '不行' }] } })).json();
+  assert.deepEqual(oldAck, { ok: true, updated: 1 });
+  const oldStatus = await (await api('/api/outbox/k5-old', { cookie })).json();
+  assert.deepEqual([oldStatus.state, 'patched' in oldStatus], ['failed', false]);
+});
+
 test('登录后：已登录的浏览器列表标出当前这个', async () => {
   const res = await api('/api/auth/sessions', { cookie: approved.session });
   const { sessions } = await res.json();

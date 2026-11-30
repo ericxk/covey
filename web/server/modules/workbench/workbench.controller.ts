@@ -16,9 +16,6 @@ import type {
   UsageDetailResponse,
   HomeFilesResponse,
   UsageResponse,
-  SnapshotResponse,
-  TurnsResponse,
-  RoomResponse,
   TopicDetailResponse,
   UploadDoneResponse,
   UploadPartRequest,
@@ -30,11 +27,13 @@ import type {
   SchedulesResponse,
   MemoryKeyResponse,
 } from '@shared/api.interface';
-import { MEMORY_KEY_RE } from '@shared/api.interface';
+import { MEMORY_KEY_RE, ROOM_LIMIT_MAX, TURNS_LIMIT_MAX } from '@shared/api.interface';
 import { WorkbenchImagesService } from './workbench.images.service';
 import { WorkbenchQueryService } from './workbench.query.service';
 import { WorkbenchUploadsService } from './workbench.uploads.service';
 import { waitSeconds } from './workbench.wake';
+import { forgetBody, respond, timed } from './workbench.respond';
+import { intParam, numParam } from './workbench.util';
 
 /** 页面问回执最多挂多久（秒） */
 const OUTBOX_WAIT_MAX = 8;
@@ -46,15 +45,14 @@ function mustBeOwner(req: Request): void {
   if (!owner || uid !== owner) throw new ForbiddenException('只有主人能用');
 }
 
-/** 把服务端耗时放进 Server-Timing，浏览器的 performance 条目里能读到 */
-async function timed<T>(res: Response, fn: () => Promise<T>): Promise<T> {
-  const t0: bigint = process.hrtime.bigint();
-  try {
-    return await fn();
-  } finally {
-    res.setHeader('Server-Timing', `app;dur=${(Number(process.hrtime.bigint() - t0) / 1e6).toFixed(1)}`);
-  }
-}
+/** 查询参数是 1、true 算开 */
+const flag = (v: unknown): boolean => v === '1' || v === 'true';
+
+/*
+ * 大响应（快照、轮次、大厅、统计、专项报告、用量明细、主目录文件）不 return 给 Nest：workbench.respond.ts 的 respond 序列化一次、
+ * res.end 写出，平台日志拦截器拿到的是 undefined，不再把几 MB 的返回值整个 JSON.stringify 一遍（T1082）。
+ * 响应头 Server-Timing 带 gate（库查询排队）、db（跑库）、app（整个处理）三段；内容不带“此刻”的几个给弱 ETag，没变回 304。
+ */
 
 @Controller('api')
 @NeedLogin()
@@ -85,9 +83,9 @@ export class WorkbenchController {
   /** v52：主目录的文件（AGENTS.md 全文和自己的约定、快照、操作记录、仓库 AGENTS.md 的预览）；Covey 还没推过就是 null。
    *  工作空间页打开时才取；设置快照的 home 块只有元数据 */
   @Get('home-files')
-  homeFiles(@Req() req: Request): Promise<HomeFilesResponse | null> {
+  homeFiles(@Req() req: Request, @Res() res: Response): Promise<void> {
     mustBeOwner(req);
-    return this.svc.homeFiles();
+    return respond<HomeFilesResponse | null>(req, res, () => this.svc.homeFiles(), { etag: true });
   }
 
   /** v37：主记忆（全局和各工作区的原则、知识条目、候选）；Covey 还没推过就是 null。
@@ -129,35 +127,59 @@ export class WorkbenchController {
     return this.svc.tidy();
   }
 
+  /** K1（T1082）：pinc=1（和 since 一起）专项也只回改过的；compact=1 专项不带 memory、library；rev=<data_rev> 没变只回 unchanged。都可不带 */
   @Get('snapshot')
-  snapshot(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Query('since') since?: string): Promise<SnapshotResponse> {
+  snapshot(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Query('since') since?: string,
+    @Query('pinc') pinc?: string,
+    @Query('compact') compact?: string,
+    @Query('rev') rev?: string,
+  ): Promise<void> {
     mustBeOwner(req);
-    return timed(res, () => this.svc.snapshot(since ? String(since) : null));
+    const opts = { pinc: flag(pinc), compact: flag(compact), rev: typeof rev === 'string' ? rev.slice(0, 64) : null };
+    return respond(req, res, () => this.svc.snapshotFor(since ? String(since) : null, opts));
   }
 
+  /** K2（T1082）：不带 after 时 limit（1..200）取最近几轮、before（seq）往前翻，响应带 has_more */
   @Get('topics/:key/turns')
   turns(
     @Req() req: Request,
-    @Res({ passthrough: true }) res: Response,
+    @Res() res: Response,
     @Param('key') key: string,
     @Query('after') after?: string,
     @Query('since') since?: string,
-  ): Promise<TurnsResponse> {
+    @Query('limit') limit?: string,
+    @Query('before') before?: string,
+  ): Promise<void> {
     mustBeOwner(req);
     const n: number = after === undefined || after === '' ? NaN : Number(after);
-    return timed(res, () => this.svc.turns(key, Number.isFinite(n) ? n : null, since ? String(since) : null));
+    // before 越界（seq 是 integer）当没带，不让库报错成 500
+    const page = { limit: intParam(limit, 1, TURNS_LIMIT_MAX), before: intParam(before, 0, 2147483647) };
+    return respond(req, res, () => this.svc.turns(key, Number.isFinite(n) ? n : null, since ? String(since) : null, page));
   }
 
+  /** K3（T1082）：不带 after 时 limit（1..200）按一条时间线取最新几条、before（秒）往前翻，响应带 has_more。内容不带“此刻”，给 ETag */
   @Get('room')
-  room(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Query('after') after?: string): Promise<RoomResponse> {
+  room(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Query('after') after?: string,
+    @Query('limit') limit?: string,
+    @Query('before') before?: string,
+  ): Promise<void> {
     mustBeOwner(req);
-    return timed(res, () => this.svc.room(after ? String(after) : null));
+    // before 是秒，限在 0 到 1e11（公元 5000 年）之间，越界当没带
+    const b: number | null = numParam(before);
+    const page = { limit: intParam(limit, 1, ROOM_LIMIT_MAX), before: b !== null && b >= 0 && b < 1e11 ? b : null };
+    return respond(req, res, () => this.svc.room(after ? String(after) : null, page), { etag: true });
   }
 
   @Get('stats')
-  stats(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<StatsResponse> {
+  stats(@Req() req: Request, @Res() res: Response): Promise<void> {
     mustBeOwner(req);
-    return timed(res, () => this.svc.stats());
+    return respond<StatsResponse>(req, res, () => this.svc.stats());
   }
 
   /** v26：用量页的按天用量；Covey 还没推过是 null */
@@ -169,15 +191,15 @@ export class WorkbenchController {
 
   /** v51：用量页的用量明细（每天按话题、按模型拆开，网页自己按选的日子加）；Covey 还没推过是 null */
   @Get('usage/detail')
-  usageDetail(@Req() req: Request): Promise<UsageDetailResponse | null> {
+  usageDetail(@Req() req: Request, @Res() res: Response): Promise<void> {
     mustBeOwner(req);
-    return this.svc.usageDetail();
+    return respond<UsageDetailResponse | null>(req, res, () => this.svc.usageDetail(), { etag: true });
   }
 
   @Get('projects/:key/report')
-  report(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Param('key') key: string): Promise<ReportResponse> {
+  report(@Req() req: Request, @Res() res: Response, @Param('key') key: string): Promise<void> {
     mustBeOwner(req);
-    return timed(res, () => this.svc.report(key));
+    return respond<ReportResponse>(req, res, () => this.svc.report(key), { etag: true });
   }
 
   @Get('search')
@@ -248,6 +270,8 @@ export class WorkbenchController {
   @Post('uploads/:id/parts')
   uploadPart(@Req() req: Request, @Param('id') id: string, @Body() body: UploadPartRequest): Promise<{ ok: true }> {
     mustBeOwner(req);
+    // 一段 base64 最多几 MB：交给服务后从 req 上拿掉，平台日志拦截器不再整个序列化（T1082）
+    forgetBody(req);
     return this.uploads.part(id, body);
   }
 
@@ -258,18 +282,19 @@ export class WorkbenchController {
     return this.uploads.done(id);
   }
 
+  /** K5（T1082）：Covey 回执随带了条目时，响应带 patched（哪些条目已经在库里），页面取一次增量就够 */
   @Get('outbox/:opId')
   outboxStatus(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Param('opId') opId: string, @Query('wait') wait?: string): Promise<OutboxStatus> {
     mustBeOwner(req);
     // wait（秒，可选，≤8）：还没有回执就挂着等；页面断开了就不再等
     let closed = false;
     res.once('close', () => { closed = true; });
-    return this.svc.outboxStatus(opId, waitSeconds(wait, OUTBOX_WAIT_MAX) * 1000, () => closed);
+    return timed(res, () => this.svc.outboxStatus(opId, waitSeconds(wait, OUTBOX_WAIT_MAX) * 1000, () => closed));
   }
 
   @Post('outbox')
-  outbox(@Req() req: Request, @Body() body: OutboxRequest): Promise<OutboxResponse> {
+  outbox(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Body() body: OutboxRequest): Promise<OutboxResponse> {
     mustBeOwner(req);
-    return this.svc.addOutbox(body);
+    return timed(res, () => this.svc.addOutbox(body));
   }
 }

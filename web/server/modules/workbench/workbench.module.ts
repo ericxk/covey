@@ -9,7 +9,8 @@ import { WorkbenchQueryService } from './workbench.query.service';
 import { WorkbenchSyncService } from './workbench.sync.service';
 import { WorkbenchUploadsService } from './workbench.uploads.service';
 import { BlobPlace, PlatformBlobs, type FileServiceLike } from './workbench.blobs';
-import { gated, GateBusy, inLane, laneOfPath, memory, type Executes } from './workbench.guard';
+import { gated, GateBusy, inRequest, laneOfPath, memory, newCost, requestPrio, type Executes } from './workbench.guard';
+import { INTENT_HEADER } from '@shared/api.interface';
 import { IMAGE_BLOBS, UPLOAD_BLOBS, WB_DB } from './workbench.tokens';
 
 const log = new Logger('Workbench');
@@ -18,7 +19,8 @@ const log = new Logger('Workbench');
  *  别的（增量快照、轮次、发件、回执、Covey 的推送和取件）照常，页面不至于整个打不开 */
 const HEAVY = /\/api\/(snapshot$|stats$|search$|images\/|uploads|projects\/[^/]+\/report$)/u;
 
-/** 每个请求进自己的车道（库查询的闸门按车道限并发）；内存 critical 时重请求回 503 */
+/** 每个请求进自己的车道（库查询的闸门按车道限并发）和档（K4：交互的先排，预取、统计让路，见 requestPrio）；
+ *  内存 critical 时重请求回 503。这个请求在闸门和库里花的时间记在它自己的 ReqCost 里，控制器写进 Server-Timing */
 function laneMiddleware(req: Request, res: Response, next: NextFunction): void {
   const path: string = (req.originalUrl || req.url || '').split('?')[0];
   const lane = laneOfPath(path);
@@ -27,7 +29,8 @@ function laneMiddleware(req: Request, res: Response, next: NextFunction): void {
     res.json({ statusCode: 503, message: '服务端内存紧张，稍后再试' });
     return;
   }
-  inLane(lane, () => next());
+  const prio = requestPrio(lane, req.method || 'GET', path, req.headers[INTENT_HEADER.toLowerCase()], req.headers['content-length']);
+  inRequest(newCost(lane, prio), () => next());
 }
 
 /** 平台的文件存储（妙搭）包成 BlobStore；自托管没有它（垫片里是个空类，没人提供），图片和附件照旧存库里 */
