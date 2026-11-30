@@ -8,7 +8,9 @@ owner's private chat, with 全部导入, 先不导 and 撤销已导入的. Nothi
 - ``repos``: the names noted; ``unfinished``: [{repo, branch, when, last, why: [signal]}] (core/import_candidates.py), at most
   SHOWN; ``projects``: [{repo, branch, days, turns, first}]; ``repos_known``: how many repositories get 知识条目;
 - ``calls``: about how many model calls the click makes; ``batch``: the batch the buttons carry; ``state``: PENDING (the
-  buttons), RUNNING, DONE, SKIPPED, UNDONE or FAILED (a line instead of them, ``outcome`` its words).
+  buttons), RUNNING, DONE, SKIPPED, UNDONE or FAILED (a line instead of them, ``outcome`` its words);
+- ``done`` once 全部导入 ran: {unfinished: [{repo, branch, summary}] (each with 接着做, ``resumed`` the ones clicked),
+  projects: [names handed to the butler], knowledge, rules: how many}.
 
 The words follow the owner's writing guide: what is done and what a click does, plainly, no metaphors, no reassurance.
 """
@@ -23,8 +25,10 @@ TITLE = "首次导入"
 ALL = "bridge_first_import_all"  # 全部导入
 SKIP = "bridge_first_import_skip"  # 先不导
 UNDO = "bridge_first_import_undo"  # 撤销已导入的
-KINDS = frozenset({ALL, SKIP, UNDO})
-LABELS = {ALL: "导入没做完的事、专项和知识条目", SKIP: "先不导入", UNDO: "撤销首次导入"}  # app/card_actions.py ACTIONS.
+RESUME = "bridge_first_import_resume"  # 接着做 (the value carries ``item``, its index in ``done.unfinished``)
+KINDS = frozenset({ALL, SKIP, UNDO, RESUME})
+LABELS = {ALL: "导入没做完的事、专项和知识条目", SKIP: "先不导入", UNDO: "撤销首次导入",
+          RESUME: "接着做导入的事"}  # app/card_actions.py ACTIONS.
 SHOWN = 3
 PENDING, RUNNING, DONE, SKIPPED, UNDONE, FAILED = "pending", "running", "done", "skipped", "undone", "failed"
 WHY = {"asked": "停在你的提问上", "stopped": "被中断", "dirty": "有未提交的改动", "ahead": "分支有未合并的提交"}
@@ -83,7 +87,7 @@ def click_line(view) -> str:
     projects = len(view.get("projects") or [])
     words = f"点「全部导入」后，会把这些会话的摘录发给辅助模型（默认和管家用同一个），判断哪几件真没做完，约 {view.get('calls', 0)} 次调用"
     if projects:
-        words += f"；再建 {projects} 个专项，负责人先整理现状发给你，不派活"
+        words += f"；再请管家开 {projects} 个专项，负责人先整理现状发给你，不派活"
     return words + "。"
 
 
@@ -93,9 +97,41 @@ def buttons(view) -> list:
             text_button("撤销已导入的", {"kind": UNDO, **value})]
 
 
+def done_elements(view) -> list:
+    """What 全部导入 took: each unfinished thing with its summary and 接着做 (已交给管家 once clicked), then the rest."""
+    done, value = view.get("done") or {}, {"batch": view.get("batch", "")}
+    resumed = set(str(key) for key in view.get("resumed") or ())
+    elements = [section("导入的结果", "yes_outlined")]
+    rows = done.get("unfinished") or []
+    if rows:
+        elements.append(md(f"**没做完的事 {len(rows)} 件**"))
+    for index, row in enumerate(rows):
+        line = md(f"{_where(row)}：{_clean(row.get('summary'), 120)}")
+        if str(index) in resumed:
+            elements.append(item(line, text_button("已交给管家", {"kind": RESUME, "item": index, **value}, disabled=True)))
+        else:
+            elements.append(item(line, text_button("接着做", {"kind": RESUME, "item": index, **value}, tone="primary")))
+    words = []
+    if done.get("projects"):
+        words.append(f"已请管家开 {len(done['projects'])} 个专项：{'、'.join(_clean(name, 24) for name in done['projects'])}")
+    words.append(f"记了 {done.get('knowledge', 0)} 条知识条目")
+    words.append(f"{done.get('rules', 0)} 条规矩放进了待审核")
+    elements.append(md("；".join(words) + "。"))
+    return elements
+
+
 def card(view) -> dict:
     """The card of ``view`` (the module's docstring), redrawn whole as its state changes."""
     state = view.get("state") or PENDING
+    if state == DONE:
+        band = ui.conclusion_band("已经导入", "**历史检索、常用路径和没做完的事都导入了**", read_line(view))
+        elements = [band, md(f"管家现在能搜你以前做过的事，共 {view.get('turns', 0)} 轮。{repos_line(view)}"),
+                    *done_elements(view)]
+        if view.get("outcome"):
+            elements.append(note(_clean(view["outcome"], 300)))
+        elements.append(item(md(" "), text_button("撤销已导入的", {"kind": UNDO, "batch": view.get("batch", "")})))
+        head = panel_header(ICON, TITLE, f"最近 {view.get('days', 90)} 天的会话", [TAGS[DONE]])
+        return ui.styled(styled_panel(head, elements, f"{TITLE} · {TAGS[DONE][0]}", spacing="8px"))
     band = ui.conclusion_band("已经导入", "**历史检索和常用路径已建好**", read_line(view))
     elements = [band, md(f"管家现在能搜你以前做过的事，共 {view.get('turns', 0)} 轮。{repos_line(view)}")]
     unfinished, projects = unfinished_lines(view), project_lines(view)

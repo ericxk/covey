@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.cards.batch_switch import LABELS as batch_labels
+from covey.cards import first_import as import_cards
 from covey.cards.project_proposal import LABELS as tidy_labels
 from covey.core import extensions
 
@@ -214,6 +215,10 @@ ACTIONS = {
 ACTIONS.update({kind: CardAction(label) for kind, label in tidy_labels.items()})
 # The 批量换配置 card (app/batch_switch.py): 确认更换, 取消, 再试没换的, the Bridge's before topic routing (PANELS).
 ACTIONS.update({kind: CardAction(label) for kind, label in batch_labels.items()})
+# The 首次导入 card (app/first_import.py): 全部导入 and 接着做 send messages the butler takes as the owner's (bot_only),
+# 先不导 and 撤销已导入的 do not; all the Bridge's, before topic routing (PANELS).
+ACTIONS.update({kind: CardAction(label, bot_only=kind in (import_cards.ALL, import_cards.RESUME))
+                for kind, label in import_cards.LABELS.items()})
 ACTIONS.update({kind: CardAction(label, bot_only=True) for kind, label in extensions.card_kinds().items()})
 BOT_ONLY = frozenset(kind for kind, action in ACTIONS.items() if action.bot_only)
 # What a click on a retired button gets instead (app/task_controls.py retired_action).

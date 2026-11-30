@@ -221,6 +221,23 @@ def meta(state_dir) -> dict:
         conn.close()
 
 
+def counts(state_dir) -> dict:
+    """{claude, codex: sessions, turns} of the index's live turns ({} with no index)."""
+    path = db_path(state_dir)
+    if not path.is_file():
+        return {}
+    conn = connect(path)
+    try:
+        found = {src: n for src, n in conn.execute(
+            "SELECT src, count(DISTINCT session) FROM turns WHERE dead=0 GROUP BY src")}
+        turns = conn.execute("SELECT count(*) FROM turns WHERE dead=0").fetchone()[0]
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+    return {"claude": found.get("claude", 0), "codex": found.get("codex", 0), "turns": turns}
+
+
 def _rank(conn, table, vocab, query, docs, limit):
     toks = list(dict.fromkeys(analyze(query)))
     if not toks:

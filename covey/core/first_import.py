@@ -39,6 +39,37 @@ def folder(state_dir) -> Path:
     return Path(state_dir) / DIR
 
 
+CARD = "card.json"  # The 首次导入 card's record (app/first_import.py): sent once a deployment, its state and what a click took.
+
+
+def card_path(state_dir) -> Path:
+    return folder(state_dir) / CARD
+
+
+def card_lock(state_dir):
+    """The card record's lock: held only to read and write it, never across a Feishu call (rule 1)."""
+    from covey.core.locks import resource_lock
+    return resource_lock("first-import-card", str(card_path(state_dir)))
+
+
+def read_card(state_dir) -> dict:
+    from covey.core.state import read_object
+    return read_object(card_path(state_dir))
+
+
+def update_card(state_dir, change) -> dict:
+    """The card record after ``change(record)``, which returns the new record, or None to leave it as it is."""
+    from covey.core.state import read_for_write
+    with card_lock(state_dir):
+        record = read_for_write(card_path(state_dir))  # Unreadable: nothing written over it.
+        changed = change(record)
+        if changed is None:
+            return record
+        folder(state_dir).mkdir(parents=True, exist_ok=True)
+        write_json(card_path(state_dir), changed, ensure_ascii=False)
+        return changed
+
+
 def batches(state_dir) -> list[dict]:
     """The batches of this state directory, newest first."""
     found = []

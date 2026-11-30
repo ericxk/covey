@@ -62,12 +62,13 @@ class Feature:
     row: str = ""  # The feature whose 后台活最近一次 row its calls are kept under ('' its own).
 
 
-TRACK, TIDY, BACKFILL, LEARN = "track", "tidy", "backfill", "learn"
+TRACK, TIDY, BACKFILL, LEARN, IMPORT = "track", "tidy", "backfill", "learn", "import"
 FEATURES = {
     TRACK: Feature("分流"),
     TIDY: Feature("整理专项", batch=True),
     BACKFILL: Feature("补话题要点", row=TIDY),  # Only inside a 整理 run (app/tidy_run.py), before it judges.
     LEARN: Feature("自动记记忆"),
+    IMPORT: Feature("首次导入"),  # 全部导入 on the 首次导入 card (app/first_import.py), the owner's click.
 }
 # The web page's 后台活最近一次 lists these, in this order.
 SHOWN = (TRACK, TIDY, LEARN)

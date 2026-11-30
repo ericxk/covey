@@ -223,6 +223,17 @@ def sample_cards(work=None):
     welcome = {"host": "devbox", "harnesses": ["Codex"], "down": [["Codex", "没登录"]], "workspace": "work",
                "workdir": str(work), "butler": "", "examples": list(EXAMPLES), "tried": {"1": {"state": SENT}}}
     cards.update(welcome=welcome_card(welcome), welcome_no_butler=welcome_card({**welcome, "butler": NO_CLAUDE, "examples": list(TOPIC_EXAMPLES)}))
+    from covey.cards import first_import as import_cards
+    taken = {"batch": "imp-20261130-170000", "days": 90, "kept_days": 30, "sessions": {"claude": 12, "codex": 3}, "turns": 140,
+             "repos": ["web-app", "lib"], "repos_known": 2, "calls": 4,
+             "unfinished": [{"repo": "web-app", "branch": "fix-login", "when": "2026-11-29T10:00:00Z", "last": "回调地址再查一下",
+                             "why": ["asked", "dirty"]}],
+             "projects": [{"repo": "pipeline", "branch": "cache", "days": 5, "turns": 30, "first": "加缓存"}]}
+    cards.update(first_import=import_cards.card(taken),
+                 first_import_done=import_cards.card({**taken, "state": import_cards.DONE, "resumed": {"0": "sent"}, "done": {
+                     "unfinished": [{"repo": "web-app", "branch": "fix-login", "summary": "登录页跳转改了一半，还差回调地址"}],
+                     "projects": ["pipeline（分支 cache）"], "knowledge": 2, "rules": 1}}),
+                 first_import_undone=import_cards.card({**taken, "state": import_cards.UNDONE, "outcome": "已撤销：去掉了 2 个常用路径、删了历史索引。"}))
     # T669: relays at the top level with 换配置 (a row of its own) and a stop with 换个模型, and the switch card there.
     from covey.app import relay_stops
     from covey.cards.relay_card import DONE, STOPPED, relay_card
@@ -1226,7 +1237,7 @@ class CardActionTableTest(unittest.TestCase):
                                     "bridge_board_seen", "bridge_board_revisit_cancel", "bridge_project_ask_continue", "bridge_project_ask_finish",
                                     "bridge_job_look", "bridge_job_diagnose", "bridge_job_split", "bridge_job_report",
                                     "bridge_welcome_try", "bridge_board_project_go",
-                                    "bridge_board_recover"})  # 看看 reads a stuck task; 查原因 and 拆小再试 queue a turn; 复制诊断 reads an ended one. Triage: the correction queues a message in a member topic; the pause card's two wake the lead. The welcome card's example is the owner's message.
+                                    "bridge_board_recover", "bridge_first_import_all", "bridge_first_import_resume"})  # 看看 reads a stuck task; 查原因 and 拆小再试 queue a turn; 复制诊断 reads an ended one. Triage: the correction queues a message in a member topic; the pause card's two wake the lead. The welcome card's example is the owner's message, and so are the 首次导入 card's 全部导入 and 接着做 messages.
         self.assertFalse(runner_ipc.forward_card_action(Runtime(script_path="unit"), None, {},
                                                      {"kind": "bridge_fork"}))
 

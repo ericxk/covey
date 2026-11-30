@@ -119,7 +119,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     EARLY = ('workspace_manager', 'launch_model_picker', 'directory_picker', 'harness_switch', 'rewind')
     PANELS = ('proxy.panel', 'proxy.resend', 'proxy.owner_send', 'nodes.panel',
               'butler_panel', 'settings_hub', 'settings_hub.memory', 'overview', 'digest', 'app_setup', 'welcome',
-              'group_menu', 'project_tidy', 'collab.cards', 'web_login', 'fold_close', 'batch_switch')
+              'group_menu', 'project_tidy', 'collab.cards', 'web_login', 'fold_close', 'batch_switch', 'first_import')
 
     # What only the Bridge uses, built by _build_parts: at once in the Bridge (the default), on first use in a
     # task runner (``task_runner=True``), which rarely meets any of it.
@@ -128,7 +128,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
              'settings_hub', 'overview', 'butler_env', 'butler_tools', 'butler_search', 'memguard_alerts', 'storage_alerts', 'home_switch', 'digest', 'memory_tidy',
              'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'projects', 'project_tidy',
              'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards',
-             'welcome', 'revisits', 'schedules', 'collab', 'fold_close', 'owner_ledger', 'quota_watch', 'batch_switch')
+             'welcome', 'revisits', 'schedules', 'collab', 'fold_close', 'owner_ledger', 'quota_watch', 'batch_switch',
+             'first_import')
 
     def __init__(self, *, script_path, component_factory=components, task_runner=False):
         self.runtime = Runtime(script_path=script_path)
@@ -276,6 +277,10 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # The welcome card (app/welcome.py): once per new deployment, at the top of the owner's private chat; its
             # examples are taken as the owner's own messages, through handle_event.
             self.welcome = Welcome(self.runtime, self.messenger, self.voice, self.topics, self.handle_event)
+            # The 首次导入 card (app/first_import.py): after a new deployment's import, what it took and 全部导入; its
+            # project and 接着做 messages are taken as the owner's own, through handle_event.
+            from covey.app.first_import import FirstImport
+            self.first_import = FirstImport(self.runtime, self.messenger, self.voice, self.topics, self.handle_event)
             # The 派发卡 (app/dispatch_cards.py), when COVEY_DISPATCH_CARD=1: the thread that keeps the cards of
             # the work the butler handed to topics up to date; without the switch it has no thread.
             self.dispatch_cards = DispatchCards(self.runtime, self.messenger, self.voice, self.titles)
@@ -325,7 +330,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                         self.proxy,
                         self.overview, self.topic_seen, self.butler_tools,
                         self.butler_search, self.settings_hub, self.butler, self.digest, self.memory_tidy, self.app_setup,
-                        self.welcome,
+                        self.welcome, self.first_import,
                         self.dispatch_cards, self.project_cards, self.projects, self.project_tidy,
                         self.project_loop, self.devices, self.nodes, self.web_sync, self.source_watch,
                         self.revisits, self.schedules, self.collab, self.owner_ledger, self.quota_watch, *self.extension_features)

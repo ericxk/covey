@@ -51,6 +51,7 @@ from covey.cards.board import KINDS as BOARD_KINDS
 from covey.cards.app_setup import SKIP as APP_SETUP_SKIP, START as APP_SETUP_START
 from covey.cards.welcome import KIND as WELCOME_KIND
 from covey.cards.batch_switch import KINDS as BATCH_SWITCH_KINDS
+from covey.cards.first_import import KINDS as IMPORT_KINDS
 from covey.cards.web_login import KINDS as WEB_LOGIN_KINDS
 from covey.cards import launch_config
 from covey.cards.rewind import KINDS as REWIND_KINDS
@@ -105,6 +106,7 @@ class CardActionTableTest(unittest.TestCase):
         before_routing |= {OWNER_SEND, OWNER_SEND_DROP, OWNER_SEND_PICK,
                            OWNER_SEND_ASK}  # The 代发草稿 card (app/owner_send.py).
         before_routing |= BATCH_SWITCH_KINDS  # The 批量换配置 card (app/batch_switch.py).
+        before_routing |= IMPORT_KINDS  # The 首次导入 card (app/first_import.py).
         init = next(node for node in walk(parse(read(PACKAGE / "app" / "app.py")))
                     if isinstance(node, ast.FunctionDef) and node.name == "__init__")
         components = {node.targets[0].attr: getattr(bridge_app, node.value.func.id) for node in walk(init)
@@ -1087,7 +1089,7 @@ class AssistExitTest(unittest.TestCase):
                     "app/patrol_rules.py", "core/patrol.py", "app/memory_candidates.py", "app/memory_harvest.py",
                     "core/harness_memory.py"):
             self.assertFalse((PACKAGE / rel).exists(), rel)
-        self.assertEqual(set(assist.FEATURES), {"track", "tidy", "backfill", "learn"})
+        self.assertEqual(set(assist.FEATURES), {"track", "tidy", "backfill", "learn", "import"})
         self.assertEqual(assist.SHOWN, ("track", "tidy", "learn"))
         for rel in ("app/stuck_check.py", "app/memory_tidy.py"):
             with self.subTest(rel=rel):
@@ -1101,7 +1103,7 @@ class AssistExitTest(unittest.TestCase):
     def test_every_feature_is_asked_through_the_exit(self):
         from covey.app import assist
         users = {"track": "app/butler_tracks.py", "tidy": "app/tidy_run.py", "backfill": "app/project_sorter.py",
-                 "learn": "app/memory_learn.py"}
+                 "learn": "app/memory_learn.py", "import": "app/first_import.py"}
         self.assertEqual(set(users), set(assist.FEATURES))
         for feature, rel in users.items():
             with self.subTest(feature=feature):

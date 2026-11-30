@@ -292,3 +292,17 @@ def repo_excerpts(state_dir, path, *, now=None) -> dict:
             finals.append(" ".join(final.split())[:300])
     commands = sorted(counts.items(), key=lambda pair: pair[1], reverse=True)[:MAX_COMMANDS]
     return {"commands": commands, "finals": finals}
+
+
+def last_answer(state_dir, session) -> str:
+    """The last conclusion the index has of ``session`` (400 characters), '' when none."""
+    db = history_index.db_path(state_dir)
+    if not session or not db.is_file():
+        return ""
+    conn = history_index.connect(db)
+    try:
+        row = conn.execute("SELECT final FROM turns WHERE dead=0 AND session=? AND final!='' ORDER BY ts DESC LIMIT 1",
+                           (session,)).fetchone()
+    finally:
+        conn.close()
+    return " ".join(str(row[0]).split())[:400] if row else ""

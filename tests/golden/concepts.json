@@ -289,6 +289,10 @@
    "bridge_digest_worktrees",
    "bridge_dispatch_steer",
    "bridge_dispatch_stop",
+   "bridge_first_import_all",
+   "bridge_first_import_resume",
+   "bridge_first_import_skip",
+   "bridge_first_import_undo",
    "bridge_fold_close",
    "bridge_fork",
    "bridge_group_menu",
@@ -515,7 +519,8 @@
    "转成专项",
    "转给管家",
    "辅助模型",
-   "项目简报（页面标签、界面上简称简报）"
+   "项目简报（页面标签、界面上简称简报）",
+   "首次导入"
   ]
  },
  "approved": []

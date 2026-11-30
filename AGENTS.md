@@ -142,6 +142,7 @@
 | `app/directory_picker.py` | Bounded directory browsing: one listing or name search at a time, never on the event threads |
 | `app/dispatch_cards.py` | 派发卡, when COVEY_DISPATCH_CARD=1 |
 | `app/doctor_panel.py` | The 设置 card's 诊断 tab: what service/doctor.py finds of this deployment, in a few lines |
+| `app/first_import.py` | 首次导入卡 at the Bridge: once the import ./install starts in the background is done, one card at the top of the … |
 | `app/fold_close.py` | A fold closed by a click on its text: 这一轮中途的汇报 under a relay |
 | `app/forks.py` | Forks: a new topic that continues from another topic, opened by the butler's topic_fork |
 | `app/form_cards.py` | Form cards: a card with a record of its own that every click on it reads |
@@ -325,7 +326,7 @@
 | `cards/doctor_card.py` | The 设置 card's 诊断 tab: what service/doctor.py found of this deployment, a line a part, in words |
 | `cards/elements.py` | Schema 2.0 card skeletons and the buttons several cards share |
 | `cards/facts.py` | A turn's figures from its process snapshot, worked out in one place for the task card's tiles and the answer … |
-| `cards/first_import.py` | The 导入总览卡: what the first part took on its own (本机历史检索、常用路径) and what one click takes on (没做完的事, 专项, 规矩和知识条目 … |
+| `cards/first_import.py` | The 首次导入 card: what the import already took on its own (本机历史检索、常用路径) and what one click adds (没做完的事, 专项 … |
 | `cards/held_note.py` | A held note's card: a message sent while the topic's questions wait, saved to go with the answer |
 | `cards/launch_config.py` | The launch card: its form and the model-scoped reasoning choices on it, and the settings list it shares with … |
 | `cards/launch_receipt.py` | The card a submitted launch form becomes: its immutable topic configuration |
