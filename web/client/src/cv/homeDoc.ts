@@ -1,5 +1,5 @@
 // 主目录 AGENTS.md 文档块（HomeDoc.tsx）的纯函数：Markdown 切成块、编辑后按块拼回（没动的块一个字节不变，改了的才按编辑器的写法重写）、
-// 标准段和「自己的约定」分开、冲突时比对和「在磁盘版上接着改」、按行对比。
+// 标准段和「自己的约定」分开、冲突时比对和「在磁盘版基础上合并」、按行对比。
 // 编辑器把整份文件重新写一遍会改掉主人原来的写法（列表间的空行、转义、结尾换行），所以没碰过的块原样保留，只有改过的块才用
 // 编辑器的 Markdown。不碰 DOM、不引 TipTap：测试直接导入（scripts/workspace.test.mjs），切块要的词法记号由调用方给（marked 的 lexer）。
 
@@ -123,7 +123,7 @@ export const headsLine = (heads: string[]): string => (heads.length ? `共 ${hea
 
 /* ---------- 冲突 ---------- */
 const norm = (s: string): string => s.replace(/\s+$/gmu, '').trim();
-/** 「在磁盘版上接着改」：网页上新加或改过的块（打开时的版本里没有的）按顺序追加到磁盘版末尾；没有就是磁盘版本身 */
+/** 「在磁盘版基础上合并」：网页上新加或改过的块（打开时的版本里没有的）按顺序追加到磁盘版末尾；没有就是磁盘版本身 */
 export function mergeAppend(base: string, web: string, disk: string): { text: string; added: number } {
   const had = new Set<string>([...roughBlocks(base), ...roughBlocks(disk)].map(norm));
   const fresh: string[] = roughBlocks(web).filter((b: string) => b.trim() && !had.has(norm(b)));

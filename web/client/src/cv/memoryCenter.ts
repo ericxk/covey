@@ -431,15 +431,15 @@ export const acceptPathOp = (r: Pick<MemoryReviewItem, 'key' | 'path'>, note?: s
   const n: string = (note ?? '').trim();
   return op('accept', [r.key], n && n !== (r.path?.note ?? '') ? { text: n } : {});
 };
-/* AGENTS.md 建议（type env，v53）：一行灰字（和 covey/cards/memory_panel.py ENV_WORDS 同一句）；写进 AGENTS.md 要看预览，在「工作空间」页做，
+/* AGENTS.md 建议（type env，v53）：一行灰字（和 covey/cards/memory_panel.py ENV_WORDS 同一句）；写入 AGENTS.md 要看预览，在「工作空间」页做，
    这里只有「改记进记忆」和「不要」 */
-export const ENV_WORDS = '像本机环境说明，建议写进主目录的 AGENTS.md：到网页的工作空间里看过预览再写';
+export const ENV_WORDS = '像本机环境说明，建议写入主目录的 AGENTS.md：到网页的工作空间里看过预览再写';
 /** 「改记进记忆」：以主人的决定为准记进全局记忆（Covey 只跳过本机环境那一道闸） */
 export const keepInMemoryOp = (r: Pick<MemoryReviewItem, 'key'>): MemoryEditPayloadV43 => op('accept', [r.key], { to: 'memory' });
-/** 工作空间里「写进 AGENTS.md」（B1）：看预览时 AGENTS.md 的 sha 作 base，Covey 重读磁盘对不上就不写（终端里有人改过） */
+/** 工作空间里「写入 AGENTS.md」（B1）：看预览时 AGENTS.md 的 sha 作 base，Covey 重读磁盘对不上就不写（终端里有人改过） */
 export const writeAgentsOp = (r: Pick<MemoryReviewItem, 'key'>, sha: string): MemoryEditPayloadV43 => op('accept', [r.key], { to: 'agents', base: sha });
 /** 工作空间里 AGENTS.md 建议的一行灰字 */
-export const ENV_HERE_WORDS = '内容像本机的环境说明，建议写进主目录的 AGENTS.md（写入前先预览），也可以改记进记忆';
+export const ENV_HERE_WORDS = '内容像本机的环境说明，建议写入主目录的 AGENTS.md（写入前先预览），也可以改记进记忆';
 /** 预览里写进去之前的最后几行：Covey 新建的主目录接在「自己的约定」后面（own），接管的接在整份文件后面 */
 export function agentsTail(a: { text: string; own: string | null } | null | undefined, n = 4): { where: string; lines: string[] } {
   if (!a) return { where: '', lines: [] };

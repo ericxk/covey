@@ -1,5 +1,5 @@
 // 设置里「工作空间」整页（B2）的纯函数：本机与设备按机器分组和折叠、产物目录模板（中文变量、例子、校验）、换主目录的横幅和抽屉、
-// AGENTS.md 文档块的切块拼回（没动的块逐字节不变）、标准段、冲突时「在磁盘版上接着改」、按行对比、历史；再读页面源码核对拆成的几个组件和地址参数。
+// AGENTS.md 文档块的切块拼回（没动的块逐字节不变）、标准段、冲突时「在磁盘版基础上合并」、按行对比、历史；再读页面源码核对拆成的几个组件和地址参数。
 // 跑：node --import ./scripts/alias.mjs --test scripts/workspace.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -95,7 +95,7 @@ test('主目录一行事实和换主目录的横幅：等空闲能取消、重�
   assert.equal(W.switching(sw('done')), false);
 });
 
-test('抽屉：检查结果分条（绿勾、红叉、蓝色说明），两张单选卡按目录自动选，家目录被拒时写「先改好路径」', () => {
+test('抽屉：检查结果分条（绿勾、红叉、蓝色说明），两张单选卡按目录自动选，家目录被拒时写「路径不对，先改路径」', () => {
   const items = (bad = {}) => ['absolute', 'home_dir', 'system', 'data', 'install', 'parent', 'writable', 'same', 'local']
     .map((key) => ({ key, ok: !bad[key], words: bad[key] ?? '' }));
   const facts = (f = {}) => ({ exists: true, empty: false, entries: 214, agents: true, claude: false, seeded: false, git: false, free: 2.3 * 1024 ** 4, ...f });
@@ -112,11 +112,11 @@ test('抽屉：检查结果分条（绿勾、红叉、蓝色说明），两张�
   assert.ok(hr.some((r) => r.tone === 'bad' && /家目录/u.test(r.text)));
   assert.ok(!hr.some((r) => r.text.startsWith('是绝对路径')), '家目录没过：第一行不打勾');
   assert.deepEqual(W.modeChoice(home).pick, null);
-  assert.equal(W.drawerFoot({ input: '/home/me', checking: false, check: home, at: 0, now: 0, can: true, why: '' }), '先改好路径');
+  assert.equal(W.drawerFoot({ input: '/home/me', checking: false, check: home, at: 0, now: 0, can: true, why: '' }), '路径不对，先改路径');
   assert.equal(W.drawerFoot({ input: '/a', checking: false, check: ok, at: 100, now: 102, can: true, why: '' }), '已检查 · 刚刚');
   assert.equal(W.drawerFoot({ input: '/a', checking: true, check: null, at: 0, now: 0, can: true, why: '' }), '检查中…');
   assert.equal(W.drawerFoot({ input: '/a', checking: false, check: ok, at: 0, now: 0, can: false, why: '换不了' }), '换不了');
-  assert.equal(W.drawerFoot({ input: '/home/me', checking: false, check: home, at: 0, now: 0, can: false, why: '换不了' }), '先改好路径', '路径不对先说路径');
+  assert.equal(W.drawerFoot({ input: '/home/me', checking: false, check: home, at: 0, now: 0, can: false, why: '换不了' }), '路径不对，先改路径', '路径不对先说路径');
   assert.deepEqual(W.checkRows({ ok: false, items: [{ key: 'absolute', ok: false, words: '要写完整路径，从 / 开头' }], facts: facts({ exists: false }) }),
     [{ tone: 'bad', text: '要写完整路径，从 / 开头' }], '不是绝对路径：只有一条，不写目录的说明');
   assert.match(W.restartWords(3), /在做的 3 个话题留在原目录做完/u);
@@ -191,7 +191,7 @@ test('标准段：标记恰好一对才拆（前面的、标准段、自己的�
   assert.equal(H.rulesPart('<!-- covey-home-rules:end -->\n<!-- covey-home-rules:begin v2 -->\n'), null, '结束在开始前面');
 });
 
-test('冲突：「在磁盘版上接着改」把网页上新加或改过的块接到磁盘版末尾；对比按行，左右两栏把连着的删和加并排', () => {
+test('冲突：「在磁盘版基础上合并」把网页上新加或改过的块接到磁盘版末尾；对比按行，左右两栏把连着的删和加并排', () => {
   const base = '# A\n\n- 一\n\n- 二\n';
   const web = '# A\n\n- 一（网页改的）\n\n- 二\n\n- 三（网页加的）\n';
   const disk = '# A\n\n- 一\n\n- 二\n\n终端里加了一段。\n';
@@ -237,9 +237,9 @@ test('页面源码：拆成 Workspace、HomeDrawer、HomeDoc、MachineCard、Pat
   const mc = src('MachineCard.tsx');
   assert.ok(mc.includes('<DeviceMonitor r={r} range={c.range} now={now} />') && mc.includes('W.NO_MONITOR') && mc.includes('DM.RANGE_KEY'));
   const doc = src('HomeDoc.tsx');
-  for (const have of ["from '@tiptap/markdown'", 'H.assemble(', "what: 'home_snapshot_peek'", "what: 'home_file_restore'", "what: 'home_file_save'", 'base_sha: s.saved.sha', 'own: text', '用磁盘上的重来', '在磁盘版上接着改', '看对比', 'Covey 标准段', '自己的约定 · Covey 升级时保留', '对之后新开的话题生效']) assert.ok(doc.includes(have), have);
+  for (const have of ["from '@tiptap/markdown'", 'H.assemble(', "what: 'home_snapshot_peek'", "what: 'home_file_restore'", "what: 'home_file_save'", 'base_sha: s.saved.sha', 'own: text', '改用磁盘上的版本', '在磁盘版基础上合并', '看对比', 'Covey 标准段', '自己的约定 · Covey 升级时保留', '对之后新开的话题生效']) assert.ok(doc.includes(have), have);
   const dr = src('HomeDrawer.tsx');
-  for (const have of ["what: 'home_check'", "what: 'home_set'", 'CHECK_MS = 400', '先改好路径', '保存并重启 Covey', '在 AGENTS.md 开头加上 Covey 标准段']) assert.ok(dr.includes(have) || src('workspace.ts').includes(have), have);
+  for (const have of ["what: 'home_check'", "what: 'home_set'", 'CHECK_MS = 400', '路径不对，先改路径', '保存并重启 Covey', '在 AGENTS.md 开头加上 Covey 标准段']) assert.ok(dr.includes(have) || src('workspace.ts').includes(have), have);
   const pr = src('PathRows.tsx');
   assert.ok(pr.includes('W.peekLines(peek, 12)') && pr.includes('网页不读取远端文件'));
   const css = src('workspace.css');

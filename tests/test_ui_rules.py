@@ -674,10 +674,10 @@ class MemoryPathsTest(unittest.TestCase):
 class WorkspacePageTest(unittest.TestCase):
     """U26: 设置's 工作空间 (/settings/workspace) as the owner's chosen samples s1, s2, s2b have it: its line of grey words, the
     change of home's banner, then 主目录 (the template's variables in Chinese, 「更改…」's drawer: 520px on the right, 92% from
-    the bottom on a phone, the check item by item, the two cards, the restart warning above the buttons, 先改好路径), the home's
+    the bottom on a phone, the check item by item, the two cards, the restart warning above the buttons, 路径不对，先改路径), the home's
     AGENTS.md (its 建议 on top, written only after their preview; the document edited in place and saved as you stop, the blocks not
-    touched kept byte for byte, the standard part folded and read only, a terminal's change never overwritten: 看对比 / 用磁盘上的重来 /
-    在磁盘版上接着改; 历史), 技能和搜索排除, 本机与设备 (one card a machine, 本机 first, the monitor charts, the paths under it, folded
+    touched kept byte for byte, the standard part folded and read only, a terminal's change never overwritten: 看对比 / 改用磁盘上的版本 /
+    在磁盘版基础上合并; 历史), 技能和搜索排除, 本机与设备 (one card a machine, 本机 first, the monitor charts, the paths under it, folded
     past 8, the frozen on a line, the ones of no listed device on a card of their own); 设置's search finds its parts."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
@@ -700,11 +700,11 @@ class WorkspacePageTest(unittest.TestCase):
     def test_the_agents_md_is_edited_in_place_and_never_overwrites_the_disk(self):
         doc = self.read("HomeDoc.tsx")
         self.assertIn('id="ws-suggest-env"', doc)
-        # 写进 AGENTS.md: a preview first, then 确认写进 with the sha it previewed.
+        # 写入 AGENTS.md: a preview first, then 确认写入 with the sha it previewed.
         self.assertIn("writeAgentsOp(r, agents.sha)", doc)
-        self.assertLess(doc.index('data-testid="workspace-env-preview"'), doc.index("确认写进"))
-        for words in ("写进 AGENTS.md", "改记进记忆", "不要", "Covey 标准段", "自己的约定 · Covey 升级时保留", "对之后新开的话题生效", "看对比", "用磁盘上的重来",
-                      "在磁盘版上接着改", "换回这一版", "H.assemble(", "base_sha: s.saved.sha"):
+        self.assertLess(doc.index('data-testid="workspace-env-preview"'), doc.index("确认写入"))
+        for words in ("写入 AGENTS.md", "改记进记忆", "不要", "Covey 标准段", "自己的约定 · Covey 升级时保留", "对之后新开的话题生效", "看对比", "改用磁盘上的版本",
+                      "在磁盘版基础上合并", "换回这一版", "H.assemble(", "base_sha: s.saved.sha"):
             with self.subTest(words=words):
                 self.assertIn(words, doc)
         self.assertIn("const SAVE_MS = 1500;", doc)
@@ -714,7 +714,7 @@ class WorkspacePageTest(unittest.TestCase):
         for words in ("const CHECK_MS = 400;", "Covey 新建", "接管已有目录", "在 AGENTS.md 开头加上 Covey 标准段", "保存后 Covey 重启一次，十几秒。", "保存并重启 Covey"):
             with self.subTest(words=words):
                 self.assertIn(words, drawer)
-        self.assertIn("if (o.check && !o.check.ok) return '先改好路径';", self.read("workspace.ts"))
+        self.assertIn("if (o.check && !o.check.ok) return '路径不对，先改路径';", self.read("workspace.ts"))
         css = self.read("workspace.css")
         self.assertRegex(css, r"\.cv \.ws-drawer\{[^}]*width:520px")
         self.assertRegex(css.split("@media (max-width:640px)")[1], r"\.cv \.ws-drawer\{[^}]*height:92vh")

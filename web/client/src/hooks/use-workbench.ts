@@ -376,7 +376,7 @@ export const useSchedules = (enabled = true) =>
   });
 
 export const HOME_FILES_KEY = ['home-files'] as const;
-/** v52：主目录的文件（AGENTS.md 全文等），只在要看的时候取（B1：工作空间里 AGENTS.md 建议「写进 AGENTS.md」的预览）；不轮询，打开预览时取一次 */
+/** v52：主目录的文件（AGENTS.md 全文等），只在要看的时候取（B1：工作空间里 AGENTS.md 建议「写入 AGENTS.md」的预览）；不轮询，打开预览时取一次 */
 export const useHomeFiles = (enabled = true) =>
   useQuery<HomeFilesResponse | null>({ queryKey: HOME_FILES_KEY, queryFn: fetchHomeFiles, enabled, staleTime: 2000, gcTime: KEEP_MS, retry: 1 });
 

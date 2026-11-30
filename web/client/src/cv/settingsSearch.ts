@@ -98,7 +98,7 @@ export function workspaceItems(data: Pick<SettingsData, 'home' | 'repos' | 'node
   const repos: SettingsReposPage | null = isPage<SettingsReposPage>(data.repos) && Array.isArray(data.repos.items) ? data.repos : null;
   const nodes: SettingsNodesPage | null = isPage<SettingsNodesPage>(data.nodes) && Array.isArray(data.nodes.items) ? data.nodes : null;
   const homePath: string = home?.path || (repos?.home?.tail ? `…/${repos.home.tail.replace(/^(?:…|\.\.\.)?\/*/u, '')}` : '');
-  if (homePath) add('home', '主目录', [homePath, home ? (home.kind === 'seeded' ? 'Covey 新建' : '接管') : ''].filter(Boolean).join(' · '), at('home'), 'home 工作目录 workdir 开工');
+  if (homePath) add('home', '主目录', [homePath, home ? (home.kind === 'seeded' ? 'Covey 新建' : '已有目录') : ''].filter(Boolean).join(' · '), at('home'), 'home 工作目录 workdir 开工 接管');
   if (home) {
     const c = home.config;
     add('runs', '产物目录', c.configured ? c.runs_template : '未设置，话题的输出放在 Covey 的状态目录里', at('home'), 'runs 输出 产物 模板 脚本目录 sessions');

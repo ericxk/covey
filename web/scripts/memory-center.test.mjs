@@ -568,7 +568,7 @@ test('B3：专项页的只读「决定」——在办和办完的，新的在前
   assert.equal(C.decisionWords({ text: '', title: '只有标题' }), '只有标题');
 });
 
-test('B1：⌘K 记忆命中带范围（专项的去专项页）；归工作空间的待审核是常用路径建议和 AGENTS.md 建议；写进 AGENTS.md 带预览时的 sha', () => {
+test('B1：⌘K 记忆命中带范围（专项的去专项页）；归工作空间的待审核是常用路径建议和 AGENTS.md 建议；写入 AGENTS.md 带预览时的 sha', () => {
   const titles = [['RA1', '全局一条', 'global:x', 'rule', 'global'], ['RB2', '专项一条', 'project:p1:y', 'rule', 'p:p1'], ['DC3', '答过', 'decision:p2:z', 'decision']];
   const hits = C.searchTitles(titles, '一条', 8);
   assert.deepEqual(hits.map((h) => [h.code, h.scope]), [['RA1', 'global'], ['RB2', 'p:p1']]);

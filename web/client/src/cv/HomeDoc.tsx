@@ -25,8 +25,8 @@ import * as W from './workspace';
    编辑器复用记忆画布的 TipTap 栈（StarterKit + Markdown）：标题、段落、列表、行内代码、代码块，悬停时左边出把手拖动整块，回车新起一块，
    停笔约 1.5 秒或失焦自动保存（⌘S 立即存）。没碰过的块原样写回（homeDoc.ts assemble），html 注释、表格这类原样当一块等宽源码。
    有标准段（标记恰好一对）时标准段折成一张带锁的虚线卡（只读「展开看」），下面只改「自己的约定」、只发 own，标记坏不了；没有标准段的
-   接管主目录整份可改、发 text。每次保存带打开时的 sha（home_file_save 的 base_sha），终端里改过就不写：三选一（看对比 / 用磁盘上的重来 /
-   在磁盘版上接着改）。「历史」列最近 30 份快照，按需读全文对比（home_snapshot_peek，v55），「换回这一版」走 home_file_restore。 */
+   接管主目录整份可改、发 text。每次保存带打开时的 sha（home_file_save 的 base_sha），终端里改过就不写：三选一（看对比 / 改用磁盘上的版本 /
+   在磁盘版基础上合并）。「历史」列最近 30 份快照，按需读全文对比（home_snapshot_peek，v55），「换回这一版」走 home_file_restore。 */
 
 const SAVE_MS = 1500;
 const MAX_BYTES = 64 * 1024;
@@ -85,7 +85,7 @@ export interface DocHandle {
   text: () => string;
   /** 换成这份字（不算改动） */
   load: (text: string) => void;
-  /** 在末尾接几块 Markdown（「在磁盘版上接着改」），算改动 */
+  /** 在末尾接几块 Markdown（「在磁盘版基础上合并」），算改动 */
   append: (md: string) => void;
   /** 末尾新起一节（## ） */
   addSection: () => void;
@@ -270,7 +270,7 @@ const DocEditor = forwardRef<DocHandle, { placeholder: string; editable: boolean
 DocEditor.displayName = 'DocEditor';
 
 /* ---------- AGENTS.md 建议（待审核 type env） ---------- */
-/** 「写进 AGENTS.md」先在下面展开预览（AGENTS.md 最后几行 + 要加的那一行），确认时带着预览时的 sha（终端里改过就不写）；
+/** 「写入 AGENTS.md」先在下面展开预览（AGENTS.md 最后几行 + 要加的那一行），确认时带着预览时的 sha（终端里改过就不写）；
  *  「改记进记忆」以你的决定为准记进全局；「不要」。AGENTS.md 正在改着（没存）时先不写，免得和自己撞 */
 export const EnvCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx; home: SettingsHomePage | null; agents: HomeFiles['agents'] | null; busy: string }> = ({ r, ctx, home, agents, busy: docBusy }) => {
   const [open, setOpen] = useState<boolean>(false);
@@ -309,12 +309,12 @@ export const EnvCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx; home: SettingsHo
         {open ? (
           <>
             <button type="button" className="mc-btn pri" disabled={busy || !agents || !!docBusy} data-testid="workspace-env-write"
-              onClick={() => { if (agents) void ctx.run(r.key, writeAgentsOp(r, agents.sha), '已写进 AGENTS.md').then((ok: boolean) => { if (ok) setOpen(false); }); }}>确认写进</button>
+              onClick={() => { if (agents) void ctx.run(r.key, writeAgentsOp(r, agents.sha), '已写入 AGENTS.md').then((ok: boolean) => { if (ok) setOpen(false); }); }}>确认写入</button>
             <button type="button" className="mc-btn" disabled={busy} onClick={() => setOpen(false)}>取消</button>
           </>
         ) : (
           <>
-            <button type="button" className="mc-btn pri" disabled={busy || !!noFile} title={noFile || undefined} onClick={() => setOpen(true)} data-testid="workspace-env-open">写进 AGENTS.md</button>
+            <button type="button" className="mc-btn pri" disabled={busy || !!noFile} title={noFile || undefined} onClick={() => setOpen(true)} data-testid="workspace-env-open">写入 AGENTS.md</button>
             <button type="button" className="mc-btn" disabled={busy} onClick={() => void ctx.run(r.key, keepInMemoryOp(r), '已记进记忆')}>改记进记忆</button>
             <button type="button" className="mc-btn" disabled={busy} onClick={() => void ctx.run(r.key, rejectOp(r), '已不要')}>不要</button>
           </>
@@ -445,7 +445,7 @@ export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryRev
   const [claude, setClaude] = useState<string>(home.agents?.claude ?? '');
   const [conflict, setConflict] = useState<Conflict | null>(null);
   const [showDiff, setShowDiff] = useState<boolean>(false);
-  const [held, setHeld] = useState<string>(''); // 「在磁盘版上接着改」之后：不自动存，等你看一眼点「保存」
+  const [held, setHeld] = useState<string>(''); // 「在磁盘版基础上合并」之后：不自动存，等你看一眼点「保存」
   const [hist, setHist] = useState<boolean>(false);
   const [rulesOpen, setRulesOpen] = useState<boolean>(false);
   const [notice, setNotice] = useState<string>('');
@@ -591,8 +591,8 @@ export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryRev
           <p><b>这份文件在终端里被改过</b>（{W.whenWord(home.agents?.mtime || conflict.at)}）。网页上的改动没有写进文件，仍保留在下面。</p>
           <div className="ws-acts">
             <button type="button" className="btn sm" onClick={() => setShowDiff(!showDiff)} data-testid="home-doc-conflict-diff">{showDiff ? '收起对比' : '看对比'}</button>
-            <button type="button" className="btn sm" onClick={() => void takeDisk()} data-testid="home-doc-conflict-disk">用磁盘上的重来</button>
-            <button type="button" className="btn sm pri" onClick={goOn} data-testid="home-doc-conflict-merge">在磁盘版上接着改</button>
+            <button type="button" className="btn sm" onClick={() => void takeDisk()} data-testid="home-doc-conflict-disk">改用磁盘上的版本</button>
+            <button type="button" className="btn sm pri" onClick={goOn} data-testid="home-doc-conflict-merge">在磁盘版基础上合并</button>
           </div>
           {showDiff ? <SideBySide left={conflict.disk} right={conflict.web} leftTitle="磁盘上的版本（终端里改的）" rightTitle="网页上的版本（你改的）" /> : null}
         </div>

@@ -82,7 +82,7 @@ test('工作空间（B1）：主目录、产物目录、缓存和临时文件、
   assert.deepEqual(hit('.ignore'), ['搜索排除']);
   assert.deepEqual(hit('技能'), ['技能']);
   const item = (label) => g.items.find((it) => it.label === label);
-  assert.equal(item('主目录').value, '/absolute/work · 接管');
+  assert.equal(item('主目录').value, '/absolute/work · 已有目录');
   assert.equal(item('主目录').to, '/settings/workspace?at=home');
   assert.equal(item('AGENTS.md').value, '整份由你维护');
   assert.equal(item('AGENTS.md').to, '/settings/workspace?at=agents');

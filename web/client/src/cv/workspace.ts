@@ -23,7 +23,7 @@ export function targetOf(link: { path: string; device: string; at: string }, has
 export const wantsDrawer = (query: { get: (k: string) => string | null }): boolean => query.get('change') === 'home';
 
 /* ---------- 主目录 ---------- */
-export const KIND_WORD: Record<SettingsHomePage['kind'], string> = { seeded: 'Covey 新建', adopted: '接管' };
+export const KIND_WORD: Record<SettingsHomePage['kind'], string> = { seeded: 'Covey 新建', adopted: '已有目录' };
 /** 2.3 TB、512 GB（两位有效数字，1024 进位） */
 export function bytesWord(n: number | null | undefined): string {
   if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return '';
@@ -210,11 +210,11 @@ export function modeChoice(c: HomeCheck | null | undefined): ModeChoice {
 export function restartWords(running: number): string {
   return `${running > 0 ? `在做的 ${running} 个话题留在原目录做完，` : ''}之后新开的话题从新目录启动。重启时飞书和网页会断开几秒；新目录启动不了会自动换回。`;
 }
-/** 抽屉底部左边那句：检查中；检查没通过写“先改好路径”；这个部署换不了写为什么；检查过多久 */
+/** 抽屉底部左边那句：检查中；检查没通过写“路径不对，先改路径”；这个部署换不了写为什么；检查过多久 */
 export function drawerFoot(o: { input: string; checking: boolean; check: HomeCheck | null; at: number; now: number; can: boolean; why: string }): string {
   if (!o.input.trim()) return o.can ? '填写新的主目录' : o.why || '这个部署不支持在网页上换主目录';
   if (o.checking) return '检查中…';
-  if (o.check && !o.check.ok) return '先改好路径';
+  if (o.check && !o.check.ok) return '路径不对，先改路径';
   if (!o.can) return o.why || '这个部署不支持在网页上换主目录';
   if (!o.check) return '';
   return `已检查 · ${o.now - o.at < 5 ? '刚刚' : `${Math.round(o.now - o.at)} 秒前`}`;
