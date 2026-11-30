@@ -25,6 +25,7 @@ from covey.core.checkpoint import read_checkpoint, upload_ledger
 from covey.core.jobs import job_key, select_job_records, topic_job_records
 from covey.core.model_names import model_name
 from covey.core.state import epoch_seconds, read_object
+from covey.core.text import local_links
 from covey.core.statuses import ENDED, OPEN_QUESTIONS, RUNNING
 from covey.core.store import directory_store
 from covey.core.topics import topic_file
@@ -1439,12 +1440,13 @@ def project_stamp(state, pid) -> tuple:
 
 def owner_turn(state, chat, turn) -> dict:
     """An agent's turn as the page shows it: its ``body`` with the memory short codes as their entries' titles, each linked to
-    the page's 记忆 where it opens there (core/memory_words.py for_chat: the owner's private chat only). The turn itself when
-    nothing changes (a cached one is never changed in place)."""
+    the page's 记忆 where it opens there (core/memory_words.py for_chat: the owner's private chat only), and a link to a file
+    of the machine the task ran on as its words (core/text.py local_links: as the cards show it; the page cannot open it
+    either). The turn itself when nothing changes (a cached one is never changed in place)."""
     body = turn.get("body") if isinstance(turn, dict) else None
     if turn.get("role") != "agent" or not isinstance(body, str):
         return turn
-    shown = memory_words.for_chat(body, state, chat)
+    shown = memory_words.for_chat(local_links(body), state, chat)
     return turn if shown == body else {**turn, "body": shown}
 
 

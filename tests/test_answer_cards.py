@@ -609,6 +609,41 @@ class AttachTest(Case):
         self.assertNotIn("上传中", json.dumps(sent, ensure_ascii=False))
         self.assertIn("产物 1 个 · REPORT.md", json.dumps(sent, ensure_ascii=False))
 
+    def test_a_refresh_that_drew_uploading_as_the_upload_ended_writes_its_cards_again_as_done(self):
+        # T1046 (#1911): the relay's refresh read 上传中 0.18 s before the upload wrote 上传完成; the upload's own refresh
+        # wrote its card first, then the late 上传中 landed on it, and nothing wrote it again.
+        artifacts, _ = self.artifacts()
+        self.ledger("uploading")
+        panel = answer_files(self.state, self.record, "t1", VOICE)
+        answer_cards.register(self.state, self.key, "answer", "om_a", answer_card("好了", "s", tail(panel, ["a"], [])))
+        written = []
+
+        def patch(profile, message_id, built):
+            written.append(json.dumps(built, ensure_ascii=False))
+            if len(written) == 1:  # The upload ended (and painted the card) while this write was on its way.
+                self.ledger("done", folder_url="https://example.invalid/folder")
+                answer_cards.refresh(self.state, "p", mock.Mock(patch_card=lambda *a: True), self.key,
+                                     answer_files(self.state, self.record, "t1", VOICE), "done", print)
+            return True
+        artifacts.messenger.patch_card.side_effect = patch
+        artifacts.refresh_answer_cards(self.ctx, self.record, force=True)
+        self.assertEqual(len(written), 2)
+        self.assertIn("上传中", written[0])
+        self.assertNotIn("上传中", written[1])  # Its last write is the ledger's latest.
+        self.assertIn("产物 1 个 · REPORT.md", written[1])
+        saved = read_object(answer_cards.record_path(self.state, self.key))
+        self.assertEqual([entry["status"] for entry in saved["cards"]], ["done"])
+
+    def test_a_refresh_writes_once_when_the_ledger_stays(self):
+        artifacts, _ = self.artifacts()
+        artifacts.messenger.patch_card.return_value = True
+        panel = answer_files(self.state, self.record, "t1", VOICE)
+        answer_cards.register(self.state, self.key, "answer", "om_a", answer_card("好了", "s", tail(panel, ["a"], [])))
+        self.ledger("done", folder_url="https://example.invalid/folder")
+        artifacts.refresh_answer_cards(self.ctx, self.record)
+        artifacts.refresh_answer_cards(self.ctx, self.record)
+        artifacts.messenger.patch_card.assert_called_once()
+
     def test_a_turn_with_neither_card_has_nothing_to_draw_on(self):
         artifacts, cards = self.artifacts()
         job = SimpleNamespace(progress=None, artifact_controls_attached=False, message_id="om_1")

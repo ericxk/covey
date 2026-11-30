@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 
+from covey.core.text import local_links
 from covey.feishu import sdk
 from covey.feishu.transport import lark_argv
 
@@ -79,8 +80,10 @@ def go_json(value: str) -> str:
 
 def optimize_markdown(text: str, *, step_headings: bool = True) -> str:
     """lark-cli's optimizeMarkdownStyle: headings stepped down, spacing around headings and
-    tables, code blocks untouched, image references other than ``img_`` keys removed.
+    tables, code blocks untouched, image references other than ``img_`` keys removed; and a link to a file of this
+    machine as its words (core/text.py local_links: Feishu cannot open it).
     ``step_headings=False``: headings as they are (an answer card, whose # and ## show bold)."""
+    text = local_links(text)
     blocks: list[str] = []
 
     def hold(match):

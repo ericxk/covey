@@ -234,6 +234,11 @@ class OutletTest(Case):
         self.assertEqual(turn["body"], f"按 {self.deploy.code} 部署")  # Never changed in place.
         owner = {"role": "owner", "body": f"删掉 {self.deploy.code}"}
         self.assertIs(web_collect.owner_turn(self.state, OWNER, owner), owner)
+        # A link to a file of the task's machine, as the cards show it (T1046); one with none is the turn itself.
+        local = {"role": "agent", "body": "见 [报告](file:///absolute/out/report.md)"}
+        self.assertEqual(web_collect.owner_turn(self.state, GROUP, local)["body"], "见 报告（`report.md`）")
+        plain = {"role": "agent", "body": "见 [报告](https://example.invalid/r)"}
+        self.assertIs(web_collect.owner_turn(self.state, GROUP, plain), plain)
         made = web_collect.owner_question(self.state, OWNER, {"questions": [
             {"id": "a", "header": "h", "question": f"按 {self.split.code} 吗", "context": "",
              "options": [{"label": f"选 {self.split.code}", "description": f"见 {self.deploy.code}"}]}]})

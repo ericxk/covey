@@ -36,6 +36,7 @@ from covey.feishu.transport import classify, set_failure
 DRIVE_ROOT_FOLDER = "Harness Bridge 产物"
 DAYS_KEPT = 7  # Day folders root-folder.json remembers; older ones stay on Drive, only their entries go.
 RESULT_FILES = "result-files"  # <state>/result-files/<job key>.md: a turn's whole reply (``write_result_file``).
+REFRESH_ROUNDS = 3  # Writes of a turn's 产物 cards while its ledger moves on under them (``refresh_answer_cards``).
 
 
 def write_result_file(state_dir, job_or_key, text, *, replace=False):
@@ -128,15 +129,24 @@ class Artifacts:
     def refresh_answer_cards(self, ctx, record, force=False):
         """The answer cards' 产物 brought up to the upload (app/answer_cards.py refresh), and the top-level copies of
         the turn's questions showing them repainted whole (``copies``, through CardKit: their forms change); never
-        raises."""
+        raises. Refreshes race (the upload's end, a relay's, a redelivery's: each draws the ledger as it read it, and
+        writes outside any lock, rule 1), so one that drew 上传中 just before the upload ended could land after the
+        upload's own 上传完成 and leave a card at 上传中 for good (T1046): each refresh reads the ledger again once its
+        cards are written and, when it moved on meanwhile, writes every card again as it says now, up to
+        REFRESH_ROUNDS times. A card's last write is then the ledger's latest, whichever refresh came last."""
         try:
-            panel = answer_files(ctx.state_dir, record, ctx.topic_id, self.voice)
-            status = (answer_cards.ledger_of(ctx.state_dir, record, self.voice) or {}).get("status")
-            answer_cards.refresh(ctx.state_dir, ctx.profile, self.messenger, record["key"], panel, status,
-                                 self.runtime.log, force=force)
-            if self.copies is not None and panel is not None:
-                for token in answer_cards.copies(ctx.state_dir, record["key"], status, force=force):
-                    self.copies.repaint_copy(ctx, token)
+            drawn, again = None, force
+            for round_ in range(REFRESH_ROUNDS):
+                panel = answer_files(ctx.state_dir, record, ctx.topic_id, self.voice)
+                status = (answer_cards.ledger_of(ctx.state_dir, record, self.voice) or {}).get("status")
+                if round_ and status == drawn:
+                    return  # The ledger did not move while the cards were written.
+                answer_cards.refresh(ctx.state_dir, ctx.profile, self.messenger, record["key"], panel, status,
+                                     self.runtime.log, force=again)
+                if self.copies is not None and panel is not None:
+                    for token in answer_cards.copies(ctx.state_dir, record["key"], status, force=again):
+                        self.copies.repaint_copy(ctx, token)
+                drawn, again = status, True  # Another refresh may have written the ledger's newer state first.
         except Exception as exc:  # noqa: BLE001 - the files are up; a card that says otherwise has 重新上传
             self.runtime.log(f"answer card 产物 refresh failed: {type(exc).__name__}")
 

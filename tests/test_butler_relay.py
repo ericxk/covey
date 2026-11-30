@@ -554,7 +554,7 @@ class DeliverTest(Case):
         super().setUp()
         self.opened("t1", plan={"start": True}, topic_id=TOPIC)
 
-    def deliver(self, job, *, status="done", retry=None, sent=True):
+    def deliver(self, job, *, status="done", retry=None, sent=True, artifacts=None):
         cards = mock.Mock()
         cards.render_stream_final = lambda job, text, **kwargs: text
         cards.exceeds_stream_card_limit = lambda text: False
@@ -569,7 +569,7 @@ class DeliverTest(Case):
         messenger.send_message.side_effect = lambda *args, on_sent=None, **kwargs: (on_sent("om_relay"), True)[1]
         voice = SimpleNamespace(key=lambda tag, mid: f"bot-{tag}-{mid}")
         delivery = TurnDelivery(job, self.ctx, turn, prefix="p", cards=cards, runtime=mock.Mock(),
-                                artifacts=mock.Mock(), questions=mock.Mock(), steering=mock.Mock(),
+                                artifacts=artifacts or mock.Mock(), questions=mock.Mock(), steering=mock.Mock(),
                                 record_job_state=mock.Mock(), send_text=mock.Mock(return_value=True), retry=retry,
                                 relay=lambda *args: butler_relay.after_turn(*args, messenger=messenger, profile="unit",
                                                                           voice=voice))
@@ -604,6 +604,26 @@ class DeliverTest(Case):
         self.assertEqual(["answer_facts", "relay_hint"], [element["element_id"] for element in elements[-2:]])
         self.assertNotIn("background_style", json.dumps(elements[-2]))
         self.assertNotIn("](", elements[-1]["content"])  # Its T number is not a link: a quiet grey line.
+
+    def test_a_done_turns_files_are_refreshed_now_and_once_more_when_its_relay_waits_for_a_window(self):
+        # T1046: a relay that waits for others of its chat goes a window later; its refresh then is the window's.
+        artifacts = mock.Mock()
+        panel = {"tag": "collapsible_panel", "element_id": "answer_artifacts", "elements": []}
+        upsert_job_record(self.state, job_key("main-t1", 9), job_id=9, message_id="main-t1", chat_id=CHAT)
+        with mock.patch.object(butler_relay, "answer_files", return_value=panel), \
+                mock.patch.object(butler_relay, "relay", return_value=relay_send.PENDING) as relayed:
+            self.deliver(self.job(progress=SimpleNamespace()), artifacts=artifacts)
+        artifacts.refresh_answer_cards.assert_called_once()  # As before: the upload may have ended meanwhile.
+        relayed.call_args.kwargs["refresh"]()  # What the window calls once it sent the relay.
+        self.assertEqual(artifacts.refresh_answer_cards.call_count, 2)
+        self.assertEqual(artifacts.refresh_answer_cards.call_args.args[1]["key"], job_key("main-t1", 9))
+
+    def test_a_done_turn_without_files_has_nothing_to_refresh(self):
+        artifacts = mock.Mock()
+        with mock.patch.object(butler_relay, "relay", return_value="sent") as relayed:
+            self.deliver(self.job(progress=SimpleNamespace()), artifacts=artifacts)
+        self.assertIsNone(relayed.call_args.kwargs["refresh"])
+        artifacts.refresh_answer_cards.assert_not_called()
 
     def test_a_done_turn_brings_its_longer_progress_notes_after_the_answer(self):
         """The owner, 2026-11-21 (T620): 13:51's "基线组已经补跑起来了……" stayed in 执行过程; the relay had the last words only."""

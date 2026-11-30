@@ -10,7 +10,7 @@ from typing import Any
 from covey.cards.elements import CARD_NODES, card, element_count, json_size, md
 from covey.cards.ui import BODY_PADDING, BODY_SPACING, alongside_line, banded, labelled, role_of, speaker_row, split_ask
 from covey.core import card_limits, rich_md, turn_words
-from covey.core.text import redact
+from covey.core.text import local_links, redact
 
 STREAM_PROGRESS_STATUS_MAX_CHARS = 22000
 
@@ -435,8 +435,9 @@ TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 
 
 def reply_body(text) -> str:
-    """A turn's reply as a card shows it: its line ends as \\n, one-line code inline, its small headings bold."""
-    return bold_minor_headings(inline_one_line_code(str(text or "").replace("\r\n", "\n").strip()))
+    """A turn's reply as a card shows it: its line ends as \\n, one-line code inline, its small headings bold, a link to a
+    file of this machine as its words (core/text.py local_links: a card cannot open it)."""
+    return bold_minor_headings(inline_one_line_code(local_links(str(text or "").replace("\r\n", "\n").strip())))
 
 
 def reply_size(text):

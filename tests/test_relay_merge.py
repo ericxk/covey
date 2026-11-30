@@ -152,6 +152,31 @@ class MergedTest(MergeCase):
         self.assertIn("两种做法都行，先用第一种 · 产物 2 个", shown)
         self.assertIn("回复这张卡是跟管家说", shown)
 
+    def test_a_pending_relay_with_files_has_them_brought_up_once_its_window_sent_it(self):
+        # T1046: its card was drawn 上传中 a window before it went; the upload ended meanwhile and its refresh found no
+        # card of the relay to bring up, so the top-level card said 上传中 for good (327 of 331 such cards).
+        from covey.app import answer_cards
+        upsert_job_record(self.state, job_key("main-t1", 9), job_id=9, message_id="main-t1",
+                          result_file_path="/absolute/out/report.md")
+        self.working()
+        order = []
+        sent = self.send()
+        send = mock.Mock(side_effect=lambda *args: order.append("send") or sent(*args))
+        refresh = mock.Mock(side_effect=lambda: order.append("refresh"))
+        panel = {"tag": "collapsible_panel", "element_id": "answer_artifacts", "elements": []}
+        self.assertEqual(relay_send.PENDING, relay(self.state, self.job(), DONE, send=send, text=REPLY, files=panel,
+                                                   refresh=refresh))
+        refresh.assert_not_called()  # Nothing of it sent yet.
+        self.wait()
+        self.assertEqual(order, ["send", "refresh"])
+        cards = read_object(answer_cards.record_path(self.state, job_key("main-t1", 9)))["cards"]
+        self.assertEqual([(entry["where"], entry["message_id"]) for entry in cards], [("relay", "om_relay")])
+
+    def test_a_relay_sent_at_once_leaves_its_refresh_to_its_caller(self):
+        refresh = mock.Mock()
+        self.assertEqual("sent", relay(self.state, self.job(), DONE, send=self.send(), text=REPLY, refresh=refresh))
+        refresh.assert_not_called()  # app/butler_relay.py after_turn refreshes once relay returns.
+
     def test_one_alone_after_its_window_is_its_own_card(self):
         self.working()
         send = self.send()

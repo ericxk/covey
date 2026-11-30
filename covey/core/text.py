@@ -457,3 +457,51 @@ def step_event(step):
     if step.get("status") == "running":
         return "正在" + kind + purpose
     return kind + ("出错" if step.get("status") == "failed" else "结束") + purpose
+
+
+# A Markdown link to a file of the machine the task ran on: [报告](file:///abs/x.md), [x.py](/abs/x.py:12), [a](./a.md),
+# [b](docs/b.md). A card or the page draws it blue and neither opens it (T1046: 429 of 693 answer and relay cards of a
+# colleague's had one). Its words stay, the file named in code, so the 产物 panel's link is the one to click. A fenced
+# block or inline code is left as written (the alternation takes code first where it starts first); an image is not a link.
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[^\S\n]*$|\Z)", re.M)
+_LINK_OR_CODE = re.compile(r"`[^`\n]*`|(?<!!)\[(?P<words>[^\]\n]*)\]\(\s*<?(?P<target>[^)\s>]*)>?(?:\s+\"[^\"\n]*\")?\s*\)")
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
+_FILE_WORDS = re.compile(r"[/\\]|\.[A-Za-z0-9]{1,8}(?::\d+)*$")  # A path, or a name with its extension (and a line).
+
+
+def local_target(target) -> bool:
+    """Whether a Markdown link's ``target`` is a file of this machine rather than a page anyone can open: ``file:``, or
+    no scheme at all (an absolute, home or relative path), never ``//host``, ``#anchor`` or an empty one."""
+    target = str(target or "")
+    if not target or target.startswith(("#", "//")):
+        return False
+    scheme = _SCHEME.match(target)
+    return scheme is None or scheme.group(0).lower() == "file:"
+
+
+def _unlinked(match):
+    target = match.group("target")
+    if target is None or not local_target(target):
+        return match.group(0)
+    words = match.group("words").strip()
+    name = target.rstrip("/").rsplit("/", 1)[-1] or target
+    if not words:
+        return f"`{name}`"
+    if "`" in words:
+        return words
+    if _FILE_WORDS.search(words) and not any(space in words for space in " \t\u3000"):
+        return f"`{words}`"  # A path or a file's name.
+    return words if name in words else f"{words}（`{name}`）"
+
+
+def local_links(text) -> str:
+    """``text`` (Markdown) with each link to a local file (``local_target``) as its words, the file named in code."""
+    text = str(text or "")
+    if "](" not in text:
+        return text
+    out, at = [], 0
+    for fence in _FENCE.finditer(text):
+        out += [_LINK_OR_CODE.sub(_unlinked, text[at:fence.start()]), fence.group(0)]
+        at = fence.end()
+    out.append(_LINK_OR_CODE.sub(_unlinked, text[at:]))
+    return "".join(out)

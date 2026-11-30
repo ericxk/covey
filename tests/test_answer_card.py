@@ -35,6 +35,14 @@ class AnswerCardTests(unittest.TestCase):
         self.assertEqual(optimize_markdown(text), "#### 结论\n\n##### 细节\n正文")
         self.assertEqual(optimize_markdown(text, step_headings=False), text)
 
+    def test_a_link_to_a_local_file_is_no_link_on_the_card_nor_in_a_markdown_message(self):
+        # T1046: [报告](file:///…) went blue on 61.9% of a colleague's answer and relay cards; a click opened nothing.
+        reply = "写好了 [报告](file:///absolute/out/report.md)，代码在 [x.py](/absolute/x.py:3)。"
+        body = json.dumps(answer_card(reply, "✅ T1 · 好了"), ensure_ascii=False)
+        self.assertNotIn("](", body)
+        self.assertIn("报告（`report.md`）", body)
+        self.assertEqual(optimize_markdown(reply), "写好了 报告（`report.md`），代码在 `x.py`。")
+
     def test_an_answer_too_big_for_one_card_message_has_none(self):
         fits = "字" * ((ANSWER_CARD_BYTES - 400) // 3)
         self.assertIsNotNone(answer_card(fits, "✅ T1 · 字"))

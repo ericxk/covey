@@ -336,3 +336,30 @@ class ShortCountTests(unittest.TestCase):
         for value, expected in cases:
             with self.subTest(value=value):
                 self.assertEqual(short_count(value), expected)
+
+
+class LocalLinksTests(unittest.TestCase):
+    """A link to a file of the machine the task ran on, as its words (T1046): a card and the page drew it blue and
+    neither opened it."""
+
+    def test_a_link_to_a_local_file_is_its_words_with_the_file_named(self):
+        from covey.core.text import local_links
+
+        self.assertEqual(local_links("见 [报告](file:///absolute/out/report.md) 和 [x.py](/absolute/x.py:12)"),
+                         "见 报告（`report.md`） 和 `x.py`")
+        self.assertEqual(local_links("[`a.md`](/absolute/a.md) [](file:///absolute/b.md) [out/c.md](out/c.md)"),
+                         "`a.md` `b.md` `out/c.md`")
+        self.assertEqual(local_links("[完整报告](./out/full.md) [看 full.md](~/out/full.md)"),
+                         "完整报告（`full.md`） 看 full.md")
+        self.assertEqual(local_links('[t](/absolute/t.md "说明")'), "t（`t.md`）")
+
+    def test_pages_anchors_images_and_code_stay(self):
+        from covey.core.text import local_links
+
+        kept = ("[飞书](https://example.invalid/x) [电话](tel:10000) [锚](#a) [主机](//example.invalid/x)"
+                " ![图](/absolute/i.png) `[a](/absolute/b)`\n```\n[c](/absolute/d)\n```\n~~~\n[e](/absolute/f)\n~~~\n不是 ](链接")
+        self.assertEqual(local_links(kept), kept)
+        self.assertEqual(local_links("```\n[c](/absolute/d)\n```\n后面 [e](/absolute/f.md)"),
+                         "```\n[c](/absolute/d)\n```\n后面 e（`f.md`）")
+        self.assertEqual(local_links("```\n没有收尾的代码块 [c](/absolute/d)"), "```\n没有收尾的代码块 [c](/absolute/d)")
+        self.assertEqual(local_links(None), "")

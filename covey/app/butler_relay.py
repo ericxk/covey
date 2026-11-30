@@ -50,6 +50,7 @@ the parts.
 """
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 
 from covey.app import answer_cards, relay_stops
@@ -142,13 +143,14 @@ def _facts(state_dir, job, turn, outcome):
     return relay_stops.facts(state_dir, job)
 
 
-def relay(state_dir, job, outcome, *, send, profile=None, log=None, merge=True, **facts):
+def relay(state_dir, job, outcome, *, send, profile=None, log=None, merge=True, refresh=None, **facts):
     """Relay ``job``'s ``outcome`` once: ``send(chat, text, key, reply_to, card, on_sent)`` sends it (Messenger's
     send_message; ``key`` is the job's key, the same at every call), ``log`` gets a line of what became of it. The
     relay record's state: None when not relayed, else "sent", "failed" (surely not sent: the same key goes again at the
     next relay of the job, app/relay_send.py RETRIES), "uncertain", or for a job that had a record already, what it says
     (nothing sent); "skipped" for a stop the owner pressed in the 话题区 (D4). ``merge`` False: a 做完了
-    goes at once, never waiting for others of its chat (``settle_missing``: no task runner keeps its window)."""
+    goes at once, never waiting for others of its chat (``settle_missing``: no task runner keeps its window). ``refresh``:
+    what brings the 产物 of a 做完了 sent after its merge window up to the upload (relay_send.send_merged)."""
     if not butler.enabled():
         return None
     target = relay_target(state_dir, job)
@@ -172,7 +174,7 @@ def relay(state_dir, job, outcome, *, send, profile=None, log=None, merge=True, 
     if seconds:
         title = topic_title(Path(state_dir), str(target.get("topic_id") or job_field(job, "topic_id")))
         return send_merged(state_dir, job, relay_path(state_dir, key), key, target, send, profile=profile, log=log,
-                           seconds=seconds, title=title, **facts)
+                           seconds=seconds, title=title, refresh=refresh, **facts)
     return _send_once(state_dir, job, relay_path(state_dir, key), key, target, outcome, send, profile=profile, log=log,
                       **facts)
 
@@ -412,10 +414,13 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
             offered = _part(log, job, "switch", lambda: switch_row(job), [])
             if offered:
                 facts["buttons"] = offered  # 换配置 under the 输入/输出 lines.
-        state = relay(state_dir, job, outcome, send=send, profile=profile, log=log, **facts)
-        if record and facts.get("files") and hasattr(delivery.artifacts, "refresh_answer_cards"):
-            # The upload may have ended while the relay went out: its 产物 brought up to date (never raises).
-            delivery.artifacts.refresh_answer_cards(delivery.ctx, record)
+        refresh = (partial(delivery.artifacts.refresh_answer_cards, delivery.ctx, record)  # Never raises.
+                   if record and facts.get("files") and hasattr(delivery.artifacts, "refresh_answer_cards") else None)
+        state = relay(state_dir, job, outcome, send=send, profile=profile, log=log, refresh=refresh, **facts)
+        if refresh is not None:
+            # The upload may have ended while the relay went out: its 产物 brought up to date. One that waits for others
+            # of its chat (PENDING) goes a window later, and its window refreshes it once sent (relay_send.send_merged).
+            refresh()
         return state
     except Exception as exc:  # noqa: BLE001 - the relay never fails the turn's delivery
         delivery.runtime.log(f"main thread relay of job #{job_field(job, 'job_id')} failed: {type(exc).__name__}: {exc}")

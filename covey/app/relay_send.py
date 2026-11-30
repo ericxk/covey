@@ -387,13 +387,16 @@ def file_count(state_dir, job) -> int:
         return 0
 
 
-def send_merged(state_dir, job, path, key, target, send, profile=None, log=None, *, seconds, title="", **facts):
+def send_merged(state_dir, job, path, key, target, send, profile=None, log=None, *, seconds, title="", refresh=None,
+                **facts):
     """A 做完了 relay (DONE) that may go out with others of its chat (docs/butler.md 结论回到顶层): ``send_once``'s, sent at
     once as it sends it when no other task of the chat is at work (``others_at_work``) and no relay there waits; else its
     record PENDING (in WAITING), and ``seconds`` later every relay of the chat still pending goes as one message
     (``take``): one alone as its own card, several as one 「N 个话题做完了」 card (cards/relay_card.py merged_card), each
     record then ``submitting`` and ``sent`` or ``uncertain`` with that message. A record is taken from PENDING once,
-    under the lock, so each relay still goes once (rule 6). ``title``: the topic's, on the merged card. The state."""
+    under the lock, so each relay still goes once (rule 6). ``title``: the topic's, on the merged card. ``refresh``
+    (None: none), called once a pending relay's window has sent it: its card was drawn with its 产物 as the upload stood a
+    window ago, and the upload's end, come meanwhile, found no card of it to bring up to date (T1046). The state."""
     outcome = DONE_OUTCOME
     try:
         made = _made(state_dir, job, target, outcome, profile, log, facts)
@@ -432,6 +435,12 @@ def send_merged(state_dir, job, path, key, target, send, profile=None, log=None,
         except Exception as exc:  # noqa: BLE001 - the records say what went; one still pending goes with the next
             if log is not None:
                 log(f"main relay merge failed job={str(key)[-10:]}: {type(exc).__name__}")
+        if refresh is not None:
+            try:
+                refresh()
+            except Exception as exc:  # noqa: BLE001 - the card keeps what it was drawn with; its 重新上传 redraws it
+                if log is not None:
+                    log(f"main relay 产物 refresh failed job={str(key)[-10:]}: {type(exc).__name__}")
     background.start(background.RELAY, later)
     return PENDING
 
