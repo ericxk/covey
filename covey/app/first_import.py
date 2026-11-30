@@ -163,7 +163,8 @@ class FirstImport:
         record = imports.update_card(ctx.state_dir, intent)
         if record.get("state") != SENDING or record.get("card_id") != card_id:
             return record.get("state") or ""
-        key = self.voice.safe_key(f"first-import-{record['tries']}")
+        # The batch and the card in the key: a record lost (a restore, a hand) and sent again never meets an old key.
+        key = self.voice.safe_key(f"first-import-{batch['batch'][-15:]}-{card_id[-12:]}-{record['tries']}")
         if chat:
             message_id, _ = self.messenger.send_card(ctx.profile, chat, card_id, key, voice=self.voice)
         else:
@@ -176,7 +177,8 @@ class FirstImport:
         else:
             state, fields = UNCERTAIN, {"uncertain_at": utc_now_iso()}
         imports.update_card(ctx.state_dir, lambda saved: {**saved, "state": state, **fields})
-        self.runtime.log(f"first import card {state or 'refused'} batch={batch['batch']}")
+        why = f" category={failure.category} code={failure.code or '-'}" if failure is not None and not message_id else ""
+        self.runtime.log(f"first import card {state or 'refused'} batch={batch['batch']}{why}")
         return state
 
     def redraw(self, ctx) -> bool:

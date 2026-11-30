@@ -95,6 +95,12 @@ class FirstImportCardTest(CardCase):
         for words in ("全部导入", "先不导", "撤销已导入的", "回调地址再查一下", "加缓存"):
             self.assertIn(words, card)
         self.assertEqual(self.feature.threads(), ())  # Sent: no thread at the next start.
+        key = self.app.messenger.send_card_to_user.call_args.args[3]
+        self.assertIn("card_i", key)  # The card in the key: sent again after the record is lost, it meets no old key.
+        imports.card_path(self.state).unlink()
+        self.app.messenger.create_card.return_value = {"code": 0, "data": {"card_id": "card_j"}}
+        self.sent()
+        self.assertNotEqual(self.app.messenger.send_card_to_user.call_args.args[3], key)
 
     def test_the_buttons_are_listed_and_two_start_work(self):
         self.assertTrue(cards.KINDS <= set(ACTIONS))
