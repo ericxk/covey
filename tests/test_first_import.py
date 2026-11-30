@@ -181,6 +181,21 @@ class HistoryIndexTest(World):
         self.assertIn("修一下登录页的跳转 bug", done.stdout)
         self.assertLess(len(done.stdout.encode()), history_index.OUTPUT_BYTES + 100)
 
+    def test_sorts_and_temporary_tables_stay_in_memory(self):
+        # A Bridge's TMPDIR is its state directory's tmp/; on virtio_pfs SQLite's temp files fail ("disk I/O error"), so the
+        # 首次导入 card's ORDER BY scans never ran. Both kinds of connection keep them in memory (2 = MEMORY).
+        path = history_index.db_path(self.state)
+        write = history_index.connect(path, write=True)
+        try:
+            self.assertEqual(write.execute("PRAGMA temp_store").fetchone()[0], 2)
+        finally:
+            write.close()
+        read = history_index.connect(path)
+        try:
+            self.assertEqual(read.execute("PRAGMA temp_store").fetchone()[0], 2)
+        finally:
+            read.close()
+
     def test_scrub(self):
         for secret in ("password=hunter2hunter2", "Authorization: Bearer abcdefghijklmnop", "ghp_abcdefghijklmnopqrstu",
                        "AKIAABCDEFGHIJKLMNOP", "https://me:pa55word@example.com/x",  # privacy: allow 假令牌，测脱敏

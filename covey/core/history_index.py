@@ -116,12 +116,18 @@ def card(turn) -> str:
 
 
 def connect(path, write=False):
+    """A connection to the index whose sorts and temporary tables stay in memory: SQLite would put them in TMPDIR, which for
+    the Bridge is its state directory's tmp/, and on a network file system (virtio_pfs) creating those files fails with
+    "disk I/O error" (the 首次导入 card's ``ORDER BY ts`` scans in core/import_candidates.py)."""
     if write:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(path), timeout=60)
+        conn.execute("PRAGMA temp_store = MEMORY")
         conn.executescript(SCHEMA)
         return conn
-    return sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=60)
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=60)
+    conn.execute("PRAGMA temp_store = MEMORY")
+    return conn
 
 
 @contextlib.contextmanager
