@@ -182,6 +182,8 @@ def parse(data) -> dict:
         snapshot["pool"] = pool
     if data.get("link") is not None and link_ok(data.get("link")):
         snapshot["link"] = str(data["link"])
+    if data.get("pooled") is False:
+        snapshot["pooled"] = False  # Each account its own quota (a model's daily one): none stands in for another.
     return snapshot
 
 

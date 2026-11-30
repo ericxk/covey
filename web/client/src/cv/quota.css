@@ -1,10 +1,12 @@
-/* 「账号与额度」（Quota.tsx，样张 F）：一张表，账号｜5 小时剩余｜周剩余；侧栏胶囊 .qcap。颜色全用设置页现成的变量（深色跟着换） */
+/* 「账号与额度」（Quota.tsx，样张 F）：账号｜5 小时剩余｜周剩余一张表，只有日窗口的来源另一张；侧栏胶囊 .qcap。颜色全用设置页现成的变量（深色跟着换） */
 .cv .mq-top{display:flex;align-items:baseline;gap:10px;margin:0 2px 10px}
 .cv .mq-top .st-h{margin:0}
 .cv .mq-top .upd{margin-left:auto;font-size:12px;color:var(--t3);display:flex;gap:6px;align-items:center}
 .cv .mq-alert{display:flex;align-items:center;gap:8px;padding:9px 14px;margin:0 0 12px;border-radius:10px;font-size:13px;color:var(--fail);background:color-mix(in srgb,var(--fail) 9%,transparent);border:1px solid color-mix(in srgb,var(--fail) 28%,transparent)}
 .cv .mq-alert i{width:7px;height:7px;border-radius:50%;background:var(--fail);flex:none}
 .cv .mq{border:1px solid var(--line);border-radius:12px;background:var(--s1);overflow:hidden;container-type:inline-size}
+/* 只有日窗口的来源另起一张表（tablesOf）：列和上面那张对齐，表和表之间空一点 */
+.cv .mq + .mq{margin-top:12px}
 .cv .mq-row{display:grid;grid-template-columns:minmax(150px,1.1fr) minmax(0,1fr) minmax(0,1fr);gap:0 28px;align-items:center;padding:9px 16px;border-top:1px solid var(--line)}
 .cv .mq-head{padding:7px 16px;border-top:0;font-size:12px;color:var(--t3);background:var(--s2)}
 .cv .mq-grp{background:var(--s2);font-size:13px}

@@ -358,8 +358,53 @@ test('页面接线：格子传号进去（用不了的号才灰）、组名下�
   assert.match(panel, /cellOf\(s, a\.pools\[0\], kind, now, a\)/u);
   assert.match(panel, /sourceAlert\(s, now\)/u);
   assert.match(panel, /className="mq-why"/u);
-  assert.match(panel, /title=\{HEAD_TITLE\}>5 小时剩余/u);
+  assert.match(panel, /title=\{HEAD_TITLE\}>\{COL_HEAD\[k\]\}/u);
+  assert.deepEqual(Q.COL_HEAD, { '5h': '5 小时剩余', '7d': '周剩余', day: '日剩余' });
   assert.match(panel, /q\.isError \? '加载额度失败，30 秒后自动重试'/u);
   assert.match(read('Settings.tsx'), /tab === QUOTA_TAB\.key && quotable && \(qt\.isLoading \|\| \(qt\.isError && !qt\.data\)\)/u);
   assert.match(read('quota.css'), /\.cv \.mq-c\.off \.n\{color:var\(--t3\)/u);
+});
+
+test('日窗口（每个模型一份每日额度）：一格照样写剩余、细条、几点重置；用完写“用完”和恢复时刻，悬停说“今日额度用完”', () => {
+  const s = source({ kind: 'command', pooled: false, expand: true });
+  const day = (left, over = {}) => ({ kind: 'day', label: '今日', left, resets_at: at(0, 0, 1), checked_at: NOW - 60, ...over });
+  const ok = Q.cellOf(s, pool([day(0.6)]), 'day', NOW);
+  assert.deepEqual([ok.kind, ok.pct, ok.at, ok.tight], ['bar', 60, '11月27日 00:00', false]);
+  assert.match(ok.title, /^今日 剩 60%，11月27日 00:00 重置/u);
+  const spent = pool([day(0)], { state: 'spent', available_at: at(0, 0, 1) });
+  const out = Q.cellOf(s, spent, 'day', NOW);
+  assert.deepEqual([out.kind, out.at], ['out', '11月27日 00:00 恢复']);
+  assert.equal(Q.offWords(acct('m', [spent], { state: 'spent', available_at: at(0, 0, 1) }), spent), '今日额度用完，11月27日 00:00 恢复');
+  // 只有日窗口、读数里也没写哪个用完：写在日那一列，不写到它没有的 5 小时
+  const bare = pool([day(null)], { state: 'spent', available_at: at(0, 0, 1) });
+  assert.equal(Q.cellOf(s, bare, 'day', NOW).kind, 'out');
+  assert.equal(Q.cellOf(s, bare, '5h', NOW).kind, 'none');
+  assert.equal(Q.accountWarn(s, acct('m', [pool([day(0.1)])]), NOW), true); // 剩不到 20% 也有红点
+});
+
+test('几张表：5 小时、周的来源照旧一张；只有日窗口的来源另一张，表头是“日剩余”；agy、网关、没有窗口的来源都在第一张', () => {
+  const day = (left) => ({ kind: 'day', label: '今日', left, resets_at: at(0, 0, 1) });
+  const gw = source({ id: 'gw', accounts: [acct('A1', [pool([win('5h', 0.5), win('7d', 0.5)])])] });
+  const models = source({ id: 'models', kind: 'command', pooled: false, accounts: [acct('pro-model', [pool([day(0.14)])])] });
+  const empty = source({ id: 'vps', kind: 'command', accounts: [] });
+  const agy = source({ id: 'agy', kind: 'agy', accounts: [acct('主号', [pool([day(0.5)])])] });
+  assert.deepEqual(Q.colsOf(models), ['day']);
+  assert.deepEqual(Q.colsOf(empty), ['5h', '7d']);
+  assert.deepEqual(Q.colsOf(agy), ['5h', '7d']);
+  const tables = Q.tablesOf([models, gw, empty, agy]);
+  assert.deepEqual(tables.map((t) => [t.cols, t.sources.map((x) => x.id)]), [[['5h', '7d'], ['gw', 'vps', 'agy']], [['day'], ['models']]]);
+  assert.deepEqual(Q.tablesOf([gw]).map((t) => t.cols), [['5h', '7d']]); // 没有日窗口的来源：和原来一样一张表
+  const panel = read('Quota.tsx');
+  assert.match(panel, /tablesOf\(d\.sources\)\.map/u);
+  assert.match(read('quota.css'), /\.cv \.mq \+ \.mq\{margin-top:12px\}/u);
+});
+
+test('各管各的来源（pooled 为 false）：不算平均、组名旁写“N 项”；旧 Covey 不给 pooled 当一池号；服务端只认 false', () => {
+  const models = source({ kind: 'command', pooled: false, expand: true, accounts: [acct('a', []), acct('b', [])] });
+  assert.equal(Q.sumsOf(models), false);
+  assert.equal(Q.groupNote(models, true), '2 项');
+  assert.equal(Q.sumsOf(source()), true);
+  assert.match(read('Quota.tsx'), /foldable && sumsOf\(s\) && /u);
+  const kept = S.quotaOf({ sources: [{ id: 'm', kind: 'command', pooled: false }, { id: 'g', kind: 'gateway' }, { id: 'x', kind: 'url', pooled: 'no' }] });
+  assert.deepEqual(kept.sources.map((x) => x.pooled), [false, true, true]);
 });

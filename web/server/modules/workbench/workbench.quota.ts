@@ -86,6 +86,7 @@ function sourceOf(v: unknown): QuotaSource | null {
     low: s.low === true,
     dry: s.dry === true,
     expand: s.expand === true,
+    pooled: s.pooled !== false,
     relogin: (Array.isArray(s.relogin) ? s.relogin : []).filter((x: unknown) => typeof x === 'string').slice(0, QUOTA_MAX.accounts).map((x: string) => x.slice(0, 80)),
     accounts,
   };

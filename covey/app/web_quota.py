@@ -3,7 +3,7 @@
 (core/quota.py Store) alone; nothing is asked of a source here.
 
 - ``view(state_dir, now)``: one entry a source ``sources[]`` ({id, kind, title, link?, collected_at, ttl, stale_after, read_at, failing,
-  why, usable, total, next_available_at, low, dry, accounts[]}; ``why``: what the last read that failed said, '' when it did not), each account {name, login?, state, available_at, pools[]}, each pool
+  why, usable, total, next_available_at, low, dry, expand, pooled, accounts[]}; ``why``: what the last read that failed said, '' when it did not), each account {name, login?, state, available_at, pools[]}, each pool
   {key, label, active, state, available_at, windows[{kind, label, left, resets_at, checked_at, ceiling?}]}. ``left`` is what is
   left (1 - used), null when not read. Only whitelisted fields; their texts pass core/quota.py ``scrub``, but ``login`` (agy's
   Google e-mail) does not. The page does the rest of the time-dependent words (a reading too old, a window already reset).
@@ -13,7 +13,8 @@
 - ``low`` (the source as a whole is at its bottom: no account that can be used has 20% left in every window) and ``dry`` (no account
   can be used, and some will be again by itself) say when the page's sidebar shows its capsule and the Bridge tells the owner
   (app/quota_notice.py); ``relogin`` lists the accounts that need a sign-in again. A source that is not agy and not a gateway
-  has ``expand`` (the page opens it): an account needs a sign-in or has nothing left.
+  has ``expand`` (the page opens it): an account needs a sign-in or has nothing left. ``pooled`` false (the snapshot's: each
+  account its own quota, a model's daily one, none standing in for another) always opens, and the page sums nothing up.
 - ``Refresher.ask``: the page's 刷新. The Bridge reads every source at once (core/quota_sources.py ``refresh`` with ``force``) and
   asks agy's /usage of every account (backends/agy/accounts.py ``probe_accounts``, which is the one thing that asks a spare account)
   in a thread of its own, so the operation does not wait for it; at most one a COOLDOWN (a second click only says it just did).
@@ -140,7 +141,7 @@ def agy_source(entries) -> dict | None:
             "ttl": first.get("ttl") or quota.MIN_TTL, "stale_after": AGY_STALE,
             "read_at": max(float(e.get("read_at") or 0) for e in ents), "failing": False, "why": "",
             "usable": counted["usable"], "total": counted["total"],
-            "next_available_at": min(back) if dry and back else None, "low": low, "dry": dry, "expand": True,
+            "next_available_at": min(back) if dry and back else None, "low": low, "dry": dry, "expand": True, "pooled": True,
             "accounts": accounts}
 
 
@@ -155,7 +156,7 @@ def plain_source(entry) -> dict:
     shown["stale_after"] = shown["ttl"]
     if snapshot is None:
         return {**shown, "usable": 0, "total": 0, "next_available_at": None, "low": False, "dry": False, "expand": False,
-                "accounts": []}
+                "pooled": True, "accounts": []}
     accounts = [account_view(row, [pool_view("", "", row)]) for row in snapshot["accounts"]]
     counted = quota.pool(snapshot)
     low, _, _ = bottom([(row["state"], [1 - w["used"] for w in row.get("windows") or () if w.get("used") is not None],
@@ -163,11 +164,12 @@ def plain_source(entry) -> dict:
     dry = counted["total"] > 0 and counted["usable"] == 0 and not quota.none_signed_in(snapshot)
     if quota.link_ok(snapshot.get("link")):
         shown["link"] = snapshot["link"]
-    expand = shown["kind"] not in ("agy", "gateway") and any(
+    pooled = snapshot.get("pooled") is not False
+    expand = not pooled or shown["kind"] not in ("agy", "gateway") and any(
         row["state"] in (quota.LOGIN, quota.SPENT) for row in snapshot["accounts"])
     return {**shown, "usable": counted["usable"], "total": counted["total"],
             "next_available_at": counted["next_available_at"] if dry else None, "low": low or dry, "dry": dry,
-            "expand": expand, "accounts": accounts}
+            "expand": expand, "pooled": pooled, "accounts": accounts}
 
 
 def refresh_state(state_dir, now) -> dict:

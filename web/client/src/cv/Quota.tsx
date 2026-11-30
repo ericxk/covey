@@ -5,6 +5,7 @@ import { newOpId, useQuota } from '@client/src/hooks/use-workbench';
 import { useOutboxOp, type OutboxOp } from './sendOp';
 import { useTick } from './ui';
 import {
+  COL_HEAD,
   accountActive,
   accountWarn,
   avgCell,
@@ -17,13 +18,18 @@ import {
   rowNote,
   sourceAlert,
   sourceWarn,
+  sumsOf,
+  tablesOf,
   usableTitle,
   type Cell,
+  type QuotaCol,
+  type QuotaTable,
 } from './quota';
 import './quota.css';
 
-/* 设置页「账号与额度」页签（数据约定 v42，样张 F）：一张表，账号｜5 小时剩余｜周剩余，格里只有百分比、细条、时刻。
- * agy 展开（一个号一行，只画这个号近 7 天跑过的模型池）；网关和外接来源折成一行平均值，点开看每个号。只有一个操作：右上角「刷新」。 */
+/* 设置页「账号与额度」页签（数据约定 v42，样张 F）：账号｜5 小时剩余｜周剩余一张表，格里只有百分比、细条、时刻；只有日窗口的来源
+ * （比如每个模型一份每日额度）另起一张表，账号｜日剩余（tablesOf）。agy 展开（一个号一行，只画这个号近 7 天跑过的模型池）；网关和外接来源
+ * 折成一行平均值，点开看每个号；各管各的来源（pooled 为 false）展开、不写平均。只有一个操作：右上角「刷新」。 */
 
 /** 表头的悬停：一格的数和来源那一行的平均怎么来的 */
 const HEAD_TITLE: string =
@@ -51,8 +57,10 @@ const CellView: React.FC<{ c: Cell; lab: string; pool?: string; dot?: boolean }>
 );
 
 /** 一个号在一列里的格子：一个池一格，两个池同一格上下两行（池名在上，蓝点标在在用的那个池名前） */
-const Cells: React.FC<{ s: QuotaSource; a: QuotaAccount; kind: '5h' | '7d'; now: number }> = ({ s, a, kind, now }) => {
-  const lab: string = kind === '5h' ? '5 小时' : '周';
+const LAB: Record<QuotaCol, string> = { '5h': '5 小时', '7d': '周', day: '日' };
+
+const Cells: React.FC<{ s: QuotaSource; a: QuotaAccount; kind: QuotaCol; now: number }> = ({ s, a, kind, now }) => {
+  const lab: string = LAB[kind];
   if (!a.pools.length) return <div className="mq-c none"><span className="lab">{lab}</span><span className="n">—</span></div>;
   if (a.pools.length === 1) return <CellView c={cellOf(s, a.pools[0], kind, now, a)} lab={lab} />;
   return (
@@ -62,7 +70,7 @@ const Cells: React.FC<{ s: QuotaSource; a: QuotaAccount; kind: '5h' | '7d'; now:
   );
 };
 
-const AccountRow: React.FC<{ s: QuotaSource; a: QuotaAccount; now: number; sub?: boolean }> = ({ s, a, now, sub }) => {
+const AccountRow: React.FC<{ s: QuotaSource; a: QuotaAccount; cols: QuotaCol[]; now: number; sub?: boolean }> = ({ s, a, cols, now, sub }) => {
   const note: string = rowNote(a);
   const red: boolean = a.state === 'login_required' || (s.kind !== 'agy' && accountWarn(s, a, now));
   const mark: string = red ? 'reddot' : accountActive(a) ? 'dot' : 'nodot';
@@ -72,24 +80,19 @@ const AccountRow: React.FC<{ s: QuotaSource; a: QuotaAccount; now: number; sub?:
         <i className={mark} aria-label={red ? '有事' : accountActive(a) ? '在用' : undefined} />
         <span title={a.login ? a.name : undefined}>{nameOf(a)}</span>
       </div>
-      {note ? <span className="msg">{note}</span> : (
-        <>
-          <Cells s={s} a={a} kind="5h" now={now} />
-          <Cells s={s} a={a} kind="7d" now={now} />
-        </>
-      )}
+      {note ? <span className="msg">{note}</span> : cols.map((k: QuotaCol) => <Cells key={k} s={s} a={a} kind={k} now={now} />)}
     </div>
   );
 };
 
-const SourceBlock: React.FC<{ s: QuotaSource; now: number }> = ({ s, now }) => {
+const SourceBlock: React.FC<{ s: QuotaSource; cols: QuotaCol[]; now: number }> = ({ s, cols, now }) => {
   const [picked, setPicked] = useState<boolean | undefined>(undefined);
   const open: boolean = s.kind === 'agy' || isOpen(s, picked);
   const foldable: boolean = s.kind !== 'agy';
   const note: string = groupNote(s, open);
   const alert: string = sourceAlert(s, now);
   const warn: boolean = sourceWarn(s, now);
-  const sums: boolean = foldable && (!open || s.kind === 'gateway') && s.accounts.length > 0;
+  const sums: boolean = foldable && sumsOf(s) && (!open || s.kind === 'gateway') && s.accounts.length > 0;
   const toggle = (): void => setPicked(!open);
   return (
     <>
@@ -107,14 +110,9 @@ const SourceBlock: React.FC<{ s: QuotaSource; now: number }> = ({ s, now }) => {
           ) : null}
           {alert ? <small className="mq-why" role="status">{alert}</small> : null}
         </div>
-        {sums ? (
-          <>
-            <CellView c={avgCell(s, '5h', now)} lab="5 小时" />
-            <CellView c={avgCell(s, '7d', now)} lab="周" />
-          </>
-        ) : <><span /><span /></>}
+        {cols.map((k: QuotaCol) => (sums ? <CellView key={k} c={avgCell(s, k, now)} lab={LAB[k]} /> : <span key={k} />))}
       </div>
-      {open ? s.accounts.map((a: QuotaAccount, i: number) => <AccountRow key={`${a.name}:${i}`} s={s} a={a} now={now} sub={foldable} />) : null}
+      {open ? s.accounts.map((a: QuotaAccount, i: number) => <AccountRow key={`${a.name}:${i}`} s={s} a={a} cols={cols} now={now} sub={foldable} />) : null}
     </>
   );
 };
@@ -150,14 +148,15 @@ export const QuotaPanel: React.FC = () => {
       </div>
       {said ? <div className={`st-rc${bad ? ' bad' : ''}`} role={bad ? 'alert' : 'status'}>{said}</div> : null}
       {relogin ? <div className="mq-alert" role="alert"><i />{relogin}</div> : null}
-      <div className="mq">
-        <div className="mq-row mq-head">
-          <span>账号</span>
-          <span title={HEAD_TITLE}>5 小时剩余</span>
-          <span title={HEAD_TITLE}>周剩余</span>
+      {tablesOf(d.sources).map((t: QuotaTable) => (
+        <div className={`mq mq-n${t.cols.length}`} key={t.cols.join()}>
+          <div className="mq-row mq-head">
+            <span>账号</span>
+            {t.cols.map((k: QuotaCol) => <span key={k} title={HEAD_TITLE}>{COL_HEAD[k]}</span>)}
+          </div>
+          {t.sources.map((s: QuotaSource) => <SourceBlock key={s.id} s={s} cols={t.cols} now={now} />)}
         </div>
-        {d.sources.map((s: QuotaSource) => <SourceBlock key={s.id} s={s} now={now} />)}
-      </div>
+      ))}
     </>
   );
 };

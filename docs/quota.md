@@ -47,13 +47,14 @@
 | `accounts[].active` | 否 | 只对“一次只用一个号”的来源（agy）：当前在用的那个 |
 | `accounts[].expires_at` | 否 | 订阅或一次性号的到期时刻 |
 | `accounts[].login` | 否 | 这个号登录用的邮箱（agy 从自己的 `cli.log` 读，页面上整个写出来）。像邮箱、80 字以内才留，其余丢掉；**这是唯一不脱敏的文字**，别的来源别往里写不该给主人看的东西 |
-| `accounts[].windows[].kind` | 是 | `5h`、`7d`、`day`、`other`，用来排序；别的写法当 `other` |
+| `accounts[].windows[].kind` | 是 | `5h`、`7d`、`day`、`other`：页面一种一列（`other` 不画），也用来排序；别的写法当 `other` |
 | `accounts[].windows[].label` | 否 | 显示名，最长 12 字，如“Fable 周” |
 | `accounts[].windows[].used` | 是 | 已用比例 0 到 1；**读不到写 null，不要写 0** |
 | `accounts[].windows[].resets_at` | 否 | 这个窗口几点重置，epoch 秒；不知道就不写 |
 | `accounts[].windows[].checked_at` | 否 | 这个窗口的读数时刻；不写就按 `collected_at` |
 | `accounts[].windows[].ceiling` | 否 | 停派线（0 到 1），页面在条上画一道 |
 | `link` | 否 | 一个 https 链接，页面上给池主一个“去运维台”的入口 |
+| `pooled` | 否 | 这些号能不能互相顶替。默认是一池号（用完一个换下一个），页面折成一行写平均；写 `false` 表示各管各的额度（比如每个模型一份每日额度），页面全部展开、不算平均，组名旁写“N 项”。只认 `false`，别的写法当没写 |
 
 不许出现：邮箱（`login` 除外）、IP、地址、Key 或令牌、费用、请求数、订阅档位。单份不超过 64 KB，号不超过 50 个，每个号的窗口不超过 8 个。Covey 收下时只留上表的字段（`core/quota.py` 的 `parse`），文字里像邮箱、网址、本机路径、IP、密钥的部分换成“…”，别名只剩这些时整份不收。
 

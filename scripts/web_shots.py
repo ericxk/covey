@@ -395,8 +395,8 @@ def demo_usage(state, now):
 def demo_quota(state, now):
     """账号与额度's demo (T974): the quota snapshots under ``<state>/quota/`` (core/quota.py Store) as the sources leave them -- a
     gateway pool of six with A4 spent on its week (its 5-hour window untouched, 100% left) and A1 idle half an hour, agy's two
-    accounts, and a command source whose last reads failed 50 minutes ago -- and the ``quota`` item app/web_quota.py makes of
-    them. Made-up names only."""
+    accounts, a command source whose last reads failed 50 minutes ago and one of models each with its own daily quota (``pooled``
+    false: one spent until midnight) -- and the ``quota`` item app/web_quota.py makes of them. Made-up names only."""
     from covey.app import web_quota
     from covey.core import quota, web_sync
     store = quota.Store(state)
@@ -431,6 +431,13 @@ def demo_quota(state, now):
                                                              "windows": [win("5h", "5 小时", 0.3, now + hour)]}]}),
                 title="我的 VPS", now=now - 50 * 60)
     store.failed("vps", "command", "连不上：URLError", title="我的 VPS", now=now - 60)
+    midnight = now + 9.5 * hour  # Each model's own daily quota, reset at the same hour: none stands in for another.
+    store.saved("models-daily", "command", quota.parse({
+        "schema": 1, "title": "模型额度", "collected_at": now - 40, "ttl": 900, "pooled": False, "accounts": [
+            {"alias": "pro-model", "state": "ok", "windows": [win("day", "今日", 0.86, midnight, now - 40)]},
+            {"alias": "flash-model", "state": "ok", "windows": [win("day", "今日", 0.4, midnight, now - 40)]},
+            {"alias": "vision-model", "state": "spent", "available_at": midnight,
+             "windows": [win("day", "今日", 1.0, midnight, now - 40)]}]}), title="模型额度", now=now - 40)
     return [web_sync.item("settings", web_sync.QUOTA_KEY, web_quota.view(state, now))]
 
 

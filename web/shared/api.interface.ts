@@ -1840,7 +1840,7 @@ export const QUOTA_STATES = ['ok', 'spent', 'cooling', 'paused', 'login_required
 export type QuotaState = (typeof QUOTA_STATES)[number];
 export const QUOTA_KINDS = ['agy', 'gateway', 'command', 'url'] as const;
 export type QuotaKind = (typeof QUOTA_KINDS)[number];
-/** 一个额度窗口：kind 5h、7d（表里的两列）、day、other（不画）；left 是剩下的比例 0~1，读不到是 null（不是 0）；时刻都是秒 */
+/** 一个额度窗口：kind 5h、7d、day 各是表里的一列（来源有哪几种画哪几列），other 不画；left 是剩下的比例 0~1，读不到是 null（不是 0）；时刻都是秒 */
 export interface QuotaWindow {
   kind: '5h' | '7d' | 'day' | 'other';
   label: string;
@@ -1890,8 +1890,10 @@ export interface QuotaSource {
   low: boolean;
   /** 一个能用的号都没有、有的会自己恢复 */
   dry: boolean;
-  /** 页面默认展开（agy，或外接来源里有号要重新登录、用完） */
+  /** 页面默认展开（agy，各管各的来源，或外接来源里有号要重新登录、用完） */
   expand: boolean;
+  /** 这些号能不能互相顶替：false 是各管各的额度（比如每个模型一份每日额度），页面不算平均、组名旁写“N 项”；旧 Covey 不给，当 true */
+  pooled?: boolean;
   /** 要重新登录的号的显示名 */
   relogin: string[];
   accounts: QuotaAccount[];

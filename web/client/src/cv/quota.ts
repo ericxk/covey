@@ -50,22 +50,57 @@ export interface Cell {
 }
 const NONE = (title = '', at = ''): Cell => ({ kind: 'none', pct: null, at, stale: false, tight: false, off: false, title });
 
-const KIND_WORDS: Record<'5h' | '7d', string> = { '5h': '5 小时', '7d': '周' };
+/** 表里的列：一种窗口一列（数据约定 v42 的 kind；other 不画） */
+export type QuotaCol = '5h' | '7d' | 'day';
+export const COLS: readonly QuotaCol[] = ['5h', '7d', 'day'];
+const KIND_WORDS: Record<QuotaCol, string> = { '5h': '5 小时', '7d': '周', day: '日' };
+/** 表头：一列一种窗口 */
+export const COL_HEAD: Record<QuotaCol, string> = { '5h': '5 小时剩余', '7d': '周剩余', day: '日剩余' };
+const isCol = (kind: string): kind is QuotaCol => (COLS as readonly string[]).includes(kind);
 const pctOf = (left: number): number => Math.round(left * 100);
 
 /** 同一种窗口有几个（网关的“Fable 周”和“周”）取剩得最少的；都读不到取第一个 */
-export function pickWindow(pool: QuotaPool, kind: '5h' | '7d'): QuotaWindow | null {
+export function pickWindow(pool: QuotaPool, kind: QuotaCol): QuotaWindow | null {
   const of: QuotaWindow[] = pool.windows.filter((w: QuotaWindow) => w.kind === kind);
   const read: QuotaWindow[] = of.filter((w: QuotaWindow) => w.left !== null);
   if (read.length) return read.reduce((a: QuotaWindow, b: QuotaWindow) => ((b.left as number) < (a.left as number) ? b : a));
   return of[0] ?? null;
 }
 
-/** 这个池因为 state 用完，该写在哪一列：读数里已经用完的那个窗口，没有就写在 5 小时那一列 */
-function outKind(pool: QuotaPool): '5h' | '7d' | null {
+/** 这个池因为 state 用完，该写在哪一列：读数里已经用完的那个窗口，没有就写在它的第一列（只有日窗口的写在日那一列，别的写在 5 小时那一列） */
+function outKind(pool: QuotaPool): QuotaCol | null {
   if (pool.state !== 'spent' && pool.state !== 'cooling') return null;
-  const spent: QuotaWindow | undefined = pool.windows.find((w: QuotaWindow) => (w.kind === '5h' || w.kind === '7d') && w.left !== null && w.left <= SPENT);
-  return spent ? (spent.kind as '5h' | '7d') : '5h';
+  const spent: QuotaWindow | undefined = pool.windows.find((w: QuotaWindow) => isCol(w.kind) && w.left !== null && w.left <= SPENT);
+  return spent ? (spent.kind as QuotaCol) : poolCols(pool)[0] ?? '5h';
+}
+
+/** 一个池有读数的列，按表头的顺序 */
+const poolCols = (pool: QuotaPool): QuotaCol[] => COLS.filter((k: QuotaCol) => pool.windows.some((w: QuotaWindow) => w.kind === k));
+
+/** 一个来源画哪几列：它的号有哪几种窗口。agy、网关和一个窗口都没有的来源照旧是 5 小时、周 */
+export function colsOf(source: QuotaSource): QuotaCol[] {
+  const has: QuotaCol[] = COLS.filter((k: QuotaCol) => source.accounts.some((a: QuotaAccount) => a.pools.some((p: QuotaPool) => p.windows.some((w: QuotaWindow) => w.kind === k))));
+  if (source.kind === 'agy' || source.kind === 'gateway' || !has.length || has.includes('5h') || has.includes('7d')) return ['5h', '7d'];
+  return has;
+}
+
+/** 一张表：几列、哪几个来源 */
+export interface QuotaTable {
+  cols: QuotaCol[];
+  sources: QuotaSource[];
+}
+
+/** 来源分到几张表：列一样的放一张，先 5 小时和周那张（原来的表），再只有日窗口的那张；空的表不画 */
+export function tablesOf(sources: readonly QuotaSource[]): QuotaTable[] {
+  const tables: QuotaTable[] = [];
+  for (const s of sources) {
+    const cols: QuotaCol[] = colsOf(s);
+    const same: QuotaTable | undefined = tables.find((t: QuotaTable) => t.cols.join() === cols.join());
+    if (same) same.sources.push(s);
+    else tables.push({ cols, sources: [s] });
+  }
+  const order = (t: QuotaTable): number => (t.cols.includes('5h') ? 0 : 1);
+  return tables.sort((a: QuotaTable, b: QuotaTable) => order(a) - order(b));
 }
 
 /** 号（池）现在能不能用：yes 能用；no 用不了（用完、冷却、暂停、要重新登录、到期），平均里按 0 算；unknown 读不到，不算进平均。
@@ -86,9 +121,9 @@ export function offWords(a: QuotaAccount, pool: QuotaPool | undefined): string {
   const back: number = pool?.available_at ?? a.available_at ?? 0;
   const when: string = back ? `，${whenWords(back)} 恢复` : '';
   if (state === 'spent') {
-    const k: '5h' | '7d' | null = pool ? outKind(pool) : null;
+    const k: QuotaCol | null = pool ? outKind(pool) : null;
     const spentRead: boolean = !!pool && pool.windows.some((w: QuotaWindow) => w.kind === k && w.left !== null && w.left <= SPENT);
-    return `${spentRead && k ? `${KIND_WORDS[k]}` : '额度'}用完${when}`;
+    return `${spentRead && k ? (k === 'day' ? '今日额度' : KIND_WORDS[k]) : '额度'}用完${when}`;
   }
   if (state === 'cooling') return `冷却中${when}`;
   if (state === 'paused') return '已暂停';
@@ -98,7 +133,7 @@ export function offWords(a: QuotaAccount, pool: QuotaPool | undefined): string {
 }
 
 /** 悬停里一个窗口一行：“周 剩 9%，11月30日 19:59 重置，用到 99% 停派”；同一种窗口有几个（周、Fable 周）都列出来 */
-function windowLines(pool: QuotaPool, kind: '5h' | '7d'): string[] {
+function windowLines(pool: QuotaPool, kind: QuotaCol): string[] {
   return pool.windows
     .filter((w: QuotaWindow) => w.kind === kind)
     .map((w: QuotaWindow) => {
@@ -116,7 +151,7 @@ function windowLines(pool: QuotaPool, kind: '5h' | '7d'): string[] {
 export const isOld = (source: QuotaSource, now: number): boolean => source.collected_at > 0 && now - source.collected_at > 2 * source.ttl;
 const OLD = (source: QuotaSource, now: number): Cell => NONE(`读数停在 ${whenWords(source.collected_at)}（${agoWords(source.collected_at, now)}），太旧不显示`);
 
-export function cellOf(source: QuotaSource, pool: QuotaPool, kind: '5h' | '7d', now: number, account?: QuotaAccount): Cell {
+export function cellOf(source: QuotaSource, pool: QuotaPool, kind: QuotaCol, now: number, account?: QuotaAccount): Cell {
   const w: QuotaWindow | null = pickWindow(pool, kind);
   const out: boolean = outKind(pool) === kind;
   if (isOld(source, now)) return OLD(source, now);
@@ -165,7 +200,7 @@ export const accountActive = (a: QuotaAccount): boolean => a.pools.length === 1 
 
 /** 来源折成一行时某一列的平均（主人 11-29 定的口径）：每个号算它现在还能用的那份——能用的号按这一列的剩余，
  * 用不了的号（用完、冷却、暂停、要重新登录、到期）按 0，读不到的号不算；加起来除以算进去的号数。悬停写出算式和谁按 0 算、谁没算 */
-export function avgCell(source: QuotaSource, kind: '5h' | '7d', now: number): Cell {
+export function avgCell(source: QuotaSource, kind: QuotaCol, now: number): Cell {
   if (isOld(source, now)) return OLD(source, now);
   const parts: number[] = [];
   const zero: string[] = [];
@@ -202,7 +237,7 @@ export function avgCell(source: QuotaSource, kind: '5h' | '7d', now: number): Ce
 export function accountWarn(source: QuotaSource, a: QuotaAccount, now: number): boolean {
   if (a.state === 'spent' || a.state === 'cooling') return true;
   return a.pools.some((p: QuotaPool) =>
-    (['5h', '7d'] as const).some((k: '5h' | '7d') => {
+    poolCols(p).some((k: QuotaCol) => {
       const c: Cell = cellOf(source, p, k, now, a);
       return c.tight || c.kind === 'out';
     }),
@@ -231,13 +266,18 @@ export function usableTitle(source: QuotaSource): string {
 /** 组名后的红点：有号有事 */
 export const sourceWarn = (source: QuotaSource, now: number): boolean => source.accounts.some((a: QuotaAccount) => accountWarn(source, a, now));
 
+/** 折起来那一行写不写各列的平均：一池能互相顶替的号才写；各管各的（pooled 为 false）不写，平均没有意义 */
+export const sumsOf = (source: QuotaSource): boolean => source.pooled !== false;
+
 /** 展开还是折起：用户点过听用户的，否则 Covey 说展开（expand）就展开 */
 export const isOpen = (source: QuotaSource, picked: boolean | undefined): boolean => (picked === undefined ? source.expand : picked);
 
-/** 组名旁的小字：agy 写“N 个号 · 用完自动顺延”；展开的外接来源写“N 个号”；网关和折起的写“k/n 个能用”（读不到的原因另在 sourceAlert） */
+/** 组名旁的小字：agy 写“N 个号 · 用完自动顺延”；各管各的来源（pooled 为 false，比如每个模型一份额度）写“N 项”；展开的外接来源写“N 个号”；
+ * 网关和折起的写“k/n 个能用”（读不到的原因另在 sourceAlert） */
 export function groupNote(source: QuotaSource, open: boolean): string {
   const n: number = source.accounts.length;
   if (source.kind === 'agy') return `${n} 个号 · 用完自动切换`;
+  if (source.pooled === false) return `${n} 项`;
   if (open && source.kind !== 'gateway') return `${n} 个号`;
   return source.total > 0 ? `${source.usable}/${source.total} 个可用` : '';
 }

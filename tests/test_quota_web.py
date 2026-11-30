@@ -122,6 +122,18 @@ class ViewTest(Base):
         self.assertEqual((sources["nothing"]["accounts"], sources["nothing"]["failing"]), ([], True))
         self.assertEqual([k for k in ("link",) if k in sources["vps"]], [])
 
+    def test_a_source_whose_accounts_each_have_their_own_quota_opens_and_says_so(self):
+        day = lambda used: {"kind": "day", "label": "今日", "used": used, "resets_at": NOW + 9 * 3600}  # noqa: E731
+        self.store.saved("models", "command", snap({"alias": "pro-model", "state": "ok", "windows": [day(0.86)]},
+                                                   {"alias": "flash-model", "state": "ok", "windows": [day(0.4)]},
+                                                   pooled=False), title="模型额度", now=NOW)
+        self.store.saved("vps", "command", snap(row("V1")), title="我的 VPS", now=NOW)
+        sources = {s["id"]: s for s in self.view()["sources"]}
+        models, vps = sources["models"], sources["vps"]
+        self.assertEqual((models["pooled"], models["expand"], vps["pooled"], vps["expand"]), (False, True, True, False))
+        self.assertEqual([w["kind"] for w in models["accounts"][0]["pools"][0]["windows"]], ["day"])
+        self.assertEqual(models["accounts"][0]["pools"][0]["windows"][0]["left"], 0.14)  # The page gets the day window too.
+
     def test_texts_pass_the_whitelist_but_the_login_does_not(self):
         self.store.saved("evil", "command", snap(row("A1", login="me@example.com")), title="https://x.example.com/secret", now=NOW)
         entry = self.store.read("evil")

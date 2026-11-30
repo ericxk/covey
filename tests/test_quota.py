@@ -63,6 +63,10 @@ class Format(unittest.TestCase):
             with self.subTest(why=why), self.assertRaisesRegex(ValueError, why):
                 quota.parse(bad)
         self.assertNotIn("link", quota.parse(snapshot(link="http://plain.example.com")))
+        # pooled: kept only as false (each account its own quota), the default left unsaid.
+        self.assertEqual(quota.parse(snapshot(pooled=False))["pooled"], False)
+        for given in (True, "no", 0, None):
+            self.assertNotIn("pooled", quota.parse(snapshot(pooled=given)))
 
     def test_no_mail_address_path_or_key_leaves_a_source_in_its_words(self):
         for text in ("主号 someone@example.com", "号 https://gw.example.com/a", "/absolute/someone/.agy-accounts/b",
