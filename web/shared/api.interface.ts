@@ -1927,7 +1927,7 @@ export const MEMORY_BY = ['owner', 'lead', 'butler', 'learn', 'import', 'bridge'
 export type MemoryBy = (typeof MEMORY_BY)[number];
 /** 待审核的类型：learn（推断全局、放行类）、conflict（回滚冲突）、migrate（旧版迁移）、path（整理记忆给常用路径的建议，T994）、
  *  env（v53，AGENTS.md 建议：像本机环境说明的全局一条，见 MemoryReviewEnv）；旧 Covey 留下的别的类型按已过期算、不再推 */
-export const MEMORY_REVIEW_TYPES = ['learn', 'conflict', 'migrate', 'path', 'env'] as const;
+export const MEMORY_REVIEW_TYPES = ['learn', 'conflict', 'migrate', 'path', 'env', 'archive'] as const;
 export type MemoryReviewType = (typeof MEMORY_REVIEW_TYPES)[number];
 
 export interface MemoryEntryOrigin {
@@ -1976,7 +1976,7 @@ export interface MemoryReviewItem {
   from?: { topic_key?: string; topic_number?: number };
   suggest: { kind: MemoryKind; scope: MemoryScope; project_key?: string; grant?: string };  // grant：放行类，涉及要主人点头的哪类事
   conflict_with?: string;
-  items?: MemoryEntry[];    // 推断全局：先在原处照做的那一条；迁移项：带过来的那一条
+  items?: MemoryEntry[];    // 推断全局：先在原处照做的那一条；迁移项：带过来的那一条；archive（v56）：建议收起的那几条
   flags?: ('vague' | 'dynamic' | 'repeat' | 'old_repo')[];
   created_at: number;
   /** type 是 path 时（T994）：要对哪个常用路径做什么；旧 Covey 不推 */

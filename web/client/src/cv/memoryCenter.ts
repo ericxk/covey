@@ -395,7 +395,7 @@ export function titleShown(r: Pick<MemoryReviewItem, 'title' | 'text'>): boolean
 /**
  * 待审核每条的一行灰字：它是哪一种 · 点「采纳」「不要」各会怎样（「不要」都是保持原样）。和飞书设置卡「记忆」同一张表
  * （covey/cards/memory_panel.py WIDER_WORDS、GRANT_WORDS、REVIEW_WORDS）：放行类（suggest.grant）和先在原处照做的推断全局（带 items）
- * 各一句，其余按 type 和 suggest.scope 取，取不到用 REVIEW_OTHER。
+ * 各一句，其余按 type 和 suggest.scope 取，取不到用 REVIEW_OTHER。archive 是每周检查的收起建议（items 是要收起的那几条）。
  */
 export const WIDER_WORDS = '建议加入全局规矩（点「不要」留在原处）';
 export const GRANT_WORDS = '涉及敏感操作放行，采纳后生效';
@@ -405,6 +405,7 @@ export const REVIEW_WORDS: Record<string, string> = {
   'migrate:project': '迁移自旧版，采纳后转为你定的规矩',
   migrate: '迁移自旧版工作区，采纳后全局生效',
   conflict: '与已有条目存在冲突',
+  archive: '每周检查建议收起，采纳后不再带，记录里能放回',
 };
 export const REVIEW_OTHER = '待确认，采纳后生效';
 /* 整理记忆给常用路径的建议（type path，T994）：哪一种、一行灰字（和 covey/cards/memory_panel.py PATH_WORDS 同一句）、事实一行 */

@@ -22,6 +22,12 @@ through core/home_files.py save (the hash checked, the old text kept), and voids
 write as the owner's (``kept``: app/web_memory.py writes it, past that one gate alone, ``owner_override``); 不要 leaves
 everything as it is. ``undecide_env`` puts AGENTS.md back for 撤销.
 
+A fifth is 记忆自己长's weekly 体检 (T1039, type archive, app/memory_weekly.py check): entries in use the small model read as
+said twice, out of date, at odds with a newer one or in AGENTS.md already (``items``). 采纳 puts those still in use away
+(``memstore.archive``, one token: 记录's 撤销 puts them back); 不要 leaves them, and the same entries are never proposed again
+(core/memstore.py review_fp). It never writes words of its own into an entry. Its other part, 反复说的, is of type learn
+(the ``repeat`` flag): 采纳 writes the owner's rule where the item says.
+
 不要 always means the same: the proposal is not followed, everything stays as it is. Two one-time sources wait here too: a
 rollback's conflict (two words for one entry: 采纳 the new, 不要 the old) and an older release's workspace line (migrate:
 采纳 makes it 全局, or the owner's where it is; 不要 leaves it). A lead's rule never waits here (负责人记的, in force in its
@@ -38,7 +44,7 @@ from dataclasses import dataclass, field
 
 from covey.core import memory_usage, memstore
 
-TYPES = memstore.REVIEW_TYPES  # learn, conflict, migrate, path, env
+TYPES = memstore.REVIEW_TYPES  # learn, conflict, migrate, path, env, archive
 ENV_DONE = "已写进主目录 AGENTS.md"  # Why the entry an accepted AGENTS.md 建议 came from was voided.
 ENV_PAGE = "这条是 AGENTS.md 建议：到网页的工作空间里看过预览再写进去"  # 采纳 of one anywhere but the page.
 
@@ -133,6 +139,9 @@ def _written(state_dir, row: dict, action: str, who, token, now) -> list[str]:
         raise ValueError("这一项只能采纳或不要")
     if action == "reject" or kind not in TYPES:
         return []
+    if kind == "archive":  # 收起建议: the entries still in use put away, nothing written.
+        return [memstore.archive(state_dir, ref, who=who, because={"source": "weekly"}, token=token, now=now).ref for ref in refs
+                if (found := memstore.find(state_dir, ref)) is not None and found.status == "active"]
     if kind == "migrate" and suggest.get("scope") == "project":  # An older release's guardrail: a lead's line carried as a rule.
         return [memstore.confirm(state_dir, ref, who=who, token=token, now=now).ref for ref in refs
                 if (found := memstore.find(state_dir, ref)) is not None and found.status == "active"]
@@ -162,7 +171,7 @@ def decide(state_dir, key: str, action: str, *, who: str = "owner", token: str =
     if row["type"] == "env":
         return _env(state_dir, row, action, who, token, stamp, home=home, base=base, to=to, kept=kept)
     refs = _written(state_dir, row, action, who, token, stamp)
-    if refs:
+    if refs and row["type"] != "archive":  # An entry put away was not of use.
         memory_usage.signal(state_dir, refs, "confirm")
     state = "rejected" if action in ("reject", "keep_left") else "accepted"
     # The token on the item too: an undo of it (app/web_memory.py reopen) puts the item back in 待审核.

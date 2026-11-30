@@ -263,7 +263,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # 早晚汇总 (app/digest.py), when COVEY_DIGEST_TIMES is set: a card in the owner's private chat.
             self.digest = Digest(self.runtime, self.messenger, self.voice)
             # 整理记忆 (app/memory_tidy.py), COVEY_MEMORY on: once a day by rules alone, shown on the evening digest.
-            self.memory_tidy = MemoryTidy(self.runtime)
+            self.memory_tidy = MemoryTidy(self.runtime, self.topics)  # Its clock also runs 记忆自己长's weekly look (app/memory_weekly.py).
             self.digest.memory_tidy = self.memory_tidy
             # Its line of old questions has 手上的事's 这些都不用回答了: the click is 手上的事's, then the digest card's.
             self.overview.handed[self.digest.origin] = self.digest.dismissed

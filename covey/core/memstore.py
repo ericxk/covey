@@ -79,7 +79,7 @@ REVIEW_HELD = ("open", "accepted", "rejected")  # An item in these keeps the sam
 # proposals); and an AGENTS.md 建议 (env, A5: a line of 全局 that is this machine's environment, core/memory_gate.py env_row). A release
 # before a type reads an item of it as expired. An open item of a type older releases put there (a lead's rule, an evening
 # candidate, a Harness's import, a tidy proposal of memory, the third same-class question) reads as expired: kept, never written.
-REVIEW_TYPES = ("learn", "conflict", "migrate", "path", "env")
+REVIEW_TYPES = ("learn", "conflict", "migrate", "path", "env", "archive")  # archive: the weekly look's 收起建议 (app/memory_weekly.py check).
 LOG_DAYS = 90  # Of memory/log.jsonl (core/maintenance_rules.py MemoryLog).
 VOID_DAYS = 30  # A void decision's events go from decisions.jsonl after this (core/maintenance_rules.py Decisions).
 _SNAP = ("title", "text", "why", "kind", "said", "status", "superseded_by", "repos")
@@ -1445,7 +1445,12 @@ def review_items(state_dir, *, states=("open",)) -> list:
 def review_fp(item: dict) -> str:
     """What two items that propose the same share: their type, the entry they are about or their words, and where to."""
     suggest = item.get("suggest") if isinstance(item.get("suggest"), dict) else {}
-    about = ",".join(item.get("items") or ()) if item.get("type") == "migrate" else same_key(item.get("text"))
+    if item.get("type") == "migrate":
+        about = ",".join(item.get("items") or ())
+    elif item.get("type") == "archive":  # The entries it would put away, whatever the words: 不要 once keeps them out.
+        about = ",".join(sorted(str(ref) for ref in item.get("items") or ()))
+    else:
+        about = same_key(item.get("text"))
     body = "\0".join((str(item.get("type") or ""), about, str(suggest.get("scope") or ""),
                       str(suggest.get("project_key") or suggest.get("owner_key") or "")))
     return hashlib.sha1(body.encode("utf-8")).hexdigest()[:12]

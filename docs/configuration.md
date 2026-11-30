@@ -195,7 +195,7 @@
 | [早晚汇总](#早晚汇总)（默认开） | `COVEY_DIGEST_TIMES`；`off` 关 | `digest` 后台线程；菜单「看板」不管它开不开都有 |
 | [知识条目与历史搜索](#知识条目与历史搜索) | `COVEY_KNOWLEDGE`（默认开，`0` 关）；`COVEY_HISTORY_CMD=/absolute/path/to/搜索命令` | 设了 `COVEY_HISTORY_CMD` 时管家多 `history_search` 工具、规则多一行查历史的命令；旧会话调旧名 `knowledge_*` 工具照常执行 |
 | [记忆](#记忆)（默认开） | `COVEY_MEMORY=0` 关 | 每轮规则里多一块“记忆”；一轮结束后记下主人的长期要求，答案卡底部露一行和“不对”按钮；设置卡多「记忆」标签；`memory-tidy` 后台线程每天整理一次资料和决定 |
-| [记忆自己长](#记忆)（默认开） | `COVEY_MEMORY_LEARN=0` 关（要 `COVEY_MEMORY` 开着，`COVEY_MEMORY=0` 时也关） | 主人的一轮结束、原话里有触发词时起一个短线程（`memory-learn`，一次一轮）用小模型读他的话；每轮的记忆块多一行查记忆的命令 |
+| [记忆自己长](#记忆)（默认开） | `COVEY_MEMORY_LEARN=0` 关（要 `COVEY_MEMORY` 开着，`COVEY_MEMORY=0` 时也关） | 主人的一轮结束、原话里有触发词时起一个短线程（`memory-learn`，一次一轮）用小模型读他的话；没有触发词的那一轮把像纠偏的至多 2 行记进 `memory/heard.json`；整理记忆的线程每周顺带问两次辅助模型（每周一次）；每轮的记忆块多一行查记忆的命令 |
 | [新话题带上最近话题的要点](#新话题带上最近话题的要点)（默认开） | `COVEY_WORKSPACE_GISTS=0` 关 | 不多线程；新会话的规则多一块同工作区最近话题的要点 |
 | [管家](#管家) | 默认允许；`COVEY_BUTLER=0` 不允许 | `main-tools`、`main-search` 后台线程；设置卡「模型」页多管家一段 |
 | [管家规则](#管家规则)（默认开） | `COVEY_BUTLER_RULES=0` 关 | 不多线程，只换管家规则的两条 |
@@ -288,6 +288,7 @@
 - `COVEY_MEMORY_LEARN`：记忆自己长，默认开，设 `0`、`off`、`false`、`no` 才关；要 `COVEY_MEMORY` 开着，`COVEY_MEMORY=0` 时它也跟着关（[管家 · 记忆自己长](butler.md#记忆自己长)）。新装的和升级上来、清单里没设过它的服务都开着；关着时以下都没有，记忆和上面写的一字不差。
   - 每轮之后（`app/memory_learn.py`）：主人自己的一轮正常结束，他原话里有纠正的字眼，就由 Bridge 用[辅助模型](#辅助模型)（最多 180 秒，回复发出后在后台读，不耽误你；一次只问一轮）读一遍，引用核对过的长期要求这样记：只对这件事的当场记到专项或话题，答案卡上一行“记下了”带“不对”；通用的、某个工作区的先放进待审核（`memory/review.json`，类型 `learn`，带他的原话），采纳后才成条目，答案卡上写“待审核”（同一条已在待审核里或处理过就不再写）。不读：代答话题、负责人的话题、管家转交的轮次、协作轮。这时规则里不再有“以后/别再”那句检查点约定；辅助模型选了“不用模型”时这一遍读不了，那句检查点约定照旧带上。
   - 整理记忆不要这个开关（见上）；以前的“被新回答替代”和“新约定”（含「确认长期」「不对」）已下线。
+  - 每周一次（`app/memory_weekly.py`）：没有触发词的你自己的一轮，像纠偏的至多 2 行记进 `<state>/memory/heard.json`（14 天）；整理记忆的线程每 7 天用[辅助模型](#辅助模型)看一次（各最多 240 秒），把你在 2 个以上话题、2 天以上、至少 3 次说的同一个要求，和已记下的里重复、过时、相反、AGENTS.md 里已有的，各至多 2 条放进待审核，采纳前什么都不改。细节见[管家 · 记忆自己长](butler.md#记忆自己长)。
   - 别处学到的（Harness 记忆导入）已下线：晚间不再读各 Harness 的记忆文件，网页上没有导入入口；`<state>/memory/imports.json` 原样留着，不再读写。
   - 查记忆：每轮的记忆块末尾多一行 `bin/covey_memory.py search` 的命令（设备上的话题没有），放不下的、收起的、答过的题都能查。
   - 日志：`memory learned written=N of M job=#…`、`memory learn skipped reason=… job=#…`、`memory learn failed reason=… job=#…`、`memory learn superseded …`、`memory learn dropped …`，都不写原话。

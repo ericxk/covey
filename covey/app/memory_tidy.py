@@ -35,13 +35,15 @@ that feature is gone, 撤销 leaves them as they are). A record an older release
 project, why ``superseded``) is read the same: those fields are ignored, a ``superseded`` line counts as ``done``. ``view``
 is what the evening digest card shows of the day's run (cards/digest.py memory_elements): how many entries went away and
 why, with 撤销. Written under its own lock, never across a Feishu call (rule 1); the owner's words never in a log line.
-Never raises into the digest or its worker."""
+Never raises into the digest or its worker. The worker's ``round`` then runs 记忆自己长's weekly look when it is due
+(app/memory_weekly.py run: the model is that one's, never 整理记忆's; never from the digest)."""
 from __future__ import annotations
 
 import secrets
 import time
 from pathlib import Path
 
+from covey.app import memory_weekly
 from covey.core import home as homes
 from covey.core import memory, memory_gate, memory_usage, memstore, path_memory, project_memory, projects
 from covey.core.locks import resource_lock
@@ -132,14 +134,24 @@ class MemoryTidy:
     """整理记忆's worker (``threads``, app/unified.py features) and the digest's hook (app/digest.py ``memory_tidy``):
     ``runtime`` for the log and the shutdown."""
 
-    def __init__(self, runtime):
+    def __init__(self, runtime, topics=None):
         self.runtime = runtime
+        self.topics = topics  # The 辅助模型's way to a Harness for 记忆自己长's weekly look (app/memory_weekly.py run).
 
     def threads(self):
-        """Its worker, only while COVEY_MEMORY is on (app/unified.py worker_targets): the day's run, once a day."""
+        """Its worker, only while COVEY_MEMORY is on (app/unified.py worker_targets): the day's run, once a day, then
+        记忆自己长's weekly look on the same clock (``round``)."""
         if not memory.enabled():
             return ()
-        return (("memory-tidy", lambda ctx: every(self.runtime, TICK, self.tick, args=(ctx,), isolate="memory-tidy")),)
+        return (("memory-tidy", lambda ctx: every(self.runtime, TICK, self.round, args=(ctx,), isolate="memory-tidy")),)
+
+    def round(self, ctx, now=None) -> dict:
+        """The worker's one look: the day's run (``tick``), then, outside its lock and never from the digest, 记忆自己长's
+        weekly look when it is due (app/memory_weekly.py run: its own model calls, its own record). Never raises."""
+        found = self.tick(ctx, now)
+        if memory.enabled():
+            memory_weekly.run(self.runtime, self.topics, Path(ctx.state_dir), home_of(ctx), now=now)
+        return found
 
     def tick(self, ctx, now=None) -> dict:
         """The day's run, tidied first when it was not (the module's docstring); {} with the memory off. Never raises."""

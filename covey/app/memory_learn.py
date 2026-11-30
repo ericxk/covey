@@ -35,6 +35,9 @@ model to put ``memory`` into its checkpoint (app/memory_collect.py, which almost
   whether it is to hold 全局, and the card says which line it clashes with. The record gets ``memory_notes`` as app/memory_collect.py writes them
   (kinds remembered, voided, superseded, pending; a pending one's ``entry_id`` is the review item's key) and ``memory_learned`` {at, state, written}.
 
+A turn of his own with no trigger word, or one read with nothing written, leaves its lines that read as a correction to the
+weekly look (app/memory_weekly.py hear), which alone may find them said again elsewhere.
+
 Never raises; the model is called outside every lock; the owner's words are never in a log line."""
 from __future__ import annotations
 
@@ -45,7 +48,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from covey.app import assist, memory_collect, memory_turn, track_judge
+from covey.app import assist, memory_collect, memory_turn, memory_weekly, track_judge
 from covey.app.track_judge import Failed
 from covey.core import memory, memory_gate, memstore, project_memory, projects, topic_memory, turn_source
 from covey.core.butler_opened import handed_on
@@ -192,6 +195,8 @@ def after_turn(gateway, app, job, ctx) -> None:
             return
         checkpoint = _checkpoint(record)
         reason = reason_to_skip(runtime, ctx, job, record, checkpoint)
+        if reason == "no-cue":  # His own words with no word of "from now on": kept for the weekly look (app/memory_weekly.py).
+            memory_weekly.hear(ctx.state_dir, record, memory_turn.owner_words(record, ctx.state_dir))
         if reason:
             if reason not in QUIET:
                 runtime.log(f"memory learn skipped reason={reason} job=#{record.get('job_id')}")
@@ -463,6 +468,8 @@ def learn(runtime, messenger, ctx, record, topics, *, ask=None) -> list:
                       lead=is_lead(state, str(fresh.get("topic_id") or "")), access=runtime.access)
         upsert_job_record(state, key, memory_learned={"at": time.time(), "state": "done", "written": len(notes)},
                           **({"memory_notes": notes} if notes else {}))
+        if not notes:  # Read and nothing written: the weekly look may still see it said again elsewhere.
+            memory_weekly.hear(state, fresh, said)
         runtime.log(f"memory learned written={len(notes)} of {len(remember) + len(void) + len(supersede)} job=#{job}")
         if notes:
             memory_collect.show(ctx, messenger, fresh, notes, runtime.log)

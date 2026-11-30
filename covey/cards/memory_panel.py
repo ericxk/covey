@@ -103,6 +103,7 @@ REVIEW_WORDS = {
     ("migrate", "project"): "迁移自旧版，采纳后转为你定的规矩",
     ("migrate", ""): "迁移自旧版工作区，采纳后全局生效",
     ("conflict", ""): "与已有条目存在冲突",
+    ("archive", ""): "每周检查建议收起，采纳后不再带，记录里能放回",
 }
 REVIEW_OTHER = "待确认，采纳后生效"
 # 整理记忆's word about a path of 常用路径 (type path, core/path_memory.py proposals), by what it proposes and, to put one out, why.

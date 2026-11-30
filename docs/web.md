@@ -725,5 +725,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v53 | 记忆分流（[数据约定 v53](#数据约定-v53记忆分流与-agentsmd-建议)）：待审核多 `env`（AGENTS.md 建议，带 `env`），`memory:index` 的 `counts.workspace` 和 `titles` 第 5 项 `scope`，`memory_edit` 的 `accept` 多 `to`（`agents` 带 `base` 写进主目录 AGENTS.md，`memory` 改记进记忆），都可选 |
 | v54 | 换主目录（[数据约定 v54](#数据约定-v54换主目录)）：`home.switch` 有内容、`home.can.switch` 能为 true，`home_check`、`home_set`、`home_switch_cancel` 设置操作；网页在「工作空间」的横幅和「更改…」抽屉里画（B2） |
 | v55 | `home_snapshot_peek` 设置操作（工作空间「历史」要对比时读一份快照的全文，放进 `home_files` 的 `shots`，见[数据约定 v52](#数据约定-v52主目录块与主目录的文件)），可选；旧 Covey 不认时「对比」写没读到，「换回这一版」照旧能用 |
+| v56 | 待审核多 `archive`（记忆自己长每周一次的收起建议，`items` 是要收起的那几条，`accept` 收起它们）；`learn` 带 `repeat` 的是每周一次找到的反复说的，原话在 `quote`；旧网页不认 `archive` 时照普通一条画（标题、正文、条目、「采纳」「不要」） |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。
