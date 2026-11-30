@@ -105,10 +105,17 @@ class FirstImportCardTest(CardCase):
         self.assertEqual(self.click(cards.SKIP), "first_import_skip")
         self.assertEqual(self.record()["decision"], cards.SKIPPED)
         self.assertEqual(self.app.messenger.put_card.call_args.kwargs["sequence"], 1)
-        self.assertNotIn(cards.ALL, self.drawn_text())
-        self.assertEqual(self.click(cards.ALL, "ev2"), "first_import_done_already")
+        drawn = self.drawn_text()
+        self.assertIn(cards.ALL, drawn)  # 先不导 is not for ever: 全部导入 and 撤销 stay on the card.
+        self.assertIn(cards.UNDO, drawn)
+        self.assertNotIn(cards.SKIP, drawn)
+        self.assertIn("以后想导入或撤销，点下面的按钮", drawn)
         self.assertEqual(self.click(cards.SKIP), "duplicate")
         self.assertEqual(self.click(cards.SKIP, "ev3", operator="someone"), "not_owner")  # Access stops it first.
+        self.assertEqual(self.click(cards.SKIP, "ev4"), "first_import_done_already")
+        with mock.patch.object(feature.assist, "ask", side_effect=answers):
+            self.assertEqual(self.click(cards.ALL, "ev2"), "first_import_all")
+        self.assertEqual(self.record()["decision"], cards.DONE)
 
     def test_all_judges_writes_knowledge_and_rules_and_hands_the_project_to_the_butler(self):
         self.sent()

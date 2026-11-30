@@ -91,10 +91,12 @@ def click_line(view) -> str:
     return words + "。"
 
 
-def buttons(view) -> list:
+def buttons(view, kinds=(ALL, SKIP, UNDO)) -> list:
     value = {"batch": view.get("batch", "")}
-    return [text_button("全部导入", {"kind": ALL, **value}, tone="primary"), text_button("先不导", {"kind": SKIP, **value}),
-            text_button("撤销已导入的", {"kind": UNDO, **value})]
+    made = {ALL: text_button("全部导入", {"kind": ALL, **value}, tone="primary"),
+            SKIP: text_button("先不导", {"kind": SKIP, **value}),
+            UNDO: text_button("撤销已导入的", {"kind": UNDO, **value})}
+    return [made[kind] for kind in kinds]
 
 
 def done_elements(view) -> list:
@@ -145,6 +147,10 @@ def card(view) -> dict:
     if state == PENDING:
         elements.append(note(click_line(view)))
         elements.append(item(md(" "), *buttons(view)))
+    elif state == SKIPPED:  # 先不导 is not for ever: 全部导入 and 撤销已导入的 stay on the card.
+        elements.append(md(_clean(view.get("outcome") or TAGS[state][0], 300)))
+        elements.append(note(click_line(view)))
+        elements.append(item(md(" "), *buttons(view, (ALL, UNDO))))
     else:
         elements.append(md(_clean(view.get("outcome") or TAGS[state][0], 300)))
     head = panel_header(ICON, TITLE, f"最近 {view.get('days', 90)} 天的会话", [TAGS.get(state, TAGS[PENDING])])

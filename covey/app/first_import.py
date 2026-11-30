@@ -221,13 +221,13 @@ class FirstImport:
             record = {**record, "state": SENT, "message_id": message, "chat_id": record.get("chat_id") or
                       str(event.get("chat_id") or "")}
             decision = record.get("decision") or cards.PENDING
-            if kind == cards.ALL and decision == cards.PENDING:
+            if kind == cards.ALL and decision in (cards.PENDING, cards.SKIPPED):
                 found["outcome"] = "first_import_all"
                 return {**record, "decision": cards.RUNNING, "outcome": "正在导入：判断没做完的事、写知识条目、整理规矩。"}
             if kind == cards.SKIP and decision == cards.PENDING:
                 found["outcome"] = "first_import_skip"
                 return {**record, "decision": cards.SKIPPED,
-                        "outcome": "先不导入。历史检索和常用路径照旧能用；要撤销它们，点下面的按钮或运行 bin/covey_import.py undo。"}
+                        "outcome": "先不导入。历史检索和常用路径照旧能用；以后想导入或撤销，点下面的按钮。"}
             if kind == cards.UNDO and decision in (cards.PENDING, cards.SKIPPED, cards.DONE, cards.FAILED):
                 found["outcome"] = "first_import_undo"
                 return {**record, "decision": cards.RUNNING, "outcome": "正在撤销。", "undoing": True}
