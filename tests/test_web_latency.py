@@ -347,3 +347,204 @@ class ReadCacheTest(WebCase):
             collector.trace_of(self.state, job)
             collector.trace_of(self.state, job)
             self.assertEqual(load.call_count, 5)
+
+
+class QuickLookReadsTest(WebCase):
+    """二期 (2026-12-01): what the quick look read again each second though nothing had changed, now read once it changed."""
+
+    def counted_glob(self):
+        from pathlib import Path
+        real, calls = Path.glob, []
+
+        def glob(path, pattern):
+            calls.append(str(path))
+            return real(path, pattern)
+        return mock.patch.object(Path, "glob", glob), calls
+
+    @staticmethod
+    def settle(folder):
+        """The folder as one last written a while ago (its mtime SETTLE_SECONDS and more back)."""
+        import os
+        old = time.time() - 60
+        os.utime(folder, (old, old))
+
+    def test_the_collaborations_folder_is_listed_again_only_when_it_changed(self):
+        from covey.core import collab_records
+        folder = self.state / collab_records.FOLDER
+        folder.mkdir()
+        cid = "a" * 24
+        write_json(folder / f"{cid}.json", {"id": cid, "chat_id": CHAT, "asks": []})
+        self.settle(folder)
+        collector = Collector(self.env, None, self.logs.append)
+        patch, calls = self.counted_glob()
+        listings = lambda: len([path for path in calls if path.endswith(collab_records.FOLDER)])  # noqa: E731
+        with mock.patch.dict("os.environ", {"COVEY_COLLAB": "1"}), patch:
+            collector.read_collabs(self.state, CHAT)
+            self.assertEqual(list(collector.collab_now), [cid])
+            collector.read_collabs(self.state, CHAT)  # Nothing written since: no listing, no stat of a file.
+            self.assertEqual(listings(), 1)
+            other = "b" * 24
+            write_json(folder / f"{other}.json", {"id": other, "chat_id": CHAT, "asks": []})  # Renamed in: the folder moved.
+            collector.read_collabs(self.state, CHAT)
+            self.assertEqual(sorted(collector.collab_now), [cid, other])
+            write_json(folder / f"{other}.json", {"id": other, "chat_id": "oc_else", "asks": []})  # Rewritten in the same tick, maybe.
+            collector.read_collabs(self.state, CHAT)  # Listed again: the last listing saw a folder too young to trust.
+            self.assertEqual(list(collector.collab_now), [cid])
+            self.settle(folder)
+            collector.read_collabs(self.state, CHAT)
+            count = listings()
+            collector.read_collabs(self.state, CHAT)
+            self.assertEqual(listings(), count)  # Settled again: trusted.
+            with mock.patch.object(app_collect, "COLLAB_SECONDS", -1):  # Listed again at least this often, moved or not.
+                collector.read_collabs(self.state, CHAT)
+            self.assertEqual(listings(), count + 1)
+
+    def test_a_folder_listed_while_young_is_listed_again(self):
+        stamp = (1, int((time.time() - 0.5) * 1e9), 64)
+        self.assertFalse(app_collect.settled(stamp))
+        self.assertTrue(app_collect.settled((1, int((time.time() - 10) * 1e9), 64)))
+        self.assertTrue(app_collect.settled(None))
+
+    def test_the_familys_pending_questions_are_one_query(self):
+        from covey.core.store import directory_store
+        lead, butler = "e" * 32, app_collect.butler_topic_id(CHAT)
+        for token, topic in (("tokbutler01", butler), ("toklead0001", lead), ("tokother001", TOPIC)):
+            write_json(self.state / "questions" / f"{token}.json", {"token": token, "chat_id": CHAT, "topic_id": topic,
+                                                                    "status": "pending", "created_at": T0, "job_id": 1})
+        store = directory_store(self.state / "questions")
+        real, calls = store.query, []
+
+        def query(*args, **filters):
+            calls.append(filters)
+            return real(*args, **filters)
+        with mock.patch.object(store, "query", side_effect=query):
+            live, marks = Collector.family_live(self.state, CHAT, [butler, lead, "f" * 32])
+        self.assertEqual(live, {butler, lead})  # The other topic's question is not the family's.
+        self.assertEqual(calls, [{"chat_id": CHAT, "status": "pending"}])
+
+    def test_topic_json_is_read_again_only_when_it_changed_and_its_project_as_topic_project_says(self):
+        from covey.core.topics import topic_file
+        self.topic()
+        path = topic_file(self.state, TOPIC)
+        collector = Collector(self.env, None, self.logs.append)
+        with mock.patch.object(app_collect, "read_object", wraps=app_collect.read_object) as read:
+            first, stamp = collector.kept_json(path)
+            again, same = collector.kept_json(path)
+            self.assertEqual((first, stamp), (again, same))
+            self.assertEqual(read.call_count, 1)
+            again["harness_id"] = "changed"  # A copy: what is kept stays as read.
+            self.assertNotEqual(collector.kept_json(path)[0]["harness_id"], "changed")
+            write_json(path, {**first, "project": {"id": "a1b2c3d4e5f6", "role": projects.MEMBER}})
+            data, moved = collector.kept_json(path)
+            self.assertNotEqual(moved, stamp)
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(collector.kept_json(self.state / "topics" / "none" / "topic.json"), ({}, None))  # No file: no read.
+            self.assertEqual(read.call_count, 2)
+        for field in ({"id": "a1b2c3d4e5f6", "role": projects.MEMBER}, {"id": "a1b2c3d4e5f6", "role": projects.LEAD},
+                      {"id": "BAD id", "role": projects.MEMBER}, {"id": "a1b2c3d4e5f6", "role": "guest"}, "x", None):
+            write_json(path, {**first, "project": field})
+            self.assertEqual(app_collect.project_of(collector.kept_json(path)[0]), projects.topic_project(self.state, TOPIC), field)
+
+    def test_a_gist_is_read_again_only_when_it_changed(self):
+        from covey.core import topic_gist
+        path = topic_gist.path(self.state, TOPIC)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {"essence": "做账单", "goal": "月底前", "updated_at": 5})
+        collector = Collector(self.env, None, self.logs.append)
+        with mock.patch.dict("os.environ", {"COVEY_PROJECTS": "1", "COVEY_PROJECT_TIDY": "suggest"}), \
+                mock.patch.object(app_collect, "read_object", wraps=app_collect.read_object) as read:
+            self.assertEqual(collector.kept_gist(self.state, TOPIC), Collector.gist(self.state, TOPIC))
+            self.assertIsNotNone(collector.kept_gist(self.state, TOPIC))
+            self.assertEqual(read.call_count, 1)  # The first kept read alone (Collector.gist reads through core/topic_gist.py).
+            write_json(path, {"essence": "做报表", "updated_at": 6})
+            self.assertEqual(collector.kept_gist(self.state, TOPIC)["essence"], "做报表")
+
+    def test_later_and_drafts_are_made_again_when_their_folders_or_the_topic_moved(self):
+        from covey.core import revisits
+        collector = Collector(self.env, None, self.logs.append)
+        made = []
+        with mock.patch.dict("os.environ", {"COVEY_REVISIT": "1"}), \
+                mock.patch.object(app_collect, "later_and_drafts", side_effect=lambda state, topic: made.append(topic) or {}):
+            collector.look_begins(CHAT, T0)
+            collector.later_of(self.state, TOPIC, ("s", 1))
+            collector.later_of(self.state, TOPIC, ("s", 1))
+            self.assertEqual(made, [TOPIC])
+            collector.later_of(self.state, TOPIC, ("s", 2))  # topic.json moved (whether it may have one).
+            self.assertEqual(made, [TOPIC, TOPIC])
+            folder = self.state / revisits.FOLDER
+            folder.mkdir(exist_ok=True)
+            write_json(folder / f"{TOPIC}.json", {"topic_id": TOPIC})  # Its 定时回看 written: the folder moved.
+            self.settle(folder)
+            collector.look_begins(CHAT, T0 + 1)
+            collector.later_of(self.state, TOPIC, ("s", 2))
+            self.assertEqual(len(made), 3)
+            with mock.patch.object(app_collect, "LATER_SECONDS", -1):
+                collector.later_of(self.state, TOPIC, ("s", 2))
+            self.assertEqual(len(made), 4)
+
+    def counted_builds(self):
+        real, built = Collector.topic_items, []
+
+        def topic_items(collector, state, chat, topic, records, now):
+            built.append(topic)
+            return real(collector, state, chat, topic, records, now)
+        return mock.patch.object(Collector, "topic_items", topic_items), built
+
+    def test_a_hot_topic_that_only_waits_is_not_built_again_each_look(self):
+        self.topic(status="waiting_user")
+        self.question()
+        self.sync.push_once(T0)
+        self.sync.push_hot(T0 + 1)  # Hot now: built with its inputs kept.
+        posted = len(self.web.upserts)
+        patch, built = self.counted_builds()
+        with patch:
+            self.sync.push_hot(T0 + 2)
+            self.assertNotIn(TOPIC, built)  # Nothing it is built from moved.
+            self.assertEqual(len(self.web.upserts), posted)  # And nothing new goes up.
+            self.sync.collector.touch(TOPIC)  # The page acted on it.
+            self.sync.push_hot(T0 + 3)
+            self.assertEqual(built.count(TOPIC), 1)
+            self.sync.push_hot(T0 + 4)
+            self.sync.push_hot(T0 + 5)
+            self.assertEqual(built.count(TOPIC), 2)  # The first look after the touch's build is a whole one, then none.
+            self.question(status="answered")  # Answered on its card: its question's record moved.
+            self.sync.push_hot(T0 + 6)
+            self.assertEqual(built.count(TOPIC), 3)
+            self.question()
+            self.sync.push_hot(T0 + 7)
+            self.sync.push_hot(T0 + 8)
+            count = built.count(TOPIC)
+            self.sync.push_hot(T0 + 8 + app_collect.HOT_REBUILD_SECONDS + 1)  # At the latest this long after its last build.
+            self.assertEqual(built.count(TOPIC), count + 1)
+
+    def test_a_running_topic_and_a_turn_still_timing_are_built_each_look(self):
+        from support.records import write_job
+        self.topic(status="running")
+        self.sync.push_once(T0)
+        self.sync.push_hot(T0 + 1)
+        patch, built = self.counted_builds()
+        with patch:
+            self.sync.push_hot(T0 + 2)
+            self.sync.push_hot(T0 + 3)
+        self.assertEqual(built.count(TOPIC), 2)
+        write_job(self.state, f"k-{TOPIC[:4]}", status="waiting_user", timings={"backend_requested": T0})  # Its run goes on.
+        self.question()
+        self.sync.push_hot(T0 + 4)
+        with patch:
+            self.sync.push_hot(T0 + 5)
+            self.sync.push_hot(T0 + 6)
+        self.assertEqual(built.count(TOPIC), 4)
+
+    def test_a_kept_build_never_goes_up_after_a_newer_read(self):
+        self.topic(status="waiting_user")
+        self.question()
+        self.sync.push_once(T0)
+        self.sync.push_hot(T0 + 1)
+        kept = self.sync.shared.hot_prints[TOPIC]
+        with self.sync.backlog_lock:
+            self.sync.fresh[TOPIC] = kept[1] + 100  # A touch's read went up since.
+        before = len(self.web.upserts)
+        self.sync.sent.clear()  # Whatever the page has: the kept items are older than its newest read.
+        self.sync.push_hot(T0 + 2)
+        sent = [each["key"] for batch in self.web.upserts[before:] for each in batch["items"]]
+        self.assertNotIn(TOPIC, sent)
