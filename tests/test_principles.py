@@ -281,9 +281,11 @@ class TurnTest(unittest.TestCase):
         for name in NAMES:
             with self.subTest(harness=name):
                 spec, backend, store = components(name)
-                # An extension's Harness (MASO) declares its own: without a channel its rules stay in the message.
                 # ACP has no system-level channel (its session/new takes no system prompt): its rules stay in the message.
-                self.assertEqual(backend_capabilities(backend, self.ctx).system_instructions, name in CORE_HARNESSES and name != "acp")
+                # An extension's Harness declares its own (MASO has one since T1050); without one its rules stay in the
+                # message. The principles are in the rules either way.
+                if name in CORE_HARNESSES:
+                    self.assertEqual(backend_capabilities(backend, self.ctx).system_instructions, name != "acp")
                 runs = self.app(backend, spec, store).runs
                 self.assertIn(PRINCIPLES_HEAD + "\n" + BOTH, runs.bridge_rules(self.ctx, self.job(), system=True))
                 self.assertIn(PRINCIPLES_HEAD + "\n" + BOTH, runs.bridge_rules(self.ctx, self.job()))
