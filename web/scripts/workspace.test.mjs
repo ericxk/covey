@@ -80,6 +80,10 @@ test('主目录一行事实和换主目录的横幅：等空闲能取消、重�
   assert.equal(W.bytesWord(2.3 * 1024 ** 4), '2.3 TB');
   assert.equal(W.bytesWord(512 * 1024 ** 3), '512 GB');
   assert.equal(W.homeFacts({ can: { edit: true, switch: true }, free: { bytes: 2.3 * 1024 ** 4 } }, 3), '可写 · 磁盘剩余 2.3 TB · 3 个话题在做');
+  const ago = (sec, now) => (now - sec < 60 ? '刚刚' : `${Math.round((now - sec) / 60)} 分钟前`);
+  assert.equal(W.localFacts({ node: { now: { at: 100 } } }, 130, ago), '主目录在这台机器上 · 监控刚刚更新', '刚刚不写成“更新于 刚刚”');
+  assert.equal(W.localFacts({ node: { now: { at: 100 } } }, 400, ago), '主目录在这台机器上 · 监控更新于 5 分钟前');
+  assert.equal(W.localFacts(null, 400, ago), '主目录在这台机器上');
   const sw = (state, extra = {}) => ({ id: 'hs-1', state, from: '/absolute/work', to: '/absolute/team-work', mode: 'adopt', waiting: [], since: 1000, error: '', ...extra });
   assert.equal(W.switchBanner(null, 0), null);
   assert.equal(W.switchBanner(sw('checked'), 0), null, '只是检查过不画');

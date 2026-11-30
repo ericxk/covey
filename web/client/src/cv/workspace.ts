@@ -281,10 +281,11 @@ export function foldPaths(paths: SettingsRepoItem[], o: { open: boolean; frozenO
 /** 一台的路径小标题：本机上的常用路径 · 4 */
 export const pathsTitle = (m: Pick<Machine, 'local' | 'title' | 'orphan'>, n: number): string =>
   `${m.orphan ? '这些常用路径' : m.local ? '本机上的常用路径' : `${m.title} 上的常用路径`} · ${n}`;
-/** 本机那一行事实：主目录在这台机器上 · 监控更新于 1 分钟前 */
+/** 本机那一行事实：主目录在这台机器上 · 监控更新于 1 分钟前（刚刚的写“监控刚刚更新”） */
 export function localFacts(r: SettingsDeviceRow | null, now: number, agoOf: (sec: number | null | undefined, now: number) => string): string {
   const at: number | null | undefined = r?.node?.now?.at;
-  return ['主目录在这台机器上', at ? `监控更新于 ${agoOf(at, now)}` : ''].filter(Boolean).join(' · ');
+  const ago: string = at ? agoOf(at, now) : '';
+  return ['主目录在这台机器上', !ago ? '' : ago === '刚刚' ? '监控刚刚更新' : `监控更新于 ${ago}`].filter(Boolean).join(' · ');
 }
 /** 一行路径的标签（按机器分组了，不再写在哪台）：类型、状态 */
 export function pathTags(it: SettingsRepoItem): { text: string; tone: 'queued' | 'result' | 'stopped' }[] {
