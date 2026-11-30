@@ -338,8 +338,10 @@ def asked(state_dir, record, *, topic_id="", at=(), profile=None, fetch=None, lo
         from covey.cards.answer_card import answer_block
 
         return answer_block(parts, words, at=when)
+    from covey.cards.ui import alongside_words
+
     return ask_block(words, verb="你答" if answer else "你问", at=when, url=url, who=who, doing=doing, avatar=picture,
-                     full=full, parts=parts)
+                     full=full, parts=parts, alongside=alongside_words(get("parallel_with")))
 
 
 def speaker(state_dir, topic_id, chat_id, log=None) -> str:

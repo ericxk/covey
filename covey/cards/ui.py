@@ -465,4 +465,32 @@ def speaker_row(meta, *, outcome="", label="", tag=None, avatar="", url=None, pa
             "behaviors": [{"type": "open_url", "default_url": link}]}
 
 
+ALONGSIDE_ID = "answer_alongside"
+ALONGSIDE_SHOWN = 2  # Other tasks the line names; the rest it counts.
+
+
+def alongside_words(rows) -> str:
+    """The line's words for ``rows`` ([[number, request], ...], app/butler_tracks.py alongside): "#8772「…」、#8780「…」
+    等 3 件"; '' for none that reads."""
+    shown = []
+    for row in rows or ():
+        if isinstance(row, (list, tuple)) and len(row) == 2 and type(row[0]) is int and row[0] > 0:
+            request = " ".join(str(row[1] or "").split())
+            shown.append(f"#{row[0]}" + (f"「{request}…」" if request else ""))
+    if not shown:
+        return ""
+    more = len(shown) - ALONGSIDE_SHOWN
+    return "、".join(shown[:ALONGSIDE_SHOWN]) + (f"等 {len(shown)} 件" if more > 0 else "")
+
+
+def alongside_line(meta):
+    """同时做几件事 (docs/ui.md U28): under the row of a butler's answer that ran while other tasks of its were under way,
+    one small grey line naming them, "同时在做：#8772「…」" (``meta``'s ``alongside``, cards/answer_card.py ask_block).
+    None for every other card."""
+    words = str((meta or {}).get("alongside") or "")
+    if not words or role_of((meta or {}).get("who")) != "butler":
+        return None
+    return {**md(grey(literal("同时在做：" + words)), size="notation"), "element_id": ALONGSIDE_ID}
+
+
 BODY_SPACING, BODY_PADDING = "6px", "10px 12px 10px 12px"  # The body of a card that opens with a speaker's row.

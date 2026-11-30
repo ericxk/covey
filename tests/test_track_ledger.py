@@ -297,6 +297,31 @@ class Handed(ButlerCase):
         self.assertNotIn("请求「查失败原因」", resumed)  # Its own session, a fork that went on: as a fork.
         self.assertEqual(read_object(ledger.path(self.state, "k1"))["digested_by"], job_key("om_m2", 11))
 
+    def test_a_turn_notes_what_else_of_the_butlers_is_under_way_for_its_answer_card(self):
+        from covey.app import answer_cards
+        from covey.cards.ui import ASK_META
+        upsert_job_record(self.state, "om_run", status="running", topic_id=BUTLER, chat_id=CHAT, job_id=3,
+                          user_text="现在这个记忆的触发时机是多久？我看别人用的是做梦的方式")
+        upsert_job_record(self.state, "om_done", status="done", topic_id=SLOT2, chat_id=CHAT, job_id=4, user_text="早就做完")
+        job = SimpleNamespace(topic_id=SLOT1, chat_id=CHAT, message_id="om_t1", job_id=9, kind="chat", prompt_text=None,
+                              user_text="新问题", cancel_event=threading.Event())
+        compaction = SimpleNamespace(request=mock.Mock(return_value=None), supported=lambda ctx: True)
+        harness = SimpleNamespace(backend=None, spec=SimpleNamespace(session_filename="s"))
+        with mock.patch.object(session.contract, "traits_of", return_value=session.contract.BUTLER), \
+                mock.patch.object(session.tracks_module, "fork_options", return_value=None), \
+                mock.patch.object(session.tracks_module, "context_pack", return_value=[]):
+            session.butler_turn(dataclasses.replace(self.ctx, state_dir=self.state), job, "RAW", None, compaction,
+                                self.logs.append, harness)
+        rows = [[3, "现在这个记忆的触发时机是多久？我看别人用的是做梦"]]
+        self.assertEqual(job.parallel_with, rows)
+        record = read_object(self.state / "jobs" / "om_t1.json")
+        self.assertEqual(record["parallel_with"], rows)
+        block = answer_cards.asked(self.state, {**record, "user_text": "新问题", "chat_id": CHAT, "topic_id": SLOT1})
+        self.assertEqual(block[ASK_META]["alongside"], "#3「现在这个记忆的触发时机是多久？我看别人用的是做梦…」")
+        upsert_job_record(self.state, "om_run", status="done")  # Nothing else under way: nothing noted.
+        self.turn(mid="om_m9", job_id=10)
+        self.assertNotIn("parallel_with", read_object(self.state / "jobs" / "om_m9.json"))
+
     def test_the_tracks_own_record_is_not_given_back_to_it(self):
         ledger.write(self.state, ledger.make(job_key("om_t1", 9), CHAT, 1, "om_t1", "自己", "自己的答案", "done", time.time() - 5, "", ()))
         prompt, _ = self.turn(topic=SLOT1, mid="om_t1", job_id=9)

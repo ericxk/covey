@@ -1022,12 +1022,45 @@ class PhoneNavTest(unittest.TestCase):
                       self.read("mobile.css"))
 
 
+class AlongsideTest(unittest.TestCase):
+    """U28: a butler's answer that ran while other tasks of its were under way says which, one grey line under its row; no
+    other card has it."""
+
+    ROWS = [[8772, "现在这个记忆的触发时机是多久？"], [8780, "另一件事"], [8781, "第三件"]]
+
+    def head(self, who="管家", rows=ROWS):
+        from covey.cards.answer_card import ask_block
+        from covey.cards.ui import alongside_words
+        return [ask_block("新问题", at="10:14", who=who, url="https://example.invalid/m", alongside=alongside_words(rows))]
+
+    def test_the_line_is_right_under_the_row_on_each_answer_card(self):
+        from covey.cards.answer_card import tail_card
+        from covey.cards.pages import answer_pages
+        from covey.cards.review import answer_card
+        from covey.cards.ui import ALONGSIDE_ID, ROW_ID
+        built = [answer_card("答案", "管家回你", head=self.head()), tail_card(self.head(), "管家回你", "答案作为文件发了"),
+                 answer_pages("长答案" * 4000, "管家回你", head=self.head()).pages[0].card]
+        for card in built:
+            elements = card["body"]["elements"]
+            self.assertEqual([e.get("element_id") for e in elements[:2]], [ROW_ID, ALONGSIDE_ID])
+            line = elements[1]
+            self.assertEqual(line.get("text_size"), "notation")
+            self.assertIn("同时在做：&#35;8772「现在这个记忆的触发时机是多久？…」、&#35;8780「另一件事…」等 3 件", line["content"])
+
+    def test_no_line_without_others_or_on_another_speakers_card(self):
+        from covey.cards.review import answer_card
+        from covey.cards.ui import ALONGSIDE_ID
+        for head in (self.head(rows=[]), self.head(who="T12 发版"), self.head(rows=[["x", "y"], [0, "z"]])):
+            ids = [e.get("element_id") for e in answer_card("答案", "回你", head=head)["body"]["elements"]]
+            self.assertNotIn(ALONGSIDE_ID, ids)
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
          "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest", "U22": "ProgressLineTest",
          "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
-         "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U27": "PhoneNavTest"}
+         "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U27": "PhoneNavTest", "U28": "AlongsideTest"}
 
 
 def decisions() -> list:

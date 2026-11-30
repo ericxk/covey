@@ -183,6 +183,9 @@ class BridgeReplyJob:
     # ``count_for_nudge``, W2-A): {"seen": the main task's tool step ids counted, "calls": those not the Bridge's,
     # "sent": True once sent}. Not saved: the process that holds the backend counts its own events.
     tool_nudge: dict = _state(factory=dict)
+    # 同时做几件事: the family's other tasks under way when this butler turn started, [[number, request], ...] (app/butler.py
+    # ``note_alongside``, saved on the record too), for the line under its answer card's row (cards/ui.py alongside_line).
+    parallel_with: list = _state(factory=list)
     held_thread: Any = _state()
     steer_forms: list = _state(factory=list)
     # The task card and its process view.

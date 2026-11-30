@@ -8,7 +8,7 @@ import re
 from typing import Any
 
 from covey.cards.elements import CARD_NODES, card, element_count, json_size, md
-from covey.cards.ui import BODY_PADDING, BODY_SPACING, banded, labelled, role_of, speaker_row, split_ask
+from covey.cards.ui import BODY_PADDING, BODY_SPACING, alongside_line, banded, labelled, role_of, speaker_row, split_ask
 from covey.core import card_limits, rich_md, turn_words
 from covey.core.text import redact
 
@@ -527,6 +527,7 @@ def answer_card(text: str, summary: str, tail: list | tuple = (), head: list | t
     if meta:
         quoted = role_of(meta.get("who")) == "butler"  # The butler's row quotes his words itself.
         words = [] if quoted else [part for part in (words_fold(meta),) if part]
+        words = [part for part in (alongside_line(meta),) if part] + words  # 同时在做：… under the row (U28).
         built = banded(card([speaker_row(meta), *words, *elements], summary, update_multi=bool(tail),
                             padding=BODY_PADDING, spacing=BODY_SPACING))
     else:

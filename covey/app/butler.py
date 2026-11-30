@@ -51,7 +51,7 @@ from covey.core.board_read import ended_at, topic_label as topic_words
 from covey.core.attachments import message_words
 from covey.core.checkpoint import checkpoint_steps
 from covey.core.harness import backend_capabilities
-from covey.core.jobs import job_key, job_path, read_job_record
+from covey.core.jobs import job_key, job_path, read_job_record, upsert_job_record
 from covey.core.locks import LOCK
 from covey.core.butler import is_butler_topic, butler_topic_id, mcp_config
 from covey.core.state import read_object, write_json
@@ -425,6 +425,7 @@ def butler_turn(ctx, job, prompt, session_id, compaction, log, harness=None):
         nudge = tool_nudge(getattr(job, "user_text", ""), after=min(budget["calls"], nudge["after"]))
     if nudge:
         ctx = dataclasses.replace(ctx, options={**ctx.options, "tool_nudge": nudge})
+    note_alongside(ctx, job, log)
     note = ""
     whole = False  # A track on a new session (no fork): the ledger's rows the butler read are in no session of its own.
     if track and harness is not None:
@@ -446,6 +447,21 @@ def butler_turn(ctx, job, prompt, session_id, compaction, log, harness=None):
     # The butler's rules at the system level with the bridge rules (app/runs.py bridge_rules), else at the message's head.
     rules = "" if rules_sent.at_system(job) else None
     return ctx, butler_message(snapshot, prompt, digest_note(ctx, job, key, track, note, log, whole=whole), ask, rules=rules)
+
+
+def note_alongside(ctx, job, log) -> None:
+    """同时做几件事: the family's other tasks under way as this turn starts, on the job and its record
+    (``parallel_with``), for the line under its answer card's row (cards/ui.py alongside_line). Nothing with the switch
+    off or with none under way; a failure is a log line, the turn goes on."""
+    if not butler_tracks.enabled():
+        return
+    try:
+        rows = tracks_module.alongside(ctx.state_dir, job.chat_id, job.topic_id)
+        if rows:
+            job.parallel_with = rows
+            upsert_job_record(ctx.state_dir, job.message_id, parallel_with=rows)
+    except Exception as exc:  # noqa: BLE001 - only the card's line
+        log(f"butler turn alongside not noted job=#{job.job_id}: {type(exc).__name__}")
 
 
 def ask_of(ctx, harness):

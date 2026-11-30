@@ -502,6 +502,25 @@ def context_pack(ctx, chat) -> list:
     return recent_history(topic_file(ctx.state_dir, core.root_topic_id(chat)).parent / "history.jsonl")
 
 
+ALONGSIDE_WORDS = 24  # Characters of each other task's request the answer card's line quotes.
+
+
+def alongside(state_dir, chat, topic_id) -> list:
+    """[[number, request], ...] of the family's other tasks queued or running now, by number: what a turn of
+    ``topic_id`` ran alongside, for the line under its answer card's row (cards/ui.py alongside_line). [] with none."""
+    rows = []
+    for topic in core.family_ids(chat):
+        if topic == topic_id:
+            continue
+        for _, record in directory_store(Path(state_dir) / "jobs").query(
+                topic_id=topic, chat_id=chat, status=frozenset({"queued", "running"})):
+            number = int(record.get("job_id") or 0)
+            request = " ".join(str(record.get("user_text") or "").split())
+            if number:
+                rows.append([number, request[:ALONGSIDE_WORDS]])
+    return sorted(rows)
+
+
 def parallel_note(state_dir, chat, topic_id, now=None) -> str:
     """What the family's other tracks are doing now, one line each, from the job records ("" when none): the note at the
     head of a track's first message (B-SPEC 4.2; the ledger's block of what they answered comes with it)."""

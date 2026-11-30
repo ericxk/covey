@@ -25,7 +25,7 @@ import re
 from covey.cards.elements import card, json_size, md, note
 from covey.cards import review
 from covey.cards.review import ANSWER_CARD_BYTES, one_card
-from covey.cards.ui import BODY_PADDING, BODY_SPACING, banded, labelled, role_of, speaker_row, split_ask
+from covey.cards.ui import BODY_PADDING, BODY_SPACING, alongside_line, banded, labelled, role_of, speaker_row, split_ask
 from covey.core import card_limits
 
 # Drawn to in cards/review.py one_card (an answer card falls back to one text by it); read here by name too.
@@ -301,6 +301,7 @@ def answer_pages(text, summary, tail=(), head=(), *, link=None, finish=None) -> 
     body = card_markdown(drop_part_heading(reply_body(text)))  # Pages are markdown: 富文本块 in words.
     body = link(body) if link else body
     quoted = not meta or role_of(meta.get("who")) == "butler"  # The butler's row quotes his words itself.
-    words, tail = finished(finish, [*([] if quoted else [part for part in (words_fold(meta),) if part]), *rest], tail)
+    beside = [part for part in (alongside_line(meta),) if part] if meta else []  # 同时在做：… under the first row (U28).
+    words, tail = finished(finish, [*beside, *([] if quoted else [part for part in (words_fold(meta),) if part]), *rest], tail)
     row = (lambda page: speaker_row(meta, page=page)) if meta else None
     return paged(body, drawer(summary, row=row, words=words, element_id=ANSWER_ID, tail=tail, update_multi=bool(tail)))

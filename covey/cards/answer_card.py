@@ -521,14 +521,15 @@ def tail_card(elements, summary, lead="", *, words=False, **row):
     row (cards/ui.py speaker_row, ``row`` its other arguments: ``outcome``, ``label``, ``avatar``, ``url``), the same as
     the answer's card has. ``words``: nothing above it carried the owner's words (a file): the line of them that opens
     (``words_fold``) under a row that does not quote him (a topic's, a lead's)."""
-    from covey.cards.ui import BODY_PADDING, BODY_SPACING, banded, role_of, speaker_row, split_ask
+    from covey.cards.ui import BODY_PADDING, BODY_SPACING, alongside_line, banded, role_of, speaker_row, split_ask
 
     meta, rest = split_ask(elements)
     head = [md(grey(lead), size="notation")] if lead else []
     if not meta:
         return banded(card([*head, *rest], summary, update_multi=True))
     said = [part for part in (words_fold(meta),) if part] if words and role_of(meta.get("who")) != "butler" else []
-    return banded(card([speaker_row(meta, **row), *said, *head, *rest], summary, update_multi=True,
+    beside = [part for part in (alongside_line(meta),) if part]
+    return banded(card([speaker_row(meta, **row), *beside, *said, *head, *rest], summary, update_multi=True,
                        padding=BODY_PADDING, spacing=BODY_SPACING))  # A topic's badge has its colour in the config.
 
 
@@ -579,7 +580,8 @@ def says(verb, doing, at) -> str:
     return template.format(at=f" {at} " if at else "")
 
 
-def ask_block(text, *, verb="你问", at="", url="", who="", doing="answer", meta=True, avatar="", full="", parts=()):
+def ask_block(text, *, verb="你问", at="", url="", who="", doing="answer", meta=True, avatar="", full="", parts=(),
+              alongside=""):
     """The block above an answer, a conclusion or a question's copy at the private chat's top level saying which
     message of the owner's it answers: grey, two
     lines, "你问 · 12:31 ›" and the message's words (two lines at most); the whole block opens ``url`` (the
@@ -591,7 +593,9 @@ def ask_block(text, *, verb="你问", at="", url="", who="", doing="answer", met
     words, the link), for the card that takes the block into its header (``split_ask``) and is never sent; a card
     that keeps the block as an element (the dispatch card) asks for none. ``avatar``: the speaker's picture, an image key
     (app/answer_cards.py ``avatar``), carried with it. ``full``: the owner's words whole, ``parts``: an answer's turn's
-    questions and answers (app/answers.py answer_parts), carried for the fold that shows them (``words_fold``)."""
+    questions and answers (app/answers.py answer_parts), carried for the fold that shows them (``words_fold``).
+    ``alongside``: the other tasks of the butler's under way when this one started (cards/ui.py alongside_words), for the
+    line under the row (``alongside_line``)."""
     from covey.cards.ui import speaker
 
     words = " ".join(str(text or "").split())
@@ -615,7 +619,8 @@ def ask_block(text, *, verb="你问", at="", url="", who="", doing="answer", met
         whole = " ".join(str(full or "").split()) and str(full).strip()[:ANSWER_FULL_CHARS]
         box[ASK_META] = {"who": who, "doing": doing, "verb": verb, "at": at, "says": sentence.strip(), "words": words,
                          "url": url, **({"avatar": avatar} if avatar else {}), **({"full": whole} if whole else {}),
-                         **({"parts": [[str(kind), str(said)] for kind, said in parts]} if parts else {})}
+                         **({"parts": [[str(kind), str(said)] for kind, said in parts]} if parts else {}),
+                         **({"alongside": str(alongside)} if alongside else {})}
     return box
 
 
