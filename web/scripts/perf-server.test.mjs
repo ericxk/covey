@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { bodyBytes, bodyLimit, imageBytes, partBytes, parseBytes, memLimitMb, LEGACY_IMAGE_BYTES, LEGACY_PART_BYTES } from '../server/modules/workbench/workbench.limits.ts';
 import { Batcher, Gate, GateBusy, MemoryGuard, gated, inLane, laneOfPath, currentLane, currentPrio, inRequest, newCost, requestPrio, AGE_MS, BULK_UPSERT_BYTES } from '../server/modules/workbench/workbench.guard.ts';
 import { etagMatches, forgetBody, sendJson, serverTiming, weakEtag } from '../server/modules/workbench/workbench.respond.ts';
-import { intParam, lastOfEach, numParam, parseSkip, revOf, touchesSnapshot } from '../server/modules/workbench/workbench.util.ts';
+import { intParam, lastOfEach, numParam, parseSkip, setHash, touchesSnapshot } from '../server/modules/workbench/workbench.util.ts';
 import { MAX_HELD, heldNow, setPressureForTest, wake, waitFor } from '../server/modules/workbench/workbench.wake.ts';
 import { BlobPlace, BlobUnavailable, FAIL_OFF, PlatformBlobs, SIGN_REUSE_SECONDS, imagePath, missingColumn, partPath } from '../server/modules/workbench/workbench.blobs.ts';
 
@@ -464,11 +464,6 @@ test('参数和小工具：skip、去重、快照版本、哪些写入算快照�
   assert.equal(parseSkip(Array.from({ length: 100 }, (_, i) => i).join(','), 64).length, 64);
   const items = [{ type: 'turn', key: 'a', rev: '1' }, { type: 'turn', key: 'b', rev: '1' }, { type: 'turn', key: 'a', rev: '2' }];
   assert.deepEqual(lastOfEach(items).map((x) => `${x.key}${x.rev}`), ['b1', 'a2']);
-  assert.equal(revOf(null), '0');
-  assert.equal(revOf({ n: 7, base: 'kq3x' }), 'kq3x.7');
-  assert.equal(revOf('{"n":3}'), '3');
-  assert.equal(revOf({ n: 'x' }), '0');
-  assert.equal(revOf({ n: 2, base: 'BAD base' }), '2');
   for (const t of ['project', 'topic', 'turn', 'question']) assert.equal(touchesSnapshot(t, 'k'), true);
   assert.equal(touchesSnapshot('settings', 'asks'), true);
   assert.equal(touchesSnapshot('settings', 'usage'), false);
@@ -482,4 +477,15 @@ test('参数和小工具：skip、去重、快照版本、哪些写入算快照�
   assert.equal(numParam('1764547200.5'), 1764547200.5);
   assert.equal(numParam('x'), null);
   assert.equal(numParam(''), null);
+});
+
+test('K7 集合哈希（T1082 二期）：和顺序无关（两个在跑的话题换先后不变），增删一个就变；16 位十六进制', () => {
+  const a = setHash(['t1', 't9', 'bk', 'p:lead']);
+  assert.match(a, /^[0-9a-f]{16}$/u);
+  assert.equal(setHash(['t9', 't1', 'p:lead', 'bk']), a, '顺序换了不变');
+  assert.notEqual(setHash(['t1', 't9', 'bk']), a, '少一个就变');
+  assert.notEqual(setHash(['t1', 't9', 'bk', 'p:lead', 'new']), a, '多一个就变');
+  assert.notEqual(setHash(['q1:r1:100']), setHash(['q1:r1:101']), '问题改动时刻变了就变');
+  assert.notEqual(setHash(['ab', 'c']), setHash(['a', 'bc']), '分隔符防拼接撞车');
+  assert.equal(setHash([]), setHash([]));
 });

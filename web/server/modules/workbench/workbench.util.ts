@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import type { SyncItem } from '@shared/api.interface';
 
 export function asRows<T>(res: unknown): T[] {
@@ -26,24 +27,6 @@ export function obj(v: unknown): Record<string, unknown> {
 export function missingTable(e: unknown): boolean {
   const err = e as { code?: unknown; cause?: { code?: unknown } } | null;
   return err?.code === '42P01' || err?.cause?.code === '42P01';
-}
-
-/** K1（T1082）：sync_state 里 data_rev 一行的值（{n, base}）→ 版本串 `<base>.<n>`；没有这一行、形状不对是 '0'。
- *  base 是这一行第一次建时的时刻（36 进制毫秒），库重建以后计数从 1 重来也不会和旧的撞上 */
-export function revOf(v: unknown): string {
-  let raw: unknown = v;
-  if (typeof v === 'string') {
-    try {
-      raw = JSON.parse(v);
-    } catch {
-      raw = null;
-    }
-  }
-  const o: Record<string, unknown> = obj(raw);
-  const n: number = Number(o.n);
-  if (!Number.isFinite(n) || n <= 0) return '0';
-  const base: string = typeof o.base === 'string' && /^[0-9a-z]{1,16}$/u.test(o.base) ? o.base : '';
-  return base ? `${base}.${Math.floor(n)}` : String(Math.floor(n));
 }
 
 /** 查询参数里的整数：不是整数、超出 [lo, hi] 就是 null（调用方用默认） */
@@ -107,4 +90,10 @@ export function parseSkip(raw: unknown, max: number): number[] {
     if (out.length >= max) break;
   }
   return out;
+}
+
+/** K7（T1082 二期）：一组字符串的集合哈希：按字典序排好、换行连起来，sha256 取前 16 位十六进制（顺序无关，增删一个就变）。
+ *  快照的 keys_hash（话题 key）、questions_hash（开着的问题 key:rev:改动毫秒）都用它 */
+export function setHash(items: readonly string[]): string {
+  return createHash('sha256').update([...items].sort().join('\n')).digest('hex').slice(0, 16);
 }

@@ -127,7 +127,8 @@ export class WorkbenchController {
     return this.svc.tidy();
   }
 
-  /** K1（T1082）：pinc=1（和 since 一起）专项也只回改过的；compact=1 专项不带 memory、library；rev=<data_rev> 没变只回 unchanged。都可不带 */
+  /** K1（T1082）：pinc=1（和 since 一起）专项也只回改过的；compact=1 专项不带 memory、library（K1b 给条数）；rev=<data_rev> 没变只回 unchanged；
+   *  K7（二期）：khash、qhash 是上一份的 keys_hash、questions_hash，带 since 且对上了不发 keys、questions。都可不带 */
   @Get('snapshot')
   snapshot(
     @Req() req: Request,
@@ -136,9 +137,12 @@ export class WorkbenchController {
     @Query('pinc') pinc?: string,
     @Query('compact') compact?: string,
     @Query('rev') rev?: string,
+    @Query('khash') khash?: string,
+    @Query('qhash') qhash?: string,
   ): Promise<void> {
     mustBeOwner(req);
-    const opts = { pinc: flag(pinc), compact: flag(compact), rev: typeof rev === 'string' ? rev.slice(0, 64) : null };
+    const hash = (v: unknown): string | null => (typeof v === 'string' && /^[0-9a-f]{1,64}$/u.test(v) ? v : null);
+    const opts = { pinc: flag(pinc), compact: flag(compact), rev: typeof rev === 'string' ? rev.slice(0, 64) : null, khash: hash(khash), qhash: hash(qhash) };
     return respond(req, res, () => this.svc.snapshotFor(since ? String(since) : null, opts));
   }
 
@@ -229,10 +233,11 @@ export class WorkbenchController {
     return this.svc.home();
   }
 
+  /** 专项页（记忆、文件全量）：自己写出，平台日志拦截器不再整个序列化（T1082 二期） */
   @Get('projects/:key')
-  project(@Req() req: Request, @Param('key') key: string): Promise<ProjectDetailResponse> {
+  project(@Req() req: Request, @Res() res: Response, @Param('key') key: string): Promise<void> {
     mustBeOwner(req);
-    return this.svc.project(key);
+    return respond<ProjectDetailResponse>(req, res, () => this.svc.project(key));
   }
 
   @Get('topics/:key')

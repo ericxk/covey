@@ -550,6 +550,10 @@ export interface SnapshotProject {
   actions?: BriefAction[];
   /** v41：没处理的协作缺口；没有就没有这个键 */
   gaps?: ProjectGap[];
+  /** K1b（T1082 二期）：快照带 compact=1 时才有：专项记忆的真实条数（这时 memory 是空数组）。旧服务端没有，页面退回 memory.length */
+  memory_count?: number;
+  /** K1b：快照带 compact=1 时才有：专项文件的真实份数（这时 library 是空数组）。旧服务端没有，页面退回 library.length */
+  library_count?: number;
 }
 
 /** v41：动作的状态只有 open、dropped（Covey core/project_actions.py）；做完、在做、等你这些是网页按条目和话题算的，不存 */
@@ -725,6 +729,16 @@ export interface SnapshotResponse {
   compact?: true;
   /** K1：请求带 rev 参数（可以是空串）时才有：库里数据的版本（Covey 每推来真的改动就变）。下次带 ?rev=<它>，没变就回 SnapshotUnchanged */
   data_rev?: string;
+  /** K7（T1082 二期）：请求带 pinc=1、khash 或 qhash 时才有（整份、增量都带）：现在所有话题 key 的集合哈希（16 位十六进制）。
+   *  按 key 字典序算，和顺序无关：话题增删才变，几个在跑的话题 updated_at 交替变先后不变 */
+  keys_hash?: string;
+  /** K7：请求带 since 且 khash 和 keys_hash 一样时为 true，这时不发 keys（上一份的 key 集合照用；变过的话题照常在 topics 里，
+   *  按它们的 updated_at 重新排）。topics 里有上一份没有的 key 时，页面应当不带 khash 再取一次 */
+  keys_unchanged?: true;
+  /** K7：同 keys_hash 的时机：开着的问题按 key 排、连同 rev 和改动时刻的集合哈希（16 位十六进制），问题开关、内容改了都变 */
+  questions_hash?: string;
+  /** K7：请求带 since 且 qhash 和 questions_hash 一样时为 true，这时不发 questions（上一份的照用） */
+  questions_unchanged?: true;
 }
 
 /** K1：专项卡上的话题计数（SnapshotProject.counts 同一形状） */
@@ -740,7 +754,10 @@ export interface SnapshotUnchanged {
   data_rev: string;
   synced_at: string | null;
 }
-export type SnapshotReply = SnapshotResponse | SnapshotUnchanged;
+/** K7（T1082 二期）：服务端真正发出来的快照：questions_unchanged 时没有 questions（keys 本来就是可选的）。
+ *  页面并进上一份以后才是完整的 SnapshotResponse */
+export type SnapshotWire = Omit<SnapshotResponse, 'questions'> & { questions?: QuestionView[] };
+export type SnapshotReply = SnapshotWire | SnapshotUnchanged;
 export const isSnapshotUnchanged = (r: SnapshotReply | null | undefined): r is SnapshotUnchanged =>
   !!r && (r as SnapshotUnchanged).unchanged === true;
 

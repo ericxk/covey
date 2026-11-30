@@ -613,6 +613,96 @@ test('灵敏度（T1082）：K5 回执随带条目先落库、回执状态带 pa
   assert.deepEqual([oldStatus.state, 'patched' in oldStatus], ['failed', false]);
 });
 
+test('灵敏度二期（T1082）：快照一条查询；K7 keys/questions 集合哈希命中省略、失配照发、换先后不变；K1b 计数与归档话题不带 config；专项页并行', async () => {
+  const cookie = approved.session;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const oneQuery = (res) => assert.match(res.headers.get('server-timing') ?? '', /db;dur=[\d.]+;desc="1q"/u, res.headers.get('server-timing'));
+  const day = 86400;
+  const nowS = Date.now() / 1000;
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'topic', key: 'old1', rev: 'a', data: { title: '归档话题', state: '空闲', number: 31, updated_at: nowS - 30 * day, config: { model: 'm', workspace: '/w', effort: 'high' } } },
+    { type: 'topic', key: 'old2', rev: 'a', data: { title: '很久了但等你', state: '等你', number: 32, updated_at: nowS - 30 * day, config: { model: 'm', workspace: '/w' } } },
+    { type: 'topic', key: 'new1', rev: 'a', data: { title: '最近的', state: '空闲', number: 33, updated_at: nowS - 60, config: { model: 'm', workspace: '/w' } } },
+  ] } });
+
+  // 旧页面：不带新参数，没有 K7 的键，问题、keys 照发
+  const plain = await api('/api/snapshot', { cookie });
+  oneQuery(plain);
+  const old = await plain.json();
+  for (const k of ['keys_hash', 'keys_unchanged', 'questions_hash', 'questions_unchanged', 'compact']) assert.equal(k in old, false, k);
+  assert.ok(Array.isArray(old.questions));
+  assert.ok(old.topics.find((t) => t.key === 'old1').config, '不带 compact 的照旧有 config');
+  assert.equal('memory_count' in old.projects.find((p) => p.key === 'p2'), false);
+
+  // 新页面整份：pinc=1&compact=1&rev=，一条查询，带两个哈希和 K1b 计数；归档话题不带 config，等你的、最近的照带
+  const fres = await api('/api/snapshot?pinc=1&compact=1&rev=', { cookie });
+  oneQuery(fres);
+  const full = await fres.json();
+  assert.match(full.keys_hash, /^[0-9a-f]{16}$/u);
+  assert.match(full.questions_hash, /^[0-9a-f]{16}$/u);
+  const p2 = full.projects.find((p) => p.key === 'p2');
+  assert.deepEqual([p2.memory, p2.library, p2.memory_count, p2.library_count], [[], [], 1, 0]);
+  assert.deepEqual([full.projects.find((p) => p.key === 'p1').memory_count, full.compact], [0, true]);
+  assert.equal(full.topics.find((t) => t.key === 'old1').config, undefined, '归档话题不带 config');
+  assert.ok(full.topics.find((t) => t.key === 'old2').config, '等你的照带');
+  assert.ok(full.topics.find((t) => t.key === 'new1').config, '最近动过的照带');
+  const turnsOld = await (await api('/api/topics/old1/turns?limit=1', { cookie })).json();
+  assert.equal(turnsOld.topic.config?.model, 'm', '话题页从轮次接口拿到完整 config');
+
+  // 增量 + 两个哈希都对上：不发 keys、questions，回 *_unchanged；一条查询
+  const mark = new Date().toISOString();
+  await sleep(50);
+  const q = `since=${encodeURIComponent(mark)}&pinc=1&compact=1&khash=${full.keys_hash}&qhash=${full.questions_hash}`;
+  const hres = await api(`/api/snapshot?${q}`, { cookie });
+  oneQuery(hres);
+  const hit = await hres.json();
+  assert.deepEqual([hit.keys_unchanged, hit.questions_unchanged, 'keys' in hit, 'questions' in hit], [true, true, false, false]);
+  assert.deepEqual([hit.keys_hash, hit.questions_hash], [full.keys_hash, full.questions_hash]);
+  assert.equal(hit.partial, true);
+  assert.ok(JSON.stringify(hit).length < 4000, `空闲增量 ${JSON.stringify(hit).length} 字节`);
+  // 不带 since 时哈希对上也照发整份（只在增量里省）
+  const noSince = await (await api(`/api/snapshot?pinc=1&khash=${full.keys_hash}&qhash=${full.questions_hash}`, { cookie })).json();
+  assert.ok(Array.isArray(noSince.questions) && !('keys_unchanged' in noSince));
+  // 失配：照发
+  const miss = await (await api(`/api/snapshot?since=${encodeURIComponent(mark)}&pinc=1&khash=0000000000000000&qhash=0000000000000000`, { cookie })).json();
+  assert.ok(Array.isArray(miss.keys) && Array.isArray(miss.questions));
+  assert.equal('keys_unchanged' in miss || 'questions_unchanged' in miss, false);
+  assert.ok(miss.keys.includes('old1') && miss.keys.includes('new1'));
+
+  // 两个话题交替动（updated_at 换先后）：keys_hash 不变，变了的话题照常在 topics 里
+  for (const [k, at] of [['t1', nowS + 10], ['t9', nowS + 20], ['t1', nowS + 30]]) {
+    await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [{ type: 'topic', key: k, rev: `swap-${at}`, data: { title: k, state: '在做', updated_at: at } }] } });
+  }
+  const swapped = await (await api(`/api/snapshot?${q}`, { cookie })).json();
+  assert.equal(swapped.keys_unchanged, true, 'key 集合没变');
+  assert.deepEqual(swapped.topics.map((t) => t.key).sort(), ['t1', 't9']);
+  // 多一个话题：keys_hash 变，照发 keys
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [{ type: 'topic', key: 'new2', rev: 'a', data: { title: '新来的', state: '空闲', updated_at: nowS } }] } });
+  const added = await (await api(`/api/snapshot?${q}`, { cookie })).json();
+  assert.notEqual(added.keys_hash, full.keys_hash);
+  assert.ok(added.keys.includes('new2') && !('keys_unchanged' in added));
+  assert.equal(added.questions_unchanged, true, '问题没变照样省');
+  // 开一道新问题：questions_hash 变，照发 questions
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [{ type: 'question', key: 'q-k7', rev: 'q1', data: { topic_key: 'new2', state: 'open', questions: [{ question: '要吗？', header: '确认', options: [] }] } }] } });
+  const asked = await (await api(`/api/snapshot?${q}`, { cookie })).json();
+  assert.notEqual(asked.questions_hash, full.questions_hash);
+  assert.ok(asked.questions.some((x) => x.token === 'q-k7') && !('questions_unchanged' in asked));
+
+  // rev 命中也是一条查询
+  const r1 = await (await api('/api/snapshot?pinc=1&rev=', { cookie })).json();
+  const rres = await api(`/api/snapshot?since=${encodeURIComponent(mark)}&pinc=1&rev=${encodeURIComponent(r1.data_rev)}`, { cookie });
+  oneQuery(rres);
+  assert.deepEqual(Object.keys(await rres.json()).sort(), ['data_rev', 'synced_at', 'unchanged']);
+
+  // 专项页：自己写出（带 Server-Timing），记忆、文件全量
+  const pres = await api('/api/projects/p2', { cookie });
+  assert.equal(pres.status, 200);
+  assert.match(pres.headers.get('server-timing') ?? '', /app;dur=/u);
+  const pj = await pres.json();
+  assert.deepEqual([pj.memory.length, pj.library.length, pj.key], [1, 0, 'p2']);
+  assert.equal((await api('/api/projects/没有这个', { cookie })).status, 404);
+});
+
 test('登录后：已登录的浏览器列表标出当前这个', async () => {
   const res = await api('/api/auth/sessions', { cookie: approved.session });
   const { sessions } = await res.json();
