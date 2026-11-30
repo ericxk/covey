@@ -325,6 +325,7 @@
 | `cards/doctor_card.py` | The 设置 card's 诊断 tab: what service/doctor.py found of this deployment, a line a part, in words |
 | `cards/elements.py` | Schema 2.0 card skeletons and the buttons several cards share |
 | `cards/facts.py` | A turn's figures from its process snapshot, worked out in one place for the task card's tiles and the answer … |
+| `cards/first_import.py` | The 导入总览卡: what the first part took on its own (本机历史检索、常用路径) and what one click takes on (没做完的事, 专项, 规矩和知识条目 … |
 | `cards/held_note.py` | A held note's card: a message sent while the topic's questions wait, saved to go with the answer |
 | `cards/launch_config.py` | The launch card: its form and the model-scoped reasoning choices on it, and the settings list it shares with … |
 | `cards/launch_receipt.py` | The card a submitted launch form becomes: its immutable topic configuration |
@@ -426,6 +427,7 @@
 | `core/home_switch.py` | The record of a change of home (DESIGN 6.4): <state>/home-switch.json, one file, the latest change only |
 | `core/http_upstream.py` | Requests a local relay or gateway sends on to its upstream, and the answer it passes back |
 | `core/ignored_env.py` | Backend parameters the environment no longer sets, and the two whose old values a service must not keep |
+| `core/import_candidates.py` | 首次导入's second part, its rules only (no model) |
 | `core/inbound_ledger.py` | 主人消息的去向: where each message the owner sent went, as one read |
 | `core/jobs.py` | Shared durable job-state helpers for the Feishu bridge scripts |
 | `core/knowledge.py` | 知识条目: short entries the owner asked to be remembered ("记一下"), kept in one place so every Harness reads them … |

@@ -27,7 +27,8 @@ COVEY_MARKERS = ("本任务检查点文件", "[Bridge 说明]", "[Bridge 唤醒]
 REQ_MARKERS = ("Latest Feishu user message:", "Latest user message:")
 REQ_ENDS = ("\nContinue the current topic", "\nCurrent workspace:", "\nReply only with", "\nKeep reports local")
 NOISE_USER = ("<task-notification>", "<system-reminder>", "[Image:", "<local-command", "<command-name>",
-              "Caveat: The messages below", "[Request interrupted")
+              "Caveat: The messages below", "[Request interrupted",
+              "This session is being continued from a previous conversation")  # Claude Code's summary after a compaction
 CODEX_INJECT = ("# AGENTS.md", "<environment_context>", "<user_instructions>", "<permissions", "<turn_aborted>")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 CLAUDE, CODEX = "claude", "codex"

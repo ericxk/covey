@@ -271,3 +271,83 @@ class InstallerImportTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def git(path, *args):
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@example.com"}
+    subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True, env=env)
+
+
+def real_repo(path):
+    path.mkdir(parents=True)
+    git(path, "init", "-q", "-b", "main")
+    (path / "README.md").write_text("# demo\n\n这是一个演示仓库。\n", encoding="utf-8")
+    git(path, "add", "README.md")
+    git(path, "commit", "-q", "-m", "init")
+    return path
+
+
+class CandidatesTest(World):
+    def setUp(self):
+        super().setUp()
+        if not history_index.fts_available():
+            self.skipTest("SQLite here has no FTS5")
+
+    def build(self):
+        history_index.build(self.state, 90, environ=self.env, now=NOW, data_root=str(self.root / "data"))
+
+    def test_the_signals_the_rules_can_see(self):
+        from covey.core import import_candidates as c
+        asked, clean, stopped = real_repo(self.work / "asked"), real_repo(self.work / "clean"), real_repo(self.work / "stopped")
+        branchy, dirty = real_repo(self.work / "branchy"), real_repo(self.work / "dirty")
+        git(branchy, "checkout", "-q", "-b", "feature")
+        (branchy / "x.txt").write_text("x", encoding="utf-8")
+        git(branchy, "add", "x.txt")
+        git(branchy, "commit", "-q", "-m", "wip")
+        (dirty / "README.md").write_text("changed", encoding="utf-8")
+        for name, path, branch in (("asked", asked, "main"), ("clean", clean, "main"), ("stopped", stopped, "main"),
+                                   ("branchy", branchy, "feature"), ("dirty", dirty, "main")):
+            session = claude_session(self.claude, str(path), f"{name[:8]:0<8}-0000-4000-8000-000000000000",
+                                     [(f"{name} 第一件事", "好"), (f"{name} 第二件事", "好")], days_ago=1, branch=branch)
+            if name == "asked":
+                with open(session, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"type": "user", "cwd": str(path), "message": {"role": "user", "content": "还有一处没改完吧？"}},
+                                        ensure_ascii=False) + "\n")
+            if name == "stopped":
+                with open(session, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"type": "user", "cwd": str(path), "message": {"role": "user", "content": [
+                        {"type": "text", "text": "[Request interrupted by user]"}]}}) + "\n")
+        self.build()
+        found = {row["repo"]: row["why"] for row in c.unfinished(self.state, now=NOW)}
+        self.assertEqual(found, {"asked": [c.ASKED], "stopped": [c.STOPPED], "branchy": [c.AHEAD], "dirty": [c.DIRTY]})
+        self.assertNotIn("clean", found)  # Ended on an answer, nothing left: the rules cannot say (the model's part).
+        self.assertEqual(c.WHY[c.ASKED], "最后一句是你在追问")
+
+    def test_projects_are_long_multi_turn_work_on_one_branch(self):
+        from covey.core import import_candidates as c
+        repo = real_repo(self.work / "pipeline")
+        for n, days_ago in enumerate((2, 5, 9)):
+            claude_session(self.claude, str(repo), f"aaaa000{n}-0000-4000-8000-000000000000",
+                           [(f"缓存层第 {n} 步：{i}", "好") for i in range(4)], days_ago=days_ago, branch="cache-layer")
+        for n in range(12):  # A script's one-shot runs: many sessions, one turn each.
+            claude_session(self.claude, str(self.lib), f"bbbb{n:04d}-0000-4000-8000-000000000000", [("跑状态脚本", "好")],
+                           days_ago=n % 4)
+        self.build()
+        found = c.projects(self.state, now=NOW)
+        self.assertEqual([(row["repo"], row["branch"], row["sessions"]) for row in found], [("pipeline", "cache-layer", 3)])
+        self.assertGreaterEqual(found[0]["days"], c.PROJECT_DAYS)
+        self.assertTrue(found[0]["first"].startswith("缓存层第 2 步"))  # The earliest session (9 days ago) says what it is.
+        self.assertEqual(c.projects(self.state, home=str(repo), now=NOW), [])  # The home itself is never a project.
+
+    def test_the_card_is_drawn_in_each_look(self):
+        from covey.cards import first_import as card
+        view = {"days": 90, "kept_days": 30, "sessions": {"claude": 3, "codex": 1}, "turns": 9, "repos": ["app", "lib"],
+                "unfinished": [{"repo": "app", "branch": "fix", "when": "昨天", "last": "再看看", "why": "最后一句是你在追问"}],
+                "projects": [{"repo": "lib", "branch": "cache", "days": 4, "turns": 20, "first": "加缓存"}],
+                "repos_known": 2, "model": "辅助模型", "calls": 3, "batch": "imp-x"}
+        for look in ("full", "tiles", "rows"):
+            with self.subTest(look=look):
+                text = json.dumps(card.card(view, look), ensure_ascii=False)
+                for words in ("全部导入", "先不用", "Claude Code 只留了最近 30 天", "加缓存", "再看看"):
+                    self.assertIn(words, text)
