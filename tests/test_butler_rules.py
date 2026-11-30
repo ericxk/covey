@@ -91,6 +91,13 @@ class ButlerRulesTest(unittest.TestCase):
         self.assertIn("确实要主人动手时，用一句话说点哪里", AREA_OPENING[1])
         self.assertIn("可以点那张任务卡上的「看看」", AREA_RULE)
 
+    def test_the_first_line_is_the_conclusion(self):
+        # T1086: answers opened with “收到，已……：” or “先给结论，再列明细：” and said the conclusion only further down.
+        self.assertIn("第一行就写结论，只看这一行也懂", AREA_OPENING[1])
+        self.assertIn("“先给结论，再列明细：”这类话开头", AREA_OPENING[1])
+        # A reply that only says where the work went stays as it was: it goes out as a reaction alone (only_handoff).
+        self.assertIn("“放到 T432「标题」里做”；快照里有预计才报时间。", BUTLER_RULES[0])
+
     def test_the_old_spelling_of_the_variable_works_too(self):
         self.env(LARK_BRIDGE_MAIN_BUTLER="0")
         for name in cenv.spellings(BUTLER_RULES_ENV)[:-1]:

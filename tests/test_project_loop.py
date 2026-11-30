@@ -303,6 +303,7 @@ class StartPresentTest(Loop):
         [(message, text)] = self.queued
         self.assertEqual(text, project_loop.OWNER_START_TEXT)
         self.assertIn("主人刚建了这个专项，在等你的第一轮回复", text)
+        self.assertIn("派活一个话题一行", text)  # T1086: his first reply leads with how it is split, one line a topic.
         [source] = self.sources
         self.assertEqual(turn_source.origin({"turn_source": source}), {"message_id": "om_owner_start"})
         self.assertEqual(turn_source.level({"turn_source": source}), turn_source.LEVEL_AGENT)  # His message, not his words.

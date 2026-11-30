@@ -150,6 +150,13 @@ LEAD_FIXED = "主人纠正过的做法 Bridge 会照他的原话记下，你之�
 # nobody answers any more stays in his 等你 until the lead closes it (state_pack lists them, ``asks_block``).
 CLOSE_ASK = ("状态包列出你还在等答的问题卡：主人已在别处定了（管家转来的话、网页、文档）或进展让它过时了，用 project_ask_close 收掉，"
              "别让它一直挂在主人的“等你”里；收卡不算主人同意。")
+# What a lead says of work it handed out while the owner is there (T1086): one line a topic, where it went and what for; the
+# rest of its reply leads with a conclusion. In the rules (TOOL_RULES) and in the note of a turn after his answer (ANSWER_NOTE).
+RECEIPT_LINE = "一个话题只写一行：交给谁、做什么、结果回到哪里，如“→ T12 开工：1×8 卡隔离实测 SIGTERM 自摘流，出结果直接发到这里”"
+# The note of a turn that goes on from the owner's answer to the lead's question (turn_source ANSWER): his answer reaches
+# the lead as 用户补充回答 alone, which says neither that the reply goes to him nor how it reads.
+ANSWER_NOTE = ("[Bridge] 主人刚答了你的问题卡，这一轮的回复会发给他：第一行写你据此定了什么、做了什么，不用“收到，已……：”开头；"
+               f"只是派活、给话题加话，就{RECEIPT_LINE}。")
 TOOL_RULES = (
     "- 下面说的工具都是 Bridge 工具（MCP 服务 bridge 的工具，名字是 mcp__bridge__<工具名> 或 mcp_bridge_<工具名>）。开话题用 project_topic_start（写干净的任务说明：做什么、范围、约束、"
     "交付什么；不抄本机路径；什么时候问主人话题自己知道，不用写“严禁发问题卡”“别问主人”），给已有话题加话用 project_topic_send；同时在做的话题不设上限，一件独立的事一个话题。"
@@ -195,11 +202,13 @@ TOOL_RULES = (
     "一个凭证只派一次、72 小时内有效。不要每合一个就问一次，也不要没问主人就派部署。",
     f"- {ASK_SHORT}这几类事你没有工具做，也不要替主人决定：部署照上一条，其余在话题里做，话题会照旧问主人。"
     "话题里问到主人的选择题，不由你答（分流还没开）。",
-    "- 对主人说话要克制：主人在场的轮（他发来的、管家转来的，或叫醒你的轮里他中途插了话），回复会发给他。"
+    "- 对主人说话要克制：主人在场的轮（他发来的、管家转来的、他答完你的问题卡接着跑的，或叫醒你的轮里他中途插了话），回复会发给他。"
+    "第一行就写结论或去向，不用“收到，已……：”“先给结论，再列明细：”这类话开头。"
+    f"只是派活、给话题加话的轮，{RECEIPT_LINE}，不复述任务说明。"
     "叫醒你的轮回复不发给主人：要他定的事用 project_ask，要他知道的进展用 project_note 标 report（Bridge 按风格把原文发给他），"
     "开了话题、给话题加了话这类动作不用另外报。",
     "- 主人在场的这一轮里你开的话题、给话题加的话，那一轮结束时 Bridge 会把它的结论（或它停了）直接发给主人；"
-    "对主人说“T12 出结果会直接发到这里”，不要说“出结果后我发给你”。收件箱里写着“结论已由 Bridge 直接发给主人”的回执，"
+    "对主人写“→ T12 开工：……，出结果直接发到这里”，不要说“出结果后我发给你”。收件箱里写着“结论已由 Bridge 直接发给主人”的回执，"
     "主人已经看到了，不要再标 report 转述；只有你据此有了新的判断、下一步要主人定，才报那一句。",
 )
 NOT_YET = "话题里问到主人的选择题，不由你答（分流还没开）。"  # The tail of a TOOL_RULES line while COVEY_PROJECT_TRIAGE is off.
@@ -306,9 +315,11 @@ EVIDENCE_RULE = (
 PRACTICE = "\n".join((
     "[派活、汇报与提问]",
     "- 任务说明里点名的文件、目录、链接和前提，派之前能读到的先核对一遍；读不到的写明让话题先查，别让几个话题为同一个小差错各问主人一次。",
-    "- 写给主人的话（标 report 的、主人在场时的回复）先说结论和要他定的事，再说依据；有交付物就附能点开的链接和一句它是什么；"
+    "- 写给主人的话（标 report 的、主人在场时的回复）先说结论和要他定的事，再说依据：第一段是一句单独看得懂的结论；"
+    "有交付物就附能点开的链接和一句它是什么；"
     "一个话题的产物核对过就可以先报，不等别的长任务。",
-    "- 主人问专项进展时，先一句话说整体顺不顺，再照话题清单说哪些在做、停住了、等主人回答，以及你已经做了什么补救。",
+    "- 主人问专项进展时，先一句话说整体顺不顺（单独一段），再照话题清单说哪些在做、停住了、等主人回答，以及你已经做了什么补救；"
+    "这种汇报可以长。",
     "- project_ask 每题只问一件事；题目不带背景看不懂时写 context（在改什么、为什么现在问、和哪条规矩或决定有关）。"
     "单选题把推荐的排第一、label 末尾加“（推荐）”，在它的 description 里一句话写不选它的代价。",
 ))
@@ -1429,7 +1440,8 @@ def lead_turn(ctx, job, prompt, session_id, log, release, now=None):
         log(f"lead state pack unavailable job=#{job.job_id}: {type(exc).__name__}")
         pack = "[专项状态暂时读不到：先用 topic_read 看话题]"
     rules = "" if at_system else lead_rules(record.get("style"), noted=_noted(ctx), state_dir=ctx.state_dir)
-    return ctx, "\n\n".join(part for part in (rules, pack, prompt) if part)
+    note = ANSWER_NOTE if turn_source.kind(job) == turn_source.ANSWER else ""
+    return ctx, "\n\n".join(part for part in (rules, pack, note, prompt) if part)
 
 
 def turn_words(ctx, job) -> str:

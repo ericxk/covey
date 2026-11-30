@@ -100,6 +100,23 @@ class RulesTest(Case):
         self.assertNotIn("专员做法层", base)
         self.assertNotIn("[派活、汇报与提问]", project_lead.lead_rules(practice=""))
 
+    def test_the_owners_turns_lead_with_a_conclusion_and_hand_work_out_in_one_line_a_topic(self):
+        """T1086: the turn after his answer counts as his, the first line is a conclusion or where the work went, and handing
+        work out is one line a topic, the same line the turn after his answer is told (ANSWER_NOTE)."""
+        base = project_lead.lead_rules()
+        self.assertIn("他答完你的问题卡接着跑的", base)
+        self.assertIn("第一行就写结论或去向", base)
+        self.assertIn(project_lead.RECEIPT_LINE, base)
+        self.assertIn(project_lead.RECEIPT_LINE, project_lead.ANSWER_NOTE)
+        self.assertNotIn("对主人说“T12 出结果会直接发到这里”", base)
+        self.assertIn("第一段是一句单独看得懂的结论", project_lead.PRACTICE)
+        self.assertIn("这种汇报可以长", project_lead.PRACTICE)
+        from covey.app import butler_handoff, butler_projects
+
+        handed = butler_projects.lead_prompt("迁移账单", "把预算改成两倍", butler_handoff.Asked(said=(("加预算", 0),)))
+        self.assertIn("第一行写结论或去向", handed)
+        self.assertIn("一个话题一行", handed)
+
     def test_without_autowake_the_rules_and_the_tool_say_no_turn_comes_when_a_topic_ends(self):
         # T647 P0-6: they promised "会有下一轮叫醒你" with COVEY_PROJECT_AUTOWAKE off, and the lead promised the owner to follow up.
         with mock.patch.dict(os.environ, {projects.ENV: "1", projects.AUTOWAKE_ENV: "1"}):
@@ -527,6 +544,22 @@ class TurnTest(Case):
         self.assertNotIn("[管家规则]", message)
         self.assertNotIn("compact_instructions", ctx.options)  # No compaction: the session is rebuilt from the disk.
         self.assertIn("把账单迁到新库", message)
+
+    def test_a_turn_after_the_owners_answer_says_its_reply_goes_to_him_and_how_it_reads(self):
+        """T1086: after his answer to the lead's question the lead heard only 用户补充回答 and wrote him 300 to 1500 characters
+        of “收到，已派 T× 开工”. That turn's message now says its reply goes to him, conclusion or where the work went first,
+        one line a topic; a turn of any other source does not."""
+        from covey.core import turn_source
+
+        _, message = self.run_turn(turn_source=turn_source.stamp(turn_source.ANSWER))
+        self.assertIn(project_lead.ANSWER_NOTE, message)
+        self.assertLess(message.index(project_lead.ANSWER_NOTE), message.rindex("叫醒"))
+        self.assertTrue(message.endswith("叫醒"))
+        self.assertIn("回复会发给他", project_lead.ANSWER_NOTE)
+        self.assertIn("→ T12 开工", project_lead.ANSWER_NOTE)
+        for source in ({}, turn_source.stamp(turn_source.WAKE), turn_source.stamp(turn_source.RELAY, via="butler")):
+            _, message = self.run_turn(turn_source=source)
+            self.assertNotIn(project_lead.ANSWER_NOTE, message)
 
     def test_a_stricter_limit_the_turn_has_stays_and_a_turn_without_one_takes_the_leads(self):
         from covey.core.harness import PROXY

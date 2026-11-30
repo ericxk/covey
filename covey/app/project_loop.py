@@ -119,7 +119,7 @@ WAKE_TEXT = ("[Bridge 唤醒] 专项状态里的收件箱有新的回执，主�
              "这一轮的回复不发给主人（主人中途插话时才发），要他知道的写进 project_note 或 project_ask。")
 # The first turn of a project the owner started or upgraded himself (``started_by``): he is there and waits for its reply.
 OWNER_START_TEXT = ("[Bridge 唤醒] 主人刚建了这个专项，在等你的第一轮回复：按收件箱里的开工回执（主人的原话）安排下一步，"
-                    "这一轮的回复会发给主人。要主人定的事用 project_ask 问他；进展用 project_note 记下。")
+                    "这一轮的回复会发给主人：第一行一句话写怎么拆、先交给了谁，派活一个话题一行。要主人定的事用 project_ask 问他；进展用 project_note 记下。")
 TOKEN_JOBS_KEPT = projects.TOKEN_JOBS_KEPT
 EXECUTING = frozenset({"running", "cancel_requested"})
 COUNTED = ENDED | {"waiting_user"}  # A turn waiting for the owner's answer has used its tokens too.

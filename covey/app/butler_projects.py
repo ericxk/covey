@@ -126,7 +126,7 @@ def lead_prompt(name, text, owner, items=()) -> str:
     from covey.core.attachments import attachment_block
 
     parts = [f"{NOTE} 主人在私聊里对专项「{name}」说了话，由管家转给你；这是主人触发的一轮，不是自动唤醒，你的回复会由 Bridge "
-             "发给主人。按他的意思调整专项：开话题、给话题加话、记决定或改风格就用 project_* 工具。"
+             "发给主人，第一行写结论或去向；只是派活、给话题加话，就一个话题一行（交给谁、做什么、结果回到哪里）。按他的意思调整专项：开话题、给话题加话、记决定或改风格就用 project_* 工具。"
              "原话里如果还有别的事（别的专项、别的话题的），管家另有安排，你只管这个专项里说明的这一件。",
              "管家整理的说明：\n" + text]
     if owner.words:  # His words whole, as the butler read them: a forward's messages, the message he quoted (W0-3).
