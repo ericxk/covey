@@ -57,6 +57,9 @@ class Web:
     def __init__(self, test):
         self.upserts, self.acks, self.outbox, self.seen, self.fail = [], [], [], [], 0
         self.waited = None  # True: a page that knows the inbox's ``wait`` (data contract: docs/web.md 更快的取数); None: an older one.
+        self.skips = False  # True: a page that knows the inbox's ``skip`` (K6): it hands out no operation it names.
+        self.writes_acks = False  # True: a page that writes the ``items`` an ack carries (K5) and says ``upserted``.
+        self.ack_items = []  # The items each ack carried, [[item]], written or not.
         self.limits = None  # A dict: a page of data contract v44, which says what it takes in its upsert answers; None: an older one.
         self.uploads = {}  # id -> (meta, [part bytes]): the files the owner uploaded on the page (data contract v21).
         self.server = LoopbackServer(self.handle, "web-fake").__enter__()
@@ -75,7 +78,12 @@ class Web:
                 answer["limits"] = self.limits
         elif handler.path.startswith("/sync/inbox"):
             after = int(handler.path.split("after=")[1].split("&")[0])
-            answer = {"items": [row for row in self.outbox if row["seq"] > after and row.get("state", "new") == "new"]}
+            skip = {int(seq) for seq in handler.path.split("skip=")[1].split("&")[0].split(",")} \
+                if self.skips and "skip=" in handler.path else set()
+            answer = {"items": [row for row in self.outbox if row["seq"] > after and row.get("state", "new") == "new"
+                                and row["seq"] not in skip]}
+            if self.skips and "skip=" in handler.path:
+                answer["skipping"] = True
             if self.waited is not None:
                 answer["waited"] = self.waited
         elif handler.path.startswith("/sync/upload"):
@@ -88,6 +96,12 @@ class Web:
             else:
                 answer = {**found[0], "id": query["id"], "parts": len(found[1])}
         elif handler.path.startswith("/sync/ack"):
+            carried = json.loads(body).get("items")
+            if carried is not None:
+                self.ack_items.append(carried)
+                if self.writes_acks:
+                    self.upserts.append({"items": carried, "deleted": [], "ack": True})
+                    answer["items_upserted"] = len(carried)
             for result in json.loads(body)["results"]:
                 self.acks.append(result)
                 for row in self.outbox:
@@ -155,6 +169,10 @@ class WebCase(Case):
         patch = mock.patch.dict(os.environ, {web_sync.ENV: "1", web_sync.CONFIG_ENV: str(config)})
         patch.start()
         self.addCleanup(patch.stop)
+        # The inbox does not wait for what it handed out (K6); these tests read an operation's outcome when its step returns.
+        waits = mock.patch.object(app_web, "OP_WAIT", 30.0)
+        waits.start()
+        self.addCleanup(waits.stop)
         self.jobs = {}
         self.app = FakeApp(self)
         self.runtime = SimpleNamespace(log=self.logs.append, shutdown=threading.Event(), owner_open_id="ou_owner",
@@ -3042,20 +3060,51 @@ class OpLaneTest(WebCase):
         self.assertEqual(self.sync.inbox_pause(), 0)
 
     def test_one_still_running_makes_the_next_ask_pause(self):
-        """A page that holds the inbox answers at once while an operation is new on it, and one still being done here is: the next ask
-        waits poll_seconds, not none, or the inbox would ask without a pause until that operation ends."""
+        """A page that holds the inbox but does not know ``skip`` answers at once while an operation is new on it, and one still being
+        done here is: the next ask waits a short backoff, doubled while it goes on (INBOX_BACKOFF_MOST at most), not none (the inbox
+        would ask without a pause until that operation ends) and not poll_seconds behind the next click (T1083)."""
         release = threading.Event()
         self.web.waited = True
         self.web.op("say", 1, "op-p1", TOPIC, text="a")
-        with mock.patch.object(app_web, "OP_WAIT", 0.1), \
+        with mock.patch.object(app_web, "OP_WAIT", 0), \
                 mock.patch.object(self.sync.ops, "run", side_effect=lambda row: release.wait(5) and ("done", "ok")):
             self.sync.inbox_once()
             self.sync.inbox_once()
-            self.assertEqual(self.sync.inbox_pause(), web_sync.POLL_SECONDS)
+            self.assertEqual(self.sync.inbox_pause(), app_web.INBOX_BACKOFF)
+            for _ in range(4):
+                self.sync.inbox_once()
+            self.assertEqual(self.sync.inbox_pause(), app_web.INBOX_BACKOFF_MOST)
             release.set()
             self.assertTrue(self.wait_for(lambda: len(self.web.acks) == 1))
         self.sync.inbox_once()
         self.assertEqual(self.sync.inbox_pause(), 0)
+
+    def test_the_inbox_names_what_is_still_being_done_and_asks_again_at_once(self):
+        """K6 (2026-12-01 T1083): the inbox hands an operation out and asks again at once, ``skip`` naming the ones still being done; a
+        page that knows it holds the request for the next click, which runs beside the slow one instead of 5 s behind it."""
+        release, ran = threading.Event(), []
+
+        def run(row):
+            ran.append(row["op_id"])
+            if row["op_id"] == "op-k1":
+                release.wait(5)
+            return "done", "ok"
+        self.web.waited, self.web.skips = True, True
+        self.web.op("say", 1, "op-k1", "slow", text="a")
+        with mock.patch.object(app_web, "OP_WAIT", 0), mock.patch.object(self.sync.ops, "run", side_effect=run):
+            began = time.monotonic()
+            self.assertEqual(self.sync.inbox_once(), 1)
+            self.assertLess(time.monotonic() - began, 2)  # It did not wait for the slow one.
+            self.web.op("seen", 2, "op-k2", "fast")
+            self.assertEqual(self.sync.inbox_once(), 1)
+            asked = [path for _, path, _ in self.web.seen if path.startswith("/sync/inbox")][-1]
+            self.assertIn("skip=1", asked)
+            self.assertEqual(self.sync.inbox_pause(), 0)  # Not handed out again: the next ask goes at once.
+            self.assertTrue(self.wait_for(lambda: [row["op_id"] for row in self.web.acks] == ["op-k2"]))
+            release.set()
+            self.assertTrue(self.wait_for(lambda: len(self.web.acks) == 2))
+        self.assertEqual(ran, ["op-k1", "op-k2"])
+        self.assertEqual(self.sync.inflight_seq, {})
 
     def test_what_an_operation_touched_is_pushed_by_the_touch_thread(self):
         self.topic()
@@ -3333,9 +3382,13 @@ class AnswerBeforeAckTest(WebCase):
         count = len(self.web.items("question"))
         self.answering()
         self.web.op("answer", 1, "op-q5", TOPIC, token=TOKEN, answers={"q1": "B"})
-        with mock.patch.object(app_web, "QUESTION_WAIT", 0.05), self.sync.post_lock:
-            self.sync.inbox_once()
-            self.assertTrue(self.wait_for(lambda: not self.sync.op_lanes.lanes))
+        self.sync.posting[TOPIC] = 1  # A batch with a read of this topic is going up (WebSync.claim).
+        try:
+            with mock.patch.object(app_web, "QUESTION_WAIT", 0.05):
+                self.sync.inbox_once()
+                self.assertTrue(self.wait_for(lambda: not self.sync.op_lanes.lanes))
+        finally:
+            self.sync.release({TOPIC})
         self.assertEqual(self.web.acks[0]["state"], "done")
         self.assertEqual(len(self.web.items("question")), count)
         self.sync.touch_soon([TOPIC])

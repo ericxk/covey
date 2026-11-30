@@ -11,7 +11,8 @@
   topic's checked as the switch card checks it, but a worktree the Bridge would have to make now is left to the card (minutes on the NAS, which
   the inbox thread does not wait); then the rebind of the switch card (app/binding.py switch_topic: refused while a task is queued or runs, and
   for nothing changed). The model's choice is kept in the chat's usage as the card keeps it, and the topic's thread in Feishu gets the
-  card's 已换配置 words, so Feishu shows the switch the page made. The receipt says from what to what.
+  card's 已换配置 words once the page has its done (app/card_lanes.py after_ack), so Feishu shows the switch the page made. The receipt
+  says from what to what.
 - A project's lead (data contract v36): its ``config`` is pushed too, and ``switch`` changes it as the 专项卡's 换配置 does
   (app/harness_switch.py): only a model a lead can run on (app/lead_harness.py ``can_lead``), its workspace and run mode as they
   are; the 已换配置 words go as a reply to the 专项卡.
@@ -23,6 +24,7 @@
 """
 from __future__ import annotations
 
+import functools
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -190,6 +192,7 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
     """Change the topic's configuration (see the module's docstring); the receipt the page shows. ValueError says why nothing changed."""
     from covey.app import lead_harness, model_usage
     from covey.app.binding import busy_reason, switch_topic
+    from covey.app.card_lanes import after_ack
     from covey.app.harness_switch import done_text
     from covey.app.launch_models import available_models, run_choice
     from covey.app.web_launch import base_app, model_choice
@@ -240,11 +243,7 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
         update_repos(state, target.topic_id, lambda entries: merged_repos(entries, repos))
     if same:  # Only the repositories: topic.json's, no rebind (binding_revision and the session stay).
         set_repos()
-        try:
-            app.messenger.reply(target, chat, f"🔁 网页上改了用到的仓库：{moved[3:]}（会话不变）", app.key("switch-web", str(op_id)),
-                                voice=app.voice)
-        except Exception as exc:  # noqa: BLE001 - the page has its receipt
-            env.runtime.log(f"web switch note not sent topic={str(topic_id)[:12]}: {type(exc).__name__}")
+        after_ack(functools.partial(_note, env, app, target, chat, f"🔁 网页上改了用到的仓库：{moved[3:]}（会话不变）", op_id, topic_id))
         return f"已换配置：{moved}，会话不变"
     if key == current["model"] and budget == current["effort"]:
         model, effort = str(topic.get("model") or ""), str(topic.get("effort") or "")  # The topic's own, untouched (a preset, a default).
@@ -271,8 +270,15 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
             env.runtime.log(f"model usage save failed: {type(exc).__name__}; the switch is done")
     text = done_text(record, choice, effort, work_mode, place, switched) + (f"\n{moved}" if moved else "")
     now = env.topics.apps.get(harness, app)
-    try:  # Feishu's thread says it too; the switch is done whether this goes out or not.
-        now.messenger.reply(target, chat, text, now.key("switch-web", str(op_id)), voice=now.voice)
+    # Feishu's thread says it too, once the page has its done (T1083: a reply is no part of the switch); the switch is done whether
+    # this goes out or not.
+    after_ack(functools.partial(_note, env, now, target, chat, text, op_id, topic_id))
+    return _receipt(env.topics.apps, *switched, lead=bool(lead), repos=moved)
+
+
+def _note(env, app, target, chat, text, op_id, topic_id) -> None:
+    """The line a switch from the page leaves in the topic's Feishu thread (after its ack). Never raises."""
+    try:
+        app.messenger.reply(target, chat, text, app.key("switch-web", str(op_id)), voice=app.voice)
     except Exception as exc:  # noqa: BLE001 - the page has its receipt
         env.runtime.log(f"web switch note not sent topic={str(topic_id)[:12]}: {type(exc).__name__}")
-    return _receipt(env.topics.apps, *switched, lead=bool(lead), repos=moved)

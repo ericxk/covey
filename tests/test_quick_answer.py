@@ -67,6 +67,28 @@ class HoldTest(ButlerCase):
         for other in ("recover-0b5c", "answer-0b5c", "ask-0b5c"):
             self.assertEqual(submission.quick_hold(self.ctx, follow_up(message_id=other)), 0, other)  # Not the owner's words.
 
+    def test_the_pages_words_that_are_no_follow_up_have_their_card_sent_by_their_runner_as_they_start(self):
+        """T1083 (2026-12-01): a launch's first turn and a say to a topic that has not answered yet sent their task card before the
+        page's ack (1-2 s): their task runner sends it as the turn starts (WEB_HOLD), the page is told done at once."""
+        first = follow_up(message_id="web-0b5c", history_snapshot=[])
+        self.assertEqual(submission.web_hold(self.ctx, first), submission.WEB_HOLD)
+        self.assertEqual(submission.web_hold(self.ctx, follow_up(message_id="web-0b5c")), submission.QUICK_SECONDS)  # A follow-up.
+        self.assertEqual(submission.web_hold(self.ctx, follow_up(message_id="om_2", history_snapshot=[])), 0)  # Feishu's: as before.
+        with mock.patch.dict(os.environ, {submission.QUICK_ENV: "0"}):
+            self.assertEqual(submission.web_hold(self.ctx, first), 0)  # Every turn's card at once.
+        with mock.patch.object(submission, "proxy_topic", return_value=True):
+            self.assertEqual(submission.web_hold(self.ctx, first), 0)
+        butler_ctx = make_context(self.root, topic_id=BUTLER)
+        self.assertEqual(submission.web_hold(butler_ctx, follow_up(topic_id=BUTLER, message_id="web-0b5c", history_snapshot=[])), 0)
+
+    def test_a_web_hold_is_due_at_the_turns_first_tick(self):
+        from covey.app.cards import held_due
+        job = follow_up(message_id="web-0b5c", history_snapshot=[], card_deferred=True, card_after=submission.WEB_HOLD)
+        self.assertTrue(quick_held(job))
+        self.assertFalse(held_due(job))  # Not started yet.
+        job.timings["backend_requested"] = time.time() - 0.05
+        self.assertTrue(held_due(job))
+
     def test_only_a_held_card_not_sent_yet_is_a_quick_one(self):
         self.assertTrue(quick_held(held()))
         self.assertFalse(quick_held(follow_up(card_deferred=True)))  # A butler turn's hold.

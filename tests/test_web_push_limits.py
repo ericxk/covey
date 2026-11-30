@@ -92,7 +92,7 @@ class GateTest(unittest.TestCase):
         return Gate(clock=clock, sleep=clock.sleep, **kw), clock
 
     def test_a_burst_goes_at_once_and_the_rest_at_the_rate(self):
-        gate, clock = self.gate()
+        gate, clock = self.gate(reserve=0)
         waits = [gate.take() for _ in range(10)]
         self.assertEqual(waits, [0.0] * 10)
         began = clock.now
@@ -111,7 +111,7 @@ class GateTest(unittest.TestCase):
         self.assertGreaterEqual(gate.tokens, -gate.burst)
 
     def test_a_429_holds_every_request_back_a_moment_then_they_go_from_no_tokens(self):
-        gate, clock = self.gate()
+        gate, clock = self.gate(reserve=0)
         gate.take()
         gate.cool()
         began = clock.now
@@ -121,6 +121,30 @@ class GateTest(unittest.TestCase):
         again = clock.now
         gate.take()
         self.assertAlmostEqual(clock.now - again, 1 / 8, places=6)  # No burst saved up while cooling.
+
+    def test_the_background_leaves_tokens_for_the_owners_operations(self):
+        """2026-12-01 T1083: a pass's burst of batches took every token and the inbox, an ack and a touch waited behind it."""
+        gate, clock = self.gate()
+        self.assertEqual([gate.take() for _ in range(8)], [0.0] * 8)  # BURST less RESERVE at once.
+        self.assertEqual([gate.take(urgent=True) for _ in range(2)], [0.0, 0.0])  # The reserve is the urgent ones'.
+        began = clock.now
+        gate.take()
+        self.assertGreater(clock.now - began, 0)  # The background waits until the reserve is back.
+        self.assertAlmostEqual(gate.tokens, 2.0, places=6)  # It took one once three were there: the reserve stayed.
+        self.assertEqual(gate.take(urgent=True), 0.0)
+
+    def test_a_client_marks_its_thread_urgent_inside_its_block(self):
+        gate, clock = self.gate()
+        taken = []
+        gate.take = lambda most=2.0, urgent=False: taken.append(urgent) or 0.0
+        client = Client(gate=gate)
+        client.config, client.loaded = web_sync.Config("https://page.example/openapi", "k"), time.monotonic()
+        client.kept = mock.Mock(send=lambda *args: (200, b"{}"))
+        client.request("GET", "/sync/inbox")
+        with client.urgent():
+            client.request("GET", "/sync/inbox")
+        client.request("GET", "/sync/inbox")
+        self.assertEqual(taken, [False, True, False])
 
     def test_threads_share_one_bucket(self):
         gate = Gate(rate=100.0, burst=1.0)

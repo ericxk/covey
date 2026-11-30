@@ -38,7 +38,8 @@ from covey.app.held_notes import HeldNotes
 from covey.app.native_questions import NativeQuestions, turn_output
 from covey.app.question_display import QuestionDisplay, question_card_lock
 from covey.app.triage import Triage
-from covey.core.state import write_private_text
+from covey.core.state import read_object, write_private_text
+from covey.core.web_sync import is_web_message
 from covey.core.history_storage import append_history
 from covey.core.store import directory_store, transition_question, update_question
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS, QUESTION_TRANSITIONS, TERMINAL
@@ -349,7 +350,17 @@ class Questions:
             if feedback:
                 cp["saved_user_answers"].update(response_kind="feedback", feedback=feedback)
             write_private_text(checkpoint, json.dumps(cp, ensure_ascii=False))
-        self.paint_question_state(ctx, record)
+        deferred = False
+        if is_web_message(event_id):
+            # The page's answer (web-<op_id>): saved and held against a second answer above, so the page is told done now; its
+            # card shows where the answer stands once that went out, as its record says then (T1083: two card writes, 1.2-2 s,
+            # came before the ack). Off a card lane (a task runner handed the answer, app/runner_ipc.py) it ran now, as before,
+            # and the commit paints too.
+            ran = []
+            after_ack(functools.partial(self._paint_now, ctx, path, ran), beside=True)
+            deferred = not ran
+        else:
+            self.paint_question_state(ctx, record)
         job = self.runtime.jobs.live_job(ctx.topic_id, chat, record["job_id"])
         if record.get("native_live_question") is True and job is None:
             raise ValueError("原生问题已失去原执行上下文，不会新建续答任务")
@@ -406,7 +417,7 @@ class Questions:
             after_ack(functools.partial(self._queue_continuation, ctx, chat, token, record, path, answers, feedback,
                                         prior, title, retried, sender, **({"top": top} if top else {})))
             return
-        self._commit_answer(ctx, chat, token, record, path, notes, feedback)
+        self._commit_answer(ctx, chat, token, record, path, notes, feedback, paint=not deferred)  # Deferred: painted after the ack.
         self.answering.discard(token)  # Delivered (a continuation's is let go once it is queued, _queue_continuation).
         self._took(ctx, top)  # The running task has the answer.
 
@@ -455,11 +466,23 @@ class Questions:
         finally:
             self.answering.discard(token)
 
-    def _commit_answer(self, ctx, chat, token, record, path, notes, feedback):
+    def _paint_now(self, ctx, path, ran=None):
+        """The question's card drawn as its record is now: a web answer's one paint, after the page's ack (``_deliver_answer``);
+        ``ran`` gets a mark when it runs."""
+        if ran is not None:
+            ran.append(True)
+        with question_card_lock(path):  # After a paint of a click that came first, as every paint of the card.
+            record = read_object(path)
+            if record:
+                self.paint_question_state(ctx, record)
+
+    def _commit_answer(self, ctx, chat, token, record, path, notes, feedback, paint=True):
+        """The answer delivered: its record answered, its card painted so (not ``paint``: a web answer's, which ``_paint_now`` paints
+        after its ack), the checkpoint's questions reconciled and the earlier notice card told."""
         with question_card_lock(path):  # A repeated click repaints from the record after this paint, not before.
             committed = transition_question(path, {"submitting"}, status="answered",
                 delivery_state=record["delivery_state"], **({"continuation_job_id": record["continuation_job_id"]} if "continuation_job_id" in record else {}))
-            if committed:
+            if committed and paint:
                 self.paint_question_state(ctx, committed)
         if committed:
             self.reconcile_checkpoint_questions(ctx, chat)

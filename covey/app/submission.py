@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from covey.core import background, devices, failure, home, placement, timing, turn_source
+from covey.core import background, devices, failure, home, placement, timing, turn_source, web_sync
 from covey.core import env as cenv
 from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record
 from covey.core.metrics import mark, run_start, took_text
@@ -90,6 +90,31 @@ def quick_hold(ctx, job) -> int:
     if where.role not in (placement.TOPIC_ROLE, placement.MEMBER_ROLE) or where.row.answer != placement.THREAD:
         return 0
     return seconds
+
+
+# Words from the web page whose turn starts at once and is no follow-up (a launch's first turn, a say to a topic that has not
+# answered yet): its task card is held back this long, i.e. its task runner sends it as the turn starts (``web_hold``).
+WEB_HOLD = 0.01
+
+
+def web_hold(ctx, job) -> float:
+    """How long the task card of ``job``, words from the web page (core/web_sync.py ``is_web_message``) that start at once, is held
+    back: a follow-up's ``quick_hold``; else WEB_HOLD, so its task runner sends the card as the turn starts (app/cards.py
+    Cards.reveal) and the page's operation is acknowledged without waiting for a card's create and send (2026-12-01 T1083: 1-2 s of
+    a say's and a launch's run). 0, its card now as before, for words of Feishu, with COVEY_QUICK_ANSWER_SECONDS=0 (every turn's card
+    at once), and for a turn not in a topic's own thread or a 代答 topic's (``quick_hold``'s reading of where it goes)."""
+    if not web_sync.is_web_message(job.message_id):
+        return 0
+    held = quick_hold(ctx, job)
+    if held or not quick_seconds() or proxy_topic(ctx):
+        return held
+    try:
+        where = placement.plan(ctx.state_dir, job)
+    except Exception:  # noqa: BLE001 - its card at once, as before
+        return 0
+    if where.role not in (placement.TOPIC_ROLE, placement.MEMBER_ROLE) or where.row.answer != placement.THREAD:
+        return 0
+    return WEB_HOLD
 
 
 def capacity_words(job) -> int:
@@ -346,9 +371,13 @@ class Submission:
             # sends it once the turn has run CARD_AFTER seconds (Cards.reveal), the owner's message gets OnIt below.
             # A 协作 ask's (core/turn_source.py own_delivery): never one; its outcome is its collaboration record's.
             job.card_deferred = placement.quiet(ctx.state_dir, job) or not turn_source.behavior(job).own_delivery
-            if not job.card_deferred and plan.get("follow_up") and not ahead and not capacity_full and not held:
-                # A topic's follow-up that starts at once (追问只发答案卡): its card too, for a few seconds (quick_hold).
-                job.card_after = quick_hold(ctx, job)
+            if not job.card_deferred and not ahead and not capacity_full and not held:
+                if plan.get("follow_up"):
+                    # A topic's follow-up that starts at once (追问只发答案卡): its card too, for a few seconds (quick_hold).
+                    job.card_after = quick_hold(ctx, job)
+                elif web_sync.is_web_message(job.message_id):
+                    # The page's words that start at once: its task runner sends the card (web_hold), not this, before the ack.
+                    job.card_after = web_hold(ctx, job)
                 job.card_deferred = job.card_after > 0
             if job.card_deferred:
                 # What its card would be drawn with, its answer card's 输入 too (the workspace was "—").

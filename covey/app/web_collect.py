@@ -43,6 +43,15 @@ MENU_SECONDS = 60.0  # How long the model menu a topic's ``config`` reads is kep
 # and a proposal of 整理专项, a project a guard paused or a result seen in Feishu touch none of the indexes it reads. A pass reads it
 # when it starts, but on the network disk a pass can take many minutes (its steps stuck 60 s and more: ``web sync pass stuck``).
 BOARD_SECONDS = 60.0
+# What the quick looks read of every project and of the live turns' traces, read again only when the file changed (2026-12-01 T1083:
+# the quick look opened every project's record and every running turn's trace on the network disk each second, 3.5-4.8 s a look and
+# 235-373 stuck reads a day): the projects' folder is listed again when its stamp moves and at least every PROJECTS_SECONDS, and every
+# record is read again then whatever its stamp says; a trace (append-only) is read again when its stamp moves. TRACES_KEPT at most.
+PROJECTS_SECONDS = 60.0
+TRACES_KEPT = 64
+# A touch (Collector.collect_touched) takes the projects and the collaborations as the last quick look read them when that is at most
+# this old and nothing marked them changed since (Shared.stale_projects): it reads only the topics the page acted on.
+TOUCH_REUSE_SECONDS = 15.0
 TURNS_KEPT = 100  # The newest turns of a topic that are pushed.
 STATE_WORDS = {"done": "做完", "waiting_user": "等你", "cancelled": "已停止", "failed": "失败", "interrupted": "失败"}
 BUTLER_TITLE = "管家"
@@ -147,6 +156,17 @@ class Shared:
         self.prints = {}
         # The room's record files as last read (app/web_room.py Files): a collector made again, or the touch's, reads only what changed.
         self.room_files = web_room.Files()
+        # The projects' records as last read (``project_records``): (the folder's stamp, when it was listed, its files), file name ->
+        # (its stamp, its record), and when every record was last read whatever its stamp (PROJECTS_SECONDS).
+        self.project_listing, self.project_files, self.projects_full = None, {}, -math.inf
+        self.traces = {}  # trace path -> (its stamp, the snapshot load_trace made of it): a live turn's (``Collector.trace_of``).
+        # What the last look read of the projects and the collaborations, for a touch (``Collector.collect_touched``): (monotonic
+        # time its read began, chat, generation, records, leads, projects) and (monotonic time, chat, generation, collab_now,
+        # collab_helpers, collab_topics); a later read begun before replaces none of them.
+        self.looked_projects, self.looked_collabs = None, None
+        # Moved on by an operation that may have changed a project or a collaboration (WebSync.do_op): a reading of an older
+        # generation is not reused, the next touch reads them again.
+        self.generation = 0
 
     def next_seq(self) -> int:
         return next(self.seq)
@@ -167,6 +187,42 @@ class Shared:
             if len(cache) > limit:
                 for old in list(itertools.islice(cache, max(1, len(cache) // 4))):
                     cache.pop(old, None)
+
+    def project_records(self, state, chat=None) -> list:
+        """projects.records(state, chat) as last read when nothing changed: the folder listed again when its stamp moved or
+        PROJECTS_SECONDS after the last listing, a record read again when its stamp moved, and every record read again
+        PROJECTS_SECONDS after the last time that happened. The oldest first; one that cannot be read is left out."""
+        folder = projects.folder(state)
+        clock = time.monotonic()
+        stamp = file_stamp(folder)
+        with self.lock:
+            listing, full = self.project_listing, clock - self.projects_full >= PROJECTS_SECONDS
+        if full or listing is None or listing[0] != stamp:
+            try:
+                paths = sorted(folder.glob("*.json")) if stamp is not None else []
+            except OSError:
+                paths = []
+            listing = (stamp, clock, paths)
+        kept, found = {}, []
+        for path in listing[2]:
+            try:
+                if path.is_symlink() or not projects.valid_id(path.stem):
+                    continue
+            except OSError:
+                continue
+            mark = file_stamp(path)
+            with self.lock:
+                old = self.project_files.get(path.name)
+            record = old[1] if old is not None and old[0] == mark and mark is not None and not full else read_object(path)
+            # One that did not read as its record (a passing error of the network disk, a file half written) is read again next time.
+            kept[path.name] = (mark if record.get("id") == path.stem else None, record)
+            if record.get("id") == path.stem and (chat is None or record.get("chat_id") == chat):
+                found.append(record)
+        with self.lock:
+            self.project_listing, self.project_files = listing, kept
+            if full:
+                self.projects_full = clock
+        return sorted(found, key=lambda record: (record.get("created_at") or 0, record["id"]))
 
     def built(self, topics) -> None:
         """``topics`` were built and their items handed to the push: the page has them, and the pass under way has seen them."""
@@ -278,8 +334,9 @@ class Collector:
         """Progress: the look is at ``doing`` now (WebSync.loop's stuck check reads ``moved``, its log line ``doing``)."""
         self.doing, self.moved = doing, time.monotonic()
 
-    def look_begins(self, chat, now) -> Path:
-        """What every look reads first: who said each hand-on, the private chat's room, the collaborations. The state directory."""
+    def look_begins(self, chat, now, reuse=False) -> Path:
+        """What every look reads first: who said each hand-on, the private chat's room, the collaborations. The state directory.
+        ``reuse`` (a touch's): the collaborations as the last quick look read them, when that is at most TOUCH_REUSE_SECONDS old."""
         state = Path(self.env.state_dir)
         self.thread = threading.current_thread()
         self.now = now
@@ -287,14 +344,34 @@ class Collector:
         if self.origins is None or self.origins.chat != str(chat):
             self.origins = web_said.Origins(state, chat)
         self.room.refresh(state)
-        self.read_collabs(state, chat)
+        with self.shared.lock:
+            kept, generation = self.shared.looked_collabs, self.shared.generation
+        began = time.monotonic()
+        if reuse and kept is not None and kept[1] == chat and kept[2] == generation and began - kept[0] <= TOUCH_REUSE_SECONDS:
+            _, _, _, self.collab_now, self.collab_helpers, self.collab_topics = kept
+        else:
+            self.read_collabs(state, chat)
+            with self.shared.lock:
+                if self.shared.looked_collabs is None or self.shared.looked_collabs[0] <= began:
+                    self.shared.looked_collabs = (began, chat, generation, self.collab_now, self.collab_helpers, self.collab_topics)
         return state
 
-    def read_projects(self, state, chat) -> tuple:
-        """(the chat's project records, the conversations not on the board: the butler's and the projects' leads)."""
-        records = projects.records(state, chat)
+    def read_projects(self, state, chat, reuse=False) -> tuple:
+        """(the chat's project records, the conversations not on the board: the butler's and the projects' leads), each record
+        read again only when its file changed (Shared.project_records). ``reuse`` (a touch's): as the last quick look read them,
+        when that is at most TOUCH_REUSE_SECONDS old and no operation may have changed a project since."""
+        with self.shared.lock:
+            kept, generation = self.shared.looked_projects, self.shared.generation
+        began = time.monotonic()
+        if reuse and kept is not None and kept[1] == chat and kept[2] == generation and began - kept[0] <= TOUCH_REUSE_SECONDS:
+            _, _, _, records, self.leads, self.projects = kept
+            return records, [butler_topic_id(chat), *self.leads]
+        records = self.shared.project_records(state, chat)
         self.leads = {str(record.get("lead_topic_id")): record for record in records if record.get("lead_topic_id")} if projects.enabled() else {}
         self.projects = {str(record.get("id")): record for record in records}
+        with self.shared.lock:
+            if self.shared.looked_projects is None or self.shared.looked_projects[0] <= began:
+                self.shared.looked_projects = (began, chat, generation, records, self.leads, self.projects)
         return records, [butler_topic_id(chat), *self.leads]
 
     def read_board(self, state, chat, now) -> None:
@@ -409,10 +486,12 @@ class Collector:
         is stuck in a left-behind quick look or pass is read again here all the same: a call hung on the network disk is that call's,
         a new read of the same files comes back at once (2026-11-23 T673), and the page waits for what it just did (2026-11-26 T837:
         an answer to T732 reached the page 3.5 minutes late, behind a quick look stuck on it). Only those in ``skip``, the ones a
-        touch's own read hangs on, are left to the quick look. ``groups`` says whose each item is and when it was read."""
-        state = self.look_begins(chat, now)
+        touch's own read hangs on, are left to the quick look. The projects and the collaborations are the last quick look's when
+        it is at most TOUCH_REUSE_SECONDS old (``reuse``): a touch reads the topics it builds, not every project and collaboration
+        again (2026-12-01 T1083). ``groups`` says whose each item is and when it was read."""
+        state = self.look_begins(chat, now, reuse=True)
         self.mark("projects")
-        self.read_projects(state, chat)
+        self.read_projects(state, chat, reuse=True)
         groups, _, _ = self.build_each(state, chat, [topic for topic in topics if topic not in skip], now)
         self.shared.built([topic for topic, _, _ in groups])
         self.groups = groups
@@ -1227,10 +1306,32 @@ class Collector:
             if at:
                 turn["relayed_at"] = int(at)
 
+    def trace_of(self, state, job):
+        """load_trace of a live turn's ``job``, read again only when its trace file's stamp moved (an append-only file: each step
+        moves it); the snapshot is shared, read only (Shared.traces)."""
+        key = str(job.get("key") or "")
+        if not key:
+            return load_trace(state, job)
+        from covey.core.trace_store import trace_path
+        try:
+            path = trace_path(state, key)
+        except (OSError, ValueError):
+            return load_trace(state, job)
+        stamp = file_stamp(path)
+        if stamp is None:
+            return load_trace(state, job)  # Not there, or gzipped once the task is long finished: as before.
+        kept = self.shared.recall(self.shared.traces, str(path))
+        if kept is not None and kept[0] == stamp:
+            return kept[1]
+        snapshot = load_trace(state, job)
+        if snapshot:  # Not one that read as nothing (a passing error of the network disk): read again next time.
+            self.shared.keep(self.shared.traces, str(path), (stamp, snapshot), TRACES_KEPT)
+        return snapshot
+
     def live_turn(self, state, topic, seq, job, wakes=None, now=0.0, butler=False) -> dict:
         notes, snapshot = [], None
         try:
-            snapshot = load_trace(state, job) or {}
+            snapshot = self.trace_of(state, job) or {}
             steps = snapshot.get("steps") or {}
             for key in snapshot.get("step_order") or list(steps):
                 step = steps.get(key) or {}

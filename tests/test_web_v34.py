@@ -137,6 +137,16 @@ class MemoryUndoTest(V34Case):
         self.assertEqual((ack["state"], ack["message"]), ("done", "这条记忆已经撤销过了"))
         self.assertEqual(len(self.forgot), 1)
 
+    def test_the_answer_cards_lines_are_redrawn_after_the_pages_ack(self):
+        """T1083 (2026-12-01): taken back before the ack; the Feishu card's redraw follows it."""
+        from covey.app import card_lanes
+        with card_lanes.collecting() as later:
+            state, message = self.sync.ops.run({"kind": "memory_undo", "op_id": "op-u6", "topic_key": TOPIC,
+                                                "payload": {"job_id": "7", "entry_id": "e1"}})
+        self.assertEqual((state, self.forgot[0][2], self.drawn), ("done", "e1", []))
+        card_lanes.run_follow_ups(later, self.logs.append)
+        self.assertEqual(self.drawn, [["undone"]])
+
     def test_undo_refuses_what_the_turn_did_not_write_and_anyone_but_the_owner(self):
         self.assertEqual(self.run_op("memory_undo", "op-u3", TOPIC, job_id="7", entry_id="nope")["message"], "这一轮没有记下这条记忆")
         self.assertEqual(self.run_op("memory_undo", "op-u4", TOPIC, job_id="99", entry_id="e1")["message"], "这个话题里没有任务 #99")

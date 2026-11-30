@@ -11,6 +11,12 @@ does what the page asked for).
   and gets larger batches and images (``batch_bytes``, ``image_bytes``).
 - The ledger (``<state>/web/inbox.json``): an operation's op_id and seq are written before it is done, so a restart does not do it
   twice; an operation found "received" without a result is not done again (rule 6 of AGENTS.md: a write is not replayed).
+- Two optional parts of the sync contract a page may know (an older page ignores both, nothing breaks): ``/sync/inbox?skip=<seqs>``
+  (``skip_param``: the operations still being done here, SKIP_MOST at most, are not handed out again, so the inbox asks again at once
+  instead of waiting for them, K6), and ``items`` in the body of ``/sync/ack`` (ACK_ITEMS_MOST items and ACK_ITEMS_BYTES at most,
+  ``ack_fits``): what an operation changed rides on its acknowledgement, written by the page before the outbox row turns done (K5); a
+  page that knows it answers with ``items_upserted`` when it wrote them, ``items_error`` when it did not (``ack_took``, ``ack_knows``),
+  and a page that knows ``skip`` answers the inbox with ``skipping: true``.
 """
 from __future__ import annotations
 
@@ -181,6 +187,38 @@ def batches(items, limit=BATCH_BYTES) -> list:
     if current:
         out.append(current)
     return out
+
+
+SKIP_MOST = 64  # Seqs one /sync/inbox names in ``skip`` (K6): the lowest ones still being done.
+ACK_ITEMS_MOST, ACK_ITEMS_BYTES = 10, 256 * 1024  # What one /sync/ack carries in ``items`` (K5), at most; more goes by /sync/upsert.
+
+
+def skip_param(seqs) -> str:
+    """``&skip=1,2,3`` for /sync/inbox (K6): the SKIP_MOST lowest of ``seqs`` (ints), '' for none."""
+    picked = sorted({seq for seq in seqs if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0})[:SKIP_MOST]
+    return "&skip=" + ",".join(str(seq) for seq in picked) if picked else ""
+
+
+def ack_fits(items) -> bool:
+    """Whether ``items`` may ride on one /sync/ack (K5): ACK_ITEMS_MOST items and ACK_ITEMS_BYTES bytes as sent, at most."""
+    if len(items) > ACK_ITEMS_MOST:
+        return False
+    return sum(len(json.dumps(each, ensure_ascii=False).encode()) + 2 for each in items) <= ACK_ITEMS_BYTES
+
+
+def ack_took(answer) -> bool:
+    """Whether a page's answer to /sync/ack says it wrote every item that came with it (K5: ``items_upserted``, a count, and no
+    ``items_error``)."""
+    if not isinstance(answer, dict) or answer.get("items_error"):
+        return False
+    took = answer.get("items_upserted")
+    return isinstance(took, int) and not isinstance(took, bool) and took >= 0
+
+
+def ack_knows(answer) -> bool:
+    """Whether the page knows ``items`` on an ack at all (K5: its answer has ``items_upserted`` or ``items_error``): an older page
+    answers ``{ok, updated}`` and drops them."""
+    return isinstance(answer, dict) and ("items_upserted" in answer or "items_error" in answer)
 
 
 def _count(value) -> int:

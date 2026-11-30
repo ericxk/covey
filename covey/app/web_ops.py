@@ -82,12 +82,14 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+import threading
 import time
 from pathlib import Path
 
 from covey.app import auto_retry, memory_collect, memory_proof, project_clicks, project_lead, project_loop, project_tools
 from covey.app.answers import WEB, AnswerBy, AnswerIncomplete, answer_fields, skip_all_fields, submitted_answer
 from covey.app.binding import stale_job_card
+from covey.app.card_lanes import after_ack
 from covey.app.runtime import job_stage, supplement_target_of
 from covey.app import quota_watch, schedules, self_upgrade, web_files, web_memory, web_quota
 from covey.app.web_settings import WebSettings
@@ -121,6 +123,22 @@ RECOVER_DONE = {failure.DIAGNOSE: "已开始只读排查，定位失败原因（
                 failure.SPLIT: "已开始拆小步骤重试"}
 
 
+def check_upgrade(upgrader, checked=None) -> None:
+    """``upgrade`` check's thread (Ops.upgrade): the check (app/self_upgrade.py check never raises; one already under way is waited
+    for), then ``checked()`` (app/web_sync.py pushes what it found). Never raises."""
+    try:
+        upgrader.check()
+    except Exception as exc:  # noqa: BLE001 - the item says what the last check found
+        upgrader.log(f"web upgrade check failed: {type(exc).__name__}")
+    finally:
+        upgrader.checking = False
+    try:
+        if checked is not None:
+            checked()
+    except Exception as exc:  # noqa: BLE001 - the pass pushes it on its next step
+        upgrader.log(f"web upgrade check not pushed: {type(exc).__name__}")
+
+
 class Ops:
     """The page's operations done in this Bridge. ``env``: app/butler_env.py ButlerEnv (runtime, topics, state_dir). ``hear(event)``: takes
     the owner's top-level message ``event`` as the Feishu consumer would give it and answers why it did not take it ('' when it did);
@@ -134,6 +152,8 @@ class Ops:
         self.web_settings = WebSettings(env)  # The 设置 page's snapshot (app/web_sync.py) and its changes (``settings``).
         self._refresher = None  # web_quota.Refresher of ``quota_refresh``, made on the first one (it needs the state directory).
         self._upgrader = None  # self_upgrade, made once the state directory is known (build_context fills it in before any thread).
+        # Called once a check the page asked for (``upgrade`` check) ended in its thread: app/web_sync.py pushes what it found.
+        self.checked = None
 
     @property
     def runtime(self):
@@ -847,10 +867,13 @@ class Ops:
         notes = memory_collect.take_back(state, topic, record, entry_id)
         if notes is None:
             return "这条记忆已经撤销过了"
-        try:
-            memory_collect.show(ctx, app.controls.messenger, record, notes, self.runtime.log)
-        except Exception as exc:  # noqa: BLE001 - taken back all the same; the card's lines follow on its next redraw
-            self.runtime.log(f"web memory_undo card not redrawn: {type(exc).__name__}")
+
+        def redraw():  # Its answer card's lines, once the page has its done: a Feishu write is no part of the undo (T1083).
+            try:
+                memory_collect.show(ctx, app.controls.messenger, record, notes, self.runtime.log)
+            except Exception as exc:  # noqa: BLE001 - taken back all the same; the card's lines follow on its next redraw
+                self.runtime.log(f"web memory_undo card not redrawn: {type(exc).__name__}")
+        after_ack(redraw, beside=True)
         return "已撤销：" + " ".join(str(note.get("text") or "").split())[:40]
 
     def upgrade(self, state, chat, row, payload) -> str:
@@ -866,15 +889,14 @@ class Ops:
             raise ValueError("当前环境未配置网页更新，请在终端按文档升级")
         if action == "run":
             return upgrader.start(row.get("op_id") or "")
-        status = upgrader.check()
-        if status.get("error"):
-            raise ValueError(f"检查更新失败：{self_upgrade.no_paths(status['error'])}")
-        if status.get("blocked"):
-            return "已检查：暂不可更新"  # Why is on the page once, in the item's blocked.
-        count = status.get("count") or 0
-        if self_upgrade.available(status):
-            return f"已检查：发现 {count} 个更新" if count else "已检查：网页端有新版本待同步"
-        return "已检查：已经是最新"
+        # The check fetches two repositories (5-7 s, up to STATUS_SECONDS): in a thread of its own, the operation done at once; the
+        # page reads ``checking`` with its done and what the check found (or its error) once it ends (``checked``, T1083).
+        if upgrader.checking:
+            return "正在检查更新"
+        upgrader.checking = True  # Before the done goes up: its item says a check is under way.
+        threading.Thread(target=check_upgrade, args=(upgrader, getattr(self, "checked", None)), name="web-upgrade-check",
+                         daemon=True).start()
+        return "已开始检查更新"
 
     def quota_refresh(self, state, chat, row, payload) -> str:
         """``quota_refresh`` (v42, docs/web.md 账号与额度): read every quota source and ask agy's /usage of every account now, in a

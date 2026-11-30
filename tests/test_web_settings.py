@@ -44,6 +44,10 @@ class SettingsCase(UnifiedCase):
                              state_dir=self.ctx.state_dir, profile=self.ctx.profile, settings=self.app.settings_hub)
         self.ops = Ops(self.env)
         self.web = self.ops.web_settings
+        # The inbox does not wait for what it handed out (K6); these tests read an operation's outcome when its step returns.
+        waits = mock.patch.object(web_sync_app, "OP_WAIT", 30.0)
+        waits.start()
+        self.addCleanup(waits.stop)
 
     def snap(self):
         return self.web.snapshot("dm")
@@ -343,7 +347,10 @@ class WebSettingsTest(SettingsCase):
             self.assertEqual([path for path, _ in calls], ["/sync/inbox", "/sync/inbox"])
             sync.last_full = time.time()  # No pass due: the pass thread's step looks at the settings' files alone.
             sync.pass_once()
-            self.assertEqual([path for path, _ in calls][2:], ["/sync/upsert"])
+            # The settings item, alone in its request (a row of 配置 before had the pass look at the tidy list and the 记忆 tab
+            # again too, T1083: they no longer go before the ack).
+            pushed = [[each["key"] for each in body["items"]] for path, body in calls[2:] if path == "/sync/upsert"]
+            self.assertIn([web_sync.SETTINGS_KEY], pushed)
 
     # -- T554 second round (2026-11-19): what the page could only look at -------------------------------------------------------
 
@@ -925,6 +932,27 @@ class WebSettingsTest(SettingsCase):
                          ("done", words))
         self.assertEqual(len(sent), 1)
 
+    def test_a_launch_is_done_before_its_choice_is_remembered_and_its_task_card_comes_from_its_runner(self):
+        """T1083 (2026-12-01): the topic card (its id is the topic's) before the ack; what the next launch preselects after it, and
+        the first turn's task card from its task runner as the turn starts (app/submission.py web_hold)."""
+        from covey.app import card_lanes, submission
+        from covey.app.launch import launch_defaults
+        from covey.core.jobs import find_job_record
+        model = self.snap()["launch"]["models"][-1]
+        self.app.messenger.create_and_send_card = mock.Mock(return_value=("card3", "om_root3"))
+        with card_lanes.collecting() as later:
+            state, words = self.launch("op-l7", text="把账单整理一下", model=model["key"], effort=model["start_budget"],
+                                       redaction="off")
+        self.assertEqual(state, "done", words)
+        self.assertFalse((self.ctx.state_dir / "launch-defaults.json").exists())  # Not remembered yet.
+        self.assertEqual(find_job_record(self.ctx.state_dir, "web-op-l7")["status"], "queued")
+        queued = self.app.runtime.jobs.queue.get_nowait()
+        self.assertEqual((queued.card_deferred, queued.card_after, queued.progress), (True, submission.WEB_HOLD, None))
+        card_lanes.run_follow_ups(later, self.app.runtime.log)
+        self.assertEqual(launch_defaults(self.ctx.state_dir, "oc_dm")["model_choice"], model["key"])
+        record = json.loads((self.ctx.state_dir / "web" / "launches" / "op-l7.json").read_text())
+        self.assertTrue(record["remembered"])
+
     def test_a_home_launch_from_the_page_writes_the_topics_start_and_slug_once(self):
         """Seam W2 ↔ W1 (T870): the page's home start goes through app/butler_topics.py bind_topic, which marks it as every home
         start is marked (core/topics.py mark_home): ``home_start``, ``started_at`` the launch's time, ``slug`` of its title."""
@@ -1047,6 +1075,25 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual(len(replies), 1)
         self.assertIn("🔁 已换配置", replies[0])
         self.assertEqual(web_switch.topic_config(after)["model"].split(":")[0], other["harness"])
+
+    def test_a_switch_says_so_in_feishu_after_the_pages_ack(self):
+        """T1083 (2026-12-01): the rebind before the ack, the 已换配置 line in the topic's thread after it."""
+        from covey.app import card_lanes
+        models = self.snap()["launch"]["models"]
+        first = models[0]
+        other = next(m for m in models if m["key"] != first["key"])
+        topic, path = self.opened(first)
+        replies = []
+        for app in self.app.topics.apps.values():
+            app.messenger.reply = mock.Mock(side_effect=lambda *a, **k: replies.append(a[2]))
+        with card_lanes.collecting() as later:
+            state, words = self.switch(topic, op_id="op-s8", model=other["key"], effort=other["start_budget"], work_mode="",
+                                       redaction="off")
+        self.assertEqual((state, replies), ("done", []), words)
+        self.assertEqual(json.loads(path.read_text())["harness_id"], other["harness"])
+        card_lanes.run_follow_ups(later, self.app.runtime.log)
+        self.assertEqual(len(replies), 1)
+        self.assertIn("🔁 已换配置", replies[0])
 
     def test_a_switch_names_the_topics_device_and_never_moves_it_to_another(self):
         """T879: the page's 换配置 drew a 执行设备 choice it showed as testbox for a topic on this machine, and the switch dropped
@@ -1915,8 +1962,11 @@ class PartsTest(SettingsCase):
         with mock.patch.object(sync, "push_settings", return_value=0) as push, \
                 mock.patch.object(self.app.runtime.access, "owner_chat", return_value="dm"):
             sync.before_ack("settings")
+            sync.settings_due = False
             sync.before_ack("launch")
-        self.assertEqual([call.kwargs.get("wait") for call in push.call_args_list], [web_sync_app.SETTINGS_LOCK_WAIT, 0.0])
+        # A launch pushes nothing before its ack (T1083): what the next one preselects is the pass's, due now.
+        self.assertEqual([call.kwargs.get("wait") for call in push.call_args_list], [web_sync_app.SETTINGS_LOCK_WAIT])
+        self.assertTrue(sync.settings_due)
 
 
 class LockHeldTest(SettingsCase):

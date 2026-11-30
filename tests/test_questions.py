@@ -72,6 +72,33 @@ class QuestionTest(QuestionFixture, unittest.TestCase):
         self.app.questions.dispatch_question_event(self.ctx_topic, self.job, "cancel_questions", {}, None)
         self.assertEqual(painted, ["submitting", "cancelled"])
 
+    def test_a_web_answer_paints_its_card_once_after_the_pages_ack(self):
+        """T1083 (2026-12-01): the page's answer (web-<op_id>) is saved and held against a second answer before its ack; its card is
+        painted after the ack, once, as the record says then (two card writes, 1.2-2 s, came before it)."""
+        from covey.app import card_lanes
+        painted = []
+        self.app.questions.paint_question_state = lambda ctx, record: painted.append(record["status"])
+        with card_lanes.collecting() as later:
+            self.app.questions.submit_answer(self.ctx_topic, "oc_chat", self.token, {"answer_0": "全部"}, "web-op-1")
+        self.rpc.answer.assert_called_once()  # The running task has it before the ack.
+        self.assertEqual(painted, [])
+        card_lanes.run_follow_ups(later, lambda line: None)
+        self.assertEqual(painted, ["answered"])
+
+    def test_a_web_answer_a_task_runner_hands_on_paints_as_before(self):
+        """Off a card lane (the task runner that asked takes the page's answer, app/runner_ipc.py): painted at once and once answered,
+        not left at 正在发送."""
+        painted = []
+        self.app.questions.paint_question_state = lambda ctx, record: painted.append(record["status"])
+        self.app.questions.submit_answer(self.ctx_topic, "oc_chat", self.token, {"answer_0": "全部"}, "web-op-2")
+        self.assertEqual(painted, ["submitting", "answered"])
+
+    def test_a_cards_answer_paints_as_before(self):
+        painted = []
+        self.app.questions.paint_question_state = lambda ctx, record: painted.append(record["status"])
+        self.app.questions.submit_answer(self.ctx_topic, "oc_chat", self.token, {"answer_0": "全部"}, "om_click")
+        self.assertEqual(painted, ["submitting", "answered"])
+
     def test_multiple_selection_and_freeform_are_preserved(self):
         self.record['questions'][0]['multiple'] = True
         self.record['questions'][0]['options'] = [{'label':'A'},{'label':'B'},{'label':'C'}]

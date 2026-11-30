@@ -217,7 +217,9 @@ class OpTests(Case):
             Ops.upgrade(self.ops(self.up()), self.state, "oc_chat", {}, {"action": "check"})
         upgrader_file(self.home)
         up = self.up(run=answered(STATUS), popen=lambda argv, **kw: SimpleNamespace(pid=os.getpid(), wait=lambda: 0))
-        self.assertEqual(Ops.upgrade(self.ops(up), self.state, "oc_chat", {}, {"action": "check"}), "已检查：发现 2 个更新")
+        self.assertEqual(self.checked(up), "已开始检查更新")  # T1083: in a thread of its own, done at once.
+        self.assertTrue(up.view()["available"])
+        self.assertEqual(up.view()["count"], 2)
         with self.assertRaisesRegex(ValueError, "check 或 run"):
             Ops.upgrade(self.ops(up), self.state, "oc_chat", {}, {"action": "now"})
         with self.assertRaisesRegex(ValueError, "不带话题"):
@@ -225,10 +227,30 @@ class OpTests(Case):
         self.assertTrue(Ops.upgrade(self.ops(up), self.state, "oc_chat", {"op_id": "op-9"}, {"action": "run"}).startswith("开始升级"))
         up.run_path.unlink()  # The fake upgrade "runs" as this process: a check during an upgrade keeps the last answer.
         latest = self.up(run=answered({**STATUS, "latest": STATUS["live"], "bridge": False, "web": {"kind": "app", "current": True}}))
-        self.assertEqual(Ops.upgrade(self.ops(latest), self.state, "oc_chat", {}, {"action": "check"}), "已检查：已经是最新")
+        self.assertEqual(self.checked(latest), "已开始检查更新")
+        self.assertFalse(latest.view()["available"])
         blocked = self.up(run=answered({**STATUS, "blocked": "/absolute/ext 有没提交的改动"}))
         # T996: why is said once, by the item's blocked the page shows; the ack does not say it again.
-        self.assertEqual(Ops.upgrade(self.ops(blocked), self.state, "oc_chat", {}, {"action": "check"}), "已检查：暂不可更新")
+        self.assertEqual(self.checked(blocked), "已开始检查更新")
+        self.assertTrue(blocked.view()["blocked"])
+
+    def checked(self, up):
+        """The page's check (Ops.upgrade) and its thread run to its end: the operation's words; ``checked`` called once."""
+        told = []
+        ops = SimpleNamespace(self_upgrade=up, checked=lambda: told.append(up.checking))
+        said = Ops.upgrade(ops, self.state, "oc_chat", {}, {"action": "check"})
+        self.assertTrue(up.checking or told)  # The item says a check is under way from the done on.
+        deadline = time.monotonic() + 5
+        while not told and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(told, [False])  # Called once, the check over.
+        return said
+
+    def test_a_check_under_way_is_not_started_again(self):
+        upgrader_file(self.home)
+        up = self.up(run=answered(STATUS))
+        up.checking = True
+        self.assertEqual(Ops.upgrade(SimpleNamespace(self_upgrade=up), self.state, "oc_chat", {}, {"action": "check"}), "正在检查更新")
 
 
 class UpgradePushTest(WebCase):
@@ -265,7 +287,10 @@ class UpgradePushTest(WebCase):
         self.sync.ops.self_upgrade.run_status = answered(STATUS)
         self.web.op("upgrade", 1, "op-u1", action="check")
         self.assertEqual(self.sync.inbox_once(), 1)
-        self.assertEqual((self.web.acks[-1]["state"], self.web.acks[-1]["message"]), ("done", "已检查：发现 2 个更新"))
+        self.assertEqual((self.web.acks[-1]["state"], self.web.acks[-1]["message"]), ("done", "已开始检查更新"))
+        deadline = time.monotonic() + 5  # The check's thread pushes what it found once it ends (T1083).
+        while not self.pushed()[-1]["data"]["available"] and time.monotonic() < deadline:
+            time.sleep(0.01)
         data = self.pushed()[-1]["data"]
         self.assertTrue(data["available"])
         self.assertEqual(data["latest"], "aaaaaaaa-cccccccc")

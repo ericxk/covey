@@ -15,8 +15,9 @@ owner's private chat, pushed for the page's chat box (``catalog``), and the page
 - ``launch``: the choices checked as 开始任务 checks them (the model on the menu, a budget it offers, a work mode it has; an older page's workspace and run mode as before, its
   ``device`` or a workspace on a device refused; ``repos``, at most ten, as app/butler_topics.py declared_repos takes them), then the topic opened as the butler opens one that starts at once (app/butler_topics.py: its topic card at the
   top level of the private chat with the configuration line, its topic.json bound, its first turn queued), the turn being the owner's own
-  words (no handoff). The choice is kept as the chat's last 开始任务 and in its usage (app/launch_submit.py remember_launch), so the next card
-  and the next page preselect it. A worktree takes minutes to check out, which only the launch card does: such a topic gets the launch
+  words (no handoff; its task card sent by its task runner as it starts, app/submission.py ``web_hold``, not before the page's done).
+  The choice is kept as the chat's last 开始任务 and in its usage (app/launch_submit.py remember_launch, after the page's done), so the
+  next card and the next page preselect it. A worktree takes minutes to check out, which only the launch card does: such a topic gets the launch
   card prefilled with these choices, to start from there (the receipt says so). Each step is kept in <state>/web/launches/<op_id>.json,
   so an operation done again (the inbox's ledger never does it twice) does not open a second topic.
 - ``files`` (data contract v25): the first turn's attachments, as a ``say``'s (app/web_files.py): taken from the page before anything is
@@ -24,6 +25,7 @@ owner's private chat, pushed for the page's chat box (``catalog``), and the page
 """
 from __future__ import annotations
 
+import functools
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -249,7 +251,7 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
     """Open the topic (see the module's docstring); the receipt the page shows, with the topic's T number. ``fetch``: the page's
     /openapi request (app/web_ops.py Ops.fetch), for the attachments of the first turn (data contract v25)."""
     from covey.app import butler_topics
-    from covey.app.launch_submit import remember_launch
+    from covey.app.card_lanes import after_ack
     text = str(payload.get("text") or "").strip()
     if not text:
         raise ValueError("要先写这个话题做什么")
@@ -288,13 +290,28 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
         if app.submission.enqueue_chat_job(target, text, chat, message, prompt_content=text, title=record["title"],
                                            sender_id=owner) is None:
             raise ValueError(f"{label or '话题'}已开，但第一轮没有排上：模型配置无法确认（见话题里的说明）")
-    if plan["start"] and not record.get("remembered"):
-        remember_launch(env.state_dir, chat, plan, form="web-" + str(op_id), log=env.runtime.log)
-        record["remembered"] = True
-        write_json(path, record, ensure_ascii=False)
     named = f"{label}「{record['title']}」" if label else f"「{record['title']}」"
     answer = (f"已开 {named}：直接开工" if plan["start"]
               else f"已开 {named}：独立 worktree 要由启动卡创建，启动卡已按你的选择填好，在飞书话题里点开始任务")
     record["answer"] = answer
     write_json(path, record, ensure_ascii=False)
+    if plan["start"] and not record.get("remembered"):
+        # What the next launch preselects, once the page has its done (T1083: no part of opening the topic). Written down once.
+        after_ack(functools.partial(_remember, env, path, chat, plan, op_id))
     return answer
+
+
+def _remember(env, path, chat, plan, op_id) -> None:
+    """The launch's choices into what the next one preselects (app/launch_submit.py remember_launch), once; the record says so."""
+    from covey.app.launch_submit import remember_launch
+    from covey.core.state import Unreadable, read_for_write, update_json
+    try:
+        if read_for_write(path).get("remembered"):
+            return
+    except Unreadable:
+        return
+    remember_launch(env.state_dir, chat, plan, form="web-" + str(op_id), log=env.runtime.log)
+    try:
+        update_json(path, lambda record: {**record, "remembered": True}, ensure_ascii=False)
+    except Unreadable:
+        pass
