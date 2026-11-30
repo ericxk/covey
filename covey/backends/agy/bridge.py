@@ -158,16 +158,24 @@ TOOL_NAMES = {"run_command": "bash", "view_file": "read", "read_file": "read", "
 CUSTOM_AGENT_WORDS = "自定义 agent「{name}」，按 4 倍扣额度"
 # Where agy keeps a conversation under a HOME: one SQLite database each, ``<id>.db`` (``tool_summary``).
 CONVERSATIONS = Path(".gemini") / "antigravity-cli" / "conversations"
-# agy's states of a step still under way; any other ends it. Besides DONE, agy 1.5.20 ends a tool that failed ERROR (with
-# tool_info.error, "file does not exist") and one whose command was stopped CANCELED: only DONE without an error is a
-# success. Waiting for DONE alone, a read_file of a missing AGENTS.md stayed 运行中 for the 41 minutes of its turn, the step
-# its card said it was on, and would have held a supplement until the turn ended (AgyControl.steer; T1051).
-UNDER_WAY = frozenset({"ACTIVE", "PENDING", "QUEUED", "RUNNING", "GENERATING", "WAITING"})
+# agy's states that end a step. Besides DONE, agy 1.5.20 ends a tool that failed ERROR (with tool_info.error, "file does
+# not exist") and one whose command was stopped CANCELED; the others are the ending words its binary has. Only DONE without
+# an error is a success. Waiting for DONE alone, a read_file of a missing AGENTS.md stayed 运行中 for the 41 minutes of its
+# turn, the step its card said it was on, and would have held a supplement until the turn ended (AgyControl.steer; T1051).
+# Any other state keeps its step under way: one taken for ended while its command runs would let a supplement or StallWatch
+# stop that command. A state neither here nor ACTIVE is logged once.
+ENDED = frozenset({"DONE", "ERROR", "CANCELED", "CANCELLED", "FAILED", "INTERRUPTED", "HALTED"})
+_new_states = set()
 
 
 def ended(state) -> bool:
-    """Whether a step_update's ``state`` ends its step (``UNDER_WAY``); a row without one does not."""
-    return bool(state) and str(state) not in UNDER_WAY
+    """Whether a step_update's ``state`` ends its step (``ENDED``); a row without one does not."""
+    state = str(state or "")
+    if state and state not in ENDED and state != "ACTIVE" and state not in _new_states:
+        _new_states.add(state)
+        logging.getLogger(__name__).warning("agy step state %r not seen before: its step is taken as still under way",
+                                            state)
+    return state in ENDED
 
 
 SUMMARY_ROWS = 8  # Rows before a tool step's own looked at for its call: one model response may call several tools.
@@ -336,6 +344,7 @@ class AntigravityEventAdapter:
         # The turn's AgyControl (run_stream sets it): told when a tool or subagent step starts and ends, so a supplement
         # waits for the running step instead of stopping it (AgyControl.steer).
         self.control = None
+        self.open = set()  # The step keys the control was told are running (``step_started``) and not yet ended.
 
     @property
     def tools(self):
@@ -375,15 +384,19 @@ class AntigravityEventAdapter:
                 self.notes.to_notes(now)
                 self.steps.start(key, TOOL_NAMES.get(native, native),
                                  self.detail(key, native, parameters, index, step.get("subagent_info")), now)
-                if self.control is not None:
+            state = step.get("state")
+            if not ended(state):
+                if self.control is not None and key not in self.open:
+                    self.open.add(key)
                     # The command a shell tool runs (``keeps_running`` looks at it); "" for any other step.
                     command = tool_inputs(parameters).get("command", "") if TOOL_NAMES.get(native) == "bash" else ""
                     self.control.step_started(key, command)
-            if ended(step.get("state")):
+            else:
                 # A call agy had not written down when it started: its summary is looked for once more.
                 again = ({} if key in self.summarized
                          else {"detail": self.detail(key, native, parameters, index, step.get("subagent_info"))})
-                self.steps.finish(key, step.get("state") == "DONE" and not info.get("error"), now, **again)
+                self.steps.finish(key, state == "DONE" and not info.get("error"), now, **again)
+                self.open.discard(key)
                 if self.control is not None:
                     self.control.step_done(key)
 
@@ -414,6 +427,7 @@ class AntigravityEventAdapter:
         steps get keys of their own."""
         for key in self.steps.running():
             self.steps.finish(key, False, now)
+        self.open.clear()
         self.notes.to_notes(now)
         self.segment += 1
 
@@ -769,6 +783,7 @@ class StreamRows:
         self.last = time.monotonic()
         self.under_way = set()
         self.quiet_until = 0.0
+        self.subagents_out = False  # A subagent sent off in the background has not come back (its system_message).
 
     def reply(self):
         """The turn's answer: what the model wrote after its last step that was not writing (a tool, a subagent, a
@@ -782,6 +797,7 @@ class StreamRows:
 
     def observe(self, p):
         self.process = p
+        self.last = time.monotonic()  # Quiet from its start: not the compaction before it (compact_before_turn).
         if self.control is not None:
             self.control.started(p)
         try:
@@ -790,10 +806,16 @@ class StreamRows:
             pass
 
     def track(self, step):
-        """``under_way`` and ``quiet_until`` after a step_update of any conversation."""
-        if step.get("step_type") not in ("tool", "subagent"):
+        """``under_way``, ``quiet_until`` and ``subagents_out`` after a step_update of any conversation."""
+        conversation = step.get("conversation_id") or self.sid
+        kind = step.get("step_type")
+        if conversation == self.sid and kind == "system_message":
+            self.subagents_out = False
+        if kind not in ("tool", "subagent"):
             return
-        key = (step.get("conversation_id"), step.get("step_index"))
+        if conversation == self.sid and kind == "subagent" and ended(step.get("state")):
+            self.subagents_out = True
+        key = (conversation, step.get("step_index"))
         if ended(step.get("state")):
             self.under_way.discard(key)
         else:
@@ -950,9 +972,12 @@ MAX_STALLS = 2  # Hung requests of one turn that go on in the same conversation;
 STALL_LOOK = 5.0  # Seconds between two looks of StallWatch.
 MAX_TIMER_SECONDS = 86400  # Longest wait of a timer (schedule) StallWatch allows for.
 STALL_RESUMED = ("（刚才那次模型请求{quiet}没有任何回应，Bridge 停下了它，在同一个会话里接着做：已经做完的仍然有效，"
-                 "没有命令被打断。上一条回复如果已经写完，把它完整地再写一遍。最后的回复要写完整的结论。）")
+                 "没有命令被打断。{subagents}上一条回复如果已经写完，把它完整地再写一遍。最后的回复要写完整的结论。）")
+# A subagent sent off in the background was stopped with its process (StreamRows.subagents_out).
+SUBAGENTS_CUT = "在后台跑的子 Agent 也一起停了，还要它的结果就重新派。"
 STALL_NOTE = "模型请求{quiet}没有回应，已停下这次请求，在同一个会话里接着做（第 {n} 次）"
 STALL_SAID = "Antigravity 的模型请求连续 {n} 次{quiet}没有回应"
+STALL_SAID_ONCE = "Antigravity 的模型请求{quiet}没有回应"  # It failed at the first: a supplement waited, the words not taken.
 
 
 def stall_seconds() -> float:
@@ -1136,11 +1161,12 @@ class AgyControl:
         words = "\n\n".join(text for text, _ in pending)
         return (RESUMED if cut else BETWEEN_RESUMED) + (note + "\n\n" if note else "") + words, [event_id for _, event_id in pending]
 
-    def stall(self):
-        """StallWatch found the running process's request hung: stop it as for a supplement between two steps, once.
-        False when it is stopping already, ending or gone."""
+    def stall(self, process):
+        """StallWatch found ``process``'s request hung: stop it as for a supplement between two steps, once. False when
+        it is not the running one (a watch late after its process ended), stopping already, ending or gone."""
         with self.lock:
-            if self.closing or self.stopping or not self.interrupt(cut=False):
+            if (process is None or process is not self.process or self.closing or self.stopping
+                    or not self.interrupt(cut=False)):
                 return False
             self.stalled = True
             return True
@@ -1195,7 +1221,7 @@ class StallWatch:
 
     def run(self):
         while not self.done.wait(self.look):
-            if self.hung(time.monotonic()) and self.control.stall():
+            if self.hung(time.monotonic()) and not self.done.is_set() and self.control.stall(self.rows.process):
                 logging.getLogger(__name__).warning("agy printed nothing for %ss with no step under way: its model "
                                                     "request hung, stopped to go on in the same conversation",
                                                     round(self.seconds))
@@ -1212,7 +1238,7 @@ def stall_words(rows, argv, stdin, seconds, message=""):
     if rows.sid is not None:
         argv = resume_argv(argv, rows.sid)
     if "user_input" in rows.kinds.values():
-        words = STALL_RESUMED.format(quiet=quiet_words(seconds))
+        words = STALL_RESUMED.format(quiet=quiet_words(seconds), subagents=SUBAGENTS_CUT if rows.subagents_out else "")
         return argv, user_line(words + (f"\n\n{message}" if message else ""))
     return argv, stdin
 
@@ -1401,7 +1427,7 @@ def run_stream(request, argv, stdin, env, switch=None):
             adapter.emit("progress_note", {"id": f"agy-switch-{switches}", "text": str(note or SWITCH_NOTE)[:300],
                                            "received_at": now})
         status, code = outcome(rows, rc, stderr, cancel_event)
-        if hung and not cancel_event.is_set():
+        if hung and status != "completed" and not cancel_event.is_set():
             status, code = "failed", "server_fault"  # app/auto_retry.py tries again later.
         if status == "completed":
             text = rows.reply()
@@ -1449,8 +1475,9 @@ def run_stream(request, argv, stdin, env, switch=None):
                           identity=bool(rows.sid and rows.result is not None and not rows.invalid),
                           cleanup=not forced_cleanup and type(observed) is int and (rc is None or observed == rc),
                           cancel_event=cancel_event, emit=request.emit)
-    said = ("" if status != "failed" else STALL_SAID.format(n=stalls + 1, quiet=quiet_words(stall))
-            if hung and code == "server_fault" else said_words(rows, stderr, rc))
+    said = ("" if status != "failed" else said_words(rows, stderr, rc) if not (hung and code == "server_fault")
+            else STALL_SAID.format(n=stalls + 1, quiet=quiet_words(stall)) if stalls
+            else STALL_SAID_ONCE.format(quiet=quiet_words(stall)))
     return failed_turn(result, ctx, code, words, reset, now, said)
 
 

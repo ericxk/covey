@@ -114,7 +114,7 @@ step(2, "ACTIVE", "tool", tool_name="run_command", tool_info={"name": "run_comma
 if scenario == "slow":
     time.sleep(30)
 if scenario == "hang-tool":
-    time.sleep(2.5)  # A long command: quiet, but its step is under way.
+    time.sleep(5)  # A long command: quiet, but its step is under way.
 if scenario == "steer":
     time.sleep(30)
 if scenario == "steer-between":
