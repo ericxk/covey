@@ -11,12 +11,14 @@ COVEY_RELAY_MERGE_SECONDS for others of its chat (PENDING, listed in WAITING) an
 runner left PENDING when it exited is the Bridge's to send (``take_left``)."""
 from __future__ import annotations
 
+import copy
 import time
 from pathlib import Path
 
 from covey.app import answer_cards, fold_close
 from covey.app.relay_targets import ask_for, turn_card
-from covey.cards.answer_card import tail as answer_tail, tail_card
+from covey.cards.answer_card import ARTIFACTS_ID, tail as answer_tail, tail_card
+from covey.cards.elements import replace_element
 from covey.cards.pages import Paged, fits
 from covey.cards.relay_card import (DONE as DONE_OUTCOME, HINT_ID, STOPPED as STOPPED_OUTCOME, WAITING as WAITING_OUTCOME,
                                     merged_card, relay_card, relay_pages, reply_hint, summary)
@@ -387,16 +389,35 @@ def file_count(state_dir, job) -> int:
         return 0
 
 
+def with_files(made, files_now):
+    """``made`` (``_made``) with its 产物 as the upload stands now (``files_now()``: (panel, status); None: as drawn): a
+    relay that waited a window goes with the links the upload gave meanwhile, not 上传中 and a write right after the
+    send, which Feishu may refuse as too frequent (T1046). One on several cards (Paged), one without its panel, or a
+    failure to read the upload: ``made`` as it is."""
+    built, text, links, facts = made
+    if files_now is None or not isinstance(built, dict) or not facts.get("files"):
+        return made
+    try:
+        panel, status = files_now()
+    except Exception:  # noqa: BLE001 - as drawn; the refresh after the send brings it up
+        return made
+    redrawn = copy.deepcopy(built)
+    if panel is None or not replace_element(redrawn, ARTIFACTS_ID, panel):
+        return made
+    return redrawn, text, links, {**facts, "files": panel, "files_status": status}
+
+
 def send_merged(state_dir, job, path, key, target, send, profile=None, log=None, *, seconds, title="", refresh=None,
-                **facts):
+                files_now=None, **facts):
     """A 做完了 relay (DONE) that may go out with others of its chat (docs/butler.md 结论回到顶层): ``send_once``'s, sent at
     once as it sends it when no other task of the chat is at work (``others_at_work``) and no relay there waits; else its
     record PENDING (in WAITING), and ``seconds`` later every relay of the chat still pending goes as one message
     (``take``): one alone as its own card, several as one 「N 个话题做完了」 card (cards/relay_card.py merged_card), each
     record then ``submitting`` and ``sent`` or ``uncertain`` with that message. A record is taken from PENDING once,
-    under the lock, so each relay still goes once (rule 6). ``title``: the topic's, on the merged card. ``refresh``
-    (None: none), called once a pending relay's window has sent it: its card was drawn with its 产物 as the upload stood a
-    window ago, and the upload's end, come meanwhile, found no card of it to bring up to date (T1046). The state."""
+    under the lock, so each relay still goes once (rule 6). ``title``: the topic's, on the merged card. A pending relay's
+    card was drawn with its 产物 as the upload stood a window ago, and the upload's end, come meanwhile, found no card of
+    it to bring up to date (T1046): its window draws them again as they are then (``with_files``, ``files_now``) before it
+    sends, and calls ``refresh`` (None: none) once it sent. The state."""
     outcome = DONE_OUTCOME
     try:
         made = _made(state_dir, job, target, outcome, profile, log, facts)
@@ -431,7 +452,7 @@ def send_merged(state_dir, job, path, key, target, send, profile=None, log=None,
     def later():
         pause(seconds)
         try:
-            take(state_dir, chat, path, key, target, send, made, profile, log)
+            take(state_dir, chat, path, key, target, send, with_files(made, files_now), profile, log)
         except Exception as exc:  # noqa: BLE001 - the records say what went; one still pending goes with the next
             if log is not None:
                 log(f"main relay merge failed job={str(key)[-10:]}: {type(exc).__name__}")

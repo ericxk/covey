@@ -552,6 +552,42 @@ class RefreshTest(Case):
         saved = read_object(answer_cards.record_path(self.state, self.key))
         self.assertEqual({entry["status"] for entry in saved["cards"]}, {"done"})
 
+    def test_a_write_refused_as_too_frequent_is_tried_again_after_a_wait(self):
+        # T1046 (#8873, 16:15:07): the relay card written a second after it was sent, Feishu answered 230429, and the task
+        # runner exited with the card at 上传中.
+        panel = answer_files(self.state, self.record, "t1", VOICE)
+        answer_cards.register(self.state, self.key, "relay", "om_r", answer_card("好了", "s", tail(panel, ["a"], [])))
+        self.ledger("done", folder_url="https://example.invalid/folder")
+        done = answer_files(self.state, self.record, "t1", VOICE)
+        messenger = mock.Mock()
+        messenger.patch_card.side_effect = [False, False, True]
+        with mock.patch.object(answer_cards, "pause") as waited, \
+                mock.patch.object(answer_cards, "last_failure", return_value=Failure("api_rejected", code="230429")):
+            self.assertEqual(answer_cards.refresh(self.state, "p", messenger, self.key, done, "done", print), 1)
+        self.assertEqual([call.args[0] for call in waited.call_args_list], list(answer_cards.PATCH_WAITS))
+        saved = read_object(answer_cards.record_path(self.state, self.key))
+        self.assertEqual([entry["status"] for entry in saved["cards"]], ["done"])
+
+    def test_another_refused_write_is_not_tried_again(self):
+        panel = answer_files(self.state, self.record, "t1", VOICE)
+        answer_cards.register(self.state, self.key, "relay", "om_r", answer_card("好了", "s", tail(panel, ["a"], [])))
+        self.ledger("done", folder_url="https://example.invalid/folder")
+        messenger = mock.Mock()
+        messenger.patch_card.return_value = False
+        with mock.patch.object(answer_cards, "pause") as waited, \
+                mock.patch.object(answer_cards, "last_failure", return_value=Failure("api_rejected", code="230011")):
+            self.assertEqual(answer_cards.refresh(self.state, "p", messenger, self.key,
+                                                  answer_files(self.state, self.record, "t1", VOICE), "done", print), 0)
+        waited.assert_not_called()
+        messenger.patch_card.assert_called_once()
+        # Rate limited however Feishu said it: tried again, at most PATCH_WAITS times.
+        messenger.patch_card.reset_mock()
+        with mock.patch.object(answer_cards, "pause") as waited, \
+                mock.patch.object(answer_cards, "last_failure", return_value=Failure("rate_limited", True)):
+            self.assertEqual(answer_cards.refresh(self.state, "p", messenger, self.key,
+                                                  answer_files(self.state, self.record, "t1", VOICE), "done", print), 0)
+        self.assertEqual(messenger.patch_card.call_count, len(answer_cards.PATCH_WAITS) + 1)
+
     def test_a_failed_upload_opens_the_panel_with_its_retry(self):
         self.ledger("failed", error="没有权限")
         panel = answer_files(self.state, self.record, "t1", VOICE)

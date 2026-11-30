@@ -616,6 +616,9 @@ class DeliverTest(Case):
         artifacts.refresh_answer_cards.assert_called_once()  # As before: the upload may have ended meanwhile.
         relayed.call_args.kwargs["refresh"]()  # What the window calls once it sent the relay.
         self.assertEqual(artifacts.refresh_answer_cards.call_count, 2)
+        with mock.patch.object(butler_relay.answer_cards, "ledger_of", return_value={"status": "done"}), \
+                mock.patch.object(butler_relay, "answer_files", return_value=panel):
+            self.assertEqual(relayed.call_args.kwargs["files_now"](), (panel, "done"))  # What the window draws with.
         self.assertEqual(artifacts.refresh_answer_cards.call_args.args[1]["key"], job_key("main-t1", 9))
 
     def test_a_done_turn_without_files_has_nothing_to_refresh(self):
@@ -623,6 +626,7 @@ class DeliverTest(Case):
         with mock.patch.object(butler_relay, "relay", return_value="sent") as relayed:
             self.deliver(self.job(progress=SimpleNamespace()), artifacts=artifacts)
         self.assertIsNone(relayed.call_args.kwargs["refresh"])
+        self.assertIsNone(relayed.call_args.kwargs["files_now"])
         artifacts.refresh_answer_cards.assert_not_called()
 
     def test_a_done_turn_brings_its_longer_progress_notes_after_the_answer(self):

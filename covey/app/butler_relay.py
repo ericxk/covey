@@ -143,14 +143,15 @@ def _facts(state_dir, job, turn, outcome):
     return relay_stops.facts(state_dir, job)
 
 
-def relay(state_dir, job, outcome, *, send, profile=None, log=None, merge=True, refresh=None, **facts):
+def relay(state_dir, job, outcome, *, send, profile=None, log=None, merge=True, refresh=None, files_now=None, **facts):
     """Relay ``job``'s ``outcome`` once: ``send(chat, text, key, reply_to, card, on_sent)`` sends it (Messenger's
     send_message; ``key`` is the job's key, the same at every call), ``log`` gets a line of what became of it. The
     relay record's state: None when not relayed, else "sent", "failed" (surely not sent: the same key goes again at the
     next relay of the job, app/relay_send.py RETRIES), "uncertain", or for a job that had a record already, what it says
     (nothing sent); "skipped" for a stop the owner pressed in the 话题区 (D4). ``merge`` False: a 做完了
-    goes at once, never waiting for others of its chat (``settle_missing``: no task runner keeps its window). ``refresh``:
-    what brings the 产物 of a 做完了 sent after its merge window up to the upload (relay_send.send_merged)."""
+    goes at once, never waiting for others of its chat (``settle_missing``: no task runner keeps its window). ``files_now``
+    and ``refresh``: a 做完了 sent after its merge window has its 产物 drawn as the upload stands then, and brought up to
+    it once sent (relay_send.send_merged)."""
     if not butler.enabled():
         return None
     target = relay_target(state_dir, job)
@@ -174,7 +175,7 @@ def relay(state_dir, job, outcome, *, send, profile=None, log=None, merge=True, 
     if seconds:
         title = topic_title(Path(state_dir), str(target.get("topic_id") or job_field(job, "topic_id")))
         return send_merged(state_dir, job, relay_path(state_dir, key), key, target, send, profile=profile, log=log,
-                           seconds=seconds, title=title, refresh=refresh, **facts)
+                           seconds=seconds, title=title, refresh=refresh, files_now=files_now, **facts)
     return _send_once(state_dir, job, relay_path(state_dir, key), key, target, outcome, send, profile=profile, log=log,
                       **facts)
 
@@ -363,6 +364,12 @@ def _part(log, job, name, make, default):
         return default
 
 
+def _files_now(state_dir, record, topic_id, voice):
+    """(the 产物 panel, the upload's status) of the job ``record`` as its upload stands now, as after_turn draws them."""
+    return (answer_files(state_dir, record, topic_id, voice),
+            (answer_cards.ledger_of(state_dir, record, voice) or {}).get("status"))
+
+
 def after_turn(delivery, delivered, execution_status, *, messenger, profile, voice):
     """app/turn_delivery.py TurnDelivery.deliver's hook once the task card has its last words: the relay of a turn the butler
      started or handed on. Never raises: a failure is a log line, the turn's delivery stands; one before the
@@ -416,7 +423,10 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
                 facts["buttons"] = offered  # 换配置 under the 输入/输出 lines.
         refresh = (partial(delivery.artifacts.refresh_answer_cards, delivery.ctx, record)  # Never raises.
                    if record and facts.get("files") and hasattr(delivery.artifacts, "refresh_answer_cards") else None)
-        state = relay(state_dir, job, outcome, send=send, profile=profile, log=log, refresh=refresh, **facts)
+        files_now = (partial(_files_now, state_dir, record, job_field(job, "topic_id"), voice)
+                     if record and facts.get("files") else None)
+        state = relay(state_dir, job, outcome, send=send, profile=profile, log=log, refresh=refresh, files_now=files_now,
+                      **facts)
         if refresh is not None:
             # The upload may have ended while the relay went out: its 产物 brought up to date. One that waits for others
             # of its chat (PENDING) goes a window later, and its window refreshes it once sent (relay_send.send_merged).

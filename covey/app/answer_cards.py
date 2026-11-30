@@ -37,10 +37,13 @@ from covey.core.metrics import job_took
 from covey.core.state import keyed_json_path, read_json, read_object, write_json
 from covey.core.topics import topic_label
 from covey.feishu.message_request import optimize_markdown
+from covey.feishu.transport import last_failure
 
 FOLDER = "answer-cards"
 SCHEMA = 1
 COPY = "question"  # ``where`` of a 话题区 question's top-level copy (app/question_display.py mirror).
+PATCH_WAITS = (2, 5)  # Seconds before a 产物 write Feishu refused as too frequent is tried again (``patched``).
+TOO_FREQUENT = frozenset({"230020", "230429"})  # Feishu's codes for "This operation triggers the frequency limit."
 
 
 def record_path(state_dir, key) -> Path:
@@ -460,6 +463,29 @@ def holds_files(state_dir, key) -> bool:
     return any(entry.get("where") in ("answer", "tail") for entry in read_object(record_path(state_dir, key)).get("cards") or ())
 
 
+def pause(seconds) -> None:
+    """The wait before a refused write is tried again (``patched``)."""
+    time.sleep(seconds)
+
+
+def too_frequent(failure) -> bool:
+    """Whether Feishu refused a call as too frequent (transport.py ``last_failure``): rate limited, or 230020/230429."""
+    return getattr(failure, "category", "") == "rate_limited" or str(getattr(failure, "code", "") or "") in TOO_FREQUENT
+
+
+def patched(messenger, profile, message_id, built) -> bool:
+    """``messenger.patch_card``, tried again after each of PATCH_WAITS while Feishu refuses it as too frequent: a card
+    written a second after it was sent was refused so (230429), and the task runner exited with it at 上传中 (T1046).
+    Any other failure is not tried again. Whether the card took it."""
+    for wait in (*PATCH_WAITS, None):
+        if messenger.patch_card(profile, message_id, built):
+            return True
+        if wait is None or not too_frequent(last_failure()):
+            return False
+        pause(wait)
+    return False
+
+
 def refresh(state_dir, profile, messenger, key, panel, status, log, *, force=False):
     """Put ``panel``, the 产物 panel of the job ``key`` as its upload's ledger has it (``status``), on each of its
     answer cards that shows another (``force``: on every one, after a 重新上传 click); the cards written."""
@@ -475,7 +501,7 @@ def refresh(state_dir, profile, messenger, key, panel, status, log, *, force=Fal
         built = entry.get("card")
         if not isinstance(built, dict) or not replace_element(built, ARTIFACTS_ID, panel):
             continue
-        if messenger.patch_card(profile, entry["message_id"], built):
+        if patched(messenger, profile, entry["message_id"], built):
             written += 1
             with resource_lock("answer-cards", str(path)):
                 saved = read_object(path)

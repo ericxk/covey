@@ -172,6 +172,41 @@ class MergedTest(MergeCase):
         cards = read_object(answer_cards.record_path(self.state, job_key("main-t1", 9)))["cards"]
         self.assertEqual([(entry["where"], entry["message_id"]) for entry in cards], [("relay", "om_relay")])
 
+    def test_a_pending_relay_goes_with_its_files_as_the_upload_stands_when_its_window_ends(self):
+        # T1046 (#8873): the window sent the card drawn 上传中 and the write after it was refused as too frequent; the
+        # card now goes with the links the upload gave during the window, and is registered at that status.
+        from covey.app import answer_cards
+        from covey.cards.answer_card import ARTIFACTS_ID
+        upsert_job_record(self.state, job_key("main-t1", 9), job_id=9, message_id="main-t1",
+                          result_file_path="/absolute/out/report.md")
+        self.working()
+        send = self.send()
+        drawn = {"tag": "collapsible_panel", "element_id": ARTIFACTS_ID, "elements": [], "header": "产物 1 个 · 上传中"}
+        now = {"tag": "collapsible_panel", "element_id": ARTIFACTS_ID, "elements": [], "header": "产物 1 个 · report.md"}
+        files_now = mock.Mock(return_value=(now, "done"))
+        self.assertEqual(relay_send.PENDING, relay(self.state, self.job(), DONE, send=send, text=REPLY, files=drawn,
+                                                   files_status="uploading", files_now=files_now))
+        files_now.assert_not_called()  # Read when the window ends, not before.
+        self.wait()
+        shown = json.dumps(send.call_args.args[4], ensure_ascii=False)
+        self.assertIn("产物 1 个 · report.md", shown)
+        self.assertNotIn("上传中", shown)
+        cards = read_object(answer_cards.record_path(self.state, job_key("main-t1", 9)))["cards"]
+        self.assertEqual([(entry["where"], entry["status"]) for entry in cards], [("relay", "done")])
+
+    def test_a_window_that_cannot_read_the_upload_sends_the_card_as_drawn(self):
+        from covey.cards.answer_card import ARTIFACTS_ID
+        upsert_job_record(self.state, job_key("main-t1", 9), job_id=9, message_id="main-t1",
+                          result_file_path="/absolute/out/report.md")
+        self.working()
+        send = self.send()
+        drawn = {"tag": "collapsible_panel", "element_id": ARTIFACTS_ID, "elements": [], "header": "产物 1 个 · 上传中"}
+        self.assertEqual(relay_send.PENDING, relay(self.state, self.job(), DONE, send=send, text=REPLY, files=drawn,
+                                                   files_now=mock.Mock(side_effect=OSError)))
+        self.wait()
+        self.assertIn("产物 1 个 · 上传中", json.dumps(send.call_args.args[4], ensure_ascii=False))
+        self.assertEqual(self.saved("main-t1", 9)["state"], "sent")
+
     def test_a_relay_sent_at_once_leaves_its_refresh_to_its_caller(self):
         refresh = mock.Mock()
         self.assertEqual("sent", relay(self.state, self.job(), DONE, send=self.send(), text=REPLY, refresh=refresh))
