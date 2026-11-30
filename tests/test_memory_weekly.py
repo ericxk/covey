@@ -15,7 +15,7 @@ from support import make_context
 from support.records import write_job, write_topic
 
 from covey.app import memory_learn, memory_tidy, memory_weekly
-from covey.core import memory, memory_review, memstore
+from covey.core import memory, memory_review, memstore, projects
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.state import write_json
 
@@ -286,6 +286,74 @@ class RunTest(Case):
             tidy.round(self.ctx, now=NOW)
         weekly.assert_called_once()
         self.assertEqual(weekly.call_args.args[2], Path(self.ctx.state_dir))
+
+
+class GuardTest(Case):
+    """The guards added after the second look (T1039, with T1038's review)."""
+
+    def test_accept_all_never_takes_a_收起建议_named_or_not(self):
+        old = memstore.add(self.state, kind="rule", scope="global", text="遇到拦截就换 Antigravity", now=NOW - 9 * DAY)
+        new = memstore.add(self.state, kind="rule", scope="global", text="遇到拦截一律直接切 Antigravity 重跑", now=NOW - 8 * DAY)
+        ask, _ = self.asker({"archive": [{"kind": "duplicate", "codes": [old.code], "keep": new.code, "why": "重复"}]})
+        memory_weekly.check(self.state, "", ask, now=NOW)
+        rule = memstore.review_put(self.state, {"type": "learn", "text": "回复先给结论", "suggest": {"kind": "rule", "scope": "global"}})[0]
+        [archive] = [row["key"] for row in memstore.review_items(self.state) if row["type"] == "archive"]
+        done = memory_review.decide_all(self.state, "accept_all", now=NOW)
+        self.assertEqual(done["decided"], [rule])
+        self.assertEqual(memstore.find(self.state, old.ref).status, "active")
+        named = memory_review.decide_all(self.state, "accept_all", keys=[archive], now=NOW)
+        self.assertEqual((named["decided"], [row["key"] for row in named["failed"]]), ([], [archive]))
+        self.assertEqual(memstore.find(self.state, old.ref).status, "active")
+        self.assertIn(archive, [row["key"] for row in memstore.review_items(self.state)])  # Still open, for its own 采纳.
+
+    def test_a_line_he_answered_不记_on_a_question_card_is_never_proposed(self):
+        pid = "a1b2c3d4e5f6"
+        projects.create(self.state, projects.new_record(chat_id=DM, name="记忆", goal="记忆重构", project_id=pid, now=NOW - 20 * DAY))
+        memstore.add_decision(self.state, scope="project", owner_key=pid,
+                              text="主人答：要不要记一条你的规矩：“话题请人复核时，换一家模型来做（比如 Claude 写、Neon 审）”？→不记",
+                              now=NOW - 10 * DAY)
+        memstore.add_decision(self.state, scope="project", owner_key=pid, text="主人答：要不要记成规矩：“改完先跑测试”？→记成规矩（推荐）",
+                              now=NOW - 10 * DAY)
+        self.assertEqual(memory_weekly.declined(self.state), ["话题请人复核时，换一家模型来做（比如 Claude 写、Neon 审）"])
+        self.heard([("t1", NOW - 5 * DAY, "你问问neon看看这个方案", ""), ("t2", NOW - 4 * DAY, "感觉不对，你和Neon多聊聊", ""),
+                    ("t3", NOW - 3 * DAY, "时间还是太久，拉neon一起出主意", "")])
+        ask, asked = self.asker({"repeats": [{"text": "做方案时多拉另一家模型一起出主意", "evidence": evidence(
+            (1, "你问问neon"), (2, "和Neon多聊聊"), (3, "拉neon一起出主意"))}]})
+        self.assertEqual(memory_weekly.repeats(self.state, memory_weekly.heard(self.state, now=NOW), ask, now=NOW), 0)
+        self.assertIn({"where": "拒过", "text": "话题请人复核时，换一家模型来做（比如 Claude 写、Neon 审）"}, asked[0][1]["known"])
+
+    def test_an_automatic_retry_or_the_pages_recover_is_never_his_words(self):
+        for message in ("auto-retry-812-1", "recover-op9"):
+            with self.subTest(message=message):
+                self.assertEqual(memory_learn.not_owner_reason({"message_id": message}, text="以后都先写结论"), "bridge-id")
+
+    def test_the_same_line_again_in_one_topic_is_heard_once(self):
+        self.assertTrue(memory_weekly.hear(self.state, {"topic_id": "t1"}, "能不能大白话给我介绍一下", now=NOW))
+        self.assertFalse(memory_weekly.hear(self.state, {"topic_id": "t1"}, "能不能大白话给我介绍一下", now=NOW + 60))
+        self.assertTrue(memory_weekly.hear(self.state, {"topic_id": "t2"}, "能不能大白话给我介绍一下", now=NOW + 120))
+        self.assertEqual(len(memory_weekly.heard(self.state, now=NOW + 180)), 2)
+
+    def entry(self, code, text, scope="global", owner="", state="active", kind="rule"):
+        return {"code": code, "kind": kind, "ref": f"{scope}:{code}", "where": "", "project_state": state, "at": "2026-11-01",
+                "text": text, "title": text[:10], "scope": scope, "owner_key": owner, "recent": False}
+
+    def test_a_收起建议_keeps_to_one_place_and_never_touches_a_line_of_the_five_kinds_on_likeness(self):
+        rows = [self.entry("RA", "遇到拦截就换 Antigravity", "project", "pa"),
+                self.entry("RB", "遇到拦截一律切 Antigravity", "project", "pb"),
+                self.entry("RG", "遇到拦截一律切 Antigravity 重跑"),
+                self.entry("RD", "改完直接部署到本机，别人的机器照常问"),
+                self.entry("RE", "改完直接部署到本机"),
+                self.entry("RF", "黑客松当天改完直接部署", "project", "pd", state=projects.DONE)]
+        def one(**item):
+            return memory_weekly.archived({"why": "重复", **item}, rows)
+        self.assertIsNone(one(kind="duplicate", codes=["RB"], keep="RA"))  # Another project's line kept for this one's.
+        self.assertIsNone(one(kind="duplicate", codes=["RG"], keep="RA"))  # A project's line kept for 全局's.
+        self.assertEqual(one(kind="duplicate", codes=["RA"], keep="RG")["items"], ["project:RA"])  # 全局 kept, a project's goes.
+        self.assertIsNone(one(kind="duplicate", codes=["RA", "RG"], keep="RB"))  # Lines of two places in one proposal.
+        self.assertIsNone(one(kind="duplicate", codes=["RD"], keep="RE"))  # A grant with bounds of its own, on likeness.
+        self.assertIsNone(one(kind="conflict", codes=["RA"], keep="RE"))
+        self.assertEqual(one(kind="outdated", codes=["RF"])["items"], ["project:RF"])  # A finished project's grant may go.
+        self.assertIn("同一个专项", memory_weekly.CHECK_SYSTEM)
 
 
 class AnchorTest(unittest.TestCase):

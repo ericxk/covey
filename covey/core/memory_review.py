@@ -68,6 +68,9 @@ EXPIRE_DAYS = memstore.REVIEW_DAYS  # An open item older than this is ``expired`
 # A scope's rules past either number are over the cap: (entries, characters).
 RULE_CAPS = {"global": (15, 1200), "project": (10, 1000), "topic": (5, 400)}
 ACTIONS = ("accept", "reject", "keep_left", "keep_right", "keep_both")
+# Never by accept_all, only one at a time: an AGENTS.md 建议 is written once previewed; a 收起建议 puts away lines of the owner's
+# (one 一键全采 must not put away his rules on the small model's word, T1039).
+ONE_BY_ONE = ("env", "archive")
 _BY = {"learn": "learn", "migrate": "bridge"}
 _FIELDS = ("key", "type", "title", "text", "suggest", "created_at", "quote", "origin", "conflict_with", "items", "flags")
 
@@ -296,16 +299,18 @@ def undecide_env(state_dir, row, home) -> str:
 
 def decide_all(state_dir, action: str, *, keys: list[str] | None = None, who: str = "owner", token: str = "",
                now: float | None = None) -> dict:
-    """``accept_all`` / ``reject_all`` on ``keys`` (every open item when empty; an AGENTS.md 建议 is not one of them for
-    ``accept_all``: it is written only once previewed), under one token: {ok, decided, failed [{key, error}], refs,
-    undo_token}."""
+    """``accept_all`` / ``reject_all`` on ``keys`` (every open item when empty), under one token: {ok, decided, failed [{key,
+    error}], refs, undo_token}. ``accept_all`` never takes an item of ONE_BY_ONE, named or not: an AGENTS.md 建议 is written
+    only once previewed, a 收起建议 only by its own 采纳; one named is in ``failed``."""
     if action not in ("accept_all", "reject_all"):
         raise ValueError("不认识这个操作")
     token = token or "u-" + secrets.token_hex(6)
-    wanted = list(keys) if keys else [item.key for item in items(state_dir)
-                                      if not (action == "accept_all" and item.type == "env")]
     out = {"ok": True, "decided": [], "failed": [], "refs": [], "undo_token": token}
-    for key in wanted:
+    alone = {item.key for item in items(state_dir) if item.type in ONE_BY_ONE} if action == "accept_all" else set()
+    wanted = list(keys) if keys else [item.key for item in items(state_dir) if item.key not in alone]
+    for key in [key for key in wanted if key in alone]:
+        out["failed"].append({"key": key, "error": "这一项要逐条看过再采纳"})
+    for key in [key for key in wanted if key not in alone]:
         try:
             done = decide(state_dir, key, action.split("_")[0], who=who, token=token, now=now)
         except (ValueError, OSError) as exc:

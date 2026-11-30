@@ -737,8 +737,8 @@ def reopen(state_dir, token, *, who="owner", now=None) -> list:
 
 def review_decide(state_dir, keys, action, *, edits=None, who="owner", token="", now=None, agents=None) -> dict:
     """待审核 decided by the owner: ``action`` one of REVIEW_ACTIONS on the item among ``keys`` (keep_*: the review key of the
-    pair [the entry, the item]), or ALL_ACTIONS on ``keys`` (empty: every open item; an AGENTS.md 建议 never by accept_all:
-    it is written once previewed). ``edits`` {title, text, kind, scope, project_key, topic_key}: what the owner changed before
+    pair [the entry, the item]), or ALL_ACTIONS on ``keys`` (empty: every open item; an AGENTS.md 建议 or a 收起建议 never by
+    accept_all: core/memory_review.py ONE_BY_ONE). ``edits`` {title, text, kind, scope, project_key, topic_key}: what the owner changed before
     accepting, laid on the item first. ``agents`` {home, base, to, proof}: what an AGENTS.md 建议's accept reads
     (core/memory_review.py decide). Through core/memory_review.py ``decide``/``decide_all``. {decided: [keys], refs:
     [written], words?, home?}."""
@@ -747,7 +747,7 @@ def review_decide(state_dir, keys, action, *, edits=None, who="owner", token="",
     if action in ALL_ACTIONS:
         wanted = [str(k) for k in keys or () if str(k).startswith("review:")]
         open_keys = [str(item["key"]) for item in memstore.review_items(state_dir)
-                     if not (action == "accept_all" and item.get("type") == "env")]
+                     if not (action == "accept_all" and item.get("type") in memory_review.ONE_BY_ONE)]
         chosen = [k for k in open_keys if not wanted or k in wanted]
         if not chosen:
             raise ValueError("没有要处理的待审核")
