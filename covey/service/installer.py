@@ -50,7 +50,8 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import app_manifest, butler_settings, claude_retention, extensions, gateways, home, qr, switches, welcome
+from covey.core import app_manifest, butler_settings, claude_retention, extensions, first_import, gateways, history_index, home, qr
+from covey.core import switches, welcome
 from covey.core import env as cenv
 from covey.core.paths import REPO_ROOT, data_home, main_checkout
 from covey.core.process import service_key
@@ -192,7 +193,17 @@ def parser():
                    "docs/install.md 网页工作台）")
     p.add_argument("--web-public", metavar="ADDR", help="网页工作台也开公网 HTTPS 直连（隐含 --web）：IP 或域名，逗号分隔；"
                    "auto 用本机出网网卡的公网地址")
+    p.add_argument("--no-import", action="store_true", help="新装不做首次导入（默认：服务起来后在后台读这台机器最近 90 天的 "
+                   "Claude Code、Codex 会话，建本机历史检索、记常用路径，docs/install.md 首次导入）")
     return p
+
+
+def spawn_import(argv, log, env):
+    """Start 首次导入's ``argv`` in a session of its own, its output appended to ``log`` (Installer.start_import)."""
+    Path(log).parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "ab") as out:
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=env,
+                         start_new_session=True, cwd=str(REPO_ROOT))
 
 
 def stream_lines(proc):
@@ -1170,6 +1181,38 @@ class Installer:
             if not str(cenv.get(key, "", self.env)).strip():
                 self.env[key] = value
 
+    def history_command(self):
+        """A new service without a history command of its own gets the local index's (core/history_index.py, made by
+        首次导入 once the service is up, start_import): its wrapper is written now and named by COVEY_HISTORY_CMD, so the
+        butler's history_search answers from the first day ("not built yet" until the import is done). ``--no-import``: none."""
+        if not getattr(self, "app_id", "") or getattr(getattr(self, "args", None), "no_import", False) \
+                or str(cenv.get("COVEY_HISTORY_CMD", "", self.env)).strip():
+            return
+        try:
+            wrapper = history_index.write_wrapper(self.service_state(), home.bin_dir(self.data) / home.SHIM)
+        except OSError as exc:
+            self.note(f"没写成本机历史检索的命令（{exc.strerror or type(exc).__name__}），管家暂时不能查以前的会话")
+            return
+        self.env["COVEY_HISTORY_CMD"] = str(wrapper)
+
+    def start_import(self):
+        """首次导入 (core/first_import.py) in a process of its own once a new service is up: it reads this machine's own Claude
+        Code and Codex sessions of the last 90 days (nothing leaves it), builds the history index and notes the 常用路径, its
+        output in <state>/import/install-run.log. Only a new service, never with --no-import; a failure to start is only said."""
+        if not self.fresh or getattr(self.args, "no_import", False) or self.args.no_start or not self.app_id:
+            return
+        state = self.service_state()
+        folder = first_import.folder(state)
+        try:
+            spawn_import([sys.executable, "-B", str(REPO_ROOT / "bin" / "covey_import.py"), "run", "--state-dir", str(state),
+                          "--home", str(self.workdir), "--data-root", str(self.data),
+                          "--covey", str(home.bin_dir(self.data) / home.SHIM)], folder / "install-run.log", self.env)
+        except OSError as exc:
+            self.note(f"首次导入没启动（{exc.strerror or type(exc).__name__}）；以后可以手动跑 bin/covey_import.py run")
+            return
+        self.note(f"首次导入在后台跑：读这台机器最近 {first_import.DAYS} 天的 Claude Code、Codex 会话（只在本机），"
+                  "建历史检索、记常用路径；不要的话 bin/covey_import.py undo 撤销")
+
     def service_python(self):
         """The python3 the bootstrap registers the service with (the first on this run's PATH)."""
         return self.which("python3") or sys.executable
@@ -1259,6 +1302,7 @@ class Installer:
         self.fresh = registered is None
         if registered is None:
             self.default_switches()
+            self.history_command()
             return
         shell = set(self.env)
         self.keep_registered(registered)
@@ -1644,6 +1688,7 @@ class Installer:
             else:
                 self.start_service(config_path)
                 self.wait_ready()
+                self.start_import()
         except Fail as fail:
             self.stopped(str(fail), fail.next)
             return 1

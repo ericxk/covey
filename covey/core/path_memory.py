@@ -174,11 +174,12 @@ def _device_target(where):
     return alias, remote
 
 
-def add(state_dir, where, *, name="", note="", start=None, now=None, timeout=PROBE_SECONDS) -> Done:
+def add(state_dir, where, *, name="", note="", start=None, now=None, timeout=PROBE_SECONDS, by="owner") -> Done:
     """``where`` into the map (an absolute directory here, or ``<别名>:/abs`` on a device devices.json lists), as ``name`` (its
     directory's name by default), with ``note`` (else ``describe``). Already there by its path: its 用途 changed when ``note``
     is given, else nothing (``op`` edit with before == after). ``start``: the map to begin from while repos.json is missing
-    (app/web_settings.py derived_repos). PathError says why not."""
+    (app/web_settings.py derived_repos). ``by``: who it is noted by (core/repomap.py ADDED_BY; ``import`` for 首次导入,
+    core/first_import.py). PathError says why not."""
     stamp = time.time() if now is None else now
     alias, remote = _device_target(where)
     note = _line(note, NOTE_MAX)
@@ -220,7 +221,7 @@ def add(state_dir, where, *, name="", note="", start=None, now=None, timeout=PRO
             words.append(("edit", old, repos[index]))
             return repos
         added = repomap.Repo(name=named(repos, base, name=name, alias=alias), path=path, note=note or guide,
-                             write_mode=write_mode(repos, kind, alias), added_by="owner", kind=kind, device=alias,
+                             write_mode=write_mode(repos, kind, alias), added_by=by, kind=kind, device=alias,
                              extra={"added_at": stamp}, **({"rules": rules} if rules else {}))
         words.append(("add", None, added))
         return [*repos, added]

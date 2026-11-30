@@ -205,6 +205,8 @@ ENTRIES = {
     "covey_workspaces.py": "covey.core.workspaces",
     "covey_memory.py": "covey.core.memory_search",
     "covey_repo.py": "covey.core.repomap",
+    "covey_history.py": "covey.core.history_index",
+    "covey_import.py": "covey.core.first_import",
     "agy_as.py": "covey.backends.agy.account_homes",
     "covey_ledger.py": "covey.app.owner_ledger",
     "covey_inbound.py": "covey.core.inbound_ledger",

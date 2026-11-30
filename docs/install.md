@@ -86,8 +86,27 @@ bash web/deploy/selfhost/build.sh <数据根>/web/app && python3 -B -m covey.ser
 | `--profile`、`--app-name` | `lark-cli` profile 名（默认 `covey`）、新应用的名称（默认 `Covey`） |
 | `--no-start` | 只准备到飞书应用为止，不注册、不启动服务 |
 | `--web` | 在这台机器上自托管网页工作台（要 Node 22 以上和 npm）：后台构建，注册服务前等它，见[网页工作台](#网页工作台可选)；不加时终端里没开过网页的机器问一次 |
+| `--no-import` | 新装不做[首次导入](#首次导入)：不设本机历史检索，不在后台读本机会话 |
 | `--web-public ADDR` | 隐含 `--web`，同时开公网 HTTPS 直连：IP 或域名（逗号分隔），`auto` 用本机出网网卡的公网地址 |
 | `--showcase` | 演示套餐：默认开的之外，再开协作（开发中），见[演示套餐](configuration.md#演示套餐)；终端里已经设了的开关不动；没有 Claude Code 时也开整套。已经装好的服务：清单里已有的设置照旧，只打开套餐里清单没有或关着的开关（效果同 `covey_service.py set --preset showcase`） |
+
+## 首次导入
+
+新装的服务起来后，安装器在后台做一次首次导入（`--no-import` 不做）：读这台机器上你自己最近 90 天的 Claude Code、Codex 会话（Claude Code 的 `$CLAUDE_CONFIG_DIR` 或 `~/.claude/projects`，Codex 的 `$CODEX_HOME` 或 `~/.codex/sessions`），不调模型、不发飞书消息，什么都不出这台机器：
+
+- **本机历史检索**：会话切成“一句请求 + 之后做了什么”的轮次，建成状态目录里的 `history/index.sqlite`（SQLite 全文检索；像密钥的内容先隐藏，不存会话原文）。新服务的 `COVEY_HISTORY_CMD` 指向它的包装脚本 `<状态目录>/history/covey-history`，管家的 `history_search` 和每个话题从第一天就能查以前做过的事；导入完之前查，会说索引还没建好。你自己设了 `COVEY_HISTORY_CMD` 的不改。以后要补新会话：`covey history --state-dir <状态目录> build`。
+- **常用路径**：会话里跑过的目录，worktree 折回它的主仓库，跨两天以上（或一天十轮以上）用过的 git 仓库、跨三天以上用过的带说明的普通目录，最多 20 个，用途读它自己的 README 或 AGENTS.md，记成“导入”的。主目录和它上面的目录、数据根、临时目录、worktree 不记。
+
+Covey 自己跑的会话不算：目录在数据根下的、状态目录 `session_index.jsonl` 记着的、第一句带 Bridge 标记的都跳过。Claude Code 默认只留 30 天会话（它的 `cleanupPeriodDays`），没改过的话更早的读不到，导入结果里会写。
+
+过程和结果在 `<状态目录>/import/`（`install-run.log` 和每次导入一份记录）。命令（在服务运行的代码目录里）：
+
+```bash
+python3 -B bin/covey_import.py status --state-dir <状态目录>   # 这次导入了什么
+python3 -B bin/covey_import.py plan --state-dir <状态目录>     # 只看会记下哪些常用路径，不写
+python3 -B bin/covey_import.py undo --state-dir <状态目录>     # 撤销：去掉导入记下、之后没改过的常用路径，删掉历史索引
+python3 -B bin/covey_import.py run --state-dir <状态目录> --again   # 再导一次
+```
 
 ## 第一个回答
 

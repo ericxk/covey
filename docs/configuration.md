@@ -338,10 +338,10 @@
 
 ### 知识条目与历史搜索
 
-两个变量互相独立：知识条目默认开，历史搜索要自己指一个命令。关着（`COVEY_KNOWLEDGE=0` 或没设 `COVEY_HISTORY_CMD`）时不建目录、不改规则和提示词、管家的工具清单里没有对应的工具、汇总里没有这一节。设计和实现见[管家 · 知识库](butler.md#知识库)，主人怎么用见[使用指南 · 知识条目](usage.md#知识条目)。
+两个变量互相独立：知识条目默认开，历史搜索要指一个命令（`./install` 新装的服务默认指向自带的本机历史检索，见[安装 · 首次导入](install.md#首次导入)）。关着（`COVEY_KNOWLEDGE=0` 或没设 `COVEY_HISTORY_CMD`）时不建目录、不改规则和提示词、管家的工具清单里没有对应的工具、汇总里没有这一节。设计和实现见[管家 · 知识库](butler.md#知识库)，主人怎么用见[使用指南 · 知识条目](usage.md#知识条目)。
 
 - `COVEY_KNOWLEDGE`：默认开，设 `0`、`off`、`false`、`no` 才关。记录在 `<state>/knowledge/`；管家的知识条目工具已换成一直列着的记忆工具（`memory_save`、`memory_revise`、`memory_search`，[butler.md 工具清单](butler.md#工具清单)），这个开关不再增减工具。它现在还管：管家“记一下”的规则和查以前做过的事的顺序；旧会话调旧名 `knowledge_*` 工具时照常执行（转给记忆工具）；晚间汇总的“新记的知识”一节；记忆（`COVEY_MEMORY`）关着时，话题读写知识条目——新会话带上条目、续接的会话只补上一轮之后新增或改动的，主人明确说“记一下 / 记住 / 记下来”时 Bridge 在那一轮结束后把检查点的 `remember` 记下来（记忆开着时归记忆的那一条检查点规则，记成资料）；网页设置页 v37「记忆」条目里的知识条目。
-- `COVEY_HISTORY_CMD=/absolute/path/to/kb-history`：历史搜索命令的**绝对路径**（相对路径等于没设）。设了以后，主人自己的话题规则里多一行“要查以前做过的事用 `<命令> search <一句话>`”，管家多 `history_search`（跑 `<命令> search [--workspace W] [--since Nd] -- <一句话>`，自己的进程组里最多等 70 秒，超时整组杀，输出最多 20 KB）。命令本身不在这个仓库。
+- `COVEY_HISTORY_CMD=/absolute/path/to/kb-history`：历史搜索命令的**绝对路径**（相对路径等于没设）。设了以后，主人自己的话题规则里多一行“要查以前做过的事用 `<命令> search <一句话>`”，管家多 `history_search`（跑 `<命令> search [--workspace W] [--since Nd] -- <一句话>`，自己的进程组里最多等 70 秒，超时整组杀，输出最多 20 KB）。自带的一个是 `covey history`（`core/history_index.py`：本机 Claude Code、Codex 会话的全文检索，首次导入时建，新装的服务默认用它的包装脚本 `<状态目录>/history/covey-history`）；也可以换成自己的命令。
 - 关掉：按[改开关三步](#改开关三步)设成 `0`；已经写下的 `knowledge/` 留着。
 - 日志：`knowledge remember written=N job=#…`、`knowledge remember ignored reason=… job=#…`、`knowledge remember failed job=#…`；管家工具的 `main tool name=knowledge_save …`。
 
@@ -543,7 +543,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_COLLAB_WINDOW_SECONDS` | `core/collab_records.py`（`window_seconds`：一次协作的整个时限，到了没答复的咨询到期） | 1800 | 否 |
 | `COVEY_PROJECT_BATCH_SECONDS` | `app/project_loop.py`（`batch_seconds`：`ProjectLoop.look` 的 `settling`） | 20：开了 `COVEY_COLLAB` 时，话题结束这类普通回执攒这么多秒再叫醒负责人（最新一条到了这么久没有新的才叫，最早一条最多等 4 倍），几个话题前后脚结束只叫醒一次；开工、主人在停住卡上的选择、扣住的问题、协作缺口马上叫醒。`0` 不攒；`COVEY_COLLAB` 关着时不读，和原来一样到下一次查看就叫醒 | 否 |
 | `COVEY_KNOWLEDGE` | `core/knowledge.py`（`enabled`）、`core/butler.py`（不再传给管家的 MCP 服务） | 空：开；`0`、`off`、`false`、`no` 关：上面“知识条目与历史搜索”一节说的几处都不开，旧名 `knowledge_*` 工具回一句没开 | 否 |
-| `COVEY_HISTORY_CMD` | `core/knowledge.py`（`history_cmd`）、`core/butler.py`（`mcp_config` 同上）、`core/butler_tool_specs.py`（`listed`：据此列 `history_search`） | 空：没有历史搜索；要绝对路径 | 否 |
+| `COVEY_HISTORY_CMD` | `core/knowledge.py`（`history_cmd`）、`core/butler.py`（`mcp_config` 同上）、`core/butler_tool_specs.py`（`listed`：据此列 `history_search`）、`service/installer.py`（`history_command`：新服务没设时指向本机历史检索的包装脚本 `<状态目录>/history/covey-history`，[首次导入](install.md#首次导入)；`--no-import` 不设） | 空：没有历史搜索；要绝对路径 | 否 |
 | `COVEY_EXTENSIONS` | `core/extensions.py` | 空：读仓库根和数据根的 `extensions/enabled`；设成空串表示一个都不要。逗号分隔的 Python 包名，见[扩展](architecture.md#扩展) | 否 |
 | `COVEY_EXTENSION_PATH` | `core/extensions.py` | 空：仓库根的 `extensions/`。`os.pathsep` 分隔的目录，扩展包在这些目录里找 | 否 |
 | `COVEY_DEVICES` | `core/devices.py`（`enabled`） | 空：关；`1` 才读 `devices.json`，见[多设备](#多设备开发中默认关) | 否 |
@@ -634,10 +634,10 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_STATE` | `core/repomap.py`（`bin/covey_repo.py` 找常用路径和话题记录）、`core/device_access.py`（`covey device` 找设备记录；空时拒绝） | Bridge 给每个本机的 Harness 进程设成状态目录（`core/home.py` 的 `env`），不要手设；空时 `covey repo list` 说常用路径是空的，见[主目录与常用路径](#主目录与常用路径) | 否 |
 | `COVEY_HOME` | `core/repomap.py`（`bin/covey_repo.py`：相对路径从这里算）、`backends/claude/tool_guard.py`（搜索垫片：主目录取 `$COVEY_HOME`） | Bridge 给每个本机的 Harness 进程设成主目录（服务的 `--workdir`），不要手设，见[主目录与常用路径](#主目录与常用路径) | 否 |
 | `COVEY_TOPIC` | `core/repomap.py`（`bin/covey_repo.py`）、`core/device_access.py`（`covey device` 的任务标记） | Bridge 给每个本机的 Harness 进程设成这一轮的话题 id，`covey repo` 据此找本话题的 worktree 目录和用到的仓库，不要手设 | 否 |
-| `CODEX_HOME` | `core/paths.py`（`codex_home`，Codex 的会话目录从它取）、`core/model_settings.py`、`backends/codex/consult.py`（协作咨询轮的私有 home 从它链接）、`core/same_account.py`（读它的 config.toml / settings.json，看自己的登录和哪个模型网关是同一账号） | `~/.codex` | 否 |
+| `CODEX_HOME` | `core/paths.py`（`codex_home`，Codex 的会话目录从它取）、`core/agent_history.py`（首次导入读用户自己的 Codex 会话）、`core/model_settings.py`、`backends/codex/consult.py`（协作咨询轮的私有 home 从它链接）、`core/same_account.py`（读它的 config.toml / settings.json，看自己的登录和哪个模型网关是同一账号） | `~/.codex` | 否 |
 | `COVEY_SYSTEM_RULES` | `app/rules_sent.py`（`enabled`：`app/runs.py` 据此把桥接规则放到 Harness 的系统级，`app/butler.py`、`app/project_lead.py` 的管家、负责人规则跟着走） | 开：声明了 `system_instructions` 的 Harness（现在四个核心 Harness 都是）规则放系统级，见[续接轮的规则](architecture.md#续接轮的规则)；`0` 关：规则放用户消息，和原来一样 | 否 |
 | `COVEY_CLAUDE_HOOKS` | `backends/claude/hooks.py`（`enabled`：`TurnHooks.registration` 据此在每轮 Claude Code 的 initialize 里注册 SDK hook） | 开：子 Agent（Explore 除外）开工时收到守则（`SubagentStart`），子 Agent 调 `mcp__bridge__*` 被拒（`PreToolUse`），管家这一轮自己调满 6 次非 Bridge 工具时提醒一次交给话题（`PostToolUse`，主人说了“你直接做”的那一轮没有）；`0` 关：不注册，每轮和原来一样 | 否 |
-| `CLAUDE_CONFIG_DIR` | `backends/claude/sessions.py`、`backends/claude/upstream.py`、`backends/claude/argv.py`（外部话题排除主目录说明文件时，不排除这个目录下用户自己的 CLAUDE.md）、`core/maintenance_rules.py`、`core/claude_retention.py`（只读它的 `settings.json`，诊断页和 `./install` 提示会话保留几天）、`core/same_account.py`（读它的 config.toml / settings.json，看自己的登录和哪个模型网关是同一账号） | `~/.claude` | 否 |
+| `CLAUDE_CONFIG_DIR` | `backends/claude/sessions.py`、`backends/claude/upstream.py`、`backends/claude/argv.py`（外部话题排除主目录说明文件时，不排除这个目录下用户自己的 CLAUDE.md）、`core/maintenance_rules.py`、`core/claude_retention.py`（只读它的 `settings.json`，诊断页和 `./install` 提示会话保留几天）、`core/agent_history.py`（首次导入读用户自己的 Claude Code 会话）、`core/same_account.py`（读它的 config.toml / settings.json，看自己的登录和哪个模型网关是同一账号） | `~/.claude` | 否 |
 | `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY`、`CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING` | `backends/claude/bridge.py`（Bridge 的环境里设了就用它的值，否则给 claude 子进程设成 `1`） | `1` | 否 |
 | `DSH_HOME` | `backends/dsh/bridge.py` | `~/.dsh` | 否 |
 | `LARK_BRIDGE_CODEX_SANDBOX`、`LARK_CLAUDE_BRIDGE_SKIP_PERMISSIONS` | `core/ignored_env.py`（不再设默认值，只为拦截而读：Bridge 启动日志、`service/doctor.py`、`scripts/deploy_bridge.sh`、`scripts/bootstrap_harness_bridge.sh`） | 不设 | 是：已不生效；服务命令行写 `--sandbox`，`harnesses.json` 写 `--no-skip-permissions` |
@@ -647,6 +647,9 @@ Bridge 的参数：默认 Harness（Codex）和 Bridge 自己的写在服务命�
 | 参数 | 谁读 | 默认 | 弃用 |
 | --- | --- | --- | --- |
 | `--harness` | `bin/covey_bridge.py` | `unified`（唯一的选项） | 否 |
+| `--state-dir`、`--days`、`--home`、`--data-root`、`--covey`、`--again`、`--json` | `core/first_import.py`（`bin/covey_import.py run｜plan｜undo｜status`，[首次导入](install.md#首次导入)） | 无；`--days` 90，`--data-root` 取 `COVEY_DATA_HOME` | 否 |
+| `--state-dir`、`--workspace`、`--since`、`--groups`、`--days`、`--json` | `core/history_index.py`（`covey history search｜build｜stats`，`bin/covey_history.py`；本机历史检索） | 无；`--groups` 5，`--days` 90 | 否 |
+| `--no-import` | `service/installer.py`（`./install`：新服务不设本机历史命令、不在后台做首次导入） | 关 | 否 |
 | `--state-dir`、`--workdir`、`--profile` | `app/harnesses.py`（每个 Harness；非默认的由 Bridge 填） | 状态目录、当前目录、`COVEY_PROFILE` | 否 |
 | `--harness-config`、`--owner`、`--app-id`、`--pairing-file` | `app/unified.py`（`--harness-config` 另有 `service/plugins.py` 的 `deploy-check` 读，部署前扩展检查用） | 空 | 否 |
 | `--run-dir`、`--await-handoff`、`--compact-only` | `app/runner.py`（任务进程，Bridge 填；`--compact-only` 是管家空闲时的压缩进程，`app/idle_compaction.py`） | 无 | 否 |
