@@ -10,8 +10,9 @@ owner's (not held for a project's lead), asked GRACE seconds ago or more and wit
 2026-11-25: 结论、要我定的、停住了的都要在私聊里有张卡).
 
 ``Reconcile``: 对账, a worker thread of the Bridge every COVEY_LEDGER_RECONCILE seconds (RECONCILE_EVERY unset; 0: no
-thread): the ledger of the owner's private chat and of each personal group, written to the record (its counts, its
-missing keys), and each missing card that is the 对账's (``ours``: not one app/triage.py's sweep sends again, nor one
+thread): first what an ended project's lead still asks is put away (app/project_end.py sweep: owed to nobody), then
+the ledger of the owner's private chat and of each personal group, written to the record (its counts, its missing
+keys), and each missing card that is the 对账's (``ours``: not one app/triage.py's sweep sends again, nor one
 waiting for its turn's result to go first) sent again as its own Harness sends it (app/triage.py ``show``) when ``due``:
 the try counted before the send, its outcome after (AGENTS rules 1 and 2: no record lock across Feishu). The 诊断
 (service/doctor.py ``ledger_row``) and ``bin/covey_ledger.py`` read the record: how many tries, how many went out.
@@ -178,6 +179,9 @@ class Reconcile:
 
         state, now = Path(ctx.state_dir), time.time() if now is None else now
         owner = self.runtime.access.owner_chat()
+        # What an ended project's lead still asks is owed to nobody: put away before the ledger is counted.
+        from covey.app import project_end
+        project_end.sweep(state, getattr(self.env, "topics", None), self.runtime.log)
         for chat in self.chats():
             looked = PinnedTopics(None, None)
             looked.look(state, chat, now)

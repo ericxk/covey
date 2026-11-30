@@ -912,7 +912,7 @@ export interface ReportQuestion {
   state: string;
   /** 不再等的时刻（Covey 数据约定 v7）；还在等、或旧推送不知道时为 null */
   closed_at: number | null;
-  /** 怎么不等的：owner、feedback、skipped、lead、superseded、stale、switched、rewound、lead_stop、web_stop、cancelled；还在等为空 */
+  /** 怎么不等的：owner、feedback、skipped、lead、superseded、stale、switched、rewound、lead_stop、web_stop、butler_stop、project_done、project_cancelled、project_merged、lead_closed、cancelled；还在等为空 */
   closed_by: string;
 }
 export interface ReportResponse {

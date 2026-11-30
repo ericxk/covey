@@ -364,10 +364,13 @@ class ToolListTest(unittest.TestCase):
         listed = [tool["name"] for tool in butler_mcp.tool_list({"COVEY_PROJECT_LEAD": PID})]
         self.assertIn("project_ask", listed)
         self.assertIn("project_ask", HANDING)
-        self.assertLessEqual({"project_goal", "project_remember", "project_topic_stop"}, SECONDARY)
+        self.assertLessEqual({"project_goal", "project_remember", "project_topic_stop", "project_ask_close"}, SECONDARY)
+        self.assertIn("project_ask_close", listed)  # T1043: the lead's, never the butler's.
+        self.assertNotIn("project_ask_close", [tool["name"] for tool in butler_mcp.tool_list({})])
         note = next(tool for tool in butler_mcp.tool_list({"COVEY_PROJECT_LEAD": PID}) if tool["name"] == "project_note")
         self.assertNotIn("ask", note["inputSchema"]["properties"]["kind"]["enum"])
         self.assertIn("project_ask", butler_tools.TOOLS)
+        self.assertIn("project_ask_close", butler_tools.TOOLS)
 
 
 if __name__ == "__main__":

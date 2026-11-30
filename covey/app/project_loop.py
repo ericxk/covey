@@ -600,7 +600,7 @@ def silent(delivery) -> bool:
 
 REPORT_HEAD = "专项「{name}」负责人："  # What the lead's report notes of a wake-up turn go out under (``report_out``).
 ACTION_WORDS = {"start": "开了话题", "send": "给话题加了话", "stop": "停了话题", "answer": "替主人答了题",
-                "escalate": "把问题转给了主人", "ask": "问了主人"}
+                "escalate": "把问题转给了主人", "ask": "问了主人", "close_ask": "收起了过时的问题卡"}
 WITH_ACTIONS = ("each_thread", "verbose")  # The styles whose reports say, in a line, what the turn did (``acted``).
 
 

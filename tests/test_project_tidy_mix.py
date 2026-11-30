@@ -126,6 +126,25 @@ class SplitTest(TidyCase):
         self.assertEqual(self.apply(self.split(self.a, self.t[:2])), (False, "这个专项已经结束了"))
         self.assertEqual(self.record(self.b)["threads"], [*self.t[3:], *self.t[:3]])  # Nothing moved twice.
 
+    def test_a_project_merged_away_puts_away_what_its_lead_asked_the_owner(self):
+        """T1043: the merge ends the project merged away (app/project_end.py); its lead's card leaves the owner's 等你."""
+        import time
+
+        from covey.core import board_read
+
+        lead, token = self.record(self.a)["lead_topic_id"], "d" * 16
+        write_json(self.state / "questions" / f"{token}.json", {
+            "token": token, "topic_id": lead, "chat_id": CHAT, "job_id": 7, "job_key": "lead-merge-7", "status": "pending",
+            "origin": "project_ask", "request_id": "checkpoint-lead-merge-7", "created_at": time.time(), "blocking": True,
+            "question_message_id": "om_merge_q", "questions": [{"id": "q1", "question": "范围要扩吗？", "kind": "other"}]},
+            ensure_ascii=False)
+        self.assertEqual([w.record["token"] for w in board_read.waits(self.state, CHAT, time.time()).all], [token])
+        merge = proposals.new_proposal(proposals.MERGE, topics=[*self.t], project=self.b, projects_=[self.b, self.a], name="")
+        self.assertTrue(self.apply(merge)[0])
+        saved = read_object(self.state / "questions" / f"{token}.json")
+        self.assertEqual((saved["status"], saved["cancel_reason"]), ("cancelled", "project_merged"))
+        self.assertEqual(board_read.waits(self.state, CHAT, time.time()).all, [])
+
     def test_the_lead_a_split_took_topics_from_hears_where_they_went_not_that_the_owner_took_them_out(self):
         self.apply(self.split(self.a, self.t[:2]))
         left = [row for row in project_lead.take_receipts(self.state, self.a, "k") if row["kind"] == members.LEFT]

@@ -350,6 +350,17 @@ PROJECT_ASK = {
                     "topics": {"type": "array", "items": {"type": "string"}},
                     "target": {"type": "string"}}}}}}}},
 }
+# T1043: a card of the lead's own the owner settled elsewhere, or the work made moot, closed by the lead (app/project_tools.py).
+PROJECT_ASK_CLOSE = {
+    "name": "project_ask_close",
+    "description": "收起你用 project_ask 问过、主人还没在卡上答、但已经不用他再答的问题卡：主人已在私聊（管家转来的话）、网页或文档里定了，"
+                   "或进展让它过时了。卡标为已收起、移出主人的“等你”；这不算主人的回答，也不算同意或授权，还要他定的用 project_ask 再问。"
+                   "状态包列着你还在等答的卡和它们的 token。",
+    "input_schema": {"type": "object", "required": ["reason"], "properties": {
+        "token": {"type": "string", "description": "要收的那张卡的 token（状态包里有）；只有一张在等时可不填"},
+        "reason": {"type": "string", "description": "一句话：为什么不用主人再答（最多 120 字，写在收起的卡上给主人看）"}}},
+}
+
 PROJECT_TOOLS = (
     {"name": "project_topic_start",
      "description": "为这个专项开一个话题去做一件事，马上返回，不要等它做完：话题结束后会有下一轮叫醒你。"
@@ -397,6 +408,7 @@ PROJECT_TOOLS = (
          "kind": {"type": "string", "enum": ["milestone", "thread", "note"], "description": "默认 note"},
          "decision": {"type": "boolean", "description": "这是一条定下来的决定为 true"}}}},
     PROJECT_ASK,
+    PROJECT_ASK_CLOSE,
     {"name": "project_goal",
      "description": "写下这个专项的目标和完成标准：给主人看的一两句（要做成什么、做到什么算完，最多 200 字），网页工作台的专项标题下就显示它。"
                     "第一轮写一次；主人改了要求、目标变了再更新。只写目标，不写进度、状态和派活的安排。",
@@ -689,6 +701,7 @@ SECONDARY |= {"project_style"}
 # which leaves the room project_ask and ``approval`` take (W1-A, WAVE12 C4: the up-front room had 42 bytes left).
 SECONDARY |= {"project_goal", "project_remember",
               "project_topic_stop"}  # Stopping a member topic is as seldom as the butler's topic_stop, which is one too.
+SECONDARY |= {"project_ask_close"}  # Seldom (a card the owner settled elsewhere): agy reads its schema when it calls it.
 SECONDARY |= {DOWNGRADE_TOOL["name"]}  # 话题优先: at most once a project, in its first turns; agy reads its schema when it calls it.
 assert SECONDARY | HANDING <= set(ALL_NAMES + BUTLER_PROJECT_NAMES + PROJECT_NAMES) and not SECONDARY & HANDING
 

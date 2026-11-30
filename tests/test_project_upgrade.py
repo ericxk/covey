@@ -790,6 +790,30 @@ class DowngradeTest(UpCase):
         self.assertFalse(projects.is_member_topic(self.state, self.topic))
         self.assertEqual(routed_topic(self.state, CHAT, self.dispatch["card_message_id"]), self.topic)
 
+    def test_the_leads_cards_to_the_owner_are_put_away_with_the_downgrade(self):
+        """T1043: 不要专项 ends the project; what its lead asked the owner leaves his 等你 with it, the card redrawn."""
+        from covey.core import board_read
+
+        token, key = "9" * 16, "lead-down-1"
+        upsert_job_record(self.state, key, topic_id=self.lead, chat_id=CHAT, job_id=99, status="waiting_user",
+                          message_id=key, backend="claude", harness_id="claude", execution_status="waiting_user",
+                          delivery_ok=True)
+        path = self.state / "questions" / f"{token}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "token": token, "topic_id": self.lead, "chat_id": CHAT, "job_id": 99, "job_key": key, "status": "pending",
+            "origin": "project_ask", "request_id": f"checkpoint-{key}", "created_at": time.time(), "blocking": True,
+            "question_message_id": "om_down_q", "card_id": "card_down_q", "harness_id": "claude",
+            "questions": [{"id": "q1", "question": "继续推进吗？", "kind": "other"}]}, ensure_ascii=False))
+        self.claude.questions.paint_question_state = mock.Mock()
+        self.assertEqual([w.record["token"] for w in board_read.waits(self.state, CHAT, time.time()).all], [token])
+        self.assertTrue(self.click())
+        saved = json.loads(path.read_text())
+        self.assertEqual((saved["status"], saved["cancel_reason"]), ("cancelled", "project_cancelled"))
+        self.assertEqual(find_job_record(self.state, key)["status"], "continued")
+        self.assertEqual(board_read.waits(self.state, CHAT, time.time()).all, [])
+        self.assertEqual(self.claude.questions.paint_question_state.call_count, 1)
+
     def test_a_finished_project_and_one_cancelled_another_way_are_not_downgraded(self):
         projects.set_state(self.state, self.project["id"], projects.DONE, "ok")
         self.assertTrue(self.click())

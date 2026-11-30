@@ -197,6 +197,7 @@
 | `app/project_cards.py` | 专项卡, when COVEY_PROJECTS=1 |
 | `app/project_clicks.py` | What the buttons of a 专项卡 run |
 | `app/project_context.py` | What a project's memory and library do in the Bridge, when COVEY_PROJECTS=1 and COVEY_PROJECT_MEMORY=1 |
+| `app/project_end.py` | How a project ends, in one place |
 | `app/project_facts.py` | What a project's card says, read from the records |
 | `app/project_lead.py` | The lead's runs: what a project's lead topic (the 负责人) reads and how its session lives |
 | `app/project_loop.py` | Continuing runs and guards of a project |

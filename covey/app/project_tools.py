@@ -67,7 +67,7 @@ import re
 import time
 from pathlib import Path
 
-from covey.app import butler_topics, project_approvals, project_lead, triage as triage_flow
+from covey.app import butler_topics, project_approvals, project_end, project_lead, triage as triage_flow
 from covey.app.butler_handoff import choice_error
 from covey.app.butler_env import reply
 from covey.core import ask_kinds, butler, memory, memory_gate, memstore, project_actions, project_memory, projects, quota_hold, triage
@@ -216,7 +216,7 @@ def text_of(args, name="text", limit=project_lead.TEXT, *, strict=False) -> str:
 
 
 def acted(env, pid, request, what) -> None:
-    """Note what the lead's turn ``request.job_key`` did (``what``: start, send, stop, answer, escalate, ask): one row a turn,
+    """Note what the lead's turn ``request.job_key`` did (``what``: start, send, stop, answer, escalate, ask, close_ask): one row a turn,
     ``{job, whats, at}``, each kind once in the order done. app/project_loop.py report_out says it in a wake-up turn's report
     line under the styles that tell each step; app/project_tools.py finish_gate reads that the lead handed out work."""
     key = str(getattr(request, "job_key", "") or "")
@@ -625,6 +625,8 @@ def project_ask(env, request):
     still pending and those an earlier call of this turn wrote (``merged``, at most ASK_MAX); the turn ends waiting for him and
     the card is made at its end (app/runs.py). Nothing is sent from here."""
     pid, record = lead(env, request)
+    if record.get("state") not in (projects.ACTIVE, projects.PAUSED):
+        raise ValueError(ended_words(record, "问主人"))  # Its card would wait on a project that is over (app/project_end.py).
     raw = request.args.get("questions")
     if not isinstance(raw, list) or not raw:
         raise ValueError("questions 不能为空：至少一题")
@@ -645,7 +647,7 @@ def project_ask(env, request):
         if len(questions) > ASK_MAX:
             ids = "、".join(q["id"] for q in merged(older, current))
             raise ValueError(f"连同还没答的（{ids}）一共 {len(questions)} 题，超过 {ASK_MAX} 题：先精简，"
-                             "或用同一个 id 改写旧题")
+                             "或用同一个 id 改写旧题；主人已在别处定了、或已经过时的旧卡，先用 project_ask_close 收掉")
         question = summary or (cp.get("question") if current else "") or questions[0]["question"]
         cp.update(requires_user=True, origin=ASK_ORIGIN, questions=questions, question=question)
         write_private_text(path, json.dumps(cp, ensure_ascii=False))
@@ -654,6 +656,41 @@ def project_ask(env, request):
     return reply(True, f"已记下 {len(questions)} 题，这一轮结束时 Bridge 发问题卡给主人（任何汇报风格都发，进“等你”）"
                  + (f"；还没答的 {'、'.join(kept)} 并进了这张卡，旧卡会收起" if kept else "")
                  + "。不用在回复里再问一遍；主人答了会接着叫你。", questions=[q["id"] for q in questions])
+
+def project_ask_close(env, request):
+    """Close a card of the lead's own project_ask the owner settled elsewhere (his private chat through the butler, the page,
+    a document) or the work made moot (T1043): the question record cancelled (``lead_closed``, the call's ``reason`` on the
+    card), its card redrawn, the lead's turn waiting on it continued. No answer and no approval comes of it
+    (app/project_approvals.py reads answers only); ``token`` names the card, needed when there are two or more."""
+    pid, record = lead(env, request)
+    if record.get("state") not in (projects.ACTIVE, projects.PAUSED):
+        raise ValueError(ended_words(record, "收问题卡") + "专项结束时没答的问题卡已经自动收起了。")
+    why = text_of(request.args, "reason", limit=120)
+    opened = project_end.lead_asks(env.state_dir, record)
+    if not opened:
+        return reply(True, "你没有还在等主人回答的问题卡，没有要收的。", closed=0)
+    token = str(request.args.get("token") or "").strip().removeprefix("ask:").strip()
+    if token:
+        target = next((row for row in opened if row.get("token") == token), None)
+        if target is None:
+            raise ValueError(f"你还在等答的问题卡里没有 {token}：现在是 {'、'.join(row['token'] for row in opened)}")
+    elif len(opened) == 1:
+        target = opened[0]
+    else:
+        listed = "；".join(f"{row['token']}（{len(row.get('questions') or ())} 题）" for row in opened)
+        raise ValueError(f"有 {len(opened)} 张问题卡还在等答，写 token 说收哪张：{listed}")
+    from covey.app import binding
+
+    app, ctx = project_end.lead_app(Path(env.state_dir), str(record["lead_topic_id"]), getattr(env, "topics", None))
+    teller = env.topics if getattr(getattr(env, "topics", None), "runtime", None) is not None else env
+    closed = binding.retire_open_questions(teller, app, ctx, str(record["chat_id"]), reason="lead_closed",
+                                           message="负责人收起了这组问题：" + why, tokens={target["token"]}, note=why)
+    if not closed:
+        return reply(False, f"问题卡 {target['token']} 刚被回答或收起了，没有改。", closed=0)
+    acted(env, pid, request, "close_ask")
+    return reply(True, f"已收起问题卡 {target['token']}（{len(target.get('questions') or ())} 题），它不在主人的“等你”里了；"
+                 "这不算主人的回答，也不算同意或授权：还要他定的，用 project_ask 再问。", closed=1, token=target["token"])
+
 
 def project_goal(env, request):
     """The project's goal as the lead keeps it: the record's ``lead_goal`` {text, at, job}. The record's ``goal`` stays what
@@ -905,17 +942,20 @@ def project_finish(env, request):
     item = project_lead.entry(summary, limit=project_lead.NOTE_TEXT, report=True, kind="finish", job=request.job_key)
 
     def change(data):
-        data["state"], data["state_reason"], data["state_job"] = projects.DONE, summary, request.job_key
+        data["state_job"] = request.job_key
         rows = data.get("notes")
         rows = data["notes"] = rows if isinstance(rows, list) else []
         rows.append(item)
         del rows[:-project_lead.NOTES_KEPT]
-    projects.update(env.state_dir, pid, change)
+    # The end puts away what the lead asked the owner and he has not answered, this turn's ask too (app/project_end.py).
+    _, retired = project_end.end(env.state_dir, pid, projects.DONE, summary, also=change, topics=getattr(env, "topics", None),
+                                 spare=request.job_key, log=getattr(getattr(env, "runtime", None), "log", None))
     dropped = [entry for entry in checklist.items(record) if entry["state"] == checklist.DROPPED] \
         if turn_source.enabled() else []
     told = ("；目标检查表里主人说不做的：" + "；".join(f"{entry['id']}「{cut(entry['criterion'], 40)}」（{cut(entry['gap'], 40)}）"
                                               for entry in dropped) + "，汇报里写明") if dropped else ""
-    return reply(True, f"专项已记为完成：{summary}{told}", state=projects.DONE)
+    closed = f"；你问主人还没答的 {len(retired)} 张问题卡已收起" if retired else ""
+    return reply(True, f"专项已记为完成：{summary}{told}{closed}", state=projects.DONE)
 
 
 def member_ref(env, record, ref, where) -> str:
@@ -1119,7 +1159,8 @@ def project_escalate(env, request):
 
 TOOLS = {"project_topic_start": project_topic_start, "project_topic_send": project_topic_send,
          "project_topic_stop": project_topic_stop,
-         "project_note": project_note, "project_ask": project_ask, "project_goal": project_goal, "project_remember": project_remember,
+         "project_note": project_note, "project_ask": project_ask, "project_ask_close": project_ask_close,
+         "project_goal": project_goal, "project_remember": project_remember,
          "project_memory_revise": project_memory_revise, "project_style": project_style,
          "project_finish": project_finish, "project_answer": project_answer, "project_escalate": project_escalate,
          "project_checklist": project_checklist}

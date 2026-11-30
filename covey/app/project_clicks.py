@@ -11,7 +11,7 @@ import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
 
-from covey.app import project_loop
+from covey.app import project_end, project_loop
 from covey.app.card_publish import words
 from covey.cards.project_card import ASK_KINDS
 from covey.core import dispatch_records as drecords
@@ -43,12 +43,19 @@ def downgrade(host, ctx, record, *, spare="") -> str:
         return f"专项「{name}」已经做完，没有要降的。"
     if now.get("state") == projects.CANCELLED and now.get("state_reason") != projects.DOWNGRADED:
         return f"专项「{name}」已经取消了。"
+    chat, lead = str(now.get("chat_id") or ""), str(now.get("lead_topic_id") or "")
+    # The lead's questions to the owner are put away with the end (app/project_end.py), its cards redrawn by this click's
+    # Harness, the lead's: ``host`` is its task controls, ``ctx`` the lead's context (the card's, or project_downgrade's).
+    paint = {"app": host, "ctx": ctx} if getattr(host, "questions", None) is not None and ctx.topic_id == lead else {}
+    log = getattr(getattr(host, "runtime", None), "log", None)
     if now.get("state") != projects.CANCELLED:
         try:
-            now = projects.set_state(state, pid, projects.CANCELLED, projects.DOWNGRADED)
+            now, _ = project_end.end(state, pid, projects.CANCELLED, projects.DOWNGRADED, spare=spare,
+                                     log=log, **paint)
         except ValueError:  # Done, or cancelled, since it was read.
             return f"专项「{name}」刚刚已经结束了，没有要降的。"
-    chat, lead = str(now.get("chat_id") or ""), str(now.get("lead_topic_id") or "")
+    else:  # Turned back half way: what the first click left is put away now.
+        project_end.put_away(state, now, spare=spare, log=log, **paint)
     stopped = stop_lead(host, ctx, lead, chat, pid, spare)
     origin = now.get("origin") if isinstance(now.get("origin"), dict) else {}
     topics = [topic for topic in dict.fromkeys([origin.get("topic_id"), *(now.get("threads") or ())])

@@ -146,6 +146,10 @@ LEAD_REMEMBER = ("你自己总结出的这个专项里长期适用的做法或�
                  "你不用再记，免得记两遍），")
 OWNER_FIXED = "主人纠正过的做法，用 project_remember 记下，之后照做。"
 LEAD_FIXED = "主人纠正过的做法 Bridge 会照他的原话记下，你之后照做。"
+# T1043: the owner often decides what a card asks elsewhere (his private chat, the page, a document) and the lead goes on: a card
+# nobody answers any more stays in his 等你 until the lead closes it (state_pack lists them, ``asks_block``).
+CLOSE_ASK = ("状态包列出你还在等答的问题卡：主人已在别处定了（管家转来的话、网页、文档）或进展让它过时了，用 project_ask_close 收掉，"
+             "别让它一直挂在主人的“等你”里；收卡不算主人同意。")
 TOOL_RULES = (
     "- 下面说的工具都是 Bridge 工具（MCP 服务 bridge 的工具，名字是 mcp__bridge__<工具名> 或 mcp_bridge_<工具名>）。开话题用 project_topic_start（写干净的任务说明：做什么、范围、约束、"
     "交付什么；不抄本机路径；什么时候问主人话题自己知道，不用写“严禁发问题卡”“别问主人”），给已有话题加话用 project_topic_send；同时在做的话题不设上限，一件独立的事一个话题。"
@@ -162,7 +166,8 @@ TOOL_RULES = (
     "这句话和 project_ask 的题面、背景、选项说明都是写给主人看的：用自然语言说清是哪条规矩、哪个决定，"
     "不写记忆短码、条目和动作的编号。",
     "- 要主人定的事（范围、取舍、部署这一批、要不要停）用 project_ask 问：每题写 kind，选项写清，一次最多 4 题，"
-    "你之前问了还没答的会并进同一张卡；这一轮结束时 Bridge 发问题卡，任何汇报风格都发，主人答了会接着叫你。不要只在回复里问。",
+    "你之前问了还没答的会并进同一张卡；这一轮结束时 Bridge 发问题卡，任何汇报风格都发，主人答了会接着叫你。不要只在回复里问。"
+    + CLOSE_ASK,
     "- 专项的目标和完成标准用 project_goal 写成给主人看的一两句（网页上专项标题下显示）：第一轮写，主人改了要求再更新；只写目标，不写进度。",
     "- " + OWNER_REMEMBER + "用 project_remember 记下：kind 写 rule（规矩，以后照做的）或 note（资料，供参考的事实），"
     "title 写一句不超过 40 字的标题；你记的规矩当场在这个专项生效、标“负责人记的”，主人不逐条审。主人答过的题 Bridge 已记成决定，不用再记。"
@@ -247,7 +252,7 @@ TOPIC_FIRST_LINES = {
         "后来才冒出来的也攒成一张问，不碎问；错了代价低、能撤回的（拆线的细节、命名、默认值、几种做法挑一种、文档和界面文案、"
         "只读调研查多大范围），照你的推荐做，在回复或 project_note 里写明替主人选了什么、怎么改回，不发问题卡。"
         "要问的用 project_ask：每题写 kind，选项写清、推荐项排第一，一次最多 4 题，你之前问了还没答的会并进同一张卡；"
-        "这一轮结束时 Bridge 发问题卡，任何汇报风格都发，主人答了会接着叫你。要不要停整个专项也用它问。不要只在回复里问。",),
+        "这一轮结束时 Bridge 发问题卡，任何汇报风格都发，主人答了会接着叫你。要不要停整个专项也用它问。不要只在回复里问。" + CLOSE_ASK,),
 }
 FINISH_LINE = _line(TOOL_RULES, "- 目标和完成标准都达到、话题都结束了，才用 project_finish 收尾")
 TOPIC_FIRST_LINES[FINISH_LINE] = (
@@ -1076,6 +1081,26 @@ def digest(text) -> str:
     return version(text)
 
 
+ASKS_SHOWN = 4  # Cards of the lead's own still waiting for the owner the state pack lists, the newest.
+
+
+def asks_block(state_dir, record) -> str:
+    """The cards the lead asked with project_ask that still wait for the owner (app/project_end.py lead_asks: in his 等你),
+    one line each with its token, when it was asked and its questions' headers: every turn, full or not, so a card he
+    settled elsewhere is closed (project_ask_close, ``CLOSE_ASK``); '' when there is none."""
+    from covey.app.project_end import lead_asks
+
+    rows = lead_asks(state_dir, record)[-ASKS_SHOWN:]
+    if not rows:
+        return ""
+    lines = ["你问主人、还在等他答的问题卡（在他的“等你”里；他在别处定了或已过时的，用 project_ask_close 收掉）："]
+    for row in rows:
+        questions = [q for q in row.get("questions") or () if isinstance(q, dict)]
+        heads = "；".join(cut(str(q.get("header") or q.get("question") or ""), 24) for q in questions[:4])
+        lines.append(f"- token={row.get('token')} · {stamp(row.get('created_at'))} 问的 {len(questions)} 题：{heads}")
+    return "\n".join(lines)
+
+
 def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=None, keep=None,
                words="") -> str:
     """The pack at the head of the lead's turn ``key``. ``full``: the whole of it (a new session); else the parts that
@@ -1160,6 +1185,9 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
     held = pack_block(state_dir, record)  # COVEY_PROJECT_TRIAGE=1: the questions held for the lead, else nothing.
     if held:
         out.append(held)
+    asked = asks_block(state_dir, record)
+    if asked:
+        out.append(asked)
     out.append("风格：" + "；".join(f"{name}={value}" for name, value in style.items()))
     decisions = [row for row in record.get("decisions") or () if isinstance(row, dict) and row.get("text")][-DECISIONS:]
     ids = [str(row.get("id") or row.get("at") or "") for row in decisions]

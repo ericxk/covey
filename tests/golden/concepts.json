@@ -405,6 +405,7 @@
    "memory_search",
    "project_answer",
    "project_ask",
+   "project_ask_close",
    "project_checklist",
    "project_downgrade",
    "project_escalate",
