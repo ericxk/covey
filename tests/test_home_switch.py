@@ -448,6 +448,7 @@ class FlowTest(SwitchCase):
         text = (self.b / "AGENTS.md").read_text()
         self.assertTrue(text.startswith(homes.RULES_BEGIN))
         self.assertTrue(text.endswith("# 团队的约定\n\n- 先给结论\n"))
+        self.assertTrue(text.startswith(homes.RULES + homes.OWN), "laid out as a new install's: the old text under 自己的约定")
         self.assertEqual(homes.rules_version(text), homes.RULES_VERSION)
         self.assertIsNotNone(homes.rules_span(text))
         self.assertEqual((self.b / "CLAUDE.md").read_text(), text, "CLAUDE.md was the same: it follows")

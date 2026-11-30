@@ -420,7 +420,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             migrate(ctx.state_dir, log=self.runtime.log, workdir=ctx.default_workdir)  # The home's steps too.
             # A home Covey made gets this release's standard rules (core/home.py refresh); a taken-over one nothing.
             from covey.core import home as homes
-            synced = homes.refresh(homes.of(ctx))
+            synced = homes.refresh(homes.of(ctx), homes.read(ctx.state_dir))
             if synced:
                 self.runtime.log(f"home refreshed: {', '.join(synced)}")
             warm_records(ctx.state_dir)  # Read meanwhile: the recovery below reads every job and question record.

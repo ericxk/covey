@@ -24,6 +24,7 @@ BACKUP_BYTES = 400 * 1024 * 1024  # The newest backup is kept whatever its size.
 
 
 BACKUP_DIRS = {
+    "rules",  # 主人追加的管家、负责人做法 (core/role_rules.py), with the copies a save kept.
     "topics",
     "jobs",
     "checkpoints",

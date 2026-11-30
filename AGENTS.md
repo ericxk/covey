@@ -491,6 +491,7 @@
 | `core/result.py` | Validated root reply identity, separate from execution and continuation rights |
 | `core/revisits.py` | 到点回来看: a topic ends its turn with `revisit` in its checkpoint (when, and what to look at) and the Bridge … |
 | `core/rich_md.py` | 富文本块: the few kinds of block a reply's Markdown may hold beyond CommonMark and GFM, told apart line by line … |
+| `core/role_rules.py` | What the owner adds to a role's rules (我的追加) |
 | `core/roster.py` | The Harness backends the unified bot routes, in one table |
 | `core/run_dir.py` | The run directory of a job handed to a task runner, `<state>/runs/<job>/` |
 | `core/same_account.py` | Which providers of a Harness are one account (T786 |

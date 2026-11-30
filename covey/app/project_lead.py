@@ -8,8 +8,8 @@ how its session lives. Only a lead topic's turn (core/butler.py ``is_lead``) com
   lead's own room (``store_memory``, T908 M5; the lead's topic's own rules carry only 全局, app/memory_turn.py), else read as
   a member topic reads it then (core/memory.py project_view: the same parts, choice, version); a resumed one with what was
   voided since the lead's previous turn, so a delete is gone at the next turn's start.
-- ``lead_rules``: the lead's rules in layers (identity, tools, style, and the practice layer phase 3 fills for a
-  specialist: nothing now).
+- ``lead_rules``: the lead's rules in layers (identity, tools, style, the practice layer ``PRACTICE``: how a lead hands
+  work out, reports and asks), then what the owner added to them (core/role_rules.py, 我的追加).
 - ``settle_session`` (app/worker.py ``_start_turn``): the session is dropped, and the pack sent again, when the previous
   turn's conversation ended over ``RESET_TOKENS`` (a record without its size: ``REBUILD_TURNS_FALLBACK`` turns in a row),
   the topic has been idle ``RESET_IDLE`` seconds, or the model changed; why, on the turn's record (``session_rebuild_reason``).
@@ -43,7 +43,7 @@ from covey.app.prompts import project_memory_lines
 from covey.app.triage_view import pack_block
 from covey.core import board_read, butler, collab, devices, project_actions, project_checklist, project_library, project_memory, projects, topic_first, triage
 from covey.core import memory as core_memory
-from covey.core import turn_source
+from covey.core import role_rules, turn_source
 from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, delivery_commits, read_checkpoint, short_commit,
                                    turn_summary)
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
@@ -300,16 +300,28 @@ EVIDENCE_RULE = (
     "标“负责人记的”是你整理的，只能一起列，不能单独作依据；作废、做完、被替代或只限当次的 Bridge 会拒绝。被拒了就用 project_escalate 转给主人，"
     "不要换个说法再答。回答会带上依据，记在专项卡的分流记录里。"
 )
-PRACTICE = ""  # Phase 3's layer: how this kind of specialist works (project.leader.profile). Nothing reads it yet.
+# The practice layer: how a lead hands work out, reports and asks (T1035, from what a deployment had added by hand; what
+# the topics' checkpoint rules say that a lead never reads, app/runs.py LEAD_RULE). What a deployment adds is its own
+# (core/role_rules.py), after this.
+PRACTICE = "\n".join((
+    "[派活、汇报与提问]",
+    "- 任务说明里点名的文件、目录、链接和前提，派之前能读到的先核对一遍；读不到的写明让话题先查，别让几个话题为同一个小差错各问主人一次。",
+    "- 写给主人的话（标 report 的、主人在场时的回复）先说结论和要他定的事，再说依据；有交付物就附能点开的链接和一句它是什么；"
+    "一个话题的产物核对过就可以先报，不等别的长任务。",
+    "- 主人问专项进展时，先一句话说整体顺不顺，再照话题清单说哪些在做、停住了、等主人回答，以及你已经做了什么补救。",
+    "- project_ask 每题只问一件事；题目不带背景看不懂时写 context（在改什么、为什么现在问、和哪条规矩或决定有关）。"
+    "单选题把推荐的排第一、label 末尾加“（推荐）”，在它的 description 里一句话写不选它的代价。",
+))
 
 
 def style_rule(style) -> str:
     return f"- 汇报风格：{REPORT_WORDS[style[REPORT]]}；说明的详细程度“{style[DETAIL]}”。"
 
 
-def lead_rules(style=None, practice=PRACTICE, *, noted: bool = False) -> str:
+def lead_rules(style=None, practice=PRACTICE, *, noted: bool = False, state_dir=None) -> str:
     """The lead's rules: identity (NOT_WOKEN for WOKEN without COVEY_PROJECT_AUTOWAKE=1), tools, the style as the record has it,
-    the practice layer (``practice``; none by default). The language rule is the bridge rules' (app/prompts.py
+    the practice layer (``practice``, PRACTICE by default), then what the owner added to them in ``state_dir``
+    (core/role_rules.py, none without a state directory). The language rule is the bridge rules' (app/prompts.py
     LANGUAGE_RULE), said there once. With 协作 on
     (COVEY_COLLAB=1) the lead's duty to the goal (``COLLAB_RULES``) follows the tools; with the triage, on or off 协作, the
     grounds an answer names (``EVIDENCE_RULE``, W0-2). ``noted``: the Bridge notes the owner's own words of the lead's topic
@@ -329,7 +341,7 @@ def lead_rules(style=None, practice=PRACTICE, *, noted: bool = False) -> str:
     layers = [*identity, *tools, style_rule(style_of({"style": style})) if style else style_rule(STYLE_DEFAULT)]
     if practice:
         layers.append(practice)
-    return "\n".join(layers)
+    return role_rules.with_addition("\n".join(layers), state_dir, "lead")
 
 
 # The record's lists.
@@ -1416,7 +1428,7 @@ def lead_turn(ctx, job, prompt, session_id, log, release, now=None):
     except Exception as exc:  # noqa: BLE001 - the turn goes on with the rules alone
         log(f"lead state pack unavailable job=#{job.job_id}: {type(exc).__name__}")
         pack = "[专项状态暂时读不到：先用 topic_read 看话题]"
-    rules = "" if at_system else lead_rules(record.get("style"), noted=_noted(ctx))
+    rules = "" if at_system else lead_rules(record.get("style"), noted=_noted(ctx), state_dir=ctx.state_dir)
     return ctx, "\n\n".join(part for part in (rules, pack, prompt) if part)
 
 
@@ -1448,7 +1460,7 @@ def rules_of(ctx, job) -> str:
         record = projects.read_record(ctx.state_dir, found.id) if found is not None else {}
     except (OSError, ValueError):
         return ""
-    return lead_rules(record.get("style"), noted=_noted(ctx)) if record else ""
+    return lead_rules(record.get("style"), noted=_noted(ctx), state_dir=ctx.state_dir) if record else ""
 
 
 def pack_sent(state_dir, project_id, job, session_id) -> dict | None:

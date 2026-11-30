@@ -345,8 +345,8 @@ class StartOrderTest(unittest.TestCase):
 
         original = homes.refresh
 
-        def refresh(where):
-            found = original(where)
+        def refresh(where, config=None):
+            found = original(where, config)
             seen.setdefault("results", []).append((seen[key](), found))
             return found
         for key, home in (("seeded", seeded), ("taken", taken)):

@@ -228,8 +228,9 @@ def deploying(error) -> bool:
 
 def add_rules(state_dir, home) -> str:
     """Covey's standard part at the top of the AGENTS.md of the taken-over ``home`` (core/home_files.py ``save``: the old text kept as a
-    snapshot first, CLAUDE.md following as it does on the page); nothing when it has the marks already. The snapshot's name ('' for
-    none)."""
+    snapshot first, CLAUDE.md following as it does on the page), the deployment's (core/home.py ``standard_part`` of its home.json),
+    then the 自己的约定 heading a home Covey made has (``OWN``) and the old text under it, as a new install's AGENTS.md is laid out;
+    nothing when it has the marks already. The snapshot's name ('' for none)."""
     disk = home_files.read_disk(Path(home) / home_files.AGENTS)
     text = disk.text if disk.exists else ""
     if disk.exists and text is None:
@@ -237,7 +238,8 @@ def add_rules(state_dir, home) -> str:
     if homes.rules_version(text or "") is not None:
         return ""
     done = home_files.save(state_dir, home, home_files.AGENTS, base_sha=disk.sha,
-                           text=homes.RULES + ("\n" + text if text else ""), op="save")
+                           text=homes.standard_part(homes.read(state_dir)) + homes.OWN + ("\n" + text if text else ""),
+                           op="save")
     return done.get("snapshot") or ""
 
 
@@ -330,9 +332,10 @@ def probe(folder: Path) -> bool:
     return True
 
 
-def verify(current, record) -> str:
+def verify(current, record, config=None) -> str:
     """The new Bridge's look at itself (``verifying``): its home (``current``, its ``--workdir``) is the change's, it is a directory
-    that can be listed and written, and ``refresh`` takes it. '' when it passes, else why not."""
+    that can be listed and written, and ``refresh`` takes it (with ``config``, the deployment's home.json). '' when it passes,
+    else why not."""
     to = Path(str(record.get("to")))
     try:
         if Path(str(current)).resolve() != to.resolve():
@@ -345,7 +348,7 @@ def verify(current, record) -> str:
     if not probe(to):
         return "新目录写不进（权限不够）"
     try:
-        homes.refresh(to)
+        homes.refresh(to, config)
     except OSError as exc:
         return f"新目录的规范文件刷新失败（{exc.strerror or type(exc).__name__}）"
     return ""
@@ -429,7 +432,7 @@ class HomeSwitch:
         elif found.get("state") == records.RESTARTING:
             moved = records.move(state, sid, records.VERIFYING, pid=os.getpid())
             if moved is not None:
-                why = verify(current, moved)
+                why = verify(current, moved, homes.read(ctx.state_dir))
                 if not why:
                     records.move(state, sid, records.DONE, told=False)
                     self.log(f"{sid} done: {moved['to']}")

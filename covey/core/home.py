@@ -46,7 +46,8 @@ RULE_LINES = {
              "turn": "主目录：{}（本话题从这里启动，先遵守这里的 AGENTS.md）"},
     "map": {"turn": "常用路径：{}（要动的代码先在这里找仓库）"},
     "sessions": {"agents": "`tasks/sessions/<话题>/`：一次性脚本、排查工具和交接说明（`README.md`：用途、入口命令、怎么接着做）。"},
-    "outputs": {"agents": "本话题产物目录（每轮规则里写着）：输入、输出、日志、缓存、临时文件，每次运行一个子目录。",
+    "outputs": {"agents": "本话题产物目录（每轮规则里写着）：输入、输出、日志、缓存、临时文件，每次运行一个子目录；"
+                          "仓库或「自己的约定」另定了数据目录的，照它的。",
                 "turn": "本话题产物目录：{}（输出、日志、临时文件都放这里，每次运行在它下面另建子目录）"},
     "shared": {"agents": "`tasks/shared/<工具>/`：确认要跨任务复用的工具，附用法说明。"},
     "no_tmp": {"agents": "不写系统 `/tmp` 和主目录根：临时目录和缓存显式指到本次运行的目录下。"},
@@ -66,8 +67,10 @@ RULE_LINES = {
     "device": {"agents": "去别的机器用 `covey device`：先读那边仓库或目录的规范，只读的设备只看不改。",
                "turn": "要用别的设备：设备和设备上的目录在常用路径末尾，用 covey device（covey device --help 看用法）；只读设备只能看，不能改。"},
     "secrets": {"agents": "不读、不打印、不保存密钥和凭据（令牌、密码、登录文件），也不写进代码、日志和文档。"},
+    "search_more": {"agents": "搜索超时或被截断就缩小范围再搜，不原样重试、不只加长超时；没搜完不说“没有”。"},
     "stop": {"agents": "停命令停整个进程组（`kill -TERM -- -<PGID>`），停完确认没有留下的进程。"},
-    "lessons_memory": {"agents": "个人的长期偏好、协作规矩：请主人跟 Covey 说“记住……”，记进记忆。"},
+    "heredoc": {"agents": "写文件用编辑工具或带引号的 heredoc（`<<'EOF'`）：不带引号时，里面的反引号和 `$(…)` 会先被 shell 执行。"},
+    "lessons_memory": {"agents": "个人的长期偏好、协作规矩、放行授权（什么事不用再问）：请主人跟 Covey 说“记住……”，记进记忆。"},
     "lessons_home": {"agents": "本机环境：工具装在哪、数据和缓存放哪、目录约定，写进主目录的 AGENTS.md（下面「自己的约定」）。"},
     "lessons_repo": {"agents": "某个仓库的工程坑和约定：写回那个仓库的 `AGENTS.md`。"},
     "lessons_skills": {"agents": "反复用到的流程：做成 Skill 放 `.skills/`。"},
@@ -75,7 +78,7 @@ RULE_LINES = {
 # The sections of the standard part, each a heading and the keys of RULE_LINES its list says.
 AGENTS_SECTIONS = (("目录分工", ("sessions", "outputs", "shared", "no_tmp")),
                    ("仓库与设备", ("read_guide", "repo_use", "device")),
-                   ("安全与搜索", ("secrets", "search", "stop")),
+                   ("安全与搜索", ("secrets", "search", "search_more", "stop", "heredoc")),
                    ("经验写回哪", ("lessons_memory", "lessons_home", "lessons_repo", "lessons_skills")))
 
 
@@ -91,8 +94,11 @@ def rule_lines(where: str, keys, *, bullet: str = "") -> str:
 # the mark by its prefix RULES_BEGIN alone, so a release before the version and one after it each bring the other's to theirs.
 # Add one to RULES_VERSION whenever the words of RULES change. v2 (A5): the outputs line says the topic's 产物目录 of each
 # turn's rules instead of a fixed tasks/runs/…, and 经验写回哪 has the machine's environment (core/memory_gate.py local_env
-# says the same thing for the memory: change one, look at the other).
-RULES_VERSION = 2
+# says the same thing for the memory: change one, look at the other). v3 (T1035, from what the deployments had written in
+# their own AGENTS.md and memories): a repository's or the owner's own data directory wins over the outputs line, a search
+# cut short is narrowed and never said to have found nothing, files are written with a quoted heredoc, and 放行授权 go to
+# the memory.
+RULES_VERSION = 3
 RULES_BEGIN = "<!-- covey-home-rules:begin"
 RULES_END = "<!-- covey-home-rules:end -->"
 RULES_MARK = re.compile(re.escape(RULES_BEGIN) + r"(?: v(\d{1,6}))?")
@@ -101,6 +107,43 @@ RULES = (RULES_BEGIN + f" v{RULES_VERSION}（Covey 的标准段：升级时整�
          + "\n".join(f"## {title}\n\n" + rule_lines("agents", keys, bullet="- ") + "\n"
                      for title, keys in AGENTS_SECTIONS)
          + RULES_END + "\n")
+# The two folders the standard part names (``sessions``, ``shared``) as RULE_LINES says them: a deployment whose home.json
+# puts a topic's sessions elsewhere gets them as its templates make them (``standard_part``), the default's words unchanged.
+DEFAULT_FOLDERS = {"sessions": "tasks/sessions", "shared": "tasks/shared"}
+
+
+def folders(config=None) -> dict:
+    """The standard part's folders as ``config`` (HomeConfig) makes them: ``sessions`` its sessions template's directory
+    before the first part with a variable (relative to the home when the template starts at ``{home}/``), ``shared`` the
+    ``shared`` beside it; DEFAULT_FOLDERS without a config, or for a template that says no directory before its variables."""
+    template = str(getattr(config, "sessions_template", "") or "")
+    rest = template[len("{home}/"):] if template.startswith("{home}/") else template
+    parts = []
+    for part in rest.split("/"):
+        if "{" in part:
+            break
+        parts.append(part)
+    else:
+        return dict(DEFAULT_FOLDERS)  # No variable at all: not a template of a topic's folder.
+    sessions = "/".join(parts).rstrip("/")
+    if not sessions.strip("/"):
+        return dict(DEFAULT_FOLDERS)
+    parent = sessions.rsplit("/", 1)[0] if "/" in sessions else ""
+    return {"sessions": sessions, "shared": f"{parent}/shared" if parent else "shared"}
+
+
+def standard_part(config=None) -> str:
+    """This release's standard part for a deployment with ``config`` (HomeConfig, core/home.py ``read``): RULES, its two
+    folders said as ``folders`` makes them (RULES itself for the defaults, so its words and digest stay as they are)."""
+    found = folders(config)
+    if found == DEFAULT_FOLDERS:
+        return RULES
+    out = RULES
+    for key, words in DEFAULT_FOLDERS.items():
+        out = out.replace(f"`{words}/", f"`{found[key]}/")
+    return out
+
+
 OWN = """
 ## 自己的约定
 
@@ -293,29 +336,32 @@ def rules_version(text: str) -> int | None:
     return None
 
 
-def sync_rules(text: str) -> str | None:
+def sync_rules(text: str, rules: str = "") -> str | None:
     """What an AGENTS.md (or CLAUDE.md) of a home Covey made holding ``text`` becomes: the lines from RULES_BEGIN to
     RULES_END replaced by this release's RULES, every line outside kept as it is; AGENTS_TEXT for one still word for word
     an older release's whole text (OLD_AGENTS_TEXTS). None to leave it: already this release's, written by hand without
-    the marks, or the marks not one begin before one end."""
+    the marks, or the marks not one begin before one end. ``rules``: the deployment's standard part (``standard_part``;
+    RULES when not given)."""
+    rules = rules or RULES
     if text in OLD_AGENTS_TEXTS:
-        return AGENTS_TEXT
+        return rules + OWN
     lines = text.splitlines(keepends=True)
     begins = [n for n, line in enumerate(lines) if line.lstrip().startswith(RULES_BEGIN)]
     ends = [n for n, line in enumerate(lines) if line.strip() == RULES_END]
     if len(begins) != 1 or len(ends) != 1 or begins[0] > ends[0]:
         return None
     tail = "".join(lines[ends[0] + 1:])
-    out = "".join(lines[:begins[0]]) + RULES + tail
+    out = "".join(lines[:begins[0]]) + rules + tail
     return None if out == text else out
 
 
-def seed_home(home) -> list[str]:
+def seed_home(home, rules: str = "") -> list[str]:
     """Make the home's few files (AGENTS.md, CLAUDE.md, .ignore, tasks/README.md, .skills with the Harnesses' links to
     it, tasks/) in ``home`` when it is missing, empty or one Covey made; a file already there is kept, but for the
     standard part of AGENTS.md and CLAUDE.md, which ``sync_rules`` brings to this release's. A directory with anything
     else in it is taken over: nothing is written and [] comes back. The paths made or brought up to date, relative to
-    ``home``."""
+    ``home``. ``rules``: the deployment's standard part (``standard_part``; RULES when not given)."""
+    rules = rules or RULES
     home = Path(home)
     try:
         if home.exists() and not seeded(home) and any(home.iterdir()):
@@ -328,15 +374,15 @@ def seed_home(home) -> list[str]:
         if not (home / folder).is_dir():
             (home / folder).mkdir(parents=True, exist_ok=True)
             made.append(folder + "/")
-    files = {SEED_MARK: json.dumps({"version": 1, "seeded_at": int(time.time())}) + "\n", "AGENTS.md": AGENTS_TEXT,
-             "CLAUDE.md": AGENTS_TEXT, ".ignore": IGNORE_TEXT, TASKS_README: TASKS_TEXT}
+    files = {SEED_MARK: json.dumps({"version": 1, "seeded_at": int(time.time())}) + "\n", "AGENTS.md": rules + OWN,
+             "CLAUDE.md": rules + OWN, ".ignore": IGNORE_TEXT, TASKS_README: TASKS_TEXT}
     for name, text in files.items():
         target = home / name
         if not target.exists():
             write_private_text(target, text)
             made.append(name)
         elif name in RULE_FILES and target.is_file() and not target.is_symlink():
-            synced = sync_rules(target.read_text(encoding="utf-8", errors="replace"))
+            synced = sync_rules(target.read_text(encoding="utf-8", errors="replace"), rules)
             if synced is not None:
                 write_private_text(target, synced)
                 made.append(name)
@@ -349,17 +395,19 @@ def seed_home(home) -> list[str]:
     return made
 
 
-def refresh(home) -> list[str]:
+def refresh(home, config=None) -> list[str]:
     """At the Bridge's start and a re-run of ./install: ``seed_home`` on a home Covey made (its mark, ``SEED_MARK``), so an
     upgrade brings its AGENTS.md and CLAUDE.md standard part and its missing files up to this release's. A taken-over home
     gets nothing written but the standard part of its AGENTS.md and CLAUDE.md where the owner put one in (the marks, one
     pair: the web page's 加上 Covey 标准段), brought to this release's by ``sync_rules`` the same way, the file's mode kept;
     a link, a file without the marks or with them broken is left as it is. What was made or brought up to date; [] when
-    it could not."""
+    it could not. ``config``: the deployment's home.json (``read``), whose templates name the standard part's folders
+    (``standard_part``); the defaults when not given."""
+    rules = standard_part(config)
     try:
         if seeded(home):
-            return seed_home(home)
-        return _sync_marked(Path(home))
+            return seed_home(home, rules)
+        return _sync_marked(Path(home), rules)
     except OSError:
         return []
 
@@ -392,7 +440,7 @@ def replace_file(target, data: bytes, mode: int | None = None) -> None:
         raise
 
 
-def _sync_marked(home: Path) -> list[str]:
+def _sync_marked(home: Path, rules: str = "") -> list[str]:
     """``refresh`` of a taken-over home: RULE_FILES that are plain files with one pair of marks, synced (``sync_rules``)
     and replaced whole, mode kept (``replace_file``)."""
     made = []
@@ -406,7 +454,7 @@ def _sync_marked(home: Path) -> list[str]:
             continue  # Not text this could write back as it was.
         if rules_span(text) is None:
             continue
-        synced = sync_rules(text)
+        synced = sync_rules(text, rules)
         if synced is not None:
             replace_file(target, synced.encode("utf-8"))
             made.append(name)

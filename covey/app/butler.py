@@ -43,7 +43,7 @@ from covey.app.butler_tracks import Tracks
 from covey.app.prompts import (ask_words, first_turn_message, butler_message, butler_rules, resume_message, earlier_history,
                                 tool_budget, tool_nudge)
 from covey.core import butler as contract
-from covey.core import butler_tracks
+from covey.core import butler_tracks, role_rules
 from covey.core import board_read, butler_opened, inbound_ledger, butler_settings, placement, projects, timing, turn_words
 from covey.core import turn_source
 from covey.core import progress as turn_progress
@@ -445,7 +445,7 @@ def butler_turn(ctx, job, prompt, session_id, compaction, log, harness=None):
     # How it asks the owner while the turn runs: its Harness's question tool, or the checkpoint (W2-A).
     ask = ask_of(ctx, harness)
     # The butler's rules at the system level with the bridge rules (app/runs.py bridge_rules), else at the message's head.
-    rules = "" if rules_sent.at_system(job) else None
+    rules = "" if rules_sent.at_system(job) else own_rules(ctx, ask)
     return ctx, butler_message(snapshot, prompt, digest_note(ctx, job, key, track, note, log, whole=whole), ask, rules=rules)
 
 
@@ -469,6 +469,11 @@ def ask_of(ctx, harness):
     return ask_words(backend_capabilities(getattr(harness, "backend", None), ctx)) if harness is not None else None
 
 
+def own_rules(ctx, ask=None) -> str:
+    """The butler's rules as its Harness asks (``butler_rules``), then what the owner added to them (core/role_rules.py)."""
+    return role_rules.with_addition(butler_rules(ask), ctx.state_dir, "butler")
+
+
 def family_rules(ctx, job, harness=None) -> str:
     """The butler's or a lead's own rules (``butler_rules`` as ``harness`` asks, app/project_lead.py ``rules_of``), at
     the system level after the bridge rules when the turn has them there (app/runs.py bridge_rules); '' for any other
@@ -478,7 +483,7 @@ def family_rules(ctx, job, harness=None) -> str:
         return ""
     if traits is contract.LEAD:
         return project_lead.rules_of(ctx, job)
-    return butler_rules(ask_of(ctx, harness))
+    return own_rules(ctx, ask_of(ctx, harness))
 
 
 def digest_note(ctx, job, key, track, note, log, *, whole=False) -> str:

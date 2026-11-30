@@ -26,7 +26,7 @@ from covey.core.trace import ToolTrace
 TOPIC = "abcdef1234567890"
 # The digests HomeRulesTest freezes: each turn's home block (the prompt cache prefix) and AGENTS.md's standard part.
 TURN_RULES_DIGEST = "23af62873d4d42b6"
-STANDARD_PART_DIGEST = "719e5cbe8f677c23"  # A5: v2, the outputs line says the topic's 产物目录, 经验写回哪 has the machine's environment.
+STANDARD_PART_DIGEST = "44c579c8ea4f2b81"  # T1035: v3, a repository's own data directory wins, a search cut short is narrowed, quoted heredoc, 放行授权 go to the memory.
 
 
 def make_repo(root: Path, rules="# 规范\n只在 worktree 里改。\n") -> Path:
@@ -1084,6 +1084,29 @@ class HomeRulesTest(Sandbox):
                             home.RULE_LINES["home"]["turn"], home.RULE_LINES["map"]["turn"]))
         self.assertEqual(hashlib.sha256(turn.encode()).hexdigest()[:16], TURN_RULES_DIGEST)
         self.assertEqual(hashlib.sha256(home.RULES.encode()).hexdigest()[:16], STANDARD_PART_DIGEST)
+
+    def test_the_standard_part_names_the_folders_the_deployments_home_json_puts_sessions_in(self):
+        """T1035: a deployment that keeps its topics' sessions elsewhere (its home.json) gets the standard part with its
+        folders; the defaults' words, and their digest, stay as they are."""
+        config = home.HomeConfig(sessions_template="{home}/misc-tasks/sessions/{date}-{slug}-{topic8}")
+        mine = home.standard_part(config)
+        self.assertIs(home.standard_part(), home.RULES)
+        self.assertIs(home.standard_part(home.HomeConfig()), home.RULES)
+        self.assertIn("- `misc-tasks/sessions/<话题>/`：", mine)
+        self.assertIn("- `misc-tasks/shared/<工具>/`：", mine)
+        self.assertEqual(mine.replace("`misc-tasks/", "`tasks/"), home.RULES)
+        self.assertEqual(home.folders(home.HomeConfig(sessions_template="/abs/x/sessions/{date}")),
+                         {"sessions": "/abs/x/sessions", "shared": "/abs/x/shared"})
+        self.assertEqual(home.folders(home.HomeConfig(sessions_template="{home}/s/{date}")), {"sessions": "s", "shared": "shared"})
+        for nothing in ("{home}/{date}-T{no}", "{home}/fixed"):
+            self.assertEqual(home.folders(home.HomeConfig(sessions_template=nothing)), home.DEFAULT_FOLDERS, nothing)
+        # A taken-over home with the marks gets its deployment's folders at refresh, and keeps them the next time.
+        (self.home / "AGENTS.md").write_text(home.RULES + "\n# 我的\n")
+        self.assertEqual(home.refresh(self.home, config), ["AGENTS.md"])
+        self.assertEqual((self.home / "AGENTS.md").read_text(), mine + "\n# 我的\n")
+        self.assertEqual(home.refresh(self.home, config), [])
+        self.assertEqual(home.refresh(self.home), ["AGENTS.md"], "without the config: the defaults' words again")
+        self.assertEqual((self.home / "AGENTS.md").read_text(), home.RULES + "\n# 我的\n")
 
     def test_kind_says_whether_covey_made_the_home(self):
         self.assertEqual(home.kind(self.home), "adopted")

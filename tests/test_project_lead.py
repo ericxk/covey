@@ -79,16 +79,26 @@ class Case(unittest.TestCase):
 
 
 class RulesTest(Case):
-    def test_the_rules_are_layered_and_the_practice_layer_is_empty_until_phase_3(self):
+    def test_the_rules_are_layered_and_end_with_the_practice_layer(self):
         base = project_lead.lead_rules()
         self.assertTrue(base.startswith("[负责人规则]"))
         self.assertIn("你这一轮是只读的", base)  # On whichever Harness the lead runs (core/harness.py LEAD).
         self.assertNotIn("Claude Code", base)
         self.assertIn("project_topic_start", base)
         self.assertNotIn("管家规则", base)
-        self.assertEqual(project_lead.PRACTICE, "")
-        self.assertIn("专员做法层", project_lead.lead_rules(practice="专员做法层"))
+        # T1035: how a lead hands work out, reports and asks; what the topics' checkpoint rules say that a lead never reads.
+        self.assertTrue(project_lead.PRACTICE.startswith("[派活、汇报与提问]"))
+        self.assertTrue(base.endswith(project_lead.PRACTICE))
+        self.assertLess(base.index("汇报风格："), base.index("[派活、汇报与提问]"))
+        self.assertLessEqual(len(project_lead.PRACTICE), 600)
+        for words in ("派之前能读到的先核对一遍", "先说结论和要他定的事", "先一句话说整体顺不顺", "不选它的代价"):
+            self.assertIn(words, project_lead.PRACTICE)
+        self.assertNotIn("协作", project_lead.PRACTICE, "协作 is COVEY_COLLAB's name (docs/glossary.md)")
+        other = project_lead.lead_rules(practice="专员做法层")
+        self.assertIn("专员做法层", other)
+        self.assertNotIn("[派活、汇报与提问]", other)
         self.assertNotIn("专员做法层", base)
+        self.assertNotIn("[派活、汇报与提问]", project_lead.lead_rules(practice=""))
 
     def test_without_autowake_the_rules_and_the_tool_say_no_turn_comes_when_a_topic_ends(self):
         # T647 P0-6: they promised "会有下一轮叫醒你" with COVEY_PROJECT_AUTOWAKE off, and the lead promised the owner to follow up.

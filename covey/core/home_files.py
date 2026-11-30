@@ -106,10 +106,11 @@ def own_of(text: str):
     return "".join(text.splitlines(keepends=True)[span[1] + 1:])
 
 
-def with_own(text: str, own: str) -> str:
-    """``text`` (one pair of marks) with this release's standard part and ``own`` after it; what was before the begin mark kept."""
+def with_own(text: str, own: str, rules: str = "") -> str:
+    """``text`` (one pair of marks) with this release's standard part (``rules``, the deployment's: core/home.py
+    ``standard_part``; RULES when not given) and ``own`` after it; what was before the begin mark kept."""
     begin, _ = homes.rules_span(text)
-    return "".join(text.splitlines(keepends=True)[:begin]) + homes.RULES + own
+    return "".join(text.splitlines(keepends=True)[:begin]) + (rules or homes.RULES) + own
 
 
 def rules_of(text):
@@ -481,7 +482,7 @@ def _save(state_dir, home, file, base_sha, own, text, op, snapshot_name, now) ->
     if own is not None:
         if span is None:
             raise ValueError("AGENTS.md 里没有完整的一对标准段标记，只改「自己的约定」拼不回去：请改整份")
-        after = with_own(before, own)
+        after = with_own(before, own, homes.standard_part(homes.read(state_dir)))
         if homes.rules_span(after) is None:
             raise ValueError("「自己的约定」里不能有标准段的开始或结束标记")
     else:
