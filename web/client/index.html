@@ -5,10 +5,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <meta name="theme-color" content="#07080b">
-  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png">
   <!-- 加到手机主屏幕后像 App 一样全屏打开（没有浏览器地址栏）：iPhone 认下面几个 apple- 标签，安卓认 manifest -->
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -20,6 +21,24 @@
     } catch (e) {
       console.error('Failed to parse __platform__', e);
     }
+    // 妙搭构建时删掉页面里所有图标标签，换成妙搭应用自己的头像（不是 Covey 的鹌鹑，没登录还取不到），
+    // 手机“加到主屏幕”和标签页就拿不到 Covey 的图标。页面解析完以后换回鹌鹑：地址跟着 apple-touch-icon 走
+    // （构建把它改到妙搭的 CDN 上，公开可取；自托管就是 /）。
+    document.addEventListener('DOMContentLoaded', function () {
+      var touch = document.querySelector('link[rel="apple-touch-icon"]');
+      if (!touch || !/apple-touch-icon\.png/.test(touch.href)) return;
+      var base = touch.href.replace(/apple-touch-icon\.png.*$/, '');
+      document.querySelectorAll('link[rel="icon"], link[rel="shortcut icon"]').forEach(function (old) { old.remove(); });
+      [['image/svg+xml', 'any', 'favicon.svg'], ['image/png', '64x64', 'favicon.png'], ['image/png', '192x192', 'icon-192.png']]
+        .forEach(function (icon) {
+          var link = document.createElement('link');
+          link.setAttribute('rel', 'icon');
+          link.setAttribute('type', icon[0]);
+          link.setAttribute('sizes', icon[1]);
+          link.setAttribute('href', base + icon[2]);
+          document.head.appendChild(link);
+        });
+    });
   </script>
 </head>
 

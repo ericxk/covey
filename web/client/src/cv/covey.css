@@ -73,7 +73,7 @@ a{color:inherit;text-decoration:none}
 
 /* ---------- 侧栏 ---------- */
 .brand{height:52px;display:flex;align-items:center;gap:8px;padding:0 8px;flex:none}
-/* 品牌位：Covey 的鹌鹑（brand/covey.png，圆形奶油底） */
+/* 品牌位：Covey 的鹌鹑（brand/covey.svg，scripts/brand_icons.py 画的，圆形奶油底，两只鸟占圆的约四分之三） */
 .logo{width:24px;height:24px;border-radius:50%;display:block;flex:none;object-fit:cover}
 .brand .name{font-size:14px;font-weight:600}
 .sync{width:6px;height:6px;border-radius:50%;background:var(--done);--c:var(--done);animation:dotpulse 1.8s ease-out infinite}

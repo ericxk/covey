@@ -41,6 +41,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 
 ### Fixed 修复
 
+- 网页加到手机主屏幕不再是一个字母“C”：托管平台的构建会把页面图标换成平台上应用的头像（没登录取不到），入口页解析完后换回 Covey 的鹌鹑；manifest 加了 maskable 图标。品牌标志、标签页和主屏幕图标、管家头像改用 SVG 从同一只鹌鹑重画（`scripts/brand_icons.py`），鸟占圆的约四分之三，小尺寸也看得清。
 - 网页工作台的图片：刚发来的图（如任务推给你看的截图）显示“已过期，网页上只留 90 天”，其实没过期。网页服务端去文件存储取图超时（ETIMEDOUT）时回了 404，页面把所有 404 都当成过期，而且这一页里再也不重取。现在取图分三种回答：真过期 410（写“已过期”）、网页上没有 404、文件存储这会儿取不到 503（先重签再取一次，每次最多等 8 秒），后两种页面写“没加载出来”，自己隔 2、6、20 秒再取，看大图里还有「再试一次」；Covey 推的 `gone`（消息之后 90 天）照旧写“已过期”。另外同一张图出现在后来的消息里时，Covey 按后来那条消息的到期再传一次，网页不会在那条消息还不到 90 天时把图清掉。
 - 网页工作台的看大图能放大了：11-29 关掉整页捏合缩放以后，手机上看图放不大。现在看大图自己接手势：双指捏合放大缩小、双击放大到点的位置再双击回原样、放大后一指拖着看、没放大时左右滑换一张；电脑上双击、滚轮或触控板捏合以鼠标处为准缩放，顶栏多一个放大钮，键盘 + - 0 也行。外面的工作台照旧不能整页缩放。输入框附件的看大图同样能放大。
 
@@ -105,6 +106,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 
 ### Fixed (English)
 
+- Adding the web page to a phone's home screen no longer gives a letter "C": the hosting platform's build swaps the page icon for the app's avatar there (unreachable before sign-in), so the entry page puts Covey's quail back once parsed; the manifest has a maskable icon. The brand mark, the tab and home-screen icons and the butler's avatar are redrawn as SVG from one quail (`scripts/brand_icons.py`), the birds filling about three quarters of the circle so they read at small sizes.
 - Web workbench images: a picture just sent (a screenshot a task showed you) read 已过期，网页上只留 90 天 though it was days old at most. When the page's server timed out fetching it from the file storage (ETIMEDOUT) it answered 404, and the page took every 404 for an expired image and never asked again. Fetching an image now answers 410 when it expired, 404 when the page has no such image and 503 when the file storage cannot be reached right now (after one more try with a fresh signed address, each at most 8 seconds); the page shows 没加载出来 for the last two, asks again after 2, 6 and 20 seconds and offers 再试一次 in the large view; Covey's `gone` (90 days after its message) still reads 已过期. The same image in a later message is now sent again with that message's expiry, so the page does not drop it while the later message is younger than 90 days.
 - Web workbench: the large image view zooms. Since page zoom was turned off on 11-29, a picture could not be enlarged on a phone. The view now takes the gestures itself: pinch to zoom, double-tap to zoom in at that point and again to go back, drag a zoomed picture, swipe left or right to the next one when not zoomed; on a computer double-click, the wheel or a trackpad pinch zooms at the pointer, a zoom button is in the top bar, and + - 0 on the keyboard. The workbench around it still does not zoom as a whole. The large view of an input box attachment zooms too.
 

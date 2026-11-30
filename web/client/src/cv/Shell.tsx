@@ -16,7 +16,7 @@ import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { setCollapsed, useUi } from './store';
 import { ThemeToggle } from './ThemeToggle';
 import { listTone } from './topicText';
-import brandMark from './brand/covey.png';
+import brandMark from './brand/covey.svg';
 
 /** 大厅的图标：和看板、记忆一样是线条图标（侧栏和手机标签栏同一个）；管家头像只给管家自己，Covey 的鹌鹑只在品牌位 */
 const HallIcon = MessagesSquare;

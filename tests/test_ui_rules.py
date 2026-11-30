@@ -13,9 +13,11 @@ only how they look (U11).
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import lzma
 import re
+import struct
 import sys
 import time
 import unittest
@@ -537,21 +539,35 @@ class IconsTest(unittest.TestCase):
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
     def test_brand_hall_and_butler(self):
-        import hashlib
         shell = (self.WEB_CV / "Shell.tsx").read_text(encoding="utf-8")
-        self.assertIn("import brandMark from './brand/covey.png';", shell)
+        self.assertIn("import brandMark from './brand/covey.svg';", shell)
         self.assertRegex(shell, r'<img className="logo" src=\{brandMark\}')
         self.assertIn("const HallIcon = MessagesSquare;", shell)
         hall = re.findall(r'<Link to="/butler"[^>]*>\s*<(\w+)', shell)
         self.assertEqual(hall, ["HallIcon", "HallIcon"], "侧栏和手机标签栏的大厅都用 HallIcon")
-        butler = REPO / "covey" / "assets" / "avatars" / "butler.png"
-        brand = self.WEB_CV / "brand" / "covey.png"
-        self.assertNotEqual(hashlib.sha256(butler.read_bytes()).digest(), hashlib.sha256(brand.read_bytes()).digest())
+        butler = REPO / "covey" / "assets" / "avatars" / "butler.svg"
+        brand = self.WEB_CV / "brand" / "covey.svg"
+        self.assertNotEqual(butler.read_text(encoding="utf-8"), brand.read_text(encoding="utf-8"))
         for page in ("index.html", "selfhost/index.html"):
             with self.subTest(page=page):
                 html = (REPO / "web" / "client" / page).read_text(encoding="utf-8")
-                self.assertIn('href="/favicon.png"', html)
-        self.assertTrue((REPO / "web" / "client" / "public" / "favicon.png").is_file())
+                self.assertIn('<link rel="icon" type="image/svg+xml" href="/favicon.svg">', html)
+                self.assertIn('<link rel="icon" type="image/png" sizes="64x64" href="/favicon.png">', html)
+
+    def test_drawn_from_one_quail(self):
+        """The brand, the tab and home-screen icons and the butler's avatar are what scripts/brand_icons.py draws (the
+        SVGs compared, the PNGs their sizes): nobody edits one of them by hand and lets the others drift."""
+        spec = importlib.util.spec_from_file_location("brand_icons", REPO / "scripts" / "brand_icons.py")
+        icons = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(icons)
+        self.assertEqual(icons.stale(REPO), [], "跑 python3 -B scripts/brand_icons.py --png")
+        for rel, _draw, size, alpha in icons.PNGS:
+            with self.subTest(png=rel):
+                head = (REPO / rel).read_bytes()[:26]
+                self.assertEqual(head[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(struct.unpack(">II", head[16:24]), (size, size))
+                # 主屏幕和 manifest 的图标不带透明通道：iPhone 把透明的地方画成黑色
+                self.assertEqual(head[25], 6 if alpha else 2)
 
 
 class MemoryPathsTest(unittest.TestCase):
@@ -935,14 +951,29 @@ class AppFeelTest(unittest.TestCase):
     def test_it_goes_on_a_home_screen(self):
         for html in (REPO / "web" / "client" / "index.html", REPO / "web" / "client" / "selfhost" / "index.html"):
             text = html.read_text(encoding="utf-8")
-            for tag in ('<link rel="manifest" href="/manifest.webmanifest">', '<link rel="apple-touch-icon" href="/apple-touch-icon.png">',
+            for tag in ('<link rel="manifest" href="/manifest.webmanifest">',
+                        '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">',
                         '<meta name="apple-mobile-web-app-capable" content="yes">'):
                 self.assertIn(tag, text, html.name)
         manifest = json.loads((REPO / "web" / "client" / "public" / "manifest.webmanifest").read_text(encoding="utf-8"))
         self.assertEqual(manifest["display"], "standalone")
         for icon in manifest["icons"]:
             self.assertTrue((REPO / "web" / "client" / "public" / icon["src"]).is_file(), icon)
+        self.assertEqual({icon["purpose"] for icon in manifest["icons"]}, {"any", "maskable"})
         self.assertTrue((REPO / "web" / "client" / "public" / "apple-touch-icon.png").is_file())
+
+    def test_the_hosted_page_gets_the_quail_back(self):
+        # 托管平台的构建删掉页面里所有 rel=icon，换成平台上应用的头像：入口页解析完后按 apple-touch-icon 的地址换回鹌鹑。
+        # 脚本里不能出现尖括号写的 link 标签和 head 的结束标签：平台的插件按文本删图标标签、在第一个 head 结束标签前插它的
+        text = (REPO / "web" / "client" / "index.html").read_text(encoding="utf-8")
+        script = text.split("<script>", 1)[1].split("</script>", 1)[0]
+        self.assertIn("document.addEventListener('DOMContentLoaded'", script)
+        self.assertIn("link[rel=\"apple-touch-icon\"]", script)
+        for name in ("favicon.svg", "favicon.png", "icon-192.png"):
+            self.assertIn(f"'{name}'", script)
+        self.assertNotIn("<link", script)
+        self.assertNotIn("</head>", script)
+        self.assertEqual(text.count("</head>"), 1)
 
     def test_waiting_dots_do_not_breathe(self):
         for name in ("night.css", "unify.css", "covey.css"):
