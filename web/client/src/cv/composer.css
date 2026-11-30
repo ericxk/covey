@@ -137,6 +137,7 @@
   background:var(--s1);box-shadow:0 0 0 1px var(--line2),0 4px 14px -8px rgba(20,25,45,.25);font-size:12.5px;color:var(--t2);flex:none}
 .cv .livepill span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cv .livepill .dot{flex:none;margin:0}
+.cv .livepill .dot.tone-running{width:11px;height:11px}
 .cv .livepill.stuck{color:var(--wait)}
 /* 输入框 = 主框 + 底座（T753，学 Copilot、Kimi）：下沿那一行（工作区、模型、上下文、按钮）铺浅灰底，像从主框下面长出来；圆角放大 */
 /* 输入框不裁里面的东西（不写 overflow:hidden）：换配置面板（.cfg-pop）、由谁汇总的菜单（.rc-menu）都从底座往上浮出输入框，

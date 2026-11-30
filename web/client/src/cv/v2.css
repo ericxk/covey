@@ -167,3 +167,4 @@ b,strong{font-weight:600}
 .cv .a-rproj b{font-weight:500}
 .cv .ov2-now{align-items:flex-start}
 .cv .ov2-now .dot{align-self:auto;margin-top:7px}
+.cv .ov2-now .dot.tone-running{width:11px;height:11px;margin-top:5px}

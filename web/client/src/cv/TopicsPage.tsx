@@ -27,13 +27,17 @@ const Row: React.FC<{ r: ListRow; now: number }> = React.memo(function Row({ r, 
     <Link to={r.to} className={`tl-row${r.unseen ? ' unseen' : ''}`} onTouchStart={warm} onMouseEnter={warm}>
       {r.kind === 'topic' ? (
         <span className="a-tlogo tl-logo">
-          <TopicBadge number={r.number} />
-          {LOUD.has(tone) ? <Dot tone={tone} /> : null}
+          <span className="tl-in">
+            <TopicBadge number={r.number} />
+            {LOUD.has(tone) ? <Dot tone={tone} /> : null}
+          </span>
         </span>
       ) : (
         <span className="tl-av">
-          {r.kind === 'tidy' ? <Sparkles width={20} height={20} aria-hidden="true" /> : <RoleAvatar name={r.kind === 'butler' ? 'butler' : r.avatar} size={24} />}
-          <Dot tone={tone} />
+          <span className="tl-in">
+            {r.kind === 'tidy' ? <Sparkles width={22} height={22} aria-hidden="true" /> : <RoleAvatar name={r.kind === 'butler' ? 'butler' : r.avatar} size={28} />}
+            <Dot tone={tone} />
+          </span>
         </span>
       )}
       <span className="tl-main">

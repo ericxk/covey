@@ -49,11 +49,13 @@
 .rm-lead-note{font-size:12px;margin:0 0 6px;padding:0 28px}
 /* 专项页负责人对话顶上的“等你 · 要你定”（T952）：话题页总览同一条带子，贴着上面那行说明 */
 .rm-askband{padding-top:0;padding-bottom:8px}
-/* 说话人的头像和飞书私聊区一样（T645）：管家、负责人是图（圆的），话题是自己的 T 号（covey docs/ui.md“话题头像”：
-   28px 高的圆角块按比例缩到 20、22px，深色底白色粗体，宽度跟着号码走，五六位数也一样大的字） */
+/* 说话人的头像和飞书私聊区一样（T645 / T1063）：对话区消息头与飞书对齐为 28px 圆形头像（话题 T 号 24px 高），
+   行内去向 / 胶囊 / 问题行在各自容器里按比例缩小 */
 .rm-pic{display:inline-flex;flex:none}
 .rm-pic .a-avatar{display:block;border-radius:50%;object-fit:cover}
-.cv .msg .who .a-tbadge{color:#fff;font-size:11.5px}
+.cv .msg>.who .rm-pic .a-avatar{width:28px;height:28px}
+.cv .msg>.who .rm-av,.cv .msg>.who span.avc{width:28px;height:28px;border-radius:50%;color:#fff;font-size:12.5px}
+.cv .msg>.who .a-tbadge{height:24px;min-width:26px;padding:0 7px;border-radius:7px;color:#fff;font-size:12px}
 .cv .rm-rhead .a-tbadge,.cv .rm-ask .a-tbadge{height:20px;min-width:20px;padding:0 5px;border-radius:6px;font-size:11px}
 .cv .rm-ask .rm-pic .a-avatar{width:20px;height:20px}
 .rm-av.butler{background:linear-gradient(135deg,var(--a1),var(--a2))}

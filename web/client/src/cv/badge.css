@@ -3,3 +3,6 @@
 .cv .a-tbadge{display:inline-flex;align-items:center;justify-content:center;flex:none;box-sizing:border-box;height:22px;min-width:22px;padding:0 6px;
   border-radius:6px;background:var(--tc);color:#fff;font-size:11.5px;font-weight:700;line-height:1;letter-spacing:0;font-variant-numeric:tabular-nums}
 .cv .a-tbadge.none{background:var(--s3);color:var(--t2)}
+/* 管家、负责人头像（RoleAvatar.tsx）：全站统一正圆、不压缩、无基线留白，具体尺寸由各处决定 */
+.cv .a-avatar{flex:none;display:block;object-fit:cover;border-radius:50%}
+.cv .a-avatar-empty{color:var(--t3);padding:3px}

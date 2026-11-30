@@ -62,11 +62,11 @@
   .cb-n{margin-left:0}
 }
 
-/* 头像：话题是它的 T 号，管家、负责人是固定头像（和 RoleAvatar 一样），小一号 */
-.who{display:inline-flex;align-items:center;gap:5px;vertical-align:middle;min-width:0;flex:none}
-.cv .who .rm-pic .a-avatar{width:18px;height:18px}
-.cv .who .a-tbadge{height:18px;min-width:18px;padding:0 5px;border-radius:5px;font-size:10.5px}
-.cv .who .rm-av{width:18px;height:18px;font-size:10px}
+/* 头像：话题是它的 T 号，管家、负责人是固定头像（和 RoleAvatar 一样），小一号；限定 span.who，不误伤对话区消息头 .msg > .who */
+span.who{display:inline-flex;align-items:center;gap:5px;vertical-align:middle;min-width:0;flex:none}
+.cv span.who .rm-pic .a-avatar{width:18px;height:18px}
+.cv span.who .a-tbadge{height:18px;min-width:18px;padding:0 5px;border-radius:5px;font-size:10.5px}
+.cv span.who .rm-av{width:18px;height:18px;font-size:10px}
 .who-n{color:var(--t1);font-size:inherit;white-space:nowrap}
 
 /* 正文里的 @ 胶囊（编辑器里的行内原子节点）。T720：

@@ -12,7 +12,7 @@
 & .nb-board .a-tbadge{min-width:calc(var(--tw, 4) * 1ch + 12px)}
 & .nb-actt{display:flex;align-items:center;gap:8px;min-width:0}
 & .nb-actt .nb-who{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-& .nb-actt .a-avatar{flex:none;border-radius:6px}
+& .nb-actt .a-avatar{flex:none;border-radius:50%}
 & .nb-trow{grid-template-columns:6px auto minmax(0,1fr) auto auto 36px}
 & .nb-trow .a-tbadge,& .nb-rowh .a-tbadge{justify-self:start}
 & .nb-rowh .a-tbadge{flex:none}
@@ -48,7 +48,9 @@
 .cv .dot.tone-running,.cv .a-project-avatar i.tone-running,.cv .a-lead i.tone-running{background:transparent;border:2px solid color-mix(in srgb,var(--c) 30%,transparent);
   border-top-color:var(--c);border-right-color:var(--c);animation:spin 1.2s linear infinite}
 .cv .a-tlogo .dot.tone-running{width:9px;height:9px;right:-4px;bottom:-4px;background:var(--side)}
+.cv .ss-pic .dot.tone-running{width:9px;height:9px;right:-3px;bottom:-3px;background:var(--side)}
 .cv .a-project-avatar i.tone-running{width:8px;height:8px;right:-2px;bottom:-2px;background:var(--side)}
 @media (prefers-reduced-motion:reduce){
-  .cv .dot.tone-running,.cv .a-project-avatar i.tone-running,.cv .a-lead i.tone-running,.cv .a-tlogo .dot.tone-running{animation:none;border:0;background:var(--c)}
+  .cv .dot.tone-running,.cv .a-project-avatar i.tone-running,.cv .a-lead i.tone-running,.cv .a-tlogo .dot.tone-running,.cv .ss-pic .dot.tone-running{animation:none;border:0;background:var(--c)}
+  .cv :is(.livefold,.livepill,.ov2-now) .dot.tone-running{width:7px;height:7px}
 }

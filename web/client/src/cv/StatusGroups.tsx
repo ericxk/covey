@@ -23,13 +23,17 @@ const Row: React.FC<{ r: StatusRow; now: number; on: boolean }> = ({ r, now, on 
       </span>
     ) : r.kind === 'tidy' ? (  // 整理专项的建议：同看板上「整理」按钮的图标
       <span className="ss-av">
-        <Sparkles className="a-avatar" aria-hidden="true" width={18} height={18} />
-        <Dot tone={r.tone} />
+        <span className="ss-pic">
+          <Sparkles className="a-avatar" aria-hidden="true" width={20} height={20} />
+          <Dot tone={r.tone} />
+        </span>
       </span>
     ) : (
       <span className="ss-av">
-        <RoleAvatar name={r.kind === 'butler' ? 'butler' : r.avatar} size={18} />
-        <Dot tone={r.tone} />
+        <span className="ss-pic">
+          <RoleAvatar name={r.kind === 'butler' ? 'butler' : r.avatar} size={26} />
+          <Dot tone={r.tone} />
+        </span>
       </span>
     )}
     <span className="ss-t">{r.title}</span>

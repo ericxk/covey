@@ -122,3 +122,56 @@ test('在做的状态点是转圈（T749）：侧栏 T 号块角上的和列表�
   assert.equal(still.animation, 'none');
   assert.equal(still.background, 'var(--c)');
 });
+
+test('对话区消息头头像不被协作小头像误伤，且运行转圈清晰可见（T1063）', async () => {
+  const { default: postcss } = await import('postcss');
+  const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
+  const parse = (name) => postcss.parse(readFileSync(join(dir, name), 'utf8'));
+  const find = (css, selector) => {
+    const out = {};
+    css.walkRules((r) => {
+      if (r.parent?.type === 'atrule') return;
+      if (r.selector.split(',').map((s) => s.trim()).includes(selector)) {
+        r.walkDecls((d) => { out[d.prop] = d.value; });
+      }
+    });
+    return out;
+  };
+  const collab = parse('collab.css');
+  // 协作小头像限定在 span.who，不误伤对话区消息头 <div class="msg"><div class="who">
+  assert.equal(find(collab, '.cv .who .rm-pic .a-avatar').width, undefined, '不要用 .cv .who 压小对话区消息头头像');
+  assert.equal(find(collab, '.cv span.who .rm-pic .a-avatar').width, '18px');
+  const room = parse('room.css');
+  assert.equal(find(room, '.cv .msg>.who .rm-pic .a-avatar').width, '28px');
+  assert.equal(find(room, '.cv .msg>.who .a-tbadge').height, '24px');
+  assert.equal(find(parse('reading.css'), '.cv .livefold .dot.tone-running').width, '13px');
+  assert.equal(find(parse('composer.css'), '.cv .livepill .dot.tone-running').width, '11px');
+});
+
+test('侧栏与手机话题列表头像居中、状态点锚定在头像右下角且浅色选中行无灰边（T1063）', async () => {
+  const { default: postcss } = await import('postcss');
+  const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
+  const parse = (name) => postcss.parse(readFileSync(join(dir, name), 'utf8'));
+  const findIn = (css, selector) => {
+    const out = {};
+    css.walkRules((r) => {
+      if (r.selector.split(',').map((s) => s.trim()).includes(selector)) {
+        r.walkDecls((d) => { out[d.prop] = d.value; });
+      }
+    });
+    return out;
+  };
+  const side = parse('sidebar.css');
+  const ssAv = findIn(side, '.ss-av');
+  assert.equal(ssAv['justify-content'], 'center');
+  assert.equal(ssAv['align-items'], 'center');
+  const ssSpan = findIn(side, '.ss-row > .ss-av');
+  assert.equal(ssSpan['grid-row'], '1 / 3');
+  const ssDot = findIn(side, '.ss-pic .dot');
+  assert.equal(ssDot.right, '-2px');
+  assert.equal(ssDot.left, undefined, '状态点跟头像右下角走，不写死 left');
+  const mob = parse('mobile.css');
+  assert.equal(findIn(mob, '.cv .tl-av')['justify-content'], 'center');
+  assert.equal(findIn(mob, '.cv .tl-in .dot').right, '-3px');
+  assert.equal(findIn(mob, '.cv .tl-in .dot').left, undefined, '手机话题列表状态点跟内容右下角走，不写死 left');
+});

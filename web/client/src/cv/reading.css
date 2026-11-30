@@ -126,4 +126,5 @@
 .cv .livefold .lf-now{flex:1;min-width:0;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cv .livefold svg{width:14px;height:14px;color:var(--t3);flex:none}
 .cv .livefold .dot{flex:none;margin:0}
+.cv .livefold .dot.tone-running{width:13px;height:13px}
 

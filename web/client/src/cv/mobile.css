@@ -59,12 +59,12 @@
 .cv .tl-row{display:flex;align-items:center;gap:12px;min-height:60px;padding:8px 16px;color:var(--t1);text-decoration:none}
 .cv .tl-row+.tl-row{box-shadow:inset 0 1px 0 var(--line)}
 .cv .tl-row:active{background:var(--hover)}
-.cv .tl-logo{position:relative;flex:none;display:inline-flex;width:48px}
-.cv .tl-logo .a-tbadge{height:24px;min-width:40px;padding:0 6px;border-radius:7px;font-size:12px;font-weight:600}
-.cv .tl-logo .dot,.cv .tl-av .dot{position:absolute;width:9px;height:9px;margin:0;box-shadow:0 0 0 2px var(--bg)}
-.cv .tl-logo .dot{left:34px;bottom:-3px}
-.cv .tl-av{position:relative;flex:none;display:flex;align-items:center;width:48px;height:24px;color:var(--a1)}
-.cv .tl-av .dot{left:18px;bottom:-3px}
+.cv .tl-logo,.cv .tl-av{flex:none;display:inline-flex;align-items:center;justify-content:center;min-width:52px}
+.cv .tl-av{color:var(--a1)}
+.cv .tl-in{position:relative;display:inline-flex;align-items:center;justify-content:center}
+.cv .tl-logo .a-tbadge{height:24px;min-width:44px;padding:0 6px;border-radius:7px;font-size:12px;font-weight:600}
+.cv .tl-in .dot{position:absolute;right:-3px;bottom:-3px;width:9px;height:9px;margin:0;box-shadow:0 0 0 2px var(--bg)}
+.cv .tl-in .dot.tone-running{background:var(--bg)}
 .cv .tl-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
 .cv .tl-t{font-size:15px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cv .tl-row.unseen .tl-t{font-weight:600}

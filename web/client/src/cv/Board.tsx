@@ -30,7 +30,7 @@ const whoName = (t: SnapshotTopic, p: SnapshotProject | undefined): string =>
   t.kind === 'butler' ? '管家' : t.kind === 'lead' ? `${p?.title ?? '专项'} · 负责人` : t.title;
 const Who: React.FC<{ t: SnapshotTopic; p: SnapshotProject | undefined }> = ({ t, p }) => (
   <>
-    {t.kind === 'butler' ? <RoleAvatar name="butler" size={20} /> : t.kind === 'lead' ? <RoleAvatar name={p?.avatar} size={20} /> : <TopicBadge number={t.number} />}
+    {t.kind === 'butler' ? <RoleAvatar name="butler" size={22} /> : t.kind === 'lead' ? <RoleAvatar name={p?.avatar} size={22} /> : <TopicBadge number={t.number} />}
     <span className="nb-who">{whoName(t, p)}</span>
   </>
 );
@@ -136,7 +136,7 @@ const HaltCard: React.FC<{ p: SnapshotProject }> = ({ p }) => {
         <Pill tone="stopped" />
         <span className="nb-meta">{hhmm(p.updated_at)} 停住</span>
       </div>
-      <Link to={base} className="nb-actt"><RoleAvatar name={p.avatar} size={20} /><span className="nb-who">{p.title}</span></Link>
+      <Link to={base} className="nb-actt"><RoleAvatar name={p.avatar} size={22} /><span className="nb-who">{p.title}</span></Link>
       <p className="nb-clamp2">原因：{p.status_reason || '已自动暂停'}</p>
       <div className="nb-btns">
         {op.phase === 'done' ? null : (

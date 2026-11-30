@@ -274,6 +274,6 @@ export const SelectionQuote: React.FC<{ at: { x: number; y: number }; onClick: (
 export const RoleAvatar: React.FC<{ who: { kind: 'butler' | 'lead' | 'topic'; avatar?: string; number?: number | null } }> = ({ who }) => {
   if (who.kind === 'topic') return <TopicBadge number={who.number} />;
   const name: string | undefined = who.kind === 'butler' ? 'butler' : who.avatar;
-  if (hasPicture(name)) return <span className="rm-pic"><Picture name={name} size={22} /></span>;
+  if (hasPicture(name)) return <span className="rm-pic"><Picture name={name} size={28} /></span>;
   return <span className={`avc rm-av ${who.kind}`}>{who.kind === 'lead' ? '负' : '管'}</span>;
 };
