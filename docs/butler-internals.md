@@ -120,9 +120,9 @@
 
 - **请求** `{"id", "tool", "args", "job_key", "created_at"}`，**回答** `{"ok", "text", "data"}`。`job_key` 来自 `COVEY_BUTLER_JOB`，状态目录来自 `COVEY_BUTLER_STATE`，都由 `mcp_config` 写进配置。
 - **MCP 服务**（`core/butler_mcp.py`，只用标准库）：每行一条 JSON-RPC 2.0；`tools/call` 每次一个后台线程。等回答最多 120 秒（`butler_requests.submit`）。
-- **执行**（`ButlerTools`，后台线程 `main-tools`）：启动时把认领了没回答的（`orphans()`）回 `UNCERTAIN`，不重跑（规则 1、6）。之后每 0.3 秒取 `pending()`，`claim()` 成功才执行，一次一个。只接受任务记录存在、`topic_id` 是管家、状态在 `RUNNING` 里的调用，否则回 `REFUSED`。循环不持锁，飞书调用都在锁外（规则 1、2）。
+- **执行**（`ButlerTools`，后台线程 `main-tools`）：启动时把认领了没回答的（`orphans()`）回 `UNCERTAIN`，不重跑（规则 1、6）。之后每 0.3 秒取 `pending()`，`claim()` 成功才执行，每个调用一个线程（`serve`）：同一轮（`job_key`）的调用一个接一个，不同轮的同时跑，最多 `WORKERS`（4）个；轮到不了的（这一轮还有调用在跑、或 4 个都占着）先不认领，MCP 服务等满 120 秒放弃时就确实没执行，回话写“没排上（它正在执行另外 N 个还没做完的调用）”，不再说“可能在重启”（`butler_requests.busy`）。一个慢调用（几分钟的 `project_checklist`）因此只占它自己那一轮，不挡别的轮。停服务时在跑的调用最多等 5 秒（`drain`），没跑完的下次启动回 `UNCERTAIN`。只接受任务记录存在、`topic_id` 是管家、状态在 `RUNNING` 里的调用，否则回 `REFUSED`。循环不持锁，飞书调用都在锁外（规则 1、2）。
 - **处理函数**：`handler(env, request) -> dict`，`env` 是 `app/butler_env.py` 的 `ButlerEnv`；各模块用 `TOOLS` 字典登记，`app/unified.py` 合起来交给 `ButlerTools`。
-- 话题写 T 号或 topic_id，只认主人私聊的；标题只来自 `core/topics.py` 的 `topic_title`。
+- 话题写 T 号或 topic_id，只认主人私聊的；标题只来自 `core/topics.py` 的 `topic_title`。T 号按一份索引找（`app/butler_topics.py` 的 `numbered_topic`）：第一次把所有 `topic.json` 读一遍记下各自的号，之后一个号只读它自己的 `topic.json` 核对一次，索引里没有的号（新话题）再读一遍。负责人一次检查表写几十个话题时，只读一遍所有话题。
 
 ## 工具的细节
 

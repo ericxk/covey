@@ -169,7 +169,7 @@ Bridge 进程 ── app/butler_tools.py：pending → claim → 核对 job_key 
 ```
 
 - MCP 服务（`core/butler_mcp.py`）只用标准库，等回答最多 120 秒。
-- Bridge 里的后台线程 `main-tools` 一次执行一个请求；启动时认领了没回答的回 `UNCERTAIN`，不重跑（规则 1、6）。只接受管家正在跑的任务发来的调用。
+- Bridge 里的后台线程 `main-tools` 取请求，每个调用在自己的线程里执行：同一轮的调用一个接一个，不同轮（管家各路、各专项负责人）的同时跑，最多 4 个（`WORKERS`）；一个慢调用不再挡住别的轮。启动时认领了没回答的回 `UNCERTAIN`，不重跑（规则 1、6）。只接受管家正在跑的任务发来的调用。
 - 处理函数是 `handler(env, request) -> dict`，各模块用 `TOOLS` 字典登记，`app/unified.py` 合起来。
 
 请求和回答的格式、执行循环的规则见[实现细节 · 工具通道的细节](butler-internals.md#工具通道的细节)。

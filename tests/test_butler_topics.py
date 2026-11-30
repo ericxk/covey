@@ -3,6 +3,7 @@ prefill, one topic per request, topic_send as a supplement or a next turn, and t
 from __future__ import annotations
 
 import itertools
+import unittest
 import json
 import os
 from pathlib import Path
@@ -1340,3 +1341,33 @@ class MemoryPickTest(ButlerTopicsCase):
         self.assertTrue(answer["ok"], answer)
         self.assertIn(f"带上了记忆「{second.title}」", answer["text"])
         self.assertEqual([row["code"] for row in self.carried(data["topic_id"])], [first.code, second.code])
+
+
+class NumberedTopicTest(unittest.TestCase):
+    """T1037: a T number is found from an index of every topic.json made once, not by reading them all for each name (a lead's
+    project_checklist naming 43 topics read the 1100 topic.json files once a topic: 836 s on the network disk)."""
+
+    def setUp(self):
+        from support.records import state_dir
+        self.state = state_dir(self)
+        for number in range(1, 6):
+            write_json(self.state / "topics" / f"{number:032x}" / "topic.json",
+                       {"topic_id": f"{number:032x}", "chat_id": CHAT, "topic_number": number})
+        write_json(self.state / "topics" / ("f" * 32) / "topic.json", {"topic_id": "f" * 32, "chat_id": "oc_other", "topic_number": 3})
+
+    def test_one_look_at_the_topics_serves_every_number_after_it(self):
+        reads = []
+        real = butler_topics.read_object
+        with mock.patch.object(butler_topics, "read_object", side_effect=lambda path: reads.append(path) or real(path)):
+            self.assertEqual(butler_topics.numbered_topic(self.state, CHAT, 3), f"{3:032x}")
+            first = len(reads)
+            for number in (1, 2, 4, 5, 3):
+                self.assertEqual(butler_topics.numbered_topic(self.state, CHAT, number), f"{number:032x}")
+        self.assertEqual(first, 6)  # Every topic.json once.
+        self.assertEqual(len(reads) - first, 5)  # Then one read a name, to make sure it is still that topic.
+        self.assertEqual(butler_topics.numbered_topic(self.state, "oc_other", 3), "f" * 32)  # Each chat its own numbers.
+
+    def test_a_new_topic_is_found_and_a_number_nobody_has_is_none(self):
+        self.assertEqual(butler_topics.numbered_topic(self.state, CHAT, 6), "")
+        write_json(self.state / "topics" / ("6" * 32) / "topic.json", {"topic_id": "6" * 32, "chat_id": CHAT, "topic_number": 6})
+        self.assertEqual(butler_topics.numbered_topic(self.state, CHAT, 6), "6" * 32)

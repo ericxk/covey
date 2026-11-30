@@ -228,6 +228,77 @@ class LoopTest(unittest.TestCase):
         self.assertTrue(any("failed: RuntimeError: boom" in line for line in self.logs))
         self.assertIn("ok=False", self.logs[1])
 
+    def test_a_slow_call_of_one_turn_holds_up_no_other_turns_call(self):
+        """T1037: a lead's project_checklist ran 836 s on the one loop thread and the butler's project_send, twice, was
+        not taken in 120 s ("没有接"). The loop as the Bridge runs it (``run``) serves each turn's call on a thread of its own."""
+        butler_job(self.state)
+        butler_job(self.state, "lead-1")
+        release, started = threading.Event(), threading.Event()
+
+        def handler(env, request):
+            if request.job_key == "lead-1":
+                started.set()
+                release.wait(10)
+            return reply(True, request.job_key)
+        tools = ButlerTools(make_env(self.state, logs=self.logs), {"topics_list": handler})
+        loop = threading.Thread(target=tools.run, args=(SimpleNamespace(),), daemon=True)
+        slow = self.request(job_key="lead-1")
+        loop.start()
+        self.addCleanup(lambda: (release.set(), tools.env.runtime.shutdown.set(), loop.join(10)))
+        self.assertTrue(started.wait(5))
+        fast = self.request(job_key="main-1")
+        answered = butler_requests.folder(self.state) / f"{fast}.answer.json"
+        for _ in range(60):
+            if answered.exists():
+                break
+            time.sleep(0.05)
+        self.assertTrue(answered.exists(), "the other turn's call waited behind the slow one")
+        self.assertEqual(self.answer(fast)["text"], "main-1")
+        self.assertFalse((butler_requests.folder(self.state) / f"{slow}.answer.json").exists())  # Still running.
+        release.set()
+        tools.env.runtime.shutdown.set()
+        loop.join(10)
+        self.assertEqual(self.answer(slow)["text"], "lead-1")  # A stop lets a call running finish (drain).
+
+    def test_a_turns_next_call_waits_unclaimed_behind_its_call_running_and_workers_are_bounded(self):
+        butler_job(self.state)
+        release = threading.Event()
+        handler = lambda env, request: release.wait(10) and reply(True, "好")
+        tools = ButlerTools(make_env(self.state, logs=self.logs), {"topics_list": handler})
+        tools.start = tools.threaded
+        first = self.request()
+        tools.tick()
+        second = self.request()
+        tools.tick()
+        folder = butler_requests.folder(self.state)
+        self.assertTrue((folder / f"{first}.taken").exists())
+        self.assertFalse((folder / f"{second}.taken").exists())  # The server's give-up then says it never ran.
+        for key in ("b", "c", "d", "e"):
+            butler_job(self.state, key)
+        others = {key: self.request(job_key=key) for key in ("b", "c", "d", "e")}
+        tools.tick()
+        taken = [key for key, request_id in others.items() if (folder / f"{request_id}.taken").exists()]
+        self.assertEqual(len(taken), butler_tools.WORKERS - 1)  # main-1's call holds the fourth worker.
+        release.set()
+        tools.drain(5)
+        for _ in range(3):
+            tools.tick()
+            tools.drain(5)
+        self.assertEqual(self.answer(second)["text"], "好")
+        self.assertTrue(all(self.answer(request_id)["ok"] for request_id in others.values()))
+
+    def test_a_server_that_gives_up_while_the_bridge_is_busy_says_so(self):
+        folder = butler_requests.folder(self.state)
+        (folder / "running.json").write_text("{}")
+        (folder / "running.taken").write_text("")
+        answer = butler_requests.submit(self.state, "project_send", {}, job_key="main-1", timeout=0.01, poll=0.005)
+        self.assertFalse(answer["ok"])
+        self.assertIn("没排上", answer["text"])
+        self.assertEqual(answer["data"], {"busy": 1})
+        (folder / "running.answer.json").write_text("{}")
+        answer = butler_requests.submit(self.state, "project_send", {}, job_key="main-1", timeout=0.01, poll=0.005)
+        self.assertIn("可能在重启", answer["text"])
+
     def test_orphans_are_answered_uncertain_and_not_run(self):
         butler_job(self.state)
         request_id = self.request()

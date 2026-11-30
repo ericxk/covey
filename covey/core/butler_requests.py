@@ -92,7 +92,17 @@ def submit(state_dir, tool: str, args: dict, *, job_key: str, timeout: float = 1
         return {"ok": False, "text": f"Bridge 已开始执行 {tool}，{int(timeout)} 秒内没有结果：先用 topics_list 或 topic_read 核对，别直接重做。",
                 "data": {"uncertain": True}}
     _remove(request)
+    running = busy(state_dir)
+    if running:  # Not a restart: the Bridge's workers were on other calls (app/butler_tools.py WORKERS, one a turn).
+        return {"ok": False, "text": f"Bridge 在 {int(timeout)} 秒内没排上这次调用（它正在执行另外 {running} 个还没做完的调用），"
+                                     "没有执行；稍后再试。", "data": {"busy": running}}
     return {"ok": False, "text": f"Bridge 在 {int(timeout)} 秒内没有接这次调用（可能在重启），没有执行；稍后再试。", "data": {}}
+
+
+def busy(state_dir) -> int:
+    """How many requests are claimed and not answered yet: the calls the Bridge is running now."""
+    base = folder(state_dir)
+    return sum(1 for taken in base.glob("*.taken") if not (base / taken.name.replace(".taken", ".answer.json")).exists())
 
 
 def pending(state_dir, *, now: float | None = None) -> list[Request]:

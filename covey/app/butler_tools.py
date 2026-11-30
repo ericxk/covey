@@ -3,7 +3,11 @@ without it ButlerTools starts no thread and nothing here runs.
 
 The loop (``ButlerTools.run``) first answers UNCERTAIN to every request a previous process claimed and never answered
 (core/butler_requests.py orphans: never run twice, AGENTS.md rules 1 and 6), then every TICK seconds takes the pending
-requests, oldest first, and runs each one it claims: only for the butler job that is running now (its record
+requests, oldest first, and runs each one it claims on a thread of its own (``serve``): one turn's calls one after
+another, the calls of different turns side by side, at most WORKERS at once. A request it cannot start yet (its turn
+has a call running, or WORKERS are) stays unclaimed, so one the server gives up on was never run (T1037: one lead's
+project_checklist ran 836 s and every other turn's call waited behind it, the butler's project_send twice "没有接"). It
+serves only the butler job that is running now (its record
 exists, its topic is in the butler's family in the owner's private chat (core/butler_tracks.py: slot 0, and
 with COVEY_BUTLER_TRACKS=1 the tracks), its status is in RUNNING), only a tool it has a handler for. A handler that raises is answered as failed and logged; the loop goes on. One log line a call:
 ``main tool name=… ok=… ms=… job=…``. The loop holds no lock: a handler takes the locks it needs and sends to
@@ -21,6 +25,7 @@ tools (project_*) are app/project_tools.py's, run by the same loop for the lead'
 from __future__ import annotations
 
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -48,6 +53,8 @@ from covey.core.text import cut, stamp
 from covey.core.workspaces import config_path
 
 TICK = 0.3
+WORKERS = 4  # Calls of different turns running at once; a turn's own calls run one after another.
+DRAIN_SECONDS = 5  # At a stop, how long the calls running may take to finish (the rest are orphans the next start answers).
 REFUSED = "只接受正在跑的管家任务的调用：这次调用没有执行。"
 RECENT = TOOLS_AGE  # recent: what moved in the last three days (not the unseen results: ``result``).
 # A topic's group: the first of these it is in; result is 有结果没看, the board's (core/board_read.py unseen).
@@ -70,6 +77,9 @@ class ButlerTools:
 
     def __init__(self, env, handlers):
         self.env, self.handlers = env, dict(handlers)
+        self.lock = threading.Lock()
+        self.running = {}  # job key -> the thread serving that turn's call now.
+        self.start = lambda work: work()  # How a claimed call runs: at once (a caller of ``tick``), a thread of its own (``run``).
 
     def threads(self):
         """Its worker, unless the deployment rules the butler out (app/unified.py worker_targets): only a butler turn
@@ -78,7 +88,25 @@ class ButlerTools:
 
     def run(self, ctx):
         self.recover()
-        every(self.env.runtime, TICK, self.tick, isolate="main tools")
+        self.start = self.threaded
+        try:
+            every(self.env.runtime, TICK, self.tick, isolate="main tools")
+        finally:
+            self.drain()
+
+    def threaded(self, work):
+        thread = threading.Thread(target=work, name="main-tool", daemon=True)
+        thread.start()
+        return thread
+
+    def drain(self, seconds=DRAIN_SECONDS):
+        """At a stop: the calls running get ``seconds`` to finish; one still running then is an orphan the next start
+        answers UNCERTAIN (``recover``)."""
+        deadline = time.monotonic() + seconds
+        with self.lock:
+            threads = [thread for thread in self.running.values() if isinstance(thread, threading.Thread)]
+        for thread in threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
 
     def recover(self):
         """Requests a previous process claimed and never answered: answered UNCERTAIN, not run again."""
@@ -88,8 +116,26 @@ class ButlerTools:
 
     def tick(self):
         for request in butler_requests.pending(self.env.state_dir):
-            if butler_requests.claim(self.env.state_dir, request.id):
-                butler_requests.answer(self.env.state_dir, request.id, self.execute(request))
+            with self.lock:
+                if request.job_key in self.running or len(self.running) >= WORKERS:
+                    continue  # Left unclaimed: it starts once its turn's call before it (or a worker) is done.
+                if not butler_requests.claim(self.env.state_dir, request.id):
+                    continue
+                self.running[request.job_key] = None
+            started = self.start(lambda request=request: self.serve(request))
+            with self.lock:
+                if request.job_key in self.running and started is not None:
+                    self.running[request.job_key] = started
+
+    def serve(self, request):
+        """Run the claimed ``request`` and answer it; its turn's lane is free again either way."""
+        try:
+            butler_requests.answer(self.env.state_dir, request.id, self.execute(request))
+        except Exception as exc:  # noqa: BLE001 - the answer could not be written: the server says it is uncertain.
+            self.env.runtime.log(f"main tool name={request.tool} answer not written: {type(exc).__name__}")
+        finally:
+            with self.lock:
+                self.running.pop(request.job_key, None)
 
     def execute(self, request) -> dict:
         started = time.monotonic()

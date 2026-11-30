@@ -60,7 +60,7 @@ from covey.core.state import read_object, write_json
 from covey.core.history_storage import append_history
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.topics import (claim_area_root, load_topic, mark_home, message_topic, read_topic, topic_label,
-                                       retired_topic, start_marks, topic_title, workspace_locked)
+                                       retired_topic, start_marks, topic_file, topic_title, workspace_locked)
 from covey.core.workspaces import RUN_MODES, config_path, load_config, topic_context, touch_workspace
 
 NO_CHAT = "还不知道主人和机器人的私聊（主人还没在私聊里发过消息），没有执行。"
@@ -118,17 +118,33 @@ def find_topic(env, chat, name):
     return found if isinstance(found, str) else found[1]
 
 
+_numbered = {}  # (state dir, chat, T number) -> topic id: a topic's number never changes once given (numbered_topic).
+
+
+def numbered_topic(state_dir, chat, number) -> str:
+    """The topic id of T``number`` in ``chat``, '' when there is none. One look at every topic.json fills the index for all
+    of them (T1037: a lead's project_checklist naming 43 topics read the 1100 topic.json files once a topic, 836 s on the
+    network disk, while every other call to the Bridge's tools waited); a later name is one read of its topic.json, to
+    make sure it is still that topic, and a number not in the index looks again (a new topic)."""
+    key = (str(state_dir), str(chat or ""), int(number))
+    known = _numbered.get(key)
+    if known and read_object(topic_file(Path(state_dir), known)).get("topic_number") == key[2]:
+        return known
+    for path in (Path(state_dir) / "topics").glob("*/topic.json"):
+        data = read_object(path)
+        seen, topic = data.get("topic_number"), data.get("topic_id") or path.parent.name
+        if type(seen) is int and isinstance(topic, str) and topic:
+            _numbered[(key[0], str(data.get("chat_id") or ""), seen)] = topic
+    return _numbered.get(key, "")
+
+
 def topic_ref(env, chat, name):
     """(topic id, (app, context, topic.json)) of the owner's topic ``name`` as ``find_topic`` finds it; a str saying why not."""
     text = arg_text(name)
     found = None
     number = re.fullmatch(r"[Tt]?(\d+)", text)
     if number:
-        for path in (Path(env.state_dir) / "topics").glob("*/topic.json"):
-            data = read_object(path)
-            if data.get("topic_number") == int(number.group(1)) and data.get("chat_id") == chat:
-                found = data.get("topic_id")
-                break
+        found = numbered_topic(env.state_dir, chat, int(number.group(1))) or None
     elif re.fullmatch("[0-9a-f]{16,128}", text):
         found = text
     if not found:
