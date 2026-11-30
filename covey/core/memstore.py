@@ -1352,6 +1352,19 @@ def noted(state_dir, before: Entry | None, ref: str = "", *, who: str, action: s
     return token
 
 
+def project_gone(state_dir, project_id, rows, now) -> None:
+    """The live lines a full project memory let go (core/project_memory.py ``_keep_gone``), each a line of 记录: the Bridge's
+    收起, why (``full``) and where the words are kept; its 撤销 has nothing to put back (the line is in memory-archive.json)."""
+    for row in rows:
+        ref = f"project:{project_id}:{row['id']}"
+        log_change(state_dir, who="bridge", action="archive", refs=[ref], title=clean(row.get("text"), TITLE_CHARS),
+                   before={ref: {"text": row.get("text"), "kind": row.get("kind"), "status": "active"}},
+                   because={"source": "full", "kept": project_memory.ARCHIVE}, now=now)
+
+
+project_memory.GONE_HOOK = project_gone
+
+
 def log_read(state_dir, *, limit: int = 100, since: float = 0.0) -> list:
     """The latest ``limit`` lines of memory/log.jsonl written after ``since``, newest first."""
     rows = [row for row in _lines(log_path(state_dir)) if _number(row.get("at")) > since]

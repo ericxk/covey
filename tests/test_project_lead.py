@@ -1337,6 +1337,16 @@ class RecordToolsTest(ToolsCase):
         # Each revision is in the memory's 记录 as the lead's (T908 M3b): the edit, the new line and the old one put away, the retire.
         log = [(row["who"], row["action"]) for row in reversed(memstore.log_read(self.state))]
         self.assertEqual(log, [("lead", "add"), ("lead", "edit"), ("lead", "add"), ("lead", "supersede"), ("lead", "archive")])
+        rows = list(reversed(memstore.log_read(self.state)))
+        self.assertEqual(rows[2]["undo_token"], rows[3]["undo_token"])  # The new line and the old one put away: one step (T1039).
+
+    def test_one_undo_takes_a_leads_supersede_back_whole(self):
+        one = self.remembered(kind="note", text="现网用 11170f")
+        data = self.tool("project_memory_revise", op="supersede", id=one, text="现网用 22281a")["data"]
+        token = memstore.log_read(self.state)[0]["undo_token"]
+        memstore.undo(self.state, token)
+        self.assertNotIn("valid", self.entries()[one])  # The old line in use again.
+        self.assertNotIn(data["id"], self.entries())  # The new one gone.
 
     def test_the_owners_rules_and_limits_are_not_the_leads_to_change(self):
         rule, _ = project_memory.add(self.state, PID, "部署前先问我", "fact", "owner")

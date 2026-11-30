@@ -92,7 +92,7 @@ from covey.app.runtime import job_stage, supplement_target_of
 from covey.app import quota_watch, schedules, self_upgrade, web_files, web_memory, web_quota
 from covey.app.web_settings import WebSettings
 from covey.app.web_turns import STOP_AUTO_RETRY
-from covey.core import board_read, inbound_ledger, collab, collab_records, failure, home_files, project_memory, projects, revisits, triage, turn_source, web_sync
+from covey.core import board_read, inbound_ledger, collab, collab_records, failure, home_files, memstore, project_memory, projects, revisits, triage, turn_source, web_sync
 from covey.core.attachments import message_words
 from covey.core.butler import is_butler_root
 from covey.core.history_storage import append_history
@@ -578,8 +578,11 @@ class Ops:
         if not record or record.get("chat_id") != chat:
             raise ValueError("这个专项不认识，或不在你的私聊里")
         found = next((each for each in project_memory.live(state, record) if each["id"] == entry), None)
+        ref = f"project:{pid}:{entry}"
+        was = memstore.find(state, ref) if found is not None else None
         if found is None or not project_memory.delete(state, pid, entry):
             raise ValueError("这条记忆已经不在了")
+        memstore.noted(state, was, ref, who="owner", action="void")  # In 记录 as every other change of the memory is.
         return "已作废：" + found["text"][:40]
 
     # -- stop --------------------------------------------------------------------------------------------------------------

@@ -68,6 +68,9 @@ ARCHIVE_ENTRIES = 300
 FILE = "memory.json"
 META = "memory-meta.json"
 ARCHIVE = "memory-archive.json"
+# What a full memory let go is told to this, (state_dir, project_id, rows, now): core/memstore.py sets it (it reads this
+# module, so this one never imports it) and logs each row in the memory's 记录.
+GONE_HOOK = None
 ANSWERS_DIR = "answers"
 SCHEMA = 1
 TOKEN = re.compile(r"[0-9a-f]{16}")  # A question record's token (app/questions.py question_path).
@@ -379,6 +382,7 @@ def _edit(state_dir, project_id, edit, also=None, now=None):
         if meta != meta_before:
             write_json(kept, {"schema_version": SCHEMA, "entries": meta}, ensure_ascii=False, indent=1)
         _keep_gone(state_dir, project_id, gone, stamp, meta)
+        box.append(gone)
         if rows != before:
             write_json(path, {"schema_version": SCHEMA, "entries": rows}, ensure_ascii=False, indent=1)
         record.pop("memory", None)
@@ -388,7 +392,18 @@ def _edit(state_dir, project_id, edit, also=None, now=None):
     projects.update(state_dir, project_id, change)
     if box[-1]:
         memory_rev.touch(state_dir, stamp, create=False)
+    _log_gone(state_dir, project_id, box[1], stamp)
     return box[0]
+
+
+def _log_gone(state_dir, project_id, gone, now) -> None:
+    """The live entries a full memory let go (``_keep_gone``) told to ``GONE_HOOK`` (core/memstore.py sets it: each a line of
+    the memory's 记录). Never raises: the log is not the write."""
+    if gone and GONE_HOOK is not None:
+        try:
+            GONE_HOOK(state_dir, project_id, gone, now)
+        except Exception:  # noqa: BLE001 - what went is kept in memory-archive.json whatever the log says
+            pass
 
 
 def add(state_dir, project_id, text, kind="fact", source="lead", *, now=None, also=None, origin=None) -> tuple:

@@ -205,6 +205,8 @@ class RunTest(Case):
         undone = tidy.decide(self.ctx, run["id"], "undo")
         self.assertTrue(undone["undone"])
         self.assertEqual(self.parts()["主人答：旧问题→旧回答"]["valid"], "active")
+        back = memstore.log_read(self.state)[0]  # The 撤销 is in 记录 too (T1039): the line put back, by the owner.
+        self.assertEqual((back["who"], back["action"], back["because"]), ("owner", "restore", {"source": "tidy_undo"}))
         self.assertIsNone(tidy.decide(self.ctx, "tdeadbeef", "undo"))
 
     def test_a_record_an_older_release_wrote_is_read_and_its_new_rules_and_cursors_are_ignored(self):

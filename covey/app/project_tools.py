@@ -59,6 +59,8 @@ Bridge's head note says what the owner approved.
 A refusal is a ValueError, which app/butler_tools.py ButlerTools.execute turns into an answer the lead reads."""
 from __future__ import annotations
 
+import secrets
+
 import dataclasses
 import json
 import re
@@ -856,9 +858,10 @@ def project_memory_revise(env, request):
         if action == "supersede":
             old, new, made = project_memory.supersede(state, pid, entry_id, text=text, kind=kind or "",
                                                       by=by, **common)
+            token = "u-" + secrets.token_hex(6)  # The new line and the old one put away are one step: one 撤销 takes both back.
             if made:
-                memstore.noted(state, None, f"project:{pid}:{new['id']}", who="lead", action="add", because=because)
-            memstore.noted(state, was, ref, who="lead", action="supersede", because=because)
+                memstore.noted(state, None, f"project:{pid}:{new['id']}", who="lead", action="add", because=because, token=token)
+            memstore.noted(state, was, ref, who="lead", action="supersede", because=because, token=token)
             return reply(True, f"已用{'新写的' if made else '已有的'}一条替代原来那条：{new['text']}；"
                          "旧的收进历史，不再每轮带上，仍可查。", id=new["id"], old=old["id"], new=made)
         row = project_memory.retire(state, pid, entry_id, **common)

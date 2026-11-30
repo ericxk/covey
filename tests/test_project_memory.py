@@ -10,6 +10,7 @@ from unittest import mock
 
 from support.records import state_dir
 
+from covey.core import memstore  # It sets project_memory.GONE_HOOK, as the Bridge always has it.
 from covey.core import project_memory as memory, projects
 from covey.core.state import Unreadable
 
@@ -111,6 +112,9 @@ class LimitTest(Case):
         self.assertIn("条目44", texts)
         self.assertEqual([row["text"] for row in memory.archived(self.state, PID)], [f"条目{n}" for n in range(6)])  # Kept, not lost.
         self.assertGreaterEqual(memory.MAX_ENTRIES, 120)
+        gone = [row for row in memstore.log_read(self.state) if (row.get("because") or {}).get("source") == "full"]
+        self.assertEqual(sorted(row["title"] for row in gone), sorted(f"条目{n}" for n in range(6)))  # Each in 记录 (T1039).
+        self.assertEqual({(row["who"], row["action"]) for row in gone}, {("bridge", "archive")})
 
     def test_past_the_bytes_limit_the_oldest_goes_first_and_a_tombstone_before_a_live_entry(self):
         gone, _ = memory.add(self.state, PID, "老的", "fact", now=NOW)

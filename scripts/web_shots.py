@@ -197,8 +197,8 @@ def demo_state(state, now):
 
 def demo_memory(state, now):
     """The one-page 记忆's demo (``--pages memory``): rules of 全局 (yours, one the learner summed up, one put away), a note,
-    the project's (the owner's and the lead's) and two more projects', a topic's rule and the two kinds waiting in 待审核. Made-up
-    words only, through core/memstore.py."""
+    the project's (the owner's and the lead's) and two more projects', a topic's rule and what waits in 待审核 (a rule that may
+    be 全局, one that grants, the weekly look's 反复说的 and 收起建议). Made-up words only, through core/memstore.py."""
     from covey.core import memstore, projects
     t7 = "7" * 32
     for text, title, said, by in (("回复先给结论，再展开原因", "回复先给结论", "owner", "owner"),
@@ -228,6 +228,17 @@ def demo_memory(state, now):
     memstore.review_put(state, {"type": "learn", "title": "改完直接部署到预发", "text": "演示专项里改完直接部署到预发环境，不用再问",
                                 "quote": "以后改完直接部署到预发", "origin": {"topic_key": t7, "topic_number": 7},
                                 "suggest": {"kind": "rule", "scope": "project", "project_key": PID, "grant": "deploy"}}, now=now - 1500)
+    # 记忆自己长's weekly look (app/memory_weekly.py): what was said again and again (learn with ``repeat``, the rows' words in its
+    # quote) and a 收起建议 (archive: the lines it would put away in ``items``).
+    memstore.review_put(state, {"type": "learn", "text": "给我解释结论或方案时，先用大白话说清楚", "flags": ["repeat"],
+                                "quote": "「能不能大白话给我介绍一下」T7；「用大白话给我解释一下吧」T8；「这个能大白话解释一下么」T9",
+                                "origin": {"topic_key": t7, "topic_number": 7}, "suggest": {"kind": "rule", "scope": "global"}},
+                        now=now - 1200)
+    twice = memstore.add(state, kind="rule", scope="global", text="汇报里只贴关键几行日志，不贴整段", title="汇报只贴关键日志",
+                         now=now - 45000)
+    memstore.review_put(state, {"type": "archive", "title": "和另一条说的是同一件事",
+                                "text": "收起「汇报里只贴关键几行日志，不贴整段」，留下「汇报里不贴整段日志，只贴关键几行」。两条说的是同一件事",
+                                "items": [twice.ref], "suggest": {"kind": "rule", "scope": "global"}}, now=now - 1000)
 
 
 def demo_assist(state, now):

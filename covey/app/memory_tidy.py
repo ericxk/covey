@@ -304,16 +304,23 @@ class MemoryTidy:
             run = next((run for run in load(state)["runs"] if run.get("id") == run_id), None)
         if run is None or op != "undo" or run.get("undone"):
             return run
+        token = "u-" + secrets.token_hex(6)  # The run's 撤销 is one step of 记录 (its lines put back, each logged).
         for item in run.get("projects") or ():
+            refs = [f"project:{item['id']}:{entry_id}" for entry_id, _, _ in item.get("settled") or ()]
+            was = {ref: memstore.find(state, ref) for ref in refs}
             try:
                 project_memory.unsettle(state, item["id"], [(entry_id, before) for entry_id, before, _ in item.get("settled") or ()],
                                         now=now)
             except KeyError:
                 pass
+            for ref in refs:
+                if was[ref] is not None:
+                    memstore.noted(state, was[ref], ref, who="owner", action="restore", because={"source": "tidy_undo"},
+                                   token=token, now=now)
             for ref, _ in item.get("decided") or ():
                 entry = memstore.find(state, ref)
                 if entry is not None and entry.status == "done":  # Not one changed since (voided, answered anew).
-                    memstore.restore(state, ref, who="owner", because={"source": "tidy_undo"}, now=now)
+                    memstore.restore(state, ref, who="owner", because={"source": "tidy_undo"}, token=token, now=now)
         with lock(state):
             data = load(state)
             for old in data["runs"]:
