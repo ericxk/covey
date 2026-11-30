@@ -30,9 +30,9 @@ if scenario == "model-gone":
           'model "gemini-4-neon" PRIVATE_DETAIL', file=sys.stderr); sys.exit(1)
 if scenario == "crash":
     print("panic: runtime error: index out of range [3] with length 3", file=sys.stderr); sys.exit(2)
-if scenario in ("steer", "steer-between") and "--conversation" in args:
-    scenario = "ok"  # The process after the supplement: the turn goes on and ends.
-if scenario in ("steer", "steer-between"):
+if scenario in ("steer", "steer-between", "hang") and "--conversation" in args:
+    scenario = "ok"  # The process after the supplement (or after the hung request): the turn goes on and ends.
+if scenario in ("steer", "steer-between", "hang", "hang-always"):
     import signal
 
     def interrupted(*_):
@@ -113,6 +113,8 @@ step(2, "ACTIVE", "tool", tool_name="run_command", tool_info={"name": "run_comma
     "CommandLine": "ls", "Cwd": "/x"}})
 if scenario == "slow":
     time.sleep(30)
+if scenario == "hang-tool":
+    time.sleep(2.5)  # A long command: quiet, but its step is under way.
 if scenario == "steer":
     time.sleep(30)
 if scenario == "steer-between":
@@ -120,8 +122,14 @@ if scenario == "steer-between":
     waited = time.monotonic() + 30
     while not os.path.exists(os.environ["FAKE_AGY_RECORD"] + ".go") and time.monotonic() < waited:
         time.sleep(0.05)
-step(2, "DONE", "tool", tool_name="run_command", duration_seconds=0.07, tool_info={
-    "name": "run_command", "parameters": {"CommandLine": "ls"}, "output": "PRIVATE_OUTPUT\r\n"})
+if scenario in ("tool-error", "tool-cancelled"):
+    # agy 1.5.20 (T1051): a tool that failed ends ERROR with tool_info.error, one whose command was stopped CANCELED.
+    step(2, "ERROR" if scenario == "tool-error" else "CANCELED", "tool", tool_name="run_command", tool_info={
+        "name": "run_command", "parameters": {"CommandLine": "ls"},
+        "error": {"type": "TOOL_ERROR", "message": "PRIVATE_ERROR"}})
+else:
+    step(2, "DONE", "tool", tool_name="run_command", duration_seconds=0.07, tool_info={
+        "name": "run_command", "parameters": {"CommandLine": "ls"}, "output": "PRIVATE_OUTPUT\r\n"})
 if scenario == "steer-between":
     time.sleep(30)  # The step is done: the stop for the supplement comes now.
 # A subagent's own step: never the root's answer.
@@ -159,6 +167,8 @@ if scenario == "waits":
     result("SUCCESS", "先看一下目录正在等待子 Agent。\n" + text + "\n")
     sys.exit(0)
 step(3, "ACTIVE", "agent_response", text_delta=text)
+if scenario in ("hang", "hang-always"):
+    time.sleep(60)  # Its model's stream stays open with nothing more (T1051): StallWatch stops it.
 step(3, "DONE", "agent_response", text_delta="\n", duration_seconds=1.0, usage={
     "input_tokens": 2249, "output_tokens": 41, "thinking_tokens": 25, "cache_read_tokens": 11130, "total_tokens": 2290})
 # agy's response joins all the turn wrote: the progress line before the tool, then the answer (1.5.13, T588).

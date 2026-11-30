@@ -579,6 +579,106 @@ class AntigravityTests(unittest.TestCase):
                 steps[data["id"]] = data["status"]
         self.assertEqual(steps["step-2"], "done")  # Its command finished: the stop did not fail it.
 
+    def test_a_tool_that_failed_or_was_stopped_ends_its_step(self):
+        """agy 1.5.20 ends a failed tool ERROR and a stopped one CANCELED: the step ends failed, not 运行中 (T1051)."""
+        for scenario in ("tool-error", "tool-cancelled"):
+            with self.subTest(scenario=scenario):
+                result, events, *_rest = self.run_agy(scenario)
+                self.assertFalse(result.is_error, result.text)
+                tools = [(d["id"], d["status"]) for k, d in events if k == "tool"]
+                self.assertEqual(tools, [("step-2", "running"), ("step-2", "failed")])
+                self.assertNotIn("PRIVATE_ERROR", json.dumps(events, ensure_ascii=False))
+
+    def test_a_step_that_ended_failed_holds_no_supplement(self):
+        """A supplement waits for the running step (AgyControl.steer); one that ended ERROR is not running any more."""
+        from covey.backends.agy.bridge import AgyControl
+        control = AgyControl(lambda *a: None)
+        adapter = AntigravityEventAdapter(lambda *a: None)
+        adapter.control = control
+        row = {"conversation_id": SID, "step_index": 4, "step_type": "tool", "tool_name": "read_file",
+               "tool_info": {"name": "read_file", "parameters": {"Path": "/x/AGENTS.md"}}}
+        adapter.accept({"event": "step_update", "step_update": {**row, "state": "ACTIVE"}}, 1.0)
+        self.assertEqual(list(control.steps), ["step-4"])
+        adapter.accept({"event": "step_update", "step_update": {
+            **row, "state": "ERROR", "tool_info": {**row["tool_info"], "error": {"message": "file does not exist"}}}}, 2.0)
+        self.assertEqual(control.steps, {})
+        self.assertEqual(adapter.steps.running(), [])
+
+    def run_watched(self, scenario):
+        """``scenario`` with StallWatch at 1 s, looking every 0.1 s: (result, events, every process's record)."""
+        from covey.backends.agy import bridge
+        os.environ["FAKE_AGY_SCENARIO"] = scenario
+        events = []
+        with mock.patch.object(bridge, "stall_seconds", return_value=1.0), mock.patch.object(bridge, "STALL_LOOK", 0.1):
+            result = self.backend.run(RunRequest(self.ctx, "做个任务", callbacks=RunCallbacks(
+                event=lambda kind, data, control: events.append((kind, data)), verified_reply=lambda reply: None),
+                inputs=RunInputs(threading.Event(), run_id=RUN)))
+        runs = [json.loads(line) for line in (self.root / "record.json.all").read_text().splitlines()]
+        return result, events, runs
+
+    def test_a_hung_model_request_goes_on_in_the_same_conversation(self):
+        """agy printed nothing with no step under way (its model's stream left open, T1051): StallWatch stops it and the
+        conversation goes on, the model told why and to write its last reply again."""
+        started = time.monotonic()
+        result, events, runs = self.run_watched("hang")
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertFalse(result.is_error, result.text)
+        self.assertEqual((result.text, result.session_id), ("完成", SID))
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(runs[1]["argv"][runs[1]["argv"].index("--conversation") + 1], SID)
+        message = json.loads(runs[1]["stdin"])["message"]["content"]
+        self.assertTrue(message.startswith("（刚才那次模型请求 1 秒没有任何回应"), message)
+        self.assertIn("把它完整地再写一遍", message)
+        notes = [d["text"] for k, d in events if k == "progress_note" and d.get("id") == "agy-stall-1"]
+        self.assertEqual(notes, ["模型请求 1 秒没有回应，已停下这次请求，在同一个会话里接着做（第 1 次）"])
+        steps = {}
+        for kind, data in events:
+            if kind == "tool":
+                steps[data["id"]] = data["status"]
+        self.assertEqual(steps, {"step-2": "done", "step-1-2": "done"})  # Its command was not cut off.
+
+    def test_a_request_that_hangs_every_time_fails_the_turn_as_a_server_fault(self):
+        result, _events, runs = self.run_watched("hang-always")
+        self.assertEqual(len(runs), 3)  # MAX_STALLS times it goes on, the next one ends the turn.
+        self.assertEqual((result.is_error, result.outcome.error_code), (True, "server_fault"))
+        self.assertIn("连续 3 次 1 秒没有回应", result.backend_said)
+
+    def test_a_long_command_is_not_a_hung_request(self):
+        """Quiet while a tool step is under way (a long command, a background one) is never stopped."""
+        result, _events, runs = self.run_watched("hang-tool")
+        self.assertFalse(result.is_error, result.text)
+        self.assertEqual(len(runs), 1)
+
+    def test_a_timer_and_steps_of_a_subagent_keep_the_watch_off(self):
+        from types import SimpleNamespace
+        from covey.backends.agy.bridge import StallWatch, StreamRows
+        rows = StreamRows(None, None, None)
+        watch = StallWatch(SimpleNamespace(), rows, 60)
+        now = time.monotonic()
+        rows.last = now - 61
+        self.assertTrue(watch.hung(now))
+        sub = {"conversation_id": "99999999-2222-4333-8444-555555555555", "step_index": 2, "step_type": "tool",
+               "tool_name": "run_command"}
+        rows.track({**sub, "state": "ACTIVE"})
+        self.assertFalse(watch.hung(now))  # A subagent's command runs.
+        rows.track({**sub, "state": "CANCELED"})
+        self.assertTrue(watch.hung(now))
+        rows.track({"conversation_id": SID, "step_index": 5, "step_type": "tool", "tool_name": "schedule", "state": "DONE",
+                    "tool_info": {"name": "schedule", "parameters": {"DurationSeconds": 300, "Prompt": "看结果"}}})
+        self.assertFalse(watch.hung(now))  # It waits for its timer.
+        self.assertTrue(watch.hung(now + 400))
+        rows.result = {"status": "SUCCESS", "response": "完成"}
+        self.assertFalse(watch.hung(now + 400))  # Its turn is over: only slow to exit.
+
+    def test_stall_minutes_switch(self):
+        from covey.backends.agy.bridge import stall_seconds
+        for raw, seconds in ((None, 600.0), ("0", 0.0), ("3", 180.0), ("x", 600.0), ("-1", 600.0), ("9999", 600.0)):
+            with self.subTest(raw=raw):
+                with mock.patch.dict(os.environ, {} if raw is None else {"COVEY_AGY_STALL_MINUTES": raw}):
+                    if raw is None:
+                        os.environ.pop("COVEY_AGY_STALL_MINUTES", None)
+                    self.assertEqual(stall_seconds(), seconds)
+
     def test_agy_stops_commands_on_this_machine_only(self):
         self.assertTrue(backend_capabilities(self.backend, self.ctx).command_stop)
         self.assertFalse(backend_capabilities(self.backend, dataclasses.replace(self.ctx, device="box")).command_stop)
