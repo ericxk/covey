@@ -82,7 +82,7 @@ export const HomeDrawer: React.FC<{ home: SettingsHomePage; running: number; sta
     if (choice.pick !== 'adopt') setAddRules(false);
   }, [choice.pick]);
   const tplErr: string = W.templateError(W.templateIn(runs), true);
-  const why: string = home.can.switch ? '' : '这个部署的 Covey 不是由服务托管的，网页上换不了：用 ./install --workdir 换';
+  const why: string = home.can.switch ? '' : '这个部署的 Covey 不由服务托管，不能在网页上换。请用 ./install --workdir 更换';
   const ok: boolean = !!check?.ok && !!mode && home.can.switch && !tplErr && !sending && !checking;
   const save = async (): Promise<void> => {
     if (!ok || !mode) return;
@@ -112,14 +112,14 @@ export const HomeDrawer: React.FC<{ home: SettingsHomePage; running: number; sta
         </div>
         <div className="ws-db">
           <div className="ws-f">
-            <span className="l">现在</span>
+            <span className="l">当前</span>
             <div className="now"><span className="mono">{home.path}</span><span className="pill tone-result">{W.KIND_WORD[home.kind]}</span></div>
           </div>
           <div className="ws-f">
             <label className="l" htmlFor="ws-new-home">新的主目录</label>
             <input id="ws-new-home" ref={box} className={`ws-inp${check ? (check.ok ? ' ok' : ' bad') : ''}`} value={input} spellCheck={false} autoComplete="off"
               placeholder="/absolute/team-work" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setInput(e.target.value)} data-testid="home-drawer-input" />
-            <div className="ws-hint">只能是这台机器（Covey 所在）上的目录</div>
+            <div className="ws-hint">只能选 Covey 所在这台机器上的目录</div>
           </div>
           {rows.length ? (
             <ul className="ws-chk" data-testid="home-drawer-checks">
@@ -129,17 +129,17 @@ export const HomeDrawer: React.FC<{ home: SettingsHomePage; running: number; sta
           {check?.ok ? (
             <>
               <div className="ws-f">
-                <span className="l">怎么用这个目录</span>
-                <div className="ws-modes" role="radiogroup" aria-label="怎么用这个目录">
+                <span className="l">使用方式</span>
+                <div className="ws-modes" role="radiogroup" aria-label="使用方式">
                   <button type="button" role="radio" aria-checked={mode === 'seed'} disabled={!choice.seed} className={`ws-mode${mode === 'seed' ? ' on' : ''}${choice.seed ? '' : ' off'}`}
                     onClick={() => setMode('seed')} data-testid="home-drawer-seed">
                     <span className="t"><i aria-hidden="true" />Covey 新建</span>
-                    <span className="d">目录不存在或是空的时候用：建好后写入 AGENTS.md（标准段 + 自己的约定）、CLAUDE.md、.ignore、.skills/，标准段随 Covey 升级</span>
+                    <span className="d">用于不存在或空的目录。Covey 会写入 AGENTS.md（标准段和自己的约定）、CLAUDE.md、.ignore 和 .skills/，标准段随 Covey 升级更新</span>
                   </button>
                   <button type="button" role="radio" aria-checked={mode === 'adopt'} disabled={!choice.adopt} className={`ws-mode${mode === 'adopt' ? ' on' : ''}${choice.adopt ? '' : ' off'}`}
                     onClick={() => setMode('adopt')} data-testid="home-drawer-adopt">
                     <span className="t"><i aria-hidden="true" />接管已有目录</span>
-                    <span className="d">原文件一个都不动。AGENTS.md 整份可在网页改，每次保存前存一份快照，能回滚；不加标准段、不自动升级</span>
+                    <span className="d">不改动已有文件。AGENTS.md 整份都能在网页上编辑，每次保存前自动存快照，可以换回；不加标准段，不随 Covey 升级</span>
                   </button>
                 </div>
                 {choice.why ? <div className="ws-hint">{choice.why}</div> : null}
@@ -147,7 +147,7 @@ export const HomeDrawer: React.FC<{ home: SettingsHomePage; running: number; sta
               {mode === 'adopt' ? (
                 <label className="ws-tick">
                   <input type="checkbox" checked={addRules} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAddRules(e.target.checked)} data-testid="home-drawer-rules" />
-                  <span>在 AGENTS.md 开头加上 Covey 标准段（之后随 Covey 升级；加之前先存快照）</span>
+                  <span>在 AGENTS.md 开头加上 Covey 标准段（之后随 Covey 升级更新，添加前先存快照）</span>
                 </label>
               ) : null}
             </>
@@ -155,13 +155,13 @@ export const HomeDrawer: React.FC<{ home: SettingsHomePage; running: number; sta
           <div className="ws-f">
             <label className="l" htmlFor="ws-new-runs">产物目录</label>
             <input id="ws-new-runs" className={`ws-inp${tplErr ? ' bad' : ''}`} value={runs} spellCheck={false} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setRuns(e.target.value)} />
-            <div className={`ws-hint${tplErr ? ' bad' : ''}`}>{tplErr || <>例：<span className="mono">{example}</span> · 可用 {W.TEMPLATE_VARS.map((v: string) => `{${W.VAR_WORDS[v]}}`).join(' ')}；必须在主目录下面</>}</div>
+            <div className={`ws-hint${tplErr ? ' bad' : ''}`}>{tplErr || <>例：<span className="mono">{example}</span> · 可用变量 {W.TEMPLATE_VARS.map((v: string) => `{${W.VAR_WORDS[v]}}`).join(' ')}，必须在主目录下</>}</div>
           </div>
           <div className="ws-f">
             <span className="l">缓存和临时文件</span>
             <div className="st-opts" role="radiogroup" aria-label="缓存和临时文件">
               {[true, false].map((v: boolean) => (
-                <button key={String(v)} type="button" role="radio" aria-checked={cache === v} className={`st-opt sm${cache === v ? ' on' : ''}`} onClick={() => setCache(v)}>{v ? '放产物目录' : '系统默认'}</button>
+                <button key={String(v)} type="button" role="radio" aria-checked={cache === v} className={`st-opt sm${cache === v ? ' on' : ''}`} onClick={() => setCache(v)}>{v ? '放在产物目录' : '系统默认'}</button>
               ))}
             </div>
             <div className="ws-hint">{W.CACHE_WORDS[cache ? 'on' : 'off']}</div>

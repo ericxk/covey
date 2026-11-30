@@ -37,13 +37,12 @@ export function bytesWord(n: number | null | undefined): string {
   const s: string = v >= 100 || i === 0 ? String(Math.round(v)) : v >= 10 ? v.toFixed(0) : v.toFixed(1).replace(/\.0$/u, '');
   return `${s} ${units[i]}`;
 }
-/** 路径下面那一行小字：话题都从这里开工 · 3 个话题在跑 · 本机可写 · 所在盘剩 2.1 TB */
+/** 路径下面那一行小字：可写 · 磁盘剩余 2.1 TB · 3 个话题在做（状态词照名词表） */
 export function homeFacts(home: Pick<SettingsHomePage, 'can' | 'free'>, running: number): string {
   return [
-    '话题都从这里开工',
-    running > 0 ? `${running} 个话题在跑` : '',
-    home.can.edit ? '本机可写' : '本机写不进',
-    home.free ? `所在盘剩 ${bytesWord(home.free.bytes)}` : '',
+    home.can.edit ? '可写' : '没有写权限',
+    home.free ? `磁盘剩余 ${bytesWord(home.free.bytes)}` : '',
+    running > 0 ? `${running} 个话题在做` : '',
   ].filter(Boolean).join(' · ');
 }
 
@@ -82,30 +81,30 @@ export const shortExample = (example: string, home: string): string => {
   return h && example.startsWith(`${h}/`) ? `…${example.slice(h.length)}` : example;
 };
 export const SCOPE_WORDS: Record<HomeConfig['run_scope'], string> = {
-  topic_day: '按天分一层：同一个话题同一天的几轮放在一起',
-  turn: '每轮一层：每一轮单独一个目录',
+  topic_day: '同一话题同一天的几轮输出放在同一个目录',
+  turn: '每一轮的输出单独放一个目录',
 };
 export const SCOPE_OPTIONS: { value: HomeConfig['run_scope']; text: string }[] = [
-  { value: 'topic_day', text: '按天分一层' },
-  { value: 'turn', text: '每轮一层' },
+  { value: 'topic_day', text: '每天一个目录' },
+  { value: 'turn', text: '每轮一个目录' },
 ];
 export const CACHE_WORDS: Record<'on' | 'off', string> = {
-  on: 'pip、npm、uv 缓存和 TMPDIR 放进本话题产物目录：不写系统盘，话题结束能整目录清掉',
-  off: 'pip、npm、uv 缓存和 TMPDIR 用系统默认的位置（~/.cache、/tmp）',
+  on: 'pip、npm、uv 的缓存和 TMPDIR 放在各话题的产物目录里，不占系统盘，话题结束后可以整个删掉',
+  off: 'pip、npm、uv 的缓存和 TMPDIR 用系统默认位置（~/.cache、/tmp）',
 };
 /** 模板哪里不对（照 Covey core/home_files.py check_template）；没问题是空串 */
 export function templateError(value: string, runs: boolean): string {
   const v: string = value.trim();
   const label: string = runs ? '产物目录' : '脚本目录';
-  if (!v) return `${label}不能空着`;
-  if (Array.from(v).length > TEMPLATE_MAX || /[\r\n\t]/u.test(v)) return `${label}要是一行、最多 ${TEMPLATE_MAX} 字`;
-  if (!v.startsWith('{home}/')) return '要以 {主目录}/ 开头：产物只放在主目录下面';
+  if (!v) return `${label}不能为空`;
+  if (Array.from(v).length > TEMPLATE_MAX || /[\r\n\t]/u.test(v)) return `${label}只能写一行，最多 ${TEMPLATE_MAX} 字`;
+  if (!v.startsWith('{home}/')) return '要以 {主目录}/ 开头，产物只能放在主目录下';
   const names: string[] = Array.from(v.matchAll(/\{([^{}]*)\}/gu), (m: RegExpMatchArray) => m[1]);
   const bad: string | undefined = names.find((n: string) => !TEMPLATE_VARS.includes(n));
-  if (bad !== undefined) return `不认识的变量 {${bad}}：只能用 ${TEMPLATE_VARS.map((n: string) => `{${VAR_WORDS[n]}}`).join(' ')}`;
+  if (bad !== undefined) return `不认识变量 {${bad}}，可用的有 ${TEMPLATE_VARS.map((n: string) => `{${VAR_WORDS[n]}}`).join(' ')}`;
   if (names.filter((n: string) => n === 'home').length > 1) return '{主目录} 只能用一次';
-  if (v.split('/').some((seg: string, i: number) => i > 0 && (seg === '..' || seg === '.' || (seg === '' && i < v.split('/').length - 1)))) return '不能有 ..、. 或空的一层';
-  if (!names.includes('no') && !names.includes('topic8')) return '要带 {话题号} 或 {话题8位}：每个话题一个目录';
+  if (v.split('/').some((seg: string, i: number) => i > 0 && (seg === '..' || seg === '.' || (seg === '' && i < v.split('/').length - 1)))) return '路径里不能有 ..、. 或空的一级';
+  if (!names.includes('no') && !names.includes('topic8')) return '要包含 {话题号} 或 {话题8位}，每个话题才有自己的目录';
   if (runs && !v.endsWith('/{run}')) return '产物目录要以 /{这一轮} 结尾';
   if (!runs && names.includes('run')) return '脚本目录不能带 {这一轮}';
   return '';
@@ -142,19 +141,19 @@ export function switchBanner(sw: HomeSwitch | null | undefined, now: number): Ba
   switch (sw.state) {
     case 'queued':
     case 'waiting':
-      return { tone: 'run', text: `正在换主目录到 ${sw.to}：${sw.waiting.length ? `等${sw.waiting.join('、')}` : '等手上会被打断的事做完'}${waited}`, acts: ['cancel'] };
+      return { tone: 'run', text: `正在换主目录到 ${sw.to}：${sw.waiting.length ? `等${sw.waiting.join('、')}` : '等会被重启打断的任务做完'}${waited}`, acts: ['cancel'] };
     case 'preparing':
     case 'restarting':
     case 'verifying':
       return { tone: 'run', text: '正在重启 Covey，十几秒后自动刷新', acts: [] };
     case 'done':
-      return { tone: 'done', text: `主目录换成了 ${sw.to}；在跑的话题留在原目录跑完`, acts: ['ok'] };
+      return { tone: 'done', text: `主目录已换成 ${sw.to}，在做的话题留在原目录做完`, acts: ['ok'] };
     case 'rolled_back':
       return { tone: 'fail', text: `没换成，已换回 ${sw.from}${sw.error ? `：${sw.error}` : ''}`, acts: ['retry', 'ok'] };
     case 'failed':
       return { tone: 'fail', text: `没换成，主目录没变${sw.error ? `：${sw.error}` : ''}`, acts: ['retry', 'ok'] };
     case 'timeout':
-      return { tone: 'wait', text: `等了 10 分钟还有任务会被打断，先没换${sw.error ? `（${sw.error}）` : ''}`, acts: ['wait', 'cancel'] };
+      return { tone: 'wait', text: `等了 10 分钟仍有任务会被打断，暂时没换${sw.error ? `（${sw.error}）` : ''}`, acts: ['wait', 'cancel'] };
     case 'cancelled':
       return { tone: 'done', text: `已取消，主目录没换${sw.error ? `：${sw.error}` : ''}`, acts: ['ok'] };
     default:
@@ -171,7 +170,7 @@ export interface CheckRow { tone: 'ok' | 'bad' | 'info'; text: string }
 const OK_WORDS: { keys: string[]; text: string }[] = [
   { keys: ['absolute', 'home_dir', 'system'], text: '是绝对路径，不是 /、家目录或系统目录' },
   { keys: ['data', 'install'], text: '不在 Covey 的数据目录和安装目录里' },
-  { keys: ['parent', 'writable'], text: 'Covey 能写' },
+  { keys: ['parent', 'writable'], text: 'Covey 有写权限' },
 ];
 /** 检查结果一条一行：没通过的红叉写原因；通过的几条并成三行绿勾；目录是什么样、是不是 git 仓库、剩多少空间是蓝色说明（不拦） */
 export function checkRows(c: HomeCheck | null | undefined): CheckRow[] {
@@ -187,11 +186,11 @@ export function checkRows(c: HomeCheck | null | undefined): CheckRow[] {
   const f = c.facts;
   if (c.items.every((it) => it.key !== 'absolute' || it.ok) && c.items.length > 1) {
     const has = (b: boolean, what: string): string => `${b ? '有' : '没有'} ${what}`;
-    if (!f.exists) out.push({ tone: 'info', text: '目录还不存在：保存后由 Covey 建好' });
+    if (!f.exists) out.push({ tone: 'info', text: '目录还不存在，保存后由 Covey 创建' });
     else if (f.empty) out.push({ tone: 'info', text: '目录是空的' });
-    else out.push({ tone: 'info', text: `目录已存在：第一层 ${f.entries} 项，${has(f.agents, 'AGENTS.md')}，${has(f.claude, 'CLAUDE.md')}${f.seeded ? '，是 Covey 建过的主目录' : ''}` });
-    if (f.git) out.push({ tone: 'info', text: '这是一个 git 仓库：主目录最好是放仓库的上一层' });
-    if (typeof f.free === 'number') out.push({ tone: 'info', text: `所在盘剩 ${bytesWord(f.free)}` });
+    else out.push({ tone: 'info', text: `目录已存在，最上层有 ${f.entries} 项，${has(f.agents, 'AGENTS.md')}，${has(f.claude, 'CLAUDE.md')}${f.seeded ? '，是 Covey 建过的主目录' : ''}` });
+    if (f.git) out.push({ tone: 'info', text: '这是一个 git 仓库，主目录最好设成放仓库的上一级目录' });
+    if (typeof f.free === 'number') out.push({ tone: 'info', text: `磁盘剩余 ${bytesWord(f.free)}` });
   }
   return out;
 }
@@ -209,14 +208,14 @@ export function modeChoice(c: HomeCheck | null | undefined): ModeChoice {
 }
 /** 重启提示（固定在按钮上方）：在跑的话题在原目录跑完 */
 export function restartWords(running: number): string {
-  return `${running > 0 ? `在跑的 ${running} 个话题在原目录跑完，` : ''}之后新开的从新目录开工；飞书和网页会断开一下，新目录起不来会自动换回。`;
+  return `${running > 0 ? `在做的 ${running} 个话题留在原目录做完，` : ''}之后新开的话题从新目录启动。重启时飞书和网页会断开几秒；新目录启动不了会自动换回。`;
 }
 /** 抽屉底部左边那句：检查中；检查没通过写“先改好路径”；这个部署换不了写为什么；检查过多久 */
 export function drawerFoot(o: { input: string; checking: boolean; check: HomeCheck | null; at: number; now: number; can: boolean; why: string }): string {
-  if (!o.input.trim()) return o.can ? '填新的主目录' : o.why || '这个部署的 Covey 不能在网页上换主目录';
+  if (!o.input.trim()) return o.can ? '填写新的主目录' : o.why || '这个部署不支持在网页上换主目录';
   if (o.checking) return '检查中…';
   if (o.check && !o.check.ok) return '先改好路径';
-  if (!o.can) return o.why || '这个部署的 Covey 不能在网页上换主目录';
+  if (!o.can) return o.why || '这个部署不支持在网页上换主目录';
   if (!o.check) return '';
   return `已检查 · ${o.now - o.at < 5 ? '刚刚' : `${Math.round(o.now - o.at)} 秒前`}`;
 }
@@ -282,10 +281,10 @@ export function foldPaths(paths: SettingsRepoItem[], o: { open: boolean; frozenO
 /** 一台的路径小标题：本机上的常用路径 · 4 */
 export const pathsTitle = (m: Pick<Machine, 'local' | 'title' | 'orphan'>, n: number): string =>
   `${m.orphan ? '这些常用路径' : m.local ? '本机上的常用路径' : `${m.title} 上的常用路径`} · ${n}`;
-/** 本机那一行事实：主目录在这台 · 监控 1 分钟前 */
+/** 本机那一行事实：主目录在这台机器上 · 监控更新于 1 分钟前 */
 export function localFacts(r: SettingsDeviceRow | null, now: number, agoOf: (sec: number | null | undefined, now: number) => string): string {
   const at: number | null | undefined = r?.node?.now?.at;
-  return ['主目录在这台', at ? `监控 ${agoOf(at, now)}` : ''].filter(Boolean).join(' · ');
+  return ['主目录在这台机器上', at ? `监控更新于 ${agoOf(at, now)}` : ''].filter(Boolean).join(' · ');
 }
 /** 一行路径的标签（按机器分组了，不再写在哪台）：类型、状态 */
 export function pathTags(it: SettingsRepoItem): { text: string; tone: 'queued' | 'result' | 'stopped' }[] {
@@ -304,9 +303,9 @@ export function pruneShown<T>(list: readonly T[], open: boolean): { shown: T[]; 
   const shown: T[] = open || list.length <= PRUNE_SHOWN ? [...list] : list.slice(0, PRUNE_SHOWN);
   return { shown, more: list.length - shown.length };
 }
-export const EMPTY_PATHS = '这台上还没有常用路径。话题里用到这台的目录时，会在这里提示你记下。';
-export const NO_MONITOR = '没装监控，这里画不出 CPU、内存、磁盘';
-export const NO_SECRETS = '网页不收密码和私钥：ssh 要能免密登录，钥匙留在 ~/.ssh。';
+export const EMPTY_PATHS = '这台机器上还没有常用路径。话题用到这台机器上的目录时，会在这里提示你添加。';
+export const NO_MONITOR = '没有安装监控节点，看不到 CPU、内存和磁盘用量';
+export const NO_SECRETS = '网页不收集密码和私钥。设备要能 ssh 免密登录，密钥留在 ~/.ssh 里。';
 
 /* ---------- 历史 ---------- */
 export interface HistoryRow { name: string; at: number; size: number; added: number; removed: number; op: string }
@@ -325,4 +324,4 @@ export function whenWord(sec: number): string {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 export const historyLine = (r: HistoryRow): string =>
-  [`${whenWord(r.at)} ${r.op === 'restore' ? '换回前' : '改之前'}的样子`, bytesWord(r.size), r.added || r.removed ? `那次 +${r.added} −${r.removed}` : ''].filter(Boolean).join(' · ');
+  [`${whenWord(r.at)} ${r.op === 'restore' ? '换回前' : '修改前'}的版本`, bytesWord(r.size), r.added || r.removed ? `改动 +${r.added} −${r.removed}` : ''].filter(Boolean).join(' · ');

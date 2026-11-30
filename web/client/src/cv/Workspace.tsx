@@ -127,8 +127,8 @@ const HomeBlock: React.FC<{ home: SettingsHomePage; ops: Ops; running: number; o
         </div>
         <div className="ws-cell" data-testid="home-runs">
           <span className="k">产物目录</span>
-          <span className="v">{c.configured ? <Tpl t={c.runs_template} /> : <span className="ws-faint">还没配：话题的输出放在 Covey 状态目录里</span>}</span>
-          {!edit ? <button type="button" className="st-link" onClick={open} data-testid="home-runs-edit">{c.configured ? '改' : '配置'}</button> : <span />}
+          <span className="v">{c.configured ? <Tpl t={c.runs_template} /> : <span className="ws-faint">未设置，话题的输出放在 Covey 的状态目录里</span>}</span>
+          {!edit ? <button type="button" className="st-link" onClick={open} data-testid="home-runs-edit">{c.configured ? '改' : '设置'}</button> : <span />}
           {c.configured && !edit ? <span className="s">{W.SCOPE_WORDS[c.run_scope]}。例：<span className="mono">{example}</span></span> : null}
           {edit ? (
             <div className="ws-tedit" data-testid="home-runs-form">
@@ -140,12 +140,12 @@ const HomeBlock: React.FC<{ home: SettingsHomePage; ops: Ops; running: number; o
                 <input className={`st-in-t mono${sessErr ? ' bad' : ''}`} value={d.sessions} spellCheck={false} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, sessions: e.target.value })} />
               </label>
               {sessErr ? <span className="ws-hint bad">{sessErr}</span> : <span className="ws-hint">话题的脚本、排查工具和 README 放这里</span>}
-              <div className="st-opts" role="radiogroup" aria-label="一个话题的产物怎么分层">
+              <div className="st-opts" role="radiogroup" aria-label="产物目录按天还是按轮分">
                 {W.SCOPE_OPTIONS.map((o) => (
                   <button key={o.value} type="button" role="radio" aria-checked={d.scope === o.value} className={`st-opt sm${d.scope === o.value ? ' on' : ''}`} onClick={() => setD({ ...d, scope: o.value })}>{o.text}</button>
                 ))}
               </div>
-              <span className="ws-hint">可用 {W.TEMPLATE_VARS.map((v: string) => `{${W.VAR_WORDS[v]}}`).join(' ')}；必须在 {'{主目录}'}/ 下面。只管新开的话题，在跑的照旧</span>
+              <span className="ws-hint">可用变量 {W.TEMPLATE_VARS.map((v: string) => `{${W.VAR_WORDS[v]}}`).join(' ')}，必须在 {'{主目录}'}/ 下。改动只影响之后新开的话题</span>
               <div className="rp-f">
                 <button type="button" className="btn pri sm" disabled={!payload} onClick={save} data-testid="home-runs-save">保存</button>
                 <button type="button" className="btn sm st-quiet" onClick={() => setEdit(false)}>取消</button>
@@ -156,14 +156,13 @@ const HomeBlock: React.FC<{ home: SettingsHomePage; ops: Ops; running: number; o
         </div>
         <div className="ws-cell" data-testid="home-cache">
           <span className="k">缓存和临时文件</span>
-          <span className="v ws-plain">{c.cache_env ? '放产物目录' : '系统默认'}</span>
+          <span className="v ws-plain" data-testid="home-cache-words">{W.CACHE_WORDS[c.cache_env ? 'on' : 'off']}</span>
           <div className="st-opts" role="radiogroup" aria-label="缓存和临时文件">
             {[true, false].map((v: boolean) => (
               <button key={String(v)} type="button" role="radio" aria-checked={c.cache_env === v} disabled={cs?.phase === 'saving'} className={`st-opt sm${c.cache_env === v ? ' on' : ''}`}
-                onClick={() => { if (c.cache_env !== v) void ops.run('home:cache', { what: 'home_config', cache_env: v }); }}>{v ? '放产物目录' : '系统默认'}</button>
+                onClick={() => { if (c.cache_env !== v) void ops.run('home:cache', { what: 'home_config', cache_env: v }); }}>{v ? '放在产物目录' : '系统默认'}</button>
             ))}
           </div>
-          <span className="s">{W.CACHE_WORDS[c.cache_env ? 'on' : 'off']}</span>
           <Receipt s={cs} />
         </div>
       </div>
@@ -199,7 +198,7 @@ const SkillsIgnore: React.FC<{ home: SettingsHomePage; ops: Ops; files: HomeFile
                 <span className="in">SKILL.md</span>
               </div>
             )) : <div className="ws-li"><span className="d">没有 .skills/</span></div>}
-            <div className="ws-foot">只列两层 · 增删在终端里做，话题开工自动带上</div>
+            <div className="ws-foot">只列两层；在终端里增删，话题启动时自动加载</div>
           </div>
         </div>
         <div className="ws-col" data-testid="home-ignore">
@@ -209,7 +208,7 @@ const SkillsIgnore: React.FC<{ home: SettingsHomePage; ops: Ops; files: HomeFile
             <button type="button" className="st-link ws-end" onClick={() => setHist(!hist)}><History aria-hidden="true" />历史</button>
             {home.can.edit && !edit && !long ? <button type="button" className="st-link" onClick={() => { setText(ig?.text ?? ''); setEdit(true); }} data-testid="home-ignore-edit">{ig ? '改' : '新建'}</button> : null}
           </div>
-          {hist ? <HistoryPanel file=".ignore" files={files} now={ig?.text ?? ''} sha={ig?.sha ?? ''} blocked={edit ? '先存好或取消再换回' : ''} onClose={() => setHist(false)} onRestored={() => setEdit(false)} /> : null}
+          {hist ? <HistoryPanel file=".ignore" files={files} now={ig?.text ?? ''} sha={ig?.sha ?? ''} blocked={edit ? '先保存或取消，再换回' : ''} onClose={() => setHist(false)} onRestored={() => setEdit(false)} /> : null}
           <div className="ws-card">
             {edit ? (
               <div className="ws-igedit">
@@ -224,7 +223,7 @@ const SkillsIgnore: React.FC<{ home: SettingsHomePage; ops: Ops; files: HomeFile
             ) : ig ? (
               <pre className="ws-ign">{W.ignoreLines(ig.text).map((l: W.IgnoreLine, i: number) => <span key={i} className={l.comment ? 'c' : ''}>{l.text}{'\n'}</span>)}</pre>
             ) : <div className="ws-li"><span className="d">没有 .ignore</span></div>}
-            <div className="ws-foot">{long ? `只显示前 200 行（共 ${ig?.lines} 行），太长了在终端里改` : 'rg 和话题里的搜索都跳过这些'}</div>
+            <div className="ws-foot">{long ? `只显示前 200 行（共 ${ig?.lines} 行），请在终端里修改` : '话题里用 rg 搜索时跳过这些路径'}</div>
           </div>
           <Receipt s={s} />
         </div>
@@ -349,7 +348,7 @@ export const WorkspacePane: React.FC = () => {
   return (
     <div className="mc mc-embed ws" data-testid="workspace">
       <p className="mc-intro" data-testid="workspace-intro">
-        Covey 在哪儿开工、用哪些机器和目录。怎么跟你配合、哪些事不用再问，在<Link to={PD.MEMORY_TO}>「记忆」</Link>里。
+        设置 Covey 从哪个目录启动话题、能用哪些机器和路径。你的偏好和授权在<Link to={PD.MEMORY_TO}>「记忆」</Link>里。
       </p>
       {review.notice}
       {home ? <SwitchBanner home={home} ops={ops} onRetry={(to: string) => setDrawer(to)} /> : null}

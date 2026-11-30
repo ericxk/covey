@@ -101,10 +101,10 @@ export function workspaceItems(data: Pick<SettingsData, 'home' | 'repos' | 'node
   if (homePath) add('home', '主目录', [homePath, home ? (home.kind === 'seeded' ? 'Covey 新建' : '接管') : ''].filter(Boolean).join(' · '), at('home'), 'home 工作目录 workdir 开工');
   if (home) {
     const c = home.config;
-    add('runs', '产物目录', c.configured ? c.runs_template : '还没配：话题的输出放在 Covey 状态目录里', at('home'), 'runs 输出 产物 模板 脚本目录 sessions');
-    add('cache', '缓存和临时文件', c.cache_env ? '放产物目录' : '系统默认', at('home'), 'cache tmp tmpdir 临时 缓存 pip npm uv');
+    add('runs', '产物目录', c.configured ? c.runs_template : '未设置，话题的输出放在 Covey 的状态目录里', at('home'), 'runs 输出 产物 模板 脚本目录 sessions');
+    add('cache', '缓存和临时文件', c.cache_env ? '放在产物目录' : '系统默认', at('home'), 'cache tmp tmpdir 临时 缓存 pip npm uv');
     const a = home.agents;
-    add('agents', 'AGENTS.md', a ? (a.rules ? `Covey 标准段第 ${a.rules.version} 版 + 自己的约定 ${a.own_lines} 行` : '整份自己管') : '还没有', at('agents'),
+    add('agents', 'AGENTS.md', a ? (a.rules ? `Covey 标准段第 ${a.rules.version} 版 + 自己的约定 ${a.own_lines} 行` : '整份由你维护') : '还没有', at('agents'),
       'claude.md 打理规范 标准段 自己的约定 环境 规范');
     add('ignore', '搜索排除', home.ignore ? `.ignore · ${home.ignore.lines} 行` : '没有 .ignore', at('skills'), '.ignore ignore rg 忽略 排除');
     add('skills', '技能', home.skills.length ? `.skills/ · ${home.skills.length} 项` : '没有 .skills/', at('skills'), 'skills skill .skills 技能');

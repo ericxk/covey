@@ -8,13 +8,13 @@ import * as W from './workspace';
 
 /* 工作空间「本机与设备」里每台机器下面的常用路径（B2，从原来的 PathsDevices.tsx 拆出来）：一条一行（名字、类型、状态、分支，用途，
    路径 · 写法 · 最近用过 · 在跑几个话题），「看 AGENTS.md」只读预览前 12 行（本机仓库按需读，repo_rules_peek；设备上的不读），「改」「移除」；
-   「＋ 记一条」的表单是列表最后一行；本机卡底部可清理的 worktree 一条一个「清理」（worktrees_prune，先确认）。 */
+   「＋ 添加路径」的表单是列表最后一行；本机卡底部可清理的 worktree 一条一个「清理」（worktrees_prune，先确认）。 */
 
 export type Peek = { file: string; head: string; lines: number; cut?: boolean } | undefined;
 
 /** 仓库 AGENTS.md 的只读预览：前 12 行，左边一条竖线，最后写共几行、在哪改 */
 const PeekBox: React.FC<{ it: SettingsRepoItem; peek: Peek; state?: Phase }> = ({ it, peek, state }) => {
-  if (it.device) return <div className="ws-prev"><p className="more">在 {it.device} 上，网页不读远端文件</p></div>;
+  if (it.device) return <div className="ws-prev"><p className="more">文件在 {it.device} 上，网页不读取远端文件</p></div>;
   if (state?.phase === 'failed') return <div className="ws-prev"><p className="more bad">{state.message}</p></div>;
   if (!peek) return <div className="ws-prev"><p className="more">读取中…</p></div>;
   const p = W.peekLines(peek, 12);
@@ -22,7 +22,7 @@ const PeekBox: React.FC<{ it: SettingsRepoItem; peek: Peek; state?: Phase }> = (
     <div className="ws-prev" data-testid="path-peek">
       <div className="h"><FileText aria-hidden="true" />仓库的 {peek.file} · 只读预览</div>
       <pre>{p.lines.join('\n')}</pre>
-      <p className="more">共 {p.total} 行{peek.cut ? '（很长，只读了开头）' : ''} · 在终端或仓库里改</p>
+      <p className="more">共 {p.total} 行{peek.cut ? '（文件较长，只读了开头）' : ''} · 在终端或仓库里修改</p>
     </div>
   );
 };
@@ -135,7 +135,7 @@ export const PathAdd: React.FC<{ ops: Ops; device: string; devices: SettingsRepo
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => setNote(e.target.value)} onKeyDown={onKey} />
       </div>
       <div className="pd-form-ft">
-        <span className="pd-hint">{device ? '远端路径由这台设备校验；只能原地改。' : '含 .git 的认作仓库，否则是目录（只能原地改）。'}</span>
+        <span className="pd-hint">{device ? '远端路径由这台设备校验，只能原地修改。' : '含 .git 的识别为仓库，否则按目录处理（只能原地修改）。'}</span>
         <button type="button" className="st-link" onClick={onClose}>收起</button>
       </div>
       <Receipt s={s} />
@@ -157,7 +157,7 @@ export const Prunable: React.FC<{ p: SettingsReposPage; ops: Ops }> = ({ p, ops 
   return (
     <div className="ws-wt" data-testid="worktree-prune">
       <div className="ws-wt-h">
-        <GitBranch aria-hidden="true" /><b>worktree {total} 个{list.length ? `，${list.length} 个可清理` : '，都在用'}</b>
+        <GitBranch aria-hidden="true" /><b>worktree {total} 个{list.length ? `，${list.length} 个可清理` : '，都在使用'}</b>
         {list.length > 1 && ask !== '*' ? <button type="button" className="st-link ws-end" disabled={ops.st[aid]?.phase === 'saving'} onClick={() => setAsk('*')}>全部清理</button> : null}
       </div>
       {ask === '*' ? (
@@ -179,7 +179,7 @@ export const Prunable: React.FC<{ p: SettingsReposPage; ops: Ops }> = ({ p, ops 
           </div>
         );
       })}
-      {more ? <button type="button" className="ws-fold ws-wt-more" onClick={() => setOpen(true)} data-testid="worktree-more"><ChevronRight aria-hidden="true" />再看 {more} 个</button> : null}
+      {more ? <button type="button" className="ws-fold ws-wt-more" onClick={() => setOpen(true)} data-testid="worktree-more"><ChevronRight aria-hidden="true" />展开其余 {more} 个</button> : null}
       {open && list.length > W.PRUNE_SHOWN ? <button type="button" className="ws-fold ws-wt-more" onClick={() => setOpen(false)}>收起</button> : null}
     </div>
   );

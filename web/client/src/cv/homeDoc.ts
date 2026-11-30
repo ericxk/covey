@@ -119,7 +119,7 @@ export function rulesPart(text: string): RulesPart | null {
   };
 }
 /** 标准段卡片下面那一行：7 节：开工先查常用路径 · 产物放哪 · … */
-export const headsLine = (heads: string[]): string => (heads.length ? `${heads.length} 节：${heads.join(' · ')}` : '');
+export const headsLine = (heads: string[]): string => (heads.length ? `共 ${heads.length} 节：${heads.join(' · ')}` : '');
 
 /* ---------- 冲突 ---------- */
 const norm = (s: string): string => s.replace(/\s+$/gmu, '').trim();
@@ -223,8 +223,8 @@ export function hunks(d: readonly DiffLine[], ctx = 3): (DiffLine | { op: 'skip'
 export type DocPhase = 'idle' | 'dirty' | 'saving' | 'saved' | 'failed' | 'conflict';
 const CLAUDE_WORDS: Record<string, string> = {
   same: '已同步 CLAUDE.md',
-  symlink: 'CLAUDE.md 是软链接，跟着走',
-  differs: 'CLAUDE.md 和 AGENTS.md 不一样，没动它',
+  symlink: 'CLAUDE.md 是指向它的软链接',
+  differs: 'CLAUDE.md 和 AGENTS.md 内容不同，没有同步',
   absent: '',
 };
 export const claudeWords = (c: string | null | undefined): string => CLAUDE_WORDS[c ?? ''] ?? '';
@@ -233,7 +233,7 @@ export function phaseWords(p: DocPhase, o: { claude?: string; error?: string }):
     case 'dirty': return '未保存';
     case 'saving': return '保存中…';
     case 'failed': return `没存上：${o.error || '稍后再试'}`;
-    case 'conflict': return '终端里有人改过这份文件，没有覆盖';
+    case 'conflict': return '终端里改过这份文件，网页上的改动没有写入';
     default: return ['已保存', claudeWords(o.claude)].filter(Boolean).join(' · ');
   }
 }

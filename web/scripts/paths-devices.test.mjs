@@ -202,7 +202,7 @@ test('页面：设置左侧目录模型下面是工作空间、记忆，各挂�
   const search = src('Search.tsx');
   for (const have of ['data-testid="search-path-hit"', 'data-testid="search-device-hit"', 'hrefIn(m.scope, m.code)']) assert.ok(search.includes(have), have);
   const pd = ws + src('MachineCard.tsx') + src('PathRows.tsx');
-  for (const have of ['data-testid="paths-home"', '添加远端设备', '记一条', 'id="ws-devices"', 'W.pathId(it.name)', "what: 'device_check'", 'DV.accessPayload', 'RP.repoSetPayload', 'RP.prunePayload']) assert.ok(pd.includes(have), have);
+  for (const have of ['data-testid="paths-home"', '添加远端设备', '添加路径', 'id="ws-devices"', 'W.pathId(it.name)', "what: 'device_check'", 'DV.accessPayload', 'RP.repoSetPayload', 'RP.prunePayload']) assert.ok(pd.includes(have), have);
   const shell = src('Shell.tsx');
   assert.ok(!shell.includes('nav-memory') && !shell.includes('<span className="t">记忆</span>'), '侧栏主导航没有记忆');
   assert.ok(shell.includes('data-testid="settings-pending"') && shell.includes('data-testid="tab-settings-pending"'), '左下角和手机底栏的「设置」透出待审核');

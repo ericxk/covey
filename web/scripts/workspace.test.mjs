@@ -67,7 +67,7 @@ test('产物目录模板：变量写成中文淡色块、按天还是每轮的�
   assert.match(W.templateError('{home}/runs/{date}/{run}', true), /话题号/u);
   assert.match(W.templateError('{home}/runs/{no}', true), /这一轮/u);
   assert.match(W.templateError('{home}/s/{no}/{run}', false), /不能带/u);
-  assert.match(W.templateError('', true), /空着/u);
+  assert.match(W.templateError('', true), /不能为空/u);
   const cur = { runs_template: '{home}/r/{no}/{run}', sessions_template: '{home}/s/{no}', cache_env: false, run_scope: 'topic_day', configured: true };
   assert.equal(W.configPayload(cur, { runs: '{主目录}/r/{话题号}/{这一轮}', sessions: '{home}/s/{no}', scope: 'topic_day' }), null, '没变不发');
   assert.deepEqual(W.configPayload(cur, { runs: '{home}/r/{no}/{run}', sessions: '{home}/s/{no}', scope: 'turn' }), { what: 'home_config', run_scope: 'turn' });
@@ -79,7 +79,7 @@ test('产物目录模板：变量写成中文淡色块、按天还是每轮的�
 test('主目录一行事实和换主目录的横幅：等空闲能取消、重启中没有按钮、完成「知道了」、换回了「再试一次」、等太久「再等等」', () => {
   assert.equal(W.bytesWord(2.3 * 1024 ** 4), '2.3 TB');
   assert.equal(W.bytesWord(512 * 1024 ** 3), '512 GB');
-  assert.equal(W.homeFacts({ can: { edit: true, switch: true }, free: { bytes: 2.3 * 1024 ** 4 } }, 3), '话题都从这里开工 · 3 个话题在跑 · 本机可写 · 所在盘剩 2.3 TB');
+  assert.equal(W.homeFacts({ can: { edit: true, switch: true }, free: { bytes: 2.3 * 1024 ** 4 } }, 3), '可写 · 磁盘剩余 2.3 TB · 3 个话题在做');
   const sw = (state, extra = {}) => ({ id: 'hs-1', state, from: '/absolute/work', to: '/absolute/team-work', mode: 'adopt', waiting: [], since: 1000, error: '', ...extra });
   assert.equal(W.switchBanner(null, 0), null);
   assert.equal(W.switchBanner(sw('checked'), 0), null, '只是检查过不画');
@@ -87,7 +87,7 @@ test('主目录一行事实和换主目录的横幅：等空闲能取消、重�
   assert.deepEqual([wait.tone, wait.acts], ['run', ['cancel']]);
   assert.match(wait.text, /等代答批次在发送（已等 40 秒）/u);
   assert.deepEqual(W.switchBanner(sw('restarting'), 0).acts, []);
-  assert.deepEqual(W.switchBanner(sw('done'), 0), { tone: 'done', text: '主目录换成了 /absolute/team-work；在跑的话题留在原目录跑完', acts: ['ok'] });
+  assert.deepEqual(W.switchBanner(sw('done'), 0), { tone: 'done', text: '主目录已换成 /absolute/team-work，在做的话题留在原目录做完', acts: ['ok'] });
   const back = W.switchBanner(sw('rolled_back', { error: '新目录写不进（权限不够）' }), 0);
   assert.deepEqual([back.tone, back.acts, back.text], ['fail', ['retry', 'ok'], '没换成，已换回 /absolute/work：新目录写不进（权限不够）']);
   assert.deepEqual(W.switchBanner(sw('timeout'), 0).acts, ['wait', 'cancel']);
@@ -101,8 +101,8 @@ test('抽屉：检查结果分条（绿勾、红叉、蓝色说明），两张�
   const facts = (f = {}) => ({ exists: true, empty: false, entries: 214, agents: true, claude: false, seeded: false, git: false, free: 2.3 * 1024 ** 4, ...f });
   const ok = { ok: true, items: items(), facts: facts() };
   const rows = W.checkRows(ok);
-  assert.deepEqual(rows.filter((r) => r.tone === 'ok').map((r) => r.text), ['是绝对路径，不是 /、家目录或系统目录', '不在 Covey 的数据目录和安装目录里', 'Covey 能写']);
-  assert.ok(rows.some((r) => r.tone === 'info' && r.text === '目录已存在：第一层 214 项，有 AGENTS.md，没有 CLAUDE.md'));
+  assert.deepEqual(rows.filter((r) => r.tone === 'ok').map((r) => r.text), ['是绝对路径，不是 /、家目录或系统目录', '不在 Covey 的数据目录和安装目录里', 'Covey 有写权限']);
+  assert.ok(rows.some((r) => r.tone === 'info' && r.text === '目录已存在，最上层有 214 项，有 AGENTS.md，没有 CLAUDE.md'));
   assert.deepEqual(W.modeChoice(ok), { seed: false, adopt: true, pick: 'adopt', why: '这个目录不是空的，只能接管。' });
   assert.deepEqual(W.modeChoice({ ...ok, facts: facts({ exists: false, entries: 0 }) }), { seed: true, adopt: false, pick: 'seed', why: '目录还不存在，只能由 Covey 新建。' });
   assert.deepEqual(W.modeChoice({ ...ok, facts: facts({ empty: true, entries: 0 }) }).pick, 'seed', '空目录两张都能选，默认新建');
@@ -119,7 +119,7 @@ test('抽屉：检查结果分条（绿勾、红叉、蓝色说明），两张�
   assert.equal(W.drawerFoot({ input: '/home/me', checking: false, check: home, at: 0, now: 0, can: false, why: '换不了' }), '先改好路径', '路径不对先说路径');
   assert.deepEqual(W.checkRows({ ok: false, items: [{ key: 'absolute', ok: false, words: '要写完整路径，从 / 开头' }], facts: facts({ exists: false }) }),
     [{ tone: 'bad', text: '要写完整路径，从 / 开头' }], '不是绝对路径：只有一条，不写目录的说明');
-  assert.match(W.restartWords(3), /在跑的 3 个话题在原目录跑完/u);
+  assert.match(W.restartWords(3), /在做的 3 个话题留在原目录做完/u);
 });
 
 test('链接指到哪一块：?path=、?device=、?at=home|agents|skills|devices|suggest；?change=home 打开抽屉', () => {
@@ -184,7 +184,7 @@ test('标准段：标记恰好一对才拆（前面的、标准段、自己的�
   const own = '\n## 自己的约定\n\n写在这下面。\n';
   const p = H.rulesPart(`前言\n${rules}${own}`);
   assert.deepEqual([p.prefix, p.rules, p.own, p.version, p.heads], ['前言\n', rules, own, 2, ['搜索纪律', '产物放哪']]);
-  assert.equal(H.headsLine(p.heads), '2 节：搜索纪律 · 产物放哪');
+  assert.equal(H.headsLine(p.heads), '共 2 节：搜索纪律 · 产物放哪');
   assert.equal(H.rulesPart(rules.replace(' v2', '') + own).version, 0, '旧标记没有版本是 0');
   assert.equal(H.rulesPart(rules + rules + own), null, '两对');
   assert.equal(H.rulesPart(own), null, '没有');
@@ -210,7 +210,7 @@ test('冲突：「在磁盘版上接着改」把网页上新加或改过的块�
   assert.deepEqual(h.map((x) => (x.op === 'skip' ? `…${x.n}` : x.op)), ['…13', '=', '=', '-', '+', '=', '=', '…12']);
   assert.equal(H.phaseWords('saved', { claude: 'same' }), '已保存 · 已同步 CLAUDE.md');
   assert.equal(H.phaseWords('saved', { claude: 'absent' }), '已保存', '接管的主目录没有 CLAUDE.md：不提');
-  assert.equal(H.claudeWords('differs'), 'CLAUDE.md 和 AGENTS.md 不一样，没动它');
+  assert.equal(H.claudeWords('differs'), 'CLAUDE.md 和 AGENTS.md 内容不同，没有同步');
   assert.equal(H.lessEscapes('配置 app\\_id 和 COVEY\\_HOME；`a\\_b` 不动；\\_开头的不动\n```\nx\\_y\n```'), '配置 app_id 和 COVEY_HOME；`a\\_b` 不动；\\_开头的不动\n```\nx\\_y\n```');
 });
 
@@ -221,7 +221,7 @@ test('历史：一行一份快照（新的在前、最多 30 份），配上存�
   const rows = W.historyRows(snaps, log, 'AGENTS.md');
   assert.equal(rows.length, 30);
   assert.deepEqual([rows[0].added, rows[0].removed, rows[1].added], [3, 1, 0], '.ignore 的那行不算到 AGENTS.md 上');
-  assert.match(W.historyLine(rows[0]), /改之前的样子 · 6\.2 KB · 那次 \+3 −1$/u);
+  assert.match(W.historyLine(rows[0]), /修改前的版本 · 6\.2 KB · 改动 \+3 −1$/u);
   assert.deepEqual(W.ignoreLines('# 注释\n*-data/\n').map((l) => l.comment), [true, false]);
   assert.deepEqual(W.pruneShown([1, 2, 3, 4, 5], false), { shown: [1, 2, 3], more: 2 }, '可清理的 worktree 多于 3 个只露 3 个');
   assert.deepEqual(W.pruneShown([1, 2, 3, 4, 5], true), { shown: [1, 2, 3, 4, 5], more: 0 });
@@ -237,11 +237,11 @@ test('页面源码：拆成 Workspace、HomeDrawer、HomeDoc、MachineCard、Pat
   const mc = src('MachineCard.tsx');
   assert.ok(mc.includes('<DeviceMonitor r={r} range={c.range} now={now} />') && mc.includes('W.NO_MONITOR') && mc.includes('DM.RANGE_KEY'));
   const doc = src('HomeDoc.tsx');
-  for (const have of ["from '@tiptap/markdown'", 'H.assemble(', "what: 'home_snapshot_peek'", "what: 'home_file_restore'", "what: 'home_file_save'", 'base_sha: s.saved.sha', 'own: text', '用磁盘上的重来', '在磁盘版上接着改', '看对比', 'Covey 标准段', '自己的约定 · 升级不动这里', '新开的话题读新版']) assert.ok(doc.includes(have), have);
+  for (const have of ["from '@tiptap/markdown'", 'H.assemble(', "what: 'home_snapshot_peek'", "what: 'home_file_restore'", "what: 'home_file_save'", 'base_sha: s.saved.sha', 'own: text', '用磁盘上的重来', '在磁盘版上接着改', '看对比', 'Covey 标准段', '自己的约定 · Covey 升级时保留', '对之后新开的话题生效']) assert.ok(doc.includes(have), have);
   const dr = src('HomeDrawer.tsx');
   for (const have of ["what: 'home_check'", "what: 'home_set'", 'CHECK_MS = 400', '先改好路径', '保存并重启 Covey', '在 AGENTS.md 开头加上 Covey 标准段']) assert.ok(dr.includes(have) || src('workspace.ts').includes(have), have);
   const pr = src('PathRows.tsx');
-  assert.ok(pr.includes('W.peekLines(peek, 12)') && pr.includes('网页不读远端文件'));
+  assert.ok(pr.includes('W.peekLines(peek, 12)') && pr.includes('网页不读取远端文件'));
   const css = src('workspace.css');
   assert.match(css, /\.cv \.ws-drawer\{[^}]*width:520px/u);
   assert.match(css.slice(css.indexOf('@media (max-width:640px)')), /\.cv \.ws-drawer\{[^}]*height:92vh/u);

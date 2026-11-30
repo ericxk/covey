@@ -439,7 +439,7 @@ export const keepInMemoryOp = (r: Pick<MemoryReviewItem, 'key'>): MemoryEditPayl
 /** 工作空间里「写进 AGENTS.md」（B1）：看预览时 AGENTS.md 的 sha 作 base，Covey 重读磁盘对不上就不写（终端里有人改过） */
 export const writeAgentsOp = (r: Pick<MemoryReviewItem, 'key'>, sha: string): MemoryEditPayloadV43 => op('accept', [r.key], { to: 'agents', base: sha });
 /** 工作空间里 AGENTS.md 建议的一行灰字 */
-export const ENV_HERE_WORDS = '像本机环境说明，建议写进主目录的 AGENTS.md（先看预览再写），也可以改记进记忆';
+export const ENV_HERE_WORDS = '内容像本机的环境说明，建议写进主目录的 AGENTS.md（写入前先预览），也可以改记进记忆';
 /** 预览里写进去之前的最后几行：Covey 新建的主目录接在「自己的约定」后面（own），接管的接在整份文件后面 */
 export function agentsTail(a: { text: string; own: string | null } | null | undefined, n = 4): { where: string; lines: string[] } {
   if (!a) return { where: '', lines: [] };

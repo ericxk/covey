@@ -278,9 +278,9 @@ export const EnvCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx; home: SettingsHo
   const busy: boolean = rc?.phase === 'sending';
   const line: string = (r.env?.line || (r.text ? `- ${r.text.split(/\s+/u).join(' ')}` : '')).trim();
   const why: string = r.env?.why ?? '';
-  const noFile: string = !home ? '这个版本的 Covey 还没推主目录，网页写不进 AGENTS.md'
-    : !home.can.edit ? '主目录现在写不进，网页上改不了 AGENTS.md'
-      : !home.agents ? '主目录还没有 AGENTS.md，先在下面写几句存一份'
+  const noFile: string = !home ? '这个版本的 Covey 没有同步主目录，网页上不能写 AGENTS.md'
+    : !home.can.edit ? '主目录没有写权限，网页上不能改 AGENTS.md'
+      : !home.agents ? '主目录还没有 AGENTS.md，先在下面写一些内容保存'
         : home.agents.error ? `AGENTS.md ${home.agents.error}` : docBusy;
   const tail = agentsTail(agents ?? null);
   const from: string = r.from?.topic_number ? `T${r.from.topic_number}` : '';
@@ -292,14 +292,14 @@ export const EnvCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx; home: SettingsHo
       </div>
       <div className="mc-meta wrap">{ENV_HERE_WORDS}</div>
       <p className="mc-text mono wrap">{line}</p>
-      {why ? <span className="mc-sub">为什么像环境说明：{why}</span> : null}
+      {why ? <span className="mc-sub">判断为环境说明的原因：{why}</span> : null}
       {r.quote ? <span className="mc-sub">你的原话：“{r.quote}”</span> : null}
       {from ? <span className="mc-sub">出处：{r.from?.topic_key ? <Link to={`/topics/${encodeURIComponent(r.from.topic_key)}`}>{from}</Link> : from}</span> : null}
       {open ? (
         <div className="ws-preview" data-testid="workspace-env-preview">
           {!agents ? <span className="mc-sub">读取 AGENTS.md…</span> : (
             <>
-              <span className="mc-sub">{tail.where}，写之前存一份快照，写完能撤销</span>
+              <span className="mc-sub">{tail.where}。写入前会存快照，写入后可以撤销</span>
               <pre className="ws-pre">{tail.lines.length ? <>{tail.lines.join('\n')}{'\n'}</> : null}<mark>{line}</mark></pre>
             </>
           )}
@@ -347,12 +347,12 @@ const Unified: React.FC<{ from: string; to: string }> = ({ from, to }) => {
   const d = useMemo(() => H.lineDiff(from, to), [from, to]);
   const st = H.diffStat(d);
   const parts = useMemo(() => H.hunks(d, 2), [d]);
-  if (!st.added && !st.removed) return <p className="ws-hint">这一版和现在一模一样</p>;
+  if (!st.added && !st.removed) return <p className="ws-hint">这一版和当前内容相同</p>;
   return (
     <div className="ws-diff" data-testid="home-history-diff">
       <div className="ws-diff-h">这一版 → 现在：+{st.added} −{st.removed}</div>
       {parts.map((x, i: number) => (x.op === 'skip'
-        ? <div key={i} className="ws-dl skip">… 没变的 {x.n} 行</div>
+        ? <div key={i} className="ws-dl skip">… {x.n} 行没有变化</div>
         : <div key={i} className={`ws-dl ${x.op === '+' ? 'add' : x.op === '-' ? 'del' : ''}`}><i>{x.op === '=' ? ' ' : x.op}</i><span>{x.text}</span></div>))}
     </div>
   );
@@ -386,10 +386,10 @@ export const HistoryPanel: React.FC<{ file: HomeFile; files: HomeFiles | null; n
     <div className="ws-hist" data-testid={`home-history-${file === '.ignore' ? 'ignore' : 'agents'}`}>
       <div className="ws-hist-h">
         <b>{file} 的历史</b>
-        <span className="ws-hint">网页上每次保存前存一份（最多 30 份、30 天）</span>
+        <span className="ws-hint">网页上每次保存前自动存一份，最多保留 30 份、30 天</span>
         <button type="button" className="st-link ws-end" onClick={onClose}>收起</button>
       </div>
-      {!rows.length ? <p className="ws-hint">还没有历史：网页上第一次保存时会先存一份改之前的样子</p> : (
+      {!rows.length ? <p className="ws-hint">还没有历史版本。第一次在网页上保存时，会先存下修改前的版本</p> : (
         <ul className="ws-hl">
           {rows.map((h: W.HistoryRow) => {
             const s = st[h.name];
@@ -405,7 +405,7 @@ export const HistoryPanel: React.FC<{ file: HomeFile; files: HomeFiles | null; n
                 </div>
                 {ask === h.name ? (
                   <div className="st-edit st-ask">
-                    <span className="st-usev">换回这一版？现在的内容会先存一份快照，之后也能换回来</span>
+                    <span className="st-usev">换回这一版？当前内容会先存为快照，之后还能换回来</span>
                     <button type="button" className="btn sm pri" onClick={() => void restore(h.name)} data-testid="home-history-restore-ok">换回</button>
                     <button type="button" className="btn sm st-quiet" onClick={() => setAsk('')}>取消</button>
                   </div>
@@ -555,11 +555,11 @@ export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryRev
     setConflict(null);
     if (fresh) {
       ed.current?.append(fresh);
-      setHeld(`已把你在网页上新加或改过的 ${m.added} 块接在磁盘版末尾：看一眼再存`);
+      setHeld(`已把你在网页上新增或修改的 ${m.added} 块接在磁盘版末尾，确认后再保存`);
       setPhase('dirty');
     } else {
       setPhase('saved');
-      setNotice('磁盘版里已经有你的改动，没有要接的');
+      setNotice('磁盘版已包含你的改动，不需要合并');
     }
   };
 
@@ -567,16 +567,16 @@ export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryRev
   const latest: number | undefined = home.agents?.rules?.latest;
   const words: string = phase === 'idle' ? (saved ? H.phaseWords('saved', { claude }) : '') : H.phaseWords(phase, { claude, error });
   const sizeKb: string = home.agents ? `${(home.agents.size / 1024).toFixed(1)} KB` : '';
-  const docBusy: string = phase === 'dirty' || phase === 'saving' || phase === 'conflict' ? 'AGENTS.md 正在改，先等它存好' : '';
+  const docBusy: string = phase === 'dirty' || phase === 'saving' || phase === 'conflict' ? 'AGENTS.md 还没保存完，请稍等' : '';
   return (
     <section className="pd-sec ws-sec" id="ws-agents" aria-label="主目录的 AGENTS.md" data-testid="home-doc">
       <div className="pd-h">
         <h3 className="pd-t">主目录的 AGENTS.md</h3>
         <span className={`ws-save ${phase}`} data-testid="home-doc-state"><i aria-hidden="true" />{words}</span>
-        {saved && phase !== 'conflict' ? <span className="ws-faint">新开的话题读新版</span> : null}
+        {saved && phase !== 'conflict' ? <span className="ws-faint">对之后新开的话题生效</span> : null}
         <button type="button" className={`st-link ws-end${hist ? ' on' : ''}`} onClick={() => setHist(!hist)} data-testid="home-doc-history"><History aria-hidden="true" />历史</button>
       </div>
-      <p className="ws-sub">这台机器上怎么干活：目录约定、搜索纪律、工具路径、仓库入口。每个话题开工先读它。点字直改，停笔自动保存。</p>
+      <p className="ws-sub">每个话题启动时先读这份文件，写这台机器的目录约定、搜索规则、工具路径和仓库入口。点文字直接修改，自动保存。</p>
       {envRows.length && ctx ? (
         <ul className="mc-list ws-envs" id="ws-suggest-env" data-testid="workspace-review">
           {envRows.map((r: MemoryReviewItem) => <EnvCard key={r.key} r={r} ctx={ctx} home={home} agents={agents} busy={docBusy} />)}
@@ -584,17 +584,17 @@ export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryRev
       ) : null}
       {hist ? (
         <HistoryPanel file="AGENTS.md" files={files} now={agents?.text ?? ''} sha={diskSha} blocked={docBusy}
-          onClose={() => setHist(false)} onRestored={() => setNotice('已换回；之前的内容存了一份快照')} />
+          onClose={() => setHist(false)} onRestored={() => setNotice('已换回，之前的内容已存为快照')} />
       ) : null}
       {conflict ? (
         <div className="ws-conflict" role="alert" data-testid="home-doc-conflict">
-          <p><b>终端里有人改过这份文件</b>（{W.whenWord(home.agents?.mtime || conflict.at)}），网页上的改动没有覆盖它，还在下面。</p>
+          <p><b>这份文件在终端里被改过</b>（{W.whenWord(home.agents?.mtime || conflict.at)}）。网页上的改动没有写进文件，仍保留在下面。</p>
           <div className="ws-acts">
             <button type="button" className="btn sm" onClick={() => setShowDiff(!showDiff)} data-testid="home-doc-conflict-diff">{showDiff ? '收起对比' : '看对比'}</button>
             <button type="button" className="btn sm" onClick={() => void takeDisk()} data-testid="home-doc-conflict-disk">用磁盘上的重来</button>
             <button type="button" className="btn sm pri" onClick={goOn} data-testid="home-doc-conflict-merge">在磁盘版上接着改</button>
           </div>
-          {showDiff ? <SideBySide left={conflict.disk} right={conflict.web} leftTitle="磁盘上的（终端里改的）" rightTitle="网页上的（你的）" /> : null}
+          {showDiff ? <SideBySide left={conflict.disk} right={conflict.web} leftTitle="磁盘上的版本（终端里改的）" rightTitle="网页上的版本（你改的）" /> : null}
         </div>
       ) : null}
       {held ? (
@@ -612,27 +612,26 @@ export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryRev
               <div className="m">
                 <div className="t">
                   Covey 标准段
-                  <span className="pill tone-queued">第 {rulesV} 版 · 随 Covey 升级{latest && latest > rulesV ? `（新版 ${latest} 下次启动换上）` : ''}</span>
+                  <span className="pill tone-queued">第 {rulesV} 版 · 随 Covey 升级更新{latest && latest > rulesV ? `（第 ${latest} 版在下次启动时换上）` : ''}</span>
                 </div>
                 <div className="d">{H.headsLine(parts.heads)}</div>
                 {rulesOpen ? <div className="ws-std-body"><Md body={parts.rules.replace(/^<!--[^\n]*-->\n?/gmu, '')} /></div> : null}
               </div>
-              <button type="button" className="st-link" onClick={() => setRulesOpen(!rulesOpen)}>{rulesOpen ? '收起' : '展开看'}</button>
+              <button type="button" className="st-link" onClick={() => setRulesOpen(!rulesOpen)}>{rulesOpen ? '收起' : '展开'}</button>
             </div>
-            <div className="ws-cut">自己的约定 · 升级不动这里</div>
+            <div className="ws-cut">自己的约定 · Covey 升级时保留</div>
           </>
         ) : null}
         {agents?.error ? <p className="ws-hint">AGENTS.md {agents.error}</p> : null}
         {!files && q.isLoading ? <p className="ws-hint">读取 AGENTS.md…</p> : null}
-        {!files && !q.isLoading ? <p className="ws-hint">这个版本的 Covey 还没推主目录的文件，网页上先看不了 AGENTS.md</p> : null}
-        <DocEditor ref={ed} editable={editable && !conflict} placeholder={home.agents ? '' : '还没有 AGENTS.md：写几句这台机器上怎么干活，停笔自动存成一份'}
+        {!files && !q.isLoading ? <p className="ws-hint">这个版本的 Covey 没有同步主目录的文件，网页上看不到 AGENTS.md</p> : null}
+        <DocEditor ref={ed} editable={editable && !conflict} placeholder={home.agents ? '' : '还没有 AGENTS.md。在这里写下这台机器的目录约定和工作规则，会自动保存'}
           onChange={onChange} onBlur={onBlur} onSave={() => void save(true)} />
         <div className="ws-docfoot">
-          {editable ? <button type="button" className="st-link" onClick={() => ed.current?.addSection()}><Plus aria-hidden="true" />加一节</button> : null}
-          <span>终端里改过会先请你对比再存</span>
+          {editable ? <button type="button" className="st-link" onClick={() => ed.current?.addSection()}><Plus aria-hidden="true" />添加一节</button> : null}
           {phase === 'dirty' && !held ? <button type="button" className="st-link" onClick={() => void save(true)}>立即保存</button> : null}
           {phase === 'failed' ? <button type="button" className="st-link" onClick={() => void save(true)}>重试</button> : null}
-          <span className="mono ws-end">{[home.agents?.sha ? `sha ${home.agents.sha.slice(0, 6)}` : '', sizeKb, ownMode ? '' : home.kind === 'adopted' ? '整份自己管' : ''].filter(Boolean).join(' · ')}</span>
+          <span className="mono ws-end">{[home.agents?.sha ? `sha ${home.agents.sha.slice(0, 6)}` : '', sizeKb, ownMode ? '' : home.kind === 'adopted' ? '整份由你维护' : ''].filter(Boolean).join(' · ')}</span>
         </div>
       </div>
     </section>

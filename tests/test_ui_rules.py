@@ -703,7 +703,7 @@ class WorkspacePageTest(unittest.TestCase):
         # 写进 AGENTS.md: a preview first, then 确认写进 with the sha it previewed.
         self.assertIn("writeAgentsOp(r, agents.sha)", doc)
         self.assertLess(doc.index('data-testid="workspace-env-preview"'), doc.index("确认写进"))
-        for words in ("写进 AGENTS.md", "改记进记忆", "不要", "Covey 标准段", "自己的约定 · 升级不动这里", "新开的话题读新版", "看对比", "用磁盘上的重来",
+        for words in ("写进 AGENTS.md", "改记进记忆", "不要", "Covey 标准段", "自己的约定 · Covey 升级时保留", "对之后新开的话题生效", "看对比", "用磁盘上的重来",
                       "在磁盘版上接着改", "换回这一版", "H.assemble(", "base_sha: s.saved.sha"):
             with self.subTest(words=words):
                 self.assertIn(words, doc)

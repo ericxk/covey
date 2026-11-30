@@ -9,10 +9,10 @@ import * as W from './workspace';
 import { DeviceMonitor } from './DeviceMonitor';
 import { PathAdd, PathRow, Prunable } from './PathRows';
 
-/* 工作空间「本机与设备」的一台机器一张卡（B2，DESIGN 3.5）：机器头（状态点、名字、别名、Covey 所在 / 只读 / 可写、用途，右边只读 / 可写切换、
-   体检、装监控节点、改、移除；手机上操作换到第二行）→ 一行事实（本机：主目录在这台 · 监控几分钟前；设备：ssh、连得上没有、上次体检，
-   体检没过整行标红）→ T1007 的监控图原样（DeviceMonitor；没装监控是一行灰底和「装监控节点」）→ 这台上的常用路径（超过 8 条收起、
-   已冻结的折成一行，「＋ 记一条」）→ 本机卡底部可清理的 worktree。不在设备名单里的常用路径单列一张橙头卡。 */
+/* 工作空间「本机与设备」的一台机器一张卡（B2，DESIGN 3.5）：机器头（状态点、名字、别名、运行 Covey / 只读 / 可写、用途，右边只读 / 可写切换、
+   检查连接、安装监控节点、改、移除；手机上操作换到第二行）→ 一行事实（本机：主目录在这台机器上 · 监控更新于几分钟前；设备：ssh、连得上没有、上次体检，
+   体检没过整行标红）→ T1007 的监控图原样（DeviceMonitor；没装监控是一行灰底和「安装监控节点」）→ 这台上的常用路径（超过 8 条收起、
+   已冻结的折成一行，「＋ 添加路径」）→ 本机卡底部可清理的 worktree。不在设备名单里的常用路径单列一张橙头卡。 */
 
 /** 监控图看近 1 小时还是近 24 小时：记在这台浏览器上（键沿用 T1007 的 cv.devices.range） */
 export function useRange(): [DM.Range, (r: DM.Range) => void] {
@@ -95,20 +95,20 @@ export const MachineCard: React.FC<{ m: W.Machine; c: MachineCtx }> = ({ m, c })
     setEdit(false);
     void ops.run(sid, payload);
   };
-  const tags: string[] = m.local ? ['Covey 所在', '可写'] : r ? DV.rowTags(r) : [];
+  const tags: string[] = m.local ? ['运行 Covey', '可写'] : r ? DV.rowTags(r) : [];
   return (
     <div className={`ws-mach${m.orphan ? ' orphan' : ''}${hit ? ' pd-hit' : ''}`} id={m.orphan ? 'ws-mach-orphan' : W.machineId(key)} data-testid={m.local ? 'machine-local' : m.orphan ? 'machine-orphan' : 'machine'}>
       <div className="ws-mh">
         {m.orphan ? null : <i className={`st-dot ${r ? (DV.busy(r) ? 'busy' : DV.rowDot(r)) : 'never'}`} aria-hidden="true" />}
         <b className="rp-name">{m.title}</b>
         {r && r.title !== r.alias && !m.local ? <span className="st-faint dv-alias">{r.alias}</span> : null}
-        {tags.map((t: string) => <span key={t} className={`pill ${t === '可写' || t === 'Covey 所在' ? 'tone-result' : 'tone-queued'}`}>{t}</span>)}
+        {tags.map((t: string) => <span key={t} className={`pill ${t === '可写' || t === '运行 Covey' ? 'tone-result' : 'tone-queued'}`}>{t}</span>)}
         {r?.note ? <span className="rp-note ws-mnote">{r.note}</span> : null}
-        {m.orphan ? <span className="ws-mnote">设备名单里没有这些路径所在的设备：把设备加回名单，或移除这些路径</span> : null}
+        {m.orphan ? <span className="ws-mnote">这些路径所在的设备不在设备名单里，可以把设备加回名单，或移除这些路径</span> : null}
         {r && !m.local && !edit && !ask ? (
           <div className="ws-macts">
             {r.listed ? <AccessSwitch r={r} ops={ops} /> : null}
-            {r.listed && r.runs ? <button type="button" className="st-link" disabled={DV.busy(r) || ops.st[cid]?.phase === 'saving'} onClick={() => void ops.run(cid, { what: 'device_check', alias: r.alias })}>体检</button> : null}
+            {r.listed && r.runs ? <button type="button" className="st-link" disabled={DV.busy(r) || ops.st[cid]?.phase === 'saving'} onClick={() => void ops.run(cid, { what: 'device_check', alias: r.alias })}>检查连接</button> : null}
             {r.listed ? <button type="button" className="st-link" onClick={() => { setD(DV.editDraftOf(r)); setEdit(true); }}>改</button> : null}
             {removable ? <button type="button" className="st-link danger" disabled={ops.st[rid]?.phase === 'saving'} onClick={() => setAsk(true)}>移除</button> : null}
           </div>
@@ -151,19 +151,19 @@ export const MachineCard: React.FC<{ m: W.Machine; c: MachineCtx }> = ({ m, c })
       ) : (
         <div className="ws-nomon" data-testid="machine-no-monitor">
           <span>{W.NO_MONITOR}</span>
-          {r && DV.canInstallNode(r, c.canNode) ? <button type="button" className="st-link" disabled={ops.st[nid]?.phase === 'saving'} onClick={() => void ops.run(nid, DV.nodeAddPayload(r))}>装监控节点</button> : null}
+          {r && DV.canInstallNode(r, c.canNode) ? <button type="button" className="st-link" disabled={ops.st[nid]?.phase === 'saving'} onClick={() => void ops.run(nid, DV.nodeAddPayload(r))}>安装监控节点</button> : null}
         </div>
       )}
       {c.repos ? (
         <>
           <div className="ws-ph">
             <span>{W.pathsTitle(m, m.paths.length)}</span>
-            {m.orphan ? null : <button type="button" className="st-link" onClick={() => setAdding(true)} data-testid="path-add-open"><Plus aria-hidden="true" />记一条</button>}
+            {m.orphan ? null : <button type="button" className="st-link" onClick={() => setAdding(true)} data-testid="path-add-open"><Plus aria-hidden="true" />添加路径</button>}
           </div>
           {fold.shown.map((it) => (
             <PathRow key={it.name} it={it} ops={ops} now={now} hit={c.focusPath === it.name} peek={c.peeks?.[it.name]} peekState={c.peekSt[it.name]} onPeek={c.onPeek} />
           ))}
-          {fold.hidden ? <button type="button" className="ws-fold" onClick={() => setOpen(true)} data-testid="machine-more"><ChevronRight aria-hidden="true" />再看 {fold.hidden} 条</button> : null}
+          {fold.hidden ? <button type="button" className="ws-fold" onClick={() => setOpen(true)} data-testid="machine-more"><ChevronRight aria-hidden="true" />展开其余 {fold.hidden} 条</button> : null}
           {open && m.paths.filter((p) => p.status !== 'frozen').length > W.FOLD_AT ? <button type="button" className="ws-fold" onClick={() => setOpen(false)}>收起</button> : null}
           {fold.frozen.length ? (
             <button type="button" className="ws-fold" onClick={() => setFrozenOpen(true)} data-testid="machine-frozen">

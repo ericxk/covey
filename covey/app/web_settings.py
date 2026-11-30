@@ -1410,9 +1410,9 @@ class WebSettings:
 
     def home_written(self, ctx, file, done, verb) -> str:
         """The receipt of a save or restore that went through (``done``: core/home_files.py ``save``'s), its outcome kept."""
-        claude = {"same": "，CLAUDE.md 跟着改了", "differs": "；CLAUDE.md 和 AGENTS.md 不一样，没动它",
+        claude = {"same": "，CLAUDE.md 已同步", "differs": "；CLAUDE.md 和 AGENTS.md 内容不同，没有同步",
                   "symlink": "", "absent": ""}.get(done.get("claude") or "", "")
-        words = (f"{verb} {file}" + claude + "（新开的话题读新版）") if done["changed"] else f"{file} {NOT_CHANGED}"
+        words = (f"{verb} {file}" + claude + "（对之后新开的话题生效）") if done["changed"] else f"{file} {NOT_CHANGED}"
         self.home_outcome(ctx, file, ok=True, sha=done["sha"], claude=done.get("claude") or "", message=words)
         if done["changed"]:
             self.home_moved()

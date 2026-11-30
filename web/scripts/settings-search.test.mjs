@@ -84,9 +84,9 @@ test('工作空间（B1）：主目录、产物目录、缓存和临时文件、
   const item = (label) => g.items.find((it) => it.label === label);
   assert.equal(item('主目录').value, '/absolute/work · 接管');
   assert.equal(item('主目录').to, '/settings/workspace?at=home');
-  assert.equal(item('AGENTS.md').value, '整份自己管');
+  assert.equal(item('AGENTS.md').value, '整份由你维护');
   assert.equal(item('AGENTS.md').to, '/settings/workspace?at=agents');
-  assert.equal(item('缓存和临时文件').value, '放产物目录');
+  assert.equal(item('缓存和临时文件').value, '放在产物目录');
   assert.equal(item('本机与设备').value, '2 台');
   assert.equal(item('本机与设备').to, '/settings/workspace?at=devices');
   // 没推主目录块的 Covey：只有主目录一行（取常用路径页上的尾巴）和常用路径、设备

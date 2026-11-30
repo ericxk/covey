@@ -1396,7 +1396,7 @@ class HomeSettingsTest(SettingsCase):
     def test_a_save_writes_the_file_keeps_the_old_one_and_the_item_has_the_outcome(self):
         (self.home / "AGENTS.md").write_text("# 一\n")
         self.assertEqual(self.op(what="home_file_save", file="AGENTS.md", base_sha=self.sha(), text="# 二\n"),
-                         ("done", "已保存 AGENTS.md（新开的话题读新版）"))
+                         ("done", "已保存 AGENTS.md（对之后新开的话题生效）"))
         self.assertEqual((self.home / "AGENTS.md").read_text(), "# 二\n")
         files = self.web.home_files()
         self.assertEqual(files["result"], {**files["result"], "op": "op1", "file": "AGENTS.md", "ok": True, "conflict": False,
@@ -1485,7 +1485,7 @@ class HomeSettingsTest(SettingsCase):
         self.assertEqual(self.snap()["home"]["kind"], "seeded")
         state, words = self.op(what="home_file_save", file="AGENTS.md", base_sha=self.sha(), own=homes.OWN + "- 先给结论\n")
         self.assertEqual(state, "done")
-        self.assertIn("CLAUDE.md 跟着改了", words)
+        self.assertIn("CLAUDE.md 已同步", words)
         self.assertEqual((self.home / "AGENTS.md").read_text(), homes.RULES + homes.OWN + "- 先给结论\n")
         self.assertEqual(self.op(what="home_file_save", file="AGENTS.md", base_sha=self.sha(), text="# 全换\n")[0], "failed")
 
