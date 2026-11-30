@@ -4,7 +4,7 @@ candidates the 导入总览卡 lists (cards/first_import.py) and one click hands
 - 没做完的事 (``unfinished``): one session a project, its latest, active in the last RECENT_DAYS days with MIN_TURNS turns or
   more, that a signal says may have been left: its file ends on the owner's words with no answer, or on an interruption
   (``asked``, ``stopped``); its directory has changes not committed (``dirty``); its branch has commits the default branch
-  lacks (``ahead``). The signals are worded for the card (WHY); at most MAX_UNFINISHED, the most signals first, then the
+  lacks (``ahead``). The signals are worded on the card (cards/first_import.py WHY); at most MAX_UNFINISHED, the most signals first, then the
   latest. A session that ended on a plain answer with nothing left in the repository gives no signal: the rules cannot tell
   a finished one from one put aside, which is what the model is for (the click).
 - 专项 (``projects``): the (project, branch) pairs used on PROJECT_DAYS days or more in the last PROJECT_WINDOW days with
@@ -37,7 +37,6 @@ GIT_SECONDS = 3.0
 TAIL_BYTES = 256 * 1024
 DEFAULT_BRANCHES = ("main", "master", "trunk", "develop", "HEAD")  # HEAD: a detached checkout
 ASKED, STOPPED, DIRTY, AHEAD = "asked", "stopped", "dirty", "ahead"
-WHY = {ASKED: "最后一句是你在追问", STOPPED: "停在了中断上", DIRTY: "有没提交的改动", AHEAD: "分支上有没合的提交"}
 
 
 def _git(path, *args) -> str | None:
@@ -231,3 +230,65 @@ def projects(state_dir, *, home="", now=None) -> list[dict]:
                reverse=True)
     return [{key: group[key] for key in ("repo", "path", "branch", "turns", "sessions", "first", "last")}
             | {"days": len(group["days"])} for group in found[:MAX_PROJECTS]]
+
+
+RULE_CUES = ("以后", "每次", "记住", "别再", "不要", "不许", "必须", "一律", "统一用", "默认用", "always", "never", "don't",
+             "do not", "from now on")
+RULE_WINDOW = 90
+MAX_RULE_LINES = 40
+RULE_CHARS = 160
+
+
+def rule_lines(state_dir, *, home="", now=None) -> list[dict]:
+    """What the owner said that reads like a standing requirement (RULE_CUES), short, each with how many sessions said it:
+    [{text, sessions, repo}], the most repeated first, at most MAX_RULE_LINES. The model merges them into 规矩 (one said in one
+    session only is still handed on: the model sees whether two say the same in other words)."""
+    stamp = time.time() if now is None else now
+    found, repos = {}, {}
+    for row in _rows(state_dir, _since(RULE_WINDOW, stamp)):
+        for line in str(row["request"] or "").splitlines():
+            text = " ".join(line.split())
+            if not 4 <= len(text) <= RULE_CHARS or not any(cue in text.lower() for cue in RULE_CUES):
+                continue
+            key = text.lower().strip("。.！!，,；; ")
+            one = found.setdefault(key, {"text": text, "sessions": set(), "repo": ""})
+            one["sessions"].add(row["session"])
+            if not one["repo"] and row["cwd"]:
+                if row["cwd"] not in repos:
+                    top = _project(state_dir, row["cwd"], home)
+                    repos[row["cwd"]] = os.path.basename(top) if top else ""
+                one["repo"] = repos[row["cwd"]]
+    ranked = sorted(found.values(), key=lambda one: len(one["sessions"]), reverse=True)[:MAX_RULE_LINES]
+    return [{"text": one["text"], "sessions": len(one["sessions"]), "repo": one["repo"]} for one in ranked]
+
+
+MAX_COMMANDS = 15
+MAX_FINALS = 8
+
+
+def repo_excerpts(state_dir, path, *, now=None) -> dict:
+    """What the sessions did in the project at ``path`` (its directory or under it) in the last RULE_WINDOW days, for the
+    model to write its 知识条目 from: {commands: [(command, times)], finals: [text]}: the shell commands run most often (cut
+    to 120 characters) and the latest conclusions (300 characters each). Secrets are already hidden in the index."""
+    stamp = time.time() if now is None else now
+    db = history_index.db_path(state_dir)
+    if not db.is_file():
+        return {"commands": [], "finals": []}
+    root = os.path.normpath(str(path))
+    conn = history_index.connect(db)
+    try:
+        rows = conn.execute("SELECT cwd, steps, final FROM turns WHERE dead=0 AND ts>=? AND (cwd=? OR cwd LIKE ?) "
+                            "ORDER BY ts DESC", (_since(RULE_WINDOW, stamp), root, root.rstrip("/") + "/%")).fetchall()
+    finally:
+        conn.close()
+    counts, finals = {}, []
+    for _cwd, steps, final in rows:
+        for step in json.loads(steps or "[]"):
+            if step.startswith("$ "):
+                command = " ".join(step[2:].split(" # ")[0].split())[:120]  # The description after " # " (agent_history._tool_step).
+                if command:
+                    counts[command] = counts.get(command, 0) + 1
+        if final and len(finals) < MAX_FINALS:
+            finals.append(" ".join(final.split())[:300])
+    commands = sorted(counts.items(), key=lambda pair: pair[1], reverse=True)[:MAX_COMMANDS]
+    return {"commands": commands, "finals": finals}

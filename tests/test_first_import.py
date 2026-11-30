@@ -322,7 +322,8 @@ class CandidatesTest(World):
         found = {row["repo"]: row["why"] for row in c.unfinished(self.state, now=NOW)}
         self.assertEqual(found, {"asked": [c.ASKED], "stopped": [c.STOPPED], "branchy": [c.AHEAD], "dirty": [c.DIRTY]})
         self.assertNotIn("clean", found)  # Ended on an answer, nothing left: the rules cannot say (the model's part).
-        self.assertEqual(c.WHY[c.ASKED], "最后一句是你在追问")
+        from covey.cards import first_import as card
+        self.assertEqual(card.WHY[c.ASKED], "停在你的提问上")
 
     def test_projects_are_long_multi_turn_work_on_one_branch(self):
         from covey.core import import_candidates as c
@@ -340,14 +341,33 @@ class CandidatesTest(World):
         self.assertTrue(found[0]["first"].startswith("缓存层第 2 步"))  # The earliest session (9 days ago) says what it is.
         self.assertEqual(c.projects(self.state, home=str(repo), now=NOW), [])  # The home itself is never a project.
 
-    def test_the_card_is_drawn_in_each_look(self):
+    def test_standing_requirements_and_a_projects_excerpts(self):
+        from covey.core import import_candidates as c
+        repo = real_repo(self.work / "svc")
+        claude_session(self.claude, str(repo), "cccc0001-0000-4000-8000-000000000000",
+                       [("以后提交前都先跑一遍单测", "好"), ("修一下超时", "改好了，原因是连接池太小")], days_ago=1)
+        claude_session(self.claude, str(repo), "cccc0002-0000-4000-8000-000000000000",
+                       [("以后提交前都先跑一遍单测！", "好"), ("看看日志", "看完了")], days_ago=3)
+        self.build()
+        lines = c.rule_lines(self.state, now=NOW)
+        self.assertEqual((lines[0]["text"][:6], lines[0]["sessions"], lines[0]["repo"]), ("以后提交前都", 2, "svc"))
+        self.assertTrue(all(any(cue in line["text"] for cue in c.RULE_CUES) for line in lines))
+        found = c.repo_excerpts(self.state, repo, now=NOW)
+        self.assertEqual(found["commands"][0], ("pytest -q", 4))
+        self.assertIn("原因是连接池太小", " ".join(found["finals"]))
+        self.assertEqual(c.repo_excerpts(self.state, self.work / "nothing", now=NOW), {"commands": [], "finals": []})
+
+    def test_the_card_says_what_was_taken_and_what_a_click_does(self):
         from covey.cards import first_import as card
         view = {"days": 90, "kept_days": 30, "sessions": {"claude": 3, "codex": 1}, "turns": 9, "repos": ["app", "lib"],
-                "unfinished": [{"repo": "app", "branch": "fix", "when": "昨天", "last": "再看看", "why": "最后一句是你在追问"}],
+                "unfinished": [{"repo": "app", "branch": "fix", "when": "2026-11-29T10:00:00Z", "last": "再看看",
+                                "why": ["asked", "dirty"]}],
                 "projects": [{"repo": "lib", "branch": "cache", "days": 4, "turns": 20, "first": "加缓存"}],
-                "repos_known": 2, "model": "辅助模型", "calls": 3, "batch": "imp-x"}
-        for look in ("full", "tiles", "rows"):
-            with self.subTest(look=look):
-                text = json.dumps(card.card(view, look), ensure_ascii=False)
-                for words in ("全部导入", "先不用", "Claude Code 只留了最近 30 天", "加缓存", "再看看"):
-                    self.assertIn(words, text)
+                "repos_known": 2, "calls": 3, "batch": "imp-x"}
+        text = json.dumps(card.card(view), ensure_ascii=False)
+        for words in ("全部导入", "先不导", "撤销已导入的", "Claude Code 只保留最近 30 天", "加缓存", "再看看", "11 月 29 日",
+                      "停在你的提问上、有未提交的改动", "负责人先整理现状发给你，不派活", "等你选"):
+            self.assertIn(words, text)
+        done = json.dumps(card.card({**view, "state": card.DONE, "outcome": "建了 1 个专项"}), ensure_ascii=False)
+        self.assertNotIn(card.ALL, done)  # Once decided, no buttons.
+        self.assertIn("建了 1 个专项", done)
