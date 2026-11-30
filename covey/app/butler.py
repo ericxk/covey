@@ -420,8 +420,10 @@ def butler_turn(ctx, job, prompt, session_id, compaction, log, harness=None):
     if nudge:
         ctx = dataclasses.replace(ctx, options={**ctx.options, "tool_nudge": nudge})
     note = ""
+    whole = False  # A track on a new session (no fork): the ledger's rows the butler read are in no session of its own.
     if track and harness is not None:
         ctx, prompt, note = track_start(ctx, job, prompt, session_id, harness, log)
+        whole = not session_id and not ctx.options.get("track_fork")
     try:
         # A request this turn takes compacts the session first; one left to the idle compaction does not.
         request = None if track else compaction.request(ctx)
@@ -437,7 +439,7 @@ def butler_turn(ctx, job, prompt, session_id, compaction, log, harness=None):
     ask = ask_of(ctx, harness)
     # The butler's rules at the system level with the bridge rules (app/runs.py bridge_rules), else at the message's head.
     rules = "" if rules_sent.at_system(job) else None
-    return ctx, butler_message(snapshot, prompt, digest_note(ctx, job, key, track, note, log), ask, rules=rules)
+    return ctx, butler_message(snapshot, prompt, digest_note(ctx, job, key, track, note, log, whole=whole), ask, rules=rules)
 
 
 def ask_of(ctx, harness):
@@ -457,15 +459,17 @@ def family_rules(ctx, job, harness=None) -> str:
     return butler_rules(ask_of(ctx, harness))
 
 
-def digest_note(ctx, job, key, track, note, log) -> str:
+def digest_note(ctx, job, key, track, note, log, *, whole=False) -> str:
     """``note`` and, when the family has them, the block of what its other tracks answered since this turn's session last
-    read it (app/track_digest.py): the butler's own turn marks what it is given, a track's turn does not. Nothing
-    with the switch off (no track writes the ledger then)."""
+    read it (app/track_digest.py): the butler's own turn marks what it is given, a track's turn does not. ``whole``: a
+    track on a new session (its Harness cannot fork the butler's) gets the ones the butler read too, as its session
+    has none of them. Nothing with the switch off (no track writes the ledger then)."""
     if not butler_tracks.enabled():
         return note
     state_dir = ctx.state_dir
     settled = lambda by: (read_job_record(job_path(state_dir, by)) or {}).get("status") in GOOD_ENDS
-    text = track_digest.block(state_dir, job.chat_id, key, settled, mark=not track, log=log)
+    text = track_digest.block(state_dir, job.chat_id, key, settled, mark=not track, everything=bool(track) and whole,
+                              log=log)
     return "\n\n".join(part for part in (note, text) if part)
 
 

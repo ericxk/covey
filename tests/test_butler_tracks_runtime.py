@@ -8,6 +8,7 @@ import dataclasses
 import json
 import os
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +33,7 @@ BUTLER = butler.butler_topic_id(CHAT)
 SLOT1 = butler_tracks.track_topic_id(CHAT, 1)
 SLOT2 = butler_tracks.track_topic_id(CHAT, 2)
 LONG = "帮我查一下上周所有失败任务的原因，并且整理成一份报告"
+KEPT = "00000000-0000-4000-8000-0000000000aa"
 
 
 class Control:
@@ -728,7 +730,7 @@ class ReleaseTest(TracksCase):
                 mock.patch.object(worker, "_start_turn", return_value=(0, None)), \
                 mock.patch.object(worker, "_run_turn", return_value=(turn, None)), \
                 mock.patch.object(worker, "_deliver_turn"), \
-                mock.patch.object(worker.butler_tracks, "release_pointer", side_effect=lambda *a: calls.append(a)):
+                mock.patch.object(worker.butler_tracks, "release_pointer", side_effect=lambda *a, **k: calls.append((a, k))):
             harness = SimpleNamespace(backend=None, spec=self.claude.harness.spec)
             worker.process_bridge_reply_job(job, self.ctx, harness=harness, runtime=self.app.runtime, messenger=None,
                                             cards=None, sessions=None, runs=None, artifacts=None, questions=None,
@@ -739,6 +741,110 @@ class ReleaseTest(TracksCase):
                                             cards=None, sessions=None, runs=None, artifacts=None, questions=None,
                                             steering=None, record_job_state=mock.Mock())
             self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][1], {"status": "done"})  # A turn that ended well keeps its session a while.
+
+    def test_a_turn_that_ended_well_keeps_its_session_a_while_any_other_forgets_it(self):
+        track = self.pointer(SLOT1)
+        track.write_text(KEPT)
+        ctx, job = SimpleNamespace(state_dir=self.state), SimpleNamespace(topic_id=SLOT1, chat_id=CHAT, job_id=4)
+        runtime = SimpleNamespace(session_lock=threading.RLock(), log=mock.Mock())
+        runtime_tracks.release_pointer(ctx, job, self.claude.harness, runtime, status="done", now=1000.0)
+        self.assertEqual(track.read_text().strip(), KEPT)
+        self.assertEqual(runtime_tracks.held_since(self.claude.harness, self.state, SLOT1, 1060.0), 1000.0)
+        self.assertIsNone(runtime_tracks.held_since(self.claude.harness, self.state, SLOT1,
+                                                    1000.0 + runtime_tracks.KEEP_SECONDS + 1))
+        for status in ("failed", "cancelled", "interrupted"):
+            track.write_text(KEPT)
+            runtime_tracks.release_pointer(ctx, job, self.claude.harness, runtime, status=status, now=1000.0)
+            self.assertFalse(track.exists() and track.read_text().strip())
+            self.assertFalse(runtime_tracks.held_path(self.state, SLOT1).exists())
+
+    def test_a_kept_session_goes_on_within_the_while_and_is_forgotten_past_it(self):
+        sessions = SimpleNamespace(clear_session=mock.Mock(return_value=True), capture_session=mock.Mock(return_value=(5, None)))
+        runtime = SimpleNamespace(session_lock=threading.RLock(), log=mock.Mock())
+        ctx, job = SimpleNamespace(state_dir=self.state), SimpleNamespace(topic_id=SLOT1, chat_id=CHAT, job_id=4)
+        mark = runtime_tracks.held_path(self.state, SLOT1)
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        write_json(mark, {"ended_at": 1000.0, "job_id": "3"})
+        self.assertEqual(runtime_tracks.settle_session(ctx, job, sessions, runtime, 2, KEPT, now=1060.0), (2, KEPT))
+        self.assertFalse(mark.exists())  # This turn's end writes it again.
+        sessions.clear_session.assert_not_called()
+        write_json(mark, {"ended_at": 1000.0, "job_id": "3"})
+        past = 1000.0 + runtime_tracks.KEEP_SECONDS + 1
+        self.assertEqual(runtime_tracks.settle_session(ctx, job, sessions, runtime, 2, KEPT, now=past), (5, None))
+        sessions.clear_session.assert_called_once_with(ctx, 2, KEPT)
+        self.assertFalse(mark.exists())
+        # No mark: a session kept for the owner's answer goes on; the butler's own topic is never touched.
+        self.assertEqual(runtime_tracks.settle_session(ctx, job, sessions, runtime, 2, KEPT, now=past), (2, KEPT))
+        root = runtime_tracks.held_path(self.state, BUTLER)
+        root.parent.mkdir(parents=True, exist_ok=True)
+        write_json(root, {"ended_at": 0.0})
+        own = SimpleNamespace(topic_id=BUTLER, chat_id=CHAT, job_id=5)
+        self.assertEqual(runtime_tracks.settle_session(ctx, own, sessions, runtime, 2, KEPT, now=past), (2, KEPT))
+        self.assertEqual(sessions.clear_session.call_count, 1)
+
+
+class KeptTest(TracksCase):
+    """A track's session kept a while after its turn ended well: a reply quoting its answer goes on in it, a new request
+    takes it only when no other track is free."""
+
+    def keep(self, slot, ago=10.0):
+        topic = butler_tracks.track_topic_id(CHAT, slot)
+        pointer = self.state / "topics" / topic / self.claude.harness.spec.session_filename
+        pointer.parent.mkdir(parents=True, exist_ok=True)
+        pointer.write_text(KEPT)
+        write_json(runtime_tracks.held_path(self.state, topic), {"ended_at": time.time() - ago, "job_id": "3"})
+        return pointer
+
+    def test_a_reply_quoting_a_kept_tracks_answer_goes_on_in_it(self):
+        pointer = self.keep(1)
+        remember_topic_message(self.state, SLOT1, CHAT, "om_answer")
+        self.send("om_1", LONG)
+        self.run_job("om_1")
+        self.send("om_2", "第二点展开说说", parent_id="om_answer")
+        self.assertEqual(self.slot_of("om_2"), 1)
+        self.assertEqual(pointer.read_text().strip(), KEPT)
+        self.judge.assert_not_called()
+
+    def test_past_the_while_the_reply_is_a_new_track_on_a_new_fork(self):
+        pointer = self.keep(1, ago=runtime_tracks.KEEP_SECONDS + 60)
+        remember_topic_message(self.state, SLOT1, CHAT, "om_answer")
+        self.send("om_1", LONG)
+        self.run_job("om_1")
+        self.send("om_2", "第二点展开说说", parent_id="om_answer")
+        self.assertEqual(self.slot_of("om_2"), 1)  # The lowest free track, as before: its old session is gone.
+        self.assertFalse(pointer.exists() and pointer.read_text().strip())
+
+    def test_a_new_request_leaves_a_kept_track_to_its_reply(self):
+        pointer = self.keep(1)
+        self.send("om_1", LONG)
+        self.run_job("om_1")
+        self.send("om_2", "明天北京天气怎么样，要不要带伞呢")
+        self.assertEqual(self.slot_of("om_2"), 2)
+        self.assertEqual(pointer.read_text().strip(), KEPT)
+
+    def test_with_only_kept_tracks_free_the_one_kept_longest_is_taken_and_forgets(self):
+        older, newer = self.keep(1, ago=600), self.keep(2, ago=30)
+        for slot, mid in ((3, "om_w3"), (4, "om_w4")):  # Waiting for answers: held, not under way.
+            upsert_job_record(self.state, mid, status="waiting_user", topic_id=butler_tracks.track_topic_id(CHAT, slot),
+                              chat_id=CHAT, job_id=20 + slot, user_text="old question")
+        self.send("om_1", LONG)
+        self.run_job("om_1")
+        self.send("om_2", "明天北京天气怎么样，要不要带伞呢")
+        self.assertEqual(self.slot_of("om_2"), 1)
+        self.assertFalse(older.exists() and older.read_text().strip())
+        self.assertEqual(newer.read_text().strip(), KEPT)
+
+    def test_a_reply_finds_its_kept_track_while_others_run(self):
+        self.keep(1)
+        remember_topic_message(self.state, SLOT1, CHAT, "om_answer")
+        self.send("om_1", LONG)
+        self.run_job("om_1")
+        self.send("om_t", "另一个独立的问题：磁盘还剩多少空间")
+        self.run_job("om_t")
+        self.assertEqual(self.slot_of("om_t"), 2)
+        self.send("om_2", "第二点展开说说", parent_id="om_answer")
+        self.assertEqual(self.slot_of("om_2"), 1)  # Track 1 is free: its kept session is the reply's.
 
 
 class StoppedReplyTest(TracksCase):

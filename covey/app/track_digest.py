@@ -47,19 +47,30 @@ def record(delivery, delivered, status, *, now=None) -> None:
         ledger.write(state_dir, ledger.make(
             key, job.chat_id, track, job.message_id, job.user_text or job.prompt_text,
             reply.text if delivered and reply is not None else "", turn.status,
-            time.time() if now is None else now, getattr(job, "session_id", ""), opened_numbers(state_dir, key)))
+            time.time() if now is None else now, getattr(job, "session_id", ""), opened_numbers(state_dir, key),
+            number(job)))
     except Exception as exc:  # noqa: BLE001 - the ledger never fails a delivered turn
         log = getattr(getattr(delivery, "runtime", None), "log", None)
         if log is not None:
             log(f"track ledger not written job=#{getattr(job, 'job_id', '?')}: {type(exc).__name__}")
 
 
-def block(state_dir, chat_id, key, settled, *, mark, log=None, now=None) -> str:
+def number(job) -> int:
+    """The turn's number on the cards, 0 when it has none that reads as one."""
+    try:
+        return max(0, int(getattr(job, "job_id", 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def block(state_dir, chat_id, key, settled, *, mark, everything=False, log=None, now=None) -> str:
     """The block of what the other tracks answered for the turn ``key``, "" when there is none (or the ledger cannot
     be read). ``mark``: the butler's own turn, which is then given them (``digested_by`` set to ``key``);
-    ``settled(turn key)``: whether that turn ended well enough to have read what it was given."""
+    ``settled(turn key)``: whether that turn ended well enough to have read what it was given; ``everything``: the
+    ones the butler read too (a track on a new session, core/track_ledger.py ``pending``)."""
     try:
-        rows, more = ledger.pending(state_dir, chat_id, key, time.time() if now is None else now, settled)
+        rows, more = ledger.pending(state_dir, chat_id, key, time.time() if now is None else now, settled,
+                                    everything=everything)
         text = ledger.render(rows, more)
         if text and mark:
             ledger.claim(state_dir, rows, key, settled)

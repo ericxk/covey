@@ -54,7 +54,8 @@ class LedgerTest(Switched):
     def test_a_record_keeps_the_text_cut_to_what_a_record_keeps(self):
         record = ledger.make("k", CHAT, 2, "om_1", "问 " * 300, "答" * 900, "done", NOW, SESSION, ["T12"])
         self.assertEqual(set(record), {"key", "chat_id", "track", "owner_message", "request", "answer", "status",
-                                       "ended_at", "session_id", "opened", "digested_by"})
+                                       "ended_at", "session_id", "opened", "number", "digested_by"})
+        self.assertEqual(record["number"], 0)  # Not given: a record of before it was kept reads the same.
         self.assertEqual((len(record["request"]), len(record["answer"])), (ledger.REQUEST_CHARS, ledger.ANSWER_CHARS))
         self.assertTrue(record["answer"].endswith("…"))
         self.assertEqual((record["digested_by"], record["opened"]), ("", ["T12"]))
@@ -109,6 +110,26 @@ class LedgerTest(Switched):
         self.assertEqual(lines[4], "（更早的还有 2 条没列）")
         self.assertEqual(ledger.render([]), "")
 
+    def test_a_row_names_its_turn_so_topic_read_gives_the_whole_answer(self):
+        text = ledger.render([entry("a", number=8773, opened=["T1037"]), entry("b")])
+        lines = text.splitlines()
+        self.assertIn("topic 写“管家”、job 写后面的编号", lines[0])
+        self.assertTrue(lines[1].endswith("→ T1037 · #8773"))
+        self.assertNotIn("#", lines[2])  # A record of before the number was kept: as it was.
+        self.assertEqual(ledger.make("k", CHAT, 1, "om", "q", "a", "done", NOW, "", (), number="12")["number"], 0)
+
+    def test_everything_gives_the_rows_the_butler_read_too_but_never_the_turns_own(self):
+        for key, by in (("a", "m1"), ("b", ""), ("own", "")):
+            ledger.write(self.state, entry(key, digested_by=by))
+        given = settled({"m1": "done"})
+        rows, _ = ledger.pending(self.state, CHAT, "own", NOW, given)
+        self.assertEqual([row["key"] for row in rows], ["b"])
+        rows, _ = ledger.pending(self.state, CHAT, "own", NOW, given, everything=True)
+        self.assertEqual(sorted(row["key"] for row in rows), ["a", "b"])
+        ledger.write(self.state, entry("old", ended=NOW - ledger.WINDOW - 5))
+        rows, _ = ledger.pending(self.state, CHAT, "own", NOW, given, everything=True)
+        self.assertNotIn("old", [row["key"] for row in rows])
+
     def test_a_concurrent_pair_of_claims_leaves_one_name_and_a_whole_file(self):
         ledger.write(self.state, entry("a"))
         threads = [threading.Thread(target=ledger.claim, args=(self.state, [entry("a")], name, settled({"x": "done"})))
@@ -151,6 +172,7 @@ class Delivered(Switched):
                          {"key": key, "chat_id": CHAT, "track": 1, "owner_message": "om_t1", "request": "查一下部署",
                           "answer": "答案正文", "status": "done", "ended_at": NOW, "session_id": SESSION,
                           "opened": ["T21"], "digested_by": ""})
+        self.assertEqual(record["number"], 7)  # The turn's number: topic_read 管家 #7 reads its whole answer.
 
     def test_an_answer_that_was_not_delivered_is_not_kept(self):
         job = self.job()
@@ -214,7 +236,7 @@ class Handed(ButlerCase):
         self.addCleanup(patch.stop)
         self.logs = []
 
-    def turn(self, topic=BUTLER, mid="om_m2", job_id=11, request=None, session_id=None):
+    def turn(self, topic=BUTLER, mid="om_m2", job_id=11, request=None, session_id=None, fork=None):
         job = SimpleNamespace(topic_id=topic, chat_id=CHAT, message_id=mid, job_id=job_id, kind="chat",
                               prompt_text=None, user_text="新问题", cancel_event=threading.Event())
         compaction = SimpleNamespace(request=mock.Mock(return_value=request), supported=lambda ctx: True)
@@ -222,7 +244,7 @@ class Handed(ButlerCase):
         harness = None if topic == BUTLER else SimpleNamespace(backend=None, spec=SimpleNamespace(session_filename="s"))
         with mock.patch.object(session.contract, "traits_of",
                                return_value=session.contract.BUTLER), \
-                mock.patch.object(session.tracks_module, "fork_options", return_value=None), \
+                mock.patch.object(session.tracks_module, "fork_options", return_value=fork), \
                 mock.patch.object(session.tracks_module, "context_pack", return_value=[]):
             return session.butler_turn(ctx, job, "RAW", session_id, compaction, self.logs.append, harness)[1], compaction
 
@@ -259,6 +281,21 @@ class Handed(ButlerCase):
         self.assertIn(ledger.HEADER, prompt)
         self.assertLess(prompt.index("此刻另外几件事在做"), prompt.index(ledger.HEADER))
         self.assertEqual(read_object(ledger.path(self.state, "k1"))["digested_by"], "")
+
+    def test_a_track_on_a_new_session_gets_what_the_butler_read_too_a_fork_does_not(self):
+        # The butler read k1 in a turn that ended well: it is in the butler's session, so in a fork of it, and in no
+        # new session (agy, DeepSeek Harness: no fork), which gets it again.
+        ledger.write(self.state, ledger.make("k1", CHAT, 2, "om_a", "查失败原因", "有三类", "done", time.time() - 5, "", (),
+                                             number=31))
+        self.turn(mid="om_m2", job_id=11)
+        self.given(job_key("om_m2", 11), "done")
+        alone, _ = self.turn(topic=SLOT1, mid="om_t1", job_id=9)
+        self.assertIn("请求「查失败原因」→ 有三类 · #31", alone)
+        forked, _ = self.turn(topic=SLOT1, mid="om_t2", job_id=10, fork={"fork_session": SESSION})
+        self.assertNotIn("请求「查失败原因」", forked)
+        resumed, _ = self.turn(topic=SLOT1, mid="om_t3", job_id=12, session_id=SESSION)
+        self.assertNotIn("请求「查失败原因」", resumed)  # Its own session, a fork that went on: as a fork.
+        self.assertEqual(read_object(ledger.path(self.state, "k1"))["digested_by"], job_key("om_m2", 11))
 
     def test_the_tracks_own_record_is_not_given_back_to_it(self):
         ledger.write(self.state, ledger.make(job_key("om_t1", 9), CHAT, 1, "om_t1", "自己", "自己的答案", "done", time.time() - 5, "", ()))

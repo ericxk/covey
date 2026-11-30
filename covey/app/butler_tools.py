@@ -32,16 +32,17 @@ from covey.app.answers import TOOL, AnswerBy, AnswerIncomplete, answer_fields
 from covey.core.turn_source import PARTY_BUTLER
 from covey.app.butler_env import reply
 from covey.app.overview import UNSET_PHASES
-from covey.core import butler_requests, butler, butler_settings, devices, principles, projects, turn_words
+from covey.core import butler_requests, butler, butler_settings, butler_tracks, devices, principles, projects, turn_words
 from covey.core.butler_opened import done, record_path
 from covey.core.checkpoint import (checkpoint_delivery, checkpoint_steps, current_step, read_checkpoint,
                                             step_words, turn_summary)
-from covey.core.jobs import job_path, read_job_record, upsert_job_record
+from covey.core.jobs import job_path, jobs_dir, read_job_record, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.metrics import step_age
 from covey.core.loops import every
 from covey.core.state import epoch_seconds, read_object, write_json
 from covey.core.statuses import RUNNING
+from covey.core.store import directory_store
 from covey.core.topics import retired_topic, topic_file, topic_title
 from covey.core.text import cut, stamp
 from covey.core.workspaces import config_path
@@ -349,15 +350,36 @@ def turns_asked(records, args):
     return records[max(0, at - turns + 1):at + 1], JOB_RESULT_CHARS, JOB_TEXT_CHARS
 
 
+BUTLER_REF = "管家"  # topic_read's topic for the butler's own turns, every track of 同时做几件事 (the ledger's #numbers).
+
+
+def butler_records(env, chat):
+    """(slot 0's topic id, the job records of every topic of the butler's family by number): what topic_read reads for
+    ``BUTLER_REF``. The ledger of 同时做几件事 names a track's turn by its number (core/track_ledger.py), and no topic
+    lists the family's turns."""
+    family = butler_tracks.family_ids(chat)
+    rows = [row for _, row in directory_store(jobs_dir(env.state_dir)).query(chat_id=chat) if row.get("topic_id") in family]
+    return family[0], sorted(rows, key=job_number)
+
+
 def topic_read(env, request):
     chat = env.chat()
     if not chat:
         return reply(False, "还不知道主人的私聊。")
-    topic_id, records = resolve(env, chat, request.args.get("topic"))
-    shown, result_chars, text_chars = turns_asked(records, request.args)
-    data = topic_data(env, topic_id)
-    lines = [f"{label(env, topic_id, data)} · {title(env, topic_id)} · 工作区 {data.get('workspace_name') or '—'} · "
-             f"{harness_title(env, str(data.get('harness_id') or ''))} · {topic_id}"]
+    if str(request.args.get("topic") or "").strip() == BUTLER_REF:
+        if butler_topics.lead_of(env, request):
+            return reply(False, "负责人读不了管家自己的轮次：要管家那边的事，用 project_ask 问主人。")
+        if not request.args.get("job"):
+            return reply(False, "读管家自己的轮次要给 job：写“另外几件事这段时间答了什么”里那条后面的编号（如 #8773）。")
+        topic_id, records = butler_records(env, chat)
+        shown, result_chars, text_chars = turns_asked(records, request.args)
+        lines = [f"管家（同时做几件事的各路合在一起，按编号） · {topic_id}"]
+    else:
+        topic_id, records = resolve(env, chat, request.args.get("topic"))
+        shown, result_chars, text_chars = turns_asked(records, request.args)
+        data = topic_data(env, topic_id)
+        lines = [f"{label(env, topic_id, data)} · {title(env, topic_id)} · 工作区 {data.get('workspace_name') or '—'} · "
+                 f"{harness_title(env, str(data.get('harness_id') or ''))} · {topic_id}"]
     if not shown:
         lines.append("还没有任务。")
     for record in shown:

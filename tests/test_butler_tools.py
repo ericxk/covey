@@ -362,6 +362,26 @@ class HandlerTest(unittest.TestCase):
         self.assertIn(f"  结果开头：做完了\n  结果全文：{kept}", text)
         self.assertEqual(text.count("结果全文："), 1)  # The first turn kept none.
 
+    def test_topic_read_of_the_butler_gives_a_turn_of_any_of_its_tracks_by_number(self):
+        from covey.core import butler_tracks
+        track = butler_tracks.track_topic_id(CHAT, 1)
+        write_job(self.state, "om_root", chat_id=CHAT, topic_id=BUTLER, job_id=40, user_text="管家自己的", final_text="答一")
+        write_job(self.state, "om_track", chat_id=CHAT, topic_id=track, job_id=41, user_text="另一路的问题",
+                  final_text="全文" * 2000)
+        self.topic("c3" * 16, 3, "发版", jobs=[(42, {"status": "done", "final_text": "话题的"})])
+        with mock.patch.dict(os.environ, {butler_tracks.ENV: "1"}):
+            read = self.call("topic_read", topic="管家", job="#41")
+            self.assertTrue(read["ok"])
+            self.assertIn("主人：另一路的问题", read["text"])
+            self.assertTrue(("全文" * 1500 + "…") in read["text"])  # JOB_RESULT_CHARS of it.
+            self.assertNotIn("答一", read["text"])
+            self.assertIn("答一", self.call("topic_read", topic="管家", job="40")["text"])
+            with self.assertRaisesRegex(ValueError, "#42"):
+                self.call("topic_read", topic="管家", job="42")  # A topic's turn is the topic's, not the butler's.
+            self.assertFalse(self.call("topic_read", topic="管家")["ok"])  # Its number is what it needs.
+            with mock.patch.object(butler_tools.butler_topics, "lead_of", return_value=("p1", "专项")):
+                self.assertFalse(self.call("topic_read", topic="管家", job="41")["ok"])
+
     def test_another_chats_topic_is_not_found(self):
         self.topic("e5" * 16, 5, "别人的", chat="oc_other", jobs=[(1, {"status": "done"})])
         for ref in ("T5", "e5" * 16):

@@ -13,7 +13,11 @@ owner's goes when the butler's family (core/butler_tracks.py) has live tasks, an
   slot with the fewest tasks under way, to queue behind it (the topic's FIFO; no new state, the scheduler is not touched).
 - ``fork_options`` and ``parallel_note``, in the task runner of a track's turn (app/butler.py butler_turn): the session
   to fork and where, and what the other tracks are doing now. ``release_pointer``, when the turn ended
-  (app/worker.py): the track forgets its session unless it waits for the owner's answer.
+  (app/worker.py): a turn that ended well keeps its session KEEP_SECONDS (``HELD_FILE``), any other forgets it unless it
+  waits for the owner's answer. While it is kept, a reply quoting the track's answer goes on in it (``Tracks.kept_for``,
+  the router's rule 5; a quote with nothing live goes to the track's topic by its alias), and a new request takes that
+  track only when no other is free (``pick_slot``); ``settle_session``, when a turn of the track starts, forgets a session
+  kept past it.
 
 The reactions on the owner's message (app/butler_reactions.py) hang on ``Tracks.noted``: 排队中 for a message that queues
 behind a track, 并进 for one that joined a task and, when he quotes it with 单独答, off again. The stop's reply says how many
@@ -37,7 +41,7 @@ from covey.core.harness import backend_capabilities
 from covey.core.history_storage import recent_history
 from covey.core.jobs import JOB_STOP_ACTION_KIND
 from covey.core.session_state import capture_session_state, compare_and_set_session, read_session_id
-from covey.core.state import epoch_seconds, read_object
+from covey.core.state import epoch_seconds, read_object, write_json
 from covey.core.store import directory_store
 from covey.core.topics import message_topic, move_topic_message, topic_file
 from covey.app.runtime import job_stage
@@ -46,6 +50,8 @@ WAITING_FRESH = 6 * 3600  # A task waiting for the owner's answer this long stil
 NOTE_LINE = 60  # Characters of a track's request in the parallel note.
 NOTE_ROWS = 6
 BARE_SECONDS = contract.HOLD_SECONDS  # The words that follow a forward or a file this soon join it (no router).
+KEEP_SECONDS = 30 * 60  # A track's session after its turn ended well: a reply quoting its answer goes on in it.
+HELD_FILE = "track-held.json"  # In the track's topic folder while its session is kept: {"ended_at", "job_id"}.
 FORK_NOTE = (
     "这一轮是管家同时在做的几件事之一：主人另外还有事在做，那些事各自回答，不归你。上面会话里没有答完的提问（如果有）"
     "也不归你，只处理下面这条新消息。")
@@ -218,10 +224,11 @@ class Tracks:
 
     # -- the slots ---------------------------------------------------------------------------------------------------
 
-    def pick_slot(self, ctx, chat, entries) -> tuple:
-        """(slot, free): where a new track starts. Slot 0 when it is free, else the lowest free slot 1..SLOTS; ``free``
-        False means it queues behind that slot's tasks. At COVEY_BUTLER_TRACKS_MAX tasks under way (waiting ones are not),
-        or with no slot free, the slot with the fewest tasks under way (the lowest on a tie)."""
+    def pick_slot(self, ctx, chat, entries, harness=None, now=None) -> tuple:
+        """(slot, free): where a new track starts. Slot 0 when it is free, else the lowest free slot 1..SLOTS whose
+        session is not kept for a reply to its answer (``held_since``), else the free one kept the longest; ``free``
+        False means it queues behind that slot's tasks. At COVEY_BUTLER_TRACKS_MAX tasks under way (waiting ones are
+        not), or with no slot free, the slot with the fewest tasks under way (the lowest on a tie)."""
         under_way = {}
         held = set()
         for entry in entries:
@@ -230,20 +237,25 @@ class Tracks:
             if entry.live.phase != route.PAUSED:
                 under_way[slot] = under_way.get(slot, 0) + 1
         free = [slot for slot in range(core.SLOTS + 1) if slot not in held]
+        if harness is not None and free:
+            now = time.time() if now is None else now
+            kept = {slot: held_since(harness, ctx.state_dir, core.track_topic_id(chat, slot), now) for slot in free if slot}
+            free.sort(key=lambda slot: (slot != 0, kept.get(slot) is not None, kept.get(slot) or 0, slot))
         if sum(under_way.values()) < core.limit() and free:
             return free[0], True
         pool = list(under_way) or list(range(core.SLOTS + 1))
         return min(pool, key=lambda slot: (under_way.get(slot, 0), slot)), False
 
-    def enter(self, ctx, app, chat, message, slot, *, free=True):
+    def enter(self, ctx, app, chat, message, slot, *, free=True, keep=False):
         """The context of ``message`` as a turn of ``slot``: the slot's topic.json kept up to date, a free track's session
-        pointer cleared (an old one a waiting question left is never resumed by a new request), the message's alias moved
-        to the slot. The event is read from the alias alone (a quoted message's own chain is not the slot's)."""
+        pointer cleared (an old one a waiting question left, or one kept for a reply to its answer, is never resumed by a
+        new request) unless ``keep`` (the reply itself, ``kept_for``), the message's alias moved to the slot. The event is
+        read from the alias alone (a quoted message's own chain is not the slot's)."""
         topic = core.track_topic_id(chat, slot)
         if slot:
             self.main.keep_track_topic(ctx, app, chat, slot)
-            if free:
-                clear_pointer(app.harness, ctx.state_dir, topic)
+            if free and not keep:
+                forget(app.harness, ctx.state_dir, topic)
         move_topic_message(ctx.state_dir, topic, chat, message)
         return app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
 
@@ -313,8 +325,13 @@ class Tracks:
         handover queued meanwhile) is left to it: the message picks its track again (``fresh``) instead of queueing
         behind that turn, and never joins it."""
         entries = self.entries(ctx, chat, now)
-        slot, free = self.pick_slot(ctx, chat, entries)
-        step_ctx = self.enter(ctx, app, chat, message, slot, free=free)
+        slot = self.kept_for(ctx, app, event, chat, decision, entries, now)
+        if slot is not None:
+            free = keep = True
+            self.runtime.log(f"track resume slot={slot}: a reply to its answer")
+        else:
+            (slot, free), keep = self.pick_slot(ctx, chat, entries, app.harness, now), False
+        step_ctx = self.enter(ctx, app, chat, message, slot, free=free, keep=keep)
         self.remember_bare(chat, slot, bare, now)
         if not free:
             self.noted("queued", chat, message, ctx=ctx, app=app)
@@ -326,10 +343,26 @@ class Tracks:
         app.handle_event(event, step_ctx, hold=self.main.hold_for(chat, bare) if slot == 0 else 0, routed=True,
                          **({"supplement": late} if late is not None else {}))
 
+    def kept_for(self, ctx, app, event, chat, decision, entries, now):
+        """The track a reply to one of its answers goes back to (the router's rule 5: the message quotes something that
+        ended), on the session kept for it (``held_since``): when the quote is of a track (slot 1..) that has nothing
+        live and fewer than COVEY_BUTLER_TRACKS_MAX tasks are under way. None otherwise (``pick_slot`` places it)."""
+        if decision.action != route.NEW or decision.why != "5":
+            return None
+        quote = self.quote(ctx, event, chat, entries)
+        slot = quote.track
+        if quote.kind != route.Q_ENDED or type(slot) is not int or slot < 1:
+            return None
+        if any(entry.live.track == slot for entry in entries):
+            return None
+        if sum(1 for entry in entries if entry.live.phase != route.PAUSED) >= core.limit():
+            return None
+        return slot if held_since(app.harness, ctx.state_dir, core.track_topic_id(chat, slot), now) is not None else None
+
     def fresh(self, ctx, app, chat, message, bare, now):
         """The context of ``message`` as a track of its own, for a supplement that was refused: ``Butler.supplement``
         gives it back to the submission. Slots read again: the task that refused may have ended."""
-        slot, free = self.pick_slot(ctx, chat, self.entries(ctx, chat, now))
+        slot, free = self.pick_slot(ctx, chat, self.entries(ctx, chat, now), app.harness, now)
         step_ctx = self.enter(ctx, app, chat, message, slot, free=free)
         self.remember_bare(chat, slot, bare, now)
         if not free:
@@ -383,6 +416,54 @@ def clear_pointer(harness, state_dir, topic_id) -> None:
     revision, session = capture_session_state(path, pattern)
     if session:
         compare_and_set_session(path, pattern, revision, session, None)
+
+
+def held_path(state_dir, topic_id) -> Path:
+    """The track's HELD_FILE: when its last turn ended, while its session is kept."""
+    return topic_file(state_dir, topic_id).parent / HELD_FILE
+
+
+def held_since(harness, state_dir, topic_id, now) -> float | None:
+    """When the last turn of the track ``topic_id`` ended, while its session is kept for a reply to its answer: within
+    KEEP_SECONDS, and the pointer still names one. None otherwise."""
+    ended = read_object(held_path(state_dir, topic_id)).get("ended_at")
+    if type(ended) not in (int, float) or not 0 <= now - ended <= KEEP_SECONDS:
+        return None
+    folder = topic_file(state_dir, topic_id).parent
+    if not read_session_id(folder / harness.spec.session_filename, harness.spec.session_pattern):
+        return None
+    return float(ended)
+
+
+def forget(harness, state_dir, topic_id) -> None:
+    """The track ``topic_id`` forgets its session: the pointer cleared, the session no more kept."""
+    clear_pointer(harness, state_dir, topic_id)
+    held_path(state_dir, topic_id).unlink(missing_ok=True)
+
+
+def settle_session(ctx, job, sessions, runtime, revision, session_id, now=None):
+    """(revision, session_id) a turn of a track (slot 1..) starts with (app/worker.py ``_start_turn``): a session kept for
+    a reply to its answer goes on within KEEP_SECONDS and is forgotten past it, so the turn forks the butler's again; the
+    kept mark goes either way (``release_pointer`` writes it again when this turn ends). A session with no mark (kept
+    for the owner's answer to its question) goes on as before; every other topic is not touched."""
+    if not session_id or not core.track_of(job.topic_id, job.chat_id):
+        return revision, session_id
+    path = held_path(ctx.state_dir, job.topic_id)
+    ended = read_object(path).get("ended_at")
+    if ended is None:
+        return revision, session_id
+    now = time.time() if now is None else now
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        runtime.log(f"track kept mark not removed job=#{job.job_id}: {type(exc).__name__}")
+    if type(ended) in (int, float) and 0 <= now - ended <= KEEP_SECONDS:
+        runtime.log(f"track resume job=#{job.job_id}: its session from {round(now - ended)} s ago")
+        return revision, session_id
+    with runtime.session_lock:
+        cleared = sessions.clear_session(ctx, revision, session_id)
+    runtime.log(f"track session past keeping job=#{job.job_id}: a new fork")
+    return sessions.capture_session(ctx) if cleared else (revision, session_id)
 
 
 def fork_options(ctx, harness, chat, log) -> dict | None:
@@ -440,13 +521,23 @@ def parallel_note(state_dir, chat, topic_id, now=None) -> str:
     return FORK_NOTE + "\n此刻另外几件事在做：\n" + "\n".join(lines)
 
 
-def release_pointer(ctx, job, harness, runtime) -> None:
-    """A track's turn ended: the track forgets its session so the next request forks the butler's again, unless it
-    waits for the owner's answer (the answer's turn continues it). A no-op for every other topic."""
+def release_pointer(ctx, job, harness, runtime, status="", now=None) -> None:
+    """A track's turn ended (not waiting for the owner's answer: the answer's turn continues it, app/worker.py). One
+    that ended well (``status`` done) keeps its session KEEP_SECONDS for a reply to its answer (``HELD_FILE``); any
+    other, or when the mark cannot be written, forgets it so the next request forks the butler's again. A no-op for
+    every other topic."""
     if not core.track_of(job.topic_id, job.chat_id):
         return
+    if status == "done":
+        try:
+            with runtime.session_lock:
+                write_json(held_path(ctx.state_dir, job.topic_id),
+                           {"ended_at": time.time() if now is None else now, "job_id": str(job.job_id)})
+            return
+        except (OSError, ValueError, TypeError) as exc:
+            runtime.log(f"track session not kept job=#{job.job_id}: {type(exc).__name__}")
     try:
         with runtime.session_lock:
-            clear_pointer(harness, ctx.state_dir, job.topic_id)
+            forget(harness, ctx.state_dir, job.topic_id)
     except (OSError, ValueError) as exc:
         runtime.log(f"track session pointer not cleared job=#{job.job_id}: {type(exc).__name__}")

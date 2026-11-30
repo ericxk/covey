@@ -78,6 +78,8 @@ def _start_turn(ctx, job, *, sessions, runtime, record_job_state):
     revision, session_id = sessions.capture_session(ctx)
     # A project's lead keeps its session only as a cache (app/project_lead.py): rebuilt when it is old, big or on another model.
     revision, session_id = project_lead.settle_session(ctx, job, sessions, runtime, revision, session_id)
+    # A track of the butler goes on in a session kept for a reply to its answer, or forks again past it (app/butler_tracks.py).
+    revision, session_id = butler_tracks.settle_session(ctx, job, sessions, runtime, revision, session_id)
     job.session_id = session_id
     job.bridge_run_id = str(uuid.uuid4())
     job.verified_reply = None
@@ -216,8 +218,8 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
     rules_sent.settle(ctx, job, turn.status, runtime.log)
     if turn.status in ("done", "waiting_user"):
         project_lead.pack_settle(ctx, job, runtime.log)
-    if turn.status != "waiting_user":  # A track of the butler forgets its session (app/butler_tracks.py).
-        butler_tracks.release_pointer(ctx, job, harness, runtime)
+    if turn.status != "waiting_user":  # A track of the butler keeps its session a while, or forgets it (app/butler_tracks.py).
+        butler_tracks.release_pointer(ctx, job, harness, runtime, status=turn.status)
     if turn.status == "interrupted":
         settle_repos(ctx, job, runtime)
         leave_interrupted(ctx, job, harness=harness, runtime=runtime, record_job_state=record_job_state)
