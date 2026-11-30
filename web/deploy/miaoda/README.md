@@ -121,6 +121,8 @@ lark-cli apps +db-env-diff --app-id <应用>      # 只应看到 images、upload
 lark-cli apps +db-env-migrate --app-id <应用> --yes
 ```
 
+多环境应用发布网页（`+release-create`）时，平台会把 dev 上待发布的结构变更一起发到 online（online 的 `+db-changelog-list` 里多一条「发布数据库变更至线上」），不一定要等 `+db-env-migrate`。所以在 dev 执行了迁移，发网页前先 `+db-env-diff` 核对只剩预期的变更；还不想上线的结构变更，别在发网页前先放到 dev 上。
+
 只加列和索引，不动已有数据。历史图片搬进文件存储（`/openapi/sync/blobs/backfill`）和清掉库里的旧字节见 Covey `docs/web.md`「数据约定 v44」，清字节前先备份。
 
 ## 测试

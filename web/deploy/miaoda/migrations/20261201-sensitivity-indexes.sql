@@ -10,6 +10,7 @@
 --   lark-cli apps +db-execute --app-id <应用> --environment dev --sql - --yes < migrations/20261201-sensitivity-indexes.sql
 --   lark-cli apps +db-env-diff --app-id <应用>        # 只应看到这三个索引（idx_turns_topic_seq 现网已有时只看到后两个）
 --   lark-cli apps +db-env-migrate --app-id <应用> --yes
+--   注意：发布网页（+release-create）时平台也会把 dev 上待发布的结构变更一起发到 online，dev 执行后发网页前先看 +db-env-diff。
 -- 撤回（新服务端照样能用，只是慢回去）：DROP INDEX IF EXISTS idx_projects_touched; DROP INDEX IF EXISTS idx_turns_relayed;
 --   idx_turns_topic_seq 是现网原有的，不要删。
 -- 自托管不用跑这段：服务启动时按 server/selfhost/schema.ts 自己补上。
