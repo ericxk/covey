@@ -573,7 +573,9 @@ def shoot(base, cookie, out, browser, pages, variants=False):
 
 # 网页稳定性检查（--stability）：每页首屏允许的布局位移。超过 0.1 人就看得出“跳了一下”（web.dev 的 CLS 好坏线）
 MAX_SHIFT = 0.1
-STABLE_PAGES = {**PAGES, "running": "/topics/" + "8" * 32,
+# 对话不满一屏时，第一块离对话区上沿最多这么远（px；对话区自己的上边距 16px，T1070：以前贴底排，上面空一大块）
+MAX_FEED_GAP = 48
+STABLE_PAGES = {**PAGES, "running": "/topics/" + "8" * 32, "lead": f"/projects/{PID}/chat",
                 # Every other route (U27): 话题 as a page, 设置 (a list on a phone) and its pages, 专项一览, 搜索, 新话题, 周期任务
                 "topics": "/topics", "settings": "/settings", "config": "/settings/config", "usage": "/settings/usage?r=7",
                 "projects": "/projects", "search": "/search", "new": "/new", "schedules": "/schedules"}
@@ -587,7 +589,10 @@ SHIFTS = """(() => { window.__shifts = []; try { new PerformanceObserver((list) 
     ? String(s.node.className).slice(0, 40) : '').slice(0, 3) }); }).observe({ type: 'layout-shift', buffered: true }); } catch (e) {} })();"""
 LOOK = """() => { const de = document.documentElement; const h1 = document.querySelector('.cv .main .hd h1');
     const box = document.querySelector('.cv .mcomp .ProseMirror, .cv .mcomp textarea, .cv .composer .ProseMirror, .cv .composer textarea');
-    return { shift: (window.__shifts || []).reduce((a, e) => a + e.v, 0), sources: (window.__shifts || []).slice(0, 3),
+    const feed = document.querySelector('.cv .feed'); const col = feed && feed.querySelector(':scope > .col');
+    return { feed_gap: feed && col && feed.scrollHeight <= feed.clientHeight + 1
+               ? Math.round(col.getBoundingClientRect().top - feed.getBoundingClientRect().top) : null,
+             shift: (window.__shifts || []).reduce((a, e) => a + e.v, 0), sources: (window.__shifts || []).slice(0, 3),
              scrolls: de.scrollHeight > de.clientHeight + 1, overflows: de.scrollWidth > de.clientWidth + 1,
              title_y: h1 ? Math.round(h1.getBoundingClientRect().top) : null, tabs: !!document.querySelector('.cv .nb-tabs a'),
              input_px: box ? parseFloat(getComputedStyle(box).fontSize) : null,
@@ -606,6 +611,8 @@ def stability_problems(looks):
                 bad.append(f"{size} {name}: 整页{'能上下滚' if look['scrolls'] else ''}{'横向溢出' if look['overflows'] else ''}")
             if "user-scalable=no" not in look["viewport"].replace(" ", ""):
                 bad.append(f"{size} {name}: viewport 没禁缩放（{look['viewport']}）")
+            if (look.get("feed_gap") or 0) > MAX_FEED_GAP:
+                bad.append(f"{size} {name}: 对话不满一屏却没从顶上排，上面空了 {look['feed_gap']}px")
         if size == "desktop":
             ys = {name: look["title_y"] for name, look in pages.items() if look["title_y"] is not None}
             if ys and max(ys.values()) - min(ys.values()) > 1:
@@ -909,7 +916,7 @@ def main(argv=None):
             print("pushed", push(state, base, key_file, now, extra), "items")
             if args.stability:
                 bad = stability(base, login(base, key_file.read_text().strip()), out, args.browser)
-                print("\n".join(bad) if bad else "页面稳定：首屏位移、标题高度、整页滚动和缩放、手机输入框和标签栏都在规矩内", out / "stability.json")
+                print("\n".join(bad) if bad else "页面稳定：首屏位移、标题高度、整页滚动和缩放、对话从顶上排、手机输入框和标签栏都在规矩内", out / "stability.json")
                 return 1 if bad else 0
             if args.against:
                 older = Path(args.against).expanduser().resolve()

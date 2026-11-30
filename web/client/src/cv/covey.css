@@ -484,9 +484,9 @@ a{color:inherit;text-decoration:none}
 .cv .side.mini .sidelink .mem-dot{top:8px}
 .cv input,.cv textarea,.cv button{font:inherit;color:inherit}
 .cv .scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+/* 对话从顶上排（T1070）：以前电脑上的对话、大厅和负责人对话贴底排，消息少时内容压在输入框上面、顶上空一大块。
+   长对话打开时停在最新、新消息跟着滚由 Conversation.tsx 和 scrollFollow.ts 管，和怎么排无关 */
 .cv .feed{overflow-y:auto;justify-content:flex-start}
-.cv .feed>.col{margin-top:auto}
-.cv .feed.top>.col{margin-top:0}
 .cv .bd{overflow-y:auto;flex-direction:column;padding-bottom:24px}
 .cv .composer textarea{width:100%;background:transparent;border:0;outline:0;resize:none;line-height:1.6;padding:2px;max-height:160px}
 .cv .mcomp textarea{width:100%;background:transparent;border:0;outline:0;resize:none;line-height:1.5;padding:0;max-height:120px}

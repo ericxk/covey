@@ -13,7 +13,7 @@ _SPEC.loader.exec_module(web_shots)
 
 
 def look(**over):
-    base = {"shift": 0.0, "sources": [], "scrolls": False, "overflows": False, "title_y": 24, "tabs": False, "input_px": 16.0,
+    base = {"feed_gap": None, "shift": 0.0, "sources": [], "scrolls": False, "overflows": False, "title_y": 24, "tabs": False, "input_px": 16.0,
             "viewport": "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no", "touch_action": "pan-x pan-y"}
     return {**base, **over}
 
@@ -56,8 +56,18 @@ class StabilityRulesTest(unittest.TestCase):
             looks["phone"][name] = look(title_y=None, tabs=False)
             self.assertEqual(web_shots.stability_problems(looks), [f"phone {name}: 一级页没有底部标签栏"])
 
+    def test_a_short_conversation_starts_at_the_top(self):
+        # T1070：消息少时对话贴底排，内容压在输入框上面、顶上空一大块
+        looks = steady()
+        looks["desktop"]["topic"]["feed_gap"] = 16
+        looks["phone"]["running"]["feed_gap"] = None  # 对话满了一屏：不量
+        self.assertEqual(web_shots.stability_problems(looks), [])
+        looks["desktop"]["hall"]["feed_gap"] = 520
+        self.assertEqual(web_shots.stability_problems(looks), ["desktop hall: 对话不满一屏却没从顶上排，上面空了 520px"])
+
     def test_every_route_of_the_page_is_measured(self):
         self.assertTrue({"topics", "settings", "projects", "search", "new", "schedules"} <= set(web_shots.STABLE_PAGES))
+        self.assertTrue({"topic", "running", "hall", "lead"} <= set(web_shots.STABLE_PAGES))
         self.assertTrue(set(web_shots.PHONE_FIRST) <= set(web_shots.STABLE_PAGES))
 
 

@@ -37,7 +37,7 @@ html:has(.cv){touch-action:pan-x pan-y}
    以前它是贴底的一行，对话一到整块从底下跳到顶上（手机大厅首屏位移 0.51） */
 .cv .feed.wait{position:relative}
 .cv .feed.wait .feed-wait{position:absolute;left:0;right:0;top:38%;margin:0;padding:0 24px;text-align:center;pointer-events:none;animation:cv-fade-in .2s .4s both}
-/* 手机话题页从顶上排（打开时本来就停在顶上看总览）用 covey.css 已有的 .feed.top：总览第一帧就在顶上，对话到了接在下面，不再先贴底再跳 */
+/* 对话都从顶上排（covey.css 的 .cv .feed，T1070）：手机话题页总览第一帧就在顶上，对话到了接在下面，不再先贴底再跳 */
 
 /* 电脑话题页的总览卡（最新结论那块）是对话最上面的一块、随对话滚走（主人定的）：以前它在对话区外面，往下滚就收起，对话区跟着窜 */
 .cv .feed .a-ovlead{padding:12px 0 6px}
