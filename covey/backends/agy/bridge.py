@@ -468,10 +468,12 @@ class AntigravityBackend(BackendRuntime):
         here = not device_of(ctx)
         # system_instructions: the bridge rules in the private home's ~/.gemini/GEMINI.md, read again at every turn
         # (``Homes``, backends/agy/home.py), on this machine only.
+        # tool_budget: the butler's tool budget, a PreToolUse command of the private home's hooks.json
+        # (backends/agy/budget_hook.py, agy 1.5.20), on this machine only.
         return for_device(HarnessCapabilities(steering=here, steer_reads=here, command_stop=here, bridge_tools=True,
                                               rate_limit_retry=True, fault_retry=True, ask_once=True, compaction=here,
                                               external_cwd=True, system_instructions=here,
-                                              system_refresh="turn" if here else ""), ctx)
+                                              system_refresh="turn" if here else "", tool_budget=here), ctx)
 
     # The butler's idle compaction (app/idle_compaction.py): how long after a turn it starts, and that it runs with the
     # butler's tools (the turn's MCP servers), so its request starts with the same prompt as the turn and reads it from
@@ -695,7 +697,7 @@ class Homes:
             return env
         # The same name at each turn of the topic, so the prompt agy starts it with reads from the cache.
         home = PrivateHome(self.ctx.state_dir, env.get("HOME") or Path.home(), config, env, key=self.ctx.topic_id,
-                           rules=self.rules)
+                           rules=self.rules, budget=None if device_of(self.ctx) else self.ctx.options.get("tool_budget"))
         path = home.__enter__()
         self.home = home
         if home.note:

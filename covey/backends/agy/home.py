@@ -34,6 +34,11 @@ The rules written here are the turn's bridge rules whole, the home block's inclu
 using another device (app/home_turn.py ``DEVICE_RULE``, ``covey device`` from agy's ``run_command``) is in the private
 home's ``GEMINI.md`` as in every other Harness's rules; an external topic's has none.
 
+The butler's tool budget (``budget``, app/prompts.py ``tool_budget``): the private home's ``config/hooks.json`` is the
+owner's own hooks (when the file reads as a JSON object; else the budget is left out of the turn, never the owner's hooks)
+and a PreToolUse hook of its own, backends/agy/budget_hook.py run by this Python with the home's ``STATE_FILE``; the count
+starts again with each home, so with each turn.
+
 The rules: agy puts ``~/.gemini/GEMINI.md`` and ``~/.gemini/config/GEMINI.md`` into its system instruction (its
 ``<user_rules>``), read again at every turn, after a ``/compact`` too (agy 1.5.18, measured 11-28 against a local fake
 model service). The private home's ``GEMINI.md`` is the owner's own (when there is one) and the rules after it; past
@@ -46,8 +51,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from covey.core import env as cenv
@@ -57,7 +64,10 @@ from covey.core.state import ensure_private_dir
 
 TOOL_SECONDS = 150  # Above core/butler_requests.py's 120 seconds.
 LIST_SECONDS = 10  # How long the server may take to list its tools before the turn.
-GEMINI, CONFIG, MCP_FILE, RULES_FILE = ".gemini", "config", "mcp_config.json", "GEMINI.md"
+GEMINI, CONFIG, MCP_FILE, RULES_FILE, HOOKS_FILE = ".gemini", "config", "mcp_config.json", "GEMINI.md", "hooks.json"
+BUDGET_HOOK = Path(__file__).with_name("budget_hook.py")
+BUDGET_STATE, BUDGET_COUNT = "covey-tool-budget.json", "covey-tool-budget.count"  # budget_hook.py STATE_FILE; its count.
+BUDGET_NAME = "covey-tool-budget"  # budget_hook.py HOOK_NAME.
 # agy's own state (its conversations) under ~/.gemini: made in the real home when it is not there yet, so a first turn's
 # conversation goes through the link to where the next turn finds it, not into the private home that goes with the turn.
 STATE_DIR = "antigravity-cli"
@@ -190,10 +200,12 @@ class PrivateHome:
     ``note``: why the owner's own servers are not there, "" when they are (or there are none). ``listed``: the tools
     each of ``config``'s servers listed, {server: [name]}."""
 
-    def __init__(self, state_dir, home, config, env, key="", rules=""):
+    def __init__(self, state_dir, home, config, env, key="", rules="", budget=None):
         self.state_dir, self.home, self.config, self.env = Path(state_dir), Path(home), config, env
         self.key = str(key or "")
         self.rules = str(rules or "")  # The bridge rules, at the system level (the module's docstring); '' none.
+        # The butler's tool budget ({"calls", "text"}, app/prompts.py tool_budget); None: no hook of its own.
+        self.budget = budget if isinstance(budget, dict) and type(budget.get("calls")) is int and budget["calls"] > 0 else None
         self.path = None
         self.lock = None  # The descriptor that holds the topic's name while the turn runs.
         self.note = ""
@@ -231,11 +243,15 @@ class PrivateHome:
             except OSError:
                 pass  # A home that cannot take it: agy makes it where it can, as before.
             first, rest = rules_parts(self.rules)
+            hooks = self.owner_hooks(real / CONFIG / HOOKS_FILE) if self.budget else None
             linked(self.home, self.path, GEMINI)
             (self.path / GEMINI / CONFIG).mkdir(parents=True, mode=0o700)
             linked(real, self.path / GEMINI, (CONFIG, RULES_FILE) if first else CONFIG)
             linked(real / CONFIG, self.path / GEMINI / CONFIG,
-                   (*((MCP_FILE,) if self.config else ()), *((RULES_FILE,) if rest else ())))
+                   (*((MCP_FILE,) if self.config else ()), *((RULES_FILE,) if rest else ()),
+                    *((HOOKS_FILE,) if hooks is not None else ())))
+            if hooks is not None:
+                self.write_budget(hooks)
             if self.config:
                 own = self.owner_servers(real / CONFIG / MCP_FILE)
                 servers, self.listed = agy_servers(self.config, self.env)
@@ -251,6 +267,38 @@ class PrivateHome:
             self.__exit__(None, None, None)
             raise
         return self.path
+
+    def owner_hooks(self, path: Path):
+        """The owner's own hooks (``config/hooks.json``, {} when there is none) to write beside the budget's; None when
+        the file cannot be read as a JSON object, and the budget is left out of the turn (``note``)."""
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except FileNotFoundError:
+            return {}
+        except OSError as exc:
+            self.note = f"hooks.json unreadable: {type(exc).__name__}; the tool budget is left out of this turn"
+            return None
+        if not text.strip():
+            return {}
+        try:
+            found = json.loads(text)
+        except ValueError:
+            found = None
+        if not isinstance(found, dict):
+            self.note = "hooks.json is not a plain JSON object: the tool budget is left out of this turn"
+            return None
+        return found
+
+    def write_budget(self, hooks: dict) -> None:
+        """The private ``config/hooks.json``: the owner's ``hooks`` and the budget's PreToolUse hook (budget_hook.py),
+        its state at the top of the home and its count beside it, both gone with the home."""
+        state = self.path / BUDGET_STATE
+        write_private(state, json.dumps({**self.budget, "count": str(self.path / BUDGET_COUNT)}, ensure_ascii=False))
+        command = " ".join(shlex.quote(str(part)) for part in (sys.executable, "-I", "-B", BUDGET_HOOK, state))
+        own = {name: spec for name, spec in hooks.items() if name != BUDGET_NAME}
+        data = {**own, BUDGET_NAME: {"PreToolUse": [
+            {"matcher": "*", "hooks": [{"type": "command", "timeout": 10, "command": command}]}]}}
+        write_private(self.path / GEMINI / CONFIG / HOOKS_FILE, json.dumps(data, ensure_ascii=False, indent=2))
 
     def owner_servers(self, path: Path) -> dict:
         try:

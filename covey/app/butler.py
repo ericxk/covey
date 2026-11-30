@@ -41,7 +41,7 @@ from covey.core.topic_seen import SEEN_FILE
 from covey.app import butler_tracks as tracks_module
 from covey.app.butler_tracks import Tracks
 from covey.app.prompts import (ask_words, first_turn_message, butler_message, butler_rules, resume_message, earlier_history,
-                                tool_nudge)
+                                tool_budget, tool_nudge)
 from covey.core import butler as contract
 from covey.core import butler_tracks
 from covey.core import board_read, butler_opened, inbound_ledger, butler_settings, placement, projects, timing, turn_words
@@ -417,6 +417,12 @@ def butler_turn(ctx, job, prompt, session_id, compaction, log, harness=None):
     if job.kind != "chat":
         return ctx, prompt
     nudge = tool_nudge(getattr(job, "user_text", ""))  # #34: one reminder past its own tool calls (backends/claude/hooks.py).
+    # COVEY_BUTLER_TOOL_BUDGET: the call past the budget refused, where the Harness can (tool_budget); else reminded there.
+    budget = tool_budget(getattr(job, "user_text", ""))
+    if budget and harness is not None and backend_capabilities(getattr(harness, "backend", None), ctx).tool_budget:
+        ctx = dataclasses.replace(ctx, options={**ctx.options, "tool_budget": budget})
+    elif budget and nudge:
+        nudge = tool_nudge(getattr(job, "user_text", ""), after=min(budget["calls"], nudge["after"]))
     if nudge:
         ctx = dataclasses.replace(ctx, options={**ctx.options, "tool_nudge": nudge})
     note = ""

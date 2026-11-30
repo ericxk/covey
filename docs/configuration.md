@@ -354,6 +354,14 @@
 - `main-thread.json` 里旧的 `"desk_topics": true` 读到也按 `false` 处理，启动时记一行 warning，见[已下线的功能与旧配置](legacy.md)。
 - 专项开着时，话题能把只有管家能办的事转给管家（检查点 `ask_butler`，记录在 `<state>/butler-asks/`），没有单独的开关，见[在话题里说开专项](projects.md#在话题里说开专项)。
 
+### 管家工具预算
+
+`COVEY_BUTLER_TOOL_BUDGET`：默认不设，管家照旧只在自己调满 6 次工具时提醒一次。设成正整数 N 时，管家自己的一轮（主会话和[同时做几件事](butler.md#同时做几件事)的各路，不含负责人）最多调 N 次干活的工具：跑命令、读写文件、搜索、联网、派子 Agent；Bridge 的工具和别的 MCP 服务的工具不算。第 N+1 次起被拦下，拦的话要它把剩下的交给话题、对主人说一句放到了哪；已经查到、够答的直接答。这样管家的一轮短，你的下一句大多直接进管家自己的会话，不用另起一路。
+
+- **谁来拦**：Claude Code 用它的 PreToolUse hook（`backends/claude/hooks.py`）；Antigravity 用这一轮私有 HOME 里的 `~/.gemini/config/hooks.json`：你自己的钩子原样保留，再加一个 PreToolUse 命令（`backends/agy/budget_hook.py`，agy 1.5.20 实测）。你的 `hooks.json` 不是纯 JSON 对象时，这一轮不加预算，你的钩子照旧。Codex 没有按次数拦一次调用的钩子，改成在第 N 次提醒；DeepSeek Harness 两样都没有。
+- **不限的时候**：主人这句话说了“你直接做”“别开话题”“就在这儿做”。
+- **打开和关掉**：按[改开关三步](#改开关三步)设或去掉 `COVEY_BUTLER_TOOL_BUDGET`。参考：ClaudePartner 定的是 3 次。
+
 ### 管家规则
 
 `COVEY_BUTLER_RULES`：默认开，设 `0`、`off`、`false`、`no` 才关。管家的规则里，“只读的、一两分钟能做完的自己做完直接答”和“可能超过一两分钟的交给话题”这两条换成管家规则：几秒能答完的直接答，要查、要跑、要改、预计超过半分钟的用 `topic_start`、`topic_send` 派给话题，对主人只说一句放到哪个 T 号、大概多久。主人明确说“你直接做”时例外。`topic_start` 的工具说明也换成同样的说法（Bridge 把变量交给管家会话里的 MCP 服务，由它列工具）。其余规则一条不动；设成 `0` 时每轮提示词和工具说明都回到只读的自己做完、超过一两分钟交给话题的老说法（`tests/golden/butler_prompt.txt`）。规则全文和旧会话什么时候用上新规则，见[管家 · 管家规则](butler.md#管家规则)。
@@ -556,6 +564,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_BUTLER_TRACKS`（旧名 COVEY_MAIN_TRACKS、LARK_BRIDGE_MAIN_TRACKS） | `core/butler_tracks.py`（`enabled`；`core/butler.py` 的 `is_butler_topic` 据此把槽 1 到 4 的话题也算管家；`app/butler_tracks.py` 的 `Tracks.enabled` 再加上管家允许、模式是管家 才分流） | 空：开[同时做几件事](butler.md#同时做几件事)：家族里有任务在做时，主人的下一句先按规则（`core/track_route.py`）和小模型分流，并进某件在做的事、停止或新开一件（槽 1 到 4）；`0`、`off`、`false`、`no` 关：消息的走法和没有这个功能时一样 | 否 |
 | `COVEY_PROJECTS` | `core/projects.py`、`core/butler.py`、`core/placement.py`、`core/board_read.py`、`core/butler_tool_specs.py` | 空：开专项和负责人的运行（入口是管家直接开，和 `COVEY_PROJECT_UPGRADE` 的转成专项）；`0`、`off`、`false`、`no` 关：谓词全为假，放置表和看板和没有专项时一样，不建记录。见[架构 · 专项](architecture.md#专项) | 否 |
 | `COVEY_BUTLER_HUNG_MINUTES` | `app/unstick.py`（`hung_seconds`，任务进程和 Bridge 都读） | `10`：管家或负责人的一轮这么多分钟没有任何动静（不在等命令、等回答、请求重试或排队等空位），而主人后来的话还在等它（没读到的补充、同一路排着的消息）时，停下这一轮（记失败、可检查并继续），后来的话接着跑；没动静满 3 分钟时先在每条等着的消息下说一句它在等哪一轮。`0` 关掉停下，只说那一句。0 到 1440 | 否 |
+| `COVEY_BUTLER_TOOL_BUDGET` | `app/prompts.py`（`tool_budget`；`app/butler.py` 的 `butler_turn` 放进这一轮的 `tool_budget`，`backends/claude/hooks.py` 的 PreToolUse、`backends/agy/budget_hook.py` 的 hooks.json 命令照它拦） | 空：不拦，管家自己调满 6 次工具时提醒一次，和以前一样；正整数 N：[管家工具预算](#管家工具预算)，管家自己的一轮最多调 N 次干活的工具，第 N+1 次起被拦下、要它交给话题（Claude Code、Antigravity）；拦不住的 Harness（Codex）改在第 N 次提醒；主人说“你直接做”的那一轮不限 | 否 |
 | `COVEY_BUTLER_TRACKS_MAX`（旧名 COVEY_MAIN_TRACKS_MAX、LARK_BRIDGE_MAIN_TRACKS_MAX） | `core/butler_tracks.py`（`limit`） | 3：同时在跑的件数上限，取值限制在 2 到 4，读不出来按 3 | 否 |
 | `COVEY_BUTLER`（旧名 COVEY_MAIN_THREAD、LARK_BRIDGE_MAIN_THREAD） | `core/butler.py` | 有管家；`0` 没有 | 否 |
 | `COVEY_TRACK_JUDGE` | `app/track_judge.py`（同时做几件事里，规则没能定的新消息交给小模型判断是并进哪件在做的事还是新开一件；`app/butler_tracks.py` 的 `Tracks.decide` 调用，`COVEY_BUTLER_TRACKS` 开着才会问） | `claude`（默认，名字沿用旧的）：问[辅助模型](#辅助模型)选的那个；`off` 不问，直接新开；`cmd:/absolute/path` 用自己的命令（标准输入一段 JSON，标准输出一行 JSON）。超时、出错、拿不准都按新开一件 | 否 |

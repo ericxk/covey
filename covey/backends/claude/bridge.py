@@ -158,7 +158,7 @@ class ClaudeBackend(BackendRuntime):
             # 协作 asks held to CONSULT in a fork (C8 on the installed CLI: tests/test_collab_c8.py).
             collab=True,
             # question_tool: backends/claude/control.py answers the root's AskUserQuestion; nudges: TurnHooks' PostToolUse.
-            question_tool="AskUserQuestion", nudges=True,
+            question_tool="AskUserQuestion", nudges=True, tool_budget=True,
             # The bridge rules by --append-system-prompt on every invocation: a session keeps its first one's, a compaction
             # renders them again from the invocation's own (Claude Code 2.1.331, app/rules_sent.py).
             system_instructions=True, system_refresh="compaction"), ctx)

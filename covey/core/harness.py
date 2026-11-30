@@ -148,6 +148,10 @@ class HarnessCapabilities:
     # (Claude Code's PostToolUse hook, backends/claude/hooks.py). Without it the Bridge counts the turn's tool events and
     # sends the reminder as an internal supplement (app/interaction.py, W2-A).
     nudges: bool = False
+    # Refuses the butler's working tool call past ``tool_budget``'s number itself (COVEY_BUTLER_TOOL_BUDGET, app/prompts.py):
+    # Claude Code's PreToolUse hook (backends/claude/hooks.py), agy's hooks.json command (backends/agy/budget_hook.py).
+    # Without it the budget is a reminder at that number (``tool_nudge``).
+    tool_budget: bool = False
 
 
 class AskFailed(Exception):

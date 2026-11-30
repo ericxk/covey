@@ -304,6 +304,7 @@ BUTLER_HARNESSES = [name for name in CORE_HARNESSES if name not in NO_BUTLER]
 RULE_ASK, RULE_ANCHOR, RULE_CONTEXT, RULE_NUDGE, RULE_SEARCH, RULE_WALK = (
     "规则 · 提问方式", "规则 · 系统级规则", "规则 · 上下文偏高提醒", "规则 · 管家工具提醒",
     "规则 · 主目录搜索 · 命令行", "规则 · 主目录搜索 · 程序内递归")
+RULE_BUDGET = "规则 · 管家工具预算 · 超出的那次被拦"
 EXT_FILES, EXT_GIT, EXT_FREE = ("话题 · 外部话题 · 不读主目录说明文件", "话题 · 外部话题 · 主目录在 git 工作树里",
                                  "话题 · 外部话题 · 普通话题照旧")
 # 负责人 · 设备通道 (core/device_tools.py, F2c): a lead's turn, which has no shell that reaches the devices (Codex's read-only
@@ -325,6 +326,9 @@ GAPS = {
     (RULE_CONTEXT, "dsh"): "dsh 只报上下文大小，不报窗口：网关模型目录只有 id、协议、显示名和推理档位（docs/harnesses.md）；"
                            "网关目录加了窗口字段再接",
     (RULE_NUDGE, "dsh"): "dsh 不能执行中补充（没声明 steering），Bridge 送不进提醒，它也没有自己的 hook",
+    (RULE_BUDGET, "codex"): "Codex 的 app-server 没有按次数拒绝一次工具调用的钩子（没声明 tool_budget）：预算退回成在这个次数"
+                            "提醒（app/butler.py butler_turn 把 tool_nudge 的次数降到预算）",
+    (RULE_BUDGET, "dsh"): "dsh 没有工具钩子，也不能执行中补充：预算既拦不住、也提醒不到",
     (RULE_WALK, "codex"): "搜索垫片（core/home.py SEARCH_SHIMS）只看命令行：Python 的 os.walk、rglob、glob('**')、git grep 这类"
                           "程序自己递归的看不到；只有 Claude Code 的钩子能看到命令行里内联的 Python",
     (RULE_WALK, "agy"): "同上：垫片看不到程序内递归",
@@ -336,6 +340,7 @@ GAPS = {
     (EXT_GIT, "acp"): "同上：没有实测过的隔离办法",
     (RULE_ANCHOR, "acp"): "ACP 的 session/new 没有系统提示字段，规则只能放在每轮的 prompt 里（没声明 system_instructions）",
     (RULE_NUDGE, "acp"): "管家不跑在 ACP 上（NO_BUTLER），没有要提醒的管家轮；ACP 也不能执行中补充",
+    (RULE_BUDGET, "acp"): "管家不跑在 ACP 上（NO_BUTLER），没有要拦的管家轮",
     (RULE_WALK, "acp"): "同上：垫片看不到程序内递归",
 }
 # An extension's Harness, outside CORE_HARNESSES (each extension's own tests ask its cells).
@@ -344,6 +349,7 @@ EXTENSION_CELLS = {
                                  "ask_words），扩展自己的测试核对它声明的工具真接得住",
     (RULE_NUDGE, "扩展的 Harness"): "没声明 nudges 又能执行中补充（steering）的，由 Bridge 数工具步骤送提醒（app/interaction.py "
                                    "count_for_nudge），和核心的 Codex、agy 一样",
+    (RULE_BUDGET, "扩展的 Harness"): "声明了 tool_budget 的自己拦（扩展自己的测试核对它真拦得住）；没声明的退回成在预算的次数提醒",
     (RULE_SEARCH, "扩展的 Harness"): "本机进程的 PATH 都由 core/home.py env 给，同样经过搜索垫片；程序内递归同样看不到",
 }
 
@@ -1067,6 +1073,30 @@ class RulesRowTest(HarnessCellsCase):
                 hooked = caps.nudges and "PostToolUse" in TurnHooks(ctx, {}).registration() and deliver.call_count == 0
                 self.assertEqual(hooked or bridge_side, held(RULE_NUDGE, name), gap_words(RULE_NUDGE, name))
 
+    def test_the_butlers_working_call_past_its_tool_budget_is_refused(self):
+        """COVEY_BUTLER_TOOL_BUDGET (T1037): Claude Code by its PreToolUse hook, agy by the hooks.json command its private
+        home gets (backends/agy/budget_hook.py); each Harness that declares tool_budget is asked through its own way."""
+        from covey.backends.agy import budget_hook
+        from covey.backends.claude import hooks as claude_hooks
+        budget = prompts.tool_budget("查一下", {prompts.BUDGET_ENV: "2"})
+        ctx = make_context(self.root, options={"tool_budget": budget})
+        for name in CORE_HARNESSES:
+            with self.subTest(harness=name):
+                caps, refused = self.capabilities(name), False
+                if caps.tool_budget and name == "claude":
+                    turn = TurnHooks(ctx, {})
+                    answers = [turn.answer(claude_hooks.BUDGET, {"tool_name": "Bash"}) for _ in range(3)]
+                    refused = answers[:2] == [{}, {}] and answers[2]["hookSpecificOutput"]["permissionDecision"] == "deny"
+                elif caps.tool_budget and name == "agy":
+                    (self.root / "budget-home" / ".gemini").mkdir(parents=True, exist_ok=True)
+                    with agy_home.PrivateHome(self.root / "budget-state", self.root / "budget-home", None, {},
+                                              budget=budget) as home:
+                        state = home / agy_home.BUDGET_STATE
+                        calls = [budget_hook.decide(state, {"toolCall": {"name": "run_command"}, "conversationId": "c"})
+                                 for _ in range(3)]
+                    refused = calls[:2] == [budget_hook.PASS] * 2 and calls[2]["decision"] == "deny"
+                self.assertEqual(refused, held(RULE_BUDGET, name), gap_words(RULE_BUDGET, name))
+
     def test_a_search_of_the_whole_home_on_the_command_line_is_refused(self):
         """Claude Code's home-search hook, and for every Harness's process the search shims first on its PATH (core/home.py
         env, SEARCH_SHIMS): rg or find over the home is refused, one in a repository runs."""
@@ -1288,7 +1318,7 @@ class KnownGapsTest(HarnessCellsCase):
         fails there; this one keeps GAPS to cells those tests ask."""
         self.assertLessEqual({cell for cell, _ in GAPS}, {RULE_ASK, RULE_ANCHOR, RULE_CONTEXT,
                                                           RULE_NUDGE, RULE_SEARCH, RULE_WALK, EXT_FILES, EXT_GIT, EXT_FREE,
-                                                          DEV_LEAD})
+                                                          DEV_LEAD, RULE_BUDGET})
 
 
 # 重启后再点一次 (WAVE12 G4, T904): each module that writes a mid-state (tests/golden/midstates.json, which test_structure's

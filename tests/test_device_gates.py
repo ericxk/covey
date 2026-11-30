@@ -89,7 +89,7 @@ class Capabilities(unittest.TestCase):
             questions=True, image_bytes=claude_caps().image_bytes, image_frame=claude_caps().image_frame, steering=True,
             native_fork=True, rate_limit_retry=True, incomplete_retry=True, fault_retry=True, steer_reads=True, compaction=True,
             command_stop=True, session_files=True, rewind=True, bridge_tools=True, read_only=True, collab=True,
-            question_tool="AskUserQuestion", nudges=True, system_instructions=True,
+            question_tool="AskUserQuestion", nudges=True, tool_budget=True, system_instructions=True,
             system_refresh="compaction"))
 
 
