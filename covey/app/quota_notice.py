@@ -30,7 +30,9 @@ def facts(view) -> dict:
     for source in view.get("sources") or ():
         if source.get("dry"):
             back = source.get("next_available_at")
-            found["dry"][source["id"]] = f"{source['title']} 现在没有能用的号" + (f"，最早 {web_quota.clock(back)} 恢复" if back else "")
+            # Each its own quota (pooled false: a model's, a gateway's day): it is used up, not out of accounts.
+            gone = "用完了" if source.get("pooled") is False else "现在没有能用的号"
+            found["dry"][source["id"]] = f"{source['title']} {gone}" + (f"，最早 {web_quota.clock(back)} 恢复" if back else "")
         for name in source.get("relogin") or ():
             found["login"][f"{source['id']}|{name}"] = f"{source['title']} 的 {name} 要重新登录"
     return found
