@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowDown, ChevronRight, Paperclip } from 'lucide-react';
 import { toast } from 'sonner';
-import type { CollabView, OutboxView, SayFile, SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
+import type { CollabView, OutboxView, QuestionView, SayFile, SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useQueryClient } from '@tanstack/react-query';
 import { loadOlderRoom, loadOlderTurns, newOpId, useRoomTurns, useSnapshot, useTurns } from '@client/src/hooks/use-workbench';
@@ -48,14 +48,17 @@ import {
 
 /** 先画最后这么多组（一组是你说的几句加一条回答），往上翻到顶再一段段挂上更早的（T1081 末屏窗口化：长对话、大厅不再一次全画）；
  *  加载过的都在内存里，挂上不用再取。服务端认 K2/K3 分页时首屏本来就只有 30 轮、40 条，更早的往上翻再取。
- *  手机一屏只看得到几条，先画得更少（进大厅、切回大厅时要排版的少一半以上） */
-const FEED_WINDOW = 40;
-const FEED_WINDOW_PHONE = 16;
-/** 手机打开时第一帧只画最后这么多组（加问题面板、输入框），下一帧再扩到 FEED_WINDOW_PHONE（T1081 二期：看板“去回答”点下去那一帧不画 16 组 Markdown） */
+ *  T1081 三期：电脑、手机都先画 8 组（以前电脑 40、手机 16；实测手机进大厅、再次去回答就绪各快约 300 毫秒，电脑冷启进大厅快约 400 毫秒）。
+ *  ?seq=、协作定位、刻度栏、未读分界线要的那一组不在窗口里时照旧展开到它 */
+const FEED_WINDOW = 8;
+const FEED_WINDOW_PHONE = 8;
+/** 手机打开时第一帧只画最后这么多组（加问题面板、输入框），下一帧再扩到 FEED_WINDOW_PHONE（T1081 二期：看板“去回答”点下去那一帧少画几组 Markdown） */
 const FEED_WINDOW_PHONE_FIRST = 4;
-/** 电脑第一帧画最后这么多组，下一帧扩到 FEED_WINDOW（冷启刚点进大厅那一下，点击那一帧不画 40 组 Markdown） */
+/** 电脑第一帧画最后这么多组，下一帧扩到 FEED_WINDOW */
 const FEED_WINDOW_FIRST = 8;
 const FEED_STEP = 30;
+/** hold 时画的组（空） */
+const NO_GROUPS: Group[] = [];
 /** 每个对话上次画到多大的窗口（回到这个话题时按它画，记下的滚动位置才对得上） */
 const winOf = new Map<string, number>();
 /** 一组的稳定 key（分组每次重算都是新对象，按它找回上一次的同一组） */
@@ -244,7 +247,9 @@ export const Conversation: React.FC<{
   /** 大厅（T624）：管家、负责人和发到私聊的话题结论一条时间线；给 lead 时只看和这位负责人有关的部分，说的话都交给它 */
   /** 大厅实验版的阅读器只看管家（T1086）：管家和不在专项里的话题，负责人和专项里的话题不在这里 */
   room?: { lead?: { key: string; project: string }; butlerOnly?: boolean };
-}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, extra, config, onUserScroll, launch, room }) => {
+  /** 先只画问题卡和输入框（T1081 三期，话题页“去回答”第 0 帧）：对话和总览先不画，打开时的滚动定位也等它放开再做 */
+  hold?: boolean;
+}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, extra, config, onUserScroll, launch, room, hold = false }) => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   // 大厅不读管家自己的轮次（走 /api/room）：以前大厅开着时另外每 2 秒取一份管家的 200 轮（T1081）
@@ -316,7 +321,12 @@ export const Conversation: React.FC<{
   const outbox: OutboxView[] = data?.outbox ?? [];
   const maxSeq: number = turns.length ? turns[turns.length - 1].seq : 0;
   const running: boolean = turns.some((t: TurnView) => t.status === 'running') || (!!topic && isRunning(topic));
-  const question = data?.question ?? null;
+  // 轮次还没取到（或是上一个话题的占位）时，问题先用快照里这个话题开着的那张（T1081 三期：“去回答”第 0 帧就能画问题卡、点答）
+  const snapAsk: QuestionView | null = useMemo(
+    () => (mode === 'topic' && !butler ? (snap?.questions.find((q: QuestionView) => q.topic_key === topicKey && q.state === 'open') ?? null) : null),
+    [mode, butler, snap?.questions, topicKey],
+  );
+  const question: QuestionView | null = data && !isPlaceholderData ? (data.question ?? null) : snapAsk;
   const loaded: boolean = !isPlaceholderData;
   // 底部输入框写的字（有题在等时它就是回答）不放在这里（T1081）：草稿在 lib/composerStore.ts，输入框和问题面板各自订阅，
   // 打一个字不再整段对话重画；这里要用时现读（getDraft）
@@ -332,7 +342,7 @@ export const Conversation: React.FC<{
 
   useLayoutEffect(() => {
     const el: HTMLDivElement | null = box.current;
-    if (!el || !loaded || restored.current) return;
+    if (!el || !loaded || restored.current || hold) return;
     restored.current = true;
     const s = getScroll(topicKey);
     if (s && !s.bottom) {
@@ -350,7 +360,7 @@ export const Conversation: React.FC<{
     // 打开时的定位是程序的：它的滚动事件不算你滚的（还在 0 就不会有滚动事件）
     if (el.scrollTop > 0) fs.current = { ...fs.current, ownTop: el.scrollTop, lastTop: el.scrollTop };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaded, topicKey]);
+  }, [loaded, topicKey, hold]);
 
   // 刚发出的气泡在 PendingList 里，它一长高 ResizeObserver 就会贴底，这里不用再看它
   const signal = `${turns.length}:${turns[turns.length - 1]?.body.length ?? 0}:${turns[turns.length - 1]?.steps?.length ?? 0}:${question?.token ?? ''}:${question?.state ?? ''}:${running}`;
@@ -554,6 +564,17 @@ export const Conversation: React.FC<{
   }, [firstShown]);
   // 往上翻到顶附近自动挂上更早的（你自己在滚才算：手机话题页打开时本来就停在顶上看总览，不自动展开）
   const olderRef = useRef<HTMLDivElement>(null);
+  // 首屏 8 组撑不满一屏（回答都短、大厅长回答收短以后）：下一帧再多挂一段，直到撑满或没有更早的，上面不留空（T1081 三期）。
+  // 只在露着时量：藏在保活池里（content-visibility:hidden）量出来是 0，会一段段把整个对话都挂上
+  useEffect(() => {
+    if (hold || !loaded || start <= 0 || !paneActive) return undefined;
+    const id: number = window.requestAnimationFrame(() => {
+      const el: HTMLDivElement | null = box.current;
+      if (el && el.clientHeight > 0 && !el.closest('.kp-off') && el.scrollHeight <= el.clientHeight + 4) setWin((w: number) => Math.max(w, groups.length - start) + FEED_WINDOW_FIRST);
+    });
+    return () => window.cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hold, loaded, start, groups.length, paneActive]);
   const earlierRef = useRef<() => void>(earlier);
   earlierRef.current = earlier;
   useEffect(() => {
@@ -567,8 +588,9 @@ export const Conversation: React.FC<{
     return () => io.disconnect();
   }, [canEarlier, firstShown]);
   const agentGroups: Group[] = groups.filter((g: Group) => g.agent && g.agent.role !== 'event');
-  // 刻度：你说的每一句一条（data-seq 和那个气泡对上），话题页和管家、负责人一样；只算画出来的那一段
-  const marks: Mark[] = useMemo(() => (desktop && loaded ? chatMarks(shown) : []), [desktop, loaded, shown]);
+  // 刻度：你说的每一句一条（data-seq 和那个气泡对上），话题页和管家、负责人一样。按取到的全部组算，不只画出来的那一段
+  // （T1081 三期首屏只画 8 组，只算画出来的刻度栏就短了一大截或干脆不出来）；点到没画出来的那一轮，下面的跳转会把窗口放到它
+  const marks: Mark[] = useMemo(() => (desktop && loaded ? chatMarks(groups) : []), [desktop, loaded, groups]);
 
   // 刻度导航（JumpRail）点的跳转：和链接里的 ?seq= 走同一条路（展开那一轮、滚过去、闪一下），不改地址；换了地址就以地址为准
   const [jump, setJump] = useState<{ seq: number; id: number; at: string } | null>(null);
@@ -1057,11 +1079,11 @@ export const Conversation: React.FC<{
       >
         <div className="col">
           {/* 手机话题页打开时停在顶上看总览，总览第一帧就在它最终的位置；电脑上打开时停在最新，总览先出来的话长对话一到就被滚走，所以等对话到了和它一起出来 */}
-          {loaded || (mode === 'topic' && !desktop) ? lead : null}
+          {!hold && (loaded || (mode === 'topic' && !desktop)) ? lead : null}
           {/* 占位放在总览后面：总览第一帧就在它最终的位置 */}
           {!loaded && !turns.length ? <p className="t3 feed-wait">载入对话…</p> : null}
           {foldBelow > 0 ? <div className="daysep">更早的 {Math.max(0, foldBelow)} 轮</div> : null}
-          {loaded && canEarlier ? (
+          {loaded && canEarlier && !hold ? (
             // 更早的一段：往上翻到这里自动挂上（你在滚时），也能点
             <div ref={olderRef} className="feed-older">
               <button type="button" className="daysep feed-older-btn" onClick={earlier} disabled={fetchingOlder}>
@@ -1069,7 +1091,7 @@ export const Conversation: React.FC<{
               </button>
             </div>
           ) : null}
-          {shown.map((g: Group, si: number) => {
+          {(hold ? NO_GROUPS : shown).map((g: Group, si: number) => {
             const gi: number = si + start;
             const rt = g.agent as RoomTurn | null;
             // 大厅：第一条未读前的分界线

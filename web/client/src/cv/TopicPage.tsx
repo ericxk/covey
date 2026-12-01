@@ -1,5 +1,5 @@
-import React from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import React, { startTransition, useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Share2 } from 'lucide-react';
 import type { SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
@@ -17,6 +17,7 @@ import { TOPIC_RAIL } from './panes';
 import { TopicBadge } from './RoleAvatar';
 import { withTurnsConfig } from './feedPage';
 import { lastAgent, listTone, stopPressing } from './topicText';
+import { hasOpenAsk, topicKeyOf } from './topicSlot';
 
 /** 页头：T 号、标题、状态和轮次；右边一行小字（Harness · 模型 · 工作区 · 几号起）。token 总数这类挪进每轮的“过程” */
 export const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; failed: boolean }> = ({ t, workspace, failed }) => {
@@ -53,10 +54,26 @@ export const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: stri
 };
 
 const TopicPage: React.FC = () => {
-  const { key = '' } = useParams();
+  const loc = useLocation();
+  const key: string = topicKeyOf(loc.pathname);
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   const { data } = useTurns(key);
+  // “去回答”第 0 帧（T1081 三期）：进一个有题在等的话题时，先只画页头、问题卡（快照里的题，能直接点答）和输入框；
+  // 对话、总览、配置栏、右栏下一帧（rAF + 低优先级）再补。只在进这个话题的那一下决定，停在页里时来了新题不再“先收起来”
+  const asking: boolean = hasOpenAsk(snap?.questions, key);
+  const [seenKey, setSeenKey] = useState<string>(key);
+  const [holdKey, setHoldKey] = useState<string>(asking ? key : '');
+  if (seenKey !== key) {
+    setSeenKey(key);
+    setHoldKey(asking ? key : '');
+  }
+  const hold: boolean = !!key && holdKey === key;
+  useEffect(() => {
+    if (!hold) return undefined;
+    const id: number = window.requestAnimationFrame(() => startTransition(() => setHoldKey('')));
+    return () => window.cancelAnimationFrame(id);
+  }, [hold]);
   // 精简快照里归档话题没有 config：退回轮次接口回的完整 topic.config（换配置栏照旧有东西画）
   const t: SnapshotTopic | undefined = withTurnsConfig(snap?.topics.find((x: SnapshotTopic) => x.key === key), data?.topic);
   const turns: TurnView[] = data?.turns ?? [];
@@ -80,7 +97,8 @@ const TopicPage: React.FC = () => {
           topicKey={key}
           mode="topic"
           placeholder={placeholder}
-          config={config}
+          config={hold ? null : config}
+          hold={hold}
           // 总览卡是对话最上面的一块，随对话滚走（主人定的）：以前电脑上往下滚它就收起，对话区跟着窜，滚 40px 内容动 156px
           lead={
             desktop ? (
@@ -97,7 +115,7 @@ const TopicPage: React.FC = () => {
         />
       </div>
       {desktop ? <PaneHandle spec={TOPIC_RAIL} /> : null}
-      {desktop ? <ProgressRail topicKey={key} /> : null}
+      {desktop && !hold ? <ProgressRail topicKey={key} /> : null}
     </div>
   );
 };

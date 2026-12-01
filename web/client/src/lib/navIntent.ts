@@ -9,16 +9,21 @@ export interface NavIntent {
   /** down：按下了还没松开（可能是要滚动）；go：点了，等新页面 */
   phase: 'down' | 'go' | null;
   at: number;
+  /** 点了以后 SLOW_MS 还没到（新页面慢）：这时才挂主栏顶的进度条（T1081 三期：快的切页不插拔进度条节点） */
+  slow: boolean;
 }
 
-export const useNavIntentStore = create<NavIntent>(() => ({ to: null, phase: null, at: 0 }));
+export const useNavIntentStore = create<NavIntent>(() => ({ to: null, phase: null, at: 0, slow: false }));
 
 /** 按下多久没变成点击就当没点（手指按住在滚） */
 export const DOWN_EXPIRE_MS = 900;
 /** 点了以后最多等多久（新页面再慢也不一直挂着进度条） */
 export const GO_EXPIRE_MS = 5000;
+/** 点了以后多久还没到才挂进度条 */
+export const SLOW_MS = 150;
 
 let timer = 0;
+let slowTimer = 0;
 const listeners = new Set<(to: string) => void>();
 
 function arm(ms: number): void {
@@ -36,23 +41,73 @@ export const pathOf = (to: string): string => to.split(/[?#]/u)[0] || '/';
 /** 按下了一个导航（还没松开） */
 export function intendDown(to: string): void {
   const p: string = pathOf(to);
-  useNavIntentStore.setState({ to: p, phase: 'down', at: Date.now() });
+  useNavIntentStore.setState({ to: p, phase: 'down', at: Date.now(), slow: false });
   arm(DOWN_EXPIRE_MS);
 }
 
 /** 点了一个导航：通知想知道的人（预取让路） */
 export function intendGo(to: string): void {
   const p: string = pathOf(to);
-  useNavIntentStore.setState({ to: p, phase: 'go', at: Date.now() });
+  const at: number = Date.now();
+  useNavIntentStore.setState({ to: p, phase: 'go', at, slow: false });
   arm(GO_EXPIRE_MS);
+  if (typeof window !== 'undefined') {
+    if (slowTimer) window.clearTimeout(slowTimer);
+    slowTimer = window.setTimeout(() => {
+      slowTimer = 0;
+      const s: NavIntent = useNavIntentStore.getState();
+      if (s.phase === 'go' && s.at === at) useNavIntentStore.setState({ slow: true });
+    }, SLOW_MS);
+  }
   listeners.forEach((l: (to: string) => void) => l(p));
 }
 
 export function clearIntent(): void {
-  if (timer && typeof window !== 'undefined') window.clearTimeout(timer);
+  if (typeof window !== 'undefined') {
+    if (timer) window.clearTimeout(timer);
+    if (slowTimer) window.clearTimeout(slowTimer);
+  }
   timer = 0;
-  if (useNavIntentStore.getState().to !== null) useNavIntentStore.setState({ to: null, phase: null, at: 0 });
+  slowTimer = 0;
+  if (useNavIntentStore.getState().to !== null) useNavIntentStore.setState({ to: null, phase: null, at: 0, slow: false });
 }
+
+/* ---- 两阶段导航（T1081 三期）：点下去那一帧只画高亮（去向），下一帧（rAF + setTimeout 0）再真正切页 ----
+ * 以前点击当帧同步挂整页（useTransitions={false}），INP 就是整页挂载、样式重算、排版的时间（手机“去回答”点击任务 333 毫秒）。
+ * 现在点击这一帧只换高亮，浏览器先画出来，下一个任务再切页；连着点几个导航只跳最后一个。
+ * Ctrl/⌘/Shift/Alt 点、中键、别处已 preventDefault 的照旧交给浏览器；前进后退不经过这里。外壳挂上时用 setNavigator 交来 navigate */
+let navTo: ((to: string) => void) | null = null;
+export function setNavigator(f: ((to: string) => void) | null): void {
+  navTo = f;
+}
+let goFrame = 0;
+let goTimer = 0;
+/** 取消还没执行的那次切页（又点了别的、手指滑走） */
+export function cancelPendingGo(): void {
+  if (typeof window === 'undefined') return;
+  if (goFrame) window.cancelAnimationFrame(goFrame);
+  if (goTimer) window.clearTimeout(goTimer);
+  goFrame = 0;
+  goTimer = 0;
+}
+/** 下一帧再做 go（先让浏览器把高亮画出来）；之前排着的取消，只做最后一次 */
+export function deferGo(go: () => void): void {
+  cancelPendingGo();
+  if (typeof window === 'undefined') {
+    go();
+    return;
+  }
+  goFrame = window.requestAnimationFrame(() => {
+    goFrame = 0;
+    goTimer = window.setTimeout(() => {
+      goTimer = 0;
+      go();
+    }, 0);
+  });
+}
+/** 是不是交给浏览器的点击（新标签页、下载、别处已处理） */
+const passThrough = (e: { defaultPrevented?: boolean; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; button?: number }): boolean =>
+  !!(e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (e.button !== undefined && e.button !== 0));
 
 /** 路由的位置变了：到了要去的地方（或去了别处）就清掉 */
 export function settleIntent(pathname: string): void {
@@ -79,7 +134,7 @@ export function useNavOn(match: (path: string) => boolean, pathname: string): bo
 export function intentProps(to: string): {
   onPointerDown: (e: { button?: number; pointerType?: string }) => void;
   onPointerCancel: () => void;
-  onClick: (e: { defaultPrevented?: boolean; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; button?: number }) => void;
+  onClick: (e: { defaultPrevented?: boolean; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; button?: number; preventDefault?: () => void }) => void;
 } {
   return {
     onPointerDown: (e) => {
@@ -88,11 +143,16 @@ export function intentProps(to: string): {
     },
     onPointerCancel: () => clearIntent(),
     onClick: (e) => {
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (e.button !== undefined && e.button !== 0)) {
+      if (passThrough(e)) {
         clearIntent();
         return;
       }
       intendGo(to);
+      // 外壳交来了 navigate：拦下链接自己的跳转，下一帧再跳（两阶段）；没交来（单测、外壳外）照旧让链接自己跳
+      const nav = navTo;
+      if (!nav) return;
+      e.preventDefault?.();
+      deferGo(() => nav(to));
     },
   };
 }
@@ -111,7 +171,7 @@ export function intentButton(to: string, go: () => void): {
     onPointerCancel: () => clearIntent(),
     onClick: () => {
       intendGo(to);
-      go();
+      deferGo(go);
     },
   };
 }

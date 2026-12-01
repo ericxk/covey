@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate, useNavigationType, useMatch } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, CalendarClock, ChevronDown, ChevronRight, FolderOpen, Gauge, LayoutDashboard, ListTree, MessagesSquare, PanelLeft, Plus, Search, Settings, Share2 } from 'lucide-react';
@@ -9,7 +9,7 @@ import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/a
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
 import { abortPrefetch, hoverPrefetch, hoverProject, setPollPath, snapshotFetched, topicOfPath, useSettings, useSnapshot, useTidy, useWarmup, useMemoryMode, useQuota, useSchedules, useUpgrade } from '@client/src/hooks/use-workbench';
-import { intentProps, settleIntent, useNavIntentStore, useNavOn, type NavIntent } from '@client/src/lib/navIntent';
+import { intentProps, setNavigator, settleIntent, useNavIntentStore, useNavOn, type NavIntent } from '@client/src/lib/navIntent';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { KeepAlivePool, type KeepSpec } from '@client/src/lib/keepAlive';
 import Board from './Board';
@@ -73,6 +73,75 @@ const TopicLogo: React.FC<{ n: number | null; tone: ToneKey }> = ({ n, tone }) =
 
 /** 和话题头像一样宽的空位：「其余 N 个话题」「还有 N 个」的字和上面的标题对齐 */
 const LogoSpace: React.FC = () => <span className="a-tlogo a-tspace" aria-hidden="true"><span className="a-tbadge" /></span>;
+
+/** 一级导航项亮不亮（按下就按去向亮，lib/navIntent.ts）：侧栏、底栏的每一项自己订阅（T1081 三期），整块不跟着按下、点击重画 */
+function useHere(match: (p: string) => boolean): boolean {
+  const loc = useLocation();
+  return useNavOn(match, loc.pathname);
+}
+const onNew = (p: string): boolean => p === '/new';
+const onSchedules = (p: string): boolean => p === '/schedules';
+const onSettingsPage = (p: string): boolean => p.startsWith('/settings');
+
+/* 侧栏的一级导航（新话题、大厅、看板、周期任务、设置） */
+const SideNew: React.FC<{ mini: boolean }> = ({ mini }) => {
+  const on: boolean = useHere(onNew);
+  return (
+    <Link to="/new" className={`row a-nav ${on ? 'on' : ''}`} title="新话题" {...intentProps('/new')}>
+      <Plus className="ic" />
+      {mini ? null : <span className="t">新话题</span>}
+    </Link>
+  );
+};
+const SideHall: React.FC<{ mini: boolean }> = ({ mini }) => {
+  const on: boolean = useHere(onHall);
+  return (
+    <Link to="/butler" className={`row a-nav ${on ? 'on' : ''}`} title="大厅" {...intentProps('/butler')}>
+      <HallIcon className="ic" />
+      {mini ? null : <span className="t">大厅</span>}
+    </Link>
+  );
+};
+const SideBoard: React.FC<{ mini: boolean; act: number; running: number }> = ({ mini, act, running }) => {
+  const on: boolean = useHere(onBoard);
+  return (
+    <Link to="/" className={`row a-nav ${on ? 'on' : ''}`} title="看板" {...intentProps('/')}>
+      <LayoutDashboard className="ic" />
+      {mini ? null : (
+        <>
+          <span className="t">看板</span>
+          <span className="r">
+            {act ? <em className="a-badge wait" title="要你处理（等你、停住了、可能卡住）">{act} 件</em> : null}
+            {running ? <em className="a-badge run">{running} 在做</em> : null}
+          </span>
+        </>
+      )}
+    </Link>
+  );
+};
+const SideSchedules: React.FC<{ mini: boolean }> = ({ mini }) => {
+  const on: boolean = useHere(onSchedules);
+  return (
+    <Link to="/schedules" className={`row a-nav ${on ? 'on' : ''}`} title="周期任务：按设定时间自动触发" data-testid="nav-schedules" {...intentProps('/schedules')}>
+      <CalendarClock className="ic" />
+      {mini ? null : <span className="t">周期任务</span>}
+    </Link>
+  );
+};
+const SideSettings: React.FC<{ mini: boolean; href: string; pending: number; words: string; upMark: string }> = ({ mini, href, pending, words, upMark }) => {
+  const on: boolean = useHere(onSettingsPage);
+  return (
+    <Link to={href} className={`sidelink${on ? ' on' : ''}`}
+      {...intentProps(href)}
+      title={['设置', words, mini && upMark ? upMark : ''].filter(Boolean).join(' · ')} aria-label="设置" data-testid="nav-settings">
+      <Settings />
+      {mini ? null : <span>设置</span>}
+      {pending && !mini ? <em className="a-badge wait" title={words} data-testid="settings-pending">{pending}</em> : null}
+      {pending && mini ? <i className="mem-dot" aria-label={words} data-testid="settings-pending" /> : null}
+      {mini && upMark ? <i className="up-dot" aria-label={upMark} /> : null}
+    </Link>
+  );
+};
 
 /** 侧栏里一个话题：一行一条。最近话题能有几百行、快照两秒一刷：没变的话题（快照里同一个对象）不重画 */
 const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini }: { t: SnapshotTopic; active: boolean; stopped?: boolean; mini?: boolean }) {
@@ -333,41 +402,8 @@ function useSchedulesNav(): boolean {
   return schedulesOn(ops, s.data);
 }
 
-const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
-  // 记忆、工作空间都不在主导航里，在设置左侧目录（模型下面依次是工作空间、记忆）；两项的待审核数之和挂在左下角「设置」上（B1）
-  const pend = usePending();
-  const pending: number = pend.total;
-  // 鼠标在侧栏里时先画它进来那刻的快照，移出或停着不动几秒再换新的：每秒的同步不让正要点的那行从鼠标底下挪走（sideHold.ts）
-  const fresh = useSnapshot().data;
-  const hold = useHeld(fresh);
-  const data = hold.view;
-  // 侧栏的行挪位置时滑过去（flip.ts）
-  const flip = useFlip<HTMLDivElement>('.ss-row, .ss-h, .ss-more, .a-tp, .sec');
-  const collapsed: boolean = useCollapsed();
-  const loc = useLocation();
-  const now: number = useTick(60000);
-  const [shown, setShown] = useState<number>(LOOSE_PAGE);
-  const scroller = React.useRef<HTMLDivElement>(null);
-  const attachScroller = React.useCallback((el: HTMLDivElement | null): void => {
-    scroller.current = el;
-    flip(el);
-  }, [flip]);
-  const launchOn: boolean = !!useSettings().data?.data?.launch;
-  const upMark: string = useUpgradeMark();
-  const capsule: string = useQuotaCapsule();
-  const schedOn: boolean = useSchedulesNav();
-  const { data: tidy } = useTidy();  // 整理专项要你定的建议：算进要你处理（同看板）
-  const tidyOn: boolean = !!tidy;
-  const [unOpen, setUnOpen] = useState<boolean>(false);
-  const [unShown, setUnShown] = useState<number>(LOOSE_PAGE);
-  const [oldOpen, setOldOpen] = useState<boolean>(() => pref('grp.old', '0') === '1');
-  const [oldWas, setOldWas] = useState<string>('');
-  // 导航项亮不亮：按下就按去向亮（lib/navIntent.ts），没有去向时按路由的位置
-  const intentTo: string | null = useNavIntentStore((st: NavIntent) => st.to);
-  const navOn = (path: string): boolean => (intentTo ?? loc.pathname) === path;
-  // 左下角「设置」先去待处理的那一类（记忆、工作空间、更新）
-  const settingsHref: string = settingsTo(pend.memory, pend.workspace, mini ? upMark : '');
-  if (!data) return null;
+/** 侧栏要画的全部分组和计数（纯计算，Sidebar 里按快照 useMemo）：话题、要你处理、专项分组（在做的、更早的）、不属于专项的话题 */
+function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof asks>[2]) {
   const topics: SnapshotTopic[] = data.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
   // 话题头像一样宽（按最长的号码，至少 T 加三位）：一列标题对成一条线，T7 和 T645 不会让标题错开
   const logoChars: number = topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4);
@@ -402,6 +438,45 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
   const looseHot: SnapshotTopic[] = loose.filter(hot).sort(byNumberDesc);
   const numbered: SnapshotTopic[] = [...looseHot, ...loose.filter((t: SnapshotTopic) => !hot(t) && !!t.number)];
   const unnumbered: SnapshotTopic[] = loose.filter((t: SnapshotTopic) => !hot(t) && !t.number);
+  return { topics, logoChars, a, act, stoppedKeys, running, groups, live, old, hot, numbered, unnumbered, looseHot };
+}
+
+const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
+  // 记忆、工作空间都不在主导航里，在设置左侧目录（模型下面依次是工作空间、记忆）；两项的待审核数之和挂在左下角「设置」上（B1）
+  const pend = usePending();
+  const pending: number = pend.total;
+  // 鼠标在侧栏里时先画它进来那刻的快照，移出或停着不动几秒再换新的：每秒的同步不让正要点的那行从鼠标底下挪走（sideHold.ts）
+  const fresh = useSnapshot().data;
+  const hold = useHeld(fresh);
+  const data = hold.view;
+  // 侧栏的行挪位置时滑过去（flip.ts）
+  const flip = useFlip<HTMLDivElement>('.ss-row, .ss-h, .ss-more, .a-tp, .sec');
+  const collapsed: boolean = useCollapsed();
+  const loc = useLocation();
+  const now: number = useTick(60000);
+  const [shown, setShown] = useState<number>(LOOSE_PAGE);
+  const scroller = React.useRef<HTMLDivElement>(null);
+  const attachScroller = React.useCallback((el: HTMLDivElement | null): void => {
+    scroller.current = el;
+    flip(el);
+  }, [flip]);
+  const launchOn: boolean = !!useSettings().data?.data?.launch;
+  const upMark: string = useUpgradeMark();
+  const capsule: string = useQuotaCapsule();
+  const schedOn: boolean = useSchedulesNav();
+  const { data: tidy } = useTidy();  // 整理专项要你定的建议：算进要你处理（同看板）
+  const tidyOn: boolean = !!tidy;
+  const [unOpen, setUnOpen] = useState<boolean>(false);
+  const [unShown, setUnShown] = useState<number>(LOOSE_PAGE);
+  const [oldOpen, setOldOpen] = useState<boolean>(() => pref('grp.old', '0') === '1');
+  const [oldWas, setOldWas] = useState<string>('');
+  // 导航项亮不亮：各项自己订阅去向（SideHall 等，useHere），侧栏整块不跟着按下、点击重画（T1081 三期）
+  // 左下角「设置」先去待处理的那一类（记忆、工作空间、更新）
+  const settingsHref: string = settingsTo(pend.memory, pend.workspace, mini ? upMark : '');
+  // 全量话题的分组、计数只在快照（或整理建议、分钟钟点）变了时算（T1081 三期：以前侧栏每次重画都把 960 个话题遍历几遍）
+  const view = useMemo(() => (data ? sideView(data, now, tidy) : null), [data, now, tidy]);
+  if (!data || !view) return null;
+  const { topics, logoChars, a, act, stoppedKeys, running, groups, live, old, hot, numbered, unnumbered, looseHot } = view;
   const shownN: number = Math.max(shown, looseHot.length);
   const isOn = (t: SnapshotTopic): boolean => loc.pathname === `/topics/${encodeURIComponent(t.key)}`;
   // 走进一个更早的专项（它的页或它的话题）时把“更早的专项”打开，侧栏里看得到自己在哪；不记成偏好
@@ -453,33 +528,11 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
         <div>
           {/* 开新话题只在大厅里开（T1022）：大厅输入框切到「开新话题」就是；管家关着、没有大厅的部署才单列「新话题」 */}
           {launchOn && !data.butler_key ? (
-            <Link to="/new" className={`row a-nav ${navOn('/new') ? 'on' : ''}`} title="新话题" {...intentProps('/new')}>
-              <Plus className="ic" />
-              {mini ? null : <span className="t">新话题</span>}
-            </Link>
+            <SideNew mini={mini} />
           ) : null}
-          <Link to="/butler" className={`row a-nav ${navOn('/butler') ? 'on' : ''}`} title="大厅" {...intentProps('/butler')}>
-            <HallIcon className="ic" />
-            {mini ? null : <span className="t">大厅</span>}
-          </Link>
-          <Link to="/" className={`row a-nav ${navOn('/') ? 'on' : ''}`} title="看板" {...intentProps('/')}>
-            <LayoutDashboard className="ic" />
-            {mini ? null : (
-              <>
-                <span className="t">看板</span>
-                <span className="r">
-                  {act ? <em className="a-badge wait" title="要你处理（等你、停住了、可能卡住）">{act} 件</em> : null}
-                  {running ? <em className="a-badge run">{running} 在做</em> : null}
-                </span>
-              </>
-            )}
-          </Link>
-          {schedOn ? (
-            <Link to="/schedules" className={`row a-nav ${navOn('/schedules') ? 'on' : ''}`} title="周期任务：按设定时间自动触发" data-testid="nav-schedules" {...intentProps('/schedules')}>
-              <CalendarClock className="ic" />
-              {mini ? null : <span className="t">周期任务</span>}
-            </Link>
-          ) : null}
+          <SideHall mini={mini} />
+          <SideBoard mini={mini} act={act} running={running} />
+          {schedOn ? <SideSchedules mini={mini} /> : null}
           {mini ? (
             topics.filter(hot).sort(byNumberDesc).slice(0, 12).map((t: SnapshotTopic) => <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} mini />)
           ) : (
@@ -550,15 +603,7 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
         </div>
       </div>
       <div className="sidefoot">
-        <Link to={settingsHref} className={`sidelink${(intentTo ?? loc.pathname).startsWith('/settings') ? ' on' : ''}`}
-          {...intentProps(settingsHref)}
-          title={['设置', pendingWords(pend), mini && upMark ? upMark : ''].filter(Boolean).join(' · ')} aria-label="设置" data-testid="nav-settings">
-          <Settings />
-          {mini ? null : <span>设置</span>}
-          {pending && !mini ? <em className="a-badge wait" title={pendingWords(pend)} data-testid="settings-pending">{pending}</em> : null}
-          {pending && mini ? <i className="mem-dot" aria-label={pendingWords(pend)} data-testid="settings-pending" /> : null}
-          {mini && upMark ? <i className="up-dot" aria-label={upMark} /> : null}
-        </Link>
+        <SideSettings mini={mini} href={settingsHref} pending={pending} words={pendingWords(pend)} upMark={upMark} />
         {!mini && upMark ? (
           <Link to="/settings/upgrade" className="short up-new" title="版本与更新">{upMark}</Link>
         ) : null}
@@ -626,43 +671,74 @@ const onSettings = (p: string): boolean => p.startsWith('/settings') || p === '/
 /** 底栏：按下就亮（lib/navIntent.ts，不等新页面画完）；也是保活池的入口（切回去瞬切） */
 const TabBar: React.FC = () => {
   const gap: number = usePlatformBadge().gap;
-  const loc = useLocation();
-  const at: string = useNavIntentStore((st: NavIntent) => st.to) ?? loc.pathname;
   const { data } = useSnapshot();
   const now: number = useTick(60000);
   const { data: tidy } = useTidy();
-  // 和看板、侧栏同一个数（projectData.ts asks）
-  const act: number = data ? askSum(askCounts(asks(data, now, tidy))) : 0;
+  // 和看板、侧栏同一个数（projectData.ts asks）；只在快照、整理建议、分钟钟点变了时算（T1081 三期）
+  const act: number = useMemo(() => (data ? askSum(askCounts(asks(data, now, tidy))) : 0), [data, now, tidy]);
   const upMark: string = useUpgradeMark();
   const pend = usePending();
   const pending: number = pend.total;
+  // 各项自己订阅“按下就亮”（TabBoard 等，useHere），底栏整块不跟着按下、点击重画（T1081 三期）
   return (
     <nav className="nb-tabs" aria-label="主导航" style={gap ? { paddingRight: gap } : undefined}>
-      <Link to="/" className={onBoard(at) ? 'on' : ''} {...intentProps('/')}>
-        <LayoutDashboard />
-        <span>看板</span>
-        {act ? <em>{act}</em> : null}
-      </Link>
-      <Link to="/butler" className={onHall(at) ? 'on' : ''} {...intentProps('/butler')}>
-        <HallIcon />
-        <span>大厅</span>
-      </Link>
-      <Link to="/projects" className={onProjects(at) ? 'on' : ''} {...intentProps('/projects')}>
-        <FolderOpen />
-        <span>专项</span>
-      </Link>
-      <Link to="/topics" className={onTopics(at) ? 'on' : ''} {...intentProps('/topics')}>
-        <ListTree />
-        <span>话题</span>
-      </Link>
+      <TabBoard act={act} />
+      <TabHall />
+      <TabProjects />
+      <TabTopics />
       {/* 手机的设置首页是一张列表（T1022）：待审核、有新版本都标在对应那一行上，点「设置」先到列表 */}
-      <Link to="/settings" className={onSettings(at) ? 'on' : ''} {...intentProps('/settings')}>
-        <Settings />
-        <span>设置</span>
-        {pending ? <em className="wait" title={pendingWords(pend)} data-testid="tab-settings-pending">{pending}</em> : null}
-        {upMark ? <i className={`up-dot${pending ? ' l' : ''}`} aria-label={upMark} /> : null}
-      </Link>
+      <SettingsTab pending={pending} words={pendingWords(pend)} upMark={upMark} />
     </nav>
+  );
+};
+
+/* 底栏的各项：各自订阅“按下就亮” */
+const TabBoard: React.FC<{ act: number }> = ({ act }) => {
+  const on: boolean = useHere(onBoard);
+  return (
+    <Link to="/" className={on ? 'on' : ''} {...intentProps('/')}>
+      <LayoutDashboard />
+      <span>看板</span>
+      {act ? <em>{act}</em> : null}
+    </Link>
+  );
+};
+const TabHall: React.FC = () => {
+  const on: boolean = useHere(onHall);
+  return (
+    <Link to="/butler" className={on ? 'on' : ''} {...intentProps('/butler')}>
+      <HallIcon />
+      <span>大厅</span>
+    </Link>
+  );
+};
+const TabProjects: React.FC = () => {
+  const on: boolean = useHere(onProjects);
+  return (
+    <Link to="/projects" className={on ? 'on' : ''} {...intentProps('/projects')}>
+      <FolderOpen />
+      <span>专项</span>
+    </Link>
+  );
+};
+const TabTopics: React.FC = () => {
+  const on: boolean = useHere(onTopics);
+  return (
+    <Link to="/topics" className={on ? 'on' : ''} {...intentProps('/topics')}>
+      <ListTree />
+      <span>话题</span>
+    </Link>
+  );
+};
+const SettingsTab: React.FC<{ pending: number; words: string; upMark: string }> = ({ pending, words, upMark }) => {
+  const on: boolean = useHere(onSettings);
+  return (
+    <Link to="/settings" className={on ? 'on' : ''} {...intentProps('/settings')}>
+      <Settings />
+      <span>设置</span>
+      {pending ? <em className="wait" title={words} data-testid="tab-settings-pending">{pending}</em> : null}
+      {upMark ? <i className={`up-dot${pending ? ' l' : ''}`} aria-label={upMark} /> : null}
+    </Link>
   );
 };
 
@@ -786,12 +862,15 @@ function useScrollMemory(): void {
 /** 点了导航、新页面还没出来时主栏顶上那条细进度条（lib/navIntent.ts）：按下就挂上，CSS 里延迟 120 毫秒才显出来（快的导航不闪）；
  *  动画只动 transform，主线程忙着画新页面时由合成线程接着动 */
 const NavProgress: React.FC = () => {
-  const on: boolean = useNavIntentStore((st: NavIntent) => st.to !== null);
+  // 点了以后 150 毫秒还没到才挂（navIntent.ts SLOW_MS）：快的切页不插拔这个节点（T1081 三期）
+  const on: boolean = useNavIntentStore((st: NavIntent) => st.slow && st.to !== null);
   return on ? <div className="nav-prog" role="progressbar" aria-label="正在打开" /> : null;
 };
 
 /** 保活池（lib/keepAlive.tsx）：常来回切的一级页切走只藏起来，切回来瞬切；藏着的页不重画、不轮询、不跑计时。
- *  电脑留看板、大厅两页，手机再加话题列表（底栏常点；专项一览很轻，不占着） */
+ *  电脑留看板、大厅两页，手机再加话题列表（底栏常点；专项一览很轻，不占着）。
+ *  T1081 三期试过再留最近一个话题页（只一个槽）：手机“再次去回答”就绪反而从约 200 慢到约 300 毫秒（露出藏着的整页要重算 1700 多个节点的样式，
+ *  比第 0 帧只画问题卡还慢），还多占约 1000 个 DOM 节点，没留。话题页从路径取 key（topicSlot.ts），以后要再试只需把槽加回这里 */
 const KEEP_DESKTOP: readonly KeepSpec[] = [
   { path: '/', match: (p: string) => p === '/', render: () => <Board /> },
   { path: '/butler', match: (p: string) => p === '/butler', render: () => <ButlerPage /> },
@@ -819,6 +898,19 @@ const Shell: React.FC = () => {
   useSnapshotCache();
   const loc = useLocation();
   const how = useNavigationType();
+  // 两阶段导航（lib/navIntent.ts）：链接、看板按钮点了先画高亮，下一帧再用这个 navigate 切页
+  const navigate = useNavigate();
+  useEffect(() => {
+    setNavigator((to: string) => navigate(to));
+    return () => setNavigator(null);
+  }, [navigate]);
+  // 外层不滚、不回弹、不缩放（feel.css）只在工作台在时生效：给 <html> 挂 cv-on，卸下时摘掉（登录页没有它，照常能滚）。
+  // 以前写 html:has(.cv)：页面里每插一个节点、一份样式表，浏览器都要重新判断它，整页 4000 多个元素跟着重算样式（T1081 三期）
+  useLayoutEffect(() => {
+    const root: HTMLElement = document.documentElement;
+    root.classList.add('cv-on');
+    return () => root.classList.remove('cv-on');
+  }, []);
   // 到了要去的地方（每次导航都换 key，点了当前这一页也算）：导航的高亮、进度条收起；排着的预取取消（只留正打开的话题）
   useLayoutEffect(() => {
     settleIntent(loc.pathname);

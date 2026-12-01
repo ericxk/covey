@@ -11,6 +11,7 @@ import * as N from '../client/src/lib/navIntent.ts';
 import { fromLite, liteText, mentionsIn, mentionToken, plainMentions } from '../client/src/cv/mention.ts';
 import { Lru } from '../client/src/lib/lru.ts';
 import { isCompactSnap, markCompactSnap, subscribeCompactSnap } from '../client/src/lib/compactSnap.ts';
+import { hasOpenAsk, isTopicPath, topicKeyOf } from '../client/src/cv/topicSlot.ts';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
@@ -221,4 +222,179 @@ test('精简快照标记可订阅（T1089 回归 A）：冷启时页面先挂上
   assert.match(wb, /export const useCompactSnap = \(\): boolean => useSyncExternalStore\(subscribeCompactSnap, isCompactSnap, isCompactSnap\);/u);
   assert.doesNotMatch(wb, /let compactSnap\b/u, '不再有不可订阅的模块变量');
   assert.match(read('cv/Shell.tsx'), /window\.setTimeout\(end, bootQuietLeft\(fetched, bootAt\.current, Date\.now\(\)\)\)/u, '冷启静默期最多 3 秒（离线冷启兜底）');
+});
+
+/** 假的浏览器计时：rAF 和 setTimeout 都排进队列，flush 时按顺序执行（两阶段导航、进度条延迟用） */
+function fakeWindow() {
+  let id = 0;
+  let now = 0;
+  const q = [];
+  const w = {
+    requestAnimationFrame: (f) => { q.push({ id: ++id, at: now + 16, f }); return id; },
+    cancelAnimationFrame: (i) => { const k = q.findIndex((x) => x.id === i); if (k >= 0) q.splice(k, 1); },
+    setTimeout: (f, ms = 0) => { q.push({ id: ++id, at: now + ms, f }); return id; },
+    clearTimeout: (i) => { const k = q.findIndex((x) => x.id === i); if (k >= 0) q.splice(k, 1); },
+  };
+  const advance = (ms) => {
+    const end = now + ms;
+    for (;;) {
+      q.sort((a, b) => a.at - b.at || a.id - b.id);
+      if (!q.length || q[0].at > end) break;
+      const x = q.shift();
+      now = x.at;
+      x.f();
+    }
+    now = end;
+  };
+  return { w, advance };
+}
+
+test('两阶段导航（T1081 三期）：点了先只亮去向、拦下链接自己的跳转，下一帧才切页；连点只跳最后一个；修饰键、中键、已拦的照旧交给浏览器', () => {
+  const { w, advance } = fakeWindow();
+  globalThis.window = w;
+  try {
+    const went = [];
+    N.setNavigator((to) => went.push(to));
+    let prevented = 0;
+    const ev = (extra = {}) => ({ button: 0, preventDefault: () => { prevented += 1; }, ...extra });
+    const a = N.intentProps('/butler');
+    a.onPointerDown({ button: 0 });
+    a.onClick(ev());
+    assert.equal(prevented, 1, '拦下链接自己的跳转');
+    assert.deepEqual(went, [], '点击这一帧不切页');
+    assert.equal(N.useNavIntentStore.getState().to, '/butler', '去向先亮');
+    advance(20);
+    assert.deepEqual(went, ['/butler'], '下一帧（rAF + setTimeout 0）切页');
+    // 连点：只跳最后一个
+    N.intentProps('/').onClick(ev());
+    N.intentProps('/topics').onClick(ev());
+    advance(20);
+    assert.deepEqual(went, ['/butler', '/topics'], '前一次排着的取消，只跳最后一次');
+    // 修饰键、中键、已拦的：不拦、不跳、去向清掉
+    for (const extra of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }, { defaultPrevented: true }]) {
+      prevented = 0;
+      const p = N.intentProps('/projects');
+      p.onPointerDown({ button: 0 });
+      p.onClick(ev(extra));
+      advance(20);
+      assert.equal(prevented, 0, JSON.stringify(extra));
+      assert.equal(N.useNavIntentStore.getState().to, null, JSON.stringify(extra));
+    }
+    assert.deepEqual(went, ['/butler', '/topics']);
+    // 看板按钮（不是链接）：同样下一帧才跳
+    let opened = 0;
+    N.intentButton('/topics/a', () => { opened += 1; }).onClick();
+    assert.equal(opened, 0);
+    advance(20);
+    assert.equal(opened, 1);
+    // 外壳没交 navigate（单测、外壳外）：不拦，让链接自己跳
+    N.setNavigator(null);
+    prevented = 0;
+    N.intentProps('/').onClick(ev());
+    assert.equal(prevented, 0);
+  } finally {
+    N.setNavigator(null);
+    N.cancelPendingGo();
+    N.clearIntent();
+    delete globalThis.window;
+  }
+});
+
+test('进度条（T1081 三期）：按下不挂；点了 150 毫秒还没到才挂（slow）；到了、按下别处都清掉', () => {
+  const { w, advance } = fakeWindow();
+  globalThis.window = w;
+  try {
+    assert.equal(N.SLOW_MS, 150);
+    N.intendDown('/butler');
+    advance(500);
+    assert.equal(N.useNavIntentStore.getState().slow, false, '按下（可能在滚）不挂');
+    N.intendGo('/butler');
+    advance(100);
+    assert.equal(N.useNavIntentStore.getState().slow, false, '快的切页：150 毫秒内到了就不挂');
+    N.settleIntent('/butler');
+    advance(100);
+    assert.equal(N.useNavIntentStore.getState().slow, false, '到了以后计时作废');
+    N.intendGo('/topics');
+    advance(160);
+    assert.equal(N.useNavIntentStore.getState().slow, true, '慢的切页：150 毫秒还没到才挂');
+    N.intendDown('/');
+    assert.equal(N.useNavIntentStore.getState().slow, false, '按下别处：收起');
+    const shell = read('cv/Shell.tsx');
+    assert.match(shell, /useNavIntentStore\(\(st: NavIntent\) => st\.slow && st\.to !== null\)/u, 'NavProgress 只认 slow');
+    assert.match(read('cv/snappy.css'), /\.cv \.nav-prog\{[^}]*animation:cv-fade-in \.12s both\}/u);
+  } finally {
+    N.clearIntent();
+    delete globalThis.window;
+  }
+});
+
+test('侧栏、底栏（T1081 三期）：整块不订阅去向（各项自己订阅）；960 个话题的分组、计数按快照缓存；外壳挂上交 navigate、给 html 挂 cv-on', () => {
+  const shell = read('cv/Shell.tsx');
+  const side = shell.slice(shell.indexOf('const Sidebar: React.FC'), shell.indexOf('/** 妙搭平台在右下角悬浮'));
+  assert.doesNotMatch(side, /useNavIntentStore/u, '侧栏整块不订阅去向');
+  assert.match(side, /const view = useMemo\(\(\) => \(data \? sideView\(data, now, tidy\) : null\), \[data, now, tidy\]\);/u);
+  const tab = shell.slice(shell.indexOf('const TabBar: React.FC'), shell.indexOf('/** 返回键'));
+  assert.doesNotMatch(tab, /useNavIntentStore/u, '底栏整块不订阅去向');
+  assert.match(tab, /useMemo\(\(\) => \(data \? askSum\(askCounts\(asks\(data, now, tidy\)\)\) : 0\), \[data, now, tidy\]\)/u);
+  assert.match(shell, /function useHere\(match: \(p: string\) => boolean\): boolean \{\n {2}const loc = useLocation\(\);\n {2}return useNavOn\(match, loc\.pathname\);/u, '各项自己订阅');
+  for (const c of ['SideNew', 'SideHall', 'SideBoard', 'SideSchedules', 'SideSettings', 'TabBoard', 'TabHall', 'TabProjects', 'TabTopics', 'SettingsTab']) {
+    assert.match(shell, new RegExp(`const ${c}: React\\.FC[^=]*= \\([^)]*\\) => \\{\\n {2}const on: boolean = useHere\\(`, 'u'), c);
+  }
+  assert.match(shell, /setNavigator\(\(to: string\) => navigate\(to\)\);\n {4}return \(\) => setNavigator\(null\);/u);
+  assert.match(shell, /root\.classList\.add\('cv-on'\);\n {4}return \(\) => root\.classList\.remove\('cv-on'\);/u, '挂上加、卸下摘');
+  const feel = read('cv/feel.css');
+  const live = feel.replace(/\/\*[\s\S]*?\*\//gu, '');
+  assert.doesNotMatch(live, /:has\(\.cv\)/u, '不再有 html/body:has(.cv)（每插一个节点整页重算样式）');
+  assert.match(live, /html\.cv-on,html\.cv-on body\{height:100%;overflow:hidden;overscroll-behavior:none\}/u);
+  assert.match(live, /html\.cv-on\{touch-action:pan-x pan-y\}/u, '照旧不能捏合缩放');
+});
+
+test('对话首屏 8 组（T1081 三期）；“去回答”第 0 帧先画问题卡；话题页不进保活池（试过最近一个话题槽，实测更慢）', () => {
+  const conv = read('cv/Conversation.tsx');
+  assert.match(conv, /const FEED_WINDOW = 8;/u);
+  assert.match(conv, /const FEED_WINDOW_PHONE = 8;/u);
+  assert.match(conv, /\{\(hold \? NO_GROUPS : shown\)\.map\(/u, 'hold 时不画对话');
+  assert.match(conv, /chatMarks\(groups\)/u, '刻度栏按取到的全部组算（首屏只画 8 组，刻度栏不缩）');
+  assert.match(conv, /if \(el && el\.clientHeight > 0 && !el\.closest\('\.kp-off'\) && el\.scrollHeight <= el\.clientHeight \+ 4\) setWin\(\(w: number\) => Math\.max\(w, groups\.length - start\) \+ FEED_WINDOW_FIRST\);/u, '8 组撑不满一屏时下一帧再挂一段；藏着的页不量（量出来是 0）');
+  assert.match(conv, /if \(hold \|\| !loaded \|\| start <= 0 \|\| !paneActive\) return undefined;/u);
+  assert.match(conv, /if \(!el \|\| !loaded \|\| restored\.current \|\| hold\) return;/u, '打开时的定位等放开再做');
+  assert.match(conv, /const question: QuestionView \| null = data && !isPlaceholderData \? \(data\.question \?\? null\) : snapAsk;/u, '轮次没到先用快照里的题');
+  const page = read('cv/TopicPage.tsx');
+  assert.doesNotMatch(page, /useParams/u, '藏在保活池里时 useParams 会变空：按冻住的位置取 key');
+  assert.match(page, /const key: string = topicKeyOf\(loc\.pathname\);/u);
+  assert.match(page, /window\.requestAnimationFrame\(\(\) => startTransition\(\(\) => setHoldKey\(''\)\)\)/u, '下一帧低优先级补齐');
+  assert.match(page, /hold=\{hold\}/u);
+  assert.match(page, /\{desktop && !hold \? <ProgressRail topicKey=\{key\} \/> : null\}/u);
+  // 纯函数
+  assert.equal(topicKeyOf('/topics/t%E4%B8%AD1'), 't中1');
+  assert.equal(topicKeyOf('/topics/abc'), 'abc');
+  assert.equal(topicKeyOf('/topics'), '');
+  assert.equal(topicKeyOf('/butler'), '');
+  assert.equal(isTopicPath('/topics/a'), true);
+  assert.equal(isTopicPath('/topics'), false, '话题列表不是话题页');
+  assert.equal(isTopicPath('/topics/a/b'), false);
+  assert.equal(isTopicPath('/projects/p/t/a'), false, '专项里的话题不进这个槽');
+  const qs = [{ topic_key: 'a', state: 'open' }, { topic_key: 'b', state: 'answered' }];
+  assert.equal(hasOpenAsk(qs, 'a'), true);
+  assert.equal(hasOpenAsk(qs, 'b'), false, '答过的不算');
+  assert.equal(hasOpenAsk(qs, ''), false);
+  assert.equal(hasOpenAsk(undefined, 'a'), false);
+  // 保活：试过最近一个话题槽，A/B 里手机再次去回答反而慢（约 200→300 毫秒）、多占约 1000 个节点，没留；保活仍是 .kp-off + 冻结挡板，不用热泊车、不用 display:none
+  const shell = read('cv/Shell.tsx');
+  assert.doesNotMatch(shell, /TOPIC_SLOT|<TopicPage \/>/u, '话题页不进保活池');
+  const css = read('cv/snappy.css');
+  assert.doesNotMatch(css, /kp-park/u);
+  assert.match(css, /\.cv \.kp\.kp-off\{content-visibility:hidden;position:absolute;inset:0;z-index:-1;contain:strict\}/u);
+});
+
+test('切深浅色不起过渡风暴（T1081 三期）：按钮、标签的颜色过渡只挂悬停和键盘焦点，列表行不挂；保留浅色的字体平滑（T753）', () => {
+  const css = read('cv/snappy.css');
+  assert.match(css, /\.cv \.btn,\.cv \.chip,\.cv \.tabs a,\.cv \.theme-tg\{transition-property:none\}/u);
+  assert.match(css, /\.cv :is\(\.btn,\.chip,\.tabs a,\.theme-tg\):is\(:hover,:focus-visible\)\{transition-property:color,background-color,border-color,box-shadow,opacity;transition-duration:\.15s\}/u);
+  assert.match(css, /\.cv\.cv :is\(\.row,\.a-tp,\.ss-row,\.nb-row,\.nb-trow,\.mi,\.mcv-item\)\{transition:none\}/u);
+  assert.match(css, /:active\{transition-duration:0s\}/u, '按下那一刻照旧当场变');
+  const hover = css.indexOf(':is(:hover,:focus-visible)');
+  const active = css.indexOf(':active{transition-duration:0s}');
+  assert.ok(hover > 0 && active > hover, '按下的 0s 排在悬停后面，同权重时它赢');
+  assert.match(read('cv/covey.css'), /&\.light\{-webkit-font-smoothing:auto;-moz-osx-font-smoothing:auto\}/u, '浅色常规字体平滑保留（主人 T753 定的）');
 });

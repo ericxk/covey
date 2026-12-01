@@ -2,10 +2,12 @@
    Shell.tsx 最后导入；悬停样式只给有鼠标的设备在构建时做（web/scripts/hover-only.cjs）。 */
 
 /* 1. 外层不滚、不回弹：工作台自己管滚动，html/body 滚到头的手势不再带着整个界面（顶栏、底栏）晃，安卓不误触下拉刷新。
-   只在页面里有工作台时生效（登录页照常能滚） */
-html:has(.cv),body:has(.cv){height:100%;overflow:hidden;overscroll-behavior:none}
+   只在页面里有工作台时生效（登录页照常能滚）：工作台外壳挂上时给 <html> 加 cv-on（Shell.tsx），卸下时摘掉。
+   以前写成 html:has(.cv){touch-action:pan-x pan-y} 这类 :has 选择器：页面里每插一个节点、一份样式表，浏览器都要重新判断 html、body
+   的 :has，整页 4000 多个元素跟着重算样式（T1081 三期实测：切回看板 5165→449 个元素，冷启点大厅后整树重算 9 次→0 次） */
+html.cv-on,html.cv-on body{height:100%;overflow:hidden;overscroll-behavior:none}
 /* 不能捏合、双击放大（像 App）：只留上下左右滑（安卓 Chrome、iOS 13 起的 Safari 认），配合入口 HTML 的 viewport 和 pageMotion.ts 的 useNoZoom */
-html:has(.cv){touch-action:pan-x pan-y}
+html.cv-on{touch-action:pan-x pan-y}
 
 /* 2. 各页的滚动区滚到头不往外传（对话、看板、设置、新话题、专项简报、侧栏和抽屉） */
 .cv :is(.feed,.a-scroll,.nb-scroll,.st-wrap,.lx-page,.bo,.bd,.rp,.a-rail,.nb-rail,.scroll,.pb,.pb-dbody,.bf-drawer,.side-scroll,.tl-page){overscroll-behavior-y:contain}

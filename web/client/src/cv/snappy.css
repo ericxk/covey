@@ -2,9 +2,15 @@
 
 /* 1. 按钮、标签、胶囊不再 transition:all（按下变淡被拖成 0.18 秒的渐变，快速点按几乎看不到反馈；all 还连带尺寸、位置一起过渡）：
    只过渡颜色这几样；按下那一刻（:active）不过渡，当场变 */
-.cv .btn,.cv .chip,.cv .tabs a{transition-property:color,background-color,border-color,box-shadow,opacity;transition-duration:.15s}
+/* T1081 三期：颜色过渡只在 :hover、:focus-visible 时挂（移开时直接变回）；平时不挂过渡，切深浅色时没有元素起跑过渡
+   （以前一切换 100 多个元素同时跑 0.15 秒颜色过渡，trace 里 300 多次 transitionrun，连着几帧重绘） */
+.cv .btn,.cv .chip,.cv .tabs a,.cv .theme-tg{transition-property:none}
 /* 这两样的样式在按需加载的分块里（排在这份后面），选择器加重一档才盖得住 */
-.cv.cv .pj-mbtn,.cv.cv .st-opt{transition-property:color,background-color,border-color,opacity}
+.cv.cv .pj-mbtn,.cv.cv .st-opt{transition-property:none}
+.cv :is(.btn,.chip,.tabs a,.theme-tg):is(:hover,:focus-visible){transition-property:color,background-color,border-color,box-shadow,opacity;transition-duration:.15s}
+.cv :is(.pj-mbtn,.st-opt):is(:hover,:focus-visible){transition-property:color,background-color,border-color,opacity;transition-duration:.15s}
+/* 高频列表行（侧栏导航和话题、状态行、看板行、记忆行）不挂底色、字色过渡：悬停当场变，切深浅色不起跑（加重一档，盖住按需加载分块里的） */
+.cv.cv :is(.row,.a-tp,.ss-row,.nb-row,.nb-trow,.mi,.mcv-item){transition:none}
 .cv :is(a,button,[role=button],summary,.btn,.chip,.tabs a,.pj-mbtn,.st-opt):active{transition-duration:0s}
 .cv :is(.btn,.chip,.tabs a,.pj-mbtn,.st-opt,.nb-tabs a,.a-tp,.row){touch-action:manipulation}
 
@@ -22,8 +28,9 @@
 /* 冷启静默期（T1081 二期，Shell.tsx）：首份线上快照落地后 600 毫秒内不起任何动画、过渡（FLIP 也不动），首屏后的第一下点击不排在它们后面 */
 .cv.cv-boot *,.cv.cv-boot *::before,.cv.cv-boot *::after{animation:none!important;transition:none!important}
 
-/* 4. 点了导航、新页面还没出来：主栏顶上一条细进度条（Shell.tsx NavProgress）。延迟 120 毫秒才显出来（快的导航不闪），只动 transform */
-.cv .nav-prog{position:absolute;left:0;right:0;top:0;height:2px;z-index:40;overflow:hidden;pointer-events:none;opacity:0;animation:cv-fade-in .12s .12s both}
+/* 4. 点了导航、新页面还没出来：主栏顶上一条细进度条（Shell.tsx NavProgress）。点了 150 毫秒还没到才挂上（navIntent.ts SLOW_MS，快的导航不插拔它），
+   挂上就淡入，只动 transform */
+.cv .nav-prog{position:absolute;left:0;right:0;top:0;height:2px;z-index:40;overflow:hidden;pointer-events:none;opacity:0;animation:cv-fade-in .12s both}
 .cv .nav-prog::after{content:"";position:absolute;top:0;bottom:0;left:0;width:35%;background:var(--a1);border-radius:2px;animation:sweep 1s cubic-bezier(.4,0,.2,1) infinite;will-change:transform}
 
 /* 5. 页还在加载时（按需分包，cv/pages.tsx）主栏里的占位：几条灰条，和成品同样的位置 */
