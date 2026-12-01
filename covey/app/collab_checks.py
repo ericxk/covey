@@ -24,7 +24,7 @@ from covey.core.harness import backend_capabilities
 from covey.core.jobs import never_started, stopped_by_owner, topic_job_records
 from covey.core.state import read_object
 from covey.core.statuses import ENDED, RUNNING
-from covey.core.topics import label_title, retired_topic, topic_file, topic_label
+from covey.core.topics import label_title, retired_topic, topic_file, topic_files, topic_label
 
 IDLE, BUSY = "idle", "busy"
 
@@ -97,11 +97,7 @@ def resolve(state, chat, name, here="") -> str:
     number = NUMBER.fullmatch(text)
     if not number:
         return ""
-    try:
-        paths = list((Path(state) / "topics").glob("*/topic.json"))
-    except OSError:
-        return ""
-    for path in paths:
+    for path in topic_files(state):
         if collab.is_channel(path.parent.name):
             continue
         data = read_object(path)

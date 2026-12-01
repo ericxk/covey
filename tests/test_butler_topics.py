@@ -1367,6 +1367,21 @@ class NumberedTopicTest(unittest.TestCase):
         self.assertEqual(len(reads) - first, 5)  # Then one read a name, to make sure it is still that topic.
         self.assertEqual(butler_topics.numbered_topic(self.state, "oc_other", 3), "f" * 32)  # Each chat its own numbers.
 
+    def test_the_topics_are_found_from_one_listing_never_one_of_aliases(self):
+        # T1138: Path.glob("*/topic.json") lists aliases/ (26,395 records on the live deployment) and each topic's folder
+        # on Python 3.12; topic_files lists topics/ once.
+        from covey.core import topics
+        for number in range(3):
+            write_json(self.state / "topics" / "aliases" / f"{number}.json", {"topic_id": "x"})
+        write_json(self.state / "topics" / "counter.json", {"next": 7})
+        (self.state / "topics" / ("e" * 32)).mkdir()  # A folder with no topic.json yet.
+        listed, real = [], os.scandir
+        with mock.patch.object(topics.os, "scandir", lambda path: listed.append(Path(path).name) or real(path)):
+            self.assertEqual(butler_topics.numbered_topic(self.state, CHAT, 4), f"{4:032x}")
+        self.assertEqual(listed, ["topics"])
+        self.assertEqual([path.parent.name for path in topics.topic_files(self.state)],
+                         sorted([f"{number:032x}" for number in range(1, 6)] + ["e" * 32, "f" * 32]))
+
     def test_a_new_topic_is_found_and_a_number_nobody_has_is_none(self):
         self.assertEqual(butler_topics.numbered_topic(self.state, CHAT, 6), "")
         write_json(self.state / "topics" / ("6" * 32) / "topic.json", {"topic_id": "6" * 32, "chat_id": CHAT, "topic_number": 6})

@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import os
 import re
 import threading
 from pathlib import Path
@@ -60,6 +61,20 @@ def _next_topic_number(state_dir: Path) -> int:
 def topic_file(state_dir: Path, topic_id: str) -> Path:
     """<state>/topics/<topic_id>/topic.json, the topic's binding."""
     return state_dir / "topics" / topic_id / "topic.json"
+
+
+def topic_files(state_dir) -> list[Path]:
+    """The topic.json path of each topic folder under <state>/topics, in name order, from one listing of topics/ (a folder
+    with none yet gives a path that is not there: its readers take that as an empty record). Not a listing of aliases/,
+    which holds a record for every message and card of every topic (26,395 on a live deployment, 2026-12-01), nor of each
+    topic's folder: ``Path.glob("*/topic.json")`` lists every one of them on Python 3.12 (T1138)."""
+    folder = Path(state_dir) / "topics"
+    try:
+        with os.scandir(folder) as entries:
+            names = sorted(entry.name for entry in entries if entry.name != "aliases" and entry.is_dir())
+    except OSError:
+        return []
+    return [folder / name / "topic.json" for name in names]
 
 
 def load_topic(state_dir: Path, topic_id: str) -> dict:

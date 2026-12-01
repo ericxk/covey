@@ -60,7 +60,7 @@ from covey.core.state import read_object, write_json
 from covey.core.history_storage import append_history
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.topics import (claim_area_root, load_topic, mark_home, message_topic, read_topic, topic_label,
-                                       retired_topic, start_marks, topic_file, topic_title, workspace_locked)
+                                       retired_topic, start_marks, topic_file, topic_files, topic_title, workspace_locked)
 from covey.core.workspaces import RUN_MODES, config_path, load_config, topic_context, touch_workspace
 
 NO_CHAT = "还不知道主人和机器人的私聊（主人还没在私聊里发过消息），没有执行。"
@@ -130,7 +130,7 @@ def numbered_topic(state_dir, chat, number) -> str:
     known = _numbered.get(key)
     if known and read_object(topic_file(Path(state_dir), known)).get("topic_number") == key[2]:
         return known
-    for path in (Path(state_dir) / "topics").glob("*/topic.json"):
+    for path in topic_files(state_dir):
         data = read_object(path)
         seen, topic = data.get("topic_number"), data.get("topic_id") or path.parent.name
         if type(seen) is int and isinstance(topic, str) and topic:
