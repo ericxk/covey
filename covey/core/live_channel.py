@@ -5,7 +5,7 @@ On only with COVEY_LIVE_CHANNEL=1 where COVEY_LOCK_ROOT is set (one writing host
 message is a hint sent after its write is on the disk, which stays the record: one lost, late or refused leaves the
 Bridge to catch up from the disk as before. Sending never waits (MSG_DONTWAIT); a socket that is full or gone keeps the
 newest of each record for the next send. Standard library, core/env.py and core/file_lock.py only, and neither of those
-imports this (the MASO interpreter imports them: covey_internal's test_maso_structure)."""
+imports this (an extension's isolated interpreter imports them: AGENTS.md rule 7)."""
 from __future__ import annotations
 
 import collections
