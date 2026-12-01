@@ -618,6 +618,66 @@ class StuckDiskTest(unittest.TestCase):
             leader.join(5)
         self.assertEqual([p.name for p, _ in store.query(topic_id='t')], ['a.json', 'b.json', 'c.json'])
 
+    def test_a_task_record_its_runner_moves_on_is_seen_while_a_catch_up_is_stuck(self):
+        """T1133: the jobs catch-up stuck for minutes, the Bridge answered from it and its own writes, and a task its runner had
+        started stayed queued: the web page put the topic under 排队, out of 在做, while its turn showed the steps. A record
+        another process may be writing (not ended) is now read again by name; an ended one, and a new one, wait as before."""
+        self.write('a.json', topic_id='t', status='queued', job_id=2)  # The Bridge queued it.
+        self.write('b.json', topic_id='t', status='done', job_id=1)
+        store = directory_store(self.path)
+        self.assertEqual(statuses(store.query(topic_id='t')), {'a.json': 'queued', 'b.json': 'done'})
+        store_module.note_change(self.path, 'b.json')  # The next catch-up opens the journal, and hangs there.
+        with self.stuck_journal() as (entered, release):
+            leader, _ = self.background(store.query)
+            self.assertTrue(entered.wait(5))
+            time.sleep(0.3)  # Older than PATIENCE: stuck.
+            self.elsewhere('a.json', topic_id='t', status='running', job_id=2)  # Its runner.
+            self.elsewhere('b.json', topic_id='t', status='failed', job_id=1)  # Not done after all: the catch-up's to read.
+            self.elsewhere('c.json', topic_id='t', status='queued', job_id=3)  # Made by another process.
+            deadline, found = time.monotonic() + 5, {}
+            while time.monotonic() < deadline:
+                found = statuses(self.promptly(lambda: store.query(topic_id='t')))
+                if found.get('a.json') == 'running':
+                    break
+                time.sleep(0.05)
+            self.assertEqual(found, {'a.json': 'running', 'b.json': 'done'})
+            self.assertEqual([p.name for p, _ in self.promptly(lambda: store.query(status='running'))], ['a.json'])
+            self.assertTrue(leader.is_alive())
+            release.set()
+            leader.join(5)
+        self.assertEqual(statuses(store.query(topic_id='t')), {'a.json': 'running', 'b.json': 'failed', 'c.json': 'queued'})
+
+    def test_one_read_of_the_live_records_at_a_time_and_no_query_waits_for_it(self):
+        self.write('a.json', topic_id='t', status='queued', job_id=1)
+        store = directory_store(self.path)
+        store.query()
+        store_module.note_change(self.path, 'a.json')
+        live = []
+        held, release, asked, patched = self.held('_read', live, 'a.json')
+        real_thread = threading.Thread
+
+        def kept(*args, **kwargs):  # The live read's thread, so that ``held`` stops it at a.json.
+            thread = real_thread(*args, **kwargs)
+            if str(kwargs.get('name', '')).startswith('store-live-'):
+                live.append(thread)
+            return thread
+        with self.stuck_journal() as (entered, done), patched, \
+                mock.patch.object(store_module, 'LIVE_EVERY', 0.0), mock.patch.object(store_module.threading, 'Thread', kept):
+            leader, _ = self.background(store.query)
+            self.assertTrue(entered.wait(5))
+            time.sleep(0.3)  # Older than PATIENCE: stuck.
+            self.elsewhere('a.json', topic_id='t', status='running', job_id=1)
+            self.promptly(store.query)
+            self.assertTrue(held.wait(5))  # The live read hangs on the disk too.
+            for _ in range(5):  # Queries go on, from what they have, and start no other live read meanwhile.
+                self.assertEqual(statuses(self.promptly(store.query, 1)), {'a.json': 'queued'})
+            self.assertEqual(len(live), 1)
+            release.set()
+            live[0].join(5)
+            self.assertEqual(statuses(self.promptly(store.query)), {'a.json': 'running'})
+            done.set()
+            leader.join(5)
+
     def test_one_thread_reads_the_journal_while_the_others_answer_from_the_last_catch_up(self):
         self.write('a.json', topic_id='t')
         store = directory_store(self.path)

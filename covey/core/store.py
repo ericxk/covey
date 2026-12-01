@@ -13,7 +13,7 @@ from pathlib import Path
 
 from covey.core import storage_watch, timing
 from covey.core.locks import resource_lock
-from covey.core.statuses import QUESTION_TRANSITIONS
+from covey.core.statuses import NOT_ENDED, QUESTION_TRANSITIONS
 from covey.core.state import atomic_write_bytes
 
 FRESH_SECONDS = 1.0  # A scan older than this is redone whatever the directory says.
@@ -37,6 +37,13 @@ ROUNDS = 3
 # A catch-up under way is waited for until it is this old (one takes milliseconds from the journal, a listing of a large
 # directory on NFS a few hundred); a reader that finds one older answers from the last catch-up instead (T677).
 PATIENCE = 1.0
+# The records of a folder that another process may be writing now, by their INDEXED fields: a task's record, which its runner
+# moves on (queued → running → its end). A reader left behind by a stuck catch-up knows only this process's writes, so for
+# minutes the web page took a task its runner had started for queued (排队, out of 在做) and the butler said so (2026-12-01
+# T1133: the jobs catch-up stuck 20:39-20:46 and 20:47-20:49). While one is stuck these are read again by name, on a thread
+# of their own, at most every LIVE_EVERY seconds (JsonDirectoryStore._keep_live).
+LIVE = {"jobs": lambda fields: fields.get("status") in NOT_ENDED}
+LIVE_EVERY = 1.0
 _scope = threading.local()
 _listeners = []  # Called with (folder name, record name) after each note_change of this process (listen).
 
@@ -156,6 +163,9 @@ class JsonDirectoryStore:
         self.written = {}  # name -> mark of this process's write of it not yet read back; None: unknown, list again.
         self.blind = 0  # The mark of the latest write while ``written`` is None.
         self.flying = 0  # Reads under way (_fetch): a gone file's marks are kept while one is.
+        self.live = LIVE.get(self.directory.name)  # Which records another process may be writing now (LIVE), None: none.
+        self.live_at = 0.0  # When _keep_live last started a read of them.
+        self.live_thread = None  # That read's thread.
 
     @property
     def records(self):
@@ -293,11 +303,33 @@ class JsonDirectoryStore:
                 if mine is not None:
                     timing.add("behind", f"{self.directory.name}:{round((time.monotonic() - since) * 1000)}")
                     self._reread(mine)
+                    self._keep_live()
                     return
                 with self._leading(wait=True):  # A write it cannot name came meanwhile: wait for the catch-up.
                     self._check(self._waited(asked))
         if checked is not None:
             checked.add(self)
+
+    def _keep_live(self):
+        """Left behind by a stuck catch-up (``_look``): the records another process may be writing now (LIVE: a task's, its
+        runner's) read again by name on a thread of their own, a stat each and a read of those that changed (the index redone
+        only when their fields did), so the queries after it see them move on. One such read at a time, at most every
+        LIVE_EVERY seconds; no query waits for it, as it may hang on the disk as the catch-up did. A record another process
+        made meanwhile still waits for the catch-up."""
+        if self.live is None:
+            return
+        now = time.monotonic()
+        with self._held():
+            if now - self.live_at < LIVE_EVERY or (self.live_thread is not None and self.live_thread.is_alive()):
+                return
+            names = [name for name, fields in self.fields.items() if self._narrows(self.live, fields)]
+            if not names:
+                return
+            self.live_at = now
+            paths = [self.directory / name for name in names]
+            self.live_thread = thread = threading.Thread(target=lambda: self._fetch(paths, again=True), daemon=True,
+                                                         name=f"store-live-{self.directory.name}")
+        thread.start()
 
     def _patience(self):
         """How much longer the catch-up under way is waited for: until it is PATIENCE old."""
