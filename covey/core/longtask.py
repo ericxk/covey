@@ -45,8 +45,9 @@ class TaskMonitor:
         watch=None,
     ):
         """``state``: told (phase, asking) when the checkpoint's phase ("" before one) or a model's question
-        waiting for its answer changes, for the card's chat-list preview. ``images``: told the checkpoint each time
-        it changes and once more as the monitor stops (app/turn_images.py: the images it lists to show at once).
+        waiting for its answer changes, for the card's chat-list preview. ``images``: told the checkpoint at each
+        reading, changed or not (a QR code refreshed into the same file changes no word of it), and once more as the
+        monitor stops, with ``final=True`` (app/turn_images.py: the images it lists to show at once).
         ``history``: the 用时 of the topic's earlier turns (core/progress.py turn_seconds), for the estimate;
         ``stuck``: told True when the turn may be stuck (core/progress.py maybe_stuck) and False when it moves again,
         each time that changes (the task card's 看看 button); ``watch``: told the Facts at each tick while the turn runs
@@ -265,8 +266,8 @@ class TaskMonitor:
             self.stepped = self.stepped or bool(self.steps)
             self.step_times = clock_steps(self.steps, self.step_times, int(self.wall()))
             self.delivery = checkpoint_delivery(cp) or self.delivery
-            if self.images is not None:
-                self.images(cp)
+        if self.images is not None:
+            self.images(cp)  # Each reading: a file it lists may be written again, the checkpoint as it was.
         return cp, changed
 
     def trace_activity(self, now):
@@ -309,4 +310,4 @@ class TaskMonitor:
         self.thread.join()
         with self.lock:
             if self.images is not None:  # One written as the turn ended: its last tick may have been before it.
-                self.images(read_checkpoint(self.checkpoint))
+                self.images(read_checkpoint(self.checkpoint), final=True)

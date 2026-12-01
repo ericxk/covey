@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path, PurePosixPath
 from unittest import mock
@@ -459,6 +460,25 @@ class ImageTest(Fixture):
         self.assertEqual(data, PNG)
         self.assertEqual(path.parent.parent, self.state / "runs" / self.key / "device-files")
         self.assertEqual(path.name, "shot.png")
+
+    def test_an_unchanged_checkpoint_looks_at_the_device_every_few_seconds_and_a_rewritten_file_goes(self):
+        """T1124: a QR code refreshed into the same file on the device, the checkpoint as it was."""
+        messenger = mock.Mock()
+        messenger.send_image.return_value = "om_image_1"
+        now = [time.time() + 60]
+        image = turn_images.TurnImages(self.ctx, self.job, messenger=messenger, voice=mock.Mock(),
+                                       log=lambda text: None, wall=lambda: now[0])
+        checkpoint = {"show_images": [str(self.proj / "shot.png")]}
+        with mock.patch.object(turn_images.background, "start", side_effect=lambda kind, fn, *args: fn(*args)):
+            image(checkpoint)
+            (self.proj / "shot.png").write_bytes(PNG + b" refreshed")
+            image(dict(checkpoint))  # Read again at once: the device is not asked again yet.
+            self.assertEqual((len(self.stat_calls()), messenger.send_image.call_count), (1, 1))
+            now[0] += turn_images.DEVICE_EVERY
+            image(dict(checkpoint))
+            self.assertEqual((len(self.stat_calls()), messenger.send_image.call_count), (2, 2))
+            image({**checkpoint, "phase": "等扫码"})  # A changed checkpoint is looked at at once.
+            self.assertEqual((len(self.stat_calls()), messenger.send_image.call_count), (3, 2))
 
     def test_a_device_that_does_not_answer_sends_nothing_and_does_not_raise(self):
         logs = []
