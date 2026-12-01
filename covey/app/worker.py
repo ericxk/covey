@@ -32,7 +32,7 @@ from covey.cards.review import stopped_sentence
 from covey.core.state import write_json
 from covey.core.logs import append_private_text
 from covey.core.butler import worded
-from covey.app import auto_retry, butler_reactions, butler_relay, butler_reply, butler_tracks, policy_retry, project_lead, quota_return, repos_turn, rules_sent, track_digest, unstick
+from covey.app import auto_retry, butler_reactions, butler_relay, butler_reply, butler_tracks, policy_retry, project_lead, quota_return, repos_turn, revisits, rules_sent, track_digest, unstick
 from covey.app.turn_delivery import TurnDelivery, outgoing_markdown, show_outcome
 from covey.app.turn_images import TurnImages
 from covey.app.turn_settle import TurnResult, settle_turn
@@ -93,14 +93,22 @@ def _start_turn(ctx, job, *, sessions, runtime, record_job_state):
     return revision, session_id
 
 
-def _task_monitor(ctx, job, *, cards, runtime, record_job_state, send_text, prefix, starting=""):
+def _task_monitor(ctx, job, *, cards, runtime, record_job_state, send_text, prefix, starting="", interaction=None):
     """The job's activity monitor (not started): the card's activity line, the job record, and the
     long-task questions it sends to the topic. ``starting``: the backend's name, when it says when
-    its first model call starts (``model_requests``)."""
+    its first model call starts (``model_requests``). ``interaction``: the Harness's app/interaction.py Interaction, for
+    the reminder of a turn that asked for a revisit and runs on (app/revisits.py Linger); None: no reminder."""
     # The images the task lists to show at once (app/turn_images.py), in the voice of its task card's writer.
     messenger = getattr(cards, "messenger", None)
     images = (TurnImages(ctx, job, messenger=messenger, voice=cards.voice, log=runtime.log)
               if messenger is not None and getattr(cards, "voice", None) is not None else None)
+    lingering = revisits.linger(ctx, job, interaction, runtime.log)
+
+    def watch(facts):
+        unstick.check(ctx, job, facts, reply=_waiting_line(cards), log=runtime.log)
+        if lingering is not None:
+            lingering.check(facts)
+
     return TaskMonitor(job, Path(job.checkpoint_path),
         lambda content: cards.update_card_activity(ctx, job, content),
         lambda **fields: record_job_state(ctx, job, "running", "任务执行中", **fields),
@@ -110,7 +118,7 @@ def _task_monitor(ctx, job, *, cards, runtime, record_job_state, send_text, pref
         state=lambda phase, asking: cards.show_running_summary(ctx, job, phase, asking),
         images=images, history=_earlier_turns(ctx, job, runtime.log),
         stuck=(lambda on: cards.show_stuck(ctx, job, on)) if callable(getattr(cards, "show_stuck", None)) else None,
-        watch=lambda facts: unstick.check(ctx, job, facts, reply=_waiting_line(cards), log=runtime.log))
+        watch=watch)
 
 
 def _waiting_line(cards):
@@ -353,7 +361,8 @@ def _run_turn(job, ctx, *, harness, runtime, cards, sessions, runs, record_job_s
         timing.mark("progress")
         activity = _task_monitor(ctx, job, cards=cards, runtime=runtime, record_job_state=record_job_state,
                                  send_text=send_text, prefix=prefix,
-                                 starting=harness.spec.prompt_agent_name if capabilities.model_requests else "")
+                                 starting=harness.spec.prompt_agent_name if capabilities.model_requests else "",
+                                 interaction=getattr(runs, "interaction", None))
         job.activity_monitor = activity
         activity.start()
         timing.mark("monitor")

@@ -18,7 +18,7 @@ from test_butler import BUTLER as MAIN_BUTLER, CHAT as MAIN_CHAT, ButlerUnifiedC
 from covey.app import butler_asks as asks
 from covey.app import detached, prompts
 from covey.app.app import BridgeApp
-from covey.core import butler, projects, turn_source
+from covey.core import butler, projects, schedules, turn_source
 from covey.core.jobs import BridgeReplyJob, find_job_record, upsert_job_record
 from covey.core.state import read_object
 from covey.core.topics import message_topic, topic_file
@@ -129,14 +129,27 @@ class RuleTest(Case):
         runs = SimpleNamespace(runtime=SimpleNamespace(access=self.access))
         ctx = SimpleNamespace(state_dir=self.state, topic_id=TOPIC)
         job = SimpleNamespace(topic_id="", chat_id=CHAT, message_id="om_1", sender_id=OWNER)
-        self.assertEqual(Runs._ask_note(runs, ctx, job), "\n\n" + asks.RULE)  # The context's topic when the job has none.
+        self.assertEqual(Runs._ask_note(runs, ctx, job), "\n\n" + asks.rule())  # The context's topic when the job has none.
         self.assertEqual(Runs._ask_note(runs, ctx, SimpleNamespace(**{**vars(job), "message_id": "main-tok"})), "")
 
     def test_the_butlers_rule_reads_the_handed_message(self):
-        self.assertIn(prompts.ASKED_RULE, prompts.project_rules())
+        self.assertIn(prompts.ASKED_RULE, "\n".join(prompts.project_rules()))
         self.assertIn(asks.HEAD.format(label="T12"), prompts.ASKED_RULE)
         with mock.patch.dict(os.environ, {projects.ENV: "0"}):
             self.assertEqual(prompts.project_rules(), ())
+
+    def test_with_schedules_on_a_topic_hands_a_schedule_to_the_butler_and_off_the_rules_are_as_before(self):
+        # T1127: a topic could not set a 周期任务 (the butler's tool alone) and spent half an hour looking for a way.
+        with mock.patch.dict(os.environ, {schedules.SWITCH: "1"}):
+            self.assertEqual(asks.rule(), asks.SCHEDULE_RULE)
+            for words in ("建或改、停周期任务", "\"background\"", "crontab", "到点回来看"):
+                self.assertIn(words, asks.rule())
+            self.assertIn(prompts.ASKED_RULE + prompts.ASKED_SCHEDULE, prompts.project_rules())
+            self.assertIn("schedule_set", prompts.ASKED_SCHEDULE)
+        with mock.patch.dict(os.environ, {schedules.SWITCH: "0"}):
+            self.assertEqual(asks.rule(), asks.RULE)
+            self.assertNotIn("周期任务", asks.rule())
+            self.assertEqual(prompts.project_rules()[-1], prompts.ASKED_RULE)
 
     def test_the_checkpoint_field_is_read_as_written_and_cut(self):
         self.assertEqual(asks.wanted({asks.FIELD: "开专项「X」"}), {"ask": "开专项「X」", "why": ""})
@@ -146,6 +159,11 @@ class RuleTest(Case):
         for raw in (None, "", {"why": "x"}, ["开专项"], {"ask": "  "}):
             self.assertIsNone(asks.wanted({asks.FIELD: raw}), raw)
         self.assertIsNone(asks.wanted({}))
+        got = asks.wanted({asks.FIELD: {"ask": "建周期任务", "background": " 看 /logs 下的 loss \n\n 异常就停  "}})
+        self.assertEqual(got["background"], "看 /logs 下的 loss\n\n异常就停")  # Its lines kept, each on one line.
+        self.assertNotIn("background", asks.wanted({asks.FIELD: {"ask": "建周期任务", "background": "  "}}))
+        self.assertEqual(len(asks.wanted({asks.FIELD: {"ask": "x", "background": "长" * 3000}})["background"]),
+                         asks.BACKGROUND_CHARS)
 
 
 class HandOnTest(Case):
@@ -171,6 +189,18 @@ class HandOnTest(Case):
         self.assertEqual((record["state"], record["message_id"], record["butler_job"], record["why"]),
                          ("sent", "om_handed", "om_handed", "话题开不了专项"))
         self.send_message.assert_not_called()
+
+    def test_a_schedules_background_reaches_the_butlers_model_only(self):
+        ask = {"ask": "建周期任务：工作日 09:00 看训练 loss，结果交回 T12", "why": "周期任务只有管家能建",
+               "background": "看 wandb 上 run-7 的 loss；高于 2.0 算异常，异常时交回 T12 排查"}
+        asks.collect(self.gateway, self.turn(ask=ask), self.ctx)
+        shown = self.send_text.call_args.args[2]
+        self.assertNotIn("wandb", shown)  # The message at the top level is as before: three lines.
+        (target, text, chat, message), kwargs = self.enqueue.call_args
+        self.assertEqual(text, shown)
+        self.assertTrue(kwargs["prompt_content"].startswith(shown + "\n\n"))
+        self.assertIn(asks.BACKGROUND_HEAD.format(label="T12") + "\n" + ask["background"], kwargs["prompt_content"])
+        self.assertEqual(read_object(asks.record_path(self.state, "om_turn1"))["background"], ask["background"])
 
     def test_the_butlers_model_reads_the_owners_message_whole_its_message_and_card_the_start(self):
         # W0-3 (T892 P0-2): the butler got 200 characters of the owner's message, a forward as "[合并转发 2 条]".

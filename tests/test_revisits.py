@@ -57,6 +57,11 @@ class RecordTest(unittest.TestCase):
         self.assertTrue(records.is_revisit(records.message_id({"topic_id": "t1" * 10, "set_at": 1.5, "tries": 2})))
         self.assertFalse(records.is_revisit("om_x"))
 
+    def test_a_row_of_looks_lasts_days_and_still_ends(self):
+        # T1127: 24 in a row was half a day of half-hourly looks, short of a training watched for days.
+        self.assertGreaterEqual(records.MAX_ROUND * 60, 7 * 24 * 60)  # Hourly looks for a week.
+        self.assertLess(records.MAX_ROUND, 1000)  # A guard against a watch that never ends all the same.
+
 
 class RevisitCase(UnifiedCase):
     """The Bridge with one started ordinary topic in chat ``chat`` and the switch on; its first turn queued as ``first``."""
@@ -176,9 +181,19 @@ class FlowTest(RevisitCase):
         records.change(self.state, self.topic, lambda data: {**data, "round": records.MAX_ROUND})
         self.tick(after=6 * MINUTE)
         turn = self.app.runtime.jobs.queue.get_nowait()
+        self.assertIn(revisits.LAST.format(n=records.MAX_ROUND), turn.user_text)  # Told no look comes after it.
         self.end(turn, revisit={"minutes": 5}, unchanged=True)
         self.assertEqual(self.record(), {})
         self.assertIn("(the last one in a row)", "\n".join(self.logs))
+
+    def test_a_look_before_the_last_is_not_told_it_is_the_last(self):
+        self.end(self.first, revisit={"minutes": 5})
+        records.change(self.state, self.topic, lambda data: {**data, "round": records.MAX_ROUND - 1})
+        self.tick(after=6 * MINUTE)
+        turn = self.app.runtime.jobs.queue.get_nowait()
+        self.assertNotIn("最后一次", turn.user_text)
+        self.end(turn, revisit={"minutes": 5}, unchanged=True)
+        self.assertEqual(self.record()["round"], records.MAX_ROUND)  # The next one is the last.
 
     def test_the_board_lists_it_and_an_old_cancel_button_changes_nothing(self):
         """T898: the 取消 beside a row of 到点回来看 was taken off; a click on an older card's says where and leaves the revisit."""
@@ -305,6 +320,7 @@ class FlowTest(RevisitCase):
     def test_only_an_ordinary_topics_turns_have_the_rule(self):
         job = make_job(topic_id=self.topic, chat_id="chat")
         self.assertIn("revisit", Runs._revisit_note(self.ctx, job))
+        self.assertIn(revisits.REVISIT_RULE, Runs._revisit_note(self.ctx, job))
         write_topic(self.state, {"proxy": {"contact": "user:x"}}, topic_id="p" * 64)
         self.assertEqual(Runs._revisit_note(self.ctx, make_job(topic_id="p" * 64, chat_id="chat")), "")
         self.assertFalse(revisits.ordinary(self.state, "p" * 64, "chat"))
@@ -381,3 +397,148 @@ class SilentTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RuleHintTest(unittest.TestCase):
+    """Where a row of revisits ends and a 周期任务 begins (T1127), said only where a topic can hand one to the butler."""
+
+    def test_the_hint_is_there_only_with_schedules_and_a_butler_to_hand_them_to(self):
+        from covey.app import butler_asks
+        from covey.core import schedules
+
+        with mock.patch.object(butler_asks, "enabled", return_value=True):
+            with mock.patch.dict(os.environ, {schedules.SWITCH: "1"}):
+                self.assertEqual(revisits.revisit_rule(), revisits.REVISIT_RULE + revisits.SCHEDULE_HINT)
+                self.assertIn("周期任务", revisits.revisit_rule())
+            with mock.patch.dict(os.environ, {schedules.SWITCH: "0"}):
+                self.assertEqual(revisits.revisit_rule(), revisits.REVISIT_RULE)
+        with mock.patch.object(butler_asks, "enabled", return_value=False):
+            self.assertEqual(revisits.revisit_rule(), revisits.REVISIT_RULE)
+        self.assertIn("不要在同一轮里接着守着", revisits.REVISIT_RULE)
+
+
+class LingerTest(unittest.TestCase):
+    """写了回看却不结束 (T1127): a running turn whose checkpoint asked for a revisit and that runs on is reminded once."""
+
+    TOPIC = "c3" * 32
+
+    def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ, ON))
+        self.state = state_dir(self)
+        write_topic(self.state, topic_id=self.TOPIC, chat_id="chat")
+        self.checkpoint = self.state / "cp.json"
+        self.write()
+        self.ctx = make_context(self.state, state_dir=self.state, topic_id=self.TOPIC)
+        self.job = make_job(topic_id=self.TOPIC, chat_id="chat", message_id="om_watch", job_id=9,
+                            checkpoint_path=str(self.checkpoint), tool_trace=object())
+        self.steer = mock.Mock(return_value={"status": "sent"})
+        self.event = mock.Mock()
+        self.steering = True
+        self.interaction = SimpleNamespace(
+            steering=SimpleNamespace(deliver_steer=self.steer), structured_harness_event=self.event,
+            harness=SimpleNamespace(backend=SimpleNamespace(
+                capabilities=lambda ctx: SimpleNamespace(steering=self.steering))))
+        self.logs = []
+        self.now = 1000.0
+        self.enterContext(mock.patch.object(revisits.background, "start",
+                                            side_effect=lambda kind, target, *args: target(*args)))
+
+    def write(self, **checkpoint):
+        write_json(self.checkpoint, {"phase": "盯训练", **checkpoint}, ensure_ascii=False)
+
+    def facts(self, **fields):
+        return SimpleNamespace(**{"waiting": False, "alive": True, **fields})
+
+    def linger(self):
+        found = revisits.linger(self.ctx, self.job, self.interaction, self.logs.append)
+        if found is not None:
+            found.clock = lambda: self.now
+        return found
+
+    def run_for(self, linger, seconds, step=revisits.LINGER_LOOK, **facts):
+        end = self.now + seconds
+        while self.now < end:
+            self.now += step
+            linger.check(self.facts(**facts))
+
+    def test_a_turn_that_asked_for_a_revisit_and_runs_on_is_reminded_once_to_end(self):
+        linger = self.linger()
+        self.run_for(linger, 20 * MINUTE)  # Working, no revisit asked for yet: nothing.
+        self.write(revisit={"minutes": 30, "look": "看训练 loss"})
+        self.run_for(linger, revisits.LINGER - 2 * revisits.LINGER_LOOK)  # Wrapping up: not yet.
+        self.steer.assert_not_called()
+        self.run_for(linger, 3 * revisits.LINGER_LOOK)
+        (ctx, job, text, mid), kwargs = self.steer.call_args
+        self.assertEqual((job, mid, kwargs), (self.job, "linger_" + job_key("om_watch", 9),
+                                              {"record_history": False, "internal": True}))
+        for words in ("30 分钟", "看训练 loss", "结束这一轮", "还有正事没做完"):
+            self.assertIn(words, text)
+        note = self.event.call_args.args[3]
+        self.assertEqual((note["id"], note["title"]), ("revisit-linger-9", revisits.BRIDGE_NOTE))
+        self.assertIn("已提醒它交代现状后结束这一轮", note["text"])
+        self.run_for(linger, 3 * 3600)  # It went on for hours: never said twice.
+        self.assertEqual(self.steer.call_count, 1)
+        self.assertIn("revisit linger reminder sent job=#9", "\n".join(self.logs))
+
+    def test_a_revisit_taken_back_a_question_or_a_wait_for_the_owner_counts_afresh_or_not_at_all(self):
+        linger = self.linger()
+        self.write(revisit={"minutes": 30})
+        self.run_for(linger, revisits.LINGER - 2 * revisits.LINGER_LOOK)
+        self.write(revisit={"minutes": 30}, requires_user=True, question="选哪个？")
+        self.run_for(linger, 2 * revisits.LINGER)  # It asks the owner: such a turn sets no revisit.
+        self.write(revisit={"minutes": 30})
+        self.run_for(linger, revisits.LINGER - 2 * revisits.LINGER_LOOK)
+        self.run_for(linger, 2 * revisits.LINGER, waiting=True)  # A native question waits for the owner.
+        self.run_for(linger, revisits.LINGER, alive=False)  # Its process is ending.
+        self.steer.assert_not_called()
+
+    def test_the_checkpoint_is_read_at_most_every_look(self):
+        linger = self.linger()
+        with mock.patch.object(revisits, "read_checkpoint", wraps=revisits.read_checkpoint) as read:
+            self.run_for(linger, 10 * revisits.LINGER_LOOK, step=2)
+        self.assertLessEqual(read.call_count, 11)
+
+    def test_a_reminder_the_turn_cannot_take_is_logged_and_not_tried_again(self):
+        from covey.core.steer import SteerRefused
+
+        self.steer.side_effect = SteerRefused("任务不在运行")
+        linger = self.linger()
+        self.write(revisit={"minutes": 30})
+        self.run_for(linger, 2 * revisits.LINGER)
+        self.assertEqual(self.steer.call_count, 1)
+        self.event.assert_not_called()
+        self.assertIn("revisit linger reminder not sent job=#9: SteerRefused", "\n".join(self.logs))
+
+    def test_only_turns_whose_revisit_would_be_set_on_a_harness_that_takes_words_mid_turn(self):
+        from covey.core import butler, turn_source
+
+        self.assertIsNotNone(self.linger())
+        self.assertIsNone(revisits.linger(self.ctx, self.job, None, self.logs.append))
+        self.steering = False
+        self.assertIsNone(self.linger())  # Its Harness takes no supplement.
+        self.steering = True
+        self.job.turn_source = turn_source.make(turn_source.ASK, asserted_by="topic", collab="c1")
+        self.assertIsNone(self.linger())  # A 协作 ask sets no revisit.
+        self.job.turn_source = {}
+        for topic in (butler.butler_topic_id("chat"), "p" * 64):
+            write_topic(self.state, {"proxy": {"contact": "user:x"}} if topic == "p" * 64 else {}, topic_id=topic,
+                        chat_id="chat")
+            self.job.topic_id = topic
+            self.assertIsNone(self.linger(), topic)
+        self.job.topic_id = self.TOPIC
+        with mock.patch.dict(os.environ, {records.SWITCH: "0"}):
+            self.assertIsNone(self.linger())
+
+    def test_the_task_monitor_of_a_turn_watches_for_it(self):
+        from covey.app import worker
+
+        kwargs = dict(cards=mock.Mock(), runtime=SimpleNamespace(log=self.logs.append), record_job_state=mock.Mock(),
+                      send_text=mock.Mock(), prefix="p")
+        facts = self.facts(progress=None)
+        with mock.patch.object(revisits.Linger, "check") as check, \
+                mock.patch.object(worker.unstick, "check") as unstick:
+            worker._task_monitor(self.ctx, self.job, interaction=self.interaction, **kwargs).watch(facts)
+            check.assert_called_once_with(facts)
+            unstick.assert_called_once()
+            worker._task_monitor(self.ctx, self.job, **kwargs).watch(facts)  # No Interaction: no reminder.
+            self.assertEqual((check.call_count, unstick.call_count), (1, 2))

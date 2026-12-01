@@ -1,15 +1,19 @@
 """话题转交管家 (docs/architecture.md 话题转交管家, docs/projects.md 在话题里说开专项, COVEY_PROJECTS=1 with the butler on):
 what the owner asks of a topic that only the butler can do (open a project, put this topic into one, open another topic,
-hand something to another topic) goes from the topic to the butler, so he does not say it again at the top level. The
-butler sees every project and topic (its snapshot, projects_list), so it, not the topic, judges whether a project for it is
-there already.
+hand something to another topic, set, change or stop a 周期任务) goes from the topic to the butler, so he does not say it
+again at the top level. The butler sees every project and topic (its snapshot, projects_list), so it, not the topic, judges
+whether a project for it is there already; 周期任务 are the butler's tools alone (core/butler_tool_specs.py SCHEDULE_TOOLS: a
+schedule starts a butler turn, which routes it), so a topic asks for one this way instead of trying cron or a loop of its own.
 
-- The rule (``RULE``, ``offered``; app/runs.py puts it after the checkpoint file): in the owner's own turn (``direct``: his
+- The rule (``rule``: ``RULE``, or ``SCHEDULE_RULE`` with 周期任务 on (core/schedules.py enabled); ``offered``; app/runs.py
+  puts it after the checkpoint file): in the owner's own turn (``direct``: his
   Feishu message, his words from the web page or his answer to the topic's question (``owner_answer``), his by rule 11's
   ``owner_turn``; not a hand-on of the butler's or a lead's, an answer the butler or a lead gave for him, a wake-up, a
   revisit, an automatic retry, a 协作 turn) of an ordinary topic or a project's
   topic in a chat with a butler; not the butler's family (its leads too), not a 代答 topic. The topic writes
-  ``ask_butler`` ({ask, why}, ``wanted``) into its checkpoint and says in its reply that it is handed on.
+  ``ask_butler`` ({ask, why, background}, ``wanted``) into its checkpoint and says in its reply that it is handed on;
+  ``background`` (what the butler needs that the owner's words do not say: what a 周期任务's turn is to look at, where its
+  result goes) is for the butler's model only (``butler_prompt``), not the message shown.
 - Handed on (``collect``, the Bridge once the turn's runner is gone: app/detached.py after_job, never in a task runner,
   which queues no job): a turn that ended well (done or waiting_user, its reply authorized: rule 5) with ``ask_butler``
   is handed on once (its record <state>/butler-asks/<key>.json is written before anything is sent, rule 1; the same
@@ -36,7 +40,7 @@ from pathlib import Path
 
 from covey.app import provenance
 from covey.app.butler_handoff import asked, carry, summary
-from covey.core import butler, projects, triage, turn_source
+from covey.core import butler, projects, schedules, triage, turn_source
 from covey.core.attachments import attachment_block, message_words, parse_attachment_block
 from covey.core.checkpoint import read_checkpoint
 from covey.core.history_storage import append_history, history_lines
@@ -49,6 +53,7 @@ from covey.core.topics import load_topic, remember_topic_message, topic_file, to
 FIELD = "ask_butler"
 FOLDER = "butler-asks"
 ASK_CHARS, WHY_CHARS, WORDS_CHARS = 400, 120, 200
+BACKGROUND_CHARS = 1500  # A 周期任务's prompt is at most 2000 (core/schedules.py PROMPT_CHARS): the butler writes it from this.
 ENDED_WELL = ("done", "waiting_user")
 ANSWER = "answer-"  # An answer's continuation: "answer-<question token>" (app/questions.py).
 NOT_HIS = ("main-", "lead-")  # The answer events of the butler's question_answer and a lead's project_answer.
@@ -59,6 +64,18 @@ RULE = ("要管家办的事：主人这一轮要的事只有管家能办（开�
         "要收进的话题（这个话题算一个）\",\"why\":\"一句：为什么要管家办\"}，回复里说这件事交给管家了。"
         "本轮结束后 Bridge 把它连同主人这一轮的原话交给管家；管家看得到全部专项和话题，"
         "开新专项还是归进已有的由它判断，你不用猜有哪些专项。主人只是问要不要开、或这件事你自己能做，就不写。")
+# RULE with 周期任务 on (core/schedules.py enabled): a schedule is the butler's alone (a topic spent half an hour finding a way
+# to set one itself), so the topic hands it on with what the schedule's turn will need, which it alone knows.
+SCHEDULE_RULE = (
+    "要管家办的事：主人这一轮要的事只有管家能办（开专项、把这个话题收进某个专项、另开一个话题、交给别的话题、建或改、停周期任务）时，"
+    "不要请他再去对管家说一遍：在检查点写 ask_butler：{\"ask\":\"要管家办什么，用主人的说法写清楚：专项名、目标、"
+    "要收进的话题（这个话题算一个）；周期任务写规则（每天、工作日、每周几或每隔几小时，几点）和每次要做的事\","
+    "\"why\":\"一句：为什么要管家办\",\"background\":\"管家办这件事要知道、主人原话里没有的背景：周期任务到点那一轮看不到这里的对话，"
+    "写清看哪里、怎么算正常、异常怎么办，结果交回这个话题还是由管家判断\"}，回复里说这件事交给管家了。"
+    "本轮结束后 Bridge 把它连同主人这一轮的原话交给管家；管家看得到全部专项和话题，"
+    "开新专项还是归进已有的由它判断，你不用猜有哪些专项。主人只是问要不要开、或这件事你自己能做，就不写。"
+    "周期任务只有管家能建：主人要按钟点反复做的事（“每天 9 点看一下”“每周五出周报”）这样交给管家，"
+    "不要用 crontab、Harness 自带的定时工具或后台循环自己搭；只等一次外部结果、或盯到出结果为止的，用到点回来看。")
 HEAD = "↪ {label} 转给管家"  # The message's first line, as the butler's rule names it.
 NOT_HANDED = {
     "no_butler": "⚠️ 这件事没能交给管家：管家现在没有开（或它的 Harness 不可用）。请直接在私聊里对管家说。",
@@ -72,6 +89,12 @@ NOT_HANDED = {
 def enabled() -> bool:
     """Whether a topic may hand work to the butler: COVEY_PROJECTS=1 and the butler on (core/butler.py enabled)."""
     return projects.enabled() and butler.enabled()
+
+
+def rule() -> str:
+    """The rule a turn ``offered`` it carries: ``SCHEDULE_RULE`` with 周期任务 on (the butler then has schedule_set), else
+    ``RULE``, as it was."""
+    return SCHEDULE_RULE if schedules.enabled() else RULE
 
 
 retried = provenance.retried  # The one test of an automatic retry (app/provenance.py).
@@ -119,7 +142,7 @@ def topic_ok(state_dir, topic_id, chat_id, access) -> bool:
 
 
 def offered(access, state_dir, job, topic_id="") -> bool:
-    """Whether ``job``'s turn message carries ``RULE``: on (``enabled``), the owner's own turn, a topic that may hand on
+    """Whether ``job``'s turn message carries the rule (``rule``): on (``enabled``), the owner's own turn, a topic that may hand on
     (``topic_id``, else the job's)."""
     topic_id = str(topic_id or job_field(job, "topic_id") or "")
     return (enabled() and direct(job, access, state_dir)
@@ -127,7 +150,8 @@ def offered(access, state_dir, job, topic_id="") -> bool:
 
 
 def wanted(cp) -> dict | None:
-    """The checkpoint's ``ask_butler`` as {ask, why} (a text alone is the ask), cut to what is shown; None without one."""
+    """The checkpoint's ``ask_butler`` as {ask, why} (a text alone is the ask), cut to what is shown, with ``background``
+    (its lines kept, at most BACKGROUND_CHARS) when it has one; None without an ask."""
     raw = cp.get(FIELD) if isinstance(cp, dict) else None
     if isinstance(raw, str):
         raw = {"ask": raw}
@@ -136,7 +160,10 @@ def wanted(cp) -> dict | None:
     ask = " ".join(str(raw.get("ask") or "").split())
     if not ask:
         return None
-    return {"ask": cut(ask, ASK_CHARS), "why": cut(" ".join(str(raw.get("why") or "").split()), WHY_CHARS)}
+    background = "\n".join(" ".join(line.split()) for line in str(raw.get("background") or "").strip().splitlines()).strip()
+    return {"ask": cut(ask, ASK_CHARS), "why": cut(" ".join(str(raw.get("why") or "").split()), WHY_CHARS),
+            **({"background": background[:BACKGROUND_CHARS - 1] + "…" if len(background) > BACKGROUND_CHARS else background}
+               if background else {})}
 
 
 def record_path(state_dir, key) -> Path:
@@ -199,6 +226,7 @@ def message_text(label, ask, words) -> str:
 
 
 WHOLE_HEAD = "主人在 {label} 的原话全文（含合并转发和引用的消息，上面只是开头）："
+BACKGROUND_HEAD = "{label} 补充的背景（只给你看；建周期任务时写进 prompt，到点那一轮看不到 {label} 的对话）："
 
 
 def whole_words(record, words) -> str:
@@ -216,13 +244,15 @@ def whole_words(record, words) -> str:
     return whole if whole and " ".join(whole.split()) != " ".join(str(words or "").split()) else ""
 
 
-def butler_prompt(text, label, whole, items=()) -> str:
+def butler_prompt(text, label, whole, items=(), background="") -> str:
     """What the butler's model reads of the handed-on message ``text``: the message itself, then the owner's words whole when
-    there is more of them (``whole_words``), then the attachments of his message (``items``, carried into the butler's own
-    incoming_media: ``carried``); the card and the history show ``text`` alone."""
+    there is more of them (``whole_words``), then the topic's ``background`` (``wanted``), then the attachments of his message
+    (``items``, carried into the butler's own incoming_media: ``carried``); the card and the history show ``text`` alone."""
     out = text
     if whole:
         out += "\n\n" + WHOLE_HEAD.format(label=label) + "\n" + "\n".join("> " + line for line in whole.split("\n"))
+    if background:
+        out += "\n\n" + BACKGROUND_HEAD.format(label=label) + "\n" + background
     if items:
         out += f"\n\n主人在 {label} 的这条消息带了附件：{summary(items)}（已复制到你能读到的位置，列在下面）\n" \
                + "\n".join(attachment_block(items))
@@ -286,10 +316,12 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
             return
         words = owner_words(state, topic, str(record.get("message_id") or ""), key)
         text = message_text(label, ask["ask"], words)
-        prompt = butler_prompt(text, label, whole_words(record, words), carried(state, record, chat))
+        prompt = butler_prompt(text, label, whole_words(record, words), carried(state, record, chat),
+                               ask.get("background", ""))
         group = chat in getattr(getattr(access, "spaces", None), "personal_groups", ())
         mine = {"job_key": key, "job_id": record.get("job_id"), "topic_id": topic, "chat_id": chat, "ask": ask["ask"],
-                "why": ask["why"], "text": text, "group": group, "state": "sending", "at": now}
+                "why": ask["why"], **({"background": ask["background"]} if ask.get("background") else {}), "text": text,
+                "group": group, "state": "sending", "at": now}
         write_json(path, mine, ensure_ascii=False, indent=2)
     base = gateway.topics.apps[gateway.topics.default].harness.context
     owner = gateway.runtime.owner_open_id or ""

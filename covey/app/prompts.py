@@ -18,7 +18,7 @@ from typing import Any
 
 from covey.cards.review import render_history
 from covey.core.process_env import env_flag
-from covey.core import extensions, knowledge, projects, topic_first, turn_source
+from covey.core import extensions, knowledge, projects, schedules, topic_first, turn_source
 from covey.core import memory as core_memory
 from covey.core.text import short_count, stamp
 from covey.core.checkpoint import ASK_SHORT, checkpoint_rules
@@ -811,6 +811,13 @@ ASKED_RULE = (
     "两个以上对得上或拿不准时先问主人。不要再转回 T12，也不要请主人再说一遍。")
 
 
+# A topic hands the butler a 周期任务 to set too (app/butler_asks.py SCHEDULE_RULE), with 周期任务 on (core/schedules.py enabled):
+# its background is what the schedule's turn reads, and its result goes back to the topic when it says so.
+ASKED_SCHEDULE = ("话题转来要建、改、停周期任务的，照主人原话用 schedule_set 办（改、停先用 schedules_list 找 id），不要再转回话题："
+                  "规则照主人说的时间；prompt 用“补充的背景”把到点那一轮要知道的写全；结果要交回这个话题的（背景里这样写、"
+                  "或是接着这个话题在盯的事），prompt 里写“交给 T12”；回复里说规则和下一次时间。")
+
+
 # 话题优先 (COVEY_TOPIC_FIRST=1, core/topic_first.py; T993 DIRECTION section 3): when the butler opens a project at all. An end,
 # several lines that interlock, and one of the five reasons; anything else is an ordinary topic, which closes its own loop,
 # and so is work on wording or taste the owner tunes often (a lead's handoff in between spoiled it). topic_start's and
@@ -836,14 +843,16 @@ ASKED_LOOK = ("话题请你另开一个只读话题、换一家模型做或审�
 
 def project_rules() -> tuple[str, ...]:
     """The butler's rules for putting a new matter into a project that already exists and for what a topic hands it
-    (COVEY_PROJECTS=1); none without it, so the rules are then what they were. With 话题优先 on (COVEY_TOPIC_FIRST=1) first
+    (COVEY_PROJECTS=1); none without it, so the rules are then what they were. With 周期任务 on (core/schedules.py enabled)
+    a 周期任务 a topic asks for (ASKED_SCHEDULE). With 话题优先 on (COVEY_TOPIC_FIRST=1) first
     when a project is opened at all (OPEN_RULE), how a project stands answered from its 进度一行 (PROGRESS_RULE), and a
     read-only topic on another model a topic may ask for (ASKED_LOOK)."""
     if not projects.enabled():
         return ()
+    asked = ASKED_RULE + (ASKED_SCHEDULE if schedules.enabled() else "")
     if topic_first.enabled():
-        return OPEN_RULE, PROJECT_RULE, PROGRESS_RULE, ASKED_RULE + ASKED_LOOK
-    return PROJECT_RULE, ASKED_RULE
+        return OPEN_RULE, PROJECT_RULE, PROGRESS_RULE, asked + ASKED_LOOK
+    return PROJECT_RULE, asked
 
 
 # The owner asking how to use Covey itself: the butler reads the running release's own one-page guide first (a release

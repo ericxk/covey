@@ -41,24 +41,37 @@ thread, no record, nothing read.
   topic, a chat about something else does not end it, and the 取消 on the 看板 and the page takes it back.
 - Seen and taken back (the 看板, cards/board.py REVISIT_KIND, app/digest.py claim): each record of the chat is a row
   (``board_rows``) with 取消, the owner's only (``cancel``).
+- The last look of a row (``enqueue``): the revisit turn of a record at MAX_ROUND is told it is the last (``LAST``), so its
+  reply does not promise a look that will not come.
+- 写了回看却不结束 (``Linger``, in the task runner: app/worker.py hands it to the turn's task monitor, core/longtask.py
+  ``watch``): a revisit is set only once its turn has ended, so a turn that wrote ``revisit`` and watches on in itself holds a
+  slot for nothing (T134 looked for hours in one turn). One still running LINGER seconds after its checkpoint first asked for
+  one is reminded once, as the Bridge's own words into the running turn (app/steering.py deliver_steer ``internal``, as
+  app/interaction.py's tool reminder), to say where it stands and end; its 执行过程 gets a line of the Bridge's. Never a
+  stop: a turn with real work left finishes it. Only where its revisit would be set (``linger``: the switch on, a topic
+  that may ask for one, a turn that delivers its own result) and its Harness takes words mid-turn (``steering``).
 """
 from __future__ import annotations
 
 import time
 from pathlib import Path
 
+from covey.cards.trace_view import BRIDGE_NOTE
+from covey.core import background
 from covey.core import projects as project_records
 from covey.core import revisits as records
-from covey.core import topic_first, turn_source
+from covey.core import schedules, topic_first, turn_source
 from covey.core.board_read import ended_at, unrun
 from covey.core.butler import is_butler_topic
 from covey.core.checkpoint import read_checkpoint
+from covey.core.harness import backend_capabilities
 from covey.core.history_storage import append_history
 from covey.core.jobs import (find_job_record, job_field, job_key, owner_stopped, select_job_records, stopped_by_owner,
                              topic_job_records)
 from covey.core.loops import every
 from covey.core.projects import topic_project
 from covey.core.statuses import ENDED, NOT_ENDED
+from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.topic_seen import read_seen, record_reads
 from covey.core.topics import label_title, load_topic, remember_topic_message
 
@@ -71,10 +84,26 @@ MAX_TRIES = 5  # Turns of one revisit queued (each lost or refused one tried aga
 WAKE = ("[Bridge 叫醒] 到了上一轮约定的回看时间，要看的是：{look}\n"
         "先看现在的状态。和上次比没有变化：检查点写 \"unchanged\": true，回复一句话。有变化：照常回复。"
         "还要接着等，就再写 revisit。")
+# Added to WAKE for the revisit turn of a record at core/revisits.py MAX_ROUND: no look comes after it.
+LAST = ("\n这是连续自动回看的第 {n} 次，也是最后一次：这一轮结束后不会再自动叫醒，再写 revisit 也不会排上。"
+        "照常回复主人现在的状态；还要接着盯的，在回复里请主人在话题里说一声，他说了就能接着约。")
 # Put after the checkpoint file in an ordinary topic's turns (app/runs.py _revisit_note), only with the switch on.
 REVISIT_RULE = ("到点回来看：要等外部的事（训练、CI、部署）出结果时，不要在这一轮里反复查：在检查点写 "
                 "revisit：{\"minutes\":30,\"look\":\"回来看什么\"}，回复里说几点回来看，然后结束这一轮，Bridge 到点再叫醒这个话题一次。"
+                "写了 revisit 就交代现状、结束这一轮，不要在同一轮里接着守着：回看从这一轮结束才开始计时。"
                 "被叫醒的那一轮没有变化就写 \"unchanged\": true（不打扰主人）。只有主人明说要定期看时，才在每次看完后再写 revisit。")
+# With 周期任务 on and a butler to hand it to (app/butler_asks.py enabled): where a revisit's row ends and a 周期任务 begins.
+SCHEDULE_HINT = ("盯到出结果为止的（训练、评测跑完）用 revisit 接着约；主人要按钟点长期反复做的（每天 9 点、每周五），"
+                 "不用 revisit 一次次接力：那是周期任务，只有管家能建，在主人亲自发来的那一轮里按“要管家办的事”交给管家，"
+                 "其余的轮在回复里请主人对管家说。")
+
+
+def revisit_rule() -> str:
+    """The rule a turn of a topic that may ask for a revisit carries (app/runs.py _revisit_note): REVISIT_RULE, with
+    SCHEDULE_HINT when a 周期任务 could be asked of the butler instead (COVEY_SCHEDULES on, app/butler_asks.py enabled)."""
+    from covey.app import butler_asks
+
+    return REVISIT_RULE + (SCHEDULE_HINT if schedules.enabled() and butler_asks.enabled() else "")
 
 
 def ordinary(state_dir, topic_id, chat_id) -> bool:
@@ -425,5 +454,98 @@ class Revisits:
         if ctx.topic_id != topic:
             return False
         text = WAKE.format(look=record.get("look") or "上一轮说要回来看的事")
+        if int(record.get("round") or 0) >= records.MAX_ROUND:
+            text += LAST.format(n=records.MAX_ROUND)  # Its own revisit would make one past MAX_ROUND (``settle``).
         append_history(ctx.history_path, "user", text, {"message_id": message})
         return app.submission.enqueue_chat_job(ctx, text, chat, message, prompt_content=text) is not None
+
+
+# -- 写了回看却不结束 (the module's last item) ------------------------------------------------------------------------------
+
+LINGER = 600  # Seconds a turn may run on after its checkpoint first asked for a revisit before it is reminded, once.
+LINGER_LOOK = 30  # Seconds between two readings of the checkpoint for it.
+LINGER_TEXT = ("[Bridge 提醒] 你已经在检查点登记了到点回来看（这一轮结束后 {minutes} 分钟回来看：{look}），"
+               "可写下它以后这一轮又跑了 {ran} 分钟还没结束。回看从这一轮结束才开始计时，在这一轮里守着、反复查只会白占着执行名额。"
+               "该做的已经做完、剩下的只是等，就现在交代现状（做到哪、在等什么、几点回来看）然后结束这一轮，到点 Bridge 会再叫醒你；"
+               "还有正事没做完的，做完就结束。")
+LINGER_NOTE = "检查点已约到点回来看，这一轮又跑了 {ran} 分钟没结束：已提醒它交代现状后结束这一轮"
+
+
+def linger(ctx, job, interaction, log):
+    """A ``Linger`` for ``job``'s turn (``interaction``: its Harness's app/interaction.py Interaction, its ``steering`` and
+    ``structured_harness_event``) when its ``revisit`` would be set: the switch on, a topic that may ask for one
+    (``may_revisit``), a turn that delivers its own result (not a 协作 ask), on a Harness that takes the Bridge's words
+    mid-turn; None otherwise. Never raises."""
+    try:
+        if interaction is None or not records.enabled():
+            return None
+        topic = str(job_field(job, "topic_id") or getattr(ctx, "topic_id", "") or "")
+        if not may_revisit(ctx.state_dir, topic, str(job_field(job, "chat_id") or "")):
+            return None
+        if not turn_source.behavior(job).own_delivery:
+            return None
+        if not backend_capabilities(getattr(interaction.harness, "backend", None), ctx).steering:
+            return None
+        return Linger(ctx, job, interaction, log)
+    except Exception as exc:  # noqa: BLE001 - the turn runs as before, unreminded
+        log(f"revisit linger check off job=#{job_field(job, 'job_id')}: {type(exc).__name__}")
+        return None
+
+
+class Linger:
+    """写了回看却不结束 for one running turn: ``check`` at each tick of its task monitor (core/longtask.py ``watch``, with
+    the monitor's lock held: the reminder goes out on a thread of its own, ``remind``). The checkpoint is read at most
+    every LINGER_LOOK seconds; the reminder goes once a turn, sent or not."""
+
+    def __init__(self, ctx, job, interaction, log, clock=time.time) -> None:
+        self.ctx, self.job, self.interaction, self.log, self.clock = ctx, job, interaction, log, clock
+        self.since, self.next_look, self.done = None, 0.0, False
+
+    def check(self, facts) -> None:
+        if self.done:
+            return
+        now = self.clock()
+        if now < self.next_look:
+            return
+        self.next_look = now + LINGER_LOOK
+        if facts.waiting or facts.alive is False:
+            return  # It waits for the owner's answer, or its process has ended: no word goes in.
+        path = str(getattr(self.job, "checkpoint_path", "") or "")
+        checkpoint = read_checkpoint(Path(path)) if path else {}
+        want = records.wanted(checkpoint)
+        if want is None or checkpoint.get("requires_user") is True:
+            self.since = None  # Taken back, or a question for the owner (that turn sets no revisit): counted afresh.
+            return
+        if self.since is None:
+            self.since = now
+            return
+        if now - self.since < LINGER:
+            return
+        self.done = True
+        ran = max(1, int((now - self.since) // 60))
+        text = LINGER_TEXT.format(minutes=f"{want['minutes']:g}", look=want["look"] or "上一轮说要看的事", ran=ran)
+        background.start(background.CARD_UPDATES, self.remind, text, ran)
+
+    def remind(self, text, ran) -> None:
+        """The reminder into the running turn as the Bridge's own words (never the owner's, never a turn of its own), and a
+        line of the Bridge's in its 执行过程. Never raises."""
+        job = self.job
+        try:
+            self.interaction.steering.deliver_steer(self.ctx, job, text, "linger_" + job_key(job.message_id, job.job_id),
+                                                    record_history=False, internal=True)
+        except (SteerRefused, SteerUncertain) as exc:
+            self.log(f"revisit linger reminder not sent job=#{job.job_id}: {type(exc).__name__}")
+            return
+        except Exception as exc:  # noqa: BLE001 - off the monitor's thread: logged, never raised
+            self.log(f"revisit linger reminder failed job=#{job.job_id}: {type(exc).__name__}")
+            return
+        self.log(f"revisit linger reminder sent job=#{job.job_id} after={ran}m")
+        if getattr(job, "tool_trace", None) is None:
+            return
+        at = time.strftime("%H:%M")
+        try:
+            self.interaction.structured_harness_event(self.ctx, job, "progress_note", {
+                "id": f"revisit-linger-{job.job_id}", "title": BRIDGE_NOTE,
+                "text": f"机器人 {at}：" + LINGER_NOTE.format(ran=ran)}, None, from_backend=False)
+        except Exception as exc:  # noqa: BLE001 - the reminder went; only the card line failed
+            self.log(f"revisit linger note not shown job=#{job.job_id}: {type(exc).__name__}")

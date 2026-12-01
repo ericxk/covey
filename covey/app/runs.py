@@ -778,7 +778,7 @@ class Runs:
         topic = job.topic_id or ctx.topic_id
         if system or not revisits.records.enabled() or not revisits.may_revisit(ctx.state_dir, topic, job.chat_id):
             return ""
-        return "\n\n" + revisits.REVISIT_RULE
+        return "\n\n" + revisits.revisit_rule()
 
     def _ask_note(self, ctx: BridgeContext, job: ReplyJob, *, system: bool = False) -> str:
         """话题转交管家's rule (app/butler_asks.py: COVEY_PROJECTS=1 with the butler on, the owner's own turn of a topic
@@ -787,7 +787,7 @@ class Runs:
 
         if system or not butler_asks.offered(self.runtime.access, ctx.state_dir, job, job.topic_id or ctx.topic_id):
             return ""
-        return "\n\n" + butler_asks.RULE
+        return "\n\n" + butler_asks.rule()
 
     def _system_notes(self, ctx: BridgeContext, job: ReplyJob) -> str:
         """The rules of the notes above that are the same every turn (话题要点, 到点回来看, 话题转交管家), for the rules at the

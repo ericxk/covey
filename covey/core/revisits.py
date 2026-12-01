@@ -23,7 +23,10 @@ FOLDER = "revisits"
 PREFIX = "revisit-"  # A revisit turn's message id: ``revisit-<topic id head>-<set_at>-<try>`` (``message_id``).
 PENDING, FIRED = "pending", "fired"
 MIN_MINUTES, MAX_MINUTES = 3, 7 * 24 * 60
-MAX_ROUND = 24  # Revisit turns in a row that may ask for the next one: past it the watch ends and its reply goes out.
+# Revisit turns in a row that may ask for the next one: past it the watch ends and its reply goes out. A guard against a
+# watch that never ends, not a length: 168 is a week of hourly looks or 3.5 days of half-hourly ones (24 was half a day of
+# half-hourly ones, short of a training or an evaluation watched for days).
+MAX_ROUND = 168
 LOOK_CHARS = 200
 
 

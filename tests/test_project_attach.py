@@ -14,7 +14,7 @@ from unittest import mock
 
 from covey.app import butler as session
 from covey.app import prompts
-from covey.core import butler_tool_specs, projects
+from covey.core import butler_tool_specs, projects, schedules
 
 CHAT = "oc_owner_dm"
 GROUP = ("waiting", "result", "running", "opened")
@@ -107,7 +107,8 @@ class AttachTest(unittest.TestCase):
             self.assertEqual(prompts.project_rules(), ())
         self.assertNotIn(prompts.PROJECT_RULE, off)
         self.assertNotIn(prompts.ASKED_RULE, off)
-        self.assertEqual(on.split("\n"), [*off.split("\n")[:-1], prompts.PROJECT_RULE, prompts.ASKED_RULE, off.split("\n")[-1]])
+        asked = prompts.ASKED_RULE + (prompts.ASKED_SCHEDULE if schedules.enabled() else "")
+        self.assertEqual(on.split("\n"), [*off.split("\n")[:-1], prompts.PROJECT_RULE, asked, off.split("\n")[-1]])
 
     def test_the_rule_and_the_tool_words_say_what_the_owner_decided_and_use_the_terms_list(self):
         rule = prompts.PROJECT_RULE
