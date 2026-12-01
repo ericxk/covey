@@ -37,6 +37,14 @@ Devices (docs/architecture.md "设备"; the switch is COVEY_DEVICES, off in the 
               process has no COVEY_DEVICES, the usual rollback) and device_rollback_on (it still has the switch and the
               devices.json). The topic's turn must be refused: no backend.run in the runner, a finished record that says so.
               ``compare`` prints what the old release did and exits 1 when it ran the turn here.
+
+Runtime locks and the 本机实时通道 (docs/runtime-locks.md; COVEY_LOCK_ROOT moves runner.lock out of the run directory, so
+these compare among themselves): every process of the lr- scenarios gets COVEY_LOCK_ROOT, a private directory of its own
+under /dev/shm; the lr-live- ones also COVEY_LIVE_CHANNEL=1, so a new Bridge listens on the channel and a new runner sends.
+  lr-base-old, lr-base-new  the baselines, with the lock root and without the channel.
+  lr-live-new  a new Bridge and runner with the channel: it must equal both baselines (it changes nothing one can see).
+  lr-live-new-bridge-old-runner, lr-live-old-bridge-new-runner, lr-live-deploy, lr-live-rollback  the mixes of
+              the scenarios above with the channel on where the release has it: each must equal both baselines.
 """
 from __future__ import annotations
 
@@ -62,14 +70,20 @@ TOOL = "cross_release"  # meta.json's marker: a directory holding it is one of t
 SCENARIOS = {"base-old": ("old", "old", "old"), "base-new": ("new", "new", "new"),
              "new-bridge-old-runner": ("new", "old", "new"), "old-bridge-new-runner": ("old", "new", "old"),
              "deploy-old-to-new": ("old", "old", "new"), "rollback-new-to-old": ("new", "new", "old"),
-             "devices-empty-new": ("new", "new", "new"), "device-rollback": ("new", "old", "old")}
+             "devices-empty-new": ("new", "new", "new"), "device-rollback": ("new", "old", "old"),
+             "lr-base-old": ("old", "old", "old"), "lr-base-new": ("new", "new", "new"), "lr-live-new": ("new", "new", "new"),
+             "lr-live-new-bridge-old-runner": ("new", "old", "new"), "lr-live-old-bridge-new-runner": ("old", "new", "old"),
+             "lr-live-deploy": ("old", "old", "new"), "lr-live-rollback": ("new", "new", "old")}
 # Each scenario against the same-release runs whose code it mixes; base-new against base-old says
 # whether the two releases behave the same here at all.
 PAIRS = [("new-bridge-old-runner", "base-old"), ("new-bridge-old-runner", "base-new"),
          ("old-bridge-new-runner", "base-old"), ("old-bridge-new-runner", "base-new"),
          ("deploy-old-to-new", "base-old"), ("deploy-old-to-new", "base-new"),
          ("rollback-new-to-old", "base-new"), ("rollback-new-to-old", "base-old"), ("base-new", "base-old"),
-         ("devices-empty-new", "base-new"), ("devices-empty-new", "base-old")]
+         ("devices-empty-new", "base-new"), ("devices-empty-new", "base-old"),
+         ("lr-base-new", "lr-base-old"),
+         *((mix, base) for mix in ("lr-live-new", "lr-live-new-bridge-old-runner", "lr-live-old-bridge-new-runner",
+                                   "lr-live-deploy", "lr-live-rollback") for base in ("lr-base-new", "lr-base-old"))]
 VARIANTS = ("main", "plain", "stop", "sigterm", "killed", "downkilled")
 ROLLBACK_VARIANTS = ("device_rollback", "device_rollback_on")  # Only of the device-rollback scenario, which has no other.
 ALL_VARIANTS = VARIANTS + ROLLBACK_VARIANTS
@@ -88,6 +102,24 @@ def device_env(scenario: str, variant: str, phase_name: str, scratch: Path) -> d
     if scenario == "device-rollback" and (phase_name == "start" or variant == "device_rollback_on"):
         return given
     return {}
+
+
+LOCK_ROOTS = Path("/dev/shm") / f"covey-xr-{os.getuid()}"  # Each lr- run's COVEY_LOCK_ROOT is in here: local, flock, private.
+
+
+def lock_env(scenario: str, root: Path) -> dict:
+    """What every process of an lr- scenario gets besides scrubbed_env(): its lock root, and the channel's switch."""
+    if not scenario.startswith("lr-"):
+        return {}
+    return {"COVEY_LOCK_ROOT": str(root), **({"COVEY_LIVE_CHANNEL": "1"} if scenario.startswith("lr-live-") else {})}
+
+
+def lock_root(stamp: str, scenario: str, variant: str) -> Path:
+    """The run's own lock root (made by the first lock, 0700), under a private folder of /dev/shm made here."""
+    folder = LOCK_ROOTS / stamp
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(LOCK_ROOTS, 0o700)
+    return folder / f"{scenario}-{variant}"
 
 
 def devices_file(scenario: str, scratch: Path) -> None:
@@ -394,6 +426,19 @@ class Side:
             app.harness.started = True
             app.models.prepare_submission_context = lambda ctx: ctx
             app.submission.selection_card = lambda *a, **k: None
+        self.hub = None
+        try:  # The 本机实时通道, as app/unified.py main starts it; a release before it has none.
+            from covey.app import live
+        except ModuleNotFoundError as error:
+            if error.name != "covey.app.live":
+                raise
+        else:
+            self.hub = live.start_hub(self.state, self.gateway.runtime.log)
+            if self.hub is not None:
+                from covey.core.store import directory_store
+                for folder in ("jobs", "questions"):
+                    directory_store(self.state / folder).catch_up()
+                self.hub.follow()
 
     def fact(self, name, value):
         self.facts[name] = value
@@ -729,9 +774,10 @@ def run_one(out: Path, trees: dict, stamp: str, scenario: str, variant: str) -> 
         (shim / "bin" / name).write_text("# Only its path is used: a runner's handoff names it.\n")
     result = {"scenario": scenario, "variant": variant, "trees": [bridge_a, runner_tree, bridge_b], "stamp": stamp}
     devices_file(scenario, scratch)
+    locks = lock_root(stamp, scenario, variant) if scenario.startswith("lr-") else None
 
     def phase(name, tree):
-        env = {**scrubbed_env(scratch), **device_env(scenario, variant, name, scratch)}
+        env = {**scrubbed_env(scratch), **device_env(scenario, variant, name, scratch), **lock_env(scenario, locks)}
         try:
             done = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "bridge", trees[tree], str(shim),
                                    str(scratch), name, variant], env=env, cwd=scratch, capture_output=True, text=True,
@@ -759,6 +805,8 @@ def run_one(out: Path, trees: dict, stamp: str, scenario: str, variant: str) -> 
         result["error"] = f"{type(exc).__name__}: {exc}"
     finally:
         kill_all(scratch)
+        if locks is not None:
+            shutil.rmtree(locks, ignore_errors=True)
     result["ok"] = ok
     (out / "runs").mkdir(exist_ok=True)
     (out / "runs" / f"{scenario}-{variant}.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=repr))
@@ -911,7 +959,8 @@ def tidy(data, scratch, trees):
                     del facts[name][field]
         # Order of lines and events of different threads is not the protocol, nor are timing lines (their
         # counts, such as journal=jobs:N, vary from run to run within one release).
-        section["log"] = sorted(line for line in section["log"] or [] if not line.startswith("timing ") and not RACED_LOG.search(line))
+        section["log"] = sorted(line for line in section["log"] or [] if not line.startswith(("timing ", "live channel"))
+                                and not RACED_LOG.search(line))
         if isinstance(facts.get("runner_log"), list):
             facts["runner_log"] = sorted(line for line in facts["runner_log"] if not TIMING_LINE.match(line))
         if isinstance(facts.get("runner_events"), list):
