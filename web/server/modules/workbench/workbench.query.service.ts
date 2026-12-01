@@ -718,6 +718,8 @@ export class WorkbenchQueryService {
         ? { started_topics: arr<NonNullable<TurnView['started_topics']>[number]>(d.started_topics) }
         : {}),
       ...(Array.isArray(d.images) ? { images: turnImages(d.images) } : {}),
+      // v58：在跑的这一轮已请求停止、还没停下
+      ...(d.stopping === true ? { stopping: true } : {}),
       ...v4Turn(d),
       ...v31Turn(d),
       ...v34Turn(d),

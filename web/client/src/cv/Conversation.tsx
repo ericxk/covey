@@ -955,12 +955,19 @@ export const Conversation: React.FC<{
     return !!t && (isRunning(t) || isWaiting(t));
   };
 
-  // 停止（T765 F2）：点了就写“正在停…”并禁用，直到话题不在跑（running 为假，按钮自己没了）、停止失败或等满了没回音
+  // 停止（T765 F2）：点了就写“正在停…”并禁用，直到话题不在跑（running 为假，按钮自己没了）、停止失败或等满了没回音。
+  // 停止单用一个 mutation（T1130）：和发言共用时，停止的 POST 还没回来又发了一句，react-query 只回调最后一次，停止的 onSuccess
+  // 丢了，posted 一直是 false，这个话题的停止钮就一直锁着
+  const stopSend = useSendOutbox();
   const [stopOp, setStopOp] = useState<{ id: string; posted: boolean } | null>(null);
   const stopTr = useTrackedOp(stopOp?.id);
+  // 话题停下了，这次停止就办完了（T1130）：不清掉的话，15 秒内开的新一轮，停止钮一出来就是锁着的“正在停…”
+  useEffect(() => {
+    if (!running) setStopOp(null);
+  }, [running]);
   const stop = (): void => {
     const id: string = newOpId();
-    send.mutate(
+    stopSend.mutate(
       { op_id: id, kind: 'stop', topic_key: topicKey, payload: {} },
       {
         onSuccess: () => setStopOp({ id, posted: true }),
@@ -993,8 +1000,10 @@ export const Conversation: React.FC<{
     return () => { void nav(to); };
   };
   const stopPending: boolean = outbox.some((o: OutboxView) => o.kind === 'stop' && o.state === 'new');
+  // Covey 推来“已请求停止、还没停下”（v58，记录是 cancel_requested；刷新、别的窗口、飞书卡上点的停止也一样）
+  const askedStop: boolean = running && (!!topic?.progress?.stopping || turns.some((t: TurnView) => t.status === 'running' && !!t.stopping));
   // 回执到了话题却还显示在跑（Covey 的新状态晚一步推来）也算正在停，最多再等 15 秒
-  const stopping: boolean = stopPending || (!!stopOp && (!stopOp.posted || stopTr?.phase === 'waiting' || (stopTr?.phase === 'done' && running && Date.now() - stopTr.at < 15000)));
+  const stopping: boolean = stopPending || askedStop || (!!stopOp && (!stopOp.posted || stopTr?.phase === 'waiting' || (stopTr?.phase === 'done' && running && Date.now() - stopTr.at < 15000)));
 
   if (isError && !data) {
     return (

@@ -62,6 +62,9 @@ export function bubbleWords(
 /** 发件箱一行的状态换成 OpPhase（new 还在等） */
 export const rowPhase = (state: string): OpPhase => (state === 'done' ? 'done' : state === 'failed' ? 'failed' : 'waiting');
 
+/** 已请求停止、还没停下（T765 F2 的停止钮，T1130 起在跑那一轮的状态、页头、侧栏、看板也这么写） */
+export const STOPPING_WORD = '正在停…';
+
 /** 话题页“动作”的名字：结果行写“停止：已执行”“作废记忆：没办成：…” */
 export const OP_NAME: Record<string, string> = {
   answer: '回答',

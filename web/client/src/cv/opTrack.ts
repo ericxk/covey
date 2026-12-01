@@ -31,6 +31,14 @@ export const SETTLE_MS = 3000;
 export const SETTLE_GAP_MS = 500;
 /** 没有“预期的新状态”可看的操作，回执后再补取几次（Covey 回执前后推的新数据落库有先后） */
 export const SETTLE_BLIND = 2;
+/**
+ * 回执只说“已转交”、新状态要等后台真做完才推来的操作，回执后跟得久一些（T1130）：stop 的回执是“已转给任务进程停止”，
+ * 任务进程停下、记录写成已停止、Covey 推来，实测要回执后 1.5–10 秒；3 秒的窗口常常错过，之后只剩每 1–2 秒的常规取数，
+ * 点了停止要再多等一两秒才看到停下。看到预期的新状态就停，不会多取。
+ */
+export const SETTLE_LONG: Readonly<Record<string, number>> = { stop: 15000 };
+/** 这种操作回执后最多跟多久 */
+export const settleMs = (kind: string): number => SETTLE_LONG[kind] ?? SETTLE_MS;
 
 /** 要取的数据：一个话题的轮次、大厅、快照、设置、整理建议、主记忆、版本与更新、账号与额度、周期任务 */
 export type Pull =
@@ -59,7 +67,7 @@ export const pullId = (p: Pull): string => (p.t === 'turns' ? `turns:${p.key}` :
  * 这条操作回执以后要取的：先一次取齐 all，之后每 500 毫秒只取 follow（话题轮次、大厅，或者设置、整理建议、主记忆）。seen 的操作不用取。
  * turnsActive：这个话题的页面开着。没开着（看板上答题、不管了）取话题轮次没有用，改取快照（增量，很小）看卡片有没有消失。
  */
-export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'payload'>, turnsActive = true): { all: Pull[]; follow: Pull[] } {
+export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'payload'>, turnsActive = true): { all: Pull[]; follow: Pull[]; done?: Pull[] } {
   const kind: string = body.kind;
   if (kind === 'seen') return { all: [], follow: [] };
   const own: Pull[] = [];
@@ -76,6 +84,9 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   if (kind === 'tidy' || kind === 'tidy_decide') return { all: [{ t: 'tidy' }, { t: 'snapshot' }], follow: [{ t: 'tidy' }] };
   if (kind === 'forget' || kind === 'memory_fix') return { all: [{ t: 'snapshot' }], follow: [] };
   if (kind === 'launch') return { all: [{ t: 'snapshot' }], follow: [{ t: 'snapshot' }] };
+  // stop：轮次里看到停下以后再取一次快照（T1130）。页头、停止钮、侧栏读快照，话题页的快照 2.5–4 秒才取一次，不补这一下，
+  // 轮次已经停了，停止钮还要“正在停…”好几秒
+  if (kind === 'stop' && turnsActive && own.length) return { all: [...own, { t: 'snapshot' }], follow: own, done: [{ t: 'snapshot' }] };
   return { all: [...own, { t: 'snapshot' }], follow: turnsActive ? own : [...own, { t: 'snapshot' }] };
 }
 
@@ -89,6 +100,8 @@ export type Expect = (v: View) => boolean;
 
 const bodyOf = (p: Record<string, unknown> | undefined, k: string): string => (typeof p?.[k] === 'string' ? (p[k] as string).trim() : '');
 const isRunning = (t: TurnsResponse): boolean => t.topic.state === '在做' || t.turns.some((x) => x.status === 'running');
+/** 快照里还算没停下的话题状态：在做、可能卡住、排队 */
+const LIVE_TONES: ReadonlySet<string> = new Set(['running', 'stuck', 'queued']);
 
 /**
  * 这条操作做完以后页面上该有的样子（没有就是 null：回执后只补取几次）。before 是发出时缓存里已有的轮次 key；
@@ -114,9 +127,16 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
       if (p?.restore === true) return (v: View): boolean => open(v) === true;
       return (v: View): boolean => open(v) === false;
     }
-    case 'stop':
+    case 'stop': {
       if (p?.collab) return null;
-      return (v: View): boolean => !!v.turns && !isRunning(v.turns);
+      // 话题页开着看它的轮次；没开着（看板、专项页上停的）看快照里这个话题还在不在做、排队
+      const key: string = body.topic_key ?? '';
+      return (v: View): boolean => {
+        if (v.turns) return !isRunning(v.turns);
+        const t = v.snap?.topics.find((x) => x.key === key);
+        return !!v.snap && (!t || !LIVE_TONES.has(t.tone ?? ''));
+      };
+    }
     case 'recover': {
       const action: string = bodyOf(p, 'action');
       if (action === 'stop_auto_retry') return null;
@@ -314,25 +334,31 @@ export async function trackReceipt(
 const pullAll = (d: Pick<TrackDeps, 'pull'>, ps: Pull[]): Promise<unknown> => Promise.all(ps.map((p: Pull) => d.pull(p).catch(() => undefined)));
 
 /**
- * 回执到了以后拉数据：先取齐 plan.all；办成的操作再看预期的新状态到了没有，没到就每 500 毫秒取 plan.follow，最长 SETTLE_MS。
- * 没有预期的（expect 为 null）补取 SETTLE_BLIND 次就停。没办成的取一次就够（让发件行和失败原因出来）。返回有没有看到预期的新状态
+ * 回执到了以后拉数据：先取齐 plan.all；办成的操作再看预期的新状态到了没有，没到就每 500 毫秒取 plan.follow，最长 ms（默认 SETTLE_MS，
+ * stop 这类见 SETTLE_LONG），跟着跟着看到了再取一次 plan.done（stop 的快照）。没有预期的（expect 为 null）补取 SETTLE_BLIND 次就停。没办成的取一次就够（让发件行和失败原因出来）。
+ * 返回有没有看到预期的新状态
  */
 export async function settle(
   d: Pick<TrackDeps, 'now' | 'sleep' | 'pull' | 'view'>,
-  plan: { all: Pull[]; follow: Pull[] },
+  plan: { all: Pull[]; follow: Pull[]; done?: Pull[] },
   result: TrackResult,
   expect: Expect | null,
+  ms: number = SETTLE_MS,
 ): Promise<boolean> {
   await pullAll(d, plan.all);
-  // 回执随带了补丁（K5）：服务端在回执的同一个请求里已经把改过的条目写进库，取这一次就是新的，不再每 500 毫秒勤取几秒等推送
-  if (result.patched) return !expect || expect(d.view());
+  // 回执随带了补丁（K5）：服务端在回执的同一个请求里已经把改过的条目写进库，取这一次就是新的，不再每 500 毫秒勤取几秒等推送。
+  // 跟得久的（stop）例外：补丁是回执那一刻的样子（还在停），停下的新状态之后才推来
+  if (result.patched && ms <= SETTLE_MS) return !expect || expect(d.view());
   if (result.phase !== 'done' || !plan.follow.length) return !expect || expect(d.view());
   if (expect && expect(d.view())) return true;
   const t0: number = d.now();
-  for (let k = 0; d.now() - t0 < SETTLE_MS && (expect || k < SETTLE_BLIND); k += 1) {
+  for (let k = 0; d.now() - t0 < ms && (expect || k < SETTLE_BLIND); k += 1) {
     await d.sleep(SETTLE_GAP_MS);
     await pullAll(d, plan.follow);
-    if (expect && expect(d.view())) return true;
+    if (expect && expect(d.view())) {
+      if (plan.done?.length) await pullAll(d, plan.done);
+      return true;
+    }
   }
   return !expect;
 }

@@ -84,6 +84,8 @@ test('进度说明：在等命令跑完、这步比平均慢、可能卡住多�
   assert.deepEqual(T.progressNote({ slow_step: { number: 2, since: null, seconds: 70 * 60, usual: null } }, now), { text: '第 2 步已做 1 小时 10 分钟', stuck: false });
   assert.deepEqual(T.progressNote({ maybe_stuck: true, last_activity_at: now - 47 * 60 }, now), { text: '47 分钟没有动静，可能卡住了', stuck: true });
   assert.deepEqual(T.progressNote({ maybe_stuck: true }, now), { text: '可能卡住了', stuck: true });
+  // T1130：已请求停止、还没停下（v58 stopping），别的进度说明都让位
+  assert.deepEqual(T.progressNote({ stopping: true, maybe_stuck: true, command: { since: now - 60, seconds: 60, long: false } }, now), { text: '正在停…', stuck: false });
   assert.deepEqual(T.progressNote({ phase: '跑测试' }, now), { text: '', stuck: false });
   assert.deepEqual(T.progressNote(undefined, now), { text: '', stuck: false });
   const src = strings('TopicOverview.tsx').join('\n');

@@ -11,6 +11,7 @@ import { Dot, Pill, useTick } from './ui';
 import { ctxLimitOk, fmtDur, fmtTok, fmtWindow, hhmm, turnStats } from './lib';
 import { isAnswerBody, saidLabel, shownText } from './topicText';
 import { Notes, StartedChips } from './turnBits';
+import { STOPPING_WORD } from './opWords';
 import { SentImages, ShownImages, withoutImageLine, type DrawnImage } from './TurnImages';
 import { useLocalImages, type LocalImage } from '@client/src/lib/conv-store';
 
@@ -170,7 +171,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           <Dot tone="running" />
           <b>{turn.steps?.length} 步</b>
           {elapsed ? <span className="lf-t">{fmtDur(elapsed)}</span> : null}
-          <span className="lf-now">现在：{cur.label}</span>
+          <span className="lf-now">{turn.stopping ? STOPPING_WORD : `现在：${cur.label}`}</span>
           {open ? <ChevronDown /> : <ChevronRight />}
         </button>
       ) : null}
@@ -204,7 +205,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       {live && !cur ? (
         <div className="typing">
           <span className="dots"><i /><i /><i /></span>
-          {turn.steps?.length ? '正在做' : '在做…'}
+          {turn.stopping ? STOPPING_WORD : turn.steps?.length ? '正在做' : '在做…'}
         </div>
       ) : null}
       {turn.notes?.length ? <Notes notes={turn.notes} topicKey={turn.topic_key ?? topicKey} jobId={turn.job_id} /> : null}

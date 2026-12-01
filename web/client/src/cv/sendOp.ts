@@ -7,7 +7,7 @@ import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_
 import { errorText } from '@client/src/lib/workbench-format';
 import { opWords, type OpPhase } from './opWords';
 import {
-  ANY_PROJECT, applyOptimistic, expectation, isMemoryPullKey, patchedPulls, projectsTouched, pullId, pullPlan, QUIET_MS, QUIET_WAIT_S, quietGap, settle, shouldUndo, trackReceipt, undoOptimistic,
+  ANY_PROJECT, applyOptimistic, expectation, isMemoryPullKey, patchedPulls, projectsTouched, pullId, pullPlan, QUIET_MS, QUIET_WAIT_S, quietGap, settle, settleMs, shouldUndo, trackReceipt, undoOptimistic,
   type Optimistic, type Pull, type TrackDeps, type View,
 } from './opTrack';
 
@@ -93,6 +93,9 @@ const sleep = (ms: number): Promise<void> => new Promise<void>((r: () => void) =
 
 function depsFor(qc: QueryClient, body: Pick<OutboxRequest, 'topic_key'>): { deps: TrackDeps; before: Set<string> } {
   const turns = (): TurnsResponse | undefined => (body.topic_key ? qc.getQueryData<TurnsResponse>(turnsKey(body.topic_key)) : undefined);
+  // 预期的新状态只看有页面在用的轮次（T1130）：话题页没开着时缓存里那份不会再取，停止的预期照它看就永远是“还在做”，改看快照
+  const liveTurns = (): TurnsResponse | undefined =>
+    body.topic_key && qc.getQueryCache().find({ queryKey: turnsKey(body.topic_key), type: 'active' }) ? turns() : undefined;
   const room = (): RoomResponse | undefined => qc.getQueryData<RoomResponse>(ROOM_KEY);
   const before = new Set<string>([...(turns()?.turns ?? []), ...(room()?.turns ?? [])].map((t: { key: string }) => t.key));
   return {
@@ -102,7 +105,7 @@ function depsFor(qc: QueryClient, body: Pick<OutboxRequest, 'topic_key'>): { dep
       sleep,
       status: (opId: string, waitSec: number) => fetchOutboxStatus(opId, waitSec),
       pull: (p: Pull) => pullOf(qc, p),
-      view: (): View => ({ turns: turns(), room: room(), snap: qc.getQueryData(SNAPSHOT_KEY) }),
+      view: (): View => ({ turns: liveTurns(), room: room(), snap: qc.getQueryData(SNAPSHOT_KEY) }),
     },
   };
 }
@@ -126,7 +129,8 @@ function dropOptimistic(qc: QueryClient, mark: Optimistic): void {
 
 /**
  * 发成功的操作交给它：先做乐观更新（seen、dismiss，见 opTrack.optimisticTopic；没办成或等满了没回音再改回），问回执（opTrack.trackReceipt），回执一到就返回（done、failed、timeout），同时开始拉数据（opTrack.settle：
- * 这个话题的轮次、大厅、快照各取一次，之后约 3 秒内每 500 毫秒只取这个话题的轮次，直到看到预期的新状态）；返回值的 settled 是那段取数。
+ * 这个话题的轮次、大厅、快照各取一次，之后约 3 秒内（stop 最多 15 秒，opTrack.SETTLE_LONG）每 500 毫秒只取这个话题的轮次，直到看到预期的新状态）；
+ * 返回值的 settled 是那段取数。
  * 结果也写进小仓库（useTrackedOp）。gone() 为真（组件卸了）就不再问回执；ms 是最长等多久。
  */
 export async function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: () => boolean; ms?: number; quiet?: boolean } = {}): Promise<OpResult> {
@@ -154,7 +158,7 @@ export async function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: 
   if (r.phase === 'done') {
     for (const k of projectsTouched(body, r.patchedItems)) void qc.invalidateQueries({ queryKey: k === ANY_PROJECT ? ['project'] : projectKey(k), refetchType: 'active' }, no);
   }
-  const settled: Promise<boolean> = settle(deps, plan, r, expectation(body, before, r.message)).catch(() => false);
+  const settled: Promise<boolean> = settle(deps, plan, r, expectation(body, before, r.message), settleMs(body.kind)).catch(() => false);
   void settled.then(() => patchTracked(body.op_id, { settled: true }));
   return { phase: r.phase, message: r.message, settled };
 }

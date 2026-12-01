@@ -83,6 +83,8 @@ export function progressOf(v: unknown): TopicProgress | undefined {
   if (next) p.next_step = next;
   const waiting: string = clip(d.waiting, 160);
   if (waiting) p.waiting = waiting;
+  // v58：已请求停止、还没停下
+  if (d.stopping === true) p.stopping = true;
   return Object.keys(p).length ? p : undefined;
 }
 

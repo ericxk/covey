@@ -194,6 +194,9 @@ def release_done(gateway, app, job, ctx, directory: Path) -> None:
         runtime.jobs.finishing.add(job.message_id)
     app.runtime.unregister_reply_job(job)
     app.runtime.log(f"task runner done job=#{job.job_id}; its topic goes on while it finishes")
+    sync = getattr(gateway, "web_sync", None)
+    if sync is not None:
+        sync.task_ended(job.topic_id)  # The page shows it ended now, not at its next quick look (T1130).
 
     def watch():
         try:

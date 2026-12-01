@@ -292,6 +292,8 @@ export interface TopicProgress {
   next_step?: string;
   /** v41：检查点 requires_user 时的 question，≤160 字：话题在等主人答什么 */
   waiting?: string;
+  /** v58：已请求停止、任务还没停下（记录是 cancel_requested）：网页把“在做”写成“正在停…”；停下后这一轮不再推 progress */
+  stopping?: boolean;
 }
 export interface TopicSlowStep {
   number: number;
@@ -421,6 +423,8 @@ export interface TurnRanWith {
 }
 
 export interface TurnView {
+  /** v58：在跑的这一轮已请求停止、还没停下（同话题 progress.stopping）：这一轮的“在做”写成“正在停…” */
+  stopping?: boolean;
   /** v31 新增，可选：这一轮属于哪次协作、是汇总方还是协助方 */
   collab?: TurnCollab;
   /** v31 新增，可选：这一轮主人那句话的消息 id（记忆的“查看原文”按它找） */

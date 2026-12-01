@@ -330,5 +330,39 @@ class ContextTest(Threads, unittest.TestCase):
         write.assert_not_called()
 
 
+class StopRouteTest(unittest.TestCase):
+    """T1130: a stop of a task registered in this process (a task runner's own) goes to the task's own Harness without reading jobs/,
+    whose listing once a minute took 4-6 s on the network disk and held the stop back that long; anything else reads the record."""
+
+    def routing(self, job):
+        from covey.app.card_routing import CardRouting
+        own, now = SimpleNamespace(name="maso"), SimpleNamespace(name="agy")
+        own.submission = SimpleNamespace(event_context=lambda context, event: ("ctx of", event["message_id"]))
+        own.harness = SimpleNamespace(context=None)
+        routing = SimpleNamespace(apps={"maso": own, "agy": now},
+                                  runtime=SimpleNamespace(jobs=SimpleNamespace(find=lambda job_id, message_id="": job if job_id == 9 else None)))
+        routing.live_route = lambda *args: CardRouting.live_route(routing, *args)
+        return CardRouting, routing, own, now
+
+    def test_a_stop_of_a_registered_task_goes_to_its_harness_and_reads_no_record(self):
+        from covey.core.jobs import JOB_STOP_ACTION_KIND
+        job = SimpleNamespace(harness_id="maso", topic_id="t1", chat_id="oc_chat")
+        cls, routing, own, now = self.routing(job)
+        target = SimpleNamespace(topic_id="t1", state_dir=Path("/nonexistent"))
+        event = {"chat_id": "oc_chat", "message_id": "web-op-1"}
+        with mock.patch("covey.app.card_routing.directory_store", side_effect=AssertionError("read jobs/")):
+            self.assertEqual(cls.job_route(routing, now, target, event, {"kind": JOB_STOP_ACTION_KIND, "job_id": "9"}),
+                             (own, ("ctx of", "web-op-1")))
+            self.assertEqual(cls.job_route(routing, own, target, event, {"kind": JOB_STOP_ACTION_KIND, "job_id": "9"}), (own, target))
+        # Not registered here, of another topic, or another click: the record decides, as before.
+        for raw, found in (({"kind": JOB_STOP_ACTION_KIND, "job_id": "8"}, job), ({"kind": JOB_STOP_ACTION_KIND, "job_id": "9"},
+                           SimpleNamespace(harness_id="maso", topic_id="t2", chat_id="oc_chat")), ({"kind": "bridge_job_retry", "job_id": "9"}, job)):
+            cls, routing, own, now = self.routing(found)
+            with mock.patch("covey.app.card_routing.directory_store") as store:
+                store.return_value.query.return_value = iter(())
+                self.assertEqual(cls.job_route(routing, now, target, event, raw), (now, target))
+            store.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

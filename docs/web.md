@@ -199,6 +199,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **状态色**（v5）：`tone` 是 [UI 规范](ui.md#3-状态词表) 的状态 key（waiting、stopped、stuck、result、running、queued、done、cancelled、idle，`core/look.py` 的 `tone`）。网页按它上色、取词，不比较 `state` 的中文字；`state` 照旧。词和颜色由 `scripts/export_look.py` 导出成 `look.json` 给网页；`look.json` 另带 `retired`（v34）：`core/look.py` 的 `RETIRED`，每个状态 key 不再用的说法，网页的退役词单测（`web/scripts/words.test.mjs`）只读它，不照抄。
 - **在看板的哪一组**（v6）：看板开着（`COVEY_PINNED_TOPICS` 和 `COVEY_PINNED_OVERVIEW` 都没关）时，普通话题另带 `board`：看板上的哪一组（waiting、running，结果的 stopped、result、done、cancelled），不在看板上（看过超过 12 小时的结果、点了“不管了”的、更早的）为空串。网页的“要你处理”“停住了”和侧栏红点按它算；没开看板时不带这个字段。`board` 是 stopped 的话题正好是 `asks`（v34）数进停住了的那些：专项成员在看板上折进专项的格子、格子显示的是别的话题，或者在看板起算以前停的，只要算进要你处理，`board` 就是 stopped；要你处理不算的停住（负责人会被叫醒去处理的专项成员，见[专项](projects.md)）不是 stopped，网页按“看板已放下”画灰（`app/web_collect.py` 的 `board_groups`）。
 - **进度**（v4）：在跑的话题带 `progress`：`{phase, plan_done, plan_total, last_activity_at, last_activity, eta_seconds, slow_step, maybe_stuck}`，和任务卡、看板同一个函数（`core/progress.py`）。
+- **正在停**（v58，可选）：已请求停止、任务还没停下（记录是 `cancel_requested`）时，`progress` 多 `stopping: true`，在跑的那一轮条目也带 `stopping: true`。`tone` 照旧是 running，状态词照旧是“在做”（[状态词表](ui.md#3-状态词表)：`cancel_requested` 算在做）；网页在第二层的小字写“正在停…”：在跑那一轮的“现在”一行、看板和话题总览的进度说明、侧栏在做组的小字，输入框旁的停止钮也写“正在停…”并锁着，不管停止是在网页、飞书卡片还是别的窗口点的。停下以后这一轮不再在跑，`progress` 也不推了。旧网页不认就照旧写“在做”。
   - `last_activity` 是“在跑测试”这样的人话。
   - `eta_seconds` 估不出来为 null，到分钟（按这一轮平均每步用时减去当前这步已做的时间）。
   - `slow_step`：当前这步已经比平均每步慢时是 `{number, since, seconds, usual}`，此时 `eta_seconds` 为 null，网页可写“第 3 步已做 35 分钟，此前平均每步约 6 分钟”；否则为 null。
@@ -532,7 +533,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 **标签页在后台**：定时取数（快照 1 秒、话题轮次 1–2 秒、大厅 2 秒，以及统计、设置、记忆角标等）在标签页不可见时本来就停（react-query 的 `refetchIntervalInBackground` 默认关，平台的 QueryProvider 关了 `refetchOnWindowFocus`）。切回前台时马上取一次快照、开着的话题轮次和大厅（`hooks/use-workbench.ts` 的 `watchPage`，监听只挂一份；取数不取消在途请求），在后台待满 30 秒的这次快照取整份校准，不满取增量。发出的操作在后台照样等回执、回执后照样取数。
 
-网页上每个操作发出去以后只有一个跟踪器等结果（`web/client/src/cv/opTrack.ts`、`sendOp.ts`）：问回执，回执一到取这个话题的轮次（大厅取大厅）和快照各一次，之后约 3 秒内每 0.5 秒只取这个话题的轮次，直到看到预期的新状态；取数一律“上一次还没回来就跳过”，不取消在途的请求。问题卡交过以后到新状态推来之前一直锁着、写“已执行，等页面更新”：锁不锁看这个话题的发件行里这道题最新的那条 answer（在等 Covey 或办成了就锁；最新的是撤销不处理或没办成就不锁，`opTrack.ts` 的 `priorAnswer`），所以刷新、换页面回来、另一个窗口打开都不会让人再点一次。
+网页上每个操作发出去以后只有一个跟踪器等结果（`web/client/src/cv/opTrack.ts`、`sendOp.ts`）：问回执，回执一到取这个话题的轮次（大厅取大厅）和快照各一次，之后约 3 秒内每 0.5 秒只取这个话题的轮次，直到看到预期的新状态；`stop` 的回执只说已转给任务进程，任务停下、Covey 推来要再等 1.5–10 秒，所以跟到最多 15 秒（`SETTLE_LONG`），回执随带了补丁也照样跟，看到话题不在做、不在排队就停（话题页没开着时看快照里这个话题的 `tone`）；取数一律“上一次还没回来就跳过”，不取消在途的请求。问题卡交过以后到新状态推来之前一直锁着、写“已执行，等页面更新”：锁不锁看这个话题的发件行里这道题最新的那条 answer（在等 Covey 或办成了就锁；最新的是撤销不处理或没办成就不锁，`opTrack.ts` 的 `priorAnswer`），所以刷新、换页面回来、另一个窗口打开都不会让人再点一次。
 
 **乐观更新**（v44，`opTrack.ts` 的 `optimisticTopic`、`sendOp.ts` 的 `trackOp`）：写进发件箱以后、Covey 回执之前，先在快照缓存里改掉这个话题，只做网页自己就知道新状态的两种：`seen`（记为看过：`unseen` 置 false，侧栏、看板马上变）和 `dismiss`（不管了：从看板拿掉）。回执没办成、或等满一分钟没回音，缓存里这个话题还是放进去的那份就改回去；这期间 Covey 推来了它的新状态或取过整份，以推来的为准。`seen` 以前发了就不管，现在也交给跟踪器（`sendQuiet`：回执后不取数，服务端挂着等回执，一般问一两次）。其余操作不改缓存：`say` 有输入框自己的回显，`answer` 有题面的锁，`stop`、`recover`、`launch` 的新状态只有 Covey 知道。Covey 这边回执之后只单独推受影响的那个话题（`web-touch`），网页回执后也只取这个话题的轮次（大厅取大厅）和一份增量快照。
 
@@ -743,5 +744,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v55 | `home_snapshot_peek` 设置操作（工作空间「历史」要对比时读一份快照的全文，放进 `home_files` 的 `shots`，见[数据约定 v52](#数据约定-v52主目录块与主目录的文件)），可选；旧 Covey 不认时「对比」写没读到，「换回这一版」照旧能用 |
 | v56 | 待审核多 `archive`（记忆自己长每周一次的收起建议，`items` 是要收起的那几条，`accept` 收起它们）；`learn` 带 `repeat` 的是每周一次找到的反复说的，原话在 `quote`；旧网页不认 `archive` 时照普通一条画（标题、正文、条目、「采纳」「不要」） |
 | v57 | 角色规则（[数据约定 v57](#数据约定-v57角色规则)）：`home_files` 条目多 `roles`（管家、负责人的默认规则和「我的追加」、三种角色一轮各带多少字），`role_rule_save`、`role_rule_reset`、`role_rule_restore` 设置操作，都可选；网页在「工作空间」的页首一条和「角色规则」一块里画 |
+| v58 | 话题 `progress` 的 `stopping` 和在跑那一轮的 `stopping`（[正在停](#话题条目)）：已请求停止、任务还没停下，网页写“正在停…”，可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

@@ -623,13 +623,16 @@ class Ops:
     # -- stop --------------------------------------------------------------------------------------------------------------
 
     def stop(self, state, chat, row, payload) -> str:
+        """停止 on the page: the topic's task at work (``supplement_target_of``) asked to stop as its card's 停止 does, sent on to its task runner
+        when one runs it; then the question it waits on and a launch card not started yet are closed. Failed when it has none of these."""
         if payload.get("collab"):
             return self.stop_collab(state, chat, str(payload.get("collab")))
         from covey.app import runner_ipc
         topic = str(row.get("topic_key") or "")
         app, ctx = self.topic(state, chat, topic)
-        jobs = sorted(self.runtime.jobs.topic_jobs(topic, chat), key=lambda job: int(job.job_id))
-        job = next((job for job in reversed(jobs) if job_stage(job) != "ended"), None)
+        # The task at work, as a supplement takes it: not the newest of all, which with a message queued behind it took the queued one
+        # out and let the task the owner looked at go on (T1130).
+        job = supplement_target_of(self.runtime.jobs.topic_jobs(topic, chat), job_stage)
         waiting = self.asking(state, chat, topic) or any(
             record.get("status") == "waiting_user" for record in topic_job_records(state, topic, chat_id=chat))
         from covey.app.launch import close_open_launches

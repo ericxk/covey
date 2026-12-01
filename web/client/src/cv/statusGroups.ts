@@ -5,6 +5,7 @@ import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, Ti
 import type { Asks } from './projectData';
 import { byNumberDesc } from './lib';
 import { splitTitle } from './topicText';
+import { STOPPING_WORD } from './opWords';
 
 export type GroupTone = 'waiting' | 'stopped' | 'stuck' | 'running';
 
@@ -50,10 +51,11 @@ function row(t: SnapshotTopic, tone: GroupTone, snap: Snap, qBy: Map<string, Que
   } else if (tone === 'stopped') {
     sub = `停住了：${t.latest_failure ? splitTitle(t.latest_failure.title)[0] : '上一轮没做完'}`;
   } else if (tone === 'stuck') {
-    sub = phase ? `可能卡住 · ${phase}` : '可能卡住';
+    sub = t.progress?.stopping ? STOPPING_WORD : phase ? `可能卡住 · ${phase}` : '可能卡住';
     since = t.progress?.last_activity_at ?? t.updated_at;
   } else {
-    sub = phase || '在做';
+    // 已请求停止、还没停下（v58，T1130）：状态照旧是在做，小字写正在停
+    sub = t.progress?.stopping ? STOPPING_WORD : phase || '在做';
     since = undefined;
   }
   const plan: string | undefined = tone === 'running' && t.progress?.plan_total ? `${t.progress.plan_done ?? 0}/${t.progress.plan_total}` : undefined;

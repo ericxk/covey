@@ -995,6 +995,25 @@ class InboxTest(WebCase):
         self.assertEqual([action["job_id"] for action in self.app.stopped], ["4"])
         self.assertEqual(forward.call_args_list[0].args[3]["job_id"], "4")
 
+    def test_stop_stops_the_task_at_work_not_the_message_queued_behind_it(self):
+        """T1130: 停止 took the newest open task, so with a message queued behind the running one it took that out and the task the owner
+        looked at went on; it is the task at work, as a supplement's target, and the queued one only when none has started."""
+        self.topic()
+        running = SimpleNamespace(job_id=4, message_id="om_run", cancel_event=threading.Event(), answer_finalized=False,
+                                  backend_control=object(), execution_started=True)
+        queued = SimpleNamespace(job_id=5, message_id="om_queued", cancel_event=threading.Event(), answer_finalized=False,
+                                 backend_control=None, execution_started=False)
+        self.jobs[TOPIC] = [running, queued]
+        self.web.op("stop", 1, "op-8", TOPIC)
+        with mock.patch("covey.app.runner_ipc.forward_card_action", return_value=True) as forward:
+            self.sync.inbox_once()
+        self.assertEqual(forward.call_args.args[3]["job_id"], "4")
+        self.jobs[TOPIC] = [queued]
+        self.web.op("stop", 2, "op-9", TOPIC)
+        with mock.patch("covey.app.runner_ipc.forward_card_action", return_value=True) as forward:
+            self.sync.inbox_once()
+        self.assertEqual(forward.call_args.args[3]["job_id"], "5")
+
     def test_a_settings_change_is_pushed_and_acked_before_the_next_one_in_the_batch_runs(self):
         order = []
         self.web.op("settings", 1, "op-s1", what="row")
@@ -2310,6 +2329,34 @@ class ProgressAndAnswersTest(WebCase):
         self.sync.collector.touch(TOPIC)
         self.sync.push_once(T0 + 2)
         self.assertNotIn("progress", [item for item in self.web.items("topic") if item["key"] == TOPIC][-1]["data"])
+
+    def test_a_topic_asked_to_stop_says_so_until_its_task_ended(self):
+        """T1130: between the stop asked (cancel_requested) and the task's end, the topic's progress and its running turn say ``stopping``
+        (the page writes 正在停… where it writes 在做); a running one does not, nor one that ended."""
+        self.topic(status="running", lines=(("user", "做一下"),))
+        self.sync.push_once(T0)
+        self.assertNotIn("stopping", self.by()[("topic", TOPIC)]["progress"])
+        write_job(self.state, f"k-{TOPIC[:4]}", status="cancel_requested", cancel_requested_by="web")
+        self.sync.collector.touch(TOPIC)
+        self.sync.push_once(T0 + 1)
+        topic = self.by()[("topic", TOPIC)]
+        self.assertEqual((topic["progress"].get("stopping"), topic["tone"]), (True, "running"))
+        live = [data for (kind, _), data in self.by().items() if kind == "turn" and data.get("status") == "running"]
+        self.assertEqual([turn.get("stopping") for turn in live], [True])
+        write_job(self.state, f"k-{TOPIC[:4]}", status="cancelled")
+        self.sync.collector.touch(TOPIC)
+        self.sync.push_once(T0 + 2)
+        topic = self.by()[("topic", TOPIC)]
+        self.assertNotIn("progress", topic)
+        self.assertNotIn(topic["tone"], ("running", "stuck"))
+
+    def test_a_task_that_ended_in_its_runner_is_pushed_at_once_while_the_page_is_on(self):
+        """T1130: the runner writes the record, which ``heard`` does not hear; app/detached.py release_done tells the touch thread."""
+        for on, calls in ((True, [mock.call([TOPIC])]), (False, [])):
+            with mock.patch.object(self.sync, "touch_soon") as touch, mock.patch("covey.core.web_sync.enabled", return_value=on):
+                self.sync.task_ended(TOPIC)
+                self.sync.task_ended("")
+            self.assertEqual(touch.call_args_list, calls)
 
     def test_the_turn_that_answered_a_question_card_says_what_was_chosen(self):
         self.topic(lines=(("user", "你好"), ("assistant", "选哪个？")))

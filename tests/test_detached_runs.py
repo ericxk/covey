@@ -1343,10 +1343,12 @@ class BridgeSideTests(UnifiedCase):
         self.assertFalse(detached.job_done(ctx, job, directory))  # Its record has not ended: still its runner's.
         upsert_job_record(ctx.state_dir, "task-7", status="done")
         self.assertTrue(detached.job_done(ctx, job, directory))
-        returned = threading.Event()
-        threading.Thread(target=lambda: (detached.run_detached(self.app, app, job, ctx), returned.set()),
-                         daemon=True).start()
-        self.assertTrue(returned.wait(5))
+        returned, told = threading.Event(), []
+        with mock.patch.object(self.app, "web_sync", SimpleNamespace(task_ended=told.append), create=True):
+            threading.Thread(target=lambda: (detached.run_detached(self.app, app, job, ctx), returned.set()),
+                             daemon=True).start()
+            self.assertTrue(returned.wait(5))
+        self.assertEqual(told, [job.topic_id])  # The page is told at once (T1130), not at its next quick look.
         self.assertIsNone(stub.process.poll())  # It still uploads.
         self.assertIsNone(app.runtime.jobs.find(7))
         self.assertTrue(app.runtime.jobs.settling("task-7"))

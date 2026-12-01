@@ -108,6 +108,30 @@ test('回执后取数的节奏：先取齐一次，没看到预期的新状态�
   assert.deepEqual(c.pulls.map((x) => x.at), [0, 0, 500, 1000]);
 });
 
+test('停止回执后跟得久（T1130）：任务进程停下、推来要回执后 1.5–10 秒，最长跟 15 秒，看到停了就停；补丁（K5）也不提前收手', async () => {
+  assert.equal(K.settleMs('stop'), 15000);
+  assert.equal(K.settleMs('say'), K.SETTLE_MS);
+  const plan = K.pullPlan({ kind: 'stop', topic_key: 't1', payload: {} });
+  // 回执后 4.2 秒才推来已停止：3 秒的窗口会错过，15 秒的在 4.5 秒那次看到
+  const c = clock(() => null);
+  const seen = await K.settle({ now: c.now, sleep: c.sleep, pull: c.pull, view: () => ({}) }, plan, { phase: 'done', message: '' }, () => c.t >= 4200, K.settleMs('stop'));
+  assert.equal(seen, true);
+  // 看到停下那次（4.5 秒）再补取一次快照：页头、停止钮、侧栏读快照，不等它 2.5–4 秒一次的常规取数
+  assert.deepEqual(c.pulls.slice(-2), [{ at: 4500, id: 'turns:t1' }, { at: 4500, id: 'snapshot' }]);
+  assert.deepEqual(plan.follow.map(K.pullId), ['turns:t1'], 'follow 里照旧没有快照');
+  // 话题页没开着（看板上停的）：follow 本来就带快照，不另补
+  assert.equal(K.pullPlan({ kind: 'stop', topic_key: 't1', payload: {} }, false).done, undefined);
+  // 一直没停下：最长 15 秒，每 500 毫秒一次
+  const never = clock(() => null);
+  assert.equal(await K.settle({ now: never.now, sleep: never.sleep, pull: never.pull, view: () => ({}) }, plan, { phase: 'done', message: '' }, () => false, K.settleMs('stop')), false);
+  assert.equal(never.pulls[never.pulls.length - 1].at, 15000);
+  // 回执随带补丁：那是回执那一刻（还在停）的样子，照样接着跟
+  const patched = clock(() => null);
+  const r = { phase: 'done', message: '已转给任务进程停止 #9', patched: true, patchedItems: [{ type: 'topic', key: 't1' }] };
+  assert.equal(await K.settle({ now: patched.now, sleep: patched.sleep, pull: patched.pull, view: () => ({}) }, plan, r, () => patched.t >= 1000, K.settleMs('stop')), true);
+  assert.deepEqual(patched.pulls.map((x) => x.id), ['turns:t1', 'snapshot', 'turns:t1', 'turns:t1', 'snapshot']);
+});
+
 test('回执后取数：没有预期的新状态的只补取两次；没办成的取一次；预期一开始就成立不再取', async () => {
   const plan = { all: [{ t: 'settings' }], follow: [{ t: 'settings' }] };
   const blind = clock(() => null);
@@ -150,6 +174,11 @@ test('预期的新状态：你的话出现、问题收起、话题停了、新�
   assert.equal(stop({ turns: { topic: { state: '在做' }, turns: [] } }), false);
   assert.equal(stop({ turns: { topic: { state: '空闲' }, turns: [turn('t:2', 'agent', '', 2, 'running')] } }), false);
   assert.equal(stop({ turns: { topic: { state: '已停止' }, turns: [turn('t:2', 'agent', '', 2, 'cancelled')] } }), true);
+  // 话题页没开着（看板、专项页上停的，T1130）：看快照里这个话题还在不在做、排队
+  assert.equal(stop({ snap: { topics: [{ key: 't', tone: 'running' }], questions: [] } }), false);
+  assert.equal(stop({ snap: { topics: [{ key: 't', tone: 'queued' }], questions: [] } }), false);
+  assert.equal(stop({ snap: { topics: [{ key: 't', tone: 'cancelled' }], questions: [] } }), true);
+  assert.equal(stop({}), false, '什么数据都没有不算看到');
   assert.equal(K.expectation({ op_id: 'o', kind: 'stop', topic_key: 't', payload: { collab: 'c1' } }, before), null);
   const rec = K.expectation({ op_id: 'o', kind: 'recover', topic_key: 't', payload: { action: 'continue', job_id: '3' } }, before);
   assert.equal(rec({ turns: { topic: { state: '已停止' }, turns: [turn('t:1', 'agent', '')] } }), false);

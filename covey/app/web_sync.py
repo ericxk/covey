@@ -728,6 +728,13 @@ class WebSync:
             bundle.whoses |= keys
         return True, bundle.mode == "ack"
 
+    def task_ended(self, topic) -> None:
+        """``topic``'s task ended in its task runner (app/detached.py release_done): its record is the runner's write, which ``heard``
+        does not hear, so the page got it only at the next quick look (p50 1.3 s, p90 2.3 s): a stop took that much longer to show
+        (T1130). Built and pushed by the touch thread at once, while COVEY_WEB=1."""
+        if topic and web_sync.enabled():
+            self.touch_soon([topic])
+
     def touch_soon(self, topics) -> None:
         """The page acted on ``topics``: the touch thread builds and pushes them at once (touch_once)."""
         with self.touch_lock:

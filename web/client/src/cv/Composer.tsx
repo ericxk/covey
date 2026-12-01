@@ -6,6 +6,7 @@ import { ErrorBoundary } from 'react-error-boundary';
 import type { SayFile, SayPayload } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSendOutbox } from './sendOp';
+import { STOPPING_WORD } from './opWords';
 import { addPending, patchPending, setDraft, useDraft, type PendingFile } from '@client/src/lib/conv-store';
 import { afterSend, perFrame, whenIdle } from '@client/src/lib/idle';
 import { newOpId, snapshotFetched } from '@client/src/hooks/use-workbench';
@@ -639,7 +640,7 @@ export const Composer: React.FC<{
           </div>
           {onStop ? (
             <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? '正在停' : '停止'} style={{ height: 40, borderRadius: 20 }}>
-              <Square /> {stopping ? '正在停…' : '停止'}
+              <Square /> {stopping ? STOPPING_WORD : '停止'}
             </button>
           ) : null}
           <button type="button" className="send" onClick={submit} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || route?.title || sendLabel} style={{ border: 0 }}>
@@ -668,7 +669,7 @@ export const Composer: React.FC<{
           {tools}
           {onStop ? (
             <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? '正在停' : undefined}>
-              <Square /> {stopping ? '正在停…' : '停止'}
+              <Square /> {stopping ? STOPPING_WORD : '停止'}
             </button>
           ) : null}
           <button type="button" className="send" onClick={submit} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || `${route?.title ? `${route.title}：` : ''}${sendLabel}${sendOnEnter ? `（${SEND_KEY}）` : ''}`} style={{ border: 0 }}>

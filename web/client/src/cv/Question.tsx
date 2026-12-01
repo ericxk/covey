@@ -438,7 +438,8 @@ const PhaseLine: React.FC<{ form: QuestionForm }> = ({ form }) => {
   if (form.phase === 'sending') return <div role="status" className="t3" style={{ fontSize: 12, marginTop: 6 }}>{opWords('sending')}</div>;
   if (form.phase === 'sent') return <div role="status" className="t3" style={{ fontSize: 12, marginTop: 6 }}>{opWords('waiting')}</div>;
   if (form.phase !== 'done') return null;
-  const words: string = form.act === 'aside' ? '已暂不处理，等待刷新' : form.act === 'restore' ? '已撤销，等待刷新' : '已提交，等待刷新';
+  const words: string = form.act === 'aside' ? '已暂不处理，等待刷新' : form.act === 'restore' ? '已撤销，等待刷新'
+    : form.act === 'stop' ? '已请求停止，题一并收掉' : '已提交，等待刷新';
   return <div role="status" className="t3" style={{ fontSize: 12, marginTop: 6 }}>{words}</div>;
 };
 
