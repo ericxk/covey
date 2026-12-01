@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.core import env as cenv
-from covey.app import home_turn, runner_ipc, runner_spawn
+from covey.app import home_turn, live, runner_ipc, runner_spawn
 from covey.feishu import sdk
 from covey.app.unified import UnifiedBridgeApp
 from covey.core import timing
@@ -226,6 +226,8 @@ def _build(handoff, early, directory) -> _Setup:
     gateway.runtime.runner = runner_ipc.RunnerLink(directory)
     ctx = gateway.build_context(gateway.build_parser().parse_args(handoff["argv"]))
     timing.mark("built")
+    # Its record writes to the Bridge as they are written, when the 本机实时通道 is on (app/live.py); nothing otherwise.
+    live.runner_start(ctx.state_dir, directory.name, gateway.runtime.log)
     gateway.runtime.owner_open_id = handoff.get("owner") or None
     configure_receipts(ctx.state_dir)
     previous_card_locks = configure_card_locks(ctx.state_dir)  # The bot locks this job's cards too (repo review E4).
@@ -271,6 +273,7 @@ def _finish(setup, directory, inbox, status) -> None:
     for step in (
             lambda: _wait_background(before, uploads=False),
             lambda: mark_done(directory, status),
+            lambda: live.signal(directory.name, "done"),  # The Bridge frees the topic now, not at its next look.
             lambda: _wait_background(before),
             inbox.stop.set,
             lambda: inbox.thread.join(timeout=5),
@@ -281,6 +284,8 @@ def _finish(setup, directory, inbox, status) -> None:
             lambda: app.steering.settle_held_at_end(context_for_job(app.harness.context, job), job),
             lambda: _wait_background(before),
             lambda: mark_exit(directory, status),
+            lambda: live.signal(directory.name, "exit"),
+            lambda: live.flush(0.5),  # What the channel still kept, at most this long, none with no Bridge there.
             lambda: timing.end(setup.started),
             timing.flush,
             lambda: timing.configure(setup.previous_timing),

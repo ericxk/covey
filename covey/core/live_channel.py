@@ -426,6 +426,8 @@ class Receiver:
             if uid is not None and uid != os.geteuid():
                 self.refused["uid"] += 1
                 continue
+            if not data:  # wake()
+                return None
             if flags & getattr(socket, "MSG_TRUNC", 0x20):
                 self.refused["size"] += 1
                 continue
@@ -444,6 +446,14 @@ class Receiver:
                 self.refused[reason] += 1
                 continue
             return header, body, pid if pid is not None else header.get("p")
+
+    def wake(self):
+        """A thread waiting in ``receive`` returns (with nothing taken): a datagram to this socket that is no message."""
+        try:
+            with reachable(self.path) as target, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as poke:
+                poke.sendto(b"", socket.MSG_DONTWAIT, target)
+        except OSError:
+            pass
 
     def close(self):
         """The socket closed and, when it is still this one's, its file removed."""

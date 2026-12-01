@@ -216,6 +216,7 @@ class JsonDirectoryStore:
         self.live_at = 0.0  # When _keep_live last started a read of them.
         self.live_thread = None  # That read's thread.
         self.following = False  # Queries answer from memory; the disk is caught up on ``follow``'s thread (FOLLOW_SECONDS).
+        self.follow_thread = None
         self.follow_every = FOLLOW_SECONDS
         self.kick = threading.Event()  # Catch up now: a write this process could not name (invalidate_directory).
         self.busy_since = None  # When the follow thread's catch-up under way began; None: none is.
@@ -787,14 +788,19 @@ class JsonDirectoryStore:
             if self.following:
                 return
             self.following, self.follow_every = True, every
-            thread = threading.Thread(target=self._follow, daemon=True, name=f"store-follow-{self.directory.name}")
+            self.follow_thread = thread = threading.Thread(target=self._follow, daemon=True,
+                                                           name=f"store-follow-{self.directory.name}")
+        self.kick.set()  # Its first catch-up at once.
         thread.start()
 
     def unfollow(self):
         """Back to catching up in the queries, as without the channel; the follow thread ends after its catch-up."""
         with self.lock:
             self.following = False
+            thread, self.follow_thread = self.follow_thread, None
         self.kick.set()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1)  # Not longer: one stuck on the disk ends when the disk answers.
 
     def _follow(self):
         while True:

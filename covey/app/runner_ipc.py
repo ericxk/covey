@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from covey.core import timing, turn_source
+from covey.app import live
 from covey.app.answers import from_fields
 from covey.core.state import read_json, write_json
 from covey.app.card_actions import BOT_ONLY, click_kind
@@ -449,8 +450,9 @@ def take_inbox(gateway, app, job, ctx, directory: Path) -> None:
                     raise ValueError("问题不是这个任务的")
                 shown = app.questions.show_handed_on(job_ctx, job, record)
                 ack(directory, payload["id"], shown, "" if shown else "问题控件没有送到")
-            elif kind == "bridge_restarted" and job.tool_trace is not None:
-                if app.runtime.jobs.find(job.job_id) is job:
+            elif kind == "bridge_restarted":
+                live.resync(Path(directory).name)  # Its memory as new as this runner's writes (app/live.py), when on.
+                if job.tool_trace is not None and app.runtime.jobs.find(job.job_id) is job:
                     at = _dt.datetime.fromtimestamp(payload["at"]).astimezone().strftime("%H:%M")
                     app.interaction.structured_harness_event(job_ctx, job, "progress_note", {
                         "id": f"{RESTART_NOTE}{int(payload['at'])}", "title": "机器人",

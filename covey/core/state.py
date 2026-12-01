@@ -12,7 +12,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from covey.core import storage_watch
+from covey.core import live_channel, storage_watch
 
 PRIVATE_DIR_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
@@ -82,6 +82,9 @@ def atomic_write_bytes(path: Path, data: bytes, *, prefix: str | None = None, su
     if notify:
         from covey.core.store import invalidate_directory, note_change
         invalidate_directory(folder, path.name)
+        # With the 本机实时通道 on, the record as written: into the Bridge's memory, or sent to it from a task runner
+        # (core/live_channel.py). Before note_change: the listeners it calls read it from there.
+        live_channel.wrote(folder, path.name, data)
         note_change(folder, path.name)  # Other processes catch up from this line (core/store.py).
 
 

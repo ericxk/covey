@@ -23,7 +23,7 @@ from typing import Any
 
 from covey.core import env as cenv
 from covey.app.app import BridgeApp
-from covey.app import auto_retry, auto_upgrade, limit_notice, policy_retry, quota_return
+from covey.app import auto_retry, auto_upgrade, limit_notice, live, policy_retry, quota_return
 from covey.app.availability import watch as watch_availability
 from covey.app.card_lanes import CardLanes
 from covey.app.card_routing import INBOUND_DIR, CardRouting
@@ -83,16 +83,19 @@ def save_record_indexes(gateway, ctx):
     save_indexes(ctx.state_dir)
 
 
-def warm_records(state_dir):
+def warm_records(state_dir, then=None):
     """Read the job and question records on a background thread while the start checks its identity (init_target, a
     second of Feishu calls): the recovery after it reads all of them (recover_question_delivery), 3-4 s from NAS for
-    5900 job records (T648). A query meanwhile waits for it; a failed one changes nothing, the next query catches up."""
+    5900 job records (T648). A query meanwhile waits for it; a failed one changes nothing, the next query catches up.
+    ``then()`` after it, whatever came of it: the 本机实时通道's stores start following the disk (app/live.py Hub.follow)."""
     def warm():
         try:
             for folder in (state_dir / "jobs", state_dir / "questions"):
                 directory_store(folder).warm()
         except Exception:  # noqa: BLE001 - only a head start
             pass
+        if then is not None:
+            then()
     threading.Thread(target=warm, daemon=True, name=background.RECORDS).start()
 
 
@@ -398,6 +401,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         previous_card_locks = configure_card_locks(ctx.state_dir)
         previous_timing = timing.configure(self.runtime.log)  # Millisecond timing lines (core/timing.py).
         scheduler = None  # Joined only once every worker has started.
+        hub = None  # The 本机实时通道's (app/live.py), when it is on.
 
         def stop():
             # How a start that got this far stops, finished or failed (target/auth, backend hook, ...), in this
@@ -412,6 +416,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                     lambda: self.stop_children(),
                     lambda: scheduler is not None and scheduler.join(timeout=15),
                     lambda: remove_pid(pid_path),
+                    lambda: hub is not None and live.stop_hub(),
                     instance.close,
                     lambda: configure_receipts(previous_receipts),
                     lambda: configure_card_locks(previous_card_locks),
@@ -428,7 +433,11 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             synced = homes.refresh(homes.of(ctx), homes.read(ctx.state_dir))
             if synced:
                 self.runtime.log(f"home refreshed: {', '.join(synced)}")
-            warm_records(ctx.state_dir)  # Read meanwhile: the recovery below reads every job and question record.
+            # The channel's socket before the records are read: a runner's write is on the disk the read finds, or a
+            # message waiting on the socket (docs/runtime-locks.md 本机实时通道).
+            hub = live.start_hub(ctx.state_dir, self.runtime.log)
+            # Read meanwhile: the recovery below reads every job and question record.
+            warm_records(ctx.state_dir, then=hub.follow if hub is not None else None)
             self.butler.settle(ctx, self.runtime.log)  # An idle compaction the last Bridge left (app/butler.py).
             self.welcome.settle(ctx)  # Whether this deployment gets its welcome card, once (app/welcome.py).
             if butler_settings.desk_topics_left(ctx.state_dir):  # Retired (docs/butler.md 会话).
