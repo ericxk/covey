@@ -1940,7 +1940,9 @@ class WebSync:
             self.push_upgrade(full=True)  # The page reads that the check is under way, or that the upgrade is, when it sees done.
             return
         if kind == "quota_refresh":
-            self.push_quota(full=True)  # The page reads that the reading is under way (or the snapshots as they are: it just did) when it sees done.
+            # The page reads that the reading is under way (or the snapshots as they are: it just did) when it sees done. It waits
+            # for the lock: the reading's own thread may be pushing a side already, and the ack must not go before that push.
+            self.push_quota(full=True, wait=SETTINGS_LOCK_WAIT)
             return
         if kind in ("schedule_save", "schedule_remove"):
             self.push_schedules(chat, full=True)  # The page reads the schedule as it is now when it sees done.
