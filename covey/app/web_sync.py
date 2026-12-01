@@ -420,6 +420,7 @@ class WebSync:
         self.leave_out(old, "push")
         fresh = Collector(self.env, None, self.runtime.log, self.images, shared=self.shared)
         fresh.hot, fresh.left, fresh.projects_due = set(old.hot), set(old.left), old.projects_due
+        fresh.projects_left = set(old.projects_left)  # The projects still to be built again since a pass started.
         self.collector = fresh
 
     def start_over_pass(self) -> None:

@@ -16,6 +16,7 @@ from covey.core import projects, web_sync
 from covey.core.state import write_json
 
 from test_web_sync import CHAT, OTHER, T0, TOPIC, WebCase
+from test_project_lead import LEAD as LEAD_, PID as PID_
 
 
 class ContractTest(WebCase):
@@ -548,3 +549,155 @@ class QuickLookReadsTest(WebCase):
         self.sync.push_hot(T0 + 2)
         sent = [each["key"] for batch in self.web.upserts[before:] for each in batch["items"]]
         self.assertNotIn(TOPIC, sent)
+
+
+class FamilyBuildTest(WebCase):
+    """三期 (2026-12-01): a running lead and the butler are built every look. What their turns name of other topics (a lead's members,
+    the butler's hand-ons) was read again from the network disk each time: 62% of a live look at load ~330."""
+
+    from test_web_sync import LeadTest as _Lead
+    history = _Lead.history
+    conversation = _Lead.conversation
+
+    def lead_started(self):
+        events = [item["data"] for item in self.web.items("turn") if item["data"]["topic_key"] == LEAD_
+                  and item["data"].get("started_topics")]
+        return events[-1]["started_topics"] if events else None
+
+    def test_a_leads_members_are_read_once_and_said_as_before(self):
+        from covey.app import web_pairing
+        from covey.core.jobs import topic_job_records
+        self.conversation()
+        firsts, real = [], web_pairing.first_came
+
+        def first_came(state, member):
+            firsts.append(member)
+            return real(state, member)
+        with mock.patch.object(web_pairing, "first_came", first_came):
+            self.sync.push_once(T0)
+            self.assertEqual(self.lead_started(), [{"key": OTHER, "number": 831, "title": "页面改版", "harness": "claude"}])
+            self.sync.collector.touch(LEAD_)
+            self.sync.push_hot(T0 + 1)
+            self.sync.collector.touch(LEAD_)
+            self.sync.push_hot(T0 + 2)
+        self.assertEqual(firsts.count(OTHER), 1)  # Its first run never changes once there is one.
+        record = projects.read_record(self.state, PID_)
+        records = topic_job_records(self.state, LEAD_)
+        collector = self.sync.collector
+        kept = web_pairing.lead_starts(self.state, record, records, came=lambda member: collector.first_came(self.state, member),
+                                       label=lambda member: collector.label_of(self.state, member),
+                                       topic=lambda member: collector.kept_json(app_collect.topic_file(self.state, member))[0])
+        self.assertEqual(kept, web_pairing.lead_starts(self.state, record, records))  # The reading without anything kept.
+        with mock.patch.object(app_collect, "FIRST_SECONDS", -1):  # Read again at least this often.
+            collector.first_came(self.state, OTHER)
+        self.assertEqual(firsts.count(OTHER), 1)  # (Patched out above: the real one ran.)
+
+    def test_a_members_title_follows_its_topic_json(self):
+        from covey.core.topics import topic_file
+        self.conversation()
+        collector = self.sync.collector
+        self.assertEqual(collector.label_of(self.state, OTHER), ("T831", "页面改版"))
+        with mock.patch.object(app_collect.board_read, "topic_label", side_effect=AssertionError("kept")):
+            self.assertEqual(collector.label_of(self.state, OTHER), ("T831", "页面改版"))
+        data = app_collect.read_object(topic_file(self.state, OTHER))
+        write_json(topic_file(self.state, OTHER), {**data, "origin": {**(data.get("origin") or {}), "title": "页面重做"}})
+        self.assertEqual(collector.label_of(self.state, OTHER), ("T831", "页面重做"))
+
+    def test_the_butlers_hand_ons_are_said_as_before_without_the_project_read_each_look(self):
+        from covey.core import butler_opened
+        self.topic()
+        self.butler_topic()
+        write_json(self.state / butler_opened.OPENED / "r1.json", {"answer": {"ok": True, "data": {}}, "at": T0, "job_key": "om_b1",
+                                                                  "topic_id": TOPIC, "plan": {"harness": "claude"}})
+        write_json(self.state / butler_opened.OPENED / "r2.json", {"answer": {"ok": True, "data": {}}, "at": T0 + 1, "job_key": "om_b1",
+                                                                  "lead_topic_id": LEAD_, "project_id": PID_})
+        self.sync.push_once(T0)
+        collector, job = self.sync.collector, {"message_id": "om_b1", "job_id": 3}
+        collector.read_projects(self.state, CHAT)
+        default = collector.room.handed(self.state, job)
+        with mock.patch.object(app_collect.projects, "read_record", side_effect=AssertionError("read again")):
+            kept = collector.room.handed(self.state, job, label=lambda topic: collector.label_of(self.state, topic),
+                                         project=lambda pid: collector.project_of(self.state, pid),
+                                         member=lambda topic: app_collect.project_of(collector.kept_json(app_collect.topic_file(self.state, topic))[0]))
+        self.assertEqual(kept, default)
+        self.assertEqual([row["key"] for row in kept], [TOPIC, LEAD_])
+
+    def test_the_kept_builds_are_those_of_the_topics_the_look_builds(self):
+        self.topic(status="waiting_user")
+        self.question()
+        self.sync.push_once(T0)
+        self.sync.push_hot(T0 + 1)
+        self.assertIn(TOPIC, self.sync.shared.hot_prints)
+        self.sync.shared.hot_prints["gone" * 8] = ("x", 1, [], T0 + 999)  # A topic no longer hot.
+        self.sync.push_hot(T0 + 2)
+        self.assertEqual(set(self.sync.shared.hot_prints), {TOPIC})
+
+
+class ProjectsBuildTest(WebCase):
+    def test_every_project_built_again_after_a_pass_started_a_few_a_look(self):
+        records = [{"id": f"{n:012x}", "chat_id": CHAT, "name": f"P{n}", "created_at": n} for n in range(1, 6)]
+        collector = Collector(self.env, None, self.logs.append)
+        collector.project_items(self.state, CHAT, records)
+        built = []
+        real = app_collect.project_memory.entries
+
+        def entries(state, record):
+            built.append(record["id"])
+            return real(state, record)
+        with mock.patch.object(app_collect.project_memory, "entries", entries):
+            collector.project_items(self.state, CHAT, records)
+            self.assertEqual(built, [])  # Nothing changed.
+            collector.project_items(self.state, CHAT, records, force={records[0]["id"]})
+            self.assertEqual(built, [records[0]["id"]])
+            changed = [{**records[1], "name": "改名"}, *records[2:]]
+            collector.project_items(self.state, CHAT, [records[0], *changed], force=set())
+            self.assertEqual(built[1:], [records[1]["id"]])  # One that changed is built at once.
+            collector.project_items(self.state, CHAT, records, force=True)
+            self.assertEqual(len(built), 2 + 5)
+
+    def test_the_quick_look_spreads_them(self):
+        pids = [f"{n:012x}" for n in range(1, 6)]
+        for n, pid in enumerate(pids, 1):
+            write_json(projects.folder(self.state) / f"{pid}.json", {"id": pid, "chat_id": CHAT, "name": f"P{n}", "created_at": n})
+        self.topic()
+        self.sync.push_once(T0)
+        collector = self.sync.collector
+        collector.projects_due = True
+        forced = []
+        real = Collector.project_items
+
+        def project_items(self_, state, chat, records=None, force=False):
+            forced.append(set(force) if isinstance(force, set) else force)
+            return real(self_, state, chat, records, force)
+        with mock.patch.object(Collector, "project_items", project_items):
+            for n in range(4):
+                self.sync.push_hot(T0 + 1 + n)
+        self.assertTrue(all(isinstance(each, set) and len(each) <= app_collect.PROJECTS_FORCED for each in forced))
+        self.assertLessEqual(set(pids), set().union(*forced))  # Every one, a few a look.
+        self.assertEqual(collector.projects_left, set())
+
+    def test_a_projects_receipts_are_read_again_only_when_they_changed(self):
+        from covey.app import project_lead
+        pid = "a1b2c3d4e5f6"
+        project_lead.add_receipt(self.state, pid, "thread_end", "T1 完成", thread=TOPIC, at=T0)
+        project_lead.add_receipt(self.state, pid, "stalled", "还有要做的", at=T0 + 1)
+        collector = Collector(self.env, None, self.logs.append)
+        self.assertEqual(collector.inbox_of(self.state, pid), project_lead.inbox_items(self.state, pid))
+        with mock.patch.object(app_collect, "read_object", side_effect=AssertionError("read again")):
+            self.assertEqual(len(collector.inbox_of(self.state, pid)), 2)
+        project_lead.add_receipt(self.state, pid, "owner_said", "主人说好", thread=TOPIC, at=T0 + 2)
+        self.assertEqual(collector.inbox_of(self.state, pid), project_lead.inbox_items(self.state, pid))
+
+
+class RecordsFolderTest(WebCase):
+    def test_a_read_of_the_records_makes_sure_of_their_folder_once(self):
+        from covey.core import jobs
+        jobs._READ_FOLDERS.discard(self.state / "jobs")
+        with mock.patch.object(jobs, "ensure_private_dir", wraps=jobs.ensure_private_dir) as ensure:
+            for _ in range(3):
+                jobs.topic_job_records(self.state, TOPIC)
+                jobs.select_job_records(self.state, None)
+            self.assertEqual(ensure.call_count, 1)
+            jobs.jobs_dir(self.state)  # A writer's: every time, as before (the runs/ protocol makes the folder with it).
+            self.assertEqual(ensure.call_count, 2)
+        self.assertTrue((self.state / "jobs").is_dir())
