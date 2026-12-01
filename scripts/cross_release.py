@@ -428,7 +428,7 @@ class Side:
             app.submission.selection_card = lambda *a, **k: None
         self.hub = None
         try:  # The 本机实时通道, as app/unified.py main starts it; a release before it has none.
-            from covey.app import live
+            live = importlib.import_module("covey.app.live")
         except ModuleNotFoundError as error:
             if error.name != "covey.app.live":
                 raise
