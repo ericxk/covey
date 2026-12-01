@@ -19,6 +19,7 @@ import { byNumberDesc, byRecent, isRunning, isWaiting, pref, setPref, steadyAt, 
 import { Avatar, Dot, useTick } from './ui';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { applyChrome, getUi, setCollapsed, useCollapsed } from './store';
+import { useRoomLab } from './roomLab';
 import { bootQuietLeft, endBootQuiet } from '@client/src/lib/bootQuiet';
 import { ThemeToggle } from './ThemeToggle';
 import { listTone } from './topicText';
@@ -800,10 +801,14 @@ const KEEP_PHONE: readonly KeepSpec[] = [...KEEP_DESKTOP, { path: '/topics', mat
 /** 电脑侧栏和拖宽的把手：单独订阅“侧栏收起”，收起展开只重画这一块，不带着整个外壳（T1081 二期） */
 const SideArea: React.FC = () => {
   const collapsed: boolean = useCollapsed();
+  // 大厅实验版（T1086，U32）：席位列占侧栏的位置，大厅这一页侧栏收成图标栏；别的页照旧
+  const lab: boolean = useRoomLab();
+  const path: string = useLocation().pathname;
+  const mini: boolean = collapsed || (lab && path === '/butler');
   return (
     <>
-      <Sidebar mini={collapsed} />
-      {collapsed ? null : <PaneHandle spec={SIDE_PANE} />}
+      <Sidebar mini={mini} />
+      {mini ? null : <PaneHandle spec={SIDE_PANE} />}
     </>
   );
 };

@@ -211,6 +211,19 @@ export function onlyLead(rows: RoomTurn[], lead: string, project: string, snap: 
   }).map((t: RoomTurn, i: number) => ({ ...t, seq: i + 1 }));
 }
 
+/** 大厅实验版里“只看管家”（T1086）：管家的轮、你对管家说的，和不在专项里的话题（结论、问题、引用转给它的话）；
+ *  负责人和专项里的话题归各自的负责人，不在这里 */
+export function onlyButler(rows: RoomTurn[], snap: SnapshotResponse | undefined, butler: string | null): RoomTurn[] {
+  const leads = new Set<string>((snap?.projects ?? []).map((p: SnapshotProject) => p.lead_topic_key ?? '').filter(Boolean));
+  const inProject = new Set<string>((snap?.topics ?? []).filter((t: SnapshotTopic) => !!t.project_key).map((t: SnapshotTopic) => t.key));
+  return rows.filter((t: RoomTurn) => {
+    if (t.topic_key === butler) return true;
+    if (leads.has(t.topic_key) || inProject.has(t.topic_key)) return false;
+    if (t.synth === 'project') return false;
+    return !(t.ref && (leads.has(t.ref) || inProject.has(t.ref)));
+  }).map((t: RoomTurn, i: number) => ({ ...t, seq: i + 1 }));
+}
+
 /**
  * 专项页的负责人对话（T952）：负责人自己在等你答的题，和话题页上同一道题一样画——顶上“等你 · 要你定”、底下问题面板、输入框就是回答。
  * 题和它的发件行（交过回答的锁住）都从负责人自己的对话（`own`，/api/topics/<负责人>）读，发件行再并上大厅的；

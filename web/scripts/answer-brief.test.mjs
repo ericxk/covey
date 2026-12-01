@@ -1,7 +1,7 @@
 // 大厅里管家、负责人的长回答先只给第一段（T1086，docs/ui.md U30）的纯函数。跑：npm run test:brief-answer
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BRIEF_MIN, answerBrief, blocksOf } from '../client/src/cv/answerBrief.ts';
+import { BRIEF_MIN, answerBrief, blocksOf, routeBreaks } from '../client/src/cv/answerBrief.ts';
 
 const long = (n) => '依据'.repeat(n);
 
@@ -39,4 +39,10 @@ test('代码块里的空行不切段；开头就是代码块的不收', () => {
 
 test('收了也省不了多少（开头占全文七成以上）就不收', () => {
   assert.equal(answerBrief(`${long(250)}\n\n短尾巴`), null);
+});
+
+test('连着的几行去向各占一行（补硬换行），别的单个换行不动', () => {
+  assert.equal(routeBreaks('→ T7 接着做：甲\n→ T9 开工：乙'), '→ T7 接着做：甲  \n→ T9 开工：乙');
+  assert.equal(routeBreaks('结论一句\n接着一句'), '结论一句\n接着一句');
+  assert.equal(routeBreaks('结论\n\n→ T7 开工：甲'), '结论\n\n→ T7 开工：甲');
 });

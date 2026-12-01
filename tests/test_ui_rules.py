@@ -769,7 +769,7 @@ class SessionChipTest(unittest.TestCase):
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
     def test_where_it_is(self):
-        self.assertIn("right={key ? <><SessionChip topic={t} /><MemberMenu /></> : undefined}", (self.WEB_CV / "ButlerPage.tsx").read_text(encoding="utf-8"))
+        self.assertIn("<SessionChip topic={t} /><MemberMenu /></> : undefined}", (self.WEB_CV / "ButlerPage.tsx").read_text(encoding="utf-8"))  # Right of U31's 原大厅 / 实验版, left of 成员.
         project = (self.WEB_CV / "ProjectPage.tsx").read_text(encoding="utf-8")
         self.assertRegex(project, r'<div className="rm-lead-head">[\s\S]*?<SessionChip topic=\{lead\} />\s*</div>')
         self.assertIn("topic?.context && !topic.session ? <ContextMeter", (self.WEB_CV / "Conversation.tsx").read_text(encoding="utf-8"))
@@ -1177,6 +1177,37 @@ class RoleRulesPageTest(unittest.TestCase):
         self.assertNotRegex(css, r"#[0-9a-fA-F]{3,8}\b")
         self.assertIn(".cv .ws-turns-grid{grid-template-columns:minmax(0,1fr)}", css.split("@media (max-width:1100px)")[1])
 
+class HallLabTest(unittest.TestCase):
+    """U32: the 大厅 has 原大厅 / 实验版 in its head, kept in this browser (covey.room.lab), off unset. 实验版 is the 席位台: a line of
+    what came since last read, the inbox of questions oldest first, a group a speaker (the butler first, then the live
+    projects' leads as they were started, in places that do not move), each topic under who handed it out, the chosen one's
+    conversation on the right; the computer's sidebar folds to its icons on that page only; only a waiting group and a
+    running avatar move."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def test_the_switch_is_kept_in_this_browser_and_off_unset(self):
+        lab = (self.WEB_CV / "roomLab.ts").read_text(encoding="utf-8")
+        self.assertIn("export const LAB_PREF = 'covey.room.lab';", lab)
+        self.assertIn("let lab: boolean = read(LAB_PREF) === '1';", lab)
+        page = (self.WEB_CV / "ButlerPage.tsx").read_text(encoding="utf-8")
+        self.assertIn("{key && lab ? (\n        <RoomLab butlerKey={key} launch={launch} />", page)
+        self.assertIn("<LabSwitch on={lab} />", page)
+
+    def test_seats_stay_in_place_and_topics_hang_under_who_handed_them_out(self):
+        lab = (self.WEB_CV / "roomLab.ts").read_text(encoding="utf-8")
+        self.assertIn(".sort((a: SnapshotProject, b: SnapshotProject) => (a.started_at ?? 0) - (b.started_at ?? 0));", lab)
+        self.assertIn("topics.filter((t: SnapshotTopic) => t.kind === 'topic' && !t.project_key)", lab)
+        self.assertIn("topics.filter((t: SnapshotTopic) => t.kind === 'topic' && t.project_key === p.key)", lab)
+        self.assertIn("return out.sort((a: InboxItem, b: InboxItem) => a.since - b.since);", lab)
+
+    def test_the_sidebar_folds_on_the_hall_alone_and_only_two_things_move(self):
+        shell = (self.WEB_CV / "Shell.tsx").read_text(encoding="utf-8")
+        self.assertIn("const mini: boolean = collapsed || (lab && path === '/butler');", shell)
+        css = (self.WEB_CV / "roomlab.css").read_text(encoding="utf-8")
+        self.assertEqual(css.count("infinite"), 2)  # The waiting group's breath and the running avatar's ring.
+        self.assertIn(".lab-grp.need{", css)
+        self.assertIn(".lab-av.run::after{", css)
 
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
@@ -1184,7 +1215,8 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest", "U22": "ProgressLineTest",
          "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
          "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U27": "PhoneNavTest", "U28": "AlongsideTest",
-         "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest"}
+         "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest",
+         "U32": "HallLabTest"}
 
 
 def decisions() -> list:

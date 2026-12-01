@@ -47,6 +47,7 @@
     "test:rail": "node --test scripts/jump-rail.test.mjs",
     "test:hall": "node --test scripts/hall-look.test.mjs",
     "test:brief-answer": "node --test scripts/answer-brief.test.mjs",
+    "test:room-lab": "node --import ./scripts/alias.mjs --test scripts/room-lab.test.mjs",
     "test:hoveronly": "node --test scripts/hover-only.test.mjs",
     "test:phonewide": "node --test scripts/phone-overflow.test.mjs",
     "test:flip": "node --import ./scripts/alias.mjs --test scripts/flip.test.mjs",

@@ -35,7 +35,7 @@ import * as F from './scrollFollow';
 import * as U from './unread';
 import './images.css';
 import './unread.css';
-import { buildRoom, members as roomMembers, onlyLead, quoteText, roomQuestion, speaker, type Member, type RoomTurn, type Speaker } from './room';
+import { buildRoom, members as roomMembers, onlyButler, onlyLead, quoteText, roomQuestion, speaker, type Member, type RoomTurn, type Speaker } from './room';
 import { AskBand, ProjectEvent, QuestionRow, RelayTurn, RoleAvatar, RouteChip, RouteTop, RouteWho, SelectionQuote, toQuestion } from './RoomBits';
 import { dropMention, participants, plainMentions, type MentionAttrs } from './mention';
 import { clearMentionEnv, onMentionRequest, setMentionEnv } from './mentionEnv';
@@ -242,7 +242,8 @@ export const Conversation: React.FC<{
   /** 大厅：输入框可以切到“开新话题” */
   launch?: LaunchBox | null;
   /** 大厅（T624）：管家、负责人和发到私聊的话题结论一条时间线；给 lead 时只看和这位负责人有关的部分，说的话都交给它 */
-  room?: { lead?: { key: string; project: string } };
+  /** 大厅实验版的阅读器只看管家（T1086）：管家和不在专项里的话题，负责人和专项里的话题不在这里 */
+  room?: { lead?: { key: string; project: string }; butlerOnly?: boolean };
 }> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, extra, config, onUserScroll, launch, room }) => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
@@ -256,7 +257,9 @@ export const Conversation: React.FC<{
     const who: string | null = rq.data.butler_key ?? snap?.butler_key ?? null;
     // v31：协作往返跟在发起它的那句话后面（cv/collab.ts roomCollabs）
     const all: RoomTurn[] = roomCollabs(buildRoom({ turns: rq.data.turns, outbox: rq.data.outbox, snap, butler: who }), rq.data.collabs ?? NO_COLLABS, snap, who);
-    const out: RoomTurn[] = room.lead ? onlyLead(all, room.lead.key, room.lead.project, snap, rq.data.butler_key ?? null) : all;
+    const out: RoomTurn[] = room.lead
+      ? onlyLead(all, room.lead.key, room.lead.project, snap, rq.data.butler_key ?? null)
+      : room.butlerOnly ? onlyButler(all, snap, who) : all;
     const st: RoomTurn[] = stableList(prevRoom.current, out, (t: RoomTurn) => t.key, 3);
     prevRoom.current = st;
     return st;

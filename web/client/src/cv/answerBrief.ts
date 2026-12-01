@@ -56,3 +56,8 @@ export function answerBrief(body: string | null | undefined): AnswerBrief | null
   if (shown.length > text.length * KEEP_MAX || head.length >= blocks.length) return null;
   return { head: shown, total: text.length };
 }
+
+/** 连着的几行“→ T12 开工：…”各占一行：Markdown 把单个换行当空格，几行去向会挤成一行（T1086）；只在去向行前补硬换行，别的不动 */
+export function routeBreaks(body: string): string {
+  return body.replace(/\n(?=[ \t]*(→|->)[ \t]*\S)/g, (m: string, _a: string, at: number) => (at > 0 && body[at - 1] !== '\n' ? '  \n' : m));
+}

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
 import { AnswerFoot } from './AnswerFoot';
-import { answerBrief } from './answerBrief';
+import { answerBrief, routeBreaks } from './answerBrief';
 import { ArtifactFold } from './ArtifactFold';
 import { Md } from './Md';
 import { QuoteButton } from './RoomBits';
@@ -187,7 +187,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         </div>
       ) : null}
       {/* 在做的那一轮不显示模型中途的过程话（常是英文的半句），做完才显示结论 */}
-      {turn.body && !live && !hideBody ? <Md body={folded && !whole ? folded.head : turn.body} dim={false} /> : null}
+      {turn.body && !live && !hideBody ? <Md body={brief ? routeBreaks(folded && !whole ? folded.head : turn.body) : turn.body} dim={false} /> : null}
       {folded && !live && !hideBody ? (
         <button type="button" className="brief-more" onClick={() => setWhole(!whole)} aria-expanded={whole}>
           {whole ? <ChevronDown /> : <ChevronRight />}
