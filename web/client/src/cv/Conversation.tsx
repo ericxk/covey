@@ -35,7 +35,7 @@ import * as F from './scrollFollow';
 import * as U from './unread';
 import './images.css';
 import './unread.css';
-import { buildRoom, members as roomMembers, onlyButler, onlyLead, quoteText, roomQuestion, speaker, type Member, type RoomTurn, type Speaker } from './room';
+import { buildRoom, onlyButler, onlyLead, quoteText, roomQuestion, speaker, type RoomTurn, type Speaker } from './room';
 import { AskBand, ProjectEvent, QuestionRow, RelayTurn, RoleAvatar, RouteChip, RouteTop, RouteWho, SelectionQuote, toQuestion } from './RoomBits';
 import { dropMention, participants, plainMentions, type MentionAttrs } from './mention';
 import { clearMentionEnv, onMentionRequest, setMentionEnv } from './mentionEnv';
@@ -43,8 +43,8 @@ import type { Trigger } from './RichText';
 import { CollabBlock, CollabReceipt } from './CollabBits';
 import { locateAction, pickQuestion, type LocateAction } from './topicSlot';
 import {
-  candidates, groupTurns, knownKey, mentionInfo, nameOf, plan as planSay, receiptOf, roomCollabs, sayPayload, searchCandidates, syncPicks, topicRows,
-  type Candidate, type Group, type MentionInfo, type Plan, type PlanInput, type QuoteRef,
+  boxInput, candidates, fixedTo, groupTurns, knownKey, mentionInfo, nameOf, plan as planSay, receiptOf, roomCollabs, sayPayload, searchCandidates, strayed,
+  syncPicks, topicRows, type Candidate, type Group, type MentionInfo, type Plan, type PlanInput, type QuoteRef,
 } from './collab';
 
 /** 先画最后这么多组（一组是你说的几句加一条回答），往上翻到顶再一段段挂上更早的（T1081 末屏窗口化：长对话、大厅不再一次全画）；
@@ -716,8 +716,9 @@ export const Conversation: React.FC<{
   const foldBelow: number = 0;
 
   // -- 点名、汇总方、引用（大厅和话题页，包 E）：正文里的 @ 胶囊就是参与者（按第一次插入的先后），不从手打的 @ 或 T 号猜；交给谁、谁汇总照 route --------
-  const memberList: Member[] = useMemo(() => roomMembers(snap), [snap]);
-  const fixedLead: Member | null = room?.lead ? (memberList.find((m: Member) => m.key === room.lead?.key) ?? null) : null;
+  // 负责人对话（专项页的对话页签、席位台选中的负责人）交给谁是定的：就是 room.lead 这位，不再去成员栏里找（T1122：做完的专项不在成员栏，
+  // 找不到时当成大厅没点人，话交给了管家）
+  const fixedLead: string = room?.lead?.key ?? '';
   /** 点到的人（按第一次插入的先后；刷新后从草稿读回时按正文顺序）、主人选的汇总方、引用 */
   const [picks, setPicks] = useState<string[]>(() => participants([], getDraft(topicKey)));
   const [chosen, setChosen] = useState<string | null>(null);
@@ -731,9 +732,7 @@ export const Conversation: React.FC<{
   /** 能点名：大厅（专项页的负责人对话交给谁是定的）、普通话题的话题页（没在答题） */
   const canPick: boolean = room ? !fixedLead : mode === 'topic' && !butler && topic?.kind === 'topic' && !answering;
   const here: string | null = room ? null : topicKey;
-  const planInput: PlanInput = {
-    where: room ? 'room' : 'topic', here, picks: fixedLead ? [fixedLead.key] : canPick ? picks : [], integrator: chosen, quote, snap, butler: butlerKey, collabs,
-  };
+  const planInput: PlanInput = boxInput({ room, topicKey, canPick, picks, integrator: chosen }, { quote, snap, butler: butlerKey, collabs });
   const planRef = useRef<PlanInput>(planInput);
   planRef.current = planInput;
   const sayPlan: Plan = planSay(planInput);
@@ -823,6 +822,12 @@ export const Conversation: React.FC<{
     const curPlan: Plan = cur === planInput ? sayPlan : planSay(cur);
     if (curPlan.blocked) {
       toast.error(curPlan.blocked);
+      return false;
+    }
+    // 认定了对谁说（负责人对话、话题页），算出来却交给别人：拦下不发，不把话悄悄交给管家（T1122）
+    const stray: string = strayed(fixedTo({ room, topicKey }), curPlan, snap, butlerKey);
+    if (stray) {
+      toast.error(stray);
       return false;
     }
     // 话题页没点人也没引用：和原来一样，就是对这个话题说

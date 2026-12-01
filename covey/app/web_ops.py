@@ -14,7 +14,8 @@ KINDS) as the owner's own and says (state, message) for the ack.
   core/placement.py quiet and ``marked``); the butler's words are new top-level messages.
   To a project's lead (core/projects.py lead_record; COVEY_PROJECTS=1) the words are the owner's quoted reply to the project card: the lead's
   topic is spoken to as any (a running turn takes them as a supplement), the project's own word wake-ups aside; a project that is over, or
-  a lead that cannot be read, is ``failed``.
+  a lead that cannot be read, is ``failed``. In the room, one picked alone with no integrator or quote is whom the words go to, whatever
+  the topic_key (``aimed``).
 - ``forget``: one entry of a project's memory is voided as 删 on the project card does it (core/project_memory.py delete); ``done`` says 已作废 with
   the start of its text, an entry that is not there is ``failed``.
 - ``seen``: the topic's latest result is marked as seen, as the owner's read receipt in Feishu does (core/topic_seen.py record_reads), so
@@ -236,6 +237,7 @@ class Ops:
             raise ValueError(f"话太长（超过 {SAY_CHARS} 字）")
         if self.collaborating(topic, payload):
             return self.say_collab(state, chat, row, payload)
+        topic = self.aimed(topic, payload)
         if is_butler_root(topic, chat):
             return self.tell_butler(chat, row, self.attach(state, topic, text, files))
         lead = projects.lead_record(state, topic, chat)
@@ -290,6 +292,17 @@ class Ops:
     def quoted_collab(payload) -> str:
         quote = payload.get("quote")
         return str(quote.get("collab") or "") if isinstance(quote, dict) else ""
+
+    def aimed(self, topic, payload) -> str:
+        """The topic a say that is no collaboration goes to: ``topic``, the page's topic_key, save in the room with one picked alone (no
+        integrator, no quote): the page's ``route`` sends that to the one picked (the butler's desk when it is the butler), so a topic_key
+        that is someone else is the page's slip, and the one the owner picked is whom he spoke to (T1122: words to a lead went to the butler)."""
+        picked = self.picked(payload)
+        if (payload.get("room") is not True or len(picked) != 1 or picked[0] == topic or payload.get("integrator")
+                or isinstance(payload.get("quote"), dict)):
+            return topic
+        self.runtime.log(f"web say goes to the one picked, not topic_key={topic[:12]}: to={picked[0][:12]}")
+        return picked[0]
 
     def collaborating(self, topic, payload) -> bool:
         """Whether the say goes through ``route`` (several picked, one that is not the page's topic, or a quote of a collaboration). A say

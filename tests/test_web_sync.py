@@ -2177,6 +2177,24 @@ class LeadTest(WebCase):
         self.assertEqual(message_topic(self.state, CHAT, "web-op-l1"), LEAD)
         self.assertTrue(web_sync.is_web_message("web-op-l1"))
 
+    def test_say_in_the_room_to_the_lead_alone_reaches_the_lead_whatever_the_topic_key(self):
+        """T1122: words to a lead on its project's page went to the butler. In the room one picked alone is whom route sends them to,
+        so a topic_key that is the butler's is the page's slip: the lead the owner picked takes them, the butler hears nothing."""
+        self.conversation()
+        self.butler_topic()
+        self.hearing()
+        self.env.topics.apps = {"claude": self.app}
+        self.web.op("say", 1, "op-l9", BUTLER, text="都上线了么", room=True, to=[LEAD])
+        self.sync.inbox_once()
+        self.assertEqual((self.heard, self.app.queued), ([], [(LEAD, "web-op-l9", "都上线了么")]))
+        self.assertEqual(message_topic(self.state, CHAT, "web-op-l9"), LEAD)
+        # The hall's plain words, the one picked being the butler, and a pick that goes with an integrator are as they were.
+        self.web.op("say", 2, "op-l10", BUTLER, text="管家看下", room=True)
+        self.web.op("say", 3, "op-l11", BUTLER, text="管家你来", room=True, to=[BUTLER])
+        self.sync.inbox_once()
+        self.assertEqual([json.loads(event["content"])["text"] for event in self.heard], ["管家看下", "管家你来"])
+        self.assertEqual(len(self.app.queued), 1)
+
     def test_say_to_a_running_lead_is_a_supplement(self):
         self.env.topics.apps = {"claude": self.app}
         self.jobs[LEAD] = [SimpleNamespace(job_id=4)]
