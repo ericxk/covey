@@ -1110,13 +1110,35 @@ class DayQuotaTableTest(unittest.TestCase):
         self.assertIn("const sums: boolean = foldable && sumsOf(s) && ", panel)
 
 
+class HallBriefTest(unittest.TestCase):
+    """U30: in the 大厅 and a project's 对话 the butler's and a lead's answer over BRIEF_MIN characters shows its first
+    paragraph (one that only heads or opens with a colon takes the next along, a lead's lines of where work went stay
+    whole) and 展开全文 · N 字; a topic's page shows its answers whole."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def test_the_room_folds_long_answers_to_their_first_paragraph(self):
+        brief = (self.WEB_CV / "answerBrief.ts").read_text(encoding="utf-8")
+        self.assertIn("export const BRIEF_MIN = 400;", brief)
+        self.assertIn("const isOpener = (block: string): boolean => /[：:]\\s*$/.test(block.trim());", brief)
+        self.assertIn("const isRoute = (block: string): boolean => block.split('\\n').every((line: string) => /^\\s*(→|->)\\s*\\S/.test(line));", brief)
+        turn = (self.WEB_CV / "chatTurn.tsx").read_text(encoding="utf-8")
+        self.assertIn("const folded = useMemo(() => (brief ? answerBrief(turn.body) : null), [brief, turn.body]);", turn)
+        self.assertIn("{whole ? '收起' : `展开全文 · ${folded.total} 字`}", turn)
+
+    def test_only_the_room_folds(self):
+        room = (self.WEB_CV / "Conversation.tsx").read_text(encoding="utf-8")
+        self.assertEqual(room.count("                          brief\n"), 1)  # The room's AgentTurn alone.
+        self.assertIn("<AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} />",
+                      (self.WEB_CV / "chatTurn.tsx").read_text(encoding="utf-8"))  # A topic's page (ChatRound) does not.
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
          "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest", "U22": "ProgressLineTest",
          "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
          "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U27": "PhoneNavTest", "U28": "AlongsideTest",
-         "U29": "DayQuotaTableTest"}
+         "U29": "DayQuotaTableTest", "U30": "HallBriefTest"}
 
 
 def decisions() -> list:

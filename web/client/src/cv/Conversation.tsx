@@ -1168,6 +1168,7 @@ export const Conversation: React.FC<{
                           avatar={faceEl(sp)}
                           onQuote={quoteFn(rt)}
                           roomKey={rt.key}
+                          brief
                           // 停住的那一轮，正文是停下时的原话（已在技术详情里），不当回答画（同话题页）
                           hideBody={stopWords(ag)}
                           fail={failed ? keep(`rf|${oid(ag)}|${rt.topic_key}|${actionable ? 1 : 0}|${sw}`, () => (

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
 import { AnswerFoot } from './AnswerFoot';
+import { answerBrief } from './answerBrief';
 import { ArtifactFold } from './ArtifactFold';
 import { Md } from './Md';
 import { QuoteButton } from './RoomBits';
@@ -117,7 +118,7 @@ const Figures: React.FC<{ turn: TurnView }> = ({ turn }) => {
 };
 
 /** 回答的那一轮：谁、几点 → 工具（点开是过程）→ 正文 → 图、说明、开的话题、产物 → 没做完时的那一块 */
-export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, roomKey, topicKey }: {
+export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, roomKey, topicKey, brief }: {
   turn: TurnView;
   hl: boolean;
   who: string;
@@ -132,10 +133,14 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   roomKey?: string;
   /** 这一轮所在的话题（记忆的「不对」发给它，v34）；大厅里的轮次自己带 topic_key */
   topicKey?: string;
+  /** 大厅和专项页的负责人对话（T1086，U30）：长回答先只给第一段，「展开全文 · N 字」看全文 */
+  brief?: boolean;
 }) {
   const live: boolean = turn.status === 'running';
   const now: number = useTick(live ? 1000 : 3600000);
   const [open, setOpen] = useState<boolean>(false);
+  const [whole, setWhole] = useState<boolean>(false);
+  const folded = useMemo(() => (brief ? answerBrief(turn.body) : null), [brief, turn.body]);
   const st = turnStats(turn);
   const elapsed: number | null = live && turn.started_at ? now - turn.started_at : (st?.seconds ?? turn.seconds ?? null);
   const hasFigs: boolean = !!(turn.usage || turn.speed || turn.context);
@@ -182,7 +187,13 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         </div>
       ) : null}
       {/* 在做的那一轮不显示模型中途的过程话（常是英文的半句），做完才显示结论 */}
-      {turn.body && !live && !hideBody ? <Md body={turn.body} dim={false} /> : null}
+      {turn.body && !live && !hideBody ? <Md body={folded && !whole ? folded.head : turn.body} dim={false} /> : null}
+      {folded && !live && !hideBody ? (
+        <button type="button" className="brief-more" onClick={() => setWhole(!whole)} aria-expanded={whole}>
+          {whole ? <ChevronDown /> : <ChevronRight />}
+          {whole ? '收起' : `展开全文 · ${folded.total} 字`}
+        </button>
+      ) : null}
       {live ? null : <ArtifactFold items={turn.artifacts} />}
       {/* 停住的那一轮也有底栏（输入、输出两行，T647 P2）：正文是停下时的原话不画时，复制的是原因和技术详情 */}
       {!live && turn.body && !hideBody ? <AnswerFoot turn={turn} /> : null}
