@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
@@ -250,6 +251,27 @@ def gist_note(previous_lines: str) -> str:
     """TOPIC_GIST_RULE with the topic's current gist (core/topic_gist.py lines) after GIST_BEFORE, or GIST_NONE for a topic
     that has none."""
     return TOPIC_GIST_RULE + "\n" + (GIST_BEFORE + "\n" + previous_lines if previous_lines else GIST_NONE)
+
+
+REPO_PURPOSES = 5  # Lines of ``repo_purposes`` a checkpoint gives, at most.
+REPO_NOTE_CHARS = 200  # One line of them, at most: the 用途 box of the 常用路径 page (core/path_memory.py NOTE_MAX).
+
+
+def checkpoint_repo_purposes(cp) -> list[dict]:
+    """The checkpoint's ``repo_purposes`` (T1098: what a repository of 常用路径 without a 用途 is for, the one line the turn
+    was asked to write by app/repos_turn.py REPO_NOTE_RULE) as [{path, note}]: an absolute path, normalized, and one line of
+    at most REPO_NOTE_CHARS; at most REPO_PURPOSES, a wrong shape left out. Which paths are taken is app/path_notes.py's."""
+    raw = cp.get("repo_purposes") if isinstance(cp, dict) else None
+    rows = [raw] if isinstance(raw, dict) else raw if isinstance(raw, list) else []
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("path"), str) or not isinstance(row.get("note"), str):
+            continue
+        where = row["path"].strip()
+        text = " ".join(row["note"].split())[:REPO_NOTE_CHARS]
+        if where.startswith("/") and text:
+            out.append({"path": os.path.normpath(where), "note": text})
+    return out[:REPO_PURPOSES]
 
 
 def checkpoint_gist(cp):

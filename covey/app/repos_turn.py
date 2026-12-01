@@ -15,7 +15,10 @@ one was declared or asked for (``covey repo use``); its inlined rules and remind
 ``runs/<任务键>/repos.json`` and the repositories its tool calls touched (core/topic_repos.py ``touched``) into
 ``topic.json`` when its turn ends, the ``last_used`` of the ones the repo map lists, and the ones it does not list into the
 observation ledger (core/path_ledger.py: never the map, T994). ``repos_list`` is the Bridge tool's
-answer (docs/configuration.md 主目录与常用路径).
+answer (docs/configuration.md 主目录与常用路径). With the memory on, a local topic's block also names the repositories it
+lists that 常用路径 has with no 用途 and no topic wrote one for yet (``undescribed``; never one its steps only read), and asks
+for one line of what each is for in the checkpoint's ``repo_purposes`` (REPO_NOTE_RULE, T1098): app/path_notes.py keeps it,
+整理记忆 drafts a 补用途 of 待审核 from it.
 
 The devices' part sits beside it (COVEY_DEVICES=1, core/device_access.py): ``start_devices`` writes what ``covey
 device`` needs of the turn into its run directory before the turn runs (its limit and its chat's device space, asked of
@@ -29,7 +32,7 @@ import os
 import time
 
 from covey.app import home_turn
-from covey.core import device_access, home, path_ledger, repomap, topic_repos
+from covey.core import device_access, home, memory, path_ledger, repomap, topic_repos
 from covey.core.harness import TOOL_LIMIT
 from covey.core.state import read_json
 from covey.core.topics import home_start, topic_file, update_devices, update_repos
@@ -41,6 +44,9 @@ CHECKOUT_WRITES = "checkout_writes"  # A topic.json repos entry's: the last turn
 # A topic.json repos entry's: the read worktrees (core/repomap.py ``read_worktree``) the last turn wrote into. Never a write
 # of the topic's (W1-C P1-9): the entry keeps its mode, and the next turn is told.
 READ_WRITES = "read_writes"
+REPO_NOTE_RULE = ("常用路径里这些仓库还没写用途：{names}。这一轮读过它的话，在检查点 repo_purposes 写一句它是做什么的："
+                  '[{{"path":"{path}","note":"一句话，至多 60 字，主语是这个目录，只写它是做什么的，不写进度和怎么装"}}]；'
+                  "Covey 放进待审核，主人采纳了才写进常用路径。")
 
 
 def _topic(ctx, job) -> tuple[str, dict]:
@@ -107,7 +113,8 @@ def tail(ctx, job) -> str:
     raw = {str(item.get("name")): item for item in data.get("repos") or () if isinstance(item, dict)}
     parts = []
     shown = [entry for entry in entries if topic_repos.works_with(entry)]  # Not one its steps only read.
-    if shown and (home_start(data) or any(entry.source in ("declared", "cli") for entry in entries)):
+    listing = bool(shown) and (home_start(data) or any(entry.source in ("declared", "cli") for entry in entries))
+    if listing:
         # A topic that keeps off this machine's files (app/home_turn.py local) is not told how to change another.
         more = "\n要改别的仓库：covey repo use <仓库> --write。" if home_turn.local(data) else ""
         parts.append("本话题用到的仓库：\n" + "\n".join(_row(entry, mapped) for entry in shown) + more)
@@ -116,6 +123,10 @@ def tail(ctx, job) -> str:
             parts.append(f"上一轮改到了 {entry.name} 的主检出（{entry.path}）。之后改用 `covey repo use {entry.name} --write` "
                          "打印的 worktree，主检出里的改动先提交或挪过去。")
     parts += read_tree_notes(entries, raw)
+    missing = undescribed(ctx, shown, mapped) if listing and memory.enabled() and home_turn.local(data) else []
+    if missing:
+        names = "、".join(f"{repo.name}（{repo.path}）" for repo in missing)
+        parts.append(REPO_NOTE_RULE.format(names=names, path=missing[0].path))
     for entry in entries:
         if not inline_due(entry):
             continue
@@ -126,6 +137,22 @@ def tail(ctx, job) -> str:
         parts.append(f"{entry.name} 的规范（{name} 开头{'，后面还有，动手前读全文' if cut else ''}；{why}，先照它做）：\n"
                      f"<<<\n{text.rstrip()}\n>>>")
     return "\n\n".join(parts)
+
+
+def undescribed(ctx, entries, mapped) -> list:
+    """The repositories of the map (``mapped``) among the topic's ``entries`` that have no 用途 and no line a topic wrote of
+    them (core/path_ledger.py ``purposes``): not a device's. At most three, in the topic's order."""
+    found = [mapped.get(os.path.normpath(entry.path)) for entry in entries]
+    found = [repo for repo in found if repo is not None and not repo.device and not repo.note.strip()]
+    if not found:
+        return []
+    written, seen, out = path_ledger.purposes(ctx.state_dir), set(), []
+    for repo in found:
+        key = os.path.normpath(repo.path)
+        if key not in written and key not in seen:
+            seen.add(key)
+            out.append(repo)
+    return out[:3]
 
 
 def read_tree_notes(entries, raw) -> list[str]:

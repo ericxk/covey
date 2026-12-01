@@ -11,11 +11,11 @@ lists (never one it does not, and a device's own 可写/只读 is never changed 
 A 用途 the owner gave no words for is core/path_probe.py ``describe``'s (the directory's own guide), and what a path is
 (``project_of``, ``exists``) is looked at there too, each look bounded. ``eligible`` says whether a path may be noted or
 proposed at all (never the home or one of its parents, the data root, the home's run and session roots, a worktree, /tmp, a path
-of the map or under one, one the owner said 不用 to). ``proposals`` is 整理记忆's daily look (app/memory_tidy.py): paths of the observation ledger
-(core/path_ledger.py) seen in two topics or written to, entries of the map with no 用途 whose guide says one, and entries whose
-directory is gone or that no turn used for IDLE_DAYS; each an item of 待审核 (type ``path``, core/memory_review.py), never a
-change by itself; ``refresh`` keeps the 用途 drafted on such an item still open the one its guide says now. No model, no Feishu
-call.
+of the map or under one, one the owner said 不用 to). ``proposals`` is 整理记忆's daily look (app/memory_tidy.py): paths of the
+observation ledger (core/path_ledger.py) seen in two topics or written to, entries of the map with no 用途 that a topic wrote one
+of (the ledger's ``purposes``, T1098) or whose guide says one, and entries whose directory is gone or that no turn used for
+IDLE_DAYS; each an item of 待审核 (type ``path``, core/memory_review.py), never a change by itself; ``refresh`` keeps the 用途
+drafted on such an item still open the one that is there now. No model, no Feishu call.
 """
 from __future__ import annotations
 
@@ -370,10 +370,11 @@ def _item(op, name, where, *, kind="git", device="", note="", topics=0, reason="
 def proposals(state_dir, home="", *, now=None, timeout=PROBE_SECONDS, ledger=None) -> list[dict]:
     """The items of 待审核 整理记忆 proposes today (the module's docstring), at most PER_KIND of each op: paths the ledger saw
     in MIN_TOPICS topics or written to (``add``, with the 用途 its guide says), entries of the map without a 用途 whose guide
-    says one (``note``), entries whose directory is gone or that no turn used for IDLE_DAYS (``remove``). Never a device's."""
+    says one (``note``; the line a topic that used it wrote, core/path_ledger.py ``purposes``, before the guide's), entries whose directory is gone or that no turn used for IDLE_DAYS (``remove``). Never a device's."""
     stamp = time.time() if now is None else now
     repos = repomap.read(state_dir)
     data = path_ledger.read(state_dir) if ledger is None else ledger
+    written = {key: str(row.get("note") or "") for key, row in (data.get("purposes") or {}).items() if isinstance(row, dict)}
     skip = topic_repos.skip_roots(state_dir, home) if home else ()
     listed, ignored = listed_paths(repos), set(data["ignored"])
     patterns = repomap.exclude(state_dir)
@@ -390,7 +391,7 @@ def proposals(state_dir, home="", *, now=None, timeout=PROBE_SECONDS, ledger=Non
         project = project_of(where, timeout=timeout)
         if project is None or project["linked"] or os.path.normpath(project["path"]) != where:
             continue
-        note = _bounded(lambda: describe(where), timeout) or ""
+        note = written.get(where) or _bounded(lambda: describe(where), timeout) or ""
         out.append(_item("add", str(row.get("name") or os.path.basename(where)), where, kind=project["kind"], note=note,
                          topics=topics, now=stamp))
     notes = removes = 0
@@ -411,7 +412,7 @@ def proposals(state_dir, home="", *, now=None, timeout=PROBE_SECONDS, ledger=Non
             removes += 1
             continue
         if not repo.note.strip() and notes < PER_KIND:
-            found = _bounded(lambda: describe(repo.path), timeout) or ""
+            found = written.get(os.path.normpath(repo.path)) or _bounded(lambda: describe(repo.path), timeout) or ""
             if found:
                 out.append(_item("note", repo.name, repo.path, kind=repo.kind, note=found, now=stamp))
                 notes += 1
@@ -420,8 +421,8 @@ def proposals(state_dir, home="", *, now=None, timeout=PROBE_SECONDS, ledger=Non
 
 def refresh(state_dir, items, put, *, now=None) -> int:
     """The 用途 drafted on the open items of 待审核 that ``items`` (``proposals``) proposed again brought up to what their guide
-    says now (it changed, or core/path_probe.py ``describe`` reads it better than when it was proposed): ``put`` is
-    core/memstore.py review_put_many's (key, new) of each. Only an ``add`` or ``note`` the owner has not decided, nor typed a
+    says now (a topic wrote one, core/path_ledger.py ``purposes``; it changed; or core/path_probe.py ``describe`` reads it
+    better than when it was proposed): ``put`` is core/memstore.py review_put_many's (key, new) of each. Only an ``add`` or ``note`` the owner has not decided, nor typed a
     用途 of his own into (``edited``: laid on at a 采纳 that failed); how many changed."""
     changed = 0
     open_rows = {row["key"]: row for row in memstore.review_items(state_dir)}

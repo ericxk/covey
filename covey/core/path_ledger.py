@@ -9,9 +9,14 @@ in force: the map changes only when the owner says so (core/path_memory.py), and
 ``eligible``: never the home itself, the data root, the home's run and session roots, a worktree, /tmp, a path of the map or
 one the owner said 不用 to).
 
+``purposes`` (T1098) is the other part: for a path of the map that has no 用途, the one line a topic that used it wrote of what it
+is for (its checkpoint's ``repo_purposes``, app/path_notes.py), with the topic, the job and when; 整理记忆 drafts a 补用途 of 待审核
+from it before guessing from the directory's README (core/path_memory.py proposals), and a turn is no longer asked to write one
+for a path that has it (app/repos_turn.py). A draft only: the map still changes only when the owner says 采纳.
+
 Bounded: at most MAX_PATHS rows (the ones seen longest ago go first), a row not seen for EXPIRE_DAYS dropped on the next write,
-at most MAX_IGNORED paths in ``ignored``. ``hints`` counts the light hints of an empty map (app/path_notes.py): how many went
-out (``shown``) and for which paths. Written whole under its own file lock, read without it; a file that cannot be read is
+as many ``purposes`` and as old, at most MAX_IGNORED paths in ``ignored``. ``hints`` counts the light hints of an empty map
+(app/path_notes.py): how many went out (``shown``) and for which paths. Written whole under its own file lock, read without it; a file that cannot be read is
 never written over (core/state.py read_for_write). No model, no Feishu call, never the owner's words.
 """
 from __future__ import annotations
@@ -50,12 +55,15 @@ def _clean(data) -> dict:
     hints = data.get("hints") if isinstance(data.get("hints"), dict) else {}
     shown = hints.get("shown") if type(hints.get("shown")) is int else 0
     hinted = hints.get("paths") if isinstance(hints.get("paths"), dict) else {}
+    purposes = data.get("purposes") if isinstance(data.get("purposes"), dict) else {}
     return {"version": VERSION, "paths": {str(k): dict(v) for k, v in rows.items() if isinstance(v, dict)},
-            "ignored": {str(k): v for k, v in ignored.items()}, "hints": {"shown": max(shown, 0), "paths": dict(hinted)}}
+            "ignored": {str(k): v for k, v in ignored.items()}, "hints": {"shown": max(shown, 0), "paths": dict(hinted)},
+            "purposes": {str(k): dict(v) for k, v in purposes.items() if isinstance(v, dict) and str(v.get("note") or "").strip()}}
 
 
 def read(state_dir) -> dict:
-    """The ledger as it is: {version, paths {path: row}, ignored {path: at}, hints {shown, paths}}; empty when missing."""
+    """The ledger as it is: {version, paths {path: row}, ignored {path: at}, hints {shown, paths}, purposes {path: {note, at,
+    topic, job}}}; empty when missing."""
     return _clean(read_object(path(state_dir)))
 
 
@@ -70,6 +78,11 @@ def _bounded(data, now) -> dict:
         kept = sorted(rows, key=lambda key: -_number(rows[key].get("last_at")))[:MAX_PATHS]
         rows = {key: rows[key] for key in kept}
     data["paths"] = rows
+    written = {key: row for key, row in data["purposes"].items() if _number(row.get("at")) >= cutoff}
+    if len(written) > MAX_PATHS:
+        kept = sorted(written, key=lambda key: -_number(written[key].get("at")))[:MAX_PATHS]
+        written = {key: written[key] for key in kept}
+    data["purposes"] = written
     if len(data["ignored"]) > MAX_IGNORED:
         kept = sorted(data["ignored"], key=lambda key: -_number(data["ignored"][key]))[:MAX_IGNORED]
         data["ignored"] = {key: data["ignored"][key] for key in kept}
@@ -122,6 +135,30 @@ def observe(state_dir, rows, *, topic="", job="", now=None) -> int:
         return change(state_dir, edit, now=stamp)
     except (OSError, ValueError, Unreadable):
         return 0
+
+
+def purpose(state_dir, rows, *, topic="", job="", now=None) -> int:
+    """Keep each of ``rows`` ({path, note}: the one line a topic wrote of what a path of the map is for, checked by the
+    caller) as that path's ``purposes``, the latest one standing. How many were kept. Never raises (the turn's ending goes on)."""
+    stamp = time.time() if now is None else now
+    wanted = [(_norm(row.get("path")), " ".join(str(row.get("note") or "").split())) for row in rows or ()]
+    wanted = [(where, text) for where, text in wanted if where and text]
+    if not wanted:
+        return 0
+
+    def edit(data):
+        for where, text in wanted:
+            data["purposes"][where] = {"note": text, "at": stamp, "topic": str(topic or ""), "job": str(job or "")}
+        return len(wanted)
+    try:
+        return change(state_dir, edit, now=stamp)
+    except (OSError, ValueError, Unreadable):
+        return 0
+
+
+def purposes(state_dir) -> dict:
+    """{path: the line a topic wrote of what it is for} of ``purposes``."""
+    return {key: str(row.get("note") or "") for key, row in read(state_dir)["purposes"].items()}
 
 
 def ignore(state_dir, where, *, now=None) -> bool:

@@ -20,7 +20,7 @@ from covey.app import butler_tools, memory_collect, memory_tidy, path_notes, rep
 from covey.cards import answer_card as cards
 from covey.cards import memory_panel as panel_cards
 from covey.cards import welcome as welcome_cards
-from covey.core import butler_requests, memstore, path_ledger, path_memory, path_probe, repomap, topic_repos
+from covey.core import butler_requests, checkpoint, memstore, path_ledger, path_memory, path_probe, repomap, topic_repos
 from covey.core.jobs import find_job_record
 from covey.core.run_dir import run_dir
 
@@ -558,6 +558,77 @@ class TidyTests(Base):
         self.assertIn("memory tidy paths proposed=0 redrafted=1", self.logs)
         self.assertEqual(path_memory.refresh(self.state, path_memory.proposals(self.state, str(self.home), now=self.now),
                                              [(key, False) for key in keys]), 0, "已经一样了就不再写")
+
+
+class PurposeTests(Base):
+    """T1098: a repository of the map without a 用途 that a topic uses is named in its turn's block with the fixed form of one
+    line in the checkpoint's ``repo_purposes``; the Bridge keeps that line (only of such a repository, only of the owner's
+    own turn) and 整理记忆 drafts its 补用途 from it before the README's."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = time.time()
+        self.foo = make_git(self.work / "foo", readme="# foo\n\n## 安装\n\nuv sync\n")
+        self.bar = make_git(self.work / "bar", readme="# bar\n\nbar 是召回层。\n")
+        self.tree = self.data / "worktrees" / "T3-abcdef12" / "foo"
+        repomap.write(self.state, [repomap.Repo(name="foo", path=str(self.foo)),
+                                   repomap.Repo(name="bar", path=str(self.bar), note="召回层"),
+                                   repomap.Repo(name="dev", path="gpu1:/data/x", device="gpu1")])
+        write_topic(self.state, {"home_start": True, "topic_number": 3, "repos": [
+            {"name": "foo", "path": str(self.foo), "mode": "write", "worktree": str(self.tree), "branch": "topic/T3-abcdef12"},
+            {"name": "bar", "path": str(self.bar), "mode": "read"}]}, topic_id=TOPIC)
+        self.job = SimpleNamespace(topic_id=TOPIC, job_id=7, message_id="om_1", tool_trace=None)
+
+    def turn_with(self, purposes, *, status="done", message="om_1", job_id=7):
+        job, _ = self.turn(message, job_id, text="改一下 foo", status=status)
+        checkpoint = self.root / f"checkpoint-{message}.json"
+        checkpoint.write_text(json.dumps({"phase": "完成", "repo_purposes": purposes}, ensure_ascii=False), encoding="utf-8")
+        write_job(self.state, message, checkpoint_path=str(checkpoint))
+        return job
+
+    def test_the_block_asks_for_one_line_of_a_repository_without_a_purpose_until_one_is_written(self):
+        block = repos_turn.tail(self.ctx, self.job)
+        self.assertIn(f"常用路径里这些仓库还没写用途：foo（{self.foo}）。", block)
+        self.assertIn(f'检查点 repo_purposes 写一句它是做什么的：[{{"path":"{self.foo}","note":"一句话，至多 60 字', block)
+        self.assertNotIn("bar（", block, "写了用途的不提")
+        with mock.patch.dict(os.environ, {"COVEY_MEMORY": "0"}):
+            self.assertNotIn("repo_purposes", repos_turn.tail(self.ctx, self.job), "记忆关着不提")
+        path_ledger.purpose(self.state, [{"path": str(self.foo), "note": "foo 是推荐服务的排序层"}], topic=TOPIC, now=self.now)
+        self.assertNotIn("repo_purposes", repos_turn.tail(self.ctx, self.job), "有话题写过就不再提")
+
+    def test_the_turns_end_keeps_only_a_used_repository_without_a_purpose(self):
+        job = self.turn_with([{"path": str(self.tree), "note": "foo 是推荐服务的\n排序层。"},
+                              {"path": str(self.bar), "note": "bar 是别的"}, {"path": "/elsewhere/x", "note": "乱写的"},
+                              {"path": str(self.foo), "note": "第二句不收"}, {"path": "relative", "note": "不是绝对路径"}])
+        path_notes.collect(self.runtime, object(), job, self.ctx)
+        written = path_ledger.read(self.state)["purposes"]
+        self.assertEqual({key: row["note"] for key, row in written.items()}, {str(self.foo): "foo 是推荐服务的 排序层。"},
+                         "worktree 的路径记到仓库上；写了用途的、没用到的、相对路径都不收")
+        self.assertEqual((written[str(self.foo)]["topic"], written[str(self.foo)]["job"]), (TOPIC, "om_1"))
+        self.assertIn("repo purposes kept=1 job=#7", self.logs)
+
+    def test_a_turn_not_the_owners_or_a_secret_keeps_nothing(self):
+        job = self.turn_with([{"path": str(self.foo), "note": "foo 的 password=hunter2-demo"}])
+        path_notes.collect(self.runtime, object(), job, self.ctx)
+        self.assertEqual(path_ledger.read(self.state)["purposes"], {}, "像密钥的不收")
+        job = self.turn_with([{"path": str(self.foo), "note": "foo 是排序层"}], status="failed", message="om_2", job_id=8)
+        path_notes.collect(self.runtime, object(), job, self.ctx)
+        self.assertEqual(path_ledger.read(self.state)["purposes"], {}, "没好好结束的一轮不收")
+
+    def test_the_daily_tidy_drafts_from_the_topics_line_before_the_readme_and_redrafts_an_open_one(self):
+        self.assertEqual(path_memory.proposals(self.state, str(self.home), now=self.now), [], "README 读不出用途时不提")
+        [key] = [key for key, _ in memstore.review_put_many(self.state, [path_memory._item("note", "foo", str(self.foo),
+                                                                                          note="半句", now=self.now)])]
+        path_ledger.purpose(self.state, [{"path": str(self.foo), "note": "foo 是推荐服务的排序层"}], topic=TOPIC, now=self.now)
+        [item] = path_memory.proposals(self.state, str(self.home), now=self.now)
+        self.assertEqual((item["suggest"]["path"]["op"], item["suggest"]["path"]["note"]), ("note", "foo 是推荐服务的排序层"))
+        ctx = make_context(self.root, default_workdir=self.home, workdir=self.home, state_dir=self.state)
+        with mock.patch.dict(os.environ, {"COVEY_MEMORY": "1"}):
+            memory_tidy.MemoryTidy(SimpleNamespace(log=self.logs.append)).run(ctx, None, "2026-12-01", now=self.now)
+        [row] = memstore.review_items(self.state)
+        self.assertEqual((row["key"], row["suggest"]["path"]["note"]), (key, "foo 是推荐服务的排序层"))
+        self.assertEqual(checkpoint.checkpoint_repo_purposes({"repo_purposes": {"path": "/a/b/", "note": " x "}}),
+                         [{"path": "/a/b", "note": "x"}], "单个对象也认，路径规整、正文压成一行")
 
 
 class CardWordsTests(Base):
