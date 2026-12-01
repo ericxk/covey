@@ -51,8 +51,8 @@ from covey.core import placement, topic_first
 from covey.core.store import directory_store
 from covey.core.attachments import attachment_block
 from covey.core.card_sequence import file_card, reserve
-from covey.core.jobs import find_job_record
-from covey.core.statuses import RUNNING
+from covey.core.jobs import find_job_record, topic_job_records
+from covey.core.statuses import ENDED, RUNNING
 from covey.core.locks import LOCK, topic_lock
 from covey.core.butler_opened import by_token, done, once_a_turn, record_path, request_token, save
 from covey.core.butler import is_butler_topic, is_lead
@@ -92,6 +92,38 @@ def source_of(env, request, owner) -> dict | None:
         return turn_source.stamp(turn_source.RELAY, asserted_by=turn_source.PARTY_OWNER,
                                  origin={"message_id": owner.message_id}, via="butler")
     return turn_source.stamp(turn_source.RELAY, via="butler")
+
+
+def link_back(env, request, ctx, topic_id, *, text, after=None) -> str:
+    """交回 (T1142): the topic ``topic_id`` this call of the butler's opened or handed work to (``text``: what it was asked)
+    answers the topic whose ask the butler's turn answers, when that ask said ``back`` and 协作 is on (app/butler_asks.py
+    back_of, app/collab_flow.py hand_back; ``env.collab`` is None with it off). What the call's answer says of it ('' when
+    nothing is linked: no such ask, a lead's call, the asking topic itself). ``after``: the topic's latest ended task, which
+    does not answer it (the topic's ended tasks now when not given); 0 for a topic just opened."""
+    feature = getattr(env, "collab", None)
+    if feature is None or lead_of(env, request) is not None:
+        return ""
+    from covey.app import butler_asks
+
+    back = butler_asks.back_of(env.state_dir, request.job_key)
+    if not back or back["topic"] == topic_id:
+        return ""
+    chat = back["chat"] or env.chat()
+    if after is None:
+        after = max((int(row.get("job_id") or 0) for row in topic_job_records(Path(env.state_dir), topic_id, chat_id=chat)
+                     if row.get("status") in ENDED), default=0)
+    root = {"message_id": back["message_id"], "job_key": back["job_key"], "job_id": back["job_id"], "words": back["words"]}
+    found = feature.hand_back(ctx, chat, root=root, integrator=back["topic"], helper=topic_id, text=text or back["ask"],
+                              after=after)
+    label = topic_label(Path(env.state_dir), back["topic"]) or "发起的话题"
+    if found.get("refused"):
+        return f"没能约好做完交回 {label}（{found['refused']}）：回复里告诉主人结论要到这个话题里看"
+    return f"它做完 Bridge 会把结论交回 {label}，{label} 接着合起来交给主人，你不用转述、不用等"
+
+
+def joined(text, more) -> str:
+    """``text`` (a call's answer) with ``more`` after it as a sentence of its own ('' adds nothing)."""
+    return f"{text.rstrip('。')}。{more}。" if more else text
 
 
 def dispatch_card(env, request, topic_id, **how):
@@ -590,6 +622,7 @@ def _open(env, request, path, record, chat, prompt, args):
     text += f"。可能重复：{'、'.join(twins)} 也在同一个仓库做相近的事（照开，没拦）" if twins else ""
     said = str(record.get("memory_said") or "")
     text += ("。" + said.strip()) if said else ""
+    text = joined(text, link_back(env, request, app.harness.context, record["topic_id"], text=prompt, after=0))
     return done(path, record, reply(True, text, topic_id=record["topic_id"], label=label, root_message_id=root,
                                      started=bool(plan["start"])))
 
@@ -828,6 +861,8 @@ def topic_send(env, request):
     picked = carry(env, ctx, request.args.get("memory"), lead, steered=job is not None)
 
     def end(answer):
+        if answer.get("ok"):  # Handed on: it may be the topic whose result goes back to the asking one (交回).
+            answer = {**answer, "text": joined(answer["text"], link_back(env, request, ctx, ctx.topic_id, text=text))}
         return done(path, record, {**answer, "text": answer["text"] + picked} if picked else answer)
 
     if job is not None:

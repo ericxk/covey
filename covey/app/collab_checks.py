@@ -6,7 +6,7 @@ sends nothing (app/collab_flow.py writes what it decided, outside any lock it to
   topic (an ordinary one or a project's); a track slot of the butler, a 代答 topic and a 咨询通道 are none.
 - ``resolve``: a name a checkpoint gives (T5, 管家, 负责人) as a topic id of the chat.
 - ``admission``: the integrator's side (rule 11's ``agent_chat``: the owner's private chat only, no group, no 代答 chat;
-  the switch; its Harness declares ``collab``; not on a device).
+  the switch; not on a device). Its Harness need declare nothing: its continuation is a turn of its own session (T1142).
 - ``helper_refusal``: what never changes while the collaboration lives (not the integrator itself, same chat, not 代答,
   not retired, not on a device, its Harness declares ``collab`` and ``read_only``, 敏感词脱敏 on both sides or on
   neither, another project only when the owner named it himself).
@@ -32,7 +32,7 @@ OFF = "尚未开启协作功能"
 NOT_PRIVATE = "仅支持在主人私聊中发起协作"
 NOT_A_TOPIC = "当前位置不支持发起协作"
 INTEGRATOR_DEVICE = "远端设备上的话题暂不支持协作"
-INTEGRATOR_HARNESS = "当前话题使用的 {title} 暂不支持协作"
+INTEGRATOR_HARNESS = "当前话题使用的 {title} 在这台机器上没有启用"
 TOO_MANY = collab.TOO_MANY
 NOT_FOUND = "找不到 {name}"
 SELF = "不能请自己协助"
@@ -144,10 +144,8 @@ def admission(access, topics, state, chat, integrator) -> str:
         return NOT_A_TOPIC
     if on_device(state, integrator.key):
         return INTEGRATOR_DEVICE
-    app, caps = capabilities(topics, state, integrator.key)
-    if app is None or not caps.collab:
-        title = app.harness.spec.title if app is not None else (_harness_of(state, integrator.key) or "Harness")
-        return INTEGRATOR_HARNESS.format(title=title)
+    if topics.apps.get(_harness_of(state, integrator.key)) is None:
+        return INTEGRATOR_HARNESS.format(title=_harness_of(state, integrator.key) or "Harness")
     return ""
 
 

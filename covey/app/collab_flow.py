@@ -36,6 +36,13 @@ Bridge alone (rule 1: decided under the record's lock, sent outside it).
   (``stopped_by`` bridge) with a line in the integrator's topic (W2-C: it stayed open with nothing to come before).
 - Restarted: the thread reconciles from the records: a taken ask whose turn ended is settled from its record, one never
   queued is queued again under the same message id; a model is never run again to redeliver anything.
+- 交回 (``hand_back``, T1142): a topic handed the butler something with ``back`` (app/butler_asks.py), and the butler's turn
+  opened a topic for it or handed it to one (app/butler_topics.py ``link_back``). That topic is a helper whose ask
+  (core/collab.py TOPIC_ASK) is answered by a turn of its own topic after the task the ask names (``follow``): no channel and
+  no fork, its turn its own delivery in its own thread. Its first own turn after that which ended done with its reply
+  authorized answers it; a turn waiting for the owner's answer, queued or running is waited for; the owner stopping its
+  latest turn stops the collaboration (nothing goes back). The integrator's continuation is as above. A window of a day
+  (TOPIC_WINDOW_SECONDS) with no answer at all ends it with a line, no continuation; nothing of the helper is ever stopped.
 """
 from __future__ import annotations
 
@@ -94,6 +101,17 @@ RETRY_COMING = ("pending", "submitting")  # An automatic retry of the turn still
 GAVE_UP_REASON = "汇总方接着做没有完成"
 GAVE_UP_LINE = ("⚠️ 协作 {short} 停了：{who} 收到答复后接着汇总的一轮没有完成（{status}，试了 {tries} 次），Bridge 取消了这次协作。"
                 "要接着做，在这个话题里再说一次。")
+# 交回 (``hand_back``): what the integrator's continuation opens with, the lines in the threads, its turns' note meanwhile.
+HAND_BACK_HEAD = ("[Bridge 交回] 你在任务 #{job} 里转给管家、请别的话题去做的事，{why}（协作 {short}）。主人不在场："
+                  "先核对，再接着做主人要的事，把你这边和它们的结论合起来交给主人，写明哪些来自谁、依据是什么。")
+HAND_BACK_START = "已请 {who} 去做，做完交回"
+HANDED_BACK_LINE = "↩ 这一轮的结论已交回 {asker}，它会接着合起来交给主人。"
+NONE_BACK_LINE = ("⚠️ 协作 {short}：{who} 过了 {hours} 小时还没有做完，不再等它交回；它做完的结论在它自己的话题里看，"
+                  "要合起来在这个话题里再说一次。")
+NONE_BACK_REASON = "到期没有交回"
+WAITING_NOTE = ("你请别的话题做、做完交回这里的事还没交回：{rows}。它做完 Bridge 会把结论交回这个话题，你接着做；"
+                "主人问起就照这个说，不用让他去别处找。")
+WAITING_ROWS = 3  # Collaborations the note names at most.
 
 
 def enabled() -> bool:
@@ -158,22 +176,38 @@ def goal_note(ctx, job) -> str:
 
 def turn_note(access, harness, ctx, job) -> str:
     """What app/runs.py puts after the checkpoint file: ``RULE`` in the owner's own turn of a topic that may start a
-    collaboration (a participant of the owner's private chat on a Harness that declares ``collab``), the owner's later
-    words in an integrator's continuation (``goal_note``); '' otherwise and with the switch off."""
+    collaboration (a participant of the owner's private chat, on any Harness: the helpers' are checked when it starts), then
+    what it asked of others that has not come back yet (``waiting_note``); the owner's later words in an integrator's
+    continuation (``goal_note``); '' otherwise and with the switch off."""
     if not enabled() or job is None:
         return ""
     if turn_source.kind(job) == turn_source.REPLY:
         return goal_note(ctx, job)
-    from covey.core.harness import backend_capabilities
-
     chat = str(getattr(job, "chat_id", "") or "")
     topic = getattr(job, "topic_id", "") or ctx.topic_id
     if not direct(job, access) or not access.agent_chat(chat, group=False):
         return ""
     who = checks.participant(ctx.state_dir, chat, topic)
-    if who is None or who.role != collab.TOPIC or not backend_capabilities(harness.backend, ctx).collab:
+    if who is None or who.role != collab.TOPIC:
         return ""
-    return "\n\n" + RULE
+    return "\n\n" + RULE + waiting_note(ctx.state_dir, chat, topic)
+
+
+def waiting_note(state, chat, topic) -> str:
+    """For the owner's turn of ``topic``: the open collaborations it integrates with an ask still out, each helper and how
+    it stands (``WAITING_NOTE``), so "然后呢" is answered from them; '' with none."""
+    rows = []
+    for record in reversed(records.records(state, chat=chat, open_only=True)):
+        if (record.get("integrator") or {}).get("key") != topic:
+            continue
+        labels = {row.get("key"): row.get("label") or str(row.get("key"))[:8] for row in record.get("helpers") or ()}
+        for ask in record.get("asks") or ():
+            if ask.get("state") in PENDING:
+                which = "做完交回" if collab.topic_ask(ask) else "只读咨询"
+                rows.append(f"{labels.get(ask.get('to'), '')}（{which}，{collab.ASK_WORDS.get(ask.get('state'), '')}）")
+        if len(rows) >= WAITING_ROWS:
+            break
+    return "\n" + WAITING_NOTE.format(rows="、".join(rows[:WAITING_ROWS])) if rows else ""
 
 
 class Collaboration:
@@ -223,6 +257,8 @@ class Collaboration:
                                  QUEUE_EXPIRED.format(minutes=max(1, records.queue_seconds() // 60)), now)
                 else:
                     self.dispatch(ctx, cid, ask["id"], now)
+            elif ask.get("state") == collab.TAKEN and collab.topic_ask(ask):
+                self.follow(ctx, cid, ask["id"], now)  # 交回: the helper's own turns answer it.
             elif ask.get("state") == collab.TAKEN:
                 job = find_job_record(Path(state), str(ask.get("message_id") or ""))
                 if job is None and now - float(ask.get("taken_at") or 0) > LOST:
@@ -365,6 +401,62 @@ class Collaboration:
         self.cards.refresh(ctx, collab_id, create=False)
         return {"collab": records.view(records.read(state, collab_id))}
 
+    def hand_back(self, ctx, chat, *, root, integrator, helper, text, after=0, now=None) -> dict:
+        """交回: ``helper``, a topic the butler opened or handed work to for the topic ``integrator`` that asked it to with
+        ``back`` (app/butler_asks.py, app/butler_topics.py link_back), answers in a turn of its own after its task ``after``,
+        and its authorized reply goes back to ``integrator`` as a continuation. ``root``: the owner's message the
+        integrator's turn began with ({message_id, job_key, job_id, words}); ``text``: what the helper was asked. One
+        record per root and integrator (core/collab.py HAND_BACK): each helper the butler's turn links joins it once, at
+        most HELPERS_NAMED. {"collab": the record's view} (``again`` when linked already) or {"refused": why}."""
+        now = time.time() if now is None else now
+        state, access = ctx.state_dir, self.runtime.access
+        who = checks.participant(state, chat, integrator)
+        refused = checks.admission(access, self.topics, state, chat, who)
+        if refused:
+            return {"refused": refused}
+        if who.role != collab.TOPIC:
+            return {"refused": checks.NOT_A_TOPIC}
+        mate = checks.participant(state, chat, helper)
+        if mate is None or mate.role != collab.TOPIC or mate.key == who.key:
+            return {"refused": checks.SELF if helper == who.key else checks.NOT_PARTICIPANT.format(label=helper[:8])}
+        cid = collab.collab_id(root["message_id"], who.key, [collab.HAND_BACK])
+        ask = records.new_ask(cid, to=mate.key, frm=who.key, number=1, text=text, channel="", now=now,
+                              mode=collab.TOPIC_ASK, after=after)
+        records.move_ask(ask, collab.QUEUED, now)
+        records.move_ask(ask, collab.TAKEN, now, taken_at=now)
+        row = records.participant(mate.key, mate.role, mate.project, checks.label(state, chat, mate), True)
+        outcome = {}
+
+        def link(current):
+            if current and (current.get("state") != collab.OPEN or records.ask_of(current, ask["id"])):
+                outcome["again"] = True
+                return None  # Ended, or this helper linked already: nothing again.
+            if current and len(current.get("helpers") or ()) >= collab.HELPERS_NAMED:
+                outcome["full"] = True
+                return None
+            if not current:
+                source = turn_source.provenance(turn_source.PARTY_OWNER, turn_source.PARTY_BRIDGE,
+                                                {"message_id": root["message_id"], "topic": who.key, "chat": chat})
+                current = records.new_record(
+                    cid, chat, root={**root, "topic": who.key},
+                    integrator=records.participant(who.key, who.role, who.project, checks.label(state, chat, who)),
+                    helpers=[], goal_rev=int(root.get("job_id") or 0), source=source, now=now,
+                    window=collab.TOPIC_WINDOW_SECONDS)
+                current["hand_back"] = True
+            current["helpers"] = [*(current.get("helpers") or []), row]
+            current["asks"] = [*(current.get("asks") or []), ask]
+            return current
+        written = records.change(state, cid, link)
+        if written is None:
+            if outcome.get("full"):
+                return {"refused": collab.TOO_MANY.format(n=collab.HELPERS_NAMED, m=collab.HELPERS_NAMED + 1)}
+            return {"collab": records.view(records.read(state, cid)), "again": True}
+        self.runtime.log(f"collab hand-back linked collab={cid[:8]} integrator={who.key[:12]} helper={mate.key[:12]}")
+        if not self.cards.refresh(ctx, cid):  # The card says what the line did; the line only when the card did not go out.
+            self.tell_start(ctx, written, key=f"start-{cid}-{mate.key[:12]}")
+        self.follow(ctx, cid, ask["id"], now)
+        return {"collab": records.view(records.read(state, cid))}
+
     def stop(self, ctx, collab_id, by="card", now=None) -> dict:
         """The owner stopped the collaboration: ``cancelled``, its asks still waiting or running cancelled and their turns
         stopped, its continuation queued or running stopped; nothing else of any helper is touched. {"collab": view}."""
@@ -428,7 +520,7 @@ class Collaboration:
         state = ctx.state_dir
         record = records.read(state, cid)
         ask = records.ask_of(record, ask_id)
-        if record.get("state") != collab.OPEN or ask.get("state") != collab.QUEUED:
+        if record.get("state") != collab.OPEN or ask.get("state") != collab.QUEUED or collab.topic_ask(ask):
             return
         found = checks.receiver_now(self.runtime, state, record["chat_id"], ask["to"])
         if found == checks.BUSY:
@@ -460,7 +552,7 @@ class Collaboration:
         record = records.read(state, cid)
         ask = records.ask_of(record, ask_id)
         message, helper = str(ask.get("message_id") or ""), ask.get("to", "")
-        if record.get("state") != collab.OPEN or ask.get("state") != collab.TAKEN or not message:
+        if record.get("state") != collab.OPEN or ask.get("state") != collab.TAKEN or not message or collab.topic_ask(ask):
             return
         if find_job_record(Path(state), message) is not None:
             return
@@ -553,7 +645,9 @@ class Collaboration:
         record = records.read(ctx.state_dir, cid)
         for ask in record.get("asks") or ():
             if ask.get("state") in (collab.QUEUED, collab.TAKEN):
-                self.end_ask(ctx, cid, ask["id"], collab.EXPIRED, EXPIRED_REASON, now)
+                # A topic ask has no turn of its own to stop (end_ask stops a taken ask's by its message id: none).
+                self.end_ask(ctx, cid, ask["id"], collab.EXPIRED,
+                             NONE_BACK_REASON if collab.topic_ask(ask) else EXPIRED_REASON, now)
             elif ask.get("state") == collab.CHECKING:
                 self.end_ask(ctx, cid, ask["id"], collab.FAILED, EXPIRED_REASON, now)
 
@@ -587,6 +681,7 @@ class Collaboration:
             return
         if kind in (turn_source.LEGACY, turn_source.OWNER):
             self.from_checkpoint(ctx, record, clarify=False)
+        self.followed(ctx, record)  # 交回: a turn of a topic that answers a topic ask.
 
     def from_checkpoint(self, ctx, record, *, clarify) -> None:
         """The asks (and a continuation's gap) its checkpoint holds, once its turn ended well with its reply authorized."""
@@ -635,6 +730,70 @@ class Collaboration:
         elif unknown:
             self.tell(ctx, chat, topic, REFUSED_LINE.format(reason="；".join(
                 checks.NOT_FOUND.format(name=item["to"]) for item in unknown)), key + "-unknown")
+
+    def follow(self, ctx, cid, ask_id, now=None) -> None:
+        """A topic ask (交回) still taken: the helper's own turns after the ask's ``after`` (its own deliveries, not a
+        channel's), oldest first. The first that ended done with its authorized reply answers it (``answered``); one
+        queued, running or waiting for the owner's answer is waited for, as is a failure an automatic retry or the owner
+        may still carry on; the owner stopping the latest of them stops the collaboration: nothing goes back, the helper's
+        own turns are not touched."""
+        now = time.time() if now is None else now
+        state = ctx.state_dir
+        record = records.read(state, cid)
+        ask = records.ask_of(record, ask_id)
+        if record.get("state") != collab.OPEN or ask.get("state") != collab.TAKEN or not collab.topic_ask(ask):
+            return
+        after = int(ask.get("after") or 0)
+        rows = sorted((row for row in topic_job_records(Path(state), ask.get("to", ""), chat_id=record.get("chat_id"))
+                       if int(row.get("job_id") or 0) > after and turn_source.behavior(row).own_delivery),
+                      key=lambda row: int(row.get("job_id") or 0))
+        for row in rows:
+            if row.get("status") == "done":
+                text = self.reply_text(ctx, row)
+                if text:
+                    self.answered(ctx, cid, ask_id, row, text, now)
+                    return
+        if rows and rows[-1].get("status") == "cancelled" and owner_stopped(rows[-1]):
+            self.runtime.log(f"collab hand-back stopped collab={cid[:8]}: the owner stopped its helper's turn")
+            self.stop(ctx, cid, by="owner", now=now)
+
+    def answered(self, ctx, cid, ask_id, job, text, now=None) -> None:
+        """Topic ask ``ask_id`` answered by ``job``, a turn of the helper's own topic that ended done, ``text`` its authorized
+        reply: ``replied`` with what it stands on, a line in the helper's thread, the receipts, then the continuation."""
+        now = time.time() if now is None else now
+        state = ctx.state_dir
+        evidence = {"level": collab.TOPIC_TURN, "job_id": int(job.get("job_id") or 0), "at": now}
+
+        def move(current):
+            mine = records.ask_of(current, ask_id)
+            if current.get("state") != collab.OPEN or mine.get("state") != collab.TAKEN:
+                return None
+            changed = sum(1 for row in owner_rows(state, (current.get("integrator") or {}).get("key", ""),
+                                                  current.get("chat_id", ""), current.get("goal_rev")))
+            records.move_ask(mine, collab.REPLIED, now, evidence=evidence, job_key=str(job.get("key") or ""),
+                             reply={"text": cut(text, records.REPLY_CHARS), "at": now, "job_id": job.get("job_id"),
+                                    "goal_rev": current.get("goal_rev"), "owner_since": changed, "evidence": evidence})
+            return current
+        record = records.change(state, cid, move)
+        if record is None:
+            return
+        self.runtime.log(f"collab hand-back answered collab={cid[:8]} job=#{job.get('job_id')}")
+        ask = records.ask_of(record, ask_id)
+        self.helped(ctx, record, ask)
+        self.receipts(ctx, record, ask)
+        self.cards.refresh(ctx, cid, create=False)
+        self.advance(ctx, cid, now)
+
+    def followed(self, ctx, job) -> None:
+        """``job`` (a record) of a topic ended or paused: the topic asks (交回) its topic answers are followed now, not at the
+        thread's next look."""
+        topic, chat = str(job.get("topic_id") or ""), str(job.get("chat_id") or "")
+        if not topic or collab.is_channel(topic) or not turn_source.behavior(job).own_delivery:
+            return
+        for record in records.records(ctx.state_dir, chat=chat, open_only=True):
+            for ask in record.get("asks") or ():
+                if collab.topic_ask(ask) and ask.get("to") == topic and ask.get("state") == collab.TAKEN:
+                    self.follow(ctx, record["id"], ask["id"])
 
     def settle_ask(self, ctx, job, now=None) -> None:
         """An ask's turn ended (``job`` its record): replied with its authorized reply, queued once more after a failure
@@ -724,7 +883,7 @@ class Collaboration:
     def advance(self, ctx, cid, now=None) -> None:
         """Once no ask waits: the integrator's next continuation with the asks it has not had (answers and gaps)."""
         now = time.time() if now is None else now
-        state, number = ctx.state_dir, []
+        state, number, none_back = ctx.state_dir, [], []
 
         def plan(current):
             if current.get("state") != collab.OPEN:
@@ -737,6 +896,11 @@ class Collaboration:
                 return None
             if any(reply.get("state") == "queued" for reply in current.get("replies") or ()):
                 return None  # One continuation at a time: the next takes what came meanwhile.
+            if current.get("hand_back") and not any(ask.get("state") == collab.REPLIED for ask in fresh):
+                # 交回 with nothing new to hand back (the day went by): no continuation to say only that, a line instead.
+                records.move_collab(current, collab.CANCELLED, now, stopped_by="bridge")
+                none_back.append((current, [ask.get("to") for ask in fresh]))
+                return current
             n = len(current.get("replies") or ()) + 1
             for ask in fresh:
                 ask["delivered_in"] = n
@@ -748,6 +912,16 @@ class Collaboration:
             number.append(n)
             return current
         if records.change(state, cid, plan) is None:
+            return
+        if none_back:
+            record, missing = none_back[0]
+            labels = "、".join(row.get("label") or str(row.get("key"))[:8] for row in record.get("helpers") or ()
+                              if row.get("key") in missing)
+            self.runtime.log(f"collab hand-back ended collab={cid[:8]}: nothing came back")
+            self.tell(ctx, record["chat_id"], (record.get("integrator") or {}).get("key", ""),
+                      NONE_BACK_LINE.format(short=cid[:8], who=labels or "协助方",
+                                            hours=max(1, collab.TOPIC_WINDOW_SECONDS // 3600)), f"none-back-{cid}")
+            self.cards.refresh(ctx, cid, create=False)
             return
         self.queue_reply(ctx, cid, number[0])
         self.cards.refresh(ctx, cid, create=False)
@@ -795,12 +969,13 @@ class Collaboration:
         answered = sum(1 for ask in mine if ask.get("state") in (collab.REPLIED, collab.READ))
         why = ("答复齐了" if answered == len(mine) else f"{answered} 位答复了，其余没有答复（原因见下）")
         root = record.get("root") or {}
-        rows = [REPLY_HEAD.format(job=root.get("job_id") or "?", short=record["id"][:8], why=why)]
+        head = HAND_BACK_HEAD if record.get("hand_back") else REPLY_HEAD
+        rows = [head.format(job=root.get("job_id") or "?", short=record["id"][:8], why=why)]
         if root.get("words"):
             rows.append(f"主人的原话（任务 #{root.get('job_id')}）：{root['words']}")
         for ask in mine:
             who = labels.get(ask.get("to"), str(ask.get("to"))[:8])
-            which = "澄清" if int(ask.get("number") or 1) > 1 else "咨询"
+            which = "澄清" if int(ask.get("number") or 1) > 1 else "做完交回的结论" if collab.topic_ask(ask) else "咨询"
             if ask.get("state") in (collab.REPLIED, collab.READ):
                 evidence = ask.get("evidence") or {}
                 level = collab.EVIDENCE_WORDS.get(evidence.get("level"), "")
@@ -929,12 +1104,14 @@ class Collaboration:
         except Exception as exc:  # noqa: BLE001 - the record says it all the same
             self.runtime.log(f"collab line not sent: {type(exc).__name__}")
 
-    def tell_start(self, ctx, record) -> None:
+    def tell_start(self, ctx, record, key="") -> None:
         labels = {row.get("key"): row.get("label") or str(row.get("key"))[:8] for row in record.get("helpers") or ()}
         parts = []
         for ask in record.get("asks") or ():
             who = labels.get(ask.get("to"), "")
-            if ask.get("state") == collab.NOT_TAKEN:
+            if collab.topic_ask(ask):
+                parts.append(HAND_BACK_START.format(who=who))
+            elif ask.get("state") == collab.NOT_TAKEN:
                 parts.append(f"{who} 未接手（{ask.get('reason')}）")
             elif ask.get("state") == collab.TAKEN:
                 parts.append(f"已请 {who} 协助")
@@ -943,7 +1120,7 @@ class Collaboration:
         integrator = record.get("integrator") or {}
         self.tell(ctx, record["chat_id"], integrator.get("key", ""),
                   START_LINE.format(short=record["id"][:8], parts="；".join(parts), who=integrator.get("label") or "汇总方"),
-                  f"start-{record['id']}")
+                  key or f"start-{record['id']}")
 
     def helped(self, ctx, record, ask) -> None:
         """已协助 T3: one line in an ordinary helper's thread (the butler and a lead have none)."""
@@ -951,9 +1128,9 @@ class Collaboration:
         if not traits(helper, record.get("chat_id")).has_thread:
             return
         asker = (record.get("integrator") or {}).get("label") or "汇总方"
-        self.tell(ctx, record["chat_id"], helper,
-                  HELPED_LINE.format(asker=asker, question=cut(" ".join(str(ask.get("text") or "").split()), 60)),
-                  f"helped-{ask['id']}")
+        line = (HANDED_BACK_LINE.format(asker=asker) if collab.topic_ask(ask) else
+                HELPED_LINE.format(asker=asker, question=cut(" ".join(str(ask.get("text") or "").split()), 60)))
+        self.tell(ctx, record["chat_id"], helper, line, f"helped-{ask['id']}")
 
     def receipts(self, ctx, record, ask) -> None:
         """A settled ask in a project: a ``collab_answered`` receipt (no wake-up, core/collab.py RECEIPT_WAKES) in the

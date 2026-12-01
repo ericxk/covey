@@ -23,7 +23,11 @@ schedule starts a butler turn, which routes it), so a topic asks for one this wa
   message he quoted, W0-3), then a turn of the butler's on that message, queued (never a 补充 of a running one) with
   the turn source ``handover`` (core/turn_source.py: the owner asserted it, the Bridge recorded it, its origin the topic
   and the owner's message). The butler answers it as any of his turns (its rule: app/prompts.py ASKED_RULE), its answer
-  under that message.
+  under that message, and one line of it in the topic's thread (``answered``: seen where it was asked, T1142).
+- 交回 (T1142, with 协作 on): an ask with ``"back": true`` (``BACK_RULE``) wants the result of what the butler opens or hands
+  on: its record keeps ``back``, the butler's model is told it goes back by itself (``BACK_NOTE``), and the topics the
+  butler's turn opens or hands it to are linked to the asking topic (``back_of``; app/butler_topics.py link_back,
+  app/collab_flow.py hand_back), whose next turn goes on with their result.
 - Not handed on: no butler can take it (the butler off, its Harness not available), the message did not go out (a send
   that may have gone is never sent again, rule 1) or the butler's turn could not be queued: a line in the topic's thread
   says so (``NOT_HANDED``) and the owner says it to the butler himself. A step that raises counts as what it left (the
@@ -76,6 +80,18 @@ SCHEDULE_RULE = (
     "开新专项还是归进已有的由它判断，你不用猜有哪些专项。主人只是问要不要开、或这件事你自己能做，就不写。"
     "周期任务只有管家能建：主人要按钟点反复做的事（“每天 9 点看一下”“每周五出周报”）这样交给管家，"
     "不要用 crontab、Harness 自带的定时工具或后台循环自己搭；只等一次外部结果、或盯到出结果为止的，用到点回来看。")
+# Added to RULE / SCHEDULE_RULE with 协作 on (core/turn_source.py enabled): ``back`` asks that the topics the butler opens or
+# hands it to give their result back here (交回, app/collab_flow.py hand_back), so the topic goes on with it itself (T1142).
+BACK_RULE = ("要别的话题做完把结论交回这里时（换一家模型另开一个话题来做或审、请别的话题查清楚），ask_butler 里再加 "
+             "\"back\":true：管家开话题或交给它之后，Bridge 等它做完把结论交回这个话题，你接着做、合起来交给主人；"
+             "回复里说做完会交回这里，不用让主人去别处找。")
+# What the butler's model reads of an ask with ``back`` (``butler_prompt``), with 协作 on.
+BACK_NOTE = ("{label} 要这件事做完把结论交回它：你照常开话题或交给已有话题，那个话题做完 Bridge 会把结论交回 {label}，"
+             "它接着合起来交给主人；你不用转述，也不用等。")
+# The butler's answer to a topic's ask, one line in that topic's thread (``answered``): what became of it is seen where it
+# was asked, not only at the top level.
+ANSWERED_LINE = "↩ 管家回复（{label} 转的事）：{text}"
+ANSWERED_CHARS = 300
 HEAD = "↪ {label} 转给管家"  # The message's first line, as the butler's rule names it.
 NOT_HANDED = {
     "no_butler": "⚠️ 这件事没能交给管家：管家现在没有开（或它的 Harness 不可用）。请直接在私聊里对管家说。",
@@ -93,8 +109,8 @@ def enabled() -> bool:
 
 def rule() -> str:
     """The rule a turn ``offered`` it carries: ``SCHEDULE_RULE`` with 周期任务 on (the butler then has schedule_set), else
-    ``RULE``, as it was."""
-    return SCHEDULE_RULE if schedules.enabled() else RULE
+    ``RULE``, as it was; with 协作 on, ``BACK_RULE`` after it (交回)."""
+    return (SCHEDULE_RULE if schedules.enabled() else RULE) + (BACK_RULE if turn_source.enabled() else "")
 
 
 retried = provenance.retried  # The one test of an automatic retry (app/provenance.py).
@@ -151,7 +167,8 @@ def offered(access, state_dir, job, topic_id="") -> bool:
 
 def wanted(cp) -> dict | None:
     """The checkpoint's ``ask_butler`` as {ask, why} (a text alone is the ask), cut to what is shown, with ``background``
-    (its lines kept, at most BACKGROUND_CHARS) when it has one; None without an ask."""
+    (its lines kept, at most BACKGROUND_CHARS) when it has one and ``back`` (交回: BACK_RULE) when it says true; None without
+    an ask."""
     raw = cp.get(FIELD) if isinstance(cp, dict) else None
     if isinstance(raw, str):
         raw = {"ask": raw}
@@ -163,7 +180,7 @@ def wanted(cp) -> dict | None:
     background = "\n".join(" ".join(line.split()) for line in str(raw.get("background") or "").strip().splitlines()).strip()
     return {"ask": cut(ask, ASK_CHARS), "why": cut(" ".join(str(raw.get("why") or "").split()), WHY_CHARS),
             **({"background": background[:BACKGROUND_CHARS - 1] + "…" if len(background) > BACKGROUND_CHARS else background}
-               if background else {})}
+               if background else {}), **({"back": True} if raw.get("back") is True else {})}
 
 
 def record_path(state_dir, key) -> Path:
@@ -244,10 +261,11 @@ def whole_words(record, words) -> str:
     return whole if whole and " ".join(whole.split()) != " ".join(str(words or "").split()) else ""
 
 
-def butler_prompt(text, label, whole, items=(), background="") -> str:
+def butler_prompt(text, label, whole, items=(), background="", back=False) -> str:
     """What the butler's model reads of the handed-on message ``text``: the message itself, then the owner's words whole when
     there is more of them (``whole_words``), then the topic's ``background`` (``wanted``), then the attachments of his message
-    (``items``, carried into the butler's own incoming_media: ``carried``); the card and the history show ``text`` alone."""
+    (``items``, carried into the butler's own incoming_media: ``carried``), then, for an ask with ``back`` and 协作 on, that
+    the result goes back to the topic by itself (``BACK_NOTE``); the card and the history show ``text`` alone."""
     out = text
     if whole:
         out += "\n\n" + WHOLE_HEAD.format(label=label) + "\n" + "\n".join("> " + line for line in whole.split("\n"))
@@ -256,6 +274,8 @@ def butler_prompt(text, label, whole, items=(), background="") -> str:
     if items:
         out += f"\n\n主人在 {label} 的这条消息带了附件：{summary(items)}（已复制到你能读到的位置，列在下面）\n" \
                + "\n".join(attachment_block(items))
+    if back and turn_source.enabled():
+        out += "\n\n" + BACK_NOTE.format(label=label)
     return out
 
 
@@ -317,10 +337,11 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
         words = owner_words(state, topic, str(record.get("message_id") or ""), key)
         text = message_text(label, ask["ask"], words)
         prompt = butler_prompt(text, label, whole_words(record, words), carried(state, record, chat),
-                               ask.get("background", ""))
+                               ask.get("background", ""), back=bool(ask.get("back")))
         group = chat in getattr(getattr(access, "spaces", None), "personal_groups", ())
         mine = {"job_key": key, "job_id": record.get("job_id"), "topic_id": topic, "chat_id": chat, "ask": ask["ask"],
-                "why": ask["why"], **({"background": ask["background"]} if ask.get("background") else {}), "text": text,
+                "why": ask["why"], **({"background": ask["background"]} if ask.get("background") else {}),
+                **({"back": True} if ask.get("back") else {}), "text": text,
                 "group": group, "state": "sending", "at": now}
         write_json(path, mine, ensure_ascii=False, indent=2)
     base = gateway.topics.apps[gateway.topics.default].harness.context
@@ -392,3 +413,73 @@ def tell(gateway, job, ctx, record, outcome, label) -> None:
     gateway.messenger.send_message(jctx.profile, str(record.get("chat_id") or ""), NOT_HANDED[outcome].format(label=label),
                                    gateway.voice.key("butler-ask-" + outcome, record.get("key") or ""), voice=gateway.voice,
                                    reply_to_message_id=jctx.reply_to_message_id)
+
+
+def back_of(state_dir, butler_job_key) -> dict:
+    """交回 (T1142): the topic a butler turn hands results back to, when ``butler_job_key`` is its turn on a topic's ask
+    (turn source ``handover``) and that ask said ``back``: {topic, chat, message_id (the owner's message the topic's turn
+    began with), job_key, job_id, words (his words), ask}; {} otherwise. Read from the records alone: the butler's job, the
+    topic's job its origin names, and the ask's record (``record_path`` of that job's key)."""
+    state = Path(state_dir)
+    job = find_job_record(state, str(butler_job_key or "")) or {}
+    if turn_source.kind(job) != turn_source.HANDOVER:
+        return {}
+    origin = turn_source.origin(job)
+    topic, said = origin.get("topic", ""), origin.get("message_id", "")
+    asker = find_job_record(state, said) if topic and said else None
+    if not asker or str(asker.get("topic_id") or "") != topic:
+        return {}
+    key = str(asker.get("key") or "")
+    mine = read_object(record_path(state, key)) if key else {}
+    if not mine.get("back") or mine.get("topic_id") != topic:
+        return {}
+    return {"topic": topic, "chat": str(job.get("chat_id") or mine.get("chat_id") or ""), "message_id": said,
+            "job_key": key, "job_id": int(asker.get("job_id") or 0), "ask": str(mine.get("ask") or ""),
+            "words": owner_words(state, topic, said, key)}
+
+
+def answered(gateway, job, ctx) -> None:
+    """After the butler's turn on a topic's ask (turn source ``handover``) ended done with its reply authorized: that reply,
+    cut, as one line in the asking topic's thread (``ANSWERED_LINE``), so what became of it is seen where it was asked; the
+    reply goes as the butler's turn saved it (rule 5), once a turn (the Bridge's own key). Never raises; nothing in a task
+    runner or without a butler to hand to (``enabled``)."""
+    if getattr(gateway.runtime, "in_runner", False) or not enabled():
+        return
+    try:
+        record = find_job_record(Path(ctx.state_dir), str(getattr(job, "message_id", "") or "")) or {}
+        if (turn_source.kind(record) != turn_source.HANDOVER or record.get("status") != "done"
+                or not record.get("verified_reply_authorized")):
+            return
+        topic, chat = turn_source.origin(record).get("topic", ""), str(record.get("chat_id") or "")
+        data = load_topic(Path(ctx.state_dir), topic) if topic else {}
+        root = str(data.get("root_id") or "")
+        if not root or data.get("chat_id") != chat:
+            return  # A topic with no thread of its own (or another chat's): the top level says it already.
+        text = saved_reply(gateway, record)
+        if not text:
+            return
+        label = topic_label(Path(ctx.state_dir), topic) or topic[:8]
+        line = ANSWERED_LINE.format(label=label, text=cut(" ".join(text.split()), ANSWERED_CHARS))
+        jctx = context_for_job(ctx, job)
+        gateway.messenger.send_message(jctx.profile, chat, line,
+                                       gateway.voice.key("butler-answered", str(record.get("key") or "")),
+                                       voice=gateway.voice, reply_to_message_id=root)
+    except Exception as exc:  # noqa: BLE001 - the top level has the answer all the same
+        gateway.runtime.log(f"butler ask answer not told job=#{getattr(job, 'job_id', '?')}: "
+                            f"{type(exc).__name__}: {str(exc)[:160]}")
+
+
+def saved_reply(gateway, record) -> str:
+    """The saved, authorized reply of the job ``record`` (rule 5: core/saved_results.py), '' when there is none to use."""
+    from covey.core.jobs import context_for_record, harness_of
+    from covey.core.saved_results import load_authorized_reply
+
+    app = gateway.topics.apps.get(harness_of(record, ""))
+    if app is None:
+        return ""
+    try:
+        target = context_for_record(app.harness.context, record, reply_to="")
+        reply, _ = load_authorized_reply(target, record, app.harness.spec.name, str(record.get("chat_id") or ""))
+    except (OSError, ValueError, KeyError):
+        return ""
+    return str(getattr(reply, "text", "") or "")

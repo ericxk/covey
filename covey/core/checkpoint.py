@@ -158,7 +158,8 @@ PARALLEL_RULE = (
 SECOND_LOOK_RULE = (
     "- 要另一家模型来做或审（换一家看实现、两家各出一版再比）时：这一轮带着“请别的话题帮忙”那条的，用检查点 collab_ask "
     "问一个跑在别家模型上的话题，它在自己会话的只读分叉里答；带着“要管家办的事”那条的，在检查点写 ask_butler，"
-    "请管家另开一个只读话题，写明用哪家模型、看什么、交回什么。两条都没带时，在结论里写明建议换哪家看、看什么。")
+    "请管家另开一个只读话题，写明用哪家模型、看什么；那条说了怎么让结论交回这里的，照它写。"
+    "两条都没带时，在结论里写明建议换哪家看、看什么。")
 # A checkpoint question's optional ``kind`` (core/ask_kinds.py QUESTION_KINDS, WAVE12 C3): the five in the order ASK_SHORT
 # names them, the owner's own ask, a turn that is stuck, anything else. Left out, the question's words say it; words of the five
 # make it that kind whatever it declares (ask_kinds.question_kind: raised, never lowered).

@@ -61,8 +61,10 @@ KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, RELAY, LEAD, WAKE, ANSWER, ANSWE
 RUNS = frozenset({OWNER, HANDOVER, ASK, REPLY, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE})
 SWITCHED = frozenset({ASK, REPLY})  # Run only with SWITCH on.
 # HarnessCapabilities fields each kind needs: an ask runs in a fork of its helper's session held to CONSULT
-# (app/collab_channel.py; with no session to fork, from the helper's record), a continuation is the integrator's own turn.
-NEEDS = {ASK: ("collab", "read_only"), REPLY: ("collab",)}
+# (app/collab_channel.py; with no session to fork, from the helper's record). A continuation is the integrator's own turn in
+# its own session, which every Harness runs (T1142: an Antigravity topic integrates too); a release before it asked
+# ``collab`` of the integrator as well and cancels such a continuation unrun, as for any kind it does not run.
+NEEDS = {ASK: ("collab", "read_only")}
 
 # Who said it or wrote it down (``asserted_by``, ``recorded_by``).
 PARTY_OWNER, PARTY_BUTLER, PARTY_LEAD, PARTY_TOPIC, PARTY_BRIDGE = "owner", "butler", "lead", "topic", "bridge"

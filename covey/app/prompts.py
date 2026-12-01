@@ -808,7 +808,8 @@ ASKED_RULE = (
     "- 以“↪ T12 转给管家”开头的消息，是话题 T12 替主人转来的、只有你能办的事（开专项、把话题收进专项、另开话题、交给别的话题）："
     "“你在 T12 说”后面是主人在 T12 里的原话，“T12 的理解”只作参考。以主人原话为准，原话没要的不做。"
     "开专项时把 T12 放进 topic_start 的 topics；快照或 projects_list 里已有做同一件事的专项，就用 project_send 交给它、把 T12 放进 topics 收进去；"
-    "两个以上对得上或拿不准时先问主人。不要再转回 T12，也不要请主人再说一遍。")
+    "两个以上对得上或拿不准时先问主人。不要把这件事再推回 T12，也不要请主人再说一遍；转交里写了要交回 T12 的，"
+    "Bridge 会在你开的或交给的话题做完时把结论交回 T12，你不用转述。主人问那件事怎么样了，照快照里那个话题的状态答。")
 
 
 # A topic hands the butler a 周期任务 to set too (app/butler_asks.py SCHEDULE_RULE), with 周期任务 on (core/schedules.py enabled):
@@ -837,8 +838,8 @@ PROGRESS_RULE = ("- 主人问某个专项怎么样了、进展到哪了，先照
                  "“现在 / 要你定 / 原因”“下一步”和 Covey 几点自动回看都是 Bridge 按记录现算的，照着说就行，不用转给负责人，"
                  "不要为了问进度用 project_send 叫醒它；要更细再看它的话题（topic_read）。")
 # What a topic may hand the butler besides (core/checkpoint.py SECOND_LOOK_RULE): a read-only topic on another model.
-ASKED_LOOK = ("话题请你另开一个只读话题、换一家模型做或审的，用 topic_start 开普通话题：prompt 写明只读、看什么、交回什么；"
-              "主人点名了哪家才填 harness（basis 照常写）。")
+ASKED_LOOK = ("话题请你另开一个只读话题、换一家模型做或审的，用 topic_start 开普通话题：prompt 写明只读、看什么、要回答什么；"
+              "主人点名了哪家才填 harness（basis 照常写）。结论怎么回到那个话题由 Bridge 管（工具的回复会说），你不用转述。")
 
 
 def project_rules() -> tuple[str, ...]:

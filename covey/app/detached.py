@@ -409,6 +409,7 @@ def after_job(gateway, app, job, ctx) -> None:
     memory_learn.after_turn(gateway, app, job, ctx)  # What the memory learns of the turn (off at COVEY_MEMORY_LEARN=0).
     owner_send.collect(gateway, job, ctx)  # The turn's send_as_owner drafts: 代发草稿 cards (off without a 代答 sender).
     butler_asks.collect(gateway, job, ctx)  # The turn's ask_butler: handed to the butler (off without COVEY_PROJECTS=1).
+    butler_asks.answered(gateway, job, ctx)  # The butler's answer to a topic's ask: a line in that topic's thread.
     collab_after(gateway, job, ctx)  # 协作: an ask settled, a continuation's end, a turn's collab_ask (COVEY_COLLAB=1).
     butler_relay.after_runner(gateway, job, ctx)  # A butler card's quote, a project's receipt, 到点回来看.
 

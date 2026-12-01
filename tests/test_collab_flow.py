@@ -639,3 +639,125 @@ class ViewTest(Case):
         self.assertTrue(again["again"])
         self.assertEqual(self.flow.view(self.ctx, view["id"])["id"], view["id"])
         self.assertEqual([row["id"] for row in self.flow.of_chat(self.ctx, "chat")], [view["id"]])
+
+
+class HandBackTest(Case):
+    """交回 (T1142): a topic handed the butler something with ``back``; the topic the butler opened or handed it to answers in
+    a turn of its own topic, and the asking topic's continuation goes on with that answer. Nothing of the helper's own
+    turns is stopped or queued by the collaboration; one waiting for the owner is waited for."""
+
+    def linked(self, *, after=None):
+        self.helper, self.integrator = self.topic("om_h"), self.topic("om_i")
+        self.root = self.root_turn(self.integrator, [], key="om_ask", text="你也问问 Fable 看看还该问哪些问题")
+        self.queued()
+        first = max(int(row["job_id"]) for row in topic_job_records(self.state, self.helper))
+        found = self.flow.hand_back(self.ctx, "chat", root={"message_id": "om_ask", "job_key": "om_ask", "job_id": 50,
+                                                            "words": self.root["user_text"]},
+                                    integrator=self.integrator, helper=self.helper, text="只读审一遍，列出还该问的问题",
+                                    after=first if after is None else after)
+        self.assertIn("collab", found)
+        return found["collab"]
+
+    def helper_turn(self, mid):
+        """A turn of the helper's own topic queued (as the butler's topic_send would): its job."""
+        from covey.core.topics import remember_topic_message
+
+        app = self.app.apps["claude"]
+        remember_topic_message(self.state, self.helper, "chat", mid)
+        target = app.submission.event_context(app.harness.context, {"chat_id": "chat", "message_id": mid})
+        self.assertEqual(target.topic_id, self.helper)
+        app.submission.enqueue_chat_job(target, "审一遍", "chat", mid, prompt_content="审一遍", sender_id="owner",
+                                        source=turn_source.stamp(turn_source.RELAY, via="butler"))
+        [job] = self.queued()
+        return job
+
+    def test_the_link_is_a_topic_ask_with_no_channel_and_nothing_queued(self):
+        view = self.linked()
+        [ask] = view["asks"]
+        self.assertTrue(view["hand_back"])
+        self.assertEqual((ask["mode"], ask["state"], ask["to"]), (collab.TOPIC_ASK, collab.TAKEN, self.helper))
+        self.assertEqual(self.queued(), [])
+        self.assertFalse((self.state / "topics" / collab.channel_id(view["id"], self.helper)).exists())
+        self.assertTrue(any("去做，做完交回" in text for text in self.said()))
+        # Linked again (the butler's call read twice): the same record, one ask.
+        self.flow.hand_back(self.ctx, "chat", root={"message_id": "om_ask", "job_id": 50}, integrator=self.integrator,
+                            helper=self.helper, text="again")
+        self.assertEqual(len(self.record()["asks"]), 1)
+        self.assertGreater(self.record()["deadline"] - self.record()["created_at"], records.window_seconds())
+
+    def test_the_helpers_own_done_turn_goes_back_and_the_integrator_goes_on_with_it(self):
+        self.linked()
+        job = self.helper_turn("om_h2")
+        said = len(self.said())
+        self.answer(job, "还该问：R1、R5 也换了 session，真实分界在哪？")
+        record = self.record()
+        [ask] = record["asks"]
+        self.assertEqual(ask["state"], collab.READ)
+        self.assertEqual(ask["evidence"]["level"], collab.TOPIC_TURN)
+        [reply] = self.queued()
+        self.assertEqual((reply.topic_id, reply.message_id), (self.integrator, collab.reply_message(record["id"], 1)))
+        self.assertEqual(turn_source.kind(reply), turn_source.REPLY)
+        self.assertIn("[Bridge 交回]", reply.user_text)
+        self.assertIn("R1、R5 也换了 session", reply.user_text)
+        self.assertIn("你也问问 Fable", reply.user_text)  # The owner's words of the root.
+        self.assertTrue(any(text.startswith("↩ 这一轮的结论已交回") for text in self.said()[said:]))
+        # The helper's turn is its own delivery: its record is as it ended.
+        self.assertEqual(find_job_record(self.state, "om_h2")["status"], "done")
+        self.answer(reply, "两家合起来：……")
+        self.assertEqual(self.record()["state"], collab.DONE)
+
+    def test_a_turn_waiting_for_the_owner_is_waited_for_and_the_next_done_one_answers(self):
+        self.linked()
+        job = self.helper_turn("om_h2")
+        upsert_job_record(self.state, job.message_id, status="waiting_user")
+        self.flow.after_runner(job, self.ctx)
+        self.flow.tick(self.ctx)
+        self.assertEqual(self.record()["asks"][0]["state"], collab.TAKEN)
+        self.assertEqual(self.queued(), [])
+        upsert_job_record(self.state, job.message_id, status="continued")
+        self.app.runtime.unregister_reply_job(job)
+        self.answer(self.helper_turn("answer-tok"), "主人答完后的结论")
+        self.assertEqual(self.record()["asks"][0]["reply"]["text"], "主人答完后的结论")
+        [reply] = self.queued()
+        self.assertEqual(reply.topic_id, self.integrator)
+
+    def test_the_owner_stopping_the_helpers_turn_ends_it_with_nothing_handed_back(self):
+        self.linked()
+        job = self.helper_turn("om_h2")
+        upsert_job_record(self.state, job.message_id, status="cancelled", cancel_requested_by="card")
+        self.app.runtime.unregister_reply_job(job)
+        self.flow.after_runner(job, self.ctx)
+        record = self.record()
+        self.assertEqual((record["state"], record["stopped_by"]), (collab.CANCELLED, "owner"))
+        self.assertEqual(self.queued(), [])
+
+    def test_a_day_with_no_answer_ends_it_with_a_line_and_no_continuation(self):
+        self.linked()
+        self.flow.tick(self.ctx, now=time.time() + collab.TOPIC_WINDOW_SECONDS + 60)
+        record = self.record()
+        self.assertEqual((record["state"], record["asks"][0]["state"]), (collab.CANCELLED, collab.EXPIRED))
+        self.assertEqual(self.queued(), [])
+        self.assertTrue(any("不再等它交回" in text for text in self.said()))
+
+    def test_an_integrator_on_a_harness_that_declares_no_collab_may_integrate(self):
+        from covey.app import collab_checks as checks
+        from covey.core.harness import HarnessCapabilities
+
+        integrator = self.topic("om_i")
+        with mock.patch.object(checks, "capabilities", return_value=(self.app.apps["claude"], HarnessCapabilities())):
+            self.assertEqual(checks.admission(self.app.runtime.access, self.app.topics, self.state, "chat",
+                                              checks.participant(self.state, "chat", integrator)), "")
+        reply = {"turn_source": turn_source.make(turn_source.REPLY, asserted_by=turn_source.PARTY_BRIDGE, collab="c")}
+        ask = {"turn_source": turn_source.make(turn_source.ASK, asserted_by=turn_source.PARTY_TOPIC, collab="c", ask="a")}
+        self.assertEqual(turn_source.kind(reply), turn_source.REPLY)
+        self.assertEqual(turn_source.refusal(reply, capabilities=HarnessCapabilities()), "")
+        self.assertNotEqual(turn_source.refusal(ask, capabilities=HarnessCapabilities()), "")
+
+    def test_the_integrators_owner_turn_is_told_what_has_not_come_back(self):
+        view = self.linked()
+        note = collab_flow.waiting_note(self.state, "chat", self.integrator)
+        self.assertIn(self.label(self.helper), note)
+        self.assertIn("做完交回", note)
+        self.assertEqual(collab_flow.waiting_note(self.state, "chat", self.helper), "")
+        self.flow.stop(self.ctx, view["id"], by="card")
+        self.assertEqual(collab_flow.waiting_note(self.state, "chat", self.integrator), "")

@@ -54,7 +54,11 @@ class KindsTest(unittest.TestCase):
                 self.assertEqual(turn_source.refusal({"turn_source": made}, capabilities=FULL), turn_source.SWITCH_OFF)
                 with mock.patch.dict("os.environ", {turn_source.SWITCH: "1"}):
                     self.assertEqual(turn_source.refusal({"turn_source": made}, capabilities=FULL), "")
-                    self.assertIn("没有声明", turn_source.refusal({"turn_source": made}, capabilities=HarnessCapabilities()))
+                    bare = turn_source.refusal({"turn_source": made}, capabilities=HarnessCapabilities())
+                    if made["kind"] == REPLY:  # The integrator's own turn: any Harness integrates (an Antigravity topic too).
+                        self.assertEqual(bare, "")
+                    else:  # An ask runs in a read-only fork of its helper's session: only where that is declared.
+                        self.assertIn("没有声明", bare)
 
     def test_a_kind_a_version_or_a_shape_it_does_not_know_never_runs_and_may_do_nothing(self):
         for value in ({"v": 1, "kind": "lead_wake"}, {"v": 2, "kind": OWNER}, {"v": "1", "kind": OWNER}, {"kind": 3},
