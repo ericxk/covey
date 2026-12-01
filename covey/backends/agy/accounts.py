@@ -14,19 +14,26 @@ are tried in; ``"enabled": false`` turns the whole file off with it kept, ``"ena
 Which account a turn starts on (``pick``): the one 只用这个号 names when there is one (its quota spent, the turn fails and
 waits for it); else the group's active one (Gemini and Claude/GPT each have their own: a model's group, ``group_of``),
 unless it is held out (``held``: spent until its bucket resets, its login failed, paused, or an account directory not
-signed in); then the first in order that is not, which becomes the group's active one. An account stays the active one
-until it fails, so accounts change only on a failure, never back and forth.
+signed in); then the one ``rank`` puts first of those that are not (重置时间最近: by their last /usage reads, nothing
+asked), which becomes the group's active one; with every one held out, the one back first. An account stays the active
+one until it fails, so accounts change only on a failure, never back and forth.
 
 A failure (``Turn.switch``, under the group's switch lock: one topic picks, those failing beside it take its pick) is
 the account's quota only when ``agy -p /usage --output-format json`` (no token spent) shows the group's 5-hour or weekly
 bucket at SPENT or below, or agy's own words say a spent quota (QUOTA_WORDS) and /usage shows NEAR or less or says
-nothing (it may lag a request behind); a passing 429 with quota left changes nothing (the core's retry takes it). The
-account is then held out until that bucket resets and the next one in order that is not held out becomes the group's
-active one: the turn goes on there, its 执行过程 saying whose bucket, until when. An account /usage says nothing of is
-not taken for signed out (``unknown``: asked again the next time); an account whose own turn says its login failed is
-held out until it signs in again (its login file changes) or a 重新检查 finds it working (``recheck``). With none left
-the turn fails as 额度用完 (``Turn.settle``), with when the first comes back: within six hours the core's retry waits for
-it (app/auto_retry.py QUOTA), later only the card says when.
+nothing (it may lag a request behind), or the state already holds it spent (another topic's turn found it out: not
+asked again); a passing 429 with quota left changes nothing (the core's retry takes it). The account is then held out
+until that bucket resets, the others not held out are asked their /usage at once (one read less than FRESH_READ ago
+stands) and the one ``rank`` puts first becomes the group's active one: of those with more than NEAR left, the one whose
+quota resets soonest (what it has left is lost at its reset; an account whose window has not started keeps its quota
+for later), then those with NEAR or less, then those /usage says nothing of. The turn goes on there, its 执行过程 saying
+whose bucket, until when, and what the next one has left. An account /usage says nothing of is not taken for signed out
+(``unknown``: asked again the next time); an account whose own turn says its login failed is held out until it signs in
+again (its login file changes) or a 重新检查 finds it working (``recheck``). With none left the turn fails as 额度用完
+(``Turn.settle``), with when the first comes back: within six hours the core's retry waits for it (app/auto_retry.py
+QUOTA), later only the card says when. For HOLD_RECHECK after that, a new turn of the group whose accounts are all still
+held out is refused before it starts (``refusal``, backends/agy/bridge.py ``start_refusal``) with the same words and
+reset, instead of failing on a spent account again.
 
 Every snapshot of the page (``snapshots``, one a model group, core/quota.py's format) is made from the state alone:
 which account is active, spent until when, signed out or paused, and the last /usage read of each (taken at a switch or
@@ -42,7 +49,8 @@ agy entry in ``<state>/quota/`` has ``recent``: the accounts that ran a turn in 
 
 Records under ``<state>/agy-accounts/``: ``state.json`` ({"active": {group: name}, "spent": {name: {group: epoch}},
 "login": {name: {"at", "mark"}}, "unknown": {name: epoch}, "groups": {model: group}, "usage": {name: {"at", "groups"}},
-"paused": {name: epoch}, "only": name, "switched": {group: {"at", "from", "to", "why"}}, "logins": {name: e-mail}}; an older file's one ``active``
+"paused": {name: epoch}, "only": name, "switched": {group: {"at", "from", "to", "why"}}, "logins": {name: e-mail},
+"exhausted": {group: {"at", "back"}}}; an older file's one ``active``
 name is every group's, its ``login`` epochs hold until then), written under ``state.lock``; ``accounts.log`` (each
 switch and probe; no token, no answer, no prompt) and ``turns.jsonl`` (which account each turn ran on, its run id).
 """
@@ -92,6 +100,9 @@ GROUP_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,20}")  # Another group /usage repor
 LOGIN_WORDS = re.compile(r"OAuth: authenticated successfully as (\S+)")  # The line agy's cli.log keeps of a sign-in.
 LOG_TAIL = 256 * 1024  # How much of the end of cli.log is read for it.
 RECENT_DAYS = 7  # A model group is drawn on the page for an account that ran a turn in it this recently.
+FRESH_READ = 120  # Seconds a /usage read stands at a switch: an account read this recently is not asked again.
+NEVER = float("inf")  # The reset of an account none of whose buckets' clocks runs (``standing``).
+EXHAUSTED = "exhausted"  # In state.json: when a turn of a group last found no account left, and when the first is back.
 WINDOW_LABELS = {"5h": "5 小时额度", "weekly": "周额度"}
 WINDOW_KINDS = {"5h": ("5h", "5 小时"), "weekly": ("7d", "周")}  # /usage's window -> the snapshot's kind and label.
 
@@ -295,6 +306,60 @@ def only_of(state, accounts):
     return next((a for a in accounts if a.name == name), None) if name else None
 
 
+def standing(state, account, group, now) -> tuple:
+    """``(left, reset)`` of ``account`` in ``group`` by its last /usage read (``state["usage"]``): ``left`` its lowest
+    bucket's fraction, a bucket whose reset has passed since the read counted full (None: no read of the group);
+    ``reset`` the earliest reset of a bucket whose clock runs (some of it used, its reset still to come), NEVER when none
+    runs (a window not started: agy says a full bucket resets at 1970, or a whole window from now)."""
+    read = (state.get("usage") or {}).get(account.name)
+    found = ((read.get("groups") or {}).get(group) if isinstance(read, dict) else None) or {}
+    lefts, resets = [], []
+    for bucket in (found.get("buckets") or ()) if isinstance(found, dict) else ():
+        try:
+            left, reset = float(bucket.get("left", 0)), float(bucket.get("reset") or 0)
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if 0 < reset <= now:
+            left = 1.0  # Its window reset since the read.
+        lefts.append(left)
+        if reset > now and left < 1.0:
+            resets.append(reset)
+    return (min(lefts) if lefts else None), min(resets, default=NEVER)
+
+
+def rank(state, account, group, now) -> tuple:
+    """Where ``account`` comes among those a turn of ``group`` may go on in, lowest first (重置时间最近): those known to
+    have more than NEAR left, the one whose quota resets soonest first (what it has left is lost at its reset; one whose
+    window has not started keeps its quota for later); then those with NEAR or less (spent again in a request or two);
+    then those no /usage read says anything of. Equals keep the order they are given in (``min`` takes the first)."""
+    left, reset = standing(state, account, group, now)
+    return (2 if left is None else 1 if left <= NEAR else 0), reset
+
+
+def standing_words(state, account, group, now) -> str:
+    """What the 执行过程 line says of the account a turn went on in: （剩 53%，00:05 重置）; '' with no read."""
+    left, reset = standing(state, account, group, now)
+    if left is None:
+        return ""
+    share = f"剩 {max(0, min(100, int(left * 100 + 1e-9)))}%"
+    if reset != NEVER:
+        return f"（{share}，{when(reset, now)} 重置）"
+    return f"（{share}，还没开始计时）" if left >= 1.0 else f"（{share}）"
+
+
+def coming_back(state, accounts, group, now, real=None) -> list:
+    """``(when, account)`` of each account of ``group`` that comes back by itself (spent until then; not one signed out
+    or paused), soonest first; of the account 只用这个号 names alone when there is one."""
+    only = only_of(state, accounts)
+    found = []
+    for account in ([only] if only else accounts):
+        until = (state.get("spent", {}).get(account.name) or {}).get(group, 0)
+        if (until > now and account.name not in (state.get("paused") or {})
+                and not signed_out(state, account, now, real)):
+            found.append((until, account))
+    return sorted(found, key=lambda row: row[0])
+
+
 def pick(state, accounts, group, now, real=None) -> Account:
     """The account a turn of ``group`` starts on (see the module docstring)."""
     only = only_of(state, accounts)
@@ -303,17 +368,24 @@ def pick(state, accounts, group, now, real=None) -> Account:
     active = next((a for a in accounts if a.name == active_of(state, group)), accounts[0])
     if not held(state, active, group, now, real):
         return active
-    return next((a for a in accounts if not held(state, a, group, now, real)), active)
+    free = [a for a in accounts if not held(state, a, group, now, real)]
+    if free:
+        return min(free, key=lambda a: rank(state, a, group, now))
+    back = coming_back(state, accounts, group, now, real)
+    return back[0][1] if back else active  # All held out: the one back first is the likeliest to answer.
 
 
 def back_at(state, accounts, group, now, real=None) -> float:
-    """When the first account of ``group`` that comes back by itself does (spent until then; not one signed out or
-    paused); 0 when none will."""
-    only = only_of(state, accounts)
-    times = [(state.get("spent", {}).get(a.name) or {}).get(group, 0) for a in ([only] if only else accounts)
-             if a.name not in (state.get("paused") or {}) and not signed_out(state, a, now, real)]
-    times = [t for t in times if t > now]
-    return min(times) if times else 0.0
+    """When the first account of ``group`` that comes back by itself does (``coming_back``); 0 when none will."""
+    back = coming_back(state, accounts, group, now, real)
+    return back[0][0] if back else 0.0
+
+
+def exhausted_words(group, back, count, only="", now=None) -> str:
+    """What a turn of ``group`` that found no account left says: whose quota, and when the first is back."""
+    label = label_of(group)
+    whom = f"只用{only}：它的 {label} 额度用完了" if only else f"{count} 个号的 {label} 额度都用完了或要重新登录"
+    return whom + (f"，最早 {when(back, now)} 恢复" if back else "，没有会自己恢复的号（要重新登录的号登录后再试）")
 
 
 def when(seconds, now=None) -> str:
@@ -364,7 +436,7 @@ class Records:
         ensure_private_dir(self.folder)
         with file_lock(self.folder / "state.lock"):
             state = self.read()
-            for key in ("spent", "login", "groups", "unknown", "usage", "paused", "switched", "logins"):
+            for key in ("spent", "login", "groups", "unknown", "usage", "paused", "switched", "logins", EXHAUSTED):
                 if not isinstance(state.get(key), dict):
                     state[key] = {}
             if not isinstance(state.get("active"), dict):
@@ -539,24 +611,47 @@ class Turn:
                     and held(state, current, self.group, now, self.real)):
                 # Another topic found this account out and picked the next one meanwhile: go on there, nothing asked.
                 return self._go(moved, self.why_held(state, now), code, now, "followed")
-            head = self._spent(failure, now)
+            known = (code != "authentication_error"
+                     and (state.get("spent", {}).get(current.name) or {}).get(self.group, 0) > now)
+            # Already held spent (another topic's turn on it found it out): its /usage is not asked again.
+            if known:
+                self.records.log(f"known run={self.run[:8]} account={current.name} code={code} group={self.group}")
+            head = self.why_held(state, now) if known else self._spent(failure, now)
             if head is None:
                 return None
             if only is not None:
                 return self._none_left(code, now, head)
-            order = self.accounts.index(current) if current in self.accounts else -1
-            for candidate in self.accounts[order + 1:] + self.accounts[:max(order, 0)]:
-                if candidate == current or held(self.records.read(), candidate, self.group, now, self.real):
-                    continue
-                usage = self.usage(candidate)
-                group = (usage or {}).get(self.group)
-                if group is not None and group["left"] <= SPENT:
-                    continue  # read_usage noted it spent until its reset.
-                if usage is None and held(self.records.read(), candidate, self.group, now, self.real):
-                    continue
-                # /usage said nothing of it: not taken for signed out; agy's own answer will say.
-                return self._go(candidate, head, code, now, "switch")
-            return self._none_left(code, now, head)
+            found = self._next(now)
+            if found is None:
+                return self._none_left(code, now, head)
+            candidate, said = found
+            return self._go(candidate, head, code, now, "switch", said)
+
+    def _next(self, now):
+        """``(account, words)`` the turn goes on in, or None when none is left: of the others not held out (in turn after
+        the current one), each /usage read now, all at once (a read less than FRESH_READ ago stands), the one ``rank``
+        puts first; one whose /usage says nothing after all of them (not taken for signed out: agy's own answer will
+        say), with no words."""
+        state = self.records.read()
+        order = self.accounts.index(self.current) if self.current in self.accounts else -1
+        others = [a for a in self.accounts[order + 1:] + self.accounts[:max(order, 0)]
+                  if a != self.current and not held(state, a, self.group, now, self.real)]
+        asked = [a for a in others
+                 if now - float(((state.get("usage") or {}).get(a.name) or {}).get("at") or 0) >= FRESH_READ]
+        silent = set()
+        if asked:
+            with ThreadPoolExecutor(max_workers=min(PROBE_PARALLEL, len(asked)), thread_name_prefix="agy-usage") as pool:
+                silent = {a.name for a, found in zip(asked, pool.map(self.usage, asked)) if found is None}
+        state = self.records.read()
+        free = [a for a in others if not held(state, a, self.group, now, self.real)]  # read_usage held the spent ones.
+        if not free:
+            return None
+        ranks = {a.name: (a.name in silent, *rank(state, a, self.group, now)) for a in free}
+        best = min(free, key=lambda a: ranks[a.name])
+        self.records.log(f"rank run={self.run[:8]} group={self.group} to={best.name} " + " ".join(
+            f"{name}:" + ("silent" if quiet else f"{tier}/{'never' if reset == NEVER else round(reset)}")
+            for name, (quiet, tier, reset) in ranks.items()))
+        return best, "" if best.name in silent else standing_words(state, best, self.group, now)
 
     def why_held(self, state, now) -> str:
         """Why the current account is held out of the group, as the 执行过程 line says it."""
@@ -567,7 +662,7 @@ class Turn:
             return f"{name}暂停了"
         return f"{name}的登录用不了了，要重新登录"
 
-    def _go(self, candidate, head, code, now, why):
+    def _go(self, candidate, head, code, now, why, said=""):
         env = self.env_of(candidate)
         current = self.current
 
@@ -580,13 +675,16 @@ class Turn:
         self.records.turn({"at": round(now), "run": self.run, "account": candidate.name, "group": self.group,
                            "model": str(self.ctx.model or ""), "from": current.name})
         self.current = candidate
-        return env, f"{head}，换{candidate.name}接着做"
+        return env, f"{head}，换{candidate.name}接着做{said}"
 
     def _none_left(self, code, now, head):
         state = self.records.read()
         only = only_of(state, self.accounts)
-        self.exhausted = {"group": self.group, "back": back_at(state, self.accounts, self.group, now, self.real),
-                          "count": len(self.accounts), "only": only.name if only else "", "head": head}
+        back = back_at(state, self.accounts, self.group, now, self.real)
+        self.exhausted = {"group": self.group, "back": back, "count": len(self.accounts),
+                          "only": only.name if only else "", "head": head}
+        # New turns of the group are refused until it is back or HOLD_RECHECK passes (``refusal``).
+        self.records.change(lambda s: s[EXHAUSTED].__setitem__(self.group, {"at": now, "back": back}))
         self.records.log(f"stay run={self.run[:8]} account={self.current.name} code={code} group={self.group} "
                          f"why={'only' if only else 'none-left'}")
         return None
@@ -600,15 +698,48 @@ class Turn:
             return result
         import dataclasses
 
-        label, back = label_of(found["group"]), found["back"]
-        whom = (f"只用{found['only']}：它的 {label} 额度用完了" if found["only"]
-                else f"{found['count']} 个号的 {label} 额度都用完了或要重新登录")
-        detail = whom + (f"，最早 {when(back)} 恢复" if back else "，没有会自己恢复的号（要重新登录的号登录后再试）")
+        back = found["back"]
+        detail = exhausted_words(found["group"], back, found["count"], found["only"])
         code = "quota_exhausted" if back or outcome.error_code != "authentication_error" else "authentication_error"
         changed = dataclasses.replace(outcome, error_code=code)
         limit = {**(result.limit or {}), "reset_at": back, "group": found["group"]} if back else result.limit
         return dataclasses.replace(result, text=changed.summary(detail), outcome=changed, failure_detail=detail,
                                    limit=limit)
+
+
+def refusal(state_dir, model, environ=None, now=None) -> dict | None:
+    """With the accounts on, ``{"reset_at", "group", "detail"}`` when a new turn on ``model`` would only fail: a turn of
+    its group found no account left less than HOLD_RECHECK ago, and every account (只用这个号's alone, when it names
+    one) is still held out of the group, the first back by itself at ``reset_at``. None otherwise: an account free
+    again (its reset passed, it signed in again, a 刷新 found quota), none that comes back by itself (the turn starts and
+    says why), or HOLD_RECHECK passed (one turn starts again to look; failing, it marks the group again), and on any
+    doubt."""
+    now = time.time() if now is None else now
+    try:
+        accounts = load(environ)
+    except ValueError:
+        return None
+    if not accounts:
+        return None
+    state = Records(state_dir).read()
+    group = str((state.get("groups") or {}).get(model or "") or group_of(state_dir, model))
+    mark = (state.get(EXHAUSTED) or {}).get(group) if isinstance(state.get(EXHAUSTED), dict) else None
+    try:
+        since = now - float(mark["at"])
+    except (TypeError, KeyError, ValueError):
+        return None
+    if not 0 <= since < HOLD_RECHECK:
+        return None
+    real = Path((os.environ if environ is None else environ).get("HOME") or Path.home())
+    only = only_of(state, accounts)
+    if any(not held(state, account, group, now, real) for account in ([only] if only else accounts)):
+        return None
+    back = back_at(state, accounts, group, now, real)
+    if back <= now:
+        return None
+    Records(state_dir).log(f"refuse model={model or ''} group={group} back={round(back)}")
+    return {"reset_at": back, "group": group,
+            "detail": exhausted_words(group, back, len(accounts), only.name if only else "", now)}
 
 
 @contextlib.contextmanager

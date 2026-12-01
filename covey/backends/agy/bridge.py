@@ -550,17 +550,24 @@ class AntigravityBackend(BackendRuntime):
         return {**child_process_env(where, device=process_device(ctx)), **covey_home.env(ctx)}
 
     def start_refusal(self, ctx):
-        """(error code, words, reset) when a turn on ``ctx.model`` would only fail, refused before it starts
-        (app/runs.py): its group's quota held (accounts.holding, a spent one's reset said by an earlier turn), or a model
+        """(error code, words, reset, {"group"}) when a turn on ``ctx.model`` would only fail, refused before it starts
+        (app/runs.py): its group's quota held (accounts.holding, a spent one's reset said by an earlier turn; with the
+        accounts on, accounts.refusal: every account still held out of the group a turn found none left in), or a model
         the saved list (``model_catalog``) no longer has. None otherwise, for agy's own default, on a device, and on any
         doubt: the turn then starts and fails as it would."""
         if not ctx.model or device_of(ctx):
             return None
         try:
-            found = None if accounts.configured() else accounts.holding(ctx.state_dir, ctx.model)
-            if found is not None:
-                return "quota_exhausted", failure_words(ctx, "quota_exhausted", "", found["reset_at"], time.time()), \
-                    float(found["reset_at"])
+            if accounts.configured():
+                found = accounts.refusal(ctx.state_dir, ctx.model)
+                if found is not None:
+                    return ("quota_exhausted", found["detail"] + "；这一轮没有开始", float(found["reset_at"]),
+                            {"group": found["group"]})
+            else:
+                found = accounts.holding(ctx.state_dir, ctx.model)
+                if found is not None:
+                    return ("quota_exhausted", failure_words(ctx, "quota_exhausted", "", found["reset_at"], time.time()),
+                            float(found["reset_at"]), {"group": accounts.group_of(ctx.state_dir, ctx.model)})
             catalog = self.model_catalog(ctx)
             if catalog and ctx.model not in catalog:
                 return ("model_unavailable", f"Antigravity 的模型列表里已经没有 {ctx.model}（账号没有它的权限，或它已下线），"

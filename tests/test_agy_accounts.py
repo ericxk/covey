@@ -236,11 +236,57 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(agy_accounts.pick(spent, accounts, "gemini", now), main)
         self.assertEqual(agy_accounts.pick(spent, accounts, "3p", now), b)
         spent["spent"]["主号"] = {"gemini": now + 30}
-        self.assertEqual(agy_accounts.pick(spent, accounts, "gemini", now), b)  # All held out: the active one.
+        self.assertEqual(agy_accounts.pick(spent, accounts, "gemini", now), main)  # All held out: the one back first.
+        spent["paused"] = {"主号": now}
+        self.assertEqual(agy_accounts.pick(spent, accounts, "gemini", now), b)  # Paused: never back by itself.
+        spent = {"active": "副号", "paused": {"副号": now}, "login": {"主号": now + 60}}
+        self.assertEqual(agy_accounts.pick(spent, accounts, "gemini", now), b)  # None comes back: the active one.
         self.assertEqual(agy_accounts.pick({"login": {"主号": now + 60}}, accounts, "gemini", now), b)  # An older file's.
         self.assertEqual(agy_accounts.pick({"paused": {"主号": now}}, accounts, "gemini", now), b)
         self.assertEqual(agy_accounts.pick({"only": "主号", "spent": {"主号": {"gemini": now + 60}}}, accounts, "gemini",
                                            now), main)  # 只用这个号: it, spent or not.
+
+
+class RankTests(unittest.TestCase):
+    """T1153: how the accounts stand by their last /usage reads, what ``pick`` takes when the active one is held out."""
+
+    def test_an_accounts_standing_counts_a_bucket_reset_since_full_and_a_window_not_started_as_never(self):
+        now, a = time.time(), agy_accounts.Account("副号", None)
+
+        def state(*buckets):
+            return {"usage": {"副号": {"at": now - 7200, "groups": {"gemini": {"buckets": [
+                {"window": w, "left": left, "reset": reset} for w, left, reset in buckets]}}}}}
+        never = agy_accounts.NEVER
+        self.assertEqual(agy_accounts.standing({}, a, "gemini", now), (None, never))
+        self.assertEqual(agy_accounts.standing(state(("5h", 0.4, now + 600), ("weekly", 0.7, now + 86400)), a,
+                                               "gemini", now), (0.4, now + 600))
+        self.assertEqual(agy_accounts.standing(state(("5h", 0.0, now - 60)), a, "gemini", now), (1.0, never))  # Reset since.
+        self.assertEqual(agy_accounts.standing(state(("5h", 1.0, 0)), a, "gemini", now), (1.0, never))  # Unused: 1970.
+        self.assertEqual(agy_accounts.standing(state(("weekly", 1.0, now + 7 * 86400)), a, "gemini", now), (1.0, never))
+        self.assertEqual(agy_accounts.standing(state(("5h", 0.4, now + 600)), a, "3p", now), (None, never))
+        self.assertEqual(agy_accounts.rank(state(("5h", 0.08, now + 60)), a, "gemini", now), (1, now + 60))  # NEAR or less.
+        self.assertEqual(agy_accounts.standing_words(state(("5h", 0.534, now + 600)), a, "gemini", now),
+                         f"（剩 53%，{agy_accounts.when(now + 600, now)} 重置）")
+        self.assertEqual(agy_accounts.standing_words(state(("5h", 0.8, 0)), a, "gemini", now), "（剩 80%）")
+
+    def test_a_turn_whose_active_account_is_held_starts_on_the_one_whose_quota_resets_soonest(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, now = Path(temp), time.time()
+            accounts = [agy_accounts.Account("主号", None), agy_accounts.Account("副号", root / "b"),
+                        agy_accounts.Account("副号2", root / "c")]
+            for name in ("b", "c"):
+                (root / name / ".gemini" / "antigravity-cli").mkdir(parents=True)
+                (root / name / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text("fake")
+
+            def read(left, reset):
+                return {"at": now - 600, "groups": {"gemini": {"buckets": [{"window": "5h", "left": left, "reset": reset}]}}}
+            state = {"active": {"gemini": "主号"}, "spent": {"主号": {"gemini": now + 600}},
+                     "usage": {"副号": read(1.0, now + 5 * 3600), "副号2": read(0.5, now + 2 * 3600)}}
+            self.assertEqual(agy_accounts.pick(state, accounts, "gemini", now).name, "副号2")
+            state["usage"]["副号2"] = read(0.05, now + 2 * 3600)  # Little left: after one with its window not started.
+            self.assertEqual(agy_accounts.pick(state, accounts, "gemini", now).name, "副号")
+            state["usage"].pop("副号")  # No read at all: after one known to have quota, however little.
+            self.assertEqual(agy_accounts.pick(state, accounts, "gemini", now).name, "副号2")
 
 
 class TurnSetup(unittest.TestCase):
@@ -309,7 +355,8 @@ class TurnTests(TurnSetup):
         self.assertEqual(second["argv"][second["argv"].index("--conversation") + 1], SID)
         self.assertFalse(Path(second["home"]).exists())  # The account's HOME goes with the turn.
         note, = notes
-        self.assertEqual(note, f"主号的 Gemini 5 小时额度用完了（{agy_accounts.when(reset)} 恢复），换副号接着做")
+        self.assertEqual(note, f"主号的 Gemini 5 小时额度用完了（{agy_accounts.when(reset)} 恢复），换副号接着做"
+                               "（剩 100%，还没开始计时）")
         state = self.state_now()
         self.assertEqual(state["active"], {"gemini": "副号"})
         self.assertEqual(state["switched"]["gemini"]["to"], "副号")
@@ -359,7 +406,7 @@ class TurnTests(TurnSetup):
                 if switched:
                     until = self.state_now()["spent"]["主号"]["gemini"]
                     self.assertAlmostEqual(until, time.time() + 3723, delta=30)  # reset after 1h2m3s
-                    self.assertTrue(notes[0].startswith("主号的 Gemini ") and notes[0].endswith("换副号接着做"), notes)
+                    self.assertTrue(notes[0].startswith("主号的 Gemini ") and "，换副号接着做（剩 100%" in notes[0], notes)
         self.assertEqual(agy_accounts.reset_in("Your quota will reset after 4h12m."), 4 * 3600 + 12 * 60)
         self.assertEqual(agy_accounts.reset_in("You have exhausted your quota on this model."), 0)
 
@@ -367,7 +414,7 @@ class TurnTests(TurnSetup):
         self.accounts(spent={"main": "logged-out"}, b=usage())
         result, runs, notes = self.run_turn()
         self.assertFalse(result.is_error, result.text)
-        self.assertEqual(notes, ["主号的登录用不了了，要重新登录，换副号接着做"])
+        self.assertEqual(notes, ["主号的登录用不了了，要重新登录，换副号接着做（剩 100%，还没开始计时）"])
         self.assertEqual(self.state_now()["login"]["主号"]["mark"], agy_accounts.login_mark(agy_accounts.Account("主号", None),
                                                                                           self.real))
         self.assertEqual(self.probes.read_text().splitlines(), [str(self.own_cli.resolve())])  # Only the next one.
@@ -392,6 +439,21 @@ class TurnTests(TurnSetup):
         self.assertAlmostEqual(spent["副号"]["gemini"], reset + 86400, delta=2)
         # A turn after 主号's reset starts there by itself.
         self.assertEqual(agy_accounts.pick(self.state_now(), agy_accounts.load(), "gemini", reset + 60).name, "主号")
+        # Meanwhile a new turn of the group is refused before it starts (T1153: on 2026-12-01 nine turns in sixteen
+        # minutes each started agy on a spent account and asked /usage again), with the same words and reset.
+        self.probes.write_text("")
+        code, words, back, more = AntigravityBackend().start_refusal(self.ctx)
+        self.assertEqual((code, words, more), ("quota_exhausted", result.failure_detail + "；这一轮没有开始",
+                                               {"group": "gemini"}))
+        self.assertAlmostEqual(back, reset, delta=2)
+        self.assertEqual(self.probes.read_text(), "")  # Nothing asked, nothing started.
+        self.assertIn("refuse model=gemini-4-neon group=gemini", (self.state / "accounts.log").read_text())
+        self.assertIsNone(AntigravityBackend().start_refusal(dataclasses.replace(self.ctx, model="claude-opus-5-5")))
+        state_dir = self.ctx.state_dir
+        # One turn starts again to look once HOLD_RECHECK passed, or as soon as an account is free again.
+        self.assertIsNone(agy_accounts.refusal(state_dir, "gemini-4-neon", now=time.time() + agy_accounts.HOLD_RECHECK + 1))
+        agy_accounts.Records(state_dir).change(lambda s: s["spent"]["副号"].pop("gemini"))  # A 刷新 found quota.
+        self.assertIsNone(agy_accounts.refusal(state_dir, "gemini-4-neon"))
 
     def test_without_a_configuration_or_with_a_broken_one_the_turn_runs_as_it_did(self):
         """Fewer than two accounts, or a file that cannot be used: the accounts are off (the doctor says why)."""
@@ -406,6 +468,94 @@ class TurnTests(TurnSetup):
                 self.assertEqual((result.outcome.error_code, len(runs), notes), ("quota_exhausted", 1, []))
                 self.assertEqual(runs[0]["home"], str(self.real))
         self.assertFalse(self.probes.exists())
+
+
+class NearestResetTests(TurnSetup):
+    """T1153, the owner's rule: an account out of quota goes on in the one with quota whose quota resets soonest (重置时间
+    最近; what it has left is lost at its reset), every candidate's /usage read at once; a window not started, NEAR or
+    less left, or /usage saying nothing come after; an account the state already holds spent is not asked again."""
+
+    def setUp(self):
+        super().setUp()
+        self.third = self.root / "accounts" / "c"
+        self.third_cli = self.third / ".gemini" / "antigravity-cli"
+        self.third_cli.mkdir(parents=True)
+        (self.third_cli / "antigravity-oauth-token").write_text("fake-login")
+        self.config.write_text(json.dumps({"accounts": [{"name": "主号"}, {"name": "副号", "home": str(self.own)},
+                                                        {"name": "副号2", "home": str(self.third)}]}, ensure_ascii=False))
+        self.names = {str(self.real_cli.resolve()): "main", str(self.own_cli.resolve()): "b",
+                      str(self.third_cli.resolve()): "c"}
+
+    def accounts(self, spent=None, **usages):
+        clis = {name: cli for cli, name in self.names.items()}
+        os.environ["FAKE_SPENT"] = json.dumps({clis[k]: v for k, v in (spent or {}).items()})
+        os.environ["FAKE_USAGE"] = json.dumps({clis[k]: v for k, v in usages.items()})
+
+    def probed(self):
+        return sorted(self.names[line] for line in self.probes.read_text().splitlines()) if self.probes.exists() else []
+
+    def fresh(self):
+        for leftover in (self.state / "state.json", self.probes):
+            if leftover.exists():
+                leftover.unlink()
+
+    def test_the_next_account_is_the_one_whose_quota_resets_soonest(self):
+        now = time.time()
+        spent_at, soon, later = now + 2 * 3600, now + 3600, now + 4 * 3600
+        self.accounts(spent={"main": "after-steps"}, main=usage(gemini_5h=0, reset_5h=spent_at),
+                      b=usage(gemini_5h=0.6, reset_5h=later), c=usage(gemini_5h=0.3, reset_5h=soon))
+        result, runs, notes = self.run_turn()
+        self.assertFalse(result.is_error, result.text)
+        self.assertEqual(runs[1]["cli"], str(self.third_cli.resolve()))  # Not 副号, the next in the list.
+        self.assertEqual(notes, [f"主号的 Gemini 5 小时额度用完了（{agy_accounts.when(spent_at)} 恢复），"
+                                 f"换副号2接着做（剩 30%，{agy_accounts.when(soon)} 重置）"])
+        self.assertEqual(self.probed(), ["b", "c", "main"])  # Both candidates asked.
+        self.assertEqual(self.state_now()["active"]["gemini"], "副号2")
+        self.assertIn("rank run=33333333 group=gemini to=副号2 副号:0/", (self.state / "accounts.log").read_text())
+        # The next turn stays on 副号2 though 主号 is back: no going back and forth.
+        self.accounts(main=usage(), b=usage(), c=usage(gemini_5h=0.3, reset_5h=soon))
+        result, runs, notes = self.run_turn()
+        self.assertEqual(([run["cli"] for run in runs], notes), ([str(self.third_cli.resolve())], []))
+
+    def test_a_window_not_started_little_left_or_no_answer_come_after(self):
+        now = time.time()
+        main = usage(gemini_5h=0, reset_5h=now + 3600)
+        cases = (
+            # (副号, 副号2, who goes on, the note's end)
+            (usage(), usage(gemini_5h=0.5, reset_5h=now + 3 * 3600), "c", "（剩 50%，"),  # 副号's window not started.
+            (usage(gemini_5h=0.05, reset_5h=now + 600), usage(gemini_5h=0.5, reset_5h=now + 3 * 3600), "c", "（剩 50%，"),
+            (None, usage(), "c", "（剩 100%，还没开始计时）"),  # 副号's /usage says nothing.
+            (usage(), usage(), "b", "（剩 100%，还没开始计时）"),  # Equals: in turn after the current one.
+            (None, usage(gemini_5h=0, reset_5h=now + 600), "b", "换副号接着做"),  # Only one /usage says nothing of.
+        )
+        for b, c, who, end in cases:
+            with self.subTest(b=b and "usage", c=c and "usage", who=who):
+                self.fresh()
+                self.accounts(spent={"main": "after-steps"}, main=main, **({"b": b} if b else {}), c=c)
+                result, runs, notes = self.run_turn()
+                self.assertFalse(result.is_error, result.text)
+                self.assertEqual(self.names[runs[1]["cli"]], who)
+                self.assertTrue(notes[0].endswith(end) if end.startswith("换") else end in notes[0], notes)
+
+    def test_an_account_already_held_spent_is_not_asked_again_nor_one_read_a_moment_ago(self):
+        self.accounts(c=usage())
+        records = agy_accounts.Records(self.ctx.state_dir)
+        now = time.time()
+        with contextlib.ExitStack() as stack:
+            turn = agy_accounts.Turn(self.ctx, dict(os.environ), agy_accounts.load(), stack, records, RUN)
+            turn.first()
+            self.assertEqual(turn.current.name, "主号")
+
+            def other(state):  # Another topic's turn found 主号 spent; 副号 was read a moment ago.
+                state["spent"].setdefault("主号", {})["gemini"] = now + 600
+                state["usage"]["副号"] = {"at": now - 10, "groups": {"gemini": {"name": "Gemini Models", "models": GEMINI,
+                    "buckets": [{"window": "5h", "left": 0.4, "reset": now + 1800}]}}}
+            records.change(other)
+            env, note = turn({"code": "rate_limited", "error": "429 Too Many Requests"})
+        self.assertEqual(self.probed(), ["c"])  # Not 主号 (held spent), not 副号 (read 10 seconds ago).
+        self.assertEqual(turn.current.name, "副号")  # Its quota resets before 副号2's (not started).
+        self.assertTrue(note.startswith("主号的 Gemini 额度用完了（"), note)
+        self.assertTrue(note.endswith(f"换副号接着做（剩 40%，{agy_accounts.when(now + 1800)} 重置）"), note)
 
 
 class MovedRulesTests(TurnSetup):

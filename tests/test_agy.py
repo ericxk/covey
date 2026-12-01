@@ -443,8 +443,8 @@ class AntigravityTests(unittest.TestCase):
         self.assertIn("gemini-3.8-pro-high 额度用完了", result.failure_detail)
         self.assertIn("恢复", result.failure_detail)
         self.assertNotIn("PRIVATE_DETAIL", result.failure_detail)
-        code, words, reset = self.backend.start_refusal(self.ctx)
-        self.assertEqual((code, reset), ("quota_exhausted", result.limit["reset_at"]))
+        code, words, reset, more = self.backend.start_refusal(self.ctx)
+        self.assertEqual((code, reset, more), ("quota_exhausted", result.limit["reset_at"], {"group": "gemini"}))
         self.assertIn("额度用完了", words)
         # The same group's other models too; another group's not; the hold over after the recheck wait.
         self.assertIsNotNone(self.backend.start_refusal(dataclasses.replace(self.ctx, model="gemini-3.8-flash")))

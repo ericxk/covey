@@ -320,7 +320,8 @@ class BackendRuntime:
 
     def start_refusal(self, ctx: BridgeContext):
         """(error code, words, reset epoch or 0) when a turn on ``ctx`` would only fail the same way, so it is refused
-        before it starts (app/runs.py); None to start it. A backend that knows such a case says so (backends/agy)."""
+        before it starts (app/runs.py); None to start it. A backend that knows such a case says so (backends/agy). A
+        fourth item, a dict, adds its fields to the refused result's ``limit`` (agy's model ``group``)."""
         return None
 
 

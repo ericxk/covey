@@ -498,10 +498,11 @@ class Runs:
         found = self._backend_refusal(ctx)
         if found:
             # The Harness knows the turn would only fail (its model gone from the account, its quota held, T872).
-            code, refused, reset = found
+            code, refused, reset, *more = found
             outcome = ExecutionOutcome("failed", code, cleanup_confirmed=True, protection_confirmed=True)
+            said = more[0] if more and isinstance(more[0], dict) else {}  # The limit's other fields (agy's model group).
             return RunResult(outcome.summary(refused), session_id, True, None, outcome, failure_detail=refused,
-                             limit={"reset_at": reset} if reset else None)
+                             limit={**said, "reset_at": reset} if reset else None)
         return None
 
     def _backend_refusal(self, ctx: BridgeContext):
@@ -512,7 +513,7 @@ class Runs:
         except Exception as exc:  # noqa: BLE001 - a check never stops a turn
             self.runtime.log(f"start check of {self.harness.spec.name} failed: {type(exc).__name__}")
             return None
-        if (not isinstance(found, tuple) or len(found) != 3 or found[0] not in ERROR_CODES or not found[0]
+        if (not isinstance(found, tuple) or len(found) not in (3, 4) or found[0] not in ERROR_CODES or not found[0]
                 or not isinstance(found[1], str)):
             return None
         return found
