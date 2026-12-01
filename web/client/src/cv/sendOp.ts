@@ -3,11 +3,11 @@ import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-q
 import { toast } from 'sonner';
 import type { OutboxRequest, OutboxResponse, RoomResponse, SnapshotResponse, TurnsResponse } from '@shared/api.interface';
 import { fetchOutboxStatus, postOutbox } from '@client/src/api/workbench';
-import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, turnsKey } from '@client/src/hooks/use-workbench';
+import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, projectKey, turnsKey } from '@client/src/hooks/use-workbench';
 import { errorText } from '@client/src/lib/workbench-format';
 import { opWords, type OpPhase } from './opWords';
 import {
-  applyOptimistic, expectation, isMemoryPullKey, patchedPulls, pullId, pullPlan, QUIET_MS, QUIET_WAIT_S, quietGap, settle, shouldUndo, trackReceipt, undoOptimistic,
+  ANY_PROJECT, applyOptimistic, expectation, isMemoryPullKey, patchedPulls, projectsTouched, pullId, pullPlan, QUIET_MS, QUIET_WAIT_S, quietGap, settle, shouldUndo, trackReceipt, undoOptimistic,
   type Optimistic, type Pull, type TrackDeps, type View,
 } from './opTrack';
 
@@ -149,6 +149,10 @@ export async function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: 
   if (r.patchedItems?.length) {
     const have = new Set<string>(plan.all.map(pullId));
     for (const p of patchedPulls(r.patchedItems, body.topic_key)) if (!have.has(pullId(p))) plan.all.push(p);
+  }
+  // 办成了、改到专项（或专项记忆）：开着的专项页重取一次详情（compact=1 时它不随快照刷新，T1089 回归 B）；没开着专项页时不发请求
+  if (r.phase === 'done') {
+    for (const k of projectsTouched(body, r.patchedItems)) void qc.invalidateQueries({ queryKey: k === ANY_PROJECT ? ['project'] : projectKey(k), refetchType: 'active' }, no);
   }
   const settled: Promise<boolean> = settle(deps, plan, r, expectation(body, before, r.message)).catch(() => false);
   void settled.then(() => patchTracked(body.op_id, { settled: true }));

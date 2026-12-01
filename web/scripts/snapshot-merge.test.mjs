@@ -160,3 +160,26 @@ test('K7：话题集合没变（keys_unchanged）沿用上一份的话题，变�
   assert.equal(S.mergeSnapshot(undefined, { synced_at: 's', butler_key: null, projects: [], topics: [], questions_unchanged: true }), null, '没有上一份不能沿用问题');
   assert.equal(S.isSnapshot({ topics: [], projects: [], questions_unchanged: true }), true, '问题没变时不带 questions 也算一份快照');
 });
+
+test('专项详情跟着快照刷新（T1089 回归 B）：增量带回来的专项、整份里 updated_at／记忆条数／文件份数变了的、新冒出来的算改了；没变、只是话题计数变了、没有上一份时不算', () => {
+  const a = proj('a', { updated_at: 10, memory_count: 3, library_count: 1 });
+  const b = proj('b', { updated_at: 20, memory_count: 0, library_count: 0 });
+  const prev = snap([], { projects: [a, b] });
+  assert.deepEqual(S.changedProjects(prev, { projects: [proj('b', { updated_at: 20 })], projects_partial: true }), ['b'], '增量带回来的就是改过的');
+  assert.deepEqual(S.changedProjects(prev, { projects: [], projects_partial: true }), [], '增量里没有专项（只有话题计数变了，走 project_counts）');
+  assert.deepEqual(S.changedProjects(prev, { projects: [a, b] }), [], '整份、什么都没变：一个也不失效（静置 0 请求）');
+  assert.deepEqual(S.changedProjects(prev, { projects: [{ ...a }, { ...b }] }), [], '整份、对象换了但字段一样：不算');
+  assert.deepEqual(S.changedProjects(prev, { projects: [{ ...a, memory_count: 4 }, b] }), ['a'], 'Covey 新记了一条专项记忆');
+  assert.deepEqual(S.changedProjects(prev, { projects: [a, { ...b, library_count: 1 }] }), ['b'], '新加了一份文件');
+  assert.deepEqual(S.changedProjects(prev, { projects: [{ ...a, updated_at: 11 }, b] }), ['a'], '专项本身改过（改记忆正文条数不变时靠它）');
+  assert.deepEqual(S.changedProjects(prev, { projects: [a, b, proj('c', { updated_at: 30 })] }), ['c'], '新冒出来的专项');
+  assert.deepEqual(S.changedProjects(undefined, { projects: [a, b] }), [], '没有上一份（冷启第一份）：专项页挂上时自己取');
+});
+
+test('use-workbench：取到快照后按 changedProjects 只失效开着的专项页（refetchType active）；精简标记可订阅，本地缓存是精简快照时入口就置位', () => {
+  const wb = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../client/src/hooks/use-workbench.ts'), 'utf8');
+  assert.match(wb, /if \(isCompactSnap\(\)\) for \(const k of changedProjects\(prev, res\)\) void qc\.invalidateQueries\(\{ queryKey: projectKey\(k\), refetchType: 'active' \}, no\);/u);
+  assert.match(wb, /if \(boot\.snapshot\.compact === true\) markCompactSnap\(\);/u, '冷启读本地缓存时就置位');
+  assert.match(wb, /if \(r\.compact === true\) markCompactSnap\(\);/u, '线上快照是精简版时置位');
+  assert.doesNotMatch(wb, /refetchInterval[^\n]*projectKey|projectKey[^\n]*refetchInterval/u, '专项详情不加定时轮询');
+});

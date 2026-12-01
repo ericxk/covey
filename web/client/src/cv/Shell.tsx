@@ -19,7 +19,7 @@ import { byNumberDesc, byRecent, isRunning, isWaiting, pref, setPref, steadyAt, 
 import { Avatar, Dot, useTick } from './ui';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { applyChrome, getUi, setCollapsed, useCollapsed } from './store';
-import { BOOT_QUIET_MS, endBootQuiet } from '@client/src/lib/bootQuiet';
+import { bootQuietLeft, endBootQuiet } from '@client/src/lib/bootQuiet';
 import { ThemeToggle } from './ThemeToggle';
 import { listTone } from './topicText';
 import brandMark from './brand/covey.svg';
@@ -831,15 +831,19 @@ const Shell: React.FC = () => {
   useWarmup(warmDelay);
   useMatch('/');
   useChromeColor();
-  // 冷启静默期：首份线上快照落地后再过 600 毫秒才放开动画、过渡和 FLIP（lib/bootQuiet.ts）
+  // 冷启静默期：首份线上快照落地后再过 600 毫秒才放开动画、过渡和 FLIP（lib/bootQuiet.ts）；
+  // 最多 3 秒：离线冷启（只有本地缓存、线上快照一直取不到）时不让动画一直关着
   const [booting, setBooting] = useState<boolean>(true);
   const fetched: boolean = !!data && snapshotFetched();
+  const bootAt = useRef<number>(0);
   useEffect(() => {
-    if (!booting || !fetched) return undefined;
-    const t: number = window.setTimeout(() => {
+    if (!booting) return undefined;
+    if (!bootAt.current) bootAt.current = Date.now();
+    const end = (): void => {
       endBootQuiet();
       setBooting(false);
-    }, BOOT_QUIET_MS);
+    };
+    const t: number = window.setTimeout(end, bootQuietLeft(fetched, bootAt.current, Date.now()));
     return () => window.clearTimeout(t);
   }, [booting, fetched]);
   useScrollMemory();

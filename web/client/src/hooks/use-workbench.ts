@@ -1,5 +1,5 @@
 import { keepPreviousData, replaceEqualDeep, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type {
   OutboxRequest,
   ReportResponse,
@@ -22,7 +22,7 @@ import { isSnapshotUnchanged, type SnapshotReply, type SnapshotWire } from '@sha
 import { askedKeys, needsWarm, warmList, warmMax, warmSig, WARM_CONCURRENCY, WARM_STALE_MS } from '@client/src/cv/warmup';
 import { bootEntry } from '@client/src/cv/snapCache';
 import {
-  calibFailed, calibGotFull, calibHidden, calibOffline, calibOk, calibOnline, calibStart, calibVisible, isSnapshot, mergeSnapshot, pagePollMs, planSnapshot, pollPage,
+  calibFailed, calibGotFull, calibHidden, calibOffline, calibOk, calibOnline, calibStart, calibVisible, changedProjects, isSnapshot, mergeSnapshot, pagePollMs, planSnapshot, pollPage,
   type Calib, type PollPage,
 } from '@client/src/cv/snapshotMerge';
 import { hasOlder, mergeRoomInc, mergeRoomOlder, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore } from '@client/src/cv/feedPage';
@@ -32,6 +32,7 @@ import { createPrefetchQueue } from '@client/src/lib/prefetchQueue';
 import { onIntent } from '@client/src/lib/navIntent';
 import { whenIdle } from '@client/src/lib/idle';
 import { usePaneActive } from '@client/src/lib/keepAlive';
+import { isCompactSnap, markCompactSnap, subscribeCompactSnap } from '@client/src/lib/compactSnap';
 import { useIsDesktop } from './use-breakpoint';
 import type { ProjectDetailResponse, SnapshotProject } from '@shared/api.interface';
 import { fetchProject } from '@client/src/api/workbench';
@@ -66,9 +67,9 @@ let dataRev: string | null = null;
 /** K7：上一份带回来的话题 key 集合哈希、开着的问题的哈希（下次增量带上，没变时服务端不再回 keys、questions） */
 let keysHash: string | null = null;
 let questionsHash: string | null = null;
-/** 快照是不是精简版（compact=1：专项的 memory、library 没下发，进专项页另取） */
-let compactSnap = false;
-export const snapshotCompact = (): boolean => compactSnap;
+/** 快照是不是精简版（compact=1：专项的 memory、library 没下发，进专项页另取）：可订阅，见 lib/compactSnap.ts */
+export const snapshotCompact = isCompactSnap;
+export const useCompactSnap = (): boolean => useSyncExternalStore(subscribeCompactSnap, isCompactSnap, isCompactSnap);
 /** 上一次从线上取到快照的时刻（一碰页面、离它 2 秒以上就补取） */
 let lastSnapAt = 0;
 /** 这次打开网页以后从线上取到过快照没有（预热等它） */
@@ -81,6 +82,8 @@ export function seedBootMeta(): void {
   if (boot) {
     setSyncedAt(boot.snapshot.synced_at);
     syncTopicIndex(boot.snapshot.topics);
+    // 本地缓存的就是精简快照：专项页挂上就取详情，不等首份线上快照（T1089 回归 A）
+    if (boot.snapshot.compact === true) markCompactSnap();
   }
 }
 
@@ -106,7 +109,7 @@ export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'pol
     if (r.data_rev) dataRev = r.data_rev;
     if (r.keys_hash) keysHash = r.keys_hash;
     if (r.questions_hash) questionsHash = r.questions_hash;
-    if (r.compact === true) compactSnap = true;
+    if (r.compact === true) markCompactSnap();
     lastSnapAt = Date.now();
   };
   // K1：数据没变（rev 命中）只回 { unchanged, data_rev, synced_at }：上一份和它的游标照用
@@ -139,6 +142,9 @@ export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'pol
   calib = calibOk(calib);
   snapFetched = true;
   setSyncedAt(res.synced_at);
+  // 专项有改动（增量里带回来了，或整份时 updated_at、记忆条数、文件份数变了）：开着的专项页重取一次详情（T1089 回归 B）。
+  // 只失效 active 的：没开着专项页时一个请求也不发，静置流量不变
+  if (isCompactSnap()) for (const k of changedProjects(prev, res)) void qc.invalidateQueries({ queryKey: projectKey(k), refetchType: 'active' }, no);
   const { cursor: _cursor, ...data } = out;
   syncTopicIndex(data.topics);
   return { ...data, synced_at: null };
@@ -657,16 +663,20 @@ export function useMemoryKeys(keys: readonly { key: string; rev: string }[]): { 
  * /api/projects/:key 补上。快照不是精简版（旧服务端）时不取，照旧用快照里的
  */
 export const projectKey = (key: string): readonly unknown[] => ['project', key];
-export const useProjectDetail = (key: string, enabled = true) =>
-  useQuery<ProjectDetailResponse>({ queryKey: projectKey(key), queryFn: () => fetchProject(key), enabled: enabled && !!key && compactSnap, staleTime: 10_000, gcTime: KEEP_MS, retry: 1 });
+export function useProjectDetail(key: string, enabled = true) {
+  // 订阅精简标记（lib/compactSnap.ts）：冷启时它晚于页面挂上置位也会重画、开始取（T1089 回归 A）
+  const compact: boolean = useCompactSnap();
+  return useQuery<ProjectDetailResponse>({ queryKey: projectKey(key), queryFn: () => fetchProject(key), enabled: enabled && !!key && compact, staleTime: 10_000, gcTime: KEEP_MS, retry: 1 });
+}
 
 /** 专项带上详情里的记忆和文件（精简快照时）；详情还没到时 loading 为真（右栏先画“载入中”，不误闪“暂无”） */
 export function withDetail<P extends Pick<SnapshotProject, 'memory' | 'library'>>(p: P, d: Pick<ProjectDetailResponse, 'memory' | 'library'> | undefined): P {
   return d ? { ...p, memory: d.memory ?? p.memory, library: d.library ?? p.library } : p;
 }
 export function useProjectFull<P extends Pick<SnapshotProject, 'key' | 'memory' | 'library'>>(p: P): { p: P; loading: boolean } {
+  const compact: boolean = useCompactSnap();
   const q = useProjectDetail(p.key);
-  return { p: withDetail(p, q.data), loading: compactSnap && !q.data && !q.isError };
+  return { p: withDetail(p, q.data), loading: compact && !q.data && !q.isError };
 }
 
 /** 悬停专项链接 120 毫秒先取它的详情（精简快照时；触屏不取） */
@@ -677,7 +687,7 @@ export function hoverProject(qc: QueryClient, key: string): { onMouseEnter?: () 
     onMouseEnter: (): void => {
       window.clearTimeout(projTimer);
       projTimer = window.setTimeout(() => {
-        if (compactSnap) void qc.prefetchQuery({ queryKey: projectKey(key), queryFn: () => fetchProject(key, { intent: 'prefetch' }), staleTime: 10_000, gcTime: KEEP_MS });
+        if (isCompactSnap()) void qc.prefetchQuery({ queryKey: projectKey(key), queryFn: () => fetchProject(key, { intent: 'prefetch' }), staleTime: 10_000, gcTime: KEEP_MS });
       }, HOVER_INTENT_MS);
     },
     onMouseLeave: (): void => window.clearTimeout(projTimer),

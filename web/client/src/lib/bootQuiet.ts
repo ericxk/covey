@@ -6,3 +6,10 @@ export const endBootQuiet = (): void => {
   quiet = false;
 };
 export const BOOT_QUIET_MS = 600;
+/** 最长静默多久（从外壳挂上算）：离线冷启时首份线上快照一直不来，到点照样放开 */
+export const BOOT_QUIET_MAX_MS = 3000;
+/** 静默期还剩多久：线上快照到了是再等 600 毫秒，没到是等到挂上后满 3 秒；两样都不超过挂上后 3 秒（纯函数，单测在 scripts/flip.test.mjs） */
+export function bootQuietLeft(fetched: boolean, startedAt: number, now: number): number {
+  const left: number = Math.max(0, startedAt + BOOT_QUIET_MAX_MS - now);
+  return fetched ? Math.min(BOOT_QUIET_MS, left) : left;
+}

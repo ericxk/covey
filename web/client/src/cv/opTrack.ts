@@ -252,6 +252,30 @@ export function patchedPulls(items: ReadonlyArray<{ type: string; key: string }>
   return [...out.values()];
 }
 
+/** 改记忆的几种操作：认不出是哪个专项的（改、删、挪已有条目只带条目 key）时，开着的专项页都重取详情 */
+export const MEMORY_OP_KINDS: readonly string[] = ['memory_edit', 'memory_fix', 'memory_undo', 'forget'];
+/** projectsTouched 里的“认不出是哪个专项”：失效整个 ['project'] 前缀（只有开着的那一个专项页会重取） */
+export const ANY_PROJECT = '*';
+
+/**
+ * 这条操作办成后，哪些专项的详情（compact=1 时专项页另取的 ['project', key]：记忆、文件）要重取（T1089 回归 B）：
+ * 操作本身带的 project_key、payload 里的 project_key（记忆编辑 v43）和 ops 里每一处的 project_key（记忆画布批量），
+ * 回执随带的条目（K5）里 type 为 project 的；改记忆、却一个专项都认不出时是 ANY_PROJECT。纯函数，单测在 scripts/calib.test.mjs
+ */
+export function projectsTouched(body: Pick<OutboxRequest, 'kind' | 'project_key' | 'payload'>, items?: ReadonlyArray<{ type: string; key: string }>): string[] {
+  const out = new Set<string>();
+  const put = (k: unknown): void => {
+    if (typeof k === 'string' && k) out.add(k);
+  };
+  put(body.project_key);
+  const pl: Record<string, unknown> = body.payload ?? {};
+  put(pl.project_key);
+  if (Array.isArray(pl.ops)) for (const op of pl.ops as unknown[]) if (op && typeof op === 'object') put((op as { project_key?: unknown }).project_key);
+  for (const it of items ?? []) if (it.type === 'project') put(it.key);
+  if (!out.size && MEMORY_OP_KINDS.includes(body.kind)) out.add(ANY_PROJECT);
+  return [...out];
+}
+
 /**
  * 等回执：先隔 pollGap(0) 再问第一次，之后问完隔 pollGap(i) 再问（问的时间算在间隔里，新服务端挂着等时不会连着打）。
  * done、failed 马上返回；问不到（网络抖）接着问；等满 ms 是 timeout；gone() 为真（组件卸了）也按 timeout 返回，不再问。

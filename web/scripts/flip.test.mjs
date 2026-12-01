@@ -41,3 +41,14 @@ test('一下冒出太多、刚挂上、冷启静默期都不动画（T1081 二�
   assert.equal(flipAnimates(10, 9, false), false, '一下冒出 9 个（展开侧栏、展开“其余 N 个”）');
   assert.equal(flipAnimates(10, 1, true), false, '冷启静默期');
 });
+
+test('冷启静默期（T1089 补）：线上快照到了再等 600 毫秒；离线冷启（一直没到）挂上后满 3 秒照样放开；两样都不超过 3 秒', async () => {
+  const { bootQuietLeft, BOOT_QUIET_MS, BOOT_QUIET_MAX_MS } = await import('../client/src/lib/bootQuiet.ts');
+  assert.equal(BOOT_QUIET_MS, 600);
+  assert.equal(BOOT_QUIET_MAX_MS, 3000);
+  assert.equal(bootQuietLeft(false, 1000, 1000), 3000, '刚挂上、还没取到：最多等 3 秒');
+  assert.equal(bootQuietLeft(false, 1000, 3500), 500);
+  assert.equal(bootQuietLeft(false, 1000, 9000), 0, '早过了 3 秒');
+  assert.equal(bootQuietLeft(true, 1000, 1200), 600, '取到了：再等 600 毫秒');
+  assert.equal(bootQuietLeft(true, 1000, 3700), 300, '取到时已快满 3 秒：不超过 3 秒');
+});

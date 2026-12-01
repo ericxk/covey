@@ -10,6 +10,7 @@ import { topicSig, syncTopicIndex, useTopicIndexStore } from '../client/src/lib/
 import * as N from '../client/src/lib/navIntent.ts';
 import { fromLite, liteText, mentionsIn, mentionToken, plainMentions } from '../client/src/cv/mention.ts';
 import { Lru } from '../client/src/lib/lru.ts';
+import { isCompactSnap, markCompactSnap, subscribeCompactSnap } from '../client/src/lib/compactSnap.ts';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
@@ -170,7 +171,7 @@ test('保活冻结挡板（T1081 二期）：没放开时父组件重画一律�
 
 test('二期接线：专项详情补齐 compact=1；主题不经外壳重画；编辑器第一次点进才挂；去掉遮罩、毛玻璃和常驻动画', () => {
   const wb = read('hooks/use-workbench.ts');
-  assert.match(wb, /queryFn: \(\) => fetchProject\(key\), enabled: enabled && !!key && compactSnap/u, '精简快照时进专项页取 \/api\/projects\/:key');
+  assert.match(wb, /const compact: boolean = useCompactSnap\(\);\n {2}return useQuery<ProjectDetailResponse>\(\{ queryKey: projectKey\(key\), queryFn: \(\) => fetchProject\(key\), enabled: enabled && !!key && compact,/u, '精简快照时进专项页取 \/api\/projects\/:key；订阅精简标记，冷启晚置位也会取（T1089 回归 A）');
   assert.match(read('cv/ProjectRail.tsx'), /const \{ p, loading \} = useProjectFull\(snapP\);/u);
   assert.match(read('cv/ProjectRail.tsx'), /loading \? <RailWait title="文件" \/>/u, '加载中不误闪“暂无文件”');
   assert.match(read('cv/ProjectBriefOne.tsx'), /p\.library_count \?\? p\.library\?\.length \?\? 0/u);
@@ -199,4 +200,25 @@ test('常驻转圈用长周期：一周期 120 秒转 100 圈（看上去仍 1.2
   }
   assert.match(read('cv/covey.css'), /@keyframes spin-l\{to\{transform:rotate\(36000deg\)\}\}/u);
   assert.match(read('cv/unify.css'), /animation:spin-l 120s linear infinite/u);
+});
+
+test('精简快照标记可订阅（T1089 回归 A）：冷启时页面先挂上、标记后置位，订阅的组件马上收到通知去取专项详情；只通知一次；退订后不再收到', () => {
+  assert.equal(isCompactSnap(), false, '还没取到快照');
+  let n = 0;
+  let seen = null;
+  const off = subscribeCompactSnap(() => {
+    n += 1;
+    seen = isCompactSnap();
+  });
+  markCompactSnap();
+  assert.equal(n, 1, '置位时通知');
+  assert.equal(seen, true, '通知时已经是 true（useSyncExternalStore 读到新值、重画、enabled 变真）');
+  markCompactSnap();
+  assert.equal(n, 1, '已经置位：不再通知（首份线上快照和本地缓存一样时也不白重画）');
+  off();
+  assert.equal(isCompactSnap(), true);
+  const wb = read('hooks/use-workbench.ts');
+  assert.match(wb, /export const useCompactSnap = \(\): boolean => useSyncExternalStore\(subscribeCompactSnap, isCompactSnap, isCompactSnap\);/u);
+  assert.doesNotMatch(wb, /let compactSnap\b/u, '不再有不可订阅的模块变量');
+  assert.match(read('cv/Shell.tsx'), /window\.setTimeout\(end, bootQuietLeft\(fetched, bootAt\.current, Date\.now\(\)\)\)/u, '冷启静默期最多 3 秒（离线冷启兜底）');
 });

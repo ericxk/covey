@@ -164,6 +164,25 @@ export function mergeProjects(prev: readonly SnapshotProject[], res: SnapshotWir
 }
 
 /**
+ * 这次快照里有改动的专项（T1089 回归 B）：精简快照（compact=1）时专项页的记忆、文件另取（['project', key]），不再随快照刷新，
+ * 有改动时要让开着的专项页重取一次。增量（projects_partial）带回来的专项都算改了；整份时和上一份比 updated_at、记忆条数、文件份数，
+ * 新冒出来的也算。只是话题计数变了（project_counts）不算。没有上一份（冷启第一份、没有本地缓存）不算：专项页挂上时自己会取
+ */
+export function changedProjects(
+  prev: Pick<SnapshotResponse, 'projects'> | undefined,
+  res: Pick<SnapshotWire, 'projects' | 'projects_partial'>,
+): string[] {
+  if (!prev) return [];
+  const before = new Map<string, SnapshotProject>(prev.projects.map((p: SnapshotProject) => [p.key, p]));
+  const out: string[] = [];
+  for (const p of res.projects ?? []) {
+    const b: SnapshotProject | undefined = before.get(p.key);
+    if (res.projects_partial || !b || b.updated_at !== p.updated_at || b.memory_count !== p.memory_count || b.library_count !== p.library_count) out.push(p.key);
+  }
+  return out;
+}
+
+/**
  * 把一次响应并进上一份：不是增量（没有 partial）就是它自己；增量时变过的话题盖掉旧的、没变的留着、不在 keys 里的拿掉，
  * 话题的顺序照 keys（服务端按 updated_at 倒序）；projects、questions、asks、同步时间照响应的（它们每次都是整份）。
  * 并不出来（没有上一份、响应没带 keys、keys 里有话题上一份和响应里都没有）返回 null：调用方改取整份。

@@ -323,3 +323,19 @@ test('快照按页分级节拍（T1081 二期）：对话页 2.5/4 秒，设置�
   assert.match(hook, /if \(touchedAt - lastSnapAt > 2000\) void qc\.refetchQueries/u, '一碰页面、离上次取到超过 2 秒就补取');
   assert.match(read('cv/Shell.tsx'), /setPollPath\(loc\.pathname\);/u);
 });
+
+test('写操作改到专项（T1089 回归 B）：操作带的 project_key、记忆编辑的 project_key、批量每一处的 project_key、回执随带的 project 条目都要重取详情；改记忆认不出专项时全部开着的专项页重取；别的操作不取', () => {
+  assert.deepEqual(K.projectsTouched({ kind: 'reopen', project_key: 'p1', payload: {} }), ['p1']);
+  assert.deepEqual(K.projectsTouched({ kind: 'forget', project_key: 'p1', payload: { project_key: 'p1', entry_id: 'm' } }), ['p1'], '同一个只算一次');
+  assert.deepEqual(K.projectsTouched({ kind: 'memory_edit', payload: { v: 43, action: 'add', scope: 'project', project_key: 'p2' } }), ['p2']);
+  assert.deepEqual(K.projectsTouched({ kind: 'memory_edit', payload: { v: 43, action: 'batch', ops: [{ action: 'add', scope: 'project', project_key: 'p3' }, { action: 'edit', key: 'k', base: 'r' }, null] } }), ['p3']);
+  assert.deepEqual(K.projectsTouched({ kind: 'memory_edit', payload: { v: 43, action: 'edit', keys: ['k'] } }), [K.ANY_PROJECT], '改已有条目只带 key：开着的专项页都重取');
+  assert.deepEqual(K.projectsTouched({ kind: 'say', topic_key: 't', payload: {} }, [{ type: 'turn', key: 'x' }, { type: 'project', key: 'p4' }]), ['p4'], '回执随带的条目里有专项');
+  assert.deepEqual(K.projectsTouched({ kind: 'say', topic_key: 't', payload: {} }, [{ type: 'turn', key: 'x' }]), [], '和专项无关：一个请求也不发');
+  assert.deepEqual(K.projectsTouched({ kind: 'seen', topic_key: 't', payload: {} }), []);
+});
+
+test('sendOp：办成了才按 projectsTouched 失效专项详情，只重取开着的（refetchType active）', () => {
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../client/src/cv/sendOp.ts'), 'utf8');
+  assert.match(src, /if \(r\.phase === 'done'\) \{\n {4}for \(const k of projectsTouched\(body, r\.patchedItems\)\) void qc\.invalidateQueries\(\{ queryKey: k === ANY_PROJECT \? \['project'\] : projectKey\(k\), refetchType: 'active' \}, no\);/u);
+});
