@@ -84,7 +84,8 @@ async function pullOf(qc: QueryClient, p: Pull): Promise<void> {
     p.t === 'memory'
       ? ({ queryKey: key, type: 'active', predicate: (q: { queryKey: readonly unknown[] }): boolean => isMemoryPullKey(q.queryKey) } as const)
       : ({ queryKey: key, type: 'active' } as const);
-  const inflight: boolean = qc.getQueryCache().find(filters)?.state.fetchStatus === 'fetching';
+  // 按前缀认（大厅连同专项页的那几份，T1144）：find 只认完全相同的键
+  const inflight: boolean = qc.getQueryCache().findAll(filters).some((q) => q.state.fetchStatus === 'fetching');
   await qc.refetchQueries(filters, no);
   if (inflight) await qc.refetchQueries(filters, no);
 }
@@ -96,7 +97,12 @@ function depsFor(qc: QueryClient, body: Pick<OutboxRequest, 'topic_key'>): { dep
   // 预期的新状态只看有页面在用的轮次（T1130）：话题页没开着时缓存里那份不会再取，停止的预期照它看就永远是“还在做”，改看快照
   const liveTurns = (): TurnsResponse | undefined =>
     body.topic_key && qc.getQueryCache().find({ queryKey: turnsKey(body.topic_key), type: 'active' }) ? turns() : undefined;
-  const room = (): RoomResponse | undefined => qc.getQueryData<RoomResponse>(ROOM_KEY);
+  // 大厅和专项页负责人对话的几份（T1144：专项的那份单独缓存，键以 ROOM_KEY 开头）合起来看：在专项页说的话回来在专项那份里
+  const room = (): RoomResponse | undefined => {
+    const all: RoomResponse[] = qc.getQueriesData<RoomResponse>({ queryKey: ROOM_KEY })
+      .map(([, d]) => d).filter((d: RoomResponse | undefined): d is RoomResponse => !!d);
+    return all.length > 1 ? { ...all[0], turns: all.flatMap((d: RoomResponse) => d.turns) } : all[0];
+  };
   const before = new Set<string>([...(turns()?.turns ?? []), ...(room()?.turns ?? [])].map((t: { key: string }) => t.key));
   return {
     before,

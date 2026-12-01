@@ -168,7 +168,8 @@ export class WorkbenchController {
     return respond(req, res, () => this.svc.turns(key, Number.isFinite(n) ? n : null, since ? String(since) : null, page));
   }
 
-  /** K3（T1082）：不带 after 时 limit（1..200）按一条时间线取最新几条、before（秒）往前翻，响应带 has_more。内容不带“此刻”，给 ETag */
+  /** K3（T1082）：不带 after 时 limit（1..200）按一条时间线取最新几条、before（秒）往前翻，响应带 has_more。内容不带“此刻”，给 ETag。
+   * project（T1144）：专项页的负责人对话，只取这个专项的那部分（增量和分页都是） */
   @Get('room')
   room(
     @Req() req: Request,
@@ -176,12 +177,15 @@ export class WorkbenchController {
     @Query('after') after?: string,
     @Query('limit') limit?: string,
     @Query('before') before?: string,
+    @Query('project') project?: string,
   ): Promise<void> {
     mustBeOwner(req);
     // before 是秒，限在 0 到 1e11（公元 5000 年）之间，越界当没带
     const b: number | null = numParam(before);
     const page = { limit: intParam(limit, 1, ROOM_LIMIT_MAX), before: b !== null && b >= 0 && b < 1e11 ? b : null };
-    return respond(req, res, () => this.svc.room(after ? String(after) : null, page), { etag: true });
+    // 专项的 key 同库里 projects.key（varchar 128）；不是一个串（带了两次）或太长是 400，不悄悄退回整个大厅
+    if (project !== undefined && (typeof project !== 'string' || !project || project.length > 128)) throw new BadRequestException('project 不对');
+    return respond(req, res, () => this.svc.room(after ? String(after) : null, page, project ?? null), { etag: true });
   }
 
   @Get('stats')

@@ -93,9 +93,11 @@ export async function fetchTurns(
 /** 大厅首屏取最近这么多条（K3）；往上翻按 before（秒）分段取 */
 export const ROOM_FIRST = 40;
 
-/** 大厅：after 是上次的 cursor，只取这之后改过的。没有 after 时可带 limit、before（K3，秒）；旧服务端不认，照旧回最近的一大段 */
-export async function fetchRoom(after: string | null, o: ReqOpts & { limit?: number; before?: number } = {}): Promise<RoomWire> {
+/** 大厅：after 是上次的 cursor，只取这之后改过的。没有 after 时可带 limit、before（K3，秒）；旧服务端不认，照旧回最近的一大段。
+ * project（T1144）：专项页的负责人对话，服务端只回这个专项的那部分（增量、分页都是）；旧服务端不认，回的是整个大厅，页面照旧筛 */
+export async function fetchRoom(after: string | null, o: ReqOpts & { limit?: number; before?: number; project?: string | null } = {}): Promise<RoomWire> {
   const params: Record<string, string | number> = {};
+  if (o.project) params.project = o.project;
   if (after) params.after = after;
   else {
     if (o.limit) params.limit = o.limit;

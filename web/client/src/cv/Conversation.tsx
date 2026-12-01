@@ -254,7 +254,9 @@ export const Conversation: React.FC<{
   const { data: snap } = useSnapshot();
   // 大厅不读管家自己的轮次（走 /api/room）：以前大厅开着时另外每 2 秒取一份管家的 200 轮（T1081）
   const tq = useTurns(topicKey, !room || !!room.lead);
-  const rq = useRoomTurns(!!room);
+  // 专项页的负责人对话取这个专项自己的那份（T1144）：以前和大厅共用最近 40 条再筛，专项安静一阵，最近 40 条里没有它的就只剩一行
+  const roomProject: string | null = room?.lead?.project ?? null;
+  const rq = useRoomTurns(!!room, roomProject);
   // 每次重算都给每一轮新建对象（{ ...turn, room_at }），按 key 找回上一次一样的那个（lib/stable.ts），没变的行不重画
   const prevRoom = useRef<RoomTurn[] | null>(null);
   const roomTurns: RoomTurn[] = useMemo(() => {
@@ -530,7 +532,7 @@ export const Conversation: React.FC<{
     }
     if (!older || fetchingOlder) return;
     setFetchingOlder(true);
-    void (room ? loadOlderRoom(qc) : loadOlderTurns(qc, topicKey)).then((got: boolean) => {
+    void (room ? loadOlderRoom(qc, roomProject) : loadOlderTurns(qc, topicKey)).then((got: boolean) => {
       // 取到了才记离底多远（数据进缓存后下一次画才长出来），再放大窗口把它们画上
       const e: HTMLDivElement | null = box.current;
       if (got && e) {

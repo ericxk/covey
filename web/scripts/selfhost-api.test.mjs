@@ -590,6 +590,87 @@ test('灵敏度（T1082）：K2 轮次分页、K3 大厅按时间线分页和 ET
   assert.equal(await detail.text(), '');
 });
 
+test('专项页的负责人对话（T1144）：/api/room?project= 只取这个专项的那部分来分页、增量；大厅最近几条全是别人的也照样有', async () => {
+  const cookie = approved.session;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const t1 = 1764600000;
+  const turn = (key, topic, seq, role, at, extra = {}) => ({ type: 'turn', key, rev: 'r', data: { topic_key: topic, seq, role, status: 'done', body: key,
+    ...(role === 'owner' ? { started_at: at } : { started_at: at - 2, ended_at: at }), ...extra } });
+  const toLead = [{ key: 'lead9', kind: 'lead', number: 0, title: '专项九 负责人', project_key: 'p9', how: '' }];
+  const up = await (await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'project', key: 'p9', rev: 'r', data: { title: '专项九', status: '在做', lead_topic_key: 'lead9', updated_at: t1 } },
+    { type: 'topic', key: 'lead9', rev: 'r', data: { title: '专项九 负责人', state: '空闲', kind: 'lead', project_key: 'p9', updated_at: t1 } },
+    { type: 'topic', key: 't91', rev: 'r', data: { title: '专项九的话题', state: '空闲', number: 91, project_key: 'p9', updated_at: t1 } },
+    { type: 'topic', key: 't81', rev: 'r', data: { title: '别的专项的话题', state: '空闲', number: 81, project_key: 'p8', updated_at: t1 } },
+    turn('lead9:1', 'lead9', 1, 'owner', t1 + 10),
+    turn('lead9:2', 'lead9', 2, 'agent', t1 + 20),
+    turn('lead9:3', 'lead9', 3, 'event', t1 + 25),
+    turn('t91:1', 't91', 1, 'agent', t1 + 28, { relayed_at: t1 + 30 }),
+    turn('t91:2', 't91', 2, 'agent', t1 + 35),
+    turn('t81:1', 't81', 1, 'agent', t1 + 38, { relayed_at: t1 + 40 }),
+    // 管家：你说的 11 交给了负责人（看它后面第一条回答 12 的 handed），13 交给了别的话题
+    turn('bk:11', 'bk', 11, 'owner', t1 + 50),
+    turn('bk:12', 'bk', 12, 'agent', t1 + 55, { handed: toLead }),
+    turn('bk:13', 'bk', 13, 'owner', t1 + 60),
+    turn('bk:14', 'bk', 14, 'agent', t1 + 65, { handed: [{ key: 't81', kind: 'topic', number: 81, title: '', project_key: 'p8', how: '' }] }),
+    // 大厅最近的几条都是别的专项的
+    ...[2, 3, 4].map((n) => turn(`t81:${n}`, 't81', n, 'agent', t1 + 98 + n, { relayed_at: t1 + 100 + n })),
+    { type: 'collab', key: 'c91', rev: 'r', data: { integrator: 't91', helpers: [], state: 'open', updated_at: t1 } },
+    { type: 'collab', key: 'c92', rev: 'r', data: { integrator: 't81', helpers: ['lead9'], state: 'open', updated_at: t1 } },
+    { type: 'collab', key: 'c81', rev: 'r', data: { integrator: 't81', helpers: ['t9'], state: 'open', updated_at: t1 } },
+  ] } })).json();
+  assert.equal(up.upserted, 20, JSON.stringify(up));
+  for (const [id, topic] of [['say-p9', 'lead9'], ['say-p8', 't81']]) {
+    const r = await api('/api/outbox', { method: 'POST', cookie, body: { op_id: id, kind: 'say', topic_key: topic, payload: { text: id, room: true } } });
+    assert.equal(r.status, 201, await r.text());
+  }
+
+  // 大厅最近 3 条一条都不是专项九的（以前专项页就只剩“专项建好了”一行）
+  const hall = await (await api('/api/room?limit=3', { cookie })).json();
+  assert.deepEqual(hall.turns.map((t) => t.key), ['t81:4', 't81:3', 't81:2']);
+  // 按专项取：管家交给负责人的那一问一答、专项里话题的结论、负责人自己（事件行不带）；别的专项、没发到私聊的、交给别人的都不在
+  const p1 = await (await api('/api/room?project=p9&limit=3', { cookie })).json();
+  assert.deepEqual([p1.turns.map((t) => t.key), p1.has_more], [['bk:12', 'bk:11', 't91:1'], true]);
+  assert.equal(p1.butler_key, 'bk');
+  assert.ok(typeof p1.cursor === 'string');
+  assert.deepEqual(p1.outbox.map((o) => o.op_id), ['say-p9']);
+  assert.deepEqual(p1.collabs.map((c) => c.key).sort(), ['c91', 'c92']);
+  const p2 = await (await api(`/api/room?project=p9&limit=3&before=${t1 + 30}`, { cookie })).json();
+  assert.deepEqual([p2.turns.map((t) => t.key), p2.has_more, p2.cursor], [['lead9:2', 'lead9:1'], false, null]);
+  // 不带 limit 也按分页取最新一段（默认 40 条）
+  const whole = await (await api('/api/room?project=p9', { cookie })).json();
+  assert.deepEqual([whole.turns.map((t) => t.key), whole.has_more], [['bk:12', 'bk:11', 't91:1', 'lead9:2', 'lead9:1'], false]);
+
+  // 增量：你刚对管家说的（回答还没交出去）先不带；回答交给负责人以后，回答和你说的那句一起来（你说的那句自己没变）
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [turn('bk:15', 'bk', 15, 'owner', t1 + 200)] } });
+  const head = await (await api('/api/room?project=p9&limit=40', { cookie })).json();
+  assert.ok(!head.turns.some((t) => t.key === 'bk:15'));
+  // 游标取在 bk:15 之后（大厅那份带着它）：bk:15 自己没再变，只能靠它的回答带出来
+  const mark = (await (await api('/api/room?limit=40', { cookie })).json()).cursor;
+  assert.ok(mark >= head.cursor);
+  await sleep(50);
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    turn('bk:16', 'bk', 16, 'agent', t1 + 210, { handed: toLead }),
+    turn('lead9:4', 'lead9', 4, 'agent', t1 + 205),
+    turn('lead9:5', 'lead9', 5, 'event', t1 + 206),
+    turn('t81:5', 't81', 5, 'agent', t1 + 207, { relayed_at: t1 + 208 }),
+  ] } });
+  const inc = await (await api(`/api/room?project=p9&after=${encodeURIComponent(mark)}`, { cookie })).json();
+  assert.deepEqual(inc.turns.map((t) => t.key).sort(), ['bk:15', 'bk:16', 'lead9:4']);
+  assert.equal('has_more' in inc, false);
+  assert.ok(inc.cursor > mark);
+  // 大厅照旧：增量里有别的专项的，没有 bk:15（它没变）
+  const hallInc = await (await api(`/api/room?after=${encodeURIComponent(mark)}`, { cookie })).json();
+  assert.ok(hallInc.turns.some((t) => t.key === 't81:5') && !hallInc.turns.some((t) => t.key === 'bk:15'));
+
+  // 没有这个专项：空的，不退回整个大厅；参数不对是 400
+  const none = await (await api('/api/room?project=nope&limit=5', { cookie })).json();
+  assert.deepEqual([none.turns, none.outbox, none.has_more], [[], [], false]);
+  assert.equal((await api('/api/room?project=', { cookie })).status, 400);
+  assert.equal((await api('/api/room?project=a&project=b', { cookie })).status, 400);
+  assert.equal((await api(`/api/room?project=${'x'.repeat(129)}`, { cookie })).status, 400);
+});
+
 test('灵敏度（T1082）：K5 回执随带条目先落库、回执状态带 patched；K6 取件跳过在途的 seq；旧 Covey 不带参数和以前一样', async () => {
   const cookie = approved.session;
   for (const op of ['k6-a', 'k6-b', 'k5-1']) {

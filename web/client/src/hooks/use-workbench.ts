@@ -343,50 +343,62 @@ export function loadOlderTurns(qc: QueryClient, key: string, untilSeq?: number):
 }
 
 export const ROOM_KEY = ['room'] as const;
+/**
+ * 大厅（不给 project）或专项页负责人对话（T1144）的那一份：专项的单独一份缓存，有自己的游标、往上翻，服务端只回这个专项的部分。
+ * 键以 ROOM_KEY 开头：按 ROOM_KEY 刷新、作废、停取（发件回执后取大厅、撤销记忆后改缓存）时连专项的几份一起
+ */
+export const roomKey = (project?: string | null): readonly unknown[] => (project ? [...ROOM_KEY, 'project', project] : ROOM_KEY);
 
-/** 大厅的几路轮次：按 cursor 增量取，按 key 合并（同一轮的新内容覆盖旧的），发件取最新的。第一次只取最近 ROOM_FIRST 条（K3），往上翻再取 */
-export function useRoomTurns(enabled = true) {
+/** 大厅的几路轮次：按 cursor 增量取，按 key 合并（同一轮的新内容覆盖旧的），发件取最新的。第一次只取最近 ROOM_FIRST 条（K3），往上翻再取。
+ * project：专项页的负责人对话只取这个专项的（T1144；以前取大厅最近 40 条再在页面上筛，专项安静一阵就只剩一行） */
+export function useRoomTurns(enabled = true, project: string | null = null) {
   const qc: QueryClient = useQueryClient();
   const live: boolean = usePaneActive();
+  const key: readonly unknown[] = roomKey(project);
+  // 同上：大厅最近的一段（游标没存，所以第一次取最近一段，和快照里的轮次按 key 合并）。本地快照只存大厅，专项的那份现取
+  const boot = project ? {} : {
+    initialData: (): RoomWire | undefined => bootEntry()?.room ?? undefined,
+    initialDataUpdatedAt: (): number | undefined => bootEntry()?.roomAt || undefined,
+  };
   return useQuery<RoomWire>({
-    queryKey: ROOM_KEY,
+    queryKey: key,
     queryFn: async (): Promise<RoomWire> => {
-      const after: string | null = cursorOf(qc.getQueryData<RoomWire>(ROOM_KEY));
-      const res: RoomWire = await fetchRoom(after, after ? { intent: 'poll' } : { limit: ROOM_FIRST, intent: 'user' });
-      return withCursor(mergeRoomInc(qc.getQueryData<RoomWire>(ROOM_KEY), res), res.cursor ?? after);
+      const after: string | null = cursorOf(qc.getQueryData<RoomWire>(key));
+      const res: RoomWire = await fetchRoom(after, after ? { intent: 'poll', project } : { limit: ROOM_FIRST, intent: 'user', project });
+      return withCursor(mergeRoomInc(qc.getQueryData<RoomWire>(key), res), res.cursor ?? after);
     },
     structuralSharing: keepCursor,
     enabled: enabled && live,
     refetchInterval: SLOW_POLL_MS,
     staleTime: 1000,
     gcTime: KEEP_MS,
-    // 同上：大厅最近的一段（游标没存，所以第一次取最近一段，和快照里的轮次按 key 合并）
-    initialData: (): RoomWire | undefined => bootEntry()?.room ?? undefined,
-    initialDataUpdatedAt: (): number | undefined => bootEntry()?.roomAt || undefined,
+    ...boot,
   });
 }
 
-/** 大厅往上翻到顶：取更早的一段（K3）。旧服务端（没有 has_more）不取 */
-let roomOlder: Promise<boolean> | null = null;
-export function loadOlderRoom(qc: QueryClient): Promise<boolean> {
-  if (roomOlder) return roomOlder;
+/** 大厅（或专项页的负责人对话，T1144）往上翻到顶：取更早的一段（K3）。旧服务端（没有 has_more）不取 */
+const roomOlder = new Map<string, Promise<boolean>>();
+export function loadOlderRoom(qc: QueryClient, project: string | null = null): Promise<boolean> {
+  const id: string = project ?? '';
+  const inFlight: Promise<boolean> | undefined = roomOlder.get(id);
+  if (inFlight) return inFlight;
+  const key: readonly unknown[] = roomKey(project);
   const run = async (): Promise<boolean> => {
-    const cur: RoomWire | undefined = qc.getQueryData<RoomWire>(ROOM_KEY);
+    const cur: RoomWire | undefined = qc.getQueryData<RoomWire>(key);
     if (!cur || !hasOlder(cur)) return false;
     const before: number | null = olderRoomBefore(cur);
     if (before === null) {
       // 说还有更早的，却找不到起点（轮次都没有时刻）：当没有了，别留一个点不动的按钮
-      qc.setQueryData<RoomWire>(ROOM_KEY, (c: RoomWire | undefined) => (c ? withCursor({ ...c, has_more: false }, cursorOf(c)) : c));
+      qc.setQueryData<RoomWire>(key, (c: RoomWire | undefined) => (c ? withCursor({ ...c, has_more: false }, cursorOf(c)) : c));
       return false;
     }
-    const res: RoomWire = await fetchRoom(null, { limit: ROOM_FIRST, before, intent: 'user' });
-    qc.setQueryData<RoomWire>(ROOM_KEY, (c: RoomWire | undefined) => (c ? withCursor(mergeRoomOlder(c, res), cursorOf(c)) : c));
+    const res: RoomWire = await fetchRoom(null, { limit: ROOM_FIRST, before, intent: 'user', project });
+    qc.setQueryData<RoomWire>(key, (c: RoomWire | undefined) => (c ? withCursor(mergeRoomOlder(c, res), cursorOf(c)) : c));
     return res.turns.length > 0;
   };
-  roomOlder = run().catch(() => false).finally(() => {
-    roomOlder = null;
-  });
-  return roomOlder;
+  const p: Promise<boolean> = run().catch(() => false).finally(() => roomOlder.delete(id));
+  roomOlder.set(id, p);
+  return p;
 }
 
 /* 预取（T1081）：全局一个队列，同时最多 2 个在路上，每个只取最近 25 轮、带 prefetch 意图（服务端忙时让路）；

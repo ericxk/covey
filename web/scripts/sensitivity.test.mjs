@@ -121,7 +121,8 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   assert.match(wb, /return withCursor\(mergeRoomInc\(/u, '大厅游标不进缓存的数据');
   assert.equal((wb.match(/structuralSharing: keepCursor/gu) ?? []).length, 3, '话题、大厅、预取都让游标跟着进缓存的对象走');
   assert.doesNotMatch(wb, /turnsCursor|roomCursor/u);
-  assert.match(wb, /\{ limit: ROOM_FIRST, intent: 'user' \}/u, '大厅首屏只取最近一段（K3）');
+  // 专项页的负责人对话（T1144）同一处带上 project，取的是这个专项最近的一段
+  assert.match(wb, /\{ limit: ROOM_FIRST, intent: 'user', project \}/u, '大厅首屏只取最近一段（K3）');
   assert.match(wb, /limit: o\.limit \?\? TURNS_FIRST/u, '话题首屏只取最近一段（K2）');
   for (const f of ['index.tsx', 'selfhost/main.tsx']) assert.match(read(f), /useTransitions=\{false\}/u, f);
   const shell = read('cv/Shell.tsx');
