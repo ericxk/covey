@@ -63,8 +63,8 @@ RESET_IDLE = 24 * 3600  # Idle this long: the cached prompt is long gone, a new 
 DECISIONS = 10  # Entries of the decision log in the pack.
 NOTES_KEPT, DECISIONS_KEPT = 100, 50  # What the record keeps of each list (the memory is core/project_memory.py's).
 TEXT = 200  # Characters of one goal, decision or memory entry (a note's copy in the decision log too).
-# Characters of one note or finish summary (project_note, project_finish): the owner gets it whole (app/project_loop.py
-# report_out), so one longer is refused, not cut (app/project_tools.py text_of strict).
+# 字 of one note or finish summary (project_note, project_finish), counted as the lead counts them (core/text.py zi_count):
+# the owner gets it whole (app/project_loop.py report_out), so one longer is refused, not cut (app/project_tools.py text_of strict).
 NOTE_TEXT = 600
 LINE = 120
 INBOX_ROWS = 20
@@ -359,8 +359,9 @@ def lead_rules(style=None, practice=PRACTICE, *, noted: bool = False, state_dir=
 # The record's lists.
 
 def entry(text, *, limit=TEXT, lines=False, **fields) -> dict:
-    """A row of the record's lists: ``text`` on one line, cut to ``limit``; ``lines``: with its lines kept (core/text.py
-    kept_lines: a note and a finish summary, which the owner reads as Markdown, app/project_loop.py report_body)."""
+    """A row of the record's lists: ``text`` on one line, cut to ``limit`` (None: whole, a note and a finish summary
+    app/project_tools.py text_of held to NOTE_TEXT 字 already); ``lines``: with its lines kept (core/text.py kept_lines: a
+    note and a finish summary, which the owner reads as Markdown, app/project_loop.py report_body)."""
     text = kept_lines(text) if lines else " ".join(str(text or "").split())
     return {"id": secrets.token_hex(3), "at": time.time(), "text": text[:limit], **fields}
 

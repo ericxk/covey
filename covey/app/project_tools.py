@@ -80,12 +80,13 @@ from covey.core.jobs import checkpoint_file, find_job_record, stopped_by_owner, 
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_private_text
 from covey.core.store import directory_store
-from covey.core.text import cut, kept_lines
+from covey.core.text import ZI_RULE, cut, kept_lines, zi_count
 from covey.core.topics import topic_label
 
 KINDS = ("milestone", "thread", "note")  # project_note's. Its W0-2 ``ask`` is asked with project_ask one release more (``project_note``).
 ASK_ORIGIN = "project_ask"  # A question record's and a checkpoint's ``origin``: the lead asked it with project_ask.
 ASK_MAX = 4  # Questions on one card of the lead's (core/butler_tool_specs.py PROJECT_ASK maxItems).
+OVERLONG_ROWS = 5  # The longest lines a refusal of an overlong note names (``overlong``).
 FORGED = "〔负责人写的〕"  # Before a line of the lead's own words that starts with "[Bridge" (``unforged``).
 APPROVAL = "_approval_line"  # The verified approval line project_topic_start/send hand app/butler_topics.py (never the lead's).
 NEW_KINDS = ("rule", "note")  # core/memstore.py's: a 规矩 and a 资料 of the project (``project_remember`` with a ``title``).
@@ -206,16 +207,31 @@ def checklist_gate(state_dir, record) -> tuple:
 
 def text_of(args, name="text", limit=project_lead.TEXT, *, strict=False, lines=False) -> str:
     """``args[name]`` on one line, cut to ``limit``; ValueError when empty. ``strict``: one longer is refused instead (what
-    the owner is sent whole, project_lead.NOTE_TEXT: a cut one ended mid-sentence in his chat). ``lines``: its lines kept
-    (core/text.py kept_lines), for what the owner reads as Markdown (a note, a finish summary: app/project_loop.py
-    report_body); pressed on one line it read as one lump in his chat (T1101)."""
+    the owner is sent whole, project_lead.NOTE_TEXT: a cut one ended mid-sentence in his chat), its length counted in 字 as
+    the lead counts them (core/text.py zi_count), and one within it kept whole. ``lines``: its lines kept (core/text.py
+    kept_lines), for what the owner reads as Markdown (a note, a finish summary: app/project_loop.py report_body); pressed
+    on one line it read as one lump in his chat (T1101)."""
     raw = str(args.get(name) or "")
     text = kept_lines(raw) if lines else " ".join(raw.split())
     if not text:
         raise ValueError(f"{name} 不能为空")
-    if strict and len(text) > limit:
-        raise ValueError(f"{name} 最多 {limit} 字（这次 {len(text)} 字）：精简后再调一次，Bridge 不替你截断。")
+    if strict:
+        if zi_count(text) > limit:
+            raise ValueError(overlong(name, text, limit))
+        return text
     return text[:limit]
+
+
+def overlong(name, text, limit) -> str:
+    """Why ``text`` (over ``limit`` 字, zi_count) is refused: by how much, how 字 are counted, and its longest lines with
+    theirs, so the lead cuts those once and copies the rest. Told only the total in characters, a lead rewrote the whole
+    and guessed again, 739 → 662 → 618, each try a turn at its thinking budget, while it believed it was at 480 (T1129)."""
+    rows = sorted(((zi_count(line), at, line) for at, line in enumerate(text.split("\n"), 1) if line.strip()),
+                  key=lambda row: (-row[0], row[1]))[:OVERLONG_ROWS]
+    longest = "；".join(f"第 {at} 行 {size} 字「{cut(line.strip(), 12)}」" for size, at, line in rows)
+    size = zi_count(text)
+    return (f"{name} 最多 {limit} 字（这次 {size} 字，至少要删 {size - limit} 字；{ZI_RULE}，换行不算）。最长的几行：{longest}。"
+            "删掉或缩短这几行，其余照抄再调一次，不用整段重写；Bridge 不替你截断。")
 
 
 def acted(env, pid, request, what) -> None:
@@ -544,7 +560,7 @@ def project_note(env, request):
     # The note keeps its lines (the owner reads it as Markdown, app/project_loop.py report_body); every reader that shows one
     # line presses it there (project_facts.newest_note, project_lead.outcome_line, the decision log's copy below).
     text = text_of(args, limit=project_lead.NOTE_TEXT, strict=True, lines=True)
-    item = project_lead.entry(text, limit=project_lead.NOTE_TEXT, lines=True, report=report, kind=kind, job=request.job_key)
+    item = project_lead.entry(text, limit=None, lines=True, report=report, kind=kind, job=request.job_key)  # Held by text_of.
 
     def change(data):
         # The decision log's copy keeps project_lead.TEXT on one line (cut): every turn's pack carries the latest DECISIONS of them.
@@ -947,7 +963,7 @@ def project_finish(env, request):
     unmet, items, gaps = checklist_gate(env.state_dir, record)
     if unmet:
         return reply(False, unmet, gate="checklist", unmet=items, gaps=gaps)
-    item = project_lead.entry(written, limit=project_lead.NOTE_TEXT, lines=True, report=True, kind="finish", job=request.job_key)
+    item = project_lead.entry(written, limit=None, lines=True, report=True, kind="finish", job=request.job_key)
 
     def change(data):
         data["state_job"] = request.job_key

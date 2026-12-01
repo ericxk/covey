@@ -152,7 +152,7 @@ MEMBER_DEPLOY_RULE = (
 # What every turn carries (5.9 row 7): when to write, the fields, when and how to ask the user, recovery and files. It names
 # no file: each turn's message gives the checkpoint file. The JSON is the same as before the split; only the words moved.
 # A write rides along with the next command (T1129): written as a step of its own at each phase and each step's end, it cost
-# a Codex turn at max effort one more round of thinking each time, 6.7 writes a turn.
+# one more round of thinking each time; a long turn at max effort wrote 4 on average, a third of them 5 or more.
 CHECKPOINT_RULES = "\n".join((
     "这是执行约定（检查点）：",
     "- 何时写：多阶段或长时间的任务，在开始执行、提交外部任务和等待用户时，把完整 JSON 写入本轮消息里"

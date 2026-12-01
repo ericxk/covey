@@ -405,6 +405,20 @@ def kept_lines(text) -> str:
     return "\n".join(" " * (indent - shared) + words if words else "" for indent, words in out).lstrip(" ")
 
 
+# zi_count in words, for the tools that hold a text to it (core/butler_tool_specs.py project_note, app/project_tools.py).
+ZI_RULE = "汉字和中文标点算 1 字，字母数字等半角字符 2 个算 1 字"
+
+
+def zi_count(text) -> int:
+    """How many 字 ``text`` is as its reader counts them, the way a limit told to a model as "最多 N 字" is held (a lead's note,
+    app/project_tools.py text_of): a full-width character (汉字, 中文标点, and the East Asian ambiguous ones as → and …) is
+    one, two half-width ones (letters, digits, ASCII punctuation, spaces) are one, a line break none; rounded up. The leads
+    counted so; ``len`` came to about twice that for a note with commit ids, paths and figures (T1129: the refused ones
+    averaged 658 characters, 310 of them 汉字 and 中文标点)."""
+    halves = sum(0 if char in "\r\n" else 2 if unicodedata.east_asian_width(char) in "WFA" else 1 for char in str(text or ""))
+    return (halves + 1) // 2
+
+
 def error_reason(exc, limit=160):
     """What an exception said, for a log line and a card: its kind, then its message with what looks like a secret
     hidden (redact), on one line and cut to ``limit`` characters; just its kind when it said nothing."""

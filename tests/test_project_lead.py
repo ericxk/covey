@@ -30,6 +30,7 @@ from covey.backends.claude.argv import stream_argv
 from covey.backends.claude.bridge import ClaudeBackend
 from covey.core import butler_mcp, butler, butler_tool_specs, checkpoint, project_memory, project_proposals, projects, quota_hold
 from covey.core import memory_review, memstore
+from covey.core.text import zi_count
 from covey.core.jobs import find_job_record, job_key, job_path, read_job_record
 from covey.core.topics import topic_file
 from covey.core.harness import CONSULT, LEAD as HELD, READ, TOOL_LIMIT  # LEAD here is the lead topic's id.
@@ -1307,6 +1308,30 @@ class RecordToolsTest(ToolsCase):
         self.assertTrue(self.tool("project_finish", summary=dense)["ok"])
         self.assertEqual(self.reload()["notes"][-1]["text"], dense)
 
+    def test_a_note_is_held_to_its_zi_as_the_lead_counts_them_and_an_overlong_one_says_what_to_cut(self):
+        """T1129: told only "最多 600 字（这次 739 字）", a lead rewrote the whole note and guessed again, 739 → 662 → 618, each
+        try a turn at its thinking budget, while it believed it had cut to 480: ``len`` counted each letter, digit and space
+        of its commit ids, paths and figures as a 字, about twice the 汉字 it counted. The limit counts 字 as it does
+        (core/text.py zi_count: two half-width characters one 字, a line break none) and keeps such a note whole; one over it
+        is refused with how much to cut, how 字 are counted, and the longest lines by number, with theirs and first words."""
+        dense = "\n".join(("第一批迁完：feat/bill-v2 两路都绿 (1a2b3c4d, 5e6f7a8b)。",
+                           *(f"- 导入 run-{n:03d}: 224 -> 135 rows, 10,559 ok, see /data/bill/run-{n:03d}/report.md" for n in range(12))))
+        self.assertGreater(len(dense), project_lead.NOTE_TEXT)
+        self.assertLessEqual(zi_count(dense), project_lead.NOTE_TEXT)
+        self.assertTrue(self.tool("project_note", text=dense, report=True, kind="milestone")["ok"])
+        self.assertEqual(self.reload()["notes"][-1]["text"], dense)  # Whole, not cut at 600 characters.
+        head = "第一批迁完，对账一致。"
+        long_line = "- 导入(1a2b3c4d)去掉旧字段，" + "空值对平" * 160
+        text = "\n".join((head, "- 已派 T153 做第二批", long_line, "- 收尾"))
+        over = self.refused("project_note", text=text, report=True, kind="milestone")
+        size = zi_count(text)
+        self.assertIn(f"最多 {project_lead.NOTE_TEXT} 字（这次 {size} 字，至少要删 {size - project_lead.NOTE_TEXT} 字", over)
+        self.assertIn("2 个算 1 字，换行不算", over)
+        self.assertIn(f"第 3 行 {zi_count(long_line)} 字「- 导入(1a2b3c…」", over)
+        self.assertLess(over.index("第 3 行"), over.index("第 1 行"))  # The longest first.
+        self.assertIn("其余照抄", over)
+        self.assertEqual(self.reload()["notes"][-1]["text"], dense)  # Nothing kept of the refused one.
+
     def test_a_note_and_finish_summary_keep_their_lines_and_one_line_readers_press_them(self):
         """T1101 (2026-12-01): a lead's report of its findings, figures and next steps reached the owner as one lump: the note
         was pressed on one line when it was written. The note and the finish note keep the lines (blanks at their ends and
@@ -1321,11 +1346,11 @@ class RecordToolsTest(ToolsCase):
         record = self.reload()
         self.assertEqual((record["notes"][-1]["text"], record["decisions"][-1]["text"]), (kept, one))
         self.assertEqual(project_facts.newest_note(record), one)
-        # The limit counts the note as kept: its line breaks, not the blanks trimmed.
-        exact = "测\n" * (project_lead.NOTE_TEXT // 2 - 1) + "测" + " \n\n\n "
+        # The limit counts the note as kept, in 字 (core/text.py zi_count): the blanks trimmed and its line breaks are none.
+        exact = "测\n" * (project_lead.NOTE_TEXT - 1) + "测" + " \n\n\n "
         self.assertTrue(self.tool("project_note", text=exact, report=True)["ok"])
-        self.assertEqual(len(self.reload()["notes"][-1]["text"]), project_lead.NOTE_TEXT - 1)
-        self.assertIn(f"这次 {project_lead.NOTE_TEXT + 1} 字", self.refused("project_note", text="测\n" * (project_lead.NOTE_TEXT // 2) + "测"))
+        self.assertEqual(self.reload()["notes"][-1]["text"], exact.rstrip())
+        self.assertIn(f"这次 {project_lead.NOTE_TEXT + 1} 字", self.refused("project_note", text="测\n" * project_lead.NOTE_TEXT + "测"))
         answer = self.tool("project_finish", summary=written)
         self.assertTrue(answer["ok"], answer)
         self.assertIn(f"专项已记为完成：{one}", answer["text"])

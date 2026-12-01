@@ -12,6 +12,7 @@ from covey.core import ask_kinds, topic_first
 from covey.core import env as cenv
 from covey.core.checkpoint import ASK_SHORT
 from covey.core.process_env import env_flag
+from covey.core.text import ZI_RULE
 
 TOPIC = {"type": "string", "description": "话题：T 号（如 T412）或 topic_id"}
 # What a handoff need not say (core/checkpoint.py ASK_RULE): every topic is told when to ask the owner. Short: it is on
@@ -404,7 +405,7 @@ PROJECT_TOOLS = (
                     "不挤成一段，不写标题和表格。kind：milestone 里程碑，thread 话题的结果，note 一般进展。要主人定的事用 project_ask。"
                     "decision 为 true 时也记进决定日志（之后每一轮都看到最近 10 条）。别每步都记。",
      "input_schema": {"type": "object", "required": ["text"], "properties": {
-         "text": {"type": "string", "description": "最多 600 字：第一行写结论，细节可以另起行、写成短列表"},
+         "text": {"type": "string", "description": "最多 600 字（" + ZI_RULE + "）：第一行写结论，细节可以另起行、写成短列表"},
          "report": {"type": "boolean", "description": "要告诉主人为 true；默认 false，只放在卡上"},
          "kind": {"type": "string", "enum": ["milestone", "thread", "note"], "description": "默认 note"},
          "decision": {"type": "boolean", "description": "这是一条定下来的决定为 true"}}}},
