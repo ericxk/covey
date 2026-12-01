@@ -19,7 +19,8 @@ began to be measured; ``demo_devices``), and 设置's 用量 on today (``usage``
 days (``usage_table``): six weeks of made-up turns over the demo's topics and models, ``demo_usage``.
 ``--stability`` shoots nothing and checks instead that the page holds still (docs/testing.md 网页稳定性检查; docs/ui.md 第 8 节
 手感, U24, U25): on a desktop and a phone, each page's first screen shifts (layout shift, CLS) at most MAX_SHIFT, the document
-itself neither scrolls nor overflows sideways, a computer's page titles sit at one height, a phone's composer is at least
+itself neither scrolls nor overflows sideways, nor does the page's own scroller (看板, 话题, 对话, 设置 …: PAGE_SCROLLERS; T1093) overflow
+sideways (the demo has 代发 drafts longer than a phone is wide, ``demo_drafts``), a computer's page titles sit at one height, a phone's composer is at least
 16px (iOS zooms the page into anything smaller), a phone's topic page has no tab bar, and the page cannot be zoomed;
 stability.json in --out says what was measured, and the exit code is 1 when a check fails.
 ``--against <an older build>`` checks that a change of styles changed nothing on the page (docs/testing.md 改样式不改样子):
@@ -36,6 +37,7 @@ only and is stopped, its whole process group, before the script ends.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import signal
@@ -477,6 +479,21 @@ def demo_rail(state, now):
                                                                                  by="demo-job-8", round_=1, now=now)})
 
 
+def demo_drafts(state, now):
+    """Two 代发 drafts of T7 that wait for the owner (core/owner_send.py's records, as app/owner_send.py writes them): one to a
+    person with a long text, one that did not go out, to a group with a long name and a text without a space (a link)."""
+    from covey.core import owner_send
+    t7 = "7" * 32
+    for n, (to, status, text) in enumerate((
+            ("李雷", "drafted", "李雷你好，我们想在下周三之前把登录页的灰度放到 30%，想先确认一下你们那边的监控和回滚预案，"
+                               "以及发布窗口能不能挪到下午两点以后，麻烦看一下"),
+            ("登录页灰度发布协调群（产品、测试、运维、客服）", "unsent",
+             "https://example.invalid/demo-app/release/2026-12/login-page/gray-30-percent/checklist-and-rollback-plan"))):
+        owner_send.write(state, {"id": f"{n + 1:032x}", "ref": f"demo-{n}", "status": status, "topic_id": t7, "chat_id": CHAT,
+                                 "to": {"name": to}, "to_label": to, "text": text, "why": "演示", "created_at": now - 600 + n * 60,
+                                 "updated_at": now - 600 + n * 60, "history": [[status, now - 600 + n * 60, ""]]})
+
+
 def demo_schedules(state, now):
     """周期任务 (T991): one on workdays, one on Fridays turned off, one every 2 hours (each goes to the butler, who routes it); their runs as the
     Bridge writes them (core/schedules.py's records). Returns the ``schedules`` item, pushed as the Bridge pushes it."""
@@ -612,21 +629,27 @@ STABLE_PAGES = {**PAGES, "running": "/topics/" + "8" * 32, "lead": f"/projects/{
                 # Every other route (U27): 话题 as a page, 设置 (a list on a phone) and its pages, 专项一览, 搜索, 新话题, 周期任务
                 "topics": "/topics", "settings": "/settings", "config": "/settings/config", "usage": "/settings/usage?r=7",
                 "projects": "/projects", "search": "/search", "new": "/new", "schedules": "/schedules"}
-# The demo data those pages read, pushed as for --pages (设置's item, 周期任务, 用量).
-STABLE_DATA = ("assist", "schedules", "usage")
+# The demo data those pages read, pushed as for --pages (设置's item, 周期任务, 用量), and 代发 drafts long enough to need
+# more than a phone's width (T1093: the 看板's row of them once made the whole page draggable sideways).
+STABLE_DATA = ("assist", "schedules", "usage", "drafts")
 # A phone's first-level pages: its navigation is only the tab bar at the bottom (U27), so each of them shows it.
 PHONE_FIRST = ("board", "hall", "projects", "topics", "settings")
 # 页面一载入就记布局位移（PerformanceObserver 的 layout-shift，最近有过输入的不算）
 SHIFTS = """(() => { window.__shifts = []; try { new PerformanceObserver((list) => { for (const e of list.getEntries())
     if (!e.hadRecentInput) window.__shifts.push({ v: e.value, n: (e.sources || []).map((s) => s.node && s.node.className
     ? String(s.node.className).slice(0, 40) : '').slice(0, 3) }); }).observe({ type: 'layout-shift', buffered: true }); } catch (e) {} })();"""
-LOOK = """() => { const de = document.documentElement; const h1 = document.querySelector('.cv .main .hd h1');
+# 各页自己竖着滚的那个滚动区（html、body 不滚，T1093）：横向越界时手指能把整页左右拖，露出右边一大块空白
+PAGE_SCROLLERS = ".cv :is(.nb-scroll, .tl-page, .pl-page, .feed, .st-wrap, .lx-page, .scroll, .a-prmob)"
+LOOK = """() => { const PAGE_SCROLLERS = '""" + PAGE_SCROLLERS + """'; const de = document.documentElement; const h1 = document.querySelector('.cv .main .hd h1');
     const box = document.querySelector('.cv .mcomp .ProseMirror, .cv .mcomp textarea, .cv .composer .ProseMirror, .cv .composer textarea');
     const feed = document.querySelector('.cv .feed'); const col = feed && feed.querySelector(':scope > .col');
     return { feed_gap: feed && col && feed.scrollHeight <= feed.clientHeight + 1
                ? Math.round(col.getBoundingClientRect().top - feed.getBoundingClientRect().top) : null,
              shift: (window.__shifts || []).reduce((a, e) => a + e.v, 0), sources: (window.__shifts || []).slice(0, 3),
-             scrolls: de.scrollHeight > de.clientHeight + 1, overflows: de.scrollWidth > de.clientWidth + 1,
+             scrolls: de.scrollHeight > de.clientHeight + 1, wide: [...document.querySelectorAll(PAGE_SCROLLERS)]
+               .filter((e) => !e.closest('.kp-off') && e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1)
+               .map((e) => '.' + String(e.className).trim().split(/\\s+/).join('.') + ' ' + e.scrollWidth + '/' + e.clientWidth),
+             overflows: de.scrollWidth > de.clientWidth + 1,
              title_y: h1 ? Math.round(h1.getBoundingClientRect().top) : null, tabs: !!document.querySelector('.cv .nb-tabs a'),
              input_px: box ? parseFloat(getComputedStyle(box).fontSize) : null,
              viewport: (document.querySelector('meta[name=viewport]') || {}).content || '',
@@ -642,6 +665,8 @@ def stability_problems(looks):
                 bad.append(f"{size} {name}: 首屏位移 {look['shift']:.3f}，超过 {MAX_SHIFT}（{look['sources']}）")
             if look["scrolls"] or look["overflows"]:
                 bad.append(f"{size} {name}: 整页{'能上下滚' if look['scrolls'] else ''}{'横向溢出' if look['overflows'] else ''}")
+            if look.get("wide"):
+                bad.append(f"{size} {name}: 页的滚动区横向溢出（{'；'.join(look['wide'])}）")
             if "user-scalable=no" not in look["viewport"].replace(" ", ""):
                 bad.append(f"{size} {name}: viewport 没禁缩放（{look['viewport']}）")
             if (look.get("feed_gap") or 0) > MAX_FEED_GAP:
@@ -931,6 +956,8 @@ def main(argv=None):
             extra = demo_assist(state, now) if any(name in EXTRA for name in pages) else ()
             if "rail" in pages:
                 demo_rail(state, now)
+            if "drafts" in pages:
+                demo_drafts(state, now)
             if any(name.startswith("usage") for name in pages):
                 demo_usage(state, now)
             if "memory" in pages:
@@ -952,7 +979,12 @@ def main(argv=None):
                 extra = [web_sync.item("settings", web_sync.SETTINGS_KEY, {**each["data"], "home": block})
                          if each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY else each for each in extra]
                 extra = [*extra, web_sync.item("settings", web_sync.HOME_FILES_KEY, files)]
-            print("pushed", push(state, base, key_file, now, extra), "items")
+            from unittest import mock
+
+            from covey.app import owner_send
+            # 代发要一个代答发送器（公司扩展才有）：演示里假装有，草稿才推到页面上
+            with mock.patch.object(owner_send, "available", return_value=True) if "drafts" in pages else contextlib.nullcontext():
+                print("pushed", push(state, base, key_file, now, extra), "items")
             if args.stability:
                 bad = stability(base, login(base, key_file.read_text().strip()), out, args.browser)
                 print("\n".join(bad) if bad else "页面稳定：首屏位移、标题高度、整页滚动和缩放、对话从顶上排、手机输入框和标签栏都在规矩内", out / "stability.json")

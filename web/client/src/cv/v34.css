@@ -32,6 +32,13 @@
 /* 手机：标题占一行，回看和草稿那一行换到下面，写全、不再把标题挤成一个字 */
 .cv.m .v34-row{flex-wrap:wrap;gap:6px 10px}
 .cv.m .v34-tt{max-width:calc(100% - 90px)}
-.cv.m .v34-row .v34-later,.cv.m .v34-row .v34-drafts{flex:1 1 100%;flex-wrap:wrap}
-.cv.m .v34-lt{white-space:normal}
+.cv.m .v34-row .v34-later,.cv.m .v34-row .v34-drafts{flex:1 1 100%}
+.cv.m .v34-row .v34-later{flex-wrap:wrap}
+.cv.m .v34-lt{white-space:normal;overflow-wrap:anywhere}
+/* 草稿一条一行竖着排（.v34-drafts 是 flex-direction:column），手机上不能给它加 flex-wrap：竖排一允许换列，每列就按最长那条的整行宽度排，
+   省略号失效，整页被撑宽、能左右拖（T1093）。手机上一条草稿照字排开、写全，「去飞书确认」跟在字后面 */
+.cv.m .v34-draft{display:block;line-height:1.5;overflow-wrap:anywhere}
+.cv.m .v34-draft svg{display:inline-block;vertical-align:-2px;margin-right:6px}
+.cv.m .v34-dt{white-space:normal;overflow:visible}
+.cv.m .v34-go,.cv.m .v34-draft .t3{margin-left:8px;white-space:nowrap}
 .cv .afoot-list .afoot-sub{font-weight:500;color:var(--t3);font-size:11px;margin-top:2px}

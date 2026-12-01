@@ -52,7 +52,8 @@
   .cv .rp-row{grid-template-columns:minmax(0,1fr);padding:12px}
   .cv .rp-act{gap:8px;padding-top:4px}
   .cv .rp-act .st-link{min-height:40px;min-width:56px;justify-content:center;padding:0 10px;font-size:14px}
-  .cv .rp-edit{flex-direction:column;align-items:stretch}
+  /* 竖排时去掉上面那条 flex-wrap：竖排一允许换列，这一列就按最宽那一项的整行宽度排，顶出卡片（T1093，同看板的代发草稿） */
+  .cv .rp-edit{flex-direction:column;flex-wrap:nowrap;align-items:stretch}
   .cv .rp-f{flex-wrap:wrap}
   .cv .rp-f:first-child{flex:none}
   .cv .rp-f .st-in-t{flex:1 1 0;width:100%}

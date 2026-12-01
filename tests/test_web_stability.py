@@ -50,6 +50,19 @@ class StabilityRulesTest(unittest.TestCase):
             problems = web_shots.stability_problems(looks)
             self.assertTrue(problems and words in problems[0], (change, problems))
 
+    def test_a_page_whose_own_scroller_overflows_sideways_fails(self):
+        # T1093：html、body 不滚，横向越界的是看板自己的滚动区（代发草稿撑宽了一行），手指能把整页左右拖
+        looks = steady()
+        looks["phone"]["board"]["wide"] = [".a-scroll.nb-scroll 840/390"]
+        self.assertEqual(web_shots.stability_problems(looks), ["phone board: 页的滚动区横向溢出（.a-scroll.nb-scroll 840/390）"])
+        looks["phone"]["board"]["wide"] = []
+        self.assertEqual(web_shots.stability_problems(looks), [])
+
+    def test_the_stability_data_has_drafts_wider_than_a_phone(self):
+        self.assertIn("drafts", web_shots.STABLE_DATA)
+        for box in ("nb-scroll", "tl-page", "feed", "st-wrap"):
+            self.assertIn(box, web_shots.PAGE_SCROLLERS)
+
     def test_a_phone_first_level_page_keeps_its_tab_bar(self):
         for name in ("board", "topics", "settings"):
             looks = steady()

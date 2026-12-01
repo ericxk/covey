@@ -57,6 +57,8 @@ npm run build:selfhost           # 自托管版：服务端和前端构建到 di
 
 单测一共 47 组：工作台 44 组（`test:report` 到 `test:status`，加 `test:briefone`：专项页一页简报按持球方分块，加 `test:assist`：设置页「辅助模型」小表每行写什么、什么颜色，加 `test:optrack`：发出的操作怎么等、回执后拉什么、气泡写什么；`test:snapmerge`：快照增量怎么并进上一份；`test:upgrade`：版本与更新的每句话、按钮能不能点、发件 upgrade 的校验；`test:progress`：专项「进度」三栏（负责人还没写简报时显示）的分栏、解锁、依赖图和服务端过滤；`test:brief`：专项「简报」标签的动作状态、话题的位置和影响、任务图、缺口和服务端过滤；`test:quota`：「账号与额度」页；`test:schedules`：「周期任务」页的规则写法、下一次时刻（UTC+8）、表单和“交给谁”的选项、发件 schedule_save 和 schedule_remove 的校验；`test:boardrail`：看板右栏的最近交付、机器、额度、用量每块写什么；`test:theme`：深色、浅色切换图标放在哪、怎么叫，设置页不再有「外观」一块；`test:session`：管家和负责人的会话体检，圆环画多少、什么颜色、点开每行写什么，和服务端的校验，加 `test:unread`：大厅的未读位置、分界线和浮动按钮两段，加 `test:snapcache`：首屏本地快照的键、上限、缩档、过期、身份和清除，加 `test:zoom`：看大图的缩放算法和取图结果怎么写），自托管 3 组（`test:selfhost-logic` 12 条，纯逻辑；`test:selfhost-tls` 10 条，公网 HTTPS 的证书；`test:selfhost-api` 28 条，先构建自托管服务端，再起真服务把密钥、登录、会话、频控、登出、版本与更新和公网 HTTPS 走一遍）。
 
+另有 `test:phonewide`：样式表里竖排的 flex 盒子在哪种屏宽下都不会同时允许换列（竖排一换列，每列按最长那一项的整行宽度排，省略号失效、整页被撑宽能左右拖），手机一级页竖着滚的滚动区横向不滚；真浏览器里量页滚动区宽度的是 `scripts/web_shots.py --stability`（见 [测试与验收](../docs/testing.md)）。
+
 部署脚本的测试（不连飞书，用假的 lark-cli 和本机 git 仓库），在 covey 仓库根目录：
 
 ```bash
