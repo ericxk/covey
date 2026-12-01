@@ -68,7 +68,7 @@
 | 已下线功能的旧卡片（点了只回一句已下线，如敏感词脱敏、独立复核、记忆的“升为全局”和专项卡上删记忆、汇总里的“记下”、设置卡上选工作区和运行方式等旧按钮） | `app/card_actions.py` 的 `MOVED_CARDS`（`MEMORY_RETIRED`、`WORKSPACE_KINDS` 两组）、`app/card_routing.py` 的 `moved_card` | [已下线的功能](docs/legacy.md) |
 | 官方拒绝与停止 | `app/policy_guard.py`、`core/model_policy.py`、`backends/claude/policy.py`；cyber/bio 拒绝换旧模型重试一次 `app/policy_retry.py` | [policy-stop.md](docs/policy-stop.md) |
 | 任务进程与 `runs/` 协议 | `app/detached.py`、`app/runner_spawn.py`、`app/runner_ipc.py`、`app/runner.py`、`core/run_dir.py` | [排队与任务进程](docs/architecture.md#排队与任务进程)、[跨版本检查](docs/testing.md#任务进程协议与跨版本检查) |
-| 记录、状态与锁 | `core/jobs.py`、`core/statuses.py`、`core/store.py`、`core/locks.py` | [状态与并发](docs/architecture.md#状态与并发) |
+| 记录、状态与锁 | `core/jobs.py`、`core/statuses.py`、`core/store.py`、`core/locks.py`；本机实时通道（`COVEY_LIVE_CHANNEL`）`core/live_channel.py`、`core/live_book.py`、`app/live.py` | [状态与并发](docs/architecture.md#状态与并发)、[本机实时通道](docs/runtime-locks.md#本机实时通道) |
 | Harness 与后端；同一账号的供应商只列一次 | `core/harness.py`、`core/roster.py`、`core/providers.py`、`backends/<名字>/bridge.py`；`core/same_account.py`、`app/launch_models.py` 的 `fold_same_account` | [Harness 接口](docs/architecture.md#harness-接口)、[harnesses.md](docs/harnesses.md) |
 | Skills（`./scripts/install_skills.sh` 把 `skills/*` 同步给 Codex 和 Claude Code；每个一个目录：`SKILL.md` 加 `agents/openai.yaml`） | `skills/harness-bridge-onboarding/`（带新人装机器人）、`skills/change-walkthrough/`（大改动的一页走读） | [deploy.md](docs/deploy.md) |
 | 扩展（`COVEY_EXTENSIONS` 或 `extensions/enabled` 启用的包，核心不按名字引用；扩展自带 README） | `core/extensions.py`（manifest 并进 `core/roster.py`、`core/providers.py` 的表，`features(app)` 并进 `app/unified.py` 的 `self.features`） | [扩展](docs/architecture.md#扩展) |
@@ -167,6 +167,7 @@
 | `app/lead_harness.py` | What Harness, model and budget a project's lead runs with, COVEY_PROJECTS=1 |
 | `app/leftovers.py` | After a turn's backend has closed, the processes its commands left running |
 | `app/limit_notice.py` | One notice in the owner's private chat when several topics stopped on the same cause with an automatic retry … |
+| `app/live.py` | The 本机实时通道 at the Bridge and in a task runner |
 | `app/memguard_alerts.py` | The memory watchdog's alerts, sent by the Bridge |
 | `app/memory_collect.py` | What the owner said in a topic's turn that holds from now on, or asked to be noted, becomes memory, and a … |
 | `app/memory_learn.py` | 记忆自己长, one turn at a time |
@@ -435,6 +436,7 @@
 | `core/knowledge.py` | 知识条目: short entries the owner asked to be remembered ("记一下"), kept in one place so every Harness reads them … |
 | `core/limit_reset.py` | When a model limit resets, and what a passing server fault looks like, read off Claude Code's own output … |
 | `core/listen.py` | Where a local server listens (`parse_bind`: `[::]:10601`, `0.0.0.0:10601` or a bare port, meaning `[::]` |
+| `core/live_book.py` | The Bridge's copy of running tasks' traces and checkpoints, as the 本机实时通道 brings them |
 | `core/live_channel.py` | The 本机实时通道: what a task runner writes reaches the Bridge's memory as it is written, over a Unix datagram … |
 | `core/locks.py` | Resource-scoped locks |
 | `core/logs.py` | Logs of a state directory |

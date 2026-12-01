@@ -114,6 +114,7 @@ def service_rows(row, state, root_arg) -> list:
                          "（见 docs/troubleshooting.md）")
         rows.append((FAULT, f"机器人 {name} 有问题：{generation}{'；'.join(problems)}", next_step))
     rows += storage_rows(_dict(_dict(row.get("bridge")).get("storage")), state, log)
+    rows += live_rows(_dict(_dict(row.get("bridge")).get("live")), log)
     pairs = [pair for pair in row.get("switches") or () if isinstance(pair, (list, tuple)) and len(pair) == 2]
     if pairs:
         rows.append((INFO, f"设了 {len(pairs)} 个可选开关：" + "、".join(f"{key}={value}" for key, value in pairs),
@@ -204,6 +205,24 @@ def storage_rows(storage, state, log) -> list:
         worst = max(slow, key=lambda one: one.get("seconds") or 0)
         rows.append((NOTE, f"最近 {len(slow)} 次持锁或读盘超过 2 秒，最长 {worst.get('seconds')} 秒：{worst.get('what')}"
                            f"（{clock(worst.get('at'))}）", f"调用栈在日志里：grep 'slow ' {log}"))
+    return rows
+
+
+def live_rows(channel, log) -> list:
+    """The 本机实时通道's rows (app/live.py snapshot): [] when it is off; one line of what it carried, and one for a record
+    directory whose catch-up from the disk has been stuck a while (the pages still move by the channel meanwhile)."""
+    if not channel:
+        return []
+    counts = _dict(channel.get("counts"))
+    carried = "、".join(f"{word} {counts[kind]}" for kind, word in (("rec", "记录"), ("trace", "执行过程"), ("cp", "检查点"))
+                       if counts.get(kind))
+    text = f"本机实时通道开着：{int(channel.get('runners') or 0)} 个任务进程报到过" + (f"，收到{carried}" if carried else "，还没收到消息")
+    lost = int(channel.get("dropped") or 0) + sum(int(n or 0) for n in _dict(channel.get("refused")).values())
+    rows = [(INFO, text + (f"；没送到或被拒的 {lost} 条，由读盘补上" if lost else ""), "")]
+    stuck = [f"{folder} {state.get('busy')} 秒" for folder, state in _dict(channel.get("follow")).items()
+             if isinstance(state, dict) and (state.get("busy") or 0) > 30]
+    if stuck:
+        rows.append((NOTE, f"本机实时通道的读盘追赶卡住：{'、'.join(stuck)}；在跑的任务照常经通道更新", f"看日志：grep 'live channel' {log}"))
     return rows
 
 

@@ -154,6 +154,29 @@ class SignalTest(WiringCase):
         self.assertIsNot(live.waiter("om_sig"), event)
 
 
+class DiagnosticsTest(WiringCase):
+    def test_the_health_snapshot_and_the_doctor_say_what_the_channel_carries(self):
+        from covey.service.doctor_words import NOTE, INFO, live_rows
+        self.assertIsNone(live.snapshot())
+        self.start()
+        sender = live_channel.Sender(self.state)
+        self.addCleanup(sender.close)
+        sender.hello("om_x", "rel", "start")
+        sender.record("jobs", "om_x.json", b'{"revision": 1, "status": "running"}', 1)
+        deadline = time.monotonic() + 5
+        while live.hub().counts["rec"] < 1 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        found = live.snapshot()
+        self.assertEqual((found["runners"], found["counts"]["rec"]), (1, 1))
+        self.assertEqual(set(found["follow"]), set(live_channel.FOLDERS))
+        rows = live_rows(found, "bridge.log")
+        self.assertEqual([mark for mark, _, _ in rows], [INFO])
+        self.assertIn("本机实时通道开着：1 个任务进程报到过，收到记录 1", rows[0][1])
+        found["follow"]["jobs"]["busy"] = 45.0
+        self.assertEqual([mark for mark, _, _ in live_rows(found, "bridge.log")], [INFO, NOTE])
+        self.assertEqual(live_rows({}, "bridge.log"), [])
+
+
 class BridgeWriteTest(WiringCase):
     def test_the_bridges_own_write_is_in_memory_before_its_listeners_hear(self):
         upsert_job_record(self.state, "om_b", status="queued", topic_id="t", job_id=1)

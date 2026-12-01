@@ -19,7 +19,7 @@ from covey.core.statuses import ENDED
 from covey.core.store import directory_store, notify
 
 RELEASE = Path(__file__).resolve().parents[2].name  # A runner's release, in its hello (the diagnostics).
-LOG_EVERY = 60.0  # A failure handling a message is logged once in this long.
+LOG_EVERY = 60.0  # A failure handling a message is logged once in this long; what came, once a minute (``report``).
 
 _hub = None
 
@@ -38,6 +38,8 @@ class Hub:
         self.dropped = {}  # pid -> how many messages that runner said it dropped (its latest ``d``)
         self.last_at = None  # monotonic time of the latest message
         self.logged_at = 0.0
+        self.reported_at = time.monotonic()
+        self.reported = collections.Counter()  # ``counts`` as of the last report
         self.thread = None
         # Running tasks' traces and checkpoints (core/live_book.py): what the web page reads of them while they run.
         self.book = LiveBook(load=lambda key, start, end: trace_store.read_range(self.state, key, start, end), notify=notify)
@@ -77,6 +79,8 @@ class Hub:
                     return
                 time.sleep(0.5)
                 continue
+            if time.monotonic() - self.reported_at >= LOG_EVERY:
+                self.report()
             if got is None or self.stopped.is_set():
                 continue
             try:
@@ -109,6 +113,31 @@ class Hub:
                                            "at": time.time()}
             while len(self.runners) > 256:
                 self.runners.pop(next(iter(self.runners)))
+
+    def report(self):
+        """One log line of what came in the last minute, when anything did, and of a follow thread stuck on the disk."""
+        self.reported_at = time.monotonic()
+        came = {kind: count - self.reported.get(kind, 0) for kind, count in self.counts.items() if count > self.reported.get(kind, 0)}
+        self.reported = collections.Counter(self.counts)
+        stuck = [f"{folder}:{round(state['busy'])}s" for folder, state in self.follow_states().items() if state["busy"] > 5]
+        if came or stuck:
+            words = " ".join(f"{kind}={count}" for kind, count in sorted(came.items()))
+            self.log(f"live channel: last minute {words or 'nothing'}" + (f"; catch-up stuck {' '.join(stuck)}" if stuck else ""))
+
+    def follow_states(self):
+        return {folder: self.store(folder).follow_state() for folder in sorted(live_channel.FOLDERS)}
+
+    def snapshot(self):
+        """What the Bridge's health snapshot says of the channel (app/health.py, service/doctor_words.py live_rows)."""
+        follow = self.follow_states()
+        return {"socket": str(self.receiver.path), "counts": dict(self.counts), "refused": dict(self.receiver.refused),
+                "runners": len(self.runners), "dropped": sum(self.dropped.values()),
+                "last_age": None if self.last_at is None else round(time.monotonic() - self.last_at, 1),
+                "gaps": self.book.gaps,
+                "stale": sum(state["stale"] for state in follow.values()),
+                "follow": {folder: {"busy": round(state["busy"], 1),
+                                    "since": None if state["since"] is None else round(state["since"], 1)}
+                           for folder, state in follow.items()}}
 
     def waiter(self, key):
         """The Event a runner's signals set, for the watch of its run directory ``key`` (made when first asked)."""
@@ -171,6 +200,12 @@ def forget_waiter(key, event):
         with current.waiters_lock:
             if current.waiters.get(key) is event:
                 del current.waiters[key]
+
+
+def snapshot():
+    """The channel's part of the Bridge's health snapshot; None when it is off."""
+    current = _hub
+    return None if current is None else current.snapshot()
 
 
 def book():
