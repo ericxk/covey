@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, GoneException, NotFoundException, Param, Post, Query, Req, Res } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, GoneException, NotFoundException, Param, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { NeedLogin } from '@lark-apaas/fullstack-nestjs-core';
 import type {
@@ -33,6 +33,8 @@ import { WorkbenchQueryService } from './workbench.query.service';
 import { WorkbenchUploadsService } from './workbench.uploads.service';
 import { waitSeconds } from './workbench.wake';
 import { forgetBody, respond, timed } from './workbench.respond';
+import { servedBuild, stampBuild } from './workbench.webbuild';
+import { WEB_BUILD_HEADER, staleRefusal } from '@shared/webBuild';
 import { intParam, numParam } from './workbench.util';
 
 /** 页面问回执最多挂多久（秒） */
@@ -143,6 +145,8 @@ export class WorkbenchController {
     mustBeOwner(req);
     const hash = (v: unknown): string | null => (typeof v === 'string' && /^[0-9a-f]{1,64}$/u.test(v) ? v : null);
     const opts = { pinc: flag(pinc), compact: flag(compact), rev: typeof rev === 'string' ? rev.slice(0, 64) : null, khash: hash(khash), qhash: hash(qhash) };
+    // 这一版网页的构建时刻：页面每几秒取一次快照，拿它认出自己是不是发版前打开、没刷新的旧页面（shared/webBuild.ts）
+    stampBuild(res);
     return respond(req, res, () => this.svc.snapshotFor(since ? String(since) : null, opts));
   }
 
@@ -300,6 +304,10 @@ export class WorkbenchController {
   @Post('outbox')
   outbox(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Body() body: OutboxRequest): Promise<OutboxResponse> {
     mustBeOwner(req);
+    stampBuild(res);
+    // 没刷新的旧页面发来的话不收：它按旧的规则算交给谁，修过的串台会再出现（12-01 飞书工作台标签开了一整天，对负责人说的话又交给了管家）
+    const stale: string = body?.kind === 'say' ? staleRefusal(req.headers[WEB_BUILD_HEADER.toLowerCase()], servedBuild()) : '';
+    if (stale) throw new ConflictException(stale);
     return timed(res, () => this.svc.addOutbox(body));
   }
 }

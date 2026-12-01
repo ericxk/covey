@@ -60,6 +60,7 @@
     "test:settings-search": "node --import ./scripts/alias.mjs --test scripts/settings-search.test.mjs",
     "test:usage": "node --test scripts/usage.test.mjs",
     "test:collab": "node --import ./scripts/alias.mjs --test scripts/collab.test.mjs",
+    "test:webbuild": "node --import ./scripts/alias.mjs --test scripts/web-build.test.mjs",
     "test:memory": "node --import ./scripts/alias.mjs --test scripts/memory.test.mjs",
     "test:mention": "node --import ./scripts/alias.mjs --test scripts/mention.test.mjs",
     "test:mainmem": "node --import ./scripts/alias.mjs --test scripts/main-memory.test.mjs",

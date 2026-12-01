@@ -1,5 +1,6 @@
 import path from 'path';
 import { defineConfig } from '@lark-apaas/coding-preset-vite-react';
+import { webBuildMeta } from './vite-web-build';
 
 /**
  * 稳定的第三方分块（T1081）：React 和路由、编辑器（TipTap）、Markdown 渲染各一块。页面代码改了、发新版时这几块的文件名（hash）不变，
@@ -21,6 +22,8 @@ function vendorChunk(id: string): string | undefined {
 }
 
 export default defineConfig({
+  // 构建时刻写进页面，认出没刷新的旧页面（shared/webBuild.ts）
+  plugins: [webBuildMeta()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'client/src'),

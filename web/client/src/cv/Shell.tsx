@@ -38,6 +38,7 @@ import { upgradeMark } from './upgrade';
 import { capsuleOf } from './quota';
 import { schedulesOn } from './schedules';
 import { canDo } from './v34';
+import { useStaleReload } from './staleReload';
 import './covey.css';
 import './layout-a.css';
 import './night.css';
@@ -891,6 +892,8 @@ const Shell: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const { isLoading, isError, error, refetch, data } = useSnapshot();
   useSnapshotCache();
+  // 发版之前打开、没刷新的旧页面：切走时自动刷新（旧页面按旧规则算话交给谁，修过的串台会再出现）
+  useStaleReload();
   const loc = useLocation();
   const how = useNavigationType();
   // 两阶段导航（lib/navIntent.ts）：链接、看板按钮点了先画高亮，下一帧再用这个 navigate 切页
