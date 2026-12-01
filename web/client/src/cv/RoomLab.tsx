@@ -10,7 +10,7 @@ import type { LaunchBox } from './launch';
 import { Conversation } from './Conversation';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { buildRoom, leadName } from './room';
-import { loadMark } from './unread';
+import { latestMark, loadMark, saveMark } from './unread';
 import { hhmm } from './lib';
 import { useTick } from './ui';
 import { ageWords, catchUpOf, inboxOf, loadSeat, saveSeat, seatsOf, setRoomLab, type InboxItem, type Seat, type SeatTopic, type Tone } from './roomLab';
@@ -86,7 +86,7 @@ const Inbox: React.FC<{ items: InboxItem[] }> = ({ items }) => {
       {items.map((it: InboxItem) => (
         <div key={it.token} className="lab-ii">
           {it.kind === 'topic' ? <TopicBadge number={it.number} /> : <RoleAvatar name={it.kind === 'butler' ? 'butler' : it.avatar} size={20} />}
-          <span className="lab-itxt"><b>{it.who}</b>：{it.text}{it.count > 1 ? `（共 ${it.count} 题）` : ''}</span>
+          <span className="lab-itxt"><b className="lab-iwho">{it.who}</b><span className="lab-iq">{it.text}{it.count > 1 ? `（共 ${it.count} 题）` : ''}</span></span>
           <span className="t3 lab-age">等了 {ageWords(now - it.since)}</span>
           {it.kind === 'butler' ? <span className="t3">去飞书答</span> : <Link className="btn pri sm" to={topicHref(it.topic)}>去答</Link>}
         </div>
@@ -102,11 +102,15 @@ export const RoomLab: React.FC<{ butlerKey: string; launch: LaunchBox | null }> 
   const rq = useRoomTurns(true);
   const seats: Seat[] = useMemo(() => seatsOf(snap, butlerKey), [snap, butlerKey]);
   const inbox: InboxItem[] = useMemo(() => inboxOf(snap, butlerKey), [snap, butlerKey]);
-  const catchUp = useMemo(() => {
-    if (!rq.data) return null;
-    const rows = buildRoom({ turns: rq.data.turns, outbox: rq.data.outbox, snap, butler: butlerKey });
-    return catchUpOf(rows, loadMark(), snap, butlerKey);
-  }, [rq.data, snap, butlerKey]);
+  // 已读位置只在原大厅往前推（实验版的阅读器不推，T1086）；这一行的「知道了」把它推到最新，摘要就收起
+  const [seen, setSeen] = useState<number>(0);
+  const rows = useMemo(() => (rq.data ? buildRoom({ turns: rq.data.turns, outbox: rq.data.outbox, snap, butler: butlerKey }) : []), [rq.data, snap, butlerKey]);
+  const catchUp = useMemo(() => catchUpOf(rows, loadMark(), snap, butlerKey), [rows, snap, butlerKey, seen]);
+  const markSeen = (): void => {
+    const m = latestMark(rows);
+    if (m) saveMark(m);
+    setSeen((n: number) => n + 1);
+  };
   const [picked, setPicked] = useState<string>(() => loadSeat());
   const [reading, setReading] = useState<boolean>(false);
   const sel: Seat | undefined = seats.find((s: Seat) => s.key === picked) ?? seats[0];
@@ -146,6 +150,7 @@ export const RoomLab: React.FC<{ butlerKey: string; launch: LaunchBox | null }> 
         <div className="lab-catch">
           <b>上次看到 {hhmm(catchUp.since)}</b>
           <span className="lab-ctxt">之后：{catchUp.parts.join(' · ')}</span>
+          <button type="button" className="lab-link" onClick={markSeen}>知道了</button>
           <button type="button" className="lab-link" onClick={() => setRoomLab(false)}>看原大厅 ›</button>
         </div>
       ) : null}

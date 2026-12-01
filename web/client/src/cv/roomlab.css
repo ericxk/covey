@@ -13,6 +13,7 @@
 .lab-ii{display:flex;align-items:center;gap:10px;padding:6px 10px;margin-top:5px;border-radius:9px;font-size:13.5px;color:var(--t2);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--wait) 30%,transparent);background:var(--s1)}
 .lab-ii b{color:var(--t1)}
 .lab-itxt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lab-iwho::after{content:"："}
 .lab-age{font-size:12px;white-space:nowrap;flex:none}
 .lab-ii .btn{flex:none}
 .lab-main{display:flex;flex:1;min-height:0}
@@ -50,3 +51,12 @@
 .lab-phone-read{display:flex;flex-direction:column;flex:1;min-height:0}
 .lab-back{display:flex;align-items:center;gap:2px;border:0;background:none;color:var(--accent-t);font-size:14px;padding:8px 10px;cursor:pointer;flex:none}
 .lab-back svg{width:16px;height:16px}
+/* 手机：收件箱一件两行（T1086 终验）——第一行谁在问、等了多久、去答，第二行是问题那一句（最多两行），不被名字和按钮挤没 */
+.lab-phone .lab-ii{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;grid-template-areas:"av who age act" "q q q q";column-gap:8px;row-gap:4px}
+.lab-phone .lab-ii>:first-child{grid-area:av}
+.lab-phone .lab-itxt{display:contents}
+.lab-phone .lab-iwho{grid-area:who;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lab-phone .lab-iwho::after{content:none}
+.lab-phone .lab-age{grid-area:age}
+.lab-phone .lab-ii>.btn,.lab-phone .lab-ii>.t3:last-child{grid-area:act}
+.lab-phone .lab-iq{grid-area:q;min-width:0;white-space:normal;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-height:1.45;color:var(--t1)}

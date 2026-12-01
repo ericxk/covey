@@ -441,7 +441,8 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
   return { topics, logoChars, a, act, stoppedKeys, running, groups, live, old, hot, numbered, unnumbered, looseHot };
 }
 
-const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
+/** pinned：大厅实验版把这一页的侧栏收成图标栏（T1086，U32），这时不画收起展开按钮：点了大厅也不展开，反倒把别的页的侧栏偏好写成收起 */
+const Sidebar: React.FC<{ mini: boolean; pinned?: boolean }> = ({ mini, pinned = false }) => {
   // 记忆、工作空间都不在主导航里，在设置左侧目录（模型下面依次是工作空间、记忆）；两项的待审核数之和挂在左下角「设置」上（B1）
   const pend = usePending();
   const pending: number = pend.total;
@@ -504,9 +505,9 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
             <span className="sp" />
           </>
         )}
-        <button type="button" aria-label={mini ? '展开侧栏' : '收起侧栏'} onClick={() => setCollapsed(!collapsed)} style={{ background: 'none', border: 0, cursor: 'pointer', color: 'var(--t3)' }}>
+        {pinned ? null : <button type="button" aria-label={mini ? '展开侧栏' : '收起侧栏'} onClick={() => setCollapsed(!collapsed)} style={{ background: 'none', border: 0, cursor: 'pointer', color: 'var(--t3)' }}>
           <PanelLeft />
-        </button>
+        </button>}
       </div>
       <SideSearch mini={mini} />
       {capsule && !mini ? (
@@ -883,10 +884,11 @@ const SideArea: React.FC = () => {
   // 大厅实验版（T1086，U32）：席位列占侧栏的位置，大厅这一页侧栏收成图标栏；别的页照旧
   const lab: boolean = useRoomLab();
   const path: string = useLocation().pathname;
-  const mini: boolean = collapsed || (lab && path === '/butler');
+  const pinned: boolean = lab && path === '/butler';
+  const mini: boolean = collapsed || pinned;
   return (
     <>
-      <Sidebar mini={mini} />
+      <Sidebar mini={mini} pinned={pinned} />
       {mini ? null : <PaneHandle spec={SIDE_PANE} />}
     </>
   );

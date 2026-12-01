@@ -1203,11 +1203,26 @@ class HallLabTest(unittest.TestCase):
 
     def test_the_sidebar_folds_on_the_hall_alone_and_only_two_things_move(self):
         shell = (self.WEB_CV / "Shell.tsx").read_text(encoding="utf-8")
-        self.assertIn("const mini: boolean = collapsed || (lab && path === '/butler');", shell)
+        self.assertIn("const pinned: boolean = lab && path === '/butler';", shell)
+        self.assertIn("const mini: boolean = collapsed || pinned;", shell)
         css = (self.WEB_CV / "roomlab.css").read_text(encoding="utf-8")
         self.assertEqual(css.count("infinite"), 2)  # The waiting group's breath and the running avatar's ring.
         self.assertIn(".lab-grp.need{", css)
         self.assertIn(".lab-av.run::after{", css)
+
+    def test_the_pinned_rail_has_no_toggle_and_the_butler_reader_leaves_the_read_mark_alone(self):
+        shell = (self.WEB_CV / "Shell.tsx").read_text(encoding="utf-8")
+        self.assertIn("<Sidebar mini={mini} pinned={pinned} />", shell)
+        self.assertIn("{pinned ? null : <button type=\"button\" aria-label={mini ? '展开侧栏' : '收起侧栏'}", shell)
+        room = (self.WEB_CV / "Conversation.tsx").read_text(encoding="utf-8")
+        self.assertIn("const hall: boolean = !!room && !room.lead && !room.butlerOnly && butler;", room)
+        lab = (self.WEB_CV / "RoomLab.tsx").read_text(encoding="utf-8")
+        self.assertIn("onClick={markSeen}>知道了</button>", lab)
+
+    def test_a_phone_inbox_item_takes_two_lines(self):
+        css = (self.WEB_CV / "roomlab.css").read_text(encoding="utf-8")
+        self.assertIn('grid-template-areas:"av who age act" "q q q q"', css)
+        self.assertIn(".lab-phone .lab-iq{grid-area:q;", css)
 
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",

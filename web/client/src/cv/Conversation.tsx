@@ -290,7 +290,8 @@ export const Conversation: React.FC<{
   const restored = useRef<boolean>(false);
   const userAt = useRef<number>(0);
   // 大厅的未读位置（T992，cv/unread.ts）：只在大厅（不是专项页里的负责人对话）。read 是推到哪儿了，anchor 是分界线认的位置（回到这一页、切回标签页时取 read，之后留着不动）
-  const hall: boolean = !!room && !room.lead && butler;
+  // 未读位置和分界线只给原大厅（整条时间线）：实验版只看管家的阅读器（butlerOnly）看不到负责人的新消息，滚到底也不能把它们记成读过（T1086，U32）
+  const hall: boolean = !!room && !room.lead && !room.butlerOnly && butler;
   const [read, setRead] = useState<U.ReadMark | null>(() => (hall ? U.loadMark() : null));
   const [anchor, setAnchor] = useState<U.ReadMark | null>(read);
   const [lineBelow, setLineBelow] = useState<boolean>(false);
