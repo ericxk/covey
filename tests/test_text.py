@@ -404,7 +404,10 @@ class OnlyNamesTests(unittest.TestCase):
                      "写检查点 · " + self.wrapped(f"# 写检查点\ncat > {cp} <<'EOF'\n{{}}\nEOF"),
                      f"printf '%s' '{{}}' > {cp}",
                      f"cat > {cp} <<\\EOF\n{{}}\nEOF",
-                     f"cat > {cp} <<-'END-CP'\n{{}}\n\tEND-CP"):
+                     f"cat > {cp} <<-'END-CP'\n{{}}\n\tEND-CP",
+                     # A detail cut short (Antigravity keeps 4000 characters): judged on what is seen of it.
+                     f"# 原子写入检查点\npython3 - <<'PY'\nimport json, os\np = \"{cp}\"\ndata = {{\n  \"phase\": \"等待收尾",
+                     f"cat > {cp} <<'EOF'\n{{\"phase\":"):
             self.assertTrue(only_names(case, cp), case)
 
     def test_a_command_that_does_more_or_cannot_be_read(self):
@@ -420,7 +423,7 @@ class OnlyNamesTests(unittest.TestCase):
                      f"cat > {cp} <<< '{{}}'\nOUT=$(pytest -q)",
                      f"cat > {cp} <<< '{{}}' && echo bad > /repo/cfg.yaml",
                      f"cat > {cp} <<< '{{}}' && source deploy.sh",
-                     f"cat > {cp} <<'EOF'\n{{\"phase\":",  # A detail cut short: the here-document never closes.
+                     f"python3 - <<'PY'\nimport json\nprint(1)",  # Cut short before the checkpoint is named.
                      f"python3 -c \"x = 1 << 2\"\ncat > {cp} <<< '{{}}'",
                      f"更新 {cp} 并跑测试 · " + self.wrapped(f"cat > {cp} <<< '{{}}' && pytest"),
                      f"pytest -q && echo \"状态 · 已写\" > {cp}",

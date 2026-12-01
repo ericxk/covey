@@ -321,9 +321,10 @@ def only_names(command, path):
     (``_quiet``), and one does name it. The bridge rules have a checkpoint write ride along with the next command
     (core/checkpoint.py CHECKPOINT_RULES, T1129): that step is the command's, not 更新检查点 (core/trace.py), or the
     status line would hide what runs and a long run read as stuck (core/progress.py running_command). So what it cannot
-    read counts as doing more: a wrapper with something after it, a subshell, a substitution, a here-document not closed
-    (a detail cut short), a string over several lines. A python here-document that writes the checkpoint and does more
-    reads as the checkpoint's: only its words are seen."""
+    read counts as doing more: a wrapper with something after it, a subshell, a substitution, a string over several lines.
+    A here-document never closed is a detail cut short: it is judged on what is seen (half of Antigravity's checkpoint
+    writes after 12-01 18:55 were cut so and read as 执行命令 when that counted as doing more). A python here-document
+    that writes the checkpoint and does more reads as the checkpoint's: only its words are seen."""
     text = _sole(str(command or ""))
     if text is None:
         return False
@@ -333,14 +334,15 @@ def only_names(command, path):
         at += 1
         if read is None:
             return False
-        parts, opens, bodies = *read, {}
+        parts, opens, bodies, cut = *read, {}, False
         for index, end, tabs in opens:
             start = at
             while at < len(lines) and (lines[at].lstrip("\t") if tabs else lines[at]).rstrip() != end:
                 at += 1
-            if at == len(lines):
-                return False
             bodies.setdefault(index, []).append("\n".join(lines[start:at]))
+            if at == len(lines):
+                cut = True  # Never closed: the detail was cut short (Antigravity keeps 4000 characters of it).
+                break
             at += 1
         for index, part in enumerate(parts):
             named = re.compile("|".join(names))
@@ -351,6 +353,8 @@ def only_names(command, path):
                     names.append(rf"\$(?:{assigned.group(1)}(?!\w)|\{{{assigned.group(1)}\}})")
             elif not _quiet(part):
                 return False
+        if cut:
+            return seen
     return seen
 
 
