@@ -241,6 +241,7 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 - `compare` 列出每个跨版本组合和同版本基线的差异，以及每次运行实际用的 release；缺结果、结果不是这次跑的、一对也没比成，都不算 all equal。时间、进程号、op id 归一化，timing 行和后台线程间先后不比。
 - 有差异时先看 `base-new vs base-old`：两个 release 本来就不同的地方，跨版本组合也会出现。
 - 多设备（[架构：设备](architecture.md#设备多设备默认关)）有两个只给它的场景。`devices-empty-new`：新 release 开着 `COVEY_DEVICES=1`、`devices.json` 里没有设备，把每个变体再跑一遍，要同 `base-new`、`base-old` 一样（开关开着但没有设备，行为同关着）。`device-rollback`（变体 `device_rollback`、`device_rollback_on`）：新 Bridge 建一个设备话题（`topic.json` 存 `gpu1:/home/user/proj`），旧 Bridge 和旧任务进程收到该话题的下一条消息；这一轮必须被拒绝（任务进程里没有 `backend.run`、记录是 `failed`），`compare` 打印旧 release 的说法，在本机跑了就退出 1。后一个变体是旧进程仍带着 `COVEY_DEVICES=1` 和同一份 `devices.json`。
+- 本机运行锁和[本机实时通道](runtime-locks.md#本机实时通道)有一组 `lr-` 场景：每个进程都设 `COVEY_LOCK_ROOT`（`/dev/shm` 下这次运行自己的私有目录，跑完删掉），`lr-live-` 的再设 `COVEY_LIVE_CHANNEL=1`。锁根把 `runner.lock` 挪出运行目录，所以它们只和设了锁根、没开通道的 `lr-base-old`、`lr-base-new` 比：`lr-live-new` 和新 Bridge 旧任务进程、旧 Bridge 新任务进程、部署、回滚四种混搭都要和两个基线一样（通道不改变任何看得见的结果）；“live channel” 开头的日志行和 timing 行一样不比。
 
 ### 网页工作台的测试
 
