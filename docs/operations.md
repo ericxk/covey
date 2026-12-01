@@ -438,7 +438,7 @@ ssh <host> python3 - --state /absolute/path/to/state < scripts/owner_metrics.py 
 | `backend startup failed job=#N harness=<名字>: <类型>: <原文>` | 后端启动检查或启动失败，原文经脱敏、截到 160 字；卡上同样写“后端初始化失败：<类型>: <原文>” |
 | `backend startup notice held job=#N: …` | 专项负责人的唤醒轮后端没起来，它前一轮也没起来：不再回“后端暂不可用”、不发恢复卡，巡检隔 1、3、10 分钟再叫醒试（见[架构 · 专项护栏](architecture.md)） |
 | `project wake held project=<id> why=retry\|rest\|quota\|down until=HH:MM:SS` | 负责人这时叫醒只会失败（限流等重试、额度用完、网关额度 hold、后端起不来），先不叫醒，回执留在收件箱；开始等或等的东西变了时记一行 |
-| `maintenance backup completed` / `idle maintenance … completed` | 每日备份 / 空闲时的清理 |
+| `maintenance backup/cleanup completed` / `maintenance cleanup completed …` / `maintenance backup completed` | 每日备份和清理；后面跟 `jobs are running, the history archives and checkpoint compressions wait until none is` 时，历史归档和检查点压缩等没有任务时再做 |
 | `… is the old name of …` / `env <名字> is no longer read` | 设了环境变量的旧名（见[改名与兼容](compat.md#环境变量的旧名)）/ 不再读取的变量（见[已下线的功能与旧配置](legacy.md#不再读取的变量)） |
 | `app setup check` / `app setup run` | 飞书应用检查和自动补齐，见[飞书应用配置](feishu-app.md#自动补齐飞书应用) |
 | `outcome=retired_harness` | 已下架 Harness 的话题收到消息或点击，见[已下线的功能与旧配置](legacy.md) |
@@ -450,8 +450,8 @@ ssh <host> python3 - --state /absolute/path/to/state < scripts/owner_metrics.py 
 
 Bridge 的 maintenance 后台线程每小时检查一次（`core/maintenance.py`，计划里每类落盘数据一条规则 `RULES`）：
 
-- **备份**每天一次，有任务运行也做（备份只读、不持锁）。日志 `maintenance backup completed: bridge-<时间>.tar.gz; jobs are running, the cleanup waits until none is`。
-- **清理**在没有在管的任务（排队、运行中或已认领的任务进程都算）、并且距上次清理满一天时执行，完成时记 `idle maintenance backup/archive completed` 和一行 `maintenance removed ...` 计数。备份期间有任务开始时，其余清理顺延到第二天（`cleanup deferred`）。
+- **备份和清理**每天一次，有任务运行也做：备份只读、不持锁；清理里不持 `LOCK` 的规则（下表除前两行外的全部）动手前逐项再核对一次（任务进程活着、任务没结束、有进程在用、锁有人持有、刚改过的都不动），所以不等任务。完成时记 `maintenance backup/cleanup completed`（当天已备份过则是 `maintenance cleanup completed (today's backup was made already)`）和一行 `maintenance removed ...` 计数。
+- **历史归档和检查点压缩**每一步都持 `LOCK`，只在没有在管的任务（排队、运行中或已认领的任务进程都算）时做。有任务时这两项留下，日志行末尾写 `jobs are running, the history archives and checkpoint compressions wait until none is`，状态文件的 `plan.deferred` 为真；之后每小时检查时只要没有任务就再跑一次，直到做完。
 - **代答网页端登录的缓存**每次检查都看，超过 200 MiB 才删，见[代答](configuration.md#代答)。
 
 一次清理做这些：

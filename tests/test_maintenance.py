@@ -148,14 +148,25 @@ class StorageMaintenanceTest(unittest.TestCase):
         restore_backup(archive, restored)
         self.assertEqual((restored / "topics/t/history.jsonl").read_text(), '{"role": "user", "content": "a"}\n')
 
-    def test_a_job_registered_meanwhile_leaves_the_rest_for_the_next_day(self):
+    def test_a_job_registered_meanwhile_leaves_only_the_locked_steps(self):
+        # T1138: the whole cleanup waited for a moment with no job, which busy days never had (11-25 to 12-01), and
+        # runs/ grew to 5,000 directories. Only the steps under LOCK wait now; the rest check each item again.
+        import time
         history = self.write("topics/t/history.jsonl", '{"role": "user", "content": "a"}\n')
+        stale = time.time() - 8 * DAY
+        ended = self.write("runs/old/exit.json", "{}").parent
+        recent = self.write("runs/recent/exit.json", "{}").parent
+        self.write("runs/recent/inbox/1-aa.json", "{}")  # A message newer than the runner's own files keeps it.
+        os.utime(ended / "exit.json", (stale, stale))
+        os.utime(recent / "exit.json", (stale, stale))
         plan = maintain(self.state, apply=True, history_bytes=1, idle=lambda: False, close_stale=mock.Mock())
         self.assertTrue(plan["deferred"] and plan["backup"])
         self.assertTrue(history.exists())  # Not archived while a job may append to it.
         self.assertEqual(plan["closed"], [])
+        self.assertEqual((ended.exists(), recent.exists()), (False, True))  # Removed whatever runs.
         status = json.loads((self.state / "maintenance-status.json").read_text())
         self.assertTrue(status["last_completed"])  # Today's backup is not repeated every hour.
+        self.assertTrue(status["plan"]["deferred"])  # The Bridge tries the locked steps again once no job is registered.
 
     def test_proxy_backs_up_only_its_settings_and_ages_out_shots_and_ended_batches(self):
         # 2026-10-27, the owner: back up 代答's settings, whitelist and style note, never its web login;
@@ -295,38 +306,45 @@ class StorageMaintenanceTest(unittest.TestCase):
     def status(self):
         return json.loads((self.state / "maintenance-status.json").read_text())
 
-    def test_the_daily_backup_is_made_while_jobs_run_and_the_cleanup_waits_for_none(self):
+    def test_the_daily_backup_and_cleanup_run_while_jobs_run_and_the_locked_steps_wait_for_none(self):
         # Repo review E6: maintenance waited for no job, backups included; #1051's 6 hours and the like left
-        # 10-26 without one. The backup only reads.
+        # 10-26 without one. The backup only reads. T1138: so does the cleanup's every step outside LOCK.
         import time
         history = self.write("topics/t/history.jsonl", '{"role": "user", "content": "a"}\n')
         os.utime(history, (time.time() - 31 * DAY, time.time() - 31 * DAY))  # Due for its archive.
+        ended = self.write("runs/old/exit.json", "{}").parent
+        os.utime(ended / "exit.json", (time.time() - 8 * DAY, time.time() - 8 * DAY))
         before = time.time()
         prune = mock.Mock()
         logs = self.loop_once(busy=True, prune_web=prune)
         prune.assert_called_once_with()  # The web login's caches are looked at each pass, jobs or not.
         [backup] = list((self.state / "backups").glob("*.tar.gz"))
         verify_backup(backup)
-        self.assertEqual(logs, [f"maintenance backup completed: {backup.name}; jobs are running, the cleanup waits "
-                                "until none is"])
+        self.assertEqual(logs[0], "maintenance backup/cleanup completed; jobs are running, the history archives and "
+                                  "checkpoint compressions wait until none is")
+        self.assertTrue(logs[1].startswith("maintenance removed ") and " runs=1 " in logs[1])
         self.assertGreaterEqual(self.status()["last_backup"], before)
-        self.assertNotIn("last_completed", self.status())
+        self.assertGreaterEqual(self.status()["last_completed"], before)
         self.assertTrue(history.exists())  # Not archived while a job may append to it.
+        self.assertFalse(ended.exists())  # Not kept waiting for a day with no job.
         # Busy again within the day: nothing more.
         self.assertEqual(self.loop_once(busy=True), [])
-        # Idle: the cleanup, without a second backup today.
+        # Idle: the locked steps left, without a second backup today.
         logs = self.loop_once(busy=False)
-        self.assertEqual(logs[0], "idle maintenance archive completed (today's backup was made already)")
+        self.assertEqual(logs[0], "maintenance cleanup completed (today's backup was made already)")
         self.assertEqual(len(list((self.state / "backups").glob("*.tar.gz"))), 1)
         self.assertFalse(history.exists())
         status = self.status()
         self.assertGreaterEqual(status["last_completed"], status["last_backup"])
         self.assertIsNone(status["plan"]["backup"])
+        self.assertFalse(status["plan"]["deferred"])
+        # Idle again within the day: nothing is left, nothing runs.
+        self.assertEqual(self.loop_once(busy=False), [])
         # A day later, idle: both again in one run, as before.
         later = status["last_completed"] + DAY + 1
         with mock.patch("covey.core.maintenance.time.time", return_value=later):
             logs = self.loop_once(busy=False)
-        self.assertEqual(logs[0], "idle maintenance backup/archive completed")
+        self.assertEqual(logs[0], "maintenance backup/cleanup completed")
         self.assertEqual((self.status()["last_backup"], self.status()["last_completed"]), (later, later))
 
     def test_an_older_status_without_a_backup_time_counts_its_maintenance_as_the_backup(self):
@@ -334,7 +352,8 @@ class StorageMaintenanceTest(unittest.TestCase):
         self.write("maintenance-status.json", json.dumps({"last_completed": time.time() - 3600, "plan": {}}))
         self.assertEqual(self.loop_once(busy=True), [])
         self.write("maintenance-status.json", json.dumps({"last_completed": time.time() - DAY - 1, "plan": {}}))
-        self.assertTrue(self.loop_once(busy=True)[0].startswith("maintenance backup completed: bridge-"))
+        self.assertEqual(self.loop_once(busy=True)[0], "maintenance backup/cleanup completed")
+        self.assertEqual(len(list((self.state / "backups").glob("bridge-*.tar.gz"))), 1)
 
     def test_the_web_logins_caches_go_past_their_cap_and_nothing_else_does(self):
         # Repo review E6: proxy/web/profile, the owner's only kept web login, grew to 780 MB in a day.
@@ -367,8 +386,8 @@ class StorageMaintenanceTest(unittest.TestCase):
             report = dry_run_report(self.state, now=now).splitlines()
         when = lambda at: __import__("datetime").datetime.fromtimestamp(at).isoformat(timespec="seconds")
         self.assertEqual(report[2], f"上次备份 {when(now - 3600)}，下次 {when(now - 3600 + DAY)}；有任务运行也照做（只读）。")
-        self.assertEqual(report[3], f"上次清理 {when(now - 2 * DAY)}；Bridge 在距上次满一天且没有任务时执行，"
-                                    "有任务开始时其余清理顺延。")
+        self.assertEqual(report[3], f"上次清理 {when(now - 2 * DAY)}；Bridge 在距上次满一天时执行，有任务也做；"
+                                    "只有历史归档和检查点压缩等没有任务时再做（每小时看一次）。")
         self.assertEqual(report[4], "代答网页端登录 proxy/web/profile：缓存类目录共 2.0 KiB（上限 1.0 KiB，超过，Bridge 在"
                                     "没有 sending 批次、浏览器不在用时删除）：Default/Cache 2.0 KiB；其余（cookie、"
                                     "Local Storage、IndexedDB 等）4.0 KiB 不动。")

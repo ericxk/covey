@@ -244,8 +244,9 @@ class Rule:
     """One kind of stored data the plan bounds; RULES lists them all.
 
     ``select`` says what it would do now, reading only (``plan_maintenance``): the value of each of ``keys``.
-    ``apply`` carries out what the plan holds for it (``_cleanup``), each item checked again; it returns False
-    when a job started meanwhile, and the rest of the cleanup waits for the next day. ``report`` is its part of
+    ``apply`` carries out what the plan holds for it (``_cleanup``), each item checked again; a rule of LOCKED returns
+    False when a job kept one of its steps from running, and the locked rules after it wait for the Bridge's next look
+    with no job registered (the others go ahead, CLEANUP). ``report`` is its part of
     ``--dry-run``: by default ``title`` with the count and size, then each item with its size and age.
     ``days``, on a rule that selects by age: how long an item stays unchanged before the rule takes it (None:
     the run's ``days``, 30 by default)."""
@@ -753,17 +754,15 @@ RULES = (HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, RUNS_DIRS, PROXY
          JOURNALS, TRACK_SESSIONS, PROJECT_RECORDS, PROJECT_LIBRARIES, PROJECT_MEMORIES, MEMORY_FILES)
 
 
-class _NoJob(Rule):
-    """Between the locked steps and the rest: the rest goes ahead only if no job is registered now."""
-
-    def apply(self, run, plan):
-        return _while_idle(run.idle)
-
-
-# The order the cleanup carries them out in. The steps under LOCK first; after _NoJob, outside LOCK: nothing a
-# job that starts now uses, and each item is checked again. Old backups go in maintain, stale records in close_stale.
-CLEANUP = (HISTORY, CHECKPOINTS, _NoJob(), TRACK_SESSIONS, TEMPORARY, RUNS_DIRS, PROXY_BATCHES, PROJECT_LIBRARIES, PROJECT_MEMORIES, PROJECT_RECORDS, TRACES,
-           SLIM_RECORDS, JOURNALS, MEMORY_FILES, LOCKS, DIFFS)
+# The order the cleanup carries them out in. LOCKED first: each step under LOCK, only while no job is registered.
+# Then FREE, outside LOCK: nothing a job uses, and each item is checked again (a runner alive, a finished job, a
+# process in a folder, a lock held, an age), so they go ahead whether jobs run or not. They used to wait for a moment
+# with no job at all, which a day of long tasks never has: from 11-25 to 12-01 none came, and runs/ grew to 5,000
+# directories (T1138). Old backups go in maintain, stale records in close_stale.
+LOCKED = (HISTORY, CHECKPOINTS)
+FREE = (TRACK_SESSIONS, TEMPORARY, RUNS_DIRS, PROXY_BATCHES, PROJECT_LIBRARIES, PROJECT_MEMORIES, PROJECT_RECORDS, TRACES,
+        SLIM_RECORDS, JOURNALS, MEMORY_FILES, LOCKS, DIFFS)
+CLEANUP = LOCKED + FREE
 
 
 # The plan's keys of what a cleanup removed, in RULES' order: maintenance_loop logs how many of each.
