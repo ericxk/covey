@@ -8,9 +8,12 @@
   A watcher thread (``start``, the Bridge's) looks every LOOK_EVERY seconds at what is in flight; one past SLOW_SECONDS
   has its thread's stack logged once ("slow <what>: … s so far, at …") and kept, the newest KEPT, with how long it took
   in the end, which the watcher logs at its next look ("slow <what> ended after … s": the first line says only "2.x s so
-  far"). On Linux the line also says where the kernel holds that thread ("; wchan rpc_wait_bit_killable; kernel at
-  …", ``kernel_of``): a Python stack ends at the open() or stat() an NFS call hangs in, the kernel's says on what. A
-  process without the watcher (a task runner) only keeps the in-flight table, a dict entry a step.
+  far"). On Linux the line also says where the kernel holds that thread ("; syscall openat; wchan rpc_wait_bit_killable;
+  kernel at …", ``kernel_of``): a Python stack ends at the open() or stat() an NFS call hangs in, the kernel's says on
+  what. Some kernels say wchan 0 of every sleeping thread (5.4 here: a futex wait and an NFS openat in D state alike,
+  2026-12-01); the system call is read all the same. A stack whose innermost FRAMES frames are none of this code's
+  (an HTTPS read under a card's lock) ends with the innermost frame that is. A process without the watcher (a task
+  runner) only keeps the in-flight table, a dict entry a step.
 - ``thread_words``: the same of any thread, now (core/loops.py Worker: a step left behind as stuck).
 
 ``snapshot`` is what the last RECENT seconds kept. Standard library only: core/locks.py and core/loops.py use it.
@@ -20,6 +23,7 @@ from __future__ import annotations
 import collections
 import errno
 import os
+import platform
 import sys
 import threading
 import time
@@ -32,11 +36,20 @@ KEPT = 20
 RECENT = 6 * 3600  # What ``snapshot`` says: the last six hours.
 FRAMES = 8  # Of a slow step's stack, the innermost frames.
 WHAT_CHARS = 80
-# A thread's kernel side (kernel_of): its wchan, and its kernel stack, which only a process with CAP_SYS_ADMIN may read
-# (/proc/<pid>/task/<tid>/stack; others get EACCES and go without). None on a system without /proc (macOS).
+# A thread's kernel side (kernel_of): the system call it is in, its wchan, and its kernel stack, which only a process with
+# CAP_SYS_ADMIN may read (/proc/<pid>/task/<tid>/stack; others get EACCES and go without). None without /proc (macOS).
 LINUX = sys.platform.startswith("linux")
 PROC_TASKS = "/proc/self/task"
 PROC_BYTES = 8192
+# The names of the system calls a thread hangs in on a network disk, or waits in, by their x86_64 numbers; another
+# machine's are said by number ("#56").
+SYSCALL_NAMES = {
+    0: "read", 1: "write", 2: "open", 3: "close", 4: "stat", 5: "fstat", 6: "lstat", 7: "poll", 8: "lseek", 16: "ioctl",
+    17: "pread64", 18: "pwrite64", 23: "select", 35: "nanosleep", 44: "sendto", 45: "recvfrom", 72: "fcntl", 73: "flock",
+    74: "fsync", 75: "fdatasync", 78: "getdents", 82: "rename", 83: "mkdir", 87: "unlink", 202: "futex",
+    217: "getdents64", 230: "clock_nanosleep", 232: "epoll_wait", 257: "openat", 262: "newfstatat", 264: "renameat",
+    270: "pselect6", 271: "ppoll", 281: "epoll_pwait", 316: "renameat2", 332: "statx",
+} if platform.machine() in ("x86_64", "AMD64") else {}
 
 _full: dict = {}
 _slow: collections.deque = collections.deque(maxlen=KEPT)
@@ -108,14 +121,18 @@ def named(path) -> str:
 
 def kernel_of(native_id) -> dict:
     """Where the kernel holds thread ``native_id`` of this process (threading's ``native_id``, the Linux TID):
-    {"wchan": what it sleeps in ("0": not asleep in the kernel), "kernel": its kernel stack, innermost first, "a ← b"},
-    each only when it could be read; {} off Linux, for a thread that ended, or without the right to. Never raises."""
+    {"syscall": the system call it is in ("openat"; not when it runs outside one), "wchan": what it sleeps in (not "0":
+    not asleep, or a kernel that does not say), "kernel": its kernel stack, innermost first, "a ← b"}, each only when it
+    could be read; {} off Linux, for a thread that ended, or without the right to. Never raises."""
     found = {}
     if not LINUX or not native_id:
         return found
     base = f"{PROC_TASKS}/{int(native_id)}"
+    call = _proc_text(base + "/syscall").split()  # "257 0xffffff9c 0x7f… …", "running", or "-1 …" (not in one).
+    if call and call[0].isdigit():
+        found["syscall"] = SYSCALL_NAMES.get(int(call[0])) or f"#{call[0]}"
     wchan = _proc_text(base + "/wchan").strip()
-    if wchan:
+    if wchan and wchan != "0":
         found["wchan"] = wchan[:WHAT_CHARS]
     names = []
     for line in _proc_text(base + "/stack").splitlines():  # "[<0>] rpc_wait_bit_killable+0x1e/0xa0 [sunrpc]"
@@ -137,8 +154,9 @@ def _proc_text(path) -> str:
 
 
 def kernel_words(found) -> str:
-    """``kernel_of``'s for a log line: "; wchan <w>; kernel at <stack>", each part only when there is one."""
-    words = f"; wchan {found['wchan']}" if found.get("wchan") else ""
+    """``kernel_of``'s for a log line: "; syscall <s>; wchan <w>; kernel at <stack>", each part only when there is one."""
+    words = f"; syscall {found['syscall']}" if found.get("syscall") else ""
+    words += f"; wchan {found['wchan']}" if found.get("wchan") else ""
     return words + (f"; kernel at {found['kernel']}" if found.get("kernel") else "")
 
 
@@ -155,11 +173,25 @@ def thread_words(thread) -> str:
 
 
 def stack_of(frame) -> str:
-    """The innermost FRAMES frames of ``frame``'s stack, innermost first: "core/store.py:466 _read ← app/x.py:12 f"."""
+    """The innermost FRAMES frames of ``frame``'s stack, innermost first: "core/store.py:466 _read ← app/x.py:12 f"; when
+    none of them is this code's (an HTTPS read in urllib3), then " ← … ← " and the innermost one that is."""
     if frame is None:
         return ""
-    found = traceback.extract_stack(frame)[-FRAMES:]
-    return " ← ".join(f"{_short(row.filename)}:{row.lineno} {row.name}" for row in reversed(found))
+    found = traceback.extract_stack(frame)
+    words = " ← ".join(_frame(row) for row in reversed(found[-FRAMES:]))
+    if not any(_ours(row.filename) for row in found[-FRAMES:]):
+        mine = next((row for row in reversed(found[:-FRAMES]) if _ours(row.filename)), None)
+        if mine is not None:
+            words += " ← … ← " + _frame(mine)
+    return words
+
+
+def _frame(row) -> str:
+    return f"{_short(row.filename)}:{row.lineno} {row.name}"
+
+
+def _ours(path) -> bool:
+    return "/covey/" in str(path)
 
 
 def _short(path) -> str:

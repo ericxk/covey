@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -112,22 +113,26 @@ FAKE_STACK = ("[<0>] rpc_wait_bit_killable+0x1e/0xa0 [sunrpc]\n[<0>] __rpc_execu
 
 class KernelSideTests(unittest.TestCase):
     """P0 of keeping live state off the network disk: a step slow on the disk, or a web sync step left behind as stuck,
-    says where the kernel holds its thread (wchan, and the kernel stack where it may be read), not only its Python stack,
-    which ends at the open() an NFS call hangs in; off Linux, or without the right to, the line is as before."""
+    says where the kernel holds its thread (the system call, the wchan, and the kernel stack where it may be read), not
+    only its Python stack, which ends at the open() an NFS call hangs in; off Linux, or without the right to, the line
+    is as before. 2026-12-01: a task runner stuck 5.8 days in D state read wchan 0 on every sample here (kernel 5.4),
+    its /proc syscall said openat and getdents64."""
 
     def setUp(self):
         storage_watch.reset()
         self.addCleanup(storage_watch.reset)
         self.proc = Path(tempfile.mkdtemp(prefix="proc-"))
         self.addCleanup(shutil.rmtree, self.proc, True)
-        for name, value in (("PROC_TASKS", str(self.proc)), ("LINUX", True)):
+        for name, value in (("PROC_TASKS", str(self.proc)), ("LINUX", True), ("SYSCALL_NAMES", {257: "openat"})):
             patched = mock.patch.object(storage_watch, name, value)
             patched.start()
             self.addCleanup(patched.stop)
 
-    def fake(self, native_id, wchan="rpc_wait_bit_killable\n", stack=FAKE_STACK):
+    def fake(self, native_id, wchan="rpc_wait_bit_killable\n", stack=FAKE_STACK, syscall="257 0xffffff9c 0x7f00 0x0 0x0\n"):
         folder = self.proc / str(native_id)
         folder.mkdir(exist_ok=True)
+        if syscall is not None:
+            (folder / "syscall").write_text(syscall)
         if wchan is not None:
             (folder / "wchan").write_text(wchan)
         if stack is not None:
@@ -136,15 +141,20 @@ class KernelSideTests(unittest.TestCase):
     def test_the_wchan_and_the_kernel_stack_are_read_and_each_left_out_when_it_cannot_be(self):
         self.fake(101)
         self.assertEqual(storage_watch.kernel_of(101), {
-            "wchan": "rpc_wait_bit_killable", "kernel": "rpc_wait_bit_killable ← __rpc_execute ← nfs4_do_open"})
+            "syscall": "openat", "wchan": "rpc_wait_bit_killable",
+            "kernel": "rpc_wait_bit_killable ← __rpc_execute ← nfs4_do_open"})
         self.fake(102, stack=None)  # /proc/<pid>/task/<tid>/stack without CAP_SYS_ADMIN: EACCES, as no file.
-        self.assertEqual(storage_watch.kernel_of(102), {"wchan": "rpc_wait_bit_killable"})
+        self.assertEqual(storage_watch.kernel_of(102), {"syscall": "openat", "wchan": "rpc_wait_bit_killable"})
+        self.fake(104, wchan="0\n", stack=None, syscall="217 0x3 0x7f00 0x8000\n")  # This kernel: wchan 0 in D state.
+        self.assertEqual(storage_watch.kernel_of(104), {"syscall": "#217"})  # A number not in the table.
+        self.fake(105, wchan="0\n", stack=None, syscall="running\n")
+        self.assertEqual(storage_watch.kernel_of(105), {})
         self.assertEqual(storage_watch.kernel_of(103), {})  # A thread that ended.
         self.assertEqual(storage_watch.kernel_of(None), {})
         with mock.patch.object(storage_watch, "LINUX", False):
             self.assertEqual(storage_watch.kernel_of(101), {})
         self.assertEqual(storage_watch.kernel_words({}), "")
-        self.assertEqual(storage_watch.kernel_words({"wchan": "0"}), "; wchan 0")
+        self.assertEqual(storage_watch.kernel_words({"syscall": "openat"}), "; syscall openat")
 
     def test_a_slow_step_logs_its_kernel_side_its_kind_and_file_and_then_how_long_it_took(self):
         self.fake(threading.get_native_id())
@@ -159,8 +169,8 @@ class KernelSideTests(unittest.TestCase):
         self.assertEqual(len(lines), 2, lines)
         self.assertTrue(lines[0].startswith("slow 读记录 jobs/x.json: 2.5 s so far, at "), lines[0])
         self.assertIn("test_storage_watch.py", lines[0])
-        self.assertTrue(lines[0].endswith("; wchan rpc_wait_bit_killable; kernel at rpc_wait_bit_killable ← __rpc_execute"
-                                          " ← nfs4_do_open"), lines[0])
+        self.assertTrue(lines[0].endswith("; syscall openat; wchan rpc_wait_bit_killable; kernel at rpc_wait_bit_killable"
+                                          " ← __rpc_execute ← nfs4_do_open"), lines[0])
         self.assertRegex(lines[1], r"^slow 读记录 jobs/x\.json ended after \d+(\.\d)? s$")
         self.assertEqual(storage_watch.snapshot()["slow"][0]["ended"], True)
 
@@ -171,6 +181,7 @@ class KernelSideTests(unittest.TestCase):
             storage_watch.look(now=storage_watch._inflight[id(step)][2] + 3)
             step.leave()
         self.assertNotIn("wchan", lines[0])
+        self.assertNotIn("syscall", lines[0])
         self.assertNotIn("wchan", storage_watch.snapshot()["slow"][0])
 
     def test_a_worker_step_left_behind_says_where_its_thread_hangs(self):
@@ -189,8 +200,23 @@ class KernelSideTests(unittest.TestCase):
         self.assertEqual(loops.Stuck().trace, "")
         self.assertEqual(storage_watch.thread_words(worker.thread), "")  # Ended: nothing to say.
 
-    @unittest.skipUnless(os.path.exists(f"/proc/self/task/{threading.get_native_id()}/wchan"), "no /proc wchan here")
-    def test_on_linux_a_waiting_threads_wchan_is_read(self):
+    def test_a_stack_outside_this_code_ends_with_the_innermost_frame_of_it(self):
+        """An HTTPS read under a card's lock: its eight innermost frames were all in ssl, http.client and urllib3."""
+        library = {}
+        exec(compile("def deep(n, then):\n    return then() if n == 0 else deep(n - 1, then)\n", "/absolute/lib/fake.py", "exec"),
+             library)
+
+        def held_while_sending():
+            return library["deep"](storage_watch.FRAMES + 2, lambda: storage_watch.stack_of(sys._getframe(1)))
+        words = held_while_sending()
+        self.assertTrue(words.startswith("fake.py:2 deep ← "), words)
+        self.assertIn(" ← … ← ", words)
+        self.assertTrue(words.endswith("held_while_sending"), words)
+        mine = storage_watch.stack_of(sys._getframe())
+        self.assertNotIn("…", mine)  # Its own frames among the innermost: as before.
+
+    @unittest.skipUnless(os.path.exists(f"/proc/self/task/{threading.get_native_id()}/syscall"), "no /proc syscall here")
+    def test_on_linux_a_waiting_threads_system_call_is_read(self):
         release, ready = threading.Event(), threading.Event()
         self.addCleanup(release.set)
         thread = threading.Thread(target=lambda: (ready.set(), release.wait(10)), daemon=True)
@@ -202,8 +228,8 @@ class KernelSideTests(unittest.TestCase):
             words = storage_watch.thread_words(thread)
         release.set()
         thread.join(5)
-        self.assertTrue(found.get("wchan"), found)  # Asleep in the kernel: a futex wait, not "0".
-        self.assertIn("; wchan ", words)
+        self.assertTrue(found.get("syscall"), found)  # Asleep in a futex wait (wchan may say 0: kernel 5.4 does).
+        self.assertIn("; syscall ", words)
 
 
 class Recorder:

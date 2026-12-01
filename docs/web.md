@@ -94,7 +94,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | --- | --- |
 | 网页上一直没有内容 | `bridge.log` 的 `web sync push failed (N): …`：地址、密钥文件或网络不对；改好后不用重启，下一次重试就会推上去 |
 | 网页上能看，点了没反应 | `web sync inbox failed` 是取不到操作；`web op <操作> failed` 是取到了但执行失败，网页上那条操作会显示失败原因 |
-| 有的话题不更新 | `web sync push leaves topic … while its read is stuck`（或 `web sync pass …`）：读这个话题的记录卡住了（多半是网络盘），卡住的读结束后会自己补上；`web sync … stuck … at: …` 写着卡在哪一步，行尾 `; thread at …` 是卡住那个线程当时的调用栈，Linux 上还有 `wchan`（内核里等在哪，如 `rpc_wait_bit_killable` 是在等 NFS 服务器） |
+| 有的话题不更新 | `web sync push leaves topic … while its read is stuck`（或 `web sync pass …`）：读这个话题的记录卡住了（多半是网络盘），卡住的读结束后会自己补上；`web sync … stuck … at: …` 写着卡在哪一步，行尾 `; thread at …` 是卡住那个线程当时的调用栈，Linux 上还有 `syscall`（卡在哪个系统调用，如 `openat`）和读得到时的 `wchan`（内核里等在哪，如 `rpc_wait_bit_killable` 是在等 NFS 服务器） |
 | 状态整体慢半拍 | `web sync push waits: the jobs index is held …`：别的线程在读任务索引时卡在网络盘上，快看先跳过，索引放开后记一行 `goes on` 接着推；这期间飞书侧写任务记录也会慢 |
 | 设置页是空的 | `web settings not built` / `not pushed`，其余同上 |
 
