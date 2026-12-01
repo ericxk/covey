@@ -19,3 +19,32 @@ export function topicKeyOf(pathname: string): string {
 /** 这个话题有没有开着的题（快照里的，不等轮次接口）：有就第 0 帧先画问题卡 */
 export const hasOpenAsk = (questions: readonly Pick<QuestionView, 'topic_key' | 'state'>[] | undefined, key: string): boolean =>
   !!key && !!questions?.some((q) => q.topic_key === key && q.state === 'open');
+
+/** 地址里带了要定位的那一轮（?seq=、?turn=、?collab=，搜索结果、记忆“查看原文”、协作链接）：进页时不“先只画问题卡”（T1120 F1） */
+export function hasDeepLink(search: string): boolean {
+  const p = new URLSearchParams(search);
+  return p.has('seq') || p.has('turn') || p.has('collab');
+}
+
+/** 进一个话题时第 0 帧要不要先只画问题卡：有开着的题、而且地址里没带要定位的那一轮 */
+export const enterHold = (asking: boolean, search: string): boolean => asking && !hasDeepLink(search);
+
+/** 深链定位（?seq=、?collab=）这一次该做什么（Conversation 的两个定位 effect 共用，T1120 F1）：
+ *  wait 是还不能定位（第 0 帧只画问题卡的那一帧、轮次还没到）：不记成“定位过”，放开后再来；
+ *  scroll 是目标已画出来，滚过去；expand 是在窗口外更早的组里，放大窗口；fetch 是还没取到，往前取；none 是找不到也没法取 */
+export type LocateAction = 'wait' | 'scroll' | 'expand' | 'fetch' | 'none';
+export function locateAction(o: { hold: boolean; loaded: boolean; found: boolean; groupIndex: number; start: number; canFetchOlder: boolean }): LocateAction {
+  if (o.hold || !o.loaded) return 'wait';
+  if (o.found) return 'scroll';
+  if (o.groupIndex >= 0 && o.groupIndex < o.start) return 'expand';
+  if (o.groupIndex < 0 && o.canFetchOlder) return 'fetch';
+  return 'none';
+}
+
+/** 问题卡用哪张题（T1120 F4）：第 0 帧只画问题卡时先用快照里这个话题开着的那张（轮次缓存可能是冷启从本地恢复的旧数据，
+ *  里面的题已经答过了或是空的）；平时轮次取到了用轮次里的（它最新），没取到（或是上一个话题的占位）用快照里的 */
+export function pickQuestion<Q>(o: { hold: boolean; turnsReady: boolean; fromTurns: Q | null | undefined; fromSnap: Q | null }): Q | null {
+  if (o.hold && o.fromSnap) return o.fromSnap;
+  if (o.turnsReady) return o.fromTurns ?? null;
+  return o.fromSnap;
+}

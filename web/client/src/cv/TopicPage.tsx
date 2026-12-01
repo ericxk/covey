@@ -17,7 +17,7 @@ import { TOPIC_RAIL } from './panes';
 import { TopicBadge } from './RoleAvatar';
 import { withTurnsConfig } from './feedPage';
 import { lastAgent, listTone, stopPressing } from './topicText';
-import { hasOpenAsk, topicKeyOf } from './topicSlot';
+import { enterHold, hasOpenAsk, topicKeyOf } from './topicSlot';
 
 /** 页头：T 号、标题、状态和轮次；右边一行小字（Harness · 模型 · 工作区 · 几号起）。token 总数这类挪进每轮的“过程” */
 export const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; failed: boolean }> = ({ t, workspace, failed }) => {
@@ -61,12 +61,14 @@ const TopicPage: React.FC = () => {
   const { data } = useTurns(key);
   // “去回答”第 0 帧（T1081 三期）：进一个有题在等的话题时，先只画页头、问题卡（快照里的题，能直接点答）和输入框；
   // 对话、总览、配置栏、右栏下一帧（rAF + 低优先级）再补。只在进这个话题的那一下决定，停在页里时来了新题不再“先收起来”
+  // 地址带 ?seq=、?turn=、?collab=（要定位到某一轮）时不先收起对话（T1120 F1：收起的那一帧定位找不到目标，放开后落到页底）
   const asking: boolean = hasOpenAsk(snap?.questions, key);
+  const holdNow: boolean = enterHold(asking, loc.search);
   const [seenKey, setSeenKey] = useState<string>(key);
-  const [holdKey, setHoldKey] = useState<string>(asking ? key : '');
+  const [holdKey, setHoldKey] = useState<string>(holdNow ? key : '');
   if (seenKey !== key) {
     setSeenKey(key);
-    setHoldKey(asking ? key : '');
+    setHoldKey(holdNow ? key : '');
   }
   const hold: boolean = !!key && holdKey === key;
   useEffect(() => {

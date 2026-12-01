@@ -9,7 +9,7 @@ import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/a
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
 import { abortPrefetch, hoverPrefetch, hoverProject, setPollPath, snapshotFetched, topicOfPath, useSettings, useSnapshot, useTidy, useWarmup, useMemoryMode, useQuota, useSchedules, useUpgrade } from '@client/src/hooks/use-workbench';
-import { intentProps, setNavigator, settleIntent, useNavIntentStore, useNavOn, type NavIntent } from '@client/src/lib/navIntent';
+import { cancelPendingGo, intentProps, setNavigator, settleIntent, useNavIntentStore, useNavOn, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { KeepAlivePool, type KeepSpec } from '@client/src/lib/keepAlive';
 import Board from './Board';
@@ -903,7 +903,7 @@ const Shell: React.FC = () => {
   // 两阶段导航（lib/navIntent.ts）：链接、看板按钮点了先画高亮，下一帧再用这个 navigate 切页
   const navigate = useNavigate();
   useEffect(() => {
-    setNavigator((to: string) => navigate(to));
+    setNavigator((to: string, o?: NavOpts) => navigate(to, o));
     return () => setNavigator(null);
   }, [navigate]);
   // 外层不滚、不回弹、不缩放（feel.css）只在工作台在时生效：给 <html> 挂 cv-on，卸下时摘掉（登录页没有它，照常能滚）。
@@ -915,11 +915,13 @@ const Shell: React.FC = () => {
   }, []);
   // 到了要去的地方（每次导航都换 key，点了当前这一页也算）：导航的高亮、进度条收起；排着的预取取消（只留正打开的话题）
   useLayoutEffect(() => {
+    // 浏览器前进后退（POP）：排着还没执行的那次切页作废，不让它晚到盖掉这次后退（T1120 F3；popstate 监听在 navIntent.ts 也有一道）
+    if (how === 'POP') cancelPendingGo();
     settleIntent(loc.pathname);
     abortPrefetch(topicOfPath(loc.pathname));
     // 快照按页分级节拍（话题、大厅慢一点，设置、记忆更慢，cv/snapshotMerge.ts pagePollMs）
     setPollPath(loc.pathname);
-  }, [loc.key, loc.pathname]);
+  }, [loc.key, loc.pathname, how]);
   // 首屏画出来以后，空闲时先取常去的几页的代码（cv/pages.tsx）
   const ready: boolean = !!data;
   useEffect(() => {

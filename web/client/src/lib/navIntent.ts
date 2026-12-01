@@ -75,11 +75,26 @@ export function clearIntent(): void {
 /* ---- 两阶段导航（T1081 三期）：点下去那一帧只画高亮（去向），下一帧（rAF + setTimeout 0）再真正切页 ----
  * 以前点击当帧同步挂整页（useTransitions={false}），INP 就是整页挂载、样式重算、排版的时间（手机“去回答”点击任务 333 毫秒）。
  * 现在点击这一帧只换高亮，浏览器先画出来，下一个任务再切页；连着点几个导航只跳最后一个。
- * Ctrl/⌘/Shift/Alt 点、中键、别处已 preventDefault 的照旧交给浏览器；前进后退不经过这里。外壳挂上时用 setNavigator 交来 navigate */
-let navTo: ((to: string) => void) | null = null;
-export function setNavigator(f: ((to: string) => void) | null): void {
-  navTo = f;
+ * Ctrl/⌘/Shift/Alt 点、中键、别处已 preventDefault 的照旧交给浏览器；前进后退不经过这里。外壳挂上时用 setNavigator 交来 navigate。
+ * T1120 验收补：点的就是当前这一页时用 replace（不多压一条历史）；浏览器前进后退（popstate）、手指滑走、交给浏览器的点击，
+ * 都把排着还没执行的那次切页取消（主线程忙时它晚到，会盖掉你后来的操作） */
+export interface NavOpts {
+  replace?: boolean;
 }
+let navTo: ((to: string, o?: NavOpts) => void) | null = null;
+/** 已经挂过 popstate 监听的那个 window（只挂一次） */
+let popWin: unknown = null;
+export function setNavigator(f: ((to: string, o?: NavOpts) => void) | null): void {
+  navTo = f;
+  if (f && typeof window !== 'undefined' && popWin !== window && typeof window.addEventListener === 'function') {
+    popWin = window;
+    window.addEventListener('popstate', () => cancelPendingGo());
+  }
+}
+/** 现在的地址（路径 + 查询串）；不在浏览器里是空串 */
+const here = (): string => (typeof window === 'undefined' || !window.location ? '' : `${window.location.pathname}${window.location.search}`);
+/** 要去的就是现在这一页（路径和查询串都一样）：切页用 replace，不多压一条历史 */
+export const sameTarget = (to: string, current: string): boolean => !!current && to.split('#')[0] === current;
 let goFrame = 0;
 let goTimer = 0;
 /** 取消还没执行的那次切页（又点了别的、手指滑走） */
@@ -141,9 +156,13 @@ export function intentProps(to: string): {
       if (e.button !== undefined && e.button !== 0) return;
       intendDown(to);
     },
-    onPointerCancel: () => clearIntent(),
+    onPointerCancel: () => {
+      cancelPendingGo();
+      clearIntent();
+    },
     onClick: (e) => {
       if (passThrough(e)) {
+        cancelPendingGo();
         clearIntent();
         return;
       }
@@ -152,7 +171,8 @@ export function intentProps(to: string): {
       const nav = navTo;
       if (!nav) return;
       e.preventDefault?.();
-      deferGo(() => nav(to));
+      const replace: boolean = sameTarget(to, here());
+      deferGo(() => nav(to, replace ? { replace: true } : undefined));
     },
   };
 }
@@ -168,7 +188,10 @@ export function intentButton(to: string, go: () => void): {
       if (e.button !== undefined && e.button !== 0) return;
       intendDown(to);
     },
-    onPointerCancel: () => clearIntent(),
+    onPointerCancel: () => {
+      cancelPendingGo();
+      clearIntent();
+    },
     onClick: () => {
       intendGo(to);
       deferGo(go);

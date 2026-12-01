@@ -41,6 +41,7 @@ import { dropMention, participants, plainMentions, type MentionAttrs } from './m
 import { clearMentionEnv, onMentionRequest, setMentionEnv } from './mentionEnv';
 import type { Trigger } from './RichText';
 import { CollabBlock, CollabReceipt } from './CollabBits';
+import { locateAction, pickQuestion, type LocateAction } from './topicSlot';
 import {
   candidates, groupTurns, knownKey, mentionInfo, nameOf, plan as planSay, receiptOf, roomCollabs, sayPayload, searchCandidates, syncPicks, topicRows,
   type Candidate, type Group, type MentionInfo, type Plan, type PlanInput, type QuoteRef,
@@ -327,7 +328,8 @@ export const Conversation: React.FC<{
     () => (mode === 'topic' && !butler ? (snap?.questions.find((q: QuestionView) => q.topic_key === topicKey && q.state === 'open') ?? null) : null),
     [mode, butler, snap?.questions, topicKey],
   );
-  const question: QuestionView | null = data && !isPlaceholderData ? (data.question ?? null) : snapAsk;
+  // 第 0 帧只画问题卡时先用快照里的题（T1120 F4：冷启从本地恢复的轮次缓存里可能是答过的旧题或空的）
+  const question: QuestionView | null = pickQuestion({ hold, turnsReady: !!data && !isPlaceholderData, fromTurns: data?.question, fromSnap: snapAsk });
   const loaded: boolean = !isPlaceholderData;
   // 底部输入框写的字（有题在等时它就是回答）不放在这里（T1081）：草稿在 lib/composerStore.ts，输入框和问题面板各自订阅，
   // 打一个字不再整段对话重画；这里要用时现读（getDraft）
@@ -609,20 +611,18 @@ export const Conversation: React.FC<{
   })();
   const doneFor = useRef<string>('');
   useEffect(() => {
-    if (wantSeq === null || !loaded) return;
+    // 第 0 帧只画问题卡（hold）时对话还没画：先不定位，也不记成定位过；hold 在依赖里，放开那一下再来（T1120 F1）
+    if (wantSeq === null || hold || !loaded) return;
     const id = `${location.key}:${wantSeq}:${jumpNow ? jump?.id : ''}`;
     if (doneFor.current === id) return;
     const el: Element | null | undefined = box.current?.querySelector(`[data-seq="${wantSeq}"]`);
-    if (!el) {
-      // 不在画出来的那一段（末屏窗口化）：在更早的组里就把窗口放到它；还没取到就往前取到它（K2），取到了再来
-      const gi: number = groups.findIndex((g: Group) => g.owner.some((o: TurnView) => o.seq === wantSeq) || g.agent?.seq === wantSeq);
-      if (gi >= 0 && gi < start) setWin(groups.length - gi + 2);
-      else if (gi < 0 && !room && older && turns.length && wantSeq < turns[0].seq) {
-        // 取到以后 turns 变了，这个 effect 再跑一次：那时它在更早的组里，按上一行把窗口放到它
-        void loadOlderTurns(qc, topicKey, wantSeq);
-      }
-      return;
-    }
+    // 不在画出来的那一段（末屏窗口化）：在更早的组里就把窗口放到它；还没取到就往前取到它（K2），取到了再来
+    const gi: number = el ? -1 : groups.findIndex((g: Group) => g.owner.some((o: TurnView) => o.seq === wantSeq) || g.agent?.seq === wantSeq);
+    const act: LocateAction = locateAction({ hold, loaded, found: !!el, groupIndex: gi, start, canFetchOlder: !room && older && !!turns.length && wantSeq < turns[0].seq });
+    if (act === 'expand') setWin(groups.length - gi + 2);
+    // 取到以后 turns 变了，这个 effect 再跑一次：那时它在更早的组里，按上一行把窗口放到它
+    else if (act === 'fetch') void loadOlderTurns(qc, topicKey, wantSeq);
+    if (act !== 'scroll' || !el) return;
     doneFor.current = id;
     // 长的一轮居中会把开头滚出去（看着像被上面的概览卡盖住）：比半屏高就从开头露出来
     const feed: Element | null | undefined = box.current;
@@ -633,7 +633,7 @@ export const Conversation: React.FC<{
     setHl(wantSeq);
     const t: number = window.setTimeout(() => setHl(null), 3000);
     return () => window.clearTimeout(t);
-  }, [wantSeq, loaded, turns, location.key, jump, start]);
+  }, [wantSeq, loaded, turns, location.key, jump, start, hold]);
 
   // 你的滚动：最近 800ms 里有滚轮、触摸、按键或按下（滚动条），才算你滚的；程序自己的滚动由 ownTop 认出来
   const touchY = useRef<number | null>(null);
@@ -907,21 +907,21 @@ export const Conversation: React.FC<{
   const focusCollab: string | null = new URLSearchParams(location.search).get('collab');
   const collabFor = useRef<string>('');
   useEffect(() => {
-    if (!focusCollab || !loaded) return;
+    // 同 ?seq=：hold 那一帧不定位、不记成定位过，hold 在依赖里（T1120 F1）
+    if (!focusCollab || hold || !loaded) return;
     const id = `${location.key}:${focusCollab}`;
     if (collabFor.current === id) return;
     const el: Element | null | undefined = box.current?.querySelector(`[data-collab="${CSS.escape(focusCollab)}"]`);
-    if (!el) {
-      const gi: number = groups.findIndex((g: Group) => (g.agent as RoomTurn | null)?.ref === focusCollab);
-      if (gi >= 0 && gi < start) setWin(groups.length - gi + 2);
-      return;
-    }
+    const gi: number = el ? -1 : groups.findIndex((g: Group) => (g.agent as RoomTurn | null)?.ref === focusCollab);
+    const act: LocateAction = locateAction({ hold, loaded, found: !!el, groupIndex: gi, start, canFetchOlder: false });
+    if (act === 'expand') setWin(groups.length - gi + 2);
+    if (act !== 'scroll' || !el) return;
     collabFor.current = id;
     el.scrollIntoView({ block: 'center' });
     fs.current = F.unfollow(fs.current);
     syncLatest();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusCollab, loaded, groups, location.key, start]);
+  }, [focusCollab, loaded, groups, location.key, start, hold]);
   // 选中回答里的一段：浮出“引用这段”（只认一条回答之内的字）
   const onMouseUp = (): void => {
     if (!room) return;

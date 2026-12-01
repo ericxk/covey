@@ -11,7 +11,7 @@ import * as N from '../client/src/lib/navIntent.ts';
 import { fromLite, liteText, mentionsIn, mentionToken, plainMentions } from '../client/src/cv/mention.ts';
 import { Lru } from '../client/src/lib/lru.ts';
 import { isCompactSnap, markCompactSnap, subscribeCompactSnap } from '../client/src/lib/compactSnap.ts';
-import { hasOpenAsk, isTopicPath, topicKeyOf } from '../client/src/cv/topicSlot.ts';
+import { enterHold, hasDeepLink, hasOpenAsk, isTopicPath, locateAction, pickQuestion, topicKeyOf } from '../client/src/cv/topicSlot.ts';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
@@ -229,7 +229,11 @@ function fakeWindow() {
   let id = 0;
   let now = 0;
   const q = [];
+  const listeners = {};
   const w = {
+    location: { pathname: '/', search: '' },
+    addEventListener: (type, f) => { (listeners[type] ??= []).push(f); },
+    dispatch: (type) => { for (const f of listeners[type] ?? []) f(); },
     requestAnimationFrame: (f) => { q.push({ id: ++id, at: now + 16, f }); return id; },
     cancelAnimationFrame: (i) => { const k = q.findIndex((x) => x.id === i); if (k >= 0) q.splice(k, 1); },
     setTimeout: (f, ms = 0) => { q.push({ id: ++id, at: now + ms, f }); return id; },
@@ -340,7 +344,7 @@ test('侧栏、底栏（T1081 三期）：整块不订阅去向（各项自己�
   for (const c of ['SideNew', 'SideHall', 'SideBoard', 'SideSchedules', 'SideSettings', 'TabBoard', 'TabHall', 'TabProjects', 'TabTopics', 'SettingsTab']) {
     assert.match(shell, new RegExp(`const ${c}: React\\.FC[^=]*= \\([^)]*\\) => \\{\\n {2}const on: boolean = useHere\\(`, 'u'), c);
   }
-  assert.match(shell, /setNavigator\(\(to: string\) => navigate\(to\)\);\n {4}return \(\) => setNavigator\(null\);/u);
+  assert.match(shell, /setNavigator\(\(to: string, o\?: NavOpts\) => navigate\(to, o\)\);\n {4}return \(\) => setNavigator\(null\);/u);
   assert.match(shell, /root\.classList\.add\('cv-on'\);\n {4}return \(\) => root\.classList\.remove\('cv-on'\);/u, '挂上加、卸下摘');
   const feel = read('cv/feel.css');
   const live = feel.replace(/\/\*[\s\S]*?\*\//gu, '');
@@ -358,7 +362,7 @@ test('对话首屏 8 组（T1081 三期）；“去回答”第 0 帧先画问�
   assert.match(conv, /if \(el && el\.clientHeight > 0 && !el\.closest\('\.kp-off'\) && el\.scrollHeight <= el\.clientHeight \+ 4\) setWin\(\(w: number\) => Math\.max\(w, groups\.length - start\) \+ FEED_WINDOW_FIRST\);/u, '8 组撑不满一屏时下一帧再挂一段；藏着的页不量（量出来是 0）');
   assert.match(conv, /if \(hold \|\| !loaded \|\| start <= 0 \|\| !paneActive\) return undefined;/u);
   assert.match(conv, /if \(!el \|\| !loaded \|\| restored\.current \|\| hold\) return;/u, '打开时的定位等放开再做');
-  assert.match(conv, /const question: QuestionView \| null = data && !isPlaceholderData \? \(data\.question \?\? null\) : snapAsk;/u, '轮次没到先用快照里的题');
+  assert.match(conv, /const question: QuestionView \| null = pickQuestion\(\{ hold, turnsReady: !!data && !isPlaceholderData, fromTurns: data\?\.question, fromSnap: snapAsk \}\);/u, '轮次没到先用快照里的题（hold 帧也先用快照里的，T1120 F4）');
   const page = read('cv/TopicPage.tsx');
   assert.doesNotMatch(page, /useParams/u, '藏在保活池里时 useParams 会变空：按冻住的位置取 key');
   assert.match(page, /const key: string = topicKeyOf\(loc\.pathname\);/u);
@@ -397,4 +401,112 @@ test('切深浅色不起过渡风暴（T1081 三期）：按钮、标签的颜�
   const active = css.indexOf(':active{transition-duration:0s}');
   assert.ok(hover > 0 && active > hover, '按下的 0s 排在悬停后面，同权重时它赢');
   assert.match(read('cv/covey.css'), /&\.light\{-webkit-font-smoothing:auto;-moz-osx-font-smoothing:auto\}/u, '浅色常规字体平滑保留（主人 T753 定的）');
+});
+
+test('T1120 F1：有开着的题、地址带 ?seq=/?turn=/?collab= 时不进 hold；定位在 hold 帧等着、放开后定位到目标（不落到页底）', () => {
+  assert.equal(hasDeepLink('?seq=12'), true);
+  assert.equal(hasDeepLink('?turn=t1'), true);
+  assert.equal(hasDeepLink('?collab=c1'), true);
+  assert.equal(hasDeepLink(''), false);
+  assert.equal(hasDeepLink('?x=1'), false);
+  assert.equal(enterHold(true, ''), true, '有题、没深链：第 0 帧先只画问题卡');
+  assert.equal(enterHold(true, '?seq=12'), false, '有题 + ?seq=：不收起对话，直接定位');
+  assert.equal(enterHold(true, '?collab=c1'), false, '有题 + ?collab=');
+  assert.equal(enterHold(false, ''), false);
+  // 定位动作：hold、轮次没到时等着（不算定位过）；画出来了就滚过去；在窗口外更早的组里放大窗口；没取到往前取
+  assert.equal(locateAction({ hold: true, loaded: true, found: false, groupIndex: 3, start: 0, canFetchOlder: false }), 'wait');
+  assert.equal(locateAction({ hold: false, loaded: false, found: false, groupIndex: -1, start: 0, canFetchOlder: true }), 'wait');
+  assert.equal(locateAction({ hold: false, loaded: true, found: true, groupIndex: -1, start: 0, canFetchOlder: false }), 'scroll');
+  assert.equal(locateAction({ hold: false, loaded: true, found: false, groupIndex: 2, start: 10, canFetchOlder: false }), 'expand');
+  assert.equal(locateAction({ hold: false, loaded: true, found: false, groupIndex: -1, start: 0, canFetchOlder: true }), 'fetch');
+  assert.equal(locateAction({ hold: false, loaded: true, found: false, groupIndex: -1, start: 0, canFetchOlder: false }), 'none');
+  // 照 React effect 的规则跑一遍：依赖数组有变化才重跑。hold 帧（对话没画）→ 放开（画出来）
+  const frames = [{ hold: true, drawn: false }, { hold: false, drawn: true }];
+  const run = (withHold) => {
+    let prev = null;
+    let located = false;
+    let done = false;
+    for (const f of frames) {
+      const deps = withHold ? [12, true, 'k', f.hold] : [12, true, 'k'];
+      if (prev && deps.length === prev.length && deps.every((d, i) => Object.is(d, prev[i]))) continue;
+      prev = deps;
+      if (done) continue;
+      const act = locateAction({ hold: f.hold, loaded: true, found: f.drawn, groupIndex: -1, start: 0, canFetchOlder: false });
+      if (act === 'scroll') { located = true; done = true; }
+    }
+    return located;
+  };
+  assert.equal(run(false), false, '依赖里没有 hold：放开后不再跑，落到页底（就是 F1）');
+  assert.equal(run(true), true, '依赖里有 hold：放开那一下再跑，定位到目标');
+  // 两个定位 effect 都在 hold 时返回、依赖里有 hold
+  const conv = read('cv/Conversation.tsx');
+  assert.match(conv, /if \(wantSeq === null \|\| hold \|\| !loaded\) return;/u);
+  assert.match(conv, /\}, \[wantSeq, loaded, turns, location\.key, jump, start, hold\]\);/u);
+  assert.match(conv, /if \(!focusCollab \|\| hold \|\| !loaded\) return;/u);
+  assert.match(conv, /\}, \[focusCollab, loaded, groups, location\.key, start, hold\]\);/u);
+  assert.match(read('cv/TopicPage.tsx'), /const holdNow: boolean = enterHold\(asking, loc\.search\);/u);
+});
+
+test('T1120 F4：hold 帧问题卡先用快照里开着的题；平时轮次到了用轮次里的；没到用快照里的', () => {
+  const snapQ = { token: 'new', state: 'open' };
+  const oldQ = { token: 'old', state: 'answered' };
+  assert.equal(pickQuestion({ hold: true, turnsReady: true, fromTurns: oldQ, fromSnap: snapQ }), snapQ, '冷启本地缓存里是答过的旧题：hold 帧不闪它');
+  assert.equal(pickQuestion({ hold: true, turnsReady: true, fromTurns: null, fromSnap: snapQ }), snapQ, '缓存里没题：hold 帧也不空白');
+  assert.equal(pickQuestion({ hold: false, turnsReady: true, fromTurns: oldQ, fromSnap: snapQ }), oldQ, '放开后以轮次接口为准（最新）');
+  assert.equal(pickQuestion({ hold: false, turnsReady: false, fromTurns: oldQ, fromSnap: snapQ }), snapQ, '轮次没到（或是上一个话题的占位）用快照里的');
+  assert.equal(pickQuestion({ hold: true, turnsReady: true, fromTurns: oldQ, fromSnap: null }), oldQ, '快照里没有：照旧用轮次里的');
+  assert.match(read('cv/Conversation.tsx'), /pickQuestion\(\{ hold, turnsReady: !!data && !isPlaceholderData, fromTurns: data\?\.question, fromSnap: snapAsk \}\)/u);
+});
+
+test('T1120 F2/F3：点的就是当前这一页用 replace（不多压历史）；浏览器后退、手指滑走、交给浏览器的点击都取消排着的切页', () => {
+  const { w, advance } = fakeWindow();
+  globalThis.window = w;
+  try {
+    const went = [];
+    N.setNavigator((to, o) => went.push([to, !!o?.replace]));
+    const ev = () => ({ button: 0, preventDefault: () => undefined });
+    // F2：在 /butler 上再点大厅 → replace；点看板 → push
+    w.location.pathname = '/butler';
+    w.location.search = '';
+    N.intentProps('/butler').onClick(ev());
+    advance(20);
+    N.intentProps('/').onClick(ev());
+    advance(20);
+    assert.deepEqual(went, [['/butler', true], ['/', false]]);
+    assert.equal(N.sameTarget('/settings/memory', '/settings/memory'), true);
+    assert.equal(N.sameTarget('/settings', '/settings/memory'), false);
+    assert.equal(N.sameTarget('/topics/a?seq=3', '/topics/a'), false, '带不同查询串不算同一页');
+    assert.equal(N.sameTarget('/x', ''), false);
+    // F3：点了、还没执行时浏览器后退（popstate）→ 取消
+    went.length = 0;
+    N.intentProps('/projects').onClick(ev());
+    w.dispatch('popstate');
+    advance(50);
+    assert.deepEqual(went, [], '后退以后，晚到的那次切页不再执行');
+    // 手指滑走（pointercancel）→ 取消
+    N.intentProps('/topics').onClick(ev());
+    N.intentProps('/topics').onPointerCancel();
+    advance(50);
+    assert.deepEqual(went, [], '手指滑走：取消');
+    // 排着一次，再来一次交给浏览器的点击（⌘ 点）→ 取消排着的
+    N.intentProps('/projects').onClick(ev());
+    N.intentProps('/topics').onClick({ ...ev(), metaKey: true });
+    advance(50);
+    assert.deepEqual(went, [], '⌘ 点交给浏览器：排着的也取消');
+    // 看板按钮同样
+    let opened = 0;
+    const b = N.intentButton('/topics/a', () => { opened += 1; });
+    b.onClick();
+    b.onPointerCancel();
+    advance(50);
+    assert.equal(opened, 0);
+    const shell = read('cv/Shell.tsx');
+    assert.match(shell, /setNavigator\(\(to: string, o\?: NavOpts\) => navigate\(to, o\)\);/u);
+    assert.match(shell, /if \(how === 'POP'\) cancelPendingGo\(\);/u, '路由层也认 POP');
+  } finally {
+    N.setNavigator(null);
+    N.cancelPendingGo();
+    N.clearIntent();
+    delete globalThis.window;
+  }
 });
