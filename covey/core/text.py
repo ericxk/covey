@@ -235,6 +235,37 @@ def _setup(segment):
     return first in _SETUP_WORDS or all(_ASSIGNMENT.match(word) for word, _, _ in _words(text, 64))
 
 
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+
+
+def only_names(command, path):
+    """Whether a shell ``command`` that names ``path`` does nothing else: each of its commands names it (``path.tmp`` too, or
+    a variable set to it), opens a here-document whose body names it, or only sets up (``_setup``). One that runs anything
+    more, as ``cat > cp <<'EOF' … EOF && pytest``, does not: the bridge rules have a checkpoint write ride along with the next
+    command (core/checkpoint.py CHECKPOINT_RULES, T1129), and that step is the command's, not 更新检查点 (core/trace.py).
+    ``command`` may lead with its purpose ("<purpose> · <command>", as a step's detail does)."""
+    text = str(command or "")
+    head, joint, rest = text.partition(" · ")
+    text = _unwrap(rest if joint and "\n" not in head and path not in head else text)
+    names, lines, at = [path], text.splitlines(), 0
+    while at < len(lines):
+        line, at = lines[at], at + 1
+        heredoc, body = _HEREDOC.search(line), ""
+        if heredoc:
+            start = at
+            while at < len(lines) and lines[at].strip() != heredoc.group(2):
+                at += 1
+            body, at = "\n".join(lines[start:at]), at + 1
+        for segment, _ in _segments(line)[0]:
+            assigned = re.match(r"(?:export\s+)?([A-Za-z_]\w*)=", segment)
+            if any(name in segment for name in names):
+                if assigned:
+                    names += ["$" + assigned.group(1), "${" + assigned.group(1) + "}"]
+            elif not (heredoc and "<<" in segment and any(name in body for name in names)) and not _setup(segment):
+                return False
+    return True
+
+
 def command_purpose(command):
     """The model's own words for what a shell ``command`` is for when it wrote them in it as a comment: the first
     ``# …`` line before the first line that does something (the wrappers and the setup lines before it skipped,

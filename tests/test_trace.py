@@ -8,6 +8,7 @@ the original card in place.
 from __future__ import annotations
 
 import json
+import shlex
 import re
 import tempfile
 import time
@@ -314,6 +315,26 @@ class CheckpointStepTest(unittest.TestCase):
         self.assertEqual(titles["b"][0], "更新检查点")
         self.assertIn(self.CP.split("/")[-1].replace("_", "\\_"), titles["b"][1])  # Its command stays visible.
         self.assertEqual(titles["r"], ("写入文件", "/repo/notes.md"))
+
+    def test_a_write_riding_along_with_the_next_command_keeps_the_commands_title(self):
+        """T1129: the rules have a checkpoint write ride along with the next command, so a Codex turn at max effort does not
+        think one more round for it alone. That step is the command's (执行命令, the status line names what runs); a command
+        that only writes the checkpoint (a variable for its path, a mkdir, a verifying cat) still reads 更新检查点."""
+        from covey.backends.claude.events import ClaudeEventAdapter
+        trace = self.trace()
+        codex = CodexEventAdapter(trace.accept)
+        ride = "/bin/bash -lc " + shlex.quote(f"# 写检查点并跑测试\ncat > {self.CP}.tmp <<'EOF'\n{{}}\nEOF\n"
+                                               f"mv {self.CP}.tmp {self.CP} && python3 -B -m pytest -q tests")
+        alone = "/bin/bash -lc " + shlex.quote(f"mkdir -p /r\nCP={self.CP}\ncat > \"$CP\" <<'EOF'\n{{}}\nEOF\ncat \"$CP\"")
+        for key, command in (("ride", ride), ("alone", alone)):
+            codex.item("item/started", {"id": key, "type": "commandExecution", "command": command})
+        claude = ClaudeEventAdapter(trace.accept)
+        claude.accept({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "b", "name": "Bash", "description": "跑测试",
+             "input": {"command": f"cat > {self.CP} <<'EOF'\n{{}}\nEOF\nnpm test", "description": "写检查点并跑测试"}}]}})
+        titles = self.titles(trace)
+        self.assertEqual((titles["ride"][0], titles["alone"][0], titles["b"][0]), ("执行命令", "更新检查点", "执行命令"))
+        self.assertIn("pytest", titles["ride"][1])
 
     def test_the_status_line_names_it_too(self):
         from covey.core.text import step_event, step_label

@@ -151,10 +151,14 @@ MEMBER_DEPLOY_RULE = (
     "两样都没有时，合进主干后不自己部署、也不单独问主人，检查点 delivery 写提交、deployed 留空，负责人把专项里合进去的攒成一批问主人。")
 # What every turn carries (5.9 row 7): when to write, the fields, when and how to ask the user, recovery and files. It names
 # no file: each turn's message gives the checkpoint file. The JSON is the same as before the split; only the words moved.
+# A write rides along with the next command (T1129): written as a step of its own at each phase and each step's end, it cost
+# a Codex turn at max effort one more round of thinking each time, 6.7 writes a turn.
 CHECKPOINT_RULES = "\n".join((
     "这是执行约定（检查点）：",
-    "- 何时写：多阶段或长时间的任务，在开始执行、完成阶段、提交外部任务和等待用户时，把完整 JSON 写入本轮消息里"
-    "“本任务检查点文件”给出的文件。原生工具支持时优先用原子替换；用户禁止 CLI 或工具不支持原子替换时，用原生文件工具"
+    "- 何时写：多阶段或长时间的任务，在开始执行、提交外部任务和等待用户时，把完整 JSON 写入本轮消息里"
+    "“本任务检查点文件”给出的文件；做完一个阶段不专门写，在下一条本来就要跑的命令里顺手更新。"
+    "写检查点不单独占一次工具调用：和下一条要跑的命令合在一起（同一条命令里先写它，或和别的工具调用同时发出），"
+    "收尾要交的字段一次写全。原生工具支持时优先用原子替换；用户禁止 CLI 或工具不支持原子替换时，用原生文件工具"
     "完整覆盖并尽量回读核验，不要只为原子性请用户放开工具权限。检查点由桥接器读取、不在工作区内，写它不算修改工作区文件；"
     "用户要求不改文件时也照常写检查点。",
     "- 字段：phase（当前阶段，用用户的语言写成一句短语，任务卡状态行会显示它，不要写 waiting_for_x 这类英文标识）、"
@@ -186,7 +190,7 @@ CHECKPOINT_RULES = "\n".join((
 # topic's), ``show_images`` one that may have an image to show at once (a topic's; the butler's when its message is about
 # one, app/runs.py). The Bridge reads each the same whether its rule was given or not (``checkpoint_steps``,
 # ``checkpoint_delivery``, app/turn_images.py).
-STEPS_RULE = '- 长任务另写 steps 有序数组，每项 {"title":"短语","state":"done|doing|todo"}，同时只有一个 doing，开始和每完成一步都更新。'
+STEPS_RULE = '- 长任务另写 steps 有序数组，每项 {"title":"短语","state":"done|doing|todo"}，同时只有一个 doing；开始时列出，之后随检查点顺手更新，不为改一步的状态单独写一次。'
 DELIVERY_RULE = (
     '- 只有这一轮改了代码、有提交时才写 delivery：{"commit":"完整提交号（多个用空格分开）","deployed":"部署到哪里/第几代",'
     '"verified":"怎么验收的"}，没做的项留空；调研、报告、问答的轮次不写 delivery。'
