@@ -411,9 +411,8 @@ test('负责人对话里引用一次协作的话：回复那次协作，交给�
   assert.equal(C.strayed(C.fixedTo(leadBox(L1)), p, snap, B), '');
 });
 
-test('认定的对象：负责人对话是负责人，话题页是这个话题，大厅和席位台的管家没有；算出别人就拦下', () => {
+test('认定的对象：负责人对话是负责人，话题页是这个话题，大厅的管家没有；算出别人就拦下', () => {
   assert.equal(C.fixedTo({ room: {}, topicKey: B }), null);
-  assert.equal(C.fixedTo({ room: { butlerOnly: true }, topicKey: B }), null);
   assert.equal(C.fixedTo({ room: { lead: { key: L1, project: 'p1' } }, topicKey: L1 }), L1);
   assert.equal(C.fixedTo({ room: null, topicKey: 'k586' }), 'k586');
   // 大厅：照点名走，不拦

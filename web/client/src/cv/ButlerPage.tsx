@@ -2,8 +2,6 @@ import React from 'react';
 import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { useLaunchBox } from './launch';
 import { Conversation } from './Conversation';
-import { LabSwitch, RoomLab } from './RoomLab';
-import { useRoomLab } from './roomLab';
 import { Head } from './Shell';
 import { MemberMenu } from './MemberMenu';
 import { SessionChip } from './SessionChip';
@@ -19,14 +17,10 @@ const ButlerPage: React.FC = () => {
   const t = data?.topics.find((x) => x.key === key);
   const launch = useLaunchBox();
   const busy: boolean = !!t && (isRunning(t) || isWaiting(t));
-  // 实验版「席位台」（T1086，U32）：开关记在这台浏览器，关着时和原来一样
-  const lab: boolean = useRoomLab();
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <Head title="大厅" sub={t && engineText(t) ? `管家 ${engineText(t)}` : undefined} badge={t && busy ? <Pill tone={toneOf(t)} big /> : undefined} right={key ? <><LabSwitch on={lab} /><SessionChip topic={t} /><MemberMenu /></> : undefined} />
-      {key && lab ? (
-        <RoomLab butlerKey={key} launch={launch} />
-      ) : key ? (
+      <Head title="大厅" sub={t && engineText(t) ? `管家 ${engineText(t)}` : undefined} badge={t && busy ? <Pill tone={toneOf(t)} big /> : undefined} right={key ? <><SessionChip topic={t} /><MemberMenu /></> : undefined} />
+      {key ? (
         <Conversation key={key} topicKey={key} mode="chat" who="管家" butler room={ROOM} placeholder="发消息给管家，或输入 @ 提及成员、话题" launch={launch} />
       ) : (
         // 空状态照 docs/ui.md 第 7 节：说真的，说下一步做什么
