@@ -162,19 +162,40 @@ interface TurnRow {
 
 /** v7：一轮给人看的正文（去掉内部前缀的 display，没有就是 body）；先 `|| ''` 见下面 SNAP_TOPICS 的说明 */
 const SHOWN = sql.raw(`(coalesce(nullif(u.data->>'display', ''), u.body) || '')`);
-/** v31：协助方答咨询的那几行（collab.role = helper，含回执行）不算话题自己的最新一轮：侧栏摘要、停住和“先放着”都照它自己的工作算 */
-const OWN_TURN = sql.raw(`coalesce(u.data->'collab'->>'role', '') <> 'helper'`);
+/** v31：协助方答咨询的那几行（collab.role = helper，含回执行）不算话题自己的最新一轮：侧栏摘要、停住和“先放着”都照它自己的工作算。
+ * T1082 三期：先看 role。协助方那几行只由 Covey 的 helper_rows 推，从 T642 起一直是 role = event，所以先比 role，别的行不用为了看
+ * collab 把整份 data 从 TOAST 解压出来（现网整份快照里这一项每个话题要解压十来行，只读 EXPLAIN 实测约 50 毫秒） */
+const ownTurn = (a: string): ReturnType<typeof sql> => sql.raw(`(${a}.role <> 'event' or coalesce(${a}.data->'collab'->>'role', '') <> 'helper')`);
+
+/**
+ * 话题最新一轮（自己的）。T1082 三期：先只按 (topic_key, seq) 挑出那一行的 key，再按 key 取这一行的正文和 data。
+ * 以前是在每个候选行上都算好正文（解压 body、data）再排序取第一行；页面身份下有行级权限，planner 把每个话题的候选行估成 1 行，
+ * 选了“位图扫描全部候选 + 排序”，现网 982 个话题每个解压十来行，只读 EXPLAIN 实测这一段约 265 毫秒，改完约 80 毫秒。
+ * 末尾的 limit 1 是栅栏：不让 planner 把这个 lateral 拍平成对整张 turns 的哈希连接（那样更慢，试过约 130 毫秒）。
+ */
+const LATEST_OWN = (cols: string): ReturnType<typeof sql> => sql`select ${sql.raw(cols)} from turns u
+    where u.key = (select w.key from turns w where w.topic_key = t.key and ${ownTurn('w')} order by w.seq desc limit 1)
+    limit 1`;
 
 const TOPIC_SELECT = sql`select t.key, t.number, t.title, t.project_key, t.state, t.unseen, t.updated_at, t.data,
   l.body as latest, l.role as latest_role, l.status as latest_status
   from topics t left join lateral (
-    select ${SHOWN} as body, role, status from turns u where u.topic_key = t.key and ${OWN_TURN} order by u.seq desc limit 1
+    ${LATEST_OWN(`(coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status`)}
   ) l on true`;
 
-/** 快照用的话题一行：每个话题带最新一轮（lateral + 索引 (topic_key, seq)），正文只取前 preview 字（页面再截成一行 120 字）。
+/**
+ * 快照里在跑的那一轮只用到 data 的 started_at、plan 和最后一个在跑的步骤（runningNow）：库里就只拼这三样，
+ * 不把整串 steps（现网在跑的几轮合计约 110 KB）读出来再扔掉。拼出来的 steps 只有那一个步骤（没有就是空数组），runningNow 照旧找它
+ */
+const RUNNING_DATA = sql.raw(`jsonb_build_object('started_at', w.data->'started_at', 'plan', w.data->'plan', 'steps', coalesce((
+      select jsonb_agg(z.s) from (select e.s from jsonb_array_elements(case when jsonb_typeof(w.data->'steps') = 'array' then w.data->'steps' else '[]'::jsonb end)
+        with ordinality e(s, i) where e.s->>'status' = 'running' order by e.i desc limit 1) z), '[]'::jsonb))`);
+
+/** 快照用的话题一行：每个话题带最新一轮（LATEST_OWN），正文只取前 preview 字（页面再截成一行 120 字）。
  * 截正文一律先 `body || ''`：PostgreSQL 17.5 对压缩存放（TOAST）的长中文直接 left()/substring() 只解压一段，
  * 段尾切在汉字中间就报 22021“invalid byte sequence”，整条查询失败（2026-11-18 现网首推后整页 500）。
- * T1082 二期（compact=1）：正文只取 240 字；归档的普通话题（ARCHIVED）不读 config。 */
+ * T1082 二期（compact=1）：正文只取 240 字；归档的普通话题（ARCHIVED）不读 config。
+ * T1082 三期：在跑那一轮的条件挪进 lateral 里（不在做的话题不再去扫它的轮次），data 只拼用得到的三样（RUNNING_DATA）。 */
 function snapTopicsSql(preview: number, trimArchived: boolean): ReturnType<typeof sql> {
   const config = trimArchived ? sql.raw(`case when ${ARCHIVED} then null else t.data->'config' end`) : sql.raw(`t.data->'config'`);
   return sql`select t.key, t.number, t.title, t.project_key, t.state, t.unseen, t.updated_at,
@@ -186,13 +207,13 @@ function snapTopicsSql(preview: number, trimArchived: boolean): ReturnType<typeo
   case when jsonb_typeof(t.data->'joined_at') = 'number' then (t.data->>'joined_at')::float8 end as joined_at, ${config} as config,
   t.data->'revisit' as revisit, t.data->'owner_send' as owner_send, t.data->'session' as session, r.data as rdata
   from topics t left join lateral (
-    select ${SHOWN} as body, role, status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure from turns u where u.topic_key = t.key and ${OWN_TURN}
-      order by u.seq desc limit 1
+    ${LATEST_OWN(`(coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure`)}
   ) l on true
   left join lateral (
-    select data from turns w where w.topic_key = t.key and w.status = 'running' and w.role <> 'owner'
+    select ${RUNNING_DATA} as data from turns w where (t.state = '在做' or t.data->>'tone' in ('running', 'stuck'))
+      and w.topic_key = t.key and w.status = 'running' and w.role <> 'owner'
       order by w.seq desc limit 1
-  ) r on (t.state = '在做' or t.data->>'tone' in ('running', 'stuck'))`;
+  ) r on true`;
 }
 
 /** K1b（T1082 二期）：compact=1 时算“归档”、不带 config 的话题：普通话题（不是负责人、管家），7 天没动，不在做、不等你、没有未读，
@@ -779,7 +800,8 @@ export class WorkbenchQueryService {
       select (select c from head) as c, (select rev from head) as rev, (select synced from head) as synced, (select ok from hit) as hit,
         ${agg(sql`${snapTopicsSql(compact ? 240 : 600, compact)} where ${gate}${changed}`, 'x.updated_at desc, x.key')} as topics,
         ${since
-          ? agg(sql`select key, project_key, state, coalesce(nullif(data->>'kind', ''), 'topic') as kind, updated_at from topics where ${gate}`, 'x.updated_at desc, x.key')
+          ? sql`(select coalesce(json_agg(json_build_array(key, project_key, state, coalesce(nullif(data->>'kind', ''), 'topic')) order by updated_at desc, key), '[]'::json)
+              from topics where ${gate})`
           : sql`'[]'::json`} as lights,
         ${agg(sql`select key, title, status, updated_at, ${projectCols}${counts} from projects where ${gate}`, 'x.updated_at desc, x.key')} as projects,
         ${agg(sql`select key, topic_key, turn_key, state, data, rev, floor(extract(epoch from _updated_at) * 1000)::bigint as touched
@@ -793,7 +815,10 @@ export class WorkbenchQueryService {
     const all: SnapshotTopic[] = jsonRows<SnapTopicRow>(row?.topics).map((r: SnapTopicRow) => this.snapTopic(r));
     // 网页里 kind=butler 的话题只留一个（updated_at 最新，已按它倒序）。增量时变过的只是一部分，最新的那个要从所有话题里找
     interface Light { key: string; project_key: string | null; state: string; kind: string }
-    const lights: Light[] = since ? jsonRows<Light>(row?.lights) : [];
+    // 轻量话题按 [key, project_key, state, kind] 的数组从库里出来（T1082 三期：不带键名，增量每拍少传约 50 KB）
+    const lights: Light[] = since
+      ? jsonRows<unknown[]>(row?.lights).map((a: unknown[]): Light => ({ key: str(a[0]), project_key: typeof a[1] === 'string' ? a[1] : null, state: str(a[2]), kind: str(a[3]) }))
+      : [];
     const butlerKey: string | undefined = since ? lights.find((t: Light) => t.kind === 'butler')?.key : all.find((t: SnapshotTopic) => t.kind === 'butler')?.key;
     const topics: SnapshotTopic[] = all.filter((t: SnapshotTopic) => t.kind !== 'butler' || t.key === butlerKey);
     // 专项卡上的话题计数要算所有话题，不只是变过的

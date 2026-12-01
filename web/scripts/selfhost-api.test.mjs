@@ -522,7 +522,7 @@ test('灵敏度（T1082）：K2 轮次分页、K3 大厅按时间线分页和 ET
   assert.ok(roomOld.turns.some((t) => t.key === 't9:6') && !roomOld.turns.some((t) => t.key === 't9:7'));
   // 协作的协助方那一行和第 4 轮共用 seq：同一个 seq 的几行一起进出，翻页不漏
   await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
-    { type: 'turn', key: 't9:collab-x', rev: 'r', data: { topic_key: 't9', seq: 4, role: 'agent', status: 'done', body: '协助方的回答', collab: { role: 'helper' } } },
+    { type: 'turn', key: 't9:collab-x', rev: 'r', data: { topic_key: 't9', seq: 4, role: 'event', status: 'done', body: '已协助 汇总方（看这次协作）', collab: { key: 'c1', role: 'helper' } } },
   ] } });
   const grp = await (await api('/api/topics/t9/turns?limit=2&before=5', { cookie })).json();
   assert.deepEqual([grp.turns.map((t) => t.key), grp.has_more], [['t9:3', 't9:4', 't9:collab-x'], true]);
@@ -701,6 +701,32 @@ test('灵敏度二期（T1082）：快照一条查询；K7 keys/questions 集合
   const pj = await pres.json();
   assert.deepEqual([pj.memory.length, pj.library.length, pj.key], [1, 0, 'p2']);
   assert.equal((await api('/api/projects/没有这个', { cookie })).status, 404);
+});
+
+test('快照最新一轮与在跑那一轮（T1082 三期改 SQL 后照旧）：协助方那一行不算最新一轮；在跑的步骤、计划只取用得到的', async () => {
+  const cookie = approved.session;
+  const t0 = Date.now() / 1000;
+  const steps = Array.from({ length: 40 }, (_, i) => ({ label: `步骤 ${i}`, status: 'done', kind: 'read' }));
+  steps.push({ label: 'npm test &amp;&amp; echo ok', status: 'running', kind: 'shell' }, { label: '后面的', status: 'done', kind: 'read' }, 'not-an-object');
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'topic', key: 'run1', rev: 'a', data: { title: '在跑的话题', state: '在做', number: 41, updated_at: t0 } },
+    { type: 'turn', key: 'run1:1', rev: 'a', data: { topic_key: 'run1', seq: 1, role: 'owner', status: 'done', body: '开工', started_at: t0 - 60 } },
+    { type: 'turn', key: 'run1:2', rev: 'a', data: { topic_key: 'run1', seq: 2, role: 'agent', status: 'running', body: '干活中', started_at: t0 - 50, job_id: '7',
+      steps, plan: [{ title: '甲', state: 'done' }, { title: '乙', state: 'doing' }, { title: '丙', state: 'todo' }] } },
+    { type: 'turn', key: 'run1:collab-c9', rev: 'a', data: { topic_key: 'run1', seq: 3, role: 'event', status: 'done', body: '已协助 汇总方（看这次协作）', collab: { key: 'c9', role: 'helper' } } },
+    { type: 'topic', key: 'idle1', rev: 'a', data: { title: '没在跑', state: '空闲', number: 42, updated_at: t0 } },
+    { type: 'turn', key: 'idle1:1', rev: 'a', data: { topic_key: 'idle1', seq: 1, role: 'agent', status: 'running', body: '状态没跟上的一行', steps: [{ label: 'x', status: 'running' }] } },
+  ] } });
+  for (const q of ['', '?pinc=1&compact=1']) {
+    const snap = await (await api(`/api/snapshot${q}`, { cookie })).json();
+    const run1 = snap.topics.find((t) => t.key === 'run1');
+    assert.deepEqual([run1.latest, run1.latest_role, run1.latest_key, run1.latest_job_id], ['干活中', 'agent', 'run1:2', '7'], q);
+    assert.deepEqual(run1.running, { step_label: 'npm test && echo ok', step_kind: 'shell', plan_done: 1, plan_total: 3, plan_doing: '乙', started_at: t0 - 50 }, q);
+    assert.equal(snap.topics.find((t) => t.key === 'idle1').running, null, '不在做的话题不带在跑那一轮');
+  }
+  const head = await (await api('/api/topics/run1/turns?limit=1', { cookie })).json();
+  assert.equal(head.topic.running.step_label, 'npm test && echo ok');
+  assert.equal(head.topic.latest, '干活中');
 });
 
 test('登录后：已登录的浏览器列表标出当前这个', async () => {
