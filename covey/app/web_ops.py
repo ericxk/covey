@@ -154,6 +154,7 @@ class Ops:
         self._upgrader = None  # self_upgrade, made once the state directory is known (build_context fills it in before any thread).
         # Called once a check the page asked for (``upgrade`` check) ended in its thread: app/web_sync.py pushes what it found.
         self.checked = None
+        self.quota_pushed = None  # 刷新's push of the page's item as a side of its reading ends (app/web_sync.py sets it).
 
     @property
     def runtime(self):
@@ -173,7 +174,8 @@ class Ops:
         if self._refresher is None and self.env.state_dir:
             self._refresher = web_quota.Refresher(  # The apps are read when asked: they come after this object.
                 self.env.state_dir, log=self.runtime.log,
-                command=lambda: web_quota.agy_command(getattr(getattr(self.env, "topics", None), "apps", None)))
+                command=lambda: web_quota.agy_command(getattr(getattr(self.env, "topics", None), "apps", None)),
+                pushed=lambda: (self.quota_pushed or (lambda: 0))())
         return self._refresher
 
     def run(self, row) -> tuple:

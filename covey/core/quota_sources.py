@@ -32,6 +32,7 @@ import signal
 import stat
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -49,6 +50,7 @@ ABSENT_SECONDS = 6 * 3600  # A gateway without /covey/quota is asked again after
 FORGET_SECONDS = 3600  # A source no longer given loses its snapshot once it was not read this long (``forget_gone``).
 FAILED_SECONDS = 60  # A source that failed is read again no sooner than this (unless asked to).
 MAX_SOURCES = 20
+MAX_PARALLEL = 8  # Sources read at once (``refresh``).
 USER_AGENT = "covey-quota/1"
 
 
@@ -292,23 +294,25 @@ def refresh(state_dir, found=None, *, only=(), force=False, now=None) -> list:
     whatever its time with ``force``), keeping each snapshot or why not; the ids read. Never raises for a source."""
     if found is None:
         found, _problem = sources()
-    store, done = quota.Store(state_dir), []
-    for source in found:
-        if only and source.id not in only:
-            continue
-        now_ = time.time() if now is None else now
-        if not force and not due(store.read(source.id), source, now_):
-            continue
-        ensure_private_dir(store.folder)
+    store = quota.Store(state_dir)
+    due_now = [source for source in found if not (only and source.id not in only)
+               and (force or due(store.read(source.id), source, time.time() if now is None else now))]
+    if not due_now:
+        return []
+    ensure_private_dir(store.folder)
+
+    def one(source) -> bool:
         try:
             with file_lock(store.folder / f".{source.id}.lock", operation=fcntl.LOCK_EX | fcntl.LOCK_NB):
                 take(store, source, now)
-        except BlockingIOError:
-            continue  # Another process is reading it.
-        except OSError:
-            continue
-        done.append(source.id)
-    return done
+        except (BlockingIOError, OSError):  # Another process is reading it, or the folder could not be locked.
+            return False
+        return True
+
+    # Each source at once (its own lock file, its own entry): a slow one (a command near its timeout) holds up no other.
+    with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL, len(due_now)), thread_name_prefix="quota-read") as pool:
+        read = list(pool.map(one, due_now))
+    return [source.id for source, ok in zip(due_now, read) if ok]
 
 
 def take(store, source, now=None) -> dict:

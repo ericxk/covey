@@ -31,6 +31,7 @@ from covey.backends.agy import accounts as agy_accounts
 from covey.core import quiet_hours, quota
 from covey.core.state import ensure_private_dir, read_json, write_json
 
+REFRESH_LIMIT = 90  # Seconds 刷新 waits for its reading before the page is told it is done (Refresher.work).
 COOLDOWN = 300  # Seconds between two readings the page asked for.
 BUSY_MAX = 900  # A reading begun longer ago than this is not still going (the process died).
 TIGHT = 0.2  # A window with less than this left is red on the page, and a source with no more than this everywhere is at its bottom.
@@ -232,8 +233,11 @@ def agy_command(apps) -> list:
 class Refresher:
     """The page's 刷新 (see the module docstring). ``command()``: agy's command ([] without it); ``log(line)``."""
 
-    def __init__(self, state_dir, command=lambda: [], log=lambda text: None, environ=None, clock_=time.time) -> None:
+    def __init__(self, state_dir, command=lambda: [], log=lambda text: None, environ=None, clock_=time.time,
+                 pushed=lambda: None, limit=None) -> None:
         self.state_dir, self.command, self.log, self.environ, self.clock = state_dir, command, log, environ, clock_
+        self.pushed = pushed  # Pushes the page's item now (app/web_sync.py push_quota), not at the pass thread's next step.
+        self.limit = REFRESH_LIMIT if limit is None else limit
         self.lock = threading.Lock()
         self.thread = None
 
@@ -257,22 +261,50 @@ class Refresher:
         return "开始重新读取所有来源和每个号的额度，读完页面会更新"
 
     def work(self, began) -> None:
-        """The reading itself, in its thread; never raises (what could not be read stays as the last time left it)."""
+        """The reading itself, in its thread; never raises (what could not be read stays as the last time left it). The
+        sources (core/quota_sources.py ``refresh``, each at once) and agy's accounts (``probe_accounts``, each at once) are
+        read side by side, and the page's item is pushed as each side ends (``pushed``), not at the pass thread's next step
+        (which a topic's read stuck 60 s holds up): what one side read shows while the other still reads. The reading is
+        done at the latest ``limit`` seconds in: a side still reading then keeps on, the pass thread pushes what it reads."""
         from covey.core import quota_sources
 
         environ = os.environ if self.environ is None else self.environ
+
+        def sources():
+            found, _problem = quota_sources.sources(environ)
+            quota_sources.refresh(self.state_dir, found, force=True)
+
+        def agy():
+            command = self.command()
+            if command and agy_accounts.configured(environ):
+                agy_accounts.probe_accounts(self.state_dir, command, dict(environ), which="all")
+            agy_accounts.snapshots(self.state_dir, environ)
+
+        def side(read, name):
+            try:
+                read()
+            except Exception as exc:  # noqa: BLE001 - this side stops here; the other and the Bridge go on
+                self.log(f"quota refresh failed ({name}): {type(exc).__name__}")
+            self.push()
+
         try:
             if quota_sources.enabled(environ):
-                found, _problem = quota_sources.sources(environ)
-                quota_sources.refresh(self.state_dir, found, force=True)
-                command = self.command()
-                if command and agy_accounts.configured(environ):
-                    agy_accounts.probe_accounts(self.state_dir, command, dict(environ), which="all")
-                agy_accounts.snapshots(self.state_dir, environ)
-        except Exception as exc:  # noqa: BLE001 - the page's reading stops here, the Bridge goes on
-            self.log(f"quota refresh failed: {type(exc).__name__}")
+                sides = [threading.Thread(target=side, args=(read, name), name=f"quota-refresh-{name}", daemon=True)
+                         for read, name in ((sources, "sources"), (agy, "agy"))]
+                for thread in sides:
+                    thread.start()
+                end = time.monotonic() + self.limit
+                for thread in sides:
+                    thread.join(max(0.0, end - time.monotonic()))
         finally:
             try:
                 write_json(self.path, {"at": began, "done_at": self.clock()})
             except OSError:
                 pass
+            self.push()
+
+    def push(self) -> None:
+        try:
+            self.pushed()
+        except Exception as exc:  # noqa: BLE001 - the pass thread pushes it at its next step
+            self.log(f"quota refresh not pushed: {type(exc).__name__}")

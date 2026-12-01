@@ -193,9 +193,10 @@ class RefreshTest(Base):
                 mock.patch("covey.backends.agy.accounts.snapshots", lambda *a, **kw: calls.append(("snapshots",))):
             self.assertIn("开始重新读取", refresher.ask())
             refresher.thread.join(10)
-            self.assertEqual([c[0] for c in calls], ["refresh", "probe", "snapshots"])
-            self.assertEqual(calls[0][2], {"force": True})  # Whatever its time.
-            self.assertEqual(calls[1][2], {"which": "all"})  # agy's /usage of every account, the spare ones too.
+            self.assertEqual(sorted(c[0] for c in calls), ["probe", "refresh", "snapshots"])  # Side by side: no order.
+            by = {c[0]: c for c in calls}
+            self.assertEqual(by["refresh"][2], {"force": True})  # Whatever its time.
+            self.assertEqual(by["probe"][2], {"which": "all"})  # agy's /usage of every account, the spare ones too.
             self.assertFalse(self.view()["refresh"]["busy"])
             clock[0] = NOW + 120
             self.assertIn("刚查过", refresher.ask())  # Inside the cooldown: nothing is read again.
@@ -218,8 +219,48 @@ class RefreshTest(Base):
             self.assertIn("正在重新读取", refresher.ask())
             gate.set()
             refresher.thread.join(10)
-        self.assertEqual(self.logs, ["quota refresh failed: OSError"])
+        self.assertEqual(self.logs, ["quota refresh failed (sources): OSError"])
         self.assertFalse(self.view()["refresh"]["busy"])  # The record says it ended.
+
+    def test_the_page_is_pushed_as_each_side_ends_and_once_more_when_done(self):
+        clock, pushed, gate = [NOW], [], threading.Event()
+        refresher = self.refresher(clock, pushed=lambda: pushed.append((self.view()["refresh"]["busy"], gate.is_set())))
+        with mock.patch("covey.core.quota_sources.enabled", return_value=True), \
+                mock.patch("covey.core.quota_sources.sources", return_value=([], "")), \
+                mock.patch("covey.core.quota_sources.refresh", lambda *a, **kw: None), \
+                mock.patch("covey.backends.agy.accounts.configured", return_value=True), \
+                mock.patch("covey.backends.agy.accounts.probe_accounts", lambda *a, **kw: gate.wait(10)), \
+                mock.patch("covey.backends.agy.accounts.snapshots", lambda *a, **kw: None):
+            refresher.ask()
+            for _ in range(100):  # The sources' side ended: pushed while agy's /usage still reads.
+                if pushed:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(pushed, [(True, False)])
+            gate.set()
+            refresher.thread.join(10)
+        self.assertEqual(pushed, [(True, False), (True, True), (False, True)])  # agy's side, then done.
+
+    def test_a_side_reading_past_the_limit_does_not_keep_the_page_waiting(self):
+        clock, gate, pushed = [NOW], threading.Event(), []
+        refresher = self.refresher(clock, limit=0.3, pushed=lambda: pushed.append(1))
+        with mock.patch("covey.core.quota_sources.enabled", return_value=True), \
+                mock.patch("covey.core.quota_sources.sources", return_value=([], "")), \
+                mock.patch("covey.core.quota_sources.refresh", lambda *a, **kw: gate.wait(10)):
+            began = time.monotonic()
+            refresher.ask()
+            refresher.thread.join(10)
+            self.assertLess(time.monotonic() - began, 5)
+            self.assertFalse(self.view()["refresh"]["busy"])  # Done at the limit; the slow side reads on.
+            self.assertTrue(pushed)
+            gate.set()
+
+    def test_a_source_of_its_own_quotas_used_up_is_said_used_up_not_out_of_accounts(self):
+        day = {"kind": "day", "label": "今日", "used": 1.0, "resets_at": NOW + 3600}
+        self.store.saved("models", "command", snap({"alias": "pro-model", "state": "spent", "available_at": NOW + 3600,
+                                                    "windows": [day]}, pooled=False), title="模型额度", now=NOW)
+        said, = quota_notice.facts(self.view())["dry"].values()
+        self.assertTrue(said.startswith("模型额度 用完了，最早 "), said)
 
     def test_the_command_is_the_agy_harnesses_own(self):
         apps = {"agy": SimpleNamespace(harness=SimpleNamespace(context=SimpleNamespace(backend_cmd=["/x/agy", "--a"])))}

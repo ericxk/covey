@@ -54,6 +54,7 @@ import datetime as dt
 import json
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
 import signal
@@ -86,6 +87,7 @@ QUOTA_WORDS = re.compile(r"exhausted your (?:quota|capacity)|out of quota|quota.
 RESET_WORDS = re.compile(r"reset after\s+((?:\d+\s*[dhms]\s*)+)", re.I)
 GROUPS = ("gemini", "3p")  # The groups agy's /usage has had (its buckets' ids: gemini-5h, 3p-weekly), first on the page.
 GROUP_LABELS = {"gemini": "Gemini", "3p": "Claude/GPT"}
+PROBE_PARALLEL = 4  # Accounts whose /usage is read at once (probe_accounts).
 GROUP_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,20}")  # Another group /usage reports: a source id of its own (agy.<id>).
 LOGIN_WORDS = re.compile(r"OAuth: authenticated successfully as (\S+)")  # The line agy's cli.log keeps of a sign-in.
 LOG_TAIL = 256 * 1024  # How much of the end of cli.log is read for it.
@@ -653,13 +655,14 @@ def probe_accounts(state_dir, command, environ, *, which="active", fresh=0, now=
     real = Path(environ.get("HOME") or Path.home())
     names = ({active_of(state, g) or accounts[0].name for g in GROUPS} if which == "active"
              else {a.name for a in accounts})
-    done = []
-    for account in accounts:
-        last = float(((state.get("usage") or {}).get(account.name) or {}).get("at") or 0)
-        if account.name in names and now - last >= fresh and not (account.home and not signed_in(account.home)):
-            read_usage(records, command, account, real, environ)
-            done.append(account.name)
-    return done
+    asked = [account for account in accounts if account.name in names
+             and now - float(((state.get("usage") or {}).get(account.name) or {}).get("at") or 0) >= fresh
+             and not (account.home and not signed_in(account.home))]
+    # Every account's /usage at once (each its own HOME and process, the state written under its lock, records.change): the
+    # page's 刷新 waits for the slowest, not for their sum. The same accounts are asked as one after the other; none more.
+    with ThreadPoolExecutor(max_workers=max(1, min(PROBE_PARALLEL, len(asked))), thread_name_prefix="agy-usage") as pool:
+        list(pool.map(lambda account: read_usage(records, command, account, real, environ), asked))
+    return [account.name for account in asked]
 
 
 def login_email(home) -> str:

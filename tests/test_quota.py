@@ -207,6 +207,17 @@ class Sources(unittest.TestCase):
         self.assertFalse(quota_sources.due(entry, source, NOW + 3600))  # Asked again hours later, nothing said.
         self.assertTrue(quota_sources.due(entry, source, NOW + quota_sources.ABSENT_SECONDS))
 
+    def test_the_sources_due_are_read_at_once_not_one_after_another(self):
+        found = [quota_sources.Source(f"s{n}", "command", argv=("/bin/true",)) for n in range(3)]
+
+        def slow(store, source, now=None):
+            time.sleep(0.5)
+            return {}
+        with mock.patch.object(quota_sources, "take", slow):
+            began = time.monotonic()
+            self.assertEqual(quota_sources.refresh(self.root / "state", found, force=True), ["s0", "s1", "s2"])
+            self.assertLess(time.monotonic() - began, 1.2)  # The slowest, not the sum (1.5 s).
+
     def test_a_command_source_and_its_failures(self):
         good = self.script(f"print(json.dumps({json.dumps(snapshot(account('V1')))}))")
         self.write([{"id": "vps", "kind": "command", "argv": good, "interval": 120, "title": "我的 VPS"}])

@@ -569,3 +569,23 @@ class MovedRulesTests(TurnSetup):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProbeAtOnceTest(unittest.TestCase):
+    def test_every_accounts_usage_is_read_at_once_the_same_accounts_as_before(self):
+        state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        accounts = [agy_accounts.Account("主号", None), agy_accounts.Account("副号", "/absolute/b"),
+                    agy_accounts.Account("三号", "/absolute/c")]
+        asked = []
+
+        def slow(records, command, account, real, environ, run=""):
+            time.sleep(0.5)
+            asked.append(account.name)
+        with mock.patch.object(agy_accounts, "load", return_value=accounts), \
+                mock.patch.object(agy_accounts, "signed_in", return_value=True), \
+                mock.patch.object(agy_accounts, "read_usage", slow):
+            began = time.monotonic()
+            done = agy_accounts.probe_accounts(state, ["agy"], {"HOME": str(state)}, which="all")
+            self.assertLess(time.monotonic() - began, 1.2)  # The slowest, not the sum (1.5 s).
+        self.assertEqual((done, sorted(asked)), (["主号", "副号", "三号"], sorted(["主号", "副号", "三号"])))
+

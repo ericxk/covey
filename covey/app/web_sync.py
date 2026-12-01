@@ -231,6 +231,7 @@ class WebSync:
         self.ops = Ops(env, hear, fetch=self.client.request, login=login)
         # A check the page asked for ended: what it found goes up now.
         self.ops.checked = lambda: self.push_upgrade(full=True, wait=SETTINGS_LOCK_WAIT)
+        self.ops.quota_pushed = lambda: self.push_quota(full=True, wait=SETTINGS_LOCK_WAIT)  # 刷新: each side as it ends.
         self.sent = {}  # (type, key) -> the rev pushed last.
         # (type, key) -> (item, whose, seq): what a pass read and the page has not got, the newest read of each; sent a batch a quick look.
         self.backlog, self.backlog_lock = {}, threading.Lock()
@@ -1447,16 +1448,17 @@ class WebSync:
         finally:
             self.upgrade_lock.release()
 
-    def push_quota(self, full=False) -> int:
+    def push_quota(self, full=False, wait=0.0) -> int:
         """The ``settings`` item ``quota`` (账号与额度, app/web_quota.py view, data contract v42), posted on its own as ``push_upgrade``
         is: when a quota snapshot or the refresh record changed (a few stats, from the pass thread each step), on a full pass, and
-        before the ack of a ``quota_refresh`` operation. Nothing while there is no source and never was one; a source gone after one
+        before the ack of a ``quota_refresh`` operation, and from the reading's own thread as each of its sides ends (``wait``:
+        seconds it waits for another thread's push; app/web_quota.py Refresher). Nothing while there is no source and never was one; a source gone after one
         was pushed pushes ``sources: []``, so the page drops its tab. A page older than v42 refuses the key: logged the first time
         and every tenth. How many went."""
         state = getattr(self.env, "state_dir", None)
         if not state:
             return 0
-        if not self.quota_lock.acquire(blocking=False):
+        if not (self.quota_lock.acquire(timeout=wait) if wait > 0 else self.quota_lock.acquire(blocking=False)):
             return self.lock_held("quota")
         try:
             full = self.catch_up("quota", full)
