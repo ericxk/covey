@@ -24,7 +24,9 @@ import collections
 import errno
 import os
 import platform
+import site
 import sys
+import sysconfig
 import threading
 import time
 import traceback
@@ -190,8 +192,31 @@ def _frame(row) -> str:
     return f"{_short(row.filename)}:{row.lineno} {row.name}"
 
 
+def _library_dirs() -> tuple:
+    """The directories of the Python library and installed packages (stdlib, site-packages: the venv's, the base
+    interpreter's, the user's): a frame from anywhere else is this deployment's code, the core's or an extension's."""
+    found = set()
+    for given in (None, {"base": sys.base_prefix, "platbase": sys.base_exec_prefix}):
+        try:
+            paths = sysconfig.get_paths(vars=given) if given else sysconfig.get_paths()
+        except Exception:  # noqa: BLE001 - only for naming frames
+            continue
+        found.update(paths[key] for key in ("stdlib", "platstdlib", "purelib", "platlib") if paths.get(key))
+    try:
+        found.add(site.getusersitepackages())
+    except Exception:  # noqa: BLE001
+        pass
+    return tuple(sorted(os.path.realpath(folder).rstrip("/") + "/" for folder in found if folder))
+
+
+LIBRARY = _library_dirs()
+
+
 def _ours(path) -> bool:
-    return "/covey/" in str(path)
+    """Whether a frame's file is this deployment's code, not the library's ("<frozen …>" is the library's). By its name
+    alone: a realpath would stat the release's files on the network disk, from the watcher, while that disk hangs."""
+    path = str(path)
+    return not path.startswith("<") and not path.startswith(LIBRARY)
 
 
 def _short(path) -> str:

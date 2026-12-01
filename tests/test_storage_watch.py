@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sys
+import sysconfig
 import tempfile
 import threading
 import time
@@ -202,9 +203,9 @@ class KernelSideTests(unittest.TestCase):
 
     def test_a_stack_outside_this_code_ends_with_the_innermost_frame_of_it(self):
         """An HTTPS read under a card's lock: its eight innermost frames were all in ssl, http.client and urllib3."""
-        library = {}
-        exec(compile("def deep(n, then):\n    return then() if n == 0 else deep(n - 1, then)\n", "/absolute/lib/fake.py", "exec"),
-             library)
+        library = {}  # Code of a library: where the frames of ssl, http.client and urllib3 come from.
+        exec(compile("def deep(n, then):\n    return then() if n == 0 else deep(n - 1, then)\n",
+                     os.path.join(sysconfig.get_paths()["stdlib"], "fake.py"), "exec"), library)
 
         def held_while_sending():
             return library["deep"](storage_watch.FRAMES + 2, lambda: storage_watch.stack_of(sys._getframe(1)))
