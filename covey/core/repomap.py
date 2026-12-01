@@ -39,7 +39,7 @@ from covey.core import env as cenv
 from covey.core import home as homes
 from covey.core import state as cstate
 from covey.core import topic_repos
-from covey.core.file_lock import file_lock
+from covey.core.file_lock import file_lock, runtime_locks_enabled
 from covey.core.state import write_private_text
 
 REPOS_FILE = "repos.json"
@@ -534,6 +534,8 @@ def _tree_locked(path, failed):
         if exc.errno in NO_LOCKS:
             raise _no_locks(failed, exc) from None
         raise RepoError(f"{failed}：{exc.strerror or exc}", later=exc.errno in SANDBOXED) from None
+    except ValueError as exc:
+        raise _bad_lock_root(failed, exc) from None
     with stack:
         yield
 
@@ -541,6 +543,13 @@ def _tree_locked(path, failed):
 def _no_locks(failed, exc) -> RepoError:
     return RepoError(f"{failed}：这里的文件系统不支持文件锁（{exc.strerror or exc}），服务要设 COVEY_LOCK_ROOT"
                      "（docs/runtime-locks.md）")
+
+
+def _bad_lock_root(failed, exc) -> RepoError:
+    """core/file_lock.py refused COVEY_LOCK_ROOT here: in a Harness's sandbox (a user namespace) the owners of its parents
+    show as nobody, and no later turn's sandbox changes that (T1136's audit)."""
+    return RepoError(f"{failed}：本机运行锁目录 COVEY_LOCK_ROOT 在这里打不开（{exc}）；在 Harness 的沙箱里时它的上级目录"
+                     "看不出属主，要在不带沙箱的轮里做（docs/runtime-locks.md）")
 
 
 def _noted(add, task_dir, item) -> None:
@@ -552,6 +561,10 @@ def _noted(add, task_dir, item) -> None:
         if exc.errno not in NO_LOCKS:
             raise
         raise _no_locks("记不了这一轮用到的仓库（repos.json）", exc) from None
+    except ValueError as exc:
+        if not runtime_locks_enabled():
+            raise
+        raise _bad_lock_root("记不了这一轮用到的仓库（repos.json）", exc) from None
 
 
 def worktree_for(repo: Repo, number, topic_id, *, root=None) -> dict:

@@ -249,6 +249,87 @@ class LockRootTests(unittest.TestCase):
         self.assertNotIn("COVEY_LOCK_ROOT", os.environ)
         self.assertGreater(before["generation"], first["generation"])
 
+    def test_the_lock_directory_changes_only_on_a_stopped_service_with_nothing_left_on_its_files(self):
+        """A set of the lock directory restarted the Bridge in the new mode while the Manager and the task runners a restart
+        keeps went on in the old one, the records' locks in two places (T1136's audit). Refused on a running service, while
+        its Bridge or any process on its files (a task runner started under another name of the data root too) lives, and
+        for a directory its locks cannot open in; then it changes and the service stays stopped. Unset the same way."""
+        import subprocess
+        from covey.core.process import process_identity
+        path = self.root / "services" / (service_key(self.state) + ".json")
+        first = self.register(self.state, None)
+        for words in (["COVEY_LOCK_ROOT=" + str(self.runtime)], ["--dry-run", "LARK_BRIDGE_LOCK_ROOT=" + str(self.runtime)]):
+            with self.assertRaisesRegex(ValueError, "stop the service first"):
+                self.run_set(*words)
+        self.assertEqual(read_json(path), first)
+        set_desired(self.root, self.state, "stopped")
+        with self.assertRaisesRegex(ValueError, "the service is stopped"):  # Any other setting waits for a start.
+            self.run_set("COVEY_DIGEST_TIMES=21:30")
+        alias = self.home / "alias"
+        alias.symlink_to(self.state, target_is_directory=True)
+        runner = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(alias / "runs" / "m7")])
+        self.addCleanup(runner.wait)
+        self.addCleanup(runner.kill)
+        status = self.root / "status" / (service_key(self.state) + ".json")
+        status.parent.mkdir(exist_ok=True)
+        manager.save(status, {"process": process_identity(runner.pid)})  # As if its Bridge.
+        with self.assertRaises(ValueError) as refused:
+            self.run_set("COVEY_LOCK_ROOT=" + str(self.home / "missing" / "locks"))
+        for words in (f"its Bridge (pid {runner.pid}) is still running", f"still running on its files: {runner.pid} ",
+                      "cannot be used"):
+            self.assertIn(words, str(refused.exception))
+        runner.kill()
+        runner.wait()
+        self.assertEqual(read_json(path)["environment"], first["environment"])
+        self.assertFalse(self.runtime.exists())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            main(["--root", str(self.root), "set", "--state-dir", str(self.state), "COVEY_LOCK_ROOT=" + str(self.runtime)])
+        report, after = json.loads(out.getvalue()), read_json(path)
+        self.assertEqual(report["changed"], {"LARK_BRIDGE_LOCK_ROOT": {"from": None, "to": str(self.runtime)}})
+        self.assertIn("replace the running Manager", report["then"])
+        self.assertEqual((after["environment"]["LARK_BRIDGE_LOCK_ROOT"], after["desired_state"]), (str(self.runtime), "stopped"))
+        self.assertEqual(after["generation"], first["generation"] + 1)
+        self.assertEqual(os.environ["COVEY_LOCK_ROOT"], str(self.runtime))  # A Manager this command starts takes it.
+        self.assertEqual(self.runtime.stat().st_mode & 0o777, 0o700)
+        # And back: with the manifests' directory in this shell (as the commands take it), unset on the stopped service;
+        # not while the running Manager started with it (a boot command that names it): the Bridge would still get it.
+        with mock.patch.object(manager, "manager_environment", return_value={"COVEY_LOCK_ROOT": str(self.runtime)}), \
+                self.assertRaisesRegex(ValueError, "its boot command"):
+            change_settings(self.root, self.state, {"COVEY_LOCK_ROOT": None})
+        report = change_settings(self.root, self.state, {"COVEY_LOCK_ROOT": None})
+        self.assertEqual(report["changed"], {"LARK_BRIDGE_LOCK_ROOT": {"from": str(self.runtime), "to": None}})
+        self.assertNotIn("LARK_BRIDGE_LOCK_ROOT", read_json(path)["environment"])
+        self.assertNotIn("COVEY_LOCK_ROOT", os.environ)
+
+    def test_a_manager_started_without_one_locks_where_its_services_do(self):
+        """A Manager systemd, cron or a boot hook started had no COVEY_LOCK_ROOT: it rotated logs and took config.lock on
+        the cloud file while its services locked in the manifests' directory (T1136's audit). It takes theirs; one of its
+        own they do not keep, or a directory it cannot use, leaves it as it was, said in its log."""
+        said = []
+        self.register(self.state, str(self.runtime))
+        with mock.patch.object(manager, "say", said.append):
+            manager.adopt_service_lock_root(self.root)
+        self.assertEqual((os.environ["COVEY_LOCK_ROOT"], os.environ["LARK_BRIDGE_LOCK_ROOT"]), (str(self.runtime),) * 2)
+        self.assertTrue(said[0].startswith(f"用服务清单里的锁目录 COVEY_LOCK_ROOT={self.runtime}"))
+        elsewhere = str(self.home / "elsewhere")
+        with mock.patch.dict(os.environ, {"COVEY_LOCK_ROOT": elsewhere, "LARK_BRIDGE_LOCK_ROOT": elsewhere}), \
+                mock.patch.object(manager, "say", said.append):
+            manager.adopt_service_lock_root(self.root)
+            self.assertEqual(os.environ["COVEY_LOCK_ROOT"], elsewhere)
+        self.assertIn("manager keeps its own lock directory", said[-1])
+        for name in ("COVEY_LOCK_ROOT", "LARK_BRIDGE_LOCK_ROOT"):
+            os.environ.pop(name)
+        path = self.root / "services" / (service_key(self.state) + ".json")
+        manifest = read_json(path)
+        manifest["environment"]["LARK_BRIDGE_LOCK_ROOT"] = str(self.home / "missing" / "locks")
+        manager.save(path, manifest)
+        with mock.patch.object(manager, "say", said.append):
+            manager.adopt_service_lock_root(self.root)
+        self.assertNotIn("COVEY_LOCK_ROOT", os.environ)
+        self.assertNotIn("LARK_BRIDGE_LOCK_ROOT", os.environ)
+        self.assertIn("manager keeps its own lock directory (none)", said[-1])
+
     def test_without_a_lock_directory_anywhere_nothing_changes(self):
         self.register(self.state, None)
         self.assertEqual(manager.adopt_lock_root(self.root, say=self.fail), None)

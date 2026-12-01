@@ -179,6 +179,44 @@ class HealthTests(unittest.TestCase):
                 self.assertEqual(report['status'], 'degraded')  # no outer supervisor
 
 
+    def test_doctor_says_where_each_service_locks_and_on_what_file_system(self):
+        """The report said nothing of COVEY_LOCK_ROOT or the file systems under the locks (T1136, from T1135's survey): each
+        service's row has them now, its lock directory looked at and never made, and it never changes a status."""
+        from covey.service import doctor
+        from covey.service.manager import process_identity, register, save
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            mountinfo = root / 'mountinfo'
+            mountinfo.write_text(
+                '22 1 0:20 / / rw - overlay overlay rw\n'
+                f'30 22 0:40 / {root}/cloud rw,relatime - nfs4 server:/ rw\n'
+                f'31 22 0:41 / {root}/ram\\040disk rw - tmpfs shm rw\n')
+            self.assertEqual([doctor.filesystem(path, mountinfo) for path in
+                              (root / 'cloud' / 'state', root / 'ram disk' / 'locks', root / 'cloudy', root / 'cloud')],
+                             ['nfs4', 'tmpfs', 'overlay', 'nfs4'])
+            self.assertIsNone(doctor.filesystem(root, root / 'gone'))
+            locks = root / 'locks'
+            manifest = {'state_dir': str(root / 'state'), 'environment': {'LARK_BRIDGE_LOCK_ROOT': str(locks)}}
+            self.assertEqual(doctor.locks_row(manifest)['lock_dir'], 'missing')
+            self.assertFalse(locks.exists())
+            locks.mkdir()
+            locks.chmod(0o755)
+            self.assertTrue(doctor.locks_row(manifest)['lock_dir'].startswith('not private'))
+            locks.chmod(0o700)
+            self.assertEqual(doctor.locks_row(manifest)['lock_dir'], 'private')
+            state = root / 'state'
+            registered = register(root, state, [sys.executable, '-c', 'pass'], workdir=root)
+            identity = process_identity(os.getpid())
+            save(root / 'status' / (service_key(state) + '.json'), {'process': identity, 'generation': registered['generation']})
+            with mock.patch.object(doctor, 'manager_health', return_value={'process': identity, 'lag': 0}), \
+                    mock.patch.object(doctor, 'query', return_value={'process': identity, 'status': 'ready'}):
+                report = doctor.diagnose(root, check_events=False)
+            self.assertEqual(report['runtime_status'], 'ready')
+            row = report['services'][0]['locks']
+            self.assertEqual((row['lock_root'], row['state_fs']), (None, doctor.filesystem(state)))
+            self.assertNotIn('lock_dir', row)
+
     def test_doctor_fails_on_a_permission_variable_kept_in_the_manifest(self):
         # LARK_BRIDGE_CODEX_SANDBOX and LARK_CLAUDE_BRIDGE_SKIP_PERMISSIONS are no longer read
         # (core/ignored_env.py): a manifest keeping one that restricted runs looser than registered.

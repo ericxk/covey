@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 from covey.core import env as cenv
 from covey.core import home
 from covey.core.paths import entry_script, service_root
-from covey.core.file_lock import LOCK_ROOT_ENV, file_lock
+from covey.core.file_lock import LOCK_ROOT_ENV, file_lock, open_lock
 from covey.service import memguard, web_selfhost
 from covey.service.boot import serve
 from covey.service.down_notice import DownNotice, enabled as notice_enabled
@@ -186,6 +186,88 @@ def adopt_lock_root(root, environ=None, say=lambda line: print(line, file=sys.st
     return value
 
 
+def adopt_service_lock_root(root):
+    """The Manager's adopt_lock_root: one that systemd, cron or a boot hook started has no COVEY_LOCK_ROOT of its own, and
+    rotated logs and took config.lock on the cloud file while its services locked in the manifests' lock directory. A
+    refusal (another value of its own, manifests that disagree) or a directory it cannot use leaves it as it was: logged,
+    never a reason not to supervise."""
+    had = cenv.has(LOCK_ROOT_ENV)  # One of its own is never replaced (adopt_lock_root refuses), only one put there.
+    try:
+        if adopt_lock_root(root, say=say):
+            os.close(open_lock(root / "config.lock"))
+    except (OSError, ValueError) as exc:
+        if not had:
+            _set_lock_root(None)
+        say(f"manager keeps its own lock directory ({cenv.get(LOCK_ROOT_ENV, None) or 'none'}): {exc}")
+
+
+def _set_lock_root(value):
+    """This process's COVEY_LOCK_ROOT under every spelling, None for none."""
+    for spelling in cenv.spellings(LOCK_ROOT_ENV):
+        if value is None:
+            os.environ.pop(spelling, None)
+        else:
+            os.environ[spelling] = value
+
+
+def state_processes(state):
+    """This user's processes, other than this one and its parents, with an argument that is ``state`` or a path in it under
+    any name (a data root reached through a link too): its Bridge, its task runners, a compacting runner, any other that
+    runs on its files. ``"<pid> <program>"`` each; None when /proc cannot be listed."""
+    state, mine, pid = Path(state).resolve(), set(), os.getpid()
+    while pid > 1 and pid not in mine:
+        mine.add(pid)
+        try:
+            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    try:
+        pids = sorted(int(name) for name in os.listdir("/proc") if name.isdigit())
+    except OSError:
+        return None
+    found = []
+    for pid in pids:
+        try:
+            if pid in mine or os.stat(f"/proc/{pid}").st_uid != os.getuid():
+                continue
+            argv = [os.fsdecode(arg) for arg in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0") if arg]
+        except OSError:
+            continue
+        if any(arg.startswith("/") and Path(arg).resolve().is_relative_to(state) for arg in argv):
+            found.append(f"{pid} {Path(next((arg for arg in argv[1:] if arg.endswith('.py')), argv[0])).name}")
+    return found
+
+
+def lock_root_refusals(root, state, manifest, value):
+    """Why the lock directory (COVEY_LOCK_ROOT) of the service of ``state`` cannot become ``value`` (None: none) now. A
+    process that started in one lock mode locks there until it ends, and two lock directories exclude nothing
+    (docs/runtime-locks.md 切换锁目录): the service must be stopped (``stop``), its Bridge gone, no process left on its
+    files (task runners of every release, under any name of the data root), and ``value`` a directory its locks open in."""
+    if manifest.get("desired_state") == "running":
+        return [f"stop the service first (covey_service.py stop --state-dir {state}), then wait for its task runners "
+                f"to end: {LOCK_ROOT_ENV} changes only with every writer stopped"]
+    refusals = []
+    status = read_json(status_path(root, service_key(state)), None)
+    process = status.get("process") if isinstance(status, dict) else None
+    if is_owned(process):
+        refusals.append(f"its Bridge (pid {process.get('pid')}) is still running")
+    running = state_processes(state)
+    if running is None:
+        refusals.append("/proc cannot be listed to see what still runs on its files")
+    elif running:
+        refusals.append("still running on its files: " + ", ".join(running))
+    if value is not None:
+        before = cenv.get(LOCK_ROOT_ENV, None)
+        _set_lock_root(value)
+        try:
+            os.close(open_lock(root / "config.lock"))
+        except (OSError, ValueError) as exc:
+            refusals.append(f"{LOCK_ROOT_ENV}={value} cannot be used: {exc}")
+        finally:
+            _set_lock_root(before)
+    return refusals
+
+
 @contextlib.contextmanager
 def config_lock(root: Path):
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -194,7 +276,8 @@ def config_lock(root: Path):
         yield
 
 
-def register(root, state, command, *, workdir, profile="", log=None, environment=None, health_timeout=None):
+def register(root, state, command, *, workdir, profile="", log=None, environment=None, health_timeout=None,
+             desired_state="running"):
     state, workdir = state.expanduser().resolve(), workdir.expanduser().resolve()
     if not command or not Path(command[0]).is_absolute():
         raise ValueError("service command must start with an absolute executable path")
@@ -214,7 +297,7 @@ def register(root, state, command, *, workdir, profile="", log=None, environment
         manifest = {"schema_version": 1, "id": key, "state_dir": str(state),
                     "workdir": str(workdir), "command": list(command), "profile": profile,
                     "log": str((log or state / CONSOLE_LOG).resolve()), "environment": environment,
-                    "desired_state": "running", "generation": int(old.get("generation", 0)) + 1,
+                    "desired_state": desired_state, "generation": int(old.get("generation", 0)) + 1,
                     "health_timeout": max(0, float(health_timeout if health_timeout is not None else old.get('health_timeout', 0)))}
         save(path, manifest)
     return manifest
@@ -565,6 +648,7 @@ class Manager:
         lock = instance_lock("manager-" + service_key(self.root))
         if lock is None:
             return 0
+        adopt_service_lock_root(self.root)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         recorded = self.record()
         signal.signal(signal.SIGTERM, lambda *_: self.stop.set())
@@ -622,13 +706,13 @@ def parse_settings(words, unset=False):
     return changes
 
 
-def manager_environment(root):
+def manager_environment(root, mine=True):
     """The environment a service's Bridge starts from besides its manifest (service_environment): that of the running
-    Manager, read from /proc, else this process's own (a Manager ensure_manager would start inherits it); None when the
-    running Manager's cannot be read."""
+    Manager, read from /proc, else this process's own (a Manager ensure_manager would start inherits it; ``mine`` False:
+    {}); None when the running Manager's cannot be read."""
     identity = (read_json(root / "manager.json", None) or {}).get("process")
     if not is_owned(identity):
-        return dict(os.environ)
+        return dict(os.environ) if mine else {}
     try:
         raw = (Path("/proc") / str(int(identity["pid"])) / "environ").read_bytes()
     except (OSError, ValueError, KeyError, TypeError):
@@ -682,7 +766,9 @@ def change_settings(root, state, changes, *, dry_run=False, preset=None):
     """Change the settings ``changes`` names ({name: value, None to remove it}) in the service manifest of ``state`` and
     register it again with its own command, workdir, profile, log and health timeout: what docs/deploy.md 改设置后重新注册
     does from a terminal that loaded the manifest's environment, without a terminal. The generation goes up by one and the
-    Manager replaces the Bridge. Refused (ValueError): a service that is not registered or is stopped, a name the manifest
+    Manager replaces the Bridge. COVEY_LOCK_ROOT is the other way round: only on a stopped service with nothing left on
+    its files (lock_root_refusals), which stays stopped. Refused (ValueError): a service that is not registered or is
+    stopped, a name the manifest
     does not keep (a credential's, anything but COVEY_*, LARK_*_BRIDGE_*, PATH, LANG, CODEX_HOME, CLAUDE_CONFIG_DIR, DSH_HOME
     and the proxy variables), a value it cannot keep, what scripts/deploy_bridge.sh's pre-check stops (a loosened
     permission variable, jobs a restart would interrupt, a deploy running), and an unset the Manager's own environment
@@ -697,8 +783,10 @@ def change_settings(root, state, changes, *, dry_run=False, preset=None):
         if not isinstance(manifest, dict):
             raise ValueError(f"no service is registered for {state} in {root}: register it first (./install or "
                              "scripts/bootstrap_harness_bridge.sh)")
-        if manifest.get("desired_state") != "running":
-            raise ValueError("the service is stopped: start it first (covey_service.py start), then change the setting")
+        stopped = ValueError("the service is stopped: start it first (covey_service.py start), then change the setting")
+        if manifest.get("desired_state") != "running" and not any(
+                set(cenv.spellings(name)) & set(cenv.spellings(LOCK_ROOT_ENV)) for name in changes):
+            raise stopped
         old = dict(manifest.get("environment") or {})
         new, changed, inherited = dict(old), {}, None
         if preset:  # A switch ``changes`` names in any spelling is not the preset's to set.
@@ -715,7 +803,15 @@ def change_settings(root, state, changes, *, dry_run=False, preset=None):
                     "and the proxy variables are (docs/configuration.md 服务清单里的环境变量)"))
             spellings = cenv.spellings(name)
             before = next((old[spelling] for spelling in spellings if spelling in old), None)  # As cenv.get reads it.
-            if value is None and before is not None:
+            if value is None and before is not None and LOCK_ROOT_ENV in spellings:
+                # This command took the manifests' (adopt_lock_root), a Manager it starts takes theirs: only the running
+                # Manager's own start (a boot command that names it) would put it back.
+                kept = next((spelling for spelling in spellings if spelling in (manager_environment(root, False) or {})), None)
+                if kept:
+                    raise ValueError(f"{kept} is in the running Manager's own environment (its boot command), so the "
+                                     "Bridge would still get it: install its boot configuration again without it and "
+                                     "replace the Manager first")
+            elif value is None and before is not None:
                 if inherited is None:
                     inherited = manager_environment(root) or {}
                 kept = next((spelling for spelling in spellings if spelling in inherited), None)
@@ -734,15 +830,27 @@ def change_settings(root, state, changes, *, dry_run=False, preset=None):
                   **({"lock_root": cenv.get(LOCK_ROOT_ENV)} if cenv.has(LOCK_ROOT_ENV) else {})}
         if not changed:
             return report
+        switch = next((changed[name]["to"] for name in cenv.spellings(LOCK_ROOT_ENV) if name in changed), False)
+        if switch is False and manifest.get("desired_state") != "running":
+            raise stopped
         validate_environment(new)
-        refusals = loosened(new) + restart_refusals(state)
+        # A lock directory changes on a stopped, drained service, which a restart cuts nothing of (lock_root_refusals).
+        refusals = loosened(new) + (restart_refusals(state) if switch is False else
+                                    lock_root_refusals(root, state, manifest, switch))
         if refusals:
             raise ValueError("not changed: " + "; ".join(refusals))
         if dry_run:
             return report
         registered = register(root, state, manifest["command"], workdir=Path(manifest["workdir"]),
                               profile=manifest.get("profile", ""), log=Path(manifest["log"]), environment=new,
-                              health_timeout=manifest.get("health_timeout"))
+                              health_timeout=manifest.get("health_timeout"),
+                              desired_state="running" if switch is False else "stopped")
+    if switch is not False:
+        # Stays stopped: the running Manager keeps the lock directory it started with until it is replaced, and one this
+        # command starts takes this one. Then start it (docs/runtime-locks.md 切换锁目录).
+        _set_lock_root(switch)
+        report["then"] = ("replace the running Manager (the process manager.json names), then covey_service.py start "
+                          f"--state-dir {state}")
     ensure_manager(root)
     return {**report, "generation": registered["generation"]}
 

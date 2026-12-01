@@ -135,7 +135,10 @@ def connect(path, write=False):
 @contextlib.contextmanager
 def _build_lock(state_dir):
     folder(state_dir).mkdir(parents=True, exist_ok=True)
-    fd = open_lock(folder(state_dir) / ".build.lock")  # In COVEY_LOCK_ROOT when set (docs/runtime-locks.md).
+    try:
+        fd = open_lock(folder(state_dir) / ".build.lock")  # In COVEY_LOCK_ROOT when set (docs/runtime-locks.md).
+    except ValueError as exc:  # That directory refused here, as in a Harness's sandbox (repomap._bad_lock_root).
+        raise Busy(f"建不了历史索引：本机运行锁目录 COVEY_LOCK_ROOT 在这里打不开（{exc}），见 docs/runtime-locks.md") from None
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

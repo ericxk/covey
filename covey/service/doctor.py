@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import stat
 import subprocess
 import sys
 
@@ -17,6 +18,7 @@ from covey.feishu.connections import EventStatusUnavailable, event_status_apps
 from covey.core.paths import service_root
 from covey.core import claude_retention
 from covey.core import env as cenv
+from covey.core.file_lock import LOCK_ROOT_ENV
 from covey.core.ignored_env import loosened
 from covey.core.switches import shown as switches_set
 from covey.service import doctor_words, web_selfhost
@@ -141,6 +143,44 @@ def ledger_row(state_dir):
     from covey.core import owner_ledger
     record = owner_ledger.read(Path(state_dir))
     return owner_ledger.summary(record) if record else None
+
+
+def filesystem(path, mountinfo="/proc/self/mountinfo"):
+    """The type of the file system ``path`` is on (the longest mount point over it in ``mountinfo``); None when unknown."""
+    target, best, kind = os.path.realpath(path), "", None
+    try:
+        with open(mountinfo, encoding="utf-8", errors="replace") as file:
+            for line in file:
+                left, _, right = line.partition(" - ")
+                fields = left.split()
+                if len(fields) < 5 or not right.split():
+                    continue
+                point = fields[4].replace("\\040", " ")
+                if (target == point or target.startswith(point.rstrip("/") + "/")) and len(point) >= len(best):
+                    best, kind = point, right.split()[0]
+    except OSError:
+        return None
+    return kind
+
+
+def locks_row(manifest):
+    """Where the service's locks are (docs/runtime-locks.md): its manifest's COVEY_LOCK_ROOT (None: on the files in its
+    state directory, flock on that file system) and the file systems of the state directory and of the lock directory,
+    which is looked at, never made. Said, never makes the service degraded: what a switch of the lock directory checks."""
+    root = cenv.get(LOCK_ROOT_ENV, None, manifest.get('environment') or {})
+    row = {'lock_root': root, 'state_fs': filesystem(manifest['state_dir'])}
+    if root:
+        row['lock_fs'] = filesystem(root)
+        try:
+            info = os.stat(root, follow_symlinks=False)
+        except FileNotFoundError:
+            row['lock_dir'] = 'missing'  # Made by the first lock.
+        except OSError as exc:
+            row['lock_dir'] = f'unreadable: {exc}'
+        else:
+            private = stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700
+            row['lock_dir'] = 'private' if private else 'not private: an owner-only (0700) directory of this user is needed'
+    return row
 
 
 def agy_row(manifest):
@@ -309,6 +349,7 @@ def diagnose(root, *, check_events=True, probe=False):
             row['permission_env'] = loose
         # The optional switches this service has set (core/switches.py: known names only, no credential-like name or value).
         row['switches'] = [list(pair) for pair in switches_set(manifest.get('environment') or {})]
+        row['locks'] = locks_row(manifest)  # Said, never makes it degraded.
         if (retention := retention_row(manifest)) is not None:
             row['claude_cleanup'] = retention  # Said on the 诊断 tab; never makes the service degraded.
         if (custom := agy_custom_row(manifest)) is not None:
