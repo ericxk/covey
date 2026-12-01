@@ -435,10 +435,30 @@ class StatusAndWebTests(UpgradeCase):
         self.assertEqual(written["status"], [str(self.checkout / "scripts" / "upgrade.sh"), "--status", "--json",
                                              "--state-dir", str(self.state)])
         self.assertEqual(written["run"], [str(self.checkout / "scripts" / "upgrade.sh"), "--state-dir", str(self.state)])
-        (self.data / "upgrade.json").write_text(json.dumps({"by": "covey-internal", "status": ["/x"], "run": ["/y"]}))
+        self.assertEqual(json.loads((self.state / "upgrade.json").read_text()), written)  # Its own, in its state directory.
+        theirs = {"by": "covey-internal", "status": ["/x"], "run": ["/y"]}
+        for path in (self.data / "upgrade.json", self.state / "upgrade.json"):
+            path.write_text(json.dumps(theirs))
         code, out = self.upgrade()
         self.assertEqual(code, 0, out)
-        self.assertEqual(json.loads((self.data / "upgrade.json").read_text())["by"], "covey-internal")
+        for path in (self.data / "upgrade.json", self.state / "upgrade.json"):
+            self.assertEqual(json.loads(path.read_text())["by"], "covey-internal")
+
+    def test_upgrading_one_bot_of_two_leaves_the_data_home_s_upgrader(self):
+        """T1091: with two bots in the service root, --state-dir upgrades one and writes its own upgrader; the data home's
+        (the other bot's, or the one from before) stays as it was."""
+        other = (self.data / "harness-cli_other").resolve()
+        other.mkdir()
+        self.manifest(name="b", state=other)
+        theirs = {"by": "covey", "status": ["/absolute/upgrade.sh", "--status", "--json", "--state-dir", str(other)],
+                  "run": ["/absolute/upgrade.sh", "--state-dir", str(other)]}
+        (self.data / "upgrade.json").write_text(json.dumps(theirs))
+        code, out = self.upgrade("--state-dir", str(self.state))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads((self.data / "upgrade.json").read_text()), theirs)
+        mine = json.loads((self.state / "upgrade.json").read_text())
+        self.assertEqual(mine["run"], [str(self.checkout / "scripts" / "upgrade.sh"), "--state-dir", str(self.state)])
+        self.assertFalse((other / "upgrade.json").exists())
 
     def test_a_worktree_s_upgrade_writes_the_main_checkout_s_upgrader(self):
         """T996: a topic's worktree goes away with its topic; the page's upgrader never names it."""

@@ -538,6 +538,7 @@
 | `core/turn_words.py` | The words the cards, the pinned board and the butler say about a turn and a topic, in one place |
 | `core/ui_samples.py` | 样张: a checkpoint question's option may carry `sample`, the absolute path of a JSON file with a card (schema … |
 | `core/updates.py` | Per-task coalesced UI updates, isolated from backend event handling |
+| `core/upgrader.py` | Where a bot's upgrader is |
 | `core/usage.py` | Numeric-only output throughput |
 | `core/web_backup.py` | 自托管网页的数据库备份与恢复: the page's own PGlite database in the daily backup and back out of it |
 | `core/web_profile.py` | 代答's Feishu web login (its browser profile) |

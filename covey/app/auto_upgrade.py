@@ -1,6 +1,6 @@
 """定时自动升级 (docs/deploy.md 定时自动升级): with COVEY_AUTO_UPGRADE=HH:MM (Asia/Shanghai, as the 早晚汇总) and an upgrader set
-up (``<data home>/upgrade.json``, app/self_upgrade.py), the Bridge upgrades itself and the web page once a day at that time, the
-safe way only:
+up (``upgrade.json`` in its state directory or the data home, core/upgrader.py), the Bridge upgrades itself and the web page once
+a day at that time, the safe way only:
 
 - it checks first (the upgrader's ``status``) and upgrades only to a newer version, when nothing blocks it (``blocked``: a person
   has to do something first; said once, tried again the next day);
@@ -234,8 +234,9 @@ def targets(app) -> list:
 
 def loop(app, ctx) -> None:
     runtime = app.runtime
-    if self_upgrade.config() is None:
-        runtime.log(f"auto upgrade: {ENV} is set but the data home has no {self_upgrade.CONFIG}: off")
+    upgrader = self_upgrade.shared(ctx.state_dir, runtime.log)
+    if not upgrader.on():
+        runtime.log(f"auto upgrade: {ENV} is set but there is no {self_upgrade.CONFIG} in the state dir or the data home: off")
         return
     when = at()
     runtime.log(f"auto upgrade: daily at {clock_words(*when)} (Asia/Shanghai)")
@@ -247,7 +248,7 @@ def loop(app, ctx) -> None:
         key = app.voice.safe_key(f"auto-upgrade-{int(time.time())}")
         return app.messenger.send_message(ctx.profile, chat, text, key, voice=app.voice)
 
-    auto = AutoUpgrade(self_upgrade.shared(ctx.state_dir, runtime.log), busy=lambda: busy_words(ctx.state_dir), notify=notify,
+    auto = AutoUpgrade(upgrader, busy=lambda: busy_words(ctx.state_dir), notify=notify,
                        log=runtime.log)
     while not runtime.shutdown.is_set():
         try:

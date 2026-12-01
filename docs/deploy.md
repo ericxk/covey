@@ -58,7 +58,7 @@ bootstrap 的参数和注册链路见[运维 · 注册与启动服务](operation
 
 ## 日常升级
 
-数据根里有 `upgrade.json` 时，网页「版本与更新」会提示新版本，点一下就照它把 Bridge 和网页一起升级，见 [web.md 版本与更新](web.md#版本与更新)；设了 `COVEY_AUTO_UPGRADE` 时每天到点自己安全地升一次，见[定时自动升级](#定时自动升级)。`upgrade.json` 由装好、升级好这台机器人的安装器写：扩展的安装器（比如 covey-internal 的 `./install`）写它自己的；只有核心时，在 git 检出里运行的 `./install` 和 `scripts/upgrade.sh` 写一份用 `scripts/upgrade.sh` 的（不覆盖扩展写的）。`upgrade.json` 里写的总是仓库的主检出：话题的 worktree（`git worktree add` 建的，分支没有上游，话题做完就删）不会变成更新源；在 worktree 里运行 `scripts/upgrade.sh`（或扩展的 `./install upgrade`、`./install status`）时交给主检出的那份接着做，主检出顺带快进到上游的新提交。所以主检出只跟主干、不在里面改代码，改代码在话题的 worktree 里，合进主干后由下一次升级把主检出带上来。下面是在终端里升级。
+数据根里有 `upgrade.json` 时，网页「版本与更新」会提示新版本，点一下就照它把 Bridge 和网页一起升级，见 [web.md 版本与更新](web.md#版本与更新)；设了 `COVEY_AUTO_UPGRADE` 时每天到点自己安全地升一次，见[定时自动升级](#定时自动升级)。`upgrade.json` 由装好、升级好这台机器人的安装器写：扩展的安装器（比如 covey-internal 的 `./install`）写它自己的；只有核心时，在 git 检出里运行的 `./install` 和 `scripts/upgrade.sh` 写一份用 `scripts/upgrade.sh` 的（不覆盖扩展写的）。每个机器人的 `upgrade.json` 写在它自己的状态目录里，Bridge 先读这份，没有时才读数据根里的；数据根那份只在数据根里只有这一个机器人时跟着写，留给还没升到这一版的 Bridge。所以一个数据根挂几个机器人时，升级其中一个（扩展的 `./install upgrade --app-id <它>`、`scripts/upgrade.sh --state-dir <它的状态目录>`）只改它自己的，别的机器人的网页「版本与更新」和定时自动升级照旧查、升它们自己。`upgrade.json` 里写的总是仓库的主检出：话题的 worktree（`git worktree add` 建的，分支没有上游，话题做完就删）不会变成更新源；在 worktree 里运行 `scripts/upgrade.sh`（或扩展的 `./install upgrade`、`./install status`）时交给主检出的那份接着做，主检出顺带快进到上游的新提交。所以主检出只跟主干、不在里面改代码，改代码在话题的 worktree 里，合进主干后由下一次升级把主检出带上来。下面是在终端里升级。
 
 `./install` 装的机器人（只有核心、没有扩展）升级只要一条命令，在仓库里运行：
 
@@ -98,7 +98,7 @@ Covey 不要求某个版本的 `lark-cli`：机器人的凭据存在 lark-cli �
 
 ### 定时自动升级
 
-不想每次手动升级时，在服务清单里设 `COVEY_AUTO_UPGRADE=05:00`（每天几点，按 Asia/Shanghai；[改开关三步](configuration.md#改开关三步)），要数据根里有 `upgrade.json`（见上；没有时 Bridge 启动记一行 `auto upgrade: ... no upgrade.json: off`，什么都不做）。到点 Bridge 照 `upgrade.json` 做和网页上点「全部更新」一样的事，只是规矩更保守：
+不想每次手动升级时，在服务清单里设 `COVEY_AUTO_UPGRADE=05:00`（每天几点，按 Asia/Shanghai；[改开关三步](configuration.md#改开关三步)），要有 `upgrade.json`（状态目录或数据根里，见上；都没有时 Bridge 启动记一行 `auto upgrade: ... no upgrade.json ...: off`，什么都不做）。到点 Bridge 照 `upgrade.json` 做和网页上点「全部更新」一样的事，只是规矩更保守：
 
 - 先查（`upgrade.json` 的 `status`）：没有新版本就什么都不做，也不说；`status` 说现在不能升（检出有没提交的改动、和远端分叉、带扩展……）就不升，在私聊里说一次要人处理什么，第二天再试。
 - 有任务在跑，或重启会打断任务（`restart_blockers`）时不升：15 分钟后再看，最多再看 3 次；还是忙就放弃这一天，私聊里说一句，第二天同一时间再试。从不强行重启。

@@ -948,8 +948,9 @@ esac
 
 
 class UpgraderTest(InstallerCase):
-    """A service registered from a git checkout gets <data>/upgrade.json (scripts/upgrade.sh for it): the page's 版本与更新 and
-    COVEY_AUTO_UPGRADE use it. Not from a release, and never over an extension installer's."""
+    """A service registered from a git checkout gets its upgrade.json (scripts/upgrade.sh for it) in its state directory, and in
+    the data home while it is the only service there: the page's 版本与更新 and COVEY_AUTO_UPGRADE use it. Not from a release,
+    never over an extension installer's, and never over another bot's of the same data home (T1091)."""
 
     def register(self):
         ins = self.make()
@@ -968,8 +969,25 @@ class UpgraderTest(InstallerCase):
         state = str(ins.service_state())
         self.assertEqual(written, {"by": "covey", "status": [script, "--status", "--json", "--state-dir", state],
                                    "run": [script, "--state-dir", state]})
+        self.assertEqual(json.loads((ins.service_state() / "upgrade.json").read_text()), written)
         from covey.app import self_upgrade
         self.assertIsNotNone(self_upgrade.config(self.data))  # What the Bridge accepts.
+
+    def test_a_second_bot_of_the_data_home_leaves_the_first_one_s_upgrader(self):
+        services = self.data / "bridge-services" / "services"
+        services.mkdir(parents=True)
+        first = self.data / "harness-cli_first"
+        (services / "first.json").write_text(json.dumps({"state_dir": str(first), "command": ["/absolute/python3"]}))
+        theirs = {"by": "covey", "status": ["/absolute/upgrade.sh", "--status", "--json", "--state-dir", str(first)],
+                  "run": ["/absolute/upgrade.sh", "--state-dir", str(first)]}
+        (self.data / "upgrade.json").write_text(json.dumps(theirs))
+        ins = self.register()
+        self.assertEqual(json.loads((self.data / "upgrade.json").read_text()), theirs)
+        mine = json.loads((ins.service_state() / "upgrade.json").read_text())
+        self.assertEqual(mine["run"][-2:], ["--state-dir", str(ins.service_state())])
+        from covey.app import self_upgrade
+        self.assertEqual(self_upgrade.config(self.data, ins.service_state())["run"], mine["run"])
+        self.assertEqual(self_upgrade.config(self.data, first)["run"], theirs["run"])
 
     def test_an_extension_s_upgrader_stays_and_a_release_writes_none(self):
         self.data.mkdir(parents=True, exist_ok=True)
@@ -979,8 +997,9 @@ class UpgraderTest(InstallerCase):
         self.assertEqual(json.loads((self.data / "upgrade.json").read_text()), theirs)
         (self.data / "upgrade.json").unlink()
         with mock.patch.object(installer, "REPO_ROOT", self.root / "release"):
-            self.register()
+            ins = self.register()
         self.assertFalse((self.data / "upgrade.json").exists())
+        self.assertFalse((ins.service_state() / "upgrade.json").exists())  # Not beside the extension's one either.
 
 
 class WorkspaceTest(InstallerCase):

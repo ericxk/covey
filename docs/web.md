@@ -354,7 +354,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 网页上的数不用它：看板结论带、统计条、侧栏角标和「要你处理」组、手机标签栏的数，都只数页面上列出来的条目（`web/client/src/cv/projectData.ts` 的 `asks`、`askCounts`：等你的话题和管家、负责人，整理专项要你定的建议，停住了的话题和护栏停住的专项，可能卡住的话题）。这个数和话题条目是两条推送，各自什么时候到网页不一定（`web-touch` 推话题时不推它，快看挂住时它更晚），拿它盖住页面自己数的，就会出现顶上写着要你处理、下面一件都没有。它留着给诊断对账用。
   - 整理专项要你定的建议在看板上由整理面板列出，侧栏「要你处理」每条一行（点了回看板），都算进等你，和飞书一样。
   - 比 v34 旧的网页拒收这个 key 时只记日志（第一次和每第十次），同样的数等下一次全量对时再试，不耽误话题。
-- **key `upgrade`**（v39，`app/self_upgrade.py` 的 `view`）：网页的「版本与更新」读它，见[版本与更新](#版本与更新)。只有这台 Covey 配了升级器（数据根里有 `upgrade.json`）才推，`ops` 里也才有 `upgrade`；没配时什么都不推，网页不画这一块。
+- **key `upgrade`**（v39，`app/self_upgrade.py` 的 `view`）：网页的「版本与更新」读它，见[版本与更新](#版本与更新)。只有这台 Covey 配了升级器（状态目录或数据根里有 `upgrade.json`）才推，`ops` 里也才有 `upgrade`；没配时什么都不推，网页不画这一块。
   - `live`：Bridge 现在跑的 release；`latest`：升级会部署的 release（没查过、查不到是空串）；`available`：升级会换东西（Bridge，或升级会更新、还不是这一版的网页）且没在升级；`bridge`：Bridge 会换。
   - `web`：`{kind, current, manual}`，`kind` 是网页的部署方式（自托管是 `selfhost`，部署到全栈应用平台的是安装器给的另一个值，核心只照着转给网页）；`current` 网页已是 `latest` 的；`manual` 网页不是部署脚本建的，升级不动它（网页上说照部署时的办法更新）。没有网页工作台时是 null。
   - `count`：新提交数（两个库合计，不含测试地图这类）；`changes`：最新的至多 20 个 `{repo, sha, subject, at}`，新的在前（`repo` 是 `covey` 或扩展的库名，`at` 秒）。
@@ -483,7 +483,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 网页上点一下就把这台 Covey 升到最新：Bridge 和网页工作台一起（只升 Bridge 时网页还是旧的，网页上的新功能看不到）。代码在 `app/self_upgrade.py`，网页读 `settings` 的 `upgrade` 条目。
 
-- **谁会升级**：核心不知道一个部署该怎么升级（带扩展的 release 由扩展的安装器升级，见 [deploy.md 升级与回滚](deploy.md#升级与回滚)），由能升级它的安装器在数据根写 `upgrade.json`：`{"by", "status": [命令], "run": [命令]}`，两个命令的第一个词都是绝对路径。`status` 只查不改（取两个库的新提交，不拉、不换），最后一行输出 `{live, latest, bridge, web, count, changes, blocked}`；`run` 升级（拉代码、预检、换 Bridge、更新网页），退出码 0 全好、4 Bridge 好了网页没好、3 另一个部署在跑、别的是没做成。covey-internal 的 `./install` 装好、`./install upgrade` 升级好后写它（`./install status --json`、`./install upgrade`）。**没有这个文件时什么都不做**：不起线程、`ops` 里没有 `upgrade`、不推条目，只装核心的部署和以前一样。
+- **谁会升级**：核心不知道一个部署该怎么升级（带扩展的 release 由扩展的安装器升级，见 [deploy.md 升级与回滚](deploy.md#升级与回滚)），由能升级它的安装器写 `upgrade.json`（这个机器人状态目录里的那份，没有时用数据根里的，见 [deploy.md 日常升级](deploy.md#日常升级)；一个数据根几个机器人时各升各的）：`{"by", "status": [命令], "run": [命令]}`，两个命令的第一个词都是绝对路径。`status` 只查不改（取两个库的新提交，不拉、不换），最后一行输出 `{live, latest, bridge, web, count, changes, blocked}`；`run` 升级（拉代码、预检、换 Bridge、更新网页），退出码 0 全好、4 Bridge 好了网页没好、3 另一个部署在跑、别的是没做成。covey-internal 的 `./install` 装好、`./install upgrade` 升级好后写它（`./install status --json`、`./install upgrade`）。**没有这个文件时什么都不做**：不起线程、`ops` 里没有 `upgrade`、不推条目，只装核心的部署和以前一样。
 - **查新版本**：有升级器时多一个 `web-upgrade` 线程，Bridge 起来 2 分钟后查一次，之后每 6 小时一次，网页点了升级、升级结束 30 秒后再查一次（网页不再提示刚装上的版本）；网页上的「检查更新」（`upgrade` 的 `check`）马上查。一次最多 180 秒、同时只查一次，升级在跑时不查（它在拉检出）。结果在 `<状态目录>/upgrade/status.json`，查不成时写 `error`、旧的结果照留。
 - **升级**（`upgrade` 的 `run`）：先查一次；已经是最新、`blocked` 不空、已经在升级时回 failed 并写原因。否则在自己的会话里起升级进程（`start_new_session`，和任务进程一样，Bridge 重启停不到它）：外面包一层，输出写进 `<数据根>/deploy-runs/<时间>-page/upgrade.log`，结束时把退出码、结束时间和最后几行写进 `<状态目录>/upgrade/run.json`。回执马上回“开始升级…”。升级里的部署会重启 Bridge，在跑的任务不中断；新的 Bridge 从 `run.json` 读进度和结果，推给网页。升级进程不见了又没写结果时，网页说“结果不确定，看日志”。
 - **页面上一件事只说一遍**：不能升级时顶上写“现在不能更新”，原因只在下面红字里说一次（「检查更新」的回执只写“已检查：现在不能更新”，「全部更新」不能点的原因只在悬停提示里）；办成了的回执不另写。网页只在有更新、在更新时说网页会不会跟着更新。条目里不带本机路径：安装器话里的绝对路径换成最后一段（`no_paths`），日志写成数据根下的相对位置（`log_name`）。

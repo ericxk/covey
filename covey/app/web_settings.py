@@ -174,14 +174,14 @@ def assist_current(settings) -> str:
     return assist.current(settings)
 
 
-def page_ops() -> list:
+def page_ops(state_dir=None) -> list:
     """The page's operations this Covey does (``ops``, v34): core/web_sync.py KINDS, ``upgrade`` (v39) only with an upgrader set up
-    (app/self_upgrade.py config), so a page draws 版本与更新 only then; ``quota_refresh`` (v42) only with a quota source to read
-    (app/quota_watch.py ``wanted``), so a page draws 账号与额度 only then; ``schedule_save`` and ``schedule_remove`` (v48) unless
+    for the bot of ``state_dir`` (app/self_upgrade.py config), so a page draws 版本与更新 only then; ``quota_refresh`` (v42) only
+    with a quota source to read (app/quota_watch.py ``wanted``), so a page draws 账号与额度 only then; ``schedule_save`` and ``schedule_remove`` (v48) unless
     COVEY_SCHEDULES or the butler (who routes each of their turns) is off, so a page draws 周期任务 only then."""
     from covey.core import butler, schedules
 
-    return [kind for kind in web_sync.KINDS if (kind != "upgrade" or self_upgrade.config() is not None)
+    return [kind for kind in web_sync.KINDS if (kind != "upgrade" or self_upgrade.config(state_dir=state_dir) is not None)
             and (kind != "quota_refresh" or quota_watch.wanted())
             and (kind not in ("schedule_save", "schedule_remove") or (schedules.enabled() and butler.enabled()))]
 
@@ -646,9 +646,10 @@ class WebSettings:
         state = Path(ctx.state_dir)
         return {
             # 管家 and 新话题 rows, 辅助模型 (its record), the model choices (the launch card's forms, last launches, the model menu's
-            # cache, the recent selections) and what the 工作区 names list reads.
+            # cache, the recent selections) and what the 工作区 names list reads; this bot's upgrader (``ops``' ``upgrade``, page_ops).
             CONFIG: [butler_settings.path(state), assist_records.path(state), config_path(state), state / "launch-defaults.json",
-                     state / "launch-defaults", state / "launch-models", state / "model-settings", state / "model-usage.json"],
+                     state / "launch-defaults", state / "launch-models", state / "model-settings", state / "model-usage.json",
+                     state / self_upgrade.CONFIG],
             REPOS: [repomap.path(state), config_path(state), state / "jobs" / ".index",  # The topics that run in a repository.
                     devices.config_path()],  # The devices a path may be added on.
             NODES: [nodes.nodes_dir(state) / "registry.json", joins_path(state), *self.node_files(state),
@@ -797,7 +798,7 @@ class WebSettings:
         tabs = [*tabs, *([PROXY_TAB] if self.proxy_panel() is not None else [])]
         # ``ops``: the page's operations this Covey does (core/web_sync.py KINDS, data contract v34), so a page shows a button only
         # for what is done (收尾、停止 of a project, 不对 on a memory line) and an older Covey's page stays as it was.
-        data = {"tabs": [{"key": tab, "label": labels[tab]} for tab in tabs], "feishu": self.feishu(), "ops": page_ops()}
+        data = {"tabs": [{"key": tab, "label": labels[tab]} for tab in tabs], "feishu": self.feishu(), "ops": page_ops(ctx.state_dir)}
         read = {}  # What the parts built now share: the butler's settings and the model choices, read once.
 
         def shared(name, load):

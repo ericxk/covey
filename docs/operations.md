@@ -115,7 +115,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 ├─ browsers/、tmp/、home/          ./install 用的无头浏览器、临时目录、Covey 新建的主目录
 ├─ install.json                    ./install 上次注册时的设置（重跑时比较它，没变就不重新注册）
 ├─ install-harnesses.json          ./install 上次写 harnesses.json 时哪些 Harness 能用（重跑时据此只加新能用的）
-├─ upgrade.json                    网页「版本与更新」和定时自动升级怎么查新版本、怎么升级（能升级这个部署的安装器写，见 web.md 版本与更新）
+├─ upgrade.json                    网页「版本与更新」和定时自动升级怎么查新版本、怎么升级（能升级这个部署的安装器写，见 web.md 版本与更新）；机器人状态目录里有自己的那份时用自己的，这份只在数据根只有一个机器人时跟着写
 └─ harnesses.json                  --harness-config 指向它（./install 写这个文件）
 ```
 
@@ -194,6 +194,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ patrol/                      已下线的“我本来想找你的事”留下的记录，不再写、不再读、也不再被维护清理，可以手动删
 │  ├─ devices/、nodes/             多设备在本机的工作文件；节点的名单、口令和采样
 │  ├─ web/                         网页工作台：网页上发来的操作的账本 `inbox.json`、推过的内容、网页开的话题
+│  ├─ upgrade.json、upgrade/        这个机器人的升级器（能升级它的安装器写，见 deploy.md 日常升级）；网页「版本与更新」和定时自动升级最近一次查和升级的结果
 │  └─ app-setup/                   自动补齐飞书应用的状态和运行目录
 └─ 后端
    ├─ backend-health/              各后端最近一次任务的结果和模型目录查询结果，doctor 从这里读

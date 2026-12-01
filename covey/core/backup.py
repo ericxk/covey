@@ -83,7 +83,8 @@ BACKUP_FILES = {"workspace-config.json", "session_index.jsonl", "bot-identity.js
                 "pinned-overview.json", "pinned-topics.json", "board-priority.json", "topic-seen.json", "digest.json",
                 "welcome.json", "memory-candidates.json", "top-notices.json", "memory-usage.json", "memory-tidy.json",
                 "memory-harvest.json", "repos.json", "home.json",
-                "path-observations.json"}
+                "path-observations.json",
+                "upgrade.json"}  # How this bot is checked and upgraded (core/upgrader.py): a restore keeps it upgrading itself.
 
 
 # Folders under a backed-up directory that a backup leaves out, by the directory: a project's library/ holds copies of
@@ -97,6 +98,8 @@ BACKUP_SKIP = {"projects": frozenset({"library"})}
 # part (proxy/) is decided by its parts in the two lists.
 NOT_BACKED_UP = {
     "bridge.pid": "the running Bridge's process number",
+    "upgrade": "the last check and upgrade of 版本与更新 and the daily automatic upgrade (app/self_upgrade.py, app/auto_upgrade.py): "
+               "the next check writes them again, and a restored upgrade would read as one under way",
     "home-switch.json": "how the latest change of home went (core/home_switch.py): a restored one under way would be carried "
                         "on, or rolled back by the Manager, against a manifest it was never written for",
     "home-switch.lock": "the lock of home-switch.json",

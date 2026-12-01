@@ -51,7 +51,7 @@ import time
 from pathlib import Path
 
 from covey.core import app_manifest, butler_settings, claude_retention, extensions, first_import, gateways, history_index, home, qr
-from covey.core import switches, welcome
+from covey.core import switches, upgrader, welcome
 from covey.core import env as cenv
 from covey.core.paths import REPO_ROOT, data_home, main_checkout
 from covey.core.process import service_key
@@ -140,7 +140,6 @@ WEB_BUILD_SECONDS = 1200  # A build that takes longer than this is a failure (th
 WEB_BUILD_SCRIPT = "web/deploy/selfhost/build.sh"
 WEB_BUILD_MARK = ".covey-selfhost-build"  # What build.sh writes in a folder it built: its presence means a re-run upgrades.
 YES = ("y", "yes", "是", "要", "好")
-UPGRADER = "upgrade.json"  # Under the data root: app/self_upgrade.py's config, written by write_upgrader.
 
 
 def butler_preset(working) -> str:
@@ -1355,23 +1354,23 @@ class Installer:
         self.check_service_env()
 
     def write_upgrader(self):
-        """<data>/upgrade.json, how the page's 版本与更新 and the daily COVEY_AUTO_UPGRADE check and upgrade this service
+        """This service's upgrade.json, how the page's 版本与更新 and the daily COVEY_AUTO_UPGRADE check and upgrade it
         (app/self_upgrade.py, app/auto_upgrade.py): this checkout's scripts/upgrade.sh (``--status --json``, and a run) for this
-        app's state directory. Only when this runs from a git checkout (a release is upgraded by whoever made it: an extension's
-        installer writes its own) and never over one another installer wrote; a failure is only said."""
+        app's state directory, in that directory and, while it is the data home's only service, in the data home (core/upgrader.py:
+        another bot of the data home keeps its own). Only when this runs from a git checkout (a release is upgraded by whoever
+        made it: an extension's installer writes its own) and never over one another installer wrote; a failure is only said."""
         if not (REPO_ROOT / ".git").exists():
-            return
-        path = self.data / UPGRADER
-        found = read_json(path, None)
-        if isinstance(found, dict) and found.get("by") not in (None, "", "covey"):
             return
         root = main_checkout(REPO_ROOT)  # A topic's worktree goes away: upgrades follow the main checkout (T996).
         script = str((root if (root / "scripts" / "upgrade.sh").is_file() else REPO_ROOT) / "scripts" / "upgrade.sh")
-        where = ["--state-dir", str(self.service_state())]
+        state = self.service_state()
+        where = ["--state-dir", str(state)]
         try:
-            write_json(path, {"by": "covey", "status": [script, "--status", "--json", *where], "run": [script, *where]})
+            upgrader.write(self.data, state, {"by": "covey", "status": [script, "--status", "--json", *where], "run": [script, *where]},
+                           alone=upgrader.only_one(self.data / "bridge-services", state),
+                           keep=lambda found: found.get("by") not in (None, "", "covey"))
         except OSError as exc:
-            self.note(f"没写成 {path}（{exc.strerror or type(exc).__name__}）：网页上不能点一下升级、定时自动升级不会跑；"
+            self.note(f"没写成 upgrade.json（{exc.strerror or type(exc).__name__}）：网页上不能点一下升级、定时自动升级不会跑；"
                       "终端里的 scripts/upgrade.sh 照常能用")
 
     def showcase_running(self):

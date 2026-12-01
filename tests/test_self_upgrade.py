@@ -61,6 +61,73 @@ class ConfigTests(Case):
         found = self_upgrade.config(self.home)
         self.assertEqual((found["by"], found["run"][-1]), ("covey-internal", "upgrade"))
 
+    def test_each_bot_of_a_data_home_checks_and_upgrades_itself(self):
+        """T1091: one data home, two bots. Each reads the upgrade.json of its own state directory, the data home's only while it
+        has none (a deployment from before); its own one that cannot be read is no upgrader, never the data home's instead
+        (that may be the other bot's). The page's ``ops``, the checks and the upgrade all follow it."""
+        ext = ["/usr/bin/python3", "/absolute/ext/dev/install.py"]
+        upgrader_file(self.home, [*ext, "status", "--json", "--app-id", "cli_other"], [*ext, "upgrade", "--app-id", "cli_other"])
+        self.assertEqual(self_upgrade.config(self.home, self.state)["run"][-1], "cli_other")  # Before: the data home's.
+        upgrader_file(self.state, [*ext, "status", "--json", "--app-id", "cli_mine"], [*ext, "upgrade", "--app-id", "cli_mine"])
+        self.assertEqual(self_upgrade.config(self.home, self.state)["run"][-1], "cli_mine")
+        self.assertEqual(self_upgrade.config(self.home)["run"][-1], "cli_other")  # No state directory given: the data home's.
+        with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(self.home)}):
+            self.assertIn("upgrade", page_ops(self.state))
+        seen, started = [], []
+
+        def run(argv, **kwargs):
+            seen.append(argv)
+            return answered(STATUS)(argv)
+        spawn = lambda argv, **kw: started.append(argv) or SimpleNamespace(pid=os.getpid(), wait=lambda: 0)  # noqa: E731
+        self.up(run=run, popen=spawn).start("op-1")
+        self.assertEqual((seen[0][-1], started[0][-2:]), ("cli_mine", ["--app-id", "cli_mine"]))
+        (self.state / self_upgrade.CONFIG).write_text("{not json")
+        self.assertIsNone(self_upgrade.config(self.home, self.state))
+        self.assertFalse(self.up().on())
+        with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(self.home)}):
+            self.assertNotIn("upgrade", page_ops(self.state))
+
+
+class PlacesTests(TestCase):
+    """core/upgrader.py: an installer writes a bot's own upgrader every time and the data home's only while the bot is alone in it."""
+
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.services = self.home / "bridge-services" / "services"
+        self.services.mkdir(parents=True)
+        self.main, self.fleet = self.home / "harness-cli_main", self.home / "harness-cli_fleet"
+
+    def register(self, state):
+        (self.services / f"{state.name}.json").write_text(json.dumps({"state_dir": str(state), "command": ["/x"]}))
+
+    def test_a_second_bot_never_rewrites_the_data_home_s(self):
+        from covey.core import upgrader
+        root = self.home / "bridge-services"
+        self.assertTrue(upgrader.only_one(root, self.main))  # Nothing registered yet.
+        self.register(self.main)
+        self.assertTrue(upgrader.only_one(root, self.main))
+        main = {"by": "x", "status": ["/main", "status"], "run": ["/main", "run"]}
+        self.assertEqual(upgrader.write(self.home, self.main, main, alone=upgrader.only_one(root, self.main)),
+                         [self.main / "upgrade.json", self.home / "upgrade.json"])
+        (self.services / "not-json.json").write_text("{")
+        self.register(self.fleet)
+        self.assertFalse(upgrader.only_one(root, self.fleet))
+        self.assertFalse(upgrader.only_one(root, self.main))
+        fleet = {"by": "x", "status": ["/fleet", "status"], "run": ["/fleet", "run"]}
+        self.assertEqual(upgrader.write(self.home, self.fleet, fleet, alone=upgrader.only_one(root, self.fleet)),
+                         [self.fleet / "upgrade.json"])
+        self.assertEqual(json.loads((self.home / "upgrade.json").read_text()), main)
+        self.assertEqual(self_upgrade.config(self.home, self.main)["run"], ["/main", "run"])
+        self.assertEqual(self_upgrade.config(self.home, self.fleet)["run"], ["/fleet", "run"])
+        self.assertEqual(upgrader.write(self.home, None, fleet, alone=False), [])  # No bot named, not alone: nothing.
+        self.assertEqual(upgrader.write(self.home, self.main, fleet, alone=True, keep=lambda found: found["by"] == "x"), [])
+        (self.main / "upgrade.json").unlink()  # The bot uses the data home's, another installer's: neither is written.
+        self.assertEqual(upgrader.write(self.home, self.main, fleet, alone=True, keep=lambda found: found["by"] == "x"), [])
+        self.assertFalse((self.main / "upgrade.json").exists())
+        # With another bot there, the data home's is not this one's to keep: its own is written, the data home's left.
+        self.assertEqual(upgrader.write(self.home, self.main, fleet, alone=False, keep=lambda found: found["by"] == "x"),
+                         [self.main / "upgrade.json"])
+
 
 class CheckTests(Case):
     def test_a_check_keeps_what_the_page_reads_and_says_an_update_is_there(self):

@@ -2,7 +2,9 @@
 started from the page and carried on through the Bridge's own restart.
 
 The core does not know how a deployment is upgraded (a release with extensions is upgraded by the extension's installer, docs/deploy.md
-升级与回滚). The installer that can upgrade it writes ``<data home>/upgrade.json``, ``{"by", "status": [argv], "run": [argv]}``:
+升级与回滚). The installer that can upgrade it writes its upgrader, ``upgrade.json``, ``{"by", "status": [argv], "run": [argv]}``
+(core/upgrader.py: the bot's own in its state directory, else the data home's, so one bot of a data home holding several never
+checks or upgrades another):
 ``status`` prints one line of JSON at its end and changes nothing (``{live, latest, bridge, web, count, changes, blocked}``: the
 release the service runs and the one an upgrade would deploy, whether the Bridge and the web page would change, the new commits, why
 an upgrade cannot start now); ``run`` upgrades (pulls the checkouts, the deploy pre-check, the deploy, the web page) and exits 0 all
@@ -28,9 +30,10 @@ import threading
 import time
 from pathlib import Path
 
+from covey.core import upgrader
 from covey.core.paths import data_home
 
-CONFIG = "upgrade.json"  # Under the data home: written by the installer that can upgrade this deployment.
+CONFIG = upgrader.NAME  # In the state dir, else the data home (core/upgrader.py): written by the installer that can upgrade this bot.
 FOLDER = "upgrade"  # Under the state dir: status.json (the last check), run.json (the last upgrade from the page).
 CHECK_SECONDS = 6 * 3600  # Between two checks of the thread.
 FIRST_CHECK_SECONDS = 120  # After the Bridge starts: not in the minute a deploy checks it is up.
@@ -94,12 +97,19 @@ def shared(state_dir, log=lambda text: None) -> "SelfUpgrade":
         return found
 
 
-def config(home=None) -> dict | None:
-    """``{"by", "status", "run"}`` of ``<data home>/upgrade.json`` when both are commands (lists of words, the first an absolute
-    path); None when there is none or it is not that."""
-    try:
-        found = json.loads((Path(home) if home else data_home()).joinpath(CONFIG).read_text())
-    except (OSError, ValueError):
+def config(home=None, state_dir=None) -> dict | None:
+    """``{"by", "status", "run"}`` of the upgrader of the bot of ``state_dir`` (core/upgrader.py places: the first of
+    ``<state dir>/upgrade.json`` and ``<data home>/upgrade.json`` that exists) when both are commands (lists of words, the first an
+    absolute path); None when there is none or it is not that (never the data home's then: it may be another bot's)."""
+    for path in upgrader.places(Path(home) if home else data_home(), state_dir):
+        try:
+            found = json.loads(path.read_text())
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return None
+        break
+    else:
         return None
     if not isinstance(found, dict):
         return None
@@ -216,7 +226,8 @@ class SelfUpgrade:
 
     def __init__(self, state_dir, log=lambda text: None, home=None, popen=subprocess.Popen, run=subprocess.run,
                  clock=time.time) -> None:
-        self.folder = Path(state_dir) / FOLDER
+        self.state = Path(state_dir)
+        self.folder = self.state / FOLDER
         self.home = Path(home) if home else None
         self.log, self.popen, self.run_status, self.clock = log, popen, run, clock
         self.check_lock = threading.Lock()  # One check at a time: the thread's, the page's 检查更新, the one before an upgrade.
@@ -224,7 +235,7 @@ class SelfUpgrade:
         self.started = clock()
 
     def config(self) -> dict | None:
-        return config(self.home)
+        return config(self.home, self.state)
 
     def on(self) -> bool:
         return self.config() is not None
@@ -303,7 +314,7 @@ class SelfUpgrade:
         ``by`` "auto" the daily automatic upgrade's (app/auto_upgrade.py); what the ack says. ValueError: nothing started, and why."""
         cfg = self.config()
         if cfg is None:
-            raise ValueError("这台 Covey 没配网页上升级（数据根里没有 upgrade.json）：在终端里按安装说明升级")
+            raise ValueError("这台 Covey 没配网页上升级（状态目录和数据根里都没有 upgrade.json）：在终端里按安装说明升级")
         if self.running():
             raise ValueError("已经在升级了：等它做完")
         status = self.check() if status is None else status

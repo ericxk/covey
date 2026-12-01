@@ -25,8 +25,8 @@
 #      最后列“升级后要你补的”：这一版起默认打开、你的清单没设的开关，诊断（covey_doctor）列出的要你手工补的事。
 #   7. 网页：用 web/deploy/selfhost/build.sh 自托管的网页跟着换成新 release 的 web/（--restart，Manager 拉起新版；
 #      covey/service/web_upgrade.py），Bridge 已经是最新时也补上；别的办法部署的网页只提示。--no-web 不动网页。
-#      最后写 <数据根>/upgrade.json：网页「版本与更新」和定时自动升级（COVEY_AUTO_UPGRADE）照它查新版本、升级（扩展的安装器
-#      写的不覆盖）。
+#      最后写这个机器人的 upgrade.json（它的状态目录里；数据根只有它一个机器人时数据根里也写一份）：网页「版本与更新」和定时
+#      自动升级（COVEY_AUTO_UPGRADE）照它查新版本、升级；扩展的安装器写的不覆盖，同一数据根别的机器人的也不动。
 #
 # --status 只查不换（git fetch，不部署、不动检出）：现网、要升到的提交、新提交、网页要不要更新、为什么现在不能升（不带 --json
 # 时还说服务用的 lark-cli 和它的版本）；--json 时最后一行是给 Bridge 的 JSON（app/self_upgrade.py）。
@@ -41,6 +41,7 @@ from pathlib import Path
 
 ROOT = Path(sys.argv[1])
 sys.path.insert(0, str(ROOT))
+from covey.core import upgrader  # noqa: E402
 from covey.core.paths import data_home, main_checkout, service_root  # noqa: E402
 from covey.service import lark_cli_upgrade, personal_extensions, web_upgrade  # noqa: E402
 from covey.service.manager import persistable  # noqa: E402
@@ -71,7 +72,6 @@ PRE_WORDS = {
 
 CHANGES = 20  # The newest commits --status lists.
 NOISE = ("Test map rebuilt",)  # Commits that change no behaviour, left out of what --status says is new.
-UPGRADER = "upgrade.json"  # Under the data home: how app/self_upgrade.py checks and runs this script.
 outlook = {"live": "", "latest": "", "bridge": False, "web": None, "count": 0, "changes": [], "blocked": ""}  # --status
 
 
@@ -259,24 +259,18 @@ if not args.no_web:
 
 
 def write_upgrader():
-    """<data>/upgrade.json for app/self_upgrade.py (the page's 版本与更新, COVEY_AUTO_UPGRADE): this script's --status --json and
-    a run, for this bot. Not over one an extension's installer wrote; a failure to write is said and stops nothing."""
-    path = data / UPGRADER
-    try:
-        by = json.loads(path.read_text()).get("by")
-    except (OSError, ValueError, AttributeError):
-        by = None
-    if by not in (None, "", "covey"):
-        return
+    """This bot's upgrade.json for app/self_upgrade.py (the page's 版本与更新, COVEY_AUTO_UPGRADE): this script's --status --json
+    and a run, for this bot, in its state directory and, while it is the service root's only bot, in the data home
+    (core/upgrader.py: another bot of the data home keeps its own). Not over one an extension's installer wrote; a failure to
+    write is said and stops nothing."""
     script = str(main_checkout(repo) / "scripts" / "upgrade.sh")  # Never a topic's worktree (T996).
     where = ["--state-dir", state]
     record = {"by": "covey", "status": [script, "--status", "--json", *where], "run": [script, *where]}
     try:
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
-        tmp.replace(path)
+        upgrader.write(data, state, record, alone=upgrader.only_one(root, state),
+                       keep=lambda found: found.get("by") not in (None, "", "covey"))
     except OSError as exc:
-        say(f"没写成 {path}（{type(exc).__name__}）：网页上不能点一下升级、定时自动升级也不会跑；终端里的 scripts/upgrade.sh 照常能用")
+        say(f"没写成 upgrade.json（{type(exc).__name__}）：网页上不能点一下升级、定时自动升级也不会跑；终端里的 scripts/upgrade.sh 照常能用")
 
 
 def web_step(release):

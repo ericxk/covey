@@ -70,7 +70,7 @@
 | [ACP（接任何说 ACP 的 agent）](harnesses.md#acp) | 装好要接的 agent（Cursor CLI、Gemini CLI、Qwen Code 等） | `harnesses.json` 顶层的 `acp_agents`；没写就没有这个 Harness、不起进程 |
 | [内存看门狗](operations.md#内存看门狗) | 不是环境变量 | `python3 -B bin/covey_memguard.py enable` |
 | [本机运行锁](runtime-locks.md) | 同一台机器上有几个服务要共用锁 | `COVEY_LOCK_ROOT` |
-| [定时自动升级](deploy.md#定时自动升级) | 数据根里有 `upgrade.json`（扩展的 `./install`、核心在 git 检出里的 `./install` 装好或升级好后写） | `COVEY_AUTO_UPGRADE=05:00`（每天几点，按 Asia/Shanghai） |
+| [定时自动升级](deploy.md#定时自动升级) | 有 `upgrade.json`（机器人的状态目录里，或数据根里；扩展的 `./install`、核心在 git 检出里的 `./install` 装好或升级好后写） | `COVEY_AUTO_UPGRADE=05:00`（每天几点，按 Asia/Shanghai） |
 | [升级时顺带更新 lark-cli](deploy.md#lark-cli-跟着升级) | 服务用的 `lark-cli` 是 npm 全局装的（`PATH` 找到的第一个在 `npm root -g` 下）；没开时 lark-cli 由你自己升级 | `COVEY_LARK_CLI_UPDATE=1` |
 | [话题优先](projects.md#话题优先)（开发中） | 想让话题自己闭环、负责人只在几条线互相咬合时才开；先在一个部署上试 | `COVEY_TOPIC_FIRST=1` |
 

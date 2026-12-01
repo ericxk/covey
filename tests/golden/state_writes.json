@@ -90,7 +90,6 @@
   "core/track_ledger.py:claim",
   "core/welcome.py:settle",
   "core/welcome.py:update",
-  "service/installer.py:Installer.write_upgrader",
   "service/web_selfhost.py:prepare"
  ]
 }
