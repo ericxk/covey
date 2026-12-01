@@ -310,7 +310,7 @@ EVIDENCE_RULE = (
     "不要换个说法再答。回答会带上依据，记在专项卡的分流记录里。"
 )
 # The practice layer: how a lead hands work out, reports and asks (T1035, from what a deployment had added by hand; what
-# the topics' checkpoint rules say that a lead never reads, app/runs.py LEAD_RULE). What a deployment adds is its own
+# the topics' checkpoint rules say that a lead never reads, core/checkpoint.py LEAD_RULE). What a deployment adds is its own
 # (core/role_rules.py), after this.
 PRACTICE = "\n".join((
     "[派活、汇报与提问]",

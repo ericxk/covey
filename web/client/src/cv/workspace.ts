@@ -8,8 +8,10 @@ import type {
 } from '@shared/api.interface';
 
 /* ---------- 链接指到哪一块（?at=、?path=、?device=、?change=home） ---------- */
-/** 页面上各块的 id：?at=home|agents|skills|devices 滚到那一块 */
-export const AT_IDS: Record<string, string> = { home: 'ws-home', agents: 'ws-agents', skills: 'ws-skills', devices: 'ws-devices' };
+/** 页面上各块的 id：?at=home|agents|rules|turns|skills|devices 滚到那一块（rules、turns 是 v57 的角色规则和页首「这一轮会带什么」） */
+export const AT_IDS: Record<string, string> = {
+  home: 'ws-home', agents: 'ws-agents', rules: 'ws-rules', turns: 'ws-turns', skills: 'ws-skills', devices: 'ws-devices',
+};
 export const pathId = (name: string): string => `ws-path-${name}`;
 export const machineId = (alias: string): string => `ws-mach-${alias}`;
 /** ?at=suggest：先去 AGENTS.md 建议（在 AGENTS.md 一块顶上），没有就去路径建议（在本机与设备块头下面），都没有去 AGENTS.md 一块 */

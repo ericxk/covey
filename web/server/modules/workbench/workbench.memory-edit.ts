@@ -206,6 +206,29 @@ export function homeSettingsError(what: string, payload: Record<string, unknown>
   return null;
 }
 
+/* v57：settings 的 role_rule_save、role_rule_reset、role_rule_restore（管家、负责人规则后面的「我的追加」）。只核形状；
+   追加最多 1500 字（去掉首尾空白后）、sha 对不对、历史里有没有这一份由 Covey 核（core/role_rules.py） */
+const RULE_ROLE_NAMES: readonly string[] = ['butler', 'lead'];
+const ROLE_RULE_TEXT_MAX = 4000;
+const ROLE_RULE_KEPT = /^(butler|lead)-\d{8}-\d{6}\.md$/u;
+
+export function roleRuleSettingsError(what: string, payload: Record<string, unknown>): string | null {
+  const allowed: Record<string, readonly string[]> = {
+    role_rule_save: ['role', 'text', 'base_sha'], role_rule_reset: ['role', 'base_sha'], role_rule_restore: ['role', 'name', 'base_sha'],
+  };
+  const keys: readonly string[] | undefined = allowed[what];
+  if (!keys) return `不认识的 ${what}`;
+  const bad: string | undefined = Object.keys(payload).find((k: string) => k !== 'what' && !keys.includes(k));
+  if (bad) return `${what} 只带 ${keys.join('、')}`;
+  if (!RULE_ROLE_NAMES.includes(str(payload.role))) return `${what} 的 role 要是 butler（管家）或 lead（负责人）`;
+  if (!isStr(payload.base_sha) || !HOME_SHA.test(payload.base_sha)) return `${what} 要 base_sha（读到的追加的 sha256，没有追加是空串）`;
+  if (what === 'role_rule_save' && (!isStr(payload.text) || len(payload.text) > ROLE_RULE_TEXT_MAX)) return '追加要是文字（最多 1500 字）';
+  if (what === 'role_rule_restore' && (!isStr(payload.name) || !ROLE_RULE_KEPT.test(payload.name) || !payload.name.startsWith(`${str(payload.role)}-`))) {
+    return 'role_rule_restore 要 name（这个角色历史里的一份）';
+  }
+  return null;
+}
+
 /* v37：memory_edit 的 payload（改主记忆，Covey 的 app/web_memory.py edit）。不带 topic_key、project_key；正文最多 200 字（和 Covey 一样，
    这里先拦下明显不对的，具体能不能记、有没有重复由 Covey 回执说） */
 const MEMORY_ACTIONS: readonly string[] = ['add', 'edit', 'pin', 'unpin', 'delete', 'keep', 'drop'];

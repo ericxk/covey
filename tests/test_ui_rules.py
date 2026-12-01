@@ -687,7 +687,8 @@ class WorkspacePageTest(unittest.TestCase):
 
     def test_its_parts_in_order(self):
         page = self.read("Workspace.tsx")
-        order = ['data-testid="workspace-intro"', "<SwitchBanner ", "<HomeBlock ", "<HomeDocBlock ", "<SkillsIgnore ", "<MachinesBlock "]
+        order = ['data-testid="workspace-intro"', "<SwitchBanner ", "<TurnSummary ", "<HomeBlock ", "<HomeDocBlock ", "<RoleRulesBlock ",
+                 "<SkillsIgnore ", "<MachinesBlock "]
         at = [page.index(part) for part in order]
         self.assertEqual(at, sorted(at))
         self.assertIn("pool.review.filter(isWorkspaceReview).sort((a, b) => b.created_at - a.created_at)", page)
@@ -1132,13 +1133,58 @@ class HallBriefTest(unittest.TestCase):
         self.assertIn("<AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} />",
                       (self.WEB_CV / "chatTurn.tsx").read_text(encoding="utf-8"))  # A topic's page (ChatRound) does not.
 
+class RoleRulesPageTest(unittest.TestCase):
+    """U31: the roles' rules live on 设置's 工作空间 page as the owner's chosen sample C has it (2026-12-01): a line at its head,
+    under the change of home's banner, says how many characters a turn of the butler, a lead and a topic carries (约 N 字 each),
+    opened into one column a role, its layers each with its mark (只读, 主目录, 你加的, 记忆) and count; a block 角色规则 right
+    under the home's AGENTS.md, 管家 / 负责人 picked by a segmented switch: the role's own rules folded into the locked dashed card
+    (只读 · 随 Covey 版本更新, 展开看), 我的追加 under it (a plain text box, the count against its limit, before a save the line of how
+    many characters more each turn carries and for whom, 保存 / 取消 / 恢复默认 asked first, 历史 with 看 and 换回这一版; changed
+    elsewhere: 换成现在的 / 用我的覆盖, never overwritten unasked)."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def read(self, name):
+        return (self.WEB_CV / name).read_text(encoding="utf-8")
+
+    def test_the_head_line_and_the_block_where_the_owner_chose_them(self):
+        page = self.read("Workspace.tsx")
+        order = ["<SwitchBanner ", "<TurnSummary ", "<HomeBlock ", "<HomeDocBlock ", "<RoleRulesBlock ", "<SkillsIgnore "]
+        at = [page.index(part) for part in order]
+        self.assertEqual(at, sorted(at))
+        self.assertIn("rules: 'ws-rules', turns: 'ws-turns'", self.read("workspace.ts"))
+        self.assertIn("add('rules', '角色规则'", self.read("settingsSearch.ts"))
+
+    def test_the_layers_and_their_marks(self):
+        logic = self.read("roleRules.ts")
+        for words in ("covey: { label: '只读'", "home: { label: '主目录'", "role: { label: '只读'", "mine: { label: '你加的'",
+                      "memory: { label: '记忆'", "`${t.label} 约 ${num(t.total)} 字`"):
+            with self.subTest(words=words):
+                self.assertIn(words, logic)
+        view = self.read("RoleRules.tsx")
+        for words in ("这一轮会带什么", "展开分层", "字数是约数", "去「记忆」改", "在下面改"):
+            with self.subTest(words=words):
+                self.assertIn(words, view)
+
+    def test_the_addition_is_edited_safely(self):
+        view = self.read("RoleRules.tsx")
+        for words in ("`ws-std${open ? ' open' : ''}`", "只读 · 随 Covey 版本更新", "展开看", "我的追加", "你加的", "R.impact(rules, role, text)",
+                      "恢复默认", "<Confirm text={`清空", "换回这一版", "换成现在的", "用我的覆盖", "base_sha: base", 'role="radiogroup"'):
+            with self.subTest(words=words):
+                self.assertIn(words, view)
+        self.assertIn("保存后${ROLE_REACH[role]}，${change}，这一轮约 ${num(after)} 字", self.read("roleRules.ts"))
+        css = self.read("workspace.css")
+        self.assertNotRegex(css, r"#[0-9a-fA-F]{3,8}\b")
+        self.assertIn(".cv .ws-turns-grid{grid-template-columns:minmax(0,1fr)}", css.split("@media (max-width:1100px)")[1])
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
          "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest", "U22": "ProgressLineTest",
          "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
          "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U27": "PhoneNavTest", "U28": "AlongsideTest",
-         "U29": "DayQuotaTableTest", "U30": "HallBriefTest"}
+         "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest"}
 
 
 def decisions() -> list:

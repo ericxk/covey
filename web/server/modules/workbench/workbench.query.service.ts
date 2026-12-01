@@ -74,7 +74,9 @@ import {
   revisitCancelShape, revisitOf, sessionOf,
 } from './workbench.v4';
 import { upgradeOf, upgradeShape } from './workbench.upgrade';
-import { checkMemoryEdit, devicesSettingsError, homeSettingsError, launchReposError, reposSettingsError, turnMemoryOf } from './workbench.memory-edit';
+import {
+  checkMemoryEdit, devicesSettingsError, homeSettingsError, launchReposError, reposSettingsError, roleRuleSettingsError, turnMemoryOf,
+} from './workbench.memory-edit';
 import { quotaOf, quotaRefreshShape } from './workbench.quota';
 import { scheduleRemoveShape, scheduleSaveShape, schedulesOf } from './workbench.schedules';
 
@@ -1506,6 +1508,10 @@ export class WorkbenchQueryService {
       || what === 'home_check' || what === 'home_set' || what === 'home_switch_cancel' || what === 'home_snapshot_peek') {
       // v52：主目录的操作；v54：换主目录；v55：历史里读快照全文（形状校验放在 workbench.memory-edit.ts，纯函数）
       const err: string | null = homeSettingsError(what, payload);
+      if (err) throw new BadRequestException(err);
+    } else if (what === 'role_rule_save' || what === 'role_rule_reset' || what === 'role_rule_restore') {
+      // v57：管家、负责人规则后面的「我的追加」（形状校验放在 workbench.memory-edit.ts，纯函数）
+      const err: string | null = roleRuleSettingsError(what, payload);
       if (err) throw new BadRequestException(err);
     } else if (what === 'node_add') {
       if (!/^[a-z][a-z0-9-]{0,23}$/u.test(str(payload.name))) throw new BadRequestException('名字要小写字母开头，只用小写字母、数字和 -，最多 24 个');

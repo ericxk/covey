@@ -254,8 +254,45 @@
 .cv .ws-df .n{font-size:12px;color:var(--t3);flex:1;min-width:0;overflow-wrap:anywhere}
 .cv .ws-df .n.bad{color:var(--fail)}
 
+/* 页首「这一轮会带什么」（v57，样张 C）：一行三种角色的字数，点开分三栏列每一层 */
+.cv .ws-turns{border:1px solid var(--line);border-radius:12px;background:var(--s1);min-width:0}
+.cv .ws-turns-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%;min-height:44px;padding:8px 14px;border:0;background:none;color:var(--t2);font-size:13px;text-align:left;cursor:pointer;border-radius:12px}
+.cv .ws-turns-h:hover{background:var(--hover)}
+.cv .ws-turns-h:focus-visible{outline:2px solid var(--a1);outline-offset:-2px}
+.cv .ws-turns-k{font-weight:600;color:var(--t1)}
+.cv .ws-turns-more{display:inline-flex;align-items:center;gap:4px;font-size:12.5px;color:var(--t3)}
+.cv .ws-turns-more svg{width:14px;height:14px}
+.cv .ws-turns-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;padding:4px 14px 0;border-top:1px solid var(--line)}
+.cv .ws-turn{min-width:0;padding-top:10px}
+.cv .ws-turn-t{display:flex;align-items:baseline;gap:8px;font-size:13px;color:var(--t1)}
+.cv .ws-turn-t .mono{font-size:12px;color:var(--t2);white-space:nowrap}
+.cv .ws-layers{list-style:none;margin:6px 0 0;padding:0}
+.cv .ws-layer{padding:7px 0;border-top:1px solid var(--line);min-width:0}
+.cv .ws-layer-r{display:flex;align-items:center;gap:8px;min-width:0}
+.cv .ws-layer-l{font-size:12.5px;color:var(--t1);min-width:0;overflow-wrap:anywhere}
+.cv .ws-layer-r .mono{font-size:12px;color:var(--t2);white-space:nowrap;flex:none}
+.cv .ws-layer-d{margin-top:2px;font-size:11.5px;line-height:1.5;color:var(--t3);overflow-wrap:anywhere}
+.cv .ws-layer-d .st-link{font-size:11.5px;padding:0;min-height:0}
+.cv .ws-turns-foot{margin:8px 14px 12px}
+
+/* 角色规则（v57）：默认规则折成带锁的虚线卡（同 AGENTS.md 的标准段），下面是我的追加 */
+.cv .ws-rr-card{padding:2px 0 10px}
+.cv .ws-rr[hidden]{display:none}
+.cv .ws-rr-pre{margin:8px 0 0;max-height:420px;overflow-y:auto;font:12.5px/1.7 var(--font);color:var(--t2);white-space:pre-wrap;overflow-wrap:anywhere}
+.cv .ws-rr-mine{display:flex;flex-direction:column;gap:8px;padding:4px 14px 0;min-width:0}
+.cv .ws-rr-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--t1);min-width:0}
+.cv .ws-rr-ta{min-height:96px}
+.cv .ws-rr-warn{font-size:12.5px;line-height:1.55;color:var(--t2);padding:6px 10px;border-radius:8px;background:color-mix(in srgb,var(--wait) 9%,transparent)}
+.cv .ws-rr-warn.bad{color:var(--fail);background:color-mix(in srgb,var(--fail) 7%,transparent)}
+.cv .ws-rr-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.cv .ws-rr-cnt{font-size:12px;color:var(--t3)}
+.cv .ws-rr-cnt.bad{color:var(--fail)}
+.cv .ws-rr .ws-hist,.cv .ws-rr .ws-conflict{margin:0}
+.cv .ws-rr .st-rc{margin:0}
+
 @media (max-width:1100px){
   .cv .ws-cell{grid-template-columns:110px minmax(0,1fr) auto}
+  .cv .ws-turns-grid{grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:640px){
   .cv .ws{gap:16px}
@@ -289,4 +326,9 @@
   .cv .ws-df{padding:12px 18px calc(12px + env(safe-area-inset-bottom))}
   .cv .ws-modes{grid-template-columns:minmax(0,1fr)}
   .cv .ws-inp{height:42px}
+  .cv .ws-turns-h{padding:8px 12px}
+  .cv .ws-turns-grid{padding:4px 12px 0}
+  .cv .ws-rr-mine{padding:4px 12px 0}
+  .cv .ws-rr .ws-std{margin:6px 8px 8px}
+  .cv .ws .ws-layer-d .st-link{display:inline;min-height:0;padding:4px 0}
 }

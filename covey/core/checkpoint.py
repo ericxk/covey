@@ -209,6 +209,9 @@ TOPIC_FIRST_RULES = CHECKPOINT_RULES.replace(ASK_RULE, "\n".join((PARALLEL_RULE,
     PLAN_RULE, PLAN_TIERS)
 assert ASK_TIERS in TOPIC_FIRST_RULES and PLAN_TIERS in TOPIC_FIRST_RULES and ASK_RULE not in TOPIC_FIRST_RULES
 
+# A lead's turn keeps no checkpoint (WAVE12 C4): this line stands where a turn's checkpoint contract would (app/runs.py).
+LEAD_RULE = "- 负责人这一轮不写检查点、不用检查点问主人：要主人定的事用 project_ask（Bridge 在这一轮结束时出问题卡），进展用 project_note。"
+
 
 def checkpoint_rules(*, steps=True, delivery=True, images=True, topic_first=False) -> str:
     """CHECKPOINT_RULES and, as asked, the parts only some turns use (STEPS_RULE, DELIVERY_RULE with ACCEPTANCE_RULE,

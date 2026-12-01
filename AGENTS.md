@@ -234,6 +234,7 @@
 | `app/repos_turn.py` | The repositories' part of a turn |
 | `app/revisits.py` | 到点回来看 at the Bridge: a topic that waits on something outside (a training, CI, a deploy) ends its turn with … |
 | `app/rewind.py` | ↩️ 回退: drop a topic's latest turn, on a Harness that can (Claude Code) |
+| `app/rule_layers.py` | The rules a turn carries, layer by layer, for the web's 工作空间 page (data contract v57, the `home_files` item's … |
 | `app/rules_sent.py` | Rules sent (WAVE12 C9, W1-E) |
 | `app/runner.py` | The task runner process: one job of the Bridge, to completion |
 | `app/runner_ipc.py` | Messages between the Bridge and a job's task runner through its run directory |

@@ -61,7 +61,7 @@ export function searchGroups(data: SettingsData, tabs: ReadonlyArray<{ key: stri
   const wsLabel: string | null = label('workspace');
   if (wsLabel && !(isPage(data.workspace) && !data.repos)) {  // 旧 Covey 的「工作区」页（没推 repos）不是这一页
     const items: SearchItem[] = workspaceItems(data);
-    if (items.length) out.push({ id: 'workspace:all', tab: 'workspace', tabLabel: wsLabel, title: '工作空间', look: 'links', note: '主目录 产物目录 缓存和临时文件 AGENTS.md 搜索排除 技能 常用路径 设备', items });
+    if (items.length) out.push({ id: 'workspace:all', tab: 'workspace', tabLabel: wsLabel, title: '工作空间', look: 'links', note: '主目录 产物目录 缓存和临时文件 AGENTS.md 角色规则 搜索排除 技能 常用路径 设备', items });
   }
   const grpLabel: string | null = label('groups');
   if (grpLabel && isPage<SettingsGroupsPage>(data.groups)) {
@@ -106,6 +106,8 @@ export function workspaceItems(data: Pick<SettingsData, 'home' | 'repos' | 'node
     const a = home.agents;
     add('agents', 'AGENTS.md', a ? (a.rules ? `Covey 标准段第 ${a.rules.version} 版 + 自己的约定 ${a.own_lines} 行` : '整份由你维护') : '还没有', at('agents'),
       'claude.md 打理规范 标准段 自己的约定 环境 规范');
+    add('rules', '角色规则', '管家、负责人的默认规则（只读）和我的追加；这一轮带多少字', at('rules'),
+      '规则 规矩 我的追加 追加 管家 负责人 默认规则 恢复默认 提示词 prompt 字数 这一轮');
     add('ignore', '搜索排除', home.ignore ? `.ignore · ${home.ignore.lines} 行` : '没有 .ignore', at('skills'), '.ignore ignore rg 忽略 排除');
     add('skills', '技能', home.skills.length ? `.skills/ · ${home.skills.length} 项` : '没有 .skills/', at('skills'), 'skills skill .skills 技能');
   }

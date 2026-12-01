@@ -13,6 +13,7 @@ import { isRunning } from './lib';
 import { useTick } from './ui';
 import { HomeDocBlock, HistoryPanel, useHomeFilesLive } from './HomeDoc';
 import { HomeDrawer } from './HomeDrawer';
+import { RoleRulesBlock, TurnSummary } from './RoleRules';
 import { DeviceAdd, MachineCard, Pending, RangeSwitch, useRange, type MachineCtx } from './MachineCard';
 import * as PD from './pathsDevices';
 import * as DM from './deviceMonitor';
@@ -23,12 +24,13 @@ import './memorycenter.css';
 import './workspace.css';
 
 /* 设置左侧目录里的「工作空间」（/settings/workspace，B1 拆出来，B2 照定稿样张 s1、s2、s2b 建成整页，DESIGN 3.1–3.6）：
-   页首一句说明 → 换主目录的状态横幅（v54 home.switch）→ 主目录（路径、Covey 新建 / 接管、产物目录模板行内改、缓存和临时文件、「更改…」抽屉
-   HomeDrawer.tsx）→ 主目录的 AGENTS.md（AGENTS.md 建议 + 文档块编辑器、标准段、冲突三选一、历史，HomeDoc.tsx）→ 技能和搜索排除（电脑并排、
-   手机叠放）→ 本机与设备（块头台数、条数和监控图时间范围，路径建议，一台机器一张卡 MachineCard.tsx，块尾加设备）。
-   认 ?path=、?device=、?at=home|agents|skills|devices|suggest（滚过去，指到的那条标出来）和 ?change=home（直接打开抽屉）。
-   数据：设置条目的 home、repos、nodes，主目录文件条目 home_files，待审核从 memory:global 里筛归工作空间的两种；纯函数在 workspace.ts、homeDoc.ts，
-   样式 workspace.css（ws-）。 */
+   页首一句说明 → 换主目录的状态横幅（v54 home.switch）→ 这一轮会带什么（v57，管家 / 负责人 / 话题各约多少字，展开分层，RoleRules.tsx）→
+   主目录（路径、Covey 新建 / 接管、产物目录模板行内改、缓存和临时文件、「更改…」抽屉 HomeDrawer.tsx）→ 主目录的 AGENTS.md（AGENTS.md 建议 +
+   文档块编辑器、标准段、冲突三选一、历史，HomeDoc.tsx）→ 角色规则（v57，管家 / 负责人：默认规则只读、我的追加、恢复默认、历史，RoleRules.tsx）
+   → 技能和搜索排除（电脑并排、手机叠放）→ 本机与设备（块头台数、条数和监控图时间范围，路径建议，一台机器一张卡 MachineCard.tsx，块尾加设备）。
+   认 ?path=、?device=、?at=home|agents|rules|turns|skills|devices|suggest（滚过去，指到的那条标出来）和 ?change=home（直接打开抽屉）。
+   数据：设置条目的 home、repos、nodes，主目录文件条目 home_files（v57 起带 roles），待审核从 memory:global 里筛归工作空间的两种；纯函数在
+   workspace.ts、homeDoc.ts、roleRules.ts，样式 workspace.css（ws-）。 */
 
 /* ---------- 待审核里归工作空间的两种：AGENTS.md 建议（env）挂 AGENTS.md 一块，路径建议（path）挂本机与设备块头 ---------- */
 function useWorkspaceReview(index: MemoryIndex | null): { env: MemoryReviewItem[]; path: MemoryReviewItem[]; ctx: Ctx | null; notice: React.ReactNode; loading: boolean } {
@@ -309,6 +311,7 @@ export const WorkspacePane: React.FC = () => {
   const link: PD.PathsLink = PD.parsePathsLink(sp);
   const review = useWorkspaceReview(mode === 'v43' ? index : null);
   const files = useHomeFilesLive(!!home);
+  const roles = files.data?.data?.roles ?? null;
   const running: number = useMemo(() => (snap.data?.topics ?? []).filter((t: SnapshotTopic) => t.kind === 'topic' && isRunning(t)).length, [snap.data]);
   const [drawer, setDrawer] = useState<string | null>(null);
   // ?change=home：打开抽屉一次，地址上去掉它（关了不再弹）
@@ -352,10 +355,12 @@ export const WorkspacePane: React.FC = () => {
       </p>
       {review.notice}
       {home ? <SwitchBanner home={home} ops={ops} onRetry={(to: string) => setDrawer(to)} /> : null}
+      {home && roles ? <TurnSummary rules={roles} /> : null}
       {home ? <HomeBlock home={home} ops={ops} running={running} onChange={() => setDrawer('')} /> : oldHome ? (
         <div className="pd-home" id="ws-home" data-testid="paths-home"><span className="pd-k">主目录</span><b className="pd-hv">{oldHome}</b></div>
       ) : null}
       {home ? <HomeDocBlock home={home} envRows={review.env} ctx={review.ctx} /> : null}
+      {home ? <RoleRulesBlock rules={roles} loading={files.isLoading} /> : null}
       {home ? <SkillsIgnore home={home} ops={ops} files={files.data?.data ?? null} /> : null}
       <MachinesBlock nodes={nodes} nodesErr={PD.errorOf(data.nodes)} repos={repos} reposErr={PD.errorOf(data.repos)} ops={ops} link={link}
         review={review} peeks={files.data?.data.peek ?? {}} />

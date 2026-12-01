@@ -32,7 +32,7 @@ from covey.app.switch_handoff import capped
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import encoded_size, fit_images, native_image_attachments
 from covey.core import criteria, devices, gateways, quota_hold, topic_first, turn_source, turn_words
-from covey.core.checkpoint import (TOPIC_GIST_RULE, audit_recovery, checkpoint_note, checkpoint_rules, gist_note, images_note,
+from covey.core.checkpoint import (LEAD_RULE, TOPIC_GIST_RULE, audit_recovery, checkpoint_note, checkpoint_rules, gist_note, images_note,
                                             needs_owner, normalize_questions, question_summary, read_checkpoint,
                                             release_user_wait)
 from covey.core.harness import (CONSULT, LEAD, TOOL_LIMIT, BridgeContext, JobCancelled, RunCallbacks, RunInputs, RunRequest, RunResult,
@@ -123,8 +123,6 @@ class _Live:
 
 
 ASK_ORIGIN = "project_ask"  # app/project_tools.py: the questions a lead's turn wrote into its checkpoint with project_ask.
-# A lead's turn keeps no checkpoint (WAVE12 C4): this line stands where a turn's checkpoint contract would.
-LEAD_RULE = "- 负责人这一轮不写检查点、不用检查点问主人：要主人定的事用 project_ask（Bridge 在这一轮结束时出问题卡），进展用 project_note。"
 
 
 def missing_workdir_words(ctx) -> str:

@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as W from '../client/src/cv/workspace.ts';
 import * as H from '../client/src/cv/homeDoc.ts';
+import * as R from '../client/src/cv/roleRules.ts';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 const src = (f) => readFileSync(join(CV, f), 'utf8');
@@ -251,4 +252,73 @@ test('页面源码：拆成 Workspace、HomeDrawer、HomeDoc、MachineCard、Pat
   assert.match(css.slice(css.indexOf('@media (max-width:640px)')), /\.cv \.ws-drawer\{[^}]*height:92vh/u);
   assert.match(css.slice(css.indexOf('@media (max-width:640px)')), /\.cv \.ws \.btn,\.cv \.ws-drawer \.btn\{min-height:40px\}/u);
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b/iu);
+});
+
+/* ---------- v57：角色规则和页首「这一轮会带什么」（roleRules.ts、RoleRules.tsx） ---------- */
+const block = (text = '', extra = {}) => ({
+  default: { text: '[负责人规则]\n- 只读', chars: 6000 },
+  added: { text, chars: Array.from(text).length, sha: text ? 'a'.repeat(64) : '', said: text ? 43 + Array.from(text).length : 0, head: 43 },
+  history: [], ...extra,
+});
+const rulesOf = (lead = block()) => ({
+  limit: 1500, butler: { ...block(), added: { ...block().added, head: 42 } }, lead,
+  turns: [
+    { role: 'butler', label: '管家', total: 14147, layers: [], left_out: '不含主人这条消息' },
+    { role: 'lead', label: '负责人', total: 13474 + lead.added.said, layers: [], left_out: '' },
+    { role: 'topic', label: '话题', total: 10007, layers: [], left_out: '' },
+  ],
+});
+
+test('角色规则：字数按码点、去首尾空白，和 Covey 一样；保存前说多带多少字、给谁、这一轮约多少字', () => {
+  assert.equal(R.charsOf('  - 估工期给区间。\n'), 9);
+  assert.equal(R.charsOf('😀'), 1, '一个表情算一个字');
+  const rules = rulesOf();
+  const add = R.impact(rules, 'lead', '- 估工期给区间。');
+  assert.deepEqual([add.chars, add.delta, add.after, add.bad], [9, 52, 13526, false]);
+  assert.equal(add.words, '保存后每个专项的负责人每一轮都带上，多 52 字（+1%），这一轮约 13,526 字');
+  assert.match(R.impact(rules, 'butler', '- 先报结论。').words, /^保存后管家每一轮都带上，多 49 字/u);
+  // 改短、清空
+  const had = rulesOf(block('- 第一条。\n- 第二条。'));
+  assert.match(R.impact(had, 'lead', '- 第一条。').words, /少 7 字/u);
+  assert.equal(R.impact(had, 'lead', '').words, `保存后清空追加，负责人回到默认规则，少 ${had.lead.added.said} 字（−1%）`);
+  // 超过上限：保存不了
+  const over = R.impact(rules, 'lead', '字'.repeat(1503));
+  assert.deepEqual([over.bad, over.over], [true, 3]);
+  assert.equal(over.words, '超出 3 字，最多 1,500 字，保存不了');
+});
+
+test('角色规则：编辑状态——没改、改了、别处改过（开始改时的 sha 和现在的不一样）', () => {
+  const b = block('- 第一条。');
+  assert.equal(R.editState(b, null, b.added.sha), 'clean');
+  assert.equal(R.editState(b, '- 第一条。', b.added.sha), 'clean');
+  assert.equal(R.editState(b, '- 第一条。\n- 第二条。', b.added.sha), 'dirty');
+  assert.equal(R.editState(b, '- 第一条。\n- 第二条。', 'b'.repeat(64)), 'conflict');
+  assert.equal(R.saidOf(b, 0), 0, '没有追加，一轮不多带');
+  assert.equal(R.saidOf(b, 10), 53);
+});
+
+test('这一轮会带什么：每层的标记和字数写法；历史一行', () => {
+  assert.equal(R.LAYER_MARKS.covey.label, '只读');
+  assert.equal(R.LAYER_MARKS.role.label, '只读');
+  assert.equal(R.LAYER_MARKS.mine.label, '你加的');
+  assert.equal(R.layerChars({ chars: null }), '读不到');
+  assert.equal(R.layerChars({ chars: 0 }), '—');
+  assert.equal(R.layerChars({ chars: 4228 }), '4,228 字');
+  assert.equal(R.turnWord({ label: '管家', total: 14147 }), '管家 约 14,147 字');
+  const at = new Date(2026, 10, 30, 2, 14).getTime() / 1000;
+  assert.equal(R.keptLine({ at, chars: 286 }), '11-30 02:14 改之前的 · 286 字');
+  assert.equal(W.AT_IDS.rules, 'ws-rules');
+  assert.equal(W.targetOf({ path: '', device: '', at: 'turns' }, { env: false, path: false }), 'ws-turns');
+});
+
+test('页面源码：页首「这一轮会带什么」在横幅下、主目录上；「角色规则」紧跟 AGENTS.md；改追加带读到的 sha', () => {
+  const ws = src('Workspace.tsx');
+  const order = ['<SwitchBanner ', '<TurnSummary ', '<HomeBlock ', '<HomeDocBlock ', '<RoleRulesBlock ', '<SkillsIgnore '].map((x) => ws.indexOf(x));
+  assert.ok(order.every((i) => i > 0));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  const rr = src('RoleRules.tsx');
+  for (const have of ["what: 'role_rule_save'", "what: 'role_rule_reset'", "what: 'role_rule_restore'", 'base_sha: base', 'base_sha: b.added.sha',
+    '只读 · 随 Covey 版本更新', '我的追加', '恢复默认', '换成现在的', '用我的覆盖', 'R.impact(rules, role, text)', 'HOME_FILES_KEY']) assert.ok(rr.includes(have), have);
+  const css = src('workspace.css');
+  assert.match(css.slice(css.indexOf('@media (max-width:1100px)')), /\.cv \.ws-turns-grid\{grid-template-columns:minmax\(0,1fr\)\}/u, '窄屏三栏叠成一栏');
 });

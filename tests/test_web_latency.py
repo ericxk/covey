@@ -178,6 +178,7 @@ class BeforeAckTest(WebCase):
     def test_each_kind_pushes_its_own(self):
         self.assertEqual(self.pushes("settings", {"payload": {"what": "proxy"}}), ["push_settings"])
         self.assertEqual(self.pushes("settings", {"payload": {"what": "home_file_save"}}), ["push_home_files", "push_settings"])
+        self.assertEqual(self.pushes("settings", {"payload": {"what": "role_rule_save"}}), ["push_home_files", "push_settings"])
         self.assertEqual(self.pushes("tidy_decide"), ["push_tidy"])
         self.assertEqual(self.pushes("memory_edit"), ["push_memory_center"])
         self.assertEqual(self.pushes("launch"), [])

@@ -24,7 +24,7 @@ from covey.app.web_ops import Ops
 from covey.app import web_sync as web_sync_app
 from covey.app.web_sync import WebSync
 from covey.cards import butler_panel as cards
-from covey.core import butler_settings as settings, groups as group_records, repomap, web_sync
+from covey.core import butler_settings as settings, groups as group_records, repomap, role_rules, web_sync
 from covey.core.jobs import upsert_job_record
 from covey.core.state import read_json, write_json
 from covey.core.workspaces import config_path
@@ -1586,6 +1586,92 @@ class HomeSettingsTest(SettingsCase):
         with mock.patch.object(self.app.runtime.access, "is_owner", return_value=False):
             state, words = self.op(what="home_config", cache_env=True)
         self.assertEqual((state, words), ("failed", web_settings.OWNER_ONLY))
+
+
+class RoleRulesTest(SettingsCase):
+    """数据约定 v57: the ``home_files`` item's ``roles`` (app/rule_layers.py) and the page's three changes of the owner's additions
+    to the butler's and the lead's rules (core/role_rules.py), through Ops.run as the page's ``settings`` operation is done."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = Path(self.ctx.default_workdir)
+        self.state = Path(self.ctx.state_dir)
+
+    def op(self, op_id="op1", **payload):
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value="oc_dm"):
+            return self.ops.run({"kind": "settings", "op_id": op_id, "payload": payload})
+
+    def roles(self):
+        return self.web.home_files()["roles"]
+
+    def test_the_item_has_each_roles_rules_read_only_its_addition_and_the_layers_of_a_turn(self):
+        from covey.app.project_lead import lead_rules
+        from covey.app.prompts import butler_rules
+        (self.home / "AGENTS.md").write_text("# 这台机器上怎么干活\n")
+        roles = self.roles()
+        self.assertEqual(roles["limit"], role_rules.LIMIT)
+        self.assertEqual(roles["butler"]["default"]["text"], butler_rules())
+        self.assertTrue(roles["lead"]["default"]["text"].startswith(lead_rules(None).split("\n")[0]))
+        self.assertEqual(roles["lead"]["added"], {"text": "", "chars": 0, "sha": "", "said": 0,
+                                                  "head": len(role_rules.HEADS["lead"] + role_rules.NOTE) + 2})
+        self.assertEqual([turn["role"] for turn in roles["turns"]], ["butler", "lead", "topic"])
+        topic = roles["turns"][2]
+        self.assertEqual([layer["key"] for layer in topic["layers"]], ["covey", "home", "memory"], "a topic has no role's rules")
+        self.assertEqual(topic["layers"][1]["chars"], len("# 这台机器上怎么干活\n"))
+        lead = roles["turns"][1]
+        self.assertEqual([layer["key"] for layer in lead["layers"]], ["covey", "home", "role", "mine", "memory"])
+        self.assertEqual(lead["total"], sum(layer["chars"] or 0 for layer in lead["layers"]))
+        self.assertNotIn("roles", json.dumps(self.snap()["home"]), "never in the 设置 item")
+
+    def test_a_save_is_said_after_the_role_s_rules_and_reset_and_restore_go_through_history(self):
+        state, words = self.op(what="role_rule_save", role="lead", text="- 估工期给区间。\n", base_sha="")
+        self.assertEqual((state, words), ("done", "已保存负责人的追加（9 字），负责人下一轮起照着做"))
+        lead = self.roles()["lead"]
+        self.assertEqual((lead["added"]["text"], lead["added"]["sha"]), ("- 估工期给区间。", role_rules.sha("- 估工期给区间。")))
+        mine = next(layer for layer in self.roles()["turns"][1]["layers"] if layer["key"] == "mine")
+        self.assertEqual(mine["chars"], len(role_rules.block(self.state, "lead")) + 1)
+        self.assertEqual(mine["chars"], lead["added"]["head"] + lead["added"]["chars"], "the page counts a draft the same way")
+        self.assertEqual(self.roles()["butler"]["added"]["text"], "", "one role's addition is not the other's")
+        self.assertEqual(self.op(what="role_rule_save", role="lead", text="- 估工期给区间。", base_sha=lead["added"]["sha"]),
+                         ("done", "负责人的追加没有改动"))
+        self.assertEqual(self.op(what="role_rule_reset", role="lead", base_sha=lead["added"]["sha"]),
+                         ("done", "已恢复负责人的默认规则，原来的追加存进了历史"))
+        self.assertFalse(role_rules.path(self.state, "lead").exists())
+        kept = self.roles()["lead"]["history"]
+        self.assertEqual([(row["text"], row["chars"]) for row in kept], [("- 估工期给区间。", 9)])
+        self.assertEqual(self.op(what="role_rule_restore", role="lead", name=kept[0]["name"], base_sha="")[0], "done")
+        self.assertEqual(role_rules.read(self.state, "lead"), "- 估工期给区间。")
+        self.assertEqual(self.op(what="role_rule_restore", role="lead", name="../lead.md", base_sha=role_rules.sha("- 估工期给区间。"))[0],
+                         "failed")
+
+    def test_a_save_on_an_addition_changed_elsewhere_writes_nothing(self):
+        self.op(what="role_rule_save", role="butler", text="- 先报结论。", base_sha="")
+        opened = self.roles()["butler"]["added"]["sha"]
+        role_rules.path(self.state, "butler").write_text("- 终端里改的。\n")
+        state, words = self.op(what="role_rule_save", role="butler", text="- 网页上改的。", base_sha=opened)
+        self.assertEqual(state, "failed")
+        self.assertIn("别处改过", words)
+        self.assertEqual(self.roles()["butler"]["added"]["text"], "- 终端里改的。", "the item has the disk's text")
+
+    def test_the_shape_is_checked_and_only_the_owner_changes_it(self):
+        for payload in ({"role": "topic", "text": "x", "base_sha": ""}, {"role": "lead", "text": 3, "base_sha": ""},
+                        {"role": "lead", "text": "x", "base_sha": "abc"}, {"role": "lead", "text": "字" * (role_rules.LIMIT + 1), "base_sha": ""}):
+            self.assertEqual(self.op(what="role_rule_save", **payload)[0], "failed", payload)
+        self.assertFalse(role_rules.path(self.state, "lead").exists())
+        with mock.patch.object(self.app.runtime.access, "is_owner", return_value=False):
+            self.assertEqual(self.op(what="role_rule_reset", role="lead", base_sha=""), ("failed", web_settings.OWNER_ONLY))
+        for what in ("role_rule_save", "role_rule_reset", "role_rule_restore"):
+            self.assertIn(what, web_settings.CHANGES)
+            self.assertIn(what, web_settings.HOME_FILES_WHATS)
+            self.assertEqual(web_settings.parts_of({"what": what}), frozenset())
+
+    def test_an_addition_or_its_history_changed_moves_the_items_stamps(self):
+        before = self.web.home_files_stamps()
+        role_rules.save(self.state, "butler", "- 先报结论。")
+        moved = self.web.home_files_stamps()
+        self.assertNotEqual(moved, before)
+        role_rules.save(self.state, "butler", "- 先报结论，再说依据。")
+        self.assertNotEqual(self.web.home_files_stamps(), moved)
 
 
 class StampCoverageTest(SettingsCase):

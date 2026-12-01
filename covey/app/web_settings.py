@@ -47,6 +47,10 @@ itself draws and writes with. Nothing here is a second copy of a rule.
   hash checked, the old text kept, outside LOCK) and ``repo_rules_peek`` (a local repository's AGENTS.md, its first lines);
   ``home_snapshot_peek`` (v55) a snapshot's text, read when the page's 历史 compares it with the file now (SHOTS_KEPT, the
   ``home_files`` item's ``shots``), never pushed before it is asked for.
+- The roles' rules (v57, the ``home_files`` item's ``roles``, app/rule_layers.py): the butler's and the lead's own rules (read only),
+  what the owner added to them with its kept copies, and how many characters each layer of a turn's rules is; rules/ and the
+  memory's rev are its stamps. ``role_rule_save``, ``role_rule_reset`` and ``role_rule_restore`` change an addition
+  (core/role_rules.py: the sha the page read checked, the text it replaces kept).
 """
 from __future__ import annotations
 
@@ -72,7 +76,8 @@ from covey.app.workspace_manager import derived_repos, repo_entries
 from covey.core import assist as assist_records
 from covey.core import butler, butler_settings, home as homes, home_files, projects, repomap, web_sync
 from covey.core import home_switch as switch_records
-from covey.app import home_switch
+from covey.core import memstore, role_rules
+from covey.app import home_switch, rule_layers
 from covey.core.jobs import running_job_records, topic_job_records
 from covey.core.state import Unreadable, epoch_seconds, read_object
 from covey.core.statuses import ENDED
@@ -92,7 +97,8 @@ CHANGES = ("row", "untrust", "note", "redaction", "terms", "group", "free", "wor
            "node_add", "node_remove", "refresh", "proxy", "repos_set", "repos_add", "repos_remove",
            "worktrees_prune", "device_add", "device_set", "device_remove", "device_check",
            "home_config", "home_file_save", "home_file_restore", "repo_rules_peek",
-           "home_check", "home_set", "home_switch_cancel", "home_snapshot_peek")  # payload["what"].
+           "home_check", "home_set", "home_switch_cancel", "home_snapshot_peek",
+           "role_rule_save", "role_rule_reset", "role_rule_restore")  # payload["what"].
 PAGE_LABELS = {REPOS: "常用路径"}  # The page's own word for a tab where it is not the card's (the card's 仓库 tab is read only).
 PROXY_TAB, PROXY_LABEL = "proxy", "代答"  # The bot menu's own 代答 card, a tab of the page's 设置 (not of the card's).
 HOME = "home"  # The home block (data contract v52, SettingsHomePage): a part of the item, no tab of the card.
@@ -157,8 +163,11 @@ PARTS_OF = {"row": (CONFIG,), "untrust": (CONFIG,), "proxy": (PROXY_TAB,), "note
             # move with the home only once the Bridge restarted in it, and the new Bridge pushes everything.
             "home_check": (HOME,), "home_set": (HOME,), "home_switch_cancel": (HOME,),
             # v55: a snapshot's text for the page's 历史, in the ``home_files`` item alone.
-            "home_snapshot_peek": ()}
-HOME_FILES_WHATS = ("home_file_save", "home_file_restore", "repo_rules_peek", "home_snapshot_peek")  # Their ack waits for ``home_files``.
+            "home_snapshot_peek": (),
+            # v57: the owner's additions to the roles' rules, the ``home_files`` item's ``roles`` alone.
+            "role_rule_save": (), "role_rule_reset": (), "role_rule_restore": ()}
+HOME_FILES_WHATS = ("home_file_save", "home_file_restore", "repo_rules_peek", "home_snapshot_peek",
+                    "role_rule_save", "role_rule_reset", "role_rule_restore")  # Their ack waits for ``home_files``.
 
 
 def parts_of(payload):
@@ -937,14 +946,43 @@ class WebSettings:
 
     def home_files(self) -> dict | None:
         """The ``home_files`` item (v52, HomeFiles: core/home_files.py ``files``): AGENTS.md's text and its owner's part, the
-        snapshots, the log, the repositories' previews, the snapshots' texts asked for (v55) and the last save's outcome; None
-        without a home."""
+        snapshots, the log, the repositories' previews, the snapshots' texts asked for (v55), the last save's outcome and the
+        roles' rules (v57, ``roles``: app/rule_layers.py); None without a home."""
         home = self.workdir()
         if not home:
             return None
         with self.home_lock:
             peeks, result, shots = dict(self.peeks), self.home_result, dict(self.shots)
-        return home_files.files(self.env.state_dir, homes.home_dir(home), self.reader, peeks, result, shots)
+        item = home_files.files(self.env.state_dir, homes.home_dir(home), self.reader, peeks, result, shots)
+        agents = item.get("agents") or {}
+        text = agents.get("text") if agents and not agents.get("error") else None
+        agent, butler_agent = self.agent_names()
+        try:
+            item["roles"] = rule_layers.roles(self.env.state_dir, agents=text, own=agents.get("own") if text is not None else None,
+                                              agent=agent, butler_agent=butler_agent)
+        except Exception:  # noqa: BLE001 - the home's files are pushed without it
+            pass
+        return item
+
+    def agent_names(self) -> tuple[str, str]:
+        """(a topic's and a lead's, the butler's) Harness as the rules call it (its spec's ``prompt_agent_name``); Claude Code
+        when not known."""
+        def name(app):
+            return str(getattr(getattr(getattr(app, "harness", None), "spec", None), "prompt_agent_name", "") or "")
+        apps = self.apps()
+        default = apps.get(getattr(getattr(self.env, "topics", None), "default", "")) or next(iter(apps.values()), None)
+        try:
+            _, butler_app = butler_harness.chosen(self.env.state_dir, apps)
+        except Exception:  # noqa: BLE001
+            butler_app = None
+        topic = name(default) or "Claude Code"
+        return topic, name(butler_app) or topic
+
+    def role_stamps(self) -> tuple:
+        """What the ``home_files`` item's ``roles`` is read from: the additions, their kept copies and the memory's rev."""
+        state = Path(self.env.state_dir)
+        return tuple(self.stamp(path) for path in (*(role_rules.path(state, role) for role in role_rules.ROLES),
+                                                     state / role_rules.FOLDER / role_rules.HISTORY, memstore.rev_path(state)))
 
     def home_files_stamps(self) -> tuple:
         """What the ``home_files`` item is built from: the home's stamps (``home_stamps``, coarse), log.jsonl's, the previews, the
@@ -956,7 +994,8 @@ class WebSettings:
             peeks = tuple((name, peek.get("sha"), peek.get("at")) for name, peek in self.peeks.items())
             shots = tuple((key, shot.get("sha")) for key, shot in self.shots.items())
             result = dict(self.home_result or {})
-        return (home, self.stamp(state / home_files.FOLDER / home_files.LOG), peeks, shots, result.get("op"), result.get("at"))
+        return (home, self.stamp(state / home_files.FOLDER / home_files.LOG), peeks, shots, result.get("op"), result.get("at"),
+                self.role_stamps())
 
     def feishu(self) -> str:
         app_id = str(getattr(self.env.runtime.access, "app_id", "") or "")
@@ -1516,6 +1555,66 @@ class WebSettings:
             while len(self.peeks) > PEEKS_KEPT:
                 self.peeks.pop(next(iter(self.peeks)))
         return f"已读 {name} 的 {found['peek']['file']} 前 {min(found['peek']['lines'], home_files.PEEK_LINES)} 行"
+
+    @staticmethod
+    def role_of(payload) -> str:
+        role = payload.get("role")
+        if role not in role_rules.ROLES:
+            raise ValueError("role 要是 butler（管家）或 lead（负责人）")
+        return role
+
+    def role_changed(self, ctx, role, change) -> dict:
+        """``change`` (a core/role_rules.py write) made: the ``home_files`` item built again either way, so the page reads the
+        addition as the disk has it (a conflict's too) before the ack."""
+        try:
+            return change()
+        except OSError as exc:
+            raise ValueError(f"{rule_layers.WORDS[role]}的追加写不进去（{type(exc).__name__}），{NOT_CHANGED}") from None
+        finally:
+            self.home_moved()
+
+    @staticmethod
+    def base_of(payload):
+        base = payload.get("base_sha")
+        if not isinstance(base, str) or not re.fullmatch(r"([0-9a-f]{64})?", base):
+            raise ValueError("要 base_sha（打开时追加的 sha256，没有追加是空串）")
+        return base
+
+    def change_role_rule_save(self, ctx, payload) -> str:
+        """role_rule_save (v57): the owner's addition to the butler's or the lead's rules written as the page asked
+        (core/role_rules.py ``save``: the sha the page read checked, the text it replaces kept); '' takes it away."""
+        role = self.role_of(payload)
+        text = self.text_of(payload, "text", 64 * 1024)
+        base = self.base_of(payload)
+        done = self.role_changed(ctx, role, lambda: role_rules.save(ctx.state_dir, role, text or "", base=base))
+        word = rule_layers.WORDS[role]
+        if not done["changed"]:
+            return f"{word}的追加{NOT_CHANGED}"
+        size = len(role_rules.read(ctx.state_dir, role))
+        if not size:
+            return f"已清空{word}的追加，{word}回到默认规则；清空前的存进了历史"
+        return f"已保存{word}的追加（{size} 字），{word}下一轮起照着做"
+
+    def change_role_rule_reset(self, ctx, payload) -> str:
+        """role_rule_reset (v57): the role back to its own rules alone, the addition kept in history first."""
+        role = self.role_of(payload)
+        base = self.base_of(payload)
+        done = self.role_changed(ctx, role, lambda: role_rules.reset(ctx.state_dir, role, base=base))
+        word = rule_layers.WORDS[role]
+        if not done["changed"]:
+            return f"{word}本来就是默认规则"
+        return f"已恢复{word}的默认规则，原来的追加存进了历史"
+
+    def change_role_rule_restore(self, ctx, payload) -> str:
+        """role_rule_restore (v57): the addition back to one of its kept copies (``name``), the text now kept first."""
+        role = self.role_of(payload)
+        name = str(payload.get("name") or "")
+        base = self.base_of(payload)
+        done = self.role_changed(ctx, role, lambda: role_rules.restore(ctx.state_dir, role, name, base=base))
+        word = rule_layers.WORDS[role]
+        if not done["changed"]:
+            return f"{word}的追加已经是这一版"
+        return f"已换回{word}追加的这一版（{len(role_rules.read(ctx.state_dir, role))} 字），换之前的存进了历史"
 
     def change_home_snapshot_peek(self, ctx, payload) -> str:
         """home_snapshot_peek (v55): one snapshot of the home's AGENTS.md or .ignore read (core/home_files.py ``shot``) for at most

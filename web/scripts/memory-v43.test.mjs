@@ -188,6 +188,30 @@ test('settings v55：历史读快照全文的 what 在清单里；只带 file、
   for (const [w, p, re] of bad) assert.match(M.homeSettingsError(w, p) ?? '', re, `${w} ${JSON.stringify(p)}`);
 });
 
+test('settings v57：我的追加的三个 what 在清单里；role 只能是管家、负责人，base_sha 是 sha256 或空串，历史名是这个角色的', () => {
+  for (const w of ['role_rule_save', 'role_rule_reset', 'role_rule_restore']) assert.ok(SETTINGS_WHATS.includes(w), w);
+  const sha = 'a'.repeat(64);
+  const ok = [
+    ['role_rule_save', { role: 'lead', text: '- 估工期给区间。', base_sha: '' }],
+    ['role_rule_save', { role: 'butler', text: '', base_sha: sha }],
+    ['role_rule_reset', { role: 'butler', base_sha: sha }],
+    ['role_rule_restore', { role: 'lead', name: 'lead-20261201-104500.md', base_sha: '' }],
+  ];
+  for (const [w, p] of ok) assert.equal(M.roleRuleSettingsError(w, p), null, `${w} ${JSON.stringify(p)}`);
+  const bad = [
+    ['role_rule_save', { role: 'topic', text: 'x', base_sha: '' }, /role/u],
+    ['role_rule_save', { role: 'lead', text: 3, base_sha: '' }, /文字/u],
+    ['role_rule_save', { role: 'lead', text: '字'.repeat(4001), base_sha: '' }, /文字/u],
+    ['role_rule_save', { role: 'lead', text: 'x' }, /base_sha/u],
+    ['role_rule_save', { role: 'lead', text: 'x', base_sha: 'abc' }, /base_sha/u],
+    ['role_rule_save', { role: 'lead', text: 'x', base_sha: '', file: 'AGENTS.md' }, /只带/u],
+    ['role_rule_reset', { role: 'lead', base_sha: '', text: '' }, /只带/u],
+    ['role_rule_restore', { role: 'lead', name: 'butler-20261201-104500.md', base_sha: '' }, /name/u],
+    ['role_rule_restore', { role: 'lead', name: '../lead.md', base_sha: '' }, /name/u],
+  ];
+  for (const [w, p, re] of bad) assert.match(M.roleRuleSettingsError(w, p) ?? '', re, `${w} ${JSON.stringify(p)}`);
+});
+
 test('launch、switch 的 repos：golden 过，超过 10 项、name 太长、mode 不对拒绝；不带照旧', () => {
   assert.equal(M.launchReposError(undefined), null);
   assert.equal(M.launchReposError(golden.settings.launch.repos), null);

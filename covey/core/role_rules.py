@@ -8,6 +8,7 @@ its prefix is still the same each turn. Only the standard library: the web's set
 """
 from __future__ import annotations
 
+import hashlib
 import time
 from pathlib import Path
 
@@ -20,6 +21,16 @@ LIMIT = 1500  # Characters of a role's addition: more is refused at a save and c
 KEPT = 20
 HEADS = {"butler": "[主人追加的管家做法]", "lead": "[主人追加的负责人做法]"}
 NOTE = "（主人自己加的，每一轮都带；和上面的规则冲突时以上面的为准）"
+
+
+class Conflict(ValueError):
+    """A save whose ``base`` is not the addition on disk: it was changed elsewhere (a terminal, another page) since the page
+    read it. Nothing is written."""
+
+
+def sha(text: str) -> str:
+    """The sha256 of an addition as ``read`` has it; '' for none (the page's base when there is no file)."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else ""
 
 
 def path(state_dir, role: str) -> Path:
@@ -50,14 +61,17 @@ def with_addition(rules: str, state_dir, role: str) -> str:
     return f"{rules}\n{added}" if added else rules
 
 
-def save(state_dir, role: str, text: str, *, now: float | None = None) -> dict:
+def save(state_dir, role: str, text: str, *, now: float | None = None, base: str | None = None) -> dict:
     """``text`` as ``role``'s addition (stripped; '' takes it away, as ``reset``), the text it replaces kept first in
-    ``history/``. ValueError past LIMIT. {"changed", "kept"}: whether it changed, the kept copy's name ('' for none)."""
+    ``history/``. ValueError past LIMIT; Conflict when ``base`` (``sha`` of the addition the page read; None: not checked)
+    is not the one on disk. {"changed", "kept"}: whether it changed, the kept copy's name ('' for none)."""
     target = path(state_dir, role)
     text = str(text or "").strip()
     if len(text) > LIMIT:
         raise ValueError(f"追加的做法最多 {LIMIT} 字（现在 {len(text)} 字），没有保存")
     before = read(state_dir, role)
+    if base is not None and base != sha(before):
+        raise Conflict("这一段刚在别处改过，没有保存；页面已换成现在的内容")
     if text == before:
         return {"changed": False, "kept": ""}
     kept = _keep(state_dir, role, before, time.time() if now is None else now) if before else ""
@@ -71,9 +85,36 @@ def save(state_dir, role: str, text: str, *, now: float | None = None) -> dict:
     return {"changed": True, "kept": kept}
 
 
-def reset(state_dir, role: str, *, now: float | None = None) -> dict:
+def reset(state_dir, role: str, *, now: float | None = None, base: str | None = None) -> dict:
     """``role`` back to its own rules alone: the addition taken away, kept in ``history/`` first."""
-    return save(state_dir, role, "", now=now)
+    return save(state_dir, role, "", now=now, base=base)
+
+
+def history(state_dir, role: str) -> list[dict]:
+    """``role``'s kept copies, newest first: {name, at (epoch seconds, from the name), chars}; [] for none or an unknown role."""
+    if role not in ROLES:
+        return []
+    out = []
+    for f in sorted((Path(state_dir) / FOLDER / HISTORY).glob(f"{role}-*.md"), reverse=True):
+        try:
+            at = time.mktime(time.strptime(f.stem[len(role) + 1:], "%Y%m%d-%H%M%S"))
+            chars = len(f.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        out.append({"name": f.name, "at": int(at), "chars": chars})
+    return out
+
+
+def kept(state_dir, role: str, name: str) -> str:
+    """The text of ``role``'s kept copy ``name`` (one ``history`` lists); ValueError for a name that is not one."""
+    if role not in ROLES or name not in {row["name"] for row in history(state_dir, role)}:
+        raise ValueError("没有这一版")
+    return (Path(state_dir) / FOLDER / HISTORY / name).read_text(encoding="utf-8").strip()
+
+
+def restore(state_dir, role: str, name: str, *, now: float | None = None, base: str | None = None) -> dict:
+    """``role``'s addition back to its kept copy ``name`` (``save``: the text now is kept first)."""
+    return save(state_dir, role, kept(state_dir, role, name), now=now, base=base)
 
 
 def _keep(state_dir, role: str, text: str, now: float) -> str:

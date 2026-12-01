@@ -60,14 +60,14 @@ UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML,
 PAGES = {"board": "/", "project": f"/projects/{PID}", "hall": "/butler", "topic": "/topics/" + "7" * 32}
 README_PAGES = ("board", "project", "hall", "topic")  # The default: the README's.
 EXTRA = {"assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
-         "devices": "/settings/workspace?at=devices", "usage": "/settings/usage?r=today", "usage30": "/settings/usage?r=30",
+         "devices": "/settings/workspace?at=devices", "rules": "/settings/workspace?at=rules", "turns": "/settings/workspace?at=turns", "usage": "/settings/usage?r=today", "usage30": "/settings/usage?r=30",
          "usage_cal": "/settings/usage?r=7", "usage_table": "/settings/usage?r=7",
          "schedules": "/schedules", "schedule_form": "/schedules",
          "session": "/butler", "leadsession": f"/projects/{PID}/chat",
          # The rest of the page's routes, for --against (a change of styles reaches every page): 专项一览, 搜索, 新话题, 话题.
          "projects": "/projects", "search": "/search", "new": "/new", "topics": "/topics",
          "settings": "/settings"}  # Shot only when named. 设置 itself: a list on a phone (U27), its first tab on a computer.
-FOCUS = {"tidy": ".td-panel", "rail": ".br-del", "usage_table": ".us-table"}  # What of the page is shot (scrolled to).
+FOCUS = {"tidy": ".td-panel", "rail": ".br-del", "usage_table": ".us-table", "rules": "#ws-rules", "turns": "#ws-turns"}  # What of the page is shot (scrolled to).
 # Done on the page before it is shot: 账号与额度 opens the gateway's pool (folded by default) to show its rows under the averages.
 PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }",
            # 周期任务's form: 新建 opened, a rule picked, so its preview and the hint under 要做的事 show.
@@ -78,7 +78,14 @@ PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fo
            "schedules": "() => { for (const b of document.querySelectorAll('button')) { if (b.textContent.includes('最近')) b.click(); } }",
            # 会话体检 (docs/ui.md U21): the chip on the 大厅's head and on a project's 对话, opened.
            "session": "() => document.querySelector('[data-testid=session-chip]')?.click()",
-           "leadsession": "() => document.querySelector('[data-testid=session-chip]')?.click()"}
+           "leadsession": "() => document.querySelector('[data-testid=session-chip]')?.click()",
+           # 角色规则 (docs/ui.md U31): 负责人 picked and a line added to its addition, so the count before a save shows.
+           "rules": """() => { for (const b of document.querySelectorAll('[role=radio]')) { if (b.textContent === '负责人') b.click(); }
+               const ta = document.querySelector('[data-testid=role-text-lead]'); if (!ta) return;
+               Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ta, ta.value + '\\n- 汇报重点：线上资产变更、实测核心发现、待拍板项。');
+               ta.dispatchEvent(new Event('input', { bubbles: true })); }""",
+           # 这一轮会带什么 opened into its layers.
+           "turns": "() => document.querySelector('[data-testid=workspace-turns] .ws-turns-h')?.click()"}
 # The samples (docs/ui.md 第 12 节) drawn over the built page in the browser: (sizes, CSS, script). A is the page itself.
 SAMPLE_CSS = {
     "tidy-B": ".cv .td-sample-banner{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 14px;padding:10px 14px;"
@@ -355,6 +362,25 @@ def demo_devices(state, now, scratch):
              "devices": [{"alias": "gpu-a", "title": "训练机", "access": "write"}, {"alias": "mini", "title": "Mac mini", "access": "read"},
                          {"alias": "idle", "title": "测试机", "access": "write"}]}
     return {"nodes": web_panels.nodes_tab(state, None, now), "repos": repos}
+
+
+def demo_rules(state, now, scratch):
+    """角色规则's demo (data contract v57): a home Covey made under ``scratch`` (the standard part and two lines of its own), a lead's
+    addition of two lines with one kept copy before it. Returns (the 设置 item's ``home`` part, the ``home_files`` item) as
+    app/web_settings.py builds them."""
+    from covey.app import rule_layers
+    from covey.core import home as homes, home_files, role_rules
+    home = scratch / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "AGENTS.md").write_text(homes.AGENTS_TEXT + "\n- 数据放挂载盘，不写系统盘。\n- 代码搜索排除 *-data/。\n", encoding="utf-8")
+    role_rules.save(state, "lead", "- 交付线上资产时附完整链接。", now=now - 3 * 86400)
+    role_rules.save(state, "lead", "- 交付飞书文档、在线看板、合并请求这类线上资产时，逐项附完整可点击链接并写一句用途。\n"
+                                   "- 估工期给区间，不给单点。", now=now - 86400)
+    reader = home_files.Reader()
+    item = home_files.files(state, home, reader)
+    agents = item["agents"]
+    item["roles"] = rule_layers.roles(state, agents=agents["text"], own=agents["own"])
+    return home_files.page(state, home, reader), item
 
 
 def demo_usage(state, now):
@@ -920,6 +946,12 @@ def main(argv=None):
                                        {**each["data"], **parts, "tabs": [*each["data"]["tabs"], {"key": "repos", "label": "常用路径"},
                                                                           {"key": "nodes", "label": "设备"}]})
                          if each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY else each for each in extra]
+            if "rules" in pages or "turns" in pages:  # 角色规则 (v57): the home block and the home_files item with its roles.
+                from covey.core import web_sync
+                block, files = demo_rules(state, now, scratch)
+                extra = [web_sync.item("settings", web_sync.SETTINGS_KEY, {**each["data"], "home": block})
+                         if each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY else each for each in extra]
+                extra = [*extra, web_sync.item("settings", web_sync.HOME_FILES_KEY, files)]
             print("pushed", push(state, base, key_file, now, extra), "items")
             if args.stability:
                 bad = stability(base, login(base, key_file.read_text().strip()), out, args.browser)

@@ -1526,6 +1526,8 @@ export const SETTINGS_WHATS = [
   'home_check', 'home_set', 'home_switch_cancel',
   // v55：工作空间「历史」要对比时读一份快照的全文（放进 home_files.shots，不进设置快照）
   'home_snapshot_peek',
+  // v57：管家、负责人规则后面「我的追加」：保存、恢复默认、换回历史里的一版（结果在 home_files.roles）
+  'role_rule_save', 'role_rule_reset', 'role_rule_restore',
 ] as const;
 export type SettingsWhat = (typeof SETTINGS_WHATS)[number];
 /** v15：proxy 的 op；add（T1001）：按邮箱加白名单；login（T1001）：在网页上扫码登录 */
@@ -2254,7 +2256,27 @@ export interface HomeFiles {
   /** v55：home_snapshot_peek 读过的快照全文（键是 "<文件>/<快照名>"），最多 3 份，Covey 重启就清空；旧 Covey 没有 */
   shots?: Record<string, HomeShot>;
   result?: HomeFileResult;
+  /** v57：管家、负责人的规则和「我的追加」，以及每种角色一轮带多少字；旧 Covey 没有 */
+  roles?: RoleRules;
 }
+/** v57：有「我的追加」的两种角色 */
+export const RULE_ROLES = ['butler', 'lead'] as const;
+export type RuleRole = (typeof RULE_ROLES)[number];
+/** v57：一个角色的规则。default 是随 Covey 版本的默认规则（只读）；added 是主人追加的（sha 是正文的 sha256，没有追加是空串；
+ * said 是这一轮实际多带的字数，含标题行，没有是 0；head 是有追加时正文之外多带的字数，页面算草稿字数用）；
+ * history 是每次改之前存的一份，最新在前，最多 20 份 */
+export interface RoleRuleBlock {
+  default: { text: string; chars: number };
+  added: { text: string; chars: number; sha: string; said: number; head: number };
+  history: { name: string; at: number; chars: number; text: string }[];
+}
+/** v57：一轮规则里的一层。kind：covey 是 Covey 定的（只读），home 是主目录 AGENTS.md，role 是角色默认规则（只读），mine 是我的追加，
+ * memory 是记忆里的规矩；chars 读不到是 null */
+export type RuleLayerKind = 'covey' | 'home' | 'role' | 'mine' | 'memory';
+export interface RuleLayer { key: string; label: string; kind: RuleLayerKind; chars: number | null; note: string }
+/** v57：管家、负责人、话题的一轮各带多少字（约数：不含主人这条消息这类每轮不同的，left_out 写着） */
+export interface RuleTurn { role: RuleRole | 'topic'; label: string; total: number; layers: RuleLayer[]; left_out: string }
+export interface RoleRules { limit: number; butler: RoleRuleBlock; lead: RoleRuleBlock; turns: RuleTurn[] }
 /** v55：一份快照的全文（最多 256 KB，cut 是还有没读的） */
 export interface HomeShot { file: HomeFile; name: string; sha: string; text: string; size: number; at: number; cut?: boolean }
 export interface HomeFilesResponse {
@@ -2270,6 +2292,11 @@ export interface HomeFileRestorePayload { file: HomeFile; snapshot: string; base
 export interface RepoRulesPeekPayload { name: string }
 /** settings 的 v55 payload：读一份快照的全文（历史里对比用），什么都不改 */
 export interface HomeSnapshotPeekPayload { file: HomeFile; snapshot: string }
+/** settings 的 v57 payload：base_sha 是页面读到的追加的 sha256（没有追加是空串），磁盘上的不一样就不写；text 空串等于清空；
+ * name 是 roles.<角色>.history 里的一份 */
+export interface RoleRuleSavePayload { role: RuleRole; text: string; base_sha: string }
+export interface RoleRuleResetPayload { role: RuleRole; base_sha: string }
+export interface RoleRuleRestorePayload { role: RuleRole; name: string; base_sha: string }
 /** settings 的 v54 payload：home_check 只读检查一个路径；home_set 记下切换（seed 是 Covey 新建，adopt 是接管；add_rules 只对接管有用：
  * 在 AGENTS.md 开头加 Covey 标准段，加之前先存快照；config 是顺手改的产物目录设置），回执后 Covey 等到没有会被打断的任务再重启；
  * home_switch_cancel 取消还在排队或等待的切换，对已结束的切换是收起横幅 */

@@ -68,6 +68,36 @@ class StoreTest(Case):
             role_rules.save(self.state, "lead", f"- 第 {n} 版", now=1_800_000_000 + n)
         self.assertEqual(len(list((self.state / "rules" / "history").glob("lead-*.md"))), role_rules.KEPT)
 
+    def test_history_lists_the_kept_copies_and_restore_brings_one_back(self):
+        self.assertEqual(role_rules.history(self.state, "lead"), [])
+        role_rules.save(self.state, "lead", "- 第一版", now=1_800_000_000)
+        role_rules.save(self.state, "lead", "- 第二版", now=1_800_000_100)
+        rows = role_rules.history(self.state, "lead")
+        self.assertEqual([(row["at"], row["chars"]) for row in rows], [(1_800_000_100, 5)])
+        self.assertEqual(role_rules.kept(self.state, "lead", rows[0]["name"]), "- 第一版")
+        done = role_rules.restore(self.state, "lead", rows[0]["name"], now=1_800_000_200)
+        self.assertTrue(done["changed"])
+        self.assertEqual(role_rules.read(self.state, "lead"), "- 第一版")
+        self.assertEqual(len(role_rules.history(self.state, "lead")), 2, "the text it replaced is kept too")
+        for bad in ("../lead.md", "butler-20270115-160140.md", "nothing.md"):
+            with self.assertRaises(ValueError):
+                role_rules.kept(self.state, "lead", bad)
+        self.assertEqual(role_rules.history(self.state, "nobody"), [])
+
+    def test_a_save_on_a_base_changed_elsewhere_writes_nothing(self):
+        self.assertEqual(role_rules.sha(""), "")
+        role_rules.save(self.state, "butler", "- 先报结论。", base="")
+        read = role_rules.sha(role_rules.read(self.state, "butler"))
+        (self.state / "rules" / "butler.md").write_text("- 终端里改的。\n")
+        for change in (lambda: role_rules.save(self.state, "butler", "- 网页上改的。", base=read),
+                       lambda: role_rules.reset(self.state, "butler", base=read)):
+            with self.assertRaises(role_rules.Conflict):
+                change()
+        self.assertEqual(role_rules.read(self.state, "butler"), "- 终端里改的。")
+        self.assertFalse((self.state / "rules" / "history").exists(), "nothing kept: nothing was written")
+        done = role_rules.save(self.state, "butler", "- 网页上改的。", base=role_rules.sha("- 终端里改的。"))
+        self.assertTrue(done["changed"])
+
 
 class TurnsTest(Case):
     def test_the_leads_rules_end_with_the_owners_addition(self):
