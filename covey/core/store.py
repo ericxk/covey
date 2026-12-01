@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
-from covey.core import storage_watch, timing
+from covey.core import env as cenv, storage_watch, timing
 from covey.core.locks import resource_lock
 from covey.core.statuses import NOT_ENDED, QUESTION_TRANSITIONS
 from covey.core.state import atomic_write_bytes
@@ -25,7 +25,37 @@ SCAN_THREADS = 8
 # with ~1000 job records a changed directory's listing took about 100 ms on NFS, the new lines 1-3 ms (S45).
 JOURNAL = ".journal"  # Not *.json: Path.glob('*.json') matches dot files too.
 JOURNALED = frozenset({"jobs", "questions", "held-notes"})
-LIST_SECONDS = 60.0  # A full listing still runs this often: for a write the journal missed (a hand edit).
+LIST_DEFAULT = 60.0
+
+
+def _list_seconds(raw):
+    """COVEY_LIST_SECONDS as seconds: unset, empty or not a positive number, LIST_DEFAULT."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return LIST_DEFAULT
+    return value if value > 0 else LIST_DEFAULT
+
+
+def _index_seconds(list_seconds):
+    """How often the Bridge saves .index (save_index): half the listing's interval, never under 30 s as before. A new
+    process reads the journal from the .index it finds, a few hundred bytes a second of writes (T1138: 104 KB in 13
+    minutes on the live jobs/), and the .index is the whole folder's fields (2.4 MB for 9,600 job records)."""
+    return max(30.0, list_seconds / 2)
+
+
+# A full listing still runs this often: for a write the journal missed (a hand edit, a note that failed). 60 s unless
+# COVEY_LIST_SECONDS says otherwise (T1138: with 9,600 job records a listing of jobs/ took 1-8 s on NFS, catching up
+# from the journal 40 ms; task runners paid it inside clicks, 3.6 s at the median).
+LIST_SECONDS = _list_seconds(cenv.get("COVEY_LIST_SECONDS"))
+INDEX_SECONDS = _index_seconds(LIST_SECONDS)
+# A journal line that names no record: a writer one of whose notes failed (an OSError on the append) puts it before its
+# next one, and the reader that comes to it lists the folder at once instead of LIST_SECONDS later. Written only while
+# COVEY_LIST_SECONDS is set (MARK_MISSES); every reader of this release honours it, an older one skips it as it skips
+# any line that is not a record's name (_record_name).
+RELIST = "!"
+MARK_MISSES = cenv.has("COVEY_LIST_SECONDS")
+_missed = set()  # The folders (str) where a note of this process failed and no RELIST was written since.
 INDEX = ".index"  # JsonDirectoryStore.save_index; not *.json either.
 INDEXED = ('topic_id', 'chat_id', 'job_id', 'status', 'request_id')  # The fields a query can filter on.
 # Fields kept beside INDEXED (in .index too) for ``narrow``, a query's cheap test on them before any record is read;
@@ -83,18 +113,23 @@ def unlisten(callback):
 
 def note_change(folder, name):
     """A writer's note that it wrote record ``name`` in ``folder``, for the folders that keep a journal.
-    One short append (2-4 ms on NAS); if it fails, readers see the write at their next full listing."""
+    One short append (2-4 ms on NAS); if it fails, readers see the write at their next full listing, or (MARK_MISSES)
+    once this process's next note there has put RELIST before its name."""
     folder = Path(folder)
     if folder.name not in JOURNALED:
         return
+    missed = MARK_MISSES and str(folder) in _missed
     try:
         fd = os.open(folder / JOURNAL, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
-            os.write(fd, (name + "\n").encode())
+            os.write(fd, ((RELIST + "\n" if missed else "") + name + "\n").encode())
         finally:
             os.close(fd)
+        if missed:
+            _missed.discard(str(folder))
     except OSError:
-        pass
+        if MARK_MISSES:
+            _missed.add(str(folder))
     for callback in tuple(_listeners):
         try:
             callback(folder.name, name)
@@ -443,9 +478,10 @@ class JsonDirectoryStore:
             self.journal, self.listed_at = position, now - age
             self._reindex()
 
-    def save_index(self, every=30.0):
-        """Write .index when something changed since the last one, at most every ``every`` seconds; the
-        Bridge does, for the processes it starts (_seed). Whether it wrote one."""
+    def save_index(self, every=None):
+        """Write .index when something changed since the last one, at most every ``every`` seconds (INDEX_SECONDS
+        unless given); the Bridge does, for the processes it starts (_seed). Whether it wrote one."""
+        every = INDEX_SECONDS if every is None else every
         with self.lock:
             now = time.monotonic()
             if (not self.journaled or self.journal is None or self.written is None or self.version == self.saved
@@ -507,7 +543,10 @@ class JsonDirectoryStore:
         except OSError:
             return None
         end = data.rfind(b"\n") + 1  # A line still being appended is read next time, whole.
-        names = {name for name in data[:end].decode("utf-8", "replace").splitlines() if _record_name(name)}
+        lines = data[:end].decode("utf-8", "replace").splitlines()
+        if RELIST in lines:  # A writer's note failed before this line: what it missed is found by a listing.
+            return None
+        names = {name for name in lines if _record_name(name)}
         return names | written, (inode, offset + end)
 
     def _reread(self, names):

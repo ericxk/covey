@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import shutil
 import stat
 import tempfile
@@ -184,6 +185,53 @@ class IndexedStorageTest(unittest.TestCase):
                 self.assertEqual((names()[-1], len(listings)), ('e.json', 2))
                 clock[0] += store_module.LIST_SECONDS
                 self.assertEqual((names()[-1], len(listings)), ('f.json', 3))
+
+    def test_a_failed_note_makes_the_next_reader_list_and_the_listing_interval_is_settable(self):
+        # T1138: with 9,600 job records a listing of jobs/ took 1-8 s on NFS, its journal 40 ms, and every process
+        # listed once a minute. COVEY_LIST_SECONDS lists less often; a writer one of whose notes failed puts RELIST
+        # before its next one, so a reader does not wait the whole interval for what the journal missed.
+        from covey.core import store as store_module
+        self.assertEqual([store_module._list_seconds(raw) for raw in (None, "", "x", "0", "-5", "600")],
+                         [60.0] * 5 + [600.0])
+        self.assertEqual((store_module._index_seconds(60.0), store_module._index_seconds(600.0)), (30.0, 300.0))
+        self.assertFalse(store_module._record_name(store_module.RELIST))  # An older release skips the line.
+        for marked in (True, False):
+            with tempfile.TemporaryDirectory() as root, self.subTest(marked=marked):
+                path = Path(root) / 'jobs'
+                write_private_text(path / 'a.json', json.dumps({'topic_id': 't'}))
+                store = store_module.JsonDirectoryStore(path)  # Not directory_store: this process only reads.
+                listings, real_list, clock = [], store_module.JsonDirectoryStore._list, [1000.0]
+                names = lambda: sorted(p.name for p, _ in store.query())
+
+                def elsewhere(name, fails=False):  # Another process's write and its note.
+                    (path / name).write_text(json.dumps({'topic_id': 't'}))
+                    real_open = os.open
+
+                    def failing(file, *args, **kwargs):
+                        if fails and Path(file).name == store_module.JOURNAL:
+                            raise OSError(5, 'Input/output error')
+                        return real_open(file, *args, **kwargs)
+                    with mock.patch('covey.core.store.os.open', failing):
+                        store_module.note_change(path, name)
+                    clock[0] += 2
+                with mock.patch('covey.core.store.time.monotonic', lambda: clock[0]), \
+                        mock.patch.object(store_module, 'LIST_SECONDS', 600.0), \
+                        mock.patch.object(store_module, 'MARK_MISSES', marked), \
+                        mock.patch.object(type(store), '_list', lambda self: listings.append(1) or real_list(self)):
+                    self.assertEqual((names(), len(listings)), (['a.json'], 1))
+                    elsewhere('b.json', fails=True)
+                    self.assertEqual((names(), len(listings)), (['a.json'], 1))  # Missed, and 600 s are far off.
+                    elsewhere('c.json')
+                    journal = (path / store_module.JOURNAL).read_text().splitlines()
+                    self.assertEqual(journal, ['a.json', store_module.RELIST, 'c.json'] if marked else ['a.json', 'c.json'])
+                    # Marked: listed at once, b.json with it. Unmarked (COVEY_LIST_SECONDS unset): as before.
+                    self.assertEqual((names(), len(listings)),
+                                     (['a.json', 'b.json', 'c.json'], 2) if marked else (['a.json', 'c.json'], 1))
+                    elsewhere('d.json')
+                    self.assertEqual((names()[-1], len(listings)), ('d.json', 2 if marked else 1))  # The journal again.
+                    clock[0] += 600
+                    self.assertEqual((names()[-2:], len(listings)), (['c.json', 'd.json'], 3 if marked else 2))
+                self.assertNotIn(str(path), store_module._missed)
 
     def test_a_new_process_starts_from_the_saved_index_and_reads_only_what_it_asks_for(self):
         # S46: a task runner read all ~1000 job records at its start; parsing them slowed it by 0.3-0.8 s.
