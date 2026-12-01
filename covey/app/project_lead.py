@@ -51,7 +51,7 @@ from covey.core.jobs import job_key, job_path, owner_stopped, read_job_record, t
 from covey.core.locks import resource_lock
 from covey.core.state import epoch_seconds, read_for_write, read_object, write_json
 from covey.core.statuses import ENDED, RUNNING
-from covey.core.text import cut, last_line, stamp
+from covey.core.text import cut, kept_lines, last_line, stamp
 from covey.core.topics import topic_file, topic_label, topic_title
 from covey.core.turn_words import RESULTS, UNSET_PHASES
 from covey.core.web_sync import PREFIX as WEB_PREFIX
@@ -168,8 +168,9 @@ TOOL_RULES = (
     "- 派活前先看已有的话题，能追加就追加：先看“专项状态”的话题清单，再用 topics_list、topics_search 看主人私聊里还没进专项的话题。"
     "同一件事、同一块代码、同一个问题已经有话题在做或做过，就用 project_topic_send 追加给它（不在专项里的普通话题会顺带收进来）；"
     "确实独立的事才用 project_topic_start 新开。",
-    "- 每次有意义的判断或进展，用 project_note 记一句（专项卡上显示）；要告诉主人的才标 report（Bridge 按汇报风格把这句原文发给他），"
-    "别每步都报；定下的决定标 decision，之后每一轮都会看到最近 10 条。"
+    "- 每次有意义的判断或进展，用 project_note 记一句（专项卡上显示）；要告诉主人的才标 report（Bridge 按汇报风格把原文发给他），"
+    "别每步都报；标 report 的照回复的排版写：第一行一句话写结论，细节另起行，几件事写成每项一行的短列表，不挤成一大段。"
+    "定下的决定标 decision，之后每一轮都会看到最近 10 条。"
     "这句话和 project_ask 的题面、背景、选项说明都是写给主人看的：用自然语言说清是哪条规矩、哪个决定，"
     "不写记忆短码、条目和动作的编号。",
     "- 要主人定的事（范围、取舍、部署这一批、要不要停）用 project_ask 问：每题写 kind，选项写清，一次最多 4 题，"
@@ -357,8 +358,11 @@ def lead_rules(style=None, practice=PRACTICE, *, noted: bool = False, state_dir=
 
 # The record's lists.
 
-def entry(text, *, limit=TEXT, **fields) -> dict:
-    return {"id": secrets.token_hex(3), "at": time.time(), "text": " ".join(str(text or "").split())[:limit], **fields}
+def entry(text, *, limit=TEXT, lines=False, **fields) -> dict:
+    """A row of the record's lists: ``text`` on one line, cut to ``limit``; ``lines``: with its lines kept (core/text.py
+    kept_lines: a note and a finish summary, which the owner reads as Markdown, app/project_loop.py report_body)."""
+    text = kept_lines(text) if lines else " ".join(str(text or "").split())
+    return {"id": secrets.token_hex(3), "at": time.time(), "text": text[:limit], **fields}
 
 
 def append(state_dir, project_id, field, item, kept) -> dict:

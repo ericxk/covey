@@ -1307,6 +1307,31 @@ class RecordToolsTest(ToolsCase):
         self.assertTrue(self.tool("project_finish", summary=dense)["ok"])
         self.assertEqual(self.reload()["notes"][-1]["text"], dense)
 
+    def test_a_note_and_finish_summary_keep_their_lines_and_one_line_readers_press_them(self):
+        """T1101 (2026-12-01): a lead's report of its findings, figures and next steps reached the owner as one lump: the note
+        was pressed on one line when it was written. The note and the finish note keep the lines (blanks at their ends and
+        runs of blank lines trimmed, core/text.py kept_lines); the decision log's copy, the 专项卡's newest line and the
+        finish's state_reason are one line."""
+        from covey.app import project_facts
+
+        written = "第一批迁完，对账一致。  \r\n\r\n\r\n1. 导入去掉旧字段\n   - 空值 224→135\n2. 已派 T153 做第二批\n\n"
+        kept = "第一批迁完，对账一致。\n\n1. 导入去掉旧字段\n   - 空值 224→135\n2. 已派 T153 做第二批"
+        one = "第一批迁完，对账一致。 1. 导入去掉旧字段 - 空值 224→135 2. 已派 T153 做第二批"
+        self.assertTrue(self.tool("project_note", text=written, report=True, kind="milestone", decision=True)["ok"])
+        record = self.reload()
+        self.assertEqual((record["notes"][-1]["text"], record["decisions"][-1]["text"]), (kept, one))
+        self.assertEqual(project_facts.newest_note(record), one)
+        # The limit counts the note as kept: its line breaks, not the blanks trimmed.
+        exact = "测\n" * (project_lead.NOTE_TEXT // 2 - 1) + "测" + " \n\n\n "
+        self.assertTrue(self.tool("project_note", text=exact, report=True)["ok"])
+        self.assertEqual(len(self.reload()["notes"][-1]["text"]), project_lead.NOTE_TEXT - 1)
+        self.assertIn(f"这次 {project_lead.NOTE_TEXT + 1} 字", self.refused("project_note", text="测\n" * (project_lead.NOTE_TEXT // 2) + "测"))
+        answer = self.tool("project_finish", summary=written)
+        self.assertTrue(answer["ok"], answer)
+        self.assertIn(f"专项已记为完成：{one}", answer["text"])
+        record = self.reload()
+        self.assertEqual((record["notes"][-1]["text"], record["notes"][-1]["kind"], record["state_reason"]), (kept, "finish", one))
+
     def test_the_goal_the_lead_writes_is_its_own_and_the_opening_goal_stays(self):
         """T550 (2026-11-19): a project's goal was the words it was opened with (the work it took over), shown as its goal on
         the web page. The lead writes one with project_goal; the record's ``goal`` stays, and the state pack asks for one
@@ -1601,6 +1626,11 @@ class OutcomeTest(ToolsCase):
         self.assertEqual(self.line("好的"), "📌 记进展：导出完成，开始对账")
         self.tool("project_finish", summary="账单迁完")
         self.assertEqual(self.line("好的"), "🏁 专项完成：账单迁完")
+
+    def test_a_note_of_several_lines_is_one_line_here(self):
+        # T1101: the note keeps its lines for the owner's report; the line on the lead's turn presses them.
+        self.tool("project_note", text="导出完成\n1. 开始对账\n2. 明早迁第二批")
+        self.assertEqual(self.line("好的"), "📌 记进展：导出完成 1. 开始对账 2. 明早迁第二批")
 
     def test_the_butlers_line_never_looks_for_a_project(self):
         self.tool("project_note", text="一句")

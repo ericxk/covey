@@ -4,8 +4,9 @@ import sys
 import unittest
 from pathlib import Path
 
-from covey.core.text import (command_core, command_purpose, error_reason, redact, safe_text, short_count, shown_command,
-                             step_label, tool_detail)
+from covey.core.text import (command_core, command_purpose, error_reason, kept_lines, redact, safe_text, short_count,
+                             shown_command, step_label, tool_detail)
+from covey.core.text import cut as one_line
 
 
 class RedactTests(unittest.TestCase):
@@ -68,6 +69,23 @@ class RedactTests(unittest.TestCase):
         value = "开始 token=" + "中A🙂" * 10000 + "; 完成"
         self.assertEqual(redact(value), "开始 token=[已隐藏]; 完成")
         self.assertEqual(redact(redact(value)), redact(value))
+
+
+class KeptLinesTests(unittest.TestCase):
+    """T1101 (2026-12-01): a lead's report note pressed on one line read as one lump in the owner's chat."""
+
+    def test_lines_and_a_nested_list_stay_and_the_blanks_around_them_go(self):
+        written = "  第一批迁完，对账一致。  \r\n\r\n\r\n1. 导入\t去掉旧字段\n   - 空值  224→135\n2. 已派 T153 做第二批   \n\n"
+        self.assertEqual(kept_lines(written), "第一批迁完，对账一致。\n\n1. 导入 去掉旧字段\n   - 空值 224→135\n2. 已派 T153 做第二批")
+        self.assertEqual(one_line(kept_lines(written), 200), "第一批迁完，对账一致。 1. 导入 去掉旧字段 - 空值 224→135 2. 已派 T153 做第二批")
+
+    def test_the_indent_every_line_shares_goes(self):
+        self.assertEqual(kept_lines("    结论\n    - 一\n      - 一点一\n\n\n    - 二"), "结论\n- 一\n  - 一点一\n\n- 二")
+
+    def test_one_line_and_nothing(self):
+        for written, kept in (("单行  两个 空格", "单行 两个 空格"), ("\u3000\u3000段首", "段首"), ("  \n\t\n", ""), (None, "")):
+            with self.subTest(written=written):
+                self.assertEqual(kept_lines(written), kept)
 
 
 class ErrorReasonTests(unittest.TestCase):

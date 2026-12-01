@@ -80,7 +80,7 @@ from covey.core.jobs import checkpoint_file, find_job_record, stopped_by_owner, 
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_private_text
 from covey.core.store import directory_store
-from covey.core.text import cut
+from covey.core.text import cut, kept_lines
 from covey.core.topics import topic_label
 
 KINDS = ("milestone", "thread", "note")  # project_note's. Its W0-2 ``ask`` is asked with project_ask one release more (``project_note``).
@@ -204,10 +204,13 @@ def checklist_gate(state_dir, record) -> tuple:
     return "，".join(parts) + "。" + FINISH_NEXT, [item["id"] for item in items], [gap["id"] for gap in gaps]
 
 
-def text_of(args, name="text", limit=project_lead.TEXT, *, strict=False) -> str:
+def text_of(args, name="text", limit=project_lead.TEXT, *, strict=False, lines=False) -> str:
     """``args[name]`` on one line, cut to ``limit``; ValueError when empty. ``strict``: one longer is refused instead (what
-    the owner is sent whole, project_lead.NOTE_TEXT: a cut one ended mid-sentence in his chat)."""
-    text = " ".join(str(args.get(name) or "").split())
+    the owner is sent whole, project_lead.NOTE_TEXT: a cut one ended mid-sentence in his chat). ``lines``: its lines kept
+    (core/text.py kept_lines), for what the owner reads as Markdown (a note, a finish summary: app/project_loop.py
+    report_body); pressed on one line it read as one lump in his chat (T1101)."""
+    raw = str(args.get(name) or "")
+    text = kept_lines(raw) if lines else " ".join(raw.split())
     if not text:
         raise ValueError(f"{name} 不能为空")
     if strict and len(text) > limit:
@@ -538,11 +541,13 @@ def project_note(env, request):
             "summary": text_of(args), "questions": [{"id": "ask", "question": text_of(args), "kind": ask_kinds.OTHER}]}))
     kind = args.get("kind") if args.get("kind") in KINDS else "note"
     report, decision = args.get("report") is True, args.get("decision") is True
-    text = text_of(args, limit=project_lead.NOTE_TEXT, strict=True)
-    item = project_lead.entry(text, limit=project_lead.NOTE_TEXT, report=report, kind=kind, job=request.job_key)
+    # The note keeps its lines (the owner reads it as Markdown, app/project_loop.py report_body); every reader that shows one
+    # line presses it there (project_facts.newest_note, project_lead.outcome_line, the decision log's copy below).
+    text = text_of(args, limit=project_lead.NOTE_TEXT, strict=True, lines=True)
+    item = project_lead.entry(text, limit=project_lead.NOTE_TEXT, lines=True, report=report, kind=kind, job=request.job_key)
 
     def change(data):
-        # The decision log's copy keeps project_lead.TEXT: every turn's pack carries the latest DECISIONS of them.
+        # The decision log's copy keeps project_lead.TEXT on one line (cut): every turn's pack carries the latest DECISIONS of them.
         logged = {**item, "text": cut(item["text"], project_lead.TEXT), "report": False}
         for field, row, kept in (("notes", item, project_lead.NOTES_KEPT),
                                  *((("decisions", logged, project_lead.DECISIONS_KEPT),) if decision else ())):
@@ -932,14 +937,17 @@ def project_finish(env, request):
     gate = finish_gate(record)
     if gate:
         return reply(False, gate, gate="owner_first")
-    summary = text_of(request.args, "summary", limit=project_lead.NOTE_TEXT, strict=True)
+    # The finish note keeps the summary's lines, as project_note's does; the record's state_reason (the 专项卡's line, the
+    # reopened summary) and this reply have it on one line.
+    written = text_of(request.args, "summary", limit=project_lead.NOTE_TEXT, strict=True, lines=True)
+    summary = " ".join(written.split())
     live = project_lead.live_members(env.state_dir, record)
     if live:
         return reply(False, f"还有话题在做或等主人（{'、'.join(live)}），不能收尾：等它们结束，或先处理掉。", live=live)
     unmet, items, gaps = checklist_gate(env.state_dir, record)
     if unmet:
         return reply(False, unmet, gate="checklist", unmet=items, gaps=gaps)
-    item = project_lead.entry(summary, limit=project_lead.NOTE_TEXT, report=True, kind="finish", job=request.job_key)
+    item = project_lead.entry(written, limit=project_lead.NOTE_TEXT, lines=True, report=True, kind="finish", job=request.job_key)
 
     def change(data):
         data["state_job"] = request.job_key

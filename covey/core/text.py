@@ -357,6 +357,23 @@ def cut(text, limit, *, beyond=False, strip=False):
     return (kept.rstrip() if strip else kept) + "…"
 
 
+def kept_lines(text) -> str:
+    """``text`` with its lines kept, for words shown as Markdown (a lead's note, app/project_tools.py text_of ``lines``): each
+    line's indent past the one all lines share kept (a nested list item's), tabs as two spaces, its other whitespace runs one
+    space, nothing at its end; the first line's indent dropped; runs of blank lines one, none at either end. Where one
+    line is shown, ``cut`` (or ``" ".join(text.split())``) puts it on one line again."""
+    out = []
+    for line in str(text or "").splitlines():
+        line = line.expandtabs(2)
+        words = " ".join(line.split())
+        if words or out and out[-1][1]:
+            out.append((len(line) - len(line.lstrip()), words))
+    while out and not out[-1][1]:
+        out.pop()
+    shared = min((indent for indent, words in out if words), default=0)
+    return "\n".join(" " * (indent - shared) + words if words else "" for indent, words in out).lstrip(" ")
+
+
 def error_reason(exc, limit=160):
     """What an exception said, for a log line and a card: its kind, then its message with what looks like a secret
     hidden (redact), on one line and cut to ``limit`` characters; just its kind when it said nothing."""

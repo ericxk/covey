@@ -617,22 +617,30 @@ def acted_whats(record, key) -> list:
 
 
 def report_body(record, rows, key) -> str:
-    """The notes of a wake-up turn's report ``rows`` as the lead wrote them (one alone, several a list), and under a style of
-    WITH_ACTIONS a line of what the turn did; who says them is the card's speaker row (``report_card``) or REPORT_HEAD
-    (``report_text``)."""
+    """The notes of a wake-up turn's report ``rows`` as the lead wrote them, their lines kept (project_note keeps them, T1101):
+    one alone; several of one line each a list; several of which one has lines a block each, a blank line between (under
+    "- " only a note's first line would be the item, its own list run into ours). Under a style of WITH_ACTIONS a paragraph of
+    what the turn did after them (a line right under a list would be read as its last item's). Who says them is the card's
+    speaker row (``report_card``) or REPORT_HEAD (``report_text``)."""
     texts = [str(row.get("text") or "").strip() for row in rows]
-    body = texts[0] if len(texts) == 1 else "\n".join(f"- {text}" for text in texts)
+    if len(texts) == 1:
+        body = texts[0]
+    elif any("\n" in text for text in texts):
+        body = "\n\n".join(texts)
+    else:
+        body = "\n".join(f"- {text}" for text in texts)
     whats = [ACTION_WORDS[what] for what in acted_whats(record, key) if what in ACTION_WORDS]
     if whats and project_lead.style_of(record)[project_lead.REPORT] in WITH_ACTIONS:
-        body += "\n这一轮：" + "、".join(whats) + "。"
+        body += "\n\n这一轮：" + "、".join(whats) + "。"
     return body
 
 
 def report_text(record, rows, key) -> str:
-    """A wake-up turn's report as Markdown (what goes when its card does not): REPORT_HEAD, then ``report_body`` (several
-    notes from the next line)."""
-    return REPORT_HEAD.format(name=str(record.get("name") or "")) + ("\n" if len(rows) > 1 else "") + \
-        report_body(record, rows, key)
+    """A wake-up turn's report as Markdown (what goes when its card does not): REPORT_HEAD, then ``report_body``, from the next
+    line when it is more than one line (several notes, or one with lines: a list it opens with must start a line)."""
+    body = report_body(record, rows, key)
+    lines = len(rows) > 1 or "\n" in str(rows[0].get("text") or "").strip() if rows else False
+    return REPORT_HEAD.format(name=str(record.get("name") or "")) + ("\n" if lines else "") + body
 
 
 def report_card(delivery, record, rows, key, top) -> dict | None:

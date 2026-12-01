@@ -1608,6 +1608,38 @@ class SilentTest(DeliverCase):
         self.deliver(job)
         self.assertEqual(self.send_text.call_args.args[2], "专项「迁移账单」负责人：第一批迁完")
 
+    def test_a_report_note_of_several_lines_goes_with_its_lines_on_the_card_and_in_the_markdown(self):
+        """T1101 (2026-12-01): the owner got a lead's report of findings, figures and next steps as one lump. The note keeps
+        the lead's lines: the card's answer under the lead's row and the Markdown under REPORT_HEAD (from the next line, so a
+        list it opens with starts a line) show them; the chat list previews its first sentence."""
+        job = self.lead()
+        key = job_key(job.message_id, job.job_id)
+        note = "第一批迁完，对账一致。\n1. 导入去掉旧字段，10,559 条对平\n2. 已派 T153 做第二批\n\n**要留意**：旧库周五下线"
+        self.note(key, text=note)
+        self.deliver(job)
+        text = self.send_text.call_args.args[2]
+        self.assertEqual(text, "专项「迁移账单」负责人：\n" + note)
+        card = self.send_text.call_args.kwargs["card"]
+        shown = "".join(element.get("content", "") for element in card["body"]["elements"] if element.get("element_id") == "answer_reply")
+        self.assertIn("对账一致。\n1. 导入去掉旧字段", shown)
+        self.assertIn("做第二批\n\n**要留意**", shown)
+        self.assertEqual(card["config"]["summary"]["content"], "专项「迁移账单」负责人：第一批迁完，对账一致")
+
+    def test_several_report_notes_one_of_them_with_lines_go_a_block_each(self):
+        # T1101: under "- " only a note's first line would be the item and its own list would run into ours; each note is a
+        # block of its own, a blank line between, and the line of what the turn did a paragraph after them.
+        from covey.app import project_tools
+
+        job = self.lead()
+        key = job_key(job.message_id, job.job_id)
+        rows = [{"id": "n1", "at": NOW, "text": "第一批迁完\n- 导入对平\n- 对账一致", "report": True, "kind": "milestone", "job": key},
+                {"id": "n2", "at": NOW, "text": "T12 对账一致", "report": True, "kind": "thread", "job": key}]
+        projects.update(self.state, PID, lambda record: record.update(notes=rows, style={"report": "each_thread", "detail": "简"}))
+        project_tools.acted(SimpleNamespace(state_dir=self.state), PID, SimpleNamespace(job_key=key), "start")
+        self.deliver(job)
+        self.assertEqual(self.send_text.call_args.args[2], "专项「迁移账单」负责人：\n第一批迁完\n- 导入对平\n- 对账一致\n\nT12 对账一致"
+                                                            "\n\n这一轮：开了话题。")
+
     def test_a_report_note_the_style_holds_back_is_not_sent_either(self):
         job = self.lead()
         self.note(job_key(job.message_id, job.job_id), kind="thread")
