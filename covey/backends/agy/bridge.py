@@ -652,6 +652,12 @@ class AntigravityBackend(BackendRuntime):
         return ("Antigravity 权限模式：always-proceed（--dangerously-skip-permissions）" if ctx.skip_permissions
                 else "Antigravity 权限模式：request-review，要批准的操作会被跳过")
 
+    def prompt_notes(self, ctx):
+        if ctx.options.get(TOOL_LIMIT) == LEAD:
+            return ("跨轮等待或定时回看只通过检查点或负责人下一轮交接处理，禁止调用原生 schedule 工具。",)
+        return ("调 invoke_subagent 派发只读子代理后，不要循环调 manage_subagents 忙轮询，等系统异步唤醒交回结果；"
+                "跨轮等待只写检查点 revisit，不要调用原生 schedule 工具。",)
+
     def startup_lines(self, ctx):
         return [f"agy_cmd={ctx.backend_cmd} model={ctx.model or '(agy default)'} effort={ctx.effort or '(default)'} "
                 f"home={native_home()}"]
@@ -726,9 +732,10 @@ class Homes:
         config = home_config(self.ctx)
         if not config and not self.rules:
             return env
-        # The same name at each turn of the topic, so the prompt agy starts it with reads from the cache.
+        # The same name at each turn of the topic (even across AccountHome switches), so agy's prompt prefix stays cached.
         home = PrivateHome(self.ctx.state_dir, env.get("HOME") or Path.home(), config, env, key=self.ctx.topic_id,
-                           rules=self.rules, budget=None if device_of(self.ctx) else self.ctx.options.get("tool_budget"))
+                           rules=self.rules, budget=None if device_of(self.ctx) else self.ctx.options.get("tool_budget"),
+                           name_home=Path.home())
         path = home.__enter__()
         self.home = home
         if home.note:

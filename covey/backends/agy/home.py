@@ -200,8 +200,9 @@ class PrivateHome:
     ``note``: why the owner's own servers are not there, "" when they are (or there are none). ``listed``: the tools
     each of ``config``'s servers listed, {server: [name]}."""
 
-    def __init__(self, state_dir, home, config, env, key="", rules="", budget=None):
+    def __init__(self, state_dir, home, config, env, key="", rules="", budget=None, *, name_home=None):
         self.state_dir, self.home, self.config, self.env = Path(state_dir), Path(home), config, env
+        self.name_home = Path(name_home) if name_home else self.home
         self.key = str(key or "")
         self.rules = str(rules or "")  # The bridge rules, at the system level (the module's docstring); '' none.
         # The butler's tool budget ({"calls", "text"}, app/prompts.py tool_budget); None: no hook of its own.
@@ -215,7 +216,7 @@ class PrivateHome:
         """The topic's home, made empty, with its lock held; None without a key or when another turn holds it."""
         if not self.key:
             return None
-        name = home_name(self.key, self.home)
+        name = home_name(self.key, self.name_home)
         try:
             lock = open_lock(tmp / f"{name}.lock")
         except (OSError, ValueError):

@@ -147,5 +147,19 @@ class ButlerToolTest(ButlerTopicsCase):
         self.assertNotIn("criteria", load_topic(self.ctx.state_dir, topic))
 
 
+class TruncatedCriteriaMatchTest(unittest.TestCase):
+    def test_truncated_criterion_with_ellipsis_matches_trimmed_checkpoint_mark(self):
+        from covey.core import criteria
+        items = [
+            "只读全量盘点 Covey 全部用户级记忆（全局/待审核/管家话题/专项/资料）、AGENTS.md 个人约定、周期任务、Wiki Hook 与近期交互体验，零…",
+            "完成去重、冲突、老化诊断，给出主方案",
+        ]
+        cp = {"criteria": [
+            {"item": "只读全量盘点 Covey 全部用户级记忆（全局/待审核/管家话题/专项/资料）、AGENTS.md 个人约定、周期任务、Wiki Hook 与近期交互体验", "state": "满足"},
+            {"item": "完成去重、冲突、老化诊断，给出主方案", "state": "满足"},
+        ]}
+        self.assertEqual(criteria.unmet(items, cp), [])
+
+
 if __name__ == "__main__":
     unittest.main()

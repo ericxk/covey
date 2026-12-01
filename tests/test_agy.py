@@ -1266,5 +1266,23 @@ class EagerNamesTests(unittest.TestCase):
         self.assertEqual(home.eager_names(tools, 0), [])
 
 
+class AccountHomeCacheKeyTests(unittest.TestCase):
+    def test_private_home_name_stays_stable_across_ephemeral_account_homes(self):
+        import tempfile
+        from covey.backends.agy.home import PrivateHome
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state, real_home = root / "state", root / "real_home"
+            acc1, acc2 = root / "agy-account-aaa", root / "agy-account-bbb"
+            for d in (state, real_home / ".gemini" / "config", acc1 / ".gemini" / "config", acc2 / ".gemini" / "config"):
+                d.mkdir(parents=True, exist_ok=True)
+            with PrivateHome(state, acc1, None, {}, key="topic-1", rules="r", name_home=real_home) as p1:
+                name1 = p1.name
+            with PrivateHome(state, acc2, None, {}, key="topic-1", rules="r", name_home=real_home) as p2:
+                name2 = p2.name
+            self.assertEqual(name1, name2)
+            self.assertTrue(name1.startswith("agy-home-"))
+
+
 if __name__ == "__main__":
     unittest.main()
