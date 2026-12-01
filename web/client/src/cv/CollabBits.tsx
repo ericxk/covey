@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronRight, CornerUpLeft, ExternalLink, Square } from 'lucide-react';
 import type { CollabEvidence, CollabView, SnapshotResponse, TurnView } from '@shared/api.interface';
@@ -106,9 +106,19 @@ export const CollabBlock: React.FC<{
   const [open, setOpen] = useState<boolean>(() => focus || c?.state === 'open');
   const [stopping, setStopping] = useState<boolean>(false);
   const sendWait = useSendAndWait();
+  const stopTimer = useRef<number>(0);
   useEffect(() => {
     if (focus) setOpen(true);
   }, [focus]);
+  // 协作停下了（停止钮没了）或组件卸了：等着放开的定时器一并收掉
+  const ended: boolean = !c || !stoppable(c);
+  useEffect(() => {
+    if (!ended) return undefined;
+    window.clearTimeout(stopTimer.current);
+    setStopping(false);
+    return undefined;
+  }, [ended]);
+  useEffect(() => () => window.clearTimeout(stopTimer.current), []);
   if (!c) return null;
   const head = collabHead(c, snap, butler);
   const lines: AskLine[] = askLines(c, snap, butler);
@@ -119,7 +129,7 @@ export const CollabBlock: React.FC<{
     const got = await sendWait({ op_id: newOpId(), kind: 'stop', topic_key: c.integrator, payload: { collab: c.key } }, '已发出：停止本次协作');
     // 办成了照旧锁着写“正在停…”，到协作停下（按钮自己没了）；协作的新状态晚一步推来，回执一到就放开会让人再点一次（T1130）。
     // 最多再等 15 秒，没办成、等满没回音马上放开
-    if (got === 'done') window.setTimeout(() => setStopping(false), 15000);
+    if (got === 'done') stopTimer.current = window.setTimeout(() => setStopping(false), 15000);
     else setStopping(false);
   };
   const quote = (l: AskLine): void => onQuote?.({

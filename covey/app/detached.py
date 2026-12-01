@@ -34,6 +34,7 @@ from pathlib import Path
 
 from covey.core import timing
 from covey.core.state import read_json, write_json
+from covey.core.store import invalidate_directory
 from covey.app import butler_asks, idle_compaction, knowledge_collect, memory_collect, memory_learn, butler_relay, owner_send, path_notes
 from covey.core import turn_words
 from covey.core.turn_words import interrupted_notice, retry_hint
@@ -41,7 +42,7 @@ from covey.app.task_card import bind_record
 from covey.core.card_sequence import adopt
 from covey.app import devices as device_turns
 from covey.core.jobs import (DEVICE_LOST_STATUS, SIGTERM_STATUS, context_for_job, find_job_record,
-                                      interrupted_fields, job_key, upsert_job_record)
+                                      interrupted_fields, job_file, job_key, upsert_job_record)
 from covey.core.deliveries import lost
 from covey.core.statuses import RUNNING
 from covey.core.run_dir import (DONE, EXIT, HANDOFF, INBOX, QUEUED, READ_PAUSES, ack, live_dirs,
@@ -194,9 +195,7 @@ def release_done(gateway, app, job, ctx, directory: Path) -> None:
         runtime.jobs.finishing.add(job.message_id)
     app.runtime.unregister_reply_job(job)
     app.runtime.log(f"task runner done job=#{job.job_id}; its topic goes on while it finishes")
-    sync = getattr(gateway, "web_sync", None)
-    if sync is not None:
-        sync.task_ended(job.topic_id)  # The page shows it ended now, not at its next quick look (T1130).
+    tell_page(gateway, job, ctx)
 
     def watch():
         try:
@@ -316,9 +315,23 @@ def _still_alive(app, job) -> str:
     return ALIVE
 
 
+def tell_page(gateway, job, ctx) -> None:
+    """The web page is told at once that ``job``'s turn ended (app/web_sync.py task_ended), not at its next quick look (T1130). Its
+    record is the task runner's write, which this process's index of jobs/ has not seen: it is told to read that record again by name
+    first (core/store.py invalidate_directory), or a look within FRESH_SECONDS of the last one, the directory's time unchanged on the
+    network disk, gave back the old cancel_requested and pushed nothing. Called where the Bridge sees the turn end: release_done
+    (its runner still uploads) and finish_detached (its runner exited before a look saw it done); twice is one more cheap build."""
+    sync = getattr(gateway, "web_sync", None)
+    if sync is None or not getattr(job, "topic_id", "") or not callable(getattr(sync, "task_ended", None)):
+        return
+    invalidate_directory(Path(ctx.state_dir) / "jobs", job_file(ctx.state_dir, job.message_id).name)
+    sync.task_ended(job.topic_id)
+
+
 def finish_detached(gateway, app, job, ctx, directory: Path) -> None:
     if requested(ctx.state_dir, job.message_id):
         app.runtime.unregister_reply_job(job)
+        tell_page(gateway, job, ctx)
         queue_lost(app, job, ctx)
         collab_after(gateway, job, ctx)  # A 协作 turn the guard stopped: its record settles it.
         butler_relay.after_runner(gateway, job, ctx)
@@ -353,6 +366,7 @@ def finish_detached(gateway, app, job, ctx, directory: Path) -> None:
             device_turns.register_left(app.runtime.log, ctx.state_dir, record, directory)
     finally:
         app.runtime.unregister_reply_job(job)
+    tell_page(gateway, job, ctx)
     close_forms_sent_after_handoff(app, job, ctx, directory)
     for payload in take(Path(directory) / INBOX):
         # Requests that arrived as the runner exited: the card and record are the bridge's again.

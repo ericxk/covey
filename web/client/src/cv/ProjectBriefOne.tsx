@@ -88,7 +88,7 @@ const RunRows: React.FC<{ rows: RunRow[]; now: number; b: Brief }> = ({ rows, no
       return (
         <Link key={t.key} to={topicHref(t)} className={`bo-row run${slow ? ' slow' : ''}`}>
           <TopicBadge number={t.number} />
-          <span className="bo-txt"><b>{t.title}</b><small>{total ? `第 ${Math.min(done + 1, total)}/${total} 步 · ` : ''}{phaseOf(t) || '在做'}{note ? ` · ${note}` : ''}</small>{why ? <small className="bo-why">{why}</small> : null}</span>
+          <span className="bo-txt"><b>{t.title}</b><small>{total ? `第 ${Math.min(done + 1, total)}/${total} 步 · ` : ''}{[phaseOf(t) || (t.progress?.stopping ? '' : '在做'), note].filter(Boolean).join(' · ')}</small>{why ? <small className="bo-why">{why}</small> : null}</span>
           <span className="bo-time">{start ? <span>已做 {waited(now - start)}</span> : null}{eta ? <em>预计{eta}</em> : slow ? <em>这一步比平时慢</em> : null}</span>
         </Link>
       );

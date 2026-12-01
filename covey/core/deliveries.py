@@ -143,12 +143,7 @@ def unread_of(state_dir, job_key, since=0.0):
     files last written before ``since`` (the turn's start, less CLOCK_SLACK) are not read."""
     found = []
     since = float(since or 0) - CLOCK_SLACK
-    for path in sorted((Path(state_dir) / "interaction-deliveries").glob("*.json")):
-        try:
-            if path.stat().st_mtime < since:
-                continue
-        except OSError:
-            continue
+    for path in written_since(state_dir, since):
         record = read_delivery(path)
         if (isinstance(record, dict) and record.get("job_key") == job_key and record.get("status") == "sent"
                 and not record.get("merged") and not record.get("target_ended")):

@@ -129,12 +129,19 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
     }
     case 'stop': {
       if (p?.collab) return null;
-      // 话题页开着看它的轮次；没开着（看板、专项页上停的）看快照里这个话题还在不在做、排队
+      // 话题页开着看它的轮次；没开着（看板、专项页上停的）看快照里这个话题还在不在做、排队。
+      // 回执写着停的是哪个任务（“已转给任务进程停止 #4”）：那个任务不在跑了就算停下，后面排着的接着开跑也一样（Neon 评审 #6）。
+      // 还要等它等你回答的题收掉（只在等你时点的停止，Neon 评审 #5）
       const key: string = body.topic_key ?? '';
+      const job: string = /#(\d+)/u.exec(receipt)?.[1] ?? '';
       return (v: View): boolean => {
-        if (v.turns) return !isRunning(v.turns);
+        if (v.turns) {
+          const live = v.turns.turns.filter((x) => x.status === 'running');
+          const ended: boolean = job ? !live.some((x) => x.job_id === job) && (live.length > 0 || v.turns.topic.state !== '在做') : !isRunning(v.turns);
+          return ended && v.turns.question?.state !== 'open';
+        }
         const t = v.snap?.topics.find((x) => x.key === key);
-        return !!v.snap && (!t || !LIVE_TONES.has(t.tone ?? ''));
+        return !!v.snap && (!t || !LIVE_TONES.has(t.tone ?? '')) && !v.snap.questions.some((q) => q.topic_key === key);
       };
     }
     case 'recover': {
@@ -350,7 +357,11 @@ export async function settle(
   // 跟得久的（stop）例外：补丁是回执那一刻的样子（还在停），停下的新状态之后才推来
   if (result.patched && ms <= SETTLE_MS) return !expect || expect(d.view());
   if (result.phase !== 'done' || !plan.follow.length) return !expect || expect(d.view());
-  if (expect && expect(d.view())) return true;
+  if (expect && expect(d.view())) {
+    // 第一次取齐就看到了：快照和轮次是同时取的，快照可能还是旧的（Neon 评审 #4），再补取一次 plan.done
+    if (plan.done?.length) await pullAll(d, plan.done);
+    return true;
+  }
   const t0: number = d.now();
   for (let k = 0; d.now() - t0 < ms && (expect || k < SETTLE_BLIND); k += 1) {
     await d.sleep(SETTLE_GAP_MS);

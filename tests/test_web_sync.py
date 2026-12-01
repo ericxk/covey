@@ -1008,11 +1008,14 @@ class InboxTest(WebCase):
         with mock.patch("covey.app.runner_ipc.forward_card_action", return_value=True) as forward:
             self.sync.inbox_once()
         self.assertEqual(forward.call_args.args[3]["job_id"], "4")
+        # The page waits for #4 to stop, not for the topic to be idle: the receipt says what runs next all the same.
+        self.assertEqual(self.web.acks[-1]["message"], "已转给任务进程停止 #4；后面还有 1 条排着的消息会接着做")
         self.jobs[TOPIC] = [queued]
         self.web.op("stop", 2, "op-9", TOPIC)
         with mock.patch("covey.app.runner_ipc.forward_card_action", return_value=True) as forward:
             self.sync.inbox_once()
         self.assertEqual(forward.call_args.args[3]["job_id"], "5")
+        self.assertEqual(self.web.acks[-1]["message"], "已转给任务进程停止 #5")
 
     def test_a_settings_change_is_pushed_and_acked_before_the_next_one_in_the_batch_runs(self):
         order = []

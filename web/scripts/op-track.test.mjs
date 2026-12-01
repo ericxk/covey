@@ -121,6 +121,10 @@ test('停止回执后跟得久（T1130）：任务进程停下、推来要回执
   assert.deepEqual(plan.follow.map(K.pullId), ['turns:t1'], 'follow 里照旧没有快照');
   // 话题页没开着（看板上停的）：follow 本来就带快照，不另补
   assert.equal(K.pullPlan({ kind: 'stop', topic_key: 't1', payload: {} }, false).done, undefined);
+  // 第一次取齐就看到停了（Neon 评审 #4）：同时取的快照可能还是旧的，也补取一次
+  const first = clock(() => null);
+  assert.equal(await K.settle({ now: first.now, sleep: first.sleep, pull: first.pull, view: () => ({}) }, plan, { phase: 'done', message: '' }, () => true, K.settleMs('stop')), true);
+  assert.deepEqual(first.pulls.map((x) => x.id), ['turns:t1', 'snapshot', 'snapshot']);
   // 一直没停下：最长 15 秒，每 500 毫秒一次
   const never = clock(() => null);
   assert.equal(await K.settle({ now: never.now, sleep: never.sleep, pull: never.pull, view: () => ({}) }, plan, { phase: 'done', message: '' }, () => false, K.settleMs('stop')), false);
@@ -179,6 +183,18 @@ test('预期的新状态：你的话出现、问题收起、话题停了、新�
   assert.equal(stop({ snap: { topics: [{ key: 't', tone: 'queued' }], questions: [] } }), false);
   assert.equal(stop({ snap: { topics: [{ key: 't', tone: 'cancelled' }], questions: [] } }), true);
   assert.equal(stop({}), false, '什么数据都没有不算看到');
+  // 回执写着停的是 #4（Neon 评审 #6）：#4 不在跑就算停下，后面排着的 #5 接着开跑也一样；#4 还在跑不算
+  const stop4 = K.expectation({ op_id: 'o', kind: 'stop', topic_key: 't', payload: {} }, before, '已转给任务进程停止 #4；后面还有 1 条排着的消息会接着做');
+  const run = (job) => ({ ...turn(`t:${job}`, 'agent', '', job, 'running'), job_id: String(job) });
+  assert.equal(stop4({ turns: { topic: { state: '在做' }, turns: [run(4)] } }), false);
+  assert.equal(stop4({ turns: { topic: { state: '在做' }, turns: [run(5)] } }), true);
+  assert.equal(stop4({ turns: { topic: { state: '在做' }, turns: [] } }), false, '轮次已没了在跑的，话题还在做：再等推来');
+  assert.equal(stop4({ turns: { topic: { state: '已停止' }, turns: [] } }), true);
+  // 只在等你时点的停止（Neon 评审 #5）：题收掉才算办完
+  assert.equal(stop({ turns: { topic: { state: '等你' }, turns: [], question: { token: 'q', state: 'open' } } }), false);
+  assert.equal(stop({ turns: { topic: { state: '已停止' }, turns: [], question: { token: 'q', state: 'closed' } } }), true);
+  assert.equal(stop({ snap: { topics: [{ key: 't', tone: 'waiting' }], questions: [{ token: 'q', topic_key: 't' }] } }), false);
+  assert.equal(stop({ snap: { topics: [{ key: 't', tone: 'cancelled' }], questions: [{ token: 'q', topic_key: 'other' }] } }), true);
   assert.equal(K.expectation({ op_id: 'o', kind: 'stop', topic_key: 't', payload: { collab: 'c1' } }, before), null);
   const rec = K.expectation({ op_id: 'o', kind: 'recover', topic_key: 't', payload: { action: 'continue', job_id: '3' } }, before);
   assert.equal(rec({ turns: { topic: { state: '已停止' }, turns: [turn('t:1', 'agent', '')] } }), false);
@@ -273,7 +289,16 @@ test('同一件事在页面上有几处按钮（停住的一轮、右栏总览�
   assert.match(so, /export function useOutboxOp\(shareKey\?: string\)/u);
   assert.match(so, /\(\) => !keep && !shareKey && !alive\.current/u);
   // 停止：先发请求，再写“正在停…”（点击里直接 setState 会先整页重画一遍）
-  assert.match(read('cv/Conversation.tsx'), /window\.setTimeout\(\(\) => setStopOp\(/u);
+  const conv = read('cv/Conversation.tsx');
+  assert.match(conv, /window\.setTimeout\(\(\) => setStopOp\(/u);
+  // Neon 评审 #3（T1130）：失败比 0 毫秒定时器先回来时不复活；同一帧连点只发一条；只对点的时候在跑的那个任务锁着；15 秒到点放开
+  assert.match(conv, /stopFailed\.current\.has\(id\) \|\| cur\?\.id === id \? cur : \{ id, posted: false, job \}/u);
+  assert.match(conv, /if \(stopClicked\.current\) return;/u);
+  assert.match(conv, /\(!stopOp\.job \|\| stopOp\.job === liveJob\)/u);
+  assert.match(conv, /Math\.max\(0, 15000 - \(Date\.now\(\) - stopTr\.at\)\)/u);
+  // 专项页负责人的对话：停止带 room，回执后连大厅一起取（Neon 评审 #4）
+  assert.match(conv, /payload: room\?\.lead \? \{ room: true \} : \{\}/u);
+  assert.deepEqual(K.pullPlan({ kind: 'stop', topic_key: 'lead', payload: { room: true } }).follow.map(K.pullId), ['turns:lead', 'room']);
 });
 
 test('交过的题等新状态时，题面照话题的发件行锁住：刷新、换页面回来、另一个窗口都不让再点一次（T837）', () => {

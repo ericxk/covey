@@ -652,6 +652,11 @@ class Ops:
             else:
                 app.controls.cancel_reply_job_from_card(stop_ctx, action, chat, message)
                 said.append(f"已请求停止 #{job.job_id}")
+            # What runs next all the same: the page waits for #N to stop, not for the topic to be idle (Neon review #6, T1130).
+            later = sum(1 for each in self.runtime.jobs.topic_jobs(topic, chat) if each is not job and job_stage(each) == "queued"
+                        and not getattr(each, "cancelled_before_start", False))
+            if later:
+                said.append(f"后面还有 {later} 条排着的消息会接着做")
         if waiting:
             from covey.app import binding
             binding.retire_open_questions(self.env.topics, app, ctx, chat, reason="web_stop", job_status="cancelled", by="web",

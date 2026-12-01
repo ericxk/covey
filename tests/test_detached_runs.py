@@ -748,6 +748,23 @@ class BridgeSideTests(UnifiedCase):
                          ("interrupted", "sigterm", "pending", "restarted"))
         self.assertEqual(recovery.call_args.args[1]["auto_retry_state"], "pending")
 
+    def test_a_runner_that_exited_before_a_look_saw_it_done_still_tells_the_page(self):
+        """T1130: a stopped turn with nothing to upload exits within the 0.5 s between two looks, so the Bridge settles it in
+        finish_detached and never in release_done; the page is told there too, and the index of jobs/ reads its record again first."""
+        app, ctx, directory, _ = self.running_job(runner=False)
+        upsert_job_record(ctx.state_dir, "task-7", status="cancelled")
+        job = BridgeReplyJob(job_id=7, user_text="hi", chat_id="chat", message_id="task-7", timeout=0,
+                             topic_id=ctx.topic_id, harness_id=app.spec.name, reply_to_message_id="task")
+        told, order = [], []
+        sync = SimpleNamespace(task_ended=lambda topic: (told.append(topic), order.append("told")))
+        with mock.patch.object(self.app, "web_sync", sync, create=True), \
+                mock.patch.object(detached, "invalidate_directory", side_effect=lambda path, name: order.append(("again", path.name, name))):
+            detached.finish_detached(self.app, app, job, ctx, directory)
+        self.assertEqual(told, [ctx.topic_id])
+        self.assertEqual(order, [("again", "jobs", "task-7.json"), "told"])
+        with mock.patch.object(self.app, "web_sync", None, create=True):
+            detached.finish_detached(self.app, app, job, ctx, directory)  # No page: nothing to tell, nothing raised.
+
     def test_a_runner_gone_mid_turn_has_its_stop_relayed_and_its_pending_relay_taken(self):
         # W1-F step 6 (T891 B4): a turn the butler handed on whose runner was killed left the top level silent; the Bridge
         # relays its 停住了 once nothing goes on by itself, and takes a 做完了 the runner left waiting for its chat.
