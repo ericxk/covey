@@ -1,15 +1,22 @@
 """core/storage_watch.py, app/storage_alerts.py and the diagnostics' lines (T784): a write refused for want of space is
 kept, told once and said by the doctor; a lock or a record read that hangs has its stack logged once."""
 import errno
+import json
+import os
+import shutil
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from covey.app import storage_alerts
 from covey.app.storage_alerts import StorageAlerts, alert_text
-from covey.core import locks, loops, storage_watch
+from covey.app import web_collect
+from covey.core import locks, loops, state, storage_watch, trace_store
+from covey.core import store as store_module
 from covey.service import doctor_words
 
 
@@ -97,6 +104,182 @@ class StorageWatchTests(unittest.TestCase):
                 with lock:
                     self.assertEqual(len(storage_watch._inflight), 1)
             self.assertEqual(storage_watch._inflight, {})
+
+
+FAKE_STACK = ("[<0>] rpc_wait_bit_killable+0x1e/0xa0 [sunrpc]\n[<0>] __rpc_execute+0x2c/0x3a0 [sunrpc]\n"
+              "[<0>] nfs4_do_open+0x1/0x2 [nfsv4]\n[<0>] 0xffffffffffffffff\n")
+
+
+class KernelSideTests(unittest.TestCase):
+    """P0 of keeping live state off the network disk: a step slow on the disk, or a web sync step left behind as stuck,
+    says where the kernel holds its thread (wchan, and the kernel stack where it may be read), not only its Python stack,
+    which ends at the open() an NFS call hangs in; off Linux, or without the right to, the line is as before."""
+
+    def setUp(self):
+        storage_watch.reset()
+        self.addCleanup(storage_watch.reset)
+        self.proc = Path(tempfile.mkdtemp(prefix="proc-"))
+        self.addCleanup(shutil.rmtree, self.proc, True)
+        for name, value in (("PROC_TASKS", str(self.proc)), ("LINUX", True)):
+            patched = mock.patch.object(storage_watch, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def fake(self, native_id, wchan="rpc_wait_bit_killable\n", stack=FAKE_STACK):
+        folder = self.proc / str(native_id)
+        folder.mkdir(exist_ok=True)
+        if wchan is not None:
+            (folder / "wchan").write_text(wchan)
+        if stack is not None:
+            (folder / "stack").write_text(stack)
+
+    def test_the_wchan_and_the_kernel_stack_are_read_and_each_left_out_when_it_cannot_be(self):
+        self.fake(101)
+        self.assertEqual(storage_watch.kernel_of(101), {
+            "wchan": "rpc_wait_bit_killable", "kernel": "rpc_wait_bit_killable ← __rpc_execute ← nfs4_do_open"})
+        self.fake(102, stack=None)  # /proc/<pid>/task/<tid>/stack without CAP_SYS_ADMIN: EACCES, as no file.
+        self.assertEqual(storage_watch.kernel_of(102), {"wchan": "rpc_wait_bit_killable"})
+        self.assertEqual(storage_watch.kernel_of(103), {})  # A thread that ended.
+        self.assertEqual(storage_watch.kernel_of(None), {})
+        with mock.patch.object(storage_watch, "LINUX", False):
+            self.assertEqual(storage_watch.kernel_of(101), {})
+        self.assertEqual(storage_watch.kernel_words({}), "")
+        self.assertEqual(storage_watch.kernel_words({"wchan": "0"}), "; wchan 0")
+
+    def test_a_slow_step_logs_its_kernel_side_its_kind_and_file_and_then_how_long_it_took(self):
+        self.fake(threading.get_native_id())
+        lines = []
+        with mock.patch.object(storage_watch, "_log", lines.append):
+            step = storage_watch.watched("读记录 jobs/x.json").enter()
+            started = storage_watch._inflight[id(step)][2]
+            row, = storage_watch.look(now=started + storage_watch.SLOW_SECONDS + 0.5)
+            self.assertEqual((row["op"], row["file"], row["wchan"]), ("读记录", "jobs/x.json", "rpc_wait_bit_killable"))
+            step.leave()
+            self.assertEqual(storage_watch.look(), [])
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(lines[0].startswith("slow 读记录 jobs/x.json: 2.5 s so far, at "), lines[0])
+        self.assertIn("test_storage_watch.py", lines[0])
+        self.assertTrue(lines[0].endswith("; wchan rpc_wait_bit_killable; kernel at rpc_wait_bit_killable ← __rpc_execute"
+                                          " ← nfs4_do_open"), lines[0])
+        self.assertRegex(lines[1], r"^slow 读记录 jobs/x\.json ended after \d+(\.\d)? s$")
+        self.assertEqual(storage_watch.snapshot()["slow"][0]["ended"], True)
+
+    def test_without_the_kernel_side_the_line_is_as_before(self):
+        lines = []
+        with mock.patch.object(storage_watch, "_log", lines.append), mock.patch.object(storage_watch, "LINUX", False):
+            step = storage_watch.watched("等锁 LOCK").enter()
+            storage_watch.look(now=storage_watch._inflight[id(step)][2] + 3)
+            step.leave()
+        self.assertNotIn("wchan", lines[0])
+        self.assertNotIn("wchan", storage_watch.snapshot()["slow"][0])
+
+    def test_a_worker_step_left_behind_says_where_its_thread_hangs(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def hangs_on_the_disk():
+            release.wait(10)
+        worker = loops.Worker("test-step")
+        with self.assertRaises(loops.Stuck) as caught:
+            worker.call(hangs_on_the_disk, 0.2)
+        self.assertTrue(caught.exception.trace.startswith("at "), caught.exception.trace)
+        self.assertIn("hangs_on_the_disk", caught.exception.trace)
+        release.set()
+        worker.thread.join(5)
+        self.assertEqual(loops.Stuck().trace, "")
+        self.assertEqual(storage_watch.thread_words(worker.thread), "")  # Ended: nothing to say.
+
+    @unittest.skipUnless(os.path.exists(f"/proc/self/task/{threading.get_native_id()}/wchan"), "no /proc wchan here")
+    def test_on_linux_a_waiting_threads_wchan_is_read(self):
+        release, ready = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        thread = threading.Thread(target=lambda: (ready.set(), release.wait(10)), daemon=True)
+        thread.start()
+        ready.wait(5)
+        time.sleep(0.05)
+        with mock.patch.object(storage_watch, "PROC_TASKS", "/proc/self/task"):
+            found = storage_watch.kernel_of(thread.native_id)
+            words = storage_watch.thread_words(thread)
+        release.set()
+        thread.join(5)
+        self.assertTrue(found.get("wchan"), found)  # Asleep in the kernel: a futex wait, not "0".
+        self.assertIn("; wchan ", words)
+
+
+class Recorder:
+    """storage_watch.watched, recording what each step is."""
+    seen = []
+
+    def __init__(self, what):
+        self.what = what
+        Recorder.seen.append(what)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def enter(self):
+        return self
+
+    def leave(self):
+        pass
+
+
+class WatchedReadsTests(unittest.TestCase):
+    """The reads of the record index's catch-up (core/store.py: the directory's stat and listing, the journal's stat and read,
+    .index, each record's stat and read), topic.json and other JSON read with read_json, traces/, and the web page's stat of a
+    topic's files are each watched, named by their kind and file: a hang in any of them is logged with its stack."""
+
+    def setUp(self):
+        Recorder.seen = []
+        root = Path(tempfile.mkdtemp(prefix="watched-reads-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        self.root = root
+        for target, name, value in ((storage_watch, "watched", Recorder), (store_module, "FRESH_SECONDS", 0.0)):
+            patched = mock.patch.object(target, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def elsewhere(self, folder, name, **record):
+        """Another process's write: noted in the folder's journal, not told to this process's store."""
+        temp = folder / f".{name}.tmp"
+        temp.write_text(json.dumps(record))
+        temp.replace(folder / name)
+        store_module.note_change(folder, name)
+
+    def test_the_catch_up_watches_each_read_of_the_disk(self):
+        jobs = self.root / "jobs"
+        jobs.mkdir()
+        self.elsewhere(jobs, "a.json", topic_id="t", job_id=1)
+        store = store_module.JsonDirectoryStore(jobs)
+        self.assertEqual(len(store.query(topic_id="t")), 1)
+        first = set(Recorder.seen)
+        for what in ("查目录 jobs", "列目录 jobs", "查文件 jobs/.journal", "读文件 jobs/.index", "查文件 jobs/a.json",
+                     "读记录 jobs/a.json"):
+            self.assertIn(what, first)
+        Recorder.seen = []
+        self.elsewhere(jobs, "b.json", topic_id="t", job_id=2)
+        self.assertEqual(len(store.query(topic_id="t")), 2)  # From the journal's new line.
+        for what in ("查文件 jobs/.journal", "读文件 jobs/.journal", "查文件 jobs/b.json", "读记录 jobs/b.json"):
+            self.assertIn(what, Recorder.seen)
+        self.assertNotIn("列目录 jobs", Recorder.seen)
+
+    def test_topic_json_traces_and_the_web_pages_stat_are_watched(self):
+        topic = "0" * 64
+        path = self.root / "topics" / topic / "topic.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"topic_number": 7}))
+        self.assertEqual(state.read_json(path), {"topic_number": 7})
+        self.assertIn("读文件 000000000000/topic.json", Recorder.seen)
+        self.assertIsNotNone(web_collect.file_stamp(path))
+        self.assertIn("查文件 000000000000/topic.json", Recorder.seen)
+        Recorder.seen = []
+        self.assertIsNone(trace_store.load_trace(self.root, {"key": "k"}))
+        self.assertTrue(Recorder.seen and all(what.startswith("查文件 traces/") for what in Recorder.seen), Recorder.seen)
+        self.assertEqual(storage_watch.named("/absolute/state/jobs/x.json"), "jobs/x.json")
+        self.assertEqual(storage_watch.named("x.json"), "x.json")
 
 
 class StorageAlertTests(unittest.TestCase):

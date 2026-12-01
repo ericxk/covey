@@ -547,6 +547,7 @@ class StuckTest(WebCase):
         threads[0].join(5)
         threads[1].join(5)
         self.assertEqual(len([line for line in self.logs if "web sync push stuck" in line]), 1)
+        self.assertIn("; thread at ", [line for line in self.logs if "web sync push stuck" in line][0])  # The stuck thread's stack.
         self.assertEqual(resets, [1])
         self.assertIsNot(threads[0], threads[1])
         self.assertIs(threads[1], threads[2])

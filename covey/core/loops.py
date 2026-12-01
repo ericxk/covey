@@ -47,7 +47,13 @@ def every(runtime, seconds, *steps, args=(), isolate=""):
 
 
 class Stuck(Exception):
-    """A step that did not end within its time."""
+    """A step that did not end within its time. ``trace``: where its thread was when it was left behind, for the caller's
+    log line (core/storage_watch.py thread_words: its Python stack and, on Linux, its wchan and kernel stack); '' when
+    unknown."""
+
+    def __init__(self, trace=""):
+        super().__init__()
+        self.trace = trace
 
 
 class Worker:
@@ -71,7 +77,8 @@ class Worker:
 
     def call(self, step, seconds, moved=None):
         """``step``'s value (its exception is raised here). Stuck when it has not ended ``seconds`` after it began, or, with ``moved`` (the
-        monotonic time of the step's last progress), ``seconds`` after its last progress: a long first push that keeps sending is not stuck."""
+        monotonic time of the step's last progress), ``seconds`` after its last progress: a long first push that keeps sending is not stuck.
+        The Stuck says where this Worker's thread was then (``trace``)."""
         self.steps.put(step)
         last = time.monotonic()
         while True:
@@ -81,8 +88,9 @@ class Worker:
             except queue.Empty:
                 newer = moved() if moved is not None else 0.0
                 if newer <= last:
+                    trace = storage_watch.thread_words(self.thread)  # Before anything else: where it is stuck now.
                     self.steps.put(None)
-                    raise Stuck from None
+                    raise Stuck(trace) from None
                 last = newer
         if exc is not None:
             raise exc

@@ -538,6 +538,9 @@ class StuckLoopTest(SweepCase):
             loop.step(time.time())
             old = loop.left[0].thread
             self.assertTrue(any("project loop stuck" in line and f"project:{PID}" in line for line in self.logs), self.logs)
+            stuck = [line for line in self.logs if "project loop stuck" in line][0]
+            self.assertIn("; thread at ", stuck)  # Where the left-behind thread hung: its stack (and its wchan on Linux).
+            self.assertIn(" unread", stuck)
             began = time.monotonic()
             loop.step(time.time() + triage.DEADLINE + 1)
             self.assertLess(time.monotonic() - began, 5)

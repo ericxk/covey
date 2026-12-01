@@ -21,6 +21,7 @@ import tempfile
 import threading
 from pathlib import Path
 
+from covey.core import storage_watch
 from covey.core.locks import resource_lock
 from covey.core.state import write_private_text
 from covey.core.logs import append_private_text
@@ -85,11 +86,12 @@ def _gzipped(path: Path) -> Path:
 def _replay(path: Path) -> dict:
     flat: dict = {}
     try:
-        if path.suffix == ".gz":
-            with gzip.open(path, "rt", encoding="utf-8") as handle:
-                lines = handle.read().splitlines()
-        else:
-            lines = path.read_text(encoding="utf-8").splitlines()
+        with storage_watch.watched("读文件 " + storage_watch.named(path)):  # The web page reads a task's on the network disk.
+            if path.suffix == ".gz":
+                with gzip.open(path, "rt", encoding="utf-8") as handle:
+                    lines = handle.read().splitlines()
+            else:
+                lines = path.read_text(encoding="utf-8").splitlines()
     except (OSError, EOFError):
         return {}
     for line in lines:
@@ -141,7 +143,9 @@ def save_trace(state_dir: Path, key: str, snapshot: dict) -> None:
 def _saved(path: Path) -> dict:
     """What the task's file holds, plain or gzipped; {} without one."""
     for candidate in (path, _gzipped(path)):
-        if candidate.exists():
+        with storage_watch.watched("查文件 " + storage_watch.named(candidate)):
+            there = candidate.exists()
+        if there:
             flat = _replay(candidate)
             if flat:
                 return flat

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from covey.app import owner_ledger, owner_send, pins, project_lead, project_loop, revisits as revisit_rules, topic_links, web_images, web_pairing, web_room, web_said, web_session, web_switch, web_turns
 from covey.app.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import board_read, collab, collab_records, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, web_sync
+from covey.core import board_read, collab, collab_records, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, storage_watch, store, topic_first, turn_source, web_sync
 from covey.core import owner_send as owner_send_records
 from covey.core import memory as core_memory
 from covey.core import progress as turn_progress
@@ -1677,7 +1677,8 @@ def file_stamp(path):
     """(inode, mtime, size) of the file or folder at ``path``, None when there is none: every writer of a record replaces it whole (the
     inode moves), history.jsonl grows."""
     try:
-        stat = Path(path).stat()
+        with storage_watch.watched("查文件 " + storage_watch.named(path)):  # A stat of a topic.json that hangs is logged.
+            stat = Path(path).stat()
     except OSError:
         return None
     return stat.st_ino, stat.st_mtime_ns, stat.st_size

@@ -353,7 +353,8 @@ class WebSync:
         it, the step's start) is logged and left behind: ``reset()`` drops what it was building and the next step runs in a new Worker
         (none while MAX_LEFT left-behind ones are still stuck). With ``again``, a step that returned something (the inbox's new operations)
         is followed by the next at once: the page's next click is waiting. With ``wake`` (an Event), setting it ends the wait between two
-        steps that went well early, HOT_GAP after the last at the least. ``where()``: what a step left behind was at, for its log line."""
+        steps that went well early, HOT_GAP after the last at the least. ``where()``: what a step left behind was at, for its log line,
+        which also has the stuck thread's stack and, on Linux, its wchan and kernel stack (core/loops.py Stuck ``trace``)."""
         limit = STUCK_SECONDS if stuck is None else stuck
         worker, left = Worker(f"web-{label}-step"), []
         while not self.runtime.shutdown.is_set():
@@ -366,10 +367,11 @@ class WebSync:
                 if self.down.pop(label, 0):
                     self.runtime.log(f"web sync {label} recovered")
                 wait = 0 if again and got else seconds()
-            except Stuck:
+            except Stuck as stuck:
                 left = [each for each in (*left, worker) if each.thread.is_alive()]
                 at = f", at: {where() or 'its end'}" if where is not None else ""
-                self.runtime.log(f"web sync {label} stuck: a step has not moved in {limit} s{at}; left behind ({len(left)} so far)")
+                thread = f"; thread {stuck.trace}" if stuck.trace else ""  # Its stack, and the kernel's wchan on Linux.
+                self.runtime.log(f"web sync {label} stuck: a step has not moved in {limit} s{at}; left behind ({len(left)} so far){thread}")
                 began = time.monotonic()
                 while len(left) >= MAX_LEFT and time.monotonic() - began < LEFT_WAIT and not self.runtime.shutdown.wait(
                         min(limit, LEFT_WAIT)):

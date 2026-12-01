@@ -367,7 +367,8 @@ class JsonDirectoryStore:
         if not self.seeded:
             self._seed(now)
         try:
-            stat = self.directory.stat()
+            with storage_watch.watched("查目录 " + self.directory.name):
+                stat = self.directory.stat()
             signature = (stat.st_ino, stat.st_mtime_ns)
         except FileNotFoundError:
             signature = None
@@ -425,7 +426,8 @@ class JsonDirectoryStore:
             if not self.journaled or self.fields or self.invalid:
                 return
         try:
-            saved = json.loads((self.directory / INDEX).read_text())
+            with storage_watch.watched(f"读文件 {self.directory.name}/{INDEX}"):
+                saved = json.loads((self.directory / INDEX).read_text())
             position = tuple(saved["journal"])
             entries = {name: (int(inode), dict(fields)) for name, (inode, fields) in saved["entries"].items()
                        if _record_name(name)}
@@ -465,7 +467,7 @@ class JsonDirectoryStore:
     def _list(self):
         """Name -> inode number of each record file (_record_name), without a stat per file."""
         try:
-            with os.scandir(self.directory) as entries:
+            with storage_watch.watched("列目录 " + self.directory.name), os.scandir(self.directory) as entries:
                 return {e.name: e.inode() for e in entries if _record_name(e.name)}
         except OSError:
             return {}
@@ -475,7 +477,8 @@ class JsonDirectoryStore:
         if not self.journaled:
             return None
         try:
-            stat = os.stat(self.directory / JOURNAL)
+            with storage_watch.watched(f"查文件 {self.directory.name}/{JOURNAL}"):
+                stat = os.stat(self.directory / JOURNAL)
         except OSError:
             return None
         return stat.st_ino, stat.st_size
@@ -490,12 +493,13 @@ class JsonDirectoryStore:
         inode, offset = position
         path = self.directory / JOURNAL
         try:
-            stat = os.stat(path)
+            with storage_watch.watched(f"查文件 {self.directory.name}/{JOURNAL}"):
+                stat = os.stat(path)
             if stat.st_ino != inode or stat.st_size < offset:
                 return None
             data = b""
             if stat.st_size > offset:
-                with open(path, "rb") as handle:
+                with storage_watch.watched(f"读文件 {self.directory.name}/{JOURNAL}"), open(path, "rb") as handle:
                     if os.fstat(handle.fileno()).st_ino != inode:  # Replaced since the stat.
                         return None
                     handle.seek(offset)
@@ -553,10 +557,16 @@ class JsonDirectoryStore:
 
     def _sample(self, path, again):
         first = next(self.marks)
-        if again and not (path.suffix == '.json' and path.exists()):  # What the scan's glob would find.
+        if again and not (path.suffix == '.json' and self._there(path)):  # What the scan's glob would find.
             return path.name, first, next(self.marks), None, None, False
         name, fingerprint, record = self._read(path)
         return name, first, next(self.marks), fingerprint, record, True
+
+    @staticmethod
+    def _there(path):
+        """``path.exists()``, watched (core/storage_watch.py): a stat on NFS can hang as an open does."""
+        with storage_watch.watched("查文件 " + storage_watch.named(path)):
+            return path.exists()
 
     def _merge(self, seen):
         """Put ``seen`` (_observe) in, under ``lock``: (whether a record's fields changed, the names to read again). A
@@ -612,7 +622,8 @@ class JsonDirectoryStore:
         """(name, fingerprint, record) of one file; the record this store has when the file is unchanged,
         None when it cannot be read or is not an object. Reads only: the scans run it in parallel."""
         try:
-            st = path.stat()
+            with storage_watch.watched("查文件 " + storage_watch.named(path)):
+                st = path.stat()
         except OSError:
             return path.name, None, None
         fingerprint = (st.st_ino, st.st_mtime_ns, st.st_size)
@@ -620,7 +631,7 @@ class JsonDirectoryStore:
         if fingerprints.get(path.name) == fingerprint and path.name in records:  # A failed read is tried again.
             return path.name, fingerprint, records[path.name]
         try:
-            with storage_watch.watched("读记录 " + path.name):
+            with storage_watch.watched("读记录 " + storage_watch.named(path)):
                 value = json.loads(path.read_text())
         except (OSError, ValueError):
             return path.name, fingerprint, None

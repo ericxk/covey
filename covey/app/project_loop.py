@@ -1141,8 +1141,8 @@ class ProjectLoop:
         self.moved, self.at, self.slowest = began, "", ("", 0.0)
         try:
             self.worker.call(lambda: self.tick(now, generation), STUCK_SECONDS, lambda: self.moved)
-        except Stuck:
-            return self.leave_behind()
+        except Stuck as stuck:
+            return self.leave_behind(stuck.trace)
         except Exception as exc:  # noqa: BLE001 - the next look runs all the same
             self.runtime.log(f"{self.name} step failed: {type(exc).__name__}")
         took = time.monotonic() - began
@@ -1151,9 +1151,10 @@ class ProjectLoop:
             where, longest = self.slowest
             self.runtime.log(f"project loop slow: a look took {took:.0f} s, the longest part {longest:.0f} s at {where or '?'}")
 
-    def leave_behind(self) -> None:
+    def leave_behind(self, trace="") -> None:
         """The look stuck: its thread is left to it, the project it was at left out while that thread lives, and the next look runs
-        in a new Worker (after waiting for one of MAX_LEFT left-behind ones to end, LEFT_WAIT seconds at most)."""
+        in a new Worker (after waiting for one of MAX_LEFT left-behind ones to end, LEFT_WAIT seconds at most). ``trace``: where the
+        stuck thread was (core/loops.py Stuck), at the end of the log line."""
         old, at = self.worker, self.at
         self.generation += 1
         self.left = [worker for worker in (*self.left, old) if worker.thread.is_alive()]
@@ -1161,7 +1162,7 @@ class ProjectLoop:
         if at.startswith("project:"):
             self.stuck[at.split(":", 1)[1]] = old.thread
         self.runtime.log(f"project loop stuck: a look has not moved in {STUCK_SECONDS} s, at: {at or 'its start'}; "
-                         f"left behind ({len(self.left)} so far)")
+                         f"left behind ({len(self.left)} so far)" + (f"; thread {trace}" if trace else ""))
         began = time.monotonic()
         while len(self.left) >= MAX_LEFT and time.monotonic() - began < LEFT_WAIT and not self.runtime.shutdown.wait(10):
             self.left = [worker for worker in self.left if worker.thread.is_alive()]

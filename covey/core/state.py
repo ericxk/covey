@@ -12,6 +12,8 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from covey.core import storage_watch
+
 PRIVATE_DIR_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
 
@@ -132,9 +134,12 @@ _RAISE = object()
 
 def read_json(path: Path, default=_RAISE):
     """``json.loads(path.read_text())``: its OSError and ValueError reach the caller unchanged, but for a missing
-    file when ``default`` is given, which is returned instead."""
+    file when ``default`` is given, which is returned instead. The read is watched (core/storage_watch.py): a topic.json
+    or a config read that hangs on the network disk is logged with its stack."""
     try:
-        return json.loads(path.read_text())
+        with storage_watch.watched("读文件 " + storage_watch.named(path)):
+            text = path.read_text()
+        return json.loads(text)
     except FileNotFoundError:
         if default is _RAISE:
             raise
