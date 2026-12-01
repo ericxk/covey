@@ -1,13 +1,11 @@
 """账号与额度 at the Bridge (docs/quota.md): one thread that keeps the quota snapshots (core/quota.py) current, unless
 COVEY_QUOTA=0. Every TICK seconds the sources that are due are read (core/quota_sources.py ``refresh``: the extensions'
 sources, the commands and addresses of quota-sources.json, each at its own interval) and the agy
-snapshots are written from the accounts' state (backends/agy/accounts.py ``snapshots``: no account is asked), and so are the
-model gateways' daily quotas from their holds (core/quota_hold.py ``snapshots``: spent until when, nothing else is known). The page and the
+snapshots are written from the accounts' state (backends/agy/accounts.py ``snapshots``: no account is asked). The page and the
 failure cards read the files; the one thing sent from here is the owner's notice when a source has no account left to use or an
 account needs a sign-in again (app/quota_notice.py), after each look. The page's 刷新 reads at once (app/web_quota.py Refresher).
 
-A Bridge with nothing to read (no extension's source, no quota-sources.json, fewer than two agy accounts, no gateway with a
-daily quota it has used) starts no thread
+A Bridge with nothing to read (no extension's source, no quota-sources.json, fewer than two agy accounts) starts no thread
 (``wanted``, asked when the threads are listed: a source added later is read after the next restart). A
 quota-sources.json that may not be used (another user's, or others may write it) is written to the log once a change.
 """
@@ -17,18 +15,18 @@ import time
 
 from covey.app import pins, quota_notice
 from covey.backends.agy import accounts
-from covey.core import quota, quota_hold, quota_sources
+from covey.core import quota, quota_sources
 
 TICK = 60  # Seconds between looks.
 START_WAIT = 20  # Seconds after the Bridge starts before the first.
 
 
-def wanted(environ=None, state_dir=None) -> bool:
-    """Whether there is anything to read (see the module docstring); ``state_dir`` for the gateways used there."""
+def wanted(environ=None) -> bool:
+    """Whether there is anything to read (see the module docstring)."""
     if not quota_sources.enabled(environ):
         return False
     found, problem = quota_sources.sources(environ)
-    return bool(found or problem or accounts.configured(environ) or quota_hold.watched(state_dir))
+    return bool(found or problem or accounts.configured(environ))
 
 
 class QuotaWatch:
@@ -42,7 +40,7 @@ class QuotaWatch:
         self.failing = {}  # Source id -> why its last read failed, for the log line when that changes.
 
     def threads(self):
-        return ((self.name, self.run),) if wanted(state_dir=getattr(self.runtime, "state_dir", None)) else ()
+        return ((self.name, self.run),) if wanted() else ()
 
     def run(self, ctx) -> None:
         from covey.core.loops import every
@@ -64,7 +62,6 @@ class QuotaWatch:
         done = quota_sources.refresh(ctx.state_dir, found)
         self.note(ctx.state_dir, done)
         done += accounts.snapshots(ctx.state_dir)
-        done += quota_hold.snapshots(ctx.state_dir)
         self.tell(ctx)
         return done
 

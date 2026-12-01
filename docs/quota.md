@@ -2,7 +2,7 @@
 
 几个号、几个窗口、各自几点重置，Covey 用一种格式收：每个额度来源交一份**额度快照**（JSON）。Covey 只认这份快照，拿它画网页「账号与额度」、发提醒、写失败原因、定自动重试的时间。多一种来源，只要能写出这份 JSON 就行，页面不用改。
 
-来源有五种：
+来源有四种：
 
 | 来源 | 怎么拿 | 要配什么 |
 | --- | --- | --- |
@@ -10,7 +10,6 @@
 | 一条命令 | 命令的标准输出就是快照 | 数据根的 `quota-sources.json` |
 | 一个网址 | GET 拿到快照，带来源自己的只读令牌 | 数据根的 `quota-sources.json` |
 | Antigravity 多账号 | Covey 按 Antigravity 多账号的状态自己写，一个模型组一份 | 配了两个以上的号就有，见下文[Antigravity 多账号](#antigravity-多账号) |
-| 模型网关的每日额度 | Covey 按网关“每日额度用完”的记录自己写，一个网关一份 | 网关配了 `quota_pattern`、这个 Covey 用过它就有，见下文[模型网关的每日额度](#模型网关的每日额度) |
 
 `COVEY_QUOTA=0`（或 `off`）全部关掉：不读、不问，失败卡照旧。扩展给的来源写在扩展自己的说明里。没有任何来源时 Bridge 不起额度线程。
 
@@ -159,15 +158,6 @@ json.dump({"schema": 1, "title": "Claude · 我的 VPS", "collected_at": time.ti
 **邮箱和模型池**：页面上 agy 每个号写它登录的 Google 邮箱：取这个号自己的 `antigravity-cli/cli.log`（本机原来的登录在真实 HOME 的 `~/.gemini/antigravity-cli/`，其余号在它 `home` 目录下同路径）最后一行 `OAuth: authenticated successfully as <邮箱>`，写进快照的 `accounts[].login`；读不到时用状态里记着的上一个，都没有才显示 `agy-accounts.json` 里的名字。**只读这份日志，绝不读 `antigravity-oauth-token` 这类令牌文件。** 页面上一个号一行，画它有读数的模型池（最近一次 `/usage` 报了的组）和近 7 天跑过的模型池（看 `turns.jsonl` 的 group，写在各份 agy 快照的 `recent` 里），几个池在同一格上下排；都没有的备用号取任何号跑过的池，都没跑过就是 Gemini。模型池不写死：Gemini、Claude/GPT 两组之外，`/usage` 报出别的组时（`backends/agy/accounts.py` 的 `groups_of`），下一次写快照就多一份 `agy.<组>`，组名用 agy 自己给的名字。
 
 **页面上的读数**：agy 一个模型组一份快照（来源 `agy.gemini`、`agy.3p`），按状态现做：谁在用、谁用完到几点、谁要重新登录或暂停，加上每个号最近一次 `/usage` 的读数（换号时查的，或者你在页面上点「刷新」时查的；页面一期没有「暂停」「只用这个号」「查全部账号」的入口，`set_choice` 留在后端）。备用号从不定时去查，所以它的读数常是几小时前的，页面照实标出。
-
-## 模型网关的每日额度
-
-Codex、dsh 走的模型网关（[harnesses.md](harnesses.md#模型网关codex-与-dsh)）配了 `quota_pattern` 的，有一份每日额度，但网关不给剩多少，只在用完时回 403、说几点重置（[每日额度用完](harnesses.md#每日额度用完)）。所以页面上它只有一行、一个日窗口，写的就是 Covey 知道的那一点：
-
-- 用完了：“用完”，后面是恢复时刻（网关原话里的 `Resets at`），到点前新的一轮也停住；
-- 没用完：“—”，窗口名“用完才有读数”：剩多少一直读不到，不写成 100%。
-
-一个网关一份快照（来源 `daily.<网关名>`，`core/quota_hold.py` 的 `snapshots`），额度线程每分钟按 `<状态目录>/<网关名>/quota-hold.json` 写一次，不问网关。只写这个 Covey 用过的网关（状态目录里有它的文件夹：中继的日志、额度记录），没用过的不出现。快照写 `pooled: false`；用完时侧栏和飞书提醒说“<网关> 每日额度 用完了，最早 HH:MM 恢复”。
 
 ## 页面和提醒
 

@@ -52,42 +52,6 @@ def configure(test):
     return gateways.named("mygw")
 
 
-class QuotaPageTests(unittest.TestCase):
-    """账号与额度 (docs/quota.md 模型网关的每日额度): a used gateway with a daily quota is one row, spent until its reset."""
-
-    def setUp(self):
-        self.state = state_dir(self)
-        self.gateway = configure(self)
-
-    def test_a_used_gateway_is_one_row_spent_until_its_reset_and_nothing_read_meanwhile(self):
-        from covey.app import quota_notice, quota_watch, web_quota
-        from covey.core import quota
-        now = time.time()
-        self.assertEqual((quota_hold.snapshots(self.state, now), quota_hold.watched(self.state)), ([], ()))  # Never used.
-        self.assertFalse(quota_watch.wanted(state_dir=self.state))
-        (self.state / "mygw").mkdir()
-        self.assertTrue(quota_watch.wanted(state_dir=self.state))
-        self.assertEqual(quota_hold.snapshots(self.state, now), ["daily.mygw"])
-        entry = quota.Store(self.state).read("daily.mygw")
-        self.assertEqual((entry["kind"], entry["title"], entry["snapshot"]["pooled"]), ("command", "MyGW 每日额度", False))
-        row, = entry["snapshot"]["accounts"]
-        self.assertEqual((row["alias"], row["state"], row["windows"]),
-                         ("MyGW", "ok", [{"kind": "day", "label": quota_hold.UNREAD_LABEL, "used": None}]))  # Never 0.
-        quota_hold.note(self.state, self.gateway, spent_text(now + 3600), now=now)
-        quota_hold.snapshots(self.state, now)
-        row, = quota.Store(self.state).read("daily.mygw")["snapshot"]["accounts"]
-        self.assertEqual((row["state"], row["windows"][0]["used"], row["windows"][0]["label"]), ("spent", 1.0, "今日"))
-        self.assertAlmostEqual(row["available_at"], now + 3600, delta=1)
-        source = next(s for s in web_quota.view(self.state, now)["sources"] if s["id"] == "daily.mygw")
-        self.assertEqual((source["pooled"], source["expand"], source["dry"]), (False, True, True))
-        self.assertEqual(source["accounts"][0]["pools"][0]["windows"][0]["kind"], "day")
-        said, = quota_notice.facts(web_quota.view(self.state, now))["dry"].values()
-        self.assertTrue(said.startswith("MyGW 每日额度 用完了，最早 "), said)  # Its own quota: used up, not out of accounts.
-        quota_hold.snapshots(self.state, now + 3700)  # The reset came: nothing read again.
-        row, = quota.Store(self.state).read("daily.mygw")["snapshot"]["accounts"]
-        self.assertEqual((row["state"], row["windows"][0]["used"]), ("ok", None))
-
-
 class HoldTests(unittest.TestCase):
     def setUp(self):
         self.state = state_dir(self)

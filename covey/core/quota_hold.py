@@ -24,7 +24,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import gateways, quota
+from covey.core import gateways
 from covey.core.protocol import RESETS_AT
 from covey.core.state import read_json, write_json
 
@@ -258,50 +258,3 @@ def send_words(gateway, record, label, model, now=None, catalog=None):
     return (f"没有发给 {label}：它用的 {model} 走 {gateway.display}，{gateway.display} 额度在{clock(record['reset_at'], now)}"
             f" 恢复（所有模型共用这一份），先换配置：请主人在 {label} 的话题卡上点“🔁 换配置”{go}，"
             "或者用 project_topic_start 开新话题、选这些线路的模型。")
-
-
-# 账号与额度 (docs/quota.md 模型网关的每日额度): a gateway with a daily quota (``quota_pattern``) says how much is left nowhere
-# it can be asked, only, on a 403, that it is spent and when it resets. So its row on the page is just that: 用完 until the
-# reset while held, else nothing read ("—"). Written by app/quota_watch.py every look, one source a gateway this Covey has
-# used (its folder in the state directory: the relay's log, a hold).
-SOURCE_PREFIX = "daily."
-UNREAD_LABEL = "用完才有读数"  # The window's label while not held: what is left is never read.
-SNAPSHOT_TTL = 600
-
-
-def watched(state_dir) -> tuple:
-    """The gateways with a daily quota (``quota_pattern``) this Covey has used (their folder in ``state_dir``: the relay's
-    log, a hold), in gateways.all_gateways' order; none without a state directory."""
-    if state_dir is None:
-        return ()
-    return tuple(g for g in gateways.all_gateways() if g.quota_pattern and (Path(state_dir) / g.name).is_dir())
-
-
-def snapshot(state_dir, gateway, now=None) -> dict:
-    """The quota snapshot (core/quota.py) of ``gateway``'s daily quota: one row, spent until the reset while held."""
-    now = time.time() if now is None else now
-    hold = read(state_dir, gateway, now)
-    window = {"kind": "day", "label": "今日" if hold else UNREAD_LABEL, "used": 1.0 if hold else None}
-    if hold:
-        window.update(resets_at=hold["reset_at"], checked_at=hold["checked_at"])
-    row = {"alias": gateway.display, "state": quota.SPENT if hold else quota.OK,
-           "available_at": hold["reset_at"] if hold else None, "windows": [window]}
-    return quota.parse({"schema": quota.SCHEMA, "title": f"{gateway.display} 每日额度", "collected_at": now,
-                        "ttl": SNAPSHOT_TTL, "pooled": False, "accounts": [row]})
-
-
-def snapshots(state_dir, now=None) -> list:
-    """Every watched gateway this Covey has used gets its snapshot saved (``daily.<name>``); the source ids written."""
-    now = time.time() if now is None else now
-    store, written = quota.Store(state_dir), []
-    for gateway in watched(state_dir):
-        source = SOURCE_PREFIX + gateway.name
-        if not quota.SOURCE_ID.fullmatch(source):
-            continue
-        try:
-            data = snapshot(state_dir, gateway, now)
-        except ValueError:  # A display name that is nothing but what may not be shown.
-            continue
-        store.saved(source, "command", data, title=data.get("title") or gateway.display, now=now)
-        written.append(source)
-    return written
