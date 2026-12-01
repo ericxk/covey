@@ -61,7 +61,13 @@ class Hub:
         """The record stores of the channel's folders follow the disk on their own threads (JsonDirectoryStore.follow):
         once the start's first read of the records is done (app/unified.py warm_records)."""
         for folder in sorted(live_channel.FOLDERS):
-            directory_store(self.state / folder).follow()
+            store = directory_store(self.state / folder)
+            if folder not in ("jobs", "questions"):  # Those the start read; this one too, so no query reads a record later.
+                try:
+                    store.warm()
+                except Exception:  # noqa: BLE001 - only a head start: its follow thread catches up anyway
+                    pass
+            store.follow()
 
     def store(self, folder):
         return directory_store(self.state / folder)
