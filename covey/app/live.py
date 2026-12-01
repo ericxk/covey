@@ -42,6 +42,8 @@ class Hub:
         # Running tasks' traces and checkpoints (core/live_book.py): what the web page reads of them while they run.
         self.book = LiveBook(load=lambda key, start, end: trace_store.read_range(self.state, key, start, end), notify=notify)
         self.loader = None
+        self.waiters = {}  # run directory name -> Event: its runner said done, exit or request (app/detached.py)
+        self.waiters_lock = threading.Lock()
 
     def start(self):
         self.receiver.bind()
@@ -100,14 +102,29 @@ class Hub:
             self.book.on_trace(header["key"], header["s"], header["e"], header["full"], body)
         elif kind == "cp":
             self.book.on_checkpoint(header["key"], header["path"], header.get("st"), body)
+        elif kind == "run":
+            self.waiter(header["key"]).set()
         elif kind == "hello":
             self.runners[header["key"]] = {"pid": pid, "release": header.get("rel", ""), "why": header["why"],
                                            "at": time.time()}
             while len(self.runners) > 256:
                 self.runners.pop(next(iter(self.runners)))
 
+    def waiter(self, key):
+        """The Event a runner's signals set, for the watch of its run directory ``key`` (made when first asked)."""
+        with self.waiters_lock:
+            event = self.waiters.get(key)
+            if event is None:
+                event = self.waiters[key] = threading.Event()
+                while len(self.waiters) > 1024:
+                    self.waiters.pop(next(iter(self.waiters)))
+            return event
+
     def stop(self):
         self.stopped.set()
+        with self.waiters_lock:
+            for event in self.waiters.values():
+                event.set()  # The watches look at the stop now.
         live_channel.reset()
         checkpoints.use_live(None)
         self.receiver.wake()
@@ -139,6 +156,21 @@ def start_hub(state_dir, log):
 def hub():
     """The Bridge's Hub while it runs; None without one (off, or a task runner)."""
     return _hub
+
+
+def waiter(key):
+    """What app/detached.py watch_until_exit waits on besides its 0.5 s look: the Event the runner of run directory ``key``
+    sets with its done, exit and requests; None without the channel."""
+    current = _hub
+    return None if current is None else current.waiter(key)
+
+
+def forget_waiter(key, event):
+    current = _hub
+    if current is not None and event is not None:
+        with current.waiters_lock:
+            if current.waiters.get(key) is event:
+                del current.waiters[key]
 
 
 def book():

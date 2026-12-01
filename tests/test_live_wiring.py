@@ -129,6 +129,31 @@ class RunnerTraceTest(WiringCase):
         self.assertEqual(hub.book.checkpoint(str(self.state / "checkpoints" / "om_run.json"))["next_step"], "n")
 
 
+class SignalTest(WiringCase):
+    def test_a_runners_signal_wakes_the_watch_of_its_run_directory(self):
+        from covey.app import detached
+        hub = self.start()
+        event = live.waiter("om_sig")
+        sender = live_channel.Sender(self.state)
+        self.addCleanup(sender.close)
+        looks = []
+        gateway = mock.Mock()
+        gateway.runtime.shutdown.is_set.return_value = False
+
+        def here(directory):
+            looks.append(time.monotonic())
+            return len(looks) < 3
+        with mock.patch.object(detached, "here", side_effect=here), mock.patch.object(detached, "serve_requests"):
+            threading.Timer(0.05, sender.run, args=("om_sig", "exit")).start()
+            threading.Timer(0.1, sender.run, args=("om_sig", "request")).start()
+            begun = time.monotonic()
+            self.assertTrue(detached.watch_until_exit(gateway, None, None, None, self.root / "runs" / "om_sig"))
+        self.assertLess(time.monotonic() - begun, 0.45)  # Not two 0.5 s waits.
+        self.assertGreaterEqual(hub.counts["run"], 1)
+        self.assertNotIn("om_sig", hub.waiters)
+        self.assertIsNot(live.waiter("om_sig"), event)
+
+
 class BridgeWriteTest(WiringCase):
     def test_the_bridges_own_write_is_in_memory_before_its_listeners_hear(self):
         upsert_job_record(self.state, "om_b", status="queued", topic_id="t", job_id=1)

@@ -380,6 +380,7 @@ class RunnerLink:
             # Whose answer it carries on (app/answers.py continuation_source); a Bridge from before W1-B ignores it.
             **({"turn_source": dict(source)} if source else {}),
             "recovery_context": recovery_context, "deadline": deadline, "title": title, "display": display})
+        live.signal(self.directory.name, "request")  # The Bridge serves it now, not at its next look (0.5 s), when on.
         result = await_reply(self.directory / REPLIES / (op + ".json"), time.monotonic() + ENQUEUE_TIMEOUT + 3)
         if result is None:
             raise RuntimeError("后续任务入队未确认")

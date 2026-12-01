@@ -35,7 +35,7 @@ from pathlib import Path
 from covey.core import timing
 from covey.core.state import read_json, write_json
 from covey.core.store import invalidate_directory
-from covey.app import butler_asks, idle_compaction, knowledge_collect, memory_collect, memory_learn, butler_relay, owner_send, path_notes
+from covey.app import butler_asks, idle_compaction, knowledge_collect, live, memory_collect, memory_learn, butler_relay, owner_send, path_notes
 from covey.core import turn_words
 from covey.core.turn_words import interrupted_notice, retry_hint
 from covey.app.task_card import bind_record
@@ -165,15 +165,25 @@ def watch_until_exit(gateway, app, job, ctx, directory: Path, *, release=False) 
     """Serve the requests of the runner in ``directory`` while it lives (runner_here: its runner.json, else its wake.json)
     and once more after: True once it has exited. False when the bridge stops (the runner keeps going; the next bridge
     adopts it) or, with ``release``, when its job is done and release_done has freed its topic while it uploads."""
-    while here(directory):
+    signals = live.waiter(Path(directory).name)  # Its done, exit and requests at once, with the 本机实时通道 on.
+    try:
+        while here(directory):
+            serve_requests(gateway, app, job, ctx, directory)
+            if release and job_done(ctx, job, directory):
+                release_done(gateway, app, job, ctx, directory)
+                return False  # The topic's next task starts while this runner uploads.
+            if signals is None:
+                if gateway.runtime.shutdown.wait(0.5):
+                    return False
+            else:
+                if signals.wait(0.5):
+                    signals.clear()
+                if gateway.runtime.shutdown.is_set():
+                    return False
         serve_requests(gateway, app, job, ctx, directory)
-        if release and job_done(ctx, job, directory):
-            release_done(gateway, app, job, ctx, directory)
-            return False  # The topic's next task starts while this runner uploads.
-        if gateway.runtime.shutdown.wait(0.5):
-            return False
-    serve_requests(gateway, app, job, ctx, directory)
-    return True
+        return True
+    finally:
+        live.forget_waiter(Path(directory).name, signals)
 
 
 def job_done(ctx, job, directory: Path) -> bool:
