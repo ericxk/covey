@@ -7,6 +7,12 @@
  */
 import { useEffect, useState } from 'react';
 import { whenIdle } from '@client/src/lib/idle';
+import { bootQuiet } from '@client/src/lib/bootQuiet';
+
+/** 一次新冒出来超过这么多个（展开侧栏、展开“其余 N 个”、首屏整列换上），只记位置不动画（T1081 二期：侧栏展开一次起 80 多个动画，INP 592 毫秒） */
+export const FLIP_MAX_ADDED = 8;
+/** 这一批变化要不要动：上一次没有东西（刚展开、刚挂上）、一下冒出太多、冷启静默期里，都不动 */
+export const flipAnimates = (before: number, added: number, quiet: boolean): boolean => before > 0 && added <= FLIP_MAX_ADDED && !quiet;
 
 const MS = 200;
 const EASE = 'cubic-bezier(.22,1,.36,1)';
@@ -42,10 +48,10 @@ export function sameOrder(a: readonly unknown[], b: readonly unknown[]): boolean
  * 放到下一帧画之前（rAF）再量；只有条目增删、换了顺序才量了比、起动画；只改了字的，等浏览器空闲时（布局已经算好了）顺手记下新位置。
  * 系统开了“减少动态效果”时什么都不做。
  */
-export function useFlip<T extends HTMLElement>(selector: string): (node: T | null) => void {
+export function useFlip<T extends HTMLElement>(selector: string, enabled = true): (node: T | null) => void {
   const [box, setBox] = useState<T | null>(null);
   useEffect(() => {
-    if (!box || typeof MutationObserver === 'undefined' || typeof box.animate !== 'function') return undefined;
+    if (!enabled || !box || typeof MutationObserver === 'undefined' || typeof box.animate !== 'function') return undefined;
     const still: boolean = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
     if (still) return undefined;
     const pick = (): Element[] => [...box.querySelectorAll(selector)];
@@ -73,7 +79,8 @@ export function useFlip<T extends HTMLElement>(selector: string): (node: T | nul
       // 正在滑的先停下，量到的才是它真正的位置
       for (const el of els) for (const a of el.getAnimations()) if (a.id === ID) a.cancel();
       const now: Map<Element, number> = offsets(box, els);
-      if (animate) {
+      const added: number = els.reduce((n: number, el: Element) => (last.has(el) ? n : n + 1), 0);
+      if (animate && flipAnimates(lastEls.length, added, bootQuiet())) {
         for (const { el, dy } of moves(last, now, Math.max(box.clientHeight, 400) * 1.5)) {
           const a: Animation = dy === null
             ? el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MS, easing: 'ease-out' })
@@ -101,6 +108,6 @@ export function useFlip<T extends HTMLElement>(selector: string): (node: T | nul
       if (raf) window.cancelAnimationFrame(raf);
       cancelIdle?.();
     };
-  }, [box, selector]);
+  }, [box, selector, enabled]);
   return setBox;
 }

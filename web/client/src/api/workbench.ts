@@ -1,4 +1,5 @@
 import { axiosForBackend } from '@lark-apaas/client-toolkit/utils/getAxiosForBackend';
+import { snapshotQuery, type SnapshotAsk } from '@client/src/cv/snapshotQuery';
 import type {
   HomeResponse,
   LocateResponse,
@@ -21,6 +22,7 @@ import type {
   UploadPartRequest,
   UploadStartRequest,
   UploadStartResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryKeyResponse, SchedulesResponse, HomeFilesResponse,
+  SnapshotReply,
 } from '@shared/api.interface';
 
 /* ---- 灵敏度根治的几项可选契约（T1081，K1–K5）：类型由服务端一侧统一维护（shared/api.interface.ts，T1082 落地）。
@@ -43,7 +45,8 @@ const extra = (o?: ReqOpts): { headers?: Record<string, string>; signal?: AbortS
 /* 契约字段（K1 专项增量、K2/K3 has_more、K5 patched）已经进了 shared/api.interface.ts（T1082）：这里起几个别名，页面照用 */
 
 /** K1：快照（含专项增量、data_rev）；带 rev 且没变时服务端只回 { unchanged, data_rev, synced_at }（SnapshotUnchanged） */
-export type SnapshotWire = SnapshotResponse & { unchanged?: true };
+/** K1、K7（T1082 二期）：服务端真正发出来的快照（questions_unchanged 时没有 questions）和“没变”的短回执，类型在 shared */
+export type { SnapshotWire, SnapshotReply } from '@shared/api.interface';
 /** K2：话题轮次分页（limit、before），has_more 是还有更早的 */
 export type TurnsWire = TurnsResponse;
 /** K3：大厅分页（limit、before），has_more 是还有更早的 */
@@ -58,12 +61,9 @@ export async function fetchMe(): Promise<{ name: string | null; id?: string }> {
 
 /** since：上一份响应的 cursor（v38），只取这之后变过的话题；null 是整份。旧服务端不认 since，回的就是整份。
  * pinc=1（K1）：声明页面会并专项增量，新服务端配 since 只回变过的专项；rev（K1）：上一份的 data_rev，没变时新服务端只回 unchanged */
-export async function fetchSnapshot(since: string | null = null, o: ReqOpts & { rev?: string | null } = {}): Promise<SnapshotWire> {
-  const params: Record<string, string | number> = { pinc: 1 };
-  if (since) params.since = since;
-  if (since && o.rev) params.rev = o.rev;
-  const res = await axiosForBackend({ url: '/api/snapshot', method: 'GET', params, ...extra(o) });
-  return res.data as SnapshotWire;
+export async function fetchSnapshot(since: string | null = null, o: ReqOpts & SnapshotAsk = {}): Promise<SnapshotReply> {
+  const res = await axiosForBackend({ url: '/api/snapshot', method: 'GET', params: snapshotQuery(since, o), ...extra(o) });
+  return res.data as SnapshotReply;
 }
 
 /** 首屏和预取只取最近这么多轮（K2）；往上翻再按 before 分段取 */
@@ -113,8 +113,8 @@ export async function fetchHome(): Promise<HomeResponse> {
   const res = await axiosForBackend({ url: '/api/home', method: 'GET' });
   return res.data as HomeResponse;
 }
-export async function fetchProject(key: string): Promise<ProjectDetailResponse> {
-  const res = await axiosForBackend({ url: `/api/projects/${encodeURIComponent(key)}`, method: 'GET' });
+export async function fetchProject(key: string, o: ReqOpts = {}): Promise<ProjectDetailResponse> {
+  const res = await axiosForBackend({ url: `/api/projects/${encodeURIComponent(key)}`, method: 'GET', ...extra({ intent: 'user', ...o }) });
   return res.data as ProjectDetailResponse;
 }
 export async function fetchTopic(key: string): Promise<TopicDetailResponse> {

@@ -96,3 +96,22 @@ export function intentProps(to: string): {
     },
   };
 }
+
+/** 不是链接、点了用 navigate 跳的按钮（看板卡片上的“去回答”“打开话题”）：按下就记去向（高亮、进度条），点了照旧跳 */
+export function intentButton(to: string, go: () => void): {
+  onPointerDown: (e: { button?: number }) => void;
+  onPointerCancel: () => void;
+  onClick: () => void;
+} {
+  return {
+    onPointerDown: (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      intendDown(to);
+    },
+    onPointerCancel: () => clearIntent(),
+    onClick: () => {
+      intendGo(to);
+      go();
+    },
+  };
+}

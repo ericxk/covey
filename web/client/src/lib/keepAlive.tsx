@@ -1,14 +1,19 @@
-/* 一级页保活（T1081，底栏 Tab Keep-Alive）：看板、大厅、专项一览、话题列表挂上一次以后，切走时不卸载，只藏起来（React 19 的 <Activity>：
- * display:none，里面的 effect 全部停掉——轮询、计时器、订阅都停，切回来再接上）。DOM、滚动位置、展开收起、输入框里的字都留着，
- * 再点回来是瞬切，不再像以前每次进大厅都把几十上百轮重画一遍（手机二次进大厅实测 16.9 秒）。
- * 藏起来的那一页看到的是它离开时的路由位置（冻住，路由变了它不跟着重画）；isActive 由 usePaneActive() 读。
- * 不想保活：把 Shell.tsx 里 KEEP 清空，就退回普通的 <Outlet />。 */
-import React, { Activity, createContext, useContext, useLayoutEffect, useRef } from 'react';
+/* 一级页保活（T1081；二期重做）：常来回切的一级页挂上一次以后，切走时不卸载，只藏起来，再点回来是瞬切。
+ *
+ * 一期用 React 19 的 Activity 组件：藏起来是 display:none（浏览器拆掉这一页的排版树），切回来整页重新排版，里面的 layout effect
+ * 也全部重挂（读 scrollHeight、getBoundingClientRect 连着几次强制同步回流），T1087 实测手机二次进大厅 456 毫秒。现在：
+ * - 藏起来只是看不见、不占位、点不到（snappy.css 的 .kp-off：content-visibility:hidden + 绝对定位 + contain:strict，aria-hidden；
+ *   不用 inert：它往下传，切页那一下整页几千个节点都要重算样式），
+ *   排版树、滚动位置都留着，切回来第 0 帧只换这个 class；
+ * - 冻结挡板（FreezeGate）：藏着时外面怎么重画都不往里传；里面的取数和计时看 usePaneActive()，藏着时不订阅、不轮询、不跑；
+ * - 两帧解冻：露出来那一帧只换 class，下一帧（rAF + startTransition）才放开数据，把离开期间的变化补进来。
+ * 藏起来的那一页看到的是它离开时的路由位置（冻住）。不想保活：把 Shell.tsx 的 KEEP_* 清空，就退回普通的 <Outlet />。 */
+import React, { createContext, startTransition, useContext, useLayoutEffect, useMemo, useState } from 'react';
 import { UNSAFE_LocationContext, type Location, type NavigationType } from 'react-router-dom';
 
 const PaneActiveContext = createContext<boolean>(true);
 
-/** 这一页现在是不是露在外面（保活池里藏着的页是 false） */
+/** 这一页的数据现在是不是放开着（保活池里藏着、或刚露出来还没解冻的是 false）：取数、计时据它停 */
 export const usePaneActive = (): boolean => useContext(PaneActiveContext);
 
 export interface KeepSpec {
@@ -19,45 +24,35 @@ export interface KeepSpec {
   render: () => React.ReactNode;
 }
 
-/** 藏起来时滚动区滚到哪：藏之前一直记着，露出来时放回去（display:none 以后有的浏览器会把滚动位置清零） */
-function useKeepScroll(box: React.RefObject<HTMLDivElement | null>, active: boolean): void {
-  const tops = useRef<Map<Element, number>>(new Map());
-  useLayoutEffect(() => {
-    const el: HTMLDivElement | null = box.current;
-    if (!el) return undefined;
-    const on = (e: Event): void => {
-      const t: EventTarget | null = e.target;
-      if (t instanceof Element && el.contains(t)) tops.current.set(t, (t as HTMLElement).scrollTop);
-    };
-    el.addEventListener('scroll', on, { capture: true, passive: true });
-    return () => el.removeEventListener('scroll', on, { capture: true } as EventListenerOptions);
-  }, [box]);
-  useLayoutEffect(() => {
-    if (!active) return;
-    for (const [t, top] of tops.current) {
-      if (!t.isConnected) {
-        tops.current.delete(t);
-        continue;
-      }
-      const h = t as HTMLElement;
-      if (Math.abs(h.scrollTop - top) > 1) h.scrollTop = top;
-    }
-  }, [active]);
-}
+/** 冻结挡板的比较：没放开（open=false）时一律当没变，父组件重画不往里传（纯函数，单测在 scripts/sensitivity.test.mjs） */
+export const frozen = (_prev: { open: boolean }, next: { open: boolean }): boolean => !next.open;
 
-/** 池里的一页：active 时露出来、用真的路由位置；否则藏起来、用它离开时的位置 */
+const FreezeGate = React.memo(function FreezeGate({ children }: { open: boolean; children: React.ReactNode }) {
+  return <>{children}</>;
+}, frozen);
+
+/** 池里的一页：active 时露出来（第 0 帧只换 class），下一帧放开数据；藏起来时马上停 */
 const Pane = React.memo(function Pane({ active, location, how, render }: { active: boolean; location: Location; how: NavigationType; render: () => React.ReactNode }) {
-  const box = useRef<HTMLDivElement>(null);
-  useKeepScroll(box, active);
-  const ctx = React.useMemo(() => ({ location, navigationType: how }), [location, how]);
+  const [live, setLive] = useState<boolean>(active);
+  useLayoutEffect(() => {
+    if (!active) {
+      setLive(false);
+      return undefined;
+    }
+    if (live) return undefined;
+    const id: number = window.requestAnimationFrame(() => startTransition(() => setLive(true)));
+    return () => window.cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
+  const ctx = useMemo(() => ({ location, navigationType: how }), [location, how]);
   return (
-    <Activity mode={active ? 'visible' : 'hidden'}>
-      <div ref={box} className="kp" style={{ display: 'contents' }}>
-        <PaneActiveContext.Provider value={active}>
+    <div className={active ? 'kp' : 'kp kp-off'} aria-hidden={active ? undefined : true}>
+      <PaneActiveContext.Provider value={live}>
+        <FreezeGate open={live}>
           <UNSAFE_LocationContext.Provider value={ctx}>{render()}</UNSAFE_LocationContext.Provider>
-        </PaneActiveContext.Provider>
-      </div>
-    </Activity>
+        </FreezeGate>
+      </PaneActiveContext.Provider>
+    </div>
   );
 });
 
@@ -68,15 +63,15 @@ const Pane = React.memo(function Pane({ active, location, how, render }: { activ
 export function KeepAlivePool({ specs, location, how, fallback }: { specs: readonly KeepSpec[]; location: Location; how: NavigationType; fallback: React.ReactNode }): React.ReactElement {
   const active: KeepSpec | undefined = specs.find((s: KeepSpec) => s.match(location.pathname));
   // 每一页最后一次露着时的位置：池里有它就是去过。藏着的页拿到的位置对象不变，memo 挡住重画
-  const seen = useRef<Map<string, { location: Location; how: NavigationType }>>(new Map());
+  const [seen] = useState<Map<string, { location: Location; how: NavigationType }>>(() => new Map());
   if (active) {
-    const was = seen.current.get(active.path);
-    if (!was || was.location !== location || was.how !== how) seen.current.set(active.path, { location, how });
+    const was = seen.get(active.path);
+    if (!was || was.location !== location || was.how !== how) seen.set(active.path, { location, how });
   }
   return (
     <>
       {specs.map((s: KeepSpec) => {
-        const at = seen.current.get(s.path);
+        const at = seen.get(s.path);
         if (!at) return null;
         return <Pane key={s.path} active={s === active} location={at.location} how={at.how} render={s.render} />;
       })}

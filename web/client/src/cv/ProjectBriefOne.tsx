@@ -10,7 +10,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { MemoryIndex, ReportResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useMemoryIndex, useTurns } from '@client/src/hooks/use-workbench';
+import { useMemoryIndex, useTurns, useProjectFull } from '@client/src/hooks/use-workbench';
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
 import { TopicBadge } from './RoleAvatar';
 import { useTick } from './ui';
@@ -128,14 +128,19 @@ const Block: React.FC<{ title: string; n: number; tone: string; empty: string; c
 
 /** 负责人小面板（电脑右栏）：状态、最近一句、直接发出的输入框（发出后在这里看它在想、它的回复）、规矩和资料 */
 /** 右栏底部“记忆 N 条”：记忆页（v45）推了这个专项的条数就数在用的规矩、资料和决定，旧 Covey 数快照里专项带的规矩 */
-const memoryCount = (p: Pick<SnapshotProject, 'key' | 'memory'>, idx: MemoryIndex | null | undefined): number => {
+const memoryCount = (p: Pick<SnapshotProject, 'key' | 'memory' | 'memory_count'>, idx: MemoryIndex | null | undefined): number => {
   const c = idx?.on ? idx.scopes.find((x) => x.key === `p:${p.key}`)?.counts : undefined;
   if (idx?.on) return c ? (c.rule || 0) + (c.note || 0) + (c.decision || 0) : 0;
-  return p.memory?.length ?? 0;
+  // 精简快照（compact=1）不带正文：先认服务端给的条数（K1b），没有再数数组
+  return p.memory_count ?? p.memory?.length ?? 0;
 };
+/** 文件份数：同上，先认 library_count（K1b），没有再数（精简快照时由 useProjectFull 从详情补上） */
+const libraryCount = (p: Pick<SnapshotProject, 'library' | 'library_count'>): number => p.library_count ?? p.library?.length ?? 0;
 
 const LeadPanel: React.FC<{ lead: SnapshotTopic; p: SnapshotProject; base: string; now: number }> = ({ lead, p, base, now }) => {
   const mem: MemoryIndex | null | undefined = useMemoryIndex().data?.data;
+  // 精简快照没有条数（K1b 还没上）时，从专项详情补的正文里数
+  const full: SnapshotProject = useProjectFull(p).p;
   const [text, setText] = useState<string>('');
   const [sentAt, setSentAt] = useState<number>(0);
   const { data } = useTurns(lead.key);
@@ -175,8 +180,8 @@ const LeadPanel: React.FC<{ lead: SnapshotTopic; p: SnapshotProject; base: strin
       <div className="bo-railfoot">
         {/* B3：拆成两个链接，记忆进「记忆」页签，文件去放资料库的右栏（电脑上在对话页右边，手机上是「规矩、资料和文件」那页） */}
         <span className="bo-railln">
-          <Link to={`${base}/memory`} data-testid="brief-memory-link">记忆 {memoryCount(p, mem)} 条 ›</Link>
-          <Link to={`${base}/chat`} data-testid="brief-files-link">文件 {p.library?.length ?? 0} 份 ›</Link>
+          <Link to={`${base}/memory`} data-testid="brief-memory-link">记忆 {memoryCount(full, mem)} 条 ›</Link>
+          <Link to={`${base}/chat`} data-testid="brief-files-link">文件 {libraryCount(full)} 份 ›</Link>
         </span>
         <button type="button" className="btn sm pri" disabled={!text.trim()} onClick={send}>发出</button>
       </div>

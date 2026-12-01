@@ -9,7 +9,7 @@
  * 单次失败按退避接着取增量（pollMs），不再整份重取。
  * 状态（上一次整份的时刻、待校准的原因、切到后台的时刻、失败的次数）由 hooks/use-workbench.ts 的模块变量拿着，这里只算。 */
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import type { SnapshotWire } from '@client/src/api/workbench';
+import type { SnapshotWire } from '@shared/api.interface';
 
 /**
  * 长兜底：没有别的理由时，距上一次整份满 30 分钟也取一次整份。增量靠服务端按 _updated_at 找变过的话题，照不到的边角
@@ -97,14 +97,39 @@ export function pollMs(c: Calib, idle: boolean, base = 1000): number {
   return idle ? Math.max(base, IDLE_POLL_MS) : base;
 }
 
+/** 现在在哪类页（快照分级节拍用）：conv 话题页、大厅、专项对话（对话自己另取，快照只管侧栏角标）；quiet 设置、记忆、搜索这类；其余 board */
+export type PollPage = 'conv' | 'board' | 'quiet';
+export function pollPage(pathname: string): PollPage {
+  if (/^\/(butler|topics\/[^/]+|projects\/[^/]+\/(chat|t\/))/u.test(pathname)) return 'conv';
+  if (/^\/(settings|memory|search|usage|schedules|new)(\/|$)/u.test(pathname)) return 'quiet';
+  return 'board';
+}
+
+/**
+ * 快照隔多久取一次（T1081 二期，按页分级）：失败了照旧退避；对话页（大厅、话题）快照只管侧栏角标：碰过 20 秒内 2.5 秒、之后 4 秒；
+ * 设置、记忆、搜索：碰过 10 秒内 2.5 秒、之后 5 秒；看板、专项简报、话题列表：碰过 10 秒内 1.5 秒，30 秒内有在跑的 1.5 秒、没有 2.5 秒，
+ * 再往后有在跑的 3.5 秒、全站都没在跑 5 秒。一碰页面、离上次取过 2 秒以上就马上补取一次（use-workbench.ts watchPage）
+ */
+export function pagePollMs(c: Calib, page: PollPage, touchedAgo: number, running: boolean): number {
+  if (c.fails > 0) return pollMs(c, false);
+  if (page === 'conv') return touchedAgo < 20_000 ? 2500 : 4000;
+  if (page === 'quiet') return touchedAgo < 10_000 ? 2500 : 5000;
+  if (touchedAgo < 10_000) return 1500;
+  if (touchedAgo < 30_000) return running ? 1500 : 2500;
+  return running ? 3500 : 5000;
+}
+
 /**
  * 响应是不是一份快照（T876）：axios 遇到截断或不是 JSON 的响应体会原样返回字符串（或空串），以前直接当快照存进缓存，
  * 侧栏读 topics.filter 时整页报错（现网无头验收见过一次：一次 5 秒的慢响应之后）。不是就当这次取失败：缓存留着上一份，下一次取整份。
  */
 export function isSnapshot(v: unknown): v is SnapshotResponse {
-  const o = v as Partial<SnapshotResponse> | null;
-  return !!o && typeof o === 'object' && Array.isArray(o.topics) && Array.isArray(o.projects) && Array.isArray(o.questions);
+  const o = v as (Partial<SnapshotResponse> & { questions_unchanged?: unknown }) | null;
+  // K7：问题没变时（questions_unchanged）服务端不带 questions
+  return !!o && typeof o === 'object' && Array.isArray(o.topics) && Array.isArray(o.projects) && (Array.isArray(o.questions) || o.questions_unchanged === true);
 }
+
+const byUpdatedDesc = (a: SnapshotTopic, b: SnapshotTopic): number => b.updated_at - a.updated_at;
 
 /**
  * 专项并进上一份（K1）：响应不是专项增量（没有 projects_partial）就是它自己的整份；增量时变过的盖掉旧的、没变的留着、
@@ -145,29 +170,48 @@ export function mergeProjects(prev: readonly SnapshotProject[], res: SnapshotWir
  * 合出来的是一份和整份一样的数据（没有 partial、keys），游标是这次响应的。
  */
 export function mergeSnapshot(prev: SnapshotResponse | undefined, res: SnapshotWire): SnapshotResponse | null {
-  if (!res.partial && !res.projects_partial) return strip(res);
+  // K7：问题没变就沿用上一份的数组（同一个引用，依赖它的不重算）；没有上一份就并不进去
+  const questions: SnapshotResponse['questions'] | undefined = res.questions_unchanged ? prev?.questions : res.questions;
+  if (!questions) return null;
+  if (!res.partial && !res.projects_partial) return res.questions_unchanged ? { ...strip(res), questions } : strip(res);
   if (!prev) return null;
   const projects: SnapshotProject[] | null = mergeProjects(prev.projects, res);
   if (!projects) return null;
-  if (!res.partial) return { ...strip(res), projects };
-  if (!res.keys) return null;
-  const byKey = new Map<string, SnapshotTopic>(prev.topics.map((t: SnapshotTopic) => [t.key, t]));
-  for (const t of res.topics) byKey.set(t.key, t);
-  const topics: SnapshotTopic[] = [];
-  for (const k of res.keys) {
-    const t: SnapshotTopic | undefined = byKey.get(k);
-    if (!t) return null;
-    topics.push(t);
+  if (!res.partial) return { ...strip(res), projects, questions };
+  let topics: SnapshotTopic[];
+  if (res.keys_unchanged) {
+    // K7：话题集合没变（服务端按 key 字典序算的集合哈希），这次不带 keys：沿用上一份的话题，变过的盖掉，按 updated_at 倒序重排。
+    // 冒出上一份没有的 key（并发窗口的极端情况）就并不进去，调用方取一次整份
+    if (!res.topics.length) topics = prev.topics;
+    else {
+      const byKey = new Map<string, SnapshotTopic>(prev.topics.map((t: SnapshotTopic) => [t.key, t]));
+      for (const t of res.topics) {
+        if (!byKey.has(t.key)) return null;
+        byKey.set(t.key, t);
+      }
+      topics = [...byKey.values()].sort(byUpdatedDesc);
+    }
+  } else {
+    if (!res.keys) return null;
+    const byKey = new Map<string, SnapshotTopic>(prev.topics.map((t: SnapshotTopic) => [t.key, t]));
+    for (const t of res.topics) byKey.set(t.key, t);
+    topics = [];
+    for (const k of res.keys) {
+      const t: SnapshotTopic | undefined = byKey.get(k);
+      if (!t) return null;
+      topics.push(t);
+    }
   }
   // 没有话题变过、顺序也没变：沿用上一份的数组，别让依赖它的组件白重算
-  const same: boolean = !res.topics.length && topics.length === prev.topics.length && topics.every((t: SnapshotTopic, i: number) => t === prev.topics[i]);
-  return { ...strip(res), projects, topics: same ? prev.topics : topics };
+  const same: boolean = topics === prev.topics || (!res.topics.length && topics.length === prev.topics.length && topics.every((t: SnapshotTopic, i: number) => t === prev.topics[i]));
+  return { ...strip(res), projects, questions, topics: same ? prev.topics : topics };
 }
 
 /** 去掉增量的记号（partial、keys、专项增量的几项、unchanged、data_rev），合出来的是一份和整份一样的数据；游标留着（调用方另存） */
-const WIRE_ONLY: readonly string[] = ['partial', 'keys', 'projects_partial', 'project_keys', 'project_counts', 'unchanged', 'data_rev'];
+const WIRE_ONLY: readonly string[] = ['partial', 'keys', 'projects_partial', 'project_keys', 'project_counts', 'data_rev', 'keys_hash', 'questions_hash', 'keys_unchanged', 'questions_unchanged'];
 function strip(res: SnapshotWire): SnapshotResponse {
-  if (!WIRE_ONLY.some((k: string) => k in res)) return res;
-  const { partial: _p, keys: _k, projects_partial: _pp, project_keys: _pk, project_counts: _pc, unchanged: _u, data_rev: _r, ...rest } = res;
-  return rest;
+  if (!WIRE_ONLY.some((k: string) => k in res)) return res as SnapshotResponse;
+  const { partial: _p, keys: _k, projects_partial: _pp, project_keys: _pk, project_counts: _pc, data_rev: _r,
+    keys_hash: _kh, questions_hash: _qh, keys_unchanged: _ku, questions_unchanged: _qu, ...rest } = res;
+  return rest as SnapshotResponse;
 }

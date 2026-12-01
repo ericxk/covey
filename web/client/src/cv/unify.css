@@ -46,7 +46,7 @@
    侧栏 T 号块、专项头像角上的那颗略大（9px），中间填侧栏底色，压住下面的块；别处跟着原来的大小。
    在做的个数不限，不算进“一屏同时在动的不超过 3 个”（docs/ui.md 第 9 节）；系统设了减少动态效果时不转，画回实心点 */
 .cv .dot.tone-running,.cv .a-project-avatar i.tone-running,.cv .a-lead i.tone-running{background:transparent;border:2px solid color-mix(in srgb,var(--c) 30%,transparent);
-  border-top-color:var(--c);border-right-color:var(--c);animation:spin 1.2s linear infinite}
+  border-top-color:var(--c);border-right-color:var(--c);animation:spin-l 120s linear infinite;display:inline-block;contain:strict;will-change:transform}
 .cv .a-tlogo .dot.tone-running{width:9px;height:9px;right:-4px;bottom:-4px;background:var(--side)}
 .cv .ss-pic .dot.tone-running{width:9px;height:9px;right:-3px;bottom:-3px;background:var(--side)}
 .cv .a-project-avatar i.tone-running{width:8px;height:8px;right:-2px;bottom:-2px;background:var(--side)}

@@ -9,10 +9,10 @@
 .sx-ring .sx-arc{stroke:var(--t3);stroke-linecap:round}
 .sx-ring.near .sx-arc,.sx-ring.due .sx-arc{stroke:var(--a1)}
 .sx-ring.now .sx-arc{stroke:var(--run)}
-.sx-ring.now{animation:sx-spin 1.2s linear infinite;transform-origin:50% 50%}
+.sx-ring.now{animation:sx-spin 120s linear infinite;transform-origin:50% 50%}
 .sx-ring.fresh .sx-track{stroke-dasharray:2 2}
 .sx-ring .sx-dot{fill:var(--a1);stroke:var(--s1);stroke-width:1.2px}
-@keyframes sx-spin{to{transform:rotate(360deg)}}
+@keyframes sx-spin{to{transform:rotate(36000deg)}}
 @media (prefers-reduced-motion:reduce){.sx-ring.now{animation:none}}
 .sx-pop{position:absolute;right:0;top:calc(100% + 6px);z-index:40;width:360px;border:1px solid var(--line2);border-radius:10px;background:var(--s3);box-shadow:0 10px 28px rgba(0,0,0,.3);overflow:hidden;text-align:left;white-space:normal}
 .sx-h{display:flex;align-items:baseline;gap:8px;padding:10px 14px 9px;border-bottom:1px solid var(--line);font-size:13px;font-weight:600;color:var(--t1)}

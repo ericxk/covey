@@ -8,17 +8,18 @@ import { Skeleton } from '@/components/ui/skeleton';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
-import { abortPrefetch, hoverPrefetch, topicOfPath, useSettings, useSnapshot, useTidy, useWarmup, useMemoryMode, useQuota, useSchedules, useUpgrade } from '@client/src/hooks/use-workbench';
+import { abortPrefetch, hoverPrefetch, hoverProject, setPollPath, snapshotFetched, topicOfPath, useSettings, useSnapshot, useTidy, useWarmup, useMemoryMode, useQuota, useSchedules, useUpgrade } from '@client/src/hooks/use-workbench';
 import { intentProps, settleIntent, useNavIntentStore, useNavOn, type NavIntent } from '@client/src/lib/navIntent';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { KeepAlivePool, type KeepSpec } from '@client/src/lib/keepAlive';
 import Board from './Board';
-import { ButlerPage, preloadPages, ProjectsPage, TopicsPage } from './pages';
+import { ButlerPage, preloadPages, TopicsPage } from './pages';
 import { ageMs, errorText } from '@client/src/lib/workbench-format';
 import { byNumberDesc, byRecent, isRunning, isWaiting, pref, setPref, steadyAt, toneOf, toneWord, topicNumberOf, type ToneKey } from './lib';
 import { Avatar, Dot, useTick } from './ui';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
-import { setCollapsed, useUi } from './store';
+import { applyChrome, getUi, setCollapsed, useCollapsed } from './store';
+import { BOOT_QUIET_MS, endBootQuiet } from '@client/src/lib/bootQuiet';
 import { ThemeToggle } from './ThemeToggle';
 import { listTone } from './topicText';
 import brandMark from './brand/covey.svg';
@@ -120,6 +121,7 @@ const SHOW_IN_GROUP = 3;
 
 const ProjectGroup: React.FC<{ x: SideProject; snap: SnapshotResponse; stoppedKeys: ReadonlySet<string> }> = ({ x, snap, stoppedKeys }) => {
   const loc = useLocation();
+  const qc = useQueryClient();
   const { p } = x;
   const base: string = `/projects/${encodeURIComponent(p.key)}`;
   const activeTopic: SnapshotTopic | undefined = x.topics.find((t: SnapshotTopic) => loc.pathname === `/topics/${encodeURIComponent(t.key)}`);
@@ -164,7 +166,7 @@ const ProjectGroup: React.FC<{ x: SideProject; snap: SnapshotResponse; stoppedKe
         <button type="button" className="a-chev" aria-label={show ? `收起 ${p.title}` : `展开 ${p.title}`} aria-expanded={show} onClick={toggle}>
           <ChevronRight />
         </button>
-        <Link to={base} className={`a-gname${onProject ? ' on' : ''}`} title={p.goal ? `${p.title}\n${p.goal}` : p.title}>
+        <Link to={base} className={`a-gname${onProject ? ' on' : ''}`} title={p.goal ? `${p.title}\n${p.goal}` : p.title} {...hoverProject(qc, p.key)}>
           <span className="a-project-avatar" title={leadBusy && lead ? `负责人 · ${toneWord(toneOf(lead))}` : '负责人'}>
             <RoleAvatar name={p.avatar} />
             {leadBusy && lead ? <i className={`tone-${toneOf(lead)}`} /> : null}
@@ -340,7 +342,7 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
   const data = hold.view;
   // 侧栏的行挪位置时滑过去（flip.ts）
   const flip = useFlip<HTMLDivElement>('.ss-row, .ss-h, .ss-more, .a-tp, .sec');
-  const ui = useUi();
+  const collapsed: boolean = useCollapsed();
   const loc = useLocation();
   const now: number = useTick(60000);
   const [shown, setShown] = useState<number>(LOOSE_PAGE);
@@ -426,7 +428,7 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
             <span className="sp" />
           </>
         )}
-        <button type="button" aria-label={mini ? '展开侧栏' : '收起侧栏'} onClick={() => setCollapsed(!ui.collapsed)} style={{ background: 'none', border: 0, cursor: 'pointer', color: 'var(--t3)' }}>
+        <button type="button" aria-label={mini ? '展开侧栏' : '收起侧栏'} onClick={() => setCollapsed(!collapsed)} style={{ background: 'none', border: 0, cursor: 'pointer', color: 'var(--t3)' }}>
           <PanelLeft />
         </button>
       </div>
@@ -735,24 +737,9 @@ try {
   /* 没有 DOM */
 }
 
-/** 浏览器顶栏、状态栏和页面外沿跟着主题（T1002）：theme-color、color-scheme 和 html 的底色取工作台的底色，
- *  不再是深色页面配白色的浏览器边、回弹时露白 */
-/** 工作台两种主题的底色（同 covey.css 的 --bg）：直接写，不再 getComputedStyle（切主题时它强制整树样式重算一遍，T1081） */
-const CHROME_BG: Record<'light' | 'dark', string> = { light: '#ffffff', dark: '#07080b' };
-function useChromeColor(light: boolean, desktop: boolean): void {
-  useEffect(() => {
-    const bg: string = light ? CHROME_BG.light : CHROME_BG.dark;
-    const root: HTMLElement = document.documentElement;
-    root.style.colorScheme = light ? 'light' : 'dark';
-    root.style.backgroundColor = bg;
-    let meta: HTMLMetaElement | null = document.querySelector('meta[name="theme-color"]');
-    if (!meta) {
-      meta = document.createElement('meta');
-      meta.name = 'theme-color';
-      document.head.appendChild(meta);
-    }
-    meta.content = bg;
-  }, [light, desktop]);
+/** 浏览器顶栏、状态栏和页面外沿跟着主题（T1002）：挂上时照当前主题设一次；之后换主题由 store.ts 的 setLight 在两帧后设（不挤在点击那一帧） */
+function useChromeColor(): void {
+  useEffect(() => applyChrome(getUi().light), []);
 }
 
 /** 返回时回到原来的位置（T1002）：记下每次浏览（history 的一条）里主栏滚动区滚到哪，后退、前进回到这一条时还原。
@@ -802,17 +789,27 @@ const NavProgress: React.FC = () => {
   return on ? <div className="nav-prog" role="progressbar" aria-label="正在打开" /> : null;
 };
 
-/** 保活池（lib/keepAlive.tsx）：底栏的一级页（看板、大厅、专项一览、话题列表）切走只藏起来，切回来瞬切；藏着的页轮询、计时都停 */
-const KEEP: readonly KeepSpec[] = [
+/** 保活池（lib/keepAlive.tsx）：常来回切的一级页切走只藏起来，切回来瞬切；藏着的页不重画、不轮询、不跑计时。
+ *  电脑留看板、大厅两页，手机再加话题列表（底栏常点；专项一览很轻，不占着） */
+const KEEP_DESKTOP: readonly KeepSpec[] = [
   { path: '/', match: (p: string) => p === '/', render: () => <Board /> },
   { path: '/butler', match: (p: string) => p === '/butler', render: () => <ButlerPage /> },
-  { path: '/projects', match: (p: string) => p === '/projects', render: () => <ProjectsPage /> },
-  { path: '/topics', match: (p: string) => p === '/topics', render: () => <TopicsPage /> },
 ];
+const KEEP_PHONE: readonly KeepSpec[] = [...KEEP_DESKTOP, { path: '/topics', match: (p: string) => p === '/topics', render: () => <TopicsPage /> }];
+
+/** 电脑侧栏和拖宽的把手：单独订阅“侧栏收起”，收起展开只重画这一块，不带着整个外壳（T1081 二期） */
+const SideArea: React.FC = () => {
+  const collapsed: boolean = useCollapsed();
+  return (
+    <>
+      <Sidebar mini={collapsed} />
+      {collapsed ? null : <PaneHandle spec={SIDE_PANE} />}
+    </>
+  );
+};
 
 const Shell: React.FC = () => {
   const desktop: boolean = useIsDesktop();
-  const ui = useUi();
   const { isLoading, isError, error, refetch, data } = useSnapshot();
   useSnapshotCache();
   const loc = useLocation();
@@ -821,6 +818,8 @@ const Shell: React.FC = () => {
   useLayoutEffect(() => {
     settleIntent(loc.pathname);
     abortPrefetch(topicOfPath(loc.pathname));
+    // 快照按页分级节拍（话题、大厅慢一点，设置、记忆更慢，cv/snapshotMerge.ts pagePollMs）
+    setPollPath(loc.pathname);
   }, [loc.key, loc.pathname]);
   // 首屏画出来以后，空闲时先取常去的几页的代码（cv/pages.tsx）
   const ready: boolean = !!data;
@@ -831,7 +830,18 @@ const Shell: React.FC = () => {
   const [warmDelay] = useState<number>(() => warmupDelay(loc.pathname));
   useWarmup(warmDelay);
   useMatch('/');
-  useChromeColor(ui.light, desktop);
+  useChromeColor();
+  // 冷启静默期：首份线上快照落地后再过 600 毫秒才放开动画、过渡和 FLIP（lib/bootQuiet.ts）
+  const [booting, setBooting] = useState<boolean>(true);
+  const fetched: boolean = !!data && snapshotFetched();
+  useEffect(() => {
+    if (!booting || !fetched) return undefined;
+    const t: number = window.setTimeout(() => {
+      endBootQuiet();
+      setBooting(false);
+    }, BOOT_QUIET_MS);
+    return () => window.clearTimeout(t);
+  }, [booting, fetched]);
   useScrollMemory();
   // 切页按方向动一下（手机进出二级页左右推、一级页之间淡入；电脑轻轻淡入），手机键盘开着时工作台对齐可视区（pageMotion.ts）
   const pageRef = usePageMotion<HTMLElement>(!desktop);
@@ -840,27 +850,14 @@ const Shell: React.FC = () => {
   useNoZoom();
   // 手机进了话题页（有返回键的二级页）不画底部标签栏（主人定的）：像进了聊天，输入框贴底，返回键回上一级
   const noTabs: boolean = !desktop && loc.pathname.startsWith('/topics/');
-  // 切深浅色的那两帧不过渡（snappy.css .no-tr）；页面在后台时常驻动画停下（.bg）
-  const [lightWas, setLightWas] = useState<boolean>(ui.light);
-  const [noTr, setNoTr] = useState<boolean>(false);
-  if (lightWas !== ui.light) {
-    setLightWas(ui.light);
-    setNoTr(true);
-  }
-  useEffect(() => {
-    if (!noTr) return undefined;
-    let id: number = window.requestAnimationFrame(() => {
-      id = window.requestAnimationFrame(() => setNoTr(false));
-    });
-    return () => window.cancelAnimationFrame(id);
-  }, [noTr]);
+  // 页面在后台时常驻动画停下（.bg）。深浅色不在这里订阅（换主题由 store.ts 直接切 .cv 的 class，外壳不重画），画 className 时现读一次
   const [bg, setBg] = useState<boolean>(() => typeof document !== 'undefined' && document.visibilityState === 'hidden');
   useEffect(() => {
     const on = (): void => setBg(document.visibilityState === 'hidden');
     document.addEventListener('visibilitychange', on);
     return () => document.removeEventListener('visibilitychange', on);
   }, []);
-  const cls: string = `cv${ui.light ? ' light' : ''}${desktop ? '' : ' m'}${noTabs ? ' notabs' : ''}${noTr ? ' no-tr' : ''}${bg ? ' bg' : ''}`;
+  const cls: string = `cv${getUi().light ? ' light' : ''}${desktop ? '' : ' m'}${noTabs ? ' notabs' : ''}${booting ? ' cv-boot' : ''}${bg ? ' bg' : ''}`;
   // 没有标签栏时平台角标会压在输入框的发送键上：把输入框抬到它上面（feel.css 的 --badge-lift）
   const badge = usePlatformBadge();
   const lift: React.CSSProperties | undefined = noTabs && badge.lift ? ({ '--badge-lift': `${badge.lift}px` } as React.CSSProperties) : undefined;
@@ -871,20 +868,20 @@ const Shell: React.FC = () => {
         <div className="app">
           {desktop ? (
             <div className="side" style={{ gap: 12, paddingTop: 16 }}>
-              <Skeleton className="h-6 w-24" />
-              <Skeleton className="h-8 w-full" />
-              <Skeleton className="h-7 w-full" />
-              <Skeleton className="h-7 w-3/4" />
+              <Skeleton className="h-6 w-24 animate-none" />
+              <Skeleton className="h-8 w-full animate-none" />
+              <Skeleton className="h-7 w-full animate-none" />
+              <Skeleton className="h-7 w-3/4 animate-none" />
             </div>
           ) : null}
           <main className="main">
             <div className={desktop ? 'hd' : 'mtop'}>
-              <Skeleton className="h-5 w-24" />
+              <Skeleton className="h-5 w-24 animate-none" />
             </div>
             <div className="boot">
-              <Skeleton className="h-32 w-full" />
-              <Skeleton className="h-20 w-full" />
-              <Skeleton className="h-20 w-full" />
+              <Skeleton className="h-32 w-full animate-none" />
+              <Skeleton className="h-20 w-full animate-none" />
+              <Skeleton className="h-20 w-full animate-none" />
             </div>
           </main>
           {desktop || noTabs ? null : <nav className="nb-tabs" aria-hidden="true" />}
@@ -907,11 +904,10 @@ const Shell: React.FC = () => {
   return (
     <div className={cls} style={lift}>
       <div className="app">
-        {desktop ? <Sidebar mini={ui.collapsed} /> : null}
-        {desktop && !ui.collapsed ? <PaneHandle spec={SIDE_PANE} /> : null}
+        {desktop ? <SideArea /> : null}
         <main className="main" ref={pageRef}>
           <NavProgress />
-          <KeepAlivePool specs={KEEP} location={loc} how={how} fallback={<Outlet />} />
+          <KeepAlivePool specs={desktop ? KEEP_DESKTOP : KEEP_PHONE} location={loc} how={how} fallback={<Outlet />} />
         </main>
         {desktop || noTabs ? null : <TabBar />}
       </div>

@@ -121,11 +121,42 @@ test('专项增量并不进去（project_keys 里有上一份和响应里都没�
   assert.deepEqual(old.projects.map((p) => p.key), ['x']);
 });
 
-test('use-workbench：请求带 pinc=1（声明会并专项增量）；没变（unchanged）时沿用上一份对象，不重画', () => {
+test('use-workbench：请求参数由 snapshotQuery 给（pinc、compact 必带，增量带 rev、khash、qhash）；没变（unchanged）时沿用上一份对象，不重画', () => {
   const api = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'api', 'workbench.ts'), 'utf8');
-  assert.match(api, /const params: Record<string, string \| number> = \{ pinc: 1 \};/u);
-  assert.match(api, /if \(since && o\.rev\) params\.rev = o\.rev;/u);
+  assert.match(api, /params: snapshotQuery\(since, o\)/u, 'fetchSnapshot 真发出去的参数就是 snapshotQuery 的');
   const hook = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'hooks', 'use-workbench.ts'), 'utf8');
-  assert.match(hook, /if \(res\.unchanged === true\) \{/u);
+  assert.match(hook, /if \(isSnapshotUnchanged\(got\)\) \{/u);
   assert.match(hook, /if \(prev\) return prev;/u);
+});
+
+/* ---------- T1081 二期：compact=1 与契约 K7（强制防脱节：一期 compact=1 没接通过） ---------- */
+import { snapshotQuery } from '../client/src/cv/snapshotQuery.ts';
+
+test('快照请求：整份也必带 pinc=1、compact=1；增量必带 since、rev、khash、qhash（没有哈希时带空串，服务端当没带）', () => {
+  assert.deepEqual(snapshotQuery(null), { pinc: 1, compact: 1 });
+  const inc = snapshotQuery('c9', { rev: '7-1', khash: 'abcd', qhash: 'ef01' });
+  assert.deepEqual(inc, { pinc: 1, compact: 1, since: 'c9', rev: '7-1', khash: 'abcd', qhash: 'ef01' });
+  const bare = snapshotQuery('c9');
+  for (const k of ['pinc', 'compact', 'since', 'rev', 'khash', 'qhash']) assert.ok(k in bare, k);
+  const hook = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'hooks', 'use-workbench.ts'), 'utf8');
+  assert.match(hook, /fetchSnapshot\(since, \{ rev: dataRev, khash: keysHash, qhash: questionsHash, intent \}\)/u, '增量真把上一份的哈希带上');
+});
+
+test('K7：话题集合没变（keys_unchanged）沿用上一份的话题，变过的盖掉、按 updated_at 倒序重排；问题没变（questions_unchanged）沿用同一个数组', () => {
+  const a = topic('a', 3);
+  const b = topic('b', 2);
+  const c = topic('c', 1);
+  const qs = [{ token: 'q1', topic_key: 'a' }];
+  const prev = snap([a, b, c], { questions: qs, cursor: 'c1' });
+  const nothing = S.mergeSnapshot(prev, { synced_at: 's', butler_key: null, projects: [], topics: [], partial: true, keys_unchanged: true, questions_unchanged: true, keys_hash: 'k', questions_hash: 'q' });
+  assert.equal(nothing.topics, prev.topics, '什么都没变：同一个数组');
+  assert.equal(nothing.questions, qs, '问题沿用同一个数组');
+  for (const k of ['keys_unchanged', 'questions_unchanged', 'keys_hash', 'questions_hash']) assert.equal(k in nothing, false, `${k} 不进缓存`);
+  const moved = S.mergeSnapshot(prev, snap([topic('c', 9, { title: '新 c' })], { partial: true, keys_unchanged: true, questions: [{ token: 'q2' }] }));
+  assert.deepEqual(moved.topics.map((t) => t.key), ['c', 'a', 'b'], '两个在跑的话题更新时刻互换也排得对（集合哈希按 key 字典序，不看顺序）');
+  assert.equal(moved.topics[1], a);
+  assert.deepEqual(moved.questions, [{ token: 'q2' }]);
+  assert.equal(S.mergeSnapshot(prev, snap([topic('zz', 9)], { partial: true, keys_unchanged: true })), null, '冒出上一份没有的话题：并不进去，改取整份');
+  assert.equal(S.mergeSnapshot(undefined, { synced_at: 's', butler_key: null, projects: [], topics: [], questions_unchanged: true }), null, '没有上一份不能沿用问题');
+  assert.equal(S.isSnapshot({ topics: [], projects: [], questions_unchanged: true }), true, '问题没变时不带 questions 也算一份快照');
 });

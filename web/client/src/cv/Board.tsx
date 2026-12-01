@@ -6,6 +6,7 @@ import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, St
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { hoverPrefetch, newOpId, useSettings, useSnapshot, useStats, useTidy, useUsage } from '@client/src/hooks/use-workbench';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
+import { intentButton } from '@client/src/lib/navIntent';
 import { oneLineText } from '@client/src/lib/workbench-format';
 import { cleanLabel, isRec, quickAnswerable } from './Question';
 import { Head, SyncDot } from './Shell';
@@ -100,7 +101,7 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
           noJob={open}
           // 换个模型：进话题页，输入框下沿的换配置面板直接展开（?switch=1）
           onSwitch={() => { void nav(`${topicPath(t)}?switch=1`); }}
-          extra={<>{dismissBtn}<button type="button" className="btn sm" onClick={open}>打开话题</button></>}
+          extra={<>{dismissBtn}<button type="button" className="btn sm" {...intentButton(where, open)}>打开话题</button></>}
         />
       ) : (
         <div className="nb-btns">
@@ -108,16 +109,16 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
             butler ? (
               <>
                 {feishu ? <a className="btn sm pri" href={feishu} target="_blank" rel="noopener noreferrer">去飞书回答</a> : null}
-                <button type="button" className={`btn sm${feishu ? '' : ' pri'}`} onClick={open}>打开大厅</button>
+                <button type="button" className={`btn sm${feishu ? '' : ' pri'}`} {...intentButton(where, open)}>打开大厅</button>
               </>
             ) : (
               <>
-                {quick ? null : <button type="button" className="btn sm pri" onClick={open}>去回答</button>}
-                <button type="button" className="btn sm" onClick={open}>打开话题</button>
+                {quick ? null : <button type="button" className="btn sm pri" {...intentButton(where, open)}>去回答</button>}
+                <button type="button" className="btn sm" {...intentButton(where, open)}>打开话题</button>
               </>
             )
           ) : (
-            <button type="button" className="btn sm pri" onClick={open}>打开话题</button>
+            <button type="button" className="btn sm pri" {...intentButton(where, open)}>打开话题</button>
           )}
           <span className="nb-meta nb-proj">{p && t.kind === 'topic' ? p.title : ''}</span>
         </div>
@@ -248,8 +249,9 @@ const Board: React.FC = () => {
   const tidy = useTidy().data;
   const now: number = useTick(30000);
   // 新来一件事、一个话题做完时，卡和行滑到新位置，不是一下跳过去（flip.ts）
-  const flipMain = useFlip<HTMLDivElement>('.nb-act, .nb-rows > *, .nb-sh, .br-card, .br-drow');
-  const flipRail = useFlip<HTMLElement>('.br-card, .br-drow');
+  // 手机不做 FLIP（T1081 二期：点去回答时还要再等它 200 毫秒的动画，且手机看板一屏装不下几张卡）
+  const flipMain = useFlip<HTMLDivElement>('.nb-act, .nb-rows > *, .nb-sh, .br-card, .br-drow', desktop);
+  const flipRail = useFlip<HTMLElement>('.br-card, .br-drow', desktop);
   if (!snap) return null;
   const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
   const qBy = new Map<string, QuestionView>(snap.questions.map((q: QuestionView) => [q.topic_key, q]));

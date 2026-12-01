@@ -5,6 +5,10 @@ import type { CollabView, TurnView } from '@shared/api.interface';
 import type { RoomWire, TurnsWire } from '@client/src/api/workbench';
 import { mergeCollabs } from './collab';
 import { turnAt } from './room';
+import { equalTo } from '@client/src/lib/stable';
+
+/** 响应里新建的小对象（话题头、问题、最近几条发件）和上一份内容一样（有限深度） */
+const same = (a: unknown, b: unknown): boolean => equalTo(a, b, 6);
 
 const bySeq = (a: TurnView, b: TurnView): number => a.seq - b.seq;
 
@@ -32,6 +36,9 @@ function withoutCursor<T extends { cursor?: string | null }>(r: T): Omit<T, 'cur
 export function mergeTurnsInc(prev: TurnsWire | undefined, res: TurnsWire): TurnsWire {
   const own = withoutCursor(res);
   if (!prev) return own;
+  // 零变更短路（T1081 二期）：没有新轮次，话题、问题、发件、协作、记忆都和上一份一样：直接还上一份（不用再逐层深比较整份对话）
+  if (!res.turns.length && same(prev.topic, res.topic) && same(prev.question, res.question) && same(prev.outbox, res.outbox)
+    && (!res.collabs?.length) && same(prev.memory, res.memory)) return prev;
   const merged: TurnView[] = union(prev.turns, res.turns).sort(bySeq);
   const turns: TurnView[] = sameList(merged, prev.turns) ? prev.turns : merged;
   const collabs: CollabView[] | undefined = prev.collabs || res.collabs ? mergeCollabs(prev.collabs, res.collabs) : undefined;
@@ -58,6 +65,8 @@ export function olderTurnsBefore(prev: TurnsWire | undefined): number | null {
  *  换了管家（butler_key 变了）就是响应自己 */
 export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire): RoomWire {
   if (!prev || prev.butler_key !== res.butler_key) return { ...res, cursor: null };
+  // 零变更短路：没有新轮次、新协作，发件也一样：还上一份
+  if (!res.turns.length && !res.collabs?.length && same(prev.outbox, res.outbox)) return prev;
   const merged: TurnView[] = union(prev.turns, res.turns);
   const turns: TurnView[] = sameList(merged, prev.turns) ? prev.turns : merged;
   const collabs: CollabView[] | undefined = prev.collabs || res.collabs ? mergeCollabs(prev.collabs, res.collabs) : undefined;
@@ -86,3 +95,12 @@ export function olderRoomBefore(prev: RoomWire | undefined): number | null {
  * 当没有更早的（和以前一样，往上翻到顶就是到顶）
  */
 export const hasOlder = (r: { has_more?: boolean } | undefined): boolean => r?.has_more === true;
+
+/**
+ * 快照里的话题没带 config 时（compact=1 下 7 天前的归档普通话题，T1082 二期）退回轮次接口回的完整 topic.config：
+ * 话题页的换配置栏（ConfigBar）照旧有东西画。快照里有 config 就用快照的（更新得勤）；都没有原样返回
+ */
+export function withTurnsConfig<T extends { config?: unknown }>(t: T | undefined, full: { config?: unknown } | undefined): T | undefined {
+  if (!t || t.config !== undefined || full?.config === undefined) return t;
+  return { ...t, config: full.config } as T;
+}

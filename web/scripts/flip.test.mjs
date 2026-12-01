@@ -32,3 +32,12 @@ test('只有增删、换序才量了比（T1081）：同一批元素同样顺序
   assert.equal(sameOrder([a, b], [a, b, c]), false);
   assert.equal(sameOrder([], []), true);
 });
+
+test('一下冒出太多、刚挂上、冷启静默期都不动画（T1081 二期：侧栏展开一次起 80 多个 WAAPI 动画，INP 592 毫秒）', async () => {
+  const { flipAnimates, FLIP_MAX_ADDED } = await import('../client/src/cv/flip.ts');
+  assert.equal(FLIP_MAX_ADDED, 8);
+  assert.equal(flipAnimates(10, 1, false), true, '平常一两件增删照旧滑');
+  assert.equal(flipAnimates(0, 1, false), false, '上一次没有东西（刚展开、刚挂上）');
+  assert.equal(flipAnimates(10, 9, false), false, '一下冒出 9 个（展开侧栏、展开“其余 N 个”）');
+  assert.equal(flipAnimates(10, 1, true), false, '冷启静默期');
+});

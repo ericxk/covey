@@ -2,7 +2,7 @@
 .cv{
 /* 主区不再铺网格和光晕：内容自己说话 */
 & .main,&.m .main{background:var(--bg)}
-svg.spin{animation:spin 1.2s linear infinite}
+svg.spin{animation:spin-l 120s linear infinite}
 svg.rot{transform:rotate(90deg)}
 .a-faint,.a-mute{color:var(--t3)}
 .a-note{color:var(--t3);font-size:12.5px;padding:6px 2px}

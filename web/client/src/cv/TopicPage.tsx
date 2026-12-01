@@ -15,6 +15,7 @@ import { PaneHandle } from './PaneHandle';
 import { repoLabel } from './launchRepos';
 import { TOPIC_RAIL } from './panes';
 import { TopicBadge } from './RoleAvatar';
+import { withTurnsConfig } from './feedPage';
 import { lastAgent, listTone, stopPressing } from './topicText';
 
 /** 页头：T 号、标题、状态和轮次；右边一行小字（Harness · 模型 · 工作区 · 几号起）。token 总数这类挪进每轮的“过程” */
@@ -56,7 +57,8 @@ const TopicPage: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   const { data } = useTurns(key);
-  const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === key);
+  // 精简快照里归档话题没有 config：退回轮次接口回的完整 topic.config（换配置栏照旧有东西画）
+  const t: SnapshotTopic | undefined = withTurnsConfig(snap?.topics.find((x: SnapshotTopic) => x.key === key), data?.topic);
   const turns: TurnView[] = data?.turns ?? [];
   const last: TurnView | undefined = lastAgent(turns);
   const running: boolean = (!!t && isRunning(t)) || turns.some((x: TurnView) => x.status === 'running');

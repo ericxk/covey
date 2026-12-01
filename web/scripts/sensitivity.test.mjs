@@ -123,11 +123,17 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   assert.match(wb, /limit: o\.limit \?\? TURNS_FIRST/u, '话题首屏只取最近一段（K2）');
   for (const f of ['index.tsx', 'selfhost/main.tsx']) assert.match(read(f), /useTransitions=\{false\}/u, f);
   const shell = read('cv/Shell.tsx');
-  assert.match(shell, /<KeepAlivePool specs=\{KEEP\} location=\{loc\} how=\{how\} fallback=\{<Outlet \/>\} \/>/u);
+  assert.match(shell, /<KeepAlivePool specs=\{desktop \? KEEP_DESKTOP : KEEP_PHONE\} location=\{loc\} how=\{how\} fallback=\{<Outlet \/>\} \/>/u);
   assert.match(shell, /<NavProgress \/>/u);
   assert.match(read('cv/TopicsPage.tsx'), /<VirtualRows/u);
   assert.match(read('lib/virtual.tsx'), /useVirtualizer/u);
-  assert.match(read('lib/keepAlive.tsx'), /<Activity mode=\{active \? 'visible' : 'hidden'\}>/u);
+  // 二期：不再用 <Activity>（display:none 拆排版树、切回来 layout effect 全部重挂），改隐藏 class + 冻结挡板 + 两帧解冻
+  const ka = read('lib/keepAlive.tsx');
+  assert.doesNotMatch(ka, /<Activity/u);
+  assert.match(ka, /className=\{active \? 'kp' : 'kp kp-off'\}/u);
+  assert.doesNotMatch(ka, /inert=/u, 'inert 往下传，切页时整页重算样式');
+  assert.match(ka, /<FreezeGate open=\{live\}>/u);
+  assert.match(ka, /requestAnimationFrame\(\(\) => startTransition\(\(\) => setLive\(true\)\)\)/u, '露出来下一帧才解冻');
   const conv = read('cv/Conversation.tsx');
   assert.match(conv, /useTurns\(topicKey, !room \|\| !!room\.lead\)/u, '大厅不再另取管家的 200 轮');
   assert.doesNotMatch(conv, /useState<\{ key: string; text: string \}>/u, '草稿不在对话组件的 state 里');
@@ -141,4 +147,56 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   assert.match(read('cv/pages.tsx'), /export const ButlerPage = page\(\(\) => import\('\.\/ButlerPage'\)\);/u, '各页按需加载');
   assert.match(read('cv/Composer.tsx'), /const RichLazy = React\.lazy/u, '编辑器按需加载');
   assert.doesNotMatch(read('cv/Conversation.tsx'), /from '\.\/MentionNode'/u, '对话页不静态引入 TipTap');
+});
+
+test('保活冻结挡板（T1081 二期）：没放开时父组件重画一律挡住；藏着的页取数、计时据 usePaneActive 停', async () => {
+  const src = read('lib/keepAlive.tsx');
+  assert.match(src, /export const frozen = \(_prev: \{ open: boolean \}, next: \{ open: boolean \}\): boolean => !next\.open;/u);
+  const frozen = (_p, n) => !n.open; // 同上（.tsx 不能直接在 node 里导入）
+  assert.equal(frozen({ open: true }, { open: false }), true, '藏起来：挡住重画');
+  assert.equal(frozen({ open: false }, { open: false }), true);
+  assert.equal(frozen({ open: false }, { open: true }), false, '解冻那一下放进去');
+  const wb = read('hooks/use-workbench.ts');
+  assert.match(wb, /enabled: enabled && !!key && live,/u, '话题轮次藏着时不轮询');
+  assert.match(wb, /enabled: enabled && live,/u, '大厅藏着时不轮询');
+  assert.match(wb, /\.\.\.quietWhenHidden\(live\),/u, '快照藏着时不收通知');
+  assert.match(wb, /const AUX = \{ staleTime: 30_000, refetchOnWindowFocus: false \} as const;/u);
+  assert.equal((wb.match(/\.\.\.useAux\(\)/gu) ?? []).length, 6, '设置、整理、记忆索引、版本、额度、周期任务都 30 秒新鲜');
+  assert.match(read('cv/ui.tsx'), /if \(!live\) return undefined;/u, '计时藏着时停');
+  const css = read('cv/snappy.css');
+  assert.match(css, /\.cv \.kp\.kp-off\{content-visibility:hidden;position:absolute;inset:0;z-index:-1;contain:strict\}/u);
+  assert.doesNotMatch(css, /\.kp-off \*/u, '不用通配符停动画（切页时整页重算样式）');
+});
+
+test('二期接线：专项详情补齐 compact=1；主题不经外壳重画；编辑器第一次点进才挂；去掉遮罩、毛玻璃和常驻动画', () => {
+  const wb = read('hooks/use-workbench.ts');
+  assert.match(wb, /queryFn: \(\) => fetchProject\(key\), enabled: enabled && !!key && compactSnap/u, '精简快照时进专项页取 \/api\/projects\/:key');
+  assert.match(read('cv/ProjectRail.tsx'), /const \{ p, loading \} = useProjectFull\(snapP\);/u);
+  assert.match(read('cv/ProjectRail.tsx'), /loading \? <RailWait title="文件" \/>/u, '加载中不误闪“暂无文件”');
+  assert.match(read('cv/ProjectBriefOne.tsx'), /p\.library_count \?\? p\.library\?\.length \?\? 0/u);
+  assert.match(read('cv/ProjectBriefOne.tsx'), /p\.memory_count \?\? p\.memory\?\.length \?\? 0/u);
+  const store = read('cv/store.ts');
+  assert.match(store, /document\.querySelectorAll\('\.cv'\)\.forEach\(\(el: Element\) => el\.classList\.toggle\('light', v\)\)/u);
+  assert.match(store, /el\.classList\.toggle\('light', v\)\);\n {4}applyChrome\(v\);/u, '顶栏配色同一下换（分到两帧后整页要再重算、重画一遍）');
+  assert.doesNotMatch(store, /getAnimations/u, '不把过渡逐个走完（会拖慢下一下点击）');
+  const shell = read('cv/Shell.tsx');
+  assert.doesNotMatch(shell, /useUi\(\)|noTr|no-tr/u, '外壳不订阅主题，也没有 .no-tr');
+  assert.doesNotMatch(read('cv/snappy.css'), /no-tr/u);
+  assert.match(shell, /\$\{booting \? ' cv-boot' : ''\}/u, '冷启静默期');
+  const comp = read('cv/Composer.tsx');
+  assert.doesNotMatch(comp, /whenIdle\(\(\) => \{\s*if \(document\.activeElement/u, '不再空闲时自动挂编辑器');
+  assert.match(comp, /onFocus=\{mode === 'lite' && wantRich \? upgradeNow : undefined\}/u);
+  assert.doesNotMatch(read('cv/reading.css'), /mask-image\s*:/u);
+  assert.doesNotMatch(read('cv/v2.css'), /mask-image\s*:/u);
+  assert.doesNotMatch(read('cv/night.css'), /backdrop-filter:blur\(12px\)/u);
+  assert.doesNotMatch(read('cv/covey.css'), /\.sync\{[^}]*animation/u);
+  assert.match(read('cv/Board.tsx'), /\{\.\.\.intentButton\(where, open\)\}>去回答</u);
+});
+
+test('常驻转圈用长周期：一周期 120 秒转 100 圈（看上去仍 1.2 秒一圈），不再每 1.2 秒回主线程派一次周期事件', () => {
+  for (const f of ['cv/covey.css', 'cv/unify.css', 'cv/layout-a.css', 'cv/session.css']) {
+    assert.doesNotMatch(read(f), /animation:\s*(?:sx-)?spin\s+1\.2s\s+linear\s+infinite/u, f);
+  }
+  assert.match(read('cv/covey.css'), /@keyframes spin-l\{to\{transform:rotate\(36000deg\)\}\}/u);
+  assert.match(read('cv/unify.css'), /animation:spin-l 120s linear infinite/u);
 });

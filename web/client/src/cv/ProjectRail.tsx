@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Check, ChevronDown, ChevronRight, Copy, FileText, Image as ImageIcon, Loader2, PackageCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import type { LibraryItem, MemoryItem, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
-import { newOpId, useTopicByNumber } from '@client/src/hooks/use-workbench';
+import { newOpId, useTopicByNumber, useProjectFull } from '@client/src/hooks/use-workbench';
 import { toDate } from '@client/src/lib/workbench-format';
 import { useSendAndWait } from './sendOp';
 import { useTick } from './ui';
@@ -117,6 +117,11 @@ const MemRow: React.FC<{ m: MemoryItem; open: boolean; onToggle: () => void; onF
   );
 };
 
+/** 记忆、文件还在取（精简快照进专项页）：标题加一行轻量的“载入中…” */
+const RailWait: React.FC<{ title: string }> = ({ title }) => (
+  <div className="rph" aria-busy="true"><h2>{title}</h2><span className="t3" style={{ fontSize: 12 }}>载入中…</span></div>
+);
+
 const MemBlock: React.FC<{ p: SnapshotProject }> = ({ p }) => {
   const sendWait = useSendAndWait();
   const [all, setAll] = useState<boolean>(false);
@@ -217,7 +222,9 @@ const FileBlock: React.FC<{ p: SnapshotProject }> = ({ p }) => {
 };
 
 /** 专项的右栏；mobile 时铺满“记忆与文件”标签 */
-const ProjectRail: React.FC<{ p: SnapshotProject; topics: SnapshotTopic[]; mobile?: boolean }> = ({ p, topics, mobile }) => {
+const ProjectRail: React.FC<{ p: SnapshotProject; topics: SnapshotTopic[]; mobile?: boolean }> = ({ p: snapP, topics, mobile }) => {
+  // 精简快照（compact=1，T1081 二期）不带记忆、文件正文：从 /api/projects/:key 补上；还没到时那两块先写“载入中…”，不误闪“暂无”
+  const { p, loading } = useProjectFull(snapP);
   const live: SnapshotTopic[] = topics.filter(isRunning);
   // v43：记忆中心推了这个专项的键就画精简清单（规矩、在办决定，点了去记忆中心）；旧 Covey 照旧
   const v43 = useV43ProjectEntries(p.key);
@@ -229,8 +236,8 @@ const ProjectRail: React.FC<{ p: SnapshotProject; topics: SnapshotTopic[]; mobil
       {mobile && !live.length ? null : <NowBlock live={live} />}
       {/* v31：记忆分了层就按长期约定｜当前决定｜历史记录画；旧数据照旧（MemBlock） */}
       {Array.isArray(v43) ? <div className="rps a-rblk"><MemoryList entries={v43} scope={`p:${p.key}`} /></div>
-        : isLayered(p.memory) ? <MemoryPanel items={p.memory} scope={{ project_key: p.key }} version={p.memory_version} /> : <MemBlock p={p} />}
-      <FileBlock p={p} />
+        : loading ? <RailWait title="记忆" /> : isLayered(p.memory) ? <MemoryPanel items={p.memory} scope={{ project_key: p.key }} version={p.memory_version} /> : <MemBlock p={p} />}
+      {loading ? <RailWait title="文件" /> : <FileBlock p={p} />}
     </aside>
   );
 };

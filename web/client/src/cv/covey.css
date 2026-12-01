@@ -4,6 +4,8 @@
 @font-face{font-family:"Covey Quote";src:local("PingFang SC Regular"),local("PingFangSC-Regular"),local("Microsoft YaHei"),local("MicrosoftYaHei"),local("Noto Sans SC"),local("Noto Sans SC Regular"),local("NotoSansSC-Regular"),local("Noto Sans CJK SC Regular"),local("NotoSansCJKsc-Regular"),local("Source Han Sans SC Regular"),local("SourceHanSansSC-Regular");unicode-range:U+2018-2019,U+201C-201D;font-weight:100 900}
 @keyframes breathe{0%,100%{opacity:1}50%{opacity:.4}}
 @keyframes spin{to{transform:rotate(360deg)}}
+/* 常驻的转圈用一圈 120 秒、转 100 圈的长周期（T1081 二期）：看上去仍是 1.2 秒一圈，但一个周期结束时浏览器要回主线程派 animationiteration（React 在根上监听了它），1.2 秒一周期时静置每 10 秒多出约 50 次样式重算；拉成 120 秒一周期后和不转一样 */
+@keyframes spin-l{to{transform:rotate(36000deg)}}
 @keyframes ring{0%{transform:scale(1);opacity:.6}100%{transform:scale(2.4);opacity:0}}
 @keyframes flow{to{stroke-dashoffset:-20}}
 @keyframes sweep{from{transform:translateX(-120%)}to{transform:translateX(320%)}}
@@ -76,7 +78,7 @@ a{color:inherit;text-decoration:none}
 /* 品牌位：Covey 的鹌鹑（brand/covey.svg，scripts/brand_icons.py 画的，圆形奶油底，两只鸟占圆的约四分之三） */
 .logo{width:24px;height:24px;border-radius:50%;display:block;flex:none;object-fit:cover}
 .brand .name{font-size:14px;font-weight:600}
-.sync{width:6px;height:6px;border-radius:50%;background:var(--done);--c:var(--done);animation:dotpulse 1.8s ease-out infinite}
+.sync{width:6px;height:6px;border-radius:50%;background:var(--done);--c:var(--done)}
 .brand .sp{flex:1}.brand svg{color:var(--t3)}
 .search{height:32px;margin:0 0 8px;border:1px solid var(--line);border-radius:8px;display:flex;align-items:center;gap:8px;padding:0 8px;color:var(--t3);background:var(--s1);box-shadow:var(--hi);flex:none}
 .search svg{width:14px;height:14px}.search span{flex:1;white-space:nowrap;overflow:hidden}.search .kbd{flex:none}
@@ -108,8 +110,8 @@ a{color:inherit;text-decoration:none}
 
 /* ---------- 状态点与胶囊 ---------- */
 .dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--c);--c:var(--stop)}
-.dot.run{--c:var(--run);animation:dotpulse 1.8s ease-out infinite}
-.dot.wait{--c:var(--wait);animation:dotpulse 1.8s ease-out infinite}
+.dot.run{--c:var(--run);animation:dotpulse 1.8s ease-out infinite;display:inline-block;contain:strict;will-change:opacity}
+.dot.wait{--c:var(--wait);animation:dotpulse 1.8s ease-out infinite;display:inline-block;contain:strict;will-change:opacity}
 .dot.done{--c:var(--done)}.dot.fail{--c:var(--fail)}
 .dot.stop{background:transparent;box-shadow:inset 0 0 0 1.5px var(--stop)}
 .pill{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:10px;font-size:12px;line-height:1;color:var(--c);background:color-mix(in srgb,var(--c) 12%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--c) 28%,transparent);white-space:nowrap}
@@ -243,7 +245,7 @@ a{color:inherit;text-decoration:none}
 .gn .h b{font-size:13px}.gn .h .rt{margin-left:auto;font:11px var(--mono);color:var(--t3)}
 .gn .f{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--t3)}
 .gn .f .sp{flex:1}
-.gn.run{--c:var(--run);animation:glowb 1.8s ease-in-out infinite;border-color:transparent}
+.gn.run{--c:var(--run);animation:breathe 1.8s ease-in-out infinite;border-color:transparent;box-shadow:0 0 0 1px color-mix(in srgb,var(--c) 55%,transparent),0 0 22px -1px color-mix(in srgb,var(--c) 42%,transparent);will-change:opacity}
 .gn.wait{--c:var(--wait);border-color:color-mix(in srgb,var(--wait) 55%,transparent);background:linear-gradient(180deg,color-mix(in srgb,var(--wait) 9%,var(--s3)),var(--s2));overflow:hidden}
 .gn.wait::after{content:"";position:absolute;top:0;bottom:0;width:36%;left:0;background:linear-gradient(100deg,transparent,rgba(255,255,255,.07),transparent);animation:sweep 3.6s ease-in-out infinite}
 .gn.done{--c:var(--done)}.gn.stop{--c:var(--stop);opacity:.82}
@@ -294,7 +296,7 @@ a{color:inherit;text-decoration:none}
 .stp .ic{width:16px;height:16px;display:grid;place-items:center}
 .stp.done .ic{color:var(--done)}.stp.todo{color:var(--t3)}
 .stp.cur{background:linear-gradient(90deg,color-mix(in srgb,var(--run) 11%,transparent),transparent 70%)}
-.stp.cur .ic svg{color:var(--run);animation:spin 1.2s linear infinite}
+.stp.cur .ic svg{color:var(--run);animation:spin-l 120s linear infinite}
 .stp .tm{margin-left:auto;font:12px var(--mono);color:var(--t3)}
 .stp.cur .tm{color:var(--run)}
 .stp.cur .nm{background:linear-gradient(90deg,var(--t1) 40%,var(--accent-t) 50%,var(--t1) 60%);background-size:300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shimmer 3.6s linear infinite}
@@ -321,7 +323,7 @@ a{color:inherit;text-decoration:none}
 .bc .pj{font-size:11px;color:var(--t3);display:flex;align-items:center;gap:6px}
 .bc .q{margin-top:8px;padding:7px 9px;border-radius:8px;font-size:12px;color:var(--t1);background:color-mix(in srgb,var(--wait) 9%,var(--s1));border:1px solid color-mix(in srgb,var(--wait) 26%,transparent);line-height:1.5}
 .bc .cur{margin-top:8px;font-size:12px;color:var(--t2);display:flex;align-items:center;gap:6px}
-.bc .cur svg{width:12px;height:12px;color:var(--run);animation:spin 1.2s linear infinite}
+.bc .cur svg{width:12px;height:12px;color:var(--run);animation:spin-l 120s linear infinite}
 .bc .prog{margin-top:7px;height:4px;border-radius:2px;background:var(--s4);overflow:hidden;position:relative}
 .bc .prog i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:linear-gradient(90deg,var(--run),#9ec5ff,var(--run));background-size:200% 100%;animation:shimmer 1.2s linear infinite;box-shadow:0 0 10px var(--run)}
 .bc .ft{display:flex;align-items:center;gap:10px;margin-top:9px;font-size:11px;color:var(--t3)}
@@ -373,7 +375,7 @@ a{color:inherit;text-decoration:none}
 .nowrow::after{content:"";position:absolute;top:0;bottom:0;width:30%;left:0;background:linear-gradient(100deg,transparent,rgba(255,255,255,.07),transparent);animation:sweep 3.6s ease-in-out infinite}
 .nowrow .tx{flex:1;min-width:0;line-height:1.4}.nowrow .tx small{display:block;color:var(--t3);font-size:11px}
 .nowrow .tm{font:12px var(--mono);color:var(--run)}
-.nowrow>svg.sp{color:var(--run);animation:spin 1.2s linear infinite}
+.nowrow>svg.sp{color:var(--run);animation:spin-l 120s linear infinite}
 .typing{display:flex;align-items:center;gap:10px;margin:12px 0 6px;color:var(--t2);font-size:12px}
 .typing .dots{display:flex;gap:3px;padding:7px 10px;border-radius:12px;background:var(--s2);box-shadow:inset 0 0 0 1px var(--line)}
 .typing .dots i{width:5px;height:5px;border-radius:50%;background:var(--accent-t);animation:bounce 1.2s ease-in-out infinite}

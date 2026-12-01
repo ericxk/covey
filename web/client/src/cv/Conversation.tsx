@@ -8,7 +8,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { loadOlderRoom, loadOlderTurns, newOpId, useRoomTurns, useSnapshot, useTurns } from '@client/src/hooks/use-workbench';
 import { afterSend, perFrame } from '@client/src/lib/idle';
 import { stableList } from '@client/src/lib/stable';
-import { hasOlder } from './feedPage';
+import { hasOlder, withTurnsConfig } from './feedPage';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { sendQuiet, useSendOutbox, useTrackedOp } from './sendOp';
 import {
@@ -51,6 +51,10 @@ import {
  *  手机一屏只看得到几条，先画得更少（进大厅、切回大厅时要排版的少一半以上） */
 const FEED_WINDOW = 40;
 const FEED_WINDOW_PHONE = 16;
+/** 手机打开时第一帧只画最后这么多组（加问题面板、输入框），下一帧再扩到 FEED_WINDOW_PHONE（T1081 二期：看板“去回答”点下去那一帧不画 16 组 Markdown） */
+const FEED_WINDOW_PHONE_FIRST = 4;
+/** 电脑第一帧画最后这么多组，下一帧扩到 FEED_WINDOW（冷启刚点进大厅那一下，点击那一帧不画 40 组 Markdown） */
+const FEED_WINDOW_FIRST = 8;
 const FEED_STEP = 30;
 /** 每个对话上次画到多大的窗口（回到这个话题时按它画，记下的滚动位置才对得上） */
 const winOf = new Map<string, number>();
@@ -94,7 +98,8 @@ const UnreadLine: React.FC = () => (
 /** 输入框上沿的运行胶囊（T753，学 Granola、Persona）：话题在跑时写它此刻在干什么（progressNote：在等一条命令跑完 · 已 59 分钟），
  *  没有细节时写阶段或“在做”；可能卡住时换成可能卡住的点。自己每秒刷新，不带着整段对话重画 */
 const LivePill: React.FC<{ topic: SnapshotTopic }> = ({ topic }) => {
-  const now: number = useTick(1000);
+  // 写的是“已 1 分钟、已 30 秒”这种粗粒度，5 秒一刷就够（T1081 二期：以前每秒带着胶囊重画）
+  const now: number = useTick(5000);
   const note = progressNote(topic.progress, now);
   return (
     <div className={`livepill${note.stuck ? ' stuck' : ''}`} role="status">
@@ -295,7 +300,13 @@ export const Conversation: React.FC<{
   const quoteFns = useRef<WeakMap<RoomTurn, () => void>>(new WeakMap());
   const actRef = useRef<{ quoteOf: (t: RoomTurn) => void }>({ quoteOf: () => undefined });
 
-  const topic: SnapshotTopic | undefined = snap?.topics.find((t: SnapshotTopic) => t.key === topicKey) ?? (tq.data?.topic as SnapshotTopic | undefined);
+  // 精简快照里归档话题没有 config：退回轮次接口回的（feedPage.ts withTurnsConfig）
+  const snapTopic: SnapshotTopic | undefined = snap?.topics.find((t: SnapshotTopic) => t.key === topicKey);
+  const fullTopic = tq.data?.topic;
+  const topic: SnapshotTopic | undefined = useMemo(
+    () => withTurnsConfig(snapTopic, fullTopic) ?? (fullTopic as SnapshotTopic | undefined),
+    [snapTopic, fullTopic],
+  );
   // 话题按 key 查（大厅每一行都要查它的话题：以前每行在 959 个话题里 find 一遍）
   const topicMap: Map<string, SnapshotTopic> = useMemo(() => new Map<string, SnapshotTopic>((snap?.topics ?? []).map((t: SnapshotTopic) => [t.key, t])), [snap?.topics]);
   const turns: TurnView[] = useMemo(() => (isPlaceholderData ? [] : (data?.turns ?? [])), [data, isPlaceholderData]);
@@ -429,13 +440,13 @@ export const Conversation: React.FC<{
   useEffect(() => {
     if (hall && latest && unread.n > 0) setAnchor((cur: U.ReadMark | null) => (U.sameMark(cur, read) ? cur : read));
   }, [hall, latest, unread.n, read]);
-  // 从保活池里露出来（effect 重新挂上）：分界线放回离开时读到的位置（同以前卸载后再进来：分界线从存下的已读位置起）
-  const shownOnce = useRef<boolean>(false);
-  useLayoutEffect(() => {
-    if (hall && shownOnce.current) setAnchor(readRef.current);
-    shownOnce.current = true;
+  // 从保活池里露出来（数据解冻）：分界线放回离开时读到的位置（同以前卸载后再进来：分界线从存下的已读位置起）
+  const activeWas = useRef<boolean>(paneActive);
+  useEffect(() => {
+    if (hall && paneActive && !activeWas.current) setAnchor(readRef.current);
+    activeWas.current = paneActive;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [paneActive]);
   const lineKey: string | null = hall ? (roomTurns[U.lineBefore(roomTurns, anchor)]?.key ?? null) : null;
   const stage: U.Stage = hall ? U.stageOf(latest, unread.n, lineBelow) : latest ? 'latest' : 'none';
   // 打开时（或刚取回新数据时）攒下的未读比一屏多：数据一到、你还没动，就停到分界线上
@@ -474,7 +485,15 @@ export const Conversation: React.FC<{
     return st;
   }, [rows]);
   // -- 末屏窗口化（T1081）：只画最后 win 组，往上翻到顶再挂上更早的一段（更早的没取过就按 K2/K3 分段取）----------------------
-  const [win, setWinState] = useState<number>(() => winOf.get(topicKey) ?? (desktop ? FEED_WINDOW : FEED_WINDOW_PHONE));
+  const saved: number | undefined = winOf.get(topicKey);
+  const [win, setWinState] = useState<number>(() => saved ?? (desktop ? FEED_WINDOW_FIRST : FEED_WINDOW_PHONE_FIRST));
+  // 第一帧画得少，画完下一帧扩到电脑 40 组、手机 16 组（记过窗口的话题照记下的画）
+  useEffect(() => {
+    if (saved !== undefined) return undefined;
+    const id: number = window.requestAnimationFrame(() => setWinState((w: number) => Math.max(w, desktop ? FEED_WINDOW : FEED_WINDOW_PHONE)));
+    return () => window.cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const setWin = (f: number | ((w: number) => number)): void => setWinState((w: number) => {
     const n: number = typeof f === 'function' ? f(w) : f;
     winOf.set(topicKey, n);

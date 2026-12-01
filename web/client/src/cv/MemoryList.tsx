@@ -22,11 +22,12 @@ export function useV43ProjectEntries(projectKey: string | null | undefined): Mem
 }
 
 /** 话题的 v43 条目：从 memory:topics 里挑这个话题的（近 30 天有记忆的话题才在里面；不在里面是空数组） */
-export function useV43TopicEntries(topicKey: string | null | undefined): MemoryEntry[] | null | undefined {
+export function useV43TopicEntries(topicKey: string | null | undefined, enabled = true): MemoryEntry[] | null | undefined {
   const idx = useMemoryIndex();
   const index: MemoryIndex | null = idx.data?.data ?? null;
   const rev: string | undefined = index?.revs['memory:topics'];
-  const q = useMemoryKey<MemoryTopicsData>(rev ? 'memory:topics' : null, rev);
+  // enabled=false：先不取话题记忆那一键（手机进话题页第一帧，T1081 二期）
+  const q = useMemoryKey<MemoryTopicsData>(rev && enabled ? 'memory:topics' : null, rev);
   if (!index || !index.on) return idx.isLoading ? undefined : null;
   if (!rev) return [];
   const t = q.data?.data?.topics.find((x) => x.topic_key === topicKey);

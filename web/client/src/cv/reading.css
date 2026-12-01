@@ -34,7 +34,9 @@
 /* 跳到某一轮：从这一轮开头露出来；滚动区和上面的概览卡之间留白，顶边淡出，切到一半的行不像被盖住 */
 [data-seq]{scroll-margin-top:12px}
 .a-ovwrap{padding-bottom:6px}
-.feed{padding-top:16px;-webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 18px);mask-image:linear-gradient(to bottom,transparent 0,#000 18px)}
+/* 顶沿 18px 淡出：以前给整块对话滚动区套 mask-image（点进对话的那一帧要为整块区域建离屏遮罩，T1087 实测导航 INP 翻倍）；
+   现在是 .feedwrap 顶上一条 18px 的静态渐变盖条（snappy.css），看起来一样 */
+.feed{padding-top:16px}
 }
 @media (max-width:767px){
   .cv .mdans .prose{font-size:15px}

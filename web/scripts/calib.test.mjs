@@ -262,20 +262,24 @@ test('附件分段：新服务端给 part_bytes 且段数对得上就照它切�
 });
 
 // T876：首屏预取按集合、只补缺的和过期的（cv/warmup.ts）
-import { needsWarm, warmList, warmMax, warmSig, WARM_CONCURRENCY, WARM_STALE_MS } from '../client/src/cv/warmup.ts';
+import { askedKeys, needsWarm, warmList, warmMax, warmSig, WARM_CONCURRENCY, WARM_STALE_MS } from '../client/src/cv/warmup.ts';
 
-test('预取：要紧的在前，电脑最多 6 个、手机 3 个（T1081，以前 24 个）；不预取管家；顺序变了集合签名不变；只补缺的和超过 5 分钟的', () => {
+test('预取：要紧的在前，电脑最多 6 个、手机 4 个（T1081，以前 24 个）；不预取管家；顺序变了集合签名不变；只补缺的和超过 5 分钟的', () => {
   const t = (key, state, at, extra = {}) => ({ key, state, updated_at: at, unseen: false, kind: 'topic', ...extra });
   const topics = [t('a', '空闲', 10), t('b', '在做', 5), t('c', '等你', 1), t('d', '空闲', 20, { unseen: true })];
   const list = warmList(topics);
-  assert.deepEqual(list.slice(0, 3).sort(), ['b', 'c', 'd']);
-  assert.equal(list[3], 'a');
+  // T1081 二期：按档排——等你（看板“去回答”）最先，再在做，再没看过的结果，再最近的
+  assert.deepEqual(list, ['c', 'b', 'd', 'a']);
   const swapped = warmList([t('a', '空闲', 10), t('b', '在做', 30), t('c', '等你', 1), t('d', '空闲', 20, { unseen: true })]);
-  assert.notDeepEqual(swapped, list, '在做的话题推进了，顺序变了');
   assert.equal(warmSig(swapped), warmSig(list), '集合没变，effect 不重跑');
+  const waits = Array.from({ length: 6 }, (_, i) => t(`w${i}`, '等你', i));
+  assert.deepEqual(warmList([...Array.from({ length: 10 }, (_, i) => t(`r${i}`, '在做', 100 + i)), ...waits], warmMax(true)), ['w0', 'w1', 'w2', 'w3'], '手机 4 个先给等你的（同看板卡片顺序：最早问的在前），在做的再新也排后面');
+  const asked = askedKeys([{ topic_key: 'r3', state: 'open' }, { topic_key: 'r4', state: 'answered' }]);
+  assert.deepEqual([...asked], ['r3'], '只认 open 的题');
+  assert.deepEqual(warmList([...Array.from({ length: 10 }, (_, i) => t(`r${i}`, '在做', 100 + i)), t('w0', '等你', 1)], warmMax(true), asked), ['w0', 'r3', 'r9', 'r8'], '有题在等的话题状态没写等你也算等你（同看板）');
   const many = Array.from({ length: 40 }, (_, i) => t(`k${i}`, '在做', i));
   assert.equal(warmList(many).length, 6);
-  assert.equal(warmList(many, warmMax(true)).length, 3);
+  assert.equal(warmList(many, warmMax(true)).length, 4);
   assert.equal(warmList(many, warmMax(false)).length, 6);
   assert.equal(WARM_CONCURRENCY, 2);
   assert.deepEqual(warmList([t('m', '在做', 99, { kind: 'butler' })]), [], '管家走大厅，不预取它的轮次');
@@ -291,4 +295,31 @@ test('快照响应不完整（空串、截断的 JSON 被当成字符串、缺 t
   assert.equal(S.isSnapshot(null), false);
   assert.equal(S.isSnapshot({ projects: [], questions: [] }), false);
   assert.equal(S.isSnapshot({ topics: [], projects: [], questions: [], synced_at: null }), true);
+});
+
+test('快照按页分级节拍（T1081 二期）：对话页 2.5/4 秒，设置这类 2.5/5 秒，看板刚碰 1.5 秒、静置有在跑 3.5 秒、全站没在跑 5 秒；失败照旧退避', () => {
+  const c = S.calibStart();
+  assert.equal(S.pollPage('/butler'), 'conv');
+  assert.equal(S.pollPage('/topics/abc'), 'conv');
+  assert.equal(S.pollPage('/projects/p/chat'), 'conv');
+  assert.equal(S.pollPage('/projects/p/t/x'), 'conv');
+  assert.equal(S.pollPage('/settings/memory'), 'quiet');
+  assert.equal(S.pollPage('/search'), 'quiet');
+  assert.equal(S.pollPage('/'), 'board');
+  assert.equal(S.pollPage('/projects/p'), 'board');
+  assert.equal(S.pollPage('/topics'), 'board');
+  assert.equal(S.pagePollMs(c, 'conv', 5000, true), 2500);
+  assert.equal(S.pagePollMs(c, 'conv', 25_000, true), 4000);
+  assert.equal(S.pagePollMs(c, 'quiet', 5000, true), 2500);
+  assert.equal(S.pagePollMs(c, 'quiet', 15_000, true), 5000);
+  assert.equal(S.pagePollMs(c, 'board', 5000, false), 1500);
+  assert.equal(S.pagePollMs(c, 'board', 20_000, true), 1500);
+  assert.equal(S.pagePollMs(c, 'board', 20_000, false), 2500);
+  assert.equal(S.pagePollMs(c, 'board', 40_000, true), 3500);
+  assert.equal(S.pagePollMs(c, 'board', 40_000, false), 5000);
+  assert.equal(S.pagePollMs(S.calibFailed(c, 0), 'board', 1000, true), 2000, '失败退避优先');
+  const hook = read('hooks/use-workbench.ts');
+  assert.match(hook, /refetchInterval: \(q\): number => pagePollMs\(calib, page, Date\.now\(\) - touchedAt, anyRunning\(q\.state\.data\)\)/u);
+  assert.match(hook, /if \(touchedAt - lastSnapAt > 2000\) void qc\.refetchQueries/u, '一碰页面、离上次取到超过 2 秒就补取');
+  assert.match(read('cv/Shell.tsx'), /setPollPath\(loc\.pathname\);/u);
 });

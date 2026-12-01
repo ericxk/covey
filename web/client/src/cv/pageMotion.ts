@@ -50,13 +50,13 @@ function historyIdx(): number | null {
   return typeof idx === 'number' ? idx : null;
 }
 
-/** 二级页推入、推回多久（T1081：以前 260 毫秒、从 0.4 透明开始） */
-export const PUSH_MS = 140;
+/** 二级页推入、推回多久（T1081：以前 260 毫秒、从 0.4 透明开始；二期再缩到 100 毫秒、只推 10%） */
+export const PUSH_MS = 100;
 /** 电脑切页淡入多久、从多透明开始（以前 120 毫秒、从全透明开始） */
 export const FADE_MS = 90;
 export const FRAMES: Record<Exclude<Motion, 'none'>, Keyframe[]> = {
-  push: [{ transform: 'translateX(18%)', opacity: 1 }, { transform: 'none', opacity: 1 }],
-  back: [{ transform: 'translateX(-12%)', opacity: 1 }, { transform: 'none', opacity: 1 }],
+  push: [{ transform: 'translate3d(10%,0,0)', opacity: 1 }, { transform: 'none', opacity: 1 }],
+  back: [{ transform: 'translate3d(-8%,0,0)', opacity: 1 }, { transform: 'none', opacity: 1 }],
   fade: [{ opacity: 0.6 }, { opacity: 1 }],
 };
 
@@ -77,7 +77,8 @@ export function usePageMotion<T extends HTMLElement>(phone: boolean): RefObject<
     if (!el || from === loc.pathname || typeof el.animate !== 'function') return;
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
     const m: Motion = motionOf(from, loc.pathname, backward, phone);
-    if (m === 'none') return;
+    // 电脑上的 fade 不再真动（T1081 二期：以前每次切页给整块主栏跑 90 毫秒透明度动画，把主栏提成全屏合成层），电脑瞬切
+    if (m === 'none' || (m === 'fade' && !phone)) return;
     for (const a of el.getAnimations()) if (a.id === 'cv-page') a.cancel();
     const a: Animation = el.animate(FRAMES[m], m === 'fade'
       ? { duration: FADE_MS, easing: 'ease-out' }

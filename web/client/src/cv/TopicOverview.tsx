@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AlertTriangle, Check, ChevronDown, Clock, Loader2 } from 'lucide-react';
 import type { PlanItem, SnapshotProject, SnapshotTopic, StepView, TopicProgress, TurnFailure, TurnView } from '@shared/api.interface';
@@ -267,7 +267,13 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
 export const MobileProgress: React.FC<{ topicKey: string }> = ({ topicKey }) => {
   const v: ProgressView = useProgressView(topicKey);
   const { data } = useTurns(topicKey);
-  const v43 = useV43TopicEntries(topicKey);
+  // 话题记忆不挤在进话题的第一帧（看板“去回答”点下去那一帧，T1081 二期）：下一帧再取再画
+  const [later, setLater] = useState<boolean>(false);
+  useEffect(() => {
+    const id: number = window.requestAnimationFrame(() => setLater(true));
+    return () => window.cancelAnimationFrame(id);
+  }, []);
+  const v43 = useV43TopicEntries(topicKey, later);
   const mem = Array.isArray(v43)
     ? (v43.length ? <div className="a-mobmem"><MemoryList entries={v43} scope="topics" /></div> : null)
     : data?.memory?.length ? <div className="a-mobmem"><TopicMemory topicKey={topicKey} items={data.memory} /></div> : null;

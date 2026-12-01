@@ -2,6 +2,7 @@
 // 跑：npm run test:feedpage
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as P from '../client/src/cv/feedPage.ts';
 import { equalTo, shallowEqual, stableList } from '../client/src/lib/stable.ts';
 
@@ -74,4 +75,33 @@ test('没变的对象沿用上一次的：浅相等就用旧对象；大厅每�
   assert.equal(equalTo({ x: [1, { y: 2 }] }, { x: [1, { y: 2 }] }, 3), true);
   assert.equal(equalTo({ x: [1, { y: 2 }] }, { x: [1, { y: 3 }] }, 3), false);
   assert.equal(shallowEqual({ a: 1 }, { a: 1, b: undefined }), false);
+});
+
+test('零变更短路（T1081 二期）：增量什么都没回（没有新轮次，话题头、问题、发件都一样）直接还上一份对象，不再逐层深比较', () => {
+  const prev = resp(turns(1, 30), { has_more: true, outbox: [{ op_id: 'o1', state: 'done' }] });
+  const same = P.mergeTurnsInc(prev, resp([], { cursor: 'c2', topic: { ...topic }, outbox: [{ op_id: 'o1', state: 'done' }] }));
+  assert.equal(same, prev, '同一个对象');
+  const changed = P.mergeTurnsInc(prev, resp([], { cursor: 'c2', outbox: [{ op_id: 'o1', state: 'failed' }] }));
+  assert.notEqual(changed, prev, '发件状态变了就不短路');
+  assert.equal(changed.turns, prev.turns);
+  const q = P.mergeTurnsInc(prev, resp([], { question: { token: 't' } }));
+  assert.notEqual(q, prev, '来了问题不短路');
+  const room = { butler_key: 'b', turns: [turn(1)], outbox: [{ op_id: 'x' }], cursor: null };
+  assert.equal(P.mergeRoomInc(room, { butler_key: 'b', turns: [], outbox: [{ op_id: 'x' }], cursor: 'c3' }), room);
+  assert.notEqual(P.mergeRoomInc(room, { butler_key: 'b', turns: [], outbox: [], cursor: 'c3' }), room);
+});
+
+test('归档话题的 config（T1082 二期 compact=1 下快照不带）：快照没有就用轮次接口回的；快照有就用快照的；都没有原样', () => {
+  const full = { key: 't1', config: { model: 'm-full' } };
+  const snapNo = { key: 't1', title: 'x' };
+  const got = P.withTurnsConfig(snapNo, full);
+  assert.deepEqual(got.config, { model: 'm-full' });
+  assert.equal(got.title, 'x');
+  const snapHas = { key: 't1', config: { model: 'm-snap' } };
+  assert.equal(P.withTurnsConfig(snapHas, full), snapHas, '快照有 config：原样（同一个对象）');
+  assert.equal(P.withTurnsConfig(snapNo, undefined), snapNo, '轮次还没到：原样');
+  assert.equal(P.withTurnsConfig(undefined, full), undefined);
+  const src = (f) => readFileSync(new URL(`../client/src/cv/${f}`, import.meta.url), 'utf8');
+  assert.match(src('Conversation.tsx'), /withTurnsConfig\(snapTopic, fullTopic\)/u);
+  assert.match(src('TopicPage.tsx'), /withTurnsConfig\(snap\?\.topics\.find\(\(x: SnapshotTopic\) => x\.key === key\), data\?\.topic\)/u);
 });

@@ -1,3 +1,4 @@
+import { usePaneActive } from '@client/src/lib/keepAlive';
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { AlertTriangle, Asterisk, Check, CheckCircle2, Clock, Code2, Loader2, Sparkles, User } from 'lucide-react';
 import { useMe } from '@client/src/hooks/use-workbench';
@@ -8,10 +9,14 @@ import './look.gen.css';
 /** 每秒重算一次“现在”（秒）；reduced-motion 也照走，只是数字 */
 export function useTick(ms = 1000): number {
   const [n, setN] = useState<number>(() => Date.now() / 1000);
+  // 保活池里藏着的页不跑计时（lib/keepAlive.tsx）；露出来时先补一下现在的时刻
+  const live: boolean = usePaneActive();
   useEffect(() => {
+    if (!live) return undefined;
+    setN(Date.now() / 1000);
     const id: number = window.setInterval(() => setN(Date.now() / 1000), ms);
     return () => window.clearInterval(id);
-  }, [ms]);
+  }, [ms, live]);
   return n;
 }
 

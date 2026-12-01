@@ -46,7 +46,8 @@ b,strong{font-weight:600}
 .nb-band{border:0;border-radius:16px;padding:26px 32px 22px;margin-bottom:16px;background:var(--band-bg);box-shadow:var(--band-edge);position:relative;overflow:hidden}
 .nb-band::after{content:"";position:absolute;inset:0;pointer-events:none;
   background-image:linear-gradient(var(--band-grid) 1px,transparent 1px),linear-gradient(90deg,var(--band-grid) 1px,transparent 1px);background-size:32px 32px;
-  -webkit-mask-image:linear-gradient(105deg,transparent 45%,#000);mask-image:linear-gradient(105deg,transparent 45%,#000)}
+  /* 右侧的细网格：以前整块套 mask-image 往左淡出（大横幅离屏遮罩，点进看板那一帧很贵）；现在网格只铺右半边，起头一段由面板色压淡，不用遮罩 */
+  left:42%;background-image:linear-gradient(90deg,var(--lk-panel) 0,transparent 120px),linear-gradient(var(--band-grid) 1px,transparent 1px),linear-gradient(90deg,var(--band-grid) 1px,transparent 1px);background-size:100% 100%,32px 32px,32px 32px;opacity:.85}
 .nb-band>*{position:relative;z-index:1}
 .nb-l1{font-size:12px;letter-spacing:.04em}
 .nb-main{display:flex;align-items:flex-end;gap:24px;margin-top:4px}
@@ -65,7 +66,7 @@ b,strong{font-weight:600}
 .nb-band .nb-seg{margin-top:18px}
 .nb-band .nb-segbar{height:3px;gap:3px;background:transparent}
 .nb-band .nb-segbar i{position:relative;overflow:hidden;border-radius:2px}
-.nb-band .nb-segbar i.tone-running::after{content:"";position:absolute;top:0;bottom:0;left:0;width:160px;background:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent);animation:nb-sweep 2.4s cubic-bezier(.2,.8,.2,1) infinite}
+/* 在做的那段色条不再挂无限扫光（T1081 二期：常驻动画让桌面、手机看板静置时每秒约 60 次样式重算）：色条本身就说明在做 */
 .nb-todo{background:rgba(0,0,0,.18);margin-top:14px}
 &.light .nb-todo{background:rgba(255,255,255,.6)}
 
@@ -114,7 +115,7 @@ b,strong{font-weight:600}
 .ov2-band{position:relative;overflow:hidden;border-radius:14px;padding:14px 22px 12px;background:var(--band-bg);box-shadow:var(--band-edge)}
 .ov2-band::after{content:"";position:absolute;inset:0;pointer-events:none;
   background-image:linear-gradient(var(--band-grid) 1px,transparent 1px),linear-gradient(90deg,var(--band-grid) 1px,transparent 1px);background-size:32px 32px;
-  -webkit-mask-image:linear-gradient(105deg,transparent 55%,#000);mask-image:linear-gradient(105deg,transparent 55%,#000)}
+  left:52%;background-image:linear-gradient(90deg,var(--lk-panel) 0,transparent 120px),linear-gradient(var(--band-grid) 1px,transparent 1px),linear-gradient(90deg,var(--band-grid) 1px,transparent 1px);background-size:100% 100%,32px 32px,32px 32px;opacity:.85}
 .ov2-band>*{position:relative;z-index:1}
 .ov2-l1{font-size:12px;color:var(--a1);letter-spacing:.02em}
 .ov2-l1 .a-lnk{color:var(--a1);cursor:pointer}

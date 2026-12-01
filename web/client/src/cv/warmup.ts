@@ -17,18 +17,30 @@ import type { SnapshotTopic } from '@shared/api.interface';
 export const WARM_STALE_MS = 5 * 60 * 1000;
 /** 预取几个话题：电脑 6 个、手机 3 个（T1081；以前一律 24 个） */
 export const WARM_MAX_DESKTOP = 6;
-export const WARM_MAX_PHONE = 3;
+export const WARM_MAX_PHONE = 4;
 /** 同时最多几个预取在路上 */
 export const WARM_CONCURRENCY = 2;
 export const warmMax = (phone: boolean): number => (phone ? WARM_MAX_PHONE : WARM_MAX_DESKTOP);
 
-/** 要预取的话题 key，要紧的在前：等你、在做、没看过，再加最近的几个，共最多 max 个。管家不预取（大厅走 /api/room，不读它的轮次） */
-export function warmList(topics: readonly SnapshotTopic[], max: number = WARM_MAX_DESKTOP): string[] {
+/** 预取的先后（T1081 二期）：等你（看板上“去回答”）最先，再是在做，再是没看过的结果，再是最近的；同一档里最新的在前 */
+export const warmTier = (t: Pick<SnapshotTopic, 'state' | 'unseen'>): number => (t.state === '等你' ? 0 : t.state === '在做' ? 1 : t.unseen ? 2 : 3);
+
+/** 要预取的话题 key，共最多 max 个（手机 4 个：盖住看板最上面那几张“去回答”）。管家不预取（大厅走 /api/room，不读它的轮次）。
+ *  等你的最先，按看板卡片的顺序排（最早问的在前，同 projectData.ts asks 的 byAsked）：以前同档最新的在前，看板最上面那张卡反而没预取到，
+ *  手机点“去回答”要现取（本地实测首次就绪 1.2–1.8 秒）。asked：有题在等的话题（快照 questions 里 open 的），状态没写等你也算等你，同看板。
+ *  其余按 warmTier 分档、同档最新的在前，再加最近的几个 */
+export function warmList(topics: readonly SnapshotTopic[], max: number = WARM_MAX_DESKTOP, asked: ReadonlySet<string> = new Set<string>()): string[] {
   const ts: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => t.kind !== 'butler').sort((a: SnapshotTopic, b: SnapshotTopic) => b.updated_at - a.updated_at);
-  const hot: SnapshotTopic[] = ts.filter((t: SnapshotTopic) => t.state === '等你' || t.state === '在做' || t.unseen);
-  const rest: SnapshotTopic[] = ts.filter((t: SnapshotTopic) => !hot.includes(t)).slice(0, 8);
-  return [...hot, ...rest].slice(0, max).map((t: SnapshotTopic) => t.key);
+  const waits = (t: SnapshotTopic): boolean => warmTier(t) === 0 || asked.has(t.key);
+  const first: SnapshotTopic[] = ts.filter(waits).sort((a: SnapshotTopic, b: SnapshotTopic) => a.updated_at - b.updated_at || a.key.localeCompare(b.key));
+  const hot: SnapshotTopic[] = ts.filter((t: SnapshotTopic) => !waits(t) && warmTier(t) < 3).sort((a: SnapshotTopic, b: SnapshotTopic) => warmTier(a) - warmTier(b));
+  const rest: SnapshotTopic[] = ts.filter((t: SnapshotTopic) => !waits(t) && warmTier(t) === 3).slice(0, 8);
+  return [...first, ...hot, ...rest].slice(0, max).map((t: SnapshotTopic) => t.key);
 }
+
+/** 有题在等的话题（快照 questions 里 state 为 open 的）：warmList 的 asked */
+export const askedKeys = (questions: readonly { topic_key: string; state?: string }[] | undefined): Set<string> =>
+  new Set<string>((questions ?? []).filter((q) => q.state === 'open').map((q) => q.topic_key));
 
 /** effect 的依赖：这组话题的集合（和顺序无关） */
 export const warmSig = (keys: readonly string[]): string => [...keys].sort().join(',');

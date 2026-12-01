@@ -46,13 +46,17 @@ test('手机（T1022）：设置首页是列表，点进一类、周期任务是
   assert.equal(motionOf('/', '/topics', false, true), 'none', '话题页是底部标签，不是二级页');
 });
 
-test('电脑：换页一律淡入', () => {
+test('电脑：换页算作淡入，但不真动（T1081 二期：以前每次切页给整块主栏跑 90 毫秒淡入，把主栏提成全屏合成层）', async () => {
   assert.equal(motionOf('/', T, false, false), 'fade');
   assert.equal(motionOf(T, '/', true, false), 'fade');
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../client/src/cv/pageMotion.ts', import.meta.url), 'utf8');
+  assert.match(src, /if \(m === 'none' \|\| \(m === 'fade' && !phone\)\) return;/u, '电脑上 fade 不起动画');
 });
 
-test('动效收短（T1081）：二级页推入推回不超过 140 毫秒、起点不透明；电脑淡入不从全透明开始', () => {
-  assert.ok(PUSH_MS <= 140, `推入 ${PUSH_MS} 毫秒`);
+test('动效收短（T1081，二期再收）：二级页推入推回不超过 100 毫秒、起点不透明、只推 10%；电脑淡入不从全透明开始', () => {
+  assert.ok(PUSH_MS <= 100, `推入 ${PUSH_MS} 毫秒`);
+  assert.match(String(FRAMES.push[0].transform), /translate3d\(10%/u);
   assert.equal(FRAMES.push[0].opacity, 1);
   assert.equal(FRAMES.back[0].opacity, 1);
   assert.ok(FRAMES.fade[0].opacity >= 0.5, '淡入起点不是全透明');

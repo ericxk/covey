@@ -5,10 +5,13 @@ import { toast } from 'sonner';
 import { ErrorBoundary } from 'react-error-boundary';
 import type { SayFile, SayPayload } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { newOpId } from '@client/src/hooks/use-workbench';
 import { useSendOutbox } from './sendOp';
 import { addPending, patchPending, setDraft, useDraft, type PendingFile } from '@client/src/lib/conv-store';
 import { afterSend, perFrame, whenIdle } from '@client/src/lib/idle';
+import { newOpId, snapshotFetched } from '@client/src/hooks/use-workbench';
+
+/** 首份线上快照落地后多久（再等空闲）把编辑器的代码取好 */
+const RICH_PRELOAD_MS = 5000;
 import { errorText } from '@client/src/lib/workbench-format';
 import { blobOf, localImage, useAttachments, type Attachment } from './attachments';
 import { BIG_HINT, ENTER_HINT, enterAction, fmtSize, lineBreak, listEnter, listIndent, SEND_KEY, type TextEdit } from './composerText';
@@ -246,17 +249,25 @@ export const Composer: React.FC<{
   const pick = useRef<HTMLInputElement | null>(null);
   /** 改写后要放回的光标（列表续行、缩进） */
   const caret = useRef<{ start: number; end: number } | null>(null);
-  // 电脑：空闲时把轻量换成编辑器；正在文本框里打字就等它失焦再换（不在打字中途换掉、丢光标）
+  // 电脑（T1081 二期）：编辑器不再空闲时自动挂上（冷启刚点进话题、只看不写也要建一个 ProseMirror）；
+  // 首份线上快照落地 5 秒后空闲时只把代码取好，第一次点进、聚焦输入框时才换成编辑器，光标接到末尾
   useEffect(() => {
     if (!wantRich || upgraded || source) return undefined;
-    preloadRich();
-    return whenIdle(() => {
-      if (document.activeElement && document.activeElement === localRef.current) return;
-      setUpgraded(true);
-    }, 2500);
+    let cancel: (() => void) | null = null;
+    const t: number = window.setTimeout(() => {
+      cancel = whenIdle(preloadRich, 3000);
+    }, snapshotFetched() ? RICH_PRELOAD_MS : RICH_PRELOAD_MS + 3000);
+    return () => {
+      window.clearTimeout(t);
+      cancel?.();
+    };
   }, [wantRich, upgraded, source]);
-  const onLiteBlur = (): void => {
-    if (wantRich && !upgraded) setUpgraded(true);
+  /** 换成编辑器以后把焦点交给它（第一次点进输入框时） */
+  const focusRich = useRef<boolean>(false);
+  const upgradeNow = (): void => {
+    if (!wantRich || upgraded || source) return;
+    focusRich.current = true;
+    setUpgraded(true);
   };
   const focus = (): void => {
     if (plain) localRef.current?.focus();
@@ -358,6 +369,10 @@ export const Composer: React.FC<{
   const richRef = useCallback((h: EditHandle | null): void => {
     rich.current = h;
     if (h) setRichReady((n: number) => n + 1);
+    if (h && focusRich.current) {
+      focusRich.current = false;
+      h.focus();
+    }
   }, []);
   useLayoutEffect(() => {
     const el: HTMLTextAreaElement | null = localRef.current;
@@ -510,7 +525,8 @@ export const Composer: React.FC<{
       onCompositionEnd={route?.onTrigger ? (e: React.CompositionEvent<HTMLTextAreaElement>) => route.onTrigger?.(mentionTrigger(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)) : undefined}
       onKeyDown={onKeyDown}
       onPaste={onPaste}
-      onBlur={mode === 'lite' ? onLiteBlur : undefined}
+      onFocus={mode === 'lite' && wantRich ? upgradeNow : undefined}
+      onPointerDown={mode === 'lite' && wantRich ? upgradeNow : undefined}
     />
   );
   const area = !plain ? (
