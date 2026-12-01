@@ -14,7 +14,8 @@ proposed at all (never the home or one of its parents, the data root, the home's
 of the map or under one, one the owner said 不用 to). ``proposals`` is 整理记忆's daily look (app/memory_tidy.py): paths of the observation ledger
 (core/path_ledger.py) seen in two topics or written to, entries of the map with no 用途 whose guide says one, and entries whose
 directory is gone or that no turn used for IDLE_DAYS; each an item of 待审核 (type ``path``, core/memory_review.py), never a
-change by itself. No model, no Feishu call.
+change by itself; ``refresh`` keeps the 用途 drafted on such an item still open the one its guide says now. No model, no Feishu
+call.
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ import os
 import time
 from dataclasses import asdict, dataclass
 
-from covey.core import path_ledger, repomap, topic_repos
+from covey.core import memstore, path_ledger, repomap, topic_repos
 from covey.core.home import TEMP_ROOTS
 from covey.core.path_probe import PROBE_SECONDS, describe, exists, project_of
 from covey.core.path_probe import bounded as _bounded
@@ -415,6 +416,28 @@ def proposals(state_dir, home="", *, now=None, timeout=PROBE_SECONDS, ledger=Non
                 out.append(_item("note", repo.name, repo.path, kind=repo.kind, note=found, now=stamp))
                 notes += 1
     return out
+
+
+def refresh(state_dir, items, put, *, now=None) -> int:
+    """The 用途 drafted on the open items of 待审核 that ``items`` (``proposals``) proposed again brought up to what their guide
+    says now (it changed, or core/path_probe.py ``describe`` reads it better than when it was proposed): ``put`` is
+    core/memstore.py review_put_many's (key, new) of each. Only an ``add`` or ``note`` the owner has not decided, nor typed a
+    用途 of his own into (``edited``: laid on at a 采纳 that failed); how many changed."""
+    changed = 0
+    open_rows = {row["key"]: row for row in memstore.review_items(state_dir)}
+    for item, (key, new) in zip(items, put):
+        data = item["suggest"]["path"]
+        row = open_rows.get(key)
+        held = path_of(row) if row is not None and not new else {}
+        if held.get("op") not in ("add", "note") or held.get("edited") or held.get("path") != data["path"]:
+            continue
+        if str(held.get("note") or "") == data["note"]:
+            continue
+        suggest = dict(row["suggest"])
+        suggest["path"] = {**held, "note": data["note"]}
+        if memstore.review_set(state_dir, key, "open", by="bridge", now=now, suggest=suggest) is not None:
+            changed += 1
+    return changed
 
 
 def path_of(row) -> dict:

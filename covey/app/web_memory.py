@@ -820,9 +820,9 @@ def path_words(state_dir, keys) -> list:
 def _decide_one(state_dir, key, action, *, edits, who, token, now) -> list:
     item = _review_item(state_dir, key)
     if item.get("type") == "path":  # The 用途 the owner changed before 采纳 (``text``): what the path's entry gets.
-        if edits.get("text") and path_memory.path_of(item):
+        if edits.get("text") and path_memory.path_of(item):  # ``edited``: core/path_memory.py refresh keeps his words.
             suggest = dict(item.get("suggest") or {})
-            suggest["path"] = {**suggest["path"], "note": memstore.clean(edits["text"], 200)}
+            suggest["path"] = {**suggest["path"], "note": memstore.clean(edits["text"], 200), "edited": True}
             memstore.review_set(state_dir, key, "open", by=who, now=now, suggest=suggest)
         try:
             return [str(r) for r in memory_review.decide(state_dir, key, action, who=who, token=token, now=now)["refs"]]

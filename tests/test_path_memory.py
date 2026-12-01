@@ -138,6 +138,64 @@ class DescribeTests(Base):
         five.mkdir()
         (five / "README.md").write_text("说" * 9000, encoding="utf-8")  # More than GUIDE_BYTES: only its head is read.
         self.assertLessEqual(len(path_memory.describe(five)), path_probe.NOTE_CHARS)
+        self.assertEqual(path_probe.NOTE_CHARS, path_memory.NOTE_MAX, "自动取的用途和输入框一样长")
+
+    def guide(self, text, name="README.md") -> str:
+        where = self.work / f"g{len(list(self.work.iterdir()))}"
+        where.mkdir()
+        (where / name).write_text(text, encoding="utf-8")
+        return path_memory.describe(where)
+
+    def test_a_paragraph_wrapped_by_hand_is_read_whole_as_a_page_shows_it(self):
+        """T1098: the line a README wraps a sentence at is no end of it: nothing between two CJK characters, a space elsewhere."""
+        self.assertEqual(self.guide("# AutoData\n\nAutoData 在攻克 Benchmark 的过程中，把经验沉淀为可执行、可验证的\n"
+                                    "Benchmark Task 和 Agent Skills。\n\n仓库依赖内部服务。\n"),
+                         "AutoData 在攻克 Benchmark 的过程中，把经验沉淀为可执行、可验证的 Benchmark Task 和 Agent Skills")
+        self.assertEqual(self.guide("# x\n\n这个工具把各网关的额度\n汇成一个入口。还有别的。\n"), "这个工具把各网关的额度汇成一个入口")
+        self.assertEqual(self.guide("# Mariana\n\n[Mariana](https://docs.example.test/m) is\nthe **pretraining** stack for "
+                                    "large models,\ne.g. vision ones. It bundles a runtime.\n"),
+                         "Mariana is the pretraining stack for large models, e.g. vision ones")
+        self.assertEqual(self.guide("# x\n\n> 从轨迹还原出训练数据\n> **一条数据 = `(history, snapshot)`**\n"), "从轨迹还原出训练数据",
+                         "引用里另起一行的粗体是另一句，不拼进来")
+        self.assertEqual(self.guide("Repo Title\n==========\n\nRepo Title is a tool\nfor ranking.\n"), "Repo Title is a tool for ranking")
+
+    def test_a_long_sentence_ends_whole_at_a_semicolon_or_at_a_clause_marked(self):
+        long_one = "EnvPilot 管理强化学习训练用的题目：" + "、".join(f"第{n}类题目的稳定身份（ID{n}）" for n in range(1, 8)) + "。别的。"
+        self.assertEqual(self.guide(f"# x\n\n{long_one}\n"), long_one.split("。")[0], "120 到 200 字的一句整句保留")
+        self.assertGreater(len(long_one.split("。")[0]), path_probe.WHOLE_CHARS)
+        clauses = "；".join(["读、对比、发布网关配置，确认网关加载" + "甲" * 30] * 5) + "。"
+        self.assertEqual(self.guide(f"# x\n\n{clauses}\n"), "；".join(clauses.split("；")[:2]), "太长的在分号处整句收住")
+        endless = "，".join(["这一段没有句号也没有分号只有逗号"] * 20)
+        found = self.guide(f"# x\n\n{endless}\n")
+        self.assertTrue(found.endswith("这一段没有句号也没有分号只有逗号…"), found)
+        self.assertLessEqual(len(found), path_probe.NOTE_CHARS)
+        with mock.patch.object(path_probe, "GUIDE_BYTES", 80):  # The read stops inside the paragraph: its last line is dropped.
+            cut = self.guide("# x\n\n一二三四五六七八九十，一二三四五六七八九十\n一二三四五六七八九十，一二三\n四五六七八九十。\n")
+        self.assertEqual(cut, "一二三四五六七八九十，一二三四五六七八九十…")
+
+    def test_lists_code_tables_and_comments_are_no_part_of_a_paragraph(self):
+        self.assertEqual(self.guide("# x\n\n- 第一项写得很长\n  续行不是正文\n\n  列表里的段也不是\n\n真正的说明在这里。\n"), "真正的说明在这里")
+        self.assertEqual(self.guide("# x\n\n```\n这是代码。\n```\n\n    缩进的代码也不算。\n\n<!--\n注释里的话。\n-->\n真正的说明。说明二。\n"), "真正的说明")
+        self.assertEqual(self.guide("# x\n\n| 列 | 说明 |\n| --- | --- |\n| a | b |\n\n表格之后的话。\n"), "表格之后的话")
+        self.assertEqual(self.guide("# x\n\nEnglish · [简体中文](README.zh-CN.md)\n\n[文档](#a) · [示例](#b)\n\n一个排序服务。\n"),
+                         "一个排序服务", "一行语言切换、导航链接不是说明")
+        self.assertEqual(self.guide("# x\n\nProject docs:\n- [Handbook](h)\n\nx is a ranker.\n"), "x is a ranker", "列表前的短标签不取")
+        self.assertEqual(self.guide("# x\n\nThis package runs the replay flow without changing the entry point:\n\n1. load\n"),
+                         "This package runs the replay flow without changing the entry point", "引出列表的一整句照取")
+        self.assertEqual(self.guide('<div align="center">\n\n### One agent for everything you do.<br>It knows you.\n\n</div>\n'),
+                         "One agent for everything you do", "写成标题的标语")
+
+    def test_a_readme_says_what_it_is_before_its_sections_and_never_how_to_install(self):
+        self.assertEqual(self.guide("# x\n\n## Development Setup\n\nTo build the image for the portal service.\n"), "")
+        self.assertEqual(self.guide("# 安装依赖\n\n本项目使用 uv 管理依赖。\n"), "", "通篇讲安装的 README 不取")
+        self.assertEqual(self.guide("# 测试平台\n\n测试平台管理回归用例。\n"), "测试平台管理回归用例", "只是名字像的标题照读")
+        self.assertEqual(self.guide("# x\n\n## 简介\n\nx 是推荐服务的排序层。\n"), "x 是推荐服务的排序层")
+        self.assertEqual(self.guide("# x\n\n## 当前状态\n\n截至今天已完成两项。\n"), "", "不是讲它是什么的一节")
+        self.assertEqual(self.guide("# 开发指南\n\n本文档为 Agent 提供仓库的架构概览。\n\n## 测试\n\n本项目使用 pytest。\n\n"
+                                    "这个仓库是 SWALM 的 Agent 框架。\n", name="AGENTS.md"), "",
+                         "规矩文件里说文件自己的、讲测试那节里的都不取")
+        self.assertEqual(self.guide("# 开发指南\n\n本文档为 Agent 提供仓库的架构概览。这个仓库是 SWALM 的 Agent 框架。\n",
+                                    name="AGENTS.md"), "这个仓库是 SWALM 的 Agent 框架")
 
 
 class EligibleTests(Base):
@@ -472,8 +530,34 @@ class TidyTests(Base):
         self.empty_map()
         [key] = self.put([path_memory._item("note", "foo", "/w/foo", note="x", now=self.now)])
         with self.assertRaisesRegex(ValueError, "没有 /w/foo"):
-            web_memory.edit_v43(self.state, {"action": "accept", "keys": [key]}, token="w-op3")
-        self.assertEqual(memstore.review_items(self.state)[0]["state"], "open")
+            web_memory.edit_v43(self.state, {"action": "accept", "keys": [key], "text": "我写的用途"}, token="w-op3")
+        [row] = memstore.review_items(self.state)
+        self.assertEqual((row["state"], row["suggest"]["path"]["note"], row["suggest"]["path"]["edited"]), ("open", "我写的用途", True))
+
+    def test_an_open_draft_follows_its_guide_and_the_owners_words_stay(self):
+        """T1098: a 补用途 drafted half a sentence before is redrafted when 整理记忆 proposes it again; one the owner typed his own
+        用途 into, or decided, is not; the run counts only the new ones."""
+        foo = make_git(self.work / "foo", readme="# foo\n\nfoo 把经验沉淀为可执行、可验证的\nBenchmark Task。\n")
+        bar = make_git(self.work / "bar", readme="# bar\n\nbar 是排序层。\n")
+        baz = make_git(self.work / "baz", readme="# baz\n\nbaz 是召回层。\n")
+        repomap.write(self.state, [repomap.Repo(name=name, path=str(where)) for name, where in (("foo", foo), ("bar", bar), ("baz", baz))])
+        keys = self.put([path_memory._item("note", "foo", str(foo), note="foo 把经验沉淀为可执行、可验证的", now=self.now),
+                         path_memory._item("note", "bar", str(bar), note="半句", now=self.now),
+                         path_memory._item("note", "baz", str(baz), note="半句", now=self.now)])
+        row = next(row for row in memstore.review_items(self.state) if row["key"] == keys[1])
+        memstore.review_set(self.state, keys[1], "open", suggest={**row["suggest"], "path": {**row["suggest"]["path"], "edited": True}})
+        memstore.review_set(self.state, keys[2], "rejected")
+        ctx = make_context(self.root, default_workdir=self.home, workdir=self.home, state_dir=self.state)
+        with mock.patch.dict(os.environ, {"COVEY_MEMORY": "1"}):
+            run = memory_tidy.MemoryTidy(SimpleNamespace(log=self.logs.append)).run(ctx, None, "2026-12-01", now=self.now)
+        self.assertNotIn("paths", run)
+        notes = {row["suggest"]["path"]["name"]: (row["state"], row["suggest"]["path"]["note"])
+                 for row in memstore.review_items(self.state, states=None)}
+        self.assertEqual(notes, {"foo": ("open", "foo 把经验沉淀为可执行、可验证的 Benchmark Task"), "bar": ("open", "半句"),
+                                 "baz": ("rejected", "半句")})
+        self.assertIn("memory tidy paths proposed=0 redrafted=1", self.logs)
+        self.assertEqual(path_memory.refresh(self.state, path_memory.proposals(self.state, str(self.home), now=self.now),
+                                             [(key, False) for key in keys]), 0, "已经一样了就不再写")
 
 
 class CardWordsTests(Base):

@@ -17,7 +17,7 @@ the lead's that is a limit (``KEPT_KINDS``) or the style line:
    guide says one, and the entries whose directory is gone or that no turn used for core/path_memory.py IDLE_DAYS become items
    of 待审核 (type path, core/path_memory.py proposals, at most PER_KIND of each a day): nothing of the map changes until the owner
    says 采纳; a device's entry is never looked at, a device never added, its 可写 never changed. The run's ``paths`` says how
-   many went in.
+   many went in. One proposed again while still open gets the 用途 its guide says now (core/path_memory.py refresh).
 3a. 本机环境 (A5, DESIGN 6.8): a 资料 of 全局 in use whose words are this machine's environment (core/memory_gate.py local_env:
    a path, where a tool is, a port) and let no turn skip asking him (``authorizes``) becomes an AGENTS.md 建议 of 待审核 (type
    env, its ``from_code`` the entry's): 采纳 writes it into the home's AGENTS.md and voids the entry (core/memory_review.py),
@@ -232,13 +232,15 @@ class MemoryTidy:
     def _paths(self, state, home, now) -> int:
         """常用路径's items of 待审核 for the day (the module's docstring, 3.): how many are new. Never raises."""
         try:
-            put = memstore.review_put_many(state, path_memory.proposals(state, home, now=now), now=now)
+            items = path_memory.proposals(state, home, now=now)
+            put = memstore.review_put_many(state, items, now=now)
+            redrafted = path_memory.refresh(state, items, put, now=now)
         except Exception as exc:  # noqa: BLE001 - the memory's tidying stands without it
             self.runtime.log(f"memory tidy paths failed: {type(exc).__name__}")
             return 0
         count = sum(1 for _, new in put if new)
-        if count:
-            self.runtime.log(f"memory tidy paths proposed={count}")
+        if count or redrafted:
+            self.runtime.log(f"memory tidy paths proposed={count} redrafted={redrafted}")
         return count
 
     def _env(self, state, now) -> int:
