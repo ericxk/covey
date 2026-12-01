@@ -74,6 +74,14 @@ PATIENCE = 1.0
 # of their own, at most every LIVE_EVERY seconds (JsonDirectoryStore._keep_live).
 LIVE = {"jobs": lambda fields: fields.get("status") in NOT_ENDED}
 LIVE_EVERY = 1.0
+# The Bridge with the 本机实时通道 (core/live_channel.py) on: its stores of JOURNALED folders ``follow`` the disk on a
+# thread of their own, every FOLLOW_SECONDS (FRESH_SECONDS: another process's write that does not come by the channel
+# shows as soon as before), and its queries answer from memory, which the channel and this process's writes keep
+# (``apply``). A record put in that way stays until a read of the disk is as new (its ``revision``), or, without one,
+# PIN_SECONDS: past the NFS client's attribute cache (acdirmax=30), within which a read may find the file as it was.
+FOLLOW_SECONDS = FRESH_SECONDS
+PIN_SECONDS = 45.0
+EARLY_MAX = 10000  # Records ``apply`` keeps for a store's first catch-up (the Bridge's start); later ones wait for the disk.
 _scope = threading.local()
 _listeners = []  # Called with (folder name, record name) after each note_change of this process (listen).
 
@@ -130,9 +138,15 @@ def note_change(folder, name):
     except OSError:
         if MARK_MISSES:
             _missed.add(str(folder))
+    notify(folder.name, name)
+
+
+def notify(folder, name):
+    """Tell the listeners (``listen``) that record ``name`` of folder ``folder`` (its name) changed: this process wrote it
+    (note_change), or the 本机实时通道 brought another process's write (JsonDirectoryStore.apply, app/live.py)."""
     for callback in tuple(_listeners):
         try:
-            callback(folder.name, name)
+            callback(folder, name)
         except Exception:  # noqa: BLE001 - a listener never fails a write
             pass
 
@@ -201,6 +215,14 @@ class JsonDirectoryStore:
         self.live = LIVE.get(self.directory.name)  # Which records another process may be writing now (LIVE), None: none.
         self.live_at = 0.0  # When _keep_live last started a read of them.
         self.live_thread = None  # That read's thread.
+        self.following = False  # Queries answer from memory; the disk is caught up on ``follow``'s thread (FOLLOW_SECONDS).
+        self.follow_every = FOLLOW_SECONDS
+        self.kick = threading.Event()  # Catch up now: a write this process could not name (invalidate_directory).
+        self.busy_since = None  # When the follow thread's catch-up under way began; None: none is.
+        self.caught_up_at = 0.0  # When the follow thread's last catch-up ended.
+        self.ahead = {}  # name -> (revision, mono, put at) of a record ``apply`` put in, until a read of the disk is as new.
+        self.early = []  # What ``apply`` got before the first catch-up, put in once it is over.
+        self.applied = self.stale = 0  # Records ``apply`` put in, and those it found older than what it had.
 
     @property
     def records(self):
@@ -314,7 +336,16 @@ class JsonDirectoryStore:
         """Catch up for a query asked at ``asked``; inside one_scan() a fresh scan is reused. Another thread's catch-up
         under way is waited for, as before, until it is PATIENCE old; one older (stuck on the disk) is left behind:
         the query answers from the last catch-up, with this process's writes since read again by name. It waits on
-        when there is nothing to answer from yet or a write it cannot name (``written`` None)."""
+        when there is nothing to answer from yet or a write it cannot name (``written`` None). Following (``follow``),
+        it reads no disk once the first catch-up is over: the follow thread catches up, and a stuck one has the records
+        another process may be writing read again by name (``_keep_live``), as a left-behind query does."""
+        if self.following:
+            with self._held():
+                ready, busy = self.known, self.busy_since
+            if ready:
+                if busy is not None and time.monotonic() - busy > PATIENCE:
+                    self._keep_live()
+                return
         checked = getattr(_scope, "checked", None)
         with self._held():
             reuse = (checked is not None and self in checked and self.written is not None
@@ -418,6 +449,9 @@ class JsonDirectoryStore:
             if self.signature is before:  # Not written by this process meanwhile (invalidate_directory).
                 self.signature = signature
             self.known = True
+            early, self.early = self.early, []
+            for name, record, rev, mono in early:  # What came by the channel meanwhile, unless the disk is as new.
+                self._put(name, record, rev, mono)
         found = self._from_journal(now, journal, written, listed_at)
         if found is not None:
             names, position = found
@@ -623,6 +657,12 @@ class JsonDirectoryStore:
                 if last >= was[0] and (there, fingerprint) != (held, fingerprints.get(name)):
                     doubts.append(name)
                 continue
+            if name in self.ahead and not self._disk_wins(name, there, record, records):
+                if there and fingerprint is not None:  # The file as it was: its next change is read again.
+                    fingerprints[name] = fingerprint
+                    self.inodes[name] = fingerprint[0]
+                continue
+            self.ahead.pop(name, None)
             self.seen[name] = (first, last)
             before = self.fields.get(name)
             if there and fingerprint is not None:
@@ -641,8 +681,7 @@ class JsonDirectoryStore:
                 self.invalid.add(name)
             else:
                 records[name] = record
-                self.fields[name] = {field: record[field] for field in INDEXED + CARRIED
-                                     if isinstance(record.get(field), (str, int))}
+                self.fields[name] = _fields_of(record)
                 self.invalid.discard(name)
             changed = changed or self.fields.get(name) != before
         self.cache = (fingerprints, records)
@@ -650,6 +689,139 @@ class JsonDirectoryStore:
             for name in [name for name, mark in self.written.items() if self.seen.get(name, (0, 0))[0] > mark]:
                 del self.written[name]
         return changed, doubts
+
+    # The 本机实时通道 (core/live_channel.py, app/live.py): records put in as written, and the disk followed behind ----------
+
+    def apply(self, name, data, *, rev=None, mono=None, origin="live"):
+        """Record ``name`` as just written on the disk (its bytes, or the record), put in without a read of the disk:
+        another process's write the 本机实时通道 brought (``origin`` "live": the listeners hear of it, as of this
+        process's own writes) or this process's own ("local", the Bridge's: note_change told them). Not when it is older
+        than what is here: by its ``revision`` (``rev``, else the record's), else by ``mono`` (core/live_channel.py: taken
+        under the writer's record lock). Before the first catch-up it waits for it (EARLY_MAX at most). Whether it went in."""
+        if not _record_name(name):
+            return False
+        record = data
+        if not isinstance(record, dict):
+            try:
+                record = json.loads(data)
+            except (ValueError, TypeError):
+                return False
+            if not isinstance(record, dict):
+                return False
+        if rev is None and _whole(record.get("revision")):
+            rev = record["revision"]
+        with self.lock:  # Held for no read of the disk.
+            if not self.known:
+                if len(self.early) < EARLY_MAX:
+                    self.early.append((name, record, rev, mono))
+                return False
+            taken = self._put(name, record, rev, mono)
+        if taken and origin == "live":
+            notify(self.directory.name, name)
+        return taken
+
+    def _put(self, name, record, rev, mono):
+        """``record`` in as ``name``'s, unless it is older than the one here (``apply``); the caller holds ``lock``."""
+        held = self.ahead.get(name)
+        current = self.records.get(name)
+        here = held[0] if held is not None else (current.get("revision") if current is not None else None)
+        if _whole(rev) and _whole(here):
+            newer = rev > here or (rev == here and (held is None or mono is None or held[1] is None or mono > held[1]))
+        elif rev is None and held is not None and mono is not None and held[1] is not None:
+            newer = mono > held[1]
+        else:
+            newer = True
+        if not newer:
+            self.stale += 1
+            return False
+        mark = next(self.marks)  # A read begun before it is older: _merge drops it, or reads the file again.
+        fingerprints, records = self.cache
+        records = dict(records)
+        records[name] = record
+        self.cache = (fingerprints, records)
+        before, after = self.fields.get(name), _fields_of(record)
+        self.fields[name] = after
+        self.invalid.discard(name)
+        self.seen[name] = (mark, mark)
+        self.ahead[name] = (rev, mono, time.monotonic())
+        if before != after:
+            self._index_one(name, before, after)
+        self.applied += 1
+        return True
+
+    def _disk_wins(self, name, there, record, records):
+        """Whether a read of the disk replaces what ``apply`` put in as ``name``'s: one as new by its revision; without
+        one, the same record or PIN_SECONDS after (a file not there, or not readable, also only then)."""
+        rev, _, at = self.ahead[name]
+        if there and record is not None:
+            disk = record.get("revision")
+            if _whole(disk) and _whole(rev):
+                return disk >= rev
+            if rev is not None:
+                return True
+            if record == records.get(name):
+                return True
+        return time.monotonic() - at > PIN_SECONDS
+
+    def _index_one(self, name, before, after):
+        """The index with ``name``'s INDEXED fields moved from ``before`` to ``after``, not redone for every record: the
+        channel brings a running task's record every few seconds. The caller holds ``lock``."""
+        for field, value in (before or {}).items():
+            if field in CARRIED:
+                continue
+            names = self.index.get((field, value))
+            if names is not None:
+                names.discard(name)
+                if not names:
+                    del self.index[(field, value)]
+        for field, value in after.items():
+            if field not in CARRIED:
+                self.index.setdefault((field, value), set()).add(name)
+        self.version += 1
+
+    def follow(self, every=FOLLOW_SECONDS):
+        """From now on queries read no disk once the first catch-up is over, and a thread of its own catches up every
+        ``every`` seconds (or at once, ``kick``): the Bridge with the 本机实时通道 on (app/live.py). A catch-up stuck on the
+        disk holds up that thread only."""
+        with self.lock:
+            if self.following:
+                return
+            self.following, self.follow_every = True, every
+            thread = threading.Thread(target=self._follow, daemon=True, name=f"store-follow-{self.directory.name}")
+        thread.start()
+
+    def unfollow(self):
+        """Back to catching up in the queries, as without the channel; the follow thread ends after its catch-up."""
+        with self.lock:
+            self.following = False
+        self.kick.set()
+
+    def _follow(self):
+        while True:
+            self.kick.wait(self.follow_every)
+            self.kick.clear()
+            with self.lock:
+                if not self.following:
+                    return
+            try:
+                with self._leading(wait=True):
+                    self.busy_since = time.monotonic()
+                    try:
+                        self._check(self.busy_since)
+                    finally:
+                        self.busy_since, self.caught_up_at = None, time.monotonic()
+            except Exception:  # noqa: BLE001 - the next round tries again; queries answer from memory meanwhile
+                pass
+
+    def follow_state(self) -> dict:
+        """What the diagnostics say of a following store: how long its catch-up has been under way (0 when none is),
+        since its last one ended, and the records ``apply`` put in or found older."""
+        now = time.monotonic()
+        with self.lock:
+            busy = self.busy_since
+            return {"following": self.following, "busy": 0.0 if busy is None else now - busy,
+                    "since": now - self.caught_up_at if self.caught_up_at else None,
+                    "applied": self.applied, "stale": self.stale, "ahead": len(self.ahead)}
 
     def _doubt(self, name):
         """Read ``name`` again at the next look: reads of it at about the same time disagreed ROUNDS times over."""
@@ -709,6 +881,15 @@ class JsonDirectoryStore:
 
 _stores = {}
 _guard = threading.Lock()
+
+
+def _whole(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _fields_of(record):
+    """A record's INDEXED and CARRIED fields, as the store keeps them."""
+    return {field: record[field] for field in INDEXED + CARRIED if isinstance(record.get(field), (str, int))}
 
 
 def save_indexes(state_dir):
@@ -800,3 +981,6 @@ def invalidate_directory(path, name=None):
                 store.written, store.blind = None, mark
             else:
                 store.written[name] = mark
+            following = store.following
+        if following:  # Its queries do not catch up: the follow thread does, now.
+            store.kick.set()
