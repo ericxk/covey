@@ -330,7 +330,7 @@ class CheckpointStepTest(unittest.TestCase):
             codex.item("item/started", {"id": key, "type": "commandExecution", "command": command})
         claude = ClaudeEventAdapter(trace.accept)
         claude.accept({"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "id": "b", "name": "Bash", "description": "跑测试",
+            {"type": "tool_use", "id": "b", "name": "Bash",
              "input": {"command": f"cat > {self.CP} <<'EOF'\n{{}}\nEOF\nnpm test", "description": "写检查点并跑测试"}}]}})
         titles = self.titles(trace)
         self.assertEqual((titles["ride"][0], titles["alone"][0], titles["b"][0]), ("执行命令", "更新检查点", "执行命令"))
@@ -742,7 +742,7 @@ class OperationGroupsTest(unittest.TestCase):
         trace.checkpoint = "/state/checkpoints/cp.json"
         trace.note("intro", "开始", received_at=999)
         trace.accept("tool", {"id": "cp", "name": "bash", "status": "done", "started_at": 1000, "ended_at": 1001,
-                              "exit_code": 0, "detail": "timeout 10s python3 - <<'PY' open('/state/checkpoints/cp.json') PY"})
+                              "exit_code": 0, "detail": "timeout 10s python3 - <<'PY'\nopen('/state/checkpoints/cp.json')\nPY"})
         trace.accept("tool", {"id": "cp2", "name": "bash", "status": "done", "started_at": 1001, "ended_at": 1001.5,
                               "detail": "Save evidence and checkpoint · cat > /state/checkpoints/cp.json"})
         for n in range(6):

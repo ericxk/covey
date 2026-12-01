@@ -381,3 +381,61 @@ class LocalLinksTests(unittest.TestCase):
                          "```\n[c](/absolute/d)\n```\n后面 e（`f.md`）")
         self.assertEqual(local_links("```\n没有收尾的代码块 [c](/absolute/d)"), "```\n没有收尾的代码块 [c](/absolute/d)")
         self.assertEqual(local_links(None), "")
+
+
+class OnlyNamesTests(unittest.TestCase):
+    """T1129: a checkpoint write rides along with the next command. A step is 更新检查点 only when the command does nothing
+    else (core/text.py only_names); what it cannot read counts as doing more, since a long command read as 更新检查点 would
+    hide what runs and read as stuck."""
+
+    CP = "/state/checkpoints/om_1.json"
+
+    @staticmethod
+    def wrapped(script):
+        import shlex
+        return "/bin/bash -lc " + shlex.quote(script)
+
+    def test_a_command_that_only_writes_it(self):
+        from covey.core.text import only_names
+        cp = self.CP
+        for case in (f"# 写检查点\nmkdir -p /r\ncat > {cp}.tmp <<'EOF'\n{{\"phase\":\"x\"}}\nEOF\nmv {cp}.tmp {cp}",
+                     f"CP={cp}\ncat > \"$CP\" <<'EOF'\n{{}}\nEOF\necho ok",
+                     f"python3 - <<'PY'\nimport json\njson.dump({{}}, open('{cp}', 'w'))\nPY",
+                     "写检查点 · " + self.wrapped(f"# 写检查点\ncat > {cp} <<'EOF'\n{{}}\nEOF"),
+                     f"printf '%s' '{{}}' > {cp}",
+                     f"cat > {cp} <<\\EOF\n{{}}\nEOF",
+                     f"cat > {cp} <<-'END-CP'\n{{}}\n\tEND-CP"):
+            self.assertTrue(only_names(case, cp), case)
+
+    def test_a_command_that_does_more_or_cannot_be_read(self):
+        from covey.core.text import only_names
+        cp = self.CP
+        for case in (f"cat > {cp} <<'EOF'\n{{}}\nEOF\npytest -q tests",
+                     self.wrapped(f"cat > {cp} <<'EOF'\n{{}}\nEOF\nrg foo src"),
+                     f"跑测试 · cat > {cp} <<'EOF'\n{{}}\nEOF\npython3 -m pytest",
+                     self.wrapped(f"cat > {cp} <<< '{{}}'") + " && pytest -q",  # After the wrapper.
+                     f"cat > {cp} <<< '{{}}' & python3 train.py",
+                     f"(cat > {cp} <<< '{{}}' && pytest -q)",
+                     f"cat > {cp} <<< '{{}}'\n{{ pytest -q; }}",
+                     f"cat > {cp} <<< '{{}}'\nOUT=$(pytest -q)",
+                     f"cat > {cp} <<< '{{}}' && echo bad > /repo/cfg.yaml",
+                     f"cat > {cp} <<< '{{}}' && source deploy.sh",
+                     f"cat > {cp} <<'EOF'\n{{\"phase\":",  # A detail cut short: the here-document never closes.
+                     f"python3 -c \"x = 1 << 2\"\ncat > {cp} <<< '{{}}'",
+                     f"更新 {cp} 并跑测试 · " + self.wrapped(f"cat > {cp} <<< '{{}}' && pytest"),
+                     f"pytest -q && echo \"状态 · 已写\" > {cp}",
+                     f"p={cp}\ncat > \"$p\" <<< '{{}}'\npytest \"$path\"",  # $path is not $p.
+                     f"python3 - <<'PY' && cat > /repo/out.txt <<< hi\nopen('{cp}', 'w')\nPY",
+                     "echo ok"):  # It never names the checkpoint.
+            self.assertFalse(only_names(case, cp), case)
+
+
+class ZiCountTests(unittest.TestCase):
+    def test_zi_as_a_reader_counts_them(self):
+        """T1129: a lead counted its note in 汉字 while the limit counted every character; two half-width characters are
+        one 字, a line break, a combining mark, a variation selector or a zero-width joiner none."""
+        from covey.core.text import zi_count
+        for text, size in (("测" * 600, 600), ("abcd", 2), ("a", 1), ("第一批 迁完\n- T153 (1a2b3c4d)", 14), ("“→…”", 4),
+                           ("⚠️", 1), ("e\u0301", 1), ("测\r\n测", 2), ("", 0)):
+            self.assertEqual(zi_count(text), size, repr(text))
+

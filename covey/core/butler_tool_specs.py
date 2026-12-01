@@ -446,9 +446,9 @@ PROJECT_TOOLS = (
          "detail": {"type": "string", "enum": ["一行", "简", "全"]}}}},
     {"name": "project_finish",
      "description": "目标和完成标准都达到、话题都结束了，收尾：专项记为做完。还有话题在跑或等主人时会拒绝；整理专项建出来、主人还没在里面说过话、你也没派过活的专项也会拒绝。"
-                    "summary 写做成了什么（最多 600 字），会作为做完的汇报发给主人：第一行一句话写结论，细节另起行。",
+                    "summary 写做成了什么，会作为做完的汇报发给主人：第一行一句话写结论，细节另起行。",
      "input_schema": {"type": "object", "required": ["summary"], "properties": {
-         "summary": {"type": "string", "description": "做成了什么：第一行写结论，细节可以另起行"}}}},
+         "summary": {"type": "string", "description": "最多 600 字（" + ZI_RULE + "）：第一行写结论，细节可以另起行"}}}},
 )
 # The lead's two tools of the question triage (COVEY_PROJECT_TRIAGE=1 in the server's environment: ``lead_tools``; app/triage.py):
 # a member topic's choice question is held for the lead, which answers it or hands it back to the owner.

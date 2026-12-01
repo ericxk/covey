@@ -235,35 +235,123 @@ def _setup(segment):
     return first in _SETUP_WORDS or all(_ASSIGNMENT.match(word) for word, _, _ in _words(text, 64))
 
 
-_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+# What only_names lets a command do beside naming the checkpoint: nothing outside a directory it makes, no redirection.
+_QUIET = frozenset({"set", "unset", "cd", "pushd", "popd", "umask", "true", ":", "mkdir", "export", "local", "readonly",
+                    "declare", "echo", "printf"})
+# A here-document's opener (``<<`` not ``<<<``): ``-`` for its tabs stripped, then its delimiter bare, quoted or escaped.
+_OPENER = re.compile(r"<<(-?)\s*(?:\\([\w.-]+)|'([\w.-]+)'|\"([\w.-]+)\"|([\w.-]+))")
+_SHELL_MARKS = re.compile(r"[&|;<>$`'\"\\]")
+
+
+def _sole(text):
+    """``text`` (a step's detail) as the script it runs: without the purpose it leads with ("<purpose> · <command>", when the
+    part before " · " is one line with no shell in it) and the shell it is handed to (``_unwrap``) when that string is the
+    last thing in it; None when something follows the wrapper (``bash -lc '…' && pytest``) or it cannot be read."""
+    head, joint, rest = text.partition(" · ")
+    if joint and "\n" not in head and not _SHELL_MARKS.search(head):
+        text = rest
+    text = text.strip()
+    inner = _unwrap(text)
+    if text.endswith(inner):  # Nothing unwrapped, or only the words in front that run it (timeout 10s …).
+        return inner
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        return None
+    return inner if words and words[-1].strip() == inner else None
+
+
+def _commands(line):
+    """(the commands of one line of a script, split at ``;``, ``&``, ``&&``, ``||`` and ``|`` outside quotes; the
+    here-documents it opens, in order, as (the index of the command that opens it, its delimiter, tabs stripped)); None
+    when the line has what only_names does not read into: a subshell, a command or process substitution, a backquote,
+    a quote left open at its end (a string over several lines)."""
+    parts, opens, start, i, quote = [], [], 0, 0, ""
+    while i < len(line):
+        char = line[i]
+        if quote:
+            if quote == '"' and (char == "`" or line.startswith("$(", i)):
+                return None
+            if char == "\\" and quote == '"':
+                i += 1
+            elif char == quote:
+                quote = ""
+            i += 1
+            continue
+        if char in "'\"":
+            quote = char
+        elif char == "\\":
+            i += 1
+        elif char == "#" and (i == 0 or line[i - 1] in " \t;&|"):
+            break
+        elif char in "`()":
+            return None
+        elif line.startswith("<<<", i):
+            i += 2
+        elif line.startswith("<<", i) and (found := _OPENER.match(line, i)):
+            opens.append((len(parts), next(word for word in found.groups()[1:] if word), found.group(1) == "-"))
+            i = found.end()
+            continue
+        elif char in ";&|":
+            parts.append(line[start:i])
+            i += 2 if line.startswith(("&&", "||"), i) else 1
+            start = i
+            continue
+        i += 1
+    if quote:
+        return None
+    parts.append(line[start:i])
+    return [part.strip() for part in parts], opens
+
+
+def _quiet(command):
+    """Whether one command (``_commands``) changes nothing only_names must see: a word of ``_QUIET`` without a redirection,
+    or assignments alone; never a brace group."""
+    words = command.split()
+    if not words:
+        return True
+    if words[0] in ("{", "}"):
+        return False
+    return all(_ASSIGNMENT.match(word) for word in words) or words[0] in _QUIET and ">" not in command
 
 
 def only_names(command, path):
-    """Whether a shell ``command`` that names ``path`` does nothing else: each of its commands names it (``path.tmp`` too, or
-    a variable set to it), opens a here-document whose body names it, or only sets up (``_setup``). One that runs anything
-    more, as ``cat > cp <<'EOF' … EOF && pytest``, does not: the bridge rules have a checkpoint write ride along with the next
-    command (core/checkpoint.py CHECKPOINT_RULES, T1129), and that step is the command's, not 更新检查点 (core/trace.py).
-    ``command`` may lead with its purpose ("<purpose> · <command>", as a step's detail does)."""
-    text = str(command or "")
-    head, joint, rest = text.partition(" · ")
-    text = _unwrap(rest if joint and "\n" not in head and path not in head else text)
-    names, lines, at = [path], text.splitlines(), 0
+    """Whether a shell ``command`` (a step's detail, ``_sole``) does nothing but what names ``path``: each of its commands
+    names it (``path.tmp`` too, or a variable set to it), opens a here-document whose body names it, or is quiet
+    (``_quiet``), and one does name it. The bridge rules have a checkpoint write ride along with the next command
+    (core/checkpoint.py CHECKPOINT_RULES, T1129): that step is the command's, not 更新检查点 (core/trace.py), or the
+    status line would hide what runs and a long run read as stuck (core/progress.py running_command). So what it cannot
+    read counts as doing more: a wrapper with something after it, a subshell, a substitution, a here-document not closed
+    (a detail cut short), a string over several lines. A python here-document that writes the checkpoint and does more
+    reads as the checkpoint's: only its words are seen."""
+    text = _sole(str(command or ""))
+    if text is None:
+        return False
+    names, lines, at, seen = [re.escape(path)], text.splitlines(), 0, False
     while at < len(lines):
-        line, at = lines[at], at + 1
-        heredoc, body = _HEREDOC.search(line), ""
-        if heredoc:
+        read = _commands(lines[at])
+        at += 1
+        if read is None:
+            return False
+        parts, opens, bodies = *read, {}
+        for index, end, tabs in opens:
             start = at
-            while at < len(lines) and lines[at].strip() != heredoc.group(2):
+            while at < len(lines) and (lines[at].lstrip("\t") if tabs else lines[at]).rstrip() != end:
                 at += 1
-            body, at = "\n".join(lines[start:at]), at + 1
-        for segment, _ in _segments(line)[0]:
-            assigned = re.match(r"(?:export\s+)?([A-Za-z_]\w*)=", segment)
-            if any(name in segment for name in names):
-                if assigned:
-                    names += ["$" + assigned.group(1), "${" + assigned.group(1) + "}"]
-            elif not (heredoc and "<<" in segment and any(name in body for name in names)) and not _setup(segment):
+            if at == len(lines):
                 return False
-    return True
+            bodies.setdefault(index, []).append("\n".join(lines[start:at]))
+            at += 1
+        for index, part in enumerate(parts):
+            named = re.compile("|".join(names))
+            if named.search(part) or any(named.search(body) for body in bodies.get(index, ())):
+                seen = True
+                assigned = re.match(r"(?:export\s+)?([A-Za-z_]\w*)=", part)
+                if assigned:
+                    names.append(rf"\$(?:{assigned.group(1)}(?!\w)|\{{{assigned.group(1)}\}})")
+            elif not _quiet(part):
+                return False
+    return seen
 
 
 def command_purpose(command):
@@ -405,6 +493,8 @@ def kept_lines(text) -> str:
     return "\n".join(" " * (indent - shared) + words if words else "" for indent, words in out).lstrip(" ")
 
 
+# What zi_count counts as nothing: control characters (line breaks), combining marks, format characters (ZWJ, VS16).
+_UNCOUNTED = frozenset({"Cc", "Mn", "Me", "Cf"})
 # zi_count in words, for the tools that hold a text to it (core/butler_tool_specs.py project_note, app/project_tools.py).
 ZI_RULE = "汉字和中文标点算 1 字，字母数字等半角字符 2 个算 1 字"
 
@@ -412,10 +502,12 @@ ZI_RULE = "汉字和中文标点算 1 字，字母数字等半角字符 2 个算
 def zi_count(text) -> int:
     """How many 字 ``text`` is as its reader counts them, the way a limit told to a model as "最多 N 字" is held (a lead's note,
     app/project_tools.py text_of): a full-width character (汉字, 中文标点, and the East Asian ambiguous ones as → and …) is
-    one, two half-width ones (letters, digits, ASCII punctuation, spaces) are one, a line break none; rounded up. The leads
+    one, two half-width ones (letters, digits, ASCII punctuation, spaces) are one; a line break, a combining mark, a
+    variation selector or a zero-width joiner (⚠️ is one 字, not two) none; rounded up. The leads
     counted so; ``len`` came to about twice that for a note with commit ids, paths and figures (T1129: the refused ones
     averaged 658 characters, 310 of them 汉字 and 中文标点)."""
-    halves = sum(0 if char in "\r\n" else 2 if unicodedata.east_asian_width(char) in "WFA" else 1 for char in str(text or ""))
+    halves = sum(0 if unicodedata.category(char) in _UNCOUNTED else 2 if unicodedata.east_asian_width(char) in "WFA" else 1
+                 for char in str(text or ""))
     return (halves + 1) // 2
 
 

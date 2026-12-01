@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import os
 import shutil
 import sys
@@ -1331,6 +1332,15 @@ class RecordToolsTest(ToolsCase):
         self.assertLess(over.index("第 3 行"), over.index("第 1 行"))  # The longest first.
         self.assertIn("其余照抄", over)
         self.assertEqual(self.reload()["notes"][-1]["text"], dense)  # Nothing kept of the refused one.
+        # Seven lines over the limit: the five longest are named, the longest first, those of one length by number.
+        rows = ["空" * 150, "短", "空" * 100, "空" * 150, "空" * 90, "空" * 120, "空" * 100]
+        many = self.refused("project_note", text="\n".join(rows))
+        named = re.findall(r"第 (\d+) 行 (\d+) 字", many)
+        self.assertEqual(named, [("1", "150"), ("4", "150"), ("6", "120"), ("3", "100"), ("7", "100")])
+        # The finish summary is held the same way: one longer than NOTE_TEXT characters but within it in 字 is kept whole.
+        answer = self.tool("project_finish", summary=dense)
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual(self.reload()["notes"][-1]["text"], dense)
 
     def test_a_note_and_finish_summary_keep_their_lines_and_one_line_readers_press_them(self):
         """T1101 (2026-12-01): a lead's report of its findings, figures and next steps reached the owner as one lump: the note
