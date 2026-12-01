@@ -19,6 +19,8 @@ export COVEY_LOCK_ROOT="/dev/shm/lark-bridge-locks-$(id -u)"
 
 Manager、服务注册和管理命令、Bridge、任务进程、网页服务和后端进程都要用同一个值。Manager 的服务清单本来就会保留这个不含凭据的 `COVEY_*` 设置，Bridge 和它的任务进程从清单拿到它；管理命令（`covey_service.py` 的 `set`、`unset`、`start`、`stop`、`restart`、`launch`，`covey_plugins.py enable|disable`）在终端没设时从服务清单读（`service/manager.py` 的 `adopt_lock_root`），并带给它顺手拉起的 Manager。终端设的值和清单不同、或服务根下几份清单不一致时它们拒绝：`config.lock` 是整个服务根共用的，两个锁目录等于没有互斥。
 
+话题里跑的 `covey repo`（建话题的 worktree 和只读 worktree、记 `runs/<任务键>/repos.json`）、`covey history` 建索引，以及换主目录、设备回收这几把锁也都经 `core/file_lock.py`，同样落在这个目录：它们从任务进程继承这个变量，Codex 的 `workspace-write` 沙箱把它列进可写目录（`backends/codex/appserver.py` 的 `lock_roots`）。没设这个变量、文件系统又不支持 `flock` 时，`covey repo use` 直接说要设它，不再抛 `Errno 38` 的堆栈。`tests/test_runtime_locks.py` 的 `test_every_flock_locks_a_file_from_file_lock` 核对包里每处 `fcntl.flock` 都锁 `core/file_lock.py` 打开的文件，例外逐个写明原因；新加的锁照这个写法。
+
 上述任一进程在运行时，不要改这个变量，也不要替换目录。在云上锁和运行锁之间切换前，先停下并排空所有写入方，包括旧 release 的任务进程：新旧两种锁模式混用时互不排斥。
 
 锁文件名是原锁路径规范化后的 SHA-256 加 `.lock`。映射覆盖记录和卡片的旁路锁文件、会话状态、原生会话守卫、保存的结果、任务进程的运行锁（`runs/<任务键>/runner.lock`，见[排队与任务进程](architecture.md#排队与任务进程)）、Manager 配置、日志轮换、飞书网页服务，以及扩展后端的会话租约（见公司扩展 README 的 扩展 Harness 诊断一节）。日志轮换只移走互斥锁，复制和截断仍作用在原日志的 inode 上。

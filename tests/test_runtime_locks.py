@@ -180,6 +180,89 @@ for _ in range(20):
         self.assertGreaterEqual(len(calls), 10)
         self.assertFalse(list(self.cloud.rglob("*.lock")))
 
+    def test_repo_command_and_state_lock_sites_avoid_flock_on_cloud_files(self):
+        """``covey repo use`` (a topic's worktree and the read worktrees, the task's repos.json), the home switch, a
+        device's reap and the history index locked their files in place: on a cloud disk whose flock fails (ENOSYS) every
+        ``covey repo use --write`` failed though the services had COVEY_LOCK_ROOT (T1128)."""
+        from covey.core import device_reap, history_index, home_switch, repomap, topic_repos
+        flock = fcntl.flock
+        calls = []
+        def local_only(fd, operation):
+            number = fd if isinstance(fd, int) else fd.fileno()
+            opened = os.fstat(number)
+            identities = {(p.stat().st_dev, p.stat().st_ino) for p in self.runtime.glob("*.lock")}
+            self.assertIn((opened.st_dev, opened.st_ino), identities, "flock reached cloud")
+            calls.append(operation)
+            return flock(fd, operation)
+        task = self.cloud / "runs" / "task"
+        with mock.patch.object(fcntl, "flock", local_only):
+            with repomap._tree_locked(self.cloud / "worktrees" / "T7-abcdef12" / ".core.lock", "建不了"):
+                pass
+            with repomap._tree_locked(self.cloud / "worktrees" / "_read" / "core" / ".lock", "建不了"):
+                pass
+            topic_repos.add_request(task, {"name": "core", "mode": "write"})
+            topic_repos.add_edit(task, {"op": "add", "path": "/absolute/repo"})
+            with home_switch.locked(self.cloud):
+                pass
+            with device_reap._locked(self.cloud, "box"):
+                pass
+            with history_index._build_lock(self.cloud):
+                pass
+        self.assertGreaterEqual(len(calls), 7)
+        self.assertFalse(list(self.cloud.rglob("*.lock")))
+        self.assertEqual(([row["name"] for row in topic_repos.requests(task)], len(topic_repos.edits(task))), (["core"], 1))
+
+    def test_repo_command_without_a_lock_root_says_what_to_set(self):
+        """Without COVEY_LOCK_ROOT the repo command locks the file in place, as before; where flock fails it says so in
+        words (not a traceback), and not as something the next turn's sandbox would fix."""
+        from covey.core import repomap
+        lock = self.cloud / "worktrees" / ".core.lock"
+        lock.parent.mkdir(parents=True)
+        with mock.patch.dict(os.environ):
+            del os.environ["COVEY_LOCK_ROOT"]
+            with repomap._tree_locked(lock, "建不了"):
+                self.assertTrue(lock.is_file())
+            with mock.patch("fcntl.flock", side_effect=OSError(errno.ENOSYS, "Function not implemented")):
+                with self.assertRaises(repomap.RepoError) as raised:
+                    with repomap._tree_locked(lock, "建不了 worktree 目录 x"):
+                        pass
+        self.assertIn("COVEY_LOCK_ROOT", str(raised.exception))
+        self.assertFalse(raised.exception.later)
+        self.assertFalse(self.runtime.exists())
+
+    def test_every_flock_locks_a_file_from_file_lock(self):
+        """Each ``fcntl.flock`` in the package locks a descriptor core/file_lock.py opened (``open_lock``, ``file_lock``),
+        so COVEY_LOCK_ROOT moves it off a cloud disk; the few that do not are listed here with why. A new lock site that
+        opens its file itself fails this, as covey repo's did (T1128)."""
+        import ast
+        known = {
+            ("covey/core/locks.py", "__exit__"): "unlocks the descriptor _open_locked took",
+            ("covey/core/locks.py", "remove_unused_lock"): "returns before it without COVEY_LOCK_ROOT",
+            ("covey/core/file_lock.py", "file_lock"): "the lock itself",
+            ("covey/core/node_agent.py", "take_lock"): "a device's daemon, its home on the device's own disk",
+            ("covey/core/node_agent.py", "running"): "the same lock, only looked at",
+            ("covey/service/manager.py", "deploy_lock"): "shared with scripts/deploy_bridge.sh, which locks it in place",
+            ("covey/backends/agy/budget_hook.py", "decide"): "agy's hook process, the standard library only",
+            ("covey/backends/agy/account_homes.py", "prepare"): "an agy account directory",
+        }
+        found = set()
+        for path in sorted((Path(REPO) / "covey").rglob("*.py")):
+            name = path.relative_to(REPO).as_posix()
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for function in ast.walk(tree):
+                if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                opened = any(isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", ""))
+                             in ("open_lock", "file_lock") for node in ast.walk(function))
+                for node in ast.walk(function):
+                    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "flock"
+                            and getattr(node.func.value, "id", "") == "fcntl"):
+                        if not opened:
+                            found.add((name, function.name))
+        self.assertEqual(found - set(known), set(), "flock on a file opened in place: use core/file_lock.py")
+        self.assertEqual(set(known) - found - {("covey/core/file_lock.py", "file_lock"), ("covey/core/locks.py", "__exit__")},
+                         set(), "listed here but gone: take it out")
+
     @requires_extension()
     def test_optional_diagnostics_disabled_even_for_inherited_payload(self):
         from covey_internal.maso.diagnostics import Diagnostic

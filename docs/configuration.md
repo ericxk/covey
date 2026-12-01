@@ -627,7 +627,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_DOWN_NOTICE` | `service/down_notice.py`（`enabled`：Manager 每轮从各服务清单的环境里读，`service/manager.py` 的 `tell`） | 开：Bridge 连续 3 次没能启动、同一个启动错误持续 2 分钟，或运行中 10 分钟收不到飞书消息时，Manager 用这个服务的 lark-cli profile 以机器人身份给主人发一条文字消息，恢复（正常运行 5 分钟）后再发一条；同一个服务的“停了”消息至少隔 1 小时；`0` 关：Manager 不读、不写、不发，和原来一样。见[运维 · 机器人停了会告诉主人](operations.md#机器人停了会告诉主人) | 否 |
 | `COVEY_PLAYWRIGHT_PYTHON` | `feishu/app_config.py`（`playwright_python`：自动补齐用的解释器） | `<数据根>/proxy-web/venv/bin/python` | 否 |
 | `COVEY_CONSOLE_URL` | `app/app_setup.py`（交给 `feishu/app_console.py` 的 `--console`） | `https://open.feishu.cn`（登录后跟着跳到租户的域名） | 否 |
-| `COVEY_LOCK_ROOT` | `core/file_lock.py`、`service/install.py`、`service/manager.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)）；管理命令在终端没设时用服务清单里的 | 否 |
+| `COVEY_LOCK_ROOT` | `core/file_lock.py`、`service/install.py`、`service/manager.py`、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)）；管理命令在终端没设时用服务清单里的；设了时 Codex 的 `workspace-write` 沙箱可写它 | 否 |
 | `COVEY_MANAGED` | `app/unified.py`、`app/home_switch.py`（`manifest_of`：只有 Manager 托管的 Bridge 能在网页上换主目录） | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
 | `COVEY_REQUIRED_MOUNT` | `service/manager.py` | 开机守护设置，不要手设 | 否 |
 | `COVEY_RUNNER_PYTHONPATH` | `app/runner.py` | Bridge 交给任务进程，不要手设 | 否 |

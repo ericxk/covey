@@ -11,7 +11,6 @@ of a worktree made in the middle of a turn from that base. ``touched`` reads whi
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -22,6 +21,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from covey.core import env as cenv
+from covey.core.file_lock import file_lock
 from covey.core.run_dir import REPOS
 from covey.core.state import write_private_text
 from covey.core.task_processes import TASK_DIR_ENV
@@ -235,8 +235,7 @@ def edits(task_dir) -> list[dict]:
 
 def _append(task_dir, field, item: dict) -> None:
     Path(task_dir).mkdir(parents=True, exist_ok=True)
-    with open(Path(task_dir) / (REPOS + ".lock"), "a+") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with file_lock(Path(task_dir) / (REPOS + ".lock")):  # In COVEY_LOCK_ROOT when set (docs/runtime-locks.md).
         data = _requests_file(task_dir)
         found = [row for row in data.get(field) or () if isinstance(row, dict)] if isinstance(data.get(field), list) else []
         found.append(item)

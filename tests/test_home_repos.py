@@ -1514,6 +1514,35 @@ class MultiRepoDiffTest(Sandbox):
         self.assertEqual([f.path for f in result.files], ["app.py", "other/app.py"])
 
 
+    def test_each_repository_of_the_topic_is_asked_once_and_the_home_not_at_all(self):
+        """The commit lookup asked its first COMMIT_DIRS directories: the home (no repository) the first, each
+        repository's worktree and its checkout two more, so the fourth repository's commit read as missing (T1128)."""
+        from covey.app import answer_cards
+        repos = [make_repo(self.home / name) for name in ("a", "b", "c", "relay")]
+        entries = []
+        for repo in repos[:3]:
+            tree = self.data / "worktrees" / "T7-abcdef12" / repo.name
+            run_git(repo, "worktree", "add", "-q", "-b", "topic/T7-abcdef12", str(tree))
+            entries.append({"name": repo.name, "path": str(repo), "mode": "write", "worktree": str(tree)})
+        entries.append({"name": "relay", "path": str(repos[3]), "mode": "read"})
+        self.topic(home_start=True, repos=entries)
+        job = SimpleNamespace(workdir=str(self.home), topic_id=TOPIC, device="")
+        self.assertEqual(answer_cards.written_dirs(job, self.state), [entry["worktree"] for entry in entries[:3]] + [str(repos[3])])
+        by_hand = self.data / "by-hand" / "relay"  # A worktree the turn made itself, the topic not told of it …
+        run_git(repos[3], "worktree", "add", "-q", "-b", "by-hand", str(by_hand))
+        (by_hand / "app.py").write_text("print('new')\n")
+        commit_all(by_hand, "relay change")
+        head = run_git(by_hand, "rev-parse", "HEAD").strip()  # … its commit is in the repository all the same.
+        self.assertEqual(answer_cards.absent_commits(job, {"commit": f"{head} {'f' * 40}"}, self.state), ["f" * 40])
+        # A worktree that is gone: its checkout answers for it, not the directory above it.
+        run_git(repos[0], "worktree", "remove", "--force", entries[0]["worktree"])
+        self.assertEqual(answer_cards.written_dirs(job, self.state)[0], str(repos[0]))
+        # More repositories than it asks: it cannot tell, and calls none missing.
+        many = [make_repo(self.home / f"r{index}") for index in range(answer_cards.COMMIT_DIRS + 1)]
+        self.topic(repos=[{"name": repo.name, "path": str(repo), "mode": "read"} for repo in many])
+        self.assertEqual(answer_cards.written_dirs(job, self.state), [])
+        self.assertEqual(answer_cards.absent_commits(job, {"commit": "f" * 40}, self.state), [])
+
 class CodexRootsTest(Sandbox):
     def params(self, sandbox):
         ctx = self.ctx(options={"sandbox": sandbox})
@@ -1536,6 +1565,17 @@ class CodexRootsTest(Sandbox):
         self.assertFalse(folder.exists())
         repomap.write(self.state, [repomap.Repo(name="core", path=str(repo), status="frozen")])
         self.assertNotIn(str(repo / ".git"), self.params("workspace-write"))
+
+    def test_the_lock_directory_is_writable_when_the_services_lock_there(self):
+        """``covey repo use`` in a Codex turn takes its locks in COVEY_LOCK_ROOT, as the services do (T1128): the sandbox
+        lets it open them there. Without it, the roots are as before."""
+        os.environ[TASK_DIR_ENV] = str(self.state / "runs" / "om_1")
+        self.topic()
+        before = self.params("workspace-write")
+        self.assertNotIn(str(self.root / "locks"), before)
+        os.environ["COVEY_LOCK_ROOT"] = str(self.root / "locks")
+        self.assertEqual(self.params("workspace-write"), before + [str(self.root / "locks")])
+        self.assertEqual(self.params("danger-full-access"), [str(self.state / "checkpoints")])
 
 
 if __name__ == "__main__":

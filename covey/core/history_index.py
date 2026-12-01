@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 from covey.core import agent_history
+from covey.core.file_lock import open_lock
 from covey.core.text import redact
 
 DIR = "history"
@@ -133,12 +134,15 @@ def connect(path, write=False):
 @contextlib.contextmanager
 def _build_lock(state_dir):
     folder(state_dir).mkdir(parents=True, exist_ok=True)
-    with open(folder(state_dir) / ".build.lock", "w") as lock:
+    fd = open_lock(folder(state_dir) / ".build.lock")  # In COVEY_LOCK_ROOT when set (docs/runtime-locks.md).
+    try:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             raise Busy("另一个历史索引正在建") from None
         yield
+    finally:
+        os.close(fd)
 
 
 def _insert(conn, turn):

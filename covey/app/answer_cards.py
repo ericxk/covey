@@ -20,6 +20,7 @@ their 产物 up to date.
 from __future__ import annotations
 
 import copy
+import os
 import time
 from pathlib import Path
 
@@ -121,18 +122,20 @@ def change(job, state_dir=None) -> dict:
     return {**found, NOT_FOUND: absent} if absent else found
 
 
-COMMIT_DIRS = 6  # Of written_dirs: one bounded git call each, before the answer goes out.
+COMMIT_DIRS = 6  # Repositories of written_dirs: one bounded git call each, before the answer goes out.
 
 
 def written_dirs(job, state_dir) -> list:
-    """The directories ``job``'s commits may be in, at most COMMIT_DIRS: its workdir's repository and, given ``state_dir``,
-    the repositories its topic uses (core/topic_repos.py: the written ones first, each its worktree and its checkout: a
-    turn may commit in either). A topic that started in the home has a workdir no repository is in; its commits are in
-    those. A commit any of them has is not missing, so more of them only says less."""
+    """One directory for each repository ``job``'s commits may be in: its workdir's and, given ``state_dir``, those its
+    topic uses (core/topic_repos.py: the written ones first, each its worktree, else its checkout). A worktree and its
+    checkout share one repository (``topic_repos.repo_of``), so a commit made in either, or in a worktree the turn made
+    by hand, is found in whichever is asked: each repository is asked once. A directory no repository is in (the workdir
+    of a topic that started in the home) is left out. [] when more than COMMIT_DIRS repositories are: then it cannot be
+    told, rather than call a commit of one left out missing. A commit any of them has is not missing."""
     found = [_field(job, "workdir")]
     topic = _field(job, "topic_id")
+    from covey.core import topic_repos
     if state_dir and topic:
-        from covey.core import topic_repos
         from covey.core.state import read_json
         from covey.core.topics import topic_file
         try:
@@ -141,7 +144,13 @@ def written_dirs(job, state_dir) -> list:
             entries = []
         for entry in sorted(entries, key=lambda entry: entry.mode != "write"):
             found += [topic_repos.where(entry), entry.path]
-    return list(dict.fromkeys(str(where) for where in found if where))[:COMMIT_DIRS]
+    repos = {}
+    for where in dict.fromkeys(str(where) for where in found if where):
+        # A directory that is gone is not asked: its parents' repository would answer for it.
+        repo = topic_repos.repo_of(where) if os.path.isdir(where) else ""
+        if repo:
+            repos.setdefault(repo, where)
+    return list(repos.values()) if len(repos) <= COMMIT_DIRS else []
 
 
 def absent_commits(job, delivery, state_dir=None) -> list:

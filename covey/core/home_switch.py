@@ -76,18 +76,11 @@ def _write(state_dir, record: dict) -> None:
 @contextlib.contextmanager
 def locked(state_dir):
     """<state>/home-switch.lock held: one change of the record at a time, across the Bridge and the Manager."""
-    import fcntl
+    from covey.core.file_lock import file_lock
 
     Path(state_dir).mkdir(parents=True, exist_ok=True)
-    fd = os.open(Path(state_dir) / LOCK, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
+    with file_lock(Path(state_dir) / LOCK):  # In COVEY_LOCK_ROOT when set (docs/runtime-locks.md).
+        yield
 
 
 def new_id() -> str:

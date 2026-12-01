@@ -22,7 +22,9 @@ from covey.backends.codex.usage import CodexTurnUsage
 from covey.backends.codex import consult
 from covey.core import device_tools, repomap, topic_repos
 from covey.core.butler_tool_specs import LEAD_ASK_TOOL
+from covey.core import env as cenv
 from covey.core.failure import said_of
+from covey.core.file_lock import LOCK_ROOT_ENV, runtime_locks_enabled
 from covey.core.harness import CONSULT, EXTERNAL, LEAD, PROXY, READ, TOOL_LIMIT, JobCancelled, RunResult
 from covey.core.paths import entry_script
 from covey.core.process import device_of
@@ -170,6 +172,12 @@ def repo_roots(ctx, data=None) -> list:
         return []
 
 
+def lock_roots() -> list:
+    """COVEY_LOCK_ROOT when it is set (docs/runtime-locks.md): ``covey repo use`` in the turn takes its locks there, as
+    the services do, so the sandbox lets it open them. [] without (the locks are beside the files, in roots it has)."""
+    return [cenv.get(LOCK_ROOT_ENV)] if runtime_locks_enabled() else []
+
+
 def reader_roots(ctx, data) -> list:
     """The workspace reader's ``--extra-root`` for the topic's repositories outside its workdir (a worktree under a data
     root that is not in the home): each repository's directory the topic works in."""
@@ -202,7 +210,7 @@ def thread_params(ctx, session_id, instructions="", process=None):
         writable = [str(ctx.state_dir / "checkpoints")]
         data = topic_data(ctx)
         if sandbox_mode(ctx) == "workspace-write":
-            writable += repo_roots(ctx, data)
+            writable += repo_roots(ctx, data) + lock_roots()
         command = sys.executable
         # Attachments of this topic are downloaded outside the workspace, and so is
         # the transcript a model switch hands over (app/switch_handoff.py).

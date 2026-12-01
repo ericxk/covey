@@ -51,6 +51,28 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(criteria.unmet(ITEMS, {"criteria": [{"item": item, "state": "满足"} for item in ITEMS]}), [])
         self.assertEqual(criteria.marks({"criteria": "不是列表"}), [])
 
+    def test_a_clipped_item_is_named_by_its_beginning(self):
+        """An item kept clipped (ITEM_CHARS, "…") and its mark written whole, clipped elsewhere, without the "…" or with
+        a list marker: all name it. A topic's first item clipped as "…，零…" read 没查 though the turn marked it 满足
+        (T1128); one mark in other words, the rest by theirs, takes the place it is in."""
+        whole = ("把 covey repo use --write 在不支持 flock 的云盘上跑通，新话题建 worktree 不再报 Errno 38，统计里当场报错的"
+                 "比例降到零，回归测试覆盖这条路径，全量测试通过")
+        items = criteria.clean([whole, "合进 main 并推送"])
+        self.assertTrue(items[0].endswith("…"))
+        for written in (whole, items[0], items[0][:-1], "1. " + whole, whole[:40] + " " + whole[40:]):
+            cp = {"criteria": [{"item": written, "state": "满足"}, {"item": "合进 main 并推送", "state": "满足"}]}
+            self.assertEqual(criteria.unmet(items, cp), [], written)
+        cp = {"criteria": [{"item": "合进 main 并推送", "state": "满足"}, {"item": whole[:20], "state": "没满足"}]}
+        self.assertEqual(criteria.unmet(items, cp), [("没满足", items[0])])
+        cp = {"criteria": [{"item": "云盘上 covey repo 跑通", "state": "满足"}, {"item": "合进 main 并推送", "state": "没满足"}]}
+        self.assertEqual(criteria.unmet(items, cp), [("没满足", "合进 main 并推送")])
+        # Too short a beginning names nothing: "合进" is not "合进 main 并推送".
+        self.assertEqual(criteria.unmet(items, {"criteria": [{"item": "合进", "state": "满足"}]}),
+                         [("没查", item) for item in items])
+        # Two marks of one item: the later one counts.
+        cp = {"criteria": [{"item": "合进 main 并推送", "state": "没满足"}, {"item": "合进 main 并推送", "state": "满足"}]}
+        self.assertEqual(criteria.unmet(ITEMS, cp), [("没查", "全量测试通过"), ("没查", "在手机上点开看过")])
+
     def test_the_turns_note(self):
         note = criteria.note(ITEMS[:2])
         self.assertIn("1. 全量测试通过\n2. 合进 main 并推送", note)

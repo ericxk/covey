@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fcntl
+import errno
 import json
 import os
 import shutil
@@ -516,6 +516,27 @@ class RepoError(Exception):
         self.later = later  # The sandbox of this turn cannot write it: the next turn can (its writable roots).
 
 
+# What flock answers on a file system that has no file locks (a cloud disk): there the services lock in COVEY_LOCK_ROOT.
+NO_LOCKS = {errno.ENOSYS, errno.ENOLCK, errno.EOPNOTSUPP}
+
+
+@contextlib.contextmanager
+def _tree_locked(path, failed):
+    """``path``'s lock held, through core/file_lock.py as every other lock of the state is: in COVEY_LOCK_ROOT when that
+    is set (docs/runtime-locks.md), so on a file system whose flock fails the command locks where the services do.
+    RepoError(``failed``) when it cannot be taken: ``later`` when this turn's sandbox may be why."""
+    stack = contextlib.ExitStack()
+    try:
+        stack.enter_context(file_lock(path))
+    except OSError as exc:
+        if exc.errno in NO_LOCKS:
+            raise RepoError(f"{failed}：这里的文件系统不支持文件锁（{exc.strerror or exc}），服务要设 COVEY_LOCK_ROOT"
+                            "（docs/runtime-locks.md）") from None
+        raise RepoError(f"{failed}：{exc.strerror or exc}", later=True) from None
+    with stack:
+        yield
+
+
 def worktree_for(repo: Repo, number, topic_id, *, root=None) -> dict:
     """The topic's worktree of ``repo``, made when missing: ``{worktree, branch, base, base_oid, created}``.
 
@@ -530,12 +551,7 @@ def worktree_for(repo: Repo, number, topic_id, *, root=None) -> dict:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise RepoError(f"建不了 worktree 目录 {folder}：{exc.strerror or exc}", later=True) from None
-    try:
-        lock = open(folder / f".{repo.name}.lock", "a+")
-    except OSError as exc:
-        raise RepoError(f"建不了 worktree 目录 {folder}：{exc.strerror or exc}", later=True) from None
-    with lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with _tree_locked(folder / f".{repo.name}.lock", f"建不了 worktree 目录 {folder}"):
         if (dest / ".git").exists():
             oid = _oid(dest)
             if not oid or os.path.realpath(topic_repos.repo_of(str(dest)) or "") != os.path.realpath(main_git):
@@ -659,11 +675,9 @@ def read_worktree(repo: Repo, *, root=None, now=None) -> dict:
             return {"worktree": str(folder / name), **made}
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        lock = open(folder / ".lock", "a+")
     except OSError as exc:
         raise RepoError(f"建不了只读 worktree 目录 {folder}：{exc.strerror or exc}", later=True) from None
-    with lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    with _tree_locked(folder / ".lock", f"建不了只读 worktree 目录 {folder}"):
         dest = None
         for name in _read_names(oid):
             tree = folder / name
