@@ -5,12 +5,18 @@ Off unless core/live_channel.py ``enabled``: then no socket, no thread, and ever
 from __future__ import annotations
 
 import collections
+import json
+import os
 import threading
 import time
 from pathlib import Path
 
-from covey.core import live_channel
-from covey.core.store import directory_store
+from covey.core import checkpoint as checkpoints
+from covey.core import live_channel, storage_watch, trace_store
+from covey.core.jobs import job_file, job_key
+from covey.core.live_book import LiveBook
+from covey.core.statuses import ENDED
+from covey.core.store import directory_store, notify
 
 RELEASE = Path(__file__).resolve().parents[2].name  # A runner's release, in its hello (the diagnostics).
 LOG_EVERY = 60.0  # A failure handling a message is logged once in this long.
@@ -33,12 +39,18 @@ class Hub:
         self.last_at = None  # monotonic time of the latest message
         self.logged_at = 0.0
         self.thread = None
+        # Running tasks' traces and checkpoints (core/live_book.py): what the web page reads of them while they run.
+        self.book = LiveBook(load=lambda key, start, end: trace_store.read_range(self.state, key, start, end), notify=notify)
+        self.loader = None
 
     def start(self):
         self.receiver.bind()
-        live_channel.serve_local(self.state, self.local)
+        live_channel.serve_local(self.state, self.local, self.book.on_trace)
+        checkpoints.use_live(self.book.checkpoint)
         self.thread = threading.Thread(target=self.run, name="live-channel", daemon=True)
         self.thread.start()
+        self.loader = threading.Thread(target=self.book.fill, args=(self.stopped,), name="live-trace-load", daemon=True)
+        self.loader.start()
         return self
 
     def follow(self):
@@ -80,7 +92,14 @@ class Hub:
         self.last_at = time.monotonic()
         self.dropped[pid] = int(header.get("d") or 0)
         if kind == "rec":
-            self.store(header["f"]).apply(header["r"], body, rev=header.get("rev"), mono=header["m"], origin="live")
+            store = self.store(header["f"])
+            store.apply(header["r"], body, rev=header.get("rev"), mono=header["m"], origin="live")
+            if header["f"] == "jobs" and (store.records.get(header["r"]) or {}).get("status") in ENDED:
+                self.book.ended(header["r"][:-len(".json")])
+        elif kind == "trace":
+            self.book.on_trace(header["key"], header["s"], header["e"], header["full"], body)
+        elif kind == "cp":
+            self.book.on_checkpoint(header["key"], header["path"], header.get("st"), body)
         elif kind == "hello":
             self.runners[header["key"]] = {"pid": pid, "release": header.get("rel", ""), "why": header["why"],
                                            "at": time.time()}
@@ -90,9 +109,12 @@ class Hub:
     def stop(self):
         self.stopped.set()
         live_channel.reset()
+        checkpoints.use_live(None)
         self.receiver.wake()
-        if self.thread is not None and self.thread is not threading.current_thread():
-            self.thread.join(timeout=2)
+        self.book.wake.set()
+        for thread in (self.thread, self.loader):
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(timeout=2)
         self.receiver.close()
 
 
@@ -117,6 +139,12 @@ def start_hub(state_dir, log):
 def hub():
     """The Bridge's Hub while it runs; None without one (off, or a task runner)."""
     return _hub
+
+
+def book():
+    """The Bridge's copy of running tasks' traces and checkpoints (core/live_book.py), None without the channel."""
+    current = _hub
+    return None if current is None else current.book
 
 
 def stop_hub():
@@ -148,6 +176,64 @@ def signal(key, what):
     sender = live_channel.sender()
     if sender is not None:
         sender.run(key, what)
+
+
+class CheckpointWatch:
+    """A runner's look at its turn's checkpoint, every EVERY seconds on ``live-checkpoint``: when it changed (its inode,
+    time or size), its content to the Bridge. The model writes it, not this process; the task monitor reads it only every
+    2 s (15 s for a long task, core/longtask.py), later than the web page read it before the channel."""
+
+    EVERY = 1.0
+
+    def __init__(self, sender, key, path):
+        self.sender, self.key, self.path = sender, key, str(path)
+        self.stamp = None
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self.run, name="live-checkpoint", daemon=True)
+
+    def start(self):
+        self.thread.start()
+        return self
+
+    def run(self):
+        while True:
+            self.look()
+            if self.stopped.wait(self.EVERY):
+                return
+
+    def look(self):
+        try:
+            with storage_watch.watched("查文件 " + storage_watch.named(self.path)):
+                info = os.stat(self.path)
+            stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
+            if stamp == self.stamp:
+                return
+            with storage_watch.watched("读文件 " + storage_watch.named(self.path)):
+                data = Path(self.path).read_bytes()
+            if not isinstance(json.loads(data), dict):
+                return
+        except (OSError, ValueError):
+            return
+        self.stamp = stamp
+        self.sender.checkpoint(self.key, self.path, stamp, data)
+
+    def stop(self):
+        """Stopped after one last look: the checkpoint as the turn left it goes too."""
+        self.stopped.set()
+        if self.thread.is_alive() and self.thread is not threading.current_thread():
+            self.thread.join(timeout=2)
+        self.look()
+
+
+def watch_checkpoint(ctx, job):
+    """The CheckpointWatch of ``job``'s turn in this runner, started (app/worker.py, with the task monitor); None when
+    the channel is off here or the turn has no checkpoint."""
+    sender = live_channel.sender()
+    path = str(getattr(job, "checkpoint_path", "") or "")
+    if sender is None or not path:
+        return None
+    key = job_file(ctx.state_dir, job_key(job.message_id, job.job_id)).stem
+    return CheckpointWatch(sender, key, path).start()
 
 
 def flush(timeout=0.5):

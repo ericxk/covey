@@ -484,7 +484,7 @@ def _credentials(ancillary):
 # process (a command, a test) has neither and ``wrote`` returns at once.
 
 _sender = None
-_local = None  # (states, callback(folder, name, data, mono)) of the Bridge.
+_local = None  # (states, record(folder, name, data, mono), trace(key, start, end, full, line) or None) of the Bridge.
 
 
 def connect(state_dir, *, log=None):
@@ -501,10 +501,11 @@ def connect(state_dir, *, log=None):
     return sender
 
 
-def serve_local(state_dir, callback):
-    """This process (the Bridge) hands its own record writes in ``state_dir`` to ``callback(folder, name, data, mono)``."""
+def serve_local(state_dir, callback, traces=None):
+    """This process (the Bridge) hands its own record writes in ``state_dir`` to ``callback(folder, name, data, mono)``,
+    and the lines it adds to a task's trace to ``traces(key, start, end, full, line)``."""
     global _local
-    _local = (_states(state_dir), callback)
+    _local = (_states(state_dir), callback, traces)
 
 
 def wrote(folder, name, data):
@@ -524,6 +525,22 @@ def wrote(folder, name, data):
             local[1](base, name, bytes(data), mono)
         elif sender is not None and parent in sender.states:
             sender.record(base, name, bytes(data), mono)
+    except Exception:  # noqa: BLE001 - a hint never fails its write
+        pass
+
+
+def traced(state_dir, key, start, end, full, line):
+    """core/trace_store.py save_trace's hook: bytes ``start``..``end`` of task ``key``'s trace file are ``line`` (the whole
+    file when ``full``): to the Bridge's memory or to the Bridge. Never raises."""
+    local, sender = _local, _sender
+    if local is None and sender is None:
+        return
+    try:
+        state = os.path.abspath(str(state_dir))
+        if local is not None and local[2] is not None and state in local[0]:
+            local[2](key, start, end, full, bytes(line))
+        elif sender is not None and state in sender.states:
+            sender.trace(key, start, end, full, bytes(line))
     except Exception:  # noqa: BLE001 - a hint never fails its write
         pass
 

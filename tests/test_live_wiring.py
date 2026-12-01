@@ -96,6 +96,39 @@ class RunnerWriteTest(WiringCase):
         self.assertGreaterEqual(live.hub().counts["rec"], 1)
 
 
+TRACER = """
+import json, sys
+from pathlib import Path
+from covey.core import live_channel
+from covey.core.trace_store import save_trace
+state = Path(sys.argv[1])
+assert live_channel.connect(state) is not None
+for count in range(1, 4):
+    save_trace(state, "om_run", {"steps": {f"s{n}": {"title": str(n)} for n in range(count)}, "summary": "x" * count})
+point = state / "checkpoints" / "om_run.json"
+point.parent.mkdir(exist_ok=True)
+point.write_text(json.dumps({"phase": "p", "next_step": "n"}))
+live_channel.sender().checkpoint("om_run", str(point), None, point.read_bytes())
+assert live_channel.sender().flush(5)
+"""
+
+
+class RunnerTraceTest(WiringCase):
+    def test_a_runners_trace_and_checkpoint_reach_the_bridges_copy(self):
+        from covey.core.trace_store import load_trace
+        hub = self.start()
+        env = {**os.environ, "PYTHONPATH": str(REPO)}
+        done = subprocess.run([sys.executable, "-B", "-c", TRACER, str(self.state)], env=env, capture_output=True,
+                              text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        deadline = time.monotonic() + 10
+        while (hub.book.trace("om_run") is None or hub.book.checkpoint(str(self.state / "checkpoints" / "om_run.json")) is None) \
+                and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(hub.book.trace("om_run"), load_trace(self.state, {"key": "om_run"}))
+        self.assertEqual(hub.book.checkpoint(str(self.state / "checkpoints" / "om_run.json"))["next_step"], "n")
+
+
 class BridgeWriteTest(WiringCase):
     def test_the_bridges_own_write_is_in_memory_before_its_listeners_hear(self):
         upsert_job_record(self.state, "om_b", status="queued", topic_id="t", job_id=1)

@@ -10,11 +10,35 @@ import re
 from pathlib import Path
 
 from covey.core import ask_kinds
+from covey.core.statuses import NOT_ENDED
 from covey.core.paths import expand_user
 from covey.core.state import read_object, utc_now_iso, write_private_text
 from covey.core.turn_words import UNSET_PHASES
 
 UPLOADS = "artifact-drive"  # <state>/artifact-drive/: each job's ledger of its artifacts' upload to the cloud space (app/artifacts.py).
+
+
+_live = None  # The Bridge's copy of running turns' checkpoints (core/live_book.py LiveBook.checkpoint), when it has one.
+
+
+def use_live(reader):
+    """``reader(path)``: a turn's checkpoint as the 本机实时通道 last brought it, or None (app/live.py); None: no copy."""
+    global _live
+    _live = reader
+
+
+def current(record) -> dict:
+    """The checkpoint of the turn ``record`` is the job record of ({} without one): while the turn has not ended, from the
+    Bridge's copy when it has one (the 本机实时通道, app/live.py), else read from the disk as ``read_checkpoint``."""
+    path = str((record or {}).get("checkpoint_path") or "")
+    if not path:
+        return {}
+    reader = _live
+    if reader is not None and record.get("status") in NOT_ENDED:
+        found = reader(path)
+        if found is not None:
+            return found
+    return read_checkpoint(Path(path))
 
 
 def read_checkpoint(path: Path) -> dict:

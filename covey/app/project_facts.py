@@ -24,7 +24,7 @@ from covey.core import board_read, look, memory, memory_usage, memory_words, mem
 from covey.core import project_actions, project_checklist, quiet_hours, topic_first, turn_words
 from covey.core import progress as turn_progress
 from covey.core import revisits as revisit_records
-from covey.core.checkpoint import read_checkpoint
+from covey.core.checkpoint import current as current_checkpoint
 from covey.core.jobs import topic_job_records
 from covey.core.metrics import run_seconds, timings_of
 from covey.core.state import epoch_seconds, read_object
@@ -396,8 +396,7 @@ def progress_line(state_dir, record, now, members=None, stand=None) -> dict:
         step = checklist_next(record)
     if not step and named is not None:
         job = newest_job(state_dir, named.topic_id) or {}
-        path = str(job.get("checkpoint_path") or "")
-        step = checkpoint_next(read_checkpoint(Path(path)) if path else {})
+        step = checkpoint_next(current_checkpoint(job))  # The 本机实时通道's copy while it runs, else the file.
 
     def owned(words):  # As the card says the owner's words: titles for memory short codes (core/memory_words.py).
         return words_of(memory_words.for_chat(words, state_dir, record.get("chat_id"), url=""))

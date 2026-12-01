@@ -21,7 +21,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from covey.core import storage_watch
+from covey.core import live_channel, storage_watch
 from covey.core.locks import resource_lock
 from covey.core.state import write_private_text
 from covey.core.logs import append_private_text
@@ -31,6 +31,7 @@ COMPACT_RATIO = 4
 COMPACT_MIN_BYTES = 256 * 1024
 
 _written: dict[str, dict] = {}
+_offsets: dict[str, int | None] = {}  # Where this process's next line of each file goes (the 本机实时通道's [start, end)).
 _guard = threading.Lock()
 
 
@@ -83,22 +84,31 @@ def _gzipped(path: Path) -> Path:
     return path.with_name(path.name + ".gz")
 
 
-def _replay(path: Path) -> dict:
-    flat: dict = {}
+def _replay(path: Path, sized=False):
+    """The flat snapshot the file's lines make; with ``sized``, (it, how many bytes were read): where the next line goes."""
     try:
         with storage_watch.watched("读文件 " + storage_watch.named(path)):  # The web page reads a task's on the network disk.
             if path.suffix == ".gz":
                 with gzip.open(path, "rt", encoding="utf-8") as handle:
-                    lines = handle.read().splitlines()
+                    text, size = handle.read(), None
             else:
-                lines = path.read_text(encoding="utf-8").splitlines()
+                data = path.read_bytes()
+                text, size = data.decode("utf-8"), len(data)
     except (OSError, EOFError):
-        return {}
+        return ({}, None) if sized else {}
+    flat = apply_lines({}, text.splitlines())
+    return (flat, size) if sized else flat
+
+
+def apply_lines(flat: dict, lines) -> dict:
+    """``flat`` with the file's ``lines`` replayed onto it, in order (also the Bridge's copy, core/live_book.py)."""
     for line in lines:
         try:
             entry = json.loads(line)
         except ValueError:
             continue  # A torn last line from a crash; earlier lines stay valid.
+        if not isinstance(entry, dict):
+            continue
         if entry.get("full"):
             flat = {}
         for key, value in entry.get("set", []):
@@ -108,6 +118,24 @@ def _replay(path: Path) -> dict:
     return flat
 
 
+def snapshot_of(flat: dict) -> dict:
+    """The snapshot a flat one stands for, as load_trace gives it."""
+    return _unflatten(flat)
+
+
+def read_range(state_dir: Path, key: str, start: int, end: int) -> bytes | None:
+    """Bytes ``start``..``end`` of task ``key``'s trace file: what the Bridge's copy missed (core/live_book.py); None when
+    the file does not have them."""
+    path = trace_path(state_dir, key)
+    try:
+        with storage_watch.watched("读文件 " + storage_watch.named(path)), open(path, "rb") as handle:
+            handle.seek(start)
+            data = handle.read(end - start)
+    except OSError:
+        return None
+    return data if len(data) == end - start else None
+
+
 def save_trace(state_dir: Path, key: str, snapshot: dict) -> None:
     """Append what changed since the last save of this task's process record."""
     path = trace_path(state_dir, key)
@@ -115,29 +143,49 @@ def save_trace(state_dir: Path, key: str, snapshot: dict) -> None:
         flat = _flatten(snapshot)
         encoded = _encode(flat)
         with _guard:
-            previous = _written.get(str(path))
+            previous, offset = _written.get(str(path)), _offsets.get(str(path))
         full = previous is None
         if full and path.exists():
             # Another process (an earlier bridge or task runner) wrote it: continue from the file.
-            previous = _encode(_replay(path))
+            replayed, offset = _replay(path, sized=True)
+            previous = _encode(replayed)
             full = False
+        elif full:
+            offset = 0
         previous = previous or {}
         changed = [[list(item), value] for (item, value), k in zip(flat.items(), encoded)
                    if previous.get(k) != encoded[k]]
         removed = [json.loads(k) for k in previous if k not in encoded]
+        added = None  # (start, end, bytes) of the line appended, when where it went is known
         if changed or removed or full:
             line = {"v": 1, "set": changed, **({"del": removed} if removed else {}), **({"full": True} if full else {})}
-            append_private_text(path, json.dumps(line, ensure_ascii=False) + "\n")
+            text = json.dumps(line, ensure_ascii=False) + "\n"
+            append_private_text(path, text)
+            data = text.encode("utf-8")
+            added = None if offset is None else (offset, offset + len(data), data)
+            offset = None if offset is None else offset + len(data)
         with _guard:
             _written[str(path)] = encoded
+            _offsets[str(path)] = offset
         try:
             size = path.stat().st_size
         except OSError:
+            size = None
+        if added is not None and size in (None, added[1]):
+            live_channel.traced(state_dir, path.stem, added[0], added[1], False, added[2])
+        elif added is not None:  # Another writer's lines in between: the Bridge reads the gap from the file.
+            with _guard:
+                _offsets[str(path)] = size
+        if size is None:
             return
         live = sum(len(k) + len(v) for k, v in encoded.items())
         if size > COMPACT_MIN_BYTES and size > COMPACT_RATIO * live:
-            write_private_text(path, json.dumps({"v": 1, "full": True,
-                "set": [[list(k), v] for k, v in flat.items()]}, ensure_ascii=False) + "\n")
+            text = json.dumps({"v": 1, "full": True, "set": [[list(k), v] for k, v in flat.items()]}, ensure_ascii=False) + "\n"
+            write_private_text(path, text)
+            data = text.encode("utf-8")
+            with _guard:
+                _offsets[str(path)] = len(data)
+            live_channel.traced(state_dir, path.stem, 0, len(data), True, data)
 
 
 def _saved(path: Path) -> dict:
@@ -231,4 +279,5 @@ def forget(state_dir: Path, key: str) -> None:
     """Drop the in-memory view, e.g. when another process takes over writing."""
     with _guard:
         _written.pop(str(trace_path(state_dir, key)), None)
+        _offsets.pop(str(trace_path(state_dir, key)), None)
 

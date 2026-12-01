@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app import owner_ledger, owner_send, pins, project_lead, project_loop, revisits as revisit_rules, topic_links, web_images, web_pairing, web_room, web_said, web_session, web_switch, web_turns
+from covey.app import live, owner_ledger, owner_send, pins, project_lead, project_loop, revisits as revisit_rules, topic_links, web_images, web_pairing, web_room, web_said, web_session, web_switch, web_turns
 from covey.app.project_facts import checkpoint_next, progress_line, rebound
 from covey.core import board_read, collab, collab_records, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, storage_watch, store, topic_first, turn_source, web_sync
 from covey.core import owner_send as owner_send_records
@@ -22,13 +22,13 @@ from covey.core import progress as turn_progress
 from covey.core.history_storage import history_lines
 from covey.core.butler import butler_topic_id
 from covey.core.butler import enabled as butler_on
-from covey.core.checkpoint import read_checkpoint, upload_ledger
+from covey.core.checkpoint import current as current_checkpoint, upload_ledger
 from covey.core.jobs import job_key, select_job_records, topic_job_records
 from covey.core.metrics import run_start, timings_of
 from covey.core.model_names import model_name
 from covey.core.state import epoch_seconds, read_object
 from covey.core.text import local_links
-from covey.core.statuses import ENDED, OPEN_QUESTIONS, RUNNING
+from covey.core.statuses import ENDED, NOT_ENDED, OPEN_QUESTIONS, RUNNING
 from covey.core.store import directory_store
 from covey.core.topics import topic_file
 from covey.core.trace_store import load_trace
@@ -1509,6 +1509,10 @@ class Collector:
             path = trace_path(state, key)
         except (OSError, ValueError):
             return load_trace(state, job)
+        book = live.book() if job.get("status") in NOT_ENDED else None
+        found = book.trace(path.stem) if book is not None else None
+        if found is not None:  # The 本机实时通道's copy (app/live.py): no look at the disk while the task runs.
+            return found
         stamp = file_stamp(path)
         if stamp is None:
             return load_trace(state, job)  # Not there, or gzipped once the task is long finished: as before.
@@ -1826,8 +1830,7 @@ def checkpoint_fields(record) -> dict:
     """What a running topic's checkpoint (the file ``record`` names) says that its ``progress`` carries besides core/progress.py's: its
     ``next_step`` (NEXT_STEP characters; not the seed's, not "无"), and ``waiting``, the ``question`` it asks the owner while its
     ``requires_user`` is true (WAITING_TEXT). Each only when there is one (docs/web.md 进度)."""
-    path = str(record.get("checkpoint_path") or "")
-    found = read_checkpoint(Path(path)) if path else {}
+    found = current_checkpoint(record)  # The 本机实时通道's copy while it runs (app/live.py), else the file.
     step = checkpoint_next(found)[:NEXT_STEP]  # The 专项's 进度一行 reads a member's the same way (app/project_facts.py).
     asked = " ".join(str(found.get("question") or "").split())
     out = {}

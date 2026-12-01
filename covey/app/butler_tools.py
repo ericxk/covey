@@ -39,8 +39,8 @@ from covey.app.butler_env import reply
 from covey.app.overview import UNSET_PHASES
 from covey.core import butler_requests, butler, butler_settings, butler_tracks, devices, principles, projects, turn_words
 from covey.core.butler_opened import done, record_path
-from covey.core.checkpoint import (checkpoint_delivery, checkpoint_steps, current_step, read_checkpoint,
-                                            step_words, turn_summary)
+from covey.core.checkpoint import (checkpoint_delivery, checkpoint_steps, current_step, step_words, turn_summary)
+from covey.core.checkpoint import current as current_checkpoint
 from covey.core.jobs import job_path, jobs_dir, read_job_record, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.metrics import step_age
@@ -324,8 +324,7 @@ def question_lines(question):
 
 
 def checkpoint_lines(record):
-    path = str(record.get("checkpoint_path") or "")
-    checkpoint = read_checkpoint(Path(path)) if path else {}
+    checkpoint = current_checkpoint(record)  # The 本机实时通道's copy while it runs (app/live.py), else the file.
     lines = []
     for key, name in (("phase", "阶段"), ("completed", "做完的步骤"), ("next_step", "下一步"), ("question", "在问")):
         value = checkpoint.get(key)

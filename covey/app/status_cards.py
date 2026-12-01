@@ -30,7 +30,7 @@ from pathlib import Path
 from covey.cards.review import answer_lead
 from covey.cards.status_card import status_card
 from covey.core.card_sequence import file_card, reserve
-from covey.core.checkpoint import checkpoint_steps, read_checkpoint, step_words
+from covey.core.checkpoint import checkpoint_steps, current as current_checkpoint, step_words
 from covey.core import progress as turn_progress
 from covey.core.jobs import topic_job_records
 from covey.core.locks import resource_lock
@@ -132,7 +132,7 @@ def lines(state_dir, chat, row, now):
     request = request_line(record.get("user_text"))
     if record.get("status") == "queued":
         return title, "queued", f"第 {turn} 轮", cut(f"这一轮：{request}", LINE_CHARS) if request else ""
-    point = read_checkpoint(Path(record["checkpoint_path"])) if record.get("checkpoint_path") else {}
+    point = current_checkpoint(record)  # The 本机实时通道's copy while it runs (app/live.py), else the file.
     phase = str(point.get("phase") or "").strip()
     start = row.get("started") or row.get("at")
     # The checkpoint's steps say where the turn is ("第 3/5 步：<title>", core/checkpoint.py step_words) in place of

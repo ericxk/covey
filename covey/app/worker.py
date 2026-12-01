@@ -32,7 +32,7 @@ from covey.cards.review import stopped_sentence
 from covey.core.state import write_json
 from covey.core.logs import append_private_text
 from covey.core.butler import worded
-from covey.app import auto_retry, butler_reactions, butler_relay, butler_reply, butler_tracks, policy_retry, project_lead, quota_return, repos_turn, revisits, rules_sent, track_digest, unstick
+from covey.app import auto_retry, butler_reactions, butler_relay, butler_reply, butler_tracks, live, policy_retry, project_lead, quota_return, repos_turn, revisits, rules_sent, track_digest, unstick
 from covey.app.turn_delivery import TurnDelivery, outgoing_markdown, show_outcome
 from covey.app.turn_images import TurnImages
 from covey.app.turn_settle import TurnResult, settle_turn
@@ -353,6 +353,7 @@ def _run_turn(job, ctx, *, harness, runtime, cards, sessions, runs, record_job_s
     turn = TurnResult()
     snapshot = None
     activity = None
+    watch = None
     settling = False  # The backend finished: a SIGTERM no longer interrupts the turn (``finished_before``).
     try:
         if job.cancel_event.is_set():
@@ -365,6 +366,7 @@ def _run_turn(job, ctx, *, harness, runtime, cards, sessions, runs, record_job_s
                                  interaction=getattr(runs, "interaction", None))
         job.activity_monitor = activity
         activity.start()
+        watch = live.watch_checkpoint(ctx, job)  # Its checkpoint to the Bridge as it changes, with the 本机实时通道 on.
         timing.mark("monitor")
         # After the monitor starts: 执行中 does not wait for git (0.2-0.35 s, S34); the backend does.
         # A device's directory is not on this machine: git here would answer "no changes" (also skips finalize_job_diff).
@@ -397,6 +399,8 @@ def _run_turn(job, ctx, *, harness, runtime, cards, sessions, runs, record_job_s
                 runtime.log("session protection failed: " + type(exc).__name__)
         if activity is not None:
             activity.stop()
+        if watch is not None:
+            watch.stop()
     return turn, snapshot
 
 

@@ -37,6 +37,7 @@ from covey.cards import facts
 from covey.core import criteria, failure
 from covey.core.butler import LEAD, LEAD_OFF, traits_of
 from covey.core.checkpoint import artifact_key, artifact_paths, checkpoint_delivery, checkpoint_steps, read_checkpoint, shows_change, upload_ledger
+from covey.core.checkpoint import current as current_checkpoint
 from covey.core.look import WAITS
 from covey.core.metrics import run_seconds, timings_of
 from covey.core.state import epoch_seconds
@@ -159,7 +160,7 @@ def plan_of(record) -> list:
     path = str((record or {}).get("checkpoint_path") or "")
     if not path:
         return []
-    return checkpoint_steps(read_checkpoint(Path(path)))
+    return checkpoint_steps(current_checkpoint(record))  # The 本机实时通道's copy while it runs, else the file.
 
 
 def figures(record, snapshot, running, now) -> dict:

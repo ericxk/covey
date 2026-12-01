@@ -340,7 +340,7 @@ class WebSync:
         record's topic is also the touch's to build at once: answered on its Feishu card it reached the page only with a quick look,
         and the quick looks stood still from 00:39:31 to 00:42:10 while three left-behind ones were stuck on the network disk
         (MAX_LEFT); the owner answered T958's question on the card at 00:39:59 and the page still asked it (2026-11-29 T959)."""
-        if folder in ("jobs", "questions"):
+        if folder in ("jobs", "questions", "traces", "checkpoints"):  # The last two: the 本机实时通道's copy (app/live.py).
             self.wake.set()
         if folder == "questions" and name.endswith(".json"):
             with self.touch_lock:
