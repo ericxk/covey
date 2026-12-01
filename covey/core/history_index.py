@@ -15,6 +15,7 @@ shim, pointed at each new release by a deploy) with this state directory: ``sear
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -138,7 +139,10 @@ def _build_lock(state_dir):
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        except OSError as exc:
+            if exc.errno in (errno.ENOSYS, errno.ENOLCK, errno.EOPNOTSUPP):
+                raise Busy(f"建不了历史索引：这里的文件系统不支持文件锁（{exc.strerror or exc}），服务要设 COVEY_LOCK_ROOT"
+                           "（docs/runtime-locks.md）") from None
             raise Busy("另一个历史索引正在建") from None
         yield
     finally:

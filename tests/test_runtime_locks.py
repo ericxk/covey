@@ -2,6 +2,7 @@
 import errno
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import select
@@ -228,7 +229,71 @@ for _ in range(20):
                         pass
         self.assertIn("COVEY_LOCK_ROOT", str(raised.exception))
         self.assertFalse(raised.exception.later)
+        # Only what a sandbox refuses is one for the next turn (Neon's review of 20c1da1c): not an I/O error.
+        with mock.patch.dict(os.environ):
+            del os.environ["COVEY_LOCK_ROOT"]
+            for number, later in ((errno.EACCES, True), (errno.EROFS, True), (errno.EIO, False)):
+                with mock.patch("fcntl.flock", side_effect=OSError(number, os.strerror(number))), \
+                        self.assertRaises(repomap.RepoError) as raised:
+                    with repomap._tree_locked(lock, "建不了"):
+                        pass
+                self.assertEqual(raised.exception.later, later, number)
+        # The task's repos.json the same way (Neon's review of 20c1da1c): its lock is beside it, under topic_repos.
+        from covey.core import topic_repos
+        task = self.cloud / "runs" / "task"
+        task.mkdir(parents=True)
+        with mock.patch.dict(os.environ):
+            del os.environ["COVEY_LOCK_ROOT"]
+            with mock.patch("fcntl.flock", side_effect=OSError(errno.ENOSYS, "Function not implemented")):
+                with self.assertRaisesRegex(repomap.RepoError, "repos.json.*COVEY_LOCK_ROOT"):
+                    repomap._noted(topic_repos.add_request, task, {"name": "core"})
+                with self.assertRaisesRegex(repomap.RepoError, "COVEY_LOCK_ROOT"):
+                    repomap._noted(topic_repos.add_edit, task, {"op": "add", "path": "/absolute/repo"})
+            with mock.patch("fcntl.flock", side_effect=OSError(errno.EIO, "I/O error")), self.assertRaises(OSError):
+                repomap._noted(topic_repos.add_request, task, {"name": "core"})  # Not a lock it lacks: as it is.
         self.assertFalse(self.runtime.exists())
+
+    def test_the_history_index_says_it_has_no_locks_not_that_another_builds(self):
+        from covey.core import history_index
+        with mock.patch.dict(os.environ):
+            del os.environ["COVEY_LOCK_ROOT"]
+            with mock.patch("fcntl.flock", side_effect=OSError(errno.ENOSYS, "Function not implemented")), \
+                    self.assertRaisesRegex(history_index.Busy, "COVEY_LOCK_ROOT"):
+                with history_index._build_lock(self.cloud):
+                    pass
+            with mock.patch("fcntl.flock", side_effect=BlockingIOError(errno.EAGAIN, "busy")), \
+                    self.assertRaisesRegex(history_index.Busy, "正在建"):
+                with history_index._build_lock(self.cloud):
+                    pass
+
+    def test_the_agy_budget_hook_counts_under_a_runtime_lock(self):
+        """agy's tool-budget hook flocked its count in the agy home under the state directory: on a cloud disk without
+        flock it failed and passed every call, the budget gone (Neon's review of 20c1da1c). With COVEY_LOCK_ROOT the
+        home names the count's lock there and the hook locks that; without, the count itself, as before."""
+        from covey.app import prompts
+        from covey.backends.agy import budget_hook, home as agy_home
+        budget = prompts.tool_budget("查一下", {prompts.BUDGET_ENV: "2"})
+        flock = fcntl.flock
+        def local_only(fd, operation):
+            opened = os.fstat(fd if isinstance(fd, int) else fd.fileno())
+            identities = {(p.stat().st_dev, p.stat().st_ino) for p in self.runtime.glob("*.lock")}
+            self.assertIn((opened.st_dev, opened.st_ino), identities, "flock reached cloud")
+            return flock(fd, operation)
+        (self.cloud / "home" / ".gemini").mkdir(parents=True)
+        call = {"toolCall": {"name": "run_command"}, "conversationId": "c"}
+        with agy_home.PrivateHome(self.cloud / "state", self.cloud / "home", None, {}, budget=budget) as home:
+            state = home / agy_home.BUDGET_STATE
+            self.assertTrue(str(json.loads(state.read_text())["lock"]).startswith(str(self.runtime)))
+            with mock.patch.object(fcntl, "flock", local_only):
+                calls = [budget_hook.decide(state, call) for _ in range(3)]
+        self.assertEqual([answer.get("decision") for answer in calls], ["ask", "ask", "deny"])
+        with mock.patch.dict(os.environ):
+            del os.environ["COVEY_LOCK_ROOT"]
+            with agy_home.PrivateHome(self.cloud / "state2", self.cloud / "home", None, {}, budget=budget) as home:
+                state = home / agy_home.BUDGET_STATE
+                self.assertNotIn("lock", json.loads(state.read_text()))
+                calls = [budget_hook.decide(state, call) for _ in range(3)]
+        self.assertEqual([answer.get("decision") for answer in calls], ["ask", "ask", "deny"])
 
     def test_every_flock_locks_a_file_from_file_lock(self):
         """Each ``fcntl.flock`` in the package locks a descriptor core/file_lock.py opened (``open_lock``, ``file_lock``),
@@ -242,7 +307,8 @@ for _ in range(20):
             ("covey/core/node_agent.py", "take_lock"): "a device's daemon, its home on the device's own disk",
             ("covey/core/node_agent.py", "running"): "the same lock, only looked at",
             ("covey/service/manager.py", "deploy_lock"): "shared with scripts/deploy_bridge.sh, which locks it in place",
-            ("covey/backends/agy/budget_hook.py", "decide"): "agy's hook process, the standard library only",
+            ("covey/backends/agy/budget_hook.py", "decide"): "agy's hook, the standard library only: it locks the "
+                                                            "file in COVEY_LOCK_ROOT home.py names (runtime_path)",
             ("covey/backends/agy/account_homes.py", "prepare"): "an agy account directory",
         }
         found = set()

@@ -1574,6 +1574,8 @@ class CodexRootsTest(Sandbox):
         before = self.params("workspace-write")
         self.assertNotIn(str(self.root / "locks"), before)
         os.environ["COVEY_LOCK_ROOT"] = str(self.root / "locks")
+        self.assertEqual(self.params("workspace-write"), before)  # Not made yet: no sandbox root that is not there.
+        (self.root / "locks").mkdir(mode=0o700)
         self.assertEqual(self.params("workspace-write"), before + [str(self.root / "locks")])
         self.assertEqual(self.params("danger-full-access"), [str(self.state / "checkpoints")])
 

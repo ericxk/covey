@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -175,7 +176,8 @@ def repo_roots(ctx, data=None) -> list:
 def lock_roots() -> list:
     """COVEY_LOCK_ROOT when it is set (docs/runtime-locks.md): ``covey repo use`` in the turn takes its locks there, as
     the services do, so the sandbox lets it open them. [] without (the locks are beside the files, in roots it has)."""
-    return [cenv.get(LOCK_ROOT_ENV)] if runtime_locks_enabled() else []
+    root = cenv.get(LOCK_ROOT_ENV) if runtime_locks_enabled() else ""
+    return [root] if root and os.path.isdir(root) else []  # The services made it: a sandbox root must be there.
 
 
 def reader_roots(ctx, data) -> list:

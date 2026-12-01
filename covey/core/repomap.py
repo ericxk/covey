@@ -518,23 +518,40 @@ class RepoError(Exception):
 
 # What flock answers on a file system that has no file locks (a cloud disk): there the services lock in COVEY_LOCK_ROOT.
 NO_LOCKS = {errno.ENOSYS, errno.ENOLCK, errno.EOPNOTSUPP}
+# What this turn's sandbox answers for a file it may not write: the next turn's writable roots have it (RepoError later).
+SANDBOXED = {errno.EACCES, errno.EPERM, errno.EROFS}
 
 
 @contextlib.contextmanager
 def _tree_locked(path, failed):
     """``path``'s lock held, through core/file_lock.py as every other lock of the state is: in COVEY_LOCK_ROOT when that
     is set (docs/runtime-locks.md), so on a file system whose flock fails the command locks where the services do.
-    RepoError(``failed``) when it cannot be taken: ``later`` when this turn's sandbox may be why."""
+    RepoError(``failed``) when it cannot be taken: ``later`` when this turn's sandbox may be why (SANDBOXED)."""
     stack = contextlib.ExitStack()
     try:
         stack.enter_context(file_lock(path))
     except OSError as exc:
         if exc.errno in NO_LOCKS:
-            raise RepoError(f"{failed}：这里的文件系统不支持文件锁（{exc.strerror or exc}），服务要设 COVEY_LOCK_ROOT"
-                            "（docs/runtime-locks.md）") from None
-        raise RepoError(f"{failed}：{exc.strerror or exc}", later=True) from None
+            raise _no_locks(failed, exc) from None
+        raise RepoError(f"{failed}：{exc.strerror or exc}", later=exc.errno in SANDBOXED) from None
     with stack:
         yield
+
+
+def _no_locks(failed, exc) -> RepoError:
+    return RepoError(f"{failed}：这里的文件系统不支持文件锁（{exc.strerror or exc}），服务要设 COVEY_LOCK_ROOT"
+                     "（docs/runtime-locks.md）")
+
+
+def _noted(add, task_dir, item) -> None:
+    """``add`` (topic_repos.add_request or add_edit) of ``item`` to the task's repos.json, under its lock beside it; where
+    flock fails without COVEY_LOCK_ROOT, RepoError in words as _tree_locked's, not a traceback."""
+    try:
+        add(task_dir, item)
+    except OSError as exc:
+        if exc.errno not in NO_LOCKS:
+            raise
+        raise _no_locks("记不了这一轮用到的仓库（repos.json）", exc) from None
 
 
 def worktree_for(repo: Repo, number, topic_id, *, root=None) -> dict:
@@ -813,12 +830,11 @@ def use(context, key, *, write=False, now=None) -> dict:
     out["rules"] = {"file": name, "text": text, "cut": cut}
     task_dir = topic_repos.task_dir_of(state) if state else None
     if task_dir is not None and task_dir.is_dir():
-        topic_repos.add_request(task_dir, {"at": now, "name": repo.name, "path": repo.path, "mode": out["mode"],
-                                           "worktree": out["worktree"], "branch": out["branch"], "base": out["base"],
-                                           "base_oid": out["base_oid"], "rules_file": name, "rules_cut": cut,
-                                           "pending": write and bool(out["note"]), "created": bool(out.get("created")),
-                                           **({"base_at": out["base_at"]} if out.get("base_at") else {}),
-                                           **({"stale": 1} if out.get("stale") else {})})
+        _noted(topic_repos.add_request, task_dir, {
+            "at": now, "name": repo.name, "path": repo.path, "mode": out["mode"], "worktree": out["worktree"],
+            "branch": out["branch"], "base": out["base"], "base_oid": out["base_oid"], "rules_file": name, "rules_cut": cut,
+            "pending": write and bool(out["note"]), "created": bool(out.get("created")),
+            **({"base_at": out["base_at"]} if out.get("base_at") else {}), **({"stale": 1} if out.get("stale") else {})})
     return out
 
 
@@ -853,9 +869,9 @@ def _use_device(state, repo, out, write, now) -> dict:
     out["rules"] = {"file": name, "text": text, "cut": cut}
     task_dir = topic_repos.task_dir_of(state) if state else None
     if task_dir is not None and task_dir.is_dir():
-        topic_repos.add_request(task_dir, {"at": now, "name": repo.name, "path": repo.path, "device": alias, "mode": out["mode"],
-                                           "worktree": "", "branch": "", "base": "", "base_oid": "", "rules_file": name,
-                                           "rules_cut": cut, "pending": False, "created": False})
+        _noted(topic_repos.add_request, task_dir, {
+            "at": now, "name": repo.name, "path": repo.path, "device": alias, "mode": out["mode"], "worktree": "",
+            "branch": "", "base": "", "base_oid": "", "rules_file": name, "rules_cut": cut, "pending": False, "created": False})
     return out
 
 
@@ -947,7 +963,7 @@ def asked_edit(context, op, key, words, *, now=None) -> dict:
         else:
             item = {"at": now, "op": "remove", "key": found.name}
             said = f"已登记：把 {found.name} 从常用路径去掉（目录不动）。" + EDIT_LATER
-    topic_repos.add_edit(task_dir, item)
+    _noted(topic_repos.add_edit, task_dir, item)
     return {**item, "text": said}
 
 

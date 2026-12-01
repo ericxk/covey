@@ -59,7 +59,7 @@ import tempfile
 
 from covey.core import env as cenv
 from covey.core.butler_tool_specs import HANDING, SECONDARY
-from covey.core.file_lock import open_lock
+from covey.core.file_lock import open_lock, runtime_path
 from covey.core.state import ensure_private_dir
 
 TOOL_SECONDS = 150  # Above core/butler_requests.py's 120 seconds.
@@ -292,8 +292,13 @@ class PrivateHome:
     def write_budget(self, hooks: dict) -> None:
         """The private ``config/hooks.json``: the owner's ``hooks`` and the budget's PreToolUse hook (budget_hook.py),
         its state at the top of the home and its count beside it, both gone with the home."""
-        state = self.path / BUDGET_STATE
-        write_private(state, json.dumps({**self.budget, "count": str(self.path / BUDGET_COUNT)}, ensure_ascii=False))
+        state, count = self.path / BUDGET_STATE, self.path / BUDGET_COUNT
+        try:  # The count's lock in COVEY_LOCK_ROOT when set: the hook cannot flock it on a cloud disk without flock.
+            lock = runtime_path(count)
+        except (OSError, ValueError):
+            lock = None
+        write_private(state, json.dumps({**self.budget, "count": str(count), **({"lock": str(lock)} if lock else {})},
+                                        ensure_ascii=False))
         command = " ".join(shlex.quote(str(part)) for part in (sys.executable, "-I", "-B", BUDGET_HOOK, state))
         own = {name: spec for name, spec in hooks.items() if name != BUDGET_NAME}
         data = {**own, BUDGET_NAME: {"PreToolUse": [

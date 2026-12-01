@@ -72,6 +72,15 @@ class ParseTest(unittest.TestCase):
         # Two marks of one item: the later one counts.
         cp = {"criteria": [{"item": "合进 main 并推送", "state": "没满足"}, {"item": "合进 main 并推送", "state": "满足"}]}
         self.assertEqual(criteria.unmet(ITEMS, cp), [("没查", "全量测试通过"), ("没查", "在手机上点开看过")])
+        # As many marks as items, one item marked twice and the other not at all: the first mark is the twice-marked one's
+        # older word, not the other's (Neon's review of 20c1da1c).
+        two = ["全量测试通过并且合进主干", "在手机上点开看过卡片"]
+        cp = {"criteria": [{"item": two[1], "state": "没满足"}, {"item": two[1], "state": "满足"}]}
+        self.assertEqual(criteria.unmet(two, cp), [("没查", two[0])])
+        # By beginnings the closest pair first: a short item that begins a longer one does not take its mark.
+        pair = ["合进 main 并推送", "合进 main 并推送到 GitHub 上的仓库"]
+        cp = {"criteria": [{"item": pair[1] + "并打标签", "state": "满足"}]}
+        self.assertEqual(criteria.unmet(pair, cp), [("没查", pair[0])])
 
     def test_the_turns_note(self):
         note = criteria.note(ITEMS[:2])

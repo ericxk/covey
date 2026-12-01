@@ -44,18 +44,27 @@ def decide(state_path, call) -> dict:
     conversation = str(call.get("conversationId") or "")
     descriptor = os.open(count, os.O_RDWR | os.O_CREAT, 0o600)
     with os.fdopen(descriptor, "r+", encoding="utf-8") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)  # Calls agy runs side by side count one by one.
+        # Calls agy runs side by side count one by one: under the count itself, or the file home.py names in
+        # COVEY_LOCK_ROOT (``lock``, core/file_lock.py runtime_path) where the count's disk has no flock.
+        lock = str(state.get("lock") or "")
+        held = os.open(lock, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC) if lock else handle.fileno()
         try:
-            seen = json.loads(handle.read() or "{}")
-        except ValueError:
-            seen = {}
-        first = str(seen.get("conversation") or "")
-        if first and conversation and conversation != first:
-            return PASS  # A subagent's own call.
-        done = int(seen.get("calls") or 0) + 1
-        handle.seek(0)
-        handle.truncate()
-        handle.write(json.dumps({"conversation": first or conversation, "calls": done}))
+            fcntl.flock(held, fcntl.LOCK_EX)
+            try:
+                seen = json.loads(handle.read() or "{}")
+            except ValueError:
+                seen = {}
+            first = str(seen.get("conversation") or "")
+            if first and conversation and conversation != first:
+                return PASS  # A subagent's own call.
+            done = int(seen.get("calls") or 0) + 1
+            handle.seek(0)
+            handle.truncate()
+            handle.write(json.dumps({"conversation": first or conversation, "calls": done}))
+            handle.flush()  # Written before the lock is let go.
+        finally:
+            if lock:
+                os.close(held)
     if done <= calls:
         return PASS
     return {"decision": "deny", "reason": text.replace("{tool}", tool)}
