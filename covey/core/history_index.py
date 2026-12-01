@@ -422,6 +422,12 @@ def main(argv=None) -> int:
     import argparse
     import signal
     import sys
+    from covey.core.lock_root import adopt_for_command
+    try:  # From a terminal: lock where the services do (core/lock_root.py).
+        adopt_for_command()
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(prog="covey_history.py", description="本机历史检索：Claude Code、Codex 会话的索引（covey history …）")
     parser.add_argument("--state-dir", required=True, help="这个机器人的状态目录")
     sub = parser.add_subparsers(dest="cmd", required=True)

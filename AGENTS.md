@@ -438,6 +438,7 @@
 | `core/listen.py` | Where a local server listens (`parse_bind`: `[::]:10601`, `0.0.0.0:10601` or a bare port, meaning `[::]` |
 | `core/live_book.py` | The Bridge's copy of running tasks' traces and checkpoints, as the 本机实时通道 brings them |
 | `core/live_channel.py` | The 本机实时通道: what a task runner writes reaches the Bridge's memory as it is written, over a Unix datagram … |
+| `core/lock_root.py` | The lock directory a process takes from the service manifests, so that it locks where the services do |
 | `core/locks.py` | Resource-scoped locks |
 | `core/logs.py` | Logs of a state directory |
 | `core/longtask.py` | Long-task status: the thread that watches a running turn (TaskMonitor) |

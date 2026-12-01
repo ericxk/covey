@@ -630,9 +630,9 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_PLAYWRIGHT_PYTHON` | `feishu/app_config.py`（`playwright_python`：自动补齐用的解释器） | `<数据根>/proxy-web/venv/bin/python` | 否 |
 | `COVEY_CONSOLE_URL` | `app/app_setup.py`（交给 `feishu/app_console.py` 的 `--console`） | `https://open.feishu.cn`（登录后跟着跳到租户的域名） | 否 |
 | `COVEY_LIST_SECONDS` | `core/store.py`（`LIST_SECONDS`、`INDEX_SECONDS`、`MARK_MISSES`） | 不设：60 秒，和原来一样。设了（秒）：`jobs/`、`questions/`、`held-notes/` 的记录索引在变更日志 `.journal` 正常时，多久还整目录列一次兜底；Bridge 保存 `.index` 的间隔取它的一半（不少于 30 秒）；某个进程写变更日志失败时，它下一次成功写入前先补一行 `!`，读到这一行的进程马上整目录列一次。手工改了这几个目录里的记录：往那个目录的 `.journal` 追加一行 `!`，或者等这么久 | 否 |
-| `COVEY_LOCK_ROOT` | `core/file_lock.py`、`core/live_channel.py`、`service/manager.py`、`service/plugins.py`、`service/doctor.py`、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)）；管理命令和 Manager 在自己没设时用服务清单里的；设了时 Codex 的 `workspace-write` 沙箱可写它；`covey_doctor.py` 每个服务的 `locks` 写出清单里的值、状态目录和锁目录所在的文件系统 | 否 |
+| `COVEY_LOCK_ROOT` | `core/file_lock.py`、`core/live_channel.py`、`core/lock_root.py`、`service/manager.py`、`service/plugins.py`、`service/doctor.py`、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)）；管理命令、Manager 和终端里跑的 `covey repo`、`covey history`、`covey memory` 等在自己没设时用服务清单里的；设了时 Codex 的 `workspace-write` 沙箱可写它；`covey_doctor.py` 每个服务的 `locks` 写出清单里的值、状态目录和锁目录所在的文件系统 | 否 |
 | `COVEY_LIVE_CHANNEL` | `core/live_channel.py` | 不设：关。`1` 且设了 `COVEY_LOCK_ROOT` 时开[本机实时通道](runtime-locks.md#本机实时通道)：任务进程写下的任务、问题、暂存记录，以及执行过程和检查点，经锁根里的 socket 直接交给 Bridge 的内存；只设它、没设锁根时不开，Bridge 记一行 | 否 |
-| `COVEY_MANAGED` | `app/unified.py`、`app/home_switch.py`（`manifest_of`：只有 Manager 托管的 Bridge 能在网页上换主目录） | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
+| `COVEY_MANAGED` | `app/unified.py`、`app/home_switch.py`（`manifest_of`：只有 Manager 托管的 Bridge 能在网页上换主目录）、`core/lock_root.py`（有它就是服务起的进程，命令不再读清单里的锁目录） | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
 | `COVEY_REQUIRED_MOUNT` | `service/manager.py` | 开机守护设置，不要手设 | 否 |
 | `COVEY_RUNNER_PYTHONPATH` | `app/runner.py` | Bridge 交给任务进程，不要手设 | 否 |
 | `COVEY_TASK_DIR` | `app/leftovers.py`、`core/device_link.py`、`core/topic_repos.py`（`covey repo use` 写本任务的 `repos.json`，Codex 的可写根）、`core/device_access.py`（`covey device` 读这一轮的 `device-turn.json`、写 `devices.jsonl`） | 任务进程给本轮命令设置，不要手设 | 否 |

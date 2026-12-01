@@ -330,6 +330,27 @@ class LockRootTests(unittest.TestCase):
         self.assertNotIn("LARK_BRIDGE_LOCK_ROOT", os.environ)
         self.assertIn("manager keeps its own lock directory (none)", said[-1])
 
+    def test_a_command_run_from_a_terminal_locks_where_the_services_do(self):
+        """covey repo, covey history and the like run from a terminal without COVEY_LOCK_ROOT locked the files themselves
+        while the services locked in the manifests' directory (T1136): they take it now; under a service (COVEY_MANAGED)
+        nothing is read, the environment the service gave them is the manifest's already."""
+        from covey.core import lock_root
+        from covey.core import repomap
+        self.register(self.state, str(self.runtime))
+        said = []
+        with mock.patch.dict(os.environ, {"COVEY_SERVICE_ROOT": str(self.root)}):
+            with mock.patch.dict(os.environ, {"COVEY_MANAGED": "1"}), \
+                    mock.patch.object(lock_root, "adopt_lock_root", side_effect=AssertionError("read")):
+                self.assertIsNone(lock_root.adopt_for_command(say=said.append))
+            self.assertEqual(lock_root.adopt_for_command(say=said.append), str(self.runtime))
+            self.assertEqual(os.environ["COVEY_LOCK_ROOT"], str(self.runtime))
+            self.assertTrue(said[0].startswith("用服务清单里的锁目录"))
+            os.environ["COVEY_LOCK_ROOT"] = os.environ["LARK_BRIDGE_LOCK_ROOT"] = str(self.home / "elsewhere")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(repomap.main(["list"]), 2)  # Another value in this shell: refused, nothing done.
+            self.assertIn("both would lock apart", err.getvalue())
+
     def test_without_a_lock_directory_anywhere_nothing_changes(self):
         self.register(self.state, None)
         self.assertEqual(manager.adopt_lock_root(self.root, say=self.fail), None)

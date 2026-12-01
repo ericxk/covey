@@ -332,6 +332,13 @@ def default_context(ctx: Any) -> Any:
 
 
 def main():
+    import sys
+    from covey.core.lock_root import adopt_for_command
+    try:  # From a terminal: lock where the services do (core/lock_root.py).
+        adopt_for_command()
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(prog="covey_workspaces.py", description="配置机器人允许使用的工作区，仅影响新话题")
     parser.add_argument("--state-dir", type=Path, required=True)
     sub = parser.add_subparsers(dest="action", required=True)

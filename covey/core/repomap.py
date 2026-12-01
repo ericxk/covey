@@ -1104,6 +1104,12 @@ def _show_prune(rows) -> str:
 
 
 def main(argv=None) -> int:
+    from covey.core.lock_root import adopt_for_command
+    try:  # From a terminal: lock where the services do (core/lock_root.py).
+        adopt_for_command()
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(prog="covey_repo.py", description="常用路径：列出、声明和查看本话题用到的仓库和目录")
     parser.add_argument("--json", action="store_true", help="JSON 输出")
     sub = parser.add_subparsers(dest="action", required=True)

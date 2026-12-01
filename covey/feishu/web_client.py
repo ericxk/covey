@@ -245,6 +245,12 @@ def emit(payload):
 
 
 def main(argv=None):
+    from covey.core.lock_root import adopt_for_command
+    try:  # From a terminal: lock where the services do (core/lock_root.py).
+        adopt_for_command()
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(prog="covey_feishu_web.py", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
     serve_args = sub.add_parser("serve")

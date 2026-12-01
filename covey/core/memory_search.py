@@ -588,6 +588,12 @@ def _common(parser, *, query=False):
 
 
 def main(argv=None) -> int:
+    from covey.core.lock_root import adopt_for_command
+    try:  # From a terminal: lock where the services do (core/lock_root.py).
+        adopt_for_command()
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(prog="covey_memory.py", description="查记忆：规矩、决定、资料，按一句话查、按短码看全文、列出")
     commands = parser.add_subparsers(dest="command", required=True)
     find = commands.add_parser("search", help="按一句话查")

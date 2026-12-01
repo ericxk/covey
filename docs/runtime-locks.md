@@ -17,7 +17,7 @@ export COVEY_LOCK_ROOT="/dev/shm/lark-bridge-locks-$(id -u)"
 - 运行目录路径或锁文件里有符号链接、上级目录可被他人写入、相对路径、空值，都拒绝。`/dev/shm` 这类带 sticky 位的共享上级目录允许。
 - 设置无效时绝不回退到云上的锁。运维要自己选一个本机、`flock` 可用的内存文件系统；代码不会从目录名推断持久性或文件系统是否支持。
 
-Manager、服务注册和管理命令、Bridge、任务进程、网页服务和后端进程都要用同一个值。Manager 的服务清单本来就会保留这个不含凭据的 `COVEY_*` 设置，Bridge 和它的任务进程从清单拿到它；Manager 自己在启动时也用清单里的（`service/manager.py` 的 `adopt_service_lock_root`：systemd、cron 或开机钩子拉起的 Manager 本来不带这个变量），它自己的值和清单不同、几份清单不一致或目录用不了时照旧用自己的，在 `manager.log` 记一行 `manager keeps its own lock directory`；管理命令（`covey_service.py` 的 `set`、`unset`、`start`、`stop`、`restart`、`launch`，`covey_plugins.py enable|disable`）在终端没设时从服务清单读（`service/manager.py` 的 `adopt_lock_root`），并带给它顺手拉起的 Manager。终端设的值和清单不同、或服务根下几份清单不一致时它们拒绝：`config.lock` 是整个服务根共用的，两个锁目录等于没有互斥。
+Manager、服务注册和管理命令、Bridge、任务进程、网页服务和后端进程都要用同一个值。Manager 的服务清单本来就会保留这个不含凭据的 `COVEY_*` 设置，Bridge 和它的任务进程从清单拿到它；Manager 自己在启动时也用清单里的（`service/manager.py` 的 `adopt_service_lock_root`：systemd、cron 或开机钩子拉起的 Manager 本来不带这个变量），它自己的值和清单不同、几份清单不一致或目录用不了时照旧用自己的，在 `manager.log` 记一行 `manager keeps its own lock directory`；管理命令（`covey_service.py` 的 `set`、`unset`、`start`、`stop`、`restart`、`launch`，`covey_plugins.py enable|disable`）在终端没设时从服务清单读（`service/manager.py` 的 `adopt_lock_root`），并带给它顺手拉起的 Manager。终端设的值和清单不同、或服务根下几份清单不一致时它们拒绝：`config.lock` 是整个服务根共用的，两个锁目录等于没有互斥。终端里直接跑的 `covey repo`、`covey history`、`covey memory`、`covey_workspaces.py`、`covey_feishu_web.py` 也一样（`core/lock_root.py` 的 `adopt_for_command`）；在服务起的进程里（有 `COVEY_MANAGED`）它们不读清单，用服务给的环境。
 
 话题里跑的 `covey repo`（建话题的 worktree 和只读 worktree、记 `runs/<任务键>/repos.json`）、`covey history` 建索引，以及换主目录、设备回收这几把锁也都经 `core/file_lock.py`，同样落在这个目录：它们从任务进程继承这个变量，Codex 的 `workspace-write` 沙箱把它列进可写目录（`backends/codex/appserver.py` 的 `lock_roots`）。在 Harness 的沙箱里（Codex 的 `read-only`、`workspace-write` 都用用户命名空间），这个目录的上级目录看不出属主（显示成 nobody），`core/file_lock.py` 拒绝它：`covey repo` 和建历史索引说“本机运行锁目录在这里打不开”，要在不带沙箱的轮里做（Codex 默认的 `danger-full-access` 不受影响）。Antigravity 管家的工具预算钩子（`backends/agy/budget_hook.py`，只用标准库）锁不了这个模块，由 `backends/agy/home.py` 在预算状态里写上计数在这个目录里的锁文件（`core/file_lock.py` 的 `runtime_path`），钩子锁它。没设这个变量、文件系统又不支持 `flock` 时，`covey repo use` 和建历史索引直接说要设它，不再抛 `Errno 38` 的堆栈或说成“另一个历史索引正在建”。部署锁 `<服务根>/deploy.lock` 仍在原文件上加锁（`scripts/deploy_bridge.sh` 和 `service/manager.py` 的 `deploy_lock` 共用），服务根所在的文件系统要支持 `flock`。`tests/test_runtime_locks.py` 的 `test_every_flock_locks_a_file_from_file_lock` 核对包里每处 `fcntl.flock` 都锁 `core/file_lock.py` 打开的文件，例外逐个写明原因；新加的锁照这个写法。
 
@@ -42,6 +42,16 @@ Manager、服务注册和管理命令、Bridge、任务进程、网页服务和�
 7. **验证**：`covey_doctor.py --json` 里这个服务的 `locks` 写着这个目录、`lock_fs` 是内存文件系统、`lock_dir` 是 `private`；Bridge 和新任务进程的 `/proc/<pid>/environ` 里有这个变量；锁目录属于本用户、权限 `0700`；`/proc/locks` 里这些进程的 `FLOCK` 落在内存文件系统的设备上，状态目录所在设备上只剩 `deploy.lock`。
 
 回滚是同样的七步，第 4 步用 `unset`。
+
+`scripts/lock_root_switch.py` 把第 2 到 7 步做成一条命令，全程持有 `<服务根>/deploy.lock`（有部署在跑就先等它）：停服、排空（`--drain-minutes`，默认 30 分钟；到点按进程组停掉剩下的，任务进程收到 SIGTERM 是中断，重启后标“中断”；`--on-timeout abort` 改成放弃并重新启动），父进程已不在、窗口前就在的游离进程立即停掉，再改清单、换 Manager、启动、按第 7 步验证；改了清单之后任何一步失败都按同样的步骤改回原来的值再启动。停掉的进程（任务号、话题号）和每一步记在 `<数据根>/deploy-runs/<时间>-lock-root/result.json`。从 Covey 的话题里起时加 `--detach`：它在自己的会话里接着跑，先等起它的那个任务进程结束（那个任务进程也写这份状态）。
+
+```bash
+python3 -B scripts/lock_root_switch.py --root "$SERVICE_ROOT" --state-dir "$STATE_DIR" --to /dev/shm/lark-bridge-locks-$(id -u) --dry-run
+python3 -B scripts/lock_root_switch.py --root "$SERVICE_ROOT" --state-dir "$STATE_DIR" --to /dev/shm/lark-bridge-locks-$(id -u) [--detach]
+python3 -B scripts/lock_root_switch.py --root "$SERVICE_ROOT" --state-dir "$STATE_DIR" --off      # 回到原文件上的锁
+```
+
+它用服务清单里命令所在的 release 的代码（`--release` 另指），前置检查要求服务、Bridge、Manager 和开机配置的 release 都认清单里的锁目录，不满足时什么都不改。
 
 ## 本机实时通道
 
