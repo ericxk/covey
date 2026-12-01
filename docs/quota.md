@@ -155,7 +155,7 @@ json.dump({"schema": 1, "title": "Claude · 我的 VPS", "collected_at": time.ti
 - 账号目录的 `antigravity-cli` 里，`conversations`、`brain`、`implicit`、`presence`、`persistent_terminals` 是指向本机原登录那份的链接，几个账号共用对话。账号以前自己存过的这几个目录改名成 `<名字>.own-<时间>` 留在旁边，不删。
 - 设备上的轮次、小模型判断（`ask_once`）和启动卡的模型目录（`agy models`）不经过它，用本机原来的登录。
 
-**邮箱和模型池**：页面上 agy 每个号写它登录的 Google 邮箱：取这个号自己的 `antigravity-cli/cli.log`（本机原来的登录在真实 HOME 的 `~/.gemini/antigravity-cli/`，其余号在它 `home` 目录下同路径）最后一行 `OAuth: authenticated successfully as <邮箱>`，写进快照的 `accounts[].login`；读不到时用状态里记着的上一个，都没有才显示 `agy-accounts.json` 里的名字。**只读这份日志，绝不读 `antigravity-oauth-token` 这类令牌文件。** 页面上一个号一行，只画它近 7 天真跑过的模型池（看 `turns.jsonl` 的 group，写在两份 agy 快照各自的 `recent` 里）：没跑过的备用号取任何号跑过的池，都没跑过就是 Gemini；两个池都用过的号才在同一格上下两行。
+**邮箱和模型池**：页面上 agy 每个号写它登录的 Google 邮箱：取这个号自己的 `antigravity-cli/cli.log`（本机原来的登录在真实 HOME 的 `~/.gemini/antigravity-cli/`，其余号在它 `home` 目录下同路径）最后一行 `OAuth: authenticated successfully as <邮箱>`，写进快照的 `accounts[].login`；读不到时用状态里记着的上一个，都没有才显示 `agy-accounts.json` 里的名字。**只读这份日志，绝不读 `antigravity-oauth-token` 这类令牌文件。** 页面上一个号一行，画它有读数的模型池（最近一次 `/usage` 报了的组）和近 7 天跑过的模型池（看 `turns.jsonl` 的 group，写在各份 agy 快照的 `recent` 里），几个池在同一格上下排；都没有的备用号取任何号跑过的池，都没跑过就是 Gemini。模型池不写死：Gemini、Claude/GPT 两组之外，`/usage` 报出别的组时（`backends/agy/accounts.py` 的 `groups_of`），下一次写快照就多一份 `agy.<组>`，组名用 agy 自己给的名字。
 
 **页面上的读数**：agy 一个模型组一份快照（来源 `agy.gemini`、`agy.3p`），按状态现做：谁在用、谁用完到几点、谁要重新登录或暂停，加上每个号最近一次 `/usage` 的读数（换号时查的，或者你在页面上点「刷新」时查的；页面一期没有「暂停」「只用这个号」「查全部账号」的入口，`set_choice` 留在后端）。备用号从不定时去查，所以它的读数常是几小时前的，页面照实标出。
 

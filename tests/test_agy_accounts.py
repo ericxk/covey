@@ -56,7 +56,7 @@ def iso(seconds):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
 
-def usage(gemini_5h=1.0, gemini_week=1.0, third_5h=1.0, reset_5h=None, reset_week=None):
+def usage(gemini_5h=1.0, gemini_week=1.0, third_5h=1.0, reset_5h=None, reset_week=None, extra=()):
     """``agy -p /usage --output-format json``'s output as agy 1.5.14 printed it (2026-11-23)."""
     now = time.time()
     reset_5h, reset_week = reset_5h or now + 3 * 3600, reset_week or now + 5 * 86400
@@ -70,7 +70,7 @@ def usage(gemini_5h=1.0, gemini_week=1.0, third_5h=1.0, reset_5h=None, reset_wee
                  "buckets": [bucket("gemini", "weekly", gemini_week, reset_week),
                              bucket("gemini", "5h", gemini_5h, reset_5h)]},
                 {"name": "Claude and GPT models", "description": THIRD,
-                 "buckets": [bucket("3p", "weekly", 1, 0), bucket("3p", "5h", third_5h, reset_5h)]}]}}}
+                 "buckets": [bucket("3p", "weekly", 1, 0), bucket("3p", "5h", third_5h, reset_5h)]}, *extra]}}}
 
 
 class HomeTests(unittest.TestCase):
@@ -511,6 +511,22 @@ class MovedRulesTests(TurnSetup):
         agy_accounts.snapshots(self.ctx.state_dir)
         self.assertNotIn("login", quota.Store(self.ctx.state_dir).read("agy.gemini")["snapshot"]["accounts"][1])
         self.assertNotIn("fake-login", json.dumps(quota.Store(self.ctx.state_dir).entries()))
+
+    def test_a_group_agy_adds_gets_a_snapshot_of_its_own_named_as_agy_names_it(self):
+        reset = time.time() + 3600
+        flash = {"name": "Gemini Flash Models", "description": "Gemini Flash", "buckets": [
+            {"id": "flash-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 0.4,
+             "reset_time": iso(reset)}]}
+        self.accounts(spent={"main": "after-steps"}, main=usage(gemini_5h=0, reset_5h=reset, extra=[flash]),
+                      b=usage(extra=[flash]))
+        self.run_turn()
+        self.assertEqual(agy_accounts.snapshots(self.ctx.state_dir), ["agy.gemini", "agy.3p", "agy.flash"])
+        entry = quota.Store(self.ctx.state_dir).read("agy.flash")
+        self.assertEqual((entry["title"], entry["group"]), ("Antigravity · Gemini Flash Models", "flash"))
+        windows = {a["alias"]: [(w["kind"], w["used"]) for w in a["windows"]] for a in entry["snapshot"]["accounts"]}
+        self.assertIn([("5h", 0.6)], windows.values())
+        self.assertEqual(agy_accounts.groups_of({"usage": {"a": {"groups": {"3p": {}, "Bad Id": {}, "x" * 30: {}}}}}),
+                         ["gemini", "3p"])  # Only ids that make a source id of their own.
 
     def test_the_snapshot_entries_say_which_accounts_ran_a_turn_in_each_group_this_week(self):
         now = time.time()

@@ -7,9 +7,9 @@
   {key, label, active, state, available_at, windows[{kind, label, left, resets_at, checked_at, ceiling?}]}. ``left`` is what is
   left (1 - used), null when not read. Only whitelisted fields; their texts pass core/quota.py ``scrub``, but ``login`` (agy's
   Google e-mail) does not. The page does the rest of the time-dependent words (a reading too old, a window already reset).
-- agy's two group snapshots (``agy.gemini``, ``agy.3p``) are one source ``agy``, one row an account: an account's pools are the
-  groups it ran a turn in the last 7 days (the entry's ``recent``), else the groups anyone did, else Gemini; two pools only when
-  both were used.
+- agy's group snapshots (``agy.gemini``, ``agy.3p``, and any other group its /usage reports: backends/agy/accounts.py
+  ``groups_of``) are one source ``agy``, one row an account: an account's pools are the groups it has a reading in (its last
+  /usage) or ran a turn in the last 7 days (the entry's ``recent``), else the groups anyone ran, else Gemini.
 - ``low`` (the source as a whole is at its bottom: no account that can be used has 20% left in every window) and ``dry`` (no account
   can be used, and some will be again by itself) say when the page's sidebar shows its capsule and the Bridge tells the owner
   (app/quota_notice.py); ``relogin`` lists the accounts that need a sign-in again. A source that is not agy and not a gateway
@@ -97,25 +97,28 @@ def agy_source(entries) -> dict | None:
     """The one source ``agy`` of the group snapshots in ``entries`` (see the module docstring)."""
     groups = {}
     for entry in entries:
-        group = entry.get("group") if entry.get("group") in agy_accounts.GROUPS else None
-        if group and isinstance(entry.get("snapshot"), dict):
+        group = entry.get("group")
+        if isinstance(group, str) and agy_accounts.GROUP_ID.fullmatch(group) and isinstance(entry.get("snapshot"), dict):
             groups[group] = entry
     if not groups:
         return None
-    order = [g for g in agy_accounts.GROUPS if g in groups]
+    order = [g for g in agy_accounts.GROUPS if g in groups] + sorted(g for g in groups if g not in agy_accounts.GROUPS)
     first = groups[order[0]]["snapshot"]
     names = [a["alias"] for a in first["accounts"]]
     recent = {g: set(groups[g].get("recent") or ()) for g in order}
     anyone = [g for g in order if recent[g]]
     rows = {g: {a["alias"]: a for a in groups[g]["snapshot"]["accounts"]} for g in order}
     accounts = []
+    labels = {g: agy_accounts.GROUP_LABELS.get(g) or str(groups[g].get("title") or "").partition(" · ")[2] or g for g in order}
     for index, name in enumerate(names):
-        mine = [g for g in order if name in recent[g]] or anyone or order[:1]
+        # Every group the account has a reading in (its last /usage), or ran a turn in this week; else what anyone ran.
+        read = [g for g in order if (rows[g].get(name) or {}).get("windows")]
+        mine = [g for g in order if g in read or name in recent[g]] or anyone or order[:1]
         pools = []
         for g in mine:
             row = rows[g].get(name)
             if row is not None:
-                pools.append(pool_view(g, agy_accounts.GROUP_LABELS.get(g, g), row))
+                pools.append(pool_view(g, _scrub(labels[g], quota.LABEL_CHARS) or g, row))
         shown = account_view(first["accounts"][index], pools)
         states = {p["state"] for p in pools}
         for worst in (quota.LOGIN, quota.PAUSED):  # One sign-in or one pause is the account's, in every group.

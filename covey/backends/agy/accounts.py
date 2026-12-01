@@ -84,8 +84,9 @@ SNAPSHOT_TTL = 600  # How long the page takes an agy snapshot for current (its w
 QUOTA_WORDS = re.compile(r"exhausted your (?:quota|capacity)|out of quota|quota.?exhausted|individual quota reached",
                          re.I)
 RESET_WORDS = re.compile(r"reset after\s+((?:\d+\s*[dhms]\s*)+)", re.I)
-GROUPS = ("gemini", "3p")  # The groups agy's /usage has (its buckets' ids: gemini-5h, 3p-weekly), in the page's order.
+GROUPS = ("gemini", "3p")  # The groups agy's /usage has had (its buckets' ids: gemini-5h, 3p-weekly), first on the page.
 GROUP_LABELS = {"gemini": "Gemini", "3p": "Claude/GPT"}
+GROUP_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,20}")  # Another group /usage reports: a source id of its own (agy.<id>).
 LOGIN_WORDS = re.compile(r"OAuth: authenticated successfully as (\S+)")  # The line agy's cli.log keeps of a sign-in.
 LOG_TAIL = 256 * 1024  # How much of the end of cli.log is read for it.
 RECENT_DAYS = 7  # A model group is drawn on the page for an account that ran a turn in it this recently.
@@ -320,8 +321,26 @@ def when(seconds, now=None) -> str:
     return f"{moment:%H:%M}" if moment.date() == today else f"{moment.month}月{moment.day}日 {moment:%H:%M}"
 
 
-def label_of(group) -> str:
-    return GROUP_LABELS.get(group) or group
+def groups_of(state) -> list:
+    """The quota groups shown: GROUPS, then any other group an account's last /usage reported (agy adding one shows
+    with the next reading, nothing to list here), in the order first seen."""
+    found = list(GROUPS)
+    for read in (state.get("usage") or {}).values():
+        for key in ((read or {}).get("groups") or {}) if isinstance(read, dict) else ():
+            if isinstance(key, str) and key not in found and GROUP_ID.fullmatch(key):
+                found.append(key)
+    return found
+
+
+def label_of(group, state=None) -> str:
+    """What the page calls ``group``: GROUP_LABELS', else the name agy's /usage gave it, else its id."""
+    if group in GROUP_LABELS:
+        return GROUP_LABELS[group]
+    for read in ((state or {}).get("usage") or {}).values():
+        name = ((((read or {}).get("groups") or {}) if isinstance(read, dict) else {}).get(group) or {}).get("name")
+        if isinstance(name, str) and name.strip():
+            return " ".join(name.split())[:20]
+    return group
 
 
 class Records:
@@ -730,7 +749,7 @@ def snapshot(state, accounts, group, now, real=None, emails=None) -> dict:
         rows.append({"alias": alias_of(account, number), **row, "windows": windows,
                      **({"active": True} if account.name == active else {}),
                      **({"login": emails[account.name]} if (emails or {}).get(account.name) else {})})
-    data = {"schema": quota.SCHEMA, "title": f"Antigravity · {label_of(group)}", "collected_at": now, "ttl": SNAPSHOT_TTL,
+    data = {"schema": quota.SCHEMA, "title": f"Antigravity · {label_of(group, state)}", "collected_at": now, "ttl": SNAPSHOT_TTL,
             "accounts": rows}
     return quota.parse(data)
 
@@ -753,7 +772,7 @@ def snapshots(state_dir, environ=None, now=None) -> list:
     environ = os.environ if environ is None else environ
     real = Path(environ.get("HOME") or Path.home())
     emails, used, written = logins(records, state, accounts, real), recent_use(state_dir, now), []
-    for group in GROUPS:
+    for group in groups_of(state):
         source = f"agy.{group}"
         moved = (state.get("switched") or {}).get(group) or {}
         last = ({"at": moved.get("at"), "from": quota.scrub(moved.get("from"), quota.ALIAS_CHARS),
@@ -761,7 +780,7 @@ def snapshots(state_dir, environ=None, now=None) -> list:
                  "why": quota.scrub(moved.get("why"), 80)} if moved.get("at") else None)
         recent = [alias_of(account, number) for number, account in enumerate(accounts, 1)
                   if account.name in used.get(group, ())]  # Who ran a turn in this group lately (the page draws only those).
-        store.saved(source, "agy", snapshot(state, accounts, group, now, real, emails), title=f"Antigravity · {label_of(group)}",
+        store.saved(source, "agy", snapshot(state, accounts, group, now, real, emails), title=f"Antigravity · {label_of(group, state)}",
                     now=now, group=group, switched=last, recent=recent)
         written.append(source)
     return written

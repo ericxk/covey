@@ -62,23 +62,37 @@ class LoginField(TestCase):
 
 
 class ViewTest(Base):
-    def test_one_row_an_account_and_only_the_groups_it_ran_a_turn_in_this_week(self):
-        both = [row("主号", five=0.64, week=0.71, active=True, login="main@example.com"), row("副号", five=1.0, week=0.9)]
-        self.agy(both, recent=("主号",))
+    def test_one_row_an_account_and_every_group_it_has_a_reading_in_or_ran_a_turn_in_this_week(self):
+        main_row = row("主号", five=0.64, week=0.71, active=True, login="main@example.com")
+        bare = lambda alias: {"alias": alias, "state": "ok", "windows": []}  # noqa: E731 - never asked its /usage
+        self.agy([main_row, row("副号", five=1.0, week=0.9)], third=[main_row, bare("副号")], recent=("主号",))
         source = self.source()
         self.assertEqual((source["kind"], source["title"], source["expand"], len(source["accounts"])), ("agy", "Antigravity", True, 2))
         main, spare = source["accounts"]
-        self.assertEqual(([p["key"] for p in main["pools"]], main["login"], main.get("active")), (["gemini"], "main@example.com", None))
+        # 主号 has a Claude/GPT reading though it ran no turn there this week: drawn too (T1071), one cell, two lines.
+        self.assertEqual(([p["key"] for p in main["pools"]], main["login"], main.get("active")),
+                         (["gemini", "3p"], "main@example.com", None))
+        self.assertEqual([p["label"] for p in main["pools"]], ["Gemini", "Claude/GPT"])
         self.assertTrue(main["pools"][0]["active"])
-        self.assertEqual([p["key"] for p in spare["pools"]], ["gemini"])  # No turn of its own: the group anyone used.
+        self.assertEqual([p["key"] for p in spare["pools"]], ["gemini"])  # A reading in Gemini only.
         self.assertNotIn("login", spare)  # Not read from any log: the page shows its name.
         self.assertEqual([(w["kind"], w["left"]) for w in main["pools"][0]["windows"]], [("5h", 0.64), ("7d", 0.71)])
-        self.agy(both, recent=("主号",), recent3=("主号", "副号"))
+        # No reading anywhere: the groups it ran this week, else what anyone ran, else Gemini.
+        self.agy([bare("主号"), bare("副号")], recent=("主号",), recent3=("主号",))
         main, spare = self.source()["accounts"]
-        self.assertEqual([p["label"] for p in main["pools"]], ["Gemini", "Claude/GPT"])  # Both used: one cell, two lines.
-        self.assertEqual([p["key"] for p in spare["pools"]], ["3p"])
-        self.agy(both, recent=(), recent3=())
+        self.assertEqual(([p["key"] for p in main["pools"]], [p["key"] for p in spare["pools"]]), (["gemini", "3p"], ["gemini", "3p"]))
+        self.agy([bare("主号"), bare("副号")], recent=(), recent3=("副号",))
+        self.assertEqual([[p["key"] for p in a["pools"]] for a in self.source()["accounts"]], [["3p"], ["3p"]])
+        self.agy([bare("主号"), bare("副号")], recent=(), recent3=())
         self.assertEqual([p["key"] for p in self.source()["accounts"][0]["pools"]], ["gemini"])  # Never used: Gemini.
+
+    def test_a_group_agy_adds_is_drawn_under_the_name_agy_gives_it(self):
+        self.agy([row("主号")])
+        self.store.saved("agy.flash", "agy", snap(row("主号", five=0.4)), title="Antigravity · Gemini Flash Models", now=NOW,
+                         group="flash", switched=None, recent=[])
+        main, = self.source()["accounts"]
+        self.assertEqual([(p["key"], p["label"]) for p in main["pools"]],
+                         [("gemini", "Gemini"), ("3p", "Claude/GPT"), ("flash", "Gemini Flash")])  # A label's 12 characters.
 
     def test_an_account_that_needs_a_sign_in_or_is_paused_says_so_for_the_whole_row(self):
         self.agy([row("主号", state="login_required"), row("副号", state="paused"), row("三号", five=0.5)])
