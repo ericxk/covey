@@ -70,6 +70,7 @@
 | [ACP（接任何说 ACP 的 agent）](harnesses.md#acp) | 装好要接的 agent（Cursor CLI、Gemini CLI、Qwen Code 等） | `harnesses.json` 顶层的 `acp_agents`；没写就没有这个 Harness、不起进程 |
 | [内存看门狗](operations.md#内存看门狗) | 不是环境变量 | `python3 -B bin/covey_memguard.py enable` |
 | [本机运行锁](runtime-locks.md) | 同一台机器上有几个服务要共用锁 | `COVEY_LOCK_ROOT` |
+| [本机实时通道](runtime-locks.md#本机实时通道) | 已设本机运行锁；网页、看板、手上的事要不经网络盘看到任务的进度 | `COVEY_LIVE_CHANNEL=1` |
 | [定时自动升级](deploy.md#定时自动升级) | 有 `upgrade.json`（机器人的状态目录里，或数据根里；扩展的 `./install`、核心在 git 检出里的 `./install` 装好或升级好后写） | `COVEY_AUTO_UPGRADE=05:00`（每天几点，按 Asia/Shanghai） |
 | [升级时顺带更新 lark-cli](deploy.md#lark-cli-跟着升级) | 服务用的 `lark-cli` 是 npm 全局装的（`PATH` 找到的第一个在 `npm root -g` 下）；没开时 lark-cli 由你自己升级 | `COVEY_LARK_CLI_UPDATE=1` |
 | [话题优先](projects.md#话题优先)（开发中） | 想让话题自己闭环、负责人只在几条线互相咬合时才开；先在一个部署上试 | `COVEY_TOPIC_FIRST=1` |
@@ -217,6 +218,7 @@
 | [群里被 @ 时带上前面的聊天](reference.md#群聊) | 默认开；`COVEY_GROUP_CONTEXT=0` 关 | 不多线程；新话题的第一条群消息交给模型前读一次飞书（限时 10 秒，失败只记日志），读到的拼进交给模型的话，不进历史和记忆 |
 | [内存看门狗](operations.md#内存看门狗) | `bin/covey_memguard.py enable` | 独立进程；`memguard` 后台线程转发告警 |
 | [本机运行锁](runtime-locks.md) | `COVEY_LOCK_ROOT` | 同机多个服务共用的锁 |
+| [本机实时通道](runtime-locks.md#本机实时通道) | `COVEY_LIVE_CHANNEL=1`（要先设 `COVEY_LOCK_ROOT`） | Bridge 多 `live-channel` 线程和每个记录目录一个 `store-follow-*` 线程，锁根里多一个 socket 文件；任务进程每轮多一个 `live-checkpoint` 线程 |
 | [到点回来看](usage.md#到点回来看)（默认开） | `COVEY_REVISIT=0` 关 | `revisits` 后台线程；普通话题每轮多一行规则；`revisits/` 记录；看板多“到点回来看”一组 |
 | [周期任务](usage.md#周期任务)（默认开） | `COVEY_SCHEDULES=0` 关 | `schedules` 后台线程（没有周期任务时每 30 秒读一次空目录）；管家多 `schedules_list`、`schedule_set` 两个工具；`schedules/` 记录；网页多「周期任务」一页 |
 | [多参与者协作](architecture.md#多参与者协作开发中默认关)（开发中） | `COVEY_COLLAB=1` | `collab` 后台线程（派发、到期、重启对账）；主人在普通话题里的那一轮多一行规则（`collab_ask`）；`collab/` 记录，咨询通道话题目录 `topics/collab-*`；咨询轮只在声明了 `collab` 的 Harness（Claude Code、Codex）上跑 |
@@ -628,7 +630,8 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_PLAYWRIGHT_PYTHON` | `feishu/app_config.py`（`playwright_python`：自动补齐用的解释器） | `<数据根>/proxy-web/venv/bin/python` | 否 |
 | `COVEY_CONSOLE_URL` | `app/app_setup.py`（交给 `feishu/app_console.py` 的 `--console`） | `https://open.feishu.cn`（登录后跟着跳到租户的域名） | 否 |
 | `COVEY_LIST_SECONDS` | `core/store.py`（`LIST_SECONDS`、`INDEX_SECONDS`、`MARK_MISSES`） | 不设：60 秒，和原来一样。设了（秒）：`jobs/`、`questions/`、`held-notes/` 的记录索引在变更日志 `.journal` 正常时，多久还整目录列一次兜底；Bridge 保存 `.index` 的间隔取它的一半（不少于 30 秒）；某个进程写变更日志失败时，它下一次成功写入前先补一行 `!`，读到这一行的进程马上整目录列一次。手工改了这几个目录里的记录：往那个目录的 `.journal` 追加一行 `!`，或者等这么久 | 否 |
-| `COVEY_LOCK_ROOT` | `core/file_lock.py`、`service/manager.py`、`service/plugins.py`、`service/doctor.py`、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)）；管理命令和 Manager 在自己没设时用服务清单里的；设了时 Codex 的 `workspace-write` 沙箱可写它；`covey_doctor.py` 每个服务的 `locks` 写出清单里的值、状态目录和锁目录所在的文件系统 | 否 |
+| `COVEY_LOCK_ROOT` | `core/file_lock.py`、`core/live_channel.py`、`service/manager.py`、`service/plugins.py`、`service/doctor.py`、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)）；管理命令和 Manager 在自己没设时用服务清单里的；设了时 Codex 的 `workspace-write` 沙箱可写它；`covey_doctor.py` 每个服务的 `locks` 写出清单里的值、状态目录和锁目录所在的文件系统 | 否 |
+| `COVEY_LIVE_CHANNEL` | `core/live_channel.py` | 不设：关。`1` 且设了 `COVEY_LOCK_ROOT` 时开[本机实时通道](runtime-locks.md#本机实时通道)：任务进程写下的任务、问题、暂存记录，以及执行过程和检查点，经锁根里的 socket 直接交给 Bridge 的内存；只设它、没设锁根时不开，Bridge 记一行 | 否 |
 | `COVEY_MANAGED` | `app/unified.py`、`app/home_switch.py`（`manifest_of`：只有 Manager 托管的 Bridge 能在网页上换主目录） | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
 | `COVEY_REQUIRED_MOUNT` | `service/manager.py` | 开机守护设置，不要手设 | 否 |
 | `COVEY_RUNNER_PYTHONPATH` | `app/runner.py` | Bridge 交给任务进程，不要手设 | 否 |
