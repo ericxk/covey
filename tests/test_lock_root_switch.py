@@ -61,6 +61,31 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(self.switch.lacks(None), ["no release"])
 
 
+class BackupWaitTests(unittest.TestCase):
+    def test_the_service_stops_only_once_the_daily_backup_being_written_is_done(self):
+        """The 12-01 backup was cut short by two deploys: the switch waits for one being written before it stops the
+        service (not part of the drain), and past --backup-wait-minutes goes on, said (T1136)."""
+        import argparse
+        switch = load()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            args = argparse.Namespace(root=home / "root", state_dir=home / "state", off=False, to=home / "locks",
+                                      dry_run=False, backup_wait_minutes=1)
+            log = switch.Log(home / "log")
+            runner = switch.Switch(args, log)
+            writing = {"writing": [{"name": "bridge-1.tmp", "bytes": 1}], "last_backup": None, "hours_since": None}
+            done = {"writing": [], "last_backup": "now", "hours_since": 0.0}
+            with mock.patch.object(runner, "backup", side_effect=[writing, writing, done]), \
+                    mock.patch.object(switch.time, "sleep") as sleep:
+                runner.wait_for_backup()
+            self.assertEqual(sleep.call_count, 2)
+            self.assertEqual([step["step"] for step in log.result["steps"]], ["waiting-for-backup", "no-backup-running"])
+            with mock.patch.object(runner, "backup", return_value=writing), mock.patch.object(switch.time, "sleep"), \
+                    mock.patch.object(switch.time, "time", side_effect=[0, 0, 61, 61, 61]):
+                runner.wait_for_backup()
+            self.assertEqual(log.result["steps"][-1]["step"], "backup-not-waited")
+
+
 class DryRunTests(unittest.TestCase):
     def test_a_dry_run_says_what_stands_in_the_way_and_changes_nothing(self):
         from covey.service.manager import register, read_json, service_key
@@ -91,6 +116,7 @@ class DryRunTests(unittest.TestCase):
             self.assertEqual(steps["deploy-lock"], {**steps["deploy-lock"], "free": True, "held": False})
             self.assertIn(str(state / "x"), " ".join(steps["would-wait-for"]["others"]))
             self.assertEqual(steps["would-wait-for"]["runners"], [])
+            self.assertEqual(steps["would-wait-for"]["backup"]["writing"], [])  # No Bridge: nothing being written.
             self.assertEqual(read_json(root / "services" / (service_key(state) + ".json")), first)
             self.assertFalse(locks.exists())
             self.assertFalse((root / "deploy.lock").read_text())  # Only looked at: no holder written.

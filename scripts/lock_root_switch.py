@@ -229,6 +229,36 @@ class Switch:
             job["topic_number"] = topic.get("topic_number")
         return job
 
+    def backup(self):
+        """The daily backup (core/backup.py, the Bridge's maintenance thread): the .tmp its Bridge has open now (one a
+        restart cut short stays behind, closed), and when the last one was made."""
+        now, writing, bridge = time.time(), [], self.bridge()
+        folder = os.path.realpath(self.state / "backups")
+        with contextlib.suppress(OSError):
+            for fd in os.listdir(f"/proc/{bridge['pid']}/fd") if bridge else ():
+                with contextlib.suppress(OSError):
+                    target = os.readlink(f"/proc/{bridge['pid']}/fd/{fd}")
+                    if os.path.dirname(target) == folder and target.endswith(".tmp"):
+                        writing.append({"name": os.path.basename(target), "bytes": os.stat(target).st_size})
+        status = self.read_json(self.state / "maintenance-status.json", None) or {}
+        last = float(status.get("last_backup") or status.get("last_completed") or 0)
+        return {"writing": writing, "last_backup": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(last)) if last else None,
+                "hours_since": round((now - last) / 3600, 1) if last else None}
+
+    def wait_for_backup(self):
+        """Before the service stops (not part of the drain): a daily backup being written ends when its Bridge does, and
+        the day goes without one; wait up to --backup-wait-minutes for it, then go on (said)."""
+        deadline, said = time.time() + self.args.backup_wait_minutes * 60, False
+        while (found := self.backup())["writing"]:
+            if time.time() > deadline:
+                self.log.step("backup-not-waited", **found)
+                return
+            if not said:
+                self.log.step("waiting-for-backup", **found)
+                said = True
+            time.sleep(30)
+        self.log.step("no-backup-running", **found)
+
     # -- steps --
     @contextlib.contextmanager
     def deploy_lock(self):
@@ -455,6 +485,8 @@ class Switch:
         if errors:
             problems.append(f"bridge.log 有锁错误：{errors[-1]}")
         self.log.step("verified" if not problems else "verify-failed", value=value, problems=problems, **evidence)
+        evidence = {"backup": self.backup()}
+        self.log.step("backup-after", **evidence["backup"])
         if problems:
             raise Failed("; ".join(problems))
 
@@ -545,7 +577,7 @@ class Switch:
             self.log.step("would-wait-for", runners=[row.get("job") or row["pid"] for row in rows if row["runner"]],
                           orphans_stopped_at_once=[row["argv"] for row in rows if row["orphan"]],
                           others=[row["argv"] for row in rows if not row["runner"] and not row["orphan"]],
-                          drain_minutes=self.args.drain_minutes, on_timeout=self.args.on_timeout)
+                          drain_minutes=self.args.drain_minutes, on_timeout=self.args.on_timeout, backup=self.backup())
             with self.deploy_lock() as free:
                 pass
             self.log.result["ok"] = not problems and free is not False
@@ -557,6 +589,8 @@ class Switch:
         with self.deploy_lock():
             self.log.result["window_start"] = stamp()
             try:
+                self.wait_for_backup()
+                self.log.result["drain_start"] = stamp()
                 self.stop()
                 self.drain(self.args.drain_minutes)
             except Exception as exc:  # noqa: BLE001 - nothing changed yet: the service starts again whatever it was
@@ -636,6 +670,8 @@ def main(argv=None):
                         help="past --drain-minutes: stop what is left (default) or give up and start the service again")
     parser.add_argument("--kill-wait", type=float, default=120, help="seconds a SIGKILLed group may take (D state)")
     parser.add_argument("--deploy-wait-minutes", type=float, default=60)
+    parser.add_argument("--backup-wait-minutes", type=float, default=90,
+                        help="before stopping: wait this long for a daily backup being written (not part of the drain)")
     parser.add_argument("--manager-wait", type=float, default=240, help="seconds to wait for the boot watchdog's Manager")
     parser.add_argument("--ready-minutes", type=float, default=10)
     parser.add_argument("--boot-config", default="~/.config/lark-bridge-service/boot.json")

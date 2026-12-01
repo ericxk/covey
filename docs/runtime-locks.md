@@ -43,7 +43,7 @@ Manager、服务注册和管理命令、Bridge、任务进程、网页服务和�
 
 回滚是同样的七步，第 4 步用 `unset`。
 
-`scripts/lock_root_switch.py` 把第 2 到 7 步做成一条命令，全程持有 `<服务根>/deploy.lock`（有部署在跑就先等它）：停服、排空（`--drain-minutes`，默认 30 分钟；到点按进程组停掉剩下的，任务进程收到 SIGTERM 是中断，重启后标“中断”；`--on-timeout abort` 改成放弃并重新启动），父进程已不在、窗口前就在的游离进程立即停掉，再改清单、换 Manager、启动、按第 7 步验证；改了清单之后任何一步失败都按同样的步骤改回原来的值再启动。停掉的进程（任务号、话题号）和每一步记在 `<数据根>/deploy-runs/<时间>-lock-root/result.json`。从 Covey 的话题里起时加 `--detach`：它在自己的会话里接着跑，先等起它的那个任务进程结束（那个任务进程也写这份状态）。
+`scripts/lock_root_switch.py` 把第 2 到 7 步做成一条命令，全程持有 `<服务根>/deploy.lock`（有部署在跑就先等它）：Bridge 正在写每日备份时先等它写完（`--backup-wait-minutes`，不算在排空里，切完报告上次备份的时间），再停服、排空（`--drain-minutes`，默认 30 分钟；到点按进程组停掉剩下的，任务进程收到 SIGTERM 是中断，重启后标“中断”；`--on-timeout abort` 改成放弃并重新启动），父进程已不在、窗口前就在的游离进程立即停掉，再改清单、换 Manager、启动、按第 7 步验证；改了清单之后任何一步失败都按同样的步骤改回原来的值再启动。停掉的进程（任务号、话题号）和每一步记在 `<数据根>/deploy-runs/<时间>-lock-root/result.json`。从 Covey 的话题里起时加 `--detach`：它在自己的会话里接着跑，先等起它的那个任务进程结束（那个任务进程也写这份状态）。
 
 ```bash
 python3 -B scripts/lock_root_switch.py --root "$SERVICE_ROOT" --state-dir "$STATE_DIR" --to /dev/shm/lark-bridge-locks-$(id -u) --dry-run
