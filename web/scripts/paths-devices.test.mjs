@@ -177,7 +177,9 @@ test('⌘K 搜设备：别名、名字、用途都能搜到，本机写“本机
 
 test('页面：设置左侧目录模型下面是工作空间、记忆，各挂自己的角标；工作空间嵌路径与设备和归它的待审核，记忆页没有两段切换；旧地址带参数跳走', () => {
   const st = src('Settings.tsx');
-  for (const gone of ['ReposTab', 'DevicesTab', 'NodesTab', 'RepoRow', 'DeviceAdd', "case 'repos'", "case 'nodes'", 'repoRedirect', 'to="/memory"', 'hasPaths(snap']) assert.ok(!st.includes(gone), gone);
+  // 页签和零件拆进 settings/（T1171）：旧东西在整个设置页里都不许有
+  const all = ['Settings.tsx', 'settings/parts.tsx', 'settings/ModelPicker.tsx', 'settings/ConfigTab.tsx', 'settings/LegacyTabs.tsx', 'settings/ProxyTab.tsx', 'settings/SearchResults.tsx'].map(src).join('\n');
+  for (const gone of ['ReposTab', 'DevicesTab', 'NodesTab', 'RepoRow', 'DeviceAdd', "case 'repos'", "case 'nodes'", 'repoRedirect', 'to="/memory"', 'hasPaths(snap']) assert.ok(!all.includes(gone), gone);
   assert.match(st, /settingsTabsLeft\(RP\.tabsWithRepos\(/u);
   assert.match(st, /const moved: string \| null = movedTo\(tab, sub\);/u);
   assert.match(st, /if \(moved\) return <Navigate to=\{withSearch\(moved, loc\.search\)\} replace \/>;/u);

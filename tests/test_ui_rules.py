@@ -70,6 +70,16 @@ HEADER_EXEMPT = {"recovery.stopped": "测试样本把“T70 · #431”当成（�
 BAND_EXEMPT = {"digest.asked_folded": "再点一次菜单的看板，原来那张收成一行（app/digest.py fold_board），不再是看板"}
 
 
+SETTINGS_PARTS = ("Settings.tsx", "settings/parts.tsx", "settings/ModelPicker.tsx", "settings/ConfigTab.tsx", "settings/LegacyTabs.tsx",
+                  "settings/ProxyTab.tsx", "settings/SearchResults.tsx")
+
+
+def settings_tsx() -> str:
+    """The web page's 设置 as source: its shell Settings.tsx and the tabs and parts split into settings/ (T1171), read as one."""
+    cv = REPO / "web" / "client" / "src" / "cv"
+    return "\n".join((cv / name).read_text(encoding="utf-8") for name in SETTINGS_PARTS)
+
+
 def golden() -> dict:
     if GOLDEN.exists():
         return json.loads(GOLDEN.read_text(encoding="utf-8"))
@@ -454,7 +464,7 @@ class WebSettingsLayoutTest(unittest.TestCase):
 
     def setUp(self):
         cv = REPO / "web" / "client" / "src" / "cv"
-        self.tsx = (cv / "Settings.tsx").read_text(encoding="utf-8")
+        self.tsx = settings_tsx()
         self.css = (cv / "settings.css").read_text(encoding="utf-8")
 
     def test_categories_on_the_left_one_width(self):
@@ -495,7 +505,8 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertNotIn("FeishuBtn", self.tsx)
 
     def test_proxy_switch_login_and_add_by_email(self):
-        proxy = self.tsx[self.tsx.index("const ProxyTab"):self.tsx.index("/* ---------- 搜索")]
+        tab = (REPO / "web" / "client" / "src" / "cv" / "settings" / "ProxyTab.tsx").read_text(encoding="utf-8")
+        proxy = tab[tab.index("const ProxyTab"):]  # The tab is the last thing of its file (it ran up to 搜索 in Settings.tsx before T1171).
         self.assertIn('<Item label="代答" desc={proxyLine(p)}><ProxyToggle enabled={p.enabled} ops={ops} /></Item>', proxy)
         self.assertIn('<Item label="登录"', proxy)
         self.assertIn("<ContactAdd ops={ops} />", proxy)
@@ -512,7 +523,7 @@ class WebSettingsSearchTest(unittest.TestCase):
 
     def setUp(self):
         cv = REPO / "web" / "client" / "src" / "cv"
-        self.tsx = (cv / "Settings.tsx").read_text(encoding="utf-8")
+        self.tsx = settings_tsx()
         self.css = (cv / "settings.css").read_text(encoding="utf-8")
 
     def test_search_box_results_and_counts(self):
@@ -592,7 +603,7 @@ class MemoryPathsTest(unittest.TestCase):
         for gone in ("PATHS_TO", "SEGS", "'路径与设备'"):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, logic)
-        tsx = self.read("Settings.tsx")
+        tsx = settings_tsx()
         self.assertIn("settingsTabs(covTabs, { workspace: workspaceOn(snap.data), memory: memoryOn })", tsx)
         self.assertIn("const memoryOn: boolean = mem.mode === 'v43' || mem.mode === 'v37';", tsx)
         self.assertIn("<MemoryPane sub={sub} />", tsx)
@@ -624,7 +635,7 @@ class MemoryPathsTest(unittest.TestCase):
         # 侧栏左下角的「设置」先去待处理的那一类；手机底栏的「设置」去设置首页（U27），待处理数标在列表那一行上
         self.assertEqual(shell.count("settingsTo(pend.memory, pend.workspace, "), 1)
         self.assertIn('<Link to="/settings" className=', shell)
-        self.assertIn("marks={{ pending, workspace: oldWorkspace ? 0 : wsPending, upgrade: mark, quota: qMark }}", self.read("Settings.tsx"))
+        self.assertIn("marks={{ pending, workspace: oldWorkspace ? 0 : wsPending, upgrade: mark, quota: qMark }}", settings_tsx())
         logic = self.read("pathsDevices.ts")
         self.assertIn("(memory ? MEMORY_TO : workspace ? WORKSPACE_TO : upMark ? '/settings/upgrade' : '/settings')", logic)
         self.assertIn("Math.max(0, num(c?.pending) - num(c?.migrate) - workspacePending(c))", logic)
@@ -641,7 +652,7 @@ class MemoryPathsTest(unittest.TestCase):
         self.assertIn("export const deviceHref = (alias: string): string => `${WORKSPACE_TO}?device=${encodeURIComponent(alias)}`;", logic)
 
     def test_old_addresses_go_on_with_their_parameters(self):
-        tsx = self.read("Settings.tsx")
+        tsx = settings_tsx()
         for gone in ("ReposTab", "NodesTab", "DevicesTab", "case 'repos'", "case 'nodes'", 'to="/memory"'):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, tsx)
@@ -725,7 +736,7 @@ class WorkspacePageTest(unittest.TestCase):
         for label in ("'主目录'", "'产物目录'", "'缓存和临时文件'", "'AGENTS.md'", "'搜索排除'", "'技能'", "'常用路径'", "'本机与设备'"):
             with self.subTest(label=label):
                 self.assertIn(label, logic)
-        self.assertIn('data-testid="settings-workspace-hit"', self.read("Settings.tsx"))
+        self.assertIn('data-testid="settings-workspace-hit"', settings_tsx())
 
     def test_phone_and_colours(self):
         css = self.read("memorycenter.css")
@@ -1038,7 +1049,7 @@ class PhoneNavTest(unittest.TestCase):
         self.assertIn("{launchOn && !data.butler_key ? (", self.read("Shell.tsx"))
 
     def test_settings_home_is_a_list(self):
-        tsx = self.read("Settings.tsx")
+        tsx = settings_tsx()
         self.assertIn("if (!desktop && !tab) {", tsx)
         self.assertIn("<SettingsHome", tsx)
         self.assertIn('<Head title={label} back="/settings" />', tsx)

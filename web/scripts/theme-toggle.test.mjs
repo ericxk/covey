@@ -79,7 +79,8 @@ test('手机（T1022）：顶栏不放切换按钮，设置首页最下面一行
 });
 
 test('电脑的设置页不另有一块「外观」（手机的设置首页在 SettingsHome.tsx）', () => {
-  const src = read('Settings.tsx');
+  // 页签和零件拆进 settings/（T1171）：整个设置页都不许有
+  const src = ['Settings.tsx', 'settings/parts.tsx', 'settings/ModelPicker.tsx', 'settings/ConfigTab.tsx', 'settings/LegacyTabs.tsx', 'settings/ProxyTab.tsx', 'settings/SearchResults.tsx'].map(read).join('\n');
   assert.doesNotMatch(src, /Appearance/u);
   assert.doesNotMatch(src, /外观/u);
   assert.doesNotMatch(src, /setLight/u);

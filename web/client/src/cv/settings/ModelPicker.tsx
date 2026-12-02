@@ -1,0 +1,69 @@
+/** 设置页的模型按钮（从 Settings.tsx 搬出来，T1171）：一行一颗按钮，点开弹层里是联动的格子。 */
+import React, { useEffect, useRef, useState } from 'react';
+import type { SettingsRow } from '@shared/api.interface';
+import { Receipt, type Ops, type Phase } from '../settingsOps';
+import { role, Grid, Eff } from './parts';
+
+/** 选模型：按钮上写 Harness · 模型 · 思考预算，点开弹层里是原来的联动格子（Harness → 供应商 → 模型 → 思考预算），点外面或 Esc 收起 */
+export const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout: string[][]; ops: Ops; eff?: string; mk?: (row: SettingsRow, option: string) => Record<string, unknown>; next?: Record<string, SettingsRow[]> }> = ({ title, rows: pushed, layout, ops, eff, mk, next }) => {
+  const [open, setOpen] = useState<boolean>(false);
+  // 换 Harness（T1001）：Covey 推来的 next 里有这个 Harness 选了以后的整组行，点了马上换上，不等保存和推送；
+  // 推来的快照里 Harness 已经是它了，或这次保存没成，就回到快照
+  const [ahead, setAhead] = useState<{ key: string; option: string; rows: SettingsRow[] } | null>(null);
+  const aheadOn: boolean = !!ahead && pushed.find((r: SettingsRow) => r.key === ahead.key)?.current !== ahead.option
+    && ops.st[ahead.key]?.phase !== 'failed';
+  useEffect(() => {
+    if (ahead && !aheadOn) setAhead(null);
+  }, [ahead, aheadOn]);
+  const rows: SettingsRow[] = aheadOn && ahead ? ahead.rows : pushed;
+  const picked = (row: SettingsRow, option: string): void => {
+    const found: SettingsRow[] | undefined = role(row.key) === 'harness' ? next?.[option] : undefined;
+    setAhead(found ? { key: row.key, option, rows: found } : null);
+  };
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (e: MouseEvent): void => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
+    const esc = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', away);
+    document.addEventListener('keydown', esc);
+    return () => {
+      document.removeEventListener('mousedown', away);
+      document.removeEventListener('keydown', esc);
+    };
+  }, [open]);
+  const of = (r: string): SettingsRow | undefined => rows.find((x: SettingsRow) => role(x.key) === r);
+  const head: string = of('harness')?.text ?? rows[0]?.text ?? '';
+  // 管家和负责人的压缩阈值收在它的弹层里（T1001），按钮上写一段“压缩 30 万”
+  const compact: SettingsRow | undefined = rows.find((x: SettingsRow) => x.key === 'compact');
+  const modelText: string = of('model')?.text ?? '';
+  const rawEffort: string = of('effort')?.text ?? '';
+  // 模型与思考预算同为“跟上次一样: …”时，按钮上只保留一次前缀，避免重复
+  const effortText: string = /^跟上次一样[:：]\s*/u.test(modelText) ? rawEffort.replace(/^跟上次一样[:：]\s*/u, '') : rawEffort;
+  const rest: string[] = [modelText, effortText, compact ? `压缩 ${compact.text}` : ''].filter((t: string) => t.length > 0);
+  const saving: boolean = rows.some((r: SettingsRow) => ops.st[r.key]?.phase === 'saving');
+  const bad: Phase | undefined = rows.map((r: SettingsRow) => ops.st[r.key]).find((x: Phase | undefined) => x?.phase === 'failed' || x?.phase === 'late');
+  return (
+    <div className="st-pickw" ref={box}>
+      <button type="button" className={`st-pick${open ? ' on' : ''}`} aria-expanded={open} aria-label={`${title}：${[head, ...rest].join('，')}`} onClick={() => setOpen(!open)}>
+        <b>{head}</b>
+        {rest.map((t: string, i: number) => <span key={`${i}-${t}`} className="st-pick-r"><i>·</i>{t}</span>)}
+        {saving ? <em className="st-pick-s">保存中</em> : null}
+      </button>
+      {/* 手机上弹层是贴底的一张卡（T1022），后面一层遮罩：点遮罩收起，不再浮在别的设置项上面 */}
+      {open ? <div className="st-scrim" aria-hidden="true" onClick={() => setOpen(false)} /> : null}
+      {open ? (
+        <div className="st-popx" role="dialog" aria-label={title}>
+          <div className="st-popx-h">{title}</div>
+          <Grid rows={rows} layout={layout} ops={ops} mk={mk} ahead={aheadOn} onPicked={picked} />
+          <Eff text={eff ?? ''} />
+        </div>
+      ) : null}
+      {!open && bad ? <Receipt s={bad} cell /> : null}
+    </div>
+  );
+};

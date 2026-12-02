@@ -11,6 +11,8 @@ import * as O from '../client/src/cv/opWords.ts';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
+/** 设置页：页壳 Settings.tsx 和 settings/ 里的页签、零件（T1171 拆开），接起来读 */
+const SETTINGS = ['cv/Settings.tsx', 'cv/settings/parts.tsx', 'cv/settings/ModelPicker.tsx', 'cv/settings/ConfigTab.tsx', 'cv/settings/LegacyTabs.tsx', 'cv/settings/ProxyTab.tsx', 'cv/settings/SearchResults.tsx'];
 
 /** 假时钟：sleep 只把虚拟时间往前拨；status 记下每次被问的时刻，按 script(t, n) 回话，耗 lat 毫秒 */
 function clock(script, { lat = 0 } = {}) {
@@ -254,7 +256,7 @@ test('refetchQueries 一律 cancelRefetch: false（上一次没回来就跳过�
 test('各处自己的等法都换成了跟踪器：opDelay、设置页的密问、整理按钮的 2 秒、整理建议的硬等、开话题每秒拉快照', () => {
   assert.doesNotMatch(read('cv/opWords.ts'), /opDelay|OP_TRIES/u);
   // 设置页的发件 T985 挪进 settingsOps.tsx（设置页和记忆的路径与设备共用）
-  const settings = read('cv/Settings.tsx') + read('cv/settingsOps.tsx');
+  const settings = SETTINGS.map(read).join('\n') + read('cv/settingsOps.tsx');
   assert.doesNotMatch(settings, /fetchOutboxStatus|postOutbox|i < 4 \? 250/u);
   assert.match(settings, /sendOp\(\{ op_id: newOpId\(\), kind: 'settings'/u);
   const board = read('cv/Board.tsx');
@@ -367,7 +369,7 @@ test('sendOp 的 memory 取数用 isMemoryPullKey，不再用整个 [memory] 前
 });
 
 test('设置页的格子乐观更新（T970）：点了马上照选的画，不转圈、不变灰、不锁；同一格只认最后一次的回执', () => {
-  const settings = read('cv/Settings.tsx') + read('cv/settingsOps.tsx');
+  const settings = SETTINGS.map(read).join('\n') + read('cv/settingsOps.tsx');
   const css = read('cv/settings.css');
   assert.match(settings, /busy=\{busy && !cell\}/u); // 格子里的下拉保存中也能接着改
   assert.match(settings, /if \(s\?\.phase !== 'saving'\) setWant\(null\)/u); // 有了结果才以快照为准
