@@ -197,8 +197,11 @@ MESSAGE_PREFIX = "collab-"
 RETRIES = 1  # An ask's turn that ended for a passing cause (a limit, a server fault) is queued again this many times.
 # What an answer is grounded on: a fork of the helper's own session, its topic's record alone (no session to fork), or a
 # turn of the helper's own topic (交回, below).
-FORKED, RECORD, TOPIC_TURN = "fork", "record", "topic"
-EVIDENCE_WORDS = {FORKED: "原会话分叉", RECORD: "话题记录（无原会话）", TOPIC_TURN: "它自己话题里的一轮"}
+# TRAIL: the topic's record and its native conversation read off its local files, read only (a Harness with no fork:
+# Antigravity, app/collab_channel.py ``trail``).
+FORKED, RECORD, TOPIC_TURN, TRAIL = "fork", "record", "topic", "trail"
+EVIDENCE_WORDS = {FORKED: "原会话分叉", RECORD: "话题记录（无原会话）", TOPIC_TURN: "它自己话题里的一轮",
+                  TRAIL: "话题记录和原会话轨迹（只读读出）"}
 
 # 交回 (app/collab_flow.py hand_back): a topic handed the butler something with ``back`` (app/butler_asks.py: another topic
 # opened for a second look on another model, or work handed to a topic that is there), and the topic the butler opened or

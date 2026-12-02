@@ -58,7 +58,8 @@ import time
 from covey.backends.agy import accounts
 from covey.backends.agy import compaction as agy_compaction
 from covey.backends.agy.custom_agents import BUILTIN_SUBAGENTS, custom_subagent
-from covey.backends.agy.home import EAGER_ENV, STORES, PrivateHome
+from covey.backends.agy import trajectory
+from covey.backends.agy.home import EAGER_ENV, STORES, PrivateHome, write_consult_hooks
 from covey.core.harness import (BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec,
                                 CONSULT, EXTERNAL, JobCancelled, LEAD, READ, TOOL_LIMIT, UUID_RE,
                                 for_device)
@@ -506,7 +507,12 @@ class AntigravityBackend(BackendRuntime):
         # (``Homes``, backends/agy/home.py), on this machine only.
         # tool_budget: the butler's tool budget, a PreToolUse command of the private home's hooks.json
         # (backends/agy/budget_hook.py, agy 1.5.20), on this machine only.
+        # collab, read_only: a 协作 ask's turn (CONSULT) in a scratch home with consult_hook.py's allow list, without
+        # --dangerously-skip-permissions and with READ_ONLY_SETTINGS (``Homes``, ``argv``, ``settings_args``), from the
+        # helper's record and its conversation read off its database (``session_digest``): agy has no fork. Seen refusing
+        # writes, commands, web search and subagents on agy 1.5.21 (docs/architecture.md 多参与者协作 · 能力与预检).
         return for_device(HarnessCapabilities(steering=here, steer_reads=here, command_stop=here, bridge_tools=True,
+                                              collab=here, read_only=here,
                                               rate_limit_retry=True, fault_retry=True, ask_once=True, compaction=here,
                                               external_cwd=True, system_instructions=here,
                                               system_refresh="turn" if here else "", tool_budget=here), ctx)
@@ -541,6 +547,14 @@ class AntigravityBackend(BackendRuntime):
         from covey.backends.agy.judge import ask_once
         return ask_once(self, ctx, system, data, limit=limit, cwd=cwd, settings=READ_ONLY_SETTINGS,
                         follow=follow, effort=effort, classify=error_code)
+
+    def session_digest(self, ctx, session_id, limit=trajectory.LIMIT):
+        """What the conversation ``session_id`` did, as a 协作 ask of its topic reads it (backends/agy/trajectory.py
+        ``digest``, read only off this machine's database): '' on a device, without one, or when it cannot be read."""
+        if device_of(ctx):
+            return ""
+        path = AntigravitySessionStore().transcript(ctx.workdir, session_id)
+        return trajectory.digest(path, limit) if path is not None else ""
 
     def ask_model(self, ctx, *, follow=""):
         """The model id ``ask_once`` would run on (backends/agy/judge.py model_of); '' for agy's own default, which only
@@ -635,8 +649,8 @@ class AntigravityBackend(BackendRuntime):
         effort = "" if self.levels(ctx, ctx.model) == [] else ctx.effort
         return [*ctx.backend_cmd, "--output-format", "stream-json", "--input-format", "stream-json",
                 "--disable-slash-commands",
-                *(["--dangerously-skip-permissions"] if ctx.skip_permissions else []),
-                *(["--conversation", session_id] if session_id else []),
+                *(["--dangerously-skip-permissions"] if ctx.skip_permissions and not consulting(ctx) else []),
+                *(["--conversation", session_id] if session_id and not consulting(ctx) else []),
                 *(["--model", ctx.model] if ctx.model else []),
                 *(["--effort", effort] if effort else []),
                 *settings_args(ctx)]
@@ -644,6 +658,9 @@ class AntigravityBackend(BackendRuntime):
     def run(self, request):
         request.check_cancelled()
         ctx = request.context
+        if consulting(ctx) and request.session_id:
+            # Its scratch home went with its last turn (``Homes``): a consult always starts a new conversation.
+            request = dataclasses.replace(request, session_id=None)
         self.normalize_model_settings(ctx, ctx.model, ctx.effort)
         options = {**ctx.options, "harness_id": "agy", "harness_label": "Antigravity",
                    "error_texts": {**ctx.options.get("error_texts", {}), "authentication_error": NOT_LOGGED_IN}}
@@ -662,6 +679,8 @@ class AntigravityBackend(BackendRuntime):
             homes.close()
 
     def prompt_runtime_note(self, ctx):
+        if consulting(ctx):
+            return "Antigravity 权限模式：只读咨询，只能读文件和搜索，写文件、执行命令、联网和子代理都会被拒绝"
         if ctx.options.get(TOOL_LIMIT) == LEAD:
             return ("Antigravity 权限模式：只读，这一轮写文件、执行命令和读网址都会被拒绝，Bridge 工具照常可用"
                     + ("；别的设备用 bridge_workspace 的 device_list、device_ls、device_stat、device_get 看（只读）"
@@ -670,6 +689,8 @@ class AntigravityBackend(BackendRuntime):
                 else "Antigravity 权限模式：request-review，要批准的操作会被跳过")
 
     def prompt_notes(self, ctx):
+        if consulting(ctx):
+            return ()
         if ctx.options.get(TOOL_LIMIT) == LEAD:
             return ("跨轮等待或定时回看只通过检查点或负责人下一轮交接处理，禁止调用原生 schedule 工具。",)
         return ("调 invoke_subagent 派发只读子代理后，不要循环调 manage_subagents 忙轮询，等系统异步唤醒交回结果；"
@@ -680,12 +701,19 @@ class AntigravityBackend(BackendRuntime):
                 f"home={native_home()}"]
 
 
+def consulting(ctx) -> bool:
+    """Whether ``ctx`` is a 协作 ask's turn on this machine (CONSULT; app/tool_limits.py refuses one on a device)."""
+    return ctx.options.get(TOOL_LIMIT) == CONSULT and not device_of(ctx)
+
+
 def settings_args(ctx) -> list:
     """agy's ``--settings`` of a turn: READ_ONLY_SETTINGS for one held to reading (LEAD, READ, CONSULT), none for any
     other (as before); with ``OUTSIDE`` too for a turn that starts outside its workdir (a topic that
     keeps off this machine's files, core/home.py external_cwd), so its file tools still reach a repository it is given."""
     limit = ctx.options.get(TOOL_LIMIT)
     found = READ_ONLY_SETTINGS if limit in HELD else None
+    if limit == CONSULT:
+        found = {**READ_ONLY_SETTINGS, **OUTSIDE}  # A consult reads where the helper's work is, inside its workdir or not.
     if ctx.options.get(EXTERNAL) and covey_home.external_cwd(ctx) != str(ctx.workdir):
         found = {**(found or {}), **OUTSIDE}
     return ["--settings", json.dumps(found, separators=(",", ":"))] if found else []
@@ -749,6 +777,8 @@ class Homes:
     def env(self, env):
         """``env`` for the next process, the home of the one before removed."""
         self.close()
+        if consulting(self.ctx):
+            return self.consult_env(env)
         config = home_config(self.ctx)
         key = "" if device_of(self.ctx) else str(getattr(self.ctx, "topic_id", "") or "")
         if not config and not self.rules and not key:
@@ -763,6 +793,20 @@ class Homes:
             logging.getLogger(__name__).warning("agy private home: %s", home.note)
         return {**env, "HOME": str(path)}
 
+    def consult_env(self, env):
+        """A 协作 ask's turn (CONSULT): a scratch home over ``env``'s HOME (core/agy_home.py ScratchHome: the login and
+        the CLI's own files, no MCP server, hook, rule, plugin or setting of the owner's; its conversation goes with it)
+        with consult_hook.py as its one hook. Raises when the hook cannot be written: the turn does not run without it."""
+        scratch = ScratchHome(Path(self.ctx.state_dir) / "tmp", env)
+        path = scratch.__enter__()
+        self.home = scratch
+        try:
+            write_consult_hooks(path)
+        except OSError as exc:
+            self.close()
+            raise RuntimeError(f"只读咨询的工具守卫没有写好（{type(exc).__name__}），这一轮没有启动") from None
+        return {**env, "HOME": str(path)}
+
     def switched(self, found):
         """The hook's ``(env, note)`` with this turn's home over ``env``; None stays None."""
         if found is None:
@@ -774,7 +818,7 @@ class Homes:
         """Say in the log which of the Bridge's tools agy left out of ``conversation``'s latest request (``left_out``):
         the turn ran without them, and its model could not know they were there."""
         home = self.home
-        if home is None or device_of(self.ctx) or not home.listed:
+        if home is None or device_of(self.ctx) or not getattr(home, "listed", None):
             return
         try:  # Through the turn's own home: its conversations are the topic's (home.py).
             missing = left_out(home.path or home.home, conversation, home.listed)

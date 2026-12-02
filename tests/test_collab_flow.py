@@ -274,11 +274,13 @@ class ReceiverTest(Case):
         from covey.core import devices
         from covey.core.harness import HarnessCapabilities
 
-        helper, integrator = self.topic("om_h"), self.topic("om_i")
+        helper, integrator, idle = self.topic("om_h"), self.topic("om_i"), self.topic("om_idle")
         data = load_topic(self.state, helper)
         write_json(topic_file(self.state, helper), {**data, "workdir": "gpu1:/home/me/p"}, ensure_ascii=False)
         with mock.patch.object(devices, "enabled", return_value=True):
-            ask = self.ask(helper, integrator)
+            self.end(self.root_turn(integrator, [{"to": self.label(helper), "question": "?"},
+                                                 {"to": self.label(idle), "question": "?"}]))
+        ask = next(row for row in self.record()["asks"] if row["to"] == helper)
         self.assertEqual((ask["state"], ask["reason"]), (collab.NOT_TAKEN, checks.DEVICE))
         other = self.topic("om_p")
         who = checks.participant(self.state, "chat", integrator)
@@ -286,6 +288,31 @@ class ReceiverTest(Case):
             with mock.patch.object(checks, "capabilities", return_value=(self.app.apps["claude"], caps)):
                 reason = checks.helper_refusal(self.app.topics, self.state, "chat", who, other, owner_named=True)
             self.assertIn("暂不支持只读咨询", reason)
+
+    def test_every_helper_refused_by_the_checks_starts_nothing_and_its_topic_says_why(self):
+        """T1178: both helpers on a Harness that could not be asked, and still a 协作卡 (0/2 已答复) and an empty round of
+        summing up. Now nothing starts: no record, no card, no continuation; the integrator's topic has one line."""
+        from covey.app import collab_checks as checks
+        from covey.core import devices
+
+        first, second, integrator = self.topic("om_h1"), self.topic("om_h2"), self.topic("om_i")
+        for helper in (first, second):
+            data = load_topic(self.state, helper)
+            write_json(topic_file(self.state, helper), {**data, "workdir": "gpu1:/home/me/p"}, ensure_ascii=False)
+        with mock.patch.object(devices, "enabled", return_value=True):
+            self.end(self.root_turn(integrator, [{"to": self.label(first), "question": "?"},
+                                                 {"to": self.label(second), "question": "?"}]))
+        self.assertEqual(records.records(self.state), [])
+        self.assertEqual(self.queued(), [])
+        self.app.messenger.create_and_send_card.assert_not_called()
+        [line] = [text for text in self.said() if "没有发起协作" in text]
+        for helper in (first, second):
+            self.assertIn(f"{self.label(helper)}：{checks.DEVICE}", line)
+        self.assertIn(f"{self.label(integrator)} 不会接着汇总", line)
+
+    def test_the_rule_says_who_cannot_be_asked_and_not_to_leave_only_a_promise(self):
+        self.assertIn("所用 Harness 不支持只读咨询的", collab_flow.RULE)
+        self.assertIn("不要只留一句“等答复”", collab_flow.RULE)
 
     def test_another_project_unnamed_is_not_taken(self):
         from covey.app import collab_checks as checks
@@ -455,6 +482,26 @@ class AnswerTest(Case):
         self.assertIn("又跑了 1 轮", second.user_text)
         pointer = topic_file(self.state, channel).parent / "claude_session_id"
         self.assertFalse(pointer.exists() and pointer.read_text().strip())  # B: the channel forks the helper anew.
+
+    def test_a_clarification_to_a_helper_whose_harness_has_no_fork_always_starts_anew_told_the_first_round(self):
+        """Antigravity keeps no channel conversation to go on with (its consult ran in a scratch home): the second ask
+        starts anew with the first round, even when the helper ran nothing since."""
+        from covey.core.harness import HarnessCapabilities
+
+        job = self.asked()
+        self.answer(job, "方案 B")
+        self.queued()
+        record = self.record()
+        channel = collab.channel_id(record["id"], self.helper)
+        (topic_file(self.state, channel).parent / "claude_session_id").write_text("33333333-2222-4333-8444-555555555555")
+        with mock.patch.object(collab_flow, "backend_capabilities",
+                               return_value=HarnessCapabilities(collab=True, read_only=True)):
+            self.flow.clarify(self.ctx, record["id"], self.helper, "B 的基线是哪次？")
+        [second] = self.queued()
+        self.assertIn("你上一次（第 1 次）被问到", second.user_text)
+        self.assertIn(collab_channel.SINCE_NONE, second.user_text)
+        pointer = topic_file(self.state, channel).parent / "claude_session_id"
+        self.assertFalse(pointer.exists() and pointer.read_text().strip())
 
     def test_a_restart_queues_a_taken_ask_never_queued_and_settles_one_that_ended_unseen(self):
         job = self.asked()

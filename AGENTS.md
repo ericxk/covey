@@ -625,9 +625,11 @@
 | `backends/agy/bridge.py` | Antigravity (Google's `agy` CLI): Gemini and the other models of the owner's Google account, headless |
 | `backends/agy/budget_hook.py` | agy's PreToolUse command for the butler's tool budget |
 | `backends/agy/compaction.py` | Compacting an agy conversation between turns: `/compact` in an agy process of its own |
+| `backends/agy/consult_hook.py` | agy's PreToolUse command for a 协作 ask's turn: only agy's built-in tools that read and search (`READ`) run |
 | `backends/agy/custom_agents.py` | Antigravity's custom agents, which agy bills at four times the quota of its default agent since 1.5.17 … |
 | `backends/agy/home.py` | agy's private home for one turn that takes the Bridge's tools (`options["mcp_config"]`, the butler's), or the … |
 | `backends/agy/judge.py` | One question to Antigravity and nothing else: the background model's questions when they go to Antigravity |
+| `backends/agy/trajectory.py` | What an Antigravity (agy) conversation did, read from its local database for a 协作 ask |
 
 ### backends/claude
 

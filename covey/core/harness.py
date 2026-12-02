@@ -128,8 +128,10 @@ class HarnessCapabilities:
     external_cwd: bool = False
     # runs a 协作 turn (core/turn_source.py NEEDS): an ask in a temporary fork of the helper's native session, in a channel
     # topic of its own (app/collab_channel.py), held to CONSULT there; the helper's session, its pointer, history and 回退
-    # marker are never touched, and the fork's limits hold for that turn alone. Declared once a real write was refused in
-    # such a turn on the installed CLI (C8, docs/architecture.md 多参与者协作 · 能力与预检).
+    # marker are never touched, and the fork's limits hold for that turn alone. A Harness with no fork (``native_fork``
+    # off: Antigravity) answers in a new session from the helper's record and, where it reads it off this machine's files
+    # (``backend.session_digest``), its native conversation. Declared once a real write was refused in such a turn on the
+    # installed CLI (C8, docs/architecture.md 多参与者协作 · 能力与预检).
     collab: bool = False
     # Answers one question by itself (``backend.ask_once(ctx, system, data, *, limit, cwd, follow, effort)``, the
     # answer's text, or AskFailed): a system prompt and one JSON text in, in a process of its own with no tool that changes

@@ -168,14 +168,16 @@ class LeadLimitTest(Case):
         self.assertNotIn("--settings", backend.argv(self.ctx(mcp_config=BRIDGE_TOOLS), None))  # The butler's.
         self.assertIn("只读", backend.prompt_runtime_note(ctx))
         self.assertNotIn("只读", backend.prompt_runtime_note(self.ctx()))
-        # W1-C: every file tool of agy's denied, edit_file and the older names too (Neon's T893 find), and READ and CONSULT
-        # turns, refused before they start on agy (app/tool_limits.py refusal), have the same rules as a second wall.
+        # W1-C: every file tool of agy's denied, edit_file and the older names too (Neon's T893 find); a READ turn has the
+        # same rules, and a CONSULT one (a 协作 ask, run on agy since it reads the helper's conversation) them and reading
+        # outside its workspace, its allow-list hook the first wall (tests/test_collab_backends.py AntigravityConsultTest).
         self.assertEqual(READ_ONLY_SETTINGS, {"permissions": {"deny": [
             "write_file(*)", "edit_file(*)", "write_to_file(*)", "replace_file_content(*)", "multi_replace_file_content(*)",
             "command(*)", "read_url(*)"]}})
-        for limit in (READ, CONSULT):
-            argv = backend.argv(self.ctx(**{TOOL_LIMIT: limit}), None)
-            self.assertEqual(json.loads(argv[argv.index("--settings") + 1]), READ_ONLY_SETTINGS, limit)
+        argv = backend.argv(self.ctx(**{TOOL_LIMIT: READ}), None)
+        self.assertEqual(json.loads(argv[argv.index("--settings") + 1]), READ_ONLY_SETTINGS)
+        argv = backend.argv(self.ctx(**{TOOL_LIMIT: CONSULT}), None)
+        self.assertEqual(json.loads(argv[argv.index("--settings") + 1]), {**READ_ONLY_SETTINGS, "allowNonWorkspaceAccess": True})
 
     def test_a_harness_without_the_bridge_tools_does_not_run_a_lead(self):
         ctx = self.ctx(**{TOOL_LIMIT: LEAD})

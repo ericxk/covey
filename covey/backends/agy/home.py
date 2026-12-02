@@ -86,6 +86,8 @@ GEMINI, CONFIG, MCP_FILE, RULES_FILE, HOOKS_FILE = ".gemini", "config", "mcp_con
 BUDGET_HOOK = Path(__file__).with_name("budget_hook.py")
 BUDGET_STATE, BUDGET_COUNT = "covey-tool-budget.json", "covey-tool-budget.count"  # budget_hook.py STATE_FILE; its count.
 BUDGET_NAME = "covey-tool-budget"  # budget_hook.py HOOK_NAME.
+CONSULT_HOOK = Path(__file__).with_name("consult_hook.py")
+CONSULT_NAME = "covey-consult"  # consult_hook.py HOOK_NAME.
 # agy's own state (its conversations) under ~/.gemini: made in the real home when it is not there yet, so a first turn's
 # conversation goes through the link to where the next turn finds it, not into the private home that goes with the turn.
 STATE_DIR = "antigravity-cli"
@@ -211,6 +213,17 @@ def write_private(path: Path, text: str) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(text)
+
+
+def write_consult_hooks(home: Path) -> None:
+    """A 协作 ask's scratch home (core/agy_home.py ScratchHome, no hook of the owner's): ``config/hooks.json`` with
+    consult_hook.py as its one PreToolUse hook, the allow list of reading tools. Raises OSError when it cannot be written:
+    the turn must not run without it."""
+    config = Path(home) / GEMINI / CONFIG
+    config.mkdir(parents=True, mode=0o700, exist_ok=True)
+    command = " ".join(shlex.quote(str(part)) for part in (sys.executable, "-I", "-B", CONSULT_HOOK))
+    data = {CONSULT_NAME: {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "timeout": 10, "command": command}]}]}}
+    write_private(config / HOOKS_FILE, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def home_name(key, home) -> str:

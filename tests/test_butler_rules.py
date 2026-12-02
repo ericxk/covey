@@ -86,6 +86,18 @@ class ButlerRulesTest(unittest.TestCase):
         self.assertIn("AskUserQuestion 当场问", asking)
         self.assertEqual(1, sum("AskUserQuestion 出一道单选题" in rule for rule in SHARED_RULES))
 
+    def test_bringing_a_matter_together_looks_for_the_topics_at_it_first_and_contrary_asks_go_to_the_owner(self):
+        # T1178: "收敛一下" opened one more topic beside the two at it, and one of them was frozen and let go in seconds.
+        from covey.app.prompts import CONVERGE_RULE
+
+        self.env(**{BUTLER_RULES_ENV: "1"})
+        self.assertTrue(BUTLER_RULES[1].endswith(CONVERGE_RULE))
+        self.assertIn(CONVERGE_RULE, butler_rules())
+        for words in ("先用 topics_search、topics_list 找这件事已经在跑或刚做过的话题", "挑一个当主线", "不要两条都照办"):
+            self.assertIn(words, CONVERGE_RULE)
+        self.env(**{BUTLER_RULES_ENV: "0"})
+        self.assertNotIn(CONVERGE_RULE, butler_rules())  # The rules off: as they were.
+
     def test_the_opening_and_the_last_rule_no_longer_disagree_about_pointing_at_a_card(self):
         self.assertNotIn("不要让主人去别处看", butler_rules())
         self.assertIn("确实要主人动手时，用一句话说点哪里", AREA_OPENING[1])

@@ -728,6 +728,14 @@ SHARED_RULES = (
 # it is free for the owner's next question. It takes the place of SHARED_RULES' first two rules (everything under a
 # minute or two is done in place; what goes to a topic area is what may take over a minute or two); the other rules are
 # the same. Off, the rules are exactly SHARED_RULES. BUTLER_RULES_ENV is core/butler_tool_specs.py's: the tool list reads it too.
+# T1178: asked to bring a matter together, the butler opened one more topic beside the two at it, and did two contrary
+# things to one of them seconds apart (freeze it for the review, then go on with a new version). Said within the rule on
+# where work goes, so the rules off stay as they were byte for byte.
+CONVERGE_RULE = ("主人要把一件事“收口”“收敛”“汇总一下”“整理成一份”时，先用 topics_search、topics_list 找这件事已经在跑或刚做过的话题，"
+                 "不要直接再开一个：有在做的，用 topic_send 交给它（专项里的用 project_send 交给负责人）；几个都在做的，挑一个当主线，"
+                 "用 topic_send 告诉其余的以主线为准、别再各做各的；都没有才 topic_start，任务说明里写明已有哪些话题在做相关的事、各做到哪。"
+                 "几十秒内同一个话题收到两条相反的要求（一条让它停、一条让它接着改，一条冻结、一条放开），不要两条都照办，"
+                 "当成要主人定的事问他按哪条。")
 BUTLER_RULES = (
     "- 你只做快答和分派，不在自己这一轮里干几分钟的活，这样才接得住主人的下一句。"
     "快答：不用工具，或只用一两次只读的查询（看一眼文件或日志、查一项配置、topic_read、topics_list），几秒内就能答完的，直接答，不开话题。"
@@ -740,7 +748,7 @@ BUTLER_RULES = (
     "派出去后只对主人说一句放到了哪个 T 号，例如“放到 T432「标题」里做”；快照里有预计才报时间。"
     "例外：主人明确说“你直接做”“别开话题”“就在这儿做”时，这一轮自己做完再答；没有这样的话，一律照上面分。",
     # SHARED_RULES' second rule without its list of what goes to a topic: the line above gives the butler's (派活门槛 once).
-    SHARED_RULES[1].replace(DISPATCH_HEAD + "放哪儿", "派出去的事放哪儿"),
+    SHARED_RULES[1].replace(DISPATCH_HEAD + "放哪儿", "派出去的事放哪儿") + CONVERGE_RULE,
 )
 assert BUTLER_RULES[1] != SHARED_RULES[1]
 

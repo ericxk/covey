@@ -287,7 +287,7 @@ Codex 话题还多一条路：把可写设备挂成 Codex 自己的执行环境�
 - Codex 的只读轮（只读群里群成员的一轮 `read`、专项负责人的 `lead`，[架构 · 一次运行](architecture.md#一次运行)）：app-server 关掉 apps（ChatGPT 应用的工具）、plugins、memories、hooks（`backends/codex/consult.py` 的 `READING_FLAGS`），提问和网页搜索照旧。`lead` 的 Bridge 工具服务设 `default_tools_approval_mode = "approve"`：只读沙箱里 MCP 工具默认要批准，`approvalPolicy: never` 下就全被拒（0.171.0 实测“MCP tool call requires approval”）；只批 `bridge`，主人自己的 MCP 服务照旧要批准、被拒。
   - `read` 和 `lead` 续接话题原来的线程时，在私有 `CODEX_HOME`（`<state>/tmp/codex-read-*`，`ReadingHome`）里跑：真实 home 里除 `rules/`、`hooks*`、`plugins/`、`memories*` 外的条目都链接过去，`config.toml` 也照旧链接。执行规则里 `decision="allow"` 的命令本来能在沙箱外执行，在这里也出不了沙箱。
   - `read` 和 `lead` 也可能是开线程的那一轮。在私有 home 里开的线程记在那个 home 下，home 删掉后就续接不到（`tests/test_collab_c8.py` 实测），所以开线程的那一轮留在真实 home 里。**执行规则里 allow 的命令这时仍在沙箱外执行**，Bridge 用的 `CODEX_HOME` 里别留宽泛的 allow 规则（如 `prefix_rule(pattern=["npm", "install", "-g"], decision="allow")`）。在设备上跑时用的是设备自己的 home，只有开关这一层。
-- Antigravity 的负责人轮（`lead`）以及协作咨询轮（`consult`，在 agy 上本来就不启动；`read` 已没有哪一轮会设）都用 `READ_ONLY_SETTINGS`：拒上面五个写文件工具、`command(*)` 和 `read_url(*)`。实测同上：`read` 轮的 `edit`、`write`、命令都被拒。
+- Antigravity 的负责人轮（`lead`）以及协作咨询轮（`consult`；`read` 已没有哪一轮会设）都用 `READ_ONLY_SETTINGS`：拒上面五个写文件工具、`command(*)` 和 `read_url(*)`。实测同上：`read` 轮的 `edit`、`write`、命令都被拒。咨询轮另加 `allowNonWorkspaceAccess`，不带 `--dangerously-skip-permissions`、不续接旧会话，跑在只带登录的临时 HOME 里，钩子只有 `backends/agy/consult_hook.py` 的白名单（只放行读文件和搜索的内置工具）；它答的依据是接收方的话题记录和 `backends/agy/trajectory.py` 从本机会话库只读读出的轨迹（见[架构 · 多参与者协作](architecture.md#多参与者协作开发中默认关)）。
 - 以前收紧权限的 `LARK_BRIDGE_CODEX_SANDBOX`、`LARK_CLAUDE_BRIDGE_SKIP_PERMISSIONS` 不再读取，设了非默认值时诊断和部署预检失败，见[权限变量让诊断或部署失败](troubleshooting.md#权限变量让诊断或部署失败)。
 
 ## 配置 Harness 参数

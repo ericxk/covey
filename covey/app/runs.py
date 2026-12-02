@@ -419,7 +419,7 @@ class Runs:
         self._note_rules(ctx, job, fresh=fresh)
         if ctx.options.get(TOOL_LIMIT) == CONSULT:
             # A 协作 ask: no checkpoint file, no context or repository note; its limit's words last.
-            prompt += ("\n\n" + collab_channel.RECORD_NOTE if ctx.options.get(collab_channel.RECORD_ONLY) else "") + tool_limits.note(ctx)
+            prompt += collab_channel.record_note(ctx) + tool_limits.note(ctx)
         else:
             # 代发's rule at the tail, only when the turn may send (app/owner_send.py turn_note), never in the owner's words.
             prompt += (self._checkpoint_note(ctx, job, resumed=not fresh and not live.rules_session) + self._turn_tail(ctx, job)

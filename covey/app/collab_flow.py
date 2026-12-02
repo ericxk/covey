@@ -9,7 +9,9 @@ Bridge alone (rule 1: decided under the record's lock, sent outside it).
   record). The root is the owner's message of that turn; ``collab_id`` of it, the integrator and the helpers makes a second
   submission find the first. The checks (app/collab_checks.py): the owner's private chat, the switch, the integrator's
   Harness, at most HELPERS_NAMED helpers he named (HELPERS_DEFAULT otherwise), each helper's static ones (an ask it fails
-  is ``not_taken`` with the reason). The 协作卡 in the integrator's thread (app/collab_cards.py) says who was asked and who was not, and
+  is ``not_taken`` with the reason; when every helper fails them nothing starts: no record, no card, no continuation, a
+  line in the integrator's topic says why, ``ALL_REFUSED``, and ``RULE`` told its turn so before it asked). The 协作卡 in
+  the integrator's thread (app/collab_cards.py) says who was asked and who was not, and
   every change of the record redraws it; a line says it only when the card could not go out.
 - Dispatched (``dispatch``: right away, and the ``collab`` thread every TICK seconds): a queued ask whose helper is idle
   is marked taken first, then its turn is queued in its channel (``enqueue_chat_job`` with the turn source ``collab_ask``,
@@ -56,6 +58,7 @@ from covey.core import collab, projects, turn_source
 from covey.core import collab_records as records
 from covey.core.butler import traits
 from covey.core.checkpoint import read_checkpoint
+from covey.core.harness import backend_capabilities
 from covey.core.history_storage import append_history
 from covey.core.jobs import (context_for_record, find_job_record, harness_of, job_key, owner_stopped, topic_job_records,
                              update_job_record_if)
@@ -79,8 +82,11 @@ ENDED_WELL = ("done", "waiting_user")
 # Put after the checkpoint file in the owner's own turn of a topic that may ask (``turn_note``).
 RULE = ("请别的话题帮忙：主人要你问问别的话题（他点了 T 号），或你需要另一个话题自己会话里的结论时，在检查点写 "
         "collab_ask：[{\"to\":\"T5\",\"question\":\"要它回答什么，背景写清楚\"}]（主人点名的最多 3 位，没点名的最多 2 位），"
-        "回复里说去问了谁。本轮结束后 Bridge 让对方在它自己会话的只读分叉里回答（它的会话和手上的事都不动），"
-        "答复齐了你接着做、把结论交给主人，写明哪些来自谁。能自己查到的不要问。")
+        "回复里说去问了谁。本轮结束后 Bridge 让对方只读地回答（在它会话的只读分叉里，或读它的话题记录和会话轨迹；"
+        "它的会话和手上的事都不动），答复齐了你接着做、把结论交给主人，写明哪些来自谁。能自己查到的不要问。"
+        "问不了的：代答话题、已下线的、在别的设备上跑的、别的专项的（主人没点名时）、所用 Harness 不支持只读咨询的；"
+        "要问的都问不了时 Bridge 不发起，只在话题里说一句，也不会叫你接着做，所以回复里先把自己查得到的写全，"
+        "不要只留一句“等答复”。")
 REPLY_HEAD = ("[Bridge 协作答复] 你在任务 #{job} 里请别的参与者协助（协作 {short}），{why}。主人不在场：先核对答复，"
               "再接着做主人要的事，最后把结论交给主人，写明哪些来自谁、依据是什么。")
 REPLY_TAIL = ("还要向同一位问清楚一次（每位最多再问一次），在检查点写 collab_ask：[{{\"to\":\"T5\",\"question\":\"…\"}}]。"
@@ -90,6 +96,8 @@ GOAL_NOTE = ("注意：你发起这次协作之后，主人在这个话题里又
              "只作参考，不能当成新要求的答案。")
 START_LINE = "🤝 协作 {short}：{parts}。答复齐了 {who} 接着做。"
 REFUSED_LINE = "⚠️ 没有发起协作：{reason}"
+# Every helper refused by the checks (``start``): no record, no card, no continuation; REFUSED_LINE says it in its topic.
+ALL_REFUSED = "{reasons}。要问的都问不了，{who} 不会接着汇总；要它自己查，在这个话题里再说一句"
 HELPED_LINE = "🤝 已协助 {asker}：{question}（只读咨询：本话题的会话、记录和手上的事都没有动）"
 STOPPED_REASON = "主人停了这件事"
 EXPIRED_REASON = "到期没有答复"
@@ -329,6 +337,15 @@ class Collaboration:
             else:
                 records.move_ask(ask, collab.QUEUED, now, deadline=now + records.queue_seconds())
             made.append(ask)
+        if made and all(ask["state"] == collab.NOT_TAKEN for ask in made):
+            reasons = []
+            for row, ask in zip(helper_rows, made):
+                text = str(ask.get("reason") or "")
+                text = text if row.get("label") and row["label"] in text else f"{row.get('label') or ''}：{text}"
+                if text not in reasons:
+                    reasons.append(text)
+            self.runtime.log(f"collab not started integrator={who.key[:12]}: every helper refused")
+            return {"refused": ALL_REFUSED.format(reasons="；".join(reasons), who=checks.label(state, chat, who))}
 
         def create(current):
             if current:
@@ -588,7 +605,9 @@ class Collaboration:
         if int(ask.get("number") or 1) > 1:
             since = int((first.get("evidence") or first.get("base") or {}).get("job_id") or 0)
             latest = int(checks.last_ended(state, chat, helper).get("job_id") or 0)
-            if latest != since:
+            # A Harness with no fork (Antigravity) keeps no channel conversation to go on with: always anew, told.
+            anew = not backend_capabilities(app.harness.backend, app.harness.context).native_fork
+            if latest != since or anew:
                 turns = sum(1 for row in checks.ran(topic_job_records(Path(state), helper, chat_id=chat))
                             if int(row.get("job_id") or 0) > since and turn_source.behavior(row).own_delivery)
                 again = {"asked": first.get("text"), "answered": (first.get("reply") or {}).get("text") or "（没有答复）",
