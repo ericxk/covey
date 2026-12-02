@@ -57,6 +57,17 @@ assert butler_package.__path__ and not hasattr(butler_package, "Butler")
 assert launch_package.__path__ and not hasattr(launch_package, "build_launch_card")
 from covey.app.butler.butler import Butler
 from covey.app.launch.launch import build_launch_card
+
+# The third wave: the extension's tests import these by their old paths until it is rewritten.
+from covey.app import self_upgrade, web_panels
+from covey.app.interaction import Interaction
+from covey.app.panels import self_upgrade as upgrade
+from covey.app.web import web_panels as panels
+from covey.app.clicks.interaction import Interaction as Moved
+assert self_upgrade is upgrade and web_panels is panels and Interaction is Moved
+from covey.app.turns import runner
+with mock.patch("covey.app.runner.runner_main") as fake:
+    assert runner.runner_main is fake
 try:
     import covey.app.no_such_module
 except ModuleNotFoundError as error:
@@ -74,9 +85,11 @@ class OldPathTests(unittest.TestCase):
         self.assertIn("missing-ok", done.stdout)
         self.assertEqual(done.stderr.count("covey.app.proxy_send moved to covey.app.proxy.proxy_send"), 1, done.stderr)
         self.assertEqual(done.stderr.count("covey.app.steering moved to covey.app.steer.steering"), 1, done.stderr)
-        for name, package in (("butler_projects", "butler"), ("butler_topics", "butler"), ("project_loop", "project")):
+        for name, package in (("butler_projects", "butler"), ("butler_topics", "butler"), ("project_loop", "project"),
+                              ("self_upgrade", "panels"), ("web_panels", "web"), ("interaction", "clicks"),
+                              ("runner", "turns")):
             self.assertEqual(done.stderr.count(f"covey.app.{name} moved to covey.app.{package}.{name}"), 1, done.stderr)
-        self.assertEqual(done.stderr.count("moved to"), 5, done.stderr)
+        self.assertEqual(done.stderr.count("moved to"), 9, done.stderr)
 
     def test_every_recorded_move_is_where_it_says_and_only_a_subpackages_namesake_has_no_old_path(self):
         app = REPO / "covey" / "app"
@@ -90,7 +103,7 @@ class OldPathTests(unittest.TestCase):
         self.assertIsNone(old_paths.new_path("covey.core.steer"))
 
     def test_the_bridge_the_task_runner_a_deploys_check_and_the_tests_install_it_before_an_extension_loads(self):
-        for shell, first in (("covey_bridge.py", "covey.app.unified"), ("covey_runner.py", "covey.app.runner"),
+        for shell, first in (("covey_bridge.py", "covey.app.unified"), ("covey_runner.py", "covey.app.turns.runner"),
                              ("covey_plugins.py", "covey.service.plugins")):
             tree = ast.parse((REPO / "bin" / shell).read_text())
             body = next(node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.If))

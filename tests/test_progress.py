@@ -147,7 +147,7 @@ class WordsTest(unittest.TestCase):
                  ({"title": "执行命令", "detail": "git commit -m x", "status": "done"}, "提交了代码"),
                  ({"title": "执行命令", "detail": "装依赖 · pip install x", "status": "done"}, "跑了命令：装依赖"),
                  ({"title": "执行命令", "detail": "make build", "status": "failed"}, "跑命令出错"),
-                 ({"title": "读取文件", "detail": "/a/b/covey/app/turns/runs.py", "status": "running"}, "在读 app/turns/runs.py"),
+                 ({"title": "读取文件", "detail": "/a/b/covey/app/turns/runs.py", "status": "running"}, "在读 turns/runs.py"),
                  ({"title": "修改文件", "detail": "/a/cards/streaming.py, /a/x.py", "status": "done"}, "改了 cards/streaming.py"),
                  ({"title": "搜索网页", "status": "running"}, "在查网页"),
                  ({"title": "进展说明", "detail": "x", "status": "note"}, "更新了进展说明"),

@@ -1045,15 +1045,15 @@ PROVE_NEW = textwrap.dedent('''\
 
 
 class PatchesTest(unittest.TestCase):
-    MODULES = {"covey", "covey.app", "covey.app.turns.detached", "covey.app.app"}
+    MODULES = {"covey", "covey.app", "covey.app.turns", "covey.app.turns.detached", "covey.app.app"}
     SOURCE = textwrap.dedent('''\
         import importlib
         import unittest
         from unittest import mock
 
         import covey.app.turns.detached
-        from covey.app import detached
-        from covey.app import detached as other
+        from covey.app.turns import detached
+        from covey.app.turns import detached as other
         from covey.app.turns.detached import Runner
 
         TARGET = "covey.app.turns.detached.later"

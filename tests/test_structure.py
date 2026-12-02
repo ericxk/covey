@@ -368,13 +368,13 @@ class EntrypointTests(unittest.TestCase):
     def test_above_its_layer_sees_every_import_form(self):
         source = "\n".join(("import covey", "from covey import app, core", "import json",
                             "from covey.app import runtime", "from covey.feishu.sdk import call",
-                            "import covey.service.doctor", "from ..app import task_card",
+                            "import covey.service.doctor", "from ..app import card_actions",
                             "from ..core import state", "from . import elements",
                             "def f():\n    from covey import feishu",
                             "if TYPE_CHECKING:\n    from covey.app.runtime import Runtime"))
         self.assertCountEqual([module for module, _ in above_its_layer(source, "covey.cards")], [
             "covey.app", "covey.app.runtime", "covey.feishu.sdk",
-            "covey.service.doctor", "covey.app.clicks.task_card", "covey.feishu",
+            "covey.service.doctor", "covey.app.card_actions", "covey.feishu",
             "covey.app.runtime"])
 
     def test_a_backend_imports_only_its_own_modules_the_gateway_and_core(self):
@@ -391,12 +391,12 @@ class EntrypointTests(unittest.TestCase):
                             "from covey.backends.codex.sessions import UUID_RE", "from ..claude import models",
                             "from . import home", "from covey.backends import gateway, dsh",
                             "from covey.core import harness", "import covey.core.state",
-                            "def f():\n    from covey.app import detached",
+                            "def f():\n    from covey.app import runner_ipc",
                             "if TYPE_CHECKING:\n    from covey.cards.streaming import CardRuntime",
                             "from ...core import roster", "from ...app.unified import x", "import json"))
         self.assertCountEqual([module for module, _ in foreign_backends(source, "covey.backends.dsh")], [
             "covey.backends.codex.gateway", "covey.backends.codex",
-            "covey.backends.codex.sessions", "covey.backends.claude", "covey.app.turns.detached",
+            "covey.backends.codex.sessions", "covey.backends.claude", "covey.app.runner_ipc",
             "covey.cards.streaming", "covey.app.unified"])
 
     @staticmethod
