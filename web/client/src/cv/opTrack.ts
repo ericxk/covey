@@ -70,7 +70,7 @@ export const pullId = (p: Pull): string => (p.t === 'turns' ? `turns:${p.key}` :
 export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'payload'>, turnsActive = true): { all: Pull[]; follow: Pull[]; done?: Pull[] } {
   const kind: string = body.kind;
   // seen、topic_pin（v59 置顶）：回执前 Covey 已把话题条目推上来，乐观更新也先改好了，不用再取
-  if (kind === 'seen' || kind === 'topic_pin') return { all: [], follow: [] };
+  if (kind === 'seen' || kind === 'topic_pin' || kind === 'topic_rename') return { all: [], follow: [] };
   const own: Pull[] = [];
   if (body.topic_key) own.push({ t: 'turns', key: body.topic_key });
   if (body.payload?.room === true) own.push({ t: 'room' });
@@ -179,6 +179,14 @@ export function optimisticTopic(body: Pick<OutboxRequest, 'kind'> & Partial<Pick
   if (body.kind === 'dismiss') {
     if (typeof t.board !== 'string' || t.board === '') return null;
     return { ...t, board: '' };
+  }
+  if (body.kind === 'topic_rename') {
+    // v60 改名：新名字网页自己就知道；恢复成自动的标题时那个标题只有 Covey 知道，等它推回来
+    const title: unknown = (body.payload ?? {}).title;
+    if (t.kind !== 'topic' || typeof title !== 'string') return null;
+    const clean: string = title.split(/\s+/u).filter(Boolean).join(' ');
+    if (!clean || (clean === t.title && t.title_custom)) return null;
+    return { ...t, title: clean, title_custom: true };
   }
   if (body.kind === 'topic_pin') {
     const p: Record<string, unknown> = (body.payload ?? {}) as Record<string, unknown>;

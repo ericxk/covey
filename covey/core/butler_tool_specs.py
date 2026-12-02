@@ -258,6 +258,12 @@ TOOLS = (
                     "它有新问题或新结果时会自己回来。主人要它不再做的，用 topic_stop。",
      "input_schema": {"type": "object", "required": ["topic"], "properties": {
          "topic": TOPIC, "remove": {"type": "boolean", "description": "true：从看板撤下，而不是提前"}}}},
+    # T1173: the owner names a topic ("T12 改名 …"), as the page's 改名 does (core/topics.py set_topic_title).
+    {"name": "topic_rename",
+     "description": "主人要给某个话题改名时（“T12 改名 发布流水线”“把 T12 叫做 …”）用：之后卡片、看板、网页和你都用这个名字。"
+                    "title 给空字符串是恢复成自动的标题。管家和负责人的对话不能改名，专项在专项卡上改名。",
+     "input_schema": {"type": "object", "required": ["topic", "title"], "properties": {
+         "topic": TOPIC, "title": {"type": "string", "description": "新名字，40 字内；空字符串＝恢复成自动的标题"}}}},
     # W0-7 (T892): the butler stops an ordinary topic as a lead stops a member (app/butler_tools.py topic_stop).
     {"name": "topic_stop",
      "description": "主人要某个普通话题不再做时（“T412 停掉”“别做了”“不要了”），真停掉它：排队和在跑的任务停下，"
@@ -689,7 +695,7 @@ def lead_tools(environ=None) -> tuple:
 # loads the others up front first and lists these by name once the room is taken: they work the same, the model reads
 # one's schema when it calls it. Its budget is the skills' too, and over it agy drops the largest tool whole, which was
 # topic_start (T750: the butler forked a finished topic in its place).
-SECONDARY = frozenset({"topic_priority", "topic_stop", "settings_panel", "topics_switch", "repos_list", "repos_edit",
+SECONDARY = frozenset({"topic_priority", "topic_rename", "topic_stop", "settings_panel", "topics_switch", "repos_list", "repos_edit",
                        *(tool["name"] for tool in SCHEDULE_TOOLS),  # 周期任务 are set now and then.
                        "project_memory_revise",  # T852: a lead revises a line now and then; agy reads its schema when it calls it.
                        *(tool["name"] for tool in MEMORY_TOOLS + HISTORY_TOOLS), TIDY_TOOL["name"]})

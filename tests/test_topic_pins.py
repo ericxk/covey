@@ -6,6 +6,8 @@ from __future__ import annotations
 import datetime
 import json
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 from covey.app.web_sync import WebSync
 from covey.core import http_upstream, topic_pins
@@ -168,3 +170,71 @@ class PinOpTest(WebCase):
         from covey.app.web_settings import page_ops
         self.assertIn("topic_pin", page_ops(self.state))
 
+
+
+class RenameTest(WebCase):
+    """改名 (v60): core/topics.py set_topic_title, the page's ``topic_rename``, the butler's topic_rename."""
+
+    def setUp(self):
+        super().setUp()
+        self.runtime.access.is_owner = lambda open_id: open_id == "ou_owner"
+
+    def rename(self, seq, title, topic=TOPIC):
+        self.web.op("topic_rename", seq, f"op-r{seq}", topic, title=title)
+        self.assertEqual(self.sync.inbox_once(), 1)
+        return self.web.acks[-1]["state"], self.web.acks[-1]["message"]
+
+    def last(self, topic=TOPIC):
+        return next(item["data"] for item in reversed(self.web.items("topic")) if item["key"] == topic)
+
+    def test_a_name_is_every_title_and_an_empty_one_gives_back_its_own(self):
+        from covey.core import topics
+        self.topic(title="整理账单")
+        self.assertEqual(topics.topic_title(self.state, TOPIC), "整理账单")
+        self.assertTrue(topics.set_topic_title(self.state, TOPIC, "  月底   对账  "))
+        self.assertEqual(topics.topic_title(self.state, TOPIC), "月底 对账")
+        self.assertEqual(topics.label_title(self.state, TOPIC)[1], "月底 对账")
+        self.assertFalse(topics.set_topic_title(self.state, TOPIC, "月底 对账"))
+        self.assertTrue(topics.set_topic_title(self.state, TOPIC, ""))
+        self.assertEqual(topics.topic_title(self.state, TOPIC), "整理账单")
+        self.assertEqual(topics.custom_title(self.state, TOPIC), "")
+        self.assertTrue(topics.set_topic_title(self.state, TOPIC, "长" * 60))
+        self.assertEqual(len(topics.topic_title(self.state, TOPIC)), topics.TITLE_CHARS)
+        with self.assertRaises(FileNotFoundError):
+            topics.set_topic_title(self.state, OTHER, "没有这个话题")
+
+    def test_the_page_renames_and_the_item_says_so_with_the_ack(self):
+        self.topic(title="整理账单")
+        self.sync.push_once(T0)
+        self.assertEqual((self.last()["title"], "title_custom" in self.last()), ("整理账单", False))
+        self.assertEqual(self.rename(1, "月底对账"), ("done", "已改名：月底对账"))
+        self.assertEqual((self.last()["title"], self.last().get("title_custom")), ("月底对账", True))  # With the ack.
+        self.sync.push_once(T0 + 1)
+        self.assertEqual((self.last()["title"], self.last().get("title_custom")), ("月底对账", True))
+        self.assertEqual(self.rename(2, "月底对账"), ("done", "名字没变"))
+        self.assertEqual(self.rename(3, ""), ("done", "已恢复成自动的标题"))
+        self.assertEqual((self.last()["title"], "title_custom" in self.last()), ("整理账单", False))
+        self.assertEqual(self.rename(4, "长" * 41)[0], "failed")
+        self.assertEqual(self.rename(5, "x", topic=BUTLER)[0], "failed")
+        self.assertEqual(self.rename(6, "x", topic=LEAD)[0], "failed")
+        self.runtime.access.is_owner = lambda open_id: False
+        self.assertEqual(self.rename(7, "别人改"), ("failed", "只有主人能给话题改名"))
+
+    def test_the_butler_renames_as_the_page_does(self):
+        from covey.app import butler_tools
+        from covey.core import topics
+        self.topic(title="整理账单")
+        env = SimpleNamespace(state_dir=self.state, chat=lambda: CHAT)
+        request = SimpleNamespace(args={"topic": "T7", "title": "月底对账"})
+        with mock.patch.object(butler_tools, "resolve", return_value=(TOPIC, None)), \
+                mock.patch.object(butler_tools, "label", return_value="T7"):
+            ok = butler_tools.topic_rename(env, request)
+            self.assertTrue(ok["ok"] if isinstance(ok, dict) else ok)
+            self.assertEqual(topics.topic_title(self.state, TOPIC), "月底对账")
+            request.args["title"] = ""
+            butler_tools.topic_rename(env, request)
+        self.assertEqual(topics.topic_title(self.state, TOPIC), "整理账单")
+
+    def test_the_page_is_told_it_can_rename(self):
+        from covey.app.web_settings import page_ops
+        self.assertIn("topic_rename", page_ops(self.state))

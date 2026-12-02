@@ -77,3 +77,14 @@ test('点了还没回执：按点的画，到点不再盖，没有要盖的原�
   const agree = new Map([['b', { pinned: true, at: 100, t: now }]]);
   assert.equal(withPinIntents(ts, agree, now), ts, '快照已经是这样就不盖');
 });
+
+test('改名（v60）：新名字先显示、标成主人起的；恢复自动标题等 Covey 推回来；管家的不改；回执后不另取数', () => {
+  const t = topic('a', 1, { title: '在 /mnt/x 接着做' });
+  const got = optimisticTopic({ kind: 'topic_rename', payload: { title: '  月底   对账 ' } }, t);
+  assert.equal(got.title, '月底 对账');
+  assert.equal(got.title_custom, true);
+  assert.equal(optimisticTopic({ kind: 'topic_rename', payload: { title: '' } }, t), null);
+  assert.equal(optimisticTopic({ kind: 'topic_rename', payload: { title: '月底 对账' } }, { ...t, title: '月底 对账', title_custom: true }), null);
+  assert.equal(optimisticTopic({ kind: 'topic_rename', payload: { title: 'x' } }, { ...t, kind: 'butler' }), null);
+  assert.deepEqual(pullPlan({ kind: 'topic_rename', topic_key: 'a', payload: { title: 'x' } }), { all: [], follow: [] });
+});

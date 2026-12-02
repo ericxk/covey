@@ -38,6 +38,8 @@ from covey.core.turn_source import PARTY_BUTLER
 from covey.app.butler_env import reply
 from covey.app.overview import UNSET_PHASES
 from covey.core import butler_requests, butler, butler_settings, butler_tracks, devices, principles, projects, turn_words
+from covey.core import topics
+from covey.core.butler import butler_topic_id
 from covey.core.butler_opened import done, record_path
 from covey.core.checkpoint import (checkpoint_delivery, checkpoint_steps, current_step, step_words, turn_summary)
 from covey.core.checkpoint import current as current_checkpoint
@@ -515,6 +517,31 @@ def topic_priority(env, request):
     return reply(True, f"已把 {label(env, topic_id)} 在看板里本组内提到最前。", topic_id=topic_id)
 
 
+def topic_rename(env, request):
+    """The owner names one of his topics ("T12 改名 …", T1173): core/topics.py set_topic_title, as the page's 改名 does; an empty
+    title gives it back its own. Not the butler's own conversation or a project's lead (a project is renamed on its card)."""
+    chat = env.chat()
+    if not chat:
+        return reply(False, "还不知道主人的私聊。")
+    topic_id, _ = resolve(env, chat, request.args.get("topic"))
+    title = request.args.get("title")
+    if not isinstance(title, str):
+        return reply(False, "title 要是文字（空字符串是恢复成自动的标题）。")
+    state = Path(env.state_dir)
+    found = projects.topic_project(state, topic_id)
+    if topic_id == butler_topic_id(chat) or (found is not None and found.role == projects.LEAD):
+        return reply(False, "管家和负责人的对话不能改名；专项在专项卡上改名。")
+    cleaned = " ".join(title.split())
+    if len(cleaned) > topics.TITLE_CHARS:
+        return reply(False, f"名字太长（最多 {topics.TITLE_CHARS} 个字），请主人给个短一点的。")
+    changed = topics.set_topic_title(state, topic_id, cleaned)
+    name = label(env, topic_id)
+    if not cleaned:
+        return reply(True, f"{name} 已恢复成自动的标题。" if changed else f"{name} 本来就是自动的标题。", topic_id=topic_id)
+    return reply(True, (f"已把 {name} 改名为「{topics.topic_title(state, topic_id)}」：卡片、看板、网页都用新名字。" if changed
+                        else f"{name} 已经叫这个名字。"), topic_id=topic_id)
+
+
 # topic_stop (W0-7, T892): "T412 不用管了" took the topic off the board alone and its task ran on.
 
 STOP_NOTE = "管家按主人的意思停了这个话题"
@@ -768,6 +795,6 @@ def repos_edit(env, request):
 
 TOOLS = {"topics_list": topics_list, "topic_read": topic_read, "repos_list": repos_list, "repos_edit": repos_edit,
          "workspaces_list": workspaces_list,
-         "topic_priority": topic_priority, "topic_stop": topic_stop, "question_answer": question_answer,
+         "topic_priority": topic_priority, "topic_rename": topic_rename, "topic_stop": topic_stop, "question_answer": question_answer,
          "principle_save": principle_save, "principle_delete": principle_delete, "principles_list": principles_list,
          **project_tools.TOOLS}

@@ -3,7 +3,7 @@
  * 能不能做由 Covey 定（不行它回 failed），这里只挡形状不对的。纯函数，不碰库；单测在 scripts/recover.test.mjs、v34.test.mjs 等。
  */
 import { BadRequestException } from '@nestjs/common';
-import { LAUNCH_RUN_MODES, PROXY_OPS, RECOVER_ACTIONS, SETTINGS_WHATS, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, type OutboxRequest, type SayFile } from '@shared/api.interface';
+import { LAUNCH_RUN_MODES, PROXY_OPS, RECOVER_ACTIONS, SETTINGS_WHATS, TOPIC_TITLE_MAX, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, type OutboxRequest, type SayFile } from '@shared/api.interface';
 import {
   checkMemoryEdit, devicesSettingsError, homeSettingsError, launchReposError, reposSettingsError, roleRuleSettingsError,
 } from './workbench.memory-edit';
@@ -92,6 +92,17 @@ export function memoryUndoShape(payload: Record<string, unknown>, topicKey: stri
   const entry: string = str(payload.entry_id).trim();
   if (!/^[A-Za-z0-9_.:-]{1,64}$/u.test(entry)) return { error: 'memory_undo 要 entry_id' };
   return { job_id: job, entry_id: entry };
+}
+
+/** v60：给话题改名：要 topic_key、不带 project_key，payload 只有 title（文字，空字符串是恢复自动标题，最多 TOPIC_TITLE_MAX 个字） */
+export function topicRenameShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { title: string } | { error: string } {
+  if (!topicKey || projectKey) return { error: 'topic_rename 要 topic_key、不带 project_key' };
+  const extra = Object.keys(payload).filter((k: string) => k !== 'title');
+  if (extra.length) return { error: `topic_rename 不认识 ${extra[0]}` };
+  if (typeof payload.title !== 'string') return { error: 'topic_rename 的 title 要是文字' };
+  const title: string = payload.title.split(/\s+/u).filter(Boolean).join(' ');
+  if (Array.from(title).length > TOPIC_TITLE_MAX) return { error: `名字太长（最多 ${TOPIC_TITLE_MAX} 个字）` };
+  return { title };
 }
 
 /** v59：置顶、取消置顶（网页侧栏的「置顶」）：要 topic_key、不带 project_key，payload 是 pinned（真假）和可选的 at（撤销时放回原位，正数秒） */
@@ -271,6 +282,11 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
       if (typeof v !== 'string' || Array.from(v).length > 200) throw new BadRequestException(`switch 的 ${k} 要是文字（可为空）`);
     }
     if (payload.run_mode !== undefined && !(LAUNCH_RUN_MODES as readonly string[]).includes(str(payload.run_mode))) throw new BadRequestException('switch 的 run_mode 要是 direct 或 worktree');
+    return;
+  }
+  if (kind === 'topic_rename') {
+    const shape = topicRenameShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
     return;
   }
   if (kind === 'topic_pin') {

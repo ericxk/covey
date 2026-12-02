@@ -87,6 +87,7 @@ interface SnapTopicRow {
   owner_send: unknown;
   session: unknown;
   pinned_at: number | string | null;
+  title_custom: boolean | null;
 }
 export interface TurnRow {
   key: string;
@@ -135,6 +136,7 @@ function snapTopicsSql(preview: number, trimArchived: boolean): ReturnType<typeo
   t.data->'context' as context, t.data->'gist' as gist, t.data->'progress' as progress, t.data->>'tone' as tone, t.data->>'board' as board,
   case when jsonb_typeof(t.data->'joined_at') = 'number' then (t.data->>'joined_at')::float8 end as joined_at, ${config} as config,
   case when jsonb_typeof(t.data->'pinned_at') = 'number' then (t.data->>'pinned_at')::float8 end as pinned_at,
+  (t.data->>'title_custom') = 'true' as title_custom,
   t.data->'revisit' as revisit, t.data->'owner_send' as owner_send, t.data->'session' as session, r.data as rdata
   from topics t left join lateral (
     ${LATEST_OWN(`(coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure`)}
@@ -213,6 +215,8 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   if (r.tone) out.tone = r.tone;
   if (typeof r.board === 'string') out.board = r.board;
   if (r.joined_at !== null && r.joined_at !== undefined && Number(r.joined_at) > 0) out.joined_at = Number(r.joined_at);
+  // v60 改名：title 是主人起的名字
+  if ((r.kind === 'topic' || !r.kind) && r.title_custom === true) out.title_custom = true;
   // v59 置顶：只有普通话题有
   if ((r.kind === 'topic' || !r.kind) && r.pinned_at !== null && r.pinned_at !== undefined && Number(r.pinned_at) > 0) out.pinned_at = Number(r.pinned_at);
   // v20 话题现在的配置；v36 起负责人也带（它的换配置）。管家的不在这里换

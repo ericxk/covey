@@ -62,7 +62,7 @@ TITLES = {"claude": "Claude Code", "codex": "Codex"}  # The Harnesses the demo r
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 PAGES = {"board": "/", "project": f"/projects/{PID}", "hall": "/butler", "topic": "/topics/" + "7" * 32}
 README_PAGES = ("board", "project", "hall", "topic")  # The default: the README's.
-EXTRA = {"pins": "/", "pinlist": "/topics", "assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
+EXTRA = {"pins": "/", "pinlist": "/topics", "rename": "/topics/" + "7" * 32, "assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
          "devices": "/settings/workspace?at=devices", "rules": "/settings/workspace?at=rules", "turns": "/settings/workspace?at=turns", "usage": "/settings/usage?r=today", "usage30": "/settings/usage?r=30",
          "usage_cal": "/settings/usage?r=7", "usage_table": "/settings/usage?r=7",
          "schedules": "/schedules", "schedule_form": "/schedules",
@@ -91,11 +91,34 @@ PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fo
            "turns": "() => document.querySelector('[data-testid=workspace-turns] .ws-turns-h')?.click()"}
 # The samples (docs/ui.md 第 12 节) drawn over the built page in the browser: (sizes, CSS, script). A is the page itself.
 SAMPLE_CSS = {
+    # 话题改名（T1173）的样张：B 点标题就地改（输入框换掉标题），C 标题旁「改名」按钮、下面一个小框
+    "rename-B": ".rn-input{font:inherit;font-size:inherit;font-weight:600;color:var(--t1);background:var(--s1,transparent);border:1px solid var(--a1);"
+                "border-radius:7px;padding:1px 8px;min-width:0;width:300px;outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--a1) 22%,transparent)}"
+                ".rn-hint{margin-left:8px;color:var(--t3);font-size:11px;white-space:nowrap}"
+                "@media (max-width:1023px){.rn-hint{display:none}.rn-input{width:100%;font-size:16px}}",
+    "rename-C": ".rn-pen{display:inline-flex;align-items:center;gap:4px;margin-left:6px}.rn-pen svg{width:13px;height:13px}"
+                ".rn-pop{position:absolute;left:0;top:calc(100% + 8px);z-index:30;width:min(380px,86vw);padding:12px;border-radius:10px;background:var(--bg2,var(--s1));"
+                "border:1px solid var(--line);box-shadow:0 8px 28px rgba(0,0,0,.25)}.rn-pt{font-size:12px;color:var(--t3);margin-bottom:6px}"
+                ".rn-pop input{width:100%;font:inherit;font-size:14px;color:var(--t1);background:transparent;border:1px solid var(--a1);border-radius:7px;padding:6px 8px;outline:none}"
+                ".rn-pb{display:flex;align-items:center;gap:8px;margin-top:10px}.rn-pb .sp{flex:1}.rn-reset{font-size:12px;color:var(--t3);text-decoration:underline}"
+                "@media (max-width:1023px){.rn-pop{position:fixed;left:12px;right:12px;top:60px;width:auto}.rn-pop input{font-size:16px}}",
     "tidy-B": ".cv .td-sample-banner{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 14px;padding:10px 14px;"
               "border-radius:10px;background:color-mix(in srgb,var(--st-stopped) 14%,var(--s1));color:var(--st-stopped);"
               "font-size:13.5px;line-height:1.5}.cv .td-sample-banner span{flex:1 1 240px}",
 }
 SAMPLE_JS = {
+    "rename-B": """() => { const h = document.querySelector('.hd h1, .mtop h1'); if (!h) return; const wrap = document.createElement('span');
+        const inp = document.createElement('input'); inp.className = 'rn-input'; inp.value = h.textContent.replace(/^T\\d+/, '').trim();
+        const hint = document.createElement('span'); hint.className = 'rn-hint'; hint.textContent = '回车保存 · Esc 取消 · 清空恢复自动标题';
+        if (h.closest('.mtop')) wrap.append(inp); else wrap.append(inp, hint); h.replaceWith(wrap); inp.focus(); inp.setSelectionRange(0, inp.value.length); }""",
+    "rename-C": """() => { const h = document.querySelector('.hd h1, .mtop h1'); if (!h) return; const host = h.closest('.l1') || h.parentElement;
+        if (h.closest('.hd')) { const pen = document.createElement('button'); pen.className = 'btn sm rn-pen'; pen.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z"/></svg><span>改名</span>'; h.after(pen); }
+        host.style.position = 'relative';
+        const pop = document.createElement('div'); pop.className = 'rn-pop';
+        const name = h.textContent.replace(/^T\\d+/, '').trim();
+        pop.innerHTML = '<div class="rn-pt">给话题改名（卡片、看板、网页、管家都用这个名字）</div><input value="' + name + '">'
+          + '<div class="rn-pb"><a class="rn-reset">恢复自动标题</a><span class="sp"></span><button class="btn sm">取消</button><button class="btn pri sm">保存</button></div>';
+        host.append(pop); const i = pop.querySelector('input'); i.focus(); i.setSelectionRange(0, i.value.length); }""",
     "tidy-B": """() => { const why = document.querySelector('.td-fail-w'); const panel = document.querySelector('.td-panel');
         const scroll = document.querySelector('.nb-scroll'); if (!why || !panel || !scroll) return;
         const bar = document.createElement('div'); bar.className = 'td-sample-banner';
@@ -104,7 +127,7 @@ SAMPLE_JS = {
         const ok = document.createElement('button'); ok.className = 'btn sm txt'; ok.textContent = '知道了';
         bar.append(words, go, ok); panel.style.display = 'none'; scroll.prepend(bar); scroll.scrollTop = 0; }""",
 }
-VARIANTS = {"tidy": {"B": ("desktop", "phone")}}
+VARIANTS = {"tidy": {"B": ("desktop", "phone")}, "rename": {"B": ("desktop", "phone"), "C": ("desktop", "phone")}}
 SIZES = {"desktop": dict(viewport={"width": 1440, "height": 900}, device_scale_factor=2),
          "phone": dict(viewport={"width": 390, "height": 844}, device_scale_factor=3, is_mobile=True, has_touch=True)}
 # The README's four: shot -> (its name in docs/media/screenshots, width in pixels).

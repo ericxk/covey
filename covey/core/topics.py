@@ -15,7 +15,7 @@ from covey.core import collab, devices, butler, file_cache, projects, web_sync
 from covey.core.history_storage import history_lines
 from covey.core.jobs import topic_job_records
 from covey.core.locks import LOCK, resource_lock
-from covey.core.state import read_json, read_object, write_json, write_private_text
+from covey.core.state import read_for_write, read_json, read_object, write_json, write_private_text
 from covey.core.turn_words import request_line
 
 # Held only to write: a new topic (its number from counter.json), the Harness of an old one pinned, a number given to a
@@ -166,6 +166,33 @@ def set_topic_project(state_dir, topic_id, project_id, role) -> bool:
         data["project"] = field
         write_private_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
     return True
+
+
+def set_topic_title(state_dir, topic_id, title) -> bool:
+    """The name the owner gives ``topic_id`` (topic.json ``custom_title``, as ``shown_title`` writes it, TITLE_CHARS at most):
+    every card, the board, the web page and the butler name it by it from now on (``topic_title``); "" or None takes it
+    off, and the topic is named as before. Whether it changed. Under the same locks as ``set_topic_project``, read for the
+    write (core/state.py read_for_write: one that cannot be read is not written over). A missing topic.json raises."""
+    title = shown_title(title)[:TITLE_CHARS].strip() if title else ""
+    path = topic_file(Path(state_dir), topic_id)
+    with LOCK, _LOCK:
+        if not path.exists():
+            raise FileNotFoundError(str(path))
+        data = read_for_write(path)
+        if (data.get("custom_title") or "") == title:
+            return False
+        if title:
+            data["custom_title"] = title
+        else:
+            data.pop("custom_title", None)
+        write_private_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    return True
+
+
+def custom_title(state_dir, topic_id) -> str:
+    """The name the owner gave ``topic_id`` (``set_topic_title``), "" without one."""
+    value = read_object(topic_file(Path(state_dir), topic_id)).get("custom_title") if topic_id else None
+    return value if isinstance(value, str) else ""
 
 
 def clear_topic_project(state_dir, topic_id) -> bool:
@@ -346,8 +373,12 @@ def shown_title(text: Any) -> str:
     return _HALF_WIDTH.sub(lambda match: _FULL_WIDTH[match.group(1) or match.group(2)], text)
 
 
+TITLE_CHARS = 40  # Of a title the owner gives a topic (``set_topic_title``).
+
+
 def topic_title(state_dir: Path, topic_id: str) -> str:
-    """The topic's title, the one every card, the board and the butler name it by (C9): the first
+    """The topic's title, the one every card, the board and the butler name it by (C9): the name the owner gave it
+    (topic.json ``custom_title``, ``set_topic_title``: the page's 改名, the butler's topic_rename), else the first
     line of the title the butler gave it (topic.json ``origin.title``, app/butler_topics.py), else the first line
     that says something of its first user message (core/turn_words.py request_line: not a heading the Bridge put
     before the words), as ``shown_title`` writes it; "" without either. The caller cuts it to its own length. Kept
@@ -363,10 +394,11 @@ def topic_title(state_dir: Path, topic_id: str) -> str:
     if kept is not None and kept[0] == stamp:
         return kept[1]
     try:
-        origin = json.loads(file_cache.read_text(path)).get("origin")
+        data = json.loads(file_cache.read_text(path))
+        origin, custom = data.get("origin"), data.get("custom_title")
     except (OSError, ValueError, AttributeError):
         return ""
-    title = origin.get("title") if isinstance(origin, dict) else None
+    title = custom if isinstance(custom, str) and custom.strip() else origin.get("title") if isinstance(origin, dict) else None
     title = title.strip().split("\n")[0] if isinstance(title, str) else ""
     title = shown_title(title or request_line(_first_user_message(path.parent / "history.jsonl")))
     if title:

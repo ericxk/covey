@@ -20,6 +20,8 @@ KINDS) as the owner's own and says (state, message) for the ack.
   the start of its text, an entry that is not there is ``failed``.
 - ``seen``: the topic's latest result is marked as seen, as the owner's read receipt in Feishu does (core/topic_seen.py record_reads), so
   the board, the Pins and 手上的事 and the next push (``unseen`` false) follow. Asked again it says done and writes nothing.
+- ``topic_rename`` (v60): the owner names one of his topics (core/topics.py set_topic_title; "" gives it back its own title);
+  the topic item's ``title`` and ``title_custom`` go up with the ack (app/web_sync.py PATCHES).
 - ``topic_pin`` (v59): the owner pins (``pinned`` true) or unpins one of his topics on the page's sidebar (core/topic_pins.py; ``at``
   puts back where an unpin took it from); the topic item's ``pinned_at`` goes up with the ack (app/web_sync.py PATCHES).
 - ``answer``: the question's own submit path (app/questions.py submit_answer) with the fields of app/answers.py answer_fields as the owner's
@@ -105,7 +107,7 @@ from covey.core.history_storage import append_history
 from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records
 from covey.core.state import read_object
 from covey.core.steer import SteerRefused, SteerUncertain
-from covey.core.topics import remember_topic_message, topic_file
+from covey.core.topics import TITLE_CHARS, remember_topic_message, set_topic_title, topic_file, topic_title
 from covey.cards.question_cards import SET_ASIDE, SUPPLEMENT
 from covey.feishu.events import REPLY_CONTEXT
 
@@ -195,7 +197,7 @@ class Ops:
                        "memory_edit": self.memory_edit, "upgrade": self.upgrade,
                        "quota_refresh": self.quota_refresh, "schedule_save": self.schedule_save,
                        "schedule_remove": self.schedule_remove,
-                       "topic_pin": self.topic_pin}.get(kind)
+                       "topic_pin": self.topic_pin, "topic_rename": self.topic_rename}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_chat()
@@ -632,6 +634,34 @@ class Ops:
         if pinned:
             return "已置顶" if changed else "已经置顶了"
         return "已取消置顶" if changed else "本来就没置顶"
+
+    # -- topic_rename ------------------------------------------------------------------------------------------------------
+
+    def topic_rename(self, state, chat, row, payload) -> str:
+        """改名 on the page (v60, core/topics.py set_topic_title): ``payload.title`` names the owner's topic, "" gives it back its
+        own title. Only the owner's own topics of his private chat: not the butler's or a project's lead (a project is renamed
+        on its card)."""
+        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+            raise ValueError("只有主人能给话题改名")
+        topic = str(row.get("topic_key") or "")
+        title = payload.get("title")
+        if not TOPIC_ID.fullmatch(topic):
+            raise ValueError("没有话题编号")
+        if not isinstance(title, str):
+            raise ValueError("名字要是文字")
+        data = read_object(topic_file(state, topic))
+        if not data or data.get("chat_id") != chat:
+            raise ValueError("这个话题不认识，或不在你的私聊里")
+        found = projects.topic_project(state, topic)
+        if is_butler_root(topic, chat) or (found is not None and found.role == projects.LEAD):
+            raise ValueError("管家和负责人的对话不能改名；专项在专项卡上改名")
+        cleaned = " ".join(title.split())
+        if len(cleaned) > TITLE_CHARS:
+            raise ValueError(f"名字太长（最多 {TITLE_CHARS} 个字）")
+        changed = set_topic_title(state, topic, cleaned)
+        if not cleaned:
+            return "已恢复成自动的标题" if changed else "本来就是自动的标题"
+        return f"已改名：{topic_title(state, topic)}" if changed else "名字没变"
 
     # -- forget ------------------------------------------------------------------------------------------------------------
 

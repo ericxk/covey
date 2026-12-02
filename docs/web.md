@@ -203,6 +203,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **状态色**（v5）：`tone` 是 [UI 规范](ui.md#3-状态词表) 的状态 key（waiting、stopped、stuck、result、running、queued、done、cancelled、idle，`core/look.py` 的 `tone`）。网页按它上色、取词，不比较 `state` 的中文字；`state` 照旧。词和颜色由 `scripts/export_look.py` 导出成 `look.json` 给网页；`look.json` 另带 `retired`（v34）：`core/look.py` 的 `RETIRED`，每个状态 key 不再用的说法，网页的退役词单测（`web/scripts/words.test.mjs`）只读它，不照抄。
 - **在看板的哪一组**（v6）：看板开着（`COVEY_PINNED_TOPICS` 和 `COVEY_PINNED_OVERVIEW` 都没关）时，普通话题另带 `board`：看板上的哪一组（waiting、running，结果的 stopped、result、done、cancelled），不在看板上（看过超过 12 小时的结果、点了“不管了”的、更早的）为空串。网页的“要你处理”“停住了”和侧栏红点按它算；没开看板时不带这个字段。`board` 是 stopped 的话题正好是 `asks`（v34）数进停住了的那些：专项成员在看板上折进专项的格子、格子显示的是别的话题，或者在看板起算以前停的，只要算进要你处理，`board` 就是 stopped；要你处理不算的停住（负责人会被叫醒去处理的专项成员，见[专项](projects.md)）不是 stopped，网页按“看板已放下”画灰（`app/web_collect.py` 的 `board_groups`）。
 - **置顶**（v59）：主人在网页侧栏「置顶」了的普通话题另带 `pinned_at`：什么时候置顶的（秒），置顶区按它从早到晚排，新置顶的排最后。记录在 `<state>/topic-pins.json`（`core/topic_pins.py`，按私聊分，每个私聊最多 10 个）；置顶的话题不管多久没动都照推（完整推送平常只带 30 天内有任务的话题，更早的会从网页删掉）。管家、负责人、代答和已下线的话题不能置顶，也不带这个字段。和飞书私聊里看板自动 Pin 的话题是两回事。
+- **改名**（v60）：主人给普通话题起了名字（网页话题页改名，或跟管家说“T12 改名 …”，记在 topic.json 的 `custom_title`，`core/topics.py` 的 `set_topic_title`，40 字内）时，`title` 就是这个名字，另带 `title_custom: true`；卡片、看板、早晚汇总和管家也都用这个名字。恢复成自动的标题以后不带 `title_custom`。
 - **进度**（v4）：在跑的话题带 `progress`：`{phase, plan_done, plan_total, last_activity_at, last_activity, eta_seconds, slow_step, maybe_stuck}`，和任务卡、看板同一个函数（`core/progress.py`）。
 - **正在停**（v58，可选）：已请求停止、任务还没停下（记录是 `cancel_requested`）时，`progress` 多 `stopping: true`，在跑的那一轮条目也带 `stopping: true`。`tone` 照旧是 running，状态词照旧是“在做”（[状态词表](ui.md#3-状态词表)：`cancel_requested` 算在做）；网页在第二层的小字写“正在停…”：在跑那一轮的“现在”一行、看板和话题总览的进度说明、侧栏在做组的小字，输入框旁的停止钮也写“正在停…”并锁着，不管停止是在网页、飞书卡片还是别的窗口点的。停下以后这一轮不再在跑，`progress` 也不推了。旧网页不认就照旧写“在做”。
   - `last_activity` 是“在跑测试”这样的人话。
@@ -404,6 +405,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `forget` | `project_key`、`payload.entry_id`：作废一条专项记忆，同专项卡上的“删”（留墓碑，负责人 30 天内不会再记回去），回 done“已作废：<前 40 字>” |
 | `dismiss`（v15） | `topic_key`：同看板卡的“不管了”，只改看板的记录；没开看板时回 failed |
 | `topic_pin`（v59） | `topic_key`，`payload` 是 `{pinned, at?}`，只认主人：置顶（`pinned: true`）或取消置顶这个话题；`at` 只在撤销取消置顶时带，放回原来的位置。回执前把话题条目的 `pinned_at` 一起推上去（同 `seen`）。已经置顶了 10 个时回 failed“最多置顶 10 个话题，先取消一个”；管家、负责人、代答、已下线的话题回 failed |
+| `topic_rename`（v60） | `topic_key`，`payload` 是 `{title}`，只认主人：给话题改名，空字符串是恢复成自动的标题；40 字内。回执前把话题条目的 `title`、`title_custom` 一起推上去（同 `seen`）。管家、负责人的对话回 failed（专项在专项卡上改名） |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；整理专项没开时回 failed |
 | `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed |
 | `launch`（v17） | 开新话题，见下 |
@@ -752,5 +754,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v57 | 角色规则（[数据约定 v57](#数据约定-v57角色规则)）：`home_files` 条目多 `roles`（管家、负责人的默认规则和「我的追加」、三种角色一轮各带多少字），`role_rule_save`、`role_rule_reset`、`role_rule_restore` 设置操作，都可选；网页在「工作空间」的页首一条和「角色规则」一块里画 |
 | v58 | 话题 `progress` 的 `stopping` 和在跑那一轮的 `stopping`（[正在停](#话题条目)）：已请求停止、任务还没停下，网页写“正在停…”，可选 |
 | v59 | 置顶：话题条目多 `pinned_at`（[置顶](#话题条目)），发件多 `topic_pin`；网页按设置的 `ops` 里有没有 `topic_pin` 决定画不画置顶按钮，可选 |
+| v60 | 改名：话题条目多 `title_custom`（[改名](#话题条目)），发件多 `topic_rename`；网页按设置的 `ops` 里有没有 `topic_rename` 决定能不能改名，可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

@@ -445,6 +445,7 @@
    "topic_fork",
    "topic_priority",
    "topic_read",
+   "topic_rename",
    "topic_send",
    "topic_start",
    "topic_stop",
