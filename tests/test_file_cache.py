@@ -78,6 +78,7 @@ class OffTest(CacheCase):
 class HotPathTest(CacheCase):
     def test_once_read_nothing_reaches_the_disk(self):
         file_cache.enable()
+        self.everything()  # Once listed, a file's stamp comes from its folder's listing: one change of kind, then steady.
         first = self.everything()
         self.blind()
         self.assertEqual(self.everything(), first)
@@ -202,6 +203,80 @@ class MoreReadersTest(CacheCase):
         cache.round()
         with file_cache.reading():
             self.assertNotEqual(file_cache.stamps(self.folder)["a.json"], before)
+
+
+class HotColdTest(CacheCase):
+    def many(self, count, folder="history"):
+        where = self.root / folder
+        where.mkdir(exist_ok=True)
+        for n in range(count):
+            (where / f"f{n}.json").write_text(json.dumps({"n": n, "pad": "x" * 100}))
+        return where
+
+    def test_the_full_pass_takes_what_is_kept_and_keeps_nothing_new(self):
+        cache = file_cache.enable()
+        with file_cache.reading():
+            read_object(self.folder / "a.json")  # The quick look's: kept.
+        where = self.many(50)
+        with file_cache.reading(keep=False):
+            for n in range(50):
+                read_object(where / f"f{n}.json")
+                file_cache.stamp(where / f"f{n}.json")
+            file_cache.paths(where)
+        self.assertEqual(cache.state()["files"], 1)
+        used = cache.entries[str(self.folder / "a.json")].used_at
+        self.blind()
+        with file_cache.reading(keep=False):
+            self.assertEqual(read_object(self.folder / "a.json")["n"], 1)  # Taken from what the quick look kept.
+        self.assertEqual(cache.entries[str(self.folder / "a.json")].used_at, used)  # Not kept warm by the pass.
+
+    def test_a_tasks_trace_and_checkpoint_are_never_kept(self):
+        cache = file_cache.enable()
+        for folder in ("traces", "checkpoints"):
+            (self.root / folder).mkdir()
+            (self.root / folder / "k.json").write_text("{}")
+            with file_cache.reading():
+                read_object(self.root / folder / "k.json")
+                file_cache.stamp(self.root / folder / "k.json")
+        self.assertEqual(cache.state()["files"], 0)
+
+    def test_past_the_limits_the_least_used_go_whole_and_the_page_config_stays(self):
+        config = self.root / "web.json"
+        write_json(config, {"page_url": "https://example.invalid/page"})
+        where = self.many(30)
+        with mock.patch.object(file_cache, "MAX_ENTRIES", 10), mock.patch.object(file_cache, "MAX_TOTAL", 1500):
+            cache = file_cache.enable()
+            with mock.patch.object(web_sync, "enabled", return_value=True):
+                self.assertTrue(web_sync.page_url(config))
+            with file_cache.reading():
+                for n in range(30):
+                    read_object(where / f"f{n}.json")
+            found = cache.state()
+            self.assertLessEqual(found["files"], 10)
+            self.assertLessEqual(found["bytes"], 1500)
+            self.assertGreaterEqual(found["evicted"], 20)
+            self.assertEqual(found["pinned"], 1)
+            self.assertIn(str(config), cache.entries)
+            self.assertIn(str(where / "f29.json"), cache.entries)  # The newest stay.
+            self.assertNotIn(str(where / "f0.json"), cache.entries)  # The oldest went whole, not just their bytes.
+
+    def test_the_thread_looks_only_at_what_is_kept_and_not_at_each_file_of_a_listed_folder(self):
+        cache = file_cache.enable()
+        where = self.many(20)
+        with file_cache.reading():
+            file_cache.paths(where)
+            for n in range(20):
+                read_object(where / f"f{n}.json")
+                file_cache.stamp(where / f"f{n}.json")
+        with cache.lock:
+            for entry in cache.entries.values():
+                entry.checked_at = 0.0
+        looked = []
+        real = file_cache._stamp_of
+        with mock.patch.object(file_cache, "_stamp_of", side_effect=lambda path: looked.append(path) or real(path)):
+            cache.round()
+        self.assertEqual(looked, [str(where)])
+        self.assertGreaterEqual(cache.state()["round_ms"], 0)
 
 
 class WriteReadsTheDiskTest(CacheCase):

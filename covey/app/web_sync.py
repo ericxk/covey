@@ -303,7 +303,7 @@ class WebSync:
                                                            stuck=self_upgrade.STATUS_SECONDS + 60)),) \
             if upgrader is not None and upgrader.on() else ()
         return upgrading + (("web-push", lambda ctx: self.run_push()),
-                ("web-pass", lambda ctx: self.loop("pass", file_cache.scoped(self.pass_once), lambda: PASS_PAUSE, self.start_over_pass,
+                ("web-pass", lambda ctx: self.loop("pass", file_cache.scoped(self.pass_once, keep=False), lambda: PASS_PAUSE, self.start_over_pass,
                                                    lambda: self.passer.moved, where=lambda: self.passer.doing)),
                 ("web-inbox", lambda ctx: self.loop("inbox", self.inbox_once, self.inbox_pause, again=True)),
                 ("web-touch", lambda ctx: self.loop("touch", file_cache.scoped(self.touch_once), lambda: 0, self.start_over_touch, lambda: self.toucher.moved,
