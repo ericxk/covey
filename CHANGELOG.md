@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
+首个公开版本之后的这一段改动。下一个版本删除「弃用」里列的兼容和旧入口：升级前的检查会说这个部署还在用其中哪几项，怎么提前处理见 docs/compat.md 的「弃用预告」。
+The changes since the first public release. The next release removes the compatibility and old entry points listed under Deprecated: the pre-upgrade check says which of them this deployment still uses, and 弃用预告 in docs/compat.md says what to do before then.
+
 ### Added 新增
 
 - 网页工作台的手感与稳定：手机进大厅、话题时对话不再先贴在底下再整块跳上去；手机第一次打开不再先闪一条电脑侧栏；768~1023px（iPad 竖屏、小窗口）也有底部标签栏；后退回到原来的滚动位置；手机抽屉滑入滑出；触屏上点过的行不再“粘住”悬停的样子、点下去有反馈、输入框不会让 iOS 把整页放大；滚到头不再带着整个界面回弹；浏览器顶栏跟着深浅色。同步带来新的一件、做完一件时，看板、右栏和侧栏的卡和行滑到新位置，不再一下跳过去；手机抽屉打开期间不重排。电脑页头的副标题挪到标题右边，切页时标题不再上下跳；手机进出话题、专项详情左右推，底部标签之间淡入，电脑换页淡入；手机弹出键盘时页头不被顶走。手机上不能再捏合、双击把整页放大，电脑触控板捏合也不缩放整页。能加到手机主屏幕，从主屏幕点开像 App 一样全屏、没有浏览器地址栏。主样式表里匹配不到任何元素的旧样式删掉了约五分之一、专项简报的样式表删掉旧版「简报」标签留下的六分之五、外壳样式表（layout-a.css）删掉近一半，页面一个像素没变（`scripts/web_shots.py --against` 比改前改后的截图和每个元素的样式）。
@@ -239,5 +244,6 @@ First public release. [README.en.md](README.en.md) describes what Covey does; be
 - The record store holds no lock while it reads the disk: when a read hangs on a network disk, other requests answer from the last result, and a write never waits on a read.
 - Web workbench sync: a topic that runs, asks or just ended reaches the page within a second, without waiting for the full pass; the three sync threads open no file on each step.
 
-[Unreleased]: https://github.com/ericxk/covey/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ericxk/covey/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ericxk/covey/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ericxk/covey/releases/tag/v0.1.0
