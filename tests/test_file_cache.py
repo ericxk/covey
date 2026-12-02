@@ -279,6 +279,26 @@ class HotColdTest(CacheCase):
         self.assertGreaterEqual(cache.state()["round_ms"], 0)
 
 
+class MissingTest(CacheCase):
+    def test_a_file_its_listed_folder_does_not_have_is_neither_read_nor_kept_nor_counted_as_evicted(self):
+        cache = file_cache.enable()
+        with file_cache.reading():
+            file_cache.paths(self.folder)
+            before = cache.state()["files"]
+            for n in range(20):
+                self.assertEqual(read_object(self.folder / f"none{n}.json"), {})
+        self.assertEqual(cache.state()["files"], before)
+        (self.folder / "a.json").unlink()  # A kept file gone: let go at the next listing, not as an eviction.
+        with file_cache.reading():
+            read_object(self.folder / "a.json")
+        os.utime(self.folder, ns=(time.time_ns(), time.time_ns() + 10**9))
+        with cache.lock:
+            for entry in cache.entries.values():
+                entry.checked_at = 0.0
+        cache.round()
+        self.assertEqual(cache.state()["evicted"], 0)
+
+
 class WriteReadsTheDiskTest(CacheCase):
     def test_a_write_inside_the_scope_reads_the_disk_not_the_copy(self):
         from covey.core.state import update_json

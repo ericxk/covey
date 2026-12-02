@@ -133,6 +133,7 @@ class Cache:
         self.rounds = 0
         self.round_ms = 0
         self.evicted = 0
+        self.gone = 0  # Kept files whose folder's listing no longer has them.
         self.busy_since = None
 
     # What the readers ask (``keep``: KEEP's, a new one is kept; PEEK's take what is kept, keep nothing new) --------------
@@ -194,7 +195,9 @@ class Cache:
                     raise FileNotFoundError(2, "No such file or directory", key)
                 return entry.data
             listed = folder is not None
-            stamp = (None if row is None else row[0]) if listed else None
+            if listed and row is None:  # Its folder's listing says it is not there: nothing kept, nothing read.
+                raise FileNotFoundError(2, "No such file or directory", key)
+            stamp = row[0] if listed else None
         if not listed:
             stamp = _stamp_of(key)
         data = None if stamp is None else _read(key)  # Raises as the open did: not kept then.
@@ -238,11 +241,15 @@ class Cache:
         if data is not None:
             self.total += len(data)
 
-    def _drop(self, key):
+    def _drop(self, key, evicted=True):
+        """Let ``key`` go: ``evicted`` (past a limit, or idle), else its file is gone (``_reload``: counted as ``gone``)."""
         entry = self.entries.pop(key)
         if entry.has_data and entry.data is not None:
             self.total -= len(entry.data)
-        self.evicted += 1
+        if evicted:
+            self.evicted += 1
+        else:
+            self.gone += 1
 
     def _evict(self):
         """Let go of those used longest ago, whole, while past MAX_TOTAL or MAX_ENTRIES (a pinned one goes to the end): O(1)
@@ -376,7 +383,7 @@ class Cache:
             elif not _same_file(row[0], entry.stamp):
                 stale.append((key, entry, row[0]))
         for key in gone:
-            self._drop(key)
+            self._drop(key, evicted=False)
         if not stale:
             return
         self.lock.release()
@@ -400,7 +407,7 @@ class Cache:
             busy = self.busy_since
             return {"files": len(self.entries), "bytes": self.total, "rounds": self.rounds,
                     "busy": 0.0 if busy is None else round(self.clock() - busy, 1),
-                    "round_ms": self.round_ms, "evicted": self.evicted,
+                    "round_ms": self.round_ms, "evicted": self.evicted, "gone": self.gone,
                     "pinned": sum(1 for entry in self.entries.values() if entry.pinned)}
 
 
