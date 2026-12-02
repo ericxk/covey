@@ -1,8 +1,10 @@
 import { ExceptionFilter, Catch, ArgumentsHost, HttpException, HttpStatus } from '@nestjs/common';
 import type { Response } from 'express';
-import { BusinessException } from '../interfaces/exception.interface';
 import { HTTP_STATUS_TO_RESPONSE_CODE_MAP, ResponseCode } from '../constants/api_response_code';
 import { ApiErrorResponse } from '../interfaces/api_response.interface';
+
+/** 只有开发环境才把 500 的调用栈和原因回给浏览器 */
+const isDevelopment = (): boolean => process.env.NODE_ENV === 'development';
 
 // 全局异常过滤器，用于捕获所有未处理的异常
 @Catch()
@@ -19,19 +21,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     let errorResponse: Omit<ApiErrorResponse, 'httpStatus'>;
     let httpStatus: HttpStatus;
 
-    if (exception instanceof BusinessException) {
-      // 业务异常
-      httpStatus = exception.httpStatus;
-      errorResponse = {
-        error: {
-          code: exception.code,
-          message: exception.message,
-          details: exception.details,
-          fieldErrors: exception.fieldErrors,
-          timestamp: Date.now(),
-        },
-      };
-    } else if (exception instanceof HttpException) {
+    if (exception instanceof HttpException) {
       // HTTP异常
       httpStatus = exception.getStatus() as HttpStatus;
       const exceptionResponse = exception.getResponse();
@@ -60,14 +50,16 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         },
       };
     } else {
-      // 未知异常
+      // 未知异常：调用栈和原因只在开发环境（NODE_ENV=development，npm run dev:server）回给浏览器；
+      // 妙搭和自托管都按生产跑，自托管还有公网 HTTPS 监听，不能把服务端的文件路径和内部报错带出去
       httpStatus = HttpStatus.INTERNAL_SERVER_ERROR;
       errorResponse = {
         error: {
           code: ResponseCode.INTERNAL_ERROR,
           message: '服务器内部错误',
-          stack: (exception as Error).stack,
-          cause: (exception as Error).cause as string,
+          ...(isDevelopment()
+            ? { stack: (exception as Error)?.stack, cause: (exception as Error)?.cause as string }
+            : {}),
           timestamp: Date.now(),
         },
       };

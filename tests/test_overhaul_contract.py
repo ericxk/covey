@@ -1,8 +1,15 @@
 """The overhaul's frozen contract (A0, FINAL-SPEC): the web's v43 memory keys on both sides and their golden samples, the
 absolute similarity and the ranking, the new store's short codes, and the prompt's hooks that change nothing until a
-package fills them (a turn's rules and message as before; a resumed session's turn records the memory it carries)."""
+package fills them (a turn's rules and message as before; a resumed session's turn records the memory it carries).
+
+The web's data contract both sides copy by hand (T1161, docs/web.md 数据契约): the outbox's kinds, the sync items' types,
+the settings' ``what``, memory_edit's actions and the limits written twice (core/web_sync.py, app/web_*.py and core/* on
+Covey's side; web/shared/ and web/server/ on the page's), each a list or a number on both sides with the differences
+that are meant named below; and the self-hosted page's tables (web/server/selfhost/schema.ts) against the one-command
+deploy's (web/deploy/<platform>/schema.sql, docs/web.md), the known differences named too."""
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -14,22 +21,37 @@ from unittest import mock
 from support import UNSET_OFF, make_context, quiet
 from support.fake_backends import FakeBackend
 from support.world import harness_app
-from covey.app import home_turn, memory_turn, question_dedup, repos_turn, web_memory
+from covey.app import home_turn, memory_turn, question_dedup, repos_turn, web_files, web_memory, web_ops, web_settings
 from covey.app.prompts import turn_tail
 from covey.backends.claude.bridge import CLAUDE_SPEC
 from covey.backends.claude.sessions import ClaudeSessionStore
-from covey.core import home, memory_rank, memstore, repomap, run_dir, topic_repos, web_sync
+from covey.core import (home, home_files, home_switch, memory_rank, memstore, quota, repomap, role_rules, run_dir, schedules,
+                        topic_repos, web_sync)
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 
 REPO = Path(__file__).resolve().parents[1]
 API = REPO / "web" / "shared" / "api.interface.ts"
+SCHEDULES_TS = REPO / "web" / "shared" / "schedules.ts"
+MEMORY_EDIT_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.memory-edit.ts"
+SELFHOST_SCHEMA = REPO / "web" / "server" / "selfhost" / "schema.ts"
+# The one-command deploy's tables (docs/web.md 一键部署): the one schema.sql under web/deploy/.
+HOSTED_SCHEMA = next((REPO / "web" / "deploy").glob("*/schema.sql"))
 GOLDEN = REPO / "tests" / "golden" / "web_memory_v43.json"
 ENTRY_FIELDS = {"key", "code", "kind", "scope", "title", "text", "status", "said", "by", "origin", "rev"}
 
 
-def ts_array(name: str) -> list[str]:
-    found = re.search(rf"export const {name} = \[(.*?)\] as const;", API.read_text(encoding="utf-8"), re.S)
-    return re.findall(r"'([^']+)'", found.group(1))
+def ts_array(name: str, path: Path | None = None) -> list[str]:
+    found = re.search(rf"export const {name} = \[(.*?)\] as const;", (path or API).read_text(encoding="utf-8"), re.S)
+    return re.findall(r"'([^']+)'", re.sub(r"//[^\n]*", "", found.group(1)))
+
+
+def ts_number(name: str, path: Path | None = None) -> int:
+    """A number constant of the page's TypeScript (``const NAME = 20 * 1024 * 1024;``), exported or not."""
+    found = re.search(rf"(?:export )?const {name}(?:: number)? = ([0-9_ *]+);", (path or API).read_text(encoding="utf-8"))
+    value = 1
+    for factor in found.group(1).split("*"):
+        value *= int(factor.strip().replace("_", ""))
+    return value
 
 
 class WebContractTest(unittest.TestCase):
@@ -74,6 +96,147 @@ class WebContractTest(unittest.TestCase):
         self.assertTrue(all(edit.get("v") == 43 for edit in golden["edits"]))
         self.assertLessEqual({"repos_set", "repos_add", "repos_remove", "worktrees_prune"}, set(ts_array("SETTINGS_WHATS")))
         self.assertNotIn("/home/", GOLDEN.read_text(encoding="utf-8"))
+
+
+# Names on one side only, each with the reason; a name here that is on both sides, or on neither, fails the test.
+COVEY_ONLY_KINDS = {"login": "自托管网页的登录确认：服务端自己写进发件箱（server/selfhost/auth.service.ts），页面不发"}
+PAGE_ONLY_KINDS: dict[str, str] = {}
+PAGE_ONLY_TYPES = {"login": "自托管网页收 Covey 推来的登录结果（login_requests 表）；Covey 一侧是 app/web_login.py 推的，不进 TYPES"}
+COVEY_ONLY_WHATS = {"redaction": "已下线功能的拒收存根（web_settings.change_redaction），网页早已不发（docs/legacy.md）",
+                    "terms": "已下线功能的拒收存根（web_settings.change_terms），网页早已不发（docs/legacy.md）"}
+
+
+class WebSyncContractTest(unittest.TestCase):
+    """The lists and limits Covey's side and the page's side each write down (T1161); a change on one side alone fails here."""
+
+    def one_sided(self, covey: set, page: set, covey_only: dict, page_only: dict, what: str):
+        self.assertEqual(covey - page, set(covey_only), f"{what}: only on Covey's side")
+        self.assertEqual(page - covey, set(page_only), f"{what}: only on the page's side")
+
+    def test_the_outbox_kinds_are_the_same_on_both_sides_and_covey_does_each(self):
+        page = ts_array("OUTBOX_KINDS")
+        self.assertEqual(len(page), len(set(page)))
+        self.one_sided(set(web_sync.KINDS), set(page), COVEY_ONLY_KINDS, PAGE_ONLY_KINDS, "outbox kinds")
+        handled = set(re.findall(r'"(\w+)": self\.', inspect.getsource(web_ops.Ops.run)))  # Ops.run's table of handlers.
+        self.assertEqual(handled, set(web_sync.KINDS))
+        self.assertNotIn("memory_fix", page)  # Gone on both sides (v31; Covey T908, the page T1161).
+        for schema in (SELFHOST_SCHEMA, HOSTED_SCHEMA):
+            width = int(re.search(r"\bkind varchar\((\d+)\)", schema.read_text(encoding="utf-8")).group(1))
+            self.assertTrue(all(len(kind) <= width for kind in {*web_sync.KINDS, *page}), schema.name)  # outbox.kind's column.
+
+    def test_the_sync_types_and_the_settings_whats_are_the_same_on_both_sides(self):
+        self.one_sided(set(web_sync.TYPES), set(ts_array("SYNC_TYPES")), {}, PAGE_ONLY_TYPES, "sync types")
+        whats = ts_array("SETTINGS_WHATS")
+        self.assertEqual(len(whats), len(set(whats)))
+        self.one_sided(set(web_settings.CHANGES), set(whats), COVEY_ONLY_WHATS, {}, "settings whats")
+
+    def test_memory_edit_has_the_same_actions_and_batch_on_both_sides(self):
+        self.assertEqual(list(web_memory.ACTIONS_V43), ts_array("MEMORY_EDIT_ACTIONS_V43"))
+        self.assertEqual(list(web_memory.BATCH_ACTIONS), ts_array("MEMORY_BATCH_ACTIONS"))
+        self.assertEqual(web_memory.BATCH_MAX, ts_number("MEMORY_BATCH_MAX", MEMORY_EDIT_TS))
+        self.assertEqual(list(memstore.KINDS), ts_array("MEMORY_KINDS"))
+        self.assertEqual(list(memstore.SCOPES), ts_array("MEMORY_SCOPES"))
+
+    def test_the_limits_written_twice_are_the_same(self):
+        self.assertEqual((web_files.MAX_FILES, web_files.MAX_BYTES), (ts_number("UPLOAD_MAX_FILES"), ts_number("UPLOAD_MAX_BYTES")))
+        self.assertEqual((web_sync.ACK_ITEMS_MOST, web_sync.ACK_ITEMS_BYTES), (ts_number("ACK_ITEMS_MAX"), ts_number("ACK_ITEMS_MAX_BYTES")))
+        self.assertEqual(web_sync.SKIP_MOST, ts_number("INBOX_SKIP_MAX"))
+        self.assertEqual(home_files.MAX_BYTES, ts_number("HOME_TEXT_MAX", MEMORY_EDIT_TS))
+        limits = dict(re.findall(r"(\w+): (\d+)", re.search(r"SCHEDULE_LIMITS = \{(.*?)\}", SCHEDULES_TS.read_text(encoding="utf-8")).group(1)))
+        self.assertEqual({k: int(v) for k, v in limits.items()},
+                         {"title": schedules.TITLE_CHARS, "prompt": schedules.PROMPT_CHARS, "count": schedules.COUNT, "hours_max": schedules.HOURS_MAX})
+        self.assertEqual(list(schedules.EVERY), ts_array("SCHEDULE_EVERY"))
+        self.assertEqual(list(quota.STATES), ts_array("QUOTA_STATES"))
+        self.assertEqual(list(quota.SOURCE_KINDS), ts_array("QUOTA_KINDS"))
+        self.assertEqual(list(home_switch.STATES), ts_array("HOME_SWITCH_STATES"))
+        # A role's addition: Covey cuts at role_rules.LIMIT after trimming; the page's server only checks the shape with room
+        # to spare (blank lines around the text) and says Covey's number when it refuses.
+        self.assertGreaterEqual(ts_number("ROLE_RULE_TEXT_MAX", MEMORY_EDIT_TS), role_rules.LIMIT)
+        self.assertIn(f"最多 {role_rules.LIMIT} 字", MEMORY_EDIT_TS.read_text(encoding="utf-8"))
+
+
+def sql_tables(text: str) -> tuple[dict, dict]:
+    """({table: {column: definition}}, {index: (table, what)}) of CREATE TABLE / ALTER TABLE ADD COLUMN / CREATE INDEX."""
+    tables, indexes = {}, {}
+    for name, body in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+) \((.*?)\)\s*(?:;|$)", text, re.S | re.M):
+        columns, depth, start = {}, 0, 0
+        parts = []
+        for i, ch in enumerate(body):
+            depth += ch == "("
+            depth -= ch == ")"
+            if ch == "," and depth == 0:
+                parts.append(body[start:i])
+                start = i + 1
+        parts.append(body[start:])
+        for part in (" ".join(p.split()) for p in parts):
+            if part and not part.upper().startswith("PRIMARY KEY"):
+                column, _, rest = part.partition(" ")
+                columns[column] = rest
+        tables[name] = columns
+    for name, column, rest in re.findall(r"ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (\w+) ([^;]+);", text):
+        tables[name][column] = rest
+    for name, table, what in re.findall(r"CREATE INDEX IF NOT EXISTS (\w+) ON (\w+)\s*(.+?)(?:;|\n|$)", text):
+        indexes[name] = (table, " ".join(what.split()).rstrip(";"))
+    return tables, indexes
+
+
+def column_type(definition: str) -> str:
+    """The column's type alone, both files' spellings made one (timestamptz(3) is TIMESTAMP(3) WITH TIME ZONE)."""
+    kind = re.split(r" (?:NOT NULL|PRIMARY KEY|DEFAULT|UNIQUE|REFERENCES)\b", definition, maxsplit=1)[0].strip().lower()
+    return kind.replace("timestamp(3) with time zone", "timestamptz(3)")
+
+
+def selfhost_ddl() -> str:
+    """server/selfhost/schema.ts's SCHEMA as SQL: its strings, ${TS} spelt out, one statement a line."""
+    text = SELFHOST_SCHEMA.read_text(encoding="utf-8")
+    ts = re.search(r"const TS = '([^']+)';", text).group(1)
+    body = text[text.index("export const SCHEMA"):]
+    found = re.findall(r"`([^`]*)`|'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"", body)
+    return "\n".join((a or b or c).replace("${TS}", ts) + ";" for a, b, c in found)
+
+
+# What the self-hosted page's tables have that the hosted app's have not, and the other way round, on purpose or not yet.
+HOSTED_ONLY_COLUMNS = {
+    # Every hosted table: the platform's audit columns and its own uuid key (the business key is then NOT NULL UNIQUE).
+    "*": {"id", "_created_by", "_updated_by"},
+    # D2 (T1161 report §5): v44's file-storage paths. The self-hosted page has no file storage and keeps bytes in bytea; it marks
+    # the columns missing at start (BLOB_PATH_COLUMNS) instead of meeting 42703. Adding them would move storage: decided apart.
+    "images": {"thumb_path", "full_path"},
+    "upload_parts": {"path", "bytes"},
+}
+SELFHOST_ONLY_TABLES = {"login_requests", "web_sessions"}  # The self-hosted page's own sign-in.
+KNOWN_INDEX_DIFFERENCES = {
+    # The self-hosted turns index has been (topic_key, seq) from the start; the hosted app added idx_turns_topic_seq (schema.ts's header).
+    "idx_turns_topic_key": "definition",
+    "idx_turns_topic_seq": "hosted only",
+    "idx_outbox_topic_key": "hosted only",  # D2: not added to the self-hosted outbox yet.
+}
+
+
+class WebSchemaTest(unittest.TestCase):
+    """The self-hosted page's tables against the hosted app's: the same ten tables, columns, types and indexes but the differences
+    named above (T1161); a column or an index added to one file alone fails here."""
+
+    def test_the_two_schemas_have_the_same_tables_columns_and_indexes_but_the_known_differences(self):
+        mine, mine_idx = sql_tables(selfhost_ddl())
+        theirs, theirs_idx = sql_tables(HOSTED_SCHEMA.read_text(encoding="utf-8"))
+        self.assertEqual(len(theirs), 10)
+        self.assertEqual(set(mine) - set(theirs), SELFHOST_ONLY_TABLES)
+        self.assertEqual(set(theirs) - set(mine), set())
+        for table, columns in theirs.items():
+            known = HOSTED_ONLY_COLUMNS.get(table, set())
+            self.assertLessEqual(set(columns) - set(mine[table]), HOSTED_ONLY_COLUMNS["*"] | known, table)
+            self.assertEqual(set(mine[table]) - set(columns), set(), table)
+            # A known difference that is gone (added to schema.ts, or dropped from schema.sql) comes off the list.
+            self.assertEqual(known - set(mine[table]), known, f"{table}: now in schema.ts too, take it off HOSTED_ONLY_COLUMNS")
+            self.assertLessEqual(known, set(columns), table)
+            for column in set(columns) & set(mine[table]):
+                self.assertEqual(column_type(mine[table][column]), column_type(columns[column]), f"{table}.{column}")
+        differs = {name for name in set(mine_idx) & set(theirs_idx) if mine_idx[name] != theirs_idx[name]}
+        found = {**{name: "definition" for name in differs}, **{name: "hosted only" for name in set(theirs_idx) - set(mine_idx)},
+                 **{name: "selfhost only" for name in set(mine_idx) - set(theirs_idx) if mine_idx[name][0] not in SELFHOST_ONLY_TABLES}}
+        self.assertEqual(found, KNOWN_INDEX_DIFFERENCES)
+        self.assertGreaterEqual(len(set(mine_idx) & set(theirs_idx)), 15)  # The parsers did read the indexes.
 
 
 class RankTest(unittest.TestCase):

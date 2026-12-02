@@ -2,7 +2,6 @@ import { axiosForBackend } from '@lark-apaas/client-toolkit/utils/getAxiosForBac
 import { snapshotQuery, type SnapshotAsk } from '@client/src/cv/snapshotQuery';
 import { buildHeader, noteServed } from '@client/src/cv/webBuild';
 import type {
-  HomeResponse,
   LocateResponse,
   OutboxRequest,
   OutboxResponse,
@@ -17,7 +16,6 @@ import type {
   UsageDetailResponse,
   UsageResponse,
   SnapshotResponse,
-  TopicDetailResponse,
   TurnsResponse,
   UploadDoneResponse,
   UploadPartRequest,
@@ -47,7 +45,7 @@ const extra = (o?: ReqOpts): { headers?: Record<string, string>; signal?: AbortS
 
 /** K1：快照（含专项增量、data_rev）；带 rev 且没变时服务端只回 { unchanged, data_rev, synced_at }（SnapshotUnchanged） */
 /** K1、K7（T1082 二期）：服务端真正发出来的快照（questions_unchanged 时没有 questions）和“没变”的短回执，类型在 shared */
-export type { SnapshotWire, SnapshotReply } from '@shared/api.interface';
+export type { SnapshotReply } from '@shared/api.interface';
 /** K2：话题轮次分页（limit、before），has_more 是还有更早的 */
 export type TurnsWire = TurnsResponse;
 /** K3：大厅分页（limit、before），has_more 是还有更早的 */
@@ -112,18 +110,9 @@ export async function fetchSearch(q: string): Promise<SearchHit[]> {
   return res.data as SearchHit[];
 }
 
-/* 旧接口（服务端仍保留，页面不再用） */
-export async function fetchHome(): Promise<HomeResponse> {
-  const res = await axiosForBackend({ url: '/api/home', method: 'GET' });
-  return res.data as HomeResponse;
-}
 export async function fetchProject(key: string, o: ReqOpts = {}): Promise<ProjectDetailResponse> {
   const res = await axiosForBackend({ url: `/api/projects/${encodeURIComponent(key)}`, method: 'GET', ...extra({ intent: 'user', ...o }) });
   return res.data as ProjectDetailResponse;
-}
-export async function fetchTopic(key: string): Promise<TopicDetailResponse> {
-  const res = await axiosForBackend({ url: `/api/topics/${encodeURIComponent(key)}`, method: 'GET' });
-  return res.data as TopicDetailResponse;
 }
 
 export async function postOutbox(body: OutboxRequest): Promise<OutboxResponse> {

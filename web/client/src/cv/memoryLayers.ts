@@ -142,19 +142,9 @@ export function carriedCount(list: readonly MemoryItem[]): number | null {
   return list.some((m: MemoryItem) => typeof m.carried === 'boolean') ? list.filter((m: MemoryItem) => m.carried === true).length : null;
 }
 
-/** 一条能做的纠正：作废（只有专项记忆，同专项卡上的“删”）、改条件、只限当次、确认长期；失效了的都不能 */
-export function fixesFor(m: MemoryItem, scope: 'project' | 'topic'): { forget: boolean; scope: boolean; once: boolean; confirm: boolean } {
-  const ok: boolean = !!m.id && isLive(m);
-  const layer: LayerKey = layerOf(m);
-  const shaped: boolean = layer === 'rule' || layer === 'decision';
-  return {
-    // 作废同专项卡上的“删”：历史记录里做完、被替代的也能删；已经作废的不能
-    forget: !!m.id && m.valid !== 'void' && scope === 'project',
-    scope: ok && shaped,
-    once: ok && shaped,
-    // 已确认的规则（主人原话、对上了出处）不用再确认；别的（待核对参考、你定的当前决定、没出处的原话）都能由你确认成长期
-    confirm: ok && shaped && !(partOf(m) === 'confirmed' && levelOf(m) === 'owner'),
-  };
+/** 能不能作废（「不对」）：只有专项记忆，同专项卡上的“删”；历史记录里做完、被替代的也能删，已经作废的不能 */
+export function canForget(m: MemoryItem, scope: 'project' | 'topic'): boolean {
+  return !!m.id && m.valid !== 'void' && scope === 'project';
 }
 
 /** “查看原文”能去哪：出处有话题（和第几轮）、消息 id 或题才有 */

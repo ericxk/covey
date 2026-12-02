@@ -1,6 +1,6 @@
 /* 一轮带的图片（TurnImages.tsx）：消息里的缩略图和看大图 */
 /* 带图的气泡：图占一整行，排在正文后面；时间放在最后、图下面靠右 */
-.um.has-img>.tis,.a-said .tis,.um.has-img>.tis-shown{flex-basis:100%}
+.um.has-img>.tis,.um.has-img>.tis-shown{flex-basis:100%}
 .um.has-img>.tis,.um.has-img>.tis-shown{order:1}
 .um.has-img>.tm{order:2}
 .tis{margin-top:8px;display:flex;gap:6px}

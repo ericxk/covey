@@ -13,6 +13,7 @@ import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
+import { createRequire } from 'node:module';
 
 const WEB = new URL('../', import.meta.url).pathname;
 const MAIN = join(WEB, 'dist-selfhost/server/selfhost/main.js');
@@ -1193,4 +1194,31 @@ test('证书换了（自己的证书续期）：不重启，下次检查就地�
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('500（T1161 D3）：生产环境（妙搭、自托管）不把调用栈和原因回给浏览器，只有 NODE_ENV=development 才带', () => {
+  const { GlobalExceptionFilter } = createRequire(import.meta.url)(join(WEB, 'dist-selfhost/server/common/filters/exception.filter.js'));
+  const answer = (env) => {
+    const saved = process.env.NODE_ENV;
+    process.env.NODE_ENV = env;
+    try {
+      const res = { headersSent: false, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
+      new GlobalExceptionFilter().catch(new Error('boom at /absolute/secret/path.ts', { cause: 'db down' }), { switchToHttp: () => ({ getResponse: () => res }) });
+      return res;
+    } finally {
+      if (saved === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = saved;
+    }
+  };
+  for (const env of ['production', 'test', '']) {
+    const r = answer(env);
+    assert.equal(r.code, 500, env);
+    assert.equal(r.body.error.message, '服务器内部错误');
+    assert.equal('stack' in r.body.error, false, `${env}：不带调用栈`);
+    assert.equal('cause' in r.body.error, false, `${env}：不带原因`);
+    assert.doesNotMatch(JSON.stringify(r.body), /absolute|boom|db down/u);
+  }
+  const dev = answer('development');
+  assert.match(dev.body.error.stack, /boom/u, '开发环境照旧带调用栈');
+  assert.equal(dev.body.error.cause, 'db down');
 });

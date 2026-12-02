@@ -15,7 +15,7 @@ export interface PostgresJsDatabase {
 
 export const NEED_LOGIN = 'selfhost:need_login';
 
-/** 平台上靠它挂登录校验；自托管里 /api 的会话校验在 auth.middleware.ts，这里只留标记 */
+/** 平台上靠它挂登录校验；自托管里 /api 的会话校验在 guards.ts 的 apiGuard，这里只留标记 */
 export function NeedLogin(): ClassDecorator & MethodDecorator {
   return SetMetadata(NEED_LOGIN, true);
 }

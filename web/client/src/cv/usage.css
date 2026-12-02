@@ -23,12 +23,8 @@
 &.light .ub-tip{background:var(--s1);box-shadow:0 8px 22px -10px rgba(20,25,45,.28)}
 
 /* ---------- 看板右栏：本周用量 ---------- */
-.nb-ph .nb-more{margin-left:auto;font-size:12px;font-weight:400;letter-spacing:0;color:var(--t3)}
-.nb-ph .nb-more:hover{color:var(--t1)}
-.nb-usage .ub{margin-top:10px}
 
 /* ---------- 用量页（T1010：选哪几天、按话题 / 专项 / 模型 / Harness 拆开、每天） ---------- */
-.us-page{display:flex;flex-direction:column;flex:1;min-height:0}
 .us-col{max-width:880px;margin:0 auto;padding:16px 24px 48px}
 /* 设置右栏里的用量（T1001）：宽度、边距跟设置页的内容区走 */
 .cv .us-col.us-in{max-width:none;margin:0;padding:0 0 40px}
@@ -73,7 +69,6 @@
 .us-mt button{border:0;background:transparent;color:var(--t4,var(--t3));font:inherit;font-size:11.5px;padding:2px 7px;border-radius:5px;cursor:pointer}
 .us-mt button:hover{color:var(--t1)}
 .us-mt button[aria-pressed="true"]{color:var(--t1);background:var(--s3)}
-.us-note{font-size:11.5px;color:var(--t4,var(--t3));margin-top:6px}
 /* 拆分：页签一行，下面一行一项：名字、横条（一个色，ranked bars）、数 */
 .us-break{margin-top:26px}
 .us-tabs{display:flex;gap:18px;border-bottom:1px solid var(--line);margin-bottom:4px}

@@ -39,7 +39,7 @@
 & .hint{display:none}
 
 /* ---------- 右栏：检查器，安静一点 ---------- */
-& .a-rail h3,& .a-rail .a-rh{font-size:11px;letter-spacing:.04em;color:var(--t4)}
+& .a-rail h3{font-size:11px;letter-spacing:.04em;color:var(--t4)}
 
 /* ---------- 看板：结论带同上；要你处理从两列卡片改成一列收件箱（左状态和时长、中间标题和原因、右边按钮） ---------- */
 & .nb-band{background:var(--s2);box-shadow:none;border:0}

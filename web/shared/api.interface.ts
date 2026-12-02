@@ -1,19 +1,11 @@
-/* 前后端共享的类型。字段名照 CONTRACT.md（snake_case 保持不变）。 */
+/* 前后端共享的类型和 Covey ↔ 网页的数据约定。字段名照 docs/web.md「数据契约」（snake_case 保持不变）；
+ * 发件箱操作、同步条目类型、设置 what、memory_edit 的动作和几项上限由 tests/test_overhaul_contract.py 和 Python 一侧对照。 */
 
-export const PROJECT_STATUSES = ['在做', '等你', '停住', '收起', '做完', '已取消'] as const;
-export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
-
-export const TOPIC_STATES = ['等你', '在做', '做完', '已停止', '失败', '空闲'] as const;
-export type TopicState = (typeof TOPIC_STATES)[number];
-
-/** memory_fix（v31）：三层记忆的纠正（改条件、只限当次、确认长期），见 MemoryFixPayload；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
-export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'memory_fix', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove'] as const;
+/** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
+export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
-
-export const OUTBOX_STATES = ['new', 'done', 'failed'] as const;
-export type OutboxState = (typeof OUTBOX_STATES)[number];
 
 /** collab（v31）：一次协作（多参与者的往返），见 CollabView。
  * login（自托管，T653）：主人在飞书对一个网页登录请求点了允许或拒绝，key 是请求 id，data 是 `{decision: 'approved' | 'denied', decided_at}`；妙搭模式没有这张表，收到就跳过 */
@@ -519,8 +511,6 @@ export interface OutboxPatched {
 /** K4（T1082）：请求头 X-Covey-Intent，告诉服务端这次取数为什么发：user 是点了按钮、进了页面（先排），poll 是定时轮询（默认），
  *  prefetch 是预取（库忙时让路）。不带等于 poll；POST /api/outbox、GET /api/outbox/:opId 不看它，总是先排 */
 export const INTENT_HEADER = 'X-Covey-Intent';
-export const REQUEST_INTENTS = ['user', 'poll', 'prefetch'] as const;
-export type RequestIntent = (typeof REQUEST_INTENTS)[number];
 
 /* ---- v1：快照、增量 turns、搜索 ---- */
 export type TopicKind = 'topic' | 'butler' | 'lead';
@@ -1435,17 +1425,6 @@ export interface SayPayload {
 export interface StopPayload {
   collab?: string;
 }
-/** memory_fix 的 what：scope 改适用范围或条件（带 applies）、once 只限当次、confirm 确认长期（只认主人） */
-export const MEMORY_FIXES = ['scope', 'once', 'confirm'] as const;
-export type MemoryFix = (typeof MEMORY_FIXES)[number];
-/** outbox kind=memory_fix 的 payload（v31）：专项记忆带 project_key，话题记忆带 topic_key（和发件行上的一致） */
-export interface MemoryFixPayload {
-  project_key?: string;
-  topic_key?: string;
-  entry_id: string;
-  what: MemoryFix;
-  applies?: string;
-}
 /** GET /api/locate?message_id=|question=：记忆的“查看原文”找那条消息或那道题在哪个话题的哪一轮；seq 不知道是 null */
 export interface LocateResponse {
   topic_key: string;
@@ -1643,7 +1622,6 @@ export interface OwnerSendDraft {
   /** 打开飞书里那张草稿卡的链接（拿得到才有） */
   link?: string;
 }
-export const CRITERION_STATES = ['满足', '没满足', '没查'] as const;
 export interface TurnCriterion {
   item: string;
   state: string;

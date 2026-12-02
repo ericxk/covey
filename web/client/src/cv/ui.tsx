@@ -1,8 +1,7 @@
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { AlertTriangle, Asterisk, Check, CheckCircle2, Clock, Code2, Loader2, Sparkles, User } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Clock, Loader2, User } from 'lucide-react';
 import { useMe } from '@client/src/hooks/use-workbench';
-import { harnessKind } from './lib';
 import { STATES, type ToneKey } from './look.gen';
 import './look.gen.css';
 
@@ -138,29 +137,6 @@ export const StateBar: React.FC<{ parts: [ToneKey, number][]; legend?: boolean }
   );
 };
 
-/** 进度条 progress：5px，按步数；在做时一道光从左扫到右，可能卡住时不扫、变橙 */
-export const Progress: React.FC<{ done: number; total: number; stuck?: boolean; live?: boolean }> = ({ done, total, stuck, live = true }) => {
-  if (total <= 0) return null;
-  const pct: number = Math.max(4, Math.min(100, (done / total) * 100));
-  return (
-    <div className={`nb-prog${stuck ? ' stuck' : ''}${live && !stuck ? ' live' : ''}`} role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}>
-      <i style={{ width: `${pct}%` }} />
-    </div>
-  );
-};
-
-export const Hx: React.FC<{ harness: string; lead?: boolean }> = ({ harness, lead }) => {
-  if (lead) {
-    return (
-      <span className="hxi lead">
-        <Sparkles />
-      </span>
-    );
-  }
-  const k: 'cx' | 'cl' = harnessKind(harness);
-  return <span className={`hxi ${k}`}>{k === 'cx' ? <Code2 /> : <Asterisk />}</span>;
-};
-
 /** 迷你折线（磁贴底部）；series 全 0 时不画 */
 export const Spark: React.FC<{ series: number[]; color: string; className?: string; h?: number }> = ({ series, color, className, h = 26 }) => {
   const id: string = useId().replace(/:/gu, '');
@@ -180,33 +156,6 @@ export const Spark: React.FC<{ series: number[]; color: string; className?: stri
       <path d={line} fill="none" stroke={color} strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
     </svg>
   );
-};
-
-export const Tile: React.FC<{
-  label: React.ReactNode;
-  value: React.ReactNode;
-  sub?: React.ReactNode;
-  cls?: string;
-  series?: number[];
-  color?: string;
-}> = ({ label, value, sub, cls, series, color }) => (
-  <div className={`tile ${cls ?? ''}`}>
-    <div className="k">{label}</div>
-    <div className="v">{value}</div>
-    <div className="sub">{sub}</div>
-    {series ? <Spark series={series} color={color ?? 'var(--accent-t)'} /> : null}
-  </div>
-);
-
-/** “18 分 52 秒”拆成数字加小字单位 */
-export const DurValue: React.FC<{ sec: number | null }> = ({ sec }) => {
-  if (sec === null || !Number.isFinite(sec)) return <>—</>;
-  const s: number = Math.round(sec);
-  const h: number = Math.floor(s / 3600);
-  const m: number = Math.floor((s % 3600) / 60);
-  if (h > 0) return <>{h}<small>小时</small>{m}<small>分</small></>;
-  if (m > 0) return <>{m}<small>分钟</small></>;
-  return <>{s}<small>秒</small></>;
 };
 
 /** 当前登录用户的头像：名字第一个字；取不到时是中性图标，不编名字 */

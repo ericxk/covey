@@ -319,6 +319,21 @@ def sync_avatars() -> None:
         raise StepFailed(f"拷头像失败：{(proc.stderr or proc.stdout).strip()[-400:]}（要在 covey 仓库里的 web/ 跑本脚本）", 2)
 
 
+def overlay_files(src: Path) -> list[Path]:
+    """web/ 里要覆盖进应用仓库的文件：顶层的 OVERLAY_SKIP、dist*、.env* 跳过，而且不往里走（检出里装了依赖时，
+    把 node_modules 也 rglob 一遍要列几十万个文件，在网络盘上要好几分钟）。顶层的目录软链接和以前一样不跟进去。"""
+    out: list[Path] = []
+    for top in sorted(src.iterdir()):
+        name = top.name
+        if name in OVERLAY_SKIP or name.startswith("dist") or name.startswith(".env"):
+            continue
+        if top.is_dir() and not top.is_symlink():
+            out.extend(p for p in sorted(top.rglob("*")) if p.is_file())
+        elif top.is_file():
+            out.append(top)
+    return out
+
+
 def overlay(src: Path, repo: Path) -> None:
     """把 web/ 覆盖进应用仓库：client、server、shared 三个目录照 web/ 镜像（删模板残留），其余只覆盖不删。
     .env 不拷 web/ 里的（本机的 .env 是各人自己的），用 .env.example 生成应用仓库的 .env。"""
@@ -328,12 +343,8 @@ def overlay(src: Path, repo: Path) -> None:
         for p in theirs:
             if p.relative_to(repo).as_posix() not in ours:
                 p.unlink()
-    for path in sorted(src.rglob("*")):
+    for path in overlay_files(src):
         rel = path.relative_to(src)
-        if rel.parts[0] in OVERLAY_SKIP or rel.parts[0].startswith("dist") or not path.is_file():
-            continue
-        if rel.parts[0].startswith(".env"):
-            continue
         dst = repo / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, dst)

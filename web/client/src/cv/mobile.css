@@ -81,8 +81,6 @@
 .cv .tl-m{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:6px;min-width:36px;font:12px/1 var(--mono);color:var(--t3)}
 .cv .tl-m .a-blue{position:static}
 .cv .tl-empty{margin:0;padding:10px 16px 14px;font-size:13px;color:var(--t3)}
-.cv .tl-more{display:flex;justify-content:center;padding:8px 0 4px}
-.cv .tl-more button{height:36px;padding:0 14px;border:0;border-radius:18px;background:var(--s2);color:var(--t2);font-size:13px}
 .cv .tl-deep{display:flex;align-items:center;gap:10px;margin:8px 12px;padding:0 14px;height:48px;border:1px solid var(--line2);border-radius:12px;color:var(--t1);font-size:14px;text-decoration:none}
 .cv .tl-deep svg{width:16px;height:16px;color:var(--a1)}
 

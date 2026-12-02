@@ -75,9 +75,8 @@ test('包 B 的推送（app/web_collect.py memory_row）：按 part 分段，风
   assert.equal(M.carriedWord(list[1]), '话题下一轮不带（超出这一段的篇幅）');
   assert.equal(M.quoteOf(list[0]), '以后对跑都带基线');
   assert.deepEqual(M.originOf(list[3]), { question: 'abcd', item: 'q1', index: 0, topic: 'k586', topic_number: 586 });
-  // 确认长期：已确认的规则不用；你定的当前决定、待核对参考都能
-  assert.deepEqual(list.slice(0, 5).map((x) => M.fixesFor(x, 'project').confirm), [false, true, true, true, true]);
-  assert.deepEqual(M.fixesFor(list[5], 'project'), { forget: true, scope: false, once: false, confirm: false });
+  // 历史记录里被替代的也能作废
+  assert.equal(M.canForget(list[5], 'project'), true);
 });
 
 test('适用范围和条件：一句话或分开写的几项', () => {
@@ -86,18 +85,17 @@ test('适用范围和条件：一句话或分开写的几项', () => {
   assert.equal(M.appliesText(undefined), '');
 });
 
-test('纠正：有效的才能改；作废只有专项记忆；已确认的规则不用再确认长期；历史记录不改条件', () => {
+test('作废（不对）：只有专项记忆；已经作废的、没有 id 的不能；改条件、只限当次、确认长期已去掉（memory_fix 下线，T1161）', () => {
   const rule = m('r', { layer: 'rule', level: 'owner' });
-  const ref = m('f', { layer: 'rule', level: 'agent' });
   const dec = m('d', { layer: 'decision', level: 'agent' });
   const his = m('h', { layer: 'history', level: 'owner' });
   const dead = m('x', { layer: 'rule', level: 'agent', valid: 'void' });
-  assert.deepEqual(M.fixesFor(rule, 'project'), { forget: true, scope: true, once: true, confirm: false });
-  assert.deepEqual(M.fixesFor(ref, 'project'), { forget: true, scope: true, once: true, confirm: true });
-  assert.deepEqual(M.fixesFor(dec, 'topic'), { forget: false, scope: true, once: true, confirm: true });
-  assert.deepEqual(M.fixesFor(his, 'project'), { forget: true, scope: false, once: false, confirm: false });
-  assert.deepEqual(M.fixesFor(dead, 'project'), { forget: false, scope: false, once: false, confirm: false });
-  assert.deepEqual(M.fixesFor({ text: '没有 id', layer: 'rule' }, 'project').forget, false);
+  assert.equal(M.canForget(rule, 'project'), true);
+  assert.equal(M.canForget(dec, 'topic'), false);
+  assert.equal(M.canForget(his, 'project'), true);
+  assert.equal(M.canForget(dead, 'project'), false);
+  assert.equal(M.canForget({ text: '没有 id', layer: 'rule' }, 'project'), false);
+  assert.equal('fixesFor' in M, false);
 });
 
 test('查看原文：出处有话题、消息 id 或题才有', () => {

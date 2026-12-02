@@ -72,7 +72,6 @@ export const OP_NAME: Record<string, string> = {
   reopen: '继续专项',
   forget: '作废记忆',
   switch: '换配置',
-  memory_fix: '纠正记忆',
   recover: '接着做',
   dismiss: '不管了',
   tidy: '整理',

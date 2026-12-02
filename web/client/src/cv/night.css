@@ -8,7 +8,6 @@
   --t1:var(--lk-ink);--t2:color-mix(in srgb,var(--lk-ink) 55%,var(--lk-muted));--t3:var(--lk-muted);
   --a1:var(--lk-brand);--a2:var(--lk-brand);--accent-t:var(--lk-brand);
   --wait:var(--st-waiting);--run:var(--st-running);--done:var(--st-result);--fail:var(--st-stopped);--stop:var(--st-done);
-  --num:var(--mono);
 }
 &.light{
   --a1:#4B52E0;--a2:#4B52E0;--accent-t:#4B52E0;
@@ -31,11 +30,9 @@
 
 /* ---------- 看板 ---------- */
 .nb-scroll{padding:22px 28px 32px}
-.nb-mono,.nb-n,.nb-big,.nb-meta,.nb-tno{font-variant-numeric:tabular-nums}
+.nb-n,.nb-meta,.nb-tno{font-variant-numeric:tabular-nums}
 .nb-tno{font:12px var(--mono);color:var(--t3)}
 .nb-meta{font-size:12px;color:var(--t3)}
-.nb-note{color:var(--t3);font-size:12.5px}
-.nb-clamp1{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nb-clamp2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 
 /* 结论带：深色页面上一块上亮下暗的真渐变，1px 细边，没有光球、没有外圈光晕 */
@@ -82,12 +79,6 @@
 .nb-inl{margin:0;flex:1;min-width:0;color:var(--t3);font-size:12.5px}
 .nb-res{padding:9px 12px}
 
-/* 进度条：5px，靛色渐变；在做时一道光从左扫到右（2s），可能卡住时不扫、变橙 */
-.nb-prog{position:relative;display:block;height:5px;border-radius:3px;background:color-mix(in srgb,var(--line) 80%,transparent);overflow:hidden;margin:9px 0 0 15px}
-.nb-prog i{position:relative;display:block;height:100%;border-radius:3px;overflow:hidden;background:linear-gradient(90deg,color-mix(in srgb,var(--a1) 55%,transparent),var(--a1))}
-.nb-prog.live i::after{content:"";position:absolute;top:0;bottom:0;left:0;width:40%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent);animation:nb-sweep 2s linear infinite}
-.nb-prog.stuck i{background:var(--st-stuck)}
-
 .nb-updated{margin-top:6px;font-size:12px;color:var(--t3);font-variant-numeric:tabular-nums}
 .nb-updated.stale{color:var(--st-waiting)}
 .nb-synced{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--t3)}
@@ -97,17 +88,12 @@
 .nb-panel{border:1px solid var(--line);border-radius:12px;background:var(--s1);padding:12px 14px}
 .nb-ph{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;margin:0 0 8px;color:var(--t1)}
 .nb-ph em{font-style:normal;font-weight:400;font-size:12px;color:var(--t3)}
-.nb-big{font:600 26px/1.25 var(--mono);color:var(--t1);letter-spacing:-.3px}
-.nb-big small{font:400 12px var(--font);color:var(--t3)}
-.nb-spark{display:block;width:100%;height:40px;margin-top:8px}
-.nb-days{display:flex;justify-content:space-between;font-size:10.5px;color:var(--t3);margin-top:2px}
 .nb-mrail{display:flex;flex-direction:column;gap:12px;margin-top:6px}
 
 /* 底部标签栏：只在 <768px */
 .nb-tabs{display:none}
 }
 
-@keyframes nb-sweep{from{transform:translateX(-100%)}to{transform:translateX(260%)}}
 @keyframes nb-slidein{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
 
 /* 768–1023px：右栏挪到主栏下面（由 Board 渲染进 .nb-mrail）；这个宽度走手机布局，没有侧栏 */
@@ -138,4 +124,4 @@
 .cv.m .nb-tabs svg{width:20px;height:20px}
 .cv.m .nb-tabs .on{color:var(--a1)}
 .cv.m .nb-tabs em{position:absolute;top:6px;left:calc(50% + 6px);font:600 10px/16px var(--mono);font-style:normal;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--st-waiting);color:#111}
-@media (prefers-reduced-motion:reduce){.cv .nb-prog.live i::after,.cv .dot.tone-waiting,.cv .dot.tone-stopped,.cv .nb-act{animation:none!important}}
+@media (prefers-reduced-motion:reduce){.cv .dot.tone-waiting,.cv .dot.tone-stopped,.cv .nb-act{animation:none!important}}

@@ -65,7 +65,8 @@ test('并不进去就返回 null（调用方改取整份）：没有上一份、
 test('服务端：since、cursor、keys、partial 和 wait 都在，不带参数时和以前一样', () => {
   const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'modules', 'workbench');
   const q = readFileSync(join(dir, 'workbench.query.service.ts'), 'utf8');
-  assert.match(q, /async snapshot\(sinceRaw: string \| null = null\)/u);
+  // 不带参数的 /api/snapshot 走 snapshotFor 的默认值（旧的 snapshot() 透传没人调，T1161 删了）
+  assert.match(q, /async snapshotFor\(sinceRaw: string \| null = null, opts: SnapshotOptions = \{\}\)/u);
   assert.match(q, /partial: true as const, keys:/u);
   assert.match(q, /make_interval\(secs => \$\{CURSOR_OVERLAP_S\}\)/u);
   assert.match(q, /select topic_key from turns where _updated_at > /u);

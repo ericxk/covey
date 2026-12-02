@@ -334,4 +334,3 @@ export const TidyPanel: React.FC = () => {
     </section>
   );
 };
-export default TidyPanel;

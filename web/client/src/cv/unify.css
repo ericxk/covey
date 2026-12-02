@@ -5,7 +5,7 @@
 & .dot.tone-waiting,& .dot.tone-stopped{animation:none}
 
 /* ---------- 跳到某一轮、某次协作、搜索命中：用品牌色框，不用等你的橙色（橙色只说等你和可能卡住，docs/ui.md 2.2） ---------- */
-& .a-turn.hl,& .cb.hl,& .rm-relay.hl{box-shadow:0 0 0 2px color-mix(in srgb,var(--a1) 70%,transparent)}
+& .cb.hl,& .rm-relay.hl{box-shadow:0 0 0 2px color-mix(in srgb,var(--a1) 70%,transparent)}
 & mark.a-hit{background:color-mix(in srgb,var(--a1) 26%,transparent);color:inherit;border-radius:3px}
 
 /* ---------- 看板：卡和行里的 T 号头像（--tw 是最长号码的字数，Board.tsx 算），管家、负责人是头像 ---------- */
@@ -45,12 +45,12 @@
 /* 在做：转圈（T749，主人 11-24 定）。实心的小蓝点换成一圈细环在转：底环是状态色 30%，半圈弧是状态色，线宽 2px（Chrome 把 1.5px 的边框取整成 1px，太细），1.2 秒一圈、匀速。
    侧栏 T 号块、专项头像角上的那颗略大（9px），中间填侧栏底色，压住下面的块；别处跟着原来的大小。
    在做的个数不限，不算进“一屏同时在动的不超过 3 个”（docs/ui.md 第 9 节）；系统设了减少动态效果时不转，画回实心点 */
-.cv .dot.tone-running,.cv .a-project-avatar i.tone-running,.cv .a-lead i.tone-running{background:transparent;border:2px solid color-mix(in srgb,var(--c) 30%,transparent);
+.cv .dot.tone-running,.cv .a-project-avatar i.tone-running{background:transparent;border:2px solid color-mix(in srgb,var(--c) 30%,transparent);
   border-top-color:var(--c);border-right-color:var(--c);animation:spin-l 120s linear infinite;display:inline-block;contain:strict;will-change:transform}
 .cv .a-tlogo .dot.tone-running{width:9px;height:9px;right:-4px;bottom:-4px;background:var(--side)}
 .cv .ss-pic .dot.tone-running{width:9px;height:9px;right:-3px;bottom:-3px;background:var(--side)}
 .cv .a-project-avatar i.tone-running{width:8px;height:8px;right:-2px;bottom:-2px;background:var(--side)}
 @media (prefers-reduced-motion:reduce){
-  .cv .dot.tone-running,.cv .a-project-avatar i.tone-running,.cv .a-lead i.tone-running,.cv .a-tlogo .dot.tone-running,.cv .ss-pic .dot.tone-running{animation:none;border:0;background:var(--c)}
+  .cv .dot.tone-running,.cv .a-project-avatar i.tone-running,.cv .a-tlogo .dot.tone-running,.cv .ss-pic .dot.tone-running{animation:none;border:0;background:var(--c)}
   .cv :is(.livefold,.livepill,.ov2-now) .dot.tone-running{width:7px;height:7px}
 }

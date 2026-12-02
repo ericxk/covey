@@ -58,7 +58,8 @@ jobs:
           python -B scripts/test_map.py run --why ci-retry $modules
 
   web:
-    # The web workbench (web/): lint, its unit tests and the self-hosted build.
+    # The web workbench (web/): lint, its unit tests, the generated look files, the one-command deploy script's tests and both
+    # builds (the hosted app's and the self-hosted one).
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -84,5 +85,15 @@ jobs:
             npm run "$name"
             echo "::endgroup::"
           done
+      - name: Generated look files
+        # look.gen.ts and look.gen.css are made from look.json by scripts/gen-look.mjs; a change to one alone fails here.
+        run: node scripts/gen-look.mjs --check
+      - name: Deploy script tests
+        # The one-command deploy to the app platform (web/deploy/, docs/web.md) against a fake lark-cli and local git
+        # repositories: no network, no Feishu (npm run check:deploy, Python's unittest).
+        run: npm run check:deploy
+      - name: Build (hosted app)
+        # What the hosted app's own build runs (scripts/build.sh): the server, then the client with the platform's Vite preset.
+        run: npm run build:hosted
       - name: Build (self-hosted)
         run: npm run build:selfhost

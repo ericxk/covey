@@ -10,9 +10,9 @@ export interface ApiErrorResponse {
     details?: string;
     /** 字段验证错误 */
     fieldErrors?: Record<string, string[]>;
-    /** 调用栈（仅开发环境） */
+    /** 调用栈（仅开发环境，NODE_ENV=development） */
     stack?: string;
-    /** 错误原因 */
+    /** 错误原因（仅开发环境） */
     cause?: string;
     /** 错误发生时间 */
     timestamp?: number;

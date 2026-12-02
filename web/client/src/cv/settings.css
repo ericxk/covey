@@ -191,7 +191,6 @@
 .cv .st-cell .st-wait{color:var(--t3)}
 .cv .st-cell.upd{opacity:.7}
 .cv .st-cell>.st-c>.st-pop,.cv .st-cell .st-pop{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:5;padding:6px 10px;border:1px solid var(--fail);border-radius:8px;background:var(--s1);color:var(--fail);font-size:12px;line-height:1.5;box-shadow:0 4px 14px rgba(0,0,0,.25);overflow-wrap:anywhere;grid-column:auto!important;padding:6px 10px!important}
-@keyframes st-spin{to{transform:rotate(360deg)}}
 
 /* 辅助模型（T884）：名字下面一行现在实际用的模型；最近一次（T1001：常开，不再收在“看明细”里）紧跟在它那一行下面、同一张卡里，
    四列：功能、结果（连原因和兜底）、耗时、时间。成功绿，没成但有兜底（超时按新开处理）橙，要处理的红，没调模型灰 */

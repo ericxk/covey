@@ -2,9 +2,6 @@
 // 只放纯函数（node --test scripts/usage.test.mjs 直接测），画在 UsageBars.tsx、UsagePage.tsx、Board.tsx。
 import type { UsageDay, UsageFigures, UsageResponse, UsageSpan } from '@shared/api.interface';
 
-/** 用量页能选的几段：最近 7、30、90 天（含今天），和 Covey 合计的 spans 一一对应 */
-export const RANGES: readonly number[] = [7, 30, 90];
-
 const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 /** 2026-11-21 是星期几（0 是周日）；按日期本身算，和浏览器在哪个时区无关 */

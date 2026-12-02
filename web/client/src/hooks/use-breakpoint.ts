@@ -14,13 +14,3 @@ export function useIsDesktop(): boolean {
   }, []);
   return on;
 }
-
-/** 每隔 ms 重算一次“现在”，给“最后同步”的灰点用 */
-export function useNow(ms: number): number {
-  const [now, setNow] = useState<number>(() => Date.now());
-  useEffect(() => {
-    const id: number = window.setInterval(() => setNow(Date.now()), ms);
-    return () => window.clearInterval(id);
-  }, [ms]);
-  return now;
-}

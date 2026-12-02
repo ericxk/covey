@@ -23,7 +23,6 @@ export const STATES: Record<ToneKey, StateLook> = {
 export const TONE_KEYS: readonly ToneKey[] = ['waiting', 'stopped', 'stuck', 'result', 'running', 'queued', 'done', 'cancelled', 'idle'];
 /** 最急的那件在前：结论带先说它 */
 export const PRESSING: readonly ToneKey[] = ['waiting', 'stopped', 'stuck', 'result', 'running'];
-export const PROJECT: StateLook = { word: "专项", heading: "专项", group: 'back', web: '#A78BFA' };
 export const BRAND: string = '#7C83FF';
 /** 话题的身份色（core/look.py TOPIC_COLORS）：T 号头像的底色，深浅模式同一个，上面是白字；只分清是哪个话题，不说状态 */
 export const TOPIC_COLORS: readonly string[] = ['#BE185D', '#C2410C', '#A16207', '#4D7C0F', '#15803D', '#0F766E', '#0369A1', '#1D4ED8', '#4F46E5', '#6D28D9', '#A21CAF', '#475569'];

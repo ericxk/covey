@@ -82,7 +82,7 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   // v48：Covey 回执之前推了改过的周期任务；下一次、最近几次随后可能再推一次，再补取一会儿
   if (kind === 'schedule_save' || kind === 'schedule_remove') return { all: [{ t: 'schedules' }], follow: [{ t: 'schedules' }] };
   if (kind === 'tidy' || kind === 'tidy_decide') return { all: [{ t: 'tidy' }, { t: 'snapshot' }], follow: [{ t: 'tidy' }] };
-  if (kind === 'forget' || kind === 'memory_fix') return { all: [{ t: 'snapshot' }], follow: [] };
+  if (kind === 'forget') return { all: [{ t: 'snapshot' }], follow: [] };
   if (kind === 'launch') return { all: [{ t: 'snapshot' }], follow: [{ t: 'snapshot' }] };
   // stop：轮次里看到停下以后再取一次快照（T1130）。页头、停止钮、侧栏读快照，话题页的快照 2.5–4 秒才取一次，不补这一下，
   // 轮次已经停了，停止钮还要“正在停…”好几秒
@@ -280,7 +280,7 @@ export function patchedPulls(items: ReadonlyArray<{ type: string; key: string }>
 }
 
 /** 改记忆的几种操作：认不出是哪个专项的（改、删、挪已有条目只带条目 key）时，开着的专项页都重取详情 */
-export const MEMORY_OP_KINDS: readonly string[] = ['memory_edit', 'memory_fix', 'memory_undo', 'forget'];
+export const MEMORY_OP_KINDS: readonly string[] = ['memory_edit', 'memory_undo', 'forget'];
 /** projectsTouched 里的“认不出是哪个专项”：失效整个 ['project'] 前缀（只有开着的那一个专项页会重取） */
 export const ANY_PROJECT = '*';
 

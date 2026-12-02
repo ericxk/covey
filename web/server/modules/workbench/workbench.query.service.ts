@@ -5,7 +5,6 @@ import { sql } from 'drizzle-orm';
 import {
   isOutboxKind,
   isSyncType,
-  MEMORY_FIXES,
   PROXY_OPS,
   LAUNCH_RUN_MODES,
   UPLOAD_MAX_BYTES,
@@ -43,7 +42,6 @@ import {
   type SnapshotProject,
   type SnapshotReply,
   type SnapshotWire,
-  type SnapshotResponse,
   type SnapshotTopic,
   type ProjectCounts,
   type SyncRef,
@@ -939,11 +937,6 @@ export class WorkbenchQueryService {
     return out as SnapshotReply;
   }
 
-  /** 旧的调用（不带 K1 参数）：和以前一样的整份或增量快照 */
-  async snapshot(sinceRaw: string | null = null): Promise<SnapshotResponse> {
-    return (await this.snapshotFor(sinceRaw)) as SnapshotResponse;
-  }
-
   /** 增量 turns：seq > after 的，加上在跑的那一轮（每次都带）；after 省略 = 最近 200 轮 */
   /**
    * after：增量取数的起点（seq），只取它之后的和在跑的。since（上一次响应的 cursor）：另外带上这之后改过的轮次，排在在跑那一轮
@@ -1743,25 +1736,6 @@ export class WorkbenchQueryService {
       if (!str(req.project_key) || !str(payload.entry_id)) throw new BadRequestException('forget 要 project_key 和 entry_id');
       return;
     }
-    if (kind === 'memory_fix') {
-      // v31：三层记忆的纠正。专项记忆带 project_key、话题记忆带 topic_key（只带一个），payload 里也写一份
-      const project: string = str(req.project_key);
-      const topic: string = str(req.topic_key);
-      if (!project === !topic) throw new BadRequestException('memory_fix 要 project_key 或 topic_key（只带一个）');
-      if (!isId(payload.entry_id)) throw new BadRequestException('memory_fix 要 entry_id');
-      if (!(MEMORY_FIXES as readonly string[]).includes(str(payload.what))) throw new BadRequestException('memory_fix 的 what 只能是 scope、once 或 confirm');
-      if (payload.what === 'scope') {
-        const applies: string = str(payload.applies).trim();
-        if (!applies) throw new BadRequestException('改条件要写上适用的范围或条件');
-        if (Array.from(applies).length > 500) throw new BadRequestException('条件最多 500 字');
-        payload.applies = applies;
-      } else if (payload.applies !== undefined) {
-        throw new BadRequestException('只有改条件（scope）带 applies');
-      }
-      if (project) payload.project_key = project;
-      else payload.topic_key = topic;
-      return;
-    }
     if (kind === 'reopen') {
       if (!str(req.project_key)) throw new BadRequestException('reopen 要 project_key');
       return;
@@ -1828,5 +1802,3 @@ export class WorkbenchQueryService {
     }
   }
 }
-
-export { checkMemoryEdit } from './workbench.memory-edit';

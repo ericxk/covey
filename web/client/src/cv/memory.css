@@ -21,10 +21,6 @@
 .cv .a-mfix button:disabled{color:var(--t3);cursor:default;text-decoration:none}
 .cv .a-mfix button.bad{color:var(--t2)}
 .cv .a-mfix button.bad:hover{color:var(--fail)}
-.cv .a-mfix button.on{color:var(--accent-t);font-weight:600}
-.cv .a-mscope{margin-top:8px}
-.cv .a-mscope textarea{width:100%;box-sizing:border-box;padding:6px 8px;border-radius:7px;border:1px solid var(--line2);background:var(--s1);color:var(--t1);font:13px/1.5 inherit;resize:vertical}
-.cv .a-mscope textarea:focus{outline:none;border-color:var(--accent-t)}
 .cv .a-mgone{color:var(--t3)}
 .cv .a-mver{flex:none;margin-left:6px;font:10.5px var(--mono);color:var(--t3)}
 .cv .a-mquote{color:var(--t1)}

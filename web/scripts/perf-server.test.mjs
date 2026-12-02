@@ -258,6 +258,17 @@ test('退回 bytea：没有文件存储、库没有路径列、连着失败几�
   assert.equal(p.mode, 'file');
   p.noColumns();
   assert.equal(p.usable(), false);
+  assert.equal(logs.length, 2, '没有路径列记一行');
+  assert.match(logs[1], /42703/u);
+  p.noColumns();
+  assert.equal(logs.length, 2, '只记一次');
+  // 自托管（T1161 D2）：库本来没有路径列，一开始就走 bytea，不记日志
+  const quiet = [];
+  const selfhost = new BlobPlace(null, (m) => quiet.push(m)).knownWithoutColumns();
+  assert.equal(selfhost.columns, false);
+  assert.equal(selfhost.mode, 'db');
+  selfhost.noColumns();
+  assert.deepEqual(quiet, []);
   assert.equal(missingColumn({ code: '42703' }), true);
   assert.equal(missingColumn({ cause: { code: '42703' } }), true);
   assert.equal(missingColumn({ code: '42P01' }), false);

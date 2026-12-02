@@ -126,12 +126,9 @@
 .cv .ml-head span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cv .ml-head svg{width:13px;height:13px;flex:none}
 .cv .ml-head:hover{color:var(--t1)}
-.cv .ml-sec{margin:6px 0 0;font-size:11px;color:var(--t2)}
 .cv .ml-row{display:flex;align-items:baseline;gap:6px;min-width:0;padding:3px 0;font-size:13px;line-height:20px;color:var(--t1);text-decoration:none}
 .cv .ml-row:hover .ml-t{text-decoration:underline}
 .cv .ml-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cv .ml-more{font-size:12px;color:var(--t2);text-decoration:none}
-.cv .ml-more:hover{color:var(--t1)}
 
 /* B3：页首一句说明；待审核前面的小标签（授权橙、规矩品牌色、资料灰） */
 .cv .mc-intro{margin:8px 0 0;font-size:13px;line-height:20px;color:var(--t2);overflow-wrap:anywhere}
@@ -203,8 +200,7 @@
   .cv .mc-act,.cv .mc-ic{min-height:40px;min-width:40px}
   .cv .mc-link{min-height:40px;min-width:40px;display:inline-flex;align-items:center;justify-content:center}
   .cv .mc-sec-h{justify-content:flex-start}
-  .cv .ml-head,.cv .ml-row,.cv .ml-more{min-height:40px;align-items:center}
-  .cv .ml-more{display:flex}
+  .cv .ml-head,.cv .ml-row{min-height:40px;align-items:center}
   .cv .mc-pair{grid-template-columns:1fr}
   .cv .mc-gb{padding-left:8px}
   .cv .mc-ed-foot .mc-btn{flex:1 1 0}

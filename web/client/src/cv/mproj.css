@@ -2,8 +2,6 @@
 @media (max-width:767px){
   /* 没有负责人时的话题列表：空状态居中、行高够点 */
   .cv .a-pempty{padding:48px 24px;text-align:center;color:var(--t3);font-size:13px;line-height:1.7}
-  /* 全图：画布和点开话题的面板停在底部标签栏上面，“打开话题”“补充”不再被压住 */
-  .cv .gwrap{margin-bottom:calc(58px + env(safe-area-inset-bottom))}
   /* 时间轴（在简报里）：“现在”不盖住刻度 */
   .cv .rtl-ax{height:28px}
   .cv .rtl-ax span{top:10px}

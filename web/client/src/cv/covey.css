@@ -14,7 +14,6 @@
 @keyframes dotpulse{0%,100%{opacity:1}50%{opacity:.45}}
 @keyframes hatch{to{background-position:16px 0}}
 @keyframes bounce{0%,60%,100%{transform:translateY(0);opacity:.5}30%{transform:translateY(-3px);opacity:1}}
-@keyframes glowb{0%,100%{box-shadow:0 0 0 1px color-mix(in srgb,var(--c) 40%,transparent),0 0 18px -2px color-mix(in srgb,var(--c) 35%,transparent)}50%{box-shadow:0 0 0 1px color-mix(in srgb,var(--c) 70%,transparent),0 0 26px 0 color-mix(in srgb,var(--c) 50%,transparent)}}
 .cv{
 /* Covey 工作台 v3 样张：暗色为主，&.light 为浅色变体。
    字体（T741，参考 Codex 桌面版：系统界面字体在前）：英文和数字在 Mac、iOS 上是 SF Pro，Windows 上是 Segoe UI，别处用自带的 Inter；
@@ -34,7 +33,6 @@
   --wait:#f5b13d;--run:#5b9dff;--done:#3ecf8e;--fail:#ff6b6b;--stop:#8f94a2;
   --grid:rgba(255,255,255,.022);--glow:.16;--hover:rgba(255,255,255,.045);--sel:rgba(255,255,255,.075);
   --shadow:0 1px 0 rgba(0,0,0,.4),0 8px 24px -12px rgba(0,0,0,.6);
-  --canvas:#0a0c10;--dot:rgba(255,255,255,.07);
 }
 &.light{
   --bg:#f2f3f7;--side:#eaecf1;--s1:#ffffff;--s2:#f7f8fb;--s3:#eef0f5;--s4:#e4e7ee;
@@ -44,7 +42,6 @@
   --wait:#b45309;--run:#2563eb;--done:#15803d;--fail:#dc2626;--stop:#5b6172;
   --grid:rgba(20,25,45,.035);--glow:.1;--hover:rgba(20,25,45,.045);--sel:rgba(20,25,45,.07);
   --shadow:0 1px 2px rgba(20,25,45,.06),0 8px 24px -14px rgba(20,25,45,.25);
-  --canvas:#f5f6fa;--dot:rgba(20,25,45,.09);
 }
 *{box-sizing:border-box}
 
@@ -152,7 +149,6 @@ a{color:inherit;text-decoration:none}
 .tile .v small{font-size:11px;font-weight:400;color:var(--t3);margin-left:2px}
 .tile .sp{position:absolute;left:0;right:0;bottom:0;height:26px;width:100%}
 .mini{width:300px;flex:none;position:relative;border-radius:11px;background:linear-gradient(180deg,var(--s3),var(--s2));border:1px solid var(--line);box-shadow:var(--hi);overflow:hidden}
-.mini .cap{position:absolute;left:10px;top:6px;font-size:11px;color:var(--t3);display:flex;align-items:center;gap:6px;z-index:1}
 .mini svg.g{width:100%;height:100%;display:block}
 .mini text{font-family:var(--font)}
 
@@ -260,7 +256,6 @@ a{color:inherit;text-decoration:none}
 .legend i{display:inline-block;width:14px;height:0;border-top:2px dashed var(--c);margin-right:6px;vertical-align:middle}
 .drawer{position:absolute;right:0;top:0;bottom:0;width:316px;z-index:4;background:var(--s1);border-left:1px solid var(--line2);box-shadow:-20px 0 40px -20px rgba(0,0,0,.5);display:flex;flex-direction:column}
 .drawer .dh{padding:14px 16px 10px;border-bottom:1px solid var(--line)}
-.calls{padding:0 16px}
 .call{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--line);font-size:12px}
 .call .ic{width:22px;height:22px;border-radius:6px;background:var(--s3);display:grid;place-items:center;color:var(--t2)}
 .call .ic svg{width:12px;height:12px}
@@ -314,25 +309,20 @@ a{color:inherit;text-decoration:none}
 .nowl::before{content:"";position:absolute;top:-3px;left:-3px;width:7px;height:7px;border-radius:50%;background:var(--run)}
 
 /* ---------- 看板 ---------- */
-.bd{flex:1;min-height:0;display:flex;gap:12px;padding:14px 20px 0}
 .bc{position:relative;padding:11px 12px 10px;border-radius:12px;background:linear-gradient(180deg,var(--s3),var(--s2));border:1px solid var(--line);box-shadow:var(--hi);overflow:hidden;transition:transform .2s var(--ease),border-color .2s}
 .bc:hover{transform:translateY(-2px);border-color:var(--line2)}
 .bc .l1{display:flex;align-items:center;gap:7px}
 .bc .l1 .tid{font:11px var(--mono);color:var(--t3)}.bc .l1 .sp{flex:1}
 .bc h3{font-size:13px;font-weight:600;margin:5px 0 2px;line-height:1.4}
-.bc .pj{font-size:11px;color:var(--t3);display:flex;align-items:center;gap:6px}
 .bc .q{margin-top:8px;padding:7px 9px;border-radius:8px;font-size:12px;color:var(--t1);background:color-mix(in srgb,var(--wait) 9%,var(--s1));border:1px solid color-mix(in srgb,var(--wait) 26%,transparent);line-height:1.5}
 .bc .cur{margin-top:8px;font-size:12px;color:var(--t2);display:flex;align-items:center;gap:6px}
 .bc .cur svg{width:12px;height:12px;color:var(--run);animation:spin-l 120s linear infinite}
 .bc .prog{margin-top:7px;height:4px;border-radius:2px;background:var(--s4);overflow:hidden;position:relative}
 .bc .prog i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:linear-gradient(90deg,var(--run),#9ec5ff,var(--run));background-size:200% 100%;animation:shimmer 1.2s linear infinite;box-shadow:0 0 10px var(--run)}
-.bc .ft{display:flex;align-items:center;gap:10px;margin-top:9px;font-size:11px;color:var(--t3)}
-.bc .ft .sp{flex:1}
 .bc.wait{border-color:color-mix(in srgb,var(--wait) 38%,transparent);box-shadow:var(--hi),0 0 26px -14px var(--wait)}
 .bc.wait::after{content:"";position:absolute;top:0;bottom:0;width:30%;left:0;background:linear-gradient(100deg,transparent,rgba(255,255,255,.05),transparent);animation:sweep 3.6s ease-in-out infinite;pointer-events:none}
 .bc.run{--c:var(--run);border-color:color-mix(in srgb,var(--run) 30%,transparent);box-shadow:var(--hi),0 0 24px -14px var(--run)}
 .bc .res{margin-top:6px;font-size:12px;color:var(--t2);line-height:1.5}
-.bc .bt{display:flex;gap:6px;margin-top:9px}
 .tick{width:268px;flex:none;display:flex;flex-direction:column;min-height:0}
 .tick .th{display:flex;align-items:center;gap:8px;padding:0 2px;height:22px;margin-bottom:8px}
 .tick .th b{font-size:13px}
@@ -364,9 +354,6 @@ a{color:inherit;text-decoration:none}
 .mcomp .send{width:40px;height:40px;border-radius:50%;flex:none}
 
 /* ---------- 补充（v3 样张） ---------- */
-.hxi{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;color:#fff;flex:none}
-.hxi svg{width:12px;height:12px;stroke-width:2}
-.hxi.cl{background:linear-gradient(135deg,#e5895c,#c4623a)}.hxi.cx{background:linear-gradient(135deg,#19b08a,#0b7a5e)}.hxi.lead{background:linear-gradient(135deg,var(--a1),var(--a2))}
 .mi .wrong{opacity:0;margin-left:auto;padding:0 7px;height:18px;line-height:17px;border-radius:5px;border:1px solid var(--line2);color:var(--t2);font-size:11px;transition:opacity .15s}
 .mi:hover .wrong,.mi.hov .wrong{opacity:1}
 @media (hover:none){.mi .wrong{opacity:1}}
@@ -384,22 +371,10 @@ a{color:inherit;text-decoration:none}
 .tile .sub{position:relative;z-index:1;font-size:11px;color:var(--t3);margin-top:1px;white-space:nowrap}
 .tile .sp{left:auto;right:0;width:52%;opacity:.9}
 .tile.big{height:84px}
-.lr{position:relative;display:grid;grid-template-columns:26px 232px 1fr 104px 66px;align-items:center;gap:10px;height:46px;padding:0 14px 0 12px;border-radius:11px;background:linear-gradient(90deg,color-mix(in srgb,var(--run) 6%,var(--s2)),var(--s2) 60%);border:1px solid color-mix(in srgb,var(--run) 22%,var(--line));box-shadow:var(--hi);overflow:hidden;margin-bottom:6px}
-.lr::after{content:"";position:absolute;top:0;bottom:0;width:22%;left:0;background:linear-gradient(100deg,transparent,rgba(255,255,255,.055),transparent);animation:sweep 3.6s ease-in-out infinite;pointer-events:none}
-.lr .pl{position:absolute;left:0;bottom:0;height:2px;background:linear-gradient(90deg,var(--a1),var(--a2));box-shadow:0 0 10px var(--a1)}
-.lr .nm{min-width:0;line-height:1.35}.lr .nm b{font-size:13px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.lr .nm b i{font:normal 11px var(--mono);color:var(--t3);margin-right:6px;font-weight:400}
-.lr .nm span{font-size:11px;color:var(--t3);white-space:nowrap}
-.lr .sg{display:flex;align-items:center;gap:3px;font-size:11px;color:var(--t3)}
-.lr .sg i{width:12px;height:4px;border-radius:2px;background:var(--s4)}.lr .sg i.on{background:var(--run)}.lr .sg i.cu{background:var(--run);animation:breathe 1.8s ease-in-out infinite}
-.lr .sg b{font-weight:400;margin-left:3px;font-family:var(--mono)}
-.sech{display:flex;align-items:center;gap:8px;height:24px;margin:10px 0 6px;padding:0 2px}
-.sech b{font-size:13px}.sech .n{font-size:12px;color:var(--t3)}.sech .sp{flex:1}.sech a{font-size:12px;color:var(--t3)}
 .dn{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-bottom:1px solid var(--line);font-size:12px}
 .dn:last-child{border-bottom:none}
 .dn .tt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--t1)}
 .dn.unseen .tt{font-weight:600}.dn .tid{font:11px var(--mono);color:var(--t3);width:34px}
-.dn .pj{color:var(--t3);font-size:11px}
 .panel{padding:12px 14px;border-radius:12px;background:var(--s1);border:1px solid var(--line);box-shadow:var(--hi)}
 .mdans{margin:6px 0 4px;padding:0 2px}
 .mdans h4{font-size:14px;margin:4px 0 4px}.mdans h5{font-size:13px;margin:10px 0 3px}
@@ -407,9 +382,6 @@ a{color:inherit;text-decoration:none}
 .mdans code{font:12px var(--mono);background:var(--s3);padding:1px 5px;border-radius:4px;color:var(--accent-t)}
 .fold{display:inline-flex;align-items:center;gap:8px;height:28px;padding:0 10px;border-radius:8px;background:var(--s2);box-shadow:inset 0 0 0 1px var(--line);color:var(--t2);font-size:12px;margin:2px 0}
 .fold svg{width:12px;height:12px}
-.rnd{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--t3);margin:12px 0 4px}
-.rnd b{color:var(--t1);font-size:13px}.rnd .sp{flex:1}
-.rnd::after{content:"";}
 .wfc{margin-top:6px;border-radius:12px;background:var(--s2);border:1px solid var(--line2);box-shadow:var(--hi);padding:10px 14px 8px;overflow:hidden}
 .wfc .wh{display:flex;align-items:center;gap:8px;margin-bottom:6px}
 .wfc .wh b{font-size:13px}.wfc .wh .sp{flex:1}.wfc .wh .t3{font-size:12px}
@@ -438,7 +410,7 @@ a{color:inherit;text-decoration:none}
 .wfax{display:grid;grid-template-columns:clamp(200px,34%,340px) 1fr;font:10.5px var(--mono);color:var(--t3);height:16px}
 .wfax div{position:relative}.wfax span{position:absolute;transform:translateX(-50%);white-space:nowrap}.wfax span.end{transform:translateX(-100%)}.wfax span.zero{transform:none}
 .lgd{display:flex;gap:12px;margin-top:6px;font-size:11px;color:var(--t2)}.lgd span{display:flex;align-items:center;gap:5px}.lgd i{width:8px;height:8px;border-radius:2px;background:var(--cc)}
-.ctx{margin-top:10px}.ctx .cr{display:flex;align-items:baseline;gap:6px}.ctx .cr b{font:600 22px var(--font);letter-spacing:-.3px}.ctx .cr small{color:var(--t3);font-size:12px}.ctx .cr span{margin-left:auto;font-size:12px;color:var(--t3)}
+.ctx{margin-top:10px}
 .rail{width:340px;flex:none;border-left:1px solid var(--line);background:var(--s1);display:flex;flex-direction:column;overflow:hidden}
 .rail .rps{padding:12px 16px 2px}
 .rail .panel{margin:0 16px 12px}
@@ -466,7 +438,6 @@ a{color:inherit;text-decoration:none}
 .tl .bar.live{box-shadow:0 0 12px var(--run)}
 .tb tr.grp:hover td{background:color-mix(in srgb,var(--t1) 4%,transparent)}
 .tl .bar.hold{height:9px}
-.lr{grid-template-columns:26px 232px 1fr 104px 108px}
 
 }
 @media (prefers-reduced-motion:reduce){.cv *,.cv *::before,.cv *::after{animation:none!important;transition:none!important}}
@@ -489,7 +460,6 @@ a{color:inherit;text-decoration:none}
 /* 对话从顶上排（T1070）：以前电脑上的对话、大厅和负责人对话贴底排，消息少时内容压在输入框上面、顶上空一大块。
    长对话打开时停在最新、新消息跟着滚由 Conversation.tsx 和 scrollFollow.ts 管，和怎么排无关 */
 .cv .feed{overflow-y:auto;justify-content:flex-start}
-.cv .bd{overflow-y:auto;flex-direction:column;padding-bottom:24px}
 .cv .composer textarea{width:100%;background:transparent;border:0;outline:0;resize:none;line-height:1.6;padding:2px;max-height:160px}
 .cv .mcomp textarea{width:100%;background:transparent;border:0;outline:0;resize:none;line-height:1.5;padding:0;max-height:120px}
 .cv .composer textarea::placeholder{color:var(--t3)}
@@ -505,8 +475,6 @@ a{color:inherit;text-decoration:none}
 .cv .mdans blockquote{border-left:2px solid var(--line2);padding-left:10px;color:var(--t2)}
 .cv .mdans{overflow-wrap:anywhere}
 @media (max-width:1023px){
-  .cv .bd{padding:8px 12px 24px}
-  .cv .lr{grid-template-columns:26px 1fr 84px;height:auto;min-height:52px;padding:8px 12px}.cv .lr .sg{display:none}
   .cv .composer,.cv .mcomp{margin-bottom:calc(10px + 44px)}
 }
 .cv .mini-note{color:var(--t3);font-size:12px}

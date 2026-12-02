@@ -21,31 +21,16 @@
 .cv .rp-addrow{display:flex;gap:10px;width:100%;min-width:0}
 .cv .rp-addrow .st-in-t{min-width:0}
 .cv .rp-addrow .btn{flex:none;height:32px}
-.cv .rp-more{padding:2px 0}
 /* 常用路径的筛选（在哪 / 类型）、加路径时选设备 */
-.cv .rp-filters{display:flex;flex-wrap:wrap;gap:8px 16px;margin:0 0 10px}
-.cv .rp-filter{gap:4px}
-.cv .rp-addrow .rp-where{flex:none;width:auto;min-width:96px;max-width:40%}
 /* 设备页（v46）：一台机器一行，沿用 rp-row；可写 / 只读开关、灰字里没过的体检 */
 .cv .dv-alias{font-size:12px}
 .cv .dv-access{flex-wrap:nowrap;gap:0}
 .cv .dv-access .st-opt.sm{border-radius:0;margin-left:-1px}
 .cv .dv-access .st-opt.sm:first-child{border-radius:8px 0 0 8px;margin-left:0}
 .cv .dv-access .st-opt.sm:last-child{border-radius:0 8px 8px 0}
-.cv .dv-row .rp-act{flex-wrap:wrap;justify-content:flex-end}
 .cv .dv-bad{color:var(--fail)}
 .cv .dv-fl .dv-access{justify-self:start}
 /* 可清理的 worktree */
-.cv .rp-none{margin:16px 0 0;font-size:12.5px;color:var(--t3)}
-.cv .rp-pr-hd{padding:8px 16px;border-bottom:1px solid var(--line)}
-.cv .rp-chk{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--t2);cursor:pointer}
-.cv .rp-pr{display:flex;align-items:flex-start;gap:10px;padding:9px 16px;border-top:1px solid var(--line);cursor:pointer;min-width:0}
-.cv .rp-pr-hd+.rp-pr{border-top:0}
-.cv .rp-pr input,.cv .rp-chk input{margin:2px 0 0;accent-color:var(--a1);flex:none}
-.cv .rp-chk input{margin:0}
-.cv .rp-prt{min-width:0;font-size:12.5px;line-height:1.5;color:var(--t2);overflow-wrap:anywhere}
-.cv .rp-pr-ft{padding:10px 16px;border-top:1px solid var(--line);display:flex}
-.cv .rp-pr-ft .st-ask{padding:0;flex:1;min-width:0}
 
 @media (max-width:640px){
   /* 卡片：名字+标签一行、用途一行、灰字折行、操作一行（点按区 ≥40px 高） */
@@ -62,15 +47,6 @@
   .cv .rp-add{padding:10px 12px}
   .cv .rp-addrow{flex-direction:column}
   .cv .rp-addrow .btn{height:40px;width:100%}
-  .cv .rp-more{min-height:40px;min-width:40px}
   .cv .rp-addrow .st-in-t,.cv .rp-add .st-in-t{min-height:40px}
-  .cv .rp-pr-hd,.cv .rp-pr,.cv .rp-pr-ft{padding-left:12px;padding-right:12px}
-  .cv .rp-pr{min-height:44px;align-items:center}
-  .cv .rp-pr input,.cv .rp-chk input{width:18px;height:18px}
-  .cv .rp-chk{min-height:40px}
-  .cv .rp-pr-ft .btn{height:40px;width:100%}
-  .cv .rp-addrow .rp-where{max-width:none;width:100%;min-height:40px}
-  .cv .rp-filter .st-opt.sm{min-height:36px}
-  .cv .dv-row .rp-act{justify-content:flex-start}
   .cv .dv-access .st-opt.sm{min-height:36px}
 }

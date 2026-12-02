@@ -19,7 +19,6 @@
 .cv .pl-hot{border-top:1px solid var(--line)}
 .cv .pl-row{display:flex;align-items:center;gap:8px;min-height:40px;padding:0 14px;color:var(--t2);font-size:13px;min-width:0}
 .cv .pl-row+.pl-row{border-top:1px solid color-mix(in srgb,var(--line) 60%,transparent)}
-.cv .pl-no{font:11.5px var(--mono);color:var(--t3)}
 .cv .pl-tt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--t1)}
 .cv .pl-st{font-size:12px;color:var(--c)}
 .cv .pl-lead{width:14px;height:14px;color:var(--accent-t);flex:none}
@@ -36,5 +35,3 @@
 .cv .pl-empty{padding:28px 8px;text-align:center;font-size:13px;line-height:1.7;color:var(--t3)}
 
 /* 专项页手机版（ProjectPage 的 MetricLine）：标签下面一行，色条、按状态的话题数、token */
-.cv .pm-line{display:flex;align-items:center;gap:8px;min-width:0;height:26px;margin:6px 14px 0;font-size:12px;color:var(--t3);flex:none}
-.cv .pm-tok{font:11.5px var(--mono);color:var(--t3)}

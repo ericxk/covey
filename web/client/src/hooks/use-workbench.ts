@@ -12,9 +12,9 @@ import type {
   SnapshotResponse,
   SnapshotTopic,
   TurnView,
-  TurnsResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryIndex, MemoryKeyResponse, SchedulesResponse, HomeFilesResponse } from '@shared/api.interface';
+  TurnsResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryIndex, MemoryKeyResponse, SchedulesResponse } from '@shared/api.interface';
 import {
-  fetchMe, fetchReport, fetchRoom, fetchSearch, fetchSettings, fetchStats, fetchTidy, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSchedules, fetchHomeFiles,
+  fetchMe, fetchReport, fetchRoom, fetchSearch, fetchSettings, fetchStats, fetchTidy, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSchedules,
   fetchSnapshot, fetchTurns, fetchUsage, fetchUsageDetail, postOutbox, ROOM_FIRST, TURNS_FIRST, TURNS_PAGE, TURNS_PREFETCH,
   type Intent, type RoomWire, type TurnsWire,
 } from '@client/src/api/workbench';
@@ -68,7 +68,6 @@ let dataRev: string | null = null;
 let keysHash: string | null = null;
 let questionsHash: string | null = null;
 /** 快照是不是精简版（compact=1：专项的 memory、library 没下发，进专项页另取）：可订阅，见 lib/compactSnap.ts */
-export const snapshotCompact = isCompactSnap;
 export const useCompactSnap = (): boolean => useSyncExternalStore(subscribeCompactSnap, isCompactSnap, isCompactSnap);
 /** 上一次从线上取到快照的时刻（一碰页面、离它 2 秒以上就补取） */
 let lastSnapAt = 0;
@@ -508,11 +507,6 @@ export function newOpId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-/** 不在乎结果的一次性发件（seen）：失败了也不打扰 */
-export function postOutboxQuiet(body: OutboxRequest): void {
-  postOutbox(body).catch(() => undefined);
-}
-
 export const useStats = () => {
   const live: boolean = usePaneActive();
   return useQuery<StatsResponse>({ queryKey: ['stats'], queryFn: fetchStats, enabled: live, refetchInterval: 15000, staleTime: 10000, gcTime: KEEP_MS });
@@ -644,9 +638,6 @@ export const useSchedules = (enabled = true) =>
   });
 
 export const HOME_FILES_KEY = ['home-files'] as const;
-/** v52：主目录的文件（AGENTS.md 全文等），只在要看的时候取（B1：工作空间里 AGENTS.md 建议「写入 AGENTS.md」的预览）；不轮询，打开预览时取一次 */
-export const useHomeFiles = (enabled = true) =>
-  useQuery<HomeFilesResponse | null>({ queryKey: HOME_FILES_KEY, queryFn: fetchHomeFiles, enabled, staleTime: 2000, gcTime: KEEP_MS, retry: 1 });
 
 /** v43：一次取几个记忆键（记忆中心用，键数随专项多少变，所以用 useQueries）。返回 键 → data（没取到是 undefined）和还有没有在取的 */
 export function useMemoryKeys(keys: readonly { key: string; rev: string }[]): { data: Record<string, unknown>; loading: boolean; stale: boolean } {

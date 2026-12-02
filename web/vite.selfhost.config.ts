@@ -30,7 +30,6 @@ export default defineConfig({
       { find: '@client', replacement: path.resolve(__dirname, 'client') },
       { find: '@shared', replacement: path.resolve(__dirname, 'shared') },
       { find: /^@lark-apaas\/client-toolkit\/utils\/getAxiosForBackend$/u, replacement: shim('getAxiosForBackend.ts') },
-      { find: /^@lark-apaas\/client-toolkit\/logger$/u, replacement: shim('logger.ts') },
       { find: /^@lark-apaas\/client-toolkit\/components\/AppContainer$/u, replacement: shim('AppContainer.tsx') },
       { find: /^@lark-apaas\/client-toolkit\/components\/ErrorRender$/u, replacement: shim('ErrorRender.tsx') },
       { find: /^@lark-apaas\/client-toolkit\/components\/NotFoundRender$/u, replacement: shim('NotFoundRender.tsx') },

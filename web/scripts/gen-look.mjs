@@ -38,7 +38,6 @@ ${keys.map((k) => {
 export const TONE_KEYS: readonly ToneKey[] = [${keys.map((k) => `'${k}'`).join(', ')}];
 /** 最急的那件在前：结论带先说它 */
 export const PRESSING: readonly ToneKey[] = [${look.pressing.map((k) => `'${k}'`).join(', ')}];
-export const PROJECT: StateLook = { word: ${JSON.stringify(look.project.word)}, heading: ${JSON.stringify(look.project.word)}, group: '${look.project.group}', web: '${look.project.web}' };
 export const BRAND: string = '${look.brand.web}';
 /** 话题的身份色（core/look.py TOPIC_COLORS）：T 号头像的底色，深浅模式同一个，上面是白字；只分清是哪个话题，不说状态 */
 export const TOPIC_COLORS: readonly string[] = [${look.topics.colors.map((c) => `'${c}'`).join(', ')}];

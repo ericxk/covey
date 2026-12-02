@@ -152,9 +152,19 @@ export class BlobPlace {
     }
   }
 
+  /** 查询报 42703（列不存在）：这个库没有路径列，以后都走 bytea，记一行 */
   noColumns(): void {
-    if (this.columns !== false) this.log('[workbench] 库里还没有文件存储的路径列（见 web/deploy/miaoda/migrations/），图片和附件照旧存库里');
+    if (this.columns !== false) {
+      this.log('[workbench] 库里没有文件存储的路径列（images.thumb_path 等，查询报 42703），图片和附件照旧存库里；'
+        + '妙搭的库按 web/deploy/miaoda/migrations/20261127-t876-blobs.sql 补列后改存文件存储');
+    }
     this.columns = false;
+  }
+
+  /** 库本来就没有路径列（自托管的库，server/selfhost/schema.ts）：一开始就走 bytea，不先试一次再报 42703，也不记日志 */
+  knownWithoutColumns(): this {
+    this.columns = false;
+    return this;
   }
 }
 

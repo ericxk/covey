@@ -30,6 +30,3 @@ export function syncTopicIndex(topics: readonly SnapshotTopic[] | undefined): vo
   if (sig === useTopicIndexStore.getState().sig) return;
   useTopicIndexStore.setState({ sig, byNumber: new Map<number, string>(pairs) });
 }
-
-/** 编号表（换了表才重画） */
-export const useTopicIndex = (): TopicIndex => useTopicIndexStore((s: TopicIndex) => s);

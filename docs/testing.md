@@ -250,7 +250,7 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 - 单测用 `node --test`，不连飞书、不连部署平台。`test:selfhost-tls`、`test:selfhost-api` 会先构建自托管服务端，后者再起真服务，走完密钥、登录、会话和公网 HTTPS。
 - 一键部署脚本有自己的测试（假的 `lark-cli` 和本机 git 仓库），命令也在 `web/README.md`。
 - 数据契约两头对着：Covey 一侧是 `core/web_sync.py`，网页一侧是 `web/shared/`；改了契约（字段、操作、版本）两边一起改，并更新 [网页工作台 · 版本一览](web.md#版本一览)。`look.json` 由 `scripts/export_look.py` 导出，词和颜色变了要重新导出。
-- CI 不跑 `web/` 的命令：改了网页，本地把 `lint`、相关的 `test:*` 和三种构建跑过。
+- CI（`.github/workflows/ci.yml` 的 `web` 任务）在 `web/` 里跑 `npm ci`、`lint`、全部 `test:*`、`web/scripts/gen-look.mjs` 的 `--check`、一键部署脚本的测试（`npm run check:deploy`），以及两种部署的构建（一键部署的应用 `npm run build:hosted`、自托管 `npm run build:selfhost`）。改了网页，交卷前本地照样把 `lint`、相关的 `test:*` 和两种构建跑过。
 
 ### 静态检查
 

@@ -37,9 +37,6 @@
 .cv .bo-bar i{display:block;background:var(--c)}
 .cv .bo-fold{background:none;border:0;padding:6px 0 0;color:var(--accent-t);font-size:13px;cursor:pointer}
 .cv .bo-un{padding-top:4px}
-.cv .bo-retro{display:flex;align-items:center;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--t2);background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:8px 14px}
-.cv .bo-retro b{color:var(--t1);font-size:14px}
-.cv .bo-rt{font-weight:700;color:var(--t1)}
 .cv .bo-more{margin-left:auto;background:none;border:0;color:var(--accent-t);font-size:13px;cursor:pointer;text-decoration:none}
 .cv .bo-top3{flex-basis:100%;display:flex;flex-direction:column;gap:2px;color:var(--t3)}
 /* a：右栏负责人小面板 */
@@ -75,7 +72,6 @@
   .cv .bo{align-items:stretch}
 }
 .cv .bo-sent{font-size:12.5px;color:var(--accent-t)}
-.cv .bo-more2{margin-left:12px}
 .cv .bo-railfoot .btn{flex:none}
 .cv .bo-foot{display:flex;flex-direction:column;gap:8px}
 .cv .bo-foot .bo-more{margin-left:0;padding:0 4px}

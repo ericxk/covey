@@ -593,4 +593,3 @@ export const MainMemory: React.FC = () => {
   );
 };
 
-export default MainMemory;
