@@ -93,7 +93,13 @@ class PolicySourceTests(unittest.TestCase):
             self.assertEqual(read_json(root / 'policy-source-state.json')['cursor'], {'offset': 7})
 
     def test_source_killed_by_signal_or_at_shutdown_is_not_a_failure(self):
+        import signal
         import threading
+        # An ignored signal stays ignored across exec: run under nohup (the deploy's test run started by a merge hook in
+        # the background) the stand-in source's `kill -HUP $$` would not end it. Its signals as a service gives them.
+        for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            if signal.getsignal(number) == signal.SIG_IGN:
+                self.addCleanup(signal.signal, number, signal.signal(number, signal.SIG_DFL))
         for command, stopping, failed in ((['/bin/sh', '-c', 'kill -TERM $$'], False, False),
                                           (['/bin/sh', '-c', 'kill -INT $$'], False, False),
                                           (['/bin/sh', '-c', 'kill -HUP $$'], False, False),
