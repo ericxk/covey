@@ -10,10 +10,8 @@ import time
 import unittest
 from unittest import mock
 
-from support.launch_fixtures import write_maso_catalog
 from support.world import UnifiedCase
 from support.butler import switch_on
-from support import requires_extension
 from covey.app.launch_models import available_models
 from covey.app.butler_model_choice import resolve
 from covey.app.butler_env import ButlerEnv
@@ -501,18 +499,17 @@ class ButlerPanelTests(UnifiedCase):
                  .removeprefix("<font color='blue'>").removesuffix('</font>'))
                 for container, value in walk(self.cards[-1], []) if value['kind'] == kind]
 
-    @requires_extension()
     def test_new_topic_defaults_offer_the_launch_cards_providers_models_and_budgets(self):
-        """T444 (the owner, 2026-11-08 22:1x): 新话题默认 had no 供应商, Codex's Acme models were cut off and MASO's
-        budgets were not the launch card's. Its rows now come from the launch card's tiers and budgets."""
+        """T444 (the owner, 2026-11-08 22:1x): 新话题默认 had no 供应商, Codex's Acme models were cut off and an extension's
+        budgets were not the launch card's. Its rows now come from the launch card's tiers and budgets (an extension's
+        Harness with presets: its own test)."""
         from covey.core.state import write_private_text
         write_private_text(self.ctx.state_dir / 'launch-models' / 'codex.json', json.dumps({
             'updated_at': time.time(), 'models': {
                 'codex-model': {'display_name': 'codex model', 'levels': ['low', 'high', 'xhigh', 'max']},
                 'acme/gpt-6-astra': {'display_name': 'gpt-6-astra (Acme)', 'levels': ['low', 'high', 'xhigh', 'max']},
                 'acme/gpt-6.1-sol': {'display_name': 'gpt-6.1-sol (Acme)', 'levels': ['high', 'xhigh', 'max']}}}))
-        write_maso_catalog(self.ctx.state_dir)
-        self.sent = iter(f'om_panel{i}' for i in range(1, 9))
+        self.sent = iter(f'om_panel{i}' for i in range(1, 7))
         settings.update(self.ctx.state_dir, topic_defaults=settings.TopicDefaults(harness='codex'))
         self.ask()
         self.part('topic')
@@ -538,15 +535,7 @@ class ButlerPanelTests(UnifiedCase):
                          ('codex:acme/gpt-6-astra', 'acme/gpt-6-astra', 'xhigh'))
         self.click(self.option(panel_card.TOPIC_PROVIDER, ''), event_id='c5')
         self.assertEqual((self.settings().topic_defaults.model, self.settings().topic_defaults.effort), ('', ''))
-        # MASO: one provider, its models one entry each with the launch card's budgets (推荐, presets, 原生默认).
-        self.click(self.option(panel_card.TOPIC_HARNESS, 'maso'), event_id='c6')
-        maso = self.launch_rows('maso:gpt56_sol')
-        self.assertEqual(self.rows(panel_card.TOPIC_PROVIDER), maso['provider'])
-        self.assertEqual(self.rows(panel_card.TOPIC_MODEL)[1:], maso['model'])
-        self.click(self.option(panel_card.TOPIC_MODEL, 'gpt56_sol'), event_id='c7')
-        self.assertEqual(self.rows(panel_card.TOPIC_EFFORT)[1:], [o for o in maso['effort'] if o[0] not in NAMELESS])
-        self.assertNotIn(RECOMMENDED, [o for o, _ in self.rows(panel_card.TOPIC_EFFORT)])
-        self.assertEqual(self.outcomes(), ['main_panel'] * 8)  # 新话题's 展开 first.
+        self.assertEqual(self.outcomes(), ['main_panel'] * 6)  # 新话题's 展开 first.
 
     def test_the_butlers_model_rows_are_the_launch_cards_and_old_defaults_still_read(self):
         # A main-thread.json from before 供应商 (the live file's shape, 2026-11-08): read as it was.
@@ -761,16 +750,16 @@ class ButlerPanelTests(UnifiedCase):
         self.assertEqual(self.outcomes(), ['main_panel'] * 5)
 
     def test_a_new_topics_whole_model_list_comes_before_the_workspaces_lines(self):
-        """MASO's 13 models (2026-11-08) all listed, as on the launch card: workspaces' lines give way first."""
+        """An extension Harness's 13 models (2026-11-08) all listed, as on the launch card: workspaces' lines give way first."""
         levels = ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode']
         choices = {f'claude:c{i}': {'harness': 'claude', 'model': f'c{i}', 'title': 'Claude Code', 'display_name': f'C{i}',
                                     'provider': 'anthropic', 'provider_title': 'Claude 自带', 'levels': levels}
                    for i in range(5)}
-        choices.update({f'maso:m{i}': {'harness': 'maso', 'model': f'm{i}', 'title': 'MASO', 'display_name': f'M{i}',
-                                       'provider': 'maso', 'provider_title': 'MASO 自带', 'levels': ['high', 'xhigh', 'max']}
+        choices.update({f'acme:m{i}': {'harness': 'acme', 'model': f'm{i}', 'title': 'Acme', 'display_name': f'M{i}',
+                                       'provider': 'acme', 'provider_title': 'Acme 自带', 'levels': ['high', 'xhigh', 'max']}
                         for i in range(13)})
         names = ['bridge', 'docs', 'scratch', 'project-x']
-        current = settings.Settings(topic_defaults=settings.TopicDefaults(harness='maso', model='m0', effort='high'),
+        current = settings.Settings(topic_defaults=settings.TopicDefaults(harness='acme', model='m0', effort='high'),
                                     workspace_notes=tuple((name, '用途') for name in names))
         card = panel_card.butler_panel_card('a' * 24, {'revision': 1}, current, choices, names)
         self.assertLessEqual(element_count(card), CARD_NODES)

@@ -13,7 +13,6 @@ from unittest import mock
 from support.fake_lark import FakeCardKit
 from support.world import UnifiedCase
 
-from support import requires_extension
 from covey.app import butler_model_choice, butler_topics
 from covey.app.butler_env import ButlerEnv
 from covey.core import butler_opened, butler_settings, devices
@@ -204,7 +203,6 @@ class TopicStartTest(ButlerTopicsCase):
         self.assertEqual((put.args[1], put.kwargs["sequence"]), ("card-1", 1))
         self.assertEqual(put.args[2]["header"]["title"]["content"], f"{data['label']} · 查日志")
 
-    @requires_extension()
     def test_a_topic_that_waits_gets_a_prefilled_launch_card_and_no_binding(self):
         from covey.app.launch import build_launch_card
 
@@ -212,15 +210,15 @@ class TopicStartTest(ButlerTopicsCase):
         plan_start = butler_topics.plan_start
         with mock.patch.object(butler_topics, "plan_start",
                                side_effect=lambda *a, **k: {**plan_start(*a, **k), "run_mode": "worktree"}):
-            answer = self.start(harness="maso", readonly=False)
+            answer = self.start(harness="dsh", readonly=False)
         self.assertTrue(answer["ok"], answer)
         self.assertFalse(answer["data"]["started"])
         self.assertTrue(answer["text"].endswith("：启动卡在话题里，等主人点开始（运行方式是独立 worktree，由启动卡创建）"))
         topic = load_topic(self.ctx.state_dir, answer["data"]["topic_id"])
         self.assertNotIn("workspace_locked", topic)
         self.assertNotIn("model", topic)
-        self.assertEqual(topic["harness_id"], "maso")
-        app = self.app.apps["maso"]
+        self.assertEqual(topic["harness_id"], "dsh")
+        app = self.app.apps["dsh"]
         app.submission.selection_card.assert_called_once()
         ctx = app.submission.selection_card.call_args.args[0]
         self.assertEqual(ctx.topic_id, answer["data"]["topic_id"])
@@ -229,8 +227,8 @@ class TopicStartTest(ButlerTopicsCase):
         card = build_launch_card(app.topics, ctx)
         token = next(p.stem for p in (self.ctx.state_dir / "launch-forms").glob("*.json"))
         form = self.launch_form(token)
-        self.assertEqual((form["selected_model"], form["form_defaults"]["workspace"]), ("maso:maso-model", "project"))
-        self.assertIn("maso", json.dumps(card, ensure_ascii=False))
+        self.assertEqual((form["selected_model"], form["form_defaults"]["workspace"]), ("dsh:dsh-model", "project"))
+        self.assertIn("DeepSeek Harness", json.dumps(card, ensure_ascii=False))
 
     def test_an_unknown_workspace_is_refused_with_the_names(self):
         answer = self.start(workspace="elsewhere")
@@ -271,13 +269,13 @@ class TopicStartTest(ButlerTopicsCase):
         self.assertTrue(fallback["ok"], fallback)  # A budget the model no longer offers falls back, not refused.
         self.assertEqual(load_topic(self.ctx.state_dir, fallback["data"]["topic_id"])["harness_id"], "claude")
 
-    @requires_extension()
-    def test_a_maso_model_runs_as_the_preset_of_its_budget(self):
-        menu = {"maso:m": {"harness": "maso", "model": "m", "levels": ["high", "max"], "recommended": "high",
+    def test_a_model_with_presets_runs_as_the_preset_of_its_budget(self):
+        # The presets an extension's catalog gives a model, on a core Harness here: the choice is the core's.
+        menu = {"dsh:m": {"harness": "dsh", "model": "m", "levels": ["high", "max"], "recommended": "high",
                            "presets": {"high": "m-high", "max": "m-max"}}}
         with mock.patch("covey.app.butler_model_choice.available_models", return_value=menu):
-            named = self.start(harness="maso", model="m", effort="max")["data"]
-            usual = self.start(harness="maso", model="m")["data"]
+            named = self.start(harness="dsh", model="m", effort="max")["data"]
+            usual = self.start(harness="dsh", model="m")["data"]
         topic = load_topic(self.ctx.state_dir, named["topic_id"])
         self.assertEqual((topic["model"], topic["effort"]), ("m-max", "max"))
         topic = load_topic(self.ctx.state_dir, usual["topic_id"])

@@ -487,8 +487,9 @@ class StaleTest(unittest.TestCase):
         self.assertEqual(test_map.stale(data, dict(state, broken={})), ["test ids (16 recorded, 1 now)"])
 
     def test_modules_that_skip_whole_without_the_extension_are_not_compared(self):
-        # A map built with the company extension on lists their cases, CI without it none (T570).
-        self.assertTrue({"test_proxy", "test_steer", "test_ttft"} <= set(test_map.gated_modules()))
+        # A map built with an extension on lists their cases, CI without it none (T570): require_hook's modules.
+        self.assertTrue({"test_proxy", "test_owner_send"} <= set(test_map.gated_modules()))
+        self.assertNotIn("test_steer", test_map.gated_modules())  # Its MASO case went to the extension: it runs anywhere.
         self.assertNotIn("test_web_sync", test_map.gated_modules())
 
         def state(gated_cases):

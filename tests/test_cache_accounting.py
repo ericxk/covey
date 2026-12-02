@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from support import requires_extension, make_job
+from support import make_job
 from support.fake_lark import FakeCardKit
 from support.cards import panel_title, trace_panel
 from covey.backends.codex.usage import CodexTurnUsage
@@ -28,16 +28,6 @@ class CacheAccountingTests(unittest.TestCase):
   self.assertEqual((events[-1]['input_tokens'],events[-1]['cache_read_tokens'],events[-1]['cache_write_tokens']),(100,60,30))
   u.update('two',{'input_tokens':10,'output_tokens':1},3)
   self.assertIsNone(events[-1]['cache_read_tokens'])
- @requires_extension()
- def test_maso_cached_tokens_are_subset_and_missing_is_unknown(self):
-  from covey_internal.maso.progress import ProgressReporter
-  rows=[];u=ProgressReporter('run','root','.',lambda k,**d:rows.append(d))
-  ctx=NS(agent_id='root')
-  one=NS(id='one',role='assistant',usage={'prompt_tokens':100,'completion_tokens':5,'cached_tokens':70})
-  u.usage(ctx,one);u.usage(ctx,one)
-  self.assertEqual(len(rows),1);self.assertEqual(rows[-1]['cache_read_tokens'],70)
-  u.usage(ctx,NS(id='two',role='assistant',usage={'prompt_tokens':100,'completion_tokens':5}))
-  self.assertIsNone(rows[-1]['cache_read_tokens']);self.assertEqual(rows[-1]['input_tokens'],200)
  def test_trace_persists_cache_but_rejects_invalid_or_partial_counts(self):
   t=ToolTrace();base={'input_tokens':100,'output_tokens':10,'measured_output_tokens':10,'generation_seconds':1}
   t.accept('token_usage',{**base,'cache_read_tokens':80,'cache_write_tokens':20})

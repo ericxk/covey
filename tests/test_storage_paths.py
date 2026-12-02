@@ -12,7 +12,6 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from support.world import harness_app
-from support import requires_extension
 from covey.core.paths import component_dir, data_home, service_root
 
 
@@ -28,7 +27,7 @@ class StoragePathsTest(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def test_new_install_uses_sibling_storage_without_creating_it(self):
-        for name in ("codex-lark-bridge", "claude-lark-bridge", "maso-lark-bridge"):
+        for name in ("codex-lark-bridge", "claude-lark-bridge", "acme-lark-bridge"):
             target = component_dir(name, repo_root=self.repo)
             self.assertEqual(target, self.root / "tool checkout-data" / name)
             self.assertFalse(target.exists())
@@ -38,29 +37,29 @@ class StoragePathsTest(unittest.TestCase):
         target = self.root / "persistent data"
         with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(target)}):
             self.assertEqual(data_home(self.repo), target)
-            self.assertEqual(component_dir("maso-lark-bridge", repo_root=self.repo), target / "maso-lark-bridge")
+            self.assertEqual(component_dir("acme-lark-bridge", repo_root=self.repo), target / "acme-lark-bridge")
         self.assertFalse(target.exists())
 
     def test_upgrade_keeps_old_topic_and_session_even_with_new_data_home(self):
-        old = self.repo / ".local-state" / "maso-lark-bridge"
+        old = self.repo / ".local-state" / "acme-lark-bridge"
         old.mkdir(parents=True)
-        session = old / "maso_session_id"
+        session = old / "acme_session_id"
         session.write_text("existing-session")
         with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(self.root / "new data")}):
-            self.assertEqual(component_dir("maso-lark-bridge", repo_root=self.repo), old)
+            self.assertEqual(component_dir("acme-lark-bridge", repo_root=self.repo), old)
             self.assertEqual(session.read_text(), "existing-session")
-            self.assertEqual(component_dir("maso-lark-bridge", repo_root=self.repo, preserve_legacy=False),
-                             self.root / "new data" / "maso-lark-bridge")
+            self.assertEqual(component_dir("acme-lark-bridge", repo_root=self.repo, preserve_legacy=False),
+                             self.root / "new data" / "acme-lark-bridge")
         self.assertFalse((self.root / "new data").exists())
 
     def test_a_resolved_legacy_path_logs_one_warning_line(self):
         import contextlib
         import io
-        old = self.repo / ".local-state" / "maso-lark-bridge"
+        old = self.repo / ".local-state" / "acme-lark-bridge"
         old.mkdir(parents=True)
-        for keep, expected in ((True, old), (False, self.root / "tool checkout-data" / "maso-lark-bridge")):
+        for keep, expected in ((True, old), (False, self.root / "tool checkout-data" / "acme-lark-bridge")):
             with self.subTest(preserve_legacy=keep), contextlib.redirect_stderr(io.StringIO()) as err:
-                self.assertEqual(component_dir("maso-lark-bridge", repo_root=self.repo, preserve_legacy=keep), expected)
+                self.assertEqual(component_dir("acme-lark-bridge", repo_root=self.repo, preserve_legacy=keep), expected)
             lines = err.getvalue().splitlines()
             self.assertEqual(len(lines), int(keep))
             if keep:
@@ -143,27 +142,13 @@ class StoragePathsTest(unittest.TestCase):
             self.assertEqual(rollout_root(), self.root / "home/.codex/sessions")
             self.assertEqual(claude_projects_root(), self.root / "home/.claude/projects")
 
-    @requires_extension()
-    def test_maso_context_uses_explicit_state_for_session_store(self):
-        from covey_internal.maso.bridge import MASO_SPEC, MasoBackend
-        from covey_internal.maso.sessions import MasoSessionStore
-
-        store = MasoSessionStore()
-        app = harness_app(MASO_SPEC, MasoBackend(), store)
-        state = self.root / "personal maso state"
-        args = app.harness.build_parser().parse_args(["--workdir", str(self.repo), "--state-dir", str(state)])
-        ctx = app.harness.build_context(args)
-        self.assertEqual(ctx.sessions_dir, state / "maso-sessions")
-        self.assertEqual(store.sessions_dir(self.root / "another workspace"), state / "maso-sessions")
-
-    @requires_extension()
     def test_only_the_default_harness_reads_its_state_dir_variable(self):
         # The others always get the Bridge's --state-dir (app/unified.py), so their variable is not read.
         from covey.backends.codex.bridge import CODEX_SPEC
         from covey.backends.claude.bridge import CLAUDE_SPEC
-        from covey_internal.maso.bridge import MASO_SPEC
+        from covey.backends.dsh.bridge import DSH_SPEC
 
-        for spec in (CODEX_SPEC, CLAUDE_SPEC, MASO_SPEC):
+        for spec in (CODEX_SPEC, CLAUDE_SPEC, DSH_SPEC):
             with self.subTest(backend=spec.name):
                 app = harness_app(spec, object(), object())
                 state = self.root / (spec.name + " explicit")

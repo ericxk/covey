@@ -574,7 +574,7 @@ class ClaudeAlignmentTests(unittest.TestCase):
         plain = CompletionBudget(clock=lambda: now[0])
         plain.start()
         plain.start()
-        self.assertEqual(plain.deadline, 200 + 3600)  # MASO's default, without renewal, as before.
+        self.assertEqual(plain.deadline, 200 + 3600)  # The default wait, without renewal, as before.
         unlimited = CompletionBudget(default_wait=None, clock=lambda: now[0])  # Claude's
         unlimited.renew()
         now[0] = 10 ** 9
@@ -1327,7 +1327,7 @@ class ClaudeOneShotTests(unittest.TestCase):
                 finally:
                     left.append(run_id)
         backend = ClaudeBackend()
-        with mock.patch.object(claude_bridge.extensions, "hooks", return_value=[("covey_internal", Hook)]):
+        with mock.patch.object(claude_bridge.extensions, "hooks", return_value=[("acme_ext", Hook)]):
             with backend.one_shot(ctx, {"A": "b"}, run_id="assist-1") as (hooked, env, settings):
                 self.assertEqual(settings, {"disableAllHooks": True, "env": relay})
                 self.assertEqual(env, {"A": "b", "X": "1"})

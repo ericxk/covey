@@ -8,8 +8,8 @@ import unittest
 from collections import Counter
 from unittest import mock
 
-from support import require_extension
-require_extension()
+from support import require_hook
+require_hook("proxy_sender")  # 代答 runs through an extension's sender (core/extensions.py hook proxy_sender).
 from support.fake_lark import FakeCardKit
 from support.proxy import GROUP, OWNER, PERSON, ProxyCase, controls, item, lark, owner_cli, user, walk
 from covey.app.card_actions import ACTIONS, BOT_ONLY, STALE_TEXT
@@ -764,53 +764,8 @@ class PanelTests(ProxyCase):
 
 
 class WebCacheTests(ProxyCase):
-    """Repo review E6: the web login (the owner's only kept one) loses only its caches, past their cap, and only
-    while no batch is sending and no browser has it; web_lock is held throughout, so no send or login starts."""
-
-    def setUp(self):
-        super().setUp()
-        self.profile = self.root / 'web' / 'profile'
-        self.cache = self.profile / 'Default' / 'Cache' / 'Cache_Data' / 'f1'
-        for path in (self.profile / 'Default' / 'Cookies', self.profile / 'Default' / 'IndexedDB' / 'a.ldb', self.cache):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('x' * 100)
-        for patch in (mock.patch('covey_internal.proxy_login.WEB_CACHE_BYTES', 100),
-                      mock.patch('covey_internal.proxy_login.browser_on', return_value=False)):
-            patch.start()
-            self.addCleanup(patch.stop)
-        self.logs = []
-        self.app.runtime.log = self.logs.append
-
-    def test_the_caches_go_with_the_browser_held_and_the_login_stays(self):
-        held = []
-        real = __import__('covey.core.web_profile', fromlist=['x']).prune_web_caches
-        with mock.patch('covey_internal.proxy_login.prune_web_caches',
-                        side_effect=lambda *a: held.append(self.proxy.web_lock.locked()) or real(*a)):
-            self.proxy.web_login.prune_web_caches(self.ctx)
-        self.assertEqual(held, [True])
-        self.assertFalse(self.cache.parent.parent.exists())
-        self.assertTrue((self.profile / 'Default' / 'Cookies').exists() and (self.profile / 'Default' / 'IndexedDB').exists())
-        self.assertFalse(self.proxy.web_lock.locked())
-        self.assertEqual(self.logs, ['proxy web login caches removed: 0 MiB; the login and the rest stay'])
-
-    def test_nothing_goes_while_a_batch_is_sending_or_the_browser_is_in_use_or_below_the_cap(self):
-        records.write_batch(self.state, {'id': 'b1', 'status': 'sending', 'created_at': 1, 'history': []})
-        self.proxy.web_login.prune_web_caches(self.ctx)
-        self.assertTrue(self.cache.exists())
-        records.write_batch(self.state, {'id': 'b1', 'status': 'sent', 'created_at': 1, 'history': []})
-        with self.proxy.web_lock:  # A send or a login has the browser.
-            self.proxy.web_login.prune_web_caches(self.ctx)
-        self.assertTrue(self.cache.exists())
-        with mock.patch('covey_internal.proxy_login.browser_on', return_value=True):
-            self.proxy.web_login.prune_web_caches(self.ctx)
-        self.assertTrue(self.cache.exists())
-        with mock.patch('covey_internal.proxy_login.WEB_CACHE_BYTES', 101):
-            self.proxy.web_login.prune_web_caches(self.ctx)
-        self.assertTrue(self.cache.exists())
-        self.assertEqual(self.logs, [])
-        self.assertFalse(self.proxy.web_lock.locked())
-        self.proxy.web_login.prune_web_caches(self.ctx)
-        self.assertFalse(self.cache.exists())
+    """The 代答 login's web caches are bounded by the Bridge's maintenance (what the sender's login removes and keeps is
+    its extension's test)."""
 
     def test_the_bridges_maintenance_bounds_them_each_hour(self):
         [target] = [target for name, target in self.app.worker_targets() if name == 'maintenance']

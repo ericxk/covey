@@ -1,6 +1,7 @@
 """Products of a turn (app/artifacts.py): finding them, packing a directory, the Drive panel and sending."""
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -13,7 +14,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from support import requires_extension
+from covey.app import artifact_policy
 from covey.app.artifact_policy import artifact_key, drive_paths, resolve_artifact, zip_directory
 from covey.cards.artifact_panels import drive_artifact_panel
 from support.fake_lark import FakeCardKit
@@ -427,22 +428,27 @@ class ArtifactTest(TopicFixture, unittest.TestCase):
                                             artifact_key("~nosuchuser-s25/x"): "产物路径无法解析"})
         self.assertEqual(list(self.uploaded), ["result.txt"])
 
-    @requires_extension()
     def test_files_in_agent_worktrees_upload_like_ordinary_files(self):
-        maso, claude = self.root / "home" / ".maso" / "worktrees" / "w1", self.root / ".claude" / "worktrees" / "w2"
-        for name, text in [(maso / "report.md", "r"), (claude / "notes.md", "n"), (claude / "out" / "a.txt", "a"),
+        # An extension's agent directory (its manifest's AGENT_DIRS) is one more such place: .fakeagent here.
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(mock.patch.object(artifact_policy, "AGENT_DIRS", {".claude", ".fakeagent"}))
+        stack.enter_context(mock.patch.object(artifact_policy, "SENSITIVE_NAMES",
+                                              {*artifact_policy.SENSITIVE_NAMES, ".fakeagent"}))
+        agent, claude = self.root / "home" / ".fakeagent" / "worktrees" / "w1", self.root / ".claude" / "worktrees" / "w2"
+        for name, text in [(agent / "report.md", "r"), (claude / "notes.md", "n"), (claude / "out" / "a.txt", "a"),
                            (claude / "out" / ".env", "TOKEN=1"), (claude / "out" / ".claude" / "settings.json", "{}"),
                            (claude / ".env", "TOKEN=2"), (claude / ".git" / "config", "git"),
-                           (maso / ".ssh" / "id_rsa", "key"), (self.root / ".claude" / "settings.json", "{}"),
-                           (maso.parent / "index.json", "{}"), (self.root / "home" / ".ssh" / "id_rsa", "key")]:
+                           (agent / ".ssh" / "id_rsa", "key"), (self.root / ".claude" / "settings.json", "{}"),
+                           (agent.parent / "index.json", "{}"), (self.root / "home" / ".ssh" / "id_rsa", "key")]:
             name.parent.mkdir(parents=True, exist_ok=True)
             name.write_text(text)
         (claude / "link.md").symlink_to(self.root / ".claude" / "settings.json")
-        uploaded = [maso / "report.md", claude / "notes.md", claude / "out"]
+        uploaded = [agent / "report.md", claude / "notes.md", claude / "out"]
         # Still refused below the root, outside worktrees/<name>/, and wherever ../ or a link leads.
-        skipped = [claude / ".env", claude / ".git" / "config", maso / ".ssh" / "id_rsa",
-                   self.root / ".claude" / "settings.json", maso.parent / "index.json", maso,
-                   f"{claude}/../../settings.json", f"{maso}/../../../.ssh/id_rsa", claude / "link.md"]
+        skipped = [claude / ".env", claude / ".git" / "config", agent / ".ssh" / "id_rsa",
+                   self.root / ".claude" / "settings.json", agent.parent / "index.json", agent,
+                   f"{claude}/../../settings.json", f"{agent}/../../../.ssh/id_rsa", claude / "link.md"]
         self.cp.write_text(json.dumps({"artifacts": [str(p) for p in uploaded + skipped]}))
         calls, patch = self.drive()
         with patch:

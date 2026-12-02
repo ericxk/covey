@@ -11,7 +11,6 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from covey.core import extensions
-from support import requires_extension
 
 
 def manifest_of(**fields):
@@ -63,17 +62,6 @@ class HookTests(unittest.TestCase):
         one, two = manifest_of(settings={"web_tenant_domain": "a.example.com"}), manifest_of(settings={"web_tenant_domain": "b"})
         with mock.patch.object(extensions, "manifests", return_value=(one, two)):
             self.assertEqual(extensions.setting("web_tenant_domain"), "a.example.com")
-
-    @requires_extension()
-    def test_the_company_extension_provides_every_hook(self):
-        for name in set(extensions.HOOK_NAMES) - OWN_HOOKS:
-            self.assertIsNotNone(extensions.hook(name), name)
-        self.assertRegex(extensions.setting("web_tenant_domain") or "", r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")  # A tenant's host.
-
-
-# A deployment's own package gives these (its own model sources, docs/architecture.md 扩展), not the company extension;
-# agy_turn too since Antigravity 多账号 moved into the core (backends/agy/accounts.py, T831): the hook stays for other packages.
-OWN_HOOKS = {"claude_models", "agy_turn"}
 
 
 class SearchRulesTests(unittest.TestCase):

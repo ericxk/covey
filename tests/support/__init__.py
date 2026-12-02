@@ -108,20 +108,36 @@ def acme():
     return gateways.named("acme")
 
 
-def extension_enabled(package: str = "covey_internal") -> bool:
+def extension_enabled(package: str) -> bool:
     return package in [extension.package for extension in _extensions.manifests()]
 
 
-def requires_extension(package: str = "covey_internal"):
-    """Mark a test that needs the company extension: it is skipped when that extension is not enabled
-    (``LARK_BRIDGE_EXTENSIONS=''`` runs the core without it)."""
-    return unittest.skipUnless(extension_enabled(package), f"needs the {package} extension (LARK_BRIDGE_EXTENSIONS)")
+def requires_extension(package: str):
+    """Mark an extension's own test (in that extension's tests): it is skipped when ``package`` is not enabled
+    (``COVEY_EXTENSIONS=''`` runs the core without it). The core's tests name no extension: see ``requires_hook``."""
+    return unittest.skipUnless(extension_enabled(package), f"needs the {package} extension (COVEY_EXTENSIONS)")
 
 
-def require_extension(package: str = "covey_internal") -> None:
-    """For a test module that imports the extension at the top: skips the whole module when it is not enabled."""
+def require_extension(package: str) -> None:
+    """For an extension's test module that imports it at the top: skips the whole module when it is not enabled."""
     if not extension_enabled(package):
-        raise unittest.SkipTest(f"needs the {package} extension (LARK_BRIDGE_EXTENSIONS)")
+        raise unittest.SkipTest(f"needs the {package} extension (COVEY_EXTENSIONS)")
+
+
+def hook_provided(name: str) -> bool:
+    """Whether an enabled extension provides hook ``name`` (core/extensions.py HOOK_NAMES), read from the manifests."""
+    return any(name in extension.hooks for extension in _extensions.manifests())
+
+
+def requires_hook(name: str):
+    """Mark a core test that runs through an extension's hook (代答 through ``proxy_sender``): skipped without one."""
+    return unittest.skipUnless(hook_provided(name), f"needs an extension that provides the {name} hook")
+
+
+def require_hook(name: str) -> None:
+    """For a core test module that runs through an extension's hook: skips the whole module without one."""
+    if not hook_provided(name):
+        raise unittest.SkipTest(f"needs an extension that provides the {name} hook")
 
 
 def slow(reason: str):

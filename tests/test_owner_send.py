@@ -13,8 +13,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from support import require_extension  # noqa: E402
-require_extension()  # The sender is the company's (core/extensions.py hook proxy_sender).
+from support import require_hook  # noqa: E402
+require_hook("proxy_sender")  # The sender is an extension's (core/extensions.py hook proxy_sender).
 from support.proxy import ProxyCase, lark, user  # noqa: E402
 from covey.app import owner_send as module  # noqa: E402
 from covey.cards.owner_send import DROP, PICK, SEND, TEXT_FIELD  # noqa: E402

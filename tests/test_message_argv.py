@@ -19,7 +19,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from support import requires_extension
 from covey.app.bot_menu import open_owner_chat
 from covey.feishu import transport
 from covey.feishu.delivery import send_message_with_fallback
@@ -132,22 +131,6 @@ def api_messages(cli):
     messenger.cardkit(P, "POST", "/open-apis/im/v1/messages/merge_forward",
                       {"receive_id": "oc_2", "message_id_list": ["om_a", "om_b"]},
                       params={"receive_id_type": "chat_id", "uuid": "fork-merge0-tok"})
-
-
-def login_qr(cli):
-    from covey_internal.proxy_login import ProxyLogin  # The company's sender (hook proxy_sender).
-    home = cli.tmp / "home"
-    folder = cli.tmp / "tmp"
-    for path in (home, folder):
-        path.mkdir()
-    (home / "qr.png").write_bytes(b"png")
-    login = ProxyLogin(SimpleNamespace(runtime=SimpleNamespace(log=lambda _: None), messenger=Messenger(lambda _: None)))
-    login.login_line(SimpleNamespace(profile=P), {"send_home": str(home)}, folder, "om_panel",
-                     json.dumps({"event": "qr_login", "qr_path": str(home / "qr.png")}))
-    # The copy's name has the time in it: the argv's last element is checked by its shape only.
-    name = cli.argvs[-1][-1]
-    assert name.startswith("login-") and name.endswith(".png"), name
-    cli.argvs[-1][-1] = "login-<ns>.png"
 
 
 # Scenario -> the argv of each lark-cli call it made, in order.
@@ -264,10 +247,6 @@ GOLDEN = {
          '{"receive_id_type": "chat_id", "uuid": "fork-merge0-tok"}', "--as", "bot", "--data",
          '{"receive_id": "oc_2", "message_id_list": ["om_a", "om_b"]}', "--format", "json"],
     ],
-    "login_qr": [
-        ["lark-cli", "--profile", "named", "im", "+messages-reply", "--as", "bot", "--message-id", "om_panel",
-         "--image", "login-<ns>.png"],
-    ],
 }
 
 
@@ -300,13 +279,10 @@ class MessageArgvTests(unittest.TestCase):
     def test_file_replies_and_thread_forwards(self):
         self.check(api_messages)
 
-    @requires_extension()
-    def test_the_login_qr_image(self):
-        self.check(login_qr)
 
 
 SCENARIOS = (text_messages, messenger_text, answer_cards, fallbacks, card_messages, owner_first_message,
-             api_messages, login_qr)
+             api_messages)  # An extension's sends (the 代答 login's QR image) are its tests'.
 
 
 if __name__ == "__main__":

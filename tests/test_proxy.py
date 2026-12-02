@@ -17,8 +17,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from support import require_extension  # noqa: E402
-require_extension()  # The tests run the company's sender (core/extensions.py hook proxy_sender); test_proxy_nosender is the core's.
+from support import require_hook  # noqa: E402
+require_hook("proxy_sender")  # The flow runs through an extension's sender (core/extensions.py hook proxy_sender).
 from support.fake_lark import FakeCardKit  # noqa: E402
 from support.proxy import (  # noqa: E402
     GROUP, OWNER, PERSON, RECEIPT, SENT, ProxyCase, controls, failure, item, owner_cli)
@@ -28,7 +28,6 @@ from covey.app import proxy_intake as intake_module  # noqa: E402
 from covey.core import proxy as records  # noqa: E402
 from covey.core.jobs import find_job_record, upsert_job_record  # noqa: E402
 from covey.core.topics import read_topic  # noqa: E402
-from covey_internal import proxy_sender as proxy_send  # noqa: E402
 
 
 class RecordTests(unittest.TestCase):
@@ -747,52 +746,6 @@ class FlowTests(ProxyCase):
         enqueue.assert_called_once()
         self.assertEqual([(b['status'], b['reason']) for b in self.batches(statuses=None)], [('skipped', '任务未提交')])
 
-    def test_a_private_reply_goes_to_the_chat_a_groups_quotes_its_message_and_a_threads_stays_in_it(self):
-        # STATE3 (2026-10-28): sent by the sender tool; a group's @ inside a thread is answered inside it.
-        self.take_in(item('m1', '在吗', position='7'))
-        [batch] = self.batches()
-        group = {**batch, 'messages': [records.incoming(item('m3', '@王小明 看下', chat='oc_g', position='12', mentions=[OWNER]))]}
-        thread = {**batch, 'messages': [records.incoming(item('m4', '@王小明 看下', chat='oc_g', position='-3', thread='omt_1',
-                                                              mentions=[OWNER]))]}
-        unknown = {**batch, 'messages': [{**batch['messages'][0], 'chat_id': ''}]}
-        patch, runs = self.tool_runs(*[RECEIPT] * 4)
-        with patch:
-            result = self.proxy.web.web_send(self.ctx, self.settings(), dict(PERSON), batch, ' 收到 \n')
-            self.proxy.web.web_send(self.ctx, self.settings(), {**PERSON, 'chat_id': ''}, unknown, '收到')
-            self.proxy.web.web_send(self.ctx, self.settings(), GROUP, group, '我看看')
-            self.proxy.web.web_send(self.ctx, self.settings(), GROUP, thread, '我看看')
-        self.assertEqual((result['ok'], result['message_id']), (True, 'om_tool'))
-        key = proxy_send.idempotency_key(batch, '收到')
-        self.assertEqual(runs[0].args, ['+messages-send', '--chat-id', 'oc_p2p', '--text', '@reply.txt',
-                                        '--idempotency-key', key, '--no-login'])
-        # The text from a file of its own: "-" or "@a.txt" as an argument would be read as one.
-        self.assertEqual((runs[0].text, runs[0].timeout), ('收到', proxy_send.SEND_TIMEOUT))
-        self.assertEqual(runs[1].args[:3], ['+messages-send', '--user-id', 'ou_zhang'])  # Its chat not known yet.
-        self.assertEqual(runs[2].args[:3], ['+messages-reply', '--message-id', 'm3'])
-        self.assertNotIn('--reply-in-thread', runs[2].args)
-        self.assertEqual(runs[3].args[:4], ['+messages-reply', '--message-id', 'm4', '--reply-in-thread'])
-        self.assertFalse(any(Path(run.cwd).exists() for run in runs))
-        self.assertIn(f"proxy send batch={batch['id'][:8]} ok=True type=None submitted=True message_id=om_tool", self.logs)
-
-    def test_an_at_tag_in_a_reply_goes_out_as_plain_text(self):
-        # Repo review F1: the tool turns <at user_id="all">所有人</at> into a real @所有人, as the owner.
-        cases = {'<at user_id="all">所有人</at> 请看': '@所有人 请看',
-                 '找 <at user_id="ou_3a6b">张三</at>！': '找 @张三！',
-                 '<at user_id="7012345678">李四</at>': '@李四',
-                 "<AT User_Id = '123' >@王五</At >": '@王五',
-                 '< at\nuser_id="all" >\n所有人\n< / at >': '@所有人',
-                 '<at user_id="all"/>和<at user_id="ou_x" />': '@all和@ou_x',
-                 '<at user_id="1"><at user_id="all">所有人</at></at>': '@@所有人',
-                 'a < b > c，<atom>x</atom>，user_id="all"': 'a < b > c，<atom>x</atom>，user_id="all"'}
-        for text, plain in cases.items():
-            self.assertEqual(proxy_send.plain_mentions(text), plain, text)
-        self.take_in(item('m1', '在吗', position='7'))
-        [batch] = self.batches()
-        patch, runs = self.tool_runs(RECEIPT)
-        with patch:
-            self.proxy.web.web_send(self.ctx, self.settings(), dict(PERSON), batch, '<at user_id="all">所有人</at> 收到')
-        self.assertEqual(runs[0].text, '@所有人 收到')
-
     def test_a_reply_is_saved_and_sent_with_its_at_tags_as_plain_text(self):
         # Read back and the owner's own replies are told apart by the saved text: it is the text that went out.
         batch = self.submitted()
@@ -800,14 +753,6 @@ class FlowTests(ProxyCase):
         self.assertEqual(sent.call_args.args[4], '@所有人 文档在 wiki 首页')
         done = records.read_batch(self.state, batch['id'])
         self.assertEqual((done['status'], done['reply']), ('sent', '@所有人 文档在 wiki 首页'))
-
-    def test_the_key_is_the_batch_and_its_reply(self):
-        batch = {'id': 'f' * 64}
-        key = proxy_send.idempotency_key(batch, '好的')
-        self.assertLessEqual(len(key), 50)
-        self.assertEqual(key, proxy_send.idempotency_key(batch, ' 好的\n'))  # Tried again: the tool's record decides.
-        self.assertNotEqual(key, proxy_send.idempotency_key(batch, '好的，明天给你'))  # The owner's new reply: another send.
-        self.assertNotEqual(key, proxy_send.idempotency_key({'id': 'e' * 64}, '好的'))
 
     def test_an_at_inside_a_groups_thread_is_answered_in_the_thread(self):
         # It was left to the owner (Feishu web quoted only the main list); the tool replies inside the thread.

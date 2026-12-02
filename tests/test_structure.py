@@ -5,7 +5,7 @@ scripts in bin/ as real processes. scripts/test_map.py runs this module for ever
   can carry names one BridgeApp component method that takes it; every kind and form-button name
   prefix has exactly one taker (a click controller of app/unified.py or that method).
 - Every CardKit write takes its sequence from card_sequence.reserve.
-- Services, boot.json, setup scripts, Codex (workspace reader) and the isolated MASO
+- Services, boot.json, setup scripts, Codex (workspace reader) and an extension's isolated
   interpreter start bin/ files by path, so unit imports alone cannot show that a moved
   module still runs.
 - The backend table matches what is registered and what setup probes.
@@ -216,7 +216,6 @@ ENTRIES = {
     "covey_device.py": "covey.core.device_cli",
     "covey_plugins.py": "covey.service.plugins",
     "covey_feishu_web.py": "covey.feishu.web_client",
-    "covey_maso_runtime.py": "covey_internal.maso.runtime",  # compat shim for the company extension (extensions/covey_internal/)
     "covey_workspace_reader.py": "covey.backends.codex.workspace_reader",
     "covey_tool_guard.py": "covey.backends.claude.tool_guard",
 }
@@ -230,20 +229,20 @@ OLD_ENTRIES = {
     "bridge_service_install.py": "covey_service_install.py", "lark_install_browser.py": "covey_install_browser.py",
     "lark_bridge_maintenance.py": "covey_maintenance.py", "lark_bridge_paths.py": "covey_paths.py",
     "lark_app_console.py": "covey_app_console.py", "lark_bridge_workspaces.py": "covey_workspaces.py",
-    "lark_feishu_web.py": "covey_feishu_web.py", "lark_maso_runtime.py": "covey_maso_runtime.py",
+    "lark_feishu_web.py": "covey_feishu_web.py",
     "lark_workspace_reader.py": "covey_workspace_reader.py",
     "lark_harness_bridge.py": "covey_bridge.py", "lark_task_runner.py": "covey_runner.py",
 }
 
 
-# Entries that only run with the company extension (the public export leaves them out).
-EXTENSION_ENTRIES = {"covey_maso_runtime.py", "lark_maso_runtime.py"}
-
+# The entries an enabled extension brings in its bin/: a release puts them in bin/ (scripts/assemble_release.py), over a
+# core forwarder of the same name; they are that extension's to test, never named here.
+EXTENSION_ENTRIES = {path.name for directory in extensions.package_dirs() for path in (directory / "bin").glob("*.py")}
 
 
 def present(table):
-    """The entries this checkout has: the public export has no extensions/ and leaves the extension's entries out."""
-    return {k: v for k, v in table.items() if k not in EXTENSION_ENTRIES or (REPO / "extensions").exists()}
+    """The entries of ``table`` this checkout has (an extension's own, EXTENSION_ENTRIES, are left to it)."""
+    return {k: v for k, v in table.items() if k not in EXTENSION_ENTRIES}
 
 
 # Packages a layer of covey/ must not import (repo review R3; service since round 2 B1).
@@ -283,10 +282,10 @@ class EntrypointTests(unittest.TestCase):
             if calls:
                 self.assertEqual([kw.arg for kw in calls[0].keywords], ["run_name", "alter_sys"], path.name)
                 shims[path.name] = calls[0].args[0].value
-        # The MASO runtime's entries are the extension's: here a shell that forwards to it, in a release the extension's own file.
+        # An extension's entries in a release's bin/ are its own files (its tests check them).
         for name in EXTENSION_ENTRIES & shims.keys():
-            self.assertEqual(shims.pop(name), ENTRIES[name], name)
-        self.assertEqual(shims, {k: v for k, v in present(ENTRIES).items() if k not in EXTENSION_ENTRIES})
+            shims.pop(name)
+        self.assertEqual(shims, present(ENTRIES))
         # The bridge starts task runners itself; neither is a module shim.
         # The old entry names stay as forwarders to the new ones (manifests, boot hooks and crontabs name them).
         forwards = {}
@@ -296,7 +295,7 @@ class EntrypointTests(unittest.TestCase):
             self.assertEqual([n.func.attr for n in calls if n.func.attr == "run_path"], ["run_path"], name)
             forwards[name] = [n.args[0].value for n in calls if n.func.attr == "with_name"][0]
         self.assertEqual(forwards, present(OLD_ENTRIES))
-        self.assertEqual({p.name for p in BIN.glob("*.py")},
+        self.assertEqual({p.name for p in BIN.glob("*.py")} - EXTENSION_ENTRIES,
                          {*present(ENTRIES), *present(OLD_ENTRIES), "covey_bridge.py", "covey_runner.py"})
         for module in present(ENTRIES).values():
             if module.split(".")[0] != "covey" and not extensions.enabled():
@@ -305,18 +304,15 @@ class EntrypointTests(unittest.TestCase):
 
     def test_importing_an_entry_does_not_run_it(self):
         # Deployment helpers used to import names such as covey_service.register by module name.
-        modules = "covey_service, covey_maso_runtime" if (BIN / "covey_maso_runtime.py").exists() else "covey_service"
-        result = subprocess.run([sys.executable, "-B", "-c", f"import {modules}; print('ok')"],
+        result = subprocess.run([sys.executable, "-B", "-c", "import covey_service; print('ok')"],
                                 cwd=BIN, capture_output=True, text=True, timeout=60)
         self.assertEqual((result.returncode, result.stdout), (0, "ok\n"), result.stderr[-2000:])
 
     def test_entries_start_from_their_historical_paths(self):
         # Each entry is a process of its own; started a few at a time, they take a fraction of the time one by one did.
-        entries = [(name, ("--help",)) for name in sorted(ENTRIES)
-                   # The extension's entry: not in the public export (a release gets it from the extension).
-                   if not (name in EXTENSION_ENTRIES and not (BIN / name).exists())]
+        entries = [(name, ("--help",)) for name in sorted(present(ENTRIES))]
         olds = [(old, ("--harness", "unified", "--help") if old == "lark_harness_bridge.py" else ("--help",))
-                for old in sorted(OLD_ENTRIES) if not (old in EXTENSION_ENTRIES and not (BIN / old).exists())]
+                for old in sorted(present(OLD_ENTRIES))]
         runs = [*entries, ("covey_bridge.py", ("--harness", "unified", "--help")), *olds]
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(lambda run: run_entry(run[0], *run[1]), runs))
@@ -332,16 +328,6 @@ class EntrypointTests(unittest.TestCase):
             with self.subTest(old):
                 self.assertEqual(done[i].returncode, 0, done[i].stderr[-2000:])
                 self.assertIn("usage:", done[i].stdout)
-
-    def test_the_maso_entry_forwards_to_the_extension_and_without_it_says_so(self):
-        source = BIN / "covey_maso_runtime.py"
-        if not source.exists() or "init_globals" not in read(source):
-            self.skipTest("no forwarding shell here (no extension, or a release with the extension's own entry)")
-        with tempfile.TemporaryDirectory() as empty:
-            result = run_entry("covey_maso_runtime.py", "--help",
-                               env={"PATH": os.environ.get("PATH", ""), "HOME": empty, "COVEY_EXTENSION_PATH": empty})
-        self.assertEqual(result.returncode, 3, result.stderr[-500:])
-        self.assertIn("not installed", result.stderr)
 
     def test_entries_import_their_own_package_not_the_cwd_one(self):
         # The service runs with PYTHONPATH=":..." (an empty entry is the cwd) and its
@@ -360,14 +346,14 @@ class EntrypointTests(unittest.TestCase):
     def test_launchers_resolve_entry_paths(self):
         self.assertEqual(BIN_DIR, BIN.resolve())
         self.assertEqual(tool_root(), REPO.resolve())
-        for name in (*present({"covey_maso_runtime.py": 0}), "covey_workspace_reader.py", "covey_service.py"):
+        for name in ("covey_workspace_reader.py", "covey_service.py"):
             self.assertTrue(entry_script(name).is_file(), name)
         for bad in ("covey/core/paths.py", "../bin/covey_service.py", "covey_service"):
             with self.assertRaises(ValueError):
                 entry_script(bad)
 
     def test_package_inits_stay_empty(self):
-        # The MASO interpreter imports a handful of modules; an __init__ must not pull in the rest.
+        # An extension's isolated interpreter imports a handful of modules; an __init__ must not pull in the rest.
         for init in (REPO / "covey").rglob("__init__.py"):
             self.assertEqual(read(init), "", init)
 
@@ -554,7 +540,6 @@ DYNAMIC_ENV = {
     ("covey/app/runner.py", "spelling"),  # Pops both spellings of RUNNER_PYTHONPATH, read just above.
     ("covey/core/process_env.py", "name"),  # env_flag's own read; its callers are collected.
     ("covey/feishu/sdk.py", "n"), ("covey/feishu/sdk.py", "name"),  # no_proxy and NO_PROXY.
-    ("extensions/covey_internal/maso/runtime.py", "key"),  # The MASO SDK's variables it removes.
     ("covey/core/extensions.py", "name"),  # unused_env: RETIRED_ENV's, read only to name them.
     ("covey/core/ignored_env.py", "name"),  # ignored_env: IGNORED_ENV's, read only to name them.
     ("covey/service/manager.py", "spelling"),  # adopt_service_lock_root: COVEY_LOCK_ROOT's spellings it put there, taken out.
@@ -738,7 +723,7 @@ DOC_ROOTS = {"covey", "bin", "docs", "scripts", "tests", "integrations", "skills
 # AGENTS.md's code map names paths under covey/ and covey/backends/ without the prefix; these
 # also start data-root paths (`cards/.locks`) and model IDs (`claude/claude-opus-5`), so only a file name with a
 # code suffix or a directory with its trailing / counts.
-DOC_SHORT_ROOTS = {"app", "core", "cards", "feishu", "service", "backends", "claude", "codex", "maso", "dsh", "gateway"}
+DOC_SHORT_ROOTS = {"app", "core", "cards", "feishu", "service", "backends", "claude", "codex", "dsh", "gateway"}
 CODE_SUFFIXES = (".py", ".sh", ".json", ".js", ".html", ".css", ".md")
 # Paths the docs name on purpose that are not in this repo.
 DOC_UNTRACKED_PATHS = {

@@ -257,11 +257,11 @@ def test_modules() -> list[str]:
     return sorted(path.stem for root in test_roots() for path in root.glob("test*.py"))
 
 
-GATED = re.compile(r"^require_extension\(", re.MULTILINE)
+GATED = re.compile(r"^require_(?:extension|hook)\(", re.MULTILINE)
 
 
 def gated_modules() -> list[str]:
-    """The core test modules that skip whole without the company extension (a top-level require_extension()):
+    """The core test modules that skip whole without an extension (a top-level require_hook(), or require_extension()):
     their cases depend on whether it is enabled, so the case list a map compares leaves them out and a map built
     with the extension on describes the suite CI runs without it."""
     return sorted(path.stem for path in TESTS.glob("test*.py") if GATED.search(path.read_text(encoding="utf-8")))
@@ -336,7 +336,7 @@ def stale(data, state) -> list[str]:
             moved = [("+" if name in now else "-") + name for name in sorted(set(recorded) ^ set(now))]
             reasons.append(f"{what} {' '.join(moved[:6])}" + (f" and {len(moved) - 6} more" if len(moved) > 6 else ""))
     # With an extension from outside this tree on, core tests that need it run more cases than the map recorded
-    # (requires_extension), so the case list cannot be compared; the module and file lists above still are.
+    # (requires_hook), so the case list cannot be compared; the module and file lists above still are.
     # Nor when a module cannot be imported on this machine (a package it needs is missing): that is no stale map,
     # and the run shows the module's import error as its one failing case (run() says so first).
     if data["tests"] != state["tests"] and not state.get("outside") and not state.get("broken"):
@@ -1296,7 +1296,7 @@ def child(args) -> int:
     prepare()
     try:
         suite = unittest.defaultTestLoader.loadTestsFromName(args.module)
-    except unittest.SkipTest:  # A module that needs an extension that is not enabled (support.require_extension).
+    except unittest.SkipTest:  # A module that needs an extension that is not enabled (support.require_hook).
         suite = unittest.TestSuite()
     sink = open(args.out, "a", buffering=1)
     sent = dict.fromkeys(LIST_KINDS, 0)

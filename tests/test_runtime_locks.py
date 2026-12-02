@@ -13,9 +13,8 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
-import uuid
 
-from support import requires_extension, REPO
+from support import REPO
 from covey.core import locks, logs, session_state
 
 
@@ -152,9 +151,8 @@ for _ in range(20):
         self.assertEqual(list(self.cloud.iterdir()), [record])
         self.assertEqual(len(list(self.runtime.iterdir())), 1)
 
-    @requires_extension()
     def test_all_lock_sites_avoid_flock_on_cloud_files(self):
-        from covey_internal.maso.sessions import MasoSessionLease
+        # An extension's own lock sites (MASO's session lease) are its tests' (test_ext_locks.py there).
         from covey.core.saved_results import _locked_results
         from covey.core.session_guard import _locked_guard
         from covey.feishu.web_service import locked
@@ -175,8 +173,6 @@ for _ in range(20):
             with config_lock(self.cloud / "manager"):
                 pass
             with locked(self.cloud, wait=0):
-                pass
-            with MasoSessionLease(self.cloud, "topic", self.cloud, None):
                 pass
             log = self.cloud / "bridge.log"
             log.write_text("durable log\n")
@@ -394,26 +390,6 @@ input()
         self.assertEqual(found - set(known), set(), "flock on a file opened in place: use core/file_lock.py")
         self.assertEqual(set(known) - found - {("covey/core/file_lock.py", "file_lock"), ("covey/core/locks.py", "__exit__")},
                          set(), "listed here but gone: take it out")
-
-    @requires_extension()
-    def test_optional_diagnostics_disabled_even_for_inherited_payload(self):
-        from covey_internal.maso.diagnostics import Diagnostic
-        with mock.patch.dict(os.environ):
-            del os.environ["COVEY_LOCK_ROOT"]
-            original = Diagnostic.create(self.cloud, str(uuid.uuid4()), str(uuid.uuid4()))
-        self.addCleanup(original.close)
-        self.assertIsNotNone(original.fd)
-        payload = original.payload({"run_id": original.run_id, "session_id": original.session_id})
-        with mock.patch("fcntl.flock", side_effect=AssertionError("cloud diagnostic lock")):
-            created = Diagnostic.create(self.cloud, str(uuid.uuid4()), str(uuid.uuid4()))
-            attached = Diagnostic.attach(payload, "worker")
-        self.addCleanup(created.close)
-        self.addCleanup(attached.close)
-        self.assertIsNone(created.fd)
-        self.assertIsNone(attached.fd)
-        self.assertEqual(created.popen_options(), {})
-        self.assertEqual(created.payload({"test": True}), {"test": True})
-        os.fstat(original.fd)  # Disabling an attachment must not close a caller's fd.
 
     def test_default_uses_original_flock_and_propagates_enosys(self):
         path = self.cloud / "original.lock"

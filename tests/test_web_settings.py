@@ -74,7 +74,7 @@ class WebSettingsTest(SettingsCase):
             with open(FIXTURE, "w") as out:
                 json.dump(data, out, ensure_ascii=False, indent=1)
         from covey.app.proxy_send import available
-        # 设备 only with nodes; 代答 only where a sender is (an extension, covey_internal).
+        # 设备 only with nodes; 代答 only where a sender is (an extension's proxy_sender hook).
         # T619: the card's 配置 is one page here too, every section open (no card's size to keep to).
         self.assertEqual([t["label"] for t in data["tabs"]], ["模型", "常用路径"] + (["代答"] if available() else []))
         # Data contract v34: the operations this Covey does, so the page shows 收尾、停止 and 不对 only where they are done.

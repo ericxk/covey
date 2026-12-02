@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from unittest import mock
 
-from support import requires_extension, REPO, quiet
+from support import REPO, quiet
 from support.records import run_files, write_topic
 from support.sessions import write_session_id
 from support.world import UnifiedCase
@@ -157,14 +157,13 @@ class EnabledHarnessTests(UnifiedCase):
         self.assertEqual(handle.call_args.args[1].options['harness_id'], 'claude')
         self.assertEqual(list((directory / run_dir.INBOX).glob('*.json')), [])
 
-    @requires_extension()
     def test_a_harnesss_models_first_reaches_its_context_and_a_bad_one_is_rejected(self):
-        app, _, _ = self.configured_bridge(['claude', 'maso'], maso={'args': [], 'models_first': ['gpt-6-astra', 'es1-grape-g61s']})
-        self.assertEqual(app.harnesses['maso'].context.options['models_first'], ('gpt-6-astra', 'es1-grape-g61s'))
+        app, _, _ = self.configured_bridge(['claude', 'dsh'], dsh={'args': [], 'models_first': ['gpt-6-astra', 'es1-grape-g61s']})
+        self.assertEqual(app.harnesses['dsh'].context.options['models_first'], ('gpt-6-astra', 'es1-grape-g61s'))
         self.assertNotIn('models_first', app.harnesses['claude'].context.options)
         for value in ('gpt-6-astra', [1], ['']):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'models_first'):
-                self.configured_bridge(['claude', 'maso'], maso={'models_first': value})
+                self.configured_bridge(['claude', 'dsh'], dsh={'models_first': value})
 
     def test_a_retired_harness_an_older_install_enabled_is_left_out_and_the_bridge_starts(self):
         # Pi was retired (T766): a harnesses.json an older ./install wrote with it still starts the Bridge.

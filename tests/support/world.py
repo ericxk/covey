@@ -280,7 +280,7 @@ class LaunchCase(UnifiedCase):
         return card, {'operator_id': 'owner', 'chat_id': 'chat', 'message_id': 'card-' + mid,
                       'event_id': 'click-' + mid, 'action_tag': 'button', 'action_name': action,
                       # A card of the home start names no workspace or run mode (a test that wants an older card's puts them in).
-                      'form_value': {'model': 'maso:maso-model', 'effort': 'high', 'path': ''}}
+                      'form_value': {'model': 'dsh:dsh-model', 'effort': 'high', 'path': ''}}
 
     def submit(self, event):
         self.app.handle_card_action_event(self.choose_model(event), self.ctx)
@@ -334,7 +334,7 @@ class LaunchCardCase(UnifiedCase):
         self.picker = self.app.launch_model_picker
         self.picker.started = True
         self.callback = {'operator_id': 'owner', 'chat_id': 'chat', 'message_id': 'mid',
-                         'action_value': {'kind': 'bridge_launch_model', 'token': self.path.stem}, 'option': 'maso:maso-model'}
+                         'action_value': {'kind': 'bridge_launch_model', 'token': self.path.stem}, 'option': 'dsh:dsh-model'}
         self.submit = {'operator_id': 'owner', 'chat_id': 'chat', 'message_id': 'mid', 'action_name': SUBMIT_PREFIX + self.path.stem,
                        'form_value': fill(self.card)}
 
@@ -370,13 +370,13 @@ class PickerCase(UnifiedCase):
         from covey.cards.launch_config import PICKER_PREFIX
 
         self.child, self.target = self.route('source')
-        self.form = build_launch_card(self.child.topics, self.target, new_topic=new_topic, draft={'model': 'maso:maso-model', 'effort': 'high'})
+        self.form = build_launch_card(self.child.topics, self.target, new_topic=new_topic, draft={'model': 'dsh:dsh-model', 'effort': 'high'})
         remember_launch_card(self.target, self.form, 'existing-card', 'card-message', sequence=4)
         self.token = card_token(self.form)
         self.record_path = self.ctx.state_dir / 'launch-forms' / (self.token + '.json')
         self.open_event = {'operator_id': 'owner', 'chat_id': 'chat', 'message_id': 'card-message',
                            'action_name': PICKER_PREFIX + self.token,
-                           'form_value': {'model': 'maso:maso-model', 'effort': '1:high', 'workspace': self.work.name, 'path': 'draft path',
+                           'form_value': {'model': 'dsh:dsh-model', 'effort': '1:high', 'workspace': self.work.name, 'path': 'draft path',
                                           'run_mode': 'direct'}}
         self.picker = self.app.directory_picker
         self.api = mock.Mock(return_value={'code': 0})

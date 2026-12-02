@@ -3,7 +3,6 @@ import json
 import unittest
 from unittest import mock
 
-from support import requires_extension
 from covey.app.launch import remember_launch_card
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.core.jobs import find_job_record
@@ -29,7 +28,6 @@ class SubmittedFormTests(LaunchCase):
         """The form the card shows now; choosing the model replaced the first one."""
         return json.loads((self.forms / (current_token(self.forms.parent, token) + '.json')).read_text())
 
-    @requires_extension()
     def test_submit_replaces_form_once_and_does_not_reenqueue(self):
         event, token = self.ready()
         with FakeCardKit({'ok': True}) as lark:
@@ -40,13 +38,12 @@ class SubmittedFormTests(LaunchCase):
         card = json.loads(payload['card']['data'])
         self.assertEqual(payload['sequence'], 7)  # 4, then the model's and the budget's redraws, then this receipt.
         self.assertIn('已提交', str(card))
-        self.assertIn('maso model', str(card))
+        self.assertIn('DeepSeek Harness · Dsh Model', str(card))
         self.assertNotIn('select_static', str(card))
         self.assertNotIn('form_action_type', str(card))
         self.assertTrue(self.record(token)['receipt_published'])
         self.assertEqual(self.app.runtime.jobs.queue.qsize(), 1)
 
-    @requires_extension()
     def test_failed_receipt_retries_with_new_sequence_without_model_rerun(self):
         event, token = self.ready()
         with FakeCardKit(side_effect=[None, {'ok': True}]) as lark:

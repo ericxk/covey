@@ -32,10 +32,6 @@ from support.records import run_files
 from covey.app import detached, runner_ipc, runner_spawn
 from covey.app.submission import queue_hint
 from covey.backends.claude.control import ClaudeControl
-from support import require_extension
-
-require_extension()  # Imports the company extension below.
-from covey_internal.maso.control import MasoControl
 from covey.cards.steer_receipts import (CHECK_KIND, REQUEUE_KIND, WITHDRAW_KIND, history_lines, receipt_card,
                                                  stage_line)
 from covey.app.steer_forms import STEER_CLOSED
@@ -92,8 +88,9 @@ class ClaudeSteerTest(unittest.TestCase):
 
 
 class AwaitingAnswerTest(unittest.TestCase):
-    def test_claude_and_maso_report_a_pending_question(self):
-        for cls, field in ((ClaudeControl, "user_requests"), (MasoControl, "questions")):
+    def test_claude_reports_a_pending_question(self):
+        # Another backend's control (MASO's, its extension's test) says the same through ``awaiting_answer``.
+        for cls, field in ((ClaudeControl, "user_requests"),):
             control = cls.__new__(cls)
             setattr(control, field, {})
             self.assertFalse(control.awaiting_answer)

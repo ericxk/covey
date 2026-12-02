@@ -13,9 +13,6 @@ SPEC = importlib.util.spec_from_file_location("privacy_check", REPO / "scripts" 
 check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check)
 
-DENYLIST = REPO / "extensions" / "covey_internal" / "privacy-denylist.txt"
-
-
 def rules(text, denylist=(), rel=""):
     return [rule for _, rule in check.scan_text(text, denylist, rel)]
 
@@ -97,10 +94,7 @@ class DenylistTest(unittest.TestCase):
 class CoreTest(unittest.TestCase):
     def test_the_core_set_is_clean_by_the_general_rules(self):
         self.assertEqual(check.run(check.CORE, None), [])
-
-    @unittest.skipUnless(DENYLIST.is_file(), "the company extension's denylist is not in this tree")
-    def test_the_core_set_is_clean_with_the_extensions_denylist(self):
-        self.assertEqual(check.run(check.CORE, str(DENYLIST)), [])
+    # With an extension's denylist: that extension's test (it keeps the list).
 
 
 if __name__ == "__main__":

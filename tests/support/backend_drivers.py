@@ -1,13 +1,14 @@
 """One driver per live backend for the shared contract in ``test_backend_contract.py``.
 
 A driver builds a real BridgeApp of its backend. Only the model boundary (the
-Codex App Server RPC, a scripted Claude, dsh or agy child process, the
-in-memory MASO SDK), Git discovery and the Feishu transport are simulated; the
-production adapter builds every result. A scenario says what the one turn does:
+Codex App Server RPC, a scripted Claude, dsh or agy child process; an enabled
+extension's Harness its own, ``extension_drivers``), Git discovery and the Feishu
+transport are simulated; the production adapter builds every result. A scenario
+says what the one turn does:
 
 - ``complete``: a verified reply and a clean finish;
 - ``partial``: a verified reply, then the turn fails (Codex: a terminal callback
-  fault, Claude: a child failing late, MASO: failed and aborted children);
+  fault, Claude: a child failing late);
 - ``failed``: text appears but the turn fails before it is verified.
 
 ``driver.run(case, scenario)`` is a context manager yielding a namespace with
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import importlib
 import json
 import os
 import sys
@@ -41,12 +43,8 @@ from covey.core.jobs import BridgeReplyJob, find_job_record
 from covey.core.session_guard import session_is_blocked
 from covey.core.state import write_private_text
 from covey.backends.gateway import connection
+from covey.core import extensions
 from support import acme as acme_gateway
-try:  # The company extension; without it the contract runs the core's Harnesses only.
-    from support.maso_transport import InMemoryMasoTransport
-    from covey_internal.maso.sessions import MasoSessionError, MasoSessionLease
-except ModuleNotFoundError:
-    InMemoryMasoTransport = None
 
 QUESTION = "Synthetic checkpoint question; a partial run must never publish it."
 ERROR_SECRET = "PRIVATE_BACKEND_ERROR_SENTINEL"
@@ -221,77 +219,6 @@ class ClaudeDriver(Driver):
             run.secrets = [run.body]
 
 
-class MasoDriver(Driver):
-    """MASO over ``InMemoryMasoTransport``: the real worker, run_sdk, completion and leases."""
-
-    name = "maso"
-    BODY = ("# Verified root plan\n\n" + "Current-run public findings and explicit limitations.\n" * 180
-            + "\n# Verified ending\nPreserve every line.")
-    CHILDREN = {"complete": ("completed",), "partial": ("completed", "error", "aborted"), "failed": ("completed",)}
-
-    def context(self, run):
-        return make_context(run.root, profile="synthetic-maso", backend_cmd=["synthetic-maso-python"],
-                            model="synthetic-model", effort="", options={"completion_wait_seconds": 3})
-
-    def seed_session(self, run):
-        # The previous turn's owner, made by the production lease rather than a fake result.
-        with MasoSessionLease(run.ctx.state_dir, run.ctx.topic_id, run.ctx.workdir, None) as lease:
-            run.old_sid = lease.session_id
-            lease.start("00000000-0000-4000-8000-000000000001")
-            lease.finish(True)
-        write_session_id(run.ctx.session_path, run.old_sid)
-        run.case.assertEqual(run.app.sessions.capture_session(run.ctx)[1], run.old_sid)
-
-    def install(self, run):
-        app = run.app
-        app.cards.streaming = False
-        app.cards.finish_result_controls = mock.Mock()  # Only the recovery card's presentation.
-        app.cards.stream = dataclasses.replace(app.cards.stream, card_limit=20000, replacement_limit=0)
-        run.stack.enter_context(mock.patch("covey.app.turn_delivery.close_streaming_reply_async"))
-        run.body = self.BODY
-        if run.scenario == "failed":
-            run.secrets = [self.BODY]
-        run.transport = InMemoryMasoTransport(self.BODY, children=self.CHILDREN[run.scenario],
-                                              root_error=run.scenario == "failed")
-        run.transport.install(run.stack)
-
-    def turn_session(self, run):
-        return run.old_sid if run.resume else run.transport.spawn_session_ids[0]
-
-    def check_boundary(self, run, record):
-        t = run.transport
-        run.case.assertEqual(len(t.payloads), 1)
-        run.case.assertEqual((t.sdk_resumes, t.sdk_spawns), (1, 0) if run.resume else (0, 1))
-        run.case.assertIs(t.payloads[0]["resume"], run.resume)
-        run.case.assertEqual(t.payloads[0]["session_id"], run.sid)
-        kinds = [event.get("type") for event in t.wire_events]
-        run.case.assertLess(kinds.index("terminal"), kinds.index("cleanup"))
-        run.case.assertEqual("result" in kinds, run.scenario == "complete")
-        terminal = next(event for event in t.wire_events if event.get("type") == "terminal")
-        children = {row["classification"] for row in terminal["agents"] if row["agent_id"] != run.sid}
-        run.case.assertEqual(children, set(self.CHILDREN[run.scenario]))
-        if run.scenario != "failed":
-            run.case.assertLess(kinds.index("root_reply"), kinds.index("terminal"))
-        # Children report under the root: named from the Task call, their usage the subtask report the
-        # record keeps (a child without usage is unreported), never the root's own figures.
-        states = {event["id"]: event for event in t.wire_events if event.get("type") == "agent_state"}
-        run.case.assertEqual(len(states), len(self.CHILDREN[run.scenario]))
-        named = "Check the synthetic…" if len(self.CHILDREN[run.scenario]) == 1 else "Synthetic brief."
-        run.case.assertTrue(all(e["name"] == named and "parent_id" not in e for e in states.values()))
-        completed = self.CHILDREN[run.scenario].count("completed")
-        usage = record["subtask_usage"]
-        run.case.assertEqual((usage["count"], usage["unreported"]), (completed, len(self.CHILDREN[run.scenario]) - completed))
-        run.case.assertEqual(usage["levels"][0]["output_tokens"], 5 * completed)
-        run.case.assertEqual(usage["levels"][0]["input_tokens"], 50 * completed)
-        owner = json.loads((run.ctx.state_dir / "maso-sessions" / run.sid / "owner.json").read_text())
-        run.case.assertEqual(owner["status"], "completed" if run.scenario == "complete" else "interrupted")
-
-    def check_sealed(self, run):
-        with run.case.assertRaises(MasoSessionError):
-            with MasoSessionLease(run.ctx.state_dir, run.ctx.topic_id, run.ctx.workdir, run.sid):
-                run.case.fail("an interrupted owner was resumed")
-
-
 class DshDriver(Driver):
     """dsh headless over the scripted ``dsh_headless.py`` child process; dsh has no children."""
 
@@ -378,8 +305,23 @@ class AcpDriver(Driver):
             run.secrets = [self.BODY]
 
 
-DRIVERS = (CodexDriver(), ClaudeDriver(), *([MasoDriver()] if InMemoryMasoTransport else []), DshDriver(),
-           AgyDriver(), AcpDriver())
+def extension_drivers():
+    """The drivers the enabled extensions add to the contract: DRIVERS of ``support/<package>_drivers.py`` in an extension's
+    tests (its tests/support is part of this package then, support/__init__.py). None without extensions."""
+    found = []
+    for extension in extensions.manifests():
+        name = f"support.{extension.package}_drivers"
+        try:
+            module = importlib.import_module(name)
+        except ModuleNotFoundError as exc:
+            if exc.name != name:
+                raise
+            continue
+        found.extend(module.DRIVERS)
+    return tuple(found)
+
+
+DRIVERS = (CodexDriver(), ClaudeDriver(), DshDriver(), AgyDriver(), AcpDriver(), *extension_drivers())
 
 
 def seed_checkpoint_question(run):

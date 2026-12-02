@@ -61,7 +61,7 @@ class PublicBackend:
 
 
 class ReplyPreservationTest(unittest.TestCase):
-    def case(self, *, body=BODY, with_card=True, limit=20000, native=False, backend_name="maso", questions=None, question_store_error=False, **transport):
+    def case(self, *, body=BODY, with_card=True, limit=20000, native=False, backend_name="claude", questions=None, question_store_error=False, **transport):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))

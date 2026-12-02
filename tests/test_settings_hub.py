@@ -10,7 +10,7 @@ import os
 from unittest import mock
 
 from support.proxy import ProxyCase
-from support import requires_extension
+from support import requires_hook
 from covey.app import workspace_manager
 from covey.app.card_actions import WORKSPACE_KINDS, WORKSPACE_RETIRED
 from covey.app.butler_panel import OWNER_ONLY, TOOLS
@@ -104,7 +104,7 @@ class HubCase(ProxyCase):
         return read_json(self.hub.path(self.ctx, token or self.hub.token('dm', 'ev-menu')))
 
 class SettingsHubTests(HubCase):
-    @requires_extension()
+    @requires_hook("proxy_sender")
     def test_the_menu_opens_on_config_with_or_without_the_butler_recalling_the_card_before(self):
         self.open('ev1')
         self.assertEqual(self.title(), '模型')  # T619: the butler's settings on one page, the first tab.
@@ -122,7 +122,7 @@ class SettingsHubTests(HubCase):
         self.assertEqual({k: a.__func__ for k, a in self.hub.menu_items().items()}, {
             MENU_KEY: SettingsHub.open, 'main_thread_settings': SettingsHub.open_main})
 
-    @requires_extension()
+    @requires_hook("proxy_sender")
     def test_a_tab_turns_the_same_records_card_once_a_click(self):
         self.open()
         token = self.hub.token('dm', 'ev-menu')
@@ -169,7 +169,7 @@ class SettingsHubTests(HubCase):
         self.assertEqual(self.hub_record()['sequence'], len(self.puts) - 1)
         self.assertEqual(self.hub_record()['view']['revision'], 7)
 
-    @requires_extension()
+    @requires_hook("proxy_sender")
     def test_the_retired_mode_buttons_of_an_older_card_change_nothing(self):
         """私聊顶层的消息 is retired (T946): the 管家 part has no mode row; an older card's row, its 确定改 and the older
         开启/关闭 redraw 配置 with MODE_RETIRED, the butler stays on and nothing is saved."""
@@ -258,7 +258,7 @@ class SettingsHubTests(HubCase):
         self.assertEqual(self.press(click, 'ev-t5', message='om_other'), 'settings_unknown')
         self.assertEqual(self.title(), '模型')
 
-    @requires_extension()
+    @requires_hook("proxy_sender")
     def test_the_panels_own_buttons_keep_the_tab_row(self):
         self.open()
         self.open_part('butler', 'ev-t0')
@@ -273,7 +273,7 @@ class SettingsHubTests(HubCase):
         self.assertEqual(self.press(refresh, 'ev-r1'), 'proxy_panel')
         self.assertEqual((self.title(), self.tabs()), ('代答', row_of('代答')))
 
-    @requires_extension()
+    @requires_hook("proxy_sender")
     def test_the_standalone_cards_have_no_tabs_and_only_the_newest_proxy_panel_acts(self):
         self.open('ev-proxy', 'proxy_settings')
         standalone = self.hub.panel('proxy').menu.token('dm', 'ev-proxy')
@@ -299,7 +299,7 @@ class SettingsHubTests(HubCase):
         self.assertEqual(to_proxy('ev-t3', 'repos'), 'settings_tab')
         self.assertEqual(self.press({**on_hub, 'revision': 4}, 'ev-r3', message='om_s2'), 'proxy_panel')
 
-    @requires_extension()
+    @requires_hook("proxy_sender")
     def test_the_tool_and_the_butlers_menu_key_send_the_settings_card_on_the_butler_page(self):
         upsert_job_record(self.state, 'main-job', chat_id='dm', message_id='om_owner')
         answer = TOOLS['settings_panel'](self.app.butler_env, Request('r1', 'settings_panel', {}, 'main-job', 0.0))
@@ -353,7 +353,7 @@ class SettingsHubTests(HubCase):
         self.assertEqual(self.press({'kind': TAB, 'tab': 'main', 'from': 'repos', 'token': token}, 'ev-t7'),
                          'settings_fold')  # The tab shown (管家 is 配置 now): folds, as before.
 
-    @requires_extension()
+    @requires_hook("proxy_sender")
     def test_with_the_tab_row_a_full_card_keeps_within_the_budget(self):
         tabs = ['config', 'workspace']
         choices = {f'codex:m{i}': {'harness': 'codex', 'model': f'm{i}', 'title': 'Codex', 'display_name': f'M{i}',
@@ -397,7 +397,7 @@ class SixTabsTests(HubCase):
         handler, ctx, event = self.manager.queue.get_nowait()
         handler(ctx, event)
 
-    @requires_extension()
+    @requires_hook("proxy_sender")
     def test_the_old_keys_say_where_their_pages_went_and_open_no_card(self):
         # T898: 仓库 and 脱敏 are off the app's menu (core/app_manifest.py STALE_MENU_KEYS); a client's cached copy of one
         # is answered with one line (app/bot_menu.py), not a card.
@@ -413,7 +413,7 @@ class SixTabsTests(HubCase):
         self.assertFalse((self.state / 'workspace-managers').exists())
         self.assertFalse((self.state / 'dashboard-links').exists())
 
-    @requires_extension()
+    @requires_hook("proxy_sender")
     def test_the_repos_tab_is_the_home_and_the_repositories_read_only(self):
         settings.update(self.state, workspace_notes=(('alpha', '甲'),))
         self.open()
@@ -438,7 +438,7 @@ class SixTabsTests(HubCase):
             self.assertNotIn(part, text)
         self.assertIn('2 个', text)
 
-    @requires_extension()
+    @requires_hook("proxy_sender")
     def test_the_map_file_is_what_the_tab_shows_once_it_exists_and_the_butler_does_not_change_it(self):
         write_json(self.state / 'repos.json', {'version': 1, 'repos': [
             {'name': 'covey', 'path': '/srv/covey', 'note': '核心', 'status': 'frozen'},
@@ -452,7 +452,7 @@ class SixTabsTests(HubCase):
         self.assertNotIn('**alpha**', text)
         self.assertEqual(read_json(self.state / 'repos.json')['repos'][0]['status'], 'frozen')
 
-    @requires_extension()
+    @requires_hook("proxy_sender")
     def test_a_click_on_the_retired_manager_card_says_it_is_gone_and_changes_nothing(self):
         self.open()
         self.assertEqual(self.press(self.tab('仓库'), 'ev-t1'), 'settings_tab')
@@ -477,7 +477,7 @@ class SixTabsTests(HubCase):
                                     form_value={}), 'not_owner')
         self.assertEqual(sent.call_count, 6)  # Not the owner: nothing said.
 
-    @requires_extension()
+    @requires_hook("proxy_sender")
     def test_the_butlers_workspace_buttons_of_an_older_card_say_offline_and_change_nothing(self):
         """The 工作区 and 运行方式 rows, 保存用途 and 记住的工作区 are off the 配置 page: an older card's button (its record on the retired
         工作区 tab too) is answered in one line under the card (app/card_actions.py MOVED_CARDS), the card not redrawn, no setting

@@ -18,7 +18,6 @@ from support.cards import (current_token, form_fields, page_options, selects, se
 from support.processes import leftover_check
 from support.world import LaunchCardCase, PickerCase, UnifiedCase
 
-from support import requires_extension
 from covey.cards.task_status import status_markdown
 from covey.app.card_actions import STALE_TEXT, StaleCard
 from covey.app.launch import (
@@ -174,7 +173,6 @@ class LaunchCardTests(LaunchCardCase):
         job = self.app.runtime.jobs.queue.get_nowait()
         self.assertEqual(job.effort, 'max')
 
-    @requires_extension()
     def test_model_change_keeps_workspace_and_run_mode_and_resets_only_the_budget(self):
         self.prepare_card()
         other=self.root/'other'
@@ -188,7 +186,7 @@ class LaunchCardTests(LaunchCardCase):
         card=lark.last.card
         self.assertEqual(card_token(card),token)
         options=selects(card)
-        self.assertEqual(options['model']['initial_option'],'maso:maso-model')
+        self.assertEqual(options['model']['initial_option'],'dsh:dsh-model')
         self.assertEqual(options['workspace']['initial_option'],name)
         self.assertEqual(options['run_mode']['initial_option'],'worktree')
         self.assertTrue(options['effort']['initial_option'].endswith(':xhigh'))  # 推荐's level by name (docs/ui.md 13 U5).
@@ -205,12 +203,11 @@ class LaunchCardTests(LaunchCardCase):
         with FakeCardKit() as receipt:
             submit_launch_form(self.child,self.target,submit)
         job=self.app.runtime.jobs.queue.get_nowait()
-        self.assertEqual((job.harness_id,job.effort,job.workdir),('maso','high',other.resolve()))
+        self.assertEqual((job.harness_id,job.effort,job.workdir),('dsh','high',other.resolve()))
         self.assertEqual(len(receipt.calls),1)  # One card, one receipt.
         self.assertEqual(self.record(token)['selection']['workspace'],name)
         self.assertTrue(self.record(token)['receipt_published'])
 
-    @requires_extension()
     def test_directory_return_keeps_the_chosen_model_and_budget(self):
         self.prepare_card()
         _,token=self.change_model()
@@ -223,7 +220,7 @@ class LaunchCardTests(LaunchCardCase):
                 'kind':'bridge_directory','token':token,'revision':self.record(token)['picker']['revision'],'verb':'cancel'}})
         card=lark.last.card
         options=selects(card)
-        self.assertEqual(options['model']['initial_option'],'maso:maso-model')
+        self.assertEqual(options['model']['initial_option'],'dsh:dsh-model')
         self.assertNotIn('run_mode',options)  # A new card has no 运行方式 row (a topic starts in the home).
         self.assertTrue(options['effort']['initial_option'].endswith(':high'))
         self.assertIn('开始任务',json.dumps(card,ensure_ascii=False))
@@ -243,7 +240,6 @@ class LaunchCardTests(LaunchCardCase):
         lazy=build_receipt_card({'model_label':'Codex · Acme · GPT-6 Astra','effort':'','workdir':'/','run_mode':'direct'})
         self.assertEqual(lazy['config']['summary']['content'],'已提交 · Codex Acme GPT-6 Astra · 思考预算 模型默认 · /')
 
-    @requires_extension()
     def test_the_receipt_says_what_the_launch_card_said(self):
         # The owner, 2026-11-04 16:45 (T384): 已提交的也不全，连是否敏感都不知道 — only 开 was shown, so 关 read as unknown.
         base={'model_label':'Claude Code · Opus 5.5','effort':'max','workdir':str(self.work),'run_mode':'direct','topic':'T384'}
@@ -253,10 +249,7 @@ class LaunchCardTests(LaunchCardCase):
         # 敏感词脱敏 is retired (T947): a receipt from before that says 开 or 关 draws no tag for it.
         self.assertEqual(tags({**base,'redaction':True}),['原目录'])
         self.assertEqual(tags({**base,'redaction':False}),['原目录'])
-        maso=build_receipt_card({**base,'model_label':'MASO · GPT-6 Astra','work_modes':True})
-        self.assertEqual(maso['header']['subtitle']['content'],'话题 T384 · MASO · GPT-6 Astra · 思考预算 max · 工作模式 Focus')
-        adaptive=build_receipt_card({**base,'work_mode':'maso_adaptive','work_modes':True})
-        self.assertTrue(adaptive['header']['subtitle']['content'].endswith('思考预算 max · 工作模式 Adaptive'))
+        # A Harness with work modes (an extension's) names its mode too: that extension's test.
 
     def test_a_start_before_the_card_is_registered_is_refused(self):
         self.prepare_card()
@@ -358,7 +351,7 @@ class LaunchConfigTests(UnifiedCase):
         self.picker.started = True  # Run queued work deterministically.
         self.click = {'operator_id': 'owner', 'chat_id': 'chat', 'message_id': 'mid',
                       'action_value': {'kind': 'bridge_launch_model', 'token': self.token},
-                      'option': 'maso:maso-model'}
+                      'option': 'dsh:dsh-model'}
         self.submit = {'chat_id': 'chat', 'message_id': 'mid', 'action_name': 'bridge_launch_' + self.token,
                        'form_value': {'workspace': self.work.name, 'effort': '1:top_minus_one', 'path': '', 'run_mode': 'direct'}}
 
@@ -375,7 +368,6 @@ class LaunchConfigTests(UnifiedCase):
         token = current_token(self.ctx.state_dir, self.token)
         return token, self.launch_form(token)
 
-    @requires_extension()
     def test_model_change_replaces_the_whole_card_and_the_old_form_starts_the_replacement(self):
         self.prepare()
         before = read_topic(self.target)
@@ -387,42 +379,40 @@ class LaunchConfigTests(UnifiedCase):
         # The whole card, never one element inside its form: Lark cannot submit that form.
         self.assertEqual(lark.last.path, '/open-apis/cardkit/v1/cards/cid')
         card = lark.last.card
-        self.assertEqual(selects(card)['model']['initial_option'], 'maso:maso-model')
+        self.assertEqual(selects(card)['model']['initial_option'], 'dsh:dsh-model')
         self.assertEqual(read_topic(self.target), before)
         self.assertEqual(self.record()['status'], 'replaced')
         token, record = self.current()
         self.assertNotEqual(token, self.token)
         self.assertEqual(self.record()['replaced_by'], token)
         self.assertEqual((record['status'], record['selected_model'], record['card_id'], record['message_id']),
-                         ('ready', 'maso:maso-model', 'cid', 'mid'))
+                         ('ready', 'dsh:dsh-model', 'cid', 'mid'))
         # The client still shows the old card: its 开始任务 starts the replacement, with the new model.
         with FakeCardKit():
             submit_launch_form(self.child, self.target, self.submit)
         job = self.app.runtime.jobs.queue.get_nowait()
-        self.assertEqual((job.harness_id, job.effort), ('maso', 'xhigh'))
+        self.assertEqual((job.harness_id, job.effort), ('dsh', 'xhigh'))
         self.assertEqual(json.loads((self.ctx.state_dir / 'launch-forms' / (token + '.json')).read_text())['status'], 'done')
         with FakeCardKit():
             submit_launch_form(self.child, self.target, self.submit)  # A repeated click starts nothing more.
         self.assertTrue(self.app.runtime.jobs.queue.empty())
 
-    @requires_extension()
     def test_a_harness_choice_opens_its_first_model_and_the_model_select_lists_only_its_models(self):
         self.prepare()
-        click = {**self.click, 'action_value': {'kind': HARNESS_ACTION, 'token': self.token}, 'option': 'maso'}
+        click = {**self.click, 'action_value': {'kind': HARNESS_ACTION, 'token': self.token}, 'option': 'dsh'}
         self.picker.dispatch(self.ctx, click)
         card = self.process().last.card
         chosen = selects(card)
-        self.assertEqual((chosen['harness']['initial_option'], chosen['model']['initial_option']), ('maso', 'maso:maso-model'))
+        self.assertEqual((chosen['harness']['initial_option'], chosen['model']['initial_option']), ('dsh', 'dsh:dsh-model'))
         token, record = self.current()
-        self.assertEqual(record['selected_model'], 'maso:maso-model')
+        self.assertEqual(record['selected_model'], 'dsh:dsh-model')
         # The Harness it shows chosen again changes nothing.
         self.picker.dispatch(self.ctx, {**click, 'action_value': {'kind': HARNESS_ACTION, 'token': token}})
         self.assertTrue(self.picker.queue.empty())
         # Its model page lists that Harness's models only.
         models = page_options(card, 'model')
-        self.assertTrue(models and all(value.startswith('maso:') for value, _ in models))
+        self.assertTrue(models and all(value.startswith('dsh:') for value, _ in models))
 
-    @requires_extension()
     def test_a_click_during_the_switch_waits_for_it_and_starts_the_new_model(self):
         self.prepare()
         self.picker.dispatch(self.ctx, self.click)
@@ -431,9 +421,8 @@ class LaunchConfigTests(UnifiedCase):
         with FakeCardKit():
             submit_launch_form(self.child, self.target, self.submit)
         finisher.join()
-        self.assertEqual(self.app.runtime.jobs.queue.get_nowait().harness_id, 'maso')
+        self.assertEqual(self.app.runtime.jobs.queue.get_nowait().harness_id, 'dsh')
 
-    @requires_extension()
     def test_fast_changes_coalesce_old_work_and_keep_latest_model(self):
         self.prepare()
         self.picker.dispatch(self.ctx, self.click)
@@ -448,7 +437,7 @@ class LaunchConfigTests(UnifiedCase):
         self.prepare()
         before = self.record()
         for change in ({'operator_id': 'stranger'}, {'chat_id': 'other'}, {'message_id': 'other'},
-                       {'option': 'maso:gone'}):
+                       {'option': 'dsh:gone'}):
             self.picker.dispatch(self.ctx, {**self.click, **change})
             self.assertEqual(self.record(), before)
         topic = read_topic(self.target)
@@ -457,7 +446,6 @@ class LaunchConfigTests(UnifiedCase):
         self.picker.dispatch(self.ctx, self.click)
         self.assertEqual(self.record(), before)
 
-    @requires_extension()
     def test_uncertain_write_stays_pending_until_explicit_reselection(self):
         self.prepare()
         self.picker.dispatch(self.ctx, self.click)
@@ -592,17 +580,6 @@ class LaunchConfigTests(UnifiedCase):
         with mock.patch.dict(os.environ, {'HOME': str(home), 'CODEX_HOME': ''}):
             self.assertEqual(set(model_catalog()), {'wrong-home-model'})
 
-    @requires_extension()
-    def test_orange_models_are_not_offered_on_any_route(self):
-        row = {'display_name': 'M', 'levels': [], 'default': ''}
-        lists = {'maso': ['es1_orange_o48_thinking_max', 'gpt-6-astra']}
-        for name, models in lists.items():
-            (self.ctx.state_dir / 'launch-models' / (name + '.json')).write_text(
-                json.dumps({'updated_at': time.time(), 'models': {m: row for m in models}}))
-        choices = set(available_models(self.app.topics, self.ctx))
-        self.assertIn('maso:gpt-6-astra', choices)
-        self.assertNotIn('maso:es1_orange_o48_thinking_max', choices)
-
     def test_claude_offers_opus_5_and_up_and_sonnet_and_haiku_by_their_aliases(self):
         row = {'display_name': 'M', 'levels': [], 'default': ''}
         # A gateway's own ids (AsterGate, 2026-11-06) and prefixed ones (claude/…) are filtered alike.
@@ -634,10 +611,9 @@ class LaunchConfigTests(UnifiedCase):
         self.assertEqual(list(models_of(available_models(self.app.topics, self.ctx), 'claude').values()),
                          ['Default (recommended)', 'Opus 5.5', 'Fable 5.1', 'Sonnet 5.5', 'Haiku 5.5', 'Opus 5'])
 
-    @requires_extension()
     def test_selecting_removed_model_cannot_start_the_previous_model(self):
         self.prepare()
-        path = self.ctx.state_dir / 'launch-models/maso.json'
+        path = self.ctx.state_dir / 'launch-models/dsh.json'
         path.write_text(json.dumps({'updated_at': time.time(), 'models': {}}))
         self.picker.dispatch(self.ctx, self.click)
         self.assertTrue(self.record()['config_pending'])
@@ -664,7 +640,7 @@ class LaunchConfigTests(UnifiedCase):
         self.assertEqual(setting.current, '7:max')
         self.assertEqual([value for value, _ in setting.options], ['7:max'])  # No 模型原生默认 (docs/ui.md 13 U5).
 
-    def test_maso_presets_offer_only_their_own_budget(self):
+    def test_presets_offer_only_their_own_budget(self):
 
         def levels(*providers):
             return [{'effort': p.rsplit('_', 1)[1], 'provider': p} for p in providers]
@@ -675,7 +651,7 @@ class LaunchConfigTests(UnifiedCase):
         catalog['native'] = {'supported_reasoning_levels': [{'effort': 'high'}, {'effort': 'max'}]}
         backend = SimpleNamespace(refresh_model_catalog=lambda ctx: catalog,
                                   recommended_reasoning_effort=lambda ctx, model, levels: '')
-        clean = refresh_catalog(SimpleNamespace(backend=backend, spec=SimpleNamespace(name='maso')), self.ctx)
+        clean = refresh_catalog(SimpleNamespace(backend=backend, spec=SimpleNamespace(name='acme')), self.ctx)
         self.assertEqual({p: clean[p]['levels'] for p in family},
                          {'grape_high': ['high'], 'grape_xhigh': ['xhigh'], 'grape_max': ['max']})
         self.assertEqual(clean['native']['levels'], ['high', 'max'])
@@ -701,10 +677,9 @@ class RebuildLaunchCardTests(UnifiedCase):
 
         with FakeCardKit(side_effect=put):
             ok = rebuild_launch_card(self.app.topics, self.ctx, self.path, self.record(),
-                                     {'model': 'maso:maso-model', 'workspace': self.work.name}, kind='test', **options)
+                                     {'model': 'dsh:dsh-model', 'workspace': self.work.name}, kind='test', **options)
         return ok, seen
 
-    @requires_extension()
     def test_the_whole_card_is_replaced_and_the_old_form_follows_the_new_one(self):
         self.prepare()
         ok, seen = self.rebuild({'code': 0}, notice='已选择工作区')
@@ -717,7 +692,7 @@ class RebuildLaunchCardTests(UnifiedCase):
         self.assertIn('已选择工作区', seen['data']['card']['data'])
         old = self.record()
         self.assertEqual((old['status'], old['replaced_by'], old['sequence']), ('replaced', seen['token'], 4))
-        self.assertEqual(self.record(seen['token'])['selected_model'], 'maso:maso-model')
+        self.assertEqual(self.record(seen['token'])['selected_model'], 'dsh:dsh-model')
 
     def test_an_unconfirmed_update_fails_closed_and_never_reuses_its_sequence(self):
         self.prepare()

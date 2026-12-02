@@ -246,7 +246,7 @@ class UpgradeTests(UpgradeCase):
         self.assertEqual(self.head(), self.newer)  # The service runs from a release: the checkout catches up at once.
         mixed = self.data / "releases" / f"{self.first[:8]}-0123abcd"
         (mixed / "bin").mkdir(parents=True)
-        (mixed / "RELEASE_MANIFEST").write_text(f"core {self.first}\nextension {'0' * 40} covey_internal\n")
+        (mixed / "RELEASE_MANIFEST").write_text(f"core {self.first}\nextension {'0' * 40} acme_ext\n")
         self.manifest(entry=mixed / "bin" / "covey_bridge.py")
         code, out = self.upgrade()
         self.assertEqual(code, 1, out)
@@ -435,7 +435,7 @@ class StatusAndWebTests(UpgradeCase):
         self.assertEqual(found["latest"], self.newer[:8])  # Still what an upgrade would deploy.
         mixed = self.data / "releases" / f"{self.first[:8]}-0123abcd"
         (mixed / "bin").mkdir(parents=True)
-        (mixed / "RELEASE_MANIFEST").write_text(f"core {self.first}\nextension {'0' * 40} covey_internal\n")
+        (mixed / "RELEASE_MANIFEST").write_text(f"core {self.first}\nextension {'0' * 40} acme_ext\n")
         git(self.checkout, "checkout", "-q", "README.md")
         self.manifest(entry=mixed / "bin" / "covey_bridge.py")
         found, _ = self.status()

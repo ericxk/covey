@@ -11,10 +11,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import copy
 import dataclasses
 import io
-import json
 import subprocess
 import sys
 import tempfile
@@ -27,7 +25,7 @@ from unittest import mock
 
 from support import make_context
 from support.sessions import write_session_id
-from support import extension_enabled, requires_extension
+from support.step_contract import StepDriver, check_step_lifecycle
 from support.backend_drivers import DRIVERS, QUESTION, point_session_at_other, seed_checkpoint_question
 from support.worker_seams import leave_out_side_work
 from support.fake_lark import MemoryTransport, install_card_transport
@@ -51,7 +49,6 @@ from covey.core.result import ExecutionOutcome, VerifiedRootReply
 from covey.core.saved_results import _index, has_saved_reply, load_authorized_reply
 from covey.core.session_guard import session_is_blocked
 from covey.core.attachments import native_image_attachments
-from covey.core.trace import ToolTrace
 from covey.feishu.transport import Failure, set_failure
 
 
@@ -523,25 +520,6 @@ class HarnessContractTests(unittest.TestCase):
                 HarnessEvent(kind, {}).deliver(broken)
 
 
-class StepDriver:
-    """One adapter and the rows that start and end its steps; ``events`` is what it published.
-    ``repeat`` is a start repeated while the step runs (a compaction's keepalive where there is one),
-    ``stray`` an end it cannot place, ``fetch`` a tool given a URL (None: no such tool)."""
-    URL = "https://example.invalid/doc?token=PRIVATE#part"
-
-    def __init__(self):
-        self.events, self.now = [], 100.0
-        self.adapter = self.make(lambda kind, data: self.events.append((kind, copy.deepcopy(data))))
-
-    def tick(self):
-        self.now += 1
-        return self.now
-
-    def repeat(self):
-        self.start("again")
-        self.start("again")
-
-
 class ClaudeSteps(StepDriver):
     def make(self, emit):
         return ClaudeEventAdapter(emit)
@@ -623,73 +601,14 @@ class AcpSteps(StepDriver):
         self.start(key, "fetch", {"url": self.URL})
 
 
-class MasoSteps(StepDriver):
-    def make(self, emit):
-        from covey_internal.maso.progress import ProgressReporter  # The company extension.
-
-        self.workdir = tempfile.TemporaryDirectory()
-        self.ctx = SimpleNamespace(agent_id="root", stop_reason="completed")
-        reporter = ProgressReporter("run", "root", self.workdir.name, lambda kind, **data: emit(kind, data),
-                                    clock=self.tick)
-        reporter.observe("start", self.ctx)
-        return reporter
-
-    def call(self, key, name="Read", args=None):
-        return SimpleNamespace(id=key, function={"name": name, "arguments": json.dumps(args or {"file_path": "a.py"})})
-
-    def start(self, key):
-        self.adapter.observe("tool_start", self.ctx, self.call(key))
-
-    def end(self, key):
-        self.adapter.observe("tool_result", self.ctx, self.call(key), {}, True)
-
-    def stray(self):
-        self.end("nobody")
-
-    def fetch(self, key):
-        self.adapter.observe("tool_start", self.ctx, self.call(key, "WebFetch", {"url": self.URL}))
-
-
 class StepLifecycleContractTests(unittest.TestCase):
     def test_every_adapter_keeps_one_step_lifecycle(self):
         """An ended step never runs again, a start repeated while it runs is that one step, an end the
-        adapter cannot place publishes nothing, and a URL's query and fragment never reach a detail."""
-        for driver in (ClaudeSteps, CodexSteps, DshSteps, AcpSteps, *([MasoSteps] if extension_enabled() else [])):
+        adapter cannot place publishes nothing, and a URL's query and fragment never reach a detail
+        (support/step_contract.py; an extension's adapter runs the same check in its own tests)."""
+        for driver in (ClaudeSteps, CodexSteps, DshSteps, AcpSteps):
             with self.subTest(driver.__name__):
-                d, trace = driver(), ToolTrace()
-                if isinstance(d, MasoSteps):
-                    self.addCleanup(d.workdir.cleanup)
-                tools = lambda since: [data for kind, data in d.events[since:] if kind == "tool"]
-                d.start("s")
-                d.end("s")
-                ended = len(d.events)
-                d.start("s")
-                for data in tools(0):
-                    trace.accept("tool", data)
-                self.assertEqual([data["status"] for data in tools(0)][-1], "done")
-                self.assertEqual(tools(ended), [])
-                self.assertEqual([step["status"] for step in trace.steps.values()], ["done"])
-
-                since = len(d.events)
-                d.stray()  # Before repeat leaves a compaction open, which its end would then close.
-                self.assertEqual(tools(since), [])
-
-                since = len(d.events)
-                d.repeat()
-                self.assertTrue(tools(since))
-                self.assertEqual(len({data["id"] for data in tools(since)}), 1)
-                for data in tools(since):
-                    trace.accept("tool", data)
-                self.assertEqual(len(trace.steps), 2)
-
-                if d.fetch is not None:
-                    since = len(d.events)
-                    d.fetch("f")
-                    self.assertTrue(tools(since))
-                    for data in tools(since):
-                        self.assertNotIn("PRIVATE", str(data))
-                        self.assertNotIn("?", data.get("detail", ""))
-                        self.assertNotIn("#", data.get("detail", ""))
+                check_step_lifecycle(self, driver())
 
 
 SID = "00000000-0000-4000-8000-000000000055"
@@ -699,17 +618,18 @@ UNVERIFIED = "SYNTHETIC_UNVERIFIED_ROOT_MUST_NOT_BE_DELIVERED"
 
 
 def shared_worker(stack):
-    from covey_internal.maso.bridge import MASO_SPEC, MasoBackend  # The company extension.
-    from covey_internal.maso.sessions import MasoSessionStore
+    """The real shared worker over a Claude Code app; backend.run is for each test to replace (the gate is the worker's,
+    whichever Harness's run returned the result)."""
+    from covey.backends.claude.bridge import CLAUDE_SPEC
+    from covey.backends.claude.sessions import ClaudeSessionStore
 
-    """The real shared worker over a MASO app; backend.run is for each test to replace."""
     root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="typed-result-gate-")))
-    ctx = dataclasses.replace(make_context(root, profile="synthetic-maso"),
+    ctx = dataclasses.replace(make_context(root, profile="synthetic-gate"),
         topic_id="typed-gate-topic", reply_to_message_id="om-typed-gate")
     ctx.state_dir.mkdir(mode=0o700)
     write_session_id(ctx.session_path, SID)
-    backend = MasoBackend()
-    app = harness_app(MASO_SPEC, backend, MasoSessionStore())
+    backend = ClaudeBackend()
+    app = harness_app(CLAUDE_SPEC, backend, ClaudeSessionStore(root / "claude-projects"))
     tx = MemoryTransport(card_ok=False, text_ok=True, file_ok=True)
     app.runtime.log_sink = mock.Mock()
     app.messenger.send_message, app.artifacts.send_result_file = tx.send_text, tx.send_file
@@ -730,7 +650,6 @@ def typed_job(ctx, text):
         model=ctx.model, effort=ctx.effort, model_settings_snapshot=True, progress=None)
 
 
-@requires_extension()  # Its worker is the MASO one.
 class SharedResultGateTests(unittest.TestCase):
     def test_completed_flags_without_a_bound_root_never_release_or_record_a_session(self):
         for mode in ("no_reply_empty_fingerprint", "no_reply_nonempty_fingerprint",
@@ -747,7 +666,7 @@ class SharedResultGateTests(unittest.TestCase):
                     request.callbacks.session(SID)
                     reply = None
                     if mode.startswith("reply_"):
-                        reply = VerifiedRootReply("maso", request.inputs.run_id, SID,
+                        reply = VerifiedRootReply("claude", request.inputs.run_id, SID,
                             ("synthetic-user",), ("synthetic-root",), UNVERIFIED)
                     request.callbacks.verified_reply(reply)
                     fingerprint = "" if "empty_fingerprint" in mode and "nonempty" not in mode else "f" * 64
@@ -761,7 +680,7 @@ class SharedResultGateTests(unittest.TestCase):
 
                 backend.run = mock.Mock(side_effect=invalid_backend_result)
                 job = typed_job(ctx, "Exercise an invalid typed backend result.")
-                guard_path = guards._path(ctx, "maso", SID)
+                guard_path = guards._path(ctx, "claude", SID)
                 removed = []
                 original_unlink = Path.unlink
 
@@ -781,7 +700,7 @@ class SharedResultGateTests(unittest.TestCase):
                 self.assertFalse(any(len(call.args) > 5 and call.args[5] is True
                                      for call in finalizer.call_args_list))
                 recorder.assert_not_called()
-                self.assertTrue(guards.session_is_blocked(ctx, "maso", SID))
+                self.assertTrue(guards.session_is_blocked(ctx, "claude", SID))
                 self.assertIsNone(app.sessions.read_session_id(ctx.session_path))
                 record = find_job_record(ctx.state_dir, job.message_id)
                 self.assertEqual(record["status"], "failed")
@@ -809,10 +728,10 @@ class SharedResultGateTests(unittest.TestCase):
             def throttled(request):
                 request.callbacks.session(SID)
                 request.callbacks.verified_reply(None)
-                # What MASO's bridge returns when the root failed on an upstream rate limit.
+                # What a bridge returns when the root failed on an upstream rate limit (an extension's did so).
                 outcome = ExecutionOutcome("failed", "rate_limited", identity_confirmed=True,
                                            cleanup_confirmed=True, protection_confirmed=True)
-                return RunResult("MASO 本轮未全部完成，原生会话不可续接", SID, True, None, outcome)
+                return RunResult("本轮未全部完成，原生会话不可续接", SID, True, None, outcome)
 
             backend.run = mock.Mock(side_effect=throttled)
             job = typed_job(ctx, "Continue after the answer.")
@@ -895,7 +814,7 @@ class SharedResultGateTests(unittest.TestCase):
 
             def cut_off(request):
                 request.callbacks.session(SID)
-                reply = VerifiedRootReply("maso", request.inputs.run_id, SID, ("synthetic-user",),
+                reply = VerifiedRootReply("claude", request.inputs.run_id, SID, ("synthetic-user",),
                                           ("synthetic-root",), "Step 475 is done; next check after 23:00.")
                 request.callbacks.verified_reply(reply)
                 # What Claude's stream returns when the wait ran out with only background tasks left.
@@ -925,7 +844,7 @@ class SharedResultGateTests(unittest.TestCase):
 
             def stopped(request):
                 request.callbacks.session(SID)
-                reply = VerifiedRootReply("maso", request.inputs.run_id, SID, ("synthetic-user",),
+                reply = VerifiedRootReply("claude", request.inputs.run_id, SID, ("synthetic-user",),
                                           ("synthetic-root",), "Still waiting on the background check.")
                 request.callbacks.verified_reply(reply)
                 job.cancel_event.set()  # The user pressed 停止 while only background work ran.

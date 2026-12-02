@@ -10,7 +10,7 @@ import time
 from unittest import mock
 
 from support.proxy import ProxyCase
-from support import requires_extension
+from support import requires_hook
 from covey.app import bot_menu
 from covey.app.menu_panel import FOLDED
 from covey.app.settings_hub import MENU_KEY
@@ -82,7 +82,7 @@ class MenuFoldTests(ProxyCase):
 
     # The rule: when the card is the newest -------------------------------------------------------
 
-    @requires_extension()
+    @requires_hook("proxy_sender")
     def test_each_items_newest_card_folds_and_unfolds_in_place_with_increasing_sequences(self):
         for n, (key, (title, word)) in enumerate(ITEMS.items()):
             with self.subTest(key=key):
@@ -223,7 +223,7 @@ class MenuFoldTests(ProxyCase):
 
     # The 设置 card's tabs ----------------------------------------------------------------------------
 
-    @requires_extension()
+    @requires_hook("proxy_sender")
     def test_the_tab_shown_folds_and_unfolds_another_tab_turns_unfolded(self):
         self.click(MENU_KEY, 'ev1')
         tabs = tab_values(self.card())

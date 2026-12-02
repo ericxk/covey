@@ -13,7 +13,6 @@ from unittest import mock
 
 from support.fake_lark import FakeCardKit
 from support.world import LaunchCardCase, LaunchCase, UnifiedCase
-from support import requires_extension
 from covey.app.cards import Cards
 from covey.app.app import BridgeApp
 from covey.app.access import LOOK_AGAIN
@@ -523,9 +522,8 @@ class StrayNoticeTests(LaunchCardCase):
     def replied_to(self):
         return self.app.messenger.send_message.call_args.kwargs.get('reply_to_message_id')
 
-    @requires_extension()
     def test_a_removed_model_is_said_in_the_topic(self):
-        catalog = self.ctx.state_dir / 'launch-models' / 'maso.json'
+        catalog = self.ctx.state_dir / 'launch-models' / 'dsh.json'
         catalog.write_text(json.dumps({**json.loads(catalog.read_text()), 'models': {}}))
         self.picker.dispatch(self.ctx, {**self.callback, 'event_id': 'removed'})
         self.assertIn('该模型已不在当前可用目录中', self.said()[-1])

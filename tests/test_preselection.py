@@ -11,7 +11,7 @@ SOL = {'': 'gpt56_sol', 'high': 'gpt56_sol_reasoning_high', 'max': 'gpt56_sol_re
 CHOICES = {
     'claude:opus': {'harness': 'claude', 'model': 'opus', 'levels': ['high', 'xhigh', 'max'], 'recommended': 'xhigh'},
     'codex:gpt': {'harness': 'codex', 'model': 'gpt', 'levels': ['low', 'high'], 'recommended': 'high'},
-    'maso:gpt56_sol': {'harness': 'maso', 'model': 'gpt56_sol', 'levels': ['high', 'max'], 'recommended': '',
+    'acme:gpt56_sol': {'harness': 'acme', 'model': 'gpt56_sol', 'levels': ['high', 'max'], 'recommended': '',
                        'presets': SOL, 'work_modes': ['focus', 'adaptive']},
     'dsh:flash': {'harness': 'dsh', 'model': 'flash'},
 }
@@ -39,24 +39,24 @@ class LaunchSelectionTests(unittest.TestCase):
                 self.assertEqual(set(got.choices), set(choices))
 
     def test_the_binding_and_the_chats_preferences(self):
-        last = {'model_choice': 'maso:gpt56_sol', 'effort': 'max', 'work_mode': 'adaptive', 'workdir': '/absolute/other'}
+        last = {'model_choice': 'acme:gpt56_sol', 'effort': 'max', 'work_mode': 'adaptive', 'workdir': '/absolute/other'}
         self.check([
             ('the binding alone', {},
              {'model': 'codex:gpt', 'effort': 'high', 'work_mode': '', 'device': '', 'notice': '', 'first': 'claude:opus'}),
-            ('a MASO preset binding is its model with that budget', {'model': 'maso:gpt56_sol_reasoning_max'},
-             {'model': 'maso:gpt56_sol', 'effort': 'max', 'work_mode': 'focus'}),
+            ('a Acme preset binding is its model with that budget', {'model': 'acme:gpt56_sol_reasoning_max'},
+             {'model': 'acme:gpt56_sol', 'effort': 'max', 'work_mode': 'focus'}),
             ('the last launch prefills a first binding', {'fresh': True, 'saved': last},
-             {'model': 'maso:gpt56_sol', 'effort': 'max', 'work_mode': 'adaptive',
-              'first': 'maso:gpt56_sol'}),
+             {'model': 'acme:gpt56_sol', 'effort': 'max', 'work_mode': 'adaptive',
+              'first': 'acme:gpt56_sol'}),
             ('a later binding keeps its own', {'saved': last, 'usage': used(('claude:opus', 'max', ''))},
              {'model': 'codex:gpt', 'effort': 'high', 'first': 'claude:opus'}),
-            ('a saved preset key brings its budget', {'fresh': True, 'saved': {'model_choice': 'maso:gpt56_sol_reasoning_high'}},
-             {'model': 'maso:gpt56_sol', 'effort': 'high', 'work_mode': 'focus'}),
-            ('a saved launch that is no dict is none', {'fresh': True, 'saved': ['maso:gpt56_sol']},
+            ('a saved preset key brings its budget', {'fresh': True, 'saved': {'model_choice': 'acme:gpt56_sol_reasoning_high'}},
+             {'model': 'acme:gpt56_sol', 'effort': 'high', 'work_mode': 'focus'}),
+            ('a saved launch that is no dict is none', {'fresh': True, 'saved': ['acme:gpt56_sol']},
              {'model': 'codex:gpt', 'effort': 'high', 'first': 'claude:opus'}),
             ('without a saved launch the latest selection', {'fresh': True, 'usage': used(
-                ('codex:gpt', 'low', ''), ('maso:gpt56_sol_reasoning_high', 'high', 'adaptive'))},
-             {'model': 'maso:gpt56_sol', 'effort': 'high', 'work_mode': 'adaptive', 'first': 'maso:gpt56_sol'}),
+                ('codex:gpt', 'low', ''), ('acme:gpt56_sol_reasoning_high', 'high', 'adaptive'))},
+             {'model': 'acme:gpt56_sol', 'effort': 'high', 'work_mode': 'adaptive', 'first': 'acme:gpt56_sol'}),
             ('a saved model off the menu falls to the latest selection', {'fresh': True, 'usage': used(('claude:opus', 'max', '')),
                                                                        'saved': {'model_choice': 'codex:gone', 'workdir': '/absolute/other'}},
              {'model': 'claude:opus', 'effort': 'max', 'first': 'claude:opus'}),
@@ -66,21 +66,21 @@ class LaunchSelectionTests(unittest.TestCase):
             ('the last launch budget when the chat has none', {'fresh': True, 'saved': {'model_choice': 'codex:gpt', 'effort': 'low'}},
              {'model': 'codex:gpt', 'effort': 'low'}),
             ('a budget the model does not offer falls to its default', {'fresh': True,
-                                                                        'saved': {'model_choice': 'maso:gpt56_sol', 'effort': 'low'}},
-             {'model': 'maso:gpt56_sol', 'effort': ''}),
+                                                                        'saved': {'model_choice': 'acme:gpt56_sol', 'effort': 'low'}},
+             {'model': 'acme:gpt56_sol', 'effort': ''}),
         ])
 
     def test_a_rebuilt_cards_draft(self):
         self.check([
             ('the draft model and budget', {'draft': {'model': 'claude:opus', 'effort': 'high'}},
              {'model': 'claude:opus', 'effort': 'high', 'first': 'claude:opus'}),
-            ('a draft preset key keeps its own budget', {'draft': {'model': 'maso:gpt56_sol_reasoning_max', 'effort': 'high'}},
-             {'model': 'maso:gpt56_sol', 'effort': 'max'}),
+            ('a draft preset key keeps its own budget', {'draft': {'model': 'acme:gpt56_sol_reasoning_max', 'effort': 'high'}},
+             {'model': 'acme:gpt56_sol', 'effort': 'max'}),
             ('a draft budget alone', {'draft': {'effort': 'low'}}, {'model': 'codex:gpt', 'effort': 'low'}),
             ('a draft budget the model lacks', {'draft': {'effort': 'max'}}, {'model': 'codex:gpt', 'effort': 'high'}),
-            ('the draft work mode', {'model': 'maso:gpt56_sol', 'draft': {'work_mode': 'adaptive'}},
-             {'model': 'maso:gpt56_sol', 'work_mode': 'adaptive', 'effort': ''}),
-            ('a work mode the model lacks is its first', {'model': 'maso:gpt56_sol', 'work_mode': 'turbo'},
+            ('the draft work mode', {'model': 'acme:gpt56_sol', 'draft': {'work_mode': 'adaptive'}},
+             {'model': 'acme:gpt56_sol', 'work_mode': 'adaptive', 'effort': ''}),
+            ('a work mode the model lacks is its first', {'model': 'acme:gpt56_sol', 'work_mode': 'turbo'},
              {'work_mode': 'focus'}),
             ('the draft device', {'device_harnesses': {'gpu1': ('claude',)}, 'draft': {'device': 'gpu1'}},
              {'device': 'gpu1', 'notice': ''}),
@@ -109,9 +109,9 @@ class LaunchSelectionTests(unittest.TestCase):
             ('with that models usual budget', {**gpu1, 'model': 'claude:opus', 'usage': usual},
              {'model': 'codex:gpt', 'effort': 'low', 'first': 'codex:gpt'}),
             ('a declared Harness stays', {**gpu1, 'model': 'codex:gpt'}, {'model': 'codex:gpt', 'first': 'claude:opus'}),
-            ('the first declared one the hub offers', {'device_harnesses': {'gpu1': ('maso', 'dsh', 'codex')},
+            ('the first declared one the hub offers', {'device_harnesses': {'gpu1': ('acme', 'dsh', 'codex')},
                                                        'draft': {'device': 'gpu1'}, 'model': 'claude:opus'},
-             {'model': 'maso:gpt56_sol', 'effort': '', 'work_mode': 'focus'}),
+             {'model': 'acme:gpt56_sol', 'effort': '', 'work_mode': 'focus'}),
             ('none of them offered: the model stays and 开始任务 refuses it', {'device_harnesses': {'gpu1': ('agy',)},
                                                                               'draft': {'device': 'gpu1'}, 'model': 'claude:opus'},
              {'model': 'claude:opus'}),
@@ -127,7 +127,7 @@ class LaunchSelectionTests(unittest.TestCase):
 
     def test_the_new_topic_default_budget(self):
         # The 设置卡's 新话题默认 budget (owner 2026-11-10): before the chat's usual one and its last launch's, after the
-        # card's own and a MASO preset's; only for its Harness and where the model offers it.
+        # card's own and a Acme preset's; only for its Harness and where the model offers it.
         usual = used(('claude:opus', 'xhigh', ''), ('claude:opus', 'xhigh', ''))
         opus = {'model': 'claude:opus', 'topic_budget': ('claude', 'high')}
         self.check([
@@ -139,8 +139,8 @@ class LaunchSelectionTests(unittest.TestCase):
             ('another Harness keeps its own', {'topic_budget': ('claude', 'high')}, {'model': 'codex:gpt', 'effort': 'high'}),
             ('a Harness of any', {'topic_budget': ('', 'high')}, {'model': 'codex:gpt', 'effort': 'high'}),
             ('a budget the model lacks', {**opus, 'topic_budget': ('claude', 'low'), 'usage': usual}, {'effort': 'xhigh'}),
-            ('a MASO preset keeps its own', {'model': 'maso:gpt56_sol_reasoning_max', 'topic_budget': ('', 'high')},
-             {'model': 'maso:gpt56_sol', 'effort': 'max'}),
+            ('a Acme preset keeps its own', {'model': 'acme:gpt56_sol_reasoning_max', 'topic_budget': ('', 'high')},
+             {'model': 'acme:gpt56_sol', 'effort': 'max'}),
             ('none set', {**opus, 'topic_budget': ('', ''), 'usage': usual}, {'effort': 'xhigh'}),
         ])
 
@@ -157,8 +157,8 @@ class LaunchSelectionTests(unittest.TestCase):
              {'model': 'claude:opus', 'effort': 'max'}),
             ('a Harness alone keeps the last model where it is that Harness', {**fresh, 'topic_model': ('codex', '')},
              {'model': 'codex:gpt', 'effort': 'low'}),
-            ('a Harness alone, the last launch another: its first model', {**fresh, 'topic_model': ('maso', '')},
-             {'model': 'maso:gpt56_sol', 'work_mode': 'focus', 'first': 'maso:gpt56_sol'}),
+            ('a Harness alone, the last launch another: its first model', {**fresh, 'topic_model': ('acme', '')},
+             {'model': 'acme:gpt56_sol', 'work_mode': 'focus', 'first': 'acme:gpt56_sol'}),
             ('a model gone from the menu: its Harness', {**fresh, 'topic_model': ('claude', 'gone')},
              {'model': 'claude:opus'}),
             ('a Harness off the menu: the last launch', {**fresh, 'topic_model': ('agy', '')}, {'model': 'codex:gpt'}),
@@ -204,10 +204,10 @@ class SwitchSelectionTests(unittest.TestCase):
             ('the topic model and budget', {}, [],
              {'key': 'codex:gpt', 'selected': 'codex:gpt', 'effort': 'low', 'usual': {},
               'workspace': 'project', 'names': NAMES, 'first': 'codex:gpt'}),
-            ('a MASO preset is its model with that budget', {'harness_id': 'maso', 'model': 'gpt56_sol_reasoning_high', 'effort': 'high'},
-             [], {'key': 'maso:gpt56_sol', 'selected': 'maso:gpt56_sol', 'effort': 'high', 'first': 'maso:gpt56_sol'}),
-            ('a plain MASO preset has the native default', {'harness_id': 'maso', 'model': 'gpt56_sol', 'effort': ''}, [],
-             {'key': 'maso:gpt56_sol', 'effort': 'default'}),
+            ('a Acme preset is its model with that budget', {'harness_id': 'acme', 'model': 'gpt56_sol_reasoning_high', 'effort': 'high'},
+             [], {'key': 'acme:gpt56_sol', 'selected': 'acme:gpt56_sol', 'effort': 'high', 'first': 'acme:gpt56_sol'}),
+            ('a plain Acme preset has the native default', {'harness_id': 'acme', 'model': 'gpt56_sol', 'effort': ''}, [],
+             {'key': 'acme:gpt56_sol', 'effort': 'default'}),
             ('a budget not offered: the usual one', {'effort': 'max'}, used(('codex:gpt', 'high', ''), ('codex:gpt', 'high', '')),
              {'effort': 'high', 'usual': {'codex:gpt': 'high'}}),
             ('a budget not offered: the default', {'effort': 'max'}, [], {'effort': 'high'}),

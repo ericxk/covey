@@ -247,7 +247,7 @@ class CardSwitchTest(UpCase):
     def test_the_card_lists_only_models_a_lead_can_run_on_and_no_workspace(self):
         with without_tools():  # DeepSeek Harness as one without the Bridge's tools.
             form, _ = self.open()
-        # The core's (an enabled extension's that takes the Bridge's tools, covey_internal's MASO, is listed too).
+        # The core's (an enabled extension's Harness that takes the Bridge's tools is listed too).
         self.assertEqual({key for key in form["models"] if key.partition(":")[0] in CORE_HARNESSES},
                          {"claude:claude-model", "codex:codex-model", "agy:agy-model"})
         self.assertNotIn("dsh:dsh-model", form["models"])
@@ -385,7 +385,7 @@ class CatalogTest(UpCase):
         # Every core Harness takes the Bridge's tools (DeepSeek Harness since T700's second round).
         core = {"claude:claude-model": True, "codex:codex-model": True, "agy:agy-model": True,
                 "dsh:dsh-model": True}
-        # An enabled extension adds its own Harnesses' models (covey_internal: MASO's, no Bridge tools): only the core's are named.
+        # An enabled extension adds its own Harnesses' models (with or without the Bridge's tools): only the core's are named.
         self.assertEqual({key: found.get(key) for key in core}, core)
         self.assertTrue(all(isinstance(value, bool) for value in found.values()), found)
 

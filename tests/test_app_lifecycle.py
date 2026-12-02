@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
-from support import REPO, extension_enabled, make_context, quiet
+from support import REPO, hook_provided, make_context, quiet
 from support.fake_backends import FakeBackend
 from support.fake_backends import RecordingBackend
 from support.world import TopicFixture, build_claude_app
@@ -373,7 +373,7 @@ class WorkerTargetsTest(unittest.TestCase):
     def test_each_optional_feature_adds_its_worker_only_when_on(self):
         # Run with and without the company extension (dev/test.sh full and core), so a core change that adds a worker
         # fails here in either: only 代答's workers and menu item come from the extension.
-        proxy = extension_enabled()
+        proxy = hook_provided("proxy_sender")
         # The state directory's disk (app/storage_alerts.py) is watched on every deployment.
         always = ["scheduler", "cards", "menu", "maintenance", "connections", "availability", "outbox", "policy",
                   "memguard", "storage-alerts", *(["proxy", "proxy-in"] if proxy else [])]

@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from support.world import UnifiedCase
-from support import requires_extension
+from support import requires_hook
 from support.butler import switch_on
 from covey.app import bot_menu
 from covey.app.access import OWNER_CHAT
@@ -47,7 +47,7 @@ class MenuTests(UnifiedCase):
         self.assertEqual(self.calls, [(key, 'oc_dm', 'ev-' + key) for key in KEYS])
         self.assertEqual(self.opened, [])
 
-    @requires_extension()
+    @requires_hook("proxy_sender")
     def test_the_real_features_are_wired_to_the_keys(self):
         switch_on(self)  # The butler's old key too, unless COVEY_BUTLER=0 (docs/butler.md 开不开管家).
         fresh = type(self.app)(script_path=self.app.runtime.script_path)

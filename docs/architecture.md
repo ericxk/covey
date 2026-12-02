@@ -411,7 +411,7 @@ CardKit 只接受比同一张卡已有写入（含结果不确定的）都大的
 3. 只发公开事件；`capabilities(ctx)` 如实声明。
 4. 结果经 `verified_reply` 存 `VerifiedRootReply`，返回带 `public_reply` 和 `outcome` 的 `RunResult`；一次运行只声明一个根会话。
 5. 参数用 `add_cli_args` 注册（[配置 Harness 参数](harnesses.md#配置-harness-参数)）；CLI 名加进 `scripts/setup_harness_bridge.sh` 的探测列表。
-6. `tests/support/backend_drivers.py` 加驱动（`test_backend_contract`），再加完成边界和事件转换测试；用法写进 `docs/harnesses.md`。
+6. `tests/support/backend_drivers.py` 加驱动（`test_backend_contract`；扩展的 Harness 放在它自己测试的 `support/<包名>_drivers.py`），再加完成边界和事件转换测试；用法写进 `docs/harnesses.md`。
 
 ## 事件长连接走 SDK（默认关）
 

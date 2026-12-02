@@ -27,7 +27,6 @@ from support.cards import selects, walk_dicts, walk_elements, walk_elements as w
 from support.sessions import write_session_id
 from support.world import PickerCase, TopicFixture, UnifiedCase, build_claude_app
 
-from support import requires_extension
 from covey.app import directory_picker
 from covey.app.directory_picker import DirectoryCache, DirectoryPicker, scan_directory, search_directories
 from covey.app.launch import card_token
@@ -751,7 +750,6 @@ class PickerTests(PickerCase):
         self.assertLess(len(card.encode()), 30000)
         self.assertLessEqual(card.count('"tag"'), 200)
 
-    @requires_extension()
     def test_select_registers_path_preserves_draft_without_binding(self):
         self.prepare()
         selected = self.root / 'another project'
@@ -765,7 +763,7 @@ class PickerTests(PickerCase):
         fields = list(walk_elements(self.current_card()['body']['elements']))
         shown = selects(self.current_card())
         self.assertEqual([shown['effort']['initial_option'], shown['workspace']['initial_option']], ['1:high', selected.name])
-        self.assertEqual(shown['model']['initial_option'], 'maso:maso-model')
+        self.assertEqual(shown['model']['initial_option'], 'dsh:dsh-model')
         self.assertNotIn('path', [e.get('name') for e in fields])  # No path input since 2026-11-03.
         config = load_config(self.ctx.state_dir, self.work)
         self.assertEqual(config['workspaces'][selected.name], str(selected))
@@ -777,7 +775,6 @@ class PickerTests(PickerCase):
         self.assertEqual(record['sequence'], self.record()['sequence'])
         self.assertFalse(record['new_topic'])
 
-    @requires_extension()
     def test_cancel_restores_all_draft_fields_without_adding_workspace(self):
         self.prepare()
         self.open_event['form_value'] = json.dumps(self.open_event['form_value'])
@@ -787,10 +784,9 @@ class PickerTests(PickerCase):
         fields = list(walk_elements(self.current_card()['body']['elements']))
         self.assertNotIn('path', [e.get('name') for e in fields])  # No path input since 2026-11-03.
         self.assertEqual(self.record()['draft']['path'], 'draft path')  # A path an older card sent is kept.
-        self.assertEqual(selects(self.current_card())['model']['initial_option'], 'maso:maso-model')
+        self.assertEqual(selects(self.current_card())['model']['initial_option'], 'dsh:dsh-model')
         self.assertEqual(load_config(self.ctx.state_dir, self.work), before)
 
-    @requires_extension()
     def test_returned_form_starts_waiting_task_in_selected_harness_and_directory_once(self):
         self.prepare()
         self.receive('source', 'queued request')
@@ -803,13 +799,13 @@ class PickerTests(PickerCase):
         self.click('select')
         self.assertTrue(self.app.runtime.jobs.queue.empty())
         event = {**self.open_event, 'action_name': SUBMIT_PREFIX + card_token(self.current_card()), 'form_value': {
-            'model': 'maso:maso-model', 'effort': '1:high', 'workspace': selected.name, 'path': '',
+            'model': 'dsh:dsh-model', 'effort': '1:high', 'workspace': selected.name, 'path': '',
             'run_mode': 'direct'}}
         self.app.handle_card_action_event(event, self.ctx)
         self.app.handle_card_action_event(event, self.ctx)
         self.assertEqual(self.app.runtime.jobs.queue.qsize(), 1)
         job = self.app.runtime.jobs.queue.get_nowait()
-        self.assertEqual((job.harness_id, job.workdir, job.user_text), ('maso', selected, 'queued request'))
+        self.assertEqual((job.harness_id, job.workdir, job.user_text), ('dsh', selected, 'queued request'))
 
     def test_wrong_owner_chat_source_and_changed_binding_are_rejected(self):
         self.prepare()

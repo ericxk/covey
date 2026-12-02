@@ -18,13 +18,11 @@ from support.fake_lark import FakeCardKit
 from support.cards import page_options, settings_rows, walk_dicts
 from support.fake_backends import InstructedBackend
 from support.git import commit_all, init_git_repo, run_git
-from support.launch_fixtures import MASO_MENU, write_maso_catalog
 from support.processes import leftover_check
 from support.records import write_job, write_topic
 from support.sessions import write_session_id
 from support.world import UnifiedCase
 
-from support import requires_extension
 from covey.core.jobs import context_for_job
 from covey.core.harness import backend_capabilities
 from covey.backends.codex.bridge import CodexBackend
@@ -782,22 +780,20 @@ class HarnessSwitchTests(UnifiedCase):
         self.assertIn('2:xhigh', json.dumps(card))  # The level 推荐 names, by name (docs/ui.md 13 U5).
         self.assertNotIn('top_minus_one', json.dumps(card))
 
-    @requires_extension()
     def test_the_switch_card_lists_the_topics_harness_first_and_each_harness_its_models(self):
-        write_maso_catalog(self.ctx.state_dir)
         form, path, _ = self.open()
         fixed = list(available_models(self.app.topics, self.ctx))
         self.assertEqual(list(form['models']), ['codex:codex-model'] + [key for key in fixed if key != 'codex:codex-model'])
 
         def options(name):  # What a row's options page lists.
             return page_options(switch_form.build_switch_card({**json.loads(path.read_text()), 'page': name}))
-        self.assertEqual([v for v, _ in options('harness')], ['codex', 'claude', 'maso', 'dsh', 'agy'])
-        self.assertEqual([name for name, _ in itertools.groupby(key.split(':', 1)[0] for key in fixed)], sorted((n for n in NAMES if n != 'acp'), key=harness_rank))  # ACP is on with an agent only.
+        ranked = sorted((n for n in NAMES if n != 'acp'), key=harness_rank)  # ACP is on with an agent only.
+        self.assertEqual([v for v, _ in options('harness')], ['codex', *(n for n in ranked if n != 'codex')])
+        self.assertEqual([name for name, _ in itertools.groupby(key.split(':', 1)[0] for key in fixed)], ranked)
         self.assertEqual(options('model'), [('codex:codex-model', 'Codex Model')])
-        self.click(form, hs.HARNESS, 'maso')
-        self.assertEqual(json.loads(path.read_text())['selected_model'], 'maso:seed-stable')
-        self.assertEqual(options('provider'), [('maso', 'MASO 自带')])
-        self.assertEqual([v for v, _ in options('model')], list(MASO_MENU))
+        self.click(form, hs.HARNESS, 'dsh')  # Another Harness: its own model and its models.
+        self.assertEqual(json.loads(path.read_text())['selected_model'], 'dsh:dsh-model')
+        self.assertEqual([v for v, _ in options('model')], ['dsh:dsh-model'])
         self.click(json.loads(path.read_text()), hs.HARNESS, 'codex')  # Back to the topic's own model and budget.
         record = json.loads(path.read_text())
         self.assertEqual((record['selected_model'], record['selected_effort']), ('codex:codex-model', 'high'))
@@ -817,72 +813,6 @@ class HarnessSwitchTests(UnifiedCase):
         self.assertEqual(record['selected_model'], 'codex:acme/gpt-6-astra')
         models = page_options(switch_form.build_switch_card({**record, 'page': 'model'}))
         self.assertEqual([text for _, text in models], ['GPT-6 Astra'])
-
-    def bind_maso(self, model, effort):
-        """The topic as a launch card from before one entry per model left it: bound to a MASO preset."""
-        write_maso_catalog(self.ctx.state_dir)
-        data = self.topic()
-        data.update(harness_id='maso', model=model, effort=effort)
-        write_topic(self.source, data)
-
-    @requires_extension()
-    def test_a_topic_on_a_maso_preset_shows_its_model_and_budget(self):
-        self.bind_maso('gpt56_sol_reasoning_xhigh', 'xhigh')
-        form, path, _ = self.open()
-        self.assertEqual((form['selected_model'], form['selected_effort']), ('maso:gpt56_sol', 'xhigh'))
-        card = json.dumps(switch_form.build_switch_card(form), ensure_ascii=False)
-        self.assertIn('当前：MASO · GPT-5.6 Sol · 思考预算 xhigh', card)
-        self.assertEqual(settings_rows(switch_form.build_switch_card(form))['effort']['current'], '1:xhigh')
-        self.click(form, hs.CONFIRM)  # The same model and budget.
-        self.assertIn(switch_form.UNCHANGED, self.notice(path))
-        self.assertEqual((self.topic()['model'], self.topic()['effort']), ('gpt56_sol_reasoning_xhigh', 'xhigh'))
-        self.click(json.loads(path.read_text()), hs.BUDGET, '1:max')
-        self.click(json.loads(path.read_text()), hs.CONFIRM)
-        self.assertEqual(json.loads(path.read_text())['status'], 'done')
-        self.assertEqual((self.topic()['harness_id'], self.topic()['model'], self.topic()['effort']),
-                         ('maso', 'gpt56_sol_reasoning_max', 'max'))  # The preset of that budget.
-
-    @requires_extension()
-    def test_a_maso_topic_changes_its_work_mode_through_a_switch(self):
-        self.bind_maso('gpt56_sol_reasoning_xhigh', 'xhigh')
-        form, path, _ = self.open()
-        card = json.dumps(switch_form.build_switch_card(form), ensure_ascii=False)
-        self.assertEqual(settings_rows(switch_form.build_switch_card(form))['work_mode']['current'], 'default_v1')
-        self.assertIn('Adaptive（派子 Agent）', json.dumps(switch_form.build_switch_card({**form, 'page': 'work_mode'}),
-                                                         ensure_ascii=False))
-        self.assertIn(switch_form.UNCHANGED, card)  # Unchanged so far; the mode is a change too.
-        self.click(form, hs.WORK_MODE, 'orch_v2')  # Not offered: dropped.
-        self.assertEqual(json.loads(path.read_text())['selected_work_mode'], '')
-        self.click(form, hs.WORK_MODE, 'maso_adaptive')
-        revision = self.topic().get('binding_revision', 1)
-        self.click(json.loads(path.read_text()), hs.CONFIRM)  # The mode alone changed: a switch, a new session.
-        self.assertEqual(json.loads(path.read_text())['status'], 'done')
-        topic = self.topic()
-        self.assertEqual((topic['model'], topic['effort'], topic['work_mode'], topic['binding_revision']),
-                         ('gpt56_sol_reasoning_xhigh', 'xhigh', 'maso_adaptive', revision + 1))
-        self.assertEqual((topic['switches'][-1]['from']['work_mode'], topic['switches'][-1]['to']['work_mode']),
-                         ('', 'maso_adaptive'))
-        form, path, _ = self.open(click='click-again')
-        card = json.dumps(switch_form.build_switch_card(form), ensure_ascii=False)
-        self.assertIn('当前：MASO · GPT-5.6 Sol · 思考预算 xhigh · Adaptive', card)
-        self.assertEqual(settings_rows(switch_form.build_switch_card(form))['work_mode']['current'], 'maso_adaptive')
-        self.click(form, hs.CONFIRM)
-        self.assertIn(switch_form.UNCHANGED, self.notice(path))
-        # Another Harness has no modes: its card has no mode select and the topic keeps none.
-        self.click(json.loads(path.read_text()), hs.MODEL, 'claude:claude-model')
-        self.assertNotIn('工作模式', json.dumps(switch_form.build_switch_card(json.loads(path.read_text())),
-                                               ensure_ascii=False))
-        self.click(json.loads(path.read_text()), hs.CONFIRM)
-        self.assertEqual(json.loads(path.read_text())['status'], 'done')
-        self.assertNotIn('work_mode', self.topic())
-
-    @requires_extension()
-    def test_a_topic_on_a_plain_maso_preset_keeps_the_native_default(self):
-        self.bind_maso('gpt56_sol', '')
-        form, path, _ = self.open()
-        self.assertEqual((form['selected_model'], form['selected_effort']), ('maso:gpt56_sol', 'default'))
-        self.click(form, hs.CONFIRM)
-        self.assertIn(switch_form.UNCHANGED, self.notice(path))
 
     def test_identical_choice_and_busy_topics_are_refused(self):
         form, path, _ = self.open()

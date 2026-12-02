@@ -12,7 +12,6 @@ from support.cards import stream_runtime
 from support.sessions import write_session_id
 from support.world import UnifiedCase
 from support.records import write_topic
-from support import requires_extension
 from covey.app.app import BridgeApp
 from covey.app.harnesses import components
 from covey.core.ignored_env import IGNORED_ENV
@@ -461,11 +460,10 @@ class UnifiedTests(UnifiedCase):
         with self.assertRaisesRegex(ValueError, 'already has an owner'):
             issue(self.ctx.state_dir, 'new-app')
 
-    @requires_extension()
     def test_different_workspaces_and_stop_are_scoped_to_topic(self):
         jobs = []
         contexts = []
-        for name in ('codex', 'claude', 'dsh', 'maso'):
+        for name in ('codex', 'claude', 'dsh', 'agy'):
             project = self.root / name
             project.mkdir()
             self.receive(name, 'task')
@@ -486,11 +484,10 @@ class UnifiedTests(UnifiedCase):
         self.assertTrue(jobs[1].cancel_event.is_set())
         self.assertFalse(any(j.cancel_event.is_set() for j in (jobs[0], jobs[2], jobs[3])))
 
-    @requires_extension()
     def test_unversioned_card_cannot_change_rebound_topic(self):
         _, ctx = self.route('fresh')
         remember_topic_message(ctx.state_dir, ctx.topic_id, 'chat', 'legacy-card')
-        self.app.topics.select_harness(ctx, 'chat', 'maso')
+        self.app.topics.select_harness(ctx, 'chat', 'dsh')
         with mock.patch.object(BridgeApp, 'handle_card_action_event', autospec=True) as dispatch:
             self.app.handle_card_action_event({'chat_id': 'chat', 'operator_id': 'owner', 'message_id': 'legacy-card',
                 'action_value': {'kind': 'bridge_workspace', 'topic_id': ctx.topic_id}}, self.ctx)

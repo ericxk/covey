@@ -7,7 +7,7 @@
 - Topic-only settings: each topic keeps its own Harness, model and budget.
 
 The launch card's drawing, clicks and dead forms are test_launch_card; what it preselects and offers
-(model order, MASO, redaction, budgets) is test_launch_models. Changing the Harness or model mid-topic (换配置)
+(model order, redaction, budgets) is test_launch_models. Changing the Harness or model mid-topic (换配置)
 is test_harness_switch.
 """
 
@@ -29,7 +29,6 @@ from support.processes import leftover_check
 from support.sessions import write_session_id
 from support.world import LaunchCase
 
-from support import requires_extension
 from covey.app.card_lanes import CardLanes
 from covey.app.job_dispatch import BACKEND_UNAVAILABLE
 from covey.app.harnesses import STARTUP_RETRY_SECONDS
@@ -123,8 +122,8 @@ class LaunchTests(LaunchCase):
         _, event = self.form('task')
         app, ctx = self.route('task')
         before = read_topic(ctx)
-        invalid = [{'model': 'maso:maso-model', 'effort': 'high', 'path': str(self.root / 'missing')},
-                   {'model': 'maso:maso-model', 'effort': 'high', 'path': []}, '{bad json']
+        invalid = [{'model': 'dsh:dsh-model', 'effort': 'high', 'path': str(self.root / 'missing')},
+                   {'model': 'dsh:dsh-model', 'effort': 'high', 'path': []}, '{bad json']
         # An empty form is valid on a compact card: its selects were recorded and the path is optional.
         for fields in invalid:
             with self.assertRaises(ValueError):
@@ -327,7 +326,6 @@ class LaunchTests(LaunchCase):
         self.assertNotIn('launching', read_topic(ctx))
         self.assertEqual(len(self.git('branch', '--list', 'bridge/*').splitlines()), 1)
 
-    @requires_extension()
     def test_a_failed_checkout_gives_the_card_back_with_its_choices(self):
         repo = self.make_repo()
         self.receive('task', 'hello')
@@ -349,7 +347,7 @@ class LaunchTests(LaunchCase):
         self.assertIn('任务未启动：创建 worktree 失败', json.dumps(card, ensure_ascii=False))
         options = {e['name']: e['initial_option'] for e in card_selects(card)}
         name, _ = resolve_selection(self.ctx.state_dir, self.work, str(repo / 'pkg'))
-        self.assertEqual((options['model'], options['workspace'], options['run_mode']), ('maso:maso-model', name, 'worktree'))
+        self.assertEqual((options['model'], options['workspace'], options['run_mode']), ('dsh:dsh-model', name, 'worktree'))
         self.assertTrue(options['effort'].endswith(':low'))
         # The old form is closed; the restored one starts in the original directory.
         self.app.handle_card_action_event({**click, 'event_id': 'old'}, self.ctx)
@@ -433,7 +431,6 @@ class LaunchTests(LaunchCase):
         self.assertEqual(ctx.session_path.read_text().strip(), 'original-session')
         self.assertTrue(self.app.runtime.jobs.queue.empty())
 
-    @requires_extension()
     def test_last_combination_prefills_new_form_without_rebinding(self):
         self.receive('one', 'hello')
         _, event = self.form('one')
@@ -532,12 +529,11 @@ class ChatLaunchDefaultsTests(ChatLaunchCase):
     """S29: a launch card preselects its chat's last launch; a chat without one starts from the most
     recent launch anywhere, launch-defaults.json, which older releases read and write as before."""
 
-    @requires_extension()
     def test_a_launch_in_one_chat_leaves_another_chats_preselection(self):
         direct, group = (self.root / name for name in ('direct', 'group'))
-        self.launch('chat', 'direct-1', 'maso:maso-model', 'high', direct)
+        self.launch('chat', 'direct-1', 'dsh:dsh-model', 'high', direct)
         self.launch('oc_group', 'group-1', 'codex:codex-model', 'low', group)
-        self.assertEqual(self.preselected('chat', 'direct-2'), ('maso:maso-model', '1:high'))
+        self.assertEqual(self.preselected('chat', 'direct-2'), ('dsh:dsh-model', '1:high'))
         self.assertEqual(self.preselected('oc_group', 'group-2'), ('codex:codex-model', '1:low'))
         # Each record names its chat; launch-defaults.json keeps the most recent launch anywhere.
         self.assertEqual(json.loads(chat_defaults_path(self.ctx.state_dir, 'oc_group').read_text())['chat_id'], 'oc_group')
@@ -546,7 +542,7 @@ class ChatLaunchDefaultsTests(ChatLaunchCase):
 
     def test_a_new_chat_starts_from_the_most_recent_launch_anywhere(self):
         direct, group, new = (self.root / name for name in ('direct', 'group', 'new'))
-        self.launch('chat', 'direct-1', 'maso:maso-model', 'high', direct)
+        self.launch('chat', 'direct-1', 'dsh:dsh-model', 'high', direct)
         self.launch('oc_group', 'group-1', 'codex:codex-model', 'low', group)
         self.assertEqual(self.preselected('oc_new', 'new-1'), ('codex:codex-model', '1:low'))
         # It follows the latest launch until it has launched itself; chats that launched keep their own.
@@ -554,10 +550,9 @@ class ChatLaunchDefaultsTests(ChatLaunchCase):
         self.assertEqual(self.preselected('oc_new', 'new-2')[0], 'claude:claude-model')
         self.assertEqual(self.preselected('oc_group', 'group-2')[0], 'codex:codex-model')
         self.launch('oc_new', 'new-3', 'dsh:dsh-model', 'xhigh', new)
-        self.launch('chat', 'direct-3', 'maso:maso-model', 'high', direct)
+        self.launch('chat', 'direct-3', 'dsh:dsh-model', 'high', direct)
         self.assertEqual(self.preselected('oc_new', 'new-4'), ('dsh:dsh-model', '1:xhigh'))
 
-    @requires_extension()
     def test_launch_defaults_json_from_an_older_release_still_preselects(self):
         older = self.root / 'older'
         older.mkdir()
@@ -568,15 +563,15 @@ class ChatLaunchDefaultsTests(ChatLaunchCase):
         self.assertFalse((self.ctx.state_dir / 'launch-defaults').exists())
         # A chat record that cannot be read, or that names another chat, counts as none.
         path = chat_defaults_path(self.ctx.state_dir, 'chat')
-        for n, broken in enumerate(('{', json.dumps({'model_choice': 'maso:maso-model', 'effort': 'high', 'chat_id': 'x'}))):
+        for n, broken in enumerate(('{', json.dumps({'model_choice': 'dsh:dsh-model', 'effort': 'high', 'chat_id': 'x'}))):
             write_private_text(path, broken)
             self.assertEqual(self.preselected('chat', f'broken-{n}')[0], 'codex:codex-model')
         path.unlink()
         # A launch rewrites the file with the keys older releases read, beside the chat's own record.
         direct = self.root / 'direct'
-        self.launch('chat', 'task', 'maso:maso-model', 'high', direct)
+        self.launch('chat', 'task', 'dsh:dsh-model', 'high', direct)
         self.assertEqual(json.loads((self.ctx.state_dir / 'launch-defaults.json').read_text()),
-                         {'model_choice': 'maso:maso-model', 'effort': 'high', 'workdir': str(direct.resolve())})
+                         {'model_choice': 'dsh:dsh-model', 'effort': 'high', 'workdir': str(direct.resolve())})
         self.assertEqual(json.loads(path.read_text())['chat_id'], 'chat')
 
     def test_a_backup_keeps_each_chats_defaults(self):
@@ -600,7 +595,6 @@ class RecentUseTests(ChatLaunchCase):
         # The menu's order is the record's: the model select lists the chosen Harness's models only.
         return list(self.launch_form(event['action_name'][len(SUBMIT_PREFIX):])['models']), chosen, event
 
-    @requires_extension()
     def test_the_last_used_model_comes_first_with_its_usual_budget(self):
         fixed = list(available_models(self.app.topics, self.ctx))
         for n, (model, effort) in enumerate((('codex:codex-model', 'low'), ('claude:claude-model', 'max'),
@@ -617,9 +611,9 @@ class RecentUseTests(ChatLaunchCase):
         record = self.launch_form(moved['action_name'][len(SUBMIT_PREFIX):])
         self.assertEqual((record['selected_model'], record['selected_effort']), ('codex:codex-model', 'low'))
         self.assertEqual(list(record['models']), order)  # The new card lists them as the first did.
-        moved = self.choose_model({**moved, 'form_value': {'model': 'maso:maso-model'}})
+        moved = self.choose_model({**moved, 'form_value': {'model': 'dsh:dsh-model'}})
         record = self.launch_form(moved['action_name'][len(SUBMIT_PREFIX):])
-        self.assertEqual(effort_options(record['models']['maso:maso-model'])[1], 'top_minus_one')
+        self.assertEqual(effort_options(record['models']['dsh:dsh-model'])[1], 'top_minus_one')
         self.assertEqual(record['selected_effort'], 'xhigh')
 
     def test_each_chat_lists_its_own_and_a_new_chat_everyones(self):
@@ -726,13 +720,12 @@ class TopicOnlyTests(LaunchCase):
         self.assertEqual(answer.call_args.args[0].topic_id, ctx.topic_id)
         self.assertTrue(self.app.runtime.jobs.queue.empty())
 
-    @requires_extension()
     def test_selected_backend_initializes_in_worker_not_launch_callback(self):
-        child = self.app.apps['maso']
+        child = self.app.apps['dsh']
         child.harness.started = False
         with mock.patch.object(child.backend, 'on_startup') as startup, \
              mock.patch('covey.app.job_dispatch.check_or_raise'):
-            job = self.start('selected', model='maso:maso-model')
+            job = self.start('selected', model='dsh:dsh-model')
             startup.assert_not_called()
             with mock.patch('covey.app.unified.BridgeApp.process_reply_job', autospec=True) as process:
                 self.app.process_reply_job(job, self.ctx)
@@ -748,10 +741,11 @@ class TopicOnlyTests(LaunchCase):
         self.start('receipt-first')
         self.assertEqual(published, [True])
 
-    def restarted_maso_topic(self):
-        """A started MASO topic after a Bridge restart: its startup check has not run yet."""
-        child = self.app.apps['maso']
-        first = self.start('maso-topic', model='maso:maso-model')
+    def restarted_topic(self):
+        """A started topic of a Harness with a startup check (DeepSeek Harness here) after a Bridge restart: its
+        check has not run yet."""
+        child = self.app.apps['dsh']
+        first = self.start('other-topic', model='dsh:dsh-model')
         child.runtime.unregister_reply_job(first)
         upsert_job_record(self.ctx.state_dir, first.message_id, status='done')
         child.harness.started = False
@@ -765,13 +759,12 @@ class TopicOnlyTests(LaunchCase):
             self.app.process_reply_job(job, self.ctx)
         return process
 
-    @requires_extension()
     def test_a_slow_startup_check_runs_on_the_worker_and_holds_up_no_message(self):
-        """S19 review item 10: MASO's --check-runtime (up to 60 s) ran on the message consumer."""
-        child = self.restarted_maso_topic()
+        """S19 review item 10: a Harness's startup check (an extension's ran up to 60 s) ran on the message consumer."""
+        child = self.restarted_topic()
         checking, release = threading.Event(), threading.Event()
         child.backend.on_startup = mock.Mock(side_effect=lambda ctx: (checking.set(), release.wait(10)))
-        self.receive('next-1', 'first after restart', root='maso-topic')
+        self.receive('next-1', 'first after restart', root='other-topic')
         job = self.app.runtime.jobs.queue.get_nowait()
         child.backend.on_startup.assert_not_called()  # Queued without waiting for the check.
         result = []
@@ -779,7 +772,7 @@ class TopicOnlyTests(LaunchCase):
         worker.start()
         try:
             self.assertTrue(checking.wait(5))
-            self.receive('next-2', 'while it checks', root='maso-topic')
+            self.receive('next-2', 'while it checks', root='other-topic')
             self.assertEqual(self.app.runtime.jobs.queue.get_nowait().message_id, 'next-2')
         finally:
             release.set()
@@ -788,25 +781,24 @@ class TopicOnlyTests(LaunchCase):
         self.assertEqual(child.backend.on_startup.call_count, 1)
         self.assertTrue(child.harness.started)
 
-    @requires_extension()
     def test_a_failed_check_is_told_and_retried_only_after_the_back_off(self):
-        child = self.restarted_maso_topic()
-        child.backend.on_startup = mock.Mock(side_effect=subprocess.TimeoutExpired(['maso'], 60))
-        self.receive('next-1', 'first after restart', root='maso-topic')
+        child = self.restarted_topic()
+        child.backend.on_startup = mock.Mock(side_effect=subprocess.TimeoutExpired(['dsh'], 60))
+        self.receive('next-1', 'first after restart', root='other-topic')
         job = self.app.runtime.jobs.queue.get_nowait()
         with mock.patch.object(child.controls, 'show_recovery_card') as recovery:
             process = self.run_worker(job)  # A timeout used to escape the worker's handler: no reply at all.
         process.assert_not_called()
         recovery.assert_called_once()
         self.assertIn(BACKEND_UNAVAILABLE, self.said())
-        self.receive('next-2', 'again', root='maso-topic')
+        self.receive('next-2', 'again', root='other-topic')
         self.assertTrue(self.app.runtime.jobs.queue.empty())  # Refused at once, without a second check.
-        self.assertIn('任务未提交：模型配置无法确认。MASO 启动检查超时', self.said())
+        self.assertIn('任务未提交：模型配置无法确认。DeepSeek Harness 启动检查超时', self.said())
         self.assertEqual(child.backend.on_startup.call_count, 1)
         at, why = child.harness.startup_failure
         child.harness.startup_failure = (at - STARTUP_RETRY_SECONDS, why)
         child.backend.on_startup.side_effect = None
-        self.receive('next-3', 'later', root='maso-topic')
+        self.receive('next-3', 'later', root='other-topic')
         self.run_worker(self.app.runtime.jobs.queue.get_nowait()).assert_called_once()
         self.assertEqual(child.backend.on_startup.call_count, 2)
         self.assertTrue(child.harness.started)

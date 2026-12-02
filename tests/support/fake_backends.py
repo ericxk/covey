@@ -1,5 +1,5 @@
-"""Backend doubles: generic fake backends, the Codex App Server RPC, synthetic
-Claude CLI rows and MASO SDK messages.
+"""Backend doubles: generic fake backends, the Codex App Server RPC and synthetic
+Claude CLI rows (an extension's Harness keeps its own doubles in its tests).
 
 Every double replaces the model process only; the adapters and the shared
 worker that consume them are the production code.
@@ -368,16 +368,3 @@ class ScriptedClaudeProcess:
     def close(self):
         self.ended = True
         return True
-
-
-# MASO SDK.
-
-class Unreadable:
-    def __getattribute__(self, name):
-        raise AssertionError("non-public data was accessed")
-
-
-def maso_message(message_id, text, *, tools=False, role="assistant", finish_reason="end_turn"):
-    return SimpleNamespace(id=message_id, role=role, content=text,
-                           tool_calls=[Unreadable()] if tools else [],
-                           extra={"finish_reason": finish_reason, "reasoning_content": Unreadable()})

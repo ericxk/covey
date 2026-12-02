@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from support import requires_extension, REPO as ROOT, exec_tempdir, make_context, quiet
+from support import REPO as ROOT, exec_tempdir, make_context, quiet
 from support.fake_backends import FakeBackend, InstructedBackend
 from support.processes import wait_gone
 from support.world import harness_app
@@ -81,7 +81,6 @@ from covey.core.topics import read_topic, remember_topic_message
 
 
 class HarnessDefaultModelTest(unittest.TestCase):
-    @requires_extension()
     def test_entrypoints_share_top_tier_defaults_whatever_the_ignored_variables_say(self) -> None:
         # core/ignored_env.py's variables no longer set a default (2026-11-10): a fresh interpreter with each set
         # to something else still has the literal ones, in the module constants and in every parser.
@@ -99,14 +98,14 @@ class HarnessDefaultModelTest(unittest.TestCase):
                 "print(claude.DEFAULT_MODEL, claude.DEFAULT_EFFORT, claude.DEFAULT_CLAUDE_CMD, "
                 "claude.DEFAULT_CLAUDE_TIMEOUT, claude.SKIP_PERMISSIONS_DEFAULT, claude.LOGIN_SHELL_DEFAULT); "
                 "from covey.app.harnesses import components\n"
-                "for name, keys in (('maso', ('model', 'maso_end_wait', 'maso_timeout')), ('dsh', ('dsh_cmd',)), "
+                "for name, keys in (('dsh', ('dsh_cmd',)), "
                 "('claude', ('no_skip_permissions', 'claude_login_shell'))):\n"
                 "    parser = argparse.ArgumentParser(); components(name)[1].add_cli_args(parser)\n"
                 "    args = parser.parse_args([]); print(*(getattr(args, key) for key in keys))")],
             text=True, capture_output=True, check=True, env=env)
         self.assertEqual(probe.stdout.splitlines(), [
             "gpt-6-astra max danger-full-access codex 0", "claude-fable-5 xhigh claude 0 True False",
-            "gpt-6-astra_reasoning_xhigh None 0", "dsh", "False False"])
+            "dsh", "False False"])
 
 
 class HarnessSubprocessTest(unittest.TestCase):
@@ -591,7 +590,6 @@ class TwoStagePromptTest(unittest.TestCase):
                 self.assertIn("\n用户最新的消息：\n第一行\n" if sid is None else "\n用户最新的飞书消息：\n第一行\n",
                               prompt)
 
-    @requires_extension()
     def test_runtime_notes_state_each_harness_mode(self) -> None:
         def rules(name, **ctx_fields):
             spec, backend, store = components(name)
@@ -604,10 +602,6 @@ class TwoStagePromptTest(unittest.TestCase):
                       rules("claude", skip_permissions=True))
         self.assertIn("桥接器只回答 AskUserQuestion，其他权限请求一律拒绝。",
                       rules("claude", skip_permissions=False))
-        maso = rules("maso")
-        self.assertIn("\n- 当前运行于独立 MASO 进程，", maso)
-        self.assertNotIn("。.", maso)
-        self.assertNotIn("progress note", maso)
 
     def test_the_previous_status_leaves_out_answers_the_message_already_has(self) -> None:
         saved = {"questions": [{"id": "q1", "question": "Q"}], "answers": {"q1": {"answers": ["A"]}},
@@ -911,16 +905,7 @@ class SetupHarnessTests(unittest.TestCase):
         (self.root / "covey/core").mkdir(parents=True)
         for name in ("__init__.py", "core/__init__.py", "core/paths.py", "core/env.py"):
             shutil.copyfile(ROOT / "covey" / name, self.root / "covey" / name)
-        package_dirs = extensions.package_dirs()  # Wherever the extension is: extensions/ here or a checkout beside the core.
-        hook_source = next((d / "scripts/setup_hook.sh" for d in package_dirs if (d / "scripts/setup_hook.sh").is_file()), None)
-        if hook_source:  # The extension's setup hook (MASO runtime detection) is what these tests exercise.
-            shutil.copyfile(ROOT / "covey/core/extensions.py", self.root / "covey/core/extensions.py")
-            hook = self.root / "extensions/covey_internal/scripts"
-            hook.mkdir(parents=True)
-            (self.root / "extensions/enabled").write_text("covey_internal\n")
-            (self.root / "extensions/covey_internal/__init__.py").write_text("")
-            shutil.copyfile(hook_source, hook / "setup_hook.sh")
-        (bin_dir / "covey_maso_runtime.py").write_text("# Stub: runtime imports are tested separately.\n")
+        # An extension's setup hook (its own Harness's detection) is tested in that extension.
         self.bin = self.root / "fake-bin"
         self.bin.mkdir()
         for name in ("bash", "dirname", "python3"):
@@ -987,33 +972,11 @@ echo '{"ok":true}'
                 self.assertIn("unknown argument", result.stderr)
         self.assertEqual(self.call_lines(), [])
 
-    @requires_extension()
-    def test_broken_optional_maso_runtime_does_not_block_other_harnesses(self):
-        self.stub("codex", "exit 0")
-        result = self.run_setup("--non-interactive", LARK_MASO_BRIDGE_PYTHON=str(self.python), SETUP_TEST_PROBE_RC="1")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("available Harnesses: codex\n", result.stdout)
-
-    @requires_extension()
-    def test_verified_maso_runtime_counts_without_any_cli(self):
-        result = self.run_setup("--non-interactive", LARK_MASO_BRIDGE_PYTHON=str(self.python))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("available Harnesses: maso", result.stdout)
-
     def test_dsh_is_detected_from_its_cli(self):
         self.stub("dsh", "exit 91")
         result = self.run_setup("--non-interactive", HOME=str(self.root / "home"))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("available Harnesses: dsh", result.stdout)
-
-    @requires_extension()
-    def test_default_maso_runtime_uses_external_data_home(self):
-        external = self.root / "data/maso-runtime/venv/bin/python"
-        external.parent.mkdir(parents=True)
-        shutil.copy2(self.python, external)
-        result = self.run_setup("--non-interactive")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("available Harnesses: maso", result.stdout)
 
     def test_noninteractive_missing_auth_never_starts_login(self):
         self.stub("codex", "exit 0")

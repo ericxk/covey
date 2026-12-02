@@ -381,7 +381,7 @@ class DeployQueueTests(DeployFixture):
                                capture_output=True, text=True).stdout.strip()
         rid = newer[:8] + "-0123abcd"
         (self.data / "releases" / rid).mkdir(parents=True)
-        (self.data / "releases" / rid / "RELEASE_MANIFEST").write_text(f"core {newer}\nextension {'0' * 40} covey_internal\n")
+        (self.data / "releases" / rid / "RELEASE_MANIFEST").write_text(f"core {newer}\nextension {'0' * 40} acme_ext\n")
         self.live(rid)
         code, out = self.check(env)  # No --ext-repo: only the core is compared, from the manifest's full commit.
         self.assertEqual(out["pre"]["rollback"], [f"core: {subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, capture_output=True, text=True).stdout.strip()[:8]} does not contain the live {newer[:8]} (an older or another line)"])
@@ -407,11 +407,11 @@ def make_repo(path, files, message="init"):
 
 
 ASSEMBLE = REPO / "scripts" / "assemble_release.py"
-CORE_FILES = {"README.md": "core\n", "covey/__init__.py": "", "bin/covey_maso_runtime.py": "# forwarder\n",
+CORE_FILES = {"README.md": "core\n", "covey/__init__.py": "", "bin/acme_tool.py": "# forwarder\n",
               "bin/covey_bridge.py": "# bridge\n", "docs/a.md": "a\n"}
-EXT_FILES = {"covey_internal/manifest.py": "HARNESSES = {}\n", "covey_internal/__init__.py": "",
-             "covey_internal/bin/covey_maso_runtime.py": "# the real one\n",
-             "covey_internal/standalone/core.lock": "x\n", "covey_internal/tests/test_x.py": "# t\n",
+EXT_FILES = {"acme_ext/manifest.py": "HARNESSES = {}\n", "acme_ext/__init__.py": "",
+             "acme_ext/bin/acme_tool.py": "# the real one\n",
+             "acme_ext/standalone/core.lock": "x\n", "acme_ext/tests/test_x.py": "# t\n",
              "README.md": "ext\n", "core.lock": "# comment\n{core}\n", "dev/test.sh": "#!/bin/sh\n"}
 SECOND_FILES = {"covey_second/manifest.py": "SETTINGS = {}\n", "covey_second/bin/covey_second_tool.py": "# tool\n"}
 
@@ -484,45 +484,45 @@ class AssembleReleaseTests(unittest.TestCase):
         if not (REPO / "extensions" / "enabled").exists():
             self.skipTest("the single-repository shape needs extensions/enabled; the public core has none")
         # What the single repository would have: the core's files, extensions/<package>/ (no standalone/), the
-        # package's bin/ over the core's forwarders, extensions/enabled (the repository's own text for covey_internal).
-        single = {**CORE_FILES, "bin/covey_maso_runtime.py": "# the real one\n",
+        # package's bin/ over the core's forwarders, extensions/enabled (the repository's own text for acme_ext).
+        single = {**CORE_FILES, "bin/acme_tool.py": "# the real one\n",
                   "extensions/enabled": (REPO / "extensions" / "enabled").read_text()}
         for name, text in EXT_FILES.items():
-            if name.startswith("covey_internal/") and "/standalone/" not in name:
+            if name.startswith("acme_ext/") and "/standalone/" not in name:
                 single["extensions/" + name] = text
         code, out, err = self.assemble(self.root / "r1", "--ext", str(self.ext))
         self.assertEqual(code, 0, err)
         got = tree(self.root / "r1")
         manifest = got.pop("RELEASE_MANIFEST")
         self.assertEqual(got, single)
-        self.assertEqual(manifest, f"core {self.core_sha}\nextension {self.ext_sha} covey_internal\n")
-        self.assertEqual(json.loads(out)["extensions"][0]["packages"], ["covey_internal"])
+        self.assertEqual(manifest, f"core {self.core_sha}\nextension {self.ext_sha} acme_ext\n")
+        self.assertEqual(json.loads(out)["extensions"][0]["packages"], ["acme_ext"])
 
     def test_two_extensions_are_enabled_in_order_and_a_core_carrying_one_loses_to_the_checkout(self):
         core2 = self.root / "core2"
-        sha = make_repo(core2, {**CORE_FILES, "extensions/covey_internal/manifest.py": "OLD = 1\n",
-                                "extensions/covey_internal/old_only.py": "", "extensions/enabled": "covey_internal\n"})
+        sha = make_repo(core2, {**CORE_FILES, "extensions/acme_ext/manifest.py": "OLD = 1\n",
+                                "extensions/acme_ext/old_only.py": "", "extensions/enabled": "acme_ext\n"})
         out = self.root / "r2"
         child = subprocess.run([sys.executable, "-B", "-I", str(ASSEMBLE), "--core", str(core2), "--out", str(out),
                                 "--ext", str(self.second), "--ext", str(self.ext), "--ext-ref", self.second_sha],
                                capture_output=True, text=True, timeout=60)
         self.assertEqual(child.returncode, 0, child.stderr)
         got = tree(out)
-        self.assertNotIn("extensions/covey_internal/old_only.py", got)
-        self.assertEqual(got["extensions/covey_internal/manifest.py"], "HARNESSES = {}\n")
+        self.assertNotIn("extensions/acme_ext/old_only.py", got)
+        self.assertEqual(got["extensions/acme_ext/manifest.py"], "HARNESSES = {}\n")
         self.assertEqual([ln for ln in got["extensions/enabled"].splitlines() if not ln.startswith("#")],
-                         ["covey_second", "covey_internal"])
+                         ["covey_second", "acme_ext"])
         self.assertEqual(got["bin/covey_second_tool.py"], "# tool\n")
         self.assertEqual(got["RELEASE_MANIFEST"].splitlines()[0], f"core {sha}")
 
     def test_a_root_enabled_file_picks_the_packages_turned_on_by_default(self):
         both = self.root / "both"
-        make_repo(both, {**EXT_FILES, "covey_second/manifest.py": "HARNESSES = {}\n", "enabled": "# only the first\ncovey_internal\n"})
+        make_repo(both, {**EXT_FILES, "covey_second/manifest.py": "HARNESSES = {}\n", "enabled": "# only the first\nacme_ext\n"})
         code, out, err = self.assemble(self.root / "r4", "--ext", str(both))
         self.assertEqual(code, 0, err)
         got = tree(self.root / "r4")
         self.assertIn("extensions/covey_second/manifest.py", got)
-        self.assertEqual([ln for ln in got["extensions/enabled"].splitlines() if not ln.startswith("#")], ["covey_internal"])
+        self.assertEqual([ln for ln in got["extensions/enabled"].splitlines() if not ln.startswith("#")], ["acme_ext"])
         bad = self.root / "bad"
         make_repo(bad, {**EXT_FILES, "enabled": "covey_nope\n"})
         code, _, err = self.assemble(self.root / "r5", "--ext", str(bad))
@@ -602,15 +602,15 @@ class DeployExtensionTests(DeployFixture):
         self.assertEqual((code, out["pre"]["extension_checks"], out["pre"]["extension_notes"]), (0, [], []), out)
         checked = self.root / "checked"
         make_repo(checked, {**EXT_FILES, "core.lock": f"{self.head[:8]}\n",
-                            "covey_internal/manifest.py": 'HARNESSES = {}\nHOOKS = {"deploy_check": "covey_internal.check"}\n',
-                            "covey_internal/check.py": "import os\n"
+                            "acme_ext/manifest.py": 'HARNESSES = {}\nHOOKS = {"deploy_check": "acme_ext.check"}\n',
+                            "acme_ext/check.py": "import os\n"
                             "def check(config):\n"
                             "    return {'problems': ['wrong revision'], 'notes': [f'{config} {os.getcwd()}']}\n"})
         code, out = self.check("--ext-repo", str(checked))
         self.assertEqual((code, out["ok"]), (1, False), out)
         self.assertIn("extension_checks", out["error"])
-        self.assertEqual(out["pre"]["extension_checks"], ["covey_internal: wrong revision"])
-        config, where = out["pre"]["extension_notes"][0].removeprefix("covey_internal: ").split()
+        self.assertEqual(out["pre"]["extension_checks"], ["acme_ext: wrong revision"])
+        config, where = out["pre"]["extension_notes"][0].removeprefix("acme_ext: ").split()
         self.assertEqual(config, str(self.data / "harnesses.json"))
         self.assertTrue(where.startswith(out["run_dir"]), where)  # Assembled in the run dir, not under releases/,
         self.assertFalse(Path(where).exists())  # and removed after.

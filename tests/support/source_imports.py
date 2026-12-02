@@ -1,5 +1,5 @@
 """Reading a package's imports from its source: shared by the structure tests of the core (tests/test_structure.py)
-and of the company extension (its tests/test_maso_structure.py)."""
+and of an extension (its own structure tests)."""
 from __future__ import annotations
 
 import ast
