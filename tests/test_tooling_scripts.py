@@ -429,7 +429,7 @@ def deploy_functions(*names):
     source = text[text.index("<<'PY'\n") + len("<<'PY'\n"):text.rindex("\nPY\n")]
     tree = ast.parse(source)
     found = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
-    space = {"re": re, "os": os}
+    space = {"re": re, "os": os, "Path": Path}
     exec(compile(ast.Module(body=found, type_ignores=[]), str(DEPLOY), "exec"), space)
     return [space[name] for name in names]
 
@@ -454,6 +454,31 @@ class DeployPostCheckTests(unittest.TestCase):
             self.assertEqual(not_adopted({alive: 44, gone: 45}, text), {alive: 44})
             self.assertEqual(not_adopted({alive: None}, text), {})  # A prestarted runner: nothing to adopt.
             self.assertEqual(not_adopted({alive: 41}, f"adopted task runner job=#41 pid={alive}"), {})
+
+
+    def test_a_start_line_bridge_log_rotated_away_is_read_from_bridge_log_1(self):
+        # The new Bridge rotates bridge.log by size as it starts (core/logs.py keep_log): its start line ended
+        # bridge.log.1 and the ready lines went to bridge.log, and a healthy start was rolled back as one that never came.
+        log_lines, log_after_start = deploy_functions("log_lines", "log_after_start")
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root) / "bridge.log"
+            start = "[t] bridge started pid=7 generation=97 release=new-ext"
+            ready = ["[t] [event] ready event_key=card.action.trigger", "[t] [event] ready event_key=im.message.receive_v1"]
+            Path(f"{log}.1").write_text("x" * 3000 + "\n[t] bridge started pid=6 generation=96 release=old-ext\n"
+                                        "[t] adopted task runner job=#3 pid=11\n" + start + "\n")
+            log.write_text("\n".join(ready) + "\n")
+            self.assertEqual(log_after_start("new-ext", log), (start, ready))
+            self.assertEqual(log_lines(f"{log}.1", tail=200)[-1], start)  # The tail only, its cut first line left out.
+            self.assertNotIn("x" * 10, "".join(log_lines(f"{log}.1", tail=200)))
+            # A start line in bridge.log is the one read, as before; the old release's start is no start of this one.
+            log.write_text(start + "\n" + "\n".join(ready) + "\n")
+            self.assertEqual(log_after_start("new-ext", log), (start, ready))
+            self.assertEqual(log_after_start("other-ext", log), (None, None))
+            Path(f"{log}.1").write_text("[t] bridge started pid=6 generation=96 release=old-ext\n")
+            log.write_text("\n".join(ready) + "\n")
+            self.assertEqual(log_after_start("new-ext", log), (None, None))  # Not started yet.
+            log.unlink()
+            self.assertEqual(log_after_start("new-ext", log), (None, None))
 
 
 class AssembleReleaseTests(unittest.TestCase):

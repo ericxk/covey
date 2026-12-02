@@ -196,12 +196,32 @@ def not_adopted(live, text):
             if job is not None and pid not in adopted and os.path.exists(f"/proc/{pid}")}
 
 
-def log_after_start(release_id):
-    """bridge.log lines after the last `bridge started` line of this release (None if not there yet)."""
+def log_lines(path, tail=0):
+    """The lines of ``path`` (of its last ``tail`` bytes when given, without the cut first line); None when it cannot be
+    read."""
     try:
-        lines = (S / "bridge.log").read_text(errors="replace").splitlines()
+        with open(path, "rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            if tail and size > tail:
+                handle.seek(size - tail)
+            data = handle.read()
     except OSError:
+        return None
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    return lines[1:] if tail and size > tail else lines
+
+
+def log_after_start(release_id, log=None):
+    """bridge.log lines after the last `bridge started` line of this release (None if not there yet). The new Bridge
+    rotates bridge.log by size as it starts (core/logs.py keep_log: copied to bridge.log.1, then emptied), so its start
+    line can be the last of bridge.log.1 and what follows it in bridge.log: without a start line in bridge.log, the tail
+    of bridge.log.1 is read before it (else a healthy start is taken for a failed one and rolled back)."""
+    log = str(log or S / "bridge.log")
+    lines = log_lines(log)
+    if lines is None:
         return None, None
+    if not any("bridge started pid=" in line for line in lines):
+        lines = (log_lines(log + ".1", tail=1024 * 1024) or []) + lines
     for i in range(len(lines) - 1, -1, -1):
         if "bridge started pid=" in lines[i]:
             return (lines[i], lines[i + 1:]) if f"release={release_id}" in lines[i] else (None, None)
