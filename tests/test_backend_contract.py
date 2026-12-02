@@ -37,6 +37,7 @@ from covey.app.turns.outbox import tick
 from covey.core.result import STATUS_MESSAGES
 from covey.cards.review import answer_lead, answer_summary
 from covey.backends.acp.events import AcpEventAdapter
+from covey.backends.agy.bridge import AntigravityEventAdapter
 from covey.backends.claude.bridge import ClaudeBackend
 from covey.backends.claude.events import ClaudeEventAdapter
 from covey.backends.codex.bridge import CodexBackend
@@ -162,8 +163,27 @@ class BackendContractTests(unittest.TestCase):
                 write_session_id(run.ctx.session_path, run.sid)
                 self.assertIsNone(run.app.sessions.capture_session(run.ctx)[1])
                 self.assertTrue(session_is_blocked(run.ctx, driver.name, run.sid))
-                driver.check_sealed(run)
                 self.assertEqual(run.backend_run.call_count, 1)
+                driver.check_sealed(run)
+
+    def test_a_reply_verified_before_a_stop_goes_out_with_its_notice_and_the_session_stays_sealed(self):
+        """停止 just as the reply was verified (support/backend_drivers.py ``stopped``): the turn ends cancelled, its reply
+        is authorized and goes out with the stopped notice, once, and the session stays sealed like a partial one's."""
+        for driver, _ in self.cases("stopped"):
+            with self.subTest(driver), driver.run(self, "stopped", on_candidate=seed_checkpoint_question) as run:
+                record = run.process()
+                _, outcome = self.assert_saved_candidate(run, record, "cancelled")
+                self.assertEqual(outcome.status, "cancelled")
+                self.assertFalse(outcome.resume_allowed)
+                self.assertTrue(session_is_blocked(run.ctx, driver.name, run.sid))
+                self.assertIsNone(run.app.sessions.read_session_id(run.ctx.session_path))
+                _, text = self.assert_redelivered_once(run, "cancelled")
+                self.assertEqual(text, ExecutionOutcome("cancelled", "cancelled").notice() + "\n\n" + run.body)
+                self.assert_no_question(run)
+                write_session_id(run.ctx.session_path, run.sid)
+                self.assertIsNone(run.app.sessions.capture_session(run.ctx)[1])
+                self.assertEqual(run.backend_run.call_count, 1)
+                driver.check_sealed(run)
 
     def test_a_partial_failure_never_clears_a_newer_session_pointer(self):
         for driver, _ in self.cases("partial"):
@@ -210,69 +230,64 @@ class BackendContractTests(unittest.TestCase):
     def test_a_redelivery_sends_without_holding_the_verified_results_lock(self):
         """Every task runner takes that one lock for each candidate and each turn's end: a redelivery holds
         it only to check the saved reply, never across the Feishu send (rule 1)."""
-        driver = next(d for d in DRIVERS if "partial" in d.scenarios)
-        with driver.run(self, "partial") as run:
-            send = run.app.messenger.send_message
+        for driver, _ in self.cases("partial"):
+            with self.subTest(driver), driver.run(self, "partial") as run:
+                fresh = self.restarted_after_an_ambiguous_send(run)
+                index = _index(run.ctx.state_dir, find_job_record(run.ctx.state_dir, run.job.message_id)["key"])
+                lock, seen = index.parent / ".locks" / (index.name + ".lock"), []
 
-            def ambiguous_send(*args, **kwargs):
-                value = send(*args, **kwargs)
-                set_failure(Failure("network_timeout", True, True))
-                return value
+                def probing_send(*args, **kwargs):
+                    probe = subprocess.run([sys.executable, "-c", LOCK_PROBE, str(lock)], capture_output=True,
+                                           text=True, timeout=30)
+                    seen.append(probe.stdout.strip())
+                    return run.tx.send_text(*args, **kwargs)
 
-            run.app.messenger.send_message = ambiguous_send
-            run.process()
-            write_topic(run.ctx, {"chat_id": run.job.chat_id, "harness_id": driver.name})
-            fresh = harness_app(run.app.spec, run.app.backend, type(run.app.store)())
-            run.tx.ok = True
-            index = _index(run.ctx.state_dir, find_job_record(run.ctx.state_dir, run.job.message_id)["key"])
-            lock, seen = index.parent / ".locks" / (index.name + ".lock"), []
-
-            def probing_send(*args, **kwargs):
-                probe = subprocess.run([sys.executable, "-c", LOCK_PROBE, str(lock)], capture_output=True, text=True,
-                                       timeout=30)
-                seen.append(probe.stdout.strip())
-                return run.tx.send_text(*args, **kwargs)
-
-            fresh.messenger.send_message = probing_send
-            fresh.artifacts.send_result_file = run.tx.send_file
-            fresh.cards.replace_record_card = mock.Mock(return_value=True)
-            fresh.harness.context = run.ctx
-            tick(SimpleNamespace(runtime=fresh.runtime, apps={fresh.spec.name: fresh}), run.ctx, now=time.time() + 1000)
-            self.assertEqual(seen, ["free"])
-            after = find_job_record(run.ctx.state_dir, run.job.message_id)
-            self.assertEqual((after["delivery_ok"], after["outbox_state"]), (True, "delivered"))
+                fresh.messenger.send_message = probing_send
+                tick(SimpleNamespace(runtime=fresh.runtime, apps={fresh.spec.name: fresh}), run.ctx,
+                     now=time.time() + 1000)
+                self.assertEqual(seen, ["free"])
+                after = find_job_record(run.ctx.state_dir, run.job.message_id)
+                self.assertEqual((after["delivery_ok"], after["outbox_state"]), (True, "delivered"))
 
     def test_a_saved_reply_goes_as_the_same_answer_card_on_every_send(self):
         """The answer card is made of the saved reply, the topic and the turn's status alone: the outbox's
         retry after a send that may have landed carries the same card under the same key, so its receipt
         lets it through and Feishu's uuid keeps it one message."""
-        driver = next(d for d in DRIVERS if "partial" in d.scenarios)
-        with driver.run(self, "partial") as run:
-            send = run.app.messenger.send_message
+        for driver, _ in self.cases("partial"):
+            with self.subTest(driver), driver.run(self, "partial") as run:
+                fresh = self.restarted_after_an_ambiguous_send(run)
+                tick(SimpleNamespace(runtime=fresh.runtime, apps={fresh.spec.name: fresh}), run.ctx,
+                     now=time.time() + 1000)
+                first, retry = [event for event in bodies(run)
+                                if event["kind"] == "text" and event["text"].endswith(run.body)]
+                # The same key and text, the same answer in the card; what follows it (the answer card's 产物 and
+                # 输入/输出, cards/answer_card.py) is drawn as it stands at each send: one message whichever lands.
+                self.assertEqual((retry["key"], retry["text"], retry["card"]["body"]["elements"][0]),
+                                 (first["key"], first["text"], first["card"]["body"]["elements"][0]))
+                self.assertEqual(first["card"]["config"]["summary"]["content"],
+                                 answer_summary("#7", "failed", answer_lead(run.body)))
+                self.assertTrue(first["card"]["body"]["elements"][0]["content"].endswith(run.body))
 
-            def ambiguous_send(*args, **kwargs):
-                value = send(*args, **kwargs)
-                set_failure(Failure("network_timeout", True, True))
-                return value
+    def restarted_after_an_ambiguous_send(self, run):
+        """``run``'s one turn, its first send one that may have landed; then a Bridge started afresh on the same state,
+        sending for real (its ``messenger.send_message`` is the transport's: a test may wrap it)."""
+        send = run.app.messenger.send_message
 
-            run.app.messenger.send_message = ambiguous_send
-            run.process()
-            write_topic(run.ctx, {"chat_id": run.job.chat_id, "harness_id": driver.name})
-            fresh = harness_app(run.app.spec, run.app.backend, type(run.app.store)())
-            run.tx.ok = True
-            fresh.messenger.send_message = run.tx.send_text
-            fresh.artifacts.send_result_file = run.tx.send_file
-            fresh.cards.replace_record_card = mock.Mock(return_value=True)
-            fresh.harness.context = run.ctx
-            tick(SimpleNamespace(runtime=fresh.runtime, apps={fresh.spec.name: fresh}), run.ctx, now=time.time() + 1000)
-            first, retry = [event for event in bodies(run) if event["kind"] == "text" and event["text"].endswith(run.body)]
-            # The same key and text, the same answer in the card; what follows it (the answer card's 产物 and
-            # 输入/输出, cards/answer_card.py) is drawn as it stands at each send: one message whichever lands.
-            self.assertEqual((retry["key"], retry["text"], retry["card"]["body"]["elements"][0]),
-                             (first["key"], first["text"], first["card"]["body"]["elements"][0]))
-            self.assertEqual(first["card"]["config"]["summary"]["content"],
-                             answer_summary("#7", "failed", answer_lead(run.body)))
-            self.assertTrue(first["card"]["body"]["elements"][0]["content"].endswith(run.body))
+        def ambiguous_send(*args, **kwargs):
+            value = send(*args, **kwargs)
+            set_failure(Failure("network_timeout", True, True))
+            return value
+
+        run.app.messenger.send_message = ambiguous_send
+        run.process()
+        write_topic(run.ctx, {"chat_id": run.job.chat_id, "harness_id": run.driver.name})
+        fresh = harness_app(run.app.spec, run.app.backend, type(run.app.store)())
+        run.tx.ok = True
+        fresh.messenger.send_message = run.tx.send_text
+        fresh.artifacts.send_result_file = run.tx.send_file
+        fresh.cards.replace_record_card = mock.Mock(return_value=True)
+        fresh.harness.context = run.ctx
+        return fresh
 
     def test_after_a_restart_the_outbox_sends_only_the_authorized_reply(self):
         for driver, _ in self.cases("partial"):
@@ -643,12 +658,43 @@ class AcpSteps(StepDriver):
         self.start(key, "fetch", {"url": self.URL})
 
 
+class AgySteps(StepDriver):
+    """agy streams a step whole on each of its rows (``step_update`` with its state), so a row naming a step it has not
+    seen yet is that step, never stray: what it cannot place is a row with no step in it, a step of a kind it does not
+    publish, and a stop (``stopped``, a supplement's) while no step runs."""
+
+    def make(self, emit):
+        self.indexes = {}
+        return AntigravityEventAdapter(emit)
+
+    def row(self, key, state, name="view_file", parameters=None):
+        index = self.indexes.setdefault(key, len(self.indexes) + 1)
+        self.adapter.accept({"event": "step_update", "step_update": {
+            "step_index": index, "step_type": "tool", "state": state, "tool_name": name,
+            "tool_info": {"name": name, "parameters": parameters or {"AbsolutePath": "/w/a.py"}}}}, self.tick())
+
+    def start(self, key):
+        self.row(key, "ACTIVE")
+
+    def end(self, key):
+        self.row(key, "DONE")
+
+    def stray(self):
+        self.adapter.accept({"event": "step_update", "step_update": "not a step"}, self.tick())
+        self.adapter.accept({"event": "step_update", "step_update": {"step_index": 90, "step_type": "checkpoint",
+                                                                      "state": "DONE"}}, self.tick())
+        self.adapter.stopped(self.tick())
+
+    def fetch(self, key):
+        self.row(key, "ACTIVE", "read_url_content", {"Url": self.URL})
+
+
 class StepLifecycleContractTests(unittest.TestCase):
     def test_every_adapter_keeps_one_step_lifecycle(self):
         """An ended step never runs again, a start repeated while it runs is that one step, an end the
         adapter cannot place publishes nothing, and a URL's query and fragment never reach a detail
         (support/step_contract.py; an extension's adapter runs the same check in its own tests)."""
-        for driver in (ClaudeSteps, CodexSteps, DshSteps, AcpSteps):
+        for driver in (ClaudeSteps, CodexSteps, DshSteps, AgySteps, AcpSteps):
             with self.subTest(driver.__name__):
                 check_step_lifecycle(self, driver())
 

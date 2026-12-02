@@ -9,7 +9,10 @@ says what the one turn does:
 - ``complete``: a verified reply and a clean finish;
 - ``partial``: a verified reply, then the turn fails (Codex: a terminal callback
   fault, Claude: a child failing late);
-- ``failed``: text appears but the turn fails before it is verified.
+- ``failed``: text appears but the turn fails before it is verified;
+- ``stopped``: a verified reply, then 停止 before the turn has ended (the job's cancel event set as the candidate is
+  saved): the turn ends cancelled with its reply kept (core/reply_state.py ``finish``). This is the partial reply of
+  dsh, agy and acp: they verify a reply only once their process has exited cleanly, so no failure can follow it there.
 
 ``driver.run(case, scenario)`` is a context manager yielding a namespace with
 ``app``, ``ctx``, ``job``, ``tx`` (an OutboundTransport, failing until a test sets
@@ -107,6 +110,8 @@ class Driver:
                     run.candidates.append({"state": record.get("verified_reply_state"),
                                            "authorized": record.get("verified_reply_authorized"),
                                            "sid_blocked": session_is_blocked(context, self.name, reply.session_id)})
+                    if scenario == "stopped":
+                        run.job.cancel_event.set()  # The owner pressed 停止 just as the reply was verified.
                     if on_candidate is not None:
                         on_candidate(run)
                 return result
@@ -147,11 +152,26 @@ class Driver:
     def check_sealed(self, run):
         """Backend-specific proof that a sealed session cannot be resumed."""
 
+    def next_turn(self, run):
+        """The topic's next turn after ``run``'s, its pointer put back at the sealed session first (as a writer that
+        missed the seal would): what the native boundary is then asked is each core driver's ``check_sealed``."""
+        write_session_id(run.ctx.session_path, run.sid)
+        job = BridgeReplyJob(job_id=8, user_text="Go on.", chat_id="chat-contract", message_id="om-contract-sealed",
+                             topic_id=run.ctx.topic_id, reply_to_message_id=run.ctx.reply_to_message_id,
+                             timeout=run.ctx.timeout, model=run.ctx.model, effort=run.ctx.effort,
+                             model_settings_snapshot=True, progress=None)
+        calls = run.backend_run.call_count
+        run.app.process_reply_job(job, run.ctx)
+        run.case.assertEqual(run.backend_run.call_count, calls + 1)
+        run.case.assertIsNone(run.backend_run.call_args.args[0].session_id)
+        return job
+
 
 class CodexDriver(Driver):
     """The Codex App Server over ``FakeRpc``."""
 
     name = "codex"
+    scenarios = ("complete", "partial", "failed", "stopped")
     BODY = "# Verified report\n\n" + ("Current-run public evidence and limits.\n" * 12) + "\nVerified end."
     UNVERIFIED = "UNVERIFIED_CODEX_BODY_SENTINEL"
 
@@ -200,12 +220,18 @@ class CodexDriver(Driver):
         if run.resume:
             run.case.assertEqual(next(p for name, p in rpc.requests if name == "thread/resume")["threadId"], SID)
 
+    def check_sealed(self, run):
+        self.next_turn(run)
+        methods = [name for name, _ in run.rpcs[-1].requests]
+        run.case.assertEqual((methods.count("thread/start"), methods.count("thread/resume")), (1, 0))
+
 
 class ClaudeDriver(Driver):
     """Claude stream-json over the scripted ``claude_jsonl.py`` child process."""
 
     name = "claude"
-    SCRIPTS = {"complete": "success", "partial": "child-failed-late", "failed": "max-tokens"}
+    scenarios = ("complete", "partial", "failed", "stopped")
+    SCRIPTS = {"complete": "success", "partial": "child-failed-late", "failed": "max-tokens", "stopped": "success"}
 
     def context(self, run):
         ctx = codex_context(run.root, "stream-json")
@@ -217,16 +243,24 @@ class ClaudeDriver(Driver):
         run.body = "Complete answer"
         if run.scenario == "failed":  # The answer stops at the output limit.
             run.secrets = [run.body]
+        import covey.backends.claude.runtime as runtime
+        run.claude = run.stack.enter_context(mock.patch.object(runtime, "ClaudeProcess", wraps=runtime.ClaudeProcess))
+
+    def check_sealed(self, run):
+        self.next_turn(run)
+        argv = run.claude.call_args.args[0]
+        run.case.assertNotIn("--resume", argv)
+        run.case.assertNotIn(run.sid, argv)
 
 
 class DshDriver(Driver):
     """dsh headless over the scripted ``dsh_headless.py`` child process; dsh has no children."""
 
     name = "dsh"
-    scenarios = ("complete", "failed")
+    scenarios = ("complete", "failed", "stopped")
     sid = "session-11111111-1111-4111-8111-111111111111"
     other_sid = "session-22222222-2222-4222-8222-222222222222"
-    SCRIPTS = {"complete": "completed", "failed": "exit-after-final"}
+    SCRIPTS = {"complete": "completed", "failed": "exit-after-final", "stopped": "completed"}
     BODY = "Verified dsh answer"
 
     def context(self, run):
@@ -250,15 +284,21 @@ class DshDriver(Driver):
         if run.scenario == "failed":  # The final row arrives, then the process exits 3.
             run.secrets = [run.body]
 
+    def check_sealed(self, run):
+        self.next_turn(run)
+        argv = json.loads((run.root / "record.json").read_text())["argv"]
+        run.case.assertNotIn("--session-id", argv)
+        run.case.assertNotIn(run.sid, argv)
+
 
 class AgyDriver(Driver):
     """Antigravity over the scripted ``agy_stream.py`` child process; its subagents' steps never reach the reply."""
 
     name = "agy"
-    scenarios = ("complete", "failed")
+    scenarios = ("complete", "failed", "stopped")
     sid = "055a398f-db14-4c5f-abbb-1bf03f8120a7"
     other_sid = "11111111-2222-4333-8444-555555555555"
-    SCRIPTS = {"complete": "ok", "failed": "exit-after-result"}
+    SCRIPTS = {"complete": "ok", "failed": "exit-after-result", "stopped": "ok"}
     BODY = "Verified Antigravity answer"
 
     def context(self, run):
@@ -276,15 +316,21 @@ class AgyDriver(Driver):
         if run.scenario == "failed":  # The result arrives, then agy exits 3.
             run.secrets = [run.body]
 
+    def check_sealed(self, run):
+        self.next_turn(run)
+        argv = json.loads((run.root / "agy-record.json").read_text())["argv"]
+        run.case.assertNotIn("--conversation", argv)
+        run.case.assertNotIn(run.sid, argv)
+
 
 class AcpDriver(Driver):
     """An ACP agent over the scripted ``acp_agent.py`` child process (JSON-RPC over stdio); it has no children."""
 
     name = "acp"
-    scenarios = ("complete", "failed")
+    scenarios = ("complete", "failed", "stopped")
     sid = "fake:sess-fake-1"
     other_sid = "fake:sess-other"
-    SCRIPTS = {"complete": "ok", "failed": "exit-after-text"}
+    SCRIPTS = {"complete": "ok", "failed": "exit-after-text", "stopped": "ok"}
     BODY = "Verified ACP answer"
 
     def context(self, run):
@@ -303,6 +349,13 @@ class AcpDriver(Driver):
         run.body = self.BODY + " [permission=allow-once]"
         if run.scenario == "failed":  # The answer's words arrive, then the agent exits 3.
             run.secrets = [self.BODY]
+
+    def check_sealed(self, run):
+        record = run.root / "acp-record.jsonl"
+        before = len(record.read_text().splitlines())
+        self.next_turn(run)
+        methods = [json.loads(line).get("method") for line in record.read_text().splitlines()[before:]]
+        run.case.assertEqual((methods.count("session/new"), methods.count("session/load")), (1, 0))
 
 
 def extension_drivers():
