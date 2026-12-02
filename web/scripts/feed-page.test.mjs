@@ -105,3 +105,27 @@ test('归档话题的 config（T1082 二期 compact=1 下快照不带）：快�
   assert.match(src('Conversation.tsx'), /withTurnsConfig\(snapTopic, fullTopic\)/u);
   assert.match(src('TopicPage.tsx'), /withTurnsConfig\(snap\?\.topics\.find\(\(x: SnapshotTopic\) => x\.key === key\), data\?\.topic\)/u);
 });
+
+test('往上翻的起点不被增量带回的旧行拉低：话题按 seq、大厅和专项对话按时刻，中间那一段照样取得到', () => {
+  // 话题：首屏 31–60 轮，增量带回改过的第 5 轮（7 天后去掉过程、产物链接更新都会重推旧轮）和新的第 61 轮
+  const page = resp(turns(31, 60), { has_more: true });
+  const inc = P.mergeTurnsInc(page, resp([turn(5, { body: '旧轮重推' }), turn(61)], { cursor: 'c1' }));
+  assert.equal(inc.turns.length, 32);
+  assert.equal(P.olderTurnsBefore(inc), 31, '以前是 5：6–30 轮再也不取');
+  assert.equal(P.olderTurnsBefore(P.mergeTurnsInc(inc, resp([turn(3)], { cursor: 'c2' }))), 31, '再来一次也一样');
+  const older = P.mergeTurnsOlder(inc, resp(turns(11, 30), { has_more: true }));
+  assert.equal(P.olderTurnsBefore(older), 11, '往上翻取到的一段把下界挪下去');
+  assert.equal(P.olderTurnsBefore(P.mergeTurnsInc(older, resp([turn(62)]))), 11);
+  // 大厅和专项对话（T1144 那一份）：首屏最早的时刻 1031，增量带回一条时刻 505 的旧行
+  const room = (ts, extra = {}) => ({ butler_key: 'b', turns: ts, outbox: [], cursor: null, ...extra });
+  const first = room(turns(31, 60).map((t) => ({ ...t, topic_key: 'lead' })), { has_more: true });
+  const merged = P.mergeRoomInc(first, room([turn(5, { topic_key: 'lead', body: '重推' }), turn(61, { topic_key: 'lead' })], { cursor: 'c3' }));
+  assert.equal(merged.turns.length, 32);
+  assert.equal(P.olderRoomBefore(merged), 1031, '以前是 1005：1006–1030 再也不取');
+  const back = P.mergeRoomOlder(merged, room(turns(11, 30).map((t) => ({ ...t, topic_key: 'lead' })), { has_more: true }));
+  assert.equal(P.olderRoomBefore(back), 1011);
+  assert.equal(P.olderRoomBefore(P.mergeRoomInc(back, room([turn(1, { topic_key: 'lead' })], { cursor: 'c4' }))), 1011);
+  // 没有下界（首屏本身、旧缓存）照旧按已有行的最早处
+  assert.equal(P.olderRoomBefore(first), 1031);
+  assert.equal(P.olderTurnsBefore(page), 31);
+});

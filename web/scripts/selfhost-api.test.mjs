@@ -678,6 +678,54 @@ test('专项页的负责人对话（T1144）：/api/room?project= 只取这个�
   assert.equal((await api(`/api/room?project=${'x'.repeat(129)}`, { cookie })).status, 400);
 });
 
+test('大厅刷爆以后安静专项的负责人对话一条不少（T1144 防回归）：别的话题 100 条加管家 30 问 30 答，/api/room?project= 照样全在，再刷 100 条增量里只有它新的那句，页面合成也全', async () => {
+  const cookie = approved.session;
+  const t2 = 1764700000;
+  const turn = (key, topic, seq, role, at, extra = {}) => ({ type: 'turn', key, rev: 'r', data: { topic_key: topic, seq, role, status: 'done', body: key,
+    ...(role === 'owner' ? { started_at: at } : { started_at: at - 2, ended_at: at }), ...extra } });
+  const toQ = [{ key: 'leadQ', kind: 'lead', number: 0, title: '安静专项 负责人', project_key: 'pQ', how: '' }];
+  const toN = [{ key: 'tN', kind: 'topic', number: 70, title: '', project_key: 'pN', how: '' }];
+  const quiet = [
+    turn('bk:101', 'bk', 101, 'owner', t2 + 10), turn('bk:102', 'bk', 102, 'agent', t2 + 15, { handed: toQ }),
+    turn('leadQ:1', 'leadQ', 1, 'owner', t2 + 20), turn('leadQ:2', 'leadQ', 2, 'agent', t2 + 30),
+    turn('leadQ:3', 'leadQ', 3, 'event', t2 + 31),
+    turn('tQ1:1', 'tQ1', 1, 'agent', t2 + 38, { relayed_at: t2 + 40 }),
+  ];
+  const noise = (from, base) => Array.from({ length: 100 }, (_, i) => turn(`tN:${from + i}`, 'tN', from + i, 'agent', base + i, { relayed_at: base + i + 1 }));
+  const desk = Array.from({ length: 30 }, (_, i) => [turn(`bk:${201 + 2 * i}`, 'bk', 201 + 2 * i, 'owner', t2 + 2000 + 10 * i),
+    turn(`bk:${202 + 2 * i}`, 'bk', 202 + 2 * i, 'agent', t2 + 2005 + 10 * i, { handed: toN })]).flat();
+  const up = await (await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'project', key: 'pQ', rev: 'r', data: { title: '安静专项', status: '做完', lead_topic_key: 'leadQ', updated_at: t2 + 50 } },
+    { type: 'topic', key: 'leadQ', rev: 'r', data: { title: '安静专项 负责人', state: '空闲', kind: 'lead', project_key: 'pQ', updated_at: t2 } },
+    { type: 'topic', key: 'tQ1', rev: 'r', data: { title: '安静专项的话题', state: '空闲', number: 71, project_key: 'pQ', updated_at: t2 } },
+    { type: 'topic', key: 'tN', rev: 'r', data: { title: '吵的话题', state: '空闲', number: 70, project_key: 'pN', updated_at: t2 } },
+    ...quiet, ...noise(1, t2 + 1000), ...desk] } })).json();
+  assert.equal(up.upserted, 4 + quiet.length + 100 + desk.length, JSON.stringify(up));
+  const want = ['bk:101', 'bk:102', 'leadQ:1', 'leadQ:2', 'tQ1:1'];
+  // 大厅最近 40 条里一条都没有它的（以前专项页就是在这 40 条里筛）
+  const hall = await (await api('/api/room?limit=40', { cookie })).json();
+  assert.equal(hall.turns.length, 40);
+  assert.ok(!hall.turns.some((t) => want.includes(t.key)), hall.turns.map((t) => t.key).join(','));
+  // 按专项取：一页全在、没有更多，事件行和别处的不带
+  const page = await (await api('/api/room?project=pQ&limit=40', { cookie })).json();
+  assert.deepEqual([page.turns.map((t) => t.key).sort(), page.has_more], [[...want].sort(), false]);
+  // 再刷 100 条别人的，负责人只多一句：增量里只有它，不被挤掉
+  await new Promise((r) => setTimeout(r, 50));
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [...noise(101, t2 + 3000), turn('leadQ:4', 'leadQ', 4, 'agent', t2 + 3500)] } });
+  const inc = await (await api(`/api/room?project=pQ&after=${encodeURIComponent(page.cursor)}`, { cookie })).json();
+  assert.deepEqual(inc.turns.map((t) => t.key), ['leadQ:4']);
+  // 页面合成（cv/room.ts 的 buildRoom、onlyLead，专项页用的同一份）：管家交给它的那句、它自己的、专项里话题的结论都在
+  await import('./alias.mjs');
+  const R = await import('../client/src/cv/room.ts');
+  const snap = { topics: [{ key: 'leadQ', kind: 'lead', project_key: 'pQ', title: '负责人' }, { key: 'tQ1', kind: 'topic', project_key: 'pQ', number: 71, title: 'Q' },
+    { key: 'tN', kind: 'topic', project_key: 'pN', number: 70, title: 'N' }, { key: 'bk', kind: 'butler', title: '管家' }],
+    projects: [{ key: 'pQ', title: '安静专项', status: '做完', lead_topic_key: 'leadQ' }] };
+  const shown = (r) => R.onlyLead(R.buildRoom({ turns: r.turns, outbox: [], snap, butler: 'bk' }), 'leadQ', 'pQ', snap, 'bk')
+    .filter((row) => !row.synth).map((row) => row.key);
+  assert.deepEqual(shown({ turns: [...page.turns, ...inc.turns] }).sort(), ['bk:101', 'leadQ:1', 'leadQ:2', 'leadQ:4', 'tQ1:1']);
+  assert.deepEqual(shown(hall), [], '对照：大厅最近 40 条再筛，一条也剩不下');
+});
+
 test('灵敏度（T1082）：K5 回执随带条目先落库、回执状态带 patched；K6 取件跳过在途的 seq；旧 Covey 不带参数和以前一样', async () => {
   const cookie = approved.session;
   for (const op of ['k6-a', 'k6-b', 'k5-1']) {

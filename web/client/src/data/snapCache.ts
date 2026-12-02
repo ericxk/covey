@@ -134,7 +134,8 @@ function trimSnapshot(s: SnapshotResponse, l: Limits): SnapshotResponse {
 function trimRoom(r: RoomResponse, l: Limits): RoomResponse {
   const at = (t: TurnView): number => t.relayed_at || (t.role === 'owner' ? t.started_at ?? t.ended_at ?? 0 : t.ended_at || t.started_at || 0);
   const turns: TurnView[] = [...r.turns].sort((a: TurnView, b: TurnView) => at(b) - at(a)).slice(0, l.roomTurns).sort((a: TurnView, b: TurnView) => at(a) - at(b));
-  const { cursor: _cursor, collabs, ...rest } = r;
+  // 往上翻的下界（data/feedPage.ts floor）也去掉：留下的只是最近几轮，按它们自己的最早处往上翻
+  const { cursor: _cursor, collabs, floor: _floor, ...rest } = r as RoomResponse & { floor?: number };
   return {
     ...rest,
     turns,

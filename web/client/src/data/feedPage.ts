@@ -10,6 +10,38 @@ const same = (a: unknown, b: unknown): boolean => equalTo(a, b, 6);
 
 const bySeq = (a: TurnView, b: TurnView): number => a.seq - b.seq;
 
+/**
+ * 往上翻的下界：首屏和往上翻取到的那几段连着的最早处（话题是 seq，大厅和专项对话是时刻），记在缓存那份上（floor，只在页面里，
+ * 不进契约）。增量（after）并进来的行不动它：旧行常被重推（第 21 新的一轮退成只带用量、产物链接更新），以前起点取缓存里所有行的最早一条，
+ * 增量带回一条比首屏更早的行，起点就跳到它，中间那一段再也不取，要刷新页面才有。没有下界的（首屏本身、旧缓存、别处换掉的对象）按已有行的最早处算
+ */
+type Floor = { floor?: number };
+
+function floorOf(r: object | undefined): number | undefined {
+  const f: unknown = (r as Floor | undefined)?.floor;
+  return typeof f === 'number' && Number.isFinite(f) ? f : undefined;
+}
+
+function minSeq(ts: readonly TurnView[]): number | undefined {
+  let min: number | undefined;
+  for (const t of ts) if (min === undefined || t.seq < min) min = t.seq;
+  return min;
+}
+
+function minAt(ts: readonly TurnView[]): number | undefined {
+  let min = Infinity;
+  for (const t of ts) {
+    const at: number = turnAt(t);
+    if (at > 0 && at < min) min = at;
+  }
+  return Number.isFinite(min) ? min : undefined;
+}
+
+/** 两个下界里更早的那个（都没有是 undefined） */
+function lower(a: number | undefined, b: number | undefined): number | undefined {
+  return a === undefined ? b : b === undefined ? a : Math.min(a, b);
+}
+
 /** 两段轮次按 key 合并：后来的盖掉先来的（同一轮的新内容），没变的沿用原来的对象 */
 function union(prev: readonly TurnView[], next: readonly TurnView[]): TurnView[] {
   const byKey = new Map<string, TurnView>(prev.map((t: TurnView) => [t.key, t]));
@@ -40,23 +72,23 @@ export function mergeTurnsInc(prev: TurnsWire | undefined, res: TurnsWire): Turn
   const merged: TurnView[] = union(prev.turns, res.turns).sort(bySeq);
   const turns: TurnView[] = sameList(merged, prev.turns) ? prev.turns : merged;
   const collabs: CollabView[] | undefined = prev.collabs || res.collabs ? mergeCollabs(prev.collabs, res.collabs) : undefined;
-  // 增量只管新的，不管还有没有更早的：has_more 一律沿用上一份（新服务端在 after 响应里带不带它都一样）
-  const { has_more: _hm, ...rest } = { ...own, turns, ...(collabs?.length ? { collabs } : {}) };
-  return prev.has_more === undefined ? rest : { ...rest, has_more: prev.has_more };
+  // 增量只管新的，不管还有没有更早的：has_more 一律沿用上一份（新服务端在 after 响应里带不带它都一样），往上翻的下界也是（floor）
+  const floor: number | undefined = floorOf(prev) ?? minSeq(prev.turns);
+  const { has_more: _hm, ...rest } = { ...own, turns, ...(collabs?.length ? { collabs } : {}), ...(floor === undefined ? {} : { floor }) };
+  return (prev.has_more === undefined ? rest : { ...rest, has_more: prev.has_more }) as TurnsWire;
 }
 
 /** 往上翻取到的更早一段并进来：轮次合并排好；话题、问题、发件照上一份（它们是最新的）；has_more 照这一段的（旧服务端没有就是没有更多） */
 export function mergeTurnsOlder(prev: TurnsWire, res: TurnsWire): TurnsWire {
   const turns: TurnView[] = union(res.turns, prev.turns).sort(bySeq);
-  return { ...prev, turns, has_more: res.has_more === true && res.turns.length > 0 };
+  const floor: number | undefined = lower(floorOf(prev) ?? minSeq(prev.turns), minSeq(res.turns));
+  return { ...prev, turns, has_more: res.has_more === true && res.turns.length > 0, ...(floor === undefined ? {} : { floor }) } as TurnsWire;
 }
 
-/** 往上翻的起点：已有的最小 seq（取 seq 比它小的）；没有轮次是 null */
+/** 往上翻的起点：往上翻的下界（floor），没有就是已有的最小 seq（取 seq 比它小的）；没有轮次是 null */
 export function olderTurnsBefore(prev: TurnsWire | undefined): number | null {
   if (!prev || !prev.turns.length) return null;
-  let min: number = prev.turns[0].seq;
-  for (const t of prev.turns) if (t.seq < min) min = t.seq;
-  return min;
+  return floorOf(prev) ?? minSeq(prev.turns) ?? null;
 }
 
 /** 大厅的增量（after）并进上一份：轮次按 key 合并（同一轮的新内容覆盖旧的），协作按 key 合并，发件取最新的；has_more 沿用上一份。
@@ -68,24 +100,23 @@ export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire): RoomWir
   const merged: TurnView[] = union(prev.turns, res.turns);
   const turns: TurnView[] = sameList(merged, prev.turns) ? prev.turns : merged;
   const collabs: CollabView[] | undefined = prev.collabs || res.collabs ? mergeCollabs(prev.collabs, res.collabs) : undefined;
-  const { has_more: _hm, ...rest } = { ...res, turns, cursor: null, ...(collabs?.length ? { collabs } : {}) };
-  return prev.has_more === undefined ? rest : { ...rest, has_more: prev.has_more };
+  // 往上翻的下界照上一份：增量带回的旧行不拉低它（floor）
+  const floor: number | undefined = floorOf(prev) ?? minAt(prev.turns);
+  const { has_more: _hm, ...rest } = { ...res, turns, cursor: null, ...(collabs?.length ? { collabs } : {}), ...(floor === undefined ? {} : { floor }) };
+  return (prev.has_more === undefined ? rest : { ...rest, has_more: prev.has_more }) as RoomWire;
 }
 
-/** 大厅往上翻取到的更早一段：轮次合并，发件、协作照上一份；has_more 照这一段的 */
+/** 大厅往上翻取到的更早一段：轮次合并，发件、协作照上一份；has_more 照这一段的；往上翻的下界到这一段的最早处 */
 export function mergeRoomOlder(prev: RoomWire, res: RoomWire): RoomWire {
-  return { ...prev, turns: union(res.turns, prev.turns), has_more: res.has_more === true && res.turns.length > 0 };
+  const floor: number | undefined = lower(floorOf(prev) ?? minAt(prev.turns), minAt(res.turns));
+  return { ...prev, turns: union(res.turns, prev.turns), has_more: res.has_more === true && res.turns.length > 0,
+    ...(floor === undefined ? {} : { floor }) } as RoomWire;
 }
 
-/** 大厅往上翻的起点（秒）：已有轮次里最早的时刻（同 data/feedPage.ts turnAt）；没有轮次是 null */
+/** 大厅（和专项对话）往上翻的起点（秒）：往上翻的下界（floor），没有就是已有轮次里最早的时刻（同 turnAt）；没有轮次是 null */
 export function olderRoomBefore(prev: RoomWire | undefined): number | null {
   if (!prev || !prev.turns.length) return null;
-  let min = Infinity;
-  for (const t of prev.turns) {
-    const at: number = turnAt(t);
-    if (at > 0 && at < min) min = at;
-  }
-  return Number.isFinite(min) ? min : null;
+  return floorOf(prev) ?? minAt(prev.turns) ?? null;
 }
 
 /**
