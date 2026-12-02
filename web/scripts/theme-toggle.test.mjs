@@ -9,6 +9,8 @@ import { themeFlip } from '../client/src/cv/theme.ts';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 const read = (name) => readFileSync(join(CV, name), 'utf8');
+/** 外壳：Shell.tsx 和拆出去的侧栏、手机底栏、页头、共用的导航零件（T1171），接起来读 */
+const shellSrc = () => ['Shell.tsx', 'Sidebar.tsx', 'TabBar.tsx', 'Head.tsx', 'shellNav.tsx'].map(read).join('\n');
 
 /** 一段源码里从 from（一个开标签）开始、到和它配对的闭标签为止：按同名标签的开闭数层数 */
 const block = (src, from, tag) => {
@@ -56,7 +58,7 @@ test('按钮把叫法写进 title 和 aria-label，点一下照 themeFlip 换、
 });
 
 test('侧栏底部常驻：展开、收起都画，不挑 mini', () => {
-  const src = read('Shell.tsx');
+  const src = shellSrc();
   const foot = block(src, '<div className="sidefoot">', 'div');
   assert.match(foot, /^\s*<ThemeToggle \/>$/mu, '单独一行，前面没有 mini ? 的条件');
   assert.ok(foot.indexOf('<ThemeToggle />') > foot.indexOf('<Settings />'), '在设置后面');
@@ -64,8 +66,9 @@ test('侧栏底部常驻：展开、收起都画，不挑 mini', () => {
 });
 
 test('手机（T1022）：顶栏不放切换按钮，设置首页最下面一行「外观」两个选项，照旧经 setLight 记在这台浏览器上', () => {
-  const src = read('Shell.tsx');
-  const head = src.slice(src.indexOf('export const Head'), src.indexOf('// 两侧栏拖过的宽度'));
+  // 页头搬进了 Head.tsx（T1171），是那个文件的最后一个声明：切到文件末尾（原来切到 Shell.tsx 里它后面的“两侧栏拖过的宽度”）
+  const src = read('Head.tsx');
+  const head = src.slice(src.indexOf('export const Head'));
   const mobile = block(head, "<div className={`mtop", 'div');
   assert.doesNotMatch(mobile, /ThemeToggle/u, '手机顶栏让给页面自己的按钮');
   // 电脑上的页面头不另放：侧栏底部那个一直在

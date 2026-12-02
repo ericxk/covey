@@ -12,6 +12,8 @@ import { OUTBOX_KINDS, SETTINGS_KEYS, isSettingsKey } from '../shared/api.interf
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 const read = (name) => readFileSync(join(CV, name), 'utf8');
+/** 外壳：Shell.tsx 和拆出去的侧栏、手机底栏、页头、共用的导航零件（T1171），接起来读 */
+const shellSrc = () => ['Shell.tsx', 'Sidebar.tsx', 'TabBar.tsx', 'Head.tsx', 'shellNav.tsx'].map(read).join('\n');
 // 2026-11-26 14:32（上海）
 const NOW = Date.parse('2026-11-26T14:32:00+08:00') / 1000;
 const at = (h, m = 0, days = 0) => Date.parse(`2026-11-26T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00+08:00`) / 1000 + days * 86400;
@@ -122,7 +124,7 @@ test('时刻那一列：数字等宽，宽度放得下“12月31日 15:02 恢复
   assert.ok(narrow > 0 && under > narrow && under < css.indexOf('@media (max-width:767px)'));
   assert.match(css.slice(under, css.indexOf('}', css.indexOf('.t{', under)) + 1), /\.cv \.mq-c \.t\{grid-column:2\}/u);
   assert.match(css, /\.cv \.qcap-w\{white-space:nowrap\}/u);
-  assert.match(read('Shell.tsx'), /capsule\.split\(' · '\)[\s\S]*?className="qcap-w"/u);
+  assert.match(shellSrc(), /capsule\.split\(' · '\)[\s\S]*?className="qcap-w"/u);
 });
 
 test('一格：百分比、细条、时刻；剩余不到 20% 红；用完写“用完”和“几月几号几点几分 恢复”；读不到写“—”', () => {
@@ -256,14 +258,14 @@ test('页面接线：只有一个「刷新」按钮，没有暂停、只用这�
   const settings = read('Settings.tsx');
   assert.match(settings, /canDo\(snap\?\.data\.ops, 'quota_refresh'\)/u);
   assert.match(settings, /useQuota\(quotable\)/u);
-  const shell = read('Shell.tsx');
+  const shell = shellSrc();
   assert.match(shell, /canDo\(ops, 'quota_refresh'\)/u);
   assert.match(shell, /useQuota\(on\)/u);
   assert.match(shell, /to="\/settings\/quota"/u);
 });
 
 test('窄条侧栏（收起）：同一个 capsule 条件，带红点的图标，悬停是胶囊那一句，点了到设置 → 账号与额度；不放进底部（那里是设置和深浅色）', () => {
-  const shell = read('Shell.tsx');
+  const shell = shellSrc();
   const mini = shell.match(/\{capsule && mini \? \(\s*<Link to="\/settings\/quota" className="qcap-mini" title=\{capsule\} aria-label=\{capsule\}>[\s\S]*?<\/Link>\s*\) : null\}/u);
   assert.ok(mini, '窄条的标记：条件、链接、悬停和读屏文字都是 capsule');
   assert.match(mini[0], /<i aria-hidden="true" \/>/u, '红点');

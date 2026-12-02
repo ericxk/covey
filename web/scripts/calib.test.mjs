@@ -11,6 +11,8 @@ import * as U from '../client/src/cv/uploadParts.ts';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
+/** 外壳：Shell.tsx 和拆出去的侧栏、手机底栏、页头、共用的导航零件（T1171），接起来读 */
+const shellSrc = () => ['Shell.tsx', 'Sidebar.tsx', 'TabBar.tsx', 'Head.tsx', 'shellNav.tsx'].map((f) => read(`cv/${f}`)).join('\n');
 const MIN = 60_000;
 
 /** 假的页面：照 hooks/use-snapshot.ts 的 fetchSnapshotMerged 走一遍（plan → 取 → 失败记下时刻和次数 / 成功清掉 / 整份记时刻） */
@@ -321,7 +323,7 @@ test('快照按页分级节拍（T1081 二期）：对话页 2.5/4 秒，设置�
   const hook = read('hooks/use-snapshot.ts');
   assert.match(hook, /refetchInterval: \(q\): number => pagePollMs\(calib, page, Date\.now\(\) - touchedAt, anyRunning\(q\.state\.data\)\)/u);
   assert.match(hook, /if \(touchedAt - lastSnapAt > 2000\) void qc\.refetchQueries/u, '一碰页面、离上次取到超过 2 秒就补取');
-  assert.match(read('cv/Shell.tsx'), /setPollPath\(loc\.pathname\);/u);
+  assert.match(shellSrc(), /setPollPath\(loc\.pathname\);/u);
 });
 
 test('写操作改到专项（T1089 回归 B）：操作带的 project_key、记忆编辑的 project_key、批量每一处的 project_key、回执随带的 project 条目都要重取详情；改记忆认不出专项时全部开着的专项页重取；别的操作不取', () => {

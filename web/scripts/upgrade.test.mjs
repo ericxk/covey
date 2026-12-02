@@ -12,6 +12,8 @@ import { OUTBOX_KINDS, SETTINGS_KEYS, isSettingsKey } from '../shared/api.interf
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 const read = (name) => readFileSync(join(CV, name), 'utf8');
+/** 外壳：Shell.tsx 和拆出去的侧栏、手机底栏、页头、共用的导航零件（T1171），接起来读 */
+const shellSrc = () => ['Shell.tsx', 'Sidebar.tsx', 'TabBar.tsx', 'Head.tsx', 'shellNav.tsx'].map(read).join('\n');
 const NOW = Date.parse('2026-11-25T19:00:00+08:00') / 1000;
 
 /** Covey 推来的一份（数据约定 v39 的例子） */
@@ -179,7 +181,7 @@ test('页面接线：先问一句再更新，按钮走操作追踪；设置页�
   const settings = read('Settings.tsx');
   assert.match(settings, /canDo\(snap\?\.data\.ops, 'upgrade'\)/u);
   assert.match(settings, /useUpgrade\(upgradable\)/u);
-  const shell = read('Shell.tsx');
+  const shell = shellSrc();
   assert.match(shell, /canDo\(ops, 'upgrade'\)/u);
   assert.match(shell, /useUpgrade\(on\)/u);
 });

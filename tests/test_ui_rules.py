@@ -80,6 +80,16 @@ def settings_tsx() -> str:
     return "\n".join((cv / name).read_text(encoding="utf-8") for name in SETTINGS_PARTS)
 
 
+SHELL_PARTS = ("Shell.tsx", "Sidebar.tsx", "TabBar.tsx", "Head.tsx", "shellNav.tsx")
+
+
+def shell_tsx() -> str:
+    """The web page's shell as source: Shell.tsx and the sidebar, the phone's tab bar, the page head and the navigation parts they
+    share, split out of it (T1171), read as one."""
+    cv = REPO / "web" / "client" / "src" / "cv"
+    return "\n".join((cv / name).read_text(encoding="utf-8") for name in SHELL_PARTS)
+
+
 def golden() -> dict:
     if GOLDEN.exists():
         return json.loads(GOLDEN.read_text(encoding="utf-8"))
@@ -550,7 +560,7 @@ class IconsTest(unittest.TestCase):
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
     def test_brand_hall_and_butler(self):
-        shell = (self.WEB_CV / "Shell.tsx").read_text(encoding="utf-8")
+        shell = shell_tsx()
         self.assertIn("import brandMark from './brand/covey.svg';", shell)
         self.assertRegex(shell, r'<img className="logo" src=\{brandMark\}')
         self.assertIn("const HallIcon = MessagesSquare;", shell)
@@ -626,7 +636,7 @@ class MemoryPathsTest(unittest.TestCase):
                 self.assertIn(words, part + self.read("workspace.ts"))
 
     def test_not_in_the_main_navigation_and_the_counts_split(self):
-        shell = self.read("Shell.tsx")
+        shell = shell_tsx()
         self.assertNotIn("nav-memory", shell)
         self.assertNotIn("Brain", shell)
         self.assertIn('data-testid="settings-pending"', shell)
@@ -948,7 +958,7 @@ class AppFeelTest(unittest.TestCase):
         self.assertRegex(page, r'lead=\{\s*desktop \? \(\s*<div className="a-ovlead">\s*<TopicOverview topicKey=\{key\} />')
 
     def test_a_topic_page_on_a_phone_has_no_tab_bar(self):
-        shell = (self.WEB_CV / "Shell.tsx").read_text(encoding="utf-8")
+        shell = shell_tsx()
         self.assertIn("const noTabs: boolean = !desktop && loc.pathname.startsWith('/topics/');", shell)
         self.assertIn("{desktop || noTabs ? null : <TabBar />}", shell)
         self.assertIn(".cv.m.notabs .mcomp{margin-bottom:calc(8px + env(safe-area-inset-bottom) + var(--badge-lift, 0px))}",
@@ -958,7 +968,7 @@ class AppFeelTest(unittest.TestCase):
         for html in (REPO / "web" / "client" / "index.html", REPO / "web" / "client" / "selfhost" / "index.html"):
             self.assertIn('content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"', html.read_text(encoding="utf-8"))
         self.assertIn("html:has(.cv){touch-action:pan-x pan-y}", (self.WEB_CV / "feel.css").read_text(encoding="utf-8"))
-        self.assertIn("useNoZoom();", (self.WEB_CV / "Shell.tsx").read_text(encoding="utf-8"))
+        self.assertIn("useNoZoom();", shell_tsx())
 
     def test_it_goes_on_a_home_screen(self):
         for html in (REPO / "web" / "client" / "index.html", REPO / "web" / "client" / "selfhost" / "index.html"):
@@ -1009,7 +1019,7 @@ class AppFrameTest(unittest.TestCase):
         self.assertIn("const SECOND = /^\\/(topics|projects)\\/[^/]+/u;", motion)
         self.assertIn("if (pageOf(from, phone) === pageOf(to, phone)) return 'none';", motion)
         self.assertIn("if (!phone) return 'fade';", motion)
-        shell = (self.WEB_CV / "Shell.tsx").read_text(encoding="utf-8")
+        shell = shell_tsx()
         self.assertIn('<main className="main" ref={pageRef}>', shell)
 
 
@@ -1025,13 +1035,14 @@ class PhoneNavTest(unittest.TestCase):
         return (self.WEB_CV / name).read_text(encoding="utf-8")
 
     def test_the_tab_bar_alone(self):
-        shell = self.read("Shell.tsx")
+        shell = shell_tsx()
         for gone in ("setMenu", "drawer-side", 'aria-label="菜单"', "useDrawerPhase"):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, shell)
         self.assertIn('<Link to="/topics"', shell)
-        head = shell[shell.index("export const Head"):]
-        mobile = head[head.index("<div className={`mtop"):head.index("// 两侧栏拖过的宽度")]
+        # The head moved into Head.tsx, its last thing (T1171): cut to the file's end (it ran up to 两侧栏拖过的宽度 in Shell.tsx).
+        head = self.read("Head.tsx")
+        mobile = head[head.index("<div className={`mtop"):]
         self.assertNotIn("ThemeToggle", mobile)
         self.assertNotIn("drawer-side", self.read("covey.css"))
 
@@ -1046,7 +1057,7 @@ class PhoneNavTest(unittest.TestCase):
 
     def test_new_topics_start_in_the_hall(self):
         self.assertIn('if (hall && box) return <Navigate to="/butler" replace />;', self.read("NewTopic.tsx"))
-        self.assertIn("{launchOn && !data.butler_key ? (", self.read("Shell.tsx"))
+        self.assertIn("{launchOn && !data.butler_key ? (", shell_tsx())
 
     def test_settings_home_is_a_list(self):
         tsx = settings_tsx()

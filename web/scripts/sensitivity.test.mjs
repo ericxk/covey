@@ -15,6 +15,9 @@ import { enterHold, hasDeepLink, hasOpenAsk, isTopicPath, locateAction, pickQues
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
+/** 外壳：Shell.tsx 和拆出去的侧栏、手机底栏、页头、共用的导航零件（T1171），接起来读 */
+const SHELL = ['cv/Shell.tsx', 'cv/Sidebar.tsx', 'cv/TabBar.tsx', 'cv/Head.tsx', 'cv/shellNav.tsx'];
+const shellSrc = () => SHELL.map(read).join('\n');
 /** 数据钩子：use-workbench.ts 只是桶文件，代码分在这几个文件里（T1171），跨文件的计数读整组 */
 const HOOKS = ['use-workbench', 'query-shared', 'use-snapshot', 'use-turns', 'use-prefetch', 'use-settings-data', 'use-project'];
 const hooks = () => HOOKS.map((f) => read(`hooks/${f}.ts`)).join('\n');
@@ -131,7 +134,7 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   assert.match(wb, /\{ limit: ROOM_FIRST, intent: 'user', project \}/u, '大厅首屏只取最近一段（K3）');
   assert.match(wb, /limit: o\.limit \?\? TURNS_FIRST/u, '话题首屏只取最近一段（K2）');
   for (const f of ['index.tsx', 'selfhost/main.tsx']) assert.match(read(f), /useTransitions=\{false\}/u, f);
-  const shell = read('cv/Shell.tsx');
+  const shell = shellSrc();
   assert.match(shell, /<KeepAlivePool specs=\{desktop \? KEEP_DESKTOP : KEEP_PHONE\} location=\{loc\} how=\{how\} fallback=\{<Outlet \/>\} \/>/u);
   assert.match(shell, /<NavProgress \/>/u);
   assert.match(read('cv/TopicsPage.tsx'), /<VirtualRows/u);
@@ -150,7 +153,7 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   assert.match(conv, /<QuestionSlot /u);
   assert.match(read('cv/Composer.tsx'), /afterSend\(\(\) => addPending\(/u, '发话先发请求，下一个任务再画气泡');
   assert.match(read('cv/Question.tsx'), /afterSend\(/u, '答题先发请求');
-  for (const f of ['cv/Shell.tsx', 'cv/Board.tsx', 'cv/StatusGroups.tsx', 'cv/TopicsPage.tsx', 'cv/Search.tsx']) {
+  for (const f of [...SHELL, 'cv/Board.tsx', 'cv/StatusGroups.tsx', 'cv/TopicsPage.tsx', 'cv/Search.tsx']) {
     assert.doesNotMatch(read(f), /onTouchStart=\{[^}]*prefetchTurns/u, `${f}：手机滑过列表不预取`);
   }
   assert.match(read('cv/pages.tsx'), /export const ButlerPage = page\(\(\) => import\('\.\/ButlerPage'\)\);/u, '各页按需加载');
@@ -188,7 +191,7 @@ test('二期接线：专项详情补齐 compact=1；主题不经外壳重画；�
   assert.match(store, /document\.querySelectorAll\('\.cv'\)\.forEach\(\(el: Element\) => el\.classList\.toggle\('light', v\)\)/u);
   assert.match(store, /el\.classList\.toggle\('light', v\)\);\n {4}applyChrome\(v\);/u, '顶栏配色同一下换（分到两帧后整页要再重算、重画一遍）');
   assert.doesNotMatch(store, /getAnimations/u, '不把过渡逐个走完（会拖慢下一下点击）');
-  const shell = read('cv/Shell.tsx');
+  const shell = shellSrc();
   assert.doesNotMatch(shell, /useUi\(\)|noTr|no-tr/u, '外壳不订阅主题，也没有 .no-tr');
   assert.doesNotMatch(read('cv/snappy.css'), /no-tr/u);
   assert.match(shell, /\$\{booting \? ' cv-boot' : ''\}/u, '冷启静默期');
@@ -228,7 +231,7 @@ test('精简快照标记可订阅（T1089 回归 A）：冷启时页面先挂上
   const wb = hooks();
   assert.match(wb, /export const useCompactSnap = \(\): boolean => useSyncExternalStore\(subscribeCompactSnap, isCompactSnap, isCompactSnap\);/u);
   assert.doesNotMatch(wb, /let compactSnap\b/u, '不再有不可订阅的模块变量');
-  assert.match(read('cv/Shell.tsx'), /window\.setTimeout\(end, bootQuietLeft\(fetched, bootAt\.current, Date\.now\(\)\)\)/u, '冷启静默期最多 3 秒（离线冷启兜底）');
+  assert.match(shellSrc(), /window\.setTimeout\(end, bootQuietLeft\(fetched, bootAt\.current, Date\.now\(\)\)\)/u, '冷启静默期最多 3 秒（离线冷启兜底）');
 });
 
 /** 假的浏览器计时：rAF 和 setTimeout 都排进队列，flush 时按顺序执行（两阶段导航、进度条延迟用） */
@@ -330,7 +333,7 @@ test('进度条（T1081 三期）：按下不挂；点了 150 毫秒还没到才
     assert.equal(N.useNavIntentStore.getState().slow, true, '慢的切页：150 毫秒还没到才挂');
     N.intendDown('/');
     assert.equal(N.useNavIntentStore.getState().slow, false, '按下别处：收起');
-    const shell = read('cv/Shell.tsx');
+    const shell = shellSrc();
     assert.match(shell, /useNavIntentStore\(\(st: NavIntent\) => st\.slow && st\.to !== null\)/u, 'NavProgress 只认 slow');
     assert.match(read('cv/snappy.css'), /\.cv \.nav-prog\{[^}]*animation:cv-fade-in \.12s both\}/u);
   } finally {
@@ -340,7 +343,7 @@ test('进度条（T1081 三期）：按下不挂；点了 150 毫秒还没到才
 });
 
 test('侧栏、底栏（T1081 三期）：整块不订阅去向（各项自己订阅）；960 个话题的分组、计数按快照缓存；外壳挂上交 navigate、给 html 挂 cv-on', () => {
-  const shell = read('cv/Shell.tsx');
+  const shell = shellSrc();
   const side = shell.slice(shell.indexOf('const Sidebar: React.FC'), shell.indexOf('/** 妙搭平台在右下角悬浮'));
   assert.doesNotMatch(side, /useNavIntentStore/u, '侧栏整块不订阅去向');
   assert.match(side, /const view = useMemo\(\(\) => \(data \? sideView\(data, now, tidy\) : null\), \[data, now, tidy\]\);/u);
@@ -391,7 +394,7 @@ test('对话首屏 8 组（T1081 三期）；“去回答”第 0 帧先画问�
   assert.equal(hasOpenAsk(qs, ''), false);
   assert.equal(hasOpenAsk(undefined, 'a'), false);
   // 保活：试过最近一个话题槽，A/B 里手机再次去回答反而慢（约 200→300 毫秒）、多占约 1000 个节点，没留；保活仍是 .kp-off + 冻结挡板，不用热泊车、不用 display:none
-  const shell = read('cv/Shell.tsx');
+  const shell = shellSrc();
   assert.doesNotMatch(shell, /TOPIC_SLOT|<TopicPage \/>/u, '话题页不进保活池');
   const css = read('cv/snappy.css');
   assert.doesNotMatch(css, /kp-park/u);
@@ -507,7 +510,7 @@ test('T1120 F2/F3：点的就是当前这一页用 replace（不多压历史）�
     b.onPointerCancel();
     advance(50);
     assert.equal(opened, 0);
-    const shell = read('cv/Shell.tsx');
+    const shell = shellSrc();
     assert.match(shell, /setNavigator\(\(to: string, o\?: NavOpts\) => navigate\(to, o\)\);/u);
     assert.match(shell, /if \(how === 'POP'\) cancelPendingGo\(\);/u, '路由层也认 POP');
   } finally {

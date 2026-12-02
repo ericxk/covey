@@ -193,7 +193,7 @@ test('接线：快照和大厅用它做初始数据，Shell 挂写入，自托�
   const hook = readFileSync(join(CV, 'hooks', 'use-snapshot.ts'), 'utf8') + readFileSync(join(CV, 'hooks', 'use-turns.ts'), 'utf8');
   assert.match(hook, /initialData: \(\): SnapshotResponse \| undefined => bootEntry\(\)\?\.snapshot/u);
   assert.match(hook, /initialData: \(\): RoomWire \| undefined => bootEntry\(\)\?\.room/u);
-  assert.match(readFileSync(join(CV, 'cv', 'Shell.tsx'), 'utf8'), /useSnapshotCache\(\);/u);
+  assert.match(['Shell.tsx', 'Sidebar.tsx', 'TabBar.tsx', 'Head.tsx', 'shellNav.tsx'].map((f) => readFileSync(join(CV, 'cv', f), 'utf8')).join('\n'), /useSnapshotCache\(\);/u);
   assert.match(readFileSync(join(CV, 'selfhost', 'SessionsPanel.tsx'), 'utf8'), /clearStored\(\);/u);
   assert.match(readFileSync(join(CV, 'selfhost', 'AppContainer.tsx'), 'utf8'), /clearStored\(\);/u);
 });

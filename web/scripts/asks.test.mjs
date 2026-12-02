@@ -72,9 +72,12 @@ test('整理专项要你定的建议算进等你，定过的不算；答完的�
 
 test('看板、侧栏、手机标签栏都用这一个函数，不再各数各的', () => {
   const src = (f) => readFileSync(join(CV, f), 'utf8');
-  for (const f of ['Board.tsx', 'Shell.tsx']) assert.match(src(f), /\basks\(/u, `${f} 没用 projectData.ts 的 asks`);
+  // 外壳拆成 Shell + Sidebar + TabBar + Head + shellNav（T1171），侧栏、标签栏在后两个里：接起来读
+  const shell = ['Shell.tsx', 'Sidebar.tsx', 'TabBar.tsx', 'Head.tsx', 'shellNav.tsx'].map(src).join('\n');
+  assert.match(src('Board.tsx'), /\basks\(/u, 'Board.tsx 没用 projectData.ts 的 asks');
+  assert.match(shell, /\basks\(/u, 'Shell.tsx 没用 projectData.ts 的 asks');
   // 旧的三套：看板滤掉管家负责人（kind === 'topic' 后再数等你）、侧栏 waitingN + stoppedKeys.size、标签栏自己 filter
-  assert.doesNotMatch(src('Shell.tsx'), /waitingN|stoppedKeys\.size\b/u);
+  assert.doesNotMatch(shell, /waitingN|stoppedKeys\.size\b/u);
   assert.doesNotMatch(src('Board.tsx'), /waiting\.length \+ stopped\.length \+ stuck\.length/u);
 });
 

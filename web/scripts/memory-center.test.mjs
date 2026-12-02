@@ -94,6 +94,8 @@ test('一轮下“带了 N 条记忆”：用到的和带入的两份清单不�
 });
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
+/** 外壳：Shell.tsx 和拆出去的侧栏、手机底栏、页头、共用的导航零件（T1171），接起来读 */
+const shellSrc = () => ['Shell.tsx', 'Sidebar.tsx', 'TabBar.tsx', 'Head.tsx', 'shellNav.tsx'].map((f) => readFileSync(join(SRC, 'cv', f), 'utf8')).join('\n');
 
 test('首屏：非话题页（记忆中心、设置）晚 3 秒再预热话题，话题页和大厅马上开始', async () => {
   const W = await import('../client/src/data/warmup.ts');
@@ -104,7 +106,7 @@ test('首屏：非话题页（记忆中心、设置）晚 3 秒再预热话题�
   assert.equal(W.warmupDelay('/settings/memory'), 3000);
   assert.equal(W.warmupDelay('/memoryx'), 0);
   // 只看打开网页时的首屏路由：之后切页不重排预热
-  const shell = readFileSync(join(SRC, 'cv', 'Shell.tsx'), 'utf8');
+  const shell = shellSrc();
   assert.match(shell, /useState<number>\(\(\) => warmupDelay\(loc\.pathname\)\)/u);
   assert.match(shell, /useWarmup\(warmDelay\)/u);
   // T1081：首次快照从线上取到、浏览器空闲以后才预热，走预取队列（同时最多 2 个、导航时取消）
@@ -305,8 +307,8 @@ test('待审核：迁移项按专项折成一行汇总，其余逐条；每条�
   assert.equal(C.todoPending({ pending: 5 }), 5);
   assert.equal(C.todoPending(undefined), 0);
   // B1：「设置」上是记忆、工作空间两项之和（pathsDevices.ts memoryPending + workspacePending = todoPending）
-  assert.match(readFileSync(join(SRC, 'cv', 'Shell.tsx'), 'utf8'), /memoryPending\(mem\.index\?\.counts\)/u);
-  assert.match(readFileSync(join(SRC, 'cv', 'Shell.tsx'), 'utf8'), /workspacePending\(mem\.index\?\.counts\)/u);
+  assert.match(shellSrc(), /memoryPending\(mem\.index\?\.counts\)/u);
+  assert.match(shellSrc(), /workspacePending\(mem\.index\?\.counts\)/u);
 });
 
 test('16 个动作：payload 都带 v: 43，都过服务端校验；动一条的带 base = 条目 rev；没有 import、ignore；batch 是记忆画布一次存的一批', () => {

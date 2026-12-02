@@ -13,6 +13,8 @@ import { OUTBOX_KINDS, SETTINGS_KEYS, isOutboxKind, isSettingsKey } from '../sha
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 const read = (name) => readFileSync(join(CV, name), 'utf8');
+/** 外壳：Shell.tsx 和拆出去的侧栏、手机底栏、页头、共用的导航零件（T1171），接起来读 */
+const shellSrc = () => ['Shell.tsx', 'Sidebar.tsx', 'TabBar.tsx', 'Head.tsx', 'shellNav.tsx'].map(read).join('\n');
 /** 上海时间的一个时刻（秒） */
 const at = (s) => Date.parse(`${s}+08:00`) / 1000;
 const rule = (over) => ({ every: 'day', at: '09:00', days: [], hours: 0, ...over });
@@ -246,7 +248,7 @@ test('页面：表单提示写背景、有实时预览；侧栏在看板后面�
   assert.match(page, /\{PROMPT_HINT\}/u);
   assert.match(page, /data-testid="schedule-preview"/u);
   assert.match(page, /removeAsk\(item\)/u); // 删除先问一句
-  const shell = read('Shell.tsx');
+  const shell = shellSrc();
   const board = shell.indexOf('<span className="t">看板</span>');
   const sched = shell.indexOf('<span className="t">周期任务</span>');
   assert.ok(board > 0 && sched > board, '侧栏：看板 → 周期任务');
