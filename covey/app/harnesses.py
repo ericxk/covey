@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from covey.core import acp_agents, env as cenv
+from covey.core import acp_agents, env as cenv, job_archive
 from covey.core.harness import HARNESS_REGISTRY, BridgeContext, HarnessBackend, HarnessSpec, SessionStore
 from covey.core.paths import component_dir
 from covey.core.roster import HARNESSES, NAMES, RETIRED
@@ -185,6 +185,10 @@ class Harness:
 
     def topic_record(self, ctx, chat_id, job_id):
         """Copy only the requested, topic-scoped job for card navigation."""
-        return next((r for _, r in directory_store(ctx.state_dir / "jobs").query(
+        found = next((r for _, r in directory_store(ctx.state_dir / "jobs").query(
             topic_id=ctx.topic_id, chat_id=chat_id, job_id=job_id)
             if self.runs_jobs_of(r) and r.get("kind", "chat") == "chat"), None)
+        if found is None:  # Archived (core/job_archive.py): an old card still opens its job.
+            found = job_archive.find_by_number(ctx.state_dir, job_id, topic_id=ctx.topic_id, chat_id=chat_id)
+            found = found if found is not None and self.runs_jobs_of(found) and found.get("kind", "chat") == "chat" else None
+        return found

@@ -522,6 +522,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_MESSAGE_CHUNK_LIMIT`、`LARK_CLAUDE_BRIDGE_MESSAGE_CHUNK_LIMIT`、`LARK_DSH_BRIDGE_MESSAGE_CHUNK_LIMIT`、`COVEY_AGY_MESSAGE_CHUNK_LIMIT`、`COVEY_ACP_MESSAGE_CHUNK_LIMIT` | `feishu/messenger.py` | 12000 | 否 |
 | `COVEY_CARD_TRANSPORT` | `feishu/sdk.py`（`enabled()`） | 空：lark-cli；`sdk` 走 SDK（`./install` 新装写 `sdk`） | 否 |
 | `COVEY_EVENT_TRANSPORT` | `feishu/ws_intake.py`（`enabled()`）、`service/doctor.py`（诊断「要你补的」：还是 lark-cli 消费进程时提示） | 空：lark-cli 的事件消费者；`sdk` 走 SDK 长连接（`./install` 新装写 `sdk`） | 否 |
+| `COVEY_ARCHIVE_DAYS` | `core/job_archive.py`（`days`：每日维护的 `ArchiveJobs` 规则，`covey_maintenance.py --dry-run`） | 不设：不归档，和原来一样。设成天数（如 `30`）：每日维护把已结束超过这么多天的任务记录连同执行过程挪进 `jobs/archive/<年-月>/`、`traces/archive/<年-月>/`，每次最多 500 条；近 30 天有任务的话题最新 100 轮、还有问题在等的、结果还没投递完的、重试链没全满期的都不挪。按键、按编号读记录时找得到，写之前自动挪回。先在终端里 `COVEY_ARCHIVE_DAYS=30 python3 -B bin/covey_maintenance.py --state-dir … --dry-run` 看会挪多少；去掉这一项就不再挪新的，`--unarchive` 全部挪回，见[备份、归档与维护](operations.md#备份归档与维护) | 否 |
 | `COVEY_AUTO_UPGRADE` | `app/auto_upgrade.py`（`at()`） | 空：不自动升级；`HH:MM`：每天这个时间（Asia/Shanghai）照 `upgrade.json` 安全升级一次，见 [deploy.md 定时自动升级](deploy.md#定时自动升级) | 否 |
 | `COVEY_LARK_CLI_UPDATE` | `service/lark_cli_upgrade.py`（`on()`：`scripts/upgrade.sh` 和扩展的安装器升级时从服务清单读） | 空：升级不动 `lark-cli`；`1`：部署前运行 `lark-cli update` 更新 npm 全局的那份，见 [deploy.md lark-cli 跟着升级](deploy.md#lark-cli-跟着升级) | 否 |
 | `COVEY_FEISHU_DIRECT` | `feishu/sdk.py` | 开：直连飞书，`0` 走代理 | 否 |
@@ -682,7 +683,7 @@ Bridge 的参数：默认 Harness（Codex）和 Bridge 自己的写在服务命�
 | `--data-root`、`--dir`、`--port`、`--page-url`、`--public`、`--public-port`、`--bind`、`--tls-cert`、`--tls-key`、`--restore-db` | `service/web_selfhost.py`（`python3 -B -m covey.service.web_selfhost`，不另设 `bin/` 入口） | 准备自托管网页：写开放接口密钥文件（600，已有的不覆盖）和 `web.json`，打印要在服务清单里设的开关。`--data-root` 默认数据根，`--dir` 自托管构建产物目录（`dist-selfhost` 的绝对路径），`--port` 默认 18650，`--page-url` 写进 `web.json` 的 `page_url`（飞书卡片「打开网页」的地址，默认 `http://127.0.0.1:<端口>/`，已有的不给参数时保留）；`--public ADDR[,ADDR]` 开公网 HTTPS 直连（`auto` 在终端里用本机的公网地址问一次确认），`--public-port`（默认 18443）、`--bind`（默认 `0.0.0.0`）、`--tls-cert` 和 `--tls-key`（自己的证书，绝对路径、一起给），并打印要放行的端口、网页地址、证书指纹、第一次信任的步骤和飞书确认登录三步；`--restore-db PATH` 只做恢复：从每日备份包或 `pglite.tar.gz` 恢复网页数据库 | 否 |
 | `--state-dir`、`--app-id` | `service/pairing.py` | 见 `--help` | 否 |
 | `--config`、`--data-dir`、`--dry-run`、`--duration`、`--kill`、`--parent-pid`、`--target`、`--as-mib`、`--alert-levels-mib`、`--rg-guard`、`--search-kill-mib` | `service/memguard.py` | 见[内存看门狗](operations.md#内存看门狗) | 否 |
-| `--state-dir`、`--apply`、`--dry-run`、`--destination`、`--restore`、`--verify` | `core/maintenance.py` | 见 [备份、归档与维护](operations.md#备份归档与维护) | 否 |
+| `--state-dir`、`--apply`、`--dry-run`、`--destination`、`--restore`、`--verify`、`--unarchive` | `core/maintenance.py` | 见 [备份、归档与维护](operations.md#备份归档与维护)；`--unarchive` 把按月归档的任务记录全部挪回 `jobs/`，换回不认归档的版本之前先跑 | 否 |
 | `--legacy-root`、`--new` | `core/paths.py` | 见 `--help` | 旧 `.local-state` 退役后删 |
 | `--state-dir` | `core/workspaces.py` | 见 `--help` | 否 |
 | `--json` | `service/plugins.py`（`bin/covey_plugins.py`） | `list` 的 JSON 输出；子命令 `list`、`enable`、`disable`、`doctor` 见[扩展](architecture.md#扩展)的「装和卸」 | 否 |

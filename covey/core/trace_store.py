@@ -139,6 +139,13 @@ def read_range(state_dir: Path, key: str, start: int, end: int) -> bytes | None:
 def save_trace(state_dir: Path, key: str, snapshot: dict) -> None:
     """Append what changed since the last save of this task's process record."""
     path = trace_path(state_dir, key)
+    with _guard:
+        known = str(path) in _written
+    if not known and not path.exists() and not _gzipped(path).exists():
+        # A job archived (core/job_archive.py) comes back with its process record before one more line is written; before
+        # the writer's lock, which an archiving takes after the record's.
+        from covey.core import job_archive
+        job_archive.restore(state_dir, job_file(state_dir, key).name)
     with resource_lock("trace-store", str(path)):
         flat = _flatten(snapshot)
         encoded = _encode(flat)
@@ -200,15 +207,26 @@ def _saved(path: Path) -> dict:
     return {}
 
 
+def _archived(state_dir: Path, key: str) -> dict:
+    """What the archived process record of task ``key`` holds (core/job_archive.py), {} without one."""
+    from covey.core import job_archive
+    for path in job_archive.trace_paths(state_dir, job_file(state_dir, key).name):
+        flat = _replay(path)
+        if flat:
+            return flat
+    return {}
+
+
 def load_trace(state_dir: Path, record: dict) -> dict | None:
-    """The task's process snapshot: its own file (gzipped once the task is long finished)."""
-    flat = _saved(trace_path(state_dir, str(record["key"]))) if record.get("key") else {}
+    """The task's process snapshot: its own file (gzipped once the task is long finished), or the archived one."""
+    key = str(record["key"]) if record.get("key") else ""
+    flat = (_saved(trace_path(state_dir, key)) or _archived(state_dir, key)) if key else {}
     return _unflatten(flat) if flat else None
 
 
 def has_trace(state_dir: Path, key: str) -> bool:
     """Whether load_trace finds the process snapshot of task ``key`` in its file."""
-    return bool(_saved(trace_path(state_dir, key)))
+    return bool(_saved(trace_path(state_dir, key)) or _archived(state_dir, key))
 
 
 def _in_step_order(snapshot: dict) -> dict:
@@ -226,6 +244,8 @@ def save_embedded(state_dir: Path, key: str, snapshot: dict) -> bool:
     as one full line, when load_trace finds none there (core/migrate.py). Under the writer's lock, replaced
     whole; the record keeps its copy, so an older release reads the same. Whether it wrote the file."""
     path = trace_path(state_dir, key)
+    from covey.core import job_archive
+    job_archive.restore(state_dir, job_file(state_dir, key).name)  # An archived job's process record is there: nothing to write.
     with resource_lock("trace-store", str(path)):
         if _saved(path):
             return False

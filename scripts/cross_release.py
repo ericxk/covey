@@ -45,6 +45,14 @@ under /dev/shm; the lr-live- ones also COVEY_LIVE_CHANNEL=1, so a new Bridge lis
   lr-live-new  a new Bridge and runner with the channel: it must equal both baselines (it changes nothing one can see).
   lr-live-new-bridge-old-runner, lr-live-old-bridge-new-runner, lr-live-deploy, lr-live-rollback  the mixes of
               the scenarios above with the channel on where the release has it: each must equal both baselines.
+
+按月归档 (core/job_archive.py, COVEY_ARCHIVE_DAYS): the ar- scenarios start from a state dir where the new release archived an
+old finished job (jobs/archive/<month>/, traces/archive/<month>/; job number 3, another topic), each must equal both baselines:
+  ar-new-bridge-old-runner  new-bridge-old-runner over it: the old runner's turn as before, and afterwards the record still
+              archived, found by key and number, with no record of the same key beside it in jobs/.
+  ar-rollback  rollback-new-to-old over it, with covey_maintenance.py --unarchive's unarchive_all (new release) before the old
+              Bridge starts: the old release then finds the record by key in jobs/, and nothing is left archived.
+  A failed check fails the run (its JSON's "archive" says what was seen).
 """
 from __future__ import annotations
 
@@ -73,7 +81,8 @@ SCENARIOS = {"base-old": ("old", "old", "old"), "base-new": ("new", "new", "new"
              "devices-empty-new": ("new", "new", "new"), "device-rollback": ("new", "old", "old"),
              "lr-base-old": ("old", "old", "old"), "lr-base-new": ("new", "new", "new"), "lr-live-new": ("new", "new", "new"),
              "lr-live-new-bridge-old-runner": ("new", "old", "new"), "lr-live-old-bridge-new-runner": ("old", "new", "old"),
-             "lr-live-deploy": ("old", "old", "new"), "lr-live-rollback": ("new", "new", "old")}
+             "lr-live-deploy": ("old", "old", "new"), "lr-live-rollback": ("new", "new", "old"),
+             "ar-new-bridge-old-runner": ("new", "old", "new"), "ar-rollback": ("new", "new", "old")}
 # Each scenario against the same-release runs whose code it mixes; base-new against base-old says
 # whether the two releases behave the same here at all.
 PAIRS = [("new-bridge-old-runner", "base-old"), ("new-bridge-old-runner", "base-new"),
@@ -83,7 +92,9 @@ PAIRS = [("new-bridge-old-runner", "base-old"), ("new-bridge-old-runner", "base-
          ("devices-empty-new", "base-new"), ("devices-empty-new", "base-old"),
          ("lr-base-new", "lr-base-old"),
          *((mix, base) for mix in ("lr-live-new", "lr-live-new-bridge-old-runner", "lr-live-old-bridge-new-runner",
-                                   "lr-live-deploy", "lr-live-rollback") for base in ("lr-base-new", "lr-base-old"))]
+                                   "lr-live-deploy", "lr-live-rollback") for base in ("lr-base-new", "lr-base-old")),
+         *((mix, base) for mix in ("ar-new-bridge-old-runner", "ar-rollback") for base in ("base-new", "base-old"))]
+ARCHIVED = "archived-seed"  # The ar- scenarios' archived job (job number 3: below the scenario's 7, so no counter moves).
 VARIANTS = ("main", "plain", "stop", "sigterm", "killed", "downkilled")
 ROLLBACK_VARIANTS = ("device_rollback", "device_rollback_on")  # Only of the device-rollback scenario, which has no other.
 ALL_VARIANTS = VARIANTS + ROLLBACK_VARIANTS
@@ -738,6 +749,44 @@ raise SystemExit(module.runner_entry({tree!r}, {scratch!r}))
 """
 
 
+def archive_entry(tree, state, action):
+    """One step of an ar- scenario, in a process of its own importing covey from ``tree``; prints what it saw (JSON)."""
+    use_tree(tree)
+    state = Path(state)
+    seen = {}
+    if action == "seed":
+        from covey.core import job_archive
+        from covey.core.jobs import job_file
+        from covey.core.state import write_private_text
+        record = {"key": ARCHIVED, "job_id": 3, "topic_id": "t-archived", "chat_id": "chat", "status": "done",
+                  "updated_at": "2020-01-15T00:00:00Z", "title": "归档的旧任务"}
+        write_private_text(job_file(state, ARCHIVED), json.dumps(record, ensure_ascii=False))
+        (state / "traces").mkdir(parents=True, exist_ok=True)
+        (state / "traces" / f"{ARCHIVED}.jsonl").write_text('{"v": 1, "full": true, "set": [[["f", "title"], "x"]]}\n')
+        seen["moved"] = job_archive.archive_one(state, job_file(state, ARCHIVED).name, job_archive.month_of(record),
+                                                   lambda current: True)
+    elif action == "unarchive":
+        from covey.core import job_archive
+        seen["unarchived"] = job_archive.unarchive_all(state)
+    from covey.core.jobs import find_job_record
+    found = find_job_record(state, ARCHIVED) or {}
+    seen.update(hot=(state / "jobs" / f"{ARCHIVED}.json").exists(), found=found.get("job_id"),
+                archived=sorted(str(p.relative_to(state)) for p in (state / "jobs").glob("archive/*/*.json")))
+    if action == "check-new":
+        seen["by_number"] = (find_job_record(state, "#3") or {}).get("key")
+    print(json.dumps(seen, ensure_ascii=False))
+    return 0
+
+
+def archive_step(trees, tree, scratch, action) -> dict:
+    done = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "archive", trees[tree], str(scratch / "state"),
+                           action], env=scrubbed_env(scratch), cwd=scratch, capture_output=True, text=True, timeout=120)
+    try:
+        return json.loads(done.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"error": (done.stderr or done.stdout)[-2000:]}
+
+
 def scrubbed_env(scratch: Path) -> dict:
     return {"PATH": "/usr/bin:/bin", "HOME": str(scratch / "home"), "TMPDIR": str(scratch / "tmp"), "LANG": "C.UTF-8",
             "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1", "COVEY_FEISHU_DIRECT": "0"}
@@ -792,14 +841,29 @@ def run_one(out: Path, trees: dict, stamp: str, scenario: str, variant: str) -> 
         result[name] = data
         return code == 0
     ok = False
+    archive = scenario.startswith("ar-")
     try:
+        if archive:
+            result["archive"] = {"seed": archive_step(trees, "new", scratch, "seed")}
+            if result["archive"]["seed"].get("moved") is not True:
+                raise RuntimeError(f"archive seed failed: {result['archive']['seed']}")
         ok = phase("start", bridge_a)
         if ok and variant == "downkilled":
             info = json.loads((scratch / "state/runs/task/runner.json").read_text())
             os.kill(info["pid"], signal.SIGKILL)
             time.sleep(0.5)
+        if ok and scenario == "ar-rollback":  # covey_maintenance.py --unarchive, before the old release's Bridge.
+            result["archive"]["unarchive"] = archive_step(trees, "new", scratch, "unarchive")
         if ok and variant in {"main", "downkilled", *ROLLBACK_VARIANTS}:
             ok = phase("adopt", bridge_b)
+        if ok and archive:
+            if scenario == "ar-rollback":  # The old release reads the record --unarchive put back.
+                seen = result["archive"]["check"] = archive_step(trees, "old", scratch, "check")
+                ok = seen.get("hot") is True and seen.get("found") == 3 and seen.get("archived") == []
+            else:  # The old runner went on beside it and wrote nothing of it.
+                seen = result["archive"]["check"] = archive_step(trees, "new", scratch, "check-new")
+                ok = (seen.get("hot") is False and seen.get("found") == 3 and seen.get("by_number") == ARCHIVED
+                      and len(seen.get("archived") or []) == 1)
     except Exception as exc:  # noqa: BLE001 - a run that broke still writes its JSON, as a failed run.
         ok = False
         result["error"] = f"{type(exc).__name__}: {exc}"
@@ -1087,6 +1151,8 @@ def main(argv=None) -> int:
     if argv[:1] == ["bridge"]:
         bridge_entry(*argv[1:6])
         return 0
+    if argv[:1] == ["archive"]:
+        return archive_entry(*argv[1:4])
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="run the scenarios against an old release")

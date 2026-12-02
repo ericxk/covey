@@ -22,7 +22,7 @@ from covey.core.jobs import (FINISHED_UNREAD_FIELDS, job_file, read_job_record, 
 from covey.core.locks import LOCK, remove_unused_lock
 from covey.core.maintenance_report import mib, stale_lines, tree_bytes
 from covey.core.process import paths_in_use
-from covey.core import memstore, project_library, project_memory
+from covey.core import job_archive, memstore, project_library, project_memory
 from covey.core.projects import CANCELLED, DONE, valid_id
 from covey.core.proxy import BATCH_TRANSITIONS
 from covey.core.run_dir import RUNS, runner_alive, runner_info
@@ -746,16 +746,75 @@ class Stale(Rule):
         return lines
 
 
+class ArchiveJobs(Rule):
+    """按月归档 (core/job_archive.py), only with COVEY_ARCHIVE_DAYS set: the records of jobs that ended that many days ago or
+    more, with their process records, into jobs/archive/<YYYY-MM>/ and traces/archive/<YYYY-MM>/ (job_archive.select says
+    which stay). The cleanup takes them again from the records as they are then, BATCH at most a run, each under its lock
+    with its job checked again; a run of the cleanup after this rule's compression of traces gzips them before they go."""
+    keys = ("archive_jobs",)
+    title = "按月归档已结束很久的任务记录（jobs/archive/、traces/archive/）"
+
+    @staticmethod
+    def due(run, records):
+        days = job_archive.days()
+        if days is None:
+            return []
+        folder = run.state / "questions"
+        questions = [row for _, row in directory_store(folder).query()] if folder.is_dir() else []
+        return job_archive.select(records, run.live, run.now, days, questions)
+
+    def select(self, run):
+        return self.due(run, run.records)
+
+    def apply(self, run, plan):
+        days = job_archive.days()
+        if days is None or not plan[self.keys[0]]:
+            return
+        due = dict(self.due(run, run.records))  # The records as they are now: a topic that came back keeps its turns.
+        cutoff, moved = run.cutoff(days), 0
+        for key, month in plan[self.keys[0]][:job_archive.BATCH]:
+            if due.get(key) != month:
+                continue
+
+            def still(record, key=key):
+                return (job_archive.changed_at(record) or run.now) < cutoff and _finished(run.state, key)
+            try:
+                moved += job_archive.archive_one(run.state, job_file(run.state, key).name, month, still)
+            except OSError:
+                continue  # Left where it was; the next run looks again.
+        plan["archived"] = moved
+
+    def names(self, plan):
+        return [key for key, _ in plan[self.keys[0]]]
+
+    def report(self, out, plan):
+        items, days = plan[self.keys[0]], job_archive.days()
+        if days is None:
+            return [f"{self.title}：没开（COVEY_ARCHIVE_DAYS 没设）；已归档 {job_archive.archived_count(out.state)} 条"]
+        months: dict = {}
+        for _, month in items:
+            months[month] = months.get(month, 0) + 1
+        folder = out.state / "jobs"
+        hot = directory_store(folder).count() if folder.is_dir() else 0
+        lines = [f"{self.title}：已结束超过 {days} 天的 {len(items)} 条（每次维护最多 {job_archive.BATCH} 条）；"
+                 f"jobs/ 现有 {hot} 条，挪完剩 {hot - len(items)} 条；已归档 {job_archive.archived_count(out.state)} 条"]
+        if months:
+            lines.append("  按月：" + "，".join(f"{month} {count}" for month, count in sorted(months.items())))
+        lines += [f"  {key}（{month}）" for key, month in items[:20]] + (["  …"] if len(items) > 20 else [])
+        return lines
+
+
 HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS = History(), Checkpoints(), Traces(), SlimRecords()
 TEMPORARY, RUNS_DIRS, PROXY_BATCHES, JOURNALS = Temporary(), Runs(), ProxyBatches(), Journals()
 LOCKS, DIFFS, BACKUPS, STALE = Locks(), Diffs(), Backups(), Stale()
 TRACK_SESSIONS, PROJECT_RECORDS = TrackSessions(), ProjectRecords()
 PROJECT_LIBRARIES, PROJECT_MEMORIES, MEMORY_FILES = ProjectLibraries(), ProjectMemories(), MemoryFiles()
+ARCHIVE_JOBS = ArchiveJobs()
 
 
 # Every rule, in the order of the plan's keys (then "backup", the run's own, named by maintain).
 RULES = (HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, RUNS_DIRS, PROXY_BATCHES, LOCKS, DIFFS, BACKUPS, STALE,
-         JOURNALS, TRACK_SESSIONS, PROJECT_RECORDS, PROJECT_LIBRARIES, PROJECT_MEMORIES, MEMORY_FILES)
+         JOURNALS, TRACK_SESSIONS, PROJECT_RECORDS, PROJECT_LIBRARIES, PROJECT_MEMORIES, MEMORY_FILES, ARCHIVE_JOBS)
 
 
 # The order the cleanup carries them out in. LOCKED first: each step under LOCK, only while no job is registered.
@@ -765,7 +824,7 @@ RULES = (HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, RUNS_DIRS, PROXY
 # directories (T1138). Old backups go in maintain, stale records in close_stale.
 LOCKED = (HISTORY, CHECKPOINTS)
 FREE = (TRACK_SESSIONS, TEMPORARY, RUNS_DIRS, PROXY_BATCHES, PROJECT_LIBRARIES, PROJECT_MEMORIES, PROJECT_RECORDS, TRACES,
-        SLIM_RECORDS, JOURNALS, MEMORY_FILES, LOCKS, DIFFS)
+        SLIM_RECORDS, JOURNALS, MEMORY_FILES, LOCKS, DIFFS, ARCHIVE_JOBS)
 CLEANUP = LOCKED + FREE
 
 
@@ -774,4 +833,4 @@ REMOVALS = tuple(key for rule in RULES for key in rule.keys if key.startswith("r
 # The order --dry-run lists them in.
 DRY_RUN = (BACKUPS, HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, TRACK_SESSIONS, PROXY_BATCHES, PROJECT_LIBRARIES,
            PROJECT_MEMORIES, PROJECT_RECORDS,
-           RUNS_DIRS, LOCKS, DIFFS, STALE)
+           RUNS_DIRS, LOCKS, DIFFS, STALE, ARCHIVE_JOBS)

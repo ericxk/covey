@@ -432,6 +432,7 @@
 | `core/ignored_env.py` | Backend parameters the environment no longer sets, and the two whose old values a service must not keep |
 | `core/import_candidates.py` | 首次导入's second part, its rules only (no model) |
 | `core/inbound_ledger.py` | 主人消息的去向: where each message the owner sent went, as one read |
+| `core/job_archive.py` | 按月归档 (COVEY_ARCHIVE_DAYS, off unset) |
 | `core/jobs.py` | Shared durable job-state helpers for the Feishu bridge scripts |
 | `core/knowledge.py` | 知识条目: short entries the owner asked to be remembered ("记一下"), kept in one place so every Harness reads them … |
 | `core/limit_reset.py` | When a model limit resets, and what a passing server fault looks like, read off Claude Code's own output … |

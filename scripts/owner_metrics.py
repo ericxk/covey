@@ -176,11 +176,28 @@ def read_json(path: str):
     return data if isinstance(data, dict) else None
 
 
+def archived_names(directory: str) -> list[str]:
+    """The records of ``directory``'s archive (按月归档, core/job_archive.py: archive/<YYYY-MM>/*.json), as names relative to
+    it: an archived job record moved with its mtime, so the same ``since`` tells."""
+    root, found = os.path.join(directory, "archive"), []
+    try:
+        months = sorted(name for name in os.listdir(root) if re.fullmatch(r"\d{4}-\d{2}", name))
+    except OSError:
+        return found
+    for month in months:
+        try:
+            found += [os.path.join("archive", month, name) for name in os.listdir(os.path.join(root, month))
+                      if name.endswith(".json") and not name.startswith(".")]
+        except OSError:
+            continue
+    return found
+
+
 def read_records(deadline: Deadline, directory: str, since: float, what: str) -> list[dict]:
     """The records (``*.json``, one level) of ``directory`` changed since ``since``, each with its file name (``_file``). A
     file changed before ``since`` is skipped without being opened."""
     try:
-        names = [name for name in os.listdir(directory) if name.endswith(".json")]
+        names = [name for name in os.listdir(directory) if name.endswith(".json")] + archived_names(directory)
     except OSError:
         return []
 
@@ -193,7 +210,7 @@ def read_records(deadline: Deadline, directory: str, since: float, what: str) ->
             return None
         record = read_json(path)
         if record is not None:
-            record["_file"] = name
+            record["_file"] = os.path.basename(name)
         return record
 
     return deadline.run(what, names, one)

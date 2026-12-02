@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -158,7 +159,7 @@ def maintenance_loop(runtime, ctx, close_stale=None, prune_web=None):
                 runtime.log("maintenance removed " + " ".join(
                     f"{name.removeprefix('remove_')}={len(plan[name])}" for name in REMOVALS)
                     + f" slimmed={len(plan['slim_diffs'])} traces_gzipped={len(plan['compress_traces'])}"
-                    + f" records_slimmed={len(plan['slim_records'])}"
+                    + f" records_slimmed={len(plan['slim_records'])} archived={plan.get('archived', 0)}"
                     + f" closed={len(plan['closed'])}")
             elif backup_due:
                 backup = back_up(ctx.state_dir)
@@ -179,6 +180,8 @@ def main():
     p.add_argument("--state-dir", type=Path)
     p.add_argument("--apply", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="逐项列出一次维护会做什么，只读")
+    p.add_argument("--unarchive", action="store_true",
+                   help="把 jobs/archive/ 里按月归档的任务记录全部挪回 jobs/（换回不认归档的版本前先跑）")
     p.add_argument("--verify", type=Path)
     p.add_argument("--restore", type=Path)
     p.add_argument("--destination", type=Path)
@@ -194,6 +197,14 @@ def main():
         return
     if not a.state_dir:
         p.error("--state-dir required")
+    if a.unarchive:
+        from covey.core import job_archive
+        from covey.core.lock_root import adopt_for_command
+        adopt_for_command()  # Lock where the services do (COVEY_LOCK_ROOT): each record moves under its writers' lock.
+        say = lambda line: print(line, file=sys.stderr)
+        moved = job_archive.unarchive_all(a.state_dir, say=say)
+        print(json.dumps({"unarchived": moved, "left": job_archive.archived_count(a.state_dir)}, ensure_ascii=False))
+        return
     if a.dry_run:
         if a.apply:
             p.error("--dry-run 与 --apply 不能同时使用")

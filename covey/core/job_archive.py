@@ -1,0 +1,388 @@
+"""按月归档 (COVEY_ARCHIVE_DAYS, off unset): the records of jobs that ended long ago leave jobs/ for jobs/archive/<YYYY-MM>/,
+their process records (traces/) with them, and a read of one by its key or its number still finds it (T1138).
+
+jobs/ held 9,600 records after two months, listed whole by every process now and then (core/store.py LIST_SECONDS), read
+whole at each start of the Bridge and in every daily maintenance and backup; it grew by about 260 a day. The records a
+reader may still want stay: those not ended, those of the last COVEY_ARCHIVE_DAYS days, the newest TURNS_KEPT of each topic
+with a job of the last TOPIC_DAYS days (the web page draws them with their records, app/web_collect.py), those a question
+still open waits on, those whose result the outbox may still send, and a chain of retries goes whole or not at all.
+
+Each move is a rename on the same disk under the record's lock (the writers' lock, core/jobs.py), its manifest line first:
+``.manifest.jsonl`` of the month, ``in`` with the record's indexed fields, ``out`` when it comes back. A reader (core/jobs.py
+read_job_record, find_job_record, max_job_id; core/trace_store.py load_trace) looks here only when jobs/ has no such file;
+a writer (upsert_job_record and the others) puts an archived record back first (``restore``), and the first record of a new
+job of a topic brings back the topic's newest archived ones (``revive_topic``), so the web page draws its turns whole again.
+A release without this module does not know these folders: scripts/deploy_bridge.sh refuses it while any record is here
+(``covey_maintenance.py --unarchive`` puts them all back)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+from covey.core import env as cenv
+from covey.core.locks import resource_lock
+from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS
+
+ARCHIVE = "archive"  # jobs/archive/, traces/archive/
+FORMAT = 1  # jobs/archive/FORMAT: {"format": 1}. scripts/deploy_bridge.sh refuses a release whose FORMAT is lower.
+FORMAT_FILE = "FORMAT"
+MANIFEST = ".manifest.jsonl"  # Not *.json: no glob of records takes it.
+MONTH = re.compile(r"\d{4}-\d{2}")
+DAY = 86400
+# The web page's full look (app/web_collect.py TOPIC_DAYS, TURNS_KEPT): the topics with a job of the last 30 days, the newest
+# 100 turns of each, each drawn with its job's record. Kept here, not imported: core does not import app.
+TOPIC_DAYS = 30
+TURNS_KEPT = 100
+BATCH = 500  # Records one maintenance run moves at most; the rest go the next day.
+CACHE_SECONDS = 10.0  # How long a process trusts what it read of the manifests; a miss looks in the month folders anyway.
+# Questions a job's record stays for: still waiting, or put aside (不处理, which goes back to pending on 撤销).
+WAITING_QUESTIONS = OPEN_QUESTIONS | {"set_aside"}
+# The record fields the manifest keeps of each record, for a find by number or by topic without reading it (core/store.py).
+FIELDS = ("topic_id", "chat_id", "job_id", "status", "request_id", "updated_at", "retry_of")
+
+_cache: dict[str, tuple[float, dict]] = {}
+_guard = threading.Lock()
+
+
+def days(environ=None) -> int | None:
+    """COVEY_ARCHIVE_DAYS as whole days, None (off) when unset or not a positive number."""
+    raw = cenv.get("COVEY_ARCHIVE_DAYS", None, environ)
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def folder(state) -> Path:
+    return Path(state) / "jobs" / ARCHIVE
+
+
+def trace_folder(state) -> Path:
+    return Path(state) / "traces" / ARCHIVE
+
+
+def _hot(state, name) -> Path:
+    return Path(state) / "jobs" / name
+
+
+def _trace_names(name):
+    """The process record file names of the job record ``name``: core/trace_store.py trace_path, plain and gzipped."""
+    stem = name[:-len(".json")]
+    return (stem + ".jsonl", stem + ".jsonl.gz")
+
+
+def _months(state) -> list[str]:
+    try:
+        with os.scandir(folder(state)) as entries:
+            return sorted(entry.name for entry in entries if MONTH.fullmatch(entry.name) and entry.is_dir())
+    except OSError:
+        return []
+
+
+def _index(state, fresh=False) -> dict:
+    """name -> (month, fields) of every record the manifests say is archived, as of at most CACHE_SECONDS ago. One stat
+    when there is no archive at all."""
+    key, now = str(Path(state)), time.monotonic()
+    with _guard:
+        kept = _cache.get(key)
+    if kept is not None and not fresh and now - kept[0] < CACHE_SECONDS:
+        return kept[1]
+    index = {}
+    for month in _months(state):
+        try:
+            lines = (folder(state) / month / MANIFEST).read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue  # A line cut short by a crash: the month folder itself still says what is there.
+            name = row.get("name") if isinstance(row, dict) else None
+            if not isinstance(name, str):
+                continue
+            if row.get("op") == "in":
+                index[name] = (month, row.get("fields") if isinstance(row.get("fields"), dict) else {})
+            elif row.get("op") == "out" and index.get(name, ("",))[0] == month:
+                index.pop(name)
+    with _guard:
+        _cache[key] = (now, index)
+    return index
+
+
+def _forget(state):
+    with _guard:
+        _cache.pop(str(Path(state)), None)
+
+
+def locate(state, name) -> Path | None:
+    """Where the archived record ``name`` (a jobs/ file name) is, None when it is not archived."""
+    index = _index(state)
+    if not index and not folder(state).is_dir():
+        return None
+    entry = index.get(name)
+    if entry is not None:
+        path = folder(state) / entry[0] / name
+        if path.is_file():
+            return path
+    for month in reversed(_months(state)):  # What the manifests read CACHE_SECONDS ago may miss a move since.
+        path = folder(state) / month / name
+        if path.is_file():
+            return path
+    return None
+
+
+def _read(path) -> dict | None:
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def read_archived(path) -> dict | None:
+    """The archived record of the jobs/ file ``path`` (core/jobs.py read_job_record when jobs/ has none), None otherwise."""
+    path = Path(path)
+    if path.parent.name != "jobs" or not path.name.endswith(".json"):
+        return None
+    found = locate(path.parent.parent, path.name)
+    return _read(found) if found is not None else None
+
+
+def _matches(fields, number, filters):
+    if str(fields.get("job_id")) != str(number):
+        return False
+    return all(fields.get(name) == value for name, value in filters.items() if value)
+
+
+def find_by_number(state, number, **filters) -> dict | None:
+    """The archived record of job ``number`` (and ``filters``: topic_id, chat_id), None when none is archived."""
+    for name, (month, fields) in sorted(_index(state).items()):
+        if _matches(fields, number, filters):
+            found = _read(folder(state) / month / name)
+            if found is not None:
+                return found
+    return None
+
+
+def max_job_id(state) -> int:
+    """The largest job number of an archived record, 0 without one (core/jobs.py max_job_id)."""
+    numbers = [fields.get("job_id") for _, fields in _index(state).values()]
+    return max((int(n) for n in numbers if isinstance(n, int) or (isinstance(n, str) and n.isdigit())), default=0)
+
+
+def trace_paths(state, name) -> list[Path]:
+    """The archived process record files of the job whose record is jobs/``name`` (core/jobs.py job_file's name), plain
+    first, as they are there. Names, not keys, here and below: core/jobs.py imports this module, not this one it."""
+    record = locate(state, name)
+    months = [record.parent.name] if record is not None else list(reversed(_months(state)))
+    return [trace_folder(state) / month / each for month in months for each in _trace_names(name)
+            if (trace_folder(state) / month / each).is_file()]
+
+
+def _append(path, row) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _ensure_month(state, month) -> Path:
+    root = folder(state)
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    marker = root / FORMAT_FILE
+    if not marker.exists():
+        marker.write_text(json.dumps({"format": FORMAT}) + "\n")
+    (root / month).mkdir(mode=0o700, exist_ok=True)
+    (trace_folder(state) / month).mkdir(mode=0o700, parents=True, exist_ok=True)
+    return root / month
+
+
+def _told(state, name) -> None:
+    """The other processes and this one hear that jobs/``name`` came or went: its journal line (their stores read it again by
+    name and find it there or gone, core/store.py) and this process's own store."""
+    from covey.core.store import invalidate_directory, note_change
+    folder_ = Path(state) / "jobs"
+    note_change(folder_, name)
+    invalidate_directory(folder_, name)
+
+
+def archive_one(state, name, month, still) -> bool:
+    """Move the record jobs/``name`` (core/jobs.py job_file's name) and its process record into ``month``, under the record's
+    lock and the process record's, when ``still(record)`` holds for the record as it is now (the caller's checks: ended, no
+    runner, old enough). Whether it moved."""
+    hot = _hot(state, name)
+    with resource_lock("record", hot.absolute()):
+        record = _read(hot)
+        if record is None or record.get("status") in NOT_ENDED or not still(record):
+            return False
+        target = _ensure_month(state, month)
+        plain = Path(state) / "traces" / _trace_names(name)[0]
+        with resource_lock("trace-store", str(plain)):
+            traces = [each for each in _trace_names(name) if (Path(state) / "traces" / each).is_file()]
+            _append(target / MANIFEST, {"op": "in", "name": name, "key": record.get("key"), "at": time.time(), "traces": traces,
+                                        "fields": {f: record[f] for f in FIELDS if isinstance(record.get(f), (str, int))}})
+            os.rename(hot, target / name)  # One rename on the same disk: the record is in one place or the other.
+            for each in traces:
+                try:
+                    os.rename(Path(state) / "traces" / each, trace_folder(state) / month / each)
+                except FileNotFoundError:
+                    pass
+    _forget(state)
+    _told(state, name)
+    return True
+
+
+def _restore_name(state, name) -> bool:
+    hot = _hot(state, name)
+    found = locate(state, name)
+    if found is None:
+        return False
+    month = found.parent.name
+    with resource_lock("record", hot.absolute()):
+        found = folder(state) / month / name
+        if hot.exists() or not found.is_file():
+            return False
+        plain = Path(state) / "traces" / _trace_names(name)[0]
+        with resource_lock("trace-store", str(plain)):
+            os.rename(found, hot)
+            for each in _trace_names(name):
+                source = trace_folder(state) / month / each
+                if source.is_file() and not (Path(state) / "traces" / each).exists():
+                    os.rename(source, Path(state) / "traces" / each)
+            _append(folder(state) / month / MANIFEST, {"op": "out", "name": name, "at": time.time()})
+    _forget(state)
+    _told(state, name)
+    return True
+
+
+def restore(state, name) -> bool:
+    """Put the archived record jobs/``name`` (and its process record) back in jobs/ before it is written: a writer of
+    core/jobs.py or core/trace_store.py would otherwise write a new record beside it with only its own fields. Whether one
+    came back; nothing to do (one stat) when there is no archive."""
+    if not _index(state) and not folder(state).is_dir():
+        return False
+    return _restore_name(state, name)
+
+
+def revive_topic(state, topic_id) -> int:
+    """The topic ``topic_id`` has a new job: bring back the newest TURNS_KEPT of its archived records, as the web page draws
+    them. How many came back."""
+    if not topic_id or (not _index(state) and not folder(state).is_dir()):
+        return 0
+    mine = [(name, fields) for name, (_, fields) in _index(state, fresh=True).items() if fields.get("topic_id") == topic_id]
+    mine.sort(key=lambda item: _number(item[1]), reverse=True)
+    return sum(_restore_name(state, name) for name, _ in mine[:TURNS_KEPT])
+
+
+def unarchive_all(state, say=lambda line: None) -> int:
+    """Every archived record back in jobs/ (covey_maintenance.py --unarchive), before a release that does not know the archive
+    runs here (scripts/deploy_bridge.sh refuses it until then). How many came back; it can be stopped and run again."""
+    moved = 0
+    for month in _months(state):
+        try:
+            with os.scandir(folder(state) / month) as entries:
+                names = sorted(entry.name for entry in entries if entry.name.endswith(".json") and not entry.name.startswith("."))
+        except OSError:
+            continue
+        for name in names:
+            if _restore_name(state, name):
+                moved += 1
+            else:
+                say(f"没挪回 {month}/{name}：jobs/ 里已经有同名记录，或它不在了")
+    return moved
+
+
+def archived_count(state) -> int:
+    """How many records the month folders hold (a listing of each, for the deploy check and the diagnostics)."""
+    total = 0
+    for month in _months(state):
+        try:
+            with os.scandir(folder(state) / month) as entries:
+                total += sum(1 for entry in entries if entry.name.endswith(".json") and not entry.name.startswith("."))
+        except OSError:
+            continue
+    return total
+
+
+# Which records go (the maintenance rule ArchiveJobs, core/maintenance_rules.py) ------------------------------------------
+
+def _stamp(value) -> float | None:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _number(fields) -> int:
+    value = fields.get("job_id")
+    return int(value) if isinstance(value, int) or (isinstance(value, str) and value.isdigit()) else 0
+
+
+def changed_at(record) -> float | None:
+    return _stamp(record.get("updated_at")) or _stamp(record.get("created_at"))
+
+
+def month_of(record) -> str:
+    """The month a record is archived under: of its last change (an ended record changes no more), local time."""
+    return datetime.fromtimestamp(changed_at(record) or time.time()).strftime("%Y-%m")
+
+
+def _outbox_waits(record) -> bool:
+    """A saved result app/outbox.py may still send (its ``due`` before the time test)."""
+    return (record.get("outbox_version") == 1 and record.get("delivery_ok") is not True
+            and record.get("outbox_state") not in {"paused", "delivered"})
+
+
+def select(records, live, now, days_, questions) -> list[tuple[str, str]]:
+    """(key, month) of each record to archive now, oldest first: ended, no runner of it alive (``live``: their keys), last
+    changed ``days_`` days ago or more, not among the newest TURNS_KEPT of a topic with a job of the last TOPIC_DAYS days, no
+    question still waiting on it (``questions``), no result the outbox may still send, and the whole chain of its retries
+    (``retry_of``) as old. Reads nothing: ``records`` are every job record, as the store has them."""
+    cutoff, recent = now - days_ * DAY, now - TOPIC_DAYS * DAY
+    waiting = {row.get("job_key") for row in questions if row.get("status", "pending") in WAITING_QUESTIONS}
+    by_topic: dict = {}
+    for record in records:
+        by_topic.setdefault(record.get("topic_id"), []).append(record)
+    kept = set()
+    for rows in by_topic.values():
+        if any((changed_at(row) or now) >= recent for row in rows):
+            rows = sorted(rows, key=_number, reverse=True)
+            kept.update(row.get("key") for row in rows[:TURNS_KEPT])
+
+    def goes(record):
+        key, at = record.get("key"), changed_at(record)
+        return (isinstance(key, str) and key and record.get("status") and record.get("status") not in NOT_ENDED
+                and key not in live and at is not None and at < cutoff and key not in kept and key not in waiting
+                and not _outbox_waits(record))
+    # A chain of retries goes whole: auto_retry, policy_retry and revisits find "who retried me" by retry_of.
+    parent = {}
+
+    def root(key):
+        while parent.get(key, key) != key:
+            key = parent[key]
+        return key
+    for record in records:
+        key, earlier = record.get("key"), record.get("retry_of")
+        if isinstance(key, str) and isinstance(earlier, str) and earlier:
+            parent[root(key)] = root(earlier)
+    groups: dict = {}
+    for record in records:
+        if isinstance(record.get("key"), str):
+            groups.setdefault(root(record["key"]), []).append(record)
+    chosen = [record for members in groups.values() if all(goes(member) for member in members) for record in members]
+    chosen.sort(key=lambda record: (changed_at(record) or 0, record["key"]))
+    return [(record["key"], month_of(record)) for record in chosen]

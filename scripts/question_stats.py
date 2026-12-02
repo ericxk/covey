@@ -69,11 +69,28 @@ def window(text: str) -> tuple[str, str]:
     return since, until
 
 
+def archived_names(directory: str) -> list[str]:
+    """The records of ``directory``'s archive (按月归档, core/job_archive.py: archive/<YYYY-MM>/*.json), as names relative to
+    it: an archived job record moved with its mtime, so the same ``since`` tells."""
+    root, found = os.path.join(directory, "archive"), []
+    try:
+        months = sorted(name for name in os.listdir(root) if re.fullmatch(r"\d{4}-\d{2}", name))
+    except OSError:
+        return found
+    for month in months:
+        try:
+            found += [os.path.join("archive", month, name) for name in os.listdir(os.path.join(root, month))
+                      if name.endswith(".json") and not name.startswith(".")]
+        except OSError:
+            continue
+    return found
+
+
 def read_records(directory: str, since: float, seconds: float) -> tuple[list[dict], int]:
     """(the records of ``directory`` changed since ``since``, how many could not be read in ``seconds``). A file changed
     before ``since`` was created before it too, so it is skipped without being opened."""
     try:
-        names = [name for name in os.listdir(directory) if name.endswith(".json")]
+        names = [name for name in os.listdir(directory) if name.endswith(".json")] + archived_names(directory)
     except OSError:
         return [], 0
 

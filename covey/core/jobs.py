@@ -395,18 +395,37 @@ def checkpoint_file(state_dir, key: str) -> Path:
     return Path(state_dir) / "checkpoints" / (str(key) + ".json")
 
 
-def read_job_record(path: Path) -> dict[str, Any] | None:
+def read_job_record(path: Path, archived: bool = True) -> dict[str, Any] | None:
+    """The record in ``path``, None when it is not there or not a JSON object. A jobs/ record that is not there is looked for
+    in the archive (core/job_archive.py, 按月归档) unless ``archived`` is False: a writer's read, which puts it back first."""
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if not archived:
+            return None
+        from covey.core import job_archive
+        return job_archive.read_archived(path)
     except (OSError, ValueError):  # Not JSON, or not UTF-8 (UnicodeDecodeError).
         return None
     return payload if isinstance(payload, dict) else None
 
 
+def _current(state_dir: Path, key: str, path: Path) -> dict[str, Any] | None:
+    """A writer's read of ``key``'s record, under its lock: an archived one is put back in jobs/ first (core/job_archive.py
+    restore), so the write is to the record, never to a new one beside it with only the writer's fields."""
+    current = read_job_record(path, archived=False)
+    if current is None and not path.exists():
+        from covey.core import job_archive
+        if job_archive.restore(state_dir, path.name):
+            current = read_job_record(path, archived=False)
+    return current
+
+
 def upsert_job_record(state_dir: Path, key: str, **fields: Any) -> dict[str, Any]:
     path = job_path(state_dir, key)
     with _lock_for_path(path):
-        current = read_job_record(path) or {}
+        existing = _current(state_dir, key, path)
+        current = existing or {}
         now = utc_now_iso()
         record = merge_job_record(current, {**fields, "key": key, "updated_at": now})
         if 'timings' in fields:
@@ -414,7 +433,10 @@ def upsert_job_record(state_dir: Path, key: str, **fields: Any) -> dict[str, Any
             record['latency_ms'] = durations(record['timings'])
         record.setdefault("created_at", now)
         write_private_text(path, json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
-        return record
+    if existing is None and record.get("topic_id"):  # A new job: its topic's archived turns come back for the web page.
+        from covey.core import job_archive
+        job_archive.revive_topic(state_dir, record["topic_id"])
+    return record
 
 
 # Fields no code reads back once a job has ended (S41): the history its prompt was built from (40% of
@@ -430,7 +452,7 @@ def slim_finished_job_record(state_dir: Path, key: str) -> bool:
     update: updated_at and every other field stay as they were. Whether the record was rewritten."""
     path = job_path(state_dir, key)
     with _lock_for_path(path):
-        current = read_job_record(path)
+        current = read_job_record(path, archived=False)  # An archived record was slimmed before it went.
         if (current is None or not current.get("status") or current["status"] in NOT_ENDED
                 or not any(name in current for name in FINISHED_UNREAD_FIELDS)):
             return False
@@ -446,7 +468,7 @@ def repoint_job_checkpoint(state_dir: Path, key: str, checkpoint: Path) -> bool:
     readers that key on it. Whether the record was rewritten (False: no record)."""
     path = job_path(state_dir, key)
     with _lock_for_path(path):
-        current = read_job_record(path)
+        current = read_job_record(path, archived=False)  # Not an archived one: maintenance compresses only those in jobs/.
         if current is None:
             return False
         record = {**current, "checkpoint_path": str(checkpoint), "revision": int(current.get("revision") or 0) + 1}
@@ -459,7 +481,7 @@ def update_job_record_if(state_dir: Path, key: str, check: Any, **fields: Any) -
     updated record, or None when there is no record or ``check`` refused it."""
     path = job_path(state_dir, key)
     with _lock_for_path(path):
-        current = read_job_record(path)
+        current = _current(state_dir, key, path)
         if current is None or not check(current):
             return None
         return upsert_job_record(state_dir, key, **fields)
@@ -616,8 +638,10 @@ def running_job_records(state_dir: Path) -> list[dict[str, Any]]:
 
 
 def max_job_id(state_dir: Path) -> int:
-    """The largest job number of any record, 0 without one; from the index, no record is read."""
-    return directory_store(records_dir(state_dir)).max_field("job_id")
+    """The largest job number of any record, 0 without one; from the index, no record is read. Archived ones count
+    (core/job_archive.py): a number is never given twice."""
+    from covey.core import job_archive
+    return max(directory_store(records_dir(state_dir)).max_field("job_id"), job_archive.max_job_id(state_dir))
 
 
 def topic_job_records(state_dir: Path, topic_id: str, **filters) -> list[dict[str, Any]]:
@@ -638,7 +662,10 @@ def find_job_record(state_dir: Path, ref: str) -> dict[str, Any] | None:
         records = directory_store(jobs_dir(state_dir)).query(job_id=int(normalized))
         if not records:
             records = directory_store(jobs_dir(state_dir)).query(job_id=normalized)
-        return records[0][1] if records else None
+        if records:
+            return records[0][1]
+        from covey.core import job_archive
+        return job_archive.find_by_number(state_dir, normalized)
 
     return None
 

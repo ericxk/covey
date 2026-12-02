@@ -15,7 +15,7 @@ from covey.app import butler_tracks, dispatch_cards, relay_stops, runner_ipc, st
 from covey.app.binding import JOB_STARTING, STALE_CARD, stale_job_card
 from covey.app.card_actions import action_value, card_object, click_kind, moved_card_text, ACTIONS
 from covey.cards.launch_config import SUBMIT_PREFIX
-from covey.core import inbound_ledger, timing
+from covey.core import inbound_ledger, job_archive, timing
 from covey.core.harness import BridgeContext
 from covey.core.jobs import JOB_STOP_ACTION_KIND, harness_of
 from covey.core.locks import LOCK
@@ -336,6 +336,9 @@ class CardRouting:
                 topic_id=target.topic_id, chat_id=event.get('chat_id'), job_id=int(job_id))), None)
         except (TypeError, ValueError):
             return app, target
+        if record is None:  # An old card's job archived (core/job_archive.py): still refused to start one, as before.
+            record = job_archive.find_by_number(target.state_dir, job_id, topic_id=target.topic_id,
+                                                chat_id=event.get('chat_id'))
         if record is None:
             return app, target
         topic = read_topic(target)

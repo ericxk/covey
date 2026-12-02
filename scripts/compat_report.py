@@ -67,7 +67,7 @@ class Facts:
         self.state, self.repo = state, repo
         self.harness_config = harness_config or state.parent / "harnesses.json"
         self.service_root = service_root
-        self.jobs = list(_records(state / "jobs"))
+        self.jobs = list(_records(state / "jobs")) + list(_archived(state / "jobs"))
         self.runners = []  # (run directory, its runner.json), alive now.
         runs = state / RUNS
         for run in sorted(runs.iterdir()) if runs.is_dir() else []:
@@ -218,6 +218,15 @@ def manifest_harnesses(directories, package):
     return None
 
 
+def _archived(jobs):
+    """The archived job records (按月归档, core/job_archive.py: jobs/archive/<YYYY-MM>/), as old as any for these checks."""
+    from covey.core.job_archive import ARCHIVE, MONTH
+    root = jobs / ARCHIVE
+    for month in sorted(root.iterdir()) if root.is_dir() else []:
+        if month.is_dir() and MONTH.fullmatch(month.name):
+            yield from _records(month)
+
+
 def retired_topics(facts):
     known, unknown = facts.harness_names()
     names = {}
@@ -306,13 +315,14 @@ def retired_launch_forms(facts):
 
 
 def embedded_traces(facts):
+    from covey.core.job_archive import trace_paths
     from covey.core.trace_store import trace_path
     newest, count = "", 0
     for _, record in facts.jobs:
         if not (record.get("trace_snapshot") or record.get("tool_steps")) or not record.get("key"):
             continue
         path = trace_path(facts.state, str(record["key"]))
-        if path.exists() or path.with_name(path.name + ".gz").exists():
+        if path.exists() or path.with_name(path.name + ".gz").exists() or trace_paths(facts.state, path.stem + ".json"):
             continue
         count += 1
         newest = max(newest, str(record.get("updated_at") or record.get("created_at") or ""))

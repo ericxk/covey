@@ -34,6 +34,8 @@
 # deployment set up (an option, a Harness, a gateway, a variable) that the checkout's release reads no more and the live
 # release still did (its own list, run from releases/<live>/, lacks it); --allow-dropped-config lets it go once the deployer
 # has read it. What both list is only counted ("pre.dropped_config_known"); a live release without the list adds nothing.
+# And no archived job record the release would not find (按月归档, core/job_archive.py): "pre.archive" says how many are in
+# <state>/jobs/archive/ when --commit has no job_archive.py of their FORMAT; run covey_maintenance.py --unarchive first.
 # --check-only stops there. Then: git archive REV into releases/<sha>, write its .pyc files (below), bootstrap from it.
 # Precompiling: the service runs every Python process with -B, so a release without __pycache__ is compiled from source
 # again at each process start. Before bootstrap, scripts/precompile_release.py runs under the python3 bootstrap
@@ -454,6 +456,25 @@ pairs = [(live_shas[0], repo, commit, "core")] if live_shas else []
 if live_shas and len(live_shas) - 1 == len(exts):
     pairs += [(sha, path, new, f"extension {path.name}") for sha, (path, new, _) in zip(live_shas[1:], exts)]
 pre["rollback"] = [why for why in (not_after(*pair) for pair in pairs) if why]
+# 按月归档 (core/job_archive.py): records in <state>/jobs/archive/ are found only by a release that knows the archive's FORMAT;
+# an older one takes them for gone and writes new ones beside them. "pre.archive" says how many and what to run first
+# (covey_maintenance.py --unarchive puts them back); no switch lets it go, --allow-rollback neither.
+archive_root = S / "jobs" / "archive"
+archived = 0
+if archive_root.is_dir():
+    for month in archive_root.iterdir():
+        if month.is_dir() and re.fullmatch(r"\d{4}-\d{2}", month.name):
+            archived += sum(1 for item in month.iterdir() if item.name.endswith(".json") and not item.name.startswith("."))
+if archived:
+    shown = sh(["git", "show", f"{commit}:covey/core/job_archive.py"], cwd=repo)
+    knows = re.search(r"^FORMAT = (\d+)", shown.stdout, re.M) if shown.returncode == 0 else None
+    try:
+        needs = int(json.loads((archive_root / "FORMAT").read_text()).get("format", 1))
+    except (OSError, ValueError, TypeError, AttributeError):
+        needs = 1
+    if knows is None or int(knows.group(1)) < needs:
+        pre["archive"] = [f"jobs/archive/ holds {archived} archived job records that {commit[:8]} does not know (core/job_archive.py "
+                          f"FORMAT {needs}): first run python3 -B bin/covey_maintenance.py --state-dir {S} --unarchive"]
 # The switches an upgrade turns on: on unset in the checkout (core/switches.py DEFAULTS), not in the live release, and not
 # set in the manifest. Said, never stopping; a live release without the table (older) is not compared.
 switch_code = ("import json, sys\ntry:\n    from covey.core.switches import DEFAULTS\n    from covey.core import env\n"
@@ -473,7 +494,8 @@ old = before.get("status") or {}
 result.update(pre=pre, old={"generation": old.get("generation"), "pid": (old.get("process") or {}).get("pid")})
 blocked = [k for k in ("personal_problems", "restart_blockers", "creating_worktree", "proxy_sending",
                        "env_missing", "env_extra", "env_value_diff", "permission_env", "command_diff",
-                       "extension_env", "core_lock_mismatch", "extension_checks", "rollback", "dropped_config") if pre.get(k)
+                       "extension_env", "core_lock_mismatch", "extension_checks", "rollback", "dropped_config", "archive")
+           if pre.get(k)
            and not (k == "command_diff" and args.allow_command_change)
            and not (k == "dropped_config" and args.allow_dropped_config)
            and not (k == "extension_checks" and args.allow_extension_checks)

@@ -137,7 +137,10 @@ def job_by_number(state_dir, number) -> dict | None:
         rows = directory_store(Path(state_dir) / "jobs").query(job_id=int(number))
     except (OSError, ValueError, TypeError):
         return None
-    return rows[0][1] if rows else None
+    if rows:
+        return rows[0][1]
+    from covey.core import job_archive
+    return job_archive.find_by_number(state_dir, number)
 
 
 def place(state_dir, topic_id, chat_id="") -> str:

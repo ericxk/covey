@@ -339,6 +339,29 @@ class DeployQueueTests(DeployFixture):
             code, out = self.check(env, "--commit", rev)
             self.assertEqual((code, out["ok"], out["pre"]["rollback"], out["pre"]["live_release"]), (0, True, [], head), out)
 
+    def test_archived_job_records_refuse_a_release_that_does_not_know_them(self):
+        # 按月归档 (core/job_archive.py, T1138): a release without it takes jobs/archive/ for gone and writes new records beside
+        # them; no switch lets it go (--allow-rollback neither), covey_maintenance.py --unarchive first.
+        env = self.objects()
+        git = lambda *args: subprocess.run(["git", *args], cwd=REPO, env=env, capture_output=True, text=True).stdout.strip()
+        added = git("log", "--diff-filter=A", "--format=%H", "-1", "HEAD", "--", "covey/core/job_archive.py")
+        if not added:
+            self.skipTest("no history of core/job_archive.py in this checkout (shallow, or not committed yet)")
+        older, head = git("rev-parse", added + "^"), git("rev-parse", "HEAD")
+        month = self.state / "jobs" / "archive" / "2026-10"
+        month.mkdir(parents=True)
+        (month / "old.json").write_text("{}")
+        (self.state / "jobs" / "archive" / "FORMAT").write_text('{"format": 1}')
+        self.live(older)
+        for extra in ((), ("--allow-rollback",)):
+            code, out = self.check(env, "--commit", older, *extra)
+            self.assertEqual((code, out["ok"]), (1, False), out)
+            self.assertIn("1 archived job records", out["pre"]["archive"][0])
+            self.assertIn("--unarchive", out["pre"]["archive"][0])
+            self.assertIn("'archive'", out["error"])
+        code, out = self.check(env, "--commit", head)
+        self.assertEqual((code, out["ok"], out["pre"].get("archive")), (0, True, None), out)
+
     def test_the_live_release_manifest_names_its_commits_and_an_unknown_one_needs_a_fetch(self):
         env = self.objects()
         newer = subprocess.run(["git", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "newer"], cwd=REPO, env=env,
