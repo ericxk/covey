@@ -62,6 +62,7 @@ class Web:
         self.ack_items = []  # The items each ack carried, [[item]], written or not.
         self.limits = None  # A dict: a page of data contract v44, which says what it takes in its upsert answers; None: an older one.
         self.uploads = {}  # id -> (meta, [part bytes]): the files the owner uploaded on the page (data contract v21).
+        self.contract = None  # A number: a page that says its data contract version in every answer (the handshake); None: an older one.
         self.server = LoopbackServer(self.handle, "web-fake").__enter__()
         test.addCleanup(self.server.__exit__)
 
@@ -107,6 +108,8 @@ class Web:
                 for row in self.outbox:
                     if row["op_id"] == result["op_id"]:
                         row["state"] = result["state"]
+        if self.contract is not None and status == 200:
+            answer["contract"] = self.contract
         payload = json.dumps(answer).encode()
         handler.send_response(status)
         handler.send_header("Content-Length", str(len(payload)))
@@ -244,6 +247,36 @@ class ConfigTest(WebCase):
         body = web_sync.clip("好" * 40000)
         self.assertLessEqual(len(body.encode()), web_sync.BODY_BYTES)
         self.assertIn("截断", body)
+
+
+class ContractTest(WebCase):
+    """The data contract handshake (docs/compat.md 弃用预告): this Covey's version goes up in the ``settings`` item
+    (app/web_settings.py, tests/test_web_settings.py); the version a page's /sync answers say is logged when first heard and when it
+    moves, and a page that says none (from before the handshake) is read as before."""
+
+    def contract_lines(self):
+        return [line for line in self.logs if line.startswith("web contract:")]
+
+    def test_the_contract_this_covey_speaks_and_how_an_answer_says_one(self):
+        self.assertEqual(web_sync.CONTRACT_VERSION, 58)
+        self.assertEqual([web_sync.contract_of(answer) for answer in (
+            {"contract": 58}, {"contract": 61}, {}, {"contract": "58"}, {"contract": 0}, {"contract": True}, None, [])],
+            [58, 61, None, None, None, None, None, None])
+
+    def test_the_page_s_version_is_logged_when_first_heard_and_when_it_moves(self):
+        self.assertEqual(self.sync.inbox_once(), 0)  # An older page: nothing said, nothing logged.
+        self.assertEqual((self.contract_lines(), self.sync.page_contract), ([], None))
+        self.web.contract = 58
+        self.sync.inbox_once()
+        self.sync.inbox_once()
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v58)"])
+        self.web.contract = 59
+        self.sync.inbox_once()
+        self.web.contract = None  # A page without it again (an older one behind the same address): the last one heard is kept.
+        self.sync.inbox_once()
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v58)",
+                                                 "web contract: page reports v59 (this Bridge v58)"])
+        self.assertEqual(self.sync.page_contract, 59)
 
 
 class PushTest(WebCase):

@@ -169,6 +169,8 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 这一节写给网页前端：Covey 推什么、怎么推，网页能发回哪些操作。字段后面的“v N”是数据约定的版本，前端按版本判断有没有这个字段；新字段都是可选的，旧网页不认就忽略。代码在 `core/web_sync.py`（配置、条目、操作账本）和 `app/web_*.py`。
 
+**版本握手**（v58）：两边各自写着实现到的数据约定版本（`core/web_sync.py` 的 `CONTRACT_VERSION`、`web/shared/api.interface.ts` 的 `CONTRACT_VERSION`）。Bridge 推的 `settings` 条目带 `contract`；网页的 `/sync/upsert`、`/sync/inbox` 响应带 `contract`，Bridge 第一次读到和版本变了时在 `bridge.log` 记一行 `web contract: page reports v<网页的> (this Bridge v<自己的>)`。没有 `contract` 的是握手之前的旧版本，照旧处理。旧契约的兼容分支什么时候删，按两边报的版本定，见[改名与兼容 · 弃用预告](compat.md#弃用预告)。
+
 ### 推
 
 `web-push`（快看）和 `web-pass`（全量）两条线程一起把四类条目推给网页：专项、话题、一轮、问题；另有几条设置条目（见下）。条目由快看发出，全量读到的排在它后面；网页刚操作过的话题由 `web-touch` 马上单独发（见下）。

@@ -498,6 +498,7 @@ class Ops:
         note = payload.get("note")
         note = str(note).strip() if isinstance(note, str) else ""
         # ``skip``, and ``ask`` from a page before v29 (先问一句 folded into 提交回答): the 补充说明 alone.
+        # ``ask``: a page before v29 (old contract R4); retire when every page in use says ``contract`` 29 or newer (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告).
         if payload.get("skip") is True or payload.get("ask") is True:
             try:
                 fields = skip_all_fields(record.get("questions") or [], {SUPPLEMENT: note})

@@ -217,6 +217,16 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(self.client.batch_bytes(), 5_000_000)
         self.assertEqual(self.client.limits["store"], "file")
 
+    def test_each_answer_is_handed_to_the_listener(self):
+        heard = []
+        self.client.heard = heard.append
+        self.client.kept = Kept(self.answer({"ok": True, "contract": 58}), self.answer({"items": []}), self.answer({}, 500))
+        self.client.request("POST", "/sync/upsert", {"items": []})
+        self.client.request("GET", "/sync/inbox?after=0")
+        with self.assertRaises(WebError):
+            self.client.request("GET", "/sync/inbox?after=0")  # Not an answer the page gave: nothing is handed on.
+        self.assertEqual(heard, [{"ok": True, "contract": 58}, {"items": []}])
+
     def test_another_page_starts_from_nothing(self):
         self.client.kept = Kept(self.answer({"limits": NEW}), self.answer({"ok": True}))
         self.client.request("POST", "/sync/upsert", {"items": []})

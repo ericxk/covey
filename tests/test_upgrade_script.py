@@ -274,6 +274,20 @@ class UpgradeTests(UpgradeCase):
         self.assertIn("部署没成功", out)
         self.assertEqual(self.head(), self.first)  # Not fast-forwarded after a deploy that did not go through.
 
+    def test_compatibility_code_the_next_release_removes_and_this_deployment_still_uses_is_said_never_stopping(self):
+        # 弃用预告 (CHANGELOG Deprecated): deploy_bridge.sh's pre.deprecated_in_use, from scripts/compat_report.py.
+        self.answer.write_text(json.dumps({"check": [0, {"ok": True, "pre": {"deprecated_in_use": [
+            "local-state 1：harnesses.json 里 1 处路径在 .local-state 下", "old-bin-names 1：crontab：lark_task_runner.py"]}}]}))
+        code, out = self.upgrade("--dry-run", FAKE_DEPLOY_ANSWER=str(self.answer))
+        self.assertEqual(code, 0, out)
+        self.assertIn("提示：这个部署还在用下一版要删的兼容（CHANGELOG「Deprecated 弃用」）：local-state 1：harnesses.json 里 1 处"
+                      "路径在 .local-state 下；old-bin-names 1：crontab：lark_task_runner.py。这次升级照常", out)
+        self.assertIn("--dry-run：什么都没换", out)
+        self.answer.write_text(json.dumps({"check": [0, {"ok": True, "pre": {"deprecated_in_use": []}}]}))
+        code, out = self.upgrade("--dry-run", FAKE_DEPLOY_ANSWER=str(self.answer))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("下一版要删的兼容", out)
+
     def test_bash_env_and_env_are_not_handed_to_the_deploy(self):
         code, out = self.upgrade("--dry-run", BASH_ENV=str(self.tmp / "bashrc"), ENV=str(self.tmp / "shrc"))
         self.assertEqual(code, 0, out)

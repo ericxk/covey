@@ -21,6 +21,14 @@ else its directory name: a full commit, or ``<core 8>-<extensions 8>``); a commi
 repository was re-rooted on 2026-11-14) is placed by the release's own code: the check's files there carry its
 ``# compat(<commit>)`` mark from that commit on. When neither says, the check says 不知道 and the code stays.
 
+NOTICES are checks of deprecated code outside covey/ (the old bin/ names, the old package name harness_bridge), which
+carries no ``# compat(...)`` mark: where this deployment still names it (its service's command, the crontab, the Manager's
+boot registration; the personal extensions' Python files).
+
+DEPRECATED names the checks whose code the first release after RETIRES removes (CHANGELOG 弃用): their rows say
+将删除, and a deploy's pre-check names the ones this deployment still counts (scripts/deploy_bridge.sh
+pre.deprecated_in_use, said, never stopping). ``--deprecated`` runs those alone.
+
 REMOVED lists code already taken out (with the batch that did it): the condition it was removed on
 must keep holding until the task runners it served are gone, so a count there makes the exit status 1.
 Read-only: no write, no lock, no network. Run it before a deploy that removes one, or at any time.
@@ -30,9 +38,12 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -41,6 +52,7 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from covey.core import env as cenv  # noqa: E402
 from covey.core import extensions  # noqa: E402
 from covey.core.process import service_key  # noqa: E402
 from covey.core.providers import RETIRED_PREFIXES  # noqa: E402
@@ -63,11 +75,14 @@ RELEASE_NAME = re.compile(r"([0-9a-f]{8})-[0-9a-f]{8}")  # scripts/assemble_rele
 class Facts:
     """What the checks read, each once."""
 
-    def __init__(self, state: Path, repo: Path, harness_config: Path | None = None, service_root: Path | None = None):
+    def __init__(self, state: Path, repo: Path, harness_config: Path | None = None, service_root: Path | None = None,
+                 home: Path | None = None):
         self.state, self.repo = state, repo
         self.harness_config = harness_config or state.parent / "harnesses.json"
         self.service_root = service_root
-        self.jobs = list(_records(state / "jobs")) + list(_archived(state / "jobs"))
+        self.home = home or Path.home()
+        self._jobs = None
+        self._packages = None
         self.runners = []  # (run directory, its runner.json), alive now.
         runs = state / RUNS
         for run in sorted(runs.iterdir()) if runs.is_dir() else []:
@@ -87,29 +102,61 @@ class Facts:
             self._manifest = (root, _read(root / "services" / (service_key(self.state) + ".json")))
         return self._manifest
 
+    @property
+    def jobs(self):
+        """(path, record) of every job record, the archived ones too, read once (in parallel: thousands of small files
+        on a network disk)."""
+        if self._jobs is None:
+            self._jobs = _read_all([*_paths(self.state / "jobs"), *_archived(self.state / "jobs")])
+        return self._jobs
+
+    def environment(self):
+        """The service's manifest environment ({} when it cannot be read)."""
+        return {str(k): str(v) for k, v in ((self.manifest()[1] or {}).get("environment") or {}).items()}
+
+    def packages(self):
+        """(the extensions the service's release enables, with the directories they are found in; what is not known of
+        them, '' when nothing is, or None when the release itself is not known)."""
+        if self._packages is None:
+            release = release_of(self.manifest()[1])
+            if release is None:
+                self._packages = ([], [], None)
+            else:
+                environ = self.environment()
+                try:
+                    self._packages = (extensions.enabled(environ, release), extensions.search_path(environ, release), "")
+                except extensions.ExtensionError as error:
+                    self._packages = ([], [], f"读不懂 {release.name} 启用的扩展（{error}）")
+        return self._packages
+
     def harness_names(self):
         """(the Harnesses the service knows, what is not known of them: '' when nothing is): the core's, with the
         extensions this process enabled, and those of the extensions the service's release enables."""
         if self._names is None:
             names, unknown = set(NAMES), []
-            manifest = self.manifest()[1]
-            release = release_of(manifest)
-            if release is None:
+            packages, directories, problem = self.packages()
+            if problem is None:
                 unknown.append("读不到服务清单里的 release，只认这个检出启用的扩展的 Harness")
-            else:
-                environ = {str(k): str(v) for k, v in (manifest.get("environment") or {}).items()}
-                try:
-                    packages = extensions.enabled(environ, release)
-                except extensions.ExtensionError as error:
-                    packages, unknown = [], [f"读不懂 {release.name} 启用的扩展（{error}）"]
-                for package in packages:
-                    found = manifest_harnesses(extensions.search_path(environ, release), package)
-                    if found is None:
-                        unknown.append(f"读不到扩展 {package} 的 Harness")
-                    else:
-                        names |= found
+            elif problem:
+                unknown.append(problem)
+            for package in packages:
+                found = manifest_harnesses(directories, package)
+                if found is None:
+                    unknown.append(f"读不到扩展 {package} 的 Harness")
+                else:
+                    names |= found
             self._names = (frozenset(names), "；".join(unknown))
         return self._names
+
+    def crontab(self):
+        """The user's crontab ('' without one or without the command; None when it cannot be read)."""
+        if not shutil.which("crontab"):
+            return ""
+        try:
+            done = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.stdout if done.returncode == 0 else ""  # No crontab yet exits 1.
 
     def contains(self, release, commit, files=()):
         """Whether the code of ``release`` (a runner.json's release path) has ``commit``; None: unknown. Git first, by
@@ -150,10 +197,20 @@ def _read(path):
     return value if isinstance(value, dict) else None
 
 
+def _paths(folder):
+    return [path for path in sorted(folder.glob("*.json")) if not path.name.startswith(".")] if folder.is_dir() else []
+
+
 def _records(folder):
-    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
-        if not path.name.startswith(".") and (record := _read(path)) is not None:
+    for path in _paths(folder):
+        if (record := _read(path)) is not None:
             yield path, record
+
+
+def _read_all(paths):
+    """(path, record) of the readable ones, in order."""
+    with ThreadPoolExecutor(16) as pool:
+        return [(path, record) for path, record in zip(paths, pool.map(_read, paths)) if record is not None]
 
 
 def release_of(manifest):
@@ -196,9 +253,10 @@ def marked(release: Path, commit, files):
     return False if seen else None
 
 
-def manifest_harnesses(directories, package):
-    """The HARNESSES names of ``package``'s manifest.py in the first of ``directories`` that has the package, read as
-    plain data (core/extensions.py: a manifest imports nothing); None when it cannot be read."""
+def manifest_value(directories, package, name):
+    """The ``name`` mapping of ``package``'s manifest.py in the first of ``directories`` that has the package, read as
+    plain data (core/extensions.py: a manifest imports nothing): {} when the manifest has none; None when it cannot be
+    read or is not a mapping."""
     for directory in directories:
         path = Path(directory).joinpath(*package.split("."), "manifest.py")
         try:
@@ -208,23 +266,30 @@ def manifest_harnesses(directories, package):
         except (OSError, SyntaxError, ValueError):
             return None
         for node in tree.body:
-            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "HARNESSES" for t in node.targets):
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
                 try:
                     found = ast.literal_eval(node.value)
                 except ValueError:
                     return None
-                return set(found) if isinstance(found, dict) else None
-        return set()
+                return found if isinstance(found, dict) else None
+        return {}
     return None
 
 
+def manifest_harnesses(directories, package):
+    """The HARNESSES names of ``package``'s manifest (manifest_value); None when it cannot be read."""
+    found = manifest_value(directories, package, "HARNESSES")
+    return None if found is None else set(found)
+
+
 def _archived(jobs):
-    """The archived job records (按月归档, core/job_archive.py: jobs/archive/<YYYY-MM>/), as old as any for these checks."""
+    """The archived job records' paths (按月归档, core/job_archive.py: jobs/archive/<YYYY-MM>/), as old as any for these
+    checks."""
     from covey.core.job_archive import ARCHIVE, MONTH
     root = jobs / ARCHIVE
     for month in sorted(root.iterdir()) if root.is_dir() else []:
         if month.is_dir() and MONTH.fullmatch(month.name):
-            yield from _records(month)
+            yield from _paths(month)
 
 
 def retired_topics(facts):
@@ -408,6 +473,98 @@ def lock_recheck(facts):
     return len(old), " ".join(old)
 
 
+def old_unit(facts):
+    """The Manager's systemd unit under its name from before the rename (service/install.py OLD_UNIT), which that
+    machine keeps using."""
+    from covey.service.install import OLD_UNIT
+    path = facts.home / ".config" / "systemd" / "user" / OLD_UNIT
+    return int(path.is_file()), str(path) if path.is_file() else ""
+
+
+def retired_hooks(facts):
+    """Enabled extensions whose manifest still names a hook the core no longer asks for (core/extensions.py
+    RETIRED_HOOKS); unknown when the service's release or a manifest cannot be read."""
+    packages, directories, problem = facts.packages()
+    if problem is None or problem:
+        return None, problem or "读不到服务清单里的 release"
+    named, unread = [], []
+    for package in packages:
+        hooks = manifest_value(directories, package, "HOOKS")
+        if hooks is None:
+            unread.append(package)
+        elif retired := sorted(set(hooks) & extensions.RETIRED_HOOKS):
+            named.append(f"{package}：{'、'.join(retired)}")
+    if unread:
+        return None, "读不到扩展的 HOOKS：" + "、".join(unread)
+    return len(named), "；".join(named)
+
+
+# The entry scripts kept under their names from before the rename (bin/, two-line shells that run the new one).
+OLD_BINS = ("bridge_app_setup.py", "bridge_doctor.py", "bridge_main_mcp.py", "bridge_memguard.py", "bridge_pairing.py",
+            "bridge_service.py", "bridge_service_install.py", "covey_main_mcp.py", "lark_app_console.py",
+            "lark_bridge_maintenance.py", "lark_bridge_paths.py", "lark_bridge_workspaces.py", "lark_feishu_web.py",
+            "lark_harness_bridge.py", "lark_install_browser.py", "lark_task_runner.py", "lark_workspace_reader.py")
+SCRIPT = re.compile(r"[\w./-]+\.py\b")
+
+
+def old_bin_names(facts):
+    """Places that start an old bin/ name (OLD_BINS): the service's command line, the user's crontab, the Manager's boot
+    registration (service/install.py: the systemd unit under either name, the launchd agent; the boot watchdog's
+    boot.json). Unknown when the manifest or the crontab cannot be read."""
+    from covey.service.install import OLD_UNIT, UNIT
+    from covey.service.launchd import DEFAULT_LABEL
+    root, manifest = facts.manifest()
+    if manifest is None:
+        return None, f"读不到 {root} 里这个状态目录的服务清单"
+    crontab = facts.crontab()
+    if crontab is None:
+        return None, "读不到 crontab"
+    places = [("服务命令行", " ".join(map(str, manifest.get("command") or []))), ("crontab", crontab)]
+    for path in (facts.home / ".config" / "systemd" / "user" / UNIT, facts.home / ".config" / "systemd" / "user" / OLD_UNIT,
+                 facts.home / "Library" / "LaunchAgents" / f"{DEFAULT_LABEL}.plist",
+                 facts.home / ".config" / "lark-bridge-service" / "boot.json"):
+        try:
+            places.append((str(path), path.read_text(errors="replace")))
+        except OSError:
+            continue
+    found = []
+    for place, text in places:
+        names = sorted({Path(word).name for word in SCRIPT.findall(text)} & set(OLD_BINS))
+        if names:
+            found.append(f"{place}：{'、'.join(names)}")
+    return len(found), "；".join(found)
+
+
+OLD_IMPORT = re.compile(rb"^[ \t]*(?:import|from)[ \t]+harness_bridge\b|[\"']harness_bridge\.", re.M)
+SKIP_DIRS = {"node_modules", "__pycache__", "venv", "site-packages"}
+SCAN_FILES = 5000  # Python files read at most: a personal extension is a small checkout.
+
+
+def old_package_imports(facts):
+    """Python files of the personal extensions (<data home>/extensions/, service/personal_extensions.py) and of the
+    service's COVEY_EXTENSION_PATH that import the old package name harness_bridge or patch a harness_bridge.* name
+    (the repository root's harness_bridge.py makes it an alias of covey)."""
+    roots = [facts.state.parent / "extensions"]
+    roots += [Path(part) for part in cenv.get(extensions.PATH_ENV, "", facts.environment()).split(os.pathsep) if part]
+    found, seen = [], 0
+    for root in roots:
+        for folder, dirs, files in os.walk(root) if root.is_dir() else ():
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS)
+            for name in sorted(files):
+                if not name.endswith(".py") or seen >= SCAN_FILES:
+                    continue
+                seen += 1
+                path = Path(folder) / name
+                try:
+                    if OLD_IMPORT.search(path.read_bytes()):
+                        found.append(str(path))
+                except OSError:
+                    continue
+    detail = " ".join(found[:10]) + (f" 等 {len(found)} 个" if len(found) > 10 else "")
+    return len(found), "；".join(part for part in (detail, f"只看了前 {SCAN_FILES} 个 .py" if seen >= SCAN_FILES else "")
+                                  if part)
+
+
 CARD_SEQUENCE_FILES = ("core/card_sequence.py",)
 CHECKS = (
     Check("retired-harness", "d3aaeb6", ("app/topics.py",), retired_topics),
@@ -428,7 +585,21 @@ CHECKS = (
     Check("auto-retry-kind", "84ad62a", ("app/auto_retry.py",), auto_retry_kinds),
     Check("fat-diff-index", "30c3d17", ("core/maintenance_rules.py",), fat_diff_indexes),
     Check("switch-form-fields", "ecb0458", ("cards/switch_form.py",), switch_form_fields),
+    Check("old-unit", "a61792e", ("service/install.py",), old_unit),
+    Check("retired-hooks", "0cfd231", ("core/extensions.py",), retired_hooks),
 )
+# Deprecated code outside covey/, without a mark (its files relative to covey/ all the same).
+NOTICES = (
+    Check("old-bin-names", "a61792e", ("../bin",), old_bin_names),
+    Check("old-package-import", "a61792e", ("../harness_bridge.py",), old_package_imports),
+)
+# 弃用预告 (CHANGELOG Deprecated): what the first release after RETIRES removes. Every deployment counted 0 for the first
+# nine before this was said; a deploy pre-check names a check that still counts (scripts/deploy_bridge.sh).
+RETIRES = "0.2.0"
+DEPRECATED = ("codex-transport", "codex-magpie-url", "embedded-trace", "local-state", "removed-harness-runners",
+              "auto-retry-kind", "fat-diff-index", "steer-refused", "policy-event-runners", "retired-hooks", "old-unit",
+              "old-bin-names", "old-package-import")
+DEPRECATED_MARK = f"将删除（{RETIRES} 之后）"
 # Taken out; (check, the batch that did). The count must stay 0 while a task runner it served could live.
 REMOVED = (
     (Check("lock-recheck", "5ad7924", ("core/maintenance.py",), lock_recheck), "repo review batch 5a"),
@@ -436,17 +607,21 @@ REMOVED = (
 
 
 def report(state: Path, repo: Path = REPO, harness_config: Path | None = None,
-           service_root: Path | None = None) -> list[dict]:
-    facts = Facts(state, repo, harness_config, service_root)
+           service_root: Path | None = None, deprecated: bool = False, home: Path | None = None) -> list[dict]:
+    """One row per check (``deprecated``: the DEPRECATED ones alone)."""
+    facts = Facts(state, repo, harness_config, service_root, home)
     rows = []
-    for check, removed in [(c, "") for c in CHECKS] + list(REMOVED):
+    for check, removed in [(c, "") for c in CHECKS + NOTICES] + list(REMOVED):
+        if deprecated and check.name not in DEPRECATED:
+            continue
         count, detail = check.count(facts)
         if removed:
             verdict = "已删" if count == 0 else "已删但还有数据要它"
         else:
             verdict = "不知道" if count is None else "可删" if count == 0 else "还要留"
         rows.append({"check": check.name, "commit": check.commit, "files": list(check.files), "count": count,
-                     "detail": detail, "verdict": verdict, "removed": removed})
+                     "detail": detail, "verdict": verdict, "removed": removed,
+                     "deprecated": DEPRECATED_MARK if check.name in DEPRECATED else ""})
     return rows
 
 
@@ -459,16 +634,19 @@ def main(argv=None) -> int:
     parser.add_argument("--service-root", type=Path,
                         help="the Manager's root with the service's manifest (default: covey_paths.py service-root)")
     parser.add_argument("--json", action="store_true", help="one JSON list instead of lines")
+    parser.add_argument("--deprecated", action="store_true",
+                        help=f"only the checks whose code goes after {RETIRES} (the ones marked {DEPRECATED_MARK})")
     args = parser.parse_args(argv)
     rows = report(args.state.absolute(), args.repo, args.harness_config and args.harness_config.absolute(),
-                  args.service_root and args.service_root.absolute())
+                  args.service_root and args.service_root.absolute(), args.deprecated)
     if args.json:
         print(json.dumps(rows, ensure_ascii=False, indent=1))
     else:
         for row in rows:
             count = "?" if row["count"] is None else row["count"]
             print(f"{row['verdict']}\t{row['check']}\t{' '.join(row['files'])} ({row['commit']})\t{count}"
-                  + (f"\t{row['detail']}" if row["detail"] else "") + (f"\t{row['removed']}" if row["removed"] else ""))
+                  + (f"\t{row['detail']}" if row["detail"] else "") + (f"\t{row['removed']}" if row["removed"] else "")
+                  + (f"\t{row['deprecated']}" if row["deprecated"] else ""))
     return 1 if any(row["removed"] and row["count"] for row in rows) else 0
 
 

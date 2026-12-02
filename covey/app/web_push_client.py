@@ -12,7 +12,8 @@ behind when it is stuck, is core/loops.py ``Worker``. No records are read here.
 - How fast the way to the page carries a request is measured on each one of RATE_MIN_BYTES or more (``Client.rate``, an average that
   follows the last few), and a batch or an image is no larger than a few seconds of it (core/web_sync.py ``batch_bytes``): through the
   dev machine's proxy 5 MB took 52 s and the quick look took it for stuck (2026-11-27 T876). The config's ``direct`` reaches the page
-  without the environment's proxy."""
+  without the environment's proxy.
+- Every answer the page gives is handed to ``heard`` when one is given (app/web_sync.py: the data contract version the page says)."""
 
 from __future__ import annotations
 
@@ -97,7 +98,8 @@ class Client:
     every CHECK_SECONDS) or the page refused a request (a replaced key, a fixed address), not opened again every 10 seconds:
     an NFS open that hung held the push for minutes (2026-11-23 T673)."""
 
-    def __init__(self, gate=None) -> None:
+    def __init__(self, gate=None, heard=None) -> None:
+        self.heard = heard  # Called with each answer the page gave (a dict); None: nothing is.
         self.opener = http_upstream.opener()  # http:// (a self-hosted page on loopback): a request a connection, as before.
         self.kept = http_upstream.KeepAlive()  # https://: one kept connection per thread (2026-11-25 T765: 203 -> 137 ms a request).
         self.kept_direct = http_upstream.KeepAlive(direct=True)  # https:// with the config's ``direct``: not through the proxy.
@@ -200,4 +202,6 @@ class Client:
         if limits is not None:
             with self.limits_lock:
                 self.limits = limits
+        if self.heard is not None:
+            self.heard(value)
         return value

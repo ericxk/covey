@@ -201,6 +201,8 @@ def _group(scope, workspace, found, scopes, carried, facts) -> dict:
             "used": info["used"], "limit": info["limit"], "left": len(info["left"]), "entries": rows}
 
 
+# Old contract R1 (the v37 记忆 tab, read only since T908): retire when every page in use says ``contract`` 43 or newer (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告),
+# with push_memory (app/web_sync.py) and the page's own v37 tab in one batch, the page first.
 def view(state_dir, default_workdir=None) -> dict:
     """The ``memory`` item's data (docs/web.md 设置条目): {on, knowledge, learn, limits, kinds, default, workspaces, groups,
     candidates, previews}. ``groups``: 全局 first, then each workspace that has entries, by name (an empty one the page adds to

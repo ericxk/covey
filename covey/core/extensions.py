@@ -59,7 +59,8 @@ HOOK_NAMES = {
                 "run_id=...) -> (env, switch): the first process's environment, and switch(failure) -> (env, note) or "
                 "None, asked when a process failed as SWITCHED)",
 }
-# compat: hooks of features the core no longer has; a manifest that still names one loads, and the hook is never asked for.
+# compat(0cfd231): hooks of features the core no longer has; a manifest that still names one loads, and the hook is
+# never asked for; retire when no enabled extension's manifest names one (compat_report: retired-hooks)
 RETIRED_HOOKS = {"dashboard_entry"}  # The web dashboard's fixed entry, with the dashboard taken out.
 SETTING_NAMES = {
     "web_tenant_domain": "feishu/web_client.py: the Feishu tenant's host name, for the web login",

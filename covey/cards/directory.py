@@ -25,10 +25,9 @@ class Host(NamedTuple):
     pick: str  # A row's own button.
     use: str  # The bottom one, for the directory shown.
     back: str
-    adds: bool  # Rows already listed are marked 已添加 and cannot be chosen again.
 
 
-LAUNCH = Host(DIRECTORY_FORM_PREFIX, '', '选择工作区目录', '使用', '使用此目录', '返回', False)
+LAUNCH = Host(DIRECTORY_FORM_PREFIX, '', '选择工作区目录', '使用', '使用此目录', '返回')
 
 
 def visible_entries(view):
@@ -109,13 +108,12 @@ def directory_card(token, view, host=LAUNCH, listed=None, top=()):
         known = os.path.normpath(os.path.join(path, entry['name'])) in listed
         parent, _, base = entry['name'].rpartition('/')
         text = ('🔗 ' if entry['link'] else '📁 ') + '**' + literal(label(base)) + '**'
-        if known and not host.adds:
+        if known:
             text += " <font color='grey'>· 已在列表</font>"
         if parent:
             text += "\n<font color='grey'>" + literal(label(parent)) + '</font>'
         rows.append(row((md(text), 1), (link('进入', f'enter{index}'), None),
-                        (link('已添加' if host.adds and known else host.pick, f'pick{index}', 'primary',
-                              disabled=host.adds and known), None), flex=None, align='center'))
+                        (link(host.pick, f'pick{index}', 'primary'), None), flex=None, align='center'))
     if not rows and not blocked:
         rows.append(md('没有匹配的目录' if view.get('results') else '没有子目录', size='notation'))
     tail = []
@@ -124,10 +122,7 @@ def directory_card(token, view, host=LAUNCH, listed=None, top=()):
                         (md(f'第 {page + 1}/{pages} 页'), None),
                         (button('下一页', f'page{min(page + 1, pages - 1)}', disabled=page == pages - 1), None),
                         flex=None, align='center'))
-    listed_here = host.adds and bool(here)
-    tail.append(row((button(host.back, 'back'), None),
-                    (button('此目录已在列表' if listed_here else host.use, 'use', primary=True,
-                            disabled=blocked or listed_here), 1), flex=None))
+    tail.append(row((button(host.back, 'back'), None), (button(host.use, 'use', primary=True, disabled=blocked), 1), flex=None))
     count = len(rows)
     while len(rows) > 1 and not fits(top + head + rows + tail, NODE_LIMIT, SIZE_LIMIT):
         rows.pop()

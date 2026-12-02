@@ -205,7 +205,9 @@ class WebSync:
 
     def __init__(self, runtime, env, hear=None, login=None) -> None:
         self.runtime, self.env = runtime, env
-        self.client = Client()
+        # The data contract version the page last said in an answer (core/web_sync.py contract_of); None: none yet, or an older page.
+        self.page_contract, self.contract_lock = None, threading.Lock()
+        self.client = Client(heard=self.heard_answer)
         self.shared = Shared()  # The caches and what the page has, shared by the two collectors and kept by a new one (start_over).
         self.images = None  # web_images.WebImages, made once the state directory is known (images_ready)
         self.collector = Collector(env, None, runtime.log, shared=self.shared)  # The quick looks' (push_hot).
@@ -487,6 +489,18 @@ class WebSync:
                     each["data"]["avatar"] = name
                     each["rev"] = web_sync.rev(each["data"])
         return self.post_hot(collector, sent)
+
+    def heard_answer(self, answer) -> None:
+        """A /sync answer of the page: the data contract version it says (``contract``, core/web_sync.py contract_of) is logged once
+        when first heard and again when it moves; an answer without one (a page from before the handshake) changes nothing."""
+        contract = web_sync.contract_of(answer)
+        if contract is None:
+            return
+        with self.contract_lock:
+            if contract == self.page_contract:
+                return
+            self.page_contract = contract
+        self.runtime.log(f"web contract: page reports v{contract} (this Bridge v{web_sync.CONTRACT_VERSION})")
 
     def post_hot(self, collector, sent) -> int:
         """push_hot's posting: the look's fresh items, a batch of the backlog, the deletions, then 要你处理. Each batch holds the
@@ -1298,6 +1312,8 @@ class WebSync:
         except Exception:  # noqa: BLE001 - the list in workspaces.json is read all the same
             return None
 
+    # Old contract R1 (the v37 记忆 tab, app/web_memory.py view): retire when every page in use says ``contract`` 43 or newer
+    # (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告), with the page's v37 tab in one batch, the page first.
     def push_memory(self, full=False) -> int:
         """The ``settings`` item ``memory`` (the page's 记忆 tab, app/web_memory.py view, data contract v37), posted on its own as
         ``push_tidy`` is: when a file of the memory changed (a few stats, from the pass thread each step: a change of the page's is

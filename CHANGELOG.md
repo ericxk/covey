@@ -30,6 +30,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 - 网页工作台的操作（说话、答题、停止、不管了、接着做、开新话题、整理、换配置、记忆）发出去以后统一由一个跟踪器等结果：回执到了才算有结果，不再各处用各自的等法；回执后马上取这个话题的轮次和快照，约 3 秒内每半秒只取这个话题的轮次，直到看到你的话成了正式的一轮、问题收起、话题停下。输入框发的话写进网页库就画成正式的气泡并写“✓ 已发出”，Covey 回执后写它的回执原话（“已开下一轮”“已作为补充交给在做的任务 #…”），不再是笼统的“已执行”；看板上的快速答题点了就锁并写“已发出，等 Covey 处理…”，停止点了写“正在停…”并禁用，问题卡等请求真发出去才写“已发出”。
 - 网页服务端和浏览器少拉、勤拉（数据约定 v38，都是可选参数，旧的不带照旧）：`GET /sync/inbox?wait=<秒>` 没有新操作时挂着等、有了马上返回，响应带 `waited: true`；`GET /api/snapshot?since=<cursor>` 只返回变过的话题加现在所有话题的 key（`partial`、`keys`、`cursor`），浏览器每秒取一次、每分钟回一份整份；`GET /api/outbox/:opId?wait=<秒>` 挂着等回执。
 
+### Deprecated 弃用
+
+下面这些只为老部署、旧记录和旧入口留着的兼容，在 `0.2.0` 之后的版本删除。升级前的检查发现这个部署还在用其中一项时提示一句、不拦升级（`scripts/upgrade.sh --dry-run`、`scripts/deploy_bridge.sh --check-only` 的 `pre.deprecated_in_use`）；`scripts/compat_report.py` 在这些项后面标“将删除（0.2.0 之后）”，`--deprecated` 只数它们。怎么提前处理见 docs/compat.md 的「弃用预告」。
+
+- 已经没有数据要它的 9 项兼容：`codex-transport`、`codex-magpie-url`、`embedded-trace`、`local-state`、`removed-harness-runners`、`auto-retry-kind`、`fat-diff-index`、`steer-refused`、`policy-event-runners`；以及扩展 manifest 里已下线功能的钩子名照常加载（`core/extensions.py` 的 `RETIRED_HOOKS`，`compat_report` 的 `retired-hooks`）。
+- 改名前的 17 个入口名：`bin/lark_harness_bridge.py`、`lark_task_runner.py`、`bridge_service.py` 等两行转发壳（`compat_report` 的 `old-bin-names` 数服务命令行、crontab 和开机托管里还写着的）。
+- 旧包名 `harness_bridge`：仓库根的 `harness_bridge.py`（`old-package-import` 数个人扩展里还在用它的文件）。
+- 旧的 Manager 单元名 `lark-bridge-manager.service`（`service/install.py` 的 `OLD_UNIT`，`old-unit`）。
+- 旧安装脚本 `scripts/setup_harness_bridge.sh`，改用 `./install`。
+- 记忆为回滚到 `memory_v2` 之前的版本做的事：每次启动把旧版本写的原则和知识条目再同步一遍（`core/memstore.py` 的 `sync_legacy` 每次都跑的那部分）、把新记的写回旧格式（`export_legacy`、`scripts/memory_migrate.py --export-legacy`）。第一次从 `principles.json`、`knowledge/` 导入的一次性迁移保留。
+- `app/` 拆成子包时给旧导入路径 `covey.app.<模块>` 留的过渡别名：拆完后只留一个版本。
+- 网页工作台和同步侧对旧数据约定的兼容分支（v37 的旧记忆页、v43 之前的工作区和运行方式页、拒收存根等）：这一版起 Bridge 推的设置条目带数据约定版本（`contract`），网页同步接口回报自己的版本时记进日志；看到在用的网页都是新版本后，再预告一个版本集中删除。
+
 ### Removed 移除
 
 - 设置卡「配置」页和网页设置页管家一段的“私聊顶层的消息”（交给管家 / 每条直接开一个话题）下线：有没有管家只看 `COVEY_BUTLER`（不设就有，`0` 没有）。`main-thread.json` 的 `mode`、`enabled` 不再读、保存时原样留着；以前选了“每条直接开一个话题”的部署升级后顶层消息交给管家，要纯话题设 `COVEY_BUTLER=0`。旧卡上点这一行、“确定改”或旧开关只回一句已下线，不改设置；Bridge 启动不再写模式。
@@ -97,6 +110,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 - The web workbench's composer takes Enter the way Feishu chat does: Enter sends, Shift+Enter (or Ctrl / ⌘ + Enter) starts a new line; while expanded every Enter starts a new line and only the send button sends; on phones Return starts a new line. It used to be Enter for a new line and ⌘/Ctrl+Enter to send.
 - Web page operations (say, answer, stop, 不管了, 接着做, launch, tidy, switch config, memory) are now followed by one tracker that waits for the receipt, then refetches the topic's turns and the snapshot, and for about 3 seconds refetches only the topic's turns every half second until the new state shows (your line became a real round, the question closed, the topic stopped); the scattered waits are gone. A line sent from the composer turns into a regular bubble with “✓ 已发出” as soon as it is written to the web database and shows Covey's own receipt (“已开下一轮”, “已作为补充交给在做的任务 #…”) instead of a generic “已执行”; a quick answer on the board locks at once and says “已发出，等 Covey 处理…”, 停止 says “正在停…” and stays disabled, and a question card says “已发出” only after its request really went out.
 - Web server and browser pull less and more often (data contract v38, all optional parameters, old callers see no change): `GET /sync/inbox?wait=<seconds>` holds until there is a new operation and answers `waited: true`; `GET /api/snapshot?since=<cursor>` returns only the topics that changed plus the keys of all topics (`partial`, `keys`, `cursor`), fetched every second by the browser with a full copy every minute; `GET /api/outbox/:opId?wait=<seconds>` holds until the receipt.
+
+### Deprecated (English)
+
+The compatibility kept only for older deployments, records and entry points below goes in a release after `0.2.0`. When the pre-upgrade check finds that this deployment still uses one, it says so without stopping the upgrade (`pre.deprecated_in_use` of `scripts/upgrade.sh --dry-run` and `scripts/deploy_bridge.sh --check-only`); `scripts/compat_report.py` marks these rows 将删除（0.2.0 之后）, and `--deprecated` counts them alone. What to do before then: 弃用预告 in docs/compat.md.
+
+- Nine compatibility branches no data needs any more: `codex-transport`, `codex-magpie-url`, `embedded-trace`, `local-state`, `removed-harness-runners`, `auto-retry-kind`, `fat-diff-index`, `steer-refused`, `policy-event-runners`; and an extension manifest naming the hook of a feature taken out still loading (`RETIRED_HOOKS` of `core/extensions.py`, `retired-hooks` in `compat_report`).
+- The 17 entry names from before the rename: `bin/lark_harness_bridge.py`, `lark_task_runner.py`, `bridge_service.py` and the other two-line shells (`old-bin-names` counts the service command line, crontab and boot hosting that still name one).
+- The old package name `harness_bridge`: `harness_bridge.py` at the repository root (`old-package-import` counts the personal extension files still using it).
+- The Manager's old unit name `lark-bridge-manager.service` (`OLD_UNIT` of `service/install.py`, `old-unit`).
+- The old setup script `scripts/setup_harness_bridge.sh`; use `./install`.
+- What the memory does for a rollback to a release before `memory_v2`: syncing what an older release wrote at every start (the part of `sync_legacy` in `core/memstore.py` that runs each time) and writing new entries back in the old format (`export_legacy`, `scripts/memory_migrate.py --export-legacy`). The one-time import from `principles.json` and `knowledge/` stays.
+- The transitional aliases for the old import paths `covey.app.<module>` once `app/` is split into subpackages: kept for one release after the split.
+- The web workbench's and the sync side's branches for older data contracts (the v37 memory page, the workspace and run-mode pages from before v43, the refusal stubs and the like): from this release the settings entry the Bridge pushes carries the data contract version (`contract`), and the version the page's sync answers report is logged; once every page in use reports the new one, they go after one more release's notice.
 
 ### Removed (English)
 

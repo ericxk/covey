@@ -207,6 +207,8 @@ def nodes_tab(state_dir, panel, now=None) -> dict:
         parts.append(f"可写 {writable} 台")
     if any(row["node"] for row in merged):
         parts.append(f"监控在线 {online} 台")
+    # ``items``, ``joins``: an older page's (before v46, old contract R4); retire when every page in use says ``contract`` 46 or newer
+    # (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告).
     return {"summary": " · ".join(parts), "items": [node_row(r) for r in rows], "joins": joins,
             "can_add": getattr(getattr(panel, "gateway", None), "tls", None) is not None,
             "rows": merged, "adding": adding, "can_add_device": devices.enabled(), **({"error": error} if error else {})}

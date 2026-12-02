@@ -92,6 +92,19 @@ class DeployScriptTests(DeployFixture):
         self.assertTrue(out["run_dir"].startswith(str(self.root / "bridge-deploy-")))
         self.assertFalse((self.data / "releases").exists())
 
+    def test_compatibility_code_the_next_release_removes_and_this_deployment_still_needs_is_said_never_stopping(self):
+        # 弃用预告: scripts/compat_report.py --deprecated in the checkout; a count above 0 is named, the check still passes.
+        (self.data / "harnesses.json").write_text(json.dumps({"harnesses": {"claude": {
+            "args": ["--claude-cmd", "/absolute/code/.local-state/claude/bin/claude"]}}}))
+        code, out = self.deploy("--check-only", "--workdir", str(self.workdir), "--profile", "bot", "--",
+                                "--sandbox", "danger-full-access")
+        self.assertEqual((code, out["ok"]), (0, True), out)
+        self.assertEqual(out["pre"]["deprecated_in_use"], ["local-state 1：harnesses.json 里 1 处路径在 .local-state 下"])
+        (self.data / "harnesses.json").write_text(json.dumps({"harnesses": {"claude": {"args": []}}}))
+        code, out = self.deploy("--check-only", "--workdir", str(self.workdir), "--profile", "bot", "--",
+                                "--sandbox", "danger-full-access")
+        self.assertEqual((code, out["pre"]["deprecated_in_use"]), (0, []), out)
+
     def test_the_live_manifests_old_names_for_the_butler_switches_are_no_difference_under_the_new_ones(self):
         # 2026-11-16: COVEY_MAIN_THREAD and the others became COVEY_BUTLER...; a manifest keeps what older releases read.
         live = {"LARK_BRIDGE_MAIN_THREAD": "1", "LARK_BRIDGE_MAIN_TRACKS": "1", "LARK_BRIDGE_MAIN_DISPATCH_CARD": "1",

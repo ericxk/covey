@@ -17,6 +17,9 @@ does what the page asked for).
   ``ack_fits``): what an operation changed rides on its acknowledgement, written by the page before the outbox row turns done (K5); a
   page that knows it answers with ``items_upserted`` when it wrote them, ``items_error`` when it did not (``ack_took``, ``ack_knows``),
   and a page that knows ``skip`` answers the inbox with ``skipping: true``.
+- What an older page does not say (``limits``, ``skipping``, ``items_upserted``) is probed for, not assumed: the data contract
+  handshake (``CONTRACT_VERSION`` in the ``settings`` item, ``contract_of`` an answer's) tells when every page in use is new enough
+  that a probe's fallback can go (docs/compat.md 弃用预告).
 """
 from __future__ import annotations
 
@@ -32,11 +35,17 @@ from covey.core import env as cenv
 from covey.core.state import read_object, write_json
 
 ENV = "COVEY_WEB"  # ``1``: on; anything else, unset too: off.
+# The data contract this Covey speaks (docs/web.md 数据约定 v58): pushed as ``contract`` in the ``settings`` item (app/web_settings.py);
+# a page's /sync answer may carry its own (``contract_of``), which app/web_sync.py logs when first heard and when it moves. The old
+# contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
+CONTRACT_VERSION = 58
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
 FOLDER = "web"
 LEDGER = "inbox.json"
 PUSH_SECONDS, POLL_SECONDS, FULL_SECONDS = 1.0, 0.5, 60.0
 BATCH_ITEMS, BATCH_BYTES = 500, 1_000_000  # Bytes as sent (UTF-8) to a page without ``limits`` (before v44): it refuses a body over 1 MiB.
+# The sizes for a page without ``limits`` (BATCH_BYTES, IMAGE_PART, IMAGE_OLD) are an old contract's: retire that fallback when every
+# page in use says ``contract`` 44 or newer (CONTRACT_VERSION, docs/compat.md 弃用预告).
 # v44: a page whose ``limits.body_bytes`` (its BODY_SIZE_LIMIT) is BIG_BODY or more gets batches of BATCH_SHARE of it, BATCH_MOST at
 # most (the hosting platform refuses a request over 12 MB; the page's default is 8 MB): fewer requests to a gateway that allows about 10 a second.
 BIG_BODY, BATCH_SHARE, BATCH_MOST = 2_000_000, 0.6, 5_000_000
@@ -224,6 +233,13 @@ def ack_knows(answer) -> bool:
 def _count(value) -> int:
     """``value`` as a count of bytes: a positive int (not a bool), else 0."""
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def contract_of(answer):
+    """The data contract version a page put in an answer (``contract``, a positive whole number); None when there is none (a page
+    from before the handshake) or it is not one."""
+    value = answer.get("contract") if isinstance(answer, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
 def limits_of(answer):

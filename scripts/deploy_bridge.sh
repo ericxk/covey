@@ -62,8 +62,9 @@
 # is fixed.
 # Without --ext-repo and personal extensions nothing changes.
 # Said, never stopping: "pre.switches_on", the switches on unset (core/switches.py DEFAULTS) in the checkout that were not
-# in the live release and the manifest does not set (an upgrade turns them on); "post.owner_todo", what covey_doctor lists
-# for this service to do by hand (its "todo").
+# in the live release and the manifest does not set (an upgrade turns them on); "pre.deprecated_in_use", the compatibility
+# code the next release removes that this deployment still needs ("<check> <count>[：<what>]", the checkout's
+# scripts/compat_report.py --deprecated); "post.owner_todo", what covey_doctor lists for this service to do by hand (its "todo").
 # Post-checks: a new `bridge started … release=<id>` line, two `ready event_key=` after it,
 # /proc/<pid>/cmdline runs the new release, covey_doctor --runtime-only exits 0, (reported only) what the
 # Feishu app lacks (bin/covey_app_setup.py check),
@@ -490,6 +491,17 @@ if live_dir and (live_dir / "covey").is_dir():
         switches_live = None
 if switches_live is not None:
     pre["switches_on"] = [name for name in switches_new if name not in switches_live]
+# Compatibility code the next release removes (scripts/compat_report.py --deprecated, CHANGELOG 弃用) that this deployment
+# still counts: said, never stopping. A checkout without the option (older) or a report that fails says nothing.
+if (repo / "scripts" / "compat_report.py").is_file():
+    try:
+        found = sh(["python3", "-B", "scripts/compat_report.py", "--state", str(S), "--harness-config", HARNESS_CONFIG,
+                    "--service-root", str(service_root), "--deprecated", "--json"], cwd=repo, timeout=300)
+        rows = json.loads(found.stdout) if found.returncode in (0, 1) else []
+    except (subprocess.TimeoutExpired, ValueError):
+        rows = []
+    pre["deprecated_in_use"] = [f"{row['check']} {row['count']}" + (f"：{row['detail']}" if row.get("detail") else "")
+                                for row in rows if isinstance(row, dict) and row.get("deprecated") and row.get("count")]
 old = before.get("status") or {}
 result.update(pre=pre, old={"generation": old.get("generation"), "pid": (old.get("process") or {}).get("pid")})
 blocked = [k for k in ("personal_problems", "restart_blockers", "creating_worktree", "proxy_sending",

@@ -428,6 +428,10 @@ if code or not result.get("ok"):
 say("部署前的检查都过了。")
 for line in (result.get("pre") or {}).get("personal_notes") or []:
     say(f"    提示：{line}")
+deprecated = (result.get("pre") or {}).get("deprecated_in_use") or []
+if deprecated:  # Said, never stopping (CHANGELOG 弃用; removed after scripts/compat_report.py RETIRES).
+    say(f"    提示：这个部署还在用下一版要删的兼容（CHANGELOG「Deprecated 弃用」）：{'；'.join(deprecated)}。"
+        "这次升级照常；在那一版之前按 docs/compat.md「弃用预告」处理掉")
 if args.dry_run:
     lark_cli_upgrade.note(env, say)
     say("--dry-run：什么都没换。去掉 --dry-run 就会部署 " + short(target) + "。")

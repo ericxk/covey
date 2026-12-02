@@ -185,6 +185,8 @@ def plan_of(env, ctx, chat, payload) -> dict:
     from covey.core.workspaces import RUN_MODES, resolve_binding
     harness, key, choice, effort, work_mode = model_choice(env, ctx, payload)
     repos = repos_of(env, ctx, payload)
+    # Old contract R2 (a page before v43 sends a workspace, a run mode or a device): retire the branch below when every page in use
+    # says ``contract`` 43 or newer (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告); a payload without them starts in the home.
     workspace, requested = str(payload.get("workspace") or ""), str(payload.get("run_mode") or "")
     run_mode = requested or "direct"
     if run_mode not in RUN_MODES:

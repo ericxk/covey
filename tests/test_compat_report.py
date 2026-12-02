@@ -63,6 +63,14 @@ class ReportTests(unittest.TestCase):
         self.state.mkdir(parents=True)
         self.services = Path(self.temp.name) / "data" / "bridge-services"
         self.alive = set()
+        # The user's home and crontab the deployment checks read (old-unit, old-bin-names): this test's own.
+        self.home = Path(self.temp.name) / "home"
+        self.home.mkdir()
+        self.crontab = ""
+        for patch in (mock.patch.dict(os.environ, {"HOME": str(self.home)}),
+                      mock.patch.object(compat.Facts, "crontab", lambda facts: self.crontab)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -94,7 +102,80 @@ class ReportTests(unittest.TestCase):
         code, rows = self.run_report()
         self.assertEqual(code, 0)
         self.assertEqual({name: row["verdict"] for name, row in rows.items()},
-                         {**{c.name: "可删" for c in compat.CHECKS}, "lock-recheck": "已删"})
+                         {**{c.name: "可删" for c in compat.CHECKS + compat.NOTICES}, "lock-recheck": "已删"})
+
+    def test_the_deprecated_checks_are_marked_in_both_outputs_and_run_alone(self):
+        # 弃用预告 (CHANGELOG Deprecated): what the first release after RETIRES removes.
+        self.assertEqual(compat.RETIRES, "0.2.0")
+        self.assertLessEqual(set(compat.DEPRECATED), {c.name for c in compat.CHECKS + compat.NOTICES})
+        self.write("../harnesses.json", {"claude": []})
+        self.register(["/absolute/python3", "/absolute/bin/lark_bridge.py"])
+        _, rows = self.run_report()
+        self.assertEqual({name: row["deprecated"] for name, row in rows.items() if row["deprecated"]},
+                         dict.fromkeys(compat.DEPRECATED, "将删除（0.2.0 之后）"))
+        _, rows = self.run_report("--deprecated")
+        self.assertEqual(list(rows), [c.name for c in compat.CHECKS + compat.NOTICES if c.name in compat.DEPRECATED])
+        out = io.StringIO()
+        with mock.patch.object(compat, "runner_alive", lambda run: False), redirect_stdout(out):
+            compat.main(["--state", str(self.state), "--service-root", str(self.services), "--deprecated"])
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), len(compat.DEPRECATED))
+        self.assertTrue(all(line.endswith("\t将删除（0.2.0 之后）") for line in lines), lines)
+        self.assertIn("可删\tlocal-state\tcore/paths.py (43e99b4)\t0\t将删除（0.2.0 之后）", lines)
+
+    def test_the_deployment_s_old_names_are_counted_where_it_still_starts_them(self):
+        _, rows = self.run_report()
+        self.assertEqual((rows["old-bin-names"]["verdict"], rows["old-bin-names"]["count"]), ("不知道", None))
+        self.register(["/absolute/python3", "-B", "/absolute/release/bin/lark_harness_bridge.py", "--state-dir", "/s"])
+        self.crontab = "@reboot cd / && /absolute/python3 -B /absolute/release/bin/bridge_service.py --root /r run\n"
+        unit = self.home / ".config" / "systemd" / "user" / "lark-bridge-manager.service"
+        unit.parent.mkdir(parents=True)
+        unit.write_text("[Service]\nExecStart=/absolute/python3 -B /absolute/release/bin/covey_service.py --root /r run\n")
+        boot = self.home / ".config" / "lark-bridge-service" / "boot.json"
+        boot.parent.mkdir(parents=True)
+        boot.write_text(json.dumps({"command": ["/absolute/python3", "/absolute/release/bin/covey_service.py"]}))
+        _, rows = self.run_report()
+        self.assertEqual((rows["old-unit"]["verdict"], rows["old-unit"]["count"], rows["old-unit"]["detail"]),
+                         ("还要留", 1, str(unit)))
+        self.assertEqual((rows["old-bin-names"]["count"], rows["old-bin-names"]["detail"]),
+                         (2, "服务命令行：lark_harness_bridge.py；crontab：bridge_service.py"))
+        self.crontab = None
+        self.assertEqual(self.run_report()[1]["old-bin-names"]["verdict"], "不知道")
+        self.crontab = ""
+        unit.unlink()
+        self.register(["/absolute/python3", "-B", "/absolute/release/bin/covey_bridge.py"])
+        _, rows = self.run_report()
+        self.assertEqual({name: rows[name]["count"] for name in ("old-unit", "old-bin-names")},
+                         {"old-unit": 0, "old-bin-names": 0})
+        # A personal extension (<data home>/extensions/) that imports the old package name or patches a name under it.
+        mine = self.state.parent / "extensions" / "mine" / "covey_mine"
+        mine.mkdir(parents=True)
+        (mine / "hook.py").write_text("from harness_bridge.core import state\n")
+        (mine / "test_hook.py").write_text("import covey\npatch = mock.patch('harness_bridge.app.topics.now')\n")
+        (mine / "fine.py").write_text("import covey  # harness_bridge_x\nname = 'harness_bridge'\n")
+        (mine / "node_modules").mkdir()
+        (mine / "node_modules" / "x.py").write_text("import harness_bridge\n")
+        row = self.run_report()[1]["old-package-import"]
+        self.assertEqual((row["verdict"], row["count"], row["detail"]),
+                         ("还要留", 2, f"{mine / 'hook.py'} {mine / 'test_hook.py'}"))
+
+    def test_an_enabled_extension_naming_a_retired_hook_is_counted(self):
+        self.assertEqual(self.run_report()[1]["retired-hooks"]["verdict"], "不知道")  # No manifest: no release.
+        release = self.release("aaaaaaa4-bbbbbbb4")
+        (release / "bin").mkdir()
+        (release / "extensions").mkdir()
+        (release / "extensions" / "enabled").write_text("covey_ext\n")
+        folder = release / "extensions" / "covey_ext"
+        folder.mkdir()
+        (folder / "manifest.py").write_text("HOOKS = {'dashboard_entry': 'covey_ext.entry', 'claude_turn': 'covey_ext.t'}\n")
+        self.register(["/absolute/python3", "-B", str(release / "bin" / "covey_bridge.py")])
+        row = self.run_report()[1]["retired-hooks"]
+        self.assertEqual((row["verdict"], row["count"], row["detail"]), ("还要留", 1, "covey_ext：dashboard_entry"))
+        (folder / "manifest.py").write_text("HOOKS = {'claude_turn': 'covey_ext.t'}\n")
+        self.assertEqual(self.run_report()[1]["retired-hooks"]["count"], 0)
+        (folder / "manifest.py").write_text("HOOKS = dict(claude_turn='covey_ext.t')\n")
+        row = self.run_report()[1]["retired-hooks"]
+        self.assertEqual((row["verdict"], row["detail"]), ("不知道", "读不到扩展的 HOOKS：covey_ext"))
 
     def test_a_harness_config_it_cannot_read_leaves_its_checks_unknown(self):
         # The service's --harness-config can be anywhere: none next to the state directory is not none at all.

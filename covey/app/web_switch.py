@@ -144,6 +144,8 @@ def _label(app, choices, key, topic) -> str:
     return str(entry.get("label") or f"{app.spec.title} · {topic.get('model') or '默认模型'}")
 
 
+# Old contract R2 (a page before v43 moves a topic to another workspace or run mode): retire when every page in use says
+# ``contract`` 43 or newer (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告), with the ``workspace``, ``run_mode`` facts of the switch view.
 def _place(env, ctx, chat, current, workspace, mode, harness, choice):
     """None for where the topic runs now, else {workspace, workdir, run_mode, branch}; ValueError for one the page may not choose."""
     from covey.app.web_launch import workspace_config

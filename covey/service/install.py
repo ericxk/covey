@@ -44,7 +44,9 @@ def systemd_unit(root):
 
 
 UNIT = 'covey-manager.service'
-OLD_UNIT = 'lark-bridge-manager.service'  # What earlier releases installed; a machine that has it keeps it (no stop and swap).
+# compat(a61792e): what earlier releases installed; a machine that has it keeps it (no stop and swap); retire when no
+# machine has its unit file (compat_report: old-unit)
+OLD_UNIT = 'lark-bridge-manager.service'
 
 
 def unit_name():

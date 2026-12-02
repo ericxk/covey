@@ -806,8 +806,10 @@ class WebSettings:
         labels = {**LABELS, **PAGE_LABELS, PROXY_TAB: PROXY_LABEL}
         tabs = [*tabs, *([PROXY_TAB] if self.proxy_panel() is not None else [])]
         # ``ops``: the page's operations this Covey does (core/web_sync.py KINDS, data contract v34), so a page shows a button only
-        # for what is done (收尾、停止 of a project, 不对 on a memory line) and an older Covey's page stays as it was.
-        data = {"tabs": [{"key": tab, "label": labels[tab]} for tab in tabs], "feishu": self.feishu(), "ops": page_ops(ctx.state_dir)}
+        # for what is done (收尾、停止 of a project, 不对 on a memory line) and an older Covey's page stays as it was. ``contract``: the
+        # data contract version this Covey speaks (core/web_sync.py CONTRACT_VERSION), so a page knows which Covey it shows.
+        data = {"tabs": [{"key": tab, "label": labels[tab]} for tab in tabs], "feishu": self.feishu(), "ops": page_ops(ctx.state_dir),
+                "contract": web_sync.CONTRACT_VERSION}
         read = {}  # What the parts built now share: the butler's settings and the model choices, read once.
 
         def shared(name, load):
@@ -826,7 +828,9 @@ class WebSettings:
                  REPOS: lambda: self.repos(ctx, now, background),
                  NODES: lambda: self.nodes(ctx),
                  PROXY_TAB: lambda: web_panels.proxy_tab(ctx, self.proxy_panel(), row, LIMIT),
-                 WORKSPACE: lambda: self.workspaces(ctx, settings()),  # The old 工作区 page, for a page that still draws it (v43: ``repos`` is the tab now).
+                 # The old 工作区 page, for a page that still draws it (v43: ``repos`` is the tab now). Old contract R2: retire when every
+                 # page in use says ``contract`` 43 or newer (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告), with change_workspace_* below.
+                 WORKSPACE: lambda: self.workspaces(ctx, settings()),
                  HOME: lambda: self.home(ctx)}  # The home block (v52), no tab.
         sources = self.part_sources(ctx)
         done = threading.Event()  # Set once this build has gone on: a part that ends after it is late.
@@ -1243,6 +1247,9 @@ class WebSettings:
         _update_settings(ctx.state_dir, changes)
         return panel_rules.saved_notice(kind)
 
+    # Old contract R4 (the refusals below and change_untrust, change_redaction, change_terms, change_group, change_free: rows and
+    # operations of pages drawn before they were taken out): retire each with the page code that still sends it (web/ R3, R4) once
+    # every page in use says a ``contract`` without it (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告); CHANGES and the page's SETTINGS_WHATS go in step.
     def change_row(self, ctx, payload) -> str:
         kind, option = str(payload.get("kind") or ""), payload.get("option")
         if kind in WORKSPACE_KINDS:  # The 工作区 and 运行方式 rows on a page drawn before they were taken out.
@@ -1293,6 +1300,8 @@ class WebSettings:
         """A group's 免@, from a page drawn before the 群聊 page was taken out (T987): refused."""
         raise ValueError(GROUPS_RETIRED)
 
+    # Old contract R2 (the old 工作区 page's 添加、移除、清理 and 保存用途 above): retire when every page in use says ``contract``
+    # 43 or newer (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告), with the WORKSPACE part of snapshot.
     def change_workspace_add(self, ctx, payload) -> str:
         """添加 by the path typed (or ``设备别名:路径``), the card's ``add_workspace``: the directory checked for at most 5 seconds. A
         directory with ``.git`` goes into the repository map as well (v43)."""
