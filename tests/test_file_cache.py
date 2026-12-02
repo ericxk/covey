@@ -155,6 +155,25 @@ class HotPathTest(CacheCase):
         self.assertEqual(cache.state()["bytes"], 0)
 
 
+class HotTest(CacheCase):
+    def test_only_a_file_read_look_after_look_is_looked_at_every_second(self):
+        now = [100.0]
+        cache = file_cache.Cache(clock=lambda: now[0])
+        path = self.folder / "a.json"
+        cache.stamp(path)
+        cache.stamp(path)  # The same look again: not hot.
+        entry = cache.entries[str(path)]
+        self.assertFalse(entry.hot(now[0]))
+        now[0] += 60  # The full pass, a minute later: still not.
+        cache.stamp(path)
+        self.assertFalse(entry.hot(now[0]))
+        now[0] += 1  # The quick look, every second: hot.
+        cache.stamp(path)
+        self.assertTrue(entry.hot(now[0]))
+        now[0] += file_cache.HOT_FOR
+        self.assertFalse(entry.hot(now[0]))
+
+
 class WriteReadsTheDiskTest(CacheCase):
     def test_a_write_inside_the_scope_reads_the_disk_not_the_copy(self):
         from covey.core.state import update_json

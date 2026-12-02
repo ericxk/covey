@@ -21,9 +21,10 @@ from pathlib import Path
 
 from covey.core import storage_watch
 
-HOT_EVERY = 1.0  # A file read in the last HOT_FOR seconds is looked at this often.
+HOT_EVERY = 1.0  # A file read again within HOT_FOR seconds of its last read, and lately, is looked at this often (the quick look's).
 HOT_FOR = 15.0
-COLD_EVERY = 30.0  # One read less lately, this often (the web page's full pass reads each topic's once a minute).
+COLD_EVERY = 60.0  # Any other, this often: the web page's full pass reads each topic's once a minute, and stat-ed them as often.
+SAME_LOOK = 0.5  # Reads closer than this are one look's (a step reads one file several times): they do not make it hot.
 LIST_EVERY = 30.0  # A folder is listed again when its stamp moves, and this often whatever it says.
 EVICT = 600.0  # Forgotten this long after its last use.
 TICK = 0.5  # The thread's rounds.
@@ -36,7 +37,7 @@ _tokens = itertools.count(1)
 
 
 class _Entry:
-    __slots__ = ("stamp", "data", "has_data", "want_data", "names", "listed_at", "checked_at", "used_at")
+    __slots__ = ("stamp", "data", "has_data", "want_data", "names", "listed_at", "checked_at", "used_at", "gap")
 
     def __init__(self, now):
         self.stamp = None  # (inode, mtime_ns, size) as last seen; None: not there; a negative inode: this process wrote it since.
@@ -47,6 +48,10 @@ class _Entry:
         self.listed_at = 0.0
         self.checked_at = now
         self.used_at = now
+        self.gap = None  # Between its last two looks' reads; None: read once so far.
+
+    def hot(self, now):
+        return self.gap is not None and self.gap < HOT_FOR and now - self.used_at < HOT_FOR
 
 
 def _written(size):
@@ -110,7 +115,8 @@ class Cache:
         if entry is None:
             entry = self.entries[key] = _Entry(now)
             return entry, True
-        entry.used_at = now
+        if now - entry.used_at > SAME_LOOK:
+            entry.gap, entry.used_at = now - entry.used_at, now
         return entry, False
 
     def stamp(self, path):
@@ -222,7 +228,7 @@ class Cache:
                         self.total -= len(entry.data)
                     del self.entries[key]
                     continue
-                every = HOT_EVERY if now - entry.used_at < HOT_FOR else COLD_EVERY
+                every = HOT_EVERY if entry.hot(now) else COLD_EVERY
                 if now - entry.checked_at >= every:
                     due.append((key, entry))
         self.rounds += 1
