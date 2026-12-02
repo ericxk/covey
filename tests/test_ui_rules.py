@@ -1288,6 +1288,10 @@ class PinnedSidebarTest(unittest.TestCase):
         bits = self.read("PinBits.tsx")
         self.assertNotIn("PinOff", bits)
         self.assertIn("在侧栏最上面的「置顶」里", bits)
+        # 钉一下侧栏不抖（主人 2026-12-02 反馈）：点的那行留在鼠标底下，这一下的挪动不滑动
+        self.assertIn("holdStill(STILL_MS);", bits)
+        self.assertIn("if (Math.abs(moved) >= 1) box.scrollTop += moved;", bits)
+        self.assertIn("bootQuiet() || heldStill()", self.read("flip.ts"))
         self.assertIn("if (pins.length) sections.push({ key: 'pinned', label: '置顶', rows: pins.map(recentRow) });", self.read("topicsList.ts"))
 
 

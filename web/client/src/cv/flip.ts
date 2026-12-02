@@ -15,6 +15,14 @@ export const FLIP_MAX_ADDED = 8;
 export const flipAnimates = (before: number, added: number, quiet: boolean): boolean => before > 0 && added <= FLIP_MAX_ADDED && !quiet;
 
 const MS = 200;
+
+/** 自己点的那一下引起的挪动（置顶、取消置顶：置顶区多一行、少一行，T1173 主人反馈“钉一下画面抖一下”）：这段时间里的变化只记新位置、
+ *  不滑动；点的那一行由调用方留在鼠标底下（PinBits.tsx keepInPlace） */
+let stillUntil = 0;
+export function holdStill(ms: number): void {
+  if (typeof performance !== 'undefined') stillUntil = Math.max(stillUntil, performance.now() + ms);
+}
+const heldStill = (): boolean => typeof performance !== 'undefined' && performance.now() < stillUntil;
 const EASE = 'cubic-bezier(.22,1,.36,1)';
 const ID = 'cv-flip';
 
@@ -80,7 +88,7 @@ export function useFlip<T extends HTMLElement>(selector: string, enabled = true)
       for (const el of els) for (const a of el.getAnimations()) if (a.id === ID) a.cancel();
       const now: Map<Element, number> = offsets(box, els);
       const added: number = els.reduce((n: number, el: Element) => (last.has(el) ? n : n + 1), 0);
-      if (animate && flipAnimates(lastEls.length, added, bootQuiet())) {
+      if (animate && flipAnimates(lastEls.length, added, bootQuiet() || heldStill())) {
         for (const { el, dy } of moves(last, now, Math.max(box.clientHeight, 400) * 1.5)) {
           const a: Animation = dy === null
             ? el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MS, easing: 'ease-out' })
