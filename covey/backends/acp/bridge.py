@@ -661,8 +661,8 @@ def run_turn(request, agent, model):
         spent, limit_said = errors.quota(agent, [*errors.parts(exc), stderr], time.time())
         status, code = "failed", "quota_exhausted" if spent else errors.classify(agent, words, exc.code, stderr)
         said = str(exc)
-    except ValueError as exc:  # A model the session does not offer.
-        status, code, detail = "failed", "root_failed", str(exc)
+    except ValueError as exc:  # A model the session does not offer, or one the agent would not change to.
+        status, code, detail = "failed", "model_unavailable", str(exc)
     except Exception as exc:  # A stop or the time limit (raised as before when there is no verified reply), the process failing.
         status, code = turn_outcome.ended(exc, state, status, why=turn.stopping)
     finally:

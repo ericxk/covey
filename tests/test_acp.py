@@ -304,7 +304,7 @@ class ModelTests(AcpCase):
     def test_a_model_the_session_does_not_offer_fails_the_turn_before_the_prompt(self):
         result, *_ = self.run_acp(ctx=dataclasses.replace(self.ctx, model="fake/nope"))
         self.assertTrue(result.is_error)
-        self.assertEqual(result.outcome.error_code, "root_failed")
+        self.assertEqual(result.outcome.error_code, "model_unavailable")  # Its card says to switch: a retry never gets it.
         self.assertIn("没有模型 nope", result.failure_detail)
         self.assertEqual(self.requests("session/prompt"), [])
 
@@ -749,6 +749,19 @@ class NegotiationTests(AcpCase):
         self.scenario("ask")  # Not live: never approved as a permission, cancelled.
         result, *_ = self.turn(ctx=dataclasses.replace(self.ctx, skip_permissions=True))
         self.assertIn("选的是：cancelled", result.text)
+
+    def test_agys_own_form_asks_the_fields_title_and_takes_the_chosen_option(self):
+        # agy 1.5.22's ask_question as it came over ACP (the client had said elicitation.form): the message only says a
+        # question is coming, the question is the field's title, a free answer beside it.
+        params = {"sessionId": "s", "toolCallId": "call_1", "mode": "form", "message": "The agent has a question.",
+                  "requestedSchema": {"type": "object", "properties": {
+                      "q1": {"type": "string", "title": "Choose a color:", "oneOf": [{"const": "1", "title": "RED"},
+                                                                                       {"const": "2", "title": "BLUE"}]},
+                      "q1_other": {"type": "string", "title": "Other", "description": "Optional free-form answer to: Choose a color:"}}}}
+        questions, fields = acp_control.form_questions(params)
+        self.assertEqual([(q["question"], [o["label"] for o in q["options"]]) for q in questions], [("Choose a color:", ["RED", "BLUE"])])
+        self.assertEqual(acp_control.form_content(fields, {"0": {"answers": ["BLUE"]}}), {"q1": "2"})
+        self.assertEqual(acp_control.form_content(fields, {"0": {"answers": ["GREEN"]}}), {"q1_other": "GREEN"})
 
     def test_a_form_answer_is_checked_against_what_the_form_takes(self):
         params = {"mode": "form", "message": "m", "requestedSchema": {"type": "object", "required": ["a"], "properties": {

@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import queue
+import re
 import threading
 import uuid
 
@@ -24,7 +25,10 @@ from covey.core.steer import SteerRefused, refuse_steer, steer_text
 
 STEER_WAIT = 15  # Seconds a supplement waits for the agent's answer to it.
 MAX_QUESTIONS = 4  # A form with more is declined: a card asks at most this many.
-COMPANION = ("_custom", "__other", "_other")  # A choice's own free answer beside it (claude-agent-acp's "Other").
+COMPANION = ("_custom", "__other", "_other")  # A choice's own free answer beside it (claude-agent-acp's "Other", agy's).
+# A form's message that only says a question is coming (agy: "The agent has a question.", its question in the field's
+# title; claude-agent-acp's for several): the field's own words are the question then.
+GENERIC = re.compile(r"^(?:The agent has (?:a question|\d+ questions)|Please answer the following questions)\.?$", re.I)
 YES, NO = "是", "否"
 
 
@@ -72,7 +76,8 @@ def form_questions(params):
     for index, key in enumerate(keys):
         spec = props[key]
         title = str(spec.get("title") or "").strip()
-        words = str(spec.get("description") or "").strip() or (message if len(keys) == 1 else "") or title or key
+        said = message if len(keys) == 1 and not GENERIC.match(message) else ""
+        words = str(spec.get("description") or "").strip() or said or title or (message if len(keys) == 1 else "") or key
         choice = _options(spec)
         companion = next((key + end for end in COMPANION if key + end in props), "")
         question = {"id": str(index), "question": words[:2000], "header": (title or "补充信息")[:40],
