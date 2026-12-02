@@ -6,6 +6,7 @@ import fcntl
 import importlib.util
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -100,6 +101,28 @@ class LandTest(unittest.TestCase):
         self.assertEqual(self.result("b")["commit"], run("rev-parse", "origin/main", cwd=self.clone).strip())
         self.assertEqual(land.queued(land.home(self.clone)), [])
         self.assertEqual(run("for-each-ref", "refs/land", cwd=self.clone), "")
+
+    def test_a_landed_batch_starts_the_configured_hook_once_and_none_without_one(self):
+        self.hand_in(self.topic("a", **{"x.txt": "x\n"}))
+        self.assertEqual(land.drive(cwd=self.clone), 0)
+        self.assertFalse((land.home(self.clone) / "hook.log").exists())  # Unset: nothing runs.
+        out = self.root / "hook.out"
+        run("config", land.HOOK, f"sh -c 'echo {{commit}} {{batch}} {{tested}} >> {out}'", cwd=self.clone)
+        self.hand_in(self.topic("b", **{"y.txt": "y\n"}))
+        self.assertEqual(land.drive(cwd=self.clone), 0)
+        head = run("rev-parse", "origin/main", cwd=self.clone).strip()
+        for _ in range(100):
+            if out.exists() and out.read_text().strip():
+                break
+            time.sleep(0.05)
+        self.assertEqual(out.read_text().split(), [head, "topic-b", "1"])
+        self.assertIn("hook.out", (land.home(self.clone) / "hook.log").read_text())
+
+    def test_a_hook_that_cannot_start_leaves_the_batch_landed(self):
+        run("config", land.HOOK, "/nonexistent/hook {commit}", cwd=self.clone)
+        self.hand_in(self.topic("a", **{"x.txt": "x\n"}))
+        self.assertEqual(land.drive(cwd=self.clone), 0)
+        self.assertEqual(self.result("a")["state"], "merged")
 
     def test_a_branch_that_conflicts_goes_back_and_the_others_land(self):
         first, second = self.topic("a", **{"a.txt": "one\nTWO\n"}), self.topic("b", **{"a.txt": "one\n2\n"})

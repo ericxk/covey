@@ -2,7 +2,7 @@
 
 名词以 [docs/glossary.md](docs/glossary.md) 为准：界面、提示词只用表里的中文名。
 
-默认主干是 `main`，GitHub `ericxk/covey` 是准源。改动在分支上做；开发完成并跑完适用检查（见下文「怎么挑测试」）后，先同步最新 `main`，再快进合并进 `main` 并推到 GitHub，不 force 推送，也不覆盖别人的提交。在仓库管理员的机器上并行改这个仓库的话题，不自己 rebase、推 `main`：用 `python3 -B scripts/land.py submit --why "<原因>"` 交卷，它整批跑一次全量、绿了快进推 `main`；被打回就按结果里写的冲突文件或失败测试修好再交（[批量合入](docs/testing.md#批量合入)）。`main` 有规则集保护：谁都不能强推或删除；只有仓库管理员能直接推，其他协作者（包括替他们干活的 Coding Agent）推自己的分支、向 `main` 开 PR，CI 全过且仓库主人批准（`.github/CODEOWNERS`）后再合并。检查存在已确认的基线失败时，记录验证结果和限制，不把它说成全部通过。GitHub Actions（`.github/workflows`）在 `main` 上跑测试，红了先修。
+默认主干是 `main`，GitHub `ericxk/covey` 是准源。改动在分支上做；开发完成并跑完适用检查（见下文「怎么挑测试」）后，先同步最新 `main`，再快进合并进 `main` 并推到 GitHub，不 force 推送，也不覆盖别人的提交。在仓库管理员的机器上并行改这个仓库的话题，不自己 rebase、推 `main`：用 `python3 -B scripts/land.py submit --why "<原因>"` 交卷，它整批跑一次全量、绿了快进推 `main`；被打回就按结果里写的冲突文件或失败测试修好再交（[批量合入](docs/testing.md#批量合入)）。交卷和等结果都在前台跑，没等到就再前台跑 `land.py wait`，不 `sleep` 轮询。克隆配了合入后的钩子（`git config --get covey.land-hook` 非空，见同一节）时，合入后的钉版本和上线由钩子做，话题不再自己钉 `core.lock`、部署：合入了就收尾，回复里说改动随自动上线生效。`main` 有规则集保护：谁都不能强推或删除；只有仓库管理员能直接推，其他协作者（包括替他们干活的 Coding Agent）推自己的分支、向 `main` 开 PR，CI 全过且仓库主人批准（`.github/CODEOWNERS`）后再合并。检查存在已确认的基线失败时，记录验证结果和限制，不把它说成全部通过。GitHub Actions（`.github/workflows`）在 `main` 上跑测试，红了先修。
 
 贡献者和 Coding Agent 都照下面几条做：
 

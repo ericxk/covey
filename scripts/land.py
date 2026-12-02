@@ -25,6 +25,8 @@ What it does (docs/testing.md 批量合入):
   only the failed modules on longer prefixes of the batch (bisection), sends back the first branch that brings a
   failure in, with the tests it breaks, and starts the batch again without it. A failure that does not come back
   where the full run had it is a loaded machine's chance (named as ``flaky``; the batch lands).
+- Landed: the command ``git config covey.land-hook`` names, if any, starts detached (HOOK, ``fire_hook``): the owner's
+  machine has its release follow main with it (docs/testing.md 批量合入).
 """
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -44,6 +47,10 @@ STATE = "covey-land"  # Under the shared git directory.
 MAP = "tests/test_map.json"
 WAIT = 540  # Seconds submit and wait wait by default: under a shell tool's ten minutes.
 REMOTE, MAIN = "origin", "main"
+# A command run after each batch lands (docs/testing.md 批量合入), as `git config covey.land-hook '<command>'` in the clone
+# sets it: unset, nothing runs. Filled in: {commit} (main's new head), {batch} (the names, comma separated) and {tested}
+# (1: this very commit passed the full suite in the batch, 0: it did not, or the batch moved onto a newer main).
+HOOK = "covey.land-hook"
 # unittest's lines as test_map.py prints them: "FAIL: name (test_x.Case.test_y)", and a module whose child process
 # ended without its report "ERROR: test_x (exit code 3)".
 FAILED = re.compile(r"^(?:FAIL|ERROR): (?:.*?\((test_\w+(?:\.\w+)+)\)|(test_\w+) \()", re.M)
@@ -224,6 +231,29 @@ def culprit(batch: Path, applied, failed: set[str], why: str) -> tuple[int, set[
     return (high - 1, seen) if seen else None
 
 
+def fire_hook(state, head, names, *, tested, cwd=None):
+    """Start the HOOK command, if set, detached from the driver (which goes on with the next batch) in the clone's
+    main checkout, its output appended to covey-land/hook.log. One that cannot start is a line in driver.log: the batch
+    has landed all the same. Returns the process, or None."""
+    command = git("config", "--get", HOOK, cwd=cwd, check=False).strip()
+    if not command:
+        return None
+    fill = {"{commit}": head, "{batch}": ",".join(names), "{tested}": "1" if tested else "0"}
+    try:
+        args = shlex.split(command)
+        for key, value in fill.items():
+            args = [arg.replace(key, value) for arg in args]
+        where = state.parent.parent  # <clone>/.git/covey-land -> the clone's main checkout.
+        with open(state / "hook.log", "a") as log:
+            log.write(f"{now()} {shlex.join(args)}\n")
+            log.flush()
+            return subprocess.Popen(args, cwd=where, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+    except (OSError, ValueError) as error:
+        print(f"land hook not started: {error}", flush=True)
+        return None
+
+
 def drive(cwd=None, why_prefix="批量合入") -> int:
     """Batches until the queue is empty; 0, or 0 at once when another driver runs."""
     state = home(cwd)
@@ -293,6 +323,7 @@ def drive(cwd=None, why_prefix="批量合入") -> int:
             for entry, commit in applied:  # Moved onto a newer main, the entries' own commits have new ids.
                 finish(state, entry, "merged", cwd=cwd, commit=head if moved_onto else commit, batch=names,
                        **({**notes, "moved_onto_newer_main": True} if moved_onto else notes))
+            fire_hook(state, head, names, tested=passed and not moved_onto, cwd=cwd)
     finally:
         with contextlib.suppress(OSError):
             fcntl.flock(lock, fcntl.LOCK_UN)
