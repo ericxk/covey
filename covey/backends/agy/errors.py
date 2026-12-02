@@ -1,5 +1,7 @@
 """What agy's failures mean in Covey's failure codes (``error_code``, ``outcome``), and what a failed turn says of
-them: its title's words, agy's own words and a spent quota's reset (``failed_turn``)."""
+them: its title's words, agy's own words and a spent quota's reset (``failed_turn``).
+
+``error_code`` reads agy's table of core/failure_rules.py (``CODES``); ``reset_of`` is core/limit_reset.py reset_after."""
 from __future__ import annotations
 
 import dataclasses
@@ -7,6 +9,8 @@ import re
 
 from covey.backends.agy import accounts
 from covey.core.failure import said_of
+from covey.core.failure_rules import Rules, rule
+from covey.core.limit_reset import reset_after
 from covey.core.process import device_of
 from covey.core.quota_hold import clock
 from covey.core.result import MAX_REPLY_BYTES
@@ -38,8 +42,18 @@ POLICY_RE = re.compile(r"\bsafety\b|prohibited.?content|blocklist|recitation|\bs
 # (--model "gemini-4-neon" --effort "xhigh"): --effort is not supported for model …' once its list lost the model;
 # 'unknown model key MODEL_PLACEHOLDER_M535: model not found' resuming a conversation of a model gone). T872.
 MODEL_RE = re.compile(r"invalid model selection|unknown model key|model not found", re.I)
+# What agy's error names, the first row that matches (``error_code``): a login (never retried), a safety block, a model
+# the account cannot use, a spent quota (never retried), a limit or a quota that resets by itself, a passing server fault.
+CODES = Rules((
+    rule("authentication_error", AUTH_RE),
+    rule("policy_refusal", POLICY_RE),
+    rule("model_unavailable", MODEL_RE),
+    rule("quota_exhausted", QUOTA_RE, unless=WINDOW_RE),
+    rule("rate_limited", LIMIT_RE, QUOTA_RE),
+    rule("server_fault", FAULT_CODES, FAULT_RE),
+))
 LONG_RESET = 6 * 3600  # A quota back later than this is a spent one, not a passing limit (app/turns/auto_retry.py MAX_RESET_WAIT).
-RESET_RE = re.compile(r"\b(?:reset|refresh)\w*\s+(?:after|in)\s+((?:\d+\s*[dhms]\s*)+)", re.I)
+reset_of = reset_after  # When the quota a failure's words name is back (backends/agy/runtime.py reads it by this name).
 UNSAID = ("root_failed", "process_exit", "root_incomplete", "output_missing")  # Codes that say nothing of their own.
 RETRIED = ("rate_limited", "server_fault")  # What app/turns/auto_retry.py retries, of what error_code says.
 
@@ -48,20 +62,8 @@ def error_code(error):
     """The failure code agy's ``result.error`` names, '' for none of these: a login (never retried), a safety block
     (``policy_refusal``), a model the account cannot use (``model_unavailable``), a spent quota (never retried), a limit
     or a quota that resets by itself (``rate_limited``), a passing server fault (``server_fault``); the last two are
-    what app/turns/auto_retry.py retries."""
-    if AUTH_RE.search(error):
-        return "authentication_error"
-    if POLICY_RE.search(error):
-        return "policy_refusal"
-    if MODEL_RE.search(error):
-        return "model_unavailable"
-    if QUOTA_RE.search(error) and not WINDOW_RE.search(error):
-        return "quota_exhausted"
-    if LIMIT_RE.search(error) or QUOTA_RE.search(error):
-        return "rate_limited"
-    if FAULT_CODES.search(error) or FAULT_RE.search(error):
-        return "server_fault"
-    return ""
+    what app/turns/auto_retry.py retries (``CODES``)."""
+    return CODES.first(error)
 
 
 def stream_outcome(rows, rc, cancel_event):
@@ -120,14 +122,6 @@ def outcome(rows, rc, stderr, cancel_event):
         said = error_code(error_words(rows, stderr))
         code = said if said in ("policy_refusal", "model_unavailable") else code
     return status, code
-
-
-def reset_of(words, now):
-    """When the quota ``words`` say is back ("Resets in 157h33m41s", "reset after 4h12m"), epoch seconds; None."""
-    found = RESET_RE.search(str(words or ""))
-    units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
-    seconds = sum(int(n) * units[u.lower()] for n, u in re.findall(r"(\d+)\s*([dhms])", found.group(1), re.I)) if found else 0
-    return now + seconds if seconds > 0 else None
 
 
 def failure_words(ctx, code, words, reset, now) -> str:

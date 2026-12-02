@@ -16,6 +16,7 @@ from covey.core.limit_reset import FAULT_STATUSES, account_fault
 from covey.core.protocol import retry_note, retry_reason
 from covey.core.result import MAX_REPLY_BYTES, is_identifier
 from covey.core.failure import said_of
+from covey.core.failure_rules import Rules, rule
 from covey.core.text import safe_text
 from covey.core.ttft import FirstToken
 
@@ -38,6 +39,16 @@ SPENT = re.compile(r"quota exceeded|billing details|insufficient_quota|upgrade t
 POLICY = frozenset({"cyberpolicy", "biopolicy", "misalignmentpolicyviolation", "invalidprompt"})
 REFUSED = re.compile(r"\binvalid prompt\b|flagged as potentially violating", re.I)
 MISSING_MODEL = frozenset({"modelnotfound"})  # The model is not this account's (or no longer anyone's).
+# What an error's variant (its name as ``codex_failure_code`` has it), its HTTP status or its words say, the first row that
+# matches: a refused login, a policy block, a missing model, a limit, a passing fault, a connection that failed or dropped.
+CODES = Rules((
+    rule("authentication_error", typed=("unauthorized", 401, 403)),
+    rule("policy_refusal", REFUSED, typed=POLICY),
+    rule("model_unavailable", typed=MISSING_MODEL),
+    rule("rate_limited", typed=(*LIMITED, 429)),
+    rule("server_fault", typed=FAULTED),
+    rule("transport_error", typed=CONNECTION),
+))
 LOGGED_CHARS = 400  # Of the error's own words, for the run's log (``backend_failure``) only.
 
 
@@ -75,20 +86,15 @@ def codex_failure_code(error):
     if status == 403 and gateways.quota_text(message):
         # A gateway's spent daily quota.
         return "quota_exhausted"
-    if name == "unauthorized" or status in {401, 403}:
-        return "authentication_error"
-    if name in POLICY or REFUSED.search(message):
-        return "policy_refusal"
-    if name in MISSING_MODEL:
-        return "model_unavailable"
-    if name in LIMITED or status == 429:
-        return "quota_exhausted" if SPENT.search(message) else "rate_limited"
-    if name in FAULTED or (name in CONNECTION and (status is None or status in FAULT_STATUSES)):
+    code = CODES.first(message, name, status)
+    if code == "rate_limited":
+        return "quota_exhausted" if SPENT.search(message) else code
+    if code == "transport_error" and (status is None or status in FAULT_STATUSES):
+        code = "server_fault"  # A connection that failed or dropped with no status, or with a fault's.
+    if code == "server_fault":
         # A gateway's lost sign-in or spent quota said with a 5xx is the account's, not a passing fault (T784).
-        return account_fault(message) or "server_fault"
-    if name in CONNECTION:
-        return "transport_error"
-    return "root_failed"
+        return account_fault(message) or code
+    return code or "root_failed"
 
 
 def error_kind(error) -> str:

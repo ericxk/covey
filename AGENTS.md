@@ -484,6 +484,7 @@
 | `core/env.py` | Environment variable names: `COVEY_<X>` is the name, `LARK_BRIDGE_<X>` the old one that still works |
 | `core/extensions.py` | Optional extension packages: which are enabled, where they are found, the data and features they add |
 | `core/failure.py` | Why a turn did not succeed and what can be done next, in plain words |
+| `core/failure_rules.py` | What a failure's words, or the structured code it came with, mean in Covey's failure codes or in a reason of … |
 | `core/file_cache.py` | The Bridge's copy of the small files its web page and boards look at on every pass (the page's config … |
 | `core/file_lock.py` | Explicit host-local lock files |
 | `core/first_import.py` | 首次导入, its first part (no model, nothing sent to Feishu) |
@@ -546,6 +547,7 @@
 | `core/policy_feed.py` | Validate metadata-only policy observations and bind them to a single task interval |
 | `core/policy_process.py` | Stop one identity-checked task tree, including children with their own sessions |
 | `core/principles.py` | The owner's principles |
+| `core/private_home.py` | A HOME of its own for a CLI's run (a whole HOME, or a Harness's directory like CODEX_HOME) |
 | `core/process.py` | Which processes belong to whom |
 | `core/process_env.py` | Environment for backend child processes, and on/off switches read from the environment |
 | `core/procfs.py` | A process's /proc/<pid>/stat and this boot's id, read one way for every reader in the package |

@@ -2,7 +2,7 @@
 
 只查二进制在不在、``auth status`` 通过，不等于模型能答：没登录、出口需要代理、直连 403，都是装完才发现。
 安装器和 doctor 共用这里。不导入 app/、feishu/、cards/，
-只用标准库和 core/state、core/agy_home。
+只用标准库和 core/state、core/agy_home、core/failure_rules。
 
 agy 的探测（只在本机，``command_for`` 不给设备）：没有登录凭据（core/agy_home.py ``signed_in``）就直接算没登录，
 不然 agy 会等一分钟浏览器登录；有就在一个临时 HOME 里问一次（core/agy_home.py ``ScratchHome``），这次的对话和日志
@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 from covey.core import agy_home
+from covey.core.failure_rules import Rules, rule
 from covey.core.paths import data_home
 from covey.core.state import read_json, write_json
 
@@ -34,16 +35,16 @@ DEFAULT_TIMEOUT = 60
 OK_TTL = 6 * 3600
 FAIL_TTL = 600
 
-# 先看没登录再看网络：没登录的报错里常带 "authentication" 一类词，网络错误里也可能有 "login"。
-_NOT_LOGGED_IN = re.compile(
-    r'not logged in|please run /login|run `?(?:claude|codex) (?:auth )?login|invalid api key|'
-    r'authentication[_ ]error|authentication_failed|no (?:auth|credentials)|missing (?:bearer|credentials)|'
-    r'unauthorized|\b401\b|logged out|sign in again|re-?authenticate|please log ?in', re.I)
-_NETWORK = re.compile(
-    r'econn(?:refused|reset|aborted)|etimedout|enotfound|eai_again|getaddrinfo|could not resolve|'
-    r'name or service not known|network|connection (?:refused|reset|closed|error|timed out)|'
-    r'unable to connect|failed to connect|proxy|tls|ssl|certificate|handshake|socket|offline|'
-    r'error sending request|stream disconnected|\b(?:403|407|502|503|504)\b|forbidden|unexpected status', re.I)
+# 先看没登录再看网络：没登录的报错里常带 "authentication" 一类词，网络错误里也可能有 "login"（core/failure_rules.py 的有序规则表）。
+_REASONS = Rules((
+    rule('not_logged_in', r'not logged in|please run /login|run `?(?:claude|codex) (?:auth )?login|invalid api key|'
+                          r'authentication[_ ]error|authentication_failed|no (?:auth|credentials)|missing (?:bearer|credentials)|'
+                          r'unauthorized|\b401\b|logged out|sign in again|re-?authenticate|please log ?in'),
+    rule('network', r'econn(?:refused|reset|aborted)|etimedout|enotfound|eai_again|getaddrinfo|could not resolve|'
+                    r'name or service not known|network|connection (?:refused|reset|closed|error|timed out)|'
+                    r'unable to connect|failed to connect|proxy|tls|ssl|certificate|handshake|socket|offline|'
+                    r'error sending request|stream disconnected|\b(?:403|407|502|503|504)\b|forbidden|unexpected status'),
+))
 _SECRET = re.compile(r'(?:sk|ak|ghp|xox[a-z])[-_][A-Za-z0-9_\-]{12,}|(?i:bearer)\s+[A-Za-z0-9._\-]{12,}'
                      r'|(?i:(?:token|key|secret|password)=)\S+')
 _PROXY_KEYS = ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy',
@@ -85,10 +86,9 @@ def classify(output, returncode=0):
     """从退出码和输出判断类别。退出码 0 且有输出算通过。"""
     if returncode == 0 and str(output or '').strip():
         return _result(True, 'ok')
-    if _NOT_LOGGED_IN.search(output or ''):
-        return _result(False, 'not_logged_in', output)
-    if _NETWORK.search(output or ''):
-        return _result(False, 'network', output)
+    reason = _REASONS.first(output)
+    if reason:
+        return _result(False, reason, output)
     return _result(False, 'other', output or f'exit {returncode}')
 
 

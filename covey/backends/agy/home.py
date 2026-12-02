@@ -78,7 +78,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 
 from covey.backends.agy import budget_hook, consult_hook  # Standard library only, run as scripts: only their names here.
 from covey.backends.agy.trajectory import left_out
@@ -89,8 +88,8 @@ from covey.core.agy_home import ScratchHome
 from covey.core.butler_tool_specs import HANDING, SECONDARY
 from covey.core.file_lock import open_lock, runtime_path
 from covey.core.harness import CONSULT, EXTERNAL, LEAD, READ, TOOL_LIMIT
+from covey.core.private_home import TempHome, link_entries, write_private
 from covey.core.process import device_of
-from covey.core.state import ensure_private_dir
 
 TOOL_SECONDS = 150  # Above core/butler_requests.py's 120 seconds.
 LIST_SECONDS = 10  # How long the server may take to list its tools before the turn.
@@ -189,18 +188,6 @@ def agy_servers(config, env) -> tuple[dict, dict]:
     return servers, listed
 
 
-def linked(source: Path, target: Path, keep) -> None:
-    """``target`` (made, empty) with a link to every entry of ``source`` but ``keep`` (a name, or several)."""
-    keep = (keep,) if isinstance(keep, str) else tuple(keep)
-    try:
-        entries = list(os.scandir(source))
-    except OSError:
-        return  # No such directory yet: agy makes what it needs in the private one.
-    for entry in entries:
-        if entry.name not in keep:
-            os.symlink(entry.path, target / entry.name)
-
-
 def rules_parts(rules: str) -> tuple[str, str]:
     """``rules`` as (what fits ``RULES_BYTES`` in ``GEMINI.md``, the rest for ``config/GEMINI.md``), cut between lines."""
     head, size = [], 0
@@ -219,12 +206,6 @@ def owners_rules(path: Path) -> str:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return ""
-
-
-def write_private(path: Path, text: str) -> None:
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        handle.write(text)
 
 
 def write_consult_hooks(home: Path) -> None:
@@ -280,8 +261,9 @@ def adopt(conversation, own: Path, shared) -> bool:
     return False
 
 
-class PrivateHome:
-    """``with PrivateHome(state_dir, home, config, env, key, rules) as path``: the turn's HOME, removed on the way out.
+class PrivateHome(TempHome):
+    """``with PrivateHome(state_dir, home, config, env, key, rules) as path``: the turn's HOME, removed on the way out
+    (core/private_home.py; the topic's store and its conversations are agy's own: ``topic_store``, ``sync``, ``adopt``).
     ``home`` is the real one, ``config`` the turn's --mcp-config (None: the owner's MCP servers as they are), ``env`` the
     turn's environment (the servers start with it), ``key`` the topic whose turns share the name (``home_name``; "": a
     name of its own), ``rules`` the bridge rules for its GEMINI.md ('' none).
@@ -290,7 +272,10 @@ class PrivateHome:
     moved into the topic's store when it is not there yet (``adopt``). ``stored``: the topic's store the turn's
     conversations are in, None when they are in the shared directory (no topic, or a store that could not be made)."""
 
+    PREFIX = "agy-home-"
+
     def __init__(self, state_dir, home, config, env, key="", rules="", budget=None, *, name_home=None, conversation=""):
+        super().__init__(Path(state_dir) / "tmp")
         self.state_dir, self.home, self.config, self.env = Path(state_dir), Path(home), config, env
         self.name_home = Path(name_home) if name_home else self.home
         self.key = str(key or "")
@@ -298,17 +283,16 @@ class PrivateHome:
         # The butler's tool budget ({"calls", "text"}, app/prompts.py tool_budget); None: no hook of its own.
         self.budget = budget if isinstance(budget, dict) and type(budget.get("calls")) is int and budget["calls"] > 0 else None
         self.conversation = str(conversation or "")
-        self.path = None
         self.lock = None  # The descriptor that holds the topic's name while the turn runs.
         self.stored = None
         self.note = ""
         self.listed = {}
 
-    def claim(self, tmp: Path):
+    def claim(self):
         """The topic's home, made empty, with its lock held; None without a key or when another turn holds it."""
         if not self.key:
             return None
-        name = home_name(self.key, self.name_home)
+        tmp, name = self.parent, home_name(self.key, self.name_home)
         try:
             lock = open_lock(tmp / f"{name}.lock")
         except (OSError, ValueError):
@@ -325,46 +309,39 @@ class PrivateHome:
         self.lock = lock
         return path
 
-    def __enter__(self) -> Path:
-        tmp = self.state_dir / "tmp"
-        ensure_private_dir(tmp)
-        self.path = self.claim(tmp) or Path(tempfile.mkdtemp(prefix="agy-home-", dir=str(tmp)))  # mkdtemp is 0700.
+    def fill(self, path: Path) -> Path:
+        real = self.home / GEMINI
         try:
-            real = self.home / GEMINI
-            try:
-                (real / STATE_DIR).mkdir(parents=True, mode=0o700, exist_ok=True)
-            except OSError:
-                pass  # A home that cannot take it: agy makes it where it can, as before.
-            first, rest = rules_parts(self.rules)
-            hooks = self.owner_hooks(real / CONFIG / HOOKS_FILE) if self.budget else None
-            linked(self.home, self.path, GEMINI)
-            (self.path / GEMINI / CONFIG).mkdir(parents=True, mode=0o700)
-            self.stored = self.topic_store()
-            linked(real, self.path / GEMINI, (CONFIG, *((RULES_FILE,) if first else ()),
-                                              *((STATE_DIR,) if self.stored else ())))
-            if self.stored:
-                self.sync(real / STATE_DIR)
-                os.symlink(self.stored, self.path / GEMINI / STATE_DIR)
-            linked(real / CONFIG, self.path / GEMINI / CONFIG,
-                   (*((MCP_FILE,) if self.config else ()), *((RULES_FILE,) if rest else ()),
-                    *((HOOKS_FILE,) if hooks is not None else ())))
-            if hooks is not None:
-                self.write_budget(hooks)
-            if self.config:
-                own = self.owner_servers(real / CONFIG / MCP_FILE)
-                servers, self.listed = agy_servers(self.config, self.env)
-                data = {"mcpServers": {**own, **servers}}
-                write_private(self.path / GEMINI / CONFIG / MCP_FILE, json.dumps(data, ensure_ascii=False, indent=2))
-            if first:
-                write_private(self.path / GEMINI / RULES_FILE,
-                              "\n\n".join(part for part in (owners_rules(real / RULES_FILE), first) if part))
-            if rest:
-                write_private(self.path / GEMINI / CONFIG / RULES_FILE,
-                              "\n\n".join(part for part in (owners_rules(real / CONFIG / RULES_FILE), rest) if part))
-        except BaseException:
-            self.__exit__(None, None, None)
-            raise
-        return self.path
+            (real / STATE_DIR).mkdir(parents=True, mode=0o700, exist_ok=True)
+        except OSError:
+            pass  # A home that cannot take it: agy makes it where it can, as before.
+        first, rest = rules_parts(self.rules)
+        hooks = self.owner_hooks(real / CONFIG / HOOKS_FILE) if self.budget else None
+        link_entries(self.home, path, GEMINI)
+        (path / GEMINI / CONFIG).mkdir(parents=True, mode=0o700)
+        self.stored = self.topic_store()
+        link_entries(real, path / GEMINI, (CONFIG, *((RULES_FILE,) if first else ()),
+                                           *((STATE_DIR,) if self.stored else ())))
+        if self.stored:
+            self.sync(real / STATE_DIR)
+            os.symlink(self.stored, path / GEMINI / STATE_DIR)
+        link_entries(real / CONFIG, path / GEMINI / CONFIG,
+                     (*((MCP_FILE,) if self.config else ()), *((RULES_FILE,) if rest else ()),
+                      *((HOOKS_FILE,) if hooks is not None else ())))
+        if hooks is not None:
+            self.write_budget(hooks)
+        if self.config:
+            own = self.owner_servers(real / CONFIG / MCP_FILE)
+            servers, self.listed = agy_servers(self.config, self.env)
+            data = {"mcpServers": {**own, **servers}}
+            write_private(path / GEMINI / CONFIG / MCP_FILE, json.dumps(data, ensure_ascii=False, indent=2))
+        if first:
+            write_private(path / GEMINI / RULES_FILE,
+                          "\n\n".join(part for part in (owners_rules(real / RULES_FILE), first) if part))
+        if rest:
+            write_private(path / GEMINI / CONFIG / RULES_FILE,
+                          "\n\n".join(part for part in (owners_rules(real / CONFIG / RULES_FILE), rest) if part))
+        return path
 
     def topic_store(self):
         """The topic's store (``store``, ``OWN_DIRS`` made in it, the turn's ``conversation`` moved in when it was still
@@ -468,9 +445,7 @@ class PrivateHome:
             return {}
 
     def __exit__(self, *exc) -> None:
-        if self.path is not None:
-            shutil.rmtree(self.path, ignore_errors=True)  # Links are removed, never followed.
-            self.path = None
+        super().__exit__(*exc)
         if self.lock is not None:  # After the removal: the next turn of the topic makes it again.
             os.close(self.lock)
             self.lock = None

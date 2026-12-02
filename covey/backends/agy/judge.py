@@ -26,24 +26,23 @@ agy knows).
 
 A failed result's reason: what the Harness reads of its error (``classify``: backends/agy/errors.py error_code, a login,
 a refusal, a model the account cannot use, a spent quota, a limit, a fault), else core/assist.py code_of_text, else
-``model_error``; its detail the error's own words as a card may show them (core/failure.py said_of). A non-zero exit is
-read from its standard error the same way (core/one_shot.py). Seen on agy 1.5.14: 4 s to start, a few more for the model.
+``model_error`` (core/one_shot.py reason_of); its detail the error's own words as a card may show them (core/failure.py
+said_of). A non-zero exit is read from its standard error the same way (core/one_shot.py, whose ``ask`` is the skeleton
+this fills: ``started``). Seen on agy 1.5.14: 4 s to start, a few more for the model.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 from pathlib import Path
 
 from covey.backends.agy import accounts
 from covey.core import env as cenv
+from covey.core import one_shot
 from covey.core.agy_home import ScratchHome, signed_in
-from covey.core.assist import code_of_text
 from covey.core.failure import said_of
 from covey.core.harness import AskFailed
-from covey.core.one_shot import run_lines
-from covey.core.process_env import child_process_env
-from covey.core.state import ensure_private_dir
 
 MODEL_ENV = "COVEY_JUDGE_AGY_MODEL"
 
@@ -70,7 +69,7 @@ def argv(ctx, model: str, effort: str, settings) -> list:
 
 def code_of(error: str, classify=None) -> str:
     """The reason of an error's words (see the module docstring)."""
-    return (classify(error) if classify is not None else "") or code_of_text(error) or "model_error"
+    return one_shot.reason_of(error, classify)
 
 
 def answer_of(rows, classify=None) -> str:
@@ -121,17 +120,21 @@ def ask_once(backend, ctx, system: str, data: str, *, limit: float, cwd=None, se
     ``settings``: the deny rules (backends/agy/home.py READ_ONLY_SETTINGS); ``cwd``: the empty directory it runs in
     (made; default <state>/agy-judge); ``follow``, ``effort``: the model and budget of the setting (``choose``);
     ``classify``: the Harness's reading of an error's words (backends/agy/errors.py error_code)."""
-    folder = Path(cwd) if cwd is not None else Path(ctx.state_dir) / "agy-judge"
-    ensure_private_dir(folder)
-    model, effort = choose(backend.model_catalog(ctx), environ=environ, follow=follow, effort=effort)
-    env = home_of(ctx, child_process_env(folder), model, environ)
-    if not signed_in(env):
-        raise AskFailed("not_signed_in")
-    line = json.dumps({"event": "user", "message": {"content": f"{system}\n\n{data}"}}, ensure_ascii=False) + "\n"
-    with ScratchHome(Path(ctx.state_dir) / "tmp", env) as home:
-        rows = run_lines(argv(ctx, model, effort, settings), line, env={**env, "HOME": str(home)}, cwd=str(folder),
-                         limit=limit, done=lambda row: row.get("event") == "result", skip=("oauth2",), classify=classify)
-    return answer_of(rows, classify)
+    @contextlib.contextmanager
+    def started(folder, env):
+        """The question's command line, words and environment (core/one_shot.py ask): the model, the login it runs with
+        (``home_of``; AskFailed not_signed_in without one), in a scratch HOME over it."""
+        model, level = choose(backend.model_catalog(ctx), environ=environ, follow=follow, effort=effort)
+        env = home_of(ctx, env, model, environ)
+        if not signed_in(env):
+            raise AskFailed("not_signed_in")
+        line = json.dumps({"event": "user", "message": {"content": f"{system}\n\n{data}"}}, ensure_ascii=False) + "\n"
+        with ScratchHome(Path(ctx.state_dir) / "tmp", env) as home:
+            yield argv(ctx, model, level, settings), line, {**env, "HOME": str(home)}
+
+    return one_shot.ask(ctx, "agy-judge", cwd=cwd, limit=limit, start=started,
+                        done=lambda row: row.get("event") == "result", answer=lambda rows: answer_of(rows, classify),
+                        skip=("oauth2",), classify=classify)
 
 
 def model_of(backend, ctx, *, follow: str = "", environ=None) -> str:

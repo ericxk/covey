@@ -9,6 +9,7 @@ import uuid
 
 from covey.core.harness import RunResult, UUID_RE
 from covey.core.failure import said_of
+from covey.core.failure_rules import Rules, rule
 from covey.core.limit_reset import (account_fault, evidence, fault_in, quota_spent, relative_reset, row_reset,
                                      row_text, text_reset)
 from covey.core.result import ExecutionOutcome, MAX_REPLY_BYTES, VerifiedRootReply
@@ -21,6 +22,10 @@ TERMINAL_TASK_STATES = frozenset({"completed", "failed", "stopped"})
 # in this turn names them better. 529 overloaded is not a rate limit here, as in the other backends: it is a
 # passing server fault (``server_fault``), retried on a shorter ladder (app/turns/auto_retry.py).
 RATE_LIMIT_MASKED = frozenset({"root_failed", "root_incomplete", "output_missing", "process_exit", "settle_timeout"})
+# A result row's ``api_error_status`` that says the failure alone: a refused login, a used-up upstream quota (no retry
+# helps until it resets), an upstream's block of the account after repeated refusals.
+STATUSES = Rules((rule("authentication_error", typed=(401, 403)), rule("quota_exhausted", typed=(402,)),
+                  rule("model_blocked", typed=(451,))))
 
 
 def claude_words(row) -> str:
@@ -50,12 +55,9 @@ def result_failure(row):
         return "failed", "max_turns"
     if subtype == "error_max_budget_usd":
         return "failed", "budget_exceeded"
-    if row.get("api_error_status") in (401, 403):
-        return "failed", "authentication_error"
-    if row.get("api_error_status") == 402:  # A used-up upstream quota: no retry helps until it resets.
-        return "failed", "quota_exhausted"
-    if row.get("api_error_status") == 451:  # An upstream's block of the account after repeated refusals.
-        return "failed", "model_blocked"
+    code = STATUSES.first("", row.get("api_error_status"))
+    if code:
+        return "failed", code
     words = str(row.get("errors") or "") + str(row.get("result") or "")
     if row.get("api_error_status") == 429 or (row.get("is_error") is True and "rate_limit_error" in words):
         # A gateway's accounts all spent says so on its 429: no retry helps before one is back (T831).

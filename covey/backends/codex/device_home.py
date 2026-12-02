@@ -17,9 +17,10 @@ except ``OWN``:
   ``covey-devices.rules`` (core/device_native.py ``rules_text``: G4 on this path).
 
 ``prepare(state_dir, env, entries)`` brings the home up to date before each such turn, and is all a turn does to it: a
-link made for an entry the real home got since, a link whose entry went removed, environments.toml and Covey's rules
-written again (whole, renamed into place) only when they say something else. Nothing is ever followed or removed but
-those links and those files; an entry the app server made here of its own is left as it is.
+link made for an entry the real home got since, a link whose entry went removed (core/private_home.py ``mirror``),
+environments.toml and Covey's rules written again (whole, renamed into place) only when they say something else. Nothing
+is ever followed or removed but those links and those files; an entry the app server made here of its own is left as it
+is.
 """
 from __future__ import annotations
 
@@ -29,11 +30,11 @@ from pathlib import Path
 
 from covey.backends.codex.consult import real_home
 from covey.core.device_native import RULES_FILE, rules_text, toml_text
+from covey.core.private_home import mirror
 from covey.core.state import atomic_write_bytes, ensure_private_dir
 
 NAME = "codex-devices"  # Under the state directory.
 OWN = ("environments.toml", "rules")
-SPARE = ".covey-link"  # A link being put in place of another (``_link``).
 KEY_MAX = 96
 
 
@@ -44,44 +45,6 @@ def path_of(state_dir, ids) -> Path:
     if len(key) > KEY_MAX:
         key = "set-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
     return Path(state_dir) / NAME / key
-
-
-def _link(target: str, path: Path) -> None:
-    """``path`` a symbolic link to ``target``: made, or replaced when it names another (a link only, never a file)."""
-    try:
-        if os.readlink(path) == target:
-            return
-    except FileNotFoundError:
-        try:
-            os.symlink(target, path)
-        except FileExistsError:  # Another turn made it at the same moment.
-            pass
-        return
-    except OSError:  # Not a link: something the app server made here, left as it is.
-        return
-    spare = path.with_name(path.name + SPARE)
-    try:
-        os.unlink(spare)
-    except FileNotFoundError:
-        pass
-    os.symlink(target, spare)
-    os.replace(spare, path)
-
-
-def _mirror(source: Path, folder: Path, skip) -> None:
-    """Each entry of ``source`` but ``skip`` a link in ``folder``; a link there whose entry went, removed."""
-    try:
-        names = {entry.name: entry.path for entry in os.scandir(source) if entry.name not in skip}
-    except OSError:
-        names = {}
-    for name, target in names.items():
-        _link(target, folder / name)
-    for entry in os.scandir(folder):
-        if entry.is_symlink() and entry.name not in names and not entry.name.endswith(SPARE):
-            try:
-                os.unlink(entry.path)
-            except FileNotFoundError:
-                pass
 
 
 def _copies(source: Path, folder: Path, keep) -> None:
@@ -131,7 +94,7 @@ def prepare(state_dir, env, entries) -> dict:
     except OSError:
         same = True
     if not same:
-        _mirror(real, home, OWN)
+        mirror(real, home, OWN)
     _write(home / OWN[0], toml_text(entries))
     rules = home / "rules"
     if rules.is_symlink():  # An older home linked the owner's whole folder.

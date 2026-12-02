@@ -21,14 +21,14 @@ provider_config). ``model_of``: the model a question would run on, without start
 
 A failed question's reason (``failure_code``): what backends/codex/turn.py codex_failure_code reads of the error (a login,
 a spent quota, a limit, a refusal, a missing model, a fault, a lost connection), else what its words say (a usage limit,
-core/assist.py code_of_text), else ``model_error``; its detail the error's own words as a card may show them
-(core/failure.py said_of).
+core/assist.py code_of_text), else ``model_error`` (core/one_shot.py reason_of); its detail the error's own words as a
+card may show them (core/failure.py said_of). core/one_shot.py ``ask`` is the skeleton this fills (``ask_once``).
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import re
-from pathlib import Path
 
 from covey.backends.codex import gateway as gateway_models
 from covey.backends.codex.consult import FLAGS as CONSULT_FLAGS, LEFT_OUT, ConsultHome, real_home, tomllib
@@ -37,14 +37,11 @@ from covey.backends.gateway import connection
 from covey.backends.gateway.catalog import ULTRA, ULTRA_WIRE
 from covey.backends.gateway.relay import BusyRelay
 from covey.core import env as cenv
-from covey.core import gateways, quota_hold
-from covey.core.assist import code_of_text
+from covey.core import gateways, one_shot, quota_hold
 from covey.core.failure import said_of
 from covey.core.harness import AskFailed
 from covey.core.model_settings import model_catalog
-from covey.core.one_shot import run_lines
 from covey.core.process_env import child_process_env
-from covey.core.state import ensure_private_dir
 
 MODEL_ENV = "COVEY_JUDGE_CODEX_MODEL"
 # On top of a consult's (apps, plugins, memories, hooks, goals, image generation, web search, the question off): the
@@ -121,7 +118,7 @@ def failure_code(error) -> str:
     words = " ".join(str(error.get(key) or "") for key in ("code", "type", "message")) if isinstance(error, dict) else ""
     if USAGE.search(words):
         return "quota_exhausted" if SPENT.search(words) else "rate_limited"
-    return code_of_text(words) or "model_error"
+    return one_shot.reason_of(words)
 
 
 def finished(row) -> bool:
@@ -173,24 +170,22 @@ def ask_once(ctx, system: str, data: str, *, limit: float, cwd=None, follow: str
     """The answer's text to ``data`` under ``system``, within ``limit`` seconds; AskFailed with the reason otherwise. ``cwd``:
     the empty directory it runs in (made; default <state>/codex-judge). ``follow``, ``effort``: the model of the setting
     the question follows (a gateway's: the question goes there, ``choose``) and its budget."""
-    folder = Path(cwd) if cwd is not None else Path(ctx.state_dir) / "codex-judge"
-    ensure_private_dir(folder)
-    env = child_process_env(folder)
-    model, effort = choose(env, environ=environ, follow=follow, ctx=ctx, effort=effort)
-    gateway = gateways.for_model("codex", model) if model else None
-
-    def run(command, run_env, name):
-        return run_lines(argv(ctx, system, name, ULTRA_WIRE if gateway is not None and effort == ULTRA else effort,
-                              command), data, env=run_env, cwd=str(folder), limit=limit, done=finished)
-
-    with JudgeHome(ctx.state_dir, env) as home_env:
-        if gateway is None:
-            rows = run(ctx.backend_cmd, home_env, model)
-        else:
+    @contextlib.contextmanager
+    def started(_folder, env):
+        """The question's command line, words and environment (core/one_shot.py ask): the model, in a home of its own
+        (``JudgeHome``), through a relay of its own when the model is a gateway's (``on_gateway``)."""
+        model, level = choose(env, environ=environ, follow=follow, ctx=ctx, effort=effort)
+        gateway = gateways.for_model("codex", model) if model else None
+        level = ULTRA_WIRE if gateway is not None and level == ULTRA else level
+        with JudgeHome(ctx.state_dir, env) as home_env:
+            if gateway is None:
+                yield argv(ctx, system, model, level, ctx.backend_cmd), data, home_env
+                return
             with relay(gateway, ctx.state_dir) as busy:
                 command, run_env = on_gateway(gateway, model, home_env, busy.base_url, ctx.backend_cmd)
-                rows = run(command, run_env, model[len(gateway.prefix):])
-    return answer_of(rows)
+                yield argv(ctx, system, model[len(gateway.prefix):], level, command), data, run_env
+
+    return one_shot.ask(ctx, "codex-judge", cwd=cwd, limit=limit, start=started, done=finished, answer=answer_of)
 
 
 def default_model(env) -> str:

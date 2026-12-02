@@ -31,11 +31,11 @@ from __future__ import annotations
 
 import copy
 import dataclasses
-import re
 import threading
 import time
 from pathlib import Path
 
+from covey.core.failure_rules import CLI_WORDS
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
@@ -90,32 +90,10 @@ def words(code: str) -> str:
     return WORDS.get(code, WORDS["error"])
 
 
-# A CLI's own words of a failure, for the few it says only in text (a non-zero exit with no structured error): the
-# environment's first, then the content's. Matched on the words as they came, before they are cut and hidden.
-_TEXT_CODES = (
-    ("policy_refusal", re.compile(r"usage policy|content (?:management )?policy|safety (?:system|filter|review)|"
-                                  r"(?<!connection )(?<!econn)\brefus(?:al|ed)\b|flagged as potentially violating|invalid prompt|cyber ?policy|"
-                                  r"bio ?policy|stop_reason=refusal", re.I)),
-    ("authentication_error", re.compile(r"\b401\b|unauthori[sz]ed|invalid api key|authentication|not logged in|"
-                                        r"please (?:run )?/?login|oauth token|credential", re.I)),
-    ("quota_exhausted", re.compile(r"\b402\b|quota exceeded|insufficient_quota|billing|credit balance|usage limit "
-                                   r"reached|out of credits|resource_exhausted", re.I)),
-    ("rate_limited", re.compile(r"\b429\b|rate.?limit|too many requests", re.I)),
-    ("model_unavailable", re.compile(r"model[_ ]not[_ ]found|unknown model|model .{0,40}(?:not (?:available|exist|"
-                                     r"supported)|does not exist)|no access to model", re.I)),
-    ("too_long", re.compile(r"too long|context length|context window|too many tokens|maximum context", re.I)),
-    ("transport_error", re.compile(r"connection (?:refused|reset|error|closed)|econnrefused|econnreset|"
-                                   r"failed to connect|network error|could not resolve|socket hang up|"
-                                   r"unable to connect|proxy error", re.I)),
-    ("server_fault", re.compile(r"\b(?:500|502|503|504|529)\b|overloaded|internal server error|bad gateway|"
-                                r"service unavailable", re.I)),
-)
-
-
 def code_of_text(text) -> str:
-    """The reason ``text`` (a CLI's stderr, an error's message) says, or '' when it says none of _TEXT_CODES."""
-    text = str(text or "")
-    return next((code for code, pattern in _TEXT_CODES if pattern.search(text)), "")
+    """The reason ``text`` (a CLI's stderr, an error's message) says (core/failure_rules.py CLI_WORDS: the environment's
+    first, then the content's), or '' when it says none."""
+    return CLI_WORDS.first(text)
 
 
 # The record -----------------------------------------------------------------------------------------------------------

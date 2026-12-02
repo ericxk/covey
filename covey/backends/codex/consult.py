@@ -25,11 +25,9 @@ exec-policy allow rule still applies (backends/codex/bridge.py ``run``).
 from __future__ import annotations
 
 import os
-import shutil
-import tempfile
 from pathlib import Path
 
-from covey.core.state import ensure_private_dir
+from covey.core.private_home import TempHome, link_entries, write_private
 
 try:
     import tomllib
@@ -113,15 +111,15 @@ def minimal_config(text: str) -> str:
     return "\n".join(lines) + "\n" if lines else ""
 
 
-class ConsultHome:
-    """``with ConsultHome(state_dir, env) as turn_env``: ``env`` with CODEX_HOME the turn's own home, removed on the
-    way out (its links are removed, never followed)."""
+class ConsultHome(TempHome):
+    """``with ConsultHome(state_dir, env) as turn_env``: ``env`` with CODEX_HOME the turn's own home (core/private_home.py),
+    removed on the way out (its links are removed, never followed)."""
 
     PREFIX = "codex-consult-"
 
     def __init__(self, state_dir, env):
+        super().__init__(Path(state_dir) / "tmp")
         self.state_dir, self.env = Path(state_dir), dict(env or {})
-        self.path = None
 
     @staticmethod
     def leaves_out(name: str) -> bool:
@@ -136,33 +134,13 @@ class ConsultHome:
             text = ""
         return minimal_config(text)
 
-    def __enter__(self) -> dict:
-        tmp = self.state_dir / "tmp"
-        ensure_private_dir(tmp)
-        self.path = Path(tempfile.mkdtemp(prefix=self.PREFIX, dir=str(tmp)))  # mkdtemp is 0700.
-        try:
-            real = real_home(self.env)
-            try:
-                entries = list(os.scandir(real))
-            except OSError:
-                entries = []
-            for entry in entries:
-                if not self.leaves_out(entry.name):
-                    os.symlink(entry.path, self.path / entry.name)
-            config = self.own_config(real)
-            if config is not None:
-                descriptor = os.open(self.path / "config.toml", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                    handle.write(config)
-        except BaseException:
-            self.__exit__(None, None, None)
-            raise
-        return {**self.env, "CODEX_HOME": str(self.path)}
-
-    def __exit__(self, *exc) -> None:
-        if self.path is not None:
-            shutil.rmtree(self.path, ignore_errors=True)
-            self.path = None
+    def fill(self, path: Path) -> dict:
+        real = real_home(self.env)
+        link_entries(real, path, self.leaves_out)
+        config = self.own_config(real)
+        if config is not None:
+            write_private(path / "config.toml", config)
+        return {**self.env, "CODEX_HOME": str(path)}
 
 
 class ReadingHome(ConsultHome):

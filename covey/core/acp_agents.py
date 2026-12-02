@@ -19,8 +19,8 @@ An entry (name: lower-case letters, digits and hyphens) has these fields, all bu
   ``models_command``: a program that prints them (one id a line, or a JSON list/object) as the other way.
 - ``auth_method``: the ``authenticate`` method to use when the agent asks for authentication (default: its first).
 - ``error_map``: regular expression of an error's message to one of core/result.py's failure codes, tried before the
-  built-in words (``ERROR_WORDS`` in backends/acp/errors.py); ``stderr_ignore``: regular expressions of stderr lines
-  that are noise and never show as the agent's words.
+  built-in words (``AGENT_WORDS`` in core/failure_rules.py, backends/acp/errors.py); ``stderr_ignore``: regular
+  expressions of stderr lines that are noise and never show as the agent's words.
 - ``permission``: ``"auto"`` or ``"safe"``, overriding the Harness's own setting for this agent (default: follow it).
 
 Only the standard library: the deploy checks and the task runner import this.
