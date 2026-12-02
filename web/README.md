@@ -71,7 +71,7 @@ python3 -B -m unittest discover -s web/deploy/miaoda/tests
 
 | 目录 | 是什么 |
 | --- | --- |
-| `client/` | 前端：`client/src/cv/` 是工作台的页面和组件，`client/src/components/ui/` 只留按钮、骨架屏、消息提示三个基础组件 |
+| `client/` | 前端：`client/src/cv/` 是工作台的页面和组件（设置页的页签和零件在 `cv/settings/`）；`client/src/hooks/` 是取数的钩子（`use-workbench.ts` 只是桶文件，快照、轮次、预取、设置类、专项详情各一个文件）；`client/src/data/` 是数据层的纯函数（快照合并和本地缓存、增量分页、预热、构建时刻），不依赖 `cv/`；`client/src/lib/` 放和领域无关的小工具；`client/src/components/ui/` 只留按钮、骨架屏、消息提示三个基础组件 |
 | `server/` | 服务端：`server/modules/workbench/` 是网页的 `/api` 和给 Covey 的 `/openapi/sync/*`。页面接口的门面是 `workbench.query.service.ts`，各块在自己的文件：快照和话题轮次 `workbench.snapshot.ts`、大厅 `workbench.room.ts`、统计和报告 `workbench.stats.ts`、发件箱 `workbench.outbox.ts`（形状校验 `workbench.outbox-check.ts`）、设置类条目 `workbench.settings-read.ts`；Covey 推来的 jsonb 读取时的整形在 `workbench.shapes.ts` |
 | `shared/` | 前后端共用的类型和数据约定（和 Covey 的 `core/web_sync.py` 对应） |
 | `scripts/` | 单测，以及妙搭平台生成的构建、启动脚本（`build.sh`、`run.sh` 等） |
