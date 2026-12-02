@@ -76,6 +76,9 @@ const BY_WORD: Record<string, string> = { owner: '你', lead: '负责人', butle
 /** 展开后那一块的标题：你说 / 负责人说 / 管家说；答题的是“你的回答 / 负责人替你答 / 管家替你答” */
 export function saidLabel(t: TurnView, answer: boolean): string {
   const by: string = t.by ?? 'owner';
+  // v61：群里同事说的（名字不知道写“群成员”）
+  const member: string = (t.by_name || '').trim() || '群成员';
+  if (by === 'member') return answer ? `${member}的回答` : `${member}说`;
   if (answer) return by === 'lead' ? '负责人替你答' : by === 'butler' ? '管家替你答' : '你的回答';
   if (by === 'lead') return '负责人说';
   if (by === 'butler') return '管家说';

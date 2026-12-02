@@ -37,7 +37,8 @@ import { turnMemoryOf } from './workbench.memory-edit';
 import { outboxOf } from './workbench.outbox';
 import { REV_SQL, syncedOf } from './workbench.rev';
 import {
-  actionsOf, answersOf, asksOf, backgroundOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, ownerSendOf, progressOf, projectNotesOf, revisitOf, sessionOf,
+  actionsOf, answersOf, asksOf, backgroundOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, opsOf, ownerSendOf, progressOf,
+  projectNotesOf, revisitOf, sessionOf, starterOf,
 } from './workbench.shapes';
 import { arr, asRows, jsonRows, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml } from './workbench.util';
 
@@ -88,6 +89,10 @@ interface SnapTopicRow {
   session: unknown;
   pinned_at: number | string | null;
   title_custom: boolean | null;
+  /** v61 群里的话题：所在的群、谁开的、网页能做的操作（私聊的话题三个都是 null） */
+  chat?: unknown;
+  started_by?: unknown;
+  ops?: unknown;
 }
 export interface TurnRow {
   key: string;
@@ -137,6 +142,7 @@ function snapTopicsSql(preview: number, trimArchived: boolean): ReturnType<typeo
   case when jsonb_typeof(t.data->'joined_at') = 'number' then (t.data->>'joined_at')::float8 end as joined_at, ${config} as config,
   case when jsonb_typeof(t.data->'pinned_at') = 'number' then (t.data->>'pinned_at')::float8 end as pinned_at,
   (t.data->>'title_custom') = 'true' as title_custom,
+  t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops,
   t.data->'revisit' as revisit, t.data->'owner_send' as owner_send, t.data->'session' as session, r.data as rdata
   from topics t left join lateral (
     ${LATEST_OWN(`(coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure`)}
@@ -219,6 +225,15 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   if ((r.kind === 'topic' || !r.kind) && r.title_custom === true) out.title_custom = true;
   // v59 置顶：只有普通话题有
   if ((r.kind === 'topic' || !r.kind) && r.pinned_at !== null && r.pinned_at !== undefined && Number(r.pinned_at) > 0) out.pinned_at = Number(r.pinned_at);
+  // v61 群里的话题：所在的群、谁开的、能做哪些操作（只有普通话题有）
+  if (r.kind === 'topic' || !r.kind) {
+    const chat = chatOf(r.chat);
+    if (chat) out.chat = chat;
+    const starter = starterOf(r.started_by);
+    if (starter) out.started_by = starter;
+    const ops = opsOf(r.ops);
+    if (ops) out.ops = ops;
+  }
   // v20 话题现在的配置；v36 起负责人也带（它的换配置）。管家的不在这里换
   const config = r.kind === 'topic' || r.kind === 'lead' || !r.kind ? configOf(r.config) : undefined;
   if (config) out.config = config;
@@ -240,7 +255,9 @@ function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   const failure = failureOf(d.failure);
   if (answers) out.answers = answers;
   if (failure) out.failure = failure;
-  if (d.by === 'owner' || d.by === 'lead' || d.by === 'butler') out.by = d.by;
+  if (d.by === 'owner' || d.by === 'lead' || d.by === 'butler' || d.by === 'member') out.by = d.by;
+  // v61：群里的同事说的那一行带名字（不知道时为空串）
+  if (d.by === 'member') out.by_name = Array.from(str(d.by_name).trim()).slice(0, 40).join('');
   if (d.via === 'lead' || d.via === 'butler') out.via = d.via;
   if (typeof d.display === 'string' && d.display) out.display = d.display;
   if (d.edited === true) out.edited = true;

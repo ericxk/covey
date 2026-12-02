@@ -1,0 +1,29 @@
+/* 群里的话题（v61，UI 拍板 U36：主人在两版样张里选了 A）：侧栏「群聊」一节、群名标签、只读的输入区。groups.ts 是算法 */
+
+/* 侧栏「群聊」里一个群的头像位：“#”，和专项头像一样大 */
+.cv .a-side .a-gav { flex:none; display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px; border-radius:6px;
+  background:var(--s3); color:var(--t2); font-weight:700; font-size:13px; line-height:1; }
+/* 话题行尾：群里同事开的写是谁（主人自己开的不写） */
+.cv .a-tby { flex:none; margin-left:auto; padding-left:6px; font-size:11px; color:var(--t3); white-space:nowrap; }
+.cv .a-tby + .a-blue { margin-left:6px; }
+/* 侧栏「要你处理」旁：含群里 M */
+.cv .ss-h .ss-g { margin-left:auto; margin-right:8px; font-style:normal; font-size:11px; font-weight:400; letter-spacing:0; color:var(--t3); }
+.cv .ss-h .ss-g + b { margin-left:0; }
+
+/* 看板卡和行里标题后面的“# 群名” */
+.cv .g-tag { display:inline-flex; align-items:center; flex:none; margin-left:8px; padding:0 6px; height:18px; line-height:18px; border-radius:5px;
+  font-size:11px; font-weight:500; color:var(--t2); background:var(--s2); border:1px solid var(--line2); white-space:nowrap; vertical-align:middle; }
+/* 结论带：N 件事要你处理（群里 M） */
+.cv .nb-wg { margin-left:6px; font-size:.7em; font-weight:400; color:var(--t3); }
+
+/* 手机「话题」页「群聊」一节的一个群 */
+.cv .g-av { display:inline-flex; align-items:center; justify-content:center; width:40px; height:28px; border-radius:8px;
+  background:var(--s3); color:var(--t2); font-weight:700; font-size:15px; }
+
+/* 网页上只能看的群话题：输入框的位置换成一行说明和「在飞书打开」 */
+.cv .g-ro { display:flex; align-items:center; gap:10px; margin:8px 16px 12px; padding:12px 14px; border:1px dashed var(--line2); border-radius:12px;
+  color:var(--t2); font-size:13px; line-height:20px; }
+.cv .g-ro > span { flex:1; min-width:0; }
+/* 问题卡照样画、点不动：选项和按钮变灰，标题后写“（在群里回答）” */
+.cv .q-ro :is(.opt, .btn) { opacity:.5; pointer-events:none; }
+.cv .q-ro .qh > span:first-of-type::before { content:'（在群里回答）'; margin-left:6px; font-size:12px; font-weight:400; color:var(--t3); }

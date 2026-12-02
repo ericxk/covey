@@ -6,6 +6,7 @@ import type { Asks } from './projectData';
 import { byNumberDesc } from './lib';
 import { splitTitle } from './topicText';
 import { STOPPING_WORD } from './opWords';
+import { withGroup } from './groups';
 
 type GroupTone = 'waiting' | 'stopped' | 'stuck' | 'running';
 
@@ -59,6 +60,7 @@ function row(t: SnapshotTopic, tone: GroupTone, snap: Snap, qBy: Map<string, Que
     since = undefined;
   }
   const plan: string | undefined = tone === 'running' && t.progress?.plan_total ? `${t.progress.plan_done ?? 0}/${t.progress.plan_total}` : undefined;
+  sub = withGroup(t, sub);  // v61：群里的话题第二行先写“# 群名”
   return { key: t.key, to: topicTo(t), kind, tone, title, sub, number: kind === 'topic' ? t.number ?? null : null, avatar: kind === 'lead' ? p?.avatar : undefined, since, plan };
 }
 

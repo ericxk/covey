@@ -16,6 +16,9 @@ repositories and files: on each Harness, whether its turn leaves the home's own 
 claudeMdExcludes, Codex's project_doc_max_bytes=0, Antigravity started in the topic's outputs directory), in a seed home and
 a taken-over one, whether its rules carry nothing of the home's repositories, and whether an ordinary topic is as before.
 
+群里的话题 on the web page (data contract v61) is a row of the web surface of its own (``GroupSurfaceTest``): a topic a group's @
+opened shows on a page of v61 on every Harness.
+
 A cell left out is what the owner kept finding by hand: the butler only on Claude Code (T614), a lead that could not choose
 its Harness (T664), the butler on Antigravity without topic_start (T750, T754), a topic opened on the web page whose outcome
 never came back to the private chat (T762). A Harness added to the roster fails ``test_every_core_harness_says_how_its_cells_are_seen`` until ``SEEN`` says how its backend takes the Bridge's
@@ -828,6 +831,42 @@ class WebSurfaceTest(WebCase):
 
 for _name in CORE_HARNESSES:
     setattr(WebSurfaceTest, f"test_the_four_entries_show_on_the_web_page_on_{_name}", lambda self, n=_name: self.check(n))
+
+
+class GroupSurfaceTest(WebCase):
+    """界面 · 网页 · 群里的话题 (docs/web.md 数据约定 v61): a topic a group's @ opened shows on a page of v61 on every Harness, a topic
+    item naming its group (``chat``), who started it and its Harness, with the agent's answer as a turn."""
+
+    GROUP = "oc_group_matrix"
+
+    def setUp(self):
+        super().setUp()
+        from covey.core import web_sync as core_web
+        self.web.contract = core_web.GROUPS_FROM
+        owner_chat = self.runtime.access.owner_chat
+        self.runtime.access = SimpleNamespace(owner_chat=owner_chat, web_groups=lambda: {self.GROUP: "team"},
+                                              is_owner=lambda user: user == "ou_owner")
+
+    def check(self, name):
+        topic = "a" * 32
+        write_topic(self.state, topic_id=topic, chat_id=self.GROUP, harness_id=name, topic_number=21, origin={"title": "群里的话题"})
+        write_job(self.state, "k-group", topic_id=topic, chat_id=self.GROUP, job_id=21, status="done", model=f"{name}-model",
+                  harness_id=name, message_id="om_g1", sender_id="ou_owner", timings={"backend_started": time.time() - 60})
+        history = self.state / "topics" / topic / "history.jsonl"
+        append_history(history, "user", "@Covey 做件事", {"message_id": "om_g1"})
+        append_history(history, "assistant", f"{name} 在群里做完了", {})
+        self.sync.push_once(T0)  # The page's first answer says its contract.
+        self.sync.push_once(T0 + 100)
+        by = {(item["type"], item["key"]): item["data"] for item in self.web.items()}
+        item = by.get(("topic", topic))
+        self.assertIsNotNone(item, "not on the web page")
+        self.assertEqual((item["kind"], item["harness"], item["chat"]["space"], item["started_by"]), ("topic", name, "team", {"by": "owner"}))
+        turns = [data for (kind, _), data in by.items() if kind == "turn" and data.get("topic_key") == topic]
+        self.assertIn(f"{name} 在群里做完了", [turn.get("body") for turn in turns])
+
+
+for _name in CORE_HARNESSES:
+    setattr(GroupSurfaceTest, f"test_a_groups_topic_shows_on_the_web_page_on_{_name}", lambda self, n=_name: self.check(n))
 
 
 EXTERNAL_GOLDEN = Path(__file__).resolve().parent / "golden" / "external_topic_prompt.txt"

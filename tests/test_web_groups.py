@@ -1,4 +1,4 @@
-"""群里的话题 on the web page (docs/web.md 数据约定 v61, 开发中): the topics of the groups the Bridge serves go to a page that says contract
+"""群里的话题 on the web page (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says contract
 GROUPS_FROM or newer (app/web/web_sync.py group_scope), never to an older one nor with ``"groups": false`` in the config; each carries its group
 (``chat``: a short key, never the chat id, the group's name, a link to it), who started it (``started_by``) and what the page may do on it
 (``ops``); a member's line is the member's (``by`` ``member``); 要你处理 carries the groups' share of the topics the owner started
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 import unittest
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -121,6 +122,26 @@ class ShownTest(GroupCase):
         first = next(each["data"] for each in self.web.items("turn") if each["key"] == f"{GTOPIC}:1")
         self.assertEqual(first.get("by", "owner"), "owner")
         self.assertNotIn("by_name", first)
+
+    def test_a_quiet_topic_of_a_group_comes_with_the_next_pass_once_the_page_says_v61(self):
+        """The groups shown changed (the page just said v61): the next pass starts at once, not FULL_SECONDS on."""
+        self.group_topic()  # Done: not hot, only a pass reads it.
+        self.sync.push_once(T0)
+        self.sync.push_once(T0 + 1)
+        self.assertIsNotNone(self.topic_item(GTOPIC))
+
+    def test_a_groups_result_not_seen_is_one_with_the_board_on(self):
+        """A group keeps no board record: its finished topic not seen yet is a result (有结果) whatever the private chat's says."""
+        from covey.core import topic_seen
+        with mock.patch.dict(os.environ, {topic_seen.PINNED_TOPICS_ENV: "1", "COVEY_PINNED_OVERVIEW": "1"}):
+            write_json(self.state / "pinned-topics.json", {"chat_id": CHAT, "since": time.time(), "results": {}})
+            self.group_topic(MTOPIC, 13, sender=MEMBER)
+            write_job(self.state, f"k-{MTOPIC[:4]}", finished_at=time.time() - 60,
+                      timings={"backend_started": time.time() - 300, "execution_finished": time.time() - 60})
+            self.push()
+            data = self.topic_item(MTOPIC)
+            self.assertTrue(data["unseen"])
+            self.assertEqual((data["tone"], data.get("board")), ("result", "result"))
 
     def test_a_group_no_longer_shown_has_its_topics_deleted_when_a_pass_ends(self):
         self.group_topic()

@@ -31,7 +31,7 @@ test('全部：要你处理 → 在做 → 其余话题（按最近），每个�
 });
 
 test('数：全部是普通话题的个数，要你处理和看板同一口径，有结果是做完还没看的', () => {
-  assert.deepEqual(view().counts, { all: 6, act: 2, running: 1, result: 1 });
+  assert.deepEqual(view().counts, { all: 6, act: 2, running: 1, result: 1, groups: 0 });
 });
 
 test('第二行：要你处理写要你定什么、停在哪；其余话题写状态词 · 专项 · 最新一句（去掉 Markdown 记号）', () => {
@@ -52,7 +52,7 @@ test('筛选：要你处理、在做、有结果各只出一组；空了也出�
   assert.deepEqual(view('result').sections.map((s) => s.rows.map((r) => r.key)), [['k3']]);
   const none = topicsView(snap, { waiting: [], stopped: [], stuck: [], projects: [], proposals: [] }, [], 'act', '', toneOf, wordOf);
   assert.deepEqual(none.sections.map((s) => [s.key, s.rows.length]), [['act', 0]]);
-  assert.deepEqual(FILTERS.map((f) => f.label), ['全部', '要你处理', '在做', '有结果']);
+  assert.deepEqual(FILTERS.map((f) => f.label), ['全部', '要你处理', '在做', '有结果', '群聊']);
 });
 
 test('没有要你处理和在做时，只有一组「全部话题」', () => {
@@ -70,4 +70,43 @@ test('搜索：标题里的字或 T 号（t9、T9、9 都算），只出一组�
 
 test('recentSub：没有专项、没有最新一句时只写状态词', () => {
   assert.equal(recentSub(old, projects, '做完'), '做完');
+});
+
+// v61 群里的话题（UI 拍板 U36，样张 A）：不进其余话题，「群聊」一节一个群一行；筛选“群聊”按群分组；?group= 只看一个群
+const chatA = { key: 'c_aaaaaaaaaa', space: 'team', name: '评测对齐群', open_url: 'https://applink.feishu.cn/client/chat/open?openChatId=oc_x' };
+const chatB = { key: 'c_bbbbbbbbbb', space: 'external', name: '' };
+const gWait = topic('g12', 12, 'waiting', { chat: chatA, started_by: { by: 'owner' }, ops: ['seen', 'topic_pin'], updated_at: 3000 });
+const gRun = topic('g11', 11, 'running', { chat: chatA, started_by: { by: 'owner' }, updated_at: 2900 });
+const gDone = topic('g13', 13, 'result', { chat: chatB, started_by: { by: 'member', name: '张三' }, unseen: true, latest: '改成 8 个进程', updated_at: 2800 });
+const gSnap = { ...snap, topics: [...snap.topics, gWait, gRun, gDone] };
+const gAsks = { ...a, waiting: [waiting, gWait] };
+const gView = (filter = 'all', q = '', group = '') => topicsView(gSnap, gAsks, [running, gRun], filter, q, toneOf, wordOf, group);
+
+test('v61 全部：群里的话题在「群聊」一节（一个群一行，要紧的群在前），不进其余话题；要你处理、在做里照样有、第二行先写群名', () => {
+  const v = gView();
+  assert.deepEqual(v.sections.map((s) => s.key), ['act', 'running', 'groups', 'recent']);
+  const groups = v.sections[2].rows;
+  assert.deepEqual(groups.map((r) => [r.kind, r.title, r.to]), [
+    ['group', '评测对齐群', '/topics?group=c_aaaaaaaaaa'], ['group', '群聊', '/topics?group=c_bbbbbbbbbb']]);
+  assert.equal(groups[0].tone, 'waiting');
+  assert.equal(groups[0].sub, 'T12 等你 · T11 在做');
+  assert.equal(groups[1].sub, 'T13 有结果 张三发起');
+  assert.ok(groups[1].unseen);
+  assert.ok(!v.sections[3].rows.some((r) => r.key.startsWith('g')), '群话题不在其余话题里');
+  const act = Object.fromEntries(v.sections[0].rows.map((r) => [r.key, r]));
+  assert.equal(act.g12.sub, '# 评测对齐群 · 在等你');
+  assert.equal(v.counts.groups, 3);
+});
+
+test('v61 筛选“群聊”：一个群一组，组里按最近；?group= 只看那个群，不管筛选和搜索', () => {
+  const v = gView('groups');
+  assert.deepEqual(v.sections.map((s) => [s.key, s.group, s.label, s.rows.map((r) => r.key)]), [
+    ['group', 'c_aaaaaaaaaa', '评测对齐群', ['g12', 'g11']], ['group', 'c_bbbbbbbbbb', '群聊', ['g13']]]);
+  const one = gView('act', 'xx', 'c_bbbbbbbbbb');
+  assert.deepEqual(one.sections.map((s) => [s.label, s.rows.map((r) => r.key)]), [['群聊', ['g13']]]);
+  assert.equal(one.sections[0].rows[0].sub, '有结果 · # 群聊 · 张三发起 · 改成 8 个进程');
+});
+
+test('v61 没有群话题时和以前一样：没有「群聊」一节', () => {
+  assert.ok(!view().sections.some((s) => s.key === 'groups'));
 });

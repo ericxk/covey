@@ -15,7 +15,8 @@ import { byNumberDesc, byRecent, toneOf, type ToneKey } from './lib';
 import { BRAND, STATES } from './look.gen';
 import { TidyPanel } from './Tidy';
 import { etaText, FALLBACK_FAILURE, progressNote, splitTitle } from './topicText';
-import { askCounts, asks, askSum, haltWords, isHalted, type Asks } from './projectData';
+import { askCounts, asks, askSum, groupShare, haltWords, isHalted, type Asks } from './projectData';
+import { byMember, groupTag, starterWords } from './groups';
 import { DismissButton, RecoverActions, useBoardOn } from './RecoverBits';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { PaneHandle } from './PaneHandle';
@@ -35,8 +36,13 @@ const Who: React.FC<{ t: SnapshotTopic; p: SnapshotProject | undefined }> = ({ t
   <>
     {t.kind === 'butler' ? <RoleAvatar name="butler" size={22} /> : t.kind === 'lead' ? <RoleAvatar name={p?.avatar} size={22} /> : <TopicBadge number={t.number} />}
     <span className="nb-who">{whoName(t, p)}</span>
+    <GroupTag t={t} />
   </>
 );
+
+/** v61：群里的话题标题后面的小标签“# 群名”（同事开的再写是谁） */
+const GroupTag: React.FC<{ t: SnapshotTopic }> = ({ t }) =>
+  t.chat ? <span className="g-tag">{[groupTag(t), byMember(t) ? starterWords(t) : ''].filter(Boolean).join(' · ')}</span> : null;
 
 /** 话题、管家、负责人的“要你处理”卡：等你、停住了、可能卡住。一张卡最多一个主按钮。
  * 等你：管家的题只能在飞书里答（Covey 不收网页替管家答），负责人的题在它的话题页答；停住了：按钮照 v33 的 failure 画，点了发 recover */
@@ -183,7 +189,7 @@ const RunRow: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
       <Dot tone="running" />
       <TopicBadge number={t.number} />
       <span className="nb-tt">
-        <b>{t.title}</b>
+        <b>{t.title}<GroupTag t={t} /></b>
         {/* 正在停（v58）时没有阶段就只写“正在停…”，不拼成“在做 · 正在停…” */}
         <small>{note ? (p?.stopping && !(p?.phase || r?.plan_doing) ? note : `${phase} · ${note}`) : phase}</small>
       </span>
@@ -206,6 +212,7 @@ const ResultRow: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
         <Pill tone="result" />
         <TopicBadge number={t.number} />
         <b className="nb-rowt">{t.title}</b>
+        <GroupTag t={t} />
         <span className="nb-rowl nb-inl">{line}</span>
         {seen ? (
           <span className="nb-meta nb-right">已记为看过</span>
@@ -274,9 +281,13 @@ const Board: React.FC = () => {
   const sub: string[] = [];
   let n: number | null = null;
   let words = '暂无待处理';
+  // v61：其中几件是群里的话题，结论带写“N 件事要你处理（群里 M）”
+  const share: number = groupShare(a);
+  let wordsNode: React.ReactNode = null;
   if (act) {
     n = act;
     words = '件事要你处理';
+    if (share) wordsNode = <>件事要你处理<span className="nb-wg">（群里 {share}）</span></>;
   } else if (unseen.length) {
     n = unseen.length;
     words = '个结果没看';
@@ -298,7 +309,7 @@ const Board: React.FC = () => {
     <ConclusionBand
       label={<span className="nb-l1t">{stale && syncedAt ? `${hhmm(syncedAt)} 时` : '现在'}</span>}
       n={n}
-      words={words}
+      words={wordsNode ?? words}
       breathe={breathe}
       sub={staleLine ? <><span className="nb-stale">{staleLine}</span>{sub.length ? <><br />{sub.join('，')}</> : null}</> : sub.join('，')}
       counts={[['waiting', c.waiting], ['stopped', c.stopped], ...(c.stuck ? [['stuck', c.stuck] as [ToneKey, number]] : []), ['result', unseen.length], ['running', running.length]]}

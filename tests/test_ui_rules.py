@@ -1321,6 +1321,46 @@ class RenameTest(unittest.TestCase):
         self.assertIn("const editing: boolean = useRenaming(rid);", side)
 
 
+class GroupTopicsTest(unittest.TestCase):
+    """U36: the topics a group's @ opened (data contract v61) as the owner's chosen sample A has them (2026-12-02): a 群聊 section of
+    its own on the sidebar under the projects and above 最近话题, a group a line as a project's (a "#" where the avatar is), opening
+    to its topics; not in 最近话题; on the phone's 话题 page a 群聊 section under 在做 and a 群聊 filter; "# 群名" before a row's
+    second line and after a title on the board; a colleague's topic not in 要你处理; N（群里 M） on the board's band; the topic page's
+    head with the group and 在飞书打开, and its composer one line of why when the page may not speak there."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def read(self, name):
+        return (self.WEB_CV / name).read_text(encoding="utf-8")
+
+    def test_the_sidebar_the_topics_page_the_board_and_the_topic_page(self):
+        side = self.read("Sidebar.tsx")
+        projects, groups, recent = (side.index('<div className="sec" id="side-projects">'), side.index('<div className="sec" id="side-groups"'),
+                                    side.index('id="side-topics"'))
+        self.assertLess(projects, groups, "群聊在专项下面")
+        self.assertLess(groups, recent, "群聊在最近话题上面")
+        self.assertIn('<span className="a-gav" aria-hidden="true">#</span>', side)
+        self.assertIn("&& !t.chat).sort(byRecent);", side, "群话题不进最近话题")
+        self.assertIn("{byMember(t) ? <span className=\"a-tby\">", side)
+        listing = self.read("topicsList.ts")
+        self.assertIn("{ key: 'groups', label: '群聊' }", listing)
+        self.assertIn("if (chats.length) sections.push({ key: 'groups', label: '群聊', rows: chats.map(groupRow) });", listing)
+        self.assertLess(listing.index("sections.push({ key: 'running', label: '在做', rows: run });"),
+                        listing.index("sections.push({ key: 'groups', label: '群聊'"), "手机「群聊」在「在做」下面")
+        self.assertIn("sub = withGroup(t, sub);", self.read("statusGroups.ts"))
+        self.assertIn("&& !byMember(t);", self.read("projectData.ts"), "同事开的不算进要你处理")
+        board = self.read("Board.tsx")
+        self.assertIn('件事要你处理<span className="nb-wg">（群里 {share}）</span>', board)
+        self.assertIn('<span className="g-tag">', board)
+        self.assertIn("含群里 {share}", self.read("StatusGroups.tsx"))
+        page = self.read("TopicPage.tsx")
+        self.assertIn("[groupLine(t), engineText(t)", page)
+        self.assertIn(">在飞书打开</a>", page)
+        self.assertIn("readonly={t && !topicAllows(t, 'say') ? <ReadOnlyBar t={t} /> : undefined}", page)
+        self.assertIn("群里的话题现在在网页上只能看；回答、停止和接着说请到飞书群里", self.read("groups.ts"))
+        self.assertIn("{readonly ?? <Composer", self.read("Conversation.tsx"))
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
@@ -1328,7 +1368,8 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
          "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U27": "PhoneNavTest", "U28": "AlongsideTest",
          "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest",
-         "U32": "QuietLookTest", "U33": "RailTabsTest", "U34": "PinnedSidebarTest", "U35": "RenameTest"}
+         "U32": "QuietLookTest", "U33": "RailTabsTest", "U34": "PinnedSidebarTest", "U35": "RenameTest",
+         "U36": "GroupTopicsTest"}
 
 
 def decisions() -> list:

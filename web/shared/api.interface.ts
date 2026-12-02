@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 60;
+export const CONTRACT_VERSION = 61;
 
 /** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename'] as const;
@@ -397,8 +397,8 @@ export interface CollabView {
   asks: CollabAsk[];
 }
 
-/** v7：主人那一轮是谁说的（你、专项负责人、管家） */
-export type TurnBy = 'owner' | 'lead' | 'butler';
+/** v7：主人那一轮是谁说的（你、专项负责人、管家）；v61：群里的话题里同事说的是 member，名字在 by_name */
+export type TurnBy = 'owner' | 'lead' | 'butler' | 'member';
 /** v19：一轮带的一张图。id 是内容哈希，图从 /api/images/:id 取（要登录、只有主人）；sent 主人发的，shown 任务推给主人看的（show_images，带 note）；gone 是网页上已过期 */
 export interface TurnImage {
   id: string;
@@ -433,6 +433,8 @@ export interface TurnView {
   merged?: boolean;
   /** v7 新增，可选：谁说的；via 是把你的原话转来的一方 */
   by?: TurnBy;
+  /** v61：by 是 member 时同事的名字（不知道时为空串，网页写“群成员”） */
+  by_name?: string;
   via?: 'lead' | 'butler';
   /** v7：去掉内部前缀、给人看的正文（和 body 不同时才有）；edited 是你编辑过的消息；note 是答题时选项之外写的字 */
   display?: string;
@@ -662,6 +664,29 @@ export interface SnapshotTopic {
   pinned_at?: number;
   /** v60：title 是主人起的名字（网页改名、跟管家说“T12 改名 …”）；没有就是自动的标题（开头那句话或管家起的） */
   title_custom?: boolean;
+  /** v61：群里 @ 机器人开的话题在哪个群（私聊的话题没有）。key 是群 id 的短哈希，分组、筛选用；原始群 id 只在 open_url 里 */
+  chat?: TopicChat;
+  /** v61：群里的话题谁开的（第一个任务记下的发送者；老话题没记就不带） */
+  started_by?: TopicStarter;
+  /** v61：网页对这个话题能做的操作（发件 kind）；没有这个键＝都能做（私聊的话题）。群里的话题现在只有 seen、topic_pin，
+   * 不在里面的按钮不画，输入框换成一行“群里的话题现在在网页上只能看…”，Covey 收到照样回 failed */
+  ops?: string[];
+}
+
+/** v61：话题所在的群。space：team 开放群、external 外部群（只服务主人）、personal 个人群；name 不知道时为空串（网页写“群聊”）；
+ *  open_url 在飞书里打开这个群；left 是机器人已经不在群里 */
+export interface TopicChat {
+  key: string;
+  space: 'team' | 'external' | 'personal';
+  name: string;
+  open_url?: string;
+  left?: boolean;
+}
+
+/** v61：群里的话题谁开的：主人自己，或某位同事（name 不知道时为空串，网页写“群成员”） */
+export interface TopicStarter {
+  by: 'owner' | 'member';
+  name?: string;
 }
 
 /** v59：置顶、取消置顶一个话题（发件 kind=topic_pin，要 topic_key、不带 project_key）。at 只在撤销取消置顶时带：放回原来的位置 */

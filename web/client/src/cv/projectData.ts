@@ -3,6 +3,7 @@ import { cacheShare, closedAt, sinceOf } from './reportData';
 import { PRESSING, type ToneKey } from './look.gen';
 import { byAsked, byNumberDesc, byRecent, isWaiting, toneOf } from './lib';
 import { isStopped } from './topicText';
+import { byMember } from './groups';
 
 /* ---- 专项自己停住的口径（covey core/projects.py pause_tone、halted；docs/ui.md 2.2：护栏停住的专项是“停住了”的红） ----
  * Covey 推的专项 status 是中文：停住、收起、做完、已取消、等你、在做；停住时 status_reason 是护栏的原因
@@ -48,8 +49,9 @@ export interface Asks {
 
 export function asks(snap: Pick<SnapshotResponse, 'topics' | 'projects' | 'questions'>, now: number, tidy?: Pick<TidyData, 'proposals'> | null): Asks {
   const qKeys = new Set<string>(snap.questions.filter((q) => q.state === 'open').map((q) => q.topic_key));
-  const waits = (t: SnapshotTopic): boolean => isWaiting(t) || qKeys.has(t.key);
-  const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
+  // v61：群里同事开的话题不算（同事的题同事答），主人自己在群里开的照常算
+  const waits = (t: SnapshotTopic): boolean => (isWaiting(t) || qKeys.has(t.key)) && !byMember(t);
+  const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic' && !byMember(t));
   return {
     waiting: snap.topics.filter(waits).sort(byAsked),
     stopped: topics.filter((t: SnapshotTopic) => !waits(t) && isStopped(t, now)).sort(byRecent),
@@ -66,6 +68,10 @@ export const askCounts = (a: Asks): { waiting: number; stopped: number; stuck: n
   stopped: a.stopped.length + a.projects.length,
   stuck: a.stuck.length,
 });
+/** v61：要你处理里有几件是群里的话题（看板结论带写“N 件事要你处理（群里 M）”，侧栏「要你处理」旁写“含群里 M”） */
+export const groupShare = (a: Pick<Asks, 'waiting' | 'stopped' | 'stuck'>): number =>
+  [...a.waiting, ...a.stopped, ...a.stuck].filter((t: SnapshotTopic) => !!t.chat).length;
+
 /** 要你处理一共几件：每处说的都是这个数（covey board_read act_count） */
 export const askTotal = (a: Asks): number => {
   const c = askCounts(a);

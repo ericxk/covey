@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Search, Sparkles, X } from 'lucide-react';
 import type { SnapshotTopic } from '@shared/api.interface';
@@ -13,6 +13,8 @@ import { listTone } from './topicText';
 import { asks } from './projectData';
 import { sinceWords } from './statusGroups';
 import { FILTERS, topicsView, type ListRow, type ListSection, type TopicFilter } from './topicsList';
+import { groupName } from './groups';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 
 /** 行首状态点只画要你处理、告诉你一声和在做的（同侧栏话题行）：做完、空闲、排队、已停止的灰点不带信息 */
 const LOUD: ReadonlySet<string> = new Set<string>(['waiting', 'stopped', 'stuck', 'result', 'running']);
@@ -27,7 +29,15 @@ const Row: React.FC<{ r: ListRow; now: number; p: RowProps | null }> = React.mem
   const tone = r.tone as ToneKey;
   return (
     <Link to={r.to} className={`tl-row${r.unseen ? ' unseen' : ''}`} {...warm} {...(p ?? {})}>
-      {r.kind === 'topic' ? (
+      {r.kind === 'group' ? (
+        // v61：「群聊」一节的一个群：头像位置是“#”，状态点是群里最要紧的那件
+        <span className="tl-av">
+          <span className="tl-in">
+            <span className="g-av" aria-hidden="true">#</span>
+            {LOUD.has(tone) ? <Dot tone={tone} /> : null}
+          </span>
+        </span>
+      ) : r.kind === 'topic' ? (
         <span className="a-tlogo tl-logo">
           <span className="tl-in">
             <TopicBadge number={r.number} />
@@ -84,6 +94,10 @@ const TopicsPage: React.FC = () => {
   const nav = useNavigate();
   const scroller = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState<string>('');
+  const desktop: boolean = useIsDesktop();
+  // v61：/topics?group=<群的 key>：只看这个群的话题（侧栏「群聊」里点群名、手机「群聊」一节点一个群来这里）
+  const [params] = useSearchParams();
+  const group: string = params.get('group') ?? '';
   const [filter, setFilterState] = useState<TopicFilter>(() => {
     const saved: string = pref('topics.filter', 'all');
     return FILTERS.some((f) => f.key === saved) ? (saved as TopicFilter) : 'all';
@@ -96,7 +110,8 @@ const TopicsPage: React.FC = () => {
   if (!data) return null;
   const a = asks(data, now, tidy);
   const running: SnapshotTopic[] = data.topics.filter((t: SnapshotTopic) => t.kind === 'topic' && toneOf(t) === 'running');
-  const view = topicsView(data, a, running, filter, query, listTone, (t: SnapshotTopic) => toneWord(listTone(t)));
+  const view = topicsView(data, a, running, filter, query, listTone, (t: SnapshotTopic) => toneWord(listTone(t)), group);
+  const chat = group ? data.topics.find((t: SnapshotTopic) => t.chat?.key === group)?.chat : undefined;
   const q: string = query.trim();
   const submit = (e: React.FormEvent): void => {
     e.preventDefault();
@@ -107,7 +122,16 @@ const TopicsPage: React.FC = () => {
   };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <Head title="话题" sub={`${view.counts.all} 个`} />
+      {group ? (
+        <Head
+          title={`# ${groupName(chat)}`}
+          sub={`${view.sections[0]?.rows.length ?? 0} 个话题${chat?.space === 'external' ? ' · 外部群' : chat?.space === 'personal' ? ' · 个人群' : ''}`}
+          back={desktop ? undefined : '/topics'}
+          right={chat?.open_url ? <a className="btn sm" href={chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : undefined}
+        />
+      ) : (
+        <Head title="话题" sub={`${view.counts.all} 个`} />
+      )}
       <div className="tl-page" ref={scroller}>
         <div className="tl-top">
           <form className="tl-search" role="search" onSubmit={submit}>
@@ -126,7 +150,7 @@ const TopicsPage: React.FC = () => {
               </button>
             ) : null}
           </form>
-          {q ? null : (
+          {q || group ? null : (
             <div className="tl-filters" role="tablist" aria-label="筛选">
               {FILTERS.map((f) => (
                 <button key={f.key} type="button" role="tab" aria-selected={filter === f.key} className={filter === f.key ? 'on' : ''} onClick={() => setFilter(f.key)}>
@@ -137,7 +161,7 @@ const TopicsPage: React.FC = () => {
             </div>
           )}
         </div>
-        {view.sections.map((s: ListSection) => <Section key={`${filter}-${s.key}`} s={s} now={now} root={scroller} />)}
+        {view.sections.map((s: ListSection) => <Section key={`${filter}-${s.key}-${s.group ?? ''}`} s={s} now={now} root={scroller} />)}
         {q ? (
           <Link className="tl-deep" to={`/search?q=${encodeURIComponent(q)}`}>
             <Search aria-hidden="true" />在对话里搜「{q}」

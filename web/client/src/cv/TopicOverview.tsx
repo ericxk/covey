@@ -15,6 +15,7 @@ import { MemoryList, useV43TopicEntries } from './MemoryList';
 import {
   FALLBACK_FAILURE, ago, askBand, etaText, firstParagraph, firstSentence, groupRounds, isHelperTurn, lastAgent, lastDoneAgent, listTone, progressNote, splitTitle, stopPressing, type Round,
 } from './topicText';
+import { topicAllows } from './groups';
 
 /** 一个话题此刻的进度：v4 的 progress 优先，没有就从 v3 的 plan / steps 和轮次里凑 */
 interface ProgressView {
@@ -190,9 +191,11 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
     wait = (
       <>
         <span>{question.questions.length} 件：{first}{question.questions.length > 1 ? ` 等 ${question.questions.length} 题` : ''}</span>
-        <button type="button" className="btn pri sm" onClick={() => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>
-          去回答
-        </button>
+        {topicAllows(t, 'answer') ? (
+          <button type="button" className="btn pri sm" onClick={() => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>
+            去回答
+          </button>
+        ) : null}
       </>
     );
   } else if (v.failed && v.last) {
@@ -243,10 +246,13 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
         <div className="ov2-l1">{label}</div>
         <h2 className="ov2-head">{head}</h2>
         {rest ? <p className="ov2-rest">{rest}</p> : null}
+        {/* v61：网页上不能答的话题（群里的话题，ops 里没有 answer）不画「去回答」 */}
         {question ? (
-          <div className="ov2-act">
-            <button type="button" className="btn pri sm" onClick={() => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>去回答</button>
-          </div>
+          topicAllows(t, 'answer') ? (
+            <div className="ov2-act">
+              <button type="button" className="btn pri sm" onClick={() => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>去回答</button>
+            </div>
+          ) : null
         ) : wait && v.failed ? <div className="ov2-act">{wait}</div> : null}
         {t.revisit || t.owner_send?.length ? (
           <div className="ov2-later">

@@ -219,6 +219,9 @@ class WebSync:
         # last member listing); the web-groups thread while one runs (``refresh_groups``).
         self.scope_read, self.group_tried, self.group_thread = None, {}, None
         self.group_named = {}  # chat_id -> when Feishu last gave its name (its record's ``title_at``), as ``group_scope`` last read it.
+        # The groups shown changed since the last pass began (``group_scope``): the next one starts once none is under way, so the groups'
+        # topics that are not hot reach the page in seconds, not FULL_SECONDS later.
+        self.scope_moved = False
         self.client = Client(heard=self.heard_answer)
         self.shared = Shared()  # The caches and what the page has, shared by the two collectors and kept by a new one (start_over).
         self.images = None  # web_images.WebImages, made once the state directory is known (images_ready)
@@ -529,6 +532,8 @@ class WebSync:
                            "name": str(record.get("title") or ""), "open_url": topic_links.chat_link(chat), "names": dict(names),
                            **({"left": True} if record.get("left") else {})}
             self.group_named[chat] = epoch_seconds(record.get("title_at"))
+        if set(scope) != set(kept[1] if kept is not None else ()):
+            self.scope_moved = True  # The groups shown changed: the next pass starts at once (pass_once), not FULL_SECONDS on.
         self.scope_read = (clock, scope)
         return scope
 
@@ -1102,9 +1107,11 @@ class WebSync:
         self.images_ready()
         passer, sent = self.passer, self.sent
         now = time.time() if now is None else now
-        full = not passer.pass_left and now - self.last_full >= FULL_SECONDS  # A full pass is due and none is under way.
         self.shared.scope = self.group_scope()
+        # A full pass is due (or the groups shown changed) and none is under way.
+        full = not passer.pass_left and (now - self.last_full >= FULL_SECONDS or self.scope_moved)
         if full:
+            self.scope_moved = False
             self.groups_due(passer)  # The groups' names and their starters', looked up in a thread of their own when due.
         if full and (self.sent_since is None or now - self.sent_since >= SENT_KEEP_SECONDS):
             if self.sent_since is not None:

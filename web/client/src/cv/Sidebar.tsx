@@ -32,6 +32,7 @@ import { withRenameIntents, type RenameIntent } from '@client/src/data/topicRena
 import { isPinned, pinnedTopics, pinsShown, withPinIntents, type PinIntent } from '@client/src/data/topicPins';
 import { settingsTo } from './pathsDevices';
 import { HallIcon, useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall } from './shellNav';
+import { byMember, groupCount, groupTo, sideGroups, starterWords, type SideGroup } from './groups';
 
 /** 侧栏话题行右下角画状态点的状态：要你处理、告诉你一声和在做的；做完、空闲、排队、已停止不画（灰点不带信息） */
 const LOUD: ReadonlySet<ToneKey> = new Set<ToneKey>(['waiting', 'stopped', 'stuck', 'result', 'running']);
@@ -160,6 +161,8 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
       {/* 夜航 v2：一行一条不折行；T645：行首是话题头像（彩色 T 号，状态点在它右下角），标题左对齐成一条线，行尾不再写 T 号 */}
       <TopicLogo n={t.number} tone={tn} />
       <span className="a-tt">{t.title}</span>
+      {/* v61：群里同事开的话题，行尾写是谁（主人自己开的不写） */}
+      {byMember(t) ? <span className="a-tby">{starterWords(t).replace(/发起$/u, '')}</span> : null}
       {t.unseen ? <i className="a-blue" aria-label="做完还没看" /> : null}
     </Link>
   );
@@ -296,6 +299,65 @@ const ProjectGroup: React.FC<{ x: SideProject; snap: SnapshotResponse; stoppedKe
         {cnt}
       </div>
       {show ? (
+        <div className="a-grpb">
+          {list.map((t: SnapshotTopic) => (
+            <TopicRow key={t.key} t={t} active={t === activeTopic} stopped={stoppedKeys.has(t.key)} pin={canPin} />
+          ))}
+          {ordered.length > list.length || all ? (
+            <button type="button" className="a-more" onClick={() => setAll(!all)}>
+              <LogoSpace />
+              {all ? '收起' : `其余 ${ordered.length - list.length} 个话题`}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
+/** 「群聊」一节的一个群（v61，UI 拍板 U36，样张 A）：样子同专项分组，头像位置是“#”，名字点了去这个群的话题列表（/topics?group=）；
+ *  有等你、停住或在做的话题时默认展开，手动收起展开过的照手动的（记在这台浏览器上）；组里先列要紧的，再补最近的，凑到 SHOW_IN_GROUP 个 */
+const ChatGroup: React.FC<{ g: SideGroup; stoppedKeys: ReadonlySet<string> }> = ({ g, stoppedKeys }) => {
+  const loc = useLocation();
+  const canPin: boolean = useCanPin();
+  const to: string = groupTo(g.key);
+  const activeTopic: SnapshotTopic | undefined = g.topics.find((t: SnapshotTopic) => loc.pathname === `/topics/${encodeURIComponent(t.key)}`);
+  const onGroup: boolean = loc.pathname === '/topics' && new URLSearchParams(loc.search).get('group') === g.key;
+  const attention: boolean = g.waiting > 0 || g.stopped > 0 || g.running > 0;
+  const [open, setOpen] = useState<boolean>(() => {
+    const saved: string = pref(`grp.c.${g.key}`, '');
+    return saved ? saved === '1' : attention;
+  });
+  const [all, setAll] = useState<boolean>(false);
+  const here: string = onGroup ? to : activeTopic ? activeTopic.key : '';
+  const [was, setWas] = useState<string>('');
+  if (here !== was) {
+    setWas(here);
+    if (here && !open) setOpen(true);
+  }
+  const hot = (t: SnapshotTopic): boolean => isWaiting(t) || isRunning(t) || stoppedKeys.has(t.key);
+  const ordered: SnapshotTopic[] = [...g.topics.filter(hot).sort(byNumberDesc), ...g.topics.filter((t: SnapshotTopic) => !hot(t))];
+  const n: number = Math.max(SHOW_IN_GROUP, g.topics.filter(hot).length);
+  let list: SnapshotTopic[] = all ? ordered : ordered.slice(0, n);
+  if (activeTopic && !list.includes(activeTopic)) list = [...list, activeTopic];
+  const c = groupCount(g);
+  const toggle = (): void => {
+    setPref(`grp.c.${g.key}`, open ? '0' : '1');
+    setOpen(!open);
+  };
+  return (
+    <div className={`a-grp a-chat${open ? ' open' : ''}`}>
+      <div className={`a-grph${onGroup ? ' on' : ''}`}>
+        <button type="button" className="a-chev" aria-label={open ? `收起 ${g.name}` : `展开 ${g.name}`} aria-expanded={open} onClick={toggle}>
+          <ChevronRight />
+        </button>
+        <Link to={to} className={`a-gname${onGroup ? ' on' : ''}`} title={`${g.name}${g.left ? '（机器人已不在群里）' : ''}`} {...intentProps(to)}>
+          <span className="a-gav" aria-hidden="true">#</span>
+          <span className="a-gtitle">{g.name}</span>
+        </Link>
+        {c ? <em className={`a-cnt ${c.loud ? 'wait' : 'run'}`} title={`${g.waiting} 等你 · ${g.stopped} 停住了 · ${g.running} 在做`}>{c.n}</em> : null}
+      </div>
+      {open ? (
         <div className="a-grpb">
           {list.map((t: SnapshotTopic) => (
             <TopicRow key={t.key} t={t} active={t === activeTopic} stopped={stoppedKeys.has(t.key)} pin={canPin} />
@@ -466,12 +528,14 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
   const live: SideProject[] = groups.filter((x: SideProject) => !quiet(x)).sort((a: SideProject, b: SideProject) => rank(a) - rank(b) || b.steady - a.steady || a.p.key.localeCompare(b.p.key));
   const old: SideProject[] = groups.filter(quiet).sort((a: SideProject, b: SideProject) => b.last - a.last);
   const hot = (t: SnapshotTopic): boolean => isWaiting(t) || isRunning(t) || qKeys.has(t.key) || stoppedKeys.has(t.key);
-  const loose: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => !t.project_key || !ids.has(t.project_key)).sort(byRecent);
+  // v61：群里的话题在「群聊」一节（chats），不进最近话题
+  const chats: SideGroup[] = sideGroups(topics, (t: SnapshotTopic) => isWaiting(t) || qKeys.has(t.key), (t: SnapshotTopic) => stoppedKeys.has(t.key), isRunning, steadyAt);
+  const loose: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => (!t.project_key || !ids.has(t.project_key)) && !t.chat).sort(byRecent);
   const looseHot: SnapshotTopic[] = loose.filter(hot).sort(byNumberDesc);
   const numbered: SnapshotTopic[] = [...looseHot, ...loose.filter((t: SnapshotTopic) => !hot(t) && !!t.number)];
   const unnumbered: SnapshotTopic[] = loose.filter((t: SnapshotTopic) => !hot(t) && !t.number);
   const pins: SnapshotTopic[] = pinnedTopics(topics);  // 置顶（v59）：按置顶先后
-  return { topics, logoChars, a, act, stoppedKeys, running, groups, live, old, hot, numbered, unnumbered, looseHot, pins };
+  return { topics, logoChars, a, act, stoppedKeys, running, groups, live, old, hot, numbered, unnumbered, looseHot, pins, chats };
 }
 
 const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
@@ -512,7 +576,7 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
   // 全量话题的分组、计数只在快照（或整理建议、分钟钟点）变了时算（T1081 三期：以前侧栏每次重画都把 960 个话题遍历几遍）
   const view = useMemo(() => (data ? sideView(data, now, tidy) : null), [data, now, tidy]);
   if (!data || !view) return null;
-  const { topics, logoChars, a, act, stoppedKeys, running, groups, live, old, hot, numbered, unnumbered, looseHot, pins } = view;
+  const { topics, logoChars, a, act, stoppedKeys, running, groups, live, old, hot, numbered, unnumbered, looseHot, pins, chats } = view;
   const shownN: number = Math.max(shown, looseHot.length);
   const isOn = (t: SnapshotTopic): boolean => loc.pathname === `/topics/${encodeURIComponent(t.key)}`;
   // 走进一个更早的专项（它的页或它的话题）时把“更早的专项”打开，侧栏里看得到自己在哪；不记成偏好
@@ -604,7 +668,14 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
                   ) : null}
                 </section>
               ) : null}
-              <div className="sec a-sech" id="side-topics" title={groups.length ? '不属于专项的话题' : undefined}>
+              {chats.length ? (
+                <div className="sec" id="side-groups" title="群里 @ 机器人开的话题，一个群一行">
+                  <span>群聊</span>
+                  <span>{chats.length}</span>
+                </div>
+              ) : null}
+              {chats.map((g: SideGroup) => <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} />)}
+              <div className="sec a-sech" id="side-topics" title={groups.length || chats.length ? '不属于专项、不在群里的话题' : undefined}>
                 <span>最近话题 <b className="a-secn">{numbered.length}</b></span>
               </div>
               {numbered.slice(0, shownN).map((t: SnapshotTopic) => (

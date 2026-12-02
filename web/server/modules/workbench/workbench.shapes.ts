@@ -25,8 +25,10 @@ import {
   type FailureHow,
   type TopicCommand,
   type TopicConfig,
+  type TopicChat,
   type TopicGist,
   type TopicProgress,
+  type TopicStarter,
   type TopicSlowStep,
   type TurnAnswer,
   type TurnAutoRetry,
@@ -232,6 +234,36 @@ export function sessionOf(v: unknown): SessionHealth | undefined {
     compactions: count(d.compactions), compacted_at: at(d.compacted_at), tokens: tokens > 0 ? tokens : null, ended_at: at(d.ended_at),
     ...(reset > 0 ? { idle_reset: reset } : {}), next,
   };
+}
+
+/** v61 话题所在的群：key 要像 c_ 加十六进制，space 只认三种，链接只认飞书的 applink（https） */
+export function chatOf(v: unknown): TopicChat | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const key: string = str(d.key);
+  const space: unknown = d.space;
+  if (!/^c_[0-9a-f]{6,32}$/u.test(key) || (space !== 'team' && space !== 'external' && space !== 'personal')) return undefined;
+  const link: string = str(d.open_url).trim();
+  return {
+    key, space, name: clip(d.name, 100),
+    ...(/^https:\/\//u.test(link) ? { open_url: link.slice(0, 500) } : {}),
+    ...(d.left === true ? { left: true } : {}),
+  };
+}
+
+/** v61 群里的话题谁开的：owner 或 member（member 带名字，最多 40 字） */
+export function starterOf(v: unknown): TopicStarter | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  if (d.by === 'owner') return { by: 'owner' };
+  if (d.by === 'member') return { by: 'member', name: clip(d.name, 40) };
+  return undefined;
+}
+
+/** v61 网页对这个话题能做的操作：字符串数组，每个不超过 40 字，最多 40 个；不是数组就当没给（都能做） */
+export function opsOf(v: unknown): string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  return v.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0 && x.length <= 40).slice(0, 40);
 }
 
 /** 等你确认的代发草稿：只留认得的字段，链接只认 https；最多 5 条 */

@@ -77,7 +77,9 @@ export const Conversation: React.FC<{
   room?: { lead?: { key: string; project: string } };
   /** 先只画问题卡和输入框（T1081 三期，话题页“去回答”第 0 帧）：对话和总览先不画，打开时的滚动定位也等它放开再做 */
   hold?: boolean;
-}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, extra, config, onUserScroll, launch, room, hold = false }) => {
+  /** v61：网页上只能看的话题（群里的话题，ops 里没有 say）：不画输入框，画这一块；问题卡照样画，选项点不动 */
+  readonly?: React.ReactNode;
+}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, extra, config, onUserScroll, launch, room, hold = false, readonly }) => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   // 大厅不读管家自己的轮次（走 /api/room）：以前大厅开着时另外每 2 秒取一份管家的 200 轮（T1081）
@@ -184,7 +186,7 @@ export const Conversation: React.FC<{
 
   // 有题在等时底部输入框就是回答，点名先放下（话题页）
   const asking = question && question.state === 'open' ? question : null;
-  const answering: boolean = !butler && !!asking && asking.questions.length > 0 && !form.locked;
+  const answering: boolean = !readonly && !butler && !!asking && asking.questions.length > 0 && !form.locked;
   const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp } = useConvRoute({
     room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns,
   });
@@ -460,7 +462,7 @@ export const Conversation: React.FC<{
             <p className="t3" role="note" style={{ fontSize: 12, textAlign: 'center', margin: '10px 0' }}>这一轮没有做完。在下面写一句话，会开始下一轮。</p>
           ) : null}
           {question ? (
-            <div id="a-question">
+            <div id="a-question" className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined}>
               <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} />
             </div>
           ) : null}
@@ -482,7 +484,7 @@ export const Conversation: React.FC<{
       </div>
       {running && topic && !butler ? <LivePill topic={topic} /> : null}
       {/* 话题在等你、题还没画出来时，话题里的一句话就是那道题的回答；负责人不是（和飞书一样，不引用问题卡的话是它新的一轮，题照旧等着；T952） */}
-      <Composer
+      {readonly ?? <Composer
         key={topicKey}
         topicKey={topicKey}
         maxSeq={maxSeq}
@@ -499,7 +501,7 @@ export const Conversation: React.FC<{
         onStop={running && !butler ? stop : undefined}
         stopping={stopping}
         extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
-      />
+      />}
     </div>
   );
 };

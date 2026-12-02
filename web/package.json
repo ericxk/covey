@@ -101,7 +101,8 @@
     "test:perf": "node --import ./scripts/alias.mjs --test scripts/perf-server.test.mjs",
     "test:selfhost-logic": "node --import ./scripts/alias.mjs --test scripts/selfhost-logic.test.mjs",
     "test:selfhost-tls": "npm run build:selfhost:server && node --test scripts/selfhost-tls.test.mjs",
-    "test:selfhost-api": "npm run build:selfhost:server && node --test scripts/selfhost-api.test.mjs"
+    "test:selfhost-api": "npm run build:selfhost:server && node --test scripts/selfhost-api.test.mjs",
+    "test:groups": "node --import ./scripts/alias.mjs --test scripts/groups.test.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.17",

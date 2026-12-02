@@ -8,7 +8,7 @@ import { intentProps, useNavOn } from '@client/src/lib/navIntent';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { pref, setPref } from './lib';
 import { Dot } from './ui';
-import type { Asks } from './projectData';
+import { groupShare, type Asks } from './projectData';
 import { shownRows, sinceWords, statusGroups, type StatusRow } from './statusGroups';
 
 /** 鼠标停一下就先取这个话题最近的几轮，点下去时多半已经在了（同侧栏话题行 TopicRow，触屏不预取）；专项行没有对话可取。
@@ -54,6 +54,7 @@ export const StatusGroups: React.FC<{ a: Asks; data: SnapshotResponse; running: 
   const loc = useLocation();
   const [runAll, setRunAll] = useState<boolean>(() => pref('ss.running', '0') === '1');
   const g = statusGroups(a, data, running);
+  const share: number = groupShare(a);
   if (!g.act.length && !g.running.length) return null;
   const on = (r: StatusRow): boolean => loc.pathname === r.to;
   const actN: number = shownRows(g.act.length, false);
@@ -69,6 +70,8 @@ export const StatusGroups: React.FC<{ a: Asks; data: SnapshotResponse; running: 
         <>
           <Link to="/" className="sec ss-h act" title="看板">
             <span>要你处理</span>
+            {/* v61：其中几件是群里的话题（同看板结论带的“（群里 M）”） */}
+            {share ? <em className="ss-g" title={`其中 ${share} 件是群里的话题`}>含群里 {share}</em> : null}
             <b>{g.act.length}</b>
           </Link>
           {g.act.slice(0, actN).map((r: StatusRow) => <Row key={r.key} r={r} now={now} on={on(r)} />)}

@@ -123,7 +123,7 @@ feishu/events.py consume：每个订阅一个 lark-cli 消费者，逐行交给�
 - **点击**（`allows`）：主人，或已开放群里的任何人。工作区管理、目录选择和菜单只给主人（`is_owner`），其他人点了在卡上拒绝（outcome `owner_only`）。
 - **空间**（`core/spaces.py`，设置见[空间](configuration.md#空间spaces)）：`owner_accounts` 里的账号都是主人；`allow_team_spaces` 为 false 时没有群开放；`personal_groups` 里的群只服务主人。默认设置下这些都不改变上面的规则。通知（早晚汇总、手上的事、告警）发到 `Access.notify_chat()`。个人群和 `owner_accounts` 的私聊各有管家（`Access.agent_chat`，`ButlerEnv.chat()` 随工具调用所属的管家），个人群有置顶菜单卡（`app/panels/group_menu.py`，记录在 `<state>/group-menu.json`）和自己的看板记录（`app/panels/group_boards.py`、`app/panels/pins.py` 的 `record_path`；手上的事、话题看板、早晚汇总的记录名带 chat_id，`notify_space` 那个群用不带 chat_id 的默认那份）。
   - 记录里仍只有一个 `owner_open_id`；只有主人本人的私聊算“主人私聊”。`owner_accounts` 的私聊记在 `<state>/owner-chats.json`（open_id → chat_id），不覆盖主人本人的 `owner-chat.json`。
-  - `<state>/spaces/<sha256(chat_id)>.json` 记每个个人群的类型和标题（个人群的菜单卡写，`app/panels/group_menu.py`），还有网页显示群话题用的群名和发起人名字（`core/spaces.py` 的 `note_group`，[数据约定 v61](web.md#数据约定-v61群里的话题开发中)），不参与判断。一个 chat 是什么空间由 `Access.space_of()` 回答。
+  - `<state>/spaces/<sha256(chat_id)>.json` 记每个个人群的类型和标题（个人群的菜单卡写，`app/panels/group_menu.py`），还有网页显示群话题用的群名和发起人名字（`core/spaces.py` 的 `note_group`，[数据约定 v61](web.md#数据约定-v61群里的话题)），不参与判断。一个 chat 是什么空间由 `Access.space_of()` 回答。
 - 代答用 `owner_user_id` 认出主人自己发的消息，不是谁被服务的判断。
 
 ## 卡片点击的数据流

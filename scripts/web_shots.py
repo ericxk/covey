@@ -18,6 +18,8 @@ and 设置's 工作空间 with each machine's 监控图 (``devices``: five made-
 began to be measured; ``demo_devices``), and 设置's 用量 on today (``usage``), on the last 30 days (``usage30``), with its calendar open (``usage_cal``) and at its table of
 days (``usage_table``): six weeks of made-up turns over the demo's topics and models, ``demo_usage``.
 置顶 (v59) on the sidebar (``pins``) and atop the phone's 话题 page (``pinlist``): T6, T9 and T4 pinned, ``demo_pins``.
+群里的话题 (v61, U36): the sidebar's 群聊 with the board (``groups``), the phone's 话题 page (``grouplist``), a group's topics (``groupone``) and
+a group's topic page (``grouptopic``): three topics of a made-up group, one a colleague's, ``demo_groups``.
 ``--stability`` shoots nothing and checks instead that the page holds still (docs/testing.md 网页稳定性检查; docs/ui.md 第 8 节
 手感, U24, U25): on a desktop and a phone, each page's first screen shifts (layout shift, CLS) at most MAX_SHIFT, the document
 itself neither scrolls nor overflows sideways, nor does the page's own scroller (看板, 话题, 对话, 设置 …: PAGE_SCROLLERS; T1093) overflow
@@ -60,6 +62,9 @@ SWITCHES = {"COVEY_PROJECTS": "1", "COVEY_REVISIT": "1", "COVEY_SCHEDULES": "1",
             "COVEY_KNOWLEDGE": "1", "COVEY_PROJECT_MEMORY": "1", "COVEY_BUTLER": "1"}
 TITLES = {"claude": "Claude Code", "codex": "Codex"}  # The Harnesses the demo routes, as the Bridge's apps name them.
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+# 群里的话题 (v61, demo_groups): a made-up group and its key as Covey derives it (app/web/web_sync.py group_scope).
+GROUP = "oc_demo_group"
+GROUP_KEY = "c_" + __import__("hashlib").sha256(GROUP.encode()).hexdigest()[:10]
 PAGES = {"board": "/", "project": f"/projects/{PID}", "hall": "/butler", "topic": "/topics/" + "7" * 32}
 README_PAGES = ("board", "project", "hall", "topic")  # The default: the README's.
 EXTRA = {"pins": "/", "pinlist": "/topics", "assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
@@ -69,7 +74,9 @@ EXTRA = {"pins": "/", "pinlist": "/topics", "assist": "/settings/config", "proxy
          "session": "/butler", "leadsession": f"/projects/{PID}/chat",
          # The rest of the page's routes, for --against (a change of styles reaches every page): 专项一览, 搜索, 新话题, 话题.
          "projects": "/projects", "search": "/search", "new": "/new", "topics": "/topics",
-         "settings": "/settings"}  # Shot only when named. 设置 itself: a list on a phone (U27), its first tab on a computer.
+         "settings": "/settings",  # Shot only when named. 设置 itself: a list on a phone (U27), its first tab on a computer.
+         # 群里的话题 (v61, U36): the sidebar's 群聊 and the board, the phone's 话题 page, a group's topics, a group's topic page (demo_groups).
+         "groups": "/", "grouplist": "/topics", "groupone": "/topics?group=" + GROUP_KEY, "grouptopic": "/topics/" + "b" * 32}
 FOCUS = {"tidy": ".td-panel", "rail": ".br-del", "usage_table": ".us-table", "rules": "#ws-rules", "turns": "#ws-turns"}  # What of the page is shot (scrolled to).
 # Done on the page before it is shot: 账号与额度 opens the gateway's pool (folded by default) to show its rows under the averages.
 PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }",
@@ -471,6 +478,35 @@ def demo_quota(state, now):
     return [web_sync.item("settings", web_sync.QUOTA_KEY, web_quota.view(state, now))]
 
 
+def demo_groups(state, now):
+    """群里的话题 (v61): three topics of a made-up group a group's @ opened, two the owner's (one asking, one running) and one a
+    colleague's with a result not seen, and the group's name and the colleague's in its record (core/spaces.py note_group)."""
+    from support.records import write_job, write_topic
+    from covey.core import spaces
+    from covey.core.history_storage import append_history
+    from covey.core.state import write_json
+    spaces.note_group(state, GROUP, title="评测对齐群", names={"ou_demo_member": "张三"})
+    rows = (("b" * 32, 12, "出本周评测周报", "waiting_user", "ou_demo_owner", "@Covey 出本周评测周报，按模型分组", "数据都拉齐了，周报的对比基线用哪一周需要你定。"),
+            ("c" * 32, 11, "核对打分口径和人工标注的差异", "running", "ou_demo_owner", "@Covey 对一下自动打分和人工标注差在哪", "正在逐条比对 300 条样本。"),
+            ("d" * 32, 13, "排查训练任务 OOM", "done", "ou_demo_member", "@Covey 训练任务一到第 2 个 epoch 就 OOM，帮看下",
+             "**结论**：数据加载开了 32 个进程，每个都缓存了整份词表；改成 8 个后不再 OOM。"))
+    for i, (tid, number, title, status, sender, said, answer) in enumerate(rows):
+        started = now - 600 - i * 60
+        write_topic(state, {"topic_id": tid}, topic_id=tid, chat_id=GROUP, harness_id="claude", topic_number=number, origin={"title": title},
+                    workspace_name="demo-app")
+        write_job(state, f"k-{tid[:6]}", topic_id=tid, chat_id=GROUP, job_id=number * 10, status=status, harness_id="claude", model="claude-opus-5-5",
+                  message_id=f"om_{tid[:6]}_0", card_message_id=f"om_card_{tid[:6]}", sender_id=sender,
+                  created_at=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started)), started_at=started,
+                  **({"finished_at": now - 200} if status == "done" else {}))
+        append_history(state / "topics" / tid / "history.jsonl", "user", said, {"message_id": f"om_{tid[:6]}_0", "sender_id": sender})
+        append_history(state / "topics" / tid / "history.jsonl", "assistant", answer, {})
+    write_json(state / "questions" / "tokdemo0012.json", {
+        "token": "tokdemo0012", "chat_id": GROUP, "topic_id": "b" * 32, "status": "pending", "created_at": now - 240, "job_id": 120,
+        "blocking": True, "question_message_id": "om_q12",
+        "questions": [{"id": "base", "header": "对比基线", "question": "周报的对比基线用哪一周？",
+                       "options": [{"label": "上一周（推荐）", "description": "和往常一样"}, {"label": "上线前那一周", "description": "看上线前后的变化"}]}]})
+
+
 def demo_pins(state, now) -> None:
     """置顶 (v59, T1173): T6 and T4 (最近话题) and T9 (the project's), pinned in that order, for ``pins`` and ``pinlist``."""
     from covey.core import topic_pins
@@ -544,7 +580,9 @@ def push(state, base, key_file, now, extra=()):
     write_json(config, {"base_url": base + "/openapi", "key_file": str(key_file)})
     os.environ.update({web_sync.ENV: "1", web_sync.CONFIG_ENV: str(config)})
     runtime = SimpleNamespace(log=lambda *words, **_: None, shutdown=threading.Event(), owner_open_id="ou_demo_owner",
-                              access=SimpleNamespace(owner_chat=lambda: CHAT),
+                              # 群里的话题 (v61): the demo's group, when demo_groups wrote it; the demo's owner for who started what.
+                              access=SimpleNamespace(owner_chat=lambda: CHAT, is_owner=lambda user: user == "ou_demo_owner",
+                                                     web_groups=lambda: {GROUP: "team"} if (state / "spaces").is_dir() else {}),
                               jobs=SimpleNamespace(topic_jobs=lambda topic, chat: []))
     harnesses = {name: SimpleNamespace(spec=SimpleNamespace(title=title)) for name, title in TITLES.items()}
     env = SimpleNamespace(state_dir=state, runtime=runtime, topics=SimpleNamespace(target=lambda *_: None, harnesses=harnesses))
@@ -965,6 +1003,8 @@ def main(argv=None):
             extra = demo_assist(state, now) if any(name in EXTRA for name in pages) else ()
             if "pins" in pages or "pinlist" in pages:
                 demo_pins(state, now)
+            if any(name.startswith("group") for name in pages):
+                demo_groups(state, now)
             if "rail" in pages:
                 demo_rail(state, now)
             if "drafts" in pages:

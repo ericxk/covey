@@ -445,7 +445,8 @@ class Collector:
         """The board's reading of each group shown (``scope``, data contract v61), after the chat's: each topic's group and its result
         unseen, as the chat's are read (``read_board``), and 要你处理 of the groups' topics the owner started himself (``group_asks``:
         a member's question is the member's to answer). Read only, as the chat's: a group keeps no board record of its own, so none
-        of its topics is taken off. A group whose reading fails is left out of this look."""
+        of its topics is taken off, and its results are read by the rules' defaults (a result within RESULT_AGE, not seen). A group whose
+        reading fails is left out of this look."""
         if not self.scope:
             self.group_asks = None
             return
@@ -454,7 +455,9 @@ class Collector:
             try:
                 read = board_read.read(state, group, now, keep=())
                 looked = pins.PinnedTopics(None, None)
-                looked.look(state, group, now, read, board=pins.laid())
+                # A group keeps no board record (app/panels/pins.py record_path): read as a deployment without the board reads its chat
+                # (``board`` False: the rules' defaults), not with the private chat's record's ``since``, which would leave out every result.
+                looked.look(state, group, now, read, board=False)
                 asked = owner_ledger.of(state, group, now, looked).asks
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue

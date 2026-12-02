@@ -21,6 +21,15 @@ import { enterHold, hasOpenAsk, topicKeyOf } from './topicSlot';
 import { headAction, type HeadAction } from './railTabs';
 import { PinButton, useCanPin } from './PinBits';
 import { TitleEdit } from './TitleEdit';
+import { groupLine, READONLY_WORDS, topicAllows } from './groups';
+
+/** v61：群里的话题在网页上不能说话时（ops 里没有 say），输入框换成这一行：为什么，和「在飞书打开」那个群 */
+const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => (
+  <div className="g-ro" role="note">
+    <span>{READONLY_WORDS}</span>
+    {t.chat?.open_url ? <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : null}
+  </div>
+);
 
 /** 页头：T 号、标题、状态和轮次；右边一行小字（Harness · 模型 · 工作区 · 几号起）。token 总数这类挪进每轮的“过程” */
 const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; failed: boolean }> = ({ t, workspace, failed }) => {
@@ -35,9 +44,12 @@ const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; fai
   const word: string = toneWord(tn);
   const stateText: string = t.round ? `${word} · 第 ${t.round} 轮` : word;
   const started: string = t.started_at ? `${shortTime(t.started_at).split(' ')[0]} 起` : '';
-  const meta: string = [engineText(t), repoLabel(t.repos) || workspace, started].filter(Boolean).join(' · ');
+  // v61：群里的话题先写“# 群名 · 谁发起”
+  const meta: string = [groupLine(t), engineText(t), repoLabel(t.repos) || workspace, started].filter(Boolean).join(' · ');
   // 页头主按钮（U33）：球在你手上时才有，点了滚到要做的那一处
   const act: HeadAction | null = headAction(tn);
+  // v61 群里的话题：网页上不能答题、不能检查并继续时（ops），不画这个主按钮
+  const shown: HeadAction | null = act && topicAllows(t, act.target === 'question' ? 'answer' : 'recover') ? act : null;
   const go = (): void => {
     if (act?.target === 'question') document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     else [...document.querySelectorAll('.rc-btns')].pop()?.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -45,7 +57,7 @@ const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; fai
   return (
     <Head
       title={desktop || !t.number ? <TitleEdit t={t} /> : <><TopicBadge number={t.number} /><TitleEdit t={t} /></>}
-      sub={desktop ? undefined : stateText}
+      sub={desktop ? undefined : t.chat ? `${groupLine(t)} · ${stateText}` : stateText}
       back={desktop ? undefined : t.project_key ? `/projects/${encodeURIComponent(t.project_key)}` : '/'}
       tags={t.number && desktop ? <TopicBadge number={t.number} /> : undefined}
       badge={<Pill tone={tn} text={desktop ? stateText : word} />}
@@ -58,8 +70,9 @@ const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; fai
                 <Share2 /> 在专项里看
               </a>
             ) : null}
+            {t.chat?.open_url ? <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : null}
             {pin}
-            {act ? <button type="button" className="btn pri sm a-hact" onClick={go}>{act.label}</button> : null}
+            {shown ? <button type="button" className="btn pri sm a-hact" onClick={go}>{shown.label}</button> : null}
           </span>
         ) : pin ?? undefined
       }
@@ -115,6 +128,7 @@ const TopicPage: React.FC = () => {
           placeholder={placeholder}
           config={hold ? null : config}
           hold={hold}
+          readonly={t && !topicAllows(t, 'say') ? <ReadOnlyBar t={t} /> : undefined}
           // 总览卡是对话最上面的一块，随对话滚走（主人定的）：以前电脑上往下滚它就收起，对话区跟着窜，滚 40px 内容动 156px
           lead={
             desktop ? (
