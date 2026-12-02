@@ -5,7 +5,8 @@ import type { CollabEvidence, CollabView, SnapshotResponse, TurnView } from '@sh
 import { DONE, CANCELLED, TOPIC, stoppable } from '@shared/collab';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { Md } from './Md';
-import { hhmm, type ToneKey } from './lib';
+import { type ToneKey } from './lib';
+import { hhmm } from './format';
 import { Pill } from './ui';
 import { askLines, collabHead, collabHref, mentionInfo, participantOf, nameOf, type AskLine, type QuoteRef, type Receipt } from './collab';
 import { Who } from './RoomBits';

@@ -7,7 +7,7 @@ import { Md } from './Md';
 import { hasPicture, RoleAvatar as Picture, TopicBadge } from './RoleAvatar';
 import { AnswerFoot } from './AnswerFoot';
 import { ArtifactFold } from './ArtifactFold';
-import { hhmm } from './lib';
+import { hhmm } from './format';
 import { askBand, firstParagraph } from './topicText';
 import type { RoomTurn, RouteView } from './room';
 import { knownKey, mentionInfo, type Candidate, type MentionInfo, type Plan, type QuoteRef } from './collab';

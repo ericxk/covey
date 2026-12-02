@@ -1,0 +1,255 @@
+import { keepPreviousData, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import type { ReportResponse, SearchHit, StatsResponse, UsageDetailResponse, UsageResponse, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import { fetchMe, fetchReport, fetchSearch, fetchStats, fetchSnapshot, fetchUsage, fetchUsageDetail, type Intent } from '@client/src/api/workbench';
+import { isSnapshotUnchanged, type SnapshotReply, type SnapshotWire } from '@shared/api.interface';
+import { bootEntry } from '@client/src/data/snapCache';
+import {
+  calibFailed, calibGotFull, calibHidden, calibOffline, calibOk, calibOnline, calibStart, calibVisible, changedProjects, isSnapshot, mergeSnapshot, pagePollMs, planSnapshot, pollPage,
+  type Calib, type PollPage,
+} from '@client/src/data/snapshotMerge';
+import { setSyncedAt } from '@client/src/lib/syncMeta';
+import { syncTopicIndex } from '@client/src/lib/topicIndex';
+import { usePaneActive } from '@client/src/lib/keepAlive';
+import { isCompactSnap, markCompactSnap, subscribeCompactSnap } from '@client/src/lib/compactSnap';
+import { KEEP_MS, SNAPSHOT_KEY, quietWhenHidden, ROOM_KEY, projectKey } from './query-shared';
+
+/** 当前登录的人（头像用）；取不到就是 null，页面画中性图标 */
+export const useMe = () =>
+  useQuery<{ name: string | null; id?: string }>({ queryKey: ['me'], queryFn: fetchMe, staleTime: Infinity, gcTime: Infinity, retry: 1 });
+
+/** 快照校准的状态（上一次整份的时刻、待校准的理由、切到后台的时刻、失败次数，data/snapshotMerge.ts）和上一份响应的游标、数据版本。
+ * 游标、同步时刻不放进缓存的数据里：它们每次都变，放进去的话快照没变也会让所有用它的页面每秒重画一遍
+ * （数据一样时 react-query 沿用旧对象，页面不动）。同步时刻另存在 lib/syncMeta.ts，只有同步点订阅 */
+let calib: Calib = calibStart();
+
+let snapCursor: string | null = null;
+
+let dataRev: string | null = null;
+
+/** K7：上一份带回来的话题 key 集合哈希、开着的问题的哈希（下次增量带上，没变时服务端不再回 keys、questions） */
+let keysHash: string | null = null;
+
+let questionsHash: string | null = null;
+
+/** 快照是不是精简版（compact=1：专项的 memory、library 没下发，进专项页另取）：可订阅，见 lib/compactSnap.ts */
+export const useCompactSnap = (): boolean => useSyncExternalStore(subscribeCompactSnap, isCompactSnap, isCompactSnap);
+
+/** 上一次从线上取到快照的时刻（一碰页面、离它 2 秒以上就补取） */
+let lastSnapAt = 0;
+
+/** 这次打开网页以后从线上取到过快照没有（预热等它） */
+let snapFetched = false;
+
+export const snapshotFetched = (): boolean => snapFetched;
+
+/** 冷启动用的本地快照：同步时刻、编号表先用它的（入口读完本地快照、渲染之前调一次，见 client/src/index.tsx） */
+export function seedBootMeta(): void {
+  const boot = bootEntry();
+  if (boot) {
+    setSyncedAt(boot.snapshot.synced_at);
+    syncTopicIndex(boot.snapshot.topics);
+    // 本地缓存的就是精简快照：专项页挂上就取详情，不等首份线上快照（T1089 回归 A）
+    if (boot.snapshot.compact === true) markCompactSnap();
+  }
+}
+
+/** 取快照：能带 since 就取增量并进上一份，并不进去（缓存和响应对不上）就再取一份整份；要不要整份照 planSnapshot。
+ * 取失败了记下来（calibFailed：按次数退避，连着失败满 10 分钟后的那次成功取整份）。数据没变（K1 的 unchanged）沿用上一份 */
+export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'poll'): Promise<SnapshotResponse> {
+  const plan = planSnapshot(snapCursor, !!qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), calib, Date.now());
+  calib = plan.next;
+  const get = async (since: string | null): Promise<SnapshotReply> => {
+    try {
+      const r: SnapshotReply = await fetchSnapshot(since, { rev: dataRev, khash: keysHash, qhash: questionsHash, intent });
+      if (since && isSnapshotUnchanged(r)) return r;
+      if (!isSnapshot(r)) throw new Error('快照响应不完整');
+      return r as SnapshotWire;
+    } catch (e) {
+      calib = calibFailed(calib, Date.now());
+      throw e;
+    }
+  };
+  const got: SnapshotReply = await get(plan.since);
+  const prev: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
+  const keep = (r: SnapshotWire): void => {
+    if (r.data_rev) dataRev = r.data_rev;
+    if (r.keys_hash) keysHash = r.keys_hash;
+    if (r.questions_hash) questionsHash = r.questions_hash;
+    if (r.compact === true) markCompactSnap();
+    lastSnapAt = Date.now();
+  };
+  // K1：数据没变（rev 命中）只回 { unchanged, data_rev, synced_at }：上一份和它的游标照用
+  if (isSnapshotUnchanged(got)) {
+    dataRev = got.data_rev;
+    lastSnapAt = Date.now();
+    setSyncedAt(got.synced_at);
+    calib = calibOk(calib);
+    snapFetched = true;
+    if (prev) return prev;
+  }
+  let res: SnapshotWire = isSnapshotUnchanged(got) ? (await get(null)) as SnapshotWire : got;
+  snapCursor = res.cursor ?? null;
+  dataRev = res.data_rev ?? null;
+  keep(res);
+  let full: boolean = !res.partial && !res.projects_partial;
+  let out: SnapshotResponse | null = mergeSnapshot(prev, res);
+  if (!out) {
+    // 并不进去（增量断了档、K7 说集合没变却冒出新话题）：再取一份整份（不带哈希）
+    keysHash = null;
+    questionsHash = null;
+    res = (await get(null)) as SnapshotWire;
+    snapCursor = res.cursor ?? null;
+    dataRev = res.data_rev ?? null;
+    keep(res);
+    out = mergeSnapshot(undefined, res) as SnapshotResponse;
+    full = true;
+  }
+  if (full) calib = calibGotFull(calib, Date.now());
+  calib = calibOk(calib);
+  snapFetched = true;
+  setSyncedAt(res.synced_at);
+  // 专项有改动（增量里带回来了，或整份时 updated_at、记忆条数、文件份数变了）：开着的专项页重取一次详情（T1089 回归 B）。
+  // 只失效 active 的：没开着专项页时一个请求也不发，静置流量不变
+  if (isCompactSnap()) for (const k of changedProjects(prev, res)) void qc.invalidateQueries({ queryKey: projectKey(k), refetchType: 'active' }, no);
+  const { cursor: _cursor, ...data } = out;
+  syncTopicIndex(data.topics);
+  return { ...data, synced_at: null };
+}
+
+/* 标签页前后台、网络恢复（T876）：切到后台记下时刻；切回前台马上取一次快照和开着的话题、大厅（在后台待满 10 分钟的这次快照取整份），
+ * 离线满 10 分钟后网络恢复时下一次快照取整份。用快照的组件很多，监听只挂一份：第一个挂上、最后一个卸下时摘掉。
+ * 另记最近一次碰页面（按下、按键、滚轮）的时刻：静置 30 秒、没有在跑的任务时快照放慢（pollMs） */
+let watchers = 0;
+
+let unwatch: (() => void) | null = null;
+
+let touchedAt: number = Date.now();
+
+/** 现在在哪类页（Shell 在路由变化时告诉这里，快照按它分级节拍） */
+let page: PollPage = 'board';
+
+export const setPollPath = (pathname: string): void => {
+  page = pollPage(pathname);
+};
+
+/** 取数一律“上一次还没回来就跳过”，不取消在途的请求（同 cv/sendOp.ts） */
+const no = { cancelRefetch: false } as const;
+
+function watchPage(qc: QueryClient): () => void {
+  watchers += 1;
+  if (watchers === 1 && typeof document !== 'undefined') {
+    const pull = (): void => {
+      void qc.refetchQueries({ queryKey: SNAPSHOT_KEY, type: 'active' }, no);
+      void qc.refetchQueries({ queryKey: ['turns'], type: 'active' }, no);
+      void qc.refetchQueries({ queryKey: ROOM_KEY, type: 'active' }, no);
+    };
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'hidden') {
+        calib = calibHidden(calib, Date.now());
+        return;
+      }
+      calib = calibVisible(calib, Date.now());
+      touchedAt = Date.now();
+      pull();
+    };
+    const onOnline = (): void => {
+      calib = calibOnline(calib, Date.now());
+      void qc.refetchQueries({ queryKey: SNAPSHOT_KEY, type: 'active' }, no);
+    };
+    const onOffline = (): void => {
+      calib = calibOffline(calib, Date.now());
+    };
+    const onTouch = (): void => {
+      touchedAt = Date.now();
+      // 放慢以后一碰页面、离上次取到超过 2 秒就马上补取一次（不等那一拍）
+      if (touchedAt - lastSnapAt > 2000) void qc.refetchQueries({ queryKey: SNAPSHOT_KEY, type: 'active' }, no);
+    };
+    const opts: AddEventListenerOptions = { passive: true, capture: true };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    document.addEventListener('pointerdown', onTouch, opts);
+    document.addEventListener('keydown', onTouch, opts);
+    document.addEventListener('wheel', onTouch, opts);
+    unwatch = (): void => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      document.removeEventListener('pointerdown', onTouch, opts);
+      document.removeEventListener('keydown', onTouch, opts);
+      document.removeEventListener('wheel', onTouch, opts);
+    };
+  }
+  return (): void => {
+    watchers -= 1;
+    if (watchers === 0) {
+      unwatch?.();
+      unwatch = null;
+    }
+  };
+}
+
+const anyRunning = (data: SnapshotResponse | undefined): boolean => (data?.topics ?? []).some((t: SnapshotTopic) => t.state === '在做' || t.tone === 'running');
+
+export const useSnapshot = () => {
+  const qc: QueryClient = useQueryClient();
+  const live: boolean = usePaneActive();
+  useEffect(() => watchPage(qc), [qc]);
+  return useQuery<SnapshotResponse>({
+    queryKey: SNAPSHOT_KEY,
+    queryFn: () => fetchSnapshotMerged(qc),
+    ...quietWhenHidden(live),
+    refetchInterval: (q): number => pagePollMs(calib, page, Date.now() - touchedAt, anyRunning(q.state.data)),
+    staleTime: 500,
+    gcTime: KEEP_MS,
+    // 首屏本地快照（T992，data/snapCache.ts）：冷启动先用上一次存下的画出来；更新时刻是存下的那一刻，已经过了 staleTime，所以马上照常取整份
+    initialData: (): SnapshotResponse | undefined => bootEntry()?.snapshot,
+    initialDataUpdatedAt: (): number | undefined => bootEntry()?.at,
+  });
+};
+
+/** 编号 → 话题（正文里 T12 链到它）。Markdown 不再用它（读 lib/topicIndex.ts 的小表），留给几处要整条话题的 */
+export function useTopicByNumber(): Map<number, SnapshotTopic> {
+  const { data } = useSnapshot();
+  const topics: SnapshotTopic[] | undefined = data?.topics;
+  return useMemo(() => {
+    const m = new Map<number, SnapshotTopic>();
+    for (const t of topics ?? []) if (t.number !== null && t.kind === 'topic') m.set(t.number, t);
+    return m;
+  }, [topics]);
+}
+
+export const useSearch = (q: string) =>
+  useQuery<SearchHit[]>({
+    queryKey: ['search', q],
+    queryFn: () => fetchSearch(q),
+    enabled: q.trim().length > 0,
+    placeholderData: keepPreviousData,
+    staleTime: 10000,
+  });
+
+export const useStats = () => {
+  const live: boolean = usePaneActive();
+  return useQuery<StatsResponse>({ queryKey: ['stats'], queryFn: fetchStats, enabled: live, refetchInterval: 15000, staleTime: 10000, gcTime: KEEP_MS });
+};
+
+/** v26：按天的用量。Covey 每分钟推一次，这里一分钟取一次 */
+export const useUsage = () => {
+  const live: boolean = usePaneActive();
+  return useQuery<UsageResponse | null>({ queryKey: ['usage'], queryFn: fetchUsage, enabled: live, refetchInterval: 60000, staleTime: 30000, gcTime: KEEP_MS });
+};
+
+/** 用量明细只在用量页读（几百 KB，Covey 最多 5 分钟推一次）：两分钟拉一次 */
+export const useUsageDetail = () =>
+  useQuery<UsageDetailResponse | null>({ queryKey: ['usage-detail'], queryFn: fetchUsageDetail, refetchInterval: 120000, staleTime: 60000, gcTime: KEEP_MS });
+
+export const useReport = (key: string) =>
+  useQuery<ReportResponse>({
+    queryKey: ['report', key],
+    queryFn: () => fetchReport(key),
+    refetchInterval: 10000,
+    staleTime: 5000,
+    gcTime: KEEP_MS,
+    placeholderData: keepPreviousData,
+  });

@@ -1,11 +1,11 @@
 /**
- * 认出这一页是发版之前打开、没刷新的旧页面以后（cv/webBuild.ts）：页面看不见时（切到别的标签、飞书里切走）自动刷新，
+ * 认出这一页是发版之前打开、没刷新的旧页面以后（data/webBuild.ts）：页面看不见时（切到别的标签、飞书里切走）自动刷新，
  * 草稿先落盘、刷新不丢；看着的时候提示一次，可以马上刷新。Shell 挂一次。
  */
 import { useEffect } from 'react';
 import { toast } from 'sonner';
 import { flushDrafts } from '@client/src/lib/conv-store';
-import { useStale } from './webBuild';
+import { useStale } from '../data/webBuild';
 
 const TOAST_ID = 'covey-web-stale';
 

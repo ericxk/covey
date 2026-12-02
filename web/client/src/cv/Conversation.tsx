@@ -8,20 +8,20 @@ import { useQueryClient } from '@tanstack/react-query';
 import { loadOlderRoom, loadOlderTurns, newOpId, useRoomTurns, useSnapshot, useTurns } from '@client/src/hooks/use-workbench';
 import { afterSend, perFrame } from '@client/src/lib/idle';
 import { stableList } from '@client/src/lib/stable';
-import { hasOlder, withTurnsConfig } from './feedPage';
+import { hasOlder, withTurnsConfig } from '../data/feedPage';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { sendQuiet, useSendOutbox, useTrackedOp } from './sendOp';
 import {
   addPending, getDraft, getScroll, keepLocalImages, localImagesOf, markSeenSent, patchPending, removePending, setDraft, setScroll, useDraft, usePending,
   type LocalImage, type Pending, type PendingFile,
 } from '@client/src/lib/conv-store';
-import { ageMs, errorText } from '@client/src/lib/workbench-format';
+import { ageMs, errorText, fmtDur, fmtWindow, hhmm } from './format';
 import type { LaunchBox } from './launch';
 import { Composer, useSay, type ComposerHandle, type ComposerRoute, type KeyLike } from './Composer';
 import { ConfigBar } from './ConfigBar';
 import { Md } from './Md';
 import { composerWords, QuestionPanel, useQuestionForm, type QuestionForm } from './Question';
-import { ctxLimitOk, fmtDur, fmtWindow, harnessName, hhmm, isRunning, isWaiting, toneOf } from './lib';
+import { ctxLimitOk, harnessName, isRunning, isWaiting, toneOf } from './lib';
 import { FailBox, stopWords } from './Timeline';
 import { bubbleWords, opLine, opWords } from './opWords';
 import { AgentTurn, ChatRound, OwnerBubble } from './chatTurn';

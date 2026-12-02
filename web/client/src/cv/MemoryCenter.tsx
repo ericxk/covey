@@ -18,7 +18,7 @@ import type {
   SnapshotProject,
 } from '@shared/api.interface';
 import { newOpId, useMemoryIndex, useMemoryKeys, useMemoryMode, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
-import { shortTime } from '@client/src/lib/workbench-format';
+import { shortTime } from './format';
 import { pref, setPref } from './lib';
 import { RoleAvatar } from './RoleAvatar';
 import { sendOp, type OpResult } from './sendOp';

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { clearStored } from '@client/src/cv/snapCache';
+import { clearStored } from '@client/src/data/snapCache';
 import { axiosForBackend } from './getAxiosForBackend';
 
 interface Row {

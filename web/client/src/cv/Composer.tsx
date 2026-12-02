@@ -13,7 +13,7 @@ import { newOpId, snapshotFetched } from '@client/src/hooks/use-workbench';
 
 /** 首份线上快照落地后多久（再等空闲）把编辑器的代码取好 */
 const RICH_PRELOAD_MS = 5000;
-import { errorText } from '@client/src/lib/workbench-format';
+import { errorText } from './format';
 import { blobOf, localImage, useAttachments, type Attachment } from './attachments';
 import { BIG_HINT, ENTER_HINT, enterAction, fmtSize, lineBreak, listEnter, listIndent, SEND_KEY, type TextEdit } from './composerText';
 import type { LaunchBox } from './launch';

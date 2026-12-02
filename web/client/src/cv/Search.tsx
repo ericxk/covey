@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ArrowRight } from 'lucide-react';
 import type { SearchHit, SnapshotTopic } from '@shared/api.interface';
 import { hoverPrefetch, useMemoryIndex, useSearch, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
-import { shortTime } from '@client/src/lib/workbench-format';
+import { shortTime } from './format';
 import { Head } from './Shell';
 import { Dot } from './ui';
 import { toneOf, toneWord, topicNumberOf } from './lib';

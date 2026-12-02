@@ -4,7 +4,8 @@ import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
 import type { UsageDetailDay, UsageDetailResponse, UsageResponse } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useUsage, useUsageDetail } from '@client/src/hooks/use-workbench';
-import { fmtTok, hhmm, pref, setPref } from './lib';
+import { pref, setPref } from './lib';
+import { fmtTok, hhmm } from './format';
 import { UsageBars } from './UsageBars';
 import { cachePct, dayWords, mmdd, perDay, tokText, weekWord, weekdayOf, xTicks } from './usageData';
 import {

@@ -2,7 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import type { DeliveryItem, QuotaSource, SettingsDeviceRow, SettingsNodesPage, SnapshotTopic, StatsResponse } from '@shared/api.interface';
 import { useQuota, useSettings, useUsage } from '@client/src/hooks/use-workbench';
-import { fmtTok, hhmm } from './lib';
+import { fmtTok, hhmm } from './format';
 import { sourceAlert } from './quota';
 import { deliveryHead, deliveryState, machineRows, quotaRows, usageLine, type MachineRow, type Meter, type QuotaRow } from './railData';
 import { TopicBadge } from './RoleAvatar';

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as S from '../client/src/cv/snapshotMerge.ts';
+import * as S from '../client/src/data/snapshotMerge.ts';
 import * as K from '../client/src/cv/opTrack.ts';
 import * as U from '../client/src/cv/uploadParts.ts';
 
@@ -13,7 +13,7 @@ const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src')
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
 const MIN = 60_000;
 
-/** 假的页面：照 use-workbench.ts 的 fetchSnapshotMerged 走一遍（plan → 取 → 失败记下时刻和次数 / 成功清掉 / 整份记时刻） */
+/** 假的页面：照 hooks/use-snapshot.ts 的 fetchSnapshotMerged 走一遍（plan → 取 → 失败记下时刻和次数 / 成功清掉 / 整份记时刻） */
 function page() {
   const p = { c: S.calibStart(), cursor: null, has: false, log: [] };
   p.fetch = (now, { fail = false, gap = false, oldServer = false } = {}) => {
@@ -158,8 +158,8 @@ test('planSnapshot 领走待校准理由；这次失败了 calibFailed 记下失
   assert.equal(S.planSnapshot('cur', false, S.calibStart(), 0).reason, 'first', '缓存里没有上一份');
 });
 
-test('use-workbench：校准状态是模块变量；前后台、网络恢复只挂一份监听，卸下时摘掉；切回前台取快照、开着的话题和大厅，不取消在途请求', () => {
-  const src = read('hooks/use-workbench.ts');
+test('use-snapshot（原 use-workbench）：校准状态是模块变量；前后台、网络恢复只挂一份监听，卸下时摘掉；切回前台取快照、开着的话题和大厅，不取消在途请求', () => {
+  const src = read('hooks/use-snapshot.ts');
   assert.match(src, /let calib: Calib = calibStart\(\);/u);
   assert.match(src, /const plan = planSnapshot\(snapCursor, /u);
   assert.match(src, /calib = calibFailed\(calib, Date\.now\(\)\)/u);
@@ -175,7 +175,7 @@ test('use-workbench：校准状态是模块变量；前后台、网络恢复只�
   assert.match(src, /refetchQueries\(\{ queryKey: ROOM_KEY, type: 'active' \}, no\)/u);
   assert.match(src, /const no = \{ cancelRefetch: false \} as const;/u);
   assert.doesNotMatch(src, /refetchIntervalInBackground: true/u, '后台不轮询');
-  assert.doesNotMatch(read('cv/snapshotMerge.ts'), /FULL_EVERY_MS|sinceFor/u, '每分钟整份的老办法不回来');
+  assert.doesNotMatch(read('data/snapshotMerge.ts'), /FULL_EVERY_MS|sinceFor/u, '每分钟整份的老办法不回来');
 });
 
 /* ---------- 乐观更新 ---------- */
@@ -261,8 +261,8 @@ test('附件分段：新服务端给 part_bytes 且段数对得上就照它切�
   assert.doesNotMatch(att, /n \* UPLOAD_PART_BYTES/u);
 });
 
-// T876：首屏预取按集合、只补缺的和过期的（cv/warmup.ts）
-import { askedKeys, needsWarm, warmList, warmMax, warmSig, WARM_CONCURRENCY, WARM_STALE_MS } from '../client/src/cv/warmup.ts';
+// T876：首屏预取按集合、只补缺的和过期的（data/warmup.ts）
+import { askedKeys, needsWarm, warmList, warmMax, warmSig, WARM_CONCURRENCY, WARM_STALE_MS } from '../client/src/data/warmup.ts';
 
 test('预取：要紧的在前，电脑最多 6 个、手机 4 个（T1081，以前 24 个）；不预取管家；顺序变了集合签名不变；只补缺的和超过 5 分钟的', () => {
   const t = (key, state, at, extra = {}) => ({ key, state, updated_at: at, unseen: false, kind: 'topic', ...extra });
@@ -318,7 +318,7 @@ test('快照按页分级节拍（T1081 二期）：对话页 2.5/4 秒，设置�
   assert.equal(S.pagePollMs(c, 'board', 40_000, true), 3500);
   assert.equal(S.pagePollMs(c, 'board', 40_000, false), 5000);
   assert.equal(S.pagePollMs(S.calibFailed(c, 0), 'board', 1000, true), 2000, '失败退避优先');
-  const hook = read('hooks/use-workbench.ts');
+  const hook = read('hooks/use-snapshot.ts');
   assert.match(hook, /refetchInterval: \(q\): number => pagePollMs\(calib, page, Date\.now\(\) - touchedAt, anyRunning\(q\.state\.data\)\)/u);
   assert.match(hook, /if \(touchedAt - lastSnapAt > 2000\) void qc\.refetchQueries/u, '一碰页面、离上次取到超过 2 秒就补取');
   assert.match(read('cv/Shell.tsx'), /setPollPath\(loc\.pathname\);/u);

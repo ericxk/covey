@@ -3,6 +3,7 @@
  * 这里是纯函数：把 /api/room 的几路轮次排成一条线、补上专项的进出和等你回答的问题、算出每句话交给了谁、拼出发出去的话。
  */
 import type { HandedTarget, OutboxView, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
+import { turnAt } from '../data/feedPage';
 
 /** 成员栏和 @ 的一位：管家，或一个没结束的专项的负责人 */
 export interface Member {
@@ -79,13 +80,6 @@ export function members(snap: SnapshotResponse | undefined): Member[] {
     out.push({ key: p.lead_topic_key, kind: 'lead', name: leadName(p.title), project: p.key, dim: p.status === '收起' || p.status === '停住' });
   }
   return out;
-}
-
-/** 一轮在时间线上的时刻：你说的按开始，回答按结束（在跑的按开始），发到私聊的话题结论按发出的时刻 */
-export function turnAt(t: TurnView): number {
-  if (t.relayed_at) return t.relayed_at;
-  if (t.role === 'owner') return t.started_at ?? t.ended_at ?? 0;
-  return t.ended_at || t.started_at || 0;
 }
 
 /** 交给了谁，写成一行：“→ 管家 → T12、夜航改版 负责人” */

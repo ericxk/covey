@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import * as P from '../client/src/cv/feedPage.ts';
+import * as P from '../client/src/data/feedPage.ts';
 import { equalTo, shallowEqual, stableList } from '../client/src/lib/stable.ts';
 
 const turn = (seq, extra = {}) => ({ key: `k${seq}`, seq, role: seq % 2 ? 'owner' : 'agent', status: 'done', body: `b${seq}`, started_at: 1000 + seq, ended_at: 1000 + seq, artifacts: [], ...extra });

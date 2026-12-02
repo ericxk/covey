@@ -1,6 +1,6 @@
 import { axiosForBackend } from '@lark-apaas/client-toolkit/utils/getAxiosForBackend';
-import { snapshotQuery, type SnapshotAsk } from '@client/src/cv/snapshotQuery';
-import { buildHeader, noteServed } from '@client/src/cv/webBuild';
+import { snapshotQuery, type SnapshotAsk } from '@client/src/data/snapshotQuery';
+import { buildHeader, noteServed } from '@client/src/data/webBuild';
 import type {
   LocateResponse,
   OutboxRequest,
@@ -62,7 +62,7 @@ export async function fetchMe(): Promise<{ name: string | null; id?: string }> {
  * pinc=1（K1）：声明页面会并专项增量，新服务端配 since 只回变过的专项；rev（K1）：上一份的 data_rev，没变时新服务端只回 unchanged */
 export async function fetchSnapshot(since: string | null = null, o: ReqOpts & SnapshotAsk = {}): Promise<SnapshotReply> {
   const res = await axiosForBackend({ url: '/api/snapshot', method: 'GET', params: snapshotQuery(since, o), ...extra(o) });
-  noteServed(res.headers);  // 服务端这一版网页的构建时刻：认出这一页是不是没刷新的旧页面（cv/webBuild.ts）
+  noteServed(res.headers);  // 服务端这一版网页的构建时刻：认出这一页是不是没刷新的旧页面（data/webBuild.ts）
   return res.data as SnapshotReply;
 }
 
@@ -116,7 +116,7 @@ export async function fetchProject(key: string, o: ReqOpts = {}): Promise<Projec
 }
 
 export async function postOutbox(body: OutboxRequest): Promise<OutboxResponse> {
-  // 带上这一页的构建时刻：没刷新的旧页面发的话服务端拦下（cv/webBuild.ts）
+  // 带上这一页的构建时刻：没刷新的旧页面发的话服务端拦下（data/webBuild.ts）
   const res = await axiosForBackend({ url: '/api/outbox', method: 'POST', data: body, headers: { [INTENT_HEADER]: 'user', ...buildHeader() } });
   noteServed(res.headers);
   return res.data as OutboxResponse;

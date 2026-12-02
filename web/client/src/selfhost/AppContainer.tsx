@@ -5,7 +5,7 @@
 import React, { useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { axiosForBackend, UNAUTHORIZED_EVENT } from './getAxiosForBackend';
-import { clearStored, dropBoot, hasBoot } from '@client/src/cv/snapCache';
+import { clearStored, dropBoot, hasBoot } from '@client/src/data/snapCache';
 import LoginPage from './LoginPage';
 import './selfhost.css';
 
@@ -16,7 +16,7 @@ const queryClient = new QueryClient({
 type Gate = 'checking' | 'in' | 'out' | 'error';
 
 const Gated: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // 本地有上一次的快照（cv/snapCache.ts）就先当已登录画出来，不等 /api/me 一来一回；/api/me 或后面任何接口回 401 再换成登录页并清掉快照
+  // 本地有上一次的快照（data/snapCache.ts）就先当已登录画出来，不等 /api/me 一来一回；/api/me 或后面任何接口回 401 再换成登录页并清掉快照
   const [gate, setGate] = useState<Gate>(() => (hasBoot() ? 'in' : 'checking'));
   useEffect(() => {
     let live = true;

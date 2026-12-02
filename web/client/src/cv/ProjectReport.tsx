@@ -6,7 +6,7 @@ import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { metrics, type ProjectMetrics } from './projectData';
 import { buildReport, ticks, type Lane, type Plan, type ReportModel, type Round } from './reportData';
 import { DONE_SHOWN, WAIT_LABEL, defaultWindow, groupLanes, lastAt, planSummary, segments, windows, type Overrun, type PlanSummary, type Seg, type Window } from './reportView';
-import { fmtDur, fmtTok, hhmm } from './lib';
+import { fmtDur, fmtTok, hhmm } from './format';
 import { retroOf, waited, type Retro } from './briefOne';
 
 const GREY = '#6f7a99';

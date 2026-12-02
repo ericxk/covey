@@ -4,10 +4,10 @@ import { Check, ChevronDown, ChevronRight, Copy, FileText, Image as ImageIcon, L
 import { toast } from 'sonner';
 import type { LibraryItem, MemoryItem, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { newOpId, useTopicByNumber, useProjectFull } from '@client/src/hooks/use-workbench';
-import { toDate } from '@client/src/lib/workbench-format';
+import { toDate, fmtDur, fmtTok } from './format';
 import { useSendAndWait } from './sendOp';
 import { useTick } from './ui';
-import { fmtDur, fmtTok, isRunning, topicHref } from './lib';
+import { isRunning, topicHref } from './lib';
 import { isLayered } from './memoryLayers';
 import { MemoryPanel } from './MemoryPanel';
 import { MemoryList, useV43ProjectEntries } from './MemoryList';

@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as L from '../client/src/cv/lib.ts';
+import * as F from '../client/src/cv/format.ts';
 import * as O from '../client/src/cv/opWords.ts';
 import * as T from '../client/src/cv/topicText.ts';
 
@@ -18,13 +18,13 @@ const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 
 test('停推灰字：3 分钟内不说；之后“N 分钟没同步”，再久说小时、天；从没同步过是“还没同步”', () => {
   const now = Date.parse('2026-11-22T23:00:00+08:00');
   const ago = (ms) => new Date(now - ms).toISOString();
-  assert.equal(L.staleWords(ago(60_000), now), '');
-  assert.equal(L.staleWords(ago(180_000), now), '');
-  assert.equal(L.staleWords(ago(5 * 60_000 + 20_000), now), '5 分钟没同步');
-  assert.equal(L.staleWords(ago(3 * 3600_000), now), '3 小时没同步');
-  assert.equal(L.staleWords(ago(4 * 86400_000), now), '4 天没同步');
-  assert.equal(L.staleWords(null, now), '还没同步');
-  assert.equal(L.staleWords('不是时间', now), '还没同步');
+  assert.equal(F.staleWords(ago(60_000), now), '');
+  assert.equal(F.staleWords(ago(180_000), now), '');
+  assert.equal(F.staleWords(ago(5 * 60_000 + 20_000), now), '5 分钟没同步');
+  assert.equal(F.staleWords(ago(3 * 3600_000), now), '3 小时没同步');
+  assert.equal(F.staleWords(ago(4 * 86400_000), now), '4 天没同步');
+  assert.equal(F.staleWords(null, now), '还没同步');
+  assert.equal(F.staleWords('不是时间', now), '还没同步');
 });
 
 test('看板停推时不说“已同步”“暂无待处理”，页底时间不变橙', () => {

@@ -14,7 +14,8 @@ import { useMemoryIndex, useTurns, useProjectFull } from '@client/src/hooks/use-
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
 import { TopicBadge } from './RoleAvatar';
 import { useTick } from './ui';
-import { pref, setPref, shortWhen, topicHref } from './lib';
+import { pref, setPref, topicHref } from './lib';
+import { shortWhen } from './format';
 import { etaText, firstParagraph, progressNote } from './topicText';
 import { ACT_CLS, ACT_ICON, ACT_WORD, briefOf, isDoing, phaseOf, type ActionView, type Brief } from './briefData';
 import { named, oneBrief, plainPreview, waited, type LeadRow, type OneBrief, type RunRow, type YouRow } from './briefOne';

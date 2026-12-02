@@ -5,7 +5,7 @@
  *
  * 存什么：只存首屏要的两份——快照（话题、专项、等你回答的问题、asks）和大厅最近的一段（轮次、发件、协作）。
  * 其他页（话题页、设置、记忆）照旧现取。快照里话题按“要你处理、在做、停住、没看过、管家和负责人”优先，其余按最近动过的，
- * 取不全没关系：第一次取一定是整份（没有游标，cv/snapshotMerge.ts planSnapshot），整份回来就整个换掉。
+ * 取不全没关系：第一次取一定是整份（没有游标，data/snapshotMerge.ts planSnapshot），整份回来就整个换掉。
  *
  * 规矩：
  * - 键 = 站点 + 登录身份的哈希（covey.snap.<哈希>）。站点是页面的源加妙搭的 /app/<应用> 前缀，身份是 /api/me 的 id 和名字；
@@ -128,7 +128,7 @@ export function trimSnapshot(s: SnapshotResponse, l: Limits): SnapshotResponse {
   };
 }
 
-/** 大厅最近的一段：时间最近的几轮（按这一轮的时刻，同 cv/room.ts turnAt），去掉游标（下次一定取整份） */
+/** 大厅最近的一段：时间最近的几轮（按这一轮的时刻，同 data/feedPage.ts turnAt），去掉游标（下次一定取整份） */
 export function trimRoom(r: RoomResponse, l: Limits): RoomResponse {
   const at = (t: TurnView): number => t.relayed_at || (t.role === 'owner' ? t.started_at ?? t.ended_at ?? 0 : t.ended_at || t.started_at || 0);
   const turns: TurnView[] = [...r.turns].sort((a: TurnView, b: TurnView) => at(b) - at(a)).slice(0, l.roomTurns).sort((a: TurnView, b: TurnView) => at(a) - at(b));

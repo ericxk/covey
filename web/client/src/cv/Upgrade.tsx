@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { UpgradeChange, UpgradeData } from '@shared/api.interface';
 import { newOpId, useUpgrade } from '@client/src/hooks/use-workbench';
-import { clock, shortTime } from '@client/src/lib/workbench-format';
+import { clock, shortTime } from './format';
 import { useOutboxOp, type OutboxOp } from './sendOp';
 import { useTick } from './ui';
 import {

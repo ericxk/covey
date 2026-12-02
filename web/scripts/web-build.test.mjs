@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as W from '../shared/webBuild.ts';
-import * as P from '../client/src/cv/webBuild.ts';
+import * as P from '../client/src/data/webBuild.ts';
 import { webBuildMeta } from '../vite-web-build.ts';
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), '..');

@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import type { OutboxRequest, OutboxResponse, RoomResponse, SnapshotResponse, TurnsResponse } from '@shared/api.interface';
 import { fetchOutboxStatus, postOutbox } from '@client/src/api/workbench';
 import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, projectKey, turnsKey } from '@client/src/hooks/use-workbench';
-import { errorText } from '@client/src/lib/workbench-format';
+import { errorText } from './format';
 import { opWords, type OpPhase } from './opWords';
 import {
   ANY_PROJECT, applyOptimistic, expectation, isMemoryPullKey, patchedPulls, projectsTouched, pullId, pullPlan, QUIET_MS, QUIET_WAIT_S, quietGap, settle, settleMs, shouldUndo, trackReceipt, undoOptimistic,

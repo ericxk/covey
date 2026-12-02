@@ -1,10 +1,10 @@
-// 首屏本地快照的单测（T992，cv/snapCache.ts）。跑：npm run test:snapcache
+// 首屏本地快照的单测（T992，data/snapCache.ts）。跑：npm run test:snapcache
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as S from '../client/src/cv/snapCache.ts';
+import * as S from '../client/src/data/snapCache.ts';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 const bytes = (s) => new TextEncoder().encode(s).length;
@@ -185,12 +185,12 @@ test('不存密钥和令牌：存下的里面没有 cookie、csrf、授权头、
   S.save(store, SITE, WHO, snapshot(), room(), NOW, NOW);
   const raw = store.getItem(S.keyOf(SITE, WHO));
   assert.doesNotMatch(raw, /covey_session|covey_login|x-covey-csrf|authorization|bearer|api[_-]?key|secret|password/iu);
-  const src = readFileSync(join(CV, 'cv', 'snapCache.ts'), 'utf8') + readFileSync(join(CV, 'hooks', 'use-snapshot-cache.ts'), 'utf8');
+  const src = readFileSync(join(CV, 'data', 'snapCache.ts'), 'utf8') + readFileSync(join(CV, 'hooks', 'use-snapshot-cache.ts'), 'utf8');
   assert.doesNotMatch(src, /document\.cookie|sessionStorage/u);
 });
 
 test('接线：快照和大厅用它做初始数据，Shell 挂写入，自托管退出登录清掉', () => {
-  const hook = readFileSync(join(CV, 'hooks', 'use-workbench.ts'), 'utf8');
+  const hook = readFileSync(join(CV, 'hooks', 'use-snapshot.ts'), 'utf8') + readFileSync(join(CV, 'hooks', 'use-turns.ts'), 'utf8');
   assert.match(hook, /initialData: \(\): SnapshotResponse \| undefined => bootEntry\(\)\?\.snapshot/u);
   assert.match(hook, /initialData: \(\): RoomWire \| undefined => bootEntry\(\)\?\.room/u);
   assert.match(readFileSync(join(CV, 'cv', 'Shell.tsx'), 'utf8'), /useSnapshotCache\(\);/u);
@@ -200,7 +200,7 @@ test('接线：快照和大厅用它做初始数据，Shell 挂写入，自托�
 
 /* ---------- T1081：存 IndexedDB（异步、结构化克隆），外加最近打开的话题 ---------- */
 test('IndexedDB 那份：快照同第一档、大厅只留最后 25 轮、最近 8 个话题各留最后 25 轮（裁掉前面的标 has_more），不带游标', async () => {
-  const C = await import('../client/src/cv/snapCache.ts');
+  const C = await import('../client/src/data/snapCache.ts');
   const turnsOf = (n) => Array.from({ length: n }, (_, i) => ({ key: `k${i}`, seq: i + 1, role: 'agent', body: 'x', started_at: i, ended_at: i, status: 'done', artifacts: [] }));
   const tp = { key: 't', title: 't', updated_at: 1, state: '空闲', kind: 'topic', workspace: '', project_title: null };
   const topics = Array.from({ length: 10 }, (_, i) => ({ key: `t${i}`, at: 1000 + i, data: { topic: tp, turns: turnsOf(i === 9 ? 40 : 5), question: null, outbox: [], cursor: 'c' } }));

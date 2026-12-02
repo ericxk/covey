@@ -96,7 +96,7 @@ test('一轮下“带了 N 条记忆”：用到的和带入的两份清单不�
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 
 test('首屏：非话题页（记忆中心、设置）晚 3 秒再预热话题，话题页和大厅马上开始', async () => {
-  const W = await import('../client/src/cv/warmup.ts');
+  const W = await import('../client/src/data/warmup.ts');
   assert.equal(W.warmupDelay('/'), 0);
   assert.equal(W.warmupDelay('/topics/abc'), 0);
   assert.equal(W.warmupDelay('/memory'), 3000);
@@ -108,10 +108,10 @@ test('首屏：非话题页（记忆中心、设置）晚 3 秒再预热话题�
   assert.match(shell, /useState<number>\(\(\) => warmupDelay\(loc\.pathname\)\)/u);
   assert.match(shell, /useWarmup\(warmDelay\)/u);
   // T1081：首次快照从线上取到、浏览器空闲以后才预热，走预取队列（同时最多 2 个、导航时取消）
-  const wb = readFileSync(join(SRC, 'hooks', 'use-workbench.ts'), 'utf8');
+  const wb = readFileSync(join(SRC, 'hooks', 'use-prefetch.ts'), 'utf8');
   assert.match(wb, /cancelIdle = whenIdle\(\(\) => \{/u);
   assert.match(wb, /\}, delayMs\);/u);
-  assert.match(wb, /const ready: boolean = snapFetched && !!data;/u);
+  assert.match(wb, /const ready: boolean = snapshotFetched\(\) && !!data;/u);
 });
 
 
@@ -435,7 +435,7 @@ test('手机（≤640px）：按钮和点按区不小于 40px，不写死颜色�
 });
 
 test('v45：侧栏和记忆页认 version 43 及以后的 memory:index（只认 43 时 v45 的 Covey 会退回旧的设置页「记忆」）', () => {
-  const hook = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'hooks', 'use-workbench.ts'), 'utf8');
+  const hook = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'hooks', 'use-settings-data.ts'), 'utf8');
   assert.doesNotMatch(hook, /version\s*===\s*43/u);
   assert.match(hook, /v >= 43/u);
   assert.equal(golden.keys['memory:index'].version, 45);

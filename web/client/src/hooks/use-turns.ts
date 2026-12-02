@@ -1,0 +1,157 @@
+import { replaceEqualDeep, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import type { SnapshotResponse, SnapshotTopic, TurnView, TurnsResponse } from '@shared/api.interface';
+import { fetchRoom, fetchTurns, ROOM_FIRST, TURNS_FIRST, TURNS_PAGE, type Intent, type RoomWire, type TurnsWire } from '@client/src/api/workbench';
+import { bootEntry } from '@client/src/data/snapCache';
+import { hasOlder, mergeRoomInc, mergeRoomOlder, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore } from '@client/src/data/feedPage';
+import { usePaneActive } from '@client/src/lib/keepAlive';
+import { useIsDesktop } from './use-breakpoint';
+import { POLL_MS, SLOW_POLL_MS, KEEP_MS, SNAPSHOT_KEY, turnsKey, roomKey } from './query-shared';
+
+/** 增量取数的起点：最大 seq；最近几轮里还有在跑/等回答的，从它前一轮开始，好让它的最终正文覆盖旧的 */
+export function afterOf(prev: TurnsResponse | undefined): number | null {
+  if (!prev || !prev.turns.length) return null;
+  const turns: TurnView[] = prev.turns;
+  const maxSeq: number = turns[turns.length - 1].seq;
+  const live: TurnView | undefined = turns.slice(-5).find((t: TurnView) => t.status === 'running' || t.status === 'waiting');
+  return live ? Math.min(maxSeq, live.seq - 1) : maxSeq;
+}
+
+/**
+ * 话题轮次、大厅增量的游标：不放进缓存的数据里（T1081：以前在缓存里，每次都变，对话区每 1–2 秒整段重画），挂在“落进缓存的那份数据对象”上
+ * （WeakMap）。取回来的结果被丢掉（cancelQueries 撤回）时缓存里还是旧对象、拿到的还是旧游标，这段变化下次照样取得到；
+ * 结构共享沿用了旧对象时把新游标挪到它上面（keepCursor）。缓存被别处 setQueryData 换成新对象时没有游标：下次按 after 取（大厅取最近一段再并），不丢
+ */
+const cursors = new WeakMap<object, string | null>();
+
+const cursorOf = (d: unknown): string | null => (d && typeof d === 'object' ? (cursors.get(d) ?? null) : null);
+
+function withCursor<T extends object>(d: T, c: string | null): T {
+  cursors.set(d, c);
+  return d;
+}
+
+/** 结构共享（同 react-query 默认）之后，游标跟着真正进缓存的那个对象走 */
+export function keepCursor(old: unknown, next: unknown): unknown {
+  const r: unknown = replaceEqualDeep(old, next);
+  if (r !== next && r && typeof r === 'object' && next && typeof next === 'object' && cursors.has(next)) cursors.set(r, cursors.get(next) ?? null);
+  return r;
+}
+
+/** 取一个话题的轮次：有缓存就按 after（和 since 游标）取增量并进去；没有就只取最近 limit 轮（K2，旧服务端回 200 轮） */
+export async function fetchMerged(
+  qc: QueryClient, key: string, o: { limit?: number; intent?: Intent; signal?: AbortSignal } = {},
+): Promise<TurnsWire> {
+  const prev: TurnsWire | undefined = qc.getQueryData<TurnsWire>(turnsKey(key));
+  const after: number | null = afterOf(prev);
+  // since：排在在跑那一轮前面、后来才补全的行（你那一行的图后传上来）也要换新的；只按 after 取，它们要刷新页面才看得到（2026-11-28 T932）
+  const res: TurnsWire = await fetchTurns(key, after, prev ? cursorOf(prev) : null, {
+    intent: o.intent ?? (prev ? 'poll' : 'user'),
+    ...(o.signal ? { signal: o.signal } : {}),
+    ...(after === null ? { limit: o.limit ?? TURNS_FIRST } : {}),
+  });
+  // 合并进此刻缓存里的那份（取的途中往上翻并进来的更早一段不被盖掉）；游标挂在合出来的这份上
+  return withCursor(mergeTurnsInc(qc.getQueryData<TurnsWire>(turnsKey(key)) ?? prev, res), res.cursor ?? null);
+}
+
+/** 一个话题的对话：合并进每话题自己的缓存；没有缓存时先拿快照里的头部当占位，不出骨架。enabled=false 不取（大厅不读管家的轮次） */
+export function useTurns(key: string, enabled = true) {
+  const qc: QueryClient = useQueryClient();
+  const live: boolean = usePaneActive();
+  // 手机慢一拍（T1081 二期：在跑 2 秒、安静 5 秒），省主线程和流量；电脑照旧 1 秒、2 秒
+  const phone: boolean = !useIsDesktop();
+  return useQuery<TurnsWire>({
+    queryKey: turnsKey(key),
+    queryFn: () => fetchMerged(qc, key),
+    structuralSharing: keepCursor,
+    enabled: enabled && !!key && live,
+    refetchInterval: (q): number => (q.state.data?.turns.some((t: TurnView) => t.status === 'running') ? (phone ? 2000 : POLL_MS) : (phone ? 5000 : SLOW_POLL_MS)),
+    staleTime: 500,
+    gcTime: KEEP_MS,
+    placeholderData: (prev: TurnsWire | undefined): TurnsWire | undefined => {
+      if (prev && prev.topic.key === key) return prev;
+      const snap: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
+      const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === key);
+      if (!t) return undefined;
+      return { topic: { ...t, workspace: '', project_title: null }, turns: [], question: null, outbox: [] };
+    },
+  });
+}
+
+/** 往上翻到顶：取更早的一段并进缓存（K2）。untilSeq：一直取到这一轮也在里面（跳到 ?seq= 那一轮）。返回取到了没有。
+ *  同一个话题同时只取一份；旧服务端（没有 has_more）不取 */
+const olderInFlight = new Map<string, Promise<boolean>>();
+
+export function loadOlderTurns(qc: QueryClient, key: string, untilSeq?: number): Promise<boolean> {
+  const busy: Promise<boolean> | undefined = olderInFlight.get(key);
+  if (busy) return busy;
+  const run = async (): Promise<boolean> => {
+    let got = false;
+    for (let i = 0; i < 12; i += 1) {
+      const cur: TurnsWire | undefined = qc.getQueryData<TurnsWire>(turnsKey(key));
+      const before: number | null = olderTurnsBefore(cur);
+      if (!cur || before === null || !hasOlder(cur)) break;
+      if (untilSeq !== undefined && before <= untilSeq) break;
+      const res: TurnsWire = await fetchTurns(key, null, null, { limit: untilSeq !== undefined ? 200 : TURNS_PAGE, before, intent: 'user' });
+      qc.setQueryData<TurnsWire>(turnsKey(key), (c: TurnsWire | undefined) => (c ? withCursor(mergeTurnsOlder(c, res), cursorOf(c)) : c));
+      got = got || res.turns.length > 0;
+      if (untilSeq === undefined) break;
+    }
+    return got;
+  };
+  const p: Promise<boolean> = run().catch(() => false).finally(() => olderInFlight.delete(key));
+  olderInFlight.set(key, p);
+  return p;
+}
+
+/** 大厅的几路轮次：按 cursor 增量取，按 key 合并（同一轮的新内容覆盖旧的），发件取最新的。第一次只取最近 ROOM_FIRST 条（K3），往上翻再取。
+ * project：专项页的负责人对话只取这个专项的（T1144；以前取大厅最近 40 条再在页面上筛，专项安静一阵就只剩一行） */
+export function useRoomTurns(enabled = true, project: string | null = null) {
+  const qc: QueryClient = useQueryClient();
+  const live: boolean = usePaneActive();
+  const key: readonly unknown[] = roomKey(project);
+  // 同上：大厅最近的一段（游标没存，所以第一次取最近一段，和快照里的轮次按 key 合并）。本地快照只存大厅，专项的那份现取
+  const boot = project ? {} : {
+    initialData: (): RoomWire | undefined => bootEntry()?.room ?? undefined,
+    initialDataUpdatedAt: (): number | undefined => bootEntry()?.roomAt || undefined,
+  };
+  return useQuery<RoomWire>({
+    queryKey: key,
+    queryFn: async (): Promise<RoomWire> => {
+      const after: string | null = cursorOf(qc.getQueryData<RoomWire>(key));
+      const res: RoomWire = await fetchRoom(after, after ? { intent: 'poll', project } : { limit: ROOM_FIRST, intent: 'user', project });
+      return withCursor(mergeRoomInc(qc.getQueryData<RoomWire>(key), res), res.cursor ?? after);
+    },
+    structuralSharing: keepCursor,
+    enabled: enabled && live,
+    refetchInterval: SLOW_POLL_MS,
+    staleTime: 1000,
+    gcTime: KEEP_MS,
+    ...boot,
+  });
+}
+
+/** 大厅（或专项页的负责人对话，T1144）往上翻到顶：取更早的一段（K3）。旧服务端（没有 has_more）不取 */
+const roomOlder = new Map<string, Promise<boolean>>();
+
+export function loadOlderRoom(qc: QueryClient, project: string | null = null): Promise<boolean> {
+  const id: string = project ?? '';
+  const inFlight: Promise<boolean> | undefined = roomOlder.get(id);
+  if (inFlight) return inFlight;
+  const key: readonly unknown[] = roomKey(project);
+  const run = async (): Promise<boolean> => {
+    const cur: RoomWire | undefined = qc.getQueryData<RoomWire>(key);
+    if (!cur || !hasOlder(cur)) return false;
+    const before: number | null = olderRoomBefore(cur);
+    if (before === null) {
+      // 说还有更早的，却找不到起点（轮次都没有时刻）：当没有了，别留一个点不动的按钮
+      qc.setQueryData<RoomWire>(key, (c: RoomWire | undefined) => (c ? withCursor({ ...c, has_more: false }, cursorOf(c)) : c));
+      return false;
+    }
+    const res: RoomWire = await fetchRoom(null, { limit: ROOM_FIRST, before, intent: 'user', project });
+    qc.setQueryData<RoomWire>(key, (c: RoomWire | undefined) => (c ? withCursor(mergeRoomOlder(c, res), cursorOf(c)) : c));
+    return res.turns.length > 0;
+  };
+  const p: Promise<boolean> = run().catch(() => false).finally(() => roomOlder.delete(id));
+  roomOlder.set(id, p);
+  return p;
+}

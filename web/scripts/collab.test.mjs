@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import * as K from '../shared/collab.ts';
 import * as C from '../client/src/cv/collab.ts';
 import * as R from '../client/src/cv/room.ts';
+import { mergeCollabs } from '../client/src/data/feedPage.ts';
 
 const { BUTLER, LEAD, TOPIC, ROOM, IN_TOPIC, DESK, DIRECT, COLLAB, ROUTER, REFUSED, route } = K;
 const P = (key, role, project = '') => ({ key, role, ...(project ? { project } : {}) });
@@ -343,7 +344,7 @@ test('大厅：协作往返跟在发起它的那句后面，那句写谁汇总�
 });
 
 test('合并协作：同一条用新的，最近动过的在前', () => {
-  const merged = C.mergeCollabs([collab({ updated_at: 5 }), collab({ key: 'c0', updated_at: 9 })], [collab({ updated_at: 20, state: 'done' })]);
+  const merged = mergeCollabs([collab({ updated_at: 5 }), collab({ key: 'c0', updated_at: 9 })], [collab({ updated_at: 20, state: 'done' })]);
   assert.deepEqual(merged.map((c) => [c.key, c.state]), [['c1', 'done'], ['c0', 'open']]);
 });
 

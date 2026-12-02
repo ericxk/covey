@@ -37,67 +37,6 @@ export const harnessName = (h: string): string => (h ? (/codex/iu.test(h) ? 'Cod
 export const engineText = (t: { harness?: string; model?: string; model_name?: string } | null | undefined): string =>
   t ? [harnessName(t.harness ?? ''), t.model_name ?? t.model ?? ''].filter(Boolean).join(' · ') : '';
 
-/** 秒 → “18 分 52 秒”“1 小时 13 分” */
-export function fmtDur(sec: number | null | undefined, withSec = true): string {
-  if (sec === null || sec === undefined || !Number.isFinite(sec)) return '—';
-  const s: number = Math.max(0, Math.round(sec));
-  const h: number = Math.floor(s / 3600);
-  const m: number = Math.floor((s % 3600) / 60);
-  const r: number = s % 60;
-  if (h > 0) return `${h} 小时 ${m} 分`;
-  if (m > 0) return withSec ? `${m} 分 ${String(r).padStart(2, '0')} 秒` : `${m} 分`;
-  return `${r} 秒`;
-}
-/** 一步的时长，短写：0.4 秒 / 12 秒 / 6 分 / 1 小时 5 分（ui.md 第 7 节：中文单位，数字和单位之间留空格） */
-export function fmtShort(sec: number): string {
-  const s: number = Math.max(0, sec);
-  if (s < 10) return `${s.toFixed(1)} 秒`;
-  if (s < 60) return `${Math.round(s)} 秒`;
-  if (s < 3600) return `${Math.round(s / 60)} 分`;
-  const m: number = Math.round(s / 60);
-  return m % 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分` : `${m / 60} 小时`;
-}
-export function fmtTok(n: number | null | undefined): string {
-  if (!n) return '0';
-  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
-  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e8 ? 0 : 1)}M`;
-  if (n >= 1e3) return `${Math.round(n / 1e3)}K`;
-  return String(Math.round(n));
-}
-export const hhmm = (sec: number | null | undefined): string => {
-  if (!sec) return '';
-  return new Date(sec * 1000).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai' });
-};
-export const nowSec = (): number => Date.now() / 1000;
-
-/** 今天写 23:10，不是今天写 11-17 23:10（docs/ui.md 第 7 节） */
-export function shortWhen(sec: number | null | undefined, now: number = nowSec()): string {
-  if (!sec) return '';
-  const day = (x: number): string => new Date(x * 1000).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit' }).replace(/\//gu, '-');
-  return day(sec) === day(now) ? hhmm(sec) : `${day(sec)} ${hhmm(sec)}`;
-}
-
-/** 网页超过这么久没收到 Covey 的同步，就说“N 分钟没同步”（docs/ui.md 第 7 节：3 分钟，灰字，不用橙色） */
-export const STALE_MS = 3 * 60 * 1000;
-/** Covey 停推的那句灰字：同步在 3 分钟内是空串；“5 分钟没同步”“2 小时没同步”“3 天没同步”；从没同步过是“还没同步” */
-export function staleWords(at: string | number | null | undefined, nowMs: number = Date.now()): string {
-  if (at === null || at === undefined || at === '') return '还没同步';
-  const t: number = typeof at === 'number' ? (at < 1e12 ? at * 1000 : at) : Date.parse(at);
-  if (!Number.isFinite(t)) return '还没同步';
-  const age: number = nowMs - t;
-  if (age <= STALE_MS) return '';
-  const m: number = Math.floor(age / 60000);
-  if (m < 60) return `${m} 分钟没同步`;
-  if (m < 48 * 60) return `${Math.floor(m / 60)} 小时没同步`;
-  return `${Math.floor(m / 1440)} 天没同步`;
-}
-
-export function waitText(sec: number): string {
-  const m: number = Math.max(1, Math.round(sec / 60));
-  if (m >= 24 * 60) return `${Math.floor(m / 1440)} 天 ${Math.floor((m % 1440) / 60)} 小时`;
-  return m >= 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分钟` : `${m} 分钟`;
-}
-
 export const STEP_CLS: Record<string, string> = {
   read: 'read', search: 'read', edit: 'write', command: 'bash', subagent: 'sub', think: 'think', web: 'web', other: '',
 };
@@ -127,8 +66,6 @@ export const steadyAt = (t: SnapshotTopic): number => (isRunning(t) ? 0 : t.upda
 
 /** 上下文窗口：limit 为 0 或缺失时没有窗口，不能算百分比 */
 export const ctxLimitOk = (c: { limit: number } | null | undefined): boolean => !!c && Number.isFinite(c.limit) && c.limit > 0;
-export const fmtWindow = (limit: number): string => (limit >= 1e6 ? `${limit / 1e6}M` : `${Math.round(limit / 1000)}K`);
-
 export const byUpdated = (a: { updated_at: number }, b: { updated_at: number }): number => b.updated_at - a.updated_at;
 
 export function topicHref(t: { key: string; project_key: string | null; kind?: string }): string {

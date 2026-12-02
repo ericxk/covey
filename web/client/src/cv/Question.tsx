@@ -4,7 +4,7 @@ import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import type { OutboxView, QuestionItem, QuestionOption, QuestionView } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { useSendOutbox, useTrackedOp } from './sendOp';
-import { errorText } from '@client/src/lib/workbench-format';
+import { errorText } from './format';
 import { BREAK_KEY, SEND_KEY } from './composerText';
 import { opWords } from './opWords';
 import { answerAct, priorAnswer } from './opTrack';

@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp, Sparkles } from 'lucide-react';
 import type { SnapshotProject } from '@shared/api.interface';
 import { newOpId, useSnapshot, useTidy } from '@client/src/hooks/use-workbench';
-import { errorText } from '@client/src/lib/workbench-format';
+import { errorText } from './format';
 import { pref, setPref } from './lib';
 import { opWords, plainReceipt } from './opWords';
 import { sendOp, trackedOf, trackOp, useSendOutbox, useTrackedOp, type OpResult } from './sendOp';

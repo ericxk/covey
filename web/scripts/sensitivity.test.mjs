@@ -15,6 +15,9 @@ import { enterHold, hasDeepLink, hasOpenAsk, isTopicPath, locateAction, pickQues
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
+/** 数据钩子：use-workbench.ts 只是桶文件，代码分在这几个文件里（T1171），跨文件的计数读整组 */
+const HOOKS = ['use-workbench', 'query-shared', 'use-snapshot', 'use-turns', 'use-prefetch', 'use-settings-data', 'use-project'];
+const hooks = () => HOOKS.map((f) => read(`hooks/${f}.ts`)).join('\n');
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 test('预取队列：同时最多 2 个在路上，其余排队；同一个 key 不重复加；取消时只留要去的那个', async () => {
@@ -114,7 +117,7 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   const md = read('cv/Md.tsx');
   assert.doesNotMatch(md, /useTopicByNumber|useSnapshot/u, 'Md 读编号表小仓库，不订阅整份快照');
   assert.match(md, /const cache = new Lru<string, Cached>\(MD_CACHE\);/u);
-  const wb = read('hooks/use-workbench.ts');
+  const wb = hooks();
   assert.match(wb, /return \{ \.\.\.data, synced_at: null \};/u, '快照缓存里不放同步时刻');
   // 游标挂在落进缓存的那份数据对象上（取回来的结果被撤回时游标不前进，结构共享沿用旧对象时游标跟过去）
   assert.match(wb, /return withCursor\(mergeTurnsInc\(/u, '轮次游标不进缓存的数据');
@@ -159,7 +162,7 @@ test('保活冻结挡板（T1081 二期）：没放开时父组件重画一律�
   assert.equal(frozen({ open: true }, { open: false }), true, '藏起来：挡住重画');
   assert.equal(frozen({ open: false }, { open: false }), true);
   assert.equal(frozen({ open: false }, { open: true }), false, '解冻那一下放进去');
-  const wb = read('hooks/use-workbench.ts');
+  const wb = hooks();
   assert.match(wb, /enabled: enabled && !!key && live,/u, '话题轮次藏着时不轮询');
   assert.match(wb, /enabled: enabled && live,/u, '大厅藏着时不轮询');
   assert.match(wb, /\.\.\.quietWhenHidden\(live\),/u, '快照藏着时不收通知');
@@ -172,7 +175,7 @@ test('保活冻结挡板（T1081 二期）：没放开时父组件重画一律�
 });
 
 test('二期接线：专项详情补齐 compact=1；主题不经外壳重画；编辑器第一次点进才挂；去掉遮罩、毛玻璃和常驻动画', () => {
-  const wb = read('hooks/use-workbench.ts');
+  const wb = read('hooks/use-project.ts');
   assert.match(wb, /const compact: boolean = useCompactSnap\(\);\n {2}return useQuery<ProjectDetailResponse>\(\{ queryKey: projectKey\(key\), queryFn: \(\) => fetchProject\(key\), enabled: enabled && !!key && compact,/u, '精简快照时进专项页取 \/api\/projects\/:key；订阅精简标记，冷启晚置位也会取（T1089 回归 A）');
   assert.match(read('cv/ProjectRail.tsx'), /const \{ p, loading \} = useProjectFull\(snapP\);/u);
   assert.match(read('cv/ProjectRail.tsx'), /loading \? <RailWait title="文件" \/>/u, '加载中不误闪“暂无文件”');
@@ -219,7 +222,7 @@ test('精简快照标记可订阅（T1089 回归 A）：冷启时页面先挂上
   assert.equal(n, 1, '已经置位：不再通知（首份线上快照和本地缓存一样时也不白重画）');
   off();
   assert.equal(isCompactSnap(), true);
-  const wb = read('hooks/use-workbench.ts');
+  const wb = hooks();
   assert.match(wb, /export const useCompactSnap = \(\): boolean => useSyncExternalStore\(subscribeCompactSnap, isCompactSnap, isCompactSnap\);/u);
   assert.doesNotMatch(wb, /let compactSnap\b/u, '不再有不可订阅的模块变量');
   assert.match(read('cv/Shell.tsx'), /window\.setTimeout\(end, bootQuietLeft\(fetched, bootAt\.current, Date\.now\(\)\)\)/u, '冷启静默期最多 3 秒（离线冷启兜底）');

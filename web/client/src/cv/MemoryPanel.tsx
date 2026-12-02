@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import type { LocateResponse, MemoryItem, SnapshotTopic } from '@shared/api.interface';
 import { fetchLocate } from '@client/src/api/workbench';
 import { newOpId, useSnapshot, useTopicByNumber } from '@client/src/hooks/use-workbench';
-import { toDate } from '@client/src/lib/workbench-format';
+import { toDate } from './format';
 import { participantOf } from './collab';
 import { topicHref } from './lib';
 import {

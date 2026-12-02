@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, type SayFile } from '@shared/api.interface';
 import { uploadDone, uploadPart, uploadStart } from '@client/src/api/workbench';
 import { partBytesOf, partRange } from './uploadParts';
-import { errorText } from '@client/src/lib/workbench-format';
+import { errorText } from './format';
 
 /** 输入框的一个附件（v20）：选好就开始传，传完才有 file（say 里带的编号） */
 export interface Attachment {

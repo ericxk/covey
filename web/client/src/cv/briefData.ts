@@ -7,9 +7,9 @@
  * 动作没有条目时不算“做完”：话题都结束了是待核对，还没有话题是将要做。 */
 import type { BriefAction, ChecklistItem, ProjectGap, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { STATES, type ToneKey } from './look.gen';
-import { isRunningTone, shortWhen, toneOf } from './lib';
+import { isRunningTone, toneOf } from './lib';
+import { shortWhen, oneLineText } from './format';
 import { byId, cut, isMet, ownerWaits, topicNow } from './progressData';
-import { oneLineText } from '@client/src/lib/workbench-format';
 import { listTone } from './topicText';
 
 /* ---- 动作状态 ---- */

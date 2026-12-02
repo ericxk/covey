@@ -3,8 +3,6 @@
  * 纯函数，单测在 scripts/feed-page.test.mjs。 */
 import type { CollabView, TurnView } from '@shared/api.interface';
 import type { RoomWire, TurnsWire } from '@client/src/api/workbench';
-import { mergeCollabs } from './collab';
-import { turnAt } from './room';
 import { equalTo } from '@client/src/lib/stable';
 
 /** 响应里新建的小对象（话题头、问题、最近几条发件）和上一份内容一样（有限深度） */
@@ -79,7 +77,7 @@ export function mergeRoomOlder(prev: RoomWire, res: RoomWire): RoomWire {
   return { ...prev, turns: union(res.turns, prev.turns), has_more: res.has_more === true && res.turns.length > 0 };
 }
 
-/** 大厅往上翻的起点（秒）：已有轮次里最早的时刻（同 cv/room.ts turnAt）；没有轮次是 null */
+/** 大厅往上翻的起点（秒）：已有轮次里最早的时刻（同 data/feedPage.ts turnAt）；没有轮次是 null */
 export function olderRoomBefore(prev: RoomWire | undefined): number | null {
   if (!prev || !prev.turns.length) return null;
   let min = Infinity;
@@ -103,4 +101,19 @@ export const hasOlder = (r: { has_more?: boolean } | undefined): boolean => r?.h
 export function withTurnsConfig<T extends { config?: unknown }>(t: T | undefined, full: { config?: unknown } | undefined): T | undefined {
   if (!t || t.config !== undefined || full?.config === undefined) return t;
   return { ...t, config: full.config } as T;
+}
+
+/** 按 key 合并两份协作（后来的覆盖先来的），最近动过的在前 */
+export function mergeCollabs(prev: readonly CollabView[] | undefined, next: readonly CollabView[] | undefined): CollabView[] {
+  const by = new Map<string, CollabView>();
+  for (const c of prev ?? []) by.set(c.key, c);
+  for (const c of next ?? []) by.set(c.key, c);
+  return [...by.values()].sort((a: CollabView, b: CollabView) => b.updated_at - a.updated_at);
+}
+
+/** 一轮在时间线上的时刻：你说的按开始，回答按结束（在跑的按开始），发到私聊的话题结论按发出的时刻 */
+export function turnAt(t: TurnView): number {
+  if (t.relayed_at) return t.relayed_at;
+  if (t.role === 'owner') return t.started_at ?? t.ended_at ?? 0;
+  return t.ended_at || t.started_at || 0;
 }

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as S from '../client/src/cv/snapshotMerge.ts';
+import * as S from '../client/src/data/snapshotMerge.ts';
 
 const topic = (key, updated, extra = {}) => ({ key, title: key, updated_at: updated, state: '空闲', kind: 'topic', ...extra });
 const snap = (topics, extra = {}) => ({ synced_at: 's', butler_key: null, projects: [], topics, questions: [], ...extra });
@@ -80,7 +80,7 @@ test('服务端：since、cursor、keys、partial 和 wait 都在，不带参数
 });
 
 test('游标不放进缓存的快照里（它每次都变，放进去会让用快照的页面每秒重画一遍）', () => {
-  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'hooks', 'use-workbench.ts'), 'utf8');
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'hooks', 'use-snapshot.ts'), 'utf8');
   assert.match(src, /let snapCursor: string \| null = null;/u);
   assert.match(src, /const \{ cursor: _cursor, \.\.\.data \} = out;/u);
   assert.match(src, /planSnapshot\(snapCursor, !!qc\.getQueryData<SnapshotResponse>\(SNAPSHOT_KEY\), calib, Date\.now\(\)\)/u);
@@ -123,16 +123,16 @@ test('专项增量并不进去（project_keys 里有上一份和响应里都没�
   assert.deepEqual(old.projects.map((p) => p.key), ['x']);
 });
 
-test('use-workbench：请求参数由 snapshotQuery 给（pinc、compact 必带，增量带 rev、khash、qhash）；没变（unchanged）时沿用上一份对象，不重画', () => {
+test('use-snapshot（原 use-workbench）：请求参数由 snapshotQuery 给（pinc、compact 必带，增量带 rev、khash、qhash）；没变（unchanged）时沿用上一份对象，不重画', () => {
   const api = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'api', 'workbench.ts'), 'utf8');
   assert.match(api, /params: snapshotQuery\(since, o\)/u, 'fetchSnapshot 真发出去的参数就是 snapshotQuery 的');
-  const hook = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'hooks', 'use-workbench.ts'), 'utf8');
+  const hook = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'hooks', 'use-snapshot.ts'), 'utf8');
   assert.match(hook, /if \(isSnapshotUnchanged\(got\)\) \{/u);
   assert.match(hook, /if \(prev\) return prev;/u);
 });
 
 /* ---------- T1081 二期：compact=1 与契约 K7（强制防脱节：一期 compact=1 没接通过） ---------- */
-import { snapshotQuery } from '../client/src/cv/snapshotQuery.ts';
+import { snapshotQuery } from '../client/src/data/snapshotQuery.ts';
 
 test('快照请求：整份也必带 pinc=1、compact=1；增量必带 since、rev、khash、qhash（没有哈希时带空串，服务端当没带）', () => {
   assert.deepEqual(snapshotQuery(null), { pinc: 1, compact: 1 });
@@ -140,7 +140,7 @@ test('快照请求：整份也必带 pinc=1、compact=1；增量必带 since、r
   assert.deepEqual(inc, { pinc: 1, compact: 1, since: 'c9', rev: '7-1', khash: 'abcd', qhash: 'ef01' });
   const bare = snapshotQuery('c9');
   for (const k of ['pinc', 'compact', 'since', 'rev', 'khash', 'qhash']) assert.ok(k in bare, k);
-  const hook = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'hooks', 'use-workbench.ts'), 'utf8');
+  const hook = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'hooks', 'use-snapshot.ts'), 'utf8');
   assert.match(hook, /fetchSnapshot\(since, \{ rev: dataRev, khash: keysHash, qhash: questionsHash, intent \}\)/u, '增量真把上一份的哈希带上');
 });
 
@@ -178,8 +178,8 @@ test('专项详情跟着快照刷新（T1089 回归 B）：增量带回来的专
   assert.deepEqual(S.changedProjects(undefined, { projects: [a, b] }), [], '没有上一份（冷启第一份）：专项页挂上时自己取');
 });
 
-test('use-workbench：取到快照后按 changedProjects 只失效开着的专项页（refetchType active）；精简标记可订阅，本地缓存是精简快照时入口就置位', () => {
-  const wb = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../client/src/hooks/use-workbench.ts'), 'utf8');
+test('use-snapshot（原 use-workbench）：取到快照后按 changedProjects 只失效开着的专项页（refetchType active）；精简标记可订阅，本地缓存是精简快照时入口就置位', () => {
+  const wb = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../client/src/hooks/use-snapshot.ts'), 'utf8');
   assert.match(wb, /if \(isCompactSnap\(\)\) for \(const k of changedProjects\(prev, res\)\) void qc\.invalidateQueries\(\{ queryKey: projectKey\(k\), refetchType: 'active' \}, no\);/u);
   assert.match(wb, /if \(boot\.snapshot\.compact === true\) markCompactSnap\(\);/u, '冷启读本地缓存时就置位');
   assert.match(wb, /if \(r\.compact === true\) markCompactSnap\(\);/u, '线上快照是精简版时置位');

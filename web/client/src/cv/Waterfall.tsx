@@ -1,7 +1,8 @@
 import React from 'react';
 import { Bot, Circle, FileText, Globe, Lightbulb, Pencil, Search, Terminal } from 'lucide-react';
 import type { StepView } from '@shared/api.interface';
-import { fmtShort, STEP_CLS } from './lib';
+import { STEP_CLS } from './lib';
+import { fmtShort } from './format';
 import { useTick } from './ui';
 
 const ICON: Record<string, React.ReactNode> = {

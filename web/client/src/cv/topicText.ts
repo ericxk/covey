@@ -1,6 +1,7 @@
 /* 话题页（样张 A）用的纯函数：把轮次分成“你问 → 结论”，取结论第一段、第一句，概括主人那句话。 */
 import type { SnapshotTopic, TopicProgress, TurnAnswer, TurnFailure, TurnView } from '@shared/api.interface';
-import { isRunningTone, toneOf, toneWord, waitText, type ToneKey } from './lib';
+import { isRunningTone, toneOf, toneWord, type ToneKey } from './lib';
+import { waitText } from './format';
 import { STOPPING_WORD } from './opWords';
 
 /** 一轮：主人的几句话 + Covey 的回答（还没回答时 agent 为 null）；event 行单独成一组 */

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQueryClient, type Query, type QueryClient } from '@tanstack/react-query';
 import type { RoomResponse, SnapshotResponse } from '@shared/api.interface';
 import type { TurnsWire } from '@client/src/api/workbench';
-import { bootTurns, bootWho, buildIdbEntry, dropBoot, clearStored, onLateBoot, pruneIdb, saveIdb, SAVE_EVERY_MS, settle, siteOf, storeNow, whoOf, type IdbEntry } from '@client/src/cv/snapCache';
+import { bootTurns, bootWho, buildIdbEntry, dropBoot, clearStored, onLateBoot, pruneIdb, saveIdb, SAVE_EVERY_MS, settle, siteOf, storeNow, whoOf, type IdbEntry } from '@client/src/data/snapCache';
 import { setSyncedAt } from '@client/src/lib/syncMeta';
 import { syncTopicIndex } from '@client/src/lib/topicIndex';
 import { getSyncedAt } from '@client/src/lib/syncMeta';
@@ -18,7 +18,7 @@ function seedTurns(qc: QueryClient): void {
 }
 
 /**
- * 首屏本地快照的写和管（T992，cv/snapCache.ts 讲规矩）：挂在 Shell 上一份。
+ * 首屏本地快照的写和管（T992，data/snapCache.ts 讲规矩）：挂在 Shell 上一份。
  * - /api/me 回来：身份和冷启动时读的不一样就撤掉画出来的快照（重取）；一样才开始写。身份没验过之前不写。
  * - 写（T1081，IndexedDB）：切到后台、关页面时写一次；在前台时最多每分钟一次，快照、大厅、最近的话题真变了才写；都在空闲时做。
  *   以前快照、大厅一有新数据就去抖 350 毫秒写一次 localStorage（大厅每 2 秒、有任务在跑时几秒一次，每次几次 JSON.stringify 一两百 KB）。

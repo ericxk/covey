@@ -383,14 +383,6 @@ export function collabHead(c: CollabView, snap: SnapshotResponse | undefined, bu
   };
 }
 
-/** 按 key 合并两份协作（后来的覆盖先来的），最近动过的在前 */
-export function mergeCollabs(prev: readonly CollabView[] | undefined, next: readonly CollabView[] | undefined): CollabView[] {
-  const by = new Map<string, CollabView>();
-  for (const c of prev ?? []) by.set(c.key, c);
-  for (const c of next ?? []) by.set(c.key, c);
-  return [...by.values()].sort((a: CollabView, b: CollabView) => b.updated_at - a.updated_at);
-}
-
 /* ---- 大厅、话题页：协作往返、协助方的回执放进对话的哪里 ---- */
 
 const timeOf = (t: TurnView): number | null => t.started_at ?? t.ended_at ?? null;

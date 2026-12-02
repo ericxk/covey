@@ -14,7 +14,7 @@ import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { KeepAlivePool, type KeepSpec } from '@client/src/lib/keepAlive';
 import Board from './Board';
 import { ButlerPage, preloadPages, TopicsPage } from './pages';
-import { ageMs, errorText } from '@client/src/lib/workbench-format';
+import { ageMs, errorText } from './format';
 import { byNumberDesc, byRecent, isRunning, isWaiting, pref, setPref, steadyAt, toneOf, toneWord, topicNumberOf, type ToneKey } from './lib';
 import { Avatar, Dot, useTick } from './ui';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
@@ -45,7 +45,7 @@ import './night.css';
 import './reading.css';
 import './v2.css';
 import './tags.css';
-import { warmupDelay } from './warmup';
+import { warmupDelay } from '../data/warmup';
 import { memoryPending, settingsTo, workspacePending } from './pathsDevices';
 import './sidebar.css';
 import './unify.css';
@@ -915,7 +915,7 @@ const Shell: React.FC = () => {
     if (how === 'POP') cancelPendingGo();
     settleIntent(loc.pathname);
     abortPrefetch(topicOfPath(loc.pathname));
-    // 快照按页分级节拍（话题、大厅慢一点，设置、记忆更慢，cv/snapshotMerge.ts pagePollMs）
+    // 快照按页分级节拍（话题、大厅慢一点，设置、记忆更慢，data/snapshotMerge.ts pagePollMs）
     setPollPath(loc.pathname);
   }, [loc.key, loc.pathname, how]);
   // 首屏画出来以后，空闲时先取常去的几页的代码（cv/pages.tsx）
