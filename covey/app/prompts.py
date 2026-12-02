@@ -3,7 +3,7 @@
 The rules are the same on every turn of a topic: who the model is and the bridge's
 constraints, the workspace, and the checkpoint contract. A backend whose capabilities
 declare ``system_instructions`` sends them at system level on every turn; for any other
-backend they open the message of a fresh session (``app/runs.py``). The message says what
+backend they open the message of a fresh session (``app/turns/runs.py``). The message says what
 changes per turn: the time, the user's message (with the earlier conversation on a fresh
 session), and this turn's checkpoint file. Templates are joined line by line, so a
 multi-line message never shifts their indentation.
@@ -105,13 +105,13 @@ def _now() -> str:
 SHORT_WAIT_MINUTES = 5  # Where a short wait (polled with short commands) ends and a long one (a revisit, or the lead's next turn) begins.
 
 
-# What a turn waiting longer than SHORT_WAIT_MINUTES does (``long_wait``), by its topic (app/runs.py waits_of).
+# What a turn waiting longer than SHORT_WAIT_MINUTES does (``long_wait``), by its topic (app/turns/runs.py waits_of).
 WAIT_REVISIT, WAIT_LEAD = "revisit", "lead"
 
 
 def long_wait(waits: str = "") -> str:
     """What a wait longer than SHORT_WAIT_MINUTES is for a topic (WAVE12 W2-B): an ordinary one's ``revisit`` with 到点回来看
-    on (WAIT_REVISIT: app/revisits.py ordinary, the rule its turns get), a project's thread's end of the turn for its lead's
+    on (WAIT_REVISIT: app/panels/revisits.py ordinary, the rule its turns get), a project's thread's end of the turn for its lead's
     next (WAIT_LEAD); any other turn ends saying when to look again, no revisit named."""
     head = f"预计 {SHORT_WAIT_MINUTES} 分钟内出结果的才这样轮询；"
     if waits == WAIT_REVISIT:
@@ -400,7 +400,7 @@ MEMORY_FIX_RULE = (
 
 
 def memory_line(item, new=False) -> str:
-    """One item of the memory block of data contract v37's preview (app/web_memory.py view): "- M12 · 管这个专项 · 决定 · 你说的：…" (a project's line says its part, and
+    """One item of the memory block of data contract v37's preview (app/web/web_memory.py view): "- M12 · 管这个专项 · 决定 · 你说的：…" (a project's line says its part, and
     ``item_text`` what else it knows); ``new``: written since the topic's previous turn."""
     part = core_memory.PART_WORDS.get(item.get("part")) if item["scope"] == core_memory.PROJECT else None
     return (f"- {item['n']} · 管{core_memory.WORDS[item['scope']]} · " + (f"{part} · " if part else "")
@@ -572,7 +572,7 @@ def bridge_rules(
     a new session's recent topics of the workspace (``gists``, workspace_gists_block; none: no block), the checkpoint
     contract (``checkpoint``, core/checkpoint.py checkpoint_rules; None: all of it; ``remember``: and the rule for writing
     entries): the same every turn of a topic. Static only, so the rules stay one cacheable prefix: what changes turn by turn goes to the prompt's
-    tail (``turn_tail``). ``home``: the home block (app/home_turn.py static_block) in place of the workspace block.
+    tail (``turn_tail``). ``home``: the home block (app/turns/home_turn.py static_block) in place of the workspace block.
     ``waits``: what a long wait is in this topic (``long_wait``). ``lead``: a project's lead's turn (``constraints``)."""
     where = home_section(workspace_name, workdir, device, remote_workdir, home=home)
     if proxy:
@@ -586,7 +586,7 @@ def bridge_rules(
 
 
 def home_section(workspace_name: str, workdir: Path, device: str = "", remote_workdir: str = "", *, home: str = "") -> str:
-    """主目录段 of the rules: ``home`` (app/home_turn.py static_block) when given, else the workspace block as before."""
+    """主目录段 of the rules: ``home`` (app/turns/home_turn.py static_block) when given, else the workspace block as before."""
     return home or workspace_block(workspace_name, workdir, device, remote_workdir)
 
 
@@ -599,7 +599,7 @@ def memory_sections(*, memory_text: str = "", principles: str = "", project: str
 
 def turn_tail(*parts: str) -> str:
     """每轮动态块: the parts of a turn that change turn by turn (decisions in progress, this turn's
-    notes, the titles not carried: app/memory/memory_turn.py tail; the repositories: app/repos_turn.py tail), at the prompt's
+    notes, the titles not carried: app/memory/memory_turn.py tail; the repositories: app/turns/repos_turn.py tail), at the prompt's
     tail beside the checkpoint note, never in the rules; '' when every part is."""
     return "".join("\n\n" + part for part in parts if part)
 
@@ -763,10 +763,10 @@ def shared_rules(environ=None) -> tuple[str, ...]:
     return BUTLER_RULES + SHARED_RULES[2:] if butler_on(environ) else SHARED_RULES
 
 
-# "进度主人看 Pin" is said only where there is a Pin to look at: 手上的事 (COVEY_PINNED_OVERVIEW=1, app/overview.py),
+# "进度主人看 Pin" is said only where there is a Pin to look at: 手上的事 (COVEY_PINNED_OVERVIEW=1, app/panels/overview.py),
 # which a new install does not switch on (``area_rule``).
 PIN_WORDS = "进度主人看 Pin。"
-PINNED_OVERVIEW_ENV = "COVEY_PINNED_OVERVIEW"  # app/overview.py ENV: that module imports the app, this one must not.
+PINNED_OVERVIEW_ENV = "COVEY_PINNED_OVERVIEW"  # app/panels/overview.py ENV: that module imports the app, this one must not.
 AREA_RULE = ("- 交给话题后，你只用一句话说放到了哪里：新开的写“放到 T432「标题」里做”，追加的写“接着在 T432 里做”。"
              "不写进度，不写“结论会带回来”之类的话，也不用再报结论：普通话题每一轮结束，Bridge 都会把它的结论作为新消息发到聊天区，专项里的话题由负责人汇报；没发出来时聊天区会有一行说明；"
              + PIN_WORDS + "被问到时用下面的快照和 topic_read 回答。"

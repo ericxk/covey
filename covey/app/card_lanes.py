@@ -65,7 +65,7 @@ def clicked_message() -> str:
 @contextmanager
 def collecting():
     """Off a card lane, the way a lane handles a click: inside this block ``after_ack`` keeps its work in the list it yields,
-    [(work, report, beside)], for the caller to run once it has acknowledged what it was doing (app/web_sync.py: an operation
+    [(work, report, beside)], for the caller to run once it has acknowledged what it was doing (app/web/web_sync.py: an operation
     of the web page, acknowledged at /sync/ack before the new task's card and the notices are sent, as a card click is)."""
     previous = getattr(_click, "pending", None)
     pending = []

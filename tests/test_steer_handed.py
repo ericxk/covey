@@ -12,7 +12,7 @@ from unittest import mock
 
 from support.world import TopicFixture
 
-from covey.app import detached
+from covey.app.turns import detached
 from covey.core import turn_source
 from covey.core.deliveries import delivery_path, on_arrival, read_delivery, update_delivery
 from covey.core.jobs import context_for_job

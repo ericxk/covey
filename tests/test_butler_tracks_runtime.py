@@ -188,7 +188,7 @@ class RouteTest(TracksCase):
         self.assertFalse(self.job_of("om_2").cancel_event.is_set())
 
     def test_a_stop_word_reaches_the_runner_of_a_task_that_runs_in_one(self):
-        # The task runs in a process of its own (app/detached.py): a stop only set in the Bridge's copy of the job reached
+        # The task runs in a process of its own (app/turns/detached.py): a stop only set in the Bridge's copy of the job reached
         # nobody, and both tasks ran on and sent their answers (2026-11-15). The stop word is the card's 停止 click,
         # forwarded to the runner like the button's, with how many other tracks go on.
         self.send("om_1", LONG)
@@ -390,7 +390,7 @@ class StopButtonTest(TracksCase):
         self.assertNotIn("还有", self.said(reply))
 
     def stopped_text(self, job):
-        from covey.app import worker
+        from covey.app.turns import worker
         from covey.core.harness import JobCancelled
         return worker._turn_from_exception(JobCancelled("stopped"), job, True)["final_text"]
 
@@ -420,7 +420,7 @@ class StopButtonTest(TracksCase):
 
     def test_the_forwarded_click_carries_the_count(self):
         job = self.two_tracks()
-        with mock.patch("covey.app.card_routing.runner_ipc.forward_card_action", return_value=True) as forward:
+        with mock.patch("covey.app.clicks.card_routing.runner_ipc.forward_card_action", return_value=True) as forward:
             self.app.handle_card_action_event(self.task_click(job), self.ctx)
         action = forward.call_args.args[2]["action_value"]
         self.assertEqual((action["others"], action["job_id"]), ("1", str(job.job_id)))
@@ -428,7 +428,7 @@ class StopButtonTest(TracksCase):
     def test_the_forwarded_click_of_a_lone_track_carries_no_count(self):
         self.send("om_1", LONG)
         job = self.run_job("om_1")
-        with mock.patch("covey.app.card_routing.runner_ipc.forward_card_action", return_value=True) as forward:
+        with mock.patch("covey.app.clicks.card_routing.runner_ipc.forward_card_action", return_value=True) as forward:
             self.app.handle_card_action_event(self.task_click(job), self.ctx)
         self.assertNotIn("others", forward.call_args.args[2]["action_value"])
 
@@ -456,7 +456,7 @@ class StopButtonTest(TracksCase):
     def test_the_forwarded_dispatch_click_carries_the_count(self):
         self.two_tracks()
         job = self.dispatched_job()
-        with mock.patch("covey.app.card_routing.runner_ipc.forward_card_action", return_value=True) as forward:
+        with mock.patch("covey.app.clicks.card_routing.runner_ipc.forward_card_action", return_value=True) as forward:
             self.app.handle_card_action_event(self.dispatch_click(job.job_id), self.ctx)
         self.assertEqual(forward.call_args.args[2]["action_value"]["others"], "2")
         self.assertEqual(forward.call_args.args[2]["action_value"]["job_id"], str(job.job_id))
@@ -653,9 +653,9 @@ class TurnTest(TracksCase):
         self.assertEqual(path.read_text(), before)
 
     def test_a_forked_track_gets_the_reminders_not_the_first_turns_rules(self):
-        """app/runs.py _prompt: the fork has its source's conversation (and the rules in it), so the message is a resumed
+        """app/turns/runs.py _prompt: the fork has its source's conversation (and the rules in it), so the message is a resumed
         session's, not a new one's with the whole rules in front."""
-        from covey.app.runs import _Live
+        from covey.app.turns.runs import _Live
         from covey.core.jobs import context_for_job
         self.send("om_1", LONG)
         self.run_job("om_1")
@@ -718,7 +718,7 @@ class ReleaseTest(TracksCase):
         self.assertTrue(root.read_text().strip())
 
     def test_the_worker_keeps_the_session_of_a_turn_that_asks(self):
-        from covey.app import worker
+        from covey.app.turns import worker
         self.assertIn("release_pointer", Path(worker.__file__).read_text())
         track = self.pointer(SLOT1)
         track.write_text("00000000-0000-4000-8000-000000000005")
@@ -852,7 +852,7 @@ class StoppedReplyTest(TracksCase):
     (backends/claude/runtime.py ``keep_last_reply``); a task of another topic, or with the switch off, still sends it."""
 
     def settle(self, topic, *, by="card", tracks="1"):
-        from covey.app import turn_settle
+        from covey.app.turns import turn_settle
         from covey.core.result import ExecutionOutcome
         outcome = ExecutionOutcome("cancelled", "cancelled", True, True, True, False, "a" * 64)
         result = SimpleNamespace(text="Reply 1", session_id="sid", is_error=False, outcome=outcome,

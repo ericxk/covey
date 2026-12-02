@@ -324,7 +324,7 @@ def replace_element(built, element_id, element) -> bool:
 
 
 # The topic cards' buttons (``button_look``) and the row they sit in, each with the key order its cards were sent
-# with: a card's JSON is compared as a string before a write (app/cards.py), so a reordered key writes again.
+# with: a card's JSON is compared as a string before a write (app/clicks/cards.py), so a reordered key writes again.
 def topic_button(label, *, element_id="", tone="", value=None, behaviors=None):
     """A bordered small button (``button_look``): ``label``, ``element_id`` when given, and what a click carries:
     ``value`` (the task card's 补充 and 停止 always did) or ``behaviors`` (a callback, an open_url)."""

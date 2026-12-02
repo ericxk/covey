@@ -37,7 +37,7 @@ from covey.app.butler_reactions import DONE
 from covey.app.butler.butler import SUPPLEMENT_LOST, SUPPLEMENT_UNCERTAIN
 from covey.app.runtime import job_stage
 from covey.app.submission import queue_hint, queued_line, queued_status
-from covey.app.detached import update_queued
+from covey.app.turns.detached import update_queued
 from covey.app.steer.steer_forms import SteerForms
 from covey.app.steer.steer_receipts_flow import SteerReceiptFlow
 from covey.app.steer.steer_interrupt import SteerInterrupt
@@ -315,7 +315,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         gone, into a project lead's wake-up turn makes it a turn he is in (app/project/project_loop.py owner_steered, W0-2). The
         mark is written before the supplement is sent (P1-8: a turn that took it and ended at once was judged without
         it, its reply held back) and taken back when it surely did not go (refused, not ready, or not taken: rule 6).
-        ``internal``: the Bridge's own words to the model (app/interaction.py's tool reminder, W2-A), never the owner's:
+        ``internal``: the Bridge's own words to the model (app/clicks/interaction.py's tool reminder, W2-A), never the owner's:
         its record says ``internal``, it goes only into a running task (never held, merged or queued), the turn is not
         taken to have him in it (no mark), the task card does not name it, and it never becomes a turn of its own, a
         line under his message or a word the butler hands on (``requeue_lost``, ``tell_butler_lost``,
@@ -540,7 +540,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         """Butler supplements the turn ``job`` certainly never took (refused: never sent; or ended unread on a
         harness that reports reads) become turns of their own, as if the owner had just sent them: each is marked
         ``requeue_auto`` (core/deliveries.py marked) and queued by ``queue_lost``, here at once, from a task runner by
-        its Bridge once the runner is done (app/detached.py), or at the Bridge's next start when none was there to
+        its Bridge once the runner is done (app/turns/detached.py), or at the Bridge's next start when none was there to
         (``queue_stranded``). A topic's messages that went in as they arrived (``on_arrival``) the same, marked
         ``requeue_next``, each queued as its receipt's 重新排队 would queue it. Not after a stop (the owner stopped the turn and what
         came with it) or for a record from before its ``requeue`` was saved: those are said as before. Returns the
@@ -574,7 +574,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         return self._queue_marked(ctx, switched(lost(ctx.state_dir, job.message_id, since)), job.chat_id, f"#{job.job_id}")
 
     def queue_stranded(self, ctx, running, *, found=None, butler=True):
-        """At the Bridge's start (app/detached.py queue_stranded): the marked supplements whose turn ended while no
+        """At the Bridge's start (app/turns/detached.py queue_stranded): the marked supplements whose turn ended while no
         Bridge watched it, its runner gone while the Bridge was down or the Bridge stopped before its own
         ``queue_lost`` ran, queued as ``queue_lost`` does, oldest first across turns. Those of a turn still
         ``running`` (an adopted or live runner's job key) or in the registry wait for its end. ``found``: the marked
@@ -616,7 +616,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
 
     def held_for_question(self, target, chat, path, record) -> bool:
         """Words handed to a topic (``handed``) whose turn never took them, while the topic waits on a question: kept as
-        a held note for its answer (``hold``: app/interaction.py, the words are not the owner's answer, W0-1 and C2),
+        a held note for its answer (``hold``: app/clicks/interaction.py, the words are not the owner's answer, W0-1 and C2),
         never a turn of their own that would answer it (WAVE12 W2-B); its record says so (``requeue_state`` held).
         Whether they were."""
         if self.hold is None or not handed(record):
@@ -776,7 +776,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
 
     def settle_held_at_end(self, ctx, job):
         """The task ``job`` left the registry (app/app.py process_reply_job; a task runner's end once more after its
-        inbox stops, app/runner.py): the supplements it still held were never sent (one that came after its result
+        inbox stops, app/turns/runner.py): the supplements it still held were never sent (one that came after its result
         is held, the backend no longer taking any) and are settled at once (``drop_held_steers``: the butler's
          become turns of their own, marked for the Bridge in a task runner), not on the steer-hold
         thread's next tick, which a task runner's exit cut off: they stayed held and the owner heard nothing

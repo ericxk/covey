@@ -1,6 +1,6 @@
 """The long rate-limit ladder, the server-fault kind, a limit's reset time, progress and the anti-spin stop
-(app/auto_retry.py plan; core/limit_reset.py; backends/claude/completion.py) and a revisit turn that is retried
-(app/revisits.py lineage)."""
+(app/turns/auto_retry.py plan; core/limit_reset.py; backends/claude/completion.py) and a revisit turn that is retried
+(app/panels/revisits.py lineage)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -13,7 +13,8 @@ from unittest import mock
 
 from support.fake_backends import RUN, SID, assistant, codex_context, result
 
-from covey.app import auto_retry, revisits
+from covey.app.panels import revisits
+from covey.app.turns import auto_retry
 from covey.backends.claude.completion import ClaudeReplyState, result_failure
 from covey.core import limit_reset
 from covey.core.harness import HarnessCapabilities

@@ -1,4 +1,4 @@
-"""Topic status cards (app/status_cards.py, cards/status_card.py): what each line says per group, the card sent into
+"""Topic status cards (app/panels/status_cards.py, cards/status_card.py): what each line says per group, the card sent into
 the topic's thread once and rewritten only when what it says changed, and the board pinning it in place of the task
 or question card."""
 from __future__ import annotations
@@ -11,8 +11,8 @@ from support.world import UnifiedCase
 import test_pins
 from test_pins import NOW, ON, FakePins
 
-from covey.app import pins, status_cards
-from covey.app.status_cards import StatusCards, lines, record_path
+from covey.app.panels import pins, status_cards
+from covey.app.panels.status_cards import StatusCards, lines, record_path
 from covey.cards.status_card import status_card
 from covey.core.state import read_object, write_json
 from covey.core.topics import message_topic

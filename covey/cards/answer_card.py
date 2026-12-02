@@ -102,7 +102,7 @@ def _usage(snapshot):
 
 def running_figures(snapshot=None, began=None) -> list:
     """A running turn's 输出 parts but 已运行 (the status line's ticks add it, ``with_ran``), as [label, Markdown]
-    pairs a task card keeps (app/task_card.py StreamingReply.figures_parts): 开始 (``began``, the run's start,
+    pairs a task card keeps (app/clicks/task_card.py StreamingReply.figures_parts): 开始 (``began``, the run's start,
     core/metrics.py run_start, else the process record's), its tokens with the cache, the main task's output speed,
     the context the next turn resumes with (a share of the model's window, its size alone without one) and the Bridge
     restarts it has gone on through (``restart_part``)."""
@@ -242,7 +242,7 @@ def change_line(change) -> str:
 
 
 CHANGE_WORD = "改动"
-# A 改动's commits the repository of the turn's workdir has no commit for (app/answer_cards.py absent_commits), when
+# A 改动's commits the repository of the turn's workdir has no commit for (app/turns/answer_cards.py absent_commits), when
 # any: what the model wrote, checked by the Bridge (git, no model).
 NOT_FOUND = "not_found"
 CHECK_ID = "answer_change_check"
@@ -270,7 +270,7 @@ def change_rows(change) -> list:
 
 
 def change_element(change):
-    """The 改动 fold (CHANGE_ID) of a turn that changed code (app/answer_cards.py change): folded, one small grey line "改动 · 951327a · 第 331 代 · 已自检"
+    """The 改动 fold (CHANGE_ID) of a turn that changed code (app/turns/answer_cards.py change): folded, one small grey line "改动 · 951327a · 第 331 代 · 已自检"
     (core/checkpoint.py change_summary), in the 产物 panel's look (a quiet ``collapsible``); open, ``change_rows``. A string
     (``change`` of an older release, "已提交 a6bc148 · 已部署 第 322 代 · 未验收"): that one grey line,
     no fold. None without one."""
@@ -471,7 +471,7 @@ ALERT_IDS = (CHECK_ID, CRITERIA_ID)
 
 def alerts(change=None, notes=()) -> bool:
     """Whether a turn's parts hold one of ALERT_IDS: a commit of ``change`` not found (``not_found``), or among ``notes`` (the
-    elements app/answer_cards.py notes makes) the completion criteria not met. A 做完了 relay with one goes on its own card,
+    elements app/turns/answer_cards.py notes makes) the completion criteria not met. A 做完了 relay with one goes on its own card,
     never merged into 「N 个话题做完了」 (app/butler/butler_relay.py relay)."""
     return bool(not_found(change)) or any(isinstance(note, dict) and note.get("element_id") == CRITERIA_ID
                                           for note in notes or ())
@@ -585,14 +585,14 @@ def ask_block(text, *, verb="你问", at="", url="", who="", doing="answer", met
     """The block above an answer, a conclusion or a question's copy at the private chat's top level saying which
     message of the owner's it answers: grey, two
     lines, "你问 · 12:31 ›" and the message's words (two lines at most); the whole block opens ``url`` (the
-    message's thread, app/answer_cards.py ask_link). Style "A" of four samples. ``who``: its speaker (docs/ui.md 5.3,
+    message's thread, app/turns/answer_cards.py ask_link). Style "A" of four samples. ``who``: its speaker (docs/ui.md 5.3,
     cards/ui.py ``speaker``) and what it did with that message in one sentence (``says``, by ``doing``: answer, done,
     waiting, stopped, about, running, member, member_settled, report), "**管家** 答复你 12:31 的问题 ›" over 「his words」; with no words, that line
     alone (a lead's wake-up turn: "主动来汇报 · 09:40"). None without words or a speaker.
     ``meta``: the block also carries what a title bar says (cards/ui.py ``ASK_META``: who, what it did, when, the
     words, the link), for the card that takes the block into its header (``split_ask``) and is never sent; a card
     that keeps the block as an element (the dispatch card) asks for none. ``avatar``: the speaker's picture, an image key
-    (app/answer_cards.py ``avatar``), carried with it. ``full``: the owner's words whole, ``parts``: an answer's turn's
+    (app/turns/answer_cards.py ``avatar``), carried with it. ``full``: the owner's words whole, ``parts``: an answer's turn's
     questions and answers (app/answers.py answer_parts), carried for the fold that shows them (``words_fold``).
     ``alongside``: the other tasks of the butler's under way when this one started (cards/ui.py alongside_words), for the
     line under the row (``alongside_line``)."""

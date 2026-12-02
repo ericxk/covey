@@ -1,5 +1,5 @@
 """The 设置 card's 记忆 tab (cards/memory_panel.py), shown when COVEY_MEMORY=1: Feishu keeps the numbers, the light handling of
-待审核 and the way to the web page; managing the memory is the web page's 记忆 (app/web_memory.py).
+待审核 and the way to the web page; managing the memory is the web page's 记忆 (app/web/web_memory.py).
 
 What it reads (``facts``), at each draw: ``web_memory.overview`` (the rules in use of 全局, the projects and the topics, and of
 待审核, counted; the open items of 待审核 the oldest first; those rules) and the page's address (``web_memory.center_url``; ''
@@ -18,7 +18,7 @@ from __future__ import annotations
 import dataclasses
 import secrets
 
-from covey.app import web_memory
+from covey.app.web import web_memory
 from covey.app.card_lanes import after_ack
 from covey.app.menu_panel import MenuPanel, hub_top
 from covey.cards.memory_panel import ACCEPT, DELETE, KINDS, OFFLINE, OPEN, REVIEW, RULES, memory_card

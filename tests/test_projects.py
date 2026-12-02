@@ -16,7 +16,8 @@ from support import UNSET_OFF
 from support import enter_context
 from support.records import state_dir, write_job, write_topic
 
-from covey.app import answer_cards, pins, policy_retry
+from covey.app.panels import pins
+from covey.app.turns import answer_cards, policy_retry
 from covey.app.butler import butler_tools
 from covey.app.butler.butler_env import ButlerEnv
 from covey.app.butler.butler_tools import ButlerTools, reply
@@ -722,7 +723,7 @@ class AuditTest(Case):
         self.assertEqual((thread_link.call_count, chat_link.call_count), (1, 1))
 
     def test_a_lead_turn_is_the_owners_whatever_its_sender(self):
-        from covey.app.runs import Runs
+        from covey.app.turns.runs import Runs
 
         runs = Runs.__new__(Runs)
         runs.runtime = mock.Mock(access=mock.Mock(owner_turn=mock.Mock(return_value=False)))

@@ -1,4 +1,4 @@
-"""The memory watchdog (service/memguard.py) and the Bridge's sending of its alerts (app/memguard_alerts.py).
+"""The memory watchdog (service/memguard.py) and the Bridge's sending of its alerts (app/panels/memguard_alerts.py).
 
 Only processes named mgt-* are in the rules' scope (only_comms), so the low test thresholds never touch real
 work; the rg wrapper is exercised on a copy of an rg binary, never on the installed one.
@@ -22,8 +22,8 @@ from support import exec_tempdir
 from support.memguard import GuardCase, alive
 from support.processes import leftover_check
 
-from covey.app import memguard_alerts, pins
-from covey.app.memguard_alerts import MemguardAlerts
+from covey.app.panels import memguard_alerts, pins
+from covey.app.panels.memguard_alerts import MemguardAlerts
 from covey.core.jobs import upsert_job_record
 from covey.service import memguard
 
@@ -234,7 +234,7 @@ class AlertTests(unittest.TestCase):
             ('oc_owner', '', '【内存看门狗】容器匿名内存已达 81%')])
         self.assertEqual(sorted(p.name for p in self.outbox.iterdir()), [other.name])  # Left for its Bridge.
         self.assertTrue(all(key.startswith('memguard-20261104T') for *_, key in self.sent))
-        # The one at the owner's top level is the Bridge's own message (app/pins.py remember_notice: a reply to it is the
+        # The one at the owner's top level is the Bridge's own message (app/panels/pins.py remember_notice: a reply to it is the
         # butler's); the one in the task's topic is that topic's (2026-11-21 T622).
         self.assertEqual([pins.panel_message(self.state, chat, f'om_sent{n}') for n, (chat, *_) in enumerate(self.sent, 1)],
                          [False, True])

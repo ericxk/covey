@@ -1,5 +1,5 @@
 """What a failed, interrupted or stopped task's record allows next, decided in one place: the recovery card's
-state and button (app/recovery_cards.py recovery_card, app/outbox.py retry_label) and what 检查并继续 or
+state and button (app/turns/recovery_cards.py recovery_card, app/turns/outbox.py retry_label) and what 检查并继续 or
 重新投递 does with it (task_controls._retry_topic). Pure: whether a reply is saved (its index file) and whether
 the task's native question is still live (the question store) are read by app/ and passed in; the question
 store only when the decision gets that far, as before.

@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support.records import write_topic
-from covey.app import outbox
+from covey.app.turns import outbox
 from covey.app.runtime import JobRegistry
 from covey.core.jobs import job_file, upsert_job_record
 from covey.core.state import write_private_text
@@ -276,7 +276,7 @@ class IndexedStorageTest(unittest.TestCase):
     def test_a_new_process_finds_jobs_by_a_set_of_statuses_and_the_last_job_number_from_the_index(self):
         # Repo review R4: the Bridge's start and a deploy's status read every job record (2.6 s for 1185 on
         # NFS) for the few running ones and the largest job number.
-        from covey.app.detached import restart_blockers
+        from covey.app.turns.detached import restart_blockers
         from covey.core import jobs, store as store_module
         from covey.core.statuses import RUNNING
         with tempfile.TemporaryDirectory() as root:
@@ -306,7 +306,7 @@ class IndexedStorageTest(unittest.TestCase):
             with mock.patch.object(store_module.JsonDirectoryStore, '_read',
                                    lambda self, file: read.append(file.name) or real(self, file)), \
                     mock.patch.dict(store_module._stores, clear=True), \
-                    mock.patch('covey.app.detached.live_keys', return_value={'k2'}):
+                    mock.patch('covey.app.turns.detached.live_keys', return_value={'k2'}):
                 blockers = restart_blockers(state)  # A deploy's status: another process.
             self.assertEqual([b['job_id'] for b in blockers], [16, 15, 9, 8, 1])  # Not k2's: its runner lives.
             self.assertEqual(len(read), 9)
@@ -840,7 +840,7 @@ class StuckDiskTest(unittest.TestCase):
         self.elsewhere('4.json', topic_id='t', job_id=4)
         runner = store_module.JsonDirectoryStore(self.path)  # Another process: nothing to answer from yet.
         with self.stuck_journal() as (entered, release):
-            warm, _ = self.background(runner.catch_up)  # app/runner.py warm_records
+            warm, _ = self.background(runner.catch_up)  # app/turns/runner.py warm_records
             self.assertTrue(entered.wait(5))
             with store_module.bounded(0.2), self.assertRaises(store_module.Busy):
                 runner.query(topic_id='t')

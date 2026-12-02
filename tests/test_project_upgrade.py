@@ -1090,7 +1090,7 @@ class AcceptanceFindingsTest(DispatchCase):
             self.assertEqual(hint, {}, said)
 
     def test_a_lead_turn_the_owner_did_not_start_has_no_ask_block_and_quotes_no_message(self):
-        from covey.app.answer_cards import asked
+        from covey.app.turns.answer_cards import asked
 
         for message in (projects.wake_id(PID_X, 2), projects.LEAD_ALIAS_PREFIX + PID_X):
             self.assertTrue(projects.own_message(message))

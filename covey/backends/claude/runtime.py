@@ -237,7 +237,7 @@ def run_stream(backend, request, env):
 
     def on_policy(signal, let_through):
         """A refusal as it comes (ClaudeReplyState.accept): a subagent's first is a 执行过程 line and the record's
-        (``policy_tolerated``, app/interaction.py); one that stops the turn gets its words for the stop."""
+        (``policy_tolerated``, app/clicks/interaction.py); one that stops the turn gets its words for the stop."""
         try:
             where = adapter.policy_where(signal)
         except Exception:  # noqa: BLE001 - words only: the stop or the let-through stands without them

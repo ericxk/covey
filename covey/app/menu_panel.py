@@ -5,14 +5,14 @@ Its record is <state>/<folder>/<token>.json, changed under the resource lock ``l
 card's view in ``view_field``. ``via`` is what sends for the card: its ``messenger`` and ``voice``, looked up
 at each call.
 
-The bot menu's 设置 (app/settings_hub.py) is one card showing one of its panels (the butler's 配置, the 代答 or the
+The bot menu's 设置 (app/panels/settings_hub.py) is one card showing one of its panels (the butler's 配置, the 代答 or the
 仓库 panel) under a tab row, held by one record of its own: <state>/HUB_FOLDER/<token>.json, with the tab it shows
 (``tab``) and that tab's view (``hub`` in it: ``hub_top`` draws the row). A panel made with its ``tab`` (or tabs: the
 butler's pages) finds that record by the token its buttons carry (``path``), changes it under the one lock
 HUB_LOCK (``lock``) and acts on a click only while the card shows its tab (``clicked``, ``shows``); its writes take
 their sequence from that one record (rule 3).
 
-A second click on the menu item folds its card in place (``toggle``, app/bot_menu.py decides when): the record
+A second click on the menu item folds its card in place (``toggle``, app/panels/bot_menu.py decides when): the record
 keeps FOLDED and the card shows its title bar and one grey line; the next click draws it whole again from a fresh
 first view, as a new card would be. Every write takes the record's next sequence; a redraw of the whole card
 (``publish``) leaves it unfolded. A record without FOLDED is unfolded.
@@ -31,7 +31,7 @@ OPEN = 'open'
 # A panel's own record of a 设置 card from before it had one record (gen 286): the card went on to another tab,
 # another record holds it now (``moved_to``); its clicks find nothing.
 MOVED = 'moved'
-HUB_FOLDER = 'settings-cards'  # The 设置 cards' records (app/settings_hub.py).
+HUB_FOLDER = 'settings-cards'  # The 设置 cards' records (app/panels/settings_hub.py).
 HUB_LOCK = 'settings-card'
 FOLDED = 'folded'  # True while the card is folded to one line (absent: unfolded).
 SEEN = 8  # The click events a card's view remembers (``redraw``): one Feishu sends again is not done twice.

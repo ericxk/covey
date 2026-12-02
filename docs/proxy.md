@@ -85,10 +85,10 @@ IM 事件只有机器人身份，看不到主人的会话，所以 `ProxyIntake.
 - **开和找**（`ensure_topic`）：移出又加回的联系人沿用原来的话题和会话（`earlier_root` 按 `topic.json` 找）；从没有话题的才发起始卡，幂等键带这次加入的 `added_at`（`feishu/transport.py` 永久记着用过的键）。
 - **路由**（`topic_context`）：批次的任务按话题自己绑定的 Harness 找 app，和话题里的普通消息一样。设置卡上换 Harness 只影响新话题。
 - **换模型**（`sync_topics`，每轮 `tick` 跑）：设置卡改了模型时记 `settings.model_changed_at`；联系人的 `model_synced_at` 早于它、话题没有 `submitted`/`sending` 批次时，用 `app/binding.py` 的 `switch_topic` 换绑定，话题里提示一句。主人在话题里单独换的不会被改回，直到卡上再改。
-- **不等主人**：`app/runs.py` 的 `_leave_checkpoint_question` 清掉代答话题检查点里的提问；Claude、Codex 的原生提问由 `app/questions/native_questions.py` 的 `refused_in_proxy_topic` 以 `NO_QUESTION` 拒绝，模型接着写回复。`HarnessSpec.refuses_questions` 为 False 的 Harness（扩展的 Harness）的提问不拒（会取消整个运行）。
-- **主人的一轮**：主人在代答话题里说话、而联系人有 `submitted` 或 `held` 批次时，`app/runs.py` 的 `_turn_message` 附上 `owner_turn_note`：这一轮的回复会发给对方，不要发就以 `SKIP_MARK` 开头。
+- **不等主人**：`app/turns/runs.py` 的 `_leave_checkpoint_question` 清掉代答话题检查点里的提问；Claude、Codex 的原生提问由 `app/questions/native_questions.py` 的 `refused_in_proxy_topic` 以 `NO_QUESTION` 拒绝，模型接着写回复。`HarnessSpec.refuses_questions` 为 False 的 Harness（扩展的 Harness）的提问不拒（会取消整个运行）。
+- **主人的一轮**：主人在代答话题里说话、而联系人有 `submitted` 或 `held` 批次时，`app/turns/runs.py` 的 `_turn_message` 附上 `owner_turn_note`：这一轮的回复会发给对方，不要发就以 `SKIP_MARK` 开头。
 - **规则**：代答话题的轮次用 `app/prompts.py` 的 `proxy_constraints` 代替普通话题的规则（不用 Markdown 排版、不写检查点和话题要点，只读查询，不发飞书消息），不附检查点说明（`Runs._checkpoint_note`），续接的会话也不再追加普通话题的提醒；新会话的“最近的对话”里，之前每批的提示词只留消息（`core/proxy.py` 的 `brief_history`），规则只在这一批里出现一次。
-- **工具收窄**（`app/tool_limits.py` 的 `proxy`，主人在话题里的一轮也算）：Claude Code 只有 Read、Grep、Glob、Bash、Edit、Write，不挂主人的 MCP 服务；它的 PreToolUse 钩子（`bin/covey_tool_guard.py`，`backends/claude/tool_guard.py`，由那一轮的 `--settings` 带上）让命令行只跑一条只读的 lark-cli 命令（`+…-list`、`+…-search`、`+fetch`、`api GET` 这类，可以接 `head`、`jq`、`grep` 这些管道；发消息、下载、`--output` 一律不跑），编辑工具只写联系人的笔记目录（`session_dir`；联系人没有笔记目录时哪都不能写）。不放行的调用 Claude Code 不执行，把原因交给模型，`--dangerously-skip-permissions` 下也一样。Codex 和别的 Harness 照旧：Codex 的沙箱里 lark-cli 读不了聊天（没有网络，登录也续不上）。主人的 Claude Code 设置里关了全部钩子（`disableAllHooks`）时，钩子不生效。
+- **工具收窄**（`app/turns/tool_limits.py` 的 `proxy`，主人在话题里的一轮也算）：Claude Code 只有 Read、Grep、Glob、Bash、Edit、Write，不挂主人的 MCP 服务；它的 PreToolUse 钩子（`bin/covey_tool_guard.py`，`backends/claude/tool_guard.py`，由那一轮的 `--settings` 带上）让命令行只跑一条只读的 lark-cli 命令（`+…-list`、`+…-search`、`+fetch`、`api GET` 这类，可以接 `head`、`jq`、`grep` 这些管道；发消息、下载、`--output` 一律不跑），编辑工具只写联系人的笔记目录（`session_dir`；联系人没有笔记目录时哪都不能写）。不放行的调用 Claude Code 不执行，把原因交给模型，`--dangerously-skip-permissions` 下也一样。Codex 和别的 Harness 照旧：Codex 的沙箱里 lark-cli 读不了聊天（没有网络，登录也续不上）。主人的 Claude Code 设置里关了全部钩子（`disableAllHooks`）时，钩子不生效。
 - **Harness 自带的记忆**：代答话题的一轮不读也不产生 Harness 自己的记忆，联系人的话不会变成其他会话里的规矩：Claude Code 这一轮设 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`（`backends/claude/argv.py` 的 `turn_env`）；Codex 的 app-server 关 memories（`backends/codex/appserver.py` 的 `PROXY_FLAGS`），每轮还把这个线程标成不进记忆（`keep_out_of_memories`，实验接口 `thread/memoryMode/set`），同一个 `CODEX_HOME` 里别的会话整理记忆时就不再读它。改之前已经记进 Codex 记忆的那些，这里不删。
 - 代答话题不带主人的原则；产物不列代答联系人的笔记目录：扩展用 `contact_notes` 设置（一个正则）指出它在哪，核心默认没有（`app/artifacts.py` 的 `drive_paths`）。
 
@@ -137,12 +137,12 @@ IM 事件只有机器人身份，看不到主人的会话，所以 `ProxyIntake.
 
 ## 设置卡
 
-代答设置是机器人菜单单独的一项「代答」（事件键 `proxy_settings`，`ProxyPanel.open`，再点收起 `fold`；`core/app_manifest.py` 只在启用的扩展有 `proxy_sender` hook 时要求这一项）。设置卡里记录还停在「代答」标签的旧卡，仍由 `app/settings_hub.py` 经 `tab_card` 画。画卡在 `cards/proxy_panel.py`：状态行、开关与登录、最近、白名单、添加，最后是模型行；网页登录有效与否取自发送器登录状态 `web_login.login_seen`（开着代答时才轮询，`ProxyPanel.card` 算成 `login_ok`），没确认过按失效画“去登录”。
+代答设置是机器人菜单单独的一项「代答」（事件键 `proxy_settings`，`ProxyPanel.open`，再点收起 `fold`；`core/app_manifest.py` 只在启用的扩展有 `proxy_sender` hook 时要求这一项）。设置卡里记录还停在「代答」标签的旧卡，仍由 `app/panels/settings_hub.py` 经 `tab_card` 画。画卡在 `cards/proxy_panel.py`：状态行、开关与登录、最近、白名单、添加，最后是模型行；网页登录有效与否取自发送器登录状态 `web_login.login_seen`（开着代答时才轮询，`ProxyPanel.card` 算成 `login_ok`），没确认过按失效画“去登录”。
 
 - **最近**（`core/proxy.py` 的 `recent`，`cards/proxy_panel.py` 的 `recent_part`）：只列 24 小时内（`RECENT_HOURS`）这三类批次，新的在前，至多 5 条（`RECENT_ROWS`）：拟好没发（`held` 且有 `reply`：建议回复、发送没成、发前检查拦下的、等每小时限额的）、发送结果待核（`uncertain`）、你自己回了（因 `OWNER_REPLIED` 转 `skipped`）。每条一行：联系人名（已移出的写“已移出的联系人”）、类别标签、时间（今天只写时刻）。一条都没有时没有这一节。每次画卡读一遍批次目录（有缓存）。
 
 - **记录**：独立发的卡记在 `<state>/proxy/panels/<token>.json`，从设置卡打开时记在设置卡的记录里（`app/menu_panel.py`）；`latest.json` 指向最新的一张，只有它能操作，点旧卡整卡换成过期提示。
-- **点击**：控件的值带 `bridge_proxy_*` kind（都在 `ACTIONS`，不是 `bot_only`）、token 和画出时的 revision。`app/card_routing.py` 按 `PANELS` 表交给 `ProxyPanel`（`claim`、`click`），不经话题路由，不转发任务进程。点击在本卡的锁内判断，记录改动经 `Proxy` 的方法，然后整卡重画（`replace_form_card`，`reserve` 取 sequence），从不 PUT 表单里的单个组件。非主人写在卡上（`OWNER_ONLY`）。
+- **点击**：控件的值带 `bridge_proxy_*` kind（都在 `ACTIONS`，不是 `bot_only`）、token 和画出时的 revision。`app/clicks/card_routing.py` 按 `PANELS` 表交给 `ProxyPanel`（`claim`、`click`），不经话题路由，不转发任务进程。点击在本卡的锁内判断，记录改动经 `Proxy` 的方法，然后整卡重画（`replace_form_card`，`reserve` 取 sequence），从不 PUT 表单里的单个组件。非主人写在卡上（`OWNER_ONLY`）。
 - **旧 revision 的点击**：每个动作自己判断还适不适用（`act`/`slow` 抛 `Refused`）：查找、刷新、翻页、选模型、登录照做；添加要求查找结果还在；暂停、恢复、删除要求条目还在、状态没变；确认只能点一次。不适用时卡上写 `STALE`。视图是一次只查一个名字时存的（只有 `found`、没有 `lookup`）的卡，点什么都只在卡下回一句“这张卡已失效，请重新发起。”，不改记录和卡面（`stale_view`）。
 - **慢操作**（开启、查找、读群成员、确认添加）：点击里只记视图和 `working` 里的忙碌提示，立即返回；`after_ack` 的后续里先画忙碌卡，同时做事，再画结果。两次写都从 `reserve` 取 sequence。
 - **查找**（`ProxyCommands.lookup`）：输入框按 `core/proxy.py` 的 `parse_names` 拆成至多 `NAMES`（20）个名字，查人（`contact +search-user`）和查群（`im +chat-search`）并行（`parallel`，至多 `LOOKUPS` 个）。每个名字是唯一匹配、多个候选、没有或出错；“全部添加”只加唯一匹配且不在白名单的。没有文字命令。
@@ -167,7 +167,7 @@ IM 事件只有机器人身份，看不到主人的会话，所以 `ProxyIntake.
 
 - **开关**：有发送器（`proxy_send.available()`）且 `COVEY_OWNER_SEND` 不是 `0` 时开（`enabled`）。关着时每轮不附规则；检查点里写了草稿也只在话题里回一行“这个部署不能以你的身份发”。和代答的开关无关：代答关着也能代发，不加白名单、不占代答的每小时限额。
 - **话题怎么发起**：开着时每一轮的消息后附 `core/owner_send.py` 的 `RULE`（`turn_note`，代答话题和管家的私聊不附）：检查点写 `send_as_owner`：`[{"id","to":{"email"|"name"|"open_id"|"chat_id"},"text" 或 "text_file","why"}]`，至多 `MOST`（3）条；正文有密钥时写 `text_file`（绝对路径，至多 64 KB），不进检查点。不再要发的草稿写 `{"id":"原来的 id","withdraw":true}` 撤回（`withdrawals`，至多 10 条，不占 `MOST`）。
-- **什么时候出卡**（`collect`，在 `app/detached.py`、`app/job_dispatch.py` 任务结束后调）：这一轮 `done` 或 `waiting_user`、回复已授权（`verified_reply_authorized`，规则 5）。一条草稿一个记录 `<state>/owner-send/<id>.json`（0600，目录 0700），id 由任务键和草稿 id 算出，同一轮读两次只出一次卡。
+- **什么时候出卡**（`collect`，在 `app/turns/detached.py`、`app/turns/job_dispatch.py` 任务结束后调）：这一轮 `done` 或 `waiting_user`、回复已授权（`verified_reply_authorized`，规则 5）。一条草稿一个记录 `<state>/owner-send/<id>.json`（0600，目录 0700），id 由任务键和草稿 id 算出，同一轮读两次只出一次卡。
 - **不攒卡**（主人不点卡、接着在话题里追问时，旧卡不能越积越多）：
   - 同一话题同一草稿 id 还在等主人的旧稿（`drafted`、`unsent`）转 `superseded`；
   - 新卡发出后，话题里其他轮次发给同一个人或同一个会话（`recipient_keys`：给的和查到的邮箱、open_id、chat_id，只有姓名时才比姓名）、还在等主人的旧稿也转 `superseded`，卡上写“已被新的草稿替换”；这一轮自己写的几条、这一轮又写了一遍的 id 不动；新草稿没找到收件人时不动旧稿；

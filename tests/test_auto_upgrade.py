@@ -1,4 +1,4 @@
-"""定时自动升级 (app/auto_upgrade.py, COVEY_AUTO_UPGRADE): once a day at its time, only to a newer version, only when nothing runs
+"""定时自动升级 (app/panels/auto_upgrade.py, COVEY_AUTO_UPGRADE): once a day at its time, only to a newer version, only when nothing runs
 (15 minutes later, three times at most, then the next day), never forced, never rolled back, its end told to the owner once and out
 of the quiet hours; nothing at all without the switch."""
 from __future__ import annotations
@@ -11,9 +11,9 @@ from types import SimpleNamespace
 from unittest import TestCase, mock
 
 from test_self_upgrade import STATUS, answered, upgrader_file
-from covey.app import auto_upgrade, self_upgrade
-from covey.app.auto_upgrade import AutoUpgrade
-from covey.app.self_upgrade import SelfUpgrade
+from covey.app.panels import auto_upgrade, self_upgrade
+from covey.app.panels.auto_upgrade import AutoUpgrade
+from covey.app.panels.self_upgrade import SelfUpgrade
 from covey.core import quiet_hours
 
 ZONE = quiet_hours.ZONE
@@ -218,14 +218,14 @@ class EndTests(Case):
 class BusyTests(TestCase):
     def test_running_tasks_or_restart_blockers(self):
         with tempfile.TemporaryDirectory() as state:
-            with mock.patch("covey.app.detached.live_keys", return_value=set()), \
-                    mock.patch("covey.app.detached.restart_blockers", return_value=[]):
+            with mock.patch("covey.app.turns.detached.live_keys", return_value=set()), \
+                    mock.patch("covey.app.turns.detached.restart_blockers", return_value=[]):
                 self.assertEqual(auto_upgrade.busy_words(state), "")
-            with mock.patch("covey.app.detached.live_keys", return_value={"a", "b"}), \
-                    mock.patch("covey.app.detached.restart_blockers", return_value=[]):
+            with mock.patch("covey.app.turns.detached.live_keys", return_value={"a", "b"}), \
+                    mock.patch("covey.app.turns.detached.restart_blockers", return_value=[]):
                 self.assertEqual(auto_upgrade.busy_words(state), "2 个任务在跑")
-            with mock.patch("covey.app.detached.live_keys", return_value=set()), \
-                    mock.patch("covey.app.detached.restart_blockers", return_value=[{"key": "k"}]):
+            with mock.patch("covey.app.turns.detached.live_keys", return_value=set()), \
+                    mock.patch("covey.app.turns.detached.restart_blockers", return_value=[{"key": "k"}]):
                 self.assertEqual(auto_upgrade.busy_words(state), "1 个任务重启会被打断")
 
 

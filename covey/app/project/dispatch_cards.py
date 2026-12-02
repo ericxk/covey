@@ -250,9 +250,9 @@ def request_words(state_dir, job_key) -> str:
 
 def ask_of(env, state, job_key) -> dict:
     """{ask_at, ask_url} of the butler job ``job_key``'s owner message: when he wrote it and the link that opens it at
-    its place in the chat (app/answer_cards.py ask_url, one read of Feishu, kept under the topic); '' for what cannot be
+    its place in the chat (app/turns/answer_cards.py ask_url, one read of Feishu, kept under the topic); '' for what cannot be
     read: the "你问" block then has no link."""
-    from covey.app import answer_cards
+    from covey.app.turns import answer_cards
     from covey.core.state import epoch_seconds
 
     record = find_job_record(state, str(job_key or "")) or {}

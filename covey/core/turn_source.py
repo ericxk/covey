@@ -11,8 +11,8 @@ its queued file and its handoff's extras; a model's tool argument never sets it.
   it): every consumer asks it, none reads the kind itself. A kind this release does not know, or a malformed field, gets
   ``NOTHING``.
 - ``refusal``: why this release does not run a job ('' when it does). Outside ``RUNS`` (a newer release's kind, a newer
-  version, a malformed field) it never runs, whatever the switch: app/job_dispatch.py and
-  app/worker.py record it cancelled and never started instead of running its text as the owner's message. A kind in
+  version, a malformed field) it never runs, whatever the switch: app/turns/job_dispatch.py and
+  app/turns/worker.py record it cancelled and never started instead of running its text as the owner's message. A kind in
   ``RUNS`` that ``SWITCHED`` lists runs only with COVEY_COLLAB=1, and only on a Harness that declares ``NEEDS`` of it
   (core/harness.py HarnessCapabilities ``collab``, ``read_only``).
 - ``provenance``: who said it (``asserted_by``) and who wrote it down (``recorded_by``), two fields, never one; the level is the
@@ -49,14 +49,14 @@ LEAD = "lead"  # 负责人派活: a project's lead hands work to one of its topi
 WAKE = "wake"  # 叫醒负责人: the Bridge wakes a project's lead (app/project/project_loop.py).
 ANSWER = "answer"  # 主人作答续接: the continuation of the owner's own answer (or of the butler's, carrying his message).
 ANSWER_FOR = "answer_for"  # 负责人替答续接: the continuation of an answer a lead gave for him (project_answer).
-SCHEDULE = "schedule"  # 周期任务: the Bridge starts a turn of the butler or a topic at a time the owner set (app/schedules.py).
+SCHEDULE = "schedule"  # 周期任务: the Bridge starts a turn of the butler or a topic at a time the owner set (app/panels/schedules.py).
 MALFORMED = "?"  # A field that is not an object, or whose kind is not a string.
 KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE})
 # The kinds this release runs, LEGACY aside. A package that runs another adds it here: ``handover`` since 话题转交管家
 # (app/butler/butler_asks.py) queues such a turn of the butler's; the two of 协作 since app/collab/collab_flow.py queues them (with the
 # switch, on a Harness that declares NEEDS: its consumers ask ``behavior``). The five of the hands-on and continuations run
 # from W1-0, before any release stamps them (readers first: a rollback to this release still runs what the next one stamped).
-# ``schedule`` since 周期任务 (app/schedules.py) queues such turns; a release before it does not run one (it never takes
+# ``schedule`` since 周期任务 (app/panels/schedules.py) queues such turns; a release before it does not run one (it never takes
 # a schedule's words for the owner's message).
 RUNS = frozenset({OWNER, HANDOVER, ASK, REPLY, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE})
 SWITCHED = frozenset({ASK, REPLY})  # Run only with SWITCH on.

@@ -1,5 +1,5 @@
-"""有结果未看 is one set (the owner, 2026-11-10: 以看板为准): the same records fed to the board (app/pins.py), 手上的事
-(app/overview.py), 早晚汇总 (app/digest.py), the butler's snapshot (app/butler/butler.py) and its tool topics_list
+"""有结果未看 is one set (the owner, 2026-11-10: 以看板为准): the same records fed to the board (app/panels/pins.py), 手上的事
+(app/panels/overview.py), 早晚汇总 (app/panels/digest.py), the butler's snapshot (app/butler/butler.py) and its tool topics_list
 (app/butler/butler_tools.py) give the same topics, the board's (core/board_read.py unseen)."""
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from unittest import mock
 
 from support.records import state_dir, write_job, write_topic
 
-from covey.app import digest, overview, pins
+from covey.app.panels import digest, overview, pins
 from covey.app.butler import butler, butler_tools
 from covey.app.butler.butler_env import ButlerEnv
 from covey.app.butler.relay_send import relay_path
@@ -212,9 +212,9 @@ class AsksTest(unittest.TestCase):
         return view, overview_card(view, self.now)
 
     def test_the_ledger_is_what_every_card_counts(self):
-        """等主人的账 (app/owner_ledger.py): the 看板, 手上的事 and the web page count from it, each thing once with its card."""
-        from covey.app import owner_ledger
-        from covey.app.web_collect import Collector
+        """等主人的账 (app/panels/owner_ledger.py): the 看板, 手上的事 and the web page count from it, each thing once with its card."""
+        from covey.app.panels import owner_ledger
+        from covey.app.web.web_collect import Collector
         from covey.core import projects
         for switches in ({}, ON):
             with self.subTest(board=bool(switches)), mock.patch.dict(os.environ, {projects.ENV: "1", "COVEY_BOARD": "1",

@@ -1,12 +1,12 @@
 """网页工作台同步的数据 (docs/web.md, COVEY_WEB=1): the config, the four kinds of items pushed to the web page, and the
-ledger of the operations fetched from it. Pure functions and one small file; no request is made here (app/web_sync.py asks, app/web_ops.py
+ledger of the operations fetched from it. Pure functions and one small file; no request is made here (app/web/web_sync.py asks, app/web/web_ops.py
 does what the page asked for).
 
 - ``COVEY_WEB_CONFIG`` names a JSON {base_url, key_file, push_seconds, poll_seconds, page_url}: the key is read from ``key_file`` alone and
   never stored in the config object's repr, a log line or a record. ``page_url`` (optional): the address the owner opens the page at,
   for the cards' 打开网页 (``page_url``); without it the cards are as they were.
-- Items: ``project``, ``topic``, ``turn``, ``question``, ``collab`` (COVEY_COLLAB=1 only: one collaboration, app/web_collect.py) (the contract's fields, in Chinese words for states) and one ``settings`` (the 设置
-  card's tabs, app/web_settings.py); ``rev`` is the hash of an item's data, so only what changed is pushed. A batch is at most ``BATCH_ITEMS`` items and,
+- Items: ``project``, ``topic``, ``turn``, ``question``, ``collab`` (COVEY_COLLAB=1 only: one collaboration, app/web/web_collect.py) (the contract's fields, in Chinese words for states) and one ``settings`` (the 设置
+  card's tabs, app/web/web_settings.py); ``rev`` is the hash of an item's data, so only what changed is pushed. A batch is at most ``BATCH_ITEMS`` items and,
   to a page that says nothing of its limits, ``BATCH_BYTES`` bytes; a page of data contract v44 says them (``limits`` in its answers, ``limits_of``)
   and gets larger batches and images (``batch_bytes``, ``image_bytes``).
 - The ledger (``<state>/web/inbox.json``): an operation's op_id and seq are written before it is done, so a restart does not do it
@@ -35,8 +35,8 @@ from covey.core import env as cenv, file_cache
 from covey.core.state import read_object, write_json
 
 ENV = "COVEY_WEB"  # ``1``: on; anything else, unset too: off.
-# The data contract this Covey speaks (docs/web.md 数据约定 v60): pushed as ``contract`` in the ``settings`` item (app/web_settings.py);
-# a page's /sync answer may carry its own (``contract_of``), which app/web_sync.py logs when first heard and when it moves. The old
+# The data contract this Covey speaks (docs/web.md 数据约定 v60): pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
+# a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
 CONTRACT_VERSION = 60
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
@@ -59,22 +59,22 @@ KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings"
          "recover", "login", "project_finish", "project_stop", "memory_undo", "revisit_cancel", "memory_edit", "upgrade",
          "quota_refresh", "schedule_save", "schedule_remove", "topic_pin", "topic_rename")
 TYPES = ("project", "topic", "turn", "question", "settings", "collab")
-SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web_settings.py).
-USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web_settings.py usage).
+SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web/web_settings.py).
+USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web/web_settings.py usage).
 TIDY_KEY = "tidy"  # The ``settings`` item of 整理专项's suggestions (app/project/project_tidy.py web_view, data contract v16).
 ASKS_KEY = "asks"  # The ``settings`` item of 要你处理 as every card counts it (core/board_read.py Asks.counts, data contract v34).
-MEMORY_KEY = "memory"  # The ``settings`` item of the owner's main memory, the page's 记忆 tab (app/web_memory.py view, data contract v37).
-UPGRADE_KEY = "upgrade"  # The ``settings`` item of 版本与更新, with an upgrader set up only (app/self_upgrade.py view, data contract v39).
-QUOTA_KEY = "quota"  # The ``settings`` item of 账号与额度, with a quota source only (app/web_quota.py view, data contract v42).
-SCHEDULES_KEY = "schedules"  # The ``settings`` item of 周期任务 (app/schedules.py view, data contract v48).
-USAGE_DETAIL_KEY = "usage_detail"  # The ``settings`` item of 用量明细, the 用量 page's days by topic and model (app/web_settings.py usage_detail, v51).
+MEMORY_KEY = "memory"  # The ``settings`` item of the owner's main memory, the page's 记忆 tab (app/web/web_memory.py view, data contract v37).
+UPGRADE_KEY = "upgrade"  # The ``settings`` item of 版本与更新, with an upgrader set up only (app/panels/self_upgrade.py view, data contract v39).
+QUOTA_KEY = "quota"  # The ``settings`` item of 账号与额度, with a quota source only (app/web/web_quota.py view, data contract v42).
+SCHEDULES_KEY = "schedules"  # The ``settings`` item of 周期任务 (app/panels/schedules.py view, data contract v48).
+USAGE_DETAIL_KEY = "usage_detail"  # The ``settings`` item of 用量明细, the 用量 page's days by topic and model (app/web/web_settings.py usage_detail, v51).
 # The ``settings`` item of 主目录的文件: AGENTS.md's text, its snapshots and the repositories' previews, never in the 设置 item
-# (app/web_settings.py home_files, v52), pushed when its hash moved.
+# (app/web/web_settings.py home_files, v52), pushed when its hash moved.
 HOME_FILES_KEY = "home_files"
 SETTINGS_KEYS = (SETTINGS_KEY, USAGE_KEY, TIDY_KEY, ASKS_KEY, MEMORY_KEY, UPGRADE_KEY, QUOTA_KEY,
                  SCHEDULES_KEY, USAGE_DETAIL_KEY, HOME_FILES_KEY)  # web/shared/api.interface.ts SETTINGS_KEYS.
 # Data contract v43: the memory center's keys (web/shared/api.interface.ts MEMORY_KEY_RE, tests/golden/web_memory_v43.json), pushed by
-# app/web_sync.py push_memory_center (app/web_memory.py Center).
+# app/web/web_sync.py push_memory_center (app/web/web_memory.py Center).
 MEMORY_KEY_RE = re.compile(r"^memory:(index|global|previews|topics|p:[0-9a-z]{6,32}|import:\d{1,3})$")
 PREFIX = "web-"  # The message id of the owner's words from the page: ``web-<op_id>``. Feishu has no such message.
 
@@ -256,7 +256,7 @@ def limits_of(answer):
 
 
 # What one request may carry is also bounded by how fast the way to the page carries it (``rate``, bytes a second as measured by
-# app/web_push_client.py): a batch about BATCH_TARGET_SECONDS, an image about IMAGE_TARGET_SECONDS of it, never under the old sizes'
+# app/web/web_push_client.py): a batch about BATCH_TARGET_SECONDS, an image about IMAGE_TARGET_SECONDS of it, never under the old sizes'
 # share below. A 5 MB batch through a proxy that carries 0.1 MB/s took 52 s, and the quick look took it for stuck (2026-11-27 T876).
 BATCH_TARGET_SECONDS, BATCH_FLOOR = 4.0, 250_000
 IMAGE_TARGET_SECONDS = 8.0

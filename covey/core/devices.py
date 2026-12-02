@@ -494,7 +494,7 @@ def bind_workdir(ctx, value, *, config=None, environ=None, strict=True):
     Off, or a value that is not ``alias:/path`` (``alias:~/path``, ``alias:``): ``Binding(Path(value))``, the value
     untouched. On, a device value: the stand-in and the device's path; an alias devices.json does not list raises
     ``UnknownDevice``, or with ``strict=False`` (a stored topic whose device was taken out of the file) still gives the
-    binding, so the turn is refused by name (app/runs.py) instead of failing in the decoder. Creates nothing and
+    binding, so the turn is refused by name (app/turns/runs.py) instead of failing in the decoder. Creates nothing and
     starts nothing."""
     text = str(value)
     if not enabled(environ):

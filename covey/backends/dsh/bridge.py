@@ -332,7 +332,7 @@ class HeadlessRows:
 
 def headless_outcome(rows, rc, cancel_event):
     """(status, code) of a run whose output the reader has drained; ("completed", "") when
-    ``rows.final`` is the reply. ``rate_limited`` and ``server_fault`` are what app/auto_retry.py retries."""
+    ``rows.final`` is the reply. ``rate_limited`` and ``server_fault`` are what app/turns/auto_retry.py retries."""
     error = (rows.reason or {}).get("error")
     native = error.get("code") if isinstance(error, dict) else None
     if rows.invalid:

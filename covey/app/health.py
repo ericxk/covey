@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from covey.app import live
+from covey.app.turns import live
 from covey.feishu import ws_intake
 from covey.feishu.events import consumers_snapshot
 from covey.core import storage_watch
@@ -24,7 +24,7 @@ def bridge_snapshot(runtime, workers):
     transport = {'event_transport': 'sdk'} if ws_intake.enabled() else {}  # Only then: the default snapshot is unchanged.
     # The state directory's disk (core/storage_watch.py): a refused write, slow locks and reads, only when there are.
     storage = storage_watch.snapshot()
-    channel = live.snapshot()  # The 本机实时通道 (app/live.py), only when it is on: the default snapshot is unchanged.
+    channel = live.snapshot()  # The 本机实时通道 (app/turns/live.py), only when it is on: the default snapshot is unchanged.
     return {**transport, **({'storage': storage} if storage else {}), **({'live': channel} if channel else {}), 'schema_version': 1,
             'process': process_identity(os.getpid()),
             'status': 'ready' if healthy and not runtime.shutdown.is_set() else 'degraded',

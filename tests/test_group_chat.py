@@ -13,7 +13,7 @@ from unittest import mock
 
 from support.fake_lark import FakeCardKit
 from support.world import LaunchCardCase, LaunchCase, UnifiedCase
-from covey.app.cards import Cards
+from covey.app.clicks.cards import Cards
 from covey.app.app import BridgeApp
 from covey.app.access import LOOK_AGAIN
 from covey.app.card_actions import ACTIONS, GROUP_KINDS, GROUPS_RETIRED, RETIRED_TEXT
@@ -392,7 +392,7 @@ class GroupStartTests(GroupFixture, UnifiedCase):
                          {'waiting_workspace'})
 
     def test_a_members_turn_is_never_read_only_whatever_the_switch_or_an_older_record_says(self):
-        from covey.app import tool_limits
+        from covey.app.turns import tool_limits
         from support import make_job
         save_group(self.ctx.state_dir, 'group', lambda record: {**record, 'member_mode': 'read'})
         with mock.patch.dict(os.environ, {'COVEY_GROUP_MEMBERS': 'read'}):

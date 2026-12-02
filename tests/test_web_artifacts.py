@@ -1,4 +1,4 @@
-"""网页工作台的产物 (data contract v32, app/web_turns.py artifacts_of, app/web_collect.py Collector.artifacts): an answer turn carries the
+"""网页工作台的产物 (data contract v32, app/web/web_turns.py artifacts_of, app/web/web_collect.py Collector.artifacts): an answer turn carries the
 files its answer card lists, each by its own name only (no local path goes to the page), with its cloud-space link and size once up, why it
 could not go up, or that it is going up; configuration and credential paths are left off as on the card; a finished upload goes to the
 page again; the upload's ledger is found for a long job key too (core/checkpoint.py upload_ledger)."""
@@ -9,7 +9,7 @@ from unittest import mock
 
 from support.records import write_job
 
-from covey.app import web_collect as app_collect, web_turns
+from covey.app.web import web_collect as app_collect, web_turns
 from covey.core import web_sync
 from covey.core.checkpoint import UPLOADS, artifact_key, upload_ledger
 from covey.core.state import epoch_seconds, write_json

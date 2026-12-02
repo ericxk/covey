@@ -1,4 +1,4 @@
-"""The Bridge's copy of running tasks' traces and checkpoints (core/live_book.py, app/live.py CheckpointWatch,
+"""The Bridge's copy of running tasks' traces and checkpoints (core/live_book.py, app/turns/live.py CheckpointWatch,
 core/checkpoint.py current): put together as the 本机实时通道 brings them, gaps read from the file, the same as the file."""
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from covey.app import live
+from covey.app.turns import live
 from covey.core import checkpoint, live_book, live_channel, trace_store
 from covey.core.live_book import LiveBook
 from covey.core.trace_store import load_trace, save_trace, trace_path

@@ -1,7 +1,7 @@
 """Rules sent (WAVE12 C9, W1-E): the Bridge's fixed rules at the system level of each Harness's session, so a resumed turn
 no longer restates them in its message, and a compaction of the conversation cannot drop them.
 
-A resumed turn used to restate its rules whole in its message every turn (app/runs.py ``_with_rules``: the reminders, the
+A resumed turn used to restate its rules whole in its message every turn (app/turns/runs.py ``_with_rules``: the reminders, the
 主目录段, the memory's 规矩, the checkpoint contract, about 6,500 characters), and a compaction could summarize them away
 (the owner asked, 11-28, for the system level instead). Each core Harness has a system channel (core/harness.py
 HarnessCapabilities ``system_instructions``), and each keeps it its own way (``system_refresh``, measured 11-28 against

@@ -1,4 +1,4 @@
-"""The topic's status card (话题状态卡, app/status_cards.py): what the pinned board pins for a topic with a thread, so
+"""The topic's status card (话题状态卡, app/panels/status_cards.py): what the pinned board pins for a topic with a thread, so
 the Pin panel, which shows a card's top alone and lets nothing on it be clicked, says what the topic is, where it is
 and what came of it. Three lines and no title bar (sample A): the topic's
 number and title in bold, its state as a coloured tag with when and which round, then one small line (this round's
@@ -13,7 +13,7 @@ from covey.core import look
 from covey.core.text import literal
 from covey.cards.elements import card, md
 
-# A card's record from an older release keeps the words it showed (app/status_cards.py ``shown``, app/project/tidy_apply.py draws
+# A card's record from an older release keeps the words it showed (app/panels/status_cards.py ``shown``, app/project/tidy_apply.py draws
 # it again until the board's next round writes the key): read as the key each was. 做完 was every result's word there,
 # in green: 有结果. A word older still is shown as it is, grey.
 LEGACY = {"在做": "running", "排队": "queued", "等你": "waiting", "可能卡住": "stuck", "做完": "result", "停住了": "stopped",

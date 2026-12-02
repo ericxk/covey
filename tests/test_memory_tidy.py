@@ -1,5 +1,5 @@
 """整理记忆 (COVEY_MEMORY on, app/memory/memory_tidy.py, core/project_memory.py settle and unsettle, cards/digest.py memory_elements,
-app/digest.py memory_click): once a day, a project's 资料 and 决定 (memory.json's lines and decisions.jsonl's) put away by rules
+app/panels/digest.py memory_click): once a day, a project's 资料 and 决定 (memory.json's lines and decisions.jsonl's) put away by rules
 alone (done, foreign, unused: only ``memory_used``, ``show`` and a question answered before count as a use, never being
 carried) and put back by 撤销, never a 规矩 (the owner's nor the lead's), and the evening digest's part with its one button; no
 model is asked.
@@ -316,11 +316,11 @@ class CardTest(Case):
 
 class ClickTest(Case):
     def test_the_owners_click_is_decided_after_the_ack_and_others_are_ignored(self):
-        from covey.app.digest import Digest
+        from covey.app.panels.digest import Digest
         digest = Digest(mock.Mock(log=self.logs.append), mock.Mock(), mock.Mock())
         digest.memory_tidy = mock.Mock()
         event = {"message_id": "om_card"}
-        with mock.patch("covey.app.digest.after_ack", side_effect=lambda work: work()), \
+        with mock.patch("covey.app.panels.digest.after_ack", side_effect=lambda work: work()), \
                 mock.patch.object(digest, "memory_decided") as decided:
             self.assertEqual(digest.claim(self.ctx, event, {"kind": MEMORY_KIND, "run": "t0a1b2c3d", "op": "undo"}, True),
                              "digest_memory")
@@ -331,12 +331,12 @@ class ClickTest(Case):
         decided.assert_called_once_with(self.ctx, "om_card", "t0a1b2c3d", "undo")
 
     def test_an_older_cards_确认长期_and_不对_say_they_are_gone_and_decide_nothing(self):
-        from covey.app.digest import Digest
+        from covey.app.panels.digest import Digest
         digest = Digest(mock.Mock(log=self.logs.append), mock.Mock(), mock.Mock())
         digest.memory_tidy = mock.Mock()
         event = {"message_id": "om_card", "chat_id": CHAT, "event_id": "ev1"}
         for op in ("confirm", "wrong"):
-            with mock.patch("covey.app.digest.after_ack", side_effect=lambda work: work()), \
+            with mock.patch("covey.app.panels.digest.after_ack", side_effect=lambda work: work()), \
                     mock.patch.object(digest, "memory_decided") as decided:
                 self.assertEqual(digest.claim(self.ctx, event, {"kind": MEMORY_KIND, "run": "t0a1b2c3d", "op": op, "project": PID,
                                                                 "entry": "e1"}, True), "digest_memory_retired")

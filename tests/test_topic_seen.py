@@ -1,5 +1,5 @@
 """When the owner last saw each topic (core/topic_seen.py), from the read receipts of the bot's private chat messages
-(app/topic_seen.py), and the topic aliases of the answers sent on their own, which those receipts are looked up in."""
+(app/panels/topic_seen.py), and the topic aliases of the answers sent on their own, which those receipts are looked up in."""
 from __future__ import annotations
 
 import json
@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support.world import UnifiedCase
-from covey.app.topic_seen import read_seconds
+from covey.app.panels.topic_seen import read_seconds
 from covey.core import topic_seen
 from covey.core.topic_seen import KEEP, PINNED_TOPICS_ENV, SEEN_FILE, read_seen, record_reads
 from covey.core.topics import message_topic, remember_topic_message
@@ -189,7 +189,7 @@ class SubscriptionTests(unittest.TestCase):
 
 
 class AnswerAliasTests(unittest.TestCase):
-    """An answer sent on its own (app/turn_delivery.py standalone_verified, app/task_controls.py 重新投递) goes through
+    """An answer sent on its own (app/turns/turn_delivery.py standalone_verified, app/clicks/task_controls.py 重新投递) goes through
     Messenger.reply: each message it sends is learned as its topic's, so the owner's read receipt finds the topic."""
 
     def setUp(self):

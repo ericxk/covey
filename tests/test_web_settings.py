@@ -1,4 +1,4 @@
-"""网页工作台的设置页 (app/web_settings.py; app/web_ops.py ``settings``; app/web_sync.py's ``settings`` item, COVEY_WEB=1): the page reads the
+"""网页工作台的设置页 (app/web/web_settings.py; app/web/web_ops.py ``settings``; app/web/web_sync.py's ``settings`` item, COVEY_WEB=1): the page reads the
 设置 card's tabs as the card draws them, and the few changes it may make go through the card's own code, so the card shows them too (and a
 change on the card shows on the page). Only the owner; the rows the owner kept to Feishu are refused."""
 from __future__ import annotations
@@ -18,12 +18,13 @@ from unittest import mock
 from support.world import UnifiedCase
 from support.butler import switch_on
 from covey.app.card_actions import GROUPS_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
-from covey.app import web_settings, web_switch as web_switch_words, worktrees
+from covey.app import worktrees
+from covey.app.web import web_settings, web_switch as web_switch_words
 from covey.app.butler import butler_panel
 from covey.app.butler.butler_env import ButlerEnv
-from covey.app.web_ops import Ops
-from covey.app import web_sync as web_sync_app
-from covey.app.web_sync import WebSync
+from covey.app.web.web_ops import Ops
+from covey.app.web import web_sync as web_sync_app
+from covey.app.web.web_sync import WebSync
 from covey.cards import butler_panel as cards
 from covey.core import butler_settings as settings, groups as group_records, repomap, role_rules, web_sync
 from covey.core.jobs import upsert_job_record
@@ -662,7 +663,7 @@ class WebSettingsTest(SettingsCase):
         self.assertIn("docs", [r.name for r in repomap.read(self.ctx.state_dir)])
 
     def test_nodes_added_by_ssh_off_the_inbox_and_removed(self):
-        from covey.app import web_panels
+        from covey.app.web import web_panels
         from covey.core import nodes
         ran = []
         gateway = mock.Mock(tls=mock.Mock(spki="pin"), address="hub:7443")
@@ -691,7 +692,7 @@ class WebSettingsTest(SettingsCase):
                          {"alias": "box1", "title": "box1", "dot": "tight", "line": "CPU 3% · 内存 90%", "grey": "", "local": False})
 
     def test_the_proxy_changes_are_the_cards(self):
-        from covey.app import web_panels
+        from covey.app.web import web_panels
         from covey.cards import proxy_panel as proxy_cards
         commands = mock.Mock(cmd_disable=lambda *a: "代答已关闭", set_paused=lambda ctx, key, paused: f"{key} paused={paused}")
         proxy = mock.Mock(commands=commands, settings=lambda ctx: {"enabled": True})
@@ -707,7 +708,7 @@ class WebSettingsTest(SettingsCase):
     def test_the_proxy_whitelist_takes_an_email_and_the_login_says_its_state(self):
         """T1001: 添加 by e-mail on the page, the one person the owner's contact search finds with exactly it; its login is ok,
         out or unknown (not checked yet), not only true or false."""
-        from covey.app import web_panels
+        from covey.app.web import web_panels
         person = {"kind": "p2p", "target": "ou_1", "key": "p2p:ou_1", "name": "演示同事", "email": "su@example.com"}
         found = {"state": "unique", "candidates": [person]}
         commands = mock.Mock(lookup=mock.Mock(side_effect=lambda profile, entries: [found]),
@@ -741,7 +742,7 @@ class WebSettingsTest(SettingsCase):
     def test_the_pages_qr_login_state_and_a_sender_that_cannot_show_its_qr_on_the_page(self):
         """T1001: the page's QR login as <proxy>/web-login.json says it (a QR past its time is expired, no image), an hour at most;
         a sender whose login cannot hand its QR to the page is refused with where to log in instead."""
-        from covey.app import web_panels
+        from covey.app.web import web_panels
         from covey.app.proxy.proxy_commands import WEB_LOGIN, ProxyCommands
         from covey.core import proxy as records
         from covey.core.state import write_json
@@ -764,7 +765,7 @@ class WebSettingsTest(SettingsCase):
                 web_panels.proxy_change(self.web.context(), mock.Mock(proxy=mock.Mock(commands=ProxyCommands(proxy))), {"op": "login"})
 
     def test_the_usage_item_is_the_cards_count(self):
-        from covey.app import weekly_usage
+        from covey.app.panels import weekly_usage
         with mock.patch.object(weekly_usage, "summarize", wraps=weekly_usage.summarize) as summarize:
             found = self.web.usage(now=1_800_000_000)
         summarize.assert_called_once()
@@ -783,7 +784,7 @@ class WebSettingsTest(SettingsCase):
         minute, its first read after a restart holding up no other push), on a full look once DETAIL_SECONDS passed, only when it
         changed; a page that refuses the key is logged and tried later."""
         import threading
-        from covey.app import web_sync as app_sync
+        from covey.app.web import web_sync as app_sync
         found = self.web.usage_detail(now=1_800_000_000)
         self.assertEqual(sorted(found), ["at", "days", "first", "models", "projects", "topics"])
         self.assertEqual(len(found["days"]), 90)
@@ -822,7 +823,7 @@ class WebSettingsTest(SettingsCase):
 
     def test_dismiss_on_the_page_takes_the_topic_off_the_board_as_the_card_does(self):
         from support.records import write_topic
-        from covey.app import overview, pins
+        from covey.app.panels import overview, pins
         topic = "e" * 32
         write_topic(self.ctx.state_dir, topic_id=topic, chat_id="oc_dm", harness_id="claude", topic_number=9)
 
@@ -870,7 +871,7 @@ class WebSettingsTest(SettingsCase):
 
     def test_the_proxy_pages_model_rows_are_the_pages_to_change(self):
         """2026-11-19 live: the rows came out read only (the 设置 rows' EDITABLE knows no 代答 kind)."""
-        from covey.app import web_panels
+        from covey.app.web import web_panels
         from covey.cards import proxy_panel as proxy_cards
         from covey.cards.launch_config import Setting
         proxy = mock.Mock(settings=lambda ctx: {"enabled": True, "user_profile": "me"}, web_login=mock.Mock(login_seen=(True, 1.0)),
@@ -902,7 +903,7 @@ class WebSettingsTest(SettingsCase):
             self.assertTrue(model["harness_title"])
         chosen = next(m for m in data["models"] if m["key"] == data["preselect"]["model"])
         self.assertIn(data["preselect"]["effort"], [b["value"] for b in chosen["budgets"]])
-        # v43: a new topic starts in the home; the catalog has no workspace to preselect and no run modes (app/web_launch.py).
+        # v43: a new topic starts in the home; the catalog has no workspace to preselect and no run modes (app/web/web_launch.py).
         self.assertNotIn("workspace", data["preselect"])
         self.assertNotIn("run_modes", data)
 
@@ -972,7 +973,7 @@ class WebSettingsTest(SettingsCase):
         """T616 21:46 (data contract v25): the new-topic page's + and pasted screenshots go with the first turn, as a say's files do."""
         import base64
         from covey.core.jobs import find_job_record
-        from covey.app.web_push_client import WebError
+        from covey.app.web.web_push_client import WebError
         model = self.snap()["launch"]["models"][0]
         uploads = {"a" * 32: ("图.png", "image/png", b"png-bytes"), "b" * 32: ("计划.md", "text/markdown", "- 一\n".encode())}
 
@@ -1056,7 +1057,7 @@ class WebSettingsTest(SettingsCase):
             return self.ops.run({"kind": "switch", "op_id": op_id, "topic_key": topic, "payload": payload})
 
     def test_a_switch_from_the_page_rebinds_the_topic_and_says_so_in_feishu(self):
-        from covey.app import web_switch
+        from covey.app.web import web_switch
         models = self.snap()["launch"]["models"]
         first = models[0]
         other = next(m for m in models if m["key"] != first["key"])
@@ -1102,7 +1103,7 @@ class WebSettingsTest(SettingsCase):
         """T879: the page's 换配置 drew a 执行设备 choice it showed as testbox for a topic on this machine, and the switch dropped
         it in silence. ``config`` says where the topic works ("" for 本机, a device's alias), and a ``device`` other than that
         is refused, the topic unchanged; none or "" (the topic's own) is no change of place."""
-        from covey.app import web_switch
+        from covey.app.web import web_switch
         models = self.snap()["launch"]["models"]
         first = models[0]
         other = next(m for m in models if m["key"] != first["key"])
@@ -1122,7 +1123,7 @@ class WebSettingsTest(SettingsCase):
             {"name": "covey", "path": str(self.root / "covey")}, {"name": "web", "path": str(self.root / "web"), "status": "readonly"}]})
 
     def same_config(self, path):
-        from covey.app import web_switch
+        from covey.app.web import web_switch
         config = web_switch.topic_config(json.loads(path.read_text()))
         return {key: config[key] for key in ("model", "effort", "work_mode")}
 
@@ -1184,7 +1185,7 @@ class WebSettingsTest(SettingsCase):
         """The page sends the topic's repositories back with every switch (web/client/src/cv/launchRepos.ts switchPayload): one
         the map has frozen since, or never had, does not stop a model change; the entries past the REPOS_KEPT the page was
         shown are kept, worktree and all (T870 review)."""
-        from covey.app.web_turns import REPOS_KEPT
+        from covey.app.web.web_turns import REPOS_KEPT
         self.repos_map()
         model = self.snap()["launch"]["models"][0]
         topic, path = self.opened(model)
@@ -1246,7 +1247,7 @@ class DevicesPageTest(SettingsCase):
 
     def setUp(self):
         super().setUp()
-        from covey.app import web_panels
+        from covey.app.web import web_panels
         from covey.core import devices
         self.devices, self.panels = devices, web_panels
         self.file = Path(self.root) / "devices.json"
@@ -2160,23 +2161,23 @@ class LockHeldTest(SettingsCase):
 
 class SwitchToDeviceTest(unittest.TestCase):
     """主人 D2Y4T: an older page's 换配置 that names a workspace on a device moves only a topic already on a device there; a
-    topic of this machine is refused (app/web_switch.py TO_DEVICE)."""
+    topic of this machine is refused (app/web/web_switch.py TO_DEVICE)."""
 
     def place(self, current_device):
-        from covey.app import web_switch
+        from covey.app.web import web_switch
         from covey.core import devices
         binding = devices.Binding(Path("/standin"), "gpu1", "/home/me/proj", "gpu1:/home/me/proj")
         env = SimpleNamespace(runtime=SimpleNamespace(access=SimpleNamespace(allows_device=lambda chat, alias: True)))
         ctx = SimpleNamespace(state_dir=Path("/state"), default_workdir=Path("/home"))
         current = {"workspace": "home", "run_mode": "direct", "device": current_device}
-        with mock.patch("covey.app.web_launch.workspace_config",
+        with mock.patch("covey.app.web.web_launch.workspace_config",
                         return_value=({"workspaces": {"gpu1-proj": binding.value}}, {}, {})), \
                 mock.patch("covey.core.workspaces.resolve_binding", return_value=("gpu1-proj", binding)), \
                 mock.patch.object(devices, "undeclared_refusal", return_value=""):
             return web_switch._place(env, ctx, "chat", current, "gpu1-proj", "direct", "claude", {"title": "Claude Code"})
 
     def test_a_topic_here_is_never_moved_onto_a_device(self):
-        from covey.app import web_switch
+        from covey.app.web import web_switch
         with self.assertRaisesRegex(ValueError, "执行设备入口已下线"):
             self.place("")
         self.assertIn("covey device", web_switch.TO_DEVICE)

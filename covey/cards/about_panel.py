@@ -1,14 +1,14 @@
-"""The 设置 card's 能做什么 part (app/about_panel.py): what this deployment can do and what it lacks, read only. It is
+"""The 设置 card's 能做什么 part (app/panels/about_panel.py): what this deployment can do and what it lacks, read only. It is
 the lower half of the 诊断 tab now (cards/doctor_card.py ``below``; the 能做什么 tab is retired into 诊断).
 
 One layer under the tab row: 这台机器 (the Harnesses this Bridge enables, those unavailable now), then the features in three
 groups by what the owner does with them (T647 D6: 交给它办事, 不断、不丢, 看得全、记得住), each line what it does for him first:
 on, its name bold and, grey, a detail and the switch it reads; off, the whole line grey with how to get it (管家用的 Harness 没启用
 → 没有管家). Then 扩展 (the enabled packages) and a grey line with the command that changes a switch. No button: a tap on the tab
-draws it again from the deployment as it is then. ``view`` (app/about_panel.py ``facts``):
+draws it again from the deployment as it is then. ``view`` (app/panels/about_panel.py ``facts``):
 
 - ``host``: the machine's name; ``harnesses``: the titles enabled; ``down``: [title, why] of those unavailable now;
-- ``groups``: [key, title] in order; ``features``: [{name, group, good, on, line, switch}] in the order of app/about_panel.py
+- ``groups``: [key, title] in order; ``features``: [{name, group, good, on, line, switch}] in the order of app/panels/about_panel.py
   FEATURES (a row without a group goes in the last);
 - ``extensions``: the enabled extension packages' names; ``state_dir``: the service's, for the command;
 - no ``notice``: the 诊断 card has the refusal line.

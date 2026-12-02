@@ -13,7 +13,7 @@ app/butler/butler_env.py describes them; app/butler/butler_tools.py puts them wi
   list and counts as ended.
 - ``project_ask`` (WAVE12 C4): what the owner is to decide, as a question card under every style. The questions are written
   into the lead turn's own checkpoint (core/jobs.py checkpoint_file, under its lock) with ``origin`` ``project_ask``: at the
-  turn's end app/runs.py makes the card of them as of any turn's checkpoint (the 等你 count, the web page, T889's node budget),
+  turn's end app/turns/runs.py makes the card of them as of any turn's checkpoint (the 等你 count, the web page, T889's node budget),
   the question record keeps the origin. A second call, or a later turn's, takes the lead's questions still pending in (their
   ids kept), at most ASK_MAX; the older card folds once the new one is shown (app/questions/questions.py fold_older_questions). A
   deploy question (``kind`` deploy with ``deploy``) the owner says yes to gives an approval (app/project/project_approvals.py).
@@ -509,9 +509,10 @@ def stop_topic(env, app, ctx, chat, request, *, by, reason, note) -> tuple:
 
 def put_off(env, app, ctx, chat) -> int:
     """What would wake the topic of ``ctx`` later, taken back as its stop means (T990: with nothing running, a stop left them and
-    the topic went on when they came): its automatic retries waiting (app/auto_retry.py ``cancel``, ``stopped``) and its
-    到点回来看 (app/revisits.py ``drop``); how many. Never raises."""
-    from covey.app import auto_retry, revisits
+    the topic went on when they came): its automatic retries waiting (app/turns/auto_retry.py ``cancel``, ``stopped``) and its
+    到点回来看 (app/panels/revisits.py ``drop``); how many. Never raises."""
+    from covey.app.panels import revisits
+    from covey.app.turns import auto_retry
 
     topic, log = ctx.topic_id, getattr(getattr(env, "runtime", None), "log", None)
     count = 0
@@ -646,7 +647,7 @@ def merged(*groups) -> list:
 def project_ask(env, request):
     """Ask the owner (WAVE12 C4): the questions go into the lead turn's checkpoint, under its lock, with the lead's questions
     still pending and those an earlier call of this turn wrote (``merged``, at most ASK_MAX); the turn ends waiting for him and
-    the card is made at its end (app/runs.py). Nothing is sent from here."""
+    the card is made at its end (app/turns/runs.py). Nothing is sent from here."""
     pid, record = lead(env, request)
     if record.get("state") not in (projects.ACTIVE, projects.PAUSED):
         raise ValueError(ended_words(record, "问主人"))  # Its card would wait on a project that is over (app/project/project_end.py).

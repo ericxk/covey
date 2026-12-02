@@ -1,7 +1,7 @@
 """账号与额度 on the web page (T831 W1b, docs/web.md 账号与额度, data contract v42): the ``login`` of a snapshot's account, the ``quota``
-item built from the snapshots (app/web_quota.py: one row an account, only the model groups really used, the flags the sidebar and the
+item built from the snapshots (app/web/web_quota.py: one row an account, only the model groups really used, the flags the sidebar and the
 notices read), the page's 刷新 (the operation: only the owner, its cooldown, its thread), the item pushed, and the two notices to the
-owner (app/quota_notice.py: once, held in the quiet hours)."""
+owner (app/panels/quota_notice.py: once, held in the quiet hours)."""
 from __future__ import annotations
 
 import os
@@ -13,8 +13,9 @@ from types import SimpleNamespace
 from unittest import TestCase, mock
 
 from test_web_sync import WebCase
-from covey.app import quota_notice, quota_watch, web_quota
-from covey.app.web_settings import page_ops
+from covey.app.panels import quota_notice, quota_watch
+from covey.app.web import web_quota
+from covey.app.web.web_settings import page_ops
 from covey.core import quota, quiet_hours, web_sync
 
 NOW = 1_800_000_000.0  # 16:00 in Asia/Shanghai.
@@ -434,7 +435,7 @@ class NoticeTest(Base):
         ctx = SimpleNamespace(state_dir=self.state, profile="p")
         watch = quota_watch.QuotaWatch(runtime, messenger, voice)
         self.fine()
-        with mock.patch("covey.app.pins.remember_notice"):
+        with mock.patch("covey.app.panels.pins.remember_notice"):
             self.assertEqual(watch.tell(ctx), "")
             self.dry()
             self.assertIn("没有能用的号", watch.tell(ctx))

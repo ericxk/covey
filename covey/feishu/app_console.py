@@ -1,5 +1,5 @@
 """The Feishu developer console, driven by a headless Chromium logged in as the owner: what adds the scopes, events,
-callback and bot menu items core/app_manifest.py plans, then publishes a version. Run by app/app_setup.py (and
+callback and bot menu items core/app_manifest.py plans, then publishes a version. Run by app/panels/app_setup.py (and
 bin/covey_app_setup.py) as its own process under an interpreter that has Playwright:
 
     covey_app_console.py --app-id ID --home DIR --plan PLAN.json [--login-from PROFILE] [--console URL]

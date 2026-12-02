@@ -18,7 +18,7 @@ from support.world import TopicFixture
 from covey.app.butler import butler_handoff, butler_tools
 from covey.app.project import project_approvals, project_tools
 from covey.app.answers import AnswerBy
-from covey.app.runs import LEAD_RULE, Runs
+from covey.app.turns.runs import LEAD_RULE, Runs
 from covey.core import checkpoint, projects
 from covey.core.harness import LEAD as HELD, TOOL_LIMIT
 from covey.core.jobs import checkpoint_file, upsert_job_record
@@ -288,7 +288,7 @@ class LeadCheckpointTest(unittest.TestCase):
         for word in ("本任务检查点文件", "requires_user", "\"phase\""):
             self.assertNotIn(word, rules)
         topic = SimpleNamespace(options={}, topic_id="t" * 64)
-        with mock.patch("covey.app.runs.is_lead", return_value=False), mock.patch.object(Runs, "slim", return_value=False):
+        with mock.patch("covey.app.turns.runs.is_lead", return_value=False), mock.patch.object(Runs, "slim", return_value=False):
             self.assertIn("requires_user", Runs.checkpoint_rules(runs, topic, None))
 
     def test_a_lead_turn_is_told_no_checkpoint_file(self):
@@ -298,7 +298,7 @@ class LeadCheckpointTest(unittest.TestCase):
         ctx = SimpleNamespace(options={TOOL_LIMIT: HELD}, device="", topic_id=LEAD, state_dir=Path("/nonexistent"))
         job = SimpleNamespace(checkpoint_path="/nonexistent/checkpoints/lead-1.json", recovery_context=None, topic_id=LEAD,
                               chat_id=CHAT, message_id="lead-1", job_id=1)
-        with mock.patch("covey.app.runs.proxy_topic", return_value=False), \
+        with mock.patch("covey.app.turns.runs.proxy_topic", return_value=False), \
                 mock.patch("covey.app.proxy.owner_send.untaken", side_effect=lambda ctx, job, prior: prior):
             self.assertEqual(Runs._checkpoint_note(runs, ctx, job), "")
 

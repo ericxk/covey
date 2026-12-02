@@ -2,7 +2,7 @@
 owner's has ended, the Bridge reads his own words of it and writes down what he wants done from now on, instead of waiting for a
 model to put ``memory`` into its checkpoint (app/memory/memory_collect.py, which almost never happened) or for a trigger word.
 
-``after_turn`` (app/detached.py after_job, in the Bridge: rule 8) reads the owner's words (``learn``, in a thread of its own:
+``after_turn`` (app/turns/detached.py after_job, in the Bridge: rule 8) reads the owner's words (``learn``, in a thread of its own:
 ``start``); which memory lines a turn used is counted by app/memory/memory_observe.py, not here.
 
 - The owner's words: of a turn that ended well, his own (app/access.py
@@ -64,7 +64,7 @@ from covey.core.topics import label_title, proxy_topic
 NOT_LASTING = ("总是", "老是", "说过", "默认")
 LASTING = tuple(word for word in memory.CUES if word not in NOT_LASTING)
 # Message ids the Bridge makes up for a turn nobody spoke: 回看, a hand-on, 复核, a lead woken, an automatic 检查并继续
-# (app/auto_retry.py), the web page's 恢复 (app/web_ops.py RECOVER_PREFIX): the words of the last two are an earlier turn's, read then.
+# (app/turns/auto_retry.py), the web page's 恢复 (app/web/web_ops.py RECOVER_PREFIX): the words of the last two are an earlier turn's, read then.
 BRIDGE_IDS = ("revisit-", "main-", "review-", "lead-", "auto-retry-", "recover-")
 BRIDGE_TEXT = ("[Bridge", "【Bridge")  # What the Bridge starts its own messages with (叫醒, 唤醒, 说明, 协作…).
 PER_TURN = 2  # Lines remembered, and lines struck out, a turn.

@@ -1,4 +1,4 @@
-"""The welcome card (app/welcome.py, cards/welcome.py, core/welcome.py): once per new deployment and never for one in use
+"""The welcome card (app/panels/welcome.py, cards/welcome.py, core/welcome.py): once per new deployment and never for one in use
 before; sent to the owner's open_id or his private chat, a refused send tried again and one that may have landed
 never; and its examples, each clicked once, posted to the chat and taken as the owner's own message through the real
 Bridge (the butler's turn, or a new topic waiting on its launch card)."""
@@ -14,7 +14,7 @@ from unittest import mock
 
 from support.butler import switch_on
 from support.world import UnifiedCase
-from covey.app import welcome as feature
+from covey.app.panels import welcome as feature
 from covey.app.card_actions import ACTIONS, BOT_ONLY
 from covey.app.unified import UnifiedBridgeApp
 from covey.cards import welcome as cards

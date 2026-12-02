@@ -1355,7 +1355,7 @@ class Installer:
 
     def write_upgrader(self):
         """This service's upgrade.json, how the page's 版本与更新 and the daily COVEY_AUTO_UPGRADE check and upgrade it
-        (app/self_upgrade.py, app/auto_upgrade.py): this checkout's scripts/upgrade.sh (``--status --json``, and a run) for this
+        (app/panels/self_upgrade.py, app/panels/auto_upgrade.py): this checkout's scripts/upgrade.sh (``--status --json``, and a run) for this
         app's state directory, in that directory and, while it is the data home's only service, in the data home (core/upgrader.py:
         another bot of the data home keeps its own). Only when this runs from a git checkout (a release is upgraded by whoever
         made it: an extension's installer writes its own) and never over one another installer wrote; a failure is only said."""

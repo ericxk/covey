@@ -13,7 +13,7 @@ each is noted once at startup; the keys of its features that need the personal-s
 boards (``LATER``) are read and noted: personal groups have them without a switch.
 
 Records (``<state>/spaces/<sha256(chat_id)>.json``): each bound group's ``kind`` and ``title``, written where the Bridge
-learns them (app/group_menu.py; the 设置 card's 群聊 tab, taken out by T987, wrote and showed them too). Decisions never
+learns them (app/panels/group_menu.py; the 设置 card's 群聊 tab, taken out by T987, wrote and showed them too). Decisions never
 read them.
 """
 from __future__ import annotations
@@ -32,7 +32,7 @@ OPEN_ID = re.compile(r'ou_[A-Za-z0-9_-]{1,120}')
 ALIASES = {'owner_only': 'allow_team_spaces', 'owner_aliases': 'owner_accounts', 'home_chat': 'notify_space',
            'agent_groups': 'personal_groups'}
 # Read and noted, with no effect of their own: a personal group has its menu card, its boards and the status-line
-# heads on answer cards, the butler's besides (app/group_menu.py, app/group_boards.py, app/saved_send.py).
+# heads on answer cards, the butler's besides (app/panels/group_menu.py, app/panels/group_boards.py, app/turns/saved_send.py).
 LATER = ('group_menu', 'group_boards', 'owner_headed')
 
 

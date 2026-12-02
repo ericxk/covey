@@ -1,4 +1,4 @@
-"""The 本周用量 card (app/weekly_usage.py), the bot menu's 用量 panel, in the 夜航 look (docs/ui.md 5.2): the window
+"""The 本周用量 card (app/panels/weekly_usage.py), the bot menu's 用量 panel, in the 夜航 look (docs/ui.md 5.2): the window
 in its title bar; the conclusion band with the week's tokens (the cache hits counted in), the tasks, topics and the
 cache's share of the input, and how the tasks ended as a segment bar in the words of the state table (core/look.py:
 做完, 停住了, 已停止 …); tiles for the input, cache hits and output; the tokens of each day as bars; each Harness's share
@@ -55,7 +55,7 @@ def ended_line(summary):
 
 
 def reached_line(reached) -> str:
-    """本周找你 N 次：问题 a 次、停住 b 次 (app/weekly_usage.py ``reached``); '' without the figures (an older summary)."""
+    """本周找你 N 次：问题 a 次、停住 b 次 (app/panels/weekly_usage.py ``reached``); '' without the figures (an older summary)."""
     if not isinstance(reached, dict):
         return ""
     questions, stopped = int(reached.get("questions") or 0), int(reached.get("stopped") or 0)
@@ -155,7 +155,7 @@ def table(rows, tasks, total):
 
 
 def trend(daily):
-    """The tokens of each day (``daily``: app/weekly_usage.py summarize) as bars, in 万 or in 亿 as the largest day
+    """The tokens of each day (``daily``: app/panels/weekly_usage.py summarize) as bars, in 万 or in 亿 as the largest day
     needs, each bar's figure on it; None when no day has tokens."""
     top = max((day["tokens"] for day in daily), default=0)
     if not top:
@@ -209,7 +209,7 @@ def usage_card(summary):
 
 
 def folded_card():
-    """The card folded in place (app/weekly_usage.py, a second menu click)."""
+    """The card folded in place (app/panels/weekly_usage.py, a second menu click)."""
     return folded_panel("usage", TITLE, menu_item("用量"))
 
 

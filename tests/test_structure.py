@@ -39,7 +39,7 @@ from covey.app.launch.harness_switch import KINDS as SWITCH_KINDS
 from covey.app.harnesses import components
 from covey.cards.directory import DIRECTORY_FORM_PREFIX
 from covey.app.card_actions import GROUP_KINDS  # The retired 群聊 card's kinds: a click only gets one sentence (T987).
-from covey.app.group_menu import KIND as GROUP_MENU_KIND
+from covey.app.panels.group_menu import KIND as GROUP_MENU_KIND
 from covey.cards.butler_panel import KINDS as BUTLER_PANEL_KINDS
 from covey.cards.node_panel import KINDS as NODE_PANEL_KINDS
 from covey.cards.memory_panel import KINDS as MEMORY_PANEL_KINDS
@@ -90,23 +90,23 @@ class CardActionTableTest(unittest.TestCase):
         # (ctx, event). The owner's cards the Bridge takes before topic routing name none (app/unified.py).
         before_routing = PROXY_PANEL_KINDS | set(GROUP_KINDS) | BUTLER_PANEL_KINDS | SETTINGS_KINDS | {PROXY_RESEND, PROXY_SUGGEST}
         before_routing |= set(extensions.card_kinds())  # An enabled extension's cards (its features claim them).
-        before_routing |= {OVERVIEW_DISMISS, OVERVIEW_UNDO}  # 手上的事's 这些都不用回答了 and its 撤销 (app/overview.py).
-        before_routing |= BOARD_KINDS  # The 看板's 刷新 and 记为看过 (app/digest.py).
-        before_routing |= {MEMORY_KIND}  # 整理记忆's 撤销 on the evening digest (app/digest.py).
-        before_routing |= {WORKTREE_KIND}  # 话题 worktree's 清掉 on the evening digest (app/digest.py).
-        before_routing |= {APP_SETUP_START, APP_SETUP_SKIP}  # 飞书应用待补 (app/app_setup.py).
-        before_routing |= WEB_LOGIN_KINDS  # 网页登录确认 (app/web_login.py).
-        before_routing |= {WELCOME_KIND}  # 发这句 on the welcome card (app/welcome.py).
-        before_routing |= {GROUP_MENU_KIND}  # A personal group's menu card (app/group_menu.py).
+        before_routing |= {OVERVIEW_DISMISS, OVERVIEW_UNDO}  # 手上的事's 这些都不用回答了 and its 撤销 (app/panels/overview.py).
+        before_routing |= BOARD_KINDS  # The 看板's 刷新 and 记为看过 (app/panels/digest.py).
+        before_routing |= {MEMORY_KIND}  # 整理记忆's 撤销 on the evening digest (app/panels/digest.py).
+        before_routing |= {WORKTREE_KIND}  # 话题 worktree's 清掉 on the evening digest (app/panels/digest.py).
+        before_routing |= {APP_SETUP_START, APP_SETUP_SKIP}  # 飞书应用待补 (app/panels/app_setup.py).
+        before_routing |= WEB_LOGIN_KINDS  # 网页登录确认 (app/web/web_login.py).
+        before_routing |= {WELCOME_KIND}  # 发这句 on the welcome card (app/panels/welcome.py).
+        before_routing |= {GROUP_MENU_KIND}  # A personal group's menu card (app/panels/group_menu.py).
         before_routing |= NODE_PANEL_KINDS  # The 设置 card's 设备 tab (app/nodes/node_panel.py).
         before_routing |= MEMORY_PANEL_KINDS  # The 设置 card's 记忆 tab (app/memory/memory_panel.py).
         before_routing |= set(TIDY_KINDS)  # 整理专项's cards (app/project/project_tidy.py).
         before_routing |= {COLLAB_STOP}  # 停止这次协作 on the 协作卡 (app/collab/collab_cards.py).
-        before_routing |= {FOLD_CLOSE_KIND}  # A click on the text of 这一轮中途的汇报 under a relay (app/fold_close.py).
+        before_routing |= {FOLD_CLOSE_KIND}  # A click on the text of 这一轮中途的汇报 under a relay (app/clicks/fold_close.py).
         before_routing |= {OWNER_SEND, OWNER_SEND_DROP, OWNER_SEND_PICK,
                            OWNER_SEND_ASK}  # The 代发草稿 card (app/proxy/owner_send.py).
         before_routing |= BATCH_SWITCH_KINDS  # The 批量换配置 card (app/butler/batch_switch.py).
-        before_routing |= IMPORT_KINDS  # The 首次导入 card (app/first_import.py).
+        before_routing |= IMPORT_KINDS  # The 首次导入 card (app/panels/first_import.py).
         init = next(node for node in walk(parse(read(PACKAGE / "app" / "app.py")))
                     if isinstance(node, ast.FunctionDef) and node.name == "__init__")
         components = {node.targets[0].attr: getattr(bridge_app, node.value.func.id) for node in walk(init)
@@ -210,7 +210,7 @@ ENTRIES = {
     "covey_history.py": "covey.core.history_index",
     "covey_import.py": "covey.core.first_import",
     "agy_as.py": "covey.backends.agy.account_homes",
-    "covey_ledger.py": "covey.app.owner_ledger",
+    "covey_ledger.py": "covey.app.panels.owner_ledger",
     "covey_inbound.py": "covey.core.inbound_ledger",
     "covey_devices.py": "covey.service.device_check",
     "covey_device.py": "covey.core.device_cli",
@@ -374,7 +374,7 @@ class EntrypointTests(unittest.TestCase):
                             "if TYPE_CHECKING:\n    from covey.app.runtime import Runtime"))
         self.assertCountEqual([module for module, _ in above_its_layer(source, "covey.cards")], [
             "covey.app", "covey.app.runtime", "covey.feishu.sdk",
-            "covey.service.doctor", "covey.app.task_card", "covey.feishu",
+            "covey.service.doctor", "covey.app.clicks.task_card", "covey.feishu",
             "covey.app.runtime"])
 
     def test_a_backend_imports_only_its_own_modules_the_gateway_and_core(self):
@@ -396,7 +396,7 @@ class EntrypointTests(unittest.TestCase):
                             "from ...core import roster", "from ...app.unified import x", "import json"))
         self.assertCountEqual([module for module, _ in foreign_backends(source, "covey.backends.dsh")], [
             "covey.backends.codex.gateway", "covey.backends.codex",
-            "covey.backends.codex.sessions", "covey.backends.claude", "covey.app.detached",
+            "covey.backends.codex.sessions", "covey.backends.claude", "covey.app.turns.detached",
             "covey.cards.streaming", "covey.app.unified"])
 
     @staticmethod
@@ -537,7 +537,7 @@ SYSTEM_ENV = {"HOME", "PATH", "PYTHONPATH", "XDG_CONFIG_HOME", "NO_PROXY", "no_p
 DYNAMIC_ENV = {
     ("covey/core/listen.py", "name"),  # COVEY_NODE_LISTEN's $NAME: a variable the owner names.
     ("covey/core/app_manifest.py", "name"),  # on_unless_off(env, name): its callers' literals.
-    ("covey/app/runner.py", "spelling"),  # Pops both spellings of RUNNER_PYTHONPATH, read just above.
+    ("covey/app/turns/runner.py", "spelling"),  # Pops both spellings of RUNNER_PYTHONPATH, read just above.
     ("covey/core/process_env.py", "name"),  # env_flag's own read; its callers are collected.
     ("covey/feishu/sdk.py", "n"), ("covey/feishu/sdk.py", "name"),  # no_proxy and NO_PROXY.
     ("covey/core/extensions.py", "name"),  # unused_env: RETIRED_ENV's, read only to name them.
@@ -1077,7 +1077,7 @@ class AssistExitTest(unittest.TestCase):
             self.assertFalse((PACKAGE / rel).exists(), rel)
         self.assertEqual(set(assist.FEATURES), {"track", "tidy", "backfill", "learn", "import"})
         self.assertEqual(assist.SHOWN, ("track", "tidy", "learn"))
-        for rel in ("app/stuck_check.py", "app/memory/memory_tidy.py"):
+        for rel in ("app/turns/stuck_check.py", "app/memory/memory_tidy.py"):
             with self.subTest(rel=rel):
                 self.assertNotIn("assist.ask(", read(PACKAGE / rel))
 
@@ -1089,7 +1089,7 @@ class AssistExitTest(unittest.TestCase):
     def test_every_feature_is_asked_through_the_exit(self):
         from covey.app import assist
         users = {"track": "app/butler/butler_tracks.py", "tidy": "app/project/tidy_run.py", "backfill": "app/project/project_sorter.py",
-                 "learn": "app/memory/memory_learn.py", "import": "app/first_import.py"}
+                 "learn": "app/memory/memory_learn.py", "import": "app/panels/first_import.py"}
         self.assertEqual(set(users), set(assist.FEATURES))
         for feature, rel in users.items():
             with self.subTest(feature=feature):
@@ -1222,9 +1222,9 @@ class MemoryWriteTest(unittest.TestCase):
         "covey/app/project/project_context.py::remember_answer::memstore.add_decision": 1,
         "covey/app/project/project_tools.py::revise_decision::memstore.settle": 1,
         "covey/app/project/project_tools.py::revise_decision::memstore.supersede": 1,
-        "covey/app/web_memory.py::edit_v43::memstore.add": 1,
-        "covey/app/web_memory.py::edit_v43::memstore.add_decision": 1,
-        "covey/app/web_memory.py::_batch_step::memstore.put": 1,  # 记忆画布一批里新写的一条：同 edit_v43 的 add，主人在网页上自己写的
+        "covey/app/web/web_memory.py::edit_v43::memstore.add": 1,
+        "covey/app/web/web_memory.py::edit_v43::memstore.add_decision": 1,
+        "covey/app/web/web_memory.py::_batch_step::memstore.put": 1,  # 记忆画布一批里新写的一条：同 edit_v43 的 add，主人在网页上自己写的
     }
 
     @classmethod
@@ -1534,19 +1534,19 @@ class PromptSchemaTest(unittest.TestCase):
     CONTRACT = ("requires_user", "本任务检查点文件", "next_step", "external_tasks", '"phase"')
 
     def test_lead_turn_has_no_checkpoint_contract(self):
-        """WAVE12 C4 / G7: a lead's turn (held to LEAD, or in its topic) gets app/runs.py LEAD_RULE in place of the checkpoint
+        """WAVE12 C4 / G7: a lead's turn (held to LEAD, or in its topic) gets app/turns/runs.py LEAD_RULE in place of the checkpoint
         contract, and neither its rules, its wake-up text nor its tools' descriptions write one, under either switch setting."""
         from types import SimpleNamespace
         from unittest import mock
 
-        from covey.app.runs import LEAD_RULE, Runs
+        from covey.app.turns.runs import LEAD_RULE, Runs
         from covey.core import checkpoint
         from covey.core.harness import LEAD, TOOL_LIMIT
 
         self.assertTrue(all(word in checkpoint.CHECKPOINT_RULES for word in self.CONTRACT[:1]))  # The markers are the contract's.
         runs = Runs.__new__(Runs)
         held = Runs.checkpoint_rules(runs, SimpleNamespace(options={TOOL_LIMIT: LEAD}, topic_id="t"), None)
-        with mock.patch("covey.app.runs.is_lead", return_value=True):
+        with mock.patch("covey.app.turns.runs.is_lead", return_value=True):
             topic = Runs.checkpoint_rules(runs, SimpleNamespace(options={}, topic_id="t"),
                                           SimpleNamespace(topic_id="t", chat_id="oc"))
         self.assertEqual((held, topic), (LEAD_RULE, LEAD_RULE))
@@ -1925,3 +1925,132 @@ class MidStateTest(unittest.TestCase):
                       "covey/half.py 的「重启后再点一次」格", "covey/extra.py 在 RESTART_CELLS 里但没登记"):
             self.assertTrue(any(line.startswith(words) for line in problems), words)
         self.assertEqual(mid_state_problems({}, {}, {}), [])
+
+
+# app/'s subpackages from the top down (docs/architecture.md 分层与包职责): a module imports, as it loads, from its own
+# subpackage, from those below it and from app/'s root, never from one above. app/'s root is the base under them all:
+# what every subpackage uses, and the composition roots app/unified.py and app/app.py, which build the Bridge from all
+# of them and stand outside the order. A new module goes into the subpackage it belongs to.
+APP_LAYERS = ("web", "clicks", "steer", "turns", "collab", "launch", "panels", "proxy", "project", "butler", "memory",
+              "questions", "nodes")
+APP_COMPOSITION = frozenset({"unified", "app"})
+APP_ROOT = APP_COMPOSITION | {
+    "access", "answers", "artifact_policy", "artifacts", "assist", "availability", "binding", "butler_harness",
+    "butler_reactions", "card_actions", "card_lanes", "card_publish", "card_queue", "form_cards", "harnesses",
+    "health", "launch_models", "menu_panel", "old_paths", "prompts", "runner_ipc", "runtime", "stale", "submission",
+    "topic_links", "topics", "worktrees"}
+APP_LAYERS_FILE = REPO / "tests" / "golden" / "app_layers.json"
+
+
+def load_imports(source):
+    """(module, imported name or None, line) of each absolute import in ``source`` outside its functions and classes:
+    in its body and the if, try and with blocks there (one whose failure is caught, and ``if TYPE_CHECKING:``, too, as
+    every direction of docs/architecture.md 分层与包职责 counts them)."""
+    found = []
+
+    def visit(body):
+        for node in body:
+            if isinstance(node, ast.Import):
+                found.extend((alias.name, None, node.lineno) for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                found.extend((node.module, alias.name, node.lineno) for alias in node.names)
+            elif isinstance(node, ast.If):
+                visit(node.body)
+                visit(node.orelse)
+            elif isinstance(node, ast.Try):
+                for block in (node.body, *(handler.body for handler in node.handlers), node.orelse, node.finalbody):
+                    visit(block)
+            elif isinstance(node, ast.With):
+                visit(node.body)
+
+    visit(parse(source).body)
+    return found
+
+
+def app_layer(path):
+    """The subpackage of app/ the module at ``path`` (relative to covey/) is in; "" for app/'s root; None for a
+    composition root."""
+    parts = Path(path).parts
+    if len(parts) > 2:
+        return parts[1]
+    return None if Path(path).stem in APP_COMPOSITION else ""
+
+
+def upward_imports(sources):
+    """"<importer> -> <imported>" (paths relative to covey/) of each import of a module of app/ in ``sources``
+    ({path relative to covey/: source} of app/'s modules) that reaches up the order: a subpackage's import of a
+    subpackage above its own, the root's of any subpackage; outside functions and classes (load_imports)."""
+    rank = {layer: n for n, layer in enumerate(APP_LAYERS)} | {"": len(APP_LAYERS)}
+    paths = {}
+    for path in sources:
+        parts = ["covey", *Path(path).with_suffix("").parts]
+        paths[".".join(parts[:-1] if parts[-1] == "__init__" else parts)] = path
+    found = set()
+    for path, source in sources.items():
+        mine = app_layer(path)
+        if mine is None:
+            continue
+        for module, name, _ in load_imports(source):
+            target = paths.get(f"{module}.{name}") or paths.get(module)
+            theirs = app_layer(target) if target else None
+            if theirs is not None and theirs in rank and rank[theirs] < rank[mine]:
+                found.add(f"{path} -> {target}")
+    return found
+
+
+class AppLayersTest(unittest.TestCase):
+    """app/'s subpackages keep their order (APP_LAYERS): the module-level imports that reach up it today are listed
+    in tests/golden/app_layers.json, which only shrinks; app/'s root holds its base and the composition roots alone."""
+
+    def test_app_is_the_ordered_subpackages_and_a_root_of_its_base(self):
+        app = PACKAGE / "app"
+        packages = sorted(path.name for path in app.iterdir() if (path / "__init__.py").is_file())
+        self.assertEqual(packages, sorted(APP_LAYERS), "app/ 的子包和 APP_LAYERS 的层序要对上：新子包先定它在哪一层")
+        for name in APP_LAYERS:
+            self.assertEqual(read(app / name / "__init__.py"), "", f"app/{name}/__init__.py 要是空的（硬约束）")
+        root = {path.stem for path in app.glob("*.py")} - {"__init__"}
+        self.assertEqual(sorted(root - APP_ROOT), [], "新模块放进它所属的 app/ 子包；app/ 根只放到处用到的底座和组合根")
+        self.assertEqual(sorted(APP_ROOT - root), [], "这些底座已不在 app/ 根：从 APP_ROOT 去掉")
+
+    def test_no_new_import_reaches_up_the_layers(self):
+        import json
+        allowed = set(json.loads(read(APP_LAYERS_FILE))["upward"])
+        found = upward_imports({path.relative_to(PACKAGE).as_posix(): read(path)
+                                for path in sorted((PACKAGE / "app").rglob("*.py")) if "__pycache__" not in path.parts})
+        self.assertEqual(sorted(found - allowed), [],
+                         f"app/ 子包从上到下是 {' > '.join(APP_LAYERS)} > app/ 根：下层不在加载时导入上层，挪到下层、"
+                         "改成函数里的导入或经参数传进来（tests/golden/app_layers.json 只减不增）")
+        self.assertEqual(sorted(allowed - found), [], "这些导入已经不往上了：从 tests/golden/app_layers.json 去掉")
+
+    def test_the_scan_finds_each_kind_of_upward_import(self):
+        sources = {
+            "app/nodes/a.py": textwrap.dedent("""\
+                from typing import TYPE_CHECKING
+                from covey.app.turns import worker
+                import covey.app.web.web_sync
+                from covey.app.questions.questions import Questions
+                from covey.app.nodes import devices
+                from covey.app import topics
+                try:
+                    from covey.app.clicks import cards
+                except ImportError:
+                    cards = None
+                if TYPE_CHECKING:
+                    from covey.app.butler import butler
+                def later():
+                    from covey.app.panels import pins
+                class Late:
+                    from covey.app.launch import launch
+                """),
+            "app/nodes/devices.py": "", "app/turns/worker.py": "", "app/web/web_sync.py": "",
+            "app/questions/questions.py": "", "app/clicks/cards.py": "", "app/butler/butler.py": "",
+            "app/panels/pins.py": "", "app/launch/launch.py": "", "app/turns/__init__.py": "",
+            "app/topics.py": "from covey.app.nodes import devices\nfrom covey.app import unified\n",
+            "app/unified.py": "from covey.app.web import web_sync\n", "app/app.py": "",
+            "app/web/web_ops.py": "from covey.app.turns import worker\nfrom covey.app import app, topics\n",
+            "app/clicks/__init__.py": "", "app/turns/x.py": "from covey.app.clicks import not_a_module\n"}
+        self.assertEqual(upward_imports(sources), {
+            "app/nodes/a.py -> app/turns/worker.py", "app/nodes/a.py -> app/web/web_sync.py",
+            "app/nodes/a.py -> app/questions/questions.py", "app/nodes/a.py -> app/clicks/cards.py",
+            "app/nodes/a.py -> app/butler/butler.py",
+            "app/topics.py -> app/nodes/devices.py", "app/turns/x.py -> app/clicks/__init__.py"})

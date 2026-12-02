@@ -1,4 +1,4 @@
-"""网页上点一下就升级 (app/self_upgrade.py, data contract v39; T778): the upgrader the installer sets up (``<data home>/upgrade.json``),
+"""网页上点一下就升级 (app/panels/self_upgrade.py, data contract v39; T778): the upgrader the installer sets up (``<data home>/upgrade.json``),
 its check kept and turned into the ``upgrade`` item the page draws, the upgrade started in a session of its own whose end is written
 for the next Bridge, the ``upgrade`` operation, and nothing at all without an upgrader (no thread, no ``upgrade`` in ``ops``)."""
 from __future__ import annotations
@@ -14,10 +14,10 @@ from types import SimpleNamespace
 from unittest import TestCase, mock
 
 from test_web_sync import WebCase
-from covey.app import self_upgrade
-from covey.app.self_upgrade import SelfUpgrade
-from covey.app.web_ops import Ops
-from covey.app.web_settings import page_ops
+from covey.app.panels import self_upgrade
+from covey.app.panels.self_upgrade import SelfUpgrade
+from covey.app.web.web_ops import Ops
+from covey.app.web.web_settings import page_ops
 
 STATUS = {"live": "aaaaaaaa-bbbbbbbb", "latest": "aaaaaaaa-cccccccc", "bridge": True,
           "web": {"kind": "app", "current": False, "manual": False}, "count": 2,

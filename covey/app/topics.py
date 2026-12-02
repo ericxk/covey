@@ -77,7 +77,7 @@ class Topics:
 
     def refuse_retired(self, ctx, event, topic_id) -> bool:
         """Whether ``topic_id`` is a frozen topic (core/topics.py retired_topic); then ``event`` (a message or a click in
-        it) got its notice (app/task_controls.py retired_action) and nothing else happens: no history, no job, no card
+        it) got its notice (app/clicks/task_controls.py retired_action) and nothing else happens: no history, no job, no card
         write."""
         if not retired_topic(ctx.state_dir, topic_id):
             return False

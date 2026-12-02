@@ -10,11 +10,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support.world import UnifiedCase
-from covey.app import worker
+from covey.app.turns import worker
 from covey.app.memory import knowledge_collect, memory_collect
 from covey.app.proxy import owner_send
 from covey.app.app import BridgeApp
-from covey.app.runner_spawn import dump_job, load_job
+from covey.app.turns.runner_spawn import dump_job, load_job
 from covey.core import turn_source
 from covey.core.harness import HarnessCapabilities
 from covey.core.jobs import BridgeReplyJob, find_job_record, record_bridge_job_state, upsert_job_record
@@ -23,7 +23,7 @@ from covey.core.turn_source import ASK, HANDOVER, LEGACY, MALFORMED, OWNER, REPL
 REPO = Path(__file__).resolve().parent.parent
 FULL = HarnessCapabilities(read_only=True, collab=True)
 NEW_KINDS = frozenset({"relay", "lead", "wake", "answer", "answer_for"})  # WAVE12 C1: read and run from W1-0, stamped later.
-ALL_KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, *NEW_KINDS, "schedule"})  # 周期任务 (T991): app/schedules.py queues it.
+ALL_KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, *NEW_KINDS, "schedule"})  # 周期任务 (T991): app/panels/schedules.py queues it.
 
 
 def asked(**extra):
@@ -300,7 +300,7 @@ class RecordsAndHandoffTest(unittest.TestCase):
 
 
 class BridgeGateTest(UnifiedCase):
-    """app/job_dispatch.py refuse_source: the Bridge's side of the handoff."""
+    """app/turns/job_dispatch.py refuse_source: the Bridge's side of the handoff."""
 
     def queued(self, mid):
         self.receive(mid, "initial")
@@ -321,7 +321,7 @@ class BridgeGateTest(UnifiedCase):
         app, job = self.queued(mid)
         job.turn_source = source
         said = len(self.said())
-        with mock.patch("covey.app.job_dispatch.check_or_raise") as check, \
+        with mock.patch("covey.app.turns.job_dispatch.check_or_raise") as check, \
              mock.patch.object(BridgeApp, "process_reply_job", autospec=True) as process, \
              mock.patch.object(app.controls, "show_recovery_card") as recovery:
             self.app.process_reply_job(job, self.ctx)
@@ -343,7 +343,7 @@ class BridgeGateTest(UnifiedCase):
                 _, job = self.queued(mid)
                 if source:
                     job.turn_source = source
-                with mock.patch("covey.app.job_dispatch.check_or_raise"), \
+                with mock.patch("covey.app.turns.job_dispatch.check_or_raise"), \
                      mock.patch.object(BridgeApp, "process_reply_job", autospec=True) as process:
                     self.app.process_reply_job(job, self.ctx)
                 self.assertEqual(process.call_count, 1)
@@ -352,7 +352,7 @@ class BridgeGateTest(UnifiedCase):
         # W1-0 runs it before any release stamps it (an older release cancels it: refusal NOT_RUN).
         _, job = self.queued("relayed")
         job.turn_source = hand_on("relay")  # As the next release writes it: an older release reads only the dict.
-        with mock.patch("covey.app.job_dispatch.check_or_raise"), \
+        with mock.patch("covey.app.turns.job_dispatch.check_or_raise"), \
              mock.patch.object(BridgeApp, "process_reply_job", autospec=True) as process:
             self.app.process_reply_job(job, self.ctx)
         self.assertEqual(process.call_count, 1)
@@ -379,7 +379,7 @@ class BridgeGateTest(UnifiedCase):
 
 
 class RunnerGateTest(unittest.TestCase):
-    """app/worker.py: the task runner's own release checks what it runs."""
+    """app/turns/worker.py: the task runner's own release checks what it runs."""
 
     def run_job(self, source):
         job = SimpleNamespace(topic_id="t5", chat_id="oc_1", job_id=8, message_id="collab-c1-1", kind="chat",

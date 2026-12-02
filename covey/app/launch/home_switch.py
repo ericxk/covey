@@ -1,5 +1,5 @@
 """更改主目录 at the Bridge (docs/operations.md 换主目录; docs/web.md 数据约定 v54): the web page's ``home_check``, ``home_set`` and
-``home_switch_cancel`` (app/web_settings.py), the change's steps, and the new Bridge's look at itself. The record is
+``home_switch_cancel`` (app/web/web_settings.py), the change's steps, and the new Bridge's look at itself. The record is
 core/home_switch.py's <state>/home-switch.json; the manifest is changed only by service/manager.py ``move_home``.
 
 - ``home_check``: core/home.py ``check_home`` of the path (read only, a probe file written and removed), kept as a ``checked``
@@ -522,7 +522,7 @@ class HomeSwitch:
 
     def tell(self, ctx, found) -> bool:
         """The owner's line for the ended change ``found`` in the private chat, once (``told``). Whether it went."""
-        from covey.app import pins
+        from covey.app.panels import pins
         chat = self.runtime.access.owner_chat()
         if not chat:
             return False

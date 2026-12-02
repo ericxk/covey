@@ -1,5 +1,5 @@
 """How a butler turn ends on its task card (docs/butler.md 一次请求一张卡), for the turns whose Traits say
-``answers_in_place`` (the butler's); app/turn_delivery.py TurnDelivery asks. Normal
+``answers_in_place`` (the butler's); app/turns/turn_delivery.py TurnDelivery asks. Normal
 topics never get here.
 
 - ``answers_in_place``: a finished turn's verified, saved reply (rule 5) is the task card's body, and no answer card
@@ -67,7 +67,7 @@ def _data(record) -> dict:
 
 def routes(state_dir, job_key, slim=False) -> list[str]:
     """One line per topic the job ``job_key`` opened, forked or handed over, oldest first; [] when none. On a slim
-    card (``slim``, app/task_card.py StreamingReply.slim) a line it opened or handed over leads with ↪, and one
+    card (``slim``, app/clicks/task_card.py StreamingReply.slim) a line it opened or handed over leads with ↪, and one
     handed over names the topic's title and the butler's note to it (topic_send's ``note``, when its record
     keeps one)."""
     rows = []
@@ -189,7 +189,7 @@ def answers_in_place(delivery, final_card, display_text) -> bool:
     if (on_card == placement.ROUTES
             and not routes(ctx.state_dir, job_key(job.message_id, job.job_id))):
         # Its card is in the owner's message's thread: the answer goes to the top level as a message of its own,
-        # with a "你问" link (app/turn_delivery.py TurnDelivery.send); the card says the conclusion's lead.
+        # with a "你问" link (app/turns/turn_delivery.py TurnDelivery.send); the card says the conclusion's lead.
         return False
     try:
         slim = getattr(job.progress, "slim", False)
@@ -291,7 +291,7 @@ def hook_topics(delivery) -> None:
     reaction is all it shows), a small reply naming each topic that was there it went to, "→ T53「标题」 ›", each
     opening its thread. A quote at the chat's top level, not a
     thread under his message (提问不开串); a reply quoting it goes to the topic when there is one. Never raises."""
-    from covey.app.answer_cards import owner_message
+    from covey.app.turns.answer_cards import owner_message
     from covey.cards.answer_card import hook_card
     from covey.core.topics import route_message
 
@@ -336,7 +336,7 @@ def react_end(delivery) -> None:
 def supplements(state_dir, job) -> list[dict]:
     """The owner's messages the job took as supplements (its delivery records, merged into its request or sent to
     it), oldest first; not those it refused (they queued as the next turn) or the owner withdrew, nor the Bridge's own
-    (``internal``, app/interaction.py's tool reminder). ``job``: the job,
+    (``internal``, app/clicks/interaction.py's tool reminder). ``job``: the job,
     or its record (job_key, job_id, topic_id)."""
     if isinstance(job, dict):
         key, job_id, topic, since = job.get("job_key") or job.get("message_id"), job.get("job_id"), job.get("topic_id"), 0

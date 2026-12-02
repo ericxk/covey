@@ -1,10 +1,10 @@
-"""The page's 记忆 keys (data contract v45, app/web_memory.py Center, app/web_sync.py push_memory_center): every memory:* key
+"""The page's 记忆 keys (data contract v45, app/web/web_memory.py Center, app/web/web_sync.py push_memory_center): every memory:* key
 built from the one store has the fields and the types of its golden sample (tests/golden/web_memory_v43.json, v45's shape),
 key by key, and nothing of 体检, the previews, the imports or the rooms; the change sentinel is the one file stat'ed; a key
 whose rev did not change is not sent again, and what a turn did with an entry never moves one; a key gone is taken back
 (SyncDeleted), an older release's previews and import pages too; the old ``memory`` key (v37) still goes alone; the log
 leaves out the Bridge's own notes of the owner's answers; a decision says the T number it was asked in; and the 15 actions
-of a ``memory_edit`` with ``v: 43`` (app/web_ops.py) each change the store as the receipt says, with the operation's id as
+of a ``memory_edit`` with ``v: 43`` (app/web/web_ops.py) each change the store as the receipt says, with the operation's id as
 the undo token (import and ignore refused). Package M2's functions (core/memory_review.py decide/decide_all) are taken when
 they have the agreed signatures: stand-ins of the same signatures show it."""
 from __future__ import annotations
@@ -21,9 +21,9 @@ from unittest import mock
 from support.records import state_dir, write_job, write_topic
 from test_web_sync import WebCase
 
-from covey.app import web_memory
-from covey.app import web_sync as web_sync_mod
-from covey.app.web_ops import Ops
+from covey.app.web import web_memory
+from covey.app.web import web_sync as web_sync_mod
+from covey.app.web.web_ops import Ops
 from covey.core import memory as core_memory
 from covey.core import memory_review, memory_usage, memstore, principles, project_memory, projects, web_sync
 
@@ -348,7 +348,7 @@ class StampTest(Case):
 
 
 class ActionsTest(Case):
-    """The 15 actions, each through app/web_ops.py as the page sends them, with the operation's id as the undo token."""
+    """The 15 actions, each through app/web/web_ops.py as the page sends them, with the operation's id as the undo token."""
 
     def setUp(self):
         super().setUp()
@@ -523,9 +523,9 @@ class IntegratedM2Test(Case):
         self.assertIsNone(next((e for e in memstore.entries(self.state) if "部署到演示机" in e.text), None))  # 不要: not written.
 
     def test_a_turns_memory_reads_m2s_memory_ids(self):
-        """A turn's ``memory`` on the page (app/web_turns.py memory_of): app/memory/memory_turn.py writes ``memory_ids`` as
+        """A turn's ``memory`` on the page (app/web/web_turns.py memory_of): app/memory/memory_turn.py writes ``memory_ids`` as
         {n: the short code, ref, scope, kind, by}; their codes are the turn's, not the dicts' str (T870, CUA C13)."""
-        from covey.app import web_turns
+        from covey.app.web import web_turns
         self.seed()
         rule = memstore.find(self.state, self.rule.ref)
         record = {"memory_ids": [{"n": rule.code, "ref": rule.ref, "scope": "global", "kind": "rule", "by": "owner"},
@@ -539,7 +539,7 @@ class IntegratedM2Test(Case):
     def test_what_a_turn_used_names_its_own_code_not_the_carried_one_at_its_place(self):
         """T870 Wave 3.5 (both reviews' P0, CUA C13): ``used`` and ``codes`` were two lists the page paired by position; a
         turn that used the last entry it carried showed the first one's code. Each used one names its own code now."""
-        from covey.app import web_turns
+        from covey.app.web import web_turns
         made = [memstore.add(self.state, kind="rule", scope="global", text=f"第{n}条：提交前先跑测试{n}", title=f"规矩{n}")
                 for n in range(3)]
         record = {"memory_ids": [{"n": e.code, "ref": e.ref, "scope": "global", "kind": "rule", "by": "owner"} for e in made],
@@ -741,7 +741,7 @@ class CenterRaceTest(WebCase):
 
 
 def web_sync_error():
-    from covey.app.web_push_client import WebError
+    from covey.app.web.web_push_client import WebError
     return WebError("refused")
 
 
@@ -949,7 +949,7 @@ if __name__ == "__main__":
 
 
 class EnvSuggestionTest(Case):
-    """A5 (DESIGN 2.4、3.3、6.8): an AGENTS.md 建议 (待审核 of type env) as the page reads it and decides it through app/web_ops.py:
+    """A5 (DESIGN 2.4、3.3、6.8): an AGENTS.md 建议 (待审核 of type env) as the page reads it and decides it through app/web/web_ops.py:
     counted for the 工作空间's badge, written into the home's AGENTS.md (the hash the page previewed, the old text kept, the entry
     it came from voided), 改记进记忆 past that one gate, 不要, and 撤销 that puts AGENTS.md back."""
 

@@ -70,7 +70,7 @@ class Clicks:
         return self.proposal_click(ctx, chat, event, raw, message)
 
     def open_settings(self, ctx, chat, raw, event_id) -> str:
-        """换辅助模型 or 看诊断 under a failed 整理: the 设置 card on 配置 with 辅助模型 open, or on 诊断 (app/settings_hub.py)."""
+        """换辅助模型 or 看诊断 under a failed 整理: the 设置 card on 配置 with 辅助模型 open, or on 诊断 (app/panels/settings_hub.py)."""
         from covey.cards.butler_panel import ASSIST_PART
         from covey.cards.settings_hub import CONFIG, DOCTOR
         hub = getattr(getattr(self.runs, "env", None), "settings", None)

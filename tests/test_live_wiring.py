@@ -1,4 +1,4 @@
-"""The 本机实时通道 wired in (app/live.py): a runner's record write reaches the Bridge's memory with its catch-up stuck on
+"""The 本机实时通道 wired in (app/turns/live.py): a runner's record write reaches the Bridge's memory with its catch-up stuck on
 the disk, the Bridge's own write is in memory before its listeners hear, and with the channel off nothing starts."""
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import REPO
-from covey.app import live
+from covey.app.turns import live
 from covey.core import file_cache, live_channel
 from covey.core.jobs import upsert_job_record
 from covey.core.store import directory_store, listen, unlisten
@@ -131,7 +131,7 @@ class RunnerTraceTest(WiringCase):
 
 class SignalTest(WiringCase):
     def test_a_runners_signal_wakes_the_watch_of_its_run_directory(self):
-        from covey.app import detached
+        from covey.app.turns import detached
         hub = self.start()
         event = live.waiter("om_sig")
         sender = live_channel.Sender(self.state)
@@ -225,6 +225,16 @@ class OffTest(WiringCase):
         self.assertTrue(hub.receiver.path.exists())
         live.stop_hub()
         self.assertIsNotNone(live.start_hub(self.state, self.logs.append))
+
+
+class ReleaseRootTest(unittest.TestCase):
+    """runner.py and live.py find the release's root by their depth under it (app/turns/ since app/ was split)."""
+
+    def test_the_release_a_runner_runs_and_names_is_the_checkouts_root(self):
+        from covey.app.turns import runner
+        self.assertEqual(runner.RELEASE, REPO)
+        self.assertTrue((runner.RELEASE / "bin" / "covey_bridge.py").is_file())  # A prestarted runner's Bridge script.
+        self.assertEqual(live.RELEASE, REPO.name)
 
 
 if __name__ == "__main__":

@@ -10,9 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from covey.app.cards import STOPPING
-from covey.app.task_card import StreamingReply
-from covey.app.recovery_cards import recovery_card
+from covey.app.clicks.cards import STOPPING
+from covey.app.clicks.task_card import StreamingReply
+from covey.app.turns.recovery_cards import recovery_card
 from covey.cards.review import stopped_sentence
 from covey.cards.task_status import status_markdown
 from covey.cards.ui import state_pill
@@ -68,7 +68,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         # looked at the stop; Claude ran on. The stop SIGTERMs the backend's group once HARD_STOP_AFTER has passed.
         import signal
         import subprocess
-        from covey.app import task_controls
+        from covey.app.clicks import task_controls
         job, ctx = self.running_with_card()
         job.backend_process = subprocess.Popen(["sleep", "30"], start_new_session=True)
         self.addCleanup(lambda: job.backend_process.poll() is None and job.backend_process.kill())
@@ -79,7 +79,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         self.assertTrue(any("SIGTERM job=#" in line for line in self.logs), self.logs)
 
     def test_a_backend_that_ended_gets_no_signal(self):
-        from covey.app import task_controls
+        from covey.app.clicks import task_controls
         process = mock.Mock(**{"poll.return_value": 0})
         with mock.patch.object(task_controls, "signal_group") as signal_group:
             timer = task_controls.hard_stop_later(SimpleNamespace(job_id=1, backend_process=process), self.logs.append, 0.01)
@@ -160,7 +160,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         self.assertEqual([c.path.rsplit("/", 1)[-1] for c in lark.calls], ["batch_update", "answer", "activity"])
 
     def test_the_queued_text_is_never_cleared_over_an_answer(self):
-        from covey.app.interaction import _show_answer_snapshot
+        from covey.app.clicks.interaction import _show_answer_snapshot
         job, ctx = self.running_with_card()
         job.body_clear_pending = True
         with FakeCardKit() as lark:
@@ -175,7 +175,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
     def test_an_empty_answer_so_far_leaves_the_body_blank(self):
         # T182 #1128: Claude's empty snapshot at each tool start wrote 正在处理… under a status line
         # that already said 执行中.
-        from covey.app.interaction import _show_answer_snapshot
+        from covey.app.clicks.interaction import _show_answer_snapshot
         job, ctx = self.running_with_card()
         with FakeCardKit() as lark:
             _show_answer_snapshot(self.app.cards, ctx, job, {"text": ""})
@@ -185,7 +185,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
     def test_a_streamed_answer_over_the_cards_size_still_lets_the_run_end_on_the_card(self):
         # #1150 (T202): 5,000 numbers streamed, PATCH …/elements/answer refused three times with 200860
         # card over max size, the card disabled and the top stuck at 执行中 · 已运行 33 秒.
-        from covey.app.interaction import _show_answer_snapshot
+        from covey.app.clicks.interaction import _show_answer_snapshot
         from covey.feishu.transport import Failure, set_failure
         job, ctx = self.running_with_card()
 
@@ -724,7 +724,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
 
     def test_a_card_with_the_time_tile_does_not_say_its_time_again_once_answered(self):
         # The owner, 2026-11-04 17:54 (T386): ↪ 已回答 → #2794 · 用时 13 分 24 秒 under a 用时 13分24秒 tile.
-        from covey.app.recovery_cards import DASHBOARD_SINCE, answered_line
+        from covey.app.turns.recovery_cards import DASHBOARD_SINCE, answered_line
         record = {"job_id": 5, "elapsed_seconds": 804, "created_at": "2026-11-04T09:00:00Z"}
         self.assertGreater(record["created_at"], DASHBOARD_SINCE)
         self.assertEqual(answered_line(record, 6, self.root), "↪ 已回答 → #6")
@@ -771,7 +771,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         self.assertEqual(written, {"activity": " ", "activity_more": STALE_NOTE})
         # A card sent before it had activity_more: CardKit refuses the batch, and the line goes whole in activity.
         with FakeCardKit(side_effect=[None, {"code": 0}]) as lark:
-            with mock.patch("covey.app.record_cards.last_failure", return_value=Failure("api_rejected", code="300309")):
+            with mock.patch("covey.app.turns.record_cards.last_failure", return_value=Failure("api_rejected", code="300309")):
                 self.assertTrue(self.app.cards.set_record_activity(ctx, record, STALE_NOTE))
         self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls],
                          [("POST", "batch_update"), ("PATCH", "activity")])
@@ -779,7 +779,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         self.assertLess(lark.calls[0].data["sequence"], lark.calls[1].data["sequence"])
 
         with FakeCardKit(side_effect=[None]) as lark:  # It may have landed (a timeout): nothing written after it.
-            with mock.patch("covey.app.record_cards.last_failure", return_value=Failure("network_timeout", True, True)):
+            with mock.patch("covey.app.turns.record_cards.last_failure", return_value=Failure("network_timeout", True, True)):
                 self.assertFalse(self.app.cards.set_record_activity(ctx, record, STALE_NOTE))
         self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls], [("POST", "batch_update")])
 
@@ -909,7 +909,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
     def test_an_unsent_stop_notice_is_no_result_and_the_interrupted_task_continues(self):
         # T331 #2407: its runner read the container's SIGTERM as 停止. The card offered only 重新投递结果,
         # which resent the notice and ended the task as stopped; the next click found nothing to retry.
-        from covey.app.outbox import retry_label
+        from covey.app.turns.outbox import retry_label
         ctx, notice, record = self.stopped_while_sending()
         self.assertEqual((record["status"], record["final_text"], retry_label(record)), ("interrupted", None, "检查并继续"))
         self.app.controls.task_action(ctx, {"chat_id": "oc_chat", "event_id": "retry", "action_value": {
@@ -919,7 +919,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         self.assertNotIn(notice, [c.args[2] for c in self.app.messenger.send_message.call_args_list])
 
     def test_a_stop_the_user_asked_for_keeps_its_unsent_notice(self):
-        from covey.app.outbox import retry_label
+        from covey.app.turns.outbox import retry_label
         _, notice, record = self.stopped_while_sending(cancel_requested_by="card")
         self.assertEqual((record["status"], record["final_text"], retry_label(record)),
                          ("interrupted", notice, "重新投递结果"))
@@ -999,8 +999,8 @@ class TurnBodyTest(unittest.TestCase):
 
     def finish(self, status, text, *, proxy=False, question=False, topic_label="", taken=True, timed=""):
         """(cards, job) once the turn's card was finished."""
-        from covey.app.cards import Cards
-        from covey.app.turn_delivery import TurnDelivery
+        from covey.app.clicks.cards import Cards
+        from covey.app.turns.turn_delivery import TurnDelivery
         cards = mock.Mock()
         cards.render_stream_final = lambda job, note, **kwargs: note
         # The preview is computed in Cards alone (rule 3): the real method, on this mock.
@@ -1013,21 +1013,21 @@ class TurnBodyTest(unittest.TestCase):
         delivery = TurnDelivery(job, SimpleNamespace(), turn, prefix="p", cards=cards, runtime=mock.Mock(),
                                 artifacts=None, questions=None, steering=None, record_job_state=mock.Mock(),
                                 send_text=mock.Mock())
-        with mock.patch("covey.app.turn_delivery.close_streaming_reply_async"), \
-                mock.patch("covey.app.turn_delivery.proxy_topic", return_value=proxy):
+        with mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"), \
+                mock.patch("covey.app.turns.turn_delivery.proxy_topic", return_value=proxy):
             delivery.finish_card(True, status, {}, reply is not None, question)
         return cards, job
 
     def test_a_dashboard_card_has_its_lead_under_a_bold_conclusion(self):
         # The A 仪表盘 sample: 「结论」 over the lead, which is under the status line and the tiles already.
-        from covey.app.turn_delivery import TurnDelivery
+        from covey.app.turns.turn_delivery import TurnDelivery
         turn = SimpleNamespace(status="done", verified_delivery=SimpleNamespace(text="## 迁移有两种做法\n先说第一种。"),
                                verified_outcome=SimpleNamespace(notice=lambda: ""))
         job = SimpleNamespace(progress=SimpleNamespace(dashboard=True), job_id=7)
         delivery = TurnDelivery(job, SimpleNamespace(), turn, prefix="p", cards=mock.Mock(), runtime=mock.Mock(),
                                 artifacts=None, questions=None, steering=None, record_job_state=mock.Mock(),
                                 send_text=mock.Mock())
-        with mock.patch("covey.app.turn_delivery.proxy_topic", return_value=False):
+        with mock.patch("covey.app.turns.turn_delivery.proxy_topic", return_value=False):
             self.assertEqual(delivery.delivered_note(), ("**结论**\n迁移有两种做法", "迁移有两种做法"))
 
     def test_a_turn_that_asked_leads_with_what_it_said_too(self):
@@ -1103,7 +1103,7 @@ class RedeliveryKeyTest(unittest.TestCase):
         return keys, files, said
 
     def test_every_click_sends_the_same_message_under_one_key(self):
-        from covey.app.outbox import REDELIVER_LABEL, retry_label
+        from covey.app.turns.outbox import REDELIVER_LABEL, retry_label
         self.assertEqual(retry_label(find_job_record(self.ctx.state_dir, "job-k")), REDELIVER_LABEL)
         keys, _, said = self.clicks("ev-click-1", "ev-click-2")
         self.assertEqual(len(keys), 2)
@@ -1111,7 +1111,7 @@ class RedeliveryKeyTest(unittest.TestCase):
         self.assertEqual(said, ["结果仍未能发送，请稍后重试。"] * 2)
 
     def test_a_send_that_may_have_landed_is_not_sent_again_as_a_file_and_says_so(self):
-        from covey.app.redelivery import REDELIVERY_UNCONFIRMED
+        from covey.app.turns.redelivery import REDELIVERY_UNCONFIRMED
         keys, files, said = self.clicks("ev-click-1", ambiguous=True)
         self.assertEqual((len(keys), files, said), (1, [], [REDELIVERY_UNCONFIRMED]))
 

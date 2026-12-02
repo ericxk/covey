@@ -9,7 +9,7 @@ from test_dispatch_cards import CHAT
 from test_project_tidy import TidyCase
 from covey.app.project import project_sorter as sorter
 from covey.app.butler.track_judge import Failed
-from covey.app.web_ops import Ops
+from covey.app.web.web_ops import Ops
 from covey.core import project_proposals as proposals
 from covey.core.state import write_json
 

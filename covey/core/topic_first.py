@@ -4,7 +4,7 @@ only the one who joins several interlocking lines up, behind one switch while it
 What it turns on, each read where its feature is:
 - a topic's turns: the Harness's own subagents for independent read-only work, asking by what a wrong guess would cost, a
   second model's look through 协作 or the butler (core/checkpoint.py);
-- a project's topics may ask for 到点回来看 like an ordinary topic (app/revisits.py);
+- a project's topics may ask for 到点回来看 like an ordinary topic (app/panels/revisits.py);
 - the butler opens a project only for an end with several interlocking lines (core/butler_tool_specs.py, app/prompts.py);
 - the lead's rules: lines joined up, the owner's words passed on, one kick-off card, a single line handed back as an ordinary
   topic (app/project/project_lead.py, app/project/project_tools.py);

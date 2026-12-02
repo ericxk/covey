@@ -9,7 +9,7 @@ where the full report is. A row's mark: ``✓`` fine, ``✗`` a fault, ``!`` to 
 
 Only the report's fields are read: nothing is asked of a process, a model or Feishu here, and no value of an environment
 variable is shown but the switches' (core/switches.py ``shown`` already hides what may be a secret). The 设置 card's 诊断 tab
-(app/doctor_panel.py, cards/doctor_card.py) says the same parts for one bot in the same words. Standard library only, and
+(app/panels/doctor_panel.py, cards/doctor_card.py) says the same parts for one bot in the same words. Standard library only, and
 core/text.py's ``day_clock`` (standard library only too).
 """
 from __future__ import annotations
@@ -202,7 +202,7 @@ def storage_rows(storage, state, log) -> list:
 
 
 def live_rows(channel, log) -> list:
-    """The 本机实时通道's rows (app/live.py snapshot): [] when it is off; one line of what it carried, and one for a record
+    """The 本机实时通道's rows (app/turns/live.py snapshot): [] when it is off; one line of what it carried, and one for a record
     directory whose catch-up from the disk has been stuck a while (the pages still move by the channel meanwhile)."""
     if not channel:
         return []

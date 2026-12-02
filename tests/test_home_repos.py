@@ -1,5 +1,5 @@
 """The home (core/home.py), the repo map and the ``covey repo`` command (core/repomap.py), the repositories a topic uses
-(core/topic_repos.py, app/repos_turn.py), the turn's home block and environment (app/home_turn.py), a diff across
+(core/topic_repos.py, app/turns/repos_turn.py), the turn's home block and environment (app/turns/home_turn.py), a diff across
 repositories (core/diff.py) and a Codex turn's writable roots (backends/codex/appserver.py)."""
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from unittest import mock
 
 from support import make_context
 from support.git import commit_all, init_git_repo, run_git
-from covey.app import home_turn, repos_turn, runner
+from covey.app.turns import home_turn, repos_turn, runner
 from covey.backends.codex import appserver
 from covey.core import home, repomap, topic_repos
 from covey.core.diff import NO_BASE, capture_job_diff_snapshot, finalize_job_diff, missing_in_repos
@@ -1520,7 +1520,7 @@ class MultiRepoDiffTest(Sandbox):
     def test_each_repository_of_the_topic_is_asked_once_and_the_home_not_at_all(self):
         """The commit lookup asked its first COMMIT_DIRS directories: the home (no repository) the first, each
         repository's worktree and its checkout two more, so the fourth repository's commit read as missing (T1128)."""
-        from covey.app import answer_cards
+        from covey.app.turns import answer_cards
         repos = [make_repo(self.home / name) for name in ("a", "b", "c", "relay")]
         entries = []
         for repo in repos[:3]:

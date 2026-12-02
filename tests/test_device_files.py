@@ -18,7 +18,8 @@ from support import make_context, make_job
 from support.device_guard import DeviceGuard
 from support.fake_device import FakeDevice
 
-from covey.app import artifact_policy, artifacts, turn_images
+from covey.app import artifact_policy, artifacts
+from covey.app.turns import turn_images
 from covey.app.nodes import device_files
 from covey.core.checkpoint import artifact_paths
 from covey.app.artifact_policy import SENSITIVE_NAMES, artifact_key, config_path, drive_paths, resolve_artifact
@@ -508,7 +509,7 @@ class ImageTest(Fixture):
 
 class TheBoxTest(Fixture):
     def test_the_input_output_box_of_a_device_job_has_no_file_of_the_device_in_it(self):
-        from covey.app import answer_cards
+        from covey.app.turns import answer_cards
 
         job = make_job(job_id=7, message_id="om_job", workspace_label="gpu1-proj", model="m", effort="high",
                        checkpoint_path=str(self.root / "cp.json"))

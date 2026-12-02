@@ -1,5 +1,5 @@
 """专项记忆的底座 (docs/projects.md 专项记忆与资料库; core/project_memory.py, core/memory.py, app/project/project_context.py,
-app/project/project_lead.py, app/web_collect.py): three faults it once had and must not have again, and the file older releases read.
+app/project/project_lead.py, app/web/web_collect.py): three faults it once had and must not have again, and the file older releases read.
 
 - An answered question card was one line, each question cut to 70 characters and each answer to 50, the whole cut to 200: the
   conditions in a question were lost, the last questions' answers too, and nothing led back to the question. Now each question
@@ -29,7 +29,7 @@ from support import legacy_memory
 from covey.app.project import project_context, project_lead, project_tools
 from covey.app.memory import memory_turn
 from covey.app.prompts import PROJECT_PART_HEADS
-from covey.app.web_collect import Collector
+from covey.app.web.web_collect import Collector
 from covey.core import butler
 from covey.core import memory as core_memory
 from covey.core import memstore, project_memory, projects

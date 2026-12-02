@@ -970,7 +970,7 @@ class UpgraderTest(InstallerCase):
         self.assertEqual(written, {"by": "covey", "status": [script, "--status", "--json", "--state-dir", state],
                                    "run": [script, "--state-dir", state]})
         self.assertEqual(json.loads((ins.service_state() / "upgrade.json").read_text()), written)
-        from covey.app import self_upgrade
+        from covey.app.panels import self_upgrade
         self.assertIsNotNone(self_upgrade.config(self.data))  # What the Bridge accepts.
 
     def test_a_second_bot_of_the_data_home_leaves_the_first_one_s_upgrader(self):
@@ -985,7 +985,7 @@ class UpgraderTest(InstallerCase):
         self.assertEqual(json.loads((self.data / "upgrade.json").read_text()), theirs)
         mine = json.loads((ins.service_state() / "upgrade.json").read_text())
         self.assertEqual(mine["run"][-2:], ["--state-dir", str(ins.service_state())])
-        from covey.app import self_upgrade
+        from covey.app.panels import self_upgrade
         self.assertEqual(self_upgrade.config(self.data, ins.service_state())["run"], mine["run"])
         self.assertEqual(self_upgrade.config(self.data, first)["run"], theirs["run"])
 

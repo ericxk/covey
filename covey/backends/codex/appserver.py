@@ -412,7 +412,7 @@ def run_appserver(request, env):
         if finished:
             event("turn_finished", {}, rpc)
         if status == "failed" and getattr(rpc, "turn_error", None) is not None:
-            # Only the run's log hears Codex's own words (app/runs.py); the card shows them too, secrets hidden (said_words).
+            # Only the run's log hears Codex's own words (app/turns/runs.py); the card shows them too, secrets hidden (said_words).
             event("backend_failure", {"status": status, "code": code, "stage": "turn",
                                       "stderr": logged_words(rpc.turn_error)}, rpc)
     except JobCancelled as exc:

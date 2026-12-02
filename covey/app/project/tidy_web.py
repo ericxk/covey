@@ -49,7 +49,7 @@ class WebSide:
     def stamps(self) -> tuple:
         """When the runs and the proposals last changed (their folders' mtimes: every write is a rename into them), the newest
         run record's mtime and the reading's progress (done, total), so the web page's 整理专项 is built again only then
-        (app/web_sync.py push_tidy) and follows a 整理 as it reads."""
+        (app/web/web_sync.py push_tidy) and follows a 整理 as it reads."""
         found = []
         runs = proposals.folder(Path(self.env.state_dir)) / "runs"
         for folder in (runs, proposals.proposals_dir(Path(self.env.state_dir))):
@@ -149,7 +149,7 @@ class WebSide:
         return {"proposals": shown, "running": running, "updated_at": now, **({"last_run": last} if last else {})}
 
     def decide(self, pid, choice) -> tuple:
-        """好 (``choice`` "ok") or 不用 ("decline") on one suggestion, from the web page (app/web_ops.py ``tidy_decide``): through the
+        """好 (``choice`` "ok") or 不用 ("decline") on one suggestion, from the web page (app/web/web_ops.py ``tidy_decide``): through the
         click of its card (a 整理专项 card's row, or a 新建 proposal's own card), which is redrawn the same. (whether it was done, the
         words: what came of it, or why nothing was done)."""
         state, pid = Path(self.env.state_dir), str(pid or "")

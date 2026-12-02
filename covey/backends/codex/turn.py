@@ -58,7 +58,7 @@ def context_of(usage):
 def codex_failure_code(error):
     """Classify known failures without publishing backend text or request data. A limit (``rate_limited``) and a
     passing server fault (``server_fault``: overloaded, a 500/502/503/504/529, a connection that failed or dropped with
-    no status) are what app/auto_retry.py retries; a refused login, a spent quota, a missing model, a bad request, a
+    no status) are what app/turns/auto_retry.py retries; a refused login, a spent quota, a missing model, a bad request, a
     policy block and every other variant never are. A connection that failed with another status stays
     ``transport_error``, as before."""
     if not isinstance(error, dict):
@@ -108,7 +108,7 @@ def said_words(error) -> str:
 
 
 def logged_words(error) -> list:
-    """``error`` for the run's log alone (app/runs.py log_backend_failure): its kind and its words, secrets hidden."""
+    """``error`` for the run's log alone (app/turns/runs.py log_backend_failure): its kind and its words, secrets hidden."""
     if not isinstance(error, dict):
         return []
     kind = error_kind(error)

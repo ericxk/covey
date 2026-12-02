@@ -1,6 +1,6 @@
 """The device channel (covey/core/device_access.py) and ``covey device`` (covey/core/device_cli.py) over a real device
 program under a temporary HOME (core/device_transport.py LocalTransport): the guards G1-G7, the audit, the jobs,
-and the turn's two ends in app/repos_turn.py. No ssh, no real device."""
+and the turn's two ends in app/turns/repos_turn.py. No ssh, no real device."""
 from __future__ import annotations
 
 import contextlib
@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from covey.app import repos_turn
+from covey.app.turns import repos_turn
 from covey.core import device_access as access
 from covey.core import device_cli, device_reap, devices
 from covey.core import device_transport as dt

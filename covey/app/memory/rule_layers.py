@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from covey.app import home_turn
+from covey.app.turns import home_turn
 from covey.app.memory import memory_turn
 from covey.app.project.project_lead import lead_rules
 from covey.app.prompts import butler_rules, constraints, memory_rules_block
@@ -83,7 +83,7 @@ def memory_chars(state_dir, *, lead=False, pool=False) -> tuple[int | None, int]
 
 def covey_chars(agent: str, who: str) -> tuple[int | None, int | None]:
     """(constraints, checkpoint contract) of ``who``'s turn on the Harness that calls itself ``agent``: the constraints with
-    the home's fixed lines (app/home_turn.py RULES), the contract as app/runs.py ``checkpoint_rules`` picks it."""
+    the home's fixed lines (app/turns/home_turn.py RULES), the contract as app/turns/runs.py ``checkpoint_rules`` picks it."""
 
     def contract():
         if who == "lead":

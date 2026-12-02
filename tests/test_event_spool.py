@@ -96,7 +96,7 @@ class Process:
 
 
 class OwnerMessages:
-    """What app/card_routing.py does first with a message: claim its id once in inbound-messages/."""
+    """What app/clicks/card_routing.py does first with a message: claim its id once in inbound-messages/."""
 
     def __init__(self, state, block=()):
         self.state, self.block = state, set(block)

@@ -21,7 +21,7 @@ question goes to the project's lead before the owner, and the owner sees it only
 - With 协作 on (COVEY_COLLAB=1), or whenever the lead names them, an answer stands on grounds the Bridge checks (``grounds``,
   docs/projects.md 分流的依据; by id or short code, the decisions of decisions.jsonl too): entries of the project's memory that the owner said and that still hold, or the owner's own
   messages in the project; the lead's notes (负责人记的) never alone, a line voided, done, superseded or only for that once
-  never; a line the owner wrote on the web page's 记一条 is his (its origin the page's operation, app/web_memory.py). The grounds go into the answer's note and its
+  never; a line the owner wrote on the web page's 记一条 is his (its origin the page's operation, app/web/web_memory.py). The grounds go into the answer's note and its
   分流记录 row, said as 你定的·规矩, 你定的·决定, 负责人记的·资料 (``ground_tag``).
 
 Rules 1 and 4 (AGENTS.md): a record is changed under its own lock (``update_question``) and nothing is sent from under it; the
@@ -81,8 +81,8 @@ def holdable(record) -> bool:
 
 
 # app/project/project_loop.py lead_free, which it sets here when it is imported (it imports this module, which may not import it
-# back: no import cycle in app/, tests/test_structure.py). Every process that delivers a question has it (app/worker.py
-# imports app/turn_delivery.py, which imports app/project/project_loop.py); unset, a lead counts as free, as before W1-A.
+# back: no import cycle in app/, tests/test_structure.py). Every process that delivers a question has it (app/turns/worker.py
+# imports app/turns/turn_delivery.py, which imports app/project/project_loop.py); unset, a lead counts as free, as before W1-A.
 LEAD_FREE = None
 
 
@@ -323,7 +323,7 @@ def reshow(env, record, now=None) -> bool:
 
 def mend(env, record) -> None:
     """The card of a ``stranded`` question went out: the task the hand-over (or a restart) marked failed for it waits for the owner's
-    answer again, as 重新投递 leaves it (app/redelivery.py). Only a task still failed on this question's form; never raises."""
+    answer again, as 重新投递 leaves it (app/turns/redelivery.py). Only a task still failed on this question's form; never raises."""
     state = Path(env.state_dir)
     try:
         job = find_job_record(state, record.get("job_key")) or {}
@@ -336,7 +336,7 @@ def mend(env, record) -> None:
 
 def show(env, record) -> bool:
     """The card of ``record`` (a question that was held and is the owner's now) sent, as its own Harness's app sends one."""
-    from covey.app.redelivery import delivery_context
+    from covey.app.turns.redelivery import delivery_context
     from covey.app.runner_ipc import show_in_runner  # Here: runner_ipc's inbox reaches back to show_here.
     state, topic, chat = Path(env.state_dir), str(record.get("topic_id")), str(record.get("chat_id"))
     token = str(record.get("token"))[:8]
@@ -495,7 +495,7 @@ def settle_closed(env) -> None:
 def owner_spoke(env, topic, chat) -> None:
     """The owner wrote in ``topic``: the questions held there for the lead go to them now (their message is then the answer, or a
     note, as with any question card of the topic). A question whose answer is on its way stays with the lead. A card that cannot be
-    sent leaves the question held and the topic's old refusal (app/interaction.py). Never raises. Nothing is sent from under a lock."""
+    sent leaves the question held and the topic's old refusal (app/clicks/interaction.py). Never raises. Nothing is sent from under a lock."""
     try:
         now = time.time()
         for _, record in held_questions(Path(env.state_dir), {topic}):
@@ -754,7 +754,7 @@ def answer(env, app, ctx, chat, project, answers, event_id, found=()) -> dict:
     return {"label": label, "status": saved.get("status"), "line": line}
 
 
-ENV = None  # app/butler/butler_env.py ButlerEnv, set by ProjectLoop: non-None once the project loop is wired (app/interaction.py reads it).
+ENV = None  # app/butler/butler_env.py ButlerEnv, set by ProjectLoop: non-None once the project loop is wired (app/clicks/interaction.py reads it).
 
 
 def attach(env) -> None:

@@ -426,7 +426,7 @@ def answer_message(record, answers, feedback, notes):
 
 # 先问一句 on a 代发草稿 (T604 #13; app/proxy/owner_send.py ask): the owner's question about it, which the topic answers as its next turn
 # or in the task it runs. It decides nothing, and the card stays open.
-ASK_PREFIX = "ask-"  # Its turn's message id: app/task_controls.py leaves the task waiting for an answer as it is.
+ASK_PREFIX = "ask-"  # Its turn's message id: app/clicks/task_controls.py leaves the task waiting for an answer as it is.
 
 
 def ask_id(key, event_id):
@@ -465,7 +465,7 @@ def answer_fields(record, answers, note, owner=False):
     """The form fields 提交回答 would send for ``answers`` (question id or text -> option label, or labels for a
     multiple choice), with ``note`` as the 补充说明: ``form_answers`` the other way, for the butler's
     question_answer (app/butler/butler_tools.py, its PROXY_NOTE). ``owner``: the owner's own answer (the web page,
-    app/web_ops.py): a question without options takes the text given, a text that is no option of its question
+    app/web/web_ops.py): a question without options takes the text given, a text that is no option of its question
     is a written answer, as the card's answer box is (a written answer wins in form_answers), ``{"skip": true}``
     is 不回答此题 (the card's ``skip_i``), and with ``note`` a question left out is 不回答此题, as 提交回答 has it
     (``with_note``; ``answers`` may then be empty). ValueError says what does not fit."""

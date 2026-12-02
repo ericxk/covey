@@ -16,7 +16,7 @@ deletes them (``delete``) and marks them 常驻 (``pin``).
 Each group keeps at most GROUP_LIMIT, oldest first. ``pinned`` (常驻, absent: not) is the mark the 设置 card's older 记忆 tab
 set (gone, nothing sets it now): a pinned principle an older release marked is never left out of a turn for want of room
 (core/memory.py select, app/prompts.py principles_block); at most PINNED_LIMIT in a group were marked. ``edited`` (absent: never) is when the
-owner last changed its words on the web page (``edit``, app/web_memory.py); ``at`` stays when it was first noted.
+owner last changed its words on the web page (``edit``, app/web/web_memory.py); ``at`` stays when it was first noted.
 
 A write reads, changes and replaces the whole file (core/state.py write_json) under its shared file lock (core/locks.py,
 across processes): the Bridge's butler tools and the 设置 card. Nothing inside the lock sends to Feishu. Readers take no lock: a replace is

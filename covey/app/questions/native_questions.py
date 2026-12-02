@@ -32,7 +32,7 @@ from covey.core.topics import read_topic
 def turn_output(job):
     """What the turn wrote before it asked, in order: the text before each tool call (its 进展说明 in the trace,
     core/trace.py note; the backends move it there when a tool starts, core/steps.py AnswerNotes) and the answer
-    so far. The caller holds the job's trace lock (app/interaction.py structured_harness_event)."""
+    so far. The caller holds the job's trace lock (app/clicks/interaction.py structured_harness_event)."""
     trace = getattr(job, "tool_trace", None)
     parts = [str(step.get("detail") or "") for step in (trace.steps.values() if trace is not None else ())
              if step.get("status") == "note" and step.get("title") == "进展说明"]

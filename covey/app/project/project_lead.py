@@ -10,7 +10,7 @@ how its session lives. Only a lead topic's turn (core/butler.py ``is_lead``) com
   voided since the lead's previous turn, so a delete is gone at the next turn's start.
 - ``lead_rules``: the lead's rules in layers (identity, tools, style, the practice layer ``PRACTICE``: how a lead hands
   work out, reports and asks), then what the owner added to them (core/role_rules.py, 我的追加).
-- ``settle_session`` (app/worker.py ``_start_turn``): the session is dropped, and the pack sent again, when the previous
+- ``settle_session`` (app/turns/worker.py ``_start_turn``): the session is dropped, and the pack sent again, when the previous
   turn's conversation ended over ``RESET_TOKENS`` (a record without its size: ``REBUILD_TURNS_FALLBACK`` turns in a row),
   the topic has been idle ``RESET_IDLE`` seconds, or the model changed; why, on the turn's record (``session_rebuild_reason``).
 - ``lead_turn`` (app/butler/butler.py ``butler_turn``): the turn's context (its Bridge tools, the turn held to reading on
@@ -73,7 +73,7 @@ GOOD_ENDS = frozenset({"done", "waiting_user", "continued"})  # A turn that took
 # What the lead may do itself, on any Harness: read and search, and its Bridge tools; it changes nothing and runs no command
 # (the work is the threads'). Its turn is held to LEAD (core/harness.py): Claude Code gets Read, Grep and Glob, Codex its
 # read-only sandbox with the Bridge's tools approved, Antigravity deny rules for file writes, commands and URL reads.
-HELD_BY = (CONSULT, PROXY, READ)  # Stricter limits a turn may have already (app/tool_limits.py): they stay.
+HELD_BY = (CONSULT, PROXY, READ)  # Stricter limits a turn may have already (app/turns/tool_limits.py): they stay.
 
 # A project has no limit on its member topics at the same time, and its style no 派活 (deploys
 # that would clash queue, the topics are not held back). An older record's or project-style.json's ``spawn`` is read past.
@@ -1285,7 +1285,7 @@ def stopped_block(state_dir, record, key) -> str:
 
 def previous_turn(state_dir, topic_id, key, records=None):
     """The lead topic's last turn before ``key`` that started (its job record), or None. ``records``: the topic's job records
-    when the caller has read them (app/web_session.py), else read here."""
+    when the caller has read them (app/web/web_session.py), else read here."""
     found = [record for record in (topic_job_records(state_dir, topic_id) if records is None else records)
              if record.get("key") != key and record.get("status") not in {"waiting_workspace"}
              and (record.get("status") in ENDED or record.get("status") in {"waiting_user"} or record.get("session_id"))]
@@ -1322,7 +1322,7 @@ def rebuild(state_dir, topic_id, key, model, now=None, session_id="", records=No
     lead turn of 41 steps on a 200K conversation had read 918K, and every turn of the lead started a new session, its
     first request reading nothing from the cache; WAVE12 §1.1: 2 of agy's 34 turns without it rebuilt so). A record without
     it counts the turns in a row on ``session_id`` instead: ``REBUILD_TURNS_FALLBACK`` of them build a new one. ``records``: the
-    topic's job records when the caller has them (the web page's 会话体检, app/web_session.py), else read here."""
+    topic's job records when the caller has them (the web page's 会话体检, app/web/web_session.py), else read here."""
     from covey.app.memory.rules_sent import REBUILD_TURNS_FALLBACK
 
     last = previous_turn(state_dir, topic_id, key, records)
@@ -1362,7 +1362,7 @@ def missing_reason(state_dir, topic_id, key, binding) -> str:
 
 
 def settle_session(ctx, job, sessions, runtime, revision, session_id, now=None):
-    """(revision, session_id) a lead's turn starts with (app/worker.py ``_start_turn``): the pointer cleared when
+    """(revision, session_id) a lead's turn starts with (app/turns/worker.py ``_start_turn``): the pointer cleared when
     ``rebuild`` says so, so the turn starts a new session and the pack goes in whole. Every lead turn records why its
     session is new (``session_rebuild_reason``, one of ``REBUILD_CODES``, '' when it goes on or is the first) on its job
     record: the reason was only in its runner's log. Other topics, and a lead topic with the switch off, are not touched."""
@@ -1419,7 +1419,7 @@ def lead_turn(ctx, job, prompt, session_id, log, release, now=None):
     ctx = held(dataclasses.replace(ctx, options={**ctx.options, "mcp_config": config}))
     if job.kind != "chat":
         return ctx, prompt
-    # The rules at the system level (app/memory/rules_sent.py, app/runs.py bridge_rules) or here; the pack whole in a new session
+    # The rules at the system level (app/memory/rules_sent.py, app/turns/runs.py bridge_rules) or here; the pack whole in a new session
     # and when the turn's plan says the conversation may have lost the packs before, else three of its parts by what
     # changed since the session read them (``pack_sent``).
     from covey.app.memory import rules_sent

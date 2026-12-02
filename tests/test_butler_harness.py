@@ -2,7 +2,7 @@
 (app/butler_harness.py), the lead's app before and after its topic.json (app/project/project_loop.py lead_app, app/project/projects.py
 step_lead), the lead held to reading on every Harness that takes the Bridge's tools (core/harness.py LEAD: Claude Code's
 tools, Codex's read-only sandbox with the Bridge's tools approved, Antigravity's deny rules), refused on one that does not
-(app/tool_limits.py refusal), and the small model's callers going where the 辅助模型 (app/assist.py) puts them."""
+(app/turns/tool_limits.py refusal), and the small model's callers going where the 辅助模型 (app/assist.py) puts them."""
 from __future__ import annotations
 
 import dataclasses
@@ -16,7 +16,8 @@ from unittest import mock
 from support import make_context
 
 from support.assist import topics_with
-from covey.app import assist, butler_harness, tool_limits
+from covey.app import assist, butler_harness
+from covey.app.turns import tool_limits
 from covey.app.project import project_loop
 from covey.backends.agy.bridge import READ_ONLY_SETTINGS, AntigravityBackend
 from covey.backends.codex import appserver

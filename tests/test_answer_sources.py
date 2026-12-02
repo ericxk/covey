@@ -224,8 +224,8 @@ class AnswerRecordTest(TopicFixture, unittest.TestCase):
         self.assertFalse(job.turn_source)  # LEGACY.
 
     def test_a_relayed_turn_leaves_the_task_waiting_on_its_question(self):
-        # WAVE12 C1: app/task_controls.py acknowledge_waiting_answer asks answers_questions (a hand-on answers nothing).
-        from covey.app import task_controls
+        # WAVE12 C1: app/clicks/task_controls.py acknowledge_waiting_answer asks answers_questions (a hand-on answers nothing).
+        from covey.app.clicks import task_controls
 
         job = SimpleNamespace(message_id="main-x", chat_id="oc_chat", topic_id=self.asking.topic_id, recovery_context=None,
                               turn_source=turn_source.stamp("relay"))
@@ -428,7 +428,7 @@ class TopLevelAnswerTest(QuestionFixture, unittest.TestCase):
                                          "at_top": True}))
         from covey.core import butler as contract
 
-        patcher = mock.patch("covey.app.interaction.butler_contract.traits", return_value=contract.BUTLER)
+        patcher = mock.patch("covey.app.clicks.interaction.butler_contract.traits", return_value=contract.BUTLER)
         patcher.start()
         self.addCleanup(patcher.stop)
 

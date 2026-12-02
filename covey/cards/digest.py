@@ -1,4 +1,4 @@
-"""The digest card (app/digest.py): sent at the times the deployer set, at the top level of the owner's private chat.
+"""The digest card (app/panels/digest.py): sent at the times the deployer set, at the top level of the owner's private chat.
 It has the 看板's 夜航 look (cards/board.py, docs/ui.md 5.2) and its parts: the conclusion band (要你处理 N 件事 as of its
 time, counted as the 看板 and 手上的事 count it: core/board_read.py Asks; the most pressing topic; each state's count as a
 segment bar), then 等你 → 停住了 → 可能卡住 → 有结果没看 → 在做, each topic a topic row (cards/ui.py topic_row: its T
@@ -9,7 +9,7 @@ a record of its time) and the questions waiting over a day as one grey line of t
 (cards/overview.py stale_line), with its button 不管了 when ``dismissable``; once clicked, the line is 已撤下 N 个
 (dismissed_line), grey, with 撤销 (``cleared_taken``: what it puts back). A project a guard paused is a row of 停住了.
 
-``view`` is plain data (app/digest.py collect, tick): ``slot`` and ``since`` (epoch seconds), ``waiting``, ``running`` and
+``view`` is plain data (app/panels/digest.py collect, tick): ``slot`` and ``since`` (epoch seconds), ``waiting``, ``running`` and
 ``done`` rows as the 看板's (label, title, line, meta, url, card, tone, stuck, seen), ``older`` (results not seen that
 ended before ``since``), ``stale`` rows {topic, label, title, url}, ``pending`` (proposals), ``projects`` (the projects a guard
 paused), ``knowledge``, ``dismissable``, ``cleared`` (the labels
@@ -17,14 +17,14 @@ taken off from this card), ``web`` (the web page's address: 打开网页 on the 
 (its link in its label, a ``state`` and ``took`` in place of a line and figures, no ``tone``) is drawn the same way
 (``shaped``). ``asked``: the bot menu's 看板 of an older release (随时查看 in the title). With 话题优先 on (core/topic_first.py)
 ``progress``: the projects at work, each {id, name, url, and 进度一行: state, lead, text, next, revisit, revisit_fired,
-app/project/project_facts.py progress_line}, 等你 → 停住了 → 可能卡住 → 在做 (app/digest.py progress_view): a part 专项 after 在做, a
+app/project/project_facts.py progress_line}, 等你 → 停住了 → 可能卡住 → 在做 (app/panels/digest.py progress_view): a part 专项 after 在做, a
 topic row each (``progress_part``: its state, its name, 现在：… and the grey 下一步：… ｜ Covey 将于 23:40 自动回看; the whole row
 opens its card), as many as a part shows; a view without it (话题优先 off, an older release's) has no such part.
 
-The evening digest's own parts (app/digest.py ``daily``), each left out when the view has none: ``reached`` (本周找你 N 次：问题 a
+The evening digest's own parts (app/panels/digest.py ``daily``), each left out when the view has none: ``reached`` (本周找你 N 次：问题 a
 次、停住 b 次, cards/weekly_usage.py reached_line) and ``proxy`` ({sent, unsent}: 今天代答) as two lines after the topics,
 then ``memory_tidy`` (整理记忆, app/memory/memory_tidy.py view_of: {run, away {idle, done, foreign}, undone}): how many lines it put
-away and why, with 「撤销」 (MEMORY_KIND, ``op`` undo), and ``worktrees`` (话题 worktree, app/digest.py worktrees_view: {count, paths,
+away and why, with 「撤销」 (MEMORY_KIND, ``op`` undo), and ``worktrees`` (话题 worktree, app/panels/digest.py worktrees_view: {count, paths,
 done?}): how many topic worktrees can go, their topics ended over a day ago, with 「清掉」 (WORKTREE_KIND); once clicked, what was
 removed and what stayed (``done``: {removed, kept, gone}). A view an older release saved (``remember``, ``wanted``, a ``rules`` list in
 ``memory_tidy``) is drawn without those parts; ``review`` is the memory's 待审核 line."""
@@ -49,7 +49,7 @@ EMPTY = "{} 时没有要你处理的：没有等你的、没有在做的，{} �
 ICON = "waiting_outlined"
 
 
-ORIGIN = "digest"  # The stale line's button value's ``from`` (app/overview.py claim hands such a click on).
+ORIGIN = "digest"  # The stale line's button value's ``from`` (app/panels/overview.py claim hands such a click on).
 MEMORY_KIND = "bridge_digest_memory"  # 整理记忆's 「撤销」: ``run``, ``op`` undo (an older card's confirm and wrong are retired).
 MEMORY_TITLE = "整理记忆"
 MEMORY_AWAY = {"done": "办完的", "foreign": "别的专项的", "idle": "很久没用的"}
@@ -257,7 +257,7 @@ def daily_lines(view):
 
 
 def review_line(view, *, plain=False) -> str:
-    """The memory's 待审核 line (``view["review"]``: {pending, url}, app/digest.py review_view): ``记忆：待审核 N 条`` and, with the web
+    """The memory's 待审核 line (``view["review"]``: {pending, url}, app/panels/digest.py review_view): ``记忆：待审核 N 条`` and, with the web
     page on, the link to the 网页记忆中心's 待审核 tab; '' when nothing waits or the view has none."""
     part = view.get("review")
     waiting = int(part.get("pending") or 0) if isinstance(part, dict) else 0
@@ -347,7 +347,7 @@ def memory_lines(view):
 
 
 def knowledge_lines(view):
-    """新记的知识's rows (app/digest.py knowledge_view): op · id · group · text; none when the view has no such part
+    """新记的知识's rows (app/panels/digest.py knowledge_view): op · id · group · text; none when the view has no such part
     (a view saved before it, or nothing new)."""
     part = view.get("knowledge") or {}
     return [f"{row['op']} · {row['id']} · {row['where']} · {row['text']}" for row in part.get("rows") or []]
@@ -363,7 +363,7 @@ def knowledge_elements(view):
 
 
 def folded_board():
-    """看板's card folded in place (a second menu click, app/digest.py fold_board)."""
+    """看板's card folded in place (a second menu click, app/panels/digest.py fold_board)."""
     return folded_panel("bitablekanban_outlined", "看板", menu_item("看板"))
 
 

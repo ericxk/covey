@@ -16,7 +16,8 @@ from support.records import write_topic
 from test_butler import BUTLER as MAIN_BUTLER, CHAT as MAIN_CHAT, ButlerUnifiedCase
 
 from covey.app.butler import butler_asks as asks
-from covey.app import detached, prompts
+from covey.app import prompts
+from covey.app.turns import detached
 from covey.app.app import BridgeApp
 from covey.core import butler, projects, schedules, turn_source
 from covey.core.jobs import BridgeReplyJob, find_job_record, upsert_job_record
@@ -85,7 +86,7 @@ class RuleTest(Case):
             self.assertFalse(self.offered(message), message)
         self.assertFalse(self.offered(sender="ou_colleague"))
         self.assertFalse(self.offered(chat="oc_somewhere"))  # No butler in that chat.
-        self.assertFalse(self.offered(auto_retry=1))  # An automatic retry (app/auto_retry.py COUNTS).
+        self.assertFalse(self.offered(auto_retry=1))  # An automatic retry (app/turns/auto_retry.py COUNTS).
         self.assertFalse(self.offered(policy_retry={"of": "k"}))
         ask = turn_source.make(turn_source.ASK, asserted_by="topic", collab="c1")
         self.assertFalse(self.offered(turn_source=ask))  # A 协作 turn.
@@ -124,7 +125,7 @@ class RuleTest(Case):
             self.assertFalse(self.offered())
 
     def test_the_rule_is_put_after_the_checkpoint_file_of_the_owners_turn_only(self):
-        from covey.app.runs import Runs
+        from covey.app.turns.runs import Runs
 
         runs = SimpleNamespace(runtime=SimpleNamespace(access=self.access))
         ctx = SimpleNamespace(state_dir=self.state, topic_id=TOPIC)
@@ -489,7 +490,7 @@ class BackTest(Case):
 class TaskRunnerTest(ButlerUnifiedCase):
     """T688 through the Bridge's own parts: a topic's turn that wrote ask_butler ran in a task runner (its
     process_reply_job reaches the turn's end as a turn run in the Bridge does, runtime.detached() being False there);
-    then its Bridge ends it once the runner has exited (app/detached.py after_job, as finish_detached calls it)."""
+    then its Bridge ends it once the runner has exited (app/turns/detached.py after_job, as finish_detached calls it)."""
 
     TOPIC = "c3" * 16
 
@@ -515,7 +516,7 @@ class TaskRunnerTest(ButlerUnifiedCase):
         runtime's link to its Bridge, None in the Bridge itself."""
         self.app.runtime.runner = runner
         try:
-            with mock.patch("covey.app.job_dispatch.check_or_raise"), \
+            with mock.patch("covey.app.turns.job_dispatch.check_or_raise"), \
                     mock.patch.object(BridgeApp, "process_reply_job", autospec=True) as turn:
                 self.app.process_reply_job(self.job, self.ctx)
             turn.assert_called_once()

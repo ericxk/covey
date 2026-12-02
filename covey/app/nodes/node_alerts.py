@@ -3,7 +3,7 @@
 
 - **where**: to the topic of the task whose process used the most memory when the event names one (a process's
   ``task``, the job key of its COVEY_TASK_DIR, found with core/jobs.py ``find_job_record``), else the top level of
-  the owner's private chat, kept there as one of the Bridge's own cards (app/pins.py remember_notice): a reply to it
+  the owner's private chat, kept there as one of the Bridge's own cards (app/panels/pins.py remember_notice): a reply to it
   is the butler's, not a topic opened on the alert.
 - **one card an alert**: a ``raise`` (or a ``once``) becomes an alert record ``<state>/nodes/alerts/<alias>-<rule
   hash>.json``, sent once (cards/node_cards.py ``alert_card``; its Markdown when the card is refused); the ``clear``
@@ -24,7 +24,7 @@ import os
 import time
 from pathlib import Path
 
-from covey.app import pins
+from covey.app.panels import pins
 from covey.cards.node_cards import alert_card, alert_text, cleared_card
 from covey.core import nodes, quiet_hours
 from covey.core.jobs import find_job_record
@@ -195,7 +195,7 @@ class NodeAlerts:
         write_json(path, alert, ensure_ascii=False)  # The try counts even if the process ends during it.
         name, tasks = self.name(ctx, event["alias"]), self.tasks(ctx, event)
         cards = []
-        # At the top level (no topic's): a reply to it is the butler's (app/pins.py remember_notice).
+        # At the top level (no topic's): a reply to it is the butler's (app/panels/pins.py remember_notice).
         top = {} if target[1] else {"on_sent": lambda message: pins.remember_notice(ctx.state_dir, target[0], message)}
         ok = self.messenger.send_message(ctx.profile, target[0], alert_text(event, name, tasks),
                                          self.voice.safe_key(alert["key"]), reply_to_message_id=target[1],

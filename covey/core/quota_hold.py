@@ -7,7 +7,7 @@ A gateway (core/gateways.py) that answers 403 with its ``quota_pattern`` and say
   a spent quota Codex gives up on at once: a 403 or a 402 it retries ten times, about 205 s (codex-cli 0.172.0 against a
   local stand-in upstream), a 429 ``insufficient_quota`` not at all;
 - a new turn on it, or on a route sharing its quota (harnesses.json ``gateway_quotas`` shared: another route with the
-  same key), fails before it starts (app/runs.py), and a turn that failed on it says so (``failure_words``): every model
+  same key), fails before it starts (app/turns/runs.py), and a turn that failed on it says so (``failure_words``): every model
   on the quota shares it, when it is back, and where to go instead (``gateway_quotas`` instead);
 - a lead handing work to a topic on it is told so instead (app/project/project_tools.py project_topic_send, ``send_words``).
 

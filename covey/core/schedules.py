@@ -1,6 +1,6 @@
 """周期任务 (COVEY_SCHEDULES, on unless 0; docs/usage.md 周期任务): 到点回来看 made to repeat. The owner (on the web page, or
 the butler for him with schedule_set) sets a rule, such as 工作日 09:00, and what to do; at each time the Bridge starts one
-turn of the butler with it, which decides who does it (app/schedules.py).
+turn of the butler with it, which decides who does it (app/panels/schedules.py).
 
 A rule is ``{"every": "day"|"workday"|"week"|"hours", "at": "HH:MM", "days": [1..7], "hours": N}`` in UTC+8 (core/quiet_hours.py
 ZONE, no summer time): ``days`` (1 Monday … 7 Sunday) only for ``week``, ``hours`` (1..HOURS_MAX) only for ``hours``, which is

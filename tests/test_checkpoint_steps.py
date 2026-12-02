@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from support import make_job
 
-from covey.app import answer_cards
+from covey.app.turns import answer_cards
 from covey.app.butler import butler_tools
 from covey.cards.answer_card import CHANGE_ID, tail
 from covey.cards import question_cards
@@ -411,7 +411,7 @@ class AnswerCardTest(unittest.TestCase):
     def test_a_home_topics_commit_is_looked_up_in_the_repositories_it_writes_to(self):
         """Seam W1 ↔ W2 (T870): a topic that started in the home runs in a directory no repository is in; its commits are
         in the worktree (or the repository written in place) of each repository it writes to (core/diff.py
-        missing_in_repos over app/repos_turn.py write_dirs)."""
+        missing_in_repos over app/turns/repos_turn.py write_dirs)."""
         from support.git import commit_all, init_git_repo, run_git
         from support.records import write_topic
 

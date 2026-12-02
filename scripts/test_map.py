@@ -1877,7 +1877,7 @@ def main() -> int:
     prove_parser.add_argument("tests", nargs="*", help="only the ids starting with one of these (test_x, test_x.Class)")
     prove_parser.set_defaults(paths=[])
     patches_parser = commands.add_parser("patches", help="list the tests that patch a module's names by its import path")
-    patches_parser.add_argument("module", help="covey.app.detached, app.detached or covey/app/detached.py")
+    patches_parser.add_argument("module", help="covey.app.turns.detached, app.turns.detached or covey/app/turns/detached.py")
     patches_parser.set_defaults(paths=[])
     child_parser = commands.add_parser("child", help="internal: one test module in this process, for run and build")
     child_parser.add_argument("module")

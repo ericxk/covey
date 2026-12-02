@@ -1,14 +1,14 @@
 """The quiet butler turn's side of delivering a result (core/placement.py Row.quiet): a turn whose task card has
 not gone out (``bare``) says its failure, refusal or stop in a few words at the chat's top level with its "你问"
 block (``top_notice``), and an answer that could not be sent there too (``undelivered_notice``). ``QuietDelivery``
-is a part of app/turn_delivery.py TurnDelivery, which it reads its job, context, turn and senders from."""
+is a part of app/turns/turn_delivery.py TurnDelivery, which it reads its job, context, turn and senders from."""
 from __future__ import annotations
 
 import dataclasses
 
-from covey.app import auto_retry
+from covey.app.turns import auto_retry
 from covey.app.butler import butler_reply
-from covey.app.outbox import AUDIT_REFUSED_NOTE, REDELIVER_LABEL, retry_label
+from covey.app.turns.outbox import AUDIT_REFUSED_NOTE, REDELIVER_LABEL, retry_label
 from covey.cards.recovery import result_actions
 from covey.cards.review import answer_card, answer_lead
 from covey.core import placement
@@ -100,7 +100,7 @@ class QuietDelivery:
     def undelivered_notice(self, execution_status):
         """A ``bare`` turn whose answer could not be sent (its delivery failed, ``deliver``): no card says it nor
         offers 重新投递结果 (finish_card's labels need one), so a few words at the top level with its "你问" block and,
-        when its record offers one (app/outbox.py retry_label), the button. Never raises."""
+        when its record offers one (app/turns/outbox.py retry_label), the button. Never raises."""
         job, ctx = self.job, self.ctx
         try:
             refused = self.turn.status_message == AUDIT_REFUSED_NOTE

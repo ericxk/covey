@@ -146,7 +146,7 @@ class WhereTest(Case):
         self.assertEqual(memory_words.for_chat(text, self.state, OWNER), text)
 
     def test_a_proxy_topics_turn_keeps_its_words(self):
-        from covey.app.turn_delivery import TurnDelivery
+        from covey.app.turns.turn_delivery import TurnDelivery
 
         topic = self.state / "topics" / "p1"
         topic.mkdir(parents=True)
@@ -227,7 +227,7 @@ class OutletTest(Case):
         self.assertEqual(owner_facts(self.state, GROUP, {"text": fenced}), {"text": fenced})
 
     def test_a_web_turn_and_a_question_item_read_as_words_and_keep_their_labels(self):
-        from covey.app import web_collect
+        from covey.app.web import web_collect
 
         turn = {"role": "agent", "body": f"按 {self.deploy.code} 部署"}
         self.assertIn("「Covey", web_collect.owner_turn(self.state, OWNER, turn)["body"])

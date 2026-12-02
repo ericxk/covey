@@ -5,7 +5,7 @@ scopes the Bridge's own calls use. The bot's menu items are Feishu slash command
 directly as the bot through feishu/slash_commands.py, with no browser or console login); the older floating bot menu
 (``MENU``) stays optional (``bottom_menu=True``) and keeps working where an app already has it. ``missing(env, online)``
 compares them with the online version as feishu/app_config.py reads it through the official API (no login).
-app/app_setup.py syncs slash commands and checks at each start, offering the owner to add what is still missing
+app/panels/app_setup.py syncs slash commands and checks at each start, offering the owner to add what is still missing
 (feishu/app_console.py, after a QR login); bin/covey_app_setup.py prints the same check for the install and deploy
 scripts.
 
@@ -83,7 +83,7 @@ MENU = (("weekly_usage", "用量", "insert-chart_outlined"), ("digest_board", "�
         ("proxy_settings", "代答", "robot_outlined"), ("bridge_settings", "设置", "setting_outlined"))
 # Older floating-menu items whose cards moved onto 设置 tabs (T898 界面精简): event key -> the name it had. A sync takes
 # them off the app's menu (``missing`` lists each still online as a ``menu_remove`` need); a click on a stale copy a
-# client cached is answered by app/bot_menu.py. ``main_thread_settings`` (the butler's 配置 tab) stays.
+# client cached is answered by app/panels/bot_menu.py. ``main_thread_settings`` (the butler's 配置 tab) stays.
 STALE_MENU_KEYS = {"manage_workspaces": "仓库", "redaction_dashboard": "脱敏", "manage_groups": "群聊"}
 
 # Feishu official slash commands (POST /open-apis/application/v7/app_slash_commands, feishu/slash_commands.py):
@@ -217,7 +217,7 @@ def offered(lacking, full, *, review=False):
 
 
 def digest(needs):
-    """A short stable name of a set of needs: the card is offered once per set (app/app_setup.py)."""
+    """A short stable name of a set of needs: the card is offered once per set (app/panels/app_setup.py)."""
     return hashlib.sha256("\n".join(sorted(need.id for need in needs)).encode()).hexdigest()[:16]
 
 

@@ -1,7 +1,7 @@
 """Why a turn did not succeed and what can be done next, in plain words: ``failure_view`` of its job record, one pure
-function for the task card's body and buttons (app/worker.py, app/auto_retry.py failed_controls), the recovery card
-(app/recovery_cards.py), the 停住了 relay at the private chat's top level (app/butler/relay_stops.py) and the web page's turn
-(app/web_turns.py failure_of, turn.data ``failure``).
+function for the task card's body and buttons (app/turns/worker.py, app/turns/auto_retry.py failed_controls), the recovery card
+(app/turns/recovery_cards.py), the 停住了 relay at the private chat's top level (app/butler/relay_stops.py) and the web page's turn
+(app/web/web_turns.py failure_of, turn.data ``failure``).
 
 ``title`` is one sentence: the reason and what happens or can be done next. ``detail`` keeps the internal words (the
 record's status line, the error code, the subagent's id, why its task runner did not start) the title leaves out.
@@ -9,7 +9,7 @@ record's status line, the error code, the subagent's id, why its task runner did
 read-only turn that looks into it), split (拆小再试), switch_model (换配置). The card offers the ones its record allows
 (core/recovery.py classify); ``label`` names each as the card's button does.
 
-The record says why through ``failure_code`` (the turn's ExecutionOutcome error code, app/worker.py) and
+The record says why through ``failure_code`` (the turn's ExecutionOutcome error code, app/turns/worker.py) and
 ``failure_detail`` (a route's own words: who was refused doing what); a record written before them is read from its
 status and status line.
 """
@@ -51,9 +51,9 @@ UNFINISHED = {
     "incomplete": "",  # A record from before failure_code: its status line says no more.
 }
 # Not error codes: what failure_code says of a record that names none. start_failed: its task runner never started
-# (app/detached.py not_started, or one that ended before its job began), so nothing of the turn ran.
+# (app/turns/detached.py not_started, or one that ended before its job began), so nothing of the turn ran.
 START_FAILED = "start_failed"
-# The status line's opening of a turn its Harness never started (app/job_dispatch.py: its login check, its program, its
+# The status line's opening of a turn its Harness never started (app/turns/job_dispatch.py: its login check, its program, its
 # start-up raised); failure_code says "failed" of it.
 STARTUP_FAILED = "后端初始化失败："
 PSEUDO = frozenset({"policy", "restart", "interrupted", "incomplete", "failed", "undelivered", START_FAILED})
@@ -144,7 +144,7 @@ def failure_code(record):
         return code
     if status == "cancelled":
         return ""
-    if record.get("auto_retry_state"):  # app/auto_retry.py KINDS: a retried failure says its kind.
+    if record.get("auto_retry_state"):  # app/turns/auto_retry.py KINDS: a retried failure says its kind.
         kind = record.get("auto_retry_kind") or "rate_limited"
         if kind in ("rate_limited", "incomplete", "server_fault", "quota_exhausted"):
             return {"incomplete": "settle_timeout"}.get(kind, kind)
@@ -194,7 +194,7 @@ def _detail(record, code):
     if code and code not in PSEUDO:
         parts.append(f"错误码 {code}")
     if code == START_FAILED and record.get("runner_start_error"):
-        parts.append(f"启动出错 {record['runner_start_error']}")  # The exception's kind (app/detached.py start_error).
+        parts.append(f"启动出错 {record['runner_start_error']}")  # The exception's kind (app/turns/detached.py start_error).
     event = record.get("policy_stop")
     if isinstance(event, dict):
         parts.append(" · ".join(filter(None, [
@@ -231,7 +231,7 @@ def failure_view(record, now=None):
         said = str(record.get("failure_detail") or "").strip()
         if code == "quota_exhausted" and said:
             # In the route's words: a gateway's quota (core/quota_hold.py), the accounts' (backends/agy/accounts.py,
-            # app/quota_failure.py): when it is back, where to go.
+            # app/turns/quota_failure.py): when it is back, where to go.
             title = said.rstrip("。")
         if code == "quota_exhausted":
             later = _later(record, now, "自动接着做", 0, "额度")

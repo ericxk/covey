@@ -1,5 +1,5 @@
 """Where a bot's upgrader is (docs/deploy.md 定时自动升级): ``upgrade.json``, ``{"by", "status": [argv], "run": [argv]}``, how the
-page's 版本与更新 and the daily COVEY_AUTO_UPGRADE check and upgrade one bot. app/self_upgrade.py reads it; the installer that can
+page's 版本与更新 and the daily COVEY_AUTO_UPGRADE check and upgrade one bot. app/panels/self_upgrade.py reads it; the installer that can
 upgrade the bot writes it (service/installer.py and scripts/upgrade.sh for a core checkout, an extension's own installer for a
 release).
 

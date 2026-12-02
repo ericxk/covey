@@ -1,6 +1,6 @@
 """终态统一补回带 (W1-F step 6, app/butler/butler_relay.py settle_missing): the end of a turn the butler handed on whose task
 runner never relayed it is relayed by the Bridge, once: one left interrupted with nothing to go on by itself
-(app/task_controls.py left_stopped, relay_unfinished), a result a redelivery got to its topic after its first send
+(app/clicks/task_controls.py left_stopped, relay_unfinished), a result a redelivery got to its topic after its first send
 failed (delivered_relay, Redelivery.attempted), one the outbox gave up on (paused); and a 做完了 relay a runner left
 PENDING when it exited is taken by the Bridge (app/butler/relay_send.py take_left)."""
 from __future__ import annotations
@@ -14,8 +14,8 @@ from unittest import mock
 from test_butler_relay import REPLY, TOPIC, Case
 from covey.app.butler import relay_send
 from covey.app.butler.butler_relay import relay, settle_missing, take_left
-from covey.app.outbox import PAUSED_REASON
-from covey.app.task_controls import TaskControls, left_stopped
+from covey.app.turns.outbox import PAUSED_REASON
+from covey.app.clicks.task_controls import TaskControls, left_stopped
 from covey.cards.relay_card import DONE, STOPPED, WAITING
 from covey.core.jobs import find_job_record, job_key, upsert_job_record
 from covey.core.state import read_object, write_json
@@ -171,7 +171,7 @@ class SettleMissingTest(SettleCase):
 
 
 class ControlsCase(SettleCase):
-    """TaskControls' part (app/task_controls.py): its messenger's send_message stands for the relay's send."""
+    """TaskControls' part (app/clicks/task_controls.py): its messenger's send_message stands for the relay's send."""
 
     def setUp(self):
         super().setUp()

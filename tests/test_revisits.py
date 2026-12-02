@@ -1,4 +1,4 @@
-"""到点回来看 (COVEY_REVISIT=1, app/revisits.py, core/revisits.py): a topic ends its turn with ``revisit`` in its checkpoint
+"""到点回来看 (COVEY_REVISIT=1, app/panels/revisits.py, core/revisits.py): a topic ends its turn with ``revisit`` in its checkpoint
 and the Bridge queues one turn of it at that time; a look that found nothing new is not told; the owner sees and takes
 back what waits on the 看板. Before T604 a topic that waited on CI or a training could only poll inside one turn, holding
 a slot the whole time. Off, nothing of it runs."""
@@ -14,9 +14,9 @@ from unittest import mock
 from support import make_context, make_job
 from support.records import state_dir, write_topic
 from support.world import UnifiedCase
-from covey.app import revisits
-from covey.app.runs import Runs
-from covey.app.turn_delivery import TurnDelivery
+from covey.app.panels import revisits
+from covey.app.turns.runs import Runs
+from covey.app.turns.turn_delivery import TurnDelivery
 from covey.cards.board import REVISIT_KIND, board_card
 from covey.core import projects
 from covey.core import revisits as records
@@ -388,7 +388,7 @@ class SilentTest(unittest.TestCase):
                                 cards=cards, runtime=mock.Mock(), artifacts=mock.Mock(), questions=mock.Mock(),
                                 steering=mock.Mock(), record_job_state=mock.Mock(), send_text=send_text, relay=relay)
         with mock.patch.object(TurnDelivery, "texts", return_value=("没有变化。", "没有变化。", False)), \
-                mock.patch("covey.app.turn_delivery.close_streaming_reply_async"):
+                mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"):
             delivery.deliver(None)
         self.assertTrue(delivery.silent and delivery.quiet_revisit)
         send_text.assert_not_called()
@@ -530,7 +530,7 @@ class LingerTest(unittest.TestCase):
             self.assertIsNone(self.linger())
 
     def test_the_task_monitor_of_a_turn_watches_for_it(self):
-        from covey.app import worker
+        from covey.app.turns import worker
 
         kwargs = dict(cards=mock.Mock(), runtime=SimpleNamespace(log=self.logs.append), record_job_state=mock.Mock(),
                       send_text=mock.Mock(), prefix="p")

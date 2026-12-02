@@ -107,10 +107,10 @@ POLICY_RE = re.compile(r"\bsafety\b|prohibited.?content|blocklist|recitation|\bs
 # (--model "gemini-4-neon" --effort "xhigh"): --effort is not supported for model …' once its list lost the model;
 # 'unknown model key MODEL_PLACEHOLDER_M535: model not found' resuming a conversation of a model gone). T872.
 MODEL_RE = re.compile(r"invalid model selection|unknown model key|model not found", re.I)
-LONG_RESET = 6 * 3600  # A quota back later than this is a spent one, not a passing limit (app/auto_retry.py MAX_RESET_WAIT).
+LONG_RESET = 6 * 3600  # A quota back later than this is a spent one, not a passing limit (app/turns/auto_retry.py MAX_RESET_WAIT).
 RESET_RE = re.compile(r"\b(?:reset|refresh)\w*\s+(?:after|in)\s+((?:\d+\s*[dhms]\s*)+)", re.I)
 UNSAID = ("root_failed", "process_exit", "root_incomplete", "output_missing")  # Codes that say nothing of their own.
-RETRIED = ("rate_limited", "server_fault")  # What app/auto_retry.py retries, of what error_code says.
+RETRIED = ("rate_limited", "server_fault")  # What app/turns/auto_retry.py retries, of what error_code says.
 NOT_LOGGED_IN = ("Antigravity 还没有登录：在运行机器人的账号下执行一次 agy，选 Google OAuth 登录"
                  "（远程机器上打开它给的链接、把授权码贴回终端），再重试本轮。")
 # agy's tools that write or edit a file (1.5: write_file, edit_file; the older names it may still offer beside them).
@@ -120,7 +120,7 @@ FILE_WRITES = ["write_file(*)", "edit_file(*)", "write_to_file(*)", "replace_fil
 # stay. Seen on agy 1.5.14 with --dangerously-skip-permissions: write_file and a shell command were refused ("Matches
 # user-configured deny rule"), a Bridge tool answered and a file was read. edit_file and the older names joined in W1-C:
 # a LEAD turn could still edit a file through edit_file, and READ and CONSULT had no rule at all (they are refused before
-# they start, app/tool_limits.py refusal: the rules are the second wall).
+# they start, app/turns/tool_limits.py refusal: the rules are the second wall).
 READ_ONLY_SETTINGS = {"permissions": {"deny": [*FILE_WRITES, "command(*)", "read_url(*)"]}}
 HELD = (LEAD, READ, CONSULT)
 # A turn that starts in the topic's outputs directory (core/home.py external_cwd): agy's file tools reach only its
@@ -570,7 +570,7 @@ class AntigravityBackend(BackendRuntime):
 
     def start_refusal(self, ctx):
         """(error code, words, reset, {"group"}) when a turn on ``ctx.model`` would only fail, refused before it starts
-        (app/runs.py): its group's quota held (accounts.holding, a spent one's reset said by an earlier turn; with the
+        (app/turns/runs.py): its group's quota held (accounts.holding, a spent one's reset said by an earlier turn; with the
         accounts on, accounts.refusal: every account still held out of the group a turn found none left in), or a model
         the saved list (``model_catalog``) no longer has. None otherwise, for agy's own default, on a device, and on any
         doubt: the turn then starts and fails as it would."""
@@ -702,7 +702,7 @@ class AntigravityBackend(BackendRuntime):
 
 
 def consulting(ctx) -> bool:
-    """Whether ``ctx`` is a 协作 ask's turn on this machine (CONSULT; app/tool_limits.py refuses one on a device)."""
+    """Whether ``ctx`` is a 协作 ask's turn on this machine (CONSULT; app/turns/tool_limits.py refuses one on a device)."""
     return ctx.options.get(TOOL_LIMIT) == CONSULT and not device_of(ctx)
 
 
@@ -965,7 +965,7 @@ def error_code(error):
     """The failure code agy's ``result.error`` names, '' for none of these: a login (never retried), a safety block
     (``policy_refusal``), a model the account cannot use (``model_unavailable``), a spent quota (never retried), a limit
     or a quota that resets by itself (``rate_limited``), a passing server fault (``server_fault``); the last two are
-    what app/auto_retry.py retries."""
+    what app/turns/auto_retry.py retries."""
     if AUTH_RE.search(error):
         return "authentication_error"
     if POLICY_RE.search(error):
@@ -1397,7 +1397,7 @@ def said_words(rows, stderr, rc=None) -> str:
 
 def failed_turn(result, ctx, code, words, reset, now, said=""):
     """``result`` of a failed turn with its words (``failure_words``) and a spent quota's reset (``limit.reset_at``, for
-    app/auto_retry.py), and that quota held (accounts.hold: no turn on its group starts meanwhile, accounts.holding);
+    app/turns/auto_retry.py), and that quota held (accounts.hold: no turn on its group starts meanwhile, accounts.holding);
     any other result as it is. The accounts' own (accounts.turn) say theirs over these."""
     if not result.is_error:
         return result
@@ -1503,7 +1503,7 @@ def run_stream(request, argv, stdin, env, switch=None):
                                            "received_at": now})
         status, code = outcome(rows, rc, stderr, cancel_event)
         if hung and status != "completed" and not cancel_event.is_set():
-            status, code = "failed", "server_fault"  # app/auto_retry.py tries again later.
+            status, code = "failed", "server_fault"  # app/turns/auto_retry.py tries again later.
         if status == "completed":
             text = rows.reply()
             state.preserve(rows.sid, ("antigravity-stream", rows.sid, state.run_id), ("final:" + state.run_id,), text)
@@ -1544,7 +1544,7 @@ def run_stream(request, argv, stdin, env, switch=None):
     reset = reset_of(words, now) if code in ("rate_limited", "quota_exhausted") else None
     if reset is not None and reset - now > LONG_RESET:
         # "Individual quota reached … Resets in 157h33m41s" (T872): back in days, not minutes; retried every few minutes
-        # as a passing limit it was, each failing. Spent, it is retried only at a reset within app/auto_retry.py's wait.
+        # as a passing limit it was, each failing. Spent, it is retried only at a reset within app/turns/auto_retry.py's wait.
         code = "quota_exhausted"
     result = state.finish(text, rows.sid or expected_session, status, code,
                           identity=bool(rows.sid and rows.result is not None and not rows.invalid),

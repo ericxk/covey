@@ -39,7 +39,7 @@ when something happened since it last looked, and the mechanical checks that sto
   record) writes ``thread_end`` (the receipt kind keeps its name on disk) for a member's turn that ended and counts the tokens; ``heard`` (the Bridge, on the owner's
   message in a member's topic) writes ``owner_said``; the loop writes ``stalled``; the Bridge's sweep of the held questions (app/project/triage.py, COVEY_PROJECT_TRIAGE=1) writes ``question``.
 - A lead that a wake would only see fail on a limit is not woken (``limit_wait``): its latest turn failed on a rate limit,
-  a spent quota or a passing server fault and its automatic retry is to come (app/auto_retry.py, at the reset when one is
+  a spent quota or a passing server fault and its automatic retry is to come (app/turns/auto_retry.py, at the reset when one is
   known), or none is to come and it ended less than LIMIT_REST ago, or its model draws on a gateway quota that is held
   (core/quota_hold.py), or its latest turns did not start (``backend_down``: its Harness's login check or program failed,
   its task runner did not start), or failed as the next would (``stuck``: a refusal, a model the account cannot use, a
@@ -47,7 +47,7 @@ when something happened since it last looked, and the mechanical checks that sto
   retry, or the wake after the wait, reads them all in one turn, as any lead turn takes them. A receipt of the owner's own
   doing that came after that turn (``start``, ``owner_choice``) still wakes it, once. A wake-up that does not start after
   one that did not either tells the owner nothing (``quiet_start``): he was told when the first did not.
-- ``silent`` (app/turn_delivery.py TurnDelivery): the reply of a wake-up turn the owner was not in (``woken``) is not sent,
+- ``silent`` (app/turns/turn_delivery.py TurnDelivery): the reply of a wake-up turn the owner was not in (``woken``) is not sent,
   done or waiting for the answer to what it asked (its question cards go all the same); its report notes that its style
   lets through (``project_lead.reportable``) go instead, as one message under who says it (``report_out``, W1-A C4: the
   three channels are project_ask, report notes, and the reply only when the owner is there). A member's turn the owner
@@ -69,9 +69,9 @@ when something happened since it last looked, and the mechanical checks that sto
   (``joined``, ``left``) wakes nobody; the owner's word in a member topic (``owner_said``) wakes it only while another line
   has a turn queued or running (``rousing``); a member's turn that ended done waits up to GATHER_SECONDS for the other lines
   still at work (``gathering``, 协作 or not); a failure, a stop, a stall, a question, a start or his choice wakes at once. A
-  member's turn whose automatic retry is to come (app/auto_retry.py) writes no ``thread_end``: the retry's end does, and one
+  member's turn whose automatic retry is to come (app/turns/auto_retry.py) writes no ``thread_end``: the retry's end does, and one
   whose retry will not come gets it then (``RETRY_HELD``, ``held_ends``); a revisit look that found nothing new
-  (app/revisits.py quiet_turn) writes none.
+  (app/panels/revisits.py quiet_turn) writes none.
 
 Rules 1 and 5 (AGENTS.md): records are written under their own lock, nothing is sent to Feishu from under it, and the only
 reply that goes out is the saved, authorized one."""
@@ -84,7 +84,9 @@ from collections import namedtuple
 from contextlib import contextmanager
 from pathlib import Path
 
-from covey.app import auto_retry, butler_harness, revisits
+from covey.app import butler_harness
+from covey.app.panels import revisits
+from covey.app.turns import auto_retry
 from covey.app.project import lead_harness, project_context, project_lead, triage as triage_flow
 from covey.app.artifacts import write_result_file
 from covey.core import (board_read, collab, collab_records, failure, project_checklist, projects, quota_hold, topic_first, triage,
@@ -145,7 +147,7 @@ BATCH_STRETCH = 4  # The oldest receipt of a batch waits at most this many windo
 QUICK_SECONDS = 5  # Urgent receipts (a held question, a 协作 gap) are gathered this long (``settling``, W2-C).
 LIMIT_REST = 600  # A lead turn that failed on a limit with no retry to come: the next wake waits this long after it ended.
 OWN_WAKES = ("start", "owner_choice")  # The owner's own doing: wakes the lead once even while it waits out a limit.
-RETRY_COMING = ("pending", "submitting")  # app/auto_retry.py AUTO_RETRY_TRANSITIONS: the retry has not been queued yet.
+RETRY_COMING = ("pending", "submitting")  # app/turns/auto_retry.py AUTO_RETRY_TRANSITIONS: the retry has not been queued yet.
 # 话题优先 (core/topic_first.py): how the lead is woken less.
 QUIET_KINDS = ("joined", "left", "asked")  # Receipts that wake nobody: the lead's next wake-up reads them.
 ASKED_TITLES = 4  # Questions an ``asked`` receipt names (话题优先 with 专项的问题分流 off: ``asked_receipt``).
@@ -153,7 +155,7 @@ GATHER_SECONDS = 120  # A member's turn that ended done waits this long at most 
 RETRY_AHEAD = (*RETRY_COMING, "queued")  # A member's failed turn whose retry is to come or is out: its thread_end waits.
 RETRY_HELD = "retry_held"  # The record's [{key, topic, at}]: the member turns whose thread_end waits for their retry.
 RETRY_HELD_KEPT = 50
-TAKEN_OVER = ("manual", "new_message", "stopped")  # app/auto_retry.py CANCELLED: a newer turn went on, or the topic was stopped.
+TAKEN_OVER = ("manual", "new_message", "stopped")  # app/turns/auto_retry.py CANCELLED: a newer turn went on, or the topic was stopped.
 DOWN_LADDER = (60, 180, 600)  # The lead's turns that did not start, 1, 2, 3 or more in a row: the next wake waits this long.
 # A lead's turn that failed in a way the next one fails the same (``stuck``): a refusal of its content, a model its
 # account cannot use, a login or an account block. T872, 2026-11-27: a lead on a model its account had lost woke every
@@ -505,7 +507,7 @@ def reported(state_dir, topic_id, key) -> bool:
     its project's style lets it through and, a ``thread`` or ``note`` one (RETOLD), the owner was not sent the member's result
     itself (``told_already``). What a wake-up turn changed (``acted``) no longer counts (W1-A C4): the owner hears of a
     wake-up only through its report notes (``report_out``) and its questions (project_ask). The web page shows such a turn's
-    reply by it (app/web_collect.py)."""
+    reply by it (app/web/web_collect.py)."""
     found = projects.topic_project(state_dir, str(topic_id or ""))
     record = projects.read_record(state_dir, found.id) if found is not None else {}
     return found is not None and bool(report_rows(state_dir, found.id, record, key))
@@ -528,7 +530,7 @@ def present(state_dir, job) -> bool:
 
 def woken(state_dir, job) -> bool:
     """Whether ``job`` is a lead's wake-up turn the owner was not in (``projects.woken``, with its record read: ``present``):
-    the one read of 主人在场 (WAVE12 C5) for ``silent``, app/web_collect.py and, on the record, app/butler/relay_targets.py."""
+    the one read of 主人在场 (WAVE12 C5) for ``silent``, app/web/web_collect.py and, on the record, app/butler/relay_targets.py."""
     return projects.woken(job) and not present(state_dir, job)
 
 
@@ -579,7 +581,7 @@ QUIET_ENDS = ("done", "waiting_user")  # The ends of a wake-up turn whose reply 
 
 
 def silent(delivery) -> bool:
-    """Whether the reply of the turn ``delivery`` (app/turn_delivery.py TurnDelivery) is not to be sent (W1-A C4 ④): the turn
+    """Whether the reply of the turn ``delivery`` (app/turns/turn_delivery.py TurnDelivery) is not to be sent (W1-A C4 ④): the turn
     is a wake-up the owner was not in (``woken``: none of his supplements went into it, W0-2 and P1-8), done with its saved
     reply or waiting for the answer to what it asked (project_ask: the questions still go out as cards, through
     TurnDelivery.deliver_questions, and a card that does not go says so as any does). Its reply stays saved and counts as
@@ -649,9 +651,9 @@ def report_card(delivery, record, rows, key, top) -> dict | None:
     answer_card; docs/ui.md 说话人: a speaker's card opens with its row, not as Markdown with none): at the top level
     (``top``) the lead's row (TurnDelivery.ask_block "report": its picture, "**专项名 · 负责人** 主动来汇报 · 09:40") over
     ``report_body``, else ``report_text`` alone; the chat list previews REPORT_HEAD and the first note's lead, and the T
-    numbers of the chat's topics are links (app/saved_send.py linked). None when it cannot be made or would not fit one card
+    numbers of the chat's topics are links (app/turns/saved_send.py linked). None when it cannot be made or would not fit one card
     message: the report then goes as ``report_text``, as before. Never raises."""
-    from covey.app import saved_send
+    from covey.app.turns import saved_send
     from covey.cards.review import answer_card, answer_lead
     from covey.cards.ui import ASK_META
     from covey.feishu.message_request import optimize_markdown
@@ -676,7 +678,7 @@ def report_out(delivery) -> bool:
     (``report_card``), ``report_text`` when Feishu refuses the card or there is none. The card is the turn's answer message
     (``delivery.answer_message``, the job's ``answer_message_id``): a 专项卡 its turn finished links to it
     (app/project/project_cards.py finishing_answer). Nothing when there is no note: a turn that only did things tells nobody. Called
-    by app/turn_delivery.py TurnDelivery.deliver outside any lock (rule 1). Whether a message went; never raises."""
+    by app/turns/turn_delivery.py TurnDelivery.deliver outside any lock (rule 1). Whether a message went; never raises."""
     job, ctx = delivery.job, delivery.ctx
     try:
         if not projects.enabled():
@@ -979,7 +981,7 @@ def after_runner(log, state_dir, job) -> None:
         ended = found.role == projects.MEMBER and status in RECEIPT_ENDS
         whole = kept_reply(log, state_dir, found.id, topic, key, record) if ended else ""  # Whether or not it is the first look.
         # 话题优先: a failed turn whose automatic retry is to come waits for the retry's end (``held_ends``), and a look that
-        # found nothing new (app/revisits.py quiet_turn) tells the lead nothing.
+        # found nothing new (app/panels/revisits.py quiet_turn) tells the lead nothing.
         held = ended and topic_first.enabled() and record.get("auto_retry_state") in RETRY_AHEAD
         quiet = ended and not held and topic_first.enabled() and revisits.quiet_turn(state_dir, record)
         # A lead's turn counts for the wake-up guard once, as its tokens do (``idle_turn``, W2-C).
@@ -1116,7 +1118,7 @@ class ProjectLoop:
     def __init__(self, runtime, env, stop=None) -> None:
         """``stop``: app/project/project_clicks.py ``stop_tasks`` (it imports this module, so the wiring hands it over); none, no task is stopped."""
         self.runtime, self.env, self.stop = runtime, env, stop
-        triage_flow.attach(env)  # app/interaction.py tells a wired project loop by it (app/project/triage.py ENV).
+        triage_flow.attach(env)  # app/clicks/interaction.py tells a wired project loop by it (app/project/triage.py ENV).
         self.worker, self.left = None, []  # The Worker the looks run in; the left-behind ones still stuck.
         self.stuck = {}  # project id -> the thread of a left-behind look stuck on it: the project is left out while it lives.
         self.generation = 0  # Moves on when a look is left behind; a look of an older one changes nothing (``behind``).
@@ -1574,7 +1576,7 @@ def limit_wait(state_dir, record, pending, now) -> tuple:
     its receipts back (``unread``), the next look woke the lead again, about every 20 s (65 failed turns), and each wake,
     a new message in the topic, cancelled the retry the failed turn had at the account's reset.
 
-    - ``retry``: the lead's latest turn failed on a limit (app/auto_retry.py OTHER_CODES: a rate limit, a spent quota, a
+    - ``retry``: the lead's latest turn failed on a limit (app/turns/auto_retry.py OTHER_CODES: a rate limit, a spent quota, a
       passing server fault) and its automatic retry is to come: that turn takes the inbox as any lead turn does, every
       receipt that came meanwhile in one turn. One overdue by LIMIT_REST holds no more (its tick may be gone).
     - ``rest``: it failed so with no retry to come (the ladder ran out, its Harness retries none): until LIMIT_REST
@@ -1615,7 +1617,7 @@ def limit_wait(state_dir, record, pending, now) -> tuple:
 
 def backend_down(job) -> bool:
     """Whether nothing of ``job``'s turn ran as its Harness could not start it: its login check or its program failed, or
-    its start-up raised (app/job_dispatch.py, core/failure.py STARTUP_FAILED), or its task runner did not start
+    its start-up raised (app/turns/job_dispatch.py, core/failure.py STARTUP_FAILED), or its task runner did not start
     (START_FAILED)."""
     if job.get("status") == "failed" and str(job.get("status_message") or "").startswith(failure.STARTUP_FAILED):
         return True
@@ -1635,7 +1637,7 @@ def stuck(job) -> bool:
 
 
 def quiet_start(state_dir, job, now=None) -> bool:
-    """Whether the owner is told nothing of ``job``, a turn whose Harness did not start (app/job_dispatch.py: no
+    """Whether the owner is told nothing of ``job``, a turn whose Harness did not start (app/turns/job_dispatch.py: no
     后端暂不可用, no recovery card): it is a wake-up, so he is not there, and the lead's turn before it did not start
     either, less than an hour ago: he was told of that one, and the loop tries again DOWN_LADDER apart (``limit_wait``).
     Never raises: on any doubt he is told, as before."""

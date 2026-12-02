@@ -7,7 +7,8 @@ from support import REPO, quiet
 from support.records import run_files, write_topic
 from support.sessions import write_session_id
 from support.world import UnifiedCase
-from covey.app import availability, detached, runner_ipc
+from covey.app import availability, runner_ipc
+from covey.app.turns import detached
 from covey.app.app import BridgeApp
 from covey.app.harnesses import Harness
 from covey.app.launch_models import available_models
@@ -70,7 +71,7 @@ class EnabledHarnessTests(UnifiedCase):
         self.assertEqual(target.session_path.name, 'claude_session_id')
         self.assertEqual(self.route('old-codex')[1].session_path, old.session_path)
         self.assertEqual(self.route('old-codex')[0].spec.name, old_app.spec.name)
-        with mock.patch('covey.app.job_dispatch.check_or_raise') as check, \
+        with mock.patch('covey.app.turns.job_dispatch.check_or_raise') as check, \
                 mock.patch.object(BridgeApp, 'process_reply_job', autospec=True) as run:
             self.app.process_reply_job(job, self.ctx)
         self.assertIs(run.call_args.args[0], child)

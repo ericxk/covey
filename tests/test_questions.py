@@ -37,12 +37,12 @@ from covey.cards.held_note import ANSWER_REQUIRED, note_card, note_parts
 from covey.app.answers import (NOTE_EMPTY, AnswerIncomplete, SKIPPED, TITLE_CHARS, UNANSWERED_NOTE, answer_title, form_answers,
                                         picked_fields)
 from covey.app.questions.questions import scoped_question
-from covey.app.task_card import StreamingCard
+from covey.app.clicks.task_card import StreamingCard
 from covey.cards.question_cards import (ASK_HEADLINE, PICK, PICK_CHROME, PICK_LONG, PICK_ROW, SKIP_ALL_KIND, SKIP_LABEL,
                                         STATUS_LABEL, TOP_COPY, pick_rows, question_card, question_element)
 from covey.cards.elements import shown_width
 from covey.cards.review import question_preview, recent_user_questions
-from covey.app.interaction import _cancel_live_question
+from covey.app.clicks.interaction import _cancel_live_question
 from covey.cards.streaming import build_stream_card
 from covey.core.checkpoint import release_user_wait
 from covey.core.jobs import find_job_record, job_path, upsert_job_record
@@ -629,7 +629,7 @@ class TurnEndCheckpointQuestionTest(QuestionFixture, unittest.TestCase):
                          (1, "问题登记失败（OSError）"))
 
     def test_a_done_turn_waits_only_when_it_asks_something(self):
-        from covey.app import turn_settle
+        from covey.app.turns import turn_settle
         for checkpoint, status in (({"requires_user": True, "question": "按 A 做？"}, "waiting_user"),
                                    ({"requires_user": True, "questions": [{"id": "a", "question": "按 A 做？"}]}, "waiting_user"),
                                    ({"requires_user": True}, "done")):

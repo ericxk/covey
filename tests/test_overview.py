@@ -1,4 +1,4 @@
-"""手上的事 (app/overview.py, cards/overview.py): the card pinned in the owner's private chat, off unless
+"""手上的事 (app/panels/overview.py, cards/overview.py): the card pinned in the owner's private chat, off unless
 COVEY_PINNED_OVERVIEW=1; what it lists, when it is redrawn, pinned, replaced."""
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from unittest import mock
 
 from support.world import UnifiedCase
 from support.records import write_topic
-from covey.app import overview
-from covey.app.overview import ENV, RECORD
+from covey.app.panels import overview
+from covey.app.panels.overview import ENV, RECORD
 from covey.cards.overview import SHOWN, overview_card, retired_card, when
 from covey.core.jobs import upsert_job_record
 from covey.core.state import write_private_text
@@ -118,7 +118,7 @@ class CardTests(unittest.TestCase):
         self.assertEqual([tag["text"]["content"] for tag in card["header"]["text_tag_list"]], ["暂无待处理"])
 
     def test_a_first_use_says_what_to_do_first_and_not_that_all_is_in_hand(self):
-        """T604 #53: the card of a chat that never had a topic; ``first_use`` is app/overview.py's."""
+        """T604 #53: the card of a chat that never had a topic; ``first_use`` is app/panels/overview.py's."""
         for shown in (view(), {**view(), "board": {"counts": {"waiting": 0, "running": 0, "result": 0, "unseen": 0},
                                                    "pinned": 0, "waiting": [], "running": [], "result": [], "stale": []}}):
             card = overview_card({**shown, "first_use": True}, NOW)
@@ -158,7 +158,7 @@ class CardTests(unittest.TestCase):
         band = texts(overview_card(view(running=[running]), NOW))[0]
         self.assertTrue(band.startswith("要你处理 / 暂无待处理 / 现在没有在等你的事 / "), band)
         self.assertEqual(texts(overview_card(view(), NOW))[0], "要你处理 / 暂无待处理 / 现在没有在做的任务，也没有在等你的事")
-        # A first use that lists something is none (app/overview.py sets it only when nothing is listed).
+        # A first use that lists something is none (app/panels/overview.py sets it only when nothing is listed).
         self.assertNotIn("还没有话题", json.dumps(overview_card({**view(running=[running]), "first_use": True}, NOW),
                                               ensure_ascii=False))
 
@@ -375,7 +375,7 @@ class OverviewTests(OverviewCase):
 
     def test_an_ended_row_says_why_it_stopped_or_what_the_result_was_as_the_board_does(self):
         """刚结束 rows carry the 看板's line (core/board_read.py ended_line), cut to a row's length, with no clock in it."""
-        from covey.app.digest import collect
+        from covey.app.panels.digest import collect
         self.topic("t2", 396, "测试")
         self.job("om_a", 1, timings={"backend_started": NOW})
         self.job("om_b", 2, topic="t2", timings={"backend_started": NOW})
@@ -391,7 +391,7 @@ class OverviewTests(OverviewCase):
         self.assertEqual(result, f"有结果 T396 测试 / 已经改好了，测试都过。 / {hm(NOW + 30)}")
         self.assertEqual(stopped.count(" / "), 2, stopped)  # head / reason / time: not the time alone.
         self.assertIn("停在：跑全量", stopped)
-        # The same words the 看板's rows have (app/digest.py collect), from the same function.
+        # The same words the 看板's rows have (app/panels/digest.py collect), from the same function.
         done = {row["topic"]: row for row in collect(self.state, "oc_dm", NOW + 60, NOW - 60, NOW + 60)["done"]}
         self.assertEqual(done["t1"]["line"], stopped.split(" / ")[1])
         self.assertEqual(done["t2"]["line"], "已经改好了，测试都过。")
@@ -609,7 +609,7 @@ class TopLevelQuestionsTest(OverviewCase):
         self.assertEqual([row["label"] for row in view["waiting"]], ["管家", "T395"])  # The latest first.
         self.assertEqual(view["waiting"][0]["title"], "")
         self.assertEqual([row["topic_id"] for row in board_read.pending_questions(self.state, "oc_dm")], ["t1"])
-        from covey.app.digest import collect
+        from covey.app.panels.digest import collect
         rows = collect(self.state, "oc_dm", NOW, NOW - 3600, NOW)["waiting"]
         self.assertEqual([row["label"] for row in rows], ["管家", "T395"])
 

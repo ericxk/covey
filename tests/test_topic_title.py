@@ -9,9 +9,9 @@ import types
 import unittest
 from pathlib import Path
 
-from covey.app import status_cards
+from covey.app.panels import status_cards
 from covey.app.butler import butler_reply, butler_tools
-from covey.app.overview import Overview
+from covey.app.panels.overview import Overview
 from covey.core.topics import shown_title, topic_title
 from support.records import write_topic
 

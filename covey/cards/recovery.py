@@ -1,6 +1,6 @@
 """The buttons that rerun a stopped task, and the card of one whose task card cannot take them any more
-(app/task_controls.py, app/auto_retry.py and app/cards.py decide which; app/outbox.py names the label);
-``recovery_view`` draws that card from what app/recovery_cards.py read."""
+(app/clicks/task_controls.py, app/turns/auto_retry.py and app/clicks/cards.py decide which; app/turns/outbox.py names the label);
+``recovery_view`` draws that card from what app/turns/recovery_cards.py read."""
 from __future__ import annotations
 
 import datetime as _dt
@@ -19,10 +19,10 @@ from covey.cards.trace_updates import panel_json
 
 RETRY_KIND = "bridge_job_retry"
 # The next steps of a task that did not succeed that start a turn of their own (core/failure.py actions):
-# 看原因, a read-only turn that looks into why, and 拆小再试 (app/task_controls.py follow_up).
+# 看原因, a read-only turn that looks into why, and 拆小再试 (app/clicks/task_controls.py follow_up).
 DIAGNOSE_KIND, SPLIT_KIND = "bridge_job_diagnose", "bridge_job_split"
 FOLLOW_UPS = {"diagnose": ("看原因", DIAGNOSE_KIND), "split": ("拆小再试", SPLIT_KIND)}
-# 复制诊断 beside 看原因 (app/diag_summary.py): the topic gets a block of the version, ids, last good step, retries and the
+# 复制诊断 beside 看原因 (app/turns/diag_summary.py): the topic gets a block of the version, ids, last good step, retries and the
 # error to copy to whoever helps; no turn starts.
 REPORT_KIND, REPORT_LABEL = "bridge_job_report", "复制诊断"
 REPORT_NOTE = "复制诊断：在话题中生成脱敏诊断摘要（含版本、任务号、最近进度、重试与错误信息），便于排障。"
@@ -34,7 +34,7 @@ FOLLOW_UP_NOTES = {"diagnose": "看原因：开一轮只读排查，看看这一
 # succeed (额度用完, 账号被拦, 安全拒绝) offers the one next step that can right in its row, not only under 执行过程.
 SWITCH_MODEL = "switch_model"
 SWITCH_LABEL = "换个模型"
-# 换个 Harness on a limit's failure (app/auto_retry.py other_harness, #36): the same 换配置 click with ``other``, which
+# 换个 Harness on a limit's failure (app/turns/auto_retry.py other_harness, #36): the same 换配置 click with ``other``, which
 # preselects another Harness usable now (app/launch/harness_switch.py); never switched without the owner's 确认更换.
 OTHER_HARNESS = "other_harness"
 OTHER_LABEL = "换个 Harness"
@@ -129,7 +129,7 @@ ANSWERED = "↪ 已收到回答"  # The status of a task card whose question was
 
 def recovery_view(record, text, *, word, headline, line="", topic, label, continued, moved_to, how, retry, actions,
                   snapshot, detail="", title=""):
-    """The recovery card of ``record``'s task from what app/recovery_cards.py read and worded, in its task card's look
+    """The recovery card of ``record``'s task from what app/turns/recovery_cards.py read and worded, in its task card's look
     (docs/ui.md 5.2 停住的卡): its row (cards/streaming.py task_head: ``topic``'s badge, the turn's ``title`` with its
     number grey, ``word``'s tag, a key of core/look.py STATES), then ``headline`` (what became of it or why, bold) and
     ``line`` (what can be done next, grey), then ``text``; ``retry`` and ``actions`` as ``stopped_card`` takes them;

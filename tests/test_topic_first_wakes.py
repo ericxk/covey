@@ -2,7 +2,7 @@
 到点回来看 as an ordinary topic does, keeps it when it joins, and a look that found nothing new wakes nobody; the lead is not
 woken for a topic taken in, for the owner's word while no other line is at work, nor for a failure whose automatic retry is to
 come (the retry's end is the receipt); a member's turn that ended done waits up to two minutes for the other lines at work, a
-failure wakes at once. With the switch off each of these is as before (the tests of app/revisits.py and app/project/project_loop.py
+failure wakes at once. With the switch off each of these is as before (the tests of app/panels/revisits.py and app/project/project_loop.py
 keep that)."""
 from __future__ import annotations
 
@@ -13,10 +13,10 @@ from unittest import mock
 from support import make_job
 from support.records import write_job, write_topic
 
-from covey.app import revisits
+from covey.app.panels import revisits
 from covey.app.project import project_lead, project_loop
 from covey.app.prompts import WAIT_LEAD, WAIT_REVISIT
-from covey.app.runs import Runs
+from covey.app.turns.runs import Runs
 from covey.core import projects, topic_first
 from covey.core import revisits as records
 from covey.core.jobs import job_key

@@ -1,4 +1,4 @@
-"""The welcome card's record and a new deployment's first answer, as the Bridge (app/welcome.py) and ./install
+"""The welcome card's record and a new deployment's first answer, as the Bridge (app/panels/welcome.py) and ./install
 (service/installer.py) read them: <state>/welcome.json.
 
 - ``settle``, at the Bridge's start before any event, writes the record once: PENDING for a new deployment, SKIPPED for
@@ -11,7 +11,7 @@
   (docs/install.md 第一个回答).
 - The default home ./install makes when none is given (<data>/home) starts with the few files ``core/home.py seed_home``
   writes (AGENTS.md says what it is and where a project goes), so the card's examples have something to read, and
-  ``bare_workspace`` tells the welcome card it holds nothing else (app/welcome.py, cards/welcome.py).
+  ``bare_workspace`` tells the welcome card it holds nothing else (app/panels/welcome.py, cards/welcome.py).
 
 Standard library and core only (./install reads it).
 """

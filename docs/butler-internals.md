@@ -19,7 +19,7 @@
 | `hold_seconds` | 30：没文字的消息等主人的话 | `Butler.hold_for` |
 | `slim_card` | 是：分档任务卡 | `build_stream_card` |
 | `wording` | 卡上“本话题”换成管家的说法 | `worded` |
-| `relays`、`has_thread` | 否（话题是）：回带到顶层、有话题串 | `app/butler/relay_targets.py`、`app/pins.py` |
+| `relays`、`has_thread` | 否（话题是）：回带到顶层、有话题串 | `app/butler/relay_targets.py`、`app/panels/pins.py` |
 | `linkify_body` | 是：正文里的 T 号做成链接 | `app/topic_links.py` |
 
 `BUTLER_OFF` 的会话字段取话题的值。
@@ -41,7 +41,7 @@
 - **新的一句去哪**：管家没有在做的事时，和没开一样。有在做的事时，先按规则判断（引用了哪件事的卡或消息就给哪件；转发、图片、文件、只有链接的消息之后 30 秒内的文字并进那条消息去的那件事），规则判不出时问小模型（`COVEY_TRACK_JUDGE_*`，默认硬上限 3 秒，超时按新开一件）：并进某件在做的事（作为补充，那件在等你回答时就是回答）、另起一件、或停止。Bridge 替你起的那一轮（话题转交管家的“↪ T12 转给管家”）只收引用了它的话：没引用的不按图片、改口词并进它，小模型也看不到它，只剩它在做时直接另起一件、不问小模型。
 - **路由之后才到的那一轮**：分流按消息到的那一刻在做的事定；附件下载完、真正提交前别的线程刚排上的一轮（转交、作答续接、网页的话），不当这条消息的去处：路由时什么都没在做的，这条另起一件；路由选的空路被它占了的，换一路。
 - **停止**：说“停”“别做了”这类话停掉对应的那件，不建任务、不进模型。回复末尾写“还有 k 件事在做。”；已经有任务卡的写在卡的结尾。被主人停掉的那件不再发答案。
-- **答案卡上的一行**：管家一轮开始时（`butler_turn` 的 `note_alongside`），家族别的槽里还有排队、在跑的任务，就把它们的编号和请求前 24 字记在任务和任务记录的 `parallel_with`；答案卡的“你问”块带上（`app/answer_cards.py` 的 `asked`），头像行下面画一行“同时在做：#8772「…」”（`cards/ui.py` 的 `alongside_line`，一张卡、分页的第一张、文件后的那张都有），点名两件、多的写“等 N 件”。
+- **答案卡上的一行**：管家一轮开始时（`butler_turn` 的 `note_alongside`），家族别的槽里还有排队、在跑的任务，就把它们的编号和请求前 24 字记在任务和任务记录的 `parallel_with`；答案卡的“你问”块带上（`app/turns/answer_cards.py` 的 `asked`），头像行下面画一行“同时在做：#8772「…」”（`cards/ui.py` 的 `alongside_line`，一张卡、分页的第一张、文件后的那张都有），点名两件、多的写“等 N 件”。
 - **表情**：排在忙的那一路后面的消息挂“排队中”，开跑时换成 OnIt；并进成功的消息挂“并进”，主人引用它说“单独答”时摘掉、另起一件。
 - **别的几路答了什么**：每一路是分叉，它答了什么不在管家自己的会话里；管家的下一轮开头多一块“另外几件事这段时间答了什么”（12 小时内、最多 8 条，每条后面是那一轮的编号，`topic_read` 的 topic 写“管家”、job 写编号读全文），新开的那一路也带上，所以管家记得住；分叉不了、从新会话开始的那一路（Antigravity、DeepSeek Harness）连管家已经读过的也带上，它的会话里没有这些。账本保留 7 天。
 - **答完留 30 分钟**：一路好好答完（`done`），会话指针不清，记下结束时间（`track-held.json`）；30 分钟内引用这一路的答案（或你自己发给它的那句）追问，回到这一路接着它原来的会话；新的事先用别的空路，空路只剩留着的时才用留得最久的那一路（清掉它的会话）。失败、停止、中断的一轮照旧清掉；过了 30 分钟，这一路下一轮开始时清掉会话、重新分叉。
@@ -65,7 +65,7 @@
 ## 一次请求一张卡的细节
 
 - **状态行**（`outcome_words`，`Cards.say_outcome`）：“✅ 已答：开头”“↪ 开了 T14「标题」”“↪ 交给 T12 接着做”“↪ 补充给 T14（它正在跑）”“↪ 分叉出 T15「标题」”“↪ 拆成 2 件”。
-- **停止和被拒**：卡上列出收下的补充，说明不会自动重发；官方拒绝时写在 `app/policy_guard.py` 重画的恢复卡上。
+- **停止和被拒**：卡上列出收下的补充，说明不会自动重发；官方拒绝时写在 `app/turns/policy_guard.py` 重画的恢复卡上。
 - **分档卡**（`slim_card`）：没有标题栏，第一行是说话人的头像行（`cards/streaming.py` 的 `speaker_head`：头像和“管家”，不是链接、不写灰字，卡在主人那句话的话题串里；说话人和头像在卡建出来时由 `Cards.speaker_facts` 取，记在任务的 `card_speaker`，替换卡照用），然后是正文、一行状态（`cards/task_status.py` 的 `slim_status_markdown`），其余折进默认收起的“详情”；样子见[卡片](cards.md)。之前发出的卡没有头像行，照旧。
 
 ## 会话的细节
@@ -101,12 +101,12 @@
 | 字段 | 含义 | 读者 |
 | --- | --- | --- |
 | `reply_top_level` | 回复主人消息放顶层还是进串（None 按 `Traits.top_level`） | `Butler.configure` |
-| `answer` | 已授权回复单独发到哪 | `TurnDelivery.send`、`app/redelivery.py` |
+| `answer` | 已授权回复单独发到哪 | `TurnDelivery.send`、`app/turns/redelivery.py` |
 | `answer_on_card` | 写在任务卡上：`ROUTES` 开了或转了话题时 | `answers_in_place` |
 | `conclusion`、`stop` | 做完、停止或失败的回带 | `butler_relay.after_turn` |
 | `question_copy` | 问题卡的顶层副本 | `QuestionDisplay.mirror` |
-| `ask_block` | 顶层新消息带“你问”块 | `app/answer_delivery.py` |
-| `status_card` | 看板 Pin 状态卡，否则 Pin 这一轮自己的卡 | `app/pins.py` 的 `status_pinned`、`aimed` |
+| `ask_block` | 顶层新消息带“你问”块 | `app/turns/answer_delivery.py` |
+| `status_card` | 看板 Pin 状态卡，否则 Pin 这一轮自己的卡 | `app/panels/pins.py` 的 `status_pinned`、`aimed` |
 | `answer_head` | 话题串里的答案卡顶上带状态行，任务卡不写“结论”；只在主人私聊 | `AnswerParts.answer_head`、`headed` |
 | `quiet` | 这一轮不开串 | `placement.quiet`、`marked` |
 | `task_card` | 任务卡（过程卡）发到哪：THREAD 上下文的回复目标（安静轮跑过 `CARD_AFTER` 才发）；NONE 不发，这一格每一轮都算安静轮 | `Cards.reveal`、`placement.quiet`、`placement.cardless`（`TaskControls.requeue`） |
@@ -133,7 +133,7 @@
   - 关着时清单和原来一字不差。专项本身见[专项](projects.md)。
 - 查询类工具（`app/butler/butler_tools.py`）只读记录，不持记录锁。`topics_list` 的“有结果没看”（`group: result`）是看板的口径（`board_results`），“最近”是 `TOOLS_AGE`（3 天）。`topic_read` 默认读 2 轮，检查点列阶段、已完成、产物、下一步、在问，以及 `steps` 和 `delivery`。
 - `question_answer` 只答最新一组 pending 的问题：每题都要答，答案是选项原文，有自由文字题就整组拒绝。经 `app/answers.py` 的 `answer_fields` 转成表单字段，补充说明写 `PROXY_NOTE`，再经 `app/questions/questions.py` 的 `submit_answer` 提交，和卡上点“提交回答”同一条路。
-- `topic_priority` 写 `board-priority.json`；`remove` 经 `app/pins.py` 的 `dismiss` 写 `dismissed`，看板没开时回 false。只撤看板，任务照跑。
+- `topic_priority` 写 `board-priority.json`；`remove` 经 `app/panels/pins.py` 的 `dismiss` 写 `dismissed`，看板没开时回 false。只撤看板，任务照跑。
 - `topic_stop`（W0-7）和负责人的 `project_topic_stop` 共用 `app/project/project_tools.py` 的 `stop_topic`：`stop_tasks` 停排队和在跑的任务（`by` 是 `word`，算你自己停的），`binding.retire_open_questions` 把等你回答的问题记成 `cancelled`、原因 `butler_stop`（问题卡写“管家按你的意思停了这个话题”，网页按 `cancelled` 显示），`close_open_launches` 收掉没开工的启动卡，`put_off` 取消排着的自动重试（`auto_retry.cancel`，原因 `stopped`）和到点回来看（`revisits.drop`）：以前话题没在跑时这两样留着，到点又把话题叫醒。专项的话题（`project.role` 是 thread）拒绝，回复让管家用 `project_send` 交给负责人；管家、负责人和代答话题由 `find_topic` 拒绝。
 
 ## 按线索找话题的细节
@@ -165,8 +165,8 @@
 - **结论卡**（`cards/relay_card.py` 的 `relay_card`）只用 `turn.verified_delivery`（规则 5）；超过 `CARD_TEXT_BYTES`，或加上 T 号链接后一张卡放不下时，分几张卡发（`relay_pages`、`cards/pages.py`；第 n 张键 `<任务键>-p<n>`），每张都是这条回带的头像行（“1/3”），你那句话收在第一张，产物和输入/输出在最后一张，放不下时再跟一张同样头像行的小卡。等你回答而放不了问题卡副本时发回带卡：结论带“等你 · T10”和“要你定：”问题（`relay_question`）。主人自己点的停止不发，记 `skipped`、`why: owner_stop`。
 - **停住卡的按钮**（`app/butler/relay_stops.py`）：原因读这一轮投递刚写的任务记录（`failure_view`），读不到时写“这一轮停了；进话题看看停在哪里”。按钮是任务卡的 kind（`bridge_job_retry`、`bridge_job_diagnose`、`bridge_job_split`、换个模型的 `bridge_switch_open`）加 `relay: true`，由 `TaskControls.task_action`、`Submission.follow_up` 照常处理后交给 `relay_stops.clicked`，换个模型由 `HarnessSwitch` 在私聊顶层开换配置卡（值另带 `prefer_other` 和 `go_on`，预选别的现在能用的 Harness），确认换了绑定后那一轮马上按新配置接着做（`HarnessSwitch.go_on`，见[架构 · 话题中途换配置](architecture.md#话题中途换配置)），`relay_stops.switched` 把这块改成一行“↪ 已换配置：<新模型>，按新配置接着做 · 任务 #N”（没接着做时是“…回复这张卡说一句…”）；换配置前的任务点检查并继续时 `card_routing.job_route` 照样拒绝，点换个模型时 `HarnessSwitch.open` 也一样，都改卡不回话。回带记录里存发出去的卡（`card`）和从它开出的那一轮（`clicked`），卡上按钮那块（元素 `relay_actions`）每次都按记录现在的样子重画：已由别的任务接着做（`retried_by`）、点过看原因、点了没做（原因）、话题后来有了更新的一轮、换过配置，都只剩一行灰字；卡写不上时才在话题串里回那句话。
 - **只发一次**（`app/butler/relay_send.py` 的 `send_once`）：记录 `<state>/main-thread/relays/<任务键>.json`。先画好卡，文件锁下写 `submitting`（不用全局 `LOCK`，规则 1、2），锁外发，发送键从任务键派生；发完写 `sent`，没确认写 `uncertain`，都不重发。写 `submitting` 前出错的记 `unsent`，不补发。日志 `main relay state=…`。可选部分（产物、输入/输出两行）出错时去掉那一项照发；头像取不到时头像行只写名字。
-- **头像**：话题没有图片头像，T 号就是它的头像（`cards/ui.py` 的 `topic_badge`，颜色按 T 号从 `core/look.py` 的 `TOPIC_COLORS` 取，卡片自己的 `config.style.color`，不上传）。图片在 `covey/assets/avatars/`：`butler.png`（管家，换头像只换这个文件）、负责人的 20 张（`core/avatars.py` 的 `POOL`：Moods 6、Clay 6、海底 8）。负责人的头像按专项 id 的稳定哈希在 20 张里选，同一个私聊里已有专项用着的就顺延到下一张没人用的，结果记进状态目录的 `avatars.json`（`leads`），之后不变；记录已不在的专项让出它的那张。第一次用到一张时 `feishu/avatars.py` 的 `image_key` 用 `lark-cli im images create` 上传（在建卡的地方做，锁外，规则 1、2），拿到的 image_key 按“应用 → 文件内容的 SHA-256”记进同一个文件的 `keys`，换了文件内容会重新上传。上传失败时这张卡只写名字照常发，10 分钟内不再试同一张。卡片构造函数不联网，image_key 由 `app/answer_cards.py` 的 `avatar` 取来放进 `ask_block` 的 `avatar`，或由 `relay_card(avatar=)` 传入。`COVEY_AVATARS=0` 关（不上传、卡上只有名字）。
-- **产物**：答案卡、回带卡记在 `<state>/answer-cards/<任务键>.json`，上传结束或“重新上传”后整卡改写（`app/answer_cards.py`）。
+- **头像**：话题没有图片头像，T 号就是它的头像（`cards/ui.py` 的 `topic_badge`，颜色按 T 号从 `core/look.py` 的 `TOPIC_COLORS` 取，卡片自己的 `config.style.color`，不上传）。图片在 `covey/assets/avatars/`：`butler.png`（管家，换头像只换这个文件）、负责人的 20 张（`core/avatars.py` 的 `POOL`：Moods 6、Clay 6、海底 8）。负责人的头像按专项 id 的稳定哈希在 20 张里选，同一个私聊里已有专项用着的就顺延到下一张没人用的，结果记进状态目录的 `avatars.json`（`leads`），之后不变；记录已不在的专项让出它的那张。第一次用到一张时 `feishu/avatars.py` 的 `image_key` 用 `lark-cli im images create` 上传（在建卡的地方做，锁外，规则 1、2），拿到的 image_key 按“应用 → 文件内容的 SHA-256”记进同一个文件的 `keys`，换了文件内容会重新上传。上传失败时这张卡只写名字照常发，10 分钟内不再试同一张。卡片构造函数不联网，image_key 由 `app/turns/answer_cards.py` 的 `avatar` 取来放进 `ask_block` 的 `avatar`，或由 `relay_card(avatar=)` 传入。`COVEY_AVATARS=0` 关（不上传、卡上只有名字）。
+- **产物**：答案卡、回带卡记在 `<state>/answer-cards/<任务键>.json`，上传结束或“重新上传”后整卡改写（`app/turns/answer_cards.py`）。
 - `main-thread/opened/`、`relays/`、`answer-cards/` 7 天没动的由维护删。旧 release 的任务进程不回带。
 
 ### 顶层问题卡副本的记录
@@ -181,7 +181,7 @@
 
 - **存储**（`core/principles.py`，只用标准库）：`<state>/principles.json`，`{"version": 1, "owner": [...], "workspaces": {"<工作区>": [...]}}`；每条 `{"id": "p" + 6 位十六进制, "text", "at", "source"}`。一条最多 `TEXT_LIMIT`（200）字，每组最多 `GROUP_LIMIT`（30）条，满了拒绝。写入在 `shared_file_lock` 下整体替换，读不加锁；文件坏了当空的读，下次写前改名 `principles.json.bad-<epoch>`。
 - **工具**：`principle_save` 的 `scope` 是 `owner` 或 `workspace`（要已登记的工作区）；正文相同的返回已有 id。`principle_delete`、`principles_list` 用 `delete`、`entries`。
-- **注入**（`app/runs.py` 的 `Runs.principles`，块由 `app/prompts.py` 的 `principles_block` 写）：新会话在 `bridge_rules` 里，续接的在 `_with_rules` 补的提醒里，所以新原则下一轮就生效。总长约 `PRINCIPLES_CHARS`（2000）字，超了从旧的截。代答话题不带。原则块开头是 `PRINCIPLES_HEAD`。
+- **注入**（`app/turns/runs.py` 的 `Runs.principles`，块由 `app/prompts.py` 的 `principles_block` 写）：新会话在 `bridge_rules` 里，续接的在 `_with_rules` 补的提醒里，所以新原则下一轮就生效。总长约 `PRINCIPLES_CHARS`（2000）字，超了从旧的截。代答话题不带。原则块开头是 `PRINCIPLES_HEAD`。
 
 ## 知识库的细节
 
@@ -191,7 +191,7 @@
 - **话题里收集**（只在 `COVEY_MEMORY=0` 时；记忆开着时“记一下”归记忆的那一条检查点规则，记成资料，见[记忆的细节](#记忆的细节)的纠正落地，`remember` 规则不再给，旧会话照旧规则写的 `remember` 没有主人原话可核对，丢掉并记 `reason=memory`）：规则里多一句（`REMEMBER_RULE`，只给主人自己的一轮、不是管家、不是管家或负责人转交的、不是代答的话题，正好是下面会收的那些：收不了的一轮不叫模型写，它就不会对主人说“已记下”）：只有主人这一轮明确说了才把要记的写进检查点的 `remember: [{kind, text, why, scope}]`，最多 5 条，并在回复里列出。收集在 Bridge 进程里（规则 8），任务进程退出之后由 `app/memory/knowledge_collect.py` 的 `collect` 写，同时满足才写：这一轮正常结束（`done` 或 `waiting_user`）、`owner_turn`、原话里有触发词（`core/memory.py` 的 `CUES`，和记忆共用一组）、不是管家或负责人转交的（消息 id 以 `main-` 开头，`core/butler_opened.py` 的 `handed_on`：主人的话管家已经用自己的工具记了）、不是代答。转交不看 `prompt_text`：主人自己发的每条消息、回答、网页上发的话、重新排队的补充都带着它。不满足记 `knowledge remember ignored reason=…`；同一个任务键只写一次；失败只记日志。
 - **注入**（`app/memory/knowledge_turn.py`，块由 `app/prompts.py` 的 `knowledge_block` 写，放在原则后面、检查点约定前面）：从新到旧排，总长 1500 字，超出的截掉最旧的，末行写另有几条和 `.md` 在哪；新会话全量带，续接的会话只补话题上一轮结束以后新增或改动的；没有条目整块不出现。
 - **查历史**：`history_search` 在自己的进程组里跑，70 秒超时整组杀，输出最多 20 KB，命令不存在、不能执行、超时、非零退出都回一句中文。命令本身（轮次索引、混合检索）不在本仓库。
-- **汇总**：`app/digest.py` 的 `knowledge_view` 最多 10 行，多的写“另有 N 条”；没有变化没有这一节，它自己不会让汇总卡发出来。
+- **汇总**：`app/panels/digest.py` 的 `knowledge_view` 最多 10 行，多的写“另有 N 条”；没有变化没有这一节，它自己不会让汇总卡发出来。
 
 ## 记忆的细节
 
@@ -207,7 +207,7 @@
   - 一轮结束后 Bridge（`app/memory/memory_collect.py`）核对：`quote` 必须是主人这一轮原话里的一段，并由 `app/memory/memory_proof.py` 的 `prove` 在这一轮的任务记录里再核一次（消息是 Bridge 收进来的主人消息、来源是主人的话、`owner_turn`），核不到的不记（日志 `reason=unproven`）；`memory_void` 的编号必须是这一轮带过的、“它总结的”的专项记忆，才作废。
   - 写只走一个口（`memory_collect.take` → `core/memory_gate.py` 的 `write`，自动学习也走这里）：`topic` 记这个话题（专项的话题也是）；`project` 记话题所在的专项（不在专项里就记话题），当场生效，不进待审核；负责人话题没有自己的条目，主人在那里说的记专项；`global` 的规矩先记在说的地方（专项，否则话题），同时进待审核问要不要管全局（类型 `learn`，`items` 是当地那条；采纳时 `core/memory_review.py` 把那条 `promote` 到全局，不另建一条），资料直接记全局；没写 `scope` 的按最窄的地方。规矩的正文涉及部署、删除、花钱、对外发送、占机器（`core/ask_kinds.py` 的同一份词表）或命中闸词（`core/project_gates.py` 的 `words`）的不写入，进待审核（`suggest.grant`），采纳前不生效（`memory_gate.grants`）。和负责人记的某条正文相同时，就地确认那一条（`core/memstore.py` 的 `put`：算你定的，写上你的出处，记录里是一次 `confirm`）。
   - 结果写进任务记录的 `memory_notes`，答案卡底部每条一行灰字：“记下了：… · 管这个专项”带“不对”按钮（`bridge_memory_wrong`，不建任务），资料在正文后写“（相关时才带）”（`entry_kind` 为 `note`）；管全局的规矩一行写“记下了：… · 先管这个专项，要管全局吗”（note 的 `review` 是待审核那一项），涉及要你点头的写“待审核：… · 涉及要你点头的事，采纳后才生效”，两种都带「采纳」（设置卡「记忆」同一种 kind `bridge_memory_pin`，值里带 `job_id`，`app/memory/memory_panel.py` 的 `accept_line` 认领，`app/memory/memory_collect.py` 的 `accept_click`：采纳后这一行变成“记下了：… · 管全局”或记到的地方）；“不对”撤掉规矩、同时把那一项标成不要，采纳过的再点“不对”作废它；负责人 `project_remember` 记下的规矩在任务记录的 `lead_notes` 里，同一张卡上一行“负责人记下了：…”带“不对”；“作废了：…”。点“不对”撤销那一条（墓碑），这一行改成“已撤销：…”。
-- **设置卡「记忆」**（`app/memory/memory_panel.py`、`cards/memory_panel.py`，开着记忆才有这个标签）：飞书上只留数字、待审核的轻处理和去网页的链接：数据来自 `web_memory.overview`（全局、各专项、各话题在用的规矩数，待审核的条数和最旧的几项）和网页地址（`web_memory.center_url`，没有网页时卡上列规矩标题，每条能“收起”，先问再 `memstore.archive`）；待审核的「采纳」「不要」走 `web_memory.review_decide`，和网页同一条路。点击只认主人，先改存储再在应答之后整卡重画，同一次点击重投只算一次（`SEEN`）。旧卡上的“常驻”只回一句已下线，工作区一行和升为全局的卡片 kind 在 `app/card_actions.py` 的 `MOVED_CARDS` 里。网页的「记忆」是一页（`app/web_memory.py`，[数据约定 v45](web.md#数据约定-v45记忆一页式)）：有待审核时页顶一条，下面按全局、各专项、话题分组，页底“记录”；没有页签、体检、“下一轮带什么”预览、导入和名额条。
+- **设置卡「记忆」**（`app/memory/memory_panel.py`、`cards/memory_panel.py`，开着记忆才有这个标签）：飞书上只留数字、待审核的轻处理和去网页的链接：数据来自 `web_memory.overview`（全局、各专项、各话题在用的规矩数，待审核的条数和最旧的几项）和网页地址（`web_memory.center_url`，没有网页时卡上列规矩标题，每条能“收起”，先问再 `memstore.archive`）；待审核的「采纳」「不要」走 `web_memory.review_decide`，和网页同一条路。点击只认主人，先改存储再在应答之后整卡重画，同一次点击重投只算一次（`SEEN`）。旧卡上的“常驻”只回一句已下线，工作区一行和升为全局的卡片 kind 在 `app/card_actions.py` 的 `MOVED_CARDS` 里。网页的「记忆」是一页（`app/web/web_memory.py`，[数据约定 v45](web.md#数据约定-v45记忆一页式)）：有待审核时页顶一条，下面按全局、各专项、话题分组，页底“记录”；没有页签、体检、“下一轮带什么”预览、导入和名额条。
 - **还没有的**：全局产物索引；负责人的话题不经这一块读专项记忆，它的状态包每一轮带同一份（`store_memory`）。按需查和问之前先查是[记忆自己长](#记忆自己长)的事，开关关着时没有。
 
 ### 记忆候选
@@ -218,7 +218,7 @@
 
 `COVEY_MEMORY_LEARN` 没设成 `0`（默认开）且 `COVEY_MEMORY` 开着（`core/memory.py` 的 `learning`）；关着时下面这些都没有，规则、记录和卡片与没有它时逐字相同。
 
-- **每轮之后**（`app/memory/memory_learn.py` 的 `after_turn`，在 `app/detached.py` 的 `after_job` 里、`memory_collect.collect` 之后跑，规则 8）：
+- **每轮之后**（`app/memory/memory_learn.py` 的 `after_turn`，在 `app/turns/detached.py` 的 `after_job` 里、`memory_collect.collect` 之后跑，规则 8）：
   - 先记用到的：检查点 `memory_used` 里的编号和回复（`final_text`）里提到的编号，对上这一轮的 `memory_ids` 才算，写进 `core/memory_usage.py`（`<state>/memory-usage.json`：ref → 次数、最后一次，最多 2000 个），任务记录记一次 `memory_used`（ref 列表），之后不再记。
   - 再看要不要读：正常结束（`done`、`waiting_user`）、这一轮还没读过（`memory_learned`）、检查点里没写 `memory` 也没有 `memory_notes`、不是管家转交的（`main-` 开头）、是主人的话（`memory_learn.not_owner_reason`：有 `turn_source` 的只认 kind 是 `owner` 且 `asserted_by` 是主人；没有的看消息号和文本前缀；`Access.owner_turn`）、不是代答话题、主人原话（`memory_turn.owner_words`：问题卡那一轮只取答案和补充说明，反馈只取反馈）里有触发词（`core/memory.py` 的 `CUES`，负责人的话题也一样）且不少于 4 个字（问题卡那一轮 2 个字，答案里没有字眼但题面带“记忆、记住、规矩、以后”等也读）。
   - 读：一个线程、一次一轮（多了最多排 8 轮，再多不读，记录 `memory_learned.state` 为 `busy`）。小模型（`app/butler/track_judge.py` 的 `ask`，`SECONDS` 180 秒，回复发出后的后台线程里等）拿到主人原话（最多 1500 字，长的留头尾）、话题标题、回复的第一段、话题所在专项的名字（`project`，有才给）、这一轮带的记忆（编号、正文，专项里它总结的标 `voidable`）和已有原则，问题卡那一轮多一个 `asked`（题面和选项，`asked_card`）；回 `{"remember":[{quote,text,kind,scope}],"void":[{id,quote}],"supersede":[{id,quote,text}]}`，各至多 2 条。
@@ -238,14 +238,14 @@
 - 不用下拉框：每项点开是选项，点一个就记下并整卡重画；一行里几项并排（`lines`、`setting_line`，见 cards.md）。可选项和启动卡同源（`cards/launch_config.py` 的 `tiers`、`budget_options`）。留空的项（“跟上次一样”）写实际会用什么。
 - **私聊顶层的消息已下线**：旧卡上的这一行 `bridge_main_mode`、它的“确定改”和更早的“改成纯话题 / 改成管家”按钮 `bridge_main_enable` 仍归设置卡认领（`MODE_KINDS`），点了不改设置，回执写 `MODE_RETIRED`，管家一段展开、卡按现在的样子重画；网页旧页面改这一行回同一句。卡在问“确定改”时画的旧记录（`view.confirm`）下一次点击就去掉。
 - **直接开工已下线**：旧卡上的 `bridge_main_start`、`bridge_main_start_row`、`bridge_main_untrust` 仍归设置卡认领（`RETIRED_KINDS`），点了不改设置，回执写 `RETIRED_NOTICE`，卡按现在的样子重画。
-- **配置一页**：以前的新话题、管家两页（以及短暂存在过的模型页）合成「配置」（`cards/settings_hub.py` 的 `CONFIG`），旧页签的键 `topic`、`main`、`models` 退役到它（`RETIRED`）：旧卡上点这些页签、停在这些页上的记录、这些页上的按钮都落到配置页，按钮照存并展开它所在的段（`PAGE_OF`、`PART_OF`）。「展开」是 `bridge_main_section`，只改卡片的 `view.open`，不改设置。网页工作台的设置页仍是新话题、管家两页（`app/web_settings.py` 的 `web_tabs`）。
+- **配置一页**：以前的新话题、管家两页（以及短暂存在过的模型页）合成「配置」（`cards/settings_hub.py` 的 `CONFIG`），旧页签的键 `topic`、`main`、`models` 退役到它（`RETIRED`）：旧卡上点这些页签、停在这些页上的记录、这些页上的按钮都落到配置页，按钮照存并展开它所在的段（`PAGE_OF`、`PART_OF`）。「展开」是 `bridge_main_section`，只改卡片的 `view.open`，不改设置。网页工作台的设置页仍是新话题、管家两页（`app/web/web_settings.py` 的 `web_tabs`）。
 - **专项负责人的模型**就是管家的（`app/butler_harness.py` 的 `current`）：新建的负责人照管家的 `topic.json`（`app/project/lead_harness.py` 的 `binding`），专项巡检每次先把在做、暂停的专项的负责人对到管家的设置（`app/project/project_loop.py` 的 `follow` → `app/project/lead_harness.py` 的 `follow`）：模型、预算不同就直接写进负责人的 `topic.json`，下一轮生效；Harness 不同时等负责人没有排队、在跑的轮，也没有没答的问题，再走换配置的重绑（`app/binding.py` 的 `switch_topic`，`following=True`），新会话接上交接。主人在专项卡或网页上单独换过的负责人，`topic.json` 记 `lead_own`（`core/projects.py` 的 `LEAD_OWN`：换的那一刻管家的 Harness、模型、预算），管家的设置没变之前不跟，变了就跟上并去掉这一项；管家开专项时点名的同样记。`main-thread.json` 里旧的 `lead` 不再读，保存时原样留着（`KEPT`），回滚到旧版本还按它走。
 - **子 Agent** 在配置页的“更多”里，但对整个机器人生效：Bridge 起的每一轮 Claude Code（话题和管家，连同轮前压缩）都照它。
   - `subagents` 是 `light`（默认，没有这一项或值不认识也算）时，进程带 `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`，再用 `--agents` 换掉内置的 Explore：只读（Read、Grep、Glob、Bash），跑在 Haiku 上，只找文件、搜代码、看日志，不改东西、不下判断。这一轮的模型是 Haiku 时不设 `CLAUDE_CODE_SUBAGENT_MODEL`。
   - `same` 什么都不加，每个子 Agent 都跑主模型。
   - `backends/claude/subagents.py` 读这个设置；`ctx.options` 的 `subagent_model` 有值时压过设置（空字符串是不设），也不加 Haiku 的 Explore（安全拒绝后的重试用）。
 - 只有主人能改。旧卡的按钮照写：旧行按 `PAGE_OF` 落到对应页，下线的标签按 `RETIRED` 落到工作区页，更早的面板卡由 `SettingsHub.takeover` 接管。
-- 旧菜单键 `butler_settings` 还认，发的也是设置卡；新卡发出后撤回上一张（`app/bot_menu.py` 的 `Panels`）。
+- 旧菜单键 `butler_settings` 还认，发的也是设置卡；新卡发出后撤回上一张（`app/panels/bot_menu.py` 的 `Panels`）。
 
 ## 派发卡
 

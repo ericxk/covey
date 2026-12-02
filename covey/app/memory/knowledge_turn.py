@@ -1,5 +1,5 @@
 """What a turn reads of the knowledge entries (core/knowledge.py, COVEY_KNOWLEDGE=1) and the history command
-(COVEY_HISTORY_CMD), for app/runs.py: ``block`` is the text knowledge_block builds for the turn, ``remembers``
+(COVEY_HISTORY_CMD), for app/turns/runs.py: ``block`` is the text knowledge_block builds for the turn, ``remembers``
 whether its rules tell the model to write ``remember`` into the checkpoint.
 
 A 代答 topic gets nothing (its replies go to other people as the owner). 通用 entries and the history command are the

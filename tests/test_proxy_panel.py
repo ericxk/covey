@@ -36,7 +36,7 @@ class PanelTests(ProxyCase):
     def open(self, event_id='ev-panel'):
         self.app.messenger.create_and_send_card.reset_mock()
         self.app.runtime.access.remember_owner_chat('chat')
-        self.app.menu.owner_said('chat')  # The owner wrote since: a new card, not the last one folded (app/bot_menu.py).
+        self.app.menu.owner_said('chat')  # The owner wrote since: a new card, not the last one folded (app/panels/bot_menu.py).
         self.app.handle_menu_event({'event_id': event_id, 'event_key': 'proxy_settings', 'operator_open_id': 'owner'},
                                    self.ctx)
         self.app.messenger.create_and_send_card.assert_called_once()
@@ -213,7 +213,7 @@ class PanelTests(ProxyCase):
     def test_the_web_pages_proxy_rows_know_ahead_what_a_harness_pick_saves(self):
         """T1001: the page's 代答 rows come with ``next``, each Harness's rows once picked, worked out as the card's pick and save do:
         the page draws them the moment the owner picks instead of waiting seconds for the save and the push."""
-        from covey.app import web_panels, web_settings
+        from covey.app.web import web_panels, web_settings
         menu = {'codex:gpt-own': {'harness': 'codex', 'title': 'Codex', 'model': 'gpt-own', 'provider': 'openai',
                                   'provider_title': '自带', 'display_name': 'gpt-own', 'label': 'Codex · gpt-own', 'levels': ['low', 'high']},
                 'codex:acme/gpt-6-astra': {'harness': 'codex', 'title': 'Codex', 'model': 'acme/gpt-6-astra',

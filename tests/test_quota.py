@@ -1,7 +1,7 @@
 """账号与额度 (T831, docs/quota.md): the snapshot format (core/quota.py), its sources (core/quota_sources.py: the gateway
-Claude Code signs in to, a command, an address), the Bridge's thread (app/quota_watch.py), a gateway's spent pool on a
-429 (backends/claude/completion.py, core/limit_reset.py), the retry at a spent quota's reset (app/auto_retry.py QUOTA),
-its card's words (core/failure.py) and a failure put right by the gateway's snapshot (app/quota_failure.py)."""
+Claude Code signs in to, a command, an address), the Bridge's thread (app/panels/quota_watch.py), a gateway's spent pool on a
+429 (backends/claude/completion.py, core/limit_reset.py), the retry at a spent quota's reset (app/turns/auto_retry.py QUOTA),
+its card's words (core/failure.py) and a failure put right by the gateway's snapshot (app/turns/quota_failure.py)."""
 from __future__ import annotations
 
 import json
@@ -18,7 +18,8 @@ from unittest import mock
 
 from support.fake_backends import RUN, SID, codex_context
 
-from covey.app import auto_retry, quota_failure, quota_watch
+from covey.app.panels import quota_watch
+from covey.app.turns import auto_retry, quota_failure
 from covey.backends.claude.completion import ClaudeReplyState, result_failure
 from covey.core import failure, limit_reset, quota, quota_sources
 from covey.core.harness import HarnessCapabilities, RunResult

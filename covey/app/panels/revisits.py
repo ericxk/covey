@@ -1,0 +1,551 @@
+"""到点回来看 at the Bridge (COVEY_REVISIT=1, docs/usage.md 到点回来看): a topic that waits on something outside (a
+training, CI, a deploy) ends its turn with ``revisit`` in its checkpoint, and the Bridge queues one turn of that topic
+when the time comes, instead of a turn that polls for minutes holding a slot. The record is core/revisits.py's. Off: no rule line, no
+thread, no record, nothing read.
+
+- Asked for (``after_runner``, the Bridge once a turn's runner is gone, from app/butler/butler_relay.py after_runner; rule 8 keeps
+  a task process to its own card and record): a turn that ended done with ``revisit`` ({minutes, look}) in its checkpoint
+  sets its topic's record, replacing the one before (one at a time a topic). An ordinary topic's only: not the butler's
+  family, not a project's, not a 代答 topic (``REVISIT_RULE`` is in no other turn's message, app/turns/runs.py). With 话题优先
+  on (core/topic_first.py) a project's member topic may too (``may_revisit``): its line waits on its own; the lead and the
+  butler's family still may not.
+- Queued (the ``revisits`` thread, every TICK seconds): a PENDING record past its ``due_at`` whose topic has nothing
+  queued, running or waiting for the owner is marked FIRED with its turn's message id first, then the turn is queued as
+  a message of the topic (``enqueue_chat_job``, as app/project/project_loop.py wakes a lead; ``WAKE`` is its text). One that
+  could not be queued is PENDING again RETRY seconds later. A FIRED record whose turn has no job record LOST seconds on
+  is queued again under the next try; one whose turn ended without ``after_runner`` seeing it (the Bridge was down) is
+  settled by the thread the same way. The records are on disk: a restart goes on where it was.
+- The revisit turn ended (``after_runner``): its own ``revisit`` sets the next one (``round`` one more, at most
+  core/revisits.py MAX_ROUND in a row), else the record goes; a turn that did not end done ends the watch, unless
+  an automatic retry (app/turns/auto_retry.py: a rate limit, a server fault) is scheduled for it: the watch waits for that
+  retry and goes on with its end (``lineage``), a retry that is cancelled or runs out ends it as before.
+- Quiet (``silent``, app/turns/turn_delivery.py TurnDelivery, in the task runner): a revisit turn that found nothing new
+  (``"unchanged": true``) and asks for the next look is not told: its saved reply is kept and counts as delivered (no
+  answer card, no relay to the top level), its task card shows its first sentence, and the 看板 keeps the topic as seen
+  when its result before was (``keep_seen``). The look that ends the watch (no next ``revisit``, or MAX_ROUND reached)
+  always reports.
+- Not a revisit's any more (``drop_for_project``, ``purge``): a topic that joins or becomes a project (app/project/project_members.py
+  join_topic, app/project/projects.py) loses its record then, with one log line; whatever is left of an earlier one (a record the
+  Bridge before this rule wrote) is removed by the thread's next look and by ``settle``, and the 看板 and the web page never
+  show a record of a topic that may not have one (``board_rows``, app/web/web_collect.py later_and_drafts). With 话题优先 on a
+  member topic keeps its record when it joins (``may_revisit`` says yes); one that becomes a lead's still loses it.
+- A member's quiet look (``quiet_turn``, 话题优先 on): a revisit turn ``silent`` keeps back leaves its lead no ``thread_end``
+  either (app/project/project_loop.py after_runner): nothing changed, nobody is woken for it.
+- The owner stopped it (``settle``, ``look``, T990): a turn of the topic the owner stopped himself (core/jobs.py owner_stopped)
+  takes the pending record away at once, and one not yet fired whose topic's latest task the owner stopped since it was
+  set (core/jobs.py stopped_by_owner: the Bridge was down when the turn ended) is dropped instead of queued; the butler's
+  or a lead's stop of the topic (app/project/project_tools.py stop_topic) takes it away too (``drop``).
+- The owner moved on (``settle``): an owner's turn that ended done and set no revisit takes the pending record of its topic
+  away when its time has passed (``due_at`` <= now) and the turn ran after it was set: the owner looked at it himself and
+  the wake-up would only repeat him. Before its time the record stays: what it waits for (a training, CI) is outside the
+  topic, a chat about something else does not end it, and the 取消 on the 看板 and the page takes it back.
+- Seen and taken back (the 看板, cards/board.py REVISIT_KIND, app/panels/digest.py claim): each record of the chat is a row
+  (``board_rows``) with 取消, the owner's only (``cancel``).
+- The last look of a row (``enqueue``): the revisit turn of a record at MAX_ROUND is told it is the last (``LAST``), so its
+  reply does not promise a look that will not come.
+- 写了回看却不结束 (``Linger``, in the task runner: app/turns/worker.py hands it to the turn's task monitor, core/longtask.py
+  ``watch``): a revisit is set only once its turn has ended, so a turn that wrote ``revisit`` and watches on in itself holds a
+  slot for nothing (T134 looked for hours in one turn). One still running LINGER seconds after its checkpoint first asked for
+  one is reminded once, as the Bridge's own words into the running turn (app/steer/steering.py deliver_steer ``internal``, as
+  app/clicks/interaction.py's tool reminder), to say where it stands and end; its 执行过程 gets a line of the Bridge's. Never a
+  stop: a turn with real work left finishes it. Only where its revisit would be set (``linger``: the switch on, a topic
+  that may ask for one, a turn that delivers its own result) and its Harness takes words mid-turn (``steering``).
+"""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from covey.cards.trace_view import BRIDGE_NOTE
+from covey.core import background
+from covey.core import projects as project_records
+from covey.core import revisits as records
+from covey.core import schedules, topic_first, turn_source
+from covey.core.board_read import ended_at, unrun
+from covey.core.butler import is_butler_topic
+from covey.core.checkpoint import read_checkpoint
+from covey.core.harness import backend_capabilities
+from covey.core.history_storage import append_history
+from covey.core.jobs import (find_job_record, job_field, job_key, owner_stopped, select_job_records, stopped_by_owner,
+                             topic_job_records)
+from covey.core.loops import every
+from covey.core.projects import topic_project
+from covey.core.statuses import ENDED, NOT_ENDED
+from covey.core.steer import SteerRefused, SteerUncertain
+from covey.core.topic_seen import read_seen, record_reads
+from covey.core.topics import label_title, load_topic, remember_topic_message
+
+TICK = 30
+START_WAIT = 20  # After the Bridge starts: its own recovery of interrupted turns goes first.
+RETRY = 60  # Seconds before a turn that could not be queued is tried again.
+LOST = 120  # Seconds a FIRED record's turn may have no job record before it is queued again.
+MAX_TRIES = 5  # Turns of one revisit queued (each lost or refused one tried again) before it is given up.
+# The turn's message: what it is and what to do, the look the turn before asked for in it.
+WAKE = ("[Bridge 叫醒] 到了上一轮约定的回看时间，要看的是：{look}\n"
+        "先看现在的状态。和上次比没有变化：检查点写 \"unchanged\": true，回复一句话。有变化：照常回复。"
+        "还要接着等，就再写 revisit。")
+# Added to WAKE for the revisit turn of a record at core/revisits.py MAX_ROUND: no look comes after it.
+LAST = ("\n这是连续自动回看的第 {n} 次，也是最后一次：这一轮结束后不会再自动叫醒，再写 revisit 也不会排上。"
+        "照常回复主人现在的状态；还要接着盯的，在回复里请主人在话题里说一声，他说了就能接着约。")
+# Put after the checkpoint file in an ordinary topic's turns (app/turns/runs.py _revisit_note), only with the switch on.
+REVISIT_RULE = ("到点回来看：要等外部的事（训练、CI、部署）出结果时，不要在这一轮里反复查：在检查点写 "
+                "revisit：{\"minutes\":30,\"look\":\"回来看什么\"}，回复里说几点回来看，然后结束这一轮，Bridge 到点再叫醒这个话题一次。"
+                "写了 revisit 就交代现状、结束这一轮，不要在同一轮里接着守着：回看从这一轮结束才开始计时。"
+                "被叫醒的那一轮没有变化就写 \"unchanged\": true（不打扰主人）。只有主人明说要定期看时，才在每次看完后再写 revisit。")
+# With 周期任务 on and a butler to hand it to (app/butler/butler_asks.py enabled): where a revisit's row ends and a 周期任务 begins.
+SCHEDULE_HINT = ("盯到出结果为止的（训练、评测跑完）用 revisit 接着约；主人要按钟点长期反复做的（每天 9 点、每周五），"
+                 "不用 revisit 一次次接力：那是周期任务，只有管家能建，在主人亲自发来的那一轮里按“要管家办的事”交给管家，"
+                 "其余的轮在回复里请主人对管家说。")
+
+
+def revisit_rule() -> str:
+    """The rule a turn of a topic that may ask for a revisit carries (app/turns/runs.py _revisit_note): REVISIT_RULE, with
+    SCHEDULE_HINT when a 周期任务 could be asked of the butler instead (COVEY_SCHEDULES on, app/butler/butler_asks.py enabled)."""
+    from covey.app.butler import butler_asks
+
+    return REVISIT_RULE + (SCHEDULE_HINT if schedules.enabled() and butler_asks.enabled() else "")
+
+
+def ordinary(state_dir, topic_id, chat_id) -> bool:
+    """Whether a topic is an ordinary one: not the butler's family (its leads too), not a project's, not 代答's. Who may
+    ask for a revisit is ``may_revisit``; app/panels/schedules.py's 周期任务 go by this one."""
+    if not topic_id or is_butler_topic(topic_id, chat_id) or topic_project(state_dir, topic_id) is not None:
+        return False
+    return not _proxy(state_dir, topic_id)
+
+
+def _proxy(state_dir, topic_id) -> bool:
+    """Whether the topic is a 代答 one (True also when its topic.json cannot be read: the topic may not)."""
+    try:
+        return bool(load_topic(Path(state_dir), topic_id).get("proxy"))
+    except (OSError, ValueError):
+        return True
+
+
+def may_revisit(state_dir, topic_id, chat_id) -> bool:
+    """Whether a topic may ask for a revisit: an ordinary one (``ordinary``); with 话题优先 on (core/topic_first.py) also
+    a project's member topic, which waits on its own line (not the lead, not the butler's family, not a 代答 one)."""
+    if ordinary(state_dir, topic_id, chat_id):
+        return True
+    if not topic_first.enabled() or not topic_id or is_butler_topic(topic_id, chat_id):
+        return False
+    found = topic_project(state_dir, topic_id)
+    return found is not None and found.role == project_records.MEMBER and not _proxy(state_dir, topic_id)
+
+
+def drop(state_dir, topic_id, why, log=None, set_at=None) -> bool:
+    """The topic's revisit removed (``set_at``: only the one set then), ``why`` in the log line: whether there was one. Called
+    outside the topic's lock; the record's own lock is a leaf (core/revisits.py change). Never raises."""
+    removed = []
+
+    def edit(data):
+        if not data or set_at is not None and data.get("set_at") != set_at:
+            return data or None  # Replaced meanwhile, or already gone.
+        removed.append(True)
+        return None
+    try:
+        if not records.enabled() or not state_dir or not records.read(state_dir, topic_id):
+            return False
+        records.change(state_dir, topic_id, edit)
+    except Exception:  # noqa: BLE001 - what removes it does not depend on it; the thread's look removes it later
+        return False
+    if removed and log is not None:
+        log(f"revisit dropped topic={str(topic_id)[-8:]}: {why}")
+    return bool(removed)
+
+
+def drop_for_project(state_dir, topic_id, log=None) -> bool:
+    """The topic's revisit removed because it is a project's now (``ordinary`` says no): whether there was one (``drop``).
+    With 话题优先 on a member topic keeps it (``may_revisit``): its line waits on what it waited on before it joined."""
+    if topic_first.enabled() and kept_in_project(state_dir, topic_id):
+        return False
+    return drop(state_dir, topic_id, "the topic joined a project", log)
+
+
+def kept_in_project(state_dir, topic_id) -> bool:
+    """Whether the topic's revisit stays now that it is a project's (``may_revisit`` with its record's chat). Never raises."""
+    try:
+        if not records.enabled() or not state_dir:
+            return False
+        found = records.read(state_dir, topic_id)
+        return bool(found) and may_revisit(state_dir, topic_id, str(found.get("chat_id") or ""))
+    except Exception:  # noqa: BLE001 - dropped then, as before 话题优先
+        return False
+
+
+def purge(state_dir, record, log=None) -> bool:
+    """``record`` (core/revisits.py) removed when its topic may not have one any more (``may_revisit``): a project's (its
+    lead's, or with 话题优先 off any), the butler's, 代答's, which nothing reads it for (``settle``). Whether it was. Never raises."""
+    topic, chat = str(record.get("topic_id") or ""), str(record.get("chat_id") or "")
+    removed = []
+
+    def edit(data):
+        if data and data.get("set_at") == record.get("set_at"):
+            removed.append(True)
+            return None
+        return data or None  # Replaced meanwhile, or already gone.
+    try:
+        if may_revisit(state_dir, topic, chat):
+            return False
+        records.change(state_dir, topic, edit)
+    except Exception:  # noqa: BLE001
+        return False
+    if removed and log is not None:
+        log(f"revisit removed topic={topic[-8:]}: not an ordinary topic")
+    return bool(removed)
+
+
+def after_runner(log, state_dir, job) -> None:
+    """The Bridge, once ``job``'s run has ended: its topic's revisit set, followed on or ended. Never raises."""
+    try:
+        if not records.enabled() or not state_dir:
+            return
+        record = find_job_record(Path(state_dir), job_key(str(job_field(job, "message_id")), job_field(job, "job_id"))) or {}
+        if record and not turn_source.behavior(record).own_delivery:
+            return  # A 协作 ask's turn asks for no revisit and ends none.
+        settle(log, Path(state_dir), record)
+    except Exception as exc:  # noqa: BLE001 - the task's end does not depend on it
+        log(f"revisit after job #{job_field(job, 'job_id')} failed: {type(exc).__name__}")
+
+
+HOPS = 8  # Automatic retries followed from a revisit turn at most.
+
+
+def lineage(state, record):
+    """(the message of the revisit turn ``record`` belongs to or its own, the record that settles it, whether it is
+    still to come): a revisit turn that failed has an automatic retry scheduled, queued or running (app/turns/auto_retry.py),
+    and that retry's end is the turn's; ``record`` may be the turn or one of its retries. Without a revisit turn in its
+    lineage, (its own message, ``record``, False)."""
+    origin = record
+    for _ in range(HOPS):
+        before = find_job_record(state, origin["retry_of"]) if origin.get("retry_of") else None
+        if before is None:
+            break
+        origin = before
+    message = str(origin.get("message_id") or "")
+    if not records.is_revisit(message):
+        return str(record.get("message_id") or ""), record, False
+    current = origin
+    for _ in range(HOPS):
+        if current.get("auto_retry_state") in ("pending", "submitting"):
+            return message, current, True
+        if current.get("auto_retry_state") != "queued":
+            break
+        found = select_job_records(state, lambda r, key=current["key"]: r.get("retry_of") == key)
+        if not found or found[0].get("status") not in ENDED:
+            return message, current, True  # Queued or running: its end is the turn's.
+        current = found[0]
+    return message, current, False
+
+
+def settle(log, state, record, now=None) -> None:
+    """What the turn of job ``record`` (ended) does to its topic's revisit, decided under the record's lock: the Bridge's
+    after_runner and its thread may both see a revisit turn end, and only the first one acts."""
+    message, record, waiting = lineage(state, record)
+    if waiting:
+        return  # A retry of a revisit turn that failed is to come: the watch waits for it.
+    topic, chat = str(record.get("topic_id") or ""), str(record.get("chat_id") or "")
+    status = str(record.get("status") or "")
+    if not topic or status not in ENDED:
+        return
+    if not may_revisit(state, topic, chat):
+        existing = records.read(state, topic) if records.enabled() else {}
+        if existing:
+            purge(state, existing, log)  # Left from before the topic became a project's.
+        return
+    revisit_turn = records.is_revisit(message)
+    checkpoint = read_checkpoint(Path(record["checkpoint_path"])) if record.get("checkpoint_path") else {}
+    want = records.wanted(checkpoint) if status == "done" else None
+    now = time.time() if now is None else now
+    said, quiet = [], []
+
+    def edit(data):
+        mine = revisit_turn and data.get("message") == message
+        if revisit_turn and not mine:
+            return data or None  # Settled already, replaced or cancelled: not this turn's to change.
+        round_ = int(data.get("round") or 0) + 1 if mine else 1
+        if want is not None and round_ <= records.MAX_ROUND:
+            said.append(f"revisit set topic={topic[-8:]} minutes={want['minutes']:g} round={round_}")
+            quiet.extend([True] if mine and records.unchanged(checkpoint) else [])  # The turn ``silent`` kept back.
+            return records.armed(topic, chat, want, by=job_key(message, record.get("job_id")), round_=round_, now=now)
+        if not mine:
+            if data and data.get("state") == records.PENDING and status == "cancelled" and owner_stopped(record):
+                said.append(f"revisit dropped topic={topic[-8:]}: the owner stopped the topic")
+                return None  # He stopped the topic himself: nothing of the Bridge's wakes it (T990).
+            if (data and status == "done" and data.get("state") == records.PENDING and float(data.get("due_at") or 0) <= now
+                    and ended_at(record) > float(data.get("set_at") or 0)):
+                said.append(f"revisit dropped topic={topic[-8:]}: the owner moved on past its time")
+                return None  # Its time passed and the owner has been through the topic himself since: nothing is left to wake.
+            return data or None  # An owner's turn that asked for none: the revisit set before stays (its time is to come).
+        said.append(f"revisit ended topic={topic[-8:]} status={status} round={round_ - 1}"
+                    + (" (the last one in a row)" if want is not None else ""))
+        return None
+    records.change(state, topic, edit)
+    for line in said:
+        log(line)
+    if quiet:
+        keep_seen(state, topic, chat, record)
+
+
+def keep_seen(state, topic, chat, record) -> None:
+    """A quiet revisit turn's result read as seen when the topic's result before it was: the 看板 does not call it 有结果没看."""
+    end = ended_at(record)
+    before = max((ended_at(other) for other in topic_job_records(state, topic, chat_id=chat)
+                  if other.get("job_id") != record.get("job_id") and other.get("status") in ENDED and not unrun(other)
+                  and ended_at(other) <= end), default=0.0)
+    if read_seen(state).get(topic, 0.0) >= before:
+        record_reads(state, {topic: end})
+
+
+def silent(delivery) -> bool:
+    """Whether the reply of the turn ``delivery`` (app/turns/turn_delivery.py TurnDelivery) is kept, not sent: a revisit turn,
+    done with its saved reply, that found nothing new and asks for the next look within MAX_ROUND. Never raises."""
+    job, turn = delivery.job, delivery.turn
+    try:
+        if not records.enabled() or not records.is_revisit(job_field(job, "message_id")):
+            return False
+        if turn.status != "done" or getattr(turn, "verified_delivery", None) is None \
+                or getattr(turn.verified_outcome, "status", "") != "completed":
+            return False
+        checkpoint = read_checkpoint(Path(job.checkpoint_path)) if job.checkpoint_path else {}
+        current = records.read(delivery.ctx.state_dir, job.topic_id)
+        if current.get("message") != job.message_id:
+            return False
+        return (records.unchanged(checkpoint) and records.wanted(checkpoint) is not None
+                and int(current.get("round") or 0) + 1 <= records.MAX_ROUND)
+    except Exception as exc:  # noqa: BLE001 - the reply goes out as any turn's does
+        delivery.runtime.log(f"revisit reply not held back job=#{job_field(job, 'job_id')}: {type(exc).__name__}")
+        return False
+
+
+def quiet_turn(state_dir, record) -> bool:
+    """Whether the ended turn of job ``record`` is a look ``silent`` kept back: a revisit turn, done, that found nothing new
+    (``"unchanged": true``) and asked for the next look within MAX_ROUND. Read from its record and checkpoint, before or
+    after ``settle`` set the next look (app/butler/butler_relay.py after_runner asks app/project/project_loop.py first). Never raises."""
+    try:
+        message = str(record.get("message_id") or "")
+        if not records.enabled() or not records.is_revisit(message) or record.get("status") != "done":
+            return False
+        path = str(record.get("checkpoint_path") or "")
+        checkpoint = read_checkpoint(Path(path)) if path else {}
+        if not records.unchanged(checkpoint) or records.wanted(checkpoint) is None:
+            return False
+        current = records.read(state_dir, str(record.get("topic_id") or ""))
+        if current.get("message") == message:
+            return int(current.get("round") or 0) + 1 <= records.MAX_ROUND
+        return current.get("set_by") == job_key(message, record.get("job_id"))  # Settled: the next look is the one it set.
+    except Exception:  # noqa: BLE001 - told as any turn's end is
+        return False
+
+
+def board_rows(state_dir, chat_id, clock) -> list:
+    """The 看板's rows (cards/board.py revisit_blocks): each revisit of ``chat_id``, the soonest first, as {topic, label,
+    title, at (``clock`` of its due time), look, set_at, fired}; [] with the switch off."""
+    if not records.enabled():
+        return []
+    rows = []
+    for record in records.records(state_dir):
+        if record.get("chat_id") != chat_id or not may_revisit(state_dir, record["topic_id"], chat_id):
+            continue
+        label, title = label_title(state_dir, record["topic_id"], "（话题未知）")
+        rows.append({"topic": record["topic_id"], "label": label, "title": title, "at": clock(float(record["due_at"])),
+                     "look": str(record.get("look") or ""), "set_at": record.get("set_at"),
+                     "fired": record.get("state") == records.FIRED})
+    return rows
+
+
+class Revisits:
+    """The feature object (app/unified.py PARTS ``revisits``): its thread, none with the switch off. ``topics``:
+    app/topics.py Topics (the Harness apps by name)."""
+    name = "revisits"
+
+    def __init__(self, runtime, topics) -> None:
+        self.runtime, self.topics = runtime, topics
+
+    def threads(self):
+        return ((self.name, self.run),) if records.enabled() else ()
+
+    def run(self, ctx) -> None:
+        if self.runtime.shutdown.wait(START_WAIT):
+            return
+        every(self.runtime, TICK, self.tick, args=(ctx,), isolate=self.name)
+
+    def tick(self, ctx, now=None) -> None:
+        """One look at every revisit."""
+        if not records.enabled():
+            return
+        now = time.time() if now is None else now
+        state = Path(ctx.state_dir)
+        for record in records.records(state):
+            try:
+                if not may_revisit(state, str(record.get("topic_id") or ""), str(record.get("chat_id") or "")):
+                    purge(state, record, self.runtime.log)  # A project's topic now: nothing is queued for it.
+                    continue
+                self.look(state, record, now)
+            except Exception as exc:  # noqa: BLE001 - the others are looked at all the same
+                self.runtime.log(f"revisit failed topic={str(record.get('topic_id'))[-8:]}: {type(exc).__name__}")
+
+    def look(self, state, record, now) -> None:
+        topic, chat = record["topic_id"], str(record.get("chat_id") or "")
+        if record.get("state") == records.FIRED:
+            job = find_job_record(state, str(record.get("message") or ""))
+            if job is None and now - float(record.get("fired_at") or 0) > LOST:
+                self.again(state, record, now)  # Marked, never queued (the Bridge stopped in between).
+            elif job is not None and job.get("status") in ENDED:
+                settle(self.runtime.log, state, job)  # Ended while no Bridge saw its runner go.
+            return
+        if float(record.get("due_at") or 0) > now or self.busy(state, topic, chat):
+            return
+        stopped = stopped_by_owner(topic_job_records(state, topic, chat_id=chat))
+        if stopped is not None and ended_at(stopped) >= float(record.get("set_at") or 0):
+            drop(state, topic, "the owner stopped the topic", self.runtime.log, set_at=record.get("set_at"))
+            return  # Its turn ended while no Bridge saw it (``settle`` drops it then): the owner's stop holds all the same.
+        self.fire(state, record, now)
+
+    def busy(self, state, topic, chat) -> bool:
+        """Whether the topic has a turn queued, running or waiting for the owner: the revisit waits for it."""
+        return bool(self.runtime.jobs.open_in_topic(topic, chat)) or any(
+            job.get("status") in NOT_ENDED for job in topic_job_records(state, topic, chat_id=chat))
+
+    def again(self, state, record, now) -> None:
+        set_at = record.get("set_at")
+        records.change(state, record["topic_id"], lambda data: {**data, "state": records.PENDING, "due_at": now}
+                       if data.get("set_at") == set_at else data or None)
+
+    def fire(self, state, record, now) -> None:
+        """The revisit turn queued: marked FIRED with its message id first, then queued outside the lock."""
+        set_at, mine = record.get("set_at"), []
+
+        def mark(data):
+            if data.get("set_at") != set_at or data.get("state") != records.PENDING:
+                return data or None  # Replaced or cancelled meanwhile.
+            if int(data.get("tries") or 0) >= MAX_TRIES:
+                mine.append(None)
+                return None  # Its topic cannot take a turn (its Harness is gone): the watch ends.
+            data = {**data, "state": records.FIRED, "fired_at": now, "tries": int(data.get("tries") or 0) + 1}
+            data["message"] = records.message_id(data)
+            mine.append(data)
+            return data
+        records.change(state, record["topic_id"], mark)
+        if mine == [None]:
+            self.runtime.log(f"revisit dropped topic={record['topic_id'][-8:]}: not queued {MAX_TRIES} times")
+        if not mine or mine == [None]:
+            return
+        marked = mine[0]
+        if self.enqueue(state, marked):
+            self.runtime.log(f"revisit queued topic={marked['topic_id'][-8:]} message={marked['message']}")
+            return
+        self.runtime.log(f"revisit not queued topic={marked['topic_id'][-8:]} message={marked['message']}")
+        records.change(state, marked["topic_id"], lambda data: {**data, "state": records.PENDING, "due_at": now + RETRY}
+                       if data.get("message") == marked["message"] else data or None)
+
+    def enqueue(self, state, record) -> bool:
+        """The revisit turn queued as a message of its topic (an alias makes the message the topic's)."""
+        topic, chat, message = record["topic_id"], str(record.get("chat_id") or ""), record["message"]
+        try:
+            data = load_topic(state, topic)
+        except (OSError, ValueError):
+            return False
+        app = self.topics.apps.get(data.get("harness_id") or "")
+        if app is None:
+            return False
+        remember_topic_message(state, topic, chat, message)
+        ctx = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
+        if ctx.topic_id != topic:
+            return False
+        text = WAKE.format(look=record.get("look") or "上一轮说要回来看的事")
+        if int(record.get("round") or 0) >= records.MAX_ROUND:
+            text += LAST.format(n=records.MAX_ROUND)  # Its own revisit would make one past MAX_ROUND (``settle``).
+        append_history(ctx.history_path, "user", text, {"message_id": message})
+        return app.submission.enqueue_chat_job(ctx, text, chat, message, prompt_content=text) is not None
+
+
+# -- 写了回看却不结束 (the module's last item) ------------------------------------------------------------------------------
+
+LINGER = 600  # Seconds a turn may run on after its checkpoint first asked for a revisit before it is reminded, once.
+LINGER_LOOK = 30  # Seconds between two readings of the checkpoint for it.
+LINGER_TEXT = ("[Bridge 提醒] 你已经在检查点登记了到点回来看（这一轮结束后 {minutes} 分钟回来看：{look}），"
+               "可写下它以后这一轮又跑了 {ran} 分钟还没结束。回看从这一轮结束才开始计时，在这一轮里守着、反复查只会白占着执行名额。"
+               "该做的已经做完、剩下的只是等，就现在交代现状（做到哪、在等什么、几点回来看）然后结束这一轮，到点 Bridge 会再叫醒你；"
+               "还有正事没做完的，做完就结束。")
+LINGER_NOTE = "检查点已约到点回来看，这一轮又跑了 {ran} 分钟没结束：已提醒它交代现状后结束这一轮"
+
+
+def linger(ctx, job, interaction, log):
+    """A ``Linger`` for ``job``'s turn (``interaction``: its Harness's app/clicks/interaction.py Interaction, its ``steering`` and
+    ``structured_harness_event``) when its ``revisit`` would be set: the switch on, a topic that may ask for one
+    (``may_revisit``), a turn that delivers its own result (not a 协作 ask), on a Harness that takes the Bridge's words
+    mid-turn; None otherwise. Never raises."""
+    try:
+        if interaction is None or not records.enabled():
+            return None
+        topic = str(job_field(job, "topic_id") or getattr(ctx, "topic_id", "") or "")
+        if not may_revisit(ctx.state_dir, topic, str(job_field(job, "chat_id") or "")):
+            return None
+        if not turn_source.behavior(job).own_delivery:
+            return None
+        if not backend_capabilities(getattr(interaction.harness, "backend", None), ctx).steering:
+            return None
+        return Linger(ctx, job, interaction, log)
+    except Exception as exc:  # noqa: BLE001 - the turn runs as before, unreminded
+        log(f"revisit linger check off job=#{job_field(job, 'job_id')}: {type(exc).__name__}")
+        return None
+
+
+class Linger:
+    """写了回看却不结束 for one running turn: ``check`` at each tick of its task monitor (core/longtask.py ``watch``, with
+    the monitor's lock held: the reminder goes out on a thread of its own, ``remind``). The checkpoint is read at most
+    every LINGER_LOOK seconds; the reminder goes once a turn, sent or not."""
+
+    def __init__(self, ctx, job, interaction, log, clock=time.time) -> None:
+        self.ctx, self.job, self.interaction, self.log, self.clock = ctx, job, interaction, log, clock
+        self.since, self.next_look, self.done = None, 0.0, False
+
+    def check(self, facts) -> None:
+        if self.done:
+            return
+        now = self.clock()
+        if now < self.next_look:
+            return
+        self.next_look = now + LINGER_LOOK
+        if facts.waiting or facts.alive is False:
+            return  # It waits for the owner's answer, or its process has ended: no word goes in.
+        path = str(getattr(self.job, "checkpoint_path", "") or "")
+        checkpoint = read_checkpoint(Path(path)) if path else {}
+        want = records.wanted(checkpoint)
+        if want is None or checkpoint.get("requires_user") is True:
+            self.since = None  # Taken back, or a question for the owner (that turn sets no revisit): counted afresh.
+            return
+        if self.since is None:
+            self.since = now
+            return
+        if now - self.since < LINGER:
+            return
+        self.done = True
+        ran = max(1, int((now - self.since) // 60))
+        text = LINGER_TEXT.format(minutes=f"{want['minutes']:g}", look=want["look"] or "上一轮说要看的事", ran=ran)
+        background.start(background.CARD_UPDATES, self.remind, text, ran)
+
+    def remind(self, text, ran) -> None:
+        """The reminder into the running turn as the Bridge's own words (never the owner's, never a turn of its own), and a
+        line of the Bridge's in its 执行过程. Never raises."""
+        job = self.job
+        try:
+            self.interaction.steering.deliver_steer(self.ctx, job, text, "linger_" + job_key(job.message_id, job.job_id),
+                                                    record_history=False, internal=True)
+        except (SteerRefused, SteerUncertain) as exc:
+            self.log(f"revisit linger reminder not sent job=#{job.job_id}: {type(exc).__name__}")
+            return
+        except Exception as exc:  # noqa: BLE001 - off the monitor's thread: logged, never raised
+            self.log(f"revisit linger reminder failed job=#{job.job_id}: {type(exc).__name__}")
+            return
+        self.log(f"revisit linger reminder sent job=#{job.job_id} after={ran}m")
+        if getattr(job, "tool_trace", None) is None:
+            return
+        at = time.strftime("%H:%M")
+        try:
+            self.interaction.structured_harness_event(self.ctx, job, "progress_note", {
+                "id": f"revisit-linger-{job.job_id}", "title": BRIDGE_NOTE,
+                "text": f"机器人 {at}：" + LINGER_NOTE.format(ran=ran)}, None, from_backend=False)
+        except Exception as exc:  # noqa: BLE001 - the reminder went; only the card line failed
+            self.log(f"revisit linger note not shown job=#{job.job_id}: {type(exc).__name__}")

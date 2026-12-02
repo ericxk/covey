@@ -17,7 +17,7 @@ ACTIVITY_ELEMENT_ID = "activity"
 # sent before has no such element: its status line says it all (StreamingReply.status_rows).
 STATUS_MORE_ID = "activity_more"
 # The 看看 button under the status line of a turn that may be stuck (core/progress.py maybe_stuck; Cards.show_stuck): a
-# read-only look at its processes, log and latest output (app/stuck_check.py), its kind LOOK_KIND in app/card_actions.py.
+# read-only look at its processes, log and latest output (app/turns/stuck_check.py), its kind LOOK_KIND in app/card_actions.py.
 LOOK_ID = "stuck_look"
 LOOK_KIND = "bridge_job_look"
 LOOK_LABEL = "看看"

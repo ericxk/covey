@@ -11,12 +11,13 @@ from unittest import mock
 
 from support import make_job
 from support.butler import CHAT, BUTLER, ButlerCase
-from covey.app import auto_retry, pins
+from covey.app.panels import pins
+from covey.app.turns import auto_retry
 from covey.app.butler import butler_relay, relay_send, relay_stops, relay_targets
 from covey.app.butler.butler_relay import relay
 from covey.app.butler.relay_targets import relay_target
 from covey.cards.relay_card import CARD_TEXT_BYTES, DONE, STOPPED, WAITING, relay_card
-from covey.app.turn_delivery import TurnDelivery
+from covey.app.turns.turn_delivery import TurnDelivery
 from covey.core.jobs import find_job_record, job_file, job_key, topic_job_records, upsert_job_record
 from covey.core.state import read_object, write_json
 from covey.core.topics import message_topic
@@ -112,7 +113,7 @@ class TargetTest(Case):
 
     def test_a_topic_the_owner_opened_on_the_web_page_relays_every_turn_quoting_its_topic_card(self):
         """T762 (the owner, 2026-11-25: T753回复的内容没发到私聊区): a topic opened on the web page has its topic card
-        at the top level, as one the butler opens at once (app/web_launch.py), but no request of the butler, so none of
+        at the top level, as one the butler opens at once (app/web/web_launch.py), but no request of the butler, so none of
         T753's five turns relayed and none of its three questions was copied up."""
         self.topic(TOPIC, topic_id=TOPIC, topic_number=410, chat_id=CHAT, root_id="om_web_root",
                    origin={"kind": "web", "request": "web-op1", "title": "看看视觉"})
@@ -341,7 +342,7 @@ class SendTest(Case):
 
     def test_a_long_relay_s_reports_go_folded_on_cards_that_close_on_their_text(self):
         # T758 (the owner, 2026-11-25): T732's relay was on several cards and its 这一轮中途的汇报 open on the last.
-        from covey.app import fold_close
+        from covey.app.clicks import fold_close
         from covey.cards.pages import Paged
         from covey.core.trace import STAGE_HEADING, with_stage_notes
         reply = "## 结论\n先说结论。\n\n" + "\n\n".join(f"### 第{n}节\n" + "细节很长，" * 300 for n in range(1, 12))
@@ -576,8 +577,8 @@ class DeliverTest(Case):
                                                                           voice=voice))
         with mock.patch.object(TurnDelivery, "texts", return_value=(REPLY, REPLY, False)), \
                 mock.patch.object(TurnDelivery, "send", return_value=(sent, True)), \
-                mock.patch("covey.app.turn_delivery.record_attempt"), \
-                mock.patch("covey.app.turn_delivery.close_streaming_reply_async"):
+                mock.patch("covey.app.turns.turn_delivery.record_attempt"), \
+                mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"):
             delivery.deliver(None)
         return messenger.send_message
 
@@ -720,7 +721,7 @@ class DeliverTest(Case):
 
 
     def test_an_answer_part_that_raises_is_left_out_and_the_relay_goes(self):
-        from covey.app import answer_cards
+        from covey.app.turns import answer_cards
         for name in ("inputs", "outputs"):
             relay_send.relay_path(self.state, job_key("main-t1", 9)).unlink(missing_ok=True)
             with mock.patch.object(answer_cards, name, side_effect=AttributeError("x")):
@@ -894,7 +895,7 @@ class HandedLeadTest(HandedLeadCase):
     def test_an_automatic_retry_of_the_leads_turn_follows_the_turn_it_continues(self):
         lead = self.handed_lead_turn()
         upsert_job_record(self.state, lead, auto_retry_state="queued")
-        # Its message id as app/auto_retry.py gives it (task_controls retry_topic), no card (a lead's never has one).
+        # Its message id as app/turns/auto_retry.py gives it (task_controls retry_topic), no card (a lead's never has one).
         upsert_job_record(self.state, job_key("auto-retry-7-1", 12), job_id=12, message_id="auto-retry-7-1", chat_id=CHAT,
                           topic_id=self.lead_topic, status="done", retry_of=lead)
         self.member_turn(job_key("auto-retry-7-1", 12))
@@ -1069,7 +1070,7 @@ class AskedOutsideTest(AskedOutsideCase):
         target = relay_targets.awaited_target(self.state, self.job("auto-retry-12-1", 16))
         self.assertEqual(("om_quoted", "follow"), (target["reply_to"], target["kind"]))
         # A retry that is no automatic one, without a top_message of its own, is not followed back (one the owner clicks
-        # keeps the top_message, app/task_controls.py requeue).
+        # keeps the top_message, app/clicks/task_controls.py requeue).
         upsert_job_record(self.state, job_key("om_quoted", 12), auto_retry_state="cancelled")
         self.assertIsNone(relay_targets.awaited_target(self.state, self.job("auto-retry-12-1", 16)))
 
@@ -1419,10 +1420,10 @@ class StopButtonsTest(Case):
                          f"<font color='grey'>{relay_stops.STALE}</font>")
 
     def test_a_retry_from_before_a_switch_is_refused_on_its_own_card(self):
-        """app/card_routing.py job_route refuses 检查并继续 on a task from before the topic's latest 换配置: a stopped relay's
+        """app/clicks/card_routing.py job_route refuses 检查并继续 on a task from before the topic's latest 换配置: a stopped relay's
         click says so on the relay card, redrawn; a task card's still gets the reply in the topic's thread."""
         import dataclasses
-        from covey.app.card_routing import CardRouting
+        from covey.app.clicks.card_routing import CardRouting
         self.relayed(failure_code="root_failed", binding_revision=1)
         self.topic(TOPIC, topic_id=TOPIC, topic_number=410, binding_revision=2, switches=[{"revision": 2, "at": 1.0}])
         target = dataclasses.replace(self.ctx, topic_id=TOPIC, history_path=self.state / "topics" / TOPIC / "history.jsonl")
@@ -1447,12 +1448,12 @@ class StopButtonsTest(Case):
 
     def test_the_task_cards_clicks_hand_a_relays_to_it(self):
         from covey.app.submission import Submission
-        from covey.app.task_controls import TaskControls
+        from covey.app.clicks.task_controls import TaskControls
         event = {"chat_id": CHAT, "event_id": "ev-9", "message_id": "om_relay",
                  "action_value": {"kind": "bridge_job_retry", "topic_id": TOPIC, "job_id": 9, "relay": True}}
         ctx = SimpleNamespace(topic_id=TOPIC)
         controls = SimpleNamespace(retry_topic=mock.Mock(return_value="已重新入队"), messenger=mock.Mock())
-        with mock.patch("covey.app.task_controls.after_ack", lambda run: run()), \
+        with mock.patch("covey.app.clicks.task_controls.after_ack", lambda run: run()), \
                 mock.patch.object(relay_stops, "clicked") as clicked:
             TaskControls.task_action(controls, ctx, event)
             self.assertEqual(clicked.call_args.args[4](), ("已重新入队", None))

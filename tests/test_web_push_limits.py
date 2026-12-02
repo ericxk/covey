@@ -1,4 +1,4 @@
-"""网页工作台同步的上限与节流 (app/web_push_client.py, core/web_sync.py, data contract v44): a page that says what it takes (``limits`` in
+"""网页工作台同步的上限与节流 (app/web/web_push_client.py, core/web_sync.py, data contract v44): a page that says what it takes (``limits`` in
 its answers) gets batches of up to 5 MB and images of up to 3 MB, a page that says nothing gets 1 MB and 700 KB as before, another page
 starts from nothing again; requests to an https:// page go through one token bucket for all the threads of a client (8 a second, 10 at
 once, waiting 2 s at most) and a 429 holds them all back 1.5 s; a self-hosted page on loopback (http://) is not paced."""
@@ -14,9 +14,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from covey.app import web_images
-from covey.app import web_sync as app_web
-from covey.app.web_push_client import Client, Gate, WebError
+from covey.app.web import web_images
+from covey.app.web import web_sync as app_web
+from covey.app.web.web_push_client import Client, Gate, WebError
 from covey.core import http_upstream, web_sync
 from covey.core.serving import LoopbackServer
 from covey.core.state import write_json

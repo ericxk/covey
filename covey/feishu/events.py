@@ -22,10 +22,10 @@ ProcessSetter = Callable[[subprocess.Popen[str] | None], None]
 DelayFn = Callable[[int], int | float]
 MESSAGE_EVENT_KEY = "im.message.receive_v1"
 CARD_ACTION_EVENT_KEY = "card.action.trigger"
-# The bot menu's clicks (app/bot_menu.py). Optional: a console without the subscription leaves health ready
+# The bot menu's clicks (app/panels/bot_menu.py). Optional: a console without the subscription leaves health ready
 # (app/health.py and service/doctor.py require only the two above).
 MENU_EVENT_KEY = "application.bot.menu_v6"
-# The owner read the bot's private chat messages (app/topic_seen.py). Consumed only with COVEY_PINNED_TOPICS=1;
+# The owner read the bot's private chat messages (app/panels/topic_seen.py). Consumed only with COVEY_PINNED_TOPICS=1;
 # lark-cli asks the app for im:message as well as im:message:readonly before it subscribes.
 READ_EVENT_KEY = "im.message.message_read_v1"
 

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from test_doctor_panel import NOW, report
-from covey.app.doctor_panel import summarize
+from covey.app.panels.doctor_panel import summarize
 from covey.backends.agy import custom_agents
 from covey.backends.agy.bridge import AntigravityEventAdapter
 from covey.backends.agy.compaction import compact_argv

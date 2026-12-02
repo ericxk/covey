@@ -183,7 +183,7 @@ def runner_jobs(jobs):
 
 
 def adopted_pids(text):
-    """The pids of the task runners the new Bridge's log says it adopted (app/detached.py adopt_runners)."""
+    """The pids of the task runners the new Bridge's log says it adopted (app/turns/detached.py adopt_runners)."""
     return {int(pid) for pid in re.findall(r"adopted task runner job=#\S+ pid=(\d+)", text)}
 
 

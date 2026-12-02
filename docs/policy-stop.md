@@ -11,7 +11,7 @@ Claude 的明确拒绝或 fallback 会停止当前 Bridge 任务及其本机后�
 - **主任务自己被拦**：照旧立即停。
 - 一次拒绝在流里可能出现几行（流式的 `message_delta` 和完整的 assistant 消息）：同一个子代理、同一个响应（有一边没给响应 id 也算）只算一次（`core/model_policy.py` 的 `same_refusal`）。
 - 所有停止卡都写明谁被拦、当时在做什么（`stop_detail`）；子代理的内部标识不再出现在卡上。
-- 两条证据路径规则一致：任务进程把放过的那次记进任务记录的 `policy_tolerated`（`app/interaction.py`，事件 `policy_tolerated`）；策略守护收到服务端证据时先查它（`app/policy_guard.py` 的 `tolerate`）。服务端那条和流里那条是同一次拒绝时只记一次：同一个子代理和响应，或服务端请求的开始时间不晚于流里看到拒绝的时间（留 `CLOCK_SLACK` 30 秒的时钟误差）；任务的第一次是服务端先看到的也一样。没有对上的第二次（任何范围）由守护照常停止；服务端证据里主任务的拒绝照旧立即停。守护停的卡上“在做什么”取自任务的执行过程记录（服务端给的子代理标识和流里的对不上时只写“一个子代理”）。
+- 两条证据路径规则一致：任务进程把放过的那次记进任务记录的 `policy_tolerated`（`app/clicks/interaction.py`，事件 `policy_tolerated`）；策略守护收到服务端证据时先查它（`app/turns/policy_guard.py` 的 `tolerate`）。服务端那条和流里那条是同一次拒绝时只记一次：同一个子代理和响应，或服务端请求的开始时间不晚于流里看到拒绝的时间（留 `CLOCK_SLACK` 30 秒的时钟误差）；任务的第一次是服务端先看到的也一样。没有对上的第二次（任何范围）由守护照常停止；服务端证据里主任务的拒绝照旧立即停。守护停的卡上“在做什么”取自任务的执行过程记录（服务端给的子代理标识和流里的对不上时只写“一个子代理”）。
 - 更早 release 起的任务进程还按旧规则在第一次子代理被拦时自己停下（守护放过不影响它）；部署后新起的任务才按新规则。
 - 换旧模型重试（下一节）照旧只看停下这一轮的那次拒绝；放过的那次不触发重试。重试任务是新任务，重新计数。
 
@@ -21,8 +21,8 @@ Claude 的明确拒绝或 fallback 会停止当前 Bridge 任务及其本机后�
 | `core/model_policy.py` | 政策代码 `POLICY_CODES`、给用户看的停止原因和谁在做什么时被拦（只用标准库） |
 | `core/policy_feed.py` | 校验服务端证据（只含元数据），绑定到唯一一个任务的时间区间 |
 | `core/policy_process.py` | 核对身份后冻结并停止一棵任务进程树（pidfd，不按进程名） |
-| `app/policy_guard.py` | 独立的 `policy` 守护后台线程：拉取服务端证据、写停止意图、停止、通知 |
-| `app/policy_retry.py` | cyber、bio 拒绝停止后换旧模型重试一次：排上、取消、交给 `TaskControls.requeue` |
+| `app/turns/policy_guard.py` | 独立的 `policy` 守护后台线程：拉取服务端证据、写停止意图、停止、通知 |
+| `app/turns/policy_retry.py` | cyber、bio 拒绝停止后换旧模型重试一次：排上、取消、交给 `TaskControls.requeue` |
 
 ## 两条证据路径
 
@@ -60,7 +60,7 @@ Claude 的明确拒绝或 fallback 会停止当前 Bridge 任务及其本机后�
 
 ### 换旧模型重试一次
 
-按 Anthropic 的建议：Claude 的一轮因类别 `cyber` 的拒绝停止时换 Opus 4.8（`claude-opus-4-8`），因 `bio` 停止时换 Opus 5（`claude-opus-5`），自动重试一次（`app/policy_retry.py`，模型表是 `core/model_policy.py` 的 `FALLBACK_MODELS`）。其他类别、fallback、清理未确认、主人点过停止、本就在那个模型上的，以及管家的一轮，照旧只停止。
+按 Anthropic 的建议：Claude 的一轮因类别 `cyber` 的拒绝停止时换 Opus 4.8（`claude-opus-4-8`），因 `bio` 停止时换 Opus 5（`claude-opus-5`），自动重试一次（`app/turns/policy_retry.py`，模型表是 `core/model_policy.py` 的 `FALLBACK_MODELS`）。其他类别、fallback、清理未确认、主人点过停止、本就在那个模型上的，以及管家的一轮，照旧只停止。
 
 - 两条证据路径在停止确定后都经 `schedule` 决定：记录锁内只在没有 `policy_retry_state` 的记录上写 `pending`，所以重复的停止事件只排一次。停止卡和通知写“将因安全拒绝（cyber）换 Opus 4.8 在新会话里自动重试一次本轮请求”。
 - 只有这个 release 记下的停止才重试：任务进程在停止的那一刻排（`at_stop`），策略守护只排自己这个 release 认领的（停止意图里有 `fallback_retry`）。守护每 2 秒会对通知没发出去的停止再跑一遍 `finish`，更早 release 停的任务（意图里没有这个标记）因此不会在部署后排上重试。

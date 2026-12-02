@@ -25,7 +25,7 @@ from covey.app.memory import rules_sent
 from covey.app.proxy import owner_send
 from covey.app.prompts import butler_message, butler_rules
 from covey.app.memory.rules_sent import OVERRIDE, SYSTEM
-from covey.app.sessions import mark_system_rules
+from covey.app.turns.sessions import mark_system_rules
 from covey.backends.claude.bridge import CLAUDE_SPEC
 from covey.backends.claude.sessions import ClaudeSessionStore
 from covey.backends.codex.bridge import CODEX_SPEC
@@ -305,7 +305,7 @@ class RunsTest(Case):
             self.assertNotIn("GISTS-OF-THE-WORKSPACE", request.prompt)
 
     def test_the_fixed_rules_of_the_turns_notes_go_at_the_system_level_too(self):
-        from covey.app import revisits
+        from covey.app.panels import revisits
         from covey.core import project_proposals
         from covey.core.checkpoint import GIST_NONE, TOPIC_GIST_RULE
 

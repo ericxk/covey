@@ -396,13 +396,13 @@ class Temporary(Rule):
     # went back to the top level (app/butler/butler_relay.py), read for the RESULT_AGE the board and snapshot look back;
     # main-thread/dispatch: the 派发卡's records and conclusion notes (app/project/dispatch_cards.py); main-thread/tracks: the
     # ledger of what the butler's tracks answered (core/track_ledger.py; their session files go sooner,
-    # TrackSessions); answer-cards: the cards an answer went out on, kept until their 产物 are uploaded (app/answer_cards.py);
-    # stranger-replies: the day's marks of the one line a person who is not the owner got (app/strangers.py);
+    # TrackSessions); answer-cards: the cards an answer went out on, kept until their 产物 are uploaded (app/turns/answer_cards.py);
+    # stranger-replies: the day's marks of the one line a person who is not the owner got (app/panels/strangers.py);
     # event-spool: events the SDK connection took in that no start handed over (feishu/event_spool.py; a start drops
     # the ones past their REPLAY_SECONDS itself, so only what no SDK-mode start read again stays this long);
-    # turn-ends: turns handed to a task runner whose end no Bridge ran yet (app/detached.py end_due; the next start runs
+    # turn-ends: turns handed to a task runner whose end no Bridge ran yet (app/turns/detached.py end_due; the next start runs
     # or drops each, so only one of a runner that outlives this stays this long); fold-cards: the relays whose
-    # 这一轮中途的汇报 closes on a click on its text, as last written (app/fold_close.py; past this only its title closes it).
+    # 这一轮中途的汇报 closes on a click on its text, as last written (app/clicks/fold_close.py; past this only its title closes it).
     folders = ("tmp", "artifact-upload", "inbound-messages", "proxy/shots", "main-thread/opened", "main-thread/opened-calls",
                "main-thread/relays", "main-thread/dispatch", "main-thread/tracks", "answer-cards", "stranger-replies",
                "event-spool", "turn-ends", "fold-cards")

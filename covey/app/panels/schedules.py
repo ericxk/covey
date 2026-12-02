@@ -1,0 +1,472 @@
+"""周期任务 at the Bridge (COVEY_SCHEDULES, on unless 0; docs/usage.md 周期任务): at each time of a schedule's rule the Bridge
+starts one turn of the butler with what the schedule says to do, and the butler decides there who does it, as it does for
+any message of the owner's: it answers itself, opens a topic, hands it to a topic that is on the same matter or to a
+project's lead. The record and the rule are core/schedules.py's. Off (or the butler off): no thread, no tool listed,
+nothing read or written, the page draws no entry.
+
+- Due (the ``schedules`` thread, every TICK seconds): a schedule on whose ``next_at`` has come. The time it runs for is the
+  last of its rule so far: the times before it since ``next_at`` (the Bridge was down) are missed, counted in the run
+  (``missed``), not run; the one it runs for is ``late`` when it is more than LATE seconds ago.
+- Skipped (``unfinished``): the turn the schedule queued last has not ended (queued, running, waiting for the owner's
+  answer), or a turn the butler handed on from it has not (core/turn_source.py ``origin``: the butler's hand-ons name the
+  message they came of, here the schedule's line): this time is not run, its run says why, the next one is as the rule says.
+- Who: the butler of the schedule's chat as it is then (core/butler.py butler_topic_id; app/butler/butler.py Butler.app_for and
+  keep_topic pick its Harness and session), so a new session, another Harness or its compaction changes nothing. The
+  butler's rules route it (WAKE says the four ways). A schedule set before T991's second round may name a topic
+  (``target``): that is no longer where it goes but a hint the turn reads (``pinned``): hand it to that topic if it is
+  still there and on the same matter.
+- Queued (``fire``): under the record's lock first, ``current`` (the time, when) and the next ``next_at``; then, outside it,
+  a line from the bot at the top level of the chat (``SHOWN``) and the butler's turn on it (as app/butler/butler_asks.py queue_turn
+  hands a topic's request to it). The turn source is ``schedule`` (core/turn_source.py): not the owner's words now. A line
+  that was not sent or a turn that was not queued makes the run FAILED with why, and nothing is sent again (rule 1).
+- Set (``save``, ``remove``): the web page's ``schedule_save`` and ``schedule_remove`` (app/web/web_ops.py) and the butler's
+  ``schedule_set`` (``TOOLS``) change records through the same two; a ``target`` an older page or session sends is taken
+  and not kept. ``view`` is the page's ``schedules`` item.
+"""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from covey.app.butler.butler_env import arg_text, reply
+from covey.app.panels.revisits import ordinary
+from covey.core import butler, turn_source
+from covey.core import schedules as records
+from covey.core.history_storage import append_history
+from covey.core.jobs import find_job_record, select_job_records
+from covey.core.loops import every
+from covey.core.statuses import NOT_ENDED
+from covey.core.text import cut
+from covey.core.topics import label_title, remember_topic_message
+
+TICK = 30
+START_WAIT = 25  # After the Bridge starts: its own recovery of interrupted turns goes first.
+LATE = 300  # A run more than this many seconds after its time is a catch-up (补跑): the Bridge was down then.
+LOST = 120  # Seconds a queued turn may have no job record before the run counts as lost (not to wait for).
+RUNS_SHOWN = 10
+BUTLER_LABEL = "管家"
+# The line the bot sends at the top level: the owner sees it, the butler's turn is on it.
+SHOWN = "⏰ 周期任务「{title}」到点了（{rule}）：{prompt}"
+SHOWN_CHARS = 120
+# What the turn reads: its words (the schedule's prompt, with the background the owner wrote in), how it started, and that
+# the butler routes it as it routes the owner's messages.
+WAKE = ("[Bridge 周期任务] 到了主人设的周期任务「{title}」（{rule}）的时间。这一轮是 Bridge 按时发起的，不是主人刚说的话，"
+        "主人这会儿不一定在看。{late}\n要做的事（主人设这个周期任务时写下的，背景都在里面；之前的对话可能看不到）：\n{prompt}\n"
+        "{pinned}交给谁照管家规则自己判断，和主人发来的消息一样：几秒能答完的自己答；要动手做的开新话题（topic_start）；"
+        "和已有话题是同一件事的交给它（topic_send）；属于某个专项的交给它的负责人（project_send）。"
+        "回复里用一句话说这次怎么处理的。")
+PINNED = "设这个周期任务时指定过交给 {label}：它还在、也还是这件事，就交给它（topic_send）。\n"
+LATE_NOTE = "本该 {at} 跑，Covey 那时停着，这是补的一次{missed}。"
+MISSED_NOTE = "；之前还错过 {n} 次，没有补"
+BUTLER_OFF = "管家没开，或它的 Harness 用不了"
+
+
+def word_at(at, now=None) -> str:
+    return records.when(at, now)
+
+
+# -- what became of a run --------------------------------------------------------------------------------------------------
+
+def job_of(state, message):
+    return find_job_record(Path(state), str(message)) if message else None
+
+
+def handed_on(state, message) -> list:
+    """The turns the butler handed on from the schedule's line ``message`` that have not ended (core/turn_source.py ``origin``
+    names it), newest first; read by status, so only the open records are read."""
+    if not message:
+        return []
+    return select_job_records(Path(state), lambda record: turn_source.origin(record).get("message_id") == message,
+                              status=NOT_ENDED)
+
+
+def topic_words(state, topic) -> str:
+    label, title = label_title(state, topic, "")
+    return label or cut(title, 20) or "一个话题"
+
+
+def unfinished(state, record, now) -> str:
+    """Why the turn the schedule queued last, or one the butler handed on from it, has not ended ('' when none is open): it is
+    queued, running or waits for the owner's answer; queued less than LOST seconds ago with no job record yet counts as
+    queued."""
+    current = record.get("current") or {}
+    message = str(current.get("message") or "")
+    if not message:
+        return ""
+    at = word_at(float(current.get("occurrence") or current.get("fired_at") or now), now)
+    job = job_of(state, message)
+    if job is None:
+        return f"上一次（{at}）还没开始" if now - float(current.get("fired_at") or 0) < LOST else ""
+    status = str(job.get("status") or "")
+    if status in NOT_ENDED:
+        return f"上一次（{at}）{'在等你回答' if status == 'waiting_user' else '还没跑完'}"
+    open_ = handed_on(state, message)
+    if not open_:
+        return ""
+    where = topic_words(state, str(open_[0].get("topic_id") or ""))
+    waits = str(open_[0].get("status") or "") == "waiting_user"
+    return f"上一次（{at}）交给 {where} 的那一轮{'在等你回答' if waits else '还没跑完'}"
+
+
+def run_view(state, entry, now, latest=False) -> dict:
+    """One run as the page reads it: {at, fired_at, state, why, late, missed, topic_key}; the state of a fired one from its
+    job: queued, running (its why says when it waits for the owner), done, failed, stopped. For the ``latest`` run, a butler
+    turn that ended while a turn it handed on is open is running, its why where."""
+    state_, why = str(entry.get("state") or ""), str(entry.get("why") or "")
+    if state_ == records.FIRED:
+        job = job_of(state, entry.get("message"))
+        status = str((job or {}).get("status") or "")
+        if job is None:
+            state_ = "queued" if now - float(entry.get("fired_at") or 0) < LOST else records.FAILED
+            why = why if state_ == "queued" else "没有排上"
+        elif status in ("queued", "waiting_workspace"):
+            state_ = "queued"
+        elif status in ("running", "cancel_requested"):
+            state_ = "running"
+        elif status == "waiting_user":
+            state_, why = "running", "在等你回答"
+        elif status in ("done", "continued"):
+            state_ = "done"
+            open_ = handed_on(state, entry.get("message")) if latest else []
+            if open_:
+                where = topic_words(state, str(open_[0].get("topic_id") or ""))
+                waits = str(open_[0].get("status") or "") == "waiting_user"
+                state_, why = "running", f"交给 {where}{'，在等你回答' if waits else ' 在做'}"
+        elif status == "cancelled":
+            state_ = "stopped"
+        else:
+            state_, why = records.FAILED, why or "执行失败"
+    return {"at": entry.get("at"), "fired_at": entry.get("fired_at"), "state": state_, "why": why,
+            "late": bool(entry.get("late")), "missed": int(entry.get("missed") or 0),
+            "topic_key": str(entry.get("topic_id") or "")}
+
+
+def pinned(state, record) -> str:
+    """The topic a schedule set before T991's second round named ("T12 标题"), while it is an ordinary topic still; ''."""
+    target = record.get("target") or {}
+    topic = str(target.get("topic_id") or "") if target.get("kind") == "topic" else ""
+    if not topic or not ordinary(state, topic, str(record.get("chat_id") or "")):
+        return ""
+    label, title = label_title(state, topic, "")
+    return (label + (f"「{title}」" if title else "")).strip()
+
+
+def item(state, record, now) -> dict:
+    """One schedule as the page reads it (docs/web.md 周期任务, data contract v48). ``target`` is the butler's always: a
+    page before T991's second round draws it."""
+    rule = record.get("rule") or {}
+    return {"id": record["id"], "title": str(record.get("title") or ""), "prompt": str(record.get("prompt") or ""),
+            "target": {"key": records.BUTLER, "label": BUTLER_LABEL, "gone": False}, "rule": rule,
+            "rule_text": records.text(rule), "enabled": bool(record.get("enabled")),
+            "paused_why": str(record.get("paused_why") or ""),
+            "next_at": record.get("next_at") if record.get("enabled") else None,
+            "running": bool(unfinished(state, record, now)), "created_at": record.get("created_at"),
+            "updated_at": record.get("updated_at"), "created_by": str(record.get("created_by") or ""),
+            "runs": [run_view(state, entry, now, latest=index == 0)
+                     for index, entry in enumerate((record.get("runs") or [])[:RUNS_SHOWN])]}
+
+
+def view(state, chat, now) -> dict:
+    """The page's ``schedules`` item: {on, limits, items}; {on: false} with the switch or the butler off."""
+    if not records.enabled() or not butler.enabled():
+        return {"on": False}
+    return {"on": True, "limits": {"title": records.TITLE_CHARS, "prompt": records.PROMPT_CHARS, "count": records.COUNT,
+                                   "hours_max": records.HOURS_MAX},
+            "items": [item(state, record, now) for record in records.records(state, chat)]}
+
+
+# -- set, changed, removed ------------------------------------------------------------------------------------------------
+
+def save(state, chat, payload, *, by, now=None) -> str:
+    """A schedule set (no ``id``) or changed (its ``id``, only the fields ``payload`` has) for ``chat``: what to tell the
+    owner. ``target`` (an older page's or session's) is taken and not kept: the butler decides who does it. ValueError,
+    nothing written, when it may not be."""
+    if not records.enabled():
+        raise ValueError("当前服务未开启周期任务")
+    if not butler.enabled():
+        raise ValueError("管家未开启，无法使用周期任务")
+    now = time.time() if now is None else now
+    known = {"id", "title", "prompt", "target", "rule", "enabled"}
+    if not isinstance(payload, dict) or set(payload) - known:
+        raise ValueError("包含不支持的字段")
+    fields = {}
+    if "title" in payload:
+        title = " ".join(str(payload.get("title") or "").split())[:records.TITLE_CHARS]
+        if not title:
+            raise ValueError("请填写标题")
+        fields["title"] = title
+    if "prompt" in payload:
+        prompt = str(payload.get("prompt") or "").strip()
+        if not prompt:
+            raise ValueError("请填写要做的事")
+        if len(prompt) > records.PROMPT_CHARS:
+            raise ValueError(f"要做的事最多 {records.PROMPT_CHARS} 字")
+        fields["prompt"] = prompt
+    if "rule" in payload:
+        rule = records.rule_of(payload.get("rule"))
+        if isinstance(rule, str):
+            raise ValueError(rule)
+        fields["rule"] = rule
+    if "enabled" in payload:
+        if not isinstance(payload.get("enabled"), bool):
+            raise ValueError("启用状态无效")
+        fields["enabled"] = payload["enabled"]
+    schedule_id = payload.get("id")
+    if schedule_id in (None, ""):
+        words = (("title", "标题"), ("prompt", "要做的事"), ("rule", "执行时间"))
+        missing = [word for name, word in words if name not in fields]
+        if missing:
+            raise ValueError("新建需填写" + "、".join(missing))
+        if len(records.records(state, chat)) >= records.COUNT:
+            raise ValueError(f"最多 {records.COUNT} 条周期任务，请先删除不需要的")
+        new = records.made(chat, fields["title"], fields["prompt"], fields["rule"], by=by, now=now,
+                           enabled_=fields.get("enabled", True))
+        written = records.change(state, new["id"], lambda data: data or new)
+        if written is not new:
+            raise ValueError("创建失败，请重试")  # The id was taken (one in four billion): nothing of the other is changed.
+        return f"已创建：{records.text(new['rule'])}" + (f"，下次执行 {word_at(new['next_at'], now)}" if new["enabled"] else "，暂未启用")
+    if not isinstance(schedule_id, str) or not records.ID.fullmatch(schedule_id):
+        raise ValueError("周期任务的 id 不对")
+    if not fields:
+        raise ValueError("没有要改的")
+    gone, said = [], []
+
+    def edit(data):
+        if not data or data.get("chat_id") != chat:
+            gone.append(True)
+            return data or None
+        data = {**data, **fields, "updated_at": now}
+        if data.get("enabled"):
+            data["paused_why"] = ""
+            if "rule" in fields or "enabled" in fields or not data.get("next_at"):
+                data["next_at"] = records.next_after(data["rule"], now)
+        else:
+            data["next_at"] = None
+        data.pop("held", None)  # A topic's wait, from before T991's second round.
+        said.append(data)
+        return data
+    records.change(state, schedule_id, edit)
+    if gone:
+        raise ValueError("找不到这个周期任务（可能已经删了）")
+    data = said[0]
+    if set(fields) == {"enabled"}:
+        return f"已启用，下一次 {word_at(data['next_at'], now)}" if data["enabled"] else "已停用"
+    return f"已保存：{records.text(data['rule'])}" + (f"，下一次 {word_at(data['next_at'], now)}" if data["enabled"] else "，停着")
+
+
+def remove(state, chat, schedule_id) -> str:
+    """A schedule of ``chat`` removed: what to tell the owner (done also when it is gone already)."""
+    if not isinstance(schedule_id, str) or not records.ID.fullmatch(schedule_id):
+        raise ValueError("周期任务的 id 不对")
+    removed = []
+
+    def edit(data):
+        if data and data.get("chat_id") == chat:
+            removed.append(data)
+            return None
+        return data or None
+    records.change(state, schedule_id, edit)
+    return f"已删除周期任务「{removed[0].get('title')}」" if removed else "这个周期任务已经没有了"
+
+
+# -- the thread ------------------------------------------------------------------------------------------------------------
+
+class Schedules:
+    """The feature object (app/unified.py PARTS ``schedules``): its thread, none with the switch off. ``topics``: app/topics.py
+    Topics; ``butler``: app/butler/butler.py Butler (its app and topic.json when the time comes)."""
+    name = "schedules"
+
+    def __init__(self, runtime, topics, messenger, voice, butler_) -> None:
+        self.runtime, self.topics, self.messenger, self.voice, self.butler = runtime, topics, messenger, voice, butler_
+
+    def threads(self):
+        return ((self.name, self.run),) if records.enabled() else ()
+
+    def run(self, ctx) -> None:
+        if self.runtime.shutdown.wait(START_WAIT):
+            return
+        every(self.runtime, TICK, self.tick, args=(ctx,), isolate=self.name)
+
+    def tick(self, ctx, now=None) -> None:
+        """One look at every schedule."""
+        if not records.enabled():
+            return
+        now = time.time() if now is None else now
+        state = Path(ctx.state_dir)
+        for record in records.records(state):
+            try:
+                self.look(state, record, now)
+            except Exception as exc:  # noqa: BLE001 - the others are looked at all the same
+                self.runtime.log(f"schedule failed id={record.get('id')}: {type(exc).__name__}")
+
+    def look(self, state, record, now) -> None:
+        if not record.get("enabled") or not record.get("next_at") or float(record["next_at"]) > now:
+            return
+        rule = record["rule"]
+        due = records.latest(rule, now)
+        start = float(record["next_at"])
+        if due is None or due < start:
+            due = start
+        missed = records.between(rule, start, due) if due > start else 0
+        why = unfinished(state, record, now)
+        if why:
+            self.skip(state, record, due, why + "，这一次跳过", missed, now)
+            return
+        if not butler.enabled():
+            self.skip(state, record, due, BUTLER_OFF + "，这一次跳过", missed, now)
+            return
+        self.fire(state, record, due, missed, now)
+
+    # Each change below is made only to the record as this look read it (the same ``updated_at`` and ``next_at``): a change
+    # of the owner's in between (a new rule, turned off, removed) wins and this look does nothing.
+    def mine(self, record, data) -> bool:
+        return bool(data) and data.get("updated_at") == record.get("updated_at") and data.get("next_at") == record.get("next_at")
+
+    def skip(self, state, record, due, why, missed, now) -> None:
+        entry = {"at": due, "fired_at": None, "state": records.SKIPPED, "why": why, "late": False, "missed": missed}
+        self.advance(state, record, entry, now)
+        self.runtime.log(f"schedule skipped id={record['id']}: {why}")
+
+    def advance(self, state, record, entry, now, current=None) -> bool:
+        """The run ``entry`` written and ``next_at`` moved past ``now`` (``current`` set when it is a turn): whether it was."""
+        done = []
+
+        def edit(data):
+            if not self.mine(record, data):
+                return data or None
+            data = {**data, "next_at": records.next_after(data["rule"], now), "runs": records.kept(data.get("runs"), entry)}
+            data.pop("held", None)  # A topic's wait, from before T991's second round.
+            if current is not None:
+                data["current"] = current
+            done.append(True)
+            return data
+        records.change(state, record["id"], edit)
+        return bool(done)
+
+    def fire(self, state, record, due, missed, now) -> None:
+        """The butler's turn queued: its run and ``current`` marked first (rule 1), then the line sent and the turn queued
+        outside the lock."""
+        sid, chat = record["id"], str(record.get("chat_id") or "")
+        topic = butler.butler_topic_id(chat)
+        late = now - due > LATE
+        entry = {"at": due, "fired_at": now, "state": records.FIRED, "why": "", "message": "", "topic_id": topic,
+                 "late": late, "missed": missed}
+        if not self.advance(state, record, entry, now, current={"occurrence": due, "message": "", "fired_at": now,
+                                                                "topic_id": topic}):
+            return
+        rule = records.text(record["rule"])
+        note = LATE_NOTE.format(at=word_at(due, now), missed=MISSED_NOTE.format(n=missed) if missed else "") if late else ""
+        hint = pinned(state, record)
+        text = WAKE.format(title=record.get("title") or "", rule=rule, late=note, prompt=record.get("prompt") or "",
+                           pinned=PINNED.format(label=hint) if hint else "")
+        shown = SHOWN.format(title=record.get("title") or "", rule=rule, prompt=cut(record.get("prompt") or "", SHOWN_CHARS))
+        source = turn_source.make(turn_source.SCHEDULE,
+                                  asserted_by=turn_source.PARTY_BUTLER if record.get("created_by") == "butler"
+                                  else turn_source.PARTY_OWNER, origin={"chat": chat, "topic": topic})
+        try:
+            queued, why = self.to_butler(state, record, chat, due, text, shown, source)
+        except Exception as exc:  # noqa: BLE001 - the run says it; nothing is sent again
+            queued, why = "", f"排的时候出错：{type(exc).__name__}"
+        self.settle(state, sid, due, queued, why)
+        self.runtime.log(f"schedule {'queued' if queued else 'not queued'} id={sid} due={int(due)}"
+                         + (f" late missed={missed}" if late else "") + (f": {why}" if why else ""))
+
+    def settle(self, state, sid, due, queued, why) -> None:
+        """The run of ``due`` with the message its turn was queued on, or FAILED with ``why``."""
+        def edit(data):
+            runs = list(data.get("runs") or []) if data else []
+            if not runs or runs[0].get("at") != due or runs[0].get("state") != records.FIRED:
+                return data or None
+            runs[0] = {**runs[0], "message": queued} if queued else {**runs[0], "state": records.FAILED, "why": why}
+            current = data.get("current") or {}
+            if current.get("occurrence") == due:
+                current = {**current, "message": queued} if queued else {}
+            return {**data, "runs": runs, "current": current}
+        records.change(state, sid, edit)
+
+    def to_butler(self, state, record, chat, due, text, shown, source) -> tuple:
+        """(the bot's message id, '') of the butler's turn queued on a line the bot sent at the chat's top level; ('', why)
+        when the butler is off, the line was not sent or the turn not queued. The butler's topic.json is kept as its
+        settings say (``keep_topic``), so the turn runs on the butler's session as it is now. The line, the card and the
+        history say ``shown`` (as app/butler/butler_asks.py queue_turn has them); the model reads ``text``."""
+        from covey.feishu.transport import last_failure
+
+        base = self.topics.apps[self.topics.default].harness.context
+        owner = self.runtime.owner_open_id or ""
+        event = {"chat_id": chat, "chat_type": "p2p", "sender_id": owner, "sender_type": "user", "message_type": "text"}
+        app = self.butler.app_for(base, event, True)
+        if app is None:
+            return "", BUTLER_OFF
+        message = self.messenger.send_text(base.profile, chat, shown, self.voice.safe_key(f"schedule-{record['id']}-{int(due)}"))
+        if not message:
+            failure = last_failure()
+            return "", "提醒消息" + ("可能已发出但没确认，没有再发" if failure is None or failure.ambiguous else "没发出去")
+        app = self.topics.apps.get(self.butler.keep_topic(base, app, chat)) or app
+        topic = butler.butler_topic_id(chat)
+        remember_topic_message(state, topic, chat, message)
+        target = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
+        if target.topic_id != topic:
+            return "", "管家的话题对不上"
+        append_history(target.history_path, "user", shown, {"message_id": message, "chat_id": chat})
+        job = app.submission.enqueue_chat_job(target, shown, chat, message, prompt_content=text, sender_id=owner, source=source)
+        return (str(getattr(job, "message_id", "") or message), "") if job is not None else ("", "管家没有接下这一轮")
+
+
+# -- the butler's tools (core/butler_tool_specs.py SCHEDULE_TOOLS) --------------------------------------------------------
+
+RUN_WORDS = {"queued": "排上了", "running": "在跑", "done": "做完了", "failed": "没做成", "stopped": "已停止", "skipped": "跳过了"}
+
+
+def schedules_list(env, request):
+    chat = env.chat()
+    if not chat:
+        return reply(False, "还不知道主人的私聊。")
+    if not records.enabled():
+        return reply(False, "周期任务没开（COVEY_SCHEDULES=0）。")
+    now, state = time.time(), Path(env.state_dir)
+    found = records.records(state, chat)
+    if not found:
+        return reply(True, "还没有周期任务。", total=0)
+    lines = []
+    for record in found:
+        shown = item(state, record, now)
+        when = (f"下一次 {word_at(shown['next_at'], now)}" if shown["enabled"]
+                else "停着" + (f"（{shown['paused_why']}）" if shown["paused_why"] else ""))
+        last = shown["runs"][0] if shown["runs"] else None
+        said = f" · 上一次 {word_at(last['at'], now)} {RUN_WORDS.get(last['state'], last['state'])}" \
+               + (f"：{last['why']}" if last and last["why"] else "") if last else ""
+        hint = pinned(state, record)
+        lines.append(f"{record['id']} · {shown['title']} · {shown['rule_text']} · {when}{said}"
+                     + (f"\n  原来指定过交给 {hint}" if hint else "") + f"\n  要做的事：{cut(shown['prompt'], 160)}")
+    return reply(True, "\n".join(lines), total=len(found))
+
+
+def schedule_set(env, request):
+    """The butler's schedule_set: set, change, turn off or on, or remove (``remove``) one of the owner's schedules. A ``target``
+    an older session passes is not kept: at its time the butler decides who does it."""
+    chat = env.chat()
+    if not chat:
+        return reply(False, "还不知道主人的私聊。")
+    args, state = request.args, Path(env.state_dir)
+    schedule_id = arg_text(args.get("id"))
+    try:
+        if args.get("remove") is True:
+            return reply(True, remove(state, chat, schedule_id) + "。回复里告诉主人。", id=schedule_id)
+        payload = {} if not schedule_id else {"id": schedule_id}
+        for name in ("title", "prompt"):
+            if isinstance(args.get(name), str):
+                payload[name] = args[name]
+        if args.get("every") not in (None, "") or args.get("at") not in (None, ""):
+            before = (records.read(state, schedule_id).get("rule") or {}) if schedule_id else {}
+            payload["rule"] = {"every": args.get("every") or before.get("every"), "at": args.get("at") or before.get("at"),
+                               "days": args.get("days") if args.get("days") is not None else before.get("days"),
+                               "hours": args.get("hours") if args.get("hours") is not None else before.get("hours")}
+        if isinstance(args.get("enabled"), bool):
+            payload["enabled"] = args["enabled"]
+        said = save(state, chat, payload, by="butler")
+    except ValueError as exc:
+        return reply(False, str(exc))
+    return reply(True, said + "。回复里告诉主人设好的规则和下一次时间（到点交给你判断怎么做），网页「周期任务」里能看和改。")
+
+
+TOOLS = {"schedules_list": schedules_list, "schedule_set": schedule_set}

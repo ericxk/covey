@@ -19,7 +19,7 @@ from covey.core.model_policy import same_refusal
 TERMINAL_TASK_STATES = frozenset({"completed", "failed", "stopped"})
 # Failures that say only that the turn did not end well: a rate limit Claude Code gave up on
 # in this turn names them better. 529 overloaded is not a rate limit here, as in the other backends: it is a
-# passing server fault (``server_fault``), retried on a shorter ladder (app/auto_retry.py).
+# passing server fault (``server_fault``), retried on a shorter ladder (app/turns/auto_retry.py).
 RATE_LIMIT_MASKED = frozenset({"root_failed", "root_incomplete", "output_missing", "process_exit", "settle_timeout"})
 
 

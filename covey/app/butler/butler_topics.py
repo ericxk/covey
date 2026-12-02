@@ -534,7 +534,7 @@ def _start(env, request, chat, args, title, prompt, why):
 
 def said_by(lead) -> dict:
     """What a request's record says of whose words it handed on, for a project's lead's call (``lead``, lead_of's): its
-    own (``handed``), so the page shows them as the lead's (app/web_said.py Origins) whatever its turn answers. {} for the
+    own (``handed``), so the page shows them as the lead's (app/web/web_said.py Origins) whatever its turn answers. {} for the
     butler's: the owner's words when its turn answers his message. A lead's record from before T856 has none, and handed
     on the owner's words when its turn answered his message."""
     return {"by": "lead"} if lead is not None else {}
@@ -544,7 +544,7 @@ def said_in(env, request) -> dict:
     """{"message_id": the owner's message the request's butler turn answers} for a topic's ``origin`` in its topic.json: where
     its turns' results go back to (app/butler/relay_targets.py), read from the topic itself, never only from main-thread/opened,
     which is cleared after a week (WAVE12 W2-B). {} for a project's lead's call (its threads hang under no message of the
-    owner's, ``place``) and when the turn answers none (a page's topic: app/web_launch.py)."""
+    owner's, ``place``) and when the turn answers none (a page's topic: app/web/web_launch.py)."""
     if lead_of(env, request) is not None or not getattr(request, "job_key", ""):
         return {}
     owner = said_message(env, request)
@@ -659,13 +659,13 @@ def send_root(env, path, record, chat, title, config, token) -> bool:
 
 def bind_topic(env, app, request, path, record, args, event, config, kind="main") -> str:
     """The topic's topic.json: its Harness, where it came from (``kind``: "main" the butler's, "web" the page's,
-    app/web_launch.py), and the model settings when it starts at once; then its topic card numbered. Its label ('' when
+    app/web/web_launch.py), and the model settings when it starts at once; then its topic card numbered. Its label ('' when
     it has no number yet)."""
     plan, title = record["plan"], record["title"]
     target = topic_context(app.harness.context, event, app.store.sessions_dir)
     origin = {"kind": kind, "request": request.id, "job_key": request.job_key, "why": record["why"],
               "user_requested": args.get("user_requested") is True,
-              # Uses this machine's repositories and files (app/home_turn.py local): false only when the call said so.
+              # Uses this machine's repositories and files (app/turns/home_turn.py local): false only when the call said so.
               "local": args.get("local") is not False,
               "title": title, "at": record["at"], **said_in(env, request)}
     lead = lead_of(env, request)
@@ -781,7 +781,7 @@ def hand_line(env, ctx, chat, request, record, kind, owner, text, items, token):
     a card whose whole block opens the owner's message at its place in the chat (thread_card), as text when that place cannot be read. The card's message id is
     the request record's ``thread_message_id``: the hook under the owner's message opens the thread at it
     (app/butler/butler_reply.py hook_topics). Its key is the one the text always had, the card's that key's "-card"."""
-    from covey.app.answer_cards import ask_url
+    from covey.app.turns.answer_cards import ask_url
 
     try:
         butler_record = find_job_record(Path(env.state_dir), request.job_key) or {}

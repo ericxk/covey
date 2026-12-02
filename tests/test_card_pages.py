@@ -233,7 +233,7 @@ class StagesOnPagesTest(unittest.TestCase):
                 and "这一轮中途的汇报" in json.dumps(element.get("header"), ensure_ascii=False)]
 
     def test_a_long_relay_s_reports_fold_under_its_last_card_before_its_parts(self):
-        from covey.app.fold_close import has_fold
+        from covey.app.clicks.fold_close import has_fold
         from covey.core.trace import STAGE_HEADING
 
         facts = dict(inputs=["Claude Code"], outputs=[figure("用时", "1分")], files=FILES)
@@ -243,7 +243,7 @@ class StagesOnPagesTest(unittest.TestCase):
         last = cut.pages[-1].card
         fold, = self.folds(last)
         self.assertEqual((fold["element_id"], fold["expanded"]), ("relay_reply_s0", False))
-        self.assertTrue(has_fold(last))  # Its text closes it (app/fold_close.py).
+        self.assertTrue(has_fold(last))  # Its text closes it (app/clicks/fold_close.py).
         self.assertLess(ids(last).index("relay_reply_s0"), ids(last).index(ARTIFACTS_ID))
         self.assertTrue(all(not self.folds(page.card) for page in cut.pages[:-1]))
         self.assertTrue(all(pages.fits(page.card) for page in cut.pages))

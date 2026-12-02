@@ -12,8 +12,8 @@ never on the SDK's: that one answers a click within 3 s and runs the pings, and 
 minutes. So what a stop or a kill finds unhandled is on disk already, unless the disk held the write up as well: a stop
 waits for the writes still queued at most FLUSH_SECONDS (none queued, not at all), and says how many it left.
 
-Handling one again is safe: a message is claimed once (``claim_once`` in app/card_routing.py), a menu click too
-(app/bot_menu.py), and a card click again is what a second click of the owner is, which its handler checks against
+Handling one again is safe: a message is claimed once (``claim_once`` in app/clicks/card_routing.py), a menu click too
+(app/panels/bot_menu.py), and a card click again is what a second click of the owner is, which its handler checks against
 the card's state. Read receipts are not kept. One taken in longer ago than its kind's REPLAY_SECONDS is dropped by
 the next start, not handled; daily maintenance removes what no start took (core/maintenance_rules.py Temporary)."""
 from __future__ import annotations

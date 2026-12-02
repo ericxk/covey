@@ -30,14 +30,14 @@ from support.sessions import write_session_id
 from support.world import LaunchCase
 
 from covey.app.card_lanes import CardLanes
-from covey.app.job_dispatch import BACKEND_UNAVAILABLE
+from covey.app.turns.job_dispatch import BACKEND_UNAVAILABLE
 from covey.app.harnesses import STARTUP_RETRY_SECONDS
 from covey.app.form_cards import save_record
 from covey.app.launch.launch import build_launch_card, card_token, chat_defaults_path
 from covey.app.launch.launch_submit import RESTART_ABANDONED, RUN_MODE_INVALID, submit_launch_form
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.app.launch_models import available_models
-from covey.app.recovery_cards import recovery_card
+from covey.app.turns.recovery_cards import recovery_card
 from covey.core.menu_choice import effort_options
 from covey.cards.streaming import build_stream_card
 from covey.core.backup import create_backup, verify_backup
@@ -724,7 +724,7 @@ class TopicOnlyTests(LaunchCase):
         child = self.app.apps['dsh']
         child.harness.started = False
         with mock.patch.object(child.backend, 'on_startup') as startup, \
-             mock.patch('covey.app.job_dispatch.check_or_raise'):
+             mock.patch('covey.app.turns.job_dispatch.check_or_raise'):
             job = self.start('selected', model='dsh:dsh-model')
             startup.assert_not_called()
             with mock.patch('covey.app.unified.BridgeApp.process_reply_job', autospec=True) as process:
@@ -754,7 +754,7 @@ class TopicOnlyTests(LaunchCase):
         return child
 
     def run_worker(self, job):
-        with mock.patch('covey.app.job_dispatch.check_or_raise'), \
+        with mock.patch('covey.app.turns.job_dispatch.check_or_raise'), \
              mock.patch('covey.app.unified.BridgeApp.process_reply_job', autospec=True) as process:
             self.app.process_reply_job(job, self.ctx)
         return process
@@ -1032,7 +1032,7 @@ class DeviceHarnessLaunchTests(LaunchCase):
 
 
 class WebLaunchTests(LaunchCase):
-    """The page's launch (app/web_launch.py, data contract v43): no workspace or run mode to pick, a topic starts in the home, never
+    """The page's launch (app/web/web_launch.py, data contract v43): no workspace or run mode to pick, a topic starts in the home, never
     on a device (主人 D2Y4T); an older page's payload that names them is checked as before."""
 
     def setUp(self):
@@ -1044,11 +1044,11 @@ class WebLaunchTests(LaunchCase):
         self.app.runtime.access.allows_device = lambda chat, alias: True
 
     def catalog(self):
-        from covey.app import web_launch
+        from covey.app.web import web_launch
         return web_launch.catalog(self.env, self.web_ctx, 'chat')
 
     def plan(self, **payload):
-        from covey.app import web_launch
+        from covey.app.web import web_launch
         model = self.catalog()['models'][0]
         return web_launch.plan_of(self.env, self.web_ctx, 'chat', {'model': model['key'], 'effort': model['start_budget'], **payload})
 

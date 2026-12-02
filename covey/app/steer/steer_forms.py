@@ -15,7 +15,7 @@ from covey.core.jobs import upsert_job_record
 from covey.core.butler import traits, traits_of, worded
 from covey.core.state import read_json
 from covey.core.steer import SteerRefused
-from covey.app.detached import update_queued
+from covey.app.turns.detached import update_queued
 
 STEER_CLOSED = "任务已结束，不能再补充"
 

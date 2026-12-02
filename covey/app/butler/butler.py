@@ -3,7 +3,7 @@ top level of the private chat goes to one long-lived session (on the Harness app
 else Claude Code while it can, else Codex or Antigravity), whose topic (butler_topic_id) has no root message and no T
 number; its topic.json says ``main_thread: true`` (the field keeps its old name on disk).
 
-- ``Butler.handle_event``, called after the extensions' in app/card_routing.py: claims the message, keeps the topic's binding
+- ``Butler.handle_event``, called after the extensions' in app/clicks/card_routing.py: claims the message, keeps the topic's binding
   to the settings and hands it to the usual submission (app/app.py handle_event).
 - Replies stay at the top level, quoting the owner's message: every message of the topic has an alias (core/topics.py)
   and ``configure`` tells feishu/message_request.py that a reply to such a message is not in a thread. Task runners
@@ -35,7 +35,8 @@ import sys
 import time
 from pathlib import Path
 
-from covey.app import butler_harness, butler_reactions, pins
+from covey.app import butler_harness, butler_reactions
+from covey.app.panels import pins
 from covey.app.butler import idle_compaction, butler_relay, track_digest
 from covey.app.project import project_lead
 from covey.app.memory import rules_sent
@@ -201,7 +202,7 @@ class Butler:
             return None
         # A reply to a message no topic knows opens a topic, as ever: its own, under it (core/topics.py _place, T1056), not
         # one in the quoted message's thread; to one of the butler's stays here, and to
-        # 手上的事, an 早晚汇总 or an alert sent at the top level (no topic's: the Bridge's own, app/pins.py panel_message) too.
+        # 手上的事, an 早晚汇总 or an alert sent at the top level (no topic's: the Bridge's own, app/panels/pins.py panel_message) too.
         if (not is_butler_topic(known[0], chat)) if known else (
                 any(above) and not pins.panel_message(ctx.state_dir, chat, above[0])):
             return None
@@ -448,7 +449,7 @@ def butler_turn(ctx, job, prompt, session_id, compaction, log, harness=None):
         snapshot = "[快照暂时读不到，需要时用 topics_list]"
     # How it asks the owner while the turn runs: its Harness's question tool, or the checkpoint (W2-A).
     ask = ask_of(ctx, harness)
-    # The butler's rules at the system level with the bridge rules (app/runs.py bridge_rules), else at the message's head.
+    # The butler's rules at the system level with the bridge rules (app/turns/runs.py bridge_rules), else at the message's head.
     rules = "" if rules_sent.at_system(job) else own_rules(ctx, ask)
     return ctx, butler_message(snapshot, prompt, digest_note(ctx, job, key, track, note, log, whole=whole), ask, rules=rules)
 
@@ -480,7 +481,7 @@ def own_rules(ctx, ask=None) -> str:
 
 def family_rules(ctx, job, harness=None) -> str:
     """The butler's or a lead's own rules (``butler_rules`` as ``harness`` asks, app/project/project_lead.py ``rules_of``), at
-    the system level after the bridge rules when the turn has them there (app/runs.py bridge_rules); '' for any other
+    the system level after the bridge rules when the turn has them there (app/turns/runs.py bridge_rules); '' for any other
     turn."""
     traits = contract.traits_of(job)
     if not traits.own_turn:
@@ -567,10 +568,10 @@ def progress_words(record, jobs, now) -> list:
 
 def snapshot_groups(ctx, chat, now) -> dict:
     """Each group's rows, topic id -> its line, as a turn should read them; the butler's own topic in none, nor
-    one the owner took off the board (app/pins.py dismissed, read only with the board on). The indexes are read once
+    one the owner took off the board (app/panels/pins.py dismissed, read only with the board on). The indexes are read once
     (core/board_read.py read): ``waiting`` 等我 as every reader counts it (core/board_read.py waits: the questions,
     the butler's and the leads' too, and the tasks waiting for 开始, however old), the running jobs as 手上的事 lists
-    them (app/overview.py view), the results not seen (``result``, 有结果未看) the board's (app/pins.py board_results:
+    them (app/panels/overview.py view), the results not seen (``result``, 有结果未看) the board's (app/panels/pins.py board_results:
     core/board_read.py unseen, however old), and with the board on its look's taken off."""
     state = ctx.state_dir
     board = pins.PinnedTopics.enabled()

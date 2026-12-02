@@ -1,6 +1,6 @@
 """The 设置 card's 记忆 tab (app/memory/memory_panel.py, cards/memory_panel.py, COVEY_MEMORY=1): the counts, 待审核 to 采纳 or 不要, the way
 to the 网页记忆中心 and, without the web page, the rules to 收起; the kinds of the older tab only say they are offline. Also 常驻
-principles (core/principles.py pin) and the 能做什么 part of the 诊断 tab (app/about_panel.py, cards/about_panel.py; #62): what this deployment can
+principles (core/principles.py pin) and the 能做什么 part of the 诊断 tab (app/panels/about_panel.py, cards/about_panel.py; #62): what this deployment can
 do and what it lacks, read only."""
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import os
 from unittest import mock
 
 from test_settings_hub import HubCase, values
-from covey.app import about_panel
+from covey.app.panels import about_panel
 from covey.app.menu_panel import hub_tabs
 from covey.app.prompts import PRINCIPLES_HEAD, principles_block
 from covey.cards import memory_panel as cards
@@ -105,7 +105,7 @@ class MemoryCase(HubCase):
 class MemoryTabTests(MemoryCase):
     def test_the_tab_is_there_with_the_switch_only_and_doctor_always(self):
         self.assertIn(MEMORY, hub_tabs())
-        self.assertEqual(hub_tabs()[-1:], [DOCTOR])  # 诊断 (app/doctor_panel.py), 能做什么 under it (T898).
+        self.assertEqual(hub_tabs()[-1:], [DOCTOR])  # 诊断 (app/panels/doctor_panel.py), 能做什么 under it (T898).
         self.assertNotIn(ABOUT, hub_tabs())
         with mock.patch.dict(os.environ, {'COVEY_MEMORY': '0'}):
             self.assertNotIn(MEMORY, hub_tabs())
@@ -227,7 +227,7 @@ class MemoryTabTests(MemoryCase):
 
     def test_a_memory_that_cannot_be_read_is_a_line_and_the_card_still_draws(self):
         self.web()
-        with mock.patch('covey.app.web_memory.overview', side_effect=OSError('nfs')):
+        with mock.patch('covey.app.web.web_memory.overview', side_effect=OSError('nfs')):
             self.memory_tab()
         self.assertIn('记忆读不出来', text_of(self.card()))
 

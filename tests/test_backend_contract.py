@@ -33,7 +33,7 @@ from support.world import harness_app
 from support.records import write_topic
 
 import covey.core.session_guard as guards
-from covey.app.outbox import tick
+from covey.app.turns.outbox import tick
 from covey.core.result import STATUS_MESSAGES
 from covey.cards.review import answer_lead, answer_summary
 from covey.backends.acp.events import AcpEventAdapter
@@ -410,7 +410,7 @@ class HarnessContractTests(unittest.TestCase):
     def test_a_file_another_topic_got_is_read_by_its_path_and_nothing_else_outside(self):
         # T1186 (2026-12-02): a hand-on gives a topic the butler's files by their paths, never a copy; only files the Bridge
         # saved in this state directory (its incoming_media or a topic's, not deeper, not elsewhere) are taken.
-        from covey.app.runs import Runs
+        from covey.app.turns.runs import Runs
         from types import SimpleNamespace
         from covey.core.attachments import received_dir, referenced_files
         with tempfile.TemporaryDirectory() as tmp:
@@ -452,7 +452,7 @@ class HarnessContractTests(unittest.TestCase):
     def test_words_in_backquotes_that_are_no_path_never_fail_the_turn(self):
         # T480/T481 (2026-11-11): a history holding `~$预算表.docx`, an Office lock file's name, failed every turn at
         # its start: pathlib's expanduser raised RuntimeError("Could not determine home directory").
-        from covey.app.runs import Runs
+        from covey.app.turns.runs import Runs
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -468,7 +468,7 @@ class HarnessContractTests(unittest.TestCase):
 
     def test_an_image_over_a_harness_limit_is_left_out_and_said(self):
         # The owner, 2026-11-05: 跳过并提示. Claude Code ended a turn with a 5 MB+ image with protocol_error.
-        from covey.app.runs import Runs
+        from covey.app.turns.runs import Runs
         from covey.core.attachments import MAX_IMAGE_BYTES, encoded_size, fit_images
         from covey.core.harness import HarnessCapabilities
         with tempfile.TemporaryDirectory() as tmp:
@@ -700,7 +700,7 @@ class SharedResultGateTests(unittest.TestCase):
                 ctx, backend, app, tx = shared_worker(stack)
                 finalizer = stack.enter_context(mock.patch.object(app.sessions, "finalize_session_from_worker", wraps=app.sessions.finalize_session_from_worker))
                 recorder = stack.enter_context(mock.patch.object(app.sessions, "record_session_from_worker", wraps=app.sessions.record_session_from_worker))
-                import covey.app.turn_settle as turn_settle
+                import covey.app.turns.turn_settle as turn_settle
                 authorizer = stack.enter_context(mock.patch.object(turn_settle, "authorize_verified_reply", wraps=turn_settle.authorize_verified_reply))
                 inputs = []
 
@@ -765,7 +765,7 @@ class SharedResultGateTests(unittest.TestCase):
             ctx, backend, app, tx = shared_worker(stack)
             # The card with no automatic retry pending. The extension's Harness declares rate_limit_retry as every
             # Harness does (test_auto_retry), and what a pending retry says is test_auto_retry's.
-            stack.enter_context(mock.patch("covey.app.auto_retry.applies", return_value=False))
+            stack.enter_context(mock.patch("covey.app.turns.auto_retry.applies", return_value=False))
 
             def throttled(request):
                 request.callbacks.session(SID)
@@ -818,7 +818,7 @@ class SharedResultGateTests(unittest.TestCase):
 
     def test_policy_stop_survives_worker_delivery_and_cannot_be_retried(self):
         from covey.backends.claude.policy import policy_signal
-        from covey.app.outbox import retry_label
+        from covey.app.turns.outbox import retry_label
         for cleanup in (True, False):
             with self.subTest(cleanup=cleanup), contextlib.ExitStack() as stack:
                 ctx, backend, app, tx = shared_worker(stack)

@@ -163,7 +163,7 @@ class DshTests(unittest.TestCase):
         self.assertEqual(replies, [])
 
     def test_a_stopped_turn_is_never_a_limit_or_a_fault(self):
-        """The stop's own end (dsh cut off mid-stream) says cancelled, never what app/auto_retry.py would retry."""
+        """The stop's own end (dsh cut off mid-stream) says cancelled, never what app/turns/auto_retry.py would retry."""
         from types import SimpleNamespace
         from covey.backends.dsh.bridge import headless_outcome
         stopped, running = threading.Event(), threading.Event()

@@ -1,4 +1,4 @@
-"""点一下弹出，再点一下收回 (app/bot_menu.py, app/menu_panel.py toggle, app/settings_hub.py): a menu item clicked again
+"""点一下弹出，再点一下收回 (app/panels/bot_menu.py, app/menu_panel.py toggle, app/panels/settings_hub.py): a menu item clicked again
 while its card is the newest top-level message in the private chat folds that card in place, the next click unfolds
 it; anything newer (the owner's message, another item's card, a restart) or a card without a record gets a new card as
 before. The 设置 card's tab shown folds and unfolds it too; every write takes the record's next sequence."""
@@ -11,10 +11,10 @@ from unittest import mock
 
 from support.proxy import ProxyCase
 from support import requires_hook
-from covey.app import bot_menu
+from covey.app.panels import bot_menu
 from covey.app.menu_panel import FOLDED
-from covey.app.settings_hub import MENU_KEY
-from covey.app.weekly_usage import FOLDER as USAGE_FOLDER
+from covey.app.panels.settings_hub import MENU_KEY
+from covey.app.panels.weekly_usage import FOLDER as USAGE_FOLDER
 from covey.cards.settings_hub import TAB
 from covey.core.groups import group_path
 from covey.core.state import read_json, write_json

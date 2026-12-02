@@ -193,7 +193,7 @@ class RunningStatusTest(unittest.TestCase):
 
     def test_a_reasoning_start_says_the_model_is_thinking(self):
         # S28 #850 (Codex · GPT-6.1-Sol, max) reasoned for 29 s without streaming any text.
-        from covey.app.interaction import Interaction
+        from covey.app.clicks.interaction import Interaction
         from covey.core.trace import ToolTrace
         job = make_job(tool_trace=ToolTrace(), backend_process=SimpleNamespace(poll=lambda: None))
         updates, wall = [], [1000.0]

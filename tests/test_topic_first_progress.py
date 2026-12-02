@@ -1,8 +1,8 @@
 """话题优先's 进度一行 (COVEY_TOPIC_FIRST=1, core/topic_first.py; T993, the owner chose 样张 A): what a project does now, what it
 waits on the owner for or why it stopped, its next step and when Covey looks again, read off the records by the Bridge
 (app/project/project_facts.py progress_line) and said in one way on the 专项卡's head (cards/project_card.py ``pj_now``), in the
-早晚汇总's 专项 part (cards/digest.py progress_part, app/digest.py progress_view), in the butler's snapshot and projects_list
-(app/butler/butler.py project_rows, app/butler/butler_projects.py) and on the web page's project item (app/web_collect.py ``progress``).
+早晚汇总's 专项 part (cards/digest.py progress_part, app/panels/digest.py progress_view), in the butler's snapshot and projects_list
+(app/butler/butler.py project_rows, app/butler/butler_projects.py) and on the web page's project item (app/web/web_collect.py ``progress``).
 
 A project with a 项目简报, one with only a 目标检查表 and one with neither; 等你 → 停住了 → 在做; a 到点回来看 pending, being looked
 at, and none; the cards within what a card takes. Off, none of it is there and every card is as before."""
@@ -17,10 +17,11 @@ from unittest import mock
 from support.records import write_topic
 from test_project_cards import CHAT, LEAD, PID, T1, T2, CardCase, thread
 
-from covey.app import digest as digest_app, prompts
+from covey.app import prompts
+from covey.app.panels import digest as digest_app
 from covey.app.butler import butler, butler_projects
 from covey.app.project import project_facts
-from covey.app.web_collect import Collector, checkpoint_fields
+from covey.app.web.web_collect import Collector, checkpoint_fields
 from covey.cards import board
 from covey.cards import project_card as view
 from covey.cards.digest import digest_card, digest_text
@@ -342,7 +343,7 @@ class DigestCardTest(unittest.TestCase):
 
 
 class DigestViewTest(Case):
-    """app/digest.py progress_view: the projects at work, 等你 → 停住了 → 在做, each with its card's link."""
+    """app/panels/digest.py progress_view: the projects at work, 等你 → 停住了 → 在做, each with its card's link."""
 
     def setUp(self):
         super().setUp()

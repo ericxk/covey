@@ -157,7 +157,7 @@ class ReadersTest(unittest.TestCase):
             self.assertEqual(memory_learn.asked_card(tmp, {"message_id": "answer-" + TOKEN, "turn_source": RELAY_OF}), [])
 
     def test_the_page_reads_a_hand_on_by_its_source_and_an_older_one_as_before(self):
-        from covey.app import web_said
+        from covey.app.web import web_said
         from covey.core.jobs import upsert_job_record
 
         with tempfile.TemporaryDirectory() as tmp:

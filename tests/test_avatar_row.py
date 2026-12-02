@@ -523,7 +523,7 @@ class UploadTest(unittest.TestCase):
             self.assertEqual("", uploads.image_key(self.state, "covey", "butler", upload=lambda *_: "img"))
 
     def test_the_speaker_s_key_comes_from_who_speaks(self):
-        from covey.app import answer_cards
+        from covey.app.turns import answer_cards
 
         with mock.patch("covey.core.board_read.avatar_of", return_value="butler"), \
                 mock.patch("covey.feishu.avatars.upload_image", return_value="img_b"):

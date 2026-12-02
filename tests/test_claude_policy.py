@@ -16,8 +16,8 @@ from covey.backends.claude.policy import policy_signal
 from covey.core.harness import RunCallbacks, RunInputs, RunRequest
 from covey.core.result import ExecutionOutcome
 from covey.core.process import process_identity
-from covey.app.auto_retry import plan
-from covey.app.outbox import retry_label
+from covey.app.turns.auto_retry import plan
+from covey.app.turns.outbox import retry_label
 
 
 def refusal(category="cyber", **extra):

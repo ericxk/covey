@@ -1,4 +1,4 @@
-"""One retry on an older model after an official safety refusal of cyber or bio (app/policy_retry.py), on the live
+"""One retry on an older model after an official safety refusal of cyber or bio (app/turns/policy_retry.py), on the live
 Bridge's apps: both stop paths, the retry job, and the cards' words."""
 from __future__ import annotations
 
@@ -17,12 +17,13 @@ from unittest import mock
 from support.fake_backends import RecordingBackend
 from support.world import UnifiedCase
 
-from covey.app import policy_guard, runner_ipc
+from covey.app import runner_ipc
+from covey.app.turns import policy_guard
 from covey.backends.claude import argv as claude_argv, subagents
 from covey.app.unified import OUTBOX_STEPS
-from covey.app.turn_delivery import TurnDelivery
+from covey.app.turns.turn_delivery import TurnDelivery
 try:
-    from covey.app import policy_retry
+    from covey.app.turns import policy_retry
 except ImportError:  # A release before it: the behaviour the assertions check is what fails.
     policy_retry = None
 from covey.core import butler, run_dir

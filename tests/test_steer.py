@@ -29,7 +29,8 @@ from support.processes import leftover_check
 from support.world import QuestionFixture, TopicFixture, acknowledging_lanes, harness_app, wait_for
 from support.records import run_files
 
-from covey.app import detached, runner_ipc, runner_spawn
+from covey.app import runner_ipc
+from covey.app.turns import detached, runner_spawn
 from covey.app.submission import queue_hint
 from covey.backends.claude.control import ClaudeControl
 from covey.cards.steer_receipts import (CHECK_KIND, REQUEUE_KIND, WITHDRAW_KIND, history_lines, receipt_card,
@@ -1049,7 +1050,7 @@ class UnreadAtTheEndTest(TopicFixture, unittest.TestCase):
         order = []
         end = self.app.steering.end_unread_steers
         self.app.steering.end_unread_steers = lambda ctx, job, **kw: order.append("marked") or end(ctx, job, **kw)
-        with mock.patch("covey.app.turn_delivery.TurnDelivery.deliver",
+        with mock.patch("covey.app.turns.turn_delivery.TurnDelivery.deliver",
                         autospec=True, side_effect=lambda *a, **k: order.append("delivered")):
             self.run_turn(steer_reads=True)
         self.assertEqual(order, ["delivered", "marked"])
@@ -1275,7 +1276,7 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         return mock.patch("covey.app.steer.steering.background.start", side_effect=lambda _, fn, *a: fn(*a))
 
     def ended(self):
-        """The running task's end, as its worker settles its supplements (app/worker.py end_unread_steers)."""
+        """The running task's end, as its worker settles its supplements (app/turns/worker.py end_unread_steers)."""
         from covey.core.jobs import context_for_job
         with self.synchronous():
             self.app.steering.end_unread_steers(context_for_job(self.ctx, self.running), self.running)
@@ -1537,7 +1538,7 @@ class QueuedLabelTest(TopicFixture, unittest.TestCase):
     runs, a click supplements that task, and the label says 补充 again."""
 
     def started(self, label="现在补给 #1"):
-        from covey.app.task_card import StreamingReply
+        from covey.app.clicks.task_card import StreamingReply
         self.receive("om_a", "one")
         job = self.app.runtime.jobs.queue.get_nowait()
         job.execution_started = True

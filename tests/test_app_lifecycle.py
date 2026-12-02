@@ -14,8 +14,8 @@ from support.fake_backends import FakeBackend
 from support.fake_backends import RecordingBackend
 from support.world import TopicFixture, build_claude_app
 
-from covey.app import runner
-from covey.app.task_card import StreamingReply
+from covey.app.turns import runner
+from covey.app.clicks.task_card import StreamingReply
 from covey.app.topics import DEFAULT
 from covey.app.unified import UnifiedBridgeApp
 from covey.core.harness import RunResult
@@ -170,7 +170,7 @@ class StreamingCloseLifetimeTest(unittest.TestCase):
     """The write that ends a card's streaming mode finishes before a task runner exits."""
 
     def test_runner_waits_for_the_streaming_close(self):
-        from covey.app.turn_delivery import close_streaming_reply_async
+        from covey.app.turns.turn_delivery import close_streaming_reply_async
 
         before = set(threading.enumerate())
         release, closed = threading.Event(), []
@@ -374,19 +374,19 @@ class WorkerTargetsTest(unittest.TestCase):
         # Run with and without the company extension (dev/test.sh full and core), so a core change that adds a worker
         # fails here in either: only 代答's workers and menu item come from the extension.
         proxy = hook_provided("proxy_sender")
-        # The state directory's disk (app/storage_alerts.py) is watched on every deployment.
+        # The state directory's disk (app/panels/storage_alerts.py) is watched on every deployment.
         always = ["scheduler", "cards", "menu", "maintenance", "connections", "availability", "outbox", "policy",
                   "memguard", "storage-alerts", *(["proxy", "proxy-in"] if proxy else [])]
         # 手上的事 is on unless COVEY_PINNED_OVERVIEW=0 (and it is what shows 看板 in the menu).
         off = {"COVEY_PINNED_OVERVIEW": "0"}
         # The butler's workers and menu key, unless the deployment rules it out (docs/butler.md 开不开管家).
         main, ruled_out = ["main-tools", "main-search"], {"COVEY_BUTLER": "0", **off}
-        # The Feishu app's check (app/app_setup.py), on unless COVEY_APP_CHECK=0; the owner's recalled or edited messages
-        # (app/steer/source_watch.py), on unless COVEY_SOURCE_WATCH=0; 等主人的账's 对账 (app/owner_ledger.py Reconcile), on
+        # The Feishu app's check (app/panels/app_setup.py), on unless COVEY_APP_CHECK=0; the owner's recalled or edited messages
+        # (app/steer/source_watch.py), on unless COVEY_SOURCE_WATCH=0; 等主人的账's 对账 (app/panels/owner_ledger.py Reconcile), on
         # unless COVEY_LEDGER_RECONCILE=0.
         app_setup = ["app-setup", "source-watch", "owner-ledger"]
         # 工作区, 脱敏 and 群聊 are tabs of 设置; their old keys are off the app's menu (core/app_manifest.py STALE_MENU_KEYS) and
-        # answered by one line of where they went (app/bot_menu.py), last.
+        # answered by one line of where they went (app/panels/bot_menu.py), last.
         menu = ["weekly_usage", *(["proxy_settings"] if proxy else []), "bridge_settings"]
         stale = ["manage_workspaces", "redaction_dashboard", "manage_groups"]
         for env, extra in ((off, main + app_setup), ({}, ["overview", *main, *app_setup]), (ruled_out, app_setup)):

@@ -99,7 +99,7 @@ def merge_job_record(current, fields):
         result.update(status='cancelled', execution_status='cancelled', native_resume_allowed=False,
                       verified_reply_authorized=False, verified_reply_state='revoked', auto_retry_state='cancelled')
         if current.get('policy_guard_finalized'):
-            # Only app/policy_retry.py unpromise, taking a retry's promise out (it names the reason), changes the
+            # Only app/turns/policy_retry.py unpromise, taking a retry's promise out (it names the reason), changes the
             # text and status line the guard wrote.
             words = () if fields.get('policy_retry_unpromised') else ('final_text', 'status_message')
             for key in ('policy_stop', 'result_retry_policy', *words):

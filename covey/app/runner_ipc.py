@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from covey.core import timing, turn_source
-from covey.app import live
+from covey.app.turns import live
 from covey.app.answers import from_fields
 from covey.core.state import read_json, write_json
 from covey.app.card_actions import BOT_ONLY, click_kind
@@ -28,7 +28,7 @@ from covey.core.run_dir import (ACKS, INBOX, REPLIES, REQUESTS, WAKE, ack, await
                                          runner_alive as alive, runner_here as here, take)
 from covey.core.steer import SteerNotReady, SteerRefused, SteerUncertain
 from covey.cards.launch_config import SUBMIT_PREFIX
-from covey.app.policy_guard import requested
+from covey.app.turns.policy_guard import requested
 from covey.app.topics import topic_target
 from covey.core.store import directory_store
 from covey.core.trace import RESTART_NOTE
@@ -333,7 +333,7 @@ def serve_requests(gateway, app, job, ctx, directory: Path) -> None:
             # modes (1bb6a08) always did.
             target = dataclasses.replace(target, model=payload["model"], effort=payload["effort"],
                                          work_mode=str(payload.get("work_mode") or ""))
-            # A retry's continuation keeps its mark (app/policy_retry.py); a runner from before it sends none.
+            # A retry's continuation keeps its mark (app/turns/policy_retry.py); a runner from before it sends none.
             retried = payload.get("policy_retry") if isinstance(payload.get("policy_retry"), dict) else None
             source = continuation_source(payload)
             continuation = owner.submission.enqueue_chat_job(target, payload.get("display") or payload["text"],
@@ -452,7 +452,7 @@ def take_inbox(gateway, app, job, ctx, directory: Path) -> None:
                 shown = app.questions.show_handed_on(job_ctx, job, record)
                 ack(directory, payload["id"], shown, "" if shown else "问题控件没有送到")
             elif kind == "bridge_restarted":
-                live.resync(Path(directory).name)  # Its memory as new as this runner's writes (app/live.py), when on.
+                live.resync(Path(directory).name)  # Its memory as new as this runner's writes (app/turns/live.py), when on.
                 if job.tool_trace is not None and app.runtime.jobs.find(job.job_id) is job:
                     at = _dt.datetime.fromtimestamp(payload["at"]).astimezone().strftime("%H:%M")
                     app.interaction.structured_harness_event(job_ctx, job, "progress_note", {

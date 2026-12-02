@@ -5,7 +5,7 @@ Bridge alone (rule 1: decided under the record's lock, sent outside it).
 
 - Started: by the owner's own turn of a topic that wrote ``collab_ask`` ([{to, question}]) into its checkpoint (``RULE``,
   offered by ``turn_note`` in such a turn alone), read once its runner is gone (``Collaboration.after_runner``:
-  app/detached.py collab_after), or by ``Collaboration.start`` (the API package E's page and cards call, the same checks and
+  app/turns/detached.py collab_after), or by ``Collaboration.start`` (the API package E's page and cards call, the same checks and
   record). The root is the owner's message of that turn; ``collab_id`` of it, the integrator and the helpers makes a second
   submission find the first. The checks (app/collab/collab_checks.py): the owner's private chat, the switch, the integrator's
   Harness, at most HELPERS_NAMED helpers he named (HELPERS_DEFAULT otherwise), each helper's static ones (an ask it fails
@@ -106,7 +106,7 @@ QUEUE_EXPIRED = "排队超过 {minutes} 分钟，对方一直在忙"
 FAILED_REASON = "对方这一轮没有完成（{status}）"
 NOT_QUEUED = "没能排上对方的通道"
 REPLY_RETRIES = 1  # A continuation that did not end well is queued again this many times (``settle_reply``).
-RETRY_COMING = ("pending", "submitting")  # An automatic retry of the turn still to come (app/auto_retry.py, app/policy_retry.py).
+RETRY_COMING = ("pending", "submitting")  # An automatic retry of the turn still to come (app/turns/auto_retry.py, app/turns/policy_retry.py).
 GAVE_UP_REASON = "汇总方接着做没有完成"
 GAVE_UP_LINE = ("⚠️ 协作 {short} 停了：{who} 收到答复后接着汇总的一轮没有完成（{status}，试了 {tries} 次），Bridge 取消了这次协作。"
                 "要接着做，在这个话题里再说一次。")
@@ -184,7 +184,7 @@ def goal_note(ctx, job) -> str:
 
 
 def turn_note(access, harness, ctx, job) -> str:
-    """What app/runs.py puts after the checkpoint file: ``RULE`` in the owner's own turn of a topic that may start a
+    """What app/turns/runs.py puts after the checkpoint file: ``RULE`` in the owner's own turn of a topic that may start a
     collaboration (a participant of the owner's private chat, on any Harness: the helpers' are checked when it starts), then
     what it asked of others that has not come back yet (``waiting_note``); the owner's later words in an integrator's
     continuation (``goal_note``); '' otherwise and with the switch off."""
@@ -674,10 +674,10 @@ class Collaboration:
     # -- settling --------------------------------------------------------------------------------------------------------
 
     def after_runner(self, job, ctx) -> None:
-        """The Bridge, once ``job``'s runner is gone (app/detached.py collab_after: its finish_detached, and
-        app/job_dispatch.py for a run here): an ask's turn settles its ask; an integrator's continuation is settled and may
+        """The Bridge, once ``job``'s runner is gone (app/turns/detached.py collab_after: its finish_detached, and
+        app/turns/job_dispatch.py for a run here): an ask's turn settles its ask; an integrator's continuation is settled and may
         clarify; the owner's own turn of a topic may start a collaboration (``collab_ask`` in its checkpoint). Never
-        raises; nothing with the switch off, and nothing in a task runner (app/detached.py after_job calls none there):
+        raises; nothing with the switch off, and nothing in a task runner (app/turns/detached.py after_job calls none there):
         only the Bridge writes a collaboration's record and queues its turns (a runner queues none)."""
         if not enabled() or self.runtime.in_runner:
             return

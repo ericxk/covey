@@ -467,7 +467,7 @@ class SessionPointerTest(unittest.TestCase):
         import re
         import threading
 
-        from covey.app.sessions import Sessions
+        from covey.app.turns.sessions import Sessions
         from covey.core.session_state import capture_session_state
 
         root = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
@@ -487,14 +487,14 @@ class SessionPointerTest(unittest.TestCase):
 
 
 class StartTurnTest(Case):
-    """app/worker.py ``_start_turn``: the lead's session pointer is dropped before the turn takes it."""
+    """app/turns/worker.py ``_start_turn``: the lead's session pointer is dropped before the turn takes it."""
 
     def start(self, topic_id, sid):
         import re
         import threading
 
-        from covey.app import worker
-        from covey.app.sessions import Sessions
+        from covey.app.turns import worker
+        from covey.app.turns.sessions import Sessions
 
         pattern = re.compile(r"[0-9a-f-]{36}")
         ctx = SimpleNamespace(state_dir=self.state, session_path=self.state / "session", model="claude-opus-5", topic_id=topic_id)
@@ -1143,7 +1143,7 @@ class OwnerThereTest(ToolsCase):
         self.assertIn("负责人转来消息：\n再核对一遍", self.said())
 
     def test_the_page_shows_the_leads_words_as_the_leads_and_older_lines_as_they_were(self):
-        from covey.app import web_said
+        from covey.app.web import web_said
 
         data, _ = self.start("r1")
         self.tool("project_topic_send", request_id="s1", thread=data["label"], text="顺便看下 T845")

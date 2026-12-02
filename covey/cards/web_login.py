@@ -1,4 +1,4 @@
-"""The 网页登录确认 card (app/web_login.py, COVEY_WEB=1 with a self-hosted page, docs/web.md 网页登录确认): a browser asks to sign in
+"""The 网页登录确认 card (app/web/web_login.py, COVEY_WEB=1 with a self-hosted page, docs/web.md 网页登录确认): a browser asks to sign in
 to the 网页工作台 and the owner says 允许 or 不是我 in the private chat.
 
 One card, redrawn whole (``update_multi``) as it goes: ``pending_card`` with the browser, system, where the request came from (本机

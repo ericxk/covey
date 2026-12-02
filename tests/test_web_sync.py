@@ -1,4 +1,4 @@
-"""网页工作台同步 (app/web_sync.py, app/web_ops.py, core/web_sync.py, COVEY_WEB=1): against a fake /openapi of the page (core/serving.py's
+"""网页工作台同步 (app/web/web_sync.py, app/web/web_ops.py, core/web_sync.py, COVEY_WEB=1): against a fake /openapi of the page (core/serving.py's
 loopback server): the items pushed are right and only the changed ones go again, batches are cut, the page's say / answer / stop / reopen are
 each done once (an op_id seen again is only acknowledged), a failing page is backed off and does not stop the thread, the key is in no log line, and
 with the switch off there is no thread and no request. The butler's conversation is one topic of ``kind`` "butler" and a say to it is the owner's message at the top
@@ -19,13 +19,11 @@ from unittest import mock
 
 from support.records import write_job, write_topic
 
-from covey.app import (
-    answers as answer_words, card_lanes, web_ops, web_said, web_sync as app_web, web_collect as app_collect,
-    web_pairing as app_pairing,
-)
+from covey.app import answers as answer_words, card_lanes
+from covey.app.web import web_ops, web_said, web_sync as app_web, web_collect as app_collect, web_pairing as app_pairing
 from covey.app.steer import source_watch
-from covey.app.web_sync import WebError, WebSync
-from covey.app import web_turns
+from covey.app.web.web_sync import WebError, WebSync
+from covey.app.web import web_turns
 from covey.app.project import project_lead
 from covey.core import butler_opened, collab, http_upstream, model_names, placement, project_checklist, project_library, project_memory, project_proposals, projects, triage, turn_source, web_sync
 from covey.core.butler import butler_topic_id
@@ -256,7 +254,7 @@ class ConfigTest(WebCase):
 
 class ContractTest(WebCase):
     """The data contract handshake (docs/compat.md 弃用预告): this Covey's version goes up in the ``settings`` item
-    (app/web_settings.py, tests/test_web_settings.py); the version a page's /sync answers say is logged when first heard and when it
+    (app/web/web_settings.py, tests/test_web_settings.py); the version a page's /sync answers say is logged when first heard and when it
     moves, and a page that says none (from before the handshake) is read as before."""
 
     def contract_lines(self):
@@ -367,7 +365,7 @@ class PushTest(WebCase):
         self.assertEqual(live["data"]["body"], "先看了日志\n\n再看了配置")
 
     def test_a_task_between_its_answer_line_and_its_end_is_neither_undelivered_nor_a_second_running_turn(self):
-        # T588 #5309 (2026-11-20 16:29): app/worker.py writes the answer line once the result went out, then the record; a look in
+        # T588 #5309 (2026-11-20 16:29): app/turns/worker.py writes the answer line once the result went out, then the record; a look in
         # between pushed the answer as 没发出去 (red) and the same task again as a running turn after it.
         self.topic(status="running", lines=(("user", "做一下"),))
         write_job(self.state, f"k-{TOPIC[:4]}", topic_id=TOPIC, chat_id=CHAT, job_id=7, status="running", model="opus",
@@ -417,7 +415,7 @@ class PushTest(WebCase):
         self.assertEqual(self.sync.push_once(T0 + 1), 0)  # Nothing changed, nothing goes again.
 
     def test_the_butler_carries_its_session_and_a_topic_does_not(self):
-        # Data contract v47 会话体检 (app/web_session.py): only once a turn ran on a session.
+        # Data contract v47 会话体检 (app/web/web_session.py): only once a turn ran on a session.
         self.topic()
         self.butler_topic()
         write_job(self.state, "k-butler-2", topic_id=BUTLER, chat_id=CHAT, job_id=4, status="done", model="opus", message_id="om_b2",
@@ -845,7 +843,7 @@ class InboxTest(WebCase):
         self.assertEqual(self.app.steered[-1], (4, "web-op-3", "再补一句"))
 
     def test_say_to_a_topic_waiting_for_one_answer_is_that_answer(self):
-        """As a message in the topic's thread in Feishu (app/interaction.py): with one question waiting, the words are its answer, written.
+        """As a message in the topic's thread in Feishu (app/clicks/interaction.py): with one question waiting, the words are its answer, written.
         2026-11-19: they were its 只发补充说明 before, so the page's handiest box closed the question unanswered."""
         self.topic()
         self.question()
@@ -1398,7 +1396,7 @@ class ButlerWebTest(ButlerUnifiedCase):
 
 
 class BoardGroupTest(WebCase):
-    """Data contract v6 ``board``: the group the board (app/pins.py) has a topic in, the page's 要你处理 by it. T514 (2026-11-19):
+    """Data contract v6 ``board``: the group the board (app/panels/pins.py) has a topic in, the page's 要你处理 by it. T514 (2026-11-19):
     stopped by an official refusal on 11-17 and seen at once, it was off the board from 11-18 00:51, yet the page listed it
     停住了 under 要你处理 (its tone, within three days) from 11-19 08:55."""
 
@@ -1459,7 +1457,7 @@ class BoardGroupTest(WebCase):
         self.assertEqual((topics[OTHER]["tone"], topics[OTHER]["board"]), ("stopped", ""))  # Grey on the page: the board let it go.
 
     def test_a_stop_from_before_the_boards_rules_is_drawn_where_it_is_counted(self):
-        """要你处理 counts a stop however long before the board's rules it ended (app/pins.py PinnedTopics.look); the board's rows
+        """要你处理 counts a stop however long before the board's rules it ended (app/panels/pins.py PinnedTopics.look); the board's rows
         do not hold it, and the page must draw it all the same."""
         write_json(self.state / "pinned-topics.json", {"chat_id": CHAT, "since": T0, "keep_since": T0 - 10 * 86400,
                                                        "stopped_since": T0, "results": {}})
@@ -1866,7 +1864,7 @@ class ExtrasTest(WebCase):
         self.assertEqual(topics[TOPIC]["config"], {"model": "claude:opus", "effort": "high", "work_mode": "", "workspace": "ws1",
                                                    "run_mode": "direct", "device": ""})
         self.assertNotIn("config", topics[BUTLER])
-        from covey.app import web_switch
+        from covey.app.web import web_switch
         # A budget preset is its model with the preset's budget; a Bridge worktree is ``worktree``.
         menu = {"claude:opus-x": {"harness": "claude", "presets": {"max": "opus-max", "high": "opus-x"}}}
         self.assertEqual(web_switch.topic_config({"harness_id": "claude", "model": "opus-max", "workdir": "/wt/abc/repo",
@@ -1892,7 +1890,7 @@ class ExtrasTest(WebCase):
 
     def test_a_topic_names_its_binding_model_else_its_last_tasks_unless_switched_since(self):
         """bound_model (T724): the binding's model, which the next message runs on, though the last task ran on another (a
-        safety refusal's retry on an older model keeps the binding, app/policy_retry.py); a topic.json that names none (older
+        safety refusal's retry on an older model keeps the binding, app/turns/policy_retry.py); a topic.json that names none (older
         topics) says the last task's, unless a 换配置 to a Harness's own default model bound it anew since."""
         latest = {"model": "claude-opus-4-8", "binding_revision": 1}
         self.assertEqual(app_collect.bound_model({"harness_id": "claude", "model": "claude-opus-5-5", "binding_revision": 1}, latest),
@@ -2315,7 +2313,7 @@ class LeadTest(WebCase):
 
     def test_say_to_a_lead_waiting_on_its_question_is_its_next_turn_and_the_question_waits_on(self):
         """T952: the say was refused (负责人正在等你答题，请在题目里回答) while the project page's box said to write there. As the
-        owner's Feishu message to the lead that quotes no question card (app/interaction.py, top_level), it is the lead's next turn
+        owner's Feishu message to the lead that quotes no question card (app/clicks/interaction.py, top_level), it is the lead's next turn
         and its question, one item or several, stays open for its panel; a topic's words still answer its one question."""
         self.env.topics.apps = {"claude": self.app}
         for n, items in enumerate((1, 3), 1):
@@ -2411,7 +2409,7 @@ class ProgressAndAnswersTest(WebCase):
         self.assertNotIn(topic["tone"], ("running", "stuck"))
 
     def test_a_task_that_ended_in_its_runner_is_pushed_at_once_while_the_page_is_on(self):
-        """T1130: the runner writes the record, which ``heard`` does not hear; app/detached.py release_done tells the touch thread."""
+        """T1130: the runner writes the record, which ``heard`` does not hear; app/turns/detached.py release_done tells the touch thread."""
         for on, calls in ((True, [mock.call([TOPIC])]), (False, [])):
             with mock.patch.object(self.sync, "touch_soon") as touch, mock.patch("covey.core.web_sync.enabled", return_value=on):
                 self.sync.task_ended(TOPIC)
@@ -2720,7 +2718,7 @@ class RanWithTest(WebCase):
 
 
 class FailureOfTest(unittest.TestCase):
-    """What a turn that did not succeed tells the page beside failure_view (app/web_turns.py failure_of, data contract v33): each
+    """What a turn that did not succeed tells the page beside failure_view (app/web/web_turns.py failure_of, data contract v33): each
     button's words as the card says them, how the page does each, and a pending automatic retry (T650)."""
 
     def failed(self, **fields):
@@ -2998,7 +2996,7 @@ class TidyPushTest(WebCase):
 
 
 class RoomTest(WebCase):
-    """The room (大厅, data contract v23, app/web_room.py): a butler turn says whom it handed the owner's words to, a topic turn
+    """The room (大厅, data contract v23, app/web/web_room.py): a butler turn says whom it handed the owner's words to, a topic turn
     whose conclusion went to the top level says when; a lead's turns carry neither."""
 
     def opened(self, name, **fields):
@@ -3050,7 +3048,7 @@ class RoomFilesTest(RoomTest):
         os.utime(folder, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
 
     def test_the_room_reads_again_only_the_records_that_changed_and_shares_them(self):
-        from covey.app import web_room
+        from covey.app.web import web_room
         self.opened("r1", job_key="om_b1", topic_id=TOPIC)
         self.opened("r2", job_key="om_b1", topic_id=OTHER, at=T0 + 1)
         self.relay("om_t1")
@@ -3754,7 +3752,7 @@ class KeepAliveTest(unittest.TestCase):
         self.assertEqual(len(conns), 1)
 
     def test_a_thread_takes_the_connection_another_left_idle(self):
-        """The page's operations are acknowledged from short-lived lane threads (app/web_sync.py OpLanes)."""
+        """The page's operations are acknowledged from short-lived lane threads (app/web/web_sync.py OpLanes)."""
         url, conns = self.serve()
         kept = self.kept()
         for _ in range(3):

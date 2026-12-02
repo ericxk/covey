@@ -7,7 +7,7 @@ of the helper's native session there.
 
 - ``open_channel`` (the Bridge, app/collab/collab_flow.py, when an ask is taken): the channel's topic.json, written once, its
   binding the helper's (again, with its pointer cleared, when a clarification must fork the helper anew).
-- ``fork_start`` (the task runner, app/runs.py, a channel's turn on a new session): fork the helper's session as it is now
+- ``fork_start`` (the task runner, app/turns/runs.py, a channel's turn on a new session): fork the helper's session as it is now
   (Claude: ``fork_at`` the entry before a turn of the helper running meanwhile or a 回退 waiting in it, never removing
   the marker; Codex: ``thread/fork``, only while no turn of the helper runs), else start from the helper's recent history
   (``RECORD``: 话题记录（无原会话）), with what its native conversation did when its Harness reads that off this
@@ -146,7 +146,7 @@ def trail(harness, ctx, helper, log=lambda _: None) -> str:
 
 
 def fork_start(harness, log, ctx, job, history_snapshot):
-    """A channel's turn on a new session (the runner, app/runs.py _turn_message): ``ctx`` with the fork of the helper's
+    """A channel's turn on a new session (the runner, app/turns/runs.py _turn_message): ``ctx`` with the fork of the helper's
     session, else with ``RECORD_ONLY`` and ``history_snapshot`` the helper's recent history; the turn's record says which
     (``EVIDENCE``). Any other topic's turn: as it came."""
     channel = channel_of(ctx)
@@ -242,6 +242,6 @@ def ask_text(record, ask, asker, *, again=None, view="") -> str:
     return "\n\n".join(parts)
 
 
-# What a channel's turn is told in place of the checkpoint contract (app/runs.py checkpoint_rules).
+# What a channel's turn is told in place of the checkpoint contract (app/turns/runs.py checkpoint_rules).
 RULES = ("只读咨询的约定：这一轮没有检查点，也不能提问；只能用读文件和搜索的工具。"
          "回复就是答复：先给结论，再给依据（文件路径、哪一轮做的结论、产物的版本），不知道或缺材料就直说缺什么。")

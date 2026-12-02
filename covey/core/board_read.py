@@ -1,26 +1,26 @@
 """What the owner's private chat's topics are doing, as the records say it: one read of the indexes of questions/ and
 jobs/ (no record lock, no Feishu call) and the topic-seen and board-priority files (``read``), and the pure
-functions its readers judge the records with. Its readers: the pinned board (app/pins.py board, look), 手上的事
-(app/overview.py view), 早晚汇总 (app/digest.py collect), the butler's snapshot (app/butler/butler.py
+functions its readers judge the records with. Its readers: the pinned board (app/panels/pins.py board, look), 手上的事
+(app/panels/overview.py view), 早晚汇总 (app/panels/digest.py collect), the butler's snapshot (app/butler/butler.py
 snapshot_groups) and its tool topics_list (app/butler/butler_tools.py topic_row, from ``topic_jobs`` and ``topic_questions``:
 every job of the chat, not a window).
 
-What waits for the owner (等我) is one count too, ``waits``: every reader above, the 看板 (app/digest.py board_view),
-the project card (``asks``) and the web page (app/web_sync.py) take it, and each 等我 carries the card it is acted on
+What waits for the owner (等我) is one count too, ``waits``: every reader above, the 看板 (app/panels/digest.py board_view),
+the project card (``asks``) and the web page (app/web/web_sync.py) take it, and each 等我 carries the card it is acted on
 (the question card, the launch card), so whatever lists it can open it, and every reader counts the same.
 
 要你处理 (docs/ui.md 1.2: 等你, 停住了, 可能卡住, ``ACT``) is one count over it, ``Asks`` (``asking``): 等我 as ``waits``
 has it, the topics whose result as the board keeps one (``groups``, read topic by topic, and however long before the
-board was on it ended: app/pins.py PinnedTopics.look) stopped (core/look.py record_tone 停住了: failed, interrupted,
+board was on it ended: app/panels/pins.py PinnedTopics.look) stopped (core/look.py record_tone 停住了: failed, interrupted,
 timed out, refused, or stopped by someone other than the owner; not a project's member while its stop wakes its lead,
 ``lead_handled``), the topics running that may be stuck (core/progress.py maybe_stuck), the projects a guard paused
 (core/projects.py halted) and, in the owner's private chat with 整理专项 on, its proposals waiting for his 好
 (``waiting_proposals``: 等你定 is 等你, docs/ui.md 2.2). The 看板 and 手上的事 (the pinned one too) take it from the same
-read with the same rules (app/pins.py PinnedTopics.asks), list what it names under those words, and count with
+read with the same rules (app/panels/pins.py PinnedTopics.asks), list what it names under those words, and count with
 ``act_count``: the same number on every card at the same time; the web page counts it too and lists by each topic's
-``board``, which says 停住了 for exactly the topics it counts (app/web_collect.py board_groups).
+``board``, which says 停住了 for exactly the topics it counts (app/web/web_collect.py board_groups).
 
-A reader that also needs the board's ``taken off`` reads once with the board record's ``keep`` (app/pins.py kept)
+A reader that also needs the board's ``taken off`` reads once with the board record's ``keep`` (app/panels/pins.py kept)
 and hands the read to the board's look; the jobs it judges itself are those ``fresh`` picks, as read without it. So
 a butler turn reads jobs/ once (not three times, 手上的事's running ones, the board's, and its own
 results), as do 手上的事 with the board on and 早晚汇总 (each twice before).
@@ -36,7 +36,7 @@ it was there (``seen_at``, ``top_read``), and once seen it stays seen (the board
 stays however old (the board record keeps its topic in the read: ``keep``), one seen stays KEEP_SEEN from when it
 was first seen; one that ended before the board's rules (keep_since) as before them: within RESULT_AGE, not seen in
 its topic, not done at the top level. ``unseen``: the results not seen yet, without the topics the owner took off
-the board. The board's record gives the rules (``rules``, app/pins.py board_rules); without the board
+the board. The board's record gives the rules (``rules``, app/panels/pins.py board_rules); without the board
 (COVEY_PINNED_TOPICS unset) there is no record and no read receipt: every result ``read`` reaches (RESULT_AGE)
 is unseen. The group is named ``result`` everywhere (the butler's snapshot and topics_list: 有结果未看, only
 the unseen ones; the board and 手上的事: 有结果, with the ones seen within KEEP_SEEN). The windows of RESULT_AGE and
@@ -238,7 +238,7 @@ def waits(state, chat, now, off=()) -> Waits:
     waits under 等你 whoever asks), else its newest job waiting for 开始 (START) whose topic has a launch card that can
     still start it (``launch_card``). Each has the card the owner acts on (``Wait.card``), so a reader links right to
     it; one without such a card is not his to act on and not counted (a launch card that never reached Feishu: the
-    stale closer's, core/stale.py). ``off``: topics the owner took off the board (app/pins.py dismissed), not counted.
+    stale closer's, core/stale.py). ``off``: topics the owner took off the board (app/panels/pins.py dismissed), not counted.
     One that has waited over QUESTION_AGE is ``stale``: listed apart as one line, still counted. Index queries only (the
     pending questions, the jobs in START, and the launch forms of those topics): no record lock, no Feishu call."""
     found = {}
@@ -315,7 +315,7 @@ def topic_questions(state, chat) -> dict:
 
 
 def topic_label(state, topic_id):
-    """(T number, title) of ``topic_id`` as 手上的事 (app/overview.py Overview.topic) and the butler's snapshot
+    """(T number, title) of ``topic_id`` as 手上的事 (app/panels/overview.py Overview.topic) and the butler's snapshot
     write it: "" without a number yet, and then （话题未知） for no title (core/topics.py label_title)."""
     label, title = label_title(state, topic_id)
     return (label, title) if label else ("", title or "（话题未知）")
@@ -453,7 +453,7 @@ def seen_at(record, seen, read_top=0.0, inline=None):
 
 def board_result(topic, record, seen, now, *, since, relayed, read_top, keep_since, results, stopped_since,
                  inline=None):
-    """The board's rule (app/pins.py board, its arguments): whether ``record``, ``topic``'s latest job that ran, is
+    """The board's rule (app/panels/pins.py board, its arguments): whether ``record``, ``topic``'s latest job that ran, is
     a result on the board, as (when it ended, when the owner first saw it, None: not yet), else None."""
     at = ended_at(record)
     if (record.get("status") not in BOARD_RESULTS or not record.get("card_message_id") or at < since
@@ -476,7 +476,7 @@ def board_result(topic, record, seen, now, *, since, relayed, read_top, keep_sin
 
 @dataclasses.dataclass(frozen=True)
 class Rules:
-    """The board's rules for its results, as its record (<state>/pinned-topics.json, app/pins.py) has them:
+    """The board's rules for its results, as its record (<state>/pinned-topics.json, app/panels/pins.py) has them:
     ``board_result``'s arguments. The defaults are a deployment without the board: every result read, none seen
     but by ``seen``."""
     since: float = 0.0
@@ -575,7 +575,7 @@ def groups(questions, jobs, seen, now, rules=Rules(), cells=None, starts=None) -
 
 def unseen(found: Groups, off=()) -> dict:
     """有结果未看: topic -> the job record of its result the owner has not seen (``found``'s results first seen
-    never), not a topic in ``off`` (taken off the board: app/pins.py dismissed). The one rule of all its readers."""
+    never), not a topic in ``off`` (taken off the board: app/panels/pins.py dismissed). The one rule of all its readers."""
     return {topic: record for topic, (record, _, first) in found.results.items() if first is None and topic not in off}
 
 

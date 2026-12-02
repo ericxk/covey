@@ -1,4 +1,4 @@
-"""The 手上的事 card (app/overview.py), pinned in the owner's private chat with the bot and redrawn whole as its
+"""The 手上的事 card (app/panels/overview.py), pinned in the owner's private chat with the bot and redrawn whole as its
 tasks change, in the 看板's 夜航 look (cards/board.py, docs/ui.md 5.2): the conclusion band (要你处理 N 件事, the most
 pressing topic, a segment bar of each state's count; 都在掌握中 when nothing asks), then what asks for the owner (the
 questions waiting for him, what stopped, what may be stuck), the tasks running and the ones that ended in the last few
@@ -13,13 +13,13 @@ long ago, a project a guard paused) and 可能卡住, listed in that order (docs
 已停止, background (core/look.py record_tone). Every row opens what it is about (``url``: a question's card, a task's
 task card, a result's card in its thread), the whole row. ``web``: the web page's address, 打开网页 on the last line.
 
-``view`` is plain data from app/overview.py: ``waiting`` rows (label, title, ask, since, url), newest first, ``stopped``
+``view`` is plain data from app/panels/overview.py: ``waiting`` rows (label, title, ask, since, url), newest first, ``stopped``
 rows (label, title, status, at, line: why it stopped, url: its task card or its project's card), ``running`` rows (label,
 title, harness, workspace, status, started, phase, progress: its estimate as a time of day, ``stuck``: 可能卡住) and
 ``ended`` rows (label, title, status, at, line: why it stopped or the first line of its result, ``tone``); times are epoch
 seconds, ``started`` None while the task waits in the queue.
 
-With the pinned board on (app/pins.py) ``view`` also has ``board``: ``counts`` (state key -> how many: 要你处理 as Asks
+With the pinned board on (app/panels/pins.py) ``view`` also has ``board``: ``counts`` (state key -> how many: 要你处理 as Asks
 counts it, 有结果 the results on it not seen yet, 在做 the rest that run), ``pinned`` (how many of them have their pin),
 the rows without a pin under ``waiting``, ``stopped``, ``running`` (``stuck`` marked), ``result`` (as ``ended`` rows,
 ``seen`` marked 已看) and ``cancelled`` (已停止), and ``stale``, the questions waiting too long to be on it. The card is
@@ -45,9 +45,9 @@ NODES, BYTES = CARD_NODES - 10, CARD_BYTES - 1500  # Room left under CardKit's l
 TITLE_CHARS, DETAIL_CHARS = 30, 80
 STALE = 86400  # A question waiting this long is listed by its topic number only.
 LABELS = 10  # Topic numbers that line names.
-DISMISS = "bridge_overview_dismiss"  # 不管了 (这些都不用回答了 in older releases) (app/overview.py claim).
+DISMISS = "bridge_overview_dismiss"  # 不管了 (这些都不用回答了 in older releases) (app/panels/overview.py claim).
 DISMISS_MAX = 50  # Topics its value names at most.
-UNDO = "bridge_overview_undismiss"  # 撤销 on the line 不管了 leaves (app/overview.py claim): puts back what that click took off.
+UNDO = "bridge_overview_undismiss"  # 撤销 on the line 不管了 leaves (app/panels/overview.py claim): puts back what that click took off.
 
 
 def when(seconds, now):
@@ -275,7 +275,7 @@ def named(labels):
 def stale_line(rows, button=False, origin=""):
     """The questions waiting over STALE as one line, here and on the 早晚汇总 card (cards/digest.py); ``button``:
     with 不管了, which names these topics; ``origin``, the card it is on when not this one (its value's
-    ``from``: app/overview.py claim hands the click on, app/digest.py redraws that card)."""
+    ``from``: app/panels/overview.py claim hands the click on, app/panels/digest.py redraws that card)."""
     line = note(f"另有 {len(rows)} 个等了一天以上：{named([linked(row) for row in rows])}")
     topics = list(dict.fromkeys(row["topic"] for row in rows if row.get("topic")))[:DISMISS_MAX]
     if not button or not topics:
@@ -285,7 +285,7 @@ def stale_line(rows, button=False, origin=""):
 
 
 def undo_button(taken, label="撤销", origin=""):
-    """撤销 for a 不管了: its value ``taken``, {topic: the ``at`` it was taken off at} (app/pins.py undismiss puts back
+    """撤销 for a 不管了: its value ``taken``, {topic: the ``at`` it was taken off at} (app/panels/pins.py undismiss puts back
     those whose entry is still that one), ``origin`` as for stale_line."""
     return text_button(label, {"kind": UNDO, "taken": dict(list(taken.items())[:DISMISS_MAX]), **({"from": origin} if origin else {})})
 
@@ -303,7 +303,7 @@ BOARD_LISTS = ("waiting", "stopped", "running", "result", "cancelled", "stale", 
 
 def lists(view) -> bool:
     """Whether ``view`` lists anything: its own rows, or the board's (rows, pins, old questions, the topics taken off).
-    A card that lists nothing tells a first use (还没有话题) from a clear board by it (app/overview.py)."""
+    A card that lists nothing tells a first use (还没有话题) from a clear board by it (app/panels/overview.py)."""
     board = view.get("board") or {}
     return bool(any(view.get(key) for key in ("waiting", "stopped", "running", "ended", "proposals")) or board.get("pinned")
                 or any(board.get(key) for key in BOARD_LISTS))
@@ -340,14 +340,14 @@ def _board(board, now, shown=SHOWN, empty=None):
     if board.get("dismissed"):
         line = note(f"你撤下的 {len(board['dismissed'])} 个：{named(board['dismissed'])}")
         # 撤销最近一次: the line lists everything taken off, hand unpins and the butler's too; the button puts back
-        # only the owner's latest 不管了 (app/pins.py last_click).
+        # only the owner's latest 不管了 (app/panels/pins.py last_click).
         elements.append(item(line, undo_button(board["undo"], "撤销最近一次")) if board.get("undo") else line)
     return elements, tags(sized, empty)
 
 
 def overview_card(view, now, stamp="", where="私聊"):
-    """The card for ``view`` at ``now``; ``stamp``, the 更新于 time ('' leaves the line out: what app/overview.py
-    compares to tell whether the card changed); ``where``, the chat's word (私聊, or 群 for a personal group's, app/group_boards.py).
+    """The card for ``view`` at ``now``; ``stamp``, the 更新于 time ('' leaves the line out: what app/panels/overview.py
+    compares to tell whether the card changed); ``where``, the chat's word (私聊, or 群 for a personal group's, app/panels/group_boards.py).
     A topic row costs more than the line it was: fewer rows a group (FIT_SHOWN) until the card is within what CardKit
     takes (cards/elements.py CARD_NODES, CARD_BYTES), the rest one line each."""
     for shown in FIT_SHOWN:

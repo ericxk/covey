@@ -74,7 +74,7 @@ class Runs:
         不用模型: a 整理 is the judge's call, there is no rules-only one, so the card would only say it failed (one asked for
         still says why)."""
         from covey.app import assist
-        from covey.app.digest import configured, due
+        from covey.app.panels.digest import configured, due
 
         times = configured()
         if not times:

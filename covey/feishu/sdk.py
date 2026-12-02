@@ -348,7 +348,7 @@ def runner(profile, method, path, data, params=None, *, cli_errors=False):
 
 
 def warm_sdk(profile, log):
-    """Build a task runner's SDK client (app/runner.py) on a background thread while its job starts (the Bridge
+    """Build a task runner's SDK client (app/turns/runner.py) on a background thread while its job starts (the Bridge
     builds its own on the main thread at its start and only warms it on a thread, app/unified.py):
     built on the first card write instead, it held the task card's 执行中 and the backend's start
     for 2.7-3.7 s (S32). ``client`` builds under its lock, so a card write meanwhile waits for this

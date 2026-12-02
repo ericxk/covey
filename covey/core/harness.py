@@ -90,7 +90,7 @@ class HarnessSpec:
 class HarnessCapabilities:
     questions: bool = False
     # The images it takes with the prompt: one image's bytes, and what the prompt and its base64 images may add up to
-    # in one request; 0 is no limit the Bridge knows. An image over either is left out with a note (app/runs.py).
+    # in one request; 0 is no limit the Bridge knows. An image over either is left out with a note (app/turns/runs.py).
     image_bytes: int = 0
     image_frame: int = 0
     steering: bool = False
@@ -102,7 +102,7 @@ class HarnessCapabilities:
     # "compaction" kept from the session's first invocation until a compaction renders them again from the invocation's
     # own (Claude Code's --append-system-prompt), "" kept from the session's start (Codex's developerInstructions).
     system_refresh: str = ""
-    rate_limit_retry: bool = False  # a turn rate-limited with no reply is retried automatically (app/auto_retry.py)
+    rate_limit_retry: bool = False  # a turn rate-limited with no reply is retried automatically (app/turns/auto_retry.py)
     incomplete_retry: bool = False  # a turn ended incomplete (settle_timeout) with no reply is continued once, too
     fault_retry: bool = False  # tells a passing server fault (529, 5xx, a dropped connection: server_fault) from other failures
     model_requests: bool = False  # sends model_request when the main task's first model call starts (after its setup)
@@ -117,14 +117,14 @@ class HarnessCapabilities:
     rewind: bool = False
     # Takes ``options["mcp_config"]`` (the butler's Bridge tools, core/butler.py mcp_config) into the turn, and holds a
     # project lead's turn to LEAD with them: the butler and a project's lead run only on a Harness that does
-    # (app/butler_harness.py, app/tool_limits.py refusal).
+    # (app/butler_harness.py, app/turns/tool_limits.py refusal).
     bridge_tools: bool = False
-    # holds a turn to its ``options[TOOL_LIMIT]`` (app/tool_limits.py): Claude Code's tools, Codex's sandbox. Without it
+    # holds a turn to its ``options[TOOL_LIMIT]`` (app/turns/tool_limits.py): Claude Code's tools, Codex's sandbox. Without it
     # a READ turn does not run and the other limits are words in the prompt only.
     read_only: bool = False
     # starts the process of a topic that keeps off this machine's files (``options[EXTERNAL]``) in the topic's outputs
     # directory, not its workdir (core/home.py ``external_start``): a Harness with no setting that keeps the home's own
-    # instruction files out (Antigravity). Its tool calls' relative paths are that directory's (app/repos_turn.py settle).
+    # instruction files out (Antigravity). Its tool calls' relative paths are that directory's (app/turns/repos_turn.py settle).
     external_cwd: bool = False
     # runs a 协作 turn (core/turn_source.py NEEDS): an ask in a temporary fork of the helper's native session, in a channel
     # topic of its own (app/collab/collab_channel.py), held to CONSULT there; the helper's session, its pointer, history and 回退
@@ -148,7 +148,7 @@ class HarnessCapabilities:
     question_tool: str = ""
     # Reminds the butler's own turn by itself once it has called ``tool_nudge``'s number of tools other than the Bridge's
     # (Claude Code's PostToolUse hook, backends/claude/hooks.py). Without it the Bridge counts the turn's tool events and
-    # sends the reminder as an internal supplement (app/interaction.py, W2-A).
+    # sends the reminder as an internal supplement (app/clicks/interaction.py, W2-A).
     nudges: bool = False
     # Refuses the butler's working tool call past ``tool_budget``'s number itself (COVEY_BUTLER_TOOL_BUDGET, app/prompts.py):
     # Claude Code's PreToolUse hook (backends/claude/hooks.py), agy's hooks.json command (backends/agy/budget_hook.py).
@@ -169,7 +169,7 @@ class AskFailed(Exception):
 
 
 # What a turn may do, where its Harness can hold it to that (``HarnessCapabilities.read_only``): a context's
-# ``options[TOOL_LIMIT]``, set by app/runs.py from app/tool_limits.py's ``limit``, absent for a turn as before. READ:
+# ``options[TOOL_LIMIT]``, set by app/turns/runs.py from app/turns/tool_limits.py's ``limit``, absent for a turn as before. READ:
 # reading and searching only (the hold of 群成员只读, taken out: nothing sets it now, the backends hold it as they hold
 # LEAD); PROXY: a 代答 topic's turn (reading,
 # searching, lark-cli's read commands, writing the contact's notes); CONSULT: a 协作 ask's turn (core/turn_source.py ASK):
@@ -183,7 +183,7 @@ TOOL_LIMIT = "tool_limit"
 READ, PROXY, CONSULT, LEAD = "read", "proxy", "consult", "lead"
 TOOL_NOTES = "tool_notes"  # With PROXY: the contact's notes directory, the one place its edit tools may write ('' none).
 # A turn of a topic that keeps off this machine's repositories and files (its topic.json ``origin.local`` false; set by
-# app/runs.py from app/home_turn.py ``external``, absent for every other turn): {"home": the home, "dir": the topic's outputs
+# app/turns/runs.py from app/turns/home_turn.py ``external``, absent for every other turn): {"home": the home, "dir": the topic's outputs
 # directory, made}. Claude Code leaves the home's own instruction files out (backends/claude/argv.py ``md_excludes``), Codex
 # reads no project docs (backends/codex/appserver.py server_flags), Antigravity starts in ``dir`` where it can
 # (core/home.py ``external_start``, ``HarnessCapabilities.external_cwd``).
@@ -286,7 +286,7 @@ class RunResult:
     # hidden, one line, bounded): the failure card's 技术详情 shows them whatever the error (T872), "" for none.
     backend_said: str = ""
     # What a limit or a passing server fault said of itself ({reset_at: epoch seconds, evidence: [rows]}), for the
-    # automatic retry (app/auto_retry.py); None for a turn that ended otherwise.
+    # automatic retry (app/turns/auto_retry.py); None for a turn that ended otherwise.
     limit: dict | None = None
 
 
@@ -322,7 +322,7 @@ class BackendRuntime:
 
     def start_refusal(self, ctx: BridgeContext):
         """(error code, words, reset epoch or 0) when a turn on ``ctx`` would only fail the same way, so it is refused
-        before it starts (app/runs.py); None to start it. A backend that knows such a case says so (backends/agy). A
+        before it starts (app/turns/runs.py); None to start it. A backend that knows such a case says so (backends/agy). A
         fourth item, a dict, adds its fields to the refused result's ``limit`` (agy's model ``group``)."""
         return None
 

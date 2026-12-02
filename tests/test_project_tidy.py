@@ -25,9 +25,9 @@ from covey.app.butler import butler_projects
 from covey.app.project import project_members as members, projects as upgrades
 from covey.app.project.project_tidy import ProjectTidy
 from covey.app.butler.track_judge import Failed
-from covey.app.web_ops import Ops
+from covey.app.web.web_ops import Ops
 from covey.cards import project_proposal as cards
-from covey.app import digest
+from covey.app.panels import digest
 from covey.app.project import project_lead
 from covey.core import butler_tool_specs, projects, topic_gist
 from covey.core import env as cenv
@@ -203,7 +203,7 @@ class GistTest(TidyCase):
         self.assertFalse(sorter.needs_gist(self.state, topic, "om_x"))
 
     def test_the_turns_message_carries_the_rule_and_the_current_gist_only_with_the_switch_on(self):
-        from covey.app.runs import Runs
+        from covey.app.turns.runs import Runs
 
         topic = self.topic(A)
         topic_gist.save(self.state, topic, {"essence": A, "goal": "复现"})
@@ -254,7 +254,7 @@ class JoinTest(TidyCase):
         self.assertTrue(projects.read_record(self.state, pid)["joins"][-1]["left_at"])
 
     def test_the_status_card_gets_the_line_with_its_leave_button(self):
-        from covey.app import status_cards
+        from covey.app.panels import status_cards
 
         member = self.topic("一轮")
         pid = self.project("DataLab Prompt 优化", [member])
@@ -1013,7 +1013,7 @@ class OffTest(TidyCase):
                 self.assertEqual(self.tidy.start(self.ctx), tidy_run.OFF_WORDS)
                 self.assertEqual(Ops(self.env).run({"kind": "tidy", "op_id": "o2", "payload": {}})[0], "failed")
                 self.assertNotIn("projects_tidy", [tool["name"] for tool in butler_tool_specs.listed(dict(os.environ))])
-                from covey.app.web_collect import Collector
+                from covey.app.web.web_collect import Collector
                 self.assertIsNone(Collector.gist(self.state, topic))
         self.assertEqual(self.asked, [])
 

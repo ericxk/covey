@@ -19,7 +19,7 @@ entry of 全局 already, its ``from_code``). 采纳 (``to`` agents, the page's o
 owner previewed, ``base``) appends it to the home's AGENTS.md, at the end of 「自己的约定」 (a taken-over home's: of the file),
 through core/home_files.py save (the hash checked, the old text kept), and voids the entry it came from (ENV_DONE); 「改记进记忆」
 (``to`` memory) keeps the entry it came from where it is, else records what the page wrote 全局 through core/memory_gate.py
-write as the owner's (``kept``: app/web_memory.py writes it, past that one gate alone, ``owner_override``); 不要 leaves
+write as the owner's (``kept``: app/web/web_memory.py writes it, past that one gate alone, ``owner_override``); 不要 leaves
 everything as it is. ``undecide_env`` puts AGENTS.md back for 撤销.
 
 A fifth is 记忆自己长's weekly 体检 (T1039, type archive, app/memory/memory_weekly.py check): entries in use the small model read as
@@ -177,7 +177,7 @@ def decide(state_dir, key: str, action: str, *, who: str = "owner", token: str =
     if refs and row["type"] != "archive":  # An entry put away was not of use.
         memory_usage.signal(state_dir, refs, "confirm")
     state = "rejected" if action in ("reject", "keep_left") else "accepted"
-    # The token on the item too: an undo of it (app/web_memory.py reopen) puts the item back in 待审核.
+    # The token on the item too: an undo of it (app/web/web_memory.py reopen) puts the item back in 待审核.
     memstore.review_set(state_dir, key, state, by=who, now=stamp, refs=refs, token=token)
     return {"ok": True, "key": key, "state": state, "refs": refs, "undo_token": token}
 
@@ -185,7 +185,7 @@ def decide(state_dir, key: str, action: str, *, who: str = "owner", token: str =
 def _path(state_dir, row, action, who, token, now) -> dict:
     """``decide`` of an item of type path: the repo map changed (core/path_memory.py decide), the change on the item
     (``path_done``) for 撤销, no entry of the memory written (``refs`` empty). ValueError (PathError) when the map changed so
-    it cannot be done: the item stays open. ``repos.md`` follows at the next turn's start (app/home_turn.py static_block)."""
+    it cannot be done: the item stays open. ``repos.md`` follows at the next turn's start (app/turns/home_turn.py static_block)."""
     from covey.core import path_memory
 
     if action not in ("accept", "reject"):

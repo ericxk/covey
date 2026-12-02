@@ -303,7 +303,7 @@ def lead_record(state_dir, topic_id, chat_id=None) -> dict:
 
 
 def card_message(record) -> str:
-    """The message id of the project's card ('' while it has none): the board pins it (app/pins.py aimed)."""
+    """The message id of the project's card ('' while it has none): the board pins it (app/panels/pins.py aimed)."""
     card = record.get("card") if isinstance(record, dict) else None
     message = card.get("message_id") if isinstance(card, dict) else ""
     return message if isinstance(message, str) else ""
@@ -558,7 +558,7 @@ LEAD_ALIAS_PREFIX = "project-lead-"  # The alias the butler's project_send addre
 def own_message(message_id) -> bool:
     """Whether ``message_id`` is one the Bridge made up for a project's lead, a wake-up turn's (``wake_id``) or the alias
     the butler's ``project_send`` hands it a message under: Feishu has no such message, so no reply quotes it (core/topics.py
-    context_for_topic) and no "你问" block shows its words (app/answer_cards.py asked)."""
+    context_for_topic) and no "你问" block shows its words (app/turns/answer_cards.py asked)."""
     return isinstance(message_id, str) and message_id.startswith((WAKE_PREFIX, LEAD_ALIAS_PREFIX))
 
 

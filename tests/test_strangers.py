@@ -1,4 +1,4 @@
-"""别人私聊时回一句 (app/strangers.py): a person who is not the owner writing to the bot in private gets one plain
+"""别人私聊时回一句 (app/panels/strangers.py): a person who is not the owner writing to the bot in private gets one plain
 line a day saying whose assistant this is, with the deployment's install link when it has one. Who that is is
 app/access.py's ``stranger`` alone, and the line starts nothing; before T604 the message was only logged."""
 from __future__ import annotations
@@ -11,7 +11,7 @@ from unittest import mock
 
 from support.world import UnifiedCase
 from test_group_chat import MEMBER, OTHER, GroupFixture, group_event
-from covey.app import strangers
+from covey.app.panels import strangers
 from covey.core import extensions
 
 URL = 'https://example.com/covey/install'

@@ -7,8 +7,8 @@ with no automatic retry planned; docs/butler.md 结论回到顶层): what its ca
   own, core/failure.py label), 看原因, 拆小再试 and 换个模型 (a record with a binding, cards/recovery.py switch_route), none for a
   stop whose retry is already scheduled (failure_view offers none then).
 - Each button is the task card's own kind (bridge_job_retry, bridge_job_diagnose, bridge_job_split, bridge_switch_open) with
-  ``RELAY`` in its value: the same handler (app/task_controls.py task_action, app/submission.py follow_up, app/launch/harness_switch.py)
-  and the same checks (one on a card from before the topic's latest 换配置 starts nothing, app/card_routing.py job_route,
+  ``RELAY`` in its value: the same handler (app/clicks/task_controls.py task_action, app/submission.py follow_up, app/launch/harness_switch.py)
+  and the same checks (one on a card from before the topic's latest 换配置 starts nothing, app/clicks/card_routing.py job_route,
   app/binding.py current_binding_card). A click on the first three then redraws the relay's card in place (``clicked``): the area
   becomes one line of what was started (↪ 已接着做 · 任务 #12, ↪ 已开一轮只读排查 · 任务 #13) or of why it stands for nothing any
   more (the topic moved on to a newer turn, 换配置); a click refused for now (the topic has a task at work) keeps the buttons and
@@ -136,7 +136,7 @@ def newer_turn(state_dir, record) -> bool:
 
 def stale(state_dir, record) -> bool:
     """Whether ``record``'s task is from before its topic's latest 换配置 (app/binding.py stale_job_card): its card's 检查并继续 starts
-    nothing then (app/card_routing.py job_route), so the relay offers none."""
+    nothing then (app/clicks/card_routing.py job_route), so the relay offers none."""
     try:
         return stale_job_card(read_object(topic_file(Path(state_dir), str(record.get("topic_id") or ""))), record)
     except (OSError, TypeError, ValueError):

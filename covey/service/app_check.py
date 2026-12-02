@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The Feishu app check and the console run from a terminal (bin/covey_app_setup.py), for the install and deploy
-scripts and by hand; the Bridge does the same from the owner's private chat (app/app_setup.py).
+scripts and by hand; the Bridge does the same from the owner's private chat (app/panels/app_setup.py).
 
     covey_app_setup.py check --profile P [--app-id ID] [--json]
         what the online app lacks (core/app_manifest.py, this shell's switches); exit 0 nothing to add,

@@ -16,7 +16,7 @@ told once more with the same rule (``_judged_parts``), then ``get`` copies the f
 ``<state>/runs/<job key>/device-files/<h>/`` and the upload goes on from that copy as it does for a file of this
 machine. A device's artifact must be inside its working directory (``escapes``); an image may be anywhere, as on this
 machine, a QR code is saved in /tmp. A directory is not an artifact on a device yet. The 输入/输出 box of an answer card
-(app/answer_cards.py) shows no size of a device's file.
+(app/turns/answer_cards.py) shows no size of a device's file.
 """
 from __future__ import annotations
 
@@ -290,7 +290,7 @@ def fetch_artifact(state_dir, record, raw, max_bytes, policy):
 
 @dataclasses.dataclass(frozen=True)
 class RemoteImage:
-    """An image the Agent shows at once that is on its device (app/turn_images.py): where it really is, its size and time
+    """An image the Agent shows at once that is on its device (app/turns/turn_images.py): where it really is, its size and time
     as the device told them."""
     alias: str
     real: str
@@ -312,7 +312,7 @@ class RemoteImage:
 
 def wanted_images(ctx, checkpoint, policy, *, field, suffixes, most, max_bytes, note_chars):
     """(``RemoteImage``, note, urgent) of each image ``checkpoint``'s ``field`` lists that is on the device: the same rule
-    as app/turn_images.py ``wanted`` (absolute paths of an image file with one of ``suffixes``, at most ``max_bytes``, at
+    as app/turns/turn_images.py ``wanted`` (absolute paths of an image file with one of ``suffixes``, at most ``max_bytes``, at
     most ``most`` of them), the files looked at with one ``stat`` there. The listing's order is kept. A device that does
     not answer raises."""
     entries = checkpoint.get(field) if isinstance(checkpoint, dict) else None

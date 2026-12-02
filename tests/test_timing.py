@@ -42,7 +42,7 @@ _spec.loader.exec_module(reader)
 REAL_RUN = subprocess.run
 TASK_TEXT = "请把报表里的密钥 sk-用户文本 整理一下"  # User text: never in a timing line.
 CLICK_TOKEN = "c-0123456789abcdef-token"  # A card callback's token: never in a timing line.
-# The steps of a message's look for an answer or a held note (app/interaction.py), before "command".
+# The steps of a message's look for an answer or a held note (app/clicks/interaction.py), before "command".
 COMMAND = ["cmd_reconcile", "cmd_questions", "cmd_undelivered", "cmd_capabilities", "cmd_pending"]
 # The steps of a queued job's records (app/submission.py), before "recorded": the topic's task waiting for
 # an answer looked up (none here), the card's alias, the job's record.

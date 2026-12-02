@@ -9,7 +9,7 @@ what the turn wrote before it asked above it; one longer than MIRROR_OUTPUT_BYTE
 a card's room (cards/pages.py fits), goes on cards of its own first, each with the copy's row (``output_apart``).
 Its record keeps mirror_message_id, mirror_card_id and mirror_output; every repaint of the question repaints it
 too, so answering either folds both. Sent once (mirror_state creating, then sent or uncertain: rule 1). When the
-asking turn's answer card in the topic shows 产物 (app/answer_cards.py holds_files), the copy shows the same panel
+asking turn's answer card in the topic shows 产物 (app/turns/answer_cards.py holds_files), the copy shows the same panel
 (``copy_files``, drawn from the upload's ledger each time) and is listed with the answer cards (register_copy): the
 upload's end and a 重新上传 repaint it whole (``repaint_copy``, app/artifacts.py refresh_answer_cards)."""
 
@@ -134,7 +134,7 @@ class QuestionDisplay:
     def with_others(self, ctx, record):
         """``record`` with what else waits for the owner (``OTHERS``, never saved) once he has settled it himself (an
         answer, a 补充说明 alone, a message of the topic taken as one, 不处理; a feedback or a cancel is not one): the 看板's
-        count (app/overview.py waiting_count), in the chat that has a 看板 card (the private chat, a personal group)
+        count (app/panels/overview.py waiting_count), in the chat that has a 看板 card (the private chat, a personal group)
         only; the record as it was when nothing else waits or the count cannot be read."""
         if record.get("status") not in ("answered", SET_ASIDE) or record.get("response_kind") == "feedback":
             return record
@@ -142,7 +142,7 @@ class QuestionDisplay:
         if not chat or chat != access.notify_chat() and chat not in getattr(access, "agent_groups", ()):
             return record
         try:
-            from covey.app.overview import waiting_count  # Not at start: a task runner never needs 手上的事 until it paints.
+            from covey.app.panels.overview import waiting_count  # Not at start: a task runner never needs 手上的事 until it paints.
 
             # The private chat's 等你 has 整理专项's proposals too, as its 看板 counts them; a group's has none.
             waiting = waiting_count(ctx.state_dir, chat, time.time(), proposals=chat not in getattr(access, "agent_groups", ()))
@@ -216,9 +216,9 @@ class QuestionDisplay:
     def member_speaker(self, ctx, record, job=None):
         """The speaker line atop a project topic's question copy at the top level for work its lead handed it: the topic
         asks (cards/answer_card.py ask_block, ``doing`` member) and quotes nothing, the words would be the lead's. The
-        line opens the topic's thread at the question (its card, else the asking turn's card, app/answer_cards.py
+        line opens the topic's thread at the question (its card, else the asking turn's card, app/turns/answer_cards.py
         ask_url), as an ordinary topic's copy does; None when the topic cannot be named."""
-        from covey.app.answer_cards import ask_url, avatar, speaker
+        from covey.app.turns.answer_cards import ask_url, avatar, speaker
         from covey.cards.answer_card import ask_block
 
         topic, chat = str(record.get("topic_id") or ""), str(record.get("chat_id") or "")
@@ -400,14 +400,14 @@ class QuestionDisplay:
     def copy_files(self, ctx, record):
         """(the 产物 panel, the upload's status it shows) for ``record``'s top-level copy: the asking turn's
         (``job_key``), as its answer card in the topic shows them (app/artifacts.py answer_files), only when that
-        card shows them (app/answer_cards.py holds_files: not a turn still running, whose question asks mid-turn;
+        card shows them (app/turns/answer_cards.py holds_files: not a turn still running, whose question asks mid-turn;
         a native question asked mid-turn gets them on a repaint once its turn's answer card is out); (None, None)
         otherwise, for a question at the top level itself (``at_top``: its answer card has them) and for the butler's
          own (its answer card is at the top level already)."""
         key = str(record.get("job_key") or "")
         if not key or record.get("at_top") or butler.is_butler_topic(record.get("topic_id"), record.get("chat_id")):
             return None, None
-        from covey.app import answer_cards
+        from covey.app.turns import answer_cards
         from covey.app.artifacts import answer_files
         try:
             if not answer_cards.holds_files(ctx.state_dir, key):
@@ -422,9 +422,9 @@ class QuestionDisplay:
 
     def listed_copy(self, ctx, record, drawn, *, check=True):
         """The copy of ``record`` drawn with its turn's 产物 at the upload's status ``drawn``, listed with that turn's
-        answer cards (app/answer_cards.py register_copy). ``check``: just sent, so an upload that ended in between
+        answer cards (app/turns/answer_cards.py register_copy). ``check``: just sent, so an upload that ended in between
         (its refresh did not know the copy yet) is painted now, once, not left at 上传中."""
-        from covey.app import answer_cards
+        from covey.app.turns import answer_cards
         try:
             answer_cards.register_copy(ctx.state_dir, record["job_key"], record["mirror_message_id"], record["token"],
                                        drawn)
@@ -471,7 +471,7 @@ class QuestionDisplay:
         job = find_job_record(ctx.state_dir, key) if key else None
         if not job or not placement.quiet(ctx.state_dir, job) or str(job.get("card_message_id") or "").startswith("om_"):
             return None
-        from covey.app.answer_cards import asked
+        from covey.app.turns.answer_cards import asked
         try:
             return asked(ctx.state_dir, job, profile=ctx.profile, log=log, doing="waiting") or {}
         except Exception:  # noqa: BLE001 - the card without it

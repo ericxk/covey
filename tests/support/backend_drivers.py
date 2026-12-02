@@ -94,9 +94,9 @@ class Driver:
             run.deliver_question = wrap(app.questions, "deliver_checkpoint_questions")
             run.finalize_session = wrap(app.sessions, "finalize_session_from_worker")
             import covey.core.saved_results as saved
-            import covey.app.sessions as sessions
+            import covey.app.turns.sessions as sessions
             run.cas = wrap(sessions, "compare_and_set_session")
-            run.authorize = stack.enter_context(mock.patch("covey.app.turn_settle.authorize_verified_reply",
+            run.authorize = stack.enter_context(mock.patch("covey.app.turns.turn_settle.authorize_verified_reply",
                                                            wraps=saved.authorize_verified_reply))
             original_observe = saved.observe_verified_reply
 
@@ -111,7 +111,7 @@ class Driver:
                         on_candidate(run)
                 return result
 
-            stack.enter_context(mock.patch("covey.app.runs.observe_verified_reply", side_effect=observe))
+            stack.enter_context(mock.patch("covey.app.turns.runs.observe_verified_reply", side_effect=observe))
             run.process = lambda: self.process(run)
             yield run
 

@@ -7,7 +7,7 @@ Off unless ``COVEY_DEVICES=1`` lists devices (core/devices.py): then there is no
   (core/device_reap.py ``replay``: the tasks the hub gave up on while the device was away) and, once an hour, the
   device's ``gc`` (old task directories, shim directories nobody uses, checkpoint mirrors under ``~/.covey/checkpoints/``).
   A device that does not answer is skipped whole; its pending reaps wait for the next round.
-- **a lost link** (the helpers below, used by app/worker.py, app/detached.py, app/app.py and app/policy_guard.py): a turn
+- **a lost link** (the helpers below, used by app/turns/worker.py, app/turns/detached.py, app/app.py and app/turns/policy_guard.py): a turn
   whose device stayed away past the patience is settled as interrupted (``DeviceLost``), one the device lost (it
   restarted) as failed (``DeviceGone``); a runner that ended, a restart and an official stop each *register* a pending
   reap (``register_run``) or, for the stop that must be sure, reap now (``reap_run``). None of them talks to the device

@@ -5,7 +5,7 @@ argv's fingerprint, and task runners of an older release share those receipts, s
 argv fails closed as idempotency_conflict. Each list below is the argv as the Bridge builds it today, element
 by element: text and Markdown (send, reply in thread, chunks, audit masking, plain-text and smaller-piece
 fallbacks), answer cards sent first, card messages and CardKit creates (feishu/cardkit.py), the owner's first
-private message (app/bot_menu.py), file replies and thread forwards (``api POST``) and the login QR image
+private message (app/panels/bot_menu.py), file replies and thread forwards (``api POST``) and the login QR image
 (app/proxy/proxy_send.py). The SDK transport is off: every write goes to lark-cli, here a fake."""
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from covey.app.bot_menu import open_owner_chat
+from covey.app.panels.bot_menu import open_owner_chat
 from covey.feishu import transport
 from covey.feishu.delivery import send_message_with_fallback
 from covey.feishu.messenger import Messenger, Voice

@@ -2,7 +2,7 @@
 
 Their clicks are handled by app/launch/harness_switch.py and app/launch/rewind.py. 💬 侧聊, 🔀 分叉 and 📦 压缩上下文 left the
 cards (the butler answers what a side chat did, and forks with its topic_fork); a card sent by an older release
-keeps them, and a click on them is answered by app/task_controls.py retired_action.
+keeps them, and a click on them is answered by app/clicks/task_controls.py retired_action.
 """
 from __future__ import annotations
 

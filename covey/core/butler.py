@@ -107,7 +107,7 @@ class Traits:
     card_target: bool  # A card that names it can address it (app/topics.py Topics.target), as 换配置 does.
     numbered: bool  # Gets a T number (core/topics.py topic_number).
     top_level: bool  # Answers quoting each message at the chat's top level, not in a thread (core/topics.py).
-    listed: bool  # Pinned on the board and listed on 手上的事 (core/board_read.py read, app/overview.py view).
+    listed: bool  # Pinned on the board and listed on 手上的事 (core/board_read.py read, app/panels/overview.py view).
     # Its session: only with the butler on (``enabled``: COVEY_BUTLER not 0).
     own_turn: bool  # Its rules, snapshot and tools open each turn, compacted past compact_tokens (app/butler/butler.py).
     answers_in_place: bool  # The reply is the task card's body, no answer card (app/butler/butler_reply.py answers_in_place).
@@ -115,13 +115,13 @@ class Traits:
     # (app/butler/butler_reply.py show_dropped), one not taken gets a line under the owner's message (app/steer/steering.py).
     hold_seconds: int  # A message with no words of its own waits this long for them (app/butler/butler.py hold_for).
     # Its task card is the slim one (cards/streaming.py build_stream_card): no title bar, the body, one status line,
-    # and the rest folded in 详情; a card sent before keeps its look (app/task_card.py StreamingReply.slim).
+    # and the rest folded in 详情; a card sent before keeps its look (app/clicks/task_card.py StreamingReply.slim).
     slim_card: bool
     wording: tuple  # (topic's phrase, its own) pairs every Bridge text on its cards goes through (``worded``).
     # Where its turns' words go (core/placement.py adds the layout: the butler on or off).
     relays: bool  # A turn the butler started or handed on relays to the chat's top level (app/butler/butler_relay.py).
-    has_thread: bool  # It has a thread of its own: its status card (app/status_cards.py), 管家转来 lines in it.
-    linkify_body: bool  # T numbers in its task card's body are links to those topics (app/worker.py, topic_links).
+    has_thread: bool  # It has a thread of its own: its status card (app/panels/status_cards.py), 管家转来 lines in it.
+    linkify_body: bool  # T numbers in its task card's body are links to those topics (app/turns/worker.py, topic_links).
     keeps_slot: bool = False  # May take the task slots kept for the butler's and the leads' turns (core/scheduler.py RESERVED).
 
 

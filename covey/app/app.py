@@ -5,22 +5,22 @@ Runtime and Messenger, and routes each topic's messages, clicks and jobs to the 
 the topic's Harness. A BridgeApp holds that Harness's components, each a plain class in
 its own module that receives its collaborators here:
 
-- ``cards`` (app/cards.py): every task and process card write.
-- ``sessions`` (app/sessions.py): the topic's native session pointer.
+- ``cards`` (app/clicks/cards.py): every task and process card write.
+- ``sessions`` (app/turns/sessions.py): the topic's native session pointer.
 - ``models`` (core/model_settings.py): the model and effort a job runs with.
 - ``artifacts``, ``switch`` (app/artifacts.py, app/launch/switch_handoff.py): the artifact and the 换配置/回退
   controls of a finished task card.
 - ``forks`` (app/butler/forks.py): the topics the butler's topic_fork opens, and their first run.
 - ``compaction`` (app/butler/compaction.py): the butler's compaction requests, taken by its next turn.
 - ``rewinds`` (app/launch/rewind.py): a ↩️ 回退 the topic's next turn resumes for, and each turn's prompt.
-- ``stuck_check`` (app/stuck_check.py): 看看 on the task card of a turn that may be stuck.
-- ``diag_summary`` (app/diag_summary.py): 复制诊断 beside 看原因 on a turn that did not succeed.
+- ``stuck_check`` (app/turns/stuck_check.py): 看看 on the task card of a turn that may be stuck.
+- ``diag_summary`` (app/turns/diag_summary.py): 复制诊断 beside 看原因 on a turn that did not succeed.
 - ``questions`` (app/questions/questions.py): native and checkpoint questions, answers, held notes.
 - ``steering`` (app/steer/steering.py): supplements (补充) and the end of a task's controls.
-- ``controls`` (app/task_controls.py): stop, retry, redelivery and recovery cards.
+- ``controls`` (app/clicks/task_controls.py): stop, retry, redelivery and recovery cards.
 - ``submission`` (app/submission.py): a topic message as a job, and its launch card.
-- ``interaction`` (app/interaction.py): backend events and the clicks on live controls.
-- ``runs`` (app/runs.py): one job's turn on the backend.
+- ``interaction`` (app/clicks/interaction.py): backend events and the clicks on live controls.
+- ``runs`` (app/turns/runs.py): one job's turn on the backend.
 
 Its own methods are the entry points (a topic message, a card click, a queued job,
 startup) and ``record_job_state``, which records a job's state and updates the
@@ -38,28 +38,29 @@ from covey.app.card_actions import ACTIONS, StaleCard, action_label, action_valu
 from covey.cards.question_cards import SKIP_ALL_KIND
 from covey.app.card_lanes import reporting
 from covey.cards.launch_config import SUBMIT_PREFIX
-from covey.app.cards import Cards
+from covey.app.clicks.cards import Cards
 from covey.app.butler.compaction import Compaction
 from covey.core.turn_words import interrupted_notice
 from covey.app.butler.forks import Forks
 from covey.app.launch.switch_handoff import SwitchHandoff
 from covey.app.harnesses import Harness
-from covey.app.interaction import Interaction
+from covey.app.clicks.interaction import Interaction
 from covey.app.butler.butler import compact_butler
 from covey.app.questions.questions import Questions
 from covey.app.launch.rewind import Rewinds
-from covey.app.runs import Runs
+from covey.app.turns.runs import Runs
 from covey.app.runtime import Runtime
-from covey.app.sessions import Sessions
+from covey.app.turns.sessions import Sessions
 from covey.app.steer.steering import Steering
 from covey.app.submission import HarnessChanged, Submission
 from covey.app.topics import RetiredHarness
-from covey.app.task_controls import TaskControls
-from covey.app.stuck_check import StuckCheck
-from covey.app.diag_summary import DiagSummary
-from covey.app.worker import process_bridge_reply_job
+from covey.app.clicks.task_controls import TaskControls
+from covey.app.turns.stuck_check import StuckCheck
+from covey.app.turns.diag_summary import DiagSummary
+from covey.app.turns.worker import process_bridge_reply_job
 from covey.core.harness import BridgeContext, HarnessBackend, HarnessSpec, SessionStore
-from covey.app import butler_reactions, group_context
+from covey.app import butler_reactions
+from covey.app.panels import group_context
 from covey.app.project import project_context, project_loop
 from covey.app.nodes import devices as device_turns
 from covey.app.steer import source_watch
@@ -267,7 +268,7 @@ class BridgeApp:
         quoted = str(event.get("parent_id") or event.get("reply_to") or "")
         if self.workspace_command(ctx, content, chat_id, message_id, attachments, **({"top": top} if top else {}), by=sender,
                                   **({"quoted": quoted} if quoted else {})):
-            timing.outcome("answer")  # An answer, a held note or why neither (app/interaction.py).
+            timing.outcome("answer")  # An answer, a held note or why neither (app/clicks/interaction.py).
             return
         timing.mark("command")
         project_loop.heard(ctx.state_dir, ctx.topic_id, enriched.text)  # The owner's word in a project's thread: a receipt.
@@ -275,7 +276,7 @@ class BridgeApp:
                                     self.runtime.log)  # A file to a project's lead: into its library (COVEY_PROJECT_MEMORY=1).
         prompt = (access.sender_label(event) + "\n\n" + enriched.text) if group else enriched.text
         # The chat before a group message that starts a topic goes to the model only (not into the history line, nor the
-        # words the memory reads as the owner's); read here, outside every lock (app/group_context.py).
+        # words the memory reads as the owner's); read here, outside every lock (app/panels/group_context.py).
         sent = prompt + group_context.block(enriched.event, ctx, access, self.runtime.log) \
             if group and supplement is None and fetch_message_details else prompt
         if supplement is not None:
@@ -432,7 +433,7 @@ class BridgeApp:
 
     def workspace_command(self, ctx, content, chat_id, message_id, attachments="", *, top="", by=None, note_only=False,
                           source=None, quoted=""):
-        """Whether the message was an answer or a held note (app/interaction.py interactive_command), or why neither;
+        """Whether the message was an answer or a held note (app/clicks/interaction.py interactive_command), or why neither;
         False: a turn of its own. ``by``: who sent it (an open_id), for the answer it may be (app/questions/questions.py owner_submitted).
         ``source``: the 轮次来源 of words an agent sent (the butler's, a lead's, app/butler/butler_topics.py topic_send), never an
         answer; ``note_only`` the same for a caller of before it. ``quoted``: the message it quotes."""

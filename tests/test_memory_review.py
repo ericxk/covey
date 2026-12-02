@@ -153,7 +153,7 @@ class DecideTest(Case):
         self.assertEqual([row["action"] for row in memstore.log_read(self.state) if row.get("undo_token") == "tk2"], ["reject"])
 
     def test_an_item_closes_when_its_line_is_gone_and_the_undo_of_that_opens_it_again(self):
-        from covey.app import web_memory
+        from covey.app.web import web_memory
         here = memstore.add(self.state, kind="rule", scope="project", owner_key=PID, text="回复都用中文", now=NOW)
         key = add(self.state, item("learn", here.text, items=(here.ref,)))
         memstore.void(self.state, here.ref, who="owner", token="tv", now=NOW)

@@ -1,6 +1,6 @@
 """A running turn's progress (core/progress.py, docs/reference.md 任务卡): the one pure function every reader shares, the
 words they show it with, the task monitor that keeps it on the record and tells the card when the turn may be stuck
-(core/longtask.py), the 看看 button (Cards.show_stuck) and its read-only look (app/stuck_check.py), and the board's readers
+(core/longtask.py), the 看看 button (Cards.show_stuck) and its read-only look (app/turns/stuck_check.py), and the board's readers
 (the pinned status cards, 手上的事, 早晚汇总, the butler's snapshot) that write its phase and estimate, never a command."""
 from __future__ import annotations
 
@@ -104,7 +104,7 @@ class ProgressTest(unittest.TestCase):
         self.assertEqual((found["phase"], found["plan_done"], found["plan_total"]), ("", 2, 2))
 
     def test_the_trace_names_the_last_activity_in_words_never_a_command(self):
-        trace = {"steps": {"a": {"title": "读取文件", "detail": "/repo/covey/app/runs.py", "status": "done",
+        trace = {"steps": {"a": {"title": "读取文件", "detail": "/repo/covey/app/turns/runs.py", "status": "done",
                                  "started": NOW - 300, "ended": NOW - 290},
                            "b": {"title": "执行命令", "detail": "跑单测 · python3 -B -m unittest tests.test_x", "status": "running",
                                  "started": NOW - 60}}}
@@ -147,7 +147,7 @@ class WordsTest(unittest.TestCase):
                  ({"title": "执行命令", "detail": "git commit -m x", "status": "done"}, "提交了代码"),
                  ({"title": "执行命令", "detail": "装依赖 · pip install x", "status": "done"}, "跑了命令：装依赖"),
                  ({"title": "执行命令", "detail": "make build", "status": "failed"}, "跑命令出错"),
-                 ({"title": "读取文件", "detail": "/a/b/covey/app/runs.py", "status": "running"}, "在读 app/runs.py"),
+                 ({"title": "读取文件", "detail": "/a/b/covey/app/turns/runs.py", "status": "running"}, "在读 app/turns/runs.py"),
                  ({"title": "修改文件", "detail": "/a/cards/streaming.py, /a/x.py", "status": "done"}, "改了 cards/streaming.py"),
                  ({"title": "搜索网页", "status": "running"}, "在查网页"),
                  ({"title": "进展说明", "detail": "x", "status": "note"}, "更新了进展说明"),
@@ -294,13 +294,13 @@ class MonitorTest(unittest.TestCase):
 
 class CardsTest(unittest.TestCase):
     def cards(self, writes, ok=True):
-        from covey.app.cards import Cards
+        from covey.app.clicks.cards import Cards
         cards = Cards.__new__(Cards)
         cards._write = lambda ctx, job, method, part, body, name: writes.append((method, part, body)) or ({} if ok else None)
         return cards
 
     def test_look_goes_under_the_status_line_and_comes_off_when_the_turn_moves_or_ends(self):
-        from covey.app.task_card import StreamingReply
+        from covey.app.clicks.task_card import StreamingReply
         from covey.cards.task_status import LOOK_ID, LOOK_KIND, STATUS_MORE_ID
         writes = []
         cards = self.cards(writes)
@@ -317,7 +317,7 @@ class CardsTest(unittest.TestCase):
         self.assertFalse(job.progress.look_shown)
 
     def test_not_put_on_a_card_stopping_and_a_refused_write_is_not_counted_as_shown(self):
-        from covey.app.task_card import StreamingReply
+        from covey.app.clicks.task_card import StreamingReply
         writes = []
         job = make_job(topic_id="t" * 32, job_id=7)
         job.progress = StreamingReply("card_1", "om_card")
@@ -342,7 +342,7 @@ class LookTest(unittest.TestCase):
                 "processes": processes, "log_quiet": 90.0, "log": ["x"], "steps": [{"at": int(NOW - 120), "did": "在跑测试"}]}
 
     def test_the_rules_sentence(self):
-        from covey.app import stuck_check
+        from covey.app.turns import stuck_check
         cases = [
             (self.found([], runner=False), "任务进程已经不在了"),
             (self.found([{"name": "claude", "state": "S", "depth": 1, "busy": False},
@@ -363,7 +363,7 @@ class LookTest(unittest.TestCase):
         self.assertIn("- 下面的进程：claude（空闲）、pytest（在用 CPU）", text)
 
     def test_which_processes_use_the_cpu(self):
-        from covey.app import stuck_check
+        from covey.app.turns import stuck_check
         busy = subprocess.Popen([sys.executable, "-c", "while True: pass"])
         idle = subprocess.Popen(["sleep", "30"])
         self.addCleanup(lambda: [proc.kill() or proc.wait() for proc in (busy, idle)])
@@ -374,7 +374,7 @@ class LookTest(unittest.TestCase):
         self.assertEqual(rows["sleep"]["depth"], 1)
 
     def app(self, record, replies):
-        from covey.app.stuck_check import StuckCheck
+        from covey.app.turns.stuck_check import StuckCheck
         harness = SimpleNamespace(voice=SimpleNamespace(key=lambda name, event: f"{name}-{event}"),
                                   topic_record=lambda ctx, chat, job_id: record, spec=SimpleNamespace(name="codex"))
         messenger = SimpleNamespace(reply=lambda ctx, chat, text, key, voice: replies.append((chat, text, key)))
@@ -382,7 +382,8 @@ class LookTest(unittest.TestCase):
 
     def test_the_reply_is_the_rules_sentence_and_no_model_is_asked(self):
         # T898: 看看 asks no model (the 辅助模型 only reworded the rules' sentence, and the button was never clicked).
-        from covey.app import assist, stuck_check
+        from covey.app import assist
+        from covey.app.turns import stuck_check
         from covey.app.butler import track_judge
         replies = []
         record = {"job_id": 7, "status": "running", "key": "k7", "topic_id": "t" * 32}
@@ -401,7 +402,7 @@ class LookTest(unittest.TestCase):
             self.assertFalse(hasattr(stuck_check, name), name)
 
     def test_a_click_on_an_ended_turn_says_so_and_a_running_one_is_looked_at_once(self):
-        from covey.app import stuck_check
+        from covey.app.turns import stuck_check
         replies = []
         ctx = SimpleNamespace(topic_id="t" * 32, state_dir=Path(tempfile.mkdtemp()))
         event = {"chat_id": "oc_chat", "event_id": "ev1",
@@ -456,7 +457,7 @@ class RunningCommandTest(unittest.TestCase):
         self.assertIsNone(progress.running_command(self.trace(name="read"), NOW))
         self.assertIsNone(progress.running_command(self.trace(status="done"), NOW))
         trace = self.trace()
-        trace.accept("tool", {"id": "r", "name": "read", "status": "done", "detail": "app/runs.py", "started_at": NOW - 100,
+        trace.accept("tool", {"id": "r", "name": "read", "status": "done", "detail": "app/turns/runs.py", "started_at": NOW - 100,
                               "ended_at": NOW - 90})  # Newer: the model moved on while the command goes on.
         self.assertIsNone(progress.running_command(trace, NOW))
         ended = self.trace()
@@ -536,7 +537,7 @@ class CommandMonitorTest(unittest.TestCase):
     def test_a_turn_without_a_command_keeps_the_thirty_minute_rule(self):
         wall, told = [NOW], []
         job, monitor = self.monitor(wall, stuck=told.append)
-        job.tool_trace.accept("tool", {"id": "a", "name": "read", "status": "done", "detail": "app/runs.py",
+        job.tool_trace.accept("tool", {"id": "a", "name": "read", "status": "done", "detail": "app/turns/runs.py",
                                        "started_at": NOW, "ended_at": NOW + 1})
         monitor.tick()
         wall[0] = NOW + 2400
@@ -627,7 +628,7 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(progress_words(running(status="queued"), [], NOW), [])
 
     def test_the_status_card_and_the_overview_row_say_the_estimate_as_a_time_of_day(self):
-        from covey.app import overview, status_cards
+        from covey.app.panels import overview, status_cards
         state = Path(tempfile.mkdtemp())
         record = running(topic_id="t" * 32, job_id=3, user_text="做一下", timings={"backend_requested": time.time() - 1200},
                          last_activity_at=time.time() - 60)

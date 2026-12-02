@@ -2,7 +2,7 @@
 (``main``) with the call as JSON on stdin. A call it does not allow exits 2 with the reason on stderr, which Claude Code
 gives the model instead of running the call, --dangerously-skip-permissions or not. Two modes (``--mode``):
 
-``proxy`` (the default; ``settings``): a 代答 topic's turn (core/harness.py PROXY, app/tool_limits.py), before each Bash,
+``proxy`` (the default; ``settings``): a 代答 topic's turn (core/harness.py PROXY, app/turns/tool_limits.py), before each Bash,
 Edit, Write, MultiEdit or NotebookEdit call. Anything that goes wrong in here refuses the call.
 
 - Bash (``command_refusal``): one ``lark-cli`` command that only reads: a ``+shortcut`` whose first or last word is a

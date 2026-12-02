@@ -3,7 +3,7 @@
 The entries are the rows: the butler (管家, the private chat's top level), a project's lead (负责人), a topic (话题: the
 launch card, 换配置, the butler's topic_start) and a topic opened on the web page (网页). The columns are core/roster.py
 CORE_HARNESSES. The surfaces are the Feishu cards (core/placement.py by role, the relay of a web topic to the private chat)
-and the web page (app/web_collect.py). One subTest a cell, each asked the same way of every Harness; what a backend does in
+and the web page (app/web/web_collect.py). One subTest a cell, each asked the same way of every Harness; what a backend does in
 detail stays in its own tests (test_claude, test_codex, test_agy, test_dsh, test_butler_harness, test_lead_harness).
 
 规则 (gate G8, W2-A) is a row of its own (``RulesRowTest``): on each Harness, how its turn asks the owner, whether a
@@ -44,7 +44,9 @@ from support.world import UnifiedCase
 from support.butler import switch_on
 from test_web_sync import T0, WebCase
 
-from covey.app import butler_harness, home_turn, prompts, repos_turn, tool_limits, web_launch
+from covey.app import butler_harness, prompts
+from covey.app.turns import home_turn, repos_turn, tool_limits
+from covey.app.web import web_launch
 from covey.app.butler import relay_targets
 from covey.app.project import lead_harness
 from covey.app.memory import rules_sent
@@ -350,7 +352,7 @@ GAPS = {
 EXTENSION_CELLS = {
     (RULE_ASK, "扩展的 Harness"): "声明了 question_tool 的，管家规则写它的名字当场问；没声明的写检查点 questions（app/prompts.py "
                                  "ask_words），扩展自己的测试核对它声明的工具真接得住",
-    (RULE_NUDGE, "扩展的 Harness"): "没声明 nudges 又能执行中补充（steering）的，由 Bridge 数工具步骤送提醒（app/interaction.py "
+    (RULE_NUDGE, "扩展的 Harness"): "没声明 nudges 又能执行中补充（steering）的，由 Bridge 数工具步骤送提醒（app/clicks/interaction.py "
                                    "count_for_nudge），和核心的 Codex、agy 一样",
     (RULE_BUDGET, "扩展的 Harness"): "声明了 tool_budget 的自己拦（扩展自己的测试核对它真拦得住）；没声明的退回成在预算的次数提醒",
     (RULE_SEARCH, "扩展的 Harness"): "本机进程的 PATH 都由 core/home.py env 给，同样经过搜索垫片；程序内递归同样看不到",
@@ -513,7 +515,7 @@ class LeadRowTest(HarnessCellsCase):
         and is not told it may change code; the question its project_ask leaves registers with origin project_ask, the same
         whether the turn was a wake-up or the owner's."""
         from covey.app import prompts
-        from covey.app.runs import LEAD_RULE
+        from covey.app.turns.runs import LEAD_RULE
 
         lead = projects.lead_topic_id(self.chat, "a1b2c3d4e5f6")
         ctx = make_context(self.root, options={TOOL_LIMIT: LEAD})
@@ -568,7 +570,7 @@ class TopicRowTest(HarnessCellsCase):
 
 
 class WebRowTest(HarnessCellsCase):
-    """网页 × Harness: the page's 新话题 (app/web_launch.py catalog) and a topic it opened relaying to the private chat."""
+    """网页 × Harness: the page's 新话题 (app/web/web_launch.py catalog) and a topic it opened relaying to the private chat."""
 
     def test_the_web_page_opens_a_topic_on_every_harness(self):
         env = SimpleNamespace(topics=self.app.topics, runtime=self.app.runtime)
@@ -885,7 +887,7 @@ class ExternalRowTest(HarnessCellsCase):
                             topic_id=self.TOPIC, workspace_name="home")
 
     def turn(self, name, ctx, number=1, session=None):
-        """(the prompt and rules of a turn, its context after app/runs.py set it up, its job) on ``name``."""
+        """(the prompt and rules of a turn, its context after app/turns/runs.py set it up, its job) on ``name``."""
         from support import make_job
 
         job = make_job(job_id=number, message_id=f"om_ext-{number}", topic_id=self.TOPIC, chat_id=self.chat,
@@ -1066,7 +1068,7 @@ class RulesRowTest(HarnessCellsCase):
                 app, caps = self.apps[name], self.capabilities(name)
                 job = SimpleNamespace(tool_nudge={}, job_id=7, message_id=f"om_{name}")
                 with mock.patch.object(app.interaction.steering, "deliver_steer") as deliver, \
-                        mock.patch("covey.app.interaction.background", inline):
+                        mock.patch("covey.app.clicks.interaction.background", inline):
                     for index in range(nudge["after"] - 1):
                         app.interaction.count_for_nudge(ctx, job, {"id": f"s{index}", "name": "bash", "detail": "ls"})
                     app.interaction.count_for_nudge(ctx, job, {"id": "b", "name": "mcp_bridge_topics_list"})
@@ -1143,7 +1145,7 @@ DEVICES_JSON = {"schema": 1, "devices": {"gpu1": {"ssh": {"host": "gpu1"}, "acce
 
 
 def device_reach(name, ctx) -> bool:
-    """Whether a turn of Harness ``name`` with context ``ctx`` (after app/runs.py set it up) can run ``covey device`` from its
+    """Whether a turn of Harness ``name`` with context ``ctx`` (after app/turns/runs.py set it up) can run ``covey device`` from its
     shell: Codex's read-only sandbox cannot reach the ssh socket (U2), agy's deny rules for commands stop it, Claude Code's
     and dsh's shell are as the turn has them."""
     if name == "codex":
@@ -1215,7 +1217,7 @@ class DeviceRowTest(HarnessCellsCase):
                             topic_id=self.TOPIC, workspace_name="home")
 
     def turn(self, name, ctx):
-        """(rules, prompt, the turn's context after app/runs.py set it up, its run directory) of a first turn on ``name``."""
+        """(rules, prompt, the turn's context after app/turns/runs.py set it up, its run directory) of a first turn on ``name``."""
         from support import make_job
         from covey.core.jobs import job_key
         from covey.core.run_dir import run_dir
@@ -1336,7 +1338,7 @@ RESTART_CELLS = {
     "covey/app/butler/butler_asks.py": {
         "飞书": "test_butler_asks.HandOnTest.test_a_step_that_raised_before_or_in_the_send_is_said_as_what_it_left",
         "网页": "不适用：转给管家的话由任务轮发出，网页上没有这一步"},
-    "covey/app/limit_notice.py": {
+    "covey/app/turns/limit_notice.py": {
         "飞书": "test_limit_notice.NoticeTest.test_a_notice_left_sending_by_a_bridge_that_stopped_goes_again_under_its_key",
         "网页": "不适用：合并提示只发到飞书私聊"},
     "covey/app/proxy/owner_send.py": {
@@ -1348,7 +1350,7 @@ RESTART_CELLS = {
     "covey/app/butler/relay_send.py": {
         "飞书": "test_butler_relay.SendTest.test_an_unconfirmed_send_is_never_sent_again",
         "网页": "不适用：回带只发到飞书私聊顶层，网页按任务记录现算（WebSurfaceTest）"},
-    "covey/app/status_cards.py": {
+    "covey/app/panels/status_cards.py": {
         "飞书": "test_status_cards.SendOutcomeTest.test_a_card_left_creating_by_a_bridge_that_stopped_goes_again_under_its_key_with_its_card",
         "网页": "不适用：话题状态卡只在飞书话题里"},
     "covey/app/steer/steer_receipts_flow.py": {
@@ -1360,9 +1362,9 @@ RESTART_CELLS = {
     "covey/app/project/tidy_run.py": {
         "飞书": "缺口：Bridge 在整理途中停下，这次整理的记录留在 running，整理卡停在“正在整理”；重启后再点整理开的是新一次，旧卡不收尾",
         "网页": "缺口：网页的整理面板读到这条没有 finished_at 的 running 记录仍显示在整理（app/project/tidy_web.py last_run）"},
-    "covey/app/web_collect.py": {
+    "covey/app/web/web_collect.py": {
         "飞书": "不适用：只是推给网页的进度字段", "网页": "不适用：每次推送按任务记录现算，不落盘，重启后重算"},
-    "covey/app/web_login.py": {
+    "covey/app/web/web_login.py": {
         "飞书": "test_web_login.ClickTests.test_only_the_owner_once_per_event_on_the_card_it_sent",
         "网页": "test_web_login.SendTests.test_a_card_feishu_refuses_is_a_failure_that_can_be_sent_again"},
     "covey/backends/claude/compaction.py": {"飞书": NOT_A_CLICK, "网页": NOT_A_CLICK},

@@ -30,14 +30,14 @@
 
 Everything refused is silent apart from one log line (``ignored message … reason=…`` here,
 ``card action … outcome=…`` for clicks), but for a person's direct message refused as not the owner's (``stranger``):
-app/strangers.py tells them once a day whose assistant this is. Each group is one record (read and written by
+app/panels/strangers.py tells them once a day whose assistant this is. Each group is one record (read and written by
 core/groups.py), ``groups/<sha256(chat_id)>.json``: ``chat_id``, ``active``, ``activated_by``,
 ``activated_at``, ``external`` (None until a lookup answered), ``checked_at`` once a member's @ looked at it,
 ``lookup_failed_at`` after the owner's @ found nothing, ``deactivated_at`` / ``deactivated_by`` after an older
 release's 停用. The fields of an older release's confirmation card, 免@ and 设为只读 (``pending_*``, ``asking_at``,
 ``asked_*``, ``free_talk*``, ``member_mode*``) are not read. The chat lookups run outside the record's lock.
 
-The owner's private chat with the bot, where the bot menu's answers go (app/bot_menu.py), is
+The owner's private chat with the bot, where the bot menu's answers go (app/panels/bot_menu.py), is
 ``owner-chat.json``: ``owner`` and ``chat_id``, written when the owner's direct message names
 another chat than the one saved.
 """
@@ -164,7 +164,7 @@ class Access:
 
     def admit(self, event, ctx=None):
         """The Admission of a message from Feishu, or None (logged) when it is not served. With ``ctx`` (the Bridge's,
-        app/card_routing.py) a member's @ in a group no one opened may open it (``opens``)."""
+        app/clicks/card_routing.py) a member's @ in a group no one opened may open it (``opens``)."""
         sender = str(event.get('sender_id') or '')
         group = event.get('chat_type') == 'group'
         owner = self.is_owner(sender)
@@ -187,7 +187,7 @@ class Access:
 
     def stranger(self, event) -> str:
         """The open_id of a person whose direct message ``admit`` refuses as not the owner's (``not_owner``) once the
-        Bridge has an owner: whom app/strangers.py may tell whose assistant this is. '' for any other message."""
+        Bridge has an owner: whom app/panels/strangers.py may tell whose assistant this is. '' for any other message."""
         sender = str(event.get('sender_id') or '')
         if (event.get('chat_type') == 'group' or event.get('sender_type') not in (None, '', 'user') or not sender
                 or not self.runtime.owner_open_id or self.is_owner(sender)):
@@ -215,7 +215,7 @@ class Access:
         return any(c.get('kind') == 'group' and chat_id in (c.get('chat_id'), c.get('target')) for c in read_contacts(state))
 
     def owner_turn(self, chat_id, sender_id) -> bool:
-        """Whether a turn is the owner's own, so it reads the owner's 通用 principles (app/runs.py): when the message
+        """Whether a turn is the owner's own, so it reads the owner's 通用 principles (app/turns/runs.py): when the message
         that started it is the owner's (``is_owner``), and any turn in the owner's private chat, where only the owner
         is served. A job that kept no sender (older records, continuations, retries) elsewhere is not."""
         if sender_id:

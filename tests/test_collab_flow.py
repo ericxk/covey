@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from support.world import UnifiedCase
-from covey.app import tool_limits
+from covey.app.turns import tool_limits
 from covey.app.collab import collab_channel, collab_flow
 from covey.core import collab, projects, turn_source
 from covey.core import collab_records as records
@@ -172,7 +172,7 @@ class StartTest(Case):
         self.assertEqual(self.queued(), [])
 
     def test_a_task_runner_after_its_turn_leaves_it_to_the_bridge(self):
-        # app/job_dispatch.py runs the end-of-turn hooks in the runner too: only the Bridge writes and queues.
+        # app/turns/job_dispatch.py runs the end-of-turn hooks in the runner too: only the Bridge writes and queues.
         helper, integrator = self.topic("om_h"), self.topic("om_i")
         self.app.runtime.runner = object()
         self.end(self.root_turn(integrator, [{"to": self.label(helper), "question": "?"}]))

@@ -2,7 +2,7 @@
 other value): projects grow out of the topics by a mechanism, not by the one look the butler takes when it opens a topic.
 
 - **话题要点**: an ordinary topic's (and project topic's) turn ends with its own model writing ``topic_gist`` in its checkpoint
-  when the topic has none or its goal or scope moved (app/runs.py puts the rule and the topic's current gist in each turn's
+  when the topic has none or its goal or scope moved (app/turns/runs.py puts the rule and the topic's current gist in each turn's
   message). The thread here (``tick``, every TICK seconds) reads the checkpoints of the turns that ended since it last looked
   (``scan``: the jobs' index, ``cursor``) and keeps each gist written in the topic's gist.json (core/topic_gist.py); a turn
   that wrote none leaves the last one.

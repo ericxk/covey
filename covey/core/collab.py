@@ -192,7 +192,7 @@ def ask_id(collab, to, number) -> str:
 # app/topics.py target pass it by) and core/butler.py traits reads it as CHANNEL: no T number, not listed, no thread.
 CHANNEL_PREFIX = "collab-"
 # The message ids of 协作's turns (an ask's, an integrator's continuation): the Bridge's, no Feishu message has one, so
-# no reply quotes it (core/topics.py context_for_topic) and no 你问 block shows its words (app/answer_cards.py asked).
+# no reply quotes it (core/topics.py context_for_topic) and no 你问 block shows its words (app/turns/answer_cards.py asked).
 MESSAGE_PREFIX = "collab-"
 RETRIES = 1  # An ask's turn that ended for a passing cause (a limit, a server fault) is queued again this many times.
 # What an answer is grounded on: a fork of the helper's own session, its topic's record alone (no session to fork), or a

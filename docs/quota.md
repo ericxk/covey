@@ -67,7 +67,7 @@
 - `claude=True` 表示这是 Claude Code 自己登录背后的号池：Claude 一轮因额度或限流失败时，失败卡按它说清几点恢复（见下文[失败说明](#失败说明)）。
 - 一个扩展的钩子出错只影响它自己的来源，`bridge.log` 里写包名。
 - 来源这一次没给出来（钩子出错、它读的配置文件一时读不了），已有的快照照留，页面照画；一小时没读过才删（`quota_sources.forget_gone`）。
-- 一个来源开始读不到时 `bridge.log` 记一行 `quota source <来源>: read failed: <原因>`，再读到时记 `read again`，各一次（`app/quota_watch.py`）。
+- 一个来源开始读不到时 `bridge.log` 记一行 `quota source <来源>: read failed: <原因>`，再读到时记 `read again`，各一次（`app/panels/quota_watch.py`）。
 
 ## `quota-sources.json`
 
@@ -116,7 +116,7 @@ json.dump({"schema": 1, "title": "Claude · 我的 VPS", "collected_at": time.ti
   - 都要重新登录、已到期或暂停：写“网关里没有能用的号，要网关的主人处理”，不重试。网关这时回 503，Claude Code 自己会先重试 3 分钟，Covey 不再按“临时故障”加重试。
 - **网关的 429 说额度用完**（“quota usage limit has been reached”“wait for quota to reset”这类说法，`core/limit_reset.py` 的 `quota_spent`）：没有快照也归“额度用完”；文字里有“(in 9h50m)”就按它算恢复时刻。
 - **agy 每个号的这一组都用完了**：写“2 个号的 Gemini 额度都用完了或要重新登录，最早 17:10 恢复”。
-- 额度用完、知道几点恢复、而且在 6 小时内：恢复后 1 分钟自动接着做（一条链最多 3 次，`app/auto_retry.py` 的 `QUOTA`）。超过 6 小时（多半是周额度）或不知道几点：不自动等，卡上写最早几点恢复、可以换个模型接着做；知道几点恢复的，到点飞书提醒一句（见[页面和提醒](#页面和提醒)）。`COVEY_AUTO_RETRY_LONG=0` 时额度用完照旧不重试。
+- 额度用完、知道几点恢复、而且在 6 小时内：恢复后 1 分钟自动接着做（一条链最多 3 次，`app/turns/auto_retry.py` 的 `QUOTA`）。超过 6 小时（多半是周额度）或不知道几点：不自动等，卡上写最早几点恢复、可以换个模型接着做；知道几点恢复的，到点飞书提醒一句（见[页面和提醒](#页面和提醒)）。`COVEY_AUTO_RETRY_LONG=0` 时额度用完照旧不重试。
 
 ## Antigravity 多账号
 
@@ -162,9 +162,9 @@ json.dump({"schema": 1, "title": "Claude · 我的 VPS", "collected_at": time.ti
 
 ## 页面和提醒
 
-网页「账号与额度」（样子和数据见 [web.md](web.md#账号与额度)）读上面这些快照；右上角「刷新」让 Bridge 立刻重读所有来源、agy 查每个号的 `/usage`（5 分钟冷却）。飞书只在两件事变成真的那一刻说一次：某个来源一个能用的号都没有了（带最早恢复时刻）、有号要重新登录；同一件事不重复，夜里按 `COVEY_QUIET_HOURS` 攒到早上（`app/quota_notice.py`）。
+网页「账号与额度」（样子和数据见 [web.md](web.md#账号与额度)）读上面这些快照；右上角「刷新」让 Bridge 立刻重读所有来源、agy 查每个号的 `/usage`（5 分钟冷却）。飞书只在两件事变成真的那一刻说一次：某个来源一个能用的号都没有了（带最早恢复时刻）、有号要重新登录；同一件事不重复，夜里按 `COVEY_QUIET_HOURS` 攒到早上（`app/panels/quota_notice.py`）。
 
-第三件：一轮因额度用完失败、知道几点恢复但超过 6 小时（`auto_retry.MAX_RESET_WAIT`，所以不排自动重试）时，Bridge 登记恢复时刻；到点后在通知的聊天里说一句“Claude 网关额度已恢复（17:10）：T12 某某话题 停在额度用完，可以接着做”，带话题链接；来源名是 Claude 登录背后号池的标题、agy（带模型组）或 Harness 的名字，几个来源的话题按来源分开写。同一话题、同一恢复时刻只说一次，几个话题同时到点合成一条；夜里攒到早上；期间话题有了新的一轮、或点过“检查并继续”的不说（`app/quota_return.py`，挂在 Bridge 的发件循环上，不另起线程）。
+第三件：一轮因额度用完失败、知道几点恢复但超过 6 小时（`auto_retry.MAX_RESET_WAIT`，所以不排自动重试）时，Bridge 登记恢复时刻；到点后在通知的聊天里说一句“Claude 网关额度已恢复（17:10）：T12 某某话题 停在额度用完，可以接着做”，带话题链接；来源名是 Claude 登录背后号池的标题、agy（带模型组）或 Harness 的名字，几个来源的话题按来源分开写。同一话题、同一恢复时刻只说一次，几个话题同时到点合成一条；夜里攒到早上；期间话题有了新的一轮、或点过“检查并继续”的不说（`app/panels/quota_return.py`，挂在 Bridge 的发件循环上，不另起线程）。
 
 ## 记录
 

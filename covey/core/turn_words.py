@@ -4,7 +4,7 @@ choice, not this module's.
 
 - ``OUTCOME_LINES``, ``outcome_line``: a task card's status line once its run ended (cards/review.py), 有结果
   among them, and ``TONES``, the state key a card colours a status line's first word by; ``FOLLOW_UP``: where an answered question went, by its follow-up task's state (cards/question_cards.py);
-- ``STATES``: how an ended turn reads on a topic status card and its Pin (app/status_cards.py), 做完 among them,
+- ``STATES``: how an ended turn reads on a topic status card and its Pin (app/panels/status_cards.py), 做完 among them,
   已停止 for a stopped one (core/board_read.py BOARD_RESULTS);
   ``answer_head``: the status line's word atop a 话题区's answer card in its thread (有结果);
   ``BOARD``: how its other rows read there (在做, 排队, 等你);
@@ -50,9 +50,9 @@ START_ACT = "去开始"
 # reads are the words it says back (#48).
 GROUP_NAMES = {"waiting": "等你", "result": "有结果没看", "running": "在做", "recent": "最近", "": "更早"}
 START_PHASE = "处理本轮请求"  # TaskMonitor's phase before the checkpoint names one.
-# The phase written to a run's checkpoint before its model writes one (app/worker.py): the status line names none.
+# The phase written to a run's checkpoint before its model writes one (app/turns/worker.py): the status line names none.
 SEED_PHASE = "准备处理本轮请求"
-SEED_NEXT = "检查任务要求与已有状态"  # The seed's next step: a stopped task's card does not say it (app/recovery_cards.py).
+SEED_NEXT = "检查任务要求与已有状态"  # The seed's next step: a stopped task's card does not say it (app/turns/recovery_cards.py).
 UNSET_PHASES = frozenset({START_PHASE, SEED_PHASE})
 BLANK_PHASES = frozenset({"", *UNSET_PHASES})
 

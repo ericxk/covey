@@ -2,7 +2,7 @@
 the model puts ``remember`` ([{kind, text, why, scope}], at most five) into its checkpoint when the owner's words in
 that turn said 记一下 / 记住 / 记下来 (app/prompts.py REMEMBER_RULE), and the Bridge, not the task runner (rule 8: a
 task process changes only its own task's card and record), reads it here once the runner has exited and the record
-is settled (app/detached.py finish_detached, app/job_dispatch.py for a run in this process): ``collect``.
+is settled (app/turns/detached.py finish_detached, app/turns/job_dispatch.py for a run in this process): ``collect``.
 
 It writes only when all of these hold, else it drops the list and logs ``knowledge remember ignored reason=…``:
 the turn ended normally (done, or waiting for the owner's answer); it is the owner's own turn (app/access.py

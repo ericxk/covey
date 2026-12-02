@@ -1103,6 +1103,16 @@ class CrossReleaseTests(unittest.TestCase):
             self.assertIn("refused", err.getvalue())
             self.assertFalse((REPO / "out").exists())
 
+    def test_a_trees_root_is_found_above_its_module_in_app_or_in_a_subpackage_of_it(self):
+        # The release before app/ was split has detached in app/, this checkout in app/turns/: one script drives both.
+        with tempfile.TemporaryDirectory() as root:
+            for tree, module in (("old", "covey/app/detached.py"), ("new", "covey/app/turns/detached.py")):  # move_modules: keep
+                (Path(root) / tree / "bin").mkdir(parents=True)
+                (Path(root) / tree / module).parent.mkdir(parents=True)
+                (Path(root) / tree / module).write_text("")
+                self.assertEqual(cross_release.tree_root(Path(root) / tree / module), str(Path(root) / tree))
+        self.assertEqual(cross_release.tree_root(REPO / "covey" / "app" / "turns" / "detached.py"), str(REPO))
+
     def test_compare_is_equal_only_when_every_cross_run_equals_its_same_release_runs(self):
         trees = {"new": "/absolute/new-tree", "old": "/absolute/old-tree"}
 

@@ -13,10 +13,11 @@ from unittest import mock
 from support.cards import text_of, walk_dicts
 from support.world import TopicFixture
 
-from covey.app import binding, web_pairing
+from covey.app import binding
+from covey.app.web import web_pairing
 from covey.app.answers import SET_ASIDE_START, SKIPPED
-from covey.app.digest import ENV as DIGEST_ENV
-from covey.app.web_collect import Collector
+from covey.app.panels.digest import ENV as DIGEST_ENV
+from covey.app.web.web_collect import Collector
 from covey.cards.board import OPEN_KIND, groups, waiting_count
 from covey.cards.question_cards import (OTHERS, RESTORE_KIND, RESTORE_LABEL, SET_ASIDE, SET_ASIDE_ANSWER, SET_ASIDE_HELD,
                                         SET_ASIDE_KIND, SET_ASIDE_LABEL, SET_ASIDE_SETTLED, how_to_answer, question_card,
@@ -254,7 +255,7 @@ class OthersWaitingTest(SetAsideFixture, unittest.TestCase):
         self.say("om_next", "先做别的：把报告发我")
         self.assertEqual([record["status"] for record in self.drawn], [SET_ASIDE, "answered"])
         self.assertEqual(self.drawn[-1][OTHERS]["n"], 1)
-        from covey.app import digest
+        from covey.app.panels import digest
         with mock.patch.dict(os.environ, {DIGEST_ENV: "09:30"}):
             view = digest.collect(self.ctx_topic.state_dir, "oc_chat", "slot", 0, time.time())
         self.assertEqual(waiting_count(groups(view)), self.drawn[-1][OTHERS]["n"])

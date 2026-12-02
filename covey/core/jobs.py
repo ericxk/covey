@@ -77,13 +77,13 @@ class BridgeReplyJob:
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     cancel_requested_at: str = ""
     cancel_requested_by: str = ""
-    # How many other tracks of the butler's went on when the stop came (app/task_controls.py): the stopped text says it.
+    # How many other tracks of the butler's went on when the stop came (app/clicks/task_controls.py): the stopped text says it.
     stop_others: int = _state(0)
     topic_id: str = ""
     reply_to_message_id: str = ""
     checkpoint_path: str = ""
     recovery_context: dict | None = None
-    auto_retry: int = 0  # The n-th automatic retry after a rate limit in a chain (app/auto_retry.py); 0 for others.
+    auto_retry: int = 0  # The n-th automatic retry after a rate limit in a chain (app/turns/auto_retry.py); 0 for others.
     auto_continue: int = 0  # The same after an incomplete turn; the chain carries both counts.
     auto_resume: int = 0  # The same after a restart interrupted the turn (auto_retry.RESTARTED).
     # The same after a passing server fault (auto_retry.SERVER_FAULT), and the automatic retries in a row at a limit's reset
@@ -112,24 +112,24 @@ class BridgeReplyJob:
     harness_capabilities: Any = _state()
     bridge_run_id: str | None = _state()
     detached_run_dir: Any = _state()
-    early_runner: Any = _state()  # Started before its handoff (app/detached.py prestart_runner); never saved.
+    early_runner: Any = _state()  # Started before its handoff (app/turns/detached.py prestart_runner); never saved.
     runner_relaunched: bool = _state(False)
     # Not before this time.time() (core/scheduler.py): a butler turn waiting for the owner's words
     # (app/butler/butler.py). Never saved: a restart starts it.
     start_held_until: float = _state(0.0)
     # The owner's words that joined such a turn's request while it waited (app/steer/steering.py merge_before_start), one
-    # per line: its "你问" block shows them, not the forward or link that started it (app/answer_cards.py asked).
+    # per line: its "你问" block shows them, not the forward or link that started it (app/turns/answer_cards.py asked).
     asked_text: str = _state("")
     # A butler turn of the 话题区 layout whose card is held back until it has run butler.CARD_AFTER seconds
-    # (core/placement.py Row.quiet; app/cards.py Cards.reveal), a project's lead's for good (Row.task_card); False once
+    # (core/placement.py Row.quiet; app/clicks/cards.py Cards.reveal), a project's lead's for good (Row.task_card); False once
     # it has one, or for any other job. Saved: the task runner sends the card.
     card_deferred: bool = _state(False)
     # A topic's follow-up whose card is held back as well (app/submission.py quick_hold, docs/cards.md 追问只发答案卡):
-    # until it has run this many seconds, made its first step or asks (app/cards.py Cards.reveal); one that answers
+    # until it has run this many seconds, made its first step or asks (app/clicks/cards.py Cards.reveal); one that answers
     # before sends only its answer card (``quick_held``). 0 for every other job (a held butler turn waits
     # butler.CARD_AFTER). Saved, with card_deferred: the task runner sends the card.
     card_after: float = _state(0.0)
-    # The owner's message a retry or resume of such a turn reacts on and links in its 你问 block (app/task_controls.py
+    # The owner's message a retry or resume of such a turn reacts on and links in its 你问 block (app/clicks/task_controls.py
     # requeue): its own message id is the retry's, not a Feishu one. '' for every other job. Saved: its task runner reacts.
     reaction_message: str = _state("")
     # The message a topic's turn answers when its card is not under it (a reply quoting a relay or a question card's copy at
@@ -138,15 +138,15 @@ class BridgeReplyJob:
     # job (the butler's reactions go by ``reaction_message``). Saved, and in a record, only when set: its task runner
     # reacts; an older release reads it as nothing.
     top_message: str = _state("")
-    # A retry on an older model after an official safety refusal (app/policy_retry.py): {"of": the refused job's key,
+    # A retry on an older model after an official safety refusal (app/turns/policy_retry.py): {"of": the refused job's key,
     # "category", "model"}; its subagents run on that model too (context_for_job), and it never retries again. {} for
     # every other job. Saved: its task runner reads it.
     policy_retry: dict = _state(factory=dict)
     # 轮次来源 (core/turn_source.py): what started the turn, written by the Bridge only; {} for every job of the owner's,
     # the butler's and the Bridge's own as before (LEGACY). Saved, and in a record, only when set: a job of a source this
-    # release does not run is never run as the owner's message (app/job_dispatch.py, app/worker.py).
+    # release does not run is never run as the owner's message (app/turns/job_dispatch.py, app/turns/worker.py).
     turn_source: dict = _state(factory=dict)
-    interrupted: bool = _state(False)  # Its task runner took a SIGTERM (app/runner.py interrupt), not a stop.
+    interrupted: bool = _state(False)  # Its task runner took a SIGTERM (app/turns/runner.py interrupt), not a stop.
     result_backend: str = _state("")
     last_backend_control: Any = _state()
     backend_retry: dict = _state(factory=dict)
@@ -172,14 +172,14 @@ class BridgeReplyJob:
     # Supplements held until the task can take them.
     held_lock: Any = _state(factory=threading.RLock)
     held_steers: dict = _state(factory=dict)
-    # The task card did not go out (app/cards.py create_streaming_reply): its task sends it again while it runs
+    # The task card did not go out (app/clicks/cards.py create_streaming_reply): its task sends it again while it runs
     # (Cards.resend_missing), ``card_resends`` times so far, not before ``card_resend_after`` (time.monotonic()).
     card_missing: bool = _state(False)
     card_resends: int = _state(0)
     card_resend_after: float = _state(0.0)
     # A stopped or refused butler turn's card listed its supplements (app/butler/butler_reply.py show_dropped).
     supplements_listed: bool = _state(False)
-    # The butler turn's tool reminder the Bridge sends on a Harness that does not send its own (app/interaction.py
+    # The butler turn's tool reminder the Bridge sends on a Harness that does not send its own (app/clicks/interaction.py
     # ``count_for_nudge``, W2-A): {"seen": the main task's tool step ids counted, "calls": those not the Bridge's,
     # "sent": True once sent}. Not saved: the process that holds the backend counts its own events.
     tool_nudge: dict = _state(factory=dict)
@@ -191,7 +191,7 @@ class BridgeReplyJob:
     # The task card and its process view.
     topic_label: str = _state("")
     model_label: str = _state("")  # The model as the model selects name it (Claude · Sonnet 5.5); "" when not listed.
-    # Who speaks on a slim task card, its first row (app/cards.py speaker_facts): {"who", "avatar"}; None for any other.
+    # Who speaks on a slim task card, its first row (app/clicks/cards.py speaker_facts): {"who", "avatar"}; None for any other.
     card_speaker: dict | None = _state()
     card_updates: Any = _state()
     progress_body_cleared: bool = _state(False)
@@ -390,7 +390,7 @@ def job_path(state_dir: Path, key: str) -> Path:
 
 
 def checkpoint_file(state_dir, key: str) -> Path:
-    """The checkpoint file of the task ``key`` (its job key): ``<state>/checkpoints/<key>.json``, where app/worker.py seeds it at the
+    """The checkpoint file of the task ``key`` (its job key): ``<state>/checkpoints/<key>.json``, where app/turns/worker.py seeds it at the
     turn's start and a lead's ``project_ask`` (app/project/project_tools.py) writes its questions."""
     return Path(state_dir) / "checkpoints" / (str(key) + ".json")
 
@@ -557,11 +557,11 @@ def record_bridge_job_state(
     if getattr(job, "device", ""):
         payload["device"], payload["remote_workdir"] = job.device, str(getattr(job, "remote_workdir", "") or "")
     if getattr(job, "policy_retry", None):
-        payload["policy_retry"] = dict(job.policy_retry)  # Never retried again (app/policy_retry.py eligible).
+        payload["policy_retry"] = dict(job.policy_retry)  # Never retried again (app/turns/policy_retry.py eligible).
     if getattr(job, "turn_source", None):
         payload["turn_source"] = job.turn_source  # So does a record's reader (core/turn_source.py of).
     if getattr(job, "top_message", ""):
-        payload["top_message"] = job.top_message  # A retry and a recovery card react there (app/task_controls.py).
+        payload["top_message"] = job.top_message  # A retry and a recovery card react there (app/clicks/task_controls.py).
     resolved_sessions_dir = getattr(job, "sessions_dir", None) or sessions_dir
     if resolved_sessions_dir:
         payload["sessions_dir"] = str(resolved_sessions_dir)
@@ -592,9 +592,9 @@ def stopped_by_owner(records) -> dict[str, Any] | None:
     """The latest task of one topic's job ``records`` when the owner stopped it himself (``owner_stopped``), else None: the
     one reading of 主人停的话题, which nothing of the Bridge's or an agent's wakes on its own (T990: a project's lead hands it
     no work, app/project/project_tools.py project_topic_send; 协作 does not ask it, app/collab/collab_checks.py receiver_now; its 到点回来看
-    does not fire, app/revisits.py). Whoever started the task (the owner, the butler, a lead) does not matter, who stopped it
+    does not fire, app/panels/revisits.py). Whoever started the task (the owner, the butler, a lead) does not matter, who stopped it
     does. The topic's tasks are those ended or being stopped that a backend ran, and those cancelled while queued that say
-    who cancelled them (app/task_controls.py; an older record of one says nobody and is left out, as a launch card's and a
+    who cancelled them (app/clicks/task_controls.py; an older record of one says nobody and is left out, as a launch card's and a
     supplement merged into a running task are). A 协作 ask runs in a channel of its own (core/collab.py channel_id), never
     among the topic's records."""
     tasks = []
@@ -670,10 +670,10 @@ def find_job_record(state_dir: Path, ref: str) -> dict[str, Any] | None:
     return None
 
 
-# The status line a task runner leaves on a turn a SIGTERM ended (app/worker.py leave_interrupted).
+# The status line a task runner leaves on a turn a SIGTERM ended (app/turns/worker.py leave_interrupted).
 SIGTERM_STATUS = "任务进程收到 SIGTERM，后端已停止，等待标为中断"
-# The same for a turn whose device stayed away past the patience (app/worker.py leave_interrupted): ``interrupted_by`` becomes
-# "device_lost", which app/auto_retry.py does not continue by itself (the device may be gone for good).
+# The same for a turn whose device stayed away past the patience (app/turns/worker.py leave_interrupted): ``interrupted_by`` becomes
+# "device_lost", which app/turns/auto_retry.py does not continue by itself (the device may be gone for good).
 DEVICE_LOST_STATUS = "设备失联超过耐心值，后端已放弃，等待标为中断"
 
 
@@ -684,7 +684,7 @@ def interrupted_fields(record: dict[str, Any], status_message: str, cause: str =
     dropped, so the recovery card offers 检查并继续 instead of 重新投递结果, which resent it and left the task
     stopped for good. Kept when the user did stop the task, or for an official refusal.
     ``cause``: "restart" (found unfinished when a Bridge started) or "sigterm" (its runner got one), the
-    interruptions app/auto_retry.py continues once by itself; "" for a runner that ended otherwise."""
+    interruptions app/turns/auto_retry.py continues once by itself; "" for a runner that ended otherwise."""
     fields = {"status": "interrupted", "interrupted_at": utc_now_iso(), "status_message": status_message,
               **({"interrupted_by": cause} if cause else {})}
     if (record.get("execution_status") == "cancelled" and record.get("delivery_ok") is False
@@ -733,8 +733,8 @@ def harness_of(job_or_record: Any, fallback: str = "") -> str:
 
 def quick_held(job) -> bool:
     """Whether ``job``'s task card is still held back as a topic's follow-up's (``card_after``): a turn that ends as a
-    quick answer then sends only its answer card (app/worker.py); any other end, a question or an answer that did not
-    go out sends the card first (app/cards.py Cards.reveal_held)."""
+    quick answer then sends only its answer card (app/turns/worker.py); any other end, a question or an answer that did not
+    go out sends the card first (app/clicks/cards.py Cards.reveal_held)."""
     after = getattr(job, "card_after", 0)
     return (getattr(job, "card_deferred", False) is True and isinstance(after, (int, float)) and after > 0
             and not getattr(job, "progress", None))

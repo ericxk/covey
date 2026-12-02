@@ -23,7 +23,7 @@ from covey.app.memory import memory_proof
 from covey.app.nodes import device_files
 from covey.app.card_lanes import after_ack
 from covey.core.turn_words import retry_hint
-from covey.app.outbox import AUDIT_REFUSED_NOTE
+from covey.app.turns.outbox import AUDIT_REFUSED_NOTE
 from covey.core.jobs import find_job_record, transition_job_record, upsert_job_record, list_job_records
 from covey.core import background, project_checklist, topic_first, triage, turn_source
 from covey.core.locks import resource_lock
@@ -45,7 +45,7 @@ from covey.core.web_sync import is_web_message
 from covey.core.history_storage import append_history
 from covey.core.store import directory_store, transition_question, update_question
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS, QUESTION_TRANSITIONS, TERMINAL
-from covey.app.detached import live_keys
+from covey.app.turns.detached import live_keys
 from covey.app.runner_ipc import forward_answer
 
 
@@ -403,7 +403,7 @@ class Questions:
                 prior = {**(prior or {}), "native_question_continuation": {"token": token, "source_key": original["key"]}}
             title = answer_title(record, answers, feedback)
             # A retry on an older model after a safety refusal goes on as one: its subagents on that model, and
-            # never retried again (app/policy_retry.py).
+            # never retried again (app/turns/policy_retry.py).
             retried = original.get("policy_retry") if isinstance(original.get("policy_retry"), dict) else None
             # The answered task goes on as the task of whoever sent its message (app/access.py owner_turn).
             sender = str(original.get("sender_id") or "")
@@ -501,7 +501,7 @@ class Questions:
         reads; ``shown`` the owner's words, which its card shows) written to the topic's history, then queued the way a
         message of the topic is (app/submission.py enqueue_chat_job with ``steer``): into the task the topic runs, as
         a supplement, when it takes one, else as the topic's next turn. ``message_id`` starts with ASK_PREFIX, so the
-        turn does not take the task that waits for an answer for one that went on (app/task_controls.py). ``prior``: the
+        turn does not take the task that waits for an answer for one that went on (app/clicks/task_controls.py). ``prior``: the
         checkpoint it goes on from. The job, or None when it was not queued (the topic was told why)."""
         append_history(ctx.history_path, "user", text, {"message_id": message_id})
         return self.enqueue_chat_job(ctx, shown, chat, message_id, prompt_content=text, recovery_context=prior,
@@ -562,7 +562,7 @@ class Questions:
         """The topic's next turn takes the questions set aside there (不处理, ``set_aside``) as their answer: each record
         is answered by ``job`` (``continuation_job_id``) with its saved answers, and ``job``'s request starts with them
         (app/answers.py set_aside_message, the held notes too, as an answer takes them), so the model hears it once and 撤销
-        ends. Called for every job a topic submits (app/task_controls.py acknowledge_waiting_answer, the topic's lock held):
+        ends. Called for every job a topic submits (app/clicks/task_controls.py acknowledge_waiting_answer, the topic's lock held):
         records only here, the cards painted on a thread of their own. The Bridge's alone. The records taken."""
         if self.runtime.in_runner:
             return []

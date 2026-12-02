@@ -396,7 +396,7 @@ export const BLOCK_WORDS: Record<Diff['blocked'][number]['why'], string> = {
 
 /** batch 的 payload */
 export const batchOp = (ops: MemoryBatchOp[]): MemoryEditPayloadV43 => ({ v: 43, action: 'batch', keys: [], ops });
-/** 撤销码：Covey 把网页那一次操作的 id 变成 w-<id>（app/web_memory.py token_of，最多 64 位） */
+/** 撤销码：Covey 把网页那一次操作的 id 变成 w-<id>（app/web/web_memory.py token_of，最多 64 位） */
 export const tokenOf = (opId: string): string => (opId ? `w-${opId.replace(/[^0-9A-Za-z_-]/gu, '')}`.slice(0, 64) : '');
 /** Covey 说这一批没存时点名的那一条：话里最后的（短码） */
 export const codeInWords = (message: string): string => /（([RDN][0-9A-HJKMNP-TV-Z]{4,6})）[^（]*$/u.exec(message)?.[1] ?? '';

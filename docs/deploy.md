@@ -209,7 +209,7 @@ $COVEY_DATA_HOME/extensions/
 
 ### 预编译字节码
 
-服务的每个 Python 进程（Bridge、任务进程、管家的 MCP 服务）都带 `-B` 并设了 `PYTHONDONTWRITEBYTECODE=1`，自己不写 `.pyc`；release 里没有 `__pycache__` 时每次启动都要把源码从头编译一遍（`import covey.app.runner` 约多 0.4–0.5 秒）。
+服务的每个 Python 进程（Bridge、任务进程、管家的 MCP 服务）都带 `-B` 并设了 `PYTHONDONTWRITEBYTECODE=1`，自己不写 `.pyc`；release 里没有 `__pycache__` 时每次启动都要把源码从头编译一遍（`import covey.app.turns.runner` 约多 0.4–0.5 秒）。
 
 - `deploy_bridge.sh` 在 bootstrap 之前运行 `scripts/precompile_release.py`，用将要注册的那个 `python3`（`pre.command_diff` 已核对它和服务清单一致；`.pyc` 带解释器版本标签，版本不一致就白编）给 `covey/`、`extensions/` 和 `harness_bridge.py` 写 `.pyc`；release 目录已存在、跳过打包时同样会做。编译失败只在结果的 `precompile`（`ok: false`、`failed`）里报告，不让部署失败；已经编译过的文件会跳过。
 - 手工用 `assemble_release.py` 拼装时加 `--precompile [PYTHON]`（默认不编）；手工 `git archive` 导出 release（第 2 步）后运行 `python3 -B -I scripts/precompile_release.py "$RELEASE"`（用服务的 python3）。

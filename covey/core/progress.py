@@ -1,7 +1,7 @@
 """A running turn's progress worked out in one place (``progress``), for every reader that says how a turn is going: the
 task card's status line and 任务详情 (core/longtask.py, core/status_line.py, cards/streaming.py), the pinned board's
-status cards (app/status_cards.py), 手上的事 (app/overview.py), 早晚汇总 (app/digest.py), the butler's snapshot
-(app/butler/butler.py) and the web page (app/web_sync.py, topic.data ``progress``).
+status cards (app/panels/status_cards.py), 手上的事 (app/panels/overview.py), 早晚汇总 (app/panels/digest.py), the butler's snapshot
+(app/butler/butler.py) and the web page (app/web/web_sync.py, topic.data ``progress``).
 
 ``progress(record, checkpoint=..., trace=..., history=..., now=...)`` is a pure function of a job record, the turn's
 checkpoint and its execution trace (a core/trace.py ToolTrace or its snapshot), and the 用时 of the topic's earlier
@@ -12,7 +12,7 @@ slow_step, maybe_stuck, command}:
 - ``plan_done``, ``plan_total``: the checkpoint's steps done and listed (core/checkpoint.py checkpoint_steps), None
   without steps;
 - ``last_activity_at``, ``last_activity``: when the turn last moved (epoch seconds) and what it did then in a few words
-  (``activity_words``: 在跑测试, 在读 app/runs.py, 改了 cards.py; never a command line): the trace's newest step, or
+  (``activity_words``: 在跑测试, 在读 app/turns/runs.py, 改了 cards.py; never a command line): the trace's newest step, or
   what the task monitor kept on the record (``last_activity_at``, ``last_activity``, written by core/longtask.py with
   streamed text and the model's requests counted too); a record of an older task runner has neither, and its last
   progress is its last health check less ``last_progress_age_seconds``. None and '' when nothing is known;
@@ -108,13 +108,13 @@ def _cut(text, limit) -> str:
 
 
 def _short_path(path) -> str:
-    """A path's last two parts (app/runs.py), its first file of a list of several."""
+    """A path's last two parts (app/turns/runs.py), its first file of a list of several."""
     path = _plain(path).split(", ")[0].rstrip("/")
     return "/".join(path.split("/")[-2:]) if path else ""
 
 
 def activity_words(step) -> str:
-    """What a trace ``step`` did in a few words: 在跑测试 while it runs, 跑了测试 once it ended, 读 app/runs.py with the file a
+    """What a trace ``step`` did in a few words: 在跑测试 while it runs, 跑了测试 once it ended, 读 app/turns/runs.py with the file a
     file tool named, the model's own purpose for a command whose kind says no more (在跑命令：装依赖); never the command.
     A note is 更新了进展说明 (its title)."""
     if not isinstance(step, dict):

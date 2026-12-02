@@ -55,7 +55,7 @@ def message_argv(profile, *, chat_id="", user_id="", reply_to="", in_thread=True
     ``value`` its content (``--markdown`` or ``--text`` and the text; ``--content`` and a card's JSON, an
     interactive message), sent to ``chat_id`` or in reply to ``reply_to``, in its thread (a quote at the chat's
     top level instead when ``in_thread`` is False or configure_top_level's predicate says so: the butler's
-    replies). ``user_id``: to that user, the owner's first private message (app/bot_menu.py), with its flags in
+    replies). ``user_id``: to that user, the owner's first private message (app/panels/bot_menu.py), with its flags in
     the order it always had.
     The argv is the write's receipt fingerprint, shared with task runners of older releases: never reorder."""
     content = ["--msg-type", "interactive", flag, value] if flag == "--content" else [flag, value]

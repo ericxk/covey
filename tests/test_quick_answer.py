@@ -1,6 +1,6 @@
 """追问只发答案卡 (docs/cards.md, T604 #16): a topic's follow-up holds its task card back for a few seconds
 (COVEY_QUICK_ANSWER_SECONDS, app/submission.py quick_hold); its first step, a question or those seconds send it
-(app/cards.py Cards.reveal, reveal_held), and a turn that answered before any of them sends only its answer card, with
+(app/clicks/cards.py Cards.reveal, reveal_held), and a turn that answered before any of them sends only its answer card, with
 换配置 and 回退 under it. Any other end, and an answer that did not go out, sends the card first, as before."""
 from __future__ import annotations
 
@@ -13,10 +13,11 @@ from unittest import mock
 from support import make_context, make_job
 from support.butler import CHAT, BUTLER, ButlerCase
 from support.world import TopicFixture
-from covey.app import submission, worker
-from covey.app.cards import Cards
-from covey.app.interaction import Interaction
-from covey.app.turn_delivery import TurnDelivery
+from covey.app import submission
+from covey.app.turns import worker
+from covey.app.clicks.cards import Cards
+from covey.app.clicks.interaction import Interaction
+from covey.app.turns.turn_delivery import TurnDelivery
 from covey.core import butler
 from covey.core.jobs import find_job_record, job_key, quick_held
 from covey.core.trace import task_trace
@@ -82,7 +83,7 @@ class HoldTest(ButlerCase):
         self.assertEqual(submission.web_hold(butler_ctx, follow_up(topic_id=BUTLER, message_id="web-0b5c", history_snapshot=[])), 0)
 
     def test_a_web_hold_is_due_at_the_turns_first_tick(self):
-        from covey.app.cards import held_due
+        from covey.app.clicks.cards import held_due
         job = follow_up(message_id="web-0b5c", history_snapshot=[], card_deferred=True, card_after=submission.WEB_HOLD)
         self.assertTrue(quick_held(job))
         self.assertFalse(held_due(job))  # Not started yet.
@@ -228,8 +229,8 @@ class EndTest(ButlerCase):
                                 record_job_state=mock.Mock(), send_text=self.send_text)
         with mock.patch.object(TurnDelivery, "texts", return_value=(REPLY, REPLY, False)), \
                 mock.patch.object(TurnDelivery, "answer_tail", return_value=([], False, None)), \
-                mock.patch("covey.app.answer_delivery.topic_controls", return_value=PANEL), \
-                mock.patch("covey.app.turn_delivery.close_streaming_reply_async"):
+                mock.patch("covey.app.turns.answer_delivery.topic_controls", return_value=PANEL), \
+                mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"):
             delivery.deliver(None)
         return cards
 

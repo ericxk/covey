@@ -55,6 +55,7 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from covey.app.old_paths import MOVED  # noqa: E402
 from covey.core import env as cenv  # noqa: E402
 from covey.core import extensions  # noqa: E402
 from covey.core.process import service_key  # noqa: E402
@@ -242,17 +243,29 @@ def release_commit(release: Path):
     return match[1] if match else None
 
 
+def homes(file):
+    """Where ``file`` (relative to covey/) may be in a release: there, and for a module since moved into a subpackage
+    of app/ (MOVED of app/old_paths.py), app/<module>.py, where a release from before the move has it."""
+    parts = file.split("/")
+    if len(parts) == 3 and parts[0] == "app" and parts[2].endswith(".py") and MOVED.get(parts[2][:-3]) == parts[1]:
+        return (file, f"app/{parts[2]}")
+    return (file,)
+
+
 def marked(release: Path, commit, files):
-    """Whether ``release``'s code carries ``# compat(<commit>)`` in one of ``files``; None when none can be read."""
+    """Whether ``release``'s code carries ``# compat(<commit>)`` in one of ``files`` (each read where that release has
+    it, homes); None when none can be read."""
     seen = False
     for file in files:
-        try:
-            text = (release / "covey" / file).read_text()
-        except OSError:
-            continue
-        if f"# compat({commit})" in text:
-            return True
-        seen = True
+        for home in homes(file):
+            try:
+                text = (release / "covey" / home).read_text()
+            except OSError:
+                continue
+            if f"# compat({commit})" in text:
+                return True
+            seen = True
+            break
     return False if seen else None
 
 
@@ -442,7 +455,7 @@ def removed_harness_runners(facts):
 
 
 def auto_retry_kinds(facts):
-    """Scheduled or submitting automatic retries without a kind: the ones app/auto_retry.py kind_of still reads. A
+    """Scheduled or submitting automatic retries without a kind: the ones app/turns/auto_retry.py kind_of still reads. A
     policy stop's auto_retry_state "cancelled" has no kind and is never read for one."""
     return sum(1 for _, record in facts.jobs if record.get("auto_retry_state") in ("pending", "submitting")
                and not record.get("auto_retry_kind")), ""
@@ -611,9 +624,9 @@ CHECKS = (
     Check("card-sequence-floor", "d46ccbc", CARD_SEQUENCE_FILES, unsaved_card_sequence),
     Check("local-state", "43e99b4", ("core/paths.py",), local_state),
     Check("steer-refused", "b20cfed", ("app/runner_ipc.py",), runners_before("b20cfed", ("app/runner_ipc.py",))),
-    Check("removed-harness-runners", "ff57531", ("app/detached.py",), removed_harness_runners),
+    Check("removed-harness-runners", "ff57531", ("app/turns/detached.py",), removed_harness_runners),
     Check("policy-event-runners", "fb0b267", ("core/result.py",), runners_before("fb0b267", ("core/result.py",))),
-    Check("auto-retry-kind", "84ad62a", ("app/auto_retry.py",), auto_retry_kinds),
+    Check("auto-retry-kind", "84ad62a", ("app/turns/auto_retry.py",), auto_retry_kinds),
     Check("fat-diff-index", "30c3d17", ("core/maintenance_rules.py",), fat_diff_indexes),
     Check("old-unit", "a61792e", ("service/install.py",), old_unit),
     Check("retired-hooks", "0cfd231", ("core/extensions.py",), retired_hooks),
@@ -641,8 +654,8 @@ REMOVED = (
            stale_cards("3bfb9be", ("app/launch/launch.py",), stale_launch_forms, "旧启动卡")), STALE),
     (Check("panel-lookup", "73dd0f3", ("cards/proxy_panel.py",),
            stale_cards("73dd0f3", ("cards/proxy_panel.py",), panel_lookups, "旧代答设置卡")), STALE),
-    (Check("trace-pages", "dd3ee63", ("app/interaction.py",),
-           stale_cards("dd3ee63", ("app/interaction.py",), paged_cards, "带翻页按钮的旧任务卡")), STALE),
+    (Check("trace-pages", "dd3ee63", ("app/clicks/interaction.py",),
+           stale_cards("dd3ee63", ("app/clicks/interaction.py",), paged_cards, "带翻页按钮的旧任务卡")), STALE),
     (Check("switch-form-fields", "ecb0458", ("cards/switch_form.py",),
            stale_cards("ecb0458", ("cards/switch_form.py",), switch_form_fields, "旧换配置卡")), STALE),
 )

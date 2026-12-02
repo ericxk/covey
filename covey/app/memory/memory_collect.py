@@ -5,7 +5,7 @@ The model may write ``memory`` ([{quote, text, kind, scope}], at most ``PER_TURN
 checkpoint on a turn whose rules said so (app/memory/memory_turn.py fix_rule: the owner's words hold one of core/memory.py CUES;
 app/prompts.py MEMORY_FIX_RULE, the one rule that took the place of the knowledge entries' ``remember`` too, T908 M3a). The
 Bridge, not the task runner (rule 8: a task process changes only its own task's card and record), checks them here once the
-runner has exited and the record is settled (app/detached.py finish_detached, app/job_dispatch.py for a run in this process):
+runner has exited and the record is settled (app/turns/detached.py finish_detached, app/turns/job_dispatch.py for a run in this process):
 ``collect``.
 
 - A ``quote`` must be a run of the owner's own words of that turn (app/memory/memory_proof.py prove: of his level, his turn, and
@@ -41,7 +41,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from covey.app import answer_cards
+from covey.app.turns import answer_cards
 from covey.app.launch import path_notes
 from covey.app.memory import memory_proof, memory_turn
 from covey.app.card_actions import action_value
@@ -349,7 +349,7 @@ def adopt(state, record, entry_id):
 
 def take_back(state, topic_id, record, entry_id):
     """不对 on the entry ``entry_id`` the turn of job ``record`` (of ``topic_id``) wrote, the card's and the web page's
-    (app/web_ops.py memory_undo, data contract v34): the entry a tombstone, its note ``undone`` in the job record, and the item
+    (app/web/web_ops.py memory_undo, data contract v34): the entry a tombstone, its note ``undone`` in the job record, and the item
     of 待审核 its line asks (``review``) turned down with it. A line the learner put out of the way (``superseded``,
     app/memory/memory_learn.py) is back as it was, an item it put in 待审核 (``pending``) is turned down. A line of the lead's
     (``lead_notes``) is taken back the same way. The job's notes (``memory_notes``) as they are now (the caller redraws the

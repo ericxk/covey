@@ -33,9 +33,9 @@ from dataclasses import dataclass, field
 #   model_request: optional id, received_at; the main task's first model call started (capability model_requests).
 #   backend_failure: status, code, stage; optional exception, reason, errno, process_exit_code / exit_code, write_size,
 #     write_offset, stderr (the CLI's last lines of stderr, credentials hidden, at most a few dozen): why a run that did
-#     not complete failed, once, for the Bridge's log (app/runs.py log_backend_failure); never shown on a card.
+#     not complete failed, once, for the Bridge's log (app/turns/runs.py log_backend_failure); never shown on a card.
 #   policy_tolerated: event (backends/claude/policy.py policy_signal), where, text: a subagent's first refusal, let
-#     through (docs/policy-stop.md); the Bridge shows ``text`` in 执行过程 and records it (app/policy_guard.py tolerate).
+#     through (docs/policy-stop.md); the Bridge shows ``text`` in 执行过程 and records it (app/turns/policy_guard.py tolerate).
 
 # A progress_note title: the Bridge's own record of waiting out a busy model gateway ("<display name> 繁忙记录",
 # core/gateways.py busy_notes), a line of its own in 执行过程 rather than an operation (cards/trace_view.py).

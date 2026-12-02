@@ -1,4 +1,4 @@
-"""本周用量 (app/weekly_usage.py, cards/weekly_usage.py): which job records count, how their tokens add up,
+"""本周用量 (app/panels/weekly_usage.py, cards/weekly_usage.py): which job records count, how their tokens add up,
 and the card the bot menu's 本周用量 sends to the owner's private chat."""
 from __future__ import annotations
 
@@ -13,9 +13,9 @@ from unittest import mock
 
 from support.records import write_job
 from support.world import UnifiedCase
-from covey.app import weekly_usage
-from covey.app.bot_menu import PANELS
-from covey.app.weekly_usage import HISTORY_DAYS, SPANS, created_at, history, job_tokens, local_days, summarize
+from covey.app.panels import weekly_usage
+from covey.app.panels.bot_menu import PANELS
+from covey.app.panels.weekly_usage import HISTORY_DAYS, SPANS, created_at, history, job_tokens, local_days, summarize
 from covey.cards.weekly_usage import sections, total_tokens, usage_card, usage_text
 from covey.core.jobs import job_path, upsert_job_record
 from covey.core.state import write_private_text

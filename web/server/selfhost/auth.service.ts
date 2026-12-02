@@ -74,7 +74,7 @@ export class AuthService {
     const expiresAt: Date = new Date(now + LOGIN_TTL_MS);
     await this.db.execute(sql`insert into login_requests(id, code, browser_hash, browser, os, ip, expires_at)
       values (${id}, ${code}, ${sha256Hex(secret)}, ${agent.browser}, ${agent.os}, ${ip}, ${expiresAt.toISOString()}::timestamptz)`);
-    // at：发起时间，秒（Covey 的 app/web_login.py 按它算 5 分钟有效期）；ip：发起的来源，确认卡上给主人看（本机来的写“本机”）
+    // at：发起时间，秒（Covey 的 app/web/web_login.py 按它算 5 分钟有效期）；ip：发起的来源，确认卡上给主人看（本机来的写“本机”）
     const payload: string = JSON.stringify({ request_id: id, code, browser: agent.browser, os: agent.os, ip, at: Math.floor(now / 1000) });
     await this.db.execute(sql`insert into outbox(op_id, kind, payload) values (${`login-${id}`}, 'login', ${payload}::jsonb)
       on conflict (op_id) do nothing`);

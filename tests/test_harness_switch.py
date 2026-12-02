@@ -35,14 +35,14 @@ from covey.core import migrate
 from covey.app.app import BridgeApp
 from covey.app.launch_models import available_models, harness_rank
 from covey.app.prompts import first_turn_message
-from covey.app.sessions import started_with_system_rules
+from covey.app.turns.sessions import started_with_system_rules
 from covey.core.checkpoint import CHECKPOINT_RULES
 from covey.core.harness import JobCancelled
 from covey.core.session_guard import block_policy_session
-from covey.app.recovery_cards import recovery_card
+from covey.app.turns.recovery_cards import recovery_card
 from covey.core.menu_choice import effort_options
 from covey.cards.question_cards import question_card, question_element
-from covey.app.task_card import card_look
+from covey.app.clicks.task_card import card_look
 from covey.cards.streaming import build_stop_action_row
 from covey.core.jobs import BridgeReplyJob, find_job_record, job_path, list_job_records, upsert_job_record
 from covey.core.roster import NAMES
@@ -1436,7 +1436,7 @@ class HarnessSwitchTests(UnifiedCase):
         self.assertNotIn('原文交给新模型', lines[-1])
 
     def test_a_safety_refusal_retry_after_the_switch_starts_from_its_own_history(self):
-        # The first turn on the new binding was refused; its retry (app/policy_retry.py) has the refused round
+        # The first turn on the new binding was refused; its retry (app/turns/policy_retry.py) has the refused round
         # taken out of its snapshot: no handoff brings it back, nor the switch notice or a summary.
         self.leave_claude()
         app, ctx = self.route('src')

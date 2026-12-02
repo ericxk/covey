@@ -190,7 +190,7 @@ def capped(rows, limit=MESSAGE_CHARS):
 def settled(ctx, revision):
     """Whether a run of binding ``revision`` has finished with a session the topic may resume: its job record
     has the revision, a session and ``native_resume_allowed`` (written when the turn is delivered, the same
-    condition under which app/turn_settle.py records the session pointer). Found once, it is kept as
+    condition under which app/turns/turn_settle.py records the session pointer). Found once, it is kept as
     <topic>/handoff/settled-r<revision>, so records removed later do not matter. Job records rather than the
     history: a failed or stopped turn writes a reply row too, and a first run stopped before it started would
     then lose the handoff it never used."""
@@ -214,7 +214,7 @@ def refused_session(ctx, backend, session_id):
     """Why the old binding's ``session_id`` may not be forked for a summary, or '' (a key of REFUSED): when the
     latest job of that session was stopped by the policy guard, "policy refusal" or "policy fallback" after its
     event's kind (core/model_policy.py), else "policy retry" when it was the retry on an older model after a
-    refusal (app/policy_retry.py; in all three the fork would resend that conversation to the model that stopped
+    refusal (app/turns/policy_retry.py; in all three the fork would resend that conversation to the model that stopped
     or refused it), "session blocked" when the Bridge has blocked the native session (core/session_guard.py:
     never resumed automatically; an unreadable guard counts)."""
     try:
@@ -321,7 +321,7 @@ def can_rewind(harness, ctx) -> bool:
 def topic_controls(harness, ctx, job_id):
     """换配置 and 回退 under turn #job_id of ``ctx``'s topic run by ``harness`` (cards/topic_actions.py topic_panel):
     at the bottom of its task card (``attach_topic_controls``), or of its answer card when it has none (a quick
-    answer, app/answer_delivery.py); None when there are none."""
+    answer, app/turns/answer_delivery.py); None when there are none."""
     if not ctx.topic_id:
         return None
     name = ctx.options.get("harness_id")
@@ -367,7 +367,7 @@ class SwitchHandoff:
         """The first run(s) after a switch, until one has finished with a session (``settled``): the old model's
         summary, recent rounds in plain text (cut with ``capped`` after the turn's own message is taken out) and the
         transcript note. ``ready()``: whether the
-        turn will start (app/runs.py); a turn about to be refused does not wait for a summary first.
+        turn will start (app/turns/runs.py); a turn about to be refused does not wait for a summary first.
         ``note(text)``: a line in the task card's 执行过程 while the summary is asked for, and its outcome.
         ``show(element)``: the 交接 block above the task card's answer (cards/switch_form.py handoff_block, T647 E1:
         换引擎不断上下文 seen at a glance), while the summary is written and once handed over; none for a turn that
@@ -474,7 +474,7 @@ class SwitchHandoff:
         if text:
             _say(note, f"交接摘要写好了（{len(text)} 字），和最近 {SUMMARY_ROUNDS} 轮原文一起交给新模型。")
         elif outcome == "已停止" or (cancel is not None and cancel.is_set()):
-            _say(note, STOPPED)  # The turn ends before the new Harness starts (app/runs.py): no rounds go anywhere.
+            _say(note, STOPPED)  # The turn ends before the new Harness starts (app/turns/runs.py): no rounds go anywhere.
         else:
             _say(note, f"没拿到交接摘要（{outcome}），改为把最近 {HANDOFF_ROUNDS} 轮原文交给新模型。")
         if text:

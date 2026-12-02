@@ -30,7 +30,7 @@ from support.fake_lark import MemoryTransport, install_card_transport
 from support.world import build_claude_app, harness_app
 from support.worker_seams import leave_out_side_work
 
-from covey.app import turn_delivery, worker
+from covey.app.turns import turn_delivery, worker
 from covey.app.butler import compact_runner, idle_compaction
 from covey.app.nodes import device_files
 from covey.backends.claude import compaction as claude_compaction
@@ -46,7 +46,7 @@ from covey.core.harness import (DEVICE_OFF, HarnessCapabilities, RunCallbacks, R
 from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record, job_key
 from covey.core.task_processes import TASK_DIR_ENV
 from covey.core.workspaces import directory_status, load_config, main as workspaces_main, missing_workspaces
-from covey.app.task_card import StreamingReply
+from covey.app.clicks.task_card import StreamingReply
 
 APP_SERVER = REPO / "tests" / "support" / "fake_app_server.py"
 DEVICE_PYTHON = "/opt/device/bin/python3"  # The device's interpreter as its profile names it: nothing of the hub's.

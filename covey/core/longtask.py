@@ -18,7 +18,7 @@ from covey.core.status_line import (REASONING, THINKING, WAITING_FOR_MODEL, Fact
                                              status_text, step_text, trace_progress)
 
 
-# The phase of the checkpoint a turn starts with (app/worker.py): until the model writes its own, the status line
+# The phase of the checkpoint a turn starts with (app/turns/worker.py): until the model writes its own, the status line
 # names no phase (core/turn_words.py UNSET_PHASES).
 SEED_PHASE = turn_words.SEED_PHASE
 
@@ -47,7 +47,7 @@ class TaskMonitor:
         """``state``: told (phase, asking) when the checkpoint's phase ("" before one) or a model's question
         waiting for its answer changes, for the card's chat-list preview. ``images``: told the checkpoint at each
         reading, changed or not (a QR code refreshed into the same file changes no word of it), and once more as the
-        monitor stops, with ``final=True`` (app/turn_images.py: the images it lists to show at once).
+        monitor stops, with ``final=True`` (app/turns/turn_images.py: the images it lists to show at once).
         ``history``: the 用时 of the topic's earlier turns (core/progress.py turn_seconds), for the estimate;
         ``stuck``: told True when the turn may be stuck (core/progress.py maybe_stuck) and False when it moves again,
         each time that changes (the task card's 看看 button); ``watch``: told the Facts at each tick while the turn runs
@@ -86,7 +86,7 @@ class TaskMonitor:
         self.history, self.stuck, self.shown_stuck = list(history or ()), stuck, False
         self.watch = watch
         # The turn's first estimate of its whole 用时 (run so far + eta), kept on the record as ``estimate_seconds``
-        # for the web page's 预计 vs 实际 (app/web_sync.py): the first, since the later ones close in on the actual.
+        # for the web page's 预计 vs 实际 (app/web/web_sync.py): the first, since the later ones close in on the actual.
         self.estimate = None
         self.stuck_after = turn_progress.stuck_seconds()
         self.newest, self.checkpoint_at = (None, ""), None
@@ -305,7 +305,7 @@ class TaskMonitor:
 
     def stop(self):
         """No more ticks, including one under way on another thread. The status line keeps its text
-        until the worker writes the run's outcome over it (app/worker.py), so it is never blank."""
+        until the worker writes the run's outcome over it (app/turns/worker.py), so it is never blank."""
         self.stopped.set()
         self.thread.join()
         with self.lock:

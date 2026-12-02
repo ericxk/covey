@@ -1,6 +1,6 @@
 """The 代答设置 card: the owner's private-chat panel for 代答 (app/proxy/proxy_commands.py does what it asks).
 
-The bot menu's 代答设置 (app/bot_menu.py) sends one standalone card to the owner's private chat:
+The bot menu's 代答设置 (app/panels/bot_menu.py) sends one standalone card to the owner's private chat:
 no topic, no job. Each control's value carries a ``bridge_proxy_*`` kind (app/card_actions.py), the
 panel's token and the revision it was drawn at. A click is decided under the panel's lock, records
 change through Proxy (Proxy.lock, core/proxy.py), and the whole card is drawn again: never one
@@ -20,7 +20,7 @@ element inside its form. A refusal or error is written on the card and cleared b
   Both writes take their sequence from ``reserve`` under the lock, the result after the busy card.
 
 The card's record is <state>/proxy/panels/<token>.json (``latest.json`` names the newest panel);
-the card is cards/proxy_panel.py. On the bot menu's 设置 card it is the 代答 tab (app/settings_hub.py): the 设置
+the card is cards/proxy_panel.py. On the bot menu's 设置 card it is the 代答 tab (app/panels/settings_hub.py): the 设置
 card's record holds the tab's view (``path`` finds it by the token), and turning the card to the tab makes that card
 the newest panel; expired there, it keeps its tab row.
 """
@@ -114,13 +114,13 @@ class ProxyPanel:
                        opened=functools.partial(self.opened, ctx), shown=shown)
 
     def fold(self, ctx, chat_id, source, message_id):
-        """A second click on the menu's 代答 while its card is the newest (app/bot_menu.py): the card folded, or
+        """A second click on the menu's 代答 while its card is the newest (app/panels/bot_menu.py): the card folded, or
         drawn again as it opens (and the newest panel again)."""
         return self.menu.toggle(ctx, chat_id, source, message_id,
                                 lambda token, record: self.card(ctx, token, record['view']),
                                 lambda token, record: folded_card(), shown=functools.partial(self.opened, ctx))
 
-    # The 设置 card's 代答 tab (app/settings_hub.py): its first view, its record's fields, its card; once shown it
+    # The 设置 card's 代答 tab (app/panels/settings_hub.py): its first view, its record's fields, its card; once shown it
     # is the newest panel, as one opened.
     @staticmethod
     def tab_view(token):

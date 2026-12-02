@@ -61,7 +61,7 @@ def projects_list(env, request):
     # The proposals waiting for him, said the same way as the 看板.
     waiting = []
     if project_proposals.enabled():
-        waiting = project_proposals.waiting(state)  # As the 看板 lists them (app/digest.py projects_view).
+        waiting = project_proposals.waiting(state)  # As the 看板 lists them (app/panels/digest.py projects_view).
     pending = ("；还有 " + str(len(waiting)) + " 个提议等主人定（在看板的专项区）：" + "、".join(
         f"「{cut(record.get('name'), 20)}」（{'、'.join(topic_label(state, topic) or topic[:6] for topic in record.get('topics') or ())}）"
         for record in waiting[:6])) if waiting else ""

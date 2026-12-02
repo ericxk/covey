@@ -1,4 +1,4 @@
-"""等主人的账 (app/owner_ledger.py, core/owner_ledger.py; docs/architecture.md 等主人的账): one ledger every reader counts from,
+"""等主人的账 (app/panels/owner_ledger.py, core/owner_ledger.py; docs/architecture.md 等主人的账): one ledger every reader counts from,
 each thing once with the card it is opened on; a question whose card never went is on it without a card and counted
 nowhere until 对账 sends its card again, each try counted first and its outcome after, at most TRIES; the 诊断 and
 covey_ledger.py say how many tries went out (the owner, 2026-11-25: 结论、要我定的、停住了的都要在私聊里有张卡, 补发次数可查)."""
@@ -16,8 +16,8 @@ from unittest import mock
 
 from support.records import state_dir, write_job, write_topic
 
-from covey.app import owner_ledger, pins
-from covey.app.web_collect import Collector
+from covey.app.panels import owner_ledger, pins
+from covey.app.web.web_collect import Collector
 from covey.cards import doctor_card
 from covey.core import owner_ledger as records
 from covey.core.state import write_json

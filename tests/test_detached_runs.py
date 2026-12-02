@@ -20,11 +20,12 @@ from support.fake_backends import SID, RecordingBackend
 from support.processes import leftover_check
 from support.world import UnifiedCase, wait_for
 from support.records import run_files
-from covey.app.outbox import retry_label
+from covey.app.turns.outbox import retry_label
 from covey.app.questions.questions import recover_question_delivery
-from covey.app import detached, runner_ipc, runner_spawn
-from covey.app import runner as task_runner
-from covey.app.task_card import StreamingReply
+from covey.app import runner_ipc
+from covey.app.turns import detached, runner_spawn
+from covey.app.turns import runner as task_runner
+from covey.app.clicks.task_card import StreamingReply
 from covey.core import background, run_dir as rd, trace_store
 from covey.feishu.sdk import warm_sdk as sdk_warm
 from covey.core.harness import JobCancelled, RunResult
@@ -494,7 +495,7 @@ class PrestartTests(unittest.TestCase):
             runner_spawn.prestart_runner(self.runtime, self.job, self.ctx)
             directory = runner_spawn.start_runner(self.runtime, "codex", self.job, self.ctx)
         self.assertEqual([name for name in names if name in (rd.RUNNER, rd.HANDOFF)], [rd.RUNNER, rd.HANDOFF])
-        # What the runner finds on taking its handoff: itself, so it does not write the file again (app/runner.py).
+        # What the runner finds on taking its handoff: itself, so it does not write the file again (app/turns/runner.py).
         self.assertTrue(runner_spawn.registered(directory, os.getpid(), REPO, 7, "m7", "codex"))
         self.assertFalse(runner_spawn.registered(directory, os.getpid(), REPO, 8, "m7", "codex"))  # Another job's.
 
@@ -811,7 +812,7 @@ class BridgeSideTests(UnifiedCase):
             self.app.notify_stale_jobs(self.ctx)
         self.assertEqual(find_job_record(ctx.state_dir, "task-7")["status"], "running")
         orphan = find_job_record(ctx.state_dir, "orphan")
-        # A restart left it unfinished: 检查并继续 once by itself, a minute later (app/auto_retry.py RESTARTED).
+        # A restart left it unfinished: 检查并继续 once by itself, a minute later (app/turns/auto_retry.py RESTARTED).
         self.assertEqual((orphan["status"], orphan["interrupted_by"], orphan["auto_retry_state"], orphan["auto_retry_kind"]),
                          ("interrupted", "restart", "pending", "restarted"))
         adopted = self.app.runtime.jobs.queue.get_nowait()
@@ -1132,7 +1133,7 @@ class BridgeSideTests(UnifiedCase):
 
     def test_a_relaunched_runner_gets_no_run_id_of_the_first_and_no_saved_generation_to_meet(self):
         # The usual relaunch: the first runner ended before its job began, so it saved nothing; the second one's run id
-        # comes when its own turn starts (app/worker.py), and its first save starts at generation 1.
+        # comes when its own turn starts (app/turns/worker.py), and its first save starts at generation 1.
         app, ctx, job = self.unstarted_job()
         handoffs, recovery, record = self.launches(app, ctx, job, "crashed", "done")
         self.assertEqual(len(handoffs), 2)
@@ -1272,7 +1273,7 @@ class BridgeSideTests(UnifiedCase):
         self.assertFalse(detached.end_path(ctx.state_dir, "task-7").exists())
 
     def test_a_job_whose_runner_fails_to_start_twice_says_nothing_ran(self):
-        from covey.app.recovery_cards import recovery_card
+        from covey.app.turns.recovery_cards import recovery_card
         app, ctx, job = self.unstarted_job()
         handoffs, recovery, record = self.launches(app, ctx, job, "crashed", "crashed")
         self.assertEqual((len(handoffs), record["status"], record["runner_start_failed"]), (2, "interrupted", True))
@@ -1291,7 +1292,7 @@ class BridgeSideTests(UnifiedCase):
         self.assertNotIn("recovery_actions", json.dumps(moved))
 
     def test_a_runner_that_cannot_be_started_ends_its_job_as_failed(self):
-        from covey.app.recovery_cards import recovery_card
+        from covey.app.turns.recovery_cards import recovery_card
         from covey.core.scheduler import WorkspaceScheduler
         app, ctx, job = self.unstarted_job()
         detached.remember_queued(ctx.state_dir, app.spec.name, job)
@@ -1393,7 +1394,7 @@ class BridgeSideTests(UnifiedCase):
         handoffs, recovery, record = self.launches(app, ctx, job, "began")
         self.assertEqual((len(handoffs), record["status"], record["runner_start_failed"]), (1, "interrupted", False))
         recovery.assert_called_once()
-        from covey.app.recovery_cards import recovery_card
+        from covey.app.turns.recovery_cards import recovery_card
         card = recovery_card(record)
         self.assertNotIn("header", card)
         self.assertEqual(card["body"]["elements"][0]["element_id"], "task_head")  # T666: the task card's row, no band.
@@ -1592,7 +1593,7 @@ class RunnerTests(UnifiedCase):
         """The patches a runner_main in this process runs a job under: its backend stops it at once, nothing is sent."""
         def generate(self, ctx, job, session_id, progress):
             raise JobCancelled("任务已停止")
-        from covey.app.runs import Runs
+        from covey.app.turns.runs import Runs
         from covey.feishu.messenger import Messenger
         stack = contextlib.ExitStack()
         for patch in (mock.patch.object(Runs, "generate_reply_for_worker", generate),
@@ -1689,7 +1690,7 @@ class RunnerTests(UnifiedCase):
             job.cancel_event.wait(20)
             from covey.core.harness import JobCancelled
             raise JobCancelled("任务已停止")
-        from covey.app.runs import Runs
+        from covey.app.turns.runs import Runs
         from covey.app.runtime import Runtime
         from covey.feishu.messenger import Messenger
         sent, logs = [], []
@@ -1723,7 +1724,7 @@ class RunnerTests(UnifiedCase):
             started.set()
             job.cancel_event.wait(20)
             raise JobCancelled("任务已停止")
-        from covey.app.runs import Runs
+        from covey.app.turns.runs import Runs
         from covey.feishu.messenger import Messenger
         sent = []
         with mock.patch.object(Runs, "generate_reply_for_worker", generate), \
@@ -1759,7 +1760,7 @@ class RunnerTests(UnifiedCase):
         def generate(self, ctx, job, session_id, progress):
             from covey.core.harness import JobCancelled
             raise JobCancelled("任务已停止")
-        from covey.app.runs import Runs
+        from covey.app.turns.runs import Runs
         from covey.feishu.messenger import Messenger
         with mock.patch.object(Runs, "generate_reply_for_worker", generate), \
                 mock.patch.object(Runtime, "log", lambda self, message: None), \
@@ -1787,7 +1788,7 @@ class RunnerTests(UnifiedCase):
             seen.append(locks._cards)
             from covey.core.harness import JobCancelled
             raise JobCancelled("任务已停止")
-        from covey.app.runs import Runs
+        from covey.app.turns.runs import Runs
         from covey.feishu.messenger import Messenger
         with mock.patch.object(Runs, "generate_reply_for_worker", generate), \
                 mock.patch.object(Runtime, "log", lambda self, message: None), \
@@ -1810,7 +1811,7 @@ class RunnerTests(UnifiedCase):
         def generate(self, ctx, job, session_id, progress):
             from covey.core.harness import JobCancelled
             raise JobCancelled("任务已停止")
-        from covey.app.runs import Runs
+        from covey.app.turns.runs import Runs
         from covey.feishu.messenger import Messenger
         logs = []
         with mock.patch.object(Runs, "generate_reply_for_worker", generate), \
@@ -1828,7 +1829,7 @@ class RunnerTests(UnifiedCase):
 
 
 class InterruptedTurnTests(UnifiedCase):
-    """A SIGTERM (app/runner.py ``interrupt``) during a Claude turn, as a container's shutdown sends it."""
+    """A SIGTERM (app/turns/runner.py ``interrupt``) during a Claude turn, as a container's shutdown sends it."""
 
     def setUp(self):
         super().setUp()

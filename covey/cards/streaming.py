@@ -2,7 +2,7 @@
 Its status line is cards/task_status.py, its tiles and 输入/输出 box cards/task_figures.py, what it costs CardKit
 cards/card_cost.py.
 
-Creating, updating and closing the card on CardKit is app/task_card.py (StreamingCard, which these take as ``runtime``:
+Creating, updating and closing the card on CardKit is app/clicks/task_card.py (StreamingCard, which these take as ``runtime``:
 CardRuntime is what they read of it).
 """
 
@@ -30,7 +30,7 @@ from covey.core.trace import has_subtasks, turn_usage
 
 
 class CardLook(NamedTuple):
-    """How a job's task card is drawn, worked out by app/task_card.py card_look: ``steer``, its 补充 button (the
+    """How a job's task card is drawn, worked out by app/clicks/task_card.py card_look: ``steer``, its 补充 button (the
     Harness steers); ``switch``, its 换配置 button; ``slim``, the butler's slim card."""
 
     steer: bool = False
@@ -39,7 +39,7 @@ class CardLook(NamedTuple):
 
 
 class CardRuntime(Protocol):
-    """What the card is built with: app/task_card.py's StreamingCard (cards/ does not import app/)."""
+    """What the card is built with: app/clicks/task_card.py's StreamingCard (cards/ does not import app/)."""
 
     idempotency_prefix: str
     default_title: str
@@ -55,14 +55,14 @@ STOP_ACTION_ELEMENT_ID = "job_stop_action"
 SIDE_CHAT_ELEMENT_ID = "side_chat_action"  # 💬 侧聊 on a card sent before the action row (an older release).
 ACTION_ROW_ELEMENT_ID = "action_row"
 BOXED_PANELS = {"current_question", "task_details"}
-# 任务详情's text, by its own ID: a running turn's figures replace it in place (app/cards.py queue_trace), so
+# 任务详情's text, by its own ID: a running turn's figures replace it in place (app/clicks/cards.py queue_trace), so
 # a panel the user opened stays open. A card sent before it had one gets the whole panel when the turn ends.
 TASK_DETAILS_TEXT_ID = "task_details_text"
 STEER_LABEL = "补充"  # docs/ui.md 第 6 节; "📝 补充当前任务" in older releases.
 STEER_ELEMENT_ID = "steer_action"
 # The slim card's fold (the butler's, core/butler.py Traits.slim_card): the
 # tiles, 本轮请求, 任务详情 and the running buttons, folded under 详情 below the body and its status line; what a
-# card puts "after the body" or "at the bottom" goes in it too (app/task_card.py body_anchor, bottom_anchor).
+# card puts "after the body" or "at the bottom" goes in it too (app/clicks/task_card.py body_anchor, bottom_anchor).
 SLIM_DETAILS_ID = "slim_details"
 SLIM_DETAILS_TITLE = "详情"
 # An option's recommendation mark, which an answer's title carried as the answer ("远端旧分支 →
@@ -110,7 +110,7 @@ def task_head(job: Any, heading: str, status: str) -> dict[str, Any]:
 def speaker_head(job: Any) -> dict[str, Any] | None:
     """A slim card's first row (docs/ui.md 5.3 说话人; the owner, 2026-11-22: 所有 slim_card 补齐 speaker_row 卡头): who
     speaks, the picture and the name bold (cards/ui.py speaker_row: **管家**, **<专项名> · 负责人**), as
-    ``job.card_speaker`` says it (app/cards.py speaker_facts). No link and no grey words, as every card in a thread has
+    ``job.card_speaker`` says it (app/clicks/cards.py speaker_facts). No link and no grey words, as every card in a thread has
     it: the card is in the thread of the owner's message, his words right above it. Static: the state is the status
     line's, under the body. None without a speaker (a card sent before had no row, and one with no speaker still has
     none)."""
@@ -213,7 +213,7 @@ def progress_lines(found) -> list[str]:
 
 def task_details_panel(job, usage=None):
     """The 任务详情 panel: None, always (the owner, 2026-11-22: 任务详情就没必要了, the card keeps 本轮请求 and 执行过程).
-    What it said (``task_details_text``) is on no card: app/task_details.py writes nothing for a None panel, so a new
+    What it said (``task_details_text``) is on no card: app/clicks/task_details.py writes nothing for a None panel, so a new
     card never gets one and a card sent before keeps the words it shows."""
     return None
 
@@ -279,7 +279,7 @@ def build_stream_card(
     lines, 输出 the run's figures, FIGURES_ELEMENT_ID), the body (the answer as it streams, the lead under 结论 at the
     end), then 执行过程 when the first step comes (inserted after the body), 本轮请求 and 任务详情 as grey blocks, and
     the buttons at the bottom. Every element keeps the ID it had on cards sent before, which keep their order
-    (app/task_card.py StreamingReply.dashboard, io_box). ``status``: the status line to start with, 等待处理 when
+    (app/clicks/task_card.py StreamingReply.dashboard, io_box). ``status``: the status line to start with, 等待处理 when
     empty (a queued card's says where its message goes, app/submission.py queued_line).
 
     The butler's card is slim (core/butler.py Traits.slim_card): no title
@@ -370,7 +370,7 @@ def other_costs(card: dict[str, Any], body_id: str = "answer") -> dict[str, int]
     holder = next((key for key in (STATUS_BLOCK_ID, IO_BOX_ID) if key in costs), None)
     if figures is not None and FIGURES_ELEMENT_ID not in costs and holder:
         # The tiles inside the status block, or 输出 in the 输入/输出 box, are written on their own
-        # (app/task_details.py card_figures, note_element): counted once.
+        # (app/clicks/task_details.py card_figures, note_element): counted once.
         costs[FIGURES_ELEMENT_ID] = card_cost(figures)
         costs[holder] -= costs[FIGURES_ELEMENT_ID]
     costs["card"] = card_cost({key: value for key, value in card.items() if key != "body"})

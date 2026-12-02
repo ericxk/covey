@@ -6,8 +6,8 @@ each is read where its feature is (core/projects.py and the rest, a test keeps t
 ./install writes into a new service's manifest (service/installer.py), ``SHOWCASE`` the 演示套餐 on top of it
 (`./install --showcase`, `covey_service.py set --preset showcase` through ``preset_changes``), whichever Harnesses work.
 
-Which a service has set is for the people who help with it: the 复制诊断 block (app/diag_summary.py) and the 设置 card's 诊断
-tab (service/doctor.py, app/doctor_panel.py, cards/doctor_card.py). Read only, and limited on purpose: a name is shown only when it is one of ``KNOWN`` (the switches that table names; a test keeps
+Which a service has set is for the people who help with it: the 复制诊断 block (app/turns/diag_summary.py) and the 设置 card's 诊断
+tab (service/doctor.py, app/panels/doctor_panel.py, cards/doctor_card.py). Read only, and limited on purpose: a name is shown only when it is one of ``KNOWN`` (the switches that table names; a test keeps
 the two the same) and not credential-like (``SECRET_NAME``), a value only when it is short, plain and unchanged by core/text.py
 ``redact`` (a path, an address or anything long reads 已设). The environment is a service manifest's ``environment`` (the names
 it stores, core/env.py ``spellings``) or the Bridge's own. Standard library only (the doctor imports it)."""

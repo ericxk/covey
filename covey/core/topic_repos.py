@@ -4,7 +4,7 @@
 ancestor holding ``.git``, a linked worktree counting as the repository its ``.git`` file names; cached for ``TTL``
 seconds, at most ``DEPTH`` levels up. A task asks for a repository through ``covey repo use`` (bin/covey_repo.py), which
 writes only the task's own ``runs/<任务键>/repos.json`` (core/run_dir.py ``REPOS``) with the worktree's ``base_oid``;
-the Bridge folds it into the topic when the turn settles (app/repos_turn.py ``settle``), and core/diff.py makes the diff
+the Bridge folds it into the topic when the turn settles (app/turns/repos_turn.py ``settle``), and core/diff.py makes the diff
 of a worktree made in the middle of a turn from that base. ``touched`` reads which repositories a turn's tool calls
 (core/trace.py) read or wrote and whether they read a repository's rules; ``writable_roots`` is what a Codex turn in
 ``workspace-write`` may write beside its checkpoints (docs/configuration.md 主目录与常用路径).
@@ -62,7 +62,7 @@ class TopicRepo:
     rules_read_at: float = 0.0
     rules_miss: int = 0
     # A head of its rules cut short was shown (inlined, or printed by ``covey repo use``): no reading, its rules stay unread,
-    # and it is not shown again until a turn writes it without them (app/repos_turn.py ``inline_due``).
+    # and it is not shown again until a turn writes it without them (app/turns/repos_turn.py ``inline_due``).
     rules_inlined_at: float = 0.0
     base_at: float = 0.0  # A read worktree's (``read_worktrees``): the commit time of ``base_oid``.
     stale: int = 0  # A read worktree's: 1 when its fetch failed, the remote branch as last fetched (it may be behind).
@@ -111,7 +111,7 @@ def of_topic(data) -> list[TopicRepo]:
 def works_with(repo: TopicRepo) -> bool:
     """Whether a topic works with ``repo``: it was named for it (declared, ``covey repo use``, a checkpoint) or the topic
     wrote it. One its steps only read (touched, read) stays in topic.json for the record but is shown nowhere: not in the
-    repository block (app/repos_turn.py tail), not in the workspace gists' scope (app/launch/workspace_gists.py scope)."""
+    repository block (app/turns/repos_turn.py tail), not in the workspace gists' scope (app/launch/workspace_gists.py scope)."""
     return repo.source != "touched" or repo.mode == "write"
 
 
@@ -440,7 +440,7 @@ def touched(trace, repos, *, workdir=None, home=None, skip=(), now=None) -> list
     checkout), ``mode`` write when a step changed a file there, ``rules_read_at`` ``now`` when a step read its rules.
     A git repository the map does not list counts when it is under ``home`` and not under any of ``skip`` (``skip_roots``:
     the data root, the home's run and session roots): it comes back with its directory's name and ``source`` touched, for
-    the topic's record and the observation ledger (core/path_ledger.py, app/repos_turn.py settle); the map never takes it in
+    the topic's record and the observation ledger (core/path_ledger.py, app/turns/repos_turn.py settle); the map never takes it in
     by itself (T994: only the owner's word does, core/path_memory.py)."""
     now = time.time() if now is None else now
     known = sorted({(form, repo.name): (form, repo) for repo in repos

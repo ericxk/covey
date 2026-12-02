@@ -1,7 +1,7 @@
 """Proxy replies (代答): what the 代答设置 card (app/proxy/proxy_panel.py) asks for, its settings, and finding
 the contacts to whitelist.
 
-- The card opens from the bot menu (app/bot_menu.py); there are no 代答 text commands (typed
+- The card opens from the bot menu (app/panels/bot_menu.py); there are no 代答 text commands (typed
   commands misfired), so 代答 … is an ordinary message. 开启代答 creates the proxy
   group the first time and fixes the Harness, model and workspace new topics are bound to.
 - Adding: one 查找 on the card takes several names, e-mails or IDs (core/proxy.py parse_names)

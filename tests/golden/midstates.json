@@ -9,7 +9,7 @@
       "states": ["sending"],
       "restart": "转给管家的话先记 sending 再发；发送的结果按是否可能已送达记 failed 或 uncertain，HANDED 里的状态都不再转，重启后不会重复转给管家。"
     },
-    "covey/app/limit_notice.py": {
+    "covey/app/turns/limit_notice.py": {
       "states": ["sending", "uncertain"],
       "restart": "合并提示先记 sending（连同正文）再发；没发出记 failed，120 秒后同键同文再发，最多再 3 次；Bridge 中途停下留下的 sending 过 120 秒同键再发（飞书同键只收一次）；可能已发出记 uncertain，不再发；旧版记录没存正文，不重发。"
     },
@@ -25,7 +25,7 @@
       "states": ["submitting", "uncertain"],
       "restart": "回带先记 submitting 再发；没发出记 failed，同一任务下次回带时同键再发，最多再 3 次；可能已发出记 uncertain，有记录的不再发。任务进程退出后留下的 pending 合并回带由 Bridge 接手（W1-F 第 6 步）。"
     },
-    "covey/app/status_cards.py": {
+    "covey/app/panels/status_cards.py": {
       "states": ["creating", "uncertain"],
       "restart": "状态卡先记 creating（建好卡后带上 card_id）再发；Bridge 中途停下留下的 creating 在下一轮看板循环同键同卡再发；没发出记 failed，每 600 秒同键再发，最多再 3 次；可能已发出记 uncertain，不再发，话题保留旧 Pin。"
     },
@@ -41,11 +41,11 @@
       "states": ["running"],
       "restart": "整理专项一次的视图先记 running，结束时（含出错）记结果和 finished_at；Bridge 在整理途中停下时这条记录留在 running、没有 finished_at，整理卡停在“正在整理”。重启后可以再开一次整理（新 run）。"
     },
-    "covey/app/web_collect.py": {
+    "covey/app/web/web_collect.py": {
       "states": ["running"],
       "restart": "推给网页的话题进度字段，每次推送按任务记录现算，不落盘；重启后按任务记录重算。"
     },
-    "covey/app/web_login.py": {
+    "covey/app/web/web_login.py": {
       "states": ["sending"],
       "restart": "网页登录确认卡先记 sending 再发；没发出记 failed，网页上可重发；重启留下的 sending 不重发，网页上重新点登录是新请求。"
     },

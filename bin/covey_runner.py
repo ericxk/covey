@@ -10,7 +10,7 @@ def main():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from covey.app import old_paths
     old_paths.install()  # Before an extension loads, as in covey_bridge.py.
-    from covey.app.runner import runner_main
+    from covey.app.turns.runner import runner_main
     return runner_main()
 
 

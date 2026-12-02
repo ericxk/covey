@@ -34,7 +34,7 @@ GOLDEN = REPO / "tests" / "golden" / "cards.json"
 UI_DOC = REPO / "docs" / "ui.md"
 BUTLER, LEAD, TOPIC, MEMBER, WEB = "管家", "负责人", "话题", "专项的话题", "网页开的话题"
 
-# Rule -> entry -> the golden samples it is checked on. A topic the web page opened is a topic (app/web_launch.py opens it
+# Rule -> entry -> the golden samples it is checked on. A topic the web page opened is a topic (app/web/web_launch.py opens it
 # as the butler opens one): its cards are a topic's, its topic card the butler's topics' (main_topic), its catalog live.
 MATRIX = {
     "U1": {BUTLER: ("task.answer_card_butler", "main_task.done", "main_task.failed"),
@@ -67,7 +67,7 @@ CONVERSATION = ("task.", "question.", "recovery.", "steer.", "switch.", "pages."
                 "topic.")
 # Samples a rule leaves alone, each with why: an old card's look kept, or a test sample that is no card the Bridge sends.
 HEADER_EXEMPT = {"recovery.stopped": "测试样本把“T70 · #431”当成（模板, 标题）传给了 stopped_card；现网的停住卡不带标题栏"}
-BAND_EXEMPT = {"digest.asked_folded": "再点一次菜单的看板，原来那张收成一行（app/digest.py fold_board），不再是看板"}
+BAND_EXEMPT = {"digest.asked_folded": "再点一次菜单的看板，原来那张收成一行（app/panels/digest.py fold_board），不再是看板"}
 
 
 SETTINGS_PARTS = ("Settings.tsx", "settings/parts.tsx", "settings/ModelPicker.tsx", "settings/ConfigTab.tsx", "settings/LegacyTabs.tsx",
@@ -352,7 +352,7 @@ class ModelChoiceTest(UnifiedCase):
                                           [], other, ["w"]).effort, "default")
 
     def test_the_web_pages_new_topic_names_its_budgets(self):
-        from covey.app.web_launch import catalog
+        from covey.app.web.web_launch import catalog
         from covey.core.state import write_private_text
         write_private_text(self.ctx.state_dir / "launch-models" / "claude.json", json.dumps({
             "updated_at": time.time(), "models": {
@@ -942,12 +942,12 @@ class MemoryCanvasTest(unittest.TestCase):
         self.assertIn("action: { label: '撤销', onClick: undo }", canvas)  # Moved off the canvas: a notice to undo.
 
     def test_saved_as_one_batch(self):
-        from covey.app import web_memory
+        from covey.app.web import web_memory
         logic = self.read("memoryCanvas.ts")
         self.assertIn("({ v: 43, action: 'batch', keys: [], ops })", logic)
         self.assertIn("batch", web_memory.ACTIONS_V43)
         self.assertEqual(web_memory.BATCH_MAX, 100)
-        self.assertIn('"batch": BATCH_MAX', (REPO / "covey" / "app" / "web_memory.py").read_text(encoding="utf-8"))
+        self.assertIn('"batch": BATCH_MAX', (REPO / "covey" / "app" / "web" / "web_memory.py").read_text(encoding="utf-8"))
 
 
 class AppFeelTest(unittest.TestCase):

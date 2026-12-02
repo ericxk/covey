@@ -1045,42 +1045,42 @@ PROVE_NEW = textwrap.dedent('''\
 
 
 class PatchesTest(unittest.TestCase):
-    MODULES = {"covey", "covey.app", "covey.app.detached", "covey.app.app"}
+    MODULES = {"covey", "covey.app", "covey.app.turns.detached", "covey.app.app"}
     SOURCE = textwrap.dedent('''\
         import importlib
         import unittest
         from unittest import mock
 
-        import covey.app.detached
+        import covey.app.turns.detached
         from covey.app import detached
         from covey.app import detached as other
-        from covey.app.detached import Runner
+        from covey.app.turns.detached import Runner
 
-        TARGET = "covey.app.detached.later"
-        loaded = importlib.import_module("covey.app.detached")
+        TARGET = "covey.app.turns.detached.later"
+        loaded = importlib.import_module("covey.app.turns.detached")
 
 
         class T(unittest.TestCase):
-            @mock.patch("covey.app.detached.alive")
+            @mock.patch("covey.app.turns.detached.alive")
             def test_a(self, alive):
                 with mock.patch("covey.app.app.alive"), mock.patch.object(detached, "live_keys"), \\
                         mock.patch.object(Runner, "start"):
                     mock.patch.multiple(other, ACK=1, WAIT=2)
-                    mock.patch.dict("covey.app.detached.TABLE", {})
-                    setattr(covey.app.detached, "x", 1)
+                    mock.patch.dict("covey.app.turns.detached.TABLE", {})
+                    setattr(covey.app.turns.detached, "x", 1)
                     loaded.y = 2
                     mock.patch(TARGET)
                 for name in ("a", "b"):
                     mock.patch.object(detached, name)
                     setattr(detached, name, 1)
                     mock.patch(f"covey.app.{name}.alive")
-                    mock.patch("covey.app.detached." + name)
+                    mock.patch("covey.app.turns.detached." + name)
                     mock.patch.multiple(detached, **{name: 1})
                     mock.patch("covey.core." + name)
         ''')
 
     def test_each_way_of_patching_a_modules_name_is_listed_and_a_class_attribute_or_another_module_is_not(self):
-        sites = test_map.patch_sites("covey.app.detached", {"tests/test_x.py": self.SOURCE}, self.MODULES)
+        sites = test_map.patch_sites("covey.app.turns.detached", {"tests/test_x.py": self.SOURCE}, self.MODULES)
         self.assertEqual([(line, kind, name, where) for _, line, kind, name, where in sites], [
             (10, "string", "later", "<module>"),
             (15, "patch", "alive", "T.test_a"),
@@ -1093,7 +1093,7 @@ class PatchesTest(unittest.TestCase):
             (25, "dynamic", "name", "T.test_a"),  # Names known at run time only: listed, to be read.
             (26, "dynamic", "name", "T.test_a"),
             (27, "dynamic", "f'covey.app.{name}.alive'", "T.test_a"),
-            (28, "dynamic", "'covey.app.detached.' + name", "T.test_a"),
+            (28, "dynamic", "'covey.app.turns.detached.' + name", "T.test_a"),
             (29, "dynamic", "**{name: 1}", "T.test_a"),
         ])
         self.assertEqual({path for path, *_ in sites}, {"tests/test_x.py"})

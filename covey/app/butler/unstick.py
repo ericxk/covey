@@ -10,7 +10,7 @@ behind it (an unread supplement, ``core/deliveries.py unread_of``; a queued mess
 - after NOTICE_SECONDS, each waiting message gets one line under it that says which turn it waits for and for how long
   it has been quiet (``waiting_words``);
 - after ``hung_seconds`` (COVEY_BUTLER_HUNG_MINUTES, 10 by default; 0 turns this off) the turn is stopped by the Bridge:
-  ``job.hung_stop`` and its stop flag, so it ends failed with HUNG_STATUS (app/worker.py), 检查并继续 offered, never as the
+  ``job.hung_stop`` and its stop flag, so it ends failed with HUNG_STATUS (app/turns/worker.py), 检查并继续 offered, never as the
   owner's stop. What waited then runs as after any end: an unread supplement as a turn of its own (app/steer/steering.py
   requeue_lost), a queued message as the topic's next turn.
 
@@ -62,7 +62,7 @@ def quiet_for(facts, now) -> float | None:
 
 
 def queued_behind(state_dir, job) -> list:
-    """The jobs queued in ``job``'s topic after it (their queued copies, app/detached.py), each {message_id, job_id,
+    """The jobs queued in ``job``'s topic after it (their queued copies, app/turns/detached.py), each {message_id, job_id,
     user_text}; read only."""
     found = []
     try:
@@ -137,7 +137,7 @@ def check(ctx, job, facts, *, reply=None, log=None, now=None) -> bool:
 
 
 def stopped_text(job) -> str:
-    """The stopped turn's status line and words (app/worker.py)."""
+    """The stopped turn's status line and words (app/turns/worker.py)."""
     found = getattr(job, "hung_stop", None) or {}
     minutes = max(1, int(found.get("quiet", 0)) // 60)
     waiting = int(found.get("waiting") or 0)

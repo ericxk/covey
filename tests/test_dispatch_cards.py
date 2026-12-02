@@ -186,7 +186,7 @@ class DispatchCase(UnifiedCase):
         link = mock.patch("covey.app.topic_links.topic_thread_link", return_value=(URL, "thread"))
         link.start()
         self.addCleanup(link.stop)
-        asked = mock.patch("covey.app.answer_cards.ask_url", return_value=ASK_URL)
+        asked = mock.patch("covey.app.turns.answer_cards.ask_url", return_value=ASK_URL)
         self.ask_url = asked.start()
         self.addCleanup(asked.stop)
         self.cards = dispatch_cards.DispatchCards(self.app.runtime, self.app.messenger, self.app.voice, {"claude": "Claude Code"})

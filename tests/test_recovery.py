@@ -8,7 +8,7 @@ import types
 import unittest
 from pathlib import Path
 
-from covey.app.task_controls import TaskControls
+from covey.app.clicks.task_controls import TaskControls
 from covey.core import recovery
 from covey.core.recovery import classify
 

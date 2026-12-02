@@ -95,7 +95,7 @@ class DeskCase(ButlerTopicsCase):
         return data
 
     def notices(self):
-        """The texts the default app's controls sent as messages of their own (app/task_controls.py retired_action)."""
+        """The texts the default app's controls sent as messages of their own (app/clicks/task_controls.py retired_action)."""
         return [c.args[2] for c in self.send.call_args_list]
 
     def setUp_send(self):

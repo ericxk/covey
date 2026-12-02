@@ -101,7 +101,7 @@ SHORT = 6  # Rows are cut to this many options.
 MODEL_ROWS = 24
 NODES, BYTES = CARD_NODES - 10, CARD_BYTES - 2000  # The header is outside.
 NOTE = '只有你能改这张卡；管家按这些设置开话题，自己改不了。'  # A card of its own (gen 286).
-# The web page's old 工作区 page's last line (app/web_settings.py, for a page that still draws it).
+# The web page's old 工作区 page's last line (app/web/web_settings.py, for a page that still draws it).
 WORKSPACE_NOTE = '管家按用途挑工作区。'
 # 新话题's first line: the page preselects every new topic (app/launch/preselection.py, app/butler/butler_topics.py).
 TOPIC_NOTE = '你自己开的、管家开的话题都照这些预选；启动卡上还能改。'
@@ -240,7 +240,7 @@ def wide(setting):
 
 
 def lines(settings_):
-    """``settings_`` as two lines, the web page's (app/web_settings.py rows_of): the model's rows, the others."""
+    """``settings_`` as two lines, the web page's (app/web/web_settings.py rows_of): the model's rows, the others."""
     found = [[s for s in settings_ if s.key in MODEL_KEYS], [s for s in settings_ if s.key not in MODEL_KEYS]]
     return [line for line in found if line]
 
@@ -429,7 +429,7 @@ def config_subtitle(settings, choices, butler_on, lead_on=False):
 
 def subtitle(settings, choices, page):
     """The title bar's line: compaction and the new topics' Harness on a card of its own; the state of the retired page
-    管家 (BUTLER) or 新话题 (any other), as the web page's 新话题 and 管家 still say it (app/web_settings.py)."""
+    管家 (BUTLER) or 新话题 (any other), as the web page's 新话题 and 管家 still say it (app/web/web_settings.py)."""
     defaults = settings.topic_defaults
     if page is None:
         harness = tiers(choices, defaults.harness)[0].get(defaults.harness, defaults.harness or DEFAULT)

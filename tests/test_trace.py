@@ -22,7 +22,7 @@ from support.cards import figures_line, md_text, walk_dicts, panel_title, split_
 from support.fake_lark import FakeCardKit
 from support.world import QuestionFixture, build_claude_app
 
-from covey.app.recovery_cards import recovery_card
+from covey.app.turns.recovery_cards import recovery_card
 from covey.backends.codex.appserver import dispatch_structured_event
 from covey.backends.codex.events import CodexEventAdapter, apply_agent_event
 from covey.cards.streaming import task_details_text
@@ -550,7 +550,7 @@ class StoppedStepsTest(unittest.TestCase):
     def test_a_page_control_of_an_older_card_says_the_card_is_stale(self):
         # A task card sent before one page (dd3ee63, 2026-11-04) has page controls: 旧卡统一回已失效, nothing redrawn.
         from covey.app.card_actions import StaleCard
-        from covey.app.interaction import Interaction
+        from covey.app.clicks.interaction import Interaction
         app = SimpleNamespace(cards=SimpleNamespace(update_record_panel=Mock()), harness=SimpleNamespace(topic_record=Mock()))
         ctx = SimpleNamespace(state_dir=Path("unused"), topic_id="topic")
         for raw in ({"kind": "bridge_trace", "topic_id": "topic", "job_id": 7, "verb": "latest"},
@@ -563,7 +563,7 @@ class StoppedStepsTest(unittest.TestCase):
 
     def test_a_turn_closed_by_a_stop_finishes_its_trace_stopped(self):
         # Codex and dsh send trace_finished as the turn closes, before the worker has the outcome.
-        from covey.app.interaction import Interaction
+        from covey.app.clicks.interaction import Interaction
         from support import make_job
         for cancelled in (True, False):
             job = make_job(tool_trace=self.trace())
@@ -1449,7 +1449,7 @@ class StageNotesFoldTest(unittest.TestCase):
 
 
 class FoldCloseTest(unittest.TestCase):
-    """这一轮中途的汇报 on a relay closes on a click on its text (app/fold_close.py), the owner 2026-11-25."""
+    """这一轮中途的汇报 on a relay closes on a click on its text (app/clicks/fold_close.py), the owner 2026-11-25."""
 
     def relay(self):
         from covey.cards.relay_card import relay_card
@@ -1459,7 +1459,7 @@ class FoldCloseTest(unittest.TestCase):
         return built
 
     def test_the_relay_s_fold_text_is_a_button_and_a_question_copy_s_is_not(self):
-        from covey.app import fold_close
+        from covey.app.clicks import fold_close
         from covey.cards.review import reply_shown
         from covey.core.trace import with_stage_notes
 
@@ -1474,7 +1474,7 @@ class FoldCloseTest(unittest.TestCase):
         self.assertFalse(fold_close.has_fold({"body": {"elements": plain}}))
 
     def test_each_close_takes_a_new_id_of_at_most_20_characters_and_a_second_click_closes_past_both(self):
-        from covey.app import fold_close
+        from covey.app.clicks import fold_close
 
         built = self.relay()
         once = fold_close.closed(built, "relay_reply_s0")
@@ -1495,7 +1495,8 @@ class FoldCloseTest(unittest.TestCase):
         from types import SimpleNamespace
         from unittest import mock
 
-        from covey.app import answer_cards, fold_close
+        from covey.app.clicks import fold_close
+        from covey.app.turns import answer_cards
 
         built = self.relay()
         with tempfile.TemporaryDirectory() as directory:
@@ -1507,12 +1508,12 @@ class FoldCloseTest(unittest.TestCase):
             raw = {"kind": "bridge_fold_close", "fold": "relay_reply_s0"}
             self.assertIsNone(feature.claim(ctx, {}, {"kind": "other"}, True))
             self.assertEqual(feature.claim(ctx, {"message_id": "om_1"}, raw, False), "owner_only")
-            with mock.patch("covey.app.fold_close.after_ack", lambda call: call()):
+            with mock.patch("covey.app.clicks.fold_close.after_ack", lambda call: call()):
                 self.assertEqual(feature.claim(ctx, {"message_id": "om_1"}, raw, True), "fold_close")  # Not kept.
                 messenger.patch_card.assert_not_called()
                 fold_close.remember(state, "om_0", {"body": {"elements": []}}, "job-1")  # No such fold: not kept.
                 self.assertFalse(fold_close.path_of(state, "om_0").exists())
-                # Kept as sent, and again by app/answer_cards.py with its 产物 since written: that copy is the one closed.
+                # Kept as sent, and again by app/turns/answer_cards.py with its 产物 since written: that copy is the one closed.
                 fold_close.remember(state, "om_1", built, "job-1")
                 newer = {**built, "marker": "产物 uploaded"}
                 answer_cards.register(state, "job-1", "relay", "om_1", newer, "done")
@@ -1527,6 +1528,6 @@ class FoldCloseTest(unittest.TestCase):
                              "relay_reply_s1")
             # Feishu refused: nothing kept changes, so the next click closes from the same card.
             messenger.patch_card.return_value = False
-            with mock.patch("covey.app.fold_close.after_ack", lambda call: call()):
+            with mock.patch("covey.app.clicks.fold_close.after_ack", lambda call: call()):
                 feature.claim(ctx, {"message_id": "om_1"}, {**raw, "fold": "relay_reply_s1"}, True)
             self.assertEqual(fold_close._folds(answer_cards.kept_card(state, "job-1", "om_1"))[0]["element_id"], "relay_reply_s1")

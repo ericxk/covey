@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_doctor_panel import NOW, report
 from test_installer import InstallerCase
-from covey.app.doctor_panel import summarize
+from covey.app.panels.doctor_panel import summarize
 from covey.cards.doctor_card import doctor_rows
 from covey.core import claude_retention as retention
 from covey.core.process import service_key

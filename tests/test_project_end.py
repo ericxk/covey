@@ -121,7 +121,7 @@ class SweepTest(LeadAsksCase):
         self.assertEqual(project_end.sweep(self.state, self.app.topics), [])  # Once.
 
     def test_the_ledgers_reconcile_sweeps_before_it_counts(self):
-        from covey.app import owner_ledger
+        from covey.app.panels import owner_ledger
 
         done = self.ended("444444444444", projects.DONE, "做完")
         token = "9" * 16

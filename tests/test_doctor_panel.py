@@ -1,4 +1,4 @@
-"""The 设置 card's 诊断 tab: service/doctor.py's report in a few lines, read-only (app/doctor_panel.py, cards/doctor_card.py)."""
+"""The 设置 card's 诊断 tab: service/doctor.py's report in a few lines, read-only (app/panels/doctor_panel.py, cards/doctor_card.py)."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_settings_hub import HubCase, MEMBER
-from covey.app.doctor_panel import OWNER_ONLY, summarize
+from covey.app.panels.doctor_panel import OWNER_ONLY, summarize
 from covey.cards.doctor_card import doctor_card, doctor_rows
 from covey.cards.elements import CARD_NODES, element_count
 from covey.core.process import service_key

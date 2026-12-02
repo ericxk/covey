@@ -13,7 +13,7 @@ owner's goes when the butler's family (core/butler_tracks.py) has live tasks, an
   slot with the fewest tasks under way, to queue behind it (the topic's FIFO; no new state, the scheduler is not touched).
 - ``fork_options`` and ``parallel_note``, in the task runner of a track's turn (app/butler/butler.py butler_turn): the session
   to fork and where, and what the other tracks are doing now. ``release_pointer``, when the turn ended
-  (app/worker.py): a turn that ended well keeps its session KEEP_SECONDS (``HELD_FILE``), any other forgets it unless it
+  (app/turns/worker.py): a turn that ended well keeps its session KEEP_SECONDS (``HELD_FILE``), any other forgets it unless it
   waits for the owner's answer. While it is kept, a reply quoting the track's answer goes on in it (``Tracks.kept_for``,
   the router's rule 5; a quote with nothing live goes to the track's topic by its alias), and a new request takes that
   track only when no other is free (``pick_slot``); ``settle_session``, when a turn of the track starts, forgets a session
@@ -124,7 +124,7 @@ def others_going(entries, job_id) -> int:
 
 
 def stop_others(runtime, state, chat, topic_id, job_id, *, dispatched=False, now=None) -> int:
-    """``others`` of a stop by a button (app/card_routing.py), 0 when it is none of the butler's: the click is on a
+    """``others`` of a stop by a button (app/clicks/card_routing.py), 0 when it is none of the butler's: the click is on a
     task of the family's topics (``core.track_of``), or on a 派发卡 (``dispatched``: its task is a topic's of its own,
     and the butler's tracks all count). 0 too with 多路并行 or the butler off, as the stop word has no such router
     then. Reads the registry and the job records, no lock held beyond theirs, no request."""
@@ -285,7 +285,7 @@ class Tracks:
         return True
 
     def stop(self, ctx, app, chat, message, decision, entries) -> None:
-        """The stop word's task stops (app/task_controls.py: a queued one is cancelled, a running one asked to stop); the
+        """The stop word's task stops (app/clicks/task_controls.py: a queued one is cancelled, a running one asked to stop); the
         message itself starts nothing and reaches no model. A task in a live task runner is stopped there, by the click
         on its card's 停止 forwarded to the runner as the button does (app/runner_ipc.py ``forward_card_action``, as
         app/proxy/proxy.py ``stop_job``): the runner owns the job, and a stop only set in this Bridge's copy of it reached
@@ -396,7 +396,7 @@ def unasked(decision) -> route.Decision:
     """``decision`` unless it takes a message that quotes no card of the waiting track for that track's answer (the router's
     rule 6, a short message while one track waits, or the small model's merge into it): a track of its own instead (``new``,
     why kept), as the top level's words answer a question of the butler's only when they quote its card (WAVE12 C2, the
-    interaction's own check app/interaction.py ``quotes_card``). Rule 4 (it quotes the waiting track's card) stands."""
+    interaction's own check app/clicks/interaction.py ``quotes_card``). Rule 4 (it quotes the waiting track's card) stands."""
     if decision.action == route.MERGE and decision.answers and decision.why != "4":
         return route.Decision(route.NEW, None, decision.why + "-unquoted")
     return decision
@@ -405,7 +405,7 @@ def unasked(decision) -> route.Decision:
 # -- a track's turn (in the task runner) -------------------------------------------------------------------------------
 
 def quoted_id(event) -> str:
-    """The message ``event`` quotes: its ``parent_id``, which app/card_routing.py has set from ``reply_to`` for a lark-cli
+    """The message ``event`` quotes: its ``parent_id``, which app/clicks/card_routing.py has set from ``reply_to`` for a lark-cli
     that names the reply context (1.0.69 and later, feishu/events.py REPLY_CONTEXT, ``with_parent``) before any route."""
     return str(event.get("parent_id") or "")
 
@@ -443,7 +443,7 @@ def forget(harness, state_dir, topic_id) -> None:
 
 
 def settle_session(ctx, job, sessions, runtime, revision, session_id, now=None):
-    """(revision, session_id) a turn of a track (slot 1..) starts with (app/worker.py ``_start_turn``): a session kept for
+    """(revision, session_id) a turn of a track (slot 1..) starts with (app/turns/worker.py ``_start_turn``): a session kept for
     a reply to its answer goes on within KEEP_SECONDS and is forgotten past it, so the turn forks the butler's again; the
     kept mark goes either way (``release_pointer`` writes it again when this turn ends). A session with no mark (kept
     for the owner's answer to its question) goes on as before; every other topic is not touched."""
@@ -542,7 +542,7 @@ def parallel_note(state_dir, chat, topic_id, now=None) -> str:
 
 
 def release_pointer(ctx, job, harness, runtime, status="", now=None) -> None:
-    """A track's turn ended (not waiting for the owner's answer: the answer's turn continues it, app/worker.py). One
+    """A track's turn ended (not waiting for the owner's answer: the answer's turn continues it, app/turns/worker.py). One
     that ended well (``status`` done) keeps its session KEEP_SECONDS for a reply to its answer (``HELD_FILE``); any
     other, or when the mark cannot be written, forgets it so the next request forks the butler's again. A no-op for
     every other topic."""

@@ -16,9 +16,9 @@ from support import make_job
 from support.records import write_job, write_topic
 from support.world import UnifiedCase
 
-from covey.app import auto_retry
+from covey.app.turns import auto_retry
 from covey.app.project import project_lead, project_loop
-from covey.app.cards import Cards
+from covey.app.clicks.cards import Cards
 from covey.app.project.project_facts import facts
 from covey.app.project.project_loop import ProjectLoop
 from covey.core import butler, failure, placement, projects, quota_hold
@@ -226,10 +226,10 @@ class WakeSourceTest(Loop):
                 self.assertTrue(project_loop.lead_busy(self.state, LEAD))
 
     def test_the_wake_up_does_not_close_the_question_the_lead_waits_on(self):
-        # C4 ①: neither the start of the wake-up's turn (app/runs.py _continue_previous) nor its queueing
-        # (app/task_controls.py acknowledge_waiting_answer) marks the waiting turn answered: both ask answers_questions.
-        from covey.app.runs import Runs
-        from covey.app.task_controls import TaskControls
+        # C4 ①: neither the start of the wake-up's turn (app/turns/runs.py _continue_previous) nor its queueing
+        # (app/clicks/task_controls.py acknowledge_waiting_answer) marks the waiting turn answered: both ask answers_questions.
+        from covey.app.turns.runs import Runs
+        from covey.app.clicks.task_controls import TaskControls
         from covey.core import turn_source
 
         key = self.lead_turn()
@@ -550,7 +550,7 @@ class LimitTest(Loop):
 
     def failed(self, number, ended=NOW + 15, key="", **fields):
         """The lead's turn ``number`` (a wake-up unless ``key`` says otherwise) failed on the rate limit at ``ended``, its
-        automatic retry at the reset an hour on, as app/auto_retry.py schedule_fields writes it (``fields`` change it, a
+        automatic retry at the reset an hour on, as app/turns/auto_retry.py schedule_fields writes it (``fields`` change it, a
         None drops one); its key."""
         key = key or projects.wake_id(PID, number)
         record = {"status": "failed", "failure_code": "rate_limited", "auto_retry_state": "pending", "auto_retry_kind": "rate_limited",
@@ -566,7 +566,7 @@ class LimitTest(Loop):
 
     def down(self, number, ended, key="", why="ValueError: 模型后端尚未登录"):
         """The lead's turn ``number`` (a wake-up unless ``key`` says otherwise) did not start, its Harness's login check
-        failing, as app/job_dispatch.py records it: its record's last write, at ``ended``, is its end. Its key."""
+        failing, as app/turns/job_dispatch.py records it: its record's last write, at ``ended``, is its end. Its key."""
         key = key or projects.wake_id(PID, number)
         with mock.patch("covey.core.jobs.utc_now_iso", return_value=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ended))):
             write_job(self.state, key, topic_id=LEAD, chat_id=CHAT, job_id=number, message_id=key, backend="claude",
@@ -597,7 +597,7 @@ class LimitTest(Loop):
         self.assertEqual((record["wakes"]["count"], record["state"]), (6, projects.ACTIVE))  # Not paused: no pause card.
         self.stop.assert_not_called()
         self.assertEqual({line.split("why=")[1].split()[0] for line in self.logs if "wake held" in line}, {"down"})
-        # The owner was told of the first that did not start; of the tries after it, nothing (app/job_dispatch.py).
+        # The owner was told of the first that did not start; of the tries after it, nothing (app/turns/job_dispatch.py).
         self.assertEqual([project_loop.quiet_start(self.state, self.wake_job(n), now=woken_at[n - 1] + 5)
                           for n in range(1, 7)], [False] + [True] * 5)
         # Every receipt kept, unread.
@@ -704,7 +704,7 @@ class LimitTest(Loop):
         self.assertEqual((record["wakes"]["count"], record["state"]), (1, projects.ACTIVE))  # No wakes-guard pause either.
         self.assertEqual([line for line in self.logs if "wake held" in line],
                          [f"project wake held project={PID[:8]} why=retry until={time.strftime('%H:%M:%S', time.localtime(NOW + HOUR))}"])
-        # The retry stays: no newer task in the topic cancels it as a new message (app/auto_retry.py blocker).
+        # The retry stays: no newer task in the topic cancels it as a new message (app/turns/auto_retry.py blocker).
         jobs = SimpleNamespace(runtime=SimpleNamespace(jobs=SimpleNamespace(topic_jobs=lambda *a: [])))
         records = topic_job_records(self.state, LEAD)
         self.assertEqual(auto_retry.blocker(jobs, find_job_record(self.state, key), records, load_topic(self.state, LEAD)), "")
@@ -749,7 +749,7 @@ class LimitTest(Loop):
         self.receipt()
         self.failed(1, failure_code="server_fault", auto_retry_kind="server_fault", auto_retry_at=NOW + 135)
         self.loop.tick(NOW + 30)
-        # A spent gateway quota is retried by nobody (app/auto_retry.py KINDS): the next wake rests after it.
+        # A spent gateway quota is retried by nobody (app/turns/auto_retry.py KINDS): the next wake rests after it.
         self.failed(2, key="k-quota", failure_code="quota_exhausted", auto_retry_state=None, auto_retry_at=None,
                     auto_retry_kind=None, auto_retry_attempt=None)
         self.loop.tick(NOW + 60)
@@ -1438,7 +1438,7 @@ class SilentTest(DeliverCase):
     def test_the_you_asked_of_a_turn_the_butler_handed_on_opens_the_owners_message(self):
         # project_send's turn ("main-<token>") has no message of the owner's and the lead no thread: its answer's 你问 (and
         # the row's click) opens the message the butler took, from that request's record (core/butler_opened.py).
-        from covey.app import answer_cards
+        from covey.app.turns import answer_cards
         from covey.core.jobs import upsert_job_record
         butler_key = job_key("om_owner", 3)
         upsert_job_record(self.state, butler_key, message_id="om_owner", job_id=3, chat_id=BUTLER_CHAT,
@@ -1464,7 +1464,7 @@ class SilentTest(DeliverCase):
                              message)
 
     def test_a_retry_of_a_leads_turn_an_older_release_showed_a_card_for_gets_none(self):
-        from covey.app.task_controls import TaskControls
+        from covey.app.clicks.task_controls import TaskControls
         controls = TaskControls.__new__(TaskControls)
         controls.harness = SimpleNamespace(name="claude", spec=SimpleNamespace(name="claude", native_default_model=True))
         controls.voice = SimpleNamespace(key=lambda *parts: "-".join(map(str, parts)))
@@ -1479,8 +1479,8 @@ class SilentTest(DeliverCase):
         record = {"key": job_key("main-send1", 7), "job_id": 7, "message_id": "main-send1", "chat_id": BUTLER_CHAT,
                   "topic_id": self.lead_topic, "reply_to_message_id": "", "user_text": "接着迁", "status": "failed",
                   "card_message_id": "om_old_card"}
-        with mock.patch("covey.app.task_controls.strict_recorded_model_settings", return_value=("m", "")), \
-                mock.patch("covey.app.task_controls.recovery_card", return_value={"body": {"elements": []}}):
+        with mock.patch("covey.app.clicks.task_controls.strict_recorded_model_settings", return_value=("m", "")), \
+                mock.patch("covey.app.clicks.task_controls.recovery_card", return_value={"body": {"elements": []}}):
             controls.requeue(dataclasses.replace(self.ctx, topic_id=self.lead_topic, reply_to_message_id=""), BUTLER_CHAT,
                              "auto-retry-7-1", record, automatic=1)
         job = controls.runtime.enqueue_reply_job.call_args.args[0]
@@ -1521,9 +1521,10 @@ class SilentTest(DeliverCase):
         """T954: a wake-up's report went as Markdown with no row, unlike every other speaker's message (docs/ui.md 说话人).
         It is a card in the look of a lead's answer: the lead's row (its picture, 主动来汇报), the note without REPORT_HEAD,
         its T numbers links; the chat list previews REPORT_HEAD and the note; the card is the turn's answer message."""
-        from covey.app import answer_cards, topic_links
+        from covey.app import topic_links
+        from covey.app.turns import answer_cards
         from covey.app.butler import butler_reply
-        from covey.app.turn_delivery import TurnDelivery
+        from covey.app.turns.turn_delivery import TurnDelivery
         from covey.cards.ui import ROW_ID, has_band
 
         member = "c" * 32
@@ -1553,7 +1554,7 @@ class SilentTest(DeliverCase):
                 mock.patch.object(TurnDelivery, "answer_tail", return_value=([], False, None)), \
                 mock.patch.object(answer_cards, "avatar", return_value="img_v3_lead_pic"), \
                 mock.patch.object(topic_links, "link_for", return_value=link_url), \
-                mock.patch("covey.app.turn_delivery.close_streaming_reply_async"):
+                mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"):
             delivery.deliver(None)
             butler_reply.react_end(delivery)
         self.assertEqual(len(sent_calls), 1)
@@ -1673,7 +1674,7 @@ class SilentTest(DeliverCase):
         """``deliver`` of a wake-up turn that asked the owner (project_ask): it waits for his answer, its question card to go
         (``shown``: whether Questions.deliver_checkpoint_questions sent it)."""
         from covey.app.butler import butler_reply
-        from covey.app.turn_delivery import TurnDelivery
+        from covey.app.turns.turn_delivery import TurnDelivery
         from test_butler_quiet import ASK
 
         job.checkpoint_question_deferred = True
@@ -1690,7 +1691,7 @@ class SilentTest(DeliverCase):
         with mock.patch.object(TurnDelivery, "texts", return_value=(reply, reply, False)), \
                 mock.patch.object(TurnDelivery, "ask_block", return_value=ASK), \
                 mock.patch.object(TurnDelivery, "answer_tail", return_value=([], False, None)), \
-                mock.patch("covey.app.turn_delivery.close_streaming_reply_async"):
+                mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"):
             delivery.deliver(None)
             butler_reply.react_end(delivery)
         return delivery

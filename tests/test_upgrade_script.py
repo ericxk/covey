@@ -391,7 +391,7 @@ echo "built $1 $2"
 
 
 class StatusAndWebTests(UpgradeCase):
-    """--status says what an upgrade would do and changes nothing (app/self_upgrade.py reads its last line); an upgrade brings a
+    """--status says what an upgrade would do and changes nothing (app/panels/self_upgrade.py reads its last line); an upgrade brings a
     page build.sh built along and writes <data>/upgrade.json for the page and COVEY_AUTO_UPGRADE (T785)."""
 
     def status(self, *argv):

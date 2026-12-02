@@ -18,7 +18,7 @@ from support.fake_lark import FakeCardKit
 from support.world import UnifiedCase
 from test_projects import Case as ProjectsCase
 
-from covey.app import pins
+from covey.app.panels import pins
 from covey.app.project import project_cards, project_clicks, project_facts
 from covey.app.card_actions import ACTIONS, RETIRED_TEXT
 from covey.cards import project_card as view
@@ -397,7 +397,7 @@ class RefreshTest(CardCase):
         self.assertEqual(len({call.kwargs["key"] for call in self.put.call_args_list}), 2)
 
     def test_the_lead_s_picture_is_had_once_and_is_on_its_speaker_row(self):
-        """B2 (T657): the lead's picture (app/answer_cards.py avatar: uploaded the first time, then kept) on the card's speaker
+        """B2 (T657): the lead's picture (app/turns/answer_cards.py avatar: uploaded the first time, then kept) on the card's speaker
         row, asked for once a project; one not to be had is asked again LINK_RETRY later, the card going with the name alone."""
         calls = []
 
@@ -533,7 +533,7 @@ class FlipTest(CardCase):
         record = self.record()
         self.assertEqual((record["card"]["card_id"], record["card"]["message_id"], record["card"]["generation"]),
                          ("card-1", "om_card1", 1))
-        self.assertEqual(projects.card_message(record), "om_card1")  # The board's pin follows it (app/pins.py aimed).
+        self.assertEqual(projects.card_message(record), "om_card1")  # The board's pin follows it (app/panels/pins.py aimed).
         self.assertEqual(routed_topic(self.state, CHAT, "om_card1"), LEAD)  # A click and a quote go to the lead.
         self.assertEqual(record["card"]["old"]["card_id"], "card-0")
         self.tick(self.age(12) + 2)  # The next look shrinks the old one, on its own sequence.
@@ -937,7 +937,7 @@ class AskCardTest(CardCase):
 
 
 class PinTest(ProjectsCase):
-    """A project is one cell of the board (core/board_read.py groups) and its pin follows the state (app/pins.py aimed)."""
+    """A project is one cell of the board (core/board_read.py groups) and its pin follows the state (app/panels/pins.py aimed)."""
 
     def setUp(self):
         super().setUp()

@@ -7,7 +7,7 @@
   snapshot means it has no such address: nothing is said and it is asked again ABSENT_SECONDS later. Once it has given
   one, a 404 is a failed read like any other (a gateway may answer 404 while its own readings are out of date): the last
   snapshot stays and the page says why, rather than the source leaving the page for hours. One source may say it is the
-  pool behind Claude Code's own login (``claude``): app/quota_failure.py reads it when a Claude turn fails on a limit.
+  pool behind Claude Code's own login (``claude``): app/turns/quota_failure.py reads it when a Claude turn fails on a limit.
 - ``quota-sources.json`` in the data home (``configured``): ``{"sources": [{"id", "kind": "command", "argv": [...],
   "interval", "timeout"}, {"id", "kind": "url", "url": "https://…", "token_file": "/absolute/…", "interval",
   "timeout"}]}``. It names commands to run, so it is read only when it is this user's and nobody else may write it
@@ -73,7 +73,7 @@ class Source:
     timeout: int = TIMEOUT
     title: str = ""
     key: str = dataclasses.field(default="", repr=False)  # A gateway's: the key it knows its caller by (sent, never shown).
-    claude: bool = False  # The pool behind Claude Code's own login (app/quota_failure.py).
+    claude: bool = False  # The pool behind Claude Code's own login (app/turns/quota_failure.py).
 
 
 def enabled(environ=None) -> bool:

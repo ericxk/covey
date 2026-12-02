@@ -8,10 +8,10 @@ reason (cards/question_cards.py CANCEL_REASONS), their cards redrawn, the lead's
 lead's own turn wrote into its checkpoint with project_ask before it ended the project (``spare``) is dropped, so no card comes
 after the end. A lead does not wait for its answers (it is woken again and goes on, app/project/project_loop.py asks_owner) and the
 owner often decides elsewhere (his private chat, the page, a document): nothing else closes such a card, and the 等你 of every
-reader (app/owner_ledger.py) kept it for days after the project was over (T1043).
+reader (app/panels/owner_ledger.py) kept it for days after the project was over (T1043).
 
 ``sweep``: the same for an ended project that still has some (asked under a release before this one, or a Bridge stopped
-between the two steps), from the 等主人的账's 对账 (app/owner_ledger.py Reconcile, its first look 90 s after a start). Nothing is
+between the two steps), from the 等主人的账's 对账 (app/panels/owner_ledger.py Reconcile, its first look 90 s after a start). Nothing is
 read or changed with COVEY_PROJECTS off. Only the Bridge calls these: they redraw cards of other tasks (AGENTS rule 8)."""
 from __future__ import annotations
 
@@ -95,7 +95,7 @@ def put_away(state_dir, record, *, topics=None, app=None, ctx=None, spare="", lo
 
 def drop_ask(state, key) -> bool:
     """What the lead's turn ``key`` asked with project_ask taken out of its checkpoint (its card is made at the turn's end,
-    app/runs.py, after the project ended); whether there was one."""
+    app/turns/runs.py, after the project ended); whether there was one."""
     path = checkpoint_file(Path(state), key)
     if not path.exists():
         return False

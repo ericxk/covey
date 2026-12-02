@@ -129,7 +129,7 @@ def turn_note(ctx, job, access=None) -> str:
     is one or the turn's words ask to tell someone something (``triggered``); what became of the topic's drafts that ended
     lately (core/owner_send.py turn_lines) whenever there are some. '' else, off, or for a turn that may draft none
     (``allowed``: a 代答 topic, the butler's chat, an agent's words, a group member's turn). Never in the owner's words
-    (app/runs.py: a history whose last row is them is told apart again). Read only: a task runner calls it."""
+    (app/turns/runs.py: a history whose last row is them is told apart again). Read only: a task runner calls it."""
     try:
         topic = str(getattr(job, "topic_id", "") or getattr(ctx, "topic_id", "") or "")
         if not enabled() or not topic or allowed(job, ctx, access):
@@ -146,7 +146,7 @@ def turn_note(ctx, job, access=None) -> str:
 
 
 def untaken(ctx, job, prior):
-    """``prior``, the earlier checkpoint a turn is shown (app/runs.py _checkpoint_note), without the ``send_as_owner``
+    """``prior``, the earlier checkpoint a turn is shown (app/turns/runs.py _checkpoint_note), without the ``send_as_owner``
     entries the Bridge took in already (a record of that id in the topic): where they stand is in ``turn_note``, and a
     turn that copies them back as they were only makes a card it never meant (T825). Those never taken in (their turn
     failed) stay. ``prior`` itself when there is nothing to leave out; never raises. Read only: a task runner calls it."""
@@ -553,7 +553,7 @@ class OwnerSend:
 
 
 def collect(gateway, job, ctx) -> None:
-    """After a task's runner exited (app/detached.py, app/job_dispatch.py): its drafts. Nothing without the Bridge's proxy,
+    """After a task's runner exited (app/turns/detached.py, app/turns/job_dispatch.py): its drafts. Nothing without the Bridge's proxy,
     nor for a turn that may draft none (``allowed``, which ``OwnerSend.collect`` asks of its record)."""
     if not turn_source.behavior(job).owner_send:
         return

@@ -17,9 +17,9 @@ from test_dispatch_cards import CHAT
 from test_project_upgrade import UpCase
 
 from covey.app.launch import harness_switch as hs
-from covey.app import web_switch, web_turns
+from covey.app.web import web_switch, web_turns
 from covey.app.project import lead_harness, project_facts
-from covey.app.web_ops import Ops
+from covey.app.web.web_ops import Ops
 from covey.cards import switch_form
 from covey.core import butler, butler_settings, projects
 from covey.core.harness import HarnessCapabilities
@@ -335,7 +335,7 @@ class CardSwitchTest(UpCase):
             self.assertEqual(self.open(click="click-off"), (None, None))
 
     def test_the_web_pages_switch_changes_the_lead_and_keeps_its_workspace(self):
-        from covey.app import web_launch
+        from covey.app.web import web_launch
         ops = Ops(self.env)
         models = {model["key"]: model for model in
                   web_launch.catalog(self.env, self.app.apps["claude"].harness.context, CHAT)["models"]}
@@ -380,7 +380,7 @@ class CardSwitchTest(UpCase):
 
 class CatalogTest(UpCase):
     def test_each_model_on_the_page_says_whether_a_lead_can_run_on_it(self):
-        from covey.app import web_launch
+        from covey.app.web import web_launch
         base = self.app.apps["claude"].harness.context
         found = {model["key"]: model["bridge_tools"] for model in web_launch.catalog(self.env, base, CHAT)["models"]}
         # Every core Harness takes the Bridge's tools (DeepSeek Harness since T700's second round).

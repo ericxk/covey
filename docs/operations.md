@@ -433,7 +433,7 @@ ssh <host> python3 - --state /absolute/path/to/state < scripts/owner_metrics.py 
 | `launch catalog unavailable` | 模型目录读取失败，见[启动卡里缺少某个 Harness 的模型](troubleshooting.md#启动卡里缺少某个-harness-的模型) |
 | `event bus TCP transport stalled` | 事件总线停滞后被替换，见[自动恢复](troubleshooting.md#自动恢复) |
 | `worker <名称> failed` / `maintenance deferred` | 后台线程异常并重建 / 维护出错推迟 |
-| `<isolate> step <模块>.<函数> failed: OSError: Disk quota exceeded` | 后台循环的一步失败：OSError 带上原因（不带路径），别的异常只写类型。写不进（Disk quota exceeded、No space left on device）另记下来，私聊里告诉主人一次（6 小时内最多一次，`app/storage_alerts.py`），`covey_doctor.py` 也说，见[状态目录写不进](troubleshooting.md#状态目录写不进) |
+| `<isolate> step <模块>.<函数> failed: OSError: Disk quota exceeded` | 后台循环的一步失败：OSError 带上原因（不带路径），别的异常只写类型。写不进（Disk quota exceeded、No space left on device）另记下来，私聊里告诉主人一次（6 小时内最多一次，`app/panels/storage_alerts.py`），`covey_doctor.py` 也说，见[状态目录写不进](troubleshooting.md#状态目录写不进) |
 | `slow <什么> <文件>: N s so far, at <调用栈>[; syscall <系统调用>][; wchan <内核函数>][; kernel at <内核栈>]` / `slow <什么> <文件> ended after N s` | 一次等锁、持锁或读盘超过 2 秒（`core/storage_watch.py`：`LOCK`、记录和卡片的文件锁；记录索引追赶的查目录、列目录、查和读 `.journal`、`.index`，记录的查文件、读记录；`topic.json` 等经 `read_json` 的读文件，`traces/` 过程记录的查文件和读文件，网页同步查话题文件），记一次调用栈（最内层 8 帧都不在 Covey 代码里时，末尾接 `← … ←` 和最近的一帧 Covey 代码）；Linux 上同时记这个线程在内核里卡在哪：正在做的系统调用（`/proc/self/task/<线程>/syscall`，如 `openat`、`getdents64`、`statx`，不是 x86_64 时写编号）、`wchan`（有的内核对睡着的线程也只给 `0`，这时不写）、内核栈（要 `CAP_SYS_ADMIN` 才读得到，读不到就不写）。它结束时再记一行 `ended after`，是一共用了多久。`covey_doctor.py` 说最近 6 小时有几次、最长多久 |
 | `backend startup failed job=#N harness=<名字>: <类型>: <原文>` | 后端启动检查或启动失败，原文经脱敏、截到 160 字；卡上同样写“后端初始化失败：<类型>: <原文>” |
 | `backend startup notice held job=#N: …` | 专项负责人的唤醒轮后端没起来，它前一轮也没起来：不再回“后端暂不可用”、不发恢复卡，巡检隔 1、3、10 分钟再叫醒试（见[架构 · 专项护栏](architecture.md)） |
@@ -550,7 +550,7 @@ python3 -B bin/covey_maintenance.py --restore /absolute/bridge-NNN.tar.gz --dest
 
 ## 内存看门狗
 
-防止搜索命令吃满机器内存：一个递归遍历 NAS 的 `rg --files` 能在几分钟内占到上百 GiB。看门狗是 `covey/service/memguard.py`，只用标准库，告警由 Bridge 的 `app/memguard_alerts.py` 发。
+防止搜索命令吃满机器内存：一个递归遍历 NAS 的 `rg --files` 能在几分钟内占到上百 GiB。看门狗是 `covey/service/memguard.py`，只用标准库，告警由 Bridge 的 `app/panels/memguard_alerts.py` 发。
 
 - 看门狗是事后兜底；事前有[主目录搜索垫片](harnesses.md#执行权限)：`<数据根>/bin` 里的 `rg`、`find`、`fd`、`du`、`tree`、`grep -r`、`ls -R` 在每个本机 Harness 进程里拒绝不限深度地递归搜整个主目录（出错放行，程序自己递归的拦不住）。
 - `enable` 把它复制到本地盘（`~/.local/libexec/lark-bridge/memguard.py`）后从那里运行，NAS 卡住时照常工作。

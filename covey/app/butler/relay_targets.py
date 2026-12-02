@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from covey.app import answer_cards
+from covey.app.turns import answer_cards
 from covey.cards.relay_card import WAITING
 from covey.core import butler_opened, placement, projects, turn_source
 from covey.core.jobs import find_job_record, job_field, job_key, topic_job_records
@@ -106,7 +106,7 @@ def butler_job_owner_message(state_dir, butler_job_key) -> str:
     when its record is gone or names no Feishu message. That job's own only, never one up its hand-ons
     (``relay_quote`` follows them): a lead's turn the butler handed on answers no message of the owner's itself. Whatever a
     lead's turn answers, the topics it opens hang under none (app/butler/butler_topics.py place) and what it hands them is its
-    own words (app/butler/butler_topics.py handed, app/web_said.py); the conclusions of what it handed on while the owner was there
+    own words (app/butler/butler_topics.py handed, app/web/web_said.py); the conclusions of what it handed on while the owner was there
     still come back quoting his message (``awaited_target``)."""
     return _owner_message(find_job_record(Path(state_dir), str(butler_job_key or "")) or {})
 
@@ -209,7 +209,7 @@ def relays(state_dir, topic_id, chat) -> bool:
 
 def web_root(state_dir, topic_id, chat=""):
     """(the request, the topic card, its chat) of a topic the owner opened on the web page in ``chat``
-    (app/web_launch.py: topic.json's ``origin.kind`` "web", ``origin.request`` "web-<op id>"), its topic card at the top
+    (app/web/web_launch.py: topic.json's ``origin.kind`` "web", ``origin.request`` "web-<op id>"), its topic card at the top
     level as a topic the butler opens at once has; None for any other topic, or one whose topic.json cannot be read.
     Reads topic.json without a lock (rule 2)."""
     try:
@@ -259,7 +259,7 @@ def area_target(state_dir, topic_id, chat=""):
 
 
 def ask_for(state_dir, job, target, profile=None, *, at="", log=None, doing="about"):
-    """The "你问"/"你答" block of the topic turn ``job`` its relay or question copy carries (app/answer_cards.py
+    """The "你问"/"你答" block of the topic turn ``job`` its relay or question copy carries (app/turns/answer_cards.py
     asked): the words of the owner's message the butler took it from (its job record, target ``main_key``, or the one
     that job was handed on from, ``_asker``), or,
     for a turn the owner started in the topic (kind "follow"), the turn's own words; None when it cannot be told.
@@ -270,7 +270,7 @@ def ask_for(state_dir, job, target, profile=None, *, at="", log=None, doing="abo
         record = None
         if target.get("kind") != "follow" and target.get("main_key"):
             record = _asker(state_dir, target["main_key"])
-        from covey.app.answer_cards import turn_messages
+        from covey.app.turns.answer_cards import turn_messages
 
         return answer_cards.asked(state_dir, record or job, profile=profile, log=log, doing=doing,
                                   topic_id=str(target.get("topic_id") or job_field(job, "topic_id") or ""),

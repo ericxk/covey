@@ -16,7 +16,7 @@ from support.fake_backends import FakeBackend
 from support.records import write_job, write_topic
 from support.world import harness_app
 
-from covey.app import answer_cards
+from covey.app.turns import answer_cards
 from covey.app.memory import memory_collect, memory_turn
 from covey.app.card_actions import ACTIONS
 from covey.app.prompts import (MEMORY_FIX_RULE, MEMORY_HEAD, MEMORY_LAYER_RULES, MEMORY_RULES, RULES_HEAD, memory_block,

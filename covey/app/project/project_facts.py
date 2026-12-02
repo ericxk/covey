@@ -208,7 +208,7 @@ def memory_counts(state_dir, project_id) -> tuple:
 
 def memory_url(project_id="") -> str:
     """The web page's 记忆, at the project's group (``scope`` p:<id>); '' without the web page or when it cannot be read."""
-    from covey.app import web_memory
+    from covey.app.web import web_memory
 
     try:
         return web_memory.center_url(scope=f"p:{project_id}" if project_id else "")
@@ -265,7 +265,7 @@ def standing(state_dir, record, now, members) -> tuple:
 def checkpoint_next(found) -> str:
     """The ``next_step`` a checkpoint (``found``, core/checkpoint.py read_checkpoint's) says, on one line, at most NEXT_STEP
     characters; '' for none, the seed's (core/turn_words.py SEED_NEXT) and "无" (the web page's progress reads it the same way,
-    app/web_collect.py checkpoint_fields)."""
+    app/web/web_collect.py checkpoint_fields)."""
     step = " ".join(str((found or {}).get("next_step") or "").split())
     if not step or step == turn_words.SEED_NEXT or re.fullmatch(r"(无|没有|暂无)[。.]?", step):
         return ""

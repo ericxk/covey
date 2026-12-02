@@ -38,7 +38,7 @@ class Row:
     # A reply to the owner's message at the top level (True) or in its thread (False); None: Traits.top_level
     # (app/butler/butler.py Butler.configure).
     reply_top_level: bool | None
-    answer: str  # The verified reply sent on its own, not on the task card (app/turn_delivery.py TurnDelivery.send).
+    answer: str  # The verified reply sent on its own, not on the task card (app/turns/turn_delivery.py TurnDelivery.send).
     # When the reply is the task card's body (app/butler/butler_reply.py answers_in_place): ROUTES only when the turn opened
     # or handed on to topics; "" never (Traits.answers_in_place False).
     answer_on_card: str
@@ -46,23 +46,23 @@ class Row:
     stop: str  # A stopped or failed turn's relay; NONE none (the butler's card lists its supplements).
     question_copy: str  # A waiting turn's question cards copied to the top level (app/questions/question_display.py mirror).
     ask_block: bool  # A new top-level message carries the "你问" link to the message it answers.
-    # Its status card is pinned on the board when it has a thread (app/status_cards.py); else its turn's own card:
-    # the question card, the task card, a 话题区's answer card in its thread once done (app/pins.py ``aimed``).
+    # Its status card is pinned on the board when it has a thread (app/panels/status_cards.py); else its turn's own card:
+    # the question card, the task card, a 话题区's answer card in its thread once done (app/panels/pins.py ``aimed``).
     status_card: bool
     # The answer card sent on its own in the turn's thread leads with the turn's status, T number and title, and its
-    # task card then keeps no 结论 lead (app/turn_delivery.py TurnDelivery ``answer_head``), in the owner's
+    # task card then keeps no 结论 lead (app/turns/turn_delivery.py TurnDelivery ``answer_head``), in the owner's
     # private chat only (TurnDelivery ``headed``: a group's topic has this row too, its cards as before): its answer card
     # is the turn's result and the board's Pin.
     answer_head: bool = False
     # The butler's turn opens no thread of its own: its task card goes out only once
-    # it has run butler.CARD_AFTER seconds (app/cards.py Cards.reveal), the owner's message gets a reaction
+    # it has run butler.CARD_AFTER seconds (app/clicks/cards.py Cards.reveal), the owner's message gets a reaction
     # instead (app/butler_reactions.py: OnIt, then DONE, Get or CrossMark), a turn that only handed work on to topics
     # sends no answer of its own, a failed or refused one a short top-level notice, its question cards go to the top
     # level (an answer's continuation, ``quiet``, too: no thread under the question card, no reaction), and
-    # its "你问" links open the owner's message in the chat, not a thread (app/answer_cards.py ask_link chat_place).
+    # its "你问" links open the owner's message in the chat, not a thread (app/turns/answer_cards.py ask_link chat_place).
     quiet: bool = False
     # Its task card (the process card): THREAD in the turn's context's reply target (a quiet turn's once it has run
-    # butler.CARD_AFTER seconds, app/cards.py Cards.reveal); NONE never, whatever started the turn, and every turn of
+    # butler.CARD_AFTER seconds, app/clicks/cards.py Cards.reveal); NONE never, whatever started the turn, and every turn of
     # such a row is quiet (``quiet``): what reaches the owner is the answer, a report or a turn that did not end
     # well, each a message of its own (``answer``, app/butler/quiet_delivery.py).
     task_card: str = THREAD
@@ -142,7 +142,7 @@ CONTINUATION = "answer-"
 
 def owner_message(job) -> str:
     """The owner's message ``job`` (a job, or its record) answers: its ``reaction_message`` (a quiet turn's retry or
-    resume, app/task_controls.py requeue), else its own message id. Never raises."""
+    resume, app/clicks/task_controls.py requeue), else its own message id. Never raises."""
     try:
         return str(job_field(job, "reaction_message") or job_field(job, "message_id") or "")
     except Exception:  # noqa: BLE001 - none

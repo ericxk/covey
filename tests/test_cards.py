@@ -28,18 +28,19 @@ from support.clock import FakeClock
 from support.fake_lark import FakeCardKit
 from support.world import TopicFixture, UnifiedCase
 
-from covey.app import card_lanes, runner_ipc, task_card
-from covey.app import cards as cards_module
+from covey.app import card_lanes, runner_ipc
+from covey.app.clicks import task_card
+from covey.app.clicks import cards as cards_module
 from covey.core.trace import ToolTrace
 from covey.feishu import events as feishu_events
-from covey.app.cards import Cards
+from covey.app.clicks.cards import Cards
 from covey.app.runtime import Runtime
 from covey.app.unified import UnifiedBridgeApp
 from covey.cards.artifact_panels import artifact_panel
 from covey.app.card_actions import BOT_ONLY, action_label
 from covey.app.card_lanes import CardLanes
 from covey.app.card_queue import CardActionQueue
-from covey.app.runner_spawn import dump_job, load_job
+from covey.app.turns.runner_spawn import dump_job, load_job
 from covey.cards.topic_actions import topic_panel
 from covey.app.launch.switch_handoff import switch_panel
 from covey.cards.switch_form import build_switch_card
@@ -49,8 +50,8 @@ from covey.feishu.events import ConsumerHealth
 from covey.feishu.messenger import Messenger
 from covey.cards.held_note import note_card
 from covey.app.launch.launch import build_launch_card
-from covey.app.task_card import StreamingReply, bind_record
-from covey.app.recovery_cards import recovery_card
+from covey.app.clicks.task_card import StreamingReply, bind_record
+from covey.app.turns.recovery_cards import recovery_card
 from covey.cards.directory import directory_card
 from covey.cards.launch_receipt import build_preparing_card, build_receipt_card
 from covey.cards.proxy_panel import expired_card, proxy_panel_card
@@ -213,7 +214,7 @@ def sample_cards(work=None):
             "id": "0" * 32, "reply": "收到 哥\n**这两条** 挺到位的", "reason": "网页端未登录", "messages": []}, "赵六")
            for state in ("failed", "again", "resending", "sent", "uncertain", "void", "dropped")},
     }
-    from covey.app.welcome import EXAMPLES, TOPIC_EXAMPLES
+    from covey.app.panels.welcome import EXAMPLES, TOPIC_EXAMPLES
     from covey.cards.welcome import NO_CLAUDE, SENT, welcome_card
     welcome = {"host": "devbox", "harnesses": ["Codex"], "down": [["Codex", "没登录"]], "workspace": "work",
                "workdir": str(work), "butler": "", "examples": list(EXAMPLES), "tried": {"1": {"state": SENT}}}
@@ -536,7 +537,7 @@ class TaskCardResendTests(unittest.TestCase):
     def test_at_most_three_times_a_minute_apart(self):
         job = self.job()
         clock = [1000.0]
-        with mock.patch("covey.app.cards.time.monotonic", side_effect=lambda: clock[0]):
+        with mock.patch("covey.app.clicks.cards.time.monotonic", side_effect=lambda: clock[0]):
             for _ in range(5):
                 self.assertFalse(self.cards.update_card_activity(self.ctx, job, "x"))
             self.assertEqual(self.cards.create_streaming_reply.call_count, 1)
@@ -546,7 +547,7 @@ class TaskCardResendTests(unittest.TestCase):
         self.assertEqual(self.cards.create_streaming_reply.call_count, cards_module.CARD_RESENDS)
 
     def test_a_card_not_sent_marks_the_job_and_its_task_runner_gets_the_mark(self):
-        from covey.app import runner_spawn
+        from covey.app.turns import runner_spawn
         cards = Cards.__new__(Cards)
         cards.runtime, cards.streaming, cards.card_facts = mock.Mock(), True, mock.Mock()
         cards.stream = mock.Mock()
@@ -1220,10 +1221,10 @@ class CardActionTableTest(unittest.TestCase):
 
     def test_job_starting_kinds_stay_with_the_bot(self):
         # bridge_question_skip: the Bridge hands the answer on to a runner that waits for it (forward_answer).
-        # bridge_fork, bridge_compact: retired buttons on older cards, answered here (app/task_controls.py retired_action).
+        # bridge_fork, bridge_compact: retired buttons on older cards, answered here (app/clicks/task_controls.py retired_action).
         # bridge_project_triage_wrong, _fix, bridge_revisit_hint, bridge_board_seen, _revisit_cancel, _project_go, _recover: retired
         # buttons (T898), answered here and never forwarded to a task runner, which an older release might still run them in.
-        # bridge_job_look: 看看 looks at the task runner from outside (app/stuck_check.py), which may be the stuck one.
+        # bridge_job_look: 看看 looks at the task runner from outside (app/turns/stuck_check.py), which may be the stuck one.
         # bridge_question_ask: 先问一句 queues the topic's turn or a supplement of its running task (app/questions/questions.py).
         self.assertEqual(BOT_ONLY - set(extensions.card_kinds()), {"bridge_job_retry", "bridge_fork", "bridge_compact", "bridge_steer_requeue",
                                     "bridge_note", "bridge_job_retry_cancel", "bridge_question_skip", "bridge_question_ask",

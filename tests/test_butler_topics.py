@@ -84,7 +84,7 @@ class HomeStartTest(ButlerTopicsCase):
         # And the home it starts in (A2, DESIGN 6.5); no home.json then, so no template recorded.
         self.assertEqual(topic["home"], topic["workdir"])
         self.assertNotIn("runs_template", topic)
-        from covey.app import home_turn
+        from covey.app.turns import home_turn
         from covey.core import home
         home.write(self.ctx.state_dir, home.HomeConfig())
         ctx = SimpleNamespace(state_dir=Path(self.ctx.state_dir), topic_id=answer["data"]["topic_id"], default_workdir=self.work)
@@ -856,7 +856,7 @@ class HandoffTest(ButlerTopicsCase):
 
     def test_the_line_in_the_topics_thread_opens_the_owners_message_in_the_chat(self):
         # The owner, 2026-11-10 17:59: 话题里那条管家转来的消息，点了跳回聊天区原来那条 (it was text, no link).
-        from covey.app import answer_cards
+        from covey.app.turns import answer_cards
         upsert_job_record(self.ctx.state_dir, "main-job", message_id="om_owner")
         data = self.start("open")["data"]
         job = self.job("open")
@@ -888,7 +888,7 @@ class HandoffTest(ButlerTopicsCase):
     def test_the_lines_card_keeps_the_owners_line_breaks_and_puts_the_attachments_on_a_line_of_their_own(self):
         # 2026-11-22 (T651): the card read "看看昨晚的失败\\n附件：图片 1 张" with the "\\n" as written: the owner's words and
         # their 附件 line were escaped as one line (cards/answer_card.py literal_lines).
-        from covey.app import answer_cards
+        from covey.app.turns import answer_cards
         from covey.core.text import literal
         upsert_job_record(self.ctx.state_dir, "main-job", message_id="om_owner")
         data = self.start("open")["data"]

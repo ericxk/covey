@@ -5,7 +5,7 @@ from support import make_job
 from support.records import saved, state_dir
 from covey.backends.codex.usage import CodexTurnUsage
 from support.cards import figures_line, trace_panel
-from covey.app.interaction import Interaction
+from covey.app.clicks.interaction import Interaction
 from covey.core.trace import ToolTrace
 
 class InputTokensTest(unittest.TestCase):

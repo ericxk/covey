@@ -11,7 +11,7 @@ from support.records import saved, state_dir
 from support.cards import figures_line, panel_title, trace_panel
 from covey.core.trace import ToolTrace
 from covey.core.ttft import elapsed, codex_marker
-from covey.app.interaction import Interaction
+from covey.app.clicks.interaction import Interaction
 from covey.backends.codex.rpc import AppServer
 
 

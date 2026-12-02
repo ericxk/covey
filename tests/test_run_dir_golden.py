@@ -2,8 +2,8 @@
 
 Every release's Bridge reads what every other release's runner writes, and back (AGENTS.md rule 10), so
 the file names, JSON keys, file modes, op ids, message formats and ack semantics of core/run_dir.py,
-and of the handoff, runner, wake and queued files app/runner_spawn.py, app/runner_ipc.py and
-app/detached.py write through it, never change by accident. ``record`` drives them on fixed inputs with time and randomness pinned; the test compares the
+and of the handoff, runner, wake and queued files app/turns/runner_spawn.py, app/runner_ipc.py and
+app/turns/detached.py write through it, never change by accident. ``record`` drives them on fixed inputs with time and randomness pinned; the test compares the
 result with the golden file. A deliberate protocol change: regenerate it with
 ``GOLDEN_RUN_DIR=update python3 -B -m unittest discover -s tests -p test_run_dir_golden.py``, review the diff, and run
 scripts/cross_release.py against the live release (docs/testing.md).
@@ -25,7 +25,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import REPO, make_context, make_job
-from covey.app import detached, runner_ipc, runner_spawn
+from covey.app import runner_ipc
+from covey.app.turns import detached, runner_spawn
 from covey.core import deliveries, run_dir as rd
 from covey.core.state import write_json
 from covey.core.steer import SteerNotReady, SteerRefused

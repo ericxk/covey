@@ -19,7 +19,7 @@ from support.world import UnifiedCase
 from covey.app.project import project_facts
 from covey.app.memory import memory_collect
 from covey.app.card_actions import ACTIONS, MEMORY_RETIRED
-from covey.app.digest import ZONE, Digest, review_view
+from covey.app.panels.digest import ZONE, Digest, review_view
 from covey.cards import answer_card as cards
 from covey.cards.digest import digest_card, digest_text
 from covey.cards.project_card import memory_line
@@ -272,7 +272,7 @@ class DigestReviewTests(unittest.TestCase):
 
     def test_the_memory_off_has_no_line(self):
         with mock.patch.dict("os.environ", {"COVEY_MEMORY": "0"}), \
-                mock.patch("covey.app.web_memory.overview", return_value={"counts": {"pending": 2}}) as overview:
+                mock.patch("covey.app.web.web_memory.overview", return_value={"counts": {"pending": 2}}) as overview:
             self.assertEqual(review_view("state"), {})
         overview.assert_not_called()
 
@@ -291,12 +291,12 @@ class DigestReviewTests(unittest.TestCase):
 
     def test_review_view_reads_the_overview_and_is_empty_when_it_fails(self):
         with mock.patch("covey.core.web_sync.page_url", return_value=URL), \
-                mock.patch("covey.app.web_memory.overview", return_value={"counts": {"pending": 2}}):
+                mock.patch("covey.app.web.web_memory.overview", return_value={"counts": {"pending": 2}}):
             self.assertEqual(review_view("state"), {"review": {"pending": 2, "url": URL + "/settings/memory"}})
-        with mock.patch("covey.app.web_memory.overview", return_value={"counts": {"pending": 0}}):
+        with mock.patch("covey.app.web.web_memory.overview", return_value={"counts": {"pending": 0}}):
             self.assertEqual(review_view("state"), {})
         logs = []
-        with mock.patch("covey.app.web_memory.overview", side_effect=OSError("nfs")):
+        with mock.patch("covey.app.web.web_memory.overview", side_effect=OSError("nfs")):
             self.assertEqual(review_view("state", logs.append), {})
         self.assertEqual(logs, ["digest review count unreadable: OSError"])
 
@@ -323,14 +323,14 @@ class DigestTickTests(test_digest.Records, unittest.TestCase):
 
     def test_a_digest_that_goes_out_has_the_line_and_one_that_cannot_read_the_memory_goes_out_without_it(self):
         with mock.patch("covey.core.web_sync.page_url", return_value=URL), \
-                mock.patch("covey.app.web_memory.overview", return_value={"counts": {"pending": 2}}):
+                mock.patch("covey.app.web.web_memory.overview", return_value={"counts": {"pending": 2}}):
             self.feature.tick(self.ctx, self.times, now=self.slot + 5)
         self.assertIn("记忆：待审核 2 条 · [去网页处理](" + URL + "/settings/memory)", text_of(self.messenger.sends[0]["card"]))
         self.assertIn("记忆：待审核 2 条", self.messenger.sends[0]["text"])
         self.assertEqual(self.messenger.sends[0]["card"]["body"]["elements"].count(None), 0)
 
     def test_an_unreadable_memory_leaves_the_line_out_and_the_digest_still_goes(self):
-        with mock.patch("covey.app.web_memory.overview", side_effect=OSError("nfs")):
+        with mock.patch("covey.app.web.web_memory.overview", side_effect=OSError("nfs")):
             self.feature.tick(self.ctx, self.times, now=self.slot + 5)
         self.assertEqual(len(self.messenger.sends), 1)
         self.assertNotIn("待审核", text_of(self.messenger.sends[0]["card"]))

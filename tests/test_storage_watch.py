@@ -1,4 +1,4 @@
-"""core/storage_watch.py, app/storage_alerts.py and the diagnostics' lines (T784): a write refused for want of space is
+"""core/storage_watch.py, app/panels/storage_alerts.py and the diagnostics' lines (T784): a write refused for want of space is
 kept, told once and said by the doctor; a lock or a record read that hangs has its stack logged once."""
 import errno
 import json
@@ -14,9 +14,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from covey.app import storage_alerts
-from covey.app.storage_alerts import StorageAlerts, alert_text
-from covey.app import web_collect
+from covey.app.panels import storage_alerts
+from covey.app.panels.storage_alerts import StorageAlerts, alert_text
+from covey.app.web import web_collect
 from covey.core import locks, loops, state, storage_watch, trace_store
 from covey.core import store as store_module
 from covey.service import doctor_words

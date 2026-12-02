@@ -1,6 +1,6 @@
 """置顶 on the web workbench (data contract v59): core/topic_pins.py keeps the owner's pinned topics, the page's ``topic_pin``
-operation pins and unpins one (app/web_ops.py), its item's ``pinned_at`` goes up with the ack (app/web_sync.py PATCHES) and in
-every build after (app/web_collect.py), and a pinned topic stays on the page however long it has been quiet."""
+operation pins and unpins one (app/web/web_ops.py), its item's ``pinned_at`` goes up with the ack (app/web/web_sync.py PATCHES) and in
+every build after (app/web/web_collect.py), and a pinned topic stays on the page however long it has been quiet."""
 from __future__ import annotations
 
 import datetime
@@ -9,7 +9,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from covey.app.web_sync import WebSync
+from covey.app.web.web_sync import WebSync
 from covey.core import http_upstream, topic_pins
 from covey.core.jobs import job_file
 from covey.core.state import write_private_text
@@ -167,7 +167,7 @@ class PinOpTest(WebCase):
         self.assertIn({"type": "topic", "key": OTHER}, deleted)
 
     def test_the_page_is_told_it_can_pin(self):
-        from covey.app.web_settings import page_ops
+        from covey.app.web.web_settings import page_ops
         self.assertIn("topic_pin", page_ops(self.state))
 
 
@@ -236,5 +236,5 @@ class RenameTest(WebCase):
         self.assertEqual(topics.topic_title(self.state, TOPIC), "整理账单")
 
     def test_the_page_is_told_it_can_rename(self):
-        from covey.app.web_settings import page_ops
+        from covey.app.web.web_settings import page_ops
         self.assertIn("topic_rename", page_ops(self.state))

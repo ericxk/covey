@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import REPO, make_context, make_job
-from covey.app import tool_limits
+from covey.app.turns import tool_limits
 from covey.app.collab import collab_channel
 from covey.backends.claude import argv as claude_argv
 from covey.backends.claude.bridge import ClaudeBackend
@@ -33,7 +33,7 @@ def asked():
 
 
 class LimitTest(unittest.TestCase):
-    """app/tool_limits.py: CONSULT, then PROXY, the strictest of several; no READ since 群成员只读 was taken out."""
+    """app/turns/tool_limits.py: CONSULT, then PROXY, the strictest of several; no READ since 群成员只读 was taken out."""
 
     def access(self, read=False):
         return SimpleNamespace(read_only=lambda chat, sender: read)

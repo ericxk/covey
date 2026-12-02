@@ -13,7 +13,7 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
 
-import covey.app.sessions as sessions
+import covey.app.turns.sessions as sessions
 import covey.core.session_guard as guards
 from covey.core.session_state import capture_session_state
 from covey.backends.claude.bridge import CLAUDE_SPEC, ClaudeBackend

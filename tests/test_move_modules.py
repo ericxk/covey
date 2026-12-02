@@ -205,6 +205,26 @@ class CheckoutTests(unittest.TestCase):
         self.assertIn("late.py:1: from covey.app import proxy_send", out.getvalue())
         self.assertEqual((self.root / "late.py").read_text(), "from covey.app.send import proxy_send\n")
 
+    def test_rewrite_does_not_count_a_subpackage_named_like_its_module_as_an_old_path(self):
+        # covey.app.proxy is the subpackage once app/proxy.py moved into it: a patch on one of its modules named at run
+        # time (f"covey.app.proxy.{name}.x") is by the new path, not one the rewrite left by the old.
+        self.assertEqual(self.run_move({"proxy": "proxy", "proxy_send": "proxy"})[0], 0)
+        (self.root / "tests" / "test_y.py").write_text(textwrap.dedent("""\
+            from unittest import mock
+
+
+            class T:
+                def test_b(self):
+                    for name in ("proxy", "proxy_send"):
+                        mock.patch(f"covey.app.proxy.{name}.subprocess")
+            """))
+        subprocess.run(["git", "-C", str(self.root), "add", "tests/test_y.py"], check=True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = mm.main(["rewrite", "--root", str(self.root), "--moved", str(self.root / "covey" / "app" / "old_paths.py")])
+        self.assertNotIn("still by the old path", out.getvalue())
+        self.assertEqual(code, 0, out.getvalue())
+
     def test_a_subpackage_may_not_hide_a_module_that_stays(self):
         with self.assertRaisesRegex(SystemExit, "would hide app/proxy.py"):
             self.run_move({"proxy_send": "proxy"})
@@ -221,9 +241,9 @@ class CheckoutTests(unittest.TestCase):
 
 class ThisCheckoutTests(unittest.TestCase):
     # Left as they were on purpose: core/ modules an extension's isolated interpreter imports, which no wave changes;
-    # their descriptions and comments still name app/proxy.py, app/unstick.py and the like. Rewrite them when they
-    # next change.
-    UNCHANGED = ["covey/core/extensions.py", "covey/core/result.py", "covey/core/steer.py"]
+    # their descriptions and comments still name app/proxy.py, app/unstick.py, app/policy_retry.py and the like.
+    # Rewrite them when they next change.
+    UNCHANGED = ["covey/core/extensions.py", "covey/core/model_policy.py", "covey/core/result.py", "covey/core/steer.py"]
 
     def test_nothing_in_this_checkout_names_a_moved_module_by_its_old_path(self):
         left = mm.leftovers(REPO, mm.read_moved(), keep=self.UNCHANGED)

@@ -28,20 +28,20 @@ from support.records import write_job, run_files, write_topic
 
 import covey.backends.claude.bridge as claude
 from covey.core import extensions, migrate
-from covey.app.group_menu import KIND as GROUP_MENU_KIND
+from covey.app.panels.group_menu import KIND as GROUP_MENU_KIND
 from covey.app.questions.questions import recover_question_delivery
-from covey.app import outbox
+from covey.app.turns import outbox
 from covey.app.memory import rules_sent
 from covey.app.app import BridgeApp
 from covey.app.availability import observe, snapshot
 from covey.app.card_actions import ACTIONS
-from covey.app.detached import queued_path, restart_blockers
+from covey.app.turns.detached import queued_path, restart_blockers
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.cards.review import FOLD_CLOSE_KIND
 from covey.app.launch_models import available_models
 from covey.app.harnesses import components
 from covey.app.prompts import resume_reminders
-from covey.app.sessions import SYSTEM_RULES_DIR, mark_system_rules, started_with_system_rules
+from covey.app.turns.sessions import SYSTEM_RULES_DIR, mark_system_rules, started_with_system_rules
 from covey.app.topics import RetiredHarness, retired_notice
 from covey.app.unified import UnifiedBridgeApp
 from covey.backends.claude.bridge import CLAUDE_SPEC, ClaudeBackend
@@ -395,7 +395,7 @@ class TwoStagePromptTest(unittest.TestCase):
         app.runs.generate_reply_for_worker(ctx, job, sid, None)
         for claimed in job.native_session_claims:  # Settled as the worker does, so the next turn may resume it.
             finish_native_session(ctx, CLAUDE_SPEC.name, claimed, job.bridge_run_id, True)
-        rules_sent.settle(ctx, job, "done")  # As app/worker.py does: what the session has of its system-level rules.
+        rules_sent.settle(ctx, job, "done")  # As app/turns/worker.py does: what the session has of its system-level rules.
         return backend.prompts[-1], job.checkpoint_path
 
     def test_a_backend_with_a_system_channel_gets_the_rules_there_on_every_turn(self) -> None:
@@ -794,8 +794,8 @@ class RetiredHarnessTests(unittest.TestCase):
             'status': 'pending', 'native_live_question': True, 'request_id': 'que_1', 'questions': [],
             'live_question_proof': {'version': 1, 'backend': GONE}}))
         is_live = lambda d, **_: Path(d).name == live.name
-        with mock.patch('covey.app.detached.alive', side_effect=is_live), \
-                mock.patch('covey.app.detached.here', side_effect=is_live):
+        with mock.patch('covey.app.turns.detached.alive', side_effect=is_live), \
+                mock.patch('covey.app.turns.detached.here', side_effect=is_live):
             self.assertEqual([b['key'] for b in restart_blockers(self.state)], ['old-running'])
             recover_question_delivery(self.ctx, [a.questions for a in self.app.apps.values()], self.app.runtime.log)
             self.app.notify_stale_jobs(self.ctx)

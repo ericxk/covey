@@ -6,7 +6,7 @@ from unittest import mock
 from covey.app.launch.launch import remember_launch_card
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.core.jobs import find_job_record
-from covey.app.task_card import StreamingReply
+from covey.app.clicks.task_card import StreamingReply
 from covey.core.trace import ToolTrace
 from support.cards import current_token, trace_panel
 from support.codex_questions import CodexNativeQuestionCase
@@ -95,7 +95,7 @@ class DeliveryStatusTests(CodexNativeQuestionCase):
         # update helper must still persist the sent label before this runs.
         def close(ctx, progress, ops):
             progress.disabled = True
-        with mock.patch('covey.app.turn_delivery.close_streaming_reply_async', side_effect=close) as closer:
+        with mock.patch('covey.app.turns.turn_delivery.close_streaming_reply_async', side_effect=close) as closer:
             c.app.process_reply_job(c.job, c.ctx)
         self.assertEqual(c.job.progress.last_content, '**↓ Codex verified report**')
         # The chat list's preview of the closed card names the outcome and time: the answer card sent beside it has the

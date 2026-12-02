@@ -1,4 +1,4 @@
-"""The bot menu (app/bot_menu.py): who is served, each key's feature, duplicates, the owner's private
+"""The bot menu (app/panels/bot_menu.py): who is served, each key's feature, duplicates, the owner's private
 chat it answers in, and the menu subscription staying optional for health."""
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from unittest import mock
 from support.world import UnifiedCase
 from support import requires_hook
 from support.butler import switch_on
-from covey.app import bot_menu
+from covey.app.panels import bot_menu
 from covey.app.access import OWNER_CHAT
-from covey.app.bot_menu import FIRST_TEXT, open_owner_chat
+from covey.app.panels.bot_menu import FIRST_TEXT, open_owner_chat
 from covey.app.health import bridge_snapshot
 from covey.feishu import events, messenger, transport
 
@@ -62,7 +62,7 @@ class MenuTests(UnifiedCase):
         with mock.patch.dict('os.environ', {'COVEY_BUTLER': '0'}):
             ruled_out = type(self.app)(script_path=self.app.runtime.script_path)
         self.assertEqual(set(ruled_out.menu.actions), set(KEYS) | set(STALE) | {'digest_board'})
-        # Each folds its newest card in place (app/bot_menu.py).
+        # Each folds its newest card in place (app/panels/bot_menu.py).
         self.assertEqual({key: fold.__func__ for key, fold in fresh.menu.folds.items()}, {
             'weekly_usage': type(fresh.weekly_usage).fold, 'proxy_settings': type(fresh.proxy.panel).fold,
             'bridge_settings': type(fresh.settings_hub).fold,

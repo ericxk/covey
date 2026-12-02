@@ -1,6 +1,6 @@
-"""The web page's 记忆 tab of data contract v37 (app/web_memory.py; T748): the ``memory`` item the page reads (全局 and each
+"""The web page's 记忆 tab of data contract v37 (app/web/web_memory.py; T748): the ``memory`` item the page reads (全局 and each
 workspace's principles and knowledge entries, the room they use, which the next turn carries, the next turn's block) and its
-push (app/web_sync.py push_memory): alone in its request, again only when a file of the memory changed. Read only since T908
+push (app/web/web_sync.py push_memory): alone in its request, again only when a file of the memory changed. Read only since T908
 M3b: v37's ``memory_edit`` without ``v`` is refused (the page writes through v43's, tests/test_web_memory_v43.py)."""
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from types import SimpleNamespace
 from unittest import TestCase, mock
 
 from test_web_sync import WebCase
-from covey.app import web_memory
-from covey.app.web_ops import Ops
+from covey.app.web import web_memory
+from covey.app.web.web_ops import Ops
 from covey.core import knowledge, memory, principles
 from covey.core.state import write_json
 from covey.core.workspaces import config_path

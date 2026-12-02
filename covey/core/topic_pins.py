@@ -2,7 +2,7 @@
 
 <state>/topic-pins.json: {schema_version, chats: {chat_id: {topic_id: at}}}, ``at`` the epoch seconds it was pinned; a chat's
 topics in the order of their ``at``, the earliest first, so a topic pinned later goes last and the others keep their place. The page
-pins and unpins one with the ``topic_pin`` operation (app/web_ops.py), which may bring back the ``at`` an unpin took away (its 撤销),
+pins and unpins one with the ``topic_pin`` operation (app/web/web_ops.py), which may bring back the ``at`` an unpin took away (its 撤销),
 so the topic is back where it was. At most LIMIT a chat: a topic whose topic.json is gone, is another chat's or is retired is
 dropped from its chat before they are counted (``set_pin``), and whoever reads them leaves out what it does not know.
 

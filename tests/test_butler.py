@@ -19,7 +19,8 @@ from unittest import mock
 from support.world import UnifiedCase
 from support.butler import switch_on
 from covey.core import env as cenv
-from covey.app import butler_harness, detached, runner_spawn
+from covey.app import butler_harness
+from covey.app.turns import detached, runner_spawn
 from covey.app.butler import compact_runner, idle_compaction
 from covey.app.butler import butler as session
 from covey.backends.claude.compaction import command as compaction_command
@@ -35,7 +36,7 @@ from covey.core.steer import SteerRefused
 from covey.core.topic_seen import SEEN_FILE
 from covey.core.topics import remember_topic_message, route_message, topic_number
 from covey.core.state import write_json
-from covey.app.pins import NOTICES_KEPT, panel_message, record_path, remember_notice
+from covey.app.panels.pins import NOTICES_KEPT, panel_message, record_path, remember_notice
 from covey.core.workspaces import add_workspace
 from covey.feishu import message_request
 
@@ -183,7 +184,7 @@ class RoutingTest(ButlerUnifiedCase):
             self.done(self.job_of('om_r' + parent))
 
     def test_a_quote_named_reply_to_of_the_pinned_overview_stays_with_the_butler(self):
-        # WAVE12 RT-7 ① (W1-B regression, W0-3 normalises it upstream: feishu/events.py with_parent in app/card_routing.py):
+        # WAVE12 RT-7 ① (W1-B regression, W0-3 normalises it upstream: feishu/events.py with_parent in app/clicks/card_routing.py):
         # the WS intake's event names the quoted panel card reply_to with parent_id None; app/butler/butler.py app_for reads
         # parent_id, so pins.panel_message sees the card and the message stays the butler's, not a new topic on it.
         write_json(record_path(self.state, CHAT, 'pinned-overview.json'), {'chat_id': CHAT, 'message_id': 'om_board'})
@@ -193,7 +194,7 @@ class RoutingTest(ButlerUnifiedCase):
     def test_a_reply_to_an_alert_at_the_top_level_goes_to_the_butler(self):
         """2026-11-21 T622: a reply to a disk alert at the top level of the private chat opened a topic on the alert, whose task
         waited 21 minutes for 开始 on its launch card in the alert's thread. An alert the Bridge sent at the top level is one of
-        its own cards, as 手上的事 is (app/pins.py remember_notice): a reply to it is the butler's, which starts on it as its
+        its own cards, as 手上的事 is (app/panels/pins.py remember_notice): a reply to it is the butler's, which starts on it as its
         settings say; a message no one kept is a topic's as ever."""
         self.assertTrue(remember_notice(self.state, CHAT, 'om_alert'))
         self.send('om_ra', root='om_alert', parent_id='om_alert')
@@ -394,7 +395,7 @@ class ReplyPlaceTest(ButlerUnifiedCase):
     def test_a_task_runner_builds_the_same(self):
         self.send('om_1')
         message_request.configure_top_level(None)
-        self.bridge()  # build_context, as app/runner.py does.
+        self.bridge()  # build_context, as app/turns/runner.py does.
         self.assertIn('--reply-in-thread', self.argv('om_1'))
 
 
@@ -833,8 +834,8 @@ class HoldTest(ButlerUnifiedCase):
 
     def test_the_you_asked_block_shows_the_words_the_owner_added(self):
         # S7 (T444, 2026-11-08): the block showed the link that started the turn, not what he asked.
-        from covey.app import answer_cards
-        from covey.app.runner_spawn import dump_job, load_job
+        from covey.app.turns import answer_cards
+        from covey.app.turns.runner_spawn import dump_job, load_job
         from covey.core.jobs import find_job_record
         self.send('om_1', json.dumps({'text': 'https://x.example/doc'}), message_type='text')
         job = self.job_of('om_1')
@@ -855,7 +856,7 @@ class HoldTest(ButlerUnifiedCase):
     def test_messages_without_words_add_none_to_the_you_asked_block(self):
         # S7 follow-up (T444, 2026-11-08): a second forward or an image the turn took in while it waited showed as
         # what the owner asked, the image's local path with it.
-        from covey.app import answer_cards
+        from covey.app.turns import answer_cards
         image = '收到的附件（已下载到本地）：\n- 图片 1: `/abs/media/om_3/x.png`\n请在需要理解图片或文件内容时读取上述本地路径。'
         self.send('om_1', '[转发的卡片]', **self.FORWARD)
         job = self.job_of('om_1')
@@ -932,7 +933,7 @@ class HoldTest(ButlerUnifiedCase):
 
     def test_a_restart_releases_it(self):
         # Never saved: neither the queued copy nor a task runner's handoff carries it, so a restart starts it.
-        from covey.app.runner_spawn import dump_job, load_job
+        from covey.app.turns.runner_spawn import dump_job, load_job
         self.send('om_1', '{}', **self.FORWARD)
         job = self.job_of('om_1')
         saved = dump_job(job)
@@ -963,7 +964,7 @@ class BridgeToolNudgeTest(ButlerUnifiedCase):
         """Each of ``steps`` ((id, name, detail) or a dict) as the backend's tool step, counted as the event thread counts
         it (``events``: through the event's whole way, the task card's trace mocked), the reminder sent inline."""
         inline = SimpleNamespace(CARD_UPDATES='card-updates', start=lambda _, fn, *a: fn(*a))
-        with mock.patch('covey.app.interaction.background', inline), mock.patch.object(app.cards, 'queue_trace'):
+        with mock.patch('covey.app.clicks.interaction.background', inline), mock.patch.object(app.cards, 'queue_trace'):
             for step in steps:
                 data = step if isinstance(step, dict) else {'id': step[0], 'name': step[1], 'detail': step[2]}
                 data = {'status': 'running', 'started_at': 1.0, **data}
@@ -1212,7 +1213,7 @@ class TurnTest(ButlerUnifiedCase):
         self.assertIn('最近有结果', prompt)  # No read receipts in this state directory.
 
     def test_a_topic_taken_off_the_board_is_not_in_the_snapshot(self):
-        from covey.app import pins
+        from covey.app.panels import pins
         from covey.core.topic_seen import PINNED_TOPICS_ENV
         self.other_topic('a' * 32, 'running', card_message_id='om_card_a')
         self.other_topic('b' * 32, 'running', number=8, card_message_id='om_card_b')
@@ -1335,7 +1336,7 @@ class TurnTest(ButlerUnifiedCase):
         app = self.app.apps['claude']
         target = app.submission.event_context(app.harness.context, self.event('om_1'))
         with mock.patch.object(app.backend, 'run', return_value=RunResult('ok', 'sid', False)) as run, \
-                mock.patch('covey.app.runs.stop_task_leftovers'):
+                mock.patch('covey.app.turns.runs.stop_task_leftovers'):
             app.runs.generate_reply_for_worker(target, job, None, None)
         request = run.call_args.args[0]
         # The butler's rules at the system level with the bridge rules (app/memory/rules_sent.py), the snapshot in the message.
@@ -1351,7 +1352,7 @@ class TurnTest(ButlerUnifiedCase):
         app = self.app.apps['claude']
         target = app.submission.event_context(app.harness.context, self.event('om_1'))
         with mock.patch.object(app.backend, 'run', return_value=RunResult('ok', 'sid', False)) as run, \
-                mock.patch('covey.app.runs.stop_task_leftovers'):
+                mock.patch('covey.app.turns.runs.stop_task_leftovers'):
             app.runs.generate_reply_for_worker(target, job, None, None)
         ctx = run.call_args.args[0].context
         argv = stream_argv(app.backend, ctx)
@@ -1407,7 +1408,7 @@ class CompactionTest(ButlerUnifiedCase):
         """backends/claude/compaction.py command: /compact plus the butler's COMPACT_INSTRUCTIONS."""
         self.assertIsNotNone(self.after(250_000))
         with mock.patch.object(self.claude.backend, 'run', return_value=RunResult('ok', 'sid', False)) as run, \
-                mock.patch('covey.app.runs.stop_task_leftovers'):
+                mock.patch('covey.app.turns.runs.stop_task_leftovers'):
             self.claude.runs.generate_reply_for_worker(self.target, self.job, 'sid', None)
         options = run.call_args.args[0].context.options
         self.assertTrue(options.get('compact_first'))
@@ -1490,7 +1491,7 @@ class IdleCompactionTest(ButlerUnifiedCase):
         """Start one with the runner's spawn stubbed; (spawn mock, its stand-in process)."""
         finish = finish or threading.Event()
         process = SimpleNamespace(pid=os.getpid(), wait=lambda: 0 if finish.wait(5) else 1)
-        spawn = mock.patch('covey.app.runner_spawn._spawn', return_value=(process, Path('/r'))).start()
+        spawn = mock.patch('covey.app.turns.runner_spawn._spawn', return_value=(process, Path('/r'))).start()
         self.addCleanup(mock.patch.stopall)
         return spawn, finish
 
@@ -1612,7 +1613,7 @@ class IdleCompactionTest(ButlerUnifiedCase):
         self.assertEqual(sum('idle compaction cancelled at the Bridge' in line for line in self.lines), 2)
 
     def test_the_task_runners_entry_runs_it_with_no_job(self):
-        from covey.app import runner
+        from covey.app.turns import runner
         with mock.patch.object(compact_runner, 'compact_main', return_value=0) as main:
             self.assertEqual(runner.runner_main(['--run-dir', str(self.mark.parent), '--compact-only']), 0)
         main.assert_called_once_with(self.mark.parent)
@@ -1714,7 +1715,7 @@ class ActionRowTest(ButlerUnifiedCase):
 
     def card(self, topic_id):
         from support.fake_lark import FakeCardKit
-        from covey.app.cards import Cards
+        from covey.app.clicks.cards import Cards
         from covey.core.jobs import BridgeReplyJob
         app = self.app.apps['claude']
         target = app.submission.event_context(app.harness.context, self.event('om_1'))

@@ -1,5 +1,5 @@
 """A resumed topic turn whose previous turn left the context high in its window is told the figures, to update its
-checkpoint first and to go on with the turn as usual (app/prompts.py context_high, app/runs.py _context_note)."""
+checkpoint first and to go on with the turn as usual (app/prompts.py context_high, app/turns/runs.py _context_note)."""
 from __future__ import annotations
 
 import dataclasses
@@ -89,7 +89,7 @@ class WiredTest(UnifiedCase):
     def test_the_butler_gets_none(self):
         from unittest import mock
         ctx, job = self.started(context_tokens=700_000, context_window=1_000_000)
-        with mock.patch("covey.app.runs.is_butler_topic", return_value=True):
+        with mock.patch("covey.app.turns.runs.is_butler_topic", return_value=True):
             self.assertEqual(self.claude.runs._context_note(ctx, job, "sid"), "")
 
 

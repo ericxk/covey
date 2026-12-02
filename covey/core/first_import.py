@@ -39,7 +39,7 @@ def folder(state_dir) -> Path:
     return Path(state_dir) / DIR
 
 
-CARD = "card.json"  # The 首次导入 card's record (app/first_import.py): sent once a deployment, its state and what a click took.
+CARD = "card.json"  # The 首次导入 card's record (app/panels/first_import.py): sent once a deployment, its state and what a click took.
 
 
 def card_path(state_dir) -> Path:

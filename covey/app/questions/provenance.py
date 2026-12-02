@@ -21,9 +21,9 @@ SYNTHETIC = frozenset({turn_source.RELAY, turn_source.LEAD, turn_source.WAKE, tu
 
 
 def retried(item) -> bool:
-    """Whether ``item`` (a job or its record) is an automatic retry: of a limit or a fault (app/auto_retry.py counts it), or
-    after a safety refusal (app/policy_retry.py). The same test as app/butler/butler_asks.py and app/collab/collab_flow.py ``retried``."""
-    from covey.app.auto_retry import COUNTS
+    """Whether ``item`` (a job or its record) is an automatic retry: of a limit or a fault (app/turns/auto_retry.py counts it), or
+    after a safety refusal (app/turns/policy_retry.py). The same test as app/butler/butler_asks.py and app/collab/collab_flow.py ``retried``."""
+    from covey.app.turns.auto_retry import COUNTS
 
     return bool(job_field(item, "policy_retry")) or any(int(job_field(item, name) or 0) > 0 for name in COUNTS)
 

@@ -55,7 +55,7 @@ def current(found, release) -> bool:
 
 
 def view(manifest, release) -> dict | None:
-    """The ``web`` of an upgrader's status (app/self_upgrade.py clean_status): {kind, current, manual}, None without a page."""
+    """The ``web`` of an upgrader's status (app/panels/self_upgrade.py clean_status): {kind, current, manual}, None without a page."""
     found = plan(manifest, release)
     if found is None:
         return None
@@ -65,7 +65,7 @@ def view(manifest, release) -> dict | None:
 
 
 def update(data, manifest, release, say, check_only=False, run=subprocess.run) -> str | None:
-    """Bring the page to ``release``'s web/, each outcome said with ``say`` (the line app/self_upgrade.py outcome reads starts
+    """Bring the page to ``release``'s web/, each outcome said with ``say`` (the line app/panels/self_upgrade.py outcome reads starts
     "[网页]"): DONE, CURRENT, PLANNED (``check_only``), MANUAL (made another way, not touched), FAILED, None without a page."""
     found = plan(manifest, release)
     if found is None:

@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from test_butler_relay import OWNER, REPLY, TOPIC, Case
-from covey.app import runner
+from covey.app.turns import runner
 from covey.app.butler import relay_send
 from covey.app.butler.butler_relay import relay
 from covey.cards.relay_card import DONE, STOPPED, WAITING, merged_card
@@ -156,7 +156,7 @@ class MergedTest(MergeCase):
     def test_a_pending_relay_with_files_has_them_brought_up_once_its_window_sent_it(self):
         # T1046: its card was drawn 上传中 a window before it went; the upload ended meanwhile and its refresh found no
         # card of the relay to bring up, so the top-level card said 上传中 for good (327 of 331 such cards).
-        from covey.app import answer_cards
+        from covey.app.turns import answer_cards
         upsert_job_record(self.state, job_key("main-t1", 9), job_id=9, message_id="main-t1",
                           result_file_path="/absolute/out/report.md")
         self.working()
@@ -176,7 +176,7 @@ class MergedTest(MergeCase):
     def test_a_pending_relay_goes_with_its_files_as_the_upload_stands_when_its_window_ends(self):
         # T1046 (#8873): the window sent the card drawn 上传中 and the write after it was refused as too frequent; the
         # card now goes with the links the upload gave during the window, and is registered at that status.
-        from covey.app import answer_cards
+        from covey.app.turns import answer_cards
         from covey.cards.answer_card import ARTIFACTS_ID
         upsert_job_record(self.state, job_key("main-t1", 9), job_id=9, message_id="main-t1",
                           result_file_path="/absolute/out/report.md")
@@ -321,7 +321,7 @@ class StaleTest(MergeCase):
         return send
 
     def test_a_relay_left_over_two_windows_is_sent_once_by_the_outbox_step(self):
-        from covey.app import outbox
+        from covey.app.turns import outbox
         send = self.pending()
         path = relay_send.relay_path(self.state, job_key("main-t1", 9))
         now = read_object(path)["at"]
@@ -337,7 +337,7 @@ class StaleTest(MergeCase):
         self.assertTrue(callable(outbox.relay_stale))
 
     def test_the_outbox_loop_runs_the_step(self):
-        from covey.app import outbox
+        from covey.app.turns import outbox
         gateway, ctx = mock.Mock(), mock.Mock(state_dir=self.state, profile=None)
         with mock.patch.object(outbox, "every") as every:
             outbox.run(gateway, ctx)

@@ -1,6 +1,6 @@
 """整理记忆, once a day while COVEY_MEMORY is on (docs/butler.md 记忆): the memory's 资料 and 决定 put in order by rules alone (no
 model), so a project's 决定 are not a pile of every answer the owner ever gave. ``threads`` runs it (its own worker, none with
-the memory off: the first ``tick`` of each day), and the evening digest shows that day's run (app/digest.py daily) with 撤销.
+the memory off: the first ``tick`` of each day), and the evening digest shows that day's run (app/panels/digest.py daily) with 撤销.
 
 For each project not done or cancelled, the ones with the most such entries first (at most MAX_PROJECTS a day, the others
 the next), of its entries in use (core/memstore.py entries: memory.json's lines and decisions.jsonl's) only the 资料 and the
@@ -131,7 +131,7 @@ def carried(line, done, project_id) -> bool:
 
 
 class MemoryTidy:
-    """整理记忆's worker (``threads``, app/unified.py features) and the digest's hook (app/digest.py ``memory_tidy``):
+    """整理记忆's worker (``threads``, app/unified.py features) and the digest's hook (app/panels/digest.py ``memory_tidy``):
     ``runtime`` for the log and the shutdown."""
 
     def __init__(self, runtime, topics=None):

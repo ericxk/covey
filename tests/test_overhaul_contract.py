@@ -21,7 +21,8 @@ from unittest import mock
 from support import UNSET_OFF, make_context, quiet
 from support.fake_backends import FakeBackend
 from support.world import harness_app
-from covey.app import home_turn, repos_turn, web_files, web_memory, web_ops, web_settings
+from covey.app.turns import home_turn, repos_turn
+from covey.app.web import web_files, web_memory, web_ops, web_settings
 from covey.app.memory import memory_turn
 from covey.app.questions import question_dedup
 from covey.app.prompts import turn_tail
@@ -103,7 +104,7 @@ class WebContractTest(unittest.TestCase):
 # Names on one side only, each with the reason; a name here that is on both sides, or on neither, fails the test.
 COVEY_ONLY_KINDS = {"login": "自托管网页的登录确认：服务端自己写进发件箱（server/selfhost/auth.service.ts），页面不发"}
 PAGE_ONLY_KINDS: dict[str, str] = {}
-PAGE_ONLY_TYPES = {"login": "自托管网页收 Covey 推来的登录结果（login_requests 表）；Covey 一侧是 app/web_login.py 推的，不进 TYPES"}
+PAGE_ONLY_TYPES = {"login": "自托管网页收 Covey 推来的登录结果（login_requests 表）；Covey 一侧是 app/web/web_login.py 推的，不进 TYPES"}
 COVEY_ONLY_WHATS = {"redaction": "已下线功能的拒收存根（web_settings.change_redaction），网页早已不发（docs/legacy.md）",
                     "terms": "已下线功能的拒收存根（web_settings.change_terms），网页早已不发（docs/legacy.md）"}
 
@@ -341,7 +342,7 @@ class HookTest(unittest.TestCase):
         self.assertEqual(out, "MSG")  # The message itself is as before.
         record.assert_called_once()
         with mock.patch.object(memory_turn, "record") as record, \
-                mock.patch("covey.app.runs.proxy_topic", return_value=True):
+                mock.patch("covey.app.turns.runs.proxy_topic", return_value=True):
             self.runs._with_rules(self.ctx, self.job, "MSG", "RULES", system=True, fresh=False, rules_session=True)
         record.assert_not_called()  # A 代答 topic's resumed turn records nothing, as before.
 

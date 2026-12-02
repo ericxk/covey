@@ -23,10 +23,10 @@ from covey.core.longtask import TaskMonitor
 from covey.app.prompts import RESUME_REMINDERS, bridge_rules
 from covey.core.state import write_private_text
 from covey.core.history_storage import recent_history
-from covey.app.task_card import StreamingReply
-from covey.app.outbox import AUDIT_REFUSED_NOTE, REDELIVER_LABEL, retry_label
-from covey.app.recovery_cards import recovery_card
-from covey.app.redelivery import REDELIVERED_STATUS
+from covey.app.clicks.task_card import StreamingReply
+from covey.app.turns.outbox import AUDIT_REFUSED_NOTE, REDELIVER_LABEL, retry_label
+from covey.app.turns.recovery_cards import recovery_card
+from covey.app.turns.redelivery import REDELIVERED_STATUS
 from covey.core.checkpoint import QUESTION_ONLY_REPLY, checkpoint_reply_display
 from support import make_context
 from support.world import build_claude_app
@@ -71,7 +71,7 @@ class ReplyPreservationTest(unittest.TestCase):
         app = build_claude_app(backend)
         app.harness.spec = dataclasses.replace(app.spec, name=backend_name)
         ctx = dataclasses.replace(make_context(root), topic_id="synthetic-topic", reply_to_message_id="om-root")
-        stack.enter_context(mock.patch("covey.app.worker.context_for_job", lambda _, job: ctx))
+        stack.enter_context(mock.patch("covey.app.turns.worker.context_for_job", lambda _, job: ctx))
         app.sessions.capture_session = lambda _: (0, None)
         app.sessions.record_session_from_worker = mock.Mock()
         app.runtime.log_sink = mock.Mock()
@@ -151,7 +151,7 @@ class ReplyPreservationTest(unittest.TestCase):
 
     def test_a_result_redelivered_tells_the_top_level_once_it_went(self):
         # W1-F step 6 (T891 B4): a first send that failed left the butler's top level without the turn's end; the
-        # redelivery that gets it to the topic relays it then (app/task_controls.py delivered_relay), with the reply sent.
+        # redelivery that gets it to the topic relays it then (app/clicks/task_controls.py delivered_relay), with the reply sent.
         c = self.case(limit=300, text_ok=False, file_ok=False)
         with mock.patch.object(type(c.app.controls), "delivered_relay") as relayed:
             self.assertNotIn(REDELIVERED_STATUS, c.app.controls.retry_topic(c.ctx, "oc-unit", "retry-fails"))
@@ -413,7 +413,7 @@ class ReplyPreservationTest(unittest.TestCase):
         # W1-F step 7 (T891 B5): the turn's registration failed, its redelivery's failed again: trying once more would
         # fail the same way while every message of the topic waited. The wait ends (checkpoint_question_stopped), the
         # question goes to the topic as words, and the topic's next message is a turn of its own.
-        from covey.app.redelivery import QUESTION_STOPPED_REPLY
+        from covey.app.turns.redelivery import QUESTION_STOPPED_REPLY
         from covey.core.checkpoint import read_checkpoint
         from covey.core.recovery import WAIT_CANCELLED, classify
         original = BODY + "\n\n" + QUESTION

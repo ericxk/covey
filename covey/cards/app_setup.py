@@ -1,4 +1,4 @@
-"""The 飞书应用待补 card (app/app_setup.py): what the app lacks, then the run's steps, then what it added.
+"""The 飞书应用待补 card (app/panels/app_setup.py): what the app lacks, then the run's steps, then what it added.
 
 One card in the owner's private chat, redrawn whole (``update_multi``) as the run goes: ``offer_card`` with
 扫码自动补齐 (and 连同需审核的一起申请 when a reviewed scope is missing) and 不管了; ``progress_card`` while the

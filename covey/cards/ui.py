@@ -11,7 +11,7 @@ no card here is sent by itself, the cards that move to this look use these parts
   It takes what the "你问" block (cards/answer_card.py ask_block, ``ASK_META``) carried, so the card does not have the
   block as well (``split_ask``); the block's link (back to the owner's message, or into a topic's thread) is the row
   itself: a click anywhere on it opens it, and no "看你那句 ›" or "进话题 ›" ends the card. The picture is an image key the caller made
-  (app/answer_cards.py ``avatar``): cards make no network calls. A topic has no picture: its T number is its
+  (app/turns/answer_cards.py ``avatar``): cards make no network calls. A topic has no picture: its T number is its
   badge (``topic_badge``), white on the topic's own colour, and its title follows alone.
 - ``peek``: a settled question's opening in view and the rest one click away, a fold whose title is that opening
   (cards/review.py ``opening`` cuts it) and whose body goes on from there. Answers and a turn's output are not folded:

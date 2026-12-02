@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 from test_butler_topics import ButlerTopicsCase
 
-from covey.app import answer_cards
-from covey.app.runs import Runs
+from covey.app.turns import answer_cards
+from covey.app.turns.runs import Runs
 from covey.cards.answer_card import CRITERIA_ID, tail
 from covey.cards.relay_card import DONE, relay_card
 from covey.core import criteria

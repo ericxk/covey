@@ -478,7 +478,7 @@ class AntigravityTests(unittest.TestCase):
                     self.assertFalse([line for line in failure["stderr"] if "oauth2" in line])
 
     def test_a_limit_and_a_passing_fault_are_told_from_what_no_retry_gets_past(self):
-        """agy's ``result.error`` read for app/auto_retry.py: a limit or a quota that resets by itself (retried), a
+        """agy's ``result.error`` read for app/turns/auto_retry.py: a limit or a quota that resets by itself (retried), a
         passing server fault (retried), and a login, a spent quota, a safety block, a model the account cannot use or
         anything else (never)."""
         from covey.backends.agy.bridge import error_code
@@ -537,7 +537,7 @@ class AntigravityTests(unittest.TestCase):
 
     def test_a_quota_back_in_days_is_spent_held_and_refused_before_the_next_turn_starts(self):
         """T872, 2026-11-27: "Individual quota reached … Resets in 157h33m41s" was a passing limit, retried every few
-        minutes, each failing. It is a spent quota with its reset (app/auto_retry.py retries none that far off), and the
+        minutes, each failing. It is a spent quota with its reset (app/turns/auto_retry.py retries none that far off), and the
         model's group is held: the next turn on it is refused before it starts, until HOLD_RECHECK passes."""
         from covey.backends.agy import accounts
         before = time.time()
@@ -575,7 +575,7 @@ class AntigravityTests(unittest.TestCase):
         self.assertIsNone(self.backend.start_refusal(dataclasses.replace(self.ctx, model="gemini-4-neon")))
 
     def test_a_stopped_turn_is_never_a_limit_or_a_fault(self):
-        """The stop's own end (agy cut off mid-stream) says cancelled, never what app/auto_retry.py would retry."""
+        """The stop's own end (agy cut off mid-stream) says cancelled, never what app/turns/auto_retry.py would retry."""
         from types import SimpleNamespace
         from covey.backends.agy.bridge import stream_outcome
         stopped, running = threading.Event(), threading.Event()

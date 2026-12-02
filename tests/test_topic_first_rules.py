@@ -1,6 +1,6 @@
 """话题优先's rules (COVEY_TOPIC_FIRST=1, core/topic_first.py; T993 DIRECTION sections 3 and 4) and the lead's single-line
 downgrade: a topic's checkpoint contract with the Harness's subagents, the three tiers of asking and a second model's look
-(core/checkpoint.py TOPIC_FIRST_RULES, app/runs.py checkpoint_rules); the butler's threshold for a project (app/prompts.py
+(core/checkpoint.py TOPIC_FIRST_RULES, app/turns/runs.py checkpoint_rules); the butler's threshold for a project (app/prompts.py
 OPEN_RULE, core/butler_tool_specs.py START_PROJECT_FIRST); the lead's rules (app/project/project_lead.py TOPIC_FIRST_LINES) and
 project_downgrade (app/project/project_tools.py, by app/project/project_clicks.py downgrade), after which a topic the lead handed on while the
 owner was there still relays its conclusion (app/butler/relay_targets.py). Off, every one of them is word for word as before."""
@@ -24,7 +24,7 @@ from covey.app import prompts
 from covey.app.butler import butler_relay, relay_targets
 from covey.app.project import project_clicks, project_lead, project_tools
 from covey.app.project import projects as upgrades
-from covey.app.runs import LEAD_RULE, Runs
+from covey.app.turns.runs import LEAD_RULE, Runs
 from covey.backends.agy import home as agy_home
 from covey.cards.relay_card import DONE, STOPPED
 from covey.core import butler, butler_mcp, butler_tool_specs, checkpoint, projects, topic_first
@@ -50,12 +50,12 @@ def off():
 
 
 def topic_rules(*, resumed=False, lead=False, butler_turn=False, consult=False):
-    """What app/runs.py Runs.checkpoint_rules gives a topic's turn (or the lead's, the butler's, a consult's)."""
+    """What app/turns/runs.py Runs.checkpoint_rules gives a topic's turn (or the lead's, the butler's, a consult's)."""
     runs = Runs.__new__(Runs)
     ctx = SimpleNamespace(options={TOOL_LIMIT: CONSULT} if consult else {}, topic_id="ab" * 16)
     job = SimpleNamespace(topic_id="ab" * 16, chat_id="oc")
-    with mock.patch("covey.app.runs.is_lead", return_value=lead), \
-            mock.patch("covey.app.runs.traits", return_value=SimpleNamespace(own_turn=butler_turn)):
+    with mock.patch("covey.app.turns.runs.is_lead", return_value=lead), \
+            mock.patch("covey.app.turns.runs.traits", return_value=SimpleNamespace(own_turn=butler_turn)):
         return Runs.checkpoint_rules(runs, ctx, job, resumed=resumed)
 
 

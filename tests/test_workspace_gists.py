@@ -132,7 +132,7 @@ class WorkspaceGistsTests(unittest.TestCase):
         base = dict(backend_name="Claude Code", workspace_name="covey", workdir=self.state)
         self.assertEqual(bridge_rules(**base), bridge_rules(**base, gists=""))
         self.assertIn("- T1「x」：y", bridge_rules(**base, gists="- T1「x」：y"))
-        from covey.app.runs import Runs
+        from covey.app.turns.runs import Runs
         runs = Runs.__new__(Runs)
         runs.harness = SimpleNamespace(spec=SimpleNamespace(prompt_agent_name="Claude Code"),
                                        backend=SimpleNamespace(prompt_runtime_note=lambda ctx: ""))
@@ -143,11 +143,11 @@ class WorkspaceGistsTests(unittest.TestCase):
                               history_path=self.state / "topics" / HERE / "history.jsonl")
         job = SimpleNamespace(topic_id=HERE, chat_id=CHAT, message_id="m1", job_id=9, user_text="")
         self.topic("a" * 16, 1, "一件事")
-        with mock.patch("covey.app.runs.project_context.block", return_value=""), \
-                mock.patch("covey.app.runs.knowledge_turn.block", return_value=""), \
-                mock.patch("covey.app.runs.knowledge_turn.remembers", return_value=False), \
-                mock.patch("covey.app.runs.memory_turn.block", return_value=""), \
-                mock.patch("covey.app.runs.memory_turn.fix_rule", return_value=False):
+        with mock.patch("covey.app.turns.runs.project_context.block", return_value=""), \
+                mock.patch("covey.app.turns.runs.knowledge_turn.block", return_value=""), \
+                mock.patch("covey.app.turns.runs.knowledge_turn.remembers", return_value=False), \
+                mock.patch("covey.app.turns.runs.memory_turn.block", return_value=""), \
+                mock.patch("covey.app.turns.runs.memory_turn.fix_rule", return_value=False):
             self.assertIn("一件事", runs.bridge_rules(ctx, job, fresh=True))
             self.assertNotIn("一件事", runs.bridge_rules(ctx, job))
 

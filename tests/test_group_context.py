@@ -1,4 +1,4 @@
-"""群里前面的消息 (app/group_context.py, COVEY_GROUP_CONTEXT): what a group message that opens a topic carries of the chat
+"""群里前面的消息 (app/panels/group_context.py, COVEY_GROUP_CONTEXT): what a group message that opens a topic carries of the chat
 before it, where it is read from, what is left out, and that it reaches the model only."""
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support.world import UnifiedCase
-from covey.app import group_context
+from covey.app.panels import group_context
 from covey.core.groups import activated, save_group
 from covey.core.jobs import find_job_record
 from covey.feishu import message_read

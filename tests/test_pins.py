@@ -1,4 +1,4 @@
-"""The pinned board (app/pins.py) under 手上的事: which topics are pinned in which order, the steps from the pins
+"""The pinned board (app/panels/pins.py) under 手上的事: which topics are pinned in which order, the steps from the pins
 there to that order, the rounds that take them against a fake Feishu, and the card as its index."""
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from unittest import mock
 
 from support.world import UnifiedCase
 from support.records import write_topic
-from covey.app import overview, pins
-from covey.app.pins import MAX_PINS, active_dismissed, board, buffered, choose, dismiss, plan
+from covey.app.panels import overview, pins
+from covey.app.panels.pins import MAX_PINS, active_dismissed, board, buffered, choose, dismiss, plan
 from covey.core import board_read
 from covey.core.board_read import KEEP_SEEN, ended_at
 from covey.core.topic_seen import PINNED_TOPICS_ENV, SEEN_FILE

@@ -30,7 +30,7 @@ for later), then those with NEAR or less, then those /usage says nothing of. The
 whose bucket, until when, and what the next one has left. An account /usage says nothing of is not taken for signed out
 (``unknown``: asked again the next time); an account whose own turn says its login failed is held out until it signs in
 again (its login file changes) or a 重新检查 finds it working (``recheck``). With none left the turn fails as 额度用完
-(``Turn.settle``), with when the first comes back: within six hours the core's retry waits for it (app/auto_retry.py
+(``Turn.settle``), with when the first comes back: within six hours the core's retry waits for it (app/turns/auto_retry.py
 QUOTA), later only the card says when. For HOLD_RECHECK after that, a new turn of the group whose accounts are all still
 held out is refused before it starts (``refusal``, backends/agy/bridge.py ``start_refusal``) with the same words and
 reset, instead of failing on a spent account again.

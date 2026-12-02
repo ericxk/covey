@@ -327,7 +327,7 @@ def _bind_topic(app, ctx, plan, directory, *, on_bound=None):
         topic.pop('launching', None)
         topic.pop('work_mode', None)
         topic.update(model=plan['model'], effort=plan['effort'], model_settings_snapshot=True, **mode)
-        if plan.get('home_start'):  # Once, with its start and slug: its outputs directory never moves after (app/home_turn.py).
+        if plan.get('home_start'):  # Once, with its start and slug: its outputs directory never moves after (app/turns/home_turn.py).
             mark_home(topic, title=title, now=plan['submitted_at'], **marks)
         save_record(target.history_path.parent / 'topic.json', topic)
     for job in pending:
@@ -384,7 +384,7 @@ def start_at_once(app, ctx, chat_id, message_id) -> bool:
 
 def remember_launch(state_dir, chat_id, plan, *, form, log):
     """A launch's choices kept for the next one: the chat's usage (app/launch/model_usage.py) and its last 开始任务
-    (``launch_defaults``, and the Bridge's latest). The launch card's 开始任务 and the web page's launch (app/web_launch.py)
+    (``launch_defaults``, and the Bridge's latest). The launch card's 开始任务 and the web page's launch (app/web/web_launch.py)
     both keep them here; a failure to save is logged, the launch is done already."""
     mode = {'work_mode': plan['work_mode']} if plan.get('work_mode') else {}
     try:

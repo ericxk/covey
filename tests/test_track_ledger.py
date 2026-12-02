@@ -16,7 +16,7 @@ from support.butler import CHAT, BUTLER, ButlerCase, switch_on
 from support.records import state_dir
 from covey.app.butler import butler as session
 from covey.app.butler import track_digest
-from covey.app.turn_delivery import TurnDelivery
+from covey.app.turns.turn_delivery import TurnDelivery
 from covey.core import butler_tracks
 from covey.core import track_ledger as ledger
 from covey.core.jobs import job_key, upsert_job_record
@@ -220,8 +220,8 @@ class Delivered(Switched):
                                 ledger=lambda *args: calls.append(("ledger", args[1:])))
         with mock.patch.object(TurnDelivery, "texts", return_value=("答案正文", "答案正文", False)), \
                 mock.patch.object(TurnDelivery, "send", return_value=(True, True)), \
-                mock.patch("covey.app.turn_delivery.record_attempt"), mock.patch("covey.app.turn_delivery.close_streaming_reply_async"), \
-                mock.patch("covey.app.turn_delivery.append_history"):
+                mock.patch("covey.app.turns.turn_delivery.record_attempt"), mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"), \
+                mock.patch("covey.app.turns.turn_delivery.append_history"):
             delivery.deliver(None)
         self.assertEqual(calls, [("relay", (True, "done")), ("ledger", (True, "done"))])
 
@@ -298,7 +298,7 @@ class Handed(ButlerCase):
         self.assertEqual(read_object(ledger.path(self.state, "k1"))["digested_by"], job_key("om_m2", 11))
 
     def test_a_turn_notes_what_else_of_the_butlers_is_under_way_for_its_answer_card(self):
-        from covey.app import answer_cards
+        from covey.app.turns import answer_cards
         from covey.cards.ui import ASK_META
         upsert_job_record(self.state, "om_run", status="running", topic_id=BUTLER, chat_id=CHAT, job_id=3,
                           user_text="现在这个记忆的触发时机是多久？我看别人用的是做梦的方式")

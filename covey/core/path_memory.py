@@ -1,6 +1,6 @@
 """常用路径进记忆: what the owner asks to remember of a path, a path's one-line 用途 from its own guide, and 整理记忆's part.
 
-One write port of the repo map for what is not the 常用路径 page (app/web_settings.py keeps its own ``repos_add``/``set``/
+One write port of the repo map for what is not the 常用路径 page (app/web/web_settings.py keeps its own ``repos_add``/``set``/
 ``remove`` and shares ``named`` here): the owner's explicit words in a topic (``covey repo add|set|remove``, folded by
 app/launch/path_notes.py once the turn ends) or to the butler (its tool ``repos_edit``), the 记下 of a light hint of an empty map, and
 an item of 待审核 the owner accepts (``decide``). Each change is ``add``, ``edit`` or ``remove`` through core/repomap.py
@@ -179,7 +179,7 @@ def add(state_dir, where, *, name="", note="", start=None, now=None, timeout=PRO
     """``where`` into the map (an absolute directory here, or ``<别名>:/abs`` on a device devices.json lists), as ``name`` (its
     directory's name by default), with ``note`` (else ``describe``). Already there by its path: its 用途 changed when ``note``
     is given, else nothing (``op`` edit with before == after). ``start``: the map to begin from while repos.json is missing
-    (app/web_settings.py derived_repos). ``by``: who it is noted by (core/repomap.py ADDED_BY; ``import`` for 首次导入,
+    (app/web/web_settings.py derived_repos). ``by``: who it is noted by (core/repomap.py ADDED_BY; ``import`` for 首次导入,
     core/first_import.py). PathError says why not."""
     stamp = time.time() if now is None else now
     alias, remote = _device_target(where)

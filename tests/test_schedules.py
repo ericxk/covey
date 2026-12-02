@@ -1,4 +1,4 @@
-"""周期任务 (COVEY_SCHEDULES, app/schedules.py, core/schedules.py): 到点回来看 made to repeat. A rule said in words and its next time
+"""周期任务 (COVEY_SCHEDULES, app/panels/schedules.py, core/schedules.py): 到点回来看 made to repeat. A rule said in words and its next time
 (工作日 09:00 · 下一次 11-30 周一 09:00); at each time one turn of the butler (whatever session it has then), which decides who does
 it: itself, a new topic, a topic on the same matter or a project's lead; the time skipped, and why, while the turn before it or one
 it handed on has not ended; only the last time run after the Bridge was down; the web page's two operations and the butler's two
@@ -19,8 +19,8 @@ from support.records import write_topic
 from test_butler import CHAT as MAIN_CHAT, ButlerUnifiedCase
 from test_web_sync import CHAT as WEB_CHAT, WebCase
 
-from covey.app import schedules
-from covey.app.web_settings import page_ops
+from covey.app.panels import schedules
+from covey.app.web.web_settings import page_ops
 from covey.core import butler, butler_tool_specs, projects, turn_source, web_sync
 from covey.core import schedules as records
 from covey.core.butler import mcp_config

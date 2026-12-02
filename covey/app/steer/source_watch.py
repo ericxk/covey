@@ -22,7 +22,7 @@ read back every WATCH_SECONDS while its task lives, and for GRACE_SECONDS after 
   ``message``: T957), which hear of its recall or edit as above, the butler's turn it went into its line. The chain stops at
   the project's lead: what the lead hands on (``lead``) has no message of the owner's in its origin, so the lead decides
   what its members hear.
-- **answered or held** (``Watched.kind`` ``answer``, ``held``, noted by app/interaction.py ``note_kind``): a message
+- **answered or held** (``Watched.kind`` ``answer``, ``held``, noted by app/clicks/interaction.py ``note_kind``): a message
   taken as the answer to a waiting question gets a line when recalled, 已作为回答提交, the recall changes nothing; one kept
   as a held note (app/questions/held_notes.py) is withdrawn as its card's 撤回 does, or said to have gone with the answer. An edit of
   either is not told.
@@ -61,7 +61,7 @@ def preview(text) -> str:
 
 EDIT_HEAD = "【主人编辑了刚才的消息】修改后的全文如下，以它为准；按原文已经做了的部分，需要时调整："
 ANSWERED_LINE = "你撤回了这条消息，但它已经作为回答提交（或随回答交给了模型），撤回不影响它。"
-RECALL_HEAD = "【主人撤回了刚才那条补充】"  # The web page reads both off a topic's line (app/web_said.py).
+RECALL_HEAD = "【主人撤回了刚才那条补充】"  # The web page reads both off a topic's line (app/web/web_said.py).
 
 
 def edited_text(text) -> str:
@@ -151,7 +151,7 @@ def note(app, ctx, event, message_id, chat_id, sender, text, *, steered=False) -
 
 def note_kind(runtime, app_name, ctx, message_id, chat_id, sender, text, kind) -> None:
     """The owner's message ``message_id`` was taken in as the answer to a waiting question (``kind`` ``answer``) or kept as a
-    held note (``held``), by the Harness ``app_name`` (app/interaction.py): watched for its recall."""
+    held note (``held``), by the Harness ``app_name`` (app/clicks/interaction.py): watched for its recall."""
     if (not enabled() or runtime.in_runner or not str(message_id).startswith("om_")
             or not runtime.access.is_owner(sender)):
         return

@@ -153,7 +153,7 @@ class SubtaskUsageCardTests(unittest.TestCase):
   self.assertIsNone(task_details_panel(NS(job_id=3,model='test',timeout=0),old))
  def test_record_keeps_the_report_beside_the_main_task_fields(self):
   from support.records import saved,state_dir
-  from covey.app.interaction import Interaction
+  from covey.app.clicks.interaction import Interaction
   app=NS(cards=NS(queue_trace=lambda *a:None));job=make_job(message_id='job',timings={})
   state=state_dir(self)
   Interaction._dispatch_structured_event(app,NS(state_dir=state),job,'subtask_usage',{'agents':self.agents(1),'unreported':0,'pending':0},None)

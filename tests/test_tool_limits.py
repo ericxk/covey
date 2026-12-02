@@ -1,4 +1,4 @@
-"""What a turn may do (app/tool_limits.py): none for a group member's turn (群成员只读 was taken out), a 代答 topic's turn
+"""What a turn may do (app/turns/tool_limits.py): none for a group member's turn (群成员只读 was taken out), a 代答 topic's turn
 (PROXY), a READ turn kept off a Harness that cannot hold it, and how Claude Code and Codex
 are held to them (backends/claude/argv.py, backends/codex/appserver.py); the 代答 turn's PreToolUse hook
 (backends/claude/tool_guard.py); who sent a task, carried through its waits, retries and continuations."""
@@ -17,7 +17,7 @@ from unittest import mock
 
 from support import make_context, make_job
 from support.world import UnifiedCase
-from covey.app import tool_limits
+from covey.app.turns import tool_limits
 from covey.app.access import Access
 from covey.backends.claude import argv as claude_argv
 from covey.backends.claude import tool_guard, upstream
@@ -259,7 +259,7 @@ class RunsLimitTests(UnifiedCase):
         def run(request):
             seen.append(request)
             raise JobCancelled('stop here')
-        caps = (mock.patch('covey.app.runs.backend_capabilities', return_value=backend_caps) if backend_caps
+        caps = (mock.patch('covey.app.turns.runs.backend_capabilities', return_value=backend_caps) if backend_caps
                 else contextlib.nullcontext())
         with caps, mock.patch.object(self.codex.backend, 'run', side_effect=run):
             try:

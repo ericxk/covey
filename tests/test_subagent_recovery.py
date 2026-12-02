@@ -1,5 +1,5 @@
 """What a failed or interrupted Claude turn's subagents delivered reaches the next turn (backends/claude/subagent_report.py,
-app/subagent_recovery.py, the block core/checkpoint.py ``subagents_note`` words)."""
+app/turns/subagent_recovery.py, the block core/checkpoint.py ``subagents_note`` words)."""
 from __future__ import annotations
 
 import dataclasses
@@ -13,7 +13,7 @@ from support.world import UnifiedCase
 from support.fake_backends import SID
 from test_auto_retry import Failing
 
-from covey.app import auto_retry, subagent_recovery
+from covey.app.turns import auto_retry, subagent_recovery
 from covey.backends.claude import subagent_report
 from covey.core.checkpoint import CHECKPOINT_RULES, checkpoint_note, subagents_note
 from covey.core.harness import HarnessCapabilities, RunResult
@@ -124,7 +124,7 @@ class CollectTest(unittest.TestCase):
         self.assertTrue(all(f"## 任务{n}" not in body for n in range(1, 13) if f"任务{n}" in shown))
 
     def test_an_unwritable_file_is_a_block_without_it(self):
-        with mock.patch("covey.app.subagent_recovery.run_dir", side_effect=OSError("ro")):
+        with mock.patch("covey.app.turns.subagent_recovery.run_dir", side_effect=OSError("ro")):
             got, _ = self.collect([agent(n) for n in range(1, 11)])
         self.assertEqual((len(got["items"]), got["files"]), (8, []))
 

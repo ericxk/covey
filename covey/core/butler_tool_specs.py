@@ -70,7 +70,7 @@ REPOS_ARG = {"type": "array", "maxItems": 10, "description": "可选，要用的
              "items": {"type": "object", "required": ["name", "mode"], "properties": {
                  "name": {"type": "string"}, "mode": {"type": "string", "enum": ["read", "write"]}}}}
 WORKSPACE_ARG = {"type": "string", "description": "旧参数，同 repos 里只读的一项"}
-# Whether a topic uses this machine's repositories and files (topic.json ``origin.local``, app/home_turn.py local): set when
+# Whether a topic uses this machine's repositories and files (topic.json ``origin.local``, app/turns/home_turn.py local): set when
 # it opens, never changed after; left out, true.
 # Short: agy's room (backends/agy/home.py EAGER_BYTES).
 LOCAL_ARG = {"type": "boolean", "description": "只解读、调研论文、网页、飞书文档或写报告，用不上本机仓库和文件时填 false"}
@@ -120,7 +120,7 @@ MEMORY_TOOLS = (
          "limit": {"type": "integer", "minimum": 1, "maximum": 30, "description": "最多几条，默认 10"}}}},
 )
 
-# 周期任务 (core/schedules.py, app/schedules.py): in TOOLS, taken out of the list when COVEY_SCHEDULES is off (the Bridge hands
+# 周期任务 (core/schedules.py, app/panels/schedules.py): in TOOLS, taken out of the list when COVEY_SCHEDULES is off (the Bridge hands
 # it on, core/butler.py mcp_config). The butler's alone: a lead's list never has them (LEAD_SHARED does not name them).
 SCHEDULES_ENV = "COVEY_SCHEDULES"
 SCHEDULE_TOOLS = (

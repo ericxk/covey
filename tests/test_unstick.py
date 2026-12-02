@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from covey.app.butler import unstick
-from covey.app.worker import _turn_from_exception
+from covey.app.turns.worker import _turn_from_exception
 from covey.core import butler as contract
 from covey.core.deliveries import delivery_path, save_delivery
 from covey.core.failure import failure_code, failure_view

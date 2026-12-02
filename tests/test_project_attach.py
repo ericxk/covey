@@ -142,7 +142,7 @@ class BoardTest(AttachTest):
     a block each for the first SHOWN on, the rest and the folded ones a line each in one fold."""
 
     def view(self):
-        from covey.app.digest import Digest
+        from covey.app.panels.digest import Digest
 
         fake = SimpleNamespace(where=lambda chat: "", urls=lambda ctx, pairs: {}, pending=lambda ctx, chat: [])
         return Digest.projects_view(fake, SimpleNamespace(state_dir=self.state), CHAT,

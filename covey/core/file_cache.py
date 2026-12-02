@@ -1,5 +1,5 @@
 """The Bridge's copy of the small files its web page and boards look at on every pass (the page's config, project and draft
-records, topic.json, history.jsonl, the folders they sit in), with the 本机实时通道 on (app/live.py): those reads come from
+records, topic.json, history.jsonl, the folders they sit in), with the 本机实时通道 on (app/turns/live.py): those reads come from
 memory, and a thread of its own (``file-cache``) looks at the disk behind them.
 
 Only inside ``reading()`` (``scoped``), on the threads that build what the page and the boards show, and only once ``enable``d:
@@ -414,7 +414,7 @@ class Cache:
 # The switch and the scope ----------------------------------------------------------------------------------------------
 
 def enable(name="file-cache"):
-    """Start keeping the files (app/live.py, with the 本机实时通道 on): the Cache, its thread started."""
+    """Start keeping the files (app/turns/live.py, with the 本机实时通道 on): the Cache, its thread started."""
     global _cache
     if _cache is None:
         cache = Cache()

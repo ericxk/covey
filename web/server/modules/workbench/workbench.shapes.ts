@@ -292,7 +292,7 @@ export function asksOf(v: unknown): SettingsAsks | undefined {
   return { waiting, stopped, stuck };
 }
 
-/* v40：专项的「进度」标签（Covey app/web_collect.py progress_fields）。数组才收，每条按类型过滤，形状不对的那条不要；
+/* v40：专项的「进度」标签（Covey app/web/web_collect.py progress_fields）。数组才收，每条按类型过滤，形状不对的那条不要；
  * 一条都不剩就当没推（undefined），页面写“这个专项还没有目标检查表” */
 const ITEM_ID = /^c[1-9][0-9]{0,3}$/u;
 const isState = (v: unknown): v is ChecklistState => (CHECKLIST_STATES as readonly unknown[]).includes(v);
@@ -329,7 +329,7 @@ function refsOf(v: unknown, max: number): string[] {
   return [...new Set(v.map((x: unknown) => clip(x, 64)).filter(Boolean))].slice(0, max);
 }
 
-/* v41：专项「简报」（Covey app/web_collect.py progress_fields）。动作、缺口都是数组，每条按类型过滤；一条都不剩就当没推 */
+/* v41：专项「简报」（Covey app/web/web_collect.py progress_fields）。动作、缺口都是数组，每条按类型过滤；一条都不剩就当没推 */
 const ACTION_ID = /^a[1-9][0-9]{0,3}$/u;
 
 /** 动作（Covey 限没 dropped 的最多 10 个，id 不复用，所以 dropped 的也会推来；这里放宽到 40）：id 是 a 加数字，title 不空，

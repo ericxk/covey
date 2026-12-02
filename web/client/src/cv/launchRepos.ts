@@ -4,7 +4,7 @@
  * 判定：LaunchData.workspaces 存在 = 旧 Covey（面板、联动、payload 一字不变）；不存在 = 新 Covey（没有工作区、运行方式）。
  * D2Y4T 起新话题不选执行设备，T985 起网页开新话题、换配置也不再选仓库：话题一律从主目录开工，用到哪个仓库由 Covey 在后台记下
  * （改代码时自动建本话题的 worktree），所以新 Covey 的 payload 一律不带 device、repos（哪怕选择里还留着较旧面板选过的）。
- * Covey 那头照收带 repos 的旧请求（app/web_launch.py、app/web_switch.py），旧网页发来的不会出错。
+ * Covey 那头照收带 repos 的旧请求（app/web/web_launch.py、app/web/web_switch.py），旧网页发来的不会出错。
  */
 import type { LaunchData, LaunchPayload, SayFile } from '@shared/api.interface';
 

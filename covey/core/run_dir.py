@@ -1,4 +1,4 @@
-"""The run directory of a job handed to a task runner, ``<state>/runs/<job>/`` (app/detached.py).
+"""The run directory of a job handed to a task runner, ``<state>/runs/<job>/`` (app/turns/detached.py).
 
 Every release's Bridge and task runner read and write these names, so they are defined here once and
 never change. The Bridge writes handoff.json (the job and its arguments), runner.json (the runner's
@@ -121,7 +121,7 @@ def runner_here(directory: Path, *, patient: bool = True) -> bool:
     """A live task runner holds ``directory``: the one its runner.json names (runner_alive), else the one its wake.json does
     (a runner writes its identity there once it serves its inbox, app/runner_ipc.py accept_wake), read once, else one
     holds its run lock (run_lock_held). Asked where a wrong no starts a second runner of a job or settles a live one's
-    (app/detached.py, app/runner_spawn.py start_runner, app/runner_ipc.py runner_for): two files and a lock, so a read of
+    (app/turns/detached.py, app/turns/runner_spawn.py start_runner, app/runner_ipc.py runner_for): two files and a lock, so a read of
     the files that fails still leaves the lock, which no file read decides. ``patient`` False: runner.json is read once
     too, for a directory where its absence is the rule (a prestarted runner's, before its handoff)."""
     info = runner_info(directory) if patient else _read_once(Path(directory) / RUNNER)

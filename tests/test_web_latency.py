@@ -1,4 +1,4 @@
-"""网页写操作的回执与同步不等无关的事 (2026-12-01 T1083, app/web_sync.py): what an operation changed rides on its ack when the page
+"""网页写操作的回执与同步不等无关的事 (2026-12-01 T1083, app/web/web_sync.py): what an operation changed rides on its ack when the page
 writes it there (K5), each operation pushes before its ack only what the page reads with its done, a post holds the reads of its own
 topics and no other thread's posting, the touch builds only the topics the page acted on, and the quick look reads a project or a
 live turn's trace again only when its file changed."""
@@ -8,10 +8,10 @@ import threading
 import time
 from unittest import mock
 
-from covey.app import web_collect as app_collect
-from covey.app import web_sync as app_web
-from covey.app.web_collect import Collector, Shared
-from covey.app.web_push_client import WebError
+from covey.app.web import web_collect as app_collect
+from covey.app.web import web_sync as app_web
+from covey.app.web.web_collect import Collector, Shared
+from covey.app.web.web_push_client import WebError
 from covey.core import projects, web_sync
 from covey.core.state import write_json
 
@@ -566,7 +566,7 @@ class FamilyBuildTest(WebCase):
         return events[-1]["started_topics"] if events else None
 
     def test_a_leads_members_are_read_once_and_said_as_before(self):
-        from covey.app import web_pairing
+        from covey.app.web import web_pairing
         from covey.core.jobs import topic_job_records
         self.conversation()
         firsts, real = [], web_pairing.first_came

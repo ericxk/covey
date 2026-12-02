@@ -1,5 +1,5 @@
 """When a model limit resets, and what a passing server fault looks like, read off Claude Code's own output
-(app/auto_retry.py plans a retry from it; backends/claude/completion.py reads the rows). Standard library only.
+(app/turns/auto_retry.py plans a retry from it; backends/claude/completion.py reads the rows). Standard library only.
 
 - ``row_reset``: the reset of a limit a row says: an assistant row's ``quotaLimits.resetsAt`` (epoch seconds, a
   rejected subscription limit) or a ``rate_limit_event``'s ``rate_limit_info.resetsAt`` when its ``status`` is

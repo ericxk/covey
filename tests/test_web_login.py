@@ -1,4 +1,4 @@
-"""网页登录确认 (app/web_login.py, cards/web_login.py, app/web_ops.py ``login``): the page's ``login`` operation sends one card, once, to
+"""网页登录确认 (app/web/web_login.py, cards/web_login.py, app/web/web_ops.py ``login``): the page's ``login`` operation sends one card, once, to
 the owner's private chat; 允许 / 不是我 is the owner's alone, once per event, answered before anything goes over the network, told to the
 page as a ``login`` item (no lock held); the card becomes the result, says the login is void when the page took nothing, or says why
 the page did not take it and can be clicked again; a request past five minutes is expired and sends nothing; once decided the page
@@ -14,8 +14,8 @@ from types import SimpleNamespace
 from covey.app import card_lanes
 from covey.app.card_actions import ACTIONS
 from covey.app.unified import UnifiedBridgeApp
-from covey.app.web_login import WebLogin
-from covey.app.web_ops import Ops
+from covey.app.web.web_login import WebLogin
+from covey.app.web.web_ops import Ops
 from covey.cards import web_login as cards
 from covey.core import web_sync
 from covey.core.state import read_object

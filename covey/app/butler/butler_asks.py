@@ -5,7 +5,7 @@ again at the top level. The butler sees every project and topic (its snapshot, p
 whether a project for it is there already; 周期任务 are the butler's tools alone (core/butler_tool_specs.py SCHEDULE_TOOLS: a
 schedule starts a butler turn, which routes it), so a topic asks for one this way instead of trying cron or a loop of its own.
 
-- The rule (``rule``: ``RULE``, or ``SCHEDULE_RULE`` with 周期任务 on (core/schedules.py enabled); ``offered``; app/runs.py
+- The rule (``rule``: ``RULE``, or ``SCHEDULE_RULE`` with 周期任务 on (core/schedules.py enabled); ``offered``; app/turns/runs.py
   puts it after the checkpoint file): in the owner's own turn (``direct``: his
   Feishu message, his words from the web page or his answer to the topic's question (``owner_answer``), his by rule 11's
   ``owner_turn``; not a hand-on of the butler's or a lead's, an answer the butler or a lead gave for him, a wake-up, a
@@ -14,7 +14,7 @@ schedule starts a butler turn, which routes it), so a topic asks for one this wa
   ``ask_butler`` ({ask, why, background}, ``wanted``) into its checkpoint and says in its reply that it is handed on;
   ``background`` (what the butler needs that the owner's words do not say: what a 周期任务's turn is to look at, where its
   result goes) is for the butler's model only (``butler_prompt``), not the message shown.
-- Handed on (``collect``, the Bridge once the turn's runner is gone: app/detached.py after_job, never in a task runner,
+- Handed on (``collect``, the Bridge once the turn's runner is gone: app/turns/detached.py after_job, never in a task runner,
   which queues no job): a turn that ended well (done or waiting_user, its reply authorized: rule 5) with ``ask_butler``
   is handed on once (its record <state>/butler-asks/<key>.json is written before anything is sent, rule 1; the same
   words of the same topic within SAME_DAYS days are not handed again, a later turn copying its checkpoint): a text
@@ -62,7 +62,7 @@ ENDED_WELL = ("done", "waiting_user")
 ANSWER = "answer-"  # An answer's continuation: "answer-<question token>" (app/questions/questions.py).
 NOT_HIS = ("main-", "lead-")  # The answer events of the butler's question_answer and a lead's project_answer.
 SAME_DAYS = 7
-# Put after the checkpoint file in the owner's own turns of a topic (app/runs.py ``_ask_note``), only where ``offered``.
+# Put after the checkpoint file in the owner's own turns of a topic (app/turns/runs.py ``_ask_note``), only where ``offered``.
 RULE = ("要管家办的事：主人这一轮要的事只有管家能办（开专项、把这个话题收进某个专项、另开一个话题、交给别的话题）时，"
         "不要请他再去对管家说一遍：在检查点写 ask_butler：{\"ask\":\"要管家办什么，用主人的说法写清楚：专项名、目标、"
         "要收进的话题（这个话题算一个）\",\"why\":\"一句：为什么要管家办\"}，回复里说这件事交给管家了。"
@@ -297,7 +297,7 @@ def carried(state_dir, record, chat) -> list:
 
 def collect(gateway, job, ctx) -> None:
     """After a task's runner exited: its ``ask_butler`` handed on, as the module says. Never raises. Nothing in a task
-    runner (app/detached.py after_job calls none there): a runner queues no job; its Bridge hands it on once it exits."""
+    runner (app/turns/detached.py after_job calls none there): a runner queues no job; its Bridge hands it on once it exits."""
     if getattr(gateway.runtime, "in_runner", False):
         return
     try:

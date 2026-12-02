@@ -1,6 +1,6 @@
 """What each subagent of a Claude turn delivered, from ``<session>/subagents/agent-*.jsonl`` and its ``.meta.json``.
 
-For a turn that ended badly (app/subagent_recovery.py): the next turn starts a new session, so what the dead one's
+For a turn that ended badly (app/turns/subagent_recovery.py): the next turn starts a new session, so what the dead one's
 subagents handed in would be lost. Per subagent: its description, its end (``finished``: Claude Code's meta says so;
 ``failed``: finished, but its last row is an API error; else ``unfinished``) and its last assistant text, whole.
 Claude Code's own format, read as little as possible: a missing directory, a file or row that does not parse gives

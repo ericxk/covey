@@ -1,4 +1,4 @@
-"""Automatic 检查并继续 after a model rate limit, an incomplete turn or a restart (app/auto_retry.py), on the
+"""Automatic 检查并继续 after a model rate limit, an incomplete turn or a restart (app/turns/auto_retry.py), on the
 live Bridge's apps."""
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from support.world import UnifiedCase
 from support.records import write_topic
 from support.cards import text_of
 
-from covey.app import auto_retry
+from covey.app.turns import auto_retry
 from covey.app.harnesses import components
 from covey.core.result import STATUS_MESSAGES
 from covey.app.card_actions import ACTIONS, BOT_ONLY
@@ -316,12 +316,12 @@ class AutoRetryTest(UnifiedCase):
                 self.assertNotIn('PRIVATE', record.get('failure_detail') or '')
 
     def test_a_turn_its_backend_refuses_before_it_starts_fails_as_that_and_is_never_retried(self):
-        """BackendRuntime.start_refusal (app/runs.py, T872): a model the account lost, or its quota held until days
+        """BackendRuntime.start_refusal (app/turns/runs.py, T872): a model the account lost, or its quota held until days
         later, fails the turn before the backend runs, in the backend's words, with no automatic retry."""
         for code, words, reset, *more in (
                 ("model_unavailable", "Antigravity 的模型列表里已经没有 gemini-4-neon", 0.0),
                 ("quota_exhausted", "额度用完了，北京时间 12-03 21:23 恢复", time.time() + 157 * 3600),
-                # A fourth item adds to the result's limit (Antigravity's model group, for app/quota_return.py).
+                # A fourth item adds to the result's limit (Antigravity's model group, for app/panels/quota_return.py).
                 ("quota_exhausted", "3 个号的 Gemini 额度都用完了，最早 12-03 21:23 恢复", time.time() + 157 * 3600,
                  {"group": "gemini"})):
             with self.subTest(code=code, more=more):
@@ -356,8 +356,8 @@ class AutoRetryTest(UnifiedCase):
 
     def test_a_record_already_left_with_a_withdrawn_answer_offers_check_and_continue(self):
         """Such a record from before the fix (#868, #871): its recovery card has 检查并继续, which queues it."""
-        from covey.app.outbox import retry_label
-        from covey.app.recovery_cards import recovery_card
+        from covey.app.turns.outbox import retry_label
+        from covey.app.turns.recovery_cards import recovery_card
         self.claude.harness.backend = Failing(withdrawn=True, retry=False)  # No automatic retry for it.
         record = self.failed_job()
         self.assertNotIn('auto_retry_state', record)
@@ -623,7 +623,7 @@ class AutoRetryCardTest(unittest.TestCase):
         self.assertIn(auto_retry.CANCEL_KIND, BOT_ONLY)
 
     def test_the_moved_card_says_which_automatic_retry(self):
-        from covey.app.recovery_cards import recovery_card
+        from covey.app.turns.recovery_cards import recovery_card
         from covey.cards.recovery import MOVED_LINE
         record = {'job_id': 7, 'topic_id': 'topic'}
         for kind, how in (('', '已重新开始'), ('rate_limited', '限流后自动重试'),
@@ -642,7 +642,7 @@ class AutoRetryCardTest(unittest.TestCase):
                 self.assertEqual(card['config']['summary']['content'], f'#7 ↪ {how}')
 
     def test_an_interrupted_card_says_when_it_continues_and_previews_it(self):
-        from covey.app.recovery_cards import recovery_card
+        from covey.app.turns.recovery_cards import recovery_card
         due = time.time() + 60
         at = time.strftime('%H:%M', time.localtime(due))
         record = {'job_id': 7, 'topic_id': 'topic', 'status': 'interrupted', 'interrupted_by': 'restart', 'kind': 'chat'}
@@ -668,8 +668,8 @@ class AutoRetryCardTest(unittest.TestCase):
                               progress=SimpleNamespace(card_id='card', element_id='answer', sequence=1))
         record = {'auto_retry_state': 'pending', 'auto_retry_at': time.time() + 60, 'auto_retry_attempt': 1}
         app.messenger.write_card = mock.Mock(return_value={'ok': True})
-        with mock.patch('covey.app.cards.find_job_record', return_value=record), \
-                mock.patch('covey.app.auto_retry.retry_label', return_value='检查并继续'):
+        with mock.patch('covey.app.clicks.cards.find_job_record', return_value=record), \
+                mock.patch('covey.app.turns.auto_retry.retry_label', return_value='检查并继续'):
             app.cards.finish_result_controls(SimpleNamespace(state_dir=None, profile='p'), job, 'failed')
         body = app.messenger.write_card.call_args.args[4]
         self.assertEqual(json.loads(body['elements']), auto_retry.result_elements('topic', 7, record))

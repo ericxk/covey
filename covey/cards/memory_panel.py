@@ -51,7 +51,7 @@ EMPTY = "暂无记忆。在话题中提出长期偏好或约束时，该轮结�
 
 
 def center_url(code="", scope="") -> str:
-    """The web page's 记忆 (app/web_memory.py center_url, the same rule: a card may not import app/): ``page_url`` +
+    """The web page's 记忆 (app/web/web_memory.py center_url, the same rule: a card may not import app/): ``page_url`` +
     /settings/memory (记忆 is a part of the page's 设置 since T985; the old /memory still sends there), with ``?code=<short code>``
     opening that entry or ``?scope=<global|topics>`` that group; a project's (``scope`` p:<id>, no ``code``) is that project page's
     记忆 tab, /projects/<id>/memory (B1: the old ?scope=p:<id> the cards sent still gets there); '' without the web page."""

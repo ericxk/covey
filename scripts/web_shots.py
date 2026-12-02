@@ -138,7 +138,7 @@ def demo_state(state, now):
     write_job(state, "k-butler", topic_id=owner, chat_id=CHAT, job_id=31, status="done", model="claude-opus-5-5",
               harness_id="claude", message_id="om_butler_1", started_at=now - 1500, finished_at=now - 1480,
               input_tokens=42_000, output_tokens=1_200, cache_read_tokens=38_000,
-              # 会话体检 (app/web_session.py): its session and where its next turn starts from.
+              # 会话体检 (app/web/web_session.py): its session and where its next turn starts from.
               session_id="demo-butler-session", context_tokens=67_000,
               timings={"backend_started": now - 1500, "execution_finished": now - 1480})
     history(owner, [("user", "今天把 demo-app 的登录页做掉，顺便给订单接口补集成测试"),
@@ -255,7 +255,8 @@ def demo_assist(state, now):
     """辅助模型's demo (T884): the 设置 item's 配置 with its 辅助模型 named Codex, the background calls' latest outcomes
     (core/assist.py, as the calls leave them: 整理专项 refused a login on Codex, 分流 answered by Claude Code) and the 整理专项 item
     after that 整理 failed. Made-up words only; returns the two ``settings`` items."""
-    from covey.app import assist, web_settings
+    from covey.app import assist
+    from covey.app.web import web_settings
     from covey.cards import butler_panel as cards
     from covey.core import assist as records
     from covey.core import web_sync
@@ -316,9 +317,9 @@ def demo_devices(state, now, scratch):
     link, latest sample and a day of minute rows (core/nodes.py's writers) -- and a devices.json under ``scratch`` (COVEY_DEVICES on):
     本机; gpu-a, a training machine whose memory is tight; mini, a Mac whose CPU its node measures only from three hours ago;
     nas, watched only and offline for 40 minutes; idle, a container using 0.6 GiB of 230 GiB. Returns the 设置 parts ``nodes`` and
-    ``repos`` (app/web_panels.py nodes_tab, as the Bridge builds them)."""
+    ``repos`` (app/web/web_panels.py nodes_tab, as the Bridge builds them)."""
     import math
-    from covey.app import web_panels
+    from covey.app.web import web_panels
     from covey.core import nodes
     from covey.core.state import write_json
     gib = 1 << 30
@@ -370,7 +371,7 @@ def demo_devices(state, now, scratch):
 def demo_rules(state, now, scratch):
     """角色规则's demo (data contract v57): a home Covey made under ``scratch`` (the standard part and two lines of its own), a lead's
     addition of two lines with one kept copy before it. Returns (the 设置 item's ``home`` part, the ``home_files`` item) as
-    app/web_settings.py builds them."""
+    app/web/web_settings.py builds them."""
     from covey.app.memory import rule_layers
     from covey.core import home as homes, home_files, role_rules
     home = scratch / "home"
@@ -425,8 +426,8 @@ def demo_quota(state, now):
     """账号与额度's demo (T974): the quota snapshots under ``<state>/quota/`` (core/quota.py Store) as the sources leave them -- a
     gateway pool of six with A4 spent on its week (its 5-hour window untouched, 100% left) and A1 idle half an hour, agy's two
     accounts, a command source whose last reads failed 50 minutes ago and one of models each with its own daily quota (``pooled``
-    false: one spent until midnight) -- and the ``quota`` item app/web_quota.py makes of them. Made-up names only."""
-    from covey.app import web_quota
+    false: one spent until midnight) -- and the ``quota`` item app/web/web_quota.py makes of them. Made-up names only."""
+    from covey.app.web import web_quota
     from covey.core import quota, web_sync
     store = quota.Store(state)
 
@@ -507,7 +508,7 @@ def demo_schedules(state, now):
     Bridge writes them (core/schedules.py's records). Returns the ``schedules`` item, pushed as the Bridge pushes it."""
     from unittest import mock
 
-    from covey.app import schedules
+    from covey.app.panels import schedules
     from covey.core import butler, schedules as records, web_sync
     from covey.core.state import write_json
 
@@ -533,9 +534,9 @@ def demo_schedules(state, now):
 
 def push(state, base, key_file, now, extra=()):
     """Push the demo with Covey's own sync (two passes: what the first look learned, the lead's project, goes too), and
-    本周用量 as app/web_settings.py counts it (the Bridge pushes it with its settings, which this demo has none of)."""
-    from covey.app import weekly_usage
-    from covey.app.web_sync import WebSync
+    本周用量 as app/web/web_settings.py counts it (the Bridge pushes it with its settings, which this demo has none of)."""
+    from covey.app.panels import weekly_usage
+    from covey.app.web.web_sync import WebSync
     from covey.core import http_upstream, web_sync
     from covey.core.jobs import select_job_records
     from covey.core.state import write_json
@@ -556,7 +557,7 @@ def push(state, base, key_file, now, extra=()):
     found = weekly_usage.summarize(select_job_records(state, lambda r: (weekly_usage.created_at(r) or 0) >= since), now, TITLES)
     usage = {**found, "outcomes": dict(found["outcomes"]), "ended": dict(found["ended"]), "at": now,
              "history": weekly_usage.history(state, now, TITLES)}
-    detail = weekly_usage.history(state, now, TITLES, detail=True)  # 用量明细 (v51), as app/web_settings.py usage_detail has it.
+    detail = weekly_usage.history(state, now, TITLES, detail=True)  # 用量明细 (v51), as app/web/web_settings.py usage_detail has it.
     detail = {"at": now, **{key: detail[key] for key in ("days", "first", "topics", "models", "projects")}}
     sync.client.request("POST", "/sync/upsert", {"items": [web_sync.item("settings", web_sync.USAGE_KEY, usage),
                                                            web_sync.item("settings", web_sync.USAGE_DETAIL_KEY, detail), *extra],

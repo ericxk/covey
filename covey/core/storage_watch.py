@@ -1,5 +1,5 @@
 """What this process saw of its disk going wrong, kept in memory for the health snapshot, the diagnostics and the alert
-(app/storage_alerts.py, service/doctor_words.py):
+(app/panels/storage_alerts.py, service/doctor_words.py):
 
 - ``note_failure``: a write refused for want of space (``full``: EDQUOT "Disk quota exceeded", ENOSPC "No space left on
   device"). Once the state directory's disk is full every record write fails, and the log said only "OSError" (T784);

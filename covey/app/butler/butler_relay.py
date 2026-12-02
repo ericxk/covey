@@ -3,7 +3,7 @@
 
 The butler hands work to topics (app/butler/butler_topics.py): topic_start and topic_fork open one with a first turn,
 topic_send starts a topic's next turn or gives the owner's words to the turn that runs as a supplement. When such a
-turn ends, its task runner (app/turn_delivery.py TurnDelivery.deliver, after the task card's last words) relays it, where
+turn ends, its task runner (app/turns/turn_delivery.py TurnDelivery.deliver, after the task card's last words) relays it, where
 core/placement.py's row says (``after_turn``: question_copy, conclusion, stop):
 
 - done: the saved reply whole (rule 5: only the verified reply that was delivered), then the turn's longer 进展说明
@@ -53,7 +53,7 @@ from __future__ import annotations
 from functools import partial
 from pathlib import Path
 
-from covey.app import answer_cards
+from covey.app.turns import answer_cards
 from covey.app.butler import relay_stops
 from covey.app.artifacts import answer_files
 from covey.app.butler.relay_send import (QUESTION_RELAYS, SKIPPED, merge_seconds, messenger_send, record_only, record_unsent,
@@ -101,7 +101,7 @@ def inline_at(state_dir, record) -> float | None:
 
 def outcome_of(turn, delivered, execution_status, retry):
     """What a finished turn relays (DONE, WAITING, STOPPED), or None: a turn whose result did not reach its topic,
-    or that an automatic retry (app/auto_retry.py) goes on with."""
+    or that an automatic retry (app/turns/auto_retry.py) goes on with."""
     if not delivered:
         return None
     if execution_status == "done" and turn.status == "done" and turn.verified_delivery is not None:
@@ -184,7 +184,7 @@ def relay(state_dir, job, outcome, *, send, profile=None, log=None, merge=True, 
 # The end of a turn the task runner's own relay (``after_turn``) never reached, settled by the Bridge (W1-F) ------------
 
 def ended_outcome(record):
-    """What ``record``'s turn relays now that its topic has its result (a redelivery, app/redelivery.py): DONE for a done
+    """What ``record``'s turn relays now that its topic has its result (a redelivery, app/turns/redelivery.py): DONE for a done
     one, WAITING for one waiting for the owner, STOPPED for a failed or cancelled one, else None."""
     status = record.get("status")
     if status == "done":
@@ -202,9 +202,9 @@ def _mirrored(state_dir, record) -> bool:
 
 def settle_missing(state_dir, record, outcome, *, send, profile, log, text=""):
     """The relay of a turn whose end its task runner never relayed (docs/butler.md 结论回到顶层): the Bridge's, from the job
-    ``record`` (no turn object here): one left interrupted with nothing to go on by itself (app/task_controls.py left_stopped: app/detached.py
-    finish_detached, the Bridge's start), a result redelivered after its first send failed (app/redelivery.py), one the
-    outbox gave up sending (app/outbox.py, paused). ``outcome``: DONE with ``text`` the reply just sent to the topic (none:
+    ``record`` (no turn object here): one left interrupted with nothing to go on by itself (app/clicks/task_controls.py left_stopped: app/turns/detached.py
+    finish_detached, the Bridge's start), a result redelivered after its first send failed (app/turns/redelivery.py), one the
+    outbox gave up sending (app/turns/outbox.py, paused). ``outcome``: DONE with ``text`` the reply just sent to the topic (none:
     nothing relayed, rule 5), WAITING, STOPPED (``text``, when given, its reason; else the task card's, relay_stops.facts).
     The same gates as ``after_turn``: the butler on, the turn's own delivery, a row of the layout that relays it or the owner
     waiting for it (relay_targets.awaited_target); never merged (``relay`` merge False). Each job relays once (rule 6):
@@ -247,7 +247,7 @@ def settle_missing(state_dir, record, outcome, *, send, profile, log, text=""):
 def take_left(state_dir, job, *, send, profile, log):
     """A 做完了 relay of ``job`` left PENDING (relay_send.send_merged) by a task runner that has exited: its window's thread
     went with it, so the relays of its chat still pending go now (relay_send.take_left). The Bridge's, once the runner is
-    gone (app/detached.py finish_detached, end_stranded). Never raises: the record's state, None for none."""
+    gone (app/turns/detached.py finish_detached, end_stranded). Never raises: the record's state, None for none."""
     try:
         if not butler.available():
             return None
@@ -285,10 +285,10 @@ def relay_question(state_dir, job, question, *, send, profile=None, log=None):
 
 
 def after_runner(gateway, job, ctx) -> None:
-    """The Bridge, once ``job``'s run has ended (app/detached.py finish_detached; app/unified.py for a run here). A
+    """The Bridge, once ``job``'s run has ended (app/turns/detached.py finish_detached; app/unified.py for a run here). A
     butler turn whose card handed on to one topic alone gives the card to it: quoting the card goes there (引用直达).
     Never raises."""
-    from covey.app import revisits
+    from covey.app.panels import revisits
     from covey.app.project import project_loop
 
     project_loop.after_runner(gateway.runtime.log, ctx.state_dir, job)  # A project's task: its tokens, a thread's receipt.
@@ -357,7 +357,7 @@ def switch_row(job) -> list:
 
 def _part(log, job, name, make, default):
     """One optional part of a relayed answer (its 输入/输出, 产物): ``make()``, else ``default`` and a log line, the
-    relay going without it (as app/answer_delivery.py AnswerParts.answer_tail does for the topic's own answer card)."""
+    relay going without it (as app/turns/answer_delivery.py AnswerParts.answer_tail does for the topic's own answer card)."""
     try:
         return make()
     except Exception as exc:  # noqa: BLE001 - the relay goes without it
@@ -373,7 +373,7 @@ def _files_now(state_dir, record, topic_id, voice):
 
 
 def after_turn(delivery, delivered, execution_status, *, messenger, profile, voice):
-    """app/turn_delivery.py TurnDelivery.deliver's hook once the task card has its last words: the relay of a turn the butler
+    """app/turns/turn_delivery.py TurnDelivery.deliver's hook once the task card has its last words: the relay of a turn the butler
      started or handed on. Never raises: a failure is a log line, the turn's delivery stands; one before the
     relay's record said ``submitting`` leaves it ``unsent`` (app/butler/relay_send.py record_unsent), never sent later.
     The answer's optional parts each go without when they cannot be made (``_part``)."""
@@ -396,12 +396,12 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
             return "mirrored"  # Its questions are at the top level as cards, the output above them.
         if not (row.conclusion or row.stop) and not (outcome in AWAITED and awaited_target(state_dir, job)):
             outcome = None
-            return None  # The butler's answer went to the top level itself (app/worker.py); nothing to relay.
+            return None  # The butler's answer went to the top level itself (app/turns/worker.py); nothing to relay.
         send = messenger_send(messenger, profile, voice)
         facts = _facts(state_dir, job, turn, outcome)
         record = None
         if outcome == DONE:
-            # The answer card's parts (app/answer_cards.py), as the topic's answer card has them.
+            # The answer card's parts (app/turns/answer_cards.py), as the topic's answer card has them.
             record = _part(log, job, "record", lambda: find_job_record(
                 Path(state_dir), str(job_field(job, "message_id"))) or {}, {})
             facts.update(

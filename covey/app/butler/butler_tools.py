@@ -15,7 +15,7 @@ Feishu outside them (rules 1 and 2).
 
 The handlers here, in TOOLS: the read-only ones (topics_list, topic_read, repos_list: records read without
 their locks; topics_search, which looks into every turn, is app/butler/butler_search.py), topic_priority (<state>/board-priority.json; with ``remove``, the topic off the pinned board:
-app/pins.py dismiss: the topic's tasks go on), topic_stop (the owner's ordinary topic stopped as a project's lead stops a member:
+app/panels/pins.py dismiss: the topic's tasks go on), topic_stop (the owner's ordinary topic stopped as a project's lead stops a member:
 app/project/project_tools.py stop_topic) and question_answer, which answers a topic's pending
 choice question through the same path as 提交回答 on its card (app/questions/questions.py submit_answer), and the owner's
 principles: principle_save, principle_delete, principles_list (core/principles.py, <state>/principles.json), which an
@@ -29,7 +29,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app import pins
+from covey.app.panels import pins
 from covey.app.butler import butler_topics, config_basis
 from covey.app.project import project_tools
 from covey.core import board_read
@@ -38,7 +38,7 @@ from covey.app.butler import butler_handoff
 from covey.app.answers import TOOL, AnswerBy, AnswerIncomplete, answer_fields
 from covey.core.turn_source import PARTY_BUTLER
 from covey.app.butler.butler_env import reply
-from covey.app.overview import UNSET_PHASES
+from covey.app.panels.overview import UNSET_PHASES
 from covey.core import butler_requests, butler, butler_settings, butler_tracks, devices, principles, projects, turn_words
 from covey.core import topics
 from covey.core.butler import butler_topic_id
@@ -328,7 +328,7 @@ def question_lines(question):
 
 
 def checkpoint_lines(record):
-    checkpoint = current_checkpoint(record)  # The 本机实时通道's copy while it runs (app/live.py), else the file.
+    checkpoint = current_checkpoint(record)  # The 本机实时通道's copy while it runs (app/turns/live.py), else the file.
     lines = []
     for key, name in (("phase", "阶段"), ("completed", "做完的步骤"), ("next_step", "下一步"), ("question", "在问")):
         value = checkpoint.get(key)
@@ -691,7 +691,7 @@ def principles_list(env, request):
 
 
 # 常用路径 (docs/configuration.md 主目录与常用路径): repos_list, workspaces_list's successor (an older session's call to that
-# name comes here too, core/butler_tool_specs.py RENAMED_TOOLS). app/repos_turn.py ``repos_list(ctx)`` finds what to say, for
+# name comes here too, core/butler_tool_specs.py RENAMED_TOOLS). app/turns/repos_turn.py ``repos_list(ctx)`` finds what to say, for
 # the home and the topic of the job that called (the butler's or a lead's); it is said here as a list, the dict kept as its
 # data. A deployment with no map yet hears its saved workspaces.
 
@@ -706,7 +706,7 @@ def home_of(env) -> str:
 
 
 def repos_context(env, request):
-    """What app/repos_turn.py repos_list reads of a turn (``state_dir``, ``topic_id``, ``default_workdir``,
+    """What app/turns/repos_turn.py repos_list reads of a turn (``state_dir``, ``topic_id``, ``default_workdir``,
     ``history_path``) for the job of ``request``: its topic, '' when the record is gone, whose topic.json says the home
     it started in (core/home.py of: a lead that started before the service moved to another home is answered with its
     own). Without a home known the state directory stands in for it, so the map's path is still the one a taken-over
@@ -730,7 +730,7 @@ def repo_line(row) -> str:
 
 
 def repos_list(env, request):
-    from covey.app import repos_turn
+    from covey.app.turns import repos_turn
     found = repos_turn.repos_list(repos_context(env, request))
     home = found["home"] if home_of(env) else ""  # The home its topic works from (core/home.py of); '' when none is known.
     found["home"] = home

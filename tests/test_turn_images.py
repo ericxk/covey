@@ -1,4 +1,4 @@
-"""Images a running task shows its owner at once (app/turn_images.py; T476, 2026-11-10: its QR codes, sent by the
+"""Images a running task shows its owner at once (app/turns/turn_images.py; T476, 2026-11-10: its QR codes, sent by the
 model itself with lark-cli, landed in the thread of a relay card, not the topic's, and the owner never saw them;
 T1124, 2026-12-01: 8 QR codes refreshed into the same file with the checkpoint unchanged, only the first sent)."""
 from __future__ import annotations
@@ -14,8 +14,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import make_context, make_job
-from covey.app import turn_images
-from covey.app.turn_images import FIELD, MOST, TurnImages, wanted
+from covey.app.turns import turn_images
+from covey.app.turns.turn_images import FIELD, MOST, TurnImages, wanted
 from covey.core.jobs import find_job_record, job_key
 from covey.core.longtask import TaskMonitor
 from covey.core.butler import butler_topic_id

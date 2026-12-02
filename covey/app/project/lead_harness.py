@@ -6,13 +6,13 @@ Harness, model and budget (core/butler_settings.py; app/butler_harness.py curren
 A new lead (app/project/projects.py step_lead) takes what the butler's call named for it (topic_start with ``project`` true and a
 ``harness`` or ``model``, kept in the record's origin as ``lead``) while that can run it, else the butler's (``binding``). A
 Harness can run a lead when it is enabled here and takes the Bridge's tools (core/harness.py bridge_tools: the lead's tools,
-and the read-only hold app/tool_limits.py puts on its turn).
+and the read-only hold app/turns/tool_limits.py puts on its turn).
 
 A lead that is there follows the butler's setting (``follow``, from app/project/project_loop.py at each look of a live project): a
 new model or budget is written into its topic.json for its next turn, as the butler's are (app/butler/butler.py keep_topic); a new
 Harness waits until the lead has nothing queued, running or asked and then rebinds it as 换配置 does (app/binding.py
 switch_topic: a new session, handed the conversation). A lead given its own (换配置 on the 专项卡, app/launch/harness_switch.py, or
-on the web page, app/web_switch.py, both offering only the menu's models ``can_lead`` allows, and the butler's call naming
+on the web page, app/web/web_switch.py, both offering only the menu's models ``can_lead`` allows, and the butler's call naming
 one) keeps it while the butler's setting stays what it was then (core/projects.py LEAD_OWN, in its topic.json); the
 next change of the setting takes it along again.
 """
@@ -176,7 +176,7 @@ def follow(topics, state_dir, record) -> str:
 
 def target(topics, state_dir, topic_id, chat, project=None):
     """(app, context, topic.json, project record) of a project's lead ``topic_id`` in ``chat``, for a 换配置 of it (the 专项卡's,
-    app/launch/harness_switch.py, or the web page's, app/web_switch.py): the context that of the 专项卡's message, which routes to the
+    app/launch/harness_switch.py, or the web page's, app/web/web_switch.py): the context that of the 专项卡's message, which routes to the
     lead (a reply to it is the lead's, quoting it at the chat's top level). ``project``: the project's id the click named
     (None: the one ``topic_id`` leads). None when it is not a lead of this chat (or projects are off), that project's card
     was never sent, or its topic.json or its Harness's app is missing."""

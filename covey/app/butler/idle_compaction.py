@@ -4,7 +4,7 @@ Before, a butler turn that ended past ``compact_tokens`` left a request (app/but
 next turn took: the owner's next message waited for the summary first (85 s of 109 s). Now its task runner
 marks the request ``idle`` and the Bridge compacts between the turns:
 
-- ``after_runner`` (app/detached.py finish_detached, once the turn's runner has exited): with a request waiting, a
+- ``after_runner`` (app/turns/detached.py finish_detached, once the turn's runner has exited): with a request waiting, a
   thread waits IDLE_SECONDS, or the backend's ``compact_idle_seconds`` (agy's, backends/agy/compaction.py), so the
   owner's quick follow-up goes first and the compaction still finds the turn's prompt in the model's cache; a later
   turn's exit supersedes it. Then ``start``: the butler still on, the turn ``done`` (a turn waiting for an
@@ -84,7 +84,7 @@ def idle_seconds(backend) -> float:
 def after_runner(gateway, app, job, ctx, launch) -> None:
     """A butler turn's runner has exited: with a request waiting, compact once the topic was idle ``idle_seconds``.
     Only the live Bridge, only the butler's own turns (core/butler.py own_turn: the butler on).
-    ``launch`` (app/runner_spawn.py compaction_launch): the turn's ``handoff()`` and ``spawn(directory)`` of a runner."""
+    ``launch`` (app/turns/runner_spawn.py compaction_launch): the turn's ``handoff()`` and ``spawn(directory)`` of a runner."""
     runtime = gateway.runtime
     if not runtime.detached() or not contract.traits_of(job).own_turn or not hasattr(app.backend, "compact_session"):
         return

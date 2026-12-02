@@ -1,6 +1,6 @@
 """换主目录 (docs/operations.md 换主目录): the record's states (core/home_switch.py), the Bridge's steps (app/launch/home_switch.py), the
 manifest changed only by service/manager.py ``move_home`` and put back by ``restore_home``, the Manager's restore of a new home
-that never came up (``settle_home_switch``), and the page's three changes (app/web_settings.py ``home_check``, ``home_set``,
+that never came up (``settle_home_switch``), and the page's three changes (app/web/web_settings.py ``home_check``, ``home_set``,
 ``home_switch_cancel``)."""
 from __future__ import annotations
 
@@ -516,7 +516,7 @@ class FlowTest(SwitchCase):
 
 class PageTest(unittest.TestCase):
     def test_the_three_changes_are_the_pages_and_wait_only_for_the_home_block(self):
-        from covey.app import web_settings
+        from covey.app.web import web_settings
         for what in ("home_check", "home_set", "home_switch_cancel"):
             self.assertIn(what, web_settings.CHANGES)
             self.assertEqual(web_settings.parts_of({"what": what}), frozenset({web_settings.HOME}), what)

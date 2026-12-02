@@ -171,7 +171,7 @@ class Harness:
 
     def runs_jobs_of(self, record) -> bool:
         """Whether job ``record`` is this Harness's."""
-        # A removed Harness's job is none's: a button on its card gets 已失效 (app/card_routing.py job_route).
+        # A removed Harness's job is none's: a button on its card gets 已失效 (app/clicks/card_routing.py job_route).
         return record.get("backend") == self.spec.name
 
     def topic_records(self, ctx: BridgeContext, chat_id: str, **filters) -> list[dict[str, Any]]:

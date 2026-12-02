@@ -136,7 +136,7 @@ def stream_argv(backend, ctx, session_id=None, *, catalog=False, instructions=""
                 argv += ["--resume-session-at", ctx.options["fork_at"]]
             argv += ["--fork-session"]
         if instructions:
-            # On every invocation; a resumed session keeps its first one's (app/sessions.py marks those).
+            # On every invocation; a resumed session keeps its first one's (app/turns/sessions.py marks those).
             argv += ["--append-system-prompt", instructions]
         if ctx.model:
             argv += ["--model", ctx.model]

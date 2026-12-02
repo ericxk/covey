@@ -97,7 +97,7 @@ def bounded(seconds):
     """Inside, a query, count or max_field of this thread waits at most ``seconds`` for a store and raises Busy instead
     of waiting on: for its lock, or for another thread's catch-up when there is nothing yet to answer from or the query
     needs records known only by their fields. For a reader that must not hang behind another thread's stuck scan (the
-    web page's push, app/web_sync.py). Outside it, and on other threads, such a query waits as long as it takes."""
+    web page's push, app/web/web_sync.py). Outside it, and on other threads, such a query waits as long as it takes."""
     before = getattr(_scope, "wait", None)
     _scope.wait = seconds
     try:
@@ -143,7 +143,7 @@ def note_change(folder, name):
 
 def notify(folder, name):
     """Tell the listeners (``listen``) that record ``name`` of folder ``folder`` (its name) changed: this process wrote it
-    (note_change), or the 本机实时通道 brought another process's write (JsonDirectoryStore.apply, app/live.py)."""
+    (note_change), or the 本机实时通道 brought another process's write (JsonDirectoryStore.apply, app/turns/live.py)."""
     for callback in tuple(_listeners):
         try:
             callback(folder, name)
@@ -411,7 +411,7 @@ class JsonDirectoryStore:
 
     def catch_up(self):
         """Know the directory as it is now, reading no record that has not changed since .index: a new
-        process's head start (app/runner.py warm_records). A query meanwhile waits for it when it has nothing else
+        process's head start (app/turns/runner.py warm_records). A query meanwhile waits for it when it has nothing else
         to answer from or needs a record it reads."""
         with self._leading(wait=True):
             self._check(time.monotonic())
@@ -691,7 +691,7 @@ class JsonDirectoryStore:
                 del self.written[name]
         return changed, doubts
 
-    # The 本机实时通道 (core/live_channel.py, app/live.py): records put in as written, and the disk followed behind ----------
+    # The 本机实时通道 (core/live_channel.py, app/turns/live.py): records put in as written, and the disk followed behind ----------
 
     def apply(self, name, data, *, rev=None, mono=None, origin="live"):
         """Record ``name`` as just written on the disk (its bytes, or the record), put in without a read of the disk:
@@ -782,7 +782,7 @@ class JsonDirectoryStore:
 
     def follow(self, every=FOLLOW_SECONDS):
         """From now on queries read no disk once the first catch-up is over, and a thread of its own catches up every
-        ``every`` seconds (or at once, ``kick``): the Bridge with the 本机实时通道 on (app/live.py). A catch-up stuck on the
+        ``every`` seconds (or at once, ``kick``): the Bridge with the 本机实时通道 on (app/turns/live.py). A catch-up stuck on the
         disk holds up that thread only."""
         with self.lock:
             if self.following:

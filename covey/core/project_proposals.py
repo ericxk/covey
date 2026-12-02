@@ -268,7 +268,7 @@ def free(state_dir, topics) -> list:
 def waiting(state_dir) -> list:
     """The proposals waiting for the owner, the newest first: the open 新建 ones on a proposal card of their own (or whose
     card waits for the morning, ``held``: app/project/tidy_proposals.py) with at least MIN_CREATE topics, the same topics (or some
-    of them) once. The 看板 (app/digest.py), the butler's projects_list (app/project/projects.py) and 整理专项's 还在等你定 say
+    of them) once. The 看板 (app/panels/digest.py), the butler's projects_list (app/project/projects.py) and 整理专项's 还在等你定 say
     these, so all three say the same."""
     found, seen = [], []
     for record in sorted(proposals(state_dir, (OPEN,)), key=lambda record: record.get("created_at") or 0, reverse=True):

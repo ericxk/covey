@@ -1,6 +1,6 @@
 """The quiet hours at night, when a message that can wait is held until they are over: a node alert that is not severe
-(app/nodes/node_alerts.py), 账号与额度's notices (app/quota_notice.py, app/quota_return.py), the word of a 定时自动升级
-(app/auto_upgrade.py), and the 整理专项 proposal cards an older release held (app/project/tidy_proposals.py ``release``; a proposal
+(app/nodes/node_alerts.py), 账号与额度's notices (app/panels/quota_notice.py, app/panels/quota_return.py), the word of a 定时自动升级
+(app/panels/auto_upgrade.py), and the 整理专项 proposal cards an older release held (app/project/tidy_proposals.py ``release``; a proposal
 made now is sent at once, at 21:30 too). 夜里攒到早上, docs/usage.md 早晚汇总.
 
 The hours are COVEY_QUIET_HOURS, ``HH:MM-HH:MM`` (``23:00-08:30``, in the 早晚汇总's time zone, Asia/Shanghai); unset,
@@ -20,14 +20,14 @@ ENV = "COVEY_QUIET_HOURS"
 DIGEST_ENV = "COVEY_DIGEST_TIMES"
 DIGEST_DEFAULT = "09:30,21:30"  # 早晚汇总's times where COVEY_DIGEST_TIMES is unset or empty.
 DIGEST_OFF = frozenset({"off", "0", "no", "none", "false"})  # COVEY_DIGEST_TIMES values that turn the digest off.
-ZONE = datetime.timezone(datetime.timedelta(hours=8))  # As app/digest.py ZONE: Asia/Shanghai, no summer time.
+ZONE = datetime.timezone(datetime.timedelta(hours=8))  # As app/panels/digest.py ZONE: Asia/Shanghai, no summer time.
 TIME = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 OFF = frozenset({"off", "0", "no", "none"})
 
 
 def digest_times(environ=None) -> str:
     """COVEY_DIGEST_TIMES as it holds: DIGEST_DEFAULT unset or empty, '' when it turns the digest off (DIGEST_OFF), else
-    the value as set (app/digest.py parse_times reads it)."""
+    the value as set (app/panels/digest.py parse_times reads it)."""
     raw = str(cenv.get(DIGEST_ENV, "", environ) or "").strip()
     if not raw:
         return DIGEST_DEFAULT
@@ -81,7 +81,7 @@ def words(now, environ=None) -> str:
 
 def clock_words(at, now) -> str:
     """When ``at`` was (or will be), as the 看板 says it: "20:31" on ``now``'s day, "昨天 02:40" the day before, else
-    "11-16 09:05" (Asia/Shanghai, ZONE): app/digest.py's rows and Covey 定时回看, and a project's 进度一行 (app/project/project_facts.py)."""
+    "11-16 09:05" (Asia/Shanghai, ZONE): app/panels/digest.py's rows and Covey 定时回看, and a project's 进度一行 (app/project/project_facts.py)."""
     then, today = datetime.datetime.fromtimestamp(at, ZONE), datetime.datetime.fromtimestamp(now, ZONE).date()
     if then.date() == today:
         return then.strftime("%H:%M")

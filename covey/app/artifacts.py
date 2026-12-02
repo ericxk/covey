@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from covey.app import answer_cards
+from covey.app.turns import answer_cards
 from covey.app.artifact_policy import (MAX_ARTIFACT_BYTES, MAX_DRIVE_ARTIFACT_BYTES, artifact_key, artifact_paths,
                                        config_path, drive_paths, resolve_artifact, zip_directory)
 from covey.app.card_actions import action_value
@@ -64,7 +64,7 @@ def write_result_file(state_dir, job_or_key, text, *, replace=False):
 
 
 def answer_files(state_dir, record, topic_id, voice):
-    """The 产物 panel of an answer card (app/answer_cards.py) for the job ``record`` as its upload stands now; None
+    """The 产物 panel of an answer card (app/turns/answer_cards.py) for the job ``record`` as its upload stands now; None
     without artifacts."""
     paths = drive_paths(record) if record else None
     if not paths:
@@ -94,7 +94,7 @@ class Artifacts:
         self.copies = copies
 
     def attach_artifact_controls(self, ctx, job):
-        """A finished turn's 产物 go up to Drive: on the answer card when it shows them (app/answer_cards.py; the
+        """A finished turn's 产物 go up to Drive: on the answer card when it shows them (app/turns/answer_cards.py; the
         task card then leaves them out), else on the task card right under its body (a slim card's too, not in
         its folded 详情). A quiet butler turn that sent no task card
         (core/placement.py Row.quiet, job.progress None) still has its answer card's 产物 uploaded and redrawn."""
@@ -127,7 +127,7 @@ class Artifacts:
         self.refresh_answer_cards(ctx, record)
 
     def refresh_answer_cards(self, ctx, record, force=False):
-        """The answer cards' 产物 brought up to the upload (app/answer_cards.py refresh), and the top-level copies of
+        """The answer cards' 产物 brought up to the upload (app/turns/answer_cards.py refresh), and the top-level copies of
         the turn's questions showing them repainted whole (``copies``, through CardKit: their forms change); never
         raises. Refreshes race (the upload's end, a relay's, a redelivery's: each draws the ledger as it read it, and
         writes outside any lock, rule 1), so one that drew 上传中 just before the upload ended could land after the
@@ -298,7 +298,7 @@ class Artifacts:
 
     def send_result_file(self, ctx, job, text):
         """``text``, a result too long for a card, as a file in reply to ``job``'s message, or, when ``ctx`` replies
-        to none (a quiet butler turn's answer at the top level, app/worker.py top_ctx, D1), to the chat
+        to none (a quiet butler turn's answer at the top level, app/turns/worker.py top_ctx, D1), to the chat
         itself; whether it went. The file is ``text`` (``write_result_file`` with ``replace``: what goes is what was
         given, a restored reply over the one sent before it)."""
         key = job_key(job.message_id, job.job_id)

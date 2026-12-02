@@ -1773,7 +1773,7 @@ class ClaudeTransportDiagnosticsTests(unittest.TestCase):
         self.assertLessEqual(len(scrub("x " * 1000)), 400)
 
     def test_the_bridge_writes_the_failure_as_log_lines_of_the_task_runner(self):
-        from covey.app.runs import log_backend_failure
+        from covey.app.turns.runs import log_backend_failure
         lines = []
         log_backend_failure(lines.append, 20, {"status": "failed", "code": "transport_error", "stage": "initialize",
                                                "exception": "RuntimeError", "reason": "initialize_unexpected_event",

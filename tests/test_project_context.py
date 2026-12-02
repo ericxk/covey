@@ -123,7 +123,7 @@ class BlockTest(Case):
 
 
 class RunsTest(unittest.TestCase):
-    """app/runs.py: the block is in a new session's rules and a resumed session's reminder after the principles, and with the
+    """app/turns/runs.py: the block is in a new session's rules and a resumed session's reminder after the principles, and with the
     switch off the rules are word for word what they were."""
 
     def setUp(self):

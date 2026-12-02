@@ -4,7 +4,7 @@ their process records (traces/) with them, and a read of one by its key or its n
 jobs/ held 9,600 records after two months, listed whole by every process now and then (core/store.py LIST_SECONDS), read
 whole at each start of the Bridge and in every daily maintenance and backup; it grew by about 260 a day. The records a
 reader may still want stay: those not ended, those of the last COVEY_ARCHIVE_DAYS days, the newest TURNS_KEPT of each topic
-with a job of the last TOPIC_DAYS days (the web page draws them with their records, app/web_collect.py), those a question
+with a job of the last TOPIC_DAYS days (the web page draws them with their records, app/web/web_collect.py), those a question
 still open waits on, those whose result the outbox may still send, and a chain of retries goes whole or not at all.
 
 Each move is a rename on the same disk under the record's lock (the writers' lock, core/jobs.py), its manifest line first:
@@ -35,7 +35,7 @@ FORMAT_FILE = "FORMAT"
 MANIFEST = ".manifest.jsonl"  # Not *.json: no glob of records takes it.
 MONTH = re.compile(r"\d{4}-\d{2}")
 DAY = 86400
-# The web page's full look (app/web_collect.py TOPIC_DAYS, TURNS_KEPT): the topics with a job of the last 30 days, the newest
+# The web page's full look (app/web/web_collect.py TOPIC_DAYS, TURNS_KEPT): the topics with a job of the last 30 days, the newest
 # 100 turns of each, each drawn with its job's record. Kept here, not imported: core does not import app.
 TOPIC_DAYS = 30
 TURNS_KEPT = 100
@@ -342,7 +342,7 @@ def month_of(record) -> str:
 
 
 def _outbox_waits(record) -> bool:
-    """A saved result app/outbox.py may still send (its ``due`` before the time test)."""
+    """A saved result app/turns/outbox.py may still send (its ``due`` before the time test)."""
     return (record.get("outbox_version") == 1 and record.get("delivery_ok") is not True
             and record.get("outbox_state") not in {"paused", "delivered"})
 

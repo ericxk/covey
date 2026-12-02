@@ -1,4 +1,4 @@
-"""自动补齐飞书应用 (core/app_manifest.py, feishu/app_config.py, feishu/app_console.py, app/app_setup.py,
+"""自动补齐飞书应用 (core/app_manifest.py, feishu/app_config.py, feishu/app_console.py, app/panels/app_setup.py,
 cards/app_setup.py, service/app_check.py): what the app needs by the switches, what the online version lacks and what
 one run offers (no reviewed scope unless asked, no menu item past five); the official read-back's shape and its
 errors; the console's add-only manifest merge, the menu kept with its uploaded icons and new items numbered, the
@@ -21,8 +21,8 @@ from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
-from covey.app import app_setup
-from covey.app.app_setup import AppSetup, need_dict
+from covey.app.panels import app_setup
+from covey.app.panels.app_setup import AppSetup, need_dict
 from covey.app.card_actions import ACTIONS
 from covey.app.unified import UnifiedBridgeApp
 from covey.cards import app_setup as cards

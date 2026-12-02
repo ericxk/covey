@@ -1,4 +1,4 @@
-"""One notice for several topics stopped on the same cause with an automatic retry planned (app/limit_notice.py)."""
+"""One notice for several topics stopped on the same cause with an automatic retry planned (app/turns/limit_notice.py)."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import support  # Puts the repository on the path.
-from covey.app import limit_notice
+from covey.app.turns import limit_notice
 from covey.core.jobs import upsert_job_record
 
 del support

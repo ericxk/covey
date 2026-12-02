@@ -1,7 +1,7 @@
 """Reactions on the message a turn answers when its card is not under it: a butler turn's when its topics hang under his
 question (core/placement.py Row.quiet; docs/butler.md 提问不开串), and a topic's turn of a message quoted from outside its
 thread (``top_message``). The turn opens no thread under the message, so the message says how it
-stands: OnIt once it is queued (app/submission.py, in the Bridge), then, when the turn ends (app/worker.py, in its
+stands: OnIt once it is queued (app/submission.py, in the Bridge), then, when the turn ends (app/turns/worker.py, in its
 task runner), DONE for an answer, Get for work handed on to topics, CrossMark for a failure or an official refusal;
 nothing more for a stop or a question (the question card at the top level asks).
 
@@ -50,7 +50,7 @@ def ending(status, routed, refused=False) -> str:
 
 def start(messenger, state_dir, profile, job, log, again=False) -> bool:
     """OnIt on the owner's message of the queued ``job``, when it is a quiet one (core/placement.py ``marked``).
-    ``again``: a retry or resume of an earlier turn (app/task_controls.py requeue), whose CrossMark comes off first."""
+    ``again``: a retry or resume of an earlier turn (app/clicks/task_controls.py requeue), whose CrossMark comes off first."""
     if not placement.marked(state_dir, job):
         return False
     message = placement.owner_message(job)

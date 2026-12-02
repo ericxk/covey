@@ -31,7 +31,7 @@ the rest, which costs it a line each.
 backends/agy/bridge.py ``left_out`` says after the turn when agy dropped some all the same.
 
 The rules written here are the turn's bridge rules whole, the home block's included: with COVEY_DEVICES on, its line on
-using another device (app/home_turn.py ``DEVICE_RULE``, ``covey device`` from agy's ``run_command``) is in the private
+using another device (app/turns/home_turn.py ``DEVICE_RULE``, ``covey device`` from agy's ``run_command``) is in the private
 home's ``GEMINI.md`` as in every other Harness's rules; an external topic's has none.
 
 The butler's tool budget (``budget``, app/prompts.py ``tool_budget``): the private home's ``config/hooks.json`` is the

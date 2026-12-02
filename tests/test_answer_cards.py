@@ -1,4 +1,4 @@
-"""The answer card (cards/answer_card.py, app/answer_cards.py; the owner, 2026-11-08): the answer, its 产物 folded and
+"""The answer card (cards/answer_card.py, app/turns/answer_cards.py; the owner, 2026-11-08): the answer, its 产物 folded and
 the 输入/输出 box, on the topic's answer card and its relay alike (the relay's 输出 ends in its T number); a reply
 too long for a card gets a small card after it; the 产物 there are brought up to date once uploaded, and the task
 card leaves them out."""
@@ -14,10 +14,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import make_context, make_job
-from covey.app import answer_cards
+from covey.app.turns import answer_cards
 from covey.app.artifacts import Artifacts, answer_files
 from covey.cards.relay_card import DONE, relay_card
-from covey.app.turn_delivery import TurnDelivery
+from covey.app.turns.turn_delivery import TurnDelivery
 from covey.cards.answer_card import (ARTIFACTS_ID, FACTS_ID, figure, facts_element, input_lines, input_parts,
                                               output_lines, output_parts, tail)
 from covey.cards.elements import replace_element
@@ -715,7 +715,7 @@ class DeliveryTest(Case):
                 set_failure(Failure("audit_rejected"))
                 return False
             if card is not None and on_card is not None:
-                page = re.search(r"-p\d+$", key)  # The n-th card of an answer on several (app/saved_send.py send_pages).
+                page = re.search(r"-p\d+$", key)  # The n-th card of an answer on several (app/turns/saved_send.py send_pages).
                 on_card("om_tail" if key.endswith("-tail") else "om_answer" + (page.group(0) if page else ""))
             return True
         send_text = mock.Mock(side_effect=send)
@@ -727,8 +727,8 @@ class DeliveryTest(Case):
                                 questions=mock.Mock(), steering=mock.Mock(),
                                 record_job_state=mock.Mock(), send_text=send_text)
         with mock.patch.object(TurnDelivery, "texts", return_value=(reply, reply, False)), \
-                mock.patch("covey.app.answer_delivery.find_job_record", return_value=self.record), \
-                mock.patch("covey.app.turn_delivery.close_streaming_reply_async"):
+                mock.patch("covey.app.turns.answer_delivery.find_job_record", return_value=self.record), \
+                mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"):
             delivery.deliver(None)  # The workdir's snapshot (the diff): not what the 输出 line reads.
         self.delivery = delivery
         return send_text
@@ -772,7 +772,7 @@ class DeliveryTest(Case):
 
     def test_an_answer_the_audit_refuses_even_masked_goes_as_a_file_with_one_line_why(self):
         # #24: only the saved text, never the model again (rule 5); the card keeps none of its words.
-        from covey.app.answer_delivery import AUDIT_FILE_NOTE
+        from covey.app.turns.answer_delivery import AUDIT_FILE_NOTE
         send_text = self.deliver("## 结论\n被拦的回答", refuse_card=True)
         self.assertEqual(self.files, ["## 结论\n被拦的回答"])
         said = [call.args[2] for call in send_text.call_args_list]
@@ -789,7 +789,7 @@ class DeliveryTest(Case):
         self.assertNotIn("被拦的回答", json.dumps(self.receipts(), ensure_ascii=False))
         self.assertIsNone(last_failure())
         # The file not sent either: the audit's refusal stays the turn's failure, said as before.
-        from covey.app.outbox import AUDIT_REFUSED_NOTE
+        from covey.app.turns.outbox import AUDIT_REFUSED_NOTE
         self.deliver("## 结论\n被拦的回答", refuse_card=True, file_ok=False)
         last = self.delivery.record_job_state.call_args_list[-1]
         self.assertEqual((last.args[2], last.args[3], last.kwargs["delivery_ok"]), ("failed", AUDIT_REFUSED_NOTE, False))
@@ -879,7 +879,7 @@ class DeliveryTest(Case):
     def test_an_answer_too_large_for_one_card_goes_on_several_with_its_row_and_its_parts_under_the_last(self):
         # T663: under FILE_BYTES, yet its card past ANSWER_CARD_BYTES (quotes and line breaks escape longer): it went
         # as Markdown with no row and its 产物 and 输入/输出 were dropped.
-        from covey.app import saved_send
+        from covey.app.turns import saved_send
         from covey.cards.pages import fits
         from covey.core import placement
         from covey.core.saved_results import FILE_BYTES
@@ -913,7 +913,7 @@ class DeliveryTest(Case):
 
     def test_an_answer_whose_parts_do_not_fit_its_card_has_them_on_the_small_card_after_it(self):
         # One card holds the answer, not its 产物 and 输入/输出 too: they follow on the small card, with the row.
-        from covey.app import answer_cards as cards_of
+        from covey.app.turns import answer_cards as cards_of
         from covey.core.saved_results import FILE_BYTES
         reply = "好了。" + "字" * 6400
         self.assertLess(len(reply.encode("utf-8")), FILE_BYTES)  # Not a file.
@@ -949,7 +949,7 @@ class DeliveryTest(Case):
 class RedeliveryTest(Case):
     """B1 (the owner, 2026-11-10: 重投的答案卡和首发一致): a saved reply whose first send failed goes again (检查并继续,
     the outbox) as the same card under the same key, in the same place: its 产物, 输入/输出 and "你问" block too
-    (app/saved_send.py)."""
+    (app/turns/saved_send.py)."""
 
     def first(self, reply="## 结论\n好了"):
         """The first send of task #7's saved reply, which Feishu refused: (key, context, card) it tried."""
@@ -975,16 +975,16 @@ class RedeliveryTest(Case):
                                 questions=mock.Mock(), steering=mock.Mock(),
                                 record_job_state=mock.Mock(), send_text=send_text)
         with mock.patch.object(TurnDelivery, "texts", return_value=(reply, reply, False)), \
-                mock.patch("covey.app.answer_delivery.find_job_record", return_value=self.record), \
-                mock.patch("covey.app.turn_delivery.close_streaming_reply_async"):
+                mock.patch("covey.app.turns.answer_delivery.find_job_record", return_value=self.record), \
+                mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"):
             delivery.deliver(None)
         call = send_text.call_args
         return call.args[3], call.args[0], call.kwargs["card"]
 
     def again(self, said="已重新投递"):
-        """Task #7's saved reply redelivered (app/redelivery.py redeliver_verified_result), its answer ``said``:
+        """Task #7's saved reply redelivered (app/turns/redelivery.py redeliver_verified_result), its answer ``said``:
         (key, context, card), None when nothing was sent."""
-        from covey.app.task_controls import TaskControls
+        from covey.app.clicks.task_controls import TaskControls
         record = {**self.record, "message_id": "om_1", "chat_id": "oc_1", "topic_id": "t1",
                   "execution_status": "done", "card_message_id": "om_card", "model": "claude-opus-5-5",
                   "effort": "xhigh", "workspace_name": self.ctx.workspace_name,
@@ -1004,10 +1004,10 @@ class RedeliveryTest(Case):
         authorized = mock.MagicMock()
         authorized.return_value.__enter__.return_value = (self.reply, SimpleNamespace(job_status="completed", notice=str),
                                                           record)
-        with mock.patch("covey.app.redelivery.authorized_delivery", authorized), \
-                mock.patch("covey.app.redelivery.display_saved_reply", return_value=self.reply.text), \
-                mock.patch("covey.app.redelivery.upsert_job_record") as upsert, \
-                mock.patch("covey.app.redelivery.needs_question", return_value=False):
+        with mock.patch("covey.app.turns.redelivery.authorized_delivery", authorized), \
+                mock.patch("covey.app.turns.redelivery.display_saved_reply", return_value=self.reply.text), \
+                mock.patch("covey.app.turns.redelivery.upsert_job_record") as upsert, \
+                mock.patch("covey.app.turns.redelivery.needs_question", return_value=False):
             self.assertIn(said, controls.redeliver_verified_result(self.ctx, "oc_1", record))
         self.upsert = upsert
         self.replies = controls.messenger.reply.call_args_list
@@ -1052,7 +1052,7 @@ class RedeliveryTest(Case):
         self.assertEqual(self.refresh.call_args.args[1]["key"], self.key)
 
     def test_a_reply_its_first_send_kept_no_card_of_is_drawn_from_its_record_the_same(self):
-        from covey.app import saved_send
+        from covey.app.turns import saved_send
         from covey.core.trace_store import save_trace
         first = self.first()
         path = answer_cards.record_path(self.state, self.key)
@@ -1064,7 +1064,7 @@ class RedeliveryTest(Case):
 
     def outgoing(self, change):
         """The answer-cards record's ``outgoing`` changed by ``change`` (a function of it)."""
-        from covey.app import saved_send
+        from covey.app.turns import saved_send
         path = answer_cards.record_path(self.state, self.key)
         saved = read_object(path)
         change(saved[saved_send.OUTGOING])
@@ -1072,7 +1072,7 @@ class RedeliveryTest(Case):
 
     def drawn_again(self, first):
         """The redelivery drew the card again (``rebuilt``): its record's saved trace gives the first send's card."""
-        from covey.app import saved_send
+        from covey.app.turns import saved_send
         from covey.core.trace_store import save_trace
         save_trace(self.state, self.key, SNAPSHOT)
         with mock.patch.object(saved_send, "rebuilt", wraps=saved_send.rebuilt) as drawn:
@@ -1101,7 +1101,7 @@ class RedeliveryTest(Case):
         self.drawn_again(first)
 
     def test_the_kept_card_carries_the_digest_of_the_authorized_text(self):
-        from covey.app import saved_send
+        from covey.app.turns import saved_send
         first = self.first()
         send_key = first[0]
         kept = saved_send.kept(self.state, self.key, send_key, self.reply.text)
@@ -1114,7 +1114,7 @@ class RedeliveryTest(Case):
     def test_a_card_tried_under_the_key_is_not_drawn_again(self):
         # r4 review P1 (rules 1 and 5): with no card kept, a card already tried under the key (its receipt) may have
         # landed; one drawn again is other content under it: not sent, the outbox told it needs reconciling.
-        from covey.app import saved_send
+        from covey.app.turns import saved_send
         from covey.feishu import transport
         from covey.feishu.delivery import safe_idempotency_key
         first = self.first()
@@ -1127,7 +1127,7 @@ class RedeliveryTest(Case):
         receipt = transport._receipt_path(safe_idempotency_key(f"{first[0]}-card", fallback=VOICE.key_prefix))
         receipt.parent.mkdir(parents=True)
         write_json(receipt, {"fingerprint": "the first send's card", "uncertain_since": 1.0})
-        with mock.patch("covey.app.redelivery.record_attempt") as attempt:
+        with mock.patch("covey.app.turns.redelivery.record_attempt") as attempt:
             self.assertIsNone(self.again(said="可能已经送达"))
         self.assertEqual(attempt.call_args.args[2].category, "reconciliation_required")
         self.upsert.assert_not_called()
@@ -1144,7 +1144,7 @@ class RedeliveryTest(Case):
 
     def test_a_kept_answer_on_several_cards_goes_again_only_as_its_digest_says(self):
         # Rule 5: the digest covers each card and its Markdown; one changed since, or not a card, is not sent as kept.
-        from covey.app import saved_send
+        from covey.app.turns import saved_send
         reply = '"name": "value",\n' * 1150
         first = self.first(reply)
         self.assertGreater(len(saved_send.kept(self.state, self.key, first[0], reply).pages), 1)
@@ -1156,7 +1156,7 @@ class RedeliveryTest(Case):
     def test_a_reply_an_older_release_sent_as_markdown_goes_so_again_with_its_parts_after_it(self):
         # Rule 6: a key the Markdown route was tried under never goes as cards (another content); what follows the
         # answer, which that release dropped, goes on the small card after it.
-        from covey.app import saved_send
+        from covey.app.turns import saved_send
         from covey.feishu import transport
         from covey.feishu.delivery import first_chunk_key, safe_idempotency_key, split_text
         reply = '"name": "value",\n' * 1150
@@ -1182,7 +1182,7 @@ class RedeliveryTest(Case):
 
     def test_the_original_text_goes_back_on_the_card_else_as_a_message_else_as_a_file(self):
         # One way for the first send (which paints its task card first) and a redelivery (no card to paint).
-        from covey.app import saved_send
+        from covey.app.turns import saved_send
         calls = []
         artifacts = SimpleNamespace(send_result_file=lambda ctx, job, text: calls.append(("file", text)) or True)
 

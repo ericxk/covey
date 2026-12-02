@@ -453,7 +453,7 @@ export function reviewTag(r: Pick<MemoryReviewItem, 'type' | 'suggest'>): { word
   if (r.suggest?.grant) return { word: '授权', tone: 'grant' };
   return r.suggest?.kind === 'note' ? { word: '资料', tone: 'note' } : { word: '规矩', tone: 'rule' };
 }
-/** 归「工作空间」的待审核（B1）：常用路径建议（path）和 AGENTS.md 建议（env），和 Covey 的 counts.workspace 数的是同一种（app/web_memory.py WORKSPACE_TYPES） */
+/** 归「工作空间」的待审核（B1）：常用路径建议（path）和 AGENTS.md 建议（env），和 Covey 的 counts.workspace 数的是同一种（app/web/web_memory.py WORKSPACE_TYPES） */
 export const isWorkspaceReview = (r: Pick<MemoryReviewItem, 'type'>): boolean => r.type === 'path' || r.type === 'env';
 /** 专项页的待审核：建议的去处是这个专项的那几条（迁移项照旧折成组） */
 export const reviewOf = (rows: MemoryReviewItem[], scope: string): MemoryReviewItem[] => rows.filter((r) => reviewScope(r) === scope);

@@ -10,7 +10,7 @@ own (cards/project_card.py), kept up to date and shrunk to one line when the pro
 - The sequence is kept in the record's ``card`` ({card_id, message_id, sequence, ...}), saved by a small update of that field
   alone (the lead's runs and the upgrade write the rest of the record at the same time).
 - 14 days (CardKit stops taking writes to a card then): from ``FLIP_AFTER`` (12 days) of its age the card is sent again as a
-  new message; the board's pin (app/pins.py ``aimed`` reads the record) follows, the new message routes to the lead, the old
+  new message; the board's pin (app/panels/pins.py ``aimed`` reads the record) follows, the new message routes to the lead, the old
   card becomes "已移到新卡 ›" and, when that cannot be written ``MOVE_TRIES`` times, is recalled.
 - A project folded away for being idle (state_reason ``idle``, app/project/project_loop.py ``rest``) is drawn as one line (``fold``, 收起 · N 天没有新的事),
   before the 14 days are looked at; the card is not closed, so once the project is active again the next look draws it whole.
@@ -31,7 +31,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from covey.app.answer_cards import avatar as avatar_of
+from covey.app.turns.answer_cards import avatar as avatar_of
 from covey.app.card_publish import digest_of, message_url, publish, safely, titles_of
 from covey.app.project.project_facts import facts, pending_question
 from covey.cards.project_card import ask_card, asked_card, idle_card, moved_card, project_card, settled_card
@@ -298,7 +298,7 @@ class ProjectCards:
         return found
 
     def avatar(self, ctx, record, seen, now) -> str:
-        """The image key of the lead's picture (app/answer_cards.py avatar: uploaded the first time, then kept), once a project;
+        """The image key of the lead's picture (app/turns/answer_cards.py avatar: uploaded the first time, then kept), once a project;
         one that could not be had is asked again LINK_RETRY later. A call of its own: never under a record's lock."""
         if seen.get("avatar") or now < seen.get("avatar_at", 0.0):
             return str(seen.get("avatar") or "")
@@ -374,7 +374,7 @@ class ProjectCards:
             return
         old = {"card_id": card["card_id"], "message_id": card["message_id"], "sequence": int(card.get("sequence") or 0),
                "tries": 0}
-        # One write of the record: the pin (app/pins.py aimed) and the clicks (the alias below) follow the new card.
+        # One write of the record: the pin (app/panels/pins.py aimed) and the clicks (the alias below) follow the new card.
         projects.update_card(state, pid, card_id=card_id, message_id=message, sequence=0, created_at=now,
                              generation=generation, pending_card_id=None, digest=digest_of(built), wrote_at=now, old=old)
         _route(Path(state), record, message)

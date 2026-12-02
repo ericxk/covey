@@ -22,11 +22,11 @@ SUPPLEMENT = "supplement"  # The card-wide 补充说明 field.
 SUBMIT_LABEL = "提交回答"
 SUPPLEMENT_HINT = "补充说明：如新要求、疑问或跳过原因"
 STATUS_LABEL = "查看提交状态"
-# What a refused click had in the form (app/interaction.py refuse_on_card), never saved: the card redrawn with the refusal
+# What a refused click had in the form (app/clicks/interaction.py refuse_on_card), never saved: the card redrawn with the refusal
 # keeps it, so nothing typed is lost (a redrawn card's fields are empty otherwise).
 DRAFT = "draft"
 # compat: 只发补充说明 and 先问一句 on cards sent before T631, which merged them into 提交回答. Each sends the 补充说明 with every
-# question 不回答此题 (app/interaction.py skip_all).
+# question 不回答此题 (app/clicks/interaction.py skip_all).
 SKIP_ALL_KIND = "bridge_question_skip"
 ASK_KIND = "bridge_question_ask"
 # 不处理 (T604 #15, app/questions/questions.py set_aside): every question 不回答此题 with nothing added, nothing sent now; the record is
@@ -647,7 +647,7 @@ def others_row(record):
 
 def question_card(record, topic="", title="", *, rowed=False):
     """The standalone question card; ``topic``: its topic's label. No 🔁 换配置: the task card above it has one.
-    ``refusal`` (not saved: app/interaction.py adds it) says under it why a click on its form sent nothing.
+    ``refusal`` (not saved: app/clicks/interaction.py adds it) says under it why a click on its form sent nothing.
     In its thread (``topic`` or ``title``, the topic's title) it opens with the topic's row as every card of a topic does
     (cards/ui.py speaker_row: its T number's badge, its title, 等你 or how it was settled; no link, the card is in the
     thread), and the first question follows it (docs/ui.md 5.2 问题卡). ``rowed``: a row goes above it either way (the

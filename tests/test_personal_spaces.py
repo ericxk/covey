@@ -1,6 +1,6 @@
 """Personal spaces (core/spaces.py, app/access.py ``agent_chat``): a butler of its own in each personal group and in
-each private chat of the owner's other accounts, the menu card pinned in a personal group (app/group_menu.py), a board
-and 早晚汇总 of its own there (app/group_boards.py), the space records, and the 群聊 tab's space types."""
+each private chat of the owner's other accounts, the menu card pinned in a personal group (app/panels/group_menu.py), a board
+and 早晚汇总 of its own there (app/panels/group_boards.py), the space records, and the 群聊 tab's space types."""
 from __future__ import annotations
 
 import dataclasses
@@ -18,8 +18,9 @@ from test_group_chat import MEMBER, GroupFixture, group_event
 from test_butler import ButlerUnifiedCase
 from test_pins import NOW, ON, FakePins
 from support.records import write_topic
-from covey.app import digest, group_menu, pins, saved_send
-from covey.app.overview import RECORD as OVERVIEW_RECORD
+from covey.app.panels import digest, group_menu, pins
+from covey.app.turns import saved_send
+from covey.app.panels.overview import RECORD as OVERVIEW_RECORD
 from covey.cards.overview import DISMISS
 from covey.core import butler, placement, spaces
 from covey.core.jobs import upsert_job_record
@@ -69,7 +70,7 @@ class AgentChatTests(ButlerUnifiedCase):
 
 
 class GroupMenuTests(GroupFixture, UnifiedCase):
-    """app/group_menu.py: the menu card pinned in a personal group, whose buttons run the menu's items there."""
+    """app/panels/group_menu.py: the menu card pinned in a personal group, whose buttons run the menu's items there."""
 
     def setUp(self):
         super().setUp()
@@ -125,7 +126,7 @@ class GroupMenuTests(GroupFixture, UnifiedCase):
 
 
 class GroupBoardTests(GroupFixture, UnifiedCase):
-    """app/group_boards.py: each personal group has its own 手上的事 and pinned board, in records of their own, beside the
+    """app/panels/group_boards.py: each personal group has its own 手上的事 and pinned board, in records of their own, beside the
     private chat's; the owner's message there reads it."""
 
     def setUp(self):
@@ -215,7 +216,7 @@ class GroupBoardTests(GroupFixture, UnifiedCase):
         self.app.group_boards.threads()
         self.job('room_q', 1, 'oc_room', 't1', status='done', timings={'delivered': NOW - 30})
         self.tick(NOW)
-        with mock.patch('covey.app.overview.time', SimpleNamespace(time=lambda: NOW + 10)):
+        with mock.patch('covey.app.panels.overview.time', SimpleNamespace(time=lambda: NOW + 10)):
             outcome = self.app.overview.claim(self.ctx, {'chat_id': 'oc_room', 'message_id': 'om_index_oc_room'},
                                               {'kind': DISMISS, 'topics': ['t1']}, True)
         self.assertEqual(outcome, 'overview_dismiss')
@@ -242,7 +243,7 @@ class AgentChatAnswerHeadTests(UnifiedCase):
 
 
 class GroupDigestTests(unittest.TestCase):
-    """app/group_boards.py's Digest: 早晚汇总 of a personal group's topics, sent there, in a record of its own; the
+    """app/panels/group_boards.py's Digest: 早晚汇总 of a personal group's topics, sent there, in a record of its own; the
     private chat's goes on as before."""
 
     def setUp(self):

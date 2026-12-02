@@ -1,5 +1,5 @@
 """What a task's commands leave running once its Harness has closed: found by the run directory in their
-environment (core/task_processes.py), the search tools ended and the rest named on the card (app/leftovers.py)."""
+environment (core/task_processes.py), the search tools ended and the rest named on the card (app/turns/leftovers.py)."""
 from __future__ import annotations
 
 import os
@@ -19,7 +19,7 @@ from support.fake_backends import FakeBackend
 from support.processes import leftover_check
 from support.world import build_claude_app
 
-from covey.app.leftovers import leftover_note, stop_task_leftovers
+from covey.app.turns.leftovers import leftover_note, stop_task_leftovers
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.jobs import BridgeReplyJob
 from covey.core.task_processes import (TASK_DIR_ENV, Leftover, find_leftovers, is_search, short_command,

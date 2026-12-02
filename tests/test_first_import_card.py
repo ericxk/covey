@@ -1,4 +1,4 @@
-"""The 首次导入 card at the Bridge (app/first_import.py, cards/first_import.py): the thread a new deployment starts with, the
+"""The 首次导入 card at the Bridge (app/panels/first_import.py, cards/first_import.py): the thread a new deployment starts with, the
 card sent once the import is done, and its clicks: 先不导, 全部导入 (one judge, 知识条目, 规矩 in 待审核, a project handed to the
 butler as the owner's message), 接着做 and 撤销已导入的, each the owner's, once, on the card sent."""
 from __future__ import annotations
@@ -8,7 +8,7 @@ import os
 from unittest import mock
 
 from support.world import UnifiedCase
-from covey.app import first_import as feature
+from covey.app.panels import first_import as feature
 from covey.app.card_actions import ACTIONS, BOT_ONLY
 from covey.cards import first_import as cards
 from covey.core import butler, knowledge, memory_review, welcome

@@ -1,6 +1,6 @@
-"""The 设置 card's 诊断 tab (app/doctor_panel.py): what service/doctor.py found of this deployment, a line a part, in words.
+"""The 设置 card's 诊断 tab (app/panels/doctor_panel.py): what service/doctor.py found of this deployment, a line a part, in words.
 
-``doctor_rows`` turns the panel's summary (app/doctor_panel.py ``summarize``) into rows (ok, what, detail): the Manager,
+``doctor_rows`` turns the panel's summary (app/panels/doctor_panel.py ``summarize``) into rows (ok, what, detail): the Manager,
 this bot's service (its generation, the connections that bring messages and clicks, dropped events, a permission variable
 it should not keep), the optional switches it has set (INFO, ``switch_row``), how long Claude Code keeps session transcripts (``cleanup_row``, only with the Claude Harness), start at boot, and each Harness's last probe; ``ok`` None is something to know rather than a fault
 (no hosting chosen, never probed), INFO only said (other bots in the root). The title bar says how many need a look and when the report was read. No buttons:
@@ -88,7 +88,7 @@ LEDGER_WORDS = (("waiting", "等你"), ("stopped", "停住了"), ("stuck", "可�
 
 
 def ledger_row(found) -> tuple:
-    """等主人的账 (``owner_ledger`` of the summary, app/owner_ledger.py): what it counted at the last 对账, and the cards it
+    """等主人的账 (``owner_ledger`` of the summary, app/panels/owner_ledger.py): what it counted at the last 对账, and the cards it
     sent again; to know (orange) while a card is missing from the chat or a try did not go out."""
     counts = found.get("counts") if isinstance(found.get("counts"), dict) else {}
     said = "、".join(f"{words} {int(counts.get(key) or 0)}" for key, words in LEDGER_WORDS if counts.get(key)) or "暂无待处理"
@@ -126,7 +126,7 @@ def harness_rows(harnesses) -> list:
 
 
 def doctor_rows(data) -> list:
-    """(ok, what, detail) of each part of ``data`` (app/doctor_panel.py ``summarize``), in the card's order."""
+    """(ok, what, detail) of each part of ``data`` (app/panels/doctor_panel.py ``summarize``), in the card's order."""
     if not data:
         return [(None, "还没检查", "再点一下「诊断」")]
     if data.get("error"):

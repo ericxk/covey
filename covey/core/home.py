@@ -36,7 +36,7 @@ SHIM_MARK = "Covey 的搜索垫片"  # In every search shim: ensure_shim never o
 SLUG_CHARS = 24
 # Each rule of working from the home, word for word, by key and by where it is said: ``agents`` its line in the home's
 # AGENTS.md standard part (RULES), ``turn`` its line in each turn's home block of a topic that uses this machine and
-# ``external`` of one that keeps off it (app/home_turn.py RULES, DEVICE_RULE, OUTPUTS_LINE, EXTERNAL). Without the "- "
+# ``external`` of one that keeps off it (app/turns/home_turn.py RULES, DEVICE_RULE, OUTPUTS_LINE, EXTERNAL). Without the "- "
 # of a list. The one place their words are written: change a rule here and both say it. A turn's lines are the prompt
 # cache's prefix of every topic: changing one changes every topic's rules (and the standard part changes every home
 # Covey made at its next refresh).

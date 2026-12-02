@@ -58,7 +58,7 @@
 | 加工作区选择之前的换配置卡 | 记录里既没有 `selected_workspace` 也没有 `no_place`（`cards/switch_form.py` 的 `stale_form`） |
 | 一次只查一个名字时的代答设置卡 | 视图只有 `found`、没有 `lookup`（`app/proxy/proxy_panel.py` 的 `stale_view`） |
 | 执行过程带翻页按钮的旧任务卡 | 按钮 kind 是 `bridge_trace` |
-| 已下架 Harness（如单独的豆包 Harness）的任务卡 | 任务记录的 `backend` 在 `RETIRED` 里（`app/card_routing.py` 的 `job_route`） |
+| 已下架 Harness（如单独的豆包 Harness）的任务卡 | 任务记录的 `backend` 在 `RETIRED` 里（`app/clicks/card_routing.py` 的 `job_route`） |
 
 整个功能已经下线的按钮（`app/card_actions.py` 的 `RETIRED_TEXT`、`MOVED_CARDS`）照旧回“已下线”，不归这里。
 

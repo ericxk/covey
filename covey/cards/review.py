@@ -297,7 +297,7 @@ ANSWER = "答案"  # The title of an answer on the card its run streamed it on.
 
 
 def stopped_sentence(job_id: Any) -> str:
-    """How a stopped run's result text starts (app/worker.py)."""
+    """How a stopped run's result text starts (app/turns/worker.py)."""
     return f"任务 #{job_id} 已停止。"
 
 
@@ -341,7 +341,7 @@ def answer_summary(label: str, status: str, lead: str) -> str:
 
 
 def bare_answer_summary(status: str, lead: str) -> str:
-    """The chat-list preview of the answer card of a butler turn that sent no card (app/worker.py
+    """The chat-list preview of the answer card of a butler turn that sent no card (app/turns/worker.py
     TurnDelivery.bare): no task number, which the owner never saw; "已答：" and the
     reply's lead as its card's status line would say it (app/butler/butler_reply.py outcome_words), another outcome's word
     before the lead; without a lead, the outcome's word."""
@@ -443,7 +443,7 @@ def reply_shown(text, element_id=FOLD_ID, *, label="", closable=False, rich=True
     element in a list, or two when the reply ends with what the turn reported on its way (core/trace.py with_stage_notes):
     those go in a closed fold after it, titled with their size (the owner, 2026-11-25: 这一轮中途的汇报 太长，默认折叠，点一下
     展开). ``closable``: a click on the fold's text closes it too (``stages_fold``), on a card the Bridge keeps and patches
-    (the relay's, app/fold_close.py); elsewhere (a question's copy, which CardKit holds) only its title closes it.
+    (the relay's, app/clicks/fold_close.py); elsewhere (a question's copy, which CardKit holds) only its title closes it.
     Its 富文本块 as their elements (cards/rich_body.py), or with ``rich`` False in one markdown element's words (a card
     that would hold too many nodes with them)."""
     from covey.cards.rich_body import reply_elements
@@ -460,7 +460,7 @@ STAGES_SUFFIX = "_stages"
 # A fold whose text closes it is <element_id>_s<n>: each close draws it under the next n, since the client keeps a fold
 # open or closed by its ID (docs/cards.md 启动卡和换配置卡), and an element ID is at most 20 characters (CardKit).
 STAGES_CLOSABLE = "_s"
-FOLD_CLOSE_KIND = "bridge_fold_close"  # A click on the text of a fold of 这一轮中途的汇报: app/fold_close.py closes it.
+FOLD_CLOSE_KIND = "bridge_fold_close"  # A click on the text of a fold of 这一轮中途的汇报: app/clicks/fold_close.py closes it.
 
 
 def stages_fold(stages, fold_id, closable=False) -> dict:

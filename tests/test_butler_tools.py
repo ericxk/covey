@@ -497,7 +497,7 @@ class HandlerTest(unittest.TestCase):
         self.assertGreaterEqual(saved["a1" * 16], NOW)
 
     def test_topic_priority_can_take_a_topic_off_the_board(self):
-        from covey.app import pins
+        from covey.app.panels import pins
         from covey.core.topic_seen import PINNED_TOPICS_ENV
         self.topic("a1" * 16, 1, "修首页", jobs=[(1, {"status": "done"})])
         with mock.patch.dict(os.environ, {PINNED_TOPICS_ENV: "0"}):
@@ -515,7 +515,7 @@ class HandlerTest(unittest.TestCase):
 
     def test_topic_priority_describes_the_board_order(self):
         # The butler explains the board from this note: it names the groups in pins.GROUPS order (D2).
-        from covey.app import pins
+        from covey.app.panels import pins
         from covey.core.butler_tool_specs import TOOLS
         note = next(tool["description"] for tool in TOOLS if tool["name"] == "topic_priority")
         names = {"waiting": "等你", "running": "在做", "result": "有结果"}
@@ -525,7 +525,7 @@ class HandlerTest(unittest.TestCase):
 
 class ReposAndMemoryToolsTest(unittest.TestCase):
     """repos_list and the memory tools (docs/butler.md 记忆), each run as the older tools were until their own handlers
-    are there (app/repos_turn.py repos_list, app/butler/butler_knowledge.py memory_*), and the older names an earlier session
+    are there (app/turns/repos_turn.py repos_list, app/butler/butler_knowledge.py memory_*), and the older names an earlier session
     still calls (core/butler_tool_specs.py RENAMED_TOOLS) taken with their arguments as they were."""
 
     def setUp(self):
@@ -552,7 +552,7 @@ class ReposAndMemoryToolsTest(unittest.TestCase):
         self.assertEqual(self.call("repos_list")["text"].splitlines(), ["covey · 可写 · 用途：核心 · /w/covey", "old · 已冻结 · /w/old"])
 
     def test_repos_list_says_app_repos_turns_answer_as_a_list_for_the_calling_jobs_topic(self):
-        """Seam W2 ↔ W1 (T870): the Bridge tool hands app/repos_turn.py repos_list a context of its own (the home of the
+        """Seam W2 ↔ W1 (T870): the Bridge tool hands app/turns/repos_turn.py repos_list a context of its own (the home of the
         default Harness, the topic of the job that called), never the ButlerEnv, and says its dict as lines; the dict stays
         the answer's data."""
         home = self.state.parent / "home"

@@ -30,8 +30,8 @@ from covey.app.card_actions import action_value
 from covey.app.card_lanes import after_ack
 from covey.app.runtime import job_stage
 from covey.cards.recovery import DIAGNOSE_KIND, SPLIT_KIND
-from covey.app.runner_spawn import prestart_runner
-from covey.app.task_card import card_failure_notice
+from covey.app.turns.runner_spawn import prestart_runner
+from covey.app.clicks.task_card import card_failure_notice
 from covey.app.launch.launch import WAITING_STATUS, publish_launch_cards
 from covey.app.launch.launch_submit import launch_in_progress, start_at_once
 
@@ -74,8 +74,8 @@ def follow_up(job) -> bool:
 
 def quick_hold(ctx, job) -> int:
     """How many seconds ``job``, a message the owner sent in a topic's thread (or on the web page) that starts at once, holds its task card
-    back (``quick_seconds``; app/cards.py Cards.reveal sends it once the turn has run them, made its first step or
-    asks, app/worker.py only its answer card when it answered before): a follow-up (``follow_up``) in a topic's own
+    back (``quick_seconds``; app/clicks/cards.py Cards.reveal sends it once the turn has run them, made its first step or
+    asks, app/turns/worker.py only its answer card when it answered before): a follow-up (``follow_up``) in a topic's own
     turn (core/placement.py TOPIC_ROLE, MEMBER_ROLE) whose answer goes on its own in its thread, not a 代答 topic's.
     0 for any other: its card at once."""
     seconds = quick_seconds()
@@ -100,7 +100,7 @@ WEB_HOLD = 0.01
 
 def web_hold(ctx, job) -> float:
     """How long the task card of ``job``, words from the web page (core/web_sync.py ``is_web_message``) that start at once, is held
-    back: a follow-up's ``quick_hold``; else WEB_HOLD, so its task runner sends the card as the turn starts (app/cards.py
+    back: a follow-up's ``quick_hold``; else WEB_HOLD, so its task runner sends the card as the turn starts (app/clicks/cards.py
     Cards.reveal) and the page's operation is acknowledged without waiting for a card's create and send (2026-12-01 T1083: 1-2 s of
     a say's and a launch's run). 0, its card now as before, for words of Feishu, with COVEY_QUICK_ANSWER_SECONDS=0 (every turn's card
     at once), and for a turn not in a topic's own thread or a 代答 topic's (``quick_hold``'s reading of where it goes)."""
@@ -492,7 +492,7 @@ class Submission:
             sender_id=str(r.get("sender_id") or ""),
         )
         carry_device(job, ctx)
-        job.turn_source = r.get(turn_source.FIELD) or {}  # A source it was made with goes on with it (app/job_dispatch.py).
+        job.turn_source = r.get(turn_source.FIELD) or {}  # A source it was made with goes on with it (app/turns/job_dispatch.py).
         job.top_message = str(r.get("top_message") or "")  # Its reactions too, once it is queued (publish_submission).
         job.harness_id = r.get('harness_id') or r.get('backend') or self.harness.spec.name
         job.binding_revision = int(r.get('binding_revision') or ctx.options.get('binding_revision', 1))
@@ -544,7 +544,7 @@ class Submission:
     ) -> BridgeReplyJob | None:
         """Submit one message of ctx's topic as a new job of this Harness; ``sender_id`` is who sent it.
         ``hold``: seconds it waits before it starts (the butler's, app/butler/butler.py). ``policy_retry``: an
-        answer's continuation of a retry after a safety refusal keeps its mark (app/policy_retry.py). ``steer``: a
+        answer's continuation of a retry after a safety refusal keeps its mark (app/turns/policy_retry.py). ``steer``: a
         message the owner (or whoever the topic serves) sent in the topic (app/app.py handle_event): while the task
         before it runs, it goes into that task (``steers_on_arrival``), outside the topic's lock as a 补充 click
         does; the job is then cancelled, its card the receipt. ``source``: the job's 轮次来源 as the Bridge made it

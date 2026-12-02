@@ -1,7 +1,7 @@
 """常用路径 on a turn's answer card (T994): the receipt of what the owner asked of the map, the light hint of an empty map,
 and what his clicks on them do.
 
-- ``collect`` (app/detached.py after_job, once a turn has ended; never in a task runner): the turn's ``covey repo add|set|
+- ``collect`` (app/turns/detached.py after_job, once a turn has ended; never in a task runner): the turn's ``covey repo add|set|
   remove`` (core/topic_repos.py ``edits``, written by core/repomap.py ``asked_edit``) are done through core/path_memory.py when
   the turn was the owner's own (ended well, his words, his chat, not a 代答 topic), each a line in the job record's
   ``repo_notes``; the project directories the owner named in his words go into the observation ledger (core/path_ledger.py,
@@ -27,7 +27,7 @@ import os
 import time
 from pathlib import Path
 
-from covey.app import answer_cards
+from covey.app.turns import answer_cards
 from covey.cards.answer_card import memory_element
 from covey.core import home as homes
 from covey.core import memory, path_ledger, path_memory, repomap, topic_repos, turn_source
@@ -202,7 +202,7 @@ def collect(runtime, messenger, job, ctx, *, now=None) -> None:
 
 def purposes(state, record, topic, *, now=None) -> int:
     """The checkpoint's ``repo_purposes`` of the turn ``record`` (core/checkpoint.py checkpoint_repo_purposes: what a
-    repository is for, asked by app/repos_turn.py REPO_NOTE_RULE) kept in the observation ledger (core/path_ledger.py
+    repository is for, asked by app/turns/repos_turn.py REPO_NOTE_RULE) kept in the observation ledger (core/path_ledger.py
     ``purposes``) for 整理记忆's 补用途: only of a repository the topic ``topic`` uses (its directory or its worktree, taken as
     the repository) that 常用路径 lists with no 用途 and not on a device, never a line that looks like a secret. How many."""
     given = checkpoint_repo_purposes(read_checkpoint(Path(record["checkpoint_path"]))) if record.get("checkpoint_path") else []
@@ -233,7 +233,7 @@ def lines_of(record) -> list:
 
 
 def show(ctx, messenger, record, log) -> None:
-    """The job's lines (``lines_of``) put on its answer cards (cards/answer_card.py memory_element, app/answer_cards.py put_memory)."""
+    """The job's lines (``lines_of``) put on its answer cards (cards/answer_card.py memory_element, app/turns/answer_cards.py put_memory)."""
     element = memory_element(lines_of(record), str(record.get("topic_id") or ""), str(record.get("job_id") or ""))
     if element is not None and messenger is not None:
         answer_cards.put_memory(ctx.state_dir, ctx.profile, messenger, str(record["key"]), element, log,

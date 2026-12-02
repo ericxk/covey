@@ -21,7 +21,7 @@ from support.fake_backends import FakeBackend
 from support.records import write_job, write_topic
 from support.world import UnifiedCase, harness_app
 from covey.core import env as cenv
-from covey.app import digest
+from covey.app.panels import digest
 from covey.app.butler import butler_knowledge, butler_tools
 from covey.app.memory import knowledge_collect
 from covey.app.butler.butler_env import ButlerEnv
@@ -287,7 +287,7 @@ class BlockTest(StateCase):
 
 
 class TurnTest(StateCase):
-    """What a turn's rules and a resumed turn's reminder carry (app/runs.py), and that without the variables they are
+    """What a turn's rules and a resumed turn's reminder carry (app/turns/runs.py), and that without the variables they are
     exactly what they were."""
 
     def setUp(self):

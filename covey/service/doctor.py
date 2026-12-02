@@ -291,7 +291,7 @@ NEED_KINDS = {'scope': '权限', 'event': '事件', 'callback': '回调'}
 
 
 def app_setup_todo(state_dir, environment):
-    """The 飞书应用待补 the Bridge last found (app/app_setup.py writes <state>/app-setup/state.json ``lacking``: need ids
+    """The 飞书应用待补 the Bridge last found (app/panels/app_setup.py writes <state>/app-setup/state.json ``lacking``: need ids
     ``kind:name``), one line naming each missing thing and the feature that needs it (core/app_manifest.py ``required``);
     [] when nothing is missing or the check has not run. Read from the record only: nothing is asked of Feishu."""
     from covey.core import app_manifest

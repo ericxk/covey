@@ -84,7 +84,7 @@ def load_topic(state_dir: Path, topic_id: str) -> dict:
 
 def topic_origin(state_dir: Path, topic_id: str) -> dict:
     """The ``origin`` of the topic's topic.json (where it came from: the butler's request for it, ``kind`` "main", or the
-    web page's, "web"; app/butler/butler_topics.py bind_topic, app/web_launch.py), {} for a topic without one or one whose
+    web page's, "web"; app/butler/butler_topics.py bind_topic, app/web/web_launch.py), {} for a topic without one or one whose
     topic.json cannot be read. Reads without a lock (rule 2): the file is replaced whole. The relay of a turn reads it
     before the request ledger (app/butler/relay_targets.py), which daily maintenance clears after 7 days."""
     try:
@@ -110,7 +110,7 @@ def proxy_topic(ctx) -> bool:
 # topic.json's ``retired``, what froze the topic (core/migrate.py): "desk" for a front-desk topic (前台话题, the retired
 # desk_topics layout, desk-retire), "harness" for one bound to a removed Harness and "provider" for one on a removed
 # provider's model (retired-topics). Nothing goes into it any more: a message quoting its cards goes to the butler
-# (app/butler/butler.py app_for), a message or a click in it gets its RETIRED_TEXTS line (app/task_controls.py retired_action), the
+# (app/butler/butler.py app_for), a message or a click in it gets its RETIRED_TEXTS line (app/clicks/task_controls.py retired_action), the
 # butler's tools say so (app/butler/butler_topics.py find_topic). Any other non-empty value freezes it as well (an older release
 # treats every one so), with the generic line.
 RETIRED_TEXT = "这个前台话题已下线，不再接新消息；在私聊里直接跟管家说要做什么。"
@@ -252,7 +252,7 @@ def start_marks(state_dir, home) -> dict:
 
 def mark_home(data: dict, *, title: str = "", now: float | None = None, home="", runs_template: str = "") -> dict:
     """``data`` (a topic.json being written, under LOCK) marked as started in the home: ``home_start``, and once its
-    ``started_at`` and ``slug`` (core/home.py ``slug`` of ``title``), which app/home_turn.py ``outputs_dir`` names the
+    ``started_at`` and ``slug`` (core/home.py ``slug`` of ``title``), which app/turns/home_turn.py ``outputs_dir`` names the
     topic's outputs directory by, so it never moves after (a missing start would be each day's date); once too, when
     given (``start_marks``, with the binding of its workdir), the ``home`` it starts in and the ``runs_template`` it
     starts with (an older release reads past both). Every writer of ``home_start`` comes here: the
@@ -555,7 +555,7 @@ def _entered(ctx: Any, topic_id: str, path: Path, data: dict, message_id: str, s
     """``ctx`` in topic ``topic_id`` (its topic.json at ``path``, its contents ``data``), as the event of ``message_id``
     ('' for none) reaches it."""
     # A device value (``gpu1:/home/me/proj``) becomes the stand-in and the device's directory; one for a device that
-    # devices.json no longer lists still does (refused by name when a turn starts, app/runs.py).
+    # devices.json no longer lists still does (refused by name when a turn starts, app/turns/runs.py).
     binding = devices.bind_workdir(ctx, data["workdir"], strict=False)
     workdir = binding.workdir
     # The butler's topic has no root: each message is answered quoting it, at the chat's top level.

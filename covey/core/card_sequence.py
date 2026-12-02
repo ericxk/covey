@@ -42,7 +42,7 @@ class CardHandle:
         # compat(d46ccbc): a writer of an older release saved no sequence and earned one write a second; retire
         # when no job record with a task card lacks card_sequence (the oldest other card records then too) and
         # no task runner before d46ccbc runs (compat_report: card-sequence-floor), and once a live task card's
-        # write no longer goes out when saving its ceiling failed (app/task_card.py save_sequence): until then
+        # write no longer goes out when saving its ceiling failed (app/clicks/task_card.py save_sequence): until then
         # the current second is what keeps the next writer above such a write
         self.sequence = max([0, *(int(value or 0) for value in saved)] + ([int(time.time())] if shared else []))
 

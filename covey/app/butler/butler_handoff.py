@@ -188,7 +188,7 @@ def _supplements(state_dir, record, job_key, since, *, merged=False) -> list:
     """The delivery records of the supplements the butler job ``job_key`` took while it ran (sent, read, or held
     to be sent), in the order they came; merged ones are in its request already, ``requeue_auto`` ones a turn of their
     own (app/steer/steering.py requeue_lost: the turn never took them), which asks them; ``internal`` ones the Bridge's own
-    words, never the owner's (app/interaction.py's tool reminder, W2-A). Files last written before
+    words, never the owner's (app/clicks/interaction.py's tool reminder, W2-A). Files last written before
     ``since`` (the turn's start, less CLOCK_SLACK) are skipped unread, as core/deliveries.py end_unread does. ``merged``:
     the merged ones alone instead, those it took into its request before it started."""
     topic = str(record.get("topic_id") or "")

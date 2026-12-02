@@ -12,7 +12,7 @@ from covey.core.file_lock import open_lock, runtime_locks_enabled
 _guard = threading.Lock()
 _locks = weakref.WeakValueDictionary()
 # Records the bridge and its task runners both rewrite: held across processes too. "answer-cards"
-# (app/answer_cards.py, app/saved_send.py keep): a task runner keeps its answer's Outgoing and lists its cards while the
+# (app/turns/answer_cards.py, app/turns/saved_send.py keep): a task runner keeps its answer's Outgoing and lists its cards while the
 # Bridge writes back an upload's 产物 (refresh); held only around reading and writing that file, never another lock.
 SHARED = {"record", "question", "answer-cards"}
 # A card's lock orders its writes: each takes its sequence (core/card_sequence.reserve) and goes out under it.

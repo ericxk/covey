@@ -1534,7 +1534,7 @@ def review_close(state_dir, ref: str, *, by: str = "bridge", token: str = "", no
     """The open items of 待审核 about the entry ``ref`` (their ``items`` name it: the line a 推断全局 holds where it was said)
     closed as expired, the entry being gone (voided, put away; T908 M3b): the keys closed. Expired, so the same words said
     again may be proposed again; ``token`` the change's that took the entry away, so its undo opens them again
-    (app/web_memory.py reopen)."""
+    (app/web/web_memory.py reopen)."""
     keys = [str(item["key"]) for item in review_items(state_dir) if ref in (item.get("items") or ())]
     for key in keys:
         review_set(state_dir, key, "expired", by=by, now=now, **({"token": token} if token else {}))

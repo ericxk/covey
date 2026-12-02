@@ -165,9 +165,9 @@ class StopSourceTest(unittest.TestCase):
 
     def test_each_stop_names_its_source(self):
         """Each way a job is stopped other than its card's button says who: core/look.py tells the owner's apart."""
-        sources = {"app/butler/butler_tracks.py": '"by": "word"', "app/web_ops.py": '"by": "web"', "app/proxy/proxy.py": '"by": "proxy"',
+        sources = {"app/butler/butler_tracks.py": '"by": "word"', "app/web/web_ops.py": '"by": "web"', "app/proxy/proxy.py": '"by": "proxy"',
                    "app/project/project_tools.py": 'by="lead"', "app/project/project_loop.py": 'by="guard"',
-                   "app/project/project_clicks.py": 'by="project"', "app/task_controls.py": 'action.get("by") in STOP_SOURCES',
+                   "app/project/project_clicks.py": 'by="project"', "app/clicks/task_controls.py": 'action.get("by") in STOP_SOURCES',
                    "app/steer/source_watch.py": "by=RECALLED"}
         for path, needle in sources.items():
             self.assertIn(needle, (REPO / "covey" / path).read_text(encoding="utf-8"), path)

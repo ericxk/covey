@@ -315,6 +315,21 @@ class ReportTests(unittest.TestCase):
         facts = compat.Facts(self.state, REPO, service_root=self.services)
         self.assertIsNone(facts.contains("", "b20cfed", ("app/runner_ipc.py",)))  # None named: not the code where it runs.
 
+    def test_a_release_from_before_app_was_split_is_read_where_it_had_the_file(self):
+        # A check names the file where it is now (app/clicks/interaction.py); a release from before the move into app/'s
+        # subpackages has it in app/ itself, and is placed by it there, not taken for one whose code is unknown.
+        old = self.release("aaaaaaa6-bbbbbbb6", {
+            "app/interaction.py": "# compat(dd3ee63): pages; retire when …\n",  # move_modules: keep
+            "app/detached.py": "def adopt_runners(): pass\n"})  # move_modules: keep
+        new = self.release("aaaaaaa7-bbbbbbb7", {"app/turns/detached.py": "# compat(ff57531): adoption; retire when …\n"})
+        facts = compat.Facts(self.state, REPO, service_root=self.services)
+        self.assertIs(facts.contains(old, "dd3ee63", ("app/clicks/interaction.py",)), True)
+        self.assertIs(facts.contains(old, "ff57531", ("app/turns/detached.py",)), False)
+        self.assertIs(facts.contains(new, "ff57531", ("app/turns/detached.py",)), True)
+        self.assertIsNone(facts.contains(old, "b20cfed", ("app/runner_ipc.py",)))  # Neither release has the file.
+        self.assertEqual(compat.homes("app/turns/detached.py"), ("app/turns/detached.py", "app/detached.py"))  # move_modules: keep
+        self.assertEqual(compat.homes("app/runner_ipc.py"), ("app/runner_ipc.py",))  # Never moved.
+
     def test_the_core_commit_of_a_release(self):
         full = "0123456789abcdef0123456789abcdef01234567"
         self.assertEqual(compat.release_commit(self.release("98abd6e0-32cc3f7a", manifest=f"core {full}\nextension "
@@ -382,8 +397,8 @@ class ReportTests(unittest.TestCase):
     def test_a_runner_of_a_release_from_before_a_records_shape_fails_the_report(self):
         # The removed stale-card branches (旧卡统一回已失效) rest on no live runner still drawing the old shape.
         locks = {"core/locks.py": "def _same_file(): pass\n"}  # Not a runner the lock re-check's removal needs.
-        new = self.release("aaaaaaa3-bbbbbbb3", {"app/interaction.py": "# compat(dd3ee63): pages; retire when …\n", **locks})
-        old = self.release("aaaaaaa4-bbbbbbb4", {"app/interaction.py": "def show_trace_page(): pass\n", **locks})
+        new = self.release("aaaaaaa3-bbbbbbb3", {"app/clicks/interaction.py": "# compat(dd3ee63): pages; retire when …\n", **locks})
+        old = self.release("aaaaaaa4-bbbbbbb4", {"app/clicks/interaction.py": "def show_trace_page(): pass\n", **locks})
         self.write("runs/new/runner.json", {"release": str(new)})
         self.alive = {"new"}
         code, rows = self.run_report()
@@ -399,7 +414,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual((rows["trace-pages"]["verdict"], rows["trace-pages"]["count"]), ("不知道", None))
         # A release with this batch's code: the mark is gone and git does not place the old commit, yet it draws no page
         # control (not taken for an older one).
-        after = self.release("aaaaaaa5-bbbbbbb5", {"app/interaction.py": "def interaction_action(): pass\n",
+        after = self.release("aaaaaaa5-bbbbbbb5", {"app/clicks/interaction.py": "def interaction_action(): pass\n",
                                                    "app/card_actions.py": "def tell_stale(messenger): pass\n", **locks})
         for name in ("new", "old", "odd"):
             (self.state / "runs" / name / "runner.json").write_text(json.dumps({"release": str(after)}))

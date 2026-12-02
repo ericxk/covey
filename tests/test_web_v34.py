@@ -11,7 +11,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from covey.app import runner_ipc, web_collect, web_turns
+from covey.app import runner_ipc
+from covey.app.web import web_collect, web_turns
 from covey.app.project import project_lead, project_loop, project_tools
 from covey.app.memory import memory_collect  # noqa: E402
 from covey.core import criteria, projects, revisits, web_sync  # noqa: E402
@@ -35,7 +36,7 @@ class V34Case(WebCase):
         self.addCleanup(patch.stop)
 
     def target(self, state, topic, chat):
-        """As app/topics.py Topics.target: no lead (its Traits row is no card target); the page reaches it as app/web_ops.py lead_topic does."""
+        """As app/topics.py Topics.target: no lead (its Traits row is no card target); the page reaches it as app/web/web_ops.py lead_topic does."""
         if topic != TOPIC or chat != CHAT:
             return None
         return self.app, Ctx(topic, state), {}
@@ -237,7 +238,7 @@ class RevisitCancelTest(V34Case):
                                                                         now=self.set_at), **extra})
 
     def test_the_kind_is_one_the_page_may_send(self):
-        self.assertIn("revisit_cancel", web_sync.KINDS)  # The settings item's ``ops`` is this list (app/web_settings.py).
+        self.assertIn("revisit_cancel", web_sync.KINDS)  # The settings item's ``ops`` is this list (app/web/web_settings.py).
 
     def test_the_owner_cancels_the_revisit_and_the_topic_is_looked_at_again_at_once(self):
         self.arm()

@@ -1,4 +1,4 @@
-"""早晚汇总 (app/digest.py, cards/digest.py): off unless COVEY_DIGEST_TIMES lists a time; which time is due
+"""早晚汇总 (app/panels/digest.py, cards/digest.py): off unless COVEY_DIGEST_TIMES lists a time; which time is due
 (across midnight, within the catch-up hour, each once), what the three parts list, nothing sent when all are empty,
 each part cut at SHOWN rows, a send retried with the same key and given up; the topics taken off the board left out,
 the questions waiting over a day as 手上的事's line with its button 这些都不用回答了 (only while it takes effect), and
@@ -17,8 +17,8 @@ from unittest import mock
 
 from support.records import state_dir, write_topic
 from support.world import UnifiedCase
-from covey.app import digest, overview, pins
-from covey.app.digest import (CATCH_UP, ENV, RECORD, ZONE, Digest, collect, due, parse_times, since_of,
+from covey.app.panels import digest, overview, pins
+from covey.app.panels.digest import (CATCH_UP, ENV, RECORD, ZONE, Digest, collect, due, parse_times, since_of,
                                        slots, taken_off)
 from covey.cards.board import OPEN_KIND, board_card
 from covey.cards.digest import SHOWN, digest_card, digest_text
@@ -570,7 +570,7 @@ class ClickTests(UnifiedCase):
 
 
 class BoardTests(UnifiedCase):
-    """看板 (app/digest.py board): the bot menu's item with a time set, the same card as the timed one at any time."""
+    """看板 (app/panels/digest.py board): the bot menu's item with a time set, the same card as the timed one at any time."""
 
     def setUp(self):
         super().setUp()
@@ -722,7 +722,7 @@ class BoardTests(UnifiedCase):
         self.app.digest.url = lambda ctx, topic, card="": f"https://applink.example/{card}"
         self.stopped_topic()
         with mock.patch("time.time", return_value=self.now), mock.patch.object(self.app.messenger, "reply", return_value=True) as reply, \
-                mock.patch("covey.app.task_controls.TaskControls.retry_topic") as retry:
+                mock.patch("covey.app.clicks.task_controls.TaskControls.retry_topic") as retry:
             self.press("ev1")
             text = json.dumps(self.card(), ensure_ascii=False)
             self.assertEqual(self.recover_buttons(self.card()), [])

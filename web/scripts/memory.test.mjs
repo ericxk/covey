@@ -51,7 +51,7 @@ test('来源只作标签和筛选：你说的跟着 asserted_by（旧数据看 s
   assert.deepEqual(youOnly.map((l) => l.count), [1, 1, 0]);
 });
 
-test('包 B 的推送（app/web_collect.py memory_row）：按 part 分段，风格行单列写法，历史记录直接列，下一轮带不带', () => {
+test('包 B 的推送（app/web/web_collect.py memory_row）：按 part 分段，风格行单列写法，历史记录直接列，下一轮带不带', () => {
   const pid = 'p1';
   const row = (id, extra) => m(id, { ref: `project:${pid}:${id}`, by: extra.asserted_by === 'owner' ? 'owner' : 'lead', said_by: extra.asserted_by === 'owner' ? '你说的' : '它总结的', applies: '', valid: 'active', superseded_by: '', carried: true, ...extra });
   const list = [

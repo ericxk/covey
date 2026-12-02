@@ -7,9 +7,9 @@ of each state as a segment bar; 都在掌握中 when nothing asks for him. Then,
 (cards/ui.py topic_row): its state's dot and word, its title with ›, one line in words (what he is asked to decide, why
 it stopped, what it is doing now) and a grey line of figures; the whole row opens it (``url``; a topic without one is not
 a link). Buttons are real: 去回答 (opens the topic's question, the row's one primary button), 去任务卡 (a stopped row's
-link), 不管了 (a text button: takes a stopped topic off the board, app/overview.py DISMISS, ``from`` ORIGIN, app/digest.py
+link), 不管了 (a text button: takes a stopped topic off the board, app/panels/overview.py DISMISS, ``from`` ORIGIN, app/panels/digest.py
 redraws this card). The small buttons of T898 are gone: 记为看过, 取消 on 到点回来看, a paused project's 继续 and a stopped row's
-检查并继续 (``RETIRED_KINDS``: a card sent before still has them, and a click on one is answered in words, app/digest.py). What asks for
+检查并继续 (``RETIRED_KINDS``: a card sent before still has them, and a click on one is answered in words, app/panels/digest.py). What asks for
 him (等你, 停住了, 可能卡住) is listed whoever's it is; a live project's other topics are not listed by themselves: its
 project's block counts them.
 
@@ -29,10 +29,10 @@ one (``first_use``), 某个时刻的记录 for a card redrawn from its saved vie
 else 都在掌握中.
 
 A cancelled topic is 停住了 unless the owner stopped it himself (core/look.py owner_stopped; docs/ui.md 3): then it is
-已停止, background, in the fold. A row's ``tone`` (app/digest.py collect) says which; a view without it reads by its
+已停止, background, in the fold. A row's ``tone`` (app/panels/digest.py collect) says which; a view without it reads by its
 status, as before.
 
-``view`` is app/digest.py collect's, with ``url`` on each row and, from board_view, ``projects`` [{id, name, goal, topics,
+``view`` is app/panels/digest.py collect's, with ``url`` on each row and, from board_view, ``projects`` [{id, name, goal, topics,
 waiting, stopped, stuck, running, halted, cancelled, folded}] (what asks for him first, folded away last: a block each for
 the first SHOWN on, the rest and the folded ones a line each in one fold), ``proposals`` (open proposal cards) and ``tidy``
 (整理专项 on). 早晚汇总 keeps its own card (cards/digest.py).
@@ -52,16 +52,16 @@ from covey.core.text import cut, literal as literal_text
 from covey.core.turn_words import TASK_CARD_ACT
 
 SNAPSHOT_AGE = 600  # A card redrawn from its saved view this long after it was read is a record, not now (``empty_state``).
-ORIGIN = "digest"  # As cards/digest.py: app/overview.py claim hands a 不管了 on this card to app/digest.py.
+ORIGIN = "digest"  # As cards/digest.py: app/panels/overview.py claim hands a 不管了 on this card to app/panels/digest.py.
 ICON = "bitablekanban_outlined"
 STOPPED = frozenset({"failed", "cancelled", "interrupted"})
 # The five states the 看板 shows, as core/look.py STATES has them: (word, colour, block tint).
 LOOKS = {key: (look.STATES[key].word, look.STATES[key].color, look.STATES[key].tint)
          for key in ("waiting", "stopped", "result", "running", "stuck")}
-# The 看板's own button (app/digest.py Digest.claim, before topic routing): 刷新 redraws the card from a fresh view in
+# The 看板's own button (app/panels/digest.py Digest.claim, before topic routing): 刷新 redraws the card from a fresh view in
 # place (a second menu click folds it instead).
 REFRESH_KIND = "bridge_board_refresh"
-# Taken off the rows (T898 界面精简); a card sent before still has them, and app/digest.py answers a click on one in words
+# Taken off the rows (T898 界面精简); a card sent before still has them, and app/panels/digest.py answers a click on one in words
 # (app/card_actions.py RETIRED_TEXT) and redraws the card: 记为看过, 取消 on a row of 到点回来看, 继续 on a paused project's
 # block, 检查并继续 on a stopped row.
 SEEN_KIND, REVISIT_KIND = "bridge_board_seen", "bridge_board_revisit_cancel"
@@ -70,7 +70,7 @@ RETIRED_KINDS = frozenset({SEEN_KIND, REVISIT_KIND, PROJECT_GO_KIND, RECOVER_KIN
 # 去看板 under an answered question (cards/question_cards.py others_row): a new 看板 card, as the bot menu's item sends one.
 OPEN_KIND = "bridge_board_open"
 KINDS = frozenset({REFRESH_KIND, OPEN_KIND}) | RETIRED_KINDS
-NO_LINK = "找不到它在私聊里的位置，打不开"  # A row whose topic has no link (app/digest.py board_view).
+NO_LINK = "找不到它在私聊里的位置，打不开"  # A row whose topic has no link (app/panels/digest.py board_view).
 LEAD = 30  # Characters of the most pressing topic's words on the band.
 GOAL_CHARS = 60  # Of a project's or a proposal's goal on its grey line.
 SHOWN = 8  # Blocks a group shows; the rest is one line.
@@ -122,7 +122,7 @@ def blocks(kind, rows, buttons=lambda row: (), shown=SHOWN):
 
 
 def tone(row) -> str:
-    """The core/look.py STATES key of a row of ``done``: its ``tone`` (app/digest.py collect), else by its status as
+    """The core/look.py STATES key of a row of ``done``: its ``tone`` (app/panels/digest.py collect), else by its status as
     the board read it before (every cancelled one 停住了)."""
     if row.get("tone"):
         return row["tone"]
@@ -153,7 +153,7 @@ def groups(view):
 
 
 def halted(view) -> list:
-    """The projects of ``view`` a guard paused (停住了 · why: app/digest.py projects_view ``halted``)."""
+    """The projects of ``view`` a guard paused (停住了 · why: app/panels/digest.py projects_view ``halted``)."""
     return [project for project in view.get("projects") or () if project.get("halted")]
 
 
@@ -260,7 +260,7 @@ def project_line(project):
 
 
 def revisit_blocks(rows, shown=SHOWN):
-    """到点回来看 (app/revisits.py board_rows): each topic that asked to be looked at again, when and what;
+    """到点回来看 (app/panels/revisits.py board_rows): each topic that asked to be looked at again, when and what;
     one whose turn is queued already says it is being looked at."""
     drawn = [{"tag": "markdown", "content": f"**Covey 定时回看**  <font color='grey'>{len(rows)}</font>", "text_size": "normal_v2",
               "icon": {"tag": "standard_icon", "token": "time_outlined", "color": "grey"}}]
@@ -317,7 +317,7 @@ def done_fold(found, since="", shown=SHOWN):
 
 def empty_state(view, found, now=None):
     """ui.empty_words for ``view``: 还没有话题 when it lists nothing and says the owner never had a topic (``first_use``,
-    app/digest.py board_view); a record as of its ``stamp`` when ``now`` is more than SNAPSHOT_AGE after it was drawn
+    app/panels/digest.py board_view); a record as of its ``stamp`` when ``now`` is more than SNAPSHOT_AGE after it was drawn
     (``at``): the card redrawn from its saved view, 不管了 took a topic off it later. None otherwise."""
     listed = any(found[key] for key in found) or view.get("cleared")
     first = bool(view.get("first_use")) and not listed and not view.get("projects")
@@ -328,7 +328,7 @@ def empty_state(view, found, now=None):
 def board_card(view, now=None, notice=""):
     """The 看板 for ``view``; ``now``: given by a redraw from a saved view (not a fresh read), so that a card whose
     figures are old says so when nothing asks (empty_state). ``notice``: what came of the click this redraw follows
-    (a stopped row's 检查并继续: app/digest.py Digest.recover), one line under the band; not part of ``view``, so a later
+    (a stopped row's 检查并继续: app/panels/digest.py Digest.recover), one line under the band; not part of ``view``, so a later
     redraw from it does not say it again. With many rows, fewer a group (FIT_SHOWN) until the card is within what CardKit
     takes (cards/elements.py CARD_NODES, CARD_BYTES); the band counts them all the same."""
     for shown in FIT_SHOWN:

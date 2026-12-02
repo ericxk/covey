@@ -229,7 +229,7 @@ export function roleRuleSettingsError(what: string, payload: Record<string, unkn
   return null;
 }
 
-/* v37：memory_edit 的 payload（改主记忆，Covey 的 app/web_memory.py edit）。不带 topic_key、project_key；正文最多 200 字（和 Covey 一样，
+/* v37：memory_edit 的 payload（改主记忆，Covey 的 app/web/web_memory.py edit）。不带 topic_key、project_key；正文最多 200 字（和 Covey 一样，
    这里先拦下明显不对的，具体能不能记、有没有重复由 Covey 回执说） */
 const MEMORY_ACTIONS: readonly string[] = ['add', 'edit', 'pin', 'unpin', 'delete', 'keep', 'drop'];
 const MEMORY_KEY = /^(principle:p[0-9a-f]{6}|knowledge:k[0-9a-f]{6}|candidate:c[0-9a-f]{8})$/u;
@@ -257,7 +257,7 @@ export function checkMemoryEdit(payload: Record<string, unknown>, req: OutboxReq
   if (action === 'edit' && !str(payload.text).trim()) throw new BadRequestException('记忆的正文是空的');
 }
 
-/** v43：一轮的 memory（Covey app/web_turns.py memory_of：带了几条、说用到的 {code,title}（旧的只有标题）、带的全部短码），只留认得的形状；没有或不像就是 null */
+/** v43：一轮的 memory（Covey app/web/web_turns.py memory_of：带了几条、说用到的 {code,title}（旧的只有标题）、带的全部短码），只留认得的形状；没有或不像就是 null */
 export function turnMemoryOf(v: unknown): TurnMemory | null {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
   const o = v as Record<string, unknown>;

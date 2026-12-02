@@ -56,7 +56,7 @@ BACKUP_DIRS = {
     # The memory (core/memstore.py): the global entries, 待审核, what of the Harnesses' own memory was imported or ignored,
     # the change log (its 撤销 still works after a restore), the short codes, the counts of use and the topic index.
     "memory",
-    "status-cards",  # 手上的事's topic cards it pinned: Feishu lists no pins of a private chat (app/pins.py).
+    "status-cards",  # 手上的事's topic cards it pinned: Feishu lists no pins of a private chat (app/panels/pins.py).
     # 网页工作台 (core/web_sync.py): the ledger of the page's operations, so a restore does none of them twice; its key
     # is in the config's key_file, outside the state directory.
     "web",
@@ -70,7 +70,7 @@ BACKUP_DIRS = {
 # The pinned board's records (pinned-overview.json, pinned-topics.json, board-priority.json, topic-seen.json) and
 # digest.json: what is pinned and sent is known from them alone, so a restore pins and sends nothing twice; so is the
 # welcome card's (welcome.json, core/welcome.py), sent once a deployment. top-notices.json: the alerts sent at the top
-# level of a chat (app/pins.py remember_notice), so a reply to one is still the butler's after a restore. memory-candidates.json: an older release's
+# level of a chat (app/panels/pins.py remember_notice), so a reply to one is still the butler's after a restore. memory-candidates.json: an older release's
 # evening candidates (you can roll back to one): what the owner declined is not offered again by it after a restore.
 # memory-usage.json, memory-tidy.json, memory-harvest.json (记忆自己长, COVEY_MEMORY_LEARN on): when each memory line was last of
 # use (without it every older line would read as unused and 整理记忆 put it away), what each night's 整理记忆 put away (its
@@ -98,7 +98,7 @@ BACKUP_SKIP = {"projects": frozenset({"library"})}
 # part (proxy/) is decided by its parts in the two lists.
 NOT_BACKED_UP = {
     "bridge.pid": "the running Bridge's process number",
-    "upgrade": "the last check and upgrade of 版本与更新 and the daily automatic upgrade (app/self_upgrade.py, app/auto_upgrade.py): "
+    "upgrade": "the last check and upgrade of 版本与更新 and the daily automatic upgrade (app/panels/self_upgrade.py, app/panels/auto_upgrade.py): "
                "the next check writes them again, and a restored upgrade would read as one under way",
     "home-switch.json": "how the latest change of home went (core/home_switch.py): a restored one under way would be carried "
                         "on, or rolled back by the Manager, against a manifest it was never written for",

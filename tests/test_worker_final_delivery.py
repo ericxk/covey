@@ -14,9 +14,9 @@ from support.git import commit_all, init_git_repo
 from covey.core.harness import RunResult
 from covey.cards.ui import state_pill, state_word
 from covey.cards.review import render_stream_final, render_stream_progress_lines
-from covey.app.task_card import StreamingCard
+from covey.app.clicks.task_card import StreamingCard
 from covey.cards.streaming import STOP_ACTION_ELEMENT_ID, build_stream_card, task_details_panel, task_details_text
-from covey.app.worker import format_received_progress_event
+from covey.app.turns.worker import format_received_progress_event
 
 
 class ChatFinalDeliveryTest(unittest.TestCase):
@@ -265,7 +265,7 @@ class ChatFinalDeliveryTest(unittest.TestCase):
     def test_a_status_line_splits_into_the_status_beside_the_tiles_and_the_rest_under_them(self) -> None:
         # The "A 一行仪表" pick: the status with how long it ran or when it ended beside the tiles, the rest as wide
         # as the card (the owner, 2026-11-04 20:21: 执行中下面的文案感觉占的面积比较小，右侧留白比较多).
-        from covey.app.cards import STOPPING
+        from covey.app.clicks.cards import STOPPING
         from covey.cards.task_status import status_elements, status_rows
         self.assertEqual(status_rows("在做 · 已运行 6 分 19 秒 · 阶段：合入主干\n现在：模型思考或生成回复中"),
                          ("在做 · 已运行 6 分 19 秒", "阶段：合入主干\n现在：模型思考或生成回复中"))
@@ -391,7 +391,7 @@ class ChatFinalDeliveryTest(unittest.TestCase):
         # S33: a task runner's first card write held the backend's start for 3 s. S34: 执行中 came a
         # write later (2 s), and the monitor that shows it started after the git snapshot (0.2-0.35 s).
         from unittest import mock
-        from covey.app import worker
+        from covey.app.turns import worker
         from covey.core.harness import HarnessCapabilities
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -586,7 +586,7 @@ class FailureTraceTest(unittest.TestCase):
 
     def test_a_failed_turn_logs_where_it_was_raised(self):
         from types import SimpleNamespace
-        from covey.app.worker import TRACE_CHARS, failure_trace
+        from covey.app.turns.worker import TRACE_CHARS, failure_trace
 
         def deep_down():
             raise RuntimeError("dictionary changed size during iteration")

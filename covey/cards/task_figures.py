@@ -72,7 +72,7 @@ def compact_figures(figures_text: str) -> bool:
 
 
 def job_inputs(job: Any) -> list[str]:
-    """The 输入 parts of ``job``'s card: those app/cards.py worked out when the card was first made
+    """The 输入 parts of ``job``'s card: those app/clicks/cards.py worked out when the card was first made
     (``job.input_parts``, cards/answer_card.py input_parts, the answer card's), else from what the job says."""
     parts = getattr(job, "input_parts", None)
     if isinstance(parts, list) and parts:

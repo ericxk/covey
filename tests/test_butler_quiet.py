@@ -13,11 +13,12 @@ from unittest import mock
 
 from support import make_job
 from support.butler import CHAT, BUTLER, ButlerCase
-from covey.app import answer_cards, auto_retry, butler_reactions
+from covey.app import butler_reactions
+from covey.app.turns import answer_cards, auto_retry
 from covey.app.butler import butler_reply
-from covey.app.cards import Cards
+from covey.app.clicks.cards import Cards
 from covey.app.questions.question_display import QuestionDisplay, standalone_card
-from covey.app.turn_delivery import TurnDelivery
+from covey.app.turns.turn_delivery import TurnDelivery
 from covey.core import butler, placement
 from covey.core.jobs import find_job_record, job_key, upsert_job_record
 from covey.core.deliveries import delivery_path, save_delivery
@@ -126,7 +127,7 @@ class DeliverCase(Case):
         with mock.patch.object(TurnDelivery, "texts", return_value=(reply, reply, False)), \
                 mock.patch.object(TurnDelivery, "ask_block", return_value=ASK), \
                 mock.patch.object(TurnDelivery, "answer_tail", return_value=([], False, None)), \
-                mock.patch("covey.app.turn_delivery.close_streaming_reply_async"):
+                mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"):
             delivery.deliver(None)
             butler_reply.react_end(delivery)
         return delivery
@@ -507,7 +508,7 @@ class SubmissionTest(Case):
 
     def test_a_held_cards_facts_reach_its_answer_cards_input_in_the_task_runner(self):
         # ACCEPT-322 problem 1: the answer card of a turn answered with no card read 工作区 "—".
-        from covey.app.runner_spawn import dump_job, load_job
+        from covey.app.turns.runner_spawn import dump_job, load_job
         sub = self.submission()
         cards = Cards.__new__(Cards)
         cards.streaming, cards.topics, cards.runtime = True, None, mock.Mock()
@@ -590,7 +591,7 @@ if __name__ == "__main__":
 
 class RedeliveryTest(Case):
     def test_the_butlers_saved_answer_goes_again_to_the_chat_a_topics_to_its_thread(self):
-        from covey.app.redelivery import delivery_context
+        from covey.app.turns.redelivery import delivery_context
         saved = SimpleNamespace(reply_to_message_id="om_1")
         record = {"message_id": "om_1", "topic_id": BUTLER, "chat_id": CHAT}
         self.assertEqual(delivery_context(self.ctx, record, saved).reply_to_message_id, "")
@@ -600,7 +601,7 @@ class RedeliveryTest(Case):
         self.assertEqual(delivery_context(self.ctx, record, saved).reply_to_message_id, "")
 
     def test_a_saved_answer_of_a_turn_with_no_card_goes_again_without_its_task_number(self):
-        from covey.app.task_controls import TaskControls
+        from covey.app.clicks.task_controls import TaskControls
         record = {"key": job_key("om_1", 7), "job_id": 7, "message_id": "om_1", "topic_id": BUTLER, "chat_id": CHAT,
                   "execution_status": "done"}
         controls = TaskControls.__new__(TaskControls)
@@ -614,11 +615,11 @@ class RedeliveryTest(Case):
         def redeliver(record):
             authorized = mock.MagicMock()
             authorized.return_value.__enter__.return_value = (reply, outcome, record)
-            with mock.patch("covey.app.redelivery.authorized_delivery", authorized), \
-                    mock.patch("covey.app.redelivery.display_saved_reply", return_value="5"), \
-                    mock.patch("covey.app.redelivery.saved_delivery_kind", return_value="text"), \
-                    mock.patch("covey.app.redelivery.upsert_job_record"), \
-                    mock.patch("covey.app.redelivery.needs_question", return_value=False):
+            with mock.patch("covey.app.turns.redelivery.authorized_delivery", authorized), \
+                    mock.patch("covey.app.turns.redelivery.display_saved_reply", return_value="5"), \
+                    mock.patch("covey.app.turns.redelivery.saved_delivery_kind", return_value="text"), \
+                    mock.patch("covey.app.turns.redelivery.upsert_job_record"), \
+                    mock.patch("covey.app.turns.redelivery.needs_question", return_value=False):
                 controls.redeliver_verified_result(self.ctx, CHAT, record)
             return controls.messenger.reply.call_args.kwargs["card"]["config"]["summary"]["content"]
 
@@ -626,9 +627,9 @@ class RedeliveryTest(Case):
         self.assertEqual(redeliver({**record, "card_message_id": "om_card"}), "#7 有结果 · 5")
 
     def test_a_paused_question_goes_again_where_its_first_send_put_it(self):
-        # B1 (2026-11-10): as app/turn_delivery.py TurnDelivery._question_apart puts it: at the top level only when the quiet
+        # B1 (2026-11-10): as app/turns/turn_delivery.py TurnDelivery._question_apart puts it: at the top level only when the quiet
         # turn sent no card, else where it replies (the owner's message's thread), no longer the top level always.
-        from covey.app.task_controls import TaskControls
+        from covey.app.clicks.task_controls import TaskControls
         controls = TaskControls.__new__(TaskControls)
         controls.harness = SimpleNamespace(spec=SimpleNamespace(name="claude", idempotency_prefix="p", native_default_model=True))
         controls.messenger, controls.voice, controls.artifacts = mock.Mock(), mock.Mock(), mock.Mock()
@@ -642,9 +643,9 @@ class RedeliveryTest(Case):
         def where(record):
             current = mock.MagicMock()
             current.return_value.__enter__.return_value = record
-            with mock.patch("covey.app.redelivery.paused_question_delivery", current), \
-                    mock.patch("covey.app.redelivery.upsert_job_record"), \
-                    mock.patch("covey.app.redelivery.record_attempt"):
+            with mock.patch("covey.app.turns.redelivery.paused_question_delivery", current), \
+                    mock.patch("covey.app.turns.redelivery.upsert_job_record"), \
+                    mock.patch("covey.app.turns.redelivery.record_attempt"):
                 self.assertIn("已重新投递", controls.redeliver_paused_question(self.ctx, CHAT, record))
             return controls.messenger.reply.call_args.args[0].reply_to_message_id
 
@@ -653,11 +654,11 @@ class RedeliveryTest(Case):
 
 
 class RetryAndRecoveryTest(Case):
-    """A quiet turn retried or resumed (app/task_controls.py requeue) or interrupted with no card
+    """A quiet turn retried or resumed (app/clicks/task_controls.py requeue) or interrupted with no card
     (show_recovery_card) opens no thread either, and its reactions stay on the owner's message."""
 
     def controls(self):
-        from covey.app.task_controls import TaskControls
+        from covey.app.clicks.task_controls import TaskControls
         controls = TaskControls.__new__(TaskControls)
         controls.harness = SimpleNamespace(name="claude", spec=SimpleNamespace(name="claude", native_default_model=True))
         controls.voice = SimpleNamespace(key=lambda *parts: "-".join(map(str, parts)))
@@ -681,8 +682,8 @@ class RetryAndRecoveryTest(Case):
     def requeue(self, record):
         controls = self.controls()
         self.ctx.reply_to_message_id = "om_1"
-        with mock.patch("covey.app.task_controls.strict_recorded_model_settings", return_value=("m", "")), \
-                mock.patch("covey.app.task_controls.recovery_card", return_value={"body": {"elements": []}}):
+        with mock.patch("covey.app.clicks.task_controls.strict_recorded_model_settings", return_value=("m", "")), \
+                mock.patch("covey.app.clicks.task_controls.recovery_card", return_value={"body": {"elements": []}}):
             controls.requeue(self.ctx, CHAT, "auto-retry-7-1", record, automatic=1)
         job = controls.runtime.enqueue_reply_job.call_args.args[0]
         return controls, job
@@ -709,9 +710,9 @@ class RetryAndRecoveryTest(Case):
 
     def show(self, record):
         controls = self.controls()
-        with mock.patch("covey.app.task_controls.recovery_card",
+        with mock.patch("covey.app.clicks.task_controls.recovery_card",
                         side_effect=lambda record, **kw: {"body": {"elements": [{"tag": "markdown"}]}}), \
-                mock.patch("covey.app.answer_cards.asked", return_value=ASK):
+                mock.patch("covey.app.turns.answer_cards.asked", return_value=ASK):
             self.assertTrue(controls.show_recovery_card(self.ctx, record))
         return controls
 

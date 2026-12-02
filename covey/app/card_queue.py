@@ -26,7 +26,7 @@ class CardActionQueue:
     so one a stop left queued runs at the next start.
     """
     LIMIT = 32
-    # A controller of app/unified.py EARLY (app/card_routing.py ``first_claim``): the outcome of a click it takes (``claim``),
+    # A controller of app/unified.py EARLY (app/clicks/card_routing.py ``first_claim``): the outcome of a click it takes (``claim``),
     # and whether a click by anyone but the owner is taken as 'owner_only' instead (its processing refuses it on the card).
     CLAIMED, OWNER_ONLY = '', False
 

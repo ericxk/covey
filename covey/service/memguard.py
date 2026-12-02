@@ -17,7 +17,7 @@ The two rules that kill only capture and alert unless ``kill_enabled`` (off by d
 With ``rg_guard`` on it keeps an address-space wrapper in front of Codex's vendored rg and puts it back after a
 Codex reinstall restores the plain binary. Alerts are files in <data_dir>/outbox/ that the Bridge sends: to the
 topic of the task whose marker (COVEY_TASK_DIR, core/task_processes.py) the process carries, otherwise to
-the owner's private chat (app/memguard_alerts.py). Of a process's environment only that marker is read.
+the owner's private chat (app/panels/memguard_alerts.py). Of a process's environment only that marker is read.
 
 Subcommands: status | enable | disable | uninstall | daemon | run | rg-guard {status,install,uninstall}
 """
@@ -343,7 +343,7 @@ class Writer(threading.Thread):
             with os.fdopen(fd, 'a') as f:
                 f.write(json.dumps(payload, ensure_ascii=False) + '\n')
         elif kind == 'alert':
-            # One file each, for the Bridge to send and delete (app/memguard_alerts.py); written whole, then renamed.
+            # One file each, for the Bridge to send and delete (app/panels/memguard_alerts.py); written whole, then renamed.
             d = self.dir / 'outbox'
             d.mkdir(parents=True, exist_ok=True)
             if len([e for e in os.scandir(d) if e.name.endswith('.json')]) >= self.outbox_max:

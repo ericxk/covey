@@ -1,7 +1,7 @@
 """The 设置 card's 设备 tab (cards/node_panel.py), shown when COVEY_NODE_LISTEN is set (core/nodes.py): the nodes
 and their state now, 添加 and 移除.
 
-The tab's record is the 设置 card's (app/settings_hub.py, app/menu_panel.py); a click (app/unified.py PANELS, the
+The tab's record is the 设置 card's (app/panels/settings_hub.py, app/menu_panel.py); a click (app/unified.py PANELS, the
 owner's) acts outside the record's lock, then the whole card is drawn again under it (``notice`` says what happened).
 - **添加** opens a join (core/nodes.py ``open_join``): without an ssh address the card shows the line to run on the
   device (app/nodes/node_gateway.py ``paste_command``); with one, the Hub runs that line over ssh off the click (``start``),

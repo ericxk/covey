@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from covey.app import auto_retry
+from covey.app.turns import auto_retry
 from covey.cards.recovery import DIAGNOSE_KIND, SPLIT_KIND
 from covey.core import failure
 
@@ -239,7 +239,7 @@ class CardTest(unittest.TestCase):
             self.assertTrue(auto_retry.other_harness(state, bound, both))  # An older topic's ``redaction`` is not read.
 
     def test_the_body_of_a_failed_card_is_its_reason(self):
-        from covey.app.turn_delivery import TurnDelivery
+        from covey.app.turns.turn_delivery import TurnDelivery
         turn = SimpleNamespace(status="failed", verified_delivery=None, status_message="本轮执行未全部完成，原生会话不可续接",
                                outcome=SimpleNamespace(error_code="root_failed", policy_event=None), failure_detail="",
                                final_text="本轮任务未全部完成。主任务后续执行失败。")

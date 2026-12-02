@@ -108,11 +108,11 @@ python3 -B scripts/golden_trace.py compare $G/before $G/after --noise $G/before2
 - 已知噪声：`test_launch` 里备份清单的哈希（`test_a_backup_keeps_each_chats_defaults`）、`test_harness_switch` 同一秒内的会话记录先后、`test_native_questions` 和 `test_detached_runs` 里两个后台线程写同一条任务记录的先后。
 - `golden_trace` 不在默认测试里跑，`test_tooling_scripts` 只做冒烟检查。
 
-把名字移到别的模块之前（整个模块搬进 `app/` 的子包见下一节），先跑 `python3 -B scripts/test_map.py patches <模块>`（`covey.app.detached`、`app.detached` 或文件路径都行）。它静态列出 `tests/` 里按这个模块的导入路径替换名字的地方（`mock.patch("模块.名字")`、`patch.object(模块, …)`、`patch.multiple`、`patch.dict`、`setattr`、写着 `"模块.名字"` 的字符串），格式是 `文件:行 方式 名字 (测试)`。运行时才拼出的目标列为 `dynamic`，要人看一眼。名字搬走后这些补丁不再生效，测试可能照样通过却不再测原来的东西，要一并改到新位置。给类的属性打的补丁跟着类走，不列出。
+把名字移到别的模块之前（整个模块搬进 `app/` 的子包见下一节），先跑 `python3 -B scripts/test_map.py patches <模块>`（`covey.app.turns.detached`、`app.turns.detached` 或文件路径都行）。它静态列出 `tests/` 里按这个模块的导入路径替换名字的地方（`mock.patch("模块.名字")`、`patch.object(模块, …)`、`patch.multiple`、`patch.dict`、`setattr`、写着 `"模块.名字"` 的字符串），格式是 `文件:行 方式 名字 (测试)`。运行时才拼出的目标列为 `dynamic`，要人看一眼。名字搬走后这些补丁不再生效，测试可能照样通过却不再测原来的东西，要一并改到新位置。给类的属性打的补丁跟着类走，不列出。
 
 ### 搬模块进子包
 
-`app/` 按功能拆成子包，一波一波搬（`app/nodes/`、`app/collab/`、`app/proxy/`、`app/steer/`、`app/memory/`、`app/questions/`、`app/launch/`、`app/project/`、`app/butler/` 已搬）。只搬位置、不改文件名：covey/app/proxy_send.py 变成 `covey/app/proxy/proxy_send.py`，导入名 covey.app.proxy_send 变成 `covey.app.proxy.proxy_send`。都用 `scripts/move_modules.py` 做，不手工改：<!-- move_modules: keep -->
+`app/` 按功能拆成 13 个子包，分三波搬完（`app/web/`、`app/clicks/`、`app/steer/`、`app/turns/`、`app/collab/`、`app/launch/`、`app/panels/`、`app/proxy/`、`app/project/`、`app/butler/`、`app/memory/`、`app/questions/`、`app/nodes/`），`app/` 根只剩到处用到的底座和组合根。只搬位置、不改文件名：covey/app/proxy_send.py 变成 `covey/app/proxy/proxy_send.py`，导入名 covey.app.proxy_send 变成 `covey.app.proxy.proxy_send`。都用 `scripts/move_modules.py` 做，不手工改：<!-- move_modules: keep -->
 
 ```bash
 python3 -B scripts/move_modules.py move <映射.json> --dry-run   # 看要搬哪些、要改多少处
@@ -128,6 +128,7 @@ python3 -B scripts/move_modules.py check [--root <检出>]         # 列出还�
 - **别的话题的分支**：一波合进 `main` 以后，还在改这批模块的分支 rebase 到新 `main`（git 按改名认得出搬走的文件），再在自己的 worktree 里跑一次 `rewrite` 改掉自己新写的旧路径、提交。扩展仓同样：`rewrite --root <扩展检出>`。
 - **旧导入路径**留一个版本（[弃用预告](compat.md#弃用预告)）：`covey/app/old_paths.py` 的 `install` 在导入系统最前面装一个别名，`covey.app.<旧名>` 就是搬过去的那个模块对象，`import` 和 `mock.patch` 都照常生效，每个旧路径第一次用时往 stderr 写一行。Bridge 和任务进程的入口（`bin/covey_bridge.py`、`bin/covey_runner.py`）和 `tests/support/__init__.py` 在加载扩展之前装好它。和子包同名的模块没有旧路径（那个名字现在是子包）。
 - **每一波的检查**：搬之前在基线上录两次 `golden_trace.py record`、搬完录一次再 `compare --noise`；`cross_release.py run` 再 `compare`；核心全量在启用和不启用扩展（`COVEY_EXTENSIONS=''`）下各跑一次；扩展仓 `dev/test.sh all`；`code_map.py --check`、`concepts.py --check`、pyflakes。
+- **层序**：`test_structure` 的 `AppLayersTest` 守着子包的上下（`APP_LAYERS`，从上到下 `web` > `clicks` > `steer` > `turns` > `collab` > `launch` > `panels` > `proxy` > `project` > `butler` > `memory` > `questions` > `nodes` > `app/` 根）：模块顶层（函数和类之外，`if TYPE_CHECKING:` 下也算）的导入不往上走；现有的往上导入一条一行列在 `tests/golden/app_layers.json`，新多一条就失败，消掉的一条也要从清单删去（只减不增）。`app/` 根的模块列在 `APP_ROOT`，新模块放进它所属的子包；加子包要先在 `APP_LAYERS` 里定它在哪一层。组合根 `app/unified.py`、`app/app.py` 不参与层序。
 
 ### 卡片 JSON 金样
 
@@ -253,7 +254,7 @@ python3 -B scripts/brand_assets.py demo --out /absolute/covey/docs/media --work 
 
 新旧 release 的 Bridge 和任务进程只经 `runs/<任务键>/` 和任务记录交流（AGENTS.md 规则 10，协议见[排队与任务进程](architecture.md#排队与任务进程)）。两道检查：
 
-- `test_run_dir_golden`：调用 `core/run_dir.py`，以及 `app/runner_spawn.py`、`app/runner_ipc.py`、`app/detached.py` 经它写的 handoff.json、runner.json、wake.json、`queued/`，固定时间和随机数，把文件名、JSON 键、权限、op 格式、消息格式和两侧的回执语义（补充、回答、点击、续接请求）和 `tests/golden/run_dir.json` 比。有意改协议时用 `GOLDEN_RUN_DIR=update python3 -B -m unittest discover -s tests -p test_run_dir_golden.py` 重新生成，看 diff，再跑跨版本检查。
+- `test_run_dir_golden`：调用 `core/run_dir.py`，以及 `app/turns/runner_spawn.py`、`app/runner_ipc.py`、`app/turns/detached.py` 经它写的 handoff.json、runner.json、wake.json、`queued/`，固定时间和随机数，把文件名、JSON 键、权限、op 格式、消息格式和两侧的回执语义（补充、回答、点击、续接请求）和 `tests/golden/run_dir.json` 比。有意改协议时用 `GOLDEN_RUN_DIR=update python3 -B -m unittest discover -s tests -p test_run_dir_golden.py` 重新生成，看 diff，再跑跨版本检查。
 - `scripts/cross_release.py`：改公共核心（锁、记录与状态、调度、投递、服务管理）或 runs/ 协议之前，对现网 release 跑一次（AGENTS.md 合并约定第 5 条）。它用 git archive 导出旧提交，真起进程跑交接、唤醒、补充回执、请求与回复、Bridge 重启后接管、done 与 exit、SIGTERM、SIGKILL、部署与回滚；组合是新 Bridge + 旧任务进程、旧 Bridge + 新任务进程和两个同版本基线。环境清空，HOME 和状态目录在输出目录里，飞书调用全换成记录，非回环连接一律拒绝。新版本是本检出的工作区（含未提交的改动）。
 
 ```bash

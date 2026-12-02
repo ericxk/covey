@@ -355,7 +355,7 @@ class FlowTests(ProxyCase):
         defer.assert_not_called()
         saved = json.loads(checkpoint.read_text())
         self.assertEqual((saved['requires_user'], saved['question'], 'questions' in saved), (False, '', False))
-        from covey.app.runs import proxy_topic
+        from covey.app.turns.runs import proxy_topic
         self.assertEqual((proxy_topic(target), proxy_topic(self.route('m-plain')[1])), (True, False))
 
     def test_a_proxy_tasks_artifacts_leave_out_its_contacts_notes(self):
@@ -387,7 +387,7 @@ class FlowTests(ProxyCase):
     def test_a_proxy_topic_s_cards_offer_the_model_switch_before_its_group_was_ever_activated(self):
         # #1060 (2026-10-27 16:4x) had 🔀 分叉 and 💬 侧聊 (off every card since 2026-11-08): the proxy group got its
         # group record only at 17:15.
-        from covey.app.cards import Cards
+        from covey.app.clicks.cards import Cards
         from covey.core.jobs import BridgeReplyJob
         self.take_in(item('m1', '接口文档在哪'))
         [batch] = self.batches()

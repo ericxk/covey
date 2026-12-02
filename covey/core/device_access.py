@@ -33,7 +33,7 @@ ssh keys only (docs/architecture.md 设备通道). The guards are written here a
   seconds. A ``run`` writes a ``start`` line before it asks the device, so one cut short (its command's own timeout
   killed ``covey device``) is still known at the turn's end.
 - **G7 收割**: a ``run`` carries the turn's mark (``mark_of``: the topic and the task); the device keeps the command's
-  process group under it (core/device_shim.py ``exec``). The turn's end (``reap_turn``, app/repos_turn.py
+  process group under it (core/device_shim.py ``exec``). The turn's end (``reap_turn``, app/turns/repos_turn.py
   ``settle_devices``) reaps the marks of the runs that never answered; a device that cannot be reached then gets an
   entry in ``pending-reap.json`` (core/device_reap.py), which the devices thread replays.
 

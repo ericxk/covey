@@ -142,7 +142,7 @@ def claude_state(home) -> str:
 
 class Reader:
     """The home's files read again only when their (mtime_ns, size) moved; the skills again only when a folder's mtime did.
-    One for the Bridge (app/web_settings.py), shared by the home block and the ``home_files`` item; thread safe."""
+    One for the Bridge (app/web/web_settings.py), shared by the home block and the ``home_files`` item; thread safe."""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()

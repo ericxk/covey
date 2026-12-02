@@ -29,7 +29,7 @@
 #      自动升级（COVEY_AUTO_UPGRADE）照它查新版本、升级；扩展的安装器写的不覆盖，同一数据根别的机器人的也不动。
 #
 # --status 只查不换（git fetch，不部署、不动检出）：现网、要升到的提交、新提交、网页要不要更新、为什么现在不能升（不带 --json
-# 时还说服务用的 lark-cli 和它的版本）；--json 时最后一行是给 Bridge 的 JSON（app/self_upgrade.py）。
+# 时还说服务用的 lark-cli 和它的版本）；--json 时最后一行是给 Bridge 的 JSON（app/panels/self_upgrade.py）。
 #
 # 退出码：0 升级好了（或已经是最新、--dry-run 检查都过了、--status 查完），1 某项检查没过（部署前停下的什么都没换），2 参数
 # 不对或找不到机器人，3 另一个部署正在跑（等它结束再运行），4 Bridge 升级好了、网页没更新上（不用回滚 Bridge）。
@@ -80,7 +80,7 @@ def say(text=""):
 
 
 def report():
-    """--status's end: what it found in words, and with --json the line app/self_upgrade.py reads."""
+    """--status's end: what it found in words, and with --json the line app/panels/self_upgrade.py reads."""
     say(f"现网 {outlook['live'] or '?'}；升级会部署 {outlook['latest'] or '?'}" + ("" if outlook["bridge"] else "（Bridge 已经是这一版）"))
     web = outlook["web"]
     if web:
@@ -259,7 +259,7 @@ if not args.no_web:
 
 
 def write_upgrader():
-    """This bot's upgrade.json for app/self_upgrade.py (the page's 版本与更新, COVEY_AUTO_UPGRADE): this script's --status --json
+    """This bot's upgrade.json for app/panels/self_upgrade.py (the page's 版本与更新, COVEY_AUTO_UPGRADE): this script's --status --json
     and a run, for this bot, in its state directory and, while it is the service root's only bot, in the data home
     (core/upgrader.py: another bot of the data home keeps its own). Not over one an extension's installer wrote; a failure to
     write is said and stops nothing."""

@@ -118,7 +118,7 @@ class Project:
     memory: tuple = ()
     memory_total: int = 0  # How many lines the memory holds in all (``memory`` lists the newest LIST_CAP of them); 0: as many as listed.
     memory_counts: tuple = ()  # (rules, waiting for review) of the project's memory (core/memstore.py); () when not read.
-    memory_url: str = ""  # The web page's 记忆 at this project's group (app/web_memory.py center_url); '' without the web page.
+    memory_url: str = ""  # The web page's 记忆 at this project's group (app/web/web_memory.py center_url); '' without the web page.
     library: tuple = ()
     inputs: tuple = ()
     outputs: tuple = ()
@@ -126,7 +126,7 @@ class Project:
     ask_at: str = ""
     ask_url: str = ""
     origin_note: str = ""  # How a project that grew from a quick job says so: "由管家转成专项" (app/project/projects.py).
-    avatar: str = ""  # The lead's picture, an image key (app/answer_cards.py avatar); '' for its name alone.
+    avatar: str = ""  # The lead's picture, an image key (app/turns/answer_cards.py avatar); '' for its name alone.
     # 进度一行 (话题优先 on, app/project/project_facts.py progress_line): ``pj_now`` in place of ``pj_lead``. A dict: not in the hash.
     progress: dict | None = field(default=None, hash=False)
 

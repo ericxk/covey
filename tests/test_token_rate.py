@@ -9,7 +9,7 @@ from support.cards import figures_line, panel_title, trace_panel
 from covey.core.trace import ToolTrace
 from covey.core.usage import ActiveGenerationClock, rate
 from covey.cards.streaming import usage_lines
-from covey.app.interaction import Interaction
+from covey.app.clicks.interaction import Interaction
 
 
 class TokenRateTests(unittest.TestCase):

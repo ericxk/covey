@@ -1,5 +1,5 @@
 """The optional switches a service has set, said to whoever helps with it (core/switches.py): in the 复制诊断 block
-(app/diag_summary.py) and on the 设置 card's 诊断 tab (service/doctor.py, app/doctor_panel.py, cards/doctor_card.py). Only
+(app/turns/diag_summary.py) and on the 设置 card's 诊断 tab (service/doctor.py, app/panels/doctor_panel.py, cards/doctor_card.py). Only
 known names, never a credential-like name or value."""
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_doctor_panel import NOW, report
 from test_structure import inventory_rows
-from covey.app.diag_summary import summary
-from covey.app.doctor_panel import summarize
+from covey.app.turns.diag_summary import summary
+from covey.app.panels.doctor_panel import summarize
 from covey.cards.doctor_card import doctor_card, doctor_rows
 from covey.core import switches
 
@@ -40,7 +40,7 @@ class SwitchesTests(unittest.TestCase):
         from covey.app.launch import workspace_gists
         from covey.app.project import dispatch_cards
         from covey.app.project import projects as upgrade
-        from covey.app.overview import Overview
+        from covey.app.panels.overview import Overview
         from covey.core import butler_tracks, knowledge, memory, project_proposals, projects, quiet_hours, revisits, schedules
         from covey.core import env as cenv, topic_seen, triage
         readers = {

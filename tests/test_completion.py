@@ -19,7 +19,7 @@ from covey.feishu.connections import BusUnresponsive, tcp_receive_age, watch
 from covey.feishu.delivery import send_message_with_fallback
 from covey.core.jobs import find_job_record, upsert_job_record
 from covey.core.metrics import durations
-from covey.app.outbox import REDELIVER_LABEL, record_attempt, retry_label
+from covey.app.turns.outbox import REDELIVER_LABEL, record_attempt, retry_label
 
 
 class DeliveryTests(unittest.TestCase):
@@ -111,7 +111,7 @@ class DeliveryTests(unittest.TestCase):
 
     def test_an_undelivered_saved_reply_is_offered_as_redelivery(self):
         # retry_topic resends final_text for these without running the task; the button says so.
-        from covey.app.recovery_cards import recovery_card
+        from covey.app.turns.recovery_cards import recovery_card
         record = {'job_id': 5, 'topic_id': 't', 'status': 'failed', 'delivery_ok': False, 'final_text': '答案'}
         self.assertEqual(retry_label(record), REDELIVER_LABEL)
         card = json.dumps(recovery_card(record), ensure_ascii=False)
@@ -277,7 +277,7 @@ class TurnFromExceptionTest(unittest.TestCase):
     """worker._turn_from_exception: what the turn an exception ended becomes."""
 
     def test_each_exception_maps_to_its_status(self):
-        from covey.app.worker import _turn_from_exception
+        from covey.app.turns.worker import _turn_from_exception
         from covey.core.process import JobCancelled
         job = SimpleNamespace(job_id=7, interrupted=False, topic_id="", chat_id="")
         timeout = subprocess.TimeoutExpired("x", 1)
@@ -293,10 +293,10 @@ class TurnFromExceptionTest(unittest.TestCase):
         self.assertEqual(_turn_from_exception(timeout, job, False)["status"], "failed")
 
     def test_a_backend_that_fails_as_a_stop_ends_it_is_stopped(self):
-        # A 停止 SIGTERMs a backend whose turn's thread is held (app/task_controls.py hard_stop_later): whatever it
+        # A 停止 SIGTERMs a backend whose turn's thread is held (app/clicks/task_controls.py hard_stop_later): whatever it
         # raises as it goes, the turn is stopped, not failed; once it finished (settling), a failure is still one.
         import threading
-        from covey.app.worker import _turn_from_exception
+        from covey.app.turns.worker import _turn_from_exception
         job = SimpleNamespace(job_id=7, interrupted=False, topic_id="", chat_id="", cancel_event=threading.Event())
         self.assertEqual(_turn_from_exception(RuntimeError("closed"), job, False)["status"], "failed")
         job.cancel_event.set()

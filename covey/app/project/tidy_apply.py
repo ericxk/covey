@@ -209,8 +209,8 @@ class Applier:
         return result is not None
 
     def status_card(self, ctx, topic, joined) -> bool:
-        """The topic's status card (app/status_cards.py) written once with ``joined`` as its last line; whether it was."""
-        from covey.app import status_cards
+        """The topic's status card (app/panels/status_cards.py) written once with ``joined`` as its last line; whether it was."""
+        from covey.app.panels import status_cards
         from covey.cards.status_card import status_card
 
         path = status_cards.record_path(ctx.state_dir, topic)

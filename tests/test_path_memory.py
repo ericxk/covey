@@ -16,7 +16,8 @@ from unittest import mock
 from support import make_context, make_job
 from support.git import commit_all, init_git_repo
 from support.records import write_job, write_topic
-from covey.app import repos_turn, web_memory
+from covey.app.turns import repos_turn
+from covey.app.web import web_memory
 from covey.app.butler import butler_tools
 from covey.app.launch import path_notes
 from covey.app.memory import memory_collect, memory_tidy

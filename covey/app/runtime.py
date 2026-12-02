@@ -10,7 +10,7 @@ import queue
 import threading
 from pathlib import Path
 
-from covey.app import detached
+from covey.app.turns import detached
 from covey.app.access import Access
 from covey.core import butler_tracks, timing
 from covey.core.jobs import job_key

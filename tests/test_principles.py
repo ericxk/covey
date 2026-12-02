@@ -1,5 +1,5 @@
 """The owner's principles (core/principles.py): the store, the block every turn reads (app/prompts.py
-principles_block, app/runs.py), and the butler's three tools (app/butler/butler_tools.py)."""
+principles_block, app/turns/runs.py), and the butler's three tools (app/butler/butler_tools.py)."""
 from __future__ import annotations
 
 import json

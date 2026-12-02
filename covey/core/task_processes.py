@@ -1,7 +1,7 @@
 """What a task's commands leave running once its Harness has closed, found by the marker its runner puts
 in its environment. Standard library only.
 
-The task runner sets ``COVEY_TASK_DIR`` to its run directory (app/runner.py). The Harness and every
+The task runner sets ``COVEY_TASK_DIR`` to its run directory (app/turns/runner.py). The Harness and every
 command it starts inherit it: also the commands in sessions of their own (Claude Code's) or process groups
 of their own (Codex's), which stopping the Harness's group does not reach, and those adopted by PID 1 once
 their parent is gone. When a turn's backend has closed, ``stop_leftovers`` ends the search tools still

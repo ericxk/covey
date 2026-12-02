@@ -21,7 +21,7 @@ from unittest import mock
 
 from support import REPO, make_context
 
-from covey.app import pins
+from covey.app.panels import pins
 from covey.app.nodes import node_alerts, node_gateway
 from covey.core.jobs import upsert_job_record
 from covey.cards import node_cards
@@ -634,7 +634,7 @@ class AlertsTest(unittest.TestCase):
 
     def test_an_alert_at_the_top_level_is_the_bridges_own_one_in_a_topic_is_not(self):
         """2026-11-21 T622: a reply to a disk alert at the top level opened a topic on it, to wait for 开始. The alert sent there
-        is kept as one of the Bridge's own cards (app/pins.py remember_notice): a reply to it is the butler's. One sent into a
+        is kept as one of the Bridge's own cards (app/panels/pins.py remember_notice): a reply to it is the butler's. One sent into a
         task's topic is that topic's, as before."""
         self.event("raise")
         self.alerts.round(self.ctx)

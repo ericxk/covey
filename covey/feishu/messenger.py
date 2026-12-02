@@ -195,7 +195,7 @@ class Messenger:
 
     def remember(self, ctx, chat_id, message_id) -> None:
         """``message_id``, sent in ctx's topic, as one of the topic's messages (core/topics.py), so a reply to it or
-        the owner's read receipt (app/topic_seen.py) finds the topic. The message is out already: a failure here
+        the owner's read receipt (app/panels/topic_seen.py) finds the topic. The message is out already: a failure here
         is logged, never the send's."""
         try:
             remember_topic_message(ctx.state_dir, getattr(ctx, "topic_id", ""), chat_id, message_id)
@@ -349,7 +349,7 @@ class Messenger:
 
     def send_to_user(self, profile, open_id, text, key):
         """``text`` as a plain text message to the user ``open_id`` under ``key`` (already safe): the owner's first
-        private message (app/bot_menu.py). Feishu's answer, None when it was not sent."""
+        private message (app/panels/bot_menu.py). Feishu's answer, None when it was not sent."""
         self._set_outcome(UNCERTAIN)
         payload = call(message_argv(profile, user_id=open_id, flag="--text", value=text, key=key),
                        timeout=30, log=self.log, uuid=key)
@@ -358,7 +358,7 @@ class Messenger:
 
     def send_card_to_user(self, profile, open_id, card_id, key):
         """The card ``card_id`` as a message to the user ``open_id`` under ``key`` (already safe), which opens the bot's
-        private chat with them if there is none yet (the welcome card, app/welcome.py): (its message ID, the chat's ID
+        private chat with them if there is none yet (the welcome card, app/panels/welcome.py): (its message ID, the chat's ID
         when Feishu's answer names it), both '' when it was not sent (``last_failure`` says whether it may have)."""
         content = json.dumps({"type": "card", "data": {"card_id": card_id}}, ensure_ascii=False)
         self._set_outcome(UNCERTAIN)
@@ -372,8 +372,8 @@ class Messenger:
     def send_text(self, profile, chat_id, text, key) -> str:
         """``text`` as one plain text message (no Markdown, so it reads back as written) at the top level of ``chat_id``
         under ``key`` (already safe): its message ID, '' when it was not sent (``last_failure`` says whether it may
-        have). A welcome card's example (app/welcome.py); the line a person who is not the owner gets in private
-        (app/strangers.py)."""
+        have). A welcome card's example (app/panels/welcome.py); the line a person who is not the owner gets in private
+        (app/panels/strangers.py)."""
         if text.startswith("@") or text == "-":
             text = "\u200b" + text  # lark-cli reads "@path" as a file and "-" as stdin (feishu/delivery.py).
         argv = message_argv(profile, chat_id=chat_id, flag="--text", value=text, key=key)

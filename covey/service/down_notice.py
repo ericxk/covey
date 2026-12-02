@@ -6,7 +6,7 @@ message through the bot's own lark-cli profile (no other bot), and one more once
   been receiving Feishu messages for OFFLINE_AFTER seconds (its health snapshot: the connection lost, or the message
   consumer not ready).
 - Back: once the owner was told, the Bridge running with a ready health snapshot for BACK_AFTER seconds. Each task runs in its
-  own process (app/detached.py), so the ones that began before the trouble and still run are counted in it
+  own process (app/turns/detached.py), so the ones that began before the trouble and still run are counted in it
   (``running_tasks``, T647 E2); a down message for a Bridge that does not run counts the ones running then.
 - At most one down message every COOLDOWN seconds for a service: one that falls due sooner waits, and is sent then only
   when it is still down. A service stopped on purpose says nothing more; with the switch off the Manager does not call

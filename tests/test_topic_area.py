@@ -15,7 +15,7 @@ from support.butler import switch_on
 from test_compat_desk_topics import OWNER, DeskCase
 from test_butler_topics import CHAT
 
-from covey.app import answer_cards
+from covey.app.turns import answer_cards
 from covey.app.butler import butler_relay, relay_targets
 from covey.cards import relay_card
 from covey.app.artifacts import answer_files, artifact_key

@@ -30,7 +30,8 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app import butler_harness, revisits
+from covey.app import butler_harness
+from covey.app.panels import revisits
 from covey.app.butler import relay_targets
 from covey.app.project import dispatch_cards, lead_harness, project_cards, project_facts, project_lead, project_loop
 from covey.app.project.project_clicks import topic_ctx

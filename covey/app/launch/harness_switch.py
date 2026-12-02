@@ -62,7 +62,7 @@ SELECTS = frozenset({HARNESS, PROVIDER, MODEL, BUDGET, WORK_MODE, WORKSPACE, RUN
 # mark what differs from the topic and 确认更换 is greyed out while nothing does (a budget alone left it grey).
 RECORDED = frozenset({BUDGET, WORK_MODE, WORKSPACE, RUN_MODE})
 KINDS = frozenset({OPEN, CONFIRM, CANCEL, PAGE} | SELECTS)
-# An older card's workspace on a device for a topic here (主人 D2Y4T): refused, as the page's 换配置 refuses it (app/web_switch.py).
+# An older card's workspace on a device for a topic here (主人 D2Y4T): refused, as the page's 换配置 refuses it (app/web/web_switch.py).
 TO_DEVICE = "换配置不能把话题换到设备上：执行设备入口已下线，话题配置没有改变；要用别的设备，在话题里用 covey device"
 REBUILD_FAILED = "选项没有刷新成功，卡片上的选项可能还是之前的。请重新选一次，再点确认更换。"
 NO_OTHER_HARNESS = "现在没有别的 Harness 能接着做（没启用、刚报过限流或额度用完）；可以稍后再试，或点「换个模型」。"
@@ -318,7 +318,7 @@ class HarnessSwitch(CardActionQueue):
             self.tell(app, target, chat, "只有主人能换专项负责人的配置。", "owner", click)
             return
         if not project and not current_binding_card(ctx.state_dir, topic, raw, chat):
-            # A 停住了 relay's 换个模型 says so on its own card, redrawn (as its 检查并继续, app/card_routing.py job_route).
+            # A 停住了 relay's 换个模型 says so on its own card, redrawn (as its 检查并继续, app/clicks/card_routing.py job_route).
             if not (top and self.relay_redrawn(ctx, app, raw, chat)):
                 self.tell(app, target, chat, STALE_CARD, "stale", click, top)
             return

@@ -48,7 +48,7 @@ STATUSES = ("active", "readonly", "frozen")
 WRITE_MODES = ("worktree", "inplace")
 KINDS = ("git", "dir")
 EXCLUDE = ("*-data/", "node_modules/", ".venv/")
-RULES_BYTES = 4096  # Of a repository's rules file, what `use` prints and a turn inlines (app/repos_turn.py RULES_INLINE_BYTES).
+RULES_BYTES = 4096  # Of a repository's rules file, what `use` prints and a turn inlines (app/turns/repos_turn.py RULES_INLINE_BYTES).
 GIT_SECONDS = 20  # A git call of the command: a fetch that takes longer is given up (the local branch is the base then).
 FETCH_SECONDS = 20
 STATUS_SECONDS = 5
@@ -217,7 +217,7 @@ def write(state_dir, repos, *, excluded=None, raw=None) -> None:
 def update(state_dir, change, *, start=None) -> list[Repo]:
     """``change(repos) -> repos`` applied to ``repos.json`` under its file lock; the repositories written (unchanged
     ones are not written again). Every writer of the map comes here (the turn's ``note_used``, the settings page,
-    app/web_settings.py ``edit_repos``). ``start()``: the repositories to begin from while the file is missing, and the
+    app/web/web_settings.py ``edit_repos``). ``start()``: the repositories to begin from while the file is missing, and the
     file is made then even when ``change`` keeps them; without it a missing file stays missing unless ``change`` adds
     one. A file that is there and cannot be read raises Unreadable and is left as it is."""
     with _locked(state_dir):
@@ -385,7 +385,7 @@ def migrate_v1(state_dir, workdir) -> str:
 
 def note_used(state_dir, used, *, now=None) -> None:
     """``last_used`` of the repositories a turn used (TopicRepo) that the map lists. One it does not list is never taken in
-    here, written or not (T994: a draft or a fixture a topic wrote is not the owner's): app/repos_turn.py notes it in the
+    here, written or not (T994: a draft or a fixture a topic wrote is not the owner's): app/turns/repos_turn.py notes it in the
     observation ledger (core/path_ledger.py), and it enters the map only when the owner says so (core/path_memory.py).
     Nothing before the map is there."""
     now = time.time() if now is None else now

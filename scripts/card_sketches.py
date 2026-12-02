@@ -68,7 +68,7 @@ def demo_job(**fields):
 
 
 def runtime():
-    from covey.app.task_card import StreamingCard
+    from covey.app.clicks.task_card import StreamingCard
     return StreamingCard("t", "t", "answer", lambda **kw: kw, lambda _: None, lambda s: s, lambda *a: True,
                          lambda s, n: s[:n], lambda *a, **k: None, lambda *a, **k: (None, False),
                          update_interval=0, replacement_limit=0)
@@ -169,7 +169,7 @@ def by_id(node, replaced):
 
 
 def answer_sketch():
-    """The answer card in the topic as app/answer_delivery.py makes it: the topic's row (app/saved_send.py status_head),
+    """The answer card in the topic as app/turns/answer_delivery.py makes it: the topic's row (app/turns/saved_send.py status_head),
     the answer whole, 产物, the 改动 of a turn that changed code and 输入/输出."""
     from covey.cards.answer_card import input_parts, tail, topic_head
     from covey.cards.review import answer_card

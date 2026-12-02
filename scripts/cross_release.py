@@ -212,8 +212,8 @@ def read_lines(path: Path) -> list:
 
 def stub_feishu(log, card_result) -> None:
     """Every Feishu call of this process: logged, nothing sent. ``card_result``: what creating a card returns."""
-    from covey.app.cards import Cards
     from covey.feishu.messenger import Messenger
+    Cards = app_module("cards").Cards  # app/clicks/ since app/ was split, app/ before.
 
     def send_message(self, profile, chat, text, key, **kw):
         log("send_message", chat=chat, text=text, key=key, reply_to=kw.get("reply_to_message_id"))
@@ -256,10 +256,15 @@ def app_module(name: str):
 
 
 def tree_modules() -> list:
-    """The tree's modules that hold the Bridge side of the runs/ protocol, newest home first:
-    app/runner_ipc.py and app/runner_spawn.py since they were split out of app/detached.py, and
-    app/detached.py itself (the only home in older releases)."""
+    """The tree's modules that hold the Bridge side of the runs/ protocol, newest home first: runner_ipc and
+    runner_spawn since they were split out of detached, and detached itself (the only home in older releases)."""
     return [module for module in map(app_module, ("runner_ipc", "runner_spawn", "detached")) if module is not None]
+
+
+def tree_root(path) -> str:
+    """The tree a module of it was imported from: the nearest folder above ``path`` with bin/, whatever the module's
+    depth under covey/ (detached is in app/ in older releases, in app/turns/ since app/ was split)."""
+    return str(next(folder for folder in Path(path).parents if (folder / "bin").is_dir()))
 
 
 class TreeNames:
@@ -283,8 +288,7 @@ def runner_entry(tree: str, scratch: str) -> int:
 
     guard_network(log)
     stub_feishu(lambda what, **fields: log("feishu." + what, **fields), ("", ""))
-    from covey.app import runner
-    from covey.app.runs import Runs
+    runner, Runs = app_module("runner"), app_module("runs").Runs  # app/turns/ since app/ was split, app/ before.
     from covey.core.harness import BackendRuntime, HarnessCapabilities, JobCancelled, RunResult
     from covey.core.steer import SteerNotReady, SteerRefused
 
@@ -418,7 +422,7 @@ class Side:
         stub_feishu(lambda what, **fields: append(self.events_path, {"what": "feishu." + what, **fields}), card)
         detached = app_module("detached")
         from covey.app.unified import UnifiedBridgeApp
-        for name in ("job_dispatch", "unified"):  # Where process_reply_job reads it: app/job_dispatch.py since r3.
+        for name in ("job_dispatch", "unified"):  # Where process_reply_job reads it: app/turns/job_dispatch.py since r3.
             module = app_module(name)
             if module is not None and hasattr(module, "check_or_raise"):
                 module.check_or_raise = lambda *a, **k: None
@@ -428,7 +432,7 @@ class Side:
                 if hasattr(module, name):
                     setattr(module, name, 120.0)
         import covey
-        self.code = str(Path(covey.__file__).parents[1]) if getattr(covey, "__file__", None) else str(Path(detached.__file__).parents[2])
+        self.code = str(Path(covey.__file__).parents[1]) if getattr(covey, "__file__", None) else tree_root(detached.__file__)
         self.gateway = UnifiedBridgeApp(script_path=Path(shim) / "bin" / "covey_bridge.py")
         argv = ["--workdir", str(self.work), "--state-dir", str(self.state), "--profile", "test-bot"]
         self.gateway.runtime.cli_argv = list(argv)
@@ -981,7 +985,7 @@ ADDED_RECORD = {"memory_listed", "memory_observed"}
 # The same, in one variant only: downkilled SIGKILLs the runner right after its first phase, so whether it got to record
 # the native session id first is the kill's timing; every other variant compares session_id as it is.
 VOLATILE_BY_VARIANT = {"downkilled": {"session_id"}}
-# A Bridge line its watcher writes only when it sees done.json while the runner still lives (app/detached.py
+# A Bridge line its watcher writes only when it sees done.json while the runner still lives (app/turns/detached.py
 # release_done); a runner that exits before the next look goes straight to its end, so one release alone has the line in
 # one run and not in the next. Left out of the per-run comparison; how many runs have it is still printed.
 RACED_LOG = re.compile(r"task runner done job=#\d+; its topic goes on while it finishes")

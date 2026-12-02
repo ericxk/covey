@@ -461,6 +461,6 @@ def toml_text(found) -> str:
 
 def topic_local(data) -> bool:
     """Whether a topic may use this machine's files: false only for one opened with ``local`` false (``origin.local``,
-    as app/home_turn.py ``local`` reads it)."""
+    as app/turns/home_turn.py ``local`` reads it)."""
     origin = data.get("origin") if isinstance(data, dict) else None
     return not (isinstance(origin, dict) and origin.get("local") is False)

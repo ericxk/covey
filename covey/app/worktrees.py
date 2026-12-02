@@ -1,7 +1,7 @@
 """Topic worktrees under core/workspaces.py ``worktree_root()``: which there are, which may go, and removing one.
 
-One rule for both places that offer them for cleaning: the 网页「常用路径」 (app/web_settings.py, data contract v43 ``repos``'s
-``worktrees`` and ``worktrees_prune``) and the evening digest's 话题 worktree (app/digest.py ``worktrees_view``, 清掉).
+One rule for both places that offer them for cleaning: the 网页「常用路径」 (app/web/web_settings.py, data contract v43 ``repos``'s
+``worktrees`` and ``worktrees_prune``) and the evening digest's 话题 worktree (app/panels/digest.py ``worktrees_view``, 清掉).
 
 - What there are (``scan_worktrees``): two levels of the root at most, the layout ``T<号>-<id8>/<仓库>/`` and the old
   ``<仓库>-<时间>-<id8>``; a directory is a worktree when it is no link and its ``.git`` is a file (``is_worktree``). No git, no
@@ -115,7 +115,7 @@ def worktrees_page(state_dir, now) -> dict:
     """``worktrees`` of the repos page: {total, prunable: [{repo, branch, tail, topic_number?, ended_at?}]}: the worktrees under
     core/workspaces.py ``worktree_root()`` (``scan_worktrees``, WORKTREE_SECONDS at most), those whose topic ended over a day ago
     offered for cleaning (``topic_ended``; one that cannot be told is not), PRUNE_MAX at most. ``tail`` is the path under that root,
-    which app/web_settings.py ``prune_worktrees`` takes as it is."""
+    which app/web/web_settings.py ``prune_worktrees`` takes as it is."""
     found = []
     worker = threading.Thread(target=scan_worktrees, args=(worktree_root(), found), name="worktree-scan", daemon=True)
     worker.start()

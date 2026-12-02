@@ -1,4 +1,4 @@
-"""Task-card writes (app/task_card.py, app/cards.py): one slow card does not hold another, failed writes are
+"""Task-card writes (app/clicks/task_card.py, app/clicks/cards.py): one slow card does not hold another, failed writes are
 counted, a replacement card keeps the first card's facts."""
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from unittest import mock
 from support.fake_lark import FakeCardKit
 from covey.feishu.messenger import Messenger
 from covey.core.jobs import BridgeReplyJob, find_job_record, record_bridge_job_state
-from covey.app.task_card import StreamingCard, StreamingReply
+from covey.app.clicks.task_card import StreamingCard, StreamingReply
 
 
 class CardIsolationTest(unittest.TestCase):
@@ -75,7 +75,7 @@ class CardFailureCountTest(unittest.TestCase):
 
 class ReplacementCardTest(unittest.TestCase):
     """A replacement card is drawn from a copy of the job: the copy keeps what the first card was drawn
-    with (app/cards.py create_streaming_reply), not the declared defaults or no attribute at all."""
+    with (app/clicks/cards.py create_streaming_reply), not the declared defaults or no attribute at all."""
 
     def test_a_replacement_card_keeps_the_first_cards_facts(self):
         runtime = StreamingCard('test', 'test', 'answer', StreamingReply, lambda *a: None, lambda x: x,

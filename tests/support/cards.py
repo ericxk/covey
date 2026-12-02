@@ -119,7 +119,7 @@ def current_token(state_dir, token):
 
 def stream_runtime():
     """A StreamingCard with inert callbacks, for building stream cards directly."""
-    from covey.app.task_card import StreamingCard
+    from covey.app.clicks.task_card import StreamingCard
     return StreamingCard("t", "t", "answer", lambda **kw: kw, lambda _: None, lambda s: s, lambda *a: True,
                          lambda s, n: s[:n], lambda *a, **k: None, lambda *a, **k: (None, False),
                          update_interval=0, replacement_limit=0)
@@ -132,7 +132,7 @@ def sample_job(**fields):
                   message_id="om_task", chat_id="chat", reply_to_message_id="om_root", harness_id="codex",
                   binding_revision=2, model="gpt-6-astra", effort="xhigh", timeout=0, kind="chat", title="",
                   harness_capabilities=HarnessCapabilities(steering=True),
-                  # The 输入/输出 box's 输入 (app/cards.py card_facts, app/answer_cards.py inputs).
+                  # The 输入/输出 box's 输入 (app/clicks/cards.py card_facts, app/turns/answer_cards.py inputs).
                   input_parts=["Codex", "Codex 自带", "GPT-6-Astra", "思考 xhigh", "脱敏关", "demo-app"])
     values.update(fields)
     return SimpleNamespace(**values)

@@ -1,4 +1,4 @@
-"""What a turn reads of the owner's memory (COVEY_MEMORY=1, core/memstore.py, docs/butler.md 记忆), for app/runs.py: the rules in
+"""What a turn reads of the owner's memory (COVEY_MEMORY=1, core/memstore.py, docs/butler.md 记忆), for app/turns/runs.py: the rules in
 the turn's rules (``block``), the rest at the tail of its message (``tail``), the codes of both in its job record (``record``).
 
 ``block`` is the 规矩 alone: 全局 ones on the owner's own turn (``owner_turn()``), the project's in an ordinary topic of a project,
@@ -88,8 +88,8 @@ def owner_words(record, state_dir=None) -> str:
     """The owner's own words of the turn of job ``record``: its ``user_text``, but of an answer's turn (app/answers.py
     answer_message) only what he answered and the notes he added, and of a feedback only the feedback; the question's own
     words, written by the Bridge or a model, are never his. ``state_dir``: where the question record is, to tell an answer of
-    several lines from its question exactly (app/answer_cards.py asked_questions)."""
-    from covey.app.answer_cards import asked_questions
+    several lines from its question exactly (app/turns/answer_cards.py asked_questions)."""
+    from covey.app.turns.answer_cards import asked_questions
     from covey.app.answers import FEEDBACK_START, answer_parts
     said = str(record.get("user_text") or "")
     if said.startswith(FEEDBACK_START):
@@ -120,7 +120,7 @@ def pick_rules(found, scope, caps=None) -> tuple[list, list]:
     """(carried, titles only) of one scope's rules ``found``: the room (RULE_CAPS, or ``caps`` (entries or None, characters):
     the lead's pack's own) goes to the owner's first, then the newest, so a store past its room lists only its oldest rules
     not the owner's; both are then in the written order (``_rule_order``), the prefix the turn's rules make staying the same
-    while the rules do. app/web_memory.py marks the same ones ``over_cap``."""
+    while the rules do. app/web/web_memory.py marks the same ones ``over_cap``."""
     count, chars = caps or RULE_CAPS[scope]
     picked, over, used = [], [], 0
     for entry in sorted(found, key=_room_order):

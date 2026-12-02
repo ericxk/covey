@@ -27,7 +27,7 @@ export const MEMORY_VALID = ['active', 'done', 'superseded', 'void'] as const;
 export type MemoryValid = (typeof MEMORY_VALID)[number];
 /** 来源方（Covey core/turn_source.py 的 PARTIES）；level 只由 Bridge 按真实入口写：owner 是主人原话且出处是 Bridge 收进来的，其余 agent */
 export type MemoryParty = 'owner' | 'butler' | 'lead' | 'topic' | 'bridge';
-/** 一条记忆的出处：旧数据只有 at（记下的时刻）；v31（Covey app/web_collect.py memory_row）知道的另带 message_id（那条消息）
+/** 一条记忆的出处：旧数据只有 at（记下的时刻）；v31（Covey app/web/web_collect.py memory_row）知道的另带 message_id（那条消息）
  * 或 question（那道题的记录）和它的 item、index，topic 和它的 topic_number，job，主人的原话 quote */
 export interface MemoryOrigin {
   topic_number?: number;
@@ -656,7 +656,7 @@ export interface SnapshotTopic {
   revisit?: TopicRevisit;
   /** v34：等你在飞书卡上确认的代发草稿（开了代发、有草稿才有）；网页只读，确认和发送都在飞书原卡上 */
   owner_send?: OwnerSendDraft[];
-  /** v47 会话体检：管家（kind=butler）和负责人（kind=lead）的会话离压缩或新开还有多远；跑过一轮才有（covey app/web_session.py） */
+  /** v47 会话体检：管家（kind=butler）和负责人（kind=lead）的会话离压缩或新开还有多远；跑过一轮才有（covey app/web/web_session.py） */
   session?: SessionHealth;
   /** v59：主人在网页侧栏「置顶」了它（秒，什么时候置顶的；置顶区按它从早到晚排）。只有普通话题（kind=topic）有，没置顶不带 */
   pinned_at?: number;
@@ -1632,7 +1632,7 @@ export interface MemoryUndoPayload {
   entry_id: string;
 }
 
-/* ---------- 主记忆（v37，设置条目 key memory；Covey 的 app/web_memory.py view） ---------- */
+/* ---------- 主记忆（v37，设置条目 key memory；Covey 的 app/web/web_memory.py view） ---------- */
 
 /** 一条主记忆：原则、知识条目，或作为“它总结的”带进下一轮的候选 */
 export interface MainMemoryEntry {
@@ -1805,7 +1805,7 @@ export interface UpgradePayload {
 }
 
 /* v42：账号与额度（设置条目 key quota）。Covey 有额度来源（<状态目录>/quota/ 里有快照）才推，同时 settings.ops 里才有 quota_refresh；
- * 来源都没了推一次 sources: []，页面收起这一页。Covey 的 app/web_quota.py 的 view 是它的出处 */
+ * 来源都没了推一次 sources: []，页面收起这一页。Covey 的 app/web/web_quota.py 的 view 是它的出处 */
 export const QUOTA_STATES = ['ok', 'spent', 'cooling', 'paused', 'login_required', 'expired', 'unknown'] as const;
 export type QuotaState = (typeof QUOTA_STATES)[number];
 export const QUOTA_KINDS = ['agy', 'gateway', 'command', 'url'] as const;

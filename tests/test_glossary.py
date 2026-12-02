@@ -53,18 +53,18 @@ STATUS_WORDS = sorted({re.sub(r"[^一-鿿]", "", word) for words in look.RETIRED
                       key=len, reverse=True)
 STATUS_RETIRED = re.compile(r"(?<![一-鿿])(" + "|".join(STATUS_WORDS) + r")(?![一-鿿])")
 STATUS_MODULES = ("covey/cards/board.py", "covey/cards/overview.py", "covey/cards/project_card.py", "covey/cards/status_card.py",
-                  "covey/cards/dispatch_card.py", "covey/app/digest.py", "covey/app/overview.py", "covey/app/pins.py",
-                  "covey/app/project/project_facts.py", "covey/app/status_cards.py", "covey/app/project/dispatch_cards.py",
+                  "covey/cards/dispatch_card.py", "covey/app/panels/digest.py", "covey/app/panels/overview.py", "covey/app/panels/pins.py",
+                  "covey/app/project/project_facts.py", "covey/app/panels/status_cards.py", "covey/app/project/dispatch_cards.py",
                   "covey/core/board_read.py",
                   # B8's second batch.
                   "covey/cards/trace_view.py", "covey/cards/streaming.py", "covey/cards/task_status.py", "covey/core/status_line.py",
                   "covey/core/checkpoint.py", "covey/core/turn_words.py", "covey/core/progress.py", "covey/core/text.py",
-                  "covey/core/failure.py", "covey/app/job_dispatch.py", "covey/app/recovery_cards.py", "covey/cards/recovery.py",
-                  "covey/app/diag_summary.py", "covey/app/subagent_recovery.py", "covey/app/butler/butler_search.py",
+                  "covey/core/failure.py", "covey/app/turns/job_dispatch.py", "covey/app/turns/recovery_cards.py", "covey/cards/recovery.py",
+                  "covey/app/turns/diag_summary.py", "covey/app/turns/subagent_recovery.py", "covey/app/butler/butler_search.py",
                   "covey/core/butler_mcp.py", "covey/core/track_ledger.py", "covey/core/collab.py", "covey/backends/claude/handoff.py",
                   "covey/cards/question_cards.py", "covey/app/questions/question_display.py", "covey/cards/answer_card.py",
                   "covey/cards/review.py", "covey/app/butler/butler_reply.py", "covey/app/launch/switch_handoff.py", "covey/app/launch/harness_switch.py",
-                  "covey/cards/switch_form.py", "covey/app/about_panel.py", "covey/cards/about_panel.py",
+                  "covey/cards/switch_form.py", "covey/app/panels/about_panel.py", "covey/cards/about_panel.py",
                   "covey/app/memory/memory_panel.py", "covey/cards/memory_panel.py", "covey/app/memory/memory_collect.py")
 STATUS_SAMPLES = ("digest.board", "overview.", "project.", "status_card.", "task.", "trace.", "main_task.", "question.",
                   "recovery.", "switch.", "settings.about", "settings.memory")

@@ -1,4 +1,4 @@
-"""网页工作台同步的全量补扫跳过没变的话题 (app/web_collect.py Collector.inputs, unchanged; T678, 2026-11-23). After T673 the pass had a
+"""网页工作台同步的全量补扫跳过没变的话题 (app/web/web_collect.py Collector.inputs, unchanged; T678, 2026-11-23). After T673 the pass had a
 thread of its own, but each pass still built every topic of the last 30 days again: on the live state directory 598 topics, 44-83 s and
 53-277 thousand file calls a warm pass, on the network disk whose opens of files other processes rewrite hang for minutes. Most of those
 topics had not changed since the pass before.
@@ -19,10 +19,10 @@ from unittest import mock
 
 from support.records import write_job, write_topic
 
-from covey.app import web_collect as app_collect, web_sync as app_web, web_turns
+from covey.app.web import web_collect as app_collect, web_sync as app_web, web_turns
 from covey.app.butler.relay_send import RELAYS
-from covey.app.web_collect import Collector
-from covey.app.web_sync import WebSync
+from covey.app.web.web_collect import Collector
+from covey.app.web.web_sync import WebSync
 from covey.core import collab_records, http_upstream, owner_send as owner_send_records, project_proposals, projects, revisits, topic_gist
 from covey.core.history_storage import append_history
 from covey.core.jobs import job_key, topic_job_records
@@ -142,7 +142,7 @@ class ChangeTest(SkipCase):
             self.change_builds(draft)
 
     def test_its_board_group_and_whether_its_result_was_seen(self):
-        """What the board's reading says of it (read once a pass, app/pins.py; the board's own times are its record's)."""
+        """What the board's reading says of it (read once a pass, app/panels/pins.py; the board's own times are its record's)."""
         self.topic()
         collector = Collector(self.env, None, self.logs.append)
         collector.look_begins(CHAT, T0)

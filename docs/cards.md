@@ -24,12 +24,12 @@
 | `cards/answer_card.py` | 答案卡的输入/输出两行 `facts_element`、任务卡的输入/输出 `box`、改动折叠、回答下面的折叠 `details` |
 | `cards/review.py` | 结局行、单独发出的答案卡、卡片摘要 |
 | `cards/cardkit_actions.py` | CardKit 写请求的 JSON |
-| `app/task_card.py` | 任务卡在 CardKit 上的建、写、关、替换：`StreamingCard`、`StreamingReply` |
-| `app/cards.py` | 任务卡唯一写入方 `Cards` |
-| `app/task_details.py` | 运行中的执行过程面板和数字（`TaskDetails`，`Cards.details`；任务详情不再上卡，旧卡上的照旧不动） |
-| `app/record_cards.py` | 写入方结束后按任务记录写卡、按保存地址重画浏览卡（`RecordCards`） |
-| `app/interaction.py` | 事件入口 `Interaction.structured_harness_event` |
-| `app/card_routing.py` | 消息、菜单、卡片点击的路由（`UnifiedBridgeApp` 的 mixin） |
+| `app/clicks/task_card.py` | 任务卡在 CardKit 上的建、写、关、替换：`StreamingCard`、`StreamingReply` |
+| `app/clicks/cards.py` | 任务卡唯一写入方 `Cards` |
+| `app/clicks/task_details.py` | 运行中的执行过程面板和数字（`TaskDetails`，`Cards.details`；任务详情不再上卡，旧卡上的照旧不动） |
+| `app/turns/record_cards.py` | 写入方结束后按任务记录写卡、按保存地址重画浏览卡（`RecordCards`） |
+| `app/clicks/interaction.py` | 事件入口 `Interaction.structured_harness_event` |
+| `app/clicks/card_routing.py` | 消息、菜单、卡片点击的路由（`UnifiedBridgeApp` 的 mixin） |
 | `app/card_actions.py` | 按钮动作表 `ACTIONS`、已下线按钮的回复 `RETIRED_TEXT` |
 | `app/card_lanes.py`、`app/card_queue.py` | 点击的分道和后续；控制器的有界队列 |
 | `app/steer/steer_forms.py`、`app/steer/steer_receipts_flow.py` | 补充表单；补充回执卡 |
@@ -56,7 +56,7 @@
 
 ### 任务卡的结构
 
-`cards/streaming.py` 的 `build_stream_card` 画整张卡，`app/task_card.py` 的 `StreamingCard` 发出并记下这张卡的 `StreamingReply`（卡上有哪些元素、上次写了什么）。从上到下：
+`cards/streaming.py` 的 `build_stream_card` 画整张卡，`app/clicks/task_card.py` 的 `StreamingCard` 发出并记下这张卡的 `StreamingReply`（卡上有哪些元素、上次写了什么）。从上到下：
 
 | 元素 ID | 内容 |
 |---|---|
@@ -81,7 +81,7 @@
 - `core/longtask.py` 的 `TaskMonitor.tick` 把这一刻的检查点、进程、执行记录和重试收进 `Facts`，`core/status_line.py` 的 `status_text`（卡上的一行）、`status_summary`（记录里的 `long_task_summary`）算出文字；持久化、`state` 回调和限频写卡留在 `tick`。
 - 每一轮一开始就有执行记录（五个后端都报告结构化事件），状态行从第一次刷新起写“执行中 · 已运行 …”。有灰框的卡“已运行”不在状态行（`status_rows(io=True)`），在“输出”里；过了 3 分钟只写到分钟（`ran_of`、`ran_shown`），内容没变不写。
 - `StreamingCard.update_activity` 只写变了的部分：平时只 PATCH `task_figures`。
-- 没有步骤的执行记录：有输出时写 `THINKING`，只有推理开始时写 `REASONING`，都没有时写 `WAITING_FOR_MODEL`；声明 `model_requests` 的后端在 `model_request` 到达前写 `STARTING`（这个事件由 `app/runs.py` 只交给状态行）。后端进程退出码为 0 时写 `COLLECTING`“正在整理本轮结果”，非 0 才写“后端进程已退出”。
+- 没有步骤的执行记录：有输出时写 `THINKING`，只有推理开始时写 `REASONING`，都没有时写 `WAITING_FOR_MODEL`；声明 `model_requests` 的后端在 `model_request` 到达前写 `STARTING`（这个事件由 `app/turns/runs.py` 只交给状态行）。后端进程退出码为 0 时写 `COLLECTING`“正在整理本轮结果”，非 0 才写“后端进程已退出”。
 - 进展取整棵执行过程树里最新的一件事，写模型的命令说明或粗分类，不写原始命令；“当前”行写最近一步和最近一次动静（`core/progress.py` 的 `activity_line`：“2 分钟前在跑测试”，只到分钟，`ACTIVITY_SHOWN` 以内不写；“当前”写的已经是这件事本身时只写“2 分钟前”）；进程活着不算进展。没有 `Facts.progress` 的调用方照旧写“最近进展 N 前”。
 - 进度（`core/progress.py` 的 `progress`，一个纯函数，任务卡、看板、手上的事、早晚汇总、管家快照和网页共用）：阶段、步骤、最近动静、预计（`eta_seconds`，估不出来为 None；按任务记录的 `step_times` 算这一轮平均每步用时，第一次看到计划时就已完成的步骤不算，减去当前这步已做的时间）、这步比平均慢（`slow_step`，此时预计为 None，状态行写“此前平均每步约 6 分钟”）、可能卡住（`maybe_stuck`）。`TaskMonitor` 每次刷新算一遍，`last_activity_at`、`last_activity` 写进任务记录（旧任务进程没有这两个字段，读的时候用 `health_checked_at` 减 `last_progress_age_seconds`），第一次估出预计时把这一轮的总用时（已跑加预计还要）写成 `estimate_seconds`、之后不改（网页的预计 vs 实际用时），整份放进 `job.turn_progress` 给任务详情。预计写在状态行第一行末尾；任务详情写时刻（“14:05 在跑测试”“（14:20 估）”），因为它只随执行过程面板一起写。看板、手上的事、汇总只写阶段和预计（`board_words`；Pin 的话题卡和手上的事写成“预计 15:20 左右做完”，只在预计变了才重画），不写最近动静。
 - 可能卡住（最近动静已过 `COVEY_PROGRESS_STUCK_MINUTES` 分钟，默认 30；等回答、模型请求重试、排队等空位时不算，最新一步是一条还在跑的命令时也不算，见下一条）：状态行最后一行写 `stuck_words`，代替“较长时间没有新进展”；`TaskMonitor` 的 `stuck` 回调在它变化时调一次 `Cards.show_stuck`：在 `activity_more`（老卡在 `activity`）后面插入 `stuck_look` 按钮行（`cards/task_status.py` 的 `look_element`，kind `bridge_job_look`），有了新动静或这一轮结束（`delete_stop_action`）时删掉；每个方向只试一次。
@@ -103,27 +103,27 @@
 - 主任务和子任务的条目按开始时间排在一起，分成进展说明、子任务和机器人的行、两条之间的一段操作（`trace_items`）。
 - 一段操作（`run_elements`）不超过 `SHOW_OPERATIONS`（8）项全列，更长的只列最后 `KEEP_OPERATIONS`（3）项，前面的收进 `ops_<哈希>` 折叠；运行中的始终列出。步骤一行：✓ ● ✕、种类、耗时或状态、开始时间、非 0 退出码，下一行灰字摘要。
 - 进展说明是 `note_element`（蓝底）。代码在画的时候还原（`literal_code`，快照里是转义过的文字）；`text_chunks` 优先切在换行、句末、空格，不切开实体；子任务最后一条说明超过 `FOLD_CHARS` 时其余放进折叠；同一子任务连续的条目只在第一条写名字（`assemble`）。
-- 标题为“机器人”的说明（`app/detached.py` 写的重启提示）单独一行；`name` 为 `context_compaction` 的工具步骤（压缩上下文）也单独一行（`compaction_line`）。
+- 标题为“机器人”的说明（`app/turns/detached.py` 写的重启提示）单独一行；`name` 为 `context_compaction` 的工具步骤（压缩上下文）也单独一行（`compaction_line`）。
 - 不分页。预算按 CardKit 整卡 30 KB、200 个元素留（快照里的 `TRACE_BYTES`，旧快照按 `OLD_SNAPSHOT_BYTES`；`TRACE_ELEMENTS`）。放不下时 `fit_items` 从最早的一段起换成一行计数；还放不下时 `fold_older` 从最早的起收进 `trace_older` 折叠（每条一行首句）。
 
 ### 刷新与合并
 
 - 每个任务两个 `CoalescedUpdates`（`core/updates.py`）：`card_updates` 放答案、问题、重试状态，`trace_card_updates` 只放执行过程；同键只留最新，紧急的立即执行；任务结束时两个都关，不论最后一次写卡成败。
-- 执行过程刷新由 `app/task_details.py` 的 `TaskDetails`（`queue_trace`、`trace_updates`）做：面板、任务详情的文字（`StreamingReply.live_details`）和“输出”的数字（`card_figures`，存进 `StreamingReply.figures_parts`）放进同一次 `batch_update`，没变的不写。所以运行中 token、速度、上下文只在执行过程有变化时更新，一直在走的是“已运行”。
+- 执行过程刷新由 `app/clicks/task_details.py` 的 `TaskDetails`（`queue_trace`、`trace_updates`）做：面板、任务详情的文字（`StreamingReply.live_details`）和“输出”的数字（`card_figures`，存进 `StreamingReply.figures_parts`）放进同一次 `batch_update`，没变的不写。所以运行中 token、速度、上下文只在执行过程有变化时更新，一直在走的是“已运行”。
 - 任务详情不上卡（`task_details_panel` 总是 None）：新卡没有这个面板，`StreamingReply.details_panel` 为假，“底部”锚“本轮请求”（`details_anchor`）；之前发出的卡上有的，留着原来的字，不再写。
 
 ### 检查点步骤与改动
 
 检查点的可选字段 `steps`、`delivery`（`core/checkpoint.py` 的 `checkpoint_steps`、`checkpoint_delivery`）：
 
-- 写给模型的约定（`core/checkpoint.py` 的 `checkpoint_rules`）：每轮都带 `CHECKPOINT_RULES`（何时写、字段、要主人定时怎么写、恢复和文件），`steps`、`delivery`、`show_images` 三条用到才带（`app/runs.py` 的 `Runs.checkpoint_rules`）：话题新会话的第一条消息全带；续接的轮次在这个话题有一轮列过步骤时带 `steps`，有一轮改过代码（写过 `delivery`，或 Bridge 记到它改了文件）时带 `delivery`，主人这句话说到二维码、截图、登录时带 `show_images`；管家和负责人的轮次三条都不带，主人对管家说到图时这一轮的消息里带 `show_images` 那条（`_images_note`）。Bridge 读这些字段不看规则带没带，检查点的 JSON 不变。
+- 写给模型的约定（`core/checkpoint.py` 的 `checkpoint_rules`）：每轮都带 `CHECKPOINT_RULES`（何时写、字段、要主人定时怎么写、恢复和文件），`steps`、`delivery`、`show_images` 三条用到才带（`app/turns/runs.py` 的 `Runs.checkpoint_rules`）：话题新会话的第一条消息全带；续接的轮次在这个话题有一轮列过步骤时带 `steps`，有一轮改过代码（写过 `delivery`，或 Bridge 记到它改了文件）时带 `delivery`，主人这句话说到二维码、截图、登录时带 `show_images`；管家和负责人的轮次三条都不带，主人对管家说到图时这一轮的消息里带 `show_images` 那条（`_images_note`）。Bridge 读这些字段不看规则带没带，检查点的 JSON 不变。
 - 容错：类型不对的项丢掉，未知状态和第二个 `doing` 当 `todo`，最多 `MAX_STEPS` 步。
 - `clock_steps` 按 Bridge 的时钟记每步第一次 `doing` 和 `done`；有过步骤后 `persist` 带 `steps`、`step_times`，没有过不写这些键。
-- 状态行、状态卡（`app/status_cards.py`）、快照（`app/butler/butler.py`）、`topic_read`（`app/butler/butler_tools.py` 的 `step_lines`）用同一套说法（`step_words`）。
+- 状态行、状态卡（`app/panels/status_cards.py`）、快照（`app/butler/butler.py`）、`topic_read`（`app/butler/butler_tools.py` 的 `step_lines`）用同一套说法（`step_words`）。
 - `delivery` 每项读原文，最多 `DELIVERY_CHARS` 字。改了代码的轮次（`shows_change`：有提交号，或 `core/diff.py` 记到这一轮改了文件且 `delivery` 有内容），答案卡、结论卡在产物折叠下面、灰框上面加“改动”折叠（`change_element`，`CHANGE_ID`）：标题“改动 · ”加 `change_summary`（最多 `CHANGE_LINE_WIDTH` 显示宽度），点开是提交（`delivery_commits`）、部署、验收三行原文。回带卡加上它超过 `ANSWER_CARD_BYTES` 时分几张卡发（`cards/relay_card.py` 的 `relay_pages`，`cards/pages.py`），每张都有头像行，改动在最后一张，放不下时跟一张同样头像行的尾卡。不改代码的轮次卡片 JSON 不变。
-- 验收三行（#21）：检查点的 `acceptance`（`core/checkpoint.py` 的 `checkpoint_acceptance`：what、where、how，规则一行 `ACCEPTANCE_RULE` 接在 `CHECKPOINT_RULES` 末尾）有 what 或 how 时，`app/answer_cards.py` 的 `notes` 先放 `acceptance_element`（`ACCEPTANCE_ID`：改了什么、去哪看、怎么验三行，标签灰字），去哪看取 `acceptance_link`（第一个 https 或 applink，本机地址不算），没有就是灰字 `LOCAL_ONLY`“只做了本地验证”。没有这个字段的轮次卡片 JSON 不变。
-- 完成标准（`core/criteria.py`，#22）：话题 topic.json 有 `criteria` 时，`app/answer_cards.py` 的 `notes` 拿检查点的 `criteria` 逐条对（先按原文，空白、列表序号和截断留下的“…”不算；再按开头：话题里存的标准截到 `ITEM_CHARS` 字，轮次照全文写的、截在别处的，短的一方至少 `PREFIX_CHARS` 字且是另一方的开头就算同一条，重合最长的一对先配，短标准不抢长标准的标记；同一条标了两次，后一次算；还对不上、标记和标准条数相同时，按位置拿同位置那条没被认领、也不指向任何一条标准的标记），没标满足的画成 `criteria_element`（`CRITERIA_ID`：灰字“完成标准”一列，每条一行，“没满足”用可能卡住的橙色，“没查”灰色），放在改动下面、灰框上面；回带卡同样（`facts["notes"]`）。都满足或话题没有标准时卡片 JSON 不变。
-- 提交号由 Bridge 核对（`app/answer_cards.py` 的 `absent_commits`，#18）：话题不在设备上、有本机工作目录时，`core/diff.py` 的 `missing_in_repos` 在工作目录的仓库和话题用到的各仓库里各跑一次 `git cat-file --batch-check`（每个仓库问一次：worktree 和它的检出共用一个仓库，在哪个里提交、包括这一轮自己手建的 worktree，问哪个都查得到；写的在前，worktree 不在了问检出；不在任何仓库里的目录，如从主目录开工的话题的工作目录，不问；仓库超过 `COMMIT_DIRS` 个时当作查不了，免得把没问到的仓库里的提交说成没有），查 `delivery_commits` 里的十六进制提交号（每个 `<id>^{commit}`，每次限时 `COMMIT_CHECK_SECONDS`，不拿锁、不调模型、不懒取远端对象）；哪个仓库里都没有的记进 `change` 的 `not_found`，卡上在改动折叠下面加一行 `CHECK_ID`（“提交号对不上：写过的仓库里没有 …”，“提交号对不上”用可能卡住的橙色），展开后那个提交号后面写 `ABSENT`。不是仓库、没有 git、超时或输出读不懂时当作查不了，什么都不写；短号同时对上几个对象的不算没有。都找到时卡片 JSON 和原来一样。回带卡紧接着问同一批提交时用答案卡那次的结果（同一批目录和提交号缓存 120 秒），不再跑一次 git。
+- 验收三行（#21）：检查点的 `acceptance`（`core/checkpoint.py` 的 `checkpoint_acceptance`：what、where、how，规则一行 `ACCEPTANCE_RULE` 接在 `CHECKPOINT_RULES` 末尾）有 what 或 how 时，`app/turns/answer_cards.py` 的 `notes` 先放 `acceptance_element`（`ACCEPTANCE_ID`：改了什么、去哪看、怎么验三行，标签灰字），去哪看取 `acceptance_link`（第一个 https 或 applink，本机地址不算），没有就是灰字 `LOCAL_ONLY`“只做了本地验证”。没有这个字段的轮次卡片 JSON 不变。
+- 完成标准（`core/criteria.py`，#22）：话题 topic.json 有 `criteria` 时，`app/turns/answer_cards.py` 的 `notes` 拿检查点的 `criteria` 逐条对（先按原文，空白、列表序号和截断留下的“…”不算；再按开头：话题里存的标准截到 `ITEM_CHARS` 字，轮次照全文写的、截在别处的，短的一方至少 `PREFIX_CHARS` 字且是另一方的开头就算同一条，重合最长的一对先配，短标准不抢长标准的标记；同一条标了两次，后一次算；还对不上、标记和标准条数相同时，按位置拿同位置那条没被认领、也不指向任何一条标准的标记），没标满足的画成 `criteria_element`（`CRITERIA_ID`：灰字“完成标准”一列，每条一行，“没满足”用可能卡住的橙色，“没查”灰色），放在改动下面、灰框上面；回带卡同样（`facts["notes"]`）。都满足或话题没有标准时卡片 JSON 不变。
+- 提交号由 Bridge 核对（`app/turns/answer_cards.py` 的 `absent_commits`，#18）：话题不在设备上、有本机工作目录时，`core/diff.py` 的 `missing_in_repos` 在工作目录的仓库和话题用到的各仓库里各跑一次 `git cat-file --batch-check`（每个仓库问一次：worktree 和它的检出共用一个仓库，在哪个里提交、包括这一轮自己手建的 worktree，问哪个都查得到；写的在前，worktree 不在了问检出；不在任何仓库里的目录，如从主目录开工的话题的工作目录，不问；仓库超过 `COMMIT_DIRS` 个时当作查不了，免得把没问到的仓库里的提交说成没有），查 `delivery_commits` 里的十六进制提交号（每个 `<id>^{commit}`，每次限时 `COMMIT_CHECK_SECONDS`，不拿锁、不调模型、不懒取远端对象）；哪个仓库里都没有的记进 `change` 的 `not_found`，卡上在改动折叠下面加一行 `CHECK_ID`（“提交号对不上：写过的仓库里没有 …”，“提交号对不上”用可能卡住的橙色），展开后那个提交号后面写 `ABSENT`。不是仓库、没有 git、超时或输出读不懂时当作查不了，什么都不写；短号同时对上几个对象的不算没有。都找到时卡片 JSON 和原来一样。回带卡紧接着问同一批提交时用答案卡那次的结果（同一批目录和提交号缓存 120 秒），不再跑一次 git。
 
 ### 停止与结束
 
@@ -137,8 +137,8 @@
 话题里的追问（`app/submission.py` 的 `quick_hold`：主人在话题串里或网页上（消息 id `web-<op_id>`）发的、话题答过至少一次（`follow_up`）、马上开工的一轮，话题自己的角色，回答单独发在串里，不是代答话题）先不发任务卡，和管家那一轮一样记 `job.card_deferred`，另记 `card_after` 秒（`COVEY_QUICK_ANSWER_SECONDS`，默认 10，0 关）。任务卡什么时候出：
 
 - 状态行每次刷新时（`Cards.reveal`、`held_due`）：跑满 `card_after` 秒，或者执行过程有了第一步（工具调用、进展说明、子任务），当场发卡，已有的步骤随即画上（`queue_trace`）。
-- 模型问问题时先发卡再问（`app/interaction.py`，`Cards.reveal_held`）。
-- 结束时还没发卡的（`core/jobs.py` 的 `quick_held`）：完整、已授权的回答（`app/worker.py` 的 `quick_answer`）只发答案卡，答案卡底部带“换配置”“回退”（`topic_controls`，任务卡上本来有它们）；其余结局（停住、停止、等你、没授权）先发卡，后面照常写在卡上；答案卡没发出去的也补发任务卡，写上没送达和“重新投递结果”（`TurnDelivery.deliver`）。
+- 模型问问题时先发卡再问（`app/clicks/interaction.py`，`Cards.reveal_held`）。
+- 结束时还没发卡的（`core/jobs.py` 的 `quick_held`）：完整、已授权的回答（`app/turns/worker.py` 的 `quick_answer`）只发答案卡，答案卡底部带“换配置”“回退”（`topic_controls`，任务卡上本来有它们）；其余结局（停住、停止、等你、没授权）先发卡，后面照常写在卡上；答案卡没发出去的也补发任务卡，写上没送达和“重新投递结果”（`TurnDelivery.deliver`）。
 - 发出的回答仍是经 `verified_reply` 授权、存下来的那份（规则 5），任务卡仍只由 `Cards` 写（规则 3）。
 
 ### 卡片摘要与回答开头
@@ -173,13 +173,13 @@
 | `HarnessSwitch` | 任务卡的换配置和更换卡 | `bridge_switch_` 开头 | `harness_switch` |
 | `RewindCards` | 结束任务卡的回退和回退卡（`app/launch/rewind.py`），不转给任务进程 | `bridge_rewind_` 开头 | `rewind` |
 
-- 启动卡和换配置卡没有下拉框：清单每行是一个 `collapsible_panel`（`element_id` `set_<项>_<token 前 4 位>`：客户端按 ID 记住开合，换 ID 才能让选完的一行收起），每个选项是一个 `interactive_container`，值带 `option`，`app/card_routing.py` 把它当作事件的 `option`。每个选择都整卡重画。
+- 启动卡和换配置卡没有下拉框：清单每行是一个 `collapsible_panel`（`element_id` `set_<项>_<token 前 4 位>`：客户端按 ID 记住开合，换 ID 才能让选完的一行收起），每个选项是一个 `interactive_container`，值带 `option`，`app/clicks/card_routing.py` 把它当作事件的 `option`。每个选择都整卡重画。
 - 旧卡兼容：整卡换成选项页的 `bridge_launch_page`、`bridge_switch_page`（值带 `page`）重画成那一行展开，`page` 为空即全部收起；更早的下拉框回调照旧。
 - 都继承 `CardActionQueue`（`app/card_queue.py`）：各自一个有界队列，第一次点击时起 worker。队列满时丢弃这次点击并记 `busy`。
 - 表单内容要变时整卡原位替换，经 `app/launch/launch.py` 的 `rebuild_launch_card`：卡锁内先登记新表单（新 token）再 PUT 整卡；只换卡面用 `app/form_cards.py` 的 `replace_form_card`。CardKit 确认后旧表单记 `replaced`（`replaced_by` 指向新表单），旧卡上点“开始任务”按新表单启动；未确认时新表单记 `unpublished`，永不启动。
 - 旧卡统一回已失效：点击时读到的记录不是当前形状（两卡式或 schema 3 之前的启动卡 `app/launch/launch.py` 的 `stale_form`，加工作区选择之前的换配置卡 `cards/switch_form.py` 的 `stale_form`，一次只查一个名字时的代答设置卡 `app/proxy/proxy_panel.py` 的 `stale_view`，带翻页按钮的任务卡，已下架 Harness 的任务卡），只回一句“这张卡已失效，请重新发起。”：控制器自己调 `app/card_actions.py` 的 `tell_stale`，话题里的处理函数抛 `StaleCard`，由 `app/app.py` 的 `card_action_failed` 回这一句（不加“…未完成：”）。不改记录和卡面，`tests/golden/cards.json` 不变（[改名与兼容 · 旧话题冻结与旧卡已失效](compat.md#旧话题冻结与旧卡已失效)）。
 
-不属于任何话题的主人卡片在话题路由之前由 `PANELS` 表处理（见下节第 3 步），kind 都在 `ACTIONS`，除欢迎卡的「发这句」外都不建任务。它们多数由机器人菜单（`app/bot_menu.py`）发到主人私聊；菜单同一项再点、它的卡还是私聊里最新的顶层消息时，卡经自己的记录原地收起或展开（`MenuPanel.toggle`）。回带卡上“这一轮中途的汇报”展开后点正文（`bridge_fold_close`，`app/fold_close.py`）也在这里认领：Bridge 用发出时记下的卡（`fold-cards/`，同一张卡也在 `answer-cards/` 记着时用那份）在回执之后整卡改写，折叠换下一个 ID（`<element_id>_s<n>`）收起，不建任务。
+不属于任何话题的主人卡片在话题路由之前由 `PANELS` 表处理（见下节第 3 步），kind 都在 `ACTIONS`，除欢迎卡的「发这句」外都不建任务。它们多数由机器人菜单（`app/panels/bot_menu.py`）发到主人私聊；菜单同一项再点、它的卡还是私聊里最新的顶层消息时，卡经自己的记录原地收起或展开（`MenuPanel.toggle`）。回带卡上“这一轮中途的汇报”展开后点正文（`bridge_fold_close`，`app/clicks/fold_close.py`）也在这里认领：Bridge 用发出时记下的卡（`fold-cards/`，同一张卡也在 `answer-cards/` 记着时用那份）在回执之后整卡改写，折叠换下一个 ID（`<element_id>_s<n>`）收起，不建任务。
 
 | 卡 | kind | 处理（outcome 以处理者的名字开头，群成员点了是 `owner_only`） |
 |---|---|---|
@@ -194,7 +194,7 @@
 | 不管了留下的那行灰字（手上的事、看板、早晚汇总）的「撤销」 | `bridge_overview_undismiss`（带 `taken`：{话题: 撤下时的 `at`}，早晚汇总和看板上还带 `from`） | `Overview.claim` → `Overview.undo`：只认主人；`undismiss` 把记录里 `at` 还对得上的话题放回（撤下之后又撤了一次的、问题已答或已收的，什么都不动）；应答后 `tick` 整卡重画，来源卡（`unhanded`：看板整卡按新读数重画，早晚汇总按保存的样子重画）也跟着画 |
 | 答完的问题卡下的「去看板」 | `bridge_board_open` | `Digest.claim`：只认主人；有看板、点的是本聊天的卡时（`board_open`），应答后（`after_ack`）发一张新的看板卡（同菜单的「看板」，点击的 `event_id` 作键）；否则 `board_open_ignored` |
 | 飞书应用待补 | `covey_app_setup`、`bridge_app_setup_skip` | `AppSetup.claim`（表的最后）：`app_setup_start`、`app_setup_busy`、`app_setup_stale` |
-| 欢迎卡（新部署只发一次，`app/welcome.py`） | `bridge_welcome_try`（带 `example`，示例的序号；`bot_only`） | `Welcome.claim`：只认主人（别人点了 `owner_only`）；同一事件再投递 `duplicate`，不是发出的那张卡或序号不对 `welcome_stale`，这句已经点过 `welcome_again`；否则 `welcome_try`：锁内记下这句在发（`tried`），应答后整卡重画成「已发出」，再把这句作为一条文字消息发到私聊顶层，交给 `handle_event` 当作主人的消息处理（有管家是管家的一轮，没有是一个新话题和它的启动卡）；没发出去的这句可以再点，可能已发出的不再发 |
+| 欢迎卡（新部署只发一次，`app/panels/welcome.py`） | `bridge_welcome_try`（带 `example`，示例的序号；`bot_only`） | `Welcome.claim`：只认主人（别人点了 `owner_only`）；同一事件再投递 `duplicate`，不是发出的那张卡或序号不对 `welcome_stale`，这句已经点过 `welcome_again`；否则 `welcome_try`：锁内记下这句在发（`tried`），应答后整卡重画成「已发出」，再把这句作为一条文字消息发到私聊顶层，交给 `handle_event` 当作主人的消息处理（有管家是管家的一轮，没有是一个新话题和它的启动卡）；没发出去的这句可以再点，可能已发出的不再发 |
 
 - 设置卡一张卡一条记录：点击在锁下核对后先应答，再整卡重画成目标标签，sequence 从这条记录取。点当前标签收起（`folded_hub`），再点展开。旧版每个面板一条记录的卡由 `takeover` 接过来，旧记录标成 `moved`。
 - 代答设置卡的慢操作在点击里只记视图，结果在后续里画。
@@ -203,13 +203,13 @@
 
 `app/card_actions.py` 的 `ACTIONS` 是任务卡按钮 kind 和失败提示里的名称（停止、重试、补充及其状态/重新排队/撤回、暂存消息、回答及其核查/状态、执行过程、产物），另有上节的主人卡片。
 
-- 会建任务的是 `bot_only`：只由 Bridge 处理，从不转发给任务进程。包括重试（`bridge_job_retry`）、重新排队（`bridge_steer_requeue`）、暂存消息（`bridge_note`）、旧问题卡的只发补充说明和先问一句（`bridge_question_skip`、`bridge_question_ask`：都按只写补充说明交回答）、停止自动重试（`bridge_job_retry_cancel`）、看看（`bridge_job_look`，`app/stuck_check.py`：不建任务，但要由 Bridge 从外面看这一轮的任务进程，不能交给可能卡住的它）、复制诊断（`bridge_job_report`，`app/diag_summary.py`：不建任务，读记录回一段诊断摘要，这一轮的任务进程可能已经不在了）。欢迎卡的「发这句」（`bridge_welcome_try`）也是：它在话题路由之前由 `app/welcome.py` 认领，示例作为主人的消息进入私聊，开管家的一轮或一个新话题。
+- 会建任务的是 `bot_only`：只由 Bridge 处理，从不转发给任务进程。包括重试（`bridge_job_retry`）、重新排队（`bridge_steer_requeue`）、暂存消息（`bridge_note`）、旧问题卡的只发补充说明和先问一句（`bridge_question_skip`、`bridge_question_ask`：都按只写补充说明交回答）、停止自动重试（`bridge_job_retry_cancel`）、看看（`bridge_job_look`，`app/turns/stuck_check.py`：不建任务，但要由 Bridge 从外面看这一轮的任务进程，不能交给可能卡住的它）、复制诊断（`bridge_job_report`，`app/turns/diag_summary.py`：不建任务，读记录回一段诊断摘要，这一轮的任务进程可能已经不在了）。欢迎卡的「发这句」（`bridge_welcome_try`）也是：它在话题路由之前由 `app/panels/welcome.py` 认领，示例作为主人的消息进入私聊，开管家的一轮或一个新话题。
 - 卡片事件只有一个消费后台线程，它把点击交给 `app/card_lanes.py` 的分道：同一话题按到达顺序逐个处理，跨话题并行，不在话题里的卡片各占一道。
 - 处理器返回即点击已回执（`card action` 那行的 `elapsed_ms`）。`after_ack` 留下的慢活在本话题的后续道里按序执行（记 `card follow-up`），下一次点击不等它，失败按这次点击的口径回复。不在分道里（文字回答、任务进程、测试）时 `after_ack` 当场执行。停止服务时只跑后续道，`drain` 等已开始的做完或超时。
 - 飞书的卡片回调 3 秒内要应答，所以点击里只做决定和改被点的卡，发新卡、发通知都放进后续。例如开始任务的任务卡（`Submission.release_waiting`；回执在另一条后续道同时写，`after_ack(beside=True)`），重新排队执行（锁内记 `requeue_state=submitting`，后续未完时再点回复“正在重新排队”），开新话题（同一事件重投用同一 token 只开一次）。任务卡总在 `enqueue_reply_job` 之前发出，任务不会在卡片出现前开始。
 - 开始任务点击之后、后续之前在话题里发的消息，`submit_topic_job` 先放出还在 `waiting_workspace` 的消息再排自己；这时重启的，由 `release_started_launches` 放出。
 
-`app/card_routing.py` 的 `handle_card_action_event` 对每次点击在 `bridge.log` 记一行 `card action`（格式见[飞书客户端验收](testing.md#飞书客户端验收)）。分发顺序和 outcome：
+`app/clicks/card_routing.py` 的 `handle_card_action_event` 对每次点击在 `bridge.log` 记一行 `card action`（格式见[飞书客户端验收](testing.md#飞书客户端验收)）。分发顺序和 outcome：
 
 1. 操作者不是主人，聊天也不是已激活的群（`Access.allows`，见[谁被服务](architecture.md#谁被服务)）：`not_owner`。
 2. `app/unified.py` 的 `EARLY` 表按事件依次认领（每个控制器的 `claim(ctx, event, raw, owner)` 返回 outcome，不是自己的点击返回 None）：启用的扩展的功能对象（`claim`，`core/extensions.py`）、`workspace_manager`、`launch_option`、`directory`、`harness_switch`、`rewind`。群成员点工作区管理或目录选择是 `owner_only`：控制器在卡上提示“仅机器人主人可以…”。
@@ -221,7 +221,7 @@
 
 ### 已下线的按钮
 
-下线的按钮留在 `ACTIONS` 里（`bot_only`，`handler` 是 `controls.retired_action`），旧卡上点了由 `app/task_controls.py` 的 `TaskControls.retired_action` 在话题里回 `RETIRED_TEXT` 里的一句，别的什么都不做：
+下线的按钮留在 `ACTIONS` 里（`bot_only`，`handler` 是 `controls.retired_action`），旧卡上点了由 `app/clicks/task_controls.py` 的 `TaskControls.retired_action` 在话题里回 `RETIRED_TEXT` 里的一句，别的什么都不做：
 
 | kind | 原按钮 | 回复 |
 |---|---|---|
@@ -271,6 +271,6 @@
 - 改卡失败（`Messenger.patch_or_tell`）：整卡替换没成时在这张卡下面回一行，写清哪张卡没更新（确定没发出的写“没更新”，可能已生效的写“可能没更新”）和原因（`transport.reason`），同一张卡只说一次（进程内记着、发送键按卡固定），这一行自己不再触发改卡提示。改卡的结果不许丢：`tests/test_structure.py` 的 `CardWriteTest`（门禁 G3）拦裸调用或赋给 `_` 的 `.patch_card(` / `.put_card(`。
 - 卡片大小：CardKit 拒绝过大的卡（`200860 card over max size`），按渲染后的行、段落、行内标记和表格单元格算，不按字节：几千行短行会被拒，几万字的一段中文不会。`card_cost` 按字节加每行、每个标记、每个单元格的开销估算，实测的拒绝点都在 358,000 以上。
 - 正文只用整卡预算 `CARD_COST_BUDGET`（300,000）减去其他元素（`StreamingReply.others`，加、改、删元素时随时更新）后剩下的部分，截在行尾并注明已截断（`truncate_card_content`）。截断后 `StreamingReply.cut` 为真，结果另以文件或分段消息完整发出。
-- 执行过程面板自己也有上限，三样都算：JSON 24 KB（`core/trace.py` 的 `TRACE_BYTES`）、115 个节点（`cards/trace_view.py` 的 `TRACE_ELEMENTS`，外壳的 9 个在内：两层列、折叠面板和它的标题与箭头、数字行，另留一个余量）、大小 150,000（`TRACE_COST`）。很多很短的步骤（一个字的进展说明夹着一条条命令）字节不多，按上面的算法却很大：以前 23 KB 的面板要占掉整卡 300,000 里的 211,000，正文只剩三分之一。超了先把最早的几段操作收成计数，再把最早的记录收进“更早的 N 条记录”。正文先写得很长、面板后来才长时（Claude 回复以后后台任务还在跑），面板只用正文和其他部分剩下的（`app/task_card.py` 的 `panel_room`，至少 20,000），整卡仍在预算内。
+- 执行过程面板自己也有上限，三样都算：JSON 24 KB（`core/trace.py` 的 `TRACE_BYTES`）、115 个节点（`cards/trace_view.py` 的 `TRACE_ELEMENTS`，外壳的 9 个在内：两层列、折叠面板和它的标题与箭头、数字行，另留一个余量）、大小 150,000（`TRACE_COST`）。很多很短的步骤（一个字的进展说明夹着一条条命令）字节不多，按上面的算法却很大：以前 23 KB 的面板要占掉整卡 300,000 里的 211,000，正文只剩三分之一。超了先把最早的几段操作收成计数，再把最早的记录收进“更早的 N 条记录”。正文先写得很长、面板后来才长时（Claude 回复以后后台任务还在跑），面板只用正文和其他部分剩下的（`app/clicks/task_card.py` 的 `panel_room`，至少 20,000），整卡仍在预算内。
 - 正文仍被 200860 拒绝时立刻缩短重写，不计入“连续三次失败停用卡片”；缩到 `MIN_BODY_COST` 仍被拒，说明是卡上其他部分太大，按普通失败计。
 - 卡片因连续三次写入失败停用（`failed_off`）后，运行结束时 `Cards.show_outcome` 再试一次结束时的写入（结局、结果、关闭流式），卡不会停在“执行中”；已关闭或已换成替换卡的卡不再写。

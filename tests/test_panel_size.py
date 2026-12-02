@@ -1,5 +1,5 @@
 """A process panel of many very short steps: small in bytes, large in what CardKit counts (cards/trace_view.py TRACE_COST
-and WRAPPER_NODES, app/task_card.py panel_room)."""
+and WRAPPER_NODES, app/clicks/task_card.py panel_room)."""
 from __future__ import annotations
 
 import sys
@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from support.cards import sample_job, stream_runtime
-from covey.app.task_card import PANEL_FLOOR, panel_room
+from covey.app.clicks.task_card import PANEL_FLOOR, panel_room
 from covey.cards.card_cost import CARD_COST_BUDGET, card_cost, text_cost
 from covey.cards.elements import CARD_NODES, element_count
 from covey.cards.streaming import build_stream_card

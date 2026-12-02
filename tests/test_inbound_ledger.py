@@ -17,7 +17,7 @@ from support import REPO
 from support.records import state_dir, write_job, write_topic
 
 from covey.app.access import Access
-from covey.app.card_routing import CardRouting
+from covey.app.clicks.card_routing import CardRouting
 from covey.core import deliveries, inbound_ledger as ledger
 
 CHAT, MESSAGE = "oc_owner_dm", "om_first"
@@ -145,7 +145,7 @@ class RoutingTest(Case):
         routing.runtime = SimpleNamespace(log=lambda _: None)
         ctx = SimpleNamespace(state_dir=self.state, reply_to_message_id="")
         routing.tell_lost = CardRouting.tell_lost.__get__(routing)
-        with mock.patch("covey.app.card_routing.dataclasses.replace", lambda c, **kw: SimpleNamespace(**{**vars(c), **kw})):
+        with mock.patch("covey.app.clicks.card_routing.dataclasses.replace", lambda c, **kw: SimpleNamespace(**{**vars(c), **kw})):
             routing.tell_lost(ctx, EVENT, MESSAGE)
         self.assertEqual(sent[0][:2], (MESSAGE, CHAT))
         self.assertIn("再发一次", sent[0][2])

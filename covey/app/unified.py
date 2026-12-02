@@ -3,10 +3,10 @@
 UnifiedBridgeApp is the composition root. It builds the process-wide Runtime and
 Messenger, one Harness and one BridgeApp for each roster entry, and the card
 controllers; it routes every message, click and job to the app of its topic's
-Harness (app/card_routing.py CardRouting, app/job_dispatch.py JobDispatch, both parts of
+Harness (app/clicks/card_routing.py CardRouting, app/turns/job_dispatch.py JobDispatch, both parts of
 UnifiedBridgeApp) and runs the process. No Harness app has a mutable backend selector.
 Topics recorded by the retired single-harness Codex bot stay readable in place.
-A task runner (app/runner.py) builds it with ``task_runner=True``: the controllers, features and bot menu that only
+A task runner (app/turns/runner.py) builds it with ``task_runner=True``: the controllers, features and bot menu that only
 the Bridge uses (``PARTS``) are built, and their modules imported, on first use, since a runner starts for every turn.
 """
 from __future__ import annotations
@@ -24,16 +24,17 @@ from typing import Any
 from covey.core import env as cenv
 from covey.app import old_paths
 from covey.app.app import BridgeApp
-from covey.app import auto_retry, auto_upgrade, limit_notice, live, policy_retry, quota_return
+from covey.app.panels import auto_upgrade, quota_return
+from covey.app.turns import auto_retry, limit_notice, live, policy_retry
 from covey.app.availability import watch as watch_availability
 from covey.app.card_lanes import CardLanes
-from covey.app.card_routing import INBOUND_DIR, CardRouting
-from covey.app.job_dispatch import JobDispatch
+from covey.app.clicks.card_routing import INBOUND_DIR, CardRouting
+from covey.app.turns.job_dispatch import JobDispatch
 from covey.app.butler.butler import Butler
 from covey.app.harnesses import Harness, components, enabled_names, models_first, retired_enabled
-from covey.app.outbox import run as run_outbox
-from covey.app.pins import configure_boards
-from covey.app.policy_guard import run as run_policy_guard
+from covey.app.turns.outbox import run as run_outbox
+from covey.app.panels.pins import configure_boards
+from covey.app.turns.policy_guard import run as run_policy_guard
 from covey.app.questions.questions import fold_older_questions, recover_question_delivery
 from covey.app.runtime import Runtime
 from covey.app.topics import DEFAULT, Topics
@@ -92,7 +93,7 @@ def warm_records(state_dir, then=None):
     """Read the job and question records on a background thread while the start checks its identity (init_target, a
     second of Feishu calls): the recovery after it reads all of them (recover_question_delivery), 3-4 s from NAS for
     5900 job records (T648). A query meanwhile waits for it; a failed one changes nothing, the next query catches up.
-    ``then()`` after it, whatever came of it: the 本机实时通道's stores start following the disk (app/live.py Hub.follow)."""
+    ``then()`` after it, whatever came of it: the 本机实时通道's stores start following the disk (app/turns/live.py Hub.follow)."""
     def warm():
         try:
             for folder in (state_dir / "jobs", state_dir / "questions"):
@@ -109,7 +110,7 @@ def fold_questions(gateway, ctx):
     fold_older_questions(ctx, [app.questions for app in gateway.apps.values()])
 
 
-# What the outbox loop does each round after resuming saved deliveries (app/outbox.py run).
+# What the outbox loop does each round after resuming saved deliveries (app/turns/outbox.py run).
 OUTBOX_STEPS = (auto_retry.tick, policy_retry.tick, limit_notice.tick, quota_return.tick, fold_questions, save_record_indexes)
 
 
@@ -181,9 +182,9 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     def _build_parts(self):
         """The Bridge's controllers, the optional features and the bot menu, in the order they depend on each
         other. Built once."""
-        from covey.app.app_setup import AppSetup
-        from covey.app.bot_menu import BotMenu, Panels, known_chats
-        from covey.app.digest import Digest
+        from covey.app.panels.app_setup import AppSetup
+        from covey.app.panels.bot_menu import BotMenu, Panels, known_chats
+        from covey.app.panels.digest import Digest
         from covey.app.memory.memory_tidy import MemoryTidy
         from covey.app.launch.directory_picker import DirectoryPicker
         from covey.app.project.dispatch_cards import DispatchCards
@@ -195,34 +196,34 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.project.project_tidy import ProjectTidy
         from covey.app.nodes.devices import Devices
         from covey.app.nodes.nodes import Nodes
-        from covey.app.web_sync import WebSync
-        from covey.app.web_login import WebLogin
-        from covey.app.group_boards import GroupBoards
-        from covey.app.group_menu import GroupMenu
+        from covey.app.web.web_sync import WebSync
+        from covey.app.web.web_login import WebLogin
+        from covey.app.panels.group_boards import GroupBoards
+        from covey.app.panels.group_menu import GroupMenu
         from covey.app.launch.harness_switch import HarnessSwitch
-        from covey.app import schedules
+        from covey.app.panels import schedules
         from covey.app.butler import (
             batch_switch, butler_knowledge, butler_memory, butler_search, butler_panel, butler_tools, butler_topics,
         )
         from covey.app.butler.butler_env import ButlerEnv
         from covey.app.butler.butler_panel import ButlerPanel
         from covey.app.butler.butler_tools import ButlerTools
-        from covey.app.memguard_alerts import MemguardAlerts
-        from covey.app.storage_alerts import StorageAlerts
+        from covey.app.panels.memguard_alerts import MemguardAlerts
+        from covey.app.panels.storage_alerts import StorageAlerts
         from covey.app.launch.home_switch import HomeSwitch
         from covey.app.launch.model_picker import LaunchModelPicker
-        from covey.app.overview import Overview
+        from covey.app.panels.overview import Overview
         from covey.app.proxy.proxy import Proxy
         from covey.app.launch.rewind import RewindCards
-        from covey.app.settings_hub import SettingsHub
+        from covey.app.panels.settings_hub import SettingsHub
         from covey.app.steer.source_watch import SourceWatch
-        from covey.app.topic_seen import TopicSeen
-        from covey.app.weekly_usage import WeeklyUsage
-        from covey.app.welcome import Welcome
-        from covey.app.revisits import Revisits
-        from covey.app.schedules import Schedules
-        from covey.app.owner_ledger import Reconcile as OwnerLedger
-        from covey.app.quota_watch import QuotaWatch
+        from covey.app.panels.topic_seen import TopicSeen
+        from covey.app.panels.weekly_usage import WeeklyUsage
+        from covey.app.panels.welcome import Welcome
+        from covey.app.panels.revisits import Revisits
+        from covey.app.panels.schedules import Schedules
+        from covey.app.panels.owner_ledger import Reconcile as OwnerLedger
+        from covey.app.panels.quota_watch import QuotaWatch
         from covey.app.collab.collab_flow import Collaboration
         from covey.app.launch.workspace_manager import WorkspaceManager
         with self.parts_lock:
@@ -237,14 +238,14 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.weekly_usage = WeeklyUsage(self.runtime, self.messenger, self.voice, self.titles)
             # The butler's settings card (docs/butler.md 设置卡): the 设置 card's 管家 tab.
             self.butler_panel = ButlerPanel(self.topics)
-            # The bot menu's 设置 (app/settings_hub.py): 配置, 仓库, 记忆, 设备, 诊断 on one card, a tab row on top.
+            # The bot menu's 设置 (app/panels/settings_hub.py): 配置, 仓库, 记忆, 设备, 诊断 on one card, a tab row on top.
             # 节点 (app/nodes/nodes.py): the gateway the nodes dial, the hub's own node, their alerts and the 设置 card's 设备
             # tab; no thread and no tab unless COVEY_NODE_LISTEN is set.
             self.nodes = Nodes(self.runtime, self.messenger, self.voice)
             self.settings_hub = SettingsHub(self.runtime, self.messenger, self.voice, self.butler_panel,
                                             self.proxy.panel, self.workspace_manager,
                                             nodes=self.nodes.panel, topics=self.topics)
-            # 手上的事 (app/overview.py): the card pinned in the owner's private chat, when COVEY_PINNED_OVERVIEW=1.
+            # 手上的事 (app/panels/overview.py): the card pinned in the owner's private chat, when COVEY_PINNED_OVERVIEW=1.
             self.overview = Overview(self.runtime, self.messenger, self.voice, self.titles)
             # The butler's tools (app/butler/butler_tools.py), unless COVEY_BUTLER=0: the state directory and
             # profile are filled in by build_context, before any thread runs.
@@ -259,19 +260,19 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                                                                  **batch_switch.TOOLS, **schedules.TOOLS,
                                                                  **PROJECT_BUTLER_TOOLS})
             self.butler_search = butler_search.ButlerSearch(self.butler_env)  # Reads the checkpoints topics_search looks into.
-            # A fold closed by a click on its text (app/fold_close.py).
-            from covey.app.fold_close import FoldClose
+            # A fold closed by a click on its text (app/clicks/fold_close.py).
+            from covey.app.clicks.fold_close import FoldClose
             self.fold_close = FoldClose(self.runtime, self.messenger)
             # 批量换配置 (app/butler/batch_switch.py): the card the butler's or a lead's topics_switch sends, and the owner's clicks on it.
             from covey.app.butler.batch_switch import BatchSwitch
             self.batch_switch = BatchSwitch(self.runtime, self.topics, self.messenger)
             # The memory watchdog's alerts (service/memguard.py), to a task's topic or the owner's private chat.
             self.memguard_alerts = MemguardAlerts(self.runtime, self.messenger, self.voice)
-            # The state directory's disk (app/storage_alerts.py): slow locks and reads watched, a refused write told once.
+            # The state directory's disk (app/panels/storage_alerts.py): slow locks and reads watched, a refused write told once.
             self.storage_alerts = StorageAlerts(self.runtime, self.messenger, self.voice)
             # 换主目录 (app/launch/home_switch.py): the web page's change of home moved on, a new home checked at the start, the owner told.
             self.home_switch = HomeSwitch(self.runtime, self.messenger, self.voice)
-            # 早晚汇总 (app/digest.py), when COVEY_DIGEST_TIMES is set: a card in the owner's private chat.
+            # 早晚汇总 (app/panels/digest.py), when COVEY_DIGEST_TIMES is set: a card in the owner's private chat.
             self.digest = Digest(self.runtime, self.messenger, self.voice)
             # 整理记忆 (app/memory/memory_tidy.py), COVEY_MEMORY on: once a day by rules alone, shown on the evening digest.
             self.memory_tidy = MemoryTidy(self.runtime, self.topics)  # Its clock also runs 记忆自己长's weekly look (app/memory/memory_weekly.py).
@@ -279,17 +280,17 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # Its line of old questions has 手上的事's 这些都不用回答了: the click is 手上的事's, then the digest card's.
             self.overview.handed[self.digest.origin] = self.digest.dismissed
             self.overview.unhanded[self.digest.origin] = self.digest.undismissed  # 撤销 under its 已撤下 line.
-            # Which topics the owner has seen (app/topic_seen.py): read receipts, when COVEY_PINNED_TOPICS=1.
+            # Which topics the owner has seen (app/panels/topic_seen.py): read receipts, when COVEY_PINNED_TOPICS=1.
             self.topic_seen = TopicSeen(self.runtime, lambda ctx, key, handle: self.consume_events(ctx, key, handle))
-            # The Feishu app kept up with the Bridge (app/app_setup.py): what it lacks offered in the owner's private
+            # The Feishu app kept up with the Bridge (app/panels/app_setup.py): what it lacks offered in the owner's private
             # chat, added by the developer console after a QR login.
             self.app_setup = AppSetup(self.runtime, self.messenger, self.voice)
-            # The welcome card (app/welcome.py): once per new deployment, at the top of the owner's private chat; its
+            # The welcome card (app/panels/welcome.py): once per new deployment, at the top of the owner's private chat; its
             # examples are taken as the owner's own messages, through handle_event.
             self.welcome = Welcome(self.runtime, self.messenger, self.voice, self.topics, self.handle_event)
-            # The 首次导入 card (app/first_import.py): after a new deployment's import, what it took and 全部导入; its
+            # The 首次导入 card (app/panels/first_import.py): after a new deployment's import, what it took and 全部导入; its
             # project and 接着做 messages are taken as the owner's own, through handle_event.
-            from covey.app.first_import import FirstImport
+            from covey.app.panels.first_import import FirstImport
             self.first_import = FirstImport(self.runtime, self.messenger, self.voice, self.topics, self.handle_event)
             # The 派发卡 (app/project/dispatch_cards.py), when COVEY_DISPATCH_CARD=1: the thread that keeps the cards of
             # the work the butler handed to topics up to date; without the switch it has no thread.
@@ -314,27 +315,27 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                 self.extension_features = extensions.features(self)
             # The devices thread (app/nodes/devices.py): probes, replays the pending reaps, gc; none while COVEY_DEVICES is off.
             self.devices = Devices(self.runtime)
-            # The web workbench's sync (app/web_sync.py): two threads with COVEY_WEB=1, none without.
-            # The 网页登录确认 card (app/web_login.py): the page's ``login`` operation, and the owner's 允许 / 不是我 told back to it.
+            # The web workbench's sync (app/web/web_sync.py): two threads with COVEY_WEB=1, none without.
+            # The 网页登录确认 card (app/web/web_login.py): the page's ``login`` operation, and the owner's 允许 / 不是我 told back to it.
             self.web_login = WebLogin(self.runtime, self.messenger, self.voice,
                                       lambda *args, **kwargs: self.web_sync.client.request(*args, **kwargs))
             self.web_sync = WebSync(self.runtime, self.butler_env, self.web_message, login=self.web_login)
             # The owner's recalled or edited messages (app/steer/source_watch.py): one thread unless COVEY_SOURCE_WATCH=0.
             self.source_watch = SourceWatch(self.runtime, self.topics, self.messenger, self.voice)
-            # 到点回来看 (app/revisits.py): the thread that queues a topic's turn at the time it asked, COVEY_REVISIT=1.
+            # 到点回来看 (app/panels/revisits.py): the thread that queues a topic's turn at the time it asked, COVEY_REVISIT=1.
             self.revisits = Revisits(self.runtime, self.topics)
-            # 周期任务 (app/schedules.py): the thread that starts a turn of the butler or a topic at each time a schedule's rule
+            # 周期任务 (app/panels/schedules.py): the thread that starts a turn of the butler or a topic at each time a schedule's rule
             # names, unless COVEY_SCHEDULES=0.
             self.schedules = Schedules(self.runtime, self.topics, self.messenger, self.voice, self.butler)
             # 协作 (app/collab/collab_flow.py), COVEY_COLLAB=1: the thread that dispatches, expires and reconciles its asks, and the
             # API the web page and cards call; without the switch it has no thread.
             self.collab = Collaboration(self.runtime, self.topics, self.messenger, self.voice)
-            # The web page's say/stop with a collaboration (app/web_ops.py) reach it through the butler's env, as WebSync's Ops does.
+            # The web page's say/stop with a collaboration (app/web/web_ops.py) reach it through the butler's env, as WebSync's Ops does.
             self.butler_env.collab = self.collab
-            # 等主人的账's 对账 (app/owner_ledger.py): one thread unless COVEY_LEDGER_RECONCILE=0, sending again a card the
+            # 等主人的账's 对账 (app/panels/owner_ledger.py): one thread unless COVEY_LEDGER_RECONCILE=0, sending again a card the
             # ledger has and the chat lacks.
             self.owner_ledger = OwnerLedger(self.runtime, self.butler_env)
-            # 账号与额度 (app/quota_watch.py): one thread that keeps the quota snapshots current, none with nothing to read.
+            # 账号与额度 (app/panels/quota_watch.py): one thread that keeps the quota snapshots current, none with nothing to read.
             self.quota_watch = QuotaWatch(self.runtime, self.messenger, self.voice)
             features = (self.weekly_usage, self.workspace_manager, self.memguard_alerts, self.storage_alerts, self.home_switch,
                         self.proxy,
@@ -344,7 +345,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                         self.dispatch_cards, self.project_cards, self.projects, self.project_tidy,
                         self.project_loop, self.devices, self.nodes, self.web_sync, self.source_watch,
                         self.revisits, self.schedules, self.collab, self.owner_ledger, self.quota_watch, *self.extension_features)
-            # The bot menu's items (app/bot_menu.py): each answers in the owner's private chat, its card
+            # The bot menu's items (app/panels/bot_menu.py): each answers in the owner's private chat, its card
             # replacing the one it sent before, or folding and unfolding it while it is the newest (``menu_folds()``).
             self.menu = BotMenu(self.runtime, INBOUND_DIR,
                                 {key: action for feature in features
@@ -352,9 +353,9 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                                 Panels(self.runtime, self.messenger), hints=lambda ctx: known_chats(self.proxy.panel, ctx),
                                 folds={key: fold for feature in features
                                        for key, fold in getattr(feature, 'menu_folds', dict)().items()})
-            # The menu card pinned in each personal group (app/group_menu.py, core/spaces.py personal_groups).
+            # The menu card pinned in each personal group (app/panels/group_menu.py, core/spaces.py personal_groups).
             self.group_menu = GroupMenu(self.runtime, self.messenger, self.voice, self.menu)
-            # 手上的事, the pinned board and 早晚汇总 in each of those groups too (app/group_boards.py).
+            # 手上的事, the pinned board and 早晚汇总 in each of those groups too (app/panels/group_boards.py).
             self.group_boards = GroupBoards(self.runtime, self.messenger, self.voice, self.titles, self.overview,
                                             digest=self.digest)
             self.features = features  # Last: 'features' in the instance says the build is done.
@@ -366,7 +367,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.overview.tick(ctx, redraw=True)
 
     def web_message(self, event) -> str:
-        """The owner's words from the web page (app/web_ops.py tell_butler) as the message of a Feishu event at the top level of the
+        """The owner's words from the web page (app/web/web_ops.py tell_butler) as the message of a Feishu event at the top level of the
         private chat: the same ``handle_event`` (access, the duplicate check on its id, the extensions, the butler). '' when it went in,
         else why not: the butler cannot take it, so it must not become a topic of its own."""
         ctx = self.topics.apps[self.topics.default].harness.context
@@ -408,7 +409,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         previous_card_locks = configure_card_locks(ctx.state_dir)
         previous_timing = timing.configure(self.runtime.log)  # Millisecond timing lines (core/timing.py).
         scheduler = None  # Joined only once every worker has started.
-        hub = None  # The 本机实时通道's (app/live.py), when it is on.
+        hub = None  # The 本机实时通道's (app/turns/live.py), when it is on.
 
         def stop():
             # How a start that got this far stops, finished or failed (target/auth, backend hook, ...), in this
@@ -446,7 +447,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # Read meanwhile: the recovery below reads every job and question record.
             warm_records(ctx.state_dir, then=hub.follow if hub is not None else None)
             self.butler.settle(ctx, self.runtime.log)  # An idle compaction the last Bridge left (app/butler/butler.py).
-            self.welcome.settle(ctx)  # Whether this deployment gets its welcome card, once (app/welcome.py).
+            self.welcome.settle(ctx)  # Whether this deployment gets its welcome card, once (app/panels/welcome.py).
             if butler_settings.desk_topics_left(ctx.state_dir):  # Retired (docs/butler.md 会话).
                 self.runtime.log(butler_settings.DESK_TOPICS_RETIRED)
             from covey.feishu.sdk import enabled, lark_cli_direct
@@ -505,7 +506,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self.runtime.access.spaces, notes = spaces.parse(config)  # core/spaces.py: the ``spaces`` section.
         for note in notes:
             self.runtime.log(note)
-        configure_boards(self.runtime.access.board_groups())  # Each keeps a board record of its own (app/pins.py).
+        configure_boards(self.runtime.access.board_groups())  # Each keeps a board record of its own (app/panels/pins.py).
         self.butler_paths = ctx.state_dir, ctx.profile or ''
         if 'butler_env' in self.__dict__:  # Built already (the Bridge's); a task runner's is built later, with these.
             self.butler_env.state_dir, self.butler_env.profile = self.butler_paths
@@ -562,7 +563,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self.runtime.owner_open_id = owner
         bot_open_id = self.bot_open_id(ctx) or persisted.get('bot_open_id') or ''
         self.runtime.access.identify(app_id=actual, bot_open_id=bot_open_id)
-        # The owner's name as his login here gives it, else as an earlier start kept it: app/strangers.py's line.
+        # The owner's name as his login here gives it, else as an earlier start kept it: app/panels/strangers.py's line.
         named = user.get('userName') if user.get('openId') == owner else None
         name = next((n.strip() for n in (named, persisted.get('owner_name')) if isinstance(n, str) and n.strip()), '')
         save = {'app_id': actual, 'owner': owner, 'profile': ctx.profile, 'schema_version': 1,

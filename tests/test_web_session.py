@@ -1,4 +1,4 @@
-"""会话体检 on the web page (app/web_session.py, data contract v47): the butler's and a lead's session, how often it was
+"""会话体检 on the web page (app/web/web_session.py, data contract v47): the butler's and a lead's session, how often it was
 compacted, why it is new and what the next turn does to it."""
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 
 from support.records import state_dir, write_job, write_topic
 
-from covey.app import web_session
+from covey.app.web import web_session
 from covey.app.butler import compaction, idle_compaction
 from covey.app.project import project_lead
 from covey.core import butler_settings

@@ -218,7 +218,7 @@ class StorageMaintenanceTest(unittest.TestCase):
         held = self.write("tmp/held/file", "x")
         fresh = self.write("tmp/fresh/file", "x")
         seen = self.write("inbound-messages/om_seen", "")
-        told = self.write("stranger-replies/2026-11-21-ab12", "")  # app/strangers.py: a day's mark.
+        told = self.write("stranger-replies/2026-11-21-ab12", "")  # app/panels/strangers.py: a day's mark.
         # feishu/event_spool.py: an event no SDK-mode start handed over (switched back to lark-cli, an older release).
         spooled = self.write("event-spool/1795419554915-000001-message-0123456789abcdef.json", "{}")
         later = __import__("time").time() + 8 * DAY

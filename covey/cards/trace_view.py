@@ -24,7 +24,7 @@ NOTE_TITLES = {"进展说明", "子任务说明"}
 # A step's mark in 执行过程: done green, running blue, failed red; the others as they are.
 STEP_MARKS = {"running": "●", "done": "✓", "failed": "✕", "unconfirmed": "?", "stopped": "⏹", "note": "•"}
 STEP_COLORS = {"done": "green", "running": "blue", "failed": "red"}
-# BRIDGE_NOTE (core/trace.py), app/detached.py: "机器人 HH:MM 重启过，任务未中断。", a line of its own, not an operation.
+# BRIDGE_NOTE (core/trace.py), app/turns/detached.py: "机器人 HH:MM 重启过，任务未中断。", a line of its own, not an operation.
 # A sub-task's last note longer than this shows its start; the rest folds (a final report
 # of several thousand characters, written for the main task, took about 2,000 px).
 FOLD_CHARS = 600
@@ -585,7 +585,7 @@ class TraceView:
     def _elements(self, running, cost=TRACE_COST):
         """(elements, lines) of the panel, oldest first: the oldest operations' details hidden first when there is
         no room for all (fit_items), then the oldest entries folded (fold_older). ``cost``: the whole panel's CardKit
-        size at most (TRACE_COST, less where the card has less room: app/task_card.py panel_room)."""
+        size at most (TRACE_COST, less where the card has less room: app/clicks/task_card.py panel_room)."""
         chunk_bytes = max(400, min(4000, self.byte_budget - 7500))
         lines, child_elements, notes, tool_rows = self._trace_lines()
         room = Room(self.byte_budget - 1400, TRACE_ELEMENTS - WRAPPER_NODES, max(0, cost - WRAPPER_COST))

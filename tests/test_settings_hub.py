@@ -1,4 +1,4 @@
-"""The 设置 card (app/settings_hub.py, cards/settings_hub.py): the bot menu's one card for the butler's two pages
+"""The 设置 card (app/panels/settings_hub.py, cards/settings_hub.py): the bot menu's one card for the butler's two pages
 (新话题, 管家) and 仓库, a tab row on top (配置 · 仓库 · ..., T546; 脱敏 went with 敏感词脱敏, T947), held by one record;
 a tab turns the same record's card to another panel in place, the panels' own buttons keep the row and act only on
 their tab, a card sent under the scheme before (a record each panel) is taken over or finds nothing, 代答 is no tab
@@ -15,7 +15,7 @@ from covey.app.launch import workspace_manager
 from covey.app.card_actions import WORKSPACE_KINDS, WORKSPACE_RETIRED
 from covey.app.butler.butler_panel import OWNER_ONLY, TOOLS
 from covey.app.menu_panel import MOVED
-from covey.app.settings_hub import MENU_KEY, SettingsHub
+from covey.app.panels.settings_hub import MENU_KEY, SettingsHub
 from covey.cards import butler_panel as butler_card
 from covey.cards import proxy_panel as proxy_card
 from covey.cards.elements import CARD_BYTES, CARD_NODES, element_count, json_size
@@ -112,7 +112,7 @@ class SettingsHubTests(HubCase):
         self.assertNotIn('代答', [label for label, _ in self.tabs()])
         self.assertEqual(self.card()['body']['elements'][0]['flex_mode'], 'flow')  # The row on top, labels never cut.
         with mock.patch.dict(os.environ, {'COVEY_BUTLER': '0'}):  # The deployment rules it out.
-            self.app.menu.owner_said('dm')  # The owner wrote since: a new card (app/bot_menu.py).
+            self.app.menu.owner_said('dm')  # The owner wrote since: a new card (app/panels/bot_menu.py).
             self.open('ev2')
             self.assertEqual(self.title(), '模型')  # Still the first tab: it preselects the launch card too.
             self.assertEqual(self.tabs(), [t for t in row_of('模型') if t[0] != '管家'])
@@ -312,7 +312,7 @@ class SettingsHubTests(HubCase):
         self.assertEqual((self.title(), self.tabs()), ('模型', row_of('模型')))
         self.assertTrue(values(self.card(), butler_card.COMPACT))  # 管家 open: the butler's key and tool.
         self.app.messenger.recall.assert_called_once_with(self.ctx.profile, 'om_s1')  # One 设置 card in the chat.
-        self.app.menu.owner_said('dm')  # The owner wrote since: a new card (app/bot_menu.py).
+        self.app.menu.owner_said('dm')  # The owner wrote since: a new card (app/panels/bot_menu.py).
         self.open('ev-menu')
         self.assertEqual(self.app.messenger.recall.call_args.args[1], 'om_s2')
 
@@ -400,7 +400,7 @@ class SixTabsTests(HubCase):
     @requires_hook("proxy_sender")
     def test_the_old_keys_say_where_their_pages_went_and_open_no_card(self):
         # T898: 仓库 and 脱敏 are off the app's menu (core/app_manifest.py STALE_MENU_KEYS); a client's cached copy of one
-        # is answered with one line (app/bot_menu.py), not a card.
+        # is answered with one line (app/panels/bot_menu.py), not a card.
         for event_id, key, name, tab in (('ev-w', 'manage_workspaces', '仓库', '仓库'),):
             self.open(event_id, key)
             text = self.app.messenger.send_text.call_args.args[2]

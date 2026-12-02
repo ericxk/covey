@@ -1,5 +1,5 @@
 """The Bridge's copy of running tasks' traces and checkpoints, as the 本机实时通道 brings them (core/live_channel.py,
-app/live.py): read there by the web page and the boards instead of from the network disk while a task runs.
+app/turns/live.py): read there by the web page and the boards instead of from the network disk while a task runs.
 
 A trace is put together from the lines its runner appends, each with its place in the file ([start, end) in bytes); a
 line that does not follow the last one makes the copy read what it missed from the file (``load``, never on a reader's
@@ -110,7 +110,7 @@ class LiveBook:
             found = self.checkpoints.get(str(path))
             return None if found is None else found[2]
 
-    # Filling a gap, on a thread of its own (app/live.py) ----------------------------------------------------------
+    # Filling a gap, on a thread of its own (app/turns/live.py) ----------------------------------------------------------
 
     def fill(self, stop=None, wait=1.0):
         """Read what the traces queued for it missed, until ``stop`` is set: the ``live-trace-load`` thread's loop."""

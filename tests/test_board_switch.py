@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 from support.world import UnifiedCase
-from covey.app.digest import RECORD, Digest
+from covey.app.panels.digest import RECORD, Digest
 from covey.core import app_manifest as manifest
 
 CHAT = "oc_dm"

@@ -12,7 +12,7 @@ from unittest import mock
 
 from support.world import TopicFixture, wait_for
 from covey.core import run_dir as rd
-from covey.app import policy_guard, runner_spawn
+from covey.app.turns import policy_guard, runner_spawn
 from covey.backends.claude.policy import policy_signal
 from covey.core.jobs import find_job_record, upsert_job_record
 from covey.core.policy_feed import digest, match_task
@@ -20,7 +20,7 @@ from covey.core.policy_process import stop_tree
 from covey.core.process import process_identity
 from covey.core.state import write_json, read_json
 from covey.core.session_guard import session_is_blocked, claim_native_session, finish_native_session
-from covey.app.outbox import retry_label
+from covey.app.turns.outbox import retry_label
 from covey.feishu.transport import Failure, set_failure
 
 # A policy source is any read-only adapter named in policy-source.json: given the cursor on stdin, it prints one
@@ -278,7 +278,7 @@ time.sleep(300)
         self.replay_feed(True)
 
     def test_one_subagent_refusal_seen_by_the_stream_and_the_source_is_let_through_once(self):
-        """C1: the task's stream let a subagent's refusal through (app/interaction.py records it); the policy source's
+        """C1: the task's stream let a subagent's refusal through (app/clicks/interaction.py records it); the policy source's
         report of the same refusal is that one, in either order. A second refusal stops the task."""
         state = self.ctx.state_dir
         refused = event('refusal', 'frontier_llm', 'toolu_child', evidence='refusal_stop')

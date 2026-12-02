@@ -1,4 +1,4 @@
-"""网页工作台的图片 (app/web_images.py, data contract v19): the images the owner sent and the ones a task showed him go up to the page once
+"""网页工作台的图片 (app/web/web_images.py, data contract v19): the images the owner sent and the ones a task showed him go up to the page once
 each (a thumbnail and a large one, POST /sync/image) and the turn carries their ids; no local path is ever in what is pushed (the attachment
 block becomes its "附件：…" line); only received files of this state directory are read; an image of a message older than KEEP_DAYS is
 ``gone`` and not sent; a page that does not take images holds them back and the items go on."""
@@ -13,14 +13,14 @@ import unittest
 import zlib
 from unittest import mock
 
-try:  # Pillow is optional (app/web_images.py): without it the tests of what it makes skip, the rest still run.
+try:  # Pillow is optional (app/web/web_images.py): without it the tests of what it makes skip, the rest still run.
     from PIL import Image
 except ImportError:  # pragma: no cover - depends on the machine
     Image = None
 
 needs_pillow = unittest.skipUnless(Image, "needs Pillow (optional): the thumbnail and the large image are made by it")
 
-from covey.app import web_images
+from covey.app.web import web_images
 from covey.app.steer.source_watch import EDIT_HEAD
 from covey.core.attachments import ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER, attachment_line
 from covey.core.history_storage import append_history

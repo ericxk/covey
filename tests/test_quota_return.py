@@ -1,4 +1,4 @@
-"""The one line when a spent quota that was too far off to wait for is back (app/quota_return.py)."""
+"""The one line when a spent quota that was too far off to wait for is back (app/panels/quota_return.py)."""
 from __future__ import annotations
 
 import tempfile
@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import support  # Puts the repository on the path.
-from covey.app import quota_return
+from covey.app.panels import quota_return
 from covey.core.jobs import upsert_job_record
 
 del support
@@ -34,7 +34,7 @@ class ReturnTest(unittest.TestCase):
         self.ctx = SimpleNamespace(state_dir=self.state, profile="p")
         quota_return._last.clear()
         self.enterContext(mock.patch.dict("os.environ", {"COVEY_QUIET_HOURS": "off"}))  # Whatever the hour the suite runs at.
-        patch = mock.patch("covey.app.quota_return.quota_sources.enabled", return_value=True)
+        patch = mock.patch("covey.app.panels.quota_return.quota_sources.enabled", return_value=True)
         patch.start()
         self.addCleanup(patch.stop)
         self.addCleanup(mock.patch.stopall)
@@ -81,7 +81,7 @@ class ReturnTest(unittest.TestCase):
 
     def test_the_line_names_the_source_that_ran_out(self):
         gateway = SimpleNamespace(title="Claude 网关")
-        with mock.patch("covey.app.quota_return.quota_sources.claude_source", return_value=gateway):
+        with mock.patch("covey.app.panels.quota_return.quota_sources.claude_source", return_value=gateway):
             self.register(1)
         quota_return.register(self.ctx, self.job(2, backend="agy"), self.turn(group="3p"), None, now=NOW)
         quota_return.register(self.ctx, self.job(3, backend="agy"), self.turn(), None, now=NOW)
@@ -95,7 +95,7 @@ class ReturnTest(unittest.TestCase):
         self.assertIn("Antigravity Claude/GPT额度已恢复", text)
 
     def test_two_topics_of_one_source_are_listed_under_it_and_an_old_entry_has_no_source_name(self):
-        with mock.patch("covey.app.quota_return.quota_sources.claude_source", return_value=None):
+        with mock.patch("covey.app.panels.quota_return.quota_sources.claude_source", return_value=None):
             self.register(1)
             self.register(2, reset=RESET + 30)
         entries = quota_return.read(self.state)

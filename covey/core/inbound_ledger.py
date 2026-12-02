@@ -3,7 +3,7 @@
 A message that becomes a turn is found by its id in the job records (the job key is the message id); one that went into
 a running task is found by its job record's ``merged_into_job_id`` or its supplement's delivery record. What no such record
 says is written here, a small JSON in the message's own marker of ``inbound-messages/<sha256 of the id>`` (the empty file
-app/card_routing.py claims against a second delivery; a restore does not hold it, maintenance drops it after 7 days): the
+app/clicks/card_routing.py claims against a second delivery; a restore does not hold it, maintenance drops it after 7 days): the
 fates ``ignored``, ``refused``, ``answer``, ``held_note``, ``stop_word``, ``supplement``, ``job``, ``not_queued``, ``error``
 and ``lost``, with a reason.
 
@@ -60,7 +60,7 @@ REASONS = {
 
 
 def marker(state_dir, message_id) -> Path:
-    """The message's marker: the name app/card_routing.py claims against a duplicate."""
+    """The message's marker: the name app/clicks/card_routing.py claims against a duplicate."""
     return Path(state_dir) / INBOUND_DIR / hashlib.sha256(str(message_id).encode()).hexdigest()
 
 
@@ -109,7 +109,7 @@ def note(state_dir, message_id, fate="", *, event=None, **fields) -> None:
 
 
 def received(state_dir, event) -> None:
-    """The message was claimed (app/card_routing.py): its entry, with no fate yet, and the message it quotes (``quoted``,
+    """The message was claimed (app/clicks/card_routing.py): its entry, with no fate yet, and the message it quotes (``quoted``,
     WAVE12 C2: whether a top-level message answered a question card is told by it)."""
     quoted = str(event.get("parent_id") or event.get("reply_to") or "")
     note(state_dir, str(event.get("message_id") or event.get("id") or ""), event=event, **({"quoted": quoted} if quoted else {}))

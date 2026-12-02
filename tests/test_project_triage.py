@@ -1563,13 +1563,13 @@ class SourceTableTest(ToolsCase):
 
     def sources(self) -> dict:
         """source -> (the evidence project_answer is given)."""
-        from covey.app import web_memory
+        from covey.app.web import web_memory
         from covey.core import memory_gate
 
         state = self.state
         write_job(state, "om_said1", topic_id=LEAD, chat_id=CHAT, job_id=9, message_id="om_said1", status="done",
                   user_text="这一批都用旧版")
-        def page(payload, op_id):  # As app/web_ops.py memory_edit calls it (8b6b9134's took no op_id: ``BEFORE``'s run).
+        def page(payload, op_id):  # As app/web/web_ops.py memory_edit calls it (8b6b9134's took no op_id: ``BEFORE``'s run).
             more = {"op_id": op_id} if "op_id" in inspect.signature(web_memory.edit_v43).parameters else {}
             return web_memory.edit_v43(state, {"v": 43, **payload}, token=web_memory.token_of(op_id), **more)
 

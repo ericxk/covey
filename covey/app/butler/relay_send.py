@@ -15,7 +15,8 @@ import copy
 import time
 from pathlib import Path
 
-from covey.app import answer_cards, fold_close
+from covey.app.clicks import fold_close
+from covey.app.turns import answer_cards
 from covey.app.butler.relay_targets import ask_for, turn_card
 from covey.cards.answer_card import ARTIFACTS_ID, tail as answer_tail, tail_card
 from covey.cards.elements import replace_element
@@ -108,7 +109,7 @@ def linked(state_dir, chat_id, built, text, profile=None, cards=None, skip=()):
     the topic already), nor its last grey line (HINT_ID, where a reply goes). Unchanged when no link can be told. The same
     words have their bare memory short codes as their entries' titles first, in the owner's private chat only
     (core/memory_words.py for_chat: display only; inline code stays code here, the card's Markdown made a one-line fence
-    inline code, so the words a card is drawn from are rewritten before, as Markdown: ``owner_facts``, app/saved_send.py
+    inline code, so the words a card is drawn from are rewritten before, as Markdown: ``owner_facts``, app/turns/saved_send.py
     plan)."""
     from covey.app.topic_links import linkify
     from covey.cards.ui import ROW_ID
@@ -295,7 +296,7 @@ def _send(state_dir, taken, key, target, outcome, send, made, profile, log):
     if ok and sent and built is not None:
         fold_close.remember(state_dir, sent[-1], built, key)
     if ok and sent and built is not None and facts.get("files"):
-        # Its 产物 brought up to date once uploaded (app/answer_cards.py refresh).
+        # Its 产物 brought up to date once uploaded (app/turns/answer_cards.py refresh).
         answer_cards.register(state_dir, key, "relay", sent[-1], built, facts.get("files_status"))
     keys = [record["job_key"] for _, record in taken]
     for _, record in taken:
@@ -328,7 +329,7 @@ def _send(state_dir, taken, key, target, outcome, send, made, profile, log):
 
 MERGE_ENV = "COVEY_RELAY_MERGE_SECONDS"
 MERGE_SECONDS = 20
-MERGE_MAX = 45  # Within what a task runner waits for its background work after its result (app/runner.py UPDATE_GRACE).
+MERGE_MAX = 45  # Within what a task runner waits for its background work after its result (app/turns/runner.py UPDATE_GRACE).
 PENDING = "pending"  # A 做完了 relay waiting for the others of its chat (``send_merged``): nothing sent, nothing to resend.
 WAITING = RELAYS / "waiting.json"  # {chat id: [the PENDING records' keys, in the order they came]}, under ``lock``.
 AT_WORK = frozenset({"queued", "running", "cancel_requested"})
@@ -546,7 +547,7 @@ def flush_stale(state_dir, send, profile=None, log=None, *, now=None):
     them (its task runner killed, the Bridge restarted, ``take_left`` not reached) leaves them for good, and the owner
     never hears of a finished topic. Each goes now as ``take_left`` sends it (with the chat's others still pending);
     a record leaves PENDING once, under the lock, so one the window or the runner's exit took meanwhile is not sent
-    again (rule 6). The Bridge's outbox loop calls it (app/outbox.py). The keys it tried, in order."""
+    again (rule 6). The Bridge's outbox loop calls it (app/turns/outbox.py). The keys it tried, in order."""
     now = time.time() if now is None else now
     limit = 2 * (merge_seconds() or MERGE_SECONDS)
     if not read_object(Path(state_dir) / WAITING):

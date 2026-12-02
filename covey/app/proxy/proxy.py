@@ -121,7 +121,7 @@ class Proxy:
         return {} if not available() else {"proxy_settings": self.panel.open}
 
     def menu_folds(self):
-        """A second 代答 on its card, the newest in the chat (app/bot_menu.py)."""
+        """A second 代答 on its card, the newest in the chat (app/panels/bot_menu.py)."""
         return {} if not available() else {"proxy_settings": self.panel.fold}
 
     # The worker ------------------------------------------------------------------------------
@@ -277,7 +277,7 @@ class Proxy:
     def runs_on(self, ctx, batch):
         """Whether ``batch``'s job, overtaken by newer messages, is left to end rather than stopped: it is running
         (a queued one has nothing to keep) and began less than OVERTAKE_STOP_AFTER ago. Its native session is kept
-        only by a turn that ends (app/turn_settle.py), and the next round, queued after it in the topic, resumes it."""
+        only by a turn that ends (app/turns/turn_settle.py), and the next round, queued after it in the topic, resumes it."""
         record = find_job_record(ctx.state_dir, batch.get("job_key") or "") if batch.get("job_key") else None
         return ((record or {}).get("status") == "running" and records.OVERTAKE_STOP_AFTER > 0
                 and time.time() - records.submitted_at(batch) < records.OVERTAKE_STOP_AFTER)

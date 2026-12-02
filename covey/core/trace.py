@@ -22,7 +22,7 @@ SUBTASK_ROWS = 5  # Up to this many subtasks are listed one by one; more are sum
 SUBTASK_LEVELS = 10  # Deeper levels are summed into the last one.
 STAGE_NOTE_CHARS = 300  # A 进展说明 at least this long is a report of the turn (stage_notes), not a passing line.
 STAGE_HEADING = "**这一轮中途的汇报**"
-# The note a task runner writes when a Bridge that restarted adopts it (app/detached.py adopt_runners, app/runner_ipc.py):
+# The note a task runner writes when a Bridge that restarted adopts it (app/turns/detached.py adopt_runners, app/runner_ipc.py):
 # its id is this and the time of the restart in whole epoch seconds ("bridge-restart-1793790000"), its title the
 # Bridge's (cards/trace_view.py BRIDGE_NOTE). Every release writes it so.
 RESTART_NOTE = "bridge-restart-"
@@ -191,7 +191,7 @@ class ToolTrace:
     def compactions(self) -> int:
         """How many times the main task's context was compacted in this turn (its ``context_compaction`` steps that ended
         well: before the turn when the Bridge asked, or within it); a subtask's own do not count. The job record's
-        ``compactions`` (app/interaction.py): the next turn sends its rules whole after one (app/memory/rules_sent.py)."""
+        ``compactions`` (app/clicks/interaction.py): the next turn sends its rules whole after one (app/memory/rules_sent.py)."""
         return sum(1 for step in self.steps.values() if step.get("title") == COMPACT_STEP and step.get("status") == "done")
 
     def tree(self):

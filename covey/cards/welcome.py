@@ -1,4 +1,4 @@
-"""The welcome card (app/welcome.py) in the 夜航 look: what this machine has, how a message is answered, three examples.
+"""The welcome card (app/panels/welcome.py) in the 夜航 look: what this machine has, how a message is answered, three examples.
 Sent once per deployment, at the top of the owner's private chat.
 
 ``welcome_card(view)``: the title bar (the machine), the band (with the butler: 有事直接在这里说 and what it does; without

@@ -1,7 +1,7 @@
 """What a project's memory and library (core/project_memory.py, core/project_library.py) do in the Bridge, when
 COVEY_PROJECTS=1 and COVEY_PROJECT_MEMORY=1; with either off every function here does nothing and reads nothing.
 
-- ``block``: the lines a topic of a project reads when it starts (app/runs.py puts them into the rules of a new session and
+- ``block``: the lines a topic of a project reads when it starts (app/turns/runs.py puts them into the rules of a new session and
   into the reminder of a resumed one): the memory, and in a new session the library's index too. An ordinary topic, a
   lead's (it has its pack, app/project/project_lead.py) and a 代答 topic get none. The memory is ``memory_view``'s, the one read the
   lead's pack and the web page take too (core/memory.py project_view): its three layers, each with its own room, what was
@@ -139,7 +139,7 @@ def block(ctx, job, *, resumed: bool) -> str:
 
 def library_block(ctx, job) -> str:
     """The project's library index alone (``block``'s, without the memory) for a new session's first message when the
-    rules are at the system level (app/runs.py ``_background``: it changes as the project's topics go on); '' outside a
+    rules are at the system level (app/turns/runs.py ``_background``: it changes as the project's topics go on); '' outside a
     project or with an empty library."""
     try:
         found = member_record(ctx, job)

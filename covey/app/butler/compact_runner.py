@@ -4,7 +4,7 @@ No job, no card: the Bridge rebuilt from the finished turn's handoff in ``compac
 gateway and credentials), the backend's ``compact_session`` on the topic's session as its pointer names it now (the
 session keeps its ID), then the request settled under its record lock: ``compacted.json`` in the topic's directory
 when it compacted, else the request back (``failed`` unless it was stopped). SIGTERM stops it, as 停止 stops a turn.
-Only app/runner.py imports this module.
+Only app/turns/runner.py imports this module.
 """
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app import runner_ipc, runner_spawn
+from covey.app import runner_ipc
+from covey.app.turns import runner_spawn
 from covey.app.memory import rules_sent
 from covey.app.butler import idle_compaction as idle
 from covey.app.butler.butler import COMPACT_INSTRUCTIONS, RELEASE

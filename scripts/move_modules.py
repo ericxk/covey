@@ -364,7 +364,9 @@ def rewrite_only(args) -> int:
     if not moved:
         print("nothing has moved (MOVED in covey/app/old_paths.py is empty)")
         return 0
-    old = [f"covey.app.{name}" for name in sorted(moved)]
+    # A module named like its subpackage has no old path: covey.app.proxy is the subpackage now, and a patch on one of
+    # its modules named at run time (f"covey.app.proxy.{name}.x") is by the new path.
+    old = [f"covey.app.{name}" for name in sorted(moved) if moved[name] != name]
     new = [f"covey.app.{moved[name]}.{name}" for name in sorted(moved)]
     # Old and new paths both counted before (a branch may have both), only new ones may be left after.
     before = patch_counts(root, old + new, extra_modules=old) if not args.dry_run else {}

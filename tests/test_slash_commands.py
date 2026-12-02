@@ -1,5 +1,5 @@
-"""Feishu official slash commands (core/app_manifest.py, feishu/slash_commands.py, app/bot_menu.py,
-app/card_routing.py, service/app_check.py): manifest filtering, exact slash parsing, idempotent Bot OpenAPI sync
+"""Feishu official slash commands (core/app_manifest.py, feishu/slash_commands.py, app/panels/bot_menu.py,
+app/clicks/card_routing.py, service/app_check.py): manifest filtering, exact slash parsing, idempotent Bot OpenAPI sync
 (create, skip unchanged, update changed, keep unrelated commands, tolerate missing scope or older lark-cli),
 routing in private chat and personal groups with strict owner/scope boundaries, and zero-browser app_check apply."""
 from __future__ import annotations

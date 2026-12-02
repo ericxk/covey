@@ -4,7 +4,7 @@ The rules tell every turn to say a rule or a decision in words and keep the shor
 tools and the checkpoint; a long session still writes "（按 DX9EA）" or "带上 R6M64、R9DA6". ``shown`` is the last step
 before such words reach the owner, at the outlets that draw them (a turn's task card and answer card, its relay at the
 private chat's top level, a lead's report, a question card, the web page). What every record keeps is the model's own words
-(a turn's ``final_text``, its saved reply and result file: app/turn_delivery.py), for 排查、重投 and 审计.
+(a turn's ``final_text``, its saved reply and result file: app/turns/turn_delivery.py), for 排查、重投 and 审计.
 
 - Only a code of an entry the store has (memory/codes.json) is changed, and only as a word of its own: not inside a fenced
   code block, a Markdown link, an address or an identifier (a path, a commit, ``a.R6M64``); inline code only when all it

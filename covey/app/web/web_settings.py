@@ -1,0 +1,1493 @@
+"""网页工作台的设置页 (docs/web.md, COVEY_WEB=1; data contract v7 ``settings``): the 设置 card's tabs as one item the page
+draws (``snapshot``), and the few changes the page may make (``change``, app/web/web_ops.py's ``settings``), both through the code the card
+itself draws and writes with. Nothing here is a second copy of a rule.
+
+- What is pushed: the tabs ``hub_tabs`` shows (app/menu_panel.py): 配置 as the card has it (v22 ``config``: its sections 新话题,
+  管家 unless COVEY_BUTLER=0 and projects off (titled 管家和负责人 with COVEY_PROJECTS=1: a lead runs on the same, T982; the v36
+  ``lead`` section is no longer pushed), and 更多, all open: the
+  page has no card's size), 常用路径 (v43 ``repos``, the card's 仓库: the home, the repository map, the worktrees; v46 a plain directory's
+  ``kind`` and a device's path, the devices a path may be added on; the old 工作区 page ``workspace`` is still pushed, for a page that
+  draws it, but is no tab), 设备 with COVEY_NODE_LISTEN, with devices on or with a node (v46 ``devices_page``: devices.json
+  and the nodes as one row a machine, app/web/web_panels.py); not 记忆, 能做什么 and 诊断, the card's alone: CARD_ONLY, each with the rows the card draws (cards/butler_panel.py ``topic_settings``, ``butler_setting_list``, ``subagent_setting``: label, kind, the chosen option and every option offered), the workspaces with their tags and 用途
+  (cards/workspace_manager.py ``list_entries``, ``tag_words``) on the old 工作区 page and the nodes' lines (app/nodes/node_panel.py
+  ``facts``). The 群聊 page went with the card's 群聊 tab (T987): no ``groups`` is pushed, and an older page's ``group`` (停用 /
+  启用) and ``free`` (免@) are refused, GROUPS_RETIRED. ``editable`` says which rows the page may change (EDITABLE); every other row says 去飞书改 (``feishu``: the bot's applink).
+- What the page may change: every row of 新话题; 管家's 供应商, 模型, 思考预算 and
+  压缩阈值; a workspace's 用途.
+  Data contract v46: a device of devices.json added (checked first), changed, removed or checked (``device_add``, ``device_set``,
+  ``device_remove``, ``device_check``: app/web/web_panels.py), and a path added on a device (``repos_add``'s ``device``).
+  Data contract v43: a repository's 用途, 状态 and 写法 (``repos_set``), one added by its path (``repos_add``) or taken out of the map
+  (``repos_remove``; the directory stays), and the worktrees the owner named removed (``worktrees_prune``: no --force, only those;
+  the scan and the rule are app/worktrees.py's). The old ``workspace_add``, ``workspace_remove`` and ``workspace_prune`` still change the workspace list and are mirrored into the map
+  (a directory with ``.git`` is added to it). The map is repos.json (core/repomap.py); before it exists the page shows the old workspace
+  list as a read-only view, and the first change makes the file (``edit_repos``). The 新话题 and 管家 rows have no 工作区 or 运行方式
+  row any more (app/card_actions.py WORKSPACE_KINDS: a page drawn before that sends one is told so).
+  Data contract v15: a workspace added by its path, removed, the missing ones removed, and the 设备 and 代答
+  pages (app/web/web_panels.py); 本周用量 as the card counts it (``usage``, the item key USAGE_KEY).
+  敏感词脱敏 is retired: the page no longer draws it, and a change of its two switches (``redaction``) or its terms (``terms``) from a
+  page drawn before is refused, REDACTION_RETIRED. So is the butler's 私聊顶层的消息 (v15, 每条直接开一个话题 with ``confirm``): a
+  page that still sends it is told so (cards/butler_panel.py MODE_KINDS, MODE_RETIRED).
+  A row's change is the card's own (app/butler/butler_panel.py ButlerPanel ``changes`` then core/butler_settings.py ``update``), so both write the one
+  main-thread.json and the card and the page show the same; the page's receipt is the card's (``SAVED``). Only the owner: app/access.py
+  ``is_owner`` of the owner the Bridge knows (the page's own check is its login).
+- What is built for a push (T970): each part of the item (a tab, ``launch``, the old 工作区 page) is kept with the stamps of the files it
+  reads (``part_sources``), and a push between two full looks builds only the parts whose files moved, so a change of one tab (a 代答
+  model, a device) is on the page without the others' reads (the jobs, the model menus); a full look
+  builds them all. The worktrees of 常用路径 are scanned once in the build, then again in a thread of their own once WORKTREE_CACHE old
+  (``worktree_view``: seconds on the network disk); a scan that found something new moves ``stamps``, so it is pushed. The parts are
+  built side by side and waited for PART_SECONDS: a read on the network disk that hangs for minutes holds its own part (shown as last
+  built), not the settings' lock, and what it read is pushed when it comes back.
+- The home (data contract v52, ``home``: no tab of the card): the home block (core/home_files.py ``page``: where the home is, its
+  kind, home.json, AGENTS.md's metadata, .ignore, the skills) is a part of its own, its state file home.json a source of
+  ``stamps`` and the home's own files (on the network disk) stamped at most every HOME_SECONDS in a thread of its own, a look
+  slower than HOME_STAT_SECONDS left to that thread (``home_stamps``); it is built once in the background as the Bridge starts
+  (``warm``), so the first push before a setting's ack does not wait PART_SECONDS on it. AGENTS.md's text and the
+  repositories' previews are the ``home_files`` item (``home_files``, app/web/web_sync.py push_home_files), never this one. The
+  page's changes ``home_config`` (home.json's templates), ``home_file_save``, ``home_file_restore`` (core/home_files.py: the
+  hash checked, the old text kept, outside LOCK) and ``repo_rules_peek`` (a local repository's AGENTS.md, its first lines);
+  ``home_snapshot_peek`` (v55) a snapshot's text, read when the page's 历史 compares it with the file now (SHOTS_KEPT, the
+  ``home_files`` item's ``shots``), never pushed before it is asked for.
+- The roles' rules (v57, the ``home_files`` item's ``roles``, app/memory/rule_layers.py): the butler's and the lead's own rules (read only),
+  what the owner added to them with its kept copies, and how many characters each layer of a turn's rules is; rules/ and the
+  memory's rev are its stamps. ``role_rule_save``, ``role_rule_reset`` and ``role_rule_restore`` change an addition
+  (core/role_rules.py: the sha the page read checked, the text it replaces kept).
+"""
+from __future__ import annotations
+
+import dataclasses
+import re
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+from covey.app import butler_harness
+from covey.app.butler import butler_panel as panel_rules
+from covey.app.menu_panel import hub_tabs
+from covey.cards import butler_panel as cards
+from covey.cards.settings_hub import (ABOUT, CONFIG, DOCTOR, LABELS, MEMORY, NODES, PROXY, REPOS, TOPIC,
+                                      WORKSPACE)
+from covey.cards.workspace_manager import list_entries, tag_words, tail
+from covey.app.panels import quota_watch, self_upgrade
+from covey.app.web import web_launch, web_panels
+from covey.app.card_actions import GROUPS_RETIRED, REVIEW_KINDS, REVIEW_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
+from covey.app.launch.workspace_manager import derived_repos, repo_entries
+from covey.core import assist as assist_records
+from covey.core import butler, butler_settings, home as homes, home_files, projects, repomap, web_sync
+from covey.core import home_switch as switch_records
+from covey.core import memstore, role_rules
+from covey.app import worktrees
+from covey.app.launch import home_switch
+from covey.app.memory import rule_layers
+from covey.app.worktrees import PRUNE_MAX, remove_worktree, worktree_target, worktrees_page
+from covey.core.jobs import running_job_records
+from covey.core.state import Unreadable
+from covey.core.workspaces import add_workspace, load_config, missing_workspaces, remove_workspaces
+
+LIMIT = 60  # The most options a row lists (the card cuts to fit its size; the page need not).
+CARD_ONLY = (MEMORY, ABOUT, DOCTOR)  # The 设置 card's tabs the page's data contract has no page for: not pushed.
+COARSE_SECONDS = 60  # WebSettings.stamps: a file that changes as the bot works moves its stamp once this long.
+NOTE_LENGTH = cards.NOTE_LENGTH
+EDITABLE = frozenset({cards.TOPIC_HARNESS, cards.TOPIC_PROVIDER, cards.TOPIC_MODEL, cards.TOPIC_EFFORT,
+                      cards.SUBAGENTS,
+                      cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT,
+                      cards.ASSIST,
+                      cards.ASSIST_PROVIDER, cards.ASSIST_MODEL, cards.ASSIST_EFFORT})
+BUTLER_KINDS = frozenset({cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT})
+CHANGES = ("row", "untrust", "note", "redaction", "terms", "group", "free", "workspace_add", "workspace_remove", "workspace_prune",
+           "node_add", "node_remove", "refresh", "proxy", "repos_set", "repos_add", "repos_remove",
+           "worktrees_prune", "device_add", "device_set", "device_remove", "device_check",
+           "home_config", "home_file_save", "home_file_restore", "repo_rules_peek",
+           "home_check", "home_set", "home_switch_cancel", "home_snapshot_peek",
+           "role_rule_save", "role_rule_reset", "role_rule_restore")  # payload["what"].
+PAGE_LABELS = {REPOS: "常用路径"}  # The page's own word for a tab where it is not the card's (the card's 仓库 tab is read only).
+PROXY_TAB, PROXY_LABEL = "proxy", "代答"  # The bot menu's own 代答 card, a tab of the page's 设置 (not of the card's).
+HOME = "home"  # The home block (data contract v52, SettingsHomePage): a part of the item, no tab of the card.
+HOME_SECONDS = 10.0  # ``home_stamps``: the home's files (on the network disk) are looked at this often,
+HOME_STAT_SECONDS = 0.5  # and a look slower than this is left to its thread: the round keeps the stamps it had.
+PEEKS_KEPT = 20  # The repositories' previews (repo_rules_peek) the ``home_files`` item carries, the latest asked.
+SHOTS_KEPT = 3  # The snapshots' texts (home_snapshot_peek, v55) the ``home_files`` item carries, the latest asked.
+APPLINK = "https://applink.feishu.cn/client/bot/open?appId="
+OWNER_ONLY = "只有机器人主人能改设置"
+GONE = "这个选项已不可用，页面会按最新设置重画"
+READ_ONLY = "这一项网页上只读，请到飞书设置卡上改"
+# 敏感词脱敏 is retired: what a page drawn before it was taken out asks for is refused with this (the rows' kinds as the cards had them).
+REDACTION_RETIRED = "敏感词脱敏已下线，这次没有改任何设置"
+REDACTION_KINDS = frozenset({"bridge_main_redaction", "bridge_main_topic_redaction"})
+
+
+def devices_page(state_dir=None) -> bool:
+    """Whether the page has a 设备 tab without the card having one (COVEY_NODE_LISTEN unset): devices on (COVEY_DEVICES=1, so the
+    first one can be added) or a node in the registry besides the hub's own."""
+    from covey.core import devices, nodes
+    if devices.enabled():
+        return True
+    try:
+        return bool(state_dir) and any(alias != nodes.LOCAL for alias in nodes.active(state_dir))
+    except OSError:
+        return False
+
+
+def web_tabs(state_dir=None) -> list:
+    """The 设置 card's tabs (hub_tabs) as the page has them: the card's own tabs (CARD_ONLY) left out, 设备 also when ``devices_page``."""
+    tabs = [tab for tab in hub_tabs() if tab not in CARD_ONLY]
+    if NODES not in tabs and devices_page(state_dir):
+        tabs = [tab for tab in LABELS if tab in tabs or tab == NODES]
+    return tabs
+
+
+def row(setting, editable=False, follow="") -> dict:
+    """A cards/launch_config.py Setting as the page reads it."""
+    options = [{"value": str(value), "text": str(text)} for value, text in setting.options]
+    return {"key": setting.key, "kind": setting.kind, "label": setting.label, "current": str(setting.current),
+            "text": setting.text, "options": options, "editable": bool(editable and setting.kind in EDITABLE)}
+
+
+def rows_of(settings_) -> list:
+    """``settings_`` as the page's rows, in the order of the card's lines, each with its ``line`` (1, 2, ...: the rows the
+    card draws side by side, cards/butler_panel.py ``lines``): the page may lay a line out as it likes. Each says ``when`` its
+    change takes effect (app/butler/butler_panel.py ``takes_effect``, T970: the grey line under it; '' when that is not known)."""
+    return [{**row(each, True), "line": number, "when": panel_rules.takes_effect(each.kind)}
+            for number, line in enumerate(cards.lines(settings_), 1) for each in line]
+
+
+# The parts of the item a change from the page shows in (``parts_of``), by its ``what``: the push before its ack waits for these
+# alone (T1001: it waited for every part, the slowest seconds behind, so a Harness pick took seconds to settle).
+PARTS_OF = {"row": (CONFIG,), "untrust": (CONFIG,), "proxy": (PROXY_TAB,), "note": (WORKSPACE, REPOS),
+            "workspace_add": (WORKSPACE, REPOS), "workspace_remove": (WORKSPACE, REPOS), "workspace_prune": (WORKSPACE, REPOS),
+            "repos_set": (REPOS,), "repos_add": (REPOS,), "repos_remove": (REPOS,), "worktrees_prune": (REPOS,),
+            "device_add": (NODES,), "device_set": (NODES,), "device_remove": (NODES,), "device_check": (NODES,),
+            "node_add": (NODES,), "node_remove": (NODES,),
+            # v52: the home's (its files and home.json are the home block's alone; app/web/web_sync.py pushes ``home_files`` too).
+            "home_config": (HOME,), "home_file_save": (HOME,), "home_file_restore": (HOME,), "repo_rules_peek": (),
+            # v54: the change of home (app/launch/home_switch.py): its record is the home block's ``switch``. The 常用路径 page and the launch
+            # move with the home only once the Bridge restarted in it, and the new Bridge pushes everything.
+            "home_check": (HOME,), "home_set": (HOME,), "home_switch_cancel": (HOME,),
+            # v55: a snapshot's text for the page's 历史, in the ``home_files`` item alone.
+            "home_snapshot_peek": (),
+            # v57: the owner's additions to the roles' rules, the ``home_files`` item's ``roles`` alone.
+            "role_rule_save": (), "role_rule_reset": (), "role_rule_restore": ()}
+HOME_FILES_WHATS = ("home_file_save", "home_file_restore", "repo_rules_peek", "home_snapshot_peek",
+                    "role_rule_save", "role_rule_reset", "role_rule_restore")  # Their ack waits for ``home_files``.
+
+
+def parts_of(payload):
+    """The parts a ``settings`` operation's ``payload`` changes (PARTS_OF), None when that is not known (every part waited for)."""
+    what = payload.get("what") if isinstance(payload, dict) else None
+    found = PARTS_OF.get(what) if isinstance(what, str) else None
+    return frozenset(found) if found is not None else None
+
+
+def assist_current(settings) -> str:
+    """辅助模型's Harness row's current option under ``settings`` (app/assist.py ``current``)."""
+    from covey.app import assist
+    return assist.current(settings)
+
+
+def page_ops(state_dir=None) -> list:
+    """The page's operations this Covey does (``ops``, v34): core/web_sync.py KINDS, ``upgrade`` (v39) only with an upgrader set up
+    for the bot of ``state_dir`` (app/panels/self_upgrade.py config), so a page draws 版本与更新 only then; ``quota_refresh`` (v42) only
+    with a quota source to read (app/panels/quota_watch.py ``wanted``), so a page draws 账号与额度 only then; ``schedule_save`` and ``schedule_remove`` (v48) unless
+    COVEY_SCHEDULES or the butler (who routes each of their turns) is off, so a page draws 周期任务 only then."""
+    from covey.core import butler, schedules
+
+    return [kind for kind in web_sync.KINDS if (kind != "upgrade" or self_upgrade.config(state_dir=state_dir) is not None)
+            and (kind != "quota_refresh" or quota_watch.wanted())
+            and (kind not in ("schedule_save", "schedule_remove") or (schedules.enabled() and butler.enabled()))]
+
+
+# -- 仓库 (data contract v43 ``repos``): the repository map and the worktrees ---------------------------------------------------
+
+NOTE_MAX, NAME_MAX = 200, 64  # core/web_sync.py's check of the payloads (the server's reposSettingsError) is the same (PRUNE_MAX too).
+PATH_SIZE = 80  # Characters of a path the page gets: its tail (cards/workspace_manager.py ``tail``).
+WORKTREE_CACHE = 30.0  # Seconds the scan is kept (the settings are pushed more often than worktrees come and go).
+SLOW_BUILD = 1.0  # Seconds past which a build of the item says where its time went (``snapshot``), one line.
+# A build waits this long for its parts (each in a thread of its own); one still reading then (a read on the network disk can hang for
+# minutes) is shown as it was last built and goes on by itself: one at a time a part (``running``), and its late result moves ``stamps``.
+PART_SECONDS = 3.0
+# T1001: how long a build waits for a part built before that it is not for (``need``): one that reads in time is current, a slow one
+# (设备 read for minutes on the live page) no longer holds the push before a setting's ack, or the settings' lock, for PART_SECONDS.
+PART_GRACE = 0.3
+SLOW_PART = "数据加载较慢，请稍后再查看"
+DIR_SECONDS = 5  # The check of a directory added as a repository.
+NOT_CHANGED = "没有改动"
+
+
+def clean_line(text, limit) -> str:
+    """``text`` on one line (white space collapsed), at most ``limit`` characters."""
+    return " ".join(str(text).split())[:limit]
+
+
+def _update_settings(state_dir, changes) -> None:
+    """core/butler_settings.py ``update`` of ``changes``; ValueError (the page's receipt) when the settings file is there
+    and cannot be read now: nothing written, never the defaults over it (W1-F)."""
+    try:
+        butler_settings.update(state_dir, **changes)
+    except Unreadable:
+        raise ValueError(butler_settings.UNREADABLE) from None
+
+
+def edit_repos(state_dir, home, change) -> str:
+    """One change of the repository map: ``change(repos)`` returns (the repos now, the receipt) or raises ValueError. It is
+    core/repomap.py ``update``'s, the map's one writer (its file lock, the keys and entries a newer release wrote kept as they
+    were); a deployment without repos.json starts from the old workspace list (``derived_repos``, with the butler's 用途) and
+    this is where the file is made; one that cannot be read is never written over. Then ``repos.md`` (``render``), so the next
+    turn reads the map as it is now."""
+    receipt = []
+
+    def apply(repos):
+        repos, said = change(repos)
+        receipt.append(said)
+        return repos
+    try:
+        repomap.update(state_dir, apply, start=lambda: derived_repos(state_dir, home))
+    except repomap.Unreadable as exc:
+        raise ValueError(("常用路径配置格式异常，" if str(exc) == "format" else "常用路径配置读取失败，")
+                         + NOT_CHANGED) from None
+    except OSError:
+        raise ValueError("常用路径配置写入失败，" + NOT_CHANGED) from None
+    repomap.render(state_dir, home)  # None when it cannot be written: the map is changed, the next turn's render tries again.
+    return receipt[0]
+
+
+def checked_directory(text, timeout=DIR_SECONDS):
+    """(the directory as resolved, whether it holds ``.git``) of the absolute path ``text``, asked for at most ``timeout`` seconds so a
+    slow disk holds up this call alone; ValueError says why not (no absolute path, no such directory, no answer in time). A directory
+    without ``.git`` is one too: the 常用路径 page adds it as a 目录 (``kind`` dir)."""
+    path = Path(text.strip())
+    if not path.is_absolute():
+        raise ValueError("请填写目录的绝对路径，例如 /home/me/project")
+    found = {}
+
+    def check():
+        try:
+            resolved = path.resolve()
+            found["path"] = resolved if resolved.is_dir() else None
+            found["git"] = found["path"] is not None and (resolved / ".git").exists()
+        except OSError:
+            found["path"], found["git"] = None, False
+
+    worker = threading.Thread(target=check, name="repo-add", daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if "git" not in found:
+        raise ValueError(f"目录 {timeout:g} 秒内没有答复，请稍后重试")
+    if found["path"] is None:
+        raise ValueError(f"目录不存在：{path}")
+    return found["path"], found["git"]
+
+
+README_RULES = ("README.md",)  # A 目录's rules when it has no AGENTS.md or CLAUDE.md but a README.md (e.g. a scripts folder).
+
+
+def dir_rules(directory) -> tuple:
+    """The ``rules`` a 目录 added here gets: README.md when that is its only guide, else the default (AGENTS.md, then CLAUDE.md)."""
+    try:
+        if not any((Path(directory) / name).is_file() for name in ("AGENTS.md", "CLAUDE.md")) and (Path(directory) / "README.md").is_file():
+            return README_RULES
+    except OSError:
+        pass
+    return repomap.Repo.__dataclass_fields__["rules"].default
+
+
+def device_target(text, device=""):
+    """(alias, the absolute path on it) of what the page asked to add on a device: ``device`` with an absolute path, or a path typed
+    ``<别名>:/abs``; ('', '') for a path of this machine. ValueError: a device's path that is not absolute, an alias not listed."""
+    from covey.core import devices
+    text = str(text or "").strip()
+    if device:
+        if not devices.ALIAS.match(str(device)):
+            raise ValueError("设备名不对")
+        if not text.startswith("/"):
+            raise ValueError(f"请填写设备 {device} 上的绝对路径，例如 /home/me/project")
+        return str(device), devices.normalize_remote(text)
+    alias, where = repomap.device_path(text)
+    if not alias and devices.device_shaped(text):
+        raise ValueError("设备上的路径要写成 设备名:/绝对路径")
+    return alias, where
+
+
+def add_repo(state_dir, home, text, name="", note="", device="") -> str:
+    """repos_add: the directory ``text`` into the map as ``name`` (the directory's name by default, then ``<名字>-<设备>``, -2, -3 on a
+    clash; a ``name`` given that is taken is refused), with ``note``. On this machine an existing absolute directory: a 仓库 (``kind``
+    git) when it holds ``.git``, else a 目录 (``dir``, written in place, its rules README.md when that is its only guide). On a device
+    (``device``, or the path typed ``<别名>:/abs``) the device is asked (core/devices.py ``inspect_dir``, DIR_SECONDS) and the entry
+    is ``<别名>:/abs``, written in place. One already in the map by its path changes nothing. The receipt."""
+    from covey.core import devices
+    alias, where = device_target(text, device)
+    if alias:
+        if not devices.enabled():
+            raise ValueError("尚未开启多设备功能，无法添加远端路径")
+        state, kind, why = devices.inspect_dir(state_dir, alias, where, timeout=DIR_SECONDS)
+        if state != "ok":
+            raise ValueError(why or f"设备 {alias} 上查不了 {where}")
+        path, base, rules = f"{alias}:{where}", (where.rstrip("/").rpartition("/")[2] or "dir"), None
+    else:
+        resolved, git = checked_directory(text)  # Before the lock: a slow disk waits here.
+        path, base, kind = str(resolved), resolved.name or "repo", "git" if git else "dir"
+        rules = None if git else dir_rules(resolved)
+    name, note = clean_line(name, NAME_MAX), clean_line(note, NOTE_MAX)
+    if "/" in name:
+        raise ValueError("名字里不能有 /")
+    word = repomap.KIND_WORDS.get(kind, "仓库")
+
+    def change(repos):
+        same = next((repo for repo in repos if repo.path.rstrip("/") == path.rstrip("/")), None)
+        if same is not None:
+            return repos, f"这个路径已在常用路径里：{same.name}"
+        taken = {repo.name for repo in repos}
+        if name:
+            if name in taken:
+                raise ValueError(f"已经有叫 {name} 的常用路径")
+            chosen = name
+        else:
+            stem = base[:NAME_MAX - 3]
+            chosen, number = stem, 2
+            if alias and chosen in taken:
+                chosen = f"{stem}-{alias}"[:NAME_MAX - 3]
+                stem = chosen
+            while chosen in taken:
+                chosen, number = f"{stem}-{number}", number + 1
+        mode = "worktree" if not alias and kind == "git" and any(repo.write_mode == "worktree" for repo in repos) and not any(
+            repo.write_mode == "inplace" and not repo.device and repo.kind == "git" for repo in repos) else "inplace"
+        added = repomap.Repo(name=chosen, path=path, note=note, write_mode=mode, added_by="owner", kind=kind, device=alias,
+                             **({"rules": rules} if rules else {}))
+        return [*repos, added], f"已加入常用路径：{chosen}（{('设备 ' + alias + ' 上的') if alias else ''}{word}）"
+
+    return edit_repos(state_dir, home, change)
+
+
+def set_repo(state_dir, home, name, *, note=None, status=None, write_mode=None) -> str:
+    """repos_set: ``note``, ``status`` (repomap.STATUSES) and ``write_mode`` (repomap.WRITE_MODES) of the repository ``name``, those given. The receipt."""
+    if status is not None and status not in repomap.STATUSES:
+        raise ValueError("状态要是 active、readonly 或 frozen")
+    if write_mode is not None and write_mode not in repomap.WRITE_MODES:
+        raise ValueError("写法要是 worktree 或 inplace")
+    if note is None and status is None and write_mode is None:
+        raise ValueError("没有要改的项")
+
+    def change(repos):
+        index = next((i for i, repo in enumerate(repos) if repo.name == name), None)
+        if index is None:
+            raise ValueError(f"没有叫 {name} 的常用路径")
+        if write_mode == "worktree" and (repos[index].kind == "dir" or repos[index].device):
+            raise ValueError("目录和设备上的路径只能原地改")
+        fields = {key: value for key, value in (("note", None if note is None else clean_line(note, NOTE_MAX)),
+                                                ("status", status), ("write_mode", write_mode)) if value is not None}
+        # What the owner sets here is the value from now on, not one of a newer release's this one could not read (repomap.to_json).
+        repos[index] = dataclasses.replace(repos[index], **fields, extra={k: v for k, v in repos[index].extra.items() if k not in fields})
+        words = {"note": "用途", "status": "状态", "write_mode": "写入方式"}
+        return repos, f"已改 {name}：" + "、".join(words[key] for key in fields)
+
+    return edit_repos(state_dir, home, change)
+
+
+def remove_repo(state_dir, home, name) -> str:
+    """repos_remove: the repository ``name`` out of the map; the directory stays. The receipt."""
+    def change(repos):
+        if not any(repo.name == name for repo in repos):
+            raise ValueError(f"没有叫 {name} 的常用路径")
+        return [repo for repo in repos if repo.name != name], f"已从常用路径去掉 {name}，目录没有动"
+
+    return edit_repos(state_dir, home, change)
+
+
+def forget_repos(state_dir, home, pairs) -> None:
+    """The old 移除 of a workspace, mirrored: the repositories of the map that are one of ``pairs`` ((name, path) of what was removed)
+    out of it. Only when repos.json exists (the old calls make no file); a failure is the caller's to say."""
+    if not repomap.path(state_dir).exists() or not pairs:
+        return
+
+    def change(repos):
+        kept = [repo for repo in repos if (repo.name, repo.path) not in pairs]
+        return kept, ""
+
+    edit_repos(state_dir, home, change)
+
+
+def live_counts(state_dir, repos) -> dict:
+    """{repository name: topics running with a workdir in it}, from the running jobs' records (core/jobs.py ``running_job_records``:
+    only those are read, no lock); 0 for all when they cannot be read."""
+    try:
+        records = running_job_records(Path(state_dir))[:500]
+    except Exception:  # noqa: BLE001 - a count the page can do without
+        return {}
+    pairs = {(str(record.get("workdir") or ""), str(record.get("topic_id") or record.get("key") or "")) for record in records}
+    return {repo.name: len({topic for workdir, topic in pairs if workdir == repo.path.rstrip("/")
+                            or workdir.startswith(repo.path.rstrip("/") + "/")}) for repo in repos}
+
+
+def prune_worktrees(paths) -> str:
+    """worktrees_prune: exactly the worktrees ``paths`` name (absolute, or under worktree_root() as the page's ``tail``), one by one
+    through app/worktrees.py ``remove_worktree``; nothing else is touched, not a directory around one, not a branch. The receipt
+    lists them and each one's result; with none removed it is a refusal (ValueError)."""
+    root = worktrees.worktree_root()
+    lines, removed = [], 0
+    for text in dict.fromkeys(paths):
+        try:
+            target = worktree_target(root, text)
+        except ValueError as exc:
+            lines.append(f"- {tail(str(text), PATH_SIZE)}：{exc}")
+            continue
+        why = remove_worktree(target)
+        removed += not why
+        lines.append(f"- {tail(str(target), PATH_SIZE)}：" + ("已删除" if not why else "没删，" + why))
+    receipt = f"要删 {len(lines)} 个 worktree，删掉 {removed} 个：\n" + "\n".join(lines)
+    if not removed:
+        raise ValueError(receipt)
+    return receipt
+
+
+class WebSettings:
+    """The 设置 card's tabs for the page (``snapshot``) and the page's changes (``change``). ``env``: app/butler/butler_env.py ButlerEnv, whose
+    ``settings`` is the 设置 card (app/panels/settings_hub.py SettingsHub: its panels draw and write)."""
+
+    def __init__(self, env) -> None:
+        self.env = env
+        self.node_aliases = None  # ((state dir, registry mtime), aliases) of node_files.
+        self.worktrees = None  # (when, state dir, the page) of the last worktree scan (WORKTREE_CACHE).
+        self.scan_lock, self.scanning = threading.Lock(), False  # A scan of the worktrees in its own thread (``worktree_view``).
+        self.worktree_gen = 0  # Moved by a scan that found something new and by a prune: a source of ``stamps`` and of 常用路径's.
+        self.built = {}  # part -> (its key, its data): each part of ``snapshot`` as last built (``part_key``).
+        self.running = {}  # part -> its build's thread while it reads past a build's PART_SECONDS (``snapshot``).
+        self.late_gen = 0  # Moved by a part built after its build had gone on without it: a source of ``stamps``.
+        self.read_lock = threading.Lock()  # The parts built side by side read the butler's settings and the model choices once.
+        # The home (v52): its files read again only when they moved (core/home_files.py Reader), shared with the home_files item;
+        # the stamps of its files (``home_stamps``: (monotonic when, the home, stamps)) and whether a look at them is under way;
+        # ``home_gen`` moved by each write of the page's to them or to home.json; the repositories' previews (repo_rules_peek); the
+        # last save's or restore's outcome (the home_files item's ``result``); the snapshots' texts the 历史 compares (v55).
+        self.reader = home_files.Reader()
+        self.home_lock, self.home_seen, self.home_looking, self.home_gen = threading.Lock(), None, False, 0
+        self.peeks, self.home_result, self.shots = {}, None, {}
+
+    @property
+    def hub(self):
+        return getattr(self.env, "settings", None)
+
+    def apps(self) -> dict:
+        """The Bridge's Harness apps by name ({} without them)."""
+        return getattr(getattr(self.env, "topics", None), "apps", {}) or {}
+
+    def context(self):
+        """The Bridge's default Harness's context (state_dir, profile, default_workdir), as a panel's click gets one."""
+        topics = self.env.topics
+        apps = getattr(topics, "apps", {}) or {}
+        app = apps.get(getattr(topics, "default", "")) or next(iter(apps.values()), None)
+        base = getattr(getattr(app, "harness", None), "context", None)
+        return SimpleNamespace(state_dir=Path(self.env.state_dir), profile=getattr(base, "profile", None) or self.env.profile,
+                               default_workdir=getattr(base, "default_workdir", None))
+
+    def sources(self, ctx) -> list:
+        """Every path the page's settings read their state from, all tabs together (``tab_sources``), each once, in the tabs' order:
+        what ``stamps`` stats each second. A directory stands for the records in it (a group, a 代答 contact, a launch form: every
+        write there is a rename, which moves the directory's mtime), so a tab never lists a folder's files one by one."""
+        found = []
+        for paths in self.tab_sources(ctx).values():
+            found.extend(path for path in paths if path not in found)
+        return found
+
+    def tab_sources(self, ctx) -> dict:
+        """{tab: [path]}: the state a tab of ``snapshot`` reads (``CONFIG`` also the 新话题 choices the page's chat box takes, ``launch``),
+        fixed paths only: nothing is listed or read here, so ``stamps`` stays a few stats. 设备's per-node files come from the
+        registry (read again only when its mtime moved)."""
+        from covey.app.web.web_panels import checks_path, joins_path
+        from covey.core import devices, nodes, proxy as proxy_records
+        from covey.core.workspaces import config_path
+        state = Path(ctx.state_dir)
+        return {
+            # 管家 and 新话题 rows, 辅助模型 (its record), the model choices (the launch card's forms, last launches, the model menu's
+            # cache, the recent selections) and what the 工作区 names list reads; this bot's upgrader (``ops``' ``upgrade``, page_ops).
+            CONFIG: [butler_settings.path(state), assist_records.path(state), config_path(state), state / "launch-defaults.json",
+                     state / "launch-defaults", state / "launch-models", state / "model-settings", state / "model-usage.json",
+                     state / self_upgrade.CONFIG],
+            REPOS: [repomap.path(state), config_path(state), state / "jobs" / ".index",  # The topics that run in a repository.
+                    devices.config_path()],  # The devices a path may be added on.
+            NODES: [nodes.nodes_dir(state) / "registry.json", joins_path(state), *self.node_files(state),
+                    devices.config_path(), checks_path(state), *self.device_files(state)],
+            PROXY_TAB: [proxy_records.proxy_dir(state) / "settings.json", proxy_records.proxy_dir(state) / "contacts",
+                        proxy_records.proxy_dir(state) / "web-login.json"],  # The page's QR login (T1001).
+            # home.json and the change of home's record (v54); the home's own files are ``home_sources``, stamped coarsely (``home_stamps``).
+            HOME: [homes.path(state), switch_records.path(state)],
+        }
+
+    def node_files(self, state) -> list:
+        """The link and latest sample of each node of the registry (the 设备 lines) and its folder of minute rows (the charts, data
+        contract v50: a new day's file moves it; the rows a minute brings come with the latest sample's stamp, ``coarse``): the
+        aliases are read from the registry only when its mtime moved, kept in between (``node_aliases``)."""
+        from covey.core import nodes
+        registry = nodes.nodes_dir(state) / "registry.json"
+        try:
+            stamp = registry.stat().st_mtime_ns
+        except OSError:
+            stamp = 0
+        kept = self.node_aliases
+        if kept is None or kept[0] != (str(state), stamp):
+            kept = self.node_aliases = ((str(state), stamp), [alias for alias in nodes.active(state) if nodes.ALIAS.match(alias)])  # Never raises: read_object.
+        return [nodes.node_dir(state, alias) / name for alias in kept[1] for name in ("link.json", "latest.json", "minutes")]
+
+    @staticmethod
+    def device_files(state) -> list:
+        """The last look and the last 体检 of each device of devices.json (the 设备 rows): its aliases from core/devices.py ``current``,
+        which reads the file again only when it changed; none with devices off or a file that cannot be read."""
+        from covey.core import devices
+        try:
+            config = devices.current()
+        except devices.DeviceConfigError:
+            return []
+        return [devices.device_dir(state, alias) / name for alias in sorted({*config.devices, *config.watched})
+                for name in ("health.json", "profile.json")]
+
+    def stamps(self) -> tuple:
+        """What a change of the settings shows in, read each second (the pass thread, app/web/web_sync.py settings_items): one stat of each
+        path ``sources`` lists, for every tab, so a change of a group, a node, the 代答 or the 新话题 choices moves it as the butler's
+        own settings do. A path's stamp is (mtime_ns, size), 0 for one that is not there; never raises. Three files change all the
+        time while the bot works, and one stamp each per COARSE_SECONDS keeps them from pushing the item every second: the jobs'
+        index (a repository's running topics) and a node's latest sample (``coarse``). The home's own files (on the network disk)
+        last: ``home_stamps``, at most every HOME_SECONDS."""
+        ctx = SimpleNamespace(state_dir=Path(self.env.state_dir), default_workdir=self.workdir())
+        out = [self.stamp(path) for path in self.sources(ctx)]
+        return (*out, self.worktree_gen, self.late_gen, self.home_stamps(ctx))
+
+    def workdir(self):
+        """The home (the default Harness's ``default_workdir``), None when it cannot be told."""
+        try:
+            return self.context().default_workdir
+        except Exception:  # noqa: BLE001 - no home block then
+            return None
+
+    @staticmethod
+    def home_sources(home) -> list:
+        """The home's own files the home block reads (core/home_files.py ``page``): AGENTS.md, CLAUDE.md, .ignore, the mark of a
+        home Covey made and ``.skills`` (a skill two levels down is seen by the full look's build, once a minute)."""
+        home = Path(home)
+        return [home / home_files.AGENTS, home / home_files.CLAUDE, home / home_files.IGNORE, home / homes.SEED_MARK,
+                home / ".skills"]
+
+    def home_stamps(self, ctx, wait=HOME_STAT_SECONDS) -> tuple:
+        """(``home_gen``, the stamps of ``home_sources``): the home is on the network disk, so its files are stat'ed at most every
+        HOME_SECONDS, in a thread of their own waited for ``wait`` seconds; one slower than that keeps this round's stamps as they
+        were and brings its own when it ends (the next round has them). Never raises."""
+        home = getattr(ctx, "default_workdir", None)
+        if not home:
+            return (self.home_gen,)
+        home, clock = str(home), time.monotonic()
+        with self.home_lock:
+            kept = self.home_seen if self.home_seen is not None and self.home_seen[1] == home else None
+            if (kept is not None and 0 <= clock - kept[0] < HOME_SECONDS) or self.home_looking:
+                return (self.home_gen, *(kept[2] if kept else ()))
+            self.home_looking = True
+        done = threading.Event()
+
+        def look():
+            found = None
+            try:
+                found = tuple(self.stamp(path) for path in self.home_sources(home))  # ``stamp`` never raises.
+            finally:
+                with self.home_lock:
+                    self.home_looking = False
+                    if found is not None:
+                        self.home_seen = (time.monotonic(), home, found)
+                done.set()
+        threading.Thread(target=look, name="web-settings-home-stamps", daemon=True).start()
+        done.wait(wait)
+        with self.home_lock:
+            kept = self.home_seen if self.home_seen is not None and self.home_seen[1] == home else None
+            return (self.home_gen, *(kept[2] if kept else ()))
+
+    def home_moved(self) -> None:
+        """A write of the page's to the home's files or home.json: the home block and the home_files item are built again."""
+        with self.home_lock:
+            self.home_gen += 1
+            self.home_seen = None
+
+    @classmethod
+    def stamp(cls, path):
+        """One path's stamp as ``stamps`` has it: (mtime_ns, size), the minute for one that changes all the time (``coarse``), 0 when
+        it is not there."""
+        try:
+            stat = path.stat()
+        except OSError:
+            return 0
+        return stat.st_mtime_ns // (COARSE_SECONDS * 10 ** 9) if cls.coarse(path) else (stat.st_mtime_ns, stat.st_size)
+
+    @staticmethod
+    def coarse(path) -> bool:
+        return path.name == "latest.json" or path.parts[-2:] == ("jobs", ".index")
+
+    def part_sources(self, ctx) -> dict:
+        """{part: [path]}: the files each part of ``snapshot`` reads (``tab_sources``): 代答 also the model choices (配置's), the
+        page's chat box's ``launch`` and the old 工作区 page also 常用路径's (the workspaces, the devices)."""
+        tabs = self.tab_sources(ctx)
+        both = [*tabs[CONFIG], *tabs[REPOS]]
+        return {**tabs, PROXY_TAB: [*tabs[PROXY_TAB], *tabs[CONFIG]], "launch": both, WORKSPACE: both}
+
+    def part_key(self, ctx, part, chat, sources) -> tuple:
+        """What a part was built from: the state directory, the chat, its sources' stamps (``sources``: part_sources) and, for
+        常用路径, the worktrees' scan (``worktree_gen``)."""
+        stamps = tuple(self.stamp(path) for path in sources.get(part, ()))
+        return (str(ctx.state_dir), chat, stamps, self.worktree_gen if part == REPOS else 0,
+                self.home_stamps(ctx) if part == HOME else 0)
+
+    # -- the snapshot ------------------------------------------------------------------------------------------------------------
+
+    def snapshot(self, chat, now=None, fresh=True, background=False, wait=PART_SECONDS, need=None) -> dict:
+        """The item's data: {tabs: [{key, label}], feishu, <tab key>: what it shows}. ``fresh``: every part built again (a full look; a
+        caller that wants the settings as they are now); else only the parts whose files moved since they were built (``part_key``),
+        the others as they were. ``background``: the worktrees, once scanned, are scanned again in a thread of their own
+        (``worktree_view``), not in this build. The parts are built side by side, each in a thread of its own, waited for ``wait``
+        seconds in all: one still reading then is shown as last built (SLOW_PART before it ever was) and is not built again while its
+        thread lives; when it ends it keeps what it read and moves ``stamps`` (``late_gen``), so the next push has it. ``need``
+        (T1001): the parts this build is for (``parts_of`` an operation's, or none for a look of the pass thread); a part built before
+        that is not among them is waited for PART_GRACE at most, else shown as last built and pushed again once it is read. None:
+        every part waited for ``wait``, as before."""
+        now = time.time() if now is None else now
+        began = time.monotonic()
+        ctx = self.context()
+        tabs = web_tabs(ctx.state_dir)
+        labels = {**LABELS, **PAGE_LABELS, PROXY_TAB: PROXY_LABEL}
+        tabs = [*tabs, *([PROXY_TAB] if self.proxy_panel() is not None else [])]
+        # ``ops``: the page's operations this Covey does (core/web_sync.py KINDS, data contract v34), so a page shows a button only
+        # for what is done (收尾、停止 of a project, 不对 on a memory line) and an older Covey's page stays as it was. ``contract``: the
+        # data contract version this Covey speaks (core/web_sync.py CONTRACT_VERSION), so a page knows which Covey it shows.
+        data = {"tabs": [{"key": tab, "label": labels[tab]} for tab in tabs], "feishu": self.feishu(), "ops": page_ops(ctx.state_dir),
+                "contract": web_sync.CONTRACT_VERSION}
+        read = {}  # What the parts built now share: the butler's settings and the model choices, read once.
+
+        def shared(name, load):
+            with self.read_lock:
+                if name not in read:
+                    read[name] = load()
+                return read[name]
+
+        def settings():
+            return shared("settings", lambda: butler_harness.drawn(butler_settings.load(ctx.state_dir), self.apps()))  # Never saved.
+
+        def choices():
+            return shared("choices", lambda: self.choices(ctx))
+        build = {"launch": lambda: web_launch.catalog(self.env, ctx, chat),  # 开新话题's choices for the page's chat box (v17), not a tab.
+                 CONFIG: lambda: self.config(ctx, settings(), choices(), chat),
+                 REPOS: lambda: self.repos(ctx, now, background),
+                 NODES: lambda: self.nodes(ctx),
+                 PROXY_TAB: lambda: web_panels.proxy_tab(ctx, self.proxy_panel(), row, LIMIT),
+                 # The old 工作区 page, for a page that still draws it (v43: ``repos`` is the tab now). Old contract R2: retire when every
+                 # page in use says ``contract`` 43 or newer (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告), with change_workspace_* below.
+                 WORKSPACE: lambda: self.workspaces(ctx, settings()),
+                 HOME: lambda: self.home(ctx)}  # The home block (v52), no tab.
+        sources = self.part_sources(ctx)
+        done = threading.Event()  # Set once this build has gone on: a part that ends after it is late.
+        found, took = {}, {}
+
+        def one(part):
+            start = time.monotonic()
+            try:
+                key = self.part_key(ctx, part, chat, sources)
+                kept = self.built.get(part)
+                if not fresh and kept is not None and kept[0] == key:
+                    found[part] = kept[1]
+                    return
+                try:
+                    made = build[part]()
+                except Exception as exc:  # noqa: BLE001 - one part that cannot be read leaves the others
+                    self.env.runtime.log(f"web settings tab {part} unreadable: {type(exc).__name__}")
+                    self.built.pop(part, None)  # Built again next time.
+                    found[part] = None
+                    return
+                self.built[part] = (key, made)
+                found[part] = made
+                took[part] = f"{part}={(time.monotonic() - start) * 1000:.0f}ms"
+            finally:
+                with self.read_lock:
+                    if self.running.get(part) is threading.current_thread():
+                        del self.running[part]
+                    if done.is_set():  # It ended after its build: the next push has what it read.
+                        self.late_gen += 1
+                        self.env.runtime.log(f"web settings tab {part} came back after {time.monotonic() - start:.0f} s")
+        started = []
+        for part in ("launch", *tabs, WORKSPACE, HOME):
+            with self.read_lock:
+                busy = self.running.get(part)
+            if busy is not None and busy.is_alive():
+                continue  # Still reading from an earlier build: shown as it was.
+            worker = threading.Thread(target=one, args=(part,), name=f"web-settings-{part}", daemon=True)
+            with self.read_lock:
+                self.running[part] = worker
+            worker.start()
+            started.append((part, worker))
+        deadline = began + wait
+        grace = began + min(wait, PART_GRACE)
+        waited = set()
+        for part, worker in started:
+            if need is not None and part not in need and part in self.built:
+                # Not what this build is for: a moment (PART_GRACE), then as last built, pushed again once it is read (late_gen).
+                worker.join(max(0.0, grace - time.monotonic()))
+                continue
+            waited.add(part)
+            worker.join(max(0.0, deadline - time.monotonic()))
+        with self.read_lock:
+            done.set()
+            late = [part for part in ("launch", *tabs, WORKSPACE, HOME) if part not in found
+                    and (part in waited or need is None)]
+        for part in ("launch", *tabs, WORKSPACE, HOME):
+            if part in found and found[part] is not None:
+                data[part] = found[part]
+            elif part in found:  # Could not be read.
+                if part != "launch":
+                    data[part] = {"error": "这一页现在读不出来，请到飞书设置卡上看"}
+            else:  # Still reading: as it was last built.
+                kept = self.built.get(part)
+                if kept is not None:
+                    data[part] = kept[1]
+                elif part != "launch":
+                    data[part] = {"error": SLOW_PART}
+        if late:
+            self.env.runtime.log(f"web settings tabs {' '.join(late)} still reading after {wait:g} s: shown as last built")
+        spent = time.monotonic() - began
+        if spent >= SLOW_BUILD:
+            words = [took[part] for part in ("launch", *tabs, WORKSPACE, HOME) if part in took] + [f"{part}=late" for part in late]
+            self.env.runtime.log(f"web settings built in {spent * 1000:.0f}ms: {' '.join(words) or 'nothing new'}")
+        return data
+
+    def home(self, ctx) -> dict:
+        """The home block (v52, SettingsHomePage): core/home_files.py ``page`` of the home (``default_workdir``), its files read
+        through ``reader`` (again only when they moved)."""
+        if not ctx.default_workdir:
+            return {"error": "这个部署没有主目录"}
+        page = home_files.page(ctx.state_dir, homes.home_dir(ctx.default_workdir), self.reader)
+        # v54: the change of home (app/launch/home_switch.py): where it is, and whether this deployment's Manager can make one.
+        page["switch"] = home_switch.view(ctx.state_dir)
+        page["can"] = {**page["can"], "switch": home_switch.can_switch(ctx.state_dir, ctx.default_workdir)}
+        return page
+
+    def warm(self) -> bool:
+        """The home block built once in the background as the Bridge starts (app/web/web_sync.py ``threads``): a part never built is
+        waited for PART_SECONDS by the push before a setting's ack, and the home is on the network disk. Kept as ``snapshot``
+        keeps a part (``built``, the key it was built from); nothing when a build of it is under way. Whether it was built."""
+        if self.hub is None:
+            return False
+        with self.read_lock:
+            busy = self.running.get(HOME)
+            if busy is not None and busy.is_alive():
+                return False
+            self.running[HOME] = threading.current_thread()
+        try:
+            ctx = self.context()
+            key = self.part_key(ctx, HOME, self.owner_chat(), self.part_sources(ctx))
+            self.built[HOME] = (key, self.home(ctx))
+            return True
+        except Exception as exc:  # noqa: BLE001 - the first push builds it then
+            self.env.runtime.log(f"web settings home not warmed: {type(exc).__name__}")
+            return False
+        finally:
+            with self.read_lock:
+                if self.running.get(HOME) is threading.current_thread():
+                    del self.running[HOME]
+
+    def owner_chat(self) -> str:
+        """The owner's chat, as the pushes build the item for it ('' when not known yet)."""
+        try:
+            return str(self.env.runtime.access.owner_chat() or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def home_files(self) -> dict | None:
+        """The ``home_files`` item (v52, HomeFiles: core/home_files.py ``files``): AGENTS.md's text and its owner's part, the
+        snapshots, the log, the repositories' previews, the snapshots' texts asked for (v55), the last save's outcome and the
+        roles' rules (v57, ``roles``: app/memory/rule_layers.py); None without a home."""
+        home = self.workdir()
+        if not home:
+            return None
+        with self.home_lock:
+            peeks, result, shots = dict(self.peeks), self.home_result, dict(self.shots)
+        item = home_files.files(self.env.state_dir, homes.home_dir(home), self.reader, peeks, result, shots)
+        agents = item.get("agents") or {}
+        text = agents.get("text") if agents and not agents.get("error") else None
+        agent, butler_agent = self.agent_names()
+        try:
+            item["roles"] = rule_layers.roles(self.env.state_dir, agents=text, own=agents.get("own") if text is not None else None,
+                                              agent=agent, butler_agent=butler_agent)
+        except Exception:  # noqa: BLE001 - the home's files are pushed without it
+            pass
+        return item
+
+    def agent_names(self) -> tuple[str, str]:
+        """(a topic's and a lead's, the butler's) Harness as the rules call it (its spec's ``prompt_agent_name``); Claude Code
+        when not known."""
+        def name(app):
+            return str(getattr(getattr(getattr(app, "harness", None), "spec", None), "prompt_agent_name", "") or "")
+        apps = self.apps()
+        default = apps.get(getattr(getattr(self.env, "topics", None), "default", "")) or next(iter(apps.values()), None)
+        try:
+            _, butler_app = butler_harness.chosen(self.env.state_dir, apps)
+        except Exception:  # noqa: BLE001
+            butler_app = None
+        topic = name(default) or "Claude Code"
+        return topic, name(butler_app) or topic
+
+    def role_stamps(self) -> tuple:
+        """What the ``home_files`` item's ``roles`` is read from: the additions, their kept copies and the memory's rev."""
+        state = Path(self.env.state_dir)
+        return tuple(self.stamp(path) for path in (*(role_rules.path(state, role) for role in role_rules.ROLES),
+                                                     state / role_rules.FOLDER / role_rules.HISTORY, memstore.rev_path(state)))
+
+    def home_files_stamps(self) -> tuple:
+        """What the ``home_files`` item is built from: the home's stamps (``home_stamps``, coarse), log.jsonl's, the previews, the
+        snapshots' texts asked for and the last outcome. Never raises."""
+        state = Path(self.env.state_dir)
+        ctx = SimpleNamespace(state_dir=state, default_workdir=self.workdir())
+        home = self.home_stamps(ctx)
+        with self.home_lock:
+            peeks = tuple((name, peek.get("sha"), peek.get("at")) for name, peek in self.peeks.items())
+            shots = tuple((key, shot.get("sha")) for key, shot in self.shots.items())
+            result = dict(self.home_result or {})
+        return (home, self.stamp(state / home_files.FOLDER / home_files.LOG), peeks, shots, result.get("op"), result.get("at"),
+                self.role_stamps())
+
+    def feishu(self) -> str:
+        app_id = str(getattr(self.env.runtime.access, "app_id", "") or "")
+        return APPLINK + app_id if app_id else ""
+
+    def choices(self, ctx):
+        from covey.app.launch_models import available_models
+        return available_models(self.env.topics, ctx)
+
+    def panel(self):
+        return self.hub.panel(TOPIC)
+
+    def proxy_panel(self):
+        """The 代答 card's panel (app/proxy/proxy_panel.py) when this deployment has a sender, else None."""
+        from covey.app.proxy.proxy_send import available
+        if not available():
+            return None
+        try:
+            return self.hub.panel(PROXY)
+        except KeyError:
+            return None
+
+    def usage(self, now=None) -> dict:
+        """本周用量 as the bot menu's card counts it (app/panels/weekly_usage.py ``summarize`` over the job records of the window), for the
+        page's own 本周用量 (the page summed its pushed turns, 8.41B against the card's 9.43B); ``history`` (v26): the same count by
+        local day and the page's ranges, for its 用量 page (weekly_usage.py ``history``)."""
+        from covey.app.panels import weekly_usage
+        from covey.core.jobs import select_job_records
+        now = time.time() if now is None else now
+        since = now - weekly_usage.WINDOW_DAYS * 86400
+        titles = {name: harness.spec.title for name, harness in (getattr(self.env.topics, "harnesses", {}) or {}).items()}
+        records = select_job_records(Path(self.env.state_dir), lambda r: (weekly_usage.created_at(r) or 0) >= since)
+        found = weekly_usage.summarize(records, now, titles)
+        return {**found, "outcomes": dict(found["outcomes"]), "ended": dict(found["ended"]), "at": now,
+                "history": weekly_usage.history(Path(self.env.state_dir), now, titles)}
+
+    def usage_detail(self, now=None) -> dict:
+        """用量明细 (data contract v51) for the 用量 page: the same days as ``usage``'s ``history`` (weekly_usage.py ``history`` with
+        ``detail``), each with its tasks by topic and by model, and the topics, models and projects they point at; no ``spans``, as
+        the page sums whichever days it shows. ``at``: when it was counted."""
+        from covey.app.panels import weekly_usage
+        now = time.time() if now is None else now
+        titles = {name: harness.spec.title for name, harness in (getattr(self.env.topics, "harnesses", {}) or {}).items()}
+        found = weekly_usage.history(Path(self.env.state_dir), now, titles, detail=True)
+        return {"at": now, **{key: found[key] for key in ("days", "first", "topics", "models", "projects")}}
+
+    def config(self, ctx, settings, choices, chat) -> dict:
+        """配置 (v22), as the card's page (cards/butler_panel.py config_page) with every section open: ``topic`` (新话题), ``main``
+        (管家, unless COVEY_BUTLER=0 and projects off; titled 管家和负责人 with COVEY_PROJECTS=1, its ``note`` the card's
+        ROLES_NOTE; no ``lead`` since T982, no ``review`` since 独立复核 was taken out),
+        ``assist`` (辅助模型, always: ``assist``; an older page leaves it out), each with its ``title``; under 更多 (``more``) 子
+        Agent while a default role runs on Claude Code (app/butler/butler_panel.py ``claude_used``), else none; ``summary`` the card's title bar."""
+        on, leads = butler.enabled(), projects.enabled()
+        found = {"summary": cards.config_subtitle(settings, choices, on, leads),
+                 "topic": {"title": cards.SECTIONS[cards.TOPIC_PART], **self.topic(ctx, settings, choices, chat)}}
+        if on or leads:
+            found["main"] = {"title": cards.section_title(cards.BUTLER_PART, on, leads), **self.butler(ctx, settings, choices),
+                             **({"note": cards.ROLES_NOTE} if leads else {})}
+        try:  # 辅助模型: whether the butler is on or not (the background calls run without it).
+            found["assist"] = self.assist(ctx, settings, choices)
+        except Exception as exc:  # noqa: BLE001 - the rest of 配置 goes on
+            self.env.runtime.log(f"web settings assist unreadable: {type(exc).__name__}")
+        # 子 Agent only while a default role runs on Claude Code (T1001: another Harness's owner saw it and it meant nothing to him).
+        sub = self.panel().claude_used(ctx, settings, choices, chat)
+        try:  # What each Harness pick would show, so the page swaps it in at once (T1001); without it the page waits for the push.
+            ahead = self.harness_next(ctx, found, choices, chat)
+        except Exception as exc:  # noqa: BLE001 - the page then waits for the save as before
+            self.env.runtime.log(f"web settings harness_next unreadable: {type(exc).__name__}")
+            ahead = {}
+        return {**found, "more": rows_of([cards.subagent_setting(settings)]) if sub else [],
+                "more_note": cards.SUBAGENT_NOTE if sub else "", "locked": cards.LOCKED if on else "",
+                **({"next": ahead} if ahead else {})}
+
+    def harness_next(self, ctx, found, choices, chat) -> dict:
+        """``next`` (T1001): {section: {Harness option: the section's rows once it is picked}} for 新话题 (``topic``), 管家和负责人
+        (``main``) and 辅助模型 (``assist``), each worked out by the very click handling a save goes through (app/butler/butler_panel.py
+        ``changes``) on a copy of the settings, nothing written; an option that changes nothing or is not offered is left out. A pick
+        of a Harness waited for its save and the push of the new settings (seconds: the push waited on the slowest part); the page
+        now draws these rows the moment the owner picks and takes the pushed ones when they come."""
+        panel = self.panel()
+        saved = butler_settings.load(ctx.state_dir)
+        sections = {"topic": cards.TOPIC_HARNESS, "assist": cards.ASSIST}
+        if "main" in found:
+            sections["main"] = cards.HARNESS
+        offered = None
+        ahead = {}
+        for section, kind in sections.items():
+            rows = found[section]["rows"] if section in found else []
+            head = next((r for r in rows if r["kind"] == kind), None)
+            if head is None:
+                continue
+            picks = {}
+            for option in (o["value"] for o in head["options"]):
+                if option == head["current"]:
+                    continue
+                fields = panel.changes(ctx, {}, {"kind": kind, "option": option}, saved=saved, choices=choices)
+                if not fields:
+                    continue
+                moved = butler_harness.drawn(dataclasses.replace(saved, **fields), self.apps())
+                if section == "topic":
+                    picks[option] = self.topic(ctx, moved, choices, chat)["rows"]
+                elif section == "main":
+                    picks[option] = self.butler(ctx, moved, choices)["rows"]
+                else:
+                    if offered is None:
+                        from covey.app import assist
+                        offered = assist.offered(panel.topics, state=ctx.state_dir)
+                    row = {"options": offered, "current": assist_current(moved), "words": ""}
+                    picks[option] = rows_of(cards.assist_setting_list(moved, choices, LIMIT, row))
+            if picks:
+                ahead[section] = picks
+        return ahead
+
+    def assist(self, ctx, settings, choices=None) -> dict:
+        """配置's 辅助模型 (app/assist.py): its rows as the card's section has them (Harness: 自动, each Harness that answers one
+        question by itself, 不用模型; with a Harness named its 供应商, 模型 and 思考预算; the page may change them with the butler
+        off too), ``note`` the card's line under them, ``words`` what it runs on now, and ``recent`` the
+        background calls' latest outcome, a row a feature (app/assist.py recent: who, ok or the reason's code and words, ms, at;
+        never a word the owner or a model said)."""
+        from covey.app import assist
+        found = self.panel().assist_row(ctx, settings)
+        return {"title": cards.SECTIONS[cards.ASSIST_PART], "note": cards.ASSIST_NOTE, "words": found["words"],
+                "rows": rows_of(cards.assist_setting_list(settings, self.choices(ctx) if choices is None else choices,
+                                                              LIMIT, found)),
+                "recent": assist.recent(ctx.state_dir)}
+
+    def topic(self, ctx, settings, choices, chat) -> dict:
+        """配置's 新话题: its rows (every one the page may change), in the card's two lines."""
+        panel, defaults = self.panel(), settings.topic_defaults
+        found = cards.topic_settings(defaults, choices, panel_rules.workspace_names(ctx.state_dir), LIMIT,
+                                     panel.follows(ctx, defaults, choices, chat), LIMIT, panel.fallback(ctx, defaults, choices, chat),
+                                     butler=butler.enabled())
+        return {"note": cards.TOPIC_NOTE, "rows": rows_of(found)}
+
+    def butler(self, ctx, settings, choices) -> dict:
+        """配置's 管家, its rows as the card's section has them (Harness first, 压缩阈值 where it counts); the page may change
+        them all. ``on`` is always true (an older page drew the retired 私聊顶层的消息's 每条直接开一个话题 by it)."""
+        own = cards.butler_setting_list(settings, choices, LIMIT, panel_rules.workspace_names(ctx.state_dir))
+        return {"on": True, "rows": rows_of(own)}
+
+    def nodes(self, ctx) -> dict:
+        """设备: app/web/web_panels.py ``nodes_tab`` (the card's panel only with COVEY_NODE_LISTEN: adding a node needs its gateway)."""
+        return web_panels.nodes_tab(ctx.state_dir, (getattr(self.hub, "panels", None) or {}).get(NODES))
+
+    def workspaces(self, ctx, settings) -> dict:
+        """工作区: the list in the card's order, each row's tags, path's tail, last use and 用途 (with the butler)."""
+        config = load_config(ctx.state_dir, ctx.default_workdir)
+        status = self.hub.panel(WORKSPACE).status(config)
+        notes = butler.available()
+        items = [{"name": entry["name"], "path": tail(entry["path"], 80),
+                  "tags": [{"text": text, "tone": colour} for text, colour in tag_words(entry, config["default"])],
+                  "used": entry.get("used") or None, "removable": entry["name"] != config["default"],
+                  **({"note": settings.note(entry["name"])} if notes else {})}
+                 for entry in list_entries(config, status)]
+        return {"summary": f"{len(items)} 个工作区", "items": items, "notes": notes,
+                "note": cards.WORKSPACE_NOTE if notes else "", "note_length": NOTE_LENGTH,
+                "missing": len(missing_workspaces(config, status))}
+
+    def repos(self, ctx, now, background=False) -> dict:
+        """仓库 (v43 ``repos``, SettingsReposPage): ``home`` (the tail of the home), the map's repositories (repo_entries: repos.json,
+        or before it exists the old workspace list read only) each with how many topics run in it (``live_counts``), and the worktrees
+        (``worktree_view``). A path is its tail (PATH_SIZE)."""
+        repos, _ = repo_entries(ctx.state_dir, ctx.default_workdir)
+        repos = repos[:200]
+        live = live_counts(ctx.state_dir, [repo for repo in repos if not repo.device])
+        items = [{"name": repo.name, "tail": tail(repomap.device_path(repo.path)[1] if repo.device else repo.path, PATH_SIZE),
+                  "note": repo.note, "status": repo.status, "write_mode": repo.write_mode, "branch": repo.branch, "rules": list(repo.rules),
+                  "kind": repo.kind, "device": repo.device,
+                  **({"last_used": int(repo.last_used)} if repo.last_used else {}), "live_topics": live.get(repo.name, 0)}
+                 for repo in repos]
+        return {"home": {"tail": tail(str(ctx.default_workdir or ""), PATH_SIZE)}, "items": items,
+                "worktrees": self.worktree_view(ctx.state_dir, now, background), "devices": self.path_devices()}
+
+    def worktree_view(self, state_dir, now, background=False) -> dict:
+        """The worktrees (``worktrees_page``) as last scanned, kept WORKTREE_CACHE seconds. Older, or none yet, they are scanned again
+        in this build; with ``background`` and a scan to show they are shown as they were and scanned again in a thread of its own
+        (one at a time, ``rescan``), so a push does not wait seconds on the network disk for them."""
+        with self.scan_lock:
+            kept = self.worktrees
+            mine = kept is not None and kept[1] == str(state_dir)
+            if mine and 0 <= now - kept[0] < WORKTREE_CACHE:
+                return kept[2]
+            if mine and background:
+                if not self.scanning:
+                    self.scanning = True
+                    threading.Thread(target=self.rescan, args=(state_dir, kept[2]), name="web-worktrees", daemon=True).start()
+                return kept[2]
+        found = worktrees_page(state_dir, now)
+        with self.scan_lock:
+            self.worktrees = (now, str(state_dir), found)
+        return found
+
+    def rescan(self, state_dir, before) -> None:
+        """``worktree_view``'s scan in its own thread: kept as the last scan; one that differs from ``before`` moves ``worktree_gen``
+        (a source of ``stamps``), so the next push has it. Never raises."""
+        now = time.time()
+        try:
+            found = worktrees_page(state_dir, now)
+        except Exception as exc:  # noqa: BLE001 - the last scan stays; the next build tries again
+            self.env.runtime.log(f"web settings worktrees not scanned: {type(exc).__name__}")
+            found = None
+        with self.scan_lock:
+            self.scanning = False
+            if found is not None and self.worktrees is not None and self.worktrees[1] == str(state_dir):
+                self.worktrees = (now, str(state_dir), found)
+                if found != before:
+                    self.worktree_gen += 1
+
+    @staticmethod
+    def path_devices() -> list:
+        """The devices a path may be added on (v46 ``devices``): devices.json's with ssh, {alias, title, access}; [] with devices off or a
+        devices.json that cannot be read (the page then adds paths of this machine only)."""
+        from covey.core import devices
+        if not devices.enabled():
+            return []
+        try:
+            found = devices.current().devices
+        except devices.DeviceConfigError:
+            return []
+        return [{"alias": alias, "title": device.title, "access": device.access} for alias, device in sorted(found.items())]
+
+    # -- a change from the page ------------------------------------------------------------------------------------------------
+
+    def change(self, payload, owner, op_id="") -> str:
+        """One change the page asked for (``payload["what"]``, CHANGES); the card's receipt. ValueError says why it was not made.
+        ``op_id``: the page's operation (the ``home_files`` item's ``result`` names it)."""
+        if not owner:
+            raise ValueError(OWNER_ONLY)
+        if self.hub is None:
+            raise ValueError("设置卡不可用")
+        what = str(payload.get("what") or "")
+        if what not in CHANGES:
+            raise ValueError("不认识的设置改动")
+        ctx = self.context()
+        ctx.op_id = str(op_id or "")
+        return getattr(self, "change_" + what)(ctx, payload)
+
+    def apply(self, ctx, kind, value) -> str:
+        """``value`` (a card button's value) through the card's ``changes``, written by ``update``; the card's receipt."""
+        changes = self.panel().changes(ctx, {}, {"kind": kind, **value})
+        if changes is None:
+            raise ValueError(GONE)
+        if not changes:
+            return "没有变化"
+        _update_settings(ctx.state_dir, changes)
+        return panel_rules.saved_notice(kind)
+
+    # Old contract R4 (the refusals below and change_untrust, change_redaction, change_terms, change_group, change_free: rows and
+    # operations of pages drawn before they were taken out): retire each with the page code that still sends it (web/ R3, R4) once
+    # every page in use says a ``contract`` without it (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告); CHANGES and the page's SETTINGS_WHATS go in step.
+    def change_row(self, ctx, payload) -> str:
+        kind, option = str(payload.get("kind") or ""), payload.get("option")
+        if kind in WORKSPACE_KINDS:  # The 工作区 and 运行方式 rows on a page drawn before they were taken out.
+            raise ValueError(WORKSPACE_RETIRED)
+        if kind in REDACTION_KINDS:  # 敏感词脱敏's rows on a page drawn before it was taken out.
+            raise ValueError(REDACTION_RETIRED)
+        if kind in REVIEW_KINDS:  # 独立复核's rows on a page drawn before it was taken out (app/card_actions.py).
+            raise ValueError(REVIEW_RETIRED)
+        if kind in cards.MODE_KINDS:  # 私聊顶层的消息 on a page drawn before it was taken out.
+            raise ValueError(cards.MODE_RETIRED)
+        if kind in cards.LEAD_KINDS:  # 专项负责人's own rows on a page drawn before T982.
+            raise ValueError(cards.LEAD_RETIRED)
+        if kind not in EDITABLE:
+            raise ValueError(READ_ONLY)
+        if not isinstance(option, str):
+            raise ValueError(GONE)
+        if kind in BUTLER_KINDS and not butler.enabled() and not projects.enabled():
+            raise ValueError("管家没开，这一项现在不起作用")
+        return self.apply(ctx, kind, {"option": option})
+
+    def change_untrust(self, ctx, payload) -> str:
+        raise ValueError("记住的工作区已下线：管家开的话题一律直接开工")
+
+    def change_note(self, ctx, payload) -> str:
+        """A workspace's 用途, by the card's 保存用途 (ButlerPanel ``notes``): empty removes it."""
+        name, text = str(payload.get("workspace") or ""), payload.get("note")
+        if not butler.available():
+            raise ValueError("管家没开，没有工作区用途")
+        if name not in panel_rules.workspace_names(ctx.state_dir) or not isinstance(text, str):
+            raise ValueError("没有这个工作区")
+        changes = panel_rules.ButlerPanel.notes(butler_settings.load(ctx.state_dir), {"workspaces": [name]}, {"note_0": text})
+        _update_settings(ctx.state_dir, changes)
+        return panel_rules.SAVED[WORKSPACE]
+
+    def change_redaction(self, ctx, payload) -> str:
+        """敏感词脱敏's two switches, from a page drawn before it was retired: refused."""
+        raise ValueError(REDACTION_RETIRED)
+
+    def change_terms(self, ctx, payload) -> str:
+        """敏感词脱敏's terms, from a page drawn before it was retired: refused."""
+        raise ValueError(REDACTION_RETIRED)
+
+    def change_group(self, ctx, payload) -> str:
+        """停用 / 启用 of a group, from a page drawn before the 群聊 page was taken out (T987): refused."""
+        raise ValueError(GROUPS_RETIRED)
+
+    def change_free(self, ctx, payload) -> str:
+        """A group's 免@, from a page drawn before the 群聊 page was taken out (T987): refused."""
+        raise ValueError(GROUPS_RETIRED)
+
+    # Old contract R2 (the old 工作区 page's 添加、移除、清理 and 保存用途 above): retire when every page in use says ``contract``
+    # 43 or newer (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告), with the WORKSPACE part of snapshot.
+    def change_workspace_add(self, ctx, payload) -> str:
+        """添加 by the path typed (or ``设备别名:路径``), the card's ``add_workspace``: the directory checked for at most 5 seconds. A
+        directory with ``.git`` goes into the repository map as well (v43)."""
+        text = payload.get("path")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("请填写目录的绝对路径")
+        name, added = add_workspace(ctx.state_dir, ctx.default_workdir, text.strip()[:1000])
+        words = f"已添加工作区 {name}" if added else f"该目录已在列表中：{name}"
+        value = str(load_config(ctx.state_dir, ctx.default_workdir)["workspaces"].get(name) or "")
+        if value.startswith("/") and Path(value).joinpath(".git").exists():
+            try:
+                self.mirror_repo(ctx, value, name)
+                words += "，也加进了常用路径" if added else ""
+            except ValueError as exc:  # The workspace list is changed; the map says why it is not.
+                words += f"（常用路径没有加：{exc}）"
+        return words
+
+    def mirror_repo(self, ctx, path, name) -> str:
+        """A workspace's directory into the repository map, as ``name`` when it is free (repos_add); its receipt."""
+        shown = clean_line(name, NAME_MAX)
+        taken = {repo.name for repo in repo_entries(ctx.state_dir, ctx.default_workdir)[0]}
+        return add_repo(ctx.state_dir, ctx.default_workdir, path, name=shown if shown not in taken else "")
+
+    def mirrored_removal(self, ctx, names, config) -> str:
+        """The repositories that were these workspaces (the same name and path) out of the map too, when it exists; '' or a line."""
+        pairs = {(name, str(config["workspaces"].get(name) or "")) for name in names}
+        try:
+            forget_repos(ctx.state_dir, ctx.default_workdir, pairs)
+        except ValueError as exc:
+            return f"（常用路径没有改：{exc}）"
+        return ""
+
+    def change_workspace_remove(self, ctx, payload) -> str:
+        """移除 of one entry (confirmed on the page first): the list only, the directory and the topics on it stay; the map's repository of
+        the same name and path goes too."""
+        name = str(payload.get("workspace") or "")
+        config = load_config(ctx.state_dir, ctx.default_workdir)
+        removed = remove_workspaces(ctx.state_dir, ctx.default_workdir, [name])
+        if not removed:
+            raise ValueError("该工作区已不在列表中")
+        return f"已从列表移除 {name}，磁盘目录未删除" + self.mirrored_removal(ctx, removed, config)
+
+    def change_workspace_prune(self, ctx, payload) -> str:
+        """移除不存在的: every entry whose directory is confirmed gone (never the default, never one that did not answer)."""
+        config = load_config(ctx.state_dir, ctx.default_workdir)
+        removed = remove_workspaces(ctx.state_dir, ctx.default_workdir, missing_workspaces(config))
+        if not removed:
+            return "没有目录不存在的工作区"
+        return f"已从列表移除 {len(removed)} 项，磁盘目录未删除" + self.mirrored_removal(ctx, removed, config)
+
+    @staticmethod
+    def text_of(payload, key, limit, *, need=False):
+        """The text ``payload[key]`` (a string of at most ``limit`` characters), None when it is not given; ValueError when it is not text,
+        too long, or ``need`` and empty."""
+        value = payload.get(key)
+        if value is None and not need:
+            return None
+        if not isinstance(value, str) or len(value) > limit or need and not value.strip():
+            raise ValueError(f"{key} 要是不超过 {limit} 个字的文字" if not need else f"要说明 {key}（最多 {limit} 字）")
+        return value
+
+    def change_repos_set(self, ctx, payload) -> str:
+        """repos_set: a repository's 用途 (``note``), ``status`` and ``write_mode``, those given."""
+        name = self.text_of(payload, "name", NAME_MAX, need=True)
+        note = self.text_of(payload, "note", NOTE_MAX)
+        status, mode = payload.get("status"), payload.get("write_mode")
+        if status is not None and not isinstance(status, str) or mode is not None and not isinstance(mode, str):
+            raise ValueError("status 和 write_mode 要是文字")
+        return set_repo(ctx.state_dir, ctx.default_workdir, name, note=note, status=status, write_mode=mode)
+
+    def change_repos_add(self, ctx, payload) -> str:
+        """repos_add: an existing absolute directory into the map, a 仓库 with ``.git`` and a 目录 without; v46 one on a device (``device``,
+        or the path typed ``<别名>:/abs``)."""
+        path = self.text_of(payload, "path", 500, need=True)
+        return add_repo(ctx.state_dir, ctx.default_workdir, path, name=self.text_of(payload, "name", NAME_MAX) or "",
+                        note=self.text_of(payload, "note", NOTE_MAX) or "", device=self.text_of(payload, "device", 24) or "")
+
+    def change_repos_remove(self, ctx, payload) -> str:
+        """repos_remove: a repository out of the map; its directory stays."""
+        return remove_repo(ctx.state_dir, ctx.default_workdir, self.text_of(payload, "name", NAME_MAX, need=True))
+
+    def change_worktrees_prune(self, ctx, payload) -> str:
+        """worktrees_prune: the worktrees the owner named (``paths``, at most PRUNE_MAX), removed without --force: the receipt lists
+        each and its result; the ones not named are not touched."""
+        paths = payload.get("paths")
+        if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and 0 < len(p) <= 500 for p in paths):
+            raise ValueError("要点名要删的 worktree（paths）")
+        if len(paths) > PRUNE_MAX:
+            raise ValueError(f"一次最多删 {PRUNE_MAX} 个")
+        with self.scan_lock:
+            self.worktrees = None  # The next page is scanned again,
+            self.worktree_gen += 1  # and built again.
+        return prune_worktrees(paths)
+
+    def nodes_panel(self):
+        from covey.core import nodes
+        if not nodes.enabled():
+            raise ValueError("这个部署没有开设备（COVEY_NODE_LISTEN）")
+        return self.hub.panel(NODES)
+
+    def change_node_add(self, ctx, payload) -> str:
+        return web_panels.node_add(ctx, self.nodes_panel(), payload)
+
+    def change_node_remove(self, ctx, payload) -> str:
+        return web_panels.node_remove(ctx, self.nodes_panel(), payload)
+
+    def change_device_add(self, ctx, payload) -> str:
+        return web_panels.device_add(ctx, payload)
+
+    def change_device_set(self, ctx, payload) -> str:
+        return web_panels.device_set(ctx, payload)
+
+    def change_device_remove(self, ctx, payload) -> str:
+        return web_panels.device_remove(ctx, (getattr(self.hub, "panels", None) or {}).get(NODES), payload)
+
+    def change_device_check(self, ctx, payload) -> str:
+        return web_panels.device_check(ctx, payload)
+
+    def change_refresh(self, ctx, payload) -> str:
+        """刷新: nothing changes; the settings are pushed again now (app/web/web_sync.py makes them due after any settings op)."""
+        return "已刷新"
+
+    def change_proxy(self, ctx, payload) -> str:
+        panel = self.proxy_panel()
+        if panel is None:
+            raise ValueError("这个部署没有代答")
+        return web_panels.proxy_change(ctx, panel, payload)
+
+    # -- the home (data contract v52) ------------------------------------------------------------------------------------------
+
+    def home_of(self, ctx) -> Path:
+        if not ctx.default_workdir:
+            raise ValueError("这个部署没有主目录")
+        return homes.home_dir(ctx.default_workdir)
+
+    def change_home_config(self, ctx, payload) -> str:
+        """home_config: home.json's templates, its cache switch and run scope, those given, each checked (core/home_files.py
+        ``check_config``); a taken-over home without home.json gets one. Only the topics' outputs follow it (their directories)."""
+        self.home_of(ctx)
+        config = home_files.check_config(dict(payload), homes.read(ctx.state_dir))
+        made = not homes.configured(ctx.state_dir)
+        try:
+            homes.write(ctx.state_dir, config)
+        except OSError:
+            raise ValueError("home.json 写不进去，" + NOT_CHANGED) from None
+        self.home_moved()
+        return "已配好产物目录（home.json）" if made else "已保存产物目录设置"
+
+    def home_outcome(self, ctx, file, *, ok, sha, conflict=False, claude="", message="") -> None:
+        """The ``home_files`` item's ``result``: what the page's save or restore ``ctx.op_id`` came to."""
+        found = {"op": getattr(ctx, "op_id", ""), "file": file, "ok": ok, "conflict": conflict, "sha": sha,
+                 "claude": claude, "message": message[:200], "at": round(time.time(), 3)}
+        with self.home_lock:
+            self.home_result = found
+
+    def home_written(self, ctx, file, done, verb) -> str:
+        """The receipt of a save or restore that went through (``done``: core/home_files.py ``save``'s), its outcome kept."""
+        claude = {"same": "，CLAUDE.md 已同步", "differs": "；CLAUDE.md 和 AGENTS.md 内容不同，没有同步",
+                  "symlink": "", "absent": ""}.get(done.get("claude") or "", "")
+        words = (f"{verb} {file}" + claude + "（对之后新开的话题生效）") if done["changed"] else f"{file} {NOT_CHANGED}"
+        self.home_outcome(ctx, file, ok=True, sha=done["sha"], claude=done.get("claude") or "", message=words)
+        if done["changed"]:
+            self.home_moved()
+        return words
+
+    def home_refused(self, ctx, file, exc) -> None:
+        """A save or restore that was not made: a conflict (the disk's text is the ``home_files`` item's) or another refusal."""
+        if isinstance(exc, home_files.Conflict):
+            self.home_outcome(ctx, file, ok=False, conflict=True, sha=exc.sha, message=str(exc))
+            self.home_moved()  # The page gets the disk's text with the item before the ack.
+        else:
+            self.home_outcome(ctx, file, ok=False, sha="", message=str(exc))
+
+    def change_home_file_save(self, ctx, payload) -> str:
+        """home_file_save: the home's AGENTS.md or .ignore written as the page asked (core/home_files.py ``save``: the hash it
+        opened the file at checked against the disk, the old text kept, the file replaced whole, CLAUDE.md after it), outside
+        LOCK. A conflict changes nothing and is a refusal; the disk's text is in the ``home_files`` item pushed before the ack."""
+        file = str(payload.get("file") or "")
+        home = self.home_of(ctx)
+        try:
+            done = home_files.save(ctx.state_dir, home, file, base_sha=payload.get("base_sha"), own=payload.get("own"),
+                                   text=payload.get("text"))
+        except ValueError as exc:
+            self.home_refused(ctx, file, exc)
+            raise
+        except OSError as exc:
+            refusal = ValueError(f"{file} 写不进去（{type(exc).__name__}），{NOT_CHANGED}")
+            self.home_refused(ctx, file, refusal)
+            raise refusal from None
+        return self.home_written(ctx, file, done, "已保存")
+
+    def change_home_file_restore(self, ctx, payload) -> str:
+        """home_file_restore: the file set back to one of its snapshots (core/home_files.py ``restore``), itself a save."""
+        file = str(payload.get("file") or "")
+        home = self.home_of(ctx)
+        try:
+            done = home_files.restore(ctx.state_dir, home, file, payload.get("snapshot"), base_sha=payload.get("base_sha"))
+        except ValueError as exc:
+            self.home_refused(ctx, file, exc)
+            raise
+        except OSError as exc:
+            refusal = ValueError(f"{file} 写不进去（{type(exc).__name__}），{NOT_CHANGED}")
+            self.home_refused(ctx, file, refusal)
+            raise refusal from None
+        return self.home_written(ctx, file, done, "已换回")
+
+    def change_home_check(self, ctx, payload) -> str:
+        """home_check (v54): a path checked for the new home (app/launch/home_switch.py ``checked``: read only, a probe file written and
+        removed), its items the home block's ``switch.check`` CHECK_FRESH seconds."""
+        done = home_switch.checked(ctx.state_dir, homes.home_dir(ctx.default_workdir) if ctx.default_workdir else None, payload)
+        self.home_moved()
+        return done
+
+    def change_home_set(self, ctx, payload) -> str:
+        """home_set (v54): the change of home asked for, checked and recorded (app/launch/home_switch.py ``requested``); the restart only after
+        this receipt (``after_ack``: ``go``), so the operation is done before any Bridge goes (rule 6)."""
+        from covey.app.card_lanes import after_ack
+        if not ctx.default_workdir:
+            raise ValueError("这个部署没有主目录")
+        chat = self.env.runtime.access.owner_chat() if getattr(self.env, "runtime", None) is not None else ""
+        record = home_switch.requested(ctx.state_dir, homes.home_dir(ctx.default_workdir), dict(payload),
+                                       op=getattr(ctx, "op_id", ""), owner_chat=chat)
+        self.home_moved()
+        state, switch_id = ctx.state_dir, record["id"]
+        after_ack(lambda: home_switch.go(state, switch_id))
+        return f"已记下：主目录换到 {tail(record['to'], PATH_SIZE)}。没有会被打断的任务时 Covey 重启一次，在跑的话题留在原目录跑完"
+
+    def change_home_switch_cancel(self, ctx, payload) -> str:
+        """home_switch_cancel (v54): a change still queued or waiting cancelled, an ended one put away (app/launch/home_switch.py ``cancelled``)."""
+        done = home_switch.cancelled(ctx.state_dir, payload)
+        self.home_moved()
+        return done
+
+    def change_repo_rules_peek(self, ctx, payload) -> str:
+        """repo_rules_peek: the first lines of a repository's AGENTS.md (its ``rules``) on this machine, read for at most
+        DIR_SECONDS and kept in the ``home_files`` item's ``peek`` (PEEKS_KEPT, the latest asked); nothing is written. A
+        device's repository is not read (the page says so)."""
+        name = self.text_of(payload, "name", NAME_MAX, need=True)
+        repos, _ = repo_entries(ctx.state_dir, ctx.default_workdir)
+        repo = next((each for each in repos if each.name == name), None)
+        if repo is None:
+            raise ValueError(f"没有叫 {name} 的常用路径")
+        if repo.device:
+            raise ValueError(f"{name} 在 {repo.device} 上，网页不读远端文件")
+        found = {}
+
+        def read():
+            try:
+                found["peek"] = home_files.peek(repo.path, tuple(repo.rules) or (home_files.AGENTS,))
+            except ValueError as exc:
+                found["error"] = str(exc)
+        worker = threading.Thread(target=read, name="repo-rules-peek", daemon=True)
+        worker.start()
+        worker.join(DIR_SECONDS)
+        if "peek" not in found:
+            raise ValueError(found.get("error") or f"{DIR_SECONDS} 秒内没读出来，稍后再试")
+        with self.home_lock:
+            self.peeks.pop(name, None)
+            self.peeks[name] = {**found["peek"], "at": int(time.time())}
+            while len(self.peeks) > PEEKS_KEPT:
+                self.peeks.pop(next(iter(self.peeks)))
+        return f"已读 {name} 的 {found['peek']['file']} 前 {min(found['peek']['lines'], home_files.PEEK_LINES)} 行"
+
+    @staticmethod
+    def role_of(payload) -> str:
+        role = payload.get("role")
+        if role not in role_rules.ROLES:
+            raise ValueError("role 要是 butler（管家）或 lead（负责人）")
+        return role
+
+    def role_changed(self, ctx, role, change) -> dict:
+        """``change`` (a core/role_rules.py write) made: the ``home_files`` item built again either way, so the page reads the
+        addition as the disk has it (a conflict's too) before the ack."""
+        try:
+            return change()
+        except OSError as exc:
+            raise ValueError(f"{rule_layers.WORDS[role]}的追加写不进去（{type(exc).__name__}），{NOT_CHANGED}") from None
+        finally:
+            self.home_moved()
+
+    @staticmethod
+    def base_of(payload):
+        base = payload.get("base_sha")
+        if not isinstance(base, str) or not re.fullmatch(r"([0-9a-f]{64})?", base):
+            raise ValueError("要 base_sha（打开时追加的 sha256，没有追加是空串）")
+        return base
+
+    def change_role_rule_save(self, ctx, payload) -> str:
+        """role_rule_save (v57): the owner's addition to the butler's or the lead's rules written as the page asked
+        (core/role_rules.py ``save``: the sha the page read checked, the text it replaces kept); '' takes it away."""
+        role = self.role_of(payload)
+        text = self.text_of(payload, "text", 64 * 1024)
+        base = self.base_of(payload)
+        done = self.role_changed(ctx, role, lambda: role_rules.save(ctx.state_dir, role, text or "", base=base))
+        word = rule_layers.WORDS[role]
+        if not done["changed"]:
+            return f"{word}的追加{NOT_CHANGED}"
+        size = len(role_rules.read(ctx.state_dir, role))
+        if not size:
+            return f"已清空{word}的追加，{word}回到默认规则；清空前的存进了历史"
+        return f"已保存{word}的追加（{size} 字），{word}下一轮起照着做"
+
+    def change_role_rule_reset(self, ctx, payload) -> str:
+        """role_rule_reset (v57): the role back to its own rules alone, the addition kept in history first."""
+        role = self.role_of(payload)
+        base = self.base_of(payload)
+        done = self.role_changed(ctx, role, lambda: role_rules.reset(ctx.state_dir, role, base=base))
+        word = rule_layers.WORDS[role]
+        if not done["changed"]:
+            return f"{word}本来就是默认规则"
+        return f"已恢复{word}的默认规则，原来的追加存进了历史"
+
+    def change_role_rule_restore(self, ctx, payload) -> str:
+        """role_rule_restore (v57): the addition back to one of its kept copies (``name``), the text now kept first."""
+        role = self.role_of(payload)
+        name = str(payload.get("name") or "")
+        base = self.base_of(payload)
+        done = self.role_changed(ctx, role, lambda: role_rules.restore(ctx.state_dir, role, name, base=base))
+        word = rule_layers.WORDS[role]
+        if not done["changed"]:
+            return f"{word}的追加已经是这一版"
+        return f"已换回{word}追加的这一版（{len(role_rules.read(ctx.state_dir, role))} 字），换之前的存进了历史"
+
+    def change_home_snapshot_peek(self, ctx, payload) -> str:
+        """home_snapshot_peek (v55): one snapshot of the home's AGENTS.md or .ignore read (core/home_files.py ``shot``) for at most
+        DIR_SECONDS and kept in the ``home_files`` item's ``shots`` (SHOTS_KEPT, the latest asked), the page's 历史 comparing it with
+        the file now; nothing is written."""
+        file = str(payload.get("file") or "")
+        name = payload.get("snapshot")
+        found = {}
+
+        def read():
+            try:
+                found["shot"] = home_files.shot(ctx.state_dir, file, name)
+            except ValueError as exc:
+                found["error"] = str(exc)
+        worker = threading.Thread(target=read, name="home-snapshot-peek", daemon=True)
+        worker.start()
+        worker.join(DIR_SECONDS)
+        if "shot" not in found:
+            raise ValueError(found.get("error") or f"{DIR_SECONDS} 秒内没读出来，稍后再试")
+        key = f"{file}/{name}"
+        with self.home_lock:
+            self.shots.pop(key, None)
+            self.shots[key] = {**found["shot"], "at": int(time.time())}
+            while len(self.shots) > SHOTS_KEPT:
+                self.shots.pop(next(iter(self.shots)))
+        return f"已读 {file} 的这一版（{name[:8]} {name[9:11]}:{name[11:13]}）"

@@ -22,14 +22,14 @@ _live = None  # The Bridge's copy of running turns' checkpoints (core/live_book.
 
 
 def use_live(reader):
-    """``reader(path)``: a turn's checkpoint as the 本机实时通道 last brought it, or None (app/live.py); None: no copy."""
+    """``reader(path)``: a turn's checkpoint as the 本机实时通道 last brought it, or None (app/turns/live.py); None: no copy."""
     global _live
     _live = reader
 
 
 def current(record) -> dict:
     """The checkpoint of the turn ``record`` is the job record of ({} without one): while the turn has not ended, from the
-    Bridge's copy when it has one (the 本机实时通道, app/live.py), else read from the disk as ``read_checkpoint``."""
+    Bridge's copy when it has one (the 本机实时通道, app/turns/live.py), else read from the disk as ``read_checkpoint``."""
     path = str((record or {}).get("checkpoint_path") or "")
     if not path:
         return {}
@@ -216,8 +216,8 @@ CHECKPOINT_RULES = "\n".join((
 ))
 # What only some turns use (``checkpoint_rules``): ``steps`` and ``delivery`` a turn that may run long or change code (a
 # topic's), ``show_images`` one that may have an image to show at once (a topic's; the butler's when its message is about
-# one, app/runs.py). The Bridge reads each the same whether its rule was given or not (``checkpoint_steps``,
-# ``checkpoint_delivery``, app/turn_images.py).
+# one, app/turns/runs.py). The Bridge reads each the same whether its rule was given or not (``checkpoint_steps``,
+# ``checkpoint_delivery``, app/turns/turn_images.py).
 STEPS_RULE = '- 长任务另写 steps 有序数组，每项 {"title":"短语","state":"done|doing|todo"}，同时只有一个 doing；开始时列出，之后随检查点顺手更新，不为改一步的状态单独写一次。'
 DELIVERY_RULE = (
     '- 只有这一轮改了代码、有提交时才写 delivery：{"commit":"完整提交号（多个用空格分开）","deployed":"部署到哪里/第几代",'
@@ -242,7 +242,7 @@ TOPIC_FIRST_RULES = CHECKPOINT_RULES.replace(ASK_RULE, "\n".join((PARALLEL_RULE,
     PLAN_RULE, PLAN_TIERS)
 assert ASK_TIERS in TOPIC_FIRST_RULES and PLAN_TIERS in TOPIC_FIRST_RULES and ASK_RULE not in TOPIC_FIRST_RULES
 
-# A lead's turn keeps no checkpoint (WAVE12 C4): this line stands where a turn's checkpoint contract would (app/runs.py).
+# A lead's turn keeps no checkpoint (WAVE12 C4): this line stands where a turn's checkpoint contract would (app/turns/runs.py).
 LEAD_RULE = "- 负责人这一轮不写检查点、不用检查点问主人：要主人定的事用 project_ask（Bridge 在这一轮结束时出问题卡），进展用 project_note。"
 
 
@@ -264,7 +264,7 @@ def images_note(text) -> str:
     return IMAGES_RULE.removeprefix("- ") if IMAGE_WORDS.search(str(text or "")) else ""
 
 # 话题要点 (COVEY_PROJECT_TIDY, core/topic_gist.py): put in each turn's message of an ordinary topic or a project's topic, after
-# the checkpoint file (app/runs.py), never into the rules above, so a topic's rules stay the same with the switch on or off.
+# the checkpoint file (app/turns/runs.py), never into the rules above, so a topic's rules stay the same with the switch on or off.
 # Written when the topic has none or its goal or scope moved (#31): a follow-up question no longer costs a checkpoint write.
 # A turn that writes none leaves the last one as it is (app/project/project_tidy.py saw keeps only what a turn wrote); a topic that
 # never wrote one is read whole once by 整理专项 (app/project/project_sorter.py backfill).
@@ -291,7 +291,7 @@ REPO_NOTE_CHARS = 200  # One line of them, at most: the 用途 box of the 常用
 
 def checkpoint_repo_purposes(cp) -> list[dict]:
     """The checkpoint's ``repo_purposes`` (T1098: what a repository of 常用路径 without a 用途 is for, the one line the turn
-    was asked to write by app/repos_turn.py REPO_NOTE_RULE) as [{path, note}]: an absolute path, normalized, and one line of
+    was asked to write by app/turns/repos_turn.py REPO_NOTE_RULE) as [{path, note}]: an absolute path, normalized, and one line of
     at most REPO_NOTE_CHARS; at most REPO_PURPOSES, a wrong shape left out. Which paths are taken is app/launch/path_notes.py's."""
     raw = cp.get("repo_purposes") if isinstance(cp, dict) else None
     rows = [raw] if isinstance(raw, dict) else raw if isinstance(raw, list) else []
@@ -599,7 +599,7 @@ END_WORDS = {"finished": "做完", "failed": "出错", "unfinished": "没做完"
 
 def subagents_note(delivered) -> str:
     """The block of what the previous turn's subagents delivered (``delivered``: ``{"items": [{"description", "end",
-    "text"}], "more": count, "files": [path]}`` as app/subagent_recovery.py writes it); '' for none or anything else."""
+    "text"}], "more": count, "files": [path]}`` as app/turns/subagent_recovery.py writes it); '' for none or anything else."""
     if not isinstance(delivered, dict) or not isinstance(delivered.get("items"), list):
         return ""
     lines = []
