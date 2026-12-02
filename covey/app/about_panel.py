@@ -27,7 +27,6 @@ from covey.cards.welcome import BUTLER_WORDS
 from covey.core import extensions, knowledge, memory, nodes, project_proposals, projects
 from covey.core import butler_settings, butler_tracks
 
-OWNER_ONLY = '⚠️ 仅机器人主人可以看这一页。'
 CLAUDE = "claude"  # The Harness 回退 needs (the butler and the small model's judgments run on others too).
 WORK, SAFE, SEE = "work", "safe", "see"
 GROUPS = ((WORK, "交给它办事"), (SAFE, "不断、不丢"), (SEE, "看得全、记得住"))

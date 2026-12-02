@@ -25,7 +25,7 @@ from covey.core.topics import bind_topic, context_for_topic, proxy_topic, read_t
 
 __all__ = ["LOCK", "RUN_MODES", "add_topic_worktree", "add_workspace", "bind_topic", "config_path", "default_context",
            "directory_status", "load_config", "main", "missing_workspaces", "plan_topic_worktree", "proxy_topic", "read_topic",
-           "remove_workspaces", "resolve_binding", "resolve_selection", "set_default_workspace", "topic_context", "topic_lock",
+           "remove_workspaces", "resolve_binding", "resolve_selection", "topic_context", "topic_lock",
            "touch_workspace", "visible_workspaces", "workspace", "workspace_locked", "worktree_root"]
 RUN_MODES = {"direct": "原目录", "worktree": "独立 worktree"}
 
@@ -298,14 +298,6 @@ def missing_workspaces(data: dict, status: dict | None = None) -> list[str]:
         status = directory_status(list(dict.fromkeys(data["workspaces"].values())))
     return [name for name, path in data["workspaces"].items()
             if status.get(path) is False and name != data["default"]]
-
-
-def set_default_workspace(state: Path, fallback: Path, name: str) -> None:
-    with LOCK:
-        data = load_config(state, fallback)
-        workspace(data, name, state)
-        data["default"] = name
-        _save_config(state, data)
 
 
 def topic_context(ctx: Any, event: dict[str, Any], sessions_dir: Any, *, legacy_harness_id: str | None = None) -> Any:

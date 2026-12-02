@@ -154,14 +154,6 @@ class Artifacts:
     def drive_record(ctx):
         return ctx.state_dir / "artifact-drive" / "root-folder.json"
 
-    def drive_root_folder(self, ctx):
-        """The current root folder: one per bot state until it is full, then "Harness Bridge 产物 2" and on
-        (day_folder); the owner manages it and inherits every file in it."""
-        path = self.drive_record(ctx)
-        with shared_file_lock(path):
-            saved = read_json(path) if path.exists() else {}
-            return self._root(ctx, path, saved)
-
     def _root(self, ctx, path, saved):
         """``saved``'s root folder, made when missing and shared with the owner; ``saved`` written as it changes.
         root-folder.json: ``folder_token``, ``url``, ``owner`` of the current root (all an older release reads);

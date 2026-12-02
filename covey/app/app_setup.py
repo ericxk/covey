@@ -55,11 +55,6 @@ def need_dict(need):
             "label": need.label, "icon": need.icon}
 
 
-def as_need(entry):
-    return app_manifest.Need(entry["kind"], entry["name"], entry["words"], review=bool(entry.get("review")),
-                             label=entry.get("label", ""), icon=entry.get("icon", ""))
-
-
 class AppSetup:
     def __init__(self, runtime, messenger, voice, *, sync_slash=None) -> None:
         self.runtime, self.messenger, self.voice = runtime, messenger, voice

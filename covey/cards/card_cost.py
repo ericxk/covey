@@ -9,9 +9,7 @@ from covey.core import card_limits
 
 # The measure itself is core/card_limits.py's (the sending side checks cards with it too); its names stay here as before.
 CARD_COST_BUDGET = card_limits.CARD_COST_BUDGET
-LINE_COST, BREAK_COST, MARK_COST, CELL_COST, CODE_LINE_COST = (card_limits.LINE_COST, card_limits.BREAK_COST,
-                                                              card_limits.MARK_COST, card_limits.CELL_COST,
-                                                              card_limits.CODE_LINE_COST)
+LINE_COST = card_limits.LINE_COST
 CARD_TOO_BIG = card_limits.SIZE_OVER
 _line_cost, text_cost, card_cost = card_limits.line_cost, card_limits.text_cost, card_limits.card_cost
 

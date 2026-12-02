@@ -252,7 +252,7 @@ RECORD_KEYS = ("token", "topic_id", "job_id", "job_key", "questions", "answers",
 
 def keep_record(state_dir, project_id, record) -> None:
     """The question record as it was answered kept whole beside the project's memory the first time (answers/<token>.json,
-    core/project_memory.py answer_record reads it): the options, their descriptions and the context a decision's line leaves out."""
+    core/project_memory.py answer_path): the options, their descriptions and the context a decision's line leaves out."""
     path = project_memory.answer_path(state_dir, project_id, str(record.get("token") or ""))
     if path.exists():
         return

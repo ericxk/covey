@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # support, also when r
 from support.cards import TOPIC, sample_job, status_block, stream_runtime  # noqa: E402
 
 GOLDEN = Path(__file__).resolve().parent / "golden" / "cards.json"
-PACKED = GOLDEN.with_name("cards.json.xz")  # The public export packs the golden file (scripts/export_core.py).
+PACKED = GOLDEN.with_name("cards.json.xz")  # The golden file packed (xz), read when cards.json is not there.
 FROZEN = 1793790000.0  # 2026-11-04 19:00 at UTC+8
 ZONE = "CST-8"  # POSIX form: no tz database needed
 WORK = Path("/absolute/work")
@@ -820,22 +820,12 @@ def menu_panels():
     from covey.cards.directory import directory_card
     from covey.cards.proxy_panel import folded_card as proxy_folded
     from covey.cards.weekly_usage import folded_card as usage_folded
-    from covey.cards.workspace_manager import closed_card, manager_card
-    from covey.cards.workspace_manager import folded_card as workspaces_folded
 
-    config = {"default": "w0", "workspaces": {f"w{i}": f"/absolute/w{i}" for i in range(14)},
-              "recent": {"w1": FROZEN - 60}}
-    view = {"revision": 3, "notice": "✓ 已从列表移除 1 项，磁盘目录未删除", "details": "**old** · /absolute/old"}
     return {
-        "workspaces": manager_card("a" * 24, view, config, {"/absolute/w2": False, "/absolute/w3": None},
-                                   standalone=True),
-        "workspaces_from_launch": manager_card("a" * 24, view, config, {}, standalone=False),
-        "workspaces_closed": closed_card("**工作区管理已结束**"),
         "directory": directory_card("e" * 24, {"path": str(WORK), "revision": 1,
                                                "entries": [{"name": f"child-{i}", "link": False} for i in range(30)]}),
         # A second menu click on the newest card folds it in place (app/bot_menu.py).
         "folded_usage": usage_folded(),
-        "folded_workspaces": workspaces_folded(),
         "folded_proxy": proxy_folded(),
     }
 
@@ -1472,7 +1462,7 @@ def overview_cards():
     empty = {"counts": {"waiting": 0, "result": 0, "running": 0}, "pinned": 0, "waiting": [], "result": [],
              "running": [], "stale": []}
     view = {"waiting": [], "running": [], "ended": []}
-    # The butler's question waits under 等你 too, under its speaker (core/board_read.py top_questions).
+    # The butler's question waits under 等你 too, under its speaker (core/board_read.py waits).
     butler_waiting = {"waiting": [{"label": "管家", "title": "", "ask": "现在部署吗？", "since": FROZEN - 60},
                                   {"label": "T396", "title": "你为啥没有pin？", "ask": "置顶汇总卡", "since": FROZEN - 180}],
                       "running": [], "ended": []}

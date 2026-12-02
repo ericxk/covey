@@ -38,6 +38,8 @@
 
 兼容旧记录、旧任务进程和旧卡片的代码都带 `# compat(<提交>): …; retire when …` 注释。`scripts/compat_report.py --state <状态目录> --harness-config <Harness 配置>` 按这些注释数出本数据根里还有多少东西要它。它只读运行者自己的数据根，所以删掉一处兼容之前，要每个部署者各跑一次，那一项在所有部署里都是 0（“可删”）才能删；“不知道”不算 0。
 
+扩展带来的 Harness（如公司扩展的）不算已下架：脚本按服务清单里那个 release 启用的扩展（release 的 `extensions/enabled`、数据根的选择）读出它们的名字。活着的任务进程属于哪一版，先按 release 的核心提交（`RELEASE_MANIFEST`，或目录名 `<核心8位>-<扩展8位>`）问 git；注释里的提交 git 认不出时（仓库重新起根之前的提交），看那个 release 里这项兼容的文件有没有带同一条 `# compat(<提交>)` 注释：带了就是包含该提交。
+
 ## 旧安装
 
 - **`.local-state` 目录**：代码目录下已有 `.local-state/<组件名>` 时，按组件解析的默认路径继续用它，优先于 `COVEY_DATA_HOME`；显式 `--state-dir` 仍然最优先，bootstrap 不看它。解析到它时 stderr 记一行 `warning: legacy .local-state path resolved: …`。请把它移到数据根下，后续版本不再读取。`python3 -B bin/covey_paths.py <组件名>` 只读显示解析结果，`--new` 忽略 `.local-state`。

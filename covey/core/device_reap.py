@@ -73,15 +73,6 @@ def entries(state_dir, alias):
     return {key: value for key, value in found.items() if isinstance(value, dict)} if isinstance(found, dict) else {}
 
 
-def aliases(state_dir):
-    """The devices with a pending reap file, sorted."""
-    folder = Path(state_dir) / "devices"
-    try:
-        return sorted(item.name for item in folder.iterdir() if (item / PENDING).is_file())
-    except OSError:
-        return []
-
-
 def _write(state_dir, alias, found):
     write_json(pending_path(state_dir, alias), {"schema": 1, "entries": found})
 

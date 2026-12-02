@@ -34,7 +34,6 @@ SHIM = "covey"  # <数据根>/bin/covey: ``covey repo …``, ``covey memory …`
 SEARCH_SHIMS = ("rg", "find", "fd", "du", "tree", "grep", "ls")  # <数据根>/bin/<name>: the search shims (SEARCH_SHIM_TEXT).
 SHIM_MARK = "Covey 的搜索垫片"  # In every search shim: ensure_shim never overwrites a file without it.
 SLUG_CHARS = 24
-CACHE_VARS = ("TMPDIR", "XDG_CACHE_HOME", "PIP_CACHE_DIR", "UV_CACHE_DIR", "npm_config_cache")
 # Each rule of working from the home, word for word, by key and by where it is said: ``agents`` its line in the home's
 # AGENTS.md standard part (RULES), ``turn`` its line in each turn's home block of a topic that uses this machine and
 # ``external`` of one that keeps off it (app/home_turn.py RULES, DEVICE_RULE, OUTPUTS_LINE, EXTERNAL). Without the "- "
@@ -578,8 +577,8 @@ def external_cwd(ctx) -> str:
 
 
 def cache_env(run_dir) -> dict:
-    """The cache variables (``CACHE_VARS``) under ``run_dir``'s tmp/ and cache/, once both are made and writable;
-    {} when they are not (never quietly /tmp: the caller says so)."""
+    """The cache variables (TMPDIR, XDG_CACHE_HOME, PIP_CACHE_DIR, UV_CACHE_DIR, npm_config_cache) under ``run_dir``'s
+    tmp/ and cache/, once both are made and writable; {} when they are not (never quietly /tmp: the caller says so)."""
     run = Path(run_dir)
     try:
         for folder in ("tmp", "cache"):

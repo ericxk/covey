@@ -10,9 +10,16 @@ the two in step). A check counts what still needs the code: records in the state
 topics/, launch-forms/, switch-forms/, job-diffs/, proxy/panels/), the task runners alive now (runs/), the Harness config (``--harness-config``, by
 default <data home>/harnesses.json next to the state directory; when it cannot be read, its checks say
 不知道) and the service's manifest under ``--service-root`` (default: the Manager's root, as
-bin/covey_paths.py service-root prints; when it cannot be read, its check says 不知道). A task runner's release is placed against a commit with git in
-``--repo`` (default: the checkout this script is in); without git that check says 不知道 and the code
-stays.
+bin/covey_paths.py service-root prints; when it cannot be read, its check says 不知道).
+
+The Harnesses a topic or a task runner may name are the core's and those of the extensions the service's release
+enables (its manifest's command names the release; its ``extensions/enabled``, the data home's choices or the
+manifest's COVEY_EXTENSIONS, as core/extensions.py ``enabled`` reads them), taken from each package's manifest.py
+without importing it: an extension's Harness is not a retired one. A task runner's release is placed against a commit
+with git in ``--repo`` (default: the checkout this script is in), by the release's core commit (its RELEASE_MANIFEST's,
+else its directory name: a full commit, or ``<core 8>-<extensions 8>``); a commit git cannot place (one from before the
+repository was re-rooted on 2026-11-14) is placed by the release's own code: the check's files there carry its
+``# compat(<commit>)`` mark from that commit on. When neither says, the check says 不知道 and the code stays.
 
 REMOVED lists code already taken out (with the batch that did it): the condition it was removed on
 must keep holding until the task runners it served are gone, so a count there makes the exit status 1.
@@ -21,7 +28,9 @@ Read-only: no write, no lock, no network. Run it before a deploy that removes on
 from __future__ import annotations
 
 import argparse
+import ast
 import json
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -32,6 +41,7 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from covey.core import extensions  # noqa: E402
 from covey.core.process import service_key  # noqa: E402
 from covey.core.providers import RETIRED_PREFIXES  # noqa: E402
 from covey.core.roster import NAMES  # noqa: E402
@@ -44,6 +54,10 @@ class Check:
     commit: str  # The commit that brought the code, as its # compat(...) comment says.
     files: tuple[str, ...]  # Where it is, relative to covey/.
     count: Callable  # Facts -> (how many still need it, None when unknown; what they are).
+
+
+FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
+RELEASE_NAME = re.compile(r"([0-9a-f]{8})-[0-9a-f]{8}")  # scripts/assemble_release.py: <core 8>-<extensions 8>.
 
 
 class Facts:
@@ -60,25 +74,68 @@ class Facts:
             if run.is_dir() and not run.is_symlink() and runner_alive(run):
                 self.runners.append((run, _read(run / RUNNER) or {}))
         self._contains = {}
+        self._manifest = None
+        self._names = None
 
-    def contains(self, release, commit):
-        """Whether the code of ``release`` (a runner.json's release path) has ``commit``; None: unknown."""
-        name = Path(str(release or "")).name
-        if (name, commit) not in self._contains:
-            found = None
-            if len(name) == 40 and all(c in "0123456789abcdef" for c in name):
+    def manifest(self):
+        """(the Manager's root, the service's manifest there or None when it cannot be read)."""
+        if self._manifest is None:
+            root = self.service_root
+            if root is None:
+                from covey.core.paths import service_root
+                root = service_root()
+            self._manifest = (root, _read(root / "services" / (service_key(self.state) + ".json")))
+        return self._manifest
+
+    def harness_names(self):
+        """(the Harnesses the service knows, what is not known of them: '' when nothing is): the core's, with the
+        extensions this process enabled, and those of the extensions the service's release enables."""
+        if self._names is None:
+            names, unknown = set(NAMES), []
+            manifest = self.manifest()[1]
+            release = release_of(manifest)
+            if release is None:
+                unknown.append("读不到服务清单里的 release，只认这个检出启用的扩展的 Harness")
+            else:
+                environ = {str(k): str(v) for k, v in (manifest.get("environment") or {}).items()}
                 try:
-                    found = subprocess.run(["git", "-C", str(self.repo), "merge-base", "--is-ancestor", commit, name],
+                    packages = extensions.enabled(environ, release)
+                except extensions.ExtensionError as error:
+                    packages, unknown = [], [f"读不懂 {release.name} 启用的扩展（{error}）"]
+                for package in packages:
+                    found = manifest_harnesses(extensions.search_path(environ, release), package)
+                    if found is None:
+                        unknown.append(f"读不到扩展 {package} 的 Harness")
+                    else:
+                        names |= found
+            self._names = (frozenset(names), "；".join(unknown))
+        return self._names
+
+    def contains(self, release, commit, files=()):
+        """Whether the code of ``release`` (a runner.json's release path) has ``commit``; None: unknown. Git first, by
+        the release's core commit; then the ``# compat(<commit>)`` mark in the release's ``files`` (relative to
+        covey/): there from that commit on, while the code is in CHECKS."""
+        text = str(release or "")
+        release = Path(text)
+        key = (text, commit, tuple(files))
+        if key not in self._contains:
+            found = None
+            if text and (core := release_commit(release)) is not None:
+                try:
+                    found = subprocess.run(["git", "-C", str(self.repo), "merge-base", "--is-ancestor", commit, core],
                                            capture_output=True, timeout=30).returncode
                     found = {0: True, 1: False}.get(found)
                 except (OSError, subprocess.SubprocessError):
                     found = None
-            self._contains[(name, commit)] = found
-        return self._contains[(name, commit)]
+            if found is None and text and files:
+                found = marked(release, commit, files)
+            self._contains[key] = found
+        return self._contains[key]
 
-    def runners_before(self, commit):
-        """Live task runners whose release does not have ``commit`` (None when one is unknown)."""
-        seen = [(run, self.contains(runner.get("release"), commit)) for run, runner in self.runners]
+    def runners_before(self, commit, files=()):
+        """Live task runners whose release does not have ``commit`` (None when one is unknown); ``files``: where its
+        code is (relative to covey/), whose mark places a release git cannot."""
+        seen = [(run, self.contains(runner.get("release"), commit, files)) for run, runner in self.runners]
         if any(has is None for _, has in seen):
             return None, "不知道这些任务进程的 release：" + " ".join(run.name for run, has in seen if has is None)
         old = [run.name for run, has in seen if not has]
@@ -99,13 +156,77 @@ def _records(folder):
             yield path, record
 
 
+def release_of(manifest):
+    """The release directory the service's manifest runs (its command's script under <release>/bin/), or None."""
+    command = (manifest or {}).get("command")
+    for word in command if isinstance(command, list) else []:
+        script = Path(str(word))
+        if script.is_absolute() and script.suffix == ".py" and script.parent.name == "bin":
+            return script.parent.parent
+    return None
+
+
+def release_commit(release: Path):
+    """The core commit of ``release``: its RELEASE_MANIFEST's ``core`` line (scripts/assemble_release.py), else its
+    directory name, a full commit or <core 8>-<extensions 8>; None when it is neither."""
+    try:
+        for line in (release / "RELEASE_MANIFEST").read_text().splitlines():
+            words = line.split()
+            if len(words) >= 2 and words[0] == "core" and FULL_COMMIT.fullmatch(words[1]):
+                return words[1]
+    except OSError:
+        pass
+    if FULL_COMMIT.fullmatch(release.name):
+        return release.name
+    match = RELEASE_NAME.fullmatch(release.name)
+    return match[1] if match else None
+
+
+def marked(release: Path, commit, files):
+    """Whether ``release``'s code carries ``# compat(<commit>)`` in one of ``files``; None when none can be read."""
+    seen = False
+    for file in files:
+        try:
+            text = (release / "covey" / file).read_text()
+        except OSError:
+            continue
+        if f"# compat({commit})" in text:
+            return True
+        seen = True
+    return False if seen else None
+
+
+def manifest_harnesses(directories, package):
+    """The HARNESSES names of ``package``'s manifest.py in the first of ``directories`` that has the package, read as
+    plain data (core/extensions.py: a manifest imports nothing); None when it cannot be read."""
+    for directory in directories:
+        path = Path(directory).joinpath(*package.split("."), "manifest.py")
+        try:
+            tree = ast.parse(path.read_text())
+        except FileNotFoundError:
+            continue
+        except (OSError, SyntaxError, ValueError):
+            return None
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "HARNESSES" for t in node.targets):
+                try:
+                    found = ast.literal_eval(node.value)
+                except ValueError:
+                    return None
+                return set(found) if isinstance(found, dict) else None
+        return set()
+    return None
+
+
 def retired_topics(facts):
+    known, unknown = facts.harness_names()
     names = {}
     for path in (facts.state / "topics").glob("*/topic.json"):
         name = (_read(path) or {}).get("harness_id")
-        if name and name not in NAMES:
+        if name and name not in known:
             names[name] = names.get(name, 0) + 1
-    return sum(names.values()), "、".join(f"{name} {n}" for name, n in sorted(names.items()))
+    return sum(names.values()), "；".join(part for part in (
+        "、".join(f"{name} {n}" for name, n in sorted(names.items())), unknown if names else "") if part)
 
 
 def retired_provider_choices(facts):
@@ -157,11 +278,7 @@ def codex_option(option):
         return isinstance(argv, list) and any(str(arg).partition("=")[0] == option for arg in argv)
 
     def check(facts):
-        root = facts.service_root
-        if root is None:
-            from covey.core.paths import service_root
-            root = service_root()
-        manifest = _read(root / "services" / (service_key(facts.state) + ".json"))
+        root, manifest = facts.manifest()
         if manifest is None:
             return None, f"读不到 {root} 里这个状态目录的服务清单"
         runners = [run.name for run, _ in facts.runners if passes((_read(run / HANDOFF) or {}).get("argv"))]
@@ -204,7 +321,7 @@ def embedded_traces(facts):
 
 def unsaved_card_sequence(facts):
     jobs = [record for _, record in facts.jobs if record.get("card_id") and not record.get("card_sequence")]
-    runners, detail = facts.runners_before("d46ccbc")
+    runners, detail = facts.runners_before("d46ccbc", CARD_SEQUENCE_FILES)
     if runners is None:
         return None, detail
     newest = max((str(r.get("updated_at") or "") for r in jobs), default="")
@@ -233,14 +350,15 @@ def paged_cards(facts):
     return len(found), f"最新一条 {max(found)[:10]}" if any(found) else ""
 
 
-def runners_before(commit):
-    return lambda facts: facts.runners_before(commit)
+def runners_before(commit, files):
+    return lambda facts: facts.runners_before(commit, files)
 
 
 def removed_harness_runners(facts):
-    """Live task runners whose handoff names a Harness out of the roster (or cannot be read)."""
-    old = [run.name for run, _ in facts.runners if (_read(run / HANDOFF) or {}).get("harness") not in NAMES]
-    return len(old), " ".join(old)
+    """Live task runners whose handoff names a Harness the service does not know (or cannot be read)."""
+    known, unknown = facts.harness_names()
+    old = [run.name for run, _ in facts.runners if (_read(run / HANDOFF) or {}).get("harness") not in known]
+    return len(old), "；".join(part for part in (" ".join(old), unknown if old else "") if part)
 
 
 def auto_retry_kinds(facts):
@@ -280,6 +398,7 @@ def lock_recheck(facts):
     return len(old), " ".join(old)
 
 
+CARD_SEQUENCE_FILES = ("core/card_sequence.py",)
 CHECKS = (
     Check("retired-harness", "d3aaeb6", ("app/topics.py",), retired_topics),
     Check("retired-provider", "826a0d9", ("core/providers.py",), retired_provider_choices),
@@ -289,13 +408,13 @@ CHECKS = (
     Check("doubao-jobs", "5535387", ("app/harnesses.py",), doubao_jobs),
     Check("retired-launch-form", "3bfb9be", ("app/launch.py",), retired_launch_forms),
     Check("embedded-trace", "ff57531", ("core/migrate.py",), embedded_traces),
-    Check("card-sequence-floor", "d46ccbc", ("core/card_sequence.py",), unsaved_card_sequence),
+    Check("card-sequence-floor", "d46ccbc", CARD_SEQUENCE_FILES, unsaved_card_sequence),
     Check("local-state", "43e99b4", ("core/paths.py",), local_state),
     Check("panel-lookup", "73dd0f3", ("cards/proxy_panel.py",), panel_lookups),
     Check("trace-pages", "dd3ee63", ("app/interaction.py",), paged_cards),
-    Check("steer-refused", "b20cfed", ("app/runner_ipc.py",), runners_before("b20cfed")),
+    Check("steer-refused", "b20cfed", ("app/runner_ipc.py",), runners_before("b20cfed", ("app/runner_ipc.py",))),
     Check("removed-harness-runners", "ff57531", ("app/detached.py",), removed_harness_runners),
-    Check("policy-event-runners", "fb0b267", ("core/result.py",), runners_before("fb0b267")),
+    Check("policy-event-runners", "fb0b267", ("core/result.py",), runners_before("fb0b267", ("core/result.py",))),
     Check("auto-retry-kind", "84ad62a", ("app/auto_retry.py",), auto_retry_kinds),
     Check("fat-diff-index", "30c3d17", ("core/maintenance_rules.py",), fat_diff_indexes),
     Check("switch-form-fields", "ecb0458", ("cards/switch_form.py",), switch_form_fields),

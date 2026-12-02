@@ -590,11 +590,6 @@ def stopped_by_owner(records) -> dict[str, Any] | None:
     return latest if latest.get("status") in ("cancelled", "cancel_requested") and owner_stopped(latest) else None
 
 
-def topic_stopped_by_owner(state_dir: Path, topic_id: str, chat_id: str) -> dict[str, Any] | None:
-    """``stopped_by_owner`` of the topic's job records in ``chat_id``."""
-    return stopped_by_owner(topic_job_records(Path(state_dir), topic_id, chat_id=chat_id))
-
-
 def list_job_records(state_dir: Path, limit: int = 20) -> list[dict[str, Any]]:
     records = select_job_records(state_dir, None)
     return records[:limit] if limit > 0 else records

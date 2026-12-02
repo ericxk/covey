@@ -12,15 +12,16 @@ of memory.json never drops it: where a line came from (``origin``, ``ORIGIN_KEYS
 it ``asserted_by`` and wrote it ``recorded_by``, and the log of them ``fixes``). ``entries`` gives each entry with its
 meta; core/memory.py ``describe`` reads the source, the level (core/turn_source.py provenance) and the layer from them.
 
-An answered question is an entry of its own (``note_answers``): its id is the question record's token and the question's place
-(``answer_id``), so the same answer is noted once, one the owner deleted is not noted again, and its origin is read from the id
-when the meta has none. The question record as it was answered (every question, its options and context, every answer, the
-补充说明) is kept whole in ``answers/<token>.json`` (``answer_record``): the entry's text is the line a turn carries, at most
-``ANSWER_TEXT`` characters; the file is what it was cut from.
+An answered question, as releases before the decision log (core/memstore.py add_decision) noted it, is an entry of its own:
+its id is the question record's token and the question's place (``answer_id``), so the same answer was noted once, one the owner
+deleted not again, and its origin is read from the id when the meta has none. The question record as it was answered (every
+question, its options and context, every answer, the 补充说明) is kept whole in ``answers/<token>.json`` (``answer_path``,
+app/project_context.py keep_record): an answer's text is the line a turn carries, at most ``ANSWER_TEXT`` characters; the file
+is what it was cut from.
 
 Some lines are read across projects (``across``). A question that names an entry of another project's memory by its id
 (``quoted``) sorts out that project's memory, as a migration asks how each of its lines counts: its answer is not a decision of
-the project it was asked in (app/project_context.py notes it as history at once, ``note_answers`` with ``valid``). A question a
+the project it was asked in (app/project_context.py notes it as history at once, ``valid`` done). A question a
 correction of some line names in its origin (``carried_out``) was carried out on that line, which holds what was decided from
 then on; 整理记忆 (app/memory_tidy.py) puts the answer away.
 
@@ -51,7 +52,7 @@ import time
 from pathlib import Path
 
 from covey.core import memory_rev, projects, turn_source
-from covey.core.state import Unreadable, read_json, read_object, write_json
+from covey.core.state import Unreadable, read_json, write_json
 
 KINDS = ("decision", "constraint", "contact", "fact", "style")
 LEGACY_KINDS = {"practice": "constraint", "pitfall": "constraint"}  # What the lead's tool called two of them before.
@@ -438,43 +439,6 @@ def add(state_dir, project_id, text, kind="fact", source="lead", *, now=None, al
     return _edit(state_dir, project_id, edit, also, stamp)
 
 
-def note_answers(state_dir, project_id, record, lines, *, now=None) -> list:
-    """The owner's answers to one question card: the question record ``record`` (its ``token``, ``topic_id``, ``job_id``,
-    ``questions``, ``answers``, ``supplement``) kept whole in answers/<token>.json the first time, and each of ``lines``
-    ({index, item, text, valid?}: the question's place from 1, its id and the line a turn carries) an entry of its own, a
-    decision of ``owner_answer`` whose id is ``answer_id``, its origin in the meta; one with ``valid`` (``SETTLED``) is history
-    from the start, never carried. An answer that is there already, or that the owner deleted, is not noted again. [(the
-    entry, whether it is new)], one a line. ValueError for a record with no token."""
-    stamp = time.time() if now is None else now
-    token = str(record.get("token") or "")
-    path = answer_path(state_dir, project_id, token)
-    kept = {key: record[key] for key in ("token", "topic_id", "job_id", "job_key", "questions", "answers", "supplement",
-                                         "attachments", "created_at") if key in record}
-    job = str(record.get("job_key") or record.get("job_id") or "")
-
-    def edit(rows, meta):
-        if not path.exists():
-            write_json(path, {"schema_version": SCHEMA, **kept, "noted_at": stamp}, ensure_ascii=False, indent=1)
-        out = []
-        for line in lines:
-            entry_id = answer_id(token, line["index"])
-            same = next((row for row in rows if row["id"] == entry_id), None)  # A tombstone too: the owner's delete stands.
-            if same is not None:
-                out.append((same, False))
-                continue
-            origin = _origin({"question": token, "item": str(line.get("item") or ""), "index": line["index"],
-                              "topic": str(record.get("topic_id") or ""), "job": job})
-            entry = {"id": entry_id, "text": clean(line["text"], ANSWER_TEXT), "kind": "decision", "source": "owner_answer",
-                     "at": stamp, "deleted": 0}
-            settled = {"valid": line["valid"]} if line.get("valid") in SETTLED else {}
-            if entry["text"]:
-                rows.append(entry)
-                meta[entry_id] = {"origin": origin, **settled}
-                out.append(({**entry, "origin": origin, **settled}, True))
-        return out
-    return _edit(state_dir, project_id, edit, None, stamp)
-
-
 def fix(state_dir, project_id, entry_id, what, *, origin, applies="", now=None) -> dict:
     """The owner's correction ``what`` (``FIXES``) of the live entry ``entry_id``, in its meta: ``scope`` its conditions
     (``applies``), ``once`` a 当前决定 only for that time (``applies`` given, or ``ONCE``), ``confirm`` a 长期约定 the owner says
@@ -734,14 +698,6 @@ def rewrite(state_dir, project_id, entry_id, *, text=None, kind=None, valid=None
     if found is None:
         return None
     return next((row for row in stored(state_dir, project_id) if row["id"] == found), None)
-
-
-def answer_record(state_dir, project_id, token) -> dict:
-    """The question record ``token`` as it was answered (``note_answers``), {} when it was not kept or cannot be read."""
-    try:
-        return read_object(answer_path(state_dir, project_id, token))
-    except ValueError:
-        return {}
 
 
 # An entry's id written in a text as a word of its own: six hex digits (``add``'s), an answer's (``answer_id``) or the token

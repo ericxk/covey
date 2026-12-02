@@ -216,11 +216,6 @@ def memory_url(project_id="") -> str:
         return ""
 
 
-def memory_rows(state_dir, record) -> tuple:
-    """(entry id, text) of the project's memory, the newest first (``memory_listing``)."""
-    return memory_listing(state_dir, record)[0]
-
-
 def library_rows(state_dir, project_id) -> tuple:
     """(label, entry id) of the project's library index (core/project_library.py), the newest first, then (file name,) of the
     files in projects/<id>/library/ the index does not name (one level, no links), by name."""

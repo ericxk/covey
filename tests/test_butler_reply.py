@@ -206,13 +206,13 @@ class TopicLinesTest(DeliverCase):
         self.opened("e", 1, title="别的轮", topic_id="t408", plan={}, answer={"ok": True}, job_key="other")
 
     def test_one_line_per_topic_it_opened_forked_or_handed_over(self):
-        self.assertEqual(butler_reply.opened_lines(self.state, job_key("om_1", 7)), [
+        self.assertEqual(butler_reply.routes(self.state, job_key("om_1", 7)), [
             "开了 **T405**「迁移数据」· DataLab · 只读", "转给 **T403**", "从 **T403** 分叉出 **T406**「换个做法」"])
 
     def test_a_topic_waiting_for_its_launch_card_says_so(self):
         self.opened("a", 2, title="迁移数据", topic_id="t405", plan={"workspace": "DataLab", "start": False},
                     answer={"ok": True})
-        self.assertIn("等你点开始", butler_reply.opened_lines(self.state, job_key("om_1", 7))[0])
+        self.assertIn("等你点开始", butler_reply.routes(self.state, job_key("om_1", 7))[0])
 
     def test_the_lines_are_the_body_and_the_answer_is_folded_below(self):
         cards = self.cards()
@@ -373,7 +373,7 @@ if __name__ == "__main__":
 
 
 class SlimLinesTest(DeliverCase):
-    """A slim card's body when the turn sent work to topics (app/butler_reply.py opened_lines, routed_body)."""
+    """A slim card's body when the turn sent work to topics (app/butler_reply.py routes, routed_body)."""
 
     def setUp(self):
         super().setUp()
@@ -386,12 +386,12 @@ class SlimLinesTest(DeliverCase):
         self.opened("b", 3, topic_id="t403", note="顺便把日志也看一下", answer={"ok": True, "data": {"label": "T403"}})
 
     def test_each_topic_line_leads_with_its_arrow_and_a_hand_over_names_title_and_note(self):
-        self.assertEqual(butler_reply.opened_lines(self.state, job_key("om_1", 7), slim=True), [
+        self.assertEqual(butler_reply.routes(self.state, job_key("om_1", 7), slim=True), [
             "↪ 开了 **T405**「查日志」· DataLab · 只读", "↪ 转给 **T403**「迁移数据」：顺便把日志也看一下"])
 
     def test_a_hand_over_recorded_before_the_note_was_kept_names_the_title_only(self):
         self.opened("b", 3, topic_id="t403", answer={"ok": True, "data": {"label": "T403"}})
-        self.assertEqual(butler_reply.opened_lines(self.state, job_key("om_1", 7), slim=True)[1],
+        self.assertEqual(butler_reply.routes(self.state, job_key("om_1", 7), slim=True)[1],
                          "↪ 转给 **T403**「迁移数据」")
 
     def test_the_body_is_the_lines_alone_in_the_area_layout_and_the_reply_goes_in_the_details(self):

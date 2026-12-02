@@ -27,10 +27,8 @@ from covey.cards.settings_hub import NODES
 from covey.core import devices, nodes
 
 SEEN = 8
-WITH_VALUE = devices.SSH_WITH_VALUE  # ssh options that take the next word (core/devices.py).
 SSH_SECONDS = 90
 OWNER_ONLY = '⚠️ 仅机器人主人可以管理设备。'
-UNSAFE_SSH = devices.SSH_UNSAFE  # Run something here.
 
 
 def ssh_args(text):

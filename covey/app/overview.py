@@ -193,7 +193,7 @@ class Overview:
         # The indexes read once (core/board_read.py), and judged as the board judges them (PinnedTopics.look: with the
         # board on, its record's rules, results and topics taken off; else its rules' defaults). The butler
         #  (app/butler.py) talks at the chat's top level: not listed; what it asks the owner waits under 等你 all the
-        # same, under its speaker (board_read.top_questions, docs/ui.md 5.3).
+        # same, under its speaker (board_read.waits, docs/ui.md 5.3).
         read = board_read.read(state, chat, now, keep=kept(state, chat) if board else ())
         self.profile = getattr(ctx, "profile", None)
         looked = self.pins.look(state, chat, now, read, board=board)

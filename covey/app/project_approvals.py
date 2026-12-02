@@ -28,7 +28,6 @@ FIELD = "approvals"
 KEPT = 20
 TTL = 72 * 3600  # WAVE12 §6.1 #10: an approval stands three days, then the lead asks again.
 ACTIVE, CONSUMED, EXPIRED, REVOKED = "active", "consumed", "expired", "revoked"
-STATES = (ACTIVE, CONSUMED, EXPIRED, REVOKED)
 DEPLOY = "deploy"
 SEQ = "approval_seq"  # The record's counter of approval ids (A1, A2…): an id is never given twice in a project.
 COMMIT = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])")  # A commit id as a task names it (7 to 40 hex digits).
@@ -278,4 +277,3 @@ def active_lines(record, now=None) -> list:
     return [f"- 部署授权 {row['id']}：提交 {'、'.join(_strings(row.get('commits'))) or '（没列）'}；目标 "
             f"{row.get('target') or '（没写）'}；{stamp(row.get('expires_at'), '%m-%d %H:%M', '')} 前有效，派部署时带 approval"
             for row in rows(record) if state_of(row, now) == ACTIVE]
-

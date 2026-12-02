@@ -28,7 +28,6 @@ from covey.core import agy_home
 from covey.core.paths import data_home
 from covey.core.state import read_json, write_json
 
-REASONS = ('ok', 'not_installed', 'not_logged_in', 'network', 'timeout', 'other')
 PROMPT = 'Reply with the single word: ok'
 DEFAULT_TIMEOUT = 60
 # 通过的结果用久一点（探测要花钱），失败的短一点（用户登录或设了代理后很快要看到）。

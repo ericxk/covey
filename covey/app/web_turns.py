@@ -61,7 +61,6 @@ SUBTASK = "子任务"
 UPLOAD_WAIT = 600  # Seconds after its turn's record last changed that an artifact neither up nor failed still reads 上传中 (the upload starts as the turn ends).
 NAME_CHARS = 120
 ERROR_CHARS = 200
-SAID_BY = {"owner": "你说的", "owner_answer": "你说的", "owner_fix": "你说的", "lead": "它总结的"}
 RESULT_WORDS = {"完成": "做完了", "失败": "失败了", "中断": "中断了", "已停止": "停住了"}
 
 
@@ -446,10 +445,6 @@ def library_kind(row) -> str:
         return "link"
     name = str(row.get("name") or row.get("ref") or "").lower()
     return "image" if name.endswith(IMAGES) else "video" if name.endswith(VIDEOS) else "file"
-
-
-def said_by(source) -> str:
-    return SAID_BY.get(str(source or ""), "")
 
 
 def event_words(text) -> str:

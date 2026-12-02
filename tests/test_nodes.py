@@ -137,17 +137,23 @@ class RecordsTest(unittest.TestCase):
         self.state = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.state, True)
 
+    def minutes(self):
+        """The minute rows written for "box" (nodes/box/minutes/<day>.jsonl), oldest first."""
+        folder = nodes.node_dir(self.state, "box") / "minutes"
+        return [json.loads(line) for path in sorted(folder.glob("*.jsonl")) for line in path.read_text().splitlines()
+                if line.strip()]
+
     def test_minutes_fold_and_read_back(self):
         minutes = nodes.Minutes()
         base = (int(time.time()) // 60) * 60 - 120
         for i, pct in enumerate((10, 30, 20)):
             minutes.add(self.state, "box", sample(base + i * 10, pct))
         minutes.add(self.state, "box", sample(base + 60, 50))  # The next minute: the first is written.
-        rows = nodes.read_minutes(self.state, "box", base - 1)
+        rows = self.minutes()
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]["n"], rows[0]["mem"], rows[0]["mem_max"]), (3, 20.0, 30.0))
         minutes.flush(self.state, "box")
-        self.assertEqual(len(nodes.read_minutes(self.state, "box", base - 1)), 2)
+        self.assertEqual(len(self.minutes()), 2)
 
     def test_latest_keeps_the_newest_and_prune_drops_old_days(self):
         nodes.record_sample(self.state, "box", sample(200, 10, seq=2))

@@ -33,7 +33,6 @@ NOT_PRIVATE = "仅支持在主人私聊中发起协作"
 NOT_A_TOPIC = "当前位置不支持发起协作"
 INTEGRATOR_DEVICE = "远端设备上的话题暂不支持协作"
 INTEGRATOR_HARNESS = "当前话题使用的 {title} 在这台机器上没有启用"
-TOO_MANY = collab.TOO_MANY
 NOT_FOUND = "找不到 {name}"
 SELF = "不能请自己协助"
 OTHER_CHAT = "{label} 不在这个私聊里"
@@ -46,7 +45,6 @@ NOT_PARTICIPANT = "{label} 不能当协助方"
 WAITING_OWNER = "对方正在等待你回答问题，未接手"
 NEVER_RAN = "对方尚未开始"
 STOPPED = "对方话题已被手动停止，暂不打扰"
-HELPER_ASKS = "协助方不能再去请别人"
 
 
 def _harness_of(state, topic) -> str:

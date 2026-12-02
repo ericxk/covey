@@ -93,7 +93,7 @@ class RememberTest(Case):
         self.assertEqual([(e.code, by) for e, by in memory_picks.entries_of(self.state, data)], [(a.code, "lead"), (b.code, "butler")])
         memstore.void(self.state, b.ref, who="owner")  # Put away since: no longer carried, never an error.
         self.assertEqual([e.code for e, _ in memory_picks.entries_of(self.state, data)], [a.code])
-        memstore.set_kind(self.state, a.ref, "rule", who="owner")  # A rule now: every turn has it in its rules already.
+        memstore.change(self.state, a.ref, action="kind", kind="rule", who="owner")  # A rule now: every turn has it in its rules already.
         self.assertEqual(memory_picks.entries_of(self.state, data), [])
         self.assertEqual(memory_picks.entries_of(self.state, {memory_picks.KEY: ["R1", {"code": ""}]}), [])
 

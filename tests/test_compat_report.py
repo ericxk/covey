@@ -15,8 +15,6 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from support import enter_context
-
 REPO = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("compat_report_script", REPO / "scripts" / "compat_report.py")
 compat = importlib.util.module_from_spec(_spec)
@@ -169,6 +167,7 @@ class ReportTests(unittest.TestCase):
         self.write("job-diffs/y/diff.json", {"files": [{"path": "a"}]})
         self.write("switch-forms/old.json", {"token": "old", "selected_model": "claude:opus"})
         self.write("switch-forms/new.json", {"token": "new", "selected_workspace": "w"})
+        self.register(["/absolute/python3", "/absolute/bin/lark_bridge.py"])
         _, rows = self.run_report()
         counts = {name: (row["verdict"], row["count"]) for name, row in rows.items()}
         self.assertEqual(counts["retired-harness"], ("还要留", 3))
@@ -194,47 +193,98 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(counts["switch-form-fields"], ("还要留", 1))
         self.assertEqual(rows["switch-form-fields"]["detail"], "old.json")
 
-    def test_a_live_runner_of_a_release_before_a_commit_keeps_its_code(self):
-        try:
-            new = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
-                                 check=True, timeout=30).stdout.strip()
-            old = subprocess.run(["git", "-C", str(REPO), "rev-parse", "b20cfed^"], capture_output=True, text=True,
-                                 check=True, timeout=30).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            self.skipTest("needs the repository's history")
-        releases = Path(self.temp.name) / "releases"
-        for commit in (new, old):
-            locks = releases / commit / "covey" / "core" / "locks.py"
-            locks.parent.mkdir(parents=True)
-            locks.write_text((REPO / "covey" / "core" / "locks.py").read_text())
-        self.write("runs/new/runner.json", {"release": str(releases / new)})
-        self.write("runs/ended/runner.json", {"release": str(releases / old)})
-        # Real git for the check this test reads, each pair asked once over the three reports; the other
-        # checks' commits are taken as present (each git call is about 0.15 s, and they ask 4 more per release).
-        real, asked = compat.Facts.contains, {}
+    def release(self, name, files=None, manifest=None):
+        """A release directory as scripts/assemble_release.py makes one: its covey/ files and RELEASE_MANIFEST."""
+        root = Path(self.temp.name) / "releases" / name
+        for file, text in (files or {}).items():
+            (root / "covey" / file).parent.mkdir(parents=True, exist_ok=True)
+            (root / "covey" / file).write_text(text)
+        root.mkdir(parents=True, exist_ok=True)
+        if manifest:
+            (root / "RELEASE_MANIFEST").write_text(manifest)
+        return root
 
-        def contains(facts, release, commit):
-            if commit != "b20cfed":
-                return True
-            key = (str(release), commit)
-            if key not in asked:
-                asked[key] = real(facts, release, commit)
-            return asked[key]
-        enter_context(self, mock.patch.object(compat.Facts, "contains", contains))
+    def test_a_release_is_placed_by_its_core_commit_then_by_the_mark_of_the_check(self):
+        # The live releases are <core 8>-<extensions 8>, and the commits of the marks are from before the repository was
+        # re-rooted (2026-11-14): git places none of them, the release's own code does (the mark is there from that commit on).
+        new = self.release("aaaaaaa1-bbbbbbb1", {"app/runner_ipc.py": "# compat(b20cfed): old runners; retire when …\n"})
+        old = self.release("aaaaaaa2-bbbbbbb2", {"app/runner_ipc.py": "def steer(): pass\n"})
+        self.write("runs/new/runner.json", {"release": str(new)})
+        self.write("runs/ended/runner.json", {"release": str(old)})
         self.alive = {"new"}
-        self.assertEqual(self.run_report()[1]["steer-refused"]["verdict"], "可删")
-        self.write("runs/old/runner.json", {"release": str(releases / old)})
+        row = self.run_report()[1]["steer-refused"]
+        self.assertEqual((row["verdict"], row["count"]), ("可删", 0))
+        self.write("runs/old/runner.json", {"release": str(old)})
         self.alive = {"new", "old"}
         row = self.run_report()[1]["steer-refused"]
         self.assertEqual((row["verdict"], row["count"], row["detail"]), ("还要留", 1, "任务进程 old"))
         self.write("runs/odd/runner.json", {"release": "/somewhere/a-worktree"})
         self.alive.add("odd")
-        self.assertEqual(self.run_report()[1]["steer-refused"]["verdict"], "不知道")
+        row = self.run_report()[1]["steer-refused"]
+        self.assertEqual((row["verdict"], row["detail"]), ("不知道", "不知道这些任务进程的 release：odd"))
+        facts = compat.Facts(self.state, REPO, service_root=self.services)
+        self.assertIsNone(facts.contains("", "b20cfed", ("app/runner_ipc.py",)))  # None named: not the code where it runs.
+
+    def test_the_core_commit_of_a_release(self):
+        full = "0123456789abcdef0123456789abcdef01234567"
+        self.assertEqual(compat.release_commit(self.release("98abd6e0-32cc3f7a", manifest=f"core {full}\nextension "
+                                                            f"{'f' * 40} covey_ext\n")), full)
+        self.assertEqual(compat.release_commit(self.release("98abd6e1-32cc3f7b")), "98abd6e1")
+        self.assertEqual(compat.release_commit(self.release(full)), full)
+        self.assertIsNone(compat.release_commit(self.release("a-worktree")))
+
+    def test_git_places_a_release_whose_core_commit_it_has(self):
+        try:
+            head = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
+                                  check=True, timeout=30).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            self.skipTest("needs the repository's history")
+        facts = compat.Facts(self.state, REPO, service_root=self.services)
+        self.assertTrue(facts.contains(self.release(f"{head[:8]}-bbbbbbbb"), head))  # No mark asked for: git said.
+
+    def extension(self, release, package, harnesses):
+        folder = release / "extensions" / package
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "manifest.py").write_text(f"HARNESSES = {harnesses!r}\n")
+
+    def test_the_harnesses_of_the_extensions_the_service_s_release_enables_are_not_retired(self):
+        # Run from the core's checkout the script knows no extension: the service's release says which it enables.
+        release = self.release("aaaaaaa3-bbbbbbb3")
+        (release / "bin").mkdir()
+        (release / "extensions").mkdir()
+        (release / "extensions" / "enabled").write_text("# The deployment's extensions.\ncovey_ext\n")
+        self.extension(release, "covey_ext", {"extharness": {"module": "covey_ext.bridge", "store": "Store"}})
+        self.extension(release, "covey_off", {"offharness": {"module": "covey_off.bridge", "store": "Store"}})
+        self.write("topics/t1/topic.json", {"harness_id": "extharness"})
+        self.write("topics/t2/topic.json", {"harness_id": "offharness"})  # Its package is there, not enabled.
+        self.write("topics/t3/topic.json", {"harness_id": "neeko"})
+        self.write("runs/ext/handoff.json", {"harness": "extharness"})
+        self.alive = {"ext"}
+        _, rows = self.run_report()
+        self.assertEqual((rows["retired-harness"]["count"], rows["retired-harness"]["detail"]), (3, "extharness 1、"
+                         "neeko 1、offharness 1；读不到服务清单里的 release，只认这个检出启用的扩展的 Harness"))
+        self.register(["/absolute/python3", "-B", str(release / "bin" / "covey_bridge.py")])
+        _, rows = self.run_report()
+        self.assertEqual((rows["retired-harness"]["count"], rows["retired-harness"]["detail"]), (2, "neeko 1、offharness 1"))
+        self.assertEqual((rows["removed-harness-runners"]["verdict"], rows["removed-harness-runners"]["count"]), ("可删", 0))
+        # The data home's choices (bin/covey_plugins.py) over the release's list, as the Bridge reads them.
+        data = self.state.parent
+        (data / "extensions").mkdir()
+        (data / "extensions" / "enabled").write_text("-covey_ext\n+covey_off\n")
+        path = self.services / "services" / (compat.service_key(self.state) + ".json")
+        path.write_text(json.dumps({**json.loads(path.read_text()), "environment": {"LARK_BRIDGE_DATA_HOME": str(data)}}))
+        _, rows = self.run_report()
+        self.assertEqual(rows["retired-harness"]["detail"], "extharness 1、neeko 1")
+        self.assertEqual((rows["removed-harness-runners"]["count"], rows["removed-harness-runners"]["detail"]), (1, "ext"))
+        (release / "extensions" / "covey_off" / "manifest.py").write_text("HARNESSES = dict(offharness={})\n")
+        _, rows = self.run_report()
+        self.assertEqual(rows["retired-harness"]["detail"], "extharness 1、neeko 1、offharness 1；读不到扩展 covey_off 的 Harness")
 
     def test_a_live_runner_of_a_removed_harness_keeps_its_adoption_skip(self):
         self.write("runs/gone/handoff.json", {"harness": "neeko"})
         self.write("runs/here/handoff.json", {"harness": "claude"})
         self.write("runs/ended/handoff.json", {"harness": "neeko"})
+        self.register(["/absolute/python3", "/absolute/bin/lark_bridge.py"])
         self.alive = {"gone", "here"}
         row = self.run_report()[1]["removed-harness-runners"]
         self.assertEqual((row["verdict"], row["count"], row["detail"]), ("还要留", 1, "gone"))
@@ -254,6 +304,7 @@ class ReportTests(unittest.TestCase):
         self.write("topics/t1/topic.json", {"harness_id": "neeko"})
         self.write("jobs/a.json", {"key": "a", "tool_steps": {}, "card_id": "c"})
         self.write("runs/k/runner.json", {"release": "/nowhere"})
+        self.register(["/absolute/python3", "/absolute/bin/lark_bridge.py"])
         self.alive = {"k"}
 
         def snapshot():

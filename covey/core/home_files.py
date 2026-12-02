@@ -47,7 +47,6 @@ TEMPLATE_MAX = 300
 TEMPLATE_VAR = re.compile(r"\{([^{}]*)\}")
 TOPIC_VARS = ("no", "topic8")  # One of them names a topic's own directory.
 WRITE_SECONDS = 10.0  # How long a save waits for another one of this process to end.
-NOT_CHANGED = "没有改动"
 CONFLICT = "终端里有人改过这份文件，没有覆盖：页面已换成磁盘上的最新内容"
 _WRITE = threading.Lock()  # One save or restore at a time in this process (the page's two tabs); never core/locks.py LOCK.
 

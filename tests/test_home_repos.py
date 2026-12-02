@@ -1354,7 +1354,7 @@ class StartedHomeTest(Sandbox):
 
     def test_an_old_topic_goes_on_in_the_home_it_started_in_and_a_new_one_starts_in_the_new_home(self):
         from covey.app.launch_submit import home_selection
-        from covey.core.topics import bind_home
+        from covey.core.topics import mark_home, start_marks
 
         self.old_topic()
         before = home_turn.static_block(self.ctx(default_workdir=self.a, workdir=self.a))
@@ -1379,7 +1379,10 @@ class StartedHomeTest(Sandbox):
                        session_path=self.state / "topics" / new / "session")
         (self.state / "topics" / new).mkdir(parents=True)
         (self.state / "topics" / new / "topic.json").write_text(json.dumps({"topic_id": new, "topic_number": 8}))
-        bind_home(ctx, self.b, title="new work", now=self.START)
+        # As the launch card binds it (app/launch_submit.py _bind_topic): its workdir the home, marked as started there.
+        path = self.state / "topics" / new / "topic.json"
+        bound = {**json.loads(path.read_text()), "workdir": str(self.b), "workspace_locked": True}
+        path.write_text(json.dumps(mark_home(bound, title="new work", now=self.START, **start_marks(self.state, self.b))))
         data = json.loads((self.state / "topics" / new / "topic.json").read_text())
         self.assertEqual((data["home"], data["runs_template"], data["workdir"]),
                          (str(self.b), home.HomeConfig().runs_template, str(self.b)))

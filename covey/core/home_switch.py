@@ -3,8 +3,8 @@
 The web page's 更改主目录 (app/home_switch.py) writes it as the change moves on, and the Manager (service/manager.py
 ``settle_home_switch``) reads it when a Bridge of a changed home never came up. Every change of state goes through ``move``:
 under <state>/home-switch.lock it reads the file again and changes it only from a state that may go there (TRANSITIONS), so
-a cancel from the page, the Bridge's own steps and the Manager's restore never pass each other. Written whole (a temporary file
-renamed over it); standard library only (the Manager imports it).
+a cancel from the page, the Bridge's own steps and the Manager's restore never pass each other. Written whole (core/state.py
+write_durable_json); standard library and core/state.py only (the Manager imports it).
 
     checked ─▶ queued ─▶ waiting ─▶ preparing ─▶ restarting ─▶ verifying ─▶ done
                  │          │           │            │             └─▶ rolled_back
@@ -17,10 +17,11 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import secrets
 import time
 from pathlib import Path
+
+from covey.core.state import write_durable_json
 
 FILE, LOCK = "home-switch.json", "home-switch.lock"
 VERSION = 1
@@ -57,20 +58,7 @@ def read(state_dir) -> dict | None:
 
 
 def _write(state_dir, record: dict) -> None:
-    target = path(state_dir)
-    temporary = target.with_name(f".{FILE}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(record, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, target)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            temporary.unlink()
-        raise
+    write_durable_json(path(state_dir), record)
 
 
 @contextlib.contextmanager

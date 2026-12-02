@@ -71,8 +71,6 @@ def answer_lead(value: Any, limit: int = LEAD_CHARS) -> str:
 
 
 LEAD_ENDS = "。.!！?？:：;；,，、 "
-GENERIC_LABEL = re.compile(r"^(?:%s)[:：]\s*" % "|".join(sorted(map(re.escape, GENERIC_HEADINGS), key=len, reverse=True)),
-                           re.IGNORECASE)
 
 
 # 露一截 (cards/ui.py peek): how much of a long text's opening stays in view.
@@ -90,7 +88,6 @@ _BOLD_LINE = re.compile(r"\*\*[^*].*\*\*[:：]?")
 _ATOM = re.compile(r"`[^`\n]*`|\*\*[^*\n](?:.*?[^*\n])?\*\*|!?\[[^\]\n]*\]\([^)\n]*\)|<(\w+)\b[^>\n]*>.*?</\1>|<[^>\n]+>")
 _ENDS, _PAUSES = "。！？!?；;", "，、：,:"
 _ORDERED = re.compile(r" {0,3}(\d{1,9})[.)]\s")
-_BLOCK_START = re.compile(r" {0,3}(?:[-*+]\s|\d{1,9}[.)]\s|>|#{1,6}\s)")
 
 
 def _width(text) -> int:
@@ -431,22 +428,12 @@ def inline_one_line_code(text: str) -> str:
 
 
 FOLD_ID = "relay_reply"
-TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 
 
 def reply_body(text) -> str:
     """A turn's reply as a card shows it: its line ends as \\n, one-line code inline, its small headings bold, a link to a
     file of this machine as its words (core/text.py local_links: a card cannot open it)."""
     return bold_minor_headings(inline_one_line_code(local_links(str(text or "").replace("\r\n", "\n").strip())))
-
-
-def reply_size(text):
-    """(lines, characters, tables) of a reply's Markdown: its non-blank lines, its characters without spaces, and its
-    tables (a line of dashes under a header row)."""
-    body = str(text or "")
-    lines = [line for line in body.splitlines() if line.strip()]
-    tables = sum(1 for line in lines if "|" in line and "-" in line and TABLE_RULE.match(line))
-    return len(lines), len("".join(body.split())), tables
 
 
 def reply_shown(text, element_id=FOLD_ID, *, label="", closable=False, rich=True) -> list:

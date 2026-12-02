@@ -7,13 +7,15 @@ One data home can hold several bots, each with a state directory of its own unde
 ``<its state dir>/upgrade.json``; ``<data home>/upgrade.json`` is the one from before (read by a Bridge whose state directory has
 none, and by a Bridge of an older release). An installer writes the bot's own every time and the data home's only while that bot
 is the only one of its service root: upgrading one bot of several never turns how another checks and upgrades itself into its
-own (T1091). Stdlib only.
+own (T1091). Stdlib and core/state.py only.
 """
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
+
+from covey.core.state import atomic_write_bytes
 
 NAME = "upgrade.json"
 
@@ -58,8 +60,7 @@ def write(home, state_dir, record, *, alone, keep=lambda found: False) -> list:
         if kept(path):
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
-        os.replace(tmp, path)
+        # Not write_private_text: the data home's folder keeps its mode. No store note: not a record.
+        atomic_write_bytes(path, (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), notify=False)
         written.append(path)
     return written

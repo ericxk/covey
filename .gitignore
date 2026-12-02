@@ -7,6 +7,8 @@ __pycache__/
 
 # Local bridge/review runtime state is private and must not be committed.
 .local-state/
+# Resources a Feishu doc fetch leaves in the checkout.
+doc-fetch-resources/
 node_modules/
 *.orig
 *.rej

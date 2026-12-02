@@ -24,6 +24,7 @@ from unittest import mock
 
 from support import UNSET_OFF
 from support.records import state_dir, write_job, write_topic
+from support import legacy_memory
 
 from covey.app import memory_turn, project_context, project_lead, project_tools
 from covey.app.prompts import PROJECT_PART_HEADS
@@ -32,6 +33,7 @@ from covey.core import butler
 from covey.core import memory as core_memory
 from covey.core import memstore, project_memory, projects
 from covey.core.board_read import previous_start
+from covey.core.state import read_object
 
 CHAT = "oc_owner_dm"
 PID = "a1b2c3d4e5f6"
@@ -65,13 +67,22 @@ def question_record(token=TOKEN, questions=QUESTIONS, answers=ANSWERS, **fields)
             "answers": answers, "supplement": "周六前把核对结果给我", "status": "submitting", **fields}
 
 
+def answer_record(state, project_id, token) -> dict:
+    """The question record as it was answered, kept whole in answers/<token>.json (app/project_context.py keep_record); {}
+    when it was not kept or cannot be read."""
+    try:
+        return read_object(project_memory.answer_path(state, project_id, token))
+    except ValueError:
+        return {}
+
+
 def legacy_answer(state, topic, record):
-    """An answer as releases before the decision log noted it (core/project_memory.py note_answers, a line of memory.json each):
+    """An answer as releases before the decision log noted it (support/legacy_memory.py note_answers, a line of memory.json each):
     the rows the readers of the project's memory read from older releases."""
     found = projects.topic_project(state, topic)
     lines = [{key: line[key] for key in ("index", "item", "text")} for line in project_context.answered(record)]
     if project_memory.TOKEN.fullmatch(str(record.get("token") or "")):
-        project_memory.note_answers(state, found.id, {**record, "topic_id": record.get("topic_id") or topic}, lines)
+        legacy_memory.note_answers(state, found.id, {**record, "topic_id": record.get("topic_id") or topic}, lines)
         return
     for line in lines:
         project_memory.add(state, found.id, line["text"], "decision", "owner_answer",
@@ -136,15 +147,15 @@ class AnswerTest(Case):
 
     def test_the_question_record_is_kept_whole_beside_the_memory(self):
         project_context.remember_answer(self.state, MEMBER, question_record(), owners=True)
-        kept = project_memory.answer_record(self.state, PID, TOKEN)
+        kept = answer_record(self.state, PID, TOKEN)
         self.assertEqual((kept["questions"], kept["answers"], kept["supplement"], kept["job_key"]),
                          (QUESTIONS, ANSWERS, "周六前把核对结果给我", "om_q12"))  # Options, their descriptions and the context too.
         self.assertNotIn("chat_id", kept)
         row = self.decisions()[-1]
         token, _, index = row.origin["question"].partition("-")
-        source = project_memory.answer_record(self.state, PID, token)["questions"][int(index) - 1]
+        source = answer_record(self.state, PID, token)["questions"][int(index) - 1]
         self.assertEqual(source["id"], row.origin["item"])  # From the decision back to its question.
-        self.assertEqual(project_memory.answer_record(self.state, PID, "f" * 16), {})
+        self.assertEqual(answer_record(self.state, PID, "f" * 16), {})
 
     def test_the_same_answer_is_noted_once_and_one_the_owner_voided_is_not_noted_again(self):
         project_context.remember_answer(self.state, MEMBER, question_record(), owners=True)
@@ -159,7 +170,7 @@ class AnswerTest(Case):
         (row,) = self.decisions()
         self.assertEqual(len(row.text), memstore.DECISION_CHARS)
         self.assertTrue(row.text.endswith("…→照第二种做"))  # The answer whole, the question cut before it.
-        self.assertEqual(project_memory.answer_record(self.state, PID, TOKEN)["questions"][0]["question"], long)
+        self.assertEqual(answer_record(self.state, PID, TOKEN)["questions"][0]["question"], long)
 
     def test_skipped_questions_and_feedback_note_nothing_and_a_record_without_a_token_notes_each_question(self):
         project_context.remember_answer(self.state, MEMBER, question_record(answers={
@@ -213,7 +224,7 @@ class CompatTest(Case):
         self.assertEqual([row["origin"]["item"] for row in self.live()], ["scope", "check", "keep"])  # The meta is untouched.
         project_memory.meta_path(self.state, PID).unlink()
         self.assertEqual([row["origin"] for row in self.live()], [{"question": TOKEN, "index": n} for n in (1, 2, 3)])
-        self.assertTrue(project_memory.answer_record(self.state, PID, TOKEN)["questions"])  # The record is still whole.
+        self.assertTrue(answer_record(self.state, PID, TOKEN)["questions"])  # The record is still whole.
         self.assertEqual({core_memory.describe(row)["level"] for row in self.live()}, {"owner"})
 
     def test_a_merged_answer_line_from_before_is_read_as_it_was_a_decision_of_the_owner(self):
@@ -321,7 +332,7 @@ class BudgetTest(Case):
         gone = project_memory.archived(self.state, PID)
         self.assertEqual([row["text"] for row in gone], ["主人答：第 0 批开跑吗？→开跑", "主人答：第 1 批开跑吗？→开跑"])
         self.assertTrue(all(row["archived"] for row in gone))
-        self.assertTrue(project_memory.answer_record(self.state, PID, "0" * 16))  # Its question record stays.
+        self.assertTrue(answer_record(self.state, PID, "0" * 16))  # Its question record stays.
 
     def test_past_the_answers_the_leads_facts_go_then_its_rules_and_the_owners_words_last(self):
         project_memory.add(self.state, PID, "主人：发布只在周六", "constraint", "owner", now=NOW)

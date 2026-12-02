@@ -201,12 +201,6 @@ def tightest(group) -> dict:
             "window": (last or lowest)["window"]}
 
 
-def parse_usage(text) -> dict | None:
-    """``{group: tightest(...)}`` of /usage's output, None when it is not one: what the switch judges a group by."""
-    found = buckets(text)
-    return None if found is None else {key: tightest(group) for key, group in found.items()}
-
-
 def reset_in(words) -> int:
     """Seconds until the quota is back, as agy's words say it ("reset after 1h2m3s"); 0 when they do not."""
     found = RESET_WORDS.search(str(words or ""))
@@ -918,25 +912,3 @@ def snapshots(state_dir, environ=None, now=None) -> list:
                     now=now, group=group, switched=last, recent=recent)
         written.append(source)
     return written
-
-
-def set_choice(state_dir, *, pause=None, resume=None, only=None, clear_only=False, environ=None) -> dict:
-    """The owner's 暂停, 恢复, 只用这个号 and its undo on the page: kept in the state (a restart keeps them)."""
-    names = {a.name for a in load(environ)}
-    for name in (pause, resume, only):
-        if name is not None and name not in names:
-            raise ValueError("没有这个账号")
-
-    def choose(state):
-        if pause is not None:
-            state["paused"][pause] = time.time()
-            if state.get("only") == pause:
-                state.pop("only", None)
-        if resume is not None:
-            state["paused"].pop(resume, None)
-        if only is not None:
-            state["only"] = only
-            state["paused"].pop(only, None)
-        if clear_only:
-            state.pop("only", None)
-    return Records(state_dir).change(choose)

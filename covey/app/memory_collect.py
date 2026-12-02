@@ -407,17 +407,6 @@ def _forget(state, topic_id, entry_id, scope="", ref="") -> None:
     topic_memory.delete(state, topic_id, entry_id)
 
 
-def _entry(state, topic_id, entry_id, ref=""):
-    """The live entry ``entry_id`` a turn of ``topic_id`` wrote, in its project's memory or the topic's; None when it is gone."""
-    if ref:
-        found = memstore.find(state, ref)
-        return {"id": entry_id, "text": found.text} if found and found.status == "active" else None
-    found = projects.topic_project(state, topic_id) if projects.memory_enabled() else None
-    rows = [row for row in (project_memory.stored(state, found.id) if found is not None else []) if not row.get("deleted")]
-    rows = [*rows, *topic_memory.live(state, topic_id)]
-    return next((row for row in rows if isinstance(row, dict) and row.get("id") == entry_id), None)
-
-
 def void_turn(runtime, messenger, ctx, record) -> int:
     """The owner recalled the message of the turn ``record`` (app/source_watch.py): every line it 记下了 is taken back as
     不对 does, its answer cards redrawn; how many."""

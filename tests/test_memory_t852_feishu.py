@@ -1,7 +1,7 @@
 """T852 飞书与核心包: the quota a project's parts lend each other (core/memory.py SPARE_ORDER, REFERENCE_CAP), the project card's
-count and the one choice of a turn and the card (app/project_facts.py, core/memory.py project_view ``used``), the lookup's label,
-the use that goes with a line made global (core/memory_usage.py carry) and the answer card's 记下了 line out of the fold
-(cards/answer_card.py tail). The 记忆 tab's workspaces, 常驻 hint and 升为全局 are gone (M4: tests/test_memory_panel.py)."""
+count and the one choice of a turn and the card (app/project_facts.py, core/memory.py project_view ``used``), the lookup's label
+and the answer card's 记下了 line out of the fold (cards/answer_card.py tail). The 记忆 tab's workspaces, 常驻 hint and 升为全局
+are gone (M4: tests/test_memory_panel.py)."""
 from __future__ import annotations
 
 import os
@@ -15,7 +15,7 @@ from support import UNSET_OFF, make_context
 from covey.app import project_facts
 from covey.cards import answer_card as cards
 from covey.cards.project_card import row_fold
-from covey.core import memory, memory_search, memory_usage, project_memory, projects
+from covey.core import memory, memory_search, project_memory, projects
 
 ON = {memory.ENV: "1", memory.LEARN_ENV: "1", projects.ENV: "1", projects.MEMORY_ENV: "1"}
 PID, CHAT = "a1b2c3d4e5f6", "oc_owner_dm"
@@ -70,7 +70,7 @@ class QuotaTest(Case):
 class ProjectMemoryLineTest(Case):
     def project_rows(self):
         """(entry id, text) of the project's lines as the card's older rows listed them (``memory_listing``)."""
-        return dict(project_facts.memory_rows(self.state, self.record()))
+        return dict(project_facts.memory_listing(self.state, self.record())[0])
 
     def test_history_is_not_listed(self):
         rule = self.line("发布前跑一遍冒烟", kind="constraint")
@@ -79,18 +79,6 @@ class ProjectMemoryLineTest(Case):
         lead_old = self.line("负责人记的旧事", source="lead", kind="fact")
         project_memory.settle(self.state, PID, [{"id": old, "valid": "done"}, {"id": lead_old, "valid": "superseded"}])
         self.assertEqual(set(self.project_rows()), {rule, answer})
-
-
-class UsageCarryTest(Case):
-    def test_the_later_time_and_the_counts_added(self):
-        memory_usage.note(self.state, ["a", "b"], now=100.0)
-        memory_usage.note(self.state, ["a"], now=300.0)
-        memory_usage.note(self.state, ["b"], now=200.0)
-        self.assertTrue(memory_usage.carry(self.state, "a", "b"))
-        self.assertEqual(memory_usage.read(self.state), {"b": {"n": 4, "last": 300.0}})
-        self.assertFalse(memory_usage.carry(self.state, "gone", "b"))
-        self.assertEqual(memory_usage.read(self.state), {"b": {"n": 4, "last": 300.0}})
-
 
 
 class ProjectCardTest(Case):

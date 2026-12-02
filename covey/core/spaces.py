@@ -26,7 +26,6 @@ from covey.core.locks import resource_lock
 from covey.core.state import read_object, utc_now_iso, write_json
 
 PERSONAL, TEAM, PROXY = 'personal', 'team', 'proxy'
-KINDS = (PERSONAL, TEAM, PROXY)
 CHAT_ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
 OPEN_ID = re.compile(r'ou_[A-Za-z0-9_-]{1,120}')
 # old key -> the ``spaces`` field it stands for.
@@ -128,15 +127,3 @@ def save_space(state_dir, chat_id, kind, title='') -> dict:
             write_json(path, new, ensure_ascii=False, indent=2)
             return new
         return record
-
-
-def list_spaces(state_dir) -> list[dict]:
-    """Every record, as ``read_space`` reads it."""
-    if state_dir is None:
-        return []
-    found = []
-    for path in sorted((state_dir / SPACES_DIR).glob('*.json')):
-        record = read_object(path)
-        if isinstance(record.get('chat_id'), str) and path == space_path(state_dir, record['chat_id']):
-            found.append(record)
-    return found

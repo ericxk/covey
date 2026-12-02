@@ -352,7 +352,7 @@ class RebuildTest(Case):
         self.lead_job("lead-1", status="done", model="claude-opus-5", timings={"execution_finished": NOW - 60}, **fields)
 
     def reason(self, model="claude-opus-5", now=NOW):
-        return project_lead.rebuild_reason(self.state, LEAD, "lead-2", model, now)
+        return project_lead.rebuild(self.state, LEAD, "lead-2", model, now)[1]
 
     def test_a_first_turn_and_a_recent_small_one_on_the_same_model_go_on(self):
         self.assertEqual(self.reason(), "")

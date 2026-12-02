@@ -609,7 +609,6 @@ class TopLevelQuestionsTest(OverviewCase):
         self.assertEqual([row["label"] for row in view["waiting"]], ["管家", "T395"])  # The latest first.
         self.assertEqual(view["waiting"][0]["title"], "")
         self.assertEqual([row["topic_id"] for row in board_read.pending_questions(self.state, "oc_dm")], ["t1"])
-        self.assertEqual([row["topic_id"] for row in board_read.top_questions(self.state, "oc_dm")], [top])
         from covey.app.digest import collect
         rows = collect(self.state, "oc_dm", NOW, NOW - 3600, NOW)["waiting"]
         self.assertEqual([row["label"] for row in rows], ["管家", "T395"])

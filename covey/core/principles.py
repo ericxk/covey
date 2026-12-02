@@ -178,36 +178,6 @@ def save(state_dir, scope, text, *, workspace="", source=None, now=None) -> tupl
     return dict(item), True
 
 
-def edit(state_dir, pid, text, *, base=None, now=None) -> dict | None:
-    """New words for the principle ``pid`` (its id, group, 常驻 and ``at`` stay; ``edited`` is now): it, with its "scope" and
-    "workspace", as it is now; None when there is none. ``base``, when given, is the text the editor started from: a principle that
-    no longer reads so was changed elsewhere meanwhile and is left as it is. Words that are already its own write nothing.
-    ValueError says why nothing was written."""
-    text = clean_text(text)
-    if not text:
-        raise ValueError("原则的正文是空的")
-    if len(text) > TEXT_LIMIT:
-        raise ValueError(f"一条原则最多 {TEXT_LIMIT} 字，这条 {len(text)} 字：概括成一句再记")
-    pid = str(pid or "").strip()
-    with shared_file_lock(path(state_dir)):
-        data, bad = _read(state_dir, writing=True)
-        groups = [(OWNER, "", data["owner"]), *((WORKSPACE, name, group) for name, group in data["workspaces"].items())]
-        for scope, name, group in groups:
-            for item in group:
-                if item["id"] != pid:
-                    continue
-                if base is not None and clean_text(base) != item["text"]:
-                    raise ValueError("这条刚在别处改过，先看看现在的内容再改")
-                if item["text"] != text:
-                    key = same_key(text)
-                    if any(other["id"] != pid and same_key(other["text"]) == key for other in group):
-                        raise ValueError("这一组已有说同样意思的一条，不重复记")
-                    item["text"], item["edited"] = text, utc_now_iso()
-                    _write(state_dir, data, bad, time.time() if now is None else now)
-                return {"scope": scope, "workspace": name, **item}
-    return None
-
-
 def delete(state_dir, pid, *, now=None) -> dict | None:
     """Remove the principle ``pid``: it, with its "scope" and "workspace", or None when there is none."""
     pid = str(pid or "").strip()

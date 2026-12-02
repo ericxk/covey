@@ -268,8 +268,3 @@ def project_view(rows, project_id, *, since=None, used=None) -> dict:
     new = {item["ref"] for item in room["kept"] if since is not None and item["at"] > since}
     return {"version": project_memory.version(rows), "items": found, "kept": room["kept"], "left": room["left"],
             "parts": room["parts"], "voided": voided, "new": new}
-
-
-def ids_of(kept) -> list:
-    """What the job record's ``memory_ids`` says of the items a turn carried."""
-    return [{"n": item["n"], "ref": item["ref"], "scope": item["scope"], "by": item["by"]} for item in kept]

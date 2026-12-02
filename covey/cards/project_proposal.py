@@ -42,7 +42,6 @@ CARD_ROWS = 5
 DID_LINES, SKIPPED_LINES, NAMES_SHOWN, LINE_CHARS = 20, 5, 20, 200
 OUTCOME = {"done": "已处理", "declined": "不用", "never": "以后不再提议", "failed": "出错", "expired": "已过期"}
 PROPOSAL_OUTCOME = {**OUTCOME, "declined": "不管了"}  # The proposal card's word for its 不管了 (暂不考虑 in older releases)
-KIND_WORDS = {"create": "新建", "join": "归进", "leave": "移出", "merge": "合并", "split": "拆开", "rename": "改名", "fold": "收起"}
 TIDY_ICON = "folder_outlined"
 # A suggestion of the 整理专项 card (a row with ``item``, one block each): its tag and its button's verb.
 TAGS = {"split": "拆出", "create": "新建", "leave": "移出", "join": "归进", "merge": "合并", "rename": "改名", "fold": "收起"}

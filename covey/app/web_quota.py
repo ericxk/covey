@@ -38,7 +38,6 @@ TIGHT = 0.2  # A window with less than this left is red on the page, and a sourc
 AGY_STALE = 3600  # A spare account's /usage read is taken at a switch: older than this is grey on the page, whatever the ttl.
 REFRESH_FILE = "refresh.json"
 WHY_CHARS = 60  # A failed read's words on the page.
-FIRST = agy_accounts.GROUPS[0]
 
 
 def _scrub(text, limit) -> str:
@@ -88,10 +87,6 @@ def bottom(rows) -> tuple:
     low = not roomy and any(r[0] in (quota.OK, *quota.WAITING) for r in rows)
     dry = not usable and any(r[0] in quota.WAITING for r in rows)
     return low, dry, min(coming) if dry and coming else None
-
-
-def need_login(rows) -> list:
-    return [r for r in rows if r.get("state") == quota.LOGIN]
 
 
 def agy_source(entries) -> dict | None:

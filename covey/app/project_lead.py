@@ -1345,11 +1345,6 @@ def rebuild(state_dir, topic_id, key, model, now=None, session_id="", records=No
     return "", ""
 
 
-def rebuild_reason(state_dir, topic_id, key, model, now=None, session_id="") -> str:
-    """``rebuild``'s words: why the lead's session must be built again, '' when it may go on."""
-    return rebuild(state_dir, topic_id, key, model, now, session_id)[1]
-
-
 def missing_reason(state_dir, topic_id, key, binding) -> str:
     """Why a lead's turn has no session to go on (the code a new session's turn records): ``prev_failed`` when the
     previous turn did not end well (its session was not kept), ``binding`` when it ran on another Harness or binding

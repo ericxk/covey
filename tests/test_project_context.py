@@ -661,7 +661,7 @@ class CardTest(Case):
     def test_the_memory_rows_have_the_ids_the_delete_click_carries(self):
         item, _ = memory.add(self.state, PID, "窗口在周六", "fact", now=NOW)
         memory.set_style(self.state, PID, "汇报风格：x", now=NOW)
-        self.assertEqual(project_facts.memory_rows(self.state, self.record()), ((item["id"], "窗口在周六"),))
+        self.assertEqual(project_facts.memory_listing(self.state, self.record())[0], ((item["id"], "窗口在周六"),))
 
 
 class MaintenanceTest(Case):

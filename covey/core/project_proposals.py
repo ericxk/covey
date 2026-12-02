@@ -36,8 +36,6 @@ SCHEMA = 1
 
 CREATE, JOIN, LEAVE, MERGE, SPLIT, RENAME, FOLD = "create", "join", "leave", "merge", "split", "rename", "fold"
 KINDS = (CREATE, JOIN, LEAVE, MERGE, SPLIT, RENAME, FOLD)
-DIRECT = (JOIN, FOLD)  # Done at once by a tidy, the owner only told (a join only when the judge is sure: JOIN_SURE).
-ASKED = (CREATE, MERGE, SPLIT, RENAME, LEAVE)  # Done only once the owner says 好.
 OPEN, ACCEPTED, DECLINED, NEVER, DONE, FAILED, EXPIRED = "open", "accepted", "declined", "never", "done", "failed", "expired"
 PROPOSAL_TRANSITIONS = {OPEN: {ACCEPTED, DECLINED, NEVER, EXPIRED, DONE, FAILED}, ACCEPTED: {DONE, FAILED},
                         DECLINED: set(), NEVER: set(), DONE: set(), FAILED: {ACCEPTED}, EXPIRED: set()}
@@ -260,11 +258,6 @@ def declined_like(state_dir, kind, topics, project="", projects_=()) -> bool:
         if (old & wanted or not wanted) and len(wanted - old) < EVIDENCE:
             return True
     return False
-
-
-def open_with(state_dir, topic) -> list:
-    """The open proposals that are about ``topic``."""
-    return [record for record in proposals(state_dir, (OPEN,)) if topic in (record.get("topics") or ())]
 
 
 def free(state_dir, topics) -> list:

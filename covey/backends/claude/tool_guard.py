@@ -109,11 +109,6 @@ def words(args, count=3):
     return found
 
 
-def first_word(args):
-    """lark-cli's first word (its domain or command); '' when none."""
-    return (words(args, 1) or [""])[0]
-
-
 def reading(name, sep) -> bool:
     """Whether ``name`` (a shortcut without its +, or a method) starts or ends with a word of READ_VERBS."""
     parts = name.lower().split(sep)

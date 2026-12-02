@@ -23,7 +23,6 @@ import hashlib
 
 # Participants' roles.
 BUTLER, LEAD, TOPIC = "butler", "lead", "topic"
-ROLES = frozenset({BUTLER, LEAD, TOPIC})
 
 # Where the owner said it: the room (the web page's 大厅, the private chat's top level in Feishu) or a topic (its page,
 # its thread).

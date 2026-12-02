@@ -331,6 +331,10 @@ class SpaceRecordTests(GroupFixture, UnifiedCase):
         self.group_setup()
         self.state = self.ctx.state_dir
 
+    def saved(self):
+        """The chats with a record under <state>/spaces/."""
+        return sorted(json.loads(path.read_text())['chat_id'] for path in (self.state / spaces.SPACES_DIR).glob('*.json'))
+
     def test_a_record_keeps_its_title_and_is_written_only_when_it_changes(self):
         first = spaces.save_space(self.state, 'oc_room', spaces.PERSONAL, '项目群')
         self.assertEqual((first['kind'], first['title']), ('personal', '项目群'))
@@ -340,20 +344,21 @@ class SpaceRecordTests(GroupFixture, UnifiedCase):
         self.assertEqual(path.stat().st_mtime_ns, stamp)
         spaces.save_space(self.state, 'oc_room', spaces.TEAM)
         self.assertEqual(spaces.read_space(self.state, 'oc_room')['kind'], 'team')
-        self.assertEqual([r['chat_id'] for r in spaces.list_spaces(self.state)], ['oc_room'])
+        self.assertEqual(self.saved(), ['oc_room'])
         self.assertEqual(spaces.read_space(self.state, 'oc_none'), {})
 
     def test_the_menu_thread_notes_each_personal_group_with_its_title_and_none_by_default(self):
         self.access.lookup = mock.Mock(return_value={'name': '项目群'})
         self.app.group_menu.tick(self.ctx)
-        self.assertEqual(spaces.list_spaces(self.state), [])
+        self.assertEqual(self.saved(), [])
         setspaces(self.access, personal_groups=frozenset({'oc_room'}))
         self.app.messenger.create_and_send_card = mock.Mock(return_value=('c', 'om_menu'))
         self.app.messenger.pin = mock.Mock(return_value=True)
         self.app.group_menu.tick(self.ctx)
         self.app.group_menu.tick(self.ctx)
-        self.assertEqual([(r['chat_id'], r['kind'], r['title']) for r in spaces.list_spaces(self.state)],
-                         [('oc_room', 'personal', '项目群')])
+        self.assertEqual(self.saved(), ['oc_room'])
+        self.assertEqual({k: spaces.read_space(self.state, 'oc_room')[k] for k in ('kind', 'title')},
+                         {'kind': 'personal', 'title': '项目群'})
         self.assertEqual(self.access.lookup.call_count, 1)
 
 

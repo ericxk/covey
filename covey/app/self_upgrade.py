@@ -32,6 +32,7 @@ from pathlib import Path
 
 from covey.core import upgrader
 from covey.core.paths import data_home
+from covey.core.state import write_json
 
 CONFIG = upgrader.NAME  # In the state dir, else the data home (core/upgrader.py): written by the installer that can upgrade this bot.
 FOLDER = "upgrade"  # Under the state dir: status.json (the last check), run.json (the last upgrade from the page).
@@ -46,9 +47,10 @@ DONE, PARTIAL, FAILED = "done", "partial", "failed"
 RUNNING = "running"
 WEB_UNDONE, DEPLOY_RUNNING = 4, 3  # The exit codes ``run`` gives meaning to (the extension's dev/install.py upgrade).
 # The wrapper of ``run``: its output into the log, then its end written over ``<state>/upgrade/run.json`` (stdlib only, no file of
-# this release needed: the release it started from may be gone from the service by the time it ends).
+# this release needed: the release it started from may be gone from the service by the time it ends). Its write is
+# core/state.py atomic_write_bytes's, which it cannot import: a private temp file of its own next to the record, renamed over it.
 WRAPPER = r"""
-import json, os, subprocess, sys, time
+import json, os, subprocess, sys, tempfile, time
 record, log, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
 
 
@@ -59,9 +61,17 @@ def update(**fields):
     except (OSError, ValueError):
         row = {}
     row.update(fields)
-    with open(record + ".tmp", "w") as out:
-        json.dump(row, out, ensure_ascii=False)
-    os.replace(record + ".tmp", record)
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(record) + ".", suffix=".tmp", dir=os.path.dirname(record))
+    try:
+        with os.fdopen(fd, "w") as out:
+            json.dump(row, out, ensure_ascii=False)
+        os.replace(tmp, record)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 update(pid=os.getpid())
@@ -129,11 +139,7 @@ def read(path) -> dict:
 
 
 def write(path, data) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False))
-    os.replace(tmp, path)
+    write_json(Path(path), data, ensure_ascii=False)
 
 
 def alive(pid) -> bool:

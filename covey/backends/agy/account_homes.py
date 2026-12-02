@@ -41,7 +41,7 @@ TOKEN = "antigravity-oauth-token"
 ACCOUNT_PATHS = ((GEMINI, CLI), (CONFIG, AGY_CONFIG))
 # Of antigravity-cli, the directories a conversation lives in: every account reads and writes the real ones.
 SHARED = ("conversations", "brain", "implicit", "presence", "persistent_terminals")
-ACCOUNTS_ENV, ACCOUNTS_DIR = "AGY_ACCOUNTS_DIR", ".agy-accounts"
+ACCOUNTS_DIR = ".agy-accounts"
 HOMES = ".homes"  # Under the accounts directory: the HOMEs of the agy-as runs.
 PREFIX = "agy-account-"
 LOCK = ".agy-account.lock"
@@ -151,7 +151,7 @@ class AccountHome:
 
 def accounts_dir(environ=None) -> Path:
     environ = os.environ if environ is None else environ
-    value = str(environ.get("AGY_ACCOUNTS_DIR") or "").strip()  # ACCOUNTS_ENV: not Covey's own, no older spelling.
+    value = str(environ.get("AGY_ACCOUNTS_DIR") or "").strip()  # Not Covey's own variable, no older spelling.
     return Path(value).expanduser() if value else Path(environ.get("HOME") or Path.home()) / ACCOUNTS_DIR
 
 

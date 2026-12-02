@@ -52,7 +52,6 @@ from covey.app.launch import build_launch_card
 from covey.app.task_card import StreamingReply, bind_record
 from covey.app.recovery_cards import recovery_card
 from covey.cards.directory import directory_card
-from covey.cards.workspace_manager import manager_card
 from covey.cards.launch_receipt import build_preparing_card, build_receipt_card
 from covey.cards.proxy_panel import expired_card, proxy_panel_card
 from covey.cards.proxy_resend import resend_card
@@ -181,10 +180,6 @@ def sample_cards(work=None):
                                    "harness_id": "codex", "binding_revision": 2, "user_text": "继续"}),
         "directory": directory_card("e" * 24, {"path": str(work), "revision": 1,
                                                "entries": [{"name": f"child-{i}", "link": False} for i in range(30)]}),
-        **{f"workspace_manager{'' if standalone else '_launch'}": manager_card(
-            "a" * 24, {"revision": 3, "notice": "✓ 已从列表移除 1 项，磁盘目录未删除", "details": "**old** · /x/old"},
-            {"default": "w0", "workspaces": {f"w{i}": f"/x/w{i}" for i in range(14)}, "recent": {"w1": time.time()}},
-            {"/x/w2": False, "/x/w3": None}, standalone=standalone) for standalone in (True, False)},
         "proxy_panel": proxy_panel_card(
             "f" * 24, {"revision": 2, "notice": "✓ 已加入白名单", "query": "张三", "found": {"query": "张三", "candidates": [
                 {"key": "p2p:ou_z", "kind": "p2p", "target": "ou_z", "name": "张三", "detail": "数据", "email": "z@x"}]}},

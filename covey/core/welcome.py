@@ -11,8 +11,7 @@
   (docs/install.md 第一个回答).
 - The default home ./install makes when none is given (<data>/home) starts with the few files ``core/home.py seed_home``
   writes (AGENTS.md says what it is and where a project goes), so the card's examples have something to read, and
-  ``bare_workspace`` tells the welcome card it holds nothing else (app/welcome.py, cards/welcome.py). ``seed_workspace``
-  is the old name of that seeding.
+  ``bare_workspace`` tells the welcome card it holds nothing else (app/welcome.py, cards/welcome.py).
 
 Standard library and core only (./install reads it).
 """
@@ -125,20 +124,6 @@ def first_answer(state_dir) -> str:
             return 0
     status = max(records, key=number).get("status")
     return LAUNCH if status == "waiting_workspace" else STOPPED if status in ENDED else RECEIVED
-
-
-def seed_workspace(path) -> bool:
-    """``home.seed_home`` on the directory ``path`` when it holds nothing (./install's new default home); whether it wrote
-    anything. Never raises: a directory that cannot be read or written, or is not there, is left as it is."""
-    from covey.core import home
-
-    folder = Path(path)
-    try:
-        if not folder.is_dir():
-            return False
-        return bool(home.seed_home(folder))
-    except OSError:
-        return False
 
 
 def bare_workspace(path) -> bool:

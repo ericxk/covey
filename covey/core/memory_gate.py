@@ -29,7 +29,6 @@ from covey.core import ask_kinds, project_gates, turn_source
 TIME_WORDS = ("今天", "明天", "昨天", "刚才", "刚刚", "目前", "现在", "本周", "这周", "今晚", "今早", "上周", "下周")
 DYNAMIC_RES = (re.compile(r"现网(?:是|在|为)?第\s*\d+\s*代"), re.compile(r"(?:当前|现在)(?:版本|部署)(?:是|为)\s*\S+"))
 SOFT_WORDS = ("这个", "这类", "那个", "上面")
-FLAGS = ("vague", "dynamic", "repeat", "old_repo")
 
 
 @dataclass(frozen=True)

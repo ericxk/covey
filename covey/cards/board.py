@@ -58,7 +58,6 @@ STOPPED = frozenset({"failed", "cancelled", "interrupted"})
 # The five states the 看板 shows, as core/look.py STATES has them: (word, colour, block tint).
 LOOKS = {key: (look.STATES[key].word, look.STATES[key].color, look.STATES[key].tint)
          for key in ("waiting", "stopped", "result", "running", "stuck")}
-ACT = board_read.ACT  # 要你处理: what the band counts (core/board_read.py act_count), 手上的事's too.
 # The 看板's own button (app/digest.py Digest.claim, before topic routing): 刷新 redraws the card from a fresh view in
 # place (a second menu click folds it instead).
 REFRESH_KIND = "bridge_board_refresh"

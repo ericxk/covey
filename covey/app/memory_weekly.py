@@ -50,7 +50,6 @@ KEEP_DAYS = 14
 MAX_ROWS = 1500
 LINES = 2  # His lines a turn keeps.
 LINE_CHARS = 220
-LONG = 1200  # A turn's words past this are a paste: at most LINES of it, as of any turn.
 WEEK = 7 * 86400
 RETRY = 86400  # A look that failed is tried again a day later.
 MIN_NEW = 20  # Rows heard since the last look, fewer and the week is skipped.

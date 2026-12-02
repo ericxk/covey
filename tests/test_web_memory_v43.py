@@ -274,10 +274,10 @@ class GoldenShapeTest(Case):
             self.assertIn(scope, ("global", "topics", f"p:{PID}"))  # v53: where the page opens the code.
 
     def test_a_rule_turned_note_keeps_its_code_and_the_title_table_says_note(self):
-        """P2: R6M64 made a 资料 (core/memstore.py set_kind) keeps its R code; the page reads the kind the table gives."""
+        """P2: R6M64 made a 资料 (core/memstore.py change, action kind) keeps its R code; the page reads the kind the table gives."""
         made = memstore.add(self.state, kind="rule", scope="global", text="Covey 的专项话题改完直接部署到本机", said="owner",
                             by="owner")
-        memstore.set_kind(self.state, made.ref, "note", who="owner")
+        memstore.change(self.state, made.ref, action="kind", kind="note", who="owner")
         row = next(row for row in self.build()["memory:index"]["titles"] if row[0] == made.code)
         self.assertEqual((row[0][0], row[3]), ("R", "note"))
 
@@ -918,7 +918,7 @@ class BatchTest(Case):
         rule = self.find(self.rule.ref)
         before = self.store()
         memstore.edit(self.state, rule.ref, text="第一遍改的", token="u-twice", now=NOW + 1)
-        memstore.set_kind(self.state, rule.ref, "note", token="u-twice", now=NOW + 2)
+        memstore.change(self.state, rule.ref, action="kind", kind="note", token="u-twice", now=NOW + 2)
         self.assertEqual(memstore.undo(self.state, "u-twice", now=NOW + 3), [rule.ref])
         self.assertEqual(self.store(), before)
         memstore.edit(self.state, rule.ref, text="第一遍改的", token="u-thrice", now=NOW + 4)

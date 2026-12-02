@@ -59,7 +59,7 @@
 - **回复交给谁**：引用话题的回带交给那个话题，引用负责人的回答或专项卡交给负责人，引用管家的回答交给管家；引用手上的事或早晚汇总卡（Bridge 自己发的）也交给管家，不在它上面开新话题（`Butler.app_for`）。
 - **答案**：聊天区新消息，带“你问”块。只做了交接的一轮（`handed_quietly`）不发答案，Get 就是回执；转给了已有话题（topic_send）的，再在主人那条消息下回一个小卡（`cards/answer_card.py` 的 `hook_card`）：每个话题一行“→ T12「标题」 ›”，点了打开那个话题串、定位到转入的那条。它是引用主人消息的顶层回复，不开串；只挂一个话题时，引用这张小卡说话进那个话题。新开或分叉的话题串本来就挂在主人那条消息下面，不列。
 - **没卡时的失败**：发一条带“你问”的短消息（`app/quiet_delivery.py` 的 `top_notice`），被拒或停止时列出收下的补充；答案没发出去时另发一条带按钮的（`undelivered_notice`）。
-- **问题卡**：还没有卡时，问题卡本身作为聊天区新消息发出（`QuestionDisplay.ask_block_for`）。要主人定的事，`AREA_OPENING` 的第三条要求管家写进检查点的 `requires_user`、`question` 和 `questions`，不只在回复末尾问一句。管家和负责人的问题也进“等你”：手上的事、看板和早晚汇总另读 `core/board_read.py` 的 `top_questions`，这一行写说话人（“管家”、“专项「名」· 负责人”），不写 T 号。
+- **问题卡**：还没有卡时，问题卡本身作为聊天区新消息发出（`QuestionDisplay.ask_block_for`）。要主人定的事，`AREA_OPENING` 的第三条要求管家写进检查点的 `requires_user`、`question` 和 `questions`，不只在回复末尾问一句。管家和负责人的问题也进“等你”：手上的事、看板和早晚汇总由 `core/board_read.py` 的 `waits` 一并读进来，这一行写说话人（“管家”、“专项「名」· 负责人”），不写 T 号。
 - **重试、续跑、续接**：原来没卡的同样延后发卡，表情落在主人原来的消息上（`placement.owner_message`）；回答问题后的续接一轮不加表情（`placement.marked` 只认 `om_`）。负责人的轮即使旧版本给它发过卡，重试也不再出卡（`TaskControls.requeue` 看 `placement.cardless`），旧卡换成恢复卡写“已重新入队”。
 
 ## 一次请求一张卡的细节

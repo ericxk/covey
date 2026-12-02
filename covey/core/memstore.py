@@ -63,7 +63,6 @@ GLOBAL_FILE = "global.json"
 REVIEW_FILE = "review.json"
 LOG_FILE = "log.jsonl"
 USAGE_FILE = "usage.json"
-SYNONYMS_FILE = "synonyms.json"
 REV_FILE = memory_rev.REV_FILE  # ".rev"
 SIDECAR_FILE = "memory-v2.json"  # Beside a project's or a topic's memory.json.
 DECISIONS_FILE = "decisions.jsonl"
@@ -372,7 +371,6 @@ def _lines(path: Path) -> list:
 # Which old store an entry came from (``kind3_of``'s ``source``).
 PRINCIPLE, KNOWLEDGE, PROJECT, TOPIC, CANDIDATE = "principle", "knowledge", "project", "topic", "candidate"
 LEAD_HELD = ("constraint", "decision")  # Of the lead's lines: what the project holds to (core/memory.py HELD_KINDS).
-CARRIED_DAYS = 7  # A lead's line carried this recently stays a rule after the migration (docs/operations.md 记忆的存储与迁移).
 
 
 def kind3_of(entry: dict, meta: dict | None = None, *, source: str = "") -> tuple[str, str, str]:
@@ -383,7 +381,7 @@ def kind3_of(entry: dict, meta: dict | None = None, *, source: str = "") -> tupl
     entries already: either works). A principle is a rule of the owner's; a knowledge entry's decision and practice are
     rules, the rest notes; a project's line of the owner's (or one he confirmed, ``asserted_by`` owner) is a rule, one he
     marked 只限当次 a decision, an answer to a question a decision; the lead's line a note of 别人总结的, but a constraint or
-    a decision of the lead's that the turns carried in the last ``CARRIED_DAYS`` days (``meta["carried"]`` true, set by
+    a decision of the lead's that the turns carried in the 7 days before the migration (``meta["carried"]`` true, set by
     the migration) stays a rule, still 别人总结的, until the owner decides (it is put in 待审核 too). A topic's line is
     a rule; an open candidate pending. A tombstone is void; a line done or superseded is archived (a decision done)."""
     row = {**(entry or {}), **(meta or {})}
@@ -509,34 +507,6 @@ def assign(state_dir, pairs, *, aliases=None) -> dict:
     except OSError:
         return {ref: known["refs"].get(ref) or CODE_LETTERS.get(kind, "N") + _base32(hashlib.sha1(ref.encode()).digest(), 6)
                 for ref, kind in pairs}
-
-
-def rebind(state_dir, old: str, new: str) -> None:
-    """The code of ``old`` names ``new`` from now on (an entry moved), ``old`` an alias of it."""
-    with shared_file_lock(codes_path(state_dir)):
-        data = _codes_parse(read_for_write(codes_path(state_dir)))
-        code = data["refs"].pop(old, None)
-        if code:
-            data["codes"][code] = new
-            data["refs"][new] = code
-        data["aliases"][old] = new
-        _write_codes(state_dir, data)
-        _cache.pop(str(codes_path(state_dir)), None)
-    touch_rev(state_dir)
-
-
-def code_for(state_dir, kind: str) -> str:
-    """A new short code of ``kind`` not given before, reserved in memory/codes.json (naming no entry yet)."""
-    if kind not in KINDS:
-        raise ValueError(f"kind {kind!r}")
-    with shared_file_lock(codes_path(state_dir)):
-        data = _codes_parse(read_for_write(codes_path(state_dir)))
-        code = next(code for code in _candidates(kind, secrets.token_hex(8)) if code not in data["codes"])
-        data["codes"][code] = ""
-        _write_codes(state_dir, data)
-        _cache.pop(str(codes_path(state_dir)), None)
-    touch_rev(state_dir)
-    return code
 
 
 # -------------------------------------------------------------------------------------------------------- topic index
@@ -1194,12 +1164,6 @@ def supersede(state_dir, key: str, by_key: str, *, who: str = "", because=None, 
         raise ValueError("不能用它自己替代自己")
     return set_status(state_dir, key, "done" if old.kind == "decision" else "archived", superseded_by=new.ref,
                       action="supersede", who=who, because=because, token=token, now=now)
-
-
-def set_kind(state_dir, key: str, kind: str, *, said: str | None = None, who: str = "", because=None, token: str = "",
-             now=None) -> Entry:
-    """The entry ``key`` counted as ``kind`` from now on (a rule demoted to a note, a note made a rule), ``said`` too."""
-    return change(state_dir, key, action="kind", who=who, because=because, token=token, now=now, kind=kind, said=said)
 
 
 def confirm(state_dir, key: str, *, who: str = "owner", because=None, token: str = "", now=None) -> Entry:

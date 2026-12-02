@@ -142,7 +142,6 @@ def relay_card(label, outcome, *, text="", question="", reason="", inputs=None, 
 
 MERGED_SUBTITLE = "点一行进那个话题"
 MERGED_MORE = "还有 {n} 个也做完了：{labels}"  # The relays a merged card has no room for (``merged_card`` ``more``).
-ROW_ID = "merged_row"
 
 
 def files_words(count) -> str:

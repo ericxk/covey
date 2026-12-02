@@ -391,13 +391,3 @@ def clear(state_dir) -> dict:
         _prune(data, time.time())
         return True
     return change(state_dir, edit)
-
-
-def stamp(state_dir):
-    """(mtime_ns, size) of the record, None without one: the web page's settings are pushed again when it changes
-    (app/web_settings.py stamps)."""
-    try:
-        stat = path(state_dir).stat()
-    except OSError:
-        return None
-    return stat.st_mtime_ns, stat.st_size

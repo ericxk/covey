@@ -120,14 +120,6 @@ def pending_questions(state, chat) -> list:
             if not row.get("display_pending") and listed(row.get("topic_id"), chat)]
 
 
-def top_questions(state, chat) -> list:
-    """``chat``'s pending questions shown of the topics not ``listed``: the butler's and the project leads', which ask
-    at the chat's top level. 要你定的事 waits under 等你 whoever asks (docs/ui.md 5.3), so 手上的事 and the 看板 list
-    these too, under their speaker (``speaker_of``)."""
-    return [row for _, row in directory_store(Path(state) / "questions").query(chat_id=chat, status="pending")
-            if row.get("topic_id") and not row.get("display_pending") and not listed(row.get("topic_id"), chat)]
-
-
 def speaker_of(state, topic_id, chat) -> str:
     """Who speaks for ``topic_id`` at ``chat``'s top level (core/look.py ``speaker``): 管家, 专项「名」· 负责人, or the
     topic's T number and title; '' for the butler's topic with the butler off (its answers are a topic's then)."""

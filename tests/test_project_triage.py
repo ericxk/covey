@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support.records import write_job
+from support import legacy_memory
 from support.world import QuestionFixture
 
 from covey.app import project_context, project_facts, project_lead, project_loop, triage as flow
@@ -660,7 +661,7 @@ class ToolTest(ToolsCase):
     def owner_ground(self) -> str:
         """A line of the owner's answer to an earlier question card (his, with its origin: a ground project_answer may name)."""
         record = {"token": "d" * 16, "topic_id": self.topic, "job_id": 3, "questions": CHOICE, "answers": {"0": {"answers": ["旧版"]}}}
-        [(entry, _)] = project_memory.note_answers(self.state, PID, record, [{"index": 1, "item": "0", "text": "主人答：用哪个库版本？→旧版"}])
+        [(entry, _)] = legacy_memory.note_answers(self.state, PID, record, [{"index": 1, "item": "0", "text": "主人答：用哪个库版本？→旧版"}])
         return entry["id"]
 
     def test_the_lead_answers_and_the_row_is_on_the_card(self):
@@ -1557,7 +1558,7 @@ class SourceTableTest(ToolsCase):
 
     def owner_answer(self, token, text="主人答：用哪个库版本？→旧版") -> str:
         record = {"token": token, "topic_id": self.topic, "job_id": 3, "questions": CHOICE, "answers": {"0": {"answers": ["旧版"]}}}
-        [(entry, _)] = project_memory.note_answers(self.state, PID, record, [{"index": 1, "item": "0", "text": text}])
+        [(entry, _)] = legacy_memory.note_answers(self.state, PID, record, [{"index": 1, "item": "0", "text": text}])
         return entry["id"]
 
     def sources(self) -> dict:

@@ -73,6 +73,12 @@ def usage(gemini_5h=1.0, gemini_week=1.0, third_5h=1.0, reset_5h=None, reset_wee
                  "buckets": [bucket("3p", "weekly", 1, 0), bucket("3p", "5h", third_5h, reset_5h)]}, *extra]}}}
 
 
+def parse_usage(text):
+    """{group: tightest(...)} of /usage's output, None when it is not one: what the switch judges a group by (Turn.usage)."""
+    found = agy_accounts.buckets(text)
+    return None if found is None else {key: agy_accounts.tightest(group) for key, group in found.items()}
+
+
 class HomeTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -198,17 +204,17 @@ class ReadTests(unittest.TestCase):
 
     def test_usage_reads_each_groups_lowest_bucket_and_when_a_spent_one_resets(self):
         now = time.time()
-        found = agy_accounts.parse_usage(json.dumps(usage(gemini_5h=0, reset_5h=now + 7200)))
+        found = parse_usage(json.dumps(usage(gemini_5h=0, reset_5h=now + 7200)))
         self.assertEqual(sorted(found), ["3p", "gemini"])
         gemini = found["gemini"]
         self.assertEqual((gemini["left"], gemini["window"], gemini["name"]), (0.0, "5h", "Gemini Models"))
         self.assertAlmostEqual(gemini["reset"], now + 7200, delta=2)
         self.assertEqual((found["3p"]["left"], found["3p"]["reset"]), (1.0, 0.0))
-        both = agy_accounts.parse_usage(json.dumps(usage(gemini_5h=0, gemini_week=0.005, reset_5h=now + 60,
+        both = parse_usage(json.dumps(usage(gemini_5h=0, gemini_week=0.005, reset_5h=now + 60,
                                                          reset_week=now + 86400)))["gemini"]
         self.assertEqual(both["window"], "weekly")  # The one that resets last says when it is back.
         for text in ("", "{", json.dumps({"status": "ERROR", "error": "Eligibility check failed"}), "[]"):
-            self.assertIsNone(agy_accounts.parse_usage(text))
+            self.assertIsNone(parse_usage(text))
 
     def test_a_models_group_is_the_one_usage_names_it_in_else_told_from_its_id(self):
         state = self.root / "state"
@@ -216,7 +222,7 @@ class ReadTests(unittest.TestCase):
         (state / "launch-models" / "agy.json").write_text(json.dumps({"models": {
             "gemini-pro-orchestrator": {"display_name": "Orchestrator (Carbon)"},
             "claude-opus-5-5": {"display_name": "Claude Opus 5.5"}}}))
-        groups = agy_accounts.parse_usage(json.dumps(usage()))
+        groups = parse_usage(json.dumps(usage()))
         self.assertEqual(agy_accounts.group_of(state, "gemini-pro-orchestrator", groups), "gemini")
         self.assertEqual(agy_accounts.group_of(state, "claude-opus-5-5", groups), "3p")
         self.assertEqual(agy_accounts.group_of(state, "gpt-oss-120b"), "3p")
@@ -590,17 +596,26 @@ class MovedRulesTests(TurnSetup):
         self.assertFalse(self.probes.exists())  # Nothing asked: the other topic did.
         self.assertIn("followed run=33333333 from=主号 to=副号", (self.state / "accounts.log").read_text())
 
+    def choose(self, **fields):
+        """The owner's 只用这个号 (``only``) or 暂停 (``paused``) as the state keeps it (older pages set them)."""
+        def change(state):
+            if "paused" in fields:
+                state["paused"].update(fields["paused"])
+                if state.get("only") in fields["paused"]:
+                    state.pop("only", None)
+            if "only" in fields:
+                state["only"] = fields["only"]
+        return agy_accounts.Records(self.ctx.state_dir).change(change)
+
     def test_only_this_account_waits_for_it_and_says_so(self):
         reset = time.time() + 1800
-        agy_accounts.set_choice(self.ctx.state_dir, only="主号")
+        self.choose(only="主号")
         self.accounts(spent={"main": "after-steps"}, main=usage(gemini_5h=0, reset_5h=reset), b=usage())
         result, runs, notes = self.run_turn()
         self.assertEqual((result.outcome.error_code, len(runs), notes), ("quota_exhausted", 1, []))
         self.assertEqual(result.failure_detail, f"只用主号：它的 Gemini 额度用完了，最早 {agy_accounts.when(reset)} 恢复")
         self.assertAlmostEqual(result.limit["reset_at"], reset, delta=2)
-        with self.assertRaises(ValueError):
-            agy_accounts.set_choice(self.ctx.state_dir, pause="没有的号")
-        state = agy_accounts.set_choice(self.ctx.state_dir, pause="主号")
+        state = self.choose(paused={"主号": time.time()})
         self.assertNotIn("only", state)  # Paused, it is no longer the only one.
         self.assertEqual(agy_accounts.pick(state, agy_accounts.load(), "gemini", time.time()).name, "副号")
 

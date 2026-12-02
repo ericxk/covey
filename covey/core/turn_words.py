@@ -10,7 +10,6 @@ choice, not this module's.
   ``BOARD``: how its other rows read there (在做, 排队, 等你);
 - ``RESULTS``: how one reads in the butler's snapshot (app/butler.py), 做完 among them, 停住了 and 已停止 too
   (core/board_read.py BOARD_RESULTS: the board's results, the snapshot's too);
-- ``OVERVIEW_OUTCOMES``, ``OVERVIEW_GROUPS``: 手上的事's (cards/overview.py);
 - ``DIGEST_START``: how 早晚汇总 (cards/digest.py) says a task waits for the owner to start it (waiting_workspace);
   ``START_LINE`` what such a row says it waits for on the 看板 and 手上的事, the butler's snapshot too, and ``START_ACT``
   its button (core/board_read.py waits: every 等我 opens the card it is acted on);
@@ -44,9 +43,6 @@ FOLLOW_UP = {"queued": "排队", "running": "在做", "done": OUTCOME_LINES["don
 STATES = {"done": "做完", "failed": "停住了", "interrupted": "停住了", "cancelled": "已停止"}
 BOARD = {"running": "在做", "queued": "排队", "waiting": "等你"}
 RESULTS = {"done": "做完", "failed": "停住了", "interrupted": "停住了", "cancelled": "已停止"}
-# 手上的事 says what the 看板 and 早晚汇总 say (docs/ui.md 3).
-OVERVIEW_OUTCOMES = {"done": "做完", "failed": "停住了", "cancelled": "已停止", "interrupted": "停住了"}
-OVERVIEW_GROUPS = {"waiting": "等你", "result": "有结果", "running": "在做"}
 DIGEST_START = "等你开工"
 START_LINE = "等你在启动卡上点开始"
 START_ACT = "去开始"

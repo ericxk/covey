@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from support.records import state_dir
+from support import legacy_memory
 
 from covey.core import knowledge, migrate, memstore, principles, project_memory, projects, topic_memory
 
@@ -59,7 +60,7 @@ class Case(unittest.TestCase):
         project_memory.fix(s, PID, self.confirmed["id"], "confirm", origin={"message_id": "om_1"}, now=NOW)
         project_memory.set_style(s, PID, "汇报先给结论")
         record = {"token": "0123456789abcdef", "topic_id": TID, "job_id": 3, "questions": [], "answers": {}}
-        project_memory.note_answers(s, PID, record, [{"index": 1, "item": "x", "text": "主人答：stable 什么时候推？→跑满 12 小时"}],
+        legacy_memory.note_answers(s, PID, record, [{"index": 1, "item": "x", "text": "主人答：stable 什么时候推？→跑满 12 小时"}],
                                     now=NOW)
         topic_memory.add(s, TID, "这个话题只读", now=NOW)
         (Path(s) / "memory-candidates.json").write_text(json.dumps({"schema_version": 1, "rows": [
@@ -146,8 +147,8 @@ class MigrateTest(Case):
         # The older release runs: it writes its own files with its own keys only.
         later = NOW + 3600
         principles.save(self.state, principles.OWNER, "回滚期间新记的原则")
-        principles.edit(self.state, self.p2["id"], "开工前先查看当前状态再动手")
-        principles.edit(self.state, self.p1["id"], "回复主人一律用中文")  # Its title was changed here: kept, offered.
+        legacy_memory.edit_principle(self.state, self.p2["id"], "开工前先查看当前状态再动手")
+        legacy_memory.edit_principle(self.state, self.p1["id"], "回复主人一律用中文")  # Its title was changed here: kept, offered.
         principles.delete(self.state, self.p3["id"])
         knowledge.save(self.state, knowledge.OWNER, "practice", "回滚期间记的做法")
         added, _ = project_memory.add(self.state, PID, "回滚期间负责人记的", "constraint", "lead", now=later)

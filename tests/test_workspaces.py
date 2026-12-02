@@ -38,7 +38,7 @@ from covey.app import workspace_manager
 from covey.cards.directory import LAUNCH, SEARCH_PLACEHOLDER, directory_card
 from covey.core.text import literal
 from covey.cards.launch_config import MANAGE_OPTION
-from covey.cards.workspace_manager import BROWSE_HOST, MANAGER_PREFIX, row_key
+from covey.cards.workspace_manager import MANAGER_PREFIX, row_key
 from covey.core import locks, topics, workspaces
 from covey.core.scheduler import WorkspaceScheduler
 from covey.core.state import write_json as write_json_file, write_private_text
@@ -740,14 +740,14 @@ class PickerTests(PickerCase):
     def test_card_is_bounded_for_long_unicode_directory_names(self):
         view = {'path': '/' + '😀' * 999, 'revision': 1, 'entries': [
             {'name': str(i) + '😀中文' * 90, 'link': False} for i in range(4000)]}
-        for host, listed in ((LAUNCH, {}), (BROWSE_HOST, {'/' + '😀' * 999: 'x' * 32})):
-            card = directory_card('a' * 24, view, host, listed)
+        for listed in ({}, {'/' + '😀' * 999: 'x' * 32}):
+            card = directory_card('a' * 24, view, LAUNCH, listed)
             self.assertLess(len(json.dumps(card, ensure_ascii=False).encode()), 30000)
             self.assertLessEqual(json.dumps(card).count('"tag"'), 200)
             self.assertIn('第 1/267 页', json.dumps(card, ensure_ascii=False))  # 4000 directories, 15 a page.
         many = {**view, 'path': '/' + 'p' * 900, 'entries': [{'name': '名' * 255, 'link': True}] * 20,
                 'notice': '✓ 已添加 ' + 'n' * 32}
-        card = json.dumps(directory_card('a' * 24, many, BROWSE_HOST), ensure_ascii=False)
+        card = json.dumps(directory_card('a' * 24, many, LAUNCH), ensure_ascii=False)
         self.assertLess(len(card.encode()), 30000)
         self.assertLessEqual(card.count('"tag"'), 200)
 

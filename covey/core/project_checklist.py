@@ -226,16 +226,6 @@ def column(item, by_id) -> str:
     return DOING_COL if topics_of(item) else NEXT_COL
 
 
-def columns(record) -> dict:
-    """How many items of ``record``'s checklist each ``column`` has, and ``total``; every count 0 without a checklist."""
-    entries = items(record)
-    by_id = {item["id"]: item for item in entries}
-    counts = dict.fromkeys((DONE_COL, DOING_COL, NEXT_COL, OWNER_COL), 0)
-    for item in entries:
-        counts[column(item, by_id)] += 1
-    return {**counts, "total": len(entries)}
-
-
 def rev(entries) -> dict:
     """Item id -> the ids of the items (of ``entries``, ``items``) that wait on it, in the order written."""
     found = {item["id"]: [] for item in entries}

@@ -423,7 +423,7 @@ class OnlyNamesTests(unittest.TestCase):
                      f"cat > {cp} <<< '{{}}'\nOUT=$(pytest -q)",
                      f"cat > {cp} <<< '{{}}' && echo bad > /repo/cfg.yaml",
                      f"cat > {cp} <<< '{{}}' && source deploy.sh",
-                     f"python3 - <<'PY'\nimport json\nprint(1)",  # Cut short before the checkpoint is named.
+                     "python3 - <<'PY'\nimport json\nprint(1)",  # Cut short before the checkpoint is named.
                      f"python3 -c \"x = 1 << 2\"\ncat > {cp} <<< '{{}}'",
                      f"更新 {cp} 并跑测试 · " + self.wrapped(f"cat > {cp} <<< '{{}}' && pytest"),
                      f"pytest -q && echo \"状态 · 已写\" > {cp}",

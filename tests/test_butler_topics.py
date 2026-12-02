@@ -563,7 +563,7 @@ class TopicSendTest(ButlerTopicsCase):
         self.assertIn("任务说明（管家整理）：\n顺便看下前天的\n管家补充：主人说的是同一批任务", sent)
         # No record of the butler turn: the thread shows the butler's words, never its note.
         self.assertIn("管家转来你的补充：\n顺便看下前天的", self.said())
-        # The note stays in the hand-over's record: the butler's card names it (app/butler_reply.py opened_lines).
+        # The note stays in the hand-over's record: the butler's card names it (app/butler_reply.py routes).
         records = [json.loads(path.read_text()) for path in (self.ctx.state_dir / "main-thread" / "opened").glob("*.json")]
         self.assertIn("主人说的是同一批任务", [record.get("note") for record in records])
 

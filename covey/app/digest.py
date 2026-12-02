@@ -105,7 +105,6 @@ BOARD_KIND = "digest-board"
 BOARD_FOLDER = "digest-boards"  # Its cards' records (app/menu_panel.py).
 BOARD_FAILED = "看板没能发出去，请稍后再点机器人菜单「看板」。"
 BOARD_SCANNED = 20  # The newest board records ``dismissed`` looks a card up in.
-TOPIC_ID = re.compile(r"[0-9a-f]{16,128}")
 WORKTREE_SECONDS = 20  # The evening digest waits this long for its worktree count (job records on the network disk can hang).
 CLEAN_STALE = 600  # A 清掉 still marked running after this long (its process gone) may be clicked again.
 
@@ -196,7 +195,6 @@ def since_of(times, slot, last):
 
 
 clock_words = quiet_hours.clock_words  # When a time was, as the 看板 says it (core/quiet_hours.py); as ever, for what imports it here.
-first_line = board_read.first_line  # As ever, for what imports it here.
 
 
 def board_since(times, now, last):

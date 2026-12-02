@@ -26,7 +26,6 @@ from covey.feishu.transport import last_failure
 WAITING_STATUS = '等待选择工作区，尚未执行'  # app/submission.py
 UNDELIVERED_STATUS = '启动卡未送达，尚未执行；在本话题再发一条消息会重新显示启动卡'
 # A group member's click on a control only the owner has (app/access.py), said on the card.
-OWNER_ONLY_MANAGER = '⚠️ 仅机器人主人可以管理工作区列表'
 OWNER_ONLY_DIRECTORY = '⚠️ 仅机器人主人可以选择其他目录'
 
 
@@ -378,4 +377,3 @@ def refuse_retired_form(topics, ctx, record, event):
     topics.messenger.send_message(ctx.profile, record['chat_id'], RETIRED_TEXT,
                                    topics.voice.key('launch-retired', str(event.get('event_id') or event.get('message_id'))),
                                    reply_to_message_id=form_topic_root(ctx, record), voice=topics.voice)
-

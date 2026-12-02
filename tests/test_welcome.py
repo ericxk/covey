@@ -18,7 +18,7 @@ from covey.app import welcome as feature
 from covey.app.card_actions import ACTIONS, BOT_ONLY
 from covey.app.unified import UnifiedBridgeApp
 from covey.cards import welcome as cards
-from covey.core import butler, welcome
+from covey.core import butler, home, welcome
 from covey.core.jobs import job_path, read_job_record, upsert_job_record
 from covey.core.state import write_json
 from covey.core.text import literal
@@ -125,8 +125,8 @@ class RecordTest(unittest.TestCase):
 
 
 class WorkspaceGuideTest(unittest.TestCase):
-    """D1 (T647): ./install's new default workspace gets the guide while empty (core/welcome.py seed_workspace), and it
-    counts as holding no project while that is all it holds (bare_workspace)."""
+    """D1 (T647): ./install's new default workspace gets the guide while empty (core/home.py seed_home), and it counts as
+    holding no project while that is all it holds (bare_workspace)."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -135,25 +135,21 @@ class WorkspaceGuideTest(unittest.TestCase):
         self.folder.mkdir()
 
     def test_an_empty_workspace_is_seeded_as_a_home_once_and_stays_bare(self):
-        from covey.core import home
         self.assertTrue(welcome.bare_workspace(self.folder))
-        self.assertTrue(welcome.seed_workspace(self.folder))
+        self.assertTrue(home.seed_home(self.folder))
         self.assertTrue(home.seeded(self.folder))
         self.assertTrue({"AGENTS.md", "CLAUDE.md", ".ignore"} <= {p.name for p in self.folder.iterdir()})
         self.assertTrue(welcome.bare_workspace(self.folder))
         (self.folder / "main.py").write_text("print(1)\n")
         self.assertFalse(welcome.bare_workspace(self.folder))
-        self.assertFalse(welcome.seed_workspace(self.folder / "missing"))
 
     def test_the_guide_an_older_install_wrote_still_counts_as_bare(self):
         (self.folder / welcome.GUIDE).write_text(welcome.GUIDE_TEXT)
         self.assertTrue(welcome.bare_workspace(self.folder))
-        self.assertFalse(welcome.seed_workspace(self.folder))  # Not empty: taken over, nothing written.
 
     def test_anything_else_in_it_is_a_project(self):
         (self.folder / welcome.GUIDE).write_text("# my project\n")  # A README of the owner's own.
         self.assertFalse(welcome.bare_workspace(self.folder))
-        self.assertFalse(welcome.seed_workspace(self.folder))
         self.assertEqual((self.folder / welcome.GUIDE).read_text(), "# my project\n")
         (self.folder / welcome.GUIDE).write_text(welcome.GUIDE_TEXT)
         (self.folder / "main.py").write_text("print(1)\n")
@@ -273,7 +269,7 @@ class SendTest(WelcomeCase):
         if any(workdir.iterdir()):
             self.skipTest("the test world's workspace holds directories")
         self.assertTrue(self.welcome.view(self.ctx).get("bare_workspace"))
-        welcome.seed_workspace(workdir)
+        home.seed_home(workdir)
         self.assertTrue(self.welcome.view(self.ctx).get("bare_workspace"))
         (workdir / "app.py").write_text("print(1)\n")
         self.assertNotIn("bare_workspace", self.welcome.view(self.ctx))

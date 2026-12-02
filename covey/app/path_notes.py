@@ -48,7 +48,6 @@ ENDED_WELL = ("done", "waiting_user")
 # nothing, one refused, one taken back, a hint (记下 / 不用), a hint turned down, a change 不对 could not take back.
 DONE, SAME, FAILED, UNDONE, HINT, IGNORED, STUCK = ("path_done", "path_same", "path_failed", "path_undone", "path_hint",
                                                     "path_ignored", "path_stuck")
-KINDS = (DONE, SAME, FAILED, UNDONE, HINT, IGNORED, STUCK)
 
 
 def is_path(entry_id) -> bool:

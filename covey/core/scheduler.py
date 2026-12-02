@@ -18,8 +18,6 @@ WORKERS_ENV = "COVEY_MAX_WORKERS"
 DEFAULT_WORKERS = 32
 WORKERS_CEILING = 512  # A value with a few zeros too many is not a run of thousands of processes.
 RESERVED = 2  # Of the limit, the slots only the butler's and the leads' turns take.
-# The old name, for an import from before T744 (an extension's): the default now.
-MAX_WORKERS = DEFAULT_WORKERS
 
 
 def worker_limit() -> int:

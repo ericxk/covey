@@ -75,8 +75,3 @@ def restore(state_dir, topic_id, entry_id) -> bool:
         _write(path, rows)
     _changed(state_dir, topic_id)
     return True
-
-
-def rewrite(state_dir, topic_id, entry_id, *, text=None, kind=None, deleted=None) -> dict | None:
-    """The Bridge's own change of the line ``entry_id`` (core/memstore.py topic_rewrite): new words, a kind, or ``deleted``."""
-    return memstore.topic_rewrite(state_dir, topic_id, entry_id, text=text, kind=kind, deleted=deleted)

@@ -131,13 +131,6 @@ def result_card(view):
 CHANGED = {"manifest": "权限与事件", "menu": "菜单"}
 
 
-def result_text(view):
-    ok = not view.get("failed") and not view.get("still")
-    head = "飞书应用已补齐" if ok else "飞书应用没补完"
-    detail = f"：卡在「{view['failed']['words']}」，{view['failed']['detail']}" if view.get("failed") else ""
-    return f"**{head}**{detail}"
-
-
 def skipped_card(view):
     elements = [*grouped_md(view["offer"]),
                 note("这次先不补。缺的内容变了会再提醒；要补时等下一张卡，或照 docs/manual-install.md「配置飞书应用」在后台自己改。")]

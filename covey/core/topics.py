@@ -111,12 +111,11 @@ def proxy_topic(ctx) -> bool:
 # core/migrate.py desk-retire froze. Nothing goes into it any more: a message quoting
 # its cards goes to the butler (app/butler.py app_for), a click on them gets RETIRED_TEXT
 # (app/task_controls.py retired_action), the butler's tools say so (app/butler_topics.py find_topic).
-RETIRED_DESK = "desk"
 RETIRED_TEXT = "这个前台话题已下线，不再接新消息；在私聊里直接跟管家说要做什么。"
 
 
 def retired_topic(state_dir, topic_id) -> str:
-    """``topic_id``'s topic.json ``retired`` (RETIRED_DESK), '' when it is none's or cannot be read."""
+    """``topic_id``'s topic.json ``retired`` ("desk": core/migrate.py RETIRED_DESK), '' when it is none's or cannot be read."""
     if not topic_id or not isinstance(topic_id, str) or "/" in topic_id:
         return ""
     retired = read_object(topic_file(Path(state_dir), topic_id)).get("retired")
@@ -215,7 +214,7 @@ def mark_home(data: dict, *, title: str = "", now: float | None = None, home="",
     ``started_at`` and ``slug`` (core/home.py ``slug`` of ``title``), which app/home_turn.py ``outputs_dir`` names the
     topic's outputs directory by, so it never moves after (a missing start would be each day's date); once too, when
     given (``start_marks``, with the binding of its workdir), the ``home`` it starts in and the ``runs_template`` it
-    starts with (an older release reads past both). Every writer of ``home_start`` comes here: ``bind_home``, the
+    starts with (an older release reads past both). Every writer of ``home_start`` comes here: the
     butler's and the page's topics (app/butler_topics.py bind_topic), the launch card's (app/launch_submit.py), a
     project's lead (app/projects.py) and a fork (app/forks.py). ``data``."""
     import time
@@ -231,41 +230,6 @@ def mark_home(data: dict, *, title: str = "", now: float | None = None, home="",
         if isinstance(value, str) and value.strip() and not (isinstance(data.get(key), str) and data[key].strip()):
             data[key] = value
     return data
-
-
-def bind_home(ctx, home: Path, *, name: str = "", repos=(), title: str = "", now: float | None = None) -> None:
-    """Start the topic in the home ``home``: ``home_start``, its workdir the home (``workspace_name`` ``name`` and the
-    workspace fields still written, so an older release reads the topic as before), the repositories it is given
-    (``repos``: TopicRepo dicts, ``source`` declared), and, once, its start time, ``slug`` (core/home.py ``slug`` of
-    ``title``), home and outputs template (``start_marks``): its outputs directory never changes after
-    (app/home_turn.py ``outputs_dir``)."""
-    marks = start_marks(ctx.state_dir, home)
-    with LOCK:
-        path = ctx.history_path.parent / "topic.json"
-        data = read_json(path)
-        if (data.get("workspace_locked") or ctx.session_path.exists()) and \
-                Path(str(data.get("workdir") or "")).resolve() != Path(home).resolve():
-            raise ValueError("本话题已绑定工作区，请在其他工作区新开话题")
-        data.update(workspace_name=name or data.get("workspace_name") or ctx.workspace_name, workdir=str(home),
-                    workspace_locked=True)
-        mark_home(data, title=title, now=now, **marks)
-        if repos:
-            data["repos"] = _merged_repos(data.get("repos"), list(repos))
-        write_json(path, data, ensure_ascii=False, indent=2)
-
-
-def _merged_repos(old, new) -> list:
-    """``old`` (a topic.json ``repos``) with each of ``new`` put in by name: an entry there keeps what it has, a write
-    wins over a read."""
-    merged = {str(item.get("name")): dict(item) for item in old or () if isinstance(item, dict) and item.get("name")}
-    for item in new:
-        name = str(item.get("name") or "")
-        if not name:
-            continue
-        entry = merged.setdefault(name, dict(item))
-        if item.get("mode") == "write":
-            entry["mode"] = "write"
-    return list(merged.values())
 
 
 def update_repos(state_dir: Path, topic_id: str, change, *, key="repos") -> list:

@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from support.records import state_dir
+from support import legacy_memory
 
 from covey.core import knowledge, memory_usage, memstore, principles, project_memory, projects, topic_memory, turn_source
 
@@ -93,11 +94,6 @@ class CodeTest(Case):
         code = memstore.assign(self.state, [(ref, "rule")])[ref]
         self.assertEqual(len(code), 6)
         self.assertTrue(code.startswith(four))
-        reserved = memstore.code_for(self.state, "note")
-        self.assertTrue(memstore.is_code(reserved) and reserved.startswith("N"))
-        self.assertNotIn(reserved, given.values())
-        with self.assertRaises(ValueError):
-            memstore.code_for(self.state, "fact")
 
     def test_find_by_ref_code_old_id_and_a_turns_memory_number(self):
         entry = memstore.add(self.state, kind="rule", scope="global", text="提交前先跑测试", aliases=("principle:p1a2b3c",),
@@ -187,7 +183,7 @@ class WriteTest(Case):
         self.assertEqual(memstore.void(self.state, p.ref).status, "void")
         self.assertTrue(project_memory.stored(self.state, PID)[0]["deleted"])  # A tombstone for an older release.
         self.assertEqual(memstore.restore(self.state, p.ref).status, "active")
-        note = memstore.set_kind(self.state, p.ref, "note", said="summary")
+        note = memstore.change(self.state, p.ref, action="kind", kind="note", said="summary")
         self.assertEqual((note.kind, note.said, note.code), ("note", "summary", p.code))  # The code never changes.
         self.assertEqual(memstore.confirm(self.state, p.ref).said, "owner")
         # A topic's line moved to the project keeps its code; the old ref is an alias and archived.
@@ -336,7 +332,7 @@ class AutoTitleTest(unittest.TestCase):
 class DecisionTest(Case):
     def test_old_answers_and_new_decisions_read_as_one(self):
         record = {"token": "0123456789abcdef", "topic_id": TID, "job_id": 3, "questions": [], "answers": {}}
-        project_memory.note_answers(self.state, PID, record, [{"index": 1, "item": "deploy", "text": "主人答：现在部署吗？→先不"}],
+        legacy_memory.note_answers(self.state, PID, record, [{"index": 1, "item": "deploy", "text": "主人答：现在部署吗？→先不"}],
                                     now=NOW)
         new = memstore.add_decision(self.state, scope="project", owner_key=PID, question="合入 main 吗？", answer="合入",
                                     question_ref="fedcba9876543210-1", topic_key=TID, now=NOW + 1)
@@ -413,7 +409,7 @@ class UpkeepTest(Case):
 
 class UsageTest(Case):
     def test_new_counts_lie_beside_the_old_file_and_an_old_ref_counts_on_its_entry(self):
-        memory_usage.note(self.state, ["principle:p1a2b3c"], now=NOW)
+        legacy_memory.noted(self.state, ["principle:p1a2b3c"], now=NOW)
         g = memstore.add(self.state, kind="rule", scope="global", text="先给结论", aliases=("principle:p1a2b3c",), now=NOW)
         memory_usage.carried(self.state, [g.ref])
         memory_usage.carried(self.state, [g.ref])

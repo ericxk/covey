@@ -18,6 +18,7 @@ from unittest import mock
 
 from support import UNSET_OFF
 from support import make_context
+from support import legacy_memory
 
 from covey.app import memory_tidy
 from covey.cards.digest import MEMORY_KIND, digest_card, digest_text, memory_elements
@@ -113,7 +114,7 @@ class RunTest(Case):
     def test_a_line_nobody_used_for_long_goes_without_the_model_and_one_used_stays(self):
         stale = self.line("主人答：旧问题→旧回答", at=NOW - 40 * DAY)
         used = self.line("主人答：常用的问题→常用的回答", at=NOW - 40 * DAY)
-        memory_usage.note(self.state, [f"project:{PID}:{used}"], now=NOW - 2 * DAY)
+        legacy_memory.noted(self.state, [f"project:{PID}:{used}"], now=NOW - 2 * DAY)
         run = self.tidy().run(self.ctx, CHAT, NOW, now=NOW)
         self.assertEqual(self.parts()["主人答：旧问题→旧回答"]["valid"], "done")
         self.assertEqual(self.parts()["主人答：常用的问题→常用的回答"]["valid"], "active")
@@ -245,7 +246,7 @@ class ElsewhereTest(Case):
         lines = [{"index": i, "item": f"memory-{entry}",
                   "text": f"主人答：回放专项的记忆〔{entry}〕「{text}」这条以后怎么算？→长期都照这条做（推荐）"}
                  for i, (entry, text) in enumerate(zip(self.theirs, (self.BASELINE, self.SERVICE)), 1)]
-        project_memory.note_answers(self.state, PID, {"token": token, "topic_id": "ab" * 16}, lines, now=NOW - 2 * DAY)
+        legacy_memory.note_answers(self.state, PID, {"token": token, "topic_id": "ab" * 16}, lines, now=NOW - 2 * DAY)
         for entry in self.theirs:
             project_memory.fix(self.state, OTHER, entry, "confirm", now=NOW - 2 * DAY,
                                origin={"message_id": "om_card", "question": token, "item": f"memory-{entry}"})
@@ -269,7 +270,7 @@ class ElsewhereTest(Case):
     def test_an_answer_carried_out_on_another_line_goes_as_done_and_one_that_corrected_itself_stays(self):
         mine = self.line("网关用 A 方案部署", source="lead")
         token = "0123456789abcdef"
-        project_memory.note_answers(self.state, PID, {"token": token}, [
+        legacy_memory.note_answers(self.state, PID, {"token": token}, [
             {"index": 1, "item": "keep", "text": "主人答：网关用 A 方案那条以后怎么算？→长期都照这条做"},
             {"index": 2, "item": "scope", "text": "主人答：超时只管预发吗？→只管预发"}], now=NOW - DAY)
         project_memory.fix(self.state, PID, mine, "confirm", origin={"message_id": "om_card", "question": token, "item": "keep"},

@@ -29,6 +29,7 @@ from unittest import mock
 
 from support import make_job
 from support.records import write_job, write_topic
+from support import legacy_memory
 
 from covey.app import project_facts, project_lead, project_loop, triage as flow
 from covey.core import butler, butler_mcp, butler_tool_specs, collab, collab_records, project_library, project_memory
@@ -331,8 +332,6 @@ class ChecklistItemTest(unittest.TestCase):
         by_id = {item["id"]: item for item in entries}
         self.assertEqual([self.pc.column(item, by_id) for item in entries],
                          ["done", "owner", "doing", "next", "doing", "next", "next", "done"])
-        self.assertEqual(self.pc.columns(record), {"done": 2, "doing": 2, "next": 3, "owner": 1, "total": 8})
-        self.assertEqual(self.pc.columns({}), {"done": 0, "doing": 0, "next": 0, "owner": 0, "total": 0})
 
 
 class ActionsTest(unittest.TestCase):
@@ -1260,7 +1259,7 @@ class GroundsTest(ToolsCase):
     def owner_answer(self, token="d" * 16, text="主人答：用哪个库版本？→旧版") -> str:
         """A line of the owner's answer to an earlier question card: his, with its origin (level owner), a 当前决定."""
         record = {"token": token, "topic_id": self.topic, "job_id": 3, "questions": CHOICE, "answers": {"0": {"answers": ["旧版"]}}}
-        [(entry, _)] = project_memory.note_answers(self.state, PID, record, [{"index": 1, "item": "0", "text": text}])
+        [(entry, _)] = legacy_memory.note_answers(self.state, PID, record, [{"index": 1, "item": "0", "text": text}])
         return entry["id"]
 
     def meta(self, entry, **fields):

@@ -64,11 +64,6 @@ def _data(record) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def opened_lines(state_dir, job_key, slim=False) -> list[str]:
-    """``routes``' lines."""
-    return routes(state_dir, job_key, slim)
-
-
 def routes(state_dir, job_key, slim=False) -> list[str]:
     """One line per topic the job ``job_key`` opened, forked or handed over, oldest first; [] when none. On a slim
     card (``slim``, app/task_card.py StreamingReply.slim) a line it opened or handed over leads with ↪, and one

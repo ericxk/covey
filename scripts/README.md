@@ -43,3 +43,9 @@
 | `assemble_release.py` | 把核心检出和若干扩展检出拼成一个 release 目录 |
 | `precompile_release.py` | 给 release 目录写好 `.pyc`，服务启动时不用再编译 |
 | `deploy_bridge.sh` | 从 git 检出部署：检查、拼 release、切换（[部署新版本](../docs/deploy.md#部署新版本)） |
+| `concepts.py` | 核对核心的概念（环境变量、命令行参数、按钮 kind、Bridge 工具、Harness、模型来源、名词）和 `tests/golden/concepts.json` 的清单；`--check` 不一致退出 1，`--write` 对齐清单（[概念清单](../AGENTS.md#概念清单)） |
+| `lock_root_switch.py` | 一条命令切换（或切回）服务的锁目录 `COVEY_LOCK_ROOT`：停服、排空、改清单、换 Manager、启动、验证（[切换锁目录](../docs/runtime-locks.md#切换锁目录)） |
+| `memory_eval.py` | 查记忆的离线测评：拿一组带标注的查询照话题查记忆的方式跑，算命中率，阈值就是照它定的 |
+| `brand_svgs.py` | 重画仓库门面的 SVG（`docs/media/brand/` 的标志、横幅、流程图），不手改这些 SVG |
+| `brand_assets.py` | 用 `brand_svgs.py` 的 SVG 和卡片示意图重画分享封面 PNG 和流程动图 GIF（要 Playwright 或 Pillow） |
+| `brand_icons.py` | 画 Covey 的鹌鹑标志、网页和主屏幕图标、管家头像（SVG，`--png` 再渲 PNG）；`--check` 只核对仓库里的 SVG |

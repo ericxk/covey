@@ -330,29 +330,6 @@ def minute_row(start, samples):
     return row
 
 
-def read_minutes(state_dir, alias, since, *, now=None):
-    """The minute rows from ``since`` (epoch) on, oldest first."""
-    now = time.time() if now is None else now
-    folder = node_dir(state_dir, alias) / "minutes"
-    rows = []
-    d = dt.datetime.fromtimestamp(since).date()
-    end = dt.datetime.fromtimestamp(now).date()
-    while d <= end:
-        try:
-            with open(folder / ("%s.jsonl" % d.strftime("%Y%m%d"))) as handle:
-                for line in handle:
-                    try:
-                        row = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(row, dict) and row.get("t", 0) >= since:
-                        rows.append(row)
-        except OSError:
-            pass
-        d += dt.timedelta(days=1)
-    return rows
-
-
 def prune(state_dir, *, now=None):
     """Removes raw files older than RAW_DAYS and minute files older than MINUTE_DAYS, of every node."""
     now = time.time() if now is None else now

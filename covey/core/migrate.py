@@ -13,7 +13,7 @@ it stopped. Nobody sees a change: the records keep what older releases read.
   only the file. No release since ff57531 writes ``trace_snapshot`` into a record.
 - desk-retire: a front-desk topic (前台话题: one the butler opened with main-thread.json's desk_topics on in
   an older release, registered by an empty file <state>/main-thread/desk/<topic_id>) is frozen: its topic.json gets
-  ``retired: "desk"`` (core/topics.py RETIRED_DESK), every field it had kept, and nothing goes into it from then on
+  ``retired: "desk"`` (core/topics.py retired_topic), every field it had kept, and nothing goes into it from then on
   (core/topics.py retired_topic). The registry stays as it is; no current release adds to it.
 - project-joined: a project's record says when each member topic came in (``joined``, core/projects.py add_member).
   An older record has none: a member gets the start of its first task the 专项卡 counted (``token_jobs``:
@@ -64,7 +64,7 @@ REPOS_V1 = "repos_v1"
 MEMORY_V2 = "memory_v2"
 MEMORY_BACKUP = "memory-v2-"  # backups/memory-v2-<time>/: the memory files as the first memory_v2 run found them.
 DESK_REGISTRY = Path("main-thread") / "desk"  # One empty file per front-desk topic id (older releases).
-RETIRED, RETIRED_DESK = "retired", "desk"  # topic.json's key and value (core/topics.py RETIRED_DESK).
+RETIRED, RETIRED_DESK = "retired", "desk"  # topic.json's key and value (core/topics.py retired_topic).
 FAILED_KEYS = 20  # Keys named in the summary line per step.
 
 
