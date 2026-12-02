@@ -75,14 +75,15 @@ def _read(path):
 
 
 def _list(path):
-    """{name: (stamp, is_symlink)} of the folder's entries; None when it cannot be listed."""
+    """{name: (stamp, is_symlink)} of the folder's entries; None when it cannot be listed. An entry's stamp is its inode as the
+    listing gives it, (inode, 0, 0), no stat a file: every writer renames a new file in (a new inode), and a stat of each of
+    the thousands in main-thread/relays was most of the slow listings of 12-02 (T1137)."""
     try:
         with storage_watch.watched("列目录 " + storage_watch.named(path)), os.scandir(path) as entries:
             found = {}
             for entry in entries:
                 try:
-                    stat = entry.stat()
-                    stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+                    stamp = (entry.inode(), 0, 0)
                 except OSError:
                     stamp = None
                 try:
@@ -404,8 +405,9 @@ def paths(folder, pattern="*.json") -> list:
 
 
 def stamps(folder, suffix=".json", *, dots=False) -> dict:
-    """{name: (inode, mtime_ns, size)} of the folder's files ending in ``suffix`` (none starting with a dot unless ``dots``), from
-    one listing and a stat a file; {} without the folder."""
+    """{name: stamp} of the folder's files ending in ``suffix`` (none starting with a dot unless ``dots``), {} without the folder:
+    to tell a file that changed (a writer renames a new one in). Outside ``reading()`` (inode, mtime_ns, size) from one listing and
+    a stat a file; inside it (inode, 0, 0) from the kept listing (``_list``). Compare one with one of the same kind only."""
     cache = active()
     if cache is not None:
         found = {name: stamp for name, (stamp, _) in cache.listing(folder).items()}

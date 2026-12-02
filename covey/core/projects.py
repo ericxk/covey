@@ -369,13 +369,11 @@ def topic_project(state_dir, topic_id):
         return None
     path = topic_file(state_dir, topic_id)
     key = (str(state_dir), topic_id)
-    try:
-        stat = path.stat()
-    except OSError:
+    stamp = file_cache.stamp(path)  # The web page's threads (the board asks it of every row): kept with the 本机实时通道 on.
+    if stamp is None:
         with _cache_lock:
             _cache.pop(key, None)
         return None
-    stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
     with _cache_lock:
         kept = _cache.get(key)
     if kept is not None and kept[0] == stamp:

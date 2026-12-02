@@ -174,6 +174,35 @@ class HotTest(CacheCase):
         self.assertFalse(entry.hot(now[0]))
 
 
+class MoreReadersTest(CacheCase):
+    def test_a_topics_project_is_asked_of_the_copy(self):
+        from covey.core import projects
+        state = self.root / "state"
+        topic = state / "topics" / "t1"
+        topic.mkdir(parents=True)
+        write_json(topic / "topic.json", {"project": {"id": "p" * 12, "role": "member"}, "chat_id": "c"})
+        file_cache.enable()
+        with file_cache.reading():
+            first = projects.topic_project(state, "t1")
+        self.blind()
+        with file_cache.reading():
+            self.assertEqual(projects.topic_project(state, "t1"), first)
+
+    def test_a_file_renamed_in_changes_its_stamp_in_the_kept_listing(self):
+        cache = file_cache.enable()
+        with file_cache.reading():
+            before = file_cache.stamps(self.folder)["a.json"]
+        (self.folder / "new.tmp").write_text("{}")
+        os.replace(self.folder / "new.tmp", self.folder / "a.json")
+        os.utime(self.folder, ns=(time.time_ns(), time.time_ns() + 10**9))
+        with cache.lock:
+            for entry in cache.entries.values():
+                entry.checked_at = 0.0
+        cache.round()
+        with file_cache.reading():
+            self.assertNotEqual(file_cache.stamps(self.folder)["a.json"], before)
+
+
 class WriteReadsTheDiskTest(CacheCase):
     def test_a_write_inside_the_scope_reads_the_disk_not_the_copy(self):
         from covey.core.state import update_json
