@@ -165,6 +165,7 @@ const Body: React.FC<{ p: SnapshotProject; index: MemoryIndex }> = ({ p, index }
 
 /** 专项页的「记忆」页签 */
 export const ProjectMemory: React.FC<{ p: SnapshotProject }> = ({ p }) => {
+  // compat(v37 旧记忆页，L1)：Covey 没推 memory:index 时退回旧键 memory、画旧的设置页「记忆」MainMemory；retire when 在用的 Covey 都报到数据约定 ≥ v43（docs/compat.md 版本握手），再预告一个版本后删
   const { mode, index } = useMemoryMode();
   const idx = useMemoryIndex();
   return (

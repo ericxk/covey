@@ -123,6 +123,7 @@ const RailWait: React.FC<{ title: string }> = ({ title }) => (
   <div className="rph" aria-busy="true"><h2>{title}</h2><span className="t3" style={{ fontSize: 12 }}>载入中…</span></div>
 );
 
+// compat(v37 旧记忆页，L1)：Covey 没推 memory:index 时退回旧键 memory、画旧的设置页「记忆」MainMemory；retire when 在用的 Covey 都报到数据约定 ≥ v43（docs/compat.md 版本握手），再预告一个版本后删
 const MemBlock: React.FC<{ p: SnapshotProject }> = ({ p }) => {
   const sendWait = useSendAndWait();
   const [all, setAll] = useState<boolean>(false);

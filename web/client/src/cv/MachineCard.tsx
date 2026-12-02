@@ -181,6 +181,7 @@ export const MachineCard: React.FC<{ m: W.Machine; c: MachineCtx }> = ({ m, c })
 
 /** 加一台设备（v46：devices.json，填了 ssh 先体检、默认只读；旧 Covey：经 ssh 装监控节点）：块尾展开 */
 export const DeviceAdd: React.FC<{ p: SettingsNodesPage | null; ops: Ops; onClose: () => void }> = ({ p, ops, onClose }) => {
+  // compat(v46 之前的设备页，L6)：没推 rows 的旧 Covey 照旧画节点列表、经 ssh 装监控节点；retire when 在用的 Covey 都报到 ≥ v46（版本握手），再预告一个版本后删
   const v46: boolean = !p || DV.hasRows(p);
   const [d, setD] = useState<DV.DeviceDraft>(DV.emptyDraft());
   const id: string = v46 ? 'device:add' : 'node:add';

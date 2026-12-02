@@ -50,6 +50,7 @@ export const LaunchPanel: React.FC<{ box: PanelBox; className?: string; foot?: R
   const m: LaunchModel | undefined = data.models.find((x: LaunchModel) => x.key === sel.model);
   const modes: SettingsOption[] = (m?.work_modes ?? []).map((v: string) => ({ value: v, text: m?.work_mode_texts?.[v] ?? v }));
   const device: boolean = onDevice(data, sel);
+  // compat(旧的新话题面板，L3)：推 workspaces、run_modes 的旧 Covey 照旧多工作区、运行方式两行；retire when 在用的 Covey 都报到 ≥ v43（版本握手），再预告一个版本后删
   // 旧 Covey 的工作区、运行方式两行：新 Covey 不推 workspaces，负责人的换配置也不画
   const place: boolean = !box.fixedPlace && !isRepoMode(data);
   const row = (label: string, body: React.ReactNode, note?: string): React.ReactNode => (

@@ -9,6 +9,7 @@ export const NOTE_MAX = 60;
 export const SSH_MAX = 200;
 export type Access = 'write' | 'read';
 
+// compat(v46 之前的设备页，L6)：没推 rows 的旧 Covey 照旧画节点列表、经 ssh 装监控节点；retire when 在用的 Covey 都报到 ≥ v46（版本握手），再预告一个版本后删
 /** Covey 推了 v46 的 rows 才画新页（旧 Covey 照旧画节点列表） */
 export const hasRows = (p: SettingsNodesPage): boolean => Array.isArray(p.rows);
 

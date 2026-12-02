@@ -131,6 +131,7 @@ export const TOPIC_LAYOUT: string[][] = [['t_harness', 't_provider', 't_model', 
 /** 管家和负责人（T982 起同一套配置）：一组格子，压缩阈值接在思考预算后面（4 列放不下就换到下一行，不另起一组） */
 export const MAIN_LAYOUT: string[][] = [['harness', 'provider', 'model', 'effort', 'compact', 'space'], ['mode']];
 
+// compat(v36 负责人自己的配置段，L5)：T982 之前的 Covey 推 lead 时照旧画；retire when 在用的 Covey 都是 T982 之后的版本（版本握手），再预告一个版本后删
 /** v36 专项负责人自己的一段：T982 起新版不推，只给旧版 Covey 推来的用 */
 export const LEAD_LAYOUT: string[][] = [['l_harness', 'l_provider', 'l_model', 'l_effort']];
 

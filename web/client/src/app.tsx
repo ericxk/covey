@@ -24,6 +24,7 @@ const RoutesComponent = () => {
         <Route path="settings/:tab" element={<SettingsPage />} />
         {/* 「工作空间」「记忆」在设置左侧目录里：/settings/workspace、/settings/memory[/review|log]；以前的 /memory、/settings/memory/paths（和旧页签名）带着参数跳过去 */}
         <Route path="settings/:tab/:sub" element={<SettingsPage />} />
+        {/* compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到新地址；retire when 不再有旧链接在流通（不看 Covey 版本：现版 Covey 生成的都是新地址），目前保留 */}
         <Route path="memory" element={<MemoryMoved />} />
         <Route path="memory/:tab" element={<MemoryMoved />} />
         <Route path="search" element={<SearchPage />} />

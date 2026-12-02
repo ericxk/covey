@@ -403,6 +403,7 @@ export const tokenOf = (opId: string): string => (opId ? `w-${opId.replace(/[^0-
 /** Covey 说这一批没存时点名的那一条：话里最后的（短码） */
 export const codeInWords = (message: string): string => /（([RDN][0-9A-HJKMNP-TV-Z]{4,6})）[^（]*$/u.exec(message)?.[1] ?? '';
 
+// compat(记忆画布逐条发，L7)：旧 Covey 的 memory:index 没带 limits.batch 时一条条发 memory_edit（serialOps）；retire when 在用的 Covey 的 memory:index 都带 limits.batch（版本握手），再预告一个版本后删
 /** 旧 Covey（没有 batch）：一处一处发同样的改动（挪动带新字、新类别时先改再挪；确认旧 Covey 不认，略过） */
 export function serialOps(ops: MemoryBatchOp[]): MemoryEditPayloadV43[] {
   const out: MemoryEditPayloadV43[] = [];

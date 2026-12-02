@@ -25,11 +25,13 @@ export const workspaceOn = (data: Pick<SettingsData, 'repos' | 'nodes' | 'home'>
 /** 设置目录的前三项：模型 · 工作空间 · 记忆，其余（代答，旧 Covey 的几页）照 Covey 推的顺序接在后面。covTabs 是去掉搬走两页后的 Covey 页签；
  *  旧 Covey 没推 repos 时推的「工作区」页（key 也是 workspace）照旧由它自己画，不再插新的 */
 export function settingsTabs(covTabs: SettingsTab[], on: { workspace: boolean; memory: boolean }): SettingsTab[] {
+  // compat(v43 之前的「工作区」页，L2)：Covey 没推 repos、推的是旧「工作区」页（key 也是 workspace）时照旧画它；retire when 在用的 Covey 都报到 ≥ v43（版本握手），再预告一个版本后删
   const oldWorkspace: boolean = covTabs.some((t: SettingsTab) => t.key === WORKSPACE_TAB.key);
   const mid: SettingsTab[] = [...(on.workspace && !oldWorkspace ? [WORKSPACE_TAB] : []), ...(on.memory ? [MEMORY_TAB] : [])];
   return [...covTabs.slice(0, 1), ...mid, ...covTabs.slice(1)];
 }
 
+// compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到新地址；retire when 不再有旧链接在流通（不看 Covey 版本：现版 Covey 生成的都是新地址），目前保留
 /** /settings/memory/<sub> 里以前「路径与设备」的几个：paths、repos 去工作空间，devices、nodes 去工作空间的「本机与设备」；
  *  别的（review、log 这些）留在记忆里，是 null */
 export function memorySubMoved(sub: string | undefined): string | null {

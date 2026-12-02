@@ -629,6 +629,7 @@ export const MemoryPane: React.FC<{ sub?: string }> = ({ sub }) => {
   );
 };
 
+// compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到新地址；retire when 不再有旧链接在流通（不看 Covey 版本：现版 Covey 生成的都是新地址），目前保留
 /** 以前的记忆页地址 /memory、/memory/<页签>：带着全部参数（code、scope、path、device、at、view……）一步跳到设置页里的「记忆」，
  *  路径与设备的几个（paths、repos、devices、nodes）跳到「工作空间」 */
 const MemoryMoved: React.FC = () => {

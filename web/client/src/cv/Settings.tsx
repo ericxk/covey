@@ -55,6 +55,7 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops }> = ({ data, t
   if (!page) return <ErrorPage error="暂无此页配置数据" />;
   switch (tab) {
     case 'config': return <ConfigTab p={page as SettingsConfigPage} proxy={isProxyPage(data.proxy) ? data.proxy : undefined} ops={ops} />;
+    // compat(v21 的新话题页、管家页和已下线的群聊页，L4)：旧 Covey 推 topic、main、groups 页时照旧画；retire when 在用的 Covey 都报到 ≥ v22、且都是群聊页下线之后的版本（版本握手），再预告一个版本后删
     case 'topic': return <TopicTab p={page as SettingsTopicPage} ops={ops} />;
     case 'main': return <MainTab p={page as SettingsMainPage} ops={ops} />;
     case 'workspace': return <WorkspaceTab p={page as SettingsWorkspacePage} ops={ops} />;
@@ -81,6 +82,7 @@ const SettingsPage: React.FC = () => {
   const snap = q.data ?? null;
   const [query, setQuery] = useState<string>('');
   // 「记忆」一类：记忆开着（v43、旧 Covey 的 v37）；「工作空间」：推了常用路径、设备或主目录块。各自的待审核数（迁移带来的不算）挂在那一行右边
+  // compat(v37 旧记忆页，L1)：Covey 没推 memory:index 时退回旧键 memory、画旧的设置页「记忆」MainMemory；retire when 在用的 Covey 都报到数据约定 ≥ v43（docs/compat.md 版本握手），再预告一个版本后删
   const memoryOn: boolean = mem.mode === 'v43' || mem.mode === 'v37';
   const pending: number = mem.mode === 'v43' ? memoryPending(mem.index?.counts) : 0;
   const wsPending: number = mem.mode === 'v43' ? workspacePending(mem.index?.counts) : 0;
@@ -90,6 +92,7 @@ const SettingsPage: React.FC = () => {
   const upgradeShown: boolean = upgradeOn(snap?.data.ops, up.data);
   // v43：Covey 推了 repos 就把「工作区」换成「仓库」（旧 Covey 照旧）；「常用路径」「设备」两页的内容在「工作空间」里，这里不画
   const covTabs: { key: string; label: string }[] = snap ? settingsTabsLeft(RP.tabsWithRepos(snap.data.tabs, snap.data)) : [];
+  // compat(v43 之前的「工作区」页，L2)：Covey 没推 repos、推的是旧「工作区」页（key 也是 workspace）时照旧画它；retire when 在用的 Covey 都报到 ≥ v43（版本握手），再预告一个版本后删
   const oldWorkspace: boolean = covTabs.some((t) => t.key === WORKSPACE_TAB.key);
   const base: { key: string; label: string }[] = snap ? settingsTabs(covTabs, { workspace: workspaceOn(snap.data), memory: memoryOn }) : [];
   // 「账号与额度」（v42）：Covey 认 quota_refresh 操作、也推了来源才有，排在「更新」前

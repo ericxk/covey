@@ -17,6 +17,7 @@ const NewTopicPage: React.FC = () => {
   useEffect(() => {
     if (hall && box) openNewTopicMode();
   }, [hall, box]);
+  // compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到新地址；retire when 不再有旧链接在流通（不看 Covey 版本：现版 Covey 生成的都是新地址），目前保留
   if (hall && box) return <Navigate to="/butler" replace />;
   if (!box) {
     return (

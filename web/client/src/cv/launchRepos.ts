@@ -10,6 +10,7 @@ import type { LaunchData, LaunchPayload, SayFile } from '@shared/api.interface';
 
 type WithPlace = { workspace?: string; run_mode?: string; device?: string; repos?: unknown };
 
+// compat(旧的新话题面板，L3)：推 workspaces、run_modes 的旧 Covey 照旧多工作区、运行方式两行；retire when 在用的 Covey 都报到 ≥ v43（版本握手），再预告一个版本后删
 /** 新 Covey：不推 workspaces */
 export const isRepoMode = (d: LaunchData): boolean => !d.workspaces;
 

@@ -1,3 +1,4 @@
+// compat(v37 旧记忆页，L1)：Covey 没推 memory:index 时退回旧键 memory、画旧的设置页「记忆」MainMemory；retire when 在用的 Covey 都报到数据约定 ≥ v43（docs/compat.md 版本握手），再预告一个版本后删
 /* 主记忆页（v37，设置页「记忆」，MainMemory.tsx）的纯函数：筛选和搜索、字数（和 Covey 的 clean_text 一样数）、配额的状态、
    草稿能不能存、发给 Covey 的 memory_edit 载荷、几处说法。没有 DOM、没有请求，scripts/main-memory.test.mjs 测它们。 */
 import type { MainMemoryData, MainMemoryEntry, MainMemoryGroup, MemoryEditPayload } from '@shared/api.interface';

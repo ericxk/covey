@@ -6,6 +6,7 @@ import { useMemoryIndex, useMemoryKey } from '@client/src/hooks/use-workbench';
 import { briefLine, briefOf, hrefIn, type Brief } from './memoryCenter';
 import './memorycenter.css';
 
+// compat(v37 旧记忆页，L1)：Covey 没推 memory:index 时退回旧键 memory、画旧的设置页「记忆」MainMemory；retire when 在用的 Covey 都报到数据约定 ≥ v43（docs/compat.md 版本握手），再预告一个版本后删
 /* 专项页、话题页右栏的精简记忆（数据约定 v43、v45）：一行“这个专项的规矩 N 条 ›”（专项的点了去专项页的「记忆」页签，B3；
    话题的去设置里的记忆页那一组），下面至多 6 条规矩，你定的在前，每条点了去那一条（专项的在专项页里高亮）；超额只带标题的标一个小“只带标题”。不列决定，不写资料数。
    没收到 memory:index（旧 Covey）时 useV43ProjectEntries / useV43TopicEntries 返回 null，调用方照旧画 v37 的面板。 */

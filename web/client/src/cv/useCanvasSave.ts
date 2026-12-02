@@ -129,6 +129,7 @@ export function useCanvasSave({ edRef, baseline, server, max, onState, hidden, a
       if (r.phase === 'timeout') ok = true; // 还在发件箱里：等快照里见到回音（见到了就绑上），不重发
     } else {
       // 旧 Covey 没有 batch：一处一处发，哪一处没成就停下
+      // compat(记忆画布逐条发，L7)：旧 Covey 的 memory:index 没带 limits.batch 时一条条发 memory_edit（serialOps）；retire when 在用的 Covey 的 memory:index 都带 limits.batch（版本握手），再预告一个版本后删
       for (const p of V.serialOps(ops)) {
         const sub: string = newOpId();
         const r: OpResult = await post(p, sub);

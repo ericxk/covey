@@ -39,6 +39,7 @@ export const MEMORY_KEY = ['memory'] as const;
 export const useTidy = () =>
   useQuery<TidyResponse>({ queryKey: TIDY_KEY, queryFn: fetchTidy, refetchInterval: 10000, gcTime: KEEP_MS, ...useAux() });
 
+// compat(v37 旧记忆页，L1)：Covey 没推 memory:index 时退回旧键 memory、画旧的设置页「记忆」MainMemory；retire when 在用的 Covey 都报到数据约定 ≥ v43（docs/compat.md 版本握手），再预告一个版本后删
 /** v37：主记忆（设置页「记忆」）；改了以后 Covey 回执之前就推，页面收到 done 再取一次。
  *  enabled（v43）：收到了 memory:index 就不再取旧键（侧栏、记忆中心都只认新键） */
 export const useMemory = (enabled = true) =>
@@ -58,6 +59,7 @@ const indexOf = async (): Promise<MemoryKeyResponse<MemoryIndex> | null> => {
 export const useMemoryIndex = (enabled = true) =>
   useQuery<MemoryKeyResponse<MemoryIndex> | null>({ queryKey: MEMORY_INDEX_KEY, queryFn: indexOf, enabled, refetchInterval: 15000, gcTime: KEEP_MS, retry: 1, ...useAux() });
 
+// compat(v37 旧记忆页，L1)：Covey 没推 memory:index 时退回旧键 memory、画旧的设置页「记忆」MainMemory；retire when 在用的 Covey 都报到数据约定 ≥ v43（docs/compat.md 版本握手），再预告一个版本后删
 /** v43 还是 v37：先取 memory:index，取到了（version 43 或更新，v45 是一页式）就是记忆页；取过了没有才退回取旧键 memory（v37 的设置页「记忆」）。
  *  mode：v43 记忆中心、v37 旧页、off 记忆关着或都没推、loading 还在判断 */
 export type MemoryMode = 'v43' | 'v37' | 'off' | 'loading';

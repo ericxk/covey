@@ -5,6 +5,7 @@
  */
 import type { LaunchData, LaunchModel, LaunchPreselect, TopicConfig } from '@shared/api.interface';
 
+// compat(旧的新话题面板，L3)：推 workspaces、run_modes 的旧 Covey 照旧多工作区、运行方式两行；retire when 在用的 Covey 都报到 ≥ v43（版本握手），再预告一个版本后删
 /* 不引 launchRepos（本文件的单测不带路径别名，只能引类型）：新 Covey 判定在这里留一份，规则同 launchRepos.ts */
 const isRepoMode = (d: LaunchData): boolean => !d.workspaces;
 

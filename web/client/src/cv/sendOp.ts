@@ -78,6 +78,7 @@ async function pullOf(qc: QueryClient, p: Pull): Promise<void> {
     : p.t === 'upgrade' ? UPGRADE_KEY
     : p.t === 'quota' ? QUOTA_KEY
     : p.t === 'schedules' ? SCHEDULES_KEY
+    // compat(v37 旧记忆页，L1)：Covey 没推 memory:index 时退回旧键 memory、画旧的设置页「记忆」MainMemory；retire when 在用的 Covey 都报到数据约定 ≥ v43（docs/compat.md 版本握手），再预告一个版本后删
     : MEMORY_KEY;
   // 记忆只取 memory:index（和旧键 memory），带 rev 的数据键不取（见 isMemoryPullKey）
   const filters =

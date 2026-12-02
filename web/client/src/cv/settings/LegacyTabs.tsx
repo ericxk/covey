@@ -7,6 +7,7 @@ import { Confirm, Note, Receipt, type Ops, type Phase } from '../settingsOps';
 import { sameWhen } from '../settingsSearch';
 import { Tag, Top, Rows, role, Eff } from './parts';
 
+// compat(v21 的新话题页、管家页和已下线的群聊页，L4)：旧 Covey 推 topic、main、groups 页时照旧画；retire when 在用的 Covey 都报到 ≥ v22、且都是群聊页下线之后的版本（版本握手），再预告一个版本后删
 /* ---------- 各页 ---------- */
 export const TopicTab: React.FC<{ p: SettingsTopicPage; ops: Ops }> = ({ p, ops }) => (
   <>
@@ -42,6 +43,7 @@ export const TopicTab: React.FC<{ p: SettingsTopicPage; ops: Ops }> = ({ p, ops 
   </>
 );
 
+// compat(v43 之前的「工作区」页，L2)：Covey 没推 repos、推的是旧「工作区」页（key 也是 workspace）时照旧画它；retire when 在用的 Covey 都报到 ≥ v43（版本握手），再预告一个版本后删
 const WsItem: React.FC<{ it: SettingsWorkspaceItem; page: SettingsWorkspacePage; ops: Ops; now: number }> = ({ it, page, ops, now }) => {
   const [edit, setEdit] = useState<boolean>(false);
   const [text, setText] = useState<string>(it.note ?? '');
@@ -150,6 +152,7 @@ export const WorkspaceTab: React.FC<{ p: SettingsWorkspacePage; ops: Ops }> = ({
   );
 };
 
+// compat(v21 的新话题页、管家页和已下线的群聊页，L4)：旧 Covey 推 topic、main、groups 页时照旧画；retire when 在用的 Covey 都报到 ≥ v22、且都是群聊页下线之后的版本（版本握手），再预告一个版本后删
 export const GroupRow: React.FC<{ g: SettingsGroupItem; ops: Ops }> = ({ g, ops }) => {
   const [ask, setAsk] = useState<boolean>(false);
   const s: Phase | undefined = ops.st[`group:${g.key}`];

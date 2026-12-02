@@ -321,6 +321,7 @@ export function entryDecisions(entries: readonly MemoryEntry[] | undefined, topi
     .sort((a: Decision, b: Decision) => b.at - a.at || a.id.localeCompare(b.id))
     .slice(0, n);
 }
+// compat(v37 旧记忆页，L1)：Covey 没推 memory:index 时退回旧键 memory、画旧的设置页「记忆」MainMemory；retire when 在用的 Covey 都报到数据约定 ≥ v43（docs/compat.md 版本握手），再预告一个版本后删
 /** 消费方用这一个：拿到了 v43 的专项条目（数组，空也算）就读决定记录，否则（旧 Covey、还没取到）照旧读 v37 的专项记忆 */
 export function projectDecisions(memory: readonly MemoryItem[] | undefined, v43: readonly MemoryEntry[] | null | undefined, topics: readonly SnapshotTopic[], n = 10): Decision[] {
   return Array.isArray(v43) ? entryDecisions(v43, topics, n) : ownerDecisions(memory, topics, n);

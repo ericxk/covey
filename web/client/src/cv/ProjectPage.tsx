@@ -99,6 +99,7 @@ const ProjectPage: React.FC = () => {
   if (!p) return <Navigate to="/" replace />;
   const rest: string = loc.pathname.slice(`/projects/${encodeURIComponent(key)}`.length);
   const base: string = `/projects/${encodeURIComponent(key)}`;
+  // compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到新地址；retire when 不再有旧链接在流通（不看 Covey 版本：现版 Covey 生成的都是新地址），目前保留
   if (rest.startsWith('/progress') || rest.startsWith('/brief') || rest.startsWith('/graph')) return <Navigate to={base} replace />;
   // 时间轴和明细直接在简报里了（主人 11-29：不要再点一下才出来）：旧的 /report 链接跳回简报、滚到复盘 · 时间轴那块
   if (rest.startsWith('/report')) return <Navigate to={{ pathname: base, hash: `#${TIMELINE_ID}` }} replace />;
