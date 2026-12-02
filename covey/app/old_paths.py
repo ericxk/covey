@@ -4,8 +4,10 @@ app/ is split into subpackages in waves; ``scripts/move_modules.py`` moves the f
 checkout and records each move in MOVED here. An extension outside the repository may still import a moved module,
 or patch a name in it, by its old path. ``install`` puts a meta path finder first on ``sys.meta_path`` that answers an
 old path with the moved module itself (the same object, so ``mock.patch`` on the old path patches what the code
-uses), and the first import by each old path writes one line to stderr. The Bridge and the task runner install it
-before an extension loads (bin/covey_bridge.py, bin/covey_runner.py), the tests in tests/support/__init__.py.
+uses), and the first import by each old path writes one line to stderr. It is installed before an extension's code
+loads: on importing app/unified.py (every process that builds the Bridge, the task runner's too), first thing in
+bin/covey_bridge.py and bin/covey_runner.py, in bin/covey_plugins.py (a deploy's check imports every hook module) and
+in tests/support/__init__.py.
 
 A module named like its subpackage (app/proxy.py, now app/proxy/proxy.py) has no old path: ``covey.app.proxy`` is
 the subpackage now. The old paths go in a release after 0.2.0 (CHANGELOG.md 弃用, docs/compat.md 弃用预告).

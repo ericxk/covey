@@ -22,6 +22,7 @@ import time
 from typing import Any
 
 from covey.core import env as cenv
+from covey.app import old_paths
 from covey.app.app import BridgeApp
 from covey.app import auto_retry, auto_upgrade, limit_notice, live, policy_retry, quota_return
 from covey.app.availability import watch as watch_availability
@@ -54,6 +55,10 @@ from covey.core.roster import NAMES
 from covey.core.state import write_private_text, read_json, write_json
 from covey.core import background, butler_settings, timing
 from covey.core.store import directory_store, save_indexes
+
+# An extension's code may import a moved module by its old path (app/old_paths.py): every process that builds the
+# Bridge imports this module before an extension's features or hooks load, the task runner's included.
+old_paths.install()
 
 # A task runner (``task_runner=True``) imports what the Bridge alone uses only when it first needs it: the
 # Bridge's controllers (_build_parts), and below, the startup and maintenance parts of main().

@@ -31,7 +31,7 @@ bin/  →  app/  →  feishu/ · cards/ · backends/<名字>/  →  core/
 | `feishu/` | 飞书接口：出站 `Messenger`、幂等写与回执、SDK、CardKit、媒体、事件消费者 | 渲染卡片、改任务状态 |
 | `cards/` | 只渲染：数据进、卡片 JSON 出；骨架和元素预算在 `elements.py`，保持首次发送时的键顺序 | 写状态、调飞书、处理点击 |
 | `backends/<名字>/` | 一个后端一个目录（`codex`、`claude`、`dsh`、`agy`；[扩展](#扩展)带来的后端在扩展自己的目录里）；`gateway/` 是模型网关的连接、模型目录和中继，可被别的后端导入 | 导入 `app/`、`feishu/`、`cards/` 或别的后端 |
-| `app/` | 组合根、各 Harness 的 `BridgeApp` 和组件、任务进程两端、worker、卡片控制器 | 写卡片 JSON 字面量 |
+| `app/` | 组合根、各 Harness 的 `BridgeApp` 和组件、任务进程两端、worker、卡片控制器。按功能分子包（`app/nodes/`、`app/collab/`、`app/proxy/`、`app/steer/`、`app/memory/`、`app/questions/`，其余的陆续搬），到处用到的底座和组合根留在 `app/` 根；搬家用 `scripts/move_modules.py`，旧导入路径的过渡别名在 `app/old_paths.py`（[搬模块进子包](testing.md#搬模块进子包)） | 写卡片 JSON 字面量 |
 | `service/` | Manager、看门狗、doctor、安装 | 导入 `app/`、`cards/` |
 
 这些方向由 `tests/test_structure.py` 检查，`if TYPE_CHECKING:` 下的导入也算。

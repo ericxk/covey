@@ -29,7 +29,8 @@ What ``rewrite`` changes, by the moves MOVED records (every wave so far), in eve
 
 A module named like its subpackage (app/proxy.py into app/proxy/) is told apart by what follows: ``covey.app.proxy``
 followed by ``.<a module of the subpackage>`` or ``import <a module of the subpackage>`` is the new path already, any
-other ``covey.app.proxy`` is the old module's. So the rewrite is idempotent. Left alone: KEEP and MAP.json's
+other ``covey.app.proxy`` is the old module's (``covey.app.proxy.{name}`` in an f-string counts as new). So the
+rewrite is idempotent. Left alone: KEEP and MAP.json's
 ``keep`` (files or directories ending in /), and any line carrying the words move_modules: keep. Paths built at run
 time (``f"covey.app.{name}"``, ``PACKAGE / "app" / "x.py"``) are not seen: ``check`` and the tests find those.
 """
@@ -97,6 +98,8 @@ class Rewriter:
         """Whether ``covey.app.<name>`` ending at ``end`` is a subpackage's path already (see the docstring)."""
         if name not in self.subpackages:
             return False
+        if text.startswith(".{", end):  # f"covey.app.proxy.{module}": a subpackage's module named at run time.
+            return True
         follow = self.after.match(text, end)
         return bool(follow) and (follow.group(1) or follow.group(2)) in self.members[name]
 
@@ -261,19 +264,26 @@ def leftovers(root: Path, moved: dict[str, str], paths=(), keep=()) -> list[str]
 
 def patch_counts(root: Path, names: list[str], extra_modules=()) -> dict[str, int]:
     """Module -> the places in ``root``'s tests that patch one of its names by its import path (test_map.patch_sites).
-    The module names are this checkout's (covey/, tests/support/), with ``extra_modules`` added: the old paths, when
-    another checkout's tests still use them."""
+    The module names are those of ``root`` (covey/, tests/support/), or of this checkout for a root without covey/
+    (the extension's), with ``extra_modules`` added: the old paths, when that root's tests may still use them."""
     if str(REPO / "scripts") not in sys.path:
         sys.path.insert(0, str(REPO / "scripts"))
     import test_map  # noqa: E402 - scripts/ on sys.path just above
-    files = [p for folder in ("covey", "tests/support") for p in (REPO / folder).rglob("*.py") if "__pycache__" not in p.parts]
-    modules = {test_map.module_of(str(p.relative_to(REPO))) for p in files} - {None} | set(extra_modules)
+    base = root if (root / "covey").is_dir() else REPO
+    files = [p for folder in ("covey", "tests/support") for p in (base / folder).rglob("*.py") if "__pycache__" not in p.parts]
+    modules = {test_map.module_of(str(p.relative_to(base))) for p in files} - {None} | set(extra_modules)
     sources = {}
-    for path in tracked(root, keep=()):
+    for path in tracked(root):
         rel = str(path.relative_to(root))
-        if path.suffix == ".py" and (rel.startswith("tests/") or "/tests/" in rel) and path.name != "test_move_modules.py":
+        if path.suffix == ".py" and (rel.startswith("tests/") or "/tests/" in rel):
             sources[rel] = path.read_text(encoding="utf-8")
-    return {name: len(test_map.patch_sites(name, sources, modules)) for name in names}
+    dynamic = re.compile(r"covey\.app\.[\w.]*\{")  # f"covey.app.{name}.x": may be any module's.
+    counts = {}
+    for name in names:  # A file that patches a module's name names the module, or builds its path at run time.
+        short = name.rsplit(".", 1)[1]
+        some = {rel: text for rel, text in sources.items() if short in text or dynamic.search(text)}
+        counts[name] = len(test_map.patch_sites(name, some, modules))
+    return counts
 
 
 def git(*args, root: Path = REPO) -> None:
@@ -292,54 +302,60 @@ def load_map(path: str) -> tuple[dict[str, str], list[str]]:
     return moves, list(data.get("keep") or ())
 
 
-def move(args) -> int:
-    moves, keep = load_map(args.map)
-    moved = read_moved()
+def run_move(root: Path, moves: dict[str, str], keep=(), dry_run=False, code_map=True) -> int:
+    """``move`` on the checkout at ``root``: see the module docstring. 1 when a patch target or an old path is left."""
+    app, record = root / "covey" / "app", root / "covey" / "app" / "old_paths.py"
+    moved = read_moved(record)
     todo = {}
     for name, package in moves.items():
-        source, target = APP / f"{name}.py", APP / package / f"{name}.py"
+        source, target = app / f"{name}.py", app / package / f"{name}.py"
         if moved.get(name, package) != package:
             raise SystemExit(f"{name} moved to {moved[name]} already, not to {package}")
         if target.exists() and not source.exists():
             continue  # Moved before.
         if not source.is_file() or target.exists():
-            raise SystemExit(f"cannot move {source.relative_to(REPO)} to {target.relative_to(REPO)}")
+            raise SystemExit(f"cannot move {source.relative_to(root)} to {target.relative_to(root)}")
         todo[name] = package
     for package in set(moves.values()):
-        module = APP / f"{package}.py"
-        if module.exists() and moves.get(package) != package:
+        if (app / f"{package}.py").exists() and moves.get(package) != package:
             raise SystemExit(f"app/{package}/ would hide app/{package}.py, which does not move into it")
     print(f"{len(todo)} modules to move, {len(moves) - len(todo)} moved already")
     for name, package in sorted(todo.items(), key=lambda kv: (kv[1], kv[0])):
         print(f"  app/{name}.py -> app/{package}/{name}.py")
-    if args.dry_run:
-        changed = rewrite(REPO, {**moved, **moves}, keep=keep, dry_run=True)
+    if dry_run:
+        changed = rewrite(root, {**moved, **moves}, keep=keep, dry_run=True)
         print(f"would rewrite {sum(changed.values())} places in {len(changed)} files")
         return 0
-    before = patch_counts(REPO, [f"covey.app.{name}" for name in todo])
+    before = patch_counts(root, [f"covey.app.{name}" for name in todo])
     for package in sorted(set(todo.values())):
-        init = APP / package / "__init__.py"
+        init = app / package / "__init__.py"
         if not init.exists():
             init.parent.mkdir(exist_ok=True)
             init.write_text("")
-            git("add", str(init.relative_to(REPO)))
+            git("add", str(init.relative_to(root)), root=root)
     for name, package in todo.items():
-        git("mv", f"covey/app/{name}.py", f"covey/app/{package}/{name}.py")
+        git("mv", f"covey/app/{name}.py", f"covey/app/{package}/{name}.py", root=root)
     moved.update(moves)
-    write_moved(moved)
-    changed = rewrite(REPO, moved, keep=keep)
+    write_moved(moved, record)
+    changed = rewrite(root, moved, keep=keep)
     print(f"rewrote {sum(changed.values())} places in {len(changed)} files")
-    subprocess.run([sys.executable, "-B", str(REPO / "scripts" / "code_map.py"), "--write"], check=True)
-    after = patch_counts(REPO, [f"covey.app.{todo[name]}.{name}" for name in todo])
+    if code_map:
+        subprocess.run([sys.executable, "-B", str(root / "scripts" / "code_map.py"), "--write"], check=True)
+    after = patch_counts(root, [f"covey.app.{todo[name]}.{name}" for name in todo])
     differ = [(name, before[f"covey.app.{name}"], after[f"covey.app.{todo[name]}.{name}"]) for name in todo
               if before[f"covey.app.{name}"] != after[f"covey.app.{todo[name]}.{name}"]]
     print(f"patch targets in tests/: {sum(before.values())} before, {sum(after.values())} after")
     for name, was, now in differ:
         print(f"  covey.app.{name}: {was} before, {now} by its new path", file=sys.stderr)
-    left = leftovers(REPO, moved, keep=keep)
+    left = leftovers(root, moved, keep=keep)
     for line in left:
         print(f"left: {line}", file=sys.stderr)
     return 1 if differ or left else 0
+
+
+def move(args) -> int:
+    moves, keep = load_map(args.map)
+    return run_move(REPO, moves, keep, args.dry_run)
 
 
 def rewrite_only(args) -> int:

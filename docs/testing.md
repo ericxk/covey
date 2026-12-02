@@ -108,7 +108,26 @@ python3 -B scripts/golden_trace.py compare $G/before $G/after --noise $G/before2
 - 已知噪声：`test_launch` 里备份清单的哈希（`test_a_backup_keeps_each_chats_defaults`）、`test_harness_switch` 同一秒内的会话记录先后、`test_native_questions` 和 `test_detached_runs` 里两个后台线程写同一条任务记录的先后。
 - `golden_trace` 不在默认测试里跑，`test_tooling_scripts` 只做冒烟检查。
 
-搬模块或把名字移到别的模块之前，先跑 `python3 -B scripts/test_map.py patches <模块>`（`covey.app.detached`、`app.detached` 或文件路径都行）。它静态列出 `tests/` 里按这个模块的导入路径替换名字的地方（`mock.patch("模块.名字")`、`patch.object(模块, …)`、`patch.multiple`、`patch.dict`、`setattr`、写着 `"模块.名字"` 的字符串），格式是 `文件:行 方式 名字 (测试)`。运行时才拼出的目标列为 `dynamic`，要人看一眼。名字搬走后这些补丁不再生效，测试可能照样通过却不再测原来的东西，要一并改到新位置。给类的属性打的补丁跟着类走，不列出。
+把名字移到别的模块之前（整个模块搬进 `app/` 的子包见下一节），先跑 `python3 -B scripts/test_map.py patches <模块>`（`covey.app.detached`、`app.detached` 或文件路径都行）。它静态列出 `tests/` 里按这个模块的导入路径替换名字的地方（`mock.patch("模块.名字")`、`patch.object(模块, …)`、`patch.multiple`、`patch.dict`、`setattr`、写着 `"模块.名字"` 的字符串），格式是 `文件:行 方式 名字 (测试)`。运行时才拼出的目标列为 `dynamic`，要人看一眼。名字搬走后这些补丁不再生效，测试可能照样通过却不再测原来的东西，要一并改到新位置。给类的属性打的补丁跟着类走，不列出。
+
+### 搬模块进子包
+
+`app/` 按功能拆成子包，一波一波搬（`app/nodes/`、`app/collab/`、`app/proxy/`、`app/steer/`、`app/memory/`、`app/questions/` 已搬）。只搬位置、不改文件名：covey/app/proxy_send.py 变成 `covey/app/proxy/proxy_send.py`，导入名 covey.app.proxy_send 变成 `covey.app.proxy.proxy_send`。都用 `scripts/move_modules.py` 做，不手工改：<!-- move_modules: keep -->
+
+```bash
+python3 -B scripts/move_modules.py move <映射.json> --dry-run   # 看要搬哪些、要改多少处
+python3 -B scripts/move_modules.py move <映射.json>             # 搬，改写整个检出，记进 covey/app/old_paths.py
+python3 -B scripts/move_modules.py rewrite [--root <检出>]       # 只改写不搬：别的话题的分支、扩展仓
+python3 -B scripts/move_modules.py check [--root <检出>]         # 列出还写着旧路径的地方，有就退出码 1
+```
+
+- **映射**：`{"moves": {"<子包>": ["<模块>", …]}, "keep": ["<文件或目录/>", …]}`。`keep` 里的不改写；`CHANGELOG.md`、`docs/history/`、`tests/test_map.json` 和工具自己的记录、测试本来就不改。某一行要保留旧路径时在行里写 `move_modules: keep`。
+- **`move` 做的事**：搬之前数 `tests/` 里按每个模块导入路径打的补丁（`test_map.py patches` 的同一套），`git mv`、建空的 `__init__.py`、把搬了什么记进 `covey/app/old_paths.py` 的 `MOVED`，改写整个检出里被 git 跟踪的文本文件，`code_map.py --write`，再按新路径数一遍补丁：哪个模块对不上、或还剩旧路径，就点名并退出 1。再跑一次没有副作用（搬过的不再搬）。
+- **改写什么**：Python 里的 `from covey.app import a, b` 按名字现在在哪拆成几句；任何文件里的 `covey.app.<旧名>`（其他导入、`mock.patch` 目标、`runpy`、logger 名、注释、文档）和 `app/<旧名>.py`（文档、注释、golden 里的路径）加上子包。和子包同名的模块（app/proxy.py 搬进 `app/proxy/`）看后面跟的是什么：跟着 `.<子包里的模块>` 或 `import <子包里的模块>` 的已经是新路径，其余 covey.app.proxy 都是旧模块的。<!-- move_modules: keep -->
+- **工具看不到的**：运行时拼出来的模块名和路径（`f"covey.app.{name}"`、`PACKAGE / "app" / f"{name}.py"`）要手工改；`tests/test_move_modules.py` 检查整个检出里没有旧路径。
+- **别的话题的分支**：一波合进 `main` 以后，还在改这批模块的分支 rebase 到新 `main`（git 按改名认得出搬走的文件），再在自己的 worktree 里跑一次 `rewrite` 改掉自己新写的旧路径、提交。扩展仓同样：`rewrite --root <扩展检出>`。
+- **旧导入路径**留一个版本（[弃用预告](compat.md#弃用预告)）：`covey/app/old_paths.py` 的 `install` 在导入系统最前面装一个别名，`covey.app.<旧名>` 就是搬过去的那个模块对象，`import` 和 `mock.patch` 都照常生效，每个旧路径第一次用时往 stderr 写一行。Bridge 和任务进程的入口（`bin/covey_bridge.py`、`bin/covey_runner.py`）和 `tests/support/__init__.py` 在加载扩展之前装好它。和子包同名的模块没有旧路径（那个名字现在是子包）。
+- **每一波的检查**：搬之前在基线上录两次 `golden_trace.py record`、搬完录一次再 `compare --noise`；`cross_release.py run` 再 `compare`；核心全量在启用和不启用扩展（`COVEY_EXTENSIONS=''`）下各跑一次；扩展仓 `dev/test.sh all`；`code_map.py --check`、`concepts.py --check`、pyflakes。
 
 ### 卡片 JSON 金样
 
