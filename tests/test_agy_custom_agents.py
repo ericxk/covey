@@ -1,6 +1,6 @@
 """Antigravity's custom agents, billed at four times the quota since agy 1.5.17 (google-antigravity/antigravity-cli#1890):
 Covey never starts agy with ``--agent``, a turn's step about a custom agent says so in 执行过程, and the 诊断 tab says where
-agy on this machine would find one (backends/agy/custom_agents.py, backends/agy/bridge.py, service/doctor.py)."""
+agy on this machine would find one (backends/agy/custom_agents.py, backends/agy/events.py, service/doctor.py)."""
 import ast
 import json
 from pathlib import Path
@@ -80,7 +80,7 @@ class CustomSubagentTests(unittest.TestCase):
         return adapter.tools
 
     def test_a_step_about_a_custom_agent_says_it_takes_four_times_the_quota_and_the_log_says_it_once(self):
-        with self.assertLogs("covey.backends.agy.bridge", "WARNING") as logged:
+        with self.assertLogs("covey.backends.agy.events", "WARNING") as logged:
             steps = self.run_steps([("invoke_subagent", "research"),
                                     ("define_subagent", {"Description": "审", "Name": "reviewer"}),
                                     ("invoke_subagent", "reviewer"), ("invoke_subagent", "reviewer")])
@@ -92,7 +92,7 @@ class CustomSubagentTests(unittest.TestCase):
         self.assertIn("'reviewer'", logged.output[0])
 
     def test_a_turn_without_one_logs_nothing(self):
-        with self.assertNoLogs("covey.backends.agy.bridge", "WARNING"):
+        with self.assertNoLogs("covey.backends.agy.events", "WARNING"):
             steps = self.run_steps([("invoke_subagent", "image-generator"), ("invoke_subagent", "research")])
         self.assertEqual((steps["step-0"]["detail"], steps["step-1"]["detail"]), ("", ""))
 

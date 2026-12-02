@@ -4,7 +4,7 @@ the background model's questions (app/assist.py, 辅助模型) when they go to A
 ``agy --input-format stream-json --output-format stream-json`` in a HOME of its own (core/agy_home.py ScratchHome: the
 login and the CLI's own files linked; the conversation, its log and its summaries stay there and go with it; no MCP server,
 hook, rule, plugin or setting of the owner's), without --dangerously-skip-permissions (a step that asks is skipped) and with a
-lead's deny rules on top (backends/agy/bridge.py READ_ONLY_SETTINGS: no file written, no command, no URL read), slash
+lead's deny rules on top (backends/agy/home.py READ_ONLY_SETTINGS: no file written, no command, no URL read), slash
 commands off, in an empty directory of its own. The question (its system prompt, then its JSON) is one user line on
 standard input, never in argv; the answer is the result's response, and the process group is killed then or at the limit
 (core/one_shot.py). Without a sign-in (core/agy_home.py signed_in) nothing starts: agy would wait a minute for a browser.
@@ -24,7 +24,7 @@ the catalog does not say the model lacks it, else at agy's own budget for it; wi
 ``model_of``: the model a question would run on, without starting anything ('' for agy's own default: which that is only
 agy knows).
 
-A failed result's reason: what the Harness reads of its error (``classify``: backends/agy/bridge.py error_code, a login,
+A failed result's reason: what the Harness reads of its error (``classify``: backends/agy/errors.py error_code, a login,
 a refusal, a model the account cannot use, a spent quota, a limit, a fault), else core/assist.py code_of_text, else
 ``model_error``; its detail the error's own words as a card may show them (core/failure.py said_of). A non-zero exit is
 read from its standard error the same way (core/one_shot.py). Seen on agy 1.5.14: 4 s to start, a few more for the model.
@@ -118,9 +118,9 @@ def home_of(ctx, env, model, environ=None) -> dict:
 def ask_once(backend, ctx, system: str, data: str, *, limit: float, cwd=None, settings,
              follow: str = "", effort: str = "", classify=None, environ=None) -> str:
     """The answer's text to ``data`` under ``system``, within ``limit`` seconds; AskFailed with the reason otherwise.
-    ``settings``: the deny rules (backends/agy/bridge.py READ_ONLY_SETTINGS); ``cwd``: the empty directory it runs in
+    ``settings``: the deny rules (backends/agy/home.py READ_ONLY_SETTINGS); ``cwd``: the empty directory it runs in
     (made; default <state>/agy-judge); ``follow``, ``effort``: the model and budget of the setting (``choose``);
-    ``classify``: the Harness's reading of an error's words (backends/agy/bridge.py error_code)."""
+    ``classify``: the Harness's reading of an error's words (backends/agy/errors.py error_code)."""
     folder = Path(cwd) if cwd is not None else Path(ctx.state_dir) / "agy-judge"
     ensure_private_dir(folder)
     model, effort = choose(backend.model_catalog(ctx), environ=environ, follow=follow, effort=effort)

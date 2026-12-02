@@ -28,7 +28,7 @@ tools, and topic_start, 5.4 KB, was gone; the butler forked a finished topic for
 are therefore the tools a turn works with, those that hand work to topics first and core/butler_tool_specs.py
 SECONDARY last (``eager_names``), until they would take more than ``EAGER_BYTES`` (``COVEY_AGY_EAGER_BYTES``); agy names
 the rest, which costs it a line each.
-backends/agy/bridge.py ``left_out`` says after the turn when agy dropped some all the same.
+``Homes.check`` (backends/agy/trajectory.py ``left_out``) says after the turn when agy dropped some all the same.
 
 The rules written here are the turn's bridge rules whole, the home block's included: with COVEY_DEVICES on, its line on
 using another device (app/turns/home_turn.py ``DEVICE_RULE``, ``covey device`` from agy's ``run_command``) is in the private
@@ -61,12 +61,17 @@ they cost each start 4 to 30 seconds of agy's reconciling, measured with the fak
 HOME's ``antigravity-cli`` (the login, the logs, ``brain/``, the caches) is a link to it, made again at each turn
 (``sync``) where agy left something else. A conversation the topic resumes that is still in the shared directory (one
 from before) is moved into the topic's first (``adopt``). A turn without a topic keeps the whole directory as before.
+
+Which home each agy process of a turn runs in is ``Homes`` (a 协作 ask's a scratch home with consult_hook.py, every
+other turn on this machine this private one), and what a turn held to reading may do is its ``--settings``
+(``settings_args``, READ_ONLY_SETTINGS).
 """
 from __future__ import annotations
 
 import fcntl
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import shlex
@@ -76,9 +81,15 @@ import sys
 import tempfile
 
 from covey.backends.agy import budget_hook, consult_hook  # Standard library only, run as scripts: only their names here.
+from covey.backends.agy.trajectory import left_out
+from covey.core import device_tools
 from covey.core import env as cenv
+from covey.core import home as covey_home
+from covey.core.agy_home import ScratchHome
 from covey.core.butler_tool_specs import HANDING, SECONDARY
 from covey.core.file_lock import open_lock, runtime_path
+from covey.core.harness import CONSULT, EXTERNAL, LEAD, READ, TOOL_LIMIT
+from covey.core.process import device_of
 from covey.core.state import ensure_private_dir
 
 TOOL_SECONDS = 150  # Above core/butler_requests.py's 120 seconds.
@@ -463,3 +474,137 @@ class PrivateHome:
         if self.lock is not None:  # After the removal: the next turn of the topic makes it again.
             os.close(self.lock)
             self.lock = None
+
+
+# ---- A turn's homes and its --settings ----
+
+# agy's tools that write or edit a file (1.5: write_file, edit_file; the older names it may still offer beside them).
+FILE_WRITES = ["write_file(*)", "edit_file(*)", "write_to_file(*)", "replace_file_content(*)", "multi_replace_file_content(*)"]
+# A turn held to reading (core/harness.py LEAD, READ, CONSULT): agy's own deny rules for this run alone (``--settings`` is
+# never saved): no file written or edited, no command run, no URL read; its reading tools and its MCP tools (the Bridge's)
+# stay. Seen on agy 1.5.14 with --dangerously-skip-permissions: write_file and a shell command were refused ("Matches
+# user-configured deny rule"), a Bridge tool answered and a file was read. edit_file and the older names joined in W1-C:
+# a LEAD turn could still edit a file through edit_file, and READ and CONSULT had no rule at all (they are refused before
+# they start, app/turns/tool_limits.py refusal: the rules are the second wall).
+READ_ONLY_SETTINGS = {"permissions": {"deny": [*FILE_WRITES, "command(*)", "read_url(*)"]}}
+HELD = (LEAD, READ, CONSULT)
+# A turn that starts in the topic's outputs directory (core/home.py external_cwd): agy's file tools reach only its
+# workspace (the directory it starts in) without this; what it may do there is still its toolPermission's.
+OUTSIDE = {"allowNonWorkspaceAccess": True}
+
+
+def consulting(ctx) -> bool:
+    """Whether ``ctx`` is a 协作 ask's turn on this machine (CONSULT; app/turns/tool_limits.py refuses one on a device)."""
+    return ctx.options.get(TOOL_LIMIT) == CONSULT and not device_of(ctx)
+
+
+def settings_args(ctx) -> list:
+    """agy's ``--settings`` of a turn: READ_ONLY_SETTINGS for one held to reading (LEAD, READ, CONSULT), none for any
+    other (as before); with ``OUTSIDE`` too for a turn that starts outside its workdir (a topic that
+    keeps off this machine's files, core/home.py external_cwd), so its file tools still reach a repository it is given."""
+    limit = ctx.options.get(TOOL_LIMIT)
+    found = READ_ONLY_SETTINGS if limit in HELD else None
+    if limit == CONSULT:
+        found = {**READ_ONLY_SETTINGS, **OUTSIDE}  # A consult reads where the helper's work is, inside its workdir or not.
+    if ctx.options.get(EXTERNAL) and covey_home.external_cwd(ctx) != str(ctx.workdir):
+        found = {**(found or {}), **OUTSIDE}
+    return ["--settings", json.dumps(found, separators=(",", ":"))] if found else []
+
+
+# The turns whose shell READ_ONLY_SETTINGS holds (command(*) refused), so covey device is out of their reach: the device
+# channel's reading tools are their ``bridge_workspace`` server's (core/device_tools.py). A CONSULT one gets none of the
+# Bridge's.
+DEVICE_TOOLS = (LEAD, READ)
+
+
+def device_server(ctx) -> dict:
+    """The device tools' MCP server of a turn held to ``DEVICE_TOOLS`` that may use the devices (core/device_tools.py
+    ``server``: bin/covey_workspace_reader.py with them alone); {} for any other turn."""
+    return device_tools.server(ctx, DEVICE_TOOLS)
+
+
+def home_config(ctx) -> dict | None:
+    """The --mcp-config of a turn's private home (``Homes``): the butler's or a lead's Bridge tools (``mcp_config``), then
+    a lead's or read turn's device tools (``device_server``, as ``bridge_workspace``); None when there are none (no
+    private home)."""
+    servers = dict(((ctx.options.get("mcp_config") or {}).get("mcpServers") or {}))
+    devices = device_server(ctx)
+    if devices:
+        servers["bridge_workspace"] = devices
+    return {"mcpServers": servers} if servers else None
+
+
+class Homes:
+    """A turn of a topic on this machine, the butler's turn (``options["mcp_config"]``) and every turn with the bridge
+    rules at the system level (``rules``, RunRequest.instructions: they go in the home's GEMINI.md) run each agy process
+    in a home of its own (``PrivateHome``) over its environment's HOME: made again when the turn goes on in another
+    environment, removed with the turn. A topic's conversations are its own there (the module docstring: another agy
+    process that starts must not see them). Any other turn (a device's) runs in the environment as it is. ``conversation``: the one the
+    turn resumes ('' a new one)."""
+
+    def __init__(self, ctx, rules="", conversation=""):
+        self.ctx, self.home, self.rules = ctx, None, "" if device_of(ctx) else str(rules or "")
+        self.conversation = str(conversation or "")
+
+    def env(self, env):
+        """``env`` for the next process, the home of the one before removed."""
+        self.close()
+        if consulting(self.ctx):
+            return self.consult_env(env)
+        config = home_config(self.ctx)
+        key = "" if device_of(self.ctx) else str(getattr(self.ctx, "topic_id", "") or "")
+        if not config and not self.rules and not key:
+            return env
+        # The same name at each turn of the topic (even across AccountHome switches), so agy's prompt prefix stays cached.
+        home = PrivateHome(self.ctx.state_dir, env.get("HOME") or Path.home(), config, env, key=key,
+                           rules=self.rules, budget=None if device_of(self.ctx) else self.ctx.options.get("tool_budget"),
+                           name_home=Path.home(), conversation=self.conversation)
+        path = home.__enter__()
+        self.home = home
+        if home.note:
+            logging.getLogger(__name__).warning("agy private home: %s", home.note)
+        return {**env, "HOME": str(path)}
+
+    def consult_env(self, env):
+        """A 协作 ask's turn (CONSULT): a scratch home over ``env``'s HOME (core/agy_home.py ScratchHome: the login and
+        the CLI's own files, no MCP server, hook, rule, plugin or setting of the owner's; its conversation goes with it)
+        with consult_hook.py as its one hook. Raises when the hook cannot be written: the turn does not run without it."""
+        scratch = ScratchHome(Path(self.ctx.state_dir) / "tmp", env)
+        path = scratch.__enter__()
+        self.home = scratch
+        try:
+            write_consult_hooks(path)
+        except OSError as exc:
+            self.close()
+            raise RuntimeError(f"只读咨询的工具守卫没有写好（{type(exc).__name__}），这一轮没有启动") from None
+        return {**env, "HOME": str(path)}
+
+    def switched(self, found):
+        """The hook's ``(env, note)`` with this turn's home over ``env``; None stays None."""
+        if found is None:
+            return None
+        env, note = found
+        return self.env(env), note
+
+    def check(self, conversation):
+        """Say in the log which of the Bridge's tools agy left out of ``conversation``'s latest request (``left_out``):
+        the turn ran without them, and its model could not know they were there."""
+        home = self.home
+        if home is None or device_of(self.ctx) or not getattr(home, "listed", None):
+            return
+        try:  # Through the turn's own home: its conversations are the topic's (home.py).
+            missing = left_out(home.path or home.home, conversation, home.listed)
+        except Exception:  # Only a note: the turn's result stands.
+            logging.getLogger(__name__).debug("agy tools check failed", exc_info=True)
+            return
+        for server, names in missing.items():
+            logging.getLogger(__name__).warning(
+                "agy left %d of the %s server's %d tools out of conversation %s: %s. agy fits a turn's skills and MCP "
+                "tools in one budget and drops the largest first; a lower %s lists more of them by name only "
+                "(backends/agy/home.py), fewer skills leave more room", len(names), server, len(home.listed[server]),
+                conversation, ", ".join(names), EAGER_ENV)
+
+    def close(self):
+        home, self.home = self.home, None
+        if home is not None:
+            home.__exit__(None, None, None)

@@ -230,6 +230,42 @@ def descendant(pid, ancestor):
     return False
 
 
+def descendants(root):
+    """The identities of this user's processes under ``root`` now (a Harness's commands and helpers)."""
+    parents = {}
+    for entry in os.scandir("/proc"):
+        if entry.name.isdigit():
+            row = procfs.stat(entry.name)
+            if row is not None:
+                parents[int(entry.name)] = row.ppid
+    found, frontier = [], [root]
+    while frontier:
+        parent = frontier.pop()
+        for pid, ppid in parents.items():
+            if ppid == parent:
+                identity = process_identity(pid)
+                if identity is not None:
+                    found.append(identity)
+                    frontier.append(pid)
+    return found
+
+
+def stop_left(identities, grace):
+    """Stop the processes of ``identities`` still alive, each checked against its identity first (never a
+    recycled PID): TERM, ``grace`` seconds, then KILL."""
+    alive = [identity for identity in identities if is_owned(identity)]
+    for signum in (signal.SIGTERM, signal.SIGKILL):
+        for identity in alive:
+            if is_owned(identity):
+                try:
+                    os.kill(int(identity["pid"]), signum)
+                except OSError:
+                    pass
+        deadline = time.monotonic() + grace
+        while signum == signal.SIGTERM and time.monotonic() < deadline and any(map(is_owned, alive)):
+            time.sleep(0.1)
+
+
 # Stopping the Bridge's event consumer processes.
 def stop_process(proc: subprocess.Popen[str] | None, label: str, log: Callable[[str], None]) -> None:
     if not proc or proc.poll() is not None:

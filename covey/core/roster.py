@@ -36,7 +36,8 @@ CORE_HARNESSES = {
     "dsh": RosterEntry("covey.backends.dsh.bridge", "DshSessionStore"),
     # Antigravity (Google's agy), on the models of its own Google sign-in; questions go through the checkpoint. On a
     # device with the device's own sign-in, and no supplement into a running turn there (backends/agy/bridge.py).
-    "agy": RosterEntry("covey.backends.agy.bridge", "AntigravitySessionStore", devices=True),
+    "agy": RosterEntry("covey.backends.agy.bridge", "AntigravitySessionStore", "covey.backends.agy.sessions",
+                        devices=True),
     # Any coding agent that speaks ACP (Agent Client Protocol, JSON-RPC over stdio: Cursor CLI, Gemini CLI, Qwen Code ...),
     # each a provider of it from harnesses.json's acp_agents (core/acp_agents.py). Off until one is configured: with none,
     # the Bridge does not start it (app/harnesses.py enabled_names). Not on a device (its program is a path here); questions

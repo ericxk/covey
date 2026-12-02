@@ -1,7 +1,7 @@
-"""The home-search hook (backends/claude/tool_guard.py ``--mode home-search``): a turn started from the home has no Bash,
-Grep or Glob call that walks the whole home unbounded, and nothing else of its work is held up. Which turns get it is
-backends/claude/argv.py ``home_hooks``; what it refuses and lets through is ``search_refusal``; whatever goes wrong in it
-lets the call run (fail-open)."""
+"""The home-search hook (backends/claude/tool_guard.py ``--mode home-search``, its rule core/home_search.py): a turn
+started from the home has no Bash, Grep or Glob call that walks the whole home unbounded, and nothing else of its work
+is held up. Which turns get it is backends/claude/argv.py ``home_hooks``; what it refuses and lets through is
+``search_refusal``; whatever goes wrong in it lets the call run (fail-open)."""
 from __future__ import annotations
 
 import contextlib
@@ -21,6 +21,7 @@ from covey.backends.claude import argv as claude_argv
 from covey.backends.claude import tool_guard
 from covey.backends.claude.bridge import ClaudeBackend
 from covey.core import home as covey_home
+from covey.core import home_search
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT, TOOL_NOTES
 
 
@@ -185,9 +186,9 @@ class HomeSearchTests(unittest.TestCase):
         self.assertEqual(tool_guard.search_refusal({'tool_name': 'Bash', 'tool_input': 'rg foo'}, self.home), '')
         self.assertEqual(tool_guard.search_refusal({'tool_name': 'Bash', 'tool_input': {'command': 'rg foo'}}, ''), '')
         self.assertEqual(tool_guard.search_refusal({'tool_name': 'Grep', 'tool_input': {'path': 3}}, self.home), '')
-        with mock.patch.object(tool_guard, 'bash_refusal', side_effect=RuntimeError('boom')):
+        with mock.patch.object(home_search, 'bash_refusal', side_effect=RuntimeError('boom')):
             self.assertEqual(self.bash('rg foo'), '')
-        with mock.patch.object(tool_guard, 'covers_home', side_effect=OSError('nas')):
+        with mock.patch.object(home_search, 'covers_home', side_effect=OSError('nas')):
             self.assertEqual(self.tool('Grep', pattern='x'), '')
         with mock.patch.object(tool_guard.shlex, 'shlex', side_effect=ValueError('No closing quotation')):
             self.assertEqual(self.bash('rg foo'), '')
@@ -401,7 +402,7 @@ class SearchShimTests(unittest.TestCase):
 
 
 class ShimModeTests(unittest.TestCase):
-    """main in its shim mode (backends/claude/tool_guard.py ``shim_main``): the rule is the home-search one."""
+    """main in its shim mode (core/home_search.py ``shim_main``): the rule is the home-search one."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -433,9 +434,9 @@ class ShimModeTests(unittest.TestCase):
         self.assertEqual(self.run_shim('rg', 'x', stdin=os.path.join(self.home, 'fifo'))[0], 0)  # A pipe is: ``… | rg x``.
 
     def test_what_goes_wrong_lets_it_run(self):
-        with mock.patch.object(tool_guard, 'searcher_targets', side_effect=RuntimeError('boom')):
+        with mock.patch.object(home_search, 'searcher_targets', side_effect=RuntimeError('boom')):
             self.assertEqual(self.run_shim('rg', 'x'), (0, ''))
-        with mock.patch.object(tool_guard, 'shim_refusal', side_effect=RuntimeError('boom')):
+        with mock.patch.object(home_search, 'shim_refusal', side_effect=RuntimeError('boom')):
             self.assertEqual(self.run_shim('rg', 'x'), (0, ''))
         self.assertEqual(self.run_shim(), (0, ''))
         self.assertEqual(self.run_shim('cat', 'x'), (0, ''))

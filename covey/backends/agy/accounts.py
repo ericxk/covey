@@ -1,6 +1,6 @@
 """Several Google accounts for Antigravity on this machine (docs/quota.md Antigravity 多账号): when a turn's account has spent
 its 5-hour or weekly quota of the model's group, or its login stopped working, the turn goes on in the same
-conversation on another account (backends/agy/bridge.py ``switch``).
+conversation on another account (backends/agy/runtime.py ``switch``).
 
 Off unless the data home's ``agy-accounts.json`` (or the file COVEY_AGY_ACCOUNTS names) lists two accounts or more::
 
@@ -215,7 +215,7 @@ HOLD_RECHECK = 600  # Seconds after the quota was last found spent before one tu
 
 def hold(state_dir, model, reset_at, now=None) -> None:
     """With no accounts listed (``configured`` False): hold this machine's login out of ``model``'s group until
-    ``reset_at``, the spent quota's reset its own words said (backends/agy/bridge.py ``failed_turn``). Fail-open."""
+    ``reset_at``, the spent quota's reset its own words said (backends/agy/errors.py ``failed_turn``). Fail-open."""
     now = time.time() if now is None else now
     group = group_of(state_dir, model)
     try:

@@ -332,7 +332,7 @@ class AntigravityTests(unittest.TestCase):
         self.conversation(self.BLOCK.format(eager="topic_send\n").encode())
         config = mcp_config(Path(__file__).resolve().parents[1], self.root / "state", "om_1-1", sys.executable)
         ctx = dataclasses.replace(self.ctx, options={**self.ctx.options, "mcp_config": config})
-        with self.assertLogs("covey.backends.agy.bridge", level="WARNING") as logs:
+        with self.assertLogs("covey.backends.agy.home", level="WARNING") as logs:
             result, *_rest = self.run_agy("ok", ctx=ctx)
         self.assertFalse(result.is_error, result.text)
         said = "\n".join(logs.output)
@@ -710,10 +710,11 @@ class AntigravityTests(unittest.TestCase):
 
     def run_watched(self, scenario):
         """``scenario`` with StallWatch at 2 s, looking every 0.1 s: (result, events, every process's record)."""
-        from covey.backends.agy import bridge
+        from covey.backends.agy import control as agy_control, runtime as agy_runtime
         os.environ["FAKE_AGY_SCENARIO"] = scenario
         events = []
-        with mock.patch.object(bridge, "stall_seconds", return_value=2.0), mock.patch.object(bridge, "STALL_LOOK", 0.1):
+        with mock.patch.object(agy_runtime, "stall_seconds", return_value=2.0), \
+                mock.patch.object(agy_control, "STALL_LOOK", 0.1):
             result = self.backend.run(RunRequest(self.ctx, "做个任务", callbacks=RunCallbacks(
                 event=lambda kind, data, control: events.append((kind, data)), verified_reply=lambda reply: None),
                 inputs=RunInputs(threading.Event(), run_id=RUN)))
@@ -1158,10 +1159,10 @@ class AgyTurnHookTests(unittest.TestCase):
         self.assertFalse(result.is_error)
         self.assertEqual(Path(self.runs()[0]["home"]), self.root)  # The environment as it is.
         for raises in (False, True):
-            with self.subTest(raises=raises), self.assertLogs("covey.backends.agy.bridge", "WARNING") as logs:
+            with self.subTest(raises=raises), self.assertLogs("covey.backends.agy.runtime", "WARNING") as logs:
                 result, events, replies, _sessions, _record = self.hooked(self.hook("after-steps", raises=raises))
                 if not raises:
-                    logging.getLogger("covey.backends.agy.bridge").warning("none")  # assertLogs wants one.
+                    logging.getLogger("covey.backends.agy.runtime").warning("none")  # assertLogs wants one.
                 self.assertEqual(any("agy_turn switch failed" in line for line in logs.output), raises)
                 self.assertTrue(result.is_error)
                 self.assertEqual(result.outcome.error_code, "quota_exhausted")
@@ -1224,14 +1225,14 @@ class AgyControlStagingTests(unittest.TestCase):
     """AgyControl: a supplement waits for the running step, the stop is once, stop_command (T910 W2-A)."""
 
     def make(self):
-        from covey.backends.agy import bridge
-        control = bridge.AgyControl(lambda *a: None)
+        from covey.backends.agy import control as agy_control
+        control = agy_control.AgyControl(lambda *a: None)
         control.started(FakeProcess())
         control.ready = True
         kills = []
-        for patcher in (mock.patch.object(bridge.os, "kill", lambda pid, sig: kills.append((pid, sig))),
-                        mock.patch.object(bridge, "descendants", lambda pid: []),
-                        mock.patch.object(bridge.AgyControl, "reap", staticmethod(lambda process, left: None))):
+        for patcher in (mock.patch.object(agy_control.os, "kill", lambda pid, sig: kills.append((pid, sig))),
+                        mock.patch.object(agy_control, "descendants", lambda pid: []),
+                        mock.patch.object(agy_control.AgyControl, "reap", staticmethod(lambda process, left: None))):
             patcher.start()
             self.addCleanup(patcher.stop)
         return control, kills

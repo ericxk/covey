@@ -515,7 +515,7 @@ class AntigravityConsultTest(unittest.TestCase):
         from covey.backends.agy.bridge import Homes
 
         homes = Homes(self.ctx(**{TOOL_LIMIT: CONSULT}))
-        with mock.patch("covey.backends.agy.bridge.write_consult_hooks", side_effect=OSError("disk")):
+        with mock.patch("covey.backends.agy.home.write_consult_hooks", side_effect=OSError("disk")):
             with self.assertRaisesRegex(RuntimeError, "工具守卫"):
                 homes.env({"HOME": str(self.real)})
         self.assertEqual(list((self.root / "state" / "tmp").iterdir()), [])

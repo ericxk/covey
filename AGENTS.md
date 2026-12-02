@@ -495,6 +495,7 @@
 | `core/history_storage.py` | A topic's history: appending a turn's rows (append_history), reading the latest ones and rounds … |
 | `core/home.py` | The deployment's home (主目录): where every topic starts, and where its outputs go |
 | `core/home_files.py` | The home's files as the web page reads and writes them (data contract v52) |
+| `core/home_search.py` | The home-search rule |
 | `core/home_switch.py` | The record of a change of home (DESIGN 6.4): <state>/home-switch.json, one file, the latest change only |
 | `core/http_upstream.py` | Requests a local relay or gateway sends on to its upstream, and the answer it passes back |
 | `core/ignored_env.py` | Backend parameters the environment no longer sets, and the two whose old values a service must not keep |
@@ -693,10 +694,17 @@
 | `backends/agy/budget_hook.py` | agy's PreToolUse command for the butler's tool budget |
 | `backends/agy/compaction.py` | Compacting an agy conversation between turns: `/compact` in an agy process of its own |
 | `backends/agy/consult_hook.py` | agy's PreToolUse command for a 协作 ask's turn: only agy's built-in tools that read and search (`READ`) run |
+| `backends/agy/control.py` | The controls of a running agy turn |
 | `backends/agy/custom_agents.py` | Antigravity's custom agents, which agy bills at four times the quota of its default agent since 1.5.17 … |
+| `backends/agy/errors.py` | What agy's failures mean in Covey's failure codes (`error_code`, `outcome`), and what a failed turn says of … |
+| `backends/agy/events.py` | agy's stream-json rows as public Harness events (AntigravityEventAdapter), and what one agy process printed … |
 | `backends/agy/home.py` | agy's private home for one turn that takes the Bridge's tools (`options["mcp_config"]`, the butler's), or the … |
 | `backends/agy/judge.py` | One question to Antigravity and nothing else: the background model's questions when they go to Antigravity |
+| `backends/agy/models.py` | The launch catalog of `agy models`: each model once, with the budgets its slugs name |
+| `backends/agy/runtime.py` | One job's turn of agy processes over stream-json (`run_stream`) |
+| `backends/agy/sessions.py` | Where Antigravity (agy) keeps its conversations on this machine, as the Bridge's session store … |
 | `backends/agy/trajectory.py` | What an Antigravity (agy) conversation did, read from its local database for a 协作 ask |
+| `backends/agy/words.py` | The words and argv a turn's next agy process goes on with |
 
 ### backends/claude
 
