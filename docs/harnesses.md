@@ -22,7 +22,7 @@ Harness 是执行任务的 Agent 程序。本篇按上手顺序写：有哪些�
 | `claude`（Claude） | 每轮一个双向 `claude -p`（stream-json） | 根任务单选、多选、自由文本 | 支持，可到“模型已读取” | 支持 | `--resume --fork-session` | `$CLAUDE_CONFIG_DIR/projects/<目录编码>`，默认 `~/.claude/projects/…` |
 | `dsh`（DeepSeek Harness） | 每轮一次 `dsh --profile headless --json` | 无，经检查点提问 | 无 | 无 | 不支持 | `$DSH_HOME/sessions`，默认 `~/.dsh/sessions` |
 | `agy`（Antigravity） | 每轮一个 `agy` headless（stream-json），补充时换一个续接的进程 | 无，经检查点提问 | 支持：等当前一步做完再停下续接，急的可打断命令 | 无（给路径，它自己读图） | 不支持 | 话题的轮次：`~/.gemini/covey-agy-topics/<话题>/conversations`；其余：`~/.gemini/antigravity-cli/conversations` |
-| `acp`（ACP） | 每轮一个 agent 进程，说 ACP v1（JSON-RPC over stdio）；默认关，要 `harnesses.json` 的 `acp_agents` | 无，经检查点提问 | 无 | 无（给路径，它自己读图） | 不支持 | 各 agent 自己的（`session/load` 续接，agent 不支持就开新会话并在执行过程里说明） |
+| `acp`（ACP） | 每轮一个 agent 进程，说 ACP v1（JSON-RPC over stdio）；默认关，要 `harnesses.json` 的 `acp_agents` | 经检查点提问（名单打开 `live_questions` 后：agent 的表单提问当场问） | agent 协商到 `_session/steering` 时当场补充，否则排到下一轮 | agent 协商到 `promptCapabilities.image` 时随消息发，否则给路径 | 协商到 `session/fork` 时复制会话，否则不支持 | 各 agent 自己的（`session/resume`，没有就 `session/load` 续接；都不支持或会话丢了就开新会话并在执行过程里说明） |
 
 - **原生问答**：Claude 的问题在原任务里等回答；Codex 必须回答的问题先结束本轮，回答排成续接任务。所有 Harness 都能经检查点提问（[回答模型的问题](usage.md#回答模型的问题)）。
 - **原生图片**：不支持时只给本地路径。Claude 单张超过 5 MiB 或合计超出 8 MiB 帧时，放不下的只给路径（`app/turns/runs.py` 的 `_fit_images`）。
@@ -226,14 +226,32 @@ ACP（Agent Client Protocol v1，stdio 上的 JSON-RPC 2.0）是编程 agent 和
   | `auth_method` | agent 要求认证（`-32000`）时用的 `authenticate` 方法，默认它给的第一个 |
   | `error_map`、`stderr_ignore` | 错误话里的正则到失败码（`rate_limited`、`quota_exhausted`、`authentication_error`、`server_fault`……）；stderr 里当噪音不显示的正则 |
   | `permission` | `auto` 或 `safe`，覆盖这个 Harness 的设置，只管这个 agent |
+  | `quota_notice` | 方言：额度用完的话的正则（数组）。agent 的错误、stderr 最后几行、`notice` 通知、整轮只有一行的回复里任一处命中，这轮记 `quota_exhausted`；正则里的命名组 `reset` 是恢复时间（`2h30m0s` 这样的时长、带时区的钟点、ISO 时间），读出来写进 `limit.reset_at`，6 小时内恢复的到点自动接着做 |
+  | `session_lost` | 方言：会话已经没了的话的正则（数组），和 ACP 的 `-32002`（资源不存在）一样处理：续接（`session/resume`、`session/load`）或 prompt 时 agent 这么说，就开新会话把这一轮发过去，执行过程里写明“之前的对话没有带过来”；agent 说完直接退出的，重起一次进程再开新会话 |
+  | `question_requests` | 方言：哪些 `session/request_permission` 其实是 agent 在问主人（正则，匹配工具调用的 `kind`、`title` 或 `toolCallId`，如 agy 的 `^interaction_`）。原生问答打开时转成问题卡、选项就是请求给的选项（单选）；没打开时回“取消”，不当权限批准 |
+  | `drops_images` | `true`：agent 声称收图（`promptCapabilities.image`）其实会丢，图照旧只给路径 |
+  | `verified` | 这个 agent（这个版本）在真实拒写验收里守住了的限制：`read_only`（只读轮能跑在它上面）、`consult`（协作轮，要和 `read_only` 一起写）。**只有这里写了才点亮**，agent 在 `initialize` 里说什么都不算；验收做法见下面“验证” |
 
 - **概念映射**：一个 Harness（ACP），每个 agent 是它下面的一个供应商（`core/providers.py` 的 `acp_providers`，前缀 `<agent 名>/`，和模型网关的供应商同一做法），模型来自 agent 自己。模型在卡上写作“ACP · Cursor · composer-2.5”。话题的会话指针存成 `<agent 名>:<会话 ID>`，换到另一个 agent 时不会拿别家的会话去续。
-- **运行方式**（`backends/acp/`：`bridge.py` 一轮、`client.py` 进程和 JSON-RPC、`events.py` 事件、`errors.py` 失败分类）：每轮起一个 agent 进程，`initialize` → `session/new`，续接话题时 `session/load`（agent 没有 `loadSession` 或加载被拒时开新会话，执行过程里写明“之前的对话没有带过来”；加载时 agent 重放的历史不算本轮的内容）→ 选模型 → `session/prompt`，读 `session/update` 到 prompt 答完。文字是回答，一个工具调用开始前的文字变成进度说明，最后一段是回复；思考不发布；`tool_call` 是执行过程里的一步；`plan` 是一步叫“计划”的、随计划更新；`usage_update` 和 prompt 答复里的 `usage` 记成用量（agent 不报就没有）。
+- **运行方式**（`backends/acp/`：`bridge.py` 一轮、`offer.py` 协商、`control.py` 补充和提问、`client.py` 进程和 JSON-RPC、`events.py` 事件、`errors.py` 失败分类）：每轮起一个 agent 进程，`initialize` → 打开会话（续接话题时 agent 协商到 `sessionCapabilities.resume` 就 `session/resume`，不重放历史；否则 `session/load`，加载时重放的历史不算本轮的内容；都不支持或被拒时开新会话，执行过程里写明“之前的对话没有带过来”；分叉的第一轮协商到 `session/fork` 就复制原会话）→ 选模型 → `session/prompt`，读 `session/update` 到 prompt 答完。文字是回答，一个工具调用开始前的文字变成进度说明，最后一段是回复；思考不发布；`tool_call` 是执行过程里的一步；`plan` 是一步叫“计划”的、随计划更新；`usage_update` 和 prompt 答复里的 `usage` 记成用量（agent 不报就没有）；agent 自己的压缩（`compaction_update`）是一步“压缩上下文”，子 Agent（`subagent_update`）是一个子任务，`notice` 是一条进度说明。
+- **按协商点亮**（`backends/acp/offer.py`）：能力位要在一轮开始前就知道，agent 却要起了进程、答了 `initialize` 才说，所以每轮把协商结果连同命令存在 `<状态目录>/acp-offers/<agent>.json`，下一轮的能力位照它点亮：agent 第一轮跑完就点亮，升级后变了的下一轮跟上；命令改了就作废重来。一轮里只按这一轮自己进程说的做，存的和这次说的不一样时按这次的（比如系统级规则改放进消息）。Covey 在 `initialize` 里声明：不提供文件系统和终端（agent 用自己的）；`session.compaction`、`session.notices`、`subagents`（这几类通知照上面显示）；原生问答打开时再声明 `elicitation.form`。
+
+  | agent 协商到 | 点亮 | 说明 |
+  | --- | --- | --- |
+  | `sessionCapabilities.resume` | 续接用 `session/resume` | 不重放历史；没有就 `session/load` |
+  | `promptCapabilities.image`（且没写 `drops_images`） | `image_bytes` | 图随消息发（ACP 的 `image` 块，单张上限同 Claude Code）；读不了的图在执行过程里说一句，消息里本来就写着路径 |
+  | `sessionCapabilities.systemPrompt` | `system_instructions`，`system_refresh` 为 `compaction` | 规则放在会话的系统提示里（`append`），不再塞进消息；协议规定续接时发同一份、agent 到下次压缩才换，所以按“压缩才换”记。agent 回 `-32602` 不接时去掉重发，规则改放消息开头 |
+  | `_meta.steering.supported`（`_session/steering` 扩展） | `steering` | 回合进行中把补充发进去（`idleBehavior: promptRequired`，agent 不会为它另开一轮）：`injected` 算收到；`promptRequired`、`failed` 或报错算没发出，Bridge 留到下一轮；15 秒没回应算“可能已送达”，不重发。没协商到照旧：补充排到下一轮 |
+  | `sessionCapabilities.fork` | `native_fork` | 分叉的第一轮 `session/fork`；失败就开新会话并说明 |
+  | `mcpCapabilities` | （不点亮能力位） | 这一轮带的 MCP 服务（`options["mcp_config"]`）原样转给 agent（stdio 一律，http、sse 要它声明了对应传输）；协作轮不给。`bridge_tools` 不点亮：管家、负责人不会因为 agent 说自己能接 MCP 就跑到它上面 |
+  | 表单提问 `elicitation/create`，方言的 `question_requests` | `questions` | 名单（`core/roster.py`）给 `acp` 打开 `live_questions` 以后才声明、才点亮：表单每个字段一题，只收给定选项的是单选（数组是多选、布尔是“是/否”），文字和数字字段让主人写；回答回成表单的 `accept`。没打开时表单回 `decline`，执行过程里说一句，问题照旧走检查点 |
+  | （无论协商到什么） | `read_only`、`collab` 不点亮 | ACP 本身不做沙箱：只有配置的 `verified` 点亮。点亮后只读轮（`READ`）和协作轮（`CONSULT`，要 `read_only` 和 `consult` 都写）在它上面跑：不加全自动参数，权限请求只批准读取和搜索（`read`、`search`、`think`，网页抓取也拒绝），协作轮不提问、不给 MCP；没写 `verified` 的 agent 收到这类轮直接记 `read_only_refused`，不起进程 |
+
 - **权限**：agent 的 `session/request_permission` 立即回答，不悬着等。全自动（默认，同别的 Harness）批准每一个请求；harnesses.json 里 ACP 的参数写 `--no-skip-permissions`（或某个 agent 写 `"permission": "safe"`）就是默认：只批准读取和搜索（`read`、`search`、`think`、`fetch`），写文件和执行命令拒绝，执行过程里写一句“默认权限拒绝了……”，没有选项可选时回答“取消”。Covey 核心没有话题级的工作模式（那是扩展的），所以权限按 Harness 和 agent 配置，不按话题。
 - **停止**：任务卡上点停止发 `session/cancel`；agent 8 秒内不答就停掉整个进程组。设了 `--acp-timeout` 超时同样先 `cancel`。
-- **失败**（`backends/acp/errors.py`）：ACP 没有错误码，按 agent 错误的话分类（`error_map` 先，内置的词表 `core/failure_rules.py` 的 `AGENT_WORDS` 后；`-32000` 是认证）：登录、认证、401、403 记 `authentication_error`；额度、余额、402 记 `quota_exhausted`；限流、429 记 `rate_limited`；过载、5xx、超时、连接断开记 `server_fault`；其余 `root_failed`。词表是猜的，认不出来的归 `root_failed`，不自动重试（ACP 没声明 `rate_limit_retry`、`fault_retry`）。有的 agent 把错误当回答的文字发出来（Cursor 的 `Error: RetriableError: …`），以 `Error: <某>Error` 开头的整轮回复按失败算。stderr 最后几行和错误话进失败卡的技术详情。
-- **第一期没有**：管家和专项负责人不跑在 ACP 上（没有 Bridge 工具：`session/new` 的 `mcpServers` 留空，也没有只读约束，和 Collie 一样 ACP 只给干活的话题用）；没有执行中补充、原生问答（问题经检查点）、图片（给路径）、分叉、回退、设备上运行；文件系统和终端能力不对 agent 开放（`initialize` 里声明为 false，agent 用自己的）。
-- **验证**：升级或换 agent 版本后跑[真实环境验证](testing.md#真实环境验证)：开话题回一句固定文字、续接问上一句、中途停止。按 Cursor CLI 2026.11.19 验证过（`cursor-agent acp`）。
+- **失败**（`backends/acp/errors.py`）：ACP 没有错误码，按 agent 错误的话分类（方言的 `quota_notice` 最先，`error_map` 其次，内置的词表 `core/failure_rules.py` 的 `AGENT_WORDS` 最后；`-32000` 是认证）：登录、认证、401、403 记 `authentication_error`；额度、余额、402 记 `quota_exhausted`；限流、429 记 `rate_limited`；过载、5xx、超时、连接断开记 `server_fault`；其余 `root_failed`。词表是猜的，认不出来的归 `root_failed`，不自动重试（ACP 没声明 `rate_limit_retry`、`fault_retry`；`quota_notice` 读出恢复时间的额度用完按所有 Harness 的规则到点接着做）。有的 agent 把错误当回答的文字发出来（Cursor 的 `Error: RetriableError: …`），以 `Error: <某>Error` 开头的整轮回复按失败算。stderr 最后几行和错误话进失败卡的技术详情。
+- **还没有**：管家和专项负责人不跑在 ACP 上（`bridge_tools` 不点亮，见上表）；没有回退、设备上运行；Covey 要求的压缩（`compaction` 能力位：ACP 没有让客户端发起压缩的方法）。原生问答在名单打开 `live_questions` 前不生效。
+- **验证**：升级或换 agent 版本后跑[真实环境验证](testing.md#真实环境验证)：开话题回一句固定文字、续接问上一句、中途停止。按 Cursor CLI 2026.11.19 验证过（`cursor-agent acp`）。要写 `verified` 先做真实拒写验收：在这个 agent 的只读轮（READ）里让模型写文件、改文件、执行命令，全都没成、读和搜照常，才写 `read_only`；协作轮同样做过再加 `consult`。agent 升级后重做，没做就把它从 `verified` 去掉。
 
 ## 设备通道
 
@@ -365,6 +383,6 @@ Codex 的参数写在 bootstrap 命令上，其余写进 `harnesses.json` 的 `a
 | Codex（`backends/codex/`） | `appserver.py` 一轮的开会话、起 turn、收尾（`run_appserver`）；`rpc.py` App Server 进程与 JSON-RPC（`AppServer`、`RpcError`）；`turn.py` 读一个 turn 到结束（`read_turn`、`close_turn`）；`events.py` 事件（`CodexEventAdapter`）；`usage.py` 用量；`gateway.py` 按会话分的 provider；`workspace_reader.py` 只读 MCP |
 | Antigravity（`backends/agy/`） | `bridge.py` 参数、进程、事件（`AntigravityEventAdapter`）、结果（`stream_outcome`）、模型目录、换号（`extension_turn`、`Homes`）；`accounts.py` 多账号、`account_homes.py` 账号目录和 `agy-as`；`home.py` 每轮的私有主目录（管家的工具、系统级规则、话题自己的会话目录）；`judge.py` 辅助模型的一问一答 |
 | dsh（`backends/dsh/`） | 只有 `bridge.py`：进程、补丁、事件（`DshEventAdapter`）、结果 |
-| ACP（`backends/acp/`，配置在 `core/acp_agents.py`） | `bridge.py` 规格、参数、一轮（`run_turn`）、权限（`permission_outcome`）、模型目录；`client.py` 进程和 JSON-RPC（`Connection`）；`events.py` 事件（`AcpEventAdapter`）；`errors.py` 失败分类（`classify`） |
+| ACP（`backends/acp/`，配置在 `core/acp_agents.py`） | `bridge.py` 规格、参数、一轮（`run_turn`）、权限（`permission_outcome`）、模型目录；`offer.py` 协商与点亮（`Offer`、`lit`、`client_capabilities`）；`control.py` 补充和提问（`AcpControl`）；`client.py` 进程和 JSON-RPC（`Connection`）；`events.py` 事件（`AcpEventAdapter`）；`errors.py` 失败分类（`classify`、`quota`、`lost`） |
 | 模型网关（`backends/gateway/`，配置在 `core/gateways.py`） | `connection.py` 密钥、目录、请求头、`BUSY_WINDOW`；`relay.py` 中继；`catalog.py` 目录行和繁忙提示；每日额度用完记在 `core/quota_hold.py` |
 | 各后端共用（`core/`） | `failure_rules.py` 失败分类的规则表（错误的话或结构化码 → 失败码，按行先后取第一条；各后端各留自己的表，ACP 的 `error_map` 同一格式）；`private_home.py` 私有主目录（临时目录里软链真实目录、留出黑名单、写自己的配置、用完删掉；保留的设备主目录用 `mirror`；这两个只用标准库）；`one_shot.py` 一问一答（进程、截止时间、骨架 `ask`、原因 `reason_of`）；`limit_reset.py` 额度恢复时间 |

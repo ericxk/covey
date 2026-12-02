@@ -692,8 +692,10 @@
 | --- | --- |
 | `backends/acp/bridge.py` | The ACP Harness: any coding agent that speaks Agent Client Protocol v1 (Cursor CLI, Gemini CLI, Qwen Code … |
 | `backends/acp/client.py` | An ACP agent's process and its JSON-RPC over stdio (Connection) |
+| `backends/acp/control.py` | The controls of a running ACP turn (AcpControl) |
 | `backends/acp/errors.py` | What an ACP agent's failure means in Covey's failure codes |
 | `backends/acp/events.py` | ACP `session/update` notifications as public Harness events (AcpEventAdapter) |
+| `backends/acp/offer.py` | What an ACP agent offered in `initialize` (Offer), what Covey declares to it (`client_capabilities`), and … |
 
 ### backends/agy
 

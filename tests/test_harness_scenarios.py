@@ -1274,6 +1274,42 @@ def check_handed(case, names):
             case.assertEqual(bool(monitor.call_args.kwargs["starting"]), caps.model_requests)
 
 
+# ACP lights its capabilities from what each agent offered in its last turn (backends/acp/offer.py), which none has in the
+# matrix above: there every field of it is off. Here an agent has offered everything ACP can (resume, images, the system
+# prompt, steering, a fork, MCP) and is verified for both holds: each field it lights has its proof, and each gate offers
+# exactly what it lights. ``questions`` stays off until the roster keeps an ACP turn open on them (core/roster.py).
+NEGOTIATED = "test_acp.NegotiationTests."
+ACP_PROOFS = {field: {"acp": NEGOTIATED + test} for field, test in (
+    ("image_bytes", "test_images_go_with_the_prompt_when_offered_and_not_dropped"),
+    ("steering", "test_a_supplement_goes_into_the_running_turn_over_steering_when_offered"),
+    ("native_fork", "test_a_fork_copies_the_source_session_when_offered_else_starts_afresh_and_says_so"),
+    ("system_instructions", "test_the_rules_go_at_the_system_level_when_offered_else_ahead_of_the_prompt"),
+    ("system_refresh", "test_the_rules_go_at_the_system_level_when_offered_else_ahead_of_the_prompt"),
+    ("read_only", "test_a_held_turn_runs_only_on_a_verified_agent_and_lets_only_reading_through"),
+    ("collab", "test_a_held_turn_runs_only_on_a_verified_agent_and_lets_only_reading_through"))}
+
+
+class AcpNegotiatedProofTest(unittest.TestCase):
+    def setUp(self):
+        from covey.backends.acp import bridge as acp_bridge, offer as acp_offer
+        self.addCleanup(acp_agents.configure, None)
+        acp_agents.configure({"fake": {"command": ["/absolute/bin/fake-acp", "acp"], "verified": ["read_only", "consult"]}})
+        everything = acp_offer.Offer(**{name: True for name in acp_offer.Offer.__dataclass_fields__})
+        patch = mock.patch.object(acp_bridge.AcpBackend, "offer_of", staticmethod(lambda ctx, agent: everything))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_what_an_agent_offered_is_proved_and_its_gates_offer_it(self):
+        caps = capabilities("acp")
+        self.assertTrue(caps.steering and caps.native_fork and caps.system_instructions and caps.read_only and caps.collab)
+        self.assertFalse(caps.questions or caps.bridge_tools or caps.compaction, "lit by an offer only where ACP says it")
+        check_proofs(self, ["acp"], proofs=ACP_PROOFS, cells=Cells({}))
+        check_gates(self, ["acp"], cells=Cells({}))
+
+    def test_a_real_turn_hands_the_agent_its_rules_at_the_system_level_once_offered(self):
+        check_handed(self, ["acp"])
+
+
 class CapabilityProofTest(unittest.TestCase):
     def test_every_field_says_how_it_is_proved_and_gated(self):
         self.assertEqual(sorted(PROOFS), sorted(FIELDS), "a HarnessCapabilities field without its row in PROOFS")

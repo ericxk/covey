@@ -1,28 +1,38 @@
 """The ACP Harness: any coding agent that speaks Agent Client Protocol v1 (Cursor CLI, Gemini CLI, Qwen Code ...), each a
 provider of it (core/acp_agents.py, harnesses.json ``acp_agents``).
 
-One turn is one agent process: ``initialize``, ``session/new`` or ``session/load`` (the topic's native session, when the
-agent can load one; else a new session and a note saying so), the model chosen on the session, ``session/prompt``, and the
-agent's ``session/update`` notifications read until the prompt is answered. The agent's ``session/request_permission`` is
-answered at once by the turn's permission (全自动 approves every request, 默认 only reading and searching); a stop is
-``session/cancel``. Questions go through the checkpoint file as on dsh and Antigravity; the agent takes no supplement into
-a running turn, and the butler and a project's lead do not run on it (no Bridge tools, no read-only hold: first phase).
+One turn is one agent process: ``initialize``, the session (``session/resume`` of the topic's native session when the agent
+offers it, else ``session/load``, else a new session and a note saying so; ``session/fork`` of a fork's source), the model
+chosen on the session, ``session/prompt``, and the agent's ``session/update`` notifications read until the prompt is
+answered. The agent's ``session/request_permission`` is answered at once by the turn's permission (全自动 approves every
+request, 默认 only reading and searching); a stop is ``session/cancel``.
+
+What ``initialize`` offered lights the rest (backends/acp/offer.py): rules at the system level, images with the prompt, a
+supplement into the running turn (backends/acp/control.py), a fork of the session, the turn's MCP servers; questions are
+asked live once the roster keeps an ACP turn open on them, else they go through the checkpoint as on dsh and Antigravity.
+A turn held to reading (READ) or a 协作 ask (CONSULT) runs only on an agent whose ``verified`` names that hold, never by
+what it offers; the butler and a project's lead do not run on ACP. What an agent says in words where ACP has no code (a
+spent quota, a lost session, a permission request that is a question) is its dialect (core/acp_agents.py).
 The session pointer reads ``<agent>:<session id>``, so a topic switched to another agent starts a new session there.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import subprocess
 import time
 from pathlib import Path
 
-from covey.backends.acp import client, errors
+from covey.backends.acp import client, errors, offer as offers
+from covey.backends.acp.control import AcpControl, form_questions, permission_question
 from covey.backends.acp.events import AcpEventAdapter
-from covey.core import acp_agents, env as cenv, home
+from covey.core import acp_agents, env as cenv, home, roster, tool_limits_map
+from covey.core.attachments import MAX_IMAGE_BYTES, read_images
 from covey.core.failure import said_of
 from covey.core import turn_outcome
-from covey.core.harness import BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec, JobCancelled
+from covey.core.harness import (CONSULT, READ, BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec,
+                                JobCancelled, for_device)
 from covey.core.paths import data_home
 from covey.core.process import deadline, expired
 from covey.core.process_env import child_process_env
@@ -41,6 +51,11 @@ PROBE_SECONDS = 60
 ERROR_REPLY = re.compile(r"\A\s*Error:\s+(?:[A-Za-z]+Error\b|\[internal\])")
 # What the default permission lets through: reading and searching, never a change or a command.
 SAFE_KINDS = frozenset({"read", "search", "think", "fetch"})
+# What a turn held to reading (a verified agent's READ or CONSULT turn) lets through: no change, no command, no network.
+HELD_KINDS = frozenset({"read", "search", "think"})
+# The verified holds a limited turn runs on (core/acp_agents.py VERIFIABLE): READ and LEAD read only, CONSULT (a 协作 ask)
+# both, as app/turns/tool_limits.py refusal asks of the capabilities they light.
+HOLDS = {READ: ("read_only",), tool_limits_map.LEAD: ("read_only",), CONSULT: ("read_only", "consult")}
 
 
 def native_home() -> Path:
@@ -166,6 +181,7 @@ def probe(agent, ctx):
     session = Session(agent, ctx, agent.argv(auto=False), env, where, tick=tick)
     try:
         session.start()
+        offers.save(ctx, agent, session.offer)
         found, _ = models_of(session.opened(None))
     except (client.AcpError, OSError) as exc:
         raise ValueError(f"{agent.title} 没有给出模型：{said_of(exc) or type(exc).__name__}") from None
@@ -180,14 +196,14 @@ def probe(agent, ctx):
 # --- one turn -----------------------------------------------------------------------------------------------------
 
 
-def permission_outcome(options, auto, kind, title):
+def permission_outcome(options, auto, kind, title, held=False):
     """(the answer to a session/request_permission, whether it refuses): ``auto`` approves with the option that allows once
-    (else always); the default permission does for ``SAFE_KINDS`` and refuses the rest; with no option to say it, the
-    request is cancelled."""
+    (else always); the default permission does for ``SAFE_KINDS`` and refuses the rest; a turn ``held`` to reading only for
+    ``HELD_KINDS``, whatever ``auto`` says; with no option to say it, the request is cancelled."""
     def pick(*kinds):
         return next((o["optionId"] for want in kinds for o in options
                      if isinstance(o, dict) and o.get("kind") == want and isinstance(o.get("optionId"), str)), "")
-    allow = auto or kind in SAFE_KINDS
+    allow = kind in HELD_KINDS if held else auto or kind in SAFE_KINDS
     chosen = pick("allow_once", "allow_always") if allow else pick("reject_once", "reject_always")
     if chosen:
         return {"outcome": {"outcome": "selected", "optionId": chosen}}, not allow
@@ -195,26 +211,29 @@ def permission_outcome(options, auto, kind, title):
 
 
 class Session:
-    """One agent process with its connection and the session on it."""
+    """One agent process with its connection, what it offered (``offer``) and the session on it."""
 
     def __init__(self, agent, ctx, argv, env, cwd, on_message=None, tick=None):
         self.agent, self.ctx, self.argv, self.env, self.cwd = agent, ctx, argv, env, cwd
         self.on_message, self.tick = on_message or (lambda row: None), tick
         self.conn = None
         self.caps = {}
+        self.offer = offers.Offer()
         self.methods = []
 
     def call(self, method, params=None):
         return self.conn.wait(self.conn.request(method, params), self.on_message, self.tick)
 
-    def start(self):
-        """Spawn the agent and ``initialize`` it."""
+    def start(self, questions=False):
+        """Spawn the agent and ``initialize`` it; ``questions``: declare form questions (backends/acp/offer.py)."""
         self.conn = client.Connection(self.argv, cwd=str(self.cwd), env=self.env, ctx=self.ctx, ignore=self.agent.stderr_ignore)
-        result = self.call("initialize", {"protocolVersion": PROTOCOL, "clientCapabilities": {
-            "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}, "clientInfo": CLIENT})
+        result = self.call("initialize", {"protocolVersion": PROTOCOL,
+                                          "clientCapabilities": offers.client_capabilities(questions=questions),
+                                          "clientInfo": CLIENT})
         if result.get("protocolVersion") != PROTOCOL:
             raise client.AcpError(f"ACP agent 的协议版本是 {result.get('protocolVersion')}，Covey 只接 {PROTOCOL}")
         self.caps = result.get("agentCapabilities") if isinstance(result.get("agentCapabilities"), dict) else {}
+        self.offer = offers.Offer.of(result)
         self.methods = [m["id"] for m in result.get("authMethods") or () if isinstance(m, dict) and isinstance(m.get("id"), str)]
 
     def authed(self, method, params):
@@ -228,28 +247,67 @@ class Session:
         self.call("authenticate", {"methodId": chosen})
         return self.call(method, params)
 
-    def opened(self, pointer):
-        """The session: ``session/load`` of the agent's own id in ``pointer`` when it can, else ``session/new``. The answer
-        and, as ``self.note``, what was told of a session that could not be continued."""
-        self.note = ""
-        wanted = session_of(self.agent, pointer) if pointer else ""
-        if wanted and self.caps.get("loadSession"):
-            self.loading = True  # The agent replays the conversation as updates first: none of it is this turn's.
+    def ruled(self, method, params):
+        """``authed`` with the turn's rules as the session's system prompt (``self.rules``) when the agent offered it; an
+        agent that cannot apply it (-32602) is asked again without, and the rules go in the prompt (``rules_in_prompt``)."""
+        if self.rules and self.offer.system_prompt and not self.rules_in_prompt:
             try:
-                result = self.authed("session/load", {"sessionId": wanted, "cwd": str(self.cwd), "mcpServers": []})
-                self.session_id = wanted
-                return result
+                return self.authed(method, {**params, "systemPrompt": {"mode": "append",
+                                                                        "content": [{"type": "text", "text": self.rules}]}})
+            except client.AcpError as exc:
+                if exc.code != errors.INVALID_PARAMS:
+                    raise
+        self.rules_in_prompt = bool(self.rules)
+        return self.authed(method, params)
+
+    def opened(self, pointer, *, rules="", mcp=(), fork=""):
+        """The session: a fork of ``fork`` (a pointer of this agent's session, a fork's first turn) when the agent offers
+        ``session/fork``; else the agent's own id in ``pointer`` resumed (``session/resume``, no history replayed) or loaded
+        when it can; else ``session/new``. ``rules`` go at the system level when the agent offered it, ``mcp`` are the
+        session's MCP servers. The answer and, as ``self.note``, what was told of a session that could not be continued."""
+        self.note, self.rules, self.rules_in_prompt = "", rules, False
+        base = {"cwd": str(self.cwd), "mcpServers": list(mcp)}
+        source = session_of(self.agent, fork) if fork and not pointer else ""
+        if source and self.offer.fork:
+            try:
+                result = self.ruled("session/fork", {**base, "sessionId": source})
+                if isinstance(result.get("sessionId"), str) and result["sessionId"]:
+                    self.session_id = result["sessionId"]
+                    return result
+                self.note = "分叉没有拿到新会话，已开新会话，原会话的对话没有带过来"
             except client.AcpError as exc:
                 if exc.code is None:
                     raise
-                self.note = f"续接失败（{said_of(exc) or 'session/load 被拒绝'}），已开新会话，之前的对话没有带过来"
+                self.note = f"分叉失败（{said_of(errors.words_of(exc)) or 'session/fork 被拒绝'}），已开新会话，原会话的对话没有带过来"
+        elif source:
+            self.note = "这个 ACP agent 不支持分叉会话（没有 session/fork），已开新会话，原会话的对话没有带过来"
+        wanted = session_of(self.agent, pointer) if pointer else ""
+        way = "session/resume" if self.offer.resume else "session/load" if self.caps.get("loadSession") else ""
+        if wanted and way:
+            self.loading = way == "session/load"  # The agent replays the conversation as updates first: none of it is this turn's.
+            try:
+                result = self.ruled(way, {**base, "sessionId": wanted})
+                self.session_id = wanted
+                return result
+            except client.AcpError as exc:
+                if exc.code is None:  # No answer: the process ended (run_turn starts it again for a session it lost).
+                    raise
+                words = errors.words_of(exc)
+                if errors.lost(self.agent, exc.code, *errors.parts(exc)):
+                    self.note = "ACP agent 说原来的会话已经找不到了，已开新会话，之前的对话没有带过来"
+                else:
+                    self.note = f"续接失败（{said_of(words) or way + ' 被拒绝'}），已开新会话，之前的对话没有带过来"
             finally:
                 self.loading = False
         elif wanted:
-            self.note = "这个 ACP agent 不支持续接会话（没有 loadSession），已开新会话，之前的对话没有带过来"
+            self.note = "这个 ACP agent 不支持续接会话（没有 loadSession 或 session/resume），已开新会话，之前的对话没有带过来"
         elif pointer:
             self.note = "话题原来的会话属于别的 agent，已在这个 agent 上开新会话，之前的对话没有带过来"
-        result = self.authed("session/new", {"cwd": str(self.cwd), "mcpServers": []})
+        return self.fresh(base)
+
+    def fresh(self, base=None):
+        """``session/new``: the answer, its id in ``session_id``."""
+        result = self.ruled("session/new", base or {"cwd": str(self.cwd), "mcpServers": []})
         self.session_id = result.get("sessionId") if isinstance(result.get("sessionId"), str) else ""
         if not self.session_id:
             raise client.AcpError("session/new 没有返回 sessionId")
@@ -258,6 +316,8 @@ class Session:
     loading = False
     session_id = ""
     note = ""
+    rules = ""
+    rules_in_prompt = False
 
     def choose_model(self, result, model):
         """Have the session on ``model`` (the agent's own id) when it is not: ``session/set_model``, else the model config
@@ -280,6 +340,42 @@ class Session:
         return True
 
 
+def mcp_servers(ctx, offer):
+    """The session's MCP servers: the turn's (``options["mcp_config"]``, {"mcpServers": {name: {command, args, env} or
+    {type, url, headers}}}) as ACP writes them, for an agent that offered ``mcpCapabilities`` (an http or sse one only
+    where it said that transport), never on a 协作 ask (core/tool_limits_map.py bridge_tools); [] otherwise."""
+    config = ctx.options.get("mcp_config")
+    if not offer.mcp or not tool_limits_map.bridge_tools(ctx) or not isinstance(config, dict):
+        return []
+    servers = []
+    for name, row in (config.get("mcpServers") or {}).items():
+        if not isinstance(row, dict):
+            continue
+        kind = row.get("type")
+        if kind in ("http", "sse") and isinstance(row.get("url"), str):
+            if offer.mcp_http if kind == "http" else offer.mcp_sse:
+                servers.append({"type": kind, "name": str(name), "url": row["url"],
+                                "headers": [{"name": str(k), "value": str(v)} for k, v in (row.get("headers") or {}).items()]})
+        elif isinstance(row.get("command"), str) and row["command"]:
+            servers.append({"name": str(name), "command": row["command"], "args": [str(a) for a in row.get("args") or ()],
+                            "env": [{"name": str(k), "value": str(v)} for k, v in (row.get("env") or {}).items()]})
+    return servers
+
+
+def prompt_blocks(agent, offer, text, attachments):
+    """``session/prompt``'s content: the words, then each image whole (an agent that offered images and does not drop
+    them); (blocks, the images left out). An image left out is named by its path in the words already."""
+    blocks, skipped = [{"type": "text", "text": text}], 0
+    if not attachments or not offer.image or agent.drops_images:
+        return blocks, 0
+    for item in attachments:
+        try:
+            blocks += [{"type": "image", "mimeType": mime, "data": data} for mime, data in read_images([item], limit=MAX_IMAGE_BYTES)]
+        except (ValueError, OSError, KeyError, TypeError):
+            skipped += 1
+    return blocks, skipped
+
+
 class AcpBackend(BackendRuntime):
     def add_cli_args(self, parser):
         parser.add_argument("--acp-timeout", type=int, default=0)
@@ -293,8 +389,17 @@ class AcpBackend(BackendRuntime):
                              {"harness_id": "acp"})
 
     def capabilities(self, ctx):
-        # No questions, steering, images, fork, Bridge tools or read-only hold: what an ACP agent offers beyond them is not used yet.
-        return HarnessCapabilities()
+        """What the turn's agent offered in its last turn lights (backends/acp/offer.py ``lit``); its ``verified`` holds
+        alone light ``read_only`` and ``collab``. The defaults before any of its turns, and for no agent."""
+        agent = agent_of(ctx)
+        if agent is None:
+            return HarnessCapabilities()
+        return for_device(offers.lit(agent, self.offer_of(ctx, agent), live_questions=live_questions()), ctx)
+
+    @staticmethod
+    def offer_of(ctx, agent):
+        """The offer ``agent`` made in its last turn (backends/acp/offer.py ``saved``), None before any."""
+        return offers.saved(ctx, agent)
 
     @staticmethod
     def agents():
@@ -363,6 +468,21 @@ def auto(ctx, agent=None) -> bool:
     return agent.auto(ctx.skip_permissions) if agent is not None else bool(ctx.skip_permissions)
 
 
+def agent_of(ctx):
+    """The agent of the turn's model (``ctx.model``), the first configured one for no model (the catalog's first is the
+    default, ``normalize_model_settings``); None when no agent is configured or the model is none of theirs."""
+    model = str(getattr(ctx, "model", "") or "")
+    if model:
+        return acp_agents.for_model(model)[0]
+    return next(iter(acp_agents.agents().values()), None)
+
+
+def live_questions() -> bool:
+    """Whether the roster keeps an ACP turn open on its questions (core/roster.py ``live_questions``): only then are an
+    agent's questions asked live; until then they go through the checkpoint."""
+    return ACP_SPEC.name in roster.LIVE_QUESTIONS
+
+
 def catalog_rows(agent, models):
     """The menu's rows of ``agent``'s models; two with the same name are told apart by the parameters in their ids
     (Cursor's ``grok-4.7[fast=true]``)."""
@@ -375,40 +495,80 @@ def catalog_rows(agent, models):
 
 
 class Turn:
-    """What one turn has seen: the stop, the clock and the permission, shared by the handlers the session calls."""
+    """What one turn has seen: the stop, the clock and the permission, shared by the handlers the session calls.
+    ``held``: the turn is held to reading (a verified agent's READ or CONSULT turn); ``asks``: its questions go to the
+    owner live (backends/acp/control.py), else they are refused and go through the checkpoint."""
 
-    def __init__(self, request, agent, session_getter):
+    def __init__(self, request, agent, session_getter, *, held=False, asks=False):
         self.request, self.agent = request, agent
         self.cancel = request.inputs.cancel_event
-        self.auto = auto(request.context, agent)
+        self.auto = auto(request.context, agent) and not held
+        self.held, self.asks = held, asks
         self.deadline = deadline(request.context.timeout)
         self.stopping = None  # None, or "cancelled" / "timeout": why session/cancel was sent.
         self.stopped_at = None
         self.adapter = AcpEventAdapter(lambda kind, data: request.emit(kind, data, None), time.time)
         self.session = session_getter
         self.prompting = False
+        self.control = None  # The turn's AcpControl once the agent is up.
+        self.state = None  # The turn's ReplyState (run_turn).
+        self.handed = False  # Its control was handed to the Bridge (a supplement or a live question can go in).
 
     def message(self, row):
         """A notification or a request of the agent's."""
         method, params = row.get("method"), row.get("params") if isinstance(row.get("params"), dict) else {}
-        conn = self.session().conn
+        session = self.session()
+        conn = session.conn
         if method == "session/update":
             update = params.get("update")
-            if isinstance(update, dict) and not self.session().loading and params.get("sessionId") == self.session().session_id:
+            if isinstance(update, dict) and not session.loading and params.get("sessionId") == session.session_id:
                 self.adapter.accept(update)
         elif method == "session/request_permission" and "id" in row:
             call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+            if self.agent.asks(call) and not self.stopping:
+                self.question(row["id"], "permission", params, call)
+                return
             if self.stopping:
                 answer, refused = {"outcome": {"outcome": "cancelled"}}, True
             else:
-                answer, refused = permission_outcome(params.get("options") or [], self.auto, call.get("kind"), call.get("title"))
+                answer, refused = permission_outcome(params.get("options") or [], self.auto, call.get("kind"), call.get("title"),
+                                                     held=self.held)
             conn.reply(row["id"], answer)
             if refused and not self.stopping:
+                why = "只读限制拒绝了：" if self.held else "默认权限拒绝了："
                 self.request.emit("progress_note", {"id": "acp-refused-" + str(call.get("toolCallId") or "")[:40],
-                                                    "text": "默认权限拒绝了：" + str(call.get("title") or call.get("kind") or "一个请求")[:120],
+                                                    "text": why + str(call.get("title") or call.get("kind") or "一个请求")[:120],
                                                     "received_at": time.time()}, None)
+        elif method == "elicitation/create" and "id" in row:
+            if params.get("sessionId") not in (None, session.session_id) or self.stopping:
+                conn.reply(row["id"], {"action": "cancel"})
+            else:
+                self.question(row["id"], "form", params, {"toolCallId": params.get("toolCallId")})
+        elif method == "$/cancel_request" and self.control is not None:
+            self.control.cancelled(params.get("requestId", params.get("id")))
         elif "id" in row:  # fs/*, terminal/*, anything else: this client declared none.
             conn.reply(row["id"], error=(-32601, f"Covey 没有实现 {method}"))
+
+    def question(self, rid, kind, params, call):
+        """The agent asks the owner: a live question when the turn ``asks``, else declined with a note (the model writes it
+        in the checkpoint instead)."""
+        conn = self.session().conn
+        try:
+            if not self.asks or self.control is None:
+                raise ValueError("这一轮不能当场提问")
+            if kind == "form":
+                questions, fields = form_questions(params)
+                extra = {"fields": fields}
+            else:
+                question, options = permission_question(params)
+                questions, extra = [question], {"options": options}
+        except ValueError as exc:
+            conn.reply(rid, {"action": "decline"} if kind == "form" else {"outcome": {"outcome": "cancelled"}})
+            words = str(params.get("message") or call.get("title") or "")[:80]
+            self.request.emit("progress_note", {"id": f"acp-question-{rid}", "text": f"agent 的提问没有转给你（{exc}）：{words}",
+                                                "received_at": time.time()}, None)
+            return
+        self.control.ask(rid, kind, questions, extra, call_id=str(call.get("toolCallId") or ""))
 
     def tick(self):
         """Between rows: a stop or a timeout becomes ``session/cancel``; an agent that does not answer it is stopped."""
@@ -419,6 +579,8 @@ class Turn:
             if why is None:
                 return
             self.stopping, self.stopped_at = why, now
+            if self.control is not None:
+                self.control.close()
             if self.prompting and session.session_id:
                 try:
                     session.conn.notify("session/cancel", {"sessionId": session.session_id})
@@ -430,23 +592,35 @@ class Turn:
             raise JobCancelled("任务已停止")
 
 
+def held_refusal(agent, ctx):
+    """Why a limited turn cannot run on ``agent`` ('' when it can): READ (LEAD) and CONSULT only on one whose ``verified``
+    names the hold (app/turns/tool_limits.py refuses them before they start; this is the backend's own check)."""
+    missing = [hold for hold in HOLDS.get(tool_limits_map.limit(ctx), ()) if not agent.verifies(hold)]
+    if missing:
+        return f"{agent.title} 没有验证过能守住只读（acp_agents 的 verified 没有 {'、'.join(missing)}），这一轮不能在它上面跑"
+    return ""
+
+
 def run_turn(request, agent, model):
     ctx, pointer = request.context, request.session_id
     state = ReplyState({**ctx.options, "harness_id": "acp", "harness_label": f"{agent.title}（ACP）"}, request.inputs.run_id, request.publish)
+    refused = held_refusal(agent, ctx)
+    if refused:
+        result = state.finish("", pointer, "failed", "read_only_refused", identity=False, cleanup=True,
+                              cancel_event=request.inputs.cancel_event, emit=request.emit)
+        return turn_outcome.with_said(result, "", refused)
+    limit = tool_limits_map.limit(ctx)
+    held = limit in HOLDS
     holder = {}
-    turn = Turn(request, agent, lambda: holder["session"])
-    session = holder["session"] = Session(agent, ctx, agent.argv(model, auto(ctx, agent)), agent_env(agent, ctx), ctx.workdir,
-                                          turn.message, turn.tick)
+    turn = Turn(request, agent, lambda: holder["session"], held=held, asks=live_questions() and limit != CONSULT)
+    turn.state = state
+    argv, env = agent.argv(model, turn.auto), agent_env(agent, ctx)
+    session = holder["session"] = Session(agent, ctx, argv, env, ctx.workdir, turn.message, turn.tick)
     status, code, text, said, detail = "failed", "root_incomplete", "", "", ""
-    stop, usage, identity, sid = None, None, False, None
+    stop, usage, identity, sid, limit_said = None, None, False, None, None
     try:
         state.invalidate()
-        session.start()
-        try:
-            request.observers.process(session.conn.process)
-        except Exception:
-            pass
-        opened = session.opened(pointer)
+        opened, session = start_session(request, turn, holder, session, pointer)
         sid = session_ref(agent, session.session_id)
         if request.observers.session:
             try:
@@ -456,13 +630,16 @@ def run_turn(request, agent, model):
         if session.note:
             request.emit("progress_note", {"id": "acp-session", "text": session.note, "received_at": time.time()}, None)
         session.choose_model(opened, model)
-        turn.prompting = True
-        result = session.call("session/prompt", {"sessionId": session.session_id, "prompt": [{"type": "text", "text": request.prompt}]})
-        turn.prompting = False
+        result = prompt(request, turn, session)
+        sid = session_ref(agent, session.session_id)  # A session lost at the prompt went on in a new one.
         stop, usage = result.get("stopReason"), result.get("usage")
         text = turn.adapter.final()
+        # A spent quota the agent said as a notice, or as its whole reply of one line (agy's "⚠ Individual quota reached").
+        spent, reset = errors.quota(agent, [*turn.adapter.notices, *([text] if "\n" not in text.strip() else [])], time.time())
         if stop == "cancelled" or turn.stopping:
             status, code = turn_outcome.stopped(turn.stopping)
+        elif spent:
+            status, code, said, limit_said = "failed", "quota_exhausted", spent, reset
         elif stop == "end_turn":
             if ERROR_REPLY.match(text):
                 status, code, said = "failed", errors.classify(agent, text), text
@@ -475,10 +652,14 @@ def run_turn(request, agent, model):
             status, code, detail = "failed", "root_failed", f"{agent.title} 本轮没有做完（stopReason={stop}）"
     except client.Closed:  # The agent's output ended before the answer: its last stderr words tell why, else it just exited.
         said = session.conn.said() if session.conn else ""
-        guess = errors.classify(agent, said, None, said) if said else "root_failed"
+        spent, limit_said = errors.quota(agent, [said], time.time())
+        guess = "quota_exhausted" if spent else errors.classify(agent, said, None, said) if said else "root_failed"
         status, code = turn_outcome.CANCELLED if turn.stopping else ("failed", guess if guess != "root_failed" else "process_exit")
     except client.AcpError as exc:
-        status, code = "failed", errors.classify(agent, str(exc), exc.code, session.conn.said() if session.conn else "")
+        words = errors.words_of(exc)
+        stderr = session.conn.said() if session.conn else ""
+        spent, limit_said = errors.quota(agent, [*errors.parts(exc), stderr], time.time())
+        status, code = "failed", "quota_exhausted" if spent else errors.classify(agent, words, exc.code, stderr)
         said = str(exc)
     except ValueError as exc:  # A model the session does not offer.
         status, code, detail = "failed", "root_failed", str(exc)
@@ -486,13 +667,94 @@ def run_turn(request, agent, model):
         status, code = turn_outcome.ended(exc, state, status, why=turn.stopping)
     finally:
         now = time.time()
+        if turn.control is not None:
+            turn.control.close()
+        if turn.handed:
+            try:
+                request.observers.control(None)
+            except Exception:
+                pass
         turn.adapter.finish(now, status == "completed", usage if status == "completed" else None)
         gone = session.conn.close() if session.conn is not None else True
     result = state.finish(text, sid or pointer, status, code, identity=identity, cleanup=gone, cancel_event=request.inputs.cancel_event,
                           emit=request.emit)
     if result.is_error:
         result = turn_outcome.with_said(result, said_of(said or detail or (session.conn.said() if session.conn else "")), detail)
+        if code == "quota_exhausted" and limit_said:
+            result = dataclasses.replace(result, limit={**(result.limit or {}), "reset_at": float(limit_said)})
     return result
+
+
+def start_session(request, turn, holder, session, pointer):
+    """(the session's answer, the Session): the agent started and its session opened; an agent that ended on a session it
+    says it lost is started once more on a new session, which says so."""
+    ctx = request.context
+    try:
+        return opened_on(request, turn, session, pointer), session
+    except client.Closed:
+        said = session.conn.said() if session.conn else ""
+        if not pointer or turn.stopping or not session.agent.lost(said):
+            raise
+    session.conn.close()
+    again = holder["session"] = Session(session.agent, ctx, session.argv, session.env, session.cwd, turn.message, turn.tick)
+    result = opened_on(request, turn, again, None)
+    again.note = "ACP agent 说原来的会话已经找不到了，已开新会话，之前的对话没有带过来"
+    return result, again
+
+
+def opened_on(request, turn, session, pointer):
+    """Start ``session``'s agent, hand its process and controls over, and open the turn's session on it."""
+    ctx = request.context
+    session.start(questions=turn.asks)
+    offers.save(ctx, session.agent, session.offer)
+    try:
+        request.observers.process(session.conn.process)
+    except Exception:
+        pass
+    turn.control = AcpControl(session.conn, turn.state, request.emit, steering=session.offer.steering, label=session.agent.title)
+    if session.offer.steering or turn.asks:  # Handed over only where it takes something in; None again as the turn ends.
+        turn.handed = True
+        try:
+            request.observers.control(turn.control)
+        except Exception:
+            pass
+    opened = session.opened(pointer, rules=request.instructions, mcp=mcp_servers(ctx, session.offer),
+                            fork=str(ctx.options.get("fork_session") or ""))
+    turn.control.session_id = session.session_id
+    return opened
+
+
+def prompt(request, turn, session):
+    """``session/prompt`` of the turn's words (the rules ahead of them when they could not go at the system level) and its
+    images; a prompt the agent refuses before any of it ran, saying it lost the session, goes once more in a new session."""
+    agent, ctx = session.agent, request.context
+    words = f"{request.instructions}\n\n{request.prompt}" if request.instructions and not (
+        session.offer.system_prompt and not session.rules_in_prompt) else request.prompt
+    blocks, skipped = prompt_blocks(agent, session.offer, words, request.inputs.attachments)
+    if skipped:
+        request.emit("progress_note", {"id": "acp-images", "text": f"有 {skipped} 张图没能随消息发给 agent（格式或大小不合适），"
+                                       "消息里写着它们的路径", "received_at": time.time()}, None)
+    for attempt in (1, 2):
+        turn.prompting = True
+        turn.control.ready = True
+        try:
+            return session.call("session/prompt", {"sessionId": session.session_id, "prompt": blocks})
+        except client.AcpError as exc:
+            if (attempt == 2 or exc.code is None or turn.stopping or turn.adapter.seen
+                    or not errors.lost(agent, exc.code, *errors.parts(exc))):
+                raise
+            session.fresh({"cwd": str(session.cwd), "mcpServers": mcp_servers(ctx, session.offer)})
+            turn.control.session_id = session.session_id
+            sid = session_ref(agent, session.session_id)
+            if request.observers.session:
+                request.observers.session(sid)
+            request.emit("progress_note", {"id": "acp-session-lost", "received_at": time.time(),
+                                           "text": "ACP agent 说原来的会话已经找不到了，已开新会话，之前的对话没有带过来"}, None)
+        finally:
+            turn.prompting = False
+            if turn.control is not None:
+                turn.control.ready = False
+    raise client.AcpError("ACP agent 没有接这一轮")  # Never reached: the second attempt returns or raises.
 
 
 HARNESS_REGISTRY.register("acp", AcpBackend)

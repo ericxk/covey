@@ -17,11 +17,13 @@ from support import FIXTURES, REPO, make_context
 from covey.app import availability
 from covey.app.harnesses import enabled_names
 from covey.app.unified import UnifiedBridgeApp
-from covey.backends.acp import bridge, errors
+from covey.app.questions.native_questions import NativeQuestions
+from covey.backends.acp import bridge, control as acp_control, errors, offer as offers
 from covey.backends.acp.bridge import AcpBackend, ERROR_REPLY, permission_outcome
 from covey.backends.acp.events import AcpEventAdapter
 from covey.core import acp_agents, providers
-from covey.core.harness import RunCallbacks, RunInputs, RunRequest
+from covey.core.harness import CONSULT, READ, TOOL_LIMIT, RunCallbacks, RunInputs, RunRequest
+from covey.core.steer import SteerRefused
 from covey.core.roster import NAMES
 from covey.core.state import write_json
 
@@ -120,6 +122,26 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(acp_agents.for_model("other/x"), (None, "other/x"))
         self.assertEqual(acp_agents.for_model("")[0], None)
 
+    def test_the_dialect_and_the_verified_holds_are_checked_and_off_by_default(self):
+        plain = acp_agents.parse("a", {"command": ["x"]})
+        self.assertEqual((plain.quota_notice, plain.drops_images, plain.session_lost, plain.question_requests, plain.verified),
+                         ((), False, (), (), ()))
+        self.assertIsNone(plain.quota("quota exhausted"))
+        self.assertFalse(plain.lost("session not found") or plain.asks({"kind": "other", "title": "ask"}))
+        for fields in ({"quota_notice": "quota"}, {"session_lost": ["("]}, {"question_requests": [1]},
+                       {"drops_images": "yes"}, {"verified": ["bridge_tools"]}, {"verified": "read_only"}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                acp_agents.parse("a", {"command": ["x"], **fields})
+        agent = acp_agents.parse("a", {"command": ["x"], "quota_notice": [r"quota.*reset after (?P<reset>\w+)"],
+                                       "session_lost": ["conversation .* not found"], "question_requests": ["^interaction_"],
+                                       "drops_images": True, "verified": ["read_only", "read_only", "consult"]})
+        self.assertEqual(agent.quota("Your quota will reset after 2h31m10s").group("reset"), "2h31m10s")
+        self.assertTrue(agent.lost("conversation abc not found"))
+        self.assertTrue(agent.asks({"kind": "other", "toolCallId": "interaction_7", "title": "Pick"}))
+        self.assertFalse(agent.asks({"kind": "execute", "toolCallId": "call-1", "title": "ls"}))
+        self.assertEqual(agent.verified, ("read_only", "consult"))
+        self.assertTrue(agent.drops_images and agent.verifies("consult"))
+
     def test_the_permission_of_an_agent_overrides_the_harnesss(self):
         agent = acp_agents.parse("a", {"command": ["x"], "permission": "safe"})
         self.assertFalse(agent.auto(True))
@@ -202,7 +224,10 @@ class TurnTests(AcpCase):
         self.assertEqual(methods, ["initialize", "session/new", "session/prompt"])  # m-a is the session's own model already.
         init = self.requests("initialize")[0]["params"]
         self.assertEqual(init["protocolVersion"], 1)
-        self.assertEqual(init["clientCapabilities"], {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False})
+        # No file system or terminal of Covey's; compactions, notices and subagents shown; no question form until the roster
+        # keeps an ACP turn open on its questions (backends/acp/offer.py client_capabilities).
+        self.assertEqual(init["clientCapabilities"], {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False,
+                                                      "session": {"compaction": {}, "notices": {}}, "subagents": {}})
         new = self.requests("session/new")[0]["params"]
         self.assertEqual((new["cwd"], new["mcpServers"]), (str(self.ctx.workdir), []))
         prompt = self.requests("session/prompt")[0]["params"]
@@ -482,6 +507,319 @@ class FailureTests(AcpCase):
                             ("503 Service Unavailable", "server_fault"), ("whatever", "root_failed")):
             with self.subTest(words=words):
                 self.assertEqual(errors.classify(agent, words), code)
+
+
+EVERYTHING = "resume,image,system,steering,fork,mcp"
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000")
+
+
+class NegotiationTests(AcpCase):
+    """What ``initialize`` offered lights the next turn's capabilities (backends/acp/offer.py), and each lit item does what
+    it says in the turn that negotiated it; ``read_only`` and ``consult`` never light up by an offer."""
+
+    def caps(self, ctx=None):
+        return self.backend.capabilities(ctx or self.ctx)
+
+    def turn(self, ctx=None, **kwargs):
+        """One turn observed whole: (result, [(kind, data, control)], controls, sessions)."""
+        events, controls, sessions = [], [], []
+        result = self.backend.run(RunRequest(ctx or self.ctx, kwargs.pop("prompt", "做个任务"), session_id=kwargs.pop("session", None),
+                                             instructions=kwargs.pop("instructions", ""), callbacks=RunCallbacks(
+            event=lambda kind, data, control: (events.append((kind, data, control)), kwargs.get("on_event", lambda *a: None)(kind, data, control)),
+            control=controls.append, session=sessions.append), inputs=RunInputs(threading.Event(), run_id=RUN,
+                                                                                 attachments=tuple(kwargs.pop("attachments", ())))))
+        return result, events, controls, sessions
+
+    def test_nothing_is_lit_before_the_agents_first_turn_and_a_turn_keeps_its_offer(self):
+        self.assertEqual(self.caps(), bridge.HarnessCapabilities())
+        self.scenario("ok", FAKE_ACP_CAPS=EVERYTHING)
+        self.turn()
+        saved = offers.saved(self.ctx, acp_agents.agents()["fake"])
+        self.assertEqual(saved, offers.Offer(load=True, resume=True, image=True, mcp=True, mcp_http=True, system_prompt=True,
+                                             steering=True, fork=True))
+        acp_agents.configure({"fake": fake(command=[sys.executable, "-I", str(FAKE), "--other"])})
+        self.assertIsNone(offers.saved(self.ctx, acp_agents.agents()["fake"]), "a changed command forgets the old offer")
+
+    def test_what_an_agent_offered_lights_its_next_turns_capabilities_and_nothing_else(self):
+        self.scenario("ok", FAKE_ACP_CAPS=EVERYTHING)
+        self.turn()
+        caps = self.caps()
+        self.assertEqual((caps.steering, caps.native_fork, caps.system_instructions, caps.system_refresh, caps.image_bytes > 0),
+                         (True, True, True, "compaction", True))
+        # The roster does not keep an ACP turn open on its questions yet; no Bridge tools, no compaction asked of it.
+        self.assertEqual((caps.questions, caps.question_tool, caps.bridge_tools, caps.compaction, caps.rewind),
+                         (False, "", False, False, False))
+        self.scenario("ok", FAKE_ACP_CAPS="")
+        self.turn()
+        self.assertEqual(self.caps(), bridge.HarnessCapabilities(), "an agent that offers less lights less from its next turn")
+
+    def test_read_only_and_consult_are_never_lit_by_an_offer_only_by_verified(self):
+        self.scenario("ok", FAKE_ACP_CAPS=EVERYTHING)
+        self.turn()
+        self.assertEqual((self.caps().read_only, self.caps().collab), (False, False))
+        full = offers.Offer(**{name: True for name in offers.Offer.__dataclass_fields__})
+        for verified, lit in (([], (False, False)), (["read_only"], (True, False)), (["consult"], (False, False)),
+                              (["read_only", "consult"], (True, True))):
+            with self.subTest(verified=verified):
+                agent = acp_agents.parse("fake", fake(verified=verified))
+                caps = offers.lit(agent, full, live_questions=True)
+                self.assertEqual((caps.read_only, caps.collab), lit)
+                self.assertEqual((offers.lit(agent, None).read_only, offers.lit(agent, None).collab), lit)
+
+    def test_a_held_turn_runs_only_on_a_verified_agent_and_lets_only_reading_through(self):
+        for limit in (READ, CONSULT):
+            with self.subTest(limit=limit):
+                ctx = dataclasses.replace(self.ctx, options={**self.ctx.options, TOOL_LIMIT: limit})
+                result, *_ = self.turn(ctx)
+                self.assertEqual(result.outcome.error_code, "read_only_refused")
+                self.assertIn("verified", result.failure_detail)
+        self.assertEqual(self.record(), [], "no agent was started")
+        acp_agents.configure({"fake": fake(verified=["read_only", "consult"], approve_args=["--yolo"])})
+        ctx = dataclasses.replace(self.ctx, skip_permissions=True, options={**self.ctx.options, TOOL_LIMIT: READ})
+        for scenario, chosen in (("ok", "reject-once"), ("permission-fetch", "reject-once"), ("permission-read", "allow-once")):
+            with self.subTest(scenario=scenario):
+                self.scenario(scenario)
+                with mock.patch.object(bridge.client, "Connection", wraps=bridge.client.Connection) as started:
+                    result, events, *_ = self.turn(ctx)
+                self.assertIn(f"[permission={chosen}]", result.text)
+                self.assertNotIn("--yolo", started.call_args.args[0], "a held turn never runs full automatic")
+        refusals = [d["text"] for k, d, _ in events if k == "progress_note" and d["id"].startswith("acp-refused-")]
+        self.assertEqual(refusals, [], "reading went through")
+        self.scenario("ok")
+        _result, events, *_ = self.turn(ctx)
+        refusals = [d["text"] for k, d, _ in events if k == "progress_note" and d["id"].startswith("acp-refused-")]
+        self.assertTrue(refusals and refusals[0].startswith("只读限制拒绝了"), refusals)
+
+    def test_a_topics_session_is_resumed_without_its_history_when_the_agent_offers_resume(self):
+        self.scenario("ok", FAKE_ACP_CAPS="resume")
+        result, events, _c, sessions = self.turn(session="fake:sess-fake-1")
+        self.assertFalse(result.is_error, result.text)
+        resume = self.requests("session/resume")[0]["params"]
+        self.assertEqual((resume["sessionId"], resume["cwd"]), ("sess-fake-1", str(self.ctx.workdir)))
+        self.assertEqual((self.requests("session/load"), self.requests("session/new")), ([], []))
+        self.assertEqual(sessions, ["fake:sess-fake-1"])
+
+    def test_a_session_the_agent_says_it_lost_goes_on_in_a_new_one_that_says_so(self):
+        acp_agents.configure({"fake": fake(session_lost=[r"Session not found: \S+"])})
+        for scenario, caps in (("lost-load", "resume"), ("lost-load", ""), ("not-found", "resume"), ("lost-exit", "resume")):
+            with self.subTest(scenario=scenario, caps=caps):
+                (self.root / "record.jsonl").unlink(missing_ok=True)
+                self.scenario(scenario, FAKE_ACP_CAPS=caps)
+                result, events, _c, sessions = self.turn(session="fake:old-session")
+                self.assertFalse(result.is_error, result.text)
+                self.assertEqual(sessions[-1], "fake:sess-fake-1")
+                said = [d["text"] for k, d, _ in events if k == "progress_note" and d["id"] == "acp-session"]
+                self.assertEqual(len(said), 1)
+                self.assertIn("找不到", said[0])
+                self.assertIn("没有带过来", said[0])
+        self.assertEqual(len(self.requests("initialize")), 2, "lost-exit: the agent was started once more")
+
+    def test_a_prompt_refused_for_a_lost_session_goes_once_more_in_a_new_session(self):
+        acp_agents.configure({"fake": fake(session_lost=[r"^Session not found: "])})
+        self.scenario("lost-prompt")
+        result, events, _c, sessions = self.turn(session="fake:old-1")
+        self.assertFalse(result.is_error, result.text)
+        self.assertEqual([r["params"]["sessionId"] for r in self.requests("session/prompt")], ["old-1", "sess-fake-1"])
+        self.assertEqual(sessions, ["fake:old-1", "fake:sess-fake-1"])
+        self.assertEqual(result.session_id, "fake:sess-fake-1")
+        self.assertTrue(any(d["id"] == "acp-session-lost" for k, d, _ in events if k == "progress_note"))
+        acp_agents.configure({"fake": fake()})  # Without the dialect: the error is the turn's.
+        self.scenario("lost-prompt")
+        result, *_ = self.turn(session="fake:old-1")
+        self.assertTrue(result.is_error)
+
+    def test_the_rules_go_at_the_system_level_when_offered_else_ahead_of_the_prompt(self):
+        rules = "RULES: be brief"
+        for caps, scenario, system in (("system", "ok", True), ("", "ok", False), ("system", "system-refused", False)):
+            with self.subTest(caps=caps, scenario=scenario):
+                (self.root / "record.jsonl").unlink(missing_ok=True)
+                self.scenario(scenario, FAKE_ACP_CAPS=caps)
+                result, *_ = self.turn(instructions=rules)
+                self.assertFalse(result.is_error, result.text)
+                new = self.requests("session/new")[-1]["params"]
+                words = self.requests("session/prompt")[0]["params"]["prompt"][0]["text"]
+                if system:
+                    self.assertEqual(new["systemPrompt"], {"mode": "append", "content": [{"type": "text", "text": rules}]})
+                    self.assertEqual(words, "做个任务")
+                else:
+                    self.assertNotIn("systemPrompt", new)
+                    self.assertEqual(words, rules + "\n\n做个任务")
+
+    def test_images_go_with_the_prompt_when_offered_and_not_dropped(self):
+        image = self.root / "a.png"
+        image.write_bytes(PNG)
+        item = {"path": str(image), "mime": "image/png"}
+        for fields, caps, sent in (({}, "image", True), ({}, "", False), ({"drops_images": True}, "image", False)):
+            with self.subTest(fields=fields, caps=caps):
+                acp_agents.configure({"fake": fake(**fields)})
+                (self.root / "record.jsonl").unlink(missing_ok=True)
+                self.scenario("ok", FAKE_ACP_CAPS=caps)
+                self.turn(attachments=[item])
+                blocks = self.requests("session/prompt")[0]["params"]["prompt"]
+                images = [b for b in blocks if b["type"] == "image"]
+                self.assertEqual(bool(images), sent)
+                if sent:
+                    self.assertEqual(images[0]["mimeType"], "image/png")
+                self.assertEqual(self.caps().image_bytes > 0, sent)
+
+    def test_a_supplement_goes_into_the_running_turn_over_steering_when_offered(self):
+        self.scenario("steer", FAKE_ACP_CAPS="steering")
+        taken = {}
+
+        def send(controls):
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                if controls and controls[-1].ready:
+                    taken["outcome"] = controls[-1].steer("再加一句", "steer-1")
+                    return
+                time.sleep(0.05)
+
+        controls = []
+        with mock.patch.object(bridge, "AcpControl", side_effect=lambda *a, **k: controls.append(acp_control.AcpControl(*a, **k)) or controls[-1]):
+            thread = threading.Thread(target=send, args=(controls,))
+            thread.start()
+            result, *_ = self.turn()
+            thread.join(10)
+        self.assertEqual(taken.get("outcome"), {"outcome": "injected"})
+        self.assertIn("收到补充：再加一句", result.text)
+        steering = self.requests("_session/steering")[0]["params"]
+        self.assertEqual((steering["sessionId"], steering["_meta"]), ("sess-fake-1", {"steering": {"idleBehavior": "promptRequired"}}))
+        with self.assertRaises(SteerRefused):
+            controls[-1].steer("晚了", "steer-2")  # The turn ended.
+
+    def test_without_steering_or_live_questions_no_control_is_handed_and_nothing_is_steered(self):
+        self.scenario("ok")
+        _result, _events, controls, _s = self.turn()
+        self.assertEqual(controls, [], "the Bridge queues a supplement for the next turn, as before")
+        quiet = acp_control.AcpControl(None, None, lambda *a: None, steering=False, label="Fake")
+        with self.assertRaises(SteerRefused):
+            quiet.steer("补充", "steer-1")
+        self.scenario("ok", FAKE_ACP_CAPS="steering")
+        _result, _events, controls, _s = self.turn()
+        self.assertEqual((len(controls), controls[-1]), (2, None), "handed while it runs, None once it ended")
+        self.assertEqual(self.requests("_session/steering"), [])
+
+    def answer_live(self, answers):
+        """on_event answering the turn's first question with ``answers`` from another thread; what it saw."""
+        seen = {}
+
+        def on_event(kind, data, control):
+            if kind == "question" and "data" not in seen:
+                seen["data"], seen["control"] = data, control
+                seen["verified"] = control.verify_question_request(data["live_question_proof"])
+                threading.Thread(target=control.answer, args=(data["request_id"], answers)).start()
+        return on_event, seen
+
+    def test_a_form_question_is_asked_live_and_its_answer_goes_back_as_the_form_once_the_roster_allows(self):
+        self.scenario("elicit")
+        on_event, seen = self.answer_live({"0": {"answers": ["Postgres"]}, "1": {"answers": ["A", "B"]},
+                                           "2": {"answers": ["是"]}, "3": {"answers": ["3"]}})
+        with mock.patch.object(bridge, "live_questions", return_value=True):
+            result, events, *_ = self.turn(on_event=on_event)
+            self.assertTrue(self.caps().questions)
+        self.assertEqual(self.requests("initialize")[0]["params"]["clientCapabilities"]["elicitation"], {"form": {}})
+        questions = seen["data"]["questions"]
+        self.assertEqual([(q["header"], q["multiple"], [o["label"] for o in q.get("options", [])]) for q in questions],
+                         [("DB", False, ["Postgres", "MySQL"]), ("Parts", True, ["A", "B"]), ("Go", False, ["是", "否"]),
+                          ("N", False, [])])
+        self.assertTrue(seen["verified"])
+        keys = {"version", "backend", "run_id", "generation", "session_id", "request_id", "request_session_id", "message_id",
+                "call_id", "questions_sha256"}
+        self.assertEqual(set(seen["data"]["live_question_proof"]), keys)  # What NativeQuestions.live_control checks.
+        self.assertIn("live_control", NativeQuestions.__dict__)
+        self.assertIn('表单回答：{"action": "accept", "content": {"db": "pg", "go": true, "n": 3, "parts": ["a", "b"]}}', result.text)
+        self.assertIn(("question_resolved", {"requestId": seen["data"]["request_id"]}), [(k, d) for k, d, _ in events])
+
+    def test_without_live_questions_a_form_is_declined_and_the_turn_says_so(self):
+        self.scenario("elicit")
+        result, events, *_ = self.turn()
+        self.assertNotIn("elicitation", self.requests("initialize")[0]["params"]["clientCapabilities"])
+        self.assertIn('"action": "decline"', result.text)
+        self.assertNotIn("question", [k for k, _d, _c in events])
+        self.assertTrue(any(d["id"].startswith("acp-question-") for k, d, _ in events if k == "progress_note"))
+
+    def test_a_permission_request_the_dialect_names_a_question_is_asked_with_its_options(self):
+        acp_agents.configure({"fake": fake(question_requests=["^interaction_"])})
+        self.scenario("ask")
+        on_event, seen = self.answer_live({"0": {"answers": ["Blue"]}})
+        with mock.patch.object(bridge, "live_questions", return_value=True):
+            result, *_ = self.turn(on_event=on_event)
+        self.assertEqual([o["label"] for o in seen["data"]["questions"][0]["options"]], ["Red", "Blue"])
+        self.assertIn("选的是：opt-blue", result.text)
+        self.scenario("ask")  # Not live: never approved as a permission, cancelled.
+        result, *_ = self.turn(ctx=dataclasses.replace(self.ctx, skip_permissions=True))
+        self.assertIn("选的是：cancelled", result.text)
+
+    def test_a_form_answer_is_checked_against_what_the_form_takes(self):
+        params = {"mode": "form", "message": "m", "requestedSchema": {"type": "object", "required": ["a"], "properties": {
+            "a": {"type": "string", "enum": ["x", "y"]}, "b": {"type": "number"}}}}
+        questions, fields = acp_control.form_questions(params)
+        self.assertEqual([q["question"] for q in questions], ["a", "b"])  # Two fields: the form's message is not either's.
+        for answers in ({}, {"0": {"answers": ["z"]}}, {"0": {"answers": ["x"]}, "1": {"answers": ["many"]}}):
+            with self.subTest(answers=answers), self.assertRaises(ValueError):
+                acp_control.form_content(fields, answers)
+        self.assertEqual(acp_control.form_content(fields, {"0": {"answers": ["y"]}, "1": {"answers": ["2.5"]}}), {"a": "y", "b": 2.5})
+        for bad in ({"mode": "url"}, {"mode": "form", "requestedSchema": {"properties": {}}},
+                    {"mode": "form", "requestedSchema": {"properties": {str(i): {"type": "string"} for i in range(5)}}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                acp_control.form_questions(bad)
+
+    def test_a_spent_quota_the_agent_says_in_words_is_quota_exhausted_with_its_reset(self):
+        acp_agents.configure({"fake": fake(quota_notice=[r"^⚠ Individual quota reached\b", r"exhausted your quota"])})
+        for scenario, hours in (("quota-reply", 2.5), ("quota-error", 1.0)):
+            with self.subTest(scenario=scenario):
+                self.scenario(scenario)
+                before = time.time()
+                result, *_ = self.turn()
+                self.assertEqual(result.outcome.error_code, "quota_exhausted")
+                self.assertAlmostEqual(result.limit["reset_at"] - before, hours * 3600, delta=30)
+                self.assertFalse(result.public_reply)
+        acp_agents.configure({"fake": fake()})  # Without it: the words most agents use say quota, with no reset known.
+        self.scenario("quota-error")
+        result, *_ = self.turn()
+        self.assertEqual((result.outcome.error_code, (result.limit or {}).get("reset_at")), ("quota_exhausted", None))
+        self.scenario("quota-reply")
+        self.assertFalse(self.turn()[0].is_error, "a reply about a quota is an answer to an agent without the dialect")
+
+    def test_a_fork_copies_the_source_session_when_offered_else_starts_afresh_and_says_so(self):
+        ctx = dataclasses.replace(self.ctx, options={**self.ctx.options, "fork_session": "fake:sess-src"})
+        self.scenario("ok", FAKE_ACP_CAPS="fork")
+        result, events, _c, sessions = self.turn(ctx)
+        self.assertFalse(result.is_error, result.text)
+        self.assertEqual(self.requests("session/fork")[0]["params"]["sessionId"], "sess-src")
+        self.assertEqual((sessions, self.requests("session/new")), (["fake:sess-fork-1"], []))
+        (self.root / "record.jsonl").unlink()
+        self.scenario("ok", FAKE_ACP_CAPS="")
+        result, events, _c, sessions = self.turn(ctx)
+        self.assertEqual((self.requests("session/fork"), sessions), ([], ["fake:sess-fake-1"]))
+        self.assertIn("不支持分叉", [d["text"] for k, d, _ in events if k == "progress_note" and d["id"] == "acp-session"][0])
+
+    def test_the_turns_mcp_servers_go_to_an_agent_that_offered_mcp_never_to_a_consult(self):
+        config = {"mcpServers": {"bridge": {"command": "/absolute/python", "args": ["-B", "tools.py"], "env": {"K": "v"}},
+                                 "web": {"type": "http", "url": "https://example.invalid/mcp", "headers": {"A": "b"}},
+                                 "events": {"type": "sse", "url": "https://example.invalid/sse"}}}
+        ctx = dataclasses.replace(self.ctx, options={**self.ctx.options, "mcp_config": config})
+        self.scenario("ok", FAKE_ACP_CAPS="mcp")
+        self.turn(ctx)
+        self.assertEqual(self.requests("session/new")[0]["params"]["mcpServers"], [
+            {"name": "bridge", "command": "/absolute/python", "args": ["-B", "tools.py"], "env": [{"name": "K", "value": "v"}]},
+            {"type": "http", "name": "web", "url": "https://example.invalid/mcp", "headers": [{"name": "A", "value": "b"}]}])
+        self.assertEqual(bridge.mcp_servers(dataclasses.replace(ctx, options={**ctx.options, TOOL_LIMIT: CONSULT}),
+                                            offers.Offer(mcp=True, mcp_http=True)), [])
+        self.assertEqual(bridge.mcp_servers(ctx, offers.Offer()), [])
+        self.assertFalse(self.caps(ctx).bridge_tools, "the butler and a lead never move onto an agent by what it offers")
+
+    def test_the_agents_compactions_subagents_and_notices_show_in_the_trace(self):
+        self.scenario("extras")
+        result, events, *_ = self.turn()
+        self.assertFalse(result.is_error, result.text)
+        steps = [d for k, d, _ in events if k == "tool" and d["id"].startswith("acp-compact-")]
+        self.assertEqual([(s["name"], s["status"]) for s in steps], [("context_compaction", "running"), ("context_compaction", "done")])
+        agents = [d for k, d, _ in events if k == "agent_state"]
+        self.assertEqual([(a["name"], a["status"]) for a in agents], [("Explorer", "running"), ("Explorer", "completed")])
+        self.assertIn("MCP server unavailable — Continuing without it.", [d["text"] for k, d, _ in events if k == "progress_note"])
+        usage = [d for k, d, _ in events if k == "token_usage"][-1]
+        self.assertEqual((usage["context_tokens"], usage["context_window"]), (5000, 100000))
 
 
 class AdapterTests(unittest.TestCase):

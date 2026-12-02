@@ -23,6 +23,22 @@ An entry (name: lower-case letters, digits and hyphens) has these fields, all bu
   expressions of stderr lines that are noise and never show as the agent's words.
 - ``permission``: ``"auto"`` or ``"safe"``, overriding the Harness's own setting for this agent (default: follow it).
 
+What an agent says in its own words, where ACP has no code for it (its dialect; each a list of regular expressions,
+matched as written, no flags):
+
+- ``quota_notice``: the words of a spent quota, wherever they come (an error, the last stderr lines, a reply that is only
+  the notice): the turn is ``quota_exhausted``. A named group ``reset`` is when it is back ("2h31m10s", "4:20pm (UTC)",
+  an ISO time), read by backends/acp/errors.py ``quota_reset``.
+- ``session_lost``: the words of a session the agent no longer has (to ``session/load``, ``session/resume`` or the
+  prompt): the turn goes on in a new session and says the earlier conversation did not come along, never a silent one.
+- ``question_requests``: the ``session/request_permission`` requests that are the agent asking the owner (its tool call's
+  ``kind``, ``title`` or ``toolCallId`` matches), shown as a question with the request's options, not approved or refused.
+
+``drops_images``: true for an agent that says it takes images (``promptCapabilities.image``) and drops them: they go as
+paths in the prompt, as before. ``verified``: what this agent was seen to hold on a real refused write (C8,
+docs/harnesses.md ACP), of ``VERIFIABLE``: ``read_only`` (a turn held to reading runs on it) and ``consult`` (a 协作 ask
+does). Nothing an agent says in ``initialize`` turns these two on: only this list does.
+
 Only the standard library: the deploy checks and the task runner import this.
 """
 from __future__ import annotations
@@ -32,9 +48,11 @@ from dataclasses import dataclass
 
 NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 FIELDS = {"command", "display", "env", "approve_args", "model_args", "models", "models_command", "auth_method", "error_map",
-          "stderr_ignore", "permission"}
+          "stderr_ignore", "permission", "quota_notice", "drops_images", "session_lost", "question_requests", "verified"}
 APPROVE, MODEL = "{approve_args}", "{model_args}"
 PERMISSIONS = ("auto", "safe")
+# The holds an agent may be verified to keep (``verified``): never turned on by what it negotiates.
+VERIFIABLE = ("read_only", "consult")
 
 
 @dataclass(frozen=True)
@@ -51,6 +69,11 @@ class Agent:
     error_map: tuple = ()  # ((regular expression, failure code), ...)
     stderr_ignore: tuple = ()
     permission: str = ""
+    quota_notice: tuple = ()  # Regular expressions (text), a ``reset`` group in each optional.
+    drops_images: bool = False
+    session_lost: tuple = ()
+    question_requests: tuple = ()
+    verified: tuple = ()  # Of VERIFIABLE.
 
     @property
     def prefix(self) -> str:
@@ -81,6 +104,31 @@ class Agent:
     def auto(self, harness_auto: bool) -> bool:
         """Whether its turns approve every request: its own ``permission`` else the Harness's (skip_permissions)."""
         return harness_auto if not self.permission else self.permission == "auto"
+
+    def quota(self, text):
+        """The match of ``quota_notice`` in ``text`` (its ``reset`` group, if any, says when the quota is back); None."""
+        return _first(self.quota_notice, text)
+
+    def lost(self, text) -> bool:
+        """Whether ``text`` says the session is gone (``session_lost``)."""
+        return _first(self.session_lost, text) is not None
+
+    def asks(self, call) -> bool:
+        """Whether a permission request's tool call (``kind``, ``title``, ``toolCallId``) is a question (``question_requests``)."""
+        if not isinstance(call, dict):
+            return False
+        return any(_first(self.question_requests, call.get(key)) is not None for key in ("kind", "title", "toolCallId"))
+
+    def verifies(self, hold) -> bool:
+        """Whether ``hold`` (one of VERIFIABLE) is in ``verified``."""
+        return hold in self.verified
+
+
+def _first(expressions, text):
+    """The first match of ``expressions`` in ``text`` (a string; anything else matches nothing), None for none."""
+    if not isinstance(text, str) or not text:
+        return None
+    return next((found for found in (re.search(each, text) for each in expressions) if found), None)
 
 
 def parse(name, fields) -> Agent:
@@ -119,15 +167,23 @@ def parse(name, fields) -> Agent:
         raise bad(f"permission must be one of {list(PERMISSIONS)}")
     error_map = pairs("error_map")
     ignore = strings("stderr_ignore")
-    for expression in [*(k for k, _ in error_map), *ignore]:
+    quota, lost, asks = strings("quota_notice"), strings("session_lost"), strings("question_requests")
+    for expression in [*(k for k, _ in error_map), *ignore, *quota, *lost, *asks]:
         try:
             re.compile(expression)
         except re.error:
             raise bad(f"{expression!r} is not a regular expression") from None
+    if not isinstance(fields.get("drops_images", False), bool):
+        raise bad("drops_images must be true or false")
+    verified = strings("verified")
+    if set(verified) - set(VERIFIABLE):
+        raise bad(f"verified may only name {list(VERIFIABLE)}")
     return Agent(name=name, command=command, display=fields.get("display", ""), env=pairs("env"),
                  approve_args=strings("approve_args"), model_args=strings("model_args"), models=models,
                  models_command=strings("models_command"), auth_method=fields.get("auth_method", ""), error_map=error_map,
-                 stderr_ignore=ignore, permission=fields.get("permission", ""))
+                 stderr_ignore=ignore, permission=fields.get("permission", ""), quota_notice=quota,
+                 drops_images=fields.get("drops_images", False), session_lost=lost, question_requests=asks,
+                 verified=tuple(dict.fromkeys(verified)))
 
 
 _configured: dict = {}  # name -> Agent: harnesses.json's acp_agents, taken when the Bridge starts (``configure``).

@@ -4,7 +4,8 @@ requests and notifications handed to the caller in between, nothing replayed.
 ACP (Agent Client Protocol v1) is newline-delimited JSON-RPC 2.0 on the agent's stdin and stdout. The caller sends a
 request (``request``) and ``wait``s for its answer; every row the agent sends meanwhile (a ``session/update`` notification,
 a ``session/request_permission`` request) goes to ``on_message`` in the order it came, and the caller answers a request
-with ``reply``. ``tick`` runs between rows and at least every ``POLL`` seconds, so a stop or a timeout is seen while the
+with ``reply``. A request sent from another thread while one is waited for (a supplement, ``_session/steering``) names a
+queue its answer goes to (``request(..., answer=)``), handed over by the waiting thread as it reads. ``tick`` runs between rows and at least every ``POLL`` seconds, so a stop or a timeout is seen while the
 agent is silent. Stdout lines that are no JSON object are counted (``invalid``) and dropped; stderr is read on a thread and
 its last lines kept for a failure no answer explains.
 """
@@ -44,6 +45,7 @@ class Connection(JsonRpcProcess):
     def __init__(self, argv, *, cwd, env, ctx=None, ignore=()):
         self.open(argv, cwd=cwd, env=env, ctx=ctx)
         self.rows = queue.Queue()
+        self.answers = {}  # id -> the queue the answer of a request sent beside the waited one goes to
         self.ignore = [re.compile(each) for each in ignore]
         self.start()
 
@@ -52,6 +54,10 @@ class Connection(JsonRpcProcess):
 
     def ended(self):
         self.rows.put(None)
+        for rid in list(self.answers):  # No answer comes any more: a request sent beside the waited one is not waited for.
+            waiting = self.answers.pop(rid, None)
+            if waiting is not None:
+                waiting.put(None)
 
     def keep_stderr(self, line):
         line = line.strip()
@@ -62,10 +68,16 @@ class Connection(JsonRpcProcess):
     def write_failed(self):
         return Closed("ACP agent 的输入已关闭")
 
-    def request(self, method, params=None) -> int:
-        """Send a request; its id, for ``wait``."""
+    def request(self, method, params=None, *, answer=None) -> int:
+        """Send a request; its id, for ``wait`` (or, with ``answer``, the queue its answer row is put in)."""
         rid = self.next_id()
-        self.send(self.row(id=rid, method=method, params=params or {}))
+        if answer is not None:
+            self.answers[rid] = answer
+        try:
+            self.send(self.row(id=rid, method=method, params=params or {}))
+        except Exception:
+            self.answers.pop(rid, None)
+            raise
         return rid
 
     def wait(self, rid, on_message, tick=None):
@@ -86,6 +98,8 @@ class Connection(JsonRpcProcess):
                         raise AcpError(str(error.get("message") or "ACP agent 返回错误"), error.get("code"), error.get("data"))
                     result = row.get("result")
                     return result if isinstance(result, dict) else {}
+                elif row.get("id") in self.answers:
+                    self.answers.pop(row["id"]).put(row)
             if tick is not None:
                 tick()
 

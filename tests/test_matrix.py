@@ -1407,6 +1407,7 @@ RESTART_CELLS = {
         "飞书": "test_web_login.ClickTests.test_only_the_owner_once_per_event_on_the_card_it_sent",
         "网页": "test_web_login.SendTests.test_a_card_feishu_refuses_is_a_failure_that_can_be_sent_again"},
     "covey/backends/claude/compaction.py": {"飞书": NOT_A_CLICK, "网页": NOT_A_CLICK},
+    "covey/backends/acp/events.py": {"飞书": NOT_A_CLICK, "网页": NOT_A_CLICK},
     "covey/backends/claude/events.py": {"飞书": NOT_A_CLICK, "网页": NOT_A_CLICK},
     "covey/backends/codex/events.py": {"飞书": NOT_A_CLICK, "网页": NOT_A_CLICK},
     "covey/core/deliveries.py": {

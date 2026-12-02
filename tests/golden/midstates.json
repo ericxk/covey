@@ -49,6 +49,10 @@
       "states": ["sending"],
       "restart": "网页登录确认卡先记 sending 再发；没发出记 failed，网页上可重发；重启留下的 sending 不重发，网页上重新点登录是新请求。"
     },
+    "covey/backends/acp/events.py": {
+      "states": ["running"],
+      "restart": "一轮里 ACP agent 自己的压缩和子 Agent 的进度，跟着任务进程走；Bridge 重启时这一轮由启动恢复收尾（core/recovery.py），不靠点击。"
+    },
     "covey/backends/claude/compaction.py": {
       "states": ["running"],
       "restart": "一轮里“压缩上下文”这一步的进度，跟着任务进程走；Bridge 重启时这一轮由启动恢复收尾（core/recovery.py），不靠点击。"
