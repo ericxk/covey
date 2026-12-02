@@ -18,7 +18,7 @@ from unittest import mock
 from support.world import UnifiedCase
 from support.butler import switch_on
 from covey.app.card_actions import GROUPS_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
-from covey.app import butler_panel, web_settings, web_switch as web_switch_words
+from covey.app import butler_panel, web_settings, web_switch as web_switch_words, worktrees
 from covey.app.butler_env import ButlerEnv
 from covey.app.web_ops import Ops
 from covey.app import web_sync as web_sync_app
@@ -400,7 +400,7 @@ class WebSettingsTest(SettingsCase):
     def worktrees_root(self):
         root = self.root / "wt-root"
         root.mkdir(exist_ok=True)
-        patcher = mock.patch.object(web_settings, "worktree_root", return_value=root)
+        patcher = mock.patch.object(worktrees, "worktree_root", return_value=root)
         patcher.start()
         self.addCleanup(patcher.stop)
         return root

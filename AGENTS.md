@@ -307,6 +307,7 @@
 | `app/worker.py` | Ordinary topic-job execution and local records |
 | `app/workspace_gists.py` | What a new topic reads of the workspace's recent topics (COVEY_WORKSPACE_GISTS=N, 3 unset, 0 off) |
 | `app/workspace_manager.py` | The 设置 card's 仓库 tab, and the retired 工作区 manager card |
+| `app/worktrees.py` | Topic worktrees under core/workspaces.py `worktree_root()`: which there are, which may go, and removing one |
 
 ### cards
 

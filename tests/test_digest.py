@@ -929,12 +929,12 @@ class WorktreeTests(UnifiedCase):
 
     def setUp(self):
         super().setUp()
-        from covey.app import web_settings
+        from covey.app import worktrees
         self.state = self.ctx.state_dir
         (self.state / "topics").mkdir(parents=True, exist_ok=True)
         self.wt_root = self.root / "wt-root"
         self.wt_root.mkdir()
-        patcher = mock.patch.object(web_settings, "worktree_root", return_value=self.wt_root)
+        patcher = mock.patch.object(worktrees, "worktree_root", return_value=self.wt_root)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.app.messenger.patch_card = mock.Mock(return_value=True)

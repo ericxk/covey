@@ -17,8 +17,8 @@ itself draws and writes with. Nothing here is a second copy of a rule.
   Data contract v46: a device of devices.json added (checked first), changed, removed or checked (``device_add``, ``device_set``,
   ``device_remove``, ``device_check``: app/web_panels.py), and a path added on a device (``repos_add``'s ``device``).
   Data contract v43: a repository's 用途, 状态 and 写法 (``repos_set``), one added by its path (``repos_add``) or taken out of the map
-  (``repos_remove``; the directory stays), and the worktrees the owner named removed (``worktrees_prune``: no --force, only those). The
-  old ``workspace_add``, ``workspace_remove`` and ``workspace_prune`` still change the workspace list and are mirrored into the map
+  (``repos_remove``; the directory stays), and the worktrees the owner named removed (``worktrees_prune``: no --force, only those;
+  the scan and the rule are app/worktrees.py's). The old ``workspace_add``, ``workspace_remove`` and ``workspace_prune`` still change the workspace list and are mirrored into the map
   (a directory with ``.git`` is added to it). The map is repos.json (core/repomap.py); before it exists the page shows the old workspace
   list as a read-only view, and the first change makes the file (``edit_repos``). The 新话题 and 管家 rows have no 工作区 or 运行方式
   row any more (app/card_actions.py WORKSPACE_KINDS: a page drawn before that sends one is told so).
@@ -55,9 +55,7 @@ itself draws and writes with. Nothing here is a second copy of a rule.
 from __future__ import annotations
 
 import dataclasses
-import os
 import re
-import subprocess
 import threading
 import time
 from pathlib import Path
@@ -77,11 +75,11 @@ from covey.core import assist as assist_records
 from covey.core import butler, butler_settings, home as homes, home_files, projects, repomap, web_sync
 from covey.core import home_switch as switch_records
 from covey.core import memstore, role_rules
-from covey.app import home_switch, rule_layers
-from covey.core.jobs import running_job_records, topic_job_records
-from covey.core.state import Unreadable, epoch_seconds, read_object
-from covey.core.statuses import ENDED
-from covey.core.workspaces import add_workspace, load_config, missing_workspaces, remove_workspaces, worktree_root
+from covey.app import home_switch, rule_layers, worktrees
+from covey.app.worktrees import PRUNE_MAX, remove_worktree, worktree_target, worktrees_page
+from covey.core.jobs import running_job_records
+from covey.core.state import Unreadable
+from covey.core.workspaces import add_workspace, load_config, missing_workspaces, remove_workspaces
 
 LIMIT = 60  # The most options a row lists (the card cuts to fit its size; the page need not).
 CARD_ONLY = (MEMORY, ABOUT, DOCTOR)  # The 设置 card's tabs the page's data contract has no page for: not pushed.
@@ -197,10 +195,8 @@ def page_ops(state_dir=None) -> list:
 
 # -- 仓库 (data contract v43 ``repos``): the repository map and the worktrees ---------------------------------------------------
 
-NOTE_MAX, NAME_MAX, PRUNE_MAX = 200, 64, 50  # core/web_sync.py's check of the payloads (the server's reposSettingsError) is the same.
+NOTE_MAX, NAME_MAX = 200, 64  # core/web_sync.py's check of the payloads (the server's reposSettingsError) is the same (PRUNE_MAX too).
 PATH_SIZE = 80  # Characters of a path the page gets: its tail (cards/workspace_manager.py ``tail``).
-WORKTREE_SCAN = 200  # The most worktree directories the page counts (two levels of worktree_root(), no deeper).
-WORKTREE_SECONDS = 4.0  # The scan's time: what it found by then is what the page gets.
 WORKTREE_CACHE = 30.0  # Seconds the scan is kept (the settings are pushed more often than worktrees come and go).
 SLOW_BUILD = 1.0  # Seconds past which a build of the item says where its time went (``snapshot``), one line.
 # A build waits this long for its parts (each in a thread of its own); one still reading then (a read on the network disk can hang for
@@ -210,11 +206,8 @@ PART_SECONDS = 3.0
 # (设备 read for minutes on the live page) no longer holds the push before a setting's ack, or the settings' lock, for PART_SECONDS.
 PART_GRACE = 0.3
 SLOW_PART = "数据加载较慢，请稍后再查看"
-PRUNABLE_AFTER = 86400  # A worktree is offered for cleaning once its topic ended this long ago.
-GIT_SECONDS = 20  # ``git worktree remove``'s time.
 DIR_SECONDS = 5  # The check of a directory added as a repository.
 NOT_CHANGED = "没有改动"
-NEW_LAYOUT, TOPIC_DIR = re.compile(r"T(\d+)-([0-9a-f]{8})"), re.compile(r"(?:.*-)?([0-9a-f]{8})")
 
 
 def clean_line(text, limit) -> str:
@@ -421,166 +414,11 @@ def live_counts(state_dir, repos) -> dict:
                             or workdir.startswith(repo.path.rstrip("/") + "/")}) for repo in repos}
 
 
-def worktree_branch(path) -> str:
-    """The branch a worktree has checked out, from its ``.git`` file and the HEAD that names: two small reads, no git."""
-    try:
-        text = (path / ".git").read_text(encoding="utf-8")[:500]
-        if not text.startswith("gitdir:"):
-            return ""
-        head = (Path(text[len("gitdir:"):].strip()) / "HEAD").read_text(encoding="utf-8")[:300]
-    except (OSError, ValueError):
-        return ""
-    return head[len("ref: refs/heads/"):].strip() if head.startswith("ref: refs/heads/") else ""
-
-
-def is_worktree(path) -> bool:
-    """Whether ``path`` is a git worktree's directory: a real directory (no link) whose ``.git`` is a file."""
-    try:
-        return path.is_dir() and not path.is_symlink() and (path / ".git").is_file() and not (path / ".git").is_symlink()
-    except OSError:
-        return False
-
-
-def scan_worktrees(root, found) -> None:
-    """The worktrees under ``root``, two levels at most (the new layout ``T<号>-<id8>/<仓库>/``, the old ``<仓库>-<时间>-<id8>``), appended
-    to ``found`` as {rel (the path under root), repo, topic8, number}: no deeper, no git, at most WORKTREE_SCAN."""
-    try:
-        top = sorted(os.scandir(root), key=lambda entry: entry.name)
-    except OSError:
-        return
-    for first in top:
-        if len(found) >= WORKTREE_SCAN:
-            return
-        path = Path(first.path)
-        if first.name.startswith(".") or not is_dir_here(first):
-            continue
-        if is_worktree(path):
-            found.append({"rel": first.name, "repo": first.name, "topic8": (TOPIC_DIR.fullmatch(first.name) or [None, ""])[1],
-                          "number": None, "path": path})
-            continue
-        match = NEW_LAYOUT.fullmatch(first.name)
-        if not match:
-            continue
-        try:
-            second = sorted(os.scandir(path), key=lambda entry: entry.name)
-        except OSError:
-            continue
-        for entry in second:
-            if len(found) >= WORKTREE_SCAN:
-                return
-            if is_dir_here(entry) and is_worktree(Path(entry.path)):
-                found.append({"rel": f"{first.name}/{entry.name}", "repo": entry.name, "topic8": match[2],
-                              "number": int(match[1]), "path": Path(entry.path)})
-
-
-def is_dir_here(entry) -> bool:
-    try:
-        return entry.is_dir(follow_symlinks=False)
-    except OSError:
-        return False
-
-
-def topic_ended(state_dir, topics, id8, now):
-    """(topic id, its number or None, when it ended) of the topic whose id starts with ``id8`` (``topics``: the topic directories' names)
-    when every job of it is over and the last was more than PRUNABLE_AFTER ago; (None, None, None) when that cannot be told: no or several
-    topics by that name, no job, one still not ended."""
-    ids = [name for name in topics if name.startswith(id8)] if id8 else []
-    if len(ids) != 1:
-        return None, None, None
-    try:
-        records = topic_job_records(Path(state_dir), ids[0])
-    except Exception:  # noqa: BLE001 - not told
-        return None, None, None
-    if not records or any(str(record.get("status") or "") not in ENDED for record in records):
-        return None, None, None
-    stamps = [epoch_seconds(record.get("updated_at") or record.get("created_at")) for record in records]
-    if any(stamp is None for stamp in stamps) or now - max(stamps) <= PRUNABLE_AFTER:
-        return None, None, None
-    number = read_object(Path(state_dir) / "topics" / ids[0] / "topic.json").get("topic_number")
-    return ids[0], number if type(number) is int else None, max(stamps)
-
-
-def worktrees_page(state_dir, now) -> dict:
-    """``worktrees`` of the repos page: {total, prunable: [{repo, branch, tail, topic_number?, ended_at?}]}: the worktrees under
-    core/workspaces.py ``worktree_root()`` (``scan_worktrees``, WORKTREE_SECONDS at most), those whose topic ended over a day ago
-    offered for cleaning (``topic_ended``; one that cannot be told is not), PRUNE_MAX at most. ``tail`` is the path under that root,
-    which ``prune_worktrees`` takes as it is."""
-    found = []
-    worker = threading.Thread(target=scan_worktrees, args=(worktree_root(), found), name="worktree-scan", daemon=True)
-    worker.start()
-    worker.join(WORKTREE_SECONDS)
-    found = list(found)
-    topics = []
-    if found:
-        try:
-            topics = os.listdir(Path(state_dir) / "topics")
-        except OSError:
-            topics = []
-    prunable = []
-    for each in found:
-        topic, number, ended = topic_ended(state_dir, topics, each["topic8"], now)
-        if ended is None:
-            continue
-        prunable.append({"repo": each["repo"], "branch": worktree_branch(each["path"]), "tail": each["rel"],
-                         **({"topic_number": each["number"] or number} if each["number"] or number else {}), "ended_at": ended})
-        if len(prunable) >= PRUNE_MAX:
-            break
-    return {"total": len(found), "prunable": prunable}
-
-
-def worktree_target(root, text):
-    """The worktree directory ``text`` names under ``root`` (an absolute path, or the path under it that the page's ``tail`` is), as a
-    Path; ValueError says why it is not one to remove: outside the root, deeper or shallower than a worktree is, a link, not a
-    directory whose ``.git`` is a file."""
-    real = Path(os.path.realpath(root))
-    path = Path(text)
-    if ".." in path.parts or not str(text).strip():
-        raise ValueError("路径不在 worktree 目录下")
-    if path.is_absolute():
-        base = next((r for r in (root, real) if path == r or r in path.parents), None)
-        if base is None:
-            raise ValueError("路径不在 worktree 目录下")
-        path = path.relative_to(base)
-    if not 1 <= len(path.parts) <= 2:
-        raise ValueError("路径不在 worktree 目录下")
-    target = real / path
-    if any((real / Path(*path.parts[:n])).is_symlink() for n in range(1, len(path.parts) + 1)):
-        raise ValueError("路径是个链接，不删")
-    if not is_worktree(target):
-        raise ValueError("不是 git worktree（.git 不是文件），不删")
-    return target
-
-
-def remove_worktree(target) -> str:
-    """``git worktree remove`` (no --force) of the worktree ``target``, run from its main repository, GIT_SECONDS at most; '' when it is
-    gone, else why it was not removed (a worktree with changes, a locked one, a main repository that is not there)."""
-    try:
-        gitdir = Path((target / ".git").read_text(encoding="utf-8")[:500].partition("gitdir:")[2].strip())
-    except (OSError, ValueError):
-        return "读不出它的主仓库"
-    if gitdir.parent.name != "worktrees" or gitdir.parent.parent.name != ".git" or not gitdir.parent.parent.parent.is_dir():
-        return "找不到它的主仓库"
-    main = gitdir.parent.parent.parent
-    try:
-        proc = subprocess.run(["git", "-C", str(main), "worktree", "remove", str(target)], capture_output=True, text=True,
-                              timeout=GIT_SECONDS, check=False, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-    except subprocess.TimeoutExpired:
-        return f"git 超过 {GIT_SECONDS} 秒没有答复"
-    except OSError as exc:
-        return f"git 没跑起来（{type(exc).__name__}）"
-    if proc.returncode == 0:
-        return ""
-    detail = (proc.stderr or proc.stdout).strip().splitlines()
-    text = detail[-1][:200] if detail else f"git 退出码 {proc.returncode}"
-    return "有未提交的改动或被锁住，没删（" + text + "）" if "force" in text or "modified" in text or "untracked" in text or "locked" in text \
-        else text
-
-
 def prune_worktrees(paths) -> str:
     """worktrees_prune: exactly the worktrees ``paths`` name (absolute, or under worktree_root() as the page's ``tail``), one by one
-    through ``remove_worktree``; nothing else is touched, not a directory around one, not a branch. The receipt lists them and each
-    one's result; with none removed it is a refusal (ValueError)."""
-    root = worktree_root()
+    through app/worktrees.py ``remove_worktree``; nothing else is touched, not a directory around one, not a branch. The receipt
+    lists them and each one's result; with none removed it is a refusal (ValueError)."""
+    root = worktrees.worktree_root()
     lines, removed = [], 0
     for text in dict.fromkeys(paths):
         try:

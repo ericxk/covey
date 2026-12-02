@@ -43,7 +43,7 @@ chat it has three parts more (``daily``): 本周找你 N 次 (app/weekly_usage.p
 only) and 今天代答 (``proxy_view``, when there is a 代答 sender: today's replies sent and not sent); with COVEY_MEMORY=1 its
 记忆：待审核 N 条 line (``review_view``) says how many items wait. 整理记忆 (``memory_tidy``) has a button, 撤销, and so has
 话题 worktree (``worktrees_view``): the topic worktrees whose topic ended over a day ago, the 网页「工作空间」's own rule
-(app/web_settings.py worktrees_page), with 清掉 (``worktree_click``: the owner's; of the ones this card listed, those that still may
+(app/worktrees.py worktrees_page), with 清掉 (``worktree_click``: the owner's; of the ones this card listed, those that still may
 go are removed without --force, their branches kept, and the card redrawn with what was done). The counts never make a card be
 sent; what 整理记忆 put away does; worktrees to clean do not either.
 
@@ -60,21 +60,20 @@ page_url) its last line has 打开网页 (``web``), as the timed card's and 手�
 from __future__ import annotations
 
 import datetime
-import os
 import re
 import threading
 import time
 from concurrent import futures as concurrent_futures
-from pathlib import Path
 
 from covey.app import weekly_usage
 from covey.app.overview import dismissable
 from covey.app.pins import board_look, kept, laid, record_path, taken_off as taken_off_now
-from covey.app import owner_ledger, project_facts, revisits, topic_links
+from covey.app import owner_ledger, project_facts, revisits, topic_links, worktrees
 from covey.app.topic_links import link_for, linkify
 from covey.app.form_cards import settle
 from covey.app.menu_panel import MenuPanel
 from covey.app.card_lanes import after_ack
+from covey.app.worktrees import remove_worktree, still_prunable, worktree_target, worktrees_page
 from covey.cards.board import KINDS as BOARD_KINDS, OPEN_KIND, RETIRED_KINDS, board_card
 from covey.cards.digest import MEMORY_KIND, ORIGIN, WORKTREE_KIND, digest_card, digest_text, folded_board
 from covey.core import board_read, knowledge, look, memory, projects, quiet_hours, topic_first, turn_words, web_sync
@@ -228,9 +227,8 @@ def review_view(state_dir, log=lambda _: None) -> dict:
 
 def worktrees_view(state_dir, now, log=lambda _: None) -> dict:
     """话题 worktree of the evening digest: {"worktrees": {count, paths}} of the topic worktrees whose topic ended over a day ago,
-    as the 网页「工作空间」 offers them for cleaning (app/web_settings.py worktrees_page: its scan, its rule, PRUNE_MAX at most);
+    as the 网页「工作空间」 offers them for cleaning (app/worktrees.py worktrees_page: its scan, its rule, PRUNE_MAX at most);
     ``paths`` are the paths under the worktree root that 清掉 takes. {} with none, or when it is not read within WORKTREE_SECONDS."""
-    from covey.app.web_settings import worktrees_page
     found = []
 
     def read():
@@ -248,31 +246,6 @@ def worktrees_view(state_dir, now, log=lambda _: None) -> dict:
         return {}
     paths = [str(row["tail"]) for row in found[0].get("prunable") or () if isinstance(row, dict) and row.get("tail")]
     return {"worktrees": {"count": len(paths), "paths": paths}} if paths else {}
-
-
-def still_prunable(state_dir, tail, now) -> bool:
-    """Whether the worktree at ``tail`` (a path under the worktree root, as ``worktrees_view`` listed it) may still go: it is a
-    worktree there and its topic ended over a day ago (app/web_settings.py topic_ended), read again at the click."""
-    from covey.app import web_settings
-    from covey.app.web_settings import NEW_LAYOUT, TOPIC_DIR, topic_ended, worktree_target
-    try:
-        worktree_target(web_settings.worktree_root(), tail)
-    except ValueError:
-        return False
-    parts = str(tail).split("/")
-    if len(parts) == 2:  # The layout T<号>-<id8>/<仓库>/ (app/web_settings.py scan_worktrees), else the old <仓库>-<时间>-<id8>.
-        match = NEW_LAYOUT.fullmatch(parts[0])
-        id8 = match[2] if match else ""
-    else:
-        match = TOPIC_DIR.fullmatch(parts[0])
-        id8 = match[1] if match else ""
-    if not id8:
-        return False
-    try:
-        topics = os.listdir(Path(state_dir) / "topics")
-    except OSError:
-        return False
-    return topic_ended(state_dir, topics, id8, now)[2] is not None
 
 
 def web_view() -> dict:
@@ -813,11 +786,9 @@ class Digest:
 
     def worktrees_cleaned(self, ctx, message_id, now=None):
         """After 清掉: of the worktrees the card ``message_id`` listed, each that still may go (``still_prunable``) removed without
-        --force (app/web_settings.py remove_worktree: one with changes or untracked files stays; its branch is not touched), then
+        --force (app/worktrees.py remove_worktree: one with changes or untracked files stays; its branch is not touched), then
         the card redrawn from its saved view with what was done (``done``: removed, kept, gone). A card already cleaned or being
         cleaned (``cleaning``, CLEAN_STALE), or whose view is no longer kept, is left as it is. git runs outside the lock (rule 1)."""
-        from covey.app import web_settings
-        from covey.app.web_settings import remove_worktree, worktree_target
         now = time.time() if now is None else now
         path = self.path(ctx)
         claimed = {}
@@ -846,7 +817,7 @@ class Digest:
             return
         part = claimed["part"]
         removed = kept = gone = 0
-        root = web_settings.worktree_root()  # The 网页「工作空间」's root, the one worktrees_view scanned.
+        root = worktrees.worktree_root()  # The 网页「工作空间」's root, the one worktrees_view scanned.
         for tail in dict.fromkeys(str(each) for each in part.get("paths") or () if isinstance(each, str)):
             if not still_prunable(ctx.state_dir, tail, now):
                 gone += 1
