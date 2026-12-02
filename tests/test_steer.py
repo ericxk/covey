@@ -1304,6 +1304,28 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.app.process_reply_job(queued, self.ctx)
         self.assertEqual(len(self.backend.calls), 0)  # It never runs as a round of its own.
 
+    def test_a_question_a_quick_look_takes_goes_neither_into_the_task_nor_into_the_history(self):
+        # 忙时快问 (T1213, app/steer/quick_ask.py take): taken, nothing of the topic changes; not taken, a 补充 as before.
+        taken = []
+        self.app.quick_ask = lambda app, ctx, event, text: taken.append((event["message_id"], text)) or True
+        self.receive("om_q", "进度怎么样了", root="om_run", thread="omt_run")
+        self.assertEqual(taken, [("om_q", "进度怎么样了")])
+        self.control.steer.assert_not_called()
+        self.assertEqual(self.others(), [])
+        self.assertNotIn("进度怎么样了", self.ctx_topic.history_path.read_text())
+        self.app.quick_ask = lambda *args: False
+        self.say("om_q2", "进度怎么样了")
+        self.control.steer.assert_called_once_with("进度怎么样了", "queued-steer-om_q2")
+
+    def test_a_message_handed_on_from_a_looks_card_is_never_looked_at_again(self):
+        hook = mock.Mock(return_value=True)
+        self.app.quick_ask = hook
+        self.app.handle_event({"chat_id": "oc_chat", "sender_id": "ou_user", "message_id": "om_q", "content": "进度怎么样了",
+                               "root_id": "om_run", "thread_id": "omt_run"}, self.ctx, fetch_message_details=False,
+                              quick=False)
+        hook.assert_not_called()
+        self.control.steer.assert_called_once_with("进度怎么样了", "queued-steer-om_q")
+
     def test_several_messages_in_a_row_each_go_in_once_in_order(self):
         for n in range(3):
             self.say(f"om_more_{n}", f"再补一条 {n}")

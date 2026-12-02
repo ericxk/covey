@@ -312,6 +312,7 @@
 
 | 文件 | 管什么 |
 | --- | --- |
+| `app/steer/quick_ask.py` | 忙时快问: the owner asks how a topic stands in its thread while it runs a long turn, and a read-only look answers … |
 | `app/steer/source_watch.py` | The owner recalled or edited a message the Bridge acts on |
 | `app/steer/steer_forms.py` | The 补充 forms of a task: a 补充 click, the form (steer_form_card), a submitted form (submit_steer_form |
 | `app/steer/steer_interrupt.py` | A supplement the model has not read yet: how long it has waited, and stopping the command that holds it back |
@@ -411,6 +412,7 @@
 | `cards/proxy_panel.py` | The 代答 card, the bot menu's 代答 panel: on or off and the group in its title bar |
 | `cards/proxy_resend.py` | The 重新发送 card: in a contact's 代答 topic, a reply that never went out (Enter never pressed, every try), with … |
 | `cards/question_cards.py` | The question form, its standalone card, the feedback card and the answer notices |
+| `cards/quick_ask.py` | 忙时快问's card: the read-only look's answer in the topic's thread, under the owner's question, saying it is a … |
 | `cards/recovery.py` | The buttons that rerun a stopped task, and the card of one whose task card cannot take them any more … |
 | `cards/relay_card.py` | The card a topic turn's outcome takes back to the butler's top level |
 | `cards/review.py` | Shared history and chat-card rendering helpers |
@@ -566,6 +568,7 @@
 | `core/proxy.py` | Proxy replies (代答): the owner's whitelist of chats and each batch of their messages taken in |
 | `core/qr.py` | 二维码：把一段文字（链接）编成 QR，给 ./install 在终端里画、存 PNG（service/installer.py）。 编码用的是 Project Nayuki 的 QR Code generator … |
 | `core/qrcodegen.py` |  |
+| `core/quick_ask.py` | 忙时快问: whether the owner's message in a topic's thread, sent while the topic runs a long turn, only asks how … |
 | `core/quiet_hours.py` | The quiet hours at night, when a message that can wait is held until they are over |
 | `core/quota.py` | 额度快照: every quota source (agy's accounts, the gateway Claude Code signs in to, a command or an address the … |
 | `core/quota_hold.py` | A model gateway's spent daily quota, held until it resets so that new requests on it fail here at once |

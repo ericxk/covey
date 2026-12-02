@@ -23,6 +23,7 @@ from covey.cards.batch_switch import LABELS as batch_labels
 from covey.cards import first_import as import_cards
 from covey.cards.project_proposal import LABELS as tidy_labels
 from covey.cards.topic_promote import LABELS as promote_labels
+from covey.cards.quick_ask import LABELS as quick_labels
 from covey.core import extensions
 
 
@@ -217,6 +218,9 @@ ACTIONS.update({kind: CardAction(label) for kind, label in tidy_labels.items()})
 # 转成专项提醒's card (cards/topic_promote.py KINDS, COVEY_PROJECT_NUDGE): 转成专项 and 不管了, the Bridge's before topic routing
 # (app/project/topic_promote.py claim); 转成专项 makes a project, as 建专项 does, and starts no task of the topic.
 ACTIONS.update({kind: CardAction(label) for kind, label in promote_labels.items()})
+# 交给它补充 on 忙时快问's card (cards/quick_ask.py KINDS, COVEY_QUICK_ASK with 协作 on): the Bridge's before topic routing
+# (app/steer/quick_ask.py claim); the owner's message goes on as it would have (a 补充, else the topic's next turn).
+ACTIONS.update({kind: CardAction(label) for kind, label in quick_labels.items()})
 # The 批量换配置 card (app/butler/batch_switch.py): 确认更换, 取消, 再试没换的, the Bridge's before topic routing (PANELS).
 ACTIONS.update({kind: CardAction(label) for kind, label in batch_labels.items()})
 # The 首次导入 card (app/panels/first_import.py): 全部导入 and 接着做 send messages the butler takes as the owner's (bot_only),

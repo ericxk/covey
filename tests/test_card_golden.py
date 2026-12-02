@@ -658,7 +658,19 @@ def steer_cards():
         "held_note_moved": note_card({"status": "held", "text": "这条先暂存", "topic_id": TOPIC, "token": "d" * 24,
                                       "waiting": [{"job_id": 432, "created_at": FROZEN - 20, "count": 2}],
                                       "folded": [{"job_id": 431, "created_at": FROZEN - 30, "count": 1}]}),
+        # 忙时快问 (cards/quick_ask.py, T1213): a read-only look's answer under a running #431, its failure, and once handed on.
+        **quick_samples(),
     }
+
+
+def quick_samples():
+    from covey.cards import quick_ask as qc
+    look = {"id": "quick-" + "e" * 16, "job": 431, "state": qc.ANSWERED,
+            "text": "在跑第 3/5 步：10 个 Bench 静态跑完 6 个，剩下 4 个预计 20 分钟。\n结论还没出，跑完会在这里汇总。"}
+    return {"quick_answered": qc.quick_card(look),
+            "quick_failed": qc.quick_card({**look, "state": qc.FAILED, "text": "这一轮没有答完（failed）"}),
+            "quick_handed": qc.quick_card({**look, "state": qc.HANDED,
+                                           "handed": "已把你这句话交给 T70：在跑就补充给它，没在跑就排成下一轮。"})}
 
 
 def recovery_cards():

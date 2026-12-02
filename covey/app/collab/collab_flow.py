@@ -228,6 +228,7 @@ class Collaboration:
     def __init__(self, runtime, topics, messenger, voice) -> None:
         self.runtime, self.topics, self.messenger, self.voice = runtime, topics, messenger, voice
         self.cards = CollabCards(runtime, messenger, voice, self)  # 协作卡 (app/collab/collab_cards.py): the record's projection in the chat.
+        self.quick = None  # 忙时快问 (app/steer/quick_ask.py QuickAsk), set by the Bridge: its looks settle and are looked at here.
 
     # -- the thread ----------------------------------------------------------------------------------------------------
 
@@ -249,6 +250,8 @@ class Collaboration:
                 self.look(ctx, record, now)
             except Exception as exc:  # noqa: BLE001 - the others are looked at all the same
                 self.runtime.log(f"collab look failed collab={str(record.get('id'))[:8]}: {type(exc).__name__}: {str(exc)[:160]}")
+        if self.quick is not None:
+            self.quick.tick(ctx, now)  # 忙时快问's looks: one whose turn ended unseen, or never ran.
 
     def look(self, ctx, record, now) -> None:
         cid, state = record["id"], ctx.state_dir
@@ -693,7 +696,9 @@ class Collaboration:
             return
         kind = turn_source.kind(record)
         if kind == turn_source.ASK:
-            self.settle_ask(ctx, record)
+            # 忙时快问's looks (app/steer/quick_ask.py): theirs, not a collaboration's.
+            if self.quick is None or not self.quick.settle(ctx, record):
+                self.settle_ask(ctx, record)
             return
         if kind == turn_source.REPLY:
             self.from_checkpoint(ctx, record, clarify=True)

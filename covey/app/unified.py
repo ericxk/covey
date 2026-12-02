@@ -128,8 +128,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     EARLY = ('workspace_manager', 'launch_model_picker', 'directory_picker', 'harness_switch', 'rewind')
     PANELS = ('proxy.panel', 'proxy.resend', 'proxy.owner_send', 'nodes.panel',
               'butler_panel', 'settings_hub', 'settings_hub.memory', 'overview', 'digest', 'app_setup', 'welcome',
-              'group_menu', 'project_tidy', 'topic_promote', 'collab.cards', 'web_login', 'fold_close', 'batch_switch',
-              'first_import')
+              'group_menu', 'project_tidy', 'topic_promote', 'collab.cards', 'quick_ask', 'web_login', 'fold_close',
+              'batch_switch', 'first_import')
 
     # What only the Bridge uses, built by _build_parts: at once in the Bridge (the default), on first use in a
     # task runner (``task_runner=True``), which rarely meets any of it.
@@ -138,7 +138,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
              'settings_hub', 'overview', 'butler_env', 'butler_tools', 'butler_search', 'memguard_alerts', 'storage_alerts', 'home_switch', 'digest', 'memory_tidy',
              'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'projects', 'project_tidy', 'topic_promote',
              'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards',
-             'welcome', 'revisits', 'schedules', 'collab', 'fold_close', 'owner_ledger', 'quota_watch', 'batch_switch',
+             'welcome', 'revisits', 'schedules', 'collab', 'quick_ask', 'fold_close', 'owner_ledger', 'quota_watch', 'batch_switch',
              'first_import')
 
     def __init__(self, *, script_path, component_factory=components, task_runner=False):
@@ -337,6 +337,13 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.collab = Collaboration(self.runtime, self.topics, self.messenger, self.voice)
             # The web page's say/stop with a collaboration (app/web/web_ops.py) reach it through the butler's env, as WebSync's Ops does.
             self.butler_env.collab = self.collab
+            # 忙时快问 (app/steer/quick_ask.py, COVEY_QUICK_ASK with 协作 on): a question in a running topic's thread that only asks
+            # how it stands is answered by a read-only look; its turn settles and its records are looked at in 协作's thread.
+            from covey.app.steer.quick_ask import QuickAsk
+            self.quick_ask = QuickAsk(self.runtime, self.topics, self.messenger, self.voice, self.collab)
+            self.collab.quick = self.quick_ask
+            for app in self.apps.values():
+                app.quick_ask = self.quick_ask.take
             # 等主人的账's 对账 (app/panels/owner_ledger.py): one thread unless COVEY_LEDGER_RECONCILE=0, sending again a card the
             # ledger has and the chat lacks.
             self.owner_ledger = OwnerLedger(self.runtime, self.butler_env)
