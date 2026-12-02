@@ -23,13 +23,14 @@ def subtitle(view) -> str:
 
 def quick_card(view):
     """The answer: ``view`` has id (the look's), job (the running task's number), state (ANSWERED, FAILED or HANDED), text (the
-    answer, or why there is none), handed (what became of 交给它补充 once clicked)."""
+    answer, or why there is none), handed (where the owner's words went: after 交给它补充, or at once for a look that did not
+    answer; then no button)."""
     state = view.get("state") or ANSWERED
     job = view.get("job")
     running = f"在跑的 #{job}" if job else "在跑的任务"
     elements = [md(literal_text(cut(str(view.get("text") or ""), ANSWER_CHARS)) if state != FAILED
                    else f"没查到：{literal_text(str(view.get('text') or '这次只读快查没有答上来'))}")]
-    if state == HANDED:
+    if state == HANDED or view.get("handed"):
         elements.append(note(literal_text(str(view.get("handed") or f"已把你这句话交给{running}"))))
     else:
         elements.append(note(f"这是只读快查：没有打断{running}，你这句话也没有交给它。要它照这句接着做，点「交给它补充」。"))

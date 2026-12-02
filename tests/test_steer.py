@@ -1317,12 +1317,22 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.say("om_q2", "进度怎么样了")
         self.control.steer.assert_called_once_with("进度怎么样了", "queued-steer-om_q2")
 
+    def test_the_look_reads_the_owners_own_words_not_the_threads_root_appended(self):
+        # The review (T1213): a reply in a thread has parent_id = its root, and the model's text carries the root as
+        # background; the look judges the owner's words alone, or it never takes a real one.
+        taken = []
+        self.app.quick_ask = lambda app, ctx, event, text: taken.append(text) or True
+        self.app.handle_event({"chat_id": "oc_chat", "sender_id": "ou_user", "message_id": "om_q", "content": "进度怎么样了",
+                               "root_id": "om_run", "thread_id": "omt_run", "parent_id": "om_run"}, self.ctx,
+                              fetch_message_details=False)
+        self.assertEqual(taken, ["进度怎么样了"])
+
     def test_a_message_handed_on_from_a_looks_card_is_never_looked_at_again(self):
         hook = mock.Mock(return_value=True)
         self.app.quick_ask = hook
         self.app.handle_event({"chat_id": "oc_chat", "sender_id": "ou_user", "message_id": "om_q", "content": "进度怎么样了",
                                "root_id": "om_run", "thread_id": "omt_run"}, self.ctx, fetch_message_details=False,
-                              quick=False)
+                              again=True)
         hook.assert_not_called()
         self.control.steer.assert_called_once_with("进度怎么样了", "queued-steer-om_q")
 

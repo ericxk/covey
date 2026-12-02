@@ -124,6 +124,10 @@ class OfferTest(Case):
                 self.assertFalse(tp.eligible(self.state, TOPIC, CHAT, self.access))
         with mock.patch.object(butler, "is_butler_topic", return_value=True):
             self.assertFalse(tp.eligible(self.state, "c3" * 16, CHAT, self.access))
+        write_topic(self.state, {"chat_id": CHAT, "topic_number": 518, "title": "RLAC", "root_id": "om_root"}, topic_id=TOPIC)
+        self.assertTrue(tp.eligible(self.state, TOPIC, CHAT, self.access))
+        proposals.change_topic(self.state, TOPIC, lambda flags: flags.update(never_auto=True))  # 移出 by the owner.
+        self.assertFalse(tp.eligible(self.state, TOPIC, CHAT, self.access))
 
     def test_the_switch_and_the_projects_turn_it_off_and_a_runner_does_nothing(self):
         for env in ({tp.ENV: "0"}, {tp.ENV: "off"}, {projects.ENV: "0"}):

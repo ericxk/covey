@@ -225,7 +225,7 @@ class BridgeApp:
             self.steering.settle_held_at_end(context_for_job(ctx, job), job)
 
     def handle_event(self, event: dict[str, Any], ctx: BridgeContext, *, fetch_message_details: bool = True,
-                     supplement=None, hold=0, routed=False, quick=True) -> None:
+                     supplement=None, hold=0, routed=False, again=False) -> None:
         """A message of a topic of this Harness: access check, attachments and forwards, history, then a job, which
         goes into the topic's running task instead when that task takes supplements (app/submission.py
         steers_on_arrival, COVEY_TOPIC_STEER; without ``supplement`` only, the butler's being its own).
@@ -236,8 +236,9 @@ class BridgeApp:
         with, should the turn never take it (app/steer/steering.py requeue_lost). ``supplement`` may instead answer the context of another topic: the message is queued there (多路并行). ``hold``: seconds the new task waits before it starts (the butler's, for the
         owner's words after a forward). ``routed``: ``ctx`` is the message's topic already, not looked up again from the
         event (the butler's, for a message whose reply chain starts in a frozen front-desk topic, app/butler/butler.py).
-        ``quick``: a question that only asks how the topic stands may be answered by a read-only look instead (忙时快问,
-        app/steer/quick_ask.py ``take``); False for the owner's message handed on from its look's card."""
+        A question that only asks how the topic stands may be answered by a read-only look instead (忙时快问,
+        app/steer/quick_ask.py ``take``). ``again``: the owner's message handed on from its look (its card's 交给它补充, or a
+        look that did not answer): it met the answers and the look when it arrived, so it goes on as a 补充 or a turn."""
         sender = str(event.get("sender_id") or "")
         chat_id = str(event.get("chat_id") or "")
         message_id = str(event.get("message_id") or event.get("id") or "")
@@ -269,11 +270,17 @@ class BridgeApp:
         self.runtime.log(f"received message id={message_id}" + (" top" if top else ""))
         # What it quotes: a top-level topic's question is answered only by a message quoting its card (WAVE12 C2).
         quoted = str(event.get("parent_id") or event.get("reply_to") or "")
-        if self.workspace_command(ctx, content, chat_id, message_id, attachments, **({"top": top} if top else {}), by=sender,
-                                  **({"quoted": quoted} if quoted else {})):
+        if not again and self.workspace_command(ctx, content, chat_id, message_id, attachments, **({"top": top} if top else {}),
+                                                by=sender, **({"quoted": quoted} if quoted else {})):
             timing.outcome("answer")  # An answer, a held note or why neither (app/clicks/interaction.py).
             return
         timing.mark("command")
+        # 忙时快问 (app/steer/quick_ask.py): the owner's own words (``content``: no topic root, no quote, no attachment) only
+        # asking how the running topic stands are answered by a read-only look in its thread; nothing of the topic is touched.
+        if (not again and supplement is None and not top and not group and not attachments and self.quick_ask is not None
+                and self.quick_ask(self, ctx, enriched.event, content)):
+            timing.outcome("quick_ask")
+            return
         project_loop.heard(ctx.state_dir, ctx.topic_id, enriched.text)  # The owner's word in a project's thread: a receipt.
         project_context.owner_files(ctx.state_dir, ctx.topic_id, chat_id, enriched.text, ctx.history_path.parent / "incoming_media",
                                     self.runtime.log)  # A file to a project's lead: into its library (COVEY_PROJECT_MEMORY=1).
@@ -290,11 +297,6 @@ class BridgeApp:
                 timing.outcome("supplement")
                 source_watch.note(self, ctx, event, message_id, chat_id, sender, enriched.text, steered=True)
                 return
-        # 忙时快问 (app/steer/quick_ask.py): only asking how the running topic stands, read-only look answers it in the thread.
-        if (quick and supplement is None and not top and not group and not attachments and self.quick_ask is not None
-                and self.quick_ask(self, ctx, enriched.event, enriched.text)):
-            timing.outcome("quick_ask")
-            return
         append_history(ctx.history_path, "user", prompt, {**enriched.event, "display_content": content})
         timing.mark("history")
         # A topic's message while its task runs goes into that task (app/submission.py steers_on_arrival).

@@ -20,11 +20,13 @@ ASKS = re.compile(r"进度|进展|到哪了|到哪一步|到哪儿了|做到哪|
                   r"在忙什么|在跑什么|结论是什么|结论呢|结论是啥|结果呢|结果如何|结果怎么样|结果是什么|现在什么情况|什么情况了|现在情况|"
                   r"现状|状态如何|状态怎么样")
 # Words that would change the work, or ask for more of it: never a quick look.
-CHANGES = re.compile(r"改|换|加|删|别|不要|不用|先|再|重新|重跑|停|暂停|继续|接着|顺便|另外|补充|帮我|请你|给我|跑一下|试试|试一下|提交|部署|"
-                     r"上线|合入|合并|回滚|revert|应该|必须|要求|注意|然后|同时|还有|另|把|能不能|可不可以|可以|要不要|是否|行不行|"
-                     r"直接|顺手|记得|务必|一定|只|不行|不对|错了|有问题|为什么|为啥|怎么回事", re.IGNORECASE)
+CHANGES = re.compile(r"改|换|加|删|别|不要|不用|先|再|重新|重跑|重来|重启|停|暂停|继续|接着|顺便|另外|补充|帮我|请你|给我|跑一下|试试|试一下|"
+                     r"提交|部署|上线|合入|合并|回滚|revert|kill|应该|必须|要求|注意|然后|同时|还有|另|把|能不能|可不可以|可以|"
+                     r"要不要|是否|行不行|直接|顺手|记得|务必|一定|只|不行|不对|错了|有问题|为什么|为啥|怎么回事|就|如果|的话|"
+                     r"超过|发|写|贴|提|同步|通知|告诉|显示|输出|生成|上传|下载|整理|总结", re.IGNORECASE)
 OUTSIDE = re.compile(r"https?://|www\.|`|/|\\|\bT\d{2,}\b|#\d+|@")
-STOPS = re.compile(r"[。！!；;\n]")
+# A second clause, inside: one question alone is a look (a trailing question mark is taken off first, ``squash``).
+STOPS = re.compile(r"[。！!；;？?，,、：:\s]")
 
 
 def squash(text) -> str:
@@ -33,7 +35,8 @@ def squash(text) -> str:
 
 
 def status_query(text) -> bool:
-    """Whether ``text`` only asks how the work stands (the module): sure, else False."""
+    """Whether ``text`` (the owner's own words: no quote, no topic root, no attachment) only asks how the work stands (the
+    module): one short question, sure, else False."""
     words = squash(text)
     if not words or len(words) > MAX_CHARS or STOPS.search(words) or OUTSIDE.search(words):
         return False

@@ -668,7 +668,8 @@ def quick_samples():
     look = {"id": "quick-" + "e" * 16, "job": 431, "state": qc.ANSWERED,
             "text": "在跑第 3/5 步：10 个 Bench 静态跑完 6 个，剩下 4 个预计 20 分钟。\n结论还没出，跑完会在这里汇总。"}
     return {"quick_answered": qc.quick_card(look),
-            "quick_failed": qc.quick_card({**look, "state": qc.FAILED, "text": "这一轮没有答完（failed）"}),
+            "quick_failed": qc.quick_card({**look, "state": qc.FAILED, "text": "这一轮没有答完（failed）",
+                                           "handed": "已把你这句话交给 T70：在跑就补充给它，没在跑就排成下一轮。"}),
             "quick_handed": qc.quick_card({**look, "state": qc.HANDED,
                                            "handed": "已把你这句话交给 T70：在跑就补充给它，没在跑就排成下一轮。"})}
 

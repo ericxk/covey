@@ -16,9 +16,13 @@ runs a long turn, and a read-only look answers him there at once, instead of his
 - **Answered** (``settle``, from app/collab/collab_flow.py ``after_runner`` for an ask whose collaboration is a look's):
   its authorized reply (rule 5) on a card in the topic's thread (cards/quick_ask.py) that says it is a read-only look, did
   not interrupt the running task and did not hand his words to it. The record says answered before the card goes (rule 1);
-  a card that did not go is not sent again. A look that ended without a reply, or never ran (``tick``), says so on the card.
+  a card that did not go is not sent again, and his words are handed on instead (below), so they are never lost.
+- **Not answered**: a look that ended without a reply, never ran (LOST_SECONDS) or did not answer in WINDOW_SECONDS
+  (``tick``; a late answer is dropped) hands his words on at once, as they would have gone without the look, and its card
+  says so.
 - **交给它补充** (``claim``, app/unified.py PANELS): the owner's only, once; his message goes on as it would have
-  (app/app.py handle_event without the look): into the running task as a 补充, else queued as the topic's next turn.
+  (app/app.py handle_event with ``again``: no second pass through the answers, no look): into the running task as a 补充,
+  else queued as the topic's next turn.
 
 Records: ``<state>/quick-asks/<id>.json`` (FOLDER), written by the Bridge alone under their record lock."""
 from __future__ import annotations
@@ -50,7 +54,7 @@ PREFIX = "quick-"  # A look's id, and its 协作 id in its turn source: no colla
 ASKED = "asked"  # Its turn queued; then cards.ANSWERED or cards.FAILED.
 QUICK_AFTER = 60  # Seconds a topic's task has run before a question in its thread is a look's.
 LOST_SECONDS = 600  # A look whose turn has no record this long after it was queued never ran.
-WINDOW_SECONDS = 1800  # A look not answered this long after it was asked is said to have failed (a late answer is kept).
+WINDOW_SECONDS = 1800  # A look not answered this long after it was asked has failed: his words are handed on, a late answer dropped.
 KEPT_SECONDS = 7 * 86400
 INBOUND = "inbound-messages"
 HEAD = ("[Bridge 只读快查] 主人在你的话题串里问了一句，你的话题正在跑任务 #{job}，这一轮不打断它。"
@@ -241,7 +245,8 @@ class QuickAsk:
         return True
 
     def finish(self, ctx, qid, ask_message, text, why) -> bool:
-        """The look answered (``text``) or failed (``why``): its record first, then its card (rule 1); once."""
+        """The look answered (``text``) or failed (``why``): its record first, then its card (rule 1); once. Not answered,
+        or its card not sent, the owner's words are handed on (``hand_on``): never lost."""
         state = Path(ctx.state_dir)
         done = cards.ANSWERED if text else cards.FAILED
 
@@ -249,11 +254,13 @@ class QuickAsk:
             if current.get("state") != ASKED or (ask_message and current.get("ask_message") != ask_message):
                 return None
             return {**current, "state": done, "answer": cut(text, cards.ANSWER_CHARS) if text else "", "why": why,
-                    "settled_at": round(time.time(), 3)}
+                    "settled_at": round(time.time(), 3), **({} if text else {"handed_at": round(time.time(), 3)})}
         record = change(state, qid, move)
         if record is None:
             return False
         view = {"id": qid, "job": record.get("job"), "state": done, "text": record["answer"] if text else why}
+        if not text:
+            view["handed"] = self.hand_on(ctx, record, "")  # As it would have gone without the look.
         sent = []
         data = load_topic(state, record["topic"])
         words = (f"只读快查（没有打断在跑的 #{record.get('job')}）：" + cut(text, 600)) if text else f"只读快查没查到：{why}"
@@ -262,6 +269,9 @@ class QuickAsk:
                                          card=cards.quick_card(view), on_card=sent.append)
         if not ok:
             self.runtime.log(f"quick ask card not sent look={qid[-8:]}")
+            if text and change(state, qid, lambda current: None if current.get("handed_at")
+                               else {**current, "handed_at": round(time.time(), 3)}) is not None:
+                self.hand_on(ctx, record, "")  # His question unanswered where he sees it: it goes on as before.
             return False
         change(state, qid, lambda current: {**current, "card": sent[0] if sent else "", "view": view})
         if text:
@@ -314,8 +324,8 @@ class QuickAsk:
             return "quick_bad_value"
 
         def hand(current):
-            if not current or current.get("handed_at"):
-                return None
+            if not current or current.get("handed_at") or current.get("state") == ASKED:
+                return None  # Handed on already, or not answered yet (its card is not there either).
             return {**current, "handed_at": round(time.time(), 3)}
         record = change(state, qid, hand)
         if record is None:
@@ -324,20 +334,26 @@ class QuickAsk:
         after_ack(lambda: self.hand_on(ctx, record, message))
         return "quick_hand"
 
-    def hand_on(self, ctx, record, card_message) -> None:
-        """The owner's message, as it came, through its topic's app without the look: a 补充 of the running task, else the
-        topic's next turn; then the card says so."""
+    def hand_on(self, ctx, record, card_message) -> str:
+        """The owner's message, as it came, through its topic's app without the look (``again``): a 补充 of the running task,
+        else the topic's next turn. With ``card_message`` (交给它补充) the card says so; the words said either way."""
         state, topic, chat = Path(ctx.state_dir), record["topic"], record["chat_id"]
         found = self.topics.target(state, topic, chat)
         label = topic_label(state, topic) or "这个话题"
-        if found is None:
-            words = f"没交出去：{label} 现在收不了消息，在话题里再说一次。"
-        else:
+        words = f"没交出去：{label} 现在收不了消息，在话题里再说一次。"
+        if found is not None:
             app, target, _ = found
-            app.handle_event(dict(record.get("event") or {}), target, quick=False)
-            words = f"已把你这句话交给 {label}：在跑就补充给它，没在跑就排成下一轮。"
+            try:
+                app.handle_event(dict(record.get("event") or {}), target, again=True)
+                words = f"已把你这句话交给 {label}：在跑就补充给它，没在跑就排成下一轮。"
+            except Exception as exc:  # noqa: BLE001 - said on the card and in the log
+                self.runtime.log(f"quick ask not handed on look={record['id'][-8:]}: {type(exc).__name__}: {str(exc)[:160]}")
+        self.runtime.log(f"quick ask handed on look={record['id'][-8:]}")
+        if not card_message:
+            return words
         view = {**(record.get("view") or {"id": record["id"], "job": record.get("job"), "text": record.get("answer")}),
                 "state": cards.HANDED, "handed": words}
         change(state, record["id"], lambda current: {**current, "view": view})
-        if card_message and not self.messenger.patch_card(ctx.profile, card_message, cards.quick_card(view)):
+        if not self.messenger.patch_card(ctx.profile, card_message, cards.quick_card(view)):
             self.runtime.log(f"quick ask card not redrawn look={record['id'][-8:]}: {words}")
+        return words

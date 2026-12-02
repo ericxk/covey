@@ -83,11 +83,12 @@ def reason(records, record, start) -> str:
 
 
 def eligible(state, topic, chat, access) -> bool:
-    """An ordinary topic of the owner's private chat with a thread and a T number: not in a project, not the butler's family
-    (a lead is of it), not a 代答 topic, not a 咨询通道."""
+    """An ordinary topic of the owner's private chat with a thread and a T number: not in a project, not taken out of one by
+    the owner, not the butler's family (a lead is of it), not a 代答 topic, not a 咨询通道."""
     if (not topic or not projects.TOPIC_RE.fullmatch(topic) or collab.is_channel(topic) or butler.is_butler_topic(topic, chat)
-            or not access.agent_chat(chat) or projects.topic_project(state, topic) is not None):
-        return False
+            or not access.agent_chat(chat) or projects.topic_project(state, topic) is not None
+            or proposals.never_auto(state, topic)):
+        return False  # never_auto: the owner took it out of a project (移出) and wants it ordinary.
     try:
         data = load_topic(Path(state), topic)
     except (OSError, ValueError):

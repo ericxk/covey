@@ -28,7 +28,7 @@ class RulesTest(unittest.TestCase):
 
     def test_questions_of_how_it_stands_are_looks(self):
         for text in ("进度怎么样了", "进度怎么样了？", "现在到哪一步了", "还要多久", "跑完了吗", "结论是什么？", "卡住了吗",
-                     "做到哪了", "现在什么情况", "在干嘛呢", " 结果呢 ", "进展如何？还要多久？"):
+                     "做到哪了", "现在什么情况", "在干嘛呢", " 结果呢 ", "汇报一下进度"):
             with self.subTest(text):
                 self.assertTrue(rules.status_query(text))
 
@@ -37,7 +37,10 @@ class RulesTest(unittest.TestCase):
                      "进度怎么样了。另外加一列", "还要多久？能不能先跑小样本", "结论是什么，记得写进文档",
                      "为什么这么慢", "T518 进度怎么样了", "看下 /absolute/log 进度", "进度怎么样了 https://x.example/a",
                      "以后先报进度", "立刻说一下进度", "继续", "好的", "", "进度" * 30,
-                     "结论是什么\n再跑一次", "现在到哪一步了，要不要重新跑", "进度怎么样了，有问题吗"):
+                     "结论是什么\n再跑一次", "现在到哪一步了，要不要重新跑", "进度怎么样了，有问题吗",
+                     # The review's (T1213): a condition or a second clause is an instruction, never a look.
+                     "做完了吗？做完了就提MR", "好了吗？好了就发群里", "进度怎么样了，没进展就kill掉重启", "同步一下进度到群里",
+                     "进度条要显示百分比", "进展如何？还要多久？", "进度 怎么样了 发我"):
             with self.subTest(text):
                 self.assertFalse(rules.status_query(text))
 
@@ -169,13 +172,33 @@ class SettleTest(Case):
         self.quick.tick(self.ctx)
         self.assertEqual(len(self.sent), 1)
 
-    def test_a_look_that_did_not_answer_says_so_and_keeps_the_hand_on(self):
+    def handing(self):
+        app = SimpleNamespace(handle_event=mock.Mock())
+        self.topics.target.return_value = (app, SimpleNamespace(topic_id=TOPIC), {})
+        return app
+
+    def test_a_look_that_did_not_answer_hands_the_words_on_at_once_and_says_so(self):
+        app = self.handing()
         self.collab.reply_text.return_value = ""
         self.quick.settle(self.ctx, self.ended("failed"))
+        app.handle_event.assert_called_once()
+        self.assertIs(app.handle_event.call_args.kwargs["again"], True)
         card = str(self.sent[0]["card"])
         self.assertIn("没查到：这一轮没有答完（failed）", card)
-        self.assertIn(cards.HAND_KIND, card)
-        self.assertEqual(self.record()["state"], cards.FAILED)
+        self.assertIn("已把你这句话交给 T518", card)
+        self.assertNotIn(cards.HAND_KIND, card)  # Handed on already: no button.
+        record = self.record()
+        self.assertEqual(record["state"], cards.FAILED)
+        self.assertTrue(record["handed_at"])
+
+    def test_an_answer_whose_card_did_not_go_hands_the_words_on_never_lost(self):
+        app = self.handing()
+        self.messenger.send_message = lambda *args, **kwargs: False
+        self.quick.settle(self.ctx, self.ended())
+        app.handle_event.assert_called_once()
+        self.assertTrue(self.record()["handed_at"])
+        self.quick.tick(self.ctx)
+        app.handle_event.assert_called_once()
 
     def test_another_asks_turn_is_not_a_looks(self):
         other = {"status": "done", "turn_source": turn_source.make(turn_source.ASK, asserted_by=turn_source.PARTY_TOPIC,
@@ -186,10 +209,12 @@ class SettleTest(Case):
         self.ended()
         self.quick.tick(self.ctx)
         self.assertEqual(self.record()["state"], cards.ANSWERED)
+        app = self.handing()
         self.assertTrue(self.take(message="om_q4", text="还要多久"))
         self.quick.tick(self.ctx, now=time.time() + qa.LOST_SECONDS + 1)
         self.assertEqual(self.record("om_q4")["state"], cards.FAILED)
         self.assertIn("没跑起来", str(self.sent[-1]["card"]))
+        self.assertEqual(app.handle_event.call_args.args[0]["message_id"], "om_q4")
 
 
 class HandTest(Case):
@@ -197,6 +222,7 @@ class HandTest(Case):
         super().setUp()
         self.assertTrue(self.take())
         self.qid = self.record()["id"]
+        self.quick.finish(self.ctx, self.qid, "", "在跑第 3/5 步", "")  # Answered: its card has the button.
         self.app = SimpleNamespace(handle_event=mock.Mock())
         self.topics.target.return_value = (self.app, SimpleNamespace(topic_id=TOPIC), {})
 
@@ -209,7 +235,7 @@ class HandTest(Case):
         self.app.handle_event.assert_called_once()
         event, = self.app.handle_event.call_args.args[:1]
         self.assertEqual((event["message_id"], event["content"]), ("om_q", "进度怎么样了"))
-        self.assertIs(self.app.handle_event.call_args.kwargs["quick"], False)
+        self.assertIs(self.app.handle_event.call_args.kwargs["again"], True)
         message, card = self.patched[-1]
         self.assertEqual(message, "om_card")
         self.assertIn("已把你这句话交给 T518", str(card))
