@@ -35,6 +35,7 @@
    - `base_url` 不带末尾斜杠；`key_file` 是存密钥的文件，建议权限 600。
    - 密钥只从 `key_file` 读，不进日志、记录和报告；换了密钥文件，10 秒内自动读到。
    - `push_seconds` 默认 1，`poll_seconds` 默认 0.5。文件缺了或写错，只记一行失败、退避重试。
+   - `groups`（可选，`false`）：网页不显示群里的话题（[数据约定 v61](#数据约定-v61群里的话题开发中)）；没写时网页说自己是 v61 或更新就显示。改了 10 秒内读到。
    - `direct`（可选，`true`）：连网页时不走环境变量里的 https 代理。机器能直连网页、代理又慢时打开（实测一台开发机经代理上传约 0.1 MB/s，直连 4–7 MB/s）；没写照环境变量走代理，和以前一样。改了 10 秒内读到。
    - 可选 `page_url`：你在浏览器里打开网页工作台的地址（`https://` 开头，例如 `https://<域名>/app/<应用 id>`）。写了它，菜单「看板」、置顶的「手上的事」和早晚汇总最后一行多一个「打开网页」；不写就没有，卡片和原来一样。
 2. 服务清单里设 `COVEY_WEB=1` 和 `COVEY_WEB_CONFIG=<上面那个文件>`，重新注册服务（见[配置 · 改开关三步](configuration.md#改开关三步)）。
@@ -394,7 +395,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **`web-touch` 只读动过的话题**：专项和协作记录用最近一次快看读到的（15 秒内、期间没有专项类操作时），只读操作动过的那几个话题。快看每秒读的专项记录和在跑那一轮的过程文件，按文件的 inode、修改时间和大小没变就不重读（专项目录每 60 秒整读一次兜底）。
 - **日志**：每条操作一行 `web op <kind> seq=… wait=…ms queue=…ms run=…ms push=…ms ack=…ms`（不含内容；条目随回执走时末尾多 `items=N`）：`wait` 是网页写下这条到 Covey 取到（两边的钟）、`queue` 是在车道里排队、`run` 是执行、`push` 是回执前推设置或答过的那道题、`ack` 是回执。`web-touch` 把动过的话题推上去时再记一行 `web op <kind> seq=… touch=…ms`：从这条操作做完到它的话题上了网页。
 
-数据约定的字段不变，不加版本号。话题、专项必须属于主人的私聊；不认识的、已结束的回 failed 并写原因，网页按 op_id 显示。
+数据约定的字段不变，不加版本号。话题、专项必须属于主人的私聊；不认识的、已结束的回 failed 并写原因，网页按 op_id 显示。唯一的例外是网页显示的群里的话题（[数据约定 v61](#数据约定-v61群里的话题开发中)）：`GROUP_OPS` 里的操作在它的群里做，别的回 failed。
 
 | 操作 | 做什么 |
 | --- | --- |
@@ -651,6 +652,21 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **`role_rule_reset`**（`role`、`base_sha`）：去掉追加，回到默认规则，去掉前存进历史；本来就没有回“管家本来就是默认规则”。
 - **`role_rule_restore`**（`role`、`name`、`base_sha`）：换回历史里的一份，换之前的存进历史；不是这个角色历史里的回 failed“没有这一版”。
 - 三个操作回执之前推 `home_files`（`PARTS_OF` 是空的，设置快照不用等）；只有主人能发。
+
+### 数据约定 v61：群里的话题（开发中）
+
+群里 @ 机器人开的话题（主人自己开的，和开放群里同事开的）也上网页。Covey 这边已经实现，两边的 `CONTRACT_VERSION` 还是 60：网页按这一节做完、两边一起升到 61 才生效。代码在 `app/web/web_sync.py` 的 `group_scope`、`app/web/web_collect.py`（`group_fields`、`read_group_boards`）、`app/web/web_ops.py` 的 `chat_for`、`app/access.py` 的 `web_groups`。
+
+- **推给谁**：只推给说自己是 v61 或更新的网页（`core/web_sync.py` 的 `GROUPS_FROM`，握手见上文“版本握手”）；没握过手、更旧的网页一条群话题都收不到（不然会被当成私聊话题列出来，点什么都失败）。`web.json` 写了 `"groups": false` 也不推。网页不再显示某个群（配置关了、网页降回旧版、群被移出）时，下一轮全量结束把它的话题删掉。
+- **哪些群**：Covey 留着群记录的每个群（有消息被服务过的群，`groups/`）和设置里的个人群，不含代答群和主人私聊（`Access.web_groups`，最多 30 秒重列一次）。每个群里的话题和私聊的一样选：近 30 天有任务的，加上置顶的。
+- **话题条目多三个字段**（只有群话题有，私聊话题和以前一样）：
+  - `chat`：`{key, space, name, open_url}`。`key` 是群 id 的短哈希（`c_` 加 10 位），网页拿它分组、筛选，原始群 id 只在 `open_url` 里；`space` 是 `team`（开放群）、`external`（外部群，只服务主人）或 `personal`（个人群）；`name` 是群名，不知道时为空串，网页写“群聊”；`open_url` 是在飞书里打开这个群的链接。
+  - `started_by`：`{by: "owner"}` 或 `{by: "member", name}`，第一个任务记下的发送者；没记下发送者的老话题没有这个字段。名字不知道时 `name` 是空串，网页写“群成员”。
+  - `ops`：网页对这个话题能做的操作，现在是 `seen`、`topic_pin`（`core/web_sync.py` 的 `GROUP_OPS`）。网页按它画按钮：不在里面的（说话、答题、停止、换配置、改名、不管了……）不画，输入框换成一行“群里的话题现在在网页上只能看；回答、停止和接着说请到飞书群里”。Covey 照样拒绝：回 failed，原因就是这句。
+- **一轮条目**：群成员说的那一行 `role` 照旧是 `owner`，`by` 是 `member`，另带 `by_name`（不知道为空串）；主人自己的照旧。谁说的看这一行对应任务记下的发送者，老的历史行看行里的。
+- **要你处理**（`asks` 设置条目，键不变）：多一个 `groups: {waiting, stopped, stuck}`，是群里等主人的数，只算主人自己开的群话题（同事开的等同事答）。原来的三个数不变，和飞书看板、「手上的事」一样；网页把两份加起来写“N（群里 M）”。没有群话题显示时没有这个键。群话题的 `board`、`unseen`、`tone` 照私聊的读法读它自己的群。
+- **操作**：`seen` 记在话题上；`topic_pin` 记在它的群下面（`topic-pins.json` 的 `chats` 里那个群，每个群最多 10 个），网页的置顶区照旧按 `pinned_at` 排。
+- **群名和人名**：主人第一次在群里 @、成员 @ 开放群时，Covey 查群信息本来就拿到群名，记进 `spaces/<sha256(chat_id)>.json`（`core/spaces.py` 的 `note_group`：`title`、`title_at`、`names`，不参与任何判断）；之前就开放的群，全量开始时由一条短线程（`web-groups`）补查：群名没有或满一天的查一次群信息，有发起人名字不知道的查一次群成员（要 `im:chat.members:read`，最多一天一次），失败的一小时后再试。飞书调用都在这条线程里，不在推送的线程里。
 
 ### 协作与三层记忆（契约，开发中）
 

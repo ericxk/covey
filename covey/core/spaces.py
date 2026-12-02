@@ -13,8 +13,9 @@ each is noted once at startup; the keys of its features that need the personal-s
 boards (``LATER``) are read and noted: personal groups have them without a switch.
 
 Records (``<state>/spaces/<sha256(chat_id)>.json``): each bound group's ``kind`` and ``title``, written where the Bridge
-learns them (app/panels/group_menu.py; the 设置 card's 群聊 tab, taken out by T987, wrote and showed them too). Decisions never
-read them.
+learns them (app/panels/group_menu.py; the 设置 card's 群聊 tab, taken out by T987, wrote and showed them too), and what the web
+page shows of a group (``note_group``: its name when Feishu gave it, its starters' names, whether the bot left it; docs/web.md
+数据约定 v61). Decisions never read them.
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ import hashlib
 import re
 
 from covey.core.locks import resource_lock
-from covey.core.state import read_object, utc_now_iso, write_json
+from covey.core.state import read_for_write, read_object, utc_now_iso, write_json
 
 PERSONAL, TEAM, PROXY = 'personal', 'team', 'proxy'
 CHAT_ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
@@ -121,9 +122,45 @@ def save_space(state_dir, chat_id, kind, title='') -> dict:
     path = space_path(state_dir, chat_id)
     with resource_lock('space', str(path)):
         record = read_space(state_dir, chat_id)
-        new = {'chat_id': chat_id, 'kind': kind, 'title': title or record.get('title', ''),
+        # The fields ``note_group`` keeps (the web page's) stay as they are.
+        new = {**record, 'chat_id': chat_id, 'kind': kind, 'title': title or record.get('title', ''),
                'noted_at': record.get('noted_at') or utc_now_iso()}
         if (new['kind'], new['title']) != (record.get('kind'), record.get('title')):
+            write_json(path, new, ensure_ascii=False, indent=2)
+            return new
+        return record
+
+
+NAMES_KEPT = 200  # The people whose names a group's record keeps (``note_group``): the newest.
+
+
+def note_group(state_dir, chat_id, *, kind='', title=None, names=None, left=None) -> dict:
+    """What the web page shows of group ``chat_id`` (docs/web.md 数据约定 v61), noted where the Bridge learns it: its
+    ``title`` (Feishu's name for it; ``title_at`` when Feishu last said it), ``names`` (open_id -> name of the people who
+    started its topics, merged in, the newest NAMES_KEPT kept) and ``left`` (Feishu says the bot is not in it; False takes
+    it off). None leaves a field as it is; ``kind`` '' keeps the noted one (a new record is ``team``). Written only when
+    something changed, under the record's lock; no decision reads it. The record as it is now; a file there that cannot be
+    read is left as it is (core/state.py Unreadable, raised)."""
+    path = space_path(state_dir, chat_id)
+    with resource_lock('space', str(path)):
+        record = read_for_write(path)
+        record = record if record.get('chat_id') == chat_id else {}
+        new = {**record, 'chat_id': chat_id, 'kind': kind or record.get('kind') or TEAM,
+               'title': record.get('title', ''), 'noted_at': record.get('noted_at') or utc_now_iso()}
+        if title is not None and str(title).strip():
+            new.update(title=str(title).strip()[:100], title_at=utc_now_iso())
+        if names:
+            kept = dict(record.get('names')) if isinstance(record.get('names'), dict) else {}
+            for who, name in names.items():
+                if OPEN_ID.fullmatch(str(who or '')) and str(name or '').strip():
+                    kept.pop(who, None)
+                    kept[who] = str(name).strip()[:40]
+            new['names'] = dict(list(kept.items())[-NAMES_KEPT:])
+        if left is True:
+            new['left'] = True
+        elif left is False:
+            new.pop('left', None)
+        if new != record:
             write_json(path, new, ensure_ascii=False, indent=2)
             return new
         return record

@@ -78,7 +78,9 @@ KINDS) as the owner's own and says (state, message) for the ack.
   gone already says so, ``done``; one Covey is looking at now, or a newer one that replaced it, is ``failed`` and stays.
 - ``schedule_save``, ``schedule_remove`` (data contract v48, the owner's only): a 周期任务 set, changed, turned off or on, or removed
   (app/panels/schedules.py save and remove, as the butler's schedule_set does them); no topic or project with them.
-The topic or project has to be the owner's private chat's, known and not over; anything else is ``failed`` with the reason.
+The topic or project has to be the owner's private chat's, known and not over; anything else is ``failed`` with the reason. A topic of
+a group the page shows (data contract v61, app/web/web_sync.py group_scope) is the one exception: an operation in core/web_sync.py GROUP_OPS
+runs in its group (``chat_for``), as on one of the chat's; any other is ``failed`` with GROUP_REFUSED.
 
 Rules (AGENTS.md): nothing is sent from under a record's lock; a write to a task is not replayed (the ledger, core/web_sync.py, keeps an
 operation from running twice); a task process is not touched except through the click it already takes."""
@@ -164,6 +166,9 @@ class Ops:
         # Called once a check the page asked for (``upgrade`` check) ended in its thread: app/web/web_sync.py pushes what it found.
         self.checked = None
         self.quota_pushed = None  # 刷新's push of the page's item as a side of its reading ends (app/web/web_sync.py sets it).
+        # The groups whose topics the page shows now (app/web/web_sync.py group_scope, data contract v61): chat_id -> its view. {}: none,
+        # and an operation reads nothing more than it did before.
+        self.shown = lambda: {}
 
     @property
     def runtime(self):
@@ -207,12 +212,29 @@ class Ops:
             if not chat:
                 raise ValueError("Covey 还不知道你的私聊，先在飞书里和机器人说句话")
             payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            chat = self.chat_for(Path(self.env.state_dir), chat, kind, row)
             return DONE, handler(Path(self.env.state_dir), chat, row, payload) or "已执行"
         except ValueError as exc:
             return FAILED, str(exc)
         except Exception as exc:  # noqa: BLE001 - the page is told, the Bridge goes on
             self.runtime.log(f"web op {kind} failed: {type(exc).__name__}")
             return FAILED, "操作执行异常，请稍后重试"
+
+    def chat_for(self, state, chat, kind, row) -> str:
+        """The chat the operation ``kind`` on ``row``'s topic runs in: the private chat ``chat``, or the group of a group's topic the page
+        shows (data contract v61, ``shown``) when ``kind`` is one the page may do on it (core/web_sync.py GROUP_OPS); ValueError
+        (GROUP_REFUSED) for any other on such a topic. ``chat`` for a row without a topic, a topic of the chat, or one of a group the
+        page does not show (the operation then refuses it as ever). With no group shown its topic.json is not read here."""
+        topic = str(row.get("topic_key") or "")
+        shown = self.shown()
+        if not shown or not TOPIC_ID.fullmatch(topic):
+            return chat
+        group = str(read_object(topic_file(state, topic)).get("chat_id") or "")
+        if not group or group == chat or group not in shown:
+            return chat
+        if kind not in web_sync.GROUP_OPS:
+            raise ValueError(web_sync.GROUP_REFUSED)
+        return group
 
     def topic(self, state, chat, key):
         """(app, ctx) of the owner's topic ``key``; ValueError when it is not one (unknown, another chat's, retired, the butler's).

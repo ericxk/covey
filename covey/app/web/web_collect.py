@@ -1,5 +1,5 @@
 """网页工作台同步的收集 (app/web/web_sync.py): ``Collector`` reads the records of the owner's chat and makes the items (topics, turns, questions, projects)
-the page is sent. Reading only: it sends nothing and holds no lock (rule 1, AGENTS.md). The reading rules are in app/web/web_sync.py's docstring."""
+the page is sent; a topic of a group the page shows (``scope``, data contract v61) is read in its group. Reading only: it sends nothing and holds no lock (rule 1, AGENTS.md). The reading rules are in app/web/web_sync.py's docstring."""
 
 from __future__ import annotations
 
@@ -178,6 +178,13 @@ class Shared:
         self.unseen = set()
         self.board = None  # topic id -> its group on the board (``board_groups``); None without the board (COVEY_PINNED_TOPICS unset).
         self.asks = None  # 要你处理 as every card counts it ({waiting, stopped, stuck}, core/board_read.py Asks.counts), data contract v34.
+        # 群里的话题 (data contract v61): topic id -> the group it is in, as the looks found it (Collector.chat_for); 要你处理 of the
+        # groups' topics the owner started ({waiting, stopped, stuck}, ``read_group_boards``), None while no group is shown; and
+        # topic id -> the open_id that started it ('' when its first task kept none), read once (a first task never changes).
+        self.chat_of, self.group_asks, self.starters = {}, None, {}
+        # The groups whose topics go to the page beside the chat's (WebSync.group_scope, set before each look): chat_id -> its view,
+        # {key, space, name, open_url, names, left}; {} (no group) for a page older than GROUPS_FROM or a config that says no.
+        self.scope = {}
         self.board_at = -math.inf  # ``now`` of the last look that read the board (Collector.read_board), the quick look's or the pass's.
         self.pushed_topics, self.pass_seen, self.pushed_collabs = set(), set(), set()
         # topic id -> the left-behind thread stuck reading it, or a tuple of them (a quick look's, then a touch's or a reread's, app/web/web_sync.py):
@@ -354,6 +361,7 @@ class Collector:
     pushed_topics = property(lambda self: self.shared.pushed_topics, lambda self, value: setattr(self.shared, "pushed_topics", value))
     pass_seen = property(lambda self: self.shared.pass_seen, lambda self, value: setattr(self.shared, "pass_seen", value))
     pushed_collabs = property(lambda self: self.shared.pushed_collabs, lambda self, value: setattr(self.shared, "pushed_collabs", value))
+    scope = property(lambda self: self.shared.scope, lambda self, value: setattr(self.shared, "scope", value))
 
     def menu(self) -> dict:
         """The launch card's model menu (app/launch_models.py available_models), read at most every MENU_SECONDS; {} when it cannot be read
@@ -430,7 +438,81 @@ class Collector:
         asked = self.asked(state, chat, now, looked)
         self.board = board_groups(looked.rows, looked.dismissed, asked) if pins.laid() else None
         self.asks = dict(asked.counts()) if asked is not None else None
+        self.read_group_boards(state, now)
         self.board_due, self.shared.board_at = False, now
+
+    def read_group_boards(self, state, now) -> None:
+        """The board's reading of each group shown (``scope``, data contract v61), after the chat's: each topic's group and its result
+        unseen, as the chat's are read (``read_board``), and 要你处理 of the groups' topics the owner started himself (``group_asks``:
+        a member's question is the member's to answer). Read only, as the chat's: a group keeps no board record of its own, so none
+        of its topics is taken off. A group whose reading fails is left out of this look."""
+        if not self.scope:
+            self.group_asks = None
+            return
+        counts, topics = {"waiting": 0, "stopped": 0, "stuck": 0}, []
+        for group in sorted(self.scope):
+            try:
+                read = board_read.read(state, group, now, keep=())
+                looked = pins.PinnedTopics(None, None)
+                looked.look(state, group, now, read, board=pins.laid())
+                asked = owner_ledger.of(state, group, now, looked).asks
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+            self.unseen = set(self.unseen) | set(looked.unseen)
+            if self.board is not None:
+                self.board = {**self.board, **board_groups(looked.rows, looked.dismissed, asked)}
+            for key, found in (("waiting", asked.waiting), ("stopped", asked.stopped), ("stuck", asked.stuck)):
+                for topic in found:
+                    if topic not in topics and self.started_by_owner(state, group, topic):
+                        counts[key] += 1
+                        topics.append(topic)
+        self.group_asks = {**counts, "topics": topics}
+
+    group_asks = property(lambda self: self.shared.group_asks, lambda self, value: setattr(self.shared, "group_asks", value))
+
+    def starter(self, state, chat, topic) -> str:
+        """The open_id that started ``topic`` (the sender its first task kept), '' when it kept none; read once (``Shared.starters``)."""
+        with self.shared.lock:
+            if topic in self.shared.starters:
+                return self.shared.starters[topic]
+        records = sorted(topic_job_records(state, topic, chat_id=chat), key=board_read.job_number)
+        found = next((str(record.get("sender_id") or "") for record in records if record.get("sender_id")), "")
+        if records:
+            with self.shared.lock:
+                self.shared.starters[topic] = found
+        return found
+
+    def is_owner(self, user) -> bool:
+        """Whether ``user`` is the owner (app/access.py is_owner, rule 11); False without an access to ask."""
+        access = getattr(getattr(self.env, "runtime", None), "access", None)
+        return bool(user) and access is not None and access.is_owner(user) is True
+
+    def started_by_owner(self, state, chat, topic) -> bool:
+        """Whether the owner started ``topic`` of group ``chat``: one whose first task kept no sender counts as his."""
+        found = self.starter(state, chat, topic)
+        return not found or self.is_owner(found)
+
+    def chat_for(self, topic, chat) -> str:
+        """The chat ``topic`` is read in: its group when a look found it in one shown now (``scope``), else ``chat`` (the owner's)."""
+        group = self.shared.chat_of.get(topic)
+        return group if group is not None and group in self.scope else chat
+
+    def group_hot(self, state) -> tuple:
+        """(the groups' topics that run, ask or wait for 开始, their ``board_marks``): the three index queries of the chat's, for each
+        group shown (in memory: core/store.py). Each topic found is noted as its group's (``chat_of``)."""
+        found, marks = {}, frozenset()
+        for group in sorted(self.scope):
+            running = board_read.running_jobs(state, group)
+            asking = board_read.pending_questions(state, group)
+            starting = board_read.starts(state, group)
+            for topic in [row.get("topic_id") for row in (*running, *asking)] + list(starting):
+                if topic:
+                    found[topic] = group
+            marks |= board_marks(running, asking, starting)
+        if found:
+            with self.shared.lock:
+                self.shared.chat_of.update(found)
+        return set(found), marks
 
     board_due = True  # The quick look reads the board before its first build (a pass reads it when it starts).
 
@@ -442,6 +524,7 @@ class Collector:
         is that build again, its seq and its items (a read older than what the page has of it is never sent after it: fresh_rows)."""
         seq = self.shared.next_seq()
         self.doing = f"topic {topic[:12]}"
+        chat = self.chat_for(topic, chat)  # A group's topic is read in its group (data contract v61).
         records = sorted(topic_job_records(state, topic, chat_id=chat), key=board_read.job_number)
         self.at = topic
         inputs = self.inputs(state, chat, topic, records) if sent is not None else None
@@ -514,6 +597,9 @@ class Collector:
         live, family_marks = self.family_live(state, chat, family)
         hot |= live  # A turn of one runs or asks (the board does not list them).
         marks = board_marks(running, asking, starting) | family_marks
+        group_hot, group_marks = self.group_hot(state)  # The groups shown (data contract v61): their topics are built as the chat's.
+        hot |= group_hot
+        marks |= group_marks
         with self.shared.lock:
             asked = set(self.shared.dirty)  # Taken off once this look went through: one given up leaves them to the next.
         touched = asked | back
@@ -593,6 +679,11 @@ class Collector:
             backfill, self.backfill = self.backfill, False  # Every topic once, not only the recent ones (images of older turns).
             self.backfilling = backfill
             jobs = board_read.topic_jobs(state, chat)
+            for group in sorted(self.scope):  # The groups shown (data contract v61): their topics as the chat's, each noted as its group's.
+                found = board_read.topic_jobs(state, group)
+                with self.shared.lock:
+                    self.shared.chat_of.update({topic: group for topic in found})
+                jobs.update({topic: records_ for topic, records_ in found.items() if topic not in jobs})
             # A pinned topic stays on the page however long it has been quiet (置顶, core/topic_pins.py): not only the TOPIC_DAYS ones.
             self.pass_left = [topic for topic, records_ in jobs.items()
                               if topic in skip or topic in self.pinned or self.recent(records_, now)]
@@ -642,6 +733,8 @@ class Collector:
         and ``chat``'s 置顶 (core/topic_pins.py: one small file; without ``chat``, as the last look read them)."""
         if chat is not None:
             self.pinned = topic_pins.read(state, chat)
+            for group in self.scope:  # A group's topic is pinned under its group (Ops.run gives the op that chat).
+                self.pinned.update(topic_pins.read(state, group))
         from covey.core import project_proposals
 
         self.look_rev = web_sync.rev([projects.enabled(), project_proposals.enabled(), revisits.enabled(), owner_send.enabled(),
@@ -686,7 +779,8 @@ class Collector:
         joined = sorted((pid, projects.joined_at(record, topic)) for pid, record in self.projects.items() if projects.joined_at(record, topic))
         return web_sync.rev([records, questions, files, involved, joined, [self.room.relayed_at(record) for record in records],
                              self.board.get(topic, "") if self.board is not None else None, topic in self.unseen,
-                             self.later.get(topic), self.drafts.get(topic), self.pinned.get(topic), self.look_rev])
+                             self.later.get(topic), self.drafts.get(topic), self.pinned.get(topic), self.look_rev,
+                             self.scope.get(chat) if chat in self.scope else None])
 
     def hot_inputs(self, state, chat, topic, records):
         """What a hot topic that only waits is built from (``inputs``'s reading, and the stamps of its waiting turns' traces and
@@ -718,7 +812,8 @@ class Collector:
         joined = sorted((pid, projects.joined_at(record, topic)) for pid, record in self.projects.items() if projects.joined_at(record, topic))
         return web_sync.rev([records, questions, files, involved, joined, [self.room.relayed_at(record) for record in records],
                              self.board.get(topic, "") if self.board is not None else None, topic in self.unseen,
-                             self.later.get(topic), self.drafts.get(topic), self.pinned.get(topic), self.look_rev])
+                             self.later.get(topic), self.drafts.get(topic), self.pinned.get(topic), self.look_rev,
+                             self.scope.get(chat) if chat in self.scope else None])
 
     def unchanged(self, topic, inputs, now, sent) -> bool:
         """Whether the pass leaves ``topic`` unbuilt: its ``inputs`` (not None) are those of its last build, that build is not due again
@@ -947,6 +1042,8 @@ class Collector:
             body["title_custom"] = True  # v60: the owner named it (core/topics.py set_topic_title); ``title`` is that name.
         if topic in self.pinned and not (butler or project):
             body["pinned_at"] = self.pinned[topic]  # v59: 置顶 on the page's sidebar, when (core/topic_pins.py).
+        if chat in self.scope and not (butler or project):
+            body.update(self.group_fields(state, chat, topic))  # v61: the group it is in, who started it, what the page may do on it.
         # What it runs with, for 换配置 on the page (data contract v21, app/web/web_switch.py; a project's lead's too, v36); none while
         # it waits for 开始, its launch card's to choose (a switch now would bind it to what the card is about to replace).
         if not (butler or starts):
@@ -976,6 +1073,34 @@ class Collector:
             if made:
                 out.append(web_sync.item("question", row.get("token"), made))
         return out
+
+    def group_fields(self, state, chat, topic) -> dict:
+        """A group's topic's fields (data contract v61): ``chat`` (the group's view, ``scope``, without its names), ``started_by``
+        (the owner, or a member with the name the group's record keeps; none when its first task kept no sender) and ``ops`` (what
+        the page may do on it, core/web_sync.py GROUP_OPS: the others are refused, app/web/web_ops.py)."""
+        view = self.scope[chat]
+        out = {"chat": {key: view[key] for key in ("key", "space", "name", "open_url") if key in view},
+               "ops": sorted(web_sync.GROUP_OPS)}
+        if view.get("left"):
+            out["chat"]["left"] = True
+        found = self.starter(state, chat, topic)
+        if found:
+            out["started_by"] = ({"by": "owner"} if self.is_owner(found)
+                                 else {"by": "member", "name": str((view.get("names") or {}).get(found) or "")})
+        return out
+
+    def spoke(self, data, row, job, topic) -> None:
+        """An owner line of a group's topic that a member wrote (data contract v61): ``by`` ``member`` and ``by_name``, the name the
+        group's record keeps ('' when it has none). Who wrote it is the sender its task kept (``job``, paired by its message id), else
+        the line's own (older lines kept none); the owner's lines, and every line of the chat's topics, are as ``said`` made them."""
+        group = self.chat_for(topic, "")
+        if not group or data.get("by", "owner") != "owner":
+            return
+        own = job is not None and row.get("message_id") and str(job.get("message_id") or "") == str(row.get("message_id"))
+        sender = str((job.get("sender_id") if own else None) or row.get("sender_id") or "")
+        if sender and not self.is_owner(sender):
+            data["by"] = "member"
+            data["by_name"] = str((self.scope[group].get("names") or {}).get(sender) or "")
 
     def put_ran_with(self, turns, records, data) -> None:
         """Each answer's ``ran_with`` (data contract v27, web_turns.ran_with) from its task's record: the page writes it under the answer."""
@@ -1291,6 +1416,7 @@ class Collector:
                     "started_at": at, "ended_at": at, "artifacts": []}
             if owner:
                 self.said(data, row, asked)
+                self.spoke(data, row, job, topic)
                 web_pairing.put_images(data, row.get("images"))
                 self.merge_edit(data, str(row.get("message_id") or ""), by_message)
                 self.mark_collab(data, row.get("message_id"), prompt=True)

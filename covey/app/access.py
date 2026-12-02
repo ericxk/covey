@@ -50,7 +50,7 @@ import time
 
 from covey.core import devices, inbound_ledger
 from covey.core.locks import resource_lock  # owner-chats.json
-from covey.core.groups import activated, read_group, save_group
+from covey.core.groups import activated, list_groups, read_group, save_group
 from covey.core.proxy import read_contacts, read_settings
 from covey.core import spaces
 from covey.core.spaces import CHAT_ID, OPEN_ID
@@ -62,6 +62,7 @@ OWNER_CHAT = 'owner-chat.json'
 OWNER_CHATS = 'owner-chats.json'
 MEMBER_PAGES = 5  # Pages of 100 a member list reads: a group of more than 500 lists its first 500.
 LOOK_AGAIN = 600  # Seconds before a member's @ looks again at a group it opened nothing in (``member_message``).
+WEB_GROUPS_SECONDS = 30.0  # How long the web page's groups (``web_groups``) are kept before their folder is listed again.
 
 
 @dataclasses.dataclass(frozen=True)
@@ -117,6 +118,7 @@ class Access:
         # ``members(profile, chat_id)``: a group's users (``chat_members``; tests replace it).
         self.members = members or (lambda profile, chat_id: chat_members(profile, chat_id, self.runtime.log))
         self.files = {}  # name -> (its stat when read, its data): owner-chat.json, owner-chats.json (``saved``).
+        self._web_groups = None  # (monotonic time, ``web_groups``) as last listed.
 
     def identify(self, *, app_id='', bot_open_id=''):
         self.app_id, self.bot_open_id = str(app_id or ''), str(bot_open_id or '')
@@ -420,8 +422,46 @@ class Access:
         return external, str(data.get('name') or '')
 
     def _external(self, ctx, chat_id):
-        """True or False as Feishu says; None when the lookup failed (logged)."""
-        return self._looked_up(ctx, chat_id)[0]
+        """True or False as Feishu says; None when the lookup failed (logged). The name Feishu gave with it is noted for the
+        web page (``note_group``): no lookup of its own."""
+        external, name = self._looked_up(ctx, chat_id)
+        if name:
+            self.note_group(chat_id, title=name)
+        return external
+
+    def note_group(self, chat_id, **fields) -> dict:
+        """core/spaces.py note_group for group ``chat_id`` (its name, its starters' names, whether the bot left it: what the web
+        page shows of it), never raised: a failure is logged and {} returned. Takes only the record's own lock."""
+        state = self.runtime.state_dir
+        if state is None or not CHAT_ID.fullmatch(str(chat_id or '')):
+            return {}
+        kind = spaces.PERSONAL if chat_id in self.spaces.personal_groups else spaces.TEAM
+        try:
+            return spaces.note_group(state, chat_id, kind=kind, **fields)
+        except (OSError, TypeError, ValueError) as exc:
+            self.runtime.log(f'group note not saved chat={chat_id[-8:]} ({type(exc).__name__})')
+            return {}
+
+    def web_groups(self) -> dict:
+        """The groups whose topics the web page shows beside the private chat's (docs/web.md 数据约定 v61): chat_id -> what it
+        is there, ``personal`` (a personal group), ``external`` (Feishu says it is external: the owner's only) or ``team``.
+        Every group the Bridge keeps a record of (a message was served in it, core/groups.py) and every personal group, but
+        the proxy's (its topics are the contacts', ``proxy_chat``). Listed again at most every WEB_GROUPS_SECONDS: the web
+        page's threads ask each second. Read only; nothing decides who is served by it."""
+        now = time.monotonic()
+        kept = self._web_groups
+        if kept is not None and now - kept[0] < WEB_GROUPS_SECONDS:
+            return kept[1]
+        found = {}
+        for record in list_groups(self.runtime.state_dir):
+            found[record['chat_id']] = 'external' if record.get('external') is True else 'team'
+        for chat in self.spaces.personal_groups:
+            found[chat] = 'personal'
+        owner = self.owner_chat()
+        found = {chat: kind for chat, kind in sorted(found.items())
+                 if chat != owner and CHAT_ID.fullmatch(chat) and not self.proxy_chat(chat)}
+        self._web_groups = (now, found)
+        return found
 
     def _activate(self, record, owner, external, chat_id):
         """core/groups.py ``activated``, except where the group cannot be a team space (``team_allowed``): the lookup is

@@ -28,6 +28,7 @@ from covey.core.state import read_object, write_json
 LINKS = "topic-links.json"
 THREAD = "https://applink.feishu.cn/client/thread/open?open_chat_id={chat}&open_thread_id={thread}"
 MESSAGE = "https://applink.feishu.cn/client/chat/open?openChatId={chat}&position={position}"
+CHAT = "https://applink.feishu.cn/client/chat/open?openChatId={chat}"
 KEPT = 8  # Messages read for one topic that topic-links.json keeps (its newest cards and its root).
 FETCHES = 12  # At most this many messages are read for one text; the rest of its T numbers stay plain.
 BUDGET = 5.0  # Seconds one text may spend reading messages (in parallel).
@@ -49,6 +50,11 @@ def thread_link(chat_id, thread_id, position="") -> str:
 
 def message_link(chat_id, position) -> str:
     return MESSAGE.format(chat=quote(str(chat_id), safe=""), position=quote(str(position), safe=""))
+
+
+def chat_link(chat_id) -> str:
+    """The chat itself (the web page's 在飞书打开 of a group's topic, docs/web.md 数据约定 v61)."""
+    return CHAT.format(chat=quote(str(chat_id), safe=""))
 
 
 def _path(state_dir) -> Path:

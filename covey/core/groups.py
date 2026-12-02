@@ -26,6 +26,24 @@ def read_group(state_dir, chat_id) -> dict:
     return record if record.get('chat_id') == chat_id else {}
 
 
+def list_groups(state_dir) -> list:
+    """Every group record (``read_group``'s, each naming its own ``chat_id``), in no order; [] without the folder. Read only:
+    the web page's groups (app/access.py web_groups) list them, no decision does."""
+    if state_dir is None:
+        return []
+    try:
+        names = sorted(path.name for path in (state_dir / GROUPS_DIR).iterdir() if path.name.endswith('.json'))
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        record = read_object(state_dir / GROUPS_DIR / name)
+        chat_id = record.get('chat_id')
+        if isinstance(chat_id, str) and chat_id and name == hashlib.sha256(chat_id.encode()).hexdigest() + '.json':
+            found.append(record)
+    return found
+
+
 def save_group(state_dir, chat_id, change) -> dict:
     """Apply ``change(record)`` to the group's record under its lock (a new group's: inactive, external unknown) and
     write it when it changed; the record as it is now. ``change`` returns None to leave it."""

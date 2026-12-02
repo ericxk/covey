@@ -39,6 +39,14 @@ ENV = "COVEY_WEB"  # ``1``: on; anything else, unset too: off.
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
 CONTRACT_VERSION = 60
+# 群里的话题 (docs/web.md 数据约定 v61, 开发中): the topics of the groups the Bridge serves go to a page that says this contract or a
+# newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
+# fail), and only while the config does not say ``"groups": false``. GROUP_OPS are what the page may do on such a topic: its own
+# reading of it (记为看过, 置顶), nothing the group sees; the others are refused with GROUP_REFUSED (step 1 of the plan: stop and
+# answer come next, then saying).
+GROUPS_FROM = 61
+GROUP_OPS = frozenset({"seen", "topic_pin"})
+GROUP_REFUSED = "群里的话题现在在网页上只能看；回答、停止和接着说请到飞书群里"
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
 FOLDER = "web"
 LEDGER = "inbox.json"
@@ -99,6 +107,8 @@ class Config:
     # ``direct``: true when the page is reached without the environment's https proxy (2026-11-27 T876: the dev machine's proxy
     # carried 0.1 MB/s up to the page, the direct route 4-7 MB/s). Without it the proxy is used as the environment says.
     direct: bool = False
+    # ``groups``: false keeps the groups' topics off the page (群里的话题, GROUPS_FROM); without it they go to a page new enough.
+    groups: bool = True
 
 
 def page_url_ok(url) -> bool:
@@ -163,7 +173,7 @@ def load_config(path=None) -> Config:
     if not key:
         raise ValueError("key_file 是空的或没有写")
     return Config(base, key, _seconds(data.get("push_seconds"), PUSH_SECONDS), _seconds(data.get("poll_seconds"), POLL_SECONDS),
-                  data.get("direct") is True)
+                  data.get("direct") is True, data.get("groups") is not False)
 
 
 # -- items ----------------------------------------------------------------------------------------------------------------------

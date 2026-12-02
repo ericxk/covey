@@ -42,25 +42,30 @@ from __future__ import annotations
 
 import collections
 import functools
+import hashlib
 import itertools
 import json
 import threading
 import time
 from pathlib import Path
 
-from covey.app import card_lanes
+from covey.app import card_lanes, topic_links
 from covey.app.panels import schedules, self_upgrade
 from covey.app.web import web_files, web_images, web_memory, web_pairing, web_quota
 from covey.app.web.web_collect import Collector, Shared
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, WebError
-from covey.core import avatars, board_read, file_cache, projects, store, topic_pins, web_sync
+from covey.core import avatars, board_read, file_cache, projects, spaces, store, topic_pins, web_sync
 from covey.core.topics import custom_title, topic_title
 from covey.core.loops import Stuck, Worker
 from covey.core.state import epoch_seconds, read_object, write_json
 
 FULL_SECONDS = web_sync.FULL_SECONDS  # A full pass starts this long after the last one ended (its own thread reads it a slice a step).
 DETAIL_SECONDS = 300.0  # 用量明细 is pushed at most this often (push_usage_detail): the biggest item, read from every job record.
+# 群里的话题 (data contract v61, ``group_scope``): the groups shown and their views are read again at most this often; a group's name is
+# asked of Feishu again after GROUP_NAME_SECONDS, its members (the names of who started its topics) at most that often, and a lookup
+# that failed is tried again after GROUP_RETRY_SECONDS. All of it in a short thread of its own (web-groups, ``refresh_groups``).
+GROUP_SCOPE_SECONDS, GROUP_NAME_SECONDS, GROUP_RETRY_SECONDS = 30.0, 86400.0, 3600.0
 SENT_FILE = "sent.json"  # <state>/web/: what the page took (key -> rev), so a restart sends only what changed since.
 SENT_SAVE_SECONDS = 30.0  # It is written at most this often, and when a pass ends.
 SENT_KEEP_SECONDS = 86400.0  # Once a day ``sent`` starts empty again, so everything goes once (a page whose database was emptied fills again).
@@ -210,6 +215,10 @@ class WebSync:
         self.runtime, self.env = runtime, env
         # The data contract version the page last said in an answer (core/web_sync.py contract_of); None: none yet, or an older page.
         self.page_contract, self.contract_lock = None, threading.Lock()
+        # 群里的话题 (``group_scope``): (monotonic time, the scope) as last read; chat_id -> (monotonic time of its last name lookup, of its
+        # last member listing); the web-groups thread while one runs (``refresh_groups``).
+        self.scope_read, self.group_tried, self.group_thread = None, {}, None
+        self.group_named = {}  # chat_id -> when Feishu last gave its name (its record's ``title_at``), as ``group_scope`` last read it.
         self.client = Client(heard=self.heard_answer)
         self.shared = Shared()  # The caches and what the page has, shared by the two collectors and kept by a new one (start_over).
         self.images = None  # web_images.WebImages, made once the state directory is known (images_ready)
@@ -237,6 +246,7 @@ class WebSync:
         # A check the page asked for ended: what it found goes up now.
         self.ops.checked = lambda: self.push_upgrade(full=True, wait=SETTINGS_LOCK_WAIT)
         self.ops.quota_pushed = lambda: self.push_quota(full=True, wait=SETTINGS_LOCK_WAIT)  # 刷新: each side as it ends.
+        self.ops.shown = lambda: self.shared.scope  # 群里的话题 (v61): an operation on one runs in its group, as the page shows it.
         self.sent = {}  # (type, key) -> the rev pushed last.
         # (type, key) -> (item, whose, seq): what a pass read and the page has not got, the newest read of each; sent a batch a quick look.
         self.backlog, self.backlog_lock = {}, threading.Lock()
@@ -469,6 +479,7 @@ class WebSync:
         self.images_ready()
         collector, sent = self.collector, self.sent
         now = time.time() if now is None else now
+        self.shared.scope = self.group_scope()
         try:
             with store.bounded(HOT_WAIT):
                 items = collector.collect_hot(chat, now)
@@ -492,6 +503,86 @@ class WebSync:
                     each["data"]["avatar"] = name
                     each["rev"] = web_sync.rev(each["data"])
         return self.post_hot(collector, sent)
+
+    def group_scope(self) -> dict:
+        """The groups whose topics go to the page (data contract v61): chat_id -> its view {key, space, name, open_url, names, left}
+        (``key`` a short hash, never the chat id; ``names`` the starters' the group's record keeps, core/spaces.py note_group). Every
+        group app/access.py web_groups lists, but none for a page that has not said contract GROUPS_FROM or newer (an older page
+        would list them as the private chat's) or a config with ``"groups": false``. Read again at most every GROUP_SCOPE_SECONDS."""
+        with self.contract_lock:
+            page = self.page_contract
+        access = getattr(self.runtime, "access", None)
+        if (page is None or page < web_sync.GROUPS_FROM or not self.client.known("groups", True) or not self.env.state_dir
+                or not hasattr(access, "web_groups")):
+            self.scope_read = None
+            return {}
+        clock = time.monotonic()
+        kept = self.scope_read
+        if kept is not None and clock - kept[0] < GROUP_SCOPE_SECONDS:
+            return kept[1]
+        state = Path(self.env.state_dir)
+        scope = {}
+        for chat, space in access.web_groups().items():
+            record = spaces.read_space(state, chat)
+            names = record.get("names") if isinstance(record.get("names"), dict) else {}
+            scope[chat] = {"key": "c_" + hashlib.sha256(chat.encode()).hexdigest()[:10], "space": space,
+                           "name": str(record.get("title") or ""), "open_url": topic_links.chat_link(chat), "names": dict(names),
+                           **({"left": True} if record.get("left") else {})}
+            self.group_named[chat] = epoch_seconds(record.get("title_at"))
+        self.scope_read = (clock, scope)
+        return scope
+
+    def groups_due(self, collector) -> None:
+        """A full pass begins: the groups shown whose name is not known or a day old, or with a starter whose name is not known, are
+        looked up in a short thread of its own (web-groups, ``refresh_groups``), one at a time, so a slow Feishu call holds up no
+        step of the pass. Nothing without a group shown, while one runs, or for a group tried within GROUP_RETRY_SECONDS."""
+        scope = dict(self.shared.scope)
+        if not scope or (self.group_thread is not None and self.group_thread.is_alive()):
+            return
+        clock, now = time.monotonic(), time.time()
+        with self.shared.lock:
+            starters = {topic: who for topic, who in self.shared.starters.items() if who}
+            where = dict(self.shared.chat_of)
+        work = []
+        for chat, view in scope.items():
+            named_at = self.group_named.get(chat)
+            tried = self.group_tried.get(chat, (-float("inf"), -float("inf")))
+            name = (not view.get("name") or named_at is None or now - named_at >= GROUP_NAME_SECONDS) and clock - tried[0] >= GROUP_RETRY_SECONDS
+            unknown = {who for topic, who in starters.items() if where.get(topic) == chat and who not in view.get("names", {})
+                       and not collector.is_owner(who)}
+            members = bool(unknown) and clock - tried[1] >= GROUP_NAME_SECONDS
+            if name or members:
+                work.append((chat, name, unknown if members else set()))
+        if work:
+            self.group_thread = threading.Thread(target=self.refresh_groups, args=(work,), name="web-groups", daemon=True)
+            self.group_thread.start()
+
+    def refresh_groups(self, work) -> None:
+        """The web-groups thread: for each (chat, whether its name is asked, the starters whose names are wanted) of ``work``, Feishu's
+        name of the group (app/access.py chat_info) and its members' (chat_members, which need im:chat.members:read), noted in the
+        group's record (app/access.py note_group); the page's next look of the group reads them. Outside every lock; never raises."""
+        access = self.runtime.access
+        profile = getattr(self.env, "profile", None)
+        for chat, name, wanted in work:
+            clock = time.monotonic()
+            tried = self.group_tried.get(chat, (-float("inf"), -float("inf")))
+            try:
+                if name:
+                    tried = (clock, tried[1])
+                    data = access.lookup(profile, chat)
+                    title = str((data or {}).get("name") or "") if isinstance(data, dict) else ""
+                    if title:
+                        access.note_group(chat, title=title)
+                if wanted:
+                    tried = (tried[0], clock)
+                    found = access.members(profile, chat)
+                    names = {str(m.get("id")): str(m.get("name") or "") for m in found or () if isinstance(m, dict) and m.get("id") in wanted}
+                    if names:
+                        access.note_group(chat, names=names)
+            except Exception as exc:  # noqa: BLE001 - the page shows the group unnamed; tried again later
+                self.runtime.log(f"web sync group {chat[-8:]} not looked up: {type(exc).__name__}")
+            self.group_tried[chat] = tried
+        self.scope_read = None  # The next look reads the views again.
 
     def heard_answer(self, answer) -> None:
         """A /sync answer of the page: the data contract version it says (``contract``, core/web_sync.py contract_of) is logged once
@@ -1012,6 +1103,9 @@ class WebSync:
         passer, sent = self.passer, self.sent
         now = time.time() if now is None else now
         full = not passer.pass_left and now - self.last_full >= FULL_SECONDS  # A full pass is due and none is under way.
+        self.shared.scope = self.group_scope()
+        if full:
+            self.groups_due(passer)  # The groups' names and their starters', looked up in a thread of their own when due.
         if full and (self.sent_since is None or now - self.sent_since >= SENT_KEEP_SECONDS):
             if self.sent_since is not None:
                 sent.clear()  # A day on: everything once more, a step's worth at a time behind the hot topics.
@@ -1252,7 +1346,11 @@ class WebSync:
         tried again only on a full look, never holding up the topics, which went in their own request. How many went (0 or 1)."""
         if collector.asks is None:
             return 0
-        each = web_sync.item("settings", web_sync.ASKS_KEY, collector.asks)
+        counts = dict(collector.asks)
+        groups = getattr(collector, "group_asks", None)
+        if groups is not None:  # Data contract v61: how many of them are the groups' (the page writes N（群里 M）).
+            counts["groups"] = {key: groups[key] for key in ("waiting", "stopped", "stuck")}
+        each = web_sync.item("settings", web_sync.ASKS_KEY, counts)
         name = (each["type"], each["key"])
         if self.sent.get(name) == each["rev"] or (self.asks_tried == each["rev"] and not full):
             return 0
