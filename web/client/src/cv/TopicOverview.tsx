@@ -8,7 +8,7 @@ import { DraftLines, LaterLine } from './LaterBits';
 import { Dot, useTick } from './ui';
 import { STOPPING_WORD } from './opWords';
 import { isFinished, isRunning, isWaiting, toneOf, toneWord, type ToneKey } from './lib';
-import { fmtDur, hhmm, shortWhen } from './format';
+import { fmtDur, shortWhen } from './format';
 import { TopicMemory } from './MemoryPanel';
 import { RAIL_TABS, RAIL_TAB_KEY, changes, deliverables, readTab, tabCount, type ChangeRow, type Deliverable, type FileVersion, type RailTab } from './railTabs';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
@@ -162,7 +162,7 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
     where = (
       <b className="a-plain">
         {isFinished(t) ? `第 ${lastRound?.n ?? t.round} 轮做完了` : `${toneWord(listTone(t))} · 第 ${lastRound?.n ?? t.round} 轮`}
-        <span className="a-mute"> · {hhmm(v.last.ended_at ?? v.last.started_at)}</span>
+        <span className="a-mute"> · {shortWhen(v.last.ended_at ?? v.last.started_at, now)}</span>
       </b>
     );
   }
@@ -303,7 +303,7 @@ const FilesPanel: React.FC<{ files: Deliverable[] }> = ({ files }) =>
     <ul className="a-rfiles">
       {files.map((f: Deliverable) => {
         const v: FileVersion = f.versions[0];
-        const ver: string = `v${f.versions.length} · 第 ${v.round} 轮${v.at ? ` · ${hhmm(v.at)}` : ''}`;
+        const ver: string = `v${f.versions.length} · 第 ${v.round} 轮${v.at ? ` · ${shortWhen(v.at)}` : ''}`;
         return (
           <li key={f.name}>
             {v.link ? <a href={v.link} target="_blank" rel="noreferrer"><b>{f.name}</b></a> : <b>{f.name}</b>}
@@ -327,7 +327,7 @@ const ChangesPanel: React.FC<{ rows: ChangeRow[] }> = ({ rows }) =>
     <ul className="a-rfiles">
       {rows.map((r: ChangeRow) => (
         <li key={r.round}>
-          <b>第 {r.round} 轮{r.at ? ` · ${hhmm(r.at)}` : ''}</b>
+          <b>第 {r.round} 轮{r.at ? ` · ${shortWhen(r.at)}` : ''}</b>
           <span>{r.bits.join(' · ')}</span>
         </li>
       ))}

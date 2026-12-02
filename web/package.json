@@ -35,7 +35,7 @@
     "type:check:server": "tsc --noEmit --project tsconfig.node.json",
     "lint": "node ./scripts/lint.js",
     "check:deploy": "python3 -B -m unittest discover -s deploy/miaoda/tests",
-    "test:report": "node --test scripts/report-view.test.mjs",
+    "test:report": "node --import ./scripts/alias.mjs --test scripts/report-view.test.mjs",
     "test:tags": "node --test scripts/short-tags.test.mjs",
     "test:scroll": "node --test scripts/scroll-follow.test.mjs",
     "test:unread": "node --import ./scripts/alias.mjs --test scripts/unread.test.mjs",

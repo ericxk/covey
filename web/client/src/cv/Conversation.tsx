@@ -10,7 +10,7 @@ import { stableList } from '@client/src/lib/stable';
 import { hasOlder, withTurnsConfig } from '../data/feedPage';
 import { sendQuiet } from './sendOp';
 import { markSeenSent } from '@client/src/lib/conv-store';
-import { ageMs, errorText, fmtDur, hhmm } from './format';
+import { ageMs, errorText, fmtDur, shortWhen } from './format';
 import type { LaunchBox } from './launch';
 import { Composer, type ComposerHandle } from './Composer';
 import { ConfigBar } from './ConfigBar';
@@ -354,7 +354,7 @@ export const Conversation: React.FC<{
               return (
                 <div className="mem" key={g.agent.key} data-seq={g.agent.seq} style={{ justifyContent: 'center', margin: '8px 0' }}>
                   <span>{g.agent.body}</span>
-                  <span className="t3">{hhmm(g.agent.started_at ?? g.agent.ended_at)}</span>
+                  <span className="t3">{shortWhen(g.agent.started_at ?? g.agent.ended_at)}</span>
                 </div>
               );
             }
@@ -376,7 +376,7 @@ export const Conversation: React.FC<{
                     <b style={{ color: 'var(--t1)' }}>第 {g.n} 轮</b>
                     <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--t2)' }}>{first}</span>
                     <span>{g.agent.seconds ? fmtDur(g.agent.seconds, false) : ''}</span>
-                    <span>{hhmm(g.agent.started_at)}</span>
+                    <span>{shortWhen(g.agent.started_at)}</span>
                   </span>
                 </button>
               );

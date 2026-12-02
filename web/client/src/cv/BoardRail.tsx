@@ -2,7 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import type { DeliveryItem, QuotaSource, SettingsDeviceRow, SettingsNodesPage, SnapshotTopic, StatsResponse } from '@shared/api.interface';
 import { useQuota, useSettings, useUsage } from '@client/src/hooks/use-workbench';
-import { fmtTok, hhmm } from './format';
+import { fmtTok, shortWhen } from './format';
 import { sourceAlert } from './quota';
 import { deliveryHead, deliveryState, machineRows, quotaRows, usageLine, type MachineRow, type Meter, type QuotaRow } from './railData';
 import { TopicBadge } from './RoleAvatar';
@@ -42,7 +42,7 @@ const Deliveries: React.FC<{ st: StatsResponse | undefined }> = ({ st }) => {
               <span className="br-d2">
                 <span className={`br-chip ${s.state}`}><i />{s.text}</span>
                 {it.artifacts && s.state !== 'files' ? <span className="br-meta">{it.artifacts} 个产物</span> : null}
-                <span className="br-time">{hhmm(it.at)}</span>
+                <span className="br-time">{shortWhen(it.at)}</span>
               </span>
             </span>
           </Link>

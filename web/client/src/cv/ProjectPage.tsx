@@ -4,7 +4,7 @@ import { Play } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useReport, useSnapshot } from '@client/src/hooks/use-workbench';
-import { shortTime } from './format';
+import { dayKey, shortWhen } from './format';
 import { Conversation } from './Conversation';
 import { SessionChip } from './SessionChip';
 import ProjectBriefOne from './ProjectBriefOne';
@@ -22,7 +22,6 @@ import { useOutboxOp } from './sendOp';
 import './recover.css';
 import './mproj.css';
 import { byUpdated, isRunning, isWaiting, toneOf } from './lib';
-import { hhmm } from './format';
 import { listTone } from './topicText';
 import './projects.css';
 import './projectmenu.css';
@@ -120,7 +119,7 @@ const ProjectPage: React.FC = () => {
   const m: ProjectMetrics = metrics(rep, p, topics);
   // 专项的胶囊：话题里最急的那件（话题按列表的颜色读，和专项一览、侧栏一致）；都不急时是专项自己的状态，灰色
   const { tone: pillTone, text: pillText } = projectPill(p, topics.map(listTone), lead);
-  const started: string = m.startedAt ? `${new Date(m.startedAt * 1000).toDateString() === new Date().toDateString() ? '今天' : shortTime(m.startedAt).split(' ')[0]} ${hhmm(m.startedAt)} 起` : '';
+  const started: string = m.startedAt ? `${dayKey(m.startedAt) === dayKey(Date.now() / 1000) ? '今天 ' : ''}${shortWhen(m.startedAt)} 起` : '';
   const selTopic: string | undefined = rest.startsWith('/t/') ? decodeURIComponent(rest.slice(3)) : undefined;
   return (
     <>

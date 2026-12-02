@@ -1,4 +1,5 @@
 import type { Lane, Plan, ReportModel, Round } from './reportData';
+import { dayKey, hhmm, mmdd } from './format';
 
 /** 报告页三块要显示什么，从 buildReport 的结果再算一层（纯函数）：时间轴的窗口、分组和合并的段，预计 vs 实际的结论，token 的结论 */
 
@@ -37,6 +38,13 @@ function dayStart(v: number): number {
 }
 
 /** 可选的时间段：最近 24 小时、全部，跨了几天时每天一个 */
+/** 时间轴刻度上的字：都在今天只写钟点；跨天时第一个刻度和换了一天的刻度带月-日（12-03 06:00）；一格一天的只写月-日 */
+export function tickLabels(ticks: number[], now: number): string[] {
+  if (ticks.every((v: number) => dayKey(v) === dayKey(now))) return ticks.map(hhmm);
+  if (ticks.length > 1 && ticks[1] - ticks[0] >= DAY) return ticks.map(mmdd);
+  return ticks.map((v: number, i: number) => (i === 0 || dayKey(v) !== dayKey(ticks[i - 1]) ? `${mmdd(v)} ${hhmm(v)}` : hhmm(v)));
+}
+
 export function windows(t0: number, now: number): Window[] {
   const out: Window[] = [{ key: '24h', label: '最近 24 小时', w0: Math.max(t0, now - DAY), w1: now }];
   if (now - t0 > DAY) {

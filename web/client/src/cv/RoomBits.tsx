@@ -7,7 +7,7 @@ import { Md } from './Md';
 import { hasPicture, RoleAvatar as Picture, TopicBadge } from './RoleAvatar';
 import { AnswerFoot } from './AnswerFoot';
 import { ArtifactFold } from './ArtifactFold';
-import { hhmm } from './format';
+import { shortWhen } from './format';
 import { askBand, firstParagraph } from './topicText';
 import type { RoomTurn, RouteView } from './room';
 import { knownKey, mentionInfo, type Candidate, type MentionInfo, type Plan, type QuoteRef } from './collab';
@@ -186,7 +186,7 @@ export const RelayTurn = React.memo(function RelayTurn({ t, topic, hl, onQuote }
         <b>{name}</b>
         <span className={t.status === 'failed' ? 'rm-bad' : 't3'}>{t.status === 'stopped' ? '已停止' : failed ? '停住了' : '做完'}</span>
         <span className="rm-first">{open ? '' : firstParagraph(t.body, 120)}</span>
-        <span className="t3 rm-tm">{hhmm(t.room_at)}</span>
+        <span className="t3 rm-tm">{shortWhen(t.room_at)}</span>
       </button>
       <span className="rm-acts">
         <button type="button" className="rm-act" onClick={onQuote} title="引用并回复此话题"><CornerUpLeft />引用</button>
@@ -212,7 +212,7 @@ export const QuestionRow = React.memo(function QuestionRow({ t, topic, butler, o
     {butler ? <b>管家</b> : topic?.number ? null : <b>话题</b>}
     <span className="rm-wait">等你</span>
     <span className="t2">问你：{t.body}</span>
-    <span className="t3 rm-tm">{hhmm(t.room_at)}</span>
+    <span className="t3 rm-tm">{shortWhen(t.room_at)}</span>
     {butler ? (
       <span className="t3">去飞书答</span>
     ) : onAnswer ? (
@@ -250,7 +250,7 @@ export const ProjectEvent = React.memo(function ProjectEvent({ t }: { t: RoomTur
   return (
     <div className="rm-event" data-seq={t.seq}>
       <span>{t.body}</span>
-      <span className="t3">{hhmm(t.room_at)}</span>
+      <span className="t3">{shortWhen(t.room_at)}</span>
     </div>
   );
 });

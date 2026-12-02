@@ -7,7 +7,7 @@ import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { hoverPrefetch, newOpId, useSettings, useSnapshot, useStats, useTidy, useUsage } from '@client/src/hooks/use-workbench';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { intentButton } from '@client/src/lib/navIntent';
-import { oneLineText, fmtTok, hhmm, staleWords, waitText } from './format';
+import { oneLineText, fmtTok, shortWhen, staleWords, waitText } from './format';
 import { cleanLabel, isRec, quickAnswerable } from './Question';
 import { Head, SyncDot } from './Shell';
 import { ConclusionBand, Dot, Pill, RollNum, Spark, StateBar, StepCells, TodoBar, useTick } from './ui';
@@ -67,7 +67,7 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
     meta = `等了 ${since}`;
   } else if (tone === 'stopped') {
     line = <>原因：{f ? splitTitle(f.title)[0] : '上一轮没做完'}</>;
-    meta = `${hhmm(t.updated_at)} 停住`;
+    meta = `${shortWhen(t.updated_at, now)} 停住`;
   } else {
     // 可能卡住：多久没动静从最后动静算（阈值是 Covey 的设置，不写死）
     const note = progressNote(t.progress, now);
@@ -143,7 +143,7 @@ const HaltCard: React.FC<{ p: SnapshotProject }> = ({ p }) => {
     <article className="nb-act tone-stopped">
       <div className="nb-acth">
         <Pill tone="stopped" />
-        <span className="nb-meta">{hhmm(p.updated_at)} 停住</span>
+        <span className="nb-meta">{shortWhen(p.updated_at)} 停住</span>
       </div>
       <Link to={base} className="nb-actt"><RoleAvatar name={p.avatar} size={22} /><span className="nb-who">{p.title}</span></Link>
       <p className="nb-clamp2">原因：{p.status_reason || '已自动暂停'}</p>
@@ -234,7 +234,7 @@ const ResultRow: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
 const Updated: React.FC<{ at: string | null | undefined }> = ({ at }) => {
   const now: number = useTick(15000);
   const stale: string = staleWords(at, now * 1000);
-  const t: string = at ? hhmm(Date.parse(at) / 1000) : '';
+  const t: string = at ? shortWhen(Date.parse(at) / 1000, now) : '';
   return <p className={`nb-updated${stale && at ? ' stale' : ''}`}>{t ? `更新于 ${t}${stale ? ` · ${stale}` : ''}` : '还没同步'}</p>;
 };
 
@@ -298,16 +298,16 @@ const Board: React.FC = () => {
   if (running.length && words !== '件在做') sub.push(`${running.length} 件在做`);
   if (unseen.length && words !== '个结果没看') sub.push(`${unseen.length} 个结果没看`);
   if (!n) {
-    if (stale) words = syncedAt ? `${hhmm(syncedAt)} 时没有事要你处理` : '还没同步';
+    if (stale) words = syncedAt ? `${shortWhen(syncedAt)} 时没有事要你处理` : '还没同步';
     else sub.push('现在没有在等你的事');
   }
   if (!act && n) sub.unshift('暂无待处理');
   // 停推的那句单独一行在最前（灰字），不和件数挤在一句里折行
-  const staleLine: string = stale && syncedAt ? `Covey ${stale}，数据停留在 ${hhmm(syncedAt)}` : '';
+  const staleLine: string = stale && syncedAt ? `Covey ${stale}，数据停留在 ${shortWhen(syncedAt)}` : '';
   const firstLine: string = firstAsk(a, qBy, snap);
   const band = (
     <ConclusionBand
-      label={<span className="nb-l1t">{stale && syncedAt ? `${hhmm(syncedAt)} 时` : '现在'}</span>}
+      label={<span className="nb-l1t">{stale && syncedAt ? `${shortWhen(syncedAt)} 时` : '现在'}</span>}
       n={n}
       words={wordsNode ?? words}
       breathe={breathe}

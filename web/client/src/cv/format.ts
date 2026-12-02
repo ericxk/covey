@@ -30,18 +30,35 @@ export function fmtTok(n: number | null | undefined): string {
   return String(Math.round(n));
 }
 
+const SH = 'Asia/Shanghai';
+// 格式器建一次反复用：对话里几百条消息各要一次日期和时刻，每次 toLocale…String 都要现建一个
+const HM = new Intl.DateTimeFormat('zh-CN', { timeZone: SH, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const MD = new Intl.DateTimeFormat('zh-CN', { timeZone: SH, month: '2-digit', day: '2-digit' });
+const DAY = new Intl.DateTimeFormat('en-CA', { timeZone: SH, year: 'numeric', month: '2-digit', day: '2-digit' });
+const part = (f: Intl.DateTimeFormat, d: Date, type: string): string => f.formatToParts(d).find((x) => x.type === type)?.value ?? '';
+
+/** 只写时刻（14:05）。只给同一天里的刻度、起止的后半段这类日期不会错的地方用；单独一个时间用 shortWhen */
 export const hhmm = (sec: number | null | undefined): string => {
   if (!sec) return '';
-  return new Date(sec * 1000).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai' });
+  const d = new Date(sec * 1000);
+  return `${part(HM, d, 'hour')}:${part(HM, d, 'minute')}`;
+};
+
+/** 上海的月-日（12-03） */
+export const mmdd = (sec: number): string => {
+  const d = new Date(sec * 1000);
+  return `${part(MD, d, 'month')}-${part(MD, d, 'day')}`;
 };
 
 const nowSec = (): number => Date.now() / 1000;
 
-/** 今天写 23:10，不是今天写 11-17 23:10（docs/ui.md 第 7 节） */
+/** 上海的哪一天（2026-12-03），比是不是同一天用：只比月-日会把去年的今天当成今天 */
+export const dayKey = (sec: number): string => DAY.format(new Date(sec * 1000));
+
+/** 今天写 23:10，不是今天写 11-17 23:10（docs/ui.md 第 7 节）；日子按上海算 */
 export function shortWhen(sec: number | null | undefined, now: number = nowSec()): string {
   if (!sec) return '';
-  const day = (x: number): string => new Date(x * 1000).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit' }).replace(/\//gu, '-');
-  return day(sec) === day(now) ? hhmm(sec) : `${day(sec)} ${hhmm(sec)}`;
+  return dayKey(sec) === dayKey(now) ? hhmm(sec) : `${mmdd(sec)} ${hhmm(sec)}`;
 }
 
 /** 网页超过这么久没收到 Covey 的同步，就说“N 分钟没同步”（docs/ui.md 第 7 节：3 分钟，灰字，不用橙色） */

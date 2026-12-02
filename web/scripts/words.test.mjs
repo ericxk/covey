@@ -156,3 +156,49 @@ test('“等你 · 要你定”带子的两行：一道题不写题数，几道�
     { label: '等你 · 要你定（共 3 题）', head: '合进 master 吗？' });
   assert.equal(T.askBand({ questions: [{ question: '' }] }).head, '在等你的回答');
 });
+
+/* ---------- T1215：时间不是今天的要带月-日 ---------- */
+const sh = (s) => Date.parse(`${s}+08:00`) / 1000;
+test('shortWhen：今天只写时刻；昨天、过了零点、去年的今天都带月-日；按上海算，零点是 00 不是 24', () => {
+  const now = sh('2026-12-03T01:22:00');
+  assert.equal(F.shortWhen(sh('2026-12-03T00:05:00'), now), '00:05');
+  assert.equal(F.shortWhen(sh('2026-12-02T23:59:00'), now), '12-02 23:59');
+  assert.equal(F.shortWhen(sh('2026-11-28T09:30:00'), now), '11-28 09:30');
+  assert.equal(F.shortWhen(sh('2025-12-03T01:00:00'), now), '12-03 01:00');
+  // 上海 12-03 07:30 是 UTC 12-02 23:30：日子按上海算
+  assert.equal(F.shortWhen(sh('2026-12-03T07:30:00'), now), '07:30');
+  assert.equal(F.shortWhen(0, now), '');
+  assert.equal(F.shortWhen(null, now), '');
+  assert.equal(F.hhmm(sh('2026-12-03T00:05:00')), '00:05');
+  assert.equal(F.mmdd(sh('2026-01-09T12:00:00')), '01-09');
+});
+
+test('单独显示的时间都走 shortWhen：只写时分的 hhmm 只留给同一天里的刻度和起止', () => {
+  // 主人 12-03 反馈：网页工作台只显示几点几分，不显示几月几号（对话、轮次、看板、右栏、大厅都是）
+  const ALLOWED = new Set(['format.ts', 'reportView.ts', 'ProjectReport.tsx']);
+  const bad = [];
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.tsx?$/u.test(e.name) && !ALLOWED.has(e.name) && /\bhhmm\(/u.test(readFileSync(p, 'utf8'))) bad.push(p.slice(CV.length + 1));
+    }
+  };
+  walk(CV);
+  assert.deepEqual(bad, []);
+  // 专项报告里只写时刻的只剩：起止的后半段（同一天时）、“现在 HH:MM”、刻度（tickLabels 管跨天）
+  const rep = readFileSync(join(CV, 'ProjectReport.tsx'), 'utf8');
+  assert.equal((rep.match(/\bhhmm\(/gu) ?? []).length, 2);
+  assert.match(rep, /现在 \{hhmm\(now\)\}/u);
+});
+
+test('专项时间轴刻度：都在今天只写钟点；跨天时第一个和换天的刻度带月-日；一格一天只写月-日', async () => {
+  const { tickLabels } = await import('../client/src/cv/reportView.ts');
+  const now = sh('2026-12-03T10:00:00');
+  assert.deepEqual(tickLabels([sh('2026-12-03T06:00:00'), sh('2026-12-03T09:00:00')], now), ['06:00', '09:00']);
+  assert.deepEqual(
+    tickLabels([sh('2026-12-02T18:00:00'), sh('2026-12-02T21:00:00'), sh('2026-12-03T00:00:00'), sh('2026-12-03T03:00:00')], now),
+    ['12-02 18:00', '21:00', '12-03 00:00', '03:00'],
+  );
+  assert.deepEqual(tickLabels([sh('2026-12-01T08:00:00'), sh('2026-12-02T08:00:00')], now), ['12-01', '12-02']);
+});

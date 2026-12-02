@@ -6,7 +6,7 @@ import { DONE, CANCELLED, TOPIC, stoppable } from '@shared/collab';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { Md } from './Md';
 import { type ToneKey } from './lib';
-import { hhmm } from './format';
+import { shortWhen } from './format';
 import { Pill } from './ui';
 import { askLines, collabHead, collabHref, mentionInfo, participantOf, nameOf, type AskLine, type QuoteRef, type Receipt } from './collab';
 import { Who } from './RoomBits';
@@ -85,7 +85,7 @@ const AskRow: React.FC<{
               {reply.topic_key ? (
                 <Link to={turnHref(reply.topic_key, reply.seq, snap, butler)}>出处 {nameOf(reply.topic_key, snap, butler)}{reply.seq ? ` 第 ${reply.seq} 轮` : ''}</Link>
               ) : null}
-              {reply.at ? <span>核查于 {hhmm(reply.at)}</span> : null}
+              {reply.at ? <span>核查于 {shortWhen(reply.at)}</span> : null}
             </div>
           ) : null}
         </div>

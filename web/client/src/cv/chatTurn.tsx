@@ -9,7 +9,7 @@ import { QuoteButton } from './RoomBits';
 import { Waterfall } from './Waterfall';
 import { Dot, Pill, useTick } from './ui';
 import { ctxLimitOk, turnStats } from './lib';
-import { fmtDur, fmtTok, fmtWindow, hhmm } from './format';
+import { fmtDur, fmtTok, fmtWindow, shortWhen } from './format';
 import { isAnswerBody, saidLabel, shownText } from './topicText';
 import { Notes, StartedChips } from './turnBits';
 import { STOPPING_WORD } from './opWords';
@@ -87,7 +87,7 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
         )}
       </div>
       <span className="tm">
-        {hhmm(o.started_at)}
+        {shortWhen(o.started_at)}
         {route ? <span className="rm-route"> {route}</span> : null}
       </span>
       {imgs?.length ? <SentImages images={imgs} /> : null}
@@ -156,7 +156,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       <div className="who">
         {avatar ?? <span className="avc">{who.slice(0, 1)}</span>}
         <b>{who}</b>
-        <span>{hhmm(turn.ended_at || turn.started_at)}</span>
+        <span>{shortWhen(turn.ended_at || turn.started_at)}</span>
         {live ? <Pill tone="running" /> : null}
         {onQuote && !live ? <QuoteButton onClick={onQuote} /> : null}
       </div>

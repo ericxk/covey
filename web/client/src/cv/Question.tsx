@@ -4,7 +4,7 @@ import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import type { OutboxView, QuestionItem, QuestionOption, QuestionView } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { useSendOutbox, useTrackedOp } from './sendOp';
-import { errorText } from './format';
+import { errorText, shortWhen } from './format';
 import { BREAK_KEY, SEND_KEY } from './composerText';
 import { opWords } from './opWords';
 import { answerAct, priorAnswer } from './opTrack';
@@ -265,11 +265,8 @@ const SKIP_LABEL = '不回答此题';
 const OWN_LABEL = '都不合适，自己写';
 const ASIDE_TIP = '暂不处理这组问题，将从待办移除；下一轮开始前可随时撤销';
 
-const hm = (at: number | null | undefined): string => {
-  if (!at) return '';
-  const d = new Date(at * 1000);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} `;
-};
+/** 暂不处理的时刻，后面带一个空格接正文；不是今天的带月-日 */
+const hm = (at: number | null | undefined): string => (at ? `${shortWhen(at)} ` : '');
 
 /** 选项下面那一行小按钮：都不合适自己写、不回答此题（比选项次要，选中时和选项一样描边） */
 const Lesser: React.FC<{ on: boolean; label: string; disabled: boolean; onClick: () => void }> = ({ on, label, disabled, onClick }) => (

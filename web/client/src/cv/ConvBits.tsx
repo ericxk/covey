@@ -3,7 +3,7 @@ import { Paperclip } from 'lucide-react';
 import type { OutboxView, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useTrackedOp } from './sendOp';
 import { keepLocalImages, localImagesOf, removePending, useDraft, usePending, type LocalImage, type Pending, type PendingFile } from '@client/src/lib/conv-store';
-import { ageMs, fmtWindow, hhmm } from './format';
+import { ageMs, fmtWindow, shortWhen } from './format';
 import { Md } from './Md';
 import { QuestionPanel, type QuestionForm } from './Question';
 import { bubbleWords } from './opWords';
@@ -148,7 +148,7 @@ export function chatMarks(groups: Group[]): Mark[] {
         seq: o.seq,
         title: said || (o.images?.length ? '（图片）' : '（空）'),
         body: reply,
-        meta: `${by ? `${saidLabel(o, !!o.answers?.length)} · ` : ''}${hhmm(o.started_at)}`,
+        meta: `${by ? `${saidLabel(o, !!o.answers?.length)} · ` : ''}${shortWhen(o.started_at)}`,
         quiet: by,
       });
     }

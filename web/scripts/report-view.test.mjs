@@ -1,4 +1,4 @@
-// 专项报告页（T533 方案 A）的数据：node --test scripts/report-view.test.mjs
+// 专项报告页（T533 方案 A）的数据：npm run test:report
 // 轮次起止往回推、连着几轮合成一段、时间轴分组、预计 vs 实际的结论。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

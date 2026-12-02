@@ -5,8 +5,8 @@ import type { ReportResponse, SnapshotProject, SnapshotTopic } from '@shared/api
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { metrics, type ProjectMetrics } from './projectData';
 import { buildReport, ticks, type Lane, type Plan, type ReportModel, type Round } from './reportData';
-import { DONE_SHOWN, WAIT_LABEL, defaultWindow, groupLanes, lastAt, planSummary, segments, windows, type Overrun, type PlanSummary, type Seg, type Window } from './reportView';
-import { fmtDur, fmtTok, hhmm } from './format';
+import { DONE_SHOWN, WAIT_LABEL, defaultWindow, groupLanes, lastAt, planSummary, segments, tickLabels, windows, type Overrun, type PlanSummary, type Seg, type Window } from './reportView';
+import { dayKey, fmtDur, fmtTok, hhmm, shortWhen } from './format';
 import { retroOf, waited, type Retro } from './briefOne';
 
 const GREY = '#6f7a99';
@@ -16,12 +16,10 @@ const short = (sec: number): string => {
   const m: number = Math.max(0, Math.round(sec / 60));
   return m < 60 ? `${m}分` : `${Math.floor(m / 60)}时${String(m % 60).padStart(2, '0')}分`;
 };
-/** 时间轴上的时刻：今天只写钟点，别的日子带日期 */
-const when = (v: number, now: number): string => {
-  const a = new Date(v * 1000);
-  const b = new Date(now * 1000);
-  return a.toDateString() === b.toDateString() ? hhmm(v) : `${a.getMonth() + 1}/${a.getDate()} ${hhmm(v)}`;
-};
+/** 时间轴上的时刻：今天只写钟点，别的日子带日期（按上海算，和别处同一个写法） */
+const when = (v: number, now: number): string => shortWhen(v, now);
+/** 一段的结束：和开始同一天只写钟点，跨了天照 when 写 */
+const until = (s: number, e: number, now: number): string => (dayKey(s) === dayKey(e) ? hhmm(e) : when(e, now));
 
 /** 一行：话题名 | 段、等你的细线、做完的勾 | 几轮 · 用时 · 等你 */
 const LaneRow: React.FC<{ l: Lane; w: Window; now: number; desktop: boolean; onOpen: (key: string) => void }> = ({ l, w, now, desktop, onOpen }) => {
@@ -45,7 +43,7 @@ const LaneRow: React.FC<{ l: Lane; w: Window; now: number; desktop: boolean; onO
           const a: number = pct(g.s);
           const b: number = pct(g.e);
           return (
-            <i key={i} className={`rtl-bar${g.live ? ' live' : g.failed ? ' fail' : ''}`} style={{ left: `${a}%`, width: `${Math.max(b - a, 0.5)}%` }} title={`${g.k} 轮 · ${when(g.s, now)}–${g.live ? '现在' : hhmm(g.e)}${g.failed ? ' · 停住了' : ''}`}>
+            <i key={i} className={`rtl-bar${g.live ? ' live' : g.failed ? ' fail' : ''}`} style={{ left: `${a}%`, width: `${Math.max(b - a, 0.5)}%` }} title={`${g.k} 轮 · ${when(g.s, now)}–${g.live ? '现在' : until(g.s, g.e, now)}${g.failed ? ' · 停住了' : ''}`}>
               {desktop && g.k >= 3 && b - a > 2.5 ? <span className="k">{g.k} 轮</span> : null}
             </i>
           );
@@ -62,7 +60,7 @@ const LaneRow: React.FC<{ l: Lane; w: Window; now: number; desktop: boolean; onO
           );
         })}
         {doneAt && doneAt >= w.w0 && doneAt <= w.w1 ? <i className="rtl-ok" style={{ left: `${pct(doneAt)}%` }} title={`${when(doneAt, now)} 做完`}>✓</i> : null}
-        {l.due && l.due <= w.w1 + 3600 ? <i className="rtl-due" style={{ left: `${pct(Math.min(l.due, w.w1))}%` }} title={`预计 ${hhmm(l.due)} 做完`} /> : null}
+        {l.due && l.due <= w.w1 + 3600 ? <i className="rtl-due" style={{ left: `${pct(Math.min(l.due, w.w1))}%` }} title={`预计 ${shortWhen(l.due, now)} 做完`} /> : null}
       </div>
       {desktop ? (
         <div className="rtl-sm">
@@ -105,6 +103,8 @@ const Timeline: React.FC<{ model: ReportModel; lead: Lane | undefined; now: numb
   };
   const toggle = (k: string): void => setOpen((o) => ({ ...o, [k]: !o[k] }));
   const nowIn: boolean = now >= w.w0 && now <= w.w1 + 60;
+  const axis: number[] = ticks(w.w0, w.w1);
+  const axisText: string[] = tickLabels(axis, now);
   const row = (l: Lane) => <LaneRow key={l.key} l={l} w={w} now={now} desktop={desktop} onOpen={onOpen} />;
   const tn = (ls: Lane[]): string => ls.map((l: Lane) => l.label).join('、');
   return (
@@ -125,8 +125,8 @@ const Timeline: React.FC<{ model: ReportModel; lead: Lane | undefined; now: numb
       </div>
       <div className="rtl-body">
         <div className="rtl-ax">
-          {ticks(w.w0, w.w1).map((v: number) => (
-            <span key={v} style={{ left: `${pct(v)}%` }}>{hhmm(v)}</span>
+          {axis.map((v: number, i: number) => (
+            <span key={v} style={{ left: `${pct(v)}%` }}>{axisText[i]}</span>
           ))}
           {nowIn ? <span className="nowt" style={{ left: `${pct(now)}%`, transform: pct(now) > 85 ? 'translateX(-100%)' : undefined }}>现在 {hhmm(now)}</span> : null}
         </div>
@@ -289,7 +289,7 @@ const TokenTable: React.FC<{ model: ReportModel; desktop: boolean; overs: Set<st
                         const u = r.turn.usage;
                         return (
                           <tr key={`${lane.key}:${r.turn.seq}`} className="sub">
-                            <td><div className="nm"><span className="t3">第 {r.n} 轮 · {hhmm(r.s)}</span><span className="t3 io">输入 {u?.input ? fmtTok(u.input) : '—'} · 输出 {u?.output ? fmtTok(u.output) : '—'}</span></div></td>
+                            <td><div className="nm"><span className="t3">第 {r.n} 轮 · {shortWhen(r.s)}</span><span className="t3 io">输入 {u?.input ? fmtTok(u.input) : '—'} · 输出 {u?.output ? fmtTok(u.output) : '—'}</span></div></td>
                             <td className="r mono t2">{r.seconds ? mins(r.seconds) : r.live ? '在跑' : '—'}</td>
                             <td className="r mono">{roundTok(r) ? fmtTok(roundTok(r)) : '—'}</td>
                             {desktop ? <td /> : null}

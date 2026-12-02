@@ -5,7 +5,7 @@ import type { UsageDetailDay, UsageDetailResponse, UsageResponse } from '@shared
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useUsage, useUsageDetail } from '@client/src/hooks/use-workbench';
 import { pref, setPref } from './lib';
-import { fmtTok, hhmm } from './format';
+import { fmtTok, shortWhen } from './format';
 import { UsageBars } from './UsageBars';
 import { cachePct, dayWords, mmdd, perDay, tokText, weekWord, weekdayOf, xTicks } from './usageData';
 import {
@@ -219,7 +219,7 @@ const Body: React.FC<{ d: UsageDetailResponse; detailed: boolean; u: UsageRespon
   const one: boolean = isOneDay(r);
   const ticks = new Set<number>(xTicks(shown, desktop ? 12 : 5));
   const m = METRICS.find((x) => x.key === metric) ?? METRICS[0];
-  const asOf: string = hhmm(d.at);
+  const asOf: string = shortWhen(d.at);
   const scope: string = `${r.from}~${r.to}`;
   return (
     <>
