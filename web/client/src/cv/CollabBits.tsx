@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronRight, CornerUpLeft, ExternalLink, Square } from 'lucide-react';
-import type { CollabEvidence, CollabView, SnapshotResponse, TurnView } from '@shared/api.interface';
+import type { CollabEvidence, CollabView, SnapshotResponse, TurnView, StopPayload } from '@shared/api.interface';
 import { DONE, CANCELLED, TOPIC, stoppable } from '@shared/collab';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { Md } from './Md';
@@ -13,7 +13,6 @@ import { Who } from './RoomBits';
 import { useSendAndWait } from './sendOp';
 import { STOPPING_WORD } from './opWords';
 import './collab.css';
-import type { StopPayload } from '@shared/api.interface';
 
 /* 协作往返（汇总方的话题页、大厅）和协助方的回执（协助方的话题页），包 E，docs/web.md 协作与三层记忆 */
 

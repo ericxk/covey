@@ -8,8 +8,7 @@
  * 第一次成功（断线重连）、离线满 10 分钟后网络恢复（online）、页面在后台待满 10 分钟又切回前台；另留 FULL_BACKSTOP_MS 的长兜底。
  * 单次失败按退避接着取增量（pollMs），不再整份重取。
  * 状态（上一次整份的时刻、待校准的原因、切到后台的时刻、失败的次数）由 hooks/use-workbench.ts 的模块变量拿着，这里只算。 */
-import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import type { SnapshotWire } from '@shared/api.interface';
+import type { SnapshotProject, SnapshotResponse, SnapshotTopic, SnapshotWire } from '@shared/api.interface';
 
 /**
  * 长兜底：没有别的理由时，距上一次整份满 30 分钟也取一次整份。增量靠服务端按 _updated_at 找变过的话题，照不到的边角

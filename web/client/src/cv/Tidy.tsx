@@ -2,7 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronUp, Sparkles } from 'lucide-react';
-import type { SnapshotProject } from '@shared/api.interface';
+import type { SnapshotProject, TidyDecidePayload } from '@shared/api.interface';
 import { newOpId, useSnapshot, useTidy } from '@client/src/hooks/use-workbench';
 import { errorText } from './format';
 import { pref, setPref } from './lib';
@@ -13,7 +13,6 @@ import {
   wantsSettings, TIDY_SHOW_ALL, TIDY_WORD, type TidyChoice, type TidyLastRun, type TidyLook, type TidyProposal, type TidyTopic,
 } from './tidyData';
 import './tidy.css';
-import type { TidyDecidePayload } from '@shared/api.interface';
 
 /** 点「知道了」时全部建议的样子（tidyData.ts remember）；点收起时要你定的是哪几条（tidyData.ts startOpen） */
 const GONE_PREF = 'tidy.gone';

@@ -2,13 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Check, Info, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { HomeCheck, SettingsHomePage, SettingsResponse } from '@shared/api.interface';
+import type { HomeCheck, SettingsHomePage, SettingsResponse, SettingsOp, HomeCheckPayload, HomeConfigPayload, HomeSetPayload } from '@shared/api.interface';
 import { newOpId, SETTINGS_KEY } from '@client/src/hooks/use-workbench';
 import { sendOp, type OpResult } from './sendOp';
 import { opWords } from './opWords';
 import { useTick } from './ui';
 import * as W from './workspace';
-import type { SettingsOp, HomeCheckPayload, HomeConfigPayload, HomeSetPayload } from '@shared/api.interface';
 
 /* 「更改主目录」抽屉（B2，DESIGN 3.2，样张 s2、s2b）：电脑上右侧 520px，手机上从底部弹出、高 92%。
    停笔 400ms 发一次 home_check（只读：Covey 在父目录写个探针再删），结果在设置快照 home.switch（state checked）里，逐条绿勾、红叉、蓝色说明；

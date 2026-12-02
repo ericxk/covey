@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import type { UpgradeChange, UpgradeData } from '@shared/api.interface';
+import type { UpgradeChange, UpgradeData, UpgradePayload } from '@shared/api.interface';
 import { newOpId, useUpgrade } from '@client/src/hooks/use-workbench';
 import { clock, shortTime } from './format';
 import { useOutboxOp, type OutboxOp } from './sendOp';
@@ -20,7 +20,6 @@ import {
   webLine,
 } from './upgrade';
 import './upgrade.css';
-import type { UpgradePayload } from '@shared/api.interface';
 
 /* 设置页「更新」页签（数据约定 v39）：现网和最新的版本、更新内容、网页会不会跟着更新；「全部更新」把机器人和网页一起换成新版，
  * 「检查更新」叫 Covey 马上查一次。两颗按钮都发 upgrade 操作，按钮锁到回执（useOutboxOp），之后的进度看条目的 running、last。

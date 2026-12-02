@@ -1,12 +1,11 @@
 /** 记忆的「不对」：撤销这一轮刚记下的那一条（T1171 从 V34Bits.tsx 拆出）。 */
 import React from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import type { RoomResponse, TurnsResponse, TurnView } from '@shared/api.interface';
+import type { RoomResponse, TurnsResponse, TurnView, MemoryUndoPayload } from '@shared/api.interface';
 import { newOpId, ROOM_KEY, turnsKey, useWebOps } from '@client/src/hooks/use-workbench';
 import { useOutboxOp, type OpResult } from './sendOp';
 import { canDo } from './webOps';
 import './webops.css';
-import type { MemoryUndoPayload } from '@shared/api.interface';
 
 /** 撤销办好后，把这一轮那条记忆在页面缓存里改成已撤销（Covey 已改了任务记录、推了这一轮；对话按 seq 增量取，做完的轮次不会再取到）。
  * 先停掉在路上的那次取数，免得它拿改之前的缓存合并回来盖掉 */

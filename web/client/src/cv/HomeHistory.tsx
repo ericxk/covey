@@ -1,12 +1,11 @@
 /** 主目录文件的历史版本和对比（左右并排、上下合一）（从 HomeDoc.tsx 搬出来，T1171）。 */
 import React, { useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { HomeFile, HomeFiles, HomeShot } from '@shared/api.interface';
+import type { HomeFile, HomeFiles, HomeShot, SettingsOp, HomeSnapshotPeekPayload, HomeFileRestorePayload } from '@shared/api.interface';
 import { plainReceipt } from './opWords';
 import * as H from './homeDoc';
 import * as W from './workspace';
 import { homeOp, failWords } from './homeOps';
-import type { SettingsOp, HomeSnapshotPeekPayload, HomeFileRestorePayload } from '@shared/api.interface';
 
 /* ---------- 对比 ---------- */
 export const SideBySide: React.FC<{ left: string; right: string; leftTitle: string; rightTitle: string }> = ({ left, right, leftTitle, rightTitle }) => {

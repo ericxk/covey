@@ -9,7 +9,7 @@ import { Placeholder } from '@tiptap/extensions';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { NodeSelection } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
-import type { HomeFiles, HomeFilesResponse, MemoryReviewItem, SettingsHomePage } from '@shared/api.interface';
+import type { HomeFiles, HomeFilesResponse, MemoryReviewItem, SettingsHomePage, SettingsOp, HomeFileSavePayload } from '@shared/api.interface';
 import { fetchHomeFiles } from '@client/src/api/workbench';
 import { HOME_FILES_KEY } from '@client/src/hooks/use-workbench';
 import { Md } from './Md';
@@ -19,7 +19,6 @@ import * as W from './workspace';
 import { homeOp, failWords } from './homeOps';
 import { SideBySide, HistoryPanel } from './HomeHistory';
 import { EnvCard } from './EnvCard';
-import type { SettingsOp, HomeFileSavePayload } from '@shared/api.interface';
 
 /* 工作空间里「主目录的 AGENTS.md」一块（B2，DESIGN 3.3）：顶上是 AGENTS.md 建议（待审核 type env），下面是整份文件的文档块编辑器。
    编辑器复用记忆画布的 TipTap 栈（StarterKit + Markdown）：标题、段落、列表、行内代码、代码块，悬停时左边出把手拖动整块，回车新起一块，

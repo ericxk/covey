@@ -4,8 +4,7 @@
  *   switch 打开同页的换配置，feishu 只有飞书能做（管家、负责人的换个模型）；
  * - 排着自动重试时只给“现在重试”“停止自动重试”和别的，都不做主按钮，免得和排好的那次并排再开一轮。
  * 纯函数，单测在 scripts/recover.test.mjs。 */
-import type { FailureAction, FailureButton, FailureHow, RecoverAction, TurnAutoRetry, TurnFailure } from '@shared/api.interface';
-import type { RecoverPayload } from '@shared/api.interface';
+import type { FailureAction, FailureButton, FailureHow, RecoverAction, TurnAutoRetry, TurnFailure, RecoverPayload } from '@shared/api.interface';
 
 /** 按钮的默认叫法（covey core/failure.py LABELS，docs/ui.md 第 6 节）：旧数据没有 labels 时用 */
 export const BUTTON_LABEL: Record<FailureButton, string> = {

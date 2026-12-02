@@ -1,12 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import type { OutboxView, SnapshotTopic, TurnView } from '@shared/api.interface';
+import type { OutboxView, SnapshotTopic, TurnView, StopPayload } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { useSendOutbox, useTrackedOp } from './sendOp';
 import { errorText } from './format';
 import { opWords } from './opWords';
-import type { StopPayload } from '@shared/api.interface';
-
 
 /**
  * 停止按钮（从 Conversation.tsx 搬出来，T1171）：点了就写“正在停…”并禁用，直到话题不在跑、停止失败或等满了没回音。

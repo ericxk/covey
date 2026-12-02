@@ -3,7 +3,19 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { Copy, Folder, History, Plus } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import type {
-  HomeFiles, MemoryGlobalData, MemoryIndex, MemoryReviewItem, SettingsHomePage, SettingsNodesPage, SettingsReposPage, SnapshotTopic,
+  HomeFiles,
+  MemoryGlobalData,
+  MemoryIndex,
+  MemoryReviewItem,
+  SettingsHomePage,
+  SettingsNodesPage,
+  SettingsReposPage,
+  SnapshotTopic,
+  SettingsOp,
+  HomeSetPayload,
+  HomeSwitchCancelPayload,
+  HomeFileSavePayload,
+  RepoRulesPeekPayload,
 } from '@shared/api.interface';
 import { HOME_FILES_KEY, SETTINGS_KEY, useMemoryKeys, useMemoryMode, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { Receipt, useSettingsOps, type Ops, type Phase } from './settingsOps';
@@ -23,7 +35,6 @@ import './settings.css';
 import './repos.css';
 import './memorycenter.css';
 import './workspace.css';
-import type { SettingsOp, HomeSetPayload, HomeSwitchCancelPayload, HomeFileSavePayload, RepoRulesPeekPayload } from '@shared/api.interface';
 
 /* 设置左侧目录里的「工作空间」（/settings/workspace，B1 拆出来，B2 照定稿样张 s1、s2、s2b 建成整页，DESIGN 3.1–3.6）：
    页首一句说明 → 换主目录的状态横幅（v54 home.switch）→ 这一轮会带什么（v57，管家 / 负责人 / 话题各约多少字，展开分层，RoleRules.tsx）→
