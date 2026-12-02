@@ -1,11 +1,12 @@
-/* 数据约定 v4 的可选字段：话题要点 gist、进度 progress、问题卡的回答 answers、没做成的一轮 failure。
- * Covey 推来的是 jsonb，形状不对就当没有（返回 undefined），页面拿不到就不画那一块。 */
+/* 读取时的整形：Covey 推来的 jsonb 里各个可选字段（v4 起陆续加的：话题要点 gist、进度 progress、问题卡的回答 answers、
+ * 没做成的一轮 failure，到配置、回看、代发草稿、完成标准、交付、会话体检、专项的检查表、动作、缺口、里程碑……），
+ * 只留认得的字段、按上限截断，形状不对就当没有（返回 undefined），页面拿不到就不画那一块。
+ * 发件 payload 的形状校验不在这里，在 workbench.outbox-check.ts。 */
 import {
   ACTION_STATES,
   CHECKLIST_STATES,
   FAILURE_ACTIONS,
   FAILURE_HOWS,
-  RECOVER_ACTIONS,
   type ActionStoredState,
   type BriefAction,
   type ChecklistItem,
@@ -31,10 +32,7 @@ import {
   type TurnAutoRetry,
   type TurnFailure,
 } from '@shared/api.interface';
-import { obj, str } from './workbench.util';
-
-const isObj = (v: unknown): boolean => !!v && typeof v === 'object' && !Array.isArray(v);
-const finite = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+import { finite, isObj, obj, str } from './workbench.util';
 
 export function gistOf(v: unknown): TopicGist | undefined {
   if (!isObj(v)) return undefined;
@@ -195,18 +193,6 @@ export function configOf(v: unknown): TopicConfig | undefined {
   };
 }
 
-/** v33：recover 操作的形状（没成功的一轮上的按钮：检查并继续、现在重试、看原因、拆小再试、停止自动重试）：
- * 要 topic_key、不带 project_key，payload 只有 job_id（任务号，数字或数字串）和 action。能不能做由 Covey 按记录定，这里只挡形状不对的。
- * 对就返回规整后的任务号，不对返回原因（400 的消息） */
-export function recoverShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { job_id: string } | { error: string } {
-  if (!topicKey || projectKey) return { error: 'recover 要 topic_key、不带 project_key' };
-  if (Object.keys(payload).some((k: string) => k !== 'job_id' && k !== 'action')) return { error: 'recover 只有 job_id 和 action' };
-  const job: string = typeof payload.job_id === 'number' && Number.isInteger(payload.job_id) ? String(payload.job_id) : str(payload.job_id).trim();
-  if (!/^\d{1,12}$/u.test(job)) return { error: 'recover 要任务号 job_id' };
-  if (!(RECOVER_ACTIONS as readonly string[]).includes(str(payload.action))) return { error: 'recover 的 action 不合法' };
-  return { job_id: job };
-}
-
 /* ---- v34：到点回来看、代发草稿、完成标准与改动；形状不对就当没有 ---- */
 const clip = (v: unknown, n: number): string => Array.from(str(v).trim()).slice(0, n).join('');
 
@@ -292,33 +278,6 @@ export function deliveryOf(v: unknown): TurnDelivery | undefined {
   if (deployed) out.deployed = deployed;
   if (verified) out.verified = verified;
   return Object.keys(out).length ? out : undefined;
-}
-
-/** v34：专项的收尾、停止（同飞书专项卡、停住卡上的按钮）：要 project_key、不带 topic_key，payload 是空的 */
-export function projectOpShape(kind: string, payload: Record<string, unknown>, topicKey: string, projectKey: string): string | null {
-  if (!projectKey || topicKey) return `${kind} 要 project_key、不带 topic_key`;
-  if (Object.keys(payload).some((k: string) => k !== 'project_key')) return `${kind} 的 payload 要是空的`;
-  return null;
-}
-
-/** v34：撤销刚记下的一条记忆（同答案卡上的「不对」）：要 topic_key，payload 是 job_id（任务号）和 entry_id */
-export function memoryUndoShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { job_id: string; entry_id: string } | { error: string } {
-  if (!topicKey || projectKey) return { error: 'memory_undo 要 topic_key、不带 project_key' };
-  if (Object.keys(payload).some((k: string) => k !== 'job_id' && k !== 'entry_id')) return { error: 'memory_undo 只有 job_id 和 entry_id' };
-  const job: string = typeof payload.job_id === 'number' && Number.isInteger(payload.job_id) ? String(payload.job_id) : str(payload.job_id).trim();
-  if (!/^\d{1,12}$/u.test(job)) return { error: 'memory_undo 要任务号 job_id' };
-  const entry: string = str(payload.entry_id).trim();
-  if (!/^[A-Za-z0-9_.:-]{1,64}$/u.test(entry)) return { error: 'memory_undo 要 entry_id' };
-  return { job_id: job, entry_id: entry };
-}
-
-/** v35：取消一条定时回看：要 topic_key、不带 project_key，payload 只有 set_at（正数秒，Covey 核对是同一条才取消） */
-export function revisitCancelShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { set_at: number } | { error: string } {
-  if (!topicKey || projectKey) return { error: 'revisit_cancel 要 topic_key、不带 project_key' };
-  if (Object.keys(payload).some((k: string) => k !== 'set_at')) return { error: 'revisit_cancel 只有 set_at' };
-  const at: number | undefined = finite(payload.set_at);
-  if (at === undefined || at <= 0) return { error: 'revisit_cancel 要预约时刻 set_at' };
-  return { set_at: at };
 }
 
 /** v34：Covey 算好的要你处理 {waiting, stopped, stuck}（settings 类条目 asks）：三个都是非负整数才认 */

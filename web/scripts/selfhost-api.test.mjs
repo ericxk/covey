@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
 import { createRequire } from 'node:module';
+import { CONTRACT_VERSION } from '../shared/api.interface.ts';
 
 const WEB = new URL('../', import.meta.url).pathname;
 const MAIN = join(WEB, 'dist-selfhost/server/selfhost/main.js');
@@ -130,7 +131,7 @@ test('开放接口：没有密钥、错密钥、格式不对都拒绝，对的�
   assert.equal((await fetch(`${base}/openapi/sync/inbox`, { headers: { authorization: KEY } })).status, 401);
   const ok = await open('inbox');
   assert.equal(ok.status, 200);
-  assert.deepEqual(await ok.json(), { items: [] });
+  assert.deepEqual(await ok.json(), { items: [], contract: CONTRACT_VERSION });
 });
 
 test('大小写换个写法也绕不过：/OPENAPI 照样要密钥，/API 照样要会话', async () => {
@@ -175,6 +176,8 @@ test('开放接口：推数据、取发件箱', async () => {
   const body = await res.json();
   assert.equal(body.upserted, 3);
   assert.equal(body.skipped, 0);
+  // 版本握手（T1165）：响应带这个网页的数据约定版本
+  assert.equal(body.contract, CONTRACT_VERSION);
 });
 
 test('页面接口：没登录 401；伪造平台身份头也是 401', async () => {
@@ -348,11 +351,12 @@ test('更快的取数（v38）：取件 wait 挂着等、快照 since 增量、�
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const items0 = (await (await open('inbox', { key: SECOND_KEY })).json());
   assert.equal('waited' in items0, false, '不带 wait 的响应没有 waited，旧 Covey 看到的和以前一样');
+  assert.equal(items0.contract, CONTRACT_VERSION, '取件的响应也带数据约定版本（T1165）');
   const after = Math.max(0, ...items0.items.map((i) => i.seq));
   // 没有新操作：挂到 wait 秒才回，带 waited: true
   const t0 = Date.now();
   const idle = await (await open(`inbox?after=${after}&wait=1`, { key: SECOND_KEY })).json();
-  assert.deepEqual(idle, { items: [], waited: true });
+  assert.deepEqual(idle, { items: [], waited: true, contract: CONTRACT_VERSION });
   assert.ok(Date.now() - t0 >= 900 && Date.now() - t0 < 2500, `挂了 ${Date.now() - t0} 毫秒`);
   // 挂着的时候页面发了一条：马上回来，不用等满
   const held = open(`inbox?after=${after}&wait=8`, { key: SECOND_KEY }).then((r) => r.json());
@@ -363,7 +367,7 @@ test('更快的取数（v38）：取件 wait 挂着等、快照 since 增量、�
   assert.ok(got.waited && got.items.some((i) => i.op_id === 'wait-1'), JSON.stringify(got));
   assert.ok(Date.now() - t1 < 1500, `发出后 ${Date.now() - t1} 毫秒才取到`);
   // wait 上限 10 秒、不是数就不等
-  assert.deepEqual(await (await open(`inbox?after=999999&wait=abc`, { key: SECOND_KEY })).json(), { items: [], waited: true });
+  assert.deepEqual(await (await open(`inbox?after=999999&wait=abc`, { key: SECOND_KEY })).json(), { items: [], waited: true, contract: CONTRACT_VERSION });
 
   // 快照：每次都带 cursor；since 是现在（什么都没变）时 topics 为空、keys 是全部话题
   const full = await (await api('/api/snapshot', { cookie })).json();
@@ -577,10 +581,12 @@ test('灵敏度（T1082）：K2 轮次分页、K3 大厅按时间线分页和 ET
   const notModified = await api('/api/room', { cookie, headers: { 'if-none-match': tag } });
   assert.equal(notModified.status, 304);
   assert.match(notModified.headers.get('server-timing') ?? '', /app;dur=/u);
-  // 统计、专项报告也走自己写出，形状不变
+  // 统计、专项报告也走自己写出；统计只回最近交付（T1165 去掉了页面不画的那些数）
   const stats = await api('/api/stats', { cookie });
   assert.equal(stats.status, 200);
-  assert.ok(Array.isArray((await stats.json()).activity));
+  const st = await stats.json();
+  assert.deepEqual(Object.keys(st), ['deliveries']);
+  assert.ok(Array.isArray(st.deliveries.items));
   const report = await api('/api/projects/p1/report', { cookie });
   assert.equal(report.status, 200);
   assert.ok(report.headers.get('etag'));

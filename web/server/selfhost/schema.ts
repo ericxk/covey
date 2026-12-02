@@ -27,7 +27,7 @@ export const SCHEMA: string[] = [
     role varchar(16) NOT NULL DEFAULT 'agent', status varchar(16) NOT NULL DEFAULT 'done', body text NOT NULL DEFAULT '',
     rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at ${TS}, _updated_at ${TS})`,
   'CREATE INDEX IF NOT EXISTS idx_turns_topic_key ON turns(topic_key, seq)',
-  // 快照增量找变过的轮次；大厅里发到私聊的话题结论（部分索引，条件和 workbench.query.service.ts 的 RELAYED 一样，T1082）
+  // 快照增量找变过的轮次；大厅里发到私聊的话题结论（部分索引，条件和 workbench.room.ts 的 RELAYED 一样，T1082）
   'CREATE INDEX IF NOT EXISTS idx_turns_touched ON turns(_updated_at)',
   "CREATE INDEX IF NOT EXISTS idx_turns_relayed ON turns(((data->>'relayed_at')::double precision) DESC) WHERE jsonb_typeof(data->'relayed_at') = 'number'",
   `CREATE TABLE IF NOT EXISTS questions (

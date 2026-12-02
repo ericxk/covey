@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as R from '../client/src/cv/recover.ts';
 import * as T from '../client/src/cv/topicText.ts';
-import * as V from '../server/modules/workbench/workbench.v4.ts';
+import * as V from '../server/modules/workbench/workbench.shapes.ts';
+import * as C from '../server/modules/workbench/workbench.outbox-check.ts';
 import { OUTBOX_KINDS, RECOVER_ACTIONS } from '../shared/api.interface.ts';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
@@ -123,11 +124,11 @@ test('服务端：进度放行 slow_step 和 command（在等命令跑完、这�
 test('服务端：recover 是认得的操作，形状照 docs/web.md（topic_key、payload 只有 job_id 和 action）', () => {
   assert.ok(OUTBOX_KINDS.includes('recover'));
   assert.deepEqual([...RECOVER_ACTIONS], ['continue', 'retry', 'diagnose', 'split', 'stop_auto_retry']);
-  assert.deepEqual(V.recoverShape({ job_id: 22, action: 'continue' }, 't1', ''), { job_id: '22' });
-  assert.deepEqual(V.recoverShape({ job_id: '23', action: 'stop_auto_retry' }, 't1', ''), { job_id: '23' });
-  assert.match(V.recoverShape({ job_id: '1', action: 'continue' }, '', '').error, /topic_key/u);
-  assert.match(V.recoverShape({ job_id: '1', action: 'continue' }, 't1', 'p1').error, /project_key/u);
-  assert.match(V.recoverShape({ job_id: 'x', action: 'continue' }, 't1', '').error, /job_id/u);
-  assert.match(V.recoverShape({ job_id: '1', action: 'switch_model' }, 't1', '').error, /action/u);
-  assert.match(V.recoverShape({ job_id: '1', action: 'retry', text: '继续' }, 't1', '').error, /只有/u);
+  assert.deepEqual(C.recoverShape({ job_id: 22, action: 'continue' }, 't1', ''), { job_id: '22' });
+  assert.deepEqual(C.recoverShape({ job_id: '23', action: 'stop_auto_retry' }, 't1', ''), { job_id: '23' });
+  assert.match(C.recoverShape({ job_id: '1', action: 'continue' }, '', '').error, /topic_key/u);
+  assert.match(C.recoverShape({ job_id: '1', action: 'continue' }, 't1', 'p1').error, /project_key/u);
+  assert.match(C.recoverShape({ job_id: 'x', action: 'continue' }, 't1', '').error, /job_id/u);
+  assert.match(C.recoverShape({ job_id: '1', action: 'switch_model' }, 't1', '').error, /action/u);
+  assert.match(C.recoverShape({ job_id: '1', action: 'retry', text: '继续' }, 't1', '').error, /只有/u);
 });

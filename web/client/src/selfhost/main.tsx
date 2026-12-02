@@ -1,31 +1,16 @@
-import React from 'react';
-import { createRoot } from 'react-dom/client';
-import { createPortal } from 'react-dom';
+// 自托管构建的入口（client/selfhost/index.html 引它）：垫片的 AppContainer、ErrorRender，路径从根起；里面的部分和挂载与妙搭共用（mountApp.tsx）
 import { BrowserRouter } from 'react-router-dom';
-import { ErrorBoundary } from 'react-error-boundary';
 
 import { AppContainer } from './AppContainer';
 import { ErrorRender } from './ErrorRender';
-import RoutesComponent from '../app.tsx';
 import './index.css';
-import { Toaster } from '@client/src/components/ui/sonner';
-import { primeBoot } from '@client/src/cv/snapCache';
-import { seedBootMeta } from '@client/src/hooks/use-workbench';
+import { AppBody, mountApp } from '../mountApp';
 
-const MainApp = () => (
+mountApp(
   // 同妙搭的入口（client/src/index.tsx）：导航不放进 startTransition，点了就提交新壳（T1081）
   <BrowserRouter basename="/" useTransitions={false}>
     <AppContainer defaultTheme="light">
-      <ErrorBoundary fallbackRender={({ error, resetErrorBoundary }) => <ErrorRender error={error as Error} resetErrorBoundary={resetErrorBoundary} />}>
-        <RoutesComponent />
-        {createPortal(<Toaster />, document.body)}
-      </ErrorBoundary>
+      <AppBody ErrorRender={ErrorRender} />
     </AppContainer>
-  </BrowserRouter>
+  </BrowserRouter>,
 );
-
-// 同妙搭的入口：先读本地快照（最多等 150 毫秒）再画
-void primeBoot().finally(() => {
-  seedBootMeta();
-  createRoot(document.getElementById('root')!).render(<MainApp />);
-});

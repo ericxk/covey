@@ -1,5 +1,5 @@
 import { Injectable, Inject, BadRequestException, HttpException, Logger } from '@nestjs/common';
-import type { PostgresJsDatabase } from '@lark-apaas/fullstack-nestjs-core';
+import type { Executes } from './workbench.guard';
 import { WB_DB } from './workbench.tokens';
 import { sql } from 'drizzle-orm';
 import {
@@ -73,7 +73,7 @@ export class WorkbenchSyncService {
    *  进程刚起来也算欠着（上一个进程可能死在写完数据、加一之前） */
   private pendingBump = true;
 
-  constructor(@Inject(WB_DB) private readonly db: PostgresJsDatabase) {}
+  constructor(@Inject(WB_DB) private readonly db: Executes) {}
 
   async upsert(body: SyncUpsertRequest): Promise<SyncUpsertResponse> {
     const items: SyncItem[] = arr<SyncItem>(body?.items);

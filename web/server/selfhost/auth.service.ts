@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
-import { DRIZZLE_DATABASE, type PostgresJsDatabase } from './platform-shim';
+import type { Executes } from '../modules/workbench/workbench.guard';
+import { DRIZZLE_DATABASE } from './platform-shim';
 import { asRows } from '../modules/workbench/workbench.util';
 import {
   LOGIN_TTL_MS,
@@ -54,7 +55,7 @@ export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   private readonly limiter = new LoginLimiter();
 
-  constructor(@Inject(DRIZZLE_DATABASE) private readonly db: PostgresJsDatabase) {}
+  constructor(@Inject(DRIZZLE_DATABASE) private readonly db: Executes) {}
 
   /** 发起登录：写 login_requests，并往发件箱写一条 login 操作，由 Covey 取走后给主人发确认卡 */
   async start(from: string, userAgent: string | undefined, now: number = Date.now()): Promise<LoginStarted> {

@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as V from '../client/src/cv/v34.ts';
 import * as P from '../client/src/cv/projectData.ts';
-import * as S from '../server/modules/workbench/workbench.v4.ts';
+import * as S from '../server/modules/workbench/workbench.shapes.ts';
+import * as C from '../server/modules/workbench/workbench.outbox-check.ts';
 import { OUTBOX_KINDS, SETTINGS_KEYS } from '../shared/api.interface.ts';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
@@ -81,9 +82,9 @@ test('后端推的定时回看：认 set_at 和 running，形状不对就当没�
   assert.deepEqual(S.revisitOf({ at: 1800000000, what: '看 CI' }), { at: 1800000000, what: '看 CI' });
   assert.deepEqual(S.revisitOf({ at: 1800000000, what: '', set_at: -1, running: 'yes' }), { at: 1800000000, what: '' });
   assert.equal(S.revisitOf({ at: 0, what: 'x' }), undefined);
-  assert.deepEqual(S.revisitCancelShape({ set_at: 1799999000.25 }, 'topic1', ''), { set_at: 1799999000.25 });
+  assert.deepEqual(C.revisitCancelShape({ set_at: 1799999000.25 }, 'topic1', ''), { set_at: 1799999000.25 });
   for (const [payload, topic, project] of [[{}, 'topic1', ''], [{ set_at: 'x' }, 'topic1', ''], [{ set_at: 5, extra: 1 }, 'topic1', ''], [{ set_at: 5 }, '', ''], [{ set_at: 5 }, 'topic1', 'p1'], [{ set_at: -3 }, 'topic1', '']]) {
-    assert.ok('error' in S.revisitCancelShape(payload, topic, project), JSON.stringify([payload, topic, project]));
+    assert.ok('error' in C.revisitCancelShape(payload, topic, project), JSON.stringify([payload, topic, project]));
   }
 });
 
@@ -126,11 +127,11 @@ test('服务端：到点回来看、代发草稿、完成标准、交付、要�
 });
 
 test('服务端：收尾、停止要 project_key、payload 空；不对要 topic_key、任务号和记忆编号', () => {
-  assert.equal(S.projectOpShape('project_stop', {}, '', 'p1'), null);
-  assert.match(S.projectOpShape('project_stop', {}, 't1', 'p1'), /project_key/u);
-  assert.match(S.projectOpShape('project_finish', { text: '收' }, '', 'p1'), /空的/u);
-  assert.deepEqual(S.memoryUndoShape({ job_id: 7, entry_id: 'e1' }, 't1', ''), { job_id: '7', entry_id: 'e1' });
-  assert.match(S.memoryUndoShape({ job_id: 'x', entry_id: 'e1' }, 't1', '').error, /job_id/u);
-  assert.match(S.memoryUndoShape({ job_id: '7', entry_id: 'a b' }, 't1', '').error, /entry_id/u);
-  assert.match(S.memoryUndoShape({ job_id: '7', entry_id: 'e1' }, '', 'p1').error, /topic_key/u);
+  assert.equal(C.projectOpShape('project_stop', {}, '', 'p1'), null);
+  assert.match(C.projectOpShape('project_stop', {}, 't1', 'p1'), /project_key/u);
+  assert.match(C.projectOpShape('project_finish', { text: '收' }, '', 'p1'), /空的/u);
+  assert.deepEqual(C.memoryUndoShape({ job_id: 7, entry_id: 'e1' }, 't1', ''), { job_id: '7', entry_id: 'e1' });
+  assert.match(C.memoryUndoShape({ job_id: 'x', entry_id: 'e1' }, 't1', '').error, /job_id/u);
+  assert.match(C.memoryUndoShape({ job_id: '7', entry_id: 'a b' }, 't1', '').error, /entry_id/u);
+  assert.match(C.memoryUndoShape({ job_id: '7', entry_id: 'e1' }, '', 'p1').error, /topic_key/u);
 });

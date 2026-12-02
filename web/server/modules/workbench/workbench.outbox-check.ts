@@ -1,0 +1,344 @@
+/**
+ * 页面发件的形状校验（POST /api/outbox 收下之前，workbench.outbox.ts）：按 kind 核 payload 和 topic_key、project_key，形状不对抛 400。
+ * 能不能做由 Covey 定（不行它回 failed），这里只挡形状不对的。纯函数，不碰库；单测在 scripts/recover.test.mjs、v34.test.mjs 等。
+ */
+import { BadRequestException } from '@nestjs/common';
+import { LAUNCH_RUN_MODES, PROXY_OPS, RECOVER_ACTIONS, SETTINGS_WHATS, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, type OutboxRequest, type SayFile } from '@shared/api.interface';
+import {
+  checkMemoryEdit, devicesSettingsError, homeSettingsError, launchReposError, reposSettingsError, roleRuleSettingsError,
+} from './workbench.memory-edit';
+import { quotaRefreshShape } from './workbench.quota';
+import { scheduleRemoveShape, scheduleSaveShape } from './workbench.schedules';
+import { upgradeShape } from './workbench.upgrade';
+import { arr, finite, num, obj, str } from './workbench.util';
+
+const UPLOAD_ID = /^[0-9a-f]{32}$/u;
+/** 话题、协作、记忆条目的 key：Covey 给的 id（十六进制哈希、web-<op_id> 之类），不含空白和斜杠 */
+const ID = /^[A-Za-z0-9_.:-]{1,128}$/u;
+const isId = (v: unknown): v is string => typeof v === 'string' && ID.test(v);
+/** v31：一句话最多点几位（汇总方 + 3 位协助方，再留一位给“在话题里”）；多了由 Covey 按 route 拒，这里只挡离谱的 */
+const SAY_TO_MAX = 8;
+
+/** v31：say 的 to、integrator、quote、room。形状不对抛 400；旧网页发的 to（一个 key）、quote（{key, text}，Covey 从来不读）
+ * 换成新形状或去掉，免得开着旧页面的人发不出去 */
+function sayRouting(payload: Record<string, unknown>, topicKey: string): void {
+  if (payload.room !== undefined && typeof payload.room !== 'boolean') throw new BadRequestException('room 要是布尔');
+  if (typeof payload.to === 'string') payload.to = payload.to ? [payload.to] : undefined;
+  if (payload.to !== undefined) {
+    const to: unknown = payload.to;
+    if (!Array.isArray(to) || !to.length || to.length > SAY_TO_MAX || !to.every(isId)) throw new BadRequestException(`to 要是 1–${SAY_TO_MAX} 个参与者的 key`);
+    if (new Set(to).size !== to.length) throw new BadRequestException('to 里有重复的参与者');
+  }
+  if (payload.integrator !== undefined) {
+    const to: string[] = arr<string>(payload.to);
+    if (!isId(payload.integrator)) throw new BadRequestException('integrator 要是参与者的 key');
+    if (!to.includes(payload.integrator) && payload.integrator !== topicKey) throw new BadRequestException('汇总方要是点到的一位或当前话题');
+  }
+  if (payload.quote !== undefined) {
+    const q: Record<string, unknown> = obj(payload.quote);
+    if (!q.topic_key && (q.key !== undefined || q.text !== undefined)) {
+      delete payload.quote;
+      return;
+    }
+    if (!isId(q.topic_key)) throw new BadRequestException('quote 要 topic_key');
+    if (q.seq !== undefined && !(typeof q.seq === 'number' && Number.isInteger(q.seq) && q.seq >= 0)) throw new BadRequestException('quote 的 seq 要是整数');
+    if (q.collab !== undefined && !isId(q.collab)) throw new BadRequestException('quote 的 collab 不合法');
+    payload.quote = { topic_key: q.topic_key, ...(q.seq !== undefined ? { seq: q.seq } : {}), ...(q.collab !== undefined ? { collab: q.collab } : {}) };
+  }
+}
+
+/** v20：say 的 files，形状不对抛 400；没有是 [] */
+export function sayFiles(v: unknown): SayFile[] {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) throw new BadRequestException('files 要是数组');
+  if (v.length > UPLOAD_MAX_FILES) throw new BadRequestException(`一句话最多 ${UPLOAD_MAX_FILES} 个附件`);
+  return v.map((x: unknown): SayFile => {
+    const d: Record<string, unknown> = obj(x);
+    const id: string = str(d.id);
+    const name: string = str(d.name);
+    const size: number = num(d.size);
+    if (!UPLOAD_ID.test(id)) throw new BadRequestException('附件 id 不合法');
+    if (!name || Array.from(name).length > 200) throw new BadRequestException('附件名不合法');
+    if (size <= 0 || size > UPLOAD_MAX_BYTES) throw new BadRequestException('附件大小不合法');
+    return { id, name, mime: str(d.mime).slice(0, 128) || 'application/octet-stream', size };
+  });
+}
+
+/** v33：recover 操作的形状（没成功的一轮上的按钮：检查并继续、现在重试、看原因、拆小再试、停止自动重试）：
+ * 要 topic_key、不带 project_key，payload 只有 job_id（任务号，数字或数字串）和 action。能不能做由 Covey 按记录定，这里只挡形状不对的。
+ * 对就返回规整后的任务号，不对返回原因（400 的消息） */
+export function recoverShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { job_id: string } | { error: string } {
+  if (!topicKey || projectKey) return { error: 'recover 要 topic_key、不带 project_key' };
+  if (Object.keys(payload).some((k: string) => k !== 'job_id' && k !== 'action')) return { error: 'recover 只有 job_id 和 action' };
+  const job: string = typeof payload.job_id === 'number' && Number.isInteger(payload.job_id) ? String(payload.job_id) : str(payload.job_id).trim();
+  if (!/^\d{1,12}$/u.test(job)) return { error: 'recover 要任务号 job_id' };
+  if (!(RECOVER_ACTIONS as readonly string[]).includes(str(payload.action))) return { error: 'recover 的 action 不合法' };
+  return { job_id: job };
+}
+
+/** v34：专项的收尾、停止（同飞书专项卡、停住卡上的按钮）：要 project_key、不带 topic_key，payload 是空的 */
+export function projectOpShape(kind: string, payload: Record<string, unknown>, topicKey: string, projectKey: string): string | null {
+  if (!projectKey || topicKey) return `${kind} 要 project_key、不带 topic_key`;
+  if (Object.keys(payload).some((k: string) => k !== 'project_key')) return `${kind} 的 payload 要是空的`;
+  return null;
+}
+
+/** v34：撤销刚记下的一条记忆（同答案卡上的「不对」）：要 topic_key，payload 是 job_id（任务号）和 entry_id */
+export function memoryUndoShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { job_id: string; entry_id: string } | { error: string } {
+  if (!topicKey || projectKey) return { error: 'memory_undo 要 topic_key、不带 project_key' };
+  if (Object.keys(payload).some((k: string) => k !== 'job_id' && k !== 'entry_id')) return { error: 'memory_undo 只有 job_id 和 entry_id' };
+  const job: string = typeof payload.job_id === 'number' && Number.isInteger(payload.job_id) ? String(payload.job_id) : str(payload.job_id).trim();
+  if (!/^\d{1,12}$/u.test(job)) return { error: 'memory_undo 要任务号 job_id' };
+  const entry: string = str(payload.entry_id).trim();
+  if (!/^[A-Za-z0-9_.:-]{1,64}$/u.test(entry)) return { error: 'memory_undo 要 entry_id' };
+  return { job_id: job, entry_id: entry };
+}
+
+/** v35：取消一条定时回看：要 topic_key、不带 project_key，payload 只有 set_at（正数秒，Covey 核对是同一条才取消） */
+export function revisitCancelShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { set_at: number } | { error: string } {
+  if (!topicKey || projectKey) return { error: 'revisit_cancel 要 topic_key、不带 project_key' };
+  if (Object.keys(payload).some((k: string) => k !== 'set_at')) return { error: 'revisit_cancel 只有 set_at' };
+  const at: number | undefined = finite(payload.set_at);
+  if (at === undefined || at <= 0) return { error: 'revisit_cancel 要预约时刻 set_at' };
+  return { set_at: at };
+}
+
+/** settings 发件的 what 和各自的字段 */
+export function checkSettings(payload: Record<string, unknown>): void {
+  const what: string = str(payload.what);
+  // 敏感词脱敏已下线（T947）：下线前画的旧页面还会发这两种
+  if (what === 'redaction' || what === 'terms') throw new BadRequestException('敏感词脱敏已下线，这次没有改任何设置');
+  if (!(SETTINGS_WHATS as readonly string[]).includes(what)) throw new BadRequestException('settings 的 what 不合法');
+  if (what === 'row') {
+    if (!str(payload.kind)) throw new BadRequestException('row 要 kind');
+    if (typeof payload.option !== 'string') throw new BadRequestException('row 要 option（可为空串）');
+    if (payload.confirm !== undefined && typeof payload.confirm !== 'boolean') throw new BadRequestException('row 的 confirm 要是布尔');
+  } else if (what === 'untrust') {
+    if (!str(payload.key)) throw new BadRequestException('untrust 要 key');
+  } else if (what === 'note') {
+    if (!str(payload.workspace)) throw new BadRequestException('note 要 workspace');
+    if (typeof payload.note !== 'string') throw new BadRequestException('note 要 note');
+    if (Array.from(payload.note).length > 100) throw new BadRequestException('用途最多 100 字');
+  } else if (what === 'group') {
+    if (!str(payload.group)) throw new BadRequestException('group 要 group');
+    if (typeof payload.on !== 'boolean') throw new BadRequestException('group 要 on（布尔）');
+  } else if (what === 'free') {
+    if (!str(payload.group)) throw new BadRequestException('free 要 group');
+    if (payload.mode !== '' && payload.mode !== 'owner') throw new BadRequestException('free 的 mode 只能是空串或 owner');
+  } else if (what === 'workspace_add') {
+    const path: string = str(payload.path).trim();
+    if (!path) throw new BadRequestException('workspace_add 要 path');
+    if (path.length > 1000) throw new BadRequestException('path 最多 1000 字');
+  } else if (what === 'workspace_remove') {
+    if (!str(payload.workspace) || str(payload.workspace).length > 200) throw new BadRequestException('workspace_remove 要 workspace');
+  } else if (what === 'workspace_prune' || what === 'refresh') {
+    return;
+  } else if (what === 'repos_set' || what === 'repos_add' || what === 'repos_remove' || what === 'worktrees_prune') {
+    // v43：仓库页的操作（形状校验放在 workbench.memory-edit.ts，纯函数）
+    const err: string | null = reposSettingsError(what, payload);
+    if (err) throw new BadRequestException(err);
+  } else if (what === 'device_add' || what === 'device_set' || what === 'device_remove' || what === 'device_check') {
+    // v46：设备名单的操作（形状校验放在 workbench.memory-edit.ts，纯函数）
+    const err: string | null = devicesSettingsError(what, payload);
+    if (err) throw new BadRequestException(err);
+  } else if (what === 'home_config' || what === 'home_file_save' || what === 'home_file_restore' || what === 'repo_rules_peek'
+    || what === 'home_check' || what === 'home_set' || what === 'home_switch_cancel' || what === 'home_snapshot_peek') {
+    // v52：主目录的操作；v54：换主目录；v55：历史里读快照全文（形状校验放在 workbench.memory-edit.ts，纯函数）
+    const err: string | null = homeSettingsError(what, payload);
+    if (err) throw new BadRequestException(err);
+  } else if (what === 'role_rule_save' || what === 'role_rule_reset' || what === 'role_rule_restore') {
+    // v57：管家、负责人规则后面的「我的追加」（形状校验放在 workbench.memory-edit.ts，纯函数）
+    const err: string | null = roleRuleSettingsError(what, payload);
+    if (err) throw new BadRequestException(err);
+  } else if (what === 'node_add') {
+    if (!/^[a-z][a-z0-9-]{0,23}$/u.test(str(payload.name))) throw new BadRequestException('名字要小写字母开头，只用小写字母、数字和 -，最多 24 个');
+    if (payload.title !== undefined && (typeof payload.title !== 'string' || Array.from(payload.title).length > 40)) throw new BadRequestException('显示名最多 40 字');
+    const ssh: string = str(payload.ssh).trim();
+    if (!ssh) throw new BadRequestException('node_add 要 ssh');
+    if (ssh.length > 200) throw new BadRequestException('ssh 最多 200 字');
+  } else if (what === 'node_remove') {
+    if (!str(payload.alias) || str(payload.alias).length > 24) throw new BadRequestException('node_remove 要 alias');
+  } else if (what === 'proxy') {
+    const op: string = str(payload.op);
+    if (!(PROXY_OPS as readonly string[]).includes(op)) throw new BadRequestException('proxy 的 op 不合法');
+    if (op === 'row') {
+      if (!str(payload.kind) || str(payload.kind).length > 100) throw new BadRequestException('proxy row 要 kind');
+      if (typeof payload.option !== 'string' || payload.option.length > 200) throw new BadRequestException('proxy row 要 option（可为空串）');
+    } else if (op === 'pause' || op === 'resume' || op === 'remove') {
+      if (!str(payload.contact) || str(payload.contact).length > 200) throw new BadRequestException(`proxy ${op} 要 contact`);
+    } else if (op === 'add') {
+      const email: string = str(payload.email).trim();
+      if (!email || email.length > 200 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/u.test(email)) throw new BadRequestException('proxy add 要 email');
+    }
+  }
+}
+
+/** 一条发件按 kind 核形状，不对抛 400；有几种会顺手理一下 payload（schedule_save 换成理过的、project_finish 补 project_key、memory_undo、recover 规整任务号） */
+export function checkOutbox(kind: string, payload: Record<string, unknown>, req: OutboxRequest): void {
+  if (kind === 'settings') {
+    checkSettings(payload);
+    return;
+  }
+  if (kind === 'memory_edit') {
+    checkMemoryEdit(payload, req);
+    return;
+  }
+  if (kind === 'upgrade') {
+    // v39：检查更新、全部更新；能不能升级由 Covey 定（没有更新、正在升级、检出有改动都回 failed）
+    const shape = upgradeShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    return;
+  }
+  if (kind === 'quota_refresh') {
+    // v42：账号与额度的「刷新」；冷却、只有主人能点由 Covey 定
+    const shape = quotaRefreshShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    return;
+  }
+  if (kind === 'schedule_save') {
+    // v48：建、改、停用、启用一条周期任务；最多几条、话题还在不在、只有主人能改由 Covey 定。存进发件箱的是理过的 payload
+    const shape = scheduleSaveShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    for (const k of Object.keys(payload)) delete payload[k];
+    Object.assign(payload, shape.payload);
+    return;
+  }
+  if (kind === 'schedule_remove') {
+    // v48：删一条周期任务；已经没有了 Covey 也回 done
+    const shape = scheduleRemoveShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    return;
+  }
+  if (kind === 'tidy_decide') {
+    // v16：对整理专项的一条建议点「照办」或「不用」；不带 topic_key，payload 只有 proposal 和 choice
+    if (str(req.topic_key) || str(req.project_key)) throw new BadRequestException('tidy_decide 不带 topic_key');
+    if (Object.keys(payload).some((k: string) => k !== 'proposal' && k !== 'choice')) throw new BadRequestException('tidy_decide 只有 proposal 和 choice');
+    if (!/^[A-Za-z0-9-]{1,64}$/u.test(str(payload.proposal))) throw new BadRequestException('tidy_decide 的 proposal 不合法');
+    if (payload.choice !== 'ok' && payload.choice !== 'decline') throw new BadRequestException('tidy_decide 的 choice 只能是 ok 或 decline');
+    return;
+  }
+  if (kind === 'launch') {
+    if (str(req.topic_key) || str(req.project_key)) throw new BadRequestException('launch 不带 topic_key、project_key');
+    const text: string = str(payload.text);
+    if (!text.trim()) throw new BadRequestException('话不能为空');
+    if (Array.from(text).length > 20000) throw new BadRequestException('话太长（最多 20000 字）');
+    for (const k of ['model', 'effort'] as const) {
+      const v: unknown = payload[k];
+      if (typeof v !== 'string' || !v || Array.from(v).length > 200) throw new BadRequestException(`launch 的 ${k} 要是 1–200 字的文字`);
+    }
+    // v43：workspace、run_mode 可选（新 Covey 用 repos）；带了照旧校验
+    if (payload.workspace !== undefined) {
+      const v: unknown = payload.workspace;
+      if (typeof v !== 'string' || !v || Array.from(v).length > 200) throw new BadRequestException('launch 的 workspace 要是 1–200 字的文字');
+    }
+    if (payload.run_mode !== undefined && !(LAUNCH_RUN_MODES as readonly string[]).includes(str(payload.run_mode))) throw new BadRequestException('launch 的 run_mode 要是 direct 或 worktree');
+    const repoErr: string | null = launchReposError(payload.repos);
+    if (repoErr) throw new BadRequestException(repoErr);
+    // v43：执行设备（可选，只在多设备时网页才带）
+    if (payload.device !== undefined && (typeof payload.device !== 'string' || Array.from(payload.device).length > 64)) throw new BadRequestException('device 要是最多 64 字的文字');
+    if (typeof payload.work_mode !== 'string' || Array.from(payload.work_mode).length > 200) throw new BadRequestException('launch 的 work_mode 要是文字（可为空）');
+    return;
+  }
+  if (kind === 'switch') {
+    // v20：话题页换配置，同飞书 🔁 换配置的“确认更换”；校验交给 Covey，这里只挡形状不对的
+    if (!str(req.topic_key) || str(req.project_key)) throw new BadRequestException('switch 要 topic_key、不带 project_key');
+    {
+      const v: unknown = payload.model;
+      if (typeof v !== 'string' || !v || Array.from(v).length > 200) throw new BadRequestException('switch 的 model 要是 1–200 字的文字');
+    }
+    // v43：workspace、run_mode 可选；带了照旧校验
+    if (payload.workspace !== undefined) {
+      const v: unknown = payload.workspace;
+      if (typeof v !== 'string' || !v || Array.from(v).length > 200) throw new BadRequestException('switch 的 workspace 要是 1–200 字的文字');
+    }
+    const repoErr: string | null = launchReposError(payload.repos);
+    if (repoErr) throw new BadRequestException(repoErr);
+    // v43：执行设备（可选，只在多设备时网页才带）
+    if (payload.device !== undefined && (typeof payload.device !== 'string' || Array.from(payload.device).length > 64)) throw new BadRequestException('device 要是最多 64 字的文字');
+    for (const k of ['effort', 'work_mode'] as const) {
+      const v: unknown = payload[k];
+      if (typeof v !== 'string' || Array.from(v).length > 200) throw new BadRequestException(`switch 的 ${k} 要是文字（可为空）`);
+    }
+    if (payload.run_mode !== undefined && !(LAUNCH_RUN_MODES as readonly string[]).includes(str(payload.run_mode))) throw new BadRequestException('switch 的 run_mode 要是 direct 或 worktree');
+    return;
+  }
+  if (kind === 'dismiss') {
+    if (!str(req.topic_key)) throw new BadRequestException('dismiss 要 topic_key');
+    if (Object.keys(payload).length) throw new BadRequestException('dismiss 的 payload 要是空的');
+    return;
+  }
+  if (kind === 'tidy') {
+    // 整理专项：scope 为空就是整理全部，也可以是专项 id 或一个词
+    if (payload.scope !== undefined && typeof payload.scope !== 'string') throw new BadRequestException('tidy 的 scope 要是文字');
+    if (str(payload.scope).length > 200) throw new BadRequestException('scope 太长');
+    return;
+  }
+  if (kind === 'forget') {
+    if (!str(req.project_key) || !str(payload.entry_id)) throw new BadRequestException('forget 要 project_key 和 entry_id');
+    return;
+  }
+  if (kind === 'reopen') {
+    if (!str(req.project_key)) throw new BadRequestException('reopen 要 project_key');
+    return;
+  }
+  if (kind === 'project_finish' || kind === 'project_stop') {
+    // v34：专项的收尾、停止，同飞书专项卡、停住卡上的按钮；能不能做由 Covey 按专项记录和守卫定
+    const bad: string | null = projectOpShape(kind, payload, str(req.topic_key), str(req.project_key));
+    if (bad) throw new BadRequestException(bad);
+    payload.project_key = str(req.project_key);
+    return;
+  }
+  if (kind === 'memory_undo') {
+    // v34：撤销刚记下的一条记忆，同答案卡上的「不对」
+    const shape = memoryUndoShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    payload.job_id = shape.job_id;
+    payload.entry_id = shape.entry_id;
+    return;
+  }
+  if (kind === 'revisit_cancel') {
+    // v35：取消话题的定时回看；set_at 是约下它的时刻，Covey 只取消同一条
+    const shape = revisitCancelShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    payload.set_at = shape.set_at;
+    return;
+  }
+  if (kind === 'recover') {
+    // v33：没成功的一轮上的按钮（检查并继续、现在重试、看原因、拆小再试、停止自动重试），同任务卡上点同名按钮；能不能做由 Covey 按记录定
+    const shape = recoverShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    payload.job_id = shape.job_id;
+    return;
+  }
+  if (!str(req.topic_key)) throw new BadRequestException(`${kind} 要 topic_key`);
+  if (kind === 'seen') return;
+  if (kind === 'stop') {
+    // v31：带 collab 时只停这次协作排队和在跑的咨询轮
+    if (payload.collab !== undefined && !isId(payload.collab)) throw new BadRequestException('stop 的 collab 不合法');
+    return;
+  }
+  if (kind === 'say') {
+    const files: SayFile[] = sayFiles(payload.files);
+    if (!str(payload.text).trim() && !files.length) throw new BadRequestException('话不能为空');
+    sayRouting(payload, str(req.topic_key));
+    return;
+  }
+  if (kind !== 'answer') return;
+  if (!str(payload.token)) throw new BadRequestException('answer 要 token');
+  // 不处理和它的撤销不带答案（Covey v20；以前这里要 answers，网页上点不处理会被拒）
+  if (payload.aside === true || payload.restore === true) return;
+  const note: string = str(payload.note).trim();
+  // skip：只交补充说明；ask 是 v29 前的网页发的“先问一句”，Covey 按 skip 处理
+  if (payload.skip === true || payload.ask === true) {
+    if (!note) throw new BadRequestException('补充说明是空的：写上你想说的再提交');
+    return;
+  }
+  const answers: unknown = payload.answers;
+  if (answers !== undefined && (answers === null || typeof answers !== 'object' || Array.isArray(answers))) {
+    throw new BadRequestException('answers 要是“题目 id → 回答”的对象');
+  }
+  // 提交回答：带了补充说明时没答的题算不回答，answers 可以为空（Covey v29）
+  if (!note && (!answers || !Object.keys(answers as Record<string, unknown>).length)) {
+    throw new BadRequestException('先答题，或写上补充说明再提交');
+  }
+}

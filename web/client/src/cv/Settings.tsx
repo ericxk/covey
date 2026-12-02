@@ -1,7 +1,6 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, NavLink, useLocation, useParams } from 'react-router-dom';
 import { Clock, ExternalLink, Search, X } from 'lucide-react';
-import { SELFHOST } from '@client/src/selfhost/flag';
 import type {
   SettingsConfigAssist,
   SettingsConfigPage,
@@ -913,8 +912,9 @@ const SearchBox: React.FC<{ q: string; onChange: (v: string) => void }> = ({ q, 
   );
 };
 
-/** 自托管构建才有的“已登录的浏览器”（妙搭上不渲染，也不会加载这一块） */
-const SessionsPanel = lazy(() => import('@client/src/selfhost/SessionsPanel'));
+/** 自托管构建才有的“已登录的浏览器”。__SELFHOST__ 是构建期常量（vite.selfhost.config.ts 里是 true，vite.config.ts 里是 false）：
+ *  妙搭构建里这一段连同 import 整个摇掉，不多出一个永远不加载的分块，一键部署也不用带上自托管的文件 */
+const SessionsPanel = __SELFHOST__ ? lazy(() => import('@client/src/selfhost/SessionsPanel')) : null;
 
 const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops }> = ({ data, tab, ops }) => {
   const page = (data as unknown as Record<string, unknown>)[tab];
@@ -1063,7 +1063,7 @@ const SettingsPage: React.FC = () => {
                       <Body data={snap.data} tab={tab ?? ''} ops={ops} />
                     </>
                   )}
-                {SELFHOST && tab === 'config' && !searching ? <Suspense fallback={null}><SessionsPanel /></Suspense> : null}
+                {SessionsPanel && tab === 'config' && !searching ? <Suspense fallback={null}><SessionsPanel /></Suspense> : null}
               </div>
             </>
           ) : (

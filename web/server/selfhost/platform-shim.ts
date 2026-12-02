@@ -3,15 +3,9 @@
  * register-hook.ts 把对那个包的 require 指到这里。
  */
 import { SetMetadata } from '@nestjs/common';
-import type { SQL } from 'drizzle-orm';
 
-/** 数据库的注入令牌：自托管模块里提供 PGlite 或外部 Postgres 的包装 */
+/** 数据库的注入令牌：自托管模块里提供 PGlite 或外部 Postgres 的包装（只用 execute，形状见 workbench.guard.ts 的 Executes） */
 export const DRIZZLE_DATABASE = 'DRIZZLE_DATABASE';
-
-/** 服务只用 `execute(sql\`…\`)`，PGlite 返回 `{rows}`、Postgres 返回行数组 */
-export interface PostgresJsDatabase {
-  execute(query: SQL): Promise<unknown>;
-}
 
 export const NEED_LOGIN = 'selfhost:need_login';
 

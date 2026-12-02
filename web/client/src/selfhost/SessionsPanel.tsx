@@ -14,7 +14,7 @@ interface Row {
 
 const when = (iso: string): string => new Date(iso).toLocaleString('zh-CN', { hour12: false });
 
-/** 设置页的“已登录的浏览器”：只在自托管构建里出现（Settings.tsx 用 SELFHOST 判断） */
+/** 设置页的“已登录的浏览器”：只在自托管构建里出现（Settings.tsx 按构建期常量 __SELFHOST__ 判断） */
 const SessionsPanel: React.FC = () => {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [busy, setBusy] = useState<boolean>(false);

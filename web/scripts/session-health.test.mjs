@@ -113,7 +113,7 @@ test('没有 session（旧 Covey、还没跑过一轮）或不是管家和负责
 });
 
 test('服务端：形状不对不带；数取非负整数，时刻没有是 null，字截短', async () => {
-  const { sessionOf } = await import('../server/modules/workbench/workbench.v4.ts');
+  const { sessionOf } = await import('../server/modules/workbench/workbench.shapes.ts');
   const good = butler().session;
   assert.deepEqual(sessionOf(good), { ...good, tokens: 67_295 });
   assert.equal(sessionOf({ ...good, mode: 'other' }), undefined);

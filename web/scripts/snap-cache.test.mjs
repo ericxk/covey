@@ -226,7 +226,9 @@ test('IndexedDB 那份：快照同第一档、大厅只留最后 25 轮、最近
 });
 
 test('接线（T1081）：入口先读本地快照再渲染；写在后台、关页面时和每分钟最多一次；身份对上以后清掉别的身份留下的', () => {
-  for (const f of ['index.tsx', join('selfhost', 'main.tsx')]) assert.match(readFileSync(join(CV, f), 'utf8'), /void primeBoot\(\)\.finally\(\(\) => \{/u, f);
+  // 两个入口共用 mountApp.tsx（T1165）
+  assert.match(readFileSync(join(CV, 'mountApp.tsx'), 'utf8'), /void primeBoot\(\)\.finally\(\(\) => \{/u);
+  for (const f of ['index.tsx', join('selfhost', 'main.tsx')]) assert.match(readFileSync(join(CV, f), 'utf8'), /^mountApp\(\n  \/\/ [^\n]*\n(?:  \/\/ [^\n]*\n)*  <BrowserRouter /mu, f);
   const hook = readFileSync(join(CV, 'hooks', 'use-snapshot-cache.ts'), 'utf8');
   assert.match(hook, /void saveIdb\(e\);/u);
   assert.match(hook, /\}, SAVE_EVERY_MS\);/u);

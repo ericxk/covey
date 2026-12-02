@@ -1,5 +1,5 @@
 import { Injectable, Inject, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
-import type { PostgresJsDatabase } from '@lark-apaas/fullstack-nestjs-core';
+import type { Executes } from './workbench.guard';
 import { sql } from 'drizzle-orm';
 import type { ImageHaveRequest, ImageHaveResponse, ImageUploadRequest } from '@shared/api.interface';
 import { arr, asRows, num, str } from './workbench.util';
@@ -42,7 +42,7 @@ export class WorkbenchImagesService {
   private swept = 0;
 
   constructor(
-    @Inject(WB_DB) private readonly db: PostgresJsDatabase,
+    @Inject(WB_DB) private readonly db: Executes,
     @Inject(IMAGE_BLOBS) private readonly blobs: BlobPlace,
   ) {}
 

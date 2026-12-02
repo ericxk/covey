@@ -72,10 +72,10 @@ python3 -B -m unittest discover -s web/deploy/miaoda/tests
 | 目录 | 是什么 |
 | --- | --- |
 | `client/` | 前端：`client/src/cv/` 是工作台的页面和组件，`client/src/components/ui/` 只留按钮、骨架屏、消息提示三个基础组件 |
-| `server/` | 服务端：`server/modules/workbench/` 是网页的 `/api` 和给 Covey 的 `/openapi/sync/*` |
+| `server/` | 服务端：`server/modules/workbench/` 是网页的 `/api` 和给 Covey 的 `/openapi/sync/*`。页面接口的门面是 `workbench.query.service.ts`，各块在自己的文件：快照和话题轮次 `workbench.snapshot.ts`、大厅 `workbench.room.ts`、统计和报告 `workbench.stats.ts`、发件箱 `workbench.outbox.ts`（形状校验 `workbench.outbox-check.ts`）、设置类条目 `workbench.settings-read.ts`；Covey 推来的 jsonb 读取时的整形在 `workbench.shapes.ts` |
 | `shared/` | 前后端共用的类型和数据约定（和 Covey 的 `core/web_sync.py` 对应） |
 | `scripts/` | 单测，以及妙搭平台生成的构建、启动脚本（`build.sh`、`run.sh` 等） |
-| `deploy/miaoda/` | 一键部署到妙搭：`deploy.py`、建表 `schema.sql`、测试 |
+| `deploy/miaoda/` | 一键部署到妙搭：`deploy.py`、建表 `schema.sql`、测试。推到应用仓库时不带自托管的代码、页面、配置和 `scripts/*.test.mjs`（`deploy.py` 的 `OVERLAY_EXCLUDE`） |
 | `deploy/selfhost/` | 自托管：构建脚本 `build.sh` 和说明；服务端入口在 `server/selfhost/`，前端的登录页和垫片在 `client/src/selfhost/` |
 | `licenses/` | 字体等第三方许可 |
 | `.env.example` | 日志配置的默认值（见上面的「`.env` 和头像」） |
@@ -86,4 +86,4 @@ python3 -B -m unittest discover -s web/deploy/miaoda/tests
 
 ## 维护说明
 
-`web/` 是网页工作台唯一的源码：改网页就改这里，提 issue 或 PR 都行。部署到妙搭时由 `deploy/miaoda/deploy.py` 把这里的代码推到你自己应用的仓库，不要反过来在应用仓库里改；自托管由 `deploy/selfhost/build.sh` 从这里构建。两种部署共用 `client/src/cv/` 和 `server/modules/workbench/`：改它们时两种构建都要过（`build:server`、`MIAODA_APP_TYPE=3 build:client`、`build:selfhost`）。
+`web/` 是网页工作台唯一的源码：改网页就改这里，提 issue 或 PR 都行。部署到妙搭时由 `deploy/miaoda/deploy.py` 把这里的代码推到你自己应用的仓库，不要反过来在应用仓库里改；自托管由 `deploy/selfhost/build.sh` 从这里构建。两种部署共用 `client/src/cv/` 和 `server/modules/workbench/`：改它们时两种构建都要过（`build:server`、`MIAODA_APP_TYPE=3 build:client`、`build:selfhost`）。两份构建配置共用 `vite-vendor-chunks.ts`（稳定的第三方分块）和 `vite-web-build.ts`，两个前端入口共用 `client/src/mountApp.tsx`；只给自托管的前端代码用构建期常量 `__SELFHOST__` 包起来（妙搭构建里是 `false`，整段摇掉），妙搭的代码不要 import `client/src/selfhost/` 下的文件，那些文件不推到应用仓库。

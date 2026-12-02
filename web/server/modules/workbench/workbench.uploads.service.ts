@@ -1,5 +1,5 @@
 import { Injectable, Inject, BadRequestException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import type { PostgresJsDatabase } from '@lark-apaas/fullstack-nestjs-core';
+import type { Executes } from './workbench.guard';
 import { sql } from 'drizzle-orm';
 import { randomBytes } from 'crypto';
 import {
@@ -50,7 +50,7 @@ export class WorkbenchUploadsService {
   private swept = 0;
 
   constructor(
-    @Inject(WB_DB) private readonly db: PostgresJsDatabase,
+    @Inject(WB_DB) private readonly db: Executes,
     @Inject(UPLOAD_BLOBS) private readonly blobs: BlobPlace,
   ) {}
 

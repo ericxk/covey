@@ -1,0 +1,110 @@
+/** 页面的发件箱（POST /api/outbox、GET /api/outbox/:opId）：收下一条操作（形状校验在 workbench.outbox-check.ts）、查它的结果，和最近的发件 */
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { sql } from 'drizzle-orm';
+import { isOutboxKind, isSyncType, type OutboxRequest, type OutboxResponse, type OutboxStatus, type OutboxView, type SayFile, type SyncRef } from '@shared/api.interface';
+import { Batcher, type Executes } from './workbench.guard';
+import { checkOutbox, sayFiles } from './workbench.outbox-check';
+import { arr, asRows, num, obj, safeJson, str } from './workbench.util';
+import { wake, waitFor } from './workbench.wake';
+
+/** 挂着等回执时多久查一次库（毫秒） */
+const OUTBOX_STEP_MS = 250;
+/** 发件的 payload 给页面时去掉 K5 记在里面的 _patched（回执随带了哪些条目，只给 GET /api/outbox/:opId 用） */
+export const OUT_PAYLOAD = sql.raw(`payload - '_patched' as payload`);
+
+/** K5：发件 payload 里记的 _patched（{items: [{type, key}], data_rev}）→ OutboxStatus.patched；没有、形状不对是 undefined */
+function patchedOf(v: unknown): OutboxStatus['patched'] | undefined {
+  const o: Record<string, unknown> = obj(typeof v === 'string' ? safeJson(v) : v);
+  const items: SyncRef[] = arr<Record<string, unknown>>(o.items)
+    .map((x: Record<string, unknown>) => obj(x))
+    .filter((x: Record<string, unknown>) => isSyncType(str(x.type)) && !!str(x.key))
+    .map((x: Record<string, unknown>) => ({ type: str(x.type) as SyncRef['type'], key: str(x.key) }));
+  if (!items.length) return undefined;
+  return { items, ...(typeof o.data_rev === 'string' && o.data_rev ? { data_rev: o.data_rev } : {}) };
+}
+
+/** 一个话题或专项最近 n 条发件，新的在前（话题页、专项页、话题轮次的响应都带） */
+export async function outboxOf(db: Executes, column: 'topic_key' | 'project_key', key: string, n: number): Promise<OutboxView[]> {
+  const res =
+    column === 'topic_key'
+      ? await db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
+          _created_at as created_at from outbox where topic_key = ${key} order by seq desc limit ${n}`)
+      : await db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
+          _created_at as created_at from outbox where project_key = ${key} order by seq desc limit ${n}`);
+  return asRows<OutboxView>(res);
+}
+
+/** 发件箱的写和查：门面类（workbench.query.service.ts）转过来 */
+export class OutboxStore {
+  /** 挂着等回执的请求各自每 250 毫秒查一次：同一时刻的合成一条 `op_id in (...)`（T876） */
+  private readonly acks: Batcher<string, OutboxStatus>;
+
+  constructor(private readonly db: Executes) {
+    this.acks = new Batcher<string, OutboxStatus>(async (ids: string[]): Promise<Map<string, OutboxStatus>> => {
+      const rows = asRows<OutboxStatus & { patched?: unknown }>(await this.db.execute(sql`select op_id, kind, state, coalesce(message, '') as message,
+          _created_at as created_at, payload->'_patched' as patched
+        from outbox where op_id in (${sql.join(ids.map((x: string) => sql`${x}`), sql`, `)})`));
+      return new Map(rows.map(({ patched, ...r }): [string, OutboxStatus] => {
+        const p: OutboxStatus['patched'] | undefined = patchedOf(patched);
+        return [r.op_id, p ? { ...r, patched: p } : r];
+      }));
+    });
+  }
+
+  async addOutbox(req: OutboxRequest): Promise<OutboxResponse> {
+    const opId: string = str(req?.op_id);
+    if (!opId || opId.length > 64) throw new BadRequestException('op_id 不合法');
+    if (!isOutboxKind(str(req?.kind))) throw new BadRequestException('kind 不合法');
+    const payload: Record<string, unknown> = obj(req.payload);
+    checkOutbox(req.kind, payload, req);
+    // 敏感词脱敏已下线：旧页面还带着的 redaction 直接丢掉，不报错也不往下传
+    if (req.kind === 'launch' || req.kind === 'switch') delete payload.redaction;
+    // v25：开新话题也能带附件，同 say
+    if ((req.kind === 'say' || req.kind === 'launch') && payload.files !== undefined) {
+      const files: SayFile[] = sayFiles(payload.files);
+      payload.files = files;
+      if (files.length) {
+        const ids: string[] = files.map((f: SayFile) => f.id);
+        const ok = asRows<{ n: number }>(await this.db.execute(sql`select count(*)::int as n from uploads
+          where id in (${sql.join(ids.map((x: string) => sql`${x}`), sql`, `)}) and done and expires_at > now()`))[0];
+        if (num(ok?.n) !== new Set(ids).size) throw new BadRequestException('有附件没传完或已过期，删掉重传');
+      }
+    }
+    const res = await this.db.execute(
+      sql`insert into outbox(op_id, kind, topic_key, project_key, payload)
+        values (${opId}, ${req.kind}, ${str(req.topic_key) || null}, ${str(req.project_key) || null},
+          ${JSON.stringify(payload)}::jsonb)
+        on conflict (op_id) do nothing returning seq::int as seq, op_id, state`,
+    );
+    const row = asRows<OutboxResponse>(res)[0];
+    if (!row) throw new ConflictException('这个操作已经发过了');
+    // 同进程里挂着等取件的 Covey 请求（/sync/inbox?wait=）马上取走，不用等下一次查库
+    wake('inbox');
+    return row;
+  }
+
+  /**
+   * 一条发件的结果（页面按 op_id 问）。waitMs > 0（v38，?wait=<秒>）：它还是 new 就挂着，每 200 毫秒查一次库
+   * （同进程里 Covey 回执会提前叫醒），最多等 waitMs 毫秒，不是 new 了马上返回；没有这条发件仍是 404。不带 wait 和以前一样。
+   */
+  async outboxStatus(opId: string, waitMs = 0, aborted: () => boolean = () => false): Promise<OutboxStatus> {
+    let last: OutboxStatus | null = null;
+    const read = async (): Promise<OutboxStatus> => {
+      const row: OutboxStatus | undefined = await this.acks.get(opId);
+      if (!row) throw new NotFoundException('没有这条发件');
+      last = row;
+      return row;
+    };
+    return waitFor<OutboxStatus>(
+      'ack',
+      waitMs,
+      OUTBOX_STEP_MS,
+      async () => {
+        const row: OutboxStatus = await read();
+        return row.state === 'new' ? null : row;
+      },
+      () => last as unknown as OutboxStatus,
+      aborted,
+    );
+  }
+}

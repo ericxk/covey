@@ -13,7 +13,7 @@ import type {
   SyncUpsertRequest,
   SyncUpsertResponse,
 } from '@shared/api.interface';
-import { INBOX_SKIP_MAX } from '@shared/api.interface';
+import { CONTRACT_VERSION, INBOX_SKIP_MAX } from '@shared/api.interface';
 import type { BlobPlace } from './workbench.blobs';
 import { bodyBytes, heapLimitMb, imageBytes, memLimitMb, rssMb } from './workbench.limits';
 import { IMAGE_BLOBS, UPLOAD_BLOBS } from './workbench.tokens';
@@ -50,11 +50,12 @@ export class WorkbenchOpenApiController {
     };
   }
 
-  /** 请求体（一批最多 500 条、几 MB）交给服务后就从 req 上拿掉：平台日志拦截器不再把它整个序列化一遍（workbench.respond.ts 的 forgetBody） */
+  /** 请求体（一批最多 500 条、几 MB）交给服务后就从 req 上拿掉：平台日志拦截器不再把它整个序列化一遍（workbench.respond.ts 的 forgetBody）。
+   *  响应带这个网页的数据约定版本 contract（T1165，版本握手）：Covey 读到就记下，旧 Covey 不认这个键，照旧 */
   @Post('upsert')
   upsert(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Body() body: SyncUpsertRequest): Promise<SyncUpsertResponse> {
     forgetBody(req);
-    return timed(res, async () => ({ ...(await this.svc.upsert(body)), limits: this.limits() }));
+    return timed(res, async () => ({ ...(await this.svc.upsert(body)), limits: this.limits(), contract: CONTRACT_VERSION }));
   }
 
   /** v19：一张图的一份（缩略图或大图）；base64 的请求体同样用完就丢 */
@@ -89,7 +90,8 @@ export class WorkbenchOpenApiController {
     return respond<OpenUploadPart>(req, res, () => this.uploads.getPart(id ?? '', Number(n ?? -1)));
   }
 
-  /** K6（T1082）：skip=<seq,seq,…>（最多 64 个）是 Covey 已经取走、还没回执的，不再返回；带了 skip 的响应有 skipping: true */
+  /** K6（T1082）：skip=<seq,seq,…>（最多 64 个）是 Covey 已经取走、还没回执的，不再返回；带了 skip 的响应有 skipping: true。
+   *  响应同 upsert 带 contract（T1165） */
   @Get('inbox')
   inbox(
     @Res({ passthrough: true }) res: Response,
@@ -104,7 +106,7 @@ export class WorkbenchOpenApiController {
     let closed = false;
     res.once('close', () => { closed = true; });
     const skips: number[] | null = skip === undefined ? null : parseSkip(String(skip), INBOX_SKIP_MAX);
-    return timed(res, () => this.svc.inbox(a, l, wait === undefined ? null : waitSeconds(wait, INBOX_WAIT_MAX) * 1000, () => closed, skips));
+    return timed(res, async () => ({ ...(await this.svc.inbox(a, l, wait === undefined ? null : waitSeconds(wait, INBOX_WAIT_MAX) * 1000, () => closed, skips)), contract: CONTRACT_VERSION }));
   }
 
   /** K5（T1082）：items（可选，≤10 条、≤256 KB）先写进库再记回执 */

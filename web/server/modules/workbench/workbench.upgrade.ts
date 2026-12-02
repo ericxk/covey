@@ -1,12 +1,10 @@
 /* 数据约定 v39：版本与更新。Covey 推来的 settings 条目 upgrade（jsonb）理成页面要的形状，形状不对的字段当没有；
  * 发件 upgrade 的 payload 校验。纯函数，单测在 scripts/upgrade.test.mjs。 */
 import { UPGRADE_ACTIONS, type UpgradeAction, type UpgradeChange, type UpgradeData, type UpgradeLast, type UpgradeRunning, type UpgradeWeb } from '@shared/api.interface';
-import { obj, str } from './workbench.util';
+import { cut, isObj, obj, seconds, str } from './workbench.util';
 
-const isObj = (v: unknown): boolean => !!v && typeof v === 'object' && !Array.isArray(v);
-const seconds = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+/** 正整数（提交数、行数这类），别的当 0：和 workbench.util.ts 的 count（非负）不同，0 也当没有 */
 const count = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : 0);
-const cut = (v: unknown, n: number): string => str(v).slice(0, n);
 
 /** 列出来的新提交最多几个，升级输出最后几行最多几行 */
 export const UPGRADE_CHANGES = 20;

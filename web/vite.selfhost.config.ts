@@ -3,15 +3,8 @@
 import path from 'path';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
+import { vendorChunk } from './vite-vendor-chunks';
 import { webBuildMeta } from './vite-web-build';
-
-/** 稳定的第三方分块（T1081，同 vite.config.ts 的 vendorChunk；不从那边导入，免得自托管构建去加载妙搭预设） */
-const VENDOR: readonly [string, RegExp][] = [
-  ['vendor-react', /[\\/]node_modules[\\/](react|react-dom|scheduler|react-router|react-router-dom|@tanstack[\\/]react-query|@tanstack[\\/]query-core|zustand|use-sync-external-store)[\\/]/u],
-  ['vendor-tiptap', /[\\/]node_modules[\\/](@tiptap[\\/][^\\/]+|prosemirror-[^\\/]+|orderedmap|rope-sequence|w3c-keyname|linkifyjs|marked)[\\/]/u],
-  ['vendor-markdown', /[\\/]node_modules[\\/](react-markdown|remark-[^\\/]+|unified|micromark[^\\/]*|mdast-[^\\/]+|hast-[^\\/]+|unist-[^\\/]+|vfile[^\\/]*|property-information|space-separated-tokens|comma-separated-tokens|decode-named-character-reference|character-entities[^\\/]*|html-url-attributes|devlop|bail|trough|is-plain-obj|ccount|zwitch|longest-streak|markdown-table|estree-util-[^\\/]+|style-to-js|style-to-object|inline-style-parser|trim-lines|extend)[\\/]/u],
-];
-const vendorChunk = (id: string): string | undefined => VENDOR.find(([, re]) => re.test(id))?.[0];
 
 const shim = (name: string): string => path.resolve(__dirname, 'client/src/selfhost', name);
 
@@ -42,7 +35,7 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: false,
     chunkSizeWarningLimit: 2500,
-    // 同妙搭构建的稳定第三方分块
+    // 同妙搭构建的稳定第三方分块（vite-vendor-chunks.ts）
     rollupOptions: {
       output: { manualChunks: vendorChunk },
     },

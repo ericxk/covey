@@ -11,11 +11,9 @@ import {
   type ScheduleTarget,
 } from '@shared/api.interface';
 import { SCHEDULE_LIMITS, ruleOf, ruleText } from '@shared/schedules';
-import { obj, str } from './workbench.util';
+import { count, isObj, obj, seconds, str } from './workbench.util';
 
-const isObj = (v: unknown): boolean => !!v && typeof v === 'object' && !Array.isArray(v);
-const seconds = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
-const count = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0);
+/** 按字（码点）截前 n 个：和 workbench.util.ts 的 cut（按 UTF-16 单元）不同，规则、标题里的汉字和表情不截半个 */
 const cut = (v: unknown, n: number): string => Array.from(str(v)).slice(0, n).join('');
 const chars = (s: string): number => Array.from(s).length;
 

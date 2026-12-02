@@ -3,12 +3,8 @@
 import {
   QUOTA_KINDS, QUOTA_STATES, type QuotaAccount, type QuotaData, type QuotaKind, type QuotaPool, type QuotaRefresh, type QuotaSource, type QuotaState, type QuotaWindow,
 } from '@shared/api.interface';
-import { obj, str } from './workbench.util';
+import { count, cut, isObj, obj, seconds, str } from './workbench.util';
 
-const isObj = (v: unknown): boolean => !!v && typeof v === 'object' && !Array.isArray(v);
-const seconds = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
-const count = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0);
-const cut = (v: unknown, n: number): string => str(v).slice(0, n);
 const stateOf = (v: unknown): QuotaState => ((QUOTA_STATES as readonly string[]).includes(str(v)) ? (str(v) as QuotaState) : 'unknown');
 const when = (v: unknown): number | null => (seconds(v) > 0 ? seconds(v) : null);
 

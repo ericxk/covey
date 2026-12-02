@@ -4,7 +4,7 @@
 --   idx_projects_touched：快照的专项增量（?since=&pinc=1）按 _updated_at 找改过的专项；
 --   idx_turns_relayed：大厅里发到私聊的话题结论只收 relayed_at 是数的行（几百行），以前每 2 秒整表扫一遍 turns（约 1 万行，61–85 毫秒）。
 --     条件写 jsonb_typeof(...) = 'number' 而不是 IS NOT NULL：不是数的 relayed_at 进不了索引，写入不会因为转换出错失败；
---     服务端查询写的是同一个条件（workbench.query.service.ts 的 RELAYED），才用得上它。
+--     服务端查询写的是同一个条件（workbench.room.ts 的 RELAYED），才用得上它。
 -- turns 约 1 万行、全在共享缓冲区里，部分索引只收几百行，建索引是毫秒级，所以和 T876 一样放在事务里（事务里不能 CONCURRENTLY）。
 -- 已有的妙搭部署：在 dev 环境执行，再发布到 online（多环境应用 online 禁 DDL）：
 --   lark-cli apps +db-execute --app-id <应用> --environment dev --sql - --yes < migrations/20261201-sensitivity-indexes.sql

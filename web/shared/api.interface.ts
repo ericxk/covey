@@ -1,6 +1,11 @@
 /* 前后端共享的类型和 Covey ↔ 网页的数据约定。字段名照 docs/web.md「数据契约」（snake_case 保持不变）；
  * 发件箱操作、同步条目类型、设置 what、memory_edit 的动作和几项上限由 tests/test_overhaul_contract.py 和 Python 一侧对照。 */
 
+/** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
+ * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
+ * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
+export const CONTRACT_VERSION = 58;
+
 /** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
@@ -145,9 +150,8 @@ export interface TopicBrief {
   model: string;
   /** v7：Covey 给的可读模型名（Opus 5.5） */
   model_name?: string;
-  /** v43：这个话题用的仓库；home_start 是从主目录起的话题 */
+  /** v43：这个话题用的仓库 */
   repos?: TopicRepo[];
-  home_start?: boolean;
   /** 最新一轮的一句摘要 */
   latest: string;
   latest_role: string;
@@ -607,7 +611,6 @@ export interface ProjectNote {
 export interface SnapshotTopic {
   /** v43：同 TopicBrief；workspace 保留只读，旧话题显示用 */
   repos?: TopicRepo[];
-  home_start?: boolean;
   key: string;
   number: number | null;
   title: string;
@@ -804,41 +807,10 @@ export interface SearchHit {
 }
 
 /* ---- v3：统计与报告 ---- */
-export interface ActivityItem {
-  at: number;
-  kind: 'done' | 'asked' | 'answered' | 'failed';
-  topic_key: string;
-  number: number | null;
-  title: string;
-  text: string;
-}
 export interface StatsResponse {
-  /** 看板右栏「近 24 小时」（字段名沿用旧的 today_*，窗口是往前 24 小时）：token、Agent 干活的时长（在跑的一轮算到此刻）、
-   * 答过的题平均等了主人多久、做完的轮数（只算 done，不含没做成的） */
-  today_tokens: number;
-  today_work_seconds: number;
-  avg_wait_seconds: number | null;
-  today_done: number;
-  /** 现在还开着的问题数，和其中等得最久的（秒） */
-  open_wait_count: number;
-  longest_open_wait_seconds: number | null;
-  token_series: number[];
-  work_series: number[];
-  wait_series: number[];
-  activity: ActivityItem[];
-  /** 近 24 小时按话题合并的动态（“T518 · 做完 5 轮 · 问过 2 次”），新近的在前。看板去掉「最近动态」后服务端不再给，留着字段兼容旧页面 */
-  feed?: FeedItem[];
-  /** 近 7 天（按北京时间的自然日，今天在最后）：每天的 token、合计、做完的轮数；旧服务端没有 */
-  week_series?: number[];
-  week_tokens?: number;
-  week_turns?: number;
-  /** 近 7 天输入里缓存命中的比例（%），没有输入时 null */
-  week_cache_pct?: number | null;
-  /** v15：本周用量来自 Covey 的 usage 快照时带上：话题数、各 Harness */
-  week_topics?: number;
-  week_harnesses?: { title: string; tasks: number; tokens: number }[];
-  /** 看板右栏「最近交付」（T973）：近 24 小时做完过的普通话题；旧服务端没有 */
-  deliveries?: Deliveries;
+  /** 看板右栏「最近交付」（T973）：近 24 小时做完过的普通话题。T1165 起统计只回这一项：以前的近 24 小时 token、工作时长、等你、
+   * 动态和本周用量页面早就不画了，服务端不再算 */
+  deliveries: Deliveries;
 }
 /** 一个话题近 24 小时最近做完的一轮：head 是正文开头（≤400 字，页面取第一句），commit 是交付写的第一个提交，deployed 是交付里写了上线 */
 export interface DeliveryItem {
@@ -935,15 +907,6 @@ export interface UsageDetailResponse {
   models: UsageModelRef[];
   projects: UsageProjectRef[];
 }
-export interface FeedItem {
-  topic_key: string;
-  number: number | null;
-  title: string;
-  done: number;
-  failed: number;
-  asked: number;
-  at: number;
-}
 export interface ReportTurn {
   topic_key: string;
   number: number | null;
@@ -1028,6 +991,8 @@ export interface SyncUpsertResponse {
   deleted: number;
   /** v44：这个服务端此刻的收发上限和内存读数。旧服务端没有，Covey 照 1 MB 一批、700 KB 一张图的老办法 */
   limits?: SyncLimits;
+  /** 这个网页实现到的数据约定版本（CONTRACT_VERSION，T1165）；旧服务端没有 */
+  contract?: number;
 }
 /** v44：服务端的上限（upsert、images/have 的响应里带）。Covey 照它放大一批和一张图；数都按字节 */
 export interface SyncLimits {
@@ -1058,6 +1023,8 @@ export interface InboxResponse {
   /** K6（T1082）：请求带了 skip 时才有：这个服务端认 skip（这次跳过了几条取了几条不论）。旧服务端不认 skip、也没有这个键，
    *  Covey 看到在途的 seq 又回来了就照旧短退避 */
   skipping?: true;
+  /** 这个网页实现到的数据约定版本（CONTRACT_VERSION，T1165）；旧服务端没有 */
+  contract?: number;
 }
 /** K6：GET /openapi/sync/inbox?skip=<seq,seq,…> 最多带几个 seq（多了的不认） */
 export const INBOX_SKIP_MAX = 64;
@@ -1330,7 +1297,6 @@ export interface LaunchModel {
   provider_title: string;
   label: string;
   budgets: SettingsOption[];
-  default_budget: string;
   start_budget: string;
   work_modes: string[];
   /** 卡上对每个工作模式的叫法（Covey v16 后补的字段，旧 Covey 没有） */
@@ -2025,11 +1991,9 @@ export interface MemoryEntry {
   origin: MemoryEntryOrigin;
   repos?: string[];
   device?: string;
-  verified_at?: number;
   over_cap?: boolean;       // 规矩超出所在范围的名额：下一轮只带标题
   superseded_by?: string;
   edited?: boolean;
-  in_progress?: boolean;    // 决定：在办
   rev: string;              // 条目 rev，memory_edit 的 base 用它做乐观锁
 }
 /** migrate：pending 里“迁移时带过来的”还没处理的条数（Bridge 新增，旧的没有这个字段就当 0）；它们不算待办，不进侧栏角标。
@@ -2050,7 +2014,6 @@ export interface MemoryReviewItem {
   suggest: { kind: MemoryKind; scope: MemoryScope; project_key?: string; grant?: string };  // grant：放行类，涉及要主人点头的哪类事
   conflict_with?: string;
   items?: MemoryEntry[];    // 推断全局：先在原处照做的那一条；迁移项：带过来的那一条；archive（v56）：建议收起的那几条
-  flags?: ('vague' | 'dynamic' | 'repeat' | 'old_repo')[];
   created_at: number;
   /** type 是 path 时（T994）：要对哪个常用路径做什么；旧 Covey 不推 */
   path?: MemoryReviewPath;
@@ -2059,14 +2022,13 @@ export interface MemoryReviewItem {
 }
 /** AGENTS.md 建议（v53，Covey core/memory_gate.py local_env）：像本机环境说明（路径、工具装在哪、环境变量、端口）的全局一条，不进记忆，
  *  等主人在工作空间里写进主目录的 AGENTS.md。source：learn 记忆自己长、collect 一轮的检查点、butler 管家的 memory_save、tidy 整理记忆
- *  （带 from_code：已在全局记忆里的那条，采纳后作废）。line 是写进去的那一行（追加在「自己的约定」末尾，接管的主目录追加在文件末尾）；
+ *  （这条本来在全局记忆里，采纳后那条作废）。line 是写进去的那一行（追加在「自己的约定」末尾，接管的主目录追加在文件末尾）；
  *  topic 是出处话题的 T 号。采纳：memory_edit accept 带 to: 'agents' 和 base（看预览时 AGENTS.md 的 sha，home_files.agents.sha），
  *  text 可改；「改记进记忆」：accept 带 to: 'memory'（可带 kind）；不要：reject。全部采纳不含它 */
 export interface MemoryReviewEnv {
   source: 'learn' | 'collect' | 'butler' | 'tidy';
   line: string;
   why?: string;
-  from_code?: string;
   topic?: string;
 }
 /** 整理记忆给常用路径的一条建议：add 记进常用路径（几个话题用过、或写过它），note 补用途描述，remove 失效（missing）或久未用（idle）

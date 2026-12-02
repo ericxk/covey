@@ -158,6 +158,12 @@ class DeployTest(unittest.TestCase):
         self.assertFalse((repo / "deploy").exists())
         self.assertEqual((repo / "scripts" / "build.sh").read_bytes(), (deploy.WEB / "scripts" / "build.sh").read_bytes())
         self.assertIn('"name": "covey-web"', (repo / "package.json").read_text())
+        # 自托管的代码、页面、配置和网页单测不推（T1165）；妙搭构建要的照推
+        for gone in ("server/selfhost", "client/src/selfhost", "client/selfhost", "vite.selfhost.config.ts", "nest-cli.selfhost.json"):
+            self.assertFalse((repo / gone).exists(), gone)
+        self.assertEqual(sorted((repo / "scripts").glob("*.test.mjs")), [])
+        for kept in ("client/src/index.tsx", "client/src/mountApp.tsx", "client/src/app.tsx", "server/main.ts", "vite.config.ts", "vite-vendor-chunks.ts", "scripts/alias.mjs"):
+            self.assertTrue((repo / kept).is_file(), kept)
 
         # 再跑一遍：什么都不重复做
         before = len(self.fake()["calls"])
@@ -166,6 +172,25 @@ class DeployTest(unittest.TestCase):
         again = self.fake()["calls"][before:]
         self.assertFalse([c for c in again if "--help" not in c and any(n in c for n in ("+create", "+db-execute", "+openapi-key-create", "+release-create", "+access-scope-set", "+env-set"))], again)
         self.assertIn("已发布过", text)
+
+    def test_overlay_leaves_out_selfhost_and_tests_and_removes_what_older_deploys_pushed(self):
+        src, repo = self.tmp / "web", self.tmp / "app"
+        def put(root: Path, rel: str, text: str = "x") -> None:
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text)
+        for rel in ("client/src/cv/Settings.tsx", "client/src/selfhost/SessionsPanel.tsx", "client/selfhost/index.html", "server/main.ts",
+                    "server/selfhost/main.ts", "shared/api.interface.ts", "scripts/build.sh", "scripts/alias.mjs", "scripts/room.test.mjs",
+                    "vite.config.ts", "vite.selfhost.config.ts", "package.json", ".env.example"):
+            put(src, rel, "new")
+        # 应用仓库：平台的文件，加上以前的部署推上去的自托管文件和单测
+        for rel in (".spark/meta.json", "scripts/platform.sh", "client/src/selfhost/old.tsx", "server/selfhost/main.ts", "client/selfhost/index.html",
+                    "vite.selfhost.config.ts", "tailwind.selfhost.config.ts", "scripts/old.test.mjs"):
+            put(repo, rel, "old")
+        deploy.overlay(src, repo)
+        files = sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*") if p.is_file())
+        self.assertEqual(files, [".env", ".spark/meta.json", "client/src/cv/Settings.tsx", "package.json", "scripts/alias.mjs", "scripts/build.sh",
+                                 "scripts/platform.sh", "server/main.ts", "shared/api.interface.ts", "vite.config.ts"])
+        self.assertFalse((repo / "client" / "src" / "selfhost").exists())  # 镜像删空的目录也收掉
 
     def test_existing_app_needs_adopt_flag(self):
         code, text = self.run_deploy("--yes", "--app-id", "app_other01")
@@ -475,8 +500,8 @@ class MigrationTest(unittest.TestCase):
             self.assertIn(f" {name} ", joined)
         for bad in ("DROP", "ALTER", "DELETE", "UPDATE"):
             self.assertIsNone(re.search(rf"\b{bad}\b", joined, re.IGNORECASE), bad)
-        # 部分索引的条件要和服务端查询写的一样（workbench.query.service.ts 的 RELAYED），planner 才用得上
-        query = (deploy.WEB / "server" / "modules" / "workbench" / "workbench.query.service.ts").read_text(encoding="utf-8")
+        # 部分索引的条件要和服务端查询写的一样（大厅 workbench.room.ts 的 RELAYED，T1165 从 query.service 拆出来），planner 才用得上
+        query = (deploy.WEB / "server" / "modules" / "workbench" / "workbench.room.ts").read_text(encoding="utf-8")
         self.assertIn("jsonb_typeof(u.data->'relayed_at') = 'number'", query)
         self.assertIn("WHERE jsonb_typeof(data->'relayed_at') = 'number'", joined)
 

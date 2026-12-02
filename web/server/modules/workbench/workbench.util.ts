@@ -23,6 +23,36 @@ export function obj(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
 
+/** 是不是普通对象（不是 null、不是数组） */
+export const isObj = (v: unknown): boolean => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** 有限数原样，别的是 undefined */
+export const finite = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+
+/** 正的有限数（秒、时刻），别的当 0 */
+export const seconds = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+
+/** 非负整数（个数），别的当 0。版本与更新（workbench.upgrade.ts）要的是正整数，它另写一个 */
+export const count = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0);
+
+/** 截前 n 个 UTF-16 单元（不按字数）。周期任务（workbench.schedules.ts）按字截，它另写一个 */
+export const cut = (v: unknown, n: number): string => str(v).slice(0, n);
+
+/** 一条查询里 json_agg 出来的一列 → 行数组（驱动已解析成数组就直接用，是串就解析；别的当空） */
+export function jsonRows<T>(v: unknown): T[] {
+  const raw: unknown = typeof v === 'string' ? safeJson(v) : v;
+  return Array.isArray(raw) ? (raw as T[]) : [];
+}
+
+/** JSON.parse，解析不了是 null */
+export function safeJson(v: string): unknown {
+  try {
+    return JSON.parse(v);
+  } catch {
+    return null;
+  }
+}
+
 /** 查询报“表不存在”（42P01）：新表还没在这个库里建。drizzle 可能把驱动的错包一层（cause） */
 export function missingTable(e: unknown): boolean {
   const err = e as { code?: unknown; cause?: { code?: unknown } } | null;

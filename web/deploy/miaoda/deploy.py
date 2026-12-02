@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -47,6 +48,9 @@ OVERLAY_SKIP = ("deploy", "node_modules", "dist", "README.md", "licenses")
 FORCED = ("client/src/cv/avatars", ".env")
 # 这几个目录是网页自己的代码，应用仓库里多出来的文件（模板残留）删掉；其余目录只覆盖不删，平台的文件留着
 MIRROR_DIRS = ("client", "server", "shared")
+# 也不推的（按 web/ 里的相对路径）：自托管的代码、页面和配置，网页的单测。妙搭构建用不到它们（设置页的自托管面板按构建期常量
+# __SELFHOST__ 整段摇掉，见 vite.config.ts），推上去只是让应用仓库多带一千多行自托管代码和上万行单测。应用仓库里以前推上去的这些文件删掉
+OVERLAY_EXCLUDE = ("server/selfhost/**", "client/src/selfhost/**", "client/selfhost/**", "*.selfhost.*", "scripts/*.test.mjs")
 RELEASE_WAIT_SECONDS = 900
 OWNER_UID_RE = re.compile(r"^\d{6,32}$")
 
@@ -319,30 +323,53 @@ def sync_avatars() -> None:
         raise StepFailed(f"拷头像失败：{(proc.stderr or proc.stdout).strip()[-400:]}（要在 covey 仓库里的 web/ 跑本脚本）", 2)
 
 
+def excluded(rel: str) -> bool:
+    """rel（web/ 里的相对路径，/ 分隔）是不是 OVERLAY_EXCLUDE 里不推的：`目录/**` 是这个目录下的全部，带 / 的按同一层的路径匹配，
+    不带 / 的按文件名匹配（哪一层都算）"""
+    for pat in OVERLAY_EXCLUDE:
+        if pat.endswith("/**"):
+            if rel.startswith(pat[:-2]):
+                return True
+        elif "/" in pat:
+            if rel.count("/") == pat.count("/") and fnmatch.fnmatchcase(rel, pat):
+                return True
+        elif fnmatch.fnmatchcase(rel.rsplit("/", 1)[-1], pat):
+            return True
+    return False
+
+
 def overlay_files(src: Path) -> list[Path]:
     """web/ 里要覆盖进应用仓库的文件：顶层的 OVERLAY_SKIP、dist*、.env* 跳过，而且不往里走（检出里装了依赖时，
-    把 node_modules 也 rglob 一遍要列几十万个文件，在网络盘上要好几分钟）。顶层的目录软链接和以前一样不跟进去。"""
+    把 node_modules 也 rglob 一遍要列几十万个文件，在网络盘上要好几分钟）。顶层的目录软链接和以前一样不跟进去。
+    OVERLAY_EXCLUDE 里的（自托管的、单测）也不推。"""
     out: list[Path] = []
     for top in sorted(src.iterdir()):
         name = top.name
         if name in OVERLAY_SKIP or name.startswith("dist") or name.startswith(".env"):
             continue
         if top.is_dir() and not top.is_symlink():
-            out.extend(p for p in sorted(top.rglob("*")) if p.is_file())
-        elif top.is_file():
+            out.extend(p for p in sorted(top.rglob("*")) if p.is_file() and not excluded(p.relative_to(src).as_posix()))
+        elif top.is_file() and not excluded(name):
             out.append(top)
     return out
 
 
 def overlay(src: Path, repo: Path) -> None:
     """把 web/ 覆盖进应用仓库：client、server、shared 三个目录照 web/ 镜像（删模板残留），其余只覆盖不删。
+    OVERLAY_EXCLUDE 里的不推，应用仓库里以前推上去的删掉（三个代码目录里的靠镜像，顶层和 scripts/ 里的在这里删）。
     .env 不拷 web/ 里的（本机的 .env 是各人自己的），用 .env.example 生成应用仓库的 .env。"""
     for top in MIRROR_DIRS:
         ours = {p.relative_to(src).as_posix() for p in (src / top).rglob("*") if p.is_file()}
+        ours = {rel for rel in ours if not excluded(rel)}
         theirs = [p for p in (repo / top).rglob("*") if p.is_file()] if (repo / top).is_dir() else []
         for p in theirs:
             if p.relative_to(repo).as_posix() not in ours:
                 p.unlink()
+    for d in (repo, repo / "scripts"):
+        if d.is_dir():
+            for p in sorted(d.iterdir()):
+                if p.is_file() and excluded(p.relative_to(repo).as_posix()):
+                    p.unlink()
     for path in overlay_files(src):
         rel = path.relative_to(src)
         dst = repo / rel

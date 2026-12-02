@@ -1,0 +1,603 @@
+/**
+ * 页面的快照和话题的轮次（GET /api/snapshot、/api/topics/:key/turns）：侧栏、看板、专项页的列表一条 SQL 取齐，话题页的轮次增量取和往前翻。
+ * 话题、轮次、问题的一行怎么理成页面要的形状（snapTopic、turnView、questionView）也在这里，大厅（workbench.room.ts）和门面类（workbench.query.service.ts）共用。
+ */
+import { NotFoundException } from '@nestjs/common';
+import { sql } from 'drizzle-orm';
+import {
+  artifactsOf,
+  TURNS_LIMIT_MAX,
+  type BriefAction,
+  type ChecklistItem,
+  type CollabView,
+  type HandedTarget,
+  type LibraryItem,
+  type MemoryItem,
+  type PlanItem,
+  type ProjectCounts,
+  type ProjectGap,
+  type ProjectNote,
+  type QuestionView,
+  type RunningNow,
+  type SettingsAsks,
+  type SnapshotProject,
+  type SnapshotReply,
+  type SnapshotTopic,
+  type SnapshotWire,
+  type StepView,
+  type TopicKind,
+  type TurnImage,
+  type TurnRanWith,
+  type TurnsResponse,
+  type TurnView,
+} from '@shared/api.interface';
+import { collabOf, turnCollabOf } from '@shared/collab';
+import type { Executes } from './workbench.guard';
+import { turnMemoryOf } from './workbench.memory-edit';
+import { outboxOf } from './workbench.outbox';
+import { REV_SQL, syncedOf } from './workbench.rev';
+import {
+  actionsOf, answersOf, asksOf, backgroundOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, ownerSendOf, progressOf, projectNotesOf, revisitOf, sessionOf,
+} from './workbench.shapes';
+import { arr, asRows, jsonRows, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml } from './workbench.util';
+
+export interface ProjectRow {
+  key: string;
+  title: string;
+  status: string;
+  updated_at: number;
+  data: Record<string, unknown>;
+}
+export interface QuestionRow {
+  key: string;
+  topic_key: string;
+  turn_key: string | null;
+  state: string;
+  data: Record<string, unknown>;
+}
+interface SnapTopicRow {
+  key: string;
+  number: number | null;
+  title: string;
+  project_key: string | null;
+  state: string;
+  unseen: boolean;
+  updated_at: number;
+  kind: string;
+  harness: string | null;
+  model: string | null;
+  model_name: string | null;
+  latest: string | null;
+  latest_role: string | null;
+  round: string | null;
+  started_at: number | null;
+  context: Record<string, unknown> | null;
+  rdata: Record<string, unknown> | null;
+  gist: unknown;
+  progress: unknown;
+  latest_status: string | null;
+  latest_key: string | null;
+  latest_job: string | null;
+  latest_failure: unknown;
+  tone: string | null;
+  board: string | null;
+  joined_at: number | string | null;
+  config: unknown;
+  revisit: unknown;
+  owner_send: unknown;
+  session: unknown;
+}
+export interface TurnRow {
+  key: string;
+  seq: number;
+  role: string;
+  status: string;
+  body: string;
+  data: Record<string, unknown>;
+}
+
+/** v31：协助方答咨询的那几行（collab.role = helper，含回执行）不算话题自己的最新一轮：侧栏摘要、停住和“先放着”都照它自己的工作算。
+ * T1082 三期：先看 role。协助方那几行只由 Covey 的 helper_rows 推，从 T642 起一直是 role = event，所以先比 role，别的行不用为了看
+ * collab 把整份 data 从 TOAST 解压出来（现网整份快照里这一项每个话题要解压十来行，只读 EXPLAIN 实测约 50 毫秒） */
+const ownTurn = (a: string): ReturnType<typeof sql> => sql.raw(`(${a}.role <> 'event' or coalesce(${a}.data->'collab'->>'role', '') <> 'helper')`);
+
+/**
+ * 话题最新一轮（自己的）。T1082 三期：先只按 (topic_key, seq) 挑出那一行的 key，再按 key 取这一行的正文和 data。
+ * 以前是在每个候选行上都算好正文（解压 body、data）再排序取第一行；页面身份下有行级权限，planner 把每个话题的候选行估成 1 行，
+ * 选了“位图扫描全部候选 + 排序”，现网 982 个话题每个解压十来行，只读 EXPLAIN 实测这一段约 265 毫秒，改完约 80 毫秒。
+ * 末尾的 limit 1 是栅栏：不让 planner 把这个 lateral 拍平成对整张 turns 的哈希连接（那样更慢，试过约 130 毫秒）。
+ */
+export const LATEST_OWN = (cols: string): ReturnType<typeof sql> => sql`select ${sql.raw(cols)} from turns u
+    where u.key = (select w.key from turns w where w.topic_key = t.key and ${ownTurn('w')} order by w.seq desc limit 1)
+    limit 1`;
+
+/**
+ * 快照里在跑的那一轮只用到 data 的 started_at、plan 和最后一个在跑的步骤（runningNow）：库里就只拼这三样，
+ * 不把整串 steps（现网在跑的几轮合计约 110 KB）读出来再扔掉。拼出来的 steps 只有那一个步骤（没有就是空数组），runningNow 照旧找它
+ */
+const RUNNING_DATA = sql.raw(`jsonb_build_object('started_at', w.data->'started_at', 'plan', w.data->'plan', 'steps', coalesce((
+      select jsonb_agg(z.s) from (select e.s from jsonb_array_elements(case when jsonb_typeof(w.data->'steps') = 'array' then w.data->'steps' else '[]'::jsonb end)
+        with ordinality e(s, i) where e.s->>'status' = 'running' order by e.i desc limit 1) z), '[]'::jsonb))`);
+
+/** 快照用的话题一行：每个话题带最新一轮（LATEST_OWN），正文只取前 preview 字（页面再截成一行 120 字）。
+ * 截正文一律先 `body || ''`：PostgreSQL 17.5 对压缩存放（TOAST）的长中文直接 left()/substring() 只解压一段，
+ * 段尾切在汉字中间就报 22021“invalid byte sequence”，整条查询失败（2026-11-18 现网首推后整页 500）。
+ * T1082 二期（compact=1）：正文只取 240 字；归档的普通话题（ARCHIVED）不读 config。
+ * T1082 三期：在跑那一轮的条件挪进 lateral 里（不在做的话题不再去扫它的轮次），data 只拼用得到的三样（RUNNING_DATA）。 */
+function snapTopicsSql(preview: number, trimArchived: boolean): ReturnType<typeof sql> {
+  const config = trimArchived ? sql.raw(`case when ${ARCHIVED} then null else t.data->'config' end`) : sql.raw(`t.data->'config'`);
+  return sql`select t.key, t.number, t.title, t.project_key, t.state, t.unseen, t.updated_at,
+  coalesce(nullif(t.data->>'kind', ''), 'topic') as kind, t.data->>'harness' as harness, t.data->>'model' as model,
+  t.data->>'model_name' as model_name, left(l.body || '', ${sql.raw(String(Math.floor(preview)))}) as latest, l.role as latest_role, l.status as latest_status, l.lkey as latest_key, l.ljob as latest_job, l.failure as latest_failure,
+  t.data->>'round' as round,
+  case when jsonb_typeof(t.data->'started_at') = 'number' then (t.data->>'started_at')::float8 end as started_at,
+  t.data->'context' as context, t.data->'gist' as gist, t.data->'progress' as progress, t.data->>'tone' as tone, t.data->>'board' as board,
+  case when jsonb_typeof(t.data->'joined_at') = 'number' then (t.data->>'joined_at')::float8 end as joined_at, ${config} as config,
+  t.data->'revisit' as revisit, t.data->'owner_send' as owner_send, t.data->'session' as session, r.data as rdata
+  from topics t left join lateral (
+    ${LATEST_OWN(`(coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure`)}
+  ) l on true
+  left join lateral (
+    select ${RUNNING_DATA} as data from turns w where (t.state = '在做' or t.data->>'tone' in ('running', 'stuck'))
+      and w.topic_key = t.key and w.status = 'running' and w.role <> 'owner'
+      order by w.seq desc limit 1
+  ) r on true`;
+}
+
+/** K1b（T1082 二期）：compact=1 时算“归档”、不带 config 的话题：普通话题（不是负责人、管家），7 天没动，不在做、不等你、没有未读，
+ *  tone 也不是在跑、卡住、等你、排队（看板上一个都不出现）。话题页的 config 用 /api/topics/:key/turns 回的 topic.config */
+const ARCHIVED = `(coalesce(nullif(t.data->>'kind', ''), 'topic') = 'topic' and t.updated_at < extract(epoch from now()) - 604800
+  and t.state not in ('在做', '等你') and not t.unseen and coalesce(t.data->>'tone', '') not in ('running', 'stuck', 'waiting', 'queued'))`;
+const SNAP_TOPICS = snapTopicsSql(600, false);
+
+/** 快照游标往前留多少秒，保证并发写入、同一秒里的写入不漏 */
+const CURSOR_OVERLAP_S = 5;
+
+/** K1（T1082）：GET /api/snapshot 的可选参数（见 snapshotFor()） */
+export interface SnapshotOptions {
+  pinc?: boolean;
+  compact?: boolean;
+  /** 带了（空串也算）就读 data_rev；和库里一样就只回 unchanged */
+  rev?: string | null;
+  /** K7（T1082 二期）：上一份的 keys_hash、questions_hash；带 since 且对上了就不发 keys、questions */
+  khash?: string | null;
+  qhash?: string | null;
+}
+/** K2、K3（T1082）：轮次和大厅的分页参数。limit 只在不带 after 时起作用；before 是往前翻（轮次是 seq，大厅是时刻，秒） */
+export interface PageOptions {
+  limit?: number | null;
+  before?: number | null;
+}
+
+/** v31：协作条目，collabs 表还没建时是 [] */
+async function collabRows(run: () => Promise<unknown>): Promise<CollabView[]> {
+  try {
+    return asRows<{ key: string; data: unknown }>(await run()).map((r: { key: string; data: unknown }) => collabOf(r.key, r.data))
+      .filter((c: CollabView | null): c is CollabView => c !== null);
+  } catch (e) {
+    if (missingTable(e)) return [];
+    throw e;
+  }
+}
+
+function runningNow(d: Record<string, unknown>): RunningNow {
+  const steps: StepView[] = arr<StepView>(d.steps);
+  const plan: PlanItem[] = arr<PlanItem>(d.plan);
+  const live: StepView | undefined = [...steps].reverse().find((x: StepView) => x.status === 'running');
+  return {
+    step_label: unescapeHtml(str(live?.label)),
+    step_kind: str(live?.kind),
+    plan_done: plan.filter((x: PlanItem) => x.state === 'done').length,
+    plan_total: plan.length,
+    plan_doing: str(plan.find((x: PlanItem) => x.state === 'doing')?.title),
+    started_at: typeof d.started_at === 'number' ? d.started_at : null,
+  };
+}
+
+/** 话题的可选字段（v4 起陆续加的：要点、进度、停在哪、配置、回看、代发草稿、会话体检…）：有才带上，形状不对就不带 */
+function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
+  const out: Partial<SnapshotTopic> = {};
+  const gist = gistOf(r.gist);
+  const progress = progressOf(r.progress);
+  const failure = failureOf(r.latest_failure);
+  if (gist) out.gist = gist;
+  if (progress) out.progress = progress;
+  if (r.latest_status) out.latest_status = r.latest_status;
+  if (r.latest_key) out.latest_key = r.latest_key;
+  // v33 recover 要任务号：看板上停住的那张卡直接点「检查并继续」
+  if (r.latest_job && /^\d{1,12}$/u.test(r.latest_job)) out.latest_job_id = r.latest_job;
+  if (failure) out.latest_failure = failure;
+  if (r.tone) out.tone = r.tone;
+  if (typeof r.board === 'string') out.board = r.board;
+  if (r.joined_at !== null && r.joined_at !== undefined && Number(r.joined_at) > 0) out.joined_at = Number(r.joined_at);
+  // v20 话题现在的配置；v36 起负责人也带（它的换配置）。管家的不在这里换
+  const config = r.kind === 'topic' || r.kind === 'lead' || !r.kind ? configOf(r.config) : undefined;
+  if (config) out.config = config;
+  // v34：约好到点回来看、等你确认的代发草稿（Covey 开关关着或没有时不推，这里也就没有）
+  const revisit = revisitOf(r.revisit);
+  if (revisit) out.revisit = revisit;
+  const drafts = ownerSendOf(r.owner_send);
+  if (drafts) out.owner_send = drafts;
+  // v47 会话体检：只有管家和负责人有
+  const session = r.kind === 'butler' || r.kind === 'lead' ? sessionOf(r.session) : undefined;
+  if (session) out.session = session;
+  return out;
+}
+
+/** 一轮的可选字段，v4：answers（这一轮是回答问题卡）、failure（没做成）；v7：by、via、display、edited、note */
+function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
+  const out: Partial<TurnView> = {};
+  const answers = answersOf(d.answers);
+  const failure = failureOf(d.failure);
+  if (answers) out.answers = answers;
+  if (failure) out.failure = failure;
+  if (d.by === 'owner' || d.by === 'lead' || d.by === 'butler') out.by = d.by;
+  if (d.via === 'lead' || d.via === 'butler') out.via = d.via;
+  if (typeof d.display === 'string' && d.display) out.display = d.display;
+  if (d.edited === true) out.edited = true;
+  if (d.merged === true) out.merged = true;
+  if (typeof d.note === 'string' && d.note) out.note = d.note;
+  const handed: HandedTarget[] = handedOf(d.handed);
+  if (handed.length) out.handed = handed;
+  if (typeof d.relayed_at === 'number' && d.relayed_at > 0) out.relayed_at = d.relayed_at;
+  const ran: TurnRanWith = ranWithOf(d.ran_with);
+  if (Object.keys(ran).length) out.ran_with = ran;
+  return out;
+}
+
+/** 一轮属于哪次协作（v31）：属于哪次协作（collab）、主人那句话的消息 id（记忆的“查看原文”按它找） */
+function turnCollab(d: Record<string, unknown>): Partial<TurnView> {
+  const out: Partial<TurnView> = {};
+  const collab = turnCollabOf(d.collab);
+  if (collab) out.collab = collab;
+  if (typeof d.message_id === 'string' && d.message_id && d.message_id.length <= 160) out.message_id = d.message_id;
+  return out;
+}
+
+/** 一轮的完成标准和交付（v34）：完成标准（criteria）和交付（delivery），来自这一轮的检查点，没有就不带 */
+function turnChecks(d: Record<string, unknown>): Partial<TurnView> {
+  const out: Partial<TurnView> = {};
+  const criteria = criteriaOf(d.criteria);
+  if (criteria) out.criteria = criteria;
+  const delivery = deliveryOf(d.delivery);
+  if (delivery) out.delivery = delivery;
+  return out;
+}
+
+/** 一轮带的记忆（v43）：这一轮带了几条记忆（memory，Covey 推来才有） */
+function turnMemory(d: Record<string, unknown>): Partial<TurnView> {
+  const memory = turnMemoryOf(d.memory);
+  return memory ? { memory } : {};
+}
+
+/** v27：这一轮用的什么配置，只留认得的字段、每个最多 60 字 */
+function ranWithOf(v: unknown): TurnRanWith {
+  const o: Record<string, unknown> = obj(v);
+  const out: TurnRanWith = {};
+  for (const k of ['harness', 'provider', 'model', 'effort', 'workspace'] as const) {
+    if (typeof o[k] === 'string' && o[k]) out[k] = (o[k] as string).slice(0, 60);
+  }
+  return out;
+}
+
+/** v23：管家这一轮交给了谁，只留认得的字段 */
+function handedOf(v: unknown): HandedTarget[] {
+  return arr<unknown>(v).map((x: unknown) => obj(x)).filter((x: Record<string, unknown>) => typeof x.key === 'string' && x.key
+    && (x.kind === 'topic' || x.kind === 'lead')).slice(0, 8).map((x: Record<string, unknown>): HandedTarget => ({
+    key: str(x.key), kind: x.kind === 'lead' ? 'lead' : 'topic', number: num(x.number), title: str(x.title),
+    project_key: str(x.project_key), how: str(x.how),
+  }));
+}
+
+/** sync_state 一行设置条目的值 → 它的 data（同 snapshotData：不是对象或空对象是 null） */
+function settingsData(v: unknown): Record<string, unknown> | null {
+  const d: Record<string, unknown> = obj(obj(typeof v === 'string' ? safeJson(v) : v).data);
+  return Object.keys(d).length ? d : null;
+}
+
+const TURN_COLS = sql`key, seq, role, status, body, data`;
+
+/** v19：一轮的图片，只留认得的字段（id 是十六进制哈希，过期的没有 id） */
+function turnImages(v: unknown): TurnImage[] {
+  return arr<unknown>(v).map((x: unknown) => obj(x)).filter((x: Record<string, unknown>) => typeof x.id === 'string' && /^[0-9a-f]{0,64}$/u.test(x.id))
+    .slice(0, 9).map((x: Record<string, unknown>): TurnImage => ({
+      id: str(x.id),
+      ...(typeof x.w === 'number' ? { w: x.w } : {}),
+      ...(typeof x.h === 'number' ? { h: x.h } : {}),
+      kind: x.kind === 'shown' ? 'shown' : 'sent',
+      ...(typeof x.note === 'string' && x.note ? { note: x.note.slice(0, 200) } : {}),
+      ...(x.gone === true ? { gone: true } : {}),
+    }));
+}
+
+export function questionView(q: QuestionRow): QuestionView {
+  const d: Record<string, unknown> = obj(q.data);
+  return {
+    token: q.key,
+    topic_key: q.topic_key,
+    turn_key: q.turn_key,
+    questions: arr(d.questions),
+    state: q.state,
+    answer: d.answer ?? null,
+    extras: d.extras === true,
+    restorable: d.restorable === true,
+    closed_at: typeof d.closed_at === 'number' ? d.closed_at : null,
+    asked_at: typeof d.asked_at === 'number' ? d.asked_at : null,
+  };
+}
+
+export function turnView(r: TurnRow): TurnView {
+  const d: Record<string, unknown> = obj(r.data);
+  return {
+    key: r.key,
+    seq: r.seq,
+    role: r.role,
+    status: r.status,
+    body: r.body,
+    job_id: str(d.job_id) || null,
+    started_at: typeof d.started_at === 'number' ? d.started_at : null,
+    ended_at: typeof d.ended_at === 'number' ? d.ended_at : null,
+    artifacts: artifactsOf(d.artifacts),
+    ...(Array.isArray(d.steps) ? { steps: arr<StepView>(d.steps).map((x: StepView) => (typeof x.label === 'string' ? { ...x, label: unescapeHtml(x.label) } : x)) } : {}),
+    ...(Array.isArray(d.plan) ? { plan: arr<PlanItem>(d.plan) } : {}),
+    ...(d.usage && typeof d.usage === 'object' ? { usage: obj(d.usage) } : {}),
+    ...(typeof d.seconds === 'number' ? { seconds: d.seconds } : {}),
+    ...(typeof d.speed === 'number' ? { speed: d.speed } : {}),
+    ...(d.context && typeof d.context === 'object' ? { context: obj(d.context) as { used: number; limit: number } } : {}),
+    ...(Array.isArray(d.notes) ? { notes: arr<NonNullable<TurnView['notes']>[number]>(d.notes) } : {}),
+    ...(Array.isArray(d.started_topics)
+      ? { started_topics: arr<NonNullable<TurnView['started_topics']>[number]>(d.started_topics) }
+      : {}),
+    ...(Array.isArray(d.images) ? { images: turnImages(d.images) } : {}),
+    // v58：在跑的这一轮已请求停止、还没停下
+    ...(d.stopping === true ? { stopping: true } : {}),
+    ...turnExtras(d),
+    ...turnCollab(d),
+    ...turnChecks(d),
+    ...turnMemory(d),
+  };
+}
+
+export function snapTopic(r: SnapTopicRow): SnapshotTopic {
+  const kind: TopicKind = r.kind === 'butler' ? 'butler' : r.kind === 'lead' ? 'lead' : 'topic';
+  const ctx = obj(r.context);
+  return {
+    round: num(Number(r.round)),
+    started_at: typeof r.started_at === 'number' ? r.started_at : null,
+    context: typeof ctx.used === 'number' && typeof ctx.limit === 'number' ? { used: ctx.used, limit: ctx.limit } : null,
+    running: r.rdata ? runningNow(obj(r.rdata)) : null,
+    key: r.key,
+    number: r.number,
+    title: r.title,
+    kind,
+    project_key: r.project_key || null,
+    state: r.state,
+    unseen: kind !== 'topic' ? false : r.unseen,
+    updated_at: num(r.updated_at),
+    harness: r.harness ?? '',
+    model: r.model ?? '',
+    ...(r.model_name ? { model_name: r.model_name } : {}),
+    latest: oneLine(r.latest ?? ''),
+    latest_role: r.latest_role ?? '',
+    ...topicExtras(r),
+  };
+}
+
+/** 快照和话题轮次的读：门面类（workbench.query.service.ts）转过来 */
+export class SnapshotReads {
+  constructor(private readonly db: Executes) {}
+
+  /**
+   * 侧栏、看板、专项页的列表都从这里来：一条 SQL（T1082 二期：以前是先读版本、再并行 6 条，在平台 7 条连接的池子里一次占 6 条），
+   * 一次返回。since（v38，上一次响应的 cursor）：只返回这之后变过的话题（话题行或它的轮次的 _updated_at 晚于 since），外加 keys
+   * （现在所有话题的 key）和新的 cursor，响应带 partial: true；projects、questions、asks 照旧整份。since 不合法就当没带，返回整份。
+   * 每次响应都带 cursor。cursor 是查询开始时数据库的 now() 往前留 CURSOR_OVERLAP_S 秒：并发写入、同一秒里的写入都不会漏，
+   * 重叠的部分前端按 key 合并。一条语句里版本、游标和数据是同一个快照，对得上。
+   *
+   * K1（T1082，都是可选的，旧页面不带就和以前完全一样）：
+   * - pinc：和 since 一起带时，专项也只回 since 之后改过的（projects_partial），外加 project_keys（所有专项的 key）和 project_counts（所有专项的计数）；
+   * - compact：专项的 memory、library 不下发（空数组，响应带 compact: true），另给 memory_count、library_count（K1b）；
+   *   话题最新一轮只读 240 字，归档的普通话题不带 config（ARCHIVED）；
+   * - rev（不是 null 就算带了，空串也算）：和库里的 data_rev 一样（且不是空串）就只回 { unchanged, data_rev, synced_at }：
+   *   同一条语句里先算版本，对上了别的部分一行都不扫（WHERE NOT hit 是整段跳过的一次性条件）。
+   * K7（T1082 二期）：带了 pinc、khash 或 qhash 时响应带 keys_hash（所有话题 key 的集合哈希，按 key 排序，话题增删才变，
+   * updated_at 换先后不变）和 questions_hash（开着的问题按 key 排序的 key、rev、改动时刻）；带 since 且 khash 对上时不发 keys、
+   * 回 keys_unchanged: true，qhash 对上时不发 questions、回 questions_unchanged: true。
+   */
+  async snapshotFor(sinceRaw: string | null = null, opts: SnapshotOptions = {}): Promise<SnapshotReply> {
+    const sinceMs: number = sinceRaw ? Date.parse(sinceRaw) : NaN;
+    const since: string | null = Number.isNaN(sinceMs) ? null : new Date(sinceMs).toISOString();
+    const wantRev: boolean = typeof opts.rev === 'string';
+    const pinc: boolean = !!(since && opts.pinc);
+    const compact: boolean = opts.compact === true;
+    const hashes: boolean = !!(opts.pinc || opts.khash || opts.qhash);
+    const gate = sql.raw('not (select ok from hit)');
+    const changed = since
+      ? sql` and (t._updated_at > ${since}::timestamptz or t.key in (select topic_key from turns where _updated_at > ${since}::timestamptz))`
+      : sql``;
+    // compact：专项的 memory、library 在库里就去掉，不读出来，只数条数（K1b）；pinc：没改过的专项只要 key、计数用的几列，不读 data
+    const pdata = compact ? sql`data - 'memory' - 'library'` : sql`data`;
+    const counts = compact
+      ? sql`, case when jsonb_typeof(data->'memory') = 'array' then jsonb_array_length(data->'memory') else 0 end as memory_count,
+          case when jsonb_typeof(data->'library') = 'array' then jsonb_array_length(data->'library') else 0 end as library_count`
+      : sql``;
+    const projectCols = pinc
+      ? sql`case when _updated_at > ${since}::timestamptz then ${pdata} end as data, (_updated_at > ${since}::timestamptz) as changed`
+      : sql`${pdata} as data, true as changed`;
+    const agg = (body: ReturnType<typeof sql>, order: string): ReturnType<typeof sql> =>
+      sql`(select coalesce(json_agg(x order by ${sql.raw(order)}), '[]'::json) from (${body}) x)`;
+    const clientRev: string = wantRev ? String(opts.rev) : '';
+    // 一条语句：版本和游标、话题、轻量话题（算计数和 keys）、专项、开着的问题、asks。版本对上时其余各段整段跳过
+    const res = await this.db.execute(sql`with head as (
+        select now() - make_interval(secs => ${CURSOR_OVERLAP_S}) as c, ${REV_SQL} as rev,
+          (select value from sync_state where name = 'last_sync') as synced
+      ), hit as (
+        select (${clientRev} <> '' and ${clientRev} = (select rev from head)) as ok
+      )
+      select (select c from head) as c, (select rev from head) as rev, (select synced from head) as synced, (select ok from hit) as hit,
+        ${agg(sql`${snapTopicsSql(compact ? 240 : 600, compact)} where ${gate}${changed}`, 'x.updated_at desc, x.key')} as topics,
+        ${since
+          ? sql`(select coalesce(json_agg(json_build_array(key, project_key, state, coalesce(nullif(data->>'kind', ''), 'topic')) order by updated_at desc, key), '[]'::json)
+              from topics where ${gate})`
+          : sql`'[]'::json`} as lights,
+        ${agg(sql`select key, title, status, updated_at, ${projectCols}${counts} from projects where ${gate}`, 'x.updated_at desc, x.key')} as projects,
+        ${agg(sql`select key, topic_key, turn_key, state, data, rev, floor(extract(epoch from _updated_at) * 1000)::bigint as touched
+          from questions where state = 'open' and ${gate}`, 'x.key')} as questions,
+        (select value from sync_state where name = 'asks' and ${gate}) as asks`);
+    const row = asRows<{ c: string | Date; rev: string | null; synced: unknown; hit: boolean; topics: unknown; lights: unknown; projects: unknown; questions: unknown; asks: unknown }>(res)[0];
+    const rev: string = str(row?.rev) || '0-0';
+    const syncedAt: string | null = syncedOf(row?.synced);
+    if (row?.hit === true) return { unchanged: true, data_rev: rev, synced_at: syncedAt };
+    const cursor: string = new Date(row?.c ?? Date.now()).toISOString();
+    const all: SnapshotTopic[] = jsonRows<SnapTopicRow>(row?.topics).map((r: SnapTopicRow) => snapTopic(r));
+    // 网页里 kind=butler 的话题只留一个（updated_at 最新，已按它倒序）。增量时变过的只是一部分，最新的那个要从所有话题里找
+    interface Light { key: string; project_key: string | null; state: string; kind: string }
+    // 轻量话题按 [key, project_key, state, kind] 的数组从库里出来（T1082 三期：不带键名，增量每拍少传约 50 KB）
+    const lights: Light[] = since
+      ? jsonRows<unknown[]>(row?.lights).map((a: unknown[]): Light => ({ key: str(a[0]), project_key: typeof a[1] === 'string' ? a[1] : null, state: str(a[2]), kind: str(a[3]) }))
+      : [];
+    const butlerKey: string | undefined = since ? lights.find((t: Light) => t.kind === 'butler')?.key : all.find((t: SnapshotTopic) => t.kind === 'butler')?.key;
+    const topics: SnapshotTopic[] = all.filter((t: SnapshotTopic) => t.kind !== 'butler' || t.key === butlerKey);
+    // 专项卡上的话题计数要算所有话题，不只是变过的
+    const counted: Light[] = since ? lights.filter((t: Light) => t.kind !== 'butler' || t.key === butlerKey) : topics;
+    const countsOf = (key: string): ProjectCounts => {
+      const own: Light[] = counted.filter((t: Light) => (t.project_key || null) === key && t.kind !== 'lead');
+      return {
+        topics: own.length,
+        waiting: own.filter((t: Light) => t.state === '等你').length,
+        running: own.filter((t: Light) => t.state === '在做').length,
+      };
+    };
+    type ProjectSnapRow = ProjectRow & { changed?: boolean; memory_count?: number; library_count?: number };
+    const projectRows: ProjectSnapRow[] = jsonRows<ProjectSnapRow>(row?.projects);
+    const projects: SnapshotProject[] = projectRows.filter((p: ProjectSnapRow) => !pinc || p.changed === true).map((p: ProjectSnapRow): SnapshotProject => {
+      const d: Record<string, unknown> = obj(p.data);
+      // v40：「进度」标签的三样，按类型过滤；没推的不带这个键
+      const checklist: ChecklistItem[] | undefined = checklistOf(d.checklist);
+      const milestones: ProjectNote[] | undefined = projectNotesOf(d.milestones);
+      const decisions: ProjectNote[] | undefined = projectNotesOf(d.decisions);
+      // v41：「简报」的背景、动作、缺口，同样按类型过滤
+      const background: string | undefined = backgroundOf(d.background);
+      const actions: BriefAction[] | undefined = actionsOf(d.actions);
+      const gaps: ProjectGap[] | undefined = gapsOf(d.gaps);
+      return {
+        key: p.key,
+        avatar: str(d.avatar),
+        title: p.title,
+        goal: str(d.goal),
+        status: p.status,
+        status_reason: str(d.status_reason),
+        lead_topic_key: str(d.lead_topic_key) || null,
+        started_at: typeof d.started_at === 'number' ? d.started_at : null,
+        topic_keys: arr<string>(d.topic_keys),
+        memory: compact ? [] : arr<MemoryItem>(d.memory),
+        ...(/^[0-9a-f]{1,64}$/u.test(str(d.memory_version)) ? { memory_version: str(d.memory_version) } : {}),
+        library: compact ? [] : arr<LibraryItem>(d.library),
+        // K1b：compact 时 memory、library 是空数组，真的条数在这两个数里
+        ...(compact ? { memory_count: num(p.memory_count), library_count: num(p.library_count) } : {}),
+        updated_at: num(p.updated_at),
+        counts: countsOf(p.key),
+        ...(checklist ? { checklist } : {}),
+        ...(milestones ? { milestones } : {}),
+        ...(decisions ? { decisions } : {}),
+        ...(background ? { background } : {}),
+        ...(actions ? { actions } : {}),
+        ...(gaps ? { gaps } : {}),
+      };
+    });
+    const asked: SettingsAsks | undefined = asksOf(settingsData(row?.asks));
+    type QuestionSnapRow = QuestionRow & { rev?: string; touched?: number };
+    const questionRows: QuestionSnapRow[] = jsonRows<QuestionSnapRow>(row?.questions);
+    // K7：集合哈希。keys 按 key 排（话题增删才变，两个在跑的话题 updated_at 换先后不变）；问题按 key 排，带 rev 和改动时刻（内容变了也变）
+    const keysHash: string = setHash(counted.map((t: Light) => t.key));
+    const questionsHash: string = setHash(questionRows.map((q: QuestionSnapRow) => `${q.key}:${str(q.rev)}:${num(q.touched)}`));
+    const keysSame: boolean = !!(since && opts.khash && opts.khash === keysHash);
+    const questionsSame: boolean = !!(since && opts.qhash && opts.qhash === questionsHash);
+    const out: SnapshotWire = {
+      synced_at: syncedAt,
+      butler_key: (since ? butlerKey : topics.find((t: SnapshotTopic) => t.kind === 'butler')?.key) ?? null,
+      projects,
+      topics,
+      ...(questionsSame ? {} : { questions: questionRows.map((q: QuestionSnapRow) => questionView(q)) }),
+      // v34：Covey 算好的要你处理，和话题同一步推来；旧 Covey 没推过就不带，网页自己数
+      ...(asked ? { asks: asked } : {}),
+      cursor,
+      ...(since ? { partial: true as const, keys: keysSame ? undefined : counted.map((t: Light) => t.key) } : {}),
+      ...(pinc
+        ? {
+            projects_partial: true as const,
+            project_keys: projectRows.map((p: ProjectSnapRow) => p.key),
+            project_counts: Object.fromEntries(projectRows.map((p: ProjectSnapRow) => [p.key, countsOf(p.key)])),
+          }
+        : {}),
+      ...(compact ? { compact: true as const } : {}),
+      ...(wantRev ? { data_rev: rev } : {}),
+      ...(hashes ? { keys_hash: keysHash, questions_hash: questionsHash } : {}),
+      ...(keysSame ? { keys_unchanged: true as const } : {}),
+      ...(questionsSame ? { questions_unchanged: true as const } : {}),
+    };
+    if (keysSame) delete out.keys;
+    return out as SnapshotReply;
+  }
+
+  /** 增量 turns：seq > after 的，加上在跑的那一轮（每次都带）；after 省略 = 最近 200 轮 */
+  /**
+   * after：增量取数的起点（seq），只取它之后的和在跑的。since（上一次响应的 cursor）：另外带上这之后改过的轮次，排在在跑那一轮
+   * 前面、后来才补全的那几行（你那一行的图后传上来、编辑并进原消息、答题记上回答）也换成新的，不用刷新页面。每次响应都带 cursor，
+   * 和快照一样是数据库的 now() 往前留 CURSOR_OVERLAP_S 秒；since 不合法就当没带。
+   * K2（T1082）：不带 after 时，limit（1..200，默认 200）是取最近几轮（按不同的 seq 数，同一个 seq 的几行一起给），before 是只取 seq
+   * 比它小的（往前翻）；响应带 has_more
+   * （比这次最早那一轮还早的有没有）。带 before 时不带 cursor：翻页不推进增量的游标。带 after 时 limit、before 不起作用。
+   */
+  async turns(key: string, after: number | null, sinceRaw: string | null = null, page: PageOptions = {}): Promise<TurnsResponse> {
+    const sinceMs: number = sinceRaw ? Date.parse(sinceRaw) : NaN;
+    const since: string | null = Number.isNaN(sinceMs) ? null : new Date(sinceMs).toISOString();
+    const changed = since ? sql` or _updated_at > ${since}::timestamptz` : sql``;
+    const limit: number = Math.min(Math.max(Math.floor(page.limit ?? TURNS_LIMIT_MAX), 1), TURNS_LIMIT_MAX);
+    const before: number | null = after === null && typeof page.before === 'number' && Number.isInteger(page.before) && page.before >= 0 && page.before <= 2147483647 ? page.before : null;
+    const older = before === null ? sql`` : sql` and seq < ${before}`;
+    const [cursorRes, headRes, turnRes, qRes, outbox] = await Promise.all([
+      this.db.execute(sql`select now() - make_interval(secs => ${CURSOR_OVERLAP_S}) as c`),
+      this.db.execute(sql`${SNAP_TOPICS} where t.key = ${key}`),
+      after === null
+        ? this.db.execute(sql`select ${TURN_COLS} from turns where topic_key = ${key} and seq in (
+              select distinct seq from turns where topic_key = ${key}${older} order by seq desc limit ${limit + 1})
+            order by seq asc, key asc`)
+        : this.db.execute(sql`select ${TURN_COLS} from turns where topic_key = ${key}
+            and (seq > ${after} or status = 'running'${changed}) order by seq asc limit 500`),
+      this.db.execute(sql`select key, topic_key, turn_key, state, data from questions
+        where topic_key = ${key} and (state = 'open' or data->>'restorable' = 'true') order by _created_at desc limit 1`),
+      outboxOf(this.db, 'topic_key', key, 20),
+    ]);
+    const head: SnapTopicRow | undefined = asRows<SnapTopicRow>(headRes)[0];
+    if (!head) throw new NotFoundException('没有这个话题');
+    const [extraRes, collabs] = await Promise.all([
+      this.db.execute(sql`select t.data->>'workspace' as workspace, t.data->'memory' as memory,
+        (select title from projects p where p.key = t.project_key) as project_title from topics t where t.key = ${key}`),
+      // v31：它当汇总方或协助方的协作；增量取时只带还开着的和两小时内动过的（页面按 key 合并，漏一次轮询也补得上）
+      collabRows(() => this.db.execute(sql`select key, data from collabs
+        where (integrator = ${key} or data->'helpers' @> jsonb_build_array(${key}::text))
+          ${after === null ? sql`` : sql`and (state = 'open' or _updated_at > now() - interval '2 hours')`}
+        order by updated_at desc limit 20`)),
+    ]);
+    const extra = asRows<{ workspace: string | null; project_title: string | null; memory: unknown }>(extraRes)[0];
+    const q: QuestionRow | undefined = asRows<QuestionRow>(qRes)[0];
+    const memory: MemoryItem[] = arr<MemoryItem>(extra?.memory);
+    let rows: TurnRow[] = asRows<TurnRow>(turnRes);
+    // 不带 after 时按“几个不同的 seq”取（协作的协助方那几行和话题里某一轮共用 seq，同一个 seq 的几行要么都在这一页、要么都不在，
+    // 下一页带 before=<这一页最早的 seq> 才不会漏），多取了一个 seq 用来看前面还有没有
+    const seqs: number[] = [...new Set(rows.map((r: TurnRow) => r.seq))];
+    const hasMore: boolean = after === null && seqs.length > limit;
+    if (hasMore) rows = rows.filter((r: TurnRow) => r.seq !== seqs[0]);
+    return {
+      topic: { ...snapTopic(head), workspace: extra?.workspace ?? '', project_title: extra?.project_title ?? null },
+      turns: rows.map((r: TurnRow) => turnView(r)),
+      ...(before === null ? { cursor: new Date(asRows<{ c: string | Date }>(cursorRes)[0]?.c ?? Date.now()).toISOString() } : {}),
+      question: q ? questionView(q) : null,
+      outbox,
+      ...(collabs.length ? { collabs } : {}),
+      ...(memory.length ? { memory } : {}),
+      ...(after === null ? { has_more: hasMore } : {}),
+    };
+  }
+}

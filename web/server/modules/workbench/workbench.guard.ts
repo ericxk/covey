@@ -298,11 +298,12 @@ export class Gate {
 /** 进程里共用的闸门 */
 export const gate = new Gate();
 
-/** 服务只用 db.execute（妙搭的 drizzle 和自托管的包装都是）：包一层，每条查询先过闸门，车道和档看当前请求；
- *  排队、跑库的时间记进当前请求的耗时（currentCost） */
+/** 服务只用 db.execute（妙搭的 drizzle 和自托管的包装都是）：WB_DB 提供的、各 service 注入的都是这个形状 */
 export interface Executes {
-  execute(query: unknown): PromiseLike<unknown>;
+  execute(query: unknown): Promise<unknown>;
 }
+
+/** 包一层：每条查询先过闸门，车道和档看当前请求；排队、跑库的时间记进当前请求的耗时（currentCost） */
 export function gated<D extends Executes>(
   db: D,
   g: Gate = gate,

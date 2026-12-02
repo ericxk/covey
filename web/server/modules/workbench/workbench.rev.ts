@@ -1,7 +1,7 @@
 /**
  * K1（T1082）：快照的数据版本 data_rev。页面带 ?rev= 来问“变了没有”，没变服务端只回 unchanged。
  *
- * 版本串是两段：`<计数>-<最近改动的毫秒>`，整串在 SQL 里算（REV_SQL），快照的单条查询（workbench.query.service.ts 的 snapshotFor）
+ * 版本串是两段：`<计数>-<最近改动的毫秒>`，整串在 SQL 里算（REV_SQL），快照的单条查询（workbench.snapshot.ts 的 snapshotFor）
  * 和回执随带条目后的 readRev 用同一个表达式，两边的写法永远一样。
  * - 计数：sync_state 里 data_rev 一行（{n, base}），Covey 推来的东西让快照变了（写进或删掉专项、话题、轮次、问题、asks）时由
  *   WorkbenchSyncService 加一，写成 `<base>.<n>`（base 不合规矩时只写 n，没有这一行是 0）。删掉的行只能靠它看出来。
@@ -11,11 +11,8 @@
  * T1082 二期：版本串的第二段从 36 进制改成十进制毫秒（整串都在 SQL 里算）；旧页面手里的旧串对不上，只会多取一次，之后照常命中。
  */
 import { sql } from 'drizzle-orm';
+import type { Executes } from './workbench.guard';
 import { asRows, obj, str } from './workbench.util';
-
-export interface Executes {
-  execute(query: ReturnType<typeof sql>): PromiseLike<unknown>;
-}
 
 export interface RevNow {
   rev: string;
