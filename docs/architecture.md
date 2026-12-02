@@ -49,7 +49,8 @@ bin/  →  app/  →  feishu/ · cards/ · backends/<名字>/  →  core/
 - `service/boot.py`（由 PID 1 加载）和 `service/memguard.py`（复制到本地盘运行）只用标准库、不导入本包。
 - 原子写（临时文件加替换）收在 `core/state.py` 的 `atomic_write_bytes`，`write_private_text` 建在它上面；流式写（gzip、tar、复制大文件）和要保留特殊权限的写留在原处。`service/memguard.py`、`core/node_agent.py`、`core/device_shim.py` 要在设备上或独立进程里只用标准库运行，里面自带一份原子写，是故意的重复，不要合并进 `core/state.py`。
 - 文字、卡片和 CardKit 写都经 `Messenger`；已发卡片的写从 `core/card_sequence.py` 的 `reserve` 取 sequence；按钮 kind 先登记在 `app/card_actions.py`；补充投递记录只经 `core/deliveries.py` 的 `update_delivery` 改。
-- 子进程用 `core/process.py`：`stream_subprocess_lines` 超时和停止（`JobCancelled`）都停整个进程组；`stop_group` 先 SIGTERM 再 SIGKILL，活下来的只报告不抛。
+- 子进程用 `core/process.py`：`stream_subprocess_lines` 超时和停止（`JobCancelled`）都停整个进程组；`stop_group` 先 SIGTERM 再 SIGKILL，活下来的只报告不抛。宽限秒数用那里的 `GRACE`（停一个 Harness 进程）和 `COMMAND_GRACE`、`KILL_WAIT`（按 pidfd 停一条命令，`stop_pidfds`）；超时后杀整组用 `kill_group`，一轮的总时限用 `deadline`、`expired`、`seconds_left`，进程不出声太久的看门狗用 `IdleWatch`，后端不再自己写 `os.killpg`。
+- 一轮里常驻的 Harness 进程用 `core/stdio_process.py`：`StdioProcess`（起进程组、读线程、stderr 环形缓冲、写锁、`end` 宽限关闭），JSON-RPC 的用它上面的 `JsonRpcProcess`（请求 id、通知与回答）。一轮怎么收尾（取消、超时、进程失败到 status 和失败码，旧协议照旧抛出，进程收没收干净）用 `core/turn_outcome.py`；一轮的工具限制档位（`TOOL_LIMIT`、只读的几档、`DEVICE_TOOLS`）查 `core/tool_limits_map.py`。这三个只用标准库。
 - JSON 用 `core/state.py`：`read_json` 错误上抛；`write_json` 各写方用自己的临时文件再替换；`write_durable_json` 返回前落盘。
 - 读了要写回同一个文件时用 `core/state.py` 的 `read_for_write`（或 `update_json`），在写方持的锁里读：没有文件给空值，文件在但读不出（网络盘一时出错、半截文件、不是对象）抛 `Unreadable`（是 `OSError`），这次不写，界面回“暂时读不出，未改动”。`read_object` 读不出给 `{}`，只给只读路径用；写回前用它读会把整份文件盖成只剩这次改的几项（`tests/test_structure.py` 的 `StateWriteTest` 查，现有的列在 `tests/golden/state_writes.json`，只减不增）。
 - 按后端区分的路由和问答证明从 `core/roster.py` 派生；谁被服务只由 `app/access.py` 判断。
