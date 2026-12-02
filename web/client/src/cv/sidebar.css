@@ -40,10 +40,10 @@
      标题对成一条线；状态点在右下角（同专项头像），灰色的状态不画；空闲、已停止的话题头像淡一些 */
   .a-tlogo { position:relative; flex:none; display:inline-flex; }
   .a-tlogo .a-tbadge { height:18px; min-width:calc(var(--tw, 4) * 1ch + 9px); padding:0 4px; border-radius:5px; font-size:10.5px; }
-  /* 侧栏一列几十个 T 号（T753 改浅底彩字；T1157 石墨/纸面起不再上色）：没底色的灰字，分量交给标题和右下角的状态点；
-     选中的那行 T 号是深一档的灰底、主字色 */
-  .a-tlogo .a-tbadge:not(.none) { background:transparent; color:var(--t3); font-weight:500; }
-  .a-tp.on .a-tlogo .a-tbadge:not(.none) { background:var(--s4); color:var(--t1); font-weight:600; }
+  /* 侧栏一列几十个 T 号（T753）：实心彩块排成一竖条，抢过了标题和右下角的状态点。这里改成同一颜色的浅底彩字，
+     颜色还认得出是哪个话题，分量降下来；选中的那个仍是实心底白字 */
+  .a-tlogo .a-tbadge:not(.none) { background:color-mix(in srgb, var(--tc) 28%, transparent); color:color-mix(in srgb, var(--tc) 48%, #fff); font-weight:600; }
+  .a-tp.on .a-tlogo .a-tbadge:not(.none) { background:var(--tc); color:#fff; font-weight:700; }
   .a-tlogo .dot { position:absolute; right:-3px; bottom:-3px; width:7px; height:7px; margin:0; box-shadow:0 0 0 2px var(--side); }
   .a-tp.dim .a-tbadge { opacity:.55; }
   .a-tspace { visibility:hidden; }
@@ -59,7 +59,7 @@
   .ss-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; column-gap:8px; row-gap:1px; align-items:center; padding:5px 8px; border-radius:7px; color:var(--t1); text-decoration:none; }
   .ss-row:hover { background:var(--hover); }
   .ss-row.on { background:var(--sel); }
-  .ss-row.on .a-tlogo .a-tbadge:not(.none) { background:var(--s4); color:var(--t1); font-weight:600; }
+  .ss-row.on .a-tlogo .a-tbadge:not(.none) { background:var(--tc); color:#fff; font-weight:700; }
   .ss-row > .a-tlogo, .ss-row > .ss-av { grid-row:1 / 3; align-self:center; }
   .ss-av { display:inline-flex; align-items:center; justify-content:center; font-size:10.5px; font-weight:700; width:calc(var(--tw, 4) * 1ch + 9px); }  /* 和 T 号块同字号同宽，圆头像在列内水平+垂直居中 */
   .ss-pic { position:relative; display:inline-flex; align-items:center; justify-content:center; flex:none; }
@@ -80,12 +80,14 @@
     outline:2px solid var(--a1); outline-offset:-2px; border-radius:6px;
   }
 }
-/* 浅色的侧栏 T 号（T1157 起和深色同一套：不上色）：灰字不削细（浅底深字）；选中的那行是深一档的灰底 */
-.cv.light .a-side .a-tlogo .a-tbadge:not(.none) { background:transparent; color:var(--t3); -webkit-font-smoothing:auto; -moz-osx-font-smoothing:auto; }
-.cv.light .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none) { background:var(--s4); color:var(--t1); -webkit-font-smoothing:auto; -moz-osx-font-smoothing:auto; }
+/* 浅色的侧栏 T 号（T753）：浅底和透明混，融进外槽（和白混会比外槽还亮，像贴了张白纸）；字是七成二本色加黑，
+   12 种颜色在外槽上最低 5.5:1、悬停时最低 5.1:1 */
+.cv.light .a-side .a-tlogo .a-tbadge:not(.none) { background:color-mix(in srgb, var(--tc) 16%, transparent); color:color-mix(in srgb, var(--tc) 72%, #000);
+  -webkit-font-smoothing:auto; -moz-osx-font-smoothing:auto; }
+.cv.light .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none) { background:var(--tc); color:#fff; -webkit-font-smoothing:antialiased; -moz-osx-font-smoothing:grayscale; }
 /* 浅色电脑上侧栏选中的那行是白底、一圈细边，和白画布呼应（外槽上的 7% 灰几乎看不出选中了哪行）；入口行的品牌色竖条留着 */
 .cv.light:not(.m) .a-side :is(.a-tp.on, .a-grph.on, .ss-row.on) { background:#fff; box-shadow:0 0 0 1px rgba(20,25,45,.06), 0 1px 2px rgba(20,25,45,.06); }
 .cv.light:not(.m) .a-side :is(.a-tp.on, .a-grph.on, .ss-row.on) :is(.a-tlogo .dot, .ss-pic .dot, .a-project-avatar i) { box-shadow:0 0 0 2px #fff; }
 .cv.light:not(.m) .a-side :is(.a-tp.on, .a-grph.on, .ss-row.on) :is(.a-tlogo .dot.tone-running, .ss-pic .dot.tone-running, .a-project-avatar i.tone-running) { background:#fff; }
 .cv.light:not(.m) .a-side .row.on { background:#fff; box-shadow:inset 2px 0 0 var(--a1), 0 0 0 1px rgba(20,25,45,.06), 0 1px 2px rgba(20,25,45,.06); }
-.cv.light .a-side .ss-row.on .a-tlogo .a-tbadge:not(.none) { background:var(--s4); color:var(--t1); -webkit-font-smoothing:auto; -moz-osx-font-smoothing:auto; }
+.cv.light .a-side .ss-row.on .a-tlogo .a-tbadge:not(.none) { background:var(--tc); color:#fff; -webkit-font-smoothing:antialiased; -moz-osx-font-smoothing:grayscale; }

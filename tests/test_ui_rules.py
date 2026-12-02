@@ -1188,9 +1188,8 @@ class RoleRulesPageTest(unittest.TestCase):
 
 class QuietLookTest(unittest.TestCase):
     """U32: the web workbench in the owner's chosen samples A and B (2026-12-02): 石墨 dark by default, 纸面 light, one set of
-    parts; a topic's T number is not coloured by its number on the web (a neutral grey block; in the sidebar grey words without a
-    ground, the chosen row's one shade darker); under an answer one line, 用时 · 复制 · 详情, with 输入, 记忆 and 输出 behind 详情 and
-    改动, 完成标准 out as before. Feishu's cards keep their colours."""
+    parts; under an answer one line, 用时 · 复制 · 详情, with 输入, 记忆 and 输出 behind 详情 and 改动, 完成标准 out as before.
+    A topic's T number keeps its colour (the owner saw it grey and liked the colours better). Feishu's cards keep their colours."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
@@ -1203,13 +1202,8 @@ class QuietLookTest(unittest.TestCase):
         self.assertIn("--s1:#FDFCFA;--s2:#F4F2ED;--s3:#ECE9E3;--s4:#E2DED6;", v3)
         self.assertIn("--lk-surface:#111113;--lk-panel:#18181B;--lk-raised:#202024;", v3)
 
-    def test_no_topic_colours_on_the_web(self):
-        for name in ("badge.css", "sidebar.css", "v3.css"):
-            with self.subTest(sheet=name):
-                self.assertNotIn("var(--tc)", self.read(name))
-        self.assertIn("background:var(--s3);color:var(--t2)", self.read("badge.css"))
-        self.assertIn(".cv .msg>.who .a-tbadge{height:24px;min-width:26px;padding:0 7px;border-radius:7px;color:var(--t2);", self.read("room.css"))
-        self.assertIn("line-height:1;color:var(--t2);margin-right:6px", self.read("unify.css"))
+    def test_topics_keep_their_colours(self):
+        self.assertIn("background:var(--tc);color:#fff", self.read("badge.css"))
 
     def test_one_line_under_an_answer(self):
         foot = self.read("AnswerFoot.tsx")

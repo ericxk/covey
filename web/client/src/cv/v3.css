@@ -64,8 +64,9 @@
 /* 手机点按区（CUA 验收 ≥40px）：顶栏的菜单按钮 34px 加到 40px，不挪位置 */
 @media (max-width:640px){.cv .mtop .ib{width:40px;height:40px}}
 
-/* 话题头像（T 号）：T1157 起网页不按号码上色（badge.css），这里不再压暗身份色。
+/* 话题头像（T 号）：底色是按号码生成的（look.gen.ts topicColor），个别号码偏亮，白字只有 3.0:1；底色压暗 26%，白字 ≥4.5:1，色相不变。
    状态胶囊里“做完、排队、取消、闲置”的灰字用的是状态灰 #5B6270，在深色底上只有 2.6:1，深色下改用次要字色。 */
+.cv .a-tbadge{background:color-mix(in srgb,var(--tc) 74%,#000)}
 .cv .a-tbadge.none{background:var(--s3)}
 .cv:not(.light) .pill:is(.tone-done,.tone-queued,.tone-cancelled,.tone-idle){color:var(--t3)}
 
