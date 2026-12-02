@@ -117,7 +117,7 @@ def model_of(name, backend, ctx):
     if name in ("agy", "dsh"):
         return light(backend.refresh_model_catalog(ctx))
     agent = next(iter(acp_agents.agents().values()))
-    return agent.prefix + str((agent.models or [""])[0] if hasattr(agent, "models") else ""), ""
+    return agent.prefix + (agent.models[0][0] if agent.models else ""), ""  # models: ((id, name), ...); none: its default.
 
 
 class Turns:
