@@ -6,7 +6,7 @@ import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/a
 import type { Asks } from './projectData';
 import { statusGroups, type StatusRow } from './statusGroups';
 import { plainPreview } from './briefOne';
-import { pinnedTopics } from './topicPins';
+import { pinnedTopics } from '@client/src/data/topicPins';
 
 export type TopicFilter = 'all' | 'act' | 'running' | 'result';
 export const FILTERS: { key: TopicFilter; label: string }[] = [

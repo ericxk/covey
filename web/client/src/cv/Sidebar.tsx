@@ -25,6 +25,8 @@ import { SIDE_PANE } from './panes';
 import { capsuleOf } from './quota';
 import { schedulesOn } from './schedules';
 import { canDo } from './webOps';
+import { PinButton, useCanPin, usePinIntents } from './PinBits';
+import { pinnedTopics, pinsShown, withPinIntents, type PinIntent } from '@client/src/data/topicPins';
 import { settingsTo } from './pathsDevices';
 import { HallIcon, useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall } from './shellNav';
 
@@ -113,7 +115,8 @@ const SideSettings: React.FC<{ mini: boolean; href: string; pending: number; wor
 };
 
 /** 侧栏里一个话题：一行一条。最近话题能有几百行、快照两秒一刷：没变的话题（快照里同一个对象）不重画 */
-const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini }: { t: SnapshotTopic; active: boolean; stopped?: boolean; mini?: boolean }) {
+/** pin：行尾悬停（或键盘停到）露出图钉，置顶、取消置顶（v59，PinBits.tsx）；bright：置顶区里的行，静着、做完的也不发灰（长期话题静着是常态） */
+const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, pin, bright }: { t: SnapshotTopic; active: boolean; stopped?: boolean; mini?: boolean; pin?: boolean; bright?: boolean }) {
   const qc = useQueryClient();
   const tn: ToneKey = stopped ? 'stopped' : listTone(t);
   const name: string = `${t.number ? `T${t.number} ` : ''}${t.title}`;
@@ -127,10 +130,10 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini }
       </Link>
     );
   }
-  return (
+  const row = (
     <Link
       to={to}
-      className={`a-tp${active ? ' on' : ''}${t.unseen ? ' unseen' : ''}${tn === 'cancelled' || tn === 'idle' ? ' dim' : ''}`}
+      className={`a-tp${active ? ' on' : ''}${t.unseen ? ' unseen' : ''}${!bright && (tn === 'cancelled' || tn === 'idle') ? ' dim' : ''}`}
       title={name}
       aria-label={t.unseen ? `${name}（做完还没看）` : name}
       {...hoverPrefetch(qc, t.key)}
@@ -142,7 +145,58 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini }
       {t.unseen ? <i className="a-blue" aria-label="做完还没看" /> : null}
     </Link>
   );
+  // 链接里不能套按钮：图钉是链接的兄弟，叠在行尾的固定位置，悬停、键盘停到这一行时才露出来，不挤标题
+  return pin && t.kind === 'topic' ? <div className="a-tpw">{row}<PinButton t={t} className="a-pinb" /></div> : row;
 });
+
+/** 侧栏最上面的「置顶」（v59，T1173；主人定的：在要你处理上面，一行一条）：按置顶先后，超过 PIN_SHOWN 个时其余折成“其余 N 个置顶”，
+ *  展开与否记在这台浏览器上（同“在做”的展开）。没有置顶的话题时整块不画 */
+const PinnedGroup: React.FC<{ pins: SnapshotTopic[]; isOn: (t: SnapshotTopic) => boolean; stoppedKeys: ReadonlySet<string> }> = ({ pins, isOn, stoppedKeys }) => {
+  const [open, setOpen] = useState<boolean>(() => pref('grp.pinned', '0') === '1');
+  const n: number = pinsShown(pins.length, open);
+  const toggle = (): void => {
+    setPref('grp.pinned', open ? '0' : '1');
+    setOpen(!open);
+  };
+  return (
+    <div className="a-pins" aria-label="置顶">
+      <div className="sec ss-h">
+        <span>置顶</span>
+        <b>{pins.length}</b>
+      </div>
+      {pins.slice(0, n).map((t: SnapshotTopic) => <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin bright />)}
+      {pins.length > n ? (
+        <button type="button" className="ss-more" aria-expanded={false} onClick={toggle}>
+          <span>其余 {pins.length - n} 个置顶</span>
+          <span className="ss-ids">{pins.slice(n).map((t: SnapshotTopic) => (t.number ? `T${t.number}` : t.title)).join('、')}</span>
+          <ChevronRight aria-hidden="true" />
+        </button>
+      ) : open && pinsShown(pins.length, false) < pins.length ? (
+        <button type="button" className="ss-more" aria-expanded onClick={toggle}>收起</button>
+      ) : null}
+    </div>
+  );
+};
+
+/** 收起的窄条侧栏：先是等你、在做这些（最多 12 个），一条细线，再是其余置顶的话题（置顶区本身最多 10 个，已在上面的不重画） */
+const MiniTopics: React.FC<{ hotOnes: SnapshotTopic[]; pins: SnapshotTopic[]; isOn: (t: SnapshotTopic) => boolean; stoppedKeys: ReadonlySet<string> }> = ({ hotOnes, pins, isOn, stoppedKeys }) => {
+  const hotKeys = new Set<string>(hotOnes.map((t: SnapshotTopic) => t.key));
+  const rest: SnapshotTopic[] = pins.filter((t: SnapshotTopic) => !hotKeys.has(t.key));
+  return (
+    <>
+      {hotOnes.map((t: SnapshotTopic) => <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} mini />)}
+      {rest.length && hotOnes.length ? <i className="a-minisep" aria-hidden="true" /> : null}
+      {rest.map((t: SnapshotTopic) => <TopicRow key={`pin-${t.key}`} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} mini />)}
+    </>
+  );
+};
+
+/** 快照叠上还作数的置顶点击（PinBits.tsx）：侧栏被鼠标冻住画旧快照时，自己刚点的也马上画出来 */
+function withPins(snap: SnapshotResponse | undefined, intents: ReadonlyMap<string, PinIntent>): SnapshotResponse | undefined {
+  if (!snap || !intents.size) return snap;
+  const topics = withPinIntents(snap.topics, intents, Date.now());
+  return topics === snap.topics ? snap : { ...snap, topics: topics as SnapshotTopic[] };
+}
 
 interface SideProject {
   p: SnapshotProject;
@@ -163,6 +217,7 @@ const ProjectGroup: React.FC<{ x: SideProject; snap: SnapshotResponse; stoppedKe
   const qc = useQueryClient();
   const { p } = x;
   const base: string = `/projects/${encodeURIComponent(p.key)}`;
+  const canPin: boolean = useCanPin();
   const activeTopic: SnapshotTopic | undefined = x.topics.find((t: SnapshotTopic) => loc.pathname === `/topics/${encodeURIComponent(t.key)}`);
   const onProject: boolean = loc.pathname === base || loc.pathname.startsWith(`${base}/`);
   // 有等你、停住或在做的话题（或专项自己被护栏停住）时默认展开；手动收起过的照手动的
@@ -217,7 +272,7 @@ const ProjectGroup: React.FC<{ x: SideProject; snap: SnapshotResponse; stoppedKe
       {show ? (
         <div className="a-grpb">
           {list.map((t: SnapshotTopic) => (
-            <TopicRow key={t.key} t={t} active={t === activeTopic} stopped={stoppedKeys.has(t.key)} />
+            <TopicRow key={t.key} t={t} active={t === activeTopic} stopped={stoppedKeys.has(t.key)} pin={canPin} />
           ))}
           {ordered.length > list.length || all ? (
             <button type="button" className="a-more" onClick={() => setAll(!all)}>
@@ -389,7 +444,8 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
   const looseHot: SnapshotTopic[] = loose.filter(hot).sort(byNumberDesc);
   const numbered: SnapshotTopic[] = [...looseHot, ...loose.filter((t: SnapshotTopic) => !hot(t) && !!t.number)];
   const unnumbered: SnapshotTopic[] = loose.filter((t: SnapshotTopic) => !hot(t) && !t.number);
-  return { topics, logoChars, a, act, stoppedKeys, running, groups, live, old, hot, numbered, unnumbered, looseHot };
+  const pins: SnapshotTopic[] = pinnedTopics(topics);  // 置顶（v59）：按置顶先后
+  return { topics, logoChars, a, act, stoppedKeys, running, groups, live, old, hot, numbered, unnumbered, looseHot, pins };
 }
 
 const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
@@ -399,7 +455,9 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
   // 鼠标在侧栏里时先画它进来那刻的快照，移出或停着不动几秒再换新的：每秒的同步不让正要点的那行从鼠标底下挪走（sideHold.ts）
   const fresh = useSnapshot().data;
   const hold = useHeld(fresh);
-  const data = hold.view;
+  const intents = usePinIntents();
+  const canPin: boolean = useCanPin();
+  const data = useMemo(() => withPins(hold.view, intents), [hold.view, intents]);
   // 侧栏的行挪位置时滑过去（flip.ts）
   const flip = useFlip<HTMLDivElement>('.ss-row, .ss-h, .ss-more, .a-tp, .sec');
   const collapsed: boolean = useCollapsed();
@@ -427,7 +485,7 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
   // 全量话题的分组、计数只在快照（或整理建议、分钟钟点）变了时算（T1081 三期：以前侧栏每次重画都把 960 个话题遍历几遍）
   const view = useMemo(() => (data ? sideView(data, now, tidy) : null), [data, now, tidy]);
   if (!data || !view) return null;
-  const { topics, logoChars, a, act, stoppedKeys, running, groups, live, old, hot, numbered, unnumbered, looseHot } = view;
+  const { topics, logoChars, a, act, stoppedKeys, running, groups, live, old, hot, numbered, unnumbered, looseHot, pins } = view;
   const shownN: number = Math.max(shown, looseHot.length);
   const isOn = (t: SnapshotTopic): boolean => loc.pathname === `/topics/${encodeURIComponent(t.key)}`;
   // 走进一个更早的专项（它的页或它的话题）时把“更早的专项”打开，侧栏里看得到自己在哪；不记成偏好
@@ -485,9 +543,10 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
           <SideBoard mini={mini} act={act} running={running} />
           {schedOn ? <SideSchedules mini={mini} /> : null}
           {mini ? (
-            topics.filter(hot).sort(byNumberDesc).slice(0, 12).map((t: SnapshotTopic) => <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} mini />)
+            <MiniTopics hotOnes={topics.filter(hot).sort(byNumberDesc).slice(0, 12)} pins={pins} isOn={isOn} stoppedKeys={stoppedKeys} />
           ) : (
             <>
+              {pins.length ? <PinnedGroup pins={pins} isOn={isOn} stoppedKeys={stoppedKeys} /> : null}
               <StatusGroups a={a} data={data} running={topics.filter((t: SnapshotTopic) => t.kind === 'topic' && toneOf(t) === 'running')} now={now} />
               {groups.length || tidyOn ? (
                 <div className="sec" id="side-projects">
@@ -522,7 +581,7 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
                 <span>最近话题 <b className="a-secn">{numbered.length}</b></span>
               </div>
               {numbered.slice(0, shownN).map((t: SnapshotTopic) => (
-                <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} />
+                <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin={canPin} />
               ))}
               {numbered.length > shownN ? (
                 <LoadMore root={scroller} at={shownN} left={numbered.length - shownN} onMore={() => setShown(shownN + LOOSE_PAGE)} />
@@ -540,7 +599,7 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
                     {unOpen ? (
                       // 未编号的能有几百个：同最近话题，先画一页，滚到附近再接着画（以前一展开全画）
                       <div className="a-grpb">
-                        {unnumbered.slice(0, unShown).map((t: SnapshotTopic) => <TopicRow key={t.key} t={t} active={isOn(t)} />)}
+                        {unnumbered.slice(0, unShown).map((t: SnapshotTopic) => <TopicRow key={t.key} t={t} active={isOn(t)} pin={canPin} />)}
                         {unnumbered.length > unShown ? (
                           <LoadMore root={scroller} at={unShown} left={unnumbered.length - unShown} onMore={() => setUnShown(unShown + LOOSE_PAGE)} />
                         ) : null}

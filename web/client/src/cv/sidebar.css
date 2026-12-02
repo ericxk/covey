@@ -79,6 +79,17 @@
   :is(.a-nav, .a-tp, .a-gname, .a-chev, .a-more, .a-archive-toggle, .sidelink, .ss-row, .ss-h, .ss-more):focus-visible {
     outline:2px solid var(--a1); outline-offset:-2px; border-radius:6px;
   }
+  /* 置顶（v59，T1173）：在要你处理上面；行和最近话题一样。图钉叠在行尾的固定位置（a-tpw 是链接和按钮的外层），
+     悬停或键盘停到这一行才露出，盖住那一格的未读点，不挤标题 */
+  .a-pins { margin-bottom:6px; }
+  .a-tpw { position:relative; }
+  .a-tpw .a-pinb { position:absolute; right:4px; top:3px; display:flex; align-items:center; justify-content:center; width:22px; height:22px; padding:0; border:0; border-radius:6px; background:var(--hover); color:var(--t2); cursor:pointer; opacity:0; pointer-events:none; }
+  .a-tpw .a-pinb svg { width:14px; height:14px; }
+  .a-tpw:hover .a-pinb, .a-tpw:focus-within .a-pinb { opacity:1; pointer-events:auto; }
+  .a-tpw:hover .a-tp, .a-tpw:focus-within .a-tp { background:var(--hover); }
+  .a-tpw .a-pinb:hover { color:var(--t1); }
+  .a-tpw .a-pinb:focus-visible { outline:2px solid var(--a1); outline-offset:1px; }
+  .a-minisep { display:block; height:1px; margin:6px 8px; background:var(--line); }
 }
 /* 浅色的侧栏 T 号（T753）：浅底和透明混，融进外槽（和白混会比外槽还亮，像贴了张白纸）；字是七成二本色加黑，
    12 种颜色在外槽上最低 5.5:1、悬停时最低 5.1:1 */

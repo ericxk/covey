@@ -29,7 +29,7 @@ import { clear as idbClear, createStore, del as idbDel, get as idbGet, keys as i
 import type { QuestionView, RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
 import type { TurnsWire } from '@client/src/api/workbench';
 import { browserStore } from '@client/src/lib/browserStore';
-import { isPinned } from '@client/src/cv/topicPins';
+import { isPinned } from './topicPins';
 
 export const SNAP_VERSION = 1;
 export const SNAP_MAX_BYTES = 200 * 1024;

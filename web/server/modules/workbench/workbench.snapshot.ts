@@ -86,6 +86,7 @@ interface SnapTopicRow {
   revisit: unknown;
   owner_send: unknown;
   session: unknown;
+  pinned_at: number | string | null;
 }
 export interface TurnRow {
   key: string;
@@ -133,6 +134,7 @@ function snapTopicsSql(preview: number, trimArchived: boolean): ReturnType<typeo
   case when jsonb_typeof(t.data->'started_at') = 'number' then (t.data->>'started_at')::float8 end as started_at,
   t.data->'context' as context, t.data->'gist' as gist, t.data->'progress' as progress, t.data->>'tone' as tone, t.data->>'board' as board,
   case when jsonb_typeof(t.data->'joined_at') = 'number' then (t.data->>'joined_at')::float8 end as joined_at, ${config} as config,
+  case when jsonb_typeof(t.data->'pinned_at') = 'number' then (t.data->>'pinned_at')::float8 end as pinned_at,
   t.data->'revisit' as revisit, t.data->'owner_send' as owner_send, t.data->'session' as session, r.data as rdata
   from topics t left join lateral (
     ${LATEST_OWN(`(coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure`)}
@@ -144,10 +146,11 @@ function snapTopicsSql(preview: number, trimArchived: boolean): ReturnType<typeo
   ) r on true`;
 }
 
-/** K1b（T1082 二期）：compact=1 时算“归档”、不带 config 的话题：普通话题（不是负责人、管家），7 天没动，不在做、不等你、没有未读，
+/** K1b（T1082 二期）：compact=1 时算“归档”、不带 config 的话题：普通话题（不是负责人、管家），7 天没动，不在做、不等你、没有未读、没置顶（v59），
  *  tone 也不是在跑、卡住、等你、排队（看板上一个都不出现）。话题页的 config 用 /api/topics/:key/turns 回的 topic.config */
 const ARCHIVED = `(coalesce(nullif(t.data->>'kind', ''), 'topic') = 'topic' and t.updated_at < extract(epoch from now()) - 604800
-  and t.state not in ('在做', '等你') and not t.unseen and coalesce(t.data->>'tone', '') not in ('running', 'stuck', 'waiting', 'queued'))`;
+  and t.state not in ('在做', '等你') and not t.unseen and coalesce(t.data->>'tone', '') not in ('running', 'stuck', 'waiting', 'queued')
+  and jsonb_typeof(t.data->'pinned_at') is distinct from 'number')`;
 const SNAP_TOPICS = snapTopicsSql(600, false);
 
 /** 快照游标往前留多少秒，保证并发写入、同一秒里的写入不漏 */
@@ -210,6 +213,8 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   if (r.tone) out.tone = r.tone;
   if (typeof r.board === 'string') out.board = r.board;
   if (r.joined_at !== null && r.joined_at !== undefined && Number(r.joined_at) > 0) out.joined_at = Number(r.joined_at);
+  // v59 置顶：只有普通话题有
+  if ((r.kind === 'topic' || !r.kind) && r.pinned_at !== null && r.pinned_at !== undefined && Number(r.pinned_at) > 0) out.pinned_at = Number(r.pinned_at);
   // v20 话题现在的配置；v36 起负责人也带（它的换配置）。管家的不在这里换
   const config = r.kind === 'topic' || r.kind === 'lead' || !r.kind ? configOf(r.config) : undefined;
   if (config) out.config = config;

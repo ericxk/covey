@@ -9,7 +9,7 @@ the page logs in (a login request, the owner's approval pushed as Covey pushes i
     <python with Pillow> -B scripts/web_shots.py --out /absolute/shots --install   # the four README ones into docs/media/screenshots
 
 Every page (看板, 专项, 大厅, a topic) at a desktop and a phone size, dark and light: web-<page>-<size>-<theme>.png.
-More, asked by name (``--pages assist,proxy,tidy,memory,quota,rail,schedules,schedule_form,session,leadsession,devices,usage,usage30``; their demo data is pushed only then, so the README's four
+More, asked by name (``--pages pins,pinlist,assist,proxy,tidy,memory,quota,rail,schedules,schedule_form,session,leadsession,devices,usage,usage30``; their demo data is pushed only then, so the README's four
 stay as they are): 设置's 模型 with 辅助模型 and its latest outcomes (``assist``) and 代答 logged out (``proxy``), the 看板's 整理专项 after a 整理 that
 failed (``tidy``), the one-page 记忆 (``memory``: 待审核 on top, 全局, three projects, a topic's rule; ``demo_memory``), 设置's
 账号与额度 (``quota``: a gateway pool with one account spent on its week, opened; a source that stopped reading; ``demo_quota``)
@@ -17,6 +17,7 @@ and the 看板 with every part of its right rail (``rail``: the same 额度 and 
 and 设置's 工作空间 with each machine's 监控图 (``devices``: five made-up machines, one tight, one offline, one idle, one whose CPU only
 began to be measured; ``demo_devices``), and 设置's 用量 on today (``usage``), on the last 30 days (``usage30``), with its calendar open (``usage_cal``) and at its table of
 days (``usage_table``): six weeks of made-up turns over the demo's topics and models, ``demo_usage``.
+置顶 (v59) on the sidebar (``pins``) and atop the phone's 话题 page (``pinlist``): T6, T9 and T4 pinned, ``demo_pins``.
 ``--stability`` shoots nothing and checks instead that the page holds still (docs/testing.md 网页稳定性检查; docs/ui.md 第 8 节
 手感, U24, U25): on a desktop and a phone, each page's first screen shifts (layout shift, CLS) at most MAX_SHIFT, the document
 itself neither scrolls nor overflows sideways, nor does the page's own scroller (看板, 话题, 对话, 设置 …: PAGE_SCROLLERS; T1093) overflow
@@ -61,7 +62,7 @@ TITLES = {"claude": "Claude Code", "codex": "Codex"}  # The Harnesses the demo r
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 PAGES = {"board": "/", "project": f"/projects/{PID}", "hall": "/butler", "topic": "/topics/" + "7" * 32}
 README_PAGES = ("board", "project", "hall", "topic")  # The default: the README's.
-EXTRA = {"pins": "/", "assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
+EXTRA = {"pins": "/", "pinlist": "/topics", "assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
          "devices": "/settings/workspace?at=devices", "rules": "/settings/workspace?at=rules", "turns": "/settings/workspace?at=turns", "usage": "/settings/usage?r=today", "usage30": "/settings/usage?r=30",
          "usage_cal": "/settings/usage?r=7", "usage_table": "/settings/usage?r=7",
          "schedules": "/schedules", "schedule_form": "/schedules",
@@ -90,45 +91,11 @@ PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fo
            "turns": "() => document.querySelector('[data-testid=workspace-turns] .ws-turns-h')?.click()"}
 # The samples (docs/ui.md 第 12 节) drawn over the built page in the browser: (sizes, CSS, script). A is the page itself.
 SAMPLE_CSS = {
-    "pins-B": ".pin-sample { margin-bottom:6px; } .pin-sample .a-tp.pin-hover { background:var(--hover); }"
-              " .pin-sample .pin-ic { margin-left:auto; display:flex; align-items:center; color:var(--t2); padding-left:6px; }",
-    "pins-C": ".pin-sample { margin-bottom:6px; }",
     "tidy-B": ".cv .td-sample-banner{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 14px;padding:10px 14px;"
               "border-radius:10px;background:color-mix(in srgb,var(--st-stopped) 14%,var(--s1));color:var(--st-stopped);"
               "font-size:13.5px;line-height:1.5}.cv .td-sample-banner span{flex:1 1 240px}",
 }
-# 置顶（T1173）的样张：看板页侧栏「要你处理」上面多一节“置顶”，取“最近话题”里头 3 个当演示；B 一行一条，第二行悬停露出取消置顶的图钉，
-# C 每行两行字（同「要你处理」「在做」的行：标题、时间，下面一行灰字是最近一轮的第一句，样张里写的是示意）
 SAMPLE_JS = {
-    "pins-B": """() => { const ss = document.querySelector('.side-scroll .ss'); const head = document.getElementById('side-topics');
-        let picked = []; for (let n = head && head.nextElementSibling; n && picked.length < 3; n = n.nextElementSibling)
-          if (n.matches('a.a-tp')) picked.push(n);
-        if (!ss || picked.length < 2) return;
-        const box = document.createElement('div'); box.className = 'pin-sample';
-        const sec = document.createElement('div'); sec.className = 'sec ss-h'; sec.innerHTML = '<span>置顶</span><b>' + picked.length + '</b>';
-        box.append(sec);
-        picked.forEach((row, i) => { const c = row.cloneNode(true); c.classList.remove('dim', 'on');
-          if (i === 1) { c.classList.add('pin-hover'); const ic = document.createElement('span'); ic.className = 'pin-ic';
-            ic.title = '取消置顶'; ic.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>'; c.append(ic); }
-          box.append(c); });
-        ss.parentNode.insertBefore(box, ss); }""",
-    "pins-C": """() => { const ss = document.querySelector('.side-scroll .ss'); const head = document.getElementById('side-topics');
-        let picked = []; for (let n = head && head.nextElementSibling; n && picked.length < 3; n = n.nextElementSibling)
-          if (n.matches('a.a-tp')) picked.push(n);
-        if (!ss || picked.length < 2) return;
-        const box = document.createElement('div'); box.className = 'pin-sample';
-        const sec = document.createElement('div'); sec.className = 'sec ss-h'; sec.innerHTML = '<span>置顶</span><b>' + picked.length + '</b>';
-        box.append(sec);
-        const when = {T8: '在做', T6: '14:27', T4: '14:27'};
-        const said = {T8: '在做：下单和取消的用例写好了，正在跑全量测试', T6: '做完：依赖升级好了，回归全过', T4: '做完：安装步骤缩成三步'};
-        picked.forEach((row, i) => { const a = document.createElement('a'); a.className = 'ss-row'; a.href = row.getAttribute('href');
-          const logo = row.querySelector('.a-tlogo').cloneNode(true);
-          const t = document.createElement('span'); t.className = 'ss-t'; t.textContent = row.querySelector('.a-tt').textContent;
-          const n = (row.querySelector('.a-tbadge') || {}).textContent || '';
-          const m = document.createElement('span'); m.className = 'ss-m'; m.textContent = when[n] || '';
-          const sub = document.createElement('span'); sub.className = 'ss-s'; sub.textContent = said[n] || '最近一轮的第一句';
-          a.append(logo, t, m, sub); box.append(a); });
-        ss.parentNode.insertBefore(box, ss); }""",
     "tidy-B": """() => { const why = document.querySelector('.td-fail-w'); const panel = document.querySelector('.td-panel');
         const scroll = document.querySelector('.nb-scroll'); if (!why || !panel || !scroll) return;
         const bar = document.createElement('div'); bar.className = 'td-sample-banner';
@@ -137,7 +104,7 @@ SAMPLE_JS = {
         const ok = document.createElement('button'); ok.className = 'btn sm txt'; ok.textContent = '知道了';
         bar.append(words, go, ok); panel.style.display = 'none'; scroll.prepend(bar); scroll.scrollTop = 0; }""",
 }
-VARIANTS = {"tidy": {"B": ("desktop", "phone")}, "pins": {"B": ("desktop",), "C": ("desktop",)}}
+VARIANTS = {"tidy": {"B": ("desktop", "phone")}}
 SIZES = {"desktop": dict(viewport={"width": 1440, "height": 900}, device_scale_factor=2),
          "phone": dict(viewport={"width": 390, "height": 844}, device_scale_factor=3, is_mobile=True, has_touch=True)}
 # The README's four: shot -> (its name in docs/media/screenshots, width in pixels).
@@ -501,6 +468,13 @@ def demo_quota(state, now):
             {"alias": "vision-model", "state": "spent", "available_at": midnight,
              "windows": [win("day", "今日", 1.0, midnight, now - 40)]}]}), title="模型额度", now=now - 40)
     return [web_sync.item("settings", web_sync.QUOTA_KEY, web_quota.view(state, now))]
+
+
+def demo_pins(state, now) -> None:
+    """置顶 (v59, T1173): T6 and T4 (最近话题) and T9 (the project's), pinned in that order, for ``pins`` and ``pinlist``."""
+    from covey.core import topic_pins
+    for n, tid in enumerate(("6" * 32, "9" * 32, "4" * 32)):
+        topic_pins.set_pin(state, CHAT, tid, True, now=now - 3600 + n)
 
 
 def demo_rail(state, now):
@@ -988,6 +962,8 @@ def main(argv=None):
             if args.stability:
                 pages = [*pages, *STABLE_DATA]
             extra = demo_assist(state, now) if any(name in EXTRA for name in pages) else ()
+            if "pins" in pages or "pinlist" in pages:
+                demo_pins(state, now)
             if "rail" in pages:
                 demo_rail(state, now)
             if "drafts" in pages:

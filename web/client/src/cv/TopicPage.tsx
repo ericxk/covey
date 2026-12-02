@@ -19,12 +19,16 @@ import { withTurnsConfig } from '../data/feedPage';
 import { lastAgent, listTone, stopPressing } from './topicText';
 import { enterHold, hasOpenAsk, topicKeyOf } from './topicSlot';
 import { headAction, type HeadAction } from './railTabs';
+import { PinButton, useCanPin } from './PinBits';
 
 /** 页头：T 号、标题、状态和轮次；右边一行小字（Harness · 模型 · 工作区 · 几号起）。token 总数这类挪进每轮的“过程” */
 const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; failed: boolean }> = ({ t, workspace, failed }) => {
   const nav = useNavigate();
   const desktop: boolean = useIsDesktop();
+  const canPin: boolean = useCanPin();
   if (!t) return <Head title="话题" back="/" />;
+  // 置顶（v59）：普通话题才有；电脑放在右边那行小字里、主按钮左边，手机放在页头右边
+  const pin = canPin && t.kind === 'topic' ? <PinButton t={t} className="btn sm a-hpin" /> : null;
   // 停住的跟看板走：看板不列了（看过、点了不管了）就是灰的“已停止”，不再是红的“停住了”（T550 P1-4）
   const tn: ToneKey = failed && !isRunning(t) && !isWaiting(t) ? (stopPressing(t) ? 'stopped' : 'cancelled') : listTone(t);
   const word: string = toneWord(tn);
@@ -53,9 +57,10 @@ const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; fai
                 <Share2 /> 在专项里看
               </a>
             ) : null}
+            {pin}
             {act ? <button type="button" className="btn pri sm a-hact" onClick={go}>{act.label}</button> : null}
           </span>
-        ) : undefined
+        ) : pin ?? undefined
       }
     />
   );

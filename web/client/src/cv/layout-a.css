@@ -194,3 +194,4 @@ svg.rot{transform:rotate(90deg)}
 .cv .a-rolder em{font-style:normal}
 /* 页头主按钮（U33）：球在你手上时才有，和「在专项里看」并排 */
 .cv .a-hmeta .a-hact{margin-left:8px}
+.cv .a-hpin{display:inline-flex;align-items:center;gap:4px}.cv .a-hpin svg{width:14px;height:14px}.cv .a-hpin.on{color:var(--a1)}

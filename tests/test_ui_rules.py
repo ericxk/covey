@@ -1260,6 +1260,31 @@ class RailTabsTest(unittest.TestCase):
         self.assertIn('className="a-rtabs" role="tablist"', self.read("TopicOverview.tsx"))
         self.assertIn('className="btn pri sm a-hact"', self.read("TopicPage.tsx"))
 
+class PinnedSidebarTest(unittest.TestCase):
+    """U34: 置顶 on the web sidebar as the owner's chosen sample B has it (2026-12-02): a section of its own above 要你处理, one line a
+    topic as 最近话题's rows, in the order they were pinned, more than 5 folded; the pin at a row's end shown on hover or focus; a pin
+    button on a topic's page; 置顶 atop the phone's 话题 page."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def read(self, name):
+        return (self.WEB_CV / name).read_text(encoding="utf-8")
+
+    def test_the_section_the_rows_and_the_buttons(self):
+        shell = self.read("Sidebar.tsx")
+        pinned = shell.index("{pins.length ? <PinnedGroup pins={pins}")
+        self.assertLess(pinned, shell.index("<StatusGroups a={a}"), "置顶在要你处理上面")
+        self.assertIn("<TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin bright />", shell)
+        self.assertIn('<PinButton t={t} className="a-pinb" />', shell)
+        pins = (REPO / "web" / "client" / "src" / "data" / "topicPins.ts").read_text(encoding="utf-8")
+        self.assertIn("export const PIN_SHOWN = 5;", pins)
+        self.assertIn("(a.pinned_at as number) - (b.pinned_at as number)", pins)
+        css = self.read("sidebar.css")
+        self.assertIn(".a-tpw:hover .a-pinb, .a-tpw:focus-within .a-pinb { opacity:1; pointer-events:auto; }", css)
+        self.assertIn('<PinButton t={t} className="btn sm a-hpin" />', self.read("TopicPage.tsx"))
+        self.assertIn("if (pins.length) sections.push({ key: 'pinned', label: '置顶', rows: pins.map(recentRow) });", self.read("topicsList.ts"))
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
@@ -1267,7 +1292,7 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
          "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U27": "PhoneNavTest", "U28": "AlongsideTest",
          "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest",
-         "U32": "QuietLookTest", "U33": "RailTabsTest"}
+         "U32": "QuietLookTest", "U33": "RailTabsTest", "U34": "PinnedSidebarTest"}
 
 
 def decisions() -> list:

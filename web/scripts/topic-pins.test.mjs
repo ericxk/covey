@@ -1,10 +1,10 @@
-// 置顶（v59，client/src/cv/topicPins.ts）：主人在网页侧栏钉住的话题，按置顶先后排；先显示结果（opTrack.optimisticTopic），
+// 置顶（v59，client/src/data/topicPins.ts）：主人在网页侧栏钉住的话题，按置顶先后排；先显示结果（opTrack.optimisticTopic），
 // 首屏缓存留下置顶的（snapCache.pickTopics），手机「话题」页最上面一节置顶（topicsList.topicsView）。跑：npm run test:pins
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PIN_LIMIT, PIN_SHOWN, isPinned, pinnedTopics, pinsShown } from '../client/src/cv/topicPins.ts';
+import { PIN_LIMIT, PIN_SHOWN, isPinned, pinnedTopics, pinsShown } from '../client/src/data/topicPins.ts';
 import { applyOptimistic, optimisticTopic, pullPlan, undoOptimistic } from '../client/src/cv/opTrack.ts';
-import { pickTopics } from '../client/src/cv/snapCache.ts';
+import { pickTopics } from '../client/src/data/snapCache.ts';
 import { topicsView } from '../client/src/cv/topicsList.ts';
 
 const topic = (key, n, extra = {}) => ({ key, kind: 'topic', number: n, title: `话题${n}`, tone: 'done', state: 'done', unseen: false, latest: '', updated_at: 1000 + n, project_key: null, ...extra });
@@ -61,4 +61,19 @@ test('手机话题页：「全部」下置顶在最上面，其余话题里不�
   assert.deepEqual(v.sections[2].rows.map((r) => r.key), ['k3']);
   assert.deepEqual(topicsView(snap, a, [], 'act', '', (t) => t.tone, () => '').sections.map((s) => s.key), ['act']);
   assert.deepEqual(topicsView(snap, a, [], 'all', '话题2', (t) => t.tone, () => '').sections[0].rows.map((r) => r.key), ['k2']);
+});
+
+test('点了还没回执：按点的画，到点不再盖，没有要盖的原样返回', async () => {
+  const { withPinIntents, INTENT_MS } = await import('../client/src/data/topicPins.ts');
+  const ts = [topic('a', 1), topic('b', 2, { pinned_at: 100 }), { ...topic('c', 3), kind: 'butler' }];
+  assert.equal(withPinIntents(ts, new Map(), 0), ts);
+  const now = 10_000;
+  const intents = new Map([['a', { pinned: true, at: 300, t: now }], ['b', { pinned: false, at: 0, t: now }], ['c', { pinned: true, at: 1, t: now }]]);
+  const got = withPinIntents(ts, intents, now + 10);
+  assert.equal(got[0].pinned_at, 300);
+  assert.equal('pinned_at' in got[1], false);
+  assert.equal(got[2], ts[2], '管家不能置顶');
+  assert.equal(withPinIntents(ts, intents, now + INTENT_MS), ts, '过了 INTENT_MS 照快照画');
+  const agree = new Map([['b', { pinned: true, at: 100, t: now }]]);
+  assert.equal(withPinIntents(ts, agree, now), ts, '快照已经是这样就不盖');
 });
