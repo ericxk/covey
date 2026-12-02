@@ -180,10 +180,11 @@ class MoreReadersTest(CacheCase):
         state = self.root / "state"
         topic = state / "topics" / "t1"
         topic.mkdir(parents=True)
-        write_json(topic / "topic.json", {"project": {"id": "p" * 12, "role": "member"}, "chat_id": "c"})
+        write_json(topic / "topic.json", {"project": {"id": projects.new_id(), "role": projects.MEMBER}, "chat_id": "c"})
         file_cache.enable()
         with file_cache.reading():
             first = projects.topic_project(state, "t1")
+        self.assertIsNotNone(first)
         self.blind()
         with file_cache.reading():
             self.assertEqual(projects.topic_project(state, "t1"), first)
