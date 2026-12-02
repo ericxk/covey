@@ -900,13 +900,16 @@ class MemoryCanvasTest(unittest.TestCase):
         self.assertRegex(css, r"@media \(max-width:640px\)\{[^@]*\.cv \.mcv-mini\{height:40px")
 
     def test_edited_where_it_stands(self):
-        nodes = self.read("canvasNodes.ts")
+        # The editor's parts, split out of canvasNodes.ts by node type (T1171), read as one.
+        nodes = "\n".join(self.read(name) for name in ("canvasBase.ts", "canvasItem.ts", "canvasSection.ts", "canvasKeys.ts"))
         for words in ("content: 'memSection+'", "content: 'memItem*'", "content: 'text*'", "Enter: run(enter)", "Backspace: run(backspace)",
                       "Delete: run(forwardDelete)", "handlePaste:", "V.splitPaste(text)", "filterTransaction:", "handleDrop:",
                       "if (from <= s && to >= e) tr.delete(x.pos, x.pos + x.node.nodeSize);"):
             with self.subTest(words=words):
                 self.assertIn(words, nodes)
-        canvas = self.read("MemoryCanvas.tsx")
+        # The canvas and its hooks split out of it (T1171), read as one.
+        canvas = "\n".join(self.read(name) for name in ("MemoryCanvas.tsx", "useCanvasSave.ts", "useCanvasSections.ts", "useCanvasMerge.ts",
+                                                          "useCanvasDrag.ts", "useCanvasEditor.ts", "CanvasMoveMenu.tsx"))
         self.assertIn("UndoRedo.configure(", canvas)
         self.assertIn("const AUTOSAVE_MS = 1200;", canvas)
         self.assertIn("e.key.toLowerCase() === 's'", canvas)  # ⌘S / Ctrl+S.
@@ -931,7 +934,9 @@ class MemoryCanvasTest(unittest.TestCase):
         tabs = self.read("ProjectPage.tsx")
         self.assertIn("[['brief', '', '简报'], ['chat', '/chat', '对话'], ['memory', '/memory', '记忆']]", tabs)
         self.assertIn("<ProjectMemory key={p.key} p={p} />", tabs)
-        canvas = self.read("MemoryCanvas.tsx")
+        # The canvas and its hooks split out of it (T1171), read as one.
+        canvas = "\n".join(self.read(name) for name in ("MemoryCanvas.tsx", "useCanvasSave.ts", "useCanvasSections.ts", "useCanvasMerge.ts",
+                                                          "useCanvasDrag.ts", "useCanvasEditor.ts", "CanvasMoveMenu.tsx"))
         self.assertIn("if (dest.away) {", canvas)
         self.assertIn("action: { label: '撤销', onClick: undo }", canvas)  # Moved off the canvas: a notice to undo.
 

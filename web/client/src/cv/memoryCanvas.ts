@@ -7,15 +7,11 @@
  * B3 起画布按页面范围画（CanvasScope）：设置里的「记忆」只画全局和话题，专项页的「记忆」页签只画那个专项；挪到画布外的去处见 awayPlan。
  * 编辑器（TipTap 节点、键位、拖拽）在 MemoryCanvas.tsx。
  */
-import type { MemoryBatchOp, MemoryEditPayloadV43, MemoryEntry, MemoryIndex, MemoryKind, MemoryScope } from '@shared/api.interface';
+import type { MemoryBatchOp, MemoryEditPayloadV43, MemoryEntry, MemoryIndex } from '@shared/api.interface';
 import type { Pool } from './memoryCenter';
+import { type Place, mmdd, byOld } from './memoryShared';
 
 export type CanvasKind = 'rule' | 'note';
-export interface Place {
-  scope: MemoryScope;
-  project_key?: string;
-  topic_key?: string;
-}
 /** 去处的键：global、p:<专项>、t:<话题> */
 export const placeKey = (p: Place | null | undefined): string =>
   !p ? '' : p.scope === 'global' ? 'global' : p.scope === 'project' ? `p:${p.project_key ?? ''}` : `t:${p.topic_key ?? ''}`;
@@ -158,9 +154,8 @@ export function tagsOf(it: Pick<CanvasItem, 'said' | 'by' | 'place' | 'topicNumb
   if (it.overCap) out.push('只带标题');
   return out;
 }
+
 /** 出处一行：T918 · 11-28（链到话题）；没有话题只写日期 */
-export const mmdd = (sec: number): string =>
-  new Date(sec * 1000).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit' }).replace(/\//gu, '-');
 export function fromLine(it: Pick<CanvasItem, 'originNumber' | 'at'>): string {
   return [it.originNumber ? `T${it.originNumber}` : '', it.at ? mmdd(it.at) : ''].filter(Boolean).join(' · ');
 }
@@ -198,16 +193,13 @@ export interface CanvasGroup {
   /** 已收起（归档、作废的规矩和资料），能放回 */
   shelf: MemoryEntry[];
 }
-const atOf = (e: Pick<MemoryEntry, 'origin'>): number => (typeof e.origin?.at === 'number' ? e.origin.at : 0);
-/** 画布里一节按记下的先后排（文档读起来从上往下，新写的接在后面） */
-const byOld = (a: MemoryEntry, b: MemoryEntry): number => atOf(a) - atOf(b) || a.code.localeCompare(b.code);
 const live = (e: MemoryEntry): boolean => e.status === 'active' && (e.kind === 'rule' || e.kind === 'note');
 const shelved = (e: MemoryEntry): boolean => (e.kind === 'rule' || e.kind === 'note') && (e.status === 'archived' || e.status === 'void');
 /** 能画进画布的：在用的规矩和资料（决定只在搜索里出现） */
 export const onCanvas = live;
 export const LEAD_OPEN = 6;
 
-function sec(id: string, group: string, kind: CanvasKind, place: Place | null, said: CanvasSection['said'], title: string, hint: string, rows: MemoryEntry[], pool: Pick<Pool, 'topics'>, open = true): CanvasSection {
+export function sec(id: string, group: string, kind: CanvasKind, place: Place | null, said: CanvasSection['said'], title: string, hint: string, rows: MemoryEntry[], pool: Pick<Pool, 'topics'>, open = true): CanvasSection {
   return { id, group, kind, place, said, title, hint, open, items: rows.sort(byOld).map((e) => itemOf(e, pool)) };
 }
 /** 一节的标题加条数（数的是有字的行） */

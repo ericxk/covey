@@ -567,7 +567,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 ### 记忆画布的批量写
 
-「规矩与资料」是记忆画布（`web/client/src/cv/MemoryCanvas.tsx`，编辑器零件 `canvasNodes.ts`，纯函数 `memoryCanvas.ts`，单测 `npm run test:canvas-edit`）。不加 outbox kind、环境变量和名词：还是 `memory_edit`（`v: 43`），多一个动作 `batch`，`memory:index` 多一个可选字段。代码在 `app/web_memory.py` 的 `batch`、`batch_plan`，`core/memstore.py` 的 `move`（能顺带改类别和正文）、`undo`；服务端形状校验在 `workbench.memory-edit.ts` 的 `checkBatchOps`。
+「规矩与资料」是记忆画布（`web/client/src/cv/MemoryCanvas.tsx`，编辑器零件 `canvasBase.ts`、`canvasItem.ts`、`canvasSection.ts`、`canvasKeys.ts`，纯函数 `memoryCanvas.ts`，单测 `npm run test:canvas-edit`）。不加 outbox kind、环境变量和名词：还是 `memory_edit`（`v: 43`），多一个动作 `batch`，`memory:index` 多一个可选字段。代码在 `app/web_memory.py` 的 `batch`、`batch_plan`，`core/memstore.py` 的 `move`（能顺带改类别和正文）、`undo`；服务端形状校验在 `workbench.memory-edit.ts` 的 `checkBatchOps`。
 
 - **`memory:index.limits.batch`**：一次 `batch` 最多几处（100）。网页看到它才发 `batch`；旧 Covey 没有，网页就把同样的改动一处一处发（`add`、`edit`、`void`、`move`，确认这一种旧 Covey 不认、略过），不报错。
 - **`batch` 的 payload**：`{v: 43, action: 'batch', keys: [], ops: [...]}`，`ops` 有序、1–100 处。每处只认 `action`、`key`、`base`、`kind`、`text`、`title`、`why`、`scope`、`project_key`、`topic_key`、`confirm` 这几个字段（多一个整批拒）；上限是 `text` 200 字、`title` 40 字、`why` 200 字，`kind` 只能 `rule` 或 `note`。决定不进 `batch`。每处的 `action`：

@@ -17,9 +17,9 @@ import type {
   MemoryProjectData,
   MemoryReviewItem,
   MemoryReviewPath,
-  MemoryScope,
   MemoryTopicsData,
 } from '@shared/api.interface';
+import { byNew, type Place, mmdd, atOf } from './memoryShared';
 
 export const KIND_WORD: Record<MemoryKind, string> = { rule: '规矩', decision: '决定', note: '资料' };
 
@@ -99,12 +99,7 @@ export const scopeOfEntry = (e: Pick<MemoryEntry, 'scope' | 'project_key'>): str
 export const reviewScope = (r: MemoryReviewItem): string =>
   r.suggest.scope === 'global' ? 'global' : r.suggest.scope === 'topic' ? 'topics' : `p:${r.suggest.project_key ?? ''}`;
 
-const atOf = (e: Pick<MemoryEntry, 'origin'>): number => (typeof e.origin?.at === 'number' ? e.origin.at : 0);
-const byNew = (a: MemoryEntry, b: MemoryEntry): number => atOf(b) - atOf(a) || a.code.localeCompare(b.code);
 const tno = (n: number | undefined): string => (typeof n === 'number' && n > 0 ? `T${n}` : '');
-export const mmdd = (sec: number): string =>
-  new Date(sec * 1000).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit' }).replace(/\//gu, '-');
-
 /** 在用（规矩、资料：active）和已收起（归档、作废；决定不算） */
 const inUse = (e: Pick<MemoryEntry, 'status'>): boolean => e.status === 'active';
 export const isShelved = (e: Pick<MemoryEntry, 'kind' | 'status'>): boolean => e.kind !== 'decision' && (e.status === 'archived' || e.status === 'void');
@@ -479,12 +474,6 @@ const clean = (p: MemoryEditPayloadV43): MemoryEditPayloadV43 => {
   return out as unknown as MemoryEditPayloadV43;
 };
 export const op = (action: MemoryEditPayloadV43['action'], keys: string[], extra: Extra = {}): MemoryEditPayloadV43 => clean({ v: 43, action, keys, ...extra });
-/** 去处：范围和它的专项或话题 */
-export interface Place {
-  scope: MemoryScope;
-  project_key?: string;
-  topic_key?: string;
-}
 const placeOf = (p: Place): Extra => ({ scope: p.scope, ...(p.scope === 'project' ? { project_key: p.project_key } : {}), ...(p.scope === 'topic' ? { topic_key: p.topic_key } : {}) });
 
 export const addOp = (d: { title: string; text: string; kind: MemoryKind; why?: string } & Place): MemoryEditPayloadV43 =>

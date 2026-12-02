@@ -6,7 +6,8 @@ import type { MemoryEntry, MemoryGlobalData, MemoryIndex, MemoryProjectData, Sna
 import { useMemoryIndex, useMemoryKeys, useMemoryMode, useSnapshot } from '@client/src/hooks/use-workbench';
 import { MemoryCanvas, type CanvasHandle, type SaveState } from './MemoryCanvas';
 import { EntryRow, ReviewBlock, SaveBar, useMemoryActions, type Ctx } from './MemoryCenter';
-import { decisionsOf, decisionWords, mmdd, poolOf, reviewOf, searchMemory, splitHits, type KeyRev, type Pool, type SearchHit } from './memoryCenter';
+import { decisionsOf, decisionWords, poolOf, reviewOf, searchMemory, splitHits, type KeyRev, type Pool, type SearchHit } from './memoryCenter';
+import { mmdd } from './memoryShared';
 import { displayText, inScope, type CanvasScope } from './memoryCanvas';
 import './memorycenter.css';
 
