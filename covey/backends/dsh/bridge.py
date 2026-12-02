@@ -14,22 +14,22 @@ import os
 from pathlib import Path
 import re
 import shlex
-import subprocess
 import tempfile
 import time
 
 from covey.core import env as cenv, home
 from covey.backends.gateway import connection
 from covey.core import gateways
-from covey.core.harness import (BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec,
-                                JobCancelled, LEAD, TOOL_LIMIT)
-from covey.core.process import stop_group, stream_subprocess_lines
+from covey.core import turn_outcome
+from covey.core.harness import BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec, LEAD
+from covey.core.process import stream_subprocess_lines
 from covey.core.process_env import child_process_env
 from covey.core.reply_state import ReplyState
 from covey.core.result import MAX_REPLY_BYTES
 from covey.core.state import ensure_private_dir
 from covey.core.steps import AnswerNotes, Steps
 from covey.core.text import tool_detail
+from covey.core.tool_limits_map import limit as tool_limit
 from covey.core.usage import TurnTokens
 
 SESSION_RE = re.compile(r"session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -76,7 +76,7 @@ LEAD_ARGS = ("--permission-mode", "read-only", "--approval-policy", "never")
 
 
 def lead_turn(ctx):
-    return ctx.options.get(TOOL_LIMIT) == LEAD
+    return tool_limit(ctx) == LEAD
 
 
 def mcp_rows(mcp_config):
@@ -366,7 +366,7 @@ def run_headless(request, argv, env):
     adapter = DshEventAdapter(lambda kind, data: request.emit(kind, data, None))
     rows = HeadlessRows(request, adapter, expected_session)
     cancel_event = request.inputs.cancel_event
-    rc, forced_cleanup = None, False
+    rc = None
     status, code, text = "failed", "root_incomplete", ""
     try:
         state.invalidate()
@@ -377,28 +377,15 @@ def run_headless(request, argv, env):
             text = rows.final.strip()
             state.preserve(rows.sid, ("dsh-headless", rows.sid, state.run_id), ("final:" + state.run_id,), text)
         status, code = outcome
-    except JobCancelled:
-        if not state.enabled:
-            raise
-        status, code = "cancelled", "cancelled"
-    except subprocess.TimeoutExpired:
-        if not state.enabled:
-            raise subprocess.TimeoutExpired("dsh headless", ctx.timeout) from None
-        status, code = "timed_out", "timeout"
-    except OSError:
-        code = "process_exit" if rc is None else "transport_error"
-    except Exception:
-        code = "storage_failed" if state.storage_failed else "protocol_error"
+    except Exception as exc:  # A stop or the time limit (raised as before when there is no verified reply), the process failing.
+        status, code = turn_outcome.ended(exc, state, status, rc=rc, label="dsh headless", timeout=ctx.timeout)
     finally:
         # Only an exceptional exit leaves the process unreaped; signal its private group.
         process = rows.process
-        if process is not None and process.poll() is None:
-            forced_cleanup = True
-            stop_group(process, 5)
-    observed = process.poll() if process is not None else None
+        forced_cleanup = turn_outcome.reap(process)
     return state.finish(text, rows.sid or expected_session, status, code,
                         identity=bool(rows.sid and rows.started and not rows.invalid),
-                        cleanup=not forced_cleanup and type(observed) is int and (rc is None or observed == rc),
+                        cleanup=turn_outcome.cleaned_up(process, rc, forced_cleanup),
                         cancel_event=cancel_event, emit=request.emit)
 
 
