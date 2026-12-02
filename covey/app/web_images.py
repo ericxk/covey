@@ -1,8 +1,9 @@
 """The images of a turn on the web page (docs/web.md, COVEY_WEB=1, data contract v19): the ones the owner sent with his
 words and the ones a task showed him (its checkpoint's ``show_images``), sent up once each, and the turn says which by id alone.
 
-- Which: an owner line's images are the files its words list under "收到的附件" (feishu/media.py) or name in plain words (a hand-on
-  that quotes a screenshot), and only files in a topic's ``incoming_media/`` of this state directory; a task's are its checkpoint's
+- Which: an owner line's images are the files its words list under "收到的附件" (feishu/media.py), those of the messages it quotes
+  or forwards, or name in plain words (a hand-on that quotes a screenshot), and only files in a topic's ``incoming_media/`` of this
+  state directory; a task's are its checkpoint's
   ``show_images`` (app/turn_images.py ``wanted``), none of a task on a device. At most PER_TURN a turn, none over MAX_SOURCE bytes.
 - Sent: a thumbnail (long side THUMB_SIDE) and a large one (FULL_SIDE), WebP, each at most as many bytes as the page takes in one image
   (``Client.image_bytes``: MAX_PART to a page that does not say, so the request stays under its 1 MiB body limit; up to 3 MB to one of
@@ -29,7 +30,7 @@ from pathlib import Path
 from covey.app.turn_images import wanted
 from covey.core import web_sync
 from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER, attachment_summary,
-                                    parse_attachment_block)
+                                    listed_attachments)
 from covey.core.checkpoint import read_checkpoint
 from covey.core.state import read_object, write_json
 
@@ -100,8 +101,9 @@ def scrub(text) -> str:
 
 
 def listed(text) -> str:
-    """The images ``text`` lists under "收到的附件" (a task's prompt), one backquoted path a line; '' for none."""
-    return "\n".join(f"`{item.path}`" for item in parse_attachment_block(text) if item.kind == "image")
+    """The images ``text`` lists (a task's prompt): under "收到的附件" and those of the messages it quotes or forwards
+    (core/attachments.py listed_attachments), one backquoted path a line; '' for none."""
+    return "\n".join(f"`{item.path}`" for item in listed_attachments(text) if item.kind == "image")
 
 
 def media_paths(text, state) -> list[Path]:

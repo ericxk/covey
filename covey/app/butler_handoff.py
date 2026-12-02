@@ -11,15 +11,18 @@ and the supplements it took before it started) and the supplements it took while
 core/deliveries.py), each also on its own (``Asked.parts``: a call that names one, ``message``, hands on that one alone,
 ``chosen``, T957). The card and the history show their short form (``said``: "[合并转发 3 条]", his words without the
 message he quoted); the topic's model gets what the butler's model read of them (``full``, ``model_words``: a merged
-forward's messages, the message he quoted, the document-link note), the attachments listed once, below (W0-3). The attachments those list are linked or copied into the target topic's incoming_media
-(``carry``), so they reach its model as they would from a message sent there (core/attachments.py
-native_image_attachments, Codex's read-only roots); only files saved in the butler's own incoming_media (or the
-state directory's) are, as a listed path can come from a forwarded message's text.
+forward's messages, the message he quoted, the document-link note), the attachments listed once, below (W0-3). The attachments
+are his message's own and those of the messages it quotes or forwards (core/attachments.py listed_attachments: a merged
+forward's images, the quoted message's). The topic gets their paths where the Bridge saved them (``carry``), never a copy:
+its Harness reads them from there as it reads a message sent to it (core/attachments.py received_dir: Claude Code's images
+read into the request, Codex's localImage and its reader's roots, a device's copy). Only files the Bridge saved are handed on
+(``_saved``: the turn's topic's incoming_media, the state directory's, or another topic's a hand-on gave it), as a listed path
+can come from a forwarded message's text.
 
 A project's lead hands work on in its own words (``Asked.lead``, app/butler_topics.py handed): the note says the
 project's lead sent it, the model gets the lead's task and no quote, and the card, the history and the thread's line
 show that task. What the owner said in the lead's turn stays the lead's: one turn of it often hands several topics
-different work. His files go on only as the lead names them (its ``attachments``, none by default), carried as the
+different work. His files go on only as the lead names them (its ``attachments``, none by default), by their paths as the
 butler's are. The note says what a topic of a project does about deploying (core/checkpoint.py MEMBER_DEPLOY_RULE, and the
 extension setting ``deploy_notes`` for what a deployment of the company adds), and, when the
 lead's hand-on carries the owner's approval the Bridge checked (``Asked.grant``, app/project_approvals.py line), that line:
@@ -34,21 +37,19 @@ task alone.
 from __future__ import annotations
 
 import dataclasses
-import hashlib
-import os
 import re
-import shutil
 from pathlib import Path
 
 from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER, ListedAttachment,
-                                             attachment_block, attachment_summary, message_words, parse_attachment_block)
+                                             attachment_block, attachment_summary, listed_attachments, message_words,
+                                             received_dir)
 from covey.core.deliveries import CLOCK_SLACK, read_delivery
 from covey.core.jobs import find_job_record
 from covey.core import extensions
 from covey.core.butler import butler_topic_id
 from covey.core.checkpoint import ASK_SHORT, MEMBER_DEPLOY_RULE
 from covey.core.metrics import timings_of
-from covey.core.state import ensure_private_dir, epoch_seconds
+from covey.core.state import epoch_seconds
 from covey.core.text import stamp
 
 START, NEXT, STEER, FORK = "start", "next", "steer", "fork"
@@ -169,6 +170,20 @@ def _inside(path, roots) -> bool:
     return Path(path).is_absolute() and any(resolved.is_relative_to(Path(root).resolve()) for root in roots)
 
 
+def _saved(path, roots) -> bool:
+    """Whether ``path`` (absolute) is a file the Bridge saved: under one of ``roots`` (Asked.roots: the turn's topic's
+    incoming_media and the state directory's), or in another topic's incoming_media of that state directory
+    (core/attachments.py received_dir): a file an earlier hand-on gave this turn by its path, which it may hand on again (the
+    butler's to a lead, the lead's to a topic)."""
+    if not _inside(path, roots) and Path(path).is_absolute():
+        try:
+            resolved = Path(path).resolve()
+        except (OSError, RuntimeError):
+            return False
+        return any(received_dir(resolved, Path(root).parent) for root in roots if Path(root).parent.parent.name != "topics")
+    return _inside(path, roots)
+
+
 def _supplements(state_dir, record, job_key, since, *, merged=False) -> list:
     """The delivery records of the supplements the butler job ``job_key`` took while it ran (sent, read, or held
     to be sent), in the order they came; merged ones are in its request already, ``requeue_auto`` ones a turn of their
@@ -214,7 +229,7 @@ def asked(state_dir, job_key) -> Asked:
     roots = (Path(state_dir) / "topics" / topic / "incoming_media", Path(state_dir) / "incoming_media")
 
     def listed(text):
-        return tuple(item for item in parse_attachment_block(text) if _inside(item.path, roots))
+        return tuple(item for item in listed_attachments(text) if _saved(item.path, roots))
     parts = [Said(ids[0], words[0], at, model_words(first), listed(first))]
     joined = _supplements(state_dir, record, job_key, at, merged=True) if merged else []
     # The messages it took before it started: their delivery records name them, in the order they joined (a record gone
@@ -314,31 +329,20 @@ def picked(items, value) -> list:
     return chosen
 
 
-def carry(items, media_dir, roots) -> list:
-    """``items`` linked (copied when a link cannot be made) into ``media_dir``, the target topic's incoming_media,
-    under their own names; one already there is taken as it is, so a second try copies nothing. Only a file saved
-    under one of ``roots`` (Asked.roots, the butler's incoming_media) is: one elsewhere, or gone, is left out."""
-    carried = []
+def carry(items, roots) -> list:
+    """``items`` as the target topic gets them: each file saved under one of ``roots`` (Asked.roots, the butler's
+    incoming_media and the state directory's) or in another topic's of that state directory (``_saved``) by its own path,
+    resolved, once; one elsewhere, a link out of them, or gone, is left out. Nothing is copied or linked: the topic's Harness reads the file where the Bridge saved it
+    (core/attachments.py received_dir)."""
+    carried, seen = [], set()
     for item in items:
-        if not _inside(item.path, roots):
+        if not _saved(item.path, roots):
             continue
         source = Path(item.path).resolve()
-        if not source.is_file():
+        if source in seen or not source.is_file():
             continue
-        target_dir = Path(media_dir)
-        ensure_private_dir(target_dir)
-        target = target_dir / source.name
-        if target.exists() and target.stat().st_size != source.stat().st_size:
-            digest = hashlib.sha256(str(source).encode()).hexdigest()[:8]
-            target = target_dir / f"{source.stem}-{digest}{source.suffix}"
-        if not target.exists():
-            try:
-                os.link(source, target)
-            except OSError:
-                partial = target.with_name(target.name + ".part")
-                shutil.copy2(source, partial)
-                os.replace(partial, target)
-        carried.append(ListedAttachment(item.kind, item.name, str(target)))
+        seen.add(source)
+        carried.append(ListedAttachment(item.kind, item.name, str(source)))
     return carried
 
 
@@ -527,7 +531,7 @@ def quote_lines(owner: Asked) -> list:
 
 def handoff_prompt(kind, *, label, title, task, owner: Asked, items=(), extra="", source="") -> str:
     """What the topic's model gets: the Bridge's ``note``, the butler's task (its ``extra`` line after it), the owner's
-    words quoted, and the attachments block of ``items`` (those carried into the topic). A lead's (``owner.lead``) hands on
+    words quoted, and the attachments block of ``items`` (those handed on, by their paths: ``carry``). A lead's (``owner.lead``) hands on
     its task; only with 话题优先 on and the owner in its turn (app/butler_topics.py handed and lead_heard: ``owner.said``)
     are his words of that turn quoted after it, headed LEAD_QUOTE."""
     who = "负责人" if owner.lead else "管家"

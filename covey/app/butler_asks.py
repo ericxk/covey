@@ -45,7 +45,7 @@ from pathlib import Path
 from covey.app import provenance
 from covey.app.butler_handoff import asked, carry, summary
 from covey.core import butler, projects, schedules, triage, turn_source
-from covey.core.attachments import attachment_block, message_words, parse_attachment_block
+from covey.core.attachments import attachment_block, listed_attachments, message_words
 from covey.core.checkpoint import read_checkpoint
 from covey.core.history_storage import append_history, history_lines
 from covey.core.jobs import context_for_job, find_job_record, job_field
@@ -264,7 +264,7 @@ def whole_words(record, words) -> str:
 def butler_prompt(text, label, whole, items=(), background="", back=False) -> str:
     """What the butler's model reads of the handed-on message ``text``: the message itself, then the owner's words whole when
     there is more of them (``whole_words``), then the topic's ``background`` (``wanted``), then the attachments of his message
-    (``items``, carried into the butler's own incoming_media: ``carried``), then, for an ask with ``back`` and 协作 on, that
+    (``items``, by the paths the topic got them at: ``carried``), then, for an ask with ``back`` and 协作 on, that
     the result goes back to the topic by itself (``BACK_NOTE``); the card and the history show ``text`` alone."""
     out = text
     if whole:
@@ -272,7 +272,7 @@ def butler_prompt(text, label, whole, items=(), background="", back=False) -> st
     if background:
         out += "\n\n" + BACKGROUND_HEAD.format(label=label) + "\n" + background
     if items:
-        out += f"\n\n主人在 {label} 的这条消息带了附件：{summary(items)}（已复制到你能读到的位置，列在下面）\n" \
+        out += f"\n\n主人在 {label} 的这条消息带了附件：{summary(items)}（本机路径列在下面，直接读取）\n" \
                + "\n".join(attachment_block(items))
     if back and turn_source.enabled():
         out += "\n\n" + BACK_NOTE.format(label=label)
@@ -280,10 +280,10 @@ def butler_prompt(text, label, whole, items=(), background="", back=False) -> st
 
 
 def carried(state_dir, record, chat) -> list:
-    """The attachments of the owner's message ``record`` (its job record: the topic's turn) that the topic's model read, linked
-    or copied into the butler's incoming_media (app/butler_handoff.py ``carry``: only files saved in the topic's or the state
-    directory's incoming_media), so the butler's model sees them as it does a message sent to it (W0-3 P1-3: it did not even
-    know there were any); [] when it is not his message or had none."""
+    """The attachments of the owner's message ``record`` (its job record: the topic's turn) that the topic's model read, his
+    message's own and those of the messages it quotes or forwards, by their paths (app/butler_handoff.py ``carry``: only files
+    saved in the topic's or the state directory's incoming_media), so the butler's model sees them as it does a message sent
+    to it (W0-3 P1-3: it did not even know there were any); [] when it is not his message or had none."""
     from covey.app.project_lead import OWNER_PREFIXES
 
     record = record or {}
@@ -291,8 +291,8 @@ def carried(state_dir, record, chat) -> list:
         return []
     state, topic = Path(state_dir), str(record.get("topic_id") or "")
     roots = (state / "topics" / topic / "incoming_media", state / "incoming_media")
-    items = parse_attachment_block(str(record.get("prompt_text") or ""))
-    return carry(items, state / "topics" / butler.butler_topic_id(chat) / "incoming_media", roots) if items else []
+    items = listed_attachments(str(record.get("prompt_text") or ""))
+    return carry(items, roots) if items else []
 
 
 def collect(gateway, job, ctx) -> None:

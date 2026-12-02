@@ -1073,17 +1073,18 @@ class OwnerThereTest(ToolsCase):
 
     def test_the_files_the_lead_names_go_to_the_topic_with_its_task_and_none_of_his_words(self):
         """The owner, 2026-11-27: 负责人转不了附件感觉不对……转不转给话题由负责人决定. The lead names them (attachments), they are
-        carried into the topic as the butler's are; its card, history and thread say so in words; his words stay out."""
+        handed to the topic by their paths as the butler's are, nothing copied; its card, history and thread say so in words;
+        his words stay out."""
         from covey.core.attachments import native_image_attachments
 
         data, job = self.start("r1", attachments=["图片 1"])
         media = job.history_path.parent / "incoming_media"
-        carried = media / self.image.name
-        self.assertTrue(carried.is_file())
+        carried = self.image.resolve()
         self.assertIn(f"- 图片 1: `{carried}`", job.prompt_text)
         self.assertIn("负责人转给你的附件：图片 1 张（见下方“收到的附件”）", job.prompt_text)
-        self.assertEqual([item["path"] for item in native_image_attachments(job.prompt_text, media)], [str(carried.resolve())])
-        self.assertNotIn(str(self.image), job.prompt_text)  # Not the lead's copy.
+        self.assertEqual([item["path"] for item in native_image_attachments(job.prompt_text, media, state_dir=self.state)],
+                         [str(carried)])
+        self.assertFalse((media / self.image.name).exists())  # Nothing copied into the topic.
         for words in (OWNER_WORDS, OWNER_MORE, "主人原话"):
             self.assertNotIn(words, job.prompt_text)
         task = "修记忆 P0 的两个 Bug，清现网脏记忆"

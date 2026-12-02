@@ -465,6 +465,19 @@ class HandOnTest(ImagesCase):
         self.assertEqual(turn["body"], "帮我看看这张图\n附件：图片 1 张")
         self.assertNotIn(str(self.state), self.pushed_text())
 
+    def test_a_merged_forward_shows_its_image_and_not_the_topic_roots(self):
+        # T1186 (2026-12-02, 信宇): "[合并转发 2 条，图片 1 张]" showed "[图片: （图片）]" and no picture.
+        path = png(self.media / "om_fwd-1-img.png")
+        root = png(self.media / "om_root-1-img.png")
+        prompt = "\n".join(["合并转发消息，共 2 条记录。", "", "[1] 发送者：user (39a84383)", f"[图片: {path}]", "",
+                            "话题起始消息（背景参考）：", f"[被回复图片: {root}]"])
+        self.handed("[合并转发 2 条，图片 1 张]", prompt)
+        self.sync.push_once(T0)
+        self.sync.push_once(T0 + 1)
+        turn = self.owner_turn()
+        self.assertEqual([each["id"] for each in turn["images"]], [web_images.file_id(path)])
+        self.assertNotIn(str(self.state), self.pushed_text())
+
     def test_a_line_with_no_attachment_line_takes_no_image_from_its_prompt(self):
         path = png(self.media / "om_1-1-img.png")
         self.handed("没有图的话", "\n".join([ATTACHMENTS_HEADER, attachment_line("image", 1, path), ATTACHMENTS_HINT]))

@@ -407,6 +407,48 @@ class HarnessContractTests(unittest.TestCase):
             text = f"`{image}` `{image}` `{outside}` `{media / 'link.png'}`"
             self.assertEqual(native_image_attachments(text, media), [{"path": str(image), "mime": "image/png"}])
 
+    def test_a_file_another_topic_got_is_read_by_its_path_and_nothing_else_outside(self):
+        # T1186 (2026-12-02): a hand-on gives a topic the butler's files by their paths, never a copy; only files the Bridge
+        # saved in this state directory (its incoming_media or a topic's, not deeper, not elsewhere) are taken.
+        from covey.app.runs import Runs
+        from types import SimpleNamespace
+        from covey.core.attachments import received_dir, referenced_files
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp).resolve() / "state"
+            own = state / "topics" / "lead" / "incoming_media"
+            butler = state / "topics" / "butler" / "incoming_media"
+            for folder in (own, butler / "sub", state / "incoming_media", state / "topics" / "x" / "other"):
+                folder.mkdir(parents=True)
+            image, shared = butler / "fwd.png", state / "incoming_media" / "s.png"
+            stray, nested = state / "topics" / "x" / "other" / "y.png", butler / "sub" / "z.png"
+            for path in (image, shared, stray, nested):
+                path.write_bytes(b"png")
+            text = f"> [图片: {image}]\n`{shared}` `{stray}` `{nested}`"
+            self.assertEqual(native_image_attachments(text, own), [])  # Without the state directory: its own folder only.
+            want = [{"path": str(shared), "mime": "image/png"}, {"path": str(image), "mime": "image/png"}]
+            self.assertEqual(native_image_attachments(text, own, state_dir=state), want)
+            ctx = SimpleNamespace(history_path=own.parent / "history.jsonl", state_dir=state)
+            self.assertEqual(Runs._image_attachments(ctx, text), want)
+            self.assertEqual([path for path, _ in referenced_files(text, state_dir=state)], [shared, image])
+            self.assertEqual([received_dir(path, state) for path in (image, shared, stray, nested)], [True, True, False, False])
+            self.assertFalse(received_dir(image, None))
+
+    def test_the_files_of_a_forward_and_of_a_quoted_message_are_listed_and_the_topic_roots_are_not(self):
+        # T1186: a merged forward's images and the quoted message's are lines of their own in the text, not under
+        # 收到的附件; the topic's first message, which every reply in a thread quotes, is the topic's.
+        from covey.core.attachments import ATTACHMENTS_HEADER, inline_attachments, listed_attachments
+        text = "\n".join(("看这个", ATTACHMENTS_HEADER, "- 图片 1: `/s/incoming_media/own.png`", "",
+                          "回复上下文：", "合并转发消息，共 2 条记录。", "[1] 发送者：user", "[图片: /s/incoming_media/fwd.png]",
+                          "[文件: /s/incoming_media/a.bin]（a.txt）", "[图片下载失败: img_x - 403]",
+                          "> [被回复图片: /s/incoming_media/quoted.png]", "话题起始消息（背景参考）：",
+                          "[被回复图片: /s/incoming_media/root.png]", "> [图片: /s/incoming_media/root-forward.png]",
+                          "消息中有 1 个飞书文档链接。", "[图片: /s/incoming_media/own.png]"))
+        self.assertEqual([(item.kind, item.name, item.path) for item in inline_attachments(text)], [
+            ("image", "", "/s/incoming_media/fwd.png"), ("file", "a.txt", "/s/incoming_media/a.bin"),
+            ("image", "", "/s/incoming_media/quoted.png"), ("image", "", "/s/incoming_media/own.png")])
+        self.assertEqual([item.path for item in listed_attachments(text)], [
+            "/s/incoming_media/own.png", "/s/incoming_media/fwd.png", "/s/incoming_media/a.bin", "/s/incoming_media/quoted.png"])
+
     def test_words_in_backquotes_that_are_no_path_never_fail_the_turn(self):
         # T480/T481 (2026-11-11): a history holding `~$预算表.docx`, an Office lock file's name, failed every turn at
         # its start: pathlib's expanduser raised RuntimeError("Could not determine home directory").

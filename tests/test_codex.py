@@ -811,6 +811,19 @@ class WorkspaceReaderTests(unittest.TestCase):
    self.assertNotIn('bridge_workspace',params['developerInstructions'])
 
 
+ def test_the_reader_also_reads_the_folder_of_another_topics_file_the_turn_names(self):
+  # T1186: a hand-on names the butler's files by their paths; the reader takes that folder too, nothing else outside.
+  ctx=codex_context(self.root,'app-server');rpc=FakeRpc([finished()])
+  other=ctx.state_dir/'topics'/'butler'/'incoming_media';other.mkdir(parents=True)
+  note=other/'a.txt';note.write_text('x')
+  stray=ctx.state_dir/'x.txt';stray.write_text('x')
+  with codex_server(rpc):
+   CodexBackend().run(RunRequest(ctx, f'read `{note}` and `{stray}`', None))
+  params=next(p for name,p in rpc.requests if name=='thread/start')
+  args=params['config']['mcp_servers.bridge_workspace.args']
+  self.assertEqual(args[-2:],['--extra-root',str(other.resolve())])
+  self.assertNotIn(str(stray),' '.join(args))
+
  def test_the_butlers_bridge_tools_are_a_server_of_new_and_resumed_threads(self):
   # T614: the butler's turn (options["mcp_config"]) on Codex: its Bridge server beside the workspace reader, with a
   # tool wait above the server's own 120 seconds; every other turn has none of it.

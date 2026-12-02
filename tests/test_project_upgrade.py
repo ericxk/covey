@@ -926,8 +926,8 @@ class ToolTest(UpCase):
 
     def test_project_send_hands_the_lead_the_owners_files_with_his_words(self):
         """T856, 2026-11-27 (the owner: 后面我发附件或者图片给负责人很正常啊): a picture he sent the butler reached the lead's topic
-        nowhere, so the lead could hand it to no topic. Now it is carried into the lead's incoming_media and listed in its turn,
-        and the lead's turn has it among its own (butler_handoff.asked) to name for a topic."""
+        nowhere, so the lead could hand it to no topic. Now its path (in the butler's incoming_media, nothing copied) is listed
+        in the lead's turn, and the lead's turn has it among its own (butler_handoff.asked) to name for a topic."""
         from covey.app import butler_handoff
         from covey.core.attachments import ATTACHMENTS_HEADER
         from covey.core.butler import butler_topic_id
@@ -944,8 +944,8 @@ class ToolTest(UpCase):
         self.assertTrue(answer["ok"], answer)
         mid = "main-" + butler_opened.request_token(SimpleNamespace(id="send-img"))
         queued = self.app.runtime.jobs.find(0, mid)
-        carried = self.state / "topics" / lead / "incoming_media" / image.name
-        self.assertTrue(carried.is_file())
+        carried = image.resolve()
+        self.assertFalse((self.state / "topics" / lead / "incoming_media" / image.name).exists())
         self.assertIn(f"- 图片 1: `{carried}`", queued.prompt_text)
         self.assertTrue(queued.user_text.endswith("\n附件：图片 1 张"), queued.user_text)
         found = butler_handoff.asked(self.state, mid)  # The lead's turn: its files are its own to name.

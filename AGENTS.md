@@ -379,7 +379,7 @@
 | `core/app_manifest.py` | What the Feishu app behind a Bridge must have, and what its online version lacks |
 | `core/ask_kinds.py` | 照常要问主人的五类事 (部署、删除、花钱、对外发送、占机器) in one place |
 | `core/assist.py` | 辅助模型: what the background model calls (分流, 整理专项, 看看, 记忆) share across processes, in … |
-| `core/attachments.py` | Image attachments a Harness hands its model itself (Claude Code's stream-json input) |
+| `core/attachments.py` | Image attachments a Harness hands its model itself (Claude Code's stream-json input), and the files a … |
 | `core/avatars.py` | The avatars of the private chat's cards: which picture a speaker has, and the image keys Feishu gave them |
 | `core/background.py` | The work a task runner finishes before it exits |
 | `core/backup.py` | The daily backup of a state directory |

@@ -227,11 +227,10 @@ class HandOnTest(Case):
         shown = self.send_text.call_args.args[2]
         got = self.enqueue.call_args.kwargs["prompt_content"]
         copy = self.state / "topics" / butler.butler_topic_id(CHAT) / "incoming_media" / "om_x-1.png"
-        self.assertTrue(copy.is_file())  # In the butler's own incoming_media.
-        self.assertIn(f"`{copy}`", got)
+        self.assertFalse(copy.exists())  # Nothing copied: the butler reads the topic's file by its path.
+        self.assertIn(f"`{image.resolve()}`", got)
         self.assertIn("图片 1 张", got)
         self.assertTrue(all(f"> 第 {i} 段：" in got for i in range(1, 9)))  # The whole words, line breaks kept.
-        self.assertNotIn(str(image), got)
         self.assertNotIn("incoming_media", shown)  # The card and the history say no path.
         self.assertEqual(self.enqueue.call_args.args[1], shown)
 

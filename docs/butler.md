@@ -245,7 +245,7 @@ Bridge 进程 ── app/butler_tools.py：pending → claim → 核对 job_key 
 - **Bridge 的说明**（`note`，开头 `[Bridge 说明]`）：你在哪个话题；这件事是管家按主人哪条消息交来的；路由已经办完，直接做事；你的回复就是结论。
 - **任务说明**：管家写的 `prompt`/`text`，后跟“管家补充：note”。不用写“别发问题卡”：话题每一轮的执行约定里有[什么时候问](architecture.md#什么时候问)，`topic_start` 的 `prompt` 说明也这样告诉管家；负责人交来的，说明里只点部署、删除、花钱、对外发送、占机器照常问。
 - **主人原话**（`asked`）：管家这一轮记录的 `user_text` 加运行中收到的补充，按时间引用。
-- **附件**（`carry`）：只认管家话题 `incoming_media/` 或 `<state>/incoming_media/` 下的文件（`core/attachments.py` 的 `parse_attachment_block`），按参数 `attachments`（`all`、`none`、序号）挑出，硬链接或复制到目标话题的 `incoming_media/`。补充只送文字。
+- **附件**（`carry`）：主人消息自己带的（“收到的附件”一节）和它引用、合并转发的消息里的图片、文件（正文里的 `[图片: …]` 行，`core/attachments.py` 的 `listed_attachments`；话题起始消息的不算），只认管家话题 `incoming_media/` 或 `<state>/incoming_media/` 下的（负责人再交给话题时，管家交来的、存在别的话题 `incoming_media/` 里的也算它的）；按参数 `attachments`（`all`、`none`、序号）挑出，**只给路径，不复制**：附件一节列的就是 Bridge 下载时存的那个文件。目标话题的 Harness 从那里读（`core/attachments.py` 的 `received_dir`：本状态目录里任何话题的 `incoming_media/` 都认）：Claude Code 把图片读进这一轮的请求，Codex 给 `localImage` 路径、只读工具加上那个目录，Antigravity 自己按路径读，设备上的话题照旧把文件传到设备。补充只送文字。
 
 #### 一轮几条消息
 

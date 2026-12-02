@@ -119,6 +119,21 @@ class StageTest(Fixture):
                          [directory + "/report.pdf", directory + "/shot.png"])
         self.assertEqual(oct((Path(directory) / "report.pdf").stat().st_mode & 0o777), "0o600")
 
+    def test_a_file_another_topic_got_and_handed_on_by_its_path_is_put_too(self):
+        # T1186: the butler hands a topic its files by their paths (its own incoming_media), never a copy on the hub.
+        other = self.state / "topics" / "butler" / "incoming_media"
+        other.mkdir(parents=True)
+        pic = other / "fwd.png"
+        pic.write_bytes(PNG)
+        prompt = "看图\n> [图片: %s]\n" % pic + self.message(pic)
+        with self.guard() as guard:
+            staged = device_files.stage(self.ctx, self.job, prompt, [{"path": str(pic), "mime": "image/png"}])
+        guard.assert_untouched(self)
+        directory = "%s/.covey/incoming/%s/%s" % (self.device.home, devices.hub_id(self.state), self.key)
+        self.assertEqual((Path(directory) / "fwd.png").read_bytes(), PNG)
+        self.assertNotIn(str(other), staged.prompt)
+        self.assertEqual(staged.attachments[0]["device_path"], directory + "/fwd.png")
+
     def test_a_prompt_that_names_nothing_of_the_topics_media_is_left_as_it_is_and_the_device_is_not_asked(self):
         elsewhere = self.root / "elsewhere.txt"
         elsewhere.write_text("x")

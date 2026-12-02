@@ -1,4 +1,9 @@
-"""Image attachments a Harness hands its model itself (Claude Code's stream-json input)."""
+"""Image attachments a Harness hands its model itself (Claude Code's stream-json input), and the files a message's model
+text lists: its own under ATTACHMENTS_HEADER, a quoted or forwarded message's on lines of their own (``inline_attachments``).
+
+A file the Bridge saved is read where it was saved: in the state directory's incoming_media or a topic's (``received_dir``).
+A topic handed another topic's files (app/butler_handoff.py ``carry``) gets their paths, never a copy; its Harness reads them
+from there (``native_image_attachments``, ``referenced_files`` with ``state_dir``)."""
 from __future__ import annotations
 
 import base64
@@ -67,11 +72,11 @@ def path_candidates(prompt: str) -> list[str]:
             + re.findall(r"\[(?:被回复)?(?:图片|文件): ([^\]\n]+)\]", prompt))
 
 
-def referenced_files(prompt: str, *media_dirs: Path) -> list[tuple[Path, list[str]]]:
-    """Each file saved in one of ``media_dirs`` that ``prompt`` names by its absolute path (``path_candidates``), of any
-    type and size: ``(resolved path, the words that name it)``, once each, in the order first named. A symbolic link
-    that leads out of its directory, a directory and a path that cannot be read are left out, as
-    ``native_image_attachments`` does."""
+def referenced_files(prompt: str, *media_dirs: Path, state_dir=None) -> list[tuple[Path, list[str]]]:
+    """Each file saved in one of ``media_dirs`` (with ``state_dir``, also any the Bridge saved: ``received_dir``) that
+    ``prompt`` names by its absolute path (``path_candidates``), of any type and size: ``(resolved path, the words that
+    name it)``, once each, in the order first named. A symbolic link that leads out of its directory, a directory and a
+    path that cannot be read are left out, as ``native_image_attachments`` does."""
     roots = [Path(media).resolve() for media in media_dirs]
     found: dict[Path, list[str]] = {}
     for raw in path_candidates(prompt):
@@ -80,7 +85,7 @@ def referenced_files(prompt: str, *media_dirs: Path) -> list[tuple[Path, list[st
             continue
         try:
             path = path.resolve()
-            if not any(path.is_relative_to(root) for root in roots) or not path.is_file():
+            if not _readable(path, roots, state_dir) or not path.is_file():
                 continue
         except (OSError, ValueError):
             continue
@@ -90,11 +95,36 @@ def referenced_files(prompt: str, *media_dirs: Path) -> list[tuple[Path, list[st
     return list(found.items())
 
 
-def native_image_attachments(prompt: str, media_dir: Path) -> list[dict[str, str]]:
+MEDIA_DIR = "incoming_media"
+
+
+def received_dir(path, state_dir) -> bool:
+    """Whether the file ``path`` (absolute and resolved) is one the Bridge saved itself: directly in the incoming_media of
+    the state directory ``state_dir`` or of one of its topics (``<state>/topics/<id>/incoming_media``). False without
+    ``state_dir``."""
+    if not state_dir:
+        return False
+    folder = Path(path).parent
+    if folder.name != MEDIA_DIR:
+        return False
+    try:
+        state = Path(state_dir).resolve()
+    except (OSError, RuntimeError):
+        return False
+    return folder.parent == state or folder.parent.parent == state / "topics"
+
+
+def _readable(path: Path, roots, state_dir) -> bool:
+    """``path`` (resolved) is under one of ``roots`` (resolved) or a file the Bridge saved in ``state_dir``."""
+    return any(path.is_relative_to(root) for root in roots) or received_dir(path, state_dir)
+
+
+def native_image_attachments(prompt: str, media_dir: Path, *, state_dir=None) -> list[dict[str, str]]:
     """The images saved in ``media_dir`` this request names by their absolute path (in backquotes, or after 图片: /
     文件:), each once, of IMAGE_TYPES and at most FORWARDED_IMAGE_BYTES: {path, mime} each, for the Harness to hand its
-    model. Only forward downloaded images explicitly referenced in this request."""
-    root = media_dir.resolve()
+    model. Only forward downloaded images explicitly referenced in this request. With ``state_dir`` also those saved in
+    another topic's incoming_media or the state directory's (``received_dir``): a file handed on by its path."""
+    roots = [media_dir.resolve()]
     result = []
     seen = set()
     for raw in path_candidates(prompt):
@@ -105,7 +135,7 @@ def native_image_attachments(prompt: str, media_dir: Path) -> list[dict[str, str
             continue
         try:
             path = path.resolve()
-            if path in seen or not path.is_relative_to(root) or not path.is_file():
+            if path in seen or not _readable(path, roots, state_dir) or not path.is_file():
                 continue
             size = path.stat().st_size
         except (OSError, ValueError):
@@ -169,6 +199,47 @@ def parse_attachment_block(text: str) -> list[ListedAttachment]:
             inside = False
             continue
         found.append(ListedAttachment("image" if match[1] == "图片" else "file", match[2] or "", match[3]))
+    return found
+
+
+# One image or file of a quoted or forwarded message, on a line of its own (feishu/forward.py _resource_line), maybe
+# quoted again ("> ": app/butler_handoff.py quote_lines).
+INLINE_LINE_RE = re.compile(r"\[(?:被回复)?(图片|文件): ([^\]\n]+)\](?:（(.*)）)?")
+_QUOTE_MARKS = re.compile(r"^(?:>[ \t]?)+")
+# The topic's first message, which every reply in a topic quotes (feishu/forward.py render_replied_message_context): its
+# files are the topic's, not this message's. The block ends at the next one the Bridge writes.
+TOPIC_ROOT_HEAD = "话题起始消息（背景参考）："
+_BLOCK_HEADS = re.compile(r"(?:" + "|".join(re.escape(h) for h in (ATTACHMENTS_HEADER, FAILED_HEADER))
+                          + r"|提及信息[：:]|回复上下文[：:]|消息中有 \d+ 个飞书文档链接|主人原话|主人随后补充|用户在任务开始前补充[：:])")
+
+
+def inline_attachments(text: str) -> list[ListedAttachment]:
+    """The images and files of the messages ``text`` quotes or forwards, each on a line of its own (``[图片: <path>]``,
+    ``[被回复文件: <path>]（name）``), in order; none of the topic's first message (TOPIC_ROOT_HEAD's block)."""
+    found, root = [], False
+    for raw in str(text or "").split("\n"):
+        line = _QUOTE_MARKS.sub("", raw.strip()).strip()
+        if line == TOPIC_ROOT_HEAD:
+            root = True
+            continue
+        if root and _BLOCK_HEADS.match(line):
+            root = False
+        if root:
+            continue
+        match = INLINE_LINE_RE.fullmatch(line)
+        if match:
+            found.append(ListedAttachment("image" if match[1] == "图片" else "file", match[3] or "", match[2].strip()))
+    return found
+
+
+def listed_attachments(text: str) -> list[ListedAttachment]:
+    """Every file ``text`` lists: those under ATTACHMENTS_HEADER (``parse_attachment_block``), then those of the messages it
+    quotes or forwards (``inline_attachments``), each path once."""
+    found, seen = [], set()
+    for item in [*parse_attachment_block(text), *inline_attachments(text)]:
+        if item.path not in seen:
+            seen.add(item.path)
+            found.append(item)
     return found
 
 

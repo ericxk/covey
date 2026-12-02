@@ -100,15 +100,18 @@ def _safe_name(name):
 
 
 def stage(ctx, job, prompt, attachments=()):
-    """Put the files ``prompt`` names under the topic's ``incoming_media`` on the device of ``ctx`` and return the turn's
+    """Put the files ``prompt`` names under the topic's ``incoming_media`` (or another the Bridge saved, handed on by its path)
+    on the device of ``ctx`` and return the turn's
     ``Staged``: the prompt with their device paths in place of the hub's (a path of those directories that is left over
     is replaced too), ``attachments`` (the image items) with a ``device_path`` each and a ``shown`` (what the prompt says
     for it). Never raises: a file that cannot be put is skipped with its reason; once the device does not answer, the
     rest are skipped without trying."""
     roots = [Path(ctx.history_path).parent / "incoming_media", Path(ctx.state_dir) / "incoming_media"]
-    found = referenced_files(prompt, *roots)
+    # Another topic's files too, handed on by their paths (app/butler_handoff.py carry): put on the device as the topic's own.
+    found = referenced_files(prompt, *roots, state_dir=ctx.state_dir)
     if not found:
         return Staged(prompt, list(attachments))
+    roots = list(dict.fromkeys([*roots, *(path.parent for path, _ in found)]))
     alias, key = ctx.device, job_key(job.message_id, job.job_id)
     result = Staged(prompt, [])
     where, used, names, down = {}, 0, {}, ""

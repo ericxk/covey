@@ -1315,7 +1315,8 @@ class Collector:
         """The owner's history line ``row`` as the page gets it: its words without local paths (web_images.scrub: the attachment
         block becomes its "附件：…" line) and, under ``images``, the refs of the images it came with (data contract v19). A line the
         butler or a lead handed on keeps only the owner's words and their "附件：…" line; its images are listed in the prompt of the
-        task it started (``job``, paired by its message id), under "收到的附件"."""
+        task it started (``job``, paired by its message id), under "收到的附件", and so are those of a merged forward or of the
+        message it quotes ("[图片: …]" lines)."""
         content = str(row.get("content") or "")
         clean = {**row, "content": web_images.scrub(content)}
         if row.get("display_content"):
@@ -1324,8 +1325,9 @@ class Collector:
         if self.images is not None:
             clean["images"] = self.images.sent(content, topic, at, self.now)
             own = job is not None and row.get("message_id") and str(job.get("message_id") or "") == str(row.get("message_id"))
-            if not clean["images"] and own and "附件：" in content:
-                clean["images"] = self.images.sent(web_images.listed(job.get("prompt_text")), topic, at, self.now)
+            prompt = str(job.get("prompt_text") or "") if own else ""
+            if not clean["images"] and own and ("附件：" in content or "图片: /" in prompt):
+                clean["images"] = self.images.sent(web_images.listed(prompt), topic, at, self.now)
         return clean
 
     def said(self, data, row, asked) -> None:

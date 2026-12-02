@@ -717,7 +717,7 @@ class TopicForkTest(ButlerTopicsCase):
 
 class HandoffTest(ButlerTopicsCase):
     """What a topic gets from the butler (app/butler_handoff.py): the Bridge's note, the butler's task, the
-    owner's words from the butler turn's record and its attachments carried into the topic; its card, history
+    owner's words from the butler turn's record and its attachments by their paths (nothing copied); its card, history
     and thread show the owner's words, never the note or a local path."""
 
     WORDS = "另开一个话题区：看看昨晚的失败"
@@ -756,14 +756,15 @@ class HandoffTest(ButlerTopicsCase):
         self.assertIn("由 Bridge 发给主人", sent)
         self.assertIn("任务说明（管家整理）：\n看看昨晚的失败", sent)
         self.assertIn(f"主人原话（{self.clock()}）：\n> {self.WORDS}", sent)
-        # The attachments, carried into the topic's own folder, in backquotes: its model gets the image natively.
-        carried = self.topic_media(data["topic_id"]) / self.image.name
-        self.assertTrue(carried.is_file())
-        self.assertIn(f"- 图片 1: `{carried}`", sent)
-        self.assertIn(f"- 文件 1（notes.txt）: `{self.topic_media(data['topic_id']) / self.doc.name}`", sent)
-        self.assertEqual([item["path"] for item in native_image_attachments(sent, self.topic_media(data["topic_id"]))],
-                         [str(carried.resolve())])
-        self.assertNotIn(str(self.image), sent)  # Not the butler's copy.
+        # The attachments by the paths the Bridge saved them at, in backquotes, nothing copied into the topic's folder: its
+        # model gets the image natively from the butler's.
+        self.assertIn(f"- 图片 1: `{self.image.resolve()}`", sent)
+        self.assertIn(f"- 文件 1（notes.txt）: `{self.doc.resolve()}`", sent)
+        media = self.topic_media(data["topic_id"])
+        self.assertEqual(list(media.iterdir()) if media.exists() else [], [])
+        self.assertEqual([item["path"] for item in native_image_attachments(sent, media, state_dir=self.ctx.state_dir)],
+                         [str(self.image.resolve())])
+        self.assertEqual(native_image_attachments(sent, media), [])  # Without the state directory: its own folder only.
         # The card and the history: the owner's words and the attachments in words, no path, no note.
         self.assertEqual(job.user_text, self.WORDS + "\n附件：图片 1 张、文件 1 个")
         history = [json.loads(line) for line in job.history_path.read_text().splitlines()]
@@ -780,17 +781,40 @@ class HandoffTest(ButlerTopicsCase):
         self.assertNotIn(self.image.name, sent)
         self.assertFalse(self.start("h4", attachments="some")["ok"])
 
-    def test_a_second_try_copies_nothing_again(self):
+    def test_the_image_of_a_forward_he_replied_to_goes_on_by_its_path(self):
+        # T1186 (2026-12-02, 信宇): he replied to a merged forward with a picture; the butler's model read the picture, the
+        # leads got only a line naming the butler's folder. A path the forwarded text names outside the Bridge's files stays out.
+        from covey.app import butler_handoff
+        from covey.core.attachments import native_image_attachments
+        forward = self.image.with_name("om_fwd-1-img_v3.png")
+        forward.write_bytes(b"\x89PNG forward")
+        outside = self.ctx.state_dir / "secret.png"
+        outside.write_bytes(b"\x89PNG secret")
+        prompt = "\n".join(("沙盒慢就切过去", "", "回复上下文：", "- parent_id: `om_fwd`",
+                            "被回复消息：发送者 user (c0b731e7)，类型 `merge_forward`", "合并转发消息，共 2 条记录。", "",
+                            "[1] 发送者：user (39a84383)", f"[图片: {forward}]", "", "[2] 发送者：user (39a84383)",
+                            "可以让 agent 切到 HL 的沙盒", f"[图片: {outside}]"))
+        upsert_job_record(self.ctx.state_dir, "main-job", user_text="沙盒慢就切过去", prompt_text=prompt)
+        self.assertEqual([item.path for item in butler_handoff.asked(self.ctx.state_dir, "main-job").attachments], [str(forward)])
+        data = self.start("fw1")["data"]
+        job = self.job("fw1")
+        self.assertIn(f"- 图片 1: `{forward.resolve()}`", job.prompt_text)
+        self.assertNotIn(f"`{outside}", job.prompt_text)
+        media = self.topic_media(data["topic_id"])
+        self.assertEqual([item["path"] for item in native_image_attachments(job.prompt_text, media, state_dir=self.ctx.state_dir)],
+                         [str(forward.resolve())])
+        self.assertEqual(list(media.iterdir()) if media.exists() else [], [])
+        self.assertEqual(job.user_text, "沙盒慢就切过去\n附件：图片 1 张")
+
+    def test_a_second_try_hands_the_same_paths_and_copies_nothing(self):
         data = self.start("h5")["data"]
-        carried = self.topic_media(data["topic_id"]) / self.image.name
-        before = carried.stat().st_ino
         from covey.app import butler_handoff
         owner = butler_handoff.asked(self.ctx.state_dir, "main-job")
-        again = butler_handoff.carry(owner.attachments, self.topic_media(data["topic_id"]), owner.roots)
-        self.assertEqual([item.path for item in again][0], str(carried))
-        self.assertEqual(carried.stat().st_ino, before)
-        self.assertEqual(sorted(p.name for p in self.topic_media(data["topic_id"]).iterdir()),
-                         sorted((self.image.name, self.doc.name)))
+        again = butler_handoff.carry(owner.attachments, owner.roots)
+        self.assertEqual([item.path for item in again], [str(self.image.resolve()), str(self.doc.resolve())])
+        media = self.topic_media(data["topic_id"])
+        self.assertEqual(list(media.iterdir()) if media.exists() else [], [])
+        self.assertEqual(self.image.stat().st_nlink, 1)  # Not linked either.
 
     def test_a_supplement_shows_the_owners_words_in_the_thread_and_sends_the_note(self):
         data = self.start("open")["data"]
@@ -899,7 +923,7 @@ class HandoffTest(ButlerTopicsCase):
         sent = self.job("f1").prompt_text
         self.assertIn(f"从 {data['label']} 分叉出这个话题", sent)
         self.assertIn(f"你在话题 {fork['label']}「换个思路」", sent)
-        self.assertTrue((self.topic_media(fork["topic_id"]) / self.image.name).is_file())
+        self.assertIn(f"`{self.image.resolve()}`", sent)
 
     def test_a_forward_and_the_message_he_quoted_reach_the_topics_model_whole_its_card_their_short_form(self):
         # W0-3 (T892 P0-2): the butler's model read the forward's messages and the message the owner quoted; the topic's got
@@ -987,7 +1011,7 @@ class HandoffTest(ButlerTopicsCase):
         self.supplement("om_b", "这张图也交给它", image=later)
         self.supplement("om_c", "被拒的那条", status="refused", after=150)
         self.supplement("om_d", "开工前并进去的", after=10, merged=True)
-        data = self.start("h6", attachments=["图片 2"])["data"]
+        self.start("h6", attachments=["图片 2"])
         job = self.job("h6")
         sent = job.prompt_text
         b_clock = time.strftime("%H:%M", time.localtime(epoch_seconds(self.AT) + 120))
@@ -995,9 +1019,7 @@ class HandoffTest(ButlerTopicsCase):
         self.assertNotIn("被拒的那条", sent)
         self.assertNotIn("开工前并进去的", sent)  # In the turn's request already: its words come from there.
         # Numbered after the first message's: B's picture is 图片 2.
-        carried = self.topic_media(data["topic_id"]) / later.name
-        self.assertTrue(carried.is_file())
-        self.assertIn(f"- 图片 1: `{carried}`", sent)
+        self.assertIn(f"- 图片 1: `{later.resolve()}`", sent)
         self.assertNotIn(self.image.name, sent)
         self.assertEqual(job.user_text, f"{self.WORDS}\n这张图也交给它\n附件：图片 1 张")
         self.assertIn(f"管家按主人 {self.clock()}、{b_clock} 在", sent)
@@ -1017,12 +1039,9 @@ class HandoffTest(ButlerTopicsCase):
                           created_at=self.AT, chat_id=CHAT)
         owner = butler_handoff.asked(self.ctx.state_dir, "main-job-4")
         self.assertEqual([item.path for item in owner.attachments], [str(self.image)])
-        target = self.ctx.state_dir / "topics" / "elsewhere" / "incoming_media"
-        listed = butler_handoff.parse_attachment_block(prompt)
-        self.assertEqual([item.path for item in butler_handoff.carry(listed, target, owner.roots)],
-                         [str(target / self.image.name)])
-        self.assertFalse((target / outside.name).exists())
-        self.assertFalse((target / link.name).exists())
+        from covey.core.attachments import parse_attachment_block
+        listed = parse_attachment_block(prompt)
+        self.assertEqual([item.path for item in butler_handoff.carry(listed, owner.roots)], [str(self.image.resolve())])
 
 class DispatchDetailTest(ButlerTopicsCase):
     """W2-B (WAVE12): the same topic asked for twice in one butler turn opens one; a project's thread is not forked; words

@@ -120,8 +120,8 @@ def lead_target(env, record):
 
 def lead_prompt(name, text, owner, items=()) -> str:
     """What the lead's model gets when the butler hands it the owner's words (the Bridge's note, the butler's task text, the
-    owner's own words quoted) and his files (``items``, carried into the lead's incoming_media, as a message sent to it
-    lists them): a turn the owner started, not a wake-up."""
+    owner's own words quoted) and his files (``items``, by the paths the Bridge saved them at, listed as a message sent to
+    it lists them): a turn the owner started, not a wake-up."""
     from covey.app.butler_handoff import NOTE
     from covey.core.attachments import attachment_block
 
@@ -197,7 +197,7 @@ def _send(env, request, chat, state, text, path, token):
     # that names one of the turn's messages (``message``, T957) hands on that message's words and files alone.
     owner, chosen = butler_handoff.chosen(butler_handoff.asked(state, request.job_key), request.args.get("message"),
                                           request.args.get("attachments"))
-    items = butler_handoff.carry(chosen, butler_topics.media_dir(ctx), owner.roots) if chosen else []
+    items = butler_handoff.carry(chosen, owner.roots) if chosen else []
     sent = lead_prompt(name, text, owner, items)
     taken = (f"收进专项的话题：{'、'.join(joined)}（不打断它们）。" if joined else "") + (
         f"没收进：{'；'.join(unjoined)}。把这些告诉主人。" if unjoined else "")

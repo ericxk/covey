@@ -828,11 +828,9 @@ class Runs:
 
     @staticmethod
     def _image_attachments(ctx: BridgeContext, prompt: str) -> list[dict[str, str]]:
-        attachments = native_image_attachments(prompt, ctx.history_path.parent / 'incoming_media')
-        for item in native_image_attachments(prompt, ctx.state_dir / 'incoming_media'):
-            if item not in attachments:
-                attachments.append(item)
-        return attachments
+        """The images the prompt names that the Harness hands its model: the topic's own and any other the Bridge saved in
+        this state directory (a file handed on by its path, core/attachments.py received_dir), in the order named."""
+        return native_image_attachments(prompt, ctx.history_path.parent / 'incoming_media', state_dir=ctx.state_dir)
 
     def _fit_images(self, ctx: BridgeContext, job: ReplyJob, caps, prompt: str, attachments: list[dict[str, str]]):
         """(prompt, attachments): the images the Harness takes whole go with the prompt. One over its limits

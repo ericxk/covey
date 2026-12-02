@@ -15,7 +15,7 @@ topic_fork, handlers as app/butler_env.py describes them. Only in the owner's pr
    answer instead (``held_next``).
 
 What each topic's model gets is app/butler_handoff.py's: the Bridge's note, the butler's task, the owner's words
-from the butler turn's record and its attachments, carried into the topic's incoming_media; its card and
+from the butler turn's record and its attachments, by the paths the Bridge saved them at; its card and
 history show the owner's words. A call that names one of the turn's messages (``message``: 1 the turn's own, then each it
 took) hands on that message alone, and the topic it opens hangs under it (``said_message``, T957). A project's lead's call (``lead_of``) hands on its task and the files it names, its card
 and history show that (``handed``), and the topic it opens hangs under no message of the owner's (``place``).
@@ -208,11 +208,6 @@ def composed(text, note):
     return text + (f"\n（管家：{note}）" if note else "")
 
 
-def media_dir(ctx) -> Path:
-    """The topic's incoming_media, where a message's attachments are saved (app/app.py) and its model reads them."""
-    return ctx.history_path.parent / "incoming_media"
-
-
 GRANTING = ("project_topic_start", "project_topic_send")  # The lead's tools that check an approval (app/project_tools.py approved).
 
 
@@ -227,7 +222,7 @@ def granted(request) -> str:
 
 def handed(env, request, ctx):
     """(the owner's message the request's butler turn answers, the attachments of it the call hands ``ctx``'s
-    topic, carried into its incoming_media). A project's lead's call hands on its own words (Asked with ``lead``; nothing
+    topic, by the paths the Bridge saved them at: butler_handoff.carry). A project's lead's call hands on its own words (Asked with ``lead``; nothing
     said, but with 话题优先 on what the owner said in the lead's turn he is in, quoted after its task: ``lead_heard``) and
     the files of its turn it names (``attachments``), none unnamed."""
     lead = lead_of(env, request)
@@ -250,11 +245,11 @@ def handed(env, request, ctx):
         owner = butler_handoff.Asked(attachments=turn.attachments, roots=turn.roots, lead=lead[1] or "专项", grant=grant,
                                      **said)
         items = butler_handoff.picked(owner.attachments, chosen)
-        return owner, butler_handoff.carry(items, media_dir(ctx), owner.roots) if items else []
+        return owner, butler_handoff.carry(items, owner.roots) if items else []
     # A call that names one of the turn's messages (``message``, T957) hands on that message's words and files alone.
     owner, items = butler_handoff.chosen(butler_handoff.asked(env.state_dir, request.job_key), request.args.get("message"),
                                          request.args.get("attachments"))
-    return owner, butler_handoff.carry(items, media_dir(ctx), owner.roots) if items else []
+    return owner, butler_handoff.carry(items, owner.roots) if items else []
 
 
 def lead_heard(state_dir, job_key) -> butler_handoff.Asked:

@@ -22,6 +22,7 @@ from covey.backends.codex.turn import close_turn, logged_words, paused_question_
 from covey.backends.codex.usage import CodexTurnUsage
 from covey.backends.codex import consult
 from covey.core import device_tools, repomap, topic_repos
+from covey.core.attachments import referenced_files
 from covey.core.butler_tool_specs import LEAD_ASK_TOOL
 from covey.core import env as cenv
 from covey.core.failure import said_of
@@ -191,7 +192,18 @@ def reader_roots(ctx, data) -> list:
         return []
 
 
-def thread_params(ctx, session_id, instructions="", process=None):
+def received_roots(ctx, prompt) -> list:
+    """The workspace reader's ``--extra-root`` for the files of another topic this turn's ``prompt`` names (handed on by their
+    paths, app/butler_handoff.py carry): the directories the Bridge saved them in, other than the topic's own."""
+    state = getattr(ctx, "state_dir", None)
+    if not prompt or not state:
+        return []
+    own = (ctx.history_path.parent / "incoming_media").resolve()
+    found = referenced_files(str(prompt), state_dir=state)
+    return [str(folder) for folder in dict.fromkeys(path.parent for path, _ in found) if folder != own]
+
+
+def thread_params(ctx, session_id, instructions="", process=None, prompt=""):
     """The thread/start, thread/resume or thread/fork parameters of this turn, and the session it
     forks (None unless a new topic forks one). Codex keeps the developer instructions a thread
     started with; they are sent on every turn all the same. On a device (``ctx.device``) the paths are the
@@ -219,7 +231,7 @@ def thread_params(ctx, session_id, instructions="", process=None):
         args = ["-B", str(entry_script("covey_workspace_reader.py")), "--root", str(ctx.workdir),
                 "--extra-root", str(ctx.history_path.parent / "incoming_media"),
                 "--extra-root", str(ctx.history_path.parent / "handoff")]
-        for root in reader_roots(ctx, data):
+        for root in [*reader_roots(ctx, data), *received_roots(ctx, prompt)]:
             args += ["--extra-root", root]
         devices, device_env = device_args(ctx)
         args += devices
@@ -355,7 +367,7 @@ def open_thread(rpc, request, state, observe):
     rpc.request("initialize", {"clientInfo": {"name": "feishu_bridge", "version": "1.0"},
                 "capabilities": {"experimentalApi": True}})
     rpc.send({"method": "initialized"})
-    params, fork = thread_params(ctx, session_id, request.instructions, rpc.process)
+    params, fork = thread_params(ctx, session_id, request.instructions, rpc.process, getattr(request, "prompt", ""))
     reply = rpc.request("thread/resume" if session_id else "thread/fork" if fork else "thread/start", params, timeout=60)
     rpc.thread_id = reply["thread"]["id"]
     if (not is_identifier(rpc.thread_id) or (session_id is not None and rpc.thread_id != session_id)
