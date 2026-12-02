@@ -162,6 +162,16 @@ class WordsTest(unittest.TestCase):
                                                      "started": NOW - 100}}}}}
         self.assertEqual(progress.newest_activity(trace, NOW), (NOW - 100, "子任务「标注第 1 块」在跑测试"))
 
+    def test_the_bridges_own_lines_are_not_the_turns_activity(self):
+        """T1167: a Bridge restart (its 机器人 line) made a turn silent for 13 hours read 100 minutes; a reminder it
+        sent is no sign of the turn either."""
+        trace = {"steps": {
+            "s1": {"title": "执行命令", "detail": "pytest", "status": "done", "started": NOW - 50000, "ended": NOW - 48000},
+            "bridge-restart-1": {"title": "机器人", "text": "机器人 09:32 重启过，任务未中断。", "status": "note",
+                                 "started": NOW - 6000, "ended": NOW - 6000},
+            "revisit-linger-9": {"title": "机器人", "text": "机器人 22:40：提醒", "status": "note", "started": NOW - 3000}}}
+        self.assertEqual(progress.newest_activity(trace, NOW)[0], NOW - 48000)
+
     def test_times_are_to_the_minute(self):
         self.assertEqual([progress.ago_words(s) for s in (5, 59, 60, 150, 3600, 3900)],
                          ["刚刚", "刚刚", "1 分钟前", "2 分钟前", "1 小时前", "1 小时 5 分钟前"])

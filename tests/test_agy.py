@@ -19,6 +19,10 @@ from covey.app import idle_compaction
 from covey.core.harness import RunCallbacks, RunInputs, RunRequest, backend_capabilities
 from covey.core.steer import SteerNotReady, SteerRefused
 
+def stat_mode(path) -> int:
+    return Path(path).stat().st_mode & 0o777
+
+
 RUN = "33333333-3333-4333-8333-333333333333"
 SID = "055a398f-db14-4c5f-abbb-1bf03f8120a7"
 FAKE = FIXTURES / "harness/agy_stream.py"
@@ -341,6 +345,102 @@ class AntigravityTests(unittest.TestCase):
         _result, _events, _replies, _sessions, record = self.run_agy("ok")
         self.assertEqual(Path(record["home"]), self.root)
 
+    def test_a_topics_conversations_are_its_own(self):
+        """T1167: an agy through an LLM gateway (1.5.20, 1.5.21) goes on, as it starts, with every conversation in its
+        conversations directory it takes for one a server restart cut short, those of the agy processes running beside
+        it too; with one directory for every turn a turn took over the others' (14 hours 运行中, a lead's read-only rules
+        refusing a topic's commands). A topic's turn now sees its own conversations alone: its antigravity-cli is the
+        topic's, the same at each of its turns, with its conversations, presence/ and summaries (made again each turn
+        they cost agy seconds of reconciling at each start); the login, the logs, brain/ are links to the shared ones."""
+        from covey.backends.agy.home import PrivateHome, store
+        cli = self.root / ".gemini" / "antigravity-cli"
+        for name in ("conversations", "presence", "log", "brain"):
+            (cli / name).mkdir(parents=True)
+        (cli / "antigravity-oauth-token").write_text("login")
+        (cli / "conversation_summaries.db").write_text("everyone's")
+        (cli / "conversations" / "other.db").write_text("another topic's")
+
+        def home(key, conversation=""):
+            return PrivateHome(self.root / "state", self.root, None, {}, key=key, rules="rules", conversation=conversation)
+        with home("topic-1") as first, home("topic-2") as second:
+            own = first / ".gemini" / "antigravity-cli"
+            self.assertEqual(own.resolve(), store("topic-1", self.root).resolve())
+            self.assertEqual((second / ".gemini" / "antigravity-cli").resolve(), store("topic-2", self.root).resolve())
+            for name in ("conversations", "presence"):
+                self.assertTrue((own / name).is_dir() and not (own / name).is_symlink())
+            self.assertEqual(list((own / "conversations").iterdir()), [])  # Not the other topic's.
+            for name in ("antigravity-oauth-token", "log", "brain"):
+                self.assertEqual((own / name).resolve(), (cli / name).resolve())
+            self.assertFalse(os.path.lexists(own / "conversation_summaries.db"))  # agy makes the topic's own.
+            (own / "conversations" / "new.db").write_text("topic-1's")
+            (own / "conversation_summaries.db").write_text("topic-1's")
+            (own / "antigravity-oauth-token").unlink()  # agy writing a renewed login over the link.
+            (own / "antigravity-oauth-token").write_text("renewed in the topic")
+        self.assertFalse(first.exists() or second.exists())  # The private homes go; the topics' stay.
+        self.assertEqual((store("topic-1", self.root) / "conversations" / "new.db").read_text(), "topic-1's")
+        self.assertEqual((cli / "conversation_summaries.db").read_text(), "everyone's")
+        self.assertEqual(sorted(path.name for path in (cli / "conversations").iterdir()), ["other.db"])
+        with home("topic-1") as again:  # The next turn of the topic finds its conversations and summaries.
+            own = again / ".gemini" / "antigravity-cli"
+            self.assertTrue((own / "conversations" / "new.db").is_file())
+            self.assertEqual((own / "conversation_summaries.db").read_text(), "topic-1's")
+            self.assertEqual((own / "antigravity-oauth-token").read_text(), "login")  # The HOME's login again.
+            self.assertEqual(stat_mode(store("topic-1", self.root)), 0o700)
+        with home("") as shared:  # No topic: the one directory, as before.
+            self.assertEqual((shared / ".gemini" / "antigravity-cli").resolve(), cli.resolve())
+
+    def test_a_conversation_from_before_is_moved_into_its_topics_own(self):
+        from covey.backends.agy.home import PrivateHome, store
+        shared = self.root / ".gemini" / "antigravity-cli" / "conversations"
+        shared.mkdir(parents=True)
+        for part in ("", "-wal", "-shm"):
+            (shared / f"{SID}.db{part}").write_text(f"before{part}")
+        own = store("topic-1", self.root) / "conversations"
+        home = PrivateHome(self.root / "state", self.root, None, {}, key="topic-1", rules="r", conversation=SID)
+        with home as path:
+            self.assertEqual((path / ".gemini" / "antigravity-cli" / "conversations" / f"{SID}.db").read_text(), "before")
+        self.assertEqual(sorted(p.name for p in own.iterdir()), [f"{SID}.db", f"{SID}.db-shm", f"{SID}.db-wal"])
+        self.assertEqual((own / f"{SID}.db-wal").read_text(), "before-wal")  # Its journal with it.
+        self.assertEqual(list(shared.iterdir()), [])  # Gone from where the other turns look.
+        (shared / f"{SID}.db").write_text("a copy")  # The topic's own is the one it goes on with.
+        with PrivateHome(self.root / "state", self.root, None, {}, key="topic-1", rules="r", conversation=SID) as path:
+            self.assertEqual((path / ".gemini" / "antigravity-cli" / "conversations" / f"{SID}.db").read_text(), "before")
+        self.assertEqual((shared / f"{SID}.db").read_text(), "a copy")
+        from covey.backends.agy.bridge import AntigravitySessionStore
+        self.assertEqual(AntigravitySessionStore().transcript(self.root, SID), own / f"{SID}.db")
+
+    def test_a_topics_turn_runs_in_its_own_home_with_its_conversation_moved_in(self):
+        """Without rules or tools too (a 协作 ask, COVEY_SYSTEM_RULES=0): a topic's turn has its own conversations."""
+        from covey.backends.agy.home import home_name, store
+        shared = self.root / ".gemini" / "antigravity-cli" / "conversations"
+        shared.mkdir(parents=True)
+        (shared / f"{SID}.db").write_text("before")
+        ctx = dataclasses.replace(self.ctx, topic_id="topic-1")
+        result, *_rest, record = self.run_agy("ok", session=SID, ctx=ctx)
+        self.assertFalse(result.is_error, result.text)
+        self.assertEqual(Path(record["home"]), self.root / "state" / "tmp" / home_name("topic-1", self.root))
+        self.assertEqual(Path(record["conversations"]), (store("topic-1", self.root) / "conversations").resolve())
+        self.assertTrue((store("topic-1", self.root) / "conversations" / f"{SID}.db").is_file())
+        self.assertFalse((shared / f"{SID}.db").exists())
+
+    def test_an_accounts_turn_keeps_the_accounts_login_and_the_topics_conversations(self):
+        """backends/agy/accounts.py: another Google account is a HOME of its own whose conversations link to the real
+        ones; its turn's conversations are the topic's under the real home, whichever account runs it."""
+        from covey.backends.agy.home import PrivateHome, store
+        real, account = self.root / "real", self.root / "account"
+        (real / ".gemini" / "antigravity-cli" / "conversations").mkdir(parents=True)
+        (account / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        (account / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text("account b")
+        os.symlink(real / ".gemini" / "antigravity-cli" / "conversations",
+                   account / ".gemini" / "antigravity-cli" / "conversations")
+        (real / ".gemini" / "antigravity-cli" / "conversations" / f"{SID}.db").write_text("before")
+        with PrivateHome(self.root / "state", account, None, {}, key="topic-1", rules="r", name_home=real,
+                         conversation=SID) as path:
+            cli = path / ".gemini" / "antigravity-cli"
+            self.assertEqual((cli / "antigravity-oauth-token").read_text(), "account b")
+            self.assertEqual((cli / "conversations").resolve(), (store("topic-1", real) / "conversations").resolve())
+            self.assertEqual((cli / "conversations" / f"{SID}.db").read_text(), "before")
+
     def test_agys_own_default_model_and_budget_pass_no_flag(self):
         result, *_rest, record = self.run_agy("ok", ctx=dataclasses.replace(self.ctx, model="", effort=""))
         self.assertFalse(result.is_error, result.text)
@@ -405,7 +505,11 @@ class AntigravityTests(unittest.TestCase):
             "": ("PRIVATE_DETAIL internal", "PERMISSION_DENIED (code 403): Your location is not eligible",
                  "INVALID_ARGUMENT (code 400): bad request", "tool run_command failed", ""),
         }
-        cases["rate_limited"] += ("model gemini-3.1-pro is out of quota until 2026-11-23T08:00:00Z",)
+        cases["rate_limited"] += ("model gemini-3.1-pro is out of quota until 2026-11-23T08:00:00Z",
+                                  # Ark through an LLM gateway: a minute's tokens, not a spent quota (T1167).
+                                  'error: request failed (code 400): {"error":{"code":"InvalidParameter","message":"429: '
+                                  'TPM quota exhausted. No spare capacity is currently available to serve over-limit '
+                                  'requests."}}', "RPM quota exceeded")
         for code, errors in cases.items():
             for error in errors:
                 with self.subTest(error=error):

@@ -43,6 +43,24 @@ The rules: agy puts ``~/.gemini/GEMINI.md`` and ``~/.gemini/config/GEMINI.md`` i
 ``<user_rules>``), read again at every turn, after a ``/compact`` too (agy 1.5.18, measured 11-28 against a local fake
 model service). The private home's ``GEMINI.md`` is the owner's own (when there is one) and the rules after it; past
 ``RULES_BYTES`` (agy cuts a rules file there, by lines) the rest goes to ``config/GEMINI.md``, after the owner's own.
+
+A topic's conversations are its own (T1167). agy keeps them in ``~/.gemini/antigravity-cli/conversations/<id>.db``, and
+an agy that runs through an LLM gateway (``AGY_LLM_GATEWAY_URL``; 1.5.20 and 1.5.21) goes on, as it starts, with each
+conversation there it takes for one a server restart cut short ("Resuming N conversation(s) interrupted by server
+restart"): one another agy process is running at that moment is such a conversation too. With every turn's
+``antigravity-cli`` a link to the one directory, a turn that started took over the conversations of the turns running
+beside it: it answered for them with its own tools and limits (a lead's read-only rules refused a topic's commands, a
+topic had no Bridge tools for a lead's conversation, one lead's tools answered for another project's), and the process
+the Bridge waited on never printed its result (a turn stayed 运行中 for 14 hours). Measured on one machine, 11-27 to
+12-02: 328 of 453 gateway processes took some over, none of 2711 signed in to Google; again against a local fake
+gateway, and none with a directory each. So a turn with a topic (``key``) runs with the topic's own
+``antigravity-cli``: its private home's is a link to the topic's directory under ``~/.gemini/STORES`` (``store``: on the
+real home's disk, where the conversations always were, and the same at each of its turns, as ``home_name``). There
+``OWN`` is the topic's (its conversations, ``presence/``, and the summaries agy lists them from: made again each turn,
+they cost each start 4 to 30 seconds of agy's reconciling, measured with the fake gateway), and every other entry of its
+HOME's ``antigravity-cli`` (the login, the logs, ``brain/``, the caches) is a link to it, made again at each turn
+(``sync``) where agy left something else. A conversation the topic resumes that is still in the shared directory (one
+from before) is moved into the topic's first (``adopt``). A turn without a topic keeps the whole directory as before.
 """
 from __future__ import annotations
 
@@ -71,6 +89,14 @@ BUDGET_NAME = "covey-tool-budget"  # budget_hook.py HOOK_NAME.
 # agy's own state (its conversations) under ~/.gemini: made in the real home when it is not there yet, so a first turn's
 # conversation goes through the link to where the next turn finds it, not into the private home that goes with the turn.
 STATE_DIR = "antigravity-cli"
+# Of STATE_DIR, what a topic keeps for itself (the module's docstring), never a link: its conversations, which processes
+# have them open, the summaries agy lists them from.
+OWN_DIRS = ("conversations", "presence")
+OWN = (*OWN_DIRS, "conversation_summaries.db", "conversation_summaries.db-wal", "conversation_summaries.db-shm",
+       "conversation_summaries.db-journal", "jetbox_summaries_proto.pb")
+STORES = "covey-agy-topics"  # Under the real ~/.gemini: a topic's antigravity-cli each (``store``).
+# Beside a conversation's database: what SQLite keeps with it (moved first, so a database is never without its journal).
+DB_PARTS = ("-wal", "-shm", "")
 RULES_BYTES = 23000  # Of one rules file: agy 1.5.18 cuts one at 24000 bytes, by lines.
 PROTOCOL = "2025-06-18"
 # What a server's eager tools may take (``tool_size``). The butler's that work with topics take 14.7 KB with the
@@ -192,23 +218,64 @@ def home_name(key, home) -> str:
     return "agy-home-" + hashlib.sha256(f"{key}\0{home}".encode()).hexdigest()[:16]
 
 
+def store(key, home) -> Path:
+    """``key``'s (a topic's) antigravity-cli over the real ``home``: ``OWN`` in it, links for the rest."""
+    return Path(home) / GEMINI / STORES / home_name(key, home)
+
+
+def private_dirs(path: Path, top: Path) -> None:
+    """``path`` made, owner-only, and each missing directory above it up to ``top``."""
+    missing = []
+    while not path.is_dir() and path != top and path.parent != path:
+        missing.append(path)
+        path = path.parent
+    for each in reversed(missing):
+        try:
+            each.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+
+
+def adopt(conversation, own: Path, shared) -> bool:
+    """Move ``conversation`` (an ID) into ``own`` (a topic's conversations) from the first of ``shared`` (directories)
+    that has its database, when ``own`` does not yet: its database and what SQLite keeps beside it (``DB_PARTS``, the
+    database last), each one ``own`` lacks. Whether it moved one."""
+    if not isinstance(conversation, str) or not conversation or "/" in conversation or conversation.startswith("."):
+        return False
+    if (own / f"{conversation}.db").exists():
+        return False
+    for source in dict.fromkeys(Path(path) for path in shared):
+        if not (source / f"{conversation}.db").is_file():
+            continue
+        for part in DB_PARTS:
+            name = f"{conversation}.db{part}"
+            if os.path.lexists(source / name) and not os.path.lexists(own / name):
+                shutil.move(str(source / name), str(own / name))
+        return True
+    return False
+
+
 class PrivateHome:
     """``with PrivateHome(state_dir, home, config, env, key, rules) as path``: the turn's HOME, removed on the way out.
     ``home`` is the real one, ``config`` the turn's --mcp-config (None: the owner's MCP servers as they are), ``env`` the
     turn's environment (the servers start with it), ``key`` the topic whose turns share the name (``home_name``; "": a
     name of its own), ``rules`` the bridge rules for its GEMINI.md ('' none).
     ``note``: why the owner's own servers are not there, "" when they are (or there are none). ``listed``: the tools
-    each of ``config``'s servers listed, {server: [name]}."""
+    each of ``config``'s servers listed, {server: [name]}. ``conversation``: the one the turn resumes ('' a new one),
+    moved into the topic's store when it is not there yet (``adopt``). ``stored``: the topic's store the turn's
+    conversations are in, None when they are in the shared directory (no topic, or a store that could not be made)."""
 
-    def __init__(self, state_dir, home, config, env, key="", rules="", budget=None, *, name_home=None):
+    def __init__(self, state_dir, home, config, env, key="", rules="", budget=None, *, name_home=None, conversation=""):
         self.state_dir, self.home, self.config, self.env = Path(state_dir), Path(home), config, env
         self.name_home = Path(name_home) if name_home else self.home
         self.key = str(key or "")
         self.rules = str(rules or "")  # The bridge rules, at the system level (the module's docstring); '' none.
         # The butler's tool budget ({"calls", "text"}, app/prompts.py tool_budget); None: no hook of its own.
         self.budget = budget if isinstance(budget, dict) and type(budget.get("calls")) is int and budget["calls"] > 0 else None
+        self.conversation = str(conversation or "")
         self.path = None
         self.lock = None  # The descriptor that holds the topic's name while the turn runs.
+        self.stored = None
         self.note = ""
         self.listed = {}
 
@@ -247,7 +314,12 @@ class PrivateHome:
             hooks = self.owner_hooks(real / CONFIG / HOOKS_FILE) if self.budget else None
             linked(self.home, self.path, GEMINI)
             (self.path / GEMINI / CONFIG).mkdir(parents=True, mode=0o700)
-            linked(real, self.path / GEMINI, (CONFIG, RULES_FILE) if first else CONFIG)
+            self.stored = self.topic_store()
+            linked(real, self.path / GEMINI, (CONFIG, *((RULES_FILE,) if first else ()),
+                                              *((STATE_DIR,) if self.stored else ())))
+            if self.stored:
+                self.sync(real / STATE_DIR)
+                os.symlink(self.stored, self.path / GEMINI / STATE_DIR)
             linked(real / CONFIG, self.path / GEMINI / CONFIG,
                    (*((MCP_FILE,) if self.config else ()), *((RULES_FILE,) if rest else ()),
                     *((HOOKS_FILE,) if hooks is not None else ())))
@@ -268,6 +340,52 @@ class PrivateHome:
             self.__exit__(None, None, None)
             raise
         return self.path
+
+    def topic_store(self):
+        """The topic's store (``store``, ``OWN_DIRS`` made in it, the turn's ``conversation`` moved in when it was still
+        in the shared directory); None without a topic, or when it cannot be made: the turn shares agy's directory as
+        before, ``note`` says why."""
+        if not self.key:
+            return None
+        path = store(self.key, self.name_home)
+        try:
+            for name in OWN_DIRS:
+                private_dirs(path / name, self.name_home)
+        except OSError as exc:
+            self.note = f"the topic's own agy conversations could not be made ({type(exc).__name__}): this turn shares agy's"
+            return None
+        shared = [home / GEMINI / STATE_DIR / OWN_DIRS[0] for home in (self.home, self.name_home)]
+        try:
+            adopt(self.conversation, path / OWN_DIRS[0], shared)
+        except OSError as exc:  # Left where it was: agy says it does not find the conversation, nothing is lost.
+            self.note = f"conversation {self.conversation} not moved to the topic's own ({type(exc).__name__})"
+        return path
+
+    def sync(self, source: Path) -> None:
+        """The topic's store as agy's ``antigravity-cli`` for this turn: each entry of ``source`` (its HOME's) but
+        ``OWN`` a link to it, made again where there is another link (a HOME of another account) or a file (one agy
+        wrote over the link: a login it renewed is the HOME's again). A directory agy made there is left alone (one
+        the HOME did not have yet), and so is anything else agy keeps there."""
+        try:  # Where it really is: an account's HOME is made for the turn, its antigravity-cli a link to the account's.
+            entries = list(os.scandir(os.path.realpath(source)))
+        except OSError:
+            return  # No such directory yet: agy makes what it needs in the store.
+        for entry in entries:
+            if entry.name in OWN:
+                continue
+            target = self.stored / entry.name
+            try:
+                if os.path.islink(target):
+                    if os.readlink(target) == entry.path:
+                        continue
+                    os.unlink(target)
+                elif target.is_dir():
+                    continue
+                elif os.path.lexists(target):
+                    os.unlink(target)
+                os.symlink(entry.path, target)
+            except FileExistsError:
+                pass  # Another turn of the topic made it just now.
 
     def owner_hooks(self, path: Path):
         """The owner's own hooks (``config/hooks.json``, {} when there is none) to write beside the budget's; None when

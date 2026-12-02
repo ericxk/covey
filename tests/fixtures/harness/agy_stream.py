@@ -14,7 +14,10 @@ if args[:1] == ["models"]:
     sys.exit(0)
 record = {"argv": args, "stdin": sys.stdin.read(), "cwd": os.getcwd(), "home": os.environ.get("HOME", ""),
           "spent": os.environ.get("FAKE_AGY_SPENT", ""),
-          "cli": os.path.realpath(os.path.join(os.environ.get("HOME", ""), ".gemini", "antigravity-cli"))}
+          "cli": os.path.realpath(os.path.join(os.environ.get("HOME", ""), ".gemini", "antigravity-cli")),
+          # Where this process's conversations are (backends/agy/home.py: a topic's own).
+          "conversations": os.path.realpath(os.path.join(os.environ.get("HOME", ""), ".gemini", "antigravity-cli",
+                                                         "conversations"))}
 spent = record["spent"]
 try:  # The MCP servers this run's home gives agy (backends/agy/home.py).
     record["mcp"] = json.load(open(os.path.join(record["home"], ".gemini", "config", "mcp_config.json")))

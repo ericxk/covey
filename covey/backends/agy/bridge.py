@@ -58,7 +58,7 @@ import time
 from covey.backends.agy import accounts
 from covey.backends.agy import compaction as agy_compaction
 from covey.backends.agy.custom_agents import BUILTIN_SUBAGENTS, custom_subagent
-from covey.backends.agy.home import EAGER_ENV, PrivateHome
+from covey.backends.agy.home import EAGER_ENV, STORES, PrivateHome
 from covey.core.harness import (BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec,
                                 CONSULT, EXTERNAL, JobCancelled, LEAD, READ, TOOL_LIMIT, UUID_RE,
                                 for_device)
@@ -85,9 +85,11 @@ AUTH_RE = re.compile(r"authenticat|sign(ed)? ?in|log(ged)? ?in|unauthori[sz]ed|\
 LIMIT_RE = re.compile(r"\b429\b|rate.?limit|resource.?exhausted|too many requests", re.I)
 QUOTA_RE = re.compile(r"quota|credits?\b.*(exhausted|insufficient|out)|out of credits|usage limit", re.I)
 # A quota that comes back by itself, as Google words one ("Your quota will reset after 2h31m10s", "… per minute", "model
-# … is out of quota until <time>"): a limit, retried like one, not a spent one.
+# … is out of quota until <time>"), or a gateway's quota of tokens or requests a minute (Ark through AGY_LLM_GATEWAY_URL:
+# "429: TPM quota exhausted. No spare capacity…", 7 turns failed for good on it 11-30 to 12-01, T1167): a limit,
+# retried like one, not a spent one.
 WINDOW_RE = re.compile(r"\b(?:reset|refresh)\w*\s+(?:after|in|at|on)\b|\btry again (?:in|after|at)\b|"
-                       r"\bretry (?:after|in)\b|per minute|\buntil\s+\d", re.I)
+                       r"\bretry (?:after|in)\b|per minute|\buntil\s+\d|\b[TR]PM\b", re.I)
 # A passing server fault: Google's status names as agy prints them ("UNAVAILABLE (code 503): …"; upper case only, so
 # "internal" in a sentence is none), and the words of an overload or a dropped connection (agy's own "There was a
 # network issue connecting to the server, please try again." among them).
@@ -140,9 +142,11 @@ class AntigravitySessionStore:
         return native_home() / "conversations"
 
     def transcript(self, workdir, session_id):
+        """The conversation's database: in its topic's directory (backends/agy/home.py ``store``), else the shared one."""
         if not isinstance(session_id, str) or not UUID_RE.fullmatch(session_id):
             return None
-        return next(iter(sorted(self.sessions_dir(workdir).glob(f"{session_id}*"))), None)
+        own = sorted((native_home().parent / STORES).glob(f"*/conversations/{session_id}*"))
+        return next(iter(own + sorted(self.sessions_dir(workdir).glob(f"{session_id}*"))), None)
 
 
 # agy's tools by the step names the cards know (core/protocol.py STEP_TITLES); any other shows as it is. agy 1.5 renamed some
@@ -520,7 +524,7 @@ class AntigravityBackend(BackendRuntime):
             return False  # A device's conversation is on the device.
         self.normalize_model_settings(ctx, ctx.model, ctx.effort)
         argv, env = self.argv(ctx, request.session_id), self.environment(ctx)
-        homes = Homes(ctx, request.instructions)  # The rules too: its request starts as the turn's does.
+        homes = Homes(ctx, request.instructions, request.session_id)  # The rules too: its request starts as the turn's does.
         try:
             with extension_turn(ctx, env, run_id=request.inputs.run_id) as (env, _switch):
                 done, _usage = agy_compaction.compact(ctx, argv, homes.env(env), request.session_id,
@@ -640,7 +644,7 @@ class AntigravityBackend(BackendRuntime):
         request = dataclasses.replace(request, context=dataclasses.replace(ctx, options=options))
         stdin = json.dumps({"event": "user", "message": {"content": request.prompt}}, ensure_ascii=False) + "\n"
         argv, env = self.argv(ctx, request.session_id), self.environment(ctx)
-        homes = Homes(ctx, request.instructions)
+        homes = Homes(ctx, request.instructions, request.session_id)
         try:
             with extension_turn(ctx, env, run_id=request.inputs.run_id) as (env, switch):
                 result = run_stream(request, argv, stdin, homes.env(env),
@@ -725,24 +729,28 @@ def extension_turn(ctx, env, *, run_id=""):
 
 
 class Homes:
-    """The butler's turn (``options["mcp_config"]``) and every turn
-    with the bridge rules at the system level (``rules``, RunRequest.instructions: they go in the home's GEMINI.md) run each
-    agy process in a home of its own (backends/agy/home.py) over its environment's HOME: made again when the turn goes on
-    in another environment, removed with the turn. Any other turn (a device's) runs in the environment as it is."""
+    """A turn of a topic on this machine, the butler's turn (``options["mcp_config"]``) and every turn with the bridge
+    rules at the system level (``rules``, RunRequest.instructions: they go in the home's GEMINI.md) run each agy process
+    in a home of its own (backends/agy/home.py) over its environment's HOME: made again when the turn goes on in another
+    environment, removed with the turn. A topic's conversations are its own there (home.py: another agy process that
+    starts must not see them). Any other turn (a device's) runs in the environment as it is. ``conversation``: the one the
+    turn resumes ('' a new one)."""
 
-    def __init__(self, ctx, rules=""):
+    def __init__(self, ctx, rules="", conversation=""):
         self.ctx, self.home, self.rules = ctx, None, "" if device_of(ctx) else str(rules or "")
+        self.conversation = str(conversation or "")
 
     def env(self, env):
         """``env`` for the next process, the home of the one before removed."""
         self.close()
         config = home_config(self.ctx)
-        if not config and not self.rules:
+        key = "" if device_of(self.ctx) else str(getattr(self.ctx, "topic_id", "") or "")
+        if not config and not self.rules and not key:
             return env
         # The same name at each turn of the topic (even across AccountHome switches), so agy's prompt prefix stays cached.
-        home = PrivateHome(self.ctx.state_dir, env.get("HOME") or Path.home(), config, env, key=self.ctx.topic_id,
+        home = PrivateHome(self.ctx.state_dir, env.get("HOME") or Path.home(), config, env, key=key,
                            rules=self.rules, budget=None if device_of(self.ctx) else self.ctx.options.get("tool_budget"),
-                           name_home=Path.home())
+                           name_home=Path.home(), conversation=self.conversation)
         path = home.__enter__()
         self.home = home
         if home.note:
@@ -762,8 +770,8 @@ class Homes:
         home = self.home
         if home is None or device_of(self.ctx) or not home.listed:
             return
-        try:
-            missing = left_out(home.home, conversation, home.listed)
+        try:  # Through the turn's own home: its conversations are the topic's (home.py).
+            missing = left_out(home.path or home.home, conversation, home.listed)
         except Exception:  # Only a note: the turn's result stands.
             logging.getLogger(__name__).debug("agy tools check failed", exc_info=True)
             return
