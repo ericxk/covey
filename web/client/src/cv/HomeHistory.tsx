@@ -6,6 +6,7 @@ import { plainReceipt } from './opWords';
 import * as H from './homeDoc';
 import * as W from './workspace';
 import { homeOp, failWords } from './homeOps';
+import type { SettingsOp, HomeSnapshotPeekPayload, HomeFileRestorePayload } from '@shared/api.interface';
 
 /* ---------- 对比 ---------- */
 export const SideBySide: React.FC<{ left: string; right: string; leftTitle: string; rightTitle: string }> = ({ left, right, leftTitle, rightTitle }) => {
@@ -54,13 +55,13 @@ export const HistoryPanel: React.FC<{ file: HomeFile; files: HomeFiles | null; n
     setOpen(name);
     if (shot(name)) return;
     setSt((s) => ({ ...s, [name]: { phase: 'saving', message: '读取这一版…' } }));
-    const { r } = await homeOp(qc, { what: 'home_snapshot_peek', file, snapshot: name });
+    const { r } = await homeOp(qc, { what: 'home_snapshot_peek', file, snapshot: name } satisfies SettingsOp<'home_snapshot_peek', HomeSnapshotPeekPayload>);
     setSt((s) => ({ ...s, [name]: r.phase === 'done' ? { phase: 'done', message: '' } : { phase: 'failed', message: failWords(r) } }));
   };
   const restore = async (name: string): Promise<void> => {
     setAsk('');
     setSt((s) => ({ ...s, [name]: { phase: 'saving', message: '换回中…' } }));
-    const { r } = await homeOp(qc, { what: 'home_file_restore', file, snapshot: name, base_sha: sha });
+    const { r } = await homeOp(qc, { what: 'home_file_restore', file, snapshot: name, base_sha: sha } satisfies SettingsOp<'home_file_restore', HomeFileRestorePayload>);
     setSt((s) => ({ ...s, [name]: r.phase === 'done' ? { phase: 'done', message: plainReceipt(r.message) } : { phase: 'failed', message: failWords(r) } }));
     if (r.phase === 'done') onRestored();
   };

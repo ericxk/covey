@@ -19,6 +19,7 @@ import * as W from './workspace';
 import { homeOp, failWords } from './homeOps';
 import { SideBySide, HistoryPanel } from './HomeHistory';
 import { EnvCard } from './EnvCard';
+import type { SettingsOp, HomeFileSavePayload } from '@shared/api.interface';
 
 /* 工作空间里「主目录的 AGENTS.md」一块（B2，DESIGN 3.3）：顶上是 AGENTS.md 建议（待审核 type env），下面是整份文件的文档块编辑器。
    编辑器复用记忆画布的 TipTap 栈（StarterKit + Markdown）：标题、段落、列表、行内代码、代码块，悬停时左边出把手拖动整块，回车新起一块，
@@ -321,7 +322,7 @@ export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryRev
     }
     busyRef.current = true;
     setPhase('saving');
-    const payload: Record<string, unknown> = { what: 'home_file_save', file: 'AGENTS.md', base_sha: s.saved.sha, ...(ownMode ? { own: text } : { text }) };
+    const payload: Record<string, unknown> = { what: 'home_file_save', file: 'AGENTS.md', base_sha: s.saved.sha, ...(ownMode ? { own: text } : { text }) } satisfies SettingsOp<'home_file_save', HomeFileSavePayload>;
     const { r, files: got, op } = await homeOp(qc, payload);
     busyRef.current = false;
     const res = got?.result && got.result.op === op ? got.result : null;

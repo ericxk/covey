@@ -5,6 +5,7 @@ import { newOpId } from '@client/src/hooks/use-workbench';
 import { useSendOutbox, useTrackedOp } from './sendOp';
 import { errorText } from './format';
 import { opWords } from './opWords';
+import type { StopPayload } from '@shared/api.interface';
 
 
 /**
@@ -49,7 +50,7 @@ export function useConvStop({ topicKey, room, turns, running, outbox, topic }: {
     };
     stopSend.mutate(
       // 专项页负责人的对话看的是大厅的轮次：带上 room，回执后连大厅一起取（Covey 不认这个键，照旧停）
-      { op_id: id, kind: 'stop', topic_key: topicKey, payload: room?.lead ? { room: true } : {} },
+      { op_id: id, kind: 'stop', topic_key: topicKey, payload: (room?.lead ? { room: true } : {}) satisfies StopPayload },
       {
         onSuccess: () => {
           settled();

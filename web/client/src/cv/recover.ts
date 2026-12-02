@@ -5,6 +5,7 @@
  * - 排着自动重试时只给“现在重试”“停止自动重试”和别的，都不做主按钮，免得和排好的那次并排再开一轮。
  * 纯函数，单测在 scripts/recover.test.mjs。 */
 import type { FailureAction, FailureButton, FailureHow, RecoverAction, TurnAutoRetry, TurnFailure } from '@shared/api.interface';
+import type { RecoverPayload } from '@shared/api.interface';
 
 /** 按钮的默认叫法（covey core/failure.py LABELS，docs/ui.md 第 6 节）：旧数据没有 labels 时用 */
 export const BUTTON_LABEL: Record<FailureButton, string> = {
@@ -86,7 +87,7 @@ export function autoRetryWords(a: TurnAutoRetry, now: number, title = ''): strin
 }
 
 /** recover 操作的 payload；这一轮没有任务号（旧数据）就发不了，返回 null */
-export function recoverPayload(jobId: string | null | undefined, key: FailureButton): { job_id: string; action: RecoverAction } | null {
+export function recoverPayload(jobId: string | null | undefined, key: FailureButton): RecoverPayload | null {
   const job: string = String(jobId ?? '').trim();
   if (!/^\d{1,12}$/u.test(job) || !isRecoverAction(key)) return null;
   return { job_id: job, action: key };

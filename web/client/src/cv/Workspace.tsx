@@ -23,6 +23,7 @@ import './settings.css';
 import './repos.css';
 import './memorycenter.css';
 import './workspace.css';
+import type { SettingsOp, HomeSetPayload, HomeSwitchCancelPayload, HomeFileSavePayload, RepoRulesPeekPayload } from '@shared/api.interface';
 
 /* 设置左侧目录里的「工作空间」（/settings/workspace，B1 拆出来，B2 照定稿样张 s1、s2、s2b 建成整页，DESIGN 3.1–3.6）：
    页首一句说明 → 换主目录的状态横幅（v54 home.switch）→ 这一轮会带什么（v57，管家 / 负责人 / 话题各约多少字，展开分层，RoleRules.tsx）→
@@ -62,8 +63,8 @@ const SwitchBanner: React.FC<{ home: SettingsHomePage; ops: Ops; onRetry: (to: s
   const s: Phase | undefined = ops.st['home:switch'];
   const act = (a: W.BannerAct): void => {
     if (a === 'retry') onRetry(sw.to);
-    else if (a === 'wait') void ops.run('home:switch', { what: 'home_set', path: sw.to, mode: sw.mode, ...(sw.add_rules ? { add_rules: true } : {}) });
-    else void ops.run('home:switch', { what: 'home_switch_cancel', id: sw.id });
+    else if (a === 'wait') void ops.run('home:switch', { what: 'home_set', path: sw.to, mode: sw.mode, ...(sw.add_rules ? { add_rules: true } : {}) } satisfies SettingsOp<'home_set', HomeSetPayload>);
+    else void ops.run('home:switch', { what: 'home_switch_cancel', id: sw.id } satisfies SettingsOp<'home_switch_cancel', HomeSwitchCancelPayload>);
   };
   return (
     <div className={`ws-banner ${b.tone}`} role="status" data-testid="home-switch-banner" data-state={sw.state}>
@@ -182,7 +183,7 @@ const SkillsIgnore: React.FC<{ home: SettingsHomePage; ops: Ops; files: HomeFile
   const s: Phase | undefined = ops.st['home:ignore'];
   const long: boolean = !!ig && ig.lines > 200;
   const save = (): void => {
-    void ops.run('home:ignore', { what: 'home_file_save', file: '.ignore', base_sha: ig?.sha ?? '', text: text.endsWith('\n') || !text ? text : `${text}\n` }).then(() => setEdit(false));
+    void ops.run('home:ignore', { what: 'home_file_save', file: '.ignore', base_sha: ig?.sha ?? '', text: text.endsWith('\n') || !text ? text : `${text}\n` } satisfies SettingsOp<'home_file_save', HomeFileSavePayload>).then(() => setEdit(false));
   };
   return (
     <section className="pd-sec ws-sec" id="ws-skills" aria-label="技能和搜索排除">
@@ -247,7 +248,7 @@ const MachinesBlock: React.FC<{ nodes: SettingsNodesPage | null; nodesErr: strin
   const rows = nodes?.rows ?? [];
   const onPeek = useCallback((name: string): void => {
     setPeekSt((s) => ({ ...s, [name]: { phase: 'saving', message: '' } }));
-    void ops.run(`peek:${name}`, { what: 'repo_rules_peek', name }).then(async () => {
+    void ops.run(`peek:${name}`, { what: 'repo_rules_peek', name } satisfies SettingsOp<'repo_rules_peek', RepoRulesPeekPayload>).then(async () => {
       await qc.invalidateQueries({ queryKey: HOME_FILES_KEY });
     });
   }, [ops, qc]);

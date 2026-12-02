@@ -1390,6 +1390,8 @@ export interface SayPayload {
 /** outbox kind=stop 的 payload（v31）：带 collab 时只停这次协作排队和在跑的咨询轮，不停接收方别的工作 */
 export interface StopPayload {
   collab?: string;
+  /** 专项页负责人的对话发的停止（T1130）：页面自己用，回执后连大厅一起取；Covey 不认这个键，照旧停 */
+  room?: boolean;
 }
 /** GET /api/locate?message_id=|question=：记忆的“查看原文”找那条消息或那道题在哪个话题的哪一轮；seq 不知道是 null */
 export interface LocateResponse {
@@ -1479,6 +1481,8 @@ export const SETTINGS_WHATS = [
   'role_rule_save', 'role_rule_reset', 'role_rule_restore',
 ] as const;
 export type SettingsWhat = (typeof SETTINGS_WHATS)[number];
+/** 设置操作的整个 payload：what 加上它自己的那几样（前端发件处拿它约束形状，T1171） */
+export type SettingsOp<W extends SettingsWhat, P = Record<never, never>> = { what: W } & P;
 /** v15：proxy 的 op；add（T1001）：按邮箱加白名单；login（T1001）：在网页上扫码登录 */
 export const PROXY_OPS = ['enable', 'disable', 'add', 'login', 'row', 'pause', 'resume', 'remove'] as const;
 /** 同步条目 type=settings 的 key；settings 是设置快照，usage 是本周用量（v15），tidy 是整理专项的建议（v16），asks 是要你处理（v34），

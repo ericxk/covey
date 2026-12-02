@@ -6,6 +6,7 @@ import { newOpId, ROOM_KEY, turnsKey, useWebOps } from '@client/src/hooks/use-wo
 import { useOutboxOp, type OpResult } from './sendOp';
 import { canDo } from './webOps';
 import './webops.css';
+import type { MemoryUndoPayload } from '@shared/api.interface';
 
 /** 撤销办好后，把这一轮那条记忆在页面缓存里改成已撤销（Covey 已改了任务记录、推了这一轮；对话按 seq 增量取，做完的轮次不会再取到）。
  * 先停掉在路上的那次取数，免得它拿改之前的缓存合并回来盖掉 */
@@ -36,7 +37,7 @@ export const MemoryWrong: React.FC<{ topicKey: string; jobId: string | null | un
     <>
       <button type="button" className="wrong" disabled={op.busy} title="这条记错了：撤销它，以后不再照着做"
         onClick={() => {
-          void op.run({ op_id: newOpId(), kind: 'memory_undo', topic_key: topicKey, payload: { job_id: jobId, entry_id: entryId } }).then((r: OpResult) => {
+          void op.run({ op_id: newOpId(), kind: 'memory_undo', topic_key: topicKey, payload: { job_id: jobId, entry_id: entryId } satisfies MemoryUndoPayload }).then((r: OpResult) => {
             if (r.phase === 'done') void markUndone(qc, topicKey, jobId, entryId);
           });
         }}>

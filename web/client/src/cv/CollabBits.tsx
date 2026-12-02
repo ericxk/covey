@@ -13,6 +13,7 @@ import { Who } from './RoomBits';
 import { useSendAndWait } from './sendOp';
 import { STOPPING_WORD } from './opWords';
 import './collab.css';
+import type { StopPayload } from '@shared/api.interface';
 
 /* 协作往返（汇总方的话题页、大厅）和协助方的回执（协助方的话题页），包 E，docs/web.md 协作与三层记忆 */
 
@@ -127,7 +128,7 @@ export const CollabBlock: React.FC<{
   const stop = async (): Promise<void> => {
     setStopping(true);
     // 只停这次协作排队和在跑的咨询轮，汇总方和协助方别的工作不动（stop 带 payload.collab）
-    const got = await sendWait({ op_id: newOpId(), kind: 'stop', topic_key: c.integrator, payload: { collab: c.key } }, '已发出：停止本次协作');
+    const got = await sendWait({ op_id: newOpId(), kind: 'stop', topic_key: c.integrator, payload: { collab: c.key } satisfies StopPayload }, '已发出：停止本次协作');
     // 办成了照旧锁着写“正在停…”，到协作停下（按钮自己没了）；协作的新状态晚一步推来，回执一到就放开会让人再点一次（T1130）。
     // 最多再等 15 秒，没办成、等满没回音马上放开
     if (got === 'done') stopTimer.current = window.setTimeout(() => setStopping(false), 15000);

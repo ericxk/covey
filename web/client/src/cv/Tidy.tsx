@@ -13,6 +13,7 @@ import {
   wantsSettings, TIDY_SHOW_ALL, TIDY_WORD, type TidyChoice, type TidyLastRun, type TidyLook, type TidyProposal, type TidyTopic,
 } from './tidyData';
 import './tidy.css';
+import type { TidyDecidePayload } from '@shared/api.interface';
 
 /** 点「知道了」时全部建议的样子（tidyData.ts remember）；点收起时要你定的是哪几条（tidyData.ts startOpen） */
 const GONE_PREF = 'tidy.gone';
@@ -167,7 +168,7 @@ const OpenCard: React.FC<{ p: TidyProposal; onDecided: (id: string) => void }> =
     put({ phase: 'saving', message: choice === 'ok' ? `正在${p.verb}…` : opWords('sending') });
     // 说法同 opWords（P1-C2）：没发出去、没办成写原因；等满一分钟没回音不算失败，操作还在发件箱里
     // 回执后整理建议和快照由跟踪器取（opTrack.pullPlan：先取一次，再每 0.5 秒补取几次），这里不再硬等 1.5 秒、4 秒
-    const r: OpResult = await sendOp({ op_id: newOpId(), kind: 'tidy_decide', payload: { proposal: p.id, choice } }, qc, undefined, () => !alive.current);
+    const r: OpResult = await sendOp({ op_id: newOpId(), kind: 'tidy_decide', payload: { proposal: p.id, choice } satisfies TidyDecidePayload }, qc, undefined, () => !alive.current);
     if (r.phase === 'done' || r.phase === 'failed') {
       put({ phase: r.phase, message: r.phase === 'done' ? (plainReceipt(r.message) || TIDY_WORD[choice === 'ok' ? 'done' : 'declined']) : opWords('failed', r.message) });
       return;

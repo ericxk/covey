@@ -20,6 +20,7 @@ import {
   webLine,
 } from './upgrade';
 import './upgrade.css';
+import type { UpgradePayload } from '@shared/api.interface';
 
 /* 设置页「更新」页签（数据约定 v39）：现网和最新的版本、更新内容、网页会不会跟着更新；「全部更新」把机器人和网页一起换成新版，
  * 「检查更新」叫 Covey 马上查一次。两颗按钮都发 upgrade 操作，按钮锁到回执（useOutboxOp），之后的进度看条目的 running、last。
@@ -62,7 +63,7 @@ const Buttons: React.FC<{ d: UpgradeData; run: OutboxOp; check: OutboxOp }> = ({
             disabled={busy || !go.ok}
             onClick={() => {
               setAsking(false);
-              void run.run({ op_id: newOpId(), kind: 'upgrade', payload: { action: 'run' } });
+              void run.run({ op_id: newOpId(), kind: 'upgrade', payload: { action: 'run' } satisfies UpgradePayload });
             }}
           >
             确认更新
@@ -82,7 +83,7 @@ const Buttons: React.FC<{ d: UpgradeData; run: OutboxOp; check: OutboxOp }> = ({
         className="btn"
         disabled={busy || !canCheck(d)}
         title="立即检查是否有新版本"
-        onClick={() => void check.run({ op_id: newOpId(), kind: 'upgrade', payload: { action: 'check' } })}
+        onClick={() => void check.run({ op_id: newOpId(), kind: 'upgrade', payload: { action: 'check' } satisfies UpgradePayload })}
       >
         检查更新
       </button>

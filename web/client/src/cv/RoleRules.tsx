@@ -2,7 +2,18 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronRight, History, Lock } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { RULE_ROLES, type RoleRuleBlock, type RoleRules, type RuleLayer, type RuleRole, type RuleTurn } from '@shared/api.interface';
+import {
+  RULE_ROLES,
+  type RoleRuleBlock,
+  type RoleRules,
+  type RuleLayer,
+  type RuleRole,
+  type RuleTurn,
+  type SettingsOp,
+  type RoleRuleSavePayload,
+  type RoleRuleResetPayload,
+  type RoleRuleRestorePayload,
+} from '@shared/api.interface';
 import { fetchHomeFiles } from '@client/src/api/workbench';
 import { HOME_FILES_KEY, newOpId } from '@client/src/hooks/use-workbench';
 import { sendOp, type OpResult } from './sendOp';
@@ -101,15 +112,15 @@ const RoleEditor: React.FC<{ role: RuleRole; rules: RoleRules; hidden: boolean }
     return ok;
   };
   const save = async (): Promise<void> => {
-    if (await run({ what: 'role_rule_save', role, text: draft ?? '', base_sha: base }, '保存中…')) setDraft(null);
+    if (await run({ what: 'role_rule_save', role, text: draft ?? '', base_sha: base } satisfies SettingsOp<'role_rule_save', RoleRuleSavePayload>, '保存中…')) setDraft(null);
   };
   const reset = async (): Promise<void> => {
     setAsk('');
-    if (await run({ what: 'role_rule_reset', role, base_sha: b.added.sha }, '恢复中…')) setDraft(null);
+    if (await run({ what: 'role_rule_reset', role, base_sha: b.added.sha } satisfies SettingsOp<'role_rule_reset', RoleRuleResetPayload>, '恢复中…')) setDraft(null);
   };
   const restore = async (name: string): Promise<void> => {
     setAsk('');
-    if (await run({ what: 'role_rule_restore', role, name, base_sha: b.added.sha }, '换回中…')) setDraft(null);
+    if (await run({ what: 'role_rule_restore', role, name, base_sha: b.added.sha } satisfies SettingsOp<'role_rule_restore', RoleRuleRestorePayload>, '换回中…')) setDraft(null);
   };
   const rows: number = Math.min(16, Math.max(4, text.split('\n').length + 1));
   return (

@@ -8,6 +8,7 @@ import { sendOp, type OpResult } from './sendOp';
 import { opWords } from './opWords';
 import { useTick } from './ui';
 import * as W from './workspace';
+import type { SettingsOp, HomeCheckPayload, HomeConfigPayload, HomeSetPayload } from '@shared/api.interface';
 
 /* 「更改主目录」抽屉（B2，DESIGN 3.2，样张 s2、s2b）：电脑上右侧 520px，手机上从底部弹出、高 92%。
    停笔 400ms 发一次 home_check（只读：Covey 在父目录写个探针再删），结果在设置快照 home.switch（state checked）里，逐条绿勾、红叉、蓝色说明；
@@ -57,7 +58,7 @@ export const HomeDrawer: React.FC<{ home: SettingsHomePage; running: number; sta
     const t: number = window.setTimeout(() => {
       setChecking(true);
       void (async () => {
-        const r: OpResult = await sendOp({ op_id: newOpId(), kind: 'settings', payload: { what: 'home_check', path } }, qc);
+        const r: OpResult = await sendOp({ op_id: newOpId(), kind: 'settings', payload: { what: 'home_check', path } satisfies SettingsOp<'home_check', HomeCheckPayload> }, qc);
         if (r.settled) await r.settled;
         if (latest.current !== path) return;
         setChecking(false);
@@ -88,11 +89,11 @@ export const HomeDrawer: React.FC<{ home: SettingsHomePage; running: number; sta
     if (!ok || !mode) return;
     setSending(true);
     setErr('');
-    const config: Record<string, unknown> = {};
+    const config: HomeConfigPayload = {};
     const t: string = W.templateIn(runs.trim());
     if (t !== home.config.runs_template) config.runs_template = t;
     if (cache !== home.config.cache_env) config.cache_env = cache;
-    const payload: Record<string, unknown> = { what: 'home_set', path: input.trim(), mode, ...(mode === 'adopt' && addRules ? { add_rules: true } : {}), ...(Object.keys(config).length ? { config } : {}) };
+    const payload: Record<string, unknown> = { what: 'home_set', path: input.trim(), mode, ...(mode === 'adopt' && addRules ? { add_rules: true } : {}), ...(Object.keys(config).length ? { config } : {}) } satisfies SettingsOp<'home_set', HomeSetPayload>;
     const r: OpResult = await sendOp({ op_id: newOpId(), kind: 'settings', payload }, qc);
     if (r.settled) await r.settled;
     setSending(false);
