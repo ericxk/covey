@@ -1,5 +1,5 @@
 """The controls of a running agy turn: supplements and stopping a command (AgyControl), and the watch that stops a
-process whose model request hung (StallWatch, COVEY_AGY_STALL_MINUTES)."""
+process whose model request hung (StallWatch, COVEY_AGY_STALL_MINUTES; core/process.py IdleWatch)."""
 from __future__ import annotations
 
 import logging
@@ -10,10 +10,10 @@ import time
 
 from covey.backends.agy.words import BETWEEN_RESUMED, RESUMED
 from covey.core import env as cenv
-from covey.core.process import descendants, stop_group, stop_left
+from covey.core.process import GRACE, IdleWatch, descendants, stop_group, stop_left
 from covey.core.steer import SteerRefused, keeps_running, refuse_steer, steer_text
 
-STOP_SECONDS = 5  # How long the commands a stopped turn left running get to exit before they are killed.
+STOP_SECONDS = GRACE  # How long the commands a stopped turn left running get to exit before they are killed.
 # StallWatch (T1051): a process that printed nothing this long while none of its steps was under way is stopped, its
 # model request hung. agy prints nothing while its model thinks; of 1842 requests to an overloaded endpoint that came
 # back (2026-11-27 to 11-30) the slowest took 59 s to its first event and at most 298 s more to the next line of agy's
@@ -203,20 +203,16 @@ class AgyControl:
             stop_group(process, STOP_SECONDS)
 
 
-class StallWatch:
-    """One agy process's watch: once it has printed nothing for ``seconds`` (``rows.last``, or the end of a timer it waits
-    for, ``rows.quiet_until``) while none of its tool or subagent steps is under way (``rows.under_way``), its model
-    request hung, and ``control.stall`` stops it. Looks every ``look`` seconds until ``stop``; ``seconds`` 0: never."""
+class StallWatch(IdleWatch):
+    """One agy process's watch (core/process.py IdleWatch): once it has printed nothing for ``seconds`` (``rows.last``, or
+    the end of a timer it waits for, ``rows.quiet_until``) while none of its tool or subagent steps is under way
+    (``rows.under_way``), its model request hung, and ``control.stall`` stops it. Looks every ``look`` seconds until
+    ``stop``; ``seconds`` 0: never."""
+    name = "agy-stall-watch"
 
     def __init__(self, control, rows, seconds, look=None):
-        self.control, self.rows, self.seconds = control, rows, seconds
-        self.look = STALL_LOOK if look is None else look
-        self.done = threading.Event()
-
-    def start(self):
-        if self.seconds > 0:
-            threading.Thread(target=self.run, name="agy-stall-watch", daemon=True).start()
-        return self
+        super().__init__(seconds, STALL_LOOK if look is None else look)
+        self.control, self.rows = control, rows
 
     def hung(self, now):
         rows = self.rows
@@ -224,13 +220,13 @@ class StallWatch:
         return (rows.result is None and not rows.under_way
                 and now - max(rows.last, rows.quiet_until) >= self.seconds)
 
-    def run(self):
-        while not self.done.wait(self.look):
-            if self.hung(time.monotonic()) and not self.done.is_set() and self.control.stall(self.rows.process):
-                logging.getLogger(__name__).warning("agy printed nothing for %ss with no step under way: its model "
-                                                    "request hung, stopped to go on in the same conversation",
-                                                    round(self.seconds))
-                return
+    def idle(self, now):
+        return self.hung(now)
 
-    def stop(self):
-        self.done.set()
+    def on_idle(self):
+        if not self.control.stall(self.rows.process):
+            return False
+        logging.getLogger(__name__).warning("agy printed nothing for %ss with no step under way: its model "
+                                            "request hung, stopped to go on in the same conversation",
+                                            round(self.seconds))
+        return True

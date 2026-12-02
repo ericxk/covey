@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-import subprocess
 import time
 
 from covey.backends.agy import compaction as agy_compaction
@@ -14,9 +13,8 @@ from covey.backends.agy.errors import (LONG_RESET, error_words, failed_turn, out
 from covey.backends.agy.events import AntigravityEventAdapter, StreamRows
 from covey.backends.agy.words import (STALL_NOTE, STALL_SAID, STALL_SAID_ONCE, SWITCH_NOTE, next_words, quiet_words,
                                       resume_argv, stall_words, user_line)
-from covey.core import home as covey_home
-from covey.core.harness import JobCancelled
-from covey.core.process import device_of, stop_group, stream_subprocess_lines
+from covey.core import home as covey_home, turn_outcome
+from covey.core.process import deadline as turn_deadline, device_of, seconds_left, stream_subprocess_lines
 from covey.core.reply_state import ReplyState
 
 # A process that failed as one of these may go on in another environment, when the agy_turn hook gives one (``switch``).
@@ -35,9 +33,9 @@ def run_stream(request, argv, stdin, env, switch=None):
     control = AgyControl(lambda kind, data: request.emit(kind, data, control), device=bool(device_of(ctx)))
     adapter.control = control
     cancel_event = request.inputs.cancel_event
-    deadline = time.monotonic() + ctx.timeout if ctx.timeout > 0 else None
+    deadline = turn_deadline(ctx.timeout)
     rows = StreamRows(request, adapter, expected_session, control)
-    rc, stderr, forced_cleanup = None, "", False
+    rc, stderr = None, ""
     status, code, text = "failed", "root_incomplete", ""
     switches = 0
     # A process on a device is not this machine's to stop (AgyControl): no StallWatch there.
@@ -55,7 +53,7 @@ def run_stream(request, argv, stdin, env, switch=None):
                                                add_usage=lambda usage: adapter.add_usage(usage, context=False),
                                                cancel_event=cancel_event, process_observer=request.observers.process)
         while True:
-            left = 0 if deadline is None else max(1, int(deadline - time.monotonic()))
+            left = seconds_left(deadline)
             # Where this process keeps its conversations (its HOME, the account the agy_turn hook gave it): a tool step's
             # summary is read there (tool_summary); a device's are on the device.
             adapter.home = None if device_of(ctx) else (env or {}).get("HOME") or str(Path.home())
@@ -124,38 +122,24 @@ def run_stream(request, argv, stdin, env, switch=None):
         if status == "completed":
             text = rows.reply()
             state.preserve(rows.sid, ("antigravity-stream", rows.sid, state.run_id), ("final:" + state.run_id,), text)
-    except JobCancelled:
-        if not state.enabled:
-            raise
-        status, code = "cancelled", "cancelled"
-    except subprocess.TimeoutExpired:
-        if not state.enabled:
-            raise subprocess.TimeoutExpired("agy", ctx.timeout) from None
-        status, code = "timed_out", "timeout"
-    except OSError:
-        code = "process_exit" if rc is None else "transport_error"
-    except Exception:
-        code = "storage_failed" if state.storage_failed else "protocol_error"
+    except Exception as exc:  # A stop or the time limit (raised as before when there is no verified reply), the process failing.
+        status, code = turn_outcome.ended(exc, state, status, rc=rc, label="agy", timeout=ctx.timeout)
     finally:
         with control.lock:
             control.closing, control.ready = True, False
         # Only an exceptional exit leaves the process unreaped; signal its private group.
         process = rows.process
-        if process is not None and process.poll() is None:
-            forced_cleanup = True
-            stop_group(process, 5)
+        forced_cleanup = turn_outcome.reap(process)
         try:
             request.observers.control(None)
         except Exception:
             pass
     if status != "completed":
         try:
-            request.emit("backend_failure", {"status": status, "code": code, "stage": "turn",
-                                             **({"exit_code": rc} if type(rc) is int else {}),
-                                             "stderr": stderr_lines(stderr)}, None)
+            request.emit("backend_failure", turn_outcome.failure_data(status, code, rc=rc, stderr=stderr_lines(stderr)), None)
         except Exception:
             pass
-    observed = process.poll() if process is not None else None
+    cleanup = turn_outcome.cleaned_up(process, rc, forced_cleanup)
     now = time.time()
     words = error_words(rows, stderr) if status == "failed" else ""
     reset = reset_of(words, now) if code in ("rate_limited", "quota_exhausted") else None
@@ -165,7 +149,7 @@ def run_stream(request, argv, stdin, env, switch=None):
         code = "quota_exhausted"
     result = state.finish(text, rows.sid or expected_session, status, code,
                           identity=bool(rows.sid and rows.result is not None and not rows.invalid),
-                          cleanup=not forced_cleanup and type(observed) is int and (rc is None or observed == rc),
+                          cleanup=cleanup,
                           cancel_event=cancel_event, emit=request.emit)
     said = ("" if status != "failed" else said_words(rows, stderr, rc) if not (hung and code == "server_fault")
             else STALL_SAID.format(n=stalls + 1, quiet=quiet_words(stall)) if stalls

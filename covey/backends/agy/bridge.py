@@ -68,13 +68,14 @@ from covey.backends.agy.sessions import AntigravitySessionStore, native_home
 from covey.backends.agy.trajectory import CONVERSATIONS, left_out, tool_summary
 from covey.backends.agy.words import SWITCH_RESUMED, stall_words, user_line
 from covey.core.harness import (BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec,
-                                EXTERNAL, LEAD, TOOL_LIMIT, UUID_RE, for_device)
+                                EXTERNAL, LEAD, UUID_RE, for_device)
 from covey.core import env as cenv
 from covey.core import home as covey_home
 from covey.core import extensions
 from covey.core.agy_home import ScratchHome
 from covey.core.process import device_of
 from covey.core.process_env import child_process_env, process_device
+from covey.core.tool_limits_map import limit as tool_limit
 
 # The names other modules and the tests import from here: this module's own, and those that moved out of it into the
 # modules above (backends/agy/sessions.py, events.py, models.py, home.py, errors.py, words.py, control.py, runtime.py
@@ -312,7 +313,7 @@ class AntigravityBackend(BackendRuntime):
     def prompt_runtime_note(self, ctx):
         if consulting(ctx):
             return "Antigravity 权限模式：只读咨询，只能读文件和搜索，写文件、执行命令、联网和子代理都会被拒绝"
-        if ctx.options.get(TOOL_LIMIT) == LEAD:
+        if tool_limit(ctx) == LEAD:
             return ("Antigravity 权限模式：只读，这一轮写文件、执行命令和读网址都会被拒绝，Bridge 工具照常可用"
                     + ("；别的设备用 bridge_workspace 的 device_list、device_ls、device_stat、device_get 看（只读）"
                        if device_server(ctx) else ""))
@@ -322,7 +323,7 @@ class AntigravityBackend(BackendRuntime):
     def prompt_notes(self, ctx):
         if consulting(ctx):
             return ()
-        if ctx.options.get(TOOL_LIMIT) == LEAD:
+        if tool_limit(ctx) == LEAD:
             return ("跨轮等待或定时回看只通过检查点或负责人下一轮交接处理，禁止调用原生 schedule 工具。",)
         return ("调 invoke_subagent 派发只读子代理后，不要循环调 manage_subagents 忙轮询，等系统异步唤醒交回结果；"
                 "跨轮等待只写检查点 revisit，不要调用原生 schedule 工具。",)

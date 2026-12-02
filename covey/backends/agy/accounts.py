@@ -76,7 +76,6 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
-import signal
 import subprocess
 import time
 
@@ -87,6 +86,7 @@ from covey.core.agy_home import ScratchHome
 from covey.core.file_lock import file_lock
 from covey.core.logs import line_log
 from covey.core.paths import data_home
+from covey.core.process import kill_group
 from covey.core.state import ensure_private_dir, read_json, write_json
 
 ACCOUNTS_CONFIG_ENV = "COVEY_AGY_ACCOUNTS"
@@ -542,8 +542,7 @@ def probe(command, home, cwd, environ) -> dict | None:
         try:
             out, _ = process.communicate(timeout=PROBE_SECONDS)
         except subprocess.TimeoutExpired:
-            with contextlib.suppress(OSError):
-                os.killpg(process.pid, signal.SIGKILL)  # Its group, while it still leads it.
+            kill_group(process.pid)  # Its group, while it still leads it.
             process.communicate()
             return None
         return buckets(out)
