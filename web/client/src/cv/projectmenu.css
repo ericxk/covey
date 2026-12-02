@@ -1,4 +1,4 @@
-/* 专项页标题栏的 ⋯ 菜单（V34Bits.tsx ProjectMenu，主人 11-29 定：收尾、停止不再单独占一整行）和时间轴页的复盘摘要、更多明细（ProjectReport.tsx）。
+/* 专项页标题栏的 ⋯ 菜单（ProjectOps.tsx ProjectMenu，主人 11-29 定：收尾、停止不再单独占一整行）和时间轴页的复盘摘要、更多明细（ProjectReport.tsx）。
  * 颜色都走主题变量，深浅色一样；手机上菜单贴右、宽度不超出屏幕 */
 .cv .pj-menu{position:relative;display:inline-flex;flex:none}
 .cv .pj-mbtn{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;color:var(--t3);background:transparent;border:1px solid transparent;transition:all .15s var(--ease)}

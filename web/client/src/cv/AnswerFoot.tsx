@@ -7,8 +7,8 @@ import { useMemoryIndex } from '@client/src/hooks/use-workbench';
 import { codeHref, turnMemoryRows, type TurnMemoryRow } from './memoryCenter';
 import { turnStats } from './lib';
 import { fmtDur, fmtTok } from './format';
-import { criteriaSummary, deliveryBits } from './v34';
-import './v34.css';
+import { criteriaSummary, deliveryBits } from './deliveryWords';
+import './webops.css';
 import './launch.css';
 import { copyText } from '@client/src/lib/clipboard';
 

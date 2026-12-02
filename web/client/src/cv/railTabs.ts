@@ -2,7 +2,7 @@
  * 页头右上角只在球在你手上时放一个主按钮（等你 → 去回答，停住了 → 检查并继续），别的时候不放。
  * 只用网页已有的数据：每一轮的产物（v32 artifacts）和交付（v34 delivery），不新增数据约定。纯函数，单测 npm run test:railtabs */
 import type { ArtifactItem, TurnView } from '@shared/api.interface';
-import { deliveryBits } from './v34';
+import { deliveryBits } from './deliveryWords';
 
 export type RailTab = 'progress' | 'files' | 'changes';
 export const RAIL_TABS: readonly { key: RailTab; label: string }[] = [

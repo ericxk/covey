@@ -4,7 +4,7 @@ import { MessagesSquare } from 'lucide-react';
 import { useSettings, useMemoryMode, useUpgrade } from '@client/src/hooks/use-workbench';
 import { useNavOn } from '@client/src/lib/navIntent';
 import { upgradeMark } from './upgrade';
-import { canDo } from './v34';
+import { canDo } from './webOps';
 import { memoryPending, workspacePending } from './pathsDevices';
 
 /** 大厅的图标：和看板、记忆一样是线条图标（侧栏和手机标签栏同一个）；管家头像只给管家自己，Covey 的鹌鹑只在品牌位 */

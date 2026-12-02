@@ -1,7 +1,7 @@
 /* 「账号与额度」（数据约定 v42，Covey 推的设置条目 quota）：从条目算出表里每一格写什么、颜色、旧不旧，折起来的来源一行写什么，
  * 侧栏胶囊说什么。纯函数，单测在 scripts/quota.test.mjs。时间都是秒；重置、恢复和读数的时刻都按上海时区写几月几号几点几分（11月27日 03:30）。 */
 import type { QuotaAccount, QuotaData, QuotaPool, QuotaResponse, QuotaSource, QuotaWindow } from '@shared/api.interface';
-import { canDo } from './v34';
+import { canDo } from './webOps';
 
 /** 设置页里的页签；Covey 有额度来源才有 */
 export const QUOTA_TAB = { key: 'quota', label: '账号与额度' } as const;

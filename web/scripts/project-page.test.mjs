@@ -22,8 +22,9 @@ test('收尾、停止收进标题栏的 ⋯：专项页不再画单独一行的�
 });
 
 test('⋯ 菜单：点外面、按 Esc 收起；里面是收尾、停止（停止先问一句）；能不能点、回执和那一行按钮同一份逻辑；一颗都不能点时不画', () => {
-  const bits = src('V34Bits.tsx');
-  const menu = bits.slice(bits.indexOf('export const ProjectMenu'), bits.indexOf('/* 页面上取消办好的定时回看'));
+  // ⋯ 菜单搬进了 ProjectOps.tsx（T1171），是那个文件最后一个声明：切到文件末尾（原来切到 V34Bits.tsx 里它后面的定时回看那段）
+  const bits = src('ProjectOps.tsx');
+  const menu = bits.slice(bits.indexOf('export const ProjectMenu'));
   assert.ok(menu.length > 200);
   assert.match(menu, /useProjectOps\(p, false, false\)/u);
   assert.match(menu, /document\.addEventListener\('pointerdown', onDown\)/u);

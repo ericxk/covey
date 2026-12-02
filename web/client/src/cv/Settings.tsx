@@ -21,11 +21,11 @@ import { UpgradePanel } from './Upgrade';
 import { QuotaPanel } from './Quota';
 import { QUOTA_TAB, capsuleOf, quotaOn } from './quota';
 import { UPGRADE_TAB, upgradeMark, upgradeOn } from './upgrade';
-import { canDo } from './v34';
+import { canDo } from './webOps';
 import { Head } from './Shell';
 import * as RP from './reposPage';
 import { MEMORY_TAB, WORKSPACE_TAB, memoryPending, movedTo, settingsTabs, settingsTabsLeft, withSearch, workspaceOn, workspacePending } from './pathsDevices';
-import { useOps, type Ops } from './settingsOps';
+import { useSettingsOps, type Ops } from './settingsOps';
 import { MemoryPane } from './MemoryCenter';
 import { WorkspacePane } from './Workspace';
 import { countByTab, filterGroups, searchGroups, type SearchGroup } from './settingsSearch';
@@ -77,7 +77,7 @@ const SettingsPage: React.FC = () => {
   const loc = useLocation();
   const q = useSettings();
   const mem = useMemoryMode();
-  const ops: Ops = useOps();
+  const ops: Ops = useSettingsOps();
   const snap = q.data ?? null;
   const [query, setQuery] = useState<string>('');
   // 「记忆」一类：记忆开着（v43、旧 Covey 的 v37）；「工作空间」：推了常用路径、设备或主目录块。各自的待审核数（迁移带来的不算）挂在那一行右边

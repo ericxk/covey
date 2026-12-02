@@ -21,7 +21,8 @@ import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { PaneHandle } from './PaneHandle';
 import { BOARD_RAIL } from './panes';
 import { sendQuiet, useOutboxOp } from './sendOp';
-import { DraftPanel, ProjectOps, RevisitPanel } from './V34Bits';
+import { DraftPanel, RevisitPanel } from './LaterBits';
+import { ProjectOps } from './ProjectOps';
 import { BoardRail } from './BoardRail';
 import { useFlip } from './flip';
 

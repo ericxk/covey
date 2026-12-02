@@ -24,7 +24,7 @@ import { useFlip } from './flip';
 import { SIDE_PANE } from './panes';
 import { capsuleOf } from './quota';
 import { schedulesOn } from './schedules';
-import { canDo } from './v34';
+import { canDo } from './webOps';
 import { settingsTo } from './pathsDevices';
 import { HallIcon, useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall } from './shellNav';
 

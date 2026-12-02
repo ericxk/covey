@@ -2,7 +2,7 @@
  * 在 shared/schedules.ts（和 Covey 一样算），这里只管页面上的字。单测在 scripts/schedules.test.mjs。 */
 import type { ScheduleEvery, ScheduleItem, ScheduleLimits, ScheduleRule, ScheduleRun, SchedulesData, SchedulesResponse } from '@shared/api.interface';
 import { DAY_NAMES, SCHEDULE_LIMITS, ZONE_SECONDS, dayStart, nextAfter, ruleOf, ruleText, weekdayOf } from '@shared/schedules';
-import { canDo } from './v34';
+import { canDo } from './webOps';
 
 export { nextAfter, ruleOf, ruleText };
 

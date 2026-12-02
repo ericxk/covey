@@ -5,11 +5,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as V from '../client/src/cv/v34.ts';
+// v34.ts 按功能拆成 webOps.ts、laterWords.ts、deliveryWords.ts，V34Bits.tsx 拆成 ProjectOps.tsx、LaterBits.tsx、MemoryWrong.tsx（T1171）
+import * as W from '../client/src/cv/webOps.ts';
+import * as L from '../client/src/cv/laterWords.ts';
+import * as D from '../client/src/cv/deliveryWords.ts';
 import * as P from '../client/src/cv/projectData.ts';
 import * as S from '../server/modules/workbench/workbench.shapes.ts';
 import * as C from '../server/modules/workbench/workbench.outbox-check.ts';
 import { OUTBOX_KINDS, SETTINGS_KEYS } from '../shared/api.interface.ts';
+
+const V = { ...W, ...L, ...D };
+const readBits = () => ['ProjectOps.tsx', 'LaterBits.tsx', 'MemoryWrong.tsx'].map((f) => readFileSync(join(CV, f), 'utf8')).join('\n');
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 const NOW = Date.parse('2026-11-23T10:00:00+08:00') / 1000;
@@ -23,7 +29,7 @@ test('只在 Covey 认这个操作时画新按钮（settings.ops）：旧 Covey 
   assert.equal(V.canDo(undefined, 'project_finish'), false);
   assert.equal(V.canDo(['say', 'recover'], 'memory_undo'), false);
   assert.equal(V.canDo(['say', 'memory_undo'], 'memory_undo'), true);
-  const bits = readFileSync(join(CV, 'V34Bits.tsx'), 'utf8');
+  const bits = readBits();
   for (const k of ['project_finish', 'project_stop', 'memory_undo']) assert.match(bits, new RegExp(`canDo\\(ops, '${k}'\\)`, 'u'), k);
   // 停止先问一句（确认停止），不是一点就停；你停住的专项原地有「继续」（reopen 是老操作，旧 Covey 也认，不看 ops）
   assert.match(bits, /确认停止/u);
@@ -69,7 +75,7 @@ test('定时回看的「取消」：Covey 认 revisit_cancel、带 set_at、还�
   assert.equal(V.canCancelRevisit(['revisit_cancel'], { ...r, running: true }), false); // 正在回看，取消不了这一次
   assert.equal(V.canCancelRevisit(['revisit_cancel'], undefined), false);
   assert.notEqual(V.revisitMark('t1', 1.5), V.revisitMark('t1', 2.5)); // 换了新的预约，不跟着隐藏
-  const bits = readFileSync(join(CV, 'V34Bits.tsx'), 'utf8');
+  const bits = readBits();
   const later = bits.slice(bits.indexOf('export const LaterLine'), bits.indexOf('export const DraftLines'));
   assert.match(later, /canCancelRevisit\(ops, r\)/u);
   assert.match(later, /kind: 'revisit_cancel'.*payload: \{ set_at: r\.set_at \}/u);
@@ -94,7 +100,7 @@ test('代发草稿只读：一句话说给谁、写了什么，没发出去的�
   assert.equal(V.draftWords({ id: 'd1', to: '张三', state: 'waiting', preview: '周报已更新', created_at: null }), '→ 张三：周报已更新');
   assert.equal(V.draftWords({ id: 'd2', to: '', state: 'failed', preview: '', created_at: null }), '→ 收件人待定（没发出去，要在卡上再点一次）');
   // 网页不发任何消息：草稿那几行只有去飞书的链接，没有发件操作
-  const bits = readFileSync(join(CV, 'V34Bits.tsx'), 'utf8');
+  const bits = readBits();
   // 草稿那几行和看板主栏的代发一组（DraftPanel，T973 从原来的 LaterPanel 拆出来）；定时回看的「取消」在 RevisitPanel，不算
   const drafts = bits.slice(bits.indexOf('export const DraftLines'), bits.indexOf('export const RevisitPanel'));
   assert.ok(drafts.includes('export const DraftPanel'));

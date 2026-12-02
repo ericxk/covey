@@ -4,7 +4,7 @@ import { Sparkles } from 'lucide-react';
 import type { SnapshotTopic, StartedTopic, TurnNote } from '@shared/api.interface';
 import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { harnessName, isRunning, isWaiting } from './lib';
-import { MemoryWrong } from './V34Bits';
+import { MemoryWrong } from './MemoryWrong';
 
 /* 一轮回答下面的小东西：记忆行、派出去的话题胶囊。对话（聊天样式）和话题时间线共用。 */
 const NOTE_WORD: Record<string, string> = { remembered: '记下了', voided: '作废了', undone: '已撤销', skipped_ask: '没再问', reference: '参考了', superseded: '收起了', pending: '待审核' };

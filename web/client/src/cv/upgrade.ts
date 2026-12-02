@@ -2,7 +2,7 @@
  * 只在 Covey 认 upgrade 操作（settings.ops）且推过这个条目时出现；旧 Covey 两样都没有，页面上什么都不多。 */
 import type { UpgradeData, UpgradeResponse } from '@shared/api.interface';
 import { ago } from './topicText';
-import { canDo } from './v34';
+import { canDo } from './webOps';
 
 /** 设置页里的页签 */
 export const UPGRADE_TAB = { key: 'upgrade', label: '更新' } as const;

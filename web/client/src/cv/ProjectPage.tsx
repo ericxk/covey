@@ -17,7 +17,7 @@ import { Head } from './Shell';
 import { Pill } from './ui';
 import { haltWords, isHalted, leadOf, metrics, ownTopics, projectNote, projectPill, type ProjectMetrics } from './projectData';
 import { TopicBadge } from './RoleAvatar';
-import { ProjectMenu, ProjectOps } from './V34Bits';
+import { ProjectMenu, ProjectOps } from './ProjectOps';
 import { useOutboxOp } from './sendOp';
 import './recover.css';
 import './mproj.css';

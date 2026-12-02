@@ -6,7 +6,7 @@ import type {
   HomeFiles, MemoryGlobalData, MemoryIndex, MemoryReviewItem, SettingsHomePage, SettingsNodesPage, SettingsReposPage, SnapshotTopic,
 } from '@shared/api.interface';
 import { HOME_FILES_KEY, SETTINGS_KEY, useMemoryKeys, useMemoryMode, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
-import { Receipt, useOps, type Ops, type Phase } from './settingsOps';
+import { Receipt, useSettingsOps, type Ops, type Phase } from './settingsOps';
 import { ReviewCard, useMemoryActions, type Ctx } from './MemoryCenter';
 import { isWorkspaceReview, poolOf, type Pool } from './memoryCenter';
 import { isRunning } from './lib';
@@ -303,7 +303,7 @@ export const WorkspacePane: React.FC = () => {
   const { mode, index } = useMemoryMode();
   const [sp, setSp] = useSearchParams();
   const q = useSettings();
-  const ops: Ops = useOps();
+  const ops: Ops = useSettingsOps();
   const snap = useSnapshot();
   const data = q.data?.data ?? null;
   const home: SettingsHomePage | null = data?.home && !('error' in data.home) ? data.home : null;

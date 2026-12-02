@@ -152,3 +152,8 @@ export function useMemoryKeys(keys: readonly { key: string; rev: string }[]): { 
   // stale：有的键换了 rev、新的还在路上，data 里那一份是上一版（keepPreviousData）。记忆画布这时不并快照（T1000）
   return { data, loading: res.some((r) => r.isLoading), stale: res.some((r) => r.isPlaceholderData) };
 }
+
+/** 这个 Covey 认的网页操作（v34 settings.ops）；旧 Covey 是 undefined */
+export function useWebOps(): readonly string[] | undefined {
+  return useSettings().data?.data?.ops;
+}

@@ -1,4 +1,4 @@
-/* 数据约定 v34（V34Bits.tsx）：专项的收尾、停止，Covey 定时回看，代发草稿，完成标准与改动两行，记忆的「不对」 */
+/* 数据约定 v34 起的几样网页操作和回执（ProjectOps.tsx、LaterBits.tsx、MemoryWrong.tsx、AnswerFoot.tsx；T1171 前叫 v34.css）：专项的收尾、停止，Covey 定时回看，代发草稿，完成标准与改动两行，记忆的「不对」 */
 .cv .pj-ops{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0}
 .cv .pj-confirm{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px}
 .cv .pj-cq{font-size:12.5px;color:var(--t1)}

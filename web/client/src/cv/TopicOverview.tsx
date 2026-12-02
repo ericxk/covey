@@ -4,7 +4,7 @@ import { AlertTriangle, Check, ChevronDown, Clock, Loader2 } from 'lucide-react'
 import type { PlanItem, SnapshotProject, SnapshotTopic, StepView, TopicProgress, TurnFailure, TurnView } from '@shared/api.interface';
 import { useSnapshot, useTurns } from '@client/src/hooks/use-workbench';
 import { DismissButton, RecoverActions, useBoardOn } from './RecoverBits';
-import { DraftLines, LaterLine } from './V34Bits';
+import { DraftLines, LaterLine } from './LaterBits';
 import { Dot, useTick } from './ui';
 import { STOPPING_WORD } from './opWords';
 import { isFinished, isRunning, isWaiting, toneOf, toneWord, type ToneKey } from './lib';

@@ -6,7 +6,7 @@ import { newOpId, useSchedules, useSettings, useSnapshot } from '@client/src/hoo
 import { Head } from './Shell';
 import { useOutboxOp, type OpResult, type OutboxOp } from './sendOp';
 import { Pill, useTick, Counter } from './ui';
-import { canDo } from './v34';
+import { canDo } from './webOps';
 import {
   EVERY_WORDS,
   PROMPT_HINT,

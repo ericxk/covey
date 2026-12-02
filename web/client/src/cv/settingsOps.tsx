@@ -18,7 +18,7 @@ export interface Ops {
   run: (id: string, payload: Record<string, unknown>) => Promise<void>;
 }
 
-export function useOps(): Ops {
+export function useSettingsOps(): Ops {
   const qc = useQueryClient();
   const [st, setSt] = useState<Record<string, Phase>>({});
   const alive = useRef<boolean>(true);
