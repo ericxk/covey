@@ -176,3 +176,21 @@ svg.rot{transform:rotate(90deg)}
 &.m .a-ft{min-width:0;flex-basis:calc(100% - 40px)}
 &.m .a-tidy>span{max-width:180px}
 }
+
+/* 话题页右栏的分段页签（U33，样张 B）：进度 / 交付物 / 改动，宽度不变；页签上的数是交付物几个文件、改动几轮 */
+.cv .a-rtabs{display:flex;gap:2px;padding:3px;margin:0 0 14px;border-radius:9px;background:var(--s2);box-shadow:0 0 0 1px var(--line)}
+.cv .a-rtabs button{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0;border:0;border-radius:7px;background:none;color:var(--t3);font:inherit;font-size:12.5px;cursor:pointer}
+.cv .a-rtabs button.on{background:var(--s1);color:var(--t1);font-weight:600;box-shadow:0 0 0 1px var(--line2)}
+.cv .a-rtabs button i{font-style:normal;font-size:11.5px;color:var(--t4)}
+.cv .a-rtabs button:focus-visible{outline:2px solid var(--a1);outline-offset:-2px}
+.cv .a-rfiles{list-style:none;margin:0;padding:0}
+.cv .a-rfiles li{display:flex;flex-direction:column;gap:2px;padding:9px 2px;border-bottom:1px solid var(--line);min-width:0}
+.cv .a-rfiles li b{font-size:13px;font-weight:600;color:var(--t1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv .a-rfiles li a{color:inherit;text-decoration:none}
+.cv .a-rfiles li a:hover b,.cv .a-rolder a:hover{color:var(--a1)}
+.cv .a-rfiles li>span{font-size:12px;color:var(--t3)}
+.cv .a-rolder{display:flex;gap:8px;font:400 11.5px var(--mono);color:var(--t4)}
+.cv .a-rolder a{color:var(--t3);text-decoration:none}
+.cv .a-rolder em{font-style:normal}
+/* 页头主按钮（U33）：球在你手上时才有，和「在专项里看」并排 */
+.cv .a-hmeta .a-hact{margin-left:8px}

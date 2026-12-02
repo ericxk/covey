@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AlertTriangle, Check, ChevronDown, Clock, Loader2 } from 'lucide-react';
 import type { PlanItem, SnapshotProject, SnapshotTopic, StepView, TopicProgress, TurnFailure, TurnView } from '@shared/api.interface';
@@ -9,6 +9,7 @@ import { Dot, useTick } from './ui';
 import { STOPPING_WORD } from './opWords';
 import { fmtDur, hhmm, isFinished, isRunning, isWaiting, shortWhen, toneOf, toneWord, type ToneKey } from './lib';
 import { TopicMemory } from './MemoryPanel';
+import { RAIL_TABS, RAIL_TAB_KEY, changes, deliverables, readTab, tabCount, type ChangeRow, type Deliverable, type FileVersion, type RailTab } from './railTabs';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
 import {
   FALLBACK_FAILURE, ago, askBand, etaText, firstParagraph, firstSentence, groupRounds, isHelperTurn, lastAgent, lastDoneAgent, listTone, progressNote, splitTitle, stopPressing, type Round,
@@ -288,6 +289,44 @@ export const MobileProgress: React.FC<{ topicKey: string }> = ({ topicKey }) => 
 };
 
 /** 右栏只放进度：步骤清单、预计还要多久，加所在专项（“最近动静”和时间线重复，夜航 v2 去掉） */
+
+/** 右栏的「交付物」：各轮的产物按文件归在一起，标第几版和时间；传到云空间的点了打开（U33） */
+const FilesPanel: React.FC<{ files: Deliverable[] }> = ({ files }) =>
+  files.length ? (
+    <ul className="a-rfiles">
+      {files.map((f: Deliverable) => {
+        const v: FileVersion = f.versions[0];
+        const ver: string = `v${f.versions.length} · 第 ${v.round} 轮${v.at ? ` · ${hhmm(v.at)}` : ''}`;
+        return (
+          <li key={f.name}>
+            {v.link ? <a href={v.link} target="_blank" rel="noreferrer"><b>{f.name}</b></a> : <b>{f.name}</b>}
+            <span>{v.uploading ? `${ver} · 上传中` : v.error ? `${ver} · 没传上` : ver}</span>
+            {f.versions.length > 1 ? (
+              <span className="a-rolder">
+                {f.versions.slice(1, 4).map((o: FileVersion, i: number) => (o.link
+                  ? <a key={i} href={o.link} target="_blank" rel="noreferrer">v{f.versions.length - 1 - i}</a>
+                  : <em key={i}>v{f.versions.length - 1 - i}</em>))}
+              </span>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
+  ) : <p className="a-note">这个话题还没有登记产物。</p>;
+
+/** 右栏的「改动」：写了交付的那几轮（提交、部署、自检），新的在前（U33） */
+const ChangesPanel: React.FC<{ rows: ChangeRow[] }> = ({ rows }) =>
+  rows.length ? (
+    <ul className="a-rfiles">
+      {rows.map((r: ChangeRow) => (
+        <li key={r.round}>
+          <b>第 {r.round} 轮{r.at ? ` · ${hhmm(r.at)}` : ''}</b>
+          <span>{r.bits.join(' · ')}</span>
+        </li>
+      ))}
+    </ul>
+  ) : <p className="a-note">这个话题还没有提交或部署。</p>;
+
 export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
   const v: ProgressView = useProgressView(topicKey);
   const { data: snap } = useSnapshot();
@@ -301,9 +340,30 @@ export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
   // 进度说明：可能卡住时说它多久没动静（阈值是 Covey 的设置，不写死 30 分钟）；在等命令、这步比平均慢也说一句
   const note = v.live ? progressNote(p, now) : { text: '', stuck: false };
   const stuck: boolean = note.stuck;
+  const turns: TurnView[] = useMemo(() => data?.turns ?? [], [data?.turns]);
+  const files: Deliverable[] = useMemo(() => deliverables(turns), [turns]);
+  const changed: ChangeRow[] = useMemo(() => changes(turns), [turns]);
+  const [tab, setTab] = useState<RailTab>(() => {
+    try { return readTab(window.localStorage.getItem(RAIL_TAB_KEY)); } catch { return 'progress'; }
+  });
+  const pick = (k: RailTab): void => {
+    setTab(k);
+    try { window.localStorage.setItem(RAIL_TAB_KEY, k); } catch { /* 存不了就只记在这一页 */ }
+  };
   return (
     <aside className="a-rail" aria-label="进度">
-      <h3>进度</h3>
+      <div className="a-rtabs" role="tablist" aria-label="右栏">
+        {RAIL_TABS.map((x) => {
+          const n: string = tabCount(x.key, files.length, changed.length);
+          return (
+            <button key={x.key} type="button" role="tab" aria-selected={tab === x.key} className={tab === x.key ? 'on' : ''} onClick={() => pick(x.key)}>
+              {x.label}{n ? <i>{n}</i> : null}
+            </button>
+          );
+        })}
+      </div>
+      {tab === 'files' ? <FilesPanel files={files} /> : tab === 'changes' ? <ChangesPanel rows={changed} /> : (
+      <>
       {v.total > 0 ? (
         <>
           <div className="a-rbig">
@@ -354,6 +414,8 @@ export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
       ) : null}
       {!v.total && !project ? <p className="a-note">这个话题还没有进度数据。</p> : null}
       {Array.isArray(v43) ? (v43.length ? <MemoryList entries={v43} scope="topics" /> : null) : <TopicMemory topicKey={topicKey} items={data?.memory} />}
+      </>
+      )}
     </aside>
   );
 };

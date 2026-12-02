@@ -1212,6 +1212,26 @@ class QuietLookTest(unittest.TestCase):
         self.assertIn("{change ? rowOf(change) : null}", foot)
         self.assertIn("<b>完成标准</b>", foot)
 
+class RailTabsTest(unittest.TestCase):
+    """U33: a topic's page on a computer as the owner's chosen sample B has it (2026-12-02): one main button at the head's right
+    only when the ball is the owner's (去回答 when it waits, 检查并继续 when it stopped); the rail as wide as before with 进度 /
+    交付物 / 改动 at its top, 交付物 the rounds' artifacts by file with their versions, 改动 the rounds that wrote a delivery."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def read(self, name):
+        return (self.WEB_CV / name).read_text(encoding="utf-8")
+
+    def test_the_tabs_and_the_button(self):
+        tabs = self.read("railTabs.ts")
+        for words in ("{ key: 'progress', label: '进度' }", "{ key: 'files', label: '交付物' }", "{ key: 'changes', label: '改动' }",
+                      "if (tone === 'waiting') return { label: '去回答', target: 'question' };",
+                      "if (tone === 'stopped') return { label: '检查并继续', target: 'recover' };"):
+            with self.subTest(words=words):
+                self.assertIn(words, tabs)
+        self.assertIn('className="a-rtabs" role="tablist"', self.read("TopicOverview.tsx"))
+        self.assertIn('className="btn pri sm a-hact"', self.read("TopicPage.tsx"))
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
@@ -1219,7 +1239,7 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
          "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U27": "PhoneNavTest", "U28": "AlongsideTest",
          "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest",
-         "U32": "QuietLookTest"}
+         "U32": "QuietLookTest", "U33": "RailTabsTest"}
 
 
 def decisions() -> list:

@@ -18,6 +18,7 @@ import { TopicBadge } from './RoleAvatar';
 import { withTurnsConfig } from './feedPage';
 import { lastAgent, listTone, stopPressing } from './topicText';
 import { enterHold, hasOpenAsk, topicKeyOf } from './topicSlot';
+import { headAction, type HeadAction } from './railTabs';
 
 /** 页头：T 号、标题、状态和轮次；右边一行小字（Harness · 模型 · 工作区 · 几号起）。token 总数这类挪进每轮的“过程” */
 export const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; failed: boolean }> = ({ t, workspace, failed }) => {
@@ -30,6 +31,12 @@ export const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: stri
   const stateText: string = t.round ? `${word} · 第 ${t.round} 轮` : word;
   const started: string = t.started_at ? `${shortTime(t.started_at).split(' ')[0]} 起` : '';
   const meta: string = [engineText(t), repoLabel(t.repos) || workspace, started].filter(Boolean).join(' · ');
+  // 页头主按钮（U33）：球在你手上时才有，点了滚到要做的那一处
+  const act: HeadAction | null = headAction(tn);
+  const go = (): void => {
+    if (act?.target === 'question') document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    else [...document.querySelectorAll('.rc-btns')].pop()?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  };
   return (
     <Head
       title={desktop || !t.number ? t.title : <><TopicBadge number={t.number} />{t.title}</>}
@@ -46,6 +53,7 @@ export const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: stri
                 <Share2 /> 在专项里看
               </a>
             ) : null}
+            {act ? <button type="button" className="btn pri sm a-hact" onClick={go}>{act.label}</button> : null}
           </span>
         ) : undefined
       }
