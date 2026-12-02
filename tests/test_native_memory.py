@@ -61,7 +61,7 @@ class CodexMemoriesTest(unittest.TestCase):
     def test_a_gateway_models_server_neither_reads_nor_makes_memories(self):
         """T1167: a server that makes memories goes through the other threads of its CODEX_HOME as it starts and sends
         them to its own provider, a gateway for a gateway model's turn (codex-cli 0.172.0)."""
-        pairs = flag_pairs(appserver.server_flags(self.ctx(model_provider="llmbox")))
+        pairs = flag_pairs(appserver.server_flags(self.ctx(model_provider="my-gateway")))
         self.assertEqual(pairs, {"features.default_mode_request_user_input": "true", "features.memories": "false",
                                  "memories.generate_memories": "false", "memories.use_memories": "false"})
 
