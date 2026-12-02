@@ -105,7 +105,10 @@
 .cv .cfg-btn{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;padding:3px 8px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--t3);font-size:12px;cursor:pointer}
 .cv .cfg-btn:hover,.cv .cfg-btn.on{border-color:var(--line2);background:var(--s2);color:var(--t1)}
 .cv .cfg-btn svg{width:14px;height:14px;flex:none}
-.cv .cfg-tx{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv .cfg-tx{display:flex;min-width:0;overflow:hidden;white-space:nowrap}
+/* 放不下时先截前一段（主目录 x / 仓库 a、b），Harness 和模型名那段留全；只有它自己都放不下才截它（T1156） */
+.cv .cfg-where{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.cv .cfg-eng{flex:0 0 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .cv .cfg-pop{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:30;max-height:min(70vh,620px);overflow-y:auto;border-radius:12px;border:1px solid var(--line2);background:var(--s1);box-shadow:0 18px 48px -12px rgba(0,0,0,.55);padding:10px 14px 0}
 .cv .cfg-head{display:flex;align-items:baseline;gap:10px;padding:0 0 6px;font-size:13px;color:var(--t1)}
 .cv .cfg-head .t3{font-size:12px}
@@ -126,6 +129,24 @@
   .cv .cfg-foot{flex-wrap:wrap}
   .cv .cfg-note{flex:1 1 100%}
 }
+/* 手机（输入区底座里）：换配置是贴底的整宽抽屉，后面一层遮罩，和设置里选模型的弹层（.st-popx）同一个样子（T1156）。
+   原来按配置栏那一格的框定位，只有屏宽的 2/3，选项被截成“A…”“Antigr…”；格子一行一项见 settings.css 的窄容器那条 */
+.cv .cfg-scrim{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.45);animation:cv-fade-in .18s ease both}
+.cv.light .cfg-scrim{background:rgba(15,18,30,.28)}
+@keyframes cfg-sheet-in{from{transform:translateY(24px);opacity:0}to{transform:none;opacity:1}}
+.cv .cfg-pop.sheet{position:fixed;left:0;right:0;bottom:0;z-index:61;width:auto;max-width:560px;margin:0 auto;max-height:86vh;max-height:86dvh;overscroll-behavior:contain;
+  border-width:1px 0 0;border-radius:16px 16px 0 0;padding:16px 16px 0;box-shadow:0 -18px 48px -12px rgba(0,0,0,.5);animation:cfg-sheet-in .2s var(--ease) both}
+.cv.light .cfg-pop.sheet{box-shadow:0 -12px 40px -12px rgba(20,25,45,.28)}
+@media (min-width:560px){.cv .cfg-pop.sheet{border-width:1px 1px 0}}
+.cv .cfg-pop.sheet .cfg-head{padding:0 2px 12px;font-size:16px}
+.cv .cfg-pop.sheet .cfg-head .t3{font-size:12.5px}
+.cv .cfg-pop.sheet .st-gr.cfg{gap:8px;padding-top:0}
+.cv .cfg-pop.sheet .st-gr.cfg>.st-cell{min-height:46px;padding:0 4px 0 12px;border-radius:10px}
+.cv .cfg-pop.sheet .st-gr.cfg>.st-cell .lx-l{font-size:13px}
+.cv .cfg-pop.sheet .st-gr.cfg>.st-cell .st-sel,.cv .cfg-pop.sheet .st-gr.cfg>.st-cell .st-one{height:44px;line-height:44px;font-size:16px}
+.cv .cfg-pop.sheet .cfg-foot{margin-top:4px;padding:10px 0 calc(12px + env(safe-area-inset-bottom));gap:10px}
+.cv .cfg-pop.sheet .cfg-note{font-size:12.5px}
+.cv .cfg-pop.sheet .cfg-foot .btn{flex:1 1 0;justify-content:center;height:42px;font-size:14px;border-radius:10px}
 
 /* 勾选清单：只画勾选框，不再画圆点 */
 .cv .mdsaid li.task-list-item{list-style:none}

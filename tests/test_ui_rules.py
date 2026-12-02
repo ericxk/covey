@@ -1048,6 +1048,15 @@ class PhoneNavTest(unittest.TestCase):
         self.assertIn('<div className="st-scrim" aria-hidden="true" onClick={() => setOpen(false)} />', tsx)
         self.assertIn(".cv.m .st-popx{left:0;right:0;bottom:0;", self.read("mobile.css"))
 
+    def test_the_switch_is_a_bottom_sheet(self):
+        # T1156: on a phone, 换配置 opens at the bottom over a scrim, as wide as the screen, a row a field (it was as wide as the
+        # config bar beside 请人一起看, two fields a row cut to "A…", "Antigr…")
+        bar = self.read("ConfigBar.tsx")
+        self.assertIn("wrap.current?.closest('.mdock')", bar)
+        self.assertIn('<div className="cfg-scrim" aria-hidden="true"', bar)
+        self.assertIn(".cv .cfg-pop.sheet{position:fixed;left:0;right:0;bottom:0;", self.read("composer.css"))
+        self.assertIn("@container (max-width:519px){\n  .cv .st-gr.cfg{grid-template-columns:minmax(0,1fr)}", self.read("settings.css"))
+
     def test_the_composer_is_one_dock(self):
         self.assertIn('<div className="mdock">', self.read("Composer.tsx"))
         self.assertIn(".cv .mdock{flex:none;display:flex;flex-direction:column;min-width:0;padding-top:8px;border-top:1px solid var(--line)}",

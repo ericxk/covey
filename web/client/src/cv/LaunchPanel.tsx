@@ -98,7 +98,7 @@ export const LaunchPanel: React.FC<{ box: PanelBox; className?: string; foot?: R
 export const LaunchLine: React.FC<{ box: LaunchBox }> = ({ box }) => {
   const fresh: boolean = box.mode === 'new';
   return (
-    <div className="lx-line">
+    <div className={`lx-line${fresh && box.open ? ' open' : ''}`}>
       <div className="lx-switch" role="radiogroup" aria-label="这句话交给谁">
         <button type="button" role="radio" aria-checked={!fresh} className={fresh ? '' : 'on'} onClick={() => box.setMode('butler')}>交给管家</button>
         <button type="button" role="radio" aria-checked={fresh} className={fresh ? 'on' : ''} onClick={() => box.setMode('new')}>开新话题</button>

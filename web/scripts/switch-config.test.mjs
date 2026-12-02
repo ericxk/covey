@@ -91,3 +91,26 @@ test('输入框跑出视口时面板不跟着跑出去：上沿按视口夹住�
   assert.equal(P.popPlace({ top: -40, left: 0, width: 300 }, 800).bottom, 808);
   assert.equal(P.popPlace({ top: 1200, left: 0, width: 300 }, 800).bottom, 8);
 });
+
+// T1156：手机上（输入区底座 .mdock 里）换配置是贴底的整宽抽屉加遮罩，格子一行一项。原来按配置栏那一格的框定位，
+// 让出「请人一起看」后只有屏宽的 2/3，两列格子里 Harness、供应商、思考预算被截成“A…”“Antigr…”“x…”
+test('手机上换配置是整宽贴底的抽屉，窄容器里格子一行一项，配置栏不压住「请人一起看」', async () => {
+  const { readFileSync } = await import('node:fs');
+  const cv = new URL('../client/src/cv/', import.meta.url);
+  const read = (f) => readFileSync(new URL(f, cv), 'utf8');
+  const bar = read('ConfigBar.tsx');
+  assert.match(bar, /wrap\.current\?\.closest\('\.mdock'\)/u, '在底座里就是抽屉');
+  assert.match(bar, /className="cfg-scrim"/u);
+  assert.match(bar, /cfg-pop\$\{sheet \? ' sheet'/u);
+  assert.doesNotMatch(bar, /closest<HTMLElement>\('[^']*\.mdock-row/u, '不再按配置栏那一格（让出「请人一起看」后的宽）定位');
+  assert.match(bar, /className="cfg-where"[\s\S]*className="cfg-eng"/u, '放不下先截“在哪”，模型名留全');
+  const composer = read('composer.css');
+  assert.match(composer, /\.cv \.cfg-pop\.sheet\{position:fixed;left:0;right:0;bottom:0;/u);
+  assert.match(composer, /\.cv \.cfg-pop\.sheet \.st-gr\.cfg>\.st-cell \.st-sel,[^{]*\{height:44px;line-height:44px;font-size:16px\}/u);
+  const settings = read('settings.css');
+  assert.match(settings, /@container \(max-width:519px\)\{\s*\.cv \.st-gr\.cfg\{grid-template-columns:minmax\(0,1fr\)\}/u);
+  const mobile = read('mobile.css');
+  // 只认 .mcfg 的直接子元素：抽屉里的格子组也叫 .st-gr.cfg，写成后代选择器会把它改成 flex、四格挤成一行
+  assert.match(mobile, /\.cv \.mdock \.mcfg>\.cfg\{display:flex;min-width:0\}/u);
+  assert.doesNotMatch(mobile, /\.mcfg \.cfg\{/u);
+});

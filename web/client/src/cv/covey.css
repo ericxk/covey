@@ -519,6 +519,8 @@ a{color:inherit;text-decoration:none}
 .cv .mdans th{color:var(--t2)}
 .cv .mdans code::before,.cv .mdans code::after{content:none!important}
 .cv .mdans code{color:var(--accent-t)}
+/* 行内代码折到下一行时（手机上长路径、长命令常见），每一段各自带圆角和左右内边距，不再一段缺右边、一段缺左边像被切开（T1156） */
+.cv .mdans :not(pre)>code{-webkit-box-decoration-break:clone;box-decoration-break:clone}
 .cv .gn .h .rt,.cv .gn .f .mono{white-space:nowrap}
 @media (max-width:1023px){.cv .gn .f .mono{display:none}.cv .gn .h b{font-size:12px}}
 .cv .btn,.cv .btn.sm{white-space:nowrap;flex:none}

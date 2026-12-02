@@ -37,6 +37,9 @@
   .cv .lx-panel{width:calc(100% - 20px);margin:0 10px 6px;max-height:52vh;overflow-y:auto}
   .cv .lx-panel.flat{width:100%;margin:0;max-height:none;overflow:visible}
   .cv .lx-line{padding:0 12px 6px}
+  /* 小标签一行横着滑：右缘渐隐，看得出后面还有；面板展开时各项都在面板里写全了，不再重复画一排被「收起」截掉的小标签（T1156） */
+  .cv .lx-tags{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 20px),transparent)}
+  .cv .lx-line.open .lx-tags{visibility:hidden}
   .cv .lx-hint{padding:0 14px 6px}
   .cv .lx-page-in{width:calc(100% - 24px);padding:16px 0 90px}
   .cv .lx-bar{flex-wrap:wrap}

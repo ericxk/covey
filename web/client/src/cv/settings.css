@@ -167,6 +167,12 @@
   .cv .st-gr.cfg>.st-cell:has(.st-opts.long){grid-column:auto}
   .cv .st-gr.cfg>.st-cell.x2,.cv .st-gr.cfg>.st-cell.wd:has(.st-opts.long){grid-column:span 2}
 }
+/* 窄容器（手机上的换配置抽屉、大厅开新话题的面板、设置里的格子，不到 520px）：一行一项，标签一列对齐、选项占满剩下的宽。
+   两列时每格不到 180px，标签再占去 50px，Harness、供应商、思考预算的值被截成“A…”“Antigr…”“x…”（T1156） */
+@container (max-width:519px){
+  .cv .st-gr.cfg{grid-template-columns:minmax(0,1fr)}
+  .cv .st-gr.cfg>.st-cell{grid-template-columns:4.6em minmax(0,1fr)}
+}
 @media (max-width:767px){
   .cv .st-gr.cfg>.st-cell{min-height:38px}
   .cv .st-gr.cfg>.st-cell .st-sel,.cv .st-gr.cfg>.st-cell .st-one{height:36px;line-height:36px;font-size:14px}

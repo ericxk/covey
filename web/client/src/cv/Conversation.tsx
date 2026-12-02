@@ -942,7 +942,9 @@ export const Conversation: React.FC<{
       const t: RoomTurn | undefined = roomTurns.find((x: RoomTurn) => x.key === host.getAttribute('data-room-key'));
       if (!t) return;
       const r: DOMRect = s.getRangeAt(0).getBoundingClientRect();
-      setSel({ x: r.left + r.width / 2, y: r.top - 6, turn: t, text: words });
+      // 按钮约 96px 宽、居中在选区上方：选区贴着屏幕左右边或顶上时收进来，不被视口裁掉一半（手机上常见，T1156）
+      const x: number = Math.min(Math.max(r.left + r.width / 2, 56), window.innerWidth - 56);
+      setSel({ x, y: Math.max(r.top - 6, 40), turn: t, text: words });
     }, 0);
   };
   const turnTopic = (key: string): SnapshotTopic | undefined => snap?.topics.find((x: SnapshotTopic) => x.key === key);

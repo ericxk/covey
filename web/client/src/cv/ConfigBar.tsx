@@ -81,15 +81,22 @@ export const ConfigBar: React.FC<{ topic: SnapshotTopic | undefined; workspace: 
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live, asked, topic?.key, loc.key]);
-  // 面板放在哪（T789）：按输入框（手机是配置栏那一行 .mcfg）的框固定定位，不受对话区 overflow 裁切；输入框长高、窗口变、滚动时重算
+  // 面板放在哪（T789）：电脑上按输入框的框固定定位，不受对话区 overflow 裁切；输入框长高、窗口变、滚动时重算。
+  // 手机（输入区底座 .mdock 里）是贴底的整宽抽屉加一层遮罩（T1156）：原来按 .mcfg 的框算，只有配置栏那么宽（让出「请人一起看」后约屏宽的 2/3），
+  // 两列的格子里 Harness、供应商、思考预算被截成“A…”“Antigr…”“x…”
   const [place, setPlace] = useState<PopPlace | null>(null);
+  const [sheet, setSheet] = useState<boolean>(false);
   useLayoutEffect(() => {
     if (!open) {
       setPlace(null);
+      setSheet(false);
       return undefined;
     }
-    // 手机上配置栏和「请人一起看」并成一行（.mdock-row，T1022）时按整行算，面板照旧和输入框一样宽
-    const host: HTMLElement | null = wrap.current?.closest<HTMLElement>('.composer, .mdock-row, .mcfg') ?? null;
+    if (wrap.current?.closest('.mdock')) {
+      setSheet(true);
+      return undefined;
+    }
+    const host: HTMLElement | null = wrap.current?.closest<HTMLElement>('.composer, .mcfg') ?? null;
     if (!host) return undefined;
     const gap: number = host.classList.contains('composer') ? POP_GAP : 6;
     const fit = (): void => {
@@ -126,10 +133,9 @@ export const ConfigBar: React.FC<{ topic: SnapshotTopic | undefined; workspace: 
 
   const model: LaunchModel | undefined = all && config ? all.models.find((m: LaunchModel) => m.key === config.model) : undefined;
   // 话题用到了仓库（新 Covey 在后台记下的，只读）时写“仓库 a、b”；还没用到：新 Covey（没有 workspaces）写“主目录 x”，旧 Covey 照旧写工作区
-  const label: string = [
-    repoLabel(topic?.repos) || ((config?.workspace ?? workspace) ? `${all && isRepoMode(all) ? '主目录' : '工作区'} ${config?.workspace ?? workspace}` : ''),
-    model ? `${model.harness_title} · ${topic?.model_name || model.label}` : engineText(topic),
-  ].filter(Boolean).join(' · ');
+  const where: string = repoLabel(topic?.repos) || ((config?.workspace ?? workspace) ? `${all && isRepoMode(all) ? '主目录' : '工作区'} ${config?.workspace ?? workspace}` : '');
+  const engine: string = model ? `${model.harness_title} · ${topic?.model_name || model.label}` : engineText(topic);
+  const label: string = [where, engine].filter(Boolean).join(' · ');
   if (!all || !data || !config || !base) return <span className="t3 cfg-ro" style={{ fontSize: 12 }}>{label}</span>;
 
   const cur: SwitchSel = sel ?? base;
@@ -207,15 +213,20 @@ export const ConfigBar: React.FC<{ topic: SnapshotTopic | undefined; workspace: 
   return (
     <span className="cfg" ref={wrap}>
       <button type="button" className={`cfg-btn${open ? ' on' : ''}`} onClick={toggle} aria-expanded={open} title={lead ? '更换负责人配置' : '更换话题配置'} data-testid="config-bar">
-        <span className="cfg-tx">{label}</span>
+        {/* 两段（T1156）：放不下时先截“主目录 x / 仓库 a、b”，Harness 和模型名留全（手机上原来截成“… Gemini 4 Ne…”） */}
+        <span className="cfg-tx" title={label}>
+          {where && engine ? <span className="cfg-where">{where} · </span> : null}
+          <span className="cfg-eng">{engine || where}</span>
+        </span>
         {open ? <ChevronUp /> : <ChevronDown />}
       </button>
+      {open && sheet ? <div className="cfg-scrim" aria-hidden="true" onClick={() => phase !== 'sending' && setOpen(false)} /> : null}
       {open ? (
         <div
-          className={`cfg-pop${place ? ' fixed' : ''}`}
+          className={`cfg-pop${sheet ? ' sheet' : place ? ' fixed' : ''}`}
           role="dialog"
           aria-label={forModel ? '换个模型' : lead ? '换负责人的配置' : '换配置'}
-          style={place ? ({ left: place.left, width: place.width, bottom: place.bottom, '--room': `${place.room}px` } as React.CSSProperties) : undefined}
+          style={!sheet && place ? ({ left: place.left, width: place.width, bottom: place.bottom, '--room': `${place.room}px` } as React.CSSProperties) : undefined}
         >
           <div className="cfg-head">
             <b>{forModel ? (lead ? '给负责人换个模型' : '换个模型') : lead ? '换负责人的配置' : '换配置'}</b>

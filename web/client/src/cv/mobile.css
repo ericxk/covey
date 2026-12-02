@@ -4,9 +4,18 @@
 .cv .mdock{flex:none;display:flex;flex-direction:column;min-width:0;padding-top:8px;border-top:1px solid var(--line)}
 .cv .lx-newbox .mdock{padding-top:0;border-top:0}
 .cv .mdock .mcomp{margin-top:2px}
-.cv .mdock-row{display:flex;align-items:center;gap:8px;min-width:0;margin:0 10px 4px}
+.cv .mdock-row{display:flex;align-items:center;gap:8px;min-width:0;margin:0 12px 6px}
 .cv .mdock-row .mcfg{flex:1;min-width:0;margin:0}
 .cv .mdock-row .mcroute{flex:none;padding:0}
+/* 配置栏和「请人一起看」是同一行的两颗胶囊（T1156）：一样高、一样圆，配置栏一直带底和边（看得出能点），字长了在胶囊里截断；
+   原来配置栏只是一行灰字、点开才有边，「请人一起看」22px 高的虚线框贴在它右边，两者高低不一、挤在一起 */
+.cv .mdock>.mcfg{margin:0 12px 6px}
+.cv .mdock .mcfg>.cfg{display:flex;min-width:0}
+.cv .mdock .mcfg .cfg-btn{height:30px;padding:0 10px 0 12px;gap:6px;border-color:var(--line2);border-radius:15px;background:var(--s2);color:var(--t2);font-size:12.5px}
+.cv .mdock .mcfg .cfg-btn.on{border-color:var(--a1);color:var(--t1)}
+.cv .mdock .mcfg .cfg-ro{display:block;line-height:30px;padding:0 4px}
+.cv .mdock .rm-invite{height:30px;padding:0 12px;gap:5px;border-radius:15px;font-size:12.5px;white-space:nowrap}
+.cv .mdock .rm-invite svg{width:14px;height:14px}
 
 /* 2. 手机页头的胶囊：「成员」只留图标和人数，标题和副标题多让出地方 */
 .cv.m .mm-lbl{display:none}
