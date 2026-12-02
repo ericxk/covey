@@ -9,7 +9,6 @@ import type {
   MemoryEntry,
   MemoryGlobalData,
   MemoryIndex,
-  MemoryKind,
   MemoryLogItem,
   MemoryProjectData,
   MemoryReviewItem,
@@ -73,6 +72,7 @@ import {
 import { mmdd } from './memoryShared';
 import { displayText } from './memoryCanvas';
 import './memorycenter.css';
+import { Counter } from './ui';
 
 /* 记忆（数据约定 v45），设置左侧目录里「工作空间」下面的一类（/settings/memory），由 Settings.tsx 把 MemoryPane 嵌在右边，不另画页头。
    页上从上到下：一句说明（这台机器的环境在「工作空间」的 AGENTS.md，专项的记忆在专项页）、搜索框、「＋ 记一条」和保存状态条、待审核块（有才画：
@@ -110,7 +110,6 @@ export interface Ctx {
 }
 
 /* ---------- 零件 ---------- */
-const Counter: React.FC<{ n: number; max: number }> = ({ n, max }) => <span className={`mc-count${n > max ? ' over' : ''}`}>{n}/{max}</span>;
 
 export const ReceiptLine: React.FC<{ r?: Receipt }> = ({ r }) => {
   if (!r) return null;
@@ -157,6 +156,22 @@ export const EntryRow: React.FC<{ e: MemoryEntry; ctx: Ctx; meta?: string; shelf
         </div>
       ) : null}
       <ReceiptLine r={r} />
+    </li>
+  );
+};
+
+/** 搜索结果的一行（记忆中心和专项页「记忆」共用，T1171 合并）：决定和收起的画成条目行，在用的点了回到画布上那一条（locate）；
+ *  withCode：标题表里的命中（还没取到条目的）后面带短码（记忆中心带，专项页不带） */
+export const hitRowOf = (ctx: Ctx, locate: (h: SearchHit) => void, withCode: boolean) => (h: SearchHit): React.ReactNode => {
+  if (h.entry && (h.entry.kind === 'decision' || h.entry.status !== 'active')) {
+    return <EntryRow key={h.key} e={h.entry} ctx={ctx} meta={h.line} shelf={h.entry.kind !== 'decision'} />;
+  }
+  return (
+    <li key={h.key} className="mc-row">
+      <button type="button" className="mc-main" onClick={() => locate(h)} data-testid="memory-hit">
+        <span className="mc-t1"><span className="mc-title wrap">{h.entry ? displayText(h.entry) : h.title}</span></span>
+        <span className="mc-meta">{h.line}{withCode ? (h.entry ? '' : ` · ${h.code}`) : null}</span>
+      </button>
     </li>
   );
 };
@@ -516,19 +531,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; sub?: string }> = ({ i
       if (!canvas.current?.reveal(h.code)) toast('未在当前列表找到该条目（可能已收起或删除）');
     });
   };
-  const hitRow = (h: SearchHit): React.ReactNode => {
-    if (h.entry && (h.entry.kind === 'decision' || h.entry.status !== 'active')) {
-      return <EntryRow key={h.key} e={h.entry} ctx={ctx} meta={h.line} shelf={h.entry.kind !== 'decision'} />;
-    }
-    return (
-      <li key={h.key} className="mc-row">
-        <button type="button" className="mc-main" onClick={() => locateHit(h)} data-testid="memory-hit">
-          <span className="mc-t1"><span className="mc-title wrap">{h.entry ? displayText(h.entry) : h.title}</span></span>
-          <span className="mc-meta">{h.line}{h.entry ? '' : ` · ${h.code}`}</span>
-        </button>
-      </li>
-    );
-  };
+  const hitRow = hitRowOf(ctx, locateHit, true);
   const searching: boolean = !!q || !!asDecision;
   // 待审核：常用路径建议和 AGENTS.md 建议归「工作空间」（Covey 分了才不画，v53 起；旧 Covey 照旧画在这里），这里的数也不算它们
   const split: boolean = PD.splitsWorkspace(index.counts);

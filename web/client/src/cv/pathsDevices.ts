@@ -3,6 +3,7 @@
 // 以前「路径与设备」是「记忆」下面的一段（/settings/memory/paths，T985），已经发出去的卡片、答案卡上还是它，永久跳过来。
 // 不碰 DOM、只引类型：测试直接导入（scripts/paths-devices.test.mjs）。数据还是设置条目里的 repos、nodes、home，一个字段都没加。
 import type { MemoryCounts, SettingsData, SettingsDeviceRow, SettingsNodesPage, SettingsRepoItem, SettingsReposPage, SettingsTab } from '@shared/api.interface';
+import { kindOf, tailText, type RepoKind } from './reposPage';
 
 /** 「记忆」和「工作空间」的地址：设置页的两类 */
 export const MEMORY_TO = '/settings/memory';
@@ -89,11 +90,6 @@ export const pathHref = (name: string): string => `${WORKSPACE_TO}?path=${encode
 export const deviceHref = (alias: string): string => `${WORKSPACE_TO}?device=${encodeURIComponent(alias)}`;
 export const atHref = (at: string): string => `${WORKSPACE_TO}?at=${encodeURIComponent(at)}`;
 
-/** …/tail；空的不写 */
-export function tailText(tail: string | undefined): string {
-  const t: string = (tail ?? '').trim().replace(/^(?:…|\.\.\.)?\/*/u, '');
-  return t ? `…/${t}` : '';
-}
 /** 段顶那一行：主目录 …/xx（没推主目录是空串） */
 export const homeLine = (p: Pick<SettingsReposPage, 'home'> | null | undefined): string => tailText(p?.home?.tail);
 
@@ -115,9 +111,6 @@ export const canAddDevice = (p: SettingsNodesPage | null | undefined): boolean =
 /** 加不了时那一行说明 */
 export const NO_DEVICES = '尚未开启多设备功能，请在服务端启用后重试。';
 
-/* ---------- 常用路径 ---------- */
-export type RepoKind = NonNullable<SettingsRepoItem['kind']>;
-export const kindOf = (it: Pick<SettingsRepoItem, 'kind'>): RepoKind => (it.kind === 'dir' ? 'dir' : 'git');
 export const KIND_WORD: Record<RepoKind, string> = { git: '仓库', dir: '目录' };
 /** 状态的叫法：可用、只读、已冻结 */
 export const STATUS_WORD: Record<SettingsRepoItem['status'], string> = { active: '可用', readonly: '只读', frozen: '已冻结' };

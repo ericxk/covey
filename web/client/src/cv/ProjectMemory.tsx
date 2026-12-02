@@ -5,10 +5,10 @@ import { Plus, Search } from 'lucide-react';
 import type { MemoryEntry, MemoryGlobalData, MemoryIndex, MemoryProjectData, SnapshotProject } from '@shared/api.interface';
 import { useMemoryIndex, useMemoryKeys, useMemoryMode, useSnapshot } from '@client/src/hooks/use-workbench';
 import { MemoryCanvas, type CanvasHandle, type SaveState } from './MemoryCanvas';
-import { EntryRow, ReviewBlock, SaveBar, useMemoryActions, type Ctx } from './MemoryCenter';
+import { ReviewBlock, SaveBar, useMemoryActions, type Ctx, hitRowOf } from './MemoryCenter';
 import { decisionsOf, decisionWords, poolOf, reviewOf, searchMemory, splitHits, type KeyRev, type Pool, type SearchHit } from './memoryCenter';
 import { mmdd } from './memoryShared';
-import { displayText, inScope, type CanvasScope } from './memoryCanvas';
+import { inScope, type CanvasScope } from './memoryCanvas';
 import './memorycenter.css';
 
 /* 专项页的「记忆」页签（B3，/projects/<专项>/memory）：页首一句说明、搜索框（只搜这个专项）、「＋ 记一条」和保存状态、这个专项的待审核
@@ -126,19 +126,7 @@ const Body: React.FC<{ p: SnapshotProject; index: MemoryIndex }> = ({ p, index }
       if (!canvas.current?.reveal(h.code)) toast('这一条不在画布上（可能刚收起或删掉了）');
     });
   };
-  const hitRow = (h: SearchHit): React.ReactNode => {
-    if (h.entry && (h.entry.kind === 'decision' || h.entry.status !== 'active')) {
-      return <EntryRow key={h.key} e={h.entry} ctx={ctx} meta={h.line} shelf={h.entry.kind !== 'decision'} />;
-    }
-    return (
-      <li key={h.key} className="mc-row">
-        <button type="button" className="mc-main" onClick={() => locateHit(h)} data-testid="memory-hit">
-          <span className="mc-t1"><span className="mc-title wrap">{h.entry ? displayText(h.entry) : h.title}</span></span>
-          <span className="mc-meta">{h.line}</span>
-        </button>
-      </li>
-    );
-  };
+  const hitRow = hitRowOf(ctx, locateHit, false);
   const empty: boolean = !mine.some((e) => e.status === 'active') && !review.length;
 
   return (

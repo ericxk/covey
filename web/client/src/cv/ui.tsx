@@ -169,3 +169,6 @@ export const Avatar: React.FC<{ size?: number }> = ({ size }) => {
     </span>
   );
 };
+
+/** 字数计数：超了变红（记忆中心和周期任务的表单共用，T1171 合并） */
+export const Counter: React.FC<{ n: number; max: number }> = ({ n, max }) => <span className={`mc-count${n > max ? ' over' : ''}`}>{n}/{max}</span>;

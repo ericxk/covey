@@ -61,8 +61,8 @@ export function tabsWithRepos(tabs: SettingsTab[], data: Pick<SettingsData, 'rep
   return tabs.map((t) => (t.key === 'workspace' ? { ...REPOS_TAB } : t));
 }
 
-/** …/tail：tail 已经是尾部几段；空的不写 */
-export function tailText(tail: string): string {
+/** …/tail：tail 已经是尾部几段；空的不写（路径与设备 pathsDevices.ts 也用它，T1171 合并） */
+export function tailText(tail: string | undefined): string {
   const t: string = (tail ?? '').trim().replace(/^(?:…|\.\.\.)?\/*/u, '');
   return t ? `…/${t}` : '';
 }

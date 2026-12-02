@@ -28,6 +28,7 @@
 import { clear as idbClear, createStore, del as idbDel, get as idbGet, keys as idbKeys, set as idbSet, type UseStore } from 'idb-keyval';
 import type { QuestionView, RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
 import type { TurnsWire } from '@client/src/api/workbench';
+import { browserStore } from '@client/src/lib/browserStore';
 
 export const SNAP_VERSION = 1;
 export const SNAP_MAX_BYTES = 200 * 1024;
@@ -161,14 +162,6 @@ export function fit(
 }
 
 /* -- 存取 ------------------------------------------------------------------------------------------ */
-
-const browserStore = (): Store | null => {
-  try {
-    return typeof window === 'undefined' ? null : window.localStorage;
-  } catch {
-    return null;
-  }
-};
 
 /** 删掉所有快照键（和身份指针）；keep 是要留的键 */
 export function clearAll(store: Store | null = browserStore(), keep = ''): void {

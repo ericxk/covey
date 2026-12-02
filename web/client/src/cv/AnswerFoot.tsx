@@ -10,34 +10,9 @@ import { fmtDur, fmtTok } from './format';
 import { criteriaSummary, deliveryBits } from './v34';
 import './v34.css';
 import './launch.css';
+import { copyText } from '@client/src/lib/clipboard';
 
 /* 回答下面的输入、输出两行和「复制」（T645）：话题页、大厅的回答和大厅里展开的话题结论（回带）共用，和飞书答案卡、回带卡一样 */
-
-/** 复制一段字：先用剪贴板接口，嵌在飞书里拿不到时退回选中再复制 */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // 落到下面的老办法
-  }
-  try {
-    const area: HTMLTextAreaElement = document.createElement('textarea');
-    area.value = text;
-    area.setAttribute('readonly', '');
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    document.body.appendChild(area);
-    area.select();
-    const ok: boolean = document.execCommand('copy');
-    area.remove();
-    return ok;
-  } catch {
-    return false;
-  }
-}
 
 /** 回答下面一行的“输入”：Harness ｜ 供应商 ｜ 模型 ｜ 思考 ｜ 工作区（v27 ran_with，没有的不写） */
 export function inputBits(r: TurnRanWith | undefined): string[] {
@@ -114,7 +89,7 @@ export const AnswerFoot: React.FC<{
     </>
   ) : null;
   const copy = (): void => {
-    void copyText(what?.text ?? turn.body).then((ok: boolean) => {
+    void copyText(what?.text ?? turn.body, { readonly: true }).then((ok: boolean) => {
       if (!ok) {
         toast.error('没复制上，请手动选中');
         return;

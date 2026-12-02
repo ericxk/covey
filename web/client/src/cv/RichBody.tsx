@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Check, Copy, Info, Lightbulb, MessageSquareWarning, OctagonAlert, TriangleAlert } from 'lucide-react';
 import { DETAILS_WORD, TONE_WORDS, hasRich, richBlocks, type RichBlock, type Tone } from './richBlocks';
 import './rich.css';
+import { copyText } from '@client/src/lib/clipboard';
 
 /**
  * 富文本块的样子（covey docs/ui.md 富文本块，T943）。切块在 richBlocks.ts（和 Bridge 一样的规则），这里只画：
@@ -160,30 +161,6 @@ function useLit(lang: string, code: string): HastNode | null {
     };
   }, [key, lang, code, skip]);
   return made && made.key === key && !skip ? made.tree : lit.get(key) ?? null;
-}
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // 落到下面的老办法
-  }
-  try {
-    const area: HTMLTextAreaElement = document.createElement('textarea');
-    area.value = text;
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    document.body.appendChild(area);
-    area.select();
-    const ok: boolean = document.execCommand('copy');
-    area.remove();
-    return ok;
-  } catch {
-    return false;
-  }
 }
 
 /** 复制按钮：点了说“已复制”两秒 */

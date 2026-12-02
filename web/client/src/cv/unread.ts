@@ -1,3 +1,4 @@
+import { browserStore } from '@client/src/lib/browserStore';
 /**
  * 大厅的未读位置（T992，学 Collie）：已读位置只记在这台浏览器里（localStorage 的 covey.room.read），不告诉 Covey。
  *
@@ -120,14 +121,6 @@ export function parseMark(raw: string | null | undefined): ReadMark | null {
     return null;
   }
 }
-
-const browserStore = (): Store | null => {
-  try {
-    return typeof window === 'undefined' ? null : window.localStorage;
-  } catch {
-    return null;
-  }
-};
 
 export function loadMark(store: Store | null = browserStore()): ReadMark | null {
   try {

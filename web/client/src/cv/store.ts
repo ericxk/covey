@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { dropLegacy, pref, setPref } from './lib';
+import { createSubscribers } from '@client/src/lib/subscribers';
 
 /** 界面小状态：主题、侧栏收起。主题和收起记在本地。手机没有侧栏抽屉（T1022：导航只在底部标签栏，「话题」是一整页） */
 interface UiState {
@@ -7,14 +8,10 @@ interface UiState {
   collapsed: boolean;
 }
 let state: UiState = { light: pref('theme', 'dark') === 'light', collapsed: pref('collapsed', '0') === '1' };
-const listeners = new Set<() => void>();
+const { subscribe, emit } = createSubscribers();
 const set = (p: Partial<UiState>): void => {
   state = { ...state, ...p };
-  listeners.forEach((l: () => void) => l());
-};
-const subscribe = (cb: () => void): (() => void) => {
-  listeners.add(cb);
-  return () => listeners.delete(cb);
+  emit();
 };
 export const useUi = (): UiState => useSyncExternalStore(subscribe, () => state);
 /** 不订阅地读一次（外壳画 className 时用：换主题不让整个外壳重画，T1081 二期） */

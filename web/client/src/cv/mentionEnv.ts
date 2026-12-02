@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from 'react';
 import type { MentionInfo } from './collab';
 import type { MentionAttrs } from './mention';
+import { createSubscribers } from '@client/src/lib/subscribers';
 
 /** 输入框外面告诉胶囊的：每位现在是什么样、谁是汇总方、点胶囊菜单能做什么 */
 export interface Env {
@@ -17,18 +18,14 @@ export interface Env {
 
 const NONE: Env = { info: new Map(), summarizer: null, canSet: false, setIntegrator: () => undefined, remove: () => undefined };
 let env: Env = NONE;
-const subs = new Set<() => void>();
-const subscribe = (fn: () => void): (() => void) => {
-  subs.add(fn);
-  return () => subs.delete(fn);
-};
+const { subscribe, emit } = createSubscribers();
 
 /** 换一份环境（只在有变化时通知，免得每次重画都重画所有胶囊） */
 export function setMentionEnv(next: Env): void {
   if (env.info === next.info && env.summarizer === next.summarizer && env.canSet === next.canSet
     && env.setIntegrator === next.setIntegrator && env.remove === next.remove) return;
   env = next;
-  subs.forEach((f: () => void) => f());
+  emit();
 }
 export const clearMentionEnv = (): void => setMentionEnv(NONE);
 export const useEnv = (): Env => useSyncExternalStore(subscribe, () => env, () => NONE);

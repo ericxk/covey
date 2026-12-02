@@ -5,7 +5,7 @@ import type { ScheduleItem, ScheduleLimits, ScheduleRule, ScheduleRun, Schedules
 import { newOpId, useSchedules, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { Head } from './Shell';
 import { useOutboxOp, type OpResult, type OutboxOp } from './sendOp';
-import { Pill, useTick } from './ui';
+import { Pill, useTick, Counter } from './ui';
 import { canDo } from './v34';
 import {
   EVERY_WORDS,
@@ -36,7 +36,6 @@ const DAYS = [1, 2, 3, 4, 5, 6, 7];
 const DAY_WORD = '一二三四五六日';
 const chars = (s: string): number => Array.from(s.trim()).length;
 
-const Counter: React.FC<{ n: number; max: number }> = ({ n, max }) => <span className={`mc-count${n > max ? ' over' : ''}`}>{n}/{max}</span>;
 
 /** 一个操作的那句话（发送中、等 Covey、回执原文、没办成：原因） */
 const OpLine: React.FC<{ op: OutboxOp }> = ({ op }) => {

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { createSubscribers } from '@client/src/lib/subscribers';
 
 /** 每个对话在页面里的小状态：滚动位置、草稿、刚发出还没回来的话。切换对话不丢；草稿另存进 localStorage。 */
 
@@ -54,29 +55,26 @@ export interface LocalImage {
 }
 const NO_LOCAL: LocalImage[] = [];
 const locals = new Map<string, LocalImage[]>();
-const localListeners = new Set<() => void>();
+const localListeners = createSubscribers();
 export const localImagesOf = (files: PendingFile[] | undefined): LocalImage[] =>
   (files ?? []).filter((f: PendingFile) => !!f.src).map((f: PendingFile) => ({ id: '', kind: 'sent' as const, src: f.src as string, w: f.w, h: f.h }));
 export function keepLocalImages(turnKey: string, imgs: LocalImage[]): void {
   if (!imgs.length || locals.get(turnKey) === imgs) return;
   locals.set(turnKey, imgs);
   if (locals.size > 60) locals.delete(locals.keys().next().value as string);
-  localListeners.forEach((l: () => void) => l());
+  localListeners.emit();
 }
 export function useLocalImages(turnKey: string): LocalImage[] {
   return useSyncExternalStore(
-    (cb: () => void) => {
-      localListeners.add(cb);
-      return () => localListeners.delete(cb);
-    },
+    (cb: () => void) => localListeners.subscribe(cb),
     () => locals.get(turnKey) ?? NO_LOCAL,
   );
 }
 
 const EMPTY: Pending[] = [];
 const pending = new Map<string, Pending[]>();
-const listeners = new Set<() => void>();
-const emit = (): void => listeners.forEach((l: () => void) => l());
+const listeners = createSubscribers();
+const emit = (): void => listeners.emit();
 
 export function addPending(key: string, p: Pending): void {
   pending.set(key, [...(pending.get(key) ?? EMPTY), p]);
@@ -100,10 +98,7 @@ export function removePending(key: string, ids: string[]): void {
 
 export function usePending(key: string): Pending[] {
   return useSyncExternalStore(
-    (cb: () => void) => {
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
+    (cb: () => void) => listeners.subscribe(cb),
     () => pending.get(key) ?? EMPTY,
   );
 }

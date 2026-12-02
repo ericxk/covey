@@ -8,10 +8,11 @@
  */
 import { useSyncExternalStore } from 'react';
 import { WEB_BUILD_HEADER, WEB_BUILD_META, behind, buildOf } from '@shared/webBuild';
+import { createSubscribers } from '@client/src/lib/subscribers';
 
 let page = -1;
 let served = 0;
-const listeners = new Set<() => void>();
+const listeners = createSubscribers();
 
 /** 这一页的构建时刻（页面 meta 里的，读一次）；没有标记是 0 */
 export function pageBuild(): number {
@@ -25,7 +26,7 @@ export function noteServed(headers: unknown): void {
   const n: number = buildOf(h[WEB_BUILD_HEADER.toLowerCase()] ?? h[WEB_BUILD_HEADER]);
   if (n <= served) return;
   served = n;
-  listeners.forEach((l: () => void) => l());
+  listeners.emit();
 }
 
 /** 发件请求带的头：这一页的构建时刻（没有标记就不带） */
@@ -39,10 +40,7 @@ export const isStale = (): boolean => behind(pageBuild(), served);
 
 export function useStale(): boolean {
   return useSyncExternalStore(
-    (cb: () => void) => {
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
+    (cb: () => void) => listeners.subscribe(cb),
     isStale,
     () => false,
   );
