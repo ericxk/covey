@@ -45,6 +45,7 @@ from covey.cards.node_panel import KINDS as NODE_PANEL_KINDS
 from covey.cards.memory_panel import KINDS as MEMORY_PANEL_KINDS
 from covey.cards.digest import MEMORY_KIND, WORKTREE_KIND
 from covey.cards.project_proposal import KINDS as TIDY_KINDS
+from covey.cards.topic_promote import KINDS as PROMOTE_KINDS
 from covey.cards.settings_hub import KINDS as SETTINGS_KINDS
 from covey.cards.overview import DISMISS as OVERVIEW_DISMISS, UNDO as OVERVIEW_UNDO
 from covey.cards.board import KINDS as BOARD_KINDS
@@ -101,6 +102,7 @@ class CardActionTableTest(unittest.TestCase):
         before_routing |= NODE_PANEL_KINDS  # The 设置 card's 设备 tab (app/nodes/node_panel.py).
         before_routing |= MEMORY_PANEL_KINDS  # The 设置 card's 记忆 tab (app/memory/memory_panel.py).
         before_routing |= set(TIDY_KINDS)  # 整理专项's cards (app/project/project_tidy.py).
+        before_routing |= set(PROMOTE_KINDS)  # 转成专项提醒's card (app/project/topic_promote.py).
         before_routing |= {COLLAB_STOP}  # 停止这次协作 on the 协作卡 (app/collab/collab_cards.py).
         before_routing |= {FOLD_CLOSE_KIND}  # A click on the text of 这一轮中途的汇报 under a relay (app/clicks/fold_close.py).
         before_routing |= {OWNER_SEND, OWNER_SEND_DROP, OWNER_SEND_PICK,

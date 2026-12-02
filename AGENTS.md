@@ -279,6 +279,7 @@
 | `app/project/tidy_state.py` | What the parts of 整理专项 share and change while it runs |
 | `app/project/tidy_web.py` | 整理专项 on the web page |
 | `app/project/tidy_words.py` | The words and rows 整理专项 draws a topic with |
+| `app/project/topic_promote.py` | 转成专项提醒: an ordinary topic that grew big or into several lines in its own thread is offered, once, a card … |
 | `app/project/triage.py` | 专项的问题分流 (docs/projects.md 专项的问题分流, COVEY_PROJECTS=1 and COVEY_PROJECT_TRIAGE=1 |
 | `app/project/triage_view.py` | The questions held for a project's lead, as the lead reads them (app/project/triage.py is the rest of the … |
 
@@ -426,6 +427,7 @@
 | `cards/task_status.py` | The task card's status line |
 | `cards/topic_actions.py` | Buttons that act on a whole topic: 换配置 and 回退 |
 | `cards/topic_card.py` | The topic card (话题卡): the root message of a topic the butler opens |
+| `cards/topic_promote.py` | 转成专项提醒's card: an ordinary topic that grew big or into several lines is offered, once, in its own thread, to … |
 | `cards/trace.py` | Text helpers the process panel is drawn with |
 | `cards/trace_updates.py` | Keep the process panel mounted while its content changes |
 | `cards/trace_view.py` | Feishu rendering from an isolated execution snapshot |

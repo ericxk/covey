@@ -1823,6 +1823,19 @@ def project_cards():
             "line_asked_elsewhere": pc.asked_card("把订单库迁到新集群", "62 分钟没有进展")}
 
 
+def promote_samples():
+    from covey.cards import topic_promote as pc
+    view = {"topic": "b2" * 16, "row": {"label": "T518", "title": "RLAC 质检 review wiki",
+                                        "link": "https://applink.feishu.cn/client/thread/open?t=518",
+                                        "essence": "把 RLAC 质检做成能复核的流程", "now": "2.0.31 开发中，10 个 Bench 静态跑完一半。",
+                                        "days": 1.2, "turns": 10},
+            "why": "起初是看资料、写文档，现在要改代码、建 MR 或跑实验", "name": "RLAC 质检 review wiki", "state": pc.OPEN}
+    return {"promote_open": pc.promote_card(view),
+            "promote_done": pc.promote_card({**view, "name": "RLAC 质检优化", "state": pc.DONE,
+                                             "note": "已转成专项「RLAC 质检优化」：专项卡在聊天区，负责人接着统筹，这个话题照常做。"}),
+            "promote_skipped": pc.promote_card({**view, "state": pc.SKIPPED, "note": "不管了：这个话题照常做，不会再提醒。"})}
+
+
 def tidy_cards():
     """整理专项's cards (cards/project_proposal.py): the proposal card (the first one, the one asking 以后直接建, decided), its
     rename form, the 整理专项 card while it reads and with its result, and the 已归进 line on a topic's cards."""
@@ -1856,6 +1869,8 @@ def tidy_cards():
                                                       "goal": "额度看得准、异常即时置顶", "why": "一直在迭代同一个运行台"})}
     return {**cards_, "proposal_first": tc.proposal_card(view),
             "proposal_ask_auto": tc.proposal_card({**view, "first": False, "ask_auto": True, "accepted": 5}),
+            # 转成专项提醒 (cards/topic_promote.py, T1213): an ordinary topic grown big, offered in its own thread; then decided.
+            **promote_samples(),
             "proposal_declined": tc.proposal_card({**view, "state": "declined", "lesson": True,
                                                    "note": "不建了：这几个话题不会再这样提，等又多出相关的话题才会再提。"}),
             "proposal_done": tc.proposal_card({**view, "state": "done", "note": "已建专项「DataLab Prompt 优化」：专项卡在聊天区，负责人接着跟进。"}),

@@ -40,6 +40,7 @@ class SwitchesTests(unittest.TestCase):
         from covey.app.launch import workspace_gists
         from covey.app.project import dispatch_cards
         from covey.app.project import projects as upgrade
+        from covey.app.project import topic_promote
         from covey.app.panels.overview import Overview
         from covey.core import butler_tracks, knowledge, memory, project_proposals, projects, quiet_hours, revisits, schedules
         from covey.core import env as cenv, topic_seen, triage
@@ -52,7 +53,8 @@ class SwitchesTests(unittest.TestCase):
             "COVEY_PINNED_OVERVIEW": Overview.enabled,
             "COVEY_PINNED_TOPICS": topic_seen.enabled, "COVEY_DIGEST_TIMES": quiet_hours.digest_times,
             "COVEY_DISPATCH_CARD": dispatch_cards.enabled, "COVEY_BUTLER_TRACKS": butler_tracks.enabled,
-            "COVEY_BUTLER_RULES": prompts.butler_on, "COVEY_WORKSPACE_GISTS": workspace_gists.count}
+            "COVEY_BUTLER_RULES": prompts.butler_on, "COVEY_WORKSPACE_GISTS": workspace_gists.count,
+            "COVEY_PROJECT_NUDGE": topic_promote.enabled}
         self.assertEqual(set(readers), set(switches.DEFAULTS))
         spelled = {spelling for name in readers for spelling in cenv.spellings(name)}
         clean = {key: value for key, value in os.environ.items() if key not in spelled}

@@ -128,14 +128,15 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     EARLY = ('workspace_manager', 'launch_model_picker', 'directory_picker', 'harness_switch', 'rewind')
     PANELS = ('proxy.panel', 'proxy.resend', 'proxy.owner_send', 'nodes.panel',
               'butler_panel', 'settings_hub', 'settings_hub.memory', 'overview', 'digest', 'app_setup', 'welcome',
-              'group_menu', 'project_tidy', 'collab.cards', 'web_login', 'fold_close', 'batch_switch', 'first_import')
+              'group_menu', 'project_tidy', 'topic_promote', 'collab.cards', 'web_login', 'fold_close', 'batch_switch',
+              'first_import')
 
     # What only the Bridge uses, built by _build_parts: at once in the Bridge (the default), on first use in a
     # task runner (``task_runner=True``), which rarely meets any of it.
     PARTS = ('directory_picker', 'launch_model_picker', 'workspace_manager', 'harness_switch', 'rewind', 'proxy',
              'weekly_usage', 'butler_panel',
              'settings_hub', 'overview', 'butler_env', 'butler_tools', 'butler_search', 'memguard_alerts', 'storage_alerts', 'home_switch', 'digest', 'memory_tidy',
-             'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'projects', 'project_tidy',
+             'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'projects', 'project_tidy', 'topic_promote',
              'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards',
              'welcome', 'revisits', 'schedules', 'collab', 'fold_close', 'owner_ledger', 'quota_watch', 'batch_switch',
              'first_import')
@@ -194,6 +195,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.project.projects import Projects
         from covey.app.project.project_loop import ProjectLoop
         from covey.app.project.project_tidy import ProjectTidy
+        from covey.app.project.topic_promote import TopicPromote
         from covey.app.nodes.devices import Devices
         from covey.app.nodes.nodes import Nodes
         from covey.app.web.web_sync import WebSync
@@ -303,6 +305,9 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.butler_env.tidy = self.project_tidy  # The butler's projects_tidy and the web page's ``tidy``.
             # A proposal decided on the 看板 or on 手上的事 (its rows are the 看板's): that card is redrawn.
             self.project_tidy.handed["board"] = self.proposal_decided
+            # 转成专项提醒 (app/project/topic_promote.py), COVEY_PROJECT_NUDGE with 专项 on: after a turn of an ordinary topic grown big,
+            # a card in its thread, once; its clicks. No thread of its own.
+            self.topic_promote = TopicPromote(self.runtime, self.messenger, self.voice, self.butler_env)
             # Wakes a project's lead when receipts wait and applies the guards (app/project/project_loop.py), COVEY_PROJECTS=1.
             self.project_loop = ProjectLoop(self.runtime, self.butler_env, stop_tasks)
             # The optional features: each says itself which worker threads (``threads()``: (name, target), each run as

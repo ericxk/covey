@@ -415,6 +415,7 @@ def after_job(gateway, app, job, ctx) -> None:
     butler_asks.collect(gateway, job, ctx)  # The turn's ask_butler: handed to the butler (off without COVEY_PROJECTS=1).
     butler_asks.answered(gateway, job, ctx)  # The butler's answer to a topic's ask: a line in that topic's thread.
     collab_after(gateway, job, ctx)  # 协作: an ask settled, a continuation's end, a turn's collab_ask (COVEY_COLLAB=1).
+    promote_after(gateway, job, ctx)  # 转成专项提醒: an ordinary topic grown big offered a card, once (COVEY_PROJECT_NUDGE).
     butler_relay.after_runner(gateway, job, ctx)  # A butler card's quote, a project's receipt, 到点回来看.
 
 
@@ -468,6 +469,14 @@ def collab_after(gateway, job, ctx) -> None:
     feature = getattr(gateway, "collab", None)
     if feature is not None:
         feature.after_runner(job, ctx)
+
+
+def promote_after(gateway, job, ctx) -> None:
+    """转成专项提醒's part of a turn's end (app/project/topic_promote.py TopicPromote.after_turn, the Bridge's part
+    ``topic_promote``; none in a gateway without it). Never raises."""
+    feature = getattr(gateway, "topic_promote", None)
+    if feature is not None:
+        feature.after_turn(job, ctx)
 
 
 def device_notice(record, job_id, directory) -> str:

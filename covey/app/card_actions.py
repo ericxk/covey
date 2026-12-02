@@ -22,6 +22,7 @@ from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.cards.batch_switch import LABELS as batch_labels
 from covey.cards import first_import as import_cards
 from covey.cards.project_proposal import LABELS as tidy_labels
+from covey.cards.topic_promote import LABELS as promote_labels
 from covey.core import extensions
 
 
@@ -213,6 +214,9 @@ ACTIONS = {
 # 整理专项's cards (cards/project_proposal.py KINDS, COVEY_PROJECT_TIDY): the proposal card, its rename form, the 整理专项 card,
 # 移出 on a topic's card and the 设置 card's 整理专项. The Bridge takes them before topic routing (app/project/project_tidy.py claim).
 ACTIONS.update({kind: CardAction(label) for kind, label in tidy_labels.items()})
+# 转成专项提醒's card (cards/topic_promote.py KINDS, COVEY_PROJECT_NUDGE): 转成专项 and 不管了, the Bridge's before topic routing
+# (app/project/topic_promote.py claim); 转成专项 makes a project, as 建专项 does, and starts no task of the topic.
+ACTIONS.update({kind: CardAction(label) for kind, label in promote_labels.items()})
 # The 批量换配置 card (app/butler/batch_switch.py): 确认更换, 取消, 再试没换的, the Bridge's before topic routing (PANELS).
 ACTIONS.update({kind: CardAction(label) for kind, label in batch_labels.items()})
 # The 首次导入 card (app/panels/first_import.py): 全部导入 and 接着做 send messages the butler takes as the owner's (bot_only),
