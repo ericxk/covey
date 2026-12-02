@@ -1095,7 +1095,7 @@ class PauseInterplayTest(Held):
         self.assertTrue(receipt["done"]["why"].startswith("转给主人"))
 
     def test_the_loop_is_wired_with_the_stop_and_the_end_of_a_turn_still_gets_all_its_notes(self):
-        unified = (Path(project_loop.__file__).parent / "unified.py").read_text()
+        unified = (Path(project_loop.__file__).parents[1] / "unified.py").read_text()  # app/project/project_loop.py -> app/
         self.assertIn("ProjectLoop(self.runtime, self.butler_env, stop_tasks)", unified)
         mock.patch.dict(os.environ, {projects.MEMORY_ENV: "1"}).start()
         checkpoint = self.state / "cp.json"
