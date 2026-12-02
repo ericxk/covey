@@ -5,7 +5,8 @@ Claude Code takes a supplement in only between two tool calls: one sent while a 
 later ("二维码过期，马上重发"). Once a supplement is in a running task whose Harness reports reads, a watcher
 (``watch_unread``) looks again URGENT_SECONDS after it was sent and at each of REPAINT_AT after that while it is unread:
 its receipt card says how long it has waited and offers 打断它，马上读; an urgent one (core/steer.py ``is_urgent``) has
-the command stopped at the first look (``interrupt``) unless COVEY_STEER_URGENT_SECONDS=0. Stopping is the backend's
+the command stopped at the first look (``interrupt``) unless COVEY_STEER_URGENT_SECONDS=0, and so has any other when
+the command only waits on tests or a sleep (core/steer.py ``waits_only``: the model runs those in the foreground). Stopping is the backend's
 (``stop_command``, backends/claude/command_stop.py): only the command the model waits on, never the turn, and never a
 push, a deploy or another command ``keeps_running`` names. The process that holds the task's backend does all this: a
 task runner for its own task (app/runner_ipc.py), the Bridge for a task it runs itself. SteerInterrupt is a part of
@@ -18,7 +19,7 @@ import time
 
 from covey.core import env
 from covey.core.deliveries import delivery_path, read_delivery, shown_text, update_delivery
-from covey.core.steer import is_urgent
+from covey.core.steer import is_urgent, waits_only
 
 SWITCH = "COVEY_STEER_URGENT_SECONDS"
 URGENT_SECONDS = 20
@@ -89,26 +90,40 @@ class SteerInterrupt:
             if record is None:
                 return
             try:
-                if (index == 0 and urgent_seconds() and is_urgent(shown_text(record))
-                        and not record.get("interrupt_at")):
-                    self.interrupt(ctx, job, path, by="auto")
-                elif record.get("receipt"):
+                if index == 0 and urgent_seconds() and not record.get("interrupt_at"):
+                    if is_urgent(shown_text(record)):
+                        self.interrupt(ctx, job, path, by="auto")
+                        continue
+                    # Any other supplement stops a command that only waits on tests or a sleep (T1174).
+                    if self.interrupt(ctx, job, path, by="wait", only=waits_only).get("interrupted"):
+                        continue
+                if record.get("receipt"):
                     self.show_steer_receipt(ctx, record)  # Its 已等 N 秒, and the button.
             except Exception as exc:  # noqa: BLE001 - the supplement is delivered all the same
                 self.runtime.log(f"unread supplement watch failed job=#{job.job_id}: {type(exc).__name__}")
 
-    def interrupt(self, ctx, job, path, *, by):
-        """Stop the command ``job``'s model waits on, so the supplement of ``path`` is read now; ``by``: "auto" (urgent)
-        or "click" (打断它，马上读). Tried once a supplement; the record keeps what became of it. Returns the record."""
+    def interrupt(self, ctx, job, path, *, by, only=None):
+        """Stop the command ``job``'s model waits on, so the supplement of ``path`` is read now; ``by``: "auto" (urgent),
+        "wait" (any supplement, when ``only`` holds for the command: core/steer.py ``waits_only``) or "click" (打断它，
+        马上读). Tried once a supplement; the record keeps what became of it. A "wait" that stops nothing leaves the
+        record as it was. Returns the record."""
         control = job.backend_control
         record = self._unread(job, control, path)
         if record is None:
             return read_delivery(path) or {}
         if record.get("interrupt_at"):
             return record
-        record = update_delivery(path, interrupt_at=time.time(), interrupt_by=by) or record
         stop = getattr(control, "stop_command", None)
-        outcome = stop(NOTE) if callable(stop) else {"reason": "这个后端不能停命令"}
+        if only is not None:
+            if not callable(stop):
+                return record
+            record = update_delivery(path, interrupt_at=time.time(), interrupt_by=by) or record
+            outcome = stop(NOTE, only=only)
+            if not outcome.get("stopped"):
+                return update_delivery(path, interrupt_at=None, interrupt_by=None) or read_delivery(path) or record
+        else:
+            record = update_delivery(path, interrupt_at=time.time(), interrupt_by=by) or record
+            outcome = stop(NOTE) if callable(stop) else {"reason": "这个后端不能停命令"}
         stopped = [str(command) for command in outcome.get("stopped") or []]
         changes = {"interrupt": stop_words(outcome)}
         if not stopped and not outcome.get("kept"):

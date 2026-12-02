@@ -109,11 +109,12 @@ class ClaudeControl:
             self.send_user(steer_text(text), input_id)
             self.steers[input_id] = event_id
 
-    def stop_command(self, note=""):
+    def stop_command(self, note="", only=None):
         """Stop the shell commands the main task waits on, so the supplements sent to it are read now
         (app/steer_interrupt.py); ``note`` goes in first, as a supplement of its own, saying why the command ended.
-        Returns {"stopped": [commands]}, {"kept": command} for one never stopped (core/steer.py ``keeps_running``),
-        or {"reason": why nothing was stopped}."""
+        ``only``: stop them only when it holds for each (core/steer.py ``waits_only``). Returns {"stopped": [commands]},
+        {"kept": command} for one never stopped (core/steer.py ``keeps_running``), or {"reason": why nothing was
+        stopped}."""
         with self.control_lock:
             if getattr(self.transport, "device", False) is True:
                 return {"reason": "任务在设备上运行，不能从这里停命令"}
@@ -127,6 +128,8 @@ class ClaudeControl:
             kept = next((command for command in commands if keeps_running(command)), None)
             if kept is not None:
                 return {"kept": kept}
+            if only is not None and not all(only(command) for command in commands):
+                return {"reason": "正在跑的命令不只是在等测试或等待"}
             found = command_stop.shells(self.transport.process.pid, commands)
             if not found:
                 return {"reason": "没找到这条命令的进程"}

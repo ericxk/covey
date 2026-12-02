@@ -1302,6 +1302,17 @@ class AgyControlStagingTests(unittest.TestCase):
         self.assertLess(message.index("Bridge 停了命令"), message.index("改成 B"))
         self.assertEqual(control.stop_command("x")["reason"], "模型现在没有在等命令")
 
+    def test_stop_command_with_only_stops_only_a_waiting_step(self):
+        from covey.core.steer import waits_only
+        control, kills = self.make()
+        control.step_started("a", "python3 perm.py")
+        control.steer("改成 B", "ev-1")
+        self.assertIn("不只是", control.stop_command("n", only=waits_only)["reason"])
+        self.assertEqual(kills, [])
+        control.steps["a"] = "pytest -q"
+        self.assertEqual(control.stop_command("n", only=waits_only), {"stopped": ["pytest -q"]})
+        self.assertEqual(len(kills), 1)
+
     def test_stop_command_keeps_a_push_and_says_why_it_stopped_nothing(self):
         control, kills = self.make()
         self.assertEqual(control.stop_command("n"), {"reason": "模型现在没有在等命令"})

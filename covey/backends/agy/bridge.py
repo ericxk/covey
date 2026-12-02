@@ -1130,11 +1130,12 @@ class AgyControl:
                 return
             self.interrupt(cut=False)
 
-    def stop_command(self, note=""):
+    def stop_command(self, note="", only=None):
         """Stop the command the running step is, so the supplements held are read now (app/steer_interrupt.py): the
         same SIGINT as a supplement at once, ``note`` (why the command ended) ahead of them in the next process's
-        message. Returns {"stopped": [commands]}, {"kept": command} for one never stopped (core/steer.py
-        ``keeps_running``), or {"reason": why nothing was stopped}."""
+        message; ``only``: only when it holds for each command (core/steer.py ``waits_only``). Returns {"stopped":
+        [commands]}, {"kept": command} for one never stopped (core/steer.py ``keeps_running``), or {"reason": why
+        nothing was stopped}."""
         with self.lock:
             if self.device:
                 return {"reason": "任务在设备上运行，不能从这里停命令"}
@@ -1150,6 +1151,8 @@ class AgyControl:
             kept = next((command for command in commands if keeps_running(command)), None)
             if kept is not None:
                 return {"kept": kept}
+            if only is not None and not all(only(command) for command in commands):
+                return {"reason": "正在跑的命令不只是在等测试或等待"}
             if not self.pending:
                 return {"reason": "没有等着读的补充"}
             if not self.interrupt(cut=True):

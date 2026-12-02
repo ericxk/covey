@@ -67,3 +67,20 @@ def is_urgent(text) -> bool:
 def keeps_running(command) -> bool:
     """Whether ``command`` is one a supplement never stops (``KEEP_RUNNING``)."""
     return bool(KEEP_RUNNING.search(str(command or "")))
+
+
+# Commands that only wait on local work a rerun redoes (T1174): running tests, a merge queue's hand-in or wait, a
+# `sleep` or a loop of sleeps. A supplement unread URGENT_SECONDS after it was sent stops one of these even when its
+# words are not urgent: the model was told to run them in the foreground (app/prompts.py) instead of polling, and
+# the owner's words must not wait ten minutes behind them. Never one KEEP_RUNNING names.
+WAITS = re.compile(
+    r"\bscripts/test_map\.py\s+(?:run|build|prove|select)\b|\bdev/test\.sh\b|(?:^|\s)-m\s+(?:unittest|pytest)\b|\bpytest\b"
+    r"|\bscripts/land\.py\s+(?:submit|wait|status)\b"
+    r"|^\s*(?:sleep\s+\d|until\b|while\b)",
+    re.MULTILINE)
+
+
+def waits_only(command) -> bool:
+    """Whether ``command`` only waits on local, rerunnable work (``WAITS``) and is not one KEEP_RUNNING keeps."""
+    text = "\n".join(line for line in str(command or "").splitlines() if not line.strip().startswith("#"))
+    return bool(WAITS.search(text)) and not keeps_running(text)

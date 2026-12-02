@@ -23,7 +23,7 @@ from covey.cards.steer_receipts import INTERRUPT_KIND, receipt_card, stage_line
 from covey.core.deliveries import INTERRUPT, delivery_path, offers, read_delivery
 from covey.core import procfs
 from covey.core.harness import HarnessCapabilities, for_device
-from covey.core.steer import is_urgent, keeps_running
+from covey.core.steer import is_urgent, keeps_running, waits_only
 
 setUpModule, tearDownModule = leftover_check()
 
@@ -45,6 +45,16 @@ class UrgentWordsTest(unittest.TestCase):
                         "curl -s https://x/status", "rg -n foo covey", "pip download x", "make lint",
                         "python3 perm.py"):
             self.assertFalse(keeps_running(command), command)
+
+    def test_tests_a_merge_queue_wait_and_sleeps_only_wait(self):
+        for command in ("python3 -B scripts/test_map.py run --why x tests/test_a.py", "bash dev/test.sh ext",
+                        "python3 -m unittest tests.test_x", "pytest -q", "cd /w && python3 -B scripts/land.py submit",
+                        "python3 -B scripts/land.py wait", "sleep 30; tail -5 run.log",
+                        "# 等测试\nuntil grep -q Ran log; do sleep 5; done"):
+            self.assertTrue(waits_only(command), command)
+        for command in ("python3 perm.py", "rg -n foo covey", "git push origin main", "mv a b && sleep 5",
+                        "python3 -B scripts/land.py submit && git push origin main", "echo sleep 5", ""):
+            self.assertFalse(waits_only(command), command)
 
 
 class CommandStopTest(unittest.TestCase):
@@ -126,6 +136,16 @@ class StopCommandTest(unittest.TestCase):
         self.assertEqual(order, [("stop", 1)])
         self.assertIn("为什么停", sent[0]["message"]["content"])
 
+    def test_only_stops_when_every_command_only_waits(self):
+        with mock.patch.object(command_stop, "stop") as stop:
+            control, sent = self.control(["python3 perm.py"])
+            self.assertIn("不只是", control.stop_command("n", only=waits_only)["reason"])
+        stop.assert_not_called()
+        self.assertEqual(sent, [])
+        control, sent = self.control(["sleep 600"])
+        with mock.patch.object(command_stop, "shells", return_value=[(7, 1)]), mock.patch.object(command_stop, "stop"):
+            self.assertEqual(control.stop_command("n", only=waits_only), {"stopped": ["sleep 600"]})
+
     def test_nothing_is_stopped_for_a_push_no_command_or_a_question(self):
         with mock.patch.object(command_stop, "stop") as stop:
             control, sent = self.control(["sleep 5", "git push origin main"])
@@ -174,6 +194,7 @@ class WatchTest(TopicFixture, unittest.TestCase):
         self.app.steering.note_latest_request = mock.Mock()
         self.stops = []
         self.stopped = threading.Event()
+        self.waiting_on = "sleep 600"
         self.control = SimpleNamespace(supports_steer=True, steer=lambda text, mid: None,
                                        stop_command=self.stop_command)
         self.receive("om_run", "task")
@@ -186,10 +207,12 @@ class WatchTest(TopicFixture, unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, {steer_interrupt.SWITCH: "0.3"}))
         self.enterContext(mock.patch.object(steer_interrupt, "REPAINT_AT", (0.6,)))
 
-    def stop_command(self, note):
+    def stop_command(self, note, only=None):
+        if only is not None and not only(self.waiting_on):
+            return {"reason": "正在跑的命令不只是在等测试或等待"}
         self.stops.append(note)
         self.stopped.set()
-        return {"stopped": ["sleep 600"]}
+        return {"stopped": [self.waiting_on]}
 
     def send(self, text, mid="steer-1", **fields):
         with mock.patch.object(self.app.steering, "steer_stage", return_value="running"):
@@ -212,10 +235,22 @@ class WatchTest(TopicFixture, unittest.TestCase):
                                                                  after="已停掉正在跑的命令，马上读到")
 
     def test_another_one_is_only_said_unread_on_its_receipt(self):
+        self.waiting_on = "python3 perm.py"
         path = self.send("顺便把文档也看一下")
         wait_for(self, lambda: self.app.steering.show_steer_receipt.call_count >= 2)
         self.assertEqual(self.stops, [])
-        self.assertIn(INTERRUPT, offers(read_delivery(path)))
+        record = read_delivery(path)
+        self.assertIn(INTERRUPT, offers(record))
+        self.assertNotIn("interrupt", record)  # Not tried: the button stays as it was.
+
+    def test_any_one_stops_a_command_that_only_waits_on_tests(self):
+        self.waiting_on = "python3 -B scripts/test_map.py run --why x"
+        path = self.send("顺便把文档也看一下")
+        self.assertTrue(self.stopped.wait(5))
+        wait_for(self, lambda: read_delivery(path).get("interrupted") == self.waiting_on)
+        self.assertEqual(read_delivery(path)["interrupt_by"], "wait")
+        time.sleep(0.8)
+        self.assertEqual(len(self.stops), 1)
 
     def test_one_read_in_time_is_left_alone(self):
         path = self.send("马上看")
@@ -234,7 +269,8 @@ class WatchTest(TopicFixture, unittest.TestCase):
     def test_the_button_stops_it_and_nothing_to_stop_lets_it_be_tried_again(self):
         path = self.send("顺便看看")
         outcomes = [{"reason": "模型现在没有在等命令"}, {"stopped": ["make test"]}]
-        self.control.stop_command = lambda note: outcomes.pop(0)
+        self.control.stop_command = lambda note, only=None: (  # noqa: E731 - the watch's own try stops nothing
+            {"reason": "正在跑的命令不只是在等测试或等待"} if only else outcomes.pop(0))
         press = lambda: self.app.interaction.interaction_action(self.ctx, {  # noqa: E731
             "chat_id": self.job.chat_id, "event_id": f"e-{len(outcomes)}", "action_value": {
                 "kind": INTERRUPT_KIND, "topic_id": self.ctx.topic_id, "token": path.stem, "job_id": self.job.job_id}})

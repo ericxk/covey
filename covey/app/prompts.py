@@ -154,7 +154,10 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
         *search_rules(),
         # A supplement such as 'the QR code expired, send a new one' must not wait minutes for a wait loop to end.
         "- 你干活时用户发来的话，只在两次工具调用之间才送到你这里。要等用户（扫码、确认）或外面的事（部署、任务、网页）时，"
-        f"用每次最多 30 秒的短命令轮询，不要用一个长时间阻塞的命令或循环，这样新的指示几秒内就能读到。{long_wait(waits)}",
+        f"用每次最多 30 秒的短命令轮询，不要用一个长时间阻塞的命令或循环，这样新的指示几秒内就能读到。{long_wait(waits)}"
+        # T1174: tests waited on by `sleep` + `tail` every 30 s cost a model step each, ~32 a topic; a supplement
+        # stops a foreground test (app/steer_interrupt.py, core/steer.py waits_only), so they need no polling.
+        "本机 10 分钟内自己会跑完的测试、构建不算外面的事：前台一次跑完（命令超时给够），不要放后台再轮询。",
         "- 这个飞书话题是一个持续的会话：要追问就在这里问，在这里接着做。",
         "- 不要自动把过程、diff 或评审文档发到飞书，报告留在本地，用户要求发布时才发。",
         "- 除非直接有用，不写隐藏的推理、工具日志和实现细节。",
