@@ -11,7 +11,6 @@ The session pointer reads ``<agent>:<session id>``, so a topic switched to anoth
 """
 from __future__ import annotations
 
-import dataclasses
 import json
 import re
 import subprocess
@@ -22,8 +21,10 @@ from covey.backends.acp import client, errors
 from covey.backends.acp.events import AcpEventAdapter
 from covey.core import acp_agents, env as cenv, home
 from covey.core.failure import said_of
+from covey.core import turn_outcome
 from covey.core.harness import BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec, JobCancelled
 from covey.core.paths import data_home
+from covey.core.process import deadline, expired
 from covey.core.process_env import child_process_env
 from covey.core.reply_state import ReplyState
 from covey.core.result import MAX_REPLY_BYTES
@@ -380,7 +381,7 @@ class Turn:
         self.request, self.agent = request, agent
         self.cancel = request.inputs.cancel_event
         self.auto = auto(request.context, agent)
-        self.deadline = time.monotonic() + request.context.timeout if request.context.timeout > 0 else None
+        self.deadline = deadline(request.context.timeout)
         self.stopping = None  # None, or "cancelled" / "timeout": why session/cancel was sent.
         self.stopped_at = None
         self.adapter = AcpEventAdapter(lambda kind, data: request.emit(kind, data, None), time.time)
@@ -414,7 +415,7 @@ class Turn:
         now = time.monotonic()
         session = self.session()
         if self.stopping is None:
-            why = "cancelled" if self.cancel.is_set() else "timeout" if self.deadline is not None and now > self.deadline else None
+            why = "cancelled" if self.cancel.is_set() else "timeout" if expired(self.deadline, now) else None
             if why is None:
                 return
             self.stopping, self.stopped_at = why, now
@@ -461,7 +462,7 @@ def run_turn(request, agent, model):
         stop, usage = result.get("stopReason"), result.get("usage")
         text = turn.adapter.final()
         if stop == "cancelled" or turn.stopping:
-            status, code = ("timed_out", "timeout") if turn.stopping == "timeout" else ("cancelled", "cancelled")
+            status, code = turn_outcome.stopped(turn.stopping)
         elif stop == "end_turn":
             if ERROR_REPLY.match(text):
                 status, code, said = "failed", errors.classify(agent, text), text
@@ -472,23 +473,17 @@ def run_turn(request, agent, model):
                 state.preserve(sid, ("acp-turn", sid, state.run_id), ("final:" + state.run_id,), text)
         else:  # max_tokens, max_turn_requests, refusal: the agent did not finish.
             status, code, detail = "failed", "root_failed", f"{agent.title} 本轮没有做完（stopReason={stop}）"
-    except JobCancelled:
-        if not state.enabled:
-            raise
-        status, code = ("timed_out", "timeout") if turn.stopping == "timeout" else ("cancelled", "cancelled")
     except client.Closed:  # The agent's output ended before the answer: its last stderr words tell why, else it just exited.
         said = session.conn.said() if session.conn else ""
         guess = errors.classify(agent, said, None, said) if said else "root_failed"
-        status, code = ("cancelled", "cancelled") if turn.stopping else ("failed", guess if guess != "root_failed" else "process_exit")
+        status, code = turn_outcome.CANCELLED if turn.stopping else ("failed", guess if guess != "root_failed" else "process_exit")
     except client.AcpError as exc:
         status, code = "failed", errors.classify(agent, str(exc), exc.code, session.conn.said() if session.conn else "")
         said = str(exc)
     except ValueError as exc:  # A model the session does not offer.
         status, code, detail = "failed", "root_failed", str(exc)
-    except OSError:
-        code = "process_exit"
-    except Exception:
-        code = "storage_failed" if state.storage_failed else "protocol_error"
+    except Exception as exc:  # A stop or the time limit (raised as before when there is no verified reply), the process failing.
+        status, code = turn_outcome.ended(exc, state, status, why=turn.stopping)
     finally:
         now = time.time()
         turn.adapter.finish(now, status == "completed", usage if status == "completed" else None)
@@ -496,8 +491,7 @@ def run_turn(request, agent, model):
     result = state.finish(text, sid or pointer, status, code, identity=identity, cleanup=gone, cancel_event=request.inputs.cancel_event,
                           emit=request.emit)
     if result.is_error:
-        shown = said_of(said or detail or (session.conn.said() if session.conn else ""))
-        result = dataclasses.replace(result, failure_detail=detail or result.failure_detail, backend_said=shown)
+        result = turn_outcome.with_said(result, said_of(said or detail or (session.conn.said() if session.conn else "")), detail)
     return result
 
 

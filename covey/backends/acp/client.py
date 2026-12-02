@@ -10,16 +10,13 @@ its last lines kept for a failure no answer explains.
 """
 from __future__ import annotations
 
-import collections
 import contextlib
-import json
 import queue
 import re
 import signal
-import subprocess
-import threading
 
-from covey.core.process import signal_group, spawn_process, stop_group
+from covey.core.process import signal_group
+from covey.core.stdio_process import JsonRpcProcess
 
 POLL = 0.2
 STDERR_KEPT = 30
@@ -39,65 +36,37 @@ class Closed(AcpError):
     """The agent's stdout ended before the answer came."""
 
 
-class Connection:
+class Connection(JsonRpcProcess):
+    """The agent's process (core/stdio_process.py JsonRpcProcess): every row it sends queued in ``rows`` for ``wait``, its
+    stderr's last lines (but those ``ignore`` matches) kept for ``said``."""
+    STDERR_KEPT = STDERR_KEPT
+
     def __init__(self, argv, *, cwd, env, ctx=None, ignore=()):
-        self.process = spawn_process(argv, ctx=ctx, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, text=True, bufsize=1)
+        self.open(argv, cwd=cwd, env=env, ctx=ctx)
         self.rows = queue.Queue()
-        self.stderr = collections.deque(maxlen=STDERR_KEPT)
         self.ignore = [re.compile(each) for each in ignore]
-        self.invalid = 0
-        self.counter = 0
-        self.lock = threading.Lock()
-        self.readers = [threading.Thread(target=self._read, daemon=True), threading.Thread(target=self._read_stderr, daemon=True)]
-        for reader in self.readers:
-            reader.start()
+        self.start()
 
-    def _read(self):
-        try:
-            for line in self.process.stdout:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    row = None
-                if isinstance(row, dict):
-                    self.rows.put(row)
-                elif line.strip():
-                    self.invalid += 1
-        finally:
-            self.rows.put(None)
+    def received(self, row):
+        self.rows.put(row)
 
-    def _read_stderr(self):
-        for line in self.process.stderr:
-            line = line.strip()
-            if line and not any(each.search(line) for each in self.ignore):
-                self.stderr.append(line[:STDERR_CHARS])
+    def ended(self):
+        self.rows.put(None)
 
-    def send(self, row):
-        with self.lock:
-            try:
-                self.process.stdin.write(json.dumps(row, ensure_ascii=False) + "\n")
-                self.process.stdin.flush()
-            except (OSError, ValueError) as exc:
-                raise Closed("ACP agent 的输入已关闭") from exc
+    def keep_stderr(self, line):
+        line = line.strip()
+        if line and not any(each.search(line) for each in self.ignore):
+            return line[:STDERR_CHARS]
+        return None
+
+    def write_failed(self):
+        return Closed("ACP agent 的输入已关闭")
 
     def request(self, method, params=None) -> int:
         """Send a request; its id, for ``wait``."""
-        self.counter += 1
-        self.send({"jsonrpc": "2.0", "id": self.counter, "method": method, "params": params or {}})
-        return self.counter
-
-    def notify(self, method, params=None):
-        self.send({"jsonrpc": "2.0", "method": method, "params": params or {}})
-
-    def reply(self, rid, result=None, error=None):
-        """Answer a request of the agent's: ``result``, or ``error`` as (code, message)."""
-        row = {"jsonrpc": "2.0", "id": rid}
-        if error is not None:
-            row["error"] = {"code": error[0], "message": error[1]}
-        else:
-            row["result"] = result if result is not None else {}
-        self.send(row)
+        rid = self.next_id()
+        self.send(self.row(id=rid, method=method, params=params or {}))
+        return rid
 
     def wait(self, rid, on_message, tick=None):
         """The result of request ``rid``; ``AcpError`` for its error answer, ``Closed`` when the agent's output ends first."""
@@ -122,20 +91,15 @@ class Connection:
 
     def said(self) -> str:
         """The agent's last stderr lines, for a failure no answer explains."""
-        return " | ".join(list(self.stderr)[-5:])
+        return " | ".join(list(self.stderr_tail)[-5:])
 
     def close(self) -> bool:
         """End the process: its input closed, a few seconds to leave by itself, then its whole group stopped and anything a
         command of it left in the group killed. Whether the process is gone."""
-        with contextlib.suppress(OSError, ValueError):
-            self.process.stdin.close()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            self.process.wait(timeout=3)
-        gone = self.process.poll() is not None or stop_group(self.process, 5)
+        gone = self.end(3)
         signal_group(self.process, signal.SIGKILL)
-        for reader in self.readers:
-            reader.join(timeout=1)
-        for stream in (self.process.stdout, self.process.stderr):
+        self.join_readers()
+        for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
             with contextlib.suppress(OSError, ValueError):
                 stream.close()
         return gone
