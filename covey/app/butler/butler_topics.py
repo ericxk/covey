@@ -443,6 +443,8 @@ def plan_start(env, args, settings):
     plan = {"harness": found["harness"], "model": found["model"], "model_key": found["model_key"],
             "effort": found["effort"], "work_mode": getattr(base, "work_mode", "") or "", "workspace": workspace,
             "workdir": str(home.workdir), "run_mode": "direct", "repos": repos, "home_start": True}
+    if found.get("light"):
+        plan["light"] = True  # 轻量档 (butler_model_choice.py LIGHT): its budget lowered, its rules the shorter ones.
     return plan
 
 
@@ -667,6 +669,8 @@ def bind_topic(env, app, request, path, record, args, event, config, kind="main"
               "user_requested": args.get("user_requested") is True,
               # Uses this machine's repositories and files (app/turns/home_turn.py local): false only when the call said so.
               "local": args.get("local") is not False,
+              # 轻量档 (app/turns/home_turn.py light): written only for a topic that opened on it, so any other's is as it was.
+              **({"light": True} if plan.get("light") else {}),
               "title": title, "at": record["at"], **said_in(env, request)}
     lead = lead_of(env, request)
     if not record.get("topic_id"):

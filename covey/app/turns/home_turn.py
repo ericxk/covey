@@ -55,6 +55,19 @@ def local(data) -> bool:
     return not (isinstance(origin, dict) and origin.get("local") is False)
 
 
+def light(data) -> bool:
+    """Whether a topic (its topic.json ``data``) opened on 轻量档 (``origin.light``, written once when the butler opened it
+    for a quick read-only check, app/butler/butler_model_choice.py LIGHT): its turns carry the shorter rules
+    (app/turns/runs.py checkpoint_rules) and no recent topics of the home."""
+    origin = data.get("origin") if isinstance(data, dict) else None
+    return isinstance(origin, dict) and origin.get("light") is True
+
+
+def light_topic(ctx) -> bool:
+    """``light`` of ctx's topic.json; False when it cannot be read."""
+    return light(_topic(ctx))
+
+
 def outputs_dir(ctx, data=None) -> str:
     """The topic's outputs directory (core/home.py ``outputs_for``: by the template it started with, in the home it started
     in) when it recorded a template or ``home.json`` is there; '' else."""

@@ -75,6 +75,9 @@ WORKSPACE_ARG = {"type": "string", "description": "旧参数，同 repos 里只�
 # Short: agy's room (backends/agy/home.py EAGER_BYTES).
 LOCAL_ARG = {"type": "boolean", "description": "只解读、调研论文、网页、飞书文档或写报告，用不上本机仓库和文件时填 false"}
 WHY_ARG = {"type": "string", "description": "一行中文：为什么这样配置"}
+# 轻量档 (T1213, app/butler/butler_model_choice.py LIGHT): a quick read-only check opens on the lowest budget the model offers
+# from low up, with the topic's shorter rules; never over a Harness, model or budget the call names. Short: agy's room.
+LIGHT_ARG = {"type": "boolean", "description": "纯只读快查填 true"}
 # 派活时挑带 (docs/butler.md, app/memory/memory_picks.py): the owner's 资料 the topic is to act on, by short code, from the 全局
 # 「相关时才带」 the butler's and a lead's rules carry (app/prompts.py POOL_HEAD says what to pick) and a lead's project; the
 # Bridge checks each and carries those it takes whole at the tail of the topic's turns. Short: agy's room (EAGER_BYTES).
@@ -222,7 +225,8 @@ TOOLS = (
          "harness": {"type": "string", "description": HARNESS_ARG},
          "model": {"type": "string", "description": MODEL_ARG},
          "effort": {"type": "string", "description": EFFORT_ARG},
-         "basis": BASIS_ARG}}},
+         "basis": BASIS_ARG,
+         "light": LIGHT_ARG}}},
     {"name": "topic_send",
      "description": "把主人的话追加给一个已有话题（同一件事，几天前的也算）：它正在跑就作为补充，已经停了就开它的下一轮。"
                     "text 写这次交给它的内容，用主人的说法；主人原话和附件 Bridge 会附上。是哪个话题照管家规则判断，"

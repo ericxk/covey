@@ -16,12 +16,35 @@ from pathlib import Path
 from covey.app.butler.butler_env import arg_text
 from covey.app.launch.launch import launch_defaults
 from covey.app.launch_models import available_models, run_choice
-from covey.core.defaults import RECOMMENDED
+from covey.core.defaults import EFFORT_ORDER, ORCHESTRATION_MODES, RECOMMENDED
 from covey.core.menu_choice import NATIVE, budget_effort, explicit, find_choice, plain_budget
 from covey.core.roster import NAMES
 
 # Where a field topic_start opens with came from, in the order resolve looks.
 CALL, SETTINGS, LAST, BRIDGE = "call", "settings", "last", "bridge"
+# 轻量档 (T1213, topic_start's ``light``): a budget lowered for a quick read-only check, never one the call named.
+LIGHT = "light"
+LIGHT_FLOOR = "low"  # The lowest budget 轻量档 picks: none and minimal may turn a model's tools off.
+
+
+def light_effort(choice, effort) -> str:
+    """The budget 轻量档 runs ``choice`` with instead of ``effort``: the lowest of its levels from LIGHT_FLOOR up (no
+    orchestration mode), only when it is lower than ``effort`` and a budget-preset model has a preset of it; '' else
+    (a model without levels, one already at its lowest)."""
+    if not isinstance(choice, dict):
+        return ""
+    floor = EFFORT_ORDER.index(LIGHT_FLOOR)
+    levels = [level for level in choice.get("levels") or () if level in EFFORT_ORDER
+              and EFFORT_ORDER.index(level) >= floor and level not in ORCHESTRATION_MODES]
+    presets = choice.get("presets")
+    if presets is not None:
+        levels = [level for level in levels if level in presets]
+    if not levels:
+        return ""
+    lowest = min(levels, key=EFFORT_ORDER.index)
+    if effort in EFFORT_ORDER and EFFORT_ORDER.index(effort) <= EFFORT_ORDER.index(lowest):
+        return ""
+    return lowest
 
 
 def last_launch(state_dir, chat):
@@ -79,7 +102,9 @@ def resolve(topics, state_dir, chat, defaults, args=None, choices=None):
     none of them names ('' or 模型原生默认) is the one the 设置 card saves for the model (plain_budget: 推荐, else the
     highest without orchestration), so every topic it opens names both (T718). A model without levels keeps ''
     (模型自动管理). A dict, ``sources`` saying where each came from (CALL, SETTINGS, LAST or BRIDGE); a str saying why
-    not. ``choices``: available_models, when the caller has it."""
+    not. ``choices``: available_models, when the caller has it. ``light`` true in ``args`` (轻量档, T1213): a call that
+    names no Harness, model or budget runs on ``light_effort`` (``sources`` says LIGHT; the dict's ``light`` says whether
+    it was lowered)."""
     args = args or {}
     last = last_launch(state_dir, chat)
     own = defaults.harness.lower()
@@ -144,6 +169,12 @@ def resolve(topics, state_dir, chat, defaults, args=None, choices=None):
     effort = "" if effort == "default" else budget_effort(choice, effort) if effort == RECOMMENDED else effort
     if not effort and choice and choice.get("levels"):
         effort = plain_budget(choice)  # A budget its cards can name, not the model's own unnamed one (T718).
+    # 轻量档: a quick read-only check the owner named no Harness, model or budget for runs lighter (``light_effort``).
+    light = ""
+    if args.get("light") is True and CALL not in sources.values():
+        light = light_effort(choice, effort)
+        if light:
+            effort, sources["effort"] = light, LIGHT
     label = str((choice or {}).get("display_name") or model)
     # As 开始任务 does: a budget-preset model runs as the preset of its budget. One with budget presets only has no plain
     # preset, so a call that names no budget gets the card's own preselection.
@@ -156,4 +187,4 @@ def resolve(topics, state_dir, chat, defaults, args=None, choices=None):
             return f"{model}：{exc}。"
     # The launch card offers only its menu: a model not on it preselects the Harness's first entry there.
     return {"harness": name, "app": app, "base": base, "model": model, "label": label,
-            "model_key": key or next(iter(listed), ""), "effort": effort, "sources": sources}
+            "model_key": key or next(iter(listed), ""), "effort": effort, "sources": sources, "light": bool(light)}

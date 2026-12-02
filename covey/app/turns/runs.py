@@ -185,7 +185,8 @@ class Runs:
         """What a new session's first message starts with when its rules are at the system level: the workspace's recent
         topics and the project's library index, which change as other topics go on; '' without either."""
         owner = lambda: self.owner_turn(ctx, job)  # noqa: E731
-        parts = (workspace_gists.block(ctx, job, owner_turn=owner), project_context.library_block(ctx, job))
+        gists = "" if home_turn.light_topic(ctx) else workspace_gists.block(ctx, job, owner_turn=owner)
+        parts = (gists, project_context.library_block(ctx, job))
         return "\n\n".join(part for part in parts if part)
 
     def _rules_text(self, ctx: BridgeContext, job: ReplyJob | None, *, fresh: bool, library: bool) -> str:
@@ -202,7 +203,8 @@ class Runs:
             memory_text=memory_turn.block(ctx, job, owner_turn=lambda: self.owner_turn(ctx, job)),
             memory_fix=memory_turn.fix_rule(ctx, job, lambda: self.owner_turn(ctx, job)),
             proxy=proxy_topic(ctx),
-            gists=workspace_gists.block(ctx, job, owner_turn=lambda: self.owner_turn(ctx, job)) if fresh else "",
+            gists=workspace_gists.block(ctx, job, owner_turn=lambda: self.owner_turn(ctx, job))
+            if fresh and not home_turn.light_topic(ctx) else "",
             checkpoint=self.checkpoint_rules(ctx, job),
             home=home_turn.static_block(ctx),
             waits=self.waits_of(ctx, job),
@@ -271,6 +273,10 @@ class Runs:
             return LEAD_RULE  # A lead's turn: no checkpoint; its two tools say what it asks and tells (WAVE12 C4).
         if self.slim(ctx, job):
             return checkpoint_rules(steps=False, delivery=False, images=False)
+        if home_turn.light_topic(ctx):
+            # 轻量档 (app/turns/home_turn.py light): a quick read-only check has no steps and no image rule (its message
+            # carries that one when the owner's words are about an image, ``_images_note``); the same text every turn.
+            return checkpoint_rules(steps=False, images=False, topic_first=topic_first.enabled())
         if not resumed or job is None:
             return checkpoint_rules(topic_first=topic_first.enabled())
         return checkpoint_rules(images=False, topic_first=topic_first.enabled())
@@ -763,7 +769,7 @@ class Runs:
     def _images_note(self, ctx: BridgeContext, job: ReplyJob, *, resumed: bool = False) -> str:
         """show_images's rule in the message of a ``slim`` turn or a ``resumed`` one (their rules lack it) whose owner's words
         are about an image to show at once (core/checkpoint.py images_note); '' otherwise."""
-        note = images_note(job.user_text) if self.slim(ctx, job) or resumed else ""
+        note = images_note(job.user_text) if self.slim(ctx, job) or resumed or home_turn.light_topic(ctx) else ""
         return "\n\n" + note if note else ""
 
     @staticmethod

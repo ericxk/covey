@@ -454,6 +454,25 @@ class TwoStagePromptTest(unittest.TestCase):
         self.assertIn(IMAGES_RULE.removeprefix("- "), app.runs._images_note(ctx, job, resumed=True))
         self.assertEqual(app.runs._images_note(ctx, job), "")  # A new session's rules have it already.
 
+    def test_a_light_topic_has_the_shorter_contract_on_every_turn_and_images_with_words_about_one(self) -> None:
+        # 轻量档 (T1213, app/turns/home_turn.py light): a quick read-only check opened with origin.light has no steps and no
+        # image rule, new session or resumed alike (the same text every turn); the image rule comes with words about one.
+        topic = "l" * 32
+        app = harness_app(CLAUDE_SPEC, FakeBackend(), ClaudeSessionStore())
+        quiet(app)
+        ctx = make_context(self.root, topic_id=topic, history_path=self.root / "state" / "topics" / topic / "history.jsonl")
+        job = ReplyJob(job_id=3, user_text="查一下", chat_id="oc", message_id="om3", timeout=0, topic_id=topic)
+        write_topic(ctx.state_dir, {"origin": {"kind": "main", "light": True}}, topic_id=topic)
+        short = checkpoint_rules(steps=False, images=False)
+        self.assertEqual(short, "\n".join((CHECKPOINT_RULES, DELIVERY_PART)))
+        self.assertEqual(app.runs.checkpoint_rules(ctx, job), short)
+        self.assertEqual(app.runs.checkpoint_rules(ctx, job, resumed=True), short)
+        self.assertEqual(app.runs._images_note(ctx, job), "")
+        job.user_text = "把登录二维码发我"
+        self.assertIn(IMAGES_RULE.removeprefix("- "), app.runs._images_note(ctx, job))
+        write_topic(ctx.state_dir, {"origin": {"kind": "main"}}, topic_id=topic)  # Not light: as before.
+        self.assertEqual(app.runs.checkpoint_rules(ctx, job), checkpoint_rules())
+
     def test_a_home_topics_resumed_turn_keeps_the_home_block_and_a_backend_note_that_came_later(self) -> None:
         """T900 W0-4: a resumed turn's reminder had the workspace block, not the rules' 主目录段, so from its second turn a
         topic from the home lost its repo map and ``covey repo use``; and a backend note that came after the session

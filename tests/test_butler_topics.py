@@ -543,6 +543,61 @@ class TopicDefaultsTest(ButlerTopicsCase):
         self.assertFalse(refused["ok"])
         self.assertIn("没有思考预算「max」", refused["text"])
 
+    # 轻量档 (T1213): a quick read-only check the owner named nothing for runs on the model's lowest budget from low up.
+    def test_a_light_call_lowers_the_budget_from_the_settings_and_the_last_launch_only(self):
+        self.defaults(harness="claude", model="opus", effort="xhigh")
+        self.assertEqual(self.resolved(light=True), ("claude", "opus", "medium",
+                                                     {"harness": "settings", "model": "settings", "effort": "light"}))
+        self.assertEqual(self.resolved(light=False)[2], "xhigh")  # Not asked: as it was.
+        self.assertEqual(self.resolved(light="true")[2], "xhigh")  # Only a real true.
+        found = butler_model_choice.resolve(self.app.topics, self.ctx.state_dir, CHAT,
+                                            butler_settings.load(self.ctx.state_dir).topic_defaults, {"light": True})
+        self.assertTrue(found["light"])
+        self.defaults()
+        self.launched("claude:sonnet", "high")
+        self.assertEqual(self.resolved(light=True)[1:3], ("sonnet", "low"))  # low itself where the model offers it.
+
+    def test_a_light_call_never_overrides_what_the_call_names(self):
+        self.defaults(harness="claude", model="opus", effort="xhigh")
+        self.assertEqual(self.resolved(light=True, effort="max")[2:], (
+            "max", {"harness": "settings", "model": "settings", "effort": "call"}))
+        # A Harness or a model named in the call: the owner named its configuration, so nothing is lowered.
+        self.assertEqual(self.resolved(light=True, model="opus")[2], "xhigh")
+        self.launched("codex:gpt", "high")
+        self.defaults()
+        self.assertEqual(self.resolved(light=True, harness="codex")[2], "high")
+        found = butler_model_choice.resolve(self.app.topics, self.ctx.state_dir, CHAT,
+                                            butler_settings.load(self.ctx.state_dir).topic_defaults,
+                                            {"light": True, "harness": "codex"})
+        self.assertFalse(found["light"])
+
+    def test_light_effort_picks_the_lowest_plain_level_from_low_up_and_only_lower(self):
+        light = butler_model_choice.light_effort
+        self.assertEqual(light({"levels": ["minimal", "low", "high", "xhigh"]}, "xhigh"), "low")  # Never minimal or none.
+        self.assertEqual(light({"levels": ["high", "xhigh", "max", "ultracode"]}, "max"), "high")
+        self.assertEqual(light({"levels": ["high", "xhigh"]}, "high"), "")  # Already the lowest.
+        self.assertEqual(light({"levels": ["low", "high"]}, "low"), "")
+        self.assertEqual(light({"levels": []}, ""), "")  # 模型自动管理.
+        self.assertEqual(light({"levels": ["ultra"]}, "ultra"), "")  # An orchestration mode is no budget to go down to.
+        self.assertEqual(light({"levels": ["low", "high"], "presets": {"high": "m-high"}}, "high"), "")
+        self.assertEqual(light({"levels": ["low", "high"], "presets": {"low": "m-low", "high": "m-high"}}, "high"), "low")
+        self.assertEqual(light(None, "high"), "")
+
+    def test_a_light_topic_is_marked_and_any_other_is_as_before(self):
+        from covey.app.turns import home_turn
+        self.defaults(harness="claude", model="opus", effort="xhigh")
+        answer = self.start(light=True)
+        self.assertTrue(answer["ok"], answer)
+        topic = load_topic(self.ctx.state_dir, answer["data"]["topic_id"])
+        self.assertEqual((topic["model"], topic["effort"]), ("opus", "medium"))
+        self.assertIs(topic["origin"]["light"], True)
+        self.assertTrue(home_turn.light(topic))
+        other = load_topic(self.ctx.state_dir, self.start(title="另一件", request_id="r2")["data"]["topic_id"])
+        self.assertNotIn("light", other["origin"])
+        self.assertEqual(other["effort"], "xhigh")
+        self.assertFalse(home_turn.light(other))
+        self.assertFalse(home_turn.light({"origin": {"light": "yes"}}))
+
 
 class TopicSendTest(ButlerTopicsCase):
     def opened(self):

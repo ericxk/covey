@@ -751,6 +751,9 @@ BUTLER_RULES = (
     f"其余的都派出去，不要先自己试一试：{DISPATCH_BUTLER}。"
     "新的事用 topic_start 开话题；和已有话题是同一件事的用 topic_send（见下一条）。"
     "拿不准是快答还是要干活的，派出去。"
+    # 轻量档 (T1213, T1187's report: a quick check cost the butler's turn and a new topic's cold start at xhigh).
+    "纯只读的快查（查现状、找结论、看一眼日志或配置）先看已有话题做过没有：topics_search、topic_read 读到答案就自己答，不开话题；"
+    "要开话题的，主人没点名 Harness、模型、思考预算时，topic_start 填 light（低思考预算、精简规则）；要改文件、跑实验、做几步活的不填。"
     "主人点名用哪个 Harness、模型或思考预算时（“用 Claude Code”“让 Codex 做”），开话题的 topic_start 里照填；没点名就不填。"
     "原则或记忆里“某一类事用某个模型”只管那一类事，别的事不套用；填了就在 basis 写依据（主人原话或编号）。"
     # No time of its own guessing (AREA_RULE: a topic's estimate is the snapshot's, or none yet).
