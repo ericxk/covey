@@ -1,0 +1,272 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown } from 'lucide-react';
+import { toast } from 'sonner';
+import type { CollabView, SayFile, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import { newOpId } from '@client/src/hooks/use-workbench';
+import { afterSend } from '@client/src/lib/idle';
+import { useSendOutbox } from './sendOp';
+import { addPending, getDraft, patchPending, setDraft, type PendingFile } from '@client/src/lib/conv-store';
+import { errorText } from './format';
+import { useSay, type ComposerHandle, type ComposerRoute, type KeyLike } from './Composer';
+import { localImage } from './attachments';
+import { quoteText, speaker, type RoomTurn } from './room';
+import { RouteChip, RouteTop } from './RoomBits';
+import { dropMention, participants, plainMentions, type MentionAttrs } from './mention';
+import { clearMentionEnv, onMentionRequest, setMentionEnv } from './mentionEnv';
+import type { Trigger } from './RichText';
+import {
+  boxInput,
+  candidates,
+  fixedTo,
+  knownKey,
+  mentionInfo,
+  plan as planSay,
+  sayPayload,
+  searchCandidates,
+  strayed,
+  syncPicks,
+  type Candidate,
+  type MentionInfo,
+  type Plan,
+  type PlanInput,
+  type QuoteRef,
+} from './collab';
+
+
+/**
+ * 对话底部输入框的点名、汇总方和引用（从 Conversation.tsx 搬出来，T1171）：大厅和话题页能点名的那一套（包 E），
+ * 交给谁照 route 算；选中回答里的一段浮出“引用这段”。
+ */
+export function useConvRoute({ room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns }: {
+  room: { lead?: { key: string; project: string } } | undefined;
+  topicKey: string;
+  mode: 'topic' | 'chat';
+  butler: boolean;
+  topic: SnapshotTopic | undefined;
+  /** 有题在等、还没交：底部输入框就是回答，点名先放下 */
+  answering: boolean;
+  snap: SnapshotResponse | undefined;
+  butlerKey: string | null;
+  collabs: CollabView[];
+  collabMap: Map<string, CollabView>;
+  maxSeq: number;
+  input: React.RefObject<ComposerHandle>;
+  roomTurns: RoomTurn[];
+}) {
+  const send = useSendOutbox();
+  const say = useSay(topicKey);
+  // -- 点名、汇总方、引用（大厅和话题页，包 E）：正文里的 @ 胶囊就是参与者（按第一次插入的先后），不从手打的 @ 或 T 号猜；交给谁、谁汇总照 route --------
+  // 负责人对话（专项页的对话页签、席位台选中的负责人）交给谁是定的：就是 room.lead 这位，不再去成员栏里找（T1122：做完的专项不在成员栏，
+  // 找不到时当成大厅没点人，话交给了管家）
+  const fixedLead: string = room?.lead?.key ?? '';
+  /** 点到的人（按第一次插入的先后；刷新后从草稿读回时按正文顺序）、主人选的汇总方、引用 */
+  const [picks, setPicks] = useState<string[]>(() => participants([], getDraft(topicKey)));
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [quote, setQuote] = useState<QuoteRef | null>(null);
+  /** 光标前正在打的 @（查询词和位置），不在打是 null */
+  const [trigger, setTrigger] = useState<Trigger | null>(null);
+  const [active, setActive] = useState<number>(0);
+  /** 能点名：大厅（专项页的负责人对话交给谁是定的）、普通话题的话题页（没在答题） */
+  const canPick: boolean = room ? !fixedLead : mode === 'topic' && !butler && topic?.kind === 'topic' && !answering;
+  const here: string | null = room ? null : topicKey;
+  const planInput: PlanInput = boxInput({ room, topicKey, canPick, picks, integrator: chosen }, { quote, snap, butler: butlerKey, collabs });
+  const planRef = useRef<PlanInput>(planInput);
+  planRef.current = planInput;
+  const sayPlan: Plan = planSay(planInput);
+  const cands: Candidate[] = useMemo(() => (canPick ? candidates(snap, here ? [here] : []) : []), [canPick, snap, here]);
+  const found: Candidate[] | null = canPick && trigger ? searchCandidates(cands, trigger.query) : null;
+  /** 胶囊和头像条上一位的样子（认不得的 key 不给，胶囊用自己存的名字） */
+  const infoOf = (k: string): MentionInfo => mentionInfo(k, snap, butlerKey);
+  // 正文变了：名单跟着胶囊走（后加人不偷偷改汇总方，删光就移出）
+  const onText = (v: string): void => {
+    if (!canPick) return;
+    const cur: PlanInput = planRef.current;
+    const next = syncPicks(cur, v);
+    if (next.integrator !== cur.integrator || next.picks.length !== cur.picks.length || next.picks.some((k: string, i: number) => k !== cur.picks[i])) {
+      planRef.current = { ...cur, picks: next.picks, integrator: next.integrator };
+      setPicks(next.picks);
+      setChosen(next.integrator);
+    }
+  };
+  const [sel, setSel] = useState<{ x: number; y: number; turn: RoomTurn; text: string } | null>(null);
+  // 问题面板“写回答”：引用不变，面板不因它重画
+  const focusComposer = React.useCallback((): void => input.current?.focus(), []);
+  const focusInput = (): void => {
+    window.requestAnimationFrame(() => input.current?.focus());
+  };
+  const putQuote = (q: QuoteRef): void => {
+    setQuote(q);
+    setSel(null);
+    focusInput();
+  };
+  // 引用一条：结构化引用带它在自己话题里的 seq；属于一次认得的协作就带上它（话进那次协作）
+  const quoteOf = (t: RoomTurn, part?: string): void => {
+    const c: string = t.collab && collabMap.has(t.collab.key) ? t.collab.key : '';
+    putQuote({
+      key: t.key, topic_key: t.topic_key, ...(t.orig_seq ? { seq: t.orig_seq } : {}), ...(c ? { collab: c } : {}),
+      who: speaker(t, snap, butlerKey).name, text: quoteText(part ?? t.body),
+    });
+  };
+  // 选中一位：把“@查询词”换成胶囊（插入、名单由 onText 跟着算）
+  const attrsOf = (k: string): MentionAttrs => {
+    const i: MentionInfo = infoOf(k);
+    return { key: k, kind: i.kind, label: i.label, ...(i.avatar ? { avatar: i.avatar } : {}), number: i.number ?? null };
+  };
+  const pickKey = (key: string): void => {
+    input.current?.mention(attrsOf(key), trigger ?? undefined);
+    setTrigger(null);
+    setActive(0);
+    focusInput();
+  };
+  // 移出一位：删掉正文里它的所有 @（名单、汇总方由 onText 重算，别的字不动）
+  const dropKey = (key: string): void => {
+    const v: string = dropMention(getDraft(topicKey), key);
+    setDraft(topicKey, v);
+    onText(v);
+  };
+  // 话题页“请人一起看”：在输入框末尾打一个 @（和自己打的一样），下面列出能请的
+  const invite = (): void => {
+    setActive(0);
+    const text: string = getDraft(topicKey);
+    input.current?.insert(text && !/\s$/u.test(text) ? ' @' : '@');
+  };
+  // 顶栏「成员」点了一位：胶囊插在输入框光标处
+  useEffect(() => (canPick ? onMentionRequest((a: MentionAttrs) => {
+    input.current?.mention(a);
+    focusInput();
+  }) : undefined), [canPick]);
+  // 胶囊要的环境：每位的样子、汇总方（带“汇总”角标）、点胶囊的菜单
+  const mentionKeys: string[] = picks;
+  const infoMap = useMemo(
+    () => new Map<string, MentionInfo>(mentionKeys.filter((k: string) => knownKey(k, snap, butlerKey)).map((k: string) => [k, mentionInfo(k, snap, butlerKey)])),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mentionKeys.join('\u0000'), snap, butlerKey],
+  );
+  const summarizer: string | null = sayPlan.chip === 'collab' ? sayPlan.owner : null;
+  const canSet: boolean = sayPlan.chip === 'collab' || sayPlan.chip === 'router';
+  const setIntegrator = (k: string): void => setChosen(k);
+  useEffect(() => {
+    if (!canPick) return undefined;
+    setMentionEnv({ info: infoMap, summarizer, canSet, setIntegrator, remove: dropKey });
+    return undefined;
+  });
+  useEffect(() => () => clearMentionEnv(), []);
+  const routeSend = (raw: string, files: SayFile[]): boolean => {
+    // 正文里的胶囊记号发出去是纯文字 @T586、@管家：模型读得到谁做什么
+    const value: string = plainMentions(raw);
+    // 名单读最新的（planRef）：输入框发之前刚把编辑器里的字交出来（RichText flush → onText），这一帧的 picks 可能还是旧的
+    const cur: PlanInput = planRef.current;
+    const curPlan: Plan = cur === planInput ? sayPlan : planSay(cur);
+    if (curPlan.blocked) {
+      toast.error(curPlan.blocked);
+      return false;
+    }
+    // 认定了对谁说（负责人对话、话题页），算出来却交给别人：拦下不发，不把话悄悄交给管家（T1122）
+    const stray: string = strayed(fixedTo({ room, topicKey }), curPlan, snap, butlerKey);
+    if (stray) {
+      toast.error(stray);
+      return false;
+    }
+    // 话题页没点人也没引用：和原来一样，就是对这个话题说
+    if (!room && !cur.picks.length && !cur.quote) {
+      say(value, maxSeq, files);
+      return true;
+    }
+    const payload: Record<string, unknown> = sayPayload(value, files, cur, curPlan);
+    const body: string = typeof payload.text === 'string' ? payload.text : '';
+    const target: string | null = curPlan.topicKey;
+    if (!target || (!body && !files.length)) return false;
+    const id: string = newOpId();
+    const files0: PendingFile[] = files.map((f: SayFile) => ({ name: f.name, mime: f.mime, ...(f.mime.startsWith('image/') ? localImage(f.id) ?? {} : {}) }));
+    const at: number = Date.now();
+    const base: number = maxSeq;
+    // 先发请求、下一个任务再画气泡和清掉点名（T1081，同停止按钮）：点击里直接改状态，大厅整段重画排在请求前面
+    send.mutate(
+      { op_id: id, kind: 'say', topic_key: target, payload },
+      { onSuccess: () => patchPending(topicKey, id, { phase: 'sent' }), onError: (e: Error) => patchPending(topicKey, id, { phase: 'failed', error: errorText(e) }) },
+    );
+    afterSend(() => {
+      addPending(topicKey, { id, text: body, at, baseSeq: base, phase: 'sending', ...(files0.length ? { files: files0 } : {}) });
+      // 多选只管这一句：发出去就清掉，下一句不自动发给同样几位
+      setQuote(null);
+      setPicks([]);
+      setChosen(null);
+      setTrigger(null);
+    });
+    return true;
+  };
+  const pickerKeys = (e: KeyLike): boolean => {
+    if (!found) return false;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      setTrigger(null);
+      return true;
+    }
+    if (!found.length) return false;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActive((i: number) => (i + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length);
+      return true;
+    }
+    if ((e.key === 'Enter' && !e.metaKey && !e.ctrlKey) || e.key === 'Tab') {
+      e.preventDefault();
+      pickKey(found[Math.min(active, found.length - 1)].key);
+      return true;
+    }
+    return false;
+  };
+  const route: ComposerRoute | null = room || canPick ? {
+    top: (
+      <RouteTop
+        plan={sayPlan}
+        quote={quote}
+        found={found}
+        active={Math.min(active, Math.max(0, (found?.length ?? 1) - 1))}
+        info={infoOf}
+        onPick={pickKey}
+        onClearQuote={() => setQuote(null)}
+        onInvite={!room && canPick ? invite : undefined}
+        hasPicks={picks.length > 0}
+      />
+    ),
+    chip: fixedLead ? null : <RouteChip plan={sayPlan} info={infoOf} here={here} chosen={!!chosen} onIntegrator={(k: string | null) => setChosen(k)} />,
+    title: sayPlan.title,
+    keys: pickerKeys,
+    send: routeSend,
+    onTrigger: (t: Trigger | null) => {
+      setTrigger(t);
+      if (t) setActive(0);
+    },
+    ...(sayPlan.blocked ? { blocked: sayPlan.blocked } : {}),
+  } : null;
+  // 回执上的“回复这次协作”：引用带上协作，由它的汇总方接
+  const replyCollab = (row: RoomTurn, c: CollabView | undefined): void => {
+    if (!c) return;
+    const asked: string = c.asks.find((a) => a.to === topicKey)?.text ?? '';
+    putQuote({ key: row.key, topic_key: topicKey, ...(row.seq ? { seq: row.seq } : {}), collab: c.key, who: '这次协作', text: asked });
+  };
+
+  // 选中回答里的一段：浮出“引用这段”（只认一条回答之内的字）
+  const onMouseUp = (): void => {
+    if (!room) return;
+    window.setTimeout(() => {
+      const s = window.getSelection();
+      const words: string = s?.toString().trim() ?? '';
+      const node: Node | null | undefined = s?.anchorNode;
+      const el: Element | null = node ? (node.nodeType === 1 ? (node as Element) : node.parentElement) : null;
+      const host: Element | null | undefined = el?.closest('[data-room-key]');
+      const focusEl: Node | null | undefined = s?.focusNode;
+      if (!words || !host || !s?.rangeCount || (focusEl && !host.contains(focusEl))) {
+        setSel(null);
+        return;
+      }
+      const t: RoomTurn | undefined = roomTurns.find((x: RoomTurn) => x.key === host.getAttribute('data-room-key'));
+      if (!t) return;
+      const r: DOMRect = s.getRangeAt(0).getBoundingClientRect();
+      // 按钮约 96px 宽、居中在选区上方：选区贴着屏幕左右边或顶上时收进来，不被视口裁掉一半（手机上常见，T1156）
+      const x: number = Math.min(Math.max(r.left + r.width / 2, 56), window.innerWidth - 56);
+      setSel({ x, y: Math.max(r.top - 6, 40), turn: t, text: words });
+    }, 0);
+  };
+  return { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp };
+}

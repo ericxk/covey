@@ -179,7 +179,8 @@ test('点开一轮让内容变长：不在底部附近就停止跟随', () => {
 });
 
 test('Conversation.tsx 接法：用 scrollFollow，不再自己按 800ms 窗口判断收起，也没有旧的 atBottom', () => {
-  const src = readFileSync(join(CV, 'Conversation.tsx'), 'utf8');
+  // 滚动跟随的那段搬进了 useFeedScroll.ts（T1171），两份一起读
+  const src = ['Conversation.tsx', 'useFeedScroll.ts'].map((f) => readFileSync(join(CV, f), 'utf8')).join('\n');
   assert.match(src, /from '\.\/scrollFollow'/u);
   assert.doesNotMatch(src, /atBottom/u);
   assert.match(src, /F\.pulled\(/u, '程序拉到底要记进 ownTop');
@@ -207,7 +208,7 @@ test('问题卡露在可视区里（哪怕只露上沿一截）不画「回到�
   assert.equal(F.questionInView({ top: 700, bottom: 1000 }, view), false, '还在可视区下面：按钮照常，浮在别的对话上');
   assert.equal(F.questionInView({ top: 660, bottom: 1000 }, view), false, '上沿正好贴着可视区底边不算露出');
   assert.equal(F.questionInView({ top: -300, bottom: 52 }, view), false, '已经滚到上面去了');
-  const conv = readFileSync(join(CV, 'Conversation.tsx'), 'utf8');
+  const conv = readFileSync(join(CV, 'useFeedScroll.ts'), 'utf8');
   assert.match(conv, /setAskSeen\(F\.questionInView\(panel \? panel\.getBoundingClientRect\(\) : null, el\.getBoundingClientRect\(\)\)\)/u);
-  assert.match(conv, /\{askSeen \? null : stage === 'unread' \?/u, '两种浮动按钮（回到最新、N 条未读）都让开');
+  assert.match(readFileSync(join(CV, 'Conversation.tsx'), 'utf8'), /\{askSeen \? null : stage === 'unread' \?/u, '两种浮动按钮（回到最新、N 条未读）都让开');
 });

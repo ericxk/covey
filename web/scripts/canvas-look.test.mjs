@@ -105,7 +105,7 @@ test('输入框下沿的上下文用量有一条细进度条，过八成变橙',
   assert.equal(at(css, '.cv .cp-ctxbar').width, '32px');
   assert.equal(at(css, '.cv .cp-ctxbar i').background, 'var(--a1)');
   assert.equal(at(css, '.cv .cp-ctxbar.full i').background, 'var(--wait)');
-  const src = readFileSync(join(cv, 'Conversation.tsx'), 'utf8');
+  const src = readFileSync(join(cv, 'ConvBits.tsx'), 'utf8');
   assert.match(src, /pct >= 80 \? ' full' : ''/u);
 });
 

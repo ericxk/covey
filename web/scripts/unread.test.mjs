@@ -86,9 +86,8 @@ test('存取：坏数据、满了、没有 localStorage 都当没有', () => {
 });
 
 test('只在大厅接：专项页的负责人对话和话题页不带未读', () => {
-  const src = readFileSync(join(CV, 'Conversation.tsx'), 'utf8');
-  assert.match(src, /const hall: boolean = !!room && !room\.lead && butler;/u);
-  assert.match(src, /import '\.\/unread\.css'/u);
+  assert.match(readFileSync(join(CV, 'useFeedScroll.ts'), 'utf8'), /const hall: boolean = !!room && !room\.lead && butler;/u);
+  assert.match(readFileSync(join(CV, 'Conversation.tsx'), 'utf8'), /import '\.\/unread\.css'/u);
   const css = readFileSync(join(CV, 'unread.css'), 'utf8');
   assert.doesNotMatch(css, /--wait|orange|#f5a524|#f5b13d/iu); // 橙色只说等你和可能卡住
 });

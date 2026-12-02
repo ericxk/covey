@@ -18,6 +18,9 @@ const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
 /** 数据钩子：use-workbench.ts 只是桶文件，代码分在这几个文件里（T1171），跨文件的计数读整组 */
 const HOOKS = ['use-workbench', 'query-shared', 'use-snapshot', 'use-turns', 'use-prefetch', 'use-settings-data', 'use-project'];
 const hooks = () => HOOKS.map((f) => read(`hooks/${f}.ts`)).join('\n');
+/** 对话：Conversation.tsx 的滚动、末屏窗口、点名、停止和小组件分在这几个文件里（T1171） */
+const CONV = ['cv/Conversation.tsx', 'cv/ConvBits.tsx', 'cv/useFeedScroll.ts', 'cv/useFeedWindow.ts', 'cv/useConvRoute.tsx', 'cv/useConvStop.ts'];
+const convAll = () => CONV.map(read).join('\n');
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 test('预取队列：同时最多 2 个在路上，其余排队；同一个 key 不重复加；取消时只留要去的那个', async () => {
@@ -152,7 +155,7 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   }
   assert.match(read('cv/pages.tsx'), /export const ButlerPage = page\(\(\) => import\('\.\/ButlerPage'\)\);/u, '各页按需加载');
   assert.match(read('cv/Composer.tsx'), /const RichLazy = React\.lazy/u, '编辑器按需加载');
-  assert.doesNotMatch(read('cv/Conversation.tsx'), /from '\.\/MentionNode'/u, '对话页不静态引入 TipTap');
+  for (const f of CONV) assert.doesNotMatch(read(f), /from '\.\/MentionNode'/u, `${f}：对话页不静态引入 TipTap`);
 });
 
 test('保活冻结挡板（T1081 二期）：没放开时父组件重画一律挡住；藏着的页取数、计时据 usePaneActive 停', async () => {
@@ -358,7 +361,7 @@ test('侧栏、底栏（T1081 三期）：整块不订阅去向（各项自己�
 });
 
 test('对话首屏 8 组（T1081 三期）；“去回答”第 0 帧先画问题卡；话题页不进保活池（试过最近一个话题槽，实测更慢）', () => {
-  const conv = read('cv/Conversation.tsx');
+  const conv = convAll();
   assert.match(conv, /const FEED_WINDOW = 8;/u);
   assert.match(conv, /const FEED_WINDOW_PHONE = 8;/u);
   assert.match(conv, /\{\(hold \? NO_GROUPS : shown\)\.map\(/u, 'hold 时不画对话');
@@ -443,7 +446,7 @@ test('T1120 F1：有开着的题、地址带 ?seq=/?turn=/?collab= 时不进 hol
   assert.equal(run(false), false, '依赖里没有 hold：放开后不再跑，落到页底（就是 F1）');
   assert.equal(run(true), true, '依赖里有 hold：放开那一下再跑，定位到目标');
   // 两个定位 effect 都在 hold 时返回、依赖里有 hold
-  const conv = read('cv/Conversation.tsx');
+  const conv = convAll();
   assert.match(conv, /if \(wantSeq === null \|\| hold \|\| !loaded\) return;/u);
   assert.match(conv, /\}, \[wantSeq, loaded, turns, location\.key, jump, start, hold\]\);/u);
   assert.match(conv, /if \(!focusCollab \|\| hold \|\| !loaded\) return;/u);

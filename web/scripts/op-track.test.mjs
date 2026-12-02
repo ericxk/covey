@@ -278,7 +278,7 @@ test('点了就锁、锁到有结果：看板快速答题走跟踪器；问题�
   const conv = read('cv/Conversation.tsx');
   assert.match(conv, /stopping=\{stopping\}/u);
   assert.match(read('cv/Composer.tsx'), /正在停…/u);
-  assert.match(conv, /bubbleWords\(p, row, tr\)/u);
+  assert.match(read('cv/ConvBits.tsx'), /bubbleWords\(p, row, tr\)/u);
 });
 
 test('同一件事在页面上有几处按钮（停住的一轮、右栏总览、看板卡）：不管了、接着做共用一份状态，点一处处处锁住', () => {
@@ -289,7 +289,7 @@ test('同一件事在页面上有几处按钮（停住的一轮、右栏总览�
   assert.match(so, /export function useOutboxOp\(shareKey\?: string\)/u);
   assert.match(so, /\(\) => !keep && !shareKey && !alive\.current/u);
   // 停止：先发请求，再写“正在停…”（点击里直接 setState 会先整页重画一遍）
-  const conv = read('cv/Conversation.tsx');
+  const conv = read('cv/useConvStop.ts');
   assert.match(conv, /window\.setTimeout\(\(\) => setStopOp\(/u);
   // Neon 评审 #3（T1130）：失败比 0 毫秒定时器先回来时不复活；同一帧连点只发一条；只对点的时候在跑的那个任务锁着；15 秒到点放开
   assert.match(conv, /stopFailed\.current\.has\(id\) \|\| cur\?\.id === id \? cur : \{ id, posted: false, job \}/u);
