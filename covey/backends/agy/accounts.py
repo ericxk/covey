@@ -72,6 +72,7 @@ import time
 from covey.backends.agy.account_homes import CLI, GEMINI, PREFIX, TOKEN, AccountHome, signed_in, sweep
 from covey.core import env as cenv
 from covey.core import quota
+from covey.core.agy_home import ScratchHome
 from covey.core.file_lock import file_lock
 from covey.core.logs import line_log
 from covey.core.paths import data_home
@@ -463,23 +464,34 @@ class Records:
 
 
 def probe(command, home, cwd, environ) -> dict | None:
-    """``buckets`` of ``agy -p /usage`` with HOME ``home``; None when it does not answer one in PROBE_SECONDS (its
-    process group is killed then)."""
+    """``buckets`` of ``agy -p /usage`` as the account whose HOME is ``home``; None when it does not answer one in
+    PROBE_SECONDS (its process group is killed then). It runs in a scratch HOME over ``home`` (core/agy_home.py
+    ``ScratchHome``, under ``cwd``: the account's login, no conversations): an agy through an LLM gateway goes on, as it
+    starts, with the conversations it finds there, the topics' running ones too (backends/agy/home.py), and the
+    conversation each /usage makes goes with it instead of piling up in the shared one."""
     try:
-        process = subprocess.Popen([*command, "-p", "/usage", "--output-format", "json"], cwd=str(cwd),
-                                   env={**environ, "HOME": str(home)}, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-                                   start_new_session=True)
+        scratch = ScratchHome(cwd, {"HOME": str(home)})
+        path = scratch.__enter__()
     except OSError:
         return None
     try:
-        out, _ = process.communicate(timeout=PROBE_SECONDS)
-    except subprocess.TimeoutExpired:
-        with contextlib.suppress(OSError):
-            os.killpg(process.pid, signal.SIGKILL)  # Its group, while it still leads it.
-        process.communicate()
-        return None
-    return buckets(out)
+        try:
+            process = subprocess.Popen([*command, "-p", "/usage", "--output-format", "json"], cwd=str(cwd),
+                                       env={**environ, "HOME": str(path)}, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                       start_new_session=True)
+        except OSError:
+            return None
+        try:
+            out, _ = process.communicate(timeout=PROBE_SECONDS)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                os.killpg(process.pid, signal.SIGKILL)  # Its group, while it still leads it.
+            process.communicate()
+            return None
+        return buckets(out)
+    finally:
+        scratch.__exit__(None, None, None)
 
 
 def read_usage(records, command, account, real, environ, run="") -> dict | None:

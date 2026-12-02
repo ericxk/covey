@@ -844,7 +844,17 @@ class AntigravityTests(unittest.TestCase):
 
     def test_catalog_lists_agy_models_and_refuses_without_a_login(self):
         os.environ["FAKE_AGY_SCENARIO"] = "ok"
+        shared = self.root / ".gemini" / "antigravity-cli"
+        (shared / "conversations").mkdir(parents=True)
+        (shared / "conversations" / f"{SID}.db").write_text("a topic's, running")
+        (shared / "antigravity-oauth-token").write_text("login")
         catalog = self.backend.refresh_model_catalog(self.ctx)
+        # In a scratch HOME with the login and no conversation: through an LLM gateway even `agy models` goes on with
+        # the conversations it finds as it starts (T1167), and it is gone after.
+        seen = json.loads((self.root / "record.json.models").read_text())
+        self.assertEqual(Path(seen["home"]).parent, self.root / "state" / "tmp")
+        self.assertIsNone(seen["conversations"])
+        self.assertFalse(Path(seen["home"]).exists())
         self.assertEqual(catalog, {
             "gemini-4-neon": {"display_name": "Gemini 4 Neon", "default_reasoning_level": "high",
                               "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]},

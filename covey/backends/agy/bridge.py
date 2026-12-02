@@ -65,6 +65,7 @@ from covey.core.harness import (BackendConfig, BackendRuntime, HARNESS_REGISTRY,
 from covey.core import env as cenv
 from covey.core import home as covey_home
 from covey.core import device_tools, extensions, procfs
+from covey.core.agy_home import ScratchHome
 from covey.core.process import device_of, is_owned, process_identity, stop_group, stream_subprocess_lines
 from covey.core.process_env import child_process_env, process_device
 from covey.core.reply_state import ReplyState
@@ -592,11 +593,16 @@ class AntigravityBackend(BackendRuntime):
                 for model, row in saved.items() if isinstance(row, dict)}
 
     def refresh_model_catalog(self, ctx):
-        """The models ``agy models`` lists for the signed-in account; none (not signed in, not installed) raises."""
+        """The models ``agy models`` lists for the signed-in account; none (not signed in, not installed) raises. In a
+        scratch HOME (core/agy_home.py ``ScratchHome``: the login, no conversations), as each agy that is no topic's
+        turn: through an LLM gateway even ``agy models`` goes on, as it starts, with the conversations it finds
+        (backends/agy/home.py)."""
+        env = self.environment(ctx)
         try:
-            done = subprocess.run([*ctx.backend_cmd, "models"], cwd=str(ctx.workdir), env=self.environment(ctx),
-                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=MODELS_SECONDS,
-                                  start_new_session=True, check=False)
+            with ScratchHome(Path(ctx.state_dir) / "tmp", env) as home:
+                done = subprocess.run([*ctx.backend_cmd, "models"], cwd=str(ctx.workdir), env={**env, "HOME": str(home)},
+                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=MODELS_SECONDS,
+                                      start_new_session=True, check=False)
         except subprocess.TimeoutExpired:
             raise RuntimeError("Antigravity（agy models）没有回应") from None
         except OSError as exc:

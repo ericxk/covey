@@ -30,14 +30,20 @@ from support import FIXTURES, make_context
 
 RUN = "33333333-3333-4333-8333-333333333333"
 SID = "055a398f-db14-4c5f-abbb-1bf03f8120a7"
-# agy as the hook meets it: /usage answers by the account (its antigravity-cli directory, links followed), any other
-# run is the core's scripted stream, failed with FAKE_AGY_SPENT for the accounts FAKE_SPENT names.
+# agy as the hook meets it: /usage answers by the account (the antigravity-cli directory its login is in, links
+# followed: a scratch HOME's and a topic's own link the account's login), any other run is the core's scripted stream,
+# failed with FAKE_AGY_SPENT for the accounts FAKE_SPENT names. FAKE_PROBES has each /usage's account and whether its
+# HOME showed it any conversations (backends/agy/home.py: it must not).
 WRAPPER = '''import json, os, runpy, sys
 args = sys.argv[1:]
-cli = os.path.realpath(os.path.join(os.environ.get("HOME", ""), ".gemini", "antigravity-cli"))
+own = os.path.join(os.environ.get("HOME", ""), ".gemini", "antigravity-cli")
+cli = os.path.dirname(os.path.realpath(os.path.join(own, "antigravity-oauth-token")))
 if args == ["-p", "/usage", "--output-format", "json"]:
     with open(os.environ["FAKE_PROBES"], "a") as probes:
         probes.write(cli + "\\n")
+    if os.path.exists(os.path.join(own, "conversations")):
+        with open(os.environ["FAKE_PROBES"] + ".saw", "a") as saw:
+            saw.write(os.path.realpath(os.path.join(own, "conversations")) + "\\n")
     usage = json.loads(os.environ.get("FAKE_USAGE", "{}")).get(cli)
     if usage is None:
         print("error: Eligibility check failed", file=sys.stderr); sys.exit(1)
@@ -567,6 +573,18 @@ class NearestResetTests(TurnSetup):
 class MovedRulesTests(TurnSetup):
     """T831's rules on top of T674's: an account /usage says nothing of is tried, a switch another topic made is taken,
     只用这个号 waits for its account, the page's snapshots, agy-as installed as a copy."""
+
+    def test_usage_is_read_where_no_conversation_is(self):
+        """T1167: an agy through an LLM gateway goes on, as it starts, with the conversations it finds, the topics'
+        running ones too: /usage runs in a scratch HOME with the account's login and no conversation."""
+        (self.real_cli / "conversations").mkdir()
+        (self.real_cli / "conversations" / f"{SID}.db").write_text("a topic's, running")
+        self.accounts(spent={"main": "after-steps"}, main=usage(gemini_5h=0, reset_5h=time.time() + 3600), b=usage())
+        result, _runs, _notes = self.run_turn()
+        self.assertFalse(result.is_error, result.text)
+        asked = set(self.probes.read_text().splitlines())  # Each account told apart by its login all the same.
+        self.assertTrue(asked and asked <= {str(self.real_cli.resolve()), str(self.own_cli.resolve())}, asked)
+        self.assertFalse(Path(str(self.probes) + ".saw").exists())
 
     def test_an_account_usage_says_nothing_of_is_not_taken_for_signed_out(self):
         reset = time.time() + 3600

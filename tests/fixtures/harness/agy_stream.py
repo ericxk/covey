@@ -5,6 +5,10 @@ conversation, ``after-input`` once agy took the words in, ``after-steps`` after 
 import json, os, sys, time
 args = sys.argv[1:]
 if args[:1] == ["models"]:
+    if os.environ.get("FAKE_AGY_RECORD"):  # The HOME it lists in and the conversations it could see there.
+        seen = os.path.join(os.environ.get("HOME", ""), ".gemini", "antigravity-cli", "conversations")
+        json.dump({"home": os.environ.get("HOME", ""), "conversations": sorted(os.listdir(seen)) if os.path.isdir(seen) else None},
+                  open(os.environ["FAKE_AGY_RECORD"] + ".models", "w"))
     if os.environ.get("FAKE_AGY_SCENARIO") == "logged-out":
         print("Authentication required. Please visit the URL to log in:", file=sys.stderr); sys.exit(1)
     # As agy 1.5.13 prints them (2026-11-20); "Fetching available models..." goes to stderr.
