@@ -7,7 +7,7 @@
 
 /** 面板和输入框上沿隔多少、离视口顶至少留多少 */
 export const POP_GAP = 8;
-export const POP_EDGE = 8;
+const POP_EDGE = 8;
 
 export interface PopPlace {
   left: number;

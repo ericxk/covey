@@ -12,7 +12,7 @@ const PASSING: Record<string, string> = { timeout: '超时', rate_limited: '限�
 const FALLBACK: Record<string, string> = { track: '按新开处理', tidy: '下次再整理', learn: '本轮跳过' };
 
 /** ok 成了；warn 没成但有兜底（橙字）；bad 调了没成、要处理（红字）；off 没调模型（灰字） */
-export type RecentTone = 'ok' | 'warn' | 'bad' | 'off';
+type RecentTone = 'ok' | 'warn' | 'bad' | 'off';
 
 export interface RecentLine {
   key: string;

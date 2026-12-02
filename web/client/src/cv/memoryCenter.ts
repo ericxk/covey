@@ -96,28 +96,22 @@ export function poolOf(global: MemoryGlobalData | null | undefined, topics: Memo
 export const scopeOfEntry = (e: Pick<MemoryEntry, 'scope' | 'project_key'>): string =>
   e.scope === 'global' ? 'global' : e.scope === 'topic' ? 'topics' : `p:${e.project_key ?? ''}`;
 /** 待审核按建议的去处归范围 */
-export const reviewScope = (r: MemoryReviewItem): string =>
+const reviewScope = (r: MemoryReviewItem): string =>
   r.suggest.scope === 'global' ? 'global' : r.suggest.scope === 'topic' ? 'topics' : `p:${r.suggest.project_key ?? ''}`;
 
 const tno = (n: number | undefined): string => (typeof n === 'number' && n > 0 ? `T${n}` : '');
 /** 在用（规矩、资料：active）和已收起（归档、作废；决定不算） */
 const inUse = (e: Pick<MemoryEntry, 'status'>): boolean => e.status === 'active';
-export const isShelved = (e: Pick<MemoryEntry, 'kind' | 'status'>): boolean => e.kind !== 'decision' && (e.status === 'archived' || e.status === 'void');
+const isShelved = (e: Pick<MemoryEntry, 'kind' | 'status'>): boolean => e.kind !== 'decision' && (e.status === 'archived' || e.status === 'void');
 
 /* ---------- 每行的小标签 ---------- */
-export const BY_WORD: Record<string, string> = {
+const BY_WORD: Record<string, string> = {
   owner: '你定的', lead: '负责人记的', butler: '管家记的', learn: '自动学的', import: '导入的', bridge: 'Covey 记的', web: '你定的',
 };
 /** 谁定的：主人原话是“你定的”，别的写谁记的 */
-export const saidWord = (e: Pick<MemoryEntry, 'said' | 'by'>): string => (e.said === 'owner' ? '你定的' : BY_WORD[e.by] ?? '它总结的');
-/** 条目在哪的说法：全局、专项名、T12 */
-export function placeWord(e: Pick<MemoryEntry, 'scope' | 'project_key' | 'topic_number' | 'topic_key'>, pool: Pick<Pool, 'projects' | 'topics'>): string {
-  if (e.scope === 'global') return '全局';
-  if (e.scope === 'project') return pool.projects[e.project_key ?? ''] || '专项';
-  return tno(e.topic_number ?? pool.topics[e.topic_key ?? '']?.number) || '话题';
-}
+const saidWord = (e: Pick<MemoryEntry, 'said' | 'by'>): string => (e.said === 'owner' ? '你定的' : BY_WORD[e.by] ?? '它总结的');
 /** 搜索结果里写它属于哪一组：全局、专项「名」、话题 T12 */
-export function groupWord(e: Pick<MemoryEntry, 'scope' | 'project_key' | 'topic_number' | 'topic_key'>, pool: Pick<Pool, 'projects' | 'topics'>): string {
+function groupWord(e: Pick<MemoryEntry, 'scope' | 'project_key' | 'topic_number' | 'topic_key'>, pool: Pick<Pool, 'projects' | 'topics'>): string {
   if (e.scope === 'global') return '全局';
   if (e.scope === 'project') return `专项「${pool.projects[e.project_key ?? ''] || '专项'}」`;
   const t: string = tno(e.topic_number ?? pool.topics[e.topic_key ?? '']?.number);
@@ -135,7 +129,7 @@ export function rowTags(e: MemoryEntry, o: { said: boolean; pool: Pick<Pool, 'pr
 }
 
 /* ---------- 分组 ---------- */
-export interface MemSection {
+interface MemSection {
   key: string;
   title: string;
   rows: MemoryEntry[];
@@ -146,7 +140,7 @@ export interface MemSection {
   /** 默认展开（全局的“相关时才带”：条数少，又是你自己说的） */
   open?: boolean;
 }
-export interface MemGroup {
+interface MemGroup {
   /** 'global' | 'topics' | 'p:<专项 id>' */
   key: string;
   kind: 'global' | 'topics' | 'project';
@@ -171,8 +165,8 @@ export interface MemGroup {
 /** 组标题后面的灰字：“N 条只带标题”，0 不写 */
 export const overLine = (n: number): string => (n > 0 ? `${n} 条只带标题` : '');
 /** 全局组的两段：规矩每一轮都带；资料（管家层池子）相关时才带，管家和负责人每轮看得到，派活时挑给话题 */
-export const everyTurn = (n: number): string => `每一轮都带 · ${n} 条`;
-export const whenRelated = (n: number): string => `相关时才带 · ${n} 条`;
+const everyTurn = (n: number): string => `每一轮都带 · ${n} 条`;
+const whenRelated = (n: number): string => `相关时才带 · ${n} 条`;
 export function groupTitle(g: Pick<MemGroup, 'kind' | 'name' | 'total' | 'owner' | 'others'> & { notes?: number }): string {
   if (g.kind === 'global') return `全局 · ${g.total + (g.notes ?? 0)} 条`;
   if (g.kind === 'topics') return `话题 · ${g.total} 条`;
@@ -252,13 +246,13 @@ export function updatedOf(projects: { key: string; updated_at?: number }[] | nul
 }
 
 /* ---------- 链接进来：/settings/memory?code=…&scope=…、/settings/memory/review、?view=log（以前的 /memory… 跳过来） ---------- */
-export interface MemoryLink {
+interface MemoryLink {
   code: string;
   scope: string;
   review: boolean;
   log: boolean;
 }
-export const SCOPE_RE = /^(global|topics|p:[0-9a-z]{1,32})$/u;
+const SCOPE_RE = /^(global|topics|p:[0-9a-z]{1,32})$/u;
 /** tab 是 /settings/memory/<页签>（以前的 /memory/<页签>）的那一段（review 滚到待审核块，log 打开记录，别的照样画这一页）；query 是地址栏的参数 */
 export function parseLink(tab: string | undefined, query: { get: (k: string) => string | null }): MemoryLink {
   const scope: string = query.get('scope') ?? '';
@@ -452,7 +446,6 @@ export function reviewLine(r: Pick<MemoryReviewItem, 'type' | 'suggest' | 'items
   if (r.type === 'learn' && r.items?.length) return WIDER_WORDS;
   return REVIEW_WORDS[`${r.type}:${r.suggest?.scope ?? ''}`] ?? REVIEW_WORDS[r.type] ?? REVIEW_OTHER;
 }
-export const FLAG_WORD: Record<string, string> = { vague: '过后可能读不懂', dynamic: '写的是会变的现状', repeat: '说过不止一次', old_repo: '旧仓库' };
 /** 待审核一条前面的小标签（B3）：放行类「授权」（橙），推断要管全局和说法冲突的规矩「规矩」（品牌色），资料「资料」（灰）；
  *  常用路径建议有自己的标签，迁移项折在组里，都不给 */
 export function reviewTag(r: Pick<MemoryReviewItem, 'type' | 'suggest'>): { word: string; tone: 'grant' | 'rule' | 'note' } | null {
@@ -594,7 +587,7 @@ export function codeScope(pool: Pick<Pool, 'entries'>, titles: MemoryIndex['titl
 }
 
 /** 短码 → 标题：先查已经拉到的条目，再查 ⌘K 的标题表 */
-export function titleIndex(entries: Pick<MemoryEntry, 'code' | 'title'>[], titles: MemoryIndex['titles'] | null | undefined): Map<string, string> {
+function titleIndex(entries: Pick<MemoryEntry, 'code' | 'title'>[], titles: MemoryIndex['titles'] | null | undefined): Map<string, string> {
   const m = new Map<string, string>();
   for (const row of titles ?? []) if (Array.isArray(row) && row[0]) m.set(String(row[0]), String(row[1] ?? ''));
   for (const e of entries) m.set(e.code, e.title);
@@ -713,7 +706,7 @@ export const ACTION_WORD: Record<string, string> = {
   // Bridge 的 memstore 还会写这几个动作（change/set_status 的 action）
   confirm: '确认了', kind: '改了类别', settle: '标为已办', supersede: '替代了',
 };
-export const WHO_WORD: Record<string, string> = { owner: '你', lead: '负责人', butler: '管家', learn: '自动学习', import: '导入', bridge: 'Covey', web: '你' };
+const WHO_WORD: Record<string, string> = { owner: '你', lead: '负责人', butler: '管家', learn: '自动学习', import: '导入', bridge: 'Covey', web: '你' };
 export function logLine(l: MemoryLogItem): { who: string; action: string; title: string; because: string } {
   const because: string = l.because ? [tno(l.because.topic_number), l.because.quote ? `“${l.because.quote}”` : ''].filter(Boolean).join(' ') : '';
   return { who: WHO_WORD[l.who] ?? l.who, action: ACTION_WORD[l.action] ?? l.action, title: l.title, because };

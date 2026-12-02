@@ -91,7 +91,7 @@ export function leadOf(snap: SnapshotResponse, p: SnapshotProject): SnapshotTopi
 export const ownTopics = (snap: SnapshotResponse, p: SnapshotProject): SnapshotTopic[] =>
   snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic' && t.project_key === p.key);
 
-export interface PerTopic {
+interface PerTopic {
   seconds: number;
   tokens: number;
 }

@@ -39,7 +39,7 @@ export interface ListSection {
   rows: ListRow[];
 }
 
-export interface TopicsView {
+interface TopicsView {
   sections: ListSection[];
   counts: Record<TopicFilter, number>;
 }

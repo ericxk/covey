@@ -14,7 +14,7 @@ export interface Round {
   seconds: number;
   turn: ReportTurn;
 }
-export interface Mark {
+interface Mark {
   at: number;
   text: string;
 }
@@ -80,7 +80,7 @@ const BUCKETS = 12;
 const BY_OWNER = new Set(['owner', 'feedback', 'skipped']);
 
 /** 题目现在还等不等你：Covey 推的 state 为准（open 才算）；没有 state 的旧数据按有没有答题时间算 */
-export const isWaiting = (q: ReportQuestion): boolean => (q.state ? q.state === 'open' : !q.answered_at);
+const isWaiting = (q: ReportQuestion): boolean => (q.state ? q.state === 'open' : !q.answered_at);
 /** 题目不再等的时刻：Covey 推的 closed_at，旧推送退回 answered_at；不知道为 null */
 export const closedAt = (q: ReportQuestion): number | null => q.closed_at ?? q.answered_at ?? null;
 /** 谁关的：旧推送没有 closed_by，有答题时间的当作你答的 */

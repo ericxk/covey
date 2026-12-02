@@ -7,7 +7,7 @@
 import type { FailureAction, FailureButton, FailureHow, RecoverAction, TurnAutoRetry, TurnFailure, RecoverPayload } from '@shared/api.interface';
 
 /** 按钮的默认叫法（covey core/failure.py LABELS，docs/ui.md 第 6 节）：旧数据没有 labels 时用 */
-export const BUTTON_LABEL: Record<FailureButton, string> = {
+const BUTTON_LABEL: Record<FailureButton, string> = {
   continue: '检查并继续',
   retry: '现在重试',
   diagnose: '看原因',
@@ -31,23 +31,23 @@ export interface RecoverPlan {
 }
 
 /** 换个模型在网页上能不能自己做：普通话题、带着 config、设置里有模型目录时能（同页的换配置面板） */
-export interface PlanContext {
+interface PlanContext {
   canSwitch: boolean;
 }
 
 const RECOVERS: readonly string[] = ['continue', 'retry', 'diagnose', 'split', 'stop_auto_retry'];
-export const isRecoverAction = (k: string): k is RecoverAction => RECOVERS.includes(k);
+const isRecoverAction = (k: string): k is RecoverAction => RECOVERS.includes(k);
 
 /** 这一颗怎么做：Covey 说了算（v33 how）；旧数据没说时，换个模型看网页能不能换（普通话题能，管家、负责人不能），其余发 recover。
  * 说是 switch、页面上却没有能换的面板（旧数据没有 config）时，点的时候再说去飞书（RecoverBits） */
-export function howOf(f: TurnFailure, key: FailureButton, ctx: PlanContext): FailureHow {
+function howOf(f: TurnFailure, key: FailureButton, ctx: PlanContext): FailureHow {
   const said: FailureHow | undefined = f.how?.[key];
   if (said) return said;
   if (key === 'switch_model') return ctx.canSwitch ? 'switch' : 'feishu';
   return 'recover';
 }
 
-export const labelOf = (f: TurnFailure, key: FailureButton): string => f.labels?.[key] || BUTTON_LABEL[key];
+const labelOf = (f: TurnFailure, key: FailureButton): string => f.labels?.[key] || BUTTON_LABEL[key];
 
 /** 画哪几颗、谁是主按钮。actions 为空就是现在没有能点的（Covey 故意不给：换旧模型重试、重启后的自动接着做已经排好），不补「检查并继续」 */
 export function recoverPlan(f: TurnFailure, ctx: PlanContext): RecoverPlan {

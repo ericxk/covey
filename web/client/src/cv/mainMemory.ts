@@ -12,7 +12,7 @@ export const cleanText = (text: string): string => text.split(/\s+/u).filter(Boo
 /** 字数按 Covey 数的：收好空白以后的字符数（emoji、中文都算一个） */
 export const charCount = (text: string): number => Array.from(cleanText(text)).length;
 
-export interface DraftCheck {
+interface DraftCheck {
   ok: boolean;
   /** 不能存时的一句话（空、超长）；能存是空串 */
   why: string;
@@ -67,7 +67,7 @@ export function hitRanges(text: string, query: string): [number, number][] {
   return out;
 }
 
-export type Room = 'ok' | 'near' | 'full' | 'over';
+type Room = 'ok' | 'near' | 'full' | 'over';
 
 /** 一组的配额：ok；near 用了八成以上；full 有放不下的（下一轮不带）；over 常驻的就超了上限（照样都带，再记的放不下） */
 export function roomOf(g: Pick<MainMemoryGroup, 'used' | 'limit' | 'left'>): Room {

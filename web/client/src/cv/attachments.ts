@@ -85,7 +85,7 @@ function saveList(conv: string, items: Attachment[]): void {
     /* 小图太多存不下：只在内存里 */
   }
 }
-export function getAttachments(conv: string): Attachment[] {
+function getAttachments(conv: string): Attachment[] {
   if (!lists.has(conv)) lists.set(conv, loadList(conv));
   return lists.get(conv) ?? EMPTY;
 }

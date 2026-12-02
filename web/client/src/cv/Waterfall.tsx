@@ -35,7 +35,7 @@ const plain = (s: string): string =>
 const clock = (sec: number | null): string =>
   sec ? new Date(sec * 1000).toLocaleTimeString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' }) : '';
 
-export interface StepParts {
+interface StepParts {
   /** 行里写的名字 */
   name: string;
   /** 名字后的小标签：后台、检查点 */
@@ -47,7 +47,7 @@ export interface StepParts {
 }
 
 /** 一行写什么：标题变成图标或小标签，名字只写目的，命令和完整路径放到点开以后（Covey v18 推 detail；旧版从 label 的“目的 · 命令”拆） */
-export function stepParts(s: StepView): StepParts {
+function stepParts(s: StepView): StepParts {
   const label: string = plain(s.label);
   const m: RegExpMatchArray | null = s.kind === 'other' ? null : label.match(/^([^：·\s]{2,8})：(.*)$/su);
   const verb: string = m ? m[1] : '';
@@ -72,7 +72,7 @@ export function stepParts(s: StepView): StepParts {
 }
 
 /** 一行的纯文字（合并行的悬停提示等） */
-export function stepText(s: StepView): string {
+function stepText(s: StepView): string {
   return stepParts(s).name;
 }
 

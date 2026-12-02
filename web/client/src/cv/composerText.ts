@@ -119,7 +119,7 @@ export function listIndent(value: string, start: number, end: number, outdent: b
 }
 
 /** 一次按键里定 Enter 做什么要看的部分（React 的和编辑器的按键事件都有） */
-export interface EnterKey {
+interface EnterKey {
   key: string;
   shiftKey: boolean;
   ctrlKey: boolean;

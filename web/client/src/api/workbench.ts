@@ -29,10 +29,10 @@ import type {
 
 /** 请求意图（K4，请求头 X-Covey-Intent）：user 点了以后要的，poll 轮询，prefetch 预取（忙时让路）。旧服务端不认，按默认处理 */
 export type Intent = 'user' | 'poll' | 'prefetch';
-export const INTENT_HEADER = 'X-Covey-Intent';
+const INTENT_HEADER = 'X-Covey-Intent';
 
 /** 取数的附加项：意图头、取消（预取在用户点别处时取消） */
-export interface ReqOpts {
+interface ReqOpts {
   intent?: Intent;
   signal?: AbortSignal;
 }
@@ -51,7 +51,7 @@ export type TurnsWire = TurnsResponse;
 /** K3：大厅分页（limit、before），has_more 是还有更早的 */
 export type RoomWire = RoomResponse;
 /** K5：回执随带的补丁（patched：{ items: [{type, key}], data_rev }，正文已在库里） */
-export type OutboxStatusWire = OutboxStatus;
+type OutboxStatusWire = OutboxStatus;
 
 export async function fetchMe(): Promise<{ name: string | null; id?: string }> {
   const res = await axiosForBackend({ url: '/api/me', method: 'GET' });

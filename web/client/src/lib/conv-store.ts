@@ -3,7 +3,7 @@ import { createSubscribers } from '@client/src/lib/subscribers';
 
 /** 每个对话在页面里的小状态：滚动位置、草稿、刚发出还没回来的话。切换对话不丢；草稿另存进 localStorage。 */
 
-export interface ScrollState {
+interface ScrollState {
   top: number;
   bottom: boolean;
 }

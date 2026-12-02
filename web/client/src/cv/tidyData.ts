@@ -13,7 +13,7 @@ const DONE_WORD: Record<TidyKind, string> = { create: '已新建', split: '已�
 const STATE_WORD: Record<string, string> = { declined: '不用', never: '不再提议', failed: '出错', expired: '已过期' };
 
 /** ok 照办了；bad 没做成（红字，要你看一眼）；off 不用、过时 */
-export type TidyTone = 'ok' | 'bad' | 'off';
+type TidyTone = 'ok' | 'bad' | 'off';
 export function outcome(p: Pick<TidyProposal, 'kind' | 'state'>): { word: string; tone: TidyTone } {
   if (p.state === 'done') return { word: DONE_WORD[p.kind] ?? TIDY_WORD.done, tone: 'ok' };
   if (p.state === 'failed') return { word: STATE_WORD.failed, tone: 'bad' };
@@ -23,7 +23,7 @@ export function outcome(p: Pick<TidyProposal, 'kind' | 'state'>): { word: string
 /** 一条建议此刻的样子：id 加状态。点「知道了」记下当时全部的样子；出现没记过的（新建议、状态变了）面板再出来 */
 export const mark = (p: Pick<TidyProposal, 'id' | 'state'>): string => `${p.id}:${p.state}`;
 /** 没整理成的那一次也记一个样子：点「知道了」收走，下一次没整理成再出来 */
-export const runMark = (r: Pick<TidyLastRun, 'run' | 'state'>): string => `run:${r.run}:${r.state}`;
+const runMark = (r: Pick<TidyLastRun, 'run' | 'state'>): string => `run:${r.run}:${r.state}`;
 
 export interface TidyLook {
   /** 要你定的，Covey 的顺序 */
@@ -126,7 +126,7 @@ export const nextWords = (r: TidyLastRun): string =>
 /** 要不要给「去设置」：再试就能好的不给 */
 export const wantsSettings = (r: TidyLastRun): boolean => !r.retry;
 
-export interface TidyWords {
+interface TidyWords {
   /** 要你定 N 条、都定好了，或只在整理时的进度 */
   state: string;
   /** 收成一行时：第一条的标题 */

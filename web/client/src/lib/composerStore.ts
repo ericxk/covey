@@ -7,13 +7,13 @@ import { whenIdle } from './idle';
 const DRAFT_PREFIX = 'covey.draft.';
 const DRAFT_DAYS = 14;
 /** 写 localStorage 最多多久一次 */
-export const DRAFT_SAVE_MS = 500;
+const DRAFT_SAVE_MS = 500;
 
 interface Drafts {
   d: Record<string, string>;
 }
 
-export const useDraftStore = create<Drafts>(() => ({ d: {} }));
+const useDraftStore = create<Drafts>(() => ({ d: {} }));
 
 function readStored(key: string): string {
   try {

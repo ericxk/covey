@@ -13,7 +13,7 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import { useLocation, useNavigationType } from 'react-router-dom';
 
-export type Motion = 'push' | 'back' | 'fade' | 'none';
+type Motion = 'push' | 'back' | 'fade' | 'none';
 
 /** 二级页：有返回键的话题页和专项详情（`/projects/<key>` 和它下面的页签） */
 const SECOND = /^\/(topics|projects)\/[^/]+/u;

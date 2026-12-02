@@ -1,7 +1,6 @@
 /// <reference types="vite/client" />
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate, useNavigationType, useMatch } from 'react-router-dom';
-import { Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
@@ -238,7 +237,6 @@ const Shell: React.FC = () => {
 };
 
 export default Shell;
-export { Plus };
 // 页头和同步点搬进了 Head.tsx、Sidebar.tsx（T1171）：页面照旧从这里取，它们留在外壳这一包里
 export { Head } from './Head';
 export { SyncDot } from './Sidebar';

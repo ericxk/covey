@@ -9,7 +9,7 @@ import { opWords } from './opWords';
 import { sendOp, type OpResult } from './sendOp';
 
 /* ---------- 联动（和飞书启动卡一样，只有这几条；v17） ---------- */
-export type Sel = Omit<LaunchPayload, 'text'>;
+type Sel = Omit<LaunchPayload, 'text'>;
 
 const modelOf = (d: LaunchData, key: string): LaunchModel | undefined => d.models.find((m: LaunchModel) => m.key === key);
 const workspaceOf = (d: LaunchData, name: string): LaunchWorkspace | undefined => (d.workspaces ?? []).find((w: LaunchWorkspace) => w.name === name);
@@ -20,7 +20,7 @@ export function pickKind(options: SettingsOption[]): 'one' | 'sel' {
 }
 
 /** 规则 3：换了模型，思考预算取新模型的 start_budget；工作模式取第一个（没有就空） */
-export function withModel(m: LaunchModel, sel: Sel): Sel {
+function withModel(m: LaunchModel, sel: Sel): Sel {
   return { ...sel, model: m.key, effort: m.start_budget, work_mode: m.work_modes[0] ?? '' };
 }
 
@@ -115,7 +115,7 @@ export function openNewTopicMode(): void {
 }
 
 /** late：等满了 Covey 还没回音（不是失败：操作还在发件箱里，Covey 回来会照开；说法同 opWords，P1-C2） */
-export type Phase = 'idle' | 'sending' | 'done' | 'failed' | 'late';
+type Phase = 'idle' | 'sending' | 'done' | 'failed' | 'late';
 export interface LaunchBox {
   data: LaunchData;
   sel: Sel;

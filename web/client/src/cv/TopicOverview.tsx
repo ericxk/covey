@@ -17,7 +17,7 @@ import {
 } from './topicText';
 
 /** 一个话题此刻的进度：v4 的 progress 优先，没有就从 v3 的 plan / steps 和轮次里凑 */
-export interface ProgressView {
+interface ProgressView {
   topic: SnapshotTopic | undefined;
   progress: TopicProgress | undefined;
   plan: PlanItem[];
@@ -34,7 +34,7 @@ export interface ProgressView {
   turns: TurnView[];
 }
 
-export function useProgressView(topicKey: string): ProgressView {
+function useProgressView(topicKey: string): ProgressView {
   const { data } = useTurns(topicKey);
   const { data: snap } = useSnapshot();
   const topic: SnapshotTopic | undefined = snap?.topics.find((t: SnapshotTopic) => t.key === topicKey) ?? (data?.topic as SnapshotTopic | undefined);
@@ -55,13 +55,13 @@ export function useProgressView(topicKey: string): ProgressView {
 }
 
 /** 进度条的样子：在跑的画当前一段，停住的画红，结束了的没做的一律灰 */
-export type SegState = 'live' | 'failed' | 'ended';
-export function segState(v: Pick<ProgressView, 'live' | 'failed' | 'pressing'>): SegState {
+type SegState = 'live' | 'failed' | 'ended';
+function segState(v: Pick<ProgressView, 'live' | 'failed' | 'pressing'>): SegState {
   return v.live ? 'live' : v.failed && v.pressing ? 'failed' : 'ended';
 }
 
 /** 右栏的大字：在跑、做满了写“步骤 5 / 8”；没做满就结束了要说清，免得以为还在跑 */
-export function stepsHeadline(v: Pick<ProgressView, 'live' | 'failed' | 'waiting' | 'pressing' | 'done' | 'total'>): string {
+function stepsHeadline(v: Pick<ProgressView, 'live' | 'failed' | 'waiting' | 'pressing' | 'done' | 'total'>): string {
   if (v.live || v.waiting || v.done >= v.total) return `步骤 ${v.done} / ${v.total}`;
   if (v.failed) return `做到 ${v.done}/${v.total} 步${v.pressing ? '停住了' : '已停止'}`;
   return `做到 ${v.done}/${v.total} 步就结束了`;

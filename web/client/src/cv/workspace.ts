@@ -52,7 +52,7 @@ export function homeFacts(home: Pick<SettingsHomePage, 'can' | 'free'>, running:
 /** 模板里的变量，页面上写成中文淡色块 */
 export const VAR_WORDS: Record<string, string> = { home: '主目录', date: '日期', no: '话题号', slug: '短名', topic8: '话题8位', run: '这一轮' };
 export const TEMPLATE_VARS: readonly string[] = ['home', 'date', 'no', 'slug', 'topic8', 'run'];
-export const TEMPLATE_MAX = 300;
+const TEMPLATE_MAX = 300;
 export interface TplPart { text: string; v?: string }
 /** 模板拆成字和变量：{home}/tasks/{date} → [主目录][/tasks/][日期]；不认识的 {x} 原样当字 */
 export function templateParts(t: string): TplPart[] {
@@ -239,7 +239,7 @@ export interface Machine {
   row: SettingsDeviceRow | null;
   paths: SettingsRepoItem[];
 }
-export const LOCAL_TITLE = '本机';
+const LOCAL_TITLE = '本机';
 /** 一台机器一张卡：本机排第一（设备页 rows 里 local 的那行；没有就只画名字），其余按设备名单（rows）的顺序；
  *  常用路径按 device 分到各台（'' 是本机），device 不在名单里的并成最后一张「不在设备名单里」 */
 export function machines(nodes: SettingsNodesPage | null | undefined, repos: SettingsReposPage | null | undefined): Machine[] {

@@ -6,7 +6,7 @@ import type { ContextUse, SessionHealth } from '@shared/api.interface';
 
 /** calm 离线还远；near 过了七成；due 下一轮会压缩或新开；now 正在后台压缩；fresh 刚压过，压缩后多大要等下一轮才知道 */
 export type RingTone = 'calm' | 'near' | 'due' | 'now' | 'fresh';
-export const NEAR = 0.7;
+const NEAR = 0.7;
 
 export interface HealthRow {
   label: string;
@@ -58,7 +58,7 @@ const WHY: Record<string, (s: SessionHealth) => string> = {
 };
 
 /** 会话那一行的灰字：为什么新开；看不出来时没有 */
-export function startedWhy(s: SessionHealth): string {
+function startedWhy(s: SessionHealth): string {
   const f = WHY[s.started_why];
   return f ? `新开原因：${f(s)}` : '';
 }

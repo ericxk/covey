@@ -9,7 +9,7 @@ const SIZE = 16;
 const STROKE = 2.4;
 
 /** 上下文圆环：满一圈是压缩线或新开线；颜色按 sessionHealth.ts 的 tone（灰、靛、靛加点、在做的蓝；刚压过只画底环） */
-export const SessionRing: React.FC<{ pct: number; tone: RingTone; size?: number }> = ({ pct, tone, size = SIZE }) => {
+const SessionRing: React.FC<{ pct: number; tone: RingTone; size?: number }> = ({ pct, tone, size = SIZE }) => {
   const r: number = (size - STROKE) / 2;
   const c: number = 2 * Math.PI * r;
   const mid: number = size / 2;

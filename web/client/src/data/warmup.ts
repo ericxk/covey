@@ -1,7 +1,7 @@
 /* 预热话题轮次什么时候开始（P1-9，T1081 收紧）：首次快照从线上取到、浏览器空闲以后才开始（use-workbench.ts useWarmup），
  * 记忆中心、设置这类非话题页再晚 3 秒，免得话题请求抢在页面首屏数据前面占满并发连接。
  * 以前打开网页 0 毫秒起每 150 毫秒发一个、最多 24 个、每个 200 轮，冷启前 10 秒点按钮要排在它们后面（现网实测 INP 1.7–8.6 秒）。 */
-export const WARMUP_LATE_MS = 3000;
+const WARMUP_LATE_MS = 3000;
 export const warmupDelay = (pathname: string): number => (/^\/(memory|settings)(\/|$)/u.test(pathname) ? WARMUP_LATE_MS : 0);
 
 /* 首屏预取哪些话题的轮次（T876）。纯函数，单测在 scripts/calib.test.mjs。
@@ -16,14 +16,14 @@ import type { SnapshotTopic } from '@shared/api.interface';
 /** 预取过的话题多久以后才再预取 */
 export const WARM_STALE_MS = 5 * 60 * 1000;
 /** 预取几个话题：电脑 6 个、手机 3 个（T1081；以前一律 24 个） */
-export const WARM_MAX_DESKTOP = 6;
-export const WARM_MAX_PHONE = 4;
+const WARM_MAX_DESKTOP = 6;
+const WARM_MAX_PHONE = 4;
 /** 同时最多几个预取在路上 */
 export const WARM_CONCURRENCY = 2;
 export const warmMax = (phone: boolean): number => (phone ? WARM_MAX_PHONE : WARM_MAX_DESKTOP);
 
 /** 预取的先后（T1081 二期）：等你（看板上“去回答”）最先，再是在做，再是没看过的结果，再是最近的；同一档里最新的在前 */
-export const warmTier = (t: Pick<SnapshotTopic, 'state' | 'unseen'>): number => (t.state === '等你' ? 0 : t.state === '在做' ? 1 : t.unseen ? 2 : 3);
+const warmTier = (t: Pick<SnapshotTopic, 'state' | 'unseen'>): number => (t.state === '等你' ? 0 : t.state === '在做' ? 1 : t.unseen ? 2 : 3);
 
 /** 要预取的话题 key，共最多 max 个（手机 4 个：盖住看板最上面那几张“去回答”）。管家不预取（大厅走 /api/room，不读它的轮次）。
  *  等你的最先，按看板卡片的顺序排（最早问的在前，同 projectData.ts asks 的 byAsked）：以前同档最新的在前，看板最上面那张卡反而没预取到，

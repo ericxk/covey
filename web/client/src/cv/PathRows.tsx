@@ -10,7 +10,7 @@ import * as W from './workspace';
    路径 · 写法 · 最近用过 · 在跑几个话题），「看 AGENTS.md」只读预览前 12 行（本机仓库按需读，repo_rules_peek；设备上的不读），「改」「移除」；
    「＋ 添加路径」的表单是列表最后一行；本机卡底部可清理的 worktree 一条一个「清理」（worktrees_prune，先确认）。 */
 
-export type Peek = { file: string; head: string; lines: number; cut?: boolean } | undefined;
+type Peek = { file: string; head: string; lines: number; cut?: boolean } | undefined;
 
 /** 仓库 AGENTS.md 的只读预览：前 12 行，左边一条竖线，最后写共几行、在哪改 */
 const PeekBox: React.FC<{ it: SettingsRepoItem; peek: Peek; state?: Phase }> = ({ it, peek, state }) => {

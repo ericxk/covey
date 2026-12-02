@@ -27,8 +27,8 @@ export const MAX_SCALE = 5;
 /** 双击、按放大钮放到几倍 */
 export const TAP_SCALE = 2.5;
 /** 两下点击算双击：间隔、两点距离 */
-export const DOUBLE_MS = 300;
-export const DOUBLE_PX = 30;
+const DOUBLE_MS = 300;
+const DOUBLE_PX = 30;
 /** 手指动了这么多才算拖，不算点 */
 export const MOVE_PX = 8;
 /** 没放大时横着滑这么远（且横向为主）才换一张 */

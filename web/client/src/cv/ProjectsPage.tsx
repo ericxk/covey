@@ -31,7 +31,7 @@ const QUIET_DAYS = 3;
 const HOT: readonly ToneKey[] = ['waiting', 'stopped', 'stuck', 'running'];
 
 /** 一条细色条：按状态分段，段长是这个状态的话题数，要紧的在左（话题多时也不会挤出去） */
-export const ToneBar: React.FC<{ tones: ToneKey[] }> = ({ tones }) => {
+const ToneBar: React.FC<{ tones: ToneKey[] }> = ({ tones }) => {
   const parts: [ToneKey, number][] = [...TONE_KEYS]
     .sort((a: ToneKey, b: ToneKey) => TONE_RANK[a] - TONE_RANK[b])
     .map((k: ToneKey): [ToneKey, number] => [k, tones.filter((v: ToneKey) => v === k).length])

@@ -118,7 +118,7 @@ export const ReceiptLine: React.FC<{ r?: Receipt }> = ({ r }) => {
 };
 
 /* ---------- 搜索结果里的一条（决定、已收起的规矩和资料；在用的规矩和资料点了去画布里那一条） ---------- */
-export const EntryRow: React.FC<{ e: MemoryEntry; ctx: Ctx; meta?: string; shelf?: boolean }> = ({ e, ctx, meta, shelf }) => {
+const EntryRow: React.FC<{ e: MemoryEntry; ctx: Ctx; meta?: string; shelf?: boolean }> = ({ e, ctx, meta, shelf }) => {
   const [open, setOpen] = useState<boolean>(ctx.focus === e.code);
   const decision: boolean = e.kind === 'decision';
   const r: Receipt | undefined = ctx.receipts[e.key];

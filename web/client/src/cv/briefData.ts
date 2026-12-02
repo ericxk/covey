@@ -19,11 +19,6 @@ export const ACT_WORD: Record<ActState, string> = { owner: '等你', doing: '在
 export const ACT_ICON: Record<ActState, string> = { owner: '!', doing: '▶', check: '◐', done: '✓', next: '○' };
 /** 样式类后缀（brief.css 的 .pb-s-*） */
 export const ACT_CLS: Record<ActState, string> = { owner: 'wait', doing: 'run', check: 'check', done: 'done', next: 'next' };
-/** 统计和分段条里的顺序：要紧的在前 */
-export const ACT_ORDER: readonly ActState[] = ['owner', 'doing', 'check', 'next', 'done'];
-
-/** 话题一行的图标、样式类（同样稿的 TONE） */
-export const TONE_ICON: Record<ToneKey, string> = { waiting: '!', stopped: '⚠', stuck: '⚠', result: '✓', running: '▶', queued: '⋯', done: '✓', cancelled: '■', idle: '○' };
 export const TONE_CLS: Record<ToneKey, string> = { waiting: 'wait', stopped: 'stop', stuck: 'wait', result: 'done', running: 'run', queued: 'next', done: 'done', cancelled: 'next', idle: 'next' };
 /** 话题的状态词，和侧栏、专项列表一个口径（topicText.ts listTone）：看板已经不挂的旧停住写“已停止”，不写“停住了” */
 export const toneWordOf = (t: SnapshotTopic): string => STATES[listTone(t)].word;
@@ -43,7 +38,7 @@ export function itemKind(it: ChecklistItem): ItemKind {
  *  （主人 11-29 定的兜底：负责人另外必须写不超过 14 字的短标题）。完整的完成标准在前沿卡片第二行和上下游抽屉里 */
 const NAME_CUT = /[：:，,（(；;。]/u;
 const NAME_MAX = 16;
-export function shortCriterion(criterion: string): string {
+function shortCriterion(criterion: string): string {
   const s: string = (criterion || '').replace(/\s+/gu, ' ').trim();
   const at: number = s.search(NAME_CUT);
   const head: string = at > 0 ? s.slice(0, at).trim() : s;
@@ -89,7 +84,7 @@ export function lastWord(t: SnapshotTopic): string {
 }
 
 /* ---- 一个专项的简报 ---- */
-export interface BriefCtx {
+interface BriefCtx {
   items: Map<string, ChecklistItem>;
   /** 谁在等它（needs 反查） */
   rev: Map<string, string[]>;
@@ -124,7 +119,7 @@ export interface OwnerRow {
   /** 要你做什么：条目的缺口，话题在等的那道题 */
   text: string;
 }
-export interface FeedRow {
+interface FeedRow {
   at: number;
   who: 'auto' | 'lead';
   topic?: SnapshotTopic;
@@ -166,7 +161,7 @@ const uniq = <T>(list: readonly T[]): T[] => [...new Set(list)];
 /** 一条的话题引用：topic 是主要的，topics 是参与的（去重，同 Covey topics_of） */
 export const topicRefs = (it: Pick<ChecklistItem, 'topic' | 'topics'>): string[] => uniq([it.topic, ...(it.topics ?? [])].filter(Boolean));
 
-export function briefCtx(list: readonly ChecklistItem[] | undefined, snap: Pick<SnapshotResponse, 'topics' | 'questions'>): BriefCtx {
+function briefCtx(list: readonly ChecklistItem[] | undefined, snap: Pick<SnapshotResponse, 'topics' | 'questions'>): BriefCtx {
   const items = new Map<string, ChecklistItem>((list ?? []).map((it: ChecklistItem) => [it.id, it]));
   const rev = new Map<string, string[]>();
   for (const it of items.values()) {
@@ -189,7 +184,7 @@ export function briefCtx(list: readonly ChecklistItem[] | undefined, snap: Pick<
 }
 
 /** 动作的状态（规则见文件头） */
-export function actionState(its: readonly ChecklistItem[], ses: readonly SnapshotTopic[], asked: ReadonlySet<string>): ActState {
+function actionState(its: readonly ChecklistItem[], ses: readonly SnapshotTopic[], asked: ReadonlySet<string>): ActState {
   if (its.some((it: ChecklistItem) => !isMet(it.state) && ownerWaits(it)) || ses.some((t: SnapshotTopic) => waitsOwner(t, asked))) return 'owner';
   if (ses.some(isDoing)) return 'doing';
   if (its.length && its.every((it: ChecklistItem) => isMet(it.state))) return 'done';
@@ -241,12 +236,12 @@ export function fitText(s: string, units: number): string {
 
 /* ---- 任务图：一个动作一行，有依赖的条目按先后从左往右，没依赖的填空格；防环；没挂动作的条目单独一行 ---- */
 export const GBOX = { LW: 176, NW: 156, NH: 30, XG: 22, YG: 8, LP: 8 } as const;
-export interface GNode {
+interface GNode {
   id: string;
   x: number;
   y: number;
 }
-export interface GLane {
+interface GLane {
   /** 动作 id，没挂动作的那一行是空串 */
   id: string;
   y: number;
@@ -256,7 +251,7 @@ export interface GEdge {
   from: string;
   to: string;
 }
-export interface BriefGraph {
+interface BriefGraph {
   nodes: GNode[];
   edges: GEdge[];
   lanes: GLane[];
@@ -365,7 +360,7 @@ export function edgeOn(t: Trace, e: GEdge): boolean {
 }
 
 /* ---- 一个话题在项目里的位置和影响 ---- */
-export interface Position {
+interface Position {
   /** 它交付的条目；空就是还没挂到条目上 */
   mine: string[];
   up: string[];

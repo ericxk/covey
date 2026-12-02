@@ -176,7 +176,7 @@ export const ShownImages: React.FC<{ images: TurnImage[] }> = ({ images }) => {
 
 /** 看大图：全屏遮罩，左右切换（← → 键、两侧按钮、下方缩略条、手机上左右滑），Esc 或点空白处关；
  *  能放大（ZoomStage）：手机双指捏合、双击，电脑双击、滚轮，顶栏的放大钮，键盘 + - 0；放大后拖着看 */
-export const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: number) => void; onClose: () => void }> = ({ images, at, onAt, onClose }) => {
+const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: number) => void; onClose: () => void }> = ({ images, at, onAt, onClose }) => {
   const img: DrawnImage = images[at];
   const n: number = images.length;
   const [fetched, again] = useImage(img.gone || img.src ? undefined : img.id, 'full', !img.src);

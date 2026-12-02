@@ -8,10 +8,10 @@
 import type { MemoryApplies, MemoryItem, MemoryOrigin } from '@shared/api.interface';
 
 export type LayerKey = 'rule' | 'decision' | 'history' | 'other';
-export type PartKey = 'confirmed' | 'reference' | 'style' | 'decision' | 'decision_ref' | 'history' | 'other';
+type PartKey = 'confirmed' | 'reference' | 'style' | 'decision' | 'decision_ref' | 'history' | 'other';
 export type Who = 'all' | 'you' | 'ai';
 
-export const LAYER_TITLE: Record<LayerKey, string> = { rule: '长期约定', decision: '当前决定', history: '历史记录', other: '还没分层' };
+const LAYER_TITLE: Record<LayerKey, string> = { rule: '长期约定', decision: '当前决定', history: '历史记录', other: '还没分层' };
 const PART: Record<PartKey, { title: string; hint: string }> = {
   confirmed: { title: '已确认的规则', hint: '你说过、一直照着做的' },
   reference: { title: '待核对参考', hint: '负责人或话题整理的口径，不是你的原话，用之前先核对' },
@@ -31,10 +31,10 @@ const layerOf = (m: MemoryItem): LayerKey => (typeof m.layer === 'string' && LAY
 export const isLayered = (list: readonly MemoryItem[]): boolean => list.some((m: MemoryItem) => layerOf(m) !== 'other');
 
 /** 来源等级：有 level 就照它；旧数据退回“你说的”这个标记（旧的 owner、owner_answer、owner_fix 才写它） */
-export const levelOf = (m: MemoryItem): 'owner' | 'agent' => (m.level ? (m.level === 'owner' ? 'owner' : 'agent') : m.said_by === '你说的' ? 'owner' : 'agent');
+const levelOf = (m: MemoryItem): 'owner' | 'agent' => (m.level ? (m.level === 'owner' ? 'owner' : 'agent') : m.said_by === '你说的' ? 'owner' : 'agent');
 
 /** 是不是主人的话（来源标签）：跟着 asserted_by，旧数据看 said_by */
-export const isOwners = (m: MemoryItem): boolean => (typeof m.asserted_by === 'string' && m.asserted_by ? m.asserted_by === 'owner' : m.said_by === '你说的');
+const isOwners = (m: MemoryItem): boolean => (typeof m.asserted_by === 'string' && m.asserted_by ? m.asserted_by === 'owner' : m.said_by === '你说的');
 
 /** 它在哪一段：有 part（Covey 推的）照 part，没有按来源等级；风格行单列 */
 export function partOf(m: MemoryItem): PartKey {

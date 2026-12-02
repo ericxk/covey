@@ -5,7 +5,7 @@ import { CopyButton } from './RichBody';
 import './table.css';
 
 /** 表格的字：一行一行、格子之间一个制表符（贴进飞书表格、Excel 列对得上），格子里的换行和制表符换成空格 */
-export function tableText(table: HTMLTableElement | null | undefined): string {
+function tableText(table: HTMLTableElement | null | undefined): string {
   if (!table) return '';
   return Array.from(table.rows)
     .map((row: HTMLTableRowElement) =>

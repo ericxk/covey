@@ -35,7 +35,7 @@ export const hhmm = (sec: number | null | undefined): string => {
   return new Date(sec * 1000).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai' });
 };
 
-export const nowSec = (): number => Date.now() / 1000;
+const nowSec = (): number => Date.now() / 1000;
 
 /** 今天写 23:10，不是今天写 11-17 23:10（docs/ui.md 第 7 节） */
 export function shortWhen(sec: number | null | undefined, now: number = nowSec()): string {
@@ -45,7 +45,7 @@ export function shortWhen(sec: number | null | undefined, now: number = nowSec()
 }
 
 /** 网页超过这么久没收到 Covey 的同步，就说“N 分钟没同步”（docs/ui.md 第 7 节：3 分钟，灰字，不用橙色） */
-export const STALE_MS = 3 * 60 * 1000;
+const STALE_MS = 3 * 60 * 1000;
 
 /** Covey 停推的那句灰字：同步在 3 分钟内是空串；“5 分钟没同步”“2 小时没同步”“3 天没同步”；从没同步过是“还没同步” */
 export function staleWords(at: string | number | null | undefined, nowMs: number = Date.now()): string {

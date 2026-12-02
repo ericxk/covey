@@ -10,7 +10,7 @@ const HEAD_SHORT = 16;
 const KEEP_MAX = 0.7;
 
 /** 收起时显示的开头（Markdown 原文）和全文字数 */
-export interface AnswerBrief {
+interface AnswerBrief {
   head: string;
   total: number;
 }

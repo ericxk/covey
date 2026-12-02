@@ -5,10 +5,10 @@ import React, { Suspense } from 'react';
 import { whenIdle } from '@client/src/lib/idle';
 
 type Mod<T> = { default: T };
-export type LazyPage<T extends React.ComponentType> = React.LazyExoticComponent<T> & { preload: () => Promise<Mod<T>> };
+type LazyPage<T extends React.ComponentType> = React.LazyExoticComponent<T> & { preload: () => Promise<Mod<T>> };
 
 /** React.lazy 加一个 preload；模块已经加载过时同步交出去（React 读到同步完成的 then 就不挂起） */
-export function lazyPage<T extends React.ComponentType>(load: () => Promise<Mod<T>>): LazyPage<T> {
+function lazyPage<T extends React.ComponentType>(load: () => Promise<Mod<T>>): LazyPage<T> {
   let mod: Mod<T> | null = null;
   let p: Promise<Mod<T>> | null = null;
   const get = (): Promise<Mod<T>> => {
@@ -75,7 +75,7 @@ export function preloadPages(): void {
 }
 
 /** 页还在加载时主栏里先画的：和成品同样的位置，几条灰条 */
-export const PageFallback: React.FC = () => (
+const PageFallback: React.FC = () => (
   <div className="pg-wait" aria-busy="true" aria-label="载入中">
     <div className="pg-wait-h" />
     <div className="pg-wait-b" />

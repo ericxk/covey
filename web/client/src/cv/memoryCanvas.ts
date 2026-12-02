@@ -15,7 +15,7 @@ export type CanvasKind = 'rule' | 'note';
 /** 去处的键：global、p:<专项>、t:<话题> */
 export const placeKey = (p: Place | null | undefined): string =>
   !p ? '' : p.scope === 'global' ? 'global' : p.scope === 'project' ? `p:${p.project_key ?? ''}` : `t:${p.topic_key ?? ''}`;
-export const placeOfEntry = (e: Pick<MemoryEntry, 'scope' | 'project_key' | 'topic_key'>): Place =>
+const placeOfEntry = (e: Pick<MemoryEntry, 'scope' | 'project_key' | 'topic_key'>): Place =>
   e.scope === 'global' ? { scope: 'global' } : e.scope === 'project' ? { scope: 'project', project_key: e.project_key ?? '' } : { scope: 'topic', topic_key: e.topic_key ?? '' };
 export const placeFromKey = (k: string): Place | null =>
   k === 'global' ? { scope: 'global' } : k.startsWith('p:') && k.length > 2 ? { scope: 'project', project_key: k.slice(2) } : k.startsWith('t:') && k.length > 2 ? { scope: 'topic', topic_key: k.slice(2) } : null;
@@ -25,7 +25,7 @@ export const placeFromKey = (k: string): Place | null =>
 export const clean = (s: string | null | undefined): string => String(s ?? '').replace(/\s+/gu, ' ').trim();
 /** 字数（按字符，和 Covey 一样） */
 export const chars = (s: string): number => Array.from(s).length;
-export const TEXT_MAX = 200;
+const TEXT_MAX = 200;
 export const limitOf = (idx: Pick<MemoryIndex, 'limits'> | null | undefined): number => idx?.limits?.text ?? TEXT_MAX;
 /** 一批最多几处（memory:index limits.batch）；0 是旧 Covey：没有 batch，一条条发 */
 export const batchMax = (idx: Pick<MemoryIndex, 'limits'> | null | undefined): number => {
@@ -119,9 +119,7 @@ export interface Sent {
 }
 let seq = 0;
 /** 新写的一行的本地 id */
-export const newId = (): string => `n${Date.now().toString(36)}${(seq++).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-export const isCanvasKind = (k: string): k is CanvasKind => k === 'rule' || k === 'note';
-
+const newId = (): string => `n${Date.now().toString(36)}${(seq++).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 export function itemOf(e: MemoryEntry, pool: Pick<Pool, 'topics'>): CanvasItem {
   const text: string = displayText(e);
   const place: Place = placeOfEntry(e);
@@ -146,7 +144,7 @@ export function blankItem(sec: Pick<CanvasSection, 'kind' | 'place'>, near?: Pic
 }
 
 /** 一条的标签：只给不是你定的（负责人记的、自动学的……），你定的干干净净；话题一节写 T 号；超出名额写“只带标题” */
-export const OTHER_WORD: Record<string, string> = { lead: '负责人记的', butler: '管家记的', learn: '自动学的', import: '导入的', bridge: 'Covey 记的' };
+const OTHER_WORD: Record<string, string> = { lead: '负责人记的', butler: '管家记的', learn: '自动学的', import: '导入的', bridge: 'Covey 记的' };
 export function tagsOf(it: Pick<CanvasItem, 'said' | 'by' | 'place' | 'topicNumber' | 'overCap'>, sec?: Pick<CanvasSection, 'said'>): string[] {
   const out: string[] = [];
   if (it.said !== 'owner' && sec?.said !== 'summary') out.push(OTHER_WORD[it.by] ?? '它总结的');
@@ -196,8 +194,8 @@ export interface CanvasGroup {
 const live = (e: MemoryEntry): boolean => e.status === 'active' && (e.kind === 'rule' || e.kind === 'note');
 const shelved = (e: MemoryEntry): boolean => (e.kind === 'rule' || e.kind === 'note') && (e.status === 'archived' || e.status === 'void');
 /** 能画进画布的：在用的规矩和资料（决定只在搜索里出现） */
-export const onCanvas = live;
-export const LEAD_OPEN = 6;
+const onCanvas = live;
+const LEAD_OPEN = 6;
 
 export function sec(id: string, group: string, kind: CanvasKind, place: Place | null, said: CanvasSection['said'], title: string, hint: string, rows: MemoryEntry[], pool: Pick<Pool, 'topics'>, open = true): CanvasSection {
   return { id, group, kind, place, said, title, hint, open, items: rows.sort(byOld).map((e) => itemOf(e, pool)) };
@@ -462,7 +460,7 @@ const matches = (e: MemoryEntry, s: { text: string; kind: CanvasKind; place: str
   return c.text === s.text && c.kind === s.kind && c.place === s.place;
 };
 /** 服务端的条目，绑到画布上的这一行：key、rev、基线都换成服务端的，字和现在的去处、类别不动 */
-export function rebound(it: CanvasItem, e: MemoryEntry, pool: Pick<Pool, 'topics'>): CanvasItem {
+function rebound(it: CanvasItem, e: MemoryEntry, pool: Pick<Pool, 'topics'>): CanvasItem {
   const fresh: CanvasItem = itemOf(e, pool);
   const { sent: _sent, conflict: _c, theirs: _t, confirm: _cf, ...rest } = it;
   return { ...rest, key: fresh.key, code: fresh.code, rev: fresh.rev, base: fresh.base, bkind: fresh.bkind, bplace: fresh.bplace, said: fresh.said, by: fresh.by,

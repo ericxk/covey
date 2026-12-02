@@ -32,7 +32,7 @@ export interface RunRow {
   /** 比自己平均慢很多（这一步已做的时间超过平均每步的 3 倍）：标黄、排前 */
   slow: boolean;
 }
-export type Hold = 'you' | 'lead' | 'run' | 'idle' | 'done';
+type Hold = 'you' | 'lead' | 'run' | 'idle' | 'done';
 export interface OneBrief {
   you: YouRow[];
   lead: LeadRow[];
@@ -48,7 +48,7 @@ export interface OneBrief {
 const lastOf = (ts: readonly SnapshotTopic[]): number => ts.reduce((m: number, t: SnapshotTopic) => Math.max(m, t.updated_at || 0), 0);
 
 /** 一个话题是不是比自己平均慢很多：这一步已做的时间是此前平均每步的 3 倍以上，且超过 10 分钟 */
-export function slowTopic(t: SnapshotTopic): boolean {
+function slowTopic(t: SnapshotTopic): boolean {
   const s = t.progress?.slow_step;
   return !!s && !!s.usual && s.seconds >= 600 && s.seconds >= 3 * s.usual;
 }

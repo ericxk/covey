@@ -19,9 +19,9 @@ export interface Range {
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
 const DAY_MS = 86400000;
 /** 真有这一天（2026-02-31 不算：Date 会把它挪成 03-03） */
-export const isDate = (v: unknown): v is string =>
+const isDate = (v: unknown): v is string =>
   typeof v === 'string' && DATE_RE.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
-export const addDays = (date: string, n: number): string => new Date(Date.parse(`${date}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
+const addDays = (date: string, n: number): string => new Date(Date.parse(`${date}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 /** from 到 to 一共几天（含两头） */
 export const spanDays = (from: string, to: string): number => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS) + 1;
 export const isOneDay = (r: Range): boolean => r.from === r.to;
@@ -91,7 +91,7 @@ export function stepDay(r: Range, by: number, b: Bounds): Range | null {
 }
 
 /** 一天的时候图上画几天：前后两周 */
-export const DAY_WINDOW = 14;
+const DAY_WINDOW = 14;
 
 /** 图上和每天的表里画哪几天：几天的范围就是它自己；一天时是包着它的 DAY_WINDOW 天（往后最多到今天、不够往前补，
  * 往前碰到记录开始那天、不够往后补；能选的一共不到 DAY_WINDOW 天就是全部） */
@@ -112,7 +112,7 @@ export function plainDetail(u: UsageResponse): UsageDetailResponse {
   return { at: u.at, first: u.first, topics: [], models: [], projects: [], days: u.days.map((d: UsageDay): UsageDetailDay => ({ ...d, t: [], m: [] })) };
 }
 
-export interface Totals extends UsageFigures {
+interface Totals extends UsageFigures {
   /** 这几天的话题（去重）；没有明细又是几天加起来的是 null（不能把每天的相加） */
   topics: number;
   exactTopics: boolean;
@@ -171,7 +171,7 @@ export function topicLink(t: UsageTopicRef): string | null {
 }
 
 /** 模型在用量页上叫什么：没有名字的是那个 Harness 自己的默认模型 */
-export const modelName = (m: UsageModelRef): string => m.name || `${m.harness_title} 默认`;
+const modelName = (m: UsageModelRef): string => m.name || `${m.harness_title} 默认`;
 
 const byTokens = (a: Ranked, b: Ranked): number => b.tokens - a.tokens || b.tasks - a.tasks || a.title.localeCompare(b.title);
 

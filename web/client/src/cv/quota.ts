@@ -52,7 +52,7 @@ const NONE = (title = '', at = ''): Cell => ({ kind: 'none', pct: null, at, stal
 
 /** 表里的列：一种窗口一列（数据约定 v42 的 kind；other 不画） */
 export type QuotaCol = '5h' | '7d' | 'day';
-export const COLS: readonly QuotaCol[] = ['5h', '7d', 'day'];
+const COLS: readonly QuotaCol[] = ['5h', '7d', 'day'];
 const KIND_WORDS: Record<QuotaCol, string> = { '5h': '5 小时', '7d': '周', day: '日' };
 /** 表头：一列一种窗口 */
 export const COL_HEAD: Record<QuotaCol, string> = { '5h': '5 小时剩余', '7d': '周剩余', day: '日剩余' };
@@ -148,7 +148,7 @@ function windowLines(pool: QuotaPool, kind: QuotaCol): string[] {
 }
 
 /** 来源的读数比 ttl 的两倍还旧：表里整份写“—”（数字可能早就不对了），组名下一行说停在几点、为什么 */
-export const isOld = (source: QuotaSource, now: number): boolean => source.collected_at > 0 && now - source.collected_at > 2 * source.ttl;
+const isOld = (source: QuotaSource, now: number): boolean => source.collected_at > 0 && now - source.collected_at > 2 * source.ttl;
 const OLD = (source: QuotaSource, now: number): Cell => NONE(`读数停在 ${whenWords(source.collected_at)}（${agoWords(source.collected_at, now)}），太旧不显示`);
 
 export function cellOf(source: QuotaSource, pool: QuotaPool, kind: QuotaCol, now: number, account?: QuotaAccount): Cell {

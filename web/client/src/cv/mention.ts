@@ -8,14 +8,14 @@
 
 import { LEAD_ROLE } from './room';
 
-export const SCHEME = 'covey-mention:';
+const SCHEME = 'covey-mention:';
 
 /** 一枚记号：label 里转义过 \ [ ]；key 是 encodeURIComponent 之后再把括号编掉的，好让 `[^)\s]` 能找到它的结尾 */
 const TOKEN_SRC = String.raw`\[@((?:\\.|[^\]\\\n])*)\]\(covey-mention:([^)\s]*)\)`;
 /** 代码块（围栏到围栏、没收尾就到末尾）和行内代码：里面的记号只当字 */
 const CODE_RE = /(^|\n)(```|~~~)[\s\S]*?(?:\n\2[^\n]*|$)|`[^`\n]*`/gu;
 
-export interface MentionRef {
+interface MentionRef {
   key: string;
   label: string;
 }

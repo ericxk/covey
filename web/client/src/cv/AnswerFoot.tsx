@@ -15,14 +15,14 @@ import { copyText } from '@client/src/lib/clipboard';
 /* 回答下面的输入、输出两行和「复制」（T645）：话题页、大厅的回答和大厅里展开的话题结论（回带）共用，和飞书答案卡、回带卡一样 */
 
 /** 回答下面一行的“输入”：Harness ｜ 供应商 ｜ 模型 ｜ 思考 ｜ 工作区（v27 ran_with，没有的不写） */
-export function inputBits(r: TurnRanWith | undefined): string[] {
+function inputBits(r: TurnRanWith | undefined): string[] {
   if (!r) return [];
   return [r.harness, r.provider, r.model, r.effort ? `思考 ${r.effort}` : '', r.workspace]
     .filter((x): x is string => !!x);
 }
 
 /** “输出”：用时 ｜ 速度 ｜ token ｜ 缓存命中（缓存读到的占输入的几成） */
-export function outputBits(t: TurnView): string[] {
+function outputBits(t: TurnView): string[] {
   const out: string[] = [];
   const secs: number | null | undefined = turnStats(t)?.seconds ?? t.seconds;
   if (secs) out.push(`用时 ${fmtDur(secs)}`);

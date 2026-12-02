@@ -24,7 +24,7 @@ export interface ReadMark {
 }
 
 /** 时间线上的一条里这里用到的字段 */
-export interface Row {
+interface Row {
   key: string;
   role: string;
   synth?: string;
@@ -108,11 +108,11 @@ export const unreadWords = (n: number): string => `${n > 99 ? '99+' : n} 条未�
 
 /* -- 存取（localStorage，隐私模式或配额满了就当没有） -------------------------------------------------- */
 
-export const READ_PREF = 'room.read';
+const READ_PREF = 'room.read';
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
-export function parseMark(raw: string | null | undefined): ReadMark | null {
+function parseMark(raw: string | null | undefined): ReadMark | null {
   if (!raw) return null;
   try {
     const v = JSON.parse(raw) as { key?: unknown; at?: unknown };

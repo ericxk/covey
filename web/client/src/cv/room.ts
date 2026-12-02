@@ -17,7 +17,7 @@ export interface Member {
 }
 
 /** 引用：哪一条、谁说的、引了哪段 */
-export interface Quote {
+interface Quote {
   key: string;
   /** 引用交给谁：发这条的话题（管家、负责人或普通话题） */
   topic: string;
@@ -34,7 +34,7 @@ export interface RouteView {
 }
 
 /** 这句话交给谁 */
-export interface Target {
+interface Target {
   key: string;
   label: string;
 }
@@ -83,7 +83,7 @@ export function members(snap: SnapshotResponse | undefined): Member[] {
 }
 
 /** 交给了谁，写成一行：“→ 管家 → T12、夜航改版 负责人” */
-export function routeWords(handed: HandedTarget[] | undefined): string {
+function routeWords(handed: HandedTarget[] | undefined): string {
   const names: string[] = (handed ?? []).map((h: HandedTarget) => (h.kind === 'lead' ? leadName(h.title) : h.number ? `T${h.number}` : h.title));
   return names.length ? `→ 管家 → ${names.join('、')}` : '→ 管家';
 }

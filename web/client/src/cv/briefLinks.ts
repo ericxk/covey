@@ -8,9 +8,9 @@ import { byId, cut, isMet } from './progressData';
 const uniq = <T>(list: readonly T[]): T[] => [...new Set(list)];
 
 /** 一个条目的直接前置（检查表里有的、不是它自己） */
-export const needsOf = (b: Brief, id: string): string[] => (b.ctx.items.get(id)?.needs ?? []).filter((n: string) => b.ctx.items.has(n) && n !== id);
+const needsOf = (b: Brief, id: string): string[] => (b.ctx.items.get(id)?.needs ?? []).filter((n: string) => b.ctx.items.has(n) && n !== id);
 /** 一个条目直接解锁的（谁的前置里有它） */
-export const unlocksOf = (b: Brief, id: string): string[] => b.ctx.rev.get(id) ?? [];
+const unlocksOf = (b: Brief, id: string): string[] => b.ctx.rev.get(id) ?? [];
 const met = (b: Brief, id: string): boolean => isMet(b.ctx.items.get(id)?.state);
 /** 「条目名」：界面上提到条目都用它，太长截断 */
 export const quoteItem = (b: Brief, id: string, n = 14): string => {
@@ -127,17 +127,17 @@ export function flowOf(b: Brief, focus: Focus): Flow {
 }
 
 /* ---- 竖向脉络：有先后关系的条目按深度从上往下一层一层排，没有先后关系的按动作归组放在下面 ---- */
-export interface FlowLayer {
+interface FlowLayer {
   /** 第几层（0 是最上面：没有前置的） */
   depth: number;
   ids: string[];
 }
-export interface FlowGroup {
+interface FlowGroup {
   /** 动作名；没挂动作的是“没挂动作” */
   title: string;
   ids: string[];
 }
-export interface FlowMap {
+interface FlowMap {
   layers: FlowLayer[];
   edges: GEdge[];
   /** 没有先后关系的条目，按动作归组 */

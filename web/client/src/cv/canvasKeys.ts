@@ -45,7 +45,7 @@ export function findSection(doc: PMNode, sid: string): { pos: number; node: PMNo
   return hit;
 }
 
-export const sidsOf = (doc: PMNode): string => {
+const sidsOf = (doc: PMNode): string => {
   const out: string[] = [];
   doc.forEach((s: PMNode) => out.push(String(s.attrs.sid)));
   return out.join('|');
@@ -56,7 +56,7 @@ const secModel = (a: SecAttrs): Pick<V.CanvasSection, 'kind' | 'place' | 'said'>
 
 /* ---------- 删、回车、退格、粘贴 ---------- */
 /** 选中跨了几条：整条选中的整条删，只选了一截的删那一截；不跨条合并，不删分节。没跨条返回 null（交给 ProseMirror 自己删） */
-export function deleteItems(state: EditorState, tr: Transaction = state.tr): Transaction | null {
+function deleteItems(state: EditorState, tr: Transaction = state.tr): Transaction | null {
   const { from, to } = state.selection;
   if (from === to) return null;
   const hit: Found[] = [];
@@ -187,7 +187,7 @@ export function paste(state: EditorState, text: string, dispatch?: (tr: Transact
 }
 
 /* ---------- 插件 ---------- */
-export const CANVAS_KEY = new PluginKey('memoryCanvas');
+const CANVAS_KEY = new PluginKey('memoryCanvas');
 
 /** 光标所在、改过没存、超字数、空着的那一条，各给一个 class（行尾的计数、左边的标记、操作行靠它） */
 function decorations(state: EditorState, bus: CanvasBus): DecorationSet {

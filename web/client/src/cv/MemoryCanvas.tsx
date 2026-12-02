@@ -20,7 +20,7 @@ import './memorycanvas.css';
    （Covey 先全量校验、逐条乐观锁，一处不行整批不存；整批一个撤销码）。后台新学的、别处改的并进来不盖掉正在打的字，撞了就标出来让你选。
    纯函数在 memoryCanvas.ts，编辑器零件在 canvasBase.ts、canvasItem.ts、canvasSection.ts、canvasKeys.ts。 */
 
-export type SavePhase = 'idle' | 'dirty' | 'saving' | 'saved' | 'failed';
+type SavePhase = 'idle' | 'dirty' | 'saving' | 'saved' | 'failed';
 export interface SaveState {
   phase: SavePhase;
   /** 状态条上的一句 */

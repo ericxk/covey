@@ -46,7 +46,7 @@ export function pickIndex(y: number, g: number, n: number, prev: number | null):
 }
 
 /** 视口里“眼前这条”的基准线：滚动区顶上往下这么多比例处。跳过去的那条居中摆，基准线放在正中它才算眼前这条 */
-export const READ_LINE = 0.5;
+const READ_LINE = 0.5;
 
 /**
  * 眼前这条：顶边在基准线以上的最后一条。tops 是每条在滚动内容里的位置，没画出来的（话题页收起的更早几轮）是 null。

@@ -7,7 +7,7 @@ import { byNumberDesc } from './lib';
 import { splitTitle } from './topicText';
 import { STOPPING_WORD } from './opWords';
 
-export type GroupTone = 'waiting' | 'stopped' | 'stuck' | 'running';
+type GroupTone = 'waiting' | 'stopped' | 'stuck' | 'running';
 
 export interface StatusRow {
   key: string;

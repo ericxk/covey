@@ -99,7 +99,7 @@ export const homeLine = (p: Pick<SettingsReposPage, 'home'> | null | undefined):
 /** 远端的机器（不是 Covey 自己这台） */
 export const remoteRows = (p: Pick<SettingsNodesPage, 'rows'> | null | undefined): SettingsDeviceRow[] => (p?.rows ?? []).filter((r: SettingsDeviceRow) => !r.local);
 /** 正在加（体检中、没加上）或正在装监控的 */
-export const pendingJoins = (p: Pick<SettingsNodesPage, 'adding' | 'joins'> | null | undefined): number =>
+const pendingJoins = (p: Pick<SettingsNodesPage, 'adding' | 'joins'> | null | undefined): number =>
   [...(p?.adding ?? []), ...(p?.joins ?? [])].filter((j) => j.state !== 'done').length;
 /** 常用设备收成一行「＋ 添加远端设备」：没开多设备（没推设备页）、或一台远端机器都没有、也没有在加的；devices.json 读不出来时不收（要看到错） */
 export function devicesFolded(p: SettingsNodesPage | null | undefined): boolean {
@@ -115,9 +115,9 @@ export const NO_DEVICES = '尚未开启多设备功能，请在服务端启用�
 
 export const KIND_WORD: Record<RepoKind, string> = { git: '仓库', dir: '目录' };
 /** 状态的叫法：可用、只读、已冻结 */
-export const STATUS_WORD: Record<SettingsRepoItem['status'], string> = { active: '可用', readonly: '只读', frozen: '已冻结' };
+const STATUS_WORD: Record<SettingsRepoItem['status'], string> = { active: '可用', readonly: '只读', frozen: '已冻结' };
 /** 所在设备的叫法：本机，或设备名单里的名字（名单里没有就写别名） */
-export function placeWord(it: Pick<SettingsRepoItem, 'device'>, devices: SettingsReposPage['devices']): string {
+function placeWord(it: Pick<SettingsRepoItem, 'device'>, devices: SettingsReposPage['devices']): string {
   const dv: string = it.device ?? '';
   if (!dv) return '本机';
   return (devices ?? []).find((d) => d.alias === dv)?.title || dv;

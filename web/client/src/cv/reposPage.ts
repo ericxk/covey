@@ -4,18 +4,18 @@
 import type { SettingsData, SettingsRepoItem, SettingsReposPage, SettingsTab } from '@shared/api.interface';
 
 /** 一次 worktrees_prune 最多带几个路径（服务端上限 50） */
-export const PRUNE_MAX = 50;
+const PRUNE_MAX = 50;
 export const NOTE_MAX = 200;
 export const NAME_MAX = 64;
 export const PATH_MAX = 500;
 
 export type RepoStatus = SettingsRepoItem['status'];
 export type RepoWriteMode = SettingsRepoItem['write_mode'];
-export type Prunable = SettingsReposPage['worktrees']['prunable'][number];
+type Prunable = SettingsReposPage['worktrees']['prunable'][number];
 
-export const REPOS_TAB: SettingsTab = { key: 'repos', label: '常用路径' };
+const REPOS_TAB: SettingsTab = { key: 'repos', label: '常用路径' };
 export type RepoKind = NonNullable<SettingsRepoItem['kind']>;
-export type PathDevice = NonNullable<SettingsReposPage['devices']>[number];
+type PathDevice = NonNullable<SettingsReposPage['devices']>[number];
 
 /** 类型：旧 Covey 不推 kind，都是 git 仓库 */
 export const kindOf = (it: Pick<SettingsRepoItem, 'kind'>): RepoKind => (it.kind === 'dir' ? 'dir' : 'git');
@@ -25,15 +25,9 @@ export const deviceOf = (it: Pick<SettingsRepoItem, 'device'>): string => it.dev
 export const fixedInPlace = (it: Pick<SettingsRepoItem, 'kind' | 'device'>): boolean => kindOf(it) === 'dir' || !!deviceOf(it);
 
 /** 筛选「在哪」：'' 全部，'local' 本机，别的是设备别名 */
-export const LOCAL_PLACE = 'local';
+const LOCAL_PLACE = 'local';
 /** 筛选「类型」：'' 全部 */
-export type KindFilter = '' | RepoKind;
-export const KIND_FILTERS: { value: KindFilter; text: string }[] = [
-  { value: '', text: '全部' },
-  { value: 'git', text: '仓库' },
-  { value: 'dir', text: '目录' },
-];
-
+type KindFilter = '' | RepoKind;
 /** 状态下拉的叫法 */
 export const STATUS_OPTIONS: { value: RepoStatus; text: string }[] = [
   { value: 'active', text: '可用' },
@@ -47,7 +41,7 @@ export const MODE_OPTIONS: { value: RepoWriteMode; text: string }[] = [
 ];
 
 /** 仓库模式：Covey 推了 repos（含错误条目：错误显示在仓库页里，不退回旧的「工作区」页） */
-export function reposMode(data: Pick<SettingsData, 'repos'> | null | undefined): boolean {
+function reposMode(data: Pick<SettingsData, 'repos'> | null | undefined): boolean {
   return !!data && data.repos !== undefined && data.repos !== null;
 }
 
@@ -154,7 +148,7 @@ export function addHint(device: string, devices: PathDevice[] | undefined): stri
 export const pruneKey = (p: Prunable): string => p.tail;
 
 /** MM-DD（本地时区）；没有时间返回空 */
-export function mmdd(sec: number | undefined): string {
+function mmdd(sec: number | undefined): string {
   if (!sec) return '';
   const d = new Date(sec * 1000);
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;

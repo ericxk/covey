@@ -335,7 +335,7 @@ export function sayPayload(text: string, files: SayFile[], input: PlanInput, p: 
 }
 
 /** 发出去的话在大厅里写交给了谁：“→ T5 汇总 · 协助 T7、夜航改版 负责人” */
-export function collabRoute(integrator: string, helpers: readonly string[], snap: SnapshotResponse | undefined, butler: string | null): string {
+function collabRoute(integrator: string, helpers: readonly string[], snap: SnapshotResponse | undefined, butler: string | null): string {
   const name = (k: string): string => nameOf(k, snap, butler);
   return `→ ${name(integrator)} 汇总${helpers.length ? ` · 协助 ${helpers.map(name).join('、')}` : ''}`;
 }

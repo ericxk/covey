@@ -19,12 +19,12 @@ export const quickAnswerable = (q: QuestionView): boolean =>
   q.questions.length === 1 && !q.questions[0].multiple && q.questions[0].options.length > 0;
 
 /** 一道题的回答：选项原文（多选是列表）、自己写的字，或 {skip: true}（不回答此题，Covey v20） */
-export type AnswerValue = string | string[] | { skip: true };
+type AnswerValue = string | string[] | { skip: true };
 /** 一次动作是哪一种：提交回答、不处理、撤销不处理、停止 */
-export type QuestionAct = 'answer' | 'aside' | 'restore' | 'stop';
+type QuestionAct = 'answer' | 'aside' | 'restore' | 'stop';
 
 /** 发出一条动作；结果（已发出 → 已执行 / 失败）由对话里的 OpStatus 从 outbox 行读出，这里只管发。发请求本身失败时写进 error。 */
-export function useAnswer(topicKey: string): {
+function useAnswer(topicKey: string): {
   send: (q: QuestionView, answers: Record<string, AnswerValue>, note?: string) => void;
   aside: (q: QuestionView) => void;
   restore: (q: QuestionView) => void;
@@ -69,7 +69,7 @@ export function useAnswer(topicKey: string): {
 }
 
 /** 一道题现在的选择：点的选项、自己写的字、不回答此题、是不是点开了“都不合适，自己写” */
-export interface Choice {
+interface Choice {
   picked: string[];
   typed: string;
   skip: boolean;

@@ -18,20 +18,11 @@ export const toneWord = (k: ToneKey): string => STATES[k].word;
 export const isRunningTone = (k: ToneKey): boolean => k === 'running' || k === 'stuck';
 export const isWaiting = (t: Parameters<typeof toneOf>[0]): boolean => toneOf(t) === 'waiting';
 export const isRunning = (t: Parameters<typeof toneOf>[0]): boolean => isRunningTone(toneOf(t));
-/** 旧样式的短类名（.gn.run、.a-chip.wait 这类）：网页里老组件的 CSS 还按它写 */
-export function legacyCls(k: ToneKey): 'wait' | 'run' | 'done' | 'fail' | 'stop' {
-  if (k === 'waiting' || k === 'stuck') return 'wait';
-  if (k === 'running') return 'run';
-  if (k === 'stopped') return 'fail';
-  if (k === 'result') return 'done';
-  return 'stop';
-}
 /** 排序用：要你处理的在前（look 的 PRESSING），其余按背景 */
 export const TONE_RANK: Record<ToneKey, number> = { waiting: 0, stopped: 1, stuck: 1, running: 2, result: 3, queued: 4, done: 5, cancelled: 6, idle: 7 };
 /** 做完了（看过没看过都算） */
 export const isFinished = (t: Parameters<typeof toneOf>[0]): boolean => ['result', 'done'].includes(toneOf(t));
 
-export const harnessKind = (h: string): 'cx' | 'cl' => (/codex/iu.test(h) ? 'cx' : 'cl');
 export const harnessName = (h: string): string => (h ? (/codex/iu.test(h) ? 'Codex' : /claude/iu.test(h) ? 'Claude Code' : /^agy\b|antigravity/iu.test(h) ? 'Antigravity' : h) : '');
 /** “Claude Code · Opus 5.5”：模型用 Covey 推的可读名（v7 model_name），旧数据没有时才用原值 */
 export const engineText = (t: { harness?: string; model?: string; model_name?: string } | null | undefined): string =>
@@ -40,10 +31,6 @@ export const engineText = (t: { harness?: string; model?: string; model_name?: s
 export const STEP_CLS: Record<string, string> = {
   read: 'read', search: 'read', edit: 'write', command: 'bash', subagent: 'sub', think: 'think', web: 'web', other: '',
 };
-export const STEP_VERB: Record<string, string> = {
-  read: '读', search: '搜', edit: '改', command: '跑', subagent: '子代理', think: '思考', web: '查网页', other: '',
-};
-
 /** 一轮的“工具 N · 思考 N” */
 export function turnStats(t: TurnView): { tools: number; thinks: number; seconds: number | null } | null {
   if (!t.steps || !t.steps.length) return null;
@@ -51,8 +38,6 @@ export function turnStats(t: TurnView): { tools: number; thinks: number; seconds
   const seconds: number | null = t.seconds ?? (t.started_at && t.ended_at ? t.ended_at - t.started_at : null);
   return { tools: t.steps.length - thinks, thinks, seconds };
 }
-
-export const isLive = (t: SnapshotTopic): boolean => isRunning(t);
 
 /** 在做 / 等你 在前，其余按最近 */
 type Ord = { updated_at: number; number: number | null; key: string };
@@ -81,7 +66,7 @@ export function topicNumberOf(q: string): number | null {
 
 /** 以前只记在这台浏览器上的「先放着」（covey.later，一列轮次 key）。T647 P1-C3 起并成会告诉 Covey 的「不管了」，
  * 这份不再读：打开页面时删掉，免得旧缓存悄悄把话题从要你处理里藏起来 */
-export const LEGACY_KEYS: readonly string[] = ['covey.later'];
+const LEGACY_KEYS: readonly string[] = ['covey.later'];
 export function dropLegacy(storage: Pick<Storage, 'getItem' | 'removeItem'> | null | undefined): string[] {
   const gone: string[] = [];
   if (!storage) return gone;

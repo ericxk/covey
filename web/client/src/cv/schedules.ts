@@ -107,7 +107,7 @@ export function sortItems(items: readonly ScheduleItem[]): ScheduleItem[] {
   });
 }
 
-export type RunTone = 'ok' | 'bad' | 'run' | 'faint';
+type RunTone = 'ok' | 'bad' | 'run' | 'faint';
 /** 一次结果的字和颜色：做完了、没做成：原因、跳过：原因…；补跑和错过的次数写在后面 */
 export function runWords(r: ScheduleRun, now: number): { when: string; text: string; tone: RunTone } {
   const why: string = r.why.trim();

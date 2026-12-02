@@ -34,12 +34,12 @@ export const SNAP_VERSION = 1;
 export const SNAP_MAX_BYTES = 200 * 1024;
 export const SNAP_TTL_MS = 30 * 86400 * 1000;
 export const SNAP_DEBOUNCE_MS = 350;
-export const SNAP_PREFIX = 'covey.snap.';
+const SNAP_PREFIX = 'covey.snap.';
 /** 最近一次验过的身份哈希（冷启动找键用） */
 export const SNAP_WHO = 'covey.snap.who';
 
 /** 一档的条数上限；装不下就换下一档（越往后越小） */
-export interface Limits {
+interface Limits {
   topics: number;
   projects: number;
   questions: number;
@@ -47,7 +47,7 @@ export interface Limits {
   outbox: number;
   collabs: number;
 }
-export const LADDER: readonly Limits[] = [
+const LADDER: readonly Limits[] = [
   { topics: 150, projects: 40, questions: 40, roomTurns: 60, outbox: 10, collabs: 10 },
   { topics: 100, projects: 30, questions: 30, roomTurns: 40, outbox: 8, collabs: 5 },
   { topics: 60, projects: 20, questions: 20, roomTurns: 24, outbox: 5, collabs: 0 },
@@ -55,7 +55,7 @@ export const LADDER: readonly Limits[] = [
   { topics: 15, projects: 8, questions: 8, roomTurns: 6, outbox: 0, collabs: 0 },
 ];
 
-export interface Entry {
+interface Entry {
   v: number;
   site: string;
   who: string;
@@ -101,7 +101,7 @@ const bytesOf = (s: string): number => new TextEncoder().encode(s).length;
 const HOT = new Set<string>(['等你', '在做', '停住']);
 
 /** 话题留哪些：管家和负责人、要你处理（等你、在做、停住、没看过）一律先留，剩下的按原来的顺序（最近动过的在前）补满。顺序不变 */
-export function pickTopics(topics: readonly SnapshotTopic[], max: number): SnapshotTopic[] {
+function pickTopics(topics: readonly SnapshotTopic[], max: number): SnapshotTopic[] {
   if (topics.length <= max) return [...topics];
   const must: boolean[] = topics.map((t: SnapshotTopic) => t.kind !== 'topic' || HOT.has(t.state) || t.unseen || t.tone === 'running' || t.tone === 'stuck');
   let room: number = max - must.filter(Boolean).length;
@@ -118,7 +118,7 @@ export function pickTopics(topics: readonly SnapshotTopic[], max: number): Snaps
 }
 
 /** 快照缩到这一档：去掉游标和增量的记号（存下的是不完整的，下次一定取整份） */
-export function trimSnapshot(s: SnapshotResponse, l: Limits): SnapshotResponse {
+function trimSnapshot(s: SnapshotResponse, l: Limits): SnapshotResponse {
   const { cursor: _cursor, partial: _partial, keys: _keys, ...rest } = s;
   const topics: SnapshotTopic[] = pickTopics(s.topics, l.topics);
   return {
@@ -130,7 +130,7 @@ export function trimSnapshot(s: SnapshotResponse, l: Limits): SnapshotResponse {
 }
 
 /** 大厅最近的一段：时间最近的几轮（按这一轮的时刻，同 data/feedPage.ts turnAt），去掉游标（下次一定取整份） */
-export function trimRoom(r: RoomResponse, l: Limits): RoomResponse {
+function trimRoom(r: RoomResponse, l: Limits): RoomResponse {
   const at = (t: TurnView): number => t.relayed_at || (t.role === 'owner' ? t.started_at ?? t.ended_at ?? 0 : t.ended_at || t.started_at || 0);
   const turns: TurnView[] = [...r.turns].sort((a: TurnView, b: TurnView) => at(b) - at(a)).slice(0, l.roomTurns).sort((a: TurnView, b: TurnView) => at(a) - at(b));
   const { cursor: _cursor, collabs, ...rest } = r;
@@ -270,19 +270,19 @@ export function settle(store: Store | null, who: string, booted: string | null):
 
 export const IDB_VERSION = 2;
 /** 存最近打开过的几个话题、每个存最后几轮 */
-export const RECENT_TOPICS = 8;
+const RECENT_TOPICS = 8;
 export const TAIL_TURNS = 25;
 /** 大厅存最后几轮 */
 export const ROOM_TAIL = 25;
 /** 冷启最多等 IndexedDB 多久（再慢就先画骨架、照常取线上的） */
-export const BOOT_WAIT_MS = 150;
+const BOOT_WAIT_MS = 150;
 /** 在前台时最多多久写一次（数据变了才写） */
 export const SAVE_EVERY_MS = 60_000;
 /** IndexedDB 那份用的档位：快照同 localStorage 第一档，大厅只留最后 ROOM_TAIL 轮 */
-export const IDB_LIMITS: Limits = { ...LADDER[0], roomTurns: ROOM_TAIL };
+const IDB_LIMITS: Limits = { ...LADDER[0], roomTurns: ROOM_TAIL };
 
 /** 一个话题最后几轮（存下去的那份） */
-export interface TopicTail {
+interface TopicTail {
   at: number;
   data: TurnsWire;
 }
@@ -293,7 +293,7 @@ export interface IdbEntry extends Entry {
 }
 
 /** 一个话题的对话只留最后 n 轮：去掉游标；裁掉了前面的就标 has_more（往上翻再按 K2 取，旧服务端回最近 200 轮） */
-export function tailTurns(r: TurnsWire, n: number = TAIL_TURNS): TurnsWire {
+function tailTurns(r: TurnsWire, n: number = TAIL_TURNS): TurnsWire {
   const { cursor: _cursor, ...rest } = r;
   if (r.turns.length <= n) return rest;
   return { ...rest, turns: r.turns.slice(-n), has_more: true };

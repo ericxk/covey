@@ -20,7 +20,7 @@ import './memory.css';
    专项右栏（专项记忆）和话题页右栏（话题记忆）共用；旧数据没有 layer 时专项右栏照旧画（ProjectRail 的 MemBlock），不进这里。 */
 
 /** 专项记忆带 project_key，话题记忆带 topic_key */
-export type MemoryScope = { project_key: string } | { topic_key: string };
+type MemoryScope = { project_key: string } | { topic_key: string };
 const PART_FIRST = 6;
 
 /** docs/ui.md 第 7 节：今天写 23:10，别的日子写 11-17 23:10 */

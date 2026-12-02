@@ -31,7 +31,7 @@ export const IDLE_POLL_MS = 3000;
 export const IDLE_AFTER_MS = 30 * 1000;
 
 /** 取整份的理由：first 第一次（或服务端不给游标），gap 增量并不进去，reconnect 失败了好一阵（满 OFFLINE_FULL_MS），online 离线好一阵后网络恢复，back 在后台待了好一阵，backstop 长兜底 */
-export type CalibReason = 'first' | 'gap' | 'reconnect' | 'online' | 'back' | 'backstop';
+type CalibReason = 'first' | 'gap' | 'reconnect' | 'online' | 'back' | 'backstop';
 
 export interface Calib {
   /** 上一次拿到整份的时刻（毫秒）；0 是还没有 */
@@ -136,7 +136,7 @@ const byUpdatedDesc = (a: SnapshotTopic, b: SnapshotTopic): number => b.updated_
  * 并不出来（没带 project_keys、或 project_keys 里有专项上一份和响应里都没有）是 null：调用方改取整份。
  * 什么都没变时沿用上一份的数组（依赖它的侧栏、看板不重算）
  */
-export function mergeProjects(prev: readonly SnapshotProject[], res: SnapshotWire): SnapshotProject[] | null {
+function mergeProjects(prev: readonly SnapshotProject[], res: SnapshotWire): SnapshotProject[] | null {
   let list: SnapshotProject[];
   if (!res.projects_partial) list = res.projects;
   else {

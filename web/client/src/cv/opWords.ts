@@ -41,7 +41,7 @@ export function opWords(phase: OpPhase, message?: string | null): string {
 
 /** 输入框发的话，气泡里写的几个词：写进网页库了（POST 成功）、Covey 回执后写它的原话 */
 export const SENT_WORD = '✓ 已发出';
-export const SENT_TITLE = '消息已提交，服务在线将立即处理，离线时会自动排队';
+const SENT_TITLE = '消息已提交，服务在线将立即处理，离线时会自动排队';
 
 /** 输入框发出去的一句话的气泡：phase 是网页库这一步（sending 还在发、sent 写进去了、failed 没发出去），row 是发件箱那一行，tracked 是跟踪器问到的回执。
  * 回执（办好了）写 Covey 的原话（plainReceipt），不是笼统的“已执行”；tone：wait 还没回音、ok 办好了、bad 没办成 */
@@ -60,13 +60,13 @@ export function bubbleWords(
 }
 
 /** 发件箱一行的状态换成 OpPhase（new 还在等） */
-export const rowPhase = (state: string): OpPhase => (state === 'done' ? 'done' : state === 'failed' ? 'failed' : 'waiting');
+const rowPhase = (state: string): OpPhase => (state === 'done' ? 'done' : state === 'failed' ? 'failed' : 'waiting');
 
 /** 已请求停止、还没停下（T765 F2 的停止钮，T1130 起在跑那一轮的状态、页头、侧栏、看板也这么写） */
 export const STOPPING_WORD = '正在停…';
 
 /** 话题页“动作”的名字：结果行写“停止：已执行”“作废记忆：没办成：…” */
-export const OP_NAME: Record<string, string> = {
+const OP_NAME: Record<string, string> = {
   answer: '回答',
   stop: '停止',
   reopen: '继续专项',

@@ -11,9 +11,9 @@
  * 纯函数、不依赖别的模块：node 测试直接转译这个文件。
  */
 
-export type RichKind = 'md' | 'callout' | 'details' | 'metrics';
+type RichKind = 'md' | 'callout' | 'details' | 'metrics';
 export type Tone = 'note' | 'tip' | 'important' | 'warning' | 'caution';
-export type Metric = [label: string, value: string, delta: string];
+type Metric = [label: string, value: string, delta: string];
 
 export interface RichBlock {
   kind: RichKind;
@@ -119,7 +119,7 @@ export function metricItems(body: string): Metric[] {
 }
 
 /** 正文里的 details 写成“加粗标题 + 正文”：details 的正文里不再有 details */
-export function flatten(text: string): string {
+function flatten(text: string): string {
   const found: RichBlock[] = richBlocks(text);
   if (!found.some((b: RichBlock) => b.kind === 'details')) return text;
   return found

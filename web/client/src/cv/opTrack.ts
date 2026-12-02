@@ -28,7 +28,7 @@ export const QUIET_MS = OP_WAIT_MS;
 
 /** 回执到了以后，取这个话题的轮次最多再取多久、隔多久 */
 export const SETTLE_MS = 3000;
-export const SETTLE_GAP_MS = 500;
+const SETTLE_GAP_MS = 500;
 /** 没有“预期的新状态”可看的操作，回执后再补取几次（Covey 回执前后推的新数据落库有先后） */
 export const SETTLE_BLIND = 2;
 /**
@@ -36,7 +36,7 @@ export const SETTLE_BLIND = 2;
  * 任务进程停下、记录写成已停止、Covey 推来，实测要回执后 1.5–10 秒；3 秒的窗口常常错过，之后只剩每 1–2 秒的常规取数，
  * 点了停止要再多等一两秒才看到停下。看到预期的新状态就停，不会多取。
  */
-export const SETTLE_LONG: Readonly<Record<string, number>> = { stop: 15000 };
+const SETTLE_LONG: Readonly<Record<string, number>> = { stop: 15000 };
 /** 这种操作回执后最多跟多久 */
 export const settleMs = (kind: string): number => SETTLE_LONG[kind] ?? SETTLE_MS;
 
@@ -96,7 +96,7 @@ export interface View {
   room?: RoomResponse;
   snap?: SnapshotResponse;
 }
-export type Expect = (v: View) => boolean;
+type Expect = (v: View) => boolean;
 
 const bodyOf = (p: Record<string, unknown> | undefined, k: string): string => (typeof p?.[k] === 'string' ? (p[k] as string).trim() : '');
 const isRunning = (t: TurnsResponse): boolean => t.topic.state === '在做' || t.turns.some((x) => x.status === 'running');
@@ -247,7 +247,7 @@ export interface TrackDeps {
   view: () => View;
 }
 
-export interface TrackResult {
+interface TrackResult {
   /** timeout：等满了还没回音（不是失败） */
   phase: 'done' | 'failed' | 'timeout';
   message: string;
@@ -280,7 +280,7 @@ export function patchedPulls(items: ReadonlyArray<{ type: string; key: string }>
 }
 
 /** 改记忆的几种操作：认不出是哪个专项的（改、删、挪已有条目只带条目 key）时，开着的专项页都重取详情 */
-export const MEMORY_OP_KINDS: readonly string[] = ['memory_edit', 'memory_undo', 'forget'];
+const MEMORY_OP_KINDS: readonly string[] = ['memory_edit', 'memory_undo', 'forget'];
 /** projectsTouched 里的“认不出是哪个专项”：失效整个 ['project'] 前缀（只有开着的那一个专项页会重取） */
 export const ANY_PROJECT = '*';
 

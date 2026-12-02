@@ -7,7 +7,7 @@ interface SyncMeta {
   syncedAt: string | null;
 }
 
-export const useSyncMetaStore = create<SyncMeta>(() => ({ syncedAt: null }));
+const useSyncMetaStore = create<SyncMeta>(() => ({ syncedAt: null }));
 
 /** 记下这次响应的同步时刻：没带（undefined，比如 unchanged 的短回执）不动，一样也不动 */
 export function setSyncedAt(v: string | null | undefined): void {

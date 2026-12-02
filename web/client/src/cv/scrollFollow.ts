@@ -13,14 +13,14 @@
 
 export const NEAR_BOTTOM = 80;
 /** 你往下滚过这么多才收起总览 */
-export const COMPACT_AFTER = 24;
+const COMPACT_AFTER = 24;
 /**
  * 内容比滚动区多出这么多才收起总览：总览收起约省 200px，多出的不够时一收起就全放得下、滚动区滚不动，
  * 浏览器把 scrollTop 夹回 0，又被当成“滚到顶”展开，来回跳
  */
-export const COMPACT_ROOM = 240;
+const COMPACT_ROOM = 240;
 /** 离顶这么近算在顶上 */
-export const AT_TOP = 4;
+const AT_TOP = 4;
 
 export interface Metrics {
   /** scrollTop */
@@ -43,8 +43,8 @@ export interface Follow {
   downBy: number;
 }
 
-export type Cause = 'own' | 'user' | 'other';
-export type Overview = 'compact' | 'expand' | null;
+type Cause = 'own' | 'user' | 'other';
+type Overview = 'compact' | 'expand' | null;
 export interface Step {
   s: Follow;
   cause: Cause;
@@ -117,7 +117,7 @@ export const clickedResize = (s: Follow, m: Metrics): Follow => (s.follow && dis
 export const showLatest = (s: Follow, m: Metrics): boolean => !s.follow && !s.homing && distance(m) > 1;
 
 /** 上下两条边（视口坐标）：滚动区、问题卡 */
-export interface Edges {
+interface Edges {
   top: number;
   bottom: number;
 }

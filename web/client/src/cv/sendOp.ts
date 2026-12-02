@@ -25,7 +25,7 @@ export interface OpResult {
 /* ---------- 跟踪器的小仓库：谁发的、等到哪一步，按 op_id 读（按钮锁到有结果、气泡写回执都读它） ---------- */
 
 /** waiting 已发出等回执，done、failed 是 Covey 的回执，timeout 是等满了没回音；settled 是回执后的取数走完了 */
-export interface Tracked {
+interface Tracked {
   opId: string;
   phase: 'waiting' | 'done' | 'failed' | 'timeout';
   message: string;
@@ -301,7 +301,7 @@ export function useSendAndWait(): (body: OutboxRequest, sent: string) => Promise
   return (body: OutboxRequest, sent: string) => sendAndWait(qc, body, sent);
 }
 
-export async function sendAndWait(qc: QueryClient, body: OutboxRequest, sent: string): Promise<'done' | 'failed' | 'new'> {
+async function sendAndWait(qc: QueryClient, body: OutboxRequest, sent: string): Promise<'done' | 'failed' | 'new'> {
   const r: OpResult = await sendOp(body, qc, () => toast.message(sent));
   const line: string = opWords(r.phase, r.message);
   if (r.phase === 'done') {

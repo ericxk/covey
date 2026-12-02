@@ -6,7 +6,7 @@ import type {
 } from '@shared/api.interface';
 
 /** 一段怎么画：几种格子（同配置页各段的 layout）、一项一行、群、白名单、代答开关 */
-export type GroupLook = 'topic' | 'main' | 'lead' | 'assist' | 'proxy' | 'line' | 'groups' | 'contacts' | 'proxy-switch' | 'links';
+type GroupLook = 'topic' | 'main' | 'lead' | 'assist' | 'proxy' | 'line' | 'groups' | 'contacts' | 'proxy-switch' | 'links';
 
 export type SearchItem =
   | { kind: 'row'; key: string; row: SettingsRow; hay: string }
@@ -29,15 +29,15 @@ export interface SearchGroup {
 }
 
 /** 小写、空白并成一个空格 */
-export const norm = (s: string): string => s.toLowerCase().replace(/\s+/gu, ' ').trim();
+const norm = (s: string): string => s.toLowerCase().replace(/\s+/gu, ' ').trim();
 /** 搜索词按空格拆开，每个都要中 */
-export const termsOf = (q: string): string[] => norm(q).split(' ').filter((t: string) => t.length > 0);
+const termsOf = (q: string): string[] => norm(q).split(' ').filter((t: string) => t.length > 0);
 const has = (hay: string, terms: string[]): boolean => terms.every((t: string) => hay.includes(t));
 
 const isPage = <T>(p: T | SettingsError | undefined): p is T => !!p && typeof p === 'object' && typeof (p as SettingsError).error !== 'string';
 
 /** 一行设置能搜到的字：名字、当前值、生效时机 */
-export const rowHay = (r: SettingsRow): string => norm([r.label, r.text, r.when ?? ''].join(' '));
+const rowHay = (r: SettingsRow): string => norm([r.label, r.text, r.when ?? ''].join(' '));
 
 const rows = (list: SettingsRow[] | undefined): SearchItem[] =>
   (list ?? []).map((r: SettingsRow) => ({ kind: 'row' as const, key: r.key, row: r, hay: rowHay(r) }));

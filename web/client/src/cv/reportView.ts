@@ -3,14 +3,14 @@ import type { Lane, Plan, ReportModel, Round } from './reportData';
 /** 报告页三块要显示什么，从 buildReport 的结果再算一层（纯函数）：时间轴的窗口、分组和合并的段，预计 vs 实际的结论，token 的结论 */
 
 /** 连着的两轮隔不到这么久算同一段 */
-export const MERGE_GAP = 180;
+const MERGE_GAP = 180;
 /** 时间轴上“做完”默认只显示最近几个 */
 export const DONE_SHOWN = 6;
 /** 等你超过这么久才在横线上写字 */
 export const WAIT_LABEL = 3600;
 /** 明显超出（或提前）：差 10 分钟以上且 20% 以上 */
-export const OVER_SEC = 600;
-export const OVER_PCT = 0.2;
+const OVER_SEC = 600;
+const OVER_PCT = 0.2;
 
 export interface Seg {
   s: number;
@@ -73,12 +73,12 @@ export function segments(rounds: Round[]): Seg[] {
 const overlaps = (s: number, e: number, w0: number, w1: number): boolean => e >= w0 && s <= w1;
 
 /** 话题现在在做还是等你（快照里的状态），这类排最上 */
-export const isLive = (l: Lane): boolean => l.state === '在做' || l.state === '等你' || l.rounds.some((r: Round) => r.live || r.hold);
+const isLive = (l: Lane): boolean => l.state === '在做' || l.state === '等你' || l.rounds.some((r: Round) => r.live || r.hold);
 /** 没正经跑过：一轮都没有，或者停掉了且每轮都没做成 */
-export const isIdle = (l: Lane): boolean => !l.rounds.length || (l.state === '已停止' && l.rounds.every((r: Round) => r.failed));
+const isIdle = (l: Lane): boolean => !l.rounds.length || (l.state === '已停止' && l.rounds.every((r: Round) => r.failed));
 export const lastAt = (l: Lane): number => Math.max(0, ...l.rounds.map((r: Round) => r.e));
 
-export interface TimelineGroups {
+interface TimelineGroups {
   live: Lane[];
   done: Lane[];
   /** 做完的、这段时间没动静的 */

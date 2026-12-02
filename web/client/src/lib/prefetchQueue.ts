@@ -1,13 +1,13 @@
 /* 预取的排队（T1081，打掉冷启 10–20 秒预热轰炸）：同时最多 limit 个在路上，其余排队；用户一点、一导航就把排着的和在路上的都取消
  * （AbortController，axios 认 signal），只留他要去的那一个。同一个 key 排着或在路上时不重复加。纯逻辑，单测在 scripts/prefetch.test.mjs。 */
 
-export interface PrefetchJob {
+interface PrefetchJob {
   key: string;
   /** 开始取；signal 在被取消时 abort（调用方接到 react-query 的 cancelQueries 上，状态回到取之前） */
   run: (signal: AbortSignal) => Promise<unknown>;
 }
 
-export interface PrefetchQueue {
+interface PrefetchQueue {
   add: (job: PrefetchJob) => void;
   /** 取消排着的和在路上的（except 那一个留着：用户正要去的） */
   abort: (except?: string) => void;

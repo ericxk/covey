@@ -38,7 +38,7 @@ export interface EditHandle {
 }
 
 /** 打字时最多多久把整篇转一次 Markdown（T1081：以前每个按键都 getMarkdown 整篇序列化）；空和非空切换时马上转（发送钮马上能点） */
-export const SERIALIZE_MS = 150;
+const SERIALIZE_MS = 150;
 
 /** 光标前正在打的 @：@ 后面的字，和“@查询词”在文档里的位置 */
 export interface Trigger {
@@ -48,7 +48,7 @@ export interface Trigger {
 }
 
 /** 光标前这个段落里正在打的 @；胶囊不算字母数字，组字（IME）时不算 */
-export function triggerOf(ed: Editor): Trigger | null {
+function triggerOf(ed: Editor): Trigger | null {
   const { state, view } = ed;
   const sel = state.selection;
   if (!sel.empty || view.composing) return null;

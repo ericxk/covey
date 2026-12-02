@@ -16,7 +16,7 @@ const ICONS: Record<string, React.FC<{ 'aria-hidden'?: boolean }>> = {
   upgrade: Download,
 };
 
-export interface HomeMarks {
+interface HomeMarks {
   /** 记忆待审核几条 */
   pending: number;
   /** 工作空间待处理几条（常用路径、AGENTS.md 建议） */

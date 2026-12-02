@@ -15,7 +15,7 @@ let served = 0;
 const listeners = createSubscribers();
 
 /** 这一页的构建时刻（页面 meta 里的，读一次）；没有标记是 0 */
-export function pageBuild(): number {
+function pageBuild(): number {
   if (page < 0) page = typeof document === 'undefined' ? 0 : buildOf(document.querySelector(`meta[name="${WEB_BUILD_META}"]`)?.getAttribute('content'));
   return page;
 }

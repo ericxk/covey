@@ -6,16 +6,13 @@ import { STATES } from './look.gen';
 import { byAsked, isRunningTone, isWaiting, toneOf } from './lib';
 
 /** 一条放在哪一栏：done 做完（含不做了）、doing 正在做、next 将要做、owner 等你 */
-export type Col = 'done' | 'doing' | 'next' | 'owner';
+type Col = 'done' | 'doing' | 'next' | 'owner';
 /** 为什么放在那一栏：met 满足、dropped 不做了、owner 缺口说要主人、needs 在等别的条目、blocked 卡住、
  * live 交付话题在跑、ended 交付话题已结束、lost 交付话题不在网页上、ready 可开始 */
-export type Why = 'met' | 'dropped' | 'owner' | 'needs' | 'blocked' | 'live' | 'ended' | 'lost' | 'ready';
+type Why = 'met' | 'dropped' | 'owner' | 'needs' | 'blocked' | 'live' | 'ended' | 'lost' | 'ready';
 
-export const COLS: readonly Col[] = ['done', 'doing', 'next', 'owner'];
 /** 栏名用状态词表的说法（docs/ui.md：不再用“已完成”“完成”） */
 export const COL_WORD: Record<Col, string> = { done: '做完', doing: '正在做', next: '将要做', owner: '等你' };
-export const COL_ICON: Record<Col, string> = { done: '✓', doing: '▶', next: '○', owner: '!' };
-
 /** 满足了：done 或 dropped（Covey project_checklist.MET，收尾门禁放行的两种） */
 export const isMet = (state: string | undefined): boolean => state === 'done' || state === 'dropped';
 /** 缺口里说下一步在主人手上（没写 waiting_on 时按文字推断）：只差主人、等主人、要主人、需要主人 */
@@ -41,7 +38,7 @@ export function ownerTopic(item: Pick<ChecklistItem, 'topic' | 'topics'>, topics
   return found.size === 1 ? [...found.values()][0] : undefined;
 }
 
-export interface Placed {
+interface Placed {
   item: ChecklistItem;
   col: Col;
   why: Why;
@@ -59,7 +56,7 @@ const idNum = (id: string): number => Number(id.slice(1)) || 0;
 export const byId = (a: string, b: string): number => idNum(a) - idNum(b);
 
 /** 交付话题此刻：在不在跑（排队、等你也算没结束）、状态词、那一步、第几步 */
-export interface TopicNow {
+interface TopicNow {
   live: boolean;
   word: string;
   phase: string;
@@ -98,13 +95,13 @@ function placeOne(item: ChecklistItem, items: Map<string, ChecklistItem>, topics
 }
 
 /** 解锁预告里的一条：做完 from 以后，to 会怎样（已满足、可开始，还是还在等别的） */
-export interface Unlock {
+interface Unlock {
   id: string;
   after: 'met' | 'ready' | 'waits';
   /** after 是 waits 时还在等的 */
   rest: string[];
 }
-export interface Preview {
+interface Preview {
   from: string;
   to: Unlock[];
 }
@@ -173,7 +170,7 @@ export function stateWord(x: Pick<Placed, 'col' | 'why'>): string {
 }
 
 /** 等你带里的话题：本专项（成员和负责人）tone 为 waiting 的，和有 open 问题的（同看板的“等你”） */
-export interface WaitTopic {
+interface WaitTopic {
   topic: SnapshotTopic;
   questions: number;
 }
@@ -188,20 +185,20 @@ export function waitingTopics(snap: { topics: SnapshotTopic[]; questions: Questi
 }
 
 /* ---- 依赖图：只画有依赖关系的条目，一个连通分量一组，横向按深度，同一深度的往下排；算深度防环 ---- */
-export interface DepNode {
+interface DepNode {
   id: string;
   /** 第几列（深度） */
   x: number;
   /** 第几行（整张图里） */
   y: number;
 }
-export interface DepEdge {
+interface DepEdge {
   from: string;
   to: string;
   /** 前置已满足、后面的还没满足（蓝色连线） */
   live: boolean;
 }
-export interface DepGraph {
+interface DepGraph {
   nodes: DepNode[];
   edges: DepEdge[];
   cols: number;
@@ -265,7 +262,7 @@ const sec = (at: number | string | undefined): number => {
 };
 
 /** 主人答过的一条决定（专项记忆里 kind=decision、source=owner_answer） */
-export interface Decision {
+interface Decision {
   id: string;
   at: number;
   /** 哪个话题问的：T 号（不知道是 null）和 key */
@@ -328,7 +325,7 @@ export function projectDecisions(memory: readonly MemoryItem[] | undefined, v43:
 }
 
 /** 哪天：MM-DD（北京时间，同 lib.ts shortWhen，docs/ui.md 第 7 节） */
-export const dayOf = (at: number): string =>
+const dayOf = (at: number): string =>
   new Date(at * 1000).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit' }).replace(/\//gu, '-');
 /** 最近里程碑按天归组：新的一天在前，组内新的在前（对应主人文档里的「进度记录」） */
 export function milestoneDays(notes: readonly ProjectNote[] | undefined): { day: string; rows: ProjectNote[] }[] {

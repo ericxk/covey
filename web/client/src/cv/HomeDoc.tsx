@@ -63,7 +63,7 @@ const MdRaw = TNode.create({
 });
 
 interface Loaded { split: H.MdSplit; canon: string[] }
-export interface DocHandle {
+interface DocHandle {
   /** 编辑器里现在的全文（没动的块原样） */
   text: () => string;
   /** 换成这份字（不算改动） */

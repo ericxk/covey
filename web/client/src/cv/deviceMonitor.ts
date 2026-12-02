@@ -5,7 +5,7 @@
 // 旁边写“很忙”“紧张”“快满”，不只靠颜色。
 import type { SettingsDeviceRow, SettingsNodeGauges, SettingsNodeTrend } from '@shared/api.interface';
 
-export type Metric = 'cpu' | 'mem' | 'disk';
+type Metric = 'cpu' | 'mem' | 'disk';
 export type Range = 'h1' | 'd1';
 
 export const METRICS: readonly { key: Metric; label: string }[] = [
@@ -18,7 +18,7 @@ export const RANGES: readonly { key: Range; label: string; words: string }[] = [
   { key: 'd1', label: '24 小时', words: '近 24 小时' },
 ];
 /** 到这个百分比算吃紧（看板右栏「机器」railData.ts 的 meters 同一条线） */
-export const TIGHT = 80;
+const TIGHT = 80;
 const GIB: number = 1024 ** 3;
 
 export interface Point { t: number; v: number | null }

@@ -5,11 +5,11 @@ import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 /** 鼠标停着不动多久就换成最新的：停着多半是在看别处，不是正要点 */
-export const IDLE_MS = 5000;
+const IDLE_MS = 5000;
 
 const pointing = (e: { pointerType?: string }): boolean => e.pointerType === undefined || e.pointerType === 'mouse' || e.pointerType === 'pen';
 
-export interface Held<T> {
+interface Held<T> {
   /** 该画的那份：拿着时是鼠标进来那刻的，否则是最新的 */
   view: T;
   /** 挂在侧栏最外层 */

@@ -16,9 +16,9 @@ export interface NavIntent {
 export const useNavIntentStore = create<NavIntent>(() => ({ to: null, phase: null, at: 0, slow: false }));
 
 /** 按下多久没变成点击就当没点（手指按住在滚） */
-export const DOWN_EXPIRE_MS = 900;
+const DOWN_EXPIRE_MS = 900;
 /** 点了以后最多等多久（新页面再慢也不一直挂着进度条） */
-export const GO_EXPIRE_MS = 5000;
+const GO_EXPIRE_MS = 5000;
 /** 点了以后多久还没到才挂进度条 */
 export const SLOW_MS = 150;
 
@@ -106,7 +106,7 @@ export function cancelPendingGo(): void {
   goTimer = 0;
 }
 /** 下一帧再做 go（先让浏览器把高亮画出来）；之前排着的取消，只做最后一次 */
-export function deferGo(go: () => void): void {
+function deferGo(go: () => void): void {
   cancelPendingGo();
   if (typeof window === 'undefined') {
     go();

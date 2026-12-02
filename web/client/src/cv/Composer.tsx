@@ -31,11 +31,11 @@ import { useComposerKeys } from './useComposerKeys';
 const loadRich = (): Promise<typeof import('./RichText')> => import('./RichText');
 const RichLazy = React.lazy(() => loadRich().then((m) => ({ default: m.RichText })));
 /** 先把编辑器的代码取好（电脑上首屏以后空闲时） */
-export const preloadRich = (): void => {
+const preloadRich = (): void => {
   void loadRich().catch(() => undefined);
 };
 /** 输入框用哪种：rich 富文本（TipTap），lite 原生文本框（@ 显示成“@名字”），source 原生文本框看 Markdown 源码 */
-export type ComposerMode = 'rich' | 'lite' | 'source';
+type ComposerMode = 'rich' | 'lite' | 'source';
 /** 手机上输入框默认轻量；点“Aa”换成富文本，记在本机（composer_rich=1） */
 const RICH_PREF = 'composer_rich';
 /** 浏览器支持 CSS field-sizing（文本框随内容长高，不用每个按键量一遍整页） */

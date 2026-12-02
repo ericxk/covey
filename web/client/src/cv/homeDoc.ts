@@ -10,7 +10,7 @@ export interface MdToken { type: string; raw: string }
 export interface MdBlock { raw: string; sep: string; kind: 'md' | 'raw' }
 export interface MdSplit { lead: string; blocks: MdBlock[] }
 /** 编辑器画不回原样的块：html（含 <!-- --> 注释）、表格、链接定义，原样当一块等宽的源码 */
-export const RAW_TYPES: ReadonlySet<string> = new Set(['html', 'table', 'def']);
+const RAW_TYPES: ReadonlySet<string> = new Set(['html', 'table', 'def']);
 /** 按顶层记号切块；拼回去和原文不一样（如 \r\n 被词法统一掉了）返回 null，调用方整份当一块改 */
 export function splitBlocks(tokens: readonly MdToken[], text: string): MdSplit | null {
   let lead = '';
@@ -84,8 +84,8 @@ export function lessEscapes(md: string): string {
 }
 
 /* ---------- 标准段（Covey 新建的主目录，或接管后加过的） ---------- */
-export const RULES_BEGIN = '<!-- covey-home-rules:begin';
-export const RULES_END = '<!-- covey-home-rules:end -->';
+const RULES_BEGIN = '<!-- covey-home-rules:begin';
+const RULES_END = '<!-- covey-home-rules:end -->';
 export interface RulesPart {
   /** 开始标记前面的内容（网页不改） */
   prefix: string;
@@ -132,7 +132,7 @@ export function mergeAppend(base: string, web: string, disk: string): { text: st
 }
 
 /* ---------- 按行对比 ---------- */
-export interface DiffLine { op: '=' | '+' | '-'; text: string }
+interface DiffLine { op: '=' | '+' | '-'; text: string }
 const CELLS = 4_000_000;
 /** a → b 的逐行对比（最长公共子序列；先去掉首尾相同的行，太大时中间整段算删了再加） */
 export function lineDiff(a: string, b: string): DiffLine[] {

@@ -14,7 +14,7 @@ export const num = (n: number): string => Math.round(n).toLocaleString('en-US');
 /** 追加正文 n 字时一轮实际多带多少字：标题行 + 正文；没有追加是 0（和 Covey 的 added.said 一个算法） */
 export const saidOf = (b: RoleRuleBlock, n: number): number => (n > 0 ? b.added.head + n : 0);
 
-export const turnOf = (rules: RoleRules | null | undefined, role: RuleRole | 'topic'): RuleTurn | undefined =>
+const turnOf = (rules: RoleRules | null | undefined, role: RuleRole | 'topic'): RuleTurn | undefined =>
   rules?.turns.find((t: RuleTurn) => t.role === role);
 
 export interface Impact {

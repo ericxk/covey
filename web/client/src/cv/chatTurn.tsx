@@ -21,7 +21,7 @@ import { useLocalImages, type LocalImage } from '@client/src/lib/conv-store';
    话题页只多一行“第 N 轮 → 结论”当目录。 */
 
 /** 回答问题卡的那一句：问题 → 选择。bare 时不画自己的标题（在气泡里，标题是气泡那一行） */
-export const AnswerTable: React.FC<{ answers: TurnAnswer[]; label?: string; bare?: boolean }> = ({ answers, label = '你的回答', bare }) => (
+const AnswerTable: React.FC<{ answers: TurnAnswer[]; label?: string; bare?: boolean }> = ({ answers, label = '你的回答', bare }) => (
   <div className="a-blk">
     {bare ? null : <div className="a-bl">{label}（问题 → {label === '你的回答' ? '你的选择' : '选择'}）</div>}
     <table className="a-qa">

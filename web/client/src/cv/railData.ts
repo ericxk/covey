@@ -21,7 +21,7 @@ export function deliveryHead(raw: string, max = 80): string {
   return '';
 }
 
-export type DeliveryState = 'live' | 'merged' | 'files' | 'done';
+type DeliveryState = 'live' | 'merged' | 'files' | 'done';
 
 /** 一行交付的状态词：写了上线是已上线；写了提交是已合主干（带短提交号）；只有产物写几个产物；都没有是做完 */
 export function deliveryState(d: Pick<DeliveryItem, 'deployed' | 'commit' | 'artifacts'>): { state: DeliveryState; text: string } {
