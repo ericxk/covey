@@ -54,7 +54,7 @@
 
 | 旧卡 | 怎么认出来 |
 | --- | --- |
-| 两卡式或 schema 3 之前的启动卡 | `app/launch.py` 的 `stale_form` |
+| 两卡式或 schema 3 之前的启动卡 | `app/launch/launch.py` 的 `stale_form` |
 | 加工作区选择之前的换配置卡 | 记录里既没有 `selected_workspace` 也没有 `no_place`（`cards/switch_form.py` 的 `stale_form`） |
 | 一次只查一个名字时的代答设置卡 | 视图只有 `found`、没有 `lookup`（`app/proxy/proxy_panel.py` 的 `stale_view`） |
 | 执行过程带翻页按钮的旧任务卡 | 按钮 kind 是 `bridge_trace` |
@@ -84,7 +84,7 @@ python3 -B scripts/compat_report.py --state <状态目录> --deprecated   # 每�
 | 旧单元名 `lark-bridge-manager.service`（`service/install.py` 的 `OLD_UNIT`） | `old-unit` | `bin/covey_service_install.py --uninstall` 卸掉旧单元，再装一次，就用新名 `covey-manager.service` |
 | 旧安装脚本 `scripts/setup_harness_bridge.sh` | 不计数 | 改用 `./install` |
 | 记忆为回滚到 `memory_v2` 之前版本做的同步和导出（`core/memstore.py` 的 `sync_legacy` 每次启动都跑的部分、`export_legacy`、`scripts/memory_migrate.py --export-legacy`） | 不计数 | 删除后，回滚目标不能早于 `memory_v2`：更早的版本看不到之后记的记忆。第一次从 `principles.json`、`knowledge/` 导入的一次性迁移保留，老版本直接升上来照样能迁 |
-| `app/` 拆成子包后旧导入路径 `covey.app.<模块>` 的过渡别名（`covey/app/old_paths.py`：旧路径就是搬过去的同一个模块对象，`import` 和 `mock.patch` 都照常生效；Bridge、任务进程和测试在加载扩展之前装好；和子包同名的 `app/proxy/proxy.py`、`app/nodes/nodes.py`、`app/questions/questions.py` 没有旧路径） | 不计数（每个旧路径第一次用时 stderr 记一行 `covey: covey.app.<模块> moved to …`） | 外部扩展改用新路径（`python3 -B scripts/move_modules.py rewrite --root <扩展检出>` 一次改完，见[搬模块进子包](testing.md#搬模块进子包)）；拆完后只留一个版本 |
+| `app/` 拆成子包后旧导入路径 `covey.app.<模块>` 的过渡别名（`covey/app/old_paths.py`：旧路径就是搬过去的同一个模块对象，`import` 和 `mock.patch` 都照常生效；Bridge、任务进程和测试在加载扩展之前装好；和子包同名的 `app/proxy/proxy.py`、`app/nodes/nodes.py`、`app/questions/questions.py`、`app/launch/launch.py`、`app/butler/butler.py` 没有旧路径） | 不计数（每个旧路径第一次用时 stderr 记一行 `covey: covey.app.<模块> moved to …`） | 外部扩展改用新路径（`python3 -B scripts/move_modules.py rewrite --root <扩展检出>` 一次改完，见[搬模块进子包](testing.md#搬模块进子包)）；拆完后只留一个版本 |
 | 网页工作台和同步侧对旧数据约定的兼容分支 | 不计数 | 见下面 |
 
 **网页数据约定的版本握手**：Bridge 推的 `settings` 条目带 `contract`（数据约定版本，`core/web_sync.py` 的 `CONTRACT_VERSION`）；网页的 `/sync/*` 响应带 `contract` 时，Bridge 第一次读到和版本变了时在 `bridge.log` 记一行 `web contract: page reports v<版本> (this Bridge v<版本>)`，不带时照旧（旧网页）。旧契约的兼容分支（`app/web_*.py`、`core/web_sync.py` 里注释写着 `retire when` 的）等在用的网页和 Covey 都报到新版本后，再预告一个版本集中删除。

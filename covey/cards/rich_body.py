@@ -12,7 +12,7 @@ from covey.core.rich_md import CALLOUT, DETAILS, METRICS
 NODE_SHARE = 120  # Of a card's 195 (core/card_limits.py TARGET_NODES): the rest is the card's row, 产物 and buttons.
 TILES_ROW = 4  # Metrics abreast at most; five or six go three a row.
 BLOCK_LOOK = {"background_style": "grey-50", "padding": "8px 12px 8px 12px", "vertical_spacing": "4px"}
-# The folds of a reply's details: <reply's element ID, cut>_d<n>, within CardKit's 20 characters; app/relay_send.py
+# The folds of a reply's details: <reply's element ID, cut>_d<n>, within CardKit's 20 characters; app/butler/relay_send.py
 # links the T numbers in them as in the reply.
 FOLD_MARK = "_d"
 

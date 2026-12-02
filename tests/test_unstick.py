@@ -1,4 +1,4 @@
-"""app/unstick.py (T784): a butler's turn whose model request hangs no longer holds up the owner's next words. It says
+"""app/butler/unstick.py (T784): a butler's turn whose model request hangs no longer holds up the owner's next words. It says
 under each waiting message which turn it waits for, then stops the hung turn so they run; the stop is the Bridge's,
 not the owner's, so what waited is queued again and the turn offers 检查并继续."""
 import json
@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from covey.app import unstick
+from covey.app.butler import unstick
 from covey.app.worker import _turn_from_exception
 from covey.core import butler as contract
 from covey.core.deliveries import delivery_path, save_delivery

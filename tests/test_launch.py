@@ -33,8 +33,8 @@ from covey.app.card_lanes import CardLanes
 from covey.app.job_dispatch import BACKEND_UNAVAILABLE
 from covey.app.harnesses import STARTUP_RETRY_SECONDS
 from covey.app.form_cards import save_record
-from covey.app.launch import build_launch_card, card_token, chat_defaults_path
-from covey.app.launch_submit import RESTART_ABANDONED, RUN_MODE_INVALID, submit_launch_form
+from covey.app.launch.launch import build_launch_card, card_token, chat_defaults_path
+from covey.app.launch.launch_submit import RESTART_ABANDONED, RUN_MODE_INVALID, submit_launch_form
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.app.launch_models import available_models
 from covey.app.recovery_cards import recovery_card
@@ -225,7 +225,7 @@ class LaunchTests(LaunchCase):
         self.assertTrue(self.app.runtime.jobs.queue.empty())
 
     def test_a_typed_path_is_the_owners_alone(self):
-        from covey.app.launch_submit import OWNER_ONLY_PATH
+        from covey.app.launch.launch_submit import OWNER_ONLY_PATH
         self.receive('task', 'hello')
         _, event = self.form('task')
         app, ctx = self.route('task')
@@ -252,7 +252,7 @@ class LaunchTests(LaunchCase):
         """Worktrees under the test root; the background step runs inline unless captured."""
         stack = contextlib.ExitStack()
         stack.enter_context(mock.patch('covey.core.workspaces.worktree_root', return_value=self.root / 'worktrees'))
-        stack.enter_context(mock.patch('covey.app.launch_submit.run_in_background',
+        stack.enter_context(mock.patch('covey.app.launch.launch_submit.run_in_background',
                                        side_effect=(lambda *a: background.append(a)) if background is not None
                                        else (lambda target, *a: target(*a))))
         self.cardkit = stack.enter_context(FakeCardKit())
@@ -332,7 +332,7 @@ class LaunchTests(LaunchCase):
         _, event = self.form('task')
         event['form_value'].update(run_mode='worktree', path=str(repo / 'pkg'), effort='low')
         app, ctx = self.route('task')
-        with self.worktree_patches(), mock.patch('covey.app.launch_submit.add_topic_worktree',
+        with self.worktree_patches(), mock.patch('covey.app.launch.launch_submit.add_topic_worktree',
                                                  side_effect=ValueError('创建 worktree 失败：disk full')):
             click = self.choose_model(event)
             self.app.handle_card_action_event(click, self.ctx)
@@ -361,7 +361,7 @@ class LaunchTests(LaunchCase):
 
     def test_a_restart_reads_the_launch_forms_together_and_leaves_those_not_creating_a_worktree(self):
         # The forms are read many at a time at a start (700 one by one took 1.6 s on NAS); one it cannot read is logged.
-        from covey.app import launch_submit
+        from covey.app.launch import launch_submit
         forms = self.ctx.state_dir / 'launch-forms'
         forms.mkdir(exist_ok=True)
         for number in range(30):
@@ -473,7 +473,7 @@ class LaunchTests(LaunchCase):
             if path.name == 'launch-defaults.json' or path.parent.name == 'launch-defaults':
                 raise OSError('disk unavailable')
             return save_record(path, value)
-        with mock.patch('covey.app.launch_submit.save_record', side_effect=save):
+        with mock.patch('covey.app.launch.launch_submit.save_record', side_effect=save):
             self.submit(event)
             self.submit(event)
         self.assertEqual(self.app.runtime.jobs.queue.qsize(), 1)
@@ -579,13 +579,13 @@ class ChatLaunchDefaultsTests(ChatLaunchCase):
         manifest = verify_backup(create_backup(self.ctx.state_dir))
         self.assertIn('launch-defaults.json', manifest)
         self.assertIn('launch-defaults/' + chat_defaults_path(self.ctx.state_dir, 'oc_group').name, manifest)
-        self.assertIn('model-usage.json', manifest)  # The menus' order too (app/model_usage.py).
+        self.assertIn('model-usage.json', manifest)  # The menus' order too (app/launch/model_usage.py).
 
 
 class RecentUseTests(ChatLaunchCase):
     """The owner, 2026-11-02: a chat's menu lists its last launch's model first (preselected), then the ones
     it chose most, each with the budget it usually gives it; a launch and a 换配置 are each one choice
-    (app/model_usage.py)."""
+    (app/launch/model_usage.py)."""
 
     def menu(self, chat, mid):
         """The model keys a new topic's card in ``chat`` lists, its selects, and the click that starts it."""
@@ -1123,7 +1123,7 @@ class WebLaunchTests(LaunchCase):
         self.assertEqual(self.plan(run_mode='worktree')['workspace'], name)  # A run mode alone: in the home.
 
     def test_the_declared_repos_go_into_the_plan_checked(self):
-        from covey.app import butler_topics
+        from covey.app.butler import butler_topics
         seen = []
         with mock.patch.object(butler_topics, 'declared_repos', create=True,
                                side_effect=lambda state, value: seen.append(value) or [{'name': 'covey', 'mode': 'read', 'path': '/x'}]):

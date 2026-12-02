@@ -1,8 +1,8 @@
 """What the owner's private chat's topics are doing, as the records say it: one read of the indexes of questions/ and
 jobs/ (no record lock, no Feishu call) and the topic-seen and board-priority files (``read``), and the pure
 functions its readers judge the records with. Its readers: the pinned board (app/pins.py board, look), 手上的事
-(app/overview.py view), 早晚汇总 (app/digest.py collect), the butler's snapshot (app/butler.py
-snapshot_groups) and its tool topics_list (app/butler_tools.py topic_row, from ``topic_jobs`` and ``topic_questions``:
+(app/overview.py view), 早晚汇总 (app/digest.py collect), the butler's snapshot (app/butler/butler.py
+snapshot_groups) and its tool topics_list (app/butler/butler_tools.py topic_row, from ``topic_jobs`` and ``topic_questions``:
 every job of the chat, not a window).
 
 What waits for the owner (等我) is one count too, ``waits``: every reader above, the 看板 (app/digest.py board_view),
@@ -170,7 +170,7 @@ def read(state, chat, now, keep=frozenset()) -> Read:
 
 def asks(record) -> bool:
     """Whether question ``record`` waits for the owner (等我): pending; shown (not ``display_pending``, so not one held
-    for a project's lead, app/triage.py, nor one whose result must come first and has not); its card sent (the card
+    for a project's lead, app/project/triage.py, nor one whose result must come first and has not); its card sent (the card
     every reader opens). The one test of a question every reader of 等我 takes (``waits``, and the web page's word)."""
     return (record.get("status", "pending") == "pending" and not record.get("display_pending")
             and (not record.get("body_delivery_required") or record.get("body_delivery_confirmed") is True)
@@ -190,7 +190,7 @@ def set_aside(record, questions) -> bool:
 
 def launch_form(state, topic_id, chat) -> dict:
     """The record of ``topic_id``'s newest launch card that can still start it (OPEN_FORMS, its card sent), {} when
-    none: what 开始 would run with (app/launch.py: ``selected_model`` of its ``models``, ``selected_effort``,
+    none: what 开始 would run with (app/launch/launch.py: ``selected_model`` of its ``models``, ``selected_effort``,
     ``form_defaults``) and the card (``message_id``)."""
     rows = directory_store(Path(state) / "launch-forms").query(topic_id=topic_id, chat_id=chat)
     forms = [row for _, row in rows if row.get("status") in OPEN_FORMS and row.get("message_id")]
@@ -484,7 +484,7 @@ class Rules:
     stopped_since: float | None = None
     results: dict = dataclasses.field(default_factory=dict)
     read_top: float = 0.0
-    relayed: object = None  # A job record -> whether its done conclusion went to the top level (app/butler_relay.py).
+    relayed: object = None  # A job record -> whether its done conclusion went to the top level (app/butler/butler_relay.py).
     inline: object = None  # A job record -> when its conclusion was written on a top-level card, or None.
 
 
@@ -622,7 +622,7 @@ def stopped_results(found: Groups, off=(), handled=()) -> dict:
 def lead_handled(cells) -> frozenset:
     """The topics whose stop is their project's lead's to deal with, not the owner's: the members of a project (``cells``, a
     ``read``'s) when a member's ended turn wakes its lead (COVEY_PROJECT_AUTOWAKE=1: its ``thread_end`` receipt, and the lead
-    decides what to tell the owner, app/project_loop.py). Without it nothing wakes the lead, the receipt waits for the
+    decides what to tell the owner, app/project/project_loop.py). Without it nothing wakes the lead, the receipt waits for the
     owner's next word to it, and the stop stays his: none. 2026-11-24 T734: nine members of one project stopped in a day
     (eight by an official refusal, several of them taken over by topics the lead opened, one stopped by the lead), and
     要你处理 said 9 停住了 for what the lead had in hand."""

@@ -371,7 +371,7 @@ def _drawn(view, now, shown, notice=""):
         elements.append({"tag": "markdown", "content": content, "text_size": "normal_v2",
                          "icon": {"tag": "standard_icon", "token": "folder_outlined", "color": "grey"}})
         # A block each for those on, the first ``shown``; the rest and the ones folded away one line each in a fold, as
-        # the list grows (app/project_loop.py: up to MAX_ACTIVE on, and folded ones pile up), at most FOLD_SHOWN of them.
+        # the list grows (app/project/project_loop.py: up to MAX_ACTIVE on, and folded ones pile up), at most FOLD_SHOWN of them.
         on = [project for project in projects if not project.get("folded")]
         elements += [project_block(project) for project in on[:shown]]
         rest, folded = on[shown:], [project for project in projects if project.get("folded")]

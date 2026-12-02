@@ -1,9 +1,9 @@
 """话题优先's rules (COVEY_TOPIC_FIRST=1, core/topic_first.py; T993 DIRECTION sections 3 and 4) and the lead's single-line
 downgrade: a topic's checkpoint contract with the Harness's subagents, the three tiers of asking and a second model's look
 (core/checkpoint.py TOPIC_FIRST_RULES, app/runs.py checkpoint_rules); the butler's threshold for a project (app/prompts.py
-OPEN_RULE, core/butler_tool_specs.py START_PROJECT_FIRST); the lead's rules (app/project_lead.py TOPIC_FIRST_LINES) and
-project_downgrade (app/project_tools.py, by app/project_clicks.py downgrade), after which a topic the lead handed on while the
-owner was there still relays its conclusion (app/relay_targets.py). Off, every one of them is word for word as before."""
+OPEN_RULE, core/butler_tool_specs.py START_PROJECT_FIRST); the lead's rules (app/project/project_lead.py TOPIC_FIRST_LINES) and
+project_downgrade (app/project/project_tools.py, by app/project/project_clicks.py downgrade), after which a topic the lead handed on while the
+owner was there still relays its conclusion (app/butler/relay_targets.py). Off, every one of them is word for word as before."""
 from __future__ import annotations
 
 import itertools
@@ -20,8 +20,10 @@ from support.butler import CHAT as RELAY_CHAT
 from support.records import write_topic
 from support.world import UnifiedCase
 
-from covey.app import butler_relay, project_clicks, project_lead, project_tools, prompts, relay_targets
-from covey.app import projects as upgrades
+from covey.app import prompts
+from covey.app.butler import butler_relay, relay_targets
+from covey.app.project import project_clicks, project_lead, project_tools
+from covey.app.project import projects as upgrades
 from covey.app.runs import LEAD_RULE, Runs
 from covey.backends.agy import home as agy_home
 from covey.cards.relay_card import DONE, STOPPED
@@ -428,7 +430,7 @@ class RelayAfterDowngradeTest(relay_tests.AwaitedCase):
         host = SimpleNamespace(runtime=SimpleNamespace(jobs=SimpleNamespace(open_in_topic=lambda topic, chat: [])))
         ctx = SimpleNamespace(state_dir=self.state)
         env = SimpleNamespace(state_dir=self.state, topics=None, runtime=SimpleNamespace(log=lambda line: None))
-        target = mock.patch("covey.app.lead_harness.target",
+        target = mock.patch("covey.app.project.lead_harness.target",
                             return_value=(SimpleNamespace(controls=host), ctx, {}, projects.read_record(self.state, self.PID)))
         with target:
             return project_tools.TOOLS["project_downgrade"](env, Request("d1", "project_downgrade", {"why": "一条线"},

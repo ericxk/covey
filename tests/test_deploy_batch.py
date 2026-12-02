@@ -1,4 +1,4 @@
-"""部署攒批 (app/project_lead.py TOOL_RULES, waiting_deploys; app/butler_handoff.py lead_note): a project's topics merge and do not
+"""部署攒批 (app/project/project_lead.py TOOL_RULES, waiting_deploys; app/butler/butler_handoff.py lead_note): a project's topics merge and do not
 ask the owner to deploy each time; the lead's pack lists what was merged and not deployed since, and the lead asks once for the
 batch, then hands the deploy to one topic."""
 from __future__ import annotations
@@ -9,8 +9,9 @@ from unittest import mock
 
 from support.records import write_job
 
-from covey.app import butler_handoff, project_lead
-from covey.app.butler_handoff import Asked
+from covey.app.butler import butler_handoff
+from covey.app.project import project_lead
+from covey.app.butler.butler_handoff import Asked
 from covey.core.jobs import job_path
 
 from test_project_lead import CHAT, Case

@@ -11,7 +11,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from covey.app import config_basis, project_lead, prompts
+from covey.app import prompts
+from covey.app.butler import config_basis
+from covey.app.project import project_lead
 from covey.backends.codex.appserver import CODEX_INSTRUCTIONS
 from covey.core import butler_tool_specs, checkpoint, memory_search, memstore, owner_send, project_gates
 from covey.core.checkpoint import ASK_GRANT, ASK_KINDS, ASK_RULE, ASK_SHORT

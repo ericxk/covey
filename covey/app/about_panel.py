@@ -162,7 +162,7 @@ def _overview(probe):
 
 
 def _dispatch(probe):
-    from covey.app import dispatch_cards
+    from covey.app.project import dispatch_cards
     if dispatch_cards.enabled():
         return True, "", dispatch_cards.ENV
     return False, "设 COVEY_DISPATCH_CARD=1", dispatch_cards.ENV
@@ -188,7 +188,7 @@ def _history(probe):
 
 
 def _gists(probe):
-    from covey.app import workspace_gists
+    from covey.app.launch import workspace_gists
     count = workspace_gists.count()
     if count and project_proposals.enabled():
         return True, f"最近 {count} 个", workspace_gists.ENV

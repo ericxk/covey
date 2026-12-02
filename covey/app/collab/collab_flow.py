@@ -38,8 +38,8 @@ Bridge alone (rule 1: decided under the record's lock, sent outside it).
   (``stopped_by`` bridge) with a line in the integrator's topic (W2-C: it stayed open with nothing to come before).
 - Restarted: the thread reconciles from the records: a taken ask whose turn ended is settled from its record, one never
   queued is queued again under the same message id; a model is never run again to redeliver anything.
-- 交回 (``hand_back``, T1142): a topic handed the butler something with ``back`` (app/butler_asks.py), and the butler's turn
-  opened a topic for it or handed it to one (app/butler_topics.py ``link_back``). That topic is a helper whose ask
+- 交回 (``hand_back``, T1142): a topic handed the butler something with ``back`` (app/butler/butler_asks.py), and the butler's turn
+  opened a topic for it or handed it to one (app/butler/butler_topics.py ``link_back``). That topic is a helper whose ask
   (core/collab.py TOPIC_ASK) is answered by a turn of its own topic after the task the ask names (``follow``): no channel and
   no fork, its turn its own delivery in its own thread. Its first own turn after that which ended done with its reply
   authorized answers it; a turn waiting for the owner's answer, queued or running is waited for; the owner stopping its
@@ -421,7 +421,7 @@ class Collaboration:
 
     def hand_back(self, ctx, chat, *, root, integrator, helper, text, after=0, now=None) -> dict:
         """交回: ``helper``, a topic the butler opened or handed work to for the topic ``integrator`` that asked it to with
-        ``back`` (app/butler_asks.py, app/butler_topics.py link_back), answers in a turn of its own after its task ``after``,
+        ``back`` (app/butler/butler_asks.py, app/butler/butler_topics.py link_back), answers in a turn of its own after its task ``after``,
         and its authorized reply goes back to ``integrator`` as a continuation. ``root``: the owner's message the
         integrator's turn began with ({message_id, job_key, job_id, words}); ``text``: what the helper was asked. One
         record per root and integrator (core/collab.py HAND_BACK): each helper the butler's turn links joins it once, at
@@ -1090,8 +1090,8 @@ class Collaboration:
 
     def stop_job(self, ctx, chat, topic, message, by) -> None:
         """Stop the job of ``message`` in ``topic`` if it is queued or running, as its card's 停止 would
-        (app/project_clicks.py stop_task: a live task runner is told, else the Bridge cancels it)."""
-        from covey.app.project_clicks import stop_task
+        (app/project/project_clicks.py stop_task: a live task runner is told, else the Bridge cancels it)."""
+        from covey.app.project.project_clicks import stop_task
         from covey.core.jobs import STOP_SOURCES, harness_of
 
         if not topic or not message:
@@ -1157,7 +1157,7 @@ class Collaboration:
         inbox of the integrator's project and, when the helper is in another, of the helper's."""
         if not projects.enabled() or not ask:
             return
-        from covey.app import project_lead
+        from covey.app.project import project_lead
 
         integrator = record.get("integrator") or {}
         helper = next((row for row in record.get("helpers") or () if row.get("key") == ask.get("to")), {})
@@ -1177,7 +1177,7 @@ class Collaboration:
         project = (record.get("integrator") or {}).get("project") if record else ""
         if not projects.enabled() or not project:
             return
-        from covey.app import project_lead
+        from covey.app.project import project_lead
 
         def mark(current):
             if not current or key in (current.get("gaps") or ()):
@@ -1196,7 +1196,7 @@ class Collaboration:
 
 
 def owner_words(state, topic, record) -> str:
-    """The owner's words of ``record``'s turn as the Bridge took them in (app/butler_asks.py owner_words)."""
-    from covey.app.butler_asks import owner_words as words
+    """The owner's words of ``record``'s turn as the Bridge took them in (app/butler/butler_asks.py owner_words)."""
+    from covey.app.butler.butler_asks import owner_words as words
 
     return words(state, topic, str(record.get("message_id") or ""), str(record.get("key") or ""))

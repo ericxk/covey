@@ -1,4 +1,4 @@
-"""A new topic carries the 话题要点 of its workspace's last topics (app/workspace_gists.py, COVEY_WORKSPACE_GISTS; T604 #30):
+"""A new topic carries the 话题要点 of its workspace's last topics (app/launch/workspace_gists.py, COVEY_WORKSPACE_GISTS; T604 #30):
 off at 0 (the rules as before; unset is 3); on, only a new session's rules, only the owner's own turn in an ordinary topic, only topics
 of the same chat and workspace, the newest first."""
 from __future__ import annotations
@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from covey.app import workspace_gists
+from covey.app.launch import workspace_gists
 from covey.app.prompts import WORKSPACE_GISTS_HEAD, bridge_rules
 from covey.core import topic_gist
 from covey.core.jobs import upsert_job_record

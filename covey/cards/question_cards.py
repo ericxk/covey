@@ -170,7 +170,7 @@ def with_dedup(record) -> dict:
 CANCEL_REASONS = {"switched": "话题已换配置，直接在话题里回复新模型即可", "rewound": "这一轮已回退，问题作废",
                   "stale": STALE_NOTE, "lead_stop": "负责人按你的意思停了这个话题",
                   "web_stop": "你在网页上停了这个话题", "butler_stop": "管家按你的意思停了这个话题",
-                  # A project's end puts away what its lead asked (app/project_end.py); the lead closes one settled elsewhere.
+                  # A project's end puts away what its lead asked (app/project/project_end.py); the lead closes one settled elsewhere.
                   "project_done": "专项已做完，问题自动收起", "project_cancelled": "专项已结束，问题自动收起",
                   "project_merged": "专项已并进别的专项，问题自动收起",
                   "lead_closed": "负责人收起了这组问题"}  # stale: closed by daily maintenance.
@@ -507,7 +507,7 @@ def _pick_rows(record, options):
 
 
 def lead_notes(record):
-    """What the project's lead hands the owner with a question it escalated (app/triage.py escalate): its why, then, when it
+    """What the project's lead hands the owner with a question it escalated (app/project/triage.py escalate): its why, then, when it
     wrote them, a line of background in grey and its recommendation with what not taking it costs. Only the why without them."""
     found = triage.of(record)
     elements = [{"tag": "markdown", "content": f"负责人转给你的理由：{found['why']}"}]

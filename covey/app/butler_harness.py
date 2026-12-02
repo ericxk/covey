@@ -1,15 +1,15 @@
-"""Which Harness the butler runs on (docs/butler.md 管家用哪个 Harness), and with it a project's lead (app/projects.py
-step_lead, app/project_loop.py): the one the settings name (core/butler_settings.py Settings.harness) when they name one;
+"""Which Harness the butler runs on (docs/butler.md 管家用哪个 Harness), and with it a project's lead (app/project/projects.py
+step_lead, app/project/project_loop.py): the one the settings name (core/butler_settings.py Settings.harness) when they name one;
 else Claude Code (core/butler.py HARNESS) when it is enabled here and takes the Bridge's tools (core/harness.py
 bridge_tools), as before; else the first Harness in the roster's order (core/roster.py NAMES) that is enabled and takes them
 (Codex, then Antigravity). A Harness the settings name that is not enabled or cannot take the tools is not replaced: the
-owner chose it, and the start says so (app/butler.py harness_note).
+owner chose it, and the start says so (app/butler/butler.py harness_note).
 
 ``drawn`` is the settings as the cards draw them: an empty ``harness`` shows the one the butler runs on now. It is never
 saved, so a deployment that names none follows what is enabled (Claude Code installed later takes over again).
 
 A model and budget saved with no Harness named are Claude Code's (the 设置 card saves Claude Code as '', and a model
-picked for another Harness saves that Harness with it, app/butler_panel.py ``changes``): on another Harness the butler runs
+picked for another Harness saves that Harness with it, app/butler/butler_panel.py ``changes``): on another Harness the butler runs
 on its own default model instead (``model_of``)."""
 from __future__ import annotations
 
@@ -70,7 +70,7 @@ def model_of(settings, name) -> tuple:
 
 def current(state_dir, apps) -> dict:
     """{harness, model, effort} the butler runs on now by its settings (``chosen``, ``model_of``: what its next message
-    writes into its topic.json), the one setting a project's lead runs on too (app/lead_harness.py follow, T982). {} when
+    writes into its topic.json), the one setting a project's lead runs on too (app/project/lead_harness.py follow, T982). {} when
     no enabled Harness can run it."""
     name, app = chosen(state_dir, apps)
     if app is None:
@@ -82,7 +82,7 @@ def current(state_dir, apps) -> dict:
 def drawn(settings, apps):
     """``settings`` with an empty ``harness`` as the one the butler runs on now (``default_name``), and its model as that
     Harness runs it (``model_of``): what the 设置 card and the web page draw and compute a model choice with. Never saved:
-    a change saves the fields it changed alone (and the Harness with a model, app/butler_panel.py ``changes``)."""
+    a change saves the fields it changed alone (and the Harness with a model, app/butler/butler_panel.py ``changes``)."""
     if settings.harness:
         return settings
     name = default_name(apps)
@@ -94,7 +94,7 @@ def workspace_of(state_dir, default_workdir, settings) -> tuple:
     """(name, directory) of where a butler (or a lead) that has not run yet starts: the workspace an older release's
     settings saved, while it is listed still; else the home, the service's ``--workdir`` (``default_workdir``,
     docs/configuration.md 主目录与常用路径), under the name the workspace list gives that directory (its own name when the
-    list has none). One that runs already keeps its directory (app/butler.py keep_topic)."""
+    list has none). One that runs already keeps its directory (app/butler/butler.py keep_topic)."""
     config = load_config(state_dir, default_workdir)
     if settings.workspace in config["workspaces"] and not devices.is_device_value(config["workspaces"][settings.workspace]):
         return settings.workspace, str(Path(config["workspaces"][settings.workspace]).expanduser().resolve())
@@ -105,9 +105,9 @@ def workspace_of(state_dir, default_workdir, settings) -> tuple:
 
 
 def unwritten_topic(state_dir, apps) -> dict:
-    """What the butler's topic.json says before its first message writes it (app/butler.py keep_topic): the Harness it runs
+    """What the butler's topic.json says before its first message writes it (app/butler/butler.py keep_topic): the Harness it runs
     on (``chosen``), the settings' model and budget, and their workspace. What a project's lead starts from where the
-    butler has not run yet (app/projects.py step_lead). {} when no enabled Harness can run it."""
+    butler has not run yet (app/project/projects.py step_lead). {} when no enabled Harness can run it."""
     name, app = chosen(state_dir, apps)
     if app is None:
         return {}

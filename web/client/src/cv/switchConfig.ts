@@ -14,7 +14,7 @@ export type SwitchSel = LaunchPreselect;
 
 export const SWITCH_FIELDS = ['model', 'effort', 'work_mode', 'workspace', 'run_mode', 'device'] as const;
 
-/** 负责人只能用的模型说不过去时的那句（同 Covey app/lead_harness.py 的 CANNOT_LEAD） */
+/** 负责人只能用的模型说不过去时的那句（同 Covey app/project/lead_harness.py 的 CANNOT_LEAD） */
 export const LEAD_ONLY = '负责人仅支持可调用内置工具的模型';
 
 /** 面板的初值：话题的配置，补成这个模型能选的（预算不在列表里取 start_budget，工作模式不在取第一个）。

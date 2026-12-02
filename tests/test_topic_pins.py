@@ -221,7 +221,7 @@ class RenameTest(WebCase):
         self.assertEqual(self.rename(7, "别人改"), ("failed", "只有主人能给话题改名"))
 
     def test_the_butler_renames_as_the_page_does(self):
-        from covey.app import butler_tools
+        from covey.app.butler import butler_tools
         from covey.core import topics
         self.topic(title="整理账单")
         env = SimpleNamespace(state_dir=self.state, chat=lambda: CHAT)

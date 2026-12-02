@@ -34,7 +34,7 @@ from covey.core.text import cut
 from covey.core.topics import read_topic, topic_file
 
 FIELD = "collab_channel"  # A channel's topic.json: {collab, helper, integrator, opened_at}.
-# The helper's binding the channel takes (app/forks.py takes the same of a fork's source).
+# The helper's binding the channel takes (app/butler/forks.py takes the same of a fork's source).
 BINDING = ("harness_id", "model", "effort", "model_settings_snapshot", "work_mode", "workspace_name", "workdir")
 EVIDENCE = "collab_evidence"  # The ask's turn's record: what its answer stands on.
 RECORD_ONLY = "collab_record_only"  # A channel's turn's option: it starts from the helper's record, not its session.
@@ -199,12 +199,12 @@ def read_only_view(ctx, chat, helper, role, *, log=lambda _: None) -> str:
     state = ctx.state_dir
     try:
         if role == collab.BUTLER:
-            from covey.app.butler import take_snapshot
+            from covey.app.butler.butler import take_snapshot
 
             text = take_snapshot(ctx, chat, "", full=True, save=False)
             return "管家此刻的快照（只读）：\n" + cut(text, SNAPSHOT_CHARS) if text else ""
         if role == collab.LEAD:
-            from covey.app import project_lead
+            from covey.app.project import project_lead
             from covey.core import projects
 
             found = projects.topic_project(state, helper)

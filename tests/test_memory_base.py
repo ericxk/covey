@@ -1,5 +1,5 @@
-"""专项记忆的底座 (docs/projects.md 专项记忆与资料库; core/project_memory.py, core/memory.py, app/project_context.py,
-app/project_lead.py, app/web_collect.py): three faults it once had and must not have again, and the file older releases read.
+"""专项记忆的底座 (docs/projects.md 专项记忆与资料库; core/project_memory.py, core/memory.py, app/project/project_context.py,
+app/project/project_lead.py, app/web_collect.py): three faults it once had and must not have again, and the file older releases read.
 
 - An answered question card was one line, each question cut to 70 characters and each answer to 50, the whole cut to 200: the
   conditions in a question were lost, the last questions' answers too, and nothing led back to the question. Now each question
@@ -10,7 +10,7 @@ app/project_lead.py, app/web_collect.py): three faults it once had and must not 
 - The lead's pack read the last 20 lines as "[kind] text", and a resumed lead turn read none: a line deleted in between was
   still the lead's to follow. Then the lead's pack (every turn), a member topic's turn and the web page took one read
   (core/memory.py project_view), with the same version; since T908 M5, with COVEY_MEMORY on, the lead reads the one store's
-  规矩, 决定 and 资料 as a member topic's turn names them (app/project_lead.py store_memory, its own room), and a resumed turn
+  规矩, 决定 and 资料 as a member topic's turn names them (app/project/project_lead.py store_memory, its own room), and a resumed turn
   of either is told what was voided since its previous turn."""
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from support import UNSET_OFF
 from support.records import state_dir, write_job, write_topic
 from support import legacy_memory
 
-from covey.app import project_context, project_lead, project_tools
+from covey.app.project import project_context, project_lead, project_tools
 from covey.app.memory import memory_turn
 from covey.app.prompts import PROJECT_PART_HEADS
 from covey.app.web_collect import Collector
@@ -69,7 +69,7 @@ def question_record(token=TOKEN, questions=QUESTIONS, answers=ANSWERS, **fields)
 
 
 def answer_record(state, project_id, token) -> dict:
-    """The question record as it was answered, kept whole in answers/<token>.json (app/project_context.py keep_record); {}
+    """The question record as it was answered, kept whole in answers/<token>.json (app/project/project_context.py keep_record); {}
     when it was not kept or cannot be read."""
     try:
         return read_object(project_memory.answer_path(state, project_id, token))

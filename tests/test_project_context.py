@@ -1,4 +1,4 @@
-"""What a project's memory and library do in the Bridge (app/project_context.py, core/project_library.py, COVEY_PROJECT_MEMORY=1):
+"""What a project's memory and library do in the Bridge (app/project/project_context.py, core/project_library.py, COVEY_PROJECT_MEMORY=1):
 the block a topic of the project starts with, an answer to a question card noted as a decision, the owner's files and the
 topics' artifacts in the library, the lead's pack and the card's rows, the maintenance rules, and that with the switch off
 none of it does anything."""
@@ -23,7 +23,7 @@ from covey.backends.claude.bridge import CLAUDE_SPEC
 from covey.backends.claude.sessions import ClaudeSessionStore
 from covey.core.checkpoint import CHECKPOINT_RULES, checkpoint_rules
 from covey.core.jobs import BridgeReplyJob as ReplyJob
-from covey.app import project_context, project_facts, project_lead, project_loop
+from covey.app.project import project_context, project_facts, project_lead, project_loop
 from covey.app.prompts import PROJECT_CHARS, bridge_rules, project_block
 from covey.core import backup, memstore, project_library as library, project_memory as memory, projects
 from covey.core import memory as core_memory
@@ -477,7 +477,7 @@ class ResultTest(Case):
     def test_the_card_and_the_web_page_do_not_list_the_whole_replies(self):
         """They are the lead's and the topics' to read, one a member turn: the 专项卡's 资料库 and the web page's would
         fill with them and push the owner's files out."""
-        from covey.app import project_facts
+        from covey.app.project import project_facts
         self.end("om_r9", "结论")
         self.assertEqual(len(self.results()), 1)
         self.assertEqual([row for row in project_facts.library_rows(self.state, PID) if "结论全文" in str(row[0])], [])

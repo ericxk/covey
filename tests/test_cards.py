@@ -41,14 +41,14 @@ from covey.app.card_lanes import CardLanes
 from covey.app.card_queue import CardActionQueue
 from covey.app.runner_spawn import dump_job, load_job
 from covey.cards.topic_actions import topic_panel
-from covey.app.switch_handoff import switch_panel
+from covey.app.launch.switch_handoff import switch_panel
 from covey.cards.switch_form import build_switch_card
 from covey.cards.rewind import done_card as rewind_done_card, rewind_card
 from covey.cards.elements import notice_card
 from covey.feishu.events import ConsumerHealth
 from covey.feishu.messenger import Messenger
 from covey.cards.held_note import note_card
-from covey.app.launch import build_launch_card
+from covey.app.launch.launch import build_launch_card
 from covey.app.task_card import StreamingReply, bind_record
 from covey.app.recovery_cards import recovery_card
 from covey.cards.directory import directory_card
@@ -230,7 +230,7 @@ def sample_cards(work=None):
                      "projects": ["pipeline（分支 cache）"], "knowledge": 2, "rules": 1}}),
                  first_import_undone=import_cards.card({**taken, "state": import_cards.UNDONE, "outcome": "已撤销：去掉了 2 个常用路径、删了历史索引。"}))
     # T669: relays at the top level with 换配置 (a row of its own) and a stop with 换个模型, and the switch card there.
-    from covey.app import relay_stops
+    from covey.app.butler import relay_stops
     from covey.cards.relay_card import DONE, STOPPED, relay_card
     from covey.cards.topic_actions import alone, relay_switch
     from covey.core.failure import failure_view

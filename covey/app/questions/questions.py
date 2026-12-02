@@ -17,7 +17,8 @@ import time
 from pathlib import Path
 
 from covey.core.checkpoint import read_checkpoint, release_user_wait
-from covey.app import butler_reactions, project_approvals, project_context
+from covey.app import butler_reactions
+from covey.app.project import project_approvals, project_context
 from covey.app.memory import memory_proof
 from covey.app.nodes import device_files
 from covey.app.card_lanes import after_ack
@@ -38,7 +39,7 @@ from covey.app.questions.checkpoint_questions import CheckpointQuestions
 from covey.app.questions.held_notes import HeldNotes
 from covey.app.questions.native_questions import NativeQuestions, turn_output
 from covey.app.questions.question_display import QuestionDisplay, question_card_lock
-from covey.app.triage import Triage
+from covey.app.project.triage import Triage
 from covey.core.state import read_object, write_private_text
 from covey.core.web_sync import is_web_message
 from covey.core.history_storage import append_history
@@ -96,13 +97,13 @@ class Questions:
         self.display = QuestionDisplay(harness, runtime=runtime, messenger=messenger, cards=cards, questions=self)
         self.native = NativeQuestions(harness, runtime=runtime, cards=cards, questions=self)
         self.checkpoints = CheckpointQuestions(runtime=runtime, cards=cards, questions=self)
-        self.triage = Triage(runtime=runtime, cards=cards)  # A project's topic's choice question goes to the lead first (app/triage.py).
+        self.triage = Triage(runtime=runtime, cards=cards)  # A project's topic's choice question goes to the lead first (app/project/triage.py).
 
     def reconcile_checkpoint_questions(self, ctx, chat=None, *, backend=None):
         return self.checkpoints.reconcile(ctx, chat, backend=backend)
 
     def defer_checkpoint_question(self, ctx, job, questions, *, origin=""):
-        """``origin``: who asked, kept on the record (``project_ask``: a project's lead, app/project_tools.py)."""
+        """``origin``: who asked, kept on the record (``project_ask``: a project's lead, app/project/project_tools.py)."""
         return self.checkpoints.defer(ctx, job, questions, **({"origin": origin} if origin else {}))
 
     def checkpoint_result_delivered(self, ctx, record):
@@ -115,9 +116,9 @@ class Questions:
         return self.native.retry_live(ctx, chat_id, job)
 
     def show_handed_on(self, ctx, job, record):
-        """A live question of ``job`` the project's lead handed on to the owner, shown by this process (app/triage.py
+        """A live question of ``job`` the project's lead handed on to the owner, shown by this process (app/project/triage.py
         show_here; a task runner's inbox message runner_ipc.SHOW_QUESTION). Whether its card went out."""
-        from covey.app.triage import show_here
+        from covey.app.project.triage import show_here
 
         def written():
             with job.trace_lock:
@@ -248,7 +249,7 @@ class Questions:
         his message, the web page: of the owner's party, or of none known, the open_id of an older runner's) by an open_id
         app/access.py is_owner says is his, or the butler's on a message of his (WAVE12 C2: its ``message_id``, the butler
         turn of his own message). A lead's in his place never is. Only such an answer is noted as the owner's decision
-        (app/project_context.py remember_answer)."""
+        (app/project/project_context.py remember_answer)."""
         by = answer_by(by)
         if by is None or by.party not in ("", PARTY_OWNER, PARTY_BUTLER):
             return False
@@ -674,7 +675,7 @@ CONTINUATION_STATES = TERMINAL | {"queued", "running", "waiting_user"}
 
 def with_approvals(state_dir, record, text) -> str:
     """``text`` (an answer as the task reads it) with the Bridge's line of the deploy approvals the owner's answer gave
-    (app/project_approvals.py answer_line), and, with 协作 on, the ref that names his own answer to a lead's question as the
+    (app/project/project_approvals.py answer_line), and, with 协作 on, the ref that names his own answer to a lead's question as the
     ground of a drop in the 目标检查表 (core/project_checklist.py ask_line, W2-C); as it is when none."""
     lines = [project_approvals.answer_line(state_dir, record),
              project_checklist.ask_line(record) if turn_source.enabled() else ""]

@@ -145,7 +145,7 @@ REPLY_CONTEXT = "reply_context_in_event"
 
 def with_parent(event: dict) -> dict:
     """``event`` with the message it quotes as ``parent_id``: lark-cli and the WS intake (feishu/ws_intake.py message_event)
-    name it ``reply_to`` and leave ``parent_id`` empty, and every route reads ``parent_id`` (core/topics.py, app/butler.py
+    name it ``reply_to`` and leave ``parent_id`` empty, and every route reads ``parent_id`` (core/topics.py, app/butler/butler.py
     app_for: 引用直达). The same event when it names none or has one already; a copy otherwise (W0-3)."""
     if event.get("parent_id") or not event.get("reply_to"):
         return event

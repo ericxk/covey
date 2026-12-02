@@ -1,4 +1,4 @@
-"""topics_search (app/butler_search.py, docs/butler.md 按线索找话题): which topic and which turn a link, token, path
+"""topics_search (app/butler/butler_search.py, docs/butler.md 按线索找话题): which topic and which turn a link, token, path
 or keyword came from, on records written into a temporary state directory; topic_read given a turn (``job``)."""
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support.records import write_job, state_dir, write_topic
-from covey.app import butler_search, butler_tools
-from covey.app.butler_env import ButlerEnv
+from covey.app.butler import butler_search, butler_tools
+from covey.app.butler.butler_env import ButlerEnv
 from covey.core import butler_requests, butler
 from covey.core.history_storage import append_history
 

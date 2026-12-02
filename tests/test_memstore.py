@@ -249,7 +249,7 @@ class ConfirmLegacyTest(Case):
     store maps it back to 你定的."""
 
     def test_a_confirmed_leads_rule_is_the_owners_on_the_old_paths(self):
-        from covey.app import project_tools
+        from covey.app.project import project_tools
         from covey.core import memory
         made = memstore.add(self.state, kind="rule", scope="project", owner_key=PID, text="发网关镜像都先发预发", said="summary",
                             by="lead", now=NOW)

@@ -1,5 +1,5 @@
 """常用路径进记忆 (T994): the owner's explicit words (``covey repo add|set|remove``, the butler's ``repos_edit``) done once the turn
-ends with a receipt and 不对 on the answer card (app/path_notes.py, core/path_memory.py), the light hint of an empty map with 记下 and
+ends with a receipt and 不对 on the answer card (app/launch/path_notes.py, core/path_memory.py), the light hint of an empty map with 记下 and
 不用, the observation ledger (core/path_ledger.py) instead of a silent write to repos.json, and 整理记忆's items of 待审核 of type path
 (proposals, 采纳 with the 用途 changed, 不要, 撤销) on the web page's 记忆 and the 设置 card's."""
 from __future__ import annotations
@@ -16,7 +16,9 @@ from unittest import mock
 from support import make_context, make_job
 from support.git import commit_all, init_git_repo
 from support.records import write_job, write_topic
-from covey.app import butler_tools, path_notes, repos_turn, web_memory
+from covey.app import repos_turn, web_memory
+from covey.app.butler import butler_tools
+from covey.app.launch import path_notes
 from covey.app.memory import memory_collect, memory_tidy
 from covey.cards import answer_card as cards
 from covey.cards import memory_panel as panel_cards

@@ -23,7 +23,7 @@ from support.fake_device import FakeDevice
 from support.world import LaunchCardCase, PickerCase
 
 from covey.app import availability
-from covey.app.directory_picker import DirectoryCache, device_hop, listed_paths, step
+from covey.app.launch.directory_picker import DirectoryCache, device_hop, listed_paths, step
 from covey.backends.codex.bridge import CodexBackend
 from covey.cards.directory import DEVICE_PLACEHOLDER, SEARCH_PLACEHOLDER, directory_card
 from covey.core.text import literal
@@ -344,7 +344,7 @@ class LaunchCardLabelTest(DeviceEnv, LaunchCardCase):
         """主目录启动 (docs/configuration.md 主目录与常用路径): a new card has no 工作区 row and no 执行设备 row (主人 D2Y4T: a topic
         uses a device from the home); a card rebuilt from an older card's workspace on a device names that device as before,
         and 开始任务 refuses it (tests/test_launch.py DeviceHarnessLaunchTests)."""
-        from covey.app.launch import build_launch_card
+        from covey.app.launch.launch import build_launch_card
         config = load_config(self.ctx.state_dir, self.work)
         config["workspaces"]["gpu1-proj"] = "gpu1:/home/me/proj"
         (self.ctx.state_dir / "workspace-config.json").write_text(json.dumps(config))

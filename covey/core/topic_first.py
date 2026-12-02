@@ -7,8 +7,8 @@ What it turns on, each read where its feature is:
 - a project's topics may ask for 到点回来看 like an ordinary topic (app/revisits.py);
 - the butler opens a project only for an end with several interlocking lines (core/butler_tool_specs.py, app/prompts.py);
 - the lead's rules: lines joined up, the owner's words passed on, one kick-off card, a single line handed back as an ordinary
-  topic (app/project_lead.py, app/project_tools.py);
-- fewer wake-ups of a lead (app/project_loop.py) and 专项的问题分流 off unless COVEY_PROJECT_TRIAGE says on (core/triage.py).
+  topic (app/project/project_lead.py, app/project/project_tools.py);
+- fewer wake-ups of a lead (app/project/project_loop.py) and 专项的问题分流 off unless COVEY_PROJECT_TRIAGE says on (core/triage.py).
 
 Off (unset, 0/off/false/no), every one of them is as it was before. Standard library only.
 """

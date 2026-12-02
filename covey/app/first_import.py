@@ -23,9 +23,10 @@ import json
 import threading
 import time
 
-from covey.app import assist, track_judge
+from covey.app import assist
+from covey.app.butler import track_judge
 from covey.app.card_lanes import after_ack
-from covey.app.track_judge import Failed
+from covey.app.butler.track_judge import Failed
 from covey.cards import first_import as cards
 from covey.core import first_import as imports
 from covey.core import history_index, import_candidates, knowledge, memory_gate, memory_review, welcome

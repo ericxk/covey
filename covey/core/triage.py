@@ -5,7 +5,7 @@ about the question changes (its ``status`` stays ``pending``, so nothing that re
 
 ``triage`` = {state, at, deadline, project, receipt, why, by, answering}. ``state`` moves only along TRIAGE_TRANSITIONS
 (AGENTS.md rule 4): held → answered_by_lead | escalated, both final. Pure; the questions' own file is written by
-app/triage.py, under the question lock.
+app/project/triage.py, under the question lock.
 
 Switch off, no record has the field and every function here says "not held". With 话题优先 on (COVEY_TOPIC_FIRST=1) the
 switch is off unless COVEY_PROJECT_TRIAGE is set on (``enabled``)."""

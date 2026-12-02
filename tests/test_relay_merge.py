@@ -1,4 +1,4 @@
-"""连着做完的回带合成一条 (app/relay_send.py send_merged, T604 #49): a 做完了 relay goes at once when nothing else in the
+"""连着做完的回带合成一条 (app/butler/relay_send.py send_merged, T604 #49): a 做完了 relay goes at once when nothing else in the
 chat is at work, as before; while other topics work, it waits COVEY_RELAY_MERGE_SECONDS for theirs and the ones that came
 go as one 「N 个话题做完了」 card. 等你 and 停住了 never wait. Each record still leaves PENDING once (rule 6)."""
 from __future__ import annotations
@@ -11,8 +11,9 @@ import unittest
 from unittest import mock
 
 from test_butler_relay import OWNER, REPLY, TOPIC, Case
-from covey.app import relay_send, runner
-from covey.app.butler_relay import relay
+from covey.app import runner
+from covey.app.butler import relay_send
+from covey.app.butler.butler_relay import relay
 from covey.cards.relay_card import DONE, STOPPED, WAITING, merged_card
 from covey.core import background
 from covey.core.jobs import job_key, upsert_job_record
@@ -210,7 +211,7 @@ class MergedTest(MergeCase):
     def test_a_relay_sent_at_once_leaves_its_refresh_to_its_caller(self):
         refresh = mock.Mock()
         self.assertEqual("sent", relay(self.state, self.job(), DONE, send=self.send(), text=REPLY, refresh=refresh))
-        refresh.assert_not_called()  # app/butler_relay.py after_turn refreshes once relay returns.
+        refresh.assert_not_called()  # app/butler/butler_relay.py after_turn refreshes once relay returns.
 
     def test_one_alone_after_its_window_is_its_own_card(self):
         self.working()

@@ -1,9 +1,9 @@
-"""The 管家 settings card (app/butler_panel.py), in the bot menu panels' style: the owner changes the butler's
+"""The 管家 settings card (app/butler/butler_panel.py), in the bot menu panels' style: the owner changes the butler's
  settings (core/butler_settings.py) on it, on one page, the 设置 card's tab 配置 (cards/settings_hub.py CONFIG; the pages
 管家, 新话题 and 模型 it took the place of are retired into it), a section a use (``config_page``): 新话题 (what every
 new topic is preselected with, the launch card's and the topics the butler opens alike: line one Harness, 供应商, 模型,
 思考预算), 管家 (line one the same four, when to compact; its 私聊顶层的消息 row is retired, MODE_KINDS), titled 管家和负责人
-with COVEY_PROJECTS=1: a project's lead runs on the same (app/lead_harness.py, T982; the 专项负责人 section of its own is
+with COVEY_PROJECTS=1: a project's lead runs on the same (app/project/lead_harness.py, T982; the 专项负责人 section of its own is
 retired, LEAD_KINDS) and under 更多 子 Agent, which every Claude Code turn the Bridge starts
 follows, the butler's too (backends/claude/subagents.py). The Harness, 供应商, 模型 and 思考预算 rows offer what the launch card's do
 (core/menu_choice.py tiers, budget_options). There is no 工作区 row, 运行方式 row or 用途 input any more (a new topic starts in the home;
@@ -49,7 +49,7 @@ RETIRED_KINDS = frozenset({START, START_ROW})
 MODE = 'bridge_main_mode'
 MODE_KINDS = frozenset({MODE, ENABLE})
 SECTION = 'bridge_main_section'  # 配置's 展开 of a closed section (SECTIONS): the view's ``open``, no setting.
-# Retired (T982): 专项负责人's own rows. A lead runs on the butler's setting, one for both (app/lead_harness.py): a click on an
+# Retired (T982): 专项负责人's own rows. A lead runs on the butler's setting, one for both (app/project/lead_harness.py): a click on an
 # older card's row says LEAD_RETIRED, changes nothing and opens the 管家和负责人 section.
 LEAD_HARNESS = 'bridge_main_lead_harness'
 LEAD_PROVIDER = 'bridge_main_lead_provider'
@@ -90,7 +90,7 @@ ICON = 'robot_outlined'
 CLAUDE = 'claude'  # The butler's Harness when its settings name none and Claude Code is enabled (core/butler.py HARNESS).
 COMPACT_CHOICES = (0, 100_000, 200_000, 300_000)
 SUBAGENT_LABELS = {'light': '轻量（Sonnet，搜索用 Haiku）', 'same': '跟主模型'}  # core/butler_settings.py SUBAGENTS.
-FOLLOW = {'last': '跟上次一样', 'bridge': '系统默认'}  # app/butler_topics.py LAST, BRIDGE.
+FOLLOW = {'last': '跟上次一样', 'bridge': '系统默认'}  # app/butler/butler_topics.py LAST, BRIDGE.
 # The 模型 row's: no 默认 beside the catalog's own "Default (recommended)" (ACCEPT-325 问题 2).
 MODEL_FOLLOW = FOLLOW
 NOTE_LENGTH = 100  # Characters of a workspace's line.
@@ -103,13 +103,13 @@ NODES, BYTES = CARD_NODES - 10, CARD_BYTES - 2000  # The header is outside.
 NOTE = '只有你能改这张卡；管家按这些设置开话题，自己改不了。'  # A card of its own (gen 286).
 # The web page's old 工作区 page's last line (app/web_settings.py, for a page that still draws it).
 WORKSPACE_NOTE = '管家按用途挑工作区。'
-# 新话题's first line: the page preselects every new topic (app/preselection.py, app/butler_topics.py).
+# 新话题's first line: the page preselects every new topic (app/launch/preselection.py, app/butler/butler_topics.py).
 TOPIC_NOTE = '你自己开的、管家开的话题都照这些预选；启动卡上还能改。'
-# The line under the 子 Agent row: what it is (its label names Claude Code; when it takes effect is the row's own line, app/butler_panel.py
+# The line under the 子 Agent row: what it is (its label names Claude Code; when it takes effect is the row's own line, app/butler/butler_panel.py
 # takes_effect, and the card's receipt).
 SUBAGENT_NOTE = '主模型派出去分头搜代码、查资料的子 Agent 用哪个模型；改文件和拿主意仍由主模型做。'
 SUBAGENT_LABEL = 'Claude Code 子 Agent'  # Only Claude Code turns have them (backends/claude/subagents.py).
-# The line under the 管家和负责人 section's rows with COVEY_PROJECTS=1 (app/lead_harness.py follow).
+# The line under the 管家和负责人 section's rows with COVEY_PROJECTS=1 (app/project/lead_harness.py follow).
 ROLES_NOTE = ('管家和各专项的负责人都用这一套，改了下一轮起生效（换 Harness 等手上那一轮做完、开新会话）；'
               '专项卡上单独「换配置」过的负责人，下次改这里时一起跟上。')
 LEAD_RETIRED = '「专项负责人」一段已并进「管家和负责人」：负责人和管家用同一套配置，这次点击没有改设置。'
@@ -127,7 +127,7 @@ def compact_text(tokens):
 
 
 def follow_text(parts, names=FOLLOW):
-    """What an empty 新话题默认 row resolves to: ``parts`` (text, source) as app/butler_topics.py resolve found them
+    """What an empty 新话题默认 row resolves to: ``parts`` (text, source) as app/butler/butler_topics.py resolve found them
     with the row and the rows under it empty, each run of one source after its name (``names``), '跟随上次：opus ·
     max' or 'Bridge 默认：sonnet · medium'."""
     shown, head = [], ''
@@ -352,7 +352,7 @@ def config_page(settings, choices, workspaces, limit, follows, models, fallback,
             elements.append(note(ROLES_NOTE))
         elif part == ASSIST_PART:
             elements.append(assist_note(assist))
-    if subagents:  # Only while a default role runs on Claude Code (app/butler_panel.py claude_used, T1001).
+    if subagents:  # Only while a default role runs on Claude Code (app/butler/butler_panel.py claude_used, T1001).
         elements += [heading('更多'), *rows([subagent_setting(settings)]), note(SUBAGENT_NOTE)]
     if butler_on:
         elements.append(note(LOCKED))

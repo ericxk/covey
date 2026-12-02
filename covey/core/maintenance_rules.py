@@ -391,10 +391,10 @@ class Temporary(Rule):
     keys = ("remove_temporary",)
     days = TEMPORARY_DAYS
     # proxy/shots: 代答's failed-step screenshots; main-thread/opened: which topic each butler topic_start opened
-    # (app/butler_topics.py), kept so the same call opens no second one; main-thread/opened-calls: which request of a
+    # (app/butler/butler_topics.py), kept so the same call opens no second one; main-thread/opened-calls: which request of a
     # butler turn made a call first (core/butler_opened.py first_call), so the same call made again is not; main-thread/relays: which topic turn's outcome
-    # went back to the top level (app/butler_relay.py), read for the RESULT_AGE the board and snapshot look back;
-    # main-thread/dispatch: the 派发卡's records and conclusion notes (app/dispatch_cards.py); main-thread/tracks: the
+    # went back to the top level (app/butler/butler_relay.py), read for the RESULT_AGE the board and snapshot look back;
+    # main-thread/dispatch: the 派发卡's records and conclusion notes (app/project/dispatch_cards.py); main-thread/tracks: the
     # ledger of what the butler's tracks answered (core/track_ledger.py; their session files go sooner,
     # TrackSessions); answer-cards: the cards an answer went out on, kept until their 产物 are uploaded (app/answer_cards.py);
     # stranger-replies: the day's marks of the one line a person who is not the owner got (app/strangers.py);
@@ -571,7 +571,7 @@ class MemoryFiles(Rule):
 class TrackSessions(Rule):
     """The Claude session file of a track of the butler (core/butler_tracks.py) whose turn ended TRACK_SESSION_DAYS
     ago: removed. The track forks the butler's session on every request, so each leaves a transcript of its own
-    (the pointer to it is cleared when the turn ends, app/butler_tracks.py release_pointer); the ledger record
+    (the pointer to it is cleared when the turn ends, app/butler/butler_tracks.py release_pointer); the ledger record
     (main-thread/tracks/<job key>.json) names it by ``session_id``. Only a file of that name under the projects store
     of CLAUDE_CONFIG_DIR (default ~/.claude) is touched, and not one changed or read since the cutoff."""
     keys = ("remove_track_sessions",)

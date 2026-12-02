@@ -11,9 +11,9 @@ from unittest import mock
 
 from support.proxy import ProxyCase
 from support import requires_hook
-from covey.app import workspace_manager
+from covey.app.launch import workspace_manager
 from covey.app.card_actions import WORKSPACE_KINDS, WORKSPACE_RETIRED
-from covey.app.butler_panel import OWNER_ONLY, TOOLS
+from covey.app.butler.butler_panel import OWNER_ONLY, TOOLS
 from covey.app.menu_panel import MOVED
 from covey.app.settings_hub import MENU_KEY, SettingsHub
 from covey.cards import butler_panel as butler_card

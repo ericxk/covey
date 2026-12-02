@@ -20,7 +20,7 @@ from support.fake_backends import RecordingBackend
 from support.records import write_job, write_topic
 from support.world import harness_app
 
-from covey.app import project_lead
+from covey.app.project import project_lead
 from covey.app.memory import rules_sent
 from covey.app.proxy import owner_send
 from covey.app.prompts import butler_message, butler_rules
@@ -295,8 +295,8 @@ class RunsTest(Case):
 
     def test_what_changes_as_other_topics_go_on_is_in_a_new_sessions_message_not_the_system_level(self):
         app, backend = self.app()
-        with mock.patch("covey.app.workspace_gists.block", return_value="GISTS-OF-THE-WORKSPACE"), \
-                mock.patch("covey.app.project_context.library_block", return_value="LIBRARY-INDEX"):
+        with mock.patch("covey.app.launch.workspace_gists.block", return_value="GISTS-OF-THE-WORKSPACE"), \
+                mock.patch("covey.app.project.project_context.library_block", return_value="LIBRARY-INDEX"):
             job, request = self.turn(app, backend, 1, None)
             self.assertTrue(request.prompt.startswith("GISTS-OF-THE-WORKSPACE\n\nLIBRARY-INDEX\n\n"))
             self.assertNotIn("GISTS-OF-THE-WORKSPACE", request.instructions)

@@ -1,4 +1,4 @@
-"""A project's lead runs (docs/architecture.md 专项, app/project_lead.py, app/project_tools.py): its rules in layers and the
+"""A project's lead runs (docs/architecture.md 专项, app/project/project_lead.py, app/project/project_tools.py): its rules in layers and the
 state pack, the inbox, when its session is built again, its turn (tools, the built-in ones narrowed, the message), its
 tools as the MCP server lists them and the Bridge runs them, the line its card says, and that with COVEY_PROJECTS off
 none of it changes anything."""
@@ -23,10 +23,11 @@ from support.fake_backends import codex_context
 from support.records import state_dir, write_job, write_topic
 from support.butler import switch_on
 
-from covey.app import dispatch_cards, butler_handoff, butler_reply, butler as session, butler_tools, project_lead, project_tools
-from covey.app import project_loop
-from covey.app import projects as projects_app
-from covey.app.butler_tools import ButlerTools
+from covey.app.butler import butler_handoff, butler_reply, butler as session, butler_tools
+from covey.app.project import dispatch_cards, project_lead, project_tools
+from covey.app.project import project_loop
+from covey.app.project import projects as projects_app
+from covey.app.butler.butler_tools import ButlerTools
 from covey.backends.claude.argv import stream_argv
 from covey.backends.claude.bridge import ClaudeBackend
 from covey.core import butler_mcp, butler, butler_tool_specs, checkpoint, project_memory, project_proposals, projects, quota_hold
@@ -113,7 +114,7 @@ class RulesTest(Case):
         self.assertNotIn("对主人说“T12 出结果会直接发到这里”", base)
         self.assertIn("第一段是一句单独看得懂的结论", project_lead.PRACTICE)
         self.assertIn("这种汇报可以长", project_lead.PRACTICE)
-        from covey.app import butler_handoff, butler_projects
+        from covey.app.butler import butler_handoff, butler_projects
 
         handed = butler_projects.lead_prompt("迁移账单", "把预算改成两倍", butler_handoff.Asked(said=(("加预算", 0),)))
         self.assertIn("第一行写结论或去向", handed)
@@ -284,7 +285,7 @@ class InboxTest(Case):
 
     def test_receipts_a_turn_the_owner_stopped_took_stay_with_it_and_the_next_pack_says_how_many(self):
         # W2-C: his stop is not undone by a wake-up for the same receipts.
-        from covey.app import project_loop
+        from covey.app.project import project_loop
 
         self.thread("ab" * 16, "导出旧账单", 41)
         project_lead.add_receipt(self.state, PID, "thread_end", "T41 的任务 #3 做完", thread="ab" * 16, at=NOW)
@@ -327,7 +328,7 @@ class InboxTest(Case):
         self.assertEqual(([item["id"] for item in later], later.left), ([item["id"] for item in ends[:6]], 0))
 
     def test_a_receipt_the_bridge_settled_takes_no_place_and_is_not_counted_as_left(self):
-        # W2-C, two parts together: a question handed to the owner settles its receipt (app/triage.py settle_receipt) and a
+        # W2-C, two parts together: a question handed to the owner settles its receipt (app/project/triage.py settle_receipt) and a
         # full inbox gives the first and the newest with the rest counted (``chosen``): the settled one is neither.
         settled = project_lead.add_receipt(self.state, PID, "question", "T41 在问", at=NOW - 100)
         ends = [project_lead.add_receipt(self.state, PID, "thread_end", f"第 {n} 个", at=NOW + n) for n in range(22)]
@@ -1157,7 +1158,7 @@ class OwnerThereTest(ToolsCase):
         self.assertEqual(web_said.said(row, None, origins), {"by": "lead"})
 
     def test_what_the_owner_waits_for_still_comes_back_to_his_message(self):
-        from covey.app import relay_targets
+        from covey.app.butler import relay_targets
 
         _, job = self.start("r1")
         target = relay_targets.awaited_target(self.state, job)
@@ -1172,7 +1173,7 @@ class OwnerThereTest(ToolsCase):
                   prompt_text="收件箱：T41 做完了")
         data, job = self.start("w1")
         self.assert_the_leads_alone(job, "修记忆 P0 的两个 Bug，清现网脏记忆")
-        from covey.app import relay_targets
+        from covey.app.butler import relay_targets
         self.assertIsNone(relay_targets.awaited_target(self.state, job))  # The lead's to tell, as before.
 
 
@@ -1348,7 +1349,7 @@ class RecordToolsTest(ToolsCase):
         was pressed on one line when it was written. The note and the finish note keep the lines (blanks at their ends and
         runs of blank lines trimmed, core/text.py kept_lines); the decision log's copy, the 专项卡's newest line and the
         finish's state_reason are one line."""
-        from covey.app import project_facts
+        from covey.app.project import project_facts
 
         written = "第一批迁完，对账一致。  \r\n\r\n\r\n1. 导入去掉旧字段\n   - 空值 224→135\n2. 已派 T153 做第二批\n\n"
         kept = "第一批迁完，对账一致。\n\n1. 导入去掉旧字段\n   - 空值 224→135\n2. 已派 T153 做第二批"
@@ -1892,7 +1893,7 @@ class RunnerContinuationTest(ToolsCase):
         del self.claude.models.prepare_submission_context
         base = self.claude.harness.context
         self.model, self.effort = base.model, base.effort
-        # The lead's topic.json as app/projects.py step_lead writes it: no root message.
+        # The lead's topic.json as app/project/projects.py step_lead writes it: no root message.
         write_topic(self.state, {"topic_id": LEAD}, topic_id=LEAD, chat_id=CHAT, root_id="", thread_id="",
                     harness_id="claude", binding_revision=1, project=projects.project_field(PID, projects.LEAD),
                     workspace_locked=True, harness_locked=True, model_settings_snapshot=True, model=self.model,

@@ -1,4 +1,4 @@
-"""整理专项 (app/project_tidy.py, app/project_sorter.py, core/project_proposals.py, core/topic_gist.py; docs/projects.md 整理专项): a
+"""整理专项 (app/project/project_tidy.py, app/project/project_sorter.py, core/project_proposals.py, core/topic_gist.py; docs/projects.md 整理专项): a
 topic's 话题要点 kept from its checkpoint, a sure join done by a 整理 and its 移出 keeping the topic out for good, the proposal
 card's buttons, the 整理专项 card with a topic the model will not read left out alone, and with the switch off nothing of it.
 There is no real-time 整理: the model judges only in a whole one (scheduled or asked for)."""
@@ -18,14 +18,17 @@ from test_dispatch_cards import CHAT
 from support.assist import claude_topics
 from test_project_upgrade import UpCase
 
-from covey.app import project_sorter as sorter
-from covey.app import tidy_facts as facts, tidy_run, topic_links
-from covey.app import butler_projects, project_members as members, projects as upgrades
-from covey.app.project_tidy import ProjectTidy
-from covey.app.track_judge import Failed
+from covey.app.project import project_sorter as sorter
+from covey.app import topic_links
+from covey.app.project import tidy_facts as facts, tidy_run
+from covey.app.butler import butler_projects
+from covey.app.project import project_members as members, projects as upgrades
+from covey.app.project.project_tidy import ProjectTidy
+from covey.app.butler.track_judge import Failed
 from covey.app.web_ops import Ops
 from covey.cards import project_proposal as cards
-from covey.app import digest, project_lead
+from covey.app import digest
+from covey.app.project import project_lead
 from covey.core import butler_tool_specs, projects, topic_gist
 from covey.core import env as cenv
 from covey.core import project_proposals as proposals
@@ -74,7 +77,7 @@ class TidyCase(UpCase):
         self.tidy.words.link = lambda state, topic, **kw: f"https://applink.example/{topic[-6:]}"
 
     def see(self, topics):
-        """The topics a 整理 looks at (app/tidy_facts.py recent_topics) are what ``topics()`` says, in that order."""
+        """The topics a 整理 looks at (app/project/tidy_facts.py recent_topics) are what ``topics()`` says, in that order."""
         patcher = mock.patch.object(facts, "recent_topics", lambda state, chat, now, **kw: topics())
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -277,7 +280,7 @@ class JoinTest(TidyCase):
         self.assertIsNone(projects.topic_project(self.state, topic))
 
     def test_the_projects_card_lists_who_took_each_topic_in_with_a_leave_button_while_it_is_in(self):
-        from covey.app import project_facts
+        from covey.app.project import project_facts
 
         member = self.topic("一轮")
         pid = self.project("DataLab Prompt 优化", [member])

@@ -35,7 +35,7 @@ FOLLOW_UP_NOTES = {"diagnose": "看原因：开一轮只读排查，看看这一
 SWITCH_MODEL = "switch_model"
 SWITCH_LABEL = "换个模型"
 # 换个 Harness on a limit's failure (app/auto_retry.py other_harness, #36): the same 换配置 click with ``other``, which
-# preselects another Harness usable now (app/harness_switch.py); never switched without the owner's 确认更换.
+# preselects another Harness usable now (app/launch/harness_switch.py); never switched without the owner's 确认更换.
 OTHER_HARNESS = "other_harness"
 OTHER_LABEL = "换个 Harness"
 DETAILS_ID = "failure_details"

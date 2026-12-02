@@ -1,7 +1,7 @@
 """The paths the topics came across that the repo map does not list (路径观测账本, ``<state>/path-observations.json``).
 
 A turn's settle (app/repos_turn.py) notes each git repository its steps read or wrote that 常用路径 (core/repomap.py) does not
-list, and the Bridge after the turn (app/path_notes.py) each project directory the owner named in his words: one row per
+list, and the Bridge after the turn (app/launch/path_notes.py) each project directory the owner named in his words: one row per
 path, the topics it was seen in (``topics``, at most MAX_TOPICS, oldest dropped), when it was first and last seen, how often it
 was read, written and named, its kind (``git`` or ``dir``) and the job it was last seen in (``last_job``). Nothing here is
 in force: the map changes only when the owner says so (core/path_memory.py), and 整理记忆 (app/memory/memory_tidy.py) proposes, in
@@ -10,13 +10,13 @@ in force: the map changes only when the owner says so (core/path_memory.py), and
 one the owner said 不用 to).
 
 ``purposes`` (T1098) is the other part: for a path of the map that has no 用途, the one line a topic that used it wrote of what it
-is for (its checkpoint's ``repo_purposes``, app/path_notes.py), with the topic, the job and when; 整理记忆 drafts a 补用途 of 待审核
+is for (its checkpoint's ``repo_purposes``, app/launch/path_notes.py), with the topic, the job and when; 整理记忆 drafts a 补用途 of 待审核
 from it before guessing from the directory's README (core/path_memory.py proposals), and a turn is no longer asked to write one
 for a path that has it (app/repos_turn.py). A draft only: the map still changes only when the owner says 采纳.
 
 Bounded: at most MAX_PATHS rows (the ones seen longest ago go first), a row not seen for EXPIRE_DAYS dropped on the next write,
 as many ``purposes`` and as old, at most MAX_IGNORED paths in ``ignored``. ``hints`` counts the light hints of an empty map
-(app/path_notes.py): how many went out (``shown``) and for which paths. Written whole under its own file lock, read without it; a file that cannot be read is
+(app/launch/path_notes.py): how many went out (``shown``) and for which paths. Written whole under its own file lock, read without it; a file that cannot be read is
 never written over (core/state.py read_for_write). No model, no Feishu call, never the owner's words.
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ MAX_PATHS = 200
 MAX_TOPICS = 8
 MAX_IGNORED = 500
 EXPIRE_DAYS = 60
-HINT_LIMIT = 2  # Light hints of an empty map, in all (app/path_notes.py): the first one or two paths a new owner works in.
+HINT_LIMIT = 2  # Light hints of an empty map, in all (app/launch/path_notes.py): the first one or two paths a new owner works in.
 HOWS = ("read", "write", "mention")
 COUNTS = {"read": "reads", "write": "writes", "mention": "mentions"}
 

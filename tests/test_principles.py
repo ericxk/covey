@@ -1,5 +1,5 @@
 """The owner's principles (core/principles.py): the store, the block every turn reads (app/prompts.py
-principles_block, app/runs.py), and the butler's three tools (app/butler_tools.py)."""
+principles_block, app/runs.py), and the butler's three tools (app/butler/butler_tools.py)."""
 from __future__ import annotations
 
 import json
@@ -12,9 +12,9 @@ from support import make_context, quiet
 from support.fake_backends import FakeBackend
 from support.records import write_job, write_topic
 from support.world import harness_app
-from covey.app import butler_tools
+from covey.app.butler import butler_tools
 from covey.app.harnesses import components
-from covey.app.butler_env import ButlerEnv
+from covey.app.butler.butler_env import ButlerEnv
 from covey.app.prompts import (BUTLER_RULES_TEXT, PRINCIPLES_HEAD, bridge_rules, constraints,
                                         butler_rules, principles_block, workspace_block)
 from covey.backends.claude.bridge import CLAUDE_SPEC
@@ -362,7 +362,7 @@ class ToolTest(unittest.TestCase):
     def test_the_specs_name_every_handler(self):
         """The principle tools are no longer listed (docs/butler.md 记忆): an older session's call is run as the memory tool
         that took its place (core/butler_tool_specs.py RENAMED_TOOLS), and a request an older server wrote still has its handler."""
-        from covey.app import butler_memory
+        from covey.app.butler import butler_memory
         from covey.core.butler_tool_specs import current_name
         specs = {tool["name"]: tool for tool in TOOLS}
         for name in ("principle_save", "principle_delete", "principles_list"):

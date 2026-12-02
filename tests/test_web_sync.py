@@ -25,7 +25,8 @@ from covey.app import (
 )
 from covey.app.steer import source_watch
 from covey.app.web_sync import WebError, WebSync
-from covey.app import project_lead, web_turns
+from covey.app import web_turns
+from covey.app.project import project_lead
 from covey.core import butler_opened, collab, http_upstream, model_names, placement, project_checklist, project_library, project_memory, project_proposals, projects, triage, turn_source, web_sync
 from covey.core.butler import butler_topic_id
 from covey.core.history_storage import append_history
@@ -2362,7 +2363,7 @@ class LeadTest(WebCase):
 
 
 def project_lead_wake():
-    from covey.app.project_loop import WAKE_TEXT
+    from covey.app.project.project_loop import WAKE_TEXT
     return WAKE_TEXT
 
 
@@ -2938,7 +2939,7 @@ if __name__ == "__main__":
 
 
 class FakeTidy:
-    """整理专项 as the web sync sees it (app/project_tidy.py web_stamps, web_view, web_decide)."""
+    """整理专项 as the web sync sees it (app/project/project_tidy.py web_stamps, web_view, web_decide)."""
 
     def __init__(self):
         self.stamp, self.decided = 1, []

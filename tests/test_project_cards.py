@@ -1,4 +1,4 @@
-"""The 专项卡 (cards/project_card.py, app/project_cards.py): the card drawn from a project, its single writer (one whole-card
+"""The 专项卡 (cards/project_card.py, app/project/project_cards.py): the card drawn from a project, its single writer (one whole-card
 write a tick that changed, a new sequence for each, a failed write backed off), the 14 days, the line it shrinks to, the
 buttons (in the table, with a handler, refused on another topic), the board's pin of a project and none of it with
 COVEY_PROJECTS unset."""
@@ -18,7 +18,8 @@ from support.fake_lark import FakeCardKit
 from support.world import UnifiedCase
 from test_projects import Case as ProjectsCase
 
-from covey.app import pins, project_cards, project_clicks, project_facts
+from covey.app import pins
+from covey.app.project import project_cards, project_clicks, project_facts
 from covey.app.card_actions import ACTIONS, RETIRED_TEXT
 from covey.cards import project_card as view
 from covey.cards.elements import CARD_BYTES, CARD_NODES, element_count, find_element, json_size
@@ -216,7 +217,7 @@ class CardTest(UnifiedCase):
         self.assertEqual(names(view.DONE), [])
         card = view.project_card(project())
         self.assertEqual(find_element(card, "pj_stop")["value"], {"kind": "bridge_project_stop", "project_id": PID, "topic_id": LEAD})
-        # 换配置 is the 换配置 card's own kind (app/harness_switch.py, matched before the card table), the project named.
+        # 换配置 is the 换配置 card's own kind (app/launch/harness_switch.py, matched before the card table), the project named.
         self.assertEqual(find_element(card, "pj_switch")["value"],
                          {"kind": "bridge_switch_open", "topic_id": LEAD, "project_id": PID})
         self.assertEqual(find_element(card, "pj_switch")["text"]["content"], "换配置")
@@ -483,7 +484,7 @@ class RefreshTest(CardCase):
 
 class SendTest(CardCase):
     def env(self):
-        from covey.app.butler_env import ButlerEnv
+        from covey.app.butler.butler_env import ButlerEnv
         return ButlerEnv(runtime=self.app.runtime, topics=self.app.topics, messenger=self.app.messenger, voice=self.app.voice,
                        state_dir=self.state, profile="test-bot")
 
@@ -587,7 +588,7 @@ class SettleTest(CardCase):
         self.assertEqual(self.put.call_count, 1)  # Never refreshed again.
 
     def test_a_finished_project_the_owner_speaks_in_again_gets_its_whole_card_back_in_place(self):
-        from covey.app import project_loop
+        from covey.app.project import project_loop
         projects.update(self.state, PID, lambda record: record.update(conclusion_message_id="om_conclusion"))
         projects.set_state(self.state, PID, projects.DONE)
         self.tick(1010.0)
@@ -612,7 +613,7 @@ class SettleTest(CardCase):
         self.assertNotIn("default_url", text(self.put.call_args.args[2]))
 
     def finished_by(self, status, **answer):
-        # The lead's turn that called project_finish (app/project_tools.py writes state_job with the state).
+        # The lead's turn that called project_finish (app/project/project_tools.py writes state_job with the state).
         upsert_job_record(self.state, "k-fin", topic_id=LEAD, chat_id=CHAT, job_id=9, status=status,
                           message_id=f"lead-{PID}-2", **answer)
         projects.update(self.state, PID, lambda record: record.update(state_job="k-fin"))

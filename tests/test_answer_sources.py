@@ -171,7 +171,7 @@ class AnswerRecordTest(TopicFixture, unittest.TestCase):
         self.app.questions.show_answer_notice = mock.Mock()
         self.app.cards.repaint_browse_card = mock.Mock(return_value=True)
         self.noted = []
-        patcher = mock.patch("covey.app.project_context.remember_answer",
+        patcher = mock.patch("covey.app.project.project_context.remember_answer",
                              side_effect=lambda *args, **kwargs: self.noted.append(kwargs))
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -296,7 +296,7 @@ class TopicWordsTest(QuestionFixture, unittest.TestCase):
 
     def test_a_question_held_for_the_lead_keeps_a_leads_words_for_its_answer(self):
         # P1-7 (Neon F1): the words were refused as a card not delivered ("请先…重新投递") and lost.
-        from covey.app import triage as triage_flow
+        from covey.app.project import triage as triage_flow
 
         self.path.write_text(json.dumps({**self.record, "display_pending": True,
                                          "triage": {"state": "held", "at": 1, "deadline": 9e9, "project": "p1"}}))
@@ -314,7 +314,7 @@ class TopicWordsTest(QuestionFixture, unittest.TestCase):
 
     def test_his_word_that_releases_a_held_question_is_held_not_its_answer(self):
         # C2's second condition: the question goes to him now, and he has not seen it yet.
-        from covey.app import triage as triage_flow
+        from covey.app.project import triage as triage_flow
 
         held = {**self.record, "display_pending": True, "triage": {"state": "held", "at": 1, "deadline": 9e9}}
         self.path.write_text(json.dumps(held))
@@ -388,21 +388,21 @@ class GroundsTest(unittest.TestCase):
                         "relayed": [{"message_id": "om_b", "text": "旧库先别动，用新版", "at": 1, "job": "main-x", "steer": False}]}
 
     def test_the_owners_words_the_butler_handed_on_are_a_ground(self):
-        from covey.app import triage as flow
+        from covey.app.project import triage as flow
 
         self.assertEqual(flow.owner_message(self.env, self.project, "om_b")["user_text"], "旧库先别动，用新版")
         self.assertEqual(flow.owner_message(self.env, {**self.project, "relayed": []}, "om_b"), {})  # Not handed on.
         found = flow.grounds(self.env, self.project, ["msg:om_b"], asked="用哪个库版本？")
         self.assertEqual((found[0]["kind"], found[0]["level"]), ("message", "owner"))
-        from covey.app.project_lead import owner_word_lines
+        from covey.app.project.project_lead import owner_word_lines
 
-        with mock.patch("covey.app.project_lead.topic_job_records", return_value=[]):
+        with mock.patch("covey.app.project.project_lead.topic_job_records", return_value=[]):
             self.assertEqual(len(owner_word_lines(self.state, self.project)), 1)
             self.assertIn("msg:om_b", owner_word_lines(self.state, self.project)[0])
             self.assertIn("（管家转来）", owner_word_lines(self.state, self.project)[0])
 
     def test_a_decision_of_another_question_is_no_ground_alone(self):
-        from covey.app import triage as flow
+        from covey.app.project import triage as flow
 
         row = {"id": "d1", "kind": "decision", "question": "部署到哪个机房？", "text": "主人答：部署到哪个机房？→北京"}
         facts = {"valid": "active", "layer": "decision", "applies": "", "level": "owner", "part": "decision"}
@@ -463,7 +463,7 @@ class TracksTest(unittest.TestCase):
     def test_the_butlers_slot_waiting_alone_is_seen(self):
         import tempfile
 
-        from covey.app import butler_tracks
+        from covey.app.butler import butler_tracks
         from covey.core import butler_tracks as core
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -476,7 +476,7 @@ class TracksTest(unittest.TestCase):
         self.assertEqual([(entry.live.track, entry.live.phase) for entry in entries], [(0, "paused")])
 
     def test_an_unquoted_answer_to_the_waiting_track_starts_a_track_of_its_own(self):
-        from covey.app.butler_tracks import unasked
+        from covey.app.butler.butler_tracks import unasked
         from covey.core import track_route as route
 
         self.assertEqual(unasked(route.Decision(route.MERGE, 0, "6", "3", answers=True)).action, route.NEW)

@@ -15,8 +15,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support.assist import harness_app, topics_with
-from covey.app import assist, project_sorter, track_judge
-from covey.app.track_judge import Failed
+from covey.app import assist
+from covey.app.butler import track_judge
+from covey.app.project import project_sorter
+from covey.app.butler.track_judge import Failed
 from covey.core import assist as records
 from covey.core import butler_settings
 from covey.core.harness import AskFailed, HarnessCapabilities

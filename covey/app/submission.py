@@ -1,5 +1,5 @@
 """Submitting a topic's message as a job; a topic without a workspace waits for its launch card, but a group's starts at
-once with what the card would preselect (app/launch_submit.py start_at_once)."""
+once with what the card would preselect (app/launch/launch_submit.py start_at_once)."""
 
 from __future__ import annotations
 
@@ -24,22 +24,23 @@ from covey.core.history_storage import recent_history
 from covey.core.topics import bind_topic, proxy_topic, read_topic, rootless_context, workspace_locked
 from covey.core.locks import LOCK, topic_lock
 from covey.core.workspaces import load_config, resolve_selection, topic_context, touch_workspace
-from covey.app import butler_reactions, relay_stops
+from covey.app import butler_reactions
+from covey.app.butler import relay_stops
 from covey.app.card_actions import action_value
 from covey.app.card_lanes import after_ack
 from covey.app.runtime import job_stage
 from covey.cards.recovery import DIAGNOSE_KIND, SPLIT_KIND
 from covey.app.runner_spawn import prestart_runner
 from covey.app.task_card import card_failure_notice
-from covey.app.launch import WAITING_STATUS, publish_launch_cards
-from covey.app.launch_submit import launch_in_progress, start_at_once
+from covey.app.launch.launch import WAITING_STATUS, publish_launch_cards
+from covey.app.launch.launch_submit import launch_in_progress, start_at_once
 
 
 def steers_on_arrival(job, ahead) -> bool:
     """Whether ``job``, a topic's message just queued behind ``ahead`` (the topic's tasks before it), goes at once into
     the task it is bound to (``steer_target_job_id``, the last of them), as a click on its queued card's 补充 sends it
     (app/steer/steering.py steer_on_arrival): the switch is on (``topic_steer``), the Harness takes supplements (not dsh),
-    the topic is not the butler's family (its supplements have no receipt card and go their own way, app/butler.py
+    the topic is not the butler's family (its supplements have no receipt card and go their own way, app/butler/butler.py
     supplement) and that task has started. One waiting for an answer, closing or ended is tried too: it takes nothing,
     and the card says why."""
     target = ahead[-1] if ahead else None
@@ -252,7 +253,7 @@ class Submission:
             if text:
                 self.messenger.reply(ctx, chat_id, text, self.voice.key("follow-up", event_id), voice=self.voice)
         if raw.get(relay_stops.RELAY):
-            # On a stopped relay at the top level: the same follow-up, then its card redrawn in place (app/relay_stops.py).
+            # On a stopped relay at the top level: the same follow-up, then its card redrawn in place (app/butler/relay_stops.py).
             after_ack(lambda: relay_stops.clicked(self, ctx, event, raw,
                                                   lambda: self.follow_up_job(ctx, chat_id, event_id, job_id, name)))
         else:
@@ -503,7 +504,7 @@ class Submission:
         (the launch card's receipt). The messages' task cards (seconds each) follow once the click
         is acknowledged (after_ack): inside it 开始任务 took 2.6 s of Feishu's 3 s.
         A message sent meanwhile releases them before itself (submit_topic_job), so order holds.
-        A `directory` that is the home (app/launch_submit.py home_binding) is bound as it is: the workspace list is
+        A `directory` that is the home (app/launch/launch_submit.py home_binding) is bound as it is: the workspace list is
         neither read nor written (no ``recent``)."""
         at_home = directory is not None and Path(directory).resolve() == home.resolved(ctx)
         with topic_lock(ctx):
@@ -513,7 +514,7 @@ class Submission:
                 else:
                     listed = load_config(ctx.state_dir, ctx.default_workdir)["workspaces"].get(name, "")
                     if devices.is_device_value(listed):
-                        # Already checked on the device when the launch card was submitted (app/launch_submit.py): no second
+                        # Already checked on the device when the launch card was submitted (app/launch/launch_submit.py): no second
                         # 5 seconds under LOCK. The topic keeps the value; its context the stand-in and the device's directory.
                         binding = devices.bind_workdir(ctx, listed, strict=False)
                     else:
@@ -542,7 +543,7 @@ class Submission:
         source: dict | None = None, top: str = "",
     ) -> BridgeReplyJob | None:
         """Submit one message of ctx's topic as a new job of this Harness; ``sender_id`` is who sent it.
-        ``hold``: seconds it waits before it starts (the butler's, app/butler.py). ``policy_retry``: an
+        ``hold``: seconds it waits before it starts (the butler's, app/butler/butler.py). ``policy_retry``: an
         answer's continuation of a retry after a safety refusal keeps its mark (app/policy_retry.py). ``steer``: a
         message the owner (or whoever the topic serves) sent in the topic (app/app.py handle_event): while the task
         before it runs, it goes into that task (``steers_on_arrival``), outside the topic's lock as a 补充 click
@@ -591,7 +592,7 @@ class Submission:
             job.top_message = top
         if hold:
             job.start_held_until = time.time() + hold
-        from covey.app import project_loop
+        from covey.app.project import project_loop
 
         acts = turn_source.behavior(job)
         if acts.owner_words:

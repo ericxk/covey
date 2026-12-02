@@ -27,7 +27,7 @@ itself draws and writes with. Nothing here is a second copy of a rule.
   敏感词脱敏 is retired: the page no longer draws it, and a change of its two switches (``redaction``) or its terms (``terms``) from a
   page drawn before is refused, REDACTION_RETIRED. So is the butler's 私聊顶层的消息 (v15, 每条直接开一个话题 with ``confirm``): a
   page that still sends it is told so (cards/butler_panel.py MODE_KINDS, MODE_RETIRED).
-  A row's change is the card's own (app/butler_panel.py ButlerPanel ``changes`` then core/butler_settings.py ``update``), so both write the one
+  A row's change is the card's own (app/butler/butler_panel.py ButlerPanel ``changes`` then core/butler_settings.py ``update``), so both write the one
   main-thread.json and the card and the page show the same; the page's receipt is the card's (``SAVED``). Only the owner: app/access.py
   ``is_owner`` of the owner the Bridge knows (the page's own check is its login).
 - What is built for a push (T970): each part of the item (a tab, ``launch``, the old 工作区 page) is kept with the stamps of the files it
@@ -62,7 +62,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from covey.app import butler_harness
-from covey.app import butler_panel as panel_rules
+from covey.app.butler import butler_panel as panel_rules
 from covey.app.menu_panel import hub_tabs
 from covey.cards import butler_panel as cards
 from covey.cards.settings_hub import (ABOUT, CONFIG, DOCTOR, LABELS, MEMORY, NODES, PROXY, REPOS, TOPIC,
@@ -70,12 +70,13 @@ from covey.cards.settings_hub import (ABOUT, CONFIG, DOCTOR, LABELS, MEMORY, NOD
 from covey.cards.workspace_manager import list_entries, tag_words, tail
 from covey.app import quota_watch, self_upgrade, web_launch, web_panels
 from covey.app.card_actions import GROUPS_RETIRED, REVIEW_KINDS, REVIEW_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
-from covey.app.workspace_manager import derived_repos, repo_entries
+from covey.app.launch.workspace_manager import derived_repos, repo_entries
 from covey.core import assist as assist_records
 from covey.core import butler, butler_settings, home as homes, home_files, projects, repomap, web_sync
 from covey.core import home_switch as switch_records
 from covey.core import memstore, role_rules
-from covey.app import home_switch, worktrees
+from covey.app import worktrees
+from covey.app.launch import home_switch
 from covey.app.memory import rule_layers
 from covey.app.worktrees import PRUNE_MAX, remove_worktree, worktree_target, worktrees_page
 from covey.core.jobs import running_job_records
@@ -144,7 +145,7 @@ def row(setting, editable=False, follow="") -> dict:
 def rows_of(settings_) -> list:
     """``settings_`` as the page's rows, in the order of the card's lines, each with its ``line`` (1, 2, ...: the rows the
     card draws side by side, cards/butler_panel.py ``lines``): the page may lay a line out as it likes. Each says ``when`` its
-    change takes effect (app/butler_panel.py ``takes_effect``, T970: the grey line under it; '' when that is not known)."""
+    change takes effect (app/butler/butler_panel.py ``takes_effect``, T970: the grey line under it; '' when that is not known)."""
     return [{**row(each, True), "line": number, "when": panel_rules.takes_effect(each.kind)}
             for number, line in enumerate(cards.lines(settings_), 1) for each in line]
 
@@ -158,7 +159,7 @@ PARTS_OF = {"row": (CONFIG,), "untrust": (CONFIG,), "proxy": (PROXY_TAB,), "note
             "node_add": (NODES,), "node_remove": (NODES,),
             # v52: the home's (its files and home.json are the home block's alone; app/web_sync.py pushes ``home_files`` too).
             "home_config": (HOME,), "home_file_save": (HOME,), "home_file_restore": (HOME,), "repo_rules_peek": (),
-            # v54: the change of home (app/home_switch.py): its record is the home block's ``switch``. The 常用路径 page and the launch
+            # v54: the change of home (app/launch/home_switch.py): its record is the home block's ``switch``. The 常用路径 page and the launch
             # move with the home only once the Bridge restarted in it, and the new Bridge pushes everything.
             "home_check": (HOME,), "home_set": (HOME,), "home_switch_cancel": (HOME,),
             # v55: a snapshot's text for the page's 历史, in the ``home_files`` item alone.
@@ -437,7 +438,7 @@ def prune_worktrees(paths) -> str:
 
 
 class WebSettings:
-    """The 设置 card's tabs for the page (``snapshot``) and the page's changes (``change``). ``env``: app/butler_env.py ButlerEnv, whose
+    """The 设置 card's tabs for the page (``snapshot``) and the page's changes (``change``). ``env``: app/butler/butler_env.py ButlerEnv, whose
     ``settings`` is the 设置 card (app/settings_hub.py SettingsHub: its panels draw and write)."""
 
     def __init__(self, env) -> None:
@@ -751,7 +752,7 @@ class WebSettings:
         if not ctx.default_workdir:
             return {"error": "这个部署没有主目录"}
         page = home_files.page(ctx.state_dir, homes.home_dir(ctx.default_workdir), self.reader)
-        # v54: the change of home (app/home_switch.py): where it is, and whether this deployment's Manager can make one.
+        # v54: the change of home (app/launch/home_switch.py): where it is, and whether this deployment's Manager can make one.
         page["switch"] = home_switch.view(ctx.state_dir)
         page["can"] = {**page["can"], "switch": home_switch.can_switch(ctx.state_dir, ctx.default_workdir)}
         return page
@@ -890,7 +891,7 @@ class WebSettings:
         (管家, unless COVEY_BUTLER=0 and projects off; titled 管家和负责人 with COVEY_PROJECTS=1, its ``note`` the card's
         ROLES_NOTE; no ``lead`` since T982, no ``review`` since 独立复核 was taken out),
         ``assist`` (辅助模型, always: ``assist``; an older page leaves it out), each with its ``title``; under 更多 (``more``) 子
-        Agent while a default role runs on Claude Code (app/butler_panel.py ``claude_used``), else none; ``summary`` the card's title bar."""
+        Agent while a default role runs on Claude Code (app/butler/butler_panel.py ``claude_used``), else none; ``summary`` the card's title bar."""
         on, leads = butler.enabled(), projects.enabled()
         found = {"summary": cards.config_subtitle(settings, choices, on, leads),
                  "topic": {"title": cards.SECTIONS[cards.TOPIC_PART], **self.topic(ctx, settings, choices, chat)}}
@@ -914,7 +915,7 @@ class WebSettings:
 
     def harness_next(self, ctx, found, choices, chat) -> dict:
         """``next`` (T1001): {section: {Harness option: the section's rows once it is picked}} for 新话题 (``topic``), 管家和负责人
-        (``main``) and 辅助模型 (``assist``), each worked out by the very click handling a save goes through (app/butler_panel.py
+        (``main``) and 辅助模型 (``assist``), each worked out by the very click handling a save goes through (app/butler/butler_panel.py
         ``changes``) on a copy of the settings, nothing written; an option that changes nothing or is not offered is left out. A pick
         of a Harness waited for its save and the push of the new settings (seconds: the push waited on the slowest part); the page
         now draws these rows the moment the owner picks and takes the pushed ones when they come."""
@@ -1348,14 +1349,14 @@ class WebSettings:
         return self.home_written(ctx, file, done, "已换回")
 
     def change_home_check(self, ctx, payload) -> str:
-        """home_check (v54): a path checked for the new home (app/home_switch.py ``checked``: read only, a probe file written and
+        """home_check (v54): a path checked for the new home (app/launch/home_switch.py ``checked``: read only, a probe file written and
         removed), its items the home block's ``switch.check`` CHECK_FRESH seconds."""
         done = home_switch.checked(ctx.state_dir, homes.home_dir(ctx.default_workdir) if ctx.default_workdir else None, payload)
         self.home_moved()
         return done
 
     def change_home_set(self, ctx, payload) -> str:
-        """home_set (v54): the change of home asked for, checked and recorded (app/home_switch.py ``requested``); the restart only after
+        """home_set (v54): the change of home asked for, checked and recorded (app/launch/home_switch.py ``requested``); the restart only after
         this receipt (``after_ack``: ``go``), so the operation is done before any Bridge goes (rule 6)."""
         from covey.app.card_lanes import after_ack
         if not ctx.default_workdir:
@@ -1369,7 +1370,7 @@ class WebSettings:
         return f"已记下：主目录换到 {tail(record['to'], PATH_SIZE)}。没有会被打断的任务时 Covey 重启一次，在跑的话题留在原目录跑完"
 
     def change_home_switch_cancel(self, ctx, payload) -> str:
-        """home_switch_cancel (v54): a change still queued or waiting cancelled, an ended one put away (app/home_switch.py ``cancelled``)."""
+        """home_switch_cancel (v54): a change still queued or waiting cancelled, an ended one put away (app/launch/home_switch.py ``cancelled``)."""
         done = home_switch.cancelled(ctx.state_dir, payload)
         self.home_moved()
         return done

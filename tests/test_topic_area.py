@@ -15,7 +15,8 @@ from support.butler import switch_on
 from test_compat_desk_topics import OWNER, DeskCase
 from test_butler_topics import CHAT
 
-from covey.app import answer_cards, butler_relay, relay_targets
+from covey.app import answer_cards
+from covey.app.butler import butler_relay, relay_targets
 from covey.cards import relay_card
 from covey.app.artifacts import answer_files, artifact_key
 from covey.cards.answer_card import ARTIFACTS_ID, tail
@@ -27,7 +28,7 @@ from covey.core import butler, butler_opened, butler_settings
 from covey.core.jobs import job_key, upsert_job_record
 from covey.core.butler import TOPIC
 from covey.core.state import read_object, write_json
-from covey.app.butler import Butler
+from covey.app.butler.butler import Butler
 from covey.core.topics import (context_for_topic, load_topic, message_topic, remember_topic_message, route_message,
                                         routed_topic, topic_key)
 from covey.feishu.message_request import reply_in_thread
@@ -635,7 +636,7 @@ class MemberCopyTest(MirrorCase):
         built, saved = self.copy(self.turn("answer-qprev", "用户补充回答：\n用哪个做法？\nA"))
         self.assertEqual(saved["mirror_ask"]["_ask"]["verb"], "你答")
         self.assertIn("answer_words", json.dumps(built, ensure_ascii=False))
-        # The same question answered by the lead for him (app/triage.py): the lead's turn, nothing of his quoted.
+        # The same question answered by the lead for him (app/project/triage.py): the lead's turn, nothing of his quoted.
         from covey.core import triage
         write_json(self.ctx.state_dir / "questions" / "qprev.json",
                    {**previous, "triage": {"state": triage.ANSWERED, "by": "lead"}})
@@ -898,7 +899,7 @@ class RulesTest(AreaCase):
         """T444 V11: commands' and subtasks' descriptions show on the card's 执行过程. 5.9 row 13: said once in a turn's
         rules, the constraints (a new session) or the reminder (a resumed turn); the butler's and the lead's rules, which
         open the message of every one of their turns, no longer say it again."""
-        from covey.app import project_lead
+        from covey.app.project import project_lead
         from covey.app.prompts import LANGUAGE_RULE, RESUME_REMINDERS, constraints, proxy_constraints
         for text in (constraints("Claude"), RESUME_REMINDERS, proxy_constraints("Claude")):
             self.assertEqual(text.count("用户提问的语言"), 1)

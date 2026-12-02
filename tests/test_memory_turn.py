@@ -308,7 +308,7 @@ class ReadingM5Test(Case):
         self.assertEqual(memory_turn.lead_project(self.state, LEAD), PID)
         text = self.block(LEAD, "网关预检脚本在哪，要不要先发预发")
         self.assertIn("回复主人用中文", text)
-        self.assertNotIn("部署前先跑预检", text)  # The pack's (app/project_lead.py store_memory), never twice.
+        self.assertNotIn("部署前先跑预检", text)  # The pack's (app/project/project_lead.py store_memory), never twice.
         tail = self.tail(LEAD, "网关预检脚本在哪，要不要先发预发")
         for words in ("先发预发", "scripts/check.sh", "部署前先跑预检"):
             self.assertNotIn(words, tail)
@@ -354,7 +354,7 @@ class ReadingM5Test(Case):
     def test_the_owners_bottom_lines_are_in_every_block_of_the_project_however_full_it_is(self):
         """Every rule the owner said of production (deploy, stable, delete, a colleague's machine): its words or its title,
         in each member topic's block and in the lead's pack, with the project past its room and 31 days of no use."""
-        from covey.app import project_lead
+        from covey.app.project import project_lead
 
         bottom = [self.rule(text, scope="project", owner_key=PID, title=title, now=100.0 + n) for n, (title, text) in enumerate((
             ("不推 stable 通道", "任何时候都不推 stable 通道，stable 由主人自己发"),

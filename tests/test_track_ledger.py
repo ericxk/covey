@@ -1,4 +1,4 @@
-"""记忆合并 (core/track_ledger.py, app/track_digest.py, docs/butler.md 同时做几件事): a track's delivered answer is saved
+"""记忆合并 (core/track_ledger.py, app/butler/track_digest.py, docs/butler.md 同时做几件事): a track's delivered answer is saved
 to the ledger, the butler's next turn is given what it has not read, and the tracks' session files are
 maintained away. The butler's compaction does not change what is given."""
 from __future__ import annotations
@@ -14,8 +14,8 @@ from unittest import mock
 from support import make_job
 from support.butler import CHAT, BUTLER, ButlerCase, switch_on
 from support.records import state_dir
-from covey.app import butler as session
-from covey.app import track_digest
+from covey.app.butler import butler as session
+from covey.app.butler import track_digest
 from covey.app.turn_delivery import TurnDelivery
 from covey.core import butler_tracks
 from covey.core import track_ledger as ledger
@@ -142,7 +142,7 @@ class LedgerTest(Switched):
 
 
 class Delivered(Switched):
-    """app/track_digest.py record: TurnDelivery.deliver's hook."""
+    """app/butler/track_digest.py record: TurnDelivery.deliver's hook."""
 
     def job(self, topic=SLOT1, mid="om_t1", job_id=7, **fields):
         return make_job(job_id=job_id, chat_id=CHAT, message_id=mid, topic_id=topic, user_text="查一下部署", **fields)

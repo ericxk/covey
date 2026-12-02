@@ -2,7 +2,7 @@
 text lists: its own under ATTACHMENTS_HEADER, a quoted or forwarded message's on lines of their own (``inline_attachments``).
 
 A file the Bridge saved is read where it was saved: in the state directory's incoming_media or a topic's (``received_dir``).
-A topic handed another topic's files (app/butler_handoff.py ``carry``) gets their paths, never a copy; its Harness reads them
+A topic handed another topic's files (app/butler/butler_handoff.py ``carry``) gets their paths, never a copy; its Harness reads them
 from there (``native_image_attachments``, ``referenced_files`` with ``state_dir``)."""
 from __future__ import annotations
 
@@ -203,7 +203,7 @@ def parse_attachment_block(text: str) -> list[ListedAttachment]:
 
 
 # One image or file of a quoted or forwarded message, on a line of its own (feishu/forward.py _resource_line), maybe
-# quoted again ("> ": app/butler_handoff.py quote_lines).
+# quoted again ("> ": app/butler/butler_handoff.py quote_lines).
 INLINE_LINE_RE = re.compile(r"\[(?:被回复)?(图片|文件): ([^\]\n]+)\](?:（(.*)）)?")
 _QUOTE_MARKS = re.compile(r"^(?:>[ \t]?)+")
 # The topic's first message, which every reply in a topic quotes (feishu/forward.py render_replied_message_context): its

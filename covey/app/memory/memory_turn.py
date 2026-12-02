@@ -5,7 +5,7 @@ the turn's rules (``block``), the rest at the tail of its message (``tail``), th
 the topic's own; the owner's first, then as they were written; past a scope's room (RULE_CAPS: 全局 15 and 1,200 characters,
 专项 10 and 1,000, 话题 5 and 400, given to the owner's first and then the newest: ``pick_rules``) only their titles, never one
 dropped: the line of titles is cut only of the lead's (``titles_of``), the owner's are always there. A project's lead topic
-reads only the 全局 ones (``lead_project``): what its project holds is in its state pack (app/project_lead.py), never twice.
+reads only the 全局 ones (``lead_project``): what its project holds is in its state pack (app/project/project_lead.py), never twice.
 The butler's and a lead's turn of the owner's carry the 全局 资料 too, whole (``pool_of``: 相关时才带, POOL_CAPS 10 and 1,000
 characters of its own, past it only titles; never of the 全局 rules' room): they pick for the topics they hand work to
 (app/memory/memory_picks.py), which read none of it in their rules. It is the same every turn of a topic while its rules
@@ -35,7 +35,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from covey.app import assist, project_context
+from covey.app import assist
+from covey.app.project import project_context
 from covey.app.memory import knowledge_turn, memory_picks
 from covey.app.prompts import memory_rules_block, memory_tail_block
 from covey.core import memory, memory_review, memory_search, memstore, projects, topic_gist
@@ -154,7 +155,7 @@ def scope_rules(state_dir, scope, key) -> list:
 
 def rules_of(state_dir, *, topic="", project="", owner=False, lead=False) -> tuple[list, list]:
     """(carried, titles only) of the rules a turn of ``topic`` in ``project`` reads (the module's docstring); ``lead``: the
-    topic is ``project``'s lead's, which reads 全局 alone (its project's are in its state pack, app/project_lead.py)."""
+    topic is ``project``'s lead's, which reads 全局 alone (its project's are in its state pack, app/project/project_lead.py)."""
     carried, left = [], []
     scopes = [("global", "")] if owner else []
     if not lead:

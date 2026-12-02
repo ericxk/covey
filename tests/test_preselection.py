@@ -1,8 +1,8 @@
-"""What the launch card and the 换配置 card preselect (app/preselection.py), case by case: the binding, the
+"""What the launch card and the 换配置 card preselect (app/launch/preselection.py), case by case: the binding, the
 chat's last launch, its latest and usual selections, a rebuilt card's draft, and what the menu still offers."""
 import unittest
 
-from covey.app.preselection import launch_selection, switch_selection
+from covey.app.launch.preselection import launch_selection, switch_selection
 
 SOL = {'': 'gpt56_sol', 'high': 'gpt56_sol_reasoning_high', 'max': 'gpt56_sol_reasoning_max'}
 # available_models' fixed order. Budget options: Opus top_minus_one/max/xhigh/high/default (default top_minus_one);

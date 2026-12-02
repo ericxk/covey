@@ -1,7 +1,7 @@
 """A running turn's progress worked out in one place (``progress``), for every reader that says how a turn is going: the
 task card's status line and 任务详情 (core/longtask.py, core/status_line.py, cards/streaming.py), the pinned board's
 status cards (app/status_cards.py), 手上的事 (app/overview.py), 早晚汇总 (app/digest.py), the butler's snapshot
-(app/butler.py) and the web page (app/web_sync.py, topic.data ``progress``).
+(app/butler/butler.py) and the web page (app/web_sync.py, topic.data ``progress``).
 
 ``progress(record, checkpoint=..., trace=..., history=..., now=...)`` is a pure function of a job record, the turn's
 checkpoint and its execution trace (a core/trace.py ToolTrace or its snapshot), and the 用时 of the topic's earlier
@@ -156,7 +156,7 @@ def newest_activity(trace, now=None):
     """(epoch seconds, words) of the trace's newest step anywhere in it, a sub-task's start or end too: a step's start or,
     once it ended, its end; (None, '') without one. A sub-task's own step names it (子任务「标注」在跑测试). The Bridge's
     own lines (BRIDGE_NOTE: "机器人 09:32 重启过", a reminder it sent) are none: a restart made a turn silent for 13 hours
-    read 100 minutes, and put off what waits for its silence (app/unstick.py), T1167."""
+    read 100 minutes, and put off what waits for its silence (app/butler/unstick.py), T1167."""
     stamp, words, _ = _newest(trace, now)
     return stamp, words
 

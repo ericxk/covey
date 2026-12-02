@@ -8,13 +8,13 @@ choice, not this module's.
   已停止 for a stopped one (core/board_read.py BOARD_RESULTS);
   ``answer_head``: the status line's word atop a 话题区's answer card in its thread (有结果);
   ``BOARD``: how its other rows read there (在做, 排队, 等你);
-- ``RESULTS``: how one reads in the butler's snapshot (app/butler.py), 做完 among them, 停住了 and 已停止 too
+- ``RESULTS``: how one reads in the butler's snapshot (app/butler/butler.py), 做完 among them, 停住了 and 已停止 too
   (core/board_read.py BOARD_RESULTS: the board's results, the snapshot's too);
 - ``DIGEST_START``: how 早晚汇总 (cards/digest.py) says a task waits for the owner to start it (waiting_workspace);
   ``START_LINE`` what such a row says it waits for on the 看板 and 手上的事, the butler's snapshot too, and ``START_ACT``
   its button (core/board_read.py waits: every 等我 opens the card it is acted on);
-- ``GROUP_NAMES``: the butler's groups of topics, its snapshot's and its tools' (app/butler.py,
-  app/butler_tools.py);
+- ``GROUP_NAMES``: the butler's groups of topics, its snapshot's and its tools' (app/butler/butler.py,
+  app/butler/butler_tools.py);
 - ``START_PHASE``, ``SEED_PHASE``, ``UNSET_PHASES``: the phases a running task shows before its model wrote one
   (core/longtask.py TaskMonitor), as the status line, the board and the butler's tools read them;
   ``BLANK_PHASES``, the status card's, also takes an empty phase as none;
@@ -23,7 +23,7 @@ choice, not this module's.
 
 - ``defers``: a butler reply that says it will come back later ("稍后", "等下", "我去查") and names no topic that would
   bring it back; ``UNFOLLOWED`` the line the Bridge adds under such a reply when its turn handed nothing to a topic
-  (app/butler_reply.py unfollowed, #25).
+  (app/butler/butler_reply.py unfollowed, #25).
 
 Standard library only, importing nothing of the Bridge's.
 """

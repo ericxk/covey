@@ -415,7 +415,7 @@ class OwnerSendTest(unittest.TestCase):
 
 class LinkedTest(unittest.TestCase):
     def test_a_t_number_inside_the_reply_s_fold_is_a_link_and_the_artifacts_panel_is_left_alone(self):
-        from covey.app.relay_send import linked
+        from covey.app.butler.relay_send import linked
         from covey.cards.answer_card import ARTIFACTS_ID
         from covey.cards.elements import markdown_panel
 

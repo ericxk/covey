@@ -19,10 +19,12 @@ from unittest import mock
 from support import UNSET_OFF, make_context, make_job
 from support.records import state_dir, write_job, write_topic
 
-from covey.app import answers, config_basis, project_context, project_tools
+from covey.app import answers
+from covey.app.butler import config_basis
+from covey.app.project import project_context, project_tools
 from covey.app.memory import memory_proof
 from covey.app.questions import native_questions, question_dedup
-from covey.app import triage as flow
+from covey.app.project import triage as flow
 from covey.app.questions.native_questions import NativeQuestions
 from covey.core import memory as core_memory
 from covey.core import memory_rank, memory_search, memory_usage, memstore, project_memory, projects, triage, turn_source
@@ -518,7 +520,7 @@ class OlderCallersTest(Case):
         lead_note = memstore.add(self.state, kind="note", scope="global", text="跑批这类事用 Claude", said="summary", by="learn")
         write_job(self.state, "om_b1", topic_id=LEAD, chat_id=CHAT, job_id=3, status="running",
                   memory_ids=[{"n": "M12", "ref": lead_note.ref}])
-        with mock.patch("covey.app.butler_handoff.asked", return_value=SimpleNamespace(words="随便")):
+        with mock.patch("covey.app.butler.butler_handoff.asked", return_value=SimpleNamespace(words="随便")):
             self.assertEqual(config_basis.check(self.state, "om_b1", f"按 {rule.code}")[1], "")
             self.assertEqual(config_basis.check(self.state, "om_b1", f"按{lead_note.code}")[1], "")  # Carried this turn.
             self.assertEqual(config_basis.check(self.state, "om_b1", "按 M12")[1], "")
@@ -529,7 +531,7 @@ class OlderCallersTest(Case):
 
     def test_config_basis_takes_a_principle_by_its_old_id_once_it_moved(self):
         moved = memstore.add(self.state, kind="rule", scope="global", text="改代码用 Claude", said="owner", aliases=("principle:p1a2b3c",))
-        with mock.patch("covey.app.butler_handoff.asked", return_value=SimpleNamespace(words="")):
+        with mock.patch("covey.app.butler.butler_handoff.asked", return_value=SimpleNamespace(words="")):
             self.assertEqual(config_basis.check(self.state, "om_x", "按 p1a2b3c"), (config_basis.short(moved.text), ""))
 
     def env(self):
@@ -560,7 +562,7 @@ class OlderCallersTest(Case):
         from covey.core import butler
 
         self.addCleanup(butler.configure_state, butler.configure_state(self.state))
-        self.assertTrue({"rule", "note"} <= set(project_tools.MEMORY_KINDS))  # app/butler_memory.py passes them on then.
+        self.assertTrue({"rule", "note"} <= set(project_tools.MEMORY_KINDS))  # app/butler/butler_memory.py passes them on then.
         self.assertTrue({"decision", "constraint", "contact", "fact"} <= set(project_tools.MEMORY_KINDS))
         env = SimpleNamespace(state_dir=self.state)
         done = project_tools.project_remember(env, self.lead_request(kind="rule", text="发版前先跑全量测试", title="发版前跑全量"))

@@ -1,5 +1,5 @@
 """A project's end puts away what its lead asked the owner and he never answered (T1043: the 等你 of a done project kept two
-cards for days): ``end`` and ``put_away`` (app/project_end.py) for project_finish, the 对账's ``sweep`` for an ended
+cards for days): ``end`` and ``put_away`` (app/project/project_end.py) for project_finish, the 对账's ``sweep`` for an ended
 project that still has some, project_ask refused once the project is over, the lead's project_ask_close for a card the
 owner settled elsewhere (no answer and no approval), the state pack listing the lead's cards, and every write of done or
 cancelled going through ``end``. The downgrade's is in test_project_upgrade.py, the merge's in test_project_tidy_mix.py."""
@@ -17,7 +17,7 @@ from support.records import write_job, write_topic
 from test_project_ask import deploy_question, question_record
 from test_project_lead import CHAT, LEAD, ToolsCase
 
-from covey.app import project_end, project_lead
+from covey.app.project import project_end, project_lead
 from covey.cards import question_cards
 from covey.core import board_read, checkpoint, projects
 from covey.core.jobs import checkpoint_file, find_job_record
@@ -217,7 +217,7 @@ def ending_writes(tree) -> list:
 class OneEndTest(unittest.TestCase):
     def test_every_end_of_a_project_goes_through_project_end(self):
         """A new way to end a project that wrote the state itself would leave its lead's cards in 等你 again."""
-        allowed = {COVEY / "app" / "project_end.py", COVEY / "core" / "projects.py"}
+        allowed = {COVEY / "app" / "project" / "project_end.py", COVEY / "core" / "projects.py"}
         offenders = []
         for path in sorted(COVEY.rglob("*.py")):
             if path in allowed:

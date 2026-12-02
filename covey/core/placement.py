@@ -36,13 +36,13 @@ class Row:
     """Where each of a turn's words goes, for one layout and role."""
 
     # A reply to the owner's message at the top level (True) or in its thread (False); None: Traits.top_level
-    # (app/butler.py Butler.configure).
+    # (app/butler/butler.py Butler.configure).
     reply_top_level: bool | None
     answer: str  # The verified reply sent on its own, not on the task card (app/turn_delivery.py TurnDelivery.send).
-    # When the reply is the task card's body (app/butler_reply.py answers_in_place): ROUTES only when the turn opened
+    # When the reply is the task card's body (app/butler/butler_reply.py answers_in_place): ROUTES only when the turn opened
     # or handed on to topics; "" never (Traits.answers_in_place False).
     answer_on_card: str
-    conclusion: str  # A finished turn's relay (app/butler_relay.py after_turn); NONE none.
+    conclusion: str  # A finished turn's relay (app/butler/butler_relay.py after_turn); NONE none.
     stop: str  # A stopped or failed turn's relay; NONE none (the butler's card lists its supplements).
     question_copy: str  # A waiting turn's question cards copied to the top level (app/questions/question_display.py mirror).
     ask_block: bool  # A new top-level message carries the "你问" link to the message it answers.
@@ -64,7 +64,7 @@ class Row:
     # Its task card (the process card): THREAD in the turn's context's reply target (a quiet turn's once it has run
     # butler.CARD_AFTER seconds, app/cards.py Cards.reveal); NONE never, whatever started the turn, and every turn of
     # such a row is quiet (``quiet``): what reaches the owner is the answer, a report or a turn that did not end
-    # well, each a message of its own (``answer``, app/quiet_delivery.py).
+    # well, each a message of its own (``answer``, app/butler/quiet_delivery.py).
     task_card: str = THREAD
 
 
@@ -77,7 +77,7 @@ TABLE = {
                             stop=TOP, question_copy=TOP, ask_block=True, status_card=False, answer_head=True),
     # A project's lead (docs/architecture.md 专项): hidden, no thread of its own, quiet like the butler; its words
     # go to the top level only in a turn the owner started (a wake-up turn's are dropped unless it reported, phase 2's
-    # app/project_lead.py), nothing relayed, no question card copy (what the owner must answer comes by the question
+    # app/project/project_lead.py), nothing relayed, no question card copy (what the owner must answer comes by the question
     # card of the thread's turn), and no task card in any turn, the butler's project_send and the owner's own
     # message too (the owner, 2026-11-22: 负责人一律不往私聊顶层吐过程卡): its 专项卡 says what it does.
     (AREA, LEAD_ROLE): Row(reply_top_level=False, answer=TOP, answer_on_card=NONE, conclusion=NONE,

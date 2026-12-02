@@ -309,7 +309,7 @@ def trim(state_dir, project_id, limit=None, now=None) -> int:
 
 
 def delivery_words(ref) -> str:
-    """A delivery's line as ``turn_to_library`` wrote it (app/project_context.py: "提交 …；部署 …；验收 …"), each field cut
+    """A delivery's line as ``turn_to_library`` wrote it (app/project/project_context.py: "提交 …；部署 …；验收 …"), each field cut
     alone (core/checkpoint.py delivery_line); a line not of those fields as it is."""
     fields = {label: name for name, label in DELIVERY_LABELS}
     found = {}

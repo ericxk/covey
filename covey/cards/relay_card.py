@@ -1,8 +1,8 @@
-"""The card a topic turn's outcome takes back to the butler's top level (app/butler_relay.py, docs/butler.md
+"""The card a topic turn's outcome takes back to the butler's top level (app/butler/butler_relay.py, docs/butler.md
 结论回到顶层): ``relay_card``, pure, and what it shares with the question card's copy there
 (cards/question_cards.py mirror_card): a topic's reply as card Markdown, whole (``reply_body``, ``reply_shown``; both in
 cards/review.py, where the answer card in a topic's thread takes them too). ``merged_card``: 做完了 relays that came close together, as one card
-(app/relay_send.py send_merged). A 做完了 card ends with a grey line saying where a reply to it goes (``reply_hint``, T647 P1-A3):
+(app/butler/relay_send.py send_merged). A 做完了 card ends with a grey line saying where a reply to it goes (``reply_hint``, T647 P1-A3):
 to its topic, and on the merged card to the butler (MERGED_HINT). ``relay_pages``: a 做完了 reply too large for one card,
 over several (cards/pages.py)."""
 from __future__ import annotations
@@ -20,15 +20,15 @@ QUESTION_CHARS = 300
 SUMMARY_CHARS = 40
 REASON_CHARS = 200  # A stop's reason and next step (core/failure.py failure_view's title), before they are split.
 DONE, WAITING, STOPPED = "done", "waiting", "stopped"
-NOTE_ID = "relay_note"  # A 停住了 card's last line (``stop_note``), redrawn after a click on its buttons (app/relay_stops.py).
-HINT_ID = "relay_hint"  # A 做完了 card's last line (``reply_hint``): its T number stays plain (app/relay_send.py linked).
+NOTE_ID = "relay_note"  # A 停住了 card's last line (``stop_note``), redrawn after a click on its buttons (app/butler/relay_stops.py).
+HINT_ID = "relay_hint"  # A 做完了 card's last line (``reply_hint``): its T number stays plain (app/butler/relay_send.py linked).
 REPLY_HINT = "回复这张卡，就是接着跟 {} 说"
 MERGED_HINT = "回复这张卡是跟管家说；要接着跟某个话题说，点那一行进话题"
 
 
 def reply_hint(label="", words=""):
     """The grey line that ends a 做完了 relay (HINT_ID): a reply to it goes to its topic as a message in its thread would
-    (app/relay_send.py remember_sent), "回复这张卡，就是接着跟 T12 说"; ``words`` in place of that (MERGED_HINT)."""
+    (app/butler/relay_send.py remember_sent), "回复这张卡，就是接着跟 T12 说"; ``words`` in place of that (MERGED_HINT)."""
     said = words or REPLY_HINT.format(label or "这个话题")
     return md(grey(literal(said)), size="notation", element_id=HINT_ID)
 
@@ -48,7 +48,7 @@ def foot(inputs, outputs, *, change=None):
 
 
 def into(url, meta) -> str:
-    """Where a click on the relay's row goes, into its topic: ``url`` (app/relay_send.py topic_url), else the "你问"
+    """Where a click on the relay's row goes, into its topic: ``url`` (app/butler/relay_send.py topic_url), else the "你问"
     block's (``meta``, cards/ui.py split_ask): a topic's turn's block opens that topic's thread too, at the same card.
     '' without either."""
     return str(url or "") or str((meta or {}).get("url") or "")
@@ -74,7 +74,7 @@ def relay_card(label, outcome, *, text="", question="", reason="", inputs=None, 
     the answer card's tail takes them), WAITING (``question``) or STOPPED (``reason``, one line). A DONE reply is the
     card's body as it is, whole, no conclusion band over it (its first words are its conclusion). A STOPPED ``reason`` is
     core/failure.py failure_view's title: the reason bold under the row and, grey under it, the next step; its ``buttons``
-    go under them (app/relay_stops.py area: 检查并继续 and 看原因, redrawn in place once clicked: a shared card, ``update_multi``).
+    go under them (app/butler/relay_stops.py area: 检查并继续 and 看原因, redrawn in place once clicked: a shared card, ``update_multi``).
     ``ask``: the "你问" block (cards/answer_card.py ask_block; a relay at the top level quoting no card, threaded):
     who and what it did go to the speaker's row, the owner's words to one line under it that opens (``words_fold``).
     The row is the way into the topic (``into``: ``url``, which opens it at this turn's card, else the block's own
@@ -98,7 +98,7 @@ def relay_card(label, outcome, *, text="", question="", reason="", inputs=None, 
         line = shown_change if isinstance(shown_change, dict) and shown_change else None  # Its 改动 is a line of the foot.
         shown = drop_part_heading(body)  # Its first words say it: no "## 结论" row over them.
         # Whole (the owner, 2026-11-22: 不折叠，直接展示全文); its 这一轮中途的汇报 folded, closed by a click on its text too
-        # (app/fold_close.py: the Bridge keeps the card as sent, app/relay_send.py).
+        # (app/fold_close.py: the Bridge keeps the card as sent, app/butler/relay_send.py).
         reply = reply_shown(shown, closable=True) if shown.strip() else []
         ending = foot(inputs, outputs, change=line)
         # As the topic's answer card (cards/answer_card.py tail): a commit not found and the criteria not met out on the card,
@@ -111,7 +111,7 @@ def relay_card(label, outcome, *, text="", question="", reason="", inputs=None, 
             reply = reply_shown(shown, closable=True, rich=False)
             built = banded(card([row, *said, *reply, *tail], lead, update_multi=True, **style))
         # A long 改动 fold may take a card past its limit (as cards/review.py answer_card): the reply goes on
-        # several cards, its parts under the last or after them (``relay_pages``, app/relay_send.py send_once).
+        # several cards, its parts under the last or after them (``relay_pages``, app/butler/relay_send.py send_once).
         return (built if json_size(built) <= ANSWER_CARD_BYTES else None), rich_md.card_markdown(body)
     elif outcome == WAITING:
         words = " ".join(str(question or "").split())
@@ -133,7 +133,7 @@ def relay_card(label, outcome, *, text="", question="", reason="", inputs=None, 
     # what is asked bold under the row, what can be done next grey, as a stopped task's card says it (cards/recovery.py).
     said_line = md("\n".join([f"**{literal(headline)}**", *([grey(literal(line))] if line else [])]))
     shown = body and not (key == "waiting" and short)
-    acts = list(buttons or ()) if outcome == STOPPED else []  # Its next steps, under the reason (app/relay_stops.py).
+    acts = list(buttons or ()) if outcome == STOPPED else []  # Its next steps, under the reason (app/butler/relay_stops.py).
     elements = [row, *said, said_line] + ([md(body)] if shown else []) + acts + [
         stop_note(label) if outcome == STOPPED else note(tail)]
     markdown = "\n\n".join(part for part in (first, body, tail) if part)
@@ -150,14 +150,14 @@ def files_words(count) -> str:
 
 
 def merged_card(items, avatar="", more=()):
-    """(card, text): 做完了 relays that came close together (app/relay_send.py send_merged) as one card, the Markdown when
+    """(card, text): 做完了 relays that came close together (app/butler/relay_send.py send_merged) as one card, the Markdown when
     the card is refused. ``items``: each relay's {label (T41), title, lead (its reply's first line), url (that opens
     its topic, when known), files (how many 产物, when any)}, in the order they came. The speaker's row (``avatar``, a
     picture when given) says how many (有结果 tag); one block each, the topic's T number as its badge (cards/ui.py
     topic_badge), its title bold and its lead grey beside it with its 产物 counted, the whole block opening ``url``; then
     MERGED_HINT: a reply to this card is the butler's, as it holds several topics (a relay with something the owner must
-    see never comes here: app/butler_relay.py relay). ``more``: the relays after them, too many for one card
-    (app/relay_send.py take), their T numbers on one grey line under the blocks (MERGED_MORE); counted in the row and
+    see never comes here: app/butler/butler_relay.py relay). ``more``: the relays after them, too many for one card
+    (app/butler/relay_send.py take), their T numbers on one grey line under the blocks (MERGED_MORE); counted in the row and
     listed in the Markdown all the same."""
     shown, items = len(items), [*items, *more]
     count = len(items)
@@ -189,7 +189,7 @@ def merged_card(items, avatar="", more=()):
 
 def relay_pages(label, *, text="", ask=None, url="", avatar="", link=None, finish=None, **facts):
     """A 做完了 relay too large for one card (``relay_card`` gave none, or its card grew past a card's room once its T
-    numbers became links, app/relay_send.py) over as many cards as it takes (cards/pages.py Paged): each opens with the
+    numbers became links, app/butler/relay_send.py) over as many cards as it takes (cards/pages.py Paged): each opens with the
     relay's row (its T number's badge, its title, 有结果, the way into the topic) with "1/3" in it, the owner's words
     that open under the first, the reply cut where it fits, and under the last what ``relay_card`` puts under a reply
     (产物, 改动, 输入/输出…), else, when the last cannot hold it too, ``alone``: the caller sends it on a card of its own.

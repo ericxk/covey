@@ -8,7 +8,7 @@ from unittest import mock
 from pathlib import Path
 
 from covey.app import topic_links
-from covey.app.relay_send import linked
+from covey.app.butler.relay_send import linked
 from covey.core import butler
 from covey.core.jobs import upsert_job_record
 

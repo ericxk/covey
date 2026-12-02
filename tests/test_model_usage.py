@@ -1,4 +1,4 @@
-"""The model selects in use order (app/model_usage.py): a chat's recent launches and switches put its last
+"""The model selects in use order (app/launch/model_usage.py): a chat's recent launches and switches put its last
 used model first and its most used next, and give each model the budget it usually runs on."""
 import json
 import os
@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from covey.app import model_usage
-from covey.app.model_usage import (WINDOW_DAYS, ensure, last_selection, ranked, recent, record, usage_path,
+from covey.app.launch import model_usage
+from covey.app.launch.model_usage import (WINDOW_DAYS, ensure, last_selection, ranked, recent, record, usage_path,
                                             usual_effort)
 from covey.core.defaults import DEFAULT_WORK_MODE
 from covey.core.state import write_json

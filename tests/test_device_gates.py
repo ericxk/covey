@@ -30,7 +30,8 @@ from support.fake_lark import MemoryTransport, install_card_transport
 from support.world import build_claude_app, harness_app
 from support.worker_seams import leave_out_side_work
 
-from covey.app import compact_runner, idle_compaction, turn_delivery, worker
+from covey.app import turn_delivery, worker
+from covey.app.butler import compact_runner, idle_compaction
 from covey.app.nodes import device_files
 from covey.backends.claude import compaction as claude_compaction
 from covey.backends.claude import runtime as claude_runtime
@@ -80,7 +81,7 @@ class Capabilities(unittest.TestCase):
 
     def test_the_local_twin_still_has_them(self):
         claude = backend_capabilities(ClaudeBackend(), self.ctx())
-        self.assertTrue(all(getattr(claude, name) for name in REMOVED - {"ask_once"}))  # Its one-shot is app/track_judge.py's.
+        self.assertTrue(all(getattr(claude, name) for name in REMOVED - {"ask_once"}))  # Its one-shot is app/butler/track_judge.py's.
         codex = backend_capabilities(CodexBackend(), self.ctx())
         self.assertTrue(codex.native_fork and codex.session_files and codex.ask_once)
         self.assertEqual(backend_capabilities(ClaudeBackend(), self.ctx(device="")), claude)  # "" is this machine.

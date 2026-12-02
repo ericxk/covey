@@ -1,4 +1,4 @@
-"""A handoff summary from a Codex thread the topic is leaving (🔁 换配置, app/switch_handoff.py), as
+"""A handoff summary from a Codex thread the topic is leaving (🔁 换配置, app/launch/switch_handoff.py), as
 backends/claude/handoff.py writes Claude Code's.
 
 The first run after a switch asks the old model, on an ephemeral fork of its thread (``thread/fork`` with

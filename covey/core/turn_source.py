@@ -46,14 +46,14 @@ REPLY = "collab_reply"  # 协作答复续接: the integrator's turn that goes on
 HANDOVER = "handover"  # A butler turn for an owner's request a topic could not do (开专项, 停别的话题, 收进专项).
 RELAY = "relay"  # 管家转交: the butler hands the owner's request on to a topic (topic_start/send/fork, project_send).
 LEAD = "lead"  # 负责人派活: a project's lead hands work to one of its topics.
-WAKE = "wake"  # 叫醒负责人: the Bridge wakes a project's lead (app/project_loop.py).
+WAKE = "wake"  # 叫醒负责人: the Bridge wakes a project's lead (app/project/project_loop.py).
 ANSWER = "answer"  # 主人作答续接: the continuation of the owner's own answer (or of the butler's, carrying his message).
 ANSWER_FOR = "answer_for"  # 负责人替答续接: the continuation of an answer a lead gave for him (project_answer).
 SCHEDULE = "schedule"  # 周期任务: the Bridge starts a turn of the butler or a topic at a time the owner set (app/schedules.py).
 MALFORMED = "?"  # A field that is not an object, or whose kind is not a string.
 KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE})
 # The kinds this release runs, LEGACY aside. A package that runs another adds it here: ``handover`` since 话题转交管家
-# (app/butler_asks.py) queues such a turn of the butler's; the two of 协作 since app/collab/collab_flow.py queues them (with the
+# (app/butler/butler_asks.py) queues such a turn of the butler's; the two of 协作 since app/collab/collab_flow.py queues them (with the
 # switch, on a Harness that declares NEEDS: its consumers ask ``behavior``). The five of the hands-on and continuations run
 # from W1-0, before any release stamps them (readers first: a rollback to this release still runs what the next one stamped).
 # ``schedule`` since 周期任务 (app/schedules.py) queues such turns; a release before it does not run one (it never takes
@@ -76,7 +76,7 @@ ORIGIN_KEYS = ("message_id", "question")  # What an origin may point at; ``topic
 VIA = "via"  # The field's optional top-level key: what the words came in through (one of VIAS).
 VIAS = frozenset({"butler", "lead", "web", "card", "message"})
 # The message ids of the owner's own words the Bridge took in, read of a LEGACY job (``level``): Feishu's, the web page's
-# (core/web_sync.py PREFIX; app/butler_asks.py DIRECT says the same).
+# (core/web_sync.py PREFIX; app/butler/butler_asks.py DIRECT says the same).
 DIRECT = ("om_", "web-")
 
 NOT_RUN = "这一轮的来源（{kind}）这个版本不执行，没有按主人的消息跑"
@@ -98,7 +98,7 @@ class Behavior:
     own_delivery: bool
     owner_send: bool  # Its checkpoint's send_as_owner drafts are offered (the owner confirms each on its card).
     # An owner's message at the butler's top level that does not quote it may join it, as a 补充 or into its request while it
-    # is queued (app/butler.py supplement, core/track_route.py LiveJob.joins): a turn on his own words there. False for a
+    # is queued (app/butler/butler.py supplement, core/track_route.py LiveJob.joins): a turn on his own words there. False for a
     # turn the Bridge started (a handover, a wake-up, an answer a lead gave, a 协作 turn): his next message, sent while it
     # runs or waits to start, is a request of its own unless it quotes that turn's message or card (T957: the owner's
     # unrelated message, sent as the turn of "↪ T818 转给管家" was queued, went into it).

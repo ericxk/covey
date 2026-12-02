@@ -117,13 +117,13 @@ def plan(ctx, job_id, status, reply, text, *, key, file, top, tail, head, bare, 
 
 
 def linked(ctx, chat_id, built):
-    """``built`` with each T number in its Markdown a link to that topic (app/relay_send.py linked, app/topic_links.py:
+    """``built`` with each T number in its Markdown a link to that topic (app/butler/relay_send.py linked, app/topic_links.py:
     the owner taps "T44" to open it), its own topic's left plain; as it was when no link can be told (the owner,
     2026-11-22: 说话提到 T638 的时候能直接点进去). Never raises; it reads messages, never under a record's lock."""
     if not isinstance(built, dict) or not chat_id:
         return built
     try:
-        from covey.app.relay_send import linked as link_card
+        from covey.app.butler.relay_send import linked as link_card
 
         own = str(getattr(ctx, "topic_id", "") or "")
         return link_card(ctx.state_dir, chat_id, built, "", profile=getattr(ctx, "profile", None), skip=(own,) if own else ())[0]
@@ -137,7 +137,7 @@ def link_text(ctx, chat_id, text):
     if not chat_id:
         return text
     try:
-        from covey.app.relay_send import linked as link_card
+        from covey.app.butler.relay_send import linked as link_card
 
         own = str(getattr(ctx, "topic_id", "") or "")
         return link_card(ctx.state_dir, chat_id, None, text, profile=getattr(ctx, "profile", None), skip=(own,) if own else ())[1]

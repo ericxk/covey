@@ -13,7 +13,7 @@
   ``title``: the short name the web page calls the item by (docs/web.md 专项条目), kept to TITLE characters; a new item the
   lead's tool writes must have one (``apply``'s ``titled``), SHORT characters at most (a longer one is taken, and the tool
   says to cut it: ``long_titles``); an item from before without one reads as before, and the pack marks it for the lead to
-  give it one (app/project_lead.py checklist_block, ``untitled``). Optional, for the owner's 简报 and 进度表: ``waiting_on`` ``owner`` when the next step is the owner's
+  give it one (app/project/project_lead.py checklist_block, ``untitled``). Optional, for the owner's 简报 and 进度表: ``waiting_on`` ``owner`` when the next step is the owner's
   ('' when the lead says it is not, writing ``none`` or ''; None when it never said: the gap's words are read then, ``owners``); ``done_at``, written
   by ``apply`` when the item turns done and cleared when it turns back (0 for one done before it was kept); ``topics``, the
   other topics (TOPICS at most) that took part in it beside ``topic`` (``topics_of`` is all of them); ``waiting_since``, written
@@ -21,7 +21,7 @@
   it (the web page's 已等多久 counts from it), cleared once it is not. A record from before has none of them and reads as
   before.
 - The record keeps them in ``checklist``: {items, closed, next, at, job}. ``closed`` is the 协作 gaps the lead dealt with
-  (gap id -> {how, at, job}). Only the lead's tool writes it (app/project_tools.py project_checklist), under the record's
+  (gap id -> {how, at, job}). Only the lead's tool writes it (app/project/project_tools.py project_checklist), under the record's
   lock (core/projects.py update), and ``apply`` is that change: it checks everything before it edits, so a refusal writes
   nothing.
 - A gap is a ``collab_gap`` receipt of the project's inbox (core/collab.py RECEIPT_GAP: what an integrator's continuation
@@ -66,7 +66,7 @@ GAP_ID = re.compile(r"g[0-9a-f]{6}")
 GAP_KIND = collab.RECEIPT_GAP
 # The owner's word an item turned ``dropped`` names in its ``evidence`` (W2-C): his message in the project (msg:<id>, the
 # pack's 主人在专项里说过的话) or a question he answered himself (ask:<token>, the line the Bridge puts after his answer; the
-# pause card's 收尾 too, app/project_loop.py pause_receipt). The lead's tool checks each (app/project_tools.py dropped_bases).
+# pause card's 收尾 too, app/project/project_loop.py pause_receipt). The lead's tool checks each (app/project/project_tools.py dropped_bases).
 BASIS = re.compile(r"(?<![0-9A-Za-z_])((?:msg|ask):[0-9A-Za-z_\-]{4,128})")
 NO_BASIS = ("{item} 标 dropped 要带主人的依据：evidence 写 msg:<消息 id>（主人在专项里说的话，状态包“主人在专项里说过的话”里的）"
             "或 ask:<问题 token>（主人本人答过的题，Bridge 写在他的回答后面）；没有依据就用 project_ask 问主人哪些不做了，不要自己定")
@@ -122,7 +122,7 @@ PAUSE_REF = "ask:pause-"  # + when the pause was put to the owner: his 收尾 on
 
 def pause_ref(ask) -> str:
     """The ref (``ask:pause-<n>``, ``BASIS``) of the owner's choice on the pause card ``ask`` (the record's ``pause_ask``,
-    app/project_loop.py): what the 收尾 receipt names as the ground of the drops it asks for; '' for none."""
+    app/project/project_loop.py): what the 收尾 receipt names as the ground of the drops it asks for; '' for none."""
     at = ask.get("at") if isinstance(ask, dict) else None
     return f"{PAUSE_REF}{int(at)}" if isinstance(at, (int, float)) and not isinstance(at, bool) and at > 0 else ""
 
@@ -274,9 +274,9 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
     topic id or ''), ``close`` the gaps dealt with ({gap, how}; ``receipts`` the inbox, to know the open ones). Everything is
     checked first: ValueError says what does not fit and nothing is changed. The ids of the items added or changed and of the
     gaps closed, in order. ``bases``: the owner's words the Bridge found to be his (``BASIS`` refs; the lead's tool always
-    gives them, app/project_tools.py): an item that turns ``dropped`` now must name one of them in its ``evidence``
+    gives them, app/project/project_tools.py): an item that turns ``dropped`` now must name one of them in its ``evidence``
     (``NO_BASIS``); None checks none (the record's own tests). ``titled``: a new item must have a short ``title`` (the lead's
-    tool always asks it, app/project_tools.py; False asks none, the record's own tests); its length is not refused
+    tool always asks it, app/project/project_tools.py; False asks none, the record's own tests); its length is not refused
     (``long_titles``: the tool asks to cut one past SHORT), so a lead is not turned back again and again over it."""
     stamp = time.time() if now is None else now
     current = items(record)

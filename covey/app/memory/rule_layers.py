@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from covey.app import home_turn
 from covey.app.memory import memory_turn
-from covey.app.project_lead import lead_rules
+from covey.app.project.project_lead import lead_rules
 from covey.app.prompts import butler_rules, constraints, memory_rules_block
 from covey.core import memory, role_rules, topic_first
 from covey.core.checkpoint import LEAD_RULE, checkpoint_rules
@@ -35,7 +35,7 @@ def _chars(make) -> int | None:
 
 def defaults(state_dir) -> dict:
     """{role: its own rules as the release has them, without the owner's addition}: the butler's as Claude Code asks
-    (app/prompts.py ``butler_rules``), a lead's in the default style (app/project_lead.py ``lead_rules``)."""
+    (app/prompts.py ``butler_rules``), a lead's in the default style (app/project/project_lead.py ``lead_rules``)."""
     out = {}
     for role, make in (("butler", butler_rules),
                        ("lead", lambda: lead_rules(None, noted=memory_turn.learner_reads(SimpleNamespace(state_dir=state_dir))))):

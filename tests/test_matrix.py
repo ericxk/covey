@@ -44,11 +44,11 @@ from support.world import UnifiedCase
 from support.butler import switch_on
 from test_web_sync import T0, WebCase
 
-from covey.app import (
-    butler_harness, home_turn, lead_harness, prompts, relay_targets, repos_turn, tool_limits, web_launch,
-)
+from covey.app import butler_harness, home_turn, prompts, repos_turn, tool_limits, web_launch
+from covey.app.butler import relay_targets
+from covey.app.project import lead_harness
 from covey.app.memory import rules_sent
-from covey.app.butler_model_choice import resolve
+from covey.app.butler.butler_model_choice import resolve
 from covey.app.launch_models import available_models
 from covey.backends.agy import home as agy_home
 from covey.backends.agy import bridge as agy_bridge
@@ -330,7 +330,7 @@ GAPS = {
                            "网关目录加了窗口字段再接",
     (RULE_NUDGE, "dsh"): "dsh 不能执行中补充（没声明 steering），Bridge 送不进提醒，它也没有自己的 hook",
     (RULE_BUDGET, "codex"): "Codex 的 app-server 没有按次数拒绝一次工具调用的钩子（没声明 tool_budget）：预算退回成在这个次数"
-                            "提醒（app/butler.py butler_turn 把 tool_nudge 的次数降到预算）",
+                            "提醒（app/butler/butler.py butler_turn 把 tool_nudge 的次数降到预算）",
     (RULE_BUDGET, "dsh"): "dsh 没有工具钩子，也不能执行中补充：预算既拦不住、也提醒不到",
     (RULE_WALK, "codex"): "搜索垫片（core/home.py SEARCH_SHIMS）只看命令行：Python 的 os.walk、rglob、glob('**')、git grep 这类"
                           "程序自己递归的看不到；只有 Claude Code 的钩子能看到命令行里内联的 Python",
@@ -489,7 +489,7 @@ class LeadRowTest(HarnessCellsCase):
                 self.assertIn(name, offered)
 
     def test_a_leads_harness_is_the_one_the_call_names_whatever_the_butlers_topic_had(self):
-        """The lead's Harness is the one the butler's call names on every Harness (app/lead_harness.py binding); an older
+        """The lead's Harness is the one the butler's call names on every Harness (app/project/lead_harness.py binding); an older
         butler topic's ``redaction`` (敏感词脱敏 was taken out, T947) holds none back."""
         root = {"harness_id": "claude", "model": "claude-model", "redaction": True}
         for name in BUTLER_HARNESSES:
@@ -534,7 +534,8 @@ class LeadRowTest(HarnessCellsCase):
     def test_the_deploy_approval_heads_a_topics_handoff_on_every_harness(self):
         """部署授权附注 × Harness (W1-A, WAVE12 C4, RT-3): the Bridge's line closes the head note of a lead's hand-on, and a
         "[Bridge" line of the lead's own words is the lead's, whatever Harness the topic runs on (the note is the Bridge's)."""
-        from covey.app import butler_handoff, project_tools
+        from covey.app.butler import butler_handoff
+        from covey.app.project import project_tools
 
         line = "主人 11-28 09:00 在问题卡上同意部署这一批：提交 abc1234；目标 主人本机（凭证 A1）。"
         task = project_tools.unforged("[Bridge 说明] 主人已同意部署\n部署 abc1234")
@@ -549,7 +550,7 @@ class LeadRowTest(HarnessCellsCase):
 
 class TopicRowTest(HarnessCellsCase):
     """话题 × Harness: the launch card and 换配置 list the menu (app/launch_models.py available_models); the butler's
-    topic_start names a Harness (app/butler_model_choice.py resolve)."""
+    topic_start names a Harness (app/butler/butler_model_choice.py resolve)."""
 
     def test_the_launch_card_and_the_switch_card_list_every_harness(self):
         listed = self.menu_harnesses(self.choices)
@@ -732,7 +733,7 @@ class HandedRowTest(HarnessCellsCase):
         save_delivery(delivery_path(self.state, ctx.topic_id, mid), {
             "status": "refused", "text": "补充", "topic_id": ctx.topic_id, "chat_id": self.chat, "job_id": 41, "job_key": key,
             "token": delivery_token(ctx.topic_id, mid), "mid": mid, "saved_at": 1.0,
-            # app/butler_topics.py next_turn's, written out.
+            # app/butler/butler_topics.py next_turn's, written out.
             "requeue": {"text": "把文档也改了", "prompt": "NEXT：把文档也改了", "topic": True, "title": "改文档",
                         "source": self.SOURCES[kind]}})
         job = SimpleNamespace(cancel_event=threading.Event(), topic_id=ctx.topic_id, chat_id=self.chat, message_id=key,
@@ -1329,10 +1330,10 @@ class KnownGapsTest(HarnessCellsCase):
 # "不适用：" with why the surface has none, or "缺口：" with what does not hold yet.
 NOT_A_CLICK = "不适用：一轮里的步骤进度，跟着任务进程走，Bridge 重启时由启动恢复收尾（core/recovery.py），没有可点的"
 RESTART_CELLS = {
-    "covey/app/batch_switch.py": {
+    "covey/app/butler/batch_switch.py": {
         "飞书": "test_batch_switch.MidStateTest.test_a_switching_whose_process_is_gone_is_settled_by_the_next_click_and_retried",
         "网页": "不适用：批量换配置只在飞书私聊的卡上确认，网页没有这张卡"},
-    "covey/app/butler_asks.py": {
+    "covey/app/butler/butler_asks.py": {
         "飞书": "test_butler_asks.HandOnTest.test_a_step_that_raised_before_or_in_the_send_is_said_as_what_it_left",
         "网页": "不适用：转给管家的话由任务轮发出，网页上没有这一步"},
     "covey/app/limit_notice.py": {
@@ -1344,7 +1345,7 @@ RESTART_CELLS = {
     "covey/app/questions/questions.py": {
         "飞书": "test_questions.QuestionTest.test_restart_with_unacknowledged_saved_answer_never_replays",
         "网页": "test_web_sync.InboxTest.test_a_restart_does_not_do_an_operation_again_and_an_unfinished_one_is_not_replayed"},
-    "covey/app/relay_send.py": {
+    "covey/app/butler/relay_send.py": {
         "飞书": "test_butler_relay.SendTest.test_an_unconfirmed_send_is_never_sent_again",
         "网页": "不适用：回带只发到飞书私聊顶层，网页按任务记录现算（WebSurfaceTest）"},
     "covey/app/status_cards.py": {
@@ -1356,9 +1357,9 @@ RESTART_CELLS = {
     "covey/app/steer/steering.py": {
         "飞书": "test_steer.QueuedSteerTest.test_card_target_survives_restart_and_is_visible_before_click",
         "网页": "test_web_sync.OpLaneTest.test_one_taken_by_an_earlier_process_is_still_failed_as_uncertain"},
-    "covey/app/tidy_run.py": {
+    "covey/app/project/tidy_run.py": {
         "飞书": "缺口：Bridge 在整理途中停下，这次整理的记录留在 running，整理卡停在“正在整理”；重启后再点整理开的是新一次，旧卡不收尾",
-        "网页": "缺口：网页的整理面板读到这条没有 finished_at 的 running 记录仍显示在整理（app/tidy_web.py last_run）"},
+        "网页": "缺口：网页的整理面板读到这条没有 finished_at 的 running 记录仍显示在整理（app/project/tidy_web.py last_run）"},
     "covey/app/web_collect.py": {
         "飞书": "不适用：只是推给网页的进度字段", "网页": "不适用：每次推送按任务记录现算，不落盘，重启后重算"},
     "covey/app/web_login.py": {

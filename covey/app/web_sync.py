@@ -200,7 +200,7 @@ class AckBundle:
 
 
 class WebSync:
-    """The feature object (``threads()``). ``runtime``: app/runtime.py Runtime; ``env``: app/butler_env.py ButlerEnv; ``hear``: app/unified.py
+    """The feature object (``threads()``). ``runtime``: app/runtime.py Runtime; ``env``: app/butler/butler_env.py ButlerEnv; ``hear``: app/unified.py
     web_message, how the owner's words to the butler get in (None: none can); ``login``: app/web_login.py WebLogin, which the ``login`` operation hands its card to (None: it is ``failed``)."""
     name = "web-sync"
 
@@ -1268,7 +1268,7 @@ class WebSync:
         return 1
 
     def push_tidy(self, now, full=False) -> int:
-        """The ``settings`` item ``tidy`` (整理专项's suggestions, app/project_tidy.py web_view, data contract v16), posted on its own: when
+        """The ``settings`` item ``tidy`` (整理专项's suggestions, app/project/project_tidy.py web_view, data contract v16), posted on its own: when
         the runs or the proposals changed (a stat of two folders, from the pass thread each step), on a full pass, and from the inbox
         thread after the page decided a suggestion. A page older than v16 refuses the key: that is logged (the first time, then every
         tenth) and tried again only on the next full pass or change, and never holds up the settings, which go in a request of their

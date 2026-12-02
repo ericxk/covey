@@ -1,5 +1,5 @@
 """The small model's questions where no Claude Code is enabled (T664): one question to a Harness's own CLI and nothing else
-(core/one_shot.py, backends/codex/judge.py, backends/agy/judge.py, core/agy_home.py), and where app/track_judge.py puts
+(core/one_shot.py, backends/codex/judge.py, backends/agy/judge.py, core/agy_home.py), and where app/butler/track_judge.py puts
 each question (``tools``, ``ask``, ``judge``): the gateway when it is set, Claude Code while it is enabled, else Codex, else
 Antigravity. Fake CLIs stand in for codex and agy; nothing here reaches a model."""
 from __future__ import annotations
@@ -17,7 +17,8 @@ from unittest import mock
 from support import exec_tempdir
 from support.assist import topics_with
 
-from covey.app import assist, track_judge
+from covey.app import assist
+from covey.app.butler import track_judge
 from covey.backends.agy import accounts as agy_accounts
 from covey.backends.agy import judge as agy_judge
 from covey.backends.agy.bridge import READ_ONLY_SETTINGS, AntigravityBackend, error_code
@@ -602,12 +603,12 @@ class CapabilityTest(unittest.TestCase):
 
 
 def pick(app):
-    """(backend, context) of ``app``: what app/assist.py hands app/track_judge.py."""
+    """(backend, context) of ``app``: what app/assist.py hands app/butler/track_judge.py."""
     return app.harness.backend, app.harness.context
 
 
 class RoutingTest(unittest.TestCase):
-    """app/track_judge.py: where a question goes and how its answer comes back."""
+    """app/butler/track_judge.py: where a question goes and how its answer comes back."""
 
     @staticmethod
     def app(name, *, ask_once=False, answer='{"route":"merge","target":1,"confidence":0.9}'):

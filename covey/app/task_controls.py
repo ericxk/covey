@@ -33,7 +33,8 @@ from covey.core.saved_results import has_saved_reply, load_authorized_reply
 from covey.core.locks import LOCK, topic_lock
 from covey.core.statuses import OPEN_QUESTIONS
 from covey.core.store import directory_store
-from covey.app import auto_retry, butler_reactions, relay_stops, subagent_recovery
+from covey.app import auto_retry, butler_reactions, subagent_recovery
+from covey.app.butler import relay_stops
 from covey.app.recovery_cards import paint_answered, recovery_card
 from covey.app.task_card import card_failure_notice
 from covey.app.redelivery import Redelivery
@@ -110,7 +111,7 @@ def left_stopped(state_dir, record) -> bool:
     """Whether ``record``'s turn was left interrupted with nothing to go on by itself: no automatic retry pending, queued
     or that a restart would plan (app/auto_retry.py pending, plan_restart), no 检查并继续 already queued (``retried_by``),
     no saved reply the outbox still sends, and no question of it still open (its form waits for the owner). The end
-    app/butler_relay.py settle_missing relays as 停住了."""
+    app/butler/butler_relay.py settle_missing relays as 停住了."""
     if not record or record.get("status") != "interrupted" or record.get("retried_by"):
         return False
     if auto_retry.pending(record) or record.get("auto_retry_state") == "submitting" or auto_retry.plan_restart(record):
@@ -257,9 +258,9 @@ class TaskControls(Redelivery):
     def relay_unfinished(self, ctx, key):
         """After ``report_unfinished`` of job ``key`` (a runner's end, app/detached.py finish_detached; the Bridge's
         start, app/app.py notify_stale_jobs): a turn the butler handed on, left interrupted with nothing to go on by
-        itself (app/butler_relay.py left_stopped), has its 停住了 at the top level, which its task runner never sent;
+        itself (app/butler/butler_relay.py left_stopped), has its 停住了 at the top level, which its task runner never sent;
         the state of that relay, None for none. Never raises."""
-        from covey.app import butler_relay
+        from covey.app.butler import butler_relay
 
         try:
             record = find_job_record(ctx.state_dir, key)
@@ -272,8 +273,8 @@ class TaskControls(Redelivery):
 
     def settle_relay(self, ctx, record, outcome, text=""):
         """``record``'s end at the top level for a turn the butler handed on, which its task runner's own relay never
-        reached (app/butler_relay.py settle_missing: sent once, never raises); the relay's state, None for none."""
-        from covey.app import butler_relay
+        reached (app/butler/butler_relay.py settle_missing: sent once, never raises); the relay's state, None for none."""
+        from covey.app.butler import butler_relay
 
         return butler_relay.settle_missing(ctx.state_dir, record, outcome,
                                            send=butler_relay.messenger_send(self.messenger, ctx.profile, self.voice),
@@ -283,7 +284,7 @@ class TaskControls(Redelivery):
         """A redelivery (app/redelivery.py) just got job ``key``'s result to its topic: its 做完了 (``text``, the reply
         sent), 等你 or 停住了 at the top level (``settle_relay``), as its task runner would have sent it had the first
         send gone."""
-        from covey.app import butler_relay
+        from covey.app.butler import butler_relay
 
         try:
             record = find_job_record(ctx.state_dir, key) or {}
@@ -295,14 +296,14 @@ class TaskControls(Redelivery):
 
     def take_left_relay(self, ctx, job):
         """A 做完了 relay ``job``'s task runner left waiting for others of its chat when it exited: sent now
-        (app/butler_relay.py take_left). Never raises."""
-        from covey.app import butler_relay
+        (app/butler/butler_relay.py take_left). Never raises."""
+        from covey.app.butler import butler_relay
 
         return butler_relay.take_left(ctx.state_dir, job, send=butler_relay.messenger_send(self.messenger, ctx.profile, self.voice),
                                       profile=ctx.profile, log=self.runtime.log)
 
     def task_action(self, ctx, event):
-        """检查并继续 and 停止自动重试 on a task's card; 检查并继续 on a stopped relay at the top level (app/relay_stops.py RELAY) is
+        """检查并继续 and 停止自动重试 on a task's card; 检查并继续 on a stopped relay at the top level (app/butler/relay_stops.py RELAY) is
         the same retry, its relay's card then redrawn in place instead of a reply in the topic's thread."""
         raw = action_value(event)
         if not ctx.topic_id or raw.get("topic_id") != ctx.topic_id:
@@ -429,23 +430,23 @@ class TaskControls(Redelivery):
         return True
 
     def project_stop(self, ctx, event):
-        """⏹ 停止专项 on a 专项卡 (cards/project_card.py): see app/project_clicks.py stop_project."""
-        from covey.app import project_clicks
+        """⏹ 停止专项 on a 专项卡 (cards/project_card.py): see app/project/project_clicks.py stop_project."""
+        from covey.app.project import project_clicks
         return project_clicks.stop_project(self, ctx, event)
 
     def project_ask(self, ctx, event):
-        """继续, 收尾 or 停 on the card a guard's pause sent (COVEY_PROJECT_ASK=1): see app/project_clicks.py ask_choice."""
-        from covey.app import project_clicks
+        """继续, 收尾 or 停 on the card a guard's pause sent (COVEY_PROJECT_ASK=1): see app/project/project_clicks.py ask_choice."""
+        from covey.app.project import project_clicks
         return project_clicks.ask_choice(self, ctx, event)
 
     def project_downgrade(self, ctx, event):
-        """不要专项 on a 专项卡: P2-3's (app/project_clicks.py downgrade); says so while it is not wired."""
-        from covey.app import project_clicks
+        """不要专项 on a 专项卡: P2-3's (app/project/project_clicks.py downgrade); says so while it is not wired."""
+        from covey.app.project import project_clicks
         return project_clicks.downgrade_project(self, ctx, event)
 
     def project_lib_del(self, ctx, event):
         """删 on a row of a 专项卡's 资料库."""
-        from covey.app import project_clicks
+        from covey.app.project import project_clicks
         return project_clicks.delete_library(self, ctx, event)
 
     def memory_wrong(self, ctx, event):
@@ -462,7 +463,7 @@ class TaskControls(Redelivery):
         others: int = 0,
     ) -> bool:
         """The stop of a task by its card or a stop word. ``others``: how many other tracks of the butler are still
-        going (多路并行, app/butler_tracks.py), said at the end of the text reply; 0 says nothing of it. An action ``by``
+        going (多路并行, app/butler/butler_tracks.py), said at the end of the text reply; 0 says nothing of it. An action ``by``
         RECALLED is the owner's recall of the task's message (app/steer/source_watch.py): the card says so, and no text reply
         goes out (it would quote a message that is gone)."""
         also = f"还有 {others} 件事在做。" if others > 0 else ""

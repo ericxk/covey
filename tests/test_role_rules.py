@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from covey.app import butler as butler_app
-from covey.app import project_lead
+from covey.app.butler import butler as butler_app
+from covey.app.project import project_lead
 from covey.app.prompts import butler_rules
 from covey.core import role_rules
 

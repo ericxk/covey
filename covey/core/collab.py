@@ -203,7 +203,7 @@ FORKED, RECORD, TOPIC_TURN, TRAIL = "fork", "record", "topic", "trail"
 EVIDENCE_WORDS = {FORKED: "原会话分叉", RECORD: "话题记录（无原会话）", TOPIC_TURN: "它自己话题里的一轮",
                   TRAIL: "话题记录和原会话轨迹（只读读出）"}
 
-# 交回 (app/collab/collab_flow.py hand_back): a topic handed the butler something with ``back`` (app/butler_asks.py: another topic
+# 交回 (app/collab/collab_flow.py hand_back): a topic handed the butler something with ``back`` (app/butler/butler_asks.py: another topic
 # opened for a second look on another model, or work handed to a topic that is there), and the topic the butler opened or
 # handed it to answers in a turn of its own, in its own thread and on its own card: no channel, no fork, its own delivery.
 # Such an ask's ``mode`` is TOPIC_ASK (an ask without one runs in a channel, as before). The collaboration's id takes HAND_BACK

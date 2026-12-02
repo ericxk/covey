@@ -1,4 +1,4 @@
-"""多路并行's reactions on the owner's message (app/butler_reactions.py, app/butler_tracks.py ``Tracks.noted``): 排队中
+"""多路并行's reactions on the owner's message (app/butler_reactions.py, app/butler/butler_tracks.py ``Tracks.noted``): 排队中
 (OneSecond) on a message that queues behind a track, taken off and OnIt put on when its turn starts; 并进 (THUMBSUP) on a
 message that joined a task, off again when the owner quotes it with 单独答; the stop's reply says how many tracks are
 still going. Each is a Feishu call outside any lock, a failure only a log line, and with the switch off none is made."""
@@ -12,7 +12,8 @@ from unittest import mock
 from support.butler import switch_on
 from support.world import UnifiedCase
 from test_butler_tracks_runtime import CHAT, LONG, TracksCase
-from covey.app import butler_reactions, track_judge
+from covey.app import butler_reactions
+from covey.app.butler import track_judge
 from covey.core import butler_tracks
 from covey.core.locks import LOCK
 

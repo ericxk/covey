@@ -499,7 +499,7 @@ def cut(text, limit, *, beyond=False, strip=False):
 
 
 def kept_lines(text) -> str:
-    """``text`` with its lines kept, for words shown as Markdown (a lead's note, app/project_tools.py text_of ``lines``): each
+    """``text`` with its lines kept, for words shown as Markdown (a lead's note, app/project/project_tools.py text_of ``lines``): each
     line's indent past the one all lines share kept (a nested list item's), tabs as two spaces, its other whitespace runs one
     space, nothing at its end; the first line's indent dropped; runs of blank lines one, none at either end. Where one
     line is shown, ``cut`` (or ``" ".join(text.split())``) puts it on one line again."""
@@ -517,13 +517,13 @@ def kept_lines(text) -> str:
 
 # What zi_count counts as nothing: control characters (line breaks), combining marks, format characters (ZWJ, VS16).
 _UNCOUNTED = frozenset({"Cc", "Mn", "Me", "Cf"})
-# zi_count in words, for the tools that hold a text to it (core/butler_tool_specs.py project_note, app/project_tools.py).
+# zi_count in words, for the tools that hold a text to it (core/butler_tool_specs.py project_note, app/project/project_tools.py).
 ZI_RULE = "汉字和中文标点算 1 字，字母数字等半角字符 2 个算 1 字"
 
 
 def zi_count(text) -> int:
     """How many 字 ``text`` is as its reader counts them, the way a limit told to a model as "最多 N 字" is held (a lead's note,
-    app/project_tools.py text_of): a full-width character (汉字, 中文标点, and the East Asian ambiguous ones as → and …) is
+    app/project/project_tools.py text_of): a full-width character (汉字, 中文标点, and the East Asian ambiguous ones as → and …) is
     one, two half-width ones (letters, digits, ASCII punctuation, spaces) are one; a line break, a combining mark, a
     variation selector or a zero-width joiner (⚠️ is one 字, not two) none; rounded up. The leads
     counted so; ``len`` came to about twice that for a note with commit ids, paths and figures (T1129: the refused ones

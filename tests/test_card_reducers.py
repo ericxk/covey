@@ -14,8 +14,8 @@ from unittest import mock
 
 from support import make_context
 
-from covey.app.harness_switch import HarnessSwitch
-from covey.app.model_picker import LaunchModelPicker
+from covey.app.launch.harness_switch import HarnessSwitch
+from covey.app.launch.model_picker import LaunchModelPicker
 from covey.cards import switch_form
 from covey.cards.launch_config import (BUDGET_ACTION, HARNESS_ACTION, MANAGE_OPTION, MODE_ACTION, MODEL_ACTION,
                                                 PAGE_ACTION, PROVIDER_ACTION, WORK_MODE_ACTION,
@@ -160,7 +160,7 @@ class LaunchCardReducerTest(ReducerCase):
         write_json(topic_file(self.state, TOPIC), {"chat_id": CHAT, "harness_id": "claude", "binding_revision": 1})
         self.picker = LaunchModelPicker(self.topics)
         self.picker.submit = self.submitted
-        live = mock.patch("covey.app.model_picker.available_models", return_value=dict(MODELS))
+        live = mock.patch("covey.app.launch.model_picker.available_models", return_value=dict(MODELS))
         live.start()
         self.addCleanup(live.stop)
 
@@ -188,7 +188,7 @@ class DifferencesTest(ReducerCase):
         write_json(topic_file(self.state, TOPIC), {"chat_id": CHAT, "harness_id": "claude", "binding_revision": 1})
         self.picker, self.switch = LaunchModelPicker(self.topics), HarnessSwitch(self.topics)
         self.picker.submit = self.switch.submit = self.submitted
-        live = mock.patch("covey.app.model_picker.available_models", return_value=dict(MODELS))
+        live = mock.patch("covey.app.launch.model_picker.available_models", return_value=dict(MODELS))
         live.start()
         self.addCleanup(live.stop)
 

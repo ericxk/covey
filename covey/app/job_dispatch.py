@@ -4,9 +4,10 @@ jobs, the butler's lost supplements). JobDispatch is a part of app/unified.py's 
 and runtime it reads."""
 from __future__ import annotations
 
-from covey.app import butler_harness, detached, project_loop
+from covey.app import butler_harness, detached
+from covey.app.project import project_loop
 from covey.app.availability import check_or_raise
-from covey.app.launch_submit import recover_worktree_launches
+from covey.app.launch.launch_submit import recover_worktree_launches
 from covey.app.topics import retired_notice, topic_target
 from covey.core import failure, timing, turn_source
 from covey.core.harness import backend_capabilities
@@ -79,7 +80,7 @@ class JobDispatch:
             app.runtime.unregister_reply_job(job)
             if project_loop.quiet_start(ctx.state_dir, job):
                 # A lead's wake-up after its turn that did not start either: the owner was told then, the loop tries
-                # again a while apart (app/project_loop.py limit_wait). Not a message and a card at each try.
+                # again a while apart (app/project/project_loop.py limit_wait). Not a message and a card at each try.
                 self.runtime.log(f'backend startup notice held job=#{job.job_id}: its lead did not start before either')
                 return
             app.messenger.reply(record_ctx, job.chat_id, BACKEND_UNAVAILABLE, app.key('startup-failed', job.message_id), voice=app.voice)
@@ -125,7 +126,7 @@ class JobDispatch:
         self.close_retired_jobs(ctx)
         self.release_started_launches(ctx)
         # The butler's messages a turn that ended while no Bridge watched never took: turns of their own now.
-        # By the butler's Harness now (app/butler.py harness_app), else the one it would run on (app/butler_harness.py).
+        # By the butler's Harness now (app/butler/butler.py harness_app), else the one it would run on (app/butler_harness.py).
         butler = getattr(self, "butler", None)
         app = (butler.harness_app(ctx.state_dir)[1] if butler is not None else None) \
             or self.apps.get(butler_harness.default_name(self.apps))

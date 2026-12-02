@@ -1,6 +1,6 @@
 """A topic's binding (Harness, model, budget, work mode and place) and what may change it.
 
-switch_topic rebinds a topic under topic_lock, then LOCK: 🔁 换配置 (app/harness_switch.py) and 代答's
+switch_topic rebinds a topic under topic_lock, then LOCK: 🔁 换配置 (app/launch/harness_switch.py) and 代答's
 model setting (app/proxy/proxy.py) call it. busy_reason says why a topic cannot change now (also for ↩️ 回退),
 retire_open_questions voids the questions and waits of the old binding, and stale_job_card and
 current_binding_card tell a card of an earlier binding, which may be viewed but never start a job.
@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from covey.app import butler_harness
-from covey.app.launch_submit import launch_in_progress
+from covey.app.launch.launch_submit import launch_in_progress
 from covey.cards.switch_form import UNCHANGED
 from covey.cards.topic_actions import SWITCH_OPEN
 from covey.core import projects
@@ -102,7 +102,7 @@ def _clear_pointer(app, path):
             compare_and_set_session(path, app.spec.session_pattern, revision, sid, None)
 
 
-REWIND = "rewind-next.json"  # In the topic's folder: the entry its next turn resumes at (↩️ 回退, app/rewind.py).
+REWIND = "rewind-next.json"  # In the topic's folder: the entry its next turn resumes at (↩️ 回退, app/launch/rewind.py).
 
 
 def marker_path(ctx):
@@ -110,7 +110,7 @@ def marker_path(ctx):
 
 
 def read_marker(ctx):
-    """The topic's pending ↩️ 回退 (app/rewind.py), or None; here because a switch reads it too."""
+    """The topic's pending ↩️ 回退 (app/launch/rewind.py), or None; here because a switch reads it too."""
     try:
         value = read_json(marker_path(ctx))
     except (OSError, ValueError):
@@ -131,8 +131,8 @@ def switch_topic(topics, ctx, chat, form, name, model, effort, work_mode="", *, 
     """Rebind the topic to `name`/`model`/`effort` in `work_mode` ("" the default) and, with ``place``
     ({workspace, workdir, run_mode, branch}), in another directory; returns (outgoing, incoming) bindings.
     A new work mode or place alone is a switch too: like any, it starts a fresh session. A project's lead switched by
-    the owner (换配置) keeps its own while the butler's setting stays as it is now (app/lead_harness.py ``OWN``);
-    ``following``: the lead brought to the butler's setting (app/lead_harness.py follow), which follows it on."""
+    the owner (换配置) keeps its own while the butler's setting stays as it is now (app/project/lead_harness.py ``OWN``);
+    ``following``: the lead brought to the butler's setting (app/project/lead_harness.py follow), which follows it on."""
     topic = read_topic(ctx)
     own = None
     if isinstance(topic.get("project"), dict) and topic["project"].get("role") == projects.LEAD and not following:
@@ -164,7 +164,7 @@ def switch_topic(topics, ctx, chat, form, name, model, effort, work_mode="", *, 
         marker = read_marker(ctx)
         if old_sid and marker is not None and marker.get("session_id") == old_sid:
             # A ↩️ 回退 the next turn was to take: the session's tip still has the dropped round, so no summary
-            # is made from it (app/switch_handoff.py); the entry kept is noted.
+            # is made from it (app/launch/switch_handoff.py); the entry kept is noted.
             outgoing["rewind_keep"] = str(marker.get("keep") or "")
         incoming = {"harness_id": name, "title": new_app.spec.title, "model": model, "effort": effort,
                     "work_mode": work_mode, **(place or here)}
@@ -203,7 +203,7 @@ OPEN_FOR_THE_OWNER = frozenset({"pending", "set_aside"})
 def retire_open_questions(topics, old_app, ctx, chat, *, reason="switched", message="话题已更换配置，由新模型接着处理",
                           job_status="continued", by="", tokens=None, note=""):
     """Questions of the old binding (or of a turn ↩️ 回退 dropped, ``reason`` "rewound"; of an ended project's lead,
-    app/project_end.py) are void: cancel them (OPEN_FOR_THE_OWNER) and end the jobs waiting on them (``job_status``:
+    app/project/project_end.py) are void: cancel them (OPEN_FOR_THE_OWNER) and end the jobs waiting on them (``job_status``:
     "continued", the turn goes on elsewhere; "cancelled" when it is stopped, as a project's lead does for the owner). ``by``:
     who stopped them (core/jobs.py STOP_SOURCES), the cancelled jobs' ``cancel_requested_by``: core/look.py says 已停止 for
     the owner's own stop, 停住了 for any other. ``tokens``: only those questions (a lead's project_ask_close), and only the

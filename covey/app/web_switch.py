@@ -2,7 +2,7 @@
 (``config``), and the page's ``switch`` that changes it as 🔁 换配置's 确认更换 does (``switch``).
 
 - ``config``: what a topic runs with, in the words of the ``launch`` block (app/web_launch.py catalog): the model's menu key (a topic bound to a
-  budget preset is that model with the preset's budget, as the 换配置 card preselects it, app/preselection.py switch_selection), its budget, work
+  budget preset is that model with the preset's budget, as the 换配置 card preselects it, app/launch/preselection.py switch_selection), its budget, work
   mode and, as read-only facts for a page that still shows them, workspace and run mode, and the device it works on (``device``,
   "" for 本机; T879). Read from topic.json alone, so a push does not ask anything else. ``switch`` never moves a topic to another machine:
   a payload's ``device`` other than the topic's is refused (DEVICE_FIXED), none or "" leaves it; an older page's workspace on a
@@ -14,10 +14,10 @@
   card's 已换配置 words once the page has its done (app/card_lanes.py after_ack), so Feishu shows the switch the page made. The receipt
   says from what to what.
 - A project's lead (data contract v36): its ``config`` is pushed too, and ``switch`` changes it as the 专项卡's 换配置 does
-  (app/harness_switch.py): only a model a lead can run on (app/lead_harness.py ``can_lead``), its workspace and run mode as they
+  (app/launch/harness_switch.py): only a model a lead can run on (app/project/lead_harness.py ``can_lead``), its workspace and run mode as they
   are; the 已换配置 words go as a reply to the 专项卡.
 - The repositories a topic uses (data contract v43 §4, ``repos?: {name, mode}[]``; ``asked_repos``): a payload that has ``repos``
-  sets them (each checked as a new topic's are, app/butler_topics.py ``declared_repos``; one the topic has keeps its worktree and
+  sets them (each checked as a new topic's are, app/butler/butler_topics.py ``declared_repos``; one the topic has keeps its worktree and
   what it read, a new one is declared; ``[]`` clears them), one without leaves them. Repositories alone are a change too: written
   into topic.json as they are, no rebind and no new session (``binding_revision`` stays), still not while a task runs. A lead's
   are the project's, read only: not changed here.
@@ -64,13 +64,13 @@ def asked_repos(state, payload, topic):
     """The repositories the payload's ``repos`` asks for, [{name, mode} or a new declared entry] (``merged_repos`` applies
     them), or None when it has none (or null) or asks for the ones the page was shown (``shown_repos``: the same names and
     modes; the page sends them back with every switch). Only what changes is checked as a new topic's repositories are
-    (app/butler_topics.py ``declared_repos``: a new name must be the repo map's, a write must not be to a frozen or read-only
+    (app/butler/butler_topics.py ``declared_repos``: a new name must be the repo map's, a write must not be to a frozen or read-only
     one): one the topic has and keeps, or writes no more, is not checked again (the map may have frozen or dropped it
     since). ``[]`` clears them. ValueError says what is wrong."""
     asked = payload.get("repos")
     if asked is None:
         return None
-    from covey.app.butler_topics import REPO_MODES, REPO_NAME_CHARS, REPOS_MAX, declared_repos
+    from covey.app.butler.butler_topics import REPO_MODES, REPO_NAME_CHARS, REPOS_MAX, declared_repos
     if not isinstance(asked, list) or len(asked) > REPOS_MAX:
         raise ValueError(f"repos 要是最多 {REPOS_MAX} 项的列表，每项 {{name, mode: read|write}}")
     wanted = {}
@@ -192,10 +192,11 @@ def _receipt(apps, before, after, lead=False, repos="") -> str:
 
 def switch(env, op_id, chat, topic_id, payload) -> str:
     """Change the topic's configuration (see the module's docstring); the receipt the page shows. ValueError says why nothing changed."""
-    from covey.app import lead_harness, model_usage
+    from covey.app.launch import model_usage
+    from covey.app.project import lead_harness
     from covey.app.binding import busy_reason, switch_topic
     from covey.app.card_lanes import after_ack
-    from covey.app.harness_switch import done_text
+    from covey.app.launch.harness_switch import done_text
     from covey.app.launch_models import available_models, run_choice
     from covey.app.web_launch import base_app, model_choice
     from covey.core import devices

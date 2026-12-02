@@ -192,7 +192,7 @@ class Overview:
         board = self.pins.enabled()
         # The indexes read once (core/board_read.py), and judged as the board judges them (PinnedTopics.look: with the
         # board on, its record's rules, results and topics taken off; else its rules' defaults). The butler
-        #  (app/butler.py) talks at the chat's top level: not listed; what it asks the owner waits under 等你 all the
+        #  (app/butler/butler.py) talks at the chat's top level: not listed; what it asks the owner waits under 等你 all the
         # same, under its speaker (board_read.waits, docs/ui.md 5.3).
         read = board_read.read(state, chat, now, keep=kept(state, chat) if board else ())
         self.profile = getattr(ctx, "profile", None)
@@ -380,7 +380,7 @@ class Overview:
                 "started": timings.get("backend_started") or timings.get("dispatched"),
                 "phase": "" if phase in UNSET_PHASES else phase,
                 # The checkpoint's steps and when each started, as the task monitor keeps them on the record
-                # (core/longtask.py step_fields): the butler's snapshot says which step (app/butler.py).
+                # (core/longtask.py step_fields): the butler's snapshot says which step (app/butler/butler.py).
                 "steps": record.get("steps"), "step_times": record.get("step_times"),
                 # Its estimate as a time of day, or 可能卡住了 (core/progress.py board_words): times of day, not durations.
                 "progress": turn_progress.board_words(self.progress_of(record), self.now, clock=True)}

@@ -1,6 +1,6 @@
-"""A project's lead and its Harness (T700, T982): what a new lead runs on (app/lead_harness.py binding: the butler's call, else
-the butler's: one setting for both), how a lead follows the butler's setting (``follow``), the 专项卡's 换配置 (app/harness_switch.py with the project named: only models a lead
-can run on, no workspace rows, a reply to the 专项卡), the card's input box after it (app/project_facts.py), and the web page's
+"""A project's lead and its Harness (T700, T982): what a new lead runs on (app/project/lead_harness.py binding: the butler's call, else
+the butler's: one setting for both), how a lead follows the butler's setting (``follow``), the 专项卡's 换配置 (app/launch/harness_switch.py with the project named: only models a lead
+can run on, no workspace rows, a reply to the 专项卡), the card's input box after it (app/project/project_facts.py), and the web page's
 side (data contract v36: the lead's ``config``, its ``switch``, a failed lead turn's 换个模型, the models' ``bridge_tools``)."""
 from __future__ import annotations
 
@@ -16,8 +16,9 @@ from support.fake_lark import FakeCardKit
 from test_dispatch_cards import CHAT
 from test_project_upgrade import UpCase
 
-from covey.app import harness_switch as hs
-from covey.app import lead_harness, project_facts, web_switch, web_turns
+from covey.app.launch import harness_switch as hs
+from covey.app import web_switch, web_turns
+from covey.app.project import lead_harness, project_facts
 from covey.app.web_ops import Ops
 from covey.cards import switch_form
 from covey.core import butler, butler_settings, projects
@@ -118,7 +119,7 @@ class StartTest(UpCase):
         project, lead = self.lead_of(self.start("p1", project=True, title="迁移订单库", prompt="x", harness="codex"))
         self.assertEqual(lead["harness_id"], "codex")
         self.assertEqual(project["origin"]["lead"]["harness"], "codex")
-        # Its own while the butler's setting stays as it is now (app/lead_harness.py follow).
+        # Its own while the butler's setting stays as it is now (app/project/lead_harness.py follow).
         self.assertEqual(lead[projects.LEAD_OWN]["harness"], "claude")
         with without_tools():
             refused = self.start("p2", project=True, title="另一个", prompt="x", harness="dsh")
@@ -200,7 +201,7 @@ class FollowTest(UpCase):
         self.assertNotIn(projects.LEAD_OWN, topic)
 
     def test_the_loop_brings_active_and_paused_leads_along(self):
-        from covey.app import project_loop
+        from covey.app.project import project_loop
         butler_settings.update(self.state, model="claude-model")
         projects.update(self.state, self.pid, lambda data: data.update(state=projects.PAUSED))
         loop = project_loop.ProjectLoop(self.app.runtime, self.env)
@@ -275,15 +276,15 @@ class CardSwitchTest(UpCase):
         self.assertEqual((topic["project"]["role"], topic["workspace_name"]), ("lead", "project"))
         self.assertEqual([s["to"]["harness_id"] for s in topic["switches"]], ["codex"])
         self.assertTrue(projects.is_lead_topic(self.state, self.lead, CHAT))
-        # Its own while the butler's setting stays as it is (app/lead_harness.py follow).
+        # Its own while the butler's setting stays as it is (app/project/lead_harness.py follow).
         self.assertEqual(topic[projects.LEAD_OWN]["harness"], "claude")
         words = hs.done_text(done, done["models"]["codex:codex-model"], topic["effort"], "", None,
                              (done["switched"]["from"], done["switched"]["to"]))
         self.assertIn("专项「迁移订单库」的负责人", words)
         self.assertIn(hs.LEAD_NEXT, words)
         self.assertNotIn("工作区", words)
-        # The lead's next wake-up goes to its new Harness (app/project_loop.py lead_app reads its topic.json).
-        from covey.app import project_loop
+        # The lead's next wake-up goes to its new Harness (app/project/project_loop.py lead_app reads its topic.json).
+        from covey.app.project import project_loop
         self.assertIs(project_loop.lead_app(self.env, self.state, topic), self.app.apps["codex"])
         # The 专项卡's input box: the new binding, though the lead's newest job ran on the old one.
         upsert_job_record(self.state, "lead-old", topic_id=self.lead, chat_id=CHAT, job_id=7, status="done",

@@ -1,4 +1,4 @@
-"""专项's three entrances (app/projects.py, app/project_clicks.py downgrade; docs/architecture.md 专项): a 派发卡 upgraded to a
+"""专项's three entrances (app/project/projects.py, app/project/project_clicks.py downgrade; docs/architecture.md 专项): a 派发卡 upgraded to a
 project (the switch COVEY_PROJECT_UPGRADE, the seven steps, each safe to run again after a crash), a project opened directly
 (topic_start with ``project``), 不要专项, the butler's two tools, and that with COVEY_PROJECTS unset (or the upgrade ``off``)
 none of it does anything."""
@@ -15,8 +15,10 @@ from support.records import write_topic
 from support.butler import switch_on
 from test_dispatch_cards import ASK, ASK_URL, CHAT, DispatchCase
 
-from covey.app import butler_topics, project_cards, project_clicks, project_lead
-from covey.app import butler_projects, project_members as members, projects as upgrades
+from covey.app.butler import butler_topics
+from covey.app.project import project_cards, project_clicks, project_lead
+from covey.app.butler import butler_projects
+from covey.app.project import project_members as members, projects as upgrades
 from covey.cards.elements import find_element
 from covey.core import dispatch_records as records
 from covey.core import env as cenv
@@ -701,7 +703,7 @@ class StyleKeepTest(UpCase):
         self.assertEqual(text(find_element(self.sent.call_args.args[2], "speaker_row")).count("<text_tag"), 1)  # Its state alone.
 
     def test_an_old_records_direction_is_neither_drawn_nor_an_error(self):
-        from covey.app.project_facts import facts
+        from covey.app.project.project_facts import facts
 
         pid = self.start("p1", project=True)["data"]["project_id"]
         projects.update(self.state, pid, lambda data: data.update(direction={"name": "数据平台", "source": "owner"}))
@@ -928,7 +930,7 @@ class ToolTest(UpCase):
         """T856, 2026-11-27 (the owner: 后面我发附件或者图片给负责人很正常啊): a picture he sent the butler reached the lead's topic
         nowhere, so the lead could hand it to no topic. Now its path (in the butler's incoming_media, nothing copied) is listed
         in the lead's turn, and the lead's turn has it among its own (butler_handoff.asked) to name for a topic."""
-        from covey.app import butler_handoff
+        from covey.app.butler import butler_handoff
         from covey.core.attachments import ATTACHMENTS_HEADER
         from covey.core.butler import butler_topic_id
 
@@ -1097,7 +1099,7 @@ class AcceptanceFindingsTest(DispatchCase):
         self.assertFalse(projects.own_message("om_owner"))
 
     def test_a_leads_words_under_the_topic_lines_say_they_are_the_leads(self):
-        from covey.app.butler_reply import reply_fold
+        from covey.app.butler.butler_reply import reply_fold
 
         self.assertIn("负责人的回答", json.dumps(reply_fold("好", lead=True), ensure_ascii=False))
         self.assertIn("管家的回答", json.dumps(reply_fold("好"), ensure_ascii=False))

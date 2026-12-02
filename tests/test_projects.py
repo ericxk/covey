@@ -16,9 +16,10 @@ from support import UNSET_OFF
 from support import enter_context
 from support.records import state_dir, write_job, write_topic
 
-from covey.app import answer_cards, butler_tools, pins, policy_retry
-from covey.app.butler_env import ButlerEnv
-from covey.app.butler_tools import ButlerTools, reply
+from covey.app import answer_cards, pins, policy_retry
+from covey.app.butler import butler_tools
+from covey.app.butler.butler_env import ButlerEnv
+from covey.app.butler.butler_tools import ButlerTools, reply
 from covey.core import board_read, butler, butler_tracks, placement, projects, topics
 from covey.core.maintenance import maintain
 from covey.core.state import DAY, write_json
@@ -504,7 +505,7 @@ class PlacementTest(Case):
                                                               placement.TABLE[(placement.TOPICS, "topic")]))
 
     def test_a_threads_conclusion_does_not_relay(self):
-        from covey.app.relay_targets import relays
+        from covey.app.butler.relay_targets import relays
 
         thread, plain = self.thread(), "cd" * 16
         self.topic(plain)
@@ -731,7 +732,7 @@ class AuditTest(Case):
         self.assertEqual(owners, [True, False])
 
     def test_the_lead_cards_quote_stays_the_leads(self):
-        from covey.app import butler_relay
+        from covey.app.butler import butler_relay
 
         gateway = mock.Mock()
         job = {"topic_id": self.lead_id, "chat_id": CHAT, "message_id": "om_x", "job_id": 3}

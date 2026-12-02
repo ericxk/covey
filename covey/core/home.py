@@ -266,7 +266,7 @@ def started_in(topic) -> str:
 
 def pinned(topic) -> str:
     """The home a long-lived topic that never starts in the home (the butler, its tracks, a project's lead) was left in when
-    the service moved to another home (``pinned_home``, app/home_switch.py ``pin``), while its ``workdir`` is still that
+    the service moved to another home (``pinned_home``, app/launch/home_switch.py ``pin``), while its ``workdir`` is still that
     directory; '' for any other topic, and for one that has moved on since."""
     if not isinstance(topic, dict) or topic.get("home_start") is True:
         return ""
@@ -289,7 +289,7 @@ def of(ctx, topic=None) -> Path:
 
 def resolved(ctx) -> Path:
     """``service(ctx)`` as a new topic starts in it and is compared with: ``~`` expanded, symbolic links resolved
-    (app/launch_submit.py home_selection, app/submission.py start_workspace). Never a topic's own: a new topic always
+    (app/launch/launch_submit.py home_selection, app/submission.py start_workspace). Never a topic's own: a new topic always
     starts in the deployment's home of now."""
     return service(ctx).expanduser().resolve()
 

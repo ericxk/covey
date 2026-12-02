@@ -1,6 +1,6 @@
 """辅助模型 (assist, docs/configuration.md 辅助模型): what the background model calls (分流, 整理专项, 看看, 记忆) share across
 processes, in <state>/assist-state.json, and the words of their reasons. app/assist.py decides and calls; this module only
-keeps the record. Standard library and core/ only: a task runner (app/switch_handoff.py) reads it too.
+keeps the record. Standard library and core/ only: a task runner (app/launch/switch_handoff.py) reads it too.
 
 The record, written under its lock (``change``), never with the owner's words or a model's answer. What a failure leaves is
 kept for its lane (``Lane``: the Harness, the model the call ran on and the model gateway it went through, WAVE12 W2-D 包 D),
@@ -47,7 +47,7 @@ CACHE_SECONDS = 5.0  # How long a process trusts its own copy (``read``) before 
 RECENT_GAP = 60.0  # A feature's ``recent`` row is written again within this only when its outcome changed.
 TRY_SECONDS = 60  # A call the owner asked for goes past a lane's break, cooling or gate at most once this long (``tried``).
 
-# The reasons of one background call (core/harness.py AskFailed's, app/track_judge.py Failed's), by what they mean.
+# The reasons of one background call (core/harness.py AskFailed's, app/butler/track_judge.py Failed's), by what they mean.
 # The environment of the Harness: the next call would fail the same; the automatic calls leave it for BREAK_SECONDS.
 BREAKS = frozenset({"authentication_error", "not_signed_in", "quota_exhausted", "spawn_failed", "transport_error",
                     "model_unavailable", "model_blocked"})

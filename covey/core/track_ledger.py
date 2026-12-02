@@ -7,7 +7,7 @@ main-thread/tracks/<job key>.json: {key, chat_id, track (slot), owner_message (t
 most REQUEST_CHARS), answer (at most ANSWER_CHARS, the delivered reply and only that: "" when none went out), status
 (the turn's), ended_at, session_id (the track's session: maintenance removes its file, core/maintenance_rules.py),
 opened (the T numbers of the topics the turn opened or handed on to), number (the turn's number on the cards, 0 in
-a record written before it was kept), digested_by (the key of the butler turn that was given it, "" while none was)}. Written once, when the turn's result is delivered (app/track_digest.py); the butler's
+a record written before it was kept), digested_by (the key of the butler turn that was given it, "" while none was)}. Written once, when the turn's result is delivered (app/butler/track_digest.py); the butler's
  turn then only sets ``digested_by``, by compare-and-set under the record lock (``claim``).
 
 Standard library and core only: nothing here talks to Feishu or holds a lock across anything but its own file.
@@ -39,7 +39,7 @@ def path(state_dir, key) -> Path:
 
 def make(key, chat_id, track, owner_message, request, answer, status, ended_at, session_id, opened, number=0) -> dict:
     """One record, its text cut to what a record keeps. ``number``: the turn's number, for topic_read to give the whole
-    answer (app/butler_tools.py, topic 管家)."""
+    answer (app/butler/butler_tools.py, topic 管家)."""
     return {"key": key, "chat_id": chat_id, "track": track, "owner_message": owner_message,
             "request": cut(request, REQUEST_CHARS, strip=True), "answer": cut(answer, ANSWER_CHARS, strip=True), "status": status,
             "ended_at": float(ended_at), "session_id": session_id or "", "opened": list(opened),
@@ -66,7 +66,7 @@ def pending(state_dir, chat_id, key, now, settled, *, everything=False) -> tuple
     not given yet, the newest MAX_ROWS of them, oldest first. Not given yet: ``digested_by`` is empty, or names a turn
     that did not end well (``settled(turn key)`` false: it did not read them), or is ``key`` itself (run again). The
     turn's own record is none of them. ``everything``: the ones the butler was given too, for a turn whose session has
-    none of the butler's (a track on a new session: its Harness cannot fork, app/butler.py ``track_start``)."""
+    none of the butler's (a track on a new session: its Harness cannot fork, app/butler/butler.py ``track_start``)."""
     rows = []
     for record in records(state_dir):
         ended = float(record.get("ended_at") or 0)

@@ -1,9 +1,9 @@
 """The 设置 card's tab row (app/settings_hub.py): 配置 | 仓库 (| 记忆) (| 设备) | 诊断 at
 the top of the body of the panel the card shows now, the panel's own card under it. 配置 is the butler's settings on
-one page (app/butler_panel.py): how a new topic (the launch card's and the butler's alike), the butler, a new project's
+one page (app/butler/butler_panel.py): how a new topic (the launch card's and the butler's alike), the butler, a new project's
 lead and the background calls run, models and all, which of the butler's topics start at once, the private chat mode and 子 Agent; the pages 模型, 新话题 and
 管家 it took the place of are retired (RETIRED). 仓库
-is the home and the repository map, read only (app/workspace_manager.py; the web page's 仓库 page edits it), 记忆 the owner's memory by scope and what the next turn carries (app/memory/memory_panel.py, only with
+is the home and the repository map, read only (app/launch/workspace_manager.py; the web page's 仓库 page edits it), 记忆 the owner's memory by scope and what the next turn carries (app/memory/memory_panel.py, only with
 COVEY_MEMORY=1), 诊断 service/doctor.py's report with, under it, 能做什么 (what this deployment can do and what it
 lacks, app/about_panel.py; the 能做什么 tab is retired into it) (app/doctor_panel.py, read only). 代答 is the bot menu's own item again (app/proxy/proxy.py): no
 tab, but a record still on it (an
@@ -20,7 +20,7 @@ from covey.cards.elements import callback_button, folded_panel, menu_item
 
 TAB = 'bridge_settings_tab'
 KINDS = frozenset({TAB})
-# 配置 (app/butler_panel.py): how a new topic, the butler, a new lead and the background calls run, models and all, on one page.
+# 配置 (app/butler/butler_panel.py): how a new topic, the butler, a new lead and the background calls run, models and all, on one page.
 CONFIG = 'config'
 # The butler's pages before 配置, retired into it: 管家 (BUTLER keeps the key of the one 管家 tab before the pages), 新话题
 # and 模型. An older card's tab, a record still on one and a button that names one land on 配置. The web page still has
@@ -28,7 +28,7 @@ CONFIG = 'config'
 BUTLER, TOPIC, MODELS = 'main', 'topic', 'models'
 WORKSPACE, PROXY, GROUPS = 'workspace', 'proxy', 'groups'
 REDACTION = 'redaction'  # The 脱敏 tab, retired with 敏感词脱敏 (T947): an older card's tab and record name it.
-REPOS = 'repos'  # 仓库 (app/workspace_manager.py): the home and the repository map, in the 工作区 tab's place (WORKSPACE, retired into it).
+REPOS = 'repos'  # 仓库 (app/launch/workspace_manager.py): the home and the repository map, in the 工作区 tab's place (WORKSPACE, retired into it).
 NODES = 'nodes'  # 设备 (app/nodes/node_panel.py), only with COVEY_NODE_LISTEN.
 MEMORY = 'memory'  # 记忆 (app/memory/memory_panel.py), only with COVEY_MEMORY=1.
 ABOUT = 'about'  # 能做什么 (app/about_panel.py): the lower part of 诊断 now (RETIRED); an older card's tab and record name it.
@@ -36,7 +36,7 @@ DOCTOR = 'doctor'  # 诊断 (app/doctor_panel.py): service/doctor.py's report, r
 OTHER = 'other'  # The retired page 其他: an older card's tab and record name it.
 RETIRED = {OTHER: REPOS, WORKSPACE: REPOS, BUTLER: CONFIG, TOPIC: CONFIG, MODELS: CONFIG, ABOUT: DOCTOR, REDACTION: CONFIG,
            GROUPS: CONFIG}  # A retired tab -> where it lands.
-# The butler's page (app/butler_panel.py) and the retired ones its buttons still act on. 配置 first: a record without a tab.
+# The butler's page (app/butler/butler_panel.py) and the retired ones its buttons still act on. 配置 first: a record without a tab.
 BUTLER_PAGES = (CONFIG, BUTLER, TOPIC, MODELS)
 # In the row's order. 代答 last: no tab any more (app/menu_panel.py hub_tabs), only an older record's.
 LABELS = {CONFIG: '模型', MODELS: '模型', TOPIC: '新话题', BUTLER: '管家', REPOS: '仓库', WORKSPACE: '工作区', GROUPS: '群聊', MEMORY: '记忆', NODES: '设备',

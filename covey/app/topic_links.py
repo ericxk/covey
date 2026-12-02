@@ -12,7 +12,7 @@ a card that cannot be read opens the thread at its root message. Neither id is i
 gets no link: its T number stays plain text, as before.
 
 ``linkify`` turns the T numbers in a card's Markdown into links, outside code; only the butler's cards and the
-relay's call it (app/butler_reply.py, app/butler_relay.py).
+relay's call it (app/butler/butler_reply.py, app/butler/butler_relay.py).
 """
 from __future__ import annotations
 

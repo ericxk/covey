@@ -27,13 +27,13 @@ from support.cards import selects, walk_dicts, walk_elements, walk_elements as w
 from support.sessions import write_session_id
 from support.world import PickerCase, TopicFixture, UnifiedCase, build_claude_app
 
-from covey.app import directory_picker
-from covey.app.directory_picker import DirectoryCache, DirectoryPicker, scan_directory, search_directories
-from covey.app.launch import card_token
-from covey.app.launch_submit import submit_launch_form
+from covey.app.launch import directory_picker
+from covey.app.launch.directory_picker import DirectoryCache, DirectoryPicker, scan_directory, search_directories
+from covey.app.launch.launch import card_token
+from covey.app.launch.launch_submit import submit_launch_form
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.cards.launch_config import PICKER_PREFIX
-from covey.app import workspace_manager
+from covey.app.launch import workspace_manager
 from covey.cards.directory import LAUNCH, SEARCH_PLACEHOLDER, directory_card
 from covey.core.text import literal
 from covey.cards.launch_config import MANAGE_OPTION
@@ -334,7 +334,7 @@ def row_buttons(card, name):
 
 class RetiredWorkspaceManagerTests(UnifiedCase):
     """v43: the 工作区 manager card is retired. No entry sends it; a click on one already sent (its own buttons, or the launch card's
-    ⚙️ 添加或管理工作区… option) gets one line, changes nothing and does not crash. The 设置 card's 仓库 tab (app/workspace_manager.py)
+    ⚙️ 添加或管理工作区… option) gets one line, changes nothing and does not crash. The 设置 card's 仓库 tab (app/launch/workspace_manager.py)
     is read only: the home, the repositories, the web page's link."""
 
     def setUp(self):
@@ -466,9 +466,9 @@ class DirectoryReadTests(unittest.TestCase):
             self.assertFalse(result['error'])
             self.assertTrue(scan_directory(root / 'link')['error'])
             self.assertTrue(scan_directory(root / 'file')['error'])
-            with mock.patch('covey.app.directory_picker.SCAN_LIMIT', 1):
+            with mock.patch('covey.app.launch.directory_picker.SCAN_LIMIT', 1):
                 self.assertTrue(scan_directory(root)['truncated'])
-            with mock.patch('covey.app.directory_picker.os.scandir', side_effect=PermissionError):
+            with mock.patch('covey.app.launch.directory_picker.os.scandir', side_effect=PermissionError):
                 self.assertIn('权限', scan_directory(root)['error'])
 
     def test_search_reads_within_its_directory_and_time_budgets(self):
@@ -500,7 +500,7 @@ class DirectoryReadTests(unittest.TestCase):
 
     def test_cache_refresh_expiry_and_capacity(self):
         cache = DirectoryCache(ttl=10, capacity=2, stale_ttl=0)
-        with mock.patch('covey.app.directory_picker.scan_directory', return_value={'entries': []}) as scan:
+        with mock.patch('covey.app.launch.directory_picker.scan_directory', return_value={'entries': []}) as scan:
             first = cache.request('/a').result(2)
             self.assertIs(cache.request('/a').result(), first)
             self.assertEqual(scan.call_count, 1)
@@ -523,7 +523,7 @@ class DirectoryReadTests(unittest.TestCase):
             entered.set()
             release.wait(3)
             return {'entries': [{'name': 'new', 'link': False}], 'error': ''}
-        with mock.patch('covey.app.directory_picker.scan_directory', side_effect=scan) as read:
+        with mock.patch('covey.app.launch.directory_picker.scan_directory', side_effect=scan) as read:
             try:
                 result = cache.request('/a').result(.05)
                 self.assertTrue(result['stale'])
@@ -544,7 +544,7 @@ class DirectoryReadTests(unittest.TestCase):
         for value, age in [({'entries': [], 'error': ''}, 121),
                            ({'entries': [], 'error': 'permission denied'}, 21)]:
             cache.cache['/a'] = (time.monotonic() - age, value)
-            with mock.patch('covey.app.directory_picker.scan_directory', return_value={'entries': [], 'error': 'fresh'}) as read:
+            with mock.patch('covey.app.launch.directory_picker.scan_directory', return_value={'entries': [], 'error': 'fresh'}) as read:
                 result = cache.request('/a').result(2)
                 self.assertEqual(result['error'], 'fresh')
                 self.assertFalse(result['stale'])
@@ -556,7 +556,7 @@ class DirectoryReadTests(unittest.TestCase):
         def stalled(path):
             release.wait(3)
             return {'entries': [], 'error': ''}
-        with mock.patch('covey.app.directory_picker.scan_directory', side_effect=stalled) as scan:
+        with mock.patch('covey.app.launch.directory_picker.scan_directory', side_effect=stalled) as scan:
             try:
                 first = cache.request('/a')
                 second = cache.request('/b')

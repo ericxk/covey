@@ -29,7 +29,7 @@ top to bottom:
   passed (as a phone keeps a notification seen; one not seen stays, however old). Seen
   (``seen_at``): <state>/topic-seen.json (topic_id -> when the owner last read the bot's messages there, epoch
   seconds) at or after its end: the answer card in its thread, or its conclusion sent back to the top level as a
-  message of its own (app/butler_relay.py, the topic's message too). An answer written on a top-level card already
+  message of its own (app/butler/butler_relay.py, the topic's message too). An answer written on a top-level card already
   read brings no read receipt: for a top-level topic's, the owner's last read of any top-level topic's message
   (the butler's) counts too, once at or after the answer was there (its ``delivered``, so a read seconds before its relay went out does not count). When it was first seen
   is kept (the record's ``results``), so a later read does not start KEEP_SEEN again. A result that ended before
@@ -85,7 +85,7 @@ import time
 from pathlib import Path
 
 from covey.core.process_env import env_flag
-from covey.app import butler_relay
+from covey.app.butler import butler_relay
 from covey.app.status_cards import StatusCards, card_message
 from covey.core import board_read, placement, projects
 from covey.core.board_read import seconds, started_at, top_read
@@ -119,7 +119,7 @@ def configure_boards(chats):
 def panel_message(state, chat, message) -> bool:
     """Whether ``message`` is a card the Bridge itself keeps at ``chat``'s top level: 手上的事 (app/overview.py), one
     of the last 早晚汇总 cards (app/digest.py) or an alert it sent there (``remember_notice``). No topic sent it, so a
-    reply to it is the butler's (app/butler.py app_for: 回复谁的消息就交给谁, docs/ui.md 5.3), not a new topic opened
+    reply to it is the butler's (app/butler/butler.py app_for: 回复谁的消息就交给谁, docs/ui.md 5.3), not a new topic opened
     on it. Never raises."""
     if not message:
         return False
@@ -186,7 +186,7 @@ def board(questions, jobs, seen, priority, now, since=0.0, relayed=None, *, read
     result that ended before ``since`` is not on it, nor one seen KEEP_SEEN ago (``seen_at``, ``read_top``,
     ``inline``; first seen as ``results``, the record's, says when it holds the same end). One that ended before
     ``keep_since`` (None: none did) is as in older releases: within RESULT_AGE, not seen in its topic, and not done at
-    the top level (``relayed``, a job record -> bool: app/butler_relay.py relayed). A stopped one that
+    the top level (``relayed``, a job record -> bool: app/butler/butler_relay.py relayed). A stopped one that
     ended before ``stopped_since`` (None: none did) is not on it: older releases left them out.
     ``cells``: a project's threads are one topic, the lead's (core/board_read.py groups). ``starts``: the topics
     waiting for 开始 on a launch card (core/board_read.py starts), under 等你回答 with that card."""
@@ -576,8 +576,8 @@ def board_look(state, chat, now, read=None):
 
 def board_results(state, chat, now, read=None):
     """(有结果未看 of ``chat`` now, topic -> job record; the topics the owner took off the board, {topic: {group,
-    at}}), as the board's own look finds them (``board_look``), for a reader without the board's loop (app/butler.py,
-    app/butler_tools.py)."""
+    at}}), as the board's own look finds them (``board_look``), for a reader without the board's loop (app/butler/butler.py,
+    app/butler/butler_tools.py)."""
     looked = board_look(state, chat, now, read)
     return looked.unseen, looked.dismissed
 

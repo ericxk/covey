@@ -1,6 +1,6 @@
 """知识条目 (docs/butler.md 知识库): short entries the owner asked to be remembered ("记一下"), kept in one place so
 every Harness reads them (app/prompts.py knowledge_block: a new topic's first turn carries them) and the butler
-searches and changes them (app/butler_knowledge.py knowledge_save, knowledge_update, knowledge_drop, knowledge_search).
+searches and changes them (app/butler/butler_knowledge.py knowledge_save, knowledge_update, knowledge_drop, knowledge_search).
 On unless COVEY_KNOWLEDGE is 0: with it off nothing here is called, no directory is made and no prompt, tool list
 or digest changes.
 

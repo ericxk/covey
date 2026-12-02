@@ -1,6 +1,6 @@
 """有结果未看 is one set (the owner, 2026-11-10: 以看板为准): the same records fed to the board (app/pins.py), 手上的事
-(app/overview.py), 早晚汇总 (app/digest.py), the butler's snapshot (app/butler.py) and its tool topics_list
-(app/butler_tools.py) give the same topics, the board's (core/board_read.py unseen)."""
+(app/overview.py), 早晚汇总 (app/digest.py), the butler's snapshot (app/butler/butler.py) and its tool topics_list
+(app/butler/butler_tools.py) give the same topics, the board's (core/board_read.py unseen)."""
 from __future__ import annotations
 
 import json
@@ -14,9 +14,10 @@ from unittest import mock
 
 from support.records import state_dir, write_job, write_topic
 
-from covey.app import digest, butler, butler_tools, overview, pins
-from covey.app.butler_env import ButlerEnv
-from covey.app.relay_send import relay_path
+from covey.app import digest, overview, pins
+from covey.app.butler import butler, butler_tools
+from covey.app.butler.butler_env import ButlerEnv
+from covey.app.butler.relay_send import relay_path
 from covey.core import butler_requests
 from covey.core.jobs import job_path
 from covey.core.butler import butler_topic_id

@@ -1,4 +1,4 @@
-"""A card the bot menu sends to the owner's private chat (代答 app/proxy/proxy_panel.py, 工作区 app/workspace_manager.py): no
+"""A card the bot menu sends to the owner's private chat (代答 app/proxy/proxy_panel.py, 工作区 app/launch/workspace_manager.py): no
 topic, no job, one card a menu click.
 
 Its record is <state>/<folder>/<token>.json, changed under the resource lock ``lock_name``; it holds the

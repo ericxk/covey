@@ -197,7 +197,7 @@ export function checkRows(c: HomeCheck | null | undefined): CheckRow[] {
   return out;
 }
 export interface ModeChoice { seed: boolean; adopt: boolean; pick: 'seed' | 'adopt' | null; why: string }
-/** 两张单选卡哪张能选（照 Covey app/home_switch.py mode_refusal）：不存在、空的或已有 .covey-home 的能新建，已存在的能接管；
+/** 两张单选卡哪张能选（照 Covey app/launch/home_switch.py mode_refusal）：不存在、空的或已有 .covey-home 的能新建，已存在的能接管；
  *  按检查结果自动选（能新建就新建，不然接管），选不了的那张变淡，下面一行写为什么 */
 export function modeChoice(c: HomeCheck | null | undefined): ModeChoice {
   if (!c || !c.ok) return { seed: false, adopt: false, pick: null, why: '' };

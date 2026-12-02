@@ -1,6 +1,6 @@
-"""The 设置 card's 仓库 tab (``repos_card``, app/workspace_manager.py), read only: the home, how many repositories the map has,
+"""The 设置 card's 仓库 tab (``repos_card``, app/launch/workspace_manager.py), read only: the home, how many repositories the map has,
 and the web page's link, or without the page the repositories' names, states and 用途. What is left of the retired 工作区 card,
-which no entry sends any more (an older card's buttons say 已下线, app/workspace_manager.py): the shape of its buttons
+which no entry sends any more (an older card's buttons say 已下线, app/launch/workspace_manager.py): the shape of its buttons
 (``MANAGER_PREFIX``, ``row_key``) and what the web page's old 工作区 page takes (``list_entries``, ``tag_words``, ``tail``)."""
 from __future__ import annotations
 

@@ -2,7 +2,7 @@
 handed the owner's words to (``handed``) and when a topic turn's conclusion went to the top level of the private chat (``relayed_at``).
 
 Reading only, as app/web_collect.py: the butler's request records (core/butler_opened.py, main-thread/opened/) and the relay records
-(app/relay_send.py, main-thread/relays/), each folder indexed once and looked at again only when its mtime changed (every record write
+(app/butler/relay_send.py, main-thread/relays/), each folder indexed once and looked at again only when its mtime changed (every record write
 replaces its file, core/state.py write_private_text, so the folder's mtime moves with it). Then only the files whose stamp changed are
 read again (``Files``, shared by the collectors of one WebSync): the folders hold about 1,800 records, read whole in about 4.5 s on the
 network disk each time one of them was written to, by each of the four collectors, and the touch after a web answer waited on that
@@ -13,12 +13,12 @@ import os
 import threading
 from pathlib import Path
 
-from covey.app.relay_send import RELAYS
+from covey.app.butler.relay_send import RELAYS
 from covey.core import board_read, butler_opened, file_cache, projects
 from covey.core.jobs import job_key
 from covey.core.state import read_object
 
-SENT = "sent"  # A relay record whose message went out (app/relay_send.py): its turn is in the private chat.
+SENT = "sent"  # A relay record whose message went out (app/butler/relay_send.py): its turn is in the private chat.
 HANDED_KEPT = 8  # The topics one butler turn is said to have handed on to, at most.
 
 

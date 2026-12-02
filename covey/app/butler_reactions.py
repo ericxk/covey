@@ -10,7 +10,7 @@ and adds no message, only an icon before the chat list's preview. Adding a react
 one again (its reaction_id too), removing one removed already succeeds: the end adds OnIt again to learn its id, then
 removes it. A failure is a log line, never the answer's; no record lock is held (rules 1 and 2).
 
-多路并行 (COVEY_BUTLER_TRACKS=1, app/butler_tracks.py ``Tracks.noted``) adds two: QUEUED (OneSecond) on a message that waits
+多路并行 (COVEY_BUTLER_TRACKS=1, app/butler/butler_tracks.py ``Tracks.noted``) adds two: QUEUED (OneSecond) on a message that waits
 behind a track's tasks, in the Bridge, instead of OnIt; the task process takes it off and puts OnIt on when the turn
 starts (``begin``: the ids come from Messenger.reaction_ids, so no state is kept between the two processes), and MERGED
 (THUMBSUP) on a message that joined a running task, which stays until the owner quotes it with 单独答 (``split``). Feishu

@@ -320,7 +320,7 @@ OTHER_CODES = frozenset({"rate_limited", "quota_exhausted", "server_fault"})
 def other_harness(state_dir, record, topics) -> bool:
     """Whether ``record``'s failed task card offers 换个 Harness (cards/recovery.py OTHER_HARNESS, #36): it failed on a
     limit (OTHER_CODES), it can be switched (``switch_route``) and another Harness is enabled (``topics.apps``). Which one, and whether it can take a task now,
-    is decided on the click (app/harness_switch.py); nothing switches by itself."""
+    is decided on the click (app/launch/harness_switch.py); nothing switches by itself."""
     if not record or failure.failure_code(record) not in OTHER_CODES or not switch_route(record):
         return False
     return any(name != record.get("harness_id") for name in (getattr(topics, "apps", None) or {}))

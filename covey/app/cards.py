@@ -330,7 +330,7 @@ class Cards:
 
     def reveal(self, ctx: BridgeContext, job: ReplyJob, content: str) -> bool:
         """The task card of a turn held back (``job.card_deferred``), sent by its task runner as any task card is (in
-        the owner's message's thread, app/butler.py configure), its status line ``content``, once it is due
+        the owner's message's thread, app/butler/butler.py configure), its status line ``content``, once it is due
         (``held_due``): a butler turn's (core/placement.py Row.quiet) once the turn has run butler.CARD_AFTER seconds,
         a topic's follow-up's (``job.card_after``, app/submission.py quick_hold) once it has run that long or made its
         first step; the job record gets its address (stop clicks, recovery and the board find it there). Tried once;
@@ -349,7 +349,7 @@ class Cards:
         """A topic's follow-up's held card (core/jobs.py quick_held) sent now, whatever ``reveal`` would say: the turn
         asks (``why`` "question", app/interaction.py), ended other than as a quick answer ("ended", app/worker.py) or
         its answer did not go out ("undelivered", app/turn_delivery.py), and what follows is said on it as on any task
-        card. Never for a butler turn's (its own way, app/quiet_delivery.py). Whether it went out; never raises."""
+        card. Never for a butler turn's (its own way, app/butler/quiet_delivery.py). Whether it went out; never raises."""
         if not quick_held(job):
             return False
         try:
@@ -508,7 +508,7 @@ class Cards:
         return " · ".join([content, clock(snapshot.get("ended_at") or time.time()) + " 结束"])
 
     def say_outcome(self, ctx, job, line) -> bool:
-        """A butler card's last status line and chat-list preview: what the turn did, ``line`` (app/butler_reply.py
+        """A butler card's last status line and chat-list preview: what the turn did, ``line`` (app/butler/butler_reply.py
         outcome_words), in the place of "✅ 已完成 · 用时 …" and "#12 · 已完成 · 用时 …". One batch of
         the status elements alone (the 输入/输出 box keeps its 用时); the preview goes with the card's close. Whether
         CardKit took it."""

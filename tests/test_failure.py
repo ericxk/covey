@@ -191,7 +191,7 @@ class CardTest(unittest.TestCase):
         bound = failed(failure_code="quota_exhausted", harness_id="claude", binding_revision=3)
         controls = auto_retry.failed_controls("topic", 7, bound)
         switch, = [v for v in map(_value, _buttons(controls)) if v.get("kind") == SWITCH_OPEN]
-        # GO_ON (T1056): once the switch is confirmed, the turn goes on (app/harness_switch.py go_on).
+        # GO_ON (T1056): once the switch is confirmed, the turn goes on (app/launch/harness_switch.py go_on).
         self.assertEqual(switch, {"kind": SWITCH_OPEN, "topic_id": "topic", "job_id": 7, "harness_id": "claude",
                                   "binding_revision": 3, "go_on": True})
         text = json.dumps(controls, ensure_ascii=False)

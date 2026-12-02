@@ -2,7 +2,7 @@
 
 One write port of the repo map for what is not the 常用路径 page (app/web_settings.py keeps its own ``repos_add``/``set``/
 ``remove`` and shares ``named`` here): the owner's explicit words in a topic (``covey repo add|set|remove``, folded by
-app/path_notes.py once the turn ends) or to the butler (its tool ``repos_edit``), the 记下 of a light hint of an empty map, and
+app/launch/path_notes.py once the turn ends) or to the butler (its tool ``repos_edit``), the 记下 of a light hint of an empty map, and
 an item of 待审核 the owner accepts (``decide``). Each change is ``add``, ``edit`` or ``remove`` through core/repomap.py
 ``update`` (the map's lock, the keys a newer release wrote kept) and comes back as ``Done``: what the entry was and is, so
 ``revert`` (不对, 撤销) puts it back while nobody changed it since. A path on a device is taken only for a device devices.json

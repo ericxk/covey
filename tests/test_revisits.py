@@ -403,7 +403,7 @@ class RuleHintTest(unittest.TestCase):
     """Where a row of revisits ends and a 周期任务 begins (T1127), said only where a topic can hand one to the butler."""
 
     def test_the_hint_is_there_only_with_schedules_and_a_butler_to_hand_them_to(self):
-        from covey.app import butler_asks
+        from covey.app.butler import butler_asks
         from covey.core import schedules
 
         with mock.patch.object(butler_asks, "enabled", return_value=True):

@@ -3,7 +3,7 @@ owner's private chat, pushed for the page's chat box (``catalog``), and the page
 (``launch``), started at once.
 
 - ``catalog`` is the launch card's own reading: the menu (app/launch_models.py available_models) as the card lists it (without Claude
-  Code's "Default (recommended)", core/menu_choice.py offered_models) in its order (app/preselection.py launch_selection: the
+  Code's "Default (recommended)", core/menu_choice.py offered_models) in its order (app/launch/preselection.py launch_selection: the
   preselected model first, then the chat's recent ones), each model with its Harness and provider and their titles, the budgets the
   card offers (core/menu_choice.py plain_budgets: the levels by name), ``start_budget`` (the budget the card
   preselects when that model is chosen: launch_selection with that model as the draft, so the 新话题 page's budget, the chat's usual one
@@ -13,10 +13,10 @@ owner's private chat, pushed for the page's chat box (``catalog``), and the page
   choice keeps the model when it is among that one's models, else takes the first in this order (core/menu_choice.py tier_pick); a
   model choice takes its ``start_budget``.
 - ``launch``: the choices checked as 开始任务 checks them (the model on the menu, a budget it offers, a work mode it has; an older page's workspace and run mode as before, its
-  ``device`` or a workspace on a device refused; ``repos``, at most ten, as app/butler_topics.py declared_repos takes them), then the topic opened as the butler opens one that starts at once (app/butler_topics.py: its topic card at the
+  ``device`` or a workspace on a device refused; ``repos``, at most ten, as app/butler/butler_topics.py declared_repos takes them), then the topic opened as the butler opens one that starts at once (app/butler/butler_topics.py: its topic card at the
   top level of the private chat with the configuration line, its topic.json bound, its first turn queued), the turn being the owner's own
   words (no handoff; its task card sent by its task runner as it starts, app/submission.py ``web_hold``, not before the page's done).
-  The choice is kept as the chat's last 开始任务 and in its usage (app/launch_submit.py remember_launch, after the page's done), so the
+  The choice is kept as the chat's last 开始任务 and in its usage (app/launch/launch_submit.py remember_launch, after the page's done), so the
   next card and the next page preselect it. A worktree takes minutes to check out, which only the launch card does: such a topic gets the launch
   card prefilled with these choices, to start from there (the receipt says so). Each step is kept in <state>/web/launches/<op_id>.json,
   so an operation done again (the inbox's ledger never does it twice) does not open a second topic.
@@ -49,7 +49,7 @@ def base_app(env):
 
 
 def workspace_config(env, ctx, chat):
-    from covey.app.launch import device_harnesses, device_titles
+    from covey.app.launch.launch import device_harnesses, device_titles
     from covey.core.workspaces import load_config, visible_workspaces
     config = load_config(ctx.state_dir, ctx.default_workdir)
     config = visible_workspaces(config, lambda alias: env.runtime.access.allows_device(chat, alias))
@@ -58,8 +58,8 @@ def workspace_config(env, ctx, chat):
 
 def _reads(env, ctx, chat) -> dict:
     """What a launch card of ``chat`` reads before it preselects: the chat's usage, its last 开始任务, the 新话题 page."""
-    from covey.app import model_usage
-    from covey.app.launch import launch_defaults, topic_budget, topic_defaults
+    from covey.app.launch import model_usage
+    from covey.app.launch.launch import launch_defaults, topic_budget, topic_defaults
     defaults = topic_defaults(ctx.state_dir)
     try:
         saved = launch_defaults(ctx.state_dir, chat)
@@ -70,8 +70,8 @@ def _reads(env, ctx, chat) -> dict:
 
 
 def _selection(env, choices, reads, draft=None):
-    from covey.app.launch import alias_harnesses
-    from covey.app.preselection import launch_selection
+    from covey.app.launch.launch import alias_harnesses
+    from covey.app.launch.preselection import launch_selection
     _, base = base_app(env)
     defaults = reads["defaults"]
     return launch_selection(choices, reads["usage"], device_harnesses=alias_harnesses(),
@@ -106,7 +106,7 @@ def catalog(env, ctx, chat) -> dict:
                        "label": str(entry.get("display_name") or entry.get("label") or key.partition(":")[2]),
                        "budgets": [{"value": value, "text": text} for value, text in options], "default_budget": default,
                        "start_budget": start,
-                       # v36: a project's lead can run on it (its Harness takes the Bridge's tools, app/lead_harness.py).
+                       # v36: a project's lead can run on it (its Harness takes the Bridge's tools, app/project/lead_harness.py).
                        "bridge_tools": bool(entry.get("bridge_tools")),
                        "work_modes": list(entry.get("work_modes") or ()),
                        # The card's words for each mode (core/defaults.py WORK_MODES: name（what it does）).
@@ -148,7 +148,7 @@ REPOS_MAX = 10
 
 
 def repos_of(env, ctx, payload) -> list:
-    """The page's ``repos`` ([{name, mode: read|write}], at most REPOS_MAX; data contract v43) as app/butler_topics.py declared_repos
+    """The page's ``repos`` ([{name, mode: read|write}], at most REPOS_MAX; data contract v43) as app/butler/butler_topics.py declared_repos
     makes them; [] without. ValueError says what is wrong. A release whose butler_topics has no ``declared_repos`` yet gets the
     list as the page sent it, after the same plain checks."""
     value = payload.get("repos")
@@ -156,7 +156,7 @@ def repos_of(env, ctx, payload) -> list:
         return []
     if not isinstance(value, list) or len(value) > REPOS_MAX:
         raise ValueError(f"仓库最多 {REPOS_MAX} 个")
-    from covey.app import butler_topics
+    from covey.app.butler import butler_topics
     declared = getattr(butler_topics, "declared_repos", None)
     if declared is not None:
         return declared(Path(ctx.state_dir), value)
@@ -173,13 +173,13 @@ def repos_of(env, ctx, payload) -> list:
 def plan_of(env, ctx, chat, payload) -> dict:
     """The topic's plan from the page's choices, checked as 开始任务 checks them; ValueError says why not.
 
-    No workspace or run mode in the payload: the topic starts in the home (app/launch_submit.py home_binding). A payload that has
+    No workspace or run mode in the payload: the topic starts in the home (app/launch/launch_submit.py home_binding). A payload that has
     them (an older page) is checked as before, a worktree going to the launch card; an older page's ``device``, or its workspace
     on a device, is refused (主人 D2Y4T: core/devices.py START_RETIRED).
     The optional ``repos`` are the ones the topic declares (``plan["repos"]``; ``plan["home_start"]`` marks a home start, both
-    kept in topic.json by app/butler_topics.py bind_topic)."""
+    kept in topic.json by app/butler/butler_topics.py bind_topic)."""
     from covey.app.launch_models import run_choice
-    from covey.app.launch_submit import home_binding, home_selection
+    from covey.app.launch.launch_submit import home_binding, home_selection
     from covey.core import devices
     from covey.core.menu_choice import chosen_work_mode
     from covey.core.workspaces import RUN_MODES, resolve_binding
@@ -252,7 +252,7 @@ def placed_files(staged, media_dir) -> list:
 def launch(env, op_id, chat, payload, fetch=None) -> str:
     """Open the topic (see the module's docstring); the receipt the page shows, with the topic's T number. ``fetch``: the page's
     /openapi request (app/web_ops.py Ops.fetch), for the attachments of the first turn (data contract v25)."""
-    from covey.app import butler_topics
+    from covey.app.butler import butler_topics
     from covey.app.card_lanes import after_ack
     text = str(payload.get("text") or "").strip()
     if not text:
@@ -304,8 +304,8 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
 
 
 def _remember(env, path, chat, plan, op_id) -> None:
-    """The launch's choices into what the next one preselects (app/launch_submit.py remember_launch), once; the record says so."""
-    from covey.app.launch_submit import remember_launch
+    """The launch's choices into what the next one preselects (app/launch/launch_submit.py remember_launch), once; the record says so."""
+    from covey.app.launch.launch_submit import remember_launch
     from covey.core.state import Unreadable, read_for_write, update_json
     try:
         if read_for_write(path).get("remembered"):

@@ -40,6 +40,23 @@ assert new.plain_mentions is real
 import covey.app.proxy_send                         # Once more: still one line on stderr.
 import covey.app.proxy as package                   # Named like its subpackage: the subpackage, no old module.
 assert package.__path__ and not hasattr(package, "Proxy")
+
+# The second wave: a personal extension's tests import these three by their old paths.
+from covey.app import butler_projects, butler_topics, project_loop
+from covey.app.butler import butler_projects as projects_tools, butler_topics as topic_tools
+from covey.app.project import project_loop as loop
+assert butler_projects is projects_tools and butler_topics is topic_tools and project_loop is loop
+assert loop.__name__ == "covey.app.project.project_loop"
+with mock.patch("covey.app.project_loop.ProjectLoop") as fake:
+    assert loop.ProjectLoop is fake
+with mock.patch("covey.app.butler_projects.projects_list") as fake:
+    assert projects_tools.projects_list is fake
+import covey.app.butler as butler_package           # app/butler.py and app/launch.py: their subpackages' namesakes.
+import covey.app.launch as launch_package
+assert butler_package.__path__ and not hasattr(butler_package, "Butler")
+assert launch_package.__path__ and not hasattr(launch_package, "build_launch_card")
+from covey.app.butler.butler import Butler
+from covey.app.launch.launch import build_launch_card
 try:
     import covey.app.no_such_module
 except ModuleNotFoundError as error:
@@ -57,7 +74,9 @@ class OldPathTests(unittest.TestCase):
         self.assertIn("missing-ok", done.stdout)
         self.assertEqual(done.stderr.count("covey.app.proxy_send moved to covey.app.proxy.proxy_send"), 1, done.stderr)
         self.assertEqual(done.stderr.count("covey.app.steering moved to covey.app.steer.steering"), 1, done.stderr)
-        self.assertEqual(done.stderr.count("moved to"), 2, done.stderr)
+        for name, package in (("butler_projects", "butler"), ("butler_topics", "butler"), ("project_loop", "project")):
+            self.assertEqual(done.stderr.count(f"covey.app.{name} moved to covey.app.{package}.{name}"), 1, done.stderr)
+        self.assertEqual(done.stderr.count("moved to"), 5, done.stderr)
 
     def test_every_recorded_move_is_where_it_says_and_only_a_subpackages_namesake_has_no_old_path(self):
         app = REPO / "covey" / "app"

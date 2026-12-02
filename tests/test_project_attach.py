@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from covey.app import butler as session
+from covey.app.butler import butler as session
 from covey.app import prompts
 from covey.core import butler_tool_specs, projects, schedules
 

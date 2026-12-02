@@ -8,7 +8,9 @@ from pathlib import Path
 
 from support.records import state_dir, write_job, write_topic
 
-from covey.app import compaction, idle_compaction, project_lead, web_session
+from covey.app import web_session
+from covey.app.butler import compaction, idle_compaction
+from covey.app.project import project_lead
 from covey.core import butler_settings
 from covey.core.state import write_json
 
@@ -43,7 +45,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual(web_session.started_why(first, turn(1, "s0", harness_id="claude", binding_revision=1)), "binding")
         self.assertEqual(web_session.started_why(first, turn(1, "s0", status="failed", harness_id="agy", binding_revision=2)), "prev_failed")
         self.assertEqual(web_session.started_why(first, turn(1, "s0", harness_id="agy", binding_revision=2)), "")
-        # A lead's turn says why itself (app/project_lead.py settle_session).
+        # A lead's turn says why itself (app/project/project_lead.py settle_session).
         self.assertEqual(web_session.started_why(turn(2, "s1", session_rebuild_reason="tokens"), turn(1, "s0")), "tokens")
 
     def test_compactions_are_counted_from_the_turns_and_the_idle_one_after_the_last(self):
@@ -136,7 +138,7 @@ class LeadTest(unittest.TestCase):
         self.assertEqual((running["next"]["code"], running["ended_at"], running["tokens"]), ("running", None, 288_000))
 
     def test_rebuild_reads_the_records_it_is_given_as_it_reads_its_own(self):
-        # app/project_lead.py rebuild with ``records`` (the page's) says what it says reading them from the state.
+        # app/project/project_lead.py rebuild with ``records`` (the page's) says what it says reading them from the state.
         write_job(self.state, "lead-1", topic_id=LEAD, chat_id="oc_x", job_id=1, status="done", model="claude-opus-5",
                   context_tokens=300_001, session_id="s1", timings={"execution_finished": NOW - 60})
         from covey.core.jobs import topic_job_records

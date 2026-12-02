@@ -16,12 +16,12 @@ An answered question, as releases before the decision log (core/memstore.py add_
 its id is the question record's token and the question's place (``answer_id``), so the same answer was noted once, one the owner
 deleted not again, and its origin is read from the id when the meta has none. The question record as it was answered (every
 question, its options and context, every answer, the 补充说明) is kept whole in ``answers/<token>.json`` (``answer_path``,
-app/project_context.py keep_record): an answer's text is the line a turn carries, at most ``ANSWER_TEXT`` characters; the file
+app/project/project_context.py keep_record): an answer's text is the line a turn carries, at most ``ANSWER_TEXT`` characters; the file
 is what it was cut from.
 
 Some lines are read across projects (``across``). A question that names an entry of another project's memory by its id
 (``quoted``) sorts out that project's memory, as a migration asks how each of its lines counts: its answer is not a decision of
-the project it was asked in (app/project_context.py notes it as history at once, ``valid`` done). A question a
+the project it was asked in (app/project/project_context.py notes it as history at once, ``valid`` done). A question a
 correction of some line names in its origin (``carried_out``) was carried out on that line, which holds what was decided from
 then on; 整理记忆 (app/memory/memory_tidy.py) puts the answer away.
 
@@ -444,7 +444,7 @@ def fix(state_dir, project_id, entry_id, what, *, origin, applies="", now=None) 
     (``applies``), ``once`` a 当前决定 only for that time (``applies`` given, or ``ONCE``), ``confirm`` a 长期约定 the owner says
     holds (``asserted_by`` owner, ``recorded_by`` bridge, ``origin`` this correction's, so its level is the owner's,
     core/turn_source.py provenance). ``origin`` is where the correction came in (a ``message_id`` the Bridge took it in with);
-    each is logged in ``fixes``. Only a caller that checked it is the owner's calls this (app/project_context.py fix_memory).
+    each is logged in ``fixes``. Only a caller that checked it is the owner's calls this (app/project/project_context.py fix_memory).
     The entry as ``entries`` gives it. ValueError for another ``what``, no origin, no conditions to ``scope`` with or an
     entry that is not there; KeyError for a project with no record."""
     stamp = time.time() if now is None else now

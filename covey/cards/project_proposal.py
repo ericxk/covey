@@ -1,4 +1,4 @@
-"""整理专项's cards (docs/projects.md 整理专项, app/project_tidy.py): the proposal card (建个专项？), its rename form, the 整理专项 card of
+"""整理专项's cards (docs/projects.md 整理专项, app/project/project_tidy.py): the proposal card (建个专项？), its rename form, the 整理专项 card of
 a scheduled or asked-for 整理, and the line a topic's cards get once it joined a project (已归进「X」 · 移出). Each is drawn whole
 from its view (a dict kept in the record), so a click redraws it the same way (rule 9: a form that changes replaces the card).
 The buttons' kinds are in app/card_actions.py ACTIONS, handled before topic routing (app/unified.py PANELS)."""
@@ -23,7 +23,7 @@ LESSON_KIND = "bridge_tidy_lesson"  # 记下 under a 不用 or 移出: the owner
 START_KIND = "bridge_tidy_start"  # 整理专项 on the 设置 card
 # 换辅助模型 / 看诊断 under a 整理 that failed: the 设置 card on ``tab`` (config with ``open`` assist, or doctor).
 OPEN_SETTINGS_KIND = "bridge_tidy_open_settings"
-BOARD_FROM = "board"  # As app/tidy_clicks.py BOARD_FROM: a proposal decided under 等你 on the 看板 or 手上的事 (waiting_block).
+BOARD_FROM = "board"  # As app/project/tidy_clicks.py BOARD_FROM: a proposal decided under 等你 on the 看板 or 手上的事 (waiting_block).
 KINDS = (CREATE_KIND, RENAME_KIND, NAMED_KIND, BACK_KIND, DECLINE_KIND, NEVER_KIND, AUTO_KIND, OK_KIND, ALL_KIND, LEAVE_KIND,
          LESSON_KIND, START_KIND, OPEN_SETTINGS_KIND)
 LABELS = {CREATE_KIND: "建专项", RENAME_KIND: "改个名再建专项", NAMED_KIND: "改名后建专项", BACK_KIND: "取消改名",
@@ -123,7 +123,7 @@ def proposal_card(view):
     """建个专项？ ``view``: proposal (id), rows [{label, title, link, essence, now, days, turns}] (``topic_lines``; labels [(T 号,
     标题)] in a view kept before them), name, goal, why, first (the first proposal ever: one sentence of what a project is),
     ask_auto (5 in a row: offer 以后直接建), accepted (the count), state (open, or what came of it), changed (what became of
-    its topics since it was sent, while open: app/tidy_proposals.py follow), note (the line under it once decided), lesson (a
+    its topics since it was sent, while open: app/project/tidy_proposals.py follow), note (the line under it once decided), lesson (a
     reason form under a 暂不考虑). Open, it ends with the name to change and 建专项 / 不管了 (``name_form``)."""
     elements = topic_lines(view)
     if view.get("why"):
@@ -186,7 +186,7 @@ def lesson_card(text, value=None):
 
 def suggestion_words(found) -> dict:
     """What a suggestion says, plain (the card escapes it, the web page shows it as it is): {tag, verb, headline, from}. ``found``: a
-    row's ``item`` (app/tidy_words.py row_item): kind, name, project (its project's name), projects (a merge's names), topics."""
+    row's ``item`` (app/project/tidy_words.py row_item): kind, name, project (its project's name), projects (a merge's names), topics."""
     kind, name, project = found.get("kind") or "", found.get("name") or "", found.get("project") or ""
     topics = found.get("topics") or ()
     one = topics[0] if len(topics) == 1 else None
@@ -264,7 +264,7 @@ def tidy_band(view, rows):
     return ui.conclusion_band("要你定 · 整理专项" if waiting else "整理专项", headline, read)
 
 
-# What a 整理 that failed says next, by its reason's kind (core/assist.py kind_of; app/tidy_run.py failed): (words, buttons).
+# What a 整理 that failed says next, by its reason's kind (core/assist.py kind_of; app/project/tidy_run.py failed): (words, buttons).
 SETTINGS_BUTTON = ("换辅助模型", {"tab": "config", "open": "assist"})
 DOCTOR_BUTTON = ("看诊断", {"tab": "doctor"})
 NEXT = {
@@ -277,7 +277,7 @@ NEXT = {
 
 
 def failed_block(view) -> list:
-    """A failed 整理's part of its card: what went wrong through which Harness (``why``, app/tidy_run.py failed_words), what
+    """A failed 整理's part of its card: what went wrong through which Harness (``why``, app/project/tidy_run.py failed_words), what
     to do next (NEXT by ``why_code``'s kind) and its buttons (OPEN_SETTINGS_KIND). A view kept before ``why_code`` says
     its reason alone (no 过一会儿再试 it may not deserve)."""
     from covey.core.assist import kind_of
@@ -400,7 +400,7 @@ GOAL_CHARS = 60  # Of a proposal's goal on its grey line (as cards/board.py GOAL
 def waiting_block(item, origin=BOARD_FROM, *, act=True):
     """A proposal waiting for the owner (core/board_read.py Asks.proposals), drawn under 等你 as a topic row is (docs/ui.md
     2.2: 等你定 is 等你) on the 看板, 手上的事 and 早晚汇总: 等你 in its colour, 提议 and its name, its topics (each a link of its
-    own: the block is not one), its goal, and 建专项 / 不管了 that act on it from there (app/tidy_clicks.py BOARD_FROM: the
+    own: the block is not one), its goal, and 建专项 / 不管了 that act on it from there (app/project/tidy_clicks.py BOARD_FROM: the
     proposal's own card is redrawn, then the one clicked). ``item``: {id, name, goal, rows: its topics {label, title, url}};
     ``origin``: the clicks' ``from``; ``act`` False: no buttons, where it is decided said instead (a card that is a record
     of its time)."""

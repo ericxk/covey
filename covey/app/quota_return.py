@@ -107,7 +107,7 @@ def superseded(gateway, state_dir, entry) -> bool:
 def words(state_dir, due, profile=None) -> str:
     """The message for the ``due`` entries, a part for each source (an old entry has none, and no name): "Claude 网关额度已恢复
     （17:10）：[T5 修登录接口](url) 停在额度用完，可以接着做。"; with several topics of a source, one line each under it."""
-    from covey.app.relay_send import topic_url
+    from covey.app.butler.relay_send import topic_url
 
     groups = {}
     for entry in due:

@@ -1,5 +1,5 @@
 """知识条目 (core/knowledge.py, docs/butler.md 知识库) and the history search's Bridge side
-(app/butler_knowledge.py history_search, COVEY_HISTORY_CMD): the store (replay, same text once, rewrite and drop,
+(app/butler/butler_knowledge.py history_search, COVEY_HISTORY_CMD): the store (replay, same text once, rewrite and drop,
 a bad file, a torn line, two processes writing), the block every new session reads and what a resumed one is told
 (app/memory/knowledge_turn.py, app/prompts.py), a topic's 记一下 collected by the Bridge (app/memory/knowledge_collect.py: each of
 the five conditions, once per turn, a failure harmless), the butler's tools and its MCP server's list, the
@@ -21,9 +21,10 @@ from support.fake_backends import FakeBackend
 from support.records import write_job, write_topic
 from support.world import UnifiedCase, harness_app
 from covey.core import env as cenv
-from covey.app import digest, butler_knowledge, butler_tools
+from covey.app import digest
+from covey.app.butler import butler_knowledge, butler_tools
 from covey.app.memory import knowledge_collect
-from covey.app.butler_env import ButlerEnv
+from covey.app.butler.butler_env import ButlerEnv
 from covey.app.prompts import (AREA_OPENING, area_rule, KNOWLEDGE_HEAD, KNOWLEDGE_NEW_HEAD, REMEMBER_RULE,
                                         SHARED_RULES, USAGE_RULE, constraints, history_line, resume_reminders,
                                         knowledge_block, butler_rules, workspace_block)

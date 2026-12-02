@@ -12,7 +12,7 @@ model to put ``memory`` into its checkpoint (app/memory/memory_collect.py, which
   never a question's own) hold one of the trigger words (core/memory.py ``CUES``, the checkpoint's too: only "from now on" and
   "note this" words), and that app/memory/memory_collect.py took nothing from. An answer to a question card
   goes with the card's words and options (``asked``), which are never his; it is read when its answer holds a cue or the
-  question speaks of the memory (ASKS). The small model (app/track_judge.py ask: the
+  question speaks of the memory (ASKS). The small model (app/butler/track_judge.py ask: the
   gateway, Claude Code on Haiku, Codex's or agy's own CLI; no tools, at most ``SECONDS``) reads them with the topic's title, the
   reply's first paragraph and the lines already known, and says at most ``PER_TURN`` lines to remember ({quote, text, kind,
   scope}) and ``PER_TURN`` to strike out ({id, quote}). A line is kept only when its quote is a run of his own words
@@ -25,7 +25,7 @@ model to put ``memory`` into its checkpoint (app/memory/memory_collect.py, which
   matter, the topic's own; ``project`` this project, the project's at once (no 待审核); ``global`` everywhere, held where it
   was said (the project, else the topic) while 待审核 asks whether it is to hold 全局 (a note goes 全局 at once). In a
   project lead's topic what he says is the project's, his own words (the lead notes only its own summaries,
-  app/project_lead.py). A learned rule whose words name what only he says yes to (core/memory_gate.py grants: the five kinds'
+  app/project/project_lead.py). A learned rule whose words name what only he says yes to (core/memory_gate.py grants: the five kinds'
   one list, core/ask_kinds.py, and the gate words) is never in force before he accepts it in 待审核. A strike-out is
   app/memory/memory_collect.py's (a carried entry the owner did not say himself).
 - A line he contradicts (``supersede`` {id, quote, text}: his words of this turn say the opposite of a line the turn carried)
@@ -48,9 +48,10 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from covey.app import assist, track_judge
+from covey.app import assist
+from covey.app.butler import track_judge
 from covey.app.memory import memory_collect, memory_turn, memory_weekly
-from covey.app.track_judge import Failed
+from covey.app.butler.track_judge import Failed
 from covey.core import memory, memory_gate, memstore, project_memory, projects, topic_memory, turn_source
 from covey.core.butler_opened import handed_on
 from covey.core.checkpoint import read_checkpoint
@@ -158,7 +159,7 @@ def is_lead(state_dir, topic_id) -> bool:
 def _question_token(record) -> str:
     """The token of the question the turn of ``record`` answered, as the owner: of a stamped source its ``answer``'s
     origin.question ('' for any other kind, a lead's answer for him included); of one without, the "answer-<token>" message
-    id (the question record then says who answered, app/butler_asks.py owner_answer)."""
+    id (the question record then says who answered, app/butler/butler_asks.py owner_answer)."""
     found = turn_source.kind(record)
     if found == turn_source.LEGACY:
         message = str(record.get("message_id") or "")
@@ -282,7 +283,7 @@ def _said(text) -> str:
 
 
 def payload(ctx, record, said) -> dict:
-    from covey.app.project_sorter import first_paragraph
+    from covey.app.project.project_sorter import first_paragraph
     label, title = label_title(ctx.state_dir, str(record.get("topic_id") or ""))
     asked = asked_card(ctx.state_dir, record)
     project = _project_name(ctx.state_dir, str(record.get("topic_id") or ""))

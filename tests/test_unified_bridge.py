@@ -185,7 +185,7 @@ class UnifiedTests(UnifiedCase):
 
     def test_a_lead_wake_up_that_does_not_start_after_one_that_did_not_either_tells_the_owner_nothing(self):
         """T99: a lead woken every 10 s, its login check failing each time, told the owner 后端暂不可用 with a recovery
-        card each time. The first is told (above); the loop's tries after it (app/project_loop.py quiet_start) are not."""
+        card each time. The first is told (above); the loop's tries after it (app/project/project_loop.py quiet_start) are not."""
         self.receive('again', 'initial')
         _, ctx = self.route('again')
         self.app.topics.select_harness(ctx, 'chat', 'claude')
@@ -195,7 +195,7 @@ class UnifiedTests(UnifiedCase):
         logs, said = [], len(self.said())
         self.app.runtime.log_sink = logs.append
         with mock.patch('covey.app.job_dispatch.check_or_raise', side_effect=ValueError('模型后端尚未登录')), \
-             mock.patch('covey.app.project_loop.quiet_start', return_value=True) as quiet, \
+             mock.patch('covey.app.project.project_loop.quiet_start', return_value=True) as quiet, \
              mock.patch.object(app.controls, 'show_recovery_card') as recovery:
             self.app.process_reply_job(job, self.ctx)
         self.assertEqual(quiet.call_args.args[1], job)
@@ -235,8 +235,8 @@ class UnifiedTests(UnifiedCase):
         # Bridge ran it again in finish_detached. Run in the Bridge's own process the turn still ends with each once.
         _, _, job = self.queued_job('ended')
         hooks = ('covey.app.memory.knowledge_collect.collect', 'covey.app.memory.memory_collect.collect',
-                 'covey.app.proxy.owner_send.collect', 'covey.app.butler_asks.collect', 'covey.app.detached.collab_after',
-                 'covey.app.butler_relay.after_runner')
+                 'covey.app.proxy.owner_send.collect', 'covey.app.butler.butler_asks.collect', 'covey.app.detached.collab_after',
+                 'covey.app.butler.butler_relay.after_runner')
         for runner, calls in ((object(), 0), (None, 1)):
             self.app.runtime.runner = runner
             try:
@@ -525,18 +525,18 @@ class IgnoredEnvTests(UnifiedCase):
     def startup_lines(self, env):
         self.logs.clear()
         with mock.patch.dict(os.environ, env), mock.patch("covey.app.launch_models.start_catalog_refresh"), \
-                mock.patch("covey.app.model_usage.start"):
+                mock.patch("covey.app.launch.model_usage.start"):
             self.app.log_startup(self.ctx)
         return [line for line in self.logs if line.startswith("env ")]
 
     def test_the_start_names_the_extensions_it_runs_with(self):
         self.logs.clear()
-        with mock.patch("covey.app.launch_models.start_catalog_refresh"), mock.patch("covey.app.model_usage.start"), \
+        with mock.patch("covey.app.launch_models.start_catalog_refresh"), mock.patch("covey.app.launch.model_usage.start"), \
                 mock.patch("covey.core.extensions.manifests", return_value=(SimpleNamespace(package="pkg_a"),)):
             self.app.log_startup(self.ctx)
         self.assertIn("extensions loaded=pkg_a", self.logs)
         self.logs.clear()
-        with mock.patch("covey.app.launch_models.start_catalog_refresh"), mock.patch("covey.app.model_usage.start"), \
+        with mock.patch("covey.app.launch_models.start_catalog_refresh"), mock.patch("covey.app.launch.model_usage.start"), \
                 mock.patch("covey.core.extensions.manifests", return_value=()):
             self.app.log_startup(self.ctx)
         self.assertIn("extensions loaded=none", self.logs)
@@ -593,8 +593,8 @@ class TaskRunnerPartsTests(UnifiedCase):
     # the digest, the maintenance and service parts of the Bridge's main().
     BRIDGE_ONLY = ('covey.app.bot_menu', 'covey.app.proxy.proxy', 'covey.app.digest',
                    'covey.app.settings_hub', 'covey.app.overview', 'covey.app.group_menu',
-                   'covey.app.group_boards', 'covey.app.weekly_usage', 'covey.app.workspace_manager',
-                   'covey.app.butler_tools', 'covey.app.app_setup', 'covey.app.topic_seen', 'covey.app.health',
+                   'covey.app.group_boards', 'covey.app.weekly_usage', 'covey.app.launch.workspace_manager',
+                   'covey.app.butler.butler_tools', 'covey.app.app_setup', 'covey.app.topic_seen', 'covey.app.health',
                    'covey.app.stale', 'covey.core.maintenance', 'covey.core.migrate', 'covey.service.manager',
                    'covey.service.boot', 'covey.feishu.connections', 'covey.core.serving', 'urllib.request')
 

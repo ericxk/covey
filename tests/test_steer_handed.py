@@ -19,7 +19,7 @@ from covey.core.jobs import context_for_job
 
 
 SOURCE = {"kind": "relay", "asserted_by": "owner", "origin": {"message_id": "om_owner"}, "via": "butler"}
-# What app/butler_topics.py next_turn makes of a hand-on, written out: the steering tests below run on a release before it.
+# What app/butler/butler_topics.py next_turn makes of a hand-on, written out: the steering tests below run on a release before it.
 HANDED = {"text": "主人说：把文档也改了", "prompt": "NEXT：把文档也改了", "topic": True, "title": "改文档", "source": SOURCE}
 
 
@@ -46,7 +46,7 @@ class HandedRuleTest(unittest.TestCase):
         self.assertFalse(internal({"internal": "yes"}) or internal({}) or internal(None))
 
     def test_the_requeue_of_a_hand_on_names_its_source_title_and_address(self):
-        from covey.app.butler_topics import next_turn
+        from covey.app.butler.butler_topics import next_turn
         self.assertEqual(next_turn(text=HANDED["text"], prompt=HANDED["prompt"], title="改文档", source=SOURCE), HANDED)
         again = next_turn(text="t", prompt="p", title="标题", source=SOURCE, address="project-lead-p1")
         self.assertEqual(again, {"text": "t", "prompt": "p", "topic": True, "title": "标题", "source": SOURCE,

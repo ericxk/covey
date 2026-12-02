@@ -891,7 +891,7 @@ def _short_entry(entry) -> str:
 def web_origin(op_id) -> dict:
     """Where an entry the owner wrote on the page's 记一条 came from: the page's operation, as the message id the Bridge gives
     the owner's words from the page (core/web_sync.py PREFIX), so it is his with an origin (core/turn_source.py provenance:
-    project_answer may stand on it, app/triage.py grounds; T908 M5); {} without the operation's id."""
+    project_answer may stand on it, app/project/triage.py grounds; T908 M5); {} without the operation's id."""
     return {"message_id": web_sync.PREFIX + str(op_id), "via": "web"} if op_id else {}
 
 

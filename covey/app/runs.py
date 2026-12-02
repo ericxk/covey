@@ -17,22 +17,22 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from covey.app import (
-    home_turn, project_context, quota_failure, repo_peers, repos_turn, subagent_recovery, tool_limits, workspace_gists,
-)
+from covey.app import home_turn, quota_failure, repos_turn, subagent_recovery, tool_limits
+from covey.app.launch import repo_peers, workspace_gists
+from covey.app.project import project_context
 from covey.app.collab import collab_channel
 from covey.app.memory import knowledge_turn, memory_turn, rules_sent
 from covey.app.nodes import device_files
 from covey.app.proxy import owner_send
 from covey.core.statuses import ENDED, RUNNING
 from covey.app.leftovers import stop_task_leftovers
-from covey.app.butler import butler_turn, family_rules
+from covey.app.butler.butler import butler_turn, family_rules
 from covey.app.prompts import (MEMORY_FIX_RULE, REMEMBER_RULE, bridge_rules, earlier_history, first_turn_message,
                                         home_section, principles_block, context_high, resume_message, resume_reminders,
                                         turn_tail)
 from covey.app.sessions import mark_system_rules, started_with_system_rules
 from covey.app.recovery_cards import paint_answered
-from covey.app.switch_handoff import capped
+from covey.app.launch.switch_handoff import capped
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import encoded_size, fit_images, native_image_attachments
 from covey.core import criteria, devices, gateways, quota_hold, topic_first, turn_source, turn_words
@@ -126,7 +126,7 @@ class _Live:
     rules_session: bool = False
 
 
-ASK_ORIGIN = "project_ask"  # app/project_tools.py: the questions a lead's turn wrote into its checkpoint with project_ask.
+ASK_ORIGIN = "project_ask"  # app/project/project_tools.py: the questions a lead's turn wrote into its checkpoint with project_ask.
 
 
 def missing_workdir_words(ctx) -> str:
@@ -172,10 +172,10 @@ class Runs:
     def bridge_rules(self, ctx: BridgeContext, job: ReplyJob | None = None, *, fresh: bool = False,
                      system: bool = False) -> str:
         """The rules of ``job``'s turn; ``fresh``: a new session's, which alone carry the workspace's recent topics
-        (app/workspace_gists.py, COVEY_WORKSPACE_GISTS). Static within a topic, one cacheable prefix (docs/butler.md 记忆 · 每轮怎么带): what changes
+        (app/launch/workspace_gists.py, COVEY_WORKSPACE_GISTS). Static within a topic, one cacheable prefix (docs/butler.md 记忆 · 每轮怎么带): what changes
         turn by turn is ``_turn_tail``'s. ``system``: the rules at the system level (app/memory/rules_sent.py), the same text at
         every turn of the topic: no recent topics and no library index (a new session's message has them,
-        ``_background``), and the butler's or a lead's own rules at their end (app/butler.py family_rules)."""
+        ``_background``), and the butler's or a lead's own rules at their end (app/butler/butler.py family_rules)."""
         text = self._rules_text(ctx, job, fresh=fresh and not system, library=not system)
         extra = "\n\n".join(part for part in ((self._system_notes(ctx, job), family_rules(ctx, job, self.harness))
                                                 if system and job is not None else ()) if part)
@@ -364,7 +364,7 @@ class Runs:
             if kind == "backend_failure":  # Only the log hears of it.
                 log_backend_failure(self.runtime.log, job.job_id, data)
                 return None
-            if kind == "prompt_read":  # The turn a ↩️ 回退 would drop starts here (app/rewind.py).
+            if kind == "prompt_read":  # The turn a ↩️ 回退 would drop starts here (app/launch/rewind.py).
                 try:
                     self.rewinds.prompt_read(live.ctx, job, data)
                 except (OSError, ValueError) as exc:
@@ -401,7 +401,7 @@ class Runs:
                   and live.ctx.options.get(TOOL_LIMIT) != CONSULT)  # A 协作 ask's fork has its helper's: rules in its message.
         rules = self.bridge_rules(live.ctx, job, system=True) if system else ""
         job.rules_plan = self._rules_plan(live.ctx, job, session_id, rules, caps) if system else None
-        # The butler's turn (app/butler.py): its rules and snapshot open the message, its Bridge tools
+        # The butler's turn (app/butler/butler.py): its rules and snapshot open the message, its Bridge tools
         # join the run; the whole snapshot on a new session and on one compacted before this turn.
         live.ctx, prompt = butler_turn(live.ctx, job, prompt, session_id, self.compaction, self.runtime.log, self.harness)
         ctx = live.ctx
@@ -581,7 +581,7 @@ class Runs:
         return ctx, first_turn_message(user_text, capped(earlier) if handoff else earlier) + handoff
 
     def _handoff_block(self, ctx: BridgeContext, job: ReplyJob, element: dict) -> None:
-        """The 交接 block (app/switch_handoff.py) on the job's task card, right above its answer; replaced in place."""
+        """The 交接 block (app/launch/switch_handoff.py) on the job's task card, right above its answer; replaced in place."""
         progress = getattr(job, "progress", None)
         if progress is None or getattr(progress, "slim", False):
             return  # The butler's slim card never switches; no card, no block.
@@ -727,7 +727,7 @@ class Runs:
 
     @staticmethod
     def _repo_note(ctx: BridgeContext, job: ReplyJob) -> str:
-        """One line when other topics work in this topic's git repository (app/repo_peers.py); '' without."""
+        """One line when other topics work in this topic's git repository (app/launch/repo_peers.py); '' without."""
         line = repo_peers.note(ctx, job)
         return "\n\n" + line if line else ""
 
@@ -786,9 +786,9 @@ class Runs:
         return "\n\n" + revisits.revisit_rule()
 
     def _ask_note(self, ctx: BridgeContext, job: ReplyJob, *, system: bool = False) -> str:
-        """话题转交管家's rule (app/butler_asks.py: COVEY_PROJECTS=1 with the butler on, the owner's own turn of a topic
+        """话题转交管家's rule (app/butler/butler_asks.py: COVEY_PROJECTS=1 with the butler on, the owner's own turn of a topic
         in a chat with a butler), '' otherwise and when it is at the system level (``system``)."""
-        from covey.app import butler_asks
+        from covey.app.butler import butler_asks
 
         if system or not butler_asks.offered(self.runtime.access, ctx.state_dir, job, job.topic_id or ctx.topic_id):
             return ""
@@ -898,7 +898,7 @@ class Runs:
                                   checkpoint_question_deferred=True, checkpoint_question_registration_pending=True)
                 # As the turn wrote them, made into what a card takes (core/checkpoint.py normalize_questions).
                 questions = normalize_questions(cp.get("questions"), question_summary(cp))
-                # A lead's project_ask (app/project_tools.py): the record says so (the lead stays free while it waits).
+                # A lead's project_ask (app/project/project_tools.py): the record says so (the lead stays free while it waits).
                 origin = cp.get("origin") if cp.get("origin") == ASK_ORIGIN and self.lead_turn(ctx, job) else ""
                 self.questions.defer_checkpoint_question(ctx, job, questions, **({"origin": origin} if origin else {}))
                 upsert_job_record(ctx.state_dir, job.message_id, checkpoint_question_registration_pending=False)

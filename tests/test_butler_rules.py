@@ -79,7 +79,7 @@ class ButlerRulesTest(unittest.TestCase):
 
     def test_the_two_ways_of_asking_each_say_when(self):
         # 要主人定的事 goes to the checkpoint (a question card, the turn ends); which topic a message belongs to is
-        # asked at once, since the turn still has to hand the owner's message on (app/butler_handoff.py asked).
+        # asked at once, since the turn still has to hand the owner's message on (app/butler/butler_handoff.py asked).
         asking = AREA_OPENING[2]
         self.assertIn("写进本任务检查点", asking)
         self.assertIn("只有“这句话该交给哪个话题”拿不准时不写检查点", asking)

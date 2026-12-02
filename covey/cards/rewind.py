@@ -1,4 +1,4 @@
-"""The ↩️ 回退 button and card (app/rewind.py keeps the card's record and takes its clicks)."""
+"""The ↩️ 回退 button and card (app/launch/rewind.py keeps the card's record and takes its clicks)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -14,7 +14,7 @@ UNDO = "bridge_rewind_undo"
 KINDS = frozenset({OPEN, CONFIRM, CANCEL, UNDO})
 WHAT = "回退后，下一条消息接在上一轮后面：这一轮的提问和回答 Claude 不会再看到，话题记录里也去掉。"
 # A turn that began its session has no turn before it there: the next message starts a new session, which
-# reads the topic's history without this turn (app/rewind.py clears the session pointer).
+# reads the topic's history without this turn (app/launch/rewind.py clears the session pointer).
 WHAT_FRESH = "这一轮是当前会话的第一轮：回退后，下一条消息开新会话，这一轮的提问和回答从话题记录里去掉。"
 FILES_NOTE = ("只包括 Claude 用编辑工具改的文件；命令改的文件和 git 提交不会动。原目录运行时，"
               "别的话题之后对这些文件的改动也会一起改回。")

@@ -35,7 +35,9 @@ from pathlib import Path
 from covey.core import timing
 from covey.core.state import read_json, write_json
 from covey.core.store import invalidate_directory
-from covey.app import butler_asks, idle_compaction, live, butler_relay, path_notes
+from covey.app import live
+from covey.app.butler import butler_asks, idle_compaction, butler_relay
+from covey.app.launch import path_notes
 from covey.app.memory import knowledge_collect, memory_collect, memory_learn
 from covey.app.proxy import owner_send
 from covey.core import turn_words
@@ -370,7 +372,7 @@ def finish_detached(gateway, app, job, ctx, directory: Path) -> None:
                                            app.key("runner-lost", job.message_id),
                                            keep_question_forms=False, restart=cause in ("sigterm", "restart"))
             # Nothing goes on by itself (no automatic retry, no live question): a turn the butler handed on says
-            # 停住了 at the top level, which its runner never sent (app/butler_relay.py settle_missing).
+            # 停住了 at the top level, which its runner never sent (app/butler/butler_relay.py settle_missing).
             app.controls.relay_unfinished(context_for_job(ctx, job), job.message_id)
         # A turn on a device the runner left without seeing its Agent end (the runner was killed, the link was lost, a stop
         # could not be told): the device may still run it. Registered, never reaped here (core/device_reap.py).
@@ -401,7 +403,7 @@ def after_job(gateway, app, job, ctx) -> None:
     messages of other places a turn may lead to, which rule 8 keeps from a task runner (a task process changes only its
     own task's card and record). ``finish_detached`` calls it once the runner has exited; app/job_dispatch.py after a
     turn run in the Bridge's own process (no task runners: a test app). Nothing in a task runner, which runs the turn
-    through app/job_dispatch.py too: there it would hand the butler a turn it cannot queue (app/butler_asks.py), and its
+    through app/job_dispatch.py too: there it would hand the butler a turn it cannot queue (app/butler/butler_asks.py), and its
     Bridge does all of it again once the runner has exited."""
     if getattr(gateway.runtime, "in_runner", False):
         return
@@ -506,7 +508,7 @@ def queue_stranded(gateway, ctx, app) -> None:
 
 
 def _compact_when_idle(gateway, app, job, ctx) -> None:
-    """The butler's session compacted once its topic stays idle (app/idle_compaction.py after_runner)."""
+    """The butler's session compacted once its topic stays idle (app/butler/idle_compaction.py after_runner)."""
     try:
         idle_compaction.after_runner(gateway, app, job, ctx, compaction_launch(gateway.runtime, app, job, ctx))
     except Exception as exc:  # noqa: BLE001 - the request stays for the next turn

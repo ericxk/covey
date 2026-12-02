@@ -233,7 +233,7 @@ class CodexBackend(BackendRuntime):
 
     def handoff_summary(self, ctx, session_id, prompt, *, cancel=None, run_id=""):
         """(text, outcome) of a handoff summary on an ephemeral fork of ``session_id`` (backends/codex/handoff.py), for
-        the first run after 🔁 换配置 away from this thread (app/switch_handoff.py). A gateway model's summary goes
+        the first run after 🔁 换配置 away from this thread (app/launch/switch_handoff.py). A gateway model's summary goes
         through a relay of its own, as a turn does. ``run_id``: unused."""
         from covey.backends.codex.handoff import HandoffHome, summarize
         if device_of(ctx):

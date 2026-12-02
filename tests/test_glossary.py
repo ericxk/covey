@@ -26,7 +26,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from covey.app import butler_handoff, butler_projects, butler_tracks, project_lead, project_loop
+from covey.app.butler import butler_handoff, butler_projects, butler_tracks
+from covey.app.project import project_lead, project_loop
 from covey.app import prompts
 from covey.core import butler_tool_specs, look, track_ledger
 
@@ -53,16 +54,16 @@ STATUS_WORDS = sorted({re.sub(r"[^一-鿿]", "", word) for words in look.RETIRED
 STATUS_RETIRED = re.compile(r"(?<![一-鿿])(" + "|".join(STATUS_WORDS) + r")(?![一-鿿])")
 STATUS_MODULES = ("covey/cards/board.py", "covey/cards/overview.py", "covey/cards/project_card.py", "covey/cards/status_card.py",
                   "covey/cards/dispatch_card.py", "covey/app/digest.py", "covey/app/overview.py", "covey/app/pins.py",
-                  "covey/app/project_facts.py", "covey/app/status_cards.py", "covey/app/dispatch_cards.py",
+                  "covey/app/project/project_facts.py", "covey/app/status_cards.py", "covey/app/project/dispatch_cards.py",
                   "covey/core/board_read.py",
                   # B8's second batch.
                   "covey/cards/trace_view.py", "covey/cards/streaming.py", "covey/cards/task_status.py", "covey/core/status_line.py",
                   "covey/core/checkpoint.py", "covey/core/turn_words.py", "covey/core/progress.py", "covey/core/text.py",
                   "covey/core/failure.py", "covey/app/job_dispatch.py", "covey/app/recovery_cards.py", "covey/cards/recovery.py",
-                  "covey/app/diag_summary.py", "covey/app/subagent_recovery.py", "covey/app/butler_search.py",
+                  "covey/app/diag_summary.py", "covey/app/subagent_recovery.py", "covey/app/butler/butler_search.py",
                   "covey/core/butler_mcp.py", "covey/core/track_ledger.py", "covey/core/collab.py", "covey/backends/claude/handoff.py",
                   "covey/cards/question_cards.py", "covey/app/questions/question_display.py", "covey/cards/answer_card.py",
-                  "covey/cards/review.py", "covey/app/butler_reply.py", "covey/app/switch_handoff.py", "covey/app/harness_switch.py",
+                  "covey/cards/review.py", "covey/app/butler/butler_reply.py", "covey/app/launch/switch_handoff.py", "covey/app/launch/harness_switch.py",
                   "covey/cards/switch_form.py", "covey/app/about_panel.py", "covey/cards/about_panel.py",
                   "covey/app/memory/memory_panel.py", "covey/cards/memory_panel.py", "covey/app/memory/memory_collect.py")
 STATUS_SAMPLES = ("digest.board", "overview.", "project.", "status_card.", "task.", "trace.", "main_task.", "question.",
@@ -70,9 +71,9 @@ STATUS_SAMPLES = ("digest.board", "overview.", "project.", "status_card.", "task
 
 # (path, the literal as it is written, why it keeps the old word)
 ALLOWED = (
-    ("covey/app/project_facts.py", "由快事升级（你说了",
+    ("covey/app/project/project_facts.py", "由快事升级（你说了",
      "origin_words: a project record written before 2026-11-16 holds the old origin line; it is shown as the new one"),
-    ("covey/app/project_facts.py", r"由快事升级（来回第 (\d+) 轮）",
+    ("covey/app/project/project_facts.py", r"由快事升级（来回第 (\d+) 轮）",
      "origin_words: the same, for the round-count form of the old origin line"),
     ("covey/core/look.py", "约好回来看",
      "RETIRED: the table of words the surfaces no longer say; the web page's test reads it from look.json"),
@@ -251,7 +252,7 @@ class RetiredWordsTest(unittest.TestCase):
         等你回答 / 有结果未看 / 进行中 and 完成 / 失败 / 中断 while the cards say 等你 / 有结果没看 / 在做 and 做完 / 停住了
         (docs/ui.md 3, core/look.py STATES), so it told the owner "T12 失败了" of a card that said 停住了."""
         from covey.core import look, turn_words
-        from covey.app import butler_tools
+        from covey.app.butler import butler_tools
         self.assertEqual([turn_words.GROUP_NAMES[key] for key in ("waiting", "result", "running")],
                          [look.word("waiting"), look.group_word("result"), look.word("running")])
         self.assertEqual(turn_words.RESULTS, {"done": look.word("done"), "failed": look.word("stopped"),

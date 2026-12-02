@@ -1,4 +1,4 @@
-"""批量换配置 and the basis of a named configuration (T786): app/batch_switch.py, cards/batch_switch.py, app/config_basis.py.
+"""批量换配置 and the basis of a named configuration (T786): app/butler/batch_switch.py, cards/batch_switch.py, app/butler/config_basis.py.
 
 The butler's or a lead's topics_switch only sends a card; the owner's 确认更换 switches each topic as 🔁 换配置 does, a busy one is
 refused and 再试没换的 tries it again; a call that names a Harness, model or budget does so on the owner's words, which the Bridge
@@ -13,7 +13,7 @@ from unittest import mock
 from support.world import UnifiedCase
 from test_butler_topics import CHAT, ButlerTopicsCase
 
-from covey.app import batch_switch, butler_tools, config_basis
+from covey.app.butler import batch_switch, butler_tools, config_basis
 from covey.cards import batch_switch as cards
 from covey.core import butler, principles
 from covey.core.butler_requests import Request
@@ -217,7 +217,7 @@ class TopicsSwitchTest(BatchCase):
         self.assertIsNone(self.app.batch_switch.claim(self.ctx, {"event_id": "x"}, {"kind": "bridge_job_stop"}, True))
 
     def test_a_lead_switches_only_its_own_projects_topics(self):
-        with mock.patch("covey.app.butler_topics.lead_of", return_value=("p1", "专项")), \
+        with mock.patch("covey.app.butler.butler_topics.lead_of", return_value=("p1", "专项")), \
                 mock.patch("covey.core.projects.topic_project",
                            side_effect=lambda state, topic: SimpleNamespace(id="p1") if topic == self.topics[0] else None):
             answer = self.switch()

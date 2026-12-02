@@ -1,6 +1,6 @@
 """The butler's tool channel (docs/butler.md 工具通道): the MCP server in its session (core/butler_mcp.py through
-bin/covey_butler_mcp.py, run as a process), the Bridge's loop that runs the calls (app/butler_tools.py ButlerTools) and
-the handlers of app/butler_tools.py TOOLS on records written into a temporary state directory."""
+bin/covey_butler_mcp.py, run as a process), the Bridge's loop that runs the calls (app/butler/butler_tools.py ButlerTools) and
+the handlers of app/butler/butler_tools.py TOOLS on records written into a temporary state directory."""
 from __future__ import annotations
 
 import json
@@ -18,10 +18,10 @@ from support import REPO
 from support.records import write_job, state_dir, write_topic
 from support.world import QuestionFixture
 from test_question_followup import AnswerFollowUpFixture
-from covey.app import butler_tools
+from covey.app.butler import butler_tools
 from covey.app.answers import answer_fields
-from covey.app.butler_env import ButlerEnv, reply
-from covey.app.butler_tools import PROXY_NOTE, REFUSED, ButlerTools
+from covey.app.butler.butler_env import ButlerEnv, reply
+from covey.app.butler.butler_tools import PROXY_NOTE, REFUSED, ButlerTools
 from covey.core import butler_mcp, butler_requests, butler
 from covey.core.butler_tool_specs import NAMES
 from covey.core.state import write_private_text
@@ -469,7 +469,7 @@ class HandlerTest(unittest.TestCase):
         self.assertEqual(lines, ["bridge（默认） · /w/bridge · 用途：Bridge 仓库 · 最近：T1 修首页", "misc · /w/misc"])
 
     def test_workspaces_list_says_a_workspace_on_a_device_opens_no_topic(self):
-        # COVEY_DEVICES=1: what topic_start refuses (主人 D2Y4T, app/butler_topics.py device_refusal), said up front.
+        # COVEY_DEVICES=1: what topic_start refuses (主人 D2Y4T, app/butler/butler_topics.py device_refusal), said up front.
         (self.state / "devices.json").write_text(json.dumps({"schema": 1, "control_dir": "/dev/shm/covey-ssh-tools", "devices": {
             "gpu1": {"title": "GPU 1", "ssh": {"host": "gpu1.example"}, "harnesses": ["claude", "agy"]},
             "team1": {"ssh": {"host": "team1.example"}, "spaces": ["team"]}}}))
@@ -525,7 +525,7 @@ class HandlerTest(unittest.TestCase):
 
 class ReposAndMemoryToolsTest(unittest.TestCase):
     """repos_list and the memory tools (docs/butler.md 记忆), each run as the older tools were until their own handlers
-    are there (app/repos_turn.py repos_list, app/butler_knowledge.py memory_*), and the older names an earlier session
+    are there (app/repos_turn.py repos_list, app/butler/butler_knowledge.py memory_*), and the older names an earlier session
     still calls (core/butler_tool_specs.py RENAMED_TOOLS) taken with their arguments as they were."""
 
     def setUp(self):
@@ -536,7 +536,7 @@ class ReposAndMemoryToolsTest(unittest.TestCase):
                   user_text="以后都回复先给结论；以后所有长任务都用 Codex 跑")
 
     def call(self, name, **args):
-        from covey.app import butler_memory
+        from covey.app.butler import butler_memory
         handlers = {**butler_tools.TOOLS, **butler_memory.TOOLS}  # As app/unified.py puts them together.
         return handlers[name](self.env, butler_requests.Request("r1", name, args, "main-1", NOW))
 
@@ -595,8 +595,8 @@ class ReposAndMemoryToolsTest(unittest.TestCase):
                           "memory_search", "memory_search"])
 
     def test_memory_save_writes_the_store_and_an_older_calls_arguments_are_said_in_the_new_words(self):
-        """With package M2 in (T870 Wave 2B) the memory tools are app/butler_knowledge.py's on core/memstore.py: the code back."""
-        from covey.app import butler_knowledge
+        """With package M2 in (T870 Wave 2B) the memory tools are app/butler/butler_knowledge.py's on core/memstore.py: the code back."""
+        from covey.app.butler import butler_knowledge
         from covey.core import memstore
         saved = self.call("memory_save", text="回复先给结论", kind="rule", scope="global", quote="以后都回复先给结论")
         self.assertTrue(saved["ok"], saved)
@@ -636,22 +636,22 @@ class ReposAndMemoryToolsTest(unittest.TestCase):
         def made(env, args, *request):
             calls.append(args)
             return {"ok": True, "text": "记下了 R7K2", "data": {"code": "R7K2"}}
-        with mock.patch("covey.app.butler_knowledge.memory_save", create=True, side_effect=made):
+        with mock.patch("covey.app.butler.butler_knowledge.memory_save", create=True, side_effect=made):
             self.assertEqual(self.call("memory_save", text="t", kind="note", scope="global")["text"], "记下了 R7K2")
             self.call("memory_save", scope="workspace", workspace="covey", kind="pitfall", text="坑")  # knowledge_save's.
         self.assertEqual(calls, [{"text": "t", "kind": "note", "scope": "global"},
                                  {"text": "坑", "kind": "note", "scope": "global", "repos": ["covey"]}])
-        with mock.patch("covey.app.butler_knowledge.memory_revise", create=True, side_effect=made):
+        with mock.patch("covey.app.butler.butler_knowledge.memory_revise", create=True, side_effect=made):
             self.call("memory_revise", id="k1a2b3c", reason="作废")  # knowledge_drop's.
         self.assertEqual(calls[-1], {"key": "k1a2b3c", "action": "retire", "why": "作废"})
         # memory_search's arguments go on as called (T870, for M2): what narrows a search is not cut to query and limit.
-        with mock.patch("covey.app.butler_knowledge.memory_search", create=True, side_effect=made):
+        with mock.patch("covey.app.butler.butler_knowledge.memory_search", create=True, side_effect=made):
             self.call("memory_search", query="部署", limit=3, scope="project", project="P1", kinds=["rule"])
         self.assertEqual(calls[-1], {"query": "部署", "limit": 3, "scope": "project", "project": "P1", "kinds": ["rule"]})
 
     def test_the_leads_project_remember_hands_rule_and_note_on_as_they_are(self):
         seen = []
-        from covey.app import butler_memory
+        from covey.app.butler import butler_memory
         with mock.patch.dict(butler_tools.project_tools.TOOLS, {"project_remember": lambda env, request: seen.append(request.args) or {
                 "ok": True, "text": "ok", "data": {}}}):
             butler_memory.TOOLS["project_remember"](self.env, butler_requests.Request("r1", "project_remember", {

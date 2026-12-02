@@ -262,7 +262,7 @@ class ForkTests(UnifiedCase):
 
 
 class CompactionTests(UnifiedCase):
-    """The butler's compaction request (app/compaction.py): the next resumed turn takes it."""
+    """The butler's compaction request (app/butler/compaction.py): the next resumed turn takes it."""
 
     def setUp(self):
         super().setUp()

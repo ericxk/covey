@@ -32,7 +32,7 @@ from covey.core.process_env import env_flag
 from covey.core.run_dir import ACKS, EXIT, INBOX, OP
 from covey.core.state import keyed_json_path, read_each, read_json, write_json
 
-# A queued message's delivery id: this prefix and its message id (app/steer/steering.py steer_queued_job; app/relay_targets.py
+# A queued message's delivery id: this prefix and its message id (app/steer/steering.py steer_queued_job; app/butler/relay_targets.py
 # and app/steer/source_watch.py read it back by the message).
 QUEUED_STEER = "queued-steer-"
 # A topic's message sent while the topic's task runs goes into that task as a supplement (app/submission.py
@@ -100,7 +100,7 @@ STAT_THREADS = 8  # As core/store.py's SCAN_THREADS: one stat on the network dis
 
 def written_since(state_dir, since) -> list[Path]:
     """The records of interaction-deliveries/ last written at ``since`` or after (mtime), in name order: their stats side by side
-    (STAT_THREADS), as a turn's end reads them (``end_unread``, app/butler_reply.py ``supplements``). One gone meanwhile is left out."""
+    (STAT_THREADS), as a turn's end reads them (``end_unread``, app/butler/butler_reply.py ``supplements``). One gone meanwhile is left out."""
     paths = sorted((Path(state_dir) / "interaction-deliveries").glob("*.json"))
 
     def fresh(path):
@@ -275,7 +275,7 @@ def offers(record):
 
 def shown_text(record):
     """What the user wrote. A queued message is sent with its topic background, the butler's hand-on with the
-    Bridge's note (``shown``, app/butler_handoff.py); cards show only this."""
+    Bridge's note (``shown``, app/butler/butler_handoff.py); cards show only this."""
     return (record.get("receipt") or {}).get("text") or record.get("shown") or record.get("text") or ""
 
 

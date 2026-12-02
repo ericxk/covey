@@ -211,7 +211,7 @@ class QuestionTest(Case):
 
 class OutletTest(Case):
     def test_the_cards_words_are_rewritten_where_their_t_numbers_are_linked(self):
-        from covey.app.relay_send import linked, owner_facts
+        from covey.app.butler.relay_send import linked, owner_facts
 
         text = f"按 {self.split.code} 维持不拆（{self.codex.code}）"
         card = {"body": {"elements": [{"tag": "markdown", "content": text}]}}
@@ -259,7 +259,7 @@ class RulesTest(unittest.TestCase):
 
     def test_every_turn_is_told_to_say_a_rule_in_words_and_the_old_wordings_are_gone(self):
         from covey.app import prompts
-        from covey.app.project_lead import COLLAB_RULES, TOOL_RULES
+        from covey.app.project.project_lead import COLLAB_RULES, TOOL_RULES
 
         for lead in (False, True):
             self.assertIn(prompts.CODES_RULE, prompts.constraints("Claude Code", lead=lead))

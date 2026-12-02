@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest import mock
 
-from covey.app.launch import remember_launch_card
+from covey.app.launch.launch import remember_launch_card
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.core.jobs import find_job_record
 from covey.app.task_card import StreamingReply

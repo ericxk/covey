@@ -313,8 +313,8 @@ def retired_provider_choices(facts):
     """Topics on a removed provider's model (core/providers.py RETIRED_PREFIXES) that core/migrate.py retired-topics has not
     frozen yet, and launch defaults (each chat's, the latest anywhere) and recent model choices that name one, which the same
     step takes out."""
-    from covey.app.launch import CHAT_DEFAULTS, LATEST_DEFAULTS
-    from covey.app.model_usage import USAGE
+    from covey.app.launch.launch import CHAT_DEFAULTS, LATEST_DEFAULTS
+    from covey.app.launch.model_usage import USAGE
 
     def retired(key):  # A model id, or a route key "harness:model".
         key = str(key or "")
@@ -382,7 +382,7 @@ def doubao_jobs(facts):
 
 
 def stale_launch_forms(facts):
-    from covey.app.launch import stale_form
+    from covey.app.launch.launch import stale_form
     return sum(1 for _, record in _records(facts.state / "launch-forms") if stale_form(record))
 
 
@@ -637,8 +637,8 @@ REMOVED = (
     (Check("lock-recheck", "5ad7924", ("core/maintenance.py",), lock_recheck), "repo review batch 5a"),
     (Check("doubao-jobs", "5535387", ("app/harnesses.py",),
            stale_cards("5535387", ("app/harnesses.py",), doubao_jobs, "豆包任务记录的任务卡")), STALE),
-    (Check("retired-launch-form", "3bfb9be", ("app/launch.py",),
-           stale_cards("3bfb9be", ("app/launch.py",), stale_launch_forms, "旧启动卡")), STALE),
+    (Check("retired-launch-form", "3bfb9be", ("app/launch/launch.py",),
+           stale_cards("3bfb9be", ("app/launch/launch.py",), stale_launch_forms, "旧启动卡")), STALE),
     (Check("panel-lookup", "73dd0f3", ("cards/proxy_panel.py",),
            stale_cards("73dd0f3", ("cards/proxy_panel.py",), panel_lookups, "旧代答设置卡")), STALE),
     (Check("trace-pages", "dd3ee63", ("app/interaction.py",),

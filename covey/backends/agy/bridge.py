@@ -440,7 +440,7 @@ class AntigravityEventAdapter:
     def add_usage(self, usage, seconds=None, *, context=True):
         """One request's usage into the turn's counts. ``context``: the request is the root conversation's, so what it
         read and wrote is the context the next request starts from (``context_tokens``, which the butler's compaction
-        threshold reads, app/butler.py compact_butler)."""
+        threshold reads, app/butler/butler.py compact_butler)."""
         counts = usage_counts(usage)
         if counts is not None and self.tokens.add(*counts, 0, seconds=seconds):
             self.counted = True
@@ -517,7 +517,7 @@ class AntigravityBackend(BackendRuntime):
                                               external_cwd=True, system_instructions=here,
                                               system_refresh="turn" if here else "", tool_budget=here), ctx)
 
-    # The butler's idle compaction (app/idle_compaction.py): how long after a turn it starts, and that it runs with the
+    # The butler's idle compaction (app/butler/idle_compaction.py): how long after a turn it starts, and that it runs with the
     # butler's tools (the turn's MCP servers), so its request starts with the same prompt as the turn and reads it from
     # the cache (backends/agy/compaction.py).
     compact_idle_seconds = agy_compaction.COMPACT_IDLE_SECONDS

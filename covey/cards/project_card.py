@@ -1,4 +1,4 @@
-"""The 专项卡 (app/project_cards.py; docs/projects.md 专项卡), when COVEY_PROJECTS=1: the one card of a project at the chat's
+"""The 专项卡 (app/project/project_cards.py; docs/projects.md 专项卡), when COVEY_PROJECTS=1: the one card of a project at the chat's
 top level, a message of its own (never a reply: Feishu puts a reply to a message that has a thread into the thread, see
 cards/dispatch_card.py). It is drawn whole from ``Project`` (what the project's record and its topics' job records say),
 again each time that changes, and once more as a single line when the project is done.
@@ -7,14 +7,14 @@ It is the lead's card (docs/ui.md 5.3: a reply to it goes to the lead), so it ha
 lead's speaker row, as the lead's answers have (cards/ui.py speaker_row, docs/ui.md 4 说话人). Top to bottom, element IDs
 (CardKit takes at most 20 characters, rule 9) in the order drawn:
 
-- ``speaker_row``: the lead's picture (``avatar``, an image key app/project_cards.py had uploaded: none, the name alone),
+- ``speaker_row``: the lead's picture (``avatar``, an image key app/project/project_cards.py had uploaded: none, the name alone),
   **项目名 · 负责人**, the project's state as a tag in its colour (core/look.py STATES: 在做, 等你, 停住了 and why for a
   guard's pause, 已停止 for the owner's stop, 做完) and, for a project the owner's own message started, what it does with
   it ("在办你 09:10 交代的事 ›", the row opening his message);
 - ``answer_words`` (that project only): his words, one grey line that opens (cards/answer_card.py words_fold);
 - ``pj_need``: what waits for him, as the conclusion band of a waiting relay says it (等你 · T12, 要你定：…), the whole
   band opening the question card when it has a link;
-- ``pj_now`` (话题优先 on, core/topic_first.py: ``progress``, app/project_facts.py progress_line): 进度一行 in place of
+- ``pj_now`` (话题优先 on, core/topic_first.py: ``progress``, app/project/project_facts.py progress_line): 进度一行 in place of
   ``pj_lead``, right under the band (or the speaker row): 现在：… (要你定：…, 原因：…) and a grey line 下一步：… ｜ Covey 将于
   23:40 自动回看 (``progress_lines``); with the band drawn (要你定 is on it already) only the grey line;
 - ``pj_meta``: one grey line, member topics and how they stand, 用时, token;
@@ -30,7 +30,7 @@ lead's speaker row, as the lead's answers have (cards/ui.py speaker_row, docs/ui
   the web page's 记忆; no rows and no 删 button here (managing the memory is the page's; the older card's 删 gets app/card_actions.py
   MOVED_CARDS's line);
 - ``pj_io``: the grey 输入/输出 box (cards/answer_card.py ``box``);
-- ``pj_btns``: 补充 (``pj_steer``), 换配置 (``pj_switch``: the lead's Harness, model and budget, app/harness_switch.py's card
+- ``pj_btns``: 补充 (``pj_steer``), 换配置 (``pj_switch``: the lead's Harness, model and budget, app/launch/harness_switch.py's card
   with the project named, ``SWITCH_LEAD``), 停止专项 (``pj_stop``, while the project is at work), 不要专项 (``pj_down``).
 
 Two cards of the project's own more, with COVEY_PROJECT_ASK=1 (``ask_card``, ``asked_card``): the one a guard's pause sends the owner,
@@ -60,11 +60,11 @@ NODES, BYTES = CARD_NODES - 10, CARD_BYTES - 2000  # Room left for what CardKit 
 NEED_CHARS = 60  # Of what waits for the owner on the band's headline.
 FIT_STEPS = ((MAX_ROWS, MAX_FOLDS), (6, MAX_FOLDS), (4, 6), (3, 5), (2, 4), (1, 3), (0, 2))  # (rows of a fold, topic folds) tried in turn.
 ROW_CHARS = 90
-CORRECTED = "（已纠正）"  # The end of a 分流记录 line the owner corrected (app/project_facts.py triage_lines), kept when it is clipped.
+CORRECTED = "（已纠正）"  # The end of a 分流记录 line the owner corrected (app/project/project_facts.py triage_lines), kept when it is clipped.
 STEER_KIND, STOP_KIND, DOWN_KIND = "bridge_project_steer", "bridge_project_stop", "bridge_project_downgrade"
 LIB_DEL_KIND = "bridge_project_lib_del"
-SWITCH_LEAD = "project_id"  # In 换配置's value (app/harness_switch.py LEAD): the project whose lead it changes.
-# The pause card's buttons (choice -> kind): app/project_loop.py CHOICES.
+SWITCH_LEAD = "project_id"  # In 换配置's value (app/launch/harness_switch.py LEAD): the project whose lead it changes.
+# The pause card's buttons (choice -> kind): app/project/project_loop.py CHOICES.
 ASK_KINDS = {"continue": "bridge_project_ask_continue", "finish": "bridge_project_ask_finish", "stop": "bridge_project_ask_stop"}
 KINDS = frozenset({STEER_KIND, STOP_KIND, DOWN_KIND, LIB_DEL_KIND, *ASK_KINDS.values()})
 # A project's state and a member's, as core/look.py STATES keys: the words and colours are the table's (docs/ui.md 2.2,
@@ -125,9 +125,9 @@ class Project:
     ask_text: str = ""
     ask_at: str = ""
     ask_url: str = ""
-    origin_note: str = ""  # How a project that grew from a quick job says so: "由管家转成专项" (app/projects.py).
+    origin_note: str = ""  # How a project that grew from a quick job says so: "由管家转成专项" (app/project/projects.py).
     avatar: str = ""  # The lead's picture, an image key (app/answer_cards.py avatar); '' for its name alone.
-    # 进度一行 (话题优先 on, app/project_facts.py progress_line): ``pj_now`` in place of ``pj_lead``. A dict: not in the hash.
+    # 进度一行 (话题优先 on, app/project/project_facts.py progress_line): ``pj_now`` in place of ``pj_lead``. A dict: not in the hash.
     progress: dict | None = field(default=None, hash=False)
 
 
@@ -195,7 +195,7 @@ def revisit_words(progress) -> str:
 
 
 def progress_lines(progress) -> tuple:
-    """(first sentence, (the grey line's parts)) of 进度一行 ``progress`` (app/project_facts.py progress_line): 现在：… (要你定：…,
+    """(first sentence, (the grey line's parts)) of 进度一行 ``progress`` (app/project/project_facts.py progress_line): 现在：… (要你定：…,
     原因：…), then 下一步：… and when Covey looks again (``revisit_words``), each left out when there is none."""
     progress = progress if isinstance(progress, dict) else {}
     text = " ".join(str(progress.get("text") or "").split())
@@ -445,6 +445,6 @@ def asked_card(name, why, choice=""):
 
 
 def merged_card(name, url=""):
-    """The old 派发卡 of a job that became part of a project (app/projects.py upgrade): "已并入专项 ›" opening the project's card."""
+    """The old 派发卡 of a job that became part of a project (app/project/projects.py upgrade): "已并入专项 ›" opening the project's card."""
     text = clipped(name, HEAD_CHARS) or "专项"
     return line_block("已并入专项" + ("　›" if url else ""), text, url)

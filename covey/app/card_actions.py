@@ -3,12 +3,12 @@
 A click whose ``kind`` is missing here is dropped as a retired card (baa4a7b lost
 clicks that way), so a new button kind is added here first, with the BridgeApp component method
 that takes it (``handler``: app/app.py dispatches a topic's click by it). Launch forms,
-pickers, the workspace manager, 换配置 (app/harness_switch.py) and 回退
-(app/rewind.py) are matched before this table and are not in it. The 代答设置 card's kinds, the
+pickers, the workspace manager, 换配置 (app/launch/harness_switch.py) and 回退
+(app/launch/rewind.py) are matched before this table and are not in it. The 代答设置 card's kinds, the
 重新发送 card's, the 代发草稿 card's, the 批量换配置 card's, the 管家 settings card's, the 设置 card's tabs, 手上的事's
 这些都不用回答了, 飞书应用待补's, the welcome card's, a group's menu card and the shared session's control are here but never reach a task, so
 they name no handler: the Bridge handles them before topic routing (app/proxy/proxy_panel.py, app/proxy/proxy_resend.py,
-app/proxy/owner_send.py, app/batch_switch.py, app/butler_panel.py, app/settings_hub.py, app/memory/memory_panel.py,
+app/proxy/owner_send.py, app/butler/batch_switch.py, app/butler/butler_panel.py, app/settings_hub.py, app/memory/memory_panel.py,
 app/overview.py, app/digest.py, app/app_setup.py, app/welcome.py, app/group_menu.py, app/collab/collab_cards.py, app/web_login.py). The enabled extensions' kinds (core/extensions.py CARD_KINDS) are
 added below, bot_only, their features claiming the clicks.
 """
@@ -211,9 +211,9 @@ ACTIONS = {
     "bridge_fold_close": CardAction("收起折叠的内容"),
 }
 # 整理专项's cards (cards/project_proposal.py KINDS, COVEY_PROJECT_TIDY): the proposal card, its rename form, the 整理专项 card,
-# 移出 on a topic's card and the 设置 card's 整理专项. The Bridge takes them before topic routing (app/project_tidy.py claim).
+# 移出 on a topic's card and the 设置 card's 整理专项. The Bridge takes them before topic routing (app/project/project_tidy.py claim).
 ACTIONS.update({kind: CardAction(label) for kind, label in tidy_labels.items()})
-# The 批量换配置 card (app/batch_switch.py): 确认更换, 取消, 再试没换的, the Bridge's before topic routing (PANELS).
+# The 批量换配置 card (app/butler/batch_switch.py): 确认更换, 取消, 再试没换的, the Bridge's before topic routing (PANELS).
 ACTIONS.update({kind: CardAction(label) for kind, label in batch_labels.items()})
 # The 首次导入 card (app/first_import.py): 全部导入 and 接着做 send messages the butler takes as the owner's (bot_only),
 # 先不导 and 撤销已导入的 do not; all the Bridge's, before topic routing (PANELS).
@@ -235,7 +235,7 @@ RETIRED_TEXT = {
     "bridge_project_triage_fix": "分流记录里的「不对」已下线，这次提交没有生效：要纠正负责人替你答的，到那个专项话题里直接说。",
 }
 # A click whose record is not of the shape this release writes (旧卡统一回已失效): a launch form published as two cards or
-# before schema 3 (app/launch.py stale_form), a 换配置 form from before its workspace select (cards/switch_form.py
+# before schema 3 (app/launch/launch.py stale_form), a 换配置 form from before its workspace select (cards/switch_form.py
 # stale_form), a 代答设置 card's view from before lookups of several names (app/proxy/proxy_panel.py stale_view), a task card's
 # page control from before one page (app/interaction.py) or a button on the task card of a removed Harness's job
 # (app/card_routing.py job_route). It gets STALE_TEXT alone, under the card (``tell_stale``): nothing is done, nothing is
@@ -275,7 +275,7 @@ REVIEW_RETIRED = "独立复核已下线，这次点击没有开话题，也没�
 MOVED_CARDS.update({(kind, kind): REVIEW_RETIRED for kind in REVIEW_KINDS})
 # 敏感词脱敏 was taken out (T947, docs/legacy.md): the 设置 card's 脱敏 tab and its buttons (the retired 敏感词看板's 换口令
 # too), the 脱敏 rows of its 配置 and 新话题 pages, and the 脱敏 row of a launch card and of a 换配置 card (matched before this
-# table once, app/model_picker.py and app/harness_switch.py). A click on an older card changes nothing.
+# table once, app/launch/model_picker.py and app/launch/harness_switch.py). A click on an older card changes nothing.
 REDACTION_KINDS = ("bridge_dashboard_rotate", "bridge_redaction_page", "bridge_redaction_list", "bridge_redaction_open",
                    "bridge_redaction_find", "bridge_redaction_add", "bridge_redaction_remove", "bridge_redaction_term",
                    "bridge_redaction_edit", "bridge_redaction_undo", "bridge_redaction_switch", "bridge_redaction_upstream",

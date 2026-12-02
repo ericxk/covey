@@ -871,7 +871,7 @@ def _set_home(root, state, workdir, command, install_workdir, *, what):
 
 
 def move_home(root, state, workdir, *, check=True, before=None) -> dict:
-    """The one way a service's home (its ``--workdir``) changes (docs/operations.md 换主目录; app/home_switch.py): under
+    """The one way a service's home (its ``--workdir``) changes (docs/operations.md 换主目录; app/launch/home_switch.py): under
     deploy_lock, the manifest's ``workdir`` and the ``--workdir`` of its command become ``workdir``, so does the data root's
     install.json ``workdir`` when it has one (else a re-run of ./install would register the old home again), and the
     generation goes up by one: the Manager replaces the Bridge. change_settings never takes the home. ValueError: not

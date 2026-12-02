@@ -3,7 +3,7 @@ training, CI, a deploy) ends its turn with ``revisit`` in its checkpoint, and th
 when the time comes, instead of a turn that polls for minutes holding a slot. The record is core/revisits.py's. Off: no rule line, no
 thread, no record, nothing read.
 
-- Asked for (``after_runner``, the Bridge once a turn's runner is gone, from app/butler_relay.py after_runner; rule 8 keeps
+- Asked for (``after_runner``, the Bridge once a turn's runner is gone, from app/butler/butler_relay.py after_runner; rule 8 keeps
   a task process to its own card and record): a turn that ended done with ``revisit`` ({minutes, look}) in its checkpoint
   sets its topic's record, replacing the one before (one at a time a topic). An ordinary topic's only: not the butler's
   family, not a project's, not a 代答 topic (``REVISIT_RULE`` is in no other turn's message, app/runs.py). With 话题优先
@@ -11,7 +11,7 @@ thread, no record, nothing read.
   butler's family still may not.
 - Queued (the ``revisits`` thread, every TICK seconds): a PENDING record past its ``due_at`` whose topic has nothing
   queued, running or waiting for the owner is marked FIRED with its turn's message id first, then the turn is queued as
-  a message of the topic (``enqueue_chat_job``, as app/project_loop.py wakes a lead; ``WAKE`` is its text). One that
+  a message of the topic (``enqueue_chat_job``, as app/project/project_loop.py wakes a lead; ``WAKE`` is its text). One that
   could not be queued is PENDING again RETRY seconds later. A FIRED record whose turn has no job record LOST seconds on
   is queued again under the next try; one whose turn ended without ``after_runner`` seeing it (the Bridge was down) is
   settled by the thread the same way. The records are on disk: a restart goes on where it was.
@@ -24,17 +24,17 @@ thread, no record, nothing read.
   answer card, no relay to the top level), its task card shows its first sentence, and the 看板 keeps the topic as seen
   when its result before was (``keep_seen``). The look that ends the watch (no next ``revisit``, or MAX_ROUND reached)
   always reports.
-- Not a revisit's any more (``drop_for_project``, ``purge``): a topic that joins or becomes a project (app/project_members.py
-  join_topic, app/projects.py) loses its record then, with one log line; whatever is left of an earlier one (a record the
+- Not a revisit's any more (``drop_for_project``, ``purge``): a topic that joins or becomes a project (app/project/project_members.py
+  join_topic, app/project/projects.py) loses its record then, with one log line; whatever is left of an earlier one (a record the
   Bridge before this rule wrote) is removed by the thread's next look and by ``settle``, and the 看板 and the web page never
   show a record of a topic that may not have one (``board_rows``, app/web_collect.py later_and_drafts). With 话题优先 on a
   member topic keeps its record when it joins (``may_revisit`` says yes); one that becomes a lead's still loses it.
 - A member's quiet look (``quiet_turn``, 话题优先 on): a revisit turn ``silent`` keeps back leaves its lead no ``thread_end``
-  either (app/project_loop.py after_runner): nothing changed, nobody is woken for it.
+  either (app/project/project_loop.py after_runner): nothing changed, nobody is woken for it.
 - The owner stopped it (``settle``, ``look``, T990): a turn of the topic the owner stopped himself (core/jobs.py owner_stopped)
   takes the pending record away at once, and one not yet fired whose topic's latest task the owner stopped since it was
   set (core/jobs.py stopped_by_owner: the Bridge was down when the turn ended) is dropped instead of queued; the butler's
-  or a lead's stop of the topic (app/project_tools.py stop_topic) takes it away too (``drop``).
+  or a lead's stop of the topic (app/project/project_tools.py stop_topic) takes it away too (``drop``).
 - The owner moved on (``settle``): an owner's turn that ended done and set no revisit takes the pending record of its topic
   away when its time has passed (``due_at`` <= now) and the turn ran after it was set: the owner looked at it himself and
   the wake-up would only repeat him. Before its time the record stays: what it waits for (a training, CI) is outside the
@@ -92,7 +92,7 @@ REVISIT_RULE = ("到点回来看：要等外部的事（训练、CI、部署）�
                 "revisit：{\"minutes\":30,\"look\":\"回来看什么\"}，回复里说几点回来看，然后结束这一轮，Bridge 到点再叫醒这个话题一次。"
                 "写了 revisit 就交代现状、结束这一轮，不要在同一轮里接着守着：回看从这一轮结束才开始计时。"
                 "被叫醒的那一轮没有变化就写 \"unchanged\": true（不打扰主人）。只有主人明说要定期看时，才在每次看完后再写 revisit。")
-# With 周期任务 on and a butler to hand it to (app/butler_asks.py enabled): where a revisit's row ends and a 周期任务 begins.
+# With 周期任务 on and a butler to hand it to (app/butler/butler_asks.py enabled): where a revisit's row ends and a 周期任务 begins.
 SCHEDULE_HINT = ("盯到出结果为止的（训练、评测跑完）用 revisit 接着约；主人要按钟点长期反复做的（每天 9 点、每周五），"
                  "不用 revisit 一次次接力：那是周期任务，只有管家能建，在主人亲自发来的那一轮里按“要管家办的事”交给管家，"
                  "其余的轮在回复里请主人对管家说。")
@@ -100,8 +100,8 @@ SCHEDULE_HINT = ("盯到出结果为止的（训练、评测跑完）用 revisit
 
 def revisit_rule() -> str:
     """The rule a turn of a topic that may ask for a revisit carries (app/runs.py _revisit_note): REVISIT_RULE, with
-    SCHEDULE_HINT when a 周期任务 could be asked of the butler instead (COVEY_SCHEDULES on, app/butler_asks.py enabled)."""
-    from covey.app import butler_asks
+    SCHEDULE_HINT when a 周期任务 could be asked of the butler instead (COVEY_SCHEDULES on, app/butler/butler_asks.py enabled)."""
+    from covey.app.butler import butler_asks
 
     return REVISIT_RULE + (SCHEDULE_HINT if schedules.enabled() and butler_asks.enabled() else "")
 
@@ -321,7 +321,7 @@ def silent(delivery) -> bool:
 def quiet_turn(state_dir, record) -> bool:
     """Whether the ended turn of job ``record`` is a look ``silent`` kept back: a revisit turn, done, that found nothing new
     (``"unchanged": true``) and asked for the next look within MAX_ROUND. Read from its record and checkpoint, before or
-    after ``settle`` set the next look (app/butler_relay.py after_runner asks app/project_loop.py first). Never raises."""
+    after ``settle`` set the next look (app/butler/butler_relay.py after_runner asks app/project/project_loop.py first). Never raises."""
     try:
         message = str(record.get("message_id") or "")
         if not records.enabled() or not records.is_revisit(message) or record.get("status") != "done":

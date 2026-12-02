@@ -16,7 +16,7 @@ STALE_DAYS = 7
 STALE_NOTE = f"超过 {STALE_DAYS} 天未处理，已自动关闭；需要继续请在本话题直接发消息。"
 
 
-# A message whose launch card never reached Feishu (launch_delivery_error, app/launch.py) waits this
+# A message whose launch card never reached Feishu (launch_delivery_error, app/launch/launch.py) waits this
 # long when its topic has no launch card to start it either: nobody can see it waiting.
 UNDELIVERED_LAUNCH_DAYS = 1
 

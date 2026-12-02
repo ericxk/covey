@@ -1353,7 +1353,7 @@ class StartedHomeTest(Sandbox):
         return words[words.index("--home") + 1]
 
     def test_an_old_topic_goes_on_in_the_home_it_started_in_and_a_new_one_starts_in_the_new_home(self):
-        from covey.app.launch_submit import home_selection
+        from covey.app.launch.launch_submit import home_selection
         from covey.core.topics import mark_home, start_marks
 
         self.old_topic()
@@ -1379,7 +1379,7 @@ class StartedHomeTest(Sandbox):
                        session_path=self.state / "topics" / new / "session")
         (self.state / "topics" / new).mkdir(parents=True)
         (self.state / "topics" / new / "topic.json").write_text(json.dumps({"topic_id": new, "topic_number": 8}))
-        # As the launch card binds it (app/launch_submit.py _bind_topic): its workdir the home, marked as started there.
+        # As the launch card binds it (app/launch/launch_submit.py _bind_topic): its workdir the home, marked as started there.
         path = self.state / "topics" / new / "topic.json"
         bound = {**json.loads(path.read_text()), "workdir": str(self.b), "workspace_locked": True}
         path.write_text(json.dumps(mark_home(bound, title="new work", now=self.START, **start_marks(self.state, self.b))))
@@ -1419,7 +1419,7 @@ class StartedHomeTest(Sandbox):
     def test_a_butler_pinned_to_the_old_home_keeps_its_home_env_and_hook_with_its_directory(self):
         """A4: the butler (and its tracks, a lead) never starts in the home, so ``of`` took the service's B while its cwd stayed A:
         COVEY_HOME pointed at B and Claude's search hook was left out (cwd and home differed). Pinned to A when the service moved
-        (app/home_switch.py ``pin``), it is A's again; its rules (no home block: it never started in the home) do not change."""
+        (app/launch/home_switch.py ``pin``), it is A's again; its rules (no home block: it never started in the home) do not change."""
         self.topic(main_thread=True, workdir=str(self.a))
         self.assertEqual(home.of(self.moved()), self.b)  # Not pinned: as before A4.
         self.assertEqual(self.hook_home(self.moved()), "")
@@ -1447,7 +1447,7 @@ class StartedHomeTest(Sandbox):
         self.assertNotIn("home", mark_home({}))  # Nothing given: an older caller writes what it wrote before.
 
     def test_a_fork_goes_on_in_the_home_and_template_of_its_source(self):
-        from covey.app.forks import home_fields
+        from covey.app.butler.forks import home_fields
         fields = home_fields({"home_start": True, "workdir": str(self.a), "slug": "s", "runs_template": "{home}/r/{run}"},
                              now=5.0)
         self.assertEqual((fields["home"], fields["runs_template"], fields["started_at"]),
@@ -1457,7 +1457,7 @@ class StartedHomeTest(Sandbox):
         self.assertNotIn("runs_template", fields)
 
     def test_the_repos_list_tool_answers_a_topic_with_the_home_it_started_in(self):
-        from covey.app import butler_tools
+        from covey.app.butler import butler_tools
         self.old_topic()
         harness = SimpleNamespace(context=SimpleNamespace(default_workdir=self.b))
         env = SimpleNamespace(state_dir=self.state, topics=SimpleNamespace(harnesses={"claude": harness}, default="claude"))

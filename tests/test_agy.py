@@ -15,7 +15,7 @@ from support import FIXTURES
 from covey.app.unified import UnifiedBridgeApp
 from covey.backends.agy.bridge import (AntigravityEventAdapter, CONVERSATIONS, NOT_LOGGED_IN, models_from_listing, tool_inputs,
                                       tool_summary)
-from covey.app import idle_compaction
+from covey.app.butler import idle_compaction
 from covey.core.harness import RunCallbacks, RunInputs, RunRequest, backend_capabilities
 from covey.core.steer import SteerNotReady, SteerRefused
 
@@ -891,7 +891,7 @@ class AntigravityTests(unittest.TestCase):
 
 
     def test_each_root_request_says_the_context_the_next_one_starts_from(self):
-        # What the butler's compaction threshold reads (app/butler.py compact_butler): input, cache reads and output.
+        # What the butler's compaction threshold reads (app/butler/butler.py compact_butler): input, cache reads and output.
         _result, events, *_ = self.run_agy("ok")
         usage = [d for k, d in events if k == "token_usage"]
         self.assertEqual([d.get("context_tokens") for d in usage], [13187 + 0 + 91, 2249 + 11130 + 41])

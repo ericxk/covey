@@ -1,5 +1,5 @@
 """The butler's settings (docs/butler.md): <state>/main-thread.json. Only the owner changes them, on the
-settings card (app/butler_panel.py); the butler cannot change its own. A missing or bad field reads as
+settings card (app/butler/butler_panel.py); the butler cannot change its own. A missing or bad field reads as
 its default, so an older or hand-edited file still loads.
 
 A topic the butler opens always starts at once (its only wait is a worktree's launch card). The settings 直接开工
@@ -9,7 +9,7 @@ read, and a write keeps what the file has (``KEPT``) so an older release goes on
 and ``topic_defaults.redaction`` are not read, and a write keeps them as the file has them (``KEPT``, ``KEPT_TOPIC``).
 So is the private chat mode (私聊顶层的消息, ``mode`` and ``enabled``): whether the butler serves the chat is COVEY_BUTLER's
 alone (core/butler.py ``enabled``); the file's mode is kept, unread. So is 专项负责人 (``lead``, T982): a project's lead runs on
-the butler's Harness, model and budget, one setting for both (app/lead_harness.py); the file's ``lead`` is kept, unread.
+the butler's Harness, model and budget, one setting for both (app/project/lead_harness.py); the file's ``lead`` is kept, unread.
 """
 from __future__ import annotations
 
@@ -59,8 +59,8 @@ class AssistChoice:
 class Settings:
     # The butler's own Harness (core/roster.py NAMES; "" follows what is enabled: Claude Code while it can run the butler,
     # else the first enabled Harness that can, app/butler_harness.py), model and budget; "" the Harness's default model. A
-    # Harness named here that cannot run the butler (no Bridge tools, not enabled) is not replaced: app/butler.py says so
-    # and the chat's messages open topics. A project's lead runs on the same (app/lead_harness.py ``butler_choice``).
+    # Harness named here that cannot run the butler (no Bridge tools, not enabled) is not replaced: app/butler/butler.py says so
+    # and the chat's messages open topics. A project's lead runs on the same (app/project/lead_harness.py ``butler_choice``).
     harness: str = ""
     model: str = ""
     effort: str = ""

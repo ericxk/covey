@@ -2,7 +2,7 @@
 next compaction or new session, how often it was compacted, when it started and why.
 
 Reading only, from what its topic item is built from (app/web_collect.py topic_items): the topic's job records, and for the
-butler its compaction files (app/compaction.py ``compact-next.json``, app/idle_compaction.py ``compacted.json`` and the
+butler its compaction files (app/butler/compaction.py ``compact-next.json``, app/butler/idle_compaction.py ``compacted.json`` and the
 compacting mark) and its settings' ``compact_tokens``. Codes and figures only: the page words them (web
 ``sessionHealth.ts``).
 
@@ -11,17 +11,18 @@ compacting mark) and its settings' ``compact_tokens``. Codes and figures only: t
 - A compaction is a turn whose record counts one (``compactions``, within the turn), took a request (``compaction_requested``,
   before it), or whose context fell by ``DROP`` from the turn before (between the two, as app/memory/rules_sent.py reads it), and an
   idle compaction after the last turn (``compacted.json`` of the same session).
-- Why it started: the lead's turn records it (``session_rebuild_reason``, app/project_lead.py settle_session); else what the records
+- Why it started: the lead's turn records it (``session_rebuild_reason``, app/project/project_lead.py settle_session); else what the records
   show: another Harness or binding revision (``binding``), or a turn before that did not end well (``prev_failed``); '' when they
   show neither.
-- What the next turn does: the butler's from its compaction files and threshold (app/compaction.py, app/idle_compaction.py); a lead's
-  from app/project_lead.py ``rebuild`` on the same records, at ``RESET_TOKENS``.
+- What the next turn does: the butler's from its compaction files and threshold (app/butler/compaction.py, app/butler/idle_compaction.py); a lead's
+  from app/project/project_lead.py ``rebuild`` on the same records, at ``RESET_TOKENS``.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
-from covey.app import compaction, idle_compaction, project_lead
+from covey.app.butler import compaction, idle_compaction
+from covey.app.project import project_lead
 from covey.app.memory.rules_sent import DROP, GOOD_ENDS
 from covey.core import board_read, butler_settings
 from covey.core.model_names import model_name
@@ -129,7 +130,7 @@ def butler_next(state, topic, threshold, tokens, idle_after) -> dict:
 
 
 def lead_next(state, topic, records, run, model, now) -> dict:
-    """What a lead's next turn does to its session (``next``): app/project_lead.py ``rebuild`` on ``records``."""
+    """What a lead's next turn does to its session (``next``): app/project/project_lead.py ``rebuild`` on ``records``."""
     session = run[-1].get("session_id", "") if run else ""
     code, _ = project_lead.rebuild(state, topic, "", model, now, session, records=records)
     if code not in LEAD_CODES:

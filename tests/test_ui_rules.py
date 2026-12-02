@@ -336,7 +336,7 @@ class ModelChoiceTest(UnifiedCase):
         self.assertEqual([value for value, _ in kept["model"].options], ["claude:default", "claude:opus"])
 
     def test_a_launch_never_starts_from_the_nameless_model(self):
-        from covey.app.preselection import launch_selection, switch_selection
+        from covey.app.launch.preselection import launch_selection, switch_selection
         from covey.core.defaults import RECOMMENDED
         saved = {"model_choice": "claude:default", "effort": RECOMMENDED, "workdir": "/absolute/w"}
         found = launch_selection(self.MENU, [], model="claude:default", work_mode="", fresh=True, saved=saved)
@@ -840,7 +840,7 @@ class ProgressLineTest(unittest.TestCase):
         self.assertLess(found.index(PROGRESS_ICON), found.index("现在：T1209 在整理对比表"))
 
     def test_the_words_and_their_order(self):
-        from covey.app.project_facts import PROGRESS_LEADS, PROGRESS_RANK
+        from covey.app.project.project_facts import PROGRESS_LEADS, PROGRESS_RANK
         from covey.cards.project_card import progress_lines
         self.assertEqual(PROGRESS_LEADS, {"waiting": "要你定", "stopped": "原因", "cancelled": "原因"})
         self.assertEqual(sorted(PROGRESS_RANK, key=PROGRESS_RANK.get)[:4], ["waiting", "stopped", "stuck", "running"])

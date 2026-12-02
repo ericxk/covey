@@ -1,8 +1,8 @@
-"""The butler's memory tools (app/butler_knowledge.py memory_save, memory_revise, memory_search): a save quotes the owner's words
+"""The butler's memory tools (app/butler/butler_knowledge.py memory_save, memory_revise, memory_search): a save quotes the owner's words
 of the butler's turn (app/memory/memory_proof.py proves them, one it cannot is refused), goes through core/memory_gate.py write and
 into core/memstore.py as the owner's own by the butler, 全局 only when his words say so (else 待审核), never a decision (T908
 M3a); a revise updates, replaces or retires what its key names, a search lists short code, kind, scope and text. The tools are
-not in ``TOOLS`` (app/butler_memory.py adapts them)."""
+not in ``TOOLS`` (app/butler/butler_memory.py adapts them)."""
 from __future__ import annotations
 
 import tempfile
@@ -13,7 +13,7 @@ from unittest import mock
 
 from support.records import write_job
 
-from covey.app import butler_knowledge
+from covey.app.butler import butler_knowledge
 from covey.core import memory_gate, memory_review, memstore, project_memory
 from covey.core.state import write_json
 
@@ -256,7 +256,7 @@ class SearchTest(Case):
 
 class LeadSearchTest(unittest.TestCase):
     """WAVE12 W2-C: a project's lead has memory_search (core/butler_tool_specs.py LEAD_SHARED, SECONDARY on agy), and its call
-    reads only its own project's memory and its topics' (app/butler_memory.py memory_search, app/butler_knowledge.py
+    reads only its own project's memory and its topics' (app/butler/butler_memory.py memory_search, app/butler/butler_knowledge.py
     lead_scope): never 全局, never another project's or an ordinary topic's, whatever it names; the butler's reads as before."""
 
     def setUp(self):
@@ -290,7 +290,7 @@ class LeadSearchTest(unittest.TestCase):
         memstore.add(self.state, kind="note", scope="topic", owner_key=self.plain, text="部署记录写在普通话题里")
 
     def search(self, job="lead-job", **args):
-        from covey.app import butler_memory
+        from covey.app.butler import butler_memory
 
         return butler_memory.memory_search(self.env, SimpleNamespace(job_key=job, args=args, id="r1", tool="memory_search"))
 

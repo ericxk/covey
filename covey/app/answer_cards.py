@@ -1,7 +1,7 @@
 """The cards a finished turn's answer went out on (cards/answer_card.py): what they say under the answer and keeping
 their 产物 up to date.
 
-- ``inputs`` and ``outputs``: the 输入 and 输出 lines of a job (app/answer_delivery.py ``AnswerParts``, app/butler_relay.py).
+- ``inputs`` and ``outputs``: the 输入 and 输出 lines of a job (app/answer_delivery.py ``AnswerParts``, app/butler/butler_relay.py).
 - The 产物 panel itself is app/artifacts.py answer_files (cards/artifact_panels.py drive_artifact_panel by ARTIFACTS_ID, folded unless
   something failed).
 - The record <state>/answer-cards/<job key>.json lists each card the turn's answer went out on that shows 产物: the
@@ -331,7 +331,7 @@ def asked(state_dir, record, *, topic_id="", at=(), profile=None, fetch=None, lo
         words = " ".join(str(get("title") or "").split()) or shown_answer_title(text)
     if not words and not answer:
         # A turn the butler handed over: the owner's words it quotes, not the Bridge's note before them.
-        from covey.app.butler_handoff import quoted_words
+        from covey.app.butler.butler_handoff import quoted_words
         from covey.core.attachments import message_words
 
         full = quoted_words(text) or message_words(text)
@@ -589,7 +589,7 @@ def saved_answer_card(ctx, job_id, status, reply, text, tail=(), head=(), bare=F
     delivered, in lark-cli's Markdown style but with its headings' levels kept (``answer_card`` bolds the
     small ones), and the chat list's preview "✅ T34 · lead" (``answer_summary``; the task card's names the time). Made
     of the saved reply, the topic and the turn's status alone, so each retry sends the same card under the
-    same key. ``bare``: a butler turn that sent no card (app/quiet_delivery.py QuietDelivery.bare), previewed without its task number
+    same key. ``bare``: a butler turn that sent no card (app/butler/quiet_delivery.py QuietDelivery.bare), previewed without its task number
     (cards/review.py bare_answer_summary)."""
     lead = answer_lead(reply.text)
     label = topic_label(ctx.state_dir, ctx.topic_id) or f"#{job_id}"

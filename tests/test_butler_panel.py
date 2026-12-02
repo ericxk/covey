@@ -1,4 +1,4 @@
-"""The 管家 settings card (app/butler_panel.py, cards/butler_panel.py): what its three pages (私聊默认,
+"""The 管家 settings card (app/butler/butler_panel.py, cards/butler_panel.py): what its three pages (私聊默认,
 新话题默认, 其他) show, each click writing its field and redrawing the whole page, the owner alone acting, and the tool
 settings_panel sending it."""
 from __future__ import annotations
@@ -13,10 +13,10 @@ from unittest import mock
 from support.world import UnifiedCase
 from support.butler import switch_on
 from covey.app.launch_models import available_models
-from covey.app.butler_model_choice import resolve
-from covey.app.butler_env import ButlerEnv
-from covey.app import butler_panel as panel
-from covey.app.butler_panel import GONE, OWNER_ONLY, TOOLS, settings_panel
+from covey.app.butler.butler_model_choice import resolve
+from covey.app.butler.butler_env import ButlerEnv
+from covey.app.butler import butler_panel as panel
+from covey.app.butler.butler_panel import GONE, OWNER_ONLY, TOOLS, settings_panel
 from covey.app.card_actions import WORKSPACE_KINDS, WORKSPACE_RETIRED
 from covey.cards import butler_panel as panel_card
 from covey.cards.settings_hub import REPOS, TAB, TITLES as HUB_TITLES, successor
@@ -198,7 +198,7 @@ class ButlerPanelTests(UnifiedCase):
         self.assertEqual(self.values('bridge_main_notes'), [])
 
     def test_an_empty_topic_default_says_what_it_resolves_to(self):
-        from covey.app.launch import chat_defaults_path
+        from covey.app.launch.launch import chat_defaults_path
 
         def row(label):
             return [p for p in walk_panels(self.cards[-1]) if f">{label}</font>" in json.dumps(p['header'], ensure_ascii=False)]
@@ -568,7 +568,7 @@ class ButlerPanelTests(UnifiedCase):
         """ACCEPT-325 问题 1 (the owner): 私聊默认 had no 思考预算 while its 模型 was 默认. The butler then runs
         Claude Code's default model ("Default (recommended)", no --model), so the row offers that entry's budgets; a
         new topic's empty 模型 runs the last launch's model, so 新话题默认 offers that one's."""
-        from covey.app.launch import chat_defaults_path
+        from covey.app.launch.launch import chat_defaults_path
         from covey.core.state import write_private_text
         write_private_text(self.ctx.state_dir / 'launch-models' / 'claude.json', json.dumps({
             'updated_at': time.time(), 'models': {

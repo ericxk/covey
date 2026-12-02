@@ -10,10 +10,10 @@ when its retry goes on; this adds the one line at the top level that says it for
   the same Harness and the same kind. Within WINDOW seconds of the first stop of such a group, two topics or more make
   one notice, sent once SETTLE seconds have passed since the last of them, so a burst is one message. A later stop of
   the same group in that window is not told again; a stop after it makes a new window.
-- Never held or merged: a stop with no automatic retry (the butler's 停了 relay, app/butler_relay.py) goes out as it
+- Never held or merged: a stop with no automatic retry (the butler's 停了 relay, app/butler/butler_relay.py) goes out as it
   did, at once and one each, since it waits for the owner; the first stop of a group goes out as before, with its own
   card. Only the notice for the ones that go on by themselves is one line for all.
-- Once (rule 6, as app/relay_send.py): ``limit-notices/<group>.json`` says ``sending`` with the notice's text under a file
+- Once (rule 6, as app/butler/relay_send.py): ``limit-notices/<group>.json`` says ``sending`` with the notice's text under a file
   lock no Feishu call is made under, before the send, then by what became of it (feishu/messenger.py ``last_outcome``):
   ``sent``; ``failed`` when it surely did not go (Feishu refused it), sent again under the same key with the same text
   RETRY_GAP seconds later; ``uncertain`` when it may have gone, never sent again. One still ``sending`` SENDING_STALE seconds

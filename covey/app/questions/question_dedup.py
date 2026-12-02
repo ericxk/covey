@@ -11,8 +11,8 @@ figures differ (``params_signature``: +16 核 is not +2 核, v2l not v2k, !305 n
 While core/memory_search.py has neither of the two, with COVEY_MEMORY off, or in a 代答 topic, nothing is matched. What a
 hit does is the dispatch's:
 
-- a project's question that triage hands to its lead (app/triage.py ``leads``): no turn of its own, the old answer goes
-  with it to the lead (``lead_line``, in the receipt), unless that decision is done (app/triage.py grounds refuses it then);
+- a project's question that triage hands to its lead (app/project/triage.py ``leads``): no turn of its own, the old answer goes
+  with it to the lead (``lead_line``, in the receipt), unless that decision is done (app/project/triage.py grounds refuses it then);
 - one of the five high-risk classes (``HIGH_RISK``, or a gate word of core/project_gates.py): only the grey line, never held;
 - on a backend that takes a refused question back in the same turn (``in_turn``: its Harness ``refuses_questions`` and keeps
   the turn open on a question): the question is refused with the old answer (``reject_text``), at most ``MAX_REJECTS`` time
@@ -335,7 +335,7 @@ def hint(hit) -> str:
 
 def lead_line(record) -> str:
     """The old answers a held question's receipt hands the lead (``MARK_KEY``), '' for none. Not a high-risk one, nor a done
-    one: app/triage.py grounds refuses a decision that is done, so a lead that quoted its code had its answer sent back."""
+    one: app/project/triage.py grounds refuses a decision that is done, so a lead that quoted its code had its answer sent back."""
     marks = record.get(MARK_KEY) if isinstance(record.get(MARK_KEY), dict) else {}
     lines = [f"主人上次答过：{_cut(mark.get('question'), 60)}→{_cut(mark.get('answer'), 80)}"
              + (f"（{mark['code']}）" if mark.get("code") else "") for mark in marks.values()
@@ -558,7 +558,7 @@ def settle(state_dir, topic_id, record, given, *, owner: bool, proof=None, log=N
     or alone on an older card) writes the class's rule and keeps the class quiet, KEEP_ASKING only keeps it quiet. The rule
     goes through core/memory_gate.py ``write`` with ``proof`` (the Proven of the owner's click, app/memory/memory_proof.py by_click):
     the owner's, by the Bridge, its origin this card; none without a proof. ``given``: question id -> what was really
-    answered to it (app/project_context.py answered). ``owner``: the owner's own submit; anybody else's (the lead's in the
+    answered to it (app/project/project_context.py answered). ``owner``: the owner's own submit; anybody else's (the lead's in the
     owner's place) writes nothing."""
     picked = record.get(EXTRA_ANSWERS) if isinstance(record.get(EXTRA_ANSWERS), dict) else {}
     if not owner or not picked:

@@ -26,9 +26,9 @@ from support.world import UnifiedCase
 from covey.core.jobs import context_for_job
 from covey.core.harness import backend_capabilities
 from covey.backends.codex.bridge import CodexBackend
-from covey.app import harness_switch as hs
-from covey.app import switch_handoff
-from covey.app import model_usage
+from covey.app.launch import harness_switch as hs
+from covey.app.launch import switch_handoff
+from covey.app.launch import model_usage
 from covey.cards import switch_form
 from covey.app.card_actions import STALE_TEXT
 from covey.core import migrate
@@ -436,9 +436,9 @@ class HarnessSwitchTests(UnifiedCase):
         self.assertEqual(self.said(), [])
 
     def stopped_relay(self, job_id=2):
-        """A 停住了 relay of the topic's job ``job_id`` (its quota ran out) as app/butler_relay.py sends it: its record and its
-        card kept for a redraw (app/relay_send.py), sent as om_relay. Its job record."""
-        from covey.app import relay_send, relay_stops
+        """A 停住了 relay of the topic's job ``job_id`` (its quota ran out) as app/butler/butler_relay.py sends it: its record and its
+        card kept for a redraw (app/butler/relay_send.py), sent as om_relay. Its job record."""
+        from covey.app.butler import relay_send, relay_stops
         from covey.cards.relay_card import STOPPED, relay_card
         from covey.core.failure import failure_view
         from covey.core.state import write_json
@@ -455,7 +455,7 @@ class HarnessSwitchTests(UnifiedCase):
         return record
 
     def test_a_stopped_relays_switch_closes_the_relay_too_and_a_stale_one_says_so_on_it(self):
-        from covey.app import relay_stops
+        from covey.app.butler import relay_stops
         from covey.cards.elements import find_element
         record = self.stopped_relay()
         self.app.runtime.jobs.counter = 10  # As the Bridge's, past every job on record: the turn that goes on is a new one.
@@ -1668,7 +1668,7 @@ class HarnessSwitchTests(UnifiedCase):
 
 
 class UsableTest(unittest.TestCase):
-    """app/availability.py usable, which the 换配置 card's order reads (app/harness_switch.py)."""
+    """app/availability.py usable, which the 换配置 card's order reads (app/launch/harness_switch.py)."""
 
     def test_a_harness_is_usable_unless_its_preflight_or_its_last_task_says_not_now(self):
         from covey.app import availability

@@ -419,7 +419,7 @@ def question_cards():
         {"id": "port", "header": "端口", "question": "新服务用哪个端口？", "context": "看板要从外网打开，8080 已被网关占用",
          "options": [{"label": "8443（推荐）", "description": "不用改网关"}, {"label": "9090"}]},
         {"id": "note", "header": "补充", "question": "还有别的要求吗？"}], answers={}), "T70")
-    # A question the project's lead handed back (app/triage.py escalate): its why; with background and a recommendation (T604 #14).
+    # A question the project's lead handed back (app/project/triage.py escalate): its why; with background and a recommendation (T604 #14).
     cards["card_escalated"] = question_card(question_record(answers={}, triage={
         "state": "escalated", "why": "记忆里没有这个版本的依据", "by": "lead"}), "T70")
     cards["card_escalated_recommend"] = question_card(question_record(answers={}, triage={
@@ -768,7 +768,7 @@ def switch_cards():
         "card_claude": build_switch_card({**form, "selected_model": "claude:opus"}),
         "card_refused": build_switch_card({**form, "notice": "**⚠️ 还没有换（20:08）**：本话题还有任务在排队或执行"}),
         # T669: opened from a relay card at the private chat's top level: there, its subtitle naming the topic and where a
-        # reply goes (app/harness_switch.py).
+        # reply goes (app/launch/harness_switch.py).
         "card_top": build_switch_card({**form, "top_level": True}),
         # T700: a project's lead's, opened from its 专项卡: only the models a lead can run on, no workspace or run mode
         # rows, the project named, what the lead's next turn gets; and while the lead has a turn going.
@@ -779,7 +779,7 @@ def switch_cards():
                                              "lead": {"project_id": "a1b2c3d4e5f6", "name": "迁移订单库"}}),
         "closed": notice_card("**🔁 已换配置**", "已换配置"),
         "panel_on_task_card": switch_panel(TOPIC, 431, "codex", 2),
-        # T647 E1: the 交接 block above the first task card's answer after a switch (app/switch_handoff.py).
+        # T647 E1: the 交接 block above the first task card's answer after a switch (app/launch/switch_handoff.py).
         "handoff_waiting": handoff_block("Claude Code · claude-opus（high）", "Codex · gpt-6-astra（xhigh）", state="waiting"),
         "handoff_summary": handoff_block("Claude Code · claude-opus（high）", "Codex · gpt-6-astra（xhigh）",
                                          summary="## 目标\n把看板改成彩色块。\n\n## 当前状态\n浅色做完，深色没做。", rounds=12, kept=1),
@@ -839,12 +839,12 @@ def answer_tail_cards():
     """The answer card with its 产物 and 输入/输出 (cards/answer_card.py, 2026-11-08), its relay at the top level and
     the small card after an answer sent as a file."""
     from covey.cards.relay_card import DONE, STOPPED, WAITING, merged_card, relay_card
-    from covey.app import relay_stops
+    from covey.app.butler import relay_stops
     from covey.cards.elements import replace_element
     from covey.core.failure import failure_view
 
     def stopped_relay(**fields):
-        """停住了 at the top level as app/relay_stops.py facts draws it: core/failure.py's words of the record, its buttons."""
+        """停住了 at the top level as app/butler/relay_stops.py facts draws it: core/failure.py's words of the record, its buttons."""
         record = {"job_id": 439, "topic_id": TOPIC, "status": "failed", "execution_status": "failed", **fields}
         view = failure_view(record)
         area = relay_stops.buttons(record, view)
@@ -941,7 +941,7 @@ def answer_tail_cards():
                 {"kind": "pending", "text": "以后改完直接部署到本机", "scope": "涉及要你点头的事，采纳后才生效", "entry_id": "review:learn:1a2b3c"},
                 {"kind": "remembered", "by": "lead", "text": "发版先灰度再全量", "code": "R3K8W", "scope": "管这个专项",
                  "entry_id": "d4e5f6"}], "tf0001", 439, url="https://covey.example.test/settings/memory")]),
-            # 常用路径 (T994, app/path_notes.py): a change the owner asked for (不对, 去记忆页 with the page on), and the light hint of an
+            # 常用路径 (T994, app/launch/path_notes.py): a change the owner asked for (不对, 去记忆页 with the page on), and the light hint of an
             # empty map (记下, 不用), one grey line each under the memory's.
             "answer_card_paths": answer_card(text, "✅ T439 · 结论", [*tail(files, inputs, outputs), memory_element([
                 {"kind": "remembered", "text": "以后回复都用中文", "scope": "管这个话题", "entry_id": "a1b2c3"},
@@ -973,7 +973,7 @@ def answer_tail_cards():
                 "&open_thread_id=omt_x", who="T439 改看板的 Pin 目标", doing="done",
                 parts=[("question", "用哪种格式输出？"), ("answer", "表格")]))[0],
             "relay_waiting": relay_card("T439", WAITING, question="用哪种格式输出？表格还是列表，表格方便对比、列表方便手机上看")[0],
-            # 做完了 relays that came close together, as one (app/relay_send.py send_merged).
+            # 做完了 relays that came close together, as one (app/butler/relay_send.py send_merged).
             "relay_merged": merged_card([{"label": "T439", "title": "改看板的 Pin 目标", "lead": "按钮已经改好",
                                           "url": thread_url},
                                          {"label": "T441", "title": "查一下昨晚的日志", "lead": "没有异常"}])[0],
@@ -1106,7 +1106,7 @@ def main_task_cards():
     """The butler's slim task card (core/butler.py Traits.slim_card) as it is sent, and as its writes
     leave it: queued and held, running, a direct answer, a turn that opened and handed over topics, stopped with
     the supplements it took, failed with its 重试 row. The writes are drawn by the builders the Bridge writes with."""
-    from covey.app.butler_reply import DROPPED, reply_fold, routed_body
+    from covey.app.butler.butler_reply import DROPPED, reply_fold, routed_body
     from covey.cards.elements import md
     from covey.cards.recovery import result_actions
     from covey.cards.review import render_stream_final, render_stream_status
@@ -1223,7 +1223,7 @@ def butler_panels():
     follows = {"t_harness": "跟随上次：Claude Code · Opus · max", "t_model": "跟随上次：Opus · max",
                "t_effort": "Bridge 默认：high"}
     return {"default": butler_panel_card("b" * 24, {"revision": 1}, Settings(), BUTLER_CHOICES, names),
-            # Empty defaults say what they resolve to now (app/butler_panel.py follows).
+            # Empty defaults say what they resolve to now (app/butler/butler_panel.py follows).
             "follows": butler_panel_card("b" * 24, {"revision": 2}, Settings(), BUTLER_CHOICES, names,
                                               follows=follows),
             "follows_model": butler_panel_card(

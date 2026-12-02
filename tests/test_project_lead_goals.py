@@ -31,7 +31,7 @@ from support import make_job
 from support.records import write_job, write_topic
 from support import legacy_memory
 
-from covey.app import project_facts, project_lead, project_loop, triage as flow
+from covey.app.project import project_facts, project_lead, project_loop, triage as flow
 from covey.core import butler, butler_mcp, butler_tool_specs, collab, collab_records, project_library, project_memory
 from covey.core import projects, triage, turn_source
 from covey.core.jobs import job_key

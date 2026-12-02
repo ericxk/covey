@@ -17,7 +17,7 @@ taken off from this card), ``web`` (the web page's address: 打开网页 on the 
 (its link in its label, a ``state`` and ``took`` in place of a line and figures, no ``tone``) is drawn the same way
 (``shaped``). ``asked``: the bot menu's 看板 of an older release (随时查看 in the title). With 话题优先 on (core/topic_first.py)
 ``progress``: the projects at work, each {id, name, url, and 进度一行: state, lead, text, next, revisit, revisit_fired,
-app/project_facts.py progress_line}, 等你 → 停住了 → 可能卡住 → 在做 (app/digest.py progress_view): a part 专项 after 在做, a
+app/project/project_facts.py progress_line}, 等你 → 停住了 → 可能卡住 → 在做 (app/digest.py progress_view): a part 专项 after 在做, a
 topic row each (``progress_part``: its state, its name, 现在：… and the grey 下一步：… ｜ Covey 将于 23:40 自动回看; the whole row
 opens its card), as many as a part shows; a view without it (话题优先 off, an older release's) has no such part.
 

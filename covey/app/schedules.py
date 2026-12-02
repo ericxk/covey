@@ -10,13 +10,13 @@ nothing read or written, the page draws no entry.
 - Skipped (``unfinished``): the turn the schedule queued last has not ended (queued, running, waiting for the owner's
   answer), or a turn the butler handed on from it has not (core/turn_source.py ``origin``: the butler's hand-ons name the
   message they came of, here the schedule's line): this time is not run, its run says why, the next one is as the rule says.
-- Who: the butler of the schedule's chat as it is then (core/butler.py butler_topic_id; app/butler.py Butler.app_for and
+- Who: the butler of the schedule's chat as it is then (core/butler.py butler_topic_id; app/butler/butler.py Butler.app_for and
   keep_topic pick its Harness and session), so a new session, another Harness or its compaction changes nothing. The
   butler's rules route it (WAKE says the four ways). A schedule set before T991's second round may name a topic
   (``target``): that is no longer where it goes but a hint the turn reads (``pinned``): hand it to that topic if it is
   still there and on the same matter.
 - Queued (``fire``): under the record's lock first, ``current`` (the time, when) and the next ``next_at``; then, outside it,
-  a line from the bot at the top level of the chat (``SHOWN``) and the butler's turn on it (as app/butler_asks.py queue_turn
+  a line from the bot at the top level of the chat (``SHOWN``) and the butler's turn on it (as app/butler/butler_asks.py queue_turn
   hands a topic's request to it). The turn source is ``schedule`` (core/turn_source.py): not the owner's words now. A line
   that was not sent or a turn that was not queued makes the run FAILED with why, and nothing is sent again (rule 1).
 - Set (``save``, ``remove``): the web page's ``schedule_save`` and ``schedule_remove`` (app/web_ops.py) and the butler's
@@ -28,7 +28,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from covey.app.butler_env import arg_text, reply
+from covey.app.butler.butler_env import arg_text, reply
 from covey.app.revisits import ordinary
 from covey.core import butler, turn_source
 from covey.core import schedules as records
@@ -273,7 +273,7 @@ def remove(state, chat, schedule_id) -> str:
 
 class Schedules:
     """The feature object (app/unified.py PARTS ``schedules``): its thread, none with the switch off. ``topics``: app/topics.py
-    Topics; ``butler``: app/butler.py Butler (its app and topic.json when the time comes)."""
+    Topics; ``butler``: app/butler/butler.py Butler (its app and topic.json when the time comes)."""
     name = "schedules"
 
     def __init__(self, runtime, topics, messenger, voice, butler_) -> None:
@@ -388,7 +388,7 @@ class Schedules:
         """(the bot's message id, '') of the butler's turn queued on a line the bot sent at the chat's top level; ('', why)
         when the butler is off, the line was not sent or the turn not queued. The butler's topic.json is kept as its
         settings say (``keep_topic``), so the turn runs on the butler's session as it is now. The line, the card and the
-        history say ``shown`` (as app/butler_asks.py queue_turn has them); the model reads ``text``."""
+        history say ``shown`` (as app/butler/butler_asks.py queue_turn has them); the model reads ``text``."""
         from covey.feishu.transport import last_failure
 
         base = self.topics.apps[self.topics.default].harness.context

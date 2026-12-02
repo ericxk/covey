@@ -1,5 +1,5 @@
 """话题优先 (COVEY_TOPIC_FIRST, T993 一期包 C): a lead's hand-on in a turn the owner is in quotes his words of it after the
-lead's task (app/butler_topics.py lead_heard, handed; app/butler_handoff.py LEAD_QUOTE), 专项的问题分流 is off unset while the
+lead's task (app/butler/butler_topics.py lead_heard, handed; app/butler/butler_handoff.py LEAD_QUOTE), 专项的问题分流 is off unset while the
 switch is on (core/triage.py enabled, handed_value; core/butler.py mcp_config), and a question record says whether the owner
 picked the 推荐 option (app/answers.py chose_recommended, app/questions/questions.py; not behind the switch). Off, the hand-on is the
 lead's task alone, word for word as before."""
@@ -20,7 +20,7 @@ from support.world import TopicFixture
 import test_project_lead as lead_tests
 from test_project_lead import CHAT, LEAD, PID, butler_topics_token
 
-from covey.app import butler_handoff, butler_projects, butler_topics
+from covey.app.butler import butler_handoff, butler_projects, butler_topics
 from covey.app.answers import CHOSE_RECOMMENDED, AnswerBy, chose_recommended
 from covey.core import butler, butler_opened, butler_tool_specs, projects, topic_first, triage, turn_source
 from covey.core import env as cenv
@@ -278,7 +278,7 @@ class ChoseRecommendedTest(TopicFixture, unittest.TestCase):
         self.app.questions.paint_question_state = mock.Mock()
         self.app.questions.show_answer_notice = mock.Mock()
         self.app.cards.repaint_browse_card = mock.Mock(return_value=True)
-        patcher = mock.patch("covey.app.project_context.remember_answer")
+        patcher = mock.patch("covey.app.project.project_context.remember_answer")
         patcher.start()
         self.addCleanup(patcher.stop)
 

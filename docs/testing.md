@@ -112,7 +112,7 @@ python3 -B scripts/golden_trace.py compare $G/before $G/after --noise $G/before2
 
 ### 搬模块进子包
 
-`app/` 按功能拆成子包，一波一波搬（`app/nodes/`、`app/collab/`、`app/proxy/`、`app/steer/`、`app/memory/`、`app/questions/` 已搬）。只搬位置、不改文件名：covey/app/proxy_send.py 变成 `covey/app/proxy/proxy_send.py`，导入名 covey.app.proxy_send 变成 `covey.app.proxy.proxy_send`。都用 `scripts/move_modules.py` 做，不手工改：<!-- move_modules: keep -->
+`app/` 按功能拆成子包，一波一波搬（`app/nodes/`、`app/collab/`、`app/proxy/`、`app/steer/`、`app/memory/`、`app/questions/`、`app/launch/`、`app/project/`、`app/butler/` 已搬）。只搬位置、不改文件名：covey/app/proxy_send.py 变成 `covey/app/proxy/proxy_send.py`，导入名 covey.app.proxy_send 变成 `covey.app.proxy.proxy_send`。都用 `scripts/move_modules.py` 做，不手工改：<!-- move_modules: keep -->
 
 ```bash
 python3 -B scripts/move_modules.py move <映射.json> --dry-run   # 看要搬哪些、要改多少处

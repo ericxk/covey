@@ -1,4 +1,4 @@
-"""A topic turn the butler started or handed on, back at the top level (app/butler_relay.py, docs/butler.md
+"""A topic turn the butler started or handed on, back at the top level (app/butler/butler_relay.py, docs/butler.md
 结论回到顶层): which turns, the card, sent once, and the board that leaves a relayed result out."""
 from __future__ import annotations
 
@@ -11,9 +11,10 @@ from unittest import mock
 
 from support import make_job
 from support.butler import CHAT, BUTLER, ButlerCase
-from covey.app import auto_retry, butler_relay, pins, relay_send, relay_stops, relay_targets
-from covey.app.butler_relay import relay
-from covey.app.relay_targets import relay_target
+from covey.app import auto_retry, pins
+from covey.app.butler import butler_relay, relay_send, relay_stops, relay_targets
+from covey.app.butler.butler_relay import relay
+from covey.app.butler.relay_targets import relay_target
 from covey.cards.relay_card import CARD_TEXT_BYTES, DONE, STOPPED, WAITING, relay_card
 from covey.app.turn_delivery import TurnDelivery
 from covey.core.jobs import find_job_record, job_file, job_key, topic_job_records, upsert_job_record
@@ -371,7 +372,7 @@ class SendTest(Case):
         def alone(*args, **kwargs):
             return Paged(real(*args, **kwargs).pages, True, (fold,))
         ids = iter(f"om_next{n}" for n in range(1, 30))
-        with mock.patch("covey.app.relay_send.relay_pages", side_effect=alone):
+        with mock.patch("covey.app.butler.relay_send.relay_pages", side_effect=alone):
             self.assertEqual("sent", relay(self.state, self.job(), DONE, send=mock.Mock(side_effect=one), text=reply,
                                            inputs=["Claude Code"], outputs=[]))
         key, _, card = sent[-1]
@@ -395,7 +396,7 @@ class SendTest(Case):
 
     def test_a_card_that_cannot_be_made_is_unsent_and_never_submitting(self):
         # T441 #3270 (11-08): a part of the card raised before the send, and the relay was lost with no record.
-        from covey.app import relay_send
+        from covey.app.butler import relay_send
         path = relay_send.relay_path(self.state, job_key("main-t1", 9))
         for name in ("relay_card", "linked"):
             path.unlink(missing_ok=True)
@@ -665,7 +666,7 @@ class DeliverTest(Case):
     def test_a_done_turn_offers_its_switch_opening_at_the_top_level(self):
         """T669 E1 (skipped by T658): 换配置 on a 做完了 relay, a small bordered button in a row of its own under the
         输入/输出 lines; its value is the task card's with ``relay``, so its card opens at the top level
-        (app/harness_switch.py). A turn with no Harness has none (test_a_done_turn_sends_its_conclusion). 独立复核, which it
+        (app/launch/harness_switch.py). A turn with no Harness has none (test_a_done_turn_sends_its_conclusion). 独立复核, which it
         stood beside, was taken out (T937): a turn that changed code gets the same row."""
         job = self.job(progress=SimpleNamespace(), harness_id="codex", binding_revision=3)
         elements = self.deliver(job).call_args.kwargs["card"]["body"]["elements"]
@@ -851,7 +852,7 @@ class HandedLeadCase(AwaitedCase):
         upsert_job_record(self.state, job_key(OWNER, 5), card_message_id="om_butler_card", user_text=OWNER_WORDS)
 
     def handed_lead_turn(self, token="ps1", job_id=7, butler_key=None, chat=CHAT):
-        """The lead's turn ``token`` project_send started (app/butler_projects.py): its record and the request's; its key."""
+        """The lead's turn ``token`` project_send started (app/butler/butler_projects.py): its record and the request's; its key."""
         mid = "main-" + token
         upsert_job_record(self.state, job_key(mid, job_id), job_id=job_id, message_id=mid, chat_id=chat,
                           topic_id=self.lead_topic, card_message_id="", reply_to_message_id="", status="done",
@@ -963,7 +964,7 @@ class HandedLeadTest(HandedLeadCase):
         self.assertIsNone(relay_targets.awaited_target(self.state, self.job()))  # No member any more.
 
     def test_the_leads_receipt_says_it_was_sent_so_a_wake_up_that_retells_it_stays_quiet(self):
-        from covey.app import project_lead, project_loop
+        from covey.app.project import project_lead, project_loop
         from covey.core import projects
 
         projects.create(self.state, projects.new_record(chat_id=CHAT, name="仓库评估", goal="评估", project_id=self.PID,
@@ -1111,7 +1112,7 @@ class AskedOutsideTest(AskedOutsideCase):
         self.assertEqual(("start", "om_lead_card"), (target["kind"], target["reply_to"]))
 
     def test_the_leads_receipt_says_it_was_sent_so_a_wake_up_that_retells_it_stays_quiet(self):
-        from covey.app import project_lead, project_loop
+        from covey.app.project import project_lead, project_loop
         from covey.core import projects
 
         projects.create(self.state, projects.new_record(chat_id=CHAT, name="仓库评估", goal="评估", project_id=self.PID,
@@ -1164,7 +1165,7 @@ class AwaitedDeliverTest(AwaitedCase):
 
 
 def area_of(card):
-    """The element under a stopped relay's reason (app/relay_stops.py AREA_ID), None without one."""
+    """The element under a stopped relay's reason (app/butler/relay_stops.py AREA_ID), None without one."""
     from covey.cards.elements import find_element
     return find_element(card, relay_stops.AREA_ID)
 
@@ -1206,7 +1207,7 @@ def switches_of(element):
 
 
 class StopButtonsTest(Case):
-    """停住了 at the top level (app/relay_stops.py, T650): why and what next in core/failure.py's words, never the status line;
+    """停住了 at the top level (app/butler/relay_stops.py, T650): why and what next in core/failure.py's words, never the status line;
     the task card's 检查并继续 and 看原因 under them, each its own kind marked as the relay's; a click redraws the card in place
     from the records, so a second click, a topic that moved on or a stale card starts nothing."""
 
@@ -1297,8 +1298,8 @@ class StopButtonsTest(Case):
             "relay": True, "prefer_other": True, "go_on": True})])
 
     def test_a_switch_from_it_redraws_it_as_one_line_a_reply_goes_on_with(self):
-        """Once the owner confirmed the 换配置 its 换个模型 opened (app/harness_switch.py finish): the buttons become one line, the
-        new model named; a reply to the card goes to the topic (app/relay_send.py remember_sent), on the new model."""
+        """Once the owner confirmed the 换配置 its 换个模型 opened (app/launch/harness_switch.py finish): the buttons become one line, the
+        new model named; a reply to the card goes to the topic (app/butler/relay_send.py remember_sent), on the new model."""
         from covey.cards.elements import find_element
         from covey.cards.relay_card import NOTE_ID
         self.relayed(failure_code="quota_exhausted", harness_id="codex", binding_revision=1)
@@ -1320,7 +1321,7 @@ class StopButtonsTest(Case):
         self.assertEqual(message_topic(self.state, CHAT, "om_relay"), TOPIC)  # A reply to it is the topic's.
 
     def test_a_switch_that_went_on_names_the_task_that_did(self):
-        """T1056: the stopped turn went on at once on the new binding (app/harness_switch.py go_on): its line names that task."""
+        """T1056: the stopped turn went on at once on the new binding (app/launch/harness_switch.py go_on): its line names that task."""
         self.relayed(failure_code="quota_exhausted", harness_id="codex", binding_revision=1)
         part = self.part()
         self.topic(TOPIC, topic_id=TOPIC, topic_number=410, binding_revision=2, switches=[{"revision": 2, "at": 1.0}])

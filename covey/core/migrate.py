@@ -31,8 +31,8 @@ it stopped. Nobody sees a change: the records keep what older releases read.
 - retired-topics: a topic bound to a removed Harness (core/roster.py RETIRED) gets ``retired: "harness"`` in its topic.json, one
   on a removed provider's model (core/providers.py RETIRED_PREFIXES) ``retired: "provider"``, every field it had kept: frozen as
   a desk-retire one is (core/topics.py retired_topic), its messages and clicks told why (core/topics.py RETIRED_TEXTS). The same
-  step takes a removed provider's model out of the launch defaults (app/launch.py ``launch_defaults``: ``model_choice`` and its
-  ``effort``) and the recent model choices (app/model_usage.py). Before its first write it copies every file it is about to
+  step takes a removed provider's model out of the launch defaults (app/launch/launch.py ``launch_defaults``: ``model_choice`` and its
+  ``effort``) and the recent model choices (app/launch/model_usage.py). Before its first write it copies every file it is about to
   change to backups/retired-topics-<time>/ (their paths under the state directory kept); with no copy it writes nothing. Its
   mark keeps the names it covered (``COVERS``): a Harness or provider removed later (an extension's too) runs it again at the
   next start. ``plan`` lists what it would still change, reading only (maintenance --dry-run names the topics).
@@ -76,7 +76,7 @@ RETIRED, RETIRED_DESK = "retired", "desk"  # topic.json's key and value (core/to
 RETIRED_TOPICS = "retired-topics"
 RETIRED_HARNESS, RETIRED_PROVIDER = "harness", "provider"  # topic.json's ``retired`` values retired-topics writes.
 RETIRED_BACKUP = "retired-topics-"  # backups/retired-topics-<time>/: the files retired-topics changed, as it found them.
-# app/launch.py CHAT_DEFAULTS and LATEST_DEFAULTS (a chat's last launch, the latest anywhere), app/model_usage.py USAGE.
+# app/launch/launch.py CHAT_DEFAULTS and LATEST_DEFAULTS (a chat's last launch, the latest anywhere), app/launch/model_usage.py USAGE.
 LAUNCH_DEFAULTS, LATEST_DEFAULTS, MODEL_USAGE = "launch-defaults", "launch-defaults.json", "model-usage.json"
 DEFAULTS_DROPPED = ("model_choice", "effort")  # A launch default's model and the budget it had for it.
 FAILED_KEYS = 20  # Keys named in the summary line per step.
@@ -286,7 +286,7 @@ def _retire(state_dir: Path, found: dict) -> tuple[int, list[str]]:
     for name in found["defaults"]:
         path = state_dir / name
         try:
-            # Each is replaced whole by a launch (app/launch_submit.py remember_launch): no lock to take.
+            # Each is replaced whole by a launch (app/launch/launch_submit.py remember_launch): no lock to take.
             data = read_for_write(path)
             if not removed_model(data.get("model_choice")):
                 continue
@@ -297,7 +297,7 @@ def _retire(state_dir: Path, found: dict) -> tuple[int, list[str]]:
     if found["choices"]:
         path = state_dir / MODEL_USAGE
         try:
-            with resource_lock("model-usage", str(path)):  # app/model_usage.py record's lock.
+            with resource_lock("model-usage", str(path)):  # app/launch/model_usage.py record's lock.
                 data = read_for_write(path)
                 events = data.get("events")
                 if isinstance(events, list) and _removed_choices(data):

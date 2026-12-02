@@ -51,7 +51,7 @@ class TaskMonitor:
         ``history``: the 用时 of the topic's earlier turns (core/progress.py turn_seconds), for the estimate;
         ``stuck``: told True when the turn may be stuck (core/progress.py maybe_stuck) and False when it moves again,
         each time that changes (the task card's 看看 button); ``watch``: told the Facts at each tick while the turn runs
-        (app/unstick.py: a butler's hung model request), its failure logged, never the tick's."""
+        (app/butler/unstick.py: a butler's hung model request), its failure logged, never the tick's."""
         self.job, self.checkpoint = job, checkpoint
         self.state, self.last_state = state, None
         self.images = images

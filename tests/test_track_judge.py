@@ -1,4 +1,4 @@
-"""The small model that judges a message the rules left open (app/track_judge.py), against fake child processes: a normal
+"""The small model that judges a message the rules left open (app/butler/track_judge.py), against fake child processes: a normal
 answer, a hang past the hard limit, bad output, an index out of range, low confidence
 , and the ``cmd:`` channel."""
 from __future__ import annotations
@@ -14,8 +14,8 @@ from unittest import mock
 
 from support import exec_tempdir
 
-from covey.app import track_judge
-from covey.app.track_judge import Verdict
+from covey.app.butler import track_judge
+from covey.app.butler.track_judge import Verdict
 from covey.core.track_route import Message, Quote, LiveJob
 
 NOW = 1_800_000_000.0

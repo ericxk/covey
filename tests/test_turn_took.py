@@ -99,7 +99,8 @@ class WordsTest(unittest.TestCase):
     """The state words are defined once (core/turn_words.py, C10) and read as before."""
 
     def test_every_reader_takes_the_one_table(self):
-        from covey.app import butler as butler_app, butler_tools, overview, status_cards
+        from covey.app import overview, status_cards
+        from covey.app.butler import butler as butler_app, butler_tools
         from covey.cards import overview as overview_card, question_cards, review
         from covey.core import longtask, turn_words
 

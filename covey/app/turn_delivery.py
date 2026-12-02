@@ -1,7 +1,7 @@
 """Delivering one finished turn (``TurnDelivery``, app/worker.py ``_deliver_turn`` makes it): its result on the task
 card and in the topic, its question forms and the card's closing state, with the small helpers only delivery uses
 (``show_outcome``, ``outgoing_markdown``, ``close_streaming_reply_async``). The answer card sent on its own is
-app/answer_delivery.py AnswerParts, a quiet butler turn's top-level notices app/quiet_delivery.py QuietDelivery."""
+app/answer_delivery.py AnswerParts, a quiet butler turn's top-level notices app/butler/quiet_delivery.py QuietDelivery."""
 from __future__ import annotations
 
 import dataclasses
@@ -27,9 +27,11 @@ from covey.core.butler import traits_of, worded
 from covey.core.paths import tool_root
 from covey.feishu.transport import last_failure, set_failure
 from covey.app.outbox import AUDIT_REFUSED_NOTE, record_attempt
-from covey.app import auto_retry, butler_reply, project_loop, revisits, saved_send, topic_links
+from covey.app import auto_retry, revisits, saved_send, topic_links
+from covey.app.butler import butler_reply
+from covey.app.project import project_loop
 from covey.app.answer_delivery import AnswerParts
-from covey.app.quiet_delivery import QuietDelivery
+from covey.app.butler.quiet_delivery import QuietDelivery
 
 # A finished card's body when its reply was sent apart from it as a file, or gave no lead to show.
 DELIVERED_ELSEWHERE = "回答已单独发送在下方。"
@@ -83,13 +85,13 @@ class TurnDelivery(AnswerParts, QuietDelivery):
     """Delivering one finished turn: its result on the task card and in the topic, its question
     forms, and the card's closing state. ``retry``: the automatic retry (app/auto_retry.py
     ``Planned``) the turn gets once its failure is delivered. ``relay``: called with the delivery, whether it was
-    delivered and the run's status once the card is finished (app/butler_relay.py after_turn). ``react``: puts a
+    delivered and the run's status once the card is finished (app/butler/butler_relay.py after_turn). ``react``: puts a
     reaction on the owner's message of the job (app/butler_reactions.py finish), for a quiet butler turn. Its
     answer card sent on its own is AnswerParts (app/answer_delivery.py), a quiet turn's top-level notices QuietDelivery
-    (app/quiet_delivery.py). ``retry_promised``: its text promises a retry on an older model (app/policy_retry.py
+    (app/butler/quiet_delivery.py). ``retry_promised``: its text promises a retry on an older model (app/policy_retry.py
     at_stop): the record keeps the result as the card shows it, for the card to take the promise back if it does
     not run. ``ledger``: called like ``relay`` once the result is delivered, to save what a track of the butler
-    answered (app/track_digest.py record; never raises)."""
+    answered (app/butler/track_digest.py record; never raises)."""
 
     def __init__(self, job, ctx, turn, *, prefix, cards, runtime, artifacts, questions, steering,
                  record_job_state, send_text, retry=None, relay=None, react=None, retry_promised=False, ledger=None):
@@ -100,8 +102,8 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         self.reacted = False  # A quiet butler turn's end reaction is on the owner's message (butler_reply.handed_quietly).
         self.cut = False  # The card took the result cut short (send): the full text went elsewhere.
         self.in_place = False  # A butler turn's verified reply is on its task card, no answer card (butler_reply).
-        self.silent = False  # A project lead's wake-up turn: its saved reply is not sent (app/project_loop.py silent).
-        self.lead_quiet = False  # That one: its report notes go apart (app/project_loop.py report_out).
+        self.silent = False  # A project lead's wake-up turn: its saved reply is not sent (app/project/project_loop.py silent).
+        self.lead_quiet = False  # That one: its report notes go apart (app/project/project_loop.py report_out).
         self.quiet_revisit = False  # A revisit turn that found nothing new: not sent, not relayed (app/revisits.py silent).
         self.listed = False  # A stopped or refused butler turn's card (or top-level notice) lists its supplements.
         self.display_text = None  # The reply as its card shows it, once deliver has it.
@@ -287,7 +289,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             return True, True  # The saved reply is the card's body already (deliver).
         if self.silent:
             self.runtime.log(f"wake-up reply kept, not sent job=#{job.job_id}")
-            return True, False  # Saved and counted as delivered: nothing redelivers it (app/project_loop.py silent).
+            return True, False  # Saved and counted as delivered: nothing redelivers it (app/project/project_loop.py silent).
         try:
             sent.updated = not (standalone_verified or standalone_question) and bool(job.progress) and self._paint(final_card, "final")
             if sent.updated:

@@ -1,4 +1,4 @@
-"""The 派发卡 (app/dispatch_cards.py; docs/butler.md 派发卡): the card the butler's hand-on of a job to a topic leaves, a
+"""The 派发卡 (app/project/dispatch_cards.py; docs/butler.md 派发卡): the card the butler's hand-on of a job to a topic leaves, a
 reply in the thread of the owner's question (``Dispatch.threaded``) or, an older card's or a long job's, a message of its
 own at the chat's top level naming his question. It is drawn whole from ``Dispatch`` (what the job records say), again
 each time that changes, and once more as a single line when the conclusion went out.

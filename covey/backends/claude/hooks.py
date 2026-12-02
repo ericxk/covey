@@ -6,7 +6,7 @@ request the CLI sends while the turn runs (``answer``), as the official Agent SD
   is told RULES when it starts (SubagentStart's ``additionalContext``). A subagent's call of a Bridge tool (mcp__bridge__*,
   the butler's and a lead's, core/butler.py MCP_SERVER) is refused with REFUSED (PreToolUse: the CLI names the subagent's
   ``agent_id`` in the input of a hook it fires inside one): a subagent the butler sends out does not open or hand on topics.
-- One reminder (#34): a turn whose context carries ``tool_nudge`` (app/butler.py: the butler's own turn, unless the owner
+- One reminder (#34): a turn whose context carries ``tool_nudge`` (app/butler/butler.py: the butler's own turn, unless the owner
   said to do it there) is told its text once the main thread has called that many tools other than the Bridge's
   (PostToolUse's ``additionalContext``).
 

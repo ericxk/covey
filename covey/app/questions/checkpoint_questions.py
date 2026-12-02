@@ -15,11 +15,11 @@ from covey.cards.elements import md
 from covey.cards.question_cards import question_element
 from covey.app.questions import question_dedup
 from covey.app.questions.question_display import question_card_lock
-from covey.app.triage import LEAD
+from covey.app.project.triage import LEAD
 from covey.core.store import directory_store, transition_question, update_question
 
-# Who asked a checkpoint question, as its record's ``origin`` keeps it: ``project_ask``, a project's lead (app/project_tools.py).
-# The lead stays free for wake-ups and the triage while it waits on one (app/project_loop.py lead_busy).
+# Who asked a checkpoint question, as its record's ``origin`` keeps it: ``project_ask``, a project's lead (app/project/project_tools.py).
+# The lead stays free for wake-ups and the triage while it waits on one (app/project/project_loop.py lead_busy).
 ORIGINS = ("project_ask",)
 
 

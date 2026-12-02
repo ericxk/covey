@@ -22,18 +22,18 @@ from covey.core.text import cut
 
 BY = ("owner", "butler", "lead")
 NOT_ANSWERED = "没答"
-HANDED = "main-"  # The message ids of the butler's and the leads' hand-ons (app/butler_topics.py, app/butler_projects.py project_send).
-LEAD_NOTE = "（负责人按专项记忆替主人答的）"  # app/triage.py NOTE: an answer the lead gave.
-BUTLER_NOTE = "（管家按主人的话代答）"  # app/butler_tools.py PROXY_NOTE: an answer the butler gave on the owner's words.
-FIX = re.compile(r"^（主人纠正负责人替答的那一条：(.*?)）", re.S)  # app/triage.py correct: the owner corrects the lead's answer.
+HANDED = "main-"  # The message ids of the butler's and the leads' hand-ons (app/butler/butler_topics.py, app/butler/butler_projects.py project_send).
+LEAD_NOTE = "（负责人按专项记忆替主人答的）"  # app/project/triage.py NOTE: an answer the lead gave.
+BUTLER_NOTE = "（管家按主人的话代答）"  # app/butler/butler_tools.py PROXY_NOTE: an answer the butler gave on the owner's words.
+FIX = re.compile(r"^（主人纠正负责人替答的那一条：(.*?)）", re.S)  # app/project/triage.py correct: the owner corrects the lead's answer.
 CHOICE_CHARS = 60
 
 
 class Origins:
     """Who wrote a hand-on (a ``main-`` message): {message id: (by, via)}, read once each. Its request record names the
     butler job or the lead's job that made it; the butler's job answering a message of the owner's means the words handed
-    on are his (app/butler_handoff.py shown), else they are the job's own. A lead's are its own whatever its turn answers
-    (its record's ``by``, app/butler_topics.py said_by); one recorded before T856 without it handed on the owner's words
+    on are his (app/butler/butler_handoff.py shown), else they are the job's own. A lead's are its own whatever its turn answers
+    (its record's ``by``, app/butler/butler_topics.py said_by); one recorded before T856 without it handed on the owner's words
     when its turn answered his message, and its line still has them: his, as the page had it."""
 
     def __init__(self, state, chat) -> None:
@@ -64,7 +64,7 @@ class Origins:
         return "owner", via if via in ("butler", "lead") else "butler"  # The page names who handed it on, not the entry.
 
     def read(self, message_id) -> tuple:
-        from covey.app.relay_targets import butler_job_owner_message
+        from covey.app.butler.relay_targets import butler_job_owner_message
 
         found = self.stamped(message_id)
         if found is not None:
@@ -147,7 +147,7 @@ def answer_view(text, record) -> dict:
 
 
 def answered_by(text, record) -> str:
-    """Who answered: the lead (the question triage, app/triage.py), the butler (question_answer, on the owner's words), or
+    """Who answered: the lead (the question triage, app/project/triage.py), the butler (question_answer, on the owner's words), or
     the owner; the question record says it when there is one, else the note the answer carries."""
     record = record or {}
     event = str(record.get("answer_event") or "")

@@ -1,4 +1,4 @@
-"""话题转交管家 (app/butler_asks.py, docs/architecture.md 话题转交管家): the owner's own turn of a topic carries the rule, a
+"""话题转交管家 (app/butler/butler_asks.py, docs/architecture.md 话题转交管家): the owner's own turn of a topic carries the rule, a
 turn that wrote ``ask_butler`` is handed to the butler once (a message at the top level, then a queued butler turn with
 the turn source ``handover``), and what cannot be handed on is said in the topic."""
 from __future__ import annotations
@@ -15,7 +15,7 @@ from unittest import mock
 from support.records import write_topic
 from test_butler import BUTLER as MAIN_BUTLER, CHAT as MAIN_CHAT, ButlerUnifiedCase
 
-from covey.app import butler_asks as asks
+from covey.app.butler import butler_asks as asks
 from covey.app import detached, prompts
 from covey.app.app import BridgeApp
 from covey.core import butler, projects, schedules, turn_source
@@ -440,7 +440,7 @@ class BackTest(Case):
         self.assertEqual(asks.back_of(self.state, "om_handed"), {})
 
     def test_the_butlers_topic_start_or_send_links_the_topic_it_opened_or_handed_to(self):
-        from covey.app import butler_topics
+        from covey.app.butler import butler_topics
 
         self.handed()
         write_topic(self.state, topic_id=self.OTHER, chat_id=CHAT, topic_number=40, title="Fable 审题")

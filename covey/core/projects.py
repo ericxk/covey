@@ -38,25 +38,25 @@ ACTIVE, PAUSED, DONE, CANCELLED = "active", "paused", "done", "cancelled"
 MERGED = "merged"  # state_reason of a project 整理专项 merged into another (cancelled; its topics are the other's now).
 DOWNGRADED = "downgraded"  # The record's state_reason of a project the owner turned back (its state is cancelled).
 # Rule 4: the only way a project's state moves. cancelled is final; done goes back to active only when the owner speaks
-# in the project again (app/project_loop.py reopen).
+# in the project again (app/project/project_loop.py reopen).
 PROJECT_TRANSITIONS = {ACTIVE: {PAUSED, DONE, CANCELLED}, PAUSED: {ACTIVE, DONE, CANCELLED}, DONE: {ACTIVE}, CANCELLED: set()}
 STATES = frozenset(PROJECT_TRANSITIONS)
 
 LEAD, MEMBER = "lead", "thread"  # topic.json project.role. A project topic is a ``member`` in the code; its role stays "thread" on disk, as an older release's task runner reads it.
 # topic.json of a lead the owner gave its own Harness, model and budget (换配置, or the butler's call naming them): the butler's
 # {harness, model, effort} as they were then (app/butler_harness.py current). The lead keeps its own while the butler's are
-# those; once they change it runs on the butler's again (app/lead_harness.py follow, T982).
+# those; once they change it runs on the butler's again (app/project/lead_harness.py follow, T982).
 LEAD_OWN = "lead_own"
 ROLES = (LEAD, MEMBER)
 
-# The wake-up guard (app/project_loop.py hold): not read here. A lead's wake-up turn that handed out nothing, asked nothing and
+# The wake-up guard (app/project/project_loop.py hold): not read here. A lead's wake-up turn that handed out nothing, asked nothing and
 # wrote no note (no ``acted`` row, no ``notes`` row of its own) is an idle one (W2-C): IDLE_WAKES of them in a row with no one
 # stepping in, or IDLE_WAKES_HOUR in the last hour, pause the project; a lead that works at every wake-up is not paused for
 # waking often, only by MAX_WAKES_HOUR wake-ups in an hour, whatever they did (the safety net).
 IDLE_WAKES = 6
 IDLE_WAKES_HOUR = 12
 # Projects active at the same time: a guard against a runaway, not a quota for the owner to manage. A new project at the
-# limit first folds the quietest one away (app/project_loop.py make_room); a folded or stopped one does not count.
+# limit first folds the quietest one away (app/project/project_loop.py make_room); a folded or stopped one does not count.
 MAX_ACTIVE = 50
 DONE_SHOWN = 14 * 86400  # A finished project stays in the butler's snapshot this long: the owner's words for it still reach its lead.
 
@@ -230,12 +230,12 @@ def set_state(state_dir, project_id, to, reason="") -> dict:
     return update(state_dir, project_id, change)
 
 
-TOKEN_JOBS_KEPT = 300  # Task keys a record remembers it has counted in ``tokens_used`` (``token_jobs``, app/project_loop.py).
+TOKEN_JOBS_KEPT = 300  # Task keys a record remembers it has counted in ``tokens_used`` (``token_jobs``, app/project/project_loop.py).
 
 
 def add_member(state_dir, project_id, topic_id, now=None) -> dict:
     """``topic_id`` in the record's ``threads`` (the member topics; the name stays on disk), once (the list keeps the order they came in),
-    and when it came in: ``joined`` {topic id: epoch seconds}. The 专项卡's token (``tokens_used``, app/project_loop.py) counts a
+    and when it came in: ``joined`` {topic id: epoch seconds}. The 专项卡's token (``tokens_used``, app/project/project_loop.py) counts a
     member's tasks that end from then on; the web page's 专项报告 counts its turns from the same time (data contract v13)."""
     if not isinstance(topic_id, str) or not TOPIC_RE.fullmatch(topic_id):
         raise ValueError(f"topic id {topic_id!r} is not a topic id")
@@ -284,7 +284,7 @@ def log_leave(state_dir, project_id, topic_id, now=None) -> dict:
 
 
 def remove_member(state_dir, project_id, topic_id) -> dict:
-    """``topic_id`` out of the record's ``threads`` (移出 of 整理专项, app/project_members.py leave_topic); the record as it is when it
+    """``topic_id`` out of the record's ``threads`` (移出 of 整理专项, app/project/project_members.py leave_topic); the record as it is when it
     was not there."""
     def change(record):
         threads = record.get("threads")
@@ -295,7 +295,7 @@ def remove_member(state_dir, project_id, topic_id) -> dict:
 
 def lead_record(state_dir, topic_id, chat_id=None) -> dict:
     """The record of the project whose lead topic is ``topic_id`` ({} for any other topic, and without COVEY_PROJECTS):
-    what the board's cell of a project (``cells``) and a click on its card (app/project_cards.py) are looked up by."""
+    what the board's cell of a project (``cells``) and a click on its card (app/project/project_cards.py) are looked up by."""
     if not is_lead_topic(state_dir, topic_id, chat_id):
         return {}
     found = topic_project(state_dir, topic_id)
@@ -311,7 +311,7 @@ def card_message(record) -> str:
 
 def update_card(state_dir, project_id, **fields) -> dict:
     """``update`` of the record's ``card`` alone: ``fields`` merged into it (``card_id``, ``message_id``, ``sequence``, and
-    what app/project_cards.py keeps there), a field given as None removed."""
+    what app/project/project_cards.py keeps there), a field given as None removed."""
     def change(record):
         card = record.get("card") if isinstance(record.get("card"), dict) else {}
         card = {**{"card_id": "", "message_id": "", "sequence": 0}, **card}
@@ -412,17 +412,17 @@ def is_member_topic(state_dir, topic_id) -> bool:
 
 def active_count(state_dir) -> int:
     """How many projects are on right now (``ACTIVE``; a stopped or folded one, ``PAUSED``, uses no turns and does not
-    count): the limit is ``MAX_ACTIVE``. Read-only: a new project asks it, through app/project_loop.py make_room, before
+    count): the limit is ``MAX_ACTIVE``. Read-only: a new project asks it, through app/project/project_loop.py make_room, before
     it is written. 0 without COVEY_PROJECTS."""
     if not enabled() or not state_dir:
         return 0
     return sum(1 for record in records(state_dir) if (record.get("state") or ACTIVE) == ACTIVE)
 
 
-# Continuing runs and their guards (phase 2's P2-6, app/project_loop.py): the switches, the owner's numbers, the id of a
+# Continuing runs and their guards (phase 2's P2-6, app/project/project_loop.py): the switches, the owner's numbers, the id of a
 # wake-up turn and the words of a stop. Pure, and nothing here reads a record.
 
-AUTOWAKE_ENV = "COVEY_PROJECT_AUTOWAKE"  # ``1``: every receipt wakes the lead; else only app/project_loop.py ALWAYS_WAKE's do.
+AUTOWAKE_ENV = "COVEY_PROJECT_AUTOWAKE"  # ``1``: every receipt wakes the lead; else only app/project/project_loop.py ALWAYS_WAKE's do.
 BUDGET_ENV = "COVEY_PROJECT_BUDGET"  # One project's token budget; none (no ``tokens`` pause) when unset or not a positive integer.
 # The older name: TOKEN in it makes the service manifest take it for a secret (service/manager.py SECRET_NAME), so a
 # ``launch`` dropped it without a word; still read when BUDGET_ENV is unset (a Manager started with it in its own environment).
@@ -520,7 +520,7 @@ def is_wake(message_id) -> bool:
 
 
 # A lead's job record: the owner's words went into this wake-up turn as it ran (a supplement: his message in the lead's
-# topic, the butler's project_send, the web page; app/project_loop.py owner_steered), so the turn is his, not the
+# topic, the butler's project_send, the web page; app/project/project_loop.py owner_steered), so the turn is his, not the
 # Bridge's alone (W0-2). ``woken`` reads it.
 OWNER_PRESENT = "owner_present"
 
@@ -552,7 +552,7 @@ def woken(job) -> bool:
     return not turn_source.origin(job).get("message_id")
 
 
-LEAD_ALIAS_PREFIX = "project-lead-"  # The alias the butler's project_send addresses a lead by (app/butler_projects.py lead_target).
+LEAD_ALIAS_PREFIX = "project-lead-"  # The alias the butler's project_send addresses a lead by (app/butler/butler_projects.py lead_target).
 
 
 def own_message(message_id) -> bool:
@@ -575,7 +575,7 @@ def pause_tone(record) -> str:
 
 def halted(record) -> bool:
     """Whether ``record`` is a project paused as 停住了 (``pause_tone``: a guard's pause, ``GUARD_REASONS``): what asks for
-    the owner (docs/ui.md 2.2: 护栏停住的专项是“停住了”的红) and what 继续 starts again (app/project_loop.py resume)."""
+    the owner (docs/ui.md 2.2: 护栏停住的专项是“停住了”的红) and what 继续 starts again (app/project/project_loop.py resume)."""
     return pause_tone(record) == "stopped"
 
 

@@ -1,6 +1,6 @@
 """整理专项 across projects (T574, the owner, 2026-11-20: 会不会把 A 专项的某些话题、B 专项的某些话题和不在专项里的话题组合到一个新
-专项里去？): which suggestions of the small model get through (app/project_sorter.py parse), what a split does to the project
-it takes topics from and to the new one (app/tidy_apply.py apply, app/projects.py gather, app/project_members.py leave_topic), and what two proposals
+专项里去？): which suggestions of the small model get through (app/project/project_sorter.py parse), what a split does to the project
+it takes topics from and to the new one (app/project/tidy_apply.py apply, app/project/projects.py gather, app/project/project_members.py leave_topic), and what two proposals
 about the same topic do one after the other; the gaps found then are closed (a split takes only what is still the project's,
 two at least, an open one follows its topics, a project left empty folds, the leads hear where the topics went)."""
 from __future__ import annotations
@@ -13,13 +13,14 @@ from unittest import mock
 from test_dispatch_cards import CHAT
 from test_project_tidy import TidyCase
 
-from covey.app import project_lead, project_tools, tidy_facts as facts, topic_links
+from covey.app import topic_links
+from covey.app.project import project_lead, project_tools, tidy_facts as facts
 from covey.cards import project_proposal as cards
 from covey.core.state import read_object, write_json
-from covey.app import project_members as members, projects as upgrades
+from covey.app.project import project_members as members, projects as upgrades
 from covey.core import projects
 from covey.core import project_proposals as proposals
-from covey.app import project_sorter as sorter
+from covey.app.project import project_sorter as sorter
 
 
 def item(topic, project=""):
@@ -127,7 +128,7 @@ class SplitTest(TidyCase):
         self.assertEqual(self.record(self.b)["threads"], [*self.t[3:], *self.t[:3]])  # Nothing moved twice.
 
     def test_a_project_merged_away_puts_away_what_its_lead_asked_the_owner(self):
-        """T1043: the merge ends the project merged away (app/project_end.py); its lead's card leaves the owner's 等你."""
+        """T1043: the merge ends the project merged away (app/project/project_end.py); its lead's card leaves the owner's 等你."""
         import time
 
         from covey.core import board_read

@@ -13,7 +13,7 @@ from covey.core import look
 from covey.core.text import literal
 from covey.cards.elements import card, md
 
-# A card's record from an older release keeps the words it showed (app/status_cards.py ``shown``, app/tidy_apply.py draws
+# A card's record from an older release keeps the words it showed (app/status_cards.py ``shown``, app/project/tidy_apply.py draws
 # it again until the board's next round writes the key): read as the key each was. 做完 was every result's word there,
 # in green: 有结果. A word older still is shown as it is, grey.
 LEGACY = {"在做": "running", "排队": "queued", "等你": "waiting", "可能卡住": "stuck", "做完": "result", "停住了": "stopped",

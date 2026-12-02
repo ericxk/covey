@@ -113,7 +113,7 @@ class HarnessCapabilities:
     compaction: bool = False  # compacts a resumed session before the turn on ``compact_first`` (the butler's threshold)
     session_files: bool = False  # its session records are on this machine: subagent_report reads a turn's subagents
     # rewind_point/rewind_files(ctx, session_id, prompt_uuid), ``resume_at`` and the prompt_read event: drops a
-    # session's last turn (↩️ 回退, app/rewind.py)
+    # session's last turn (↩️ 回退, app/launch/rewind.py)
     rewind: bool = False
     # Takes ``options["mcp_config"]`` (the butler's Bridge tools, core/butler.py mcp_config) into the turn, and holds a
     # project lead's turn to LEAD with them: the butler and a project's lead run only on a Harness that does
@@ -140,7 +140,7 @@ class HarnessCapabilities:
     # setting's budget, which the question is asked at when the model has it. ``backend.ask_model(ctx, *, follow)``
     # says which model such a question runs on ('' when only the CLI knows) without starting anything, for the words of
     # the 辅助模型 setting. The background model's questions go there when it is this Harness (app/assist.py); Claude
-    # Code's own one-shot is app/track_judge.py's.
+    # Code's own one-shot is app/butler/track_judge.py's.
     ask_once: bool = False
     # The tool its model asks the owner with in the middle of a turn (a question card, answered before the turn goes on):
     # Claude Code's AskUserQuestion, Codex's request_user_input; '' for none, where a question goes in the checkpoint's
@@ -175,7 +175,7 @@ class AskFailed(Exception):
 # searching, lark-cli's read commands, writing the contact's notes); CONSULT: a 协作 ask's turn (core/turn_source.py ASK):
 # reading and searching only, none of the owner's MCP servers and none of the Bridge's tools whatever the turn's options
 # say, no shell, no network, no question, no checkpoint (Codex: its read-only sandbox in a private CODEX_HOME). LEAD: a
-# project lead's turn (app/project_lead.py lead_turn): reading and searching and its Bridge tools, no file change and no
+# project lead's turn (app/project/project_lead.py lead_turn): reading and searching and its Bridge tools, no file change and no
 # command that changes anything (Claude Code: Read, Grep and Glob; Codex: its read-only sandbox, the Bridge's tools
 # approved; Antigravity: deny rules for commands, file writes and URL reads; DeepSeek Harness: its read-only permission
 # preset, no approval asked).

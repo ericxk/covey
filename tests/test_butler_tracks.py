@@ -18,9 +18,9 @@ from support.butler import switch_on
 from support.records import state_dir, write_job
 from support.world import UnifiedCase
 from test_butler_tools import make_env, butler_job
-from covey.app import butler_tools, butler_topics
-from covey.app.butler_search import turns_of
-from covey.app.butler_tools import REFUSED, ButlerTools
+from covey.app.butler import butler_tools, butler_topics
+from covey.app.butler.butler_search import turns_of
+from covey.app.butler.butler_tools import REFUSED, ButlerTools
 from covey.app.runtime import JobRegistry, job_stage
 from covey.core import board_read, butler_requests, butler, butler_tracks
 from covey.core.butler import is_butler_root, is_butler_topic, butler_topic_id
@@ -337,7 +337,7 @@ class TrackTopicFileTest(UnifiedCase):
         self.assertEqual((self.read(topic)["model"], self.read(topic)["effort"]), ("claude-opus-5-5", "max"))
 
     def test_another_workspace_in_the_settings_never_moves_a_slot_that_runs(self):
-        """主目录启动: the butler keeps its directory once it has run (app/butler.py keep_topic), and so does each track,
+        """主目录启动: the butler keeps its directory once it has run (app/butler/butler.py keep_topic), and so does each track,
         which takes the main thread's; its session goes on."""
         from covey.core.workspaces import add_workspace
         topic = self.keep(1)

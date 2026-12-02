@@ -177,7 +177,7 @@ class CardElementsTest(unittest.TestCase):
         self.assertEqual("column_set", fold["elements"][0]["tag"])
 
     def test_the_butler_answer_fold_is_words(self):
-        from covey.app.butler_reply import reply_fold
+        from covey.app.butler.butler_reply import reply_fold
 
         panel = reply_fold("> [!NOTE] 记一下\n> 正文")
         self.assertNotIn("[!NOTE]", json.dumps(panel, ensure_ascii=False))

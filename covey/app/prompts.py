@@ -236,13 +236,13 @@ def principles_block(owner, workspace=(), workspace_name: str = "", limit: int =
 
 
 # 专项记忆 and 资料库 (core/project_memory.py, core/project_library.py), when COVEY_PROJECT_MEMORY=1: what a topic of a project reads, after
-# the principles in the rules and in each resumed turn's reminder (app/project_context.py builds the lines).
+# the principles in the rules and in each resumed turn's reminder (app/project/project_context.py builds the lines).
 PROJECT_CHARS = 3000  # Of the memory's lines given as they are; the oldest go first past it. The library's index has its own 2 KB.
 PROJECT_MEMORY_HEAD = ("专项记忆（这个话题属于专项「{name}」；下面是专项里已经定下的事，做事时照着办，"
                        "和主人这一轮的话冲突时以这一轮为准）：")
 PROJECT_LIBRARY_HEAD = "专项资料库（主人给专项的文件，和专项各话题的产物、交付；需要时按路径去读，设备上的话题读不到本机的文件）："
 # A project's memory in its three parts (core/memory.py project_view), as a member topic reads it with COVEY_MEMORY off and as the
-# lead's state pack has it (app/project_lead.py): each part's head and lines, what was left out, what was voided, the version.
+# lead's state pack has it (app/project/project_lead.py): each part's head and lines, what was left out, what was voided, the version.
 PROJECT_PART_HEADS = {
     core_memory.RULE: "规矩（主人明说以后都照做的）：",
     core_memory.DECISION: "决定（主人答过的问题，一题一条，只管那道题问的范围；换了批次、目标或扩大范围要重新问）：",
@@ -533,13 +533,13 @@ def memory_tail_block(decisions=(), notes=(), listed=(), *, numbers=None, projec
         lines.append(TAIL_LISTED.format(items="；".join(f"{item.get('code') or item['ref']} {item['title']}" for item in listed)))
     return "\n".join(lines)
 
-# COVEY_WORKSPACE_GISTS (app/workspace_gists.py): a new topic's rules carry the 话题要点 of the workspace's last topics.
+# COVEY_WORKSPACE_GISTS (app/launch/workspace_gists.py): a new topic's rules carry the 话题要点 of the workspace's last topics.
 WORKSPACE_GISTS_HEAD = ("工作区 {name} 最近几个话题的要点（只是背景：和这次的事有关时参考，无关就不管；"
                         "要细节去那个话题看，不要当成主人这一轮的要求）：")
 
 
 def workspace_gists_block(workspace_name: str, lines) -> str:
-    """The gists of the workspace's recent topics, a line each (app/workspace_gists.py lines); '' with none."""
+    """The gists of the workspace's recent topics, a line each (app/launch/workspace_gists.py lines); '' with none."""
     lines = list(lines)
     return "\n".join([WORKSPACE_GISTS_HEAD.format(name=workspace_name), *lines]) if lines else ""
 
@@ -617,7 +617,7 @@ def earlier_history(rows: list[dict[str, Any]], message_id: str, user_text: str)
     return kept[:-1] if content and user_text.strip().endswith(content) else kept
 
 
-RECENT_HEAD = "最近的对话："  # app/switch_handoff.py names it.
+RECENT_HEAD = "最近的对话："  # app/launch/switch_handoff.py names it.
 
 
 def first_turn_message(user_text: str, history_snapshot: list[dict[str, Any]]) -> str:
@@ -663,7 +663,7 @@ def ask_words(caps) -> dict:
             "route": ASK_ROUTE.format(tool=tool) if tool else ""}
 
 
-# The butler's rules (app/butler.py), at the head of each of its turns' messages: the owner wants the
+# The butler's rules (app/butler/butler.py), at the head of each of its turns' messages: the owner wants the
 # Bridge's rules in the user message, not the system prompt. Without "do the work in a topic" a single session in
 # DeepSeek's experiment never handed any work on. One layout (core/placement.py), the 话题区: the butler's card
 # in the owner's message's thread, answers and conclusions new messages in the chat area. The rules of the retired
@@ -814,7 +814,7 @@ PROJECT_RULE = (
     "主人要停专项里的某个话题（T 号属于专项的话题）时，也用 project_send 交给负责人，写明停哪个话题；负责人会停掉它的任务、收掉它等主人回答的问题，你自己不动它。")
 
 
-# A topic hands the butler what only it can do (app/butler_asks.py, COVEY_PROJECTS=1): its message starts with HEAD.
+# A topic hands the butler what only it can do (app/butler/butler_asks.py, COVEY_PROJECTS=1): its message starts with HEAD.
 ASKED_RULE = (
     "- 以“↪ T12 转给管家”开头的消息，是话题 T12 替主人转来的、只有你能办的事（开专项、把话题收进专项、另开话题、交给别的话题）："
     "“你在 T12 说”后面是主人在 T12 里的原话，“T12 的理解”只作参考。以主人原话为准，原话没要的不做。"
@@ -823,7 +823,7 @@ ASKED_RULE = (
     "Bridge 会在你开的或交给的话题做完时把结论交回 T12，你不用转述。主人问那件事怎么样了，照快照里那个话题的状态答。")
 
 
-# A topic hands the butler a 周期任务 to set too (app/butler_asks.py SCHEDULE_RULE), with 周期任务 on (core/schedules.py enabled):
+# A topic hands the butler a 周期任务 to set too (app/butler/butler_asks.py SCHEDULE_RULE), with 周期任务 on (core/schedules.py enabled):
 # its background is what the schedule's turn reads, and its result goes back to the topic when it says so.
 ASKED_SCHEDULE = ("话题转来要建、改、停周期任务的，照主人原话用 schedule_set 办（改、停先用 schedules_list 找 id），不要再转回话题："
                   "规则照主人说的时间；prompt 用“补充的背景”把到点那一轮要知道的写全；结果要交回这个话题的（背景里这样写、"
@@ -843,7 +843,7 @@ OPEN_RULE = (
     "不占的开普通话题：只有一条线的，哪怕要做几天，话题自己会开子 Agent 并行、到点回来看、按完成标准自验；"
     "几条线互不相干的，各开一个普通话题。讲措辞、口味、要主人高频微调的活（文案、界面的样子、写作），直接开普通话题，"
     "不交给负责人：主人在话题里直接和它来回。主人直接说“开个专项”“转成专项”的照开。")
-# 话题优先: a project's 进度一行 is in the snapshot's 专项 and in projects_list (app/butler.py project_rows, app/butler_projects.py),
+# 话题优先: a project's 进度一行 is in the snapshot's 专项 and in projects_list (app/butler/butler.py project_rows, app/butler/butler_projects.py),
 # read off the records by the Bridge: the butler answers how a project stands from it, not by waking its lead.
 PROGRESS_RULE = ("- 主人问某个专项怎么样了、进展到哪了，先照快照“专项”一栏（或 projects_list）里这个专项那一行答："
                  "“现在 / 要你定 / 原因”“下一步”和 Covey 几点自动回看都是 Bridge 按记录现算的，照着说就行，不用转给负责人，"
@@ -885,7 +885,7 @@ def butler_rules(ask=None) -> str:
 BUTLER_RULES_TEXT = butler_rules()
 
 # #34: a butler turn that has made this many tool calls of its own, none of them the Bridge's, is reminded once to hand
-# the rest to a topic (backends/claude/hooks.py, its context's ``tool_nudge``: app/butler.py butler_turn); not a turn whose
+# the rest to a topic (backends/claude/hooks.py, its context's ``tool_nudge``: app/butler/butler.py butler_turn); not a turn whose
 # owner said to do it right there (the butler rules' 例外).
 TOOL_NUDGE_CALLS = 6
 TOOL_NUDGE_TEXT = (f"[Bridge 提醒] 这一轮你已经自己调了 {TOOL_NUDGE_CALLS} 次工具。剩下的交给话题：新的事用 topic_start，"
@@ -936,6 +936,6 @@ def tool_budget(text, environ=None) -> dict:
 def butler_message(snapshot: str, message: str, note: str = "", ask=None, *, rules: str | None = None) -> str:
     """A butler turn's message: its rules (``rules`` in their place when given: '' when they are at the system level,
     app/memory/rules_sent.py), the snapshot of the owner's topics, then the turn's own message.
-    ``note``: a track's parallel note (app/butler_tracks.py), between the snapshot and the message. ``ask``: the turn's
+    ``note``: a track's parallel note (app/butler/butler_tracks.py), between the snapshot and the message. ``ask``: the turn's
     Harness's ``ask_words`` (None: ASK_TOOL's)."""
     return "\n\n".join(part for part in (butler_rules(ask) if rules is None else rules, snapshot, note, message) if part)

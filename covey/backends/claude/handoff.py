@@ -1,4 +1,4 @@
-"""A handoff summary from a Claude Code session the topic is leaving (🔁 换配置, app/switch_handoff.py).
+"""A handoff summary from a Claude Code session the topic is leaving (🔁 换配置, app/launch/switch_handoff.py).
 
 The first run after a switch asks the old model, on a fork of its session (``--resume <session> --fork-session``,
 its model and budget), for a short summary the new model starts from instead of the raw history. The fork keeps
@@ -30,7 +30,7 @@ SUMMARY_SECONDS = 180  # The new turn waits at most this long for the summary, t
 FIRST_SECONDS = 30  # From the question sent to the old model's first sign (HEARD): none by then, its gateway is down.
 HEARD = frozenset({"stream_event", "assistant", "result", "control_request"})  # Rows only the model's answer brings.
 # Options of a turn that have no place in the summary call: a rewind point (a switch with a ↩️ 回退 pending is not
-# summarized, app/switch_handoff.py), a compaction, the butler's tools.
+# summarized, app/launch/switch_handoff.py), a compaction, the butler's tools.
 DROPPED = ("resume_at", "compact_first", "compact_instructions", "mcp_config", "fork_session")
 DENIED = "Bridge 交接摘要只要文字回答，不能调用工具。"
 

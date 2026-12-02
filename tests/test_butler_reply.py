@@ -1,4 +1,4 @@
-"""How a butler turn ends on its card (app/butler_reply.py, docs/butler.md 一次请求一张卡): the answer in place,
+"""How a butler turn ends on its card (app/butler/butler_reply.py, docs/butler.md 一次请求一张卡): the answer in place,
 one line per topic it opened, the butler's wording, and the supplements a stopped or refused turn took."""
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from unittest import mock
 
 from support import make_job
 from support.butler import CHAT, BUTLER, ButlerCase
-from covey.app import butler_reply
+from covey.app.butler import butler_reply
 from covey.app.turn_delivery import TurnDelivery
 from covey.app.worker import STOPPED_NOTE
 from covey.core import butler, turn_words
@@ -174,8 +174,8 @@ class LeadInPlaceTest(DeliverCase):
 
         row = placement.TABLE[(placement.AREA, placement.LEAD_ROLE)]
         cards = self.cards()
-        with mock.patch("covey.app.butler_reply.traits_of", return_value=roles.LEAD), \
-                mock.patch("covey.app.butler_reply.placement.plan", return_value=SimpleNamespace(row=row)):
+        with mock.patch("covey.app.butler.butler_reply.traits_of", return_value=roles.LEAD), \
+                mock.patch("covey.app.butler.butler_reply.placement.plan", return_value=SimpleNamespace(row=row)):
             delivery, send_text = self.deliver(self.job(), cards)
         self.assertFalse(delivery.in_place)
         send_text.assert_called_once()
@@ -373,7 +373,7 @@ if __name__ == "__main__":
 
 
 class SlimLinesTest(DeliverCase):
-    """A slim card's body when the turn sent work to topics (app/butler_reply.py routes, routed_body)."""
+    """A slim card's body when the turn sent work to topics (app/butler/butler_reply.py routes, routed_body)."""
 
     def setUp(self):
         super().setUp()

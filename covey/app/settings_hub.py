@@ -1,5 +1,5 @@
 """The 设置 card: the bot menu's 设置 (event key MENU_KEY) puts the butler's settings on one page, 配置
-(app/butler_panel.py), the home and the repository map, read only (app/workspace_manager.py), with COVEY_MEMORY=1 the
+(app/butler/butler_panel.py), the home and the repository map, read only (app/launch/workspace_manager.py), with COVEY_MEMORY=1 the
 记忆 (app/memory/memory_panel.py), with
 nodes the 设备 (app/nodes/node_panel.py) and the 诊断 (app/doctor_panel.py, service/doctor.py's
 report, read-only, with the 能做什么 part of app/about_panel.py under it) panels on one card in the owner's private chat, a tab row on top (cards/settings_hub.py: 配置 ·
@@ -8,7 +8,7 @@ lands on 配置; its buttons are answered 已下线 (app/card_actions.py GROUP_K
 代答 is the bot menu's own item again; a record an older card left on its tab is still drawn
 there (app/proxy/proxy_panel.py). A tab turns the same card to the other panel in place: no new message, no recall. The page 其他 is
 retired: an older card's tab click on it, or a record still on it, lands on 仓库 (cards/settings_hub.py
-RETIRED), as the older 工作区 tab does; the buttons of both are answered 已下线 (app/butler_panel.py, app/workspace_manager.py).
+RETIRED), as the older 工作区 tab does; the buttons of both are answered 已下线 (app/butler/butler_panel.py, app/launch/workspace_manager.py).
 The 脱敏 tab went with 敏感词脱敏 (T947): an older card's tab click on it, or a record still on it, lands on 配置; its
 buttons are answered 已下线 (app/card_actions.py MOVED_CARDS).
 
@@ -37,7 +37,7 @@ record is MOVED) and then turns as above. A card whose record was MOVED by the s
 The menu opens it on 配置 (``first_tab``), with COVEY_BUTLER=0 too; the pages 模型,
 新话题 and 管家 it took the place of are retired into it (cards/settings_hub.py RETIRED): an older card's tab click
 on one of them, or a record still on one, lands on 配置. Its 管家 part is there unless COVEY_BUTLER=0 rules the butler
-out. The butler's menu key (app/butler_panel.py
+out. The butler's menu key (app/butler/butler_panel.py
 MENU_KEY) and its tool settings_panel send it on 配置. The chat keeps one 设置 card (app/bot_menu.py Panels, key
 MENU_KEY). The bot menu's older 工作区, 脱敏 and 群聊 keys are gone from the menu; a client's cached copy is told where
 the page went (app/bot_menu.py). The bot menu's 代答 key sends its own card, without tabs.
@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import functools
 
-from covey.app import butler_panel
+from covey.app.butler import butler_panel
 from covey.app.about_panel import AboutPanel
 from covey.app.bot_menu import Panels
 from covey.app.card_lanes import after_ack

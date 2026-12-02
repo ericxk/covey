@@ -37,7 +37,7 @@ from covey.core.topics import load_topic
 ACK_TIMEOUT = 8.0
 ANSWER_TIMEOUT = 45.0  # Covers a continuation the runner asks the bridge to enqueue.
 ENQUEUE_TIMEOUT = 30.0
-SHOW_QUESTION = "show_question"  # Inbox: show a held live question the lead handed on (app/triage.py show_here).
+SHOW_QUESTION = "show_question"  # Inbox: show a held live question the lead handed on (app/project/triage.py show_here).
 SHOW_TIMEOUT = 20.0  # The runner acknowledges once the card and its top-level copy are out.
 # The bridge's signal that a runner's inbox has something (wake_runner): read now, not at the next look.
 WAKE_SIGNAL = signal.SIGUSR1
@@ -260,7 +260,7 @@ def forward_card_action(runtime, target, event: dict, raw: dict) -> bool:
 
 
 def show_in_runner(runtime, state_dir: Path, record: dict) -> bool | None:
-    """A held live question the project's lead handed on to the owner (app/triage.py show), shown by the task runner whose
+    """A held live question the project's lead handed on to the owner (app/project/triage.py show), shown by the task runner whose
     turn waits on it: whether its card went out, or None when no live runner of a job has it (it runs here). A runner of a
     release before SHOW_QUESTION never acknowledges it: False after SHOW_TIMEOUT, the question left for 重新投递."""
     if runtime.in_runner:

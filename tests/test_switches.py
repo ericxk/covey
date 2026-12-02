@@ -36,8 +36,10 @@ class SwitchesTests(unittest.TestCase):
     def test_each_switch_on_unset_is_on_where_its_feature_reads_it_and_off_at_0(self):
         """T813: the default-off switches the owner turned on are on unset, each read where its feature is; DEFAULTS
         says the same, and 0 turns each off."""
-        from covey.app import dispatch_cards, prompts, workspace_gists
-        from covey.app import projects as upgrade
+        from covey.app import prompts
+        from covey.app.launch import workspace_gists
+        from covey.app.project import dispatch_cards
+        from covey.app.project import projects as upgrade
         from covey.app.overview import Overview
         from covey.core import butler_tracks, knowledge, memory, project_proposals, projects, quiet_hours, revisits, schedules
         from covey.core import env as cenv, topic_seen, triage

@@ -1053,7 +1053,7 @@ class ClaudeCompactionTests(unittest.TestCase):
         self.assertLess(kinds.index("tool"), kinds.index("answer_snapshot"))
 
     def test_the_command_carries_the_instructions_it_was_given_and_only_those(self):
-        # The butler's (app/butler.py COMPACT_INSTRUCTIONS) on one line; a topic's compaction has none.
+        # The butler's (app/butler/butler.py COMPACT_INSTRUCTIONS) on one line; a topic's compaction has none.
         for instructions, expected in (("摘要不超过\n约 2000 token", "/compact 摘要不超过 约 2000 token"),
                                        (None, "/compact"), ("  ", "/compact")):
             with self.subTest(instructions=instructions):
@@ -1088,7 +1088,7 @@ class ClaudeCompactionTests(unittest.TestCase):
         self.assertEqual(self.steps()[-1]["detail"], "按任务卡上的安排 · Claude Code 报告压缩失败，本轮按原上下文继续")
 
     def test_compacting_alone_runs_one_process_and_shows_nothing(self):
-        """compact_session (the butler's idle compaction, app/idle_compaction.py): /compact on the session with
+        """compact_session (the butler's idle compaction, app/butler/idle_compaction.py): /compact on the session with
         the turn's argv and nothing after it; no step, no usage, no answer; a failure is False."""
         for scenario, expected in (("success", True), ("compact-error", False)):
             with self.subTest(scenario=scenario):

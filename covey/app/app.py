@@ -8,11 +8,11 @@ its own module that receives its collaborators here:
 - ``cards`` (app/cards.py): every task and process card write.
 - ``sessions`` (app/sessions.py): the topic's native session pointer.
 - ``models`` (core/model_settings.py): the model and effort a job runs with.
-- ``artifacts``, ``switch`` (app/artifacts.py, app/switch_handoff.py): the artifact and the 换配置/回退
+- ``artifacts``, ``switch`` (app/artifacts.py, app/launch/switch_handoff.py): the artifact and the 换配置/回退
   controls of a finished task card.
-- ``forks`` (app/forks.py): the topics the butler's topic_fork opens, and their first run.
-- ``compaction`` (app/compaction.py): the butler's compaction requests, taken by its next turn.
-- ``rewinds`` (app/rewind.py): a ↩️ 回退 the topic's next turn resumes for, and each turn's prompt.
+- ``forks`` (app/butler/forks.py): the topics the butler's topic_fork opens, and their first run.
+- ``compaction`` (app/butler/compaction.py): the butler's compaction requests, taken by its next turn.
+- ``rewinds`` (app/launch/rewind.py): a ↩️ 回退 the topic's next turn resumes for, and each turn's prompt.
 - ``stuck_check`` (app/stuck_check.py): 看看 on the task card of a turn that may be stuck.
 - ``diag_summary`` (app/diag_summary.py): 复制诊断 beside 看原因 on a turn that did not succeed.
 - ``questions`` (app/questions/questions.py): native and checkpoint questions, answers, held notes.
@@ -39,15 +39,15 @@ from covey.cards.question_cards import SKIP_ALL_KIND
 from covey.app.card_lanes import reporting
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.app.cards import Cards
-from covey.app.compaction import Compaction
+from covey.app.butler.compaction import Compaction
 from covey.core.turn_words import interrupted_notice
-from covey.app.forks import Forks
-from covey.app.switch_handoff import SwitchHandoff
+from covey.app.butler.forks import Forks
+from covey.app.launch.switch_handoff import SwitchHandoff
 from covey.app.harnesses import Harness
 from covey.app.interaction import Interaction
-from covey.app.butler import compact_butler
+from covey.app.butler.butler import compact_butler
 from covey.app.questions.questions import Questions
-from covey.app.rewind import Rewinds
+from covey.app.launch.rewind import Rewinds
 from covey.app.runs import Runs
 from covey.app.runtime import Runtime
 from covey.app.sessions import Sessions
@@ -59,7 +59,8 @@ from covey.app.stuck_check import StuckCheck
 from covey.app.diag_summary import DiagSummary
 from covey.app.worker import process_bridge_reply_job
 from covey.core.harness import BridgeContext, HarnessBackend, HarnessSpec, SessionStore
-from covey.app import butler_reactions, group_context, project_context, project_loop
+from covey.app import butler_reactions, group_context
+from covey.app.project import project_context, project_loop
 from covey.app.nodes import devices as device_turns
 from covey.app.steer import source_watch
 from covey.core import device_reap, inbound_ledger, storage_watch, turn_words
@@ -73,7 +74,7 @@ from covey.core.history_storage import append_history
 from covey.core.topics import context_for_topic, has_topic_message, remember_topic_message
 from covey.feishu.media import enrich_incoming_event
 from covey.feishu.messenger import Messenger, Voice
-from covey.app.launch_submit import submit_launch_form
+from covey.app.launch.launch_submit import submit_launch_form
 
 
 
@@ -228,11 +229,11 @@ class BridgeApp:
         steers_on_arrival, COVEY_TOPIC_STEER; without ``supplement`` only, the butler's being its own).
         In a group each prompt starts with who sent it (app/access.py). ``fetch_message_details``
         False skips looking up quoted messages (tests). ``supplement(ctx, prompt, message_id, content=, sender=)``:
-        True when it took the message into a running task instead (the butler's, app/butler.py); it
+        True when it took the message into a running task instead (the butler's, app/butler/butler.py); it
         writes the history line then. ``content`` and ``sender`` are what a new task of the message would be queued
         with, should the turn never take it (app/steer/steering.py requeue_lost). ``supplement`` may instead answer the context of another topic: the message is queued there (多路并行). ``hold``: seconds the new task waits before it starts (the butler's, for the
         owner's words after a forward). ``routed``: ``ctx`` is the message's topic already, not looked up again from the
-        event (the butler's, for a message whose reply chain starts in a frozen front-desk topic, app/butler.py)."""
+        event (the butler's, for a message whose reply chain starts in a frozen front-desk topic, app/butler/butler.py)."""
         sender = str(event.get("sender_id") or "")
         chat_id = str(event.get("chat_id") or "")
         message_id = str(event.get("message_id") or event.get("id") or "")
@@ -280,7 +281,7 @@ class BridgeApp:
         if supplement is not None:
             taken = supplement(ctx, prompt, message_id, content=content, sender=sender)
             if isinstance(taken, type(ctx)):
-                ctx = taken  # A supplement the task refused: a track of its own, queued in its topic (app/butler_tracks.py).
+                ctx = taken  # A supplement the task refused: a track of its own, queued in its topic (app/butler/butler_tracks.py).
             elif taken:
                 timing.outcome("supplement")
                 source_watch.note(self, ctx, event, message_id, chat_id, sender, enriched.text, steered=True)
@@ -417,7 +418,7 @@ class BridgeApp:
                                             turn_words.device_interrupted(stale) or interrupted_notice(stale.get('job_id')),
                                             self.key("stale", str(stale.get("key"))), keep_question_forms=True)
             # One that goes on by itself (the restart's automatic 检查并继续) or keeps its question form says nothing more;
-            # else a turn the butler handed on says 停住了 at the top level (app/butler_relay.py settle_missing).
+            # else a turn the butler handed on says 停住了 at the top level (app/butler/butler_relay.py settle_missing).
             self.controls.relay_unfinished(ctx, str(stale.get("key")))
 
     def unclaimed_card_action(self, event: dict[str, Any], ctx: BridgeContext) -> None:
@@ -433,7 +434,7 @@ class BridgeApp:
                           source=None, quoted=""):
         """Whether the message was an answer or a held note (app/interaction.py interactive_command), or why neither;
         False: a turn of its own. ``by``: who sent it (an open_id), for the answer it may be (app/questions/questions.py owner_submitted).
-        ``source``: the 轮次来源 of words an agent sent (the butler's, a lead's, app/butler_topics.py topic_send), never an
+        ``source``: the 轮次来源 of words an agent sent (the butler's, a lead's, app/butler/butler_topics.py topic_send), never an
         answer; ``note_only`` the same for a caller of before it. ``quoted``: the message it quotes."""
         return self.interaction.interactive_command(ctx, content, chat_id, message_id, attachments,
                                                     **({"top": top} if top else {}), by=by, note_only=note_only,

@@ -13,7 +13,8 @@ from unittest import mock
 
 from support import make_job
 from support.butler import CHAT, BUTLER, ButlerCase
-from covey.app import answer_cards, auto_retry, butler_reactions, butler_reply
+from covey.app import answer_cards, auto_retry, butler_reactions
+from covey.app.butler import butler_reply
 from covey.app.cards import Cards
 from covey.app.questions.question_display import QuestionDisplay, standalone_card
 from covey.app.turn_delivery import TurnDelivery
@@ -250,7 +251,7 @@ class DeliverTest(DeliverCase):
     def test_an_answer_that_could_not_be_sent_says_so_at_the_top_level_with_its_button(self):
         upsert_job_record(self.state, job_key("om_1", 7), job_id=7, message_id="om_1", chat_id=CHAT, topic_id=BUTLER)
         send = mock.Mock(side_effect=[False, True])
-        with mock.patch("covey.app.quiet_delivery.retry_label", return_value="重新投递结果"):
+        with mock.patch("covey.app.butler.quiet_delivery.retry_label", return_value="重新投递结果"):
             self.deliver_failing(send)
         self.assertEqual(len(send.call_args_list), 2)
         notice = send.call_args_list[1]
@@ -540,7 +541,7 @@ class AskLinkTest(Case):
 
     def test_a_topic_turn_of_any_kind_links_its_topic(self):
         # The owner, 2026-11-10 16:55: 都能跳转到话题上 (a hand-on to a topic there linked the chat place before).
-        from covey.app.relay_targets import ask_for
+        from covey.app.butler.relay_targets import ask_for
         with mock.patch.object(answer_cards, "asked", return_value=ASK) as asked:
             for kind in ("send", "steer", "start", "follow"):
                 ask_for(self.state, self.job(), {"kind": kind, "main_key": "", "topic_id": "t444"}, at="om_card")

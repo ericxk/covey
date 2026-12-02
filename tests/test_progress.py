@@ -382,7 +382,8 @@ class LookTest(unittest.TestCase):
 
     def test_the_reply_is_the_rules_sentence_and_no_model_is_asked(self):
         # T898: 看看 asks no model (the 辅助模型 only reworded the rules' sentence, and the button was never clicked).
-        from covey.app import assist, stuck_check, track_judge
+        from covey.app import assist, stuck_check
+        from covey.app.butler import track_judge
         replies = []
         record = {"job_id": 7, "status": "running", "key": "k7", "topic_id": "t" * 32}
         ctx = SimpleNamespace(topic_id="t" * 32, state_dir=Path(tempfile.mkdtemp()))
@@ -480,7 +481,7 @@ class RunningCommandTest(unittest.TestCase):
         self.assertNotIn("command", progress.progress(running(**held), now=NOW, waiting=True))
 
     def test_every_reader_says_the_same(self):
-        from covey.app.butler import progress_words
+        from covey.app.butler.butler import progress_words
         from covey.cards.overview import running_kind
         from covey.cards.streaming import progress_lines
         from covey.core import look
@@ -618,7 +619,7 @@ class BackgroundTasksTest(unittest.TestCase):
 
 class BoardTest(unittest.TestCase):
     def test_the_butler_snapshot_says_the_three_things(self):
-        from covey.app.butler import progress_words
+        from covey.app.butler.butler import progress_words
         self.assertEqual(progress_words(running(), [], NOW), ["最近动静 2 分钟前在跑测试", "预计还要约 25 分钟"])
         self.assertEqual(progress_words(running(), [], NOW + 1200)[1], "第 3 步已做 22 分钟，此前平均每步约 9 分钟")
         with mock.patch.dict(os.environ, {progress.STUCK_ENV: "1"}):

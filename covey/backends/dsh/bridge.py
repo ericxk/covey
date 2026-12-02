@@ -196,7 +196,7 @@ class DshBackend(BackendRuntime):
 
     def capabilities(self, ctx):
         # What headless_outcome tells apart. No native_fork: ``--session-id`` only goes on with a session (so no
-        # 交接摘要 either, app/switch_handoff.py).
+        # 交接摘要 either, app/launch/switch_handoff.py).
         # The bridge rules in the patch's system-prompt personaSuffix, put in again at every turn (``route_patch``).
         return HarnessCapabilities(bridge_tools=True, rate_limit_retry=True, fault_retry=True, system_instructions=True,
                                    system_refresh="turn")

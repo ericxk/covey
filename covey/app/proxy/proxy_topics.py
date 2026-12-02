@@ -94,7 +94,7 @@ class ProxyTopics:
                 raise RuntimeError("代答话题的起始消息发送失败")
             name, workdir = settings.get("workspace") or "", str(settings.get("workdir") or "")
             if not workdir:  # No workspace in the 代答 settings: the home, where every topic starts.
-                from covey.app.launch_submit import home_binding
+                from covey.app.launch.launch_submit import home_binding
                 name, home = home_binding(app.harness.context)
                 workdir = str(home.workdir)
             base = dataclasses.replace(app.harness.context, workspace_name=name, workdir=Path(workdir))

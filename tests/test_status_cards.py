@@ -55,7 +55,7 @@ class CardTest(Base):
     def test_each_state_says_the_words_and_colours_every_card_says(self):
         """P0-1 (T647): the tag is core/look.py STATES' word and colour, as the 看板 and 手上的事 say it: 停住了 red, the owner's
         own stop 已停止 grey, a result not seen 有结果 green and one seen 做完 grey; a card an older release recorded with
-        its words (``shown``, redrawn by app/tidy_apply.py) reads the same."""
+        its words (``shown``, redrawn by app/project/tidy_apply.py) reads the same."""
         from covey.core import look
         for key in ("waiting", "stopped", "stuck", "result", "running", "queued", "done", "cancelled"):
             self.assertIn(f"<text_tag color='{look.STATES[key].color}'>{look.word(key)}</text_tag>",

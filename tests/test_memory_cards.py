@@ -1,6 +1,6 @@
 """记忆在飞书上的收窄 (M4): the answer card's 记下了 line (no 升为全局, 不对 and 改), the evening and morning digest's 待审核 line, the older
 cards' clicks that are offline now (升为全局 on an answer card, 删 on a 专项卡's memory row) and the project card's count of its memory
-(app/project_facts.py). T908 M3b: the answer card's 采纳 on the two kinds of 待审核 (the 设置 card's kind), 不对 that closes the item with
+(app/project/project_facts.py). T908 M3b: the answer card's 采纳 on the two kinds of 待审核 (the 设置 card's kind), 不对 that closes the item with
 the rule, and the lead's "负责人记下了" line. The 设置 card's 记忆 tab is tests/test_memory_panel.py's."""
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import test_digest
 from support.records import state_dir, write_job
 from support.world import UnifiedCase
 
-from covey.app import project_facts
+from covey.app.project import project_facts
 from covey.app.memory import memory_collect
 from covey.app.card_actions import ACTIONS, MEMORY_RETIRED
 from covey.app.digest import ZONE, Digest, review_view

@@ -1,4 +1,4 @@
-"""The launch card itself (cards/launch_config.py, app/launch.py): how it is drawn, its picker clicks and redraws,
+"""The launch card itself (cards/launch_config.py, app/launch/launch.py): how it is drawn, its picker clicks and redraws,
 the receipt it becomes, and the forms that can no longer start anything (stale, replaced, never started, queued
 clicks). Split from test_launch, which keeps starting a task and the per-chat defaults."""
 
@@ -20,14 +20,14 @@ from support.world import LaunchCardCase, PickerCase, UnifiedCase
 
 from covey.cards.task_status import status_markdown
 from covey.app.card_actions import STALE_TEXT, StaleCard
-from covey.app.launch import (
+from covey.app.launch.launch import (
     card_token,
     publish_launch_cards,
     UNDELIVERED_STATUS,
     rebuild_launch_card,
     selected_effort,
 )
-from covey.app.launch_submit import submit_launch_form
+from covey.app.launch.launch_submit import submit_launch_form
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.app import launch_models
 from covey.app.launch_models import available_models, refresh_catalog, refresh_once
@@ -373,7 +373,7 @@ class LaunchConfigTests(UnifiedCase):
         before = read_topic(self.target)
         self.picker.dispatch(self.ctx, self.click)
         self.assertTrue(self.record()['config_pending'])
-        with mock.patch('covey.app.launch_submit.SWITCH_WAIT', 0.2), self.assertRaisesRegex(ValueError, '正在更新'):
+        with mock.patch('covey.app.launch.launch_submit.SWITCH_WAIT', 0.2), self.assertRaisesRegex(ValueError, '正在更新'):
             submit_launch_form(self.child, self.target, self.submit)  # The switch never finished.
         lark = self.process()
         # The whole card, never one element inside its form: Lark cannot submit that form.
@@ -617,7 +617,7 @@ class LaunchConfigTests(UnifiedCase):
         path.write_text(json.dumps({'updated_at': time.time(), 'models': {}}))
         self.picker.dispatch(self.ctx, self.click)
         self.assertTrue(self.record()['config_pending'])
-        with mock.patch('covey.app.launch_submit.SWITCH_WAIT', 0.2), self.assertRaises(ValueError):
+        with mock.patch('covey.app.launch.launch_submit.SWITCH_WAIT', 0.2), self.assertRaises(ValueError):
             submit_launch_form(self.child, self.target, self.submit)
         self.assertTrue(self.app.runtime.jobs.queue.empty())
 
@@ -831,7 +831,7 @@ class StaleLaunchTests(UnifiedCase):
 
     def test_the_closer_knows_the_launch_form_states(self):
         from covey.core.statuses import WORKTREE_STATUS
-        from covey.app.workspace_manager import MANAGING
+        from covey.app.launch.workspace_manager import MANAGING
         from covey.core import statuses
         self.assertEqual((statuses.OPEN_FORMS, statuses.WORKTREE_STATUS), ({'ready', MANAGING}, WORKTREE_STATUS))
 

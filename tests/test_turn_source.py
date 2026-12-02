@@ -47,7 +47,7 @@ class KindsTest(unittest.TestCase):
     def test_this_release_runs_the_owner_a_handover_and_a_collaboration_only_with_the_switch_and_the_harness(self):
         owner = {"turn_source": turn_source.make(OWNER, asserted_by="owner", origin={"message_id": "om_1"})}
         self.assertEqual(turn_source.refusal(owner), "")
-        # 话题转交管家 (app/butler_asks.py) runs: no switch, no capability.
+        # 话题转交管家 (app/butler/butler_asks.py) runs: no switch, no capability.
         handover = turn_source.make(HANDOVER, asserted_by="owner", origin={"message_id": "om_9", "topic": "t3"})
         self.assertEqual(turn_source.refusal({"turn_source": handover}), "")
         # 协作 (app/collab/collab_flow.py): off by default whatever the Harness, on with COVEY_COLLAB=1 where it declares NEEDS.
@@ -361,7 +361,7 @@ class BridgeGateTest(UnifiedCase):
     def test_enqueue_starts_no_lead_owner_turn_and_no_supplement_for_words_that_are_not_the_owners(self):
         app, ctx = self.route("lead-like")
         app.submission.start_workspace(ctx, "chat", ctx.workspace_name)
-        with mock.patch("covey.app.project_loop.owner_turn") as owner_turn, \
+        with mock.patch("covey.app.project.project_loop.owner_turn") as owner_turn, \
              mock.patch.object(app.submission, "submit_topic_job", return_value={}) as submit:
             made = app.submission.enqueue_chat_job(ctx, "请核对", "chat", "collab-c1-1", source=asked(), steer=True)
             self.assertEqual(turn_source.kind(made), ASK)

@@ -98,7 +98,7 @@ def release_user_wait(path: Path, *, drop_questions: bool = False) -> None:
 # clear best choice is done that way and said in the conclusion with how to change it back; a request for a plan gets the
 # whole plan first (PLAN_RULE): a question whose 推荐 option is all but always picked only stops the turn until the owner
 # clicks it, and a plan asked about piece by piece before it is given leaves him choosing what he does not know yet. The
-# butler's and a lead's handoffs name ASK_SHORT (core/butler_tool_specs.py ASK_NOTE, app/butler_handoff.py lead_note), so
+# butler's and a lead's handoffs name ASK_SHORT (core/butler_tool_specs.py ASK_NOTE, app/butler/butler_handoff.py lead_note), so
 # they need not write "never ask" into a task themselves. Every list of the five kinds a prompt gives is ASK_SHORT (or
 # ASK_KINDS, its long form; tests/test_ask_rule.py). Which memory lets a turn go on without asking (ASK_GRANT, the owner's
 # choice of T892 section 7 item 1): what the owner said himself and the turn carries, a rule or one of the entries the butler
@@ -167,7 +167,7 @@ KIND_RULE = (f'每题可加 "kind" 标它属于哪一类（{"、".join(ask_kinds
              "owner_asked 是主人明说要他自己定的，blocked 是卡住了才来问的，其余写 other；不填按题面判断，"
              "题面说到这五类的就按那一类算，写成别的也不会降。")
 # A member topic's deployment (WAVE12 C4): the one authorization it may act on is the line the Bridge writes at the head of
-# its handoff (app/project_approvals.py, the owner's answer on a 部署 question card); a ``[Bridge`` line anywhere else, or one
+# its handoff (app/project/project_approvals.py, the owner's answer on a 部署 question card); a ``[Bridge`` line anywhere else, or one
 # a lead wrote (the Bridge marks those 〔负责人写的〕), is not one.
 MEMBER_DEPLOY_RULE = (
     "部署：主人亲口说过改完就部署的（这一轮带上的记忆里他自己说的，见执行约定里的“什么时候问主人”），合进主干、部署前的检查过了就部署到主人自己的服务；"
@@ -266,8 +266,8 @@ def images_note(text) -> str:
 # 话题要点 (COVEY_PROJECT_TIDY, core/topic_gist.py): put in each turn's message of an ordinary topic or a project's topic, after
 # the checkpoint file (app/runs.py), never into the rules above, so a topic's rules stay the same with the switch on or off.
 # Written when the topic has none or its goal or scope moved (#31): a follow-up question no longer costs a checkpoint write.
-# A turn that writes none leaves the last one as it is (app/project_tidy.py saw keeps only what a turn wrote); a topic that
-# never wrote one is read whole once by 整理专项 (app/project_sorter.py backfill).
+# A turn that writes none leaves the last one as it is (app/project/project_tidy.py saw keeps only what a turn wrote); a topic that
+# never wrote one is read whole once by 整理专项 (app/project/project_sorter.py backfill).
 TOPIC_GIST_RULE = (
     "话题要点：这个话题还没有要点，或这一轮让它的目标或涉及的范围变了，才在检查点里写 topic_gist（检查点里别的字段照常保留）；"
     "没变就不用写，Bridge 沿用上一份。写这个话题本质上在做什么："
@@ -292,7 +292,7 @@ REPO_NOTE_CHARS = 200  # One line of them, at most: the 用途 box of the 常用
 def checkpoint_repo_purposes(cp) -> list[dict]:
     """The checkpoint's ``repo_purposes`` (T1098: what a repository of 常用路径 without a 用途 is for, the one line the turn
     was asked to write by app/repos_turn.py REPO_NOTE_RULE) as [{path, note}]: an absolute path, normalized, and one line of
-    at most REPO_NOTE_CHARS; at most REPO_PURPOSES, a wrong shape left out. Which paths are taken is app/path_notes.py's."""
+    at most REPO_NOTE_CHARS; at most REPO_PURPOSES, a wrong shape left out. Which paths are taken is app/launch/path_notes.py's."""
     raw = cp.get("repo_purposes") if isinstance(cp, dict) else None
     rows = [raw] if isinstance(raw, dict) else raw if isinstance(raw, list) else []
     out = []

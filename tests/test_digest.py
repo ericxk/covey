@@ -139,7 +139,7 @@ class Records:
             "created_at": asked_at, "question_message_id": f"om_{token}", "questions": [{"question": text}]}))
 
     def launch(self, topic, status="ready"):
-        """``topic``'s launch card (app/launch.py): a task waiting for 开始 is 等我 only with one that can start it."""
+        """``topic``'s launch card (app/launch/launch.py): a task waiting for 开始 is 等我 only with one that can start it."""
         write_private_text(self.state / "launch-forms" / f"form-{topic}.json", json.dumps({
             "topic_id": topic, "chat_id": CHAT, "status": status, "message_id": f"om_launch_{topic}"}))
 
@@ -179,7 +179,7 @@ class CollectTests(Records, unittest.TestCase):
 
     def test_a_task_the_owner_stopped_reads_已停止_in_the_words_of_turn_words_and_never_做完(self):
         """Acceptance 2026-11-17: a stopped T3 read 做完 · 用时 40秒. A stopped task (its card's stop, or the lead's stop of a
-        topic that waited for an answer: app/project_tools.py project_topic_stop) is ``cancelled`` and reads as turn_words says."""
+        topic that waited for an answer: app/project/project_tools.py project_topic_stop) is ``cancelled`` and reads as turn_words says."""
         from covey.core import turn_words
         now = self.now
         for number, topic in enumerate(("stopped", "waited", "queued"), 421):

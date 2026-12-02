@@ -1,4 +1,4 @@
-"""A topic hears that another topic works in the same git repository (app/repo_peers.py)."""
+"""A topic hears that another topic works in the same git repository (app/launch/repo_peers.py)."""
 from __future__ import annotations
 
 import tempfile
@@ -12,7 +12,7 @@ from support.world import UnifiedCase
 from test_auto_retry import Failing
 from support.records import write_job, write_topic
 
-from covey.app import repo_peers
+from covey.app.launch import repo_peers
 
 
 class Case(unittest.TestCase):

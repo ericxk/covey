@@ -2,7 +2,7 @@
 KINDS) as the owner's own and says (state, message) for the ack.
 
 - ``say``: the words are the owner's, in the topic: a running task takes them as a supplement (app/steer/steering.py deliver_steer, as
-  app/butler.py supplement does), else they are queued as the topic's next turn (app/triage.py ``correct`` does the same: alias the message
+  app/butler/butler.py supplement does), else they are queued as the topic's next turn (app/project/triage.py ``correct`` does the same: alias the message
   ``web-<op_id>`` to the topic, event_context, append_history, enqueue_chat_job). To a topic that waits for the owner's answer the words
   are taken as a message in its thread is in Feishu (app/interaction.py _interactive_command): with one question waiting they are its
   answer, written (``answer_0``, through the question's own submit path); with several waiting, or one the project's lead holds, they are
@@ -32,10 +32,10 @@ KINDS) as the owner's own and says (state, message) for the ack.
   the same answer it has is ``done`` and sent nothing; any other is ``failed`` saying who closed it and how (you, the lead, a newer
   question, maintenance, a stop or a switch) and what to do now.
 - ``stop``: the topic's task stops as a click on its card's 停止 does: forwarded to its task runner when it has one (app/runner_ipc.py), else
-  stopped here (app/task_controls.py cancel_reply_job_from_card), as app/butler_tracks.py Tracks.stop does. A question the topic waits on is
+  stopped here (app/task_controls.py cancel_reply_job_from_card), as app/butler/butler_tracks.py Tracks.stop does. A question the topic waits on is
   closed too, as a project's lead stops a member topic (app/binding.py retire_open_questions: cancelled with the reason ``web_stop``, the
   turn waiting on it cancelled); a topic with neither is ``failed``.
-- ``reopen``: a project that is folded away or paused opens again by the path the owner's own turn takes (app/project_loop.py reopen).
+- ``reopen``: a project that is folded away or paused opens again by the path the owner's own turn takes (app/project/project_loop.py reopen).
 - ``settings``: one change on the page's 设置 (app/web_settings.py ``change``: a row of 新话题 or 管家, 记住的工作区's 移除, a workspace's
   用途, a group's 停用 / 启用) through the 设置 card's own code, the owner only (app/access.py ``is_owner``); ``done`` says the
   card's receipt (已保存：之后新开的话题照这个来。), a row the page may not change (私聊顶层的消息, 免@, ...) is ``failed``.
@@ -47,8 +47,8 @@ KINDS) as the owner's own and says (state, message) for the ack.
   the page's client) into the topic's incoming_media and listed after the words as a Feishu message's are; one that cannot be taken fails the say.
 - ``dismiss``: 不管了, the topic taken off the board as the 看板 card's 不管了 does (app/pins.py dismiss); without the board ``failed``.
 - ``tidy_decide``: 好 (``choice`` ok) or 不用 (decline) on the 整理专项 panel's suggestion ``proposal`` (data contract v16), through its
-  card's own click (app/project_tidy.py web_decide); done says what came of it, failed why nothing was done (decided already, ...).
-- ``tidy``: 整理专项 (app/project_tidy.py start, COVEY_PROJECT_TIDY on): ``scope`` "" for everything, a project id or a word; ``done`` says
+  card's own click (app/project/project_tidy.py web_decide); done says what came of it, failed why nothing was done (decided already, ...).
+- ``tidy``: 整理专项 (app/project/project_tidy.py start, COVEY_PROJECT_TIDY on): ``scope`` "" for everything, a project id or a word; ``done`` says
   已开始整理，结果发到私聊 (the 整理专项 card goes to the private chat), or 正在整理（12/40） while one runs; off, or too few topics, is ``failed``.
 - ``say`` with ``to``, ``integrator`` or ``quote`` (data contract v31, COVEY_COLLAB=1, docs/web.md 协作与三层记忆): without ``to`` of two or
   more and without ``quote.collab`` the words go as above, to the row's topic. With them core/collab.py ``route`` says who owns the
@@ -91,7 +91,8 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app import auto_retry, project_clicks, project_lead, project_loop, project_tools
+from covey.app import auto_retry
+from covey.app.project import project_clicks, project_lead, project_loop, project_tools
 from covey.app.memory import memory_collect, memory_proof
 from covey.app.answers import WEB, AnswerBy, AnswerIncomplete, answer_fields, skip_all_fields, submitted_answer
 from covey.app.binding import stale_job_card
@@ -121,7 +122,7 @@ TOKEN = re.compile(r"[0-9A-Za-z_-]{6,128}")
 # ``recover``'s actions (data contract v33): core/failure.py's continue, retry, diagnose and split, and 停止自动重试.
 RECOVER_ACTIONS = (failure.CONTINUE, failure.RETRY, failure.DIAGNOSE, failure.SPLIT, STOP_AUTO_RETRY)
 # The message id of the turn a ``recover`` starts: ``recover-<op_id>``, as a card click's is its event id. Not ``web-``: those are the
-# owner's own words (app/project_lead.py OWNER_PREFIXES, app/butler_asks.py, app/collab/collab_flow.py), and a retry or a 看原因 says none.
+# owner's own words (app/project/project_lead.py OWNER_PREFIXES, app/butler/butler_asks.py, app/collab/collab_flow.py), and a retry or a 看原因 says none.
 RECOVER_PREFIX = "recover-"
 # 收尾 from the page on a project that is on (no pause put to the owner): the lead's ``owner_choice`` receipt, as the pause card's.
 WEB_FINISH = ("主人在网页上选了收尾：这个专项不再开新的话题。请总结做完了什么、还有什么没做完，用 project_note 标 report 告诉主人，"
@@ -147,7 +148,7 @@ def check_upgrade(upgrader, checked=None) -> None:
 
 
 class Ops:
-    """The page's operations done in this Bridge. ``env``: app/butler_env.py ButlerEnv (runtime, topics, state_dir). ``hear(event)``: takes
+    """The page's operations done in this Bridge. ``env``: app/butler/butler_env.py ButlerEnv (runtime, topics, state_dir). ``hear(event)``: takes
     the owner's top-level message ``event`` as the Feishu consumer would give it and answers why it did not take it ('' when it did);
     None: the butler cannot be spoken to from the page."""
 
@@ -224,9 +225,9 @@ class Ops:
 
     def lead_topic(self, state, chat, key):
         """(app, ctx) of the project's lead ``key`` in ``chat``: ``Topics.target`` gives none for a lead (its Traits row is no card
-        target), so the context is the one the page's say to it takes (app/butler_projects.py lead_target), the lead's topic as a
+        target), so the context is the one the page's say to it takes (app/butler/butler_projects.py lead_target), the lead's topic as a
         click on its question card in Feishu reaches it. ValueError for any other topic, a lead of another chat, or projects off."""
-        from covey.app.butler_projects import lead_target
+        from covey.app.butler.butler_projects import lead_target
         record = projects.lead_record(state, key, chat) if key else {}
         found = lead_target(self.env, record) if record and record.get("chat_id") == chat else None
         if found is None or found[1].topic_id != key:
@@ -428,9 +429,9 @@ class Ops:
 
     def lead_app(self, state, record):
         """The Harness app of the project's lead, whose topic is the page's say target as the project card's quoted reply is in Feishu
-        (app/butler_projects.py lead_target); ValueError for a project that was cancelled or whose lead cannot be spoken to (a finished
+        (app/butler/butler_projects.py lead_target); ValueError for a project that was cancelled or whose lead cannot be spoken to (a finished
         one takes the owner's words and opens again, ``say``)."""
-        from covey.app.butler_projects import lead_target
+        from covey.app.butler.butler_projects import lead_target
         if record.get("state") == projects.CANCELLED:
             raise ValueError("这个专项已经取消，负责人不再收话")
         found = lead_target(self.env, record)
@@ -699,7 +700,7 @@ class Ops:
         job = supplement_target_of(self.runtime.jobs.topic_jobs(topic, chat), job_stage)
         waiting = self.asking(state, chat, topic) or any(
             record.get("status") == "waiting_user" for record in topic_job_records(state, topic, chat_id=chat))
-        from covey.app.launch import close_open_launches
+        from covey.app.launch.launch import close_open_launches
         starts = bool(board_read.launch_card(state, topic, chat))
         if job is None and not waiting and not starts:
             raise ValueError("这个话题现在没有在做、排队或等你回答的任务")
@@ -820,8 +821,8 @@ class Ops:
     # -- tidy --------------------------------------------------------------------------------------------------------------
 
     def tidy(self, state, chat, row, payload) -> str:
-        """整理专项 from the page (app/project_tidy.py start): ``scope`` empty for all, else a project id or a word. done with
-        已开始整理，进度和结果显示在整理面板上 (the panel follows it, app/tidy_web.py), or with how far the one running has got
+        """整理专项 from the page (app/project/project_tidy.py start): ``scope`` empty for all, else a project id or a word. done with
+        已开始整理，进度和结果显示在整理面板上 (the panel follows it, app/project/tidy_web.py), or with how far the one running has got
         (正在整理（12/40））; off, ``failed``."""
         from covey.core import project_proposals
 
@@ -836,7 +837,7 @@ class Ops:
 
     def tidy_decide(self, state, chat, row, payload) -> str:
         """好 or 不用 on one suggestion of the 整理专项 panel (data contract v16): ``proposal`` its id, ``choice`` ok or decline, through
-        the click of its card (app/project_tidy.py web_decide), which is redrawn the same. done says what came of it (已拆出专项「…」),
+        the click of its card (app/project/project_tidy.py web_decide), which is redrawn the same. done says what came of it (已拆出专项「…」),
         failed why nothing was done."""
         from covey.core import project_proposals
 
@@ -875,10 +876,10 @@ class Ops:
         return record
 
     def project_stop(self, state, chat, row, payload) -> str:
-        """停止 of a project from the page: what 停止专项 on its 专项卡 does to one that is on (``ACTIVE``: app/project_clicks.py
+        """停止 of a project from the page: what 停止专项 on its 专项卡 does to one that is on (``ACTIVE``: app/project/project_clicks.py
         stop_project) and what 停 on its pause card does to one a guard paused and put to the owner (``project_loop.answer_pause``):
         停住 as the owner's stop, the lead's and the member topics' queued and running tasks asked to stop (stop source ``project``,
-        the owner's own, as on the card: his 继续 lets the lead hand them work again, app/project_tools.py owner_held). Any other
+        the owner's own, as on the card: his 继续 lets the lead hand them work again, app/project/project_tools.py owner_held). Any other
         state, or the pause card's choice made already, says why and does nothing."""
         record = self.owned_project(state, chat, row, "停止")
         pid, name = str(record["id"]), str(record.get("name") or "专项")[:30]
@@ -907,8 +908,8 @@ class Ops:
         """收尾 of a project from the page: the owner's choice of 收尾 its lead acts on, as on the pause card (``answer_pause`` and the
         lead's ``owner_choice`` receipt, ``pause_receipt``) when a guard's pause was put to him, else the same receipt in words
         of his own choosing on a project that is on (the lead sums up and calls project_finish). The lead's own gates go first
-        and refuse with their reason, nothing done: a member topic running or waiting for the owner (app/project_lead.py
-        live_members), the 目标检查表 or 协作 gaps not dealt with (app/project_tools.py checklist_gate)."""
+        and refuse with their reason, nothing done: a member topic running or waiting for the owner (app/project/project_lead.py
+        live_members), the 目标检查表 or 协作 gaps not dealt with (app/project/project_tools.py checklist_gate)."""
         record = self.owned_project(state, chat, row, "收尾")
         pid, name = str(record["id"]), str(record.get("name") or "专项")[:30]
         if record.get("state") not in (projects.ACTIVE, projects.PAUSED):

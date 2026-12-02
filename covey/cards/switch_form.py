@@ -1,4 +1,4 @@
-"""The 🔁 换配置 card (app/harness_switch.py keeps the record it is drawn from and handles its clicks).
+"""The 🔁 换配置 card (app/launch/harness_switch.py keeps the record it is drawn from and handles its clicks).
 
 Harness, then provider, then model, each a short select whose choice redraws the card with the next
 one's options; the model's budget and, where it has them,
@@ -11,7 +11,7 @@ and bold. A row's options open under it, as on the launch card (no select).
 A card drawn since the home start (``no_place`` in its record) has no workspace or run mode rows either; a card sent before
 still draws and applies them (compat: it is a record's own choice).
 
-A project's lead's card (the record's ``lead``, opened from its 专项卡, app/harness_switch.py) has no workspace or run mode
+A project's lead's card (the record's ``lead``, opened from its 专项卡, app/launch/harness_switch.py) has no workspace or run mode
 rows, names the project in its subtitle and says what the lead's next turn gets (LEAD_NOTE).
 """
 from __future__ import annotations
@@ -35,7 +35,7 @@ CONFIRM = "bridge_switch_confirm"
 CANCEL = "bridge_switch_cancel"
 PAGE = "bridge_switch_page"  # A row's tap on a card sent with options pages (84caa8a): that row drawn open.
 # What a switch does, as its card says it: the handoff's details (the transcript file, HANDOFF_ROUNDS
-# rounds in plain text, app/switch_handoff.py) are the model's to know, not the card's.
+# rounds in plain text, app/launch/switch_handoff.py) are the model's to know, not the card's.
 SWITCH_NOTE = ("切换 Harness、模型或思考预算将开启新会话，并自动带入交接摘要与近期对话（完整记录可供查阅，交接详情见下张任务卡）；"
                "原会话未答问题将取消。")
 SWITCH_GIST = "切换后将开启新会话并延续上下文"  # SWITCH_NOTE's one line under the buttons, which opens on it.
@@ -49,7 +49,7 @@ HANDOFF_ID = "switch_handoff"  # The 交接 block of the first task card after a
 HANDOFF_SUMMARY_CHARS = 6000  # Of the old model's summary the block opens on; its file keeps it whole.
 UNCHANGED = "先改一项再点确认更换"
 # The subtitle's second half on a card at the private chat's top level (``top_level``, opened from a relay card there,
-# app/harness_switch.py): a top-level message is the butler's, a reply to this card the topic's.
+# app/launch/harness_switch.py): a top-level message is the butler's, a reply to this card the topic's.
 TOP_SUBTITLE = "确认后回复这张卡接着做"
 
 
@@ -92,7 +92,7 @@ def changes(form):
 def stale_form(form):
     """A record not of the shape this release writes: one from before the workspace select, which names only the topic's
     workspace (neither ``selected_workspace`` nor ``no_place``, not a lead's). A click on its card gets 已失效 alone
-    (app/harness_switch.py, app/card_actions.py STALE_TEXT)."""
+    (app/launch/harness_switch.py, app/card_actions.py STALE_TEXT)."""
     return "selected_workspace" not in form and not form.get("no_place") and not form.get("lead")
 
 

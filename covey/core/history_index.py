@@ -11,7 +11,7 @@ and one request kept once, grouped by the session file. What is stored is the tu
 ``build`` reads only files that changed since it last did (size and mtime), newest first. The command a Harness runs is the
 wrapper ``<state>/history/covey-history`` (``write_wrapper``), which calls the data root's ``covey history`` (core/home.py's
 shim, pointed at each new release by a deploy) with this state directory: ``search [--workspace W] [--since Nd] -- <query>``
-(app/butler_knowledge.py), at most OUTPUT_BYTES of text. Standard library only."""
+(app/butler/butler_knowledge.py), at most OUTPUT_BYTES of text. Standard library only."""
 from __future__ import annotations
 
 import contextlib
@@ -32,7 +32,7 @@ DIR = "history"
 DB = "index.sqlite"
 WRAPPER = "covey-history"
 OUTPUT_BYTES = 20 * 1024
-SEARCH_SECONDS = 60  # The command's own limit (the Bridge waits 70, app/butler_knowledge.py).
+SEARCH_SECONDS = 60  # The command's own limit (the Bridge waits 70, app/butler/butler_knowledge.py).
 TOP = 100
 EMPTY = "没有找到相关的历史轮次。换个说法，或少用几个词再试。"
 TOK = re.compile(r"[a-z0-9][a-z0-9_.\-/]*|[一-鿿]+")
@@ -417,7 +417,7 @@ def remove(state_dir) -> bool:
 
 
 def main(argv=None) -> int:
-    """``covey history --state-dir S search|build|stats``: the history command's contract (app/butler_knowledge.py) and the
+    """``covey history --state-dir S search|build|stats``: the history command's contract (app/butler/butler_knowledge.py) and the
     index's upkeep. search: at most SEARCH_SECONDS and OUTPUT_BYTES."""
     import argparse
     import signal

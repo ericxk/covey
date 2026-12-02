@@ -1,6 +1,6 @@
 """Why a turn did not succeed and what can be done next, in plain words: ``failure_view`` of its job record, one pure
 function for the task card's body and buttons (app/worker.py, app/auto_retry.py failed_controls), the recovery card
-(app/recovery_cards.py), the 停住了 relay at the private chat's top level (app/relay_stops.py) and the web page's turn
+(app/recovery_cards.py), the 停住了 relay at the private chat's top level (app/butler/relay_stops.py) and the web page's turn
 (app/web_turns.py failure_of, turn.data ``failure``).
 
 ``title`` is one sentence: the reason and what happens or can be done next. ``detail`` keeps the internal words (the
@@ -298,7 +298,7 @@ def follow_up(name, record, view):
     """(what the topic shows as the owner's message, what the model reads) for the follow-up ``name`` (DIAGNOSE,
     SPLIT, SWITCH_MODEL) of ``record``'s task, whose ``view`` is failure_view's. 看原因 is a read-only look into why; 拆小再试
     does the same work in smaller steps, the refused part left for last; 换个模型, once the owner confirmed the switch it
-    opened (app/harness_switch.py go_on), does that turn's work on the new binding."""
+    opened (app/launch/harness_switch.py go_on), does that turn's work on the new binding."""
     number = record.get("job_id")
     title = (view or {}).get("title") or "这一轮没有成功"
     detail = (view or {}).get("detail") or ""

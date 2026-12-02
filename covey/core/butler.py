@@ -62,7 +62,7 @@ def butler_topic_id(chat_id: str) -> str:
 
 
 # A butler message with no words of its own (a forward, a card, a file, a bare link) waits this long for the
-# owner's words before its turn starts (app/butler.py Butler.hold_for); the card says so.
+# owner's words before its turn starts (app/butler/butler.py Butler.hold_for); the card says so.
 HOLD_SECONDS = 30
 HOLD_STATUS = f"收到，等你说要做什么（最多 {HOLD_SECONDS} 秒）"
 # In the 话题区 layout a butler turn's task card goes out (in the owner's message's thread) only once it has run
@@ -72,7 +72,7 @@ CARD_AFTER = 90
 
 def is_butler_topic(topic_id, chat_id) -> bool:
     """The one predicate: whether ``topic_id`` is the butler's topic in ``chat_id`` (butler_topic_id), whether
-    or not the switch is on now. Only app/butler.py Butler.keep_topic writes that topic's topic.json, with
+    or not the switch is on now. Only app/butler/butler.py Butler.keep_topic writes that topic's topic.json, with
     ``main_thread: true``, so for every record the product writes this says the same as that flag.
     The family (core/butler_tracks.py): with COVEY_BUTLER_TRACKS=1 the topics of slots 1..4 count too, each a track of the
     butler; with it off only slot 0, as before. A project's lead topic (core/projects.py, COVEY_PROJECTS=1) is of
@@ -102,24 +102,24 @@ class Traits:
 
     name: str
     # Its topic: the butler's topic.json has no root message and no T number, whether the switch is on or not.
-    switch_config: bool  # 🔁 换配置 on its task cards (app/switch_handoff.py, cards/streaming.py).
-    rewind: bool  # ↩️ 回退 on its finished task cards (app/switch_handoff.py can_rewind).
+    switch_config: bool  # 🔁 换配置 on its task cards (app/launch/switch_handoff.py, cards/streaming.py).
+    rewind: bool  # ↩️ 回退 on its finished task cards (app/launch/switch_handoff.py can_rewind).
     card_target: bool  # A card that names it can address it (app/topics.py Topics.target), as 换配置 does.
     numbered: bool  # Gets a T number (core/topics.py topic_number).
     top_level: bool  # Answers quoting each message at the chat's top level, not in a thread (core/topics.py).
     listed: bool  # Pinned on the board and listed on 手上的事 (core/board_read.py read, app/overview.py view).
     # Its session: only with the butler on (``enabled``: COVEY_BUTLER not 0).
-    own_turn: bool  # Its rules, snapshot and tools open each turn, compacted past compact_tokens (app/butler.py).
-    answers_in_place: bool  # The reply is the task card's body, no answer card (app/butler_reply.py answers_in_place).
+    own_turn: bool  # Its rules, snapshot and tools open each turn, compacted past compact_tokens (app/butler/butler.py).
+    answers_in_place: bool  # The reply is the task card's body, no answer card (app/butler/butler_reply.py answers_in_place).
     lists_supplements: bool  # Its supplements have no receipt card: a stopped or refused card lists them
-    # (app/butler_reply.py show_dropped), one not taken gets a line under the owner's message (app/steer/steering.py).
-    hold_seconds: int  # A message with no words of its own waits this long for them (app/butler.py hold_for).
+    # (app/butler/butler_reply.py show_dropped), one not taken gets a line under the owner's message (app/steer/steering.py).
+    hold_seconds: int  # A message with no words of its own waits this long for them (app/butler/butler.py hold_for).
     # Its task card is the slim one (cards/streaming.py build_stream_card): no title bar, the body, one status line,
     # and the rest folded in 详情; a card sent before keeps its look (app/task_card.py StreamingReply.slim).
     slim_card: bool
     wording: tuple  # (topic's phrase, its own) pairs every Bridge text on its cards goes through (``worded``).
     # Where its turns' words go (core/placement.py adds the layout: the butler on or off).
-    relays: bool  # A turn the butler started or handed on relays to the chat's top level (app/butler_relay.py).
+    relays: bool  # A turn the butler started or handed on relays to the chat's top level (app/butler/butler_relay.py).
     has_thread: bool  # It has a thread of its own: its status card (app/status_cards.py), 管家转来 lines in it.
     linkify_body: bool  # T numbers in its task card's body are links to those topics (app/worker.py, topic_links).
     keeps_slot: bool = False  # May take the task slots kept for the butler's and the leads' turns (core/scheduler.py RESERVED).
@@ -141,7 +141,7 @@ BUTLER = Traits("butler", keeps_slot=True, switch_config=False, rewind=False, ca
 BUTLER_OFF = dataclasses.replace(BUTLER, name="butler_off", own_turn=False, answers_in_place=False, lists_supplements=False,
                                hold_seconds=0, wording=(), slim_card=False, linkify_body=False)
 # A project's lead topic (core/projects.py; COVEY_PROJECTS): the butler's ways, as its family member, except that no
-# owner's message waits for words (its wake-up turns have none). Its session's rules and tools are phase 2's (app/project_lead.py):
+# owner's message waits for words (its wake-up turns have none). Its session's rules and tools are phase 2's (app/project/project_lead.py):
 # until then ``own_turn`` only says the turn is not an ordinary topic's.
 LEAD = dataclasses.replace(BUTLER, name="lead", hold_seconds=0)
 LEAD_OFF = dataclasses.replace(LEAD, name="lead_off", own_turn=False, answers_in_place=False, lists_supplements=False,
@@ -158,7 +158,7 @@ _state = None  # The process's state directory (``configure_state``): whose reco
 
 def configure_state(state_dir):
     """Set the state directory whose records ``is_lead`` reads, in this process (the Bridge and every task runner:
-    app/butler.py Butler.configure); None, none. The previous one, to restore."""
+    app/butler/butler.py Butler.configure); None, none. The previous one, to restore."""
     global _state
     previous, _state = _state, (Path(state_dir) if state_dir else None)
     return previous
@@ -210,7 +210,7 @@ def mcp_config(release: Path, state_dir: Path, job_key: str, python: str, lead: 
     """The --mcp-config of a butler job's Claude Code: the Bridge's tools and nothing else. The variables that
     switch on the history tool, the 周期任务 tools and the butler's wording of topic_start (core/butler_tool_specs.py listed) are
     handed on when the Bridge has them. ``lead``: the id of the project whose lead's job it is (COVEY_PROJECTS on): the
-    server then lists the lead's tools (project_*) instead (app/project_lead.py), with COVEY_COLLAB handed on too (its
+    server then lists the lead's tools (project_*) instead (app/project/project_lead.py), with COVEY_COLLAB handed on too (its
     project_checklist and project_answer's evidence, core/butler_tool_specs.py lead_tools) and COVEY_PROJECT_AUTOWAKE
     (whether project_topic_start says a topic's end wakes it). COVEY_TOPIC_FIRST goes to both while it is on (core/topic_first.py:
     the butler's project descriptions, the lead's project_downgrade), and COVEY_PROJECT_TRIAGE as core/triage.py ``enabled``

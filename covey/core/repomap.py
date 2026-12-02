@@ -928,7 +928,7 @@ def asked_edit(context, op, key, words, *, now=None) -> dict:
     """``covey repo add <路径> [用途]``, ``set <名字> <用途|可用|只读|冻结>``, ``remove <名字>``: what the owner asked of the map,
     checked now (an absolute directory that is there, or ``<别名>:/abs``; a name the map lists) and written to the task's own
     ``repos.json`` ``edits`` (core/topic_repos.py add_edit); the Bridge changes the map once the turn ends
-    (app/path_notes.py, core/path_memory.py); what a path is is core/path_probe.py's look. {op, text, …}; RepoError says why not."""
+    (app/launch/path_notes.py, core/path_memory.py); what a path is is core/path_probe.py's look. {op, text, …}; RepoError says why not."""
     from covey.core import path_probe
     state = context["state"]
     task_dir = topic_repos.task_dir_of(state) if state else None

@@ -1,11 +1,11 @@
 {
   "doc": "WAVE12 G4 (T904): every module of covey/ that writes a mid-state (sending, creating, running, submitting, uncertain) as a record's state or status, the states it writes, and what a restart leaves of them. tests/test_structure.py MidStateTest finds them in the source and fails on one not listed here and on a listing the source no longer has; tests/test_matrix.py RESTART_CELLS has its 重启后再点一次 cell on 飞书 and 网页.",
   "modules": {
-    "covey/app/batch_switch.py": {
+    "covey/app/butler/batch_switch.py": {
       "states": ["running", "sending", "uncertain"],
       "restart": "批量换配置：卡发出前记 sending；没发出记 failed，同一请求同键再发；可能已发出记 uncertain，不再自动发，点它的卡即认领（记下消息转 pending）。running 记进程标识 owner，进程不在了（重启）在启动时和下一次点击时收尾：switching 和没轮到的行转 failed，记录转 done 并重画卡，「再试没换的」接着换；switch_all 出错也不会停在 running。"
     },
-    "covey/app/butler_asks.py": {
+    "covey/app/butler/butler_asks.py": {
       "states": ["sending"],
       "restart": "转给管家的话先记 sending 再发；发送的结果按是否可能已送达记 failed 或 uncertain，HANDED 里的状态都不再转，重启后不会重复转给管家。"
     },
@@ -21,7 +21,7 @@
       "states": ["submitting", "uncertain"],
       "restart": "答题先转 submitting 再续接；重启时启动恢复（recover_question_delivery）按已存的答案对账，不重放答案；投递不确定的记 uncertain，不再自动发。"
     },
-    "covey/app/relay_send.py": {
+    "covey/app/butler/relay_send.py": {
       "states": ["submitting", "uncertain"],
       "restart": "回带先记 submitting 再发；没发出记 failed，同一任务下次回带时同键再发，最多再 3 次；可能已发出记 uncertain，有记录的不再发。任务进程退出后留下的 pending 合并回带由 Bridge 接手（W1-F 第 6 步）。"
     },
@@ -37,7 +37,7 @@
       "states": ["submitting", "uncertain"],
       "restart": "补充说明先记 submitting 再递给在跑的任务；没确认送达的记 uncertain，从不重放；卡片目标落盘，重启后点击仍认得。"
     },
-    "covey/app/tidy_run.py": {
+    "covey/app/project/tidy_run.py": {
       "states": ["running"],
       "restart": "整理专项一次的视图先记 running，结束时（含出错）记结果和 finished_at；Bridge 在整理途中停下时这条记录留在 running、没有 finished_at，整理卡停在“正在整理”。重启后可以再开一次整理（新 run）。"
     },

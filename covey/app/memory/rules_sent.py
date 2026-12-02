@@ -25,7 +25,7 @@ changed them, the memory's 规矩 grew). ``plan`` says what the turn's message c
 ``intact``: no compaction in the previous turn (``compactions``) or before this one (``compact_first``), no fall of the
 previous turn's ``context_tokens`` by more than ``DROP`` from the one before (a compaction no event said), the previous
 turn ended well and its checkpoint did not say ``rules_missing: true``, and fewer than ``N_FULL`` turns since the
-override. A lead's state pack says only what changed while it holds (app/project_lead.py), the butler's snapshot is
+override. A lead's state pack says only what changed while it holds (app/project/project_lead.py), the butler's snapshot is
 whole when it does not.
 
 The record, ``<state>/topics/<topic>/rules-sent.json`` ({"v":2,"sessions":{"<harness>:<session_id>":{"system",

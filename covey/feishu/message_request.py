@@ -33,7 +33,7 @@ _MESSAGE_ID = re.compile(r"om_[A-Za-z0-9_-]+")
 _VALUE_FLAGS = {"--as", "--chat-id", "--message-id", "--msg-type", "--content", "--text", "--markdown",
                 "--idempotency-key", "--format"}
 # (chat_id, message_id) -> whether a reply to that message stays at the chat's top level, quoting it, instead of
-# opening or joining its thread: the butler's (app/butler.py). None, as without COVEY_BUTLER:
+# opening or joining its thread: the butler's (app/butler/butler.py). None, as without COVEY_BUTLER:
 # every reply is in its thread.
 _top_level = None
 

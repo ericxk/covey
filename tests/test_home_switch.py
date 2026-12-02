@@ -1,4 +1,4 @@
-"""换主目录 (docs/operations.md 换主目录): the record's states (core/home_switch.py), the Bridge's steps (app/home_switch.py), the
+"""换主目录 (docs/operations.md 换主目录): the record's states (core/home_switch.py), the Bridge's steps (app/launch/home_switch.py), the
 manifest changed only by service/manager.py ``move_home`` and put back by ``restore_home``, the Manager's restore of a new home
 that never came up (``settle_home_switch``), and the page's three changes (app/web_settings.py ``home_check``, ``home_set``,
 ``home_switch_cancel``)."""
@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from covey.app import home_switch as flow
+from covey.app.launch import home_switch as flow
 from covey.core import home as homes, home_files, home_switch as records
 from covey.core.process import service_key
 from covey.core.state import read_json, write_json

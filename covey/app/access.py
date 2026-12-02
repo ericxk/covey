@@ -20,7 +20,7 @@
   directory picker (and a typed launch path) and pairing stay the owner's everywhere
   (``is_owner``); their controllers refuse others on the card.
 - A topic a message opens in a group (``starts_at_once``: not a personal group, not the proxy's) starts with what its
-  launch card would preselect, without the card (app/launch_submit.py start_at_once): the @ gets its answer.
+  launch card would preselect, without the card (app/launch/launch_submit.py start_at_once): the @ gets its answer.
 
 - Spaces (core/spaces.py, the ``spaces`` section of harnesses.json): ``owner_accounts`` are more open_ids that are the
   owner wherever ``is_owner`` decides (the records keep the one ``owner_open_id``; only that account's direct message
@@ -340,7 +340,7 @@ class Access:
         return self.spaces.personal_groups - {self.spaces.notify_space}
 
     def agent_chat(self, chat_id, group=None) -> bool:
-        """Whether the owner's top-level messages in ``chat_id`` go to its butler (app/butler.py): a personal
+        """Whether the owner's top-level messages in ``chat_id`` go to its butler (app/butler/butler.py): a personal
         group, the owner's private chat as last seen, or the private chat of one of the owner's other accounts.
         ``group`` None: either; True: only a group; False: only a private chat."""
         chat_id = str(chat_id or '')
@@ -516,7 +516,7 @@ class Access:
 
     def starts_at_once(self, chat_id) -> bool:
         """Whether a topic a message opens in ``chat_id`` starts with what its launch card would preselect, without the
-        card (app/launch_submit.py start_at_once): a group the Bridge keeps a record of (every group a message was served
+        card (app/launch/launch_submit.py start_at_once): a group the Bridge keeps a record of (every group a message was served
         in), but a personal group and the proxy's, which go the private chat's way."""
         chat_id = str(chat_id or '')
         return (bool(self.group(chat_id)) and chat_id not in self.spaces.personal_groups

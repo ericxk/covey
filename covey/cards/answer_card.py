@@ -315,7 +315,7 @@ MEMORY_WRONG_KIND = "bridge_memory_wrong"
 # ACCEPT, app/memory/memory_panel.py takes both), so no kind is new; this one carries the job (``job_id``), the 设置 card's never does.
 MEMORY_ACCEPT_KIND = "bridge_memory_pin"
 MEMORY_LINES = {"remembered": "记下了", "voided": "作废了", "undone": "已撤销", "superseded": "收起了", "pending": "待审核"}
-LEAD_LINE = "负责人记下了"  # A line of the lead's project_remember (a note ``by`` lead, app/project_tools.py).
+LEAD_LINE = "负责人记下了"  # A line of the lead's project_remember (a note ``by`` lead, app/project/project_tools.py).
 UNDOABLE = ("remembered", "superseded", "pending")  # The lines with a 不对 (app/memory/memory_collect.py take_back).
 EDIT_LABEL = "改"
 ACCEPT_LABEL = "采纳"
@@ -379,8 +379,8 @@ def memory_element(notes, topic_id="", job_id="", url=None):
         {"tag": "column", "width": "weighted", "weight": 1, "vertical_spacing": "2px", "elements": rows}]}
 
 
-# 常用路径's lines (app/path_notes.py KINDS, the job record's ``repo_notes``): which have which buttons. A change done has 不对
-# (MEMORY_WRONG_KIND: app/path_notes.py take_back) and 去记忆页; a hint 记下 (MEMORY_ACCEPT_KIND: adopt) and 不用 (MEMORY_WRONG_KIND);
+# 常用路径's lines (app/launch/path_notes.py KINDS, the job record's ``repo_notes``): which have which buttons. A change done has 不对
+# (MEMORY_WRONG_KIND: app/launch/path_notes.py take_back) and 去记忆页; a hint 记下 (MEMORY_ACCEPT_KIND: adopt) and 不用 (MEMORY_WRONG_KIND);
 # the others are a grey line, with 去记忆页 when they name an entry of the map.
 PATH_LINES = ("path_done", "path_same", "path_failed", "path_undone", "path_hint", "path_ignored", "path_stuck")
 PATH_LINK = ("path_done", "path_same", "path_stuck")
@@ -472,7 +472,7 @@ ALERT_IDS = (CHECK_ID, CRITERIA_ID)
 def alerts(change=None, notes=()) -> bool:
     """Whether a turn's parts hold one of ALERT_IDS: a commit of ``change`` not found (``not_found``), or among ``notes`` (the
     elements app/answer_cards.py notes makes) the completion criteria not met. A 做完了 relay with one goes on its own card,
-    never merged into 「N 个话题做完了」 (app/butler_relay.py relay)."""
+    never merged into 「N 个话题做完了」 (app/butler/butler_relay.py relay)."""
     return bool(not_found(change)) or any(isinstance(note, dict) and note.get("element_id") == CRITERIA_ID
                                           for note in notes or ())
 
@@ -500,7 +500,7 @@ def tail(files=None, inputs=(), outputs=(), link="", change=None, notes=(), butt
     ``change_element``: None, {} or '' without), the line marking a commit not found (``check_element``) and the
     ``notes`` (elements: what to check of a UI change, ``acceptance_element``; the completion criteria not met,
     ``criteria_element``), those to look up in one fold when more than one and those to see first, outside it
-    (``details``), then the 输入/输出 lines, then ``buttons`` (elements: a 做完了 relay's 换配置, app/butler_relay.py switch_row) under the lines, where they can be clicked at once; one of DETAIL_WORDS among them
+    (``details``), then the 输入/输出 lines, then ``buttons`` (elements: a 做完了 relay's 换配置, app/butler/butler_relay.py switch_row) under the lines, where they can be clicked at once; one of DETAIL_WORDS among them
     goes into the fold. The 记下了 lines (MEMORY_ID, in ``notes`` or ``buttons``) are never folded: they come first, right
     under the answer, with or without 产物."""
     def is_memory(element):
@@ -658,8 +658,8 @@ HANDOFF_CHARS = 3000  # Of the owner's words on the line a topic's thread gets: 
 
 
 def handoff_card(head, words, url):
-    """The line a topic's thread gets when the butler hands it the owner's words (app/butler_topics.py topic_send,
-    app/butler_handoff.py thread_card): a grey block, ``head`` ("管家转来你 17:54 的消息") with " ›" and his words as
+    """The line a topic's thread gets when the butler hands it the owner's words (app/butler/butler_topics.py topic_send,
+    app/butler/butler_handoff.py thread_card): a grey block, ``head`` ("管家转来你 17:54 的消息") with " ›" and his words as
     written, the whole block opening ``url``, his message at its place in the chat. The chat list previews ``head``."""
     text = str(words or "").strip()
     text = text if len(text) <= HANDOFF_CHARS else text[:HANDOFF_CHARS - 1] + "…"
@@ -672,7 +672,7 @@ def handoff_card(head, words, url):
 
 def hook_card(rows):
     """The small reply under the owner's message a quiet butler turn handed on to topics that were there
-    (app/butler_reply.py hook_topics): one line a topic, "→ T53「标题」 ›", the line
+    (app/butler/butler_reply.py hook_topics): one line a topic, "→ T53「标题」 ›", the line
     opening its thread (``rows``: (words, url), url '' for none: no › and not clickable), the card at its compact
     width. None without rows."""
     elements = []

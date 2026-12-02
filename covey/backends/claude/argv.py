@@ -15,7 +15,7 @@ from covey.core import home as homes
 
 # No MCP server at all: the catalog's probe, and a turn held to READ, PROXY or CONSULT (none of the owner's MCP servers).
 NO_MCP = ["--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
-# A READ, CONSULT or LEAD turn's tools (core/harness.py): a project lead's (app/project_lead.py) keeps its Bridge tools.
+# A READ, CONSULT or LEAD turn's tools (core/harness.py): a project lead's (app/project/project_lead.py) keeps its Bridge tools.
 READ_TOOLS = ("Read", "Grep", "Glob")
 # The turns without a shell (READ_TOOLS alone), so without covey device: the device channel's reading tools are their
 # ``bridge_workspace`` server's (core/device_tools.py). A CONSULT one gets no MCP server at all.
@@ -171,7 +171,7 @@ def stream_argv(backend, ctx, session_id=None, *, catalog=False, instructions=""
             else:
                 argv += [] if ctx.options.get("mcp_config") else NO_MCP
         elif limit == LEAD:
-            # A project's lead (core/harness.py LEAD, app/project_lead.py): Claude Code's own tools narrowed to reading; the
+            # A project's lead (core/harness.py LEAD, app/project/project_lead.py): Claude Code's own tools narrowed to reading; the
             # MCP tools above (its Bridge tools) are not among the built-in ones --tools names, so they stay.
             argv += ["--tools", ",".join(READ_TOOLS)]
         # Its subagents' read-only Explore on Haiku (backends/claude/subagents.py), unless the setting says "same" or

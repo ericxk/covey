@@ -107,7 +107,7 @@ def stage(ctx, job, prompt, attachments=()):
     for it). Never raises: a file that cannot be put is skipped with its reason; once the device does not answer, the
     rest are skipped without trying."""
     roots = [Path(ctx.history_path).parent / "incoming_media", Path(ctx.state_dir) / "incoming_media"]
-    # Another topic's files too, handed on by their paths (app/butler_handoff.py carry): put on the device as the topic's own.
+    # Another topic's files too, handed on by their paths (app/butler/butler_handoff.py carry): put on the device as the topic's own.
     found = referenced_files(prompt, *roots, state_dir=ctx.state_dir)
     if not found:
         return Staged(prompt, list(attachments))

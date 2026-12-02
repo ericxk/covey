@@ -540,7 +540,7 @@ def is_device_value(value, environ=None):
 def device_shaped(value):
     """Whether ``value`` reads ``alias:path``, the switch on or off (reads nothing): only a device workspace is written so
     (a workspace of this machine is an absolute path), for the place that refuses one while the switch is off
-    (app/butler_topics.py plan_start) instead of taking it for a path here."""
+    (app/butler/butler_topics.py plan_start) instead of taking it for a path here."""
     return bool(DEVICE_VALUE.match(str(value).strip()))
 
 
@@ -962,7 +962,7 @@ def effective_env(device, profile):
 
 LIST_SECONDS = 5.0
 SEARCH_LIMITS = {"depth": 3, "directories": 5000, "seconds": 6, "results": 200, "scan": 4000}
-# The directory browser's name search (app/directory_picker.py search_directories), run on the device by ``exec``: the
+# The directory browser's name search (app/launch/directory_picker.py search_directories), run on the device by ``exec``: the
 # same walk (breadth first, no link followed, hidden and node_modules skipped), one round trip. Python 3.9.
 SEARCH_SCRIPT = r"""
 import json, os, sys, time

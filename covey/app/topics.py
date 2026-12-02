@@ -101,7 +101,7 @@ class Topics:
     def target(self, state_dir, topic_id, chat_id):
         """(app, context, topic.json) of the topic a card names, or None when the id is not a topic's, its
         topic.json cannot be read, its Harness has no app, the topic is another chat's, a frozen one
-        (core/topics.py retired_topic) or it is the butler's (app/butler.py: no root message to address it
+        (core/topics.py retired_topic) or it is the butler's (app/butler/butler.py: no root message to address it
         by)."""
         if not isinstance(topic_id, str) or not re.fullmatch("[0-9a-f]{16,128}", topic_id):
             return None

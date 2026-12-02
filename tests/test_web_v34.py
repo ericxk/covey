@@ -11,7 +11,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from covey.app import project_lead, project_loop, project_tools, runner_ipc, web_collect, web_turns
+from covey.app import runner_ipc, web_collect, web_turns
+from covey.app.project import project_lead, project_loop, project_tools
 from covey.app.memory import memory_collect  # noqa: E402
 from covey.core import criteria, projects, revisits, web_sync  # noqa: E402
 from covey.core.jobs import find_job_record, upsert_job_record  # noqa: E402
@@ -350,7 +351,7 @@ class AsksFollowTest(WebCase):
 
     def test_a_question_its_projects_lead_holds_is_neither_counted_nor_drawn(self):
         self.topic(status="waiting_user", lines=(("user", "做一下"),))
-        self.question(created_at=T0 - 5, display_pending=True)  # Held for its project's lead (app/triage.py).
+        self.question(created_at=T0 - 5, display_pending=True)  # Held for its project's lead (app/project/triage.py).
         self.sync.push_once(T0)
         self.assertEqual(self.pushed(), (0, "running"))
         self.assertEqual(self.open_questions(), [])

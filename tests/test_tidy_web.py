@@ -1,4 +1,4 @@
-"""整理专项 on the web page (app/tidy_web.py, T884): how the latest 整理 went is in the panel's view (``last_run``: its progress
+"""整理专项 on the web page (app/project/tidy_web.py, T884): how the latest 整理 went is in the panel's view (``last_run``: its progress
 while it reads, its reason in the card's words and the Harness it asked once it failed, never a CLI's own words), and the
 panel is pushed again as the reading goes on (``stamps``). A 整理 started on the page says the panel follows it."""
 from __future__ import annotations
@@ -7,8 +7,8 @@ from unittest import mock
 
 from test_dispatch_cards import CHAT
 from test_project_tidy import TidyCase
-from covey.app import project_sorter as sorter
-from covey.app.track_judge import Failed
+from covey.app.project import project_sorter as sorter
+from covey.app.butler.track_judge import Failed
 from covey.app.web_ops import Ops
 from covey.core import project_proposals as proposals
 from covey.core.state import write_json

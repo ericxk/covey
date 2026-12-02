@@ -248,7 +248,7 @@ class StagesOnPagesTest(unittest.TestCase):
         self.assertTrue(all(not self.folds(page.card) for page in cut.pages[:-1]))
         self.assertTrue(all(pages.fits(page.card) for page in cut.pages))
         self.assertEqual(body_text(cut, FOLD_ID).count("这一节说的是很长的细节，"), 19 * 120)
-        # Parts too large for the last card: the fold goes atop the caller's card of them (app/relay_send.py).
+        # Parts too large for the last card: the fold goes atop the caller's card of them (app/butler/relay_send.py).
         big = dict(FILES, elements=[{"tag": "markdown", "content": "很" * 5400}])
         cut = relay_pages("T43", text=self.stages(["汇报甲" * 200]), **{**facts, "files": big})
         self.assertTrue(cut.alone)

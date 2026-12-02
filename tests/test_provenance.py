@@ -65,7 +65,7 @@ class OwnerSaidTest(unittest.TestCase):
                 self.assertFalse(owner_said(item, Access()))
 
     def test_it_says_what_the_two_direct_checks_of_today_say_of_a_legacy_job(self):
-        from covey.app import butler_asks
+        from covey.app.butler import butler_asks
         from covey.app.collab import collab_flow
         from covey.app.questions.provenance import owner_said
 
@@ -110,7 +110,7 @@ class ReadersTest(unittest.TestCase):
             self.assertEqual([row["job_id"] for row in rows], [1, 4])
 
     def test_butler_asks_direct_counts_his_stamped_answer_and_not_a_leads_for_him(self):
-        from covey.app import butler_asks
+        from covey.app.butler import butler_asks
 
         for name, item, expected in (("his answer", job("answer-" + TOKEN, source=ANSWER_OF), True),
                                      ("a lead's answer for him", job("answer-" + TOKEN, source=ANSWER_FOR_OF), False),

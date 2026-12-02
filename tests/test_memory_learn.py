@@ -31,7 +31,7 @@ NOW = 1_800_000_000.0
 
 
 def envelope(value) -> str:
-    """The small model's answer as Claude Code's JSON envelope (app/track_judge.py answer_text)."""
+    """The small model's answer as Claude Code's JSON envelope (app/butler/track_judge.py answer_text)."""
     return json.dumps({"result": json.dumps(value, ensure_ascii=False)})
 
 
@@ -435,7 +435,7 @@ class LeadAndQuestionTest(Case):
 
     def test_in_a_lead_topic_his_words_are_the_projects_as_his(self):
         # T908 M3a: a lead's topic has no line of its own; what he says there is the project's, his own (the lead notes only its
-        # own summaries, app/project_lead.py), and 处处 waits for 全局 in 待审核 while it holds in the project.
+        # own summaries, app/project/project_lead.py), and 处处 waits for 全局 in 待审核 while it holds in the project.
         self.lead()
         job = self.turn("以后汇报都先给结论；这件事别再先问")
         notes, asked, _ = self.learn(job, {"remember": [
@@ -454,7 +454,7 @@ class LeadAndQuestionTest(Case):
     def test_the_lead_notes_only_its_own_summaries_while_the_bridge_notes_his_words(self):
         # T908 M3a: never the same words twice: with 记忆自己长 reading the lead's topic the lead's rules say project_remember is
         # for its own summaries; without it, as before, the lead notes his words.
-        from covey.app import project_lead
+        from covey.app.project import project_lead
         noted, before = project_lead.lead_rules(noted=True), project_lead.lead_rules()
         self.assertIn(project_lead.LEAD_REMEMBER, noted)
         self.assertNotIn(project_lead.OWNER_REMEMBER, noted)

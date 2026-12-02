@@ -582,7 +582,7 @@ def record_runner_side(r: Recorder, scratch: Path) -> dict:
     deliver("restart_no_trace", {"kind": "bridge_restarted", "at": NOW}, {"kind": "unknown"})
     job.tool_trace = {}
     deliver("restart", {"kind": "bridge_restarted", "at": NOW})
-    # A held live question the lead handed on, shown by this runner (app/triage.py show_here): its own job's question only.
+    # A held live question the lead handed on, shown by this runner (app/project/triage.py show_here): its own job's question only.
     questions = app.harness.context.state_dir / "questions"
     questions.mkdir(parents=True, exist_ok=True)
     (questions / ("q" * 16 + ".json")).write_text(json.dumps({"token": "q" * 16, "job_id": 7}))

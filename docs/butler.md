@@ -7,9 +7,9 @@
 ## 组成
 
 - **开关**：`core/butler.py` 的 `enabled`（见「开不开管家」），设置在 `core/butler_settings.py`。
-- **管家会话**：`app/butler.py` 把顶层消息交给管家话题，每轮带规则、快照和 MCP 配置（见「会话」）。
+- **管家会话**：`app/butler/butler.py` 把顶层消息交给管家话题，每轮带规则、快照和 MCP 配置（见「会话」）。
 - **MCP 工具**：会话里的 stdio MCP 服务 `core/butler_mcp.py`（入口 `bin/covey_butler_mcp.py`），清单 `core/butler_tool_specs.py`。
-- **请求通道**：`core/butler_requests.py`，一次调用一个请求文件，由 Bridge 进程里的 `app/butler_tools.py` 执行（见「工具通道」）。
+- **请求通道**：`core/butler_requests.py`，一次调用一个请求文件，由 Bridge 进程里的 `app/butler/butler_tools.py` 执行（见「工具通道」）。
 
 各模块的职责见 [AGENTS.md 的代码地图](../AGENTS.md#代码地图)和[架构 · 代码位置](architecture.md#代码位置)。
 
@@ -47,7 +47,7 @@
 
 三种情况的做法见[实现细节 · 路由的细节](butler-internals.md#路由的细节)。
 
-**挂住的请求不再堵住后面的话**（`app/unstick.py`）：管家的一轮在等模型回应时没有任何动静，而你后来的话还在等它（补充没被读到，或开了[同时做几件事](#同时做几件事)时排在这一路后面）：满 3 分钟，在每条等着的消息下说一句它在等哪一轮、已经多久没动静；满 10 分钟（`COVEY_BUTLER_HUNG_MINUTES`，`0` 关）停下这一轮，记成失败（“模型请求长时间没有回应，Bridge 停下了这一轮”，可检查并继续），你后来的话各自作为新一轮接着跑。在等命令、等你回答、请求在重试或排队等空位的不算没动静；普通话题不自动停，卡上有停止和看看。负责人的轮一样。
+**挂住的请求不再堵住后面的话**（`app/butler/unstick.py`）：管家的一轮在等模型回应时没有任何动静，而你后来的话还在等它（补充没被读到，或开了[同时做几件事](#同时做几件事)时排在这一路后面）：满 3 分钟，在每条等着的消息下说一句它在等哪一轮、已经多久没动静；满 10 分钟（`COVEY_BUTLER_HUNG_MINUTES`，`0` 关）停下这一轮，记成失败（“模型请求长时间没有回应，Bridge 停下了这一轮”，可检查并继续），你后来的话各自作为新一轮接着跑。在等命令、等你回答、请求在重试或排队等空位的不算没动静；普通话题不自动停，卡上有停止和看看。负责人的轮一样。
 
 ### 直答与转交
 
@@ -121,7 +121,7 @@
 
 ### 一次请求一张卡
 
-`app/butler_reply.py`。回答先照旧经 `verified_reply` 保存、授权（规则 5）。
+`app/butler/butler_reply.py`。回答先照旧经 `verified_reply` 保存、授权（规则 5）。
 
 - **开了或转了话题**（`main-thread/opened/` 里这一轮成功的记录，`core/butler_opened.py` 的 `kind_of`）：写在任务卡上，每个话题一行（“↪ 开了 **T14**「标题」”“↪ 转给 **T13**「标题」：note”），模型的话折进“详情”。
 - **自己答的**：按放置表 `answer` 作为聊天区新消息发（`app/answer_delivery.py`）。
@@ -132,13 +132,13 @@
 
 ## 会话
 
-`app/butler.py`，只在开关开着、任务属于管家话题时起作用。
+`app/butler/butler.py`，只在开关开着、任务属于管家话题时起作用。
 
 - **回复位置和说法**：对管家消息的回复进那条消息的话题串，开话题就用这个串；Bridge 自己写的“本话题”换成“私聊里”。
 - **快照**：紧接规则，`snapshot_groups` 从 `core/board_read.py` 读（不调飞书，不持记录锁）。四组：等你（和汇总、看板、手上的事同一批）、有结果没看（看板的口径，见[看板与 Pin](#看板与-pin)）、在做、管家开的话题（快照和 `topics_list` 的说明里分组名还是旧写法，见[名词表 · 状态词](glossary.md#状态词)）；开了专项还有一栏“专项”（开着话题优先时在做和停住的专项每行后面接它的[进度一行](projects.md#进度一行)）。下一轮只列变了的行。
 - **规则在系统级**：管家规则和桥接规则一起放在 Harness 的系统级（[架构 · 续接轮的规则](architecture.md#续接轮的规则)），每轮消息只有快照和主人这一轮的话；会话可能丢了前面的内容（上一轮压缩过、上下文骤降、上一轮没善终）时快照整份。`COVEY_SYSTEM_RULES=0` 和老会话照旧每轮在消息开头带管家规则。
 - **MCP 配置**：`butler_turn` 把 `mcp_config(...)` 放进 `ctx.options`，Claude 后端据此加 `--mcp-config`，不改 `runs/` 协议。
-- **压缩**：一轮送达后上下文到了 `compact_tokens`（默认 20 万，0 不压），`compact_butler` 写压缩请求；空闲时由 `app/idle_compaction.py` 在后台压，主人不用等。
+- **压缩**：一轮送达后上下文到了 `compact_tokens`（默认 20 万，0 不压），`compact_butler` 写压缩请求；空闲时由 `app/butler/idle_compaction.py` 在后台压，主人不用等。
 - **已下线的前台话题**：旧设置读到也按关；以前开的由 `core/migrate.py` 的 `desk-retire` 冻结。
 
 每一项的做法（快照怎么存、MCP 参数、空闲压缩的标记和失败处理、前台话题的旧卡）见[实现细节 · 会话的细节](butler-internals.md#会话的细节)。
@@ -169,7 +169,7 @@
 ```
 管家会话 ── MCP（stdio）── bin/covey_butler_mcp.py
                                 │ 写 <state>/main-thread/requests/<id>.json，等 <id>.answer.json
-Bridge 进程 ── app/butler_tools.py：pending → claim → 核对 job_key → 处理函数 → answer
+Bridge 进程 ── app/butler/butler_tools.py：pending → claim → 核对 job_key → 处理函数 → answer
 ```
 
 - MCP 服务（`core/butler_mcp.py`）只用标准库，等回答最多 120 秒。
@@ -188,7 +188,7 @@ Bridge 进程 ── app/butler_tools.py：pending → claim → 核对 job_key 
 | `topics_search` | clues*、limit | 按线索找是哪个话题哪一轮做的 |
 | `topic_read` | topic*、job、turns | 读话题最近几轮：问题、结论、检查点、没答的问题 |
 | `repos_list` | 无 | 列主目录、常用路径（名字、状态：可写、只读、冻结，原地改的标出，用途、路径）和调用的这个话题在改、在读的仓库（`app/repos_turn.py` 的 `repos_list`，结构化结果另放在 `data` 里）；常用路径里还没有仓库时列登记的工作区 |
-| `repos_edit` | `action`（`add` 记下、`set` 改用途或状态、`remove` 去掉）、`path`（`add` 的绝对路径，设备上的写 `别名:/绝对路径`）或 `name`、可选 `note`、`status`（`set` 的 `active`、`readonly`、`frozen`） | 主人明说要记住、改、去掉一个常用路径时当场改，回执是那一句“已记下常用路径：foo（推荐服务）”，没给用途时按它的 README、`AGENTS.md` 开头补一句（`app/butler_tools.py` 的 `repos_edit`，经 `app/path_notes.py` 的 `apply_edit` 和 `core/path_memory.py` 执行）；设备要已在设备名单里，设备本身的可写、只读不改；管家这一轮的任务记录里也记一行（`repo_notes`），答案卡另发时带「不对」 |
+| `repos_edit` | `action`（`add` 记下、`set` 改用途或状态、`remove` 去掉）、`path`（`add` 的绝对路径，设备上的写 `别名:/绝对路径`）或 `name`、可选 `note`、`status`（`set` 的 `active`、`readonly`、`frozen`） | 主人明说要记住、改、去掉一个常用路径时当场改，回执是那一句“已记下常用路径：foo（推荐服务）”，没给用途时按它的 README、`AGENTS.md` 开头补一句（`app/butler/butler_tools.py` 的 `repos_edit`，经 `app/launch/path_notes.py` 的 `apply_edit` 和 `core/path_memory.py` 执行）；设备要已在设备名单里，设备本身的可写、只读不改；管家这一轮的任务记录里也记一行（`repo_notes`），答案卡另发时带「不对」 |
 | `topic_start` | title*、prompt*、user_requested*、why*、repos、workspace、local、memory、attachments、message、criteria、harness、model、effort、basis | 为新的事开话题，从主目录直接开工；`local: false` 是用不上本机仓库和文件的外部话题（见[外部话题](#外部话题)）；`memory` 是带给它的记忆短码（见[派活时挑带](#派活时挑带)）；`repos` 是要用的仓库（`[{name, mode: read|write}]`，最多 10 项，冻结或只读的仓库不能写）；旧参数 `workspace` 当作一项只读仓库；`message` 见[一轮几条消息](#一轮几条消息)；填了 harness、model、effort 要写 basis（见下面[点名配置的依据](#点名配置的依据)） |
 | `topic_send` | topic*、text*、note、title、criteria、attachments、message、memory | 把主人的话追加给已有话题；`memory` 同 `topic_start`，追加进它带的那几条 |
 | `topic_fork` | topic*、title*、prompt*、attachments、message、memory | 从已有话题分叉 |
@@ -198,7 +198,7 @@ Bridge 进程 ── app/butler_tools.py：pending → claim → 核对 job_key 
 | `memory_save` | text*、kind*、scope*、quote*、project、topic、title、why | 记一条记忆：`kind` 是 rule 规矩、note 资料（没有决定：管家记的决定没有提问话题，谁都带不到），`scope` 是 global、project、topic；`quote` 是主人这一轮原话里的一段，核对不到不记，让管家照原话重记；规矩记全局要原话明说“所有、以后都、处处”，没明说的进待审核；记全局时跨一切场景每一轮都照做的记规矩，只在某类事、某个对象上照做的记资料。不再有 `repos` 参数（旧会话带了照收，条目的 `repos` 只留给旧数据和检索） |
 | `memory_revise` | key*、action*、text、title、quote | 改一条记忆：update、supersede、retire；改、替代、收起你定的规矩要带 `quote`（你这一轮的原话，核对同 `memory_save`），核对不到不改 |
 | `memory_search` | query*、limit | 查记忆 |
-| `settings_panel` | 无 | 在私聊发设置卡（`app/butler_panel.py`） |
+| `settings_panel` | 无 | 在私聊发设置卡（`app/butler/butler_panel.py`） |
 | `topics_switch` | topics*、basis*、harness、model、effort | 在私聊发批量换配置卡，主人点「确认更换」后才逐个换（[批量换配置](usage.md#批量换配置)） |
 | `history_search` | query*、workspace、since | 搜 Claude、Codex、Bridge 的历史轮次（只有 `COVEY_HISTORY_CMD` 是绝对路径才列） |
 | `schedules_list` | 无 | 列周期任务：id、标题、规则、下一次、上一次怎样（[周期任务](usage.md#周期任务)，`COVEY_SCHEDULES=0` 时不列） |
@@ -207,40 +207,40 @@ Bridge 进程 ── app/butler_tools.py：pending → claim → 核对 job_key 
 | `project_send` | pid*、text*、attachments、message、topics | 把主人的话交给专项的负责人，按主人触发的一轮处理（同上）；`attachments` 挑主人这条消息的哪些附件给负责人（不写全给，`["none"]` 不给）；`topics` 里的已有话题先直接收进这个专项 |
 | `projects_tidy` | scope | 整理一遍专项（只在开了[整理专项](projects.md#整理专项)时列） |
 
-旧会话里的工具名照样能调：`workspaces_list` 当 `repos_list`，`principle_save`、`knowledge_save` 当 `memory_save`，`principle_delete`、`knowledge_update`、`knowledge_drop` 当 `memory_revise`，`principles_list`、`knowledge_search` 当 `memory_search`，参数按旧的写法收（`core/butler_tool_specs.py` 的 `RENAMED_TOOLS`）。这几个旧名不再列给模型。记忆工具在 `app/butler_knowledge.py` 有了自己的处理之前，规矩记成原则、资料和决定记成知识条目（`app/butler_tools.py`）。
+旧会话里的工具名照样能调：`workspaces_list` 当 `repos_list`，`principle_save`、`knowledge_save` 当 `memory_save`，`principle_delete`、`knowledge_update`、`knowledge_drop` 当 `memory_revise`，`principles_list`、`knowledge_search` 当 `memory_search`，参数按旧的写法收（`core/butler_tool_specs.py` 的 `RENAMED_TOOLS`）。这几个旧名不再列给模型。记忆工具在 `app/butler/butler_knowledge.py` 有了自己的处理之前，规矩记成原则、资料和决定记成知识条目（`app/butler/butler_tools.py`）。
 
-`topic_start` 开出的话题和同一个仓库里 30 分钟内还在做的话题标题相近时，回复末尾加“可能重复：T12《…》 也在同一个仓库做相近的事”，只提示，照常开（`app/repo_peers.py` 的 `duplicates`）。
+`topic_start` 开出的话题和同一个仓库里 30 分钟内还在做的话题标题相近时，回复末尾加“可能重复：T12《…》 也在同一个仓库做相近的事”，只提示，照常开（`app/launch/repo_peers.py` 的 `duplicates`）。
 
 开了专项时 `topic_start`、`topic_send` 各多一个可选的 `project`（开专项、把话题转成专项）。开了专项时话题也能把只有管家能办的事交过来（周期任务开着时也包括建、改、停周期任务）：私聊顶层一条“↪ T12 转给管家”，管家在它上面排一轮、按主人在话题里的原话办（[在话题里说开专项](projects.md#在话题里说开专项)）。查询类工具只读记录、不持记录锁；`question_answer` 和卡上点“提交回答”走同一条路。各工具的规则见[实现细节 · 工具的细节](butler-internals.md#工具的细节)。
 
 ### 点名配置的依据
 
-管家和专项负责人开话题（`topic_start`、`project_topic_start`）时填了 `harness`、`model` 或 `effort`，或者用 `topics_switch` 批量换配置，都要写 `basis`：主人这一轮原话里连续的一段，或记下的原则编号（`p1a2b3c`）、这一轮带的记忆短码，也可以是原则或专项记忆里的一段原文。Bridge 在执行前核对（`app/config_basis.py` 的 `check`，比较时不计空格、标点和大小写，短于 3 个字的不算），对不上就拒绝这次调用、说明原因，模型改为不填（用设置里的默认）或问主人。开出来的话题卡在配置那一行末尾写“按「…」”，主人一眼能看出这个配置是照哪句话选的；没填这几项的话题卡和以前一样。
+管家和专项负责人开话题（`topic_start`、`project_topic_start`）时填了 `harness`、`model` 或 `effort`，或者用 `topics_switch` 批量换配置，都要写 `basis`：主人这一轮原话里连续的一段，或记下的原则编号（`p1a2b3c`）、这一轮带的记忆短码，也可以是原则或专项记忆里的一段原文。Bridge 在执行前核对（`app/butler/config_basis.py` 的 `check`，比较时不计空格、标点和大小写，短于 3 个字的不算），对不上就拒绝这次调用、说明原因，模型改为不填（用设置里的默认）或问主人。开出来的话题卡在配置那一行末尾写“按「…」”，主人一眼能看出这个配置是照哪句话选的；没填这几项的话题卡和以前一样。
 
 为什么要这样：主人说“监视进程这类给 Codex”，之后修代码、验收这类话题也被开到 Codex 上。原则只管它说的那一类事，工具说明、管家规则和记忆纠正规则里都写了这一条；Bridge 自己开话题（网页开新话题）用的是设置卡里的配置，不经过这道核对。
 
 ### 按线索找话题
 
-`topics_search`（`app/butler_search.py`）一次 1 到 `MAX_CLUES`（5）条线索（飞书链接、token、路径或关键词），搜主人私聊每个话题每一轮的主人原话、结果、状态行和检查点，按匹配程度排序、按话题分组列出。不读会话原文、不搜群聊、不加锁。匹配和排序的规则见[实现细节 · 按线索找话题的细节](butler-internals.md#按线索找话题的细节)。
+`topics_search`（`app/butler/butler_search.py`）一次 1 到 `MAX_CLUES`（5）条线索（飞书链接、token、路径或关键词），搜主人私聊每个话题每一轮的主人原话、结果、状态行和检查点，按匹配程度排序、按话题分组列出。不读会话原文、不搜群聊、不加锁。匹配和排序的规则见[实现细节 · 按线索找话题的细节](butler-internals.md#按线索找话题的细节)。
 
 ## 开话题、转交、分叉
 
-`app/butler_topics.py`，只在主人私聊里动作，飞书调用都在锁外（规则 1、2）。
+`app/butler/butler_topics.py`，只在主人私聊里动作，飞书调用都在锁外（规则 1、2）。
 
-- **`topic_start`**：工作区只认已登记的名字；Harness、模型、预算逐项取值（`app/butler_model_choice.py`：调用给的 > `topic_defaults` > 这个私聊上次开始任务的配置 > Bridge 默认）。开出来的话题总写明是哪个模型、哪档预算：哪一项都没写明模型时（Antigravity 的 Bridge 默认是空，让 agy 自己挑；Claude Code 目录里的 Default (recommended)），用这个 Harness 在菜单上的第一个具体模型；哪一项都没写明预算、或写的是模型原生默认时，用设置卡换模型时会存的那档（推荐档，没有就不带编排的最高档，`core/menu_choice.py` 的 `plain_budget`），没有档位的模型写“模型自动管理”。第一轮直接提交；运行方式是独立 worktree 时话题里出预填好的启动卡。
+- **`topic_start`**：工作区只认已登记的名字；Harness、模型、预算逐项取值（`app/butler/butler_model_choice.py`：调用给的 > `topic_defaults` > 这个私聊上次开始任务的配置 > Bridge 默认）。开出来的话题总写明是哪个模型、哪档预算：哪一项都没写明模型时（Antigravity 的 Bridge 默认是空，让 agy 自己挑；Claude Code 目录里的 Default (recommended)），用这个 Harness 在菜单上的第一个具体模型；哪一项都没写明预算、或写的是模型原生默认时，用设置卡换模型时会存的那档（推荐档，没有就不带编排的最高档，`core/menu_choice.py` 的 `plain_budget`），没有档位的模型写“模型自动管理”。第一轮直接提交；运行方式是独立 worktree 时话题里出预填好的启动卡。
 - **设备上的工作区**（`别名:路径`，或写成这样的已存工作区）：不开话题（`device_refusal`），多设备开着关着都一样，devices.json 不读、设备不问；回复写“执行设备入口已下线：新话题都从主目录启动…开话题时不写 workspace（要用的仓库写进 repos），开好后话题里用 covey device 访问 <别名>”。设置里的新话题工作区是设备工作区的，不再照它开，话题从主目录开。`workspaces_list` 在设备工作区后面写“不能在这里开话题”和该怎么用。以前开在设备工作区的专项，负责人留在 Bridge 本机，状态包写明新话题从主目录开、用 `covey device`。已经在设备上的旧话题照旧续接。
 - **`topic_send`**：话题有没结束的任务时作为补充交给它，已经停了就作为下一条消息。补充的送达记录带着“没读到时排成什么”（`requeue`：下一轮的 NEXT 说明、标题、来源 `relay`/`lead`，`topic: true`，`next_turn`）：那一轮在读到之前结束、或晚到的“没发出”，就排成这个话题的下一轮，来源不变；话题这时在等主人答题就改为暂存，不开新一轮（`app/steer/steering.py` 的第四条出路，[补充投递](architecture.md#补充投递)）。它的任务正停在一道实时问题上（`job_stage` 为 paused）时什么都不送，回话说这不算回答：主人这句就是答案就用 `question_answer`，负责人用 `project_answer` / `project_escalate`，否则等它答完再转（`waiting_line`）；`project_send` 遇到负责人停在实时问题上也一样。话题在等主人回答问题时，管家或负责人加的话只作为补充暂存，主人回答时一起带上，不当成回答；要替主人答，管家用 `question_answer`（主人说了答案时），负责人用 `project_answer` / `project_escalate`。话题串里出一张“管家转来你 HH:MM 的消息”的灰底卡。
 - **完成标准**（`criteria`，`core/criteria.py`，#22）：`topic_start` 可带 1 到 4 条，存进话题的 topic.json；主人要改时管家用 `topic_send` 的 `criteria` 换掉（空数组去掉）。问答、查询、调研不带。有标准的话题每一轮的消息在检查点文件后面多一段“完成标准”（`criteria.note`），模型在检查点 `criteria` 里逐条写满足 / 没满足 / 没查；答案卡和回带卡只列没标满足的（没写的算没查）。专项负责人的 `project_topic_start` 也能带。
-- **`topic_fork`**：从源话题最近一次结束的任务分叉（`app/forks.py` 的 `create_fork`），复制原生会话。专项的话题（成员或负责人）不能分叉，回话指向 `project_send`：分叉出来的话题不在专项里，负责人看不到。
+- **`topic_fork`**：从源话题最近一次结束的任务分叉（`app/butler/forks.py` 的 `create_fork`），复制原生会话。专项的话题（成员或负责人）不能分叉，回话指向 `project_send`：分叉出来的话题不在专项里，负责人看不到。
 - **同一轮不重复开**（`core/butler_opened.py` 的 `once_a_turn`）：模型调用超时后重调会换一个请求 id。同一轮（同一个 `job_key`）里 `topic_start`、`topic_fork`、`project_send`（负责人的 `project_topic_start` 走 `topic_start`）以同样的标题（`project_send` 是 `pid`）、同样的说明前 500 字和同样的其余参数再调一次，直接回第一次成功的结果并说明没有再开；第一次还在办时回“正在办，等结果”，第一次没成功就照常再做。跨轮不去重。记在 `<state>/main-thread/opened-calls/`，和账本一样 7 天清理。
 - **话题卡**（`cards/topic_card.py`）：“T12 · 标题”加一行灰字配置，没有按钮。
-- **幂等**：每次调用在 `<state>/main-thread/opened/<请求>.json` 记做到哪一步（`core/butler_opened.py`），同一个请求再来返回存下的回答。这个账本 7 天没动会被维护清掉，回带找目标先读话题的 `topic.json` 的 `origin`（`kind` 为 `main`，带 `request`、`job_key`，W2-B 起还记管家这一轮回答的主人消息 `message_id`，`core/topics.py` 的 `topic_origin`、`app/relay_targets.py` 的 `_origin_record`），账本只管不重做；账本清掉后话题照常回带。
+- **幂等**：每次调用在 `<state>/main-thread/opened/<请求>.json` 记做到哪一步（`core/butler_opened.py`），同一个请求再来返回存下的回答。这个账本 7 天没动会被维护清掉，回带找目标先读话题的 `topic.json` 的 `origin`（`kind` 为 `main`，带 `request`、`job_key`，W2-B 起还记管家这一轮回答的主人消息 `message_id`，`core/topics.py` 的 `topic_origin`、`app/butler/relay_targets.py` 的 `_origin_record`），账本只管不重做；账本清掉后话题照常回带。
 
 取值的退路、`origin` 字段、补充被拒的处理见[实现细节 · 开话题、转交、分叉的细节](butler-internals.md#开话题转交分叉的细节)。
 
 ### 交给话题的消息
 
-`app/butler_handoff.py`。交给话题的每一轮（开、下一轮、补充、分叉），模型收到 `handoff_prompt`，卡、历史和串里显示主人原话（`shown`、`thread_line`）。
+`app/butler/butler_handoff.py`。交给话题的每一轮（开、下一轮、补充、分叉），模型收到 `handoff_prompt`，卡、历史和串里显示主人原话（`shown`、`thread_line`）。
 
 - **Bridge 的说明**（`note`，开头 `[Bridge 说明]`）：你在哪个话题；这件事是管家按主人哪条消息交来的；路由已经办完，直接做事；你的回复就是结论。
 - **任务说明**：管家写的 `prompt`/`text`，后跟“管家补充：note”。不用写“别发问题卡”：话题每一轮的执行约定里有[什么时候问](architecture.md#什么时候问)，`topic_start` 的 `prompt` 说明也这样告诉管家；负责人交来的，说明里只点部署、删除、花钱、对外发送、占机器照常问。
@@ -249,13 +249,13 @@ Bridge 进程 ── app/butler_tools.py：pending → claim → 核对 job_key 
 
 #### 一轮几条消息
 
-管家一轮里主人可能发了几条消息：这一轮开头那条、开工前并进请求的、跑着时补充的。按管家模型读到的先后从 1 数（开头那条是 1），`app/butler_handoff.py` 的 `Asked.parts` 一条一项（消息 id、原话、附件；开工前并进的从它们的送达记录取 id）。`topic_start`、`topic_send`、`topic_fork`、`project_send` 填了 `message` 就只交那一条：
+管家一轮里主人可能发了几条消息：这一轮开头那条、开工前并进请求的、跑着时补充的。按管家模型读到的先后从 1 数（开头那条是 1），`app/butler/butler_handoff.py` 的 `Asked.parts` 一条一项（消息 id、原话、附件；开工前并进的从它们的送达记录取 id）。`topic_start`、`topic_send`、`topic_fork`、`project_send` 填了 `message` 就只交那一条：
 
 - 原话只带那一条（卡、历史、模型都是）；`attachments` 不填时只给那一条的附件，填了序号仍按整轮连着数。
 - 新话题挂在那条消息下面（`said_message`：第 2 条起是那条补充自己的 `om_` id，网页发的没有可挂的消息就用顶层小卡），派发卡也挂在它下面。
 - 转交的来源 `relay` 的 `origin.message_id`、话题 `origin.message_id` 记那一条：主人撤回或编辑那条补充时，为它开的话题也收到（`app/steer/source_watch.py` 的 `downstream_of` 对补充也查下游）。
 - 序号超出这一轮的消息数时工具直接拒绝，什么都不开不发。不填 `message` 时和原来一样，交整轮的话和附件，挂在开头那条下面。
-- **负责人交来的**（`project_topic_start`、`project_topic_send`，`app/butler_topics.py` 的 `handed`）：Bridge 的说明、负责人写的任务说明，和负责人点名转的附件。不论负责人这一轮回的是不是你的消息，你对负责人说的原话、补充都不跟着转（负责人一轮常给几个话题派不同的活，或顺手提醒别的话题；`COVEY_TOPIC_FIRST=1` 时你在场那一轮的原话附在任务说明后面，见[派活带原话和分流](projects.md#派活带原话和分流)）；附件只转负责人在 `attachments` 里点名的（序号如 `["图片 1"]`，或 `["all"]`），不点名不转，这一轮有附件却没点名时，工具的回复会提醒负责人还没转、怎么补。卡、历史、串里那一行（“负责人转来消息/补充：”加任务说明和“附件：图片 N 张”，文字，不链回你的消息）显示的都是负责人的任务说明，网页标“负责人说”。负责人开的话题也不挂在你那条消息下面（`place`），那条消息仍归负责人。你在场时负责人派出去的活，结论照旧回到你那条消息下（[主人在等的结果](projects.md#主人在等的结果)）。
+- **负责人交来的**（`project_topic_start`、`project_topic_send`，`app/butler/butler_topics.py` 的 `handed`）：Bridge 的说明、负责人写的任务说明，和负责人点名转的附件。不论负责人这一轮回的是不是你的消息，你对负责人说的原话、补充都不跟着转（负责人一轮常给几个话题派不同的活，或顺手提醒别的话题；`COVEY_TOPIC_FIRST=1` 时你在场那一轮的原话附在任务说明后面，见[派活带原话和分流](projects.md#派活带原话和分流)）；附件只转负责人在 `attachments` 里点名的（序号如 `["图片 1"]`，或 `["all"]`），不点名不转，这一轮有附件却没点名时，工具的回复会提醒负责人还没转、怎么补。卡、历史、串里那一行（“负责人转来消息/补充：”加任务说明和“附件：图片 N 张”，文字，不链回你的消息）显示的都是负责人的任务说明，网页标“负责人说”。负责人开的话题也不挂在你那条消息下面（`place`），那条消息仍归负责人。你在场时负责人派出去的活，结论照旧回到你那条消息下（[主人在等的结果](projects.md#主人在等的结果)）。
 
 ## 话题
 
@@ -263,24 +263,24 @@ Bridge 进程 ── app/butler_tools.py：pending → claim → 核对 job_key 
 
 - **开**：管家开着、查得到提问、提问的别名还指向管家时（`core/topics.py` 的 `claim_area_root`），以这条提问为根：先把别名改给新话题（`move_topic_message`），再建上下文，不发话题卡。`opened/` 记 `area_root`、`area_taken`。
 - **一条提问只挂一个串**：同一条提问的第二个话题、查不到提问时，提问的串里已挂着同一轮转交的[派发卡](#派发卡)时，根是顶层新发的话题卡；分叉挂不上时把源话题合并转发到私聊当根。第二个话题的“你问”仍写那条提问，链接打开它自己的串。
-- **引用直达**：引用专项负责人的回答，交给负责人（`app/butler.py` 的 `app_for`；负责人算管家一家，`core/butler.py` 的 `is_lead`）。管家这一轮的卡只交给了一个话题时，卡的别名记上 `routes_to`。回带的结论、问题卡副本也记成话题的消息并带 `routes_to`。引用它们就是对那个话题说话（`context_for_topic` 先看 `routes_to`），不经管家。没有管家（`COVEY_BUTLER=0`）时串里不看 `routes_to`。这样说的话下面没有卡，表情跟着那个话题的这一轮走（[架构 · 引用卡片接着说的表情](architecture.md#引用卡片接着说的表情)）。
+- **引用直达**：引用专项负责人的回答，交给负责人（`app/butler/butler.py` 的 `app_for`；负责人算管家一家，`core/butler.py` 的 `is_lead`）。管家这一轮的卡只交给了一个话题时，卡的别名记上 `routes_to`。回带的结论、问题卡副本也记成话题的消息并带 `routes_to`。引用它们就是对那个话题说话（`context_for_topic` 先看 `routes_to`），不经管家。没有管家（`COVEY_BUTLER=0`）时串里不看 `routes_to`。这样说的话下面没有卡，表情跟着那个话题的这一轮走（[架构 · 引用卡片接着说的表情](architecture.md#引用卡片接着说的表情)）。
 
 ## 结论回到顶层
 
-管家开的或转过去的那一轮结束时，Bridge 在聊天区发一条新消息，第一行头像行写谁在说（话题的 T 号头像、标题和状态，后面灰字写它对你哪句话做了什么），整行可点、进话题串里这一轮的卡；下面一行灰字收着你那句话（回答问题的一轮是问题和你的回答），点开看全文。再下面直接是回答全文，没有结论带、不折叠。只在管家开着时；不调模型。回带的是管家开的、转过去的轮次和它们的自动重试，以及话题里回答问题后接着跑的、主人在串里开的一轮；网页上开的话题和管家直接开工的一样在聊天区有话题卡，它的每一轮也这样回带，问题也有顶层副本（`app/relay_targets.py` 的 `web_root`）；管家没碰过的其他话题不回带。专项的话题只回带负责人在你在场的一轮里交出去的那一轮，和你在聊天区引用它的卡追问的那一轮（[主人在等的结果](projects.md#主人在等的结果)）。
+管家开的或转过去的那一轮结束时，Bridge 在聊天区发一条新消息，第一行头像行写谁在说（话题的 T 号头像、标题和状态，后面灰字写它对你哪句话做了什么），整行可点、进话题串里这一轮的卡；下面一行灰字收着你那句话（回答问题的一轮是问题和你的回答），点开看全文。再下面直接是回答全文，没有结论带、不折叠。只在管家开着时；不调模型。回带的是管家开的、转过去的轮次和它们的自动重试，以及话题里回答问题后接着跑的、主人在串里开的一轮；网页上开的话题和管家直接开工的一样在聊天区有话题卡，它的每一轮也这样回带，问题也有顶层副本（`app/butler/relay_targets.py` 的 `web_root`）；管家没碰过的其他话题不回带。专项的话题只回带负责人在你在场的一轮里交出去的那一轮，和你在聊天区引用它的卡追问的那一轮（[主人在等的结果](projects.md#主人在等的结果)）。
 
 | 结果 | 回带 |
 | --- | --- |
 | 完成，回答已送达 | 结论卡（`cards/relay_card.py`）：头像行是 T 号头像、标题和状态（整行进话题），下面一行收着你那句话，再是回答全文（开头只写“结论”的小标题不显示），后面跟这一轮较长的进展说明；要你看的提醒露在外面、不折（提交号对不上、没满足的完成标准），产物、改动、验收说明收进一个折叠（标题列出里面有什么），再是两行小字“输入”“输出”（内容和答案卡一样，末尾不接链接），改了代码的一轮再加一行“改动 提交号 ｜ 第 N 代 ｜ 已自检”，下面一行小按钮「换配置」（点了换配置卡就开在聊天区，在下面，确认后回复那张卡就按新配置接着做）；最后一行灰字“回复这张卡，就是接着跟 T12 说” |
 | 等你回答 | 问题卡顶层副本，上方的输出同样跟着较长的进展说明；放不了时发带“要你定：”的回带卡 |
-| 失败或停止，没排上自动重试 | 停住卡：头像行下面粗体一行原因、灰字一行下一步，没有结论带（`core/failure.py`，和任务卡、恢复卡、网页同一句话，不写记录的状态行），下面是任务卡的“检查并继续”（限流叫“现在重试”）和“看原因”（超时等是“拆小再试”），限流、额度用完、安全拒绝这类还有“换个模型”：换配置卡直接开在聊天区（预选一个现在能用的别的 Harness，没有就是原来的，你点“确认更换”才换），换好后这张卡改成一行“↪ 已换配置：…；回复这张卡说一句，就按新配置接着做”；点了别的按钮这张卡原地改成一行“↪ 已接着做 · 任务 #12”或没做的原因，再点、话题后来有了新的一轮、换过配置都不会再开一轮（`app/relay_stops.py`）。主人自己点的停止不发 |
+| 失败或停止，没排上自动重试 | 停住卡：头像行下面粗体一行原因、灰字一行下一步，没有结论带（`core/failure.py`，和任务卡、恢复卡、网页同一句话，不写记录的状态行），下面是任务卡的“检查并继续”（限流叫“现在重试”）和“看原因”（超时等是“拆小再试”），限流、额度用完、安全拒绝这类还有“换个模型”：换配置卡直接开在聊天区（预选一个现在能用的别的 Harness，没有就是原来的，你点“确认更换”才换），换好后这张卡改成一行“↪ 已换配置：…；回复这张卡说一句，就按新配置接着做”；点了别的按钮这张卡原地改成一行“↪ 已接着做 · 任务 #12”或没做的原因，再点、话题后来有了新的一轮、换过配置都不会再开一轮（`app/butler/relay_stops.py`）。主人自己点的停止不发 |
 | 没送达、排上了自动重试 | 不回带 |
 
-- **较长的进展说明跟着回带**：一轮里写完一段话再调工具，这段话进了任务卡的「执行过程」（进展说明）。长任务边等边写的阶段汇报（“基线组已经补跑起来了……”“初步结果：……”）就是这样，只看最后的回答会漏掉。不少于 300 字的进展说明（`core/trace.py` 的 `stage_notes`、`STAGE_NOTE_CHARS`）按写的顺序、各带时间，放在回答后面一个默认收起的折叠里，标题是“这一轮中途的汇报 · 约 N 字”，点标题展开、再点标题收起；回带卡上展开后点正文任意处也能收起，不用回到顶上找标题（`cards/review.py` 的 `stages_fold`，`app/fold_close.py`：Bridge 记下发出的卡，点击后把卡改写成收起的样子，换一个新的折叠 ID，要一两秒；记录 7 天没动就清掉，之后只能点标题收起）。问题副本上只能点标题收起。回答长到分几张卡发时，汇报不跟着正文切：放得进一张卡就折叠在最后一张、产物前面（最后一张放不下就折叠在后面那张产物与详情小卡的最上面）；一张卡放不下就在正文那几张后面另发几张，每张一个默认收起的折叠，和正文一起编号，产物在最后一张下面（`cards/relay_card.py` 的 `stages_of`、`stage_drawer`，`cards/pages.py` 的 `paged_after`）。问题副本前的长输出同样处理，只能点标题收起。短的过程话不带。负责人转给你的、一轮结束时提的问题，副本也带（`app/triage.py` 的 `show`，从任务的过程记录读）。一轮中途提的实时问题，副本本来就带这一轮到提问为止的全部进展说明。
-- **只发一次**（`app/relay_send.py` 的 `send_once`）：锁内写意图、锁外发，没确认记 `uncertain`，从不重发（规则 1）。
+- **较长的进展说明跟着回带**：一轮里写完一段话再调工具，这段话进了任务卡的「执行过程」（进展说明）。长任务边等边写的阶段汇报（“基线组已经补跑起来了……”“初步结果：……”）就是这样，只看最后的回答会漏掉。不少于 300 字的进展说明（`core/trace.py` 的 `stage_notes`、`STAGE_NOTE_CHARS`）按写的顺序、各带时间，放在回答后面一个默认收起的折叠里，标题是“这一轮中途的汇报 · 约 N 字”，点标题展开、再点标题收起；回带卡上展开后点正文任意处也能收起，不用回到顶上找标题（`cards/review.py` 的 `stages_fold`，`app/fold_close.py`：Bridge 记下发出的卡，点击后把卡改写成收起的样子，换一个新的折叠 ID，要一两秒；记录 7 天没动就清掉，之后只能点标题收起）。问题副本上只能点标题收起。回答长到分几张卡发时，汇报不跟着正文切：放得进一张卡就折叠在最后一张、产物前面（最后一张放不下就折叠在后面那张产物与详情小卡的最上面）；一张卡放不下就在正文那几张后面另发几张，每张一个默认收起的折叠，和正文一起编号，产物在最后一张下面（`cards/relay_card.py` 的 `stages_of`、`stage_drawer`，`cards/pages.py` 的 `paged_after`）。问题副本前的长输出同样处理，只能点标题收起。短的过程话不带。负责人转给你的、一轮结束时提的问题，副本也带（`app/project/triage.py` 的 `show`，从任务的过程记录读）。一轮中途提的实时问题，副本本来就带这一轮到提问为止的全部进展说明。
+- **只发一次**（`app/butler/relay_send.py` 的 `send_once`）：锁内写意图、锁外发，没确认记 `uncertain`，从不重发（规则 1）。
 - 回带消息是话题的消息，看过它就算看过话题。
 - **连着做完的合成一条**（`send_merged`，`COVEY_RELAY_MERGE_SECONDS`，默认 20 秒，0 关）：“完成”的回带发出时聊天里还有别的会回带结论的话题的任务在跑或排队（专项的话题、负责人叫醒的轮、咨询通道、管家自己的轮不回带，不算；`others_at_work`）、或者已有回带在等，就先记 `pending`（`main-thread/relays/waiting.json` 按聊天列着）等这么多秒，再把这期间等着的一起发：只有自己的照常是结论卡，两条以上发一张「N 个话题做完了」卡（`cards/relay_card.py` 的 `merged_card`：有头像行，每个话题一块，T 号、标题、回答第一句和“产物 N 个”，整块点开那个话题；最后一行灰字“回复这张卡是跟管家说；要接着跟某个话题说，点那一行进话题”）。哪条记录都只从 `pending` 被取走一次（锁内改成 `submitting`），仍然只发一次；合成的那条算顶层的消息，引用它交给管家。没有别的任务在做时照旧马上发。等了窗口才发的结论卡，卡上的产物是一个窗口之前画的，这期间上传往往已经结束、上传结束时的刷新找不到这张卡，所以窗口到点时先按上传现状重画卡上的产物再发（`with_files`），发出后再按上传状态刷一次（`send_merged` 的 `refresh`）；刚发出就改卡，飞书可能以“改得太频繁”拒绝（230429），被这样拒绝的改卡等几秒再试（`app/answer_cards.py` 的 `patched`）。以前这类卡会一直停在“上传中”。记了 `pending` 超过两个窗口还没发出的（等它的窗口线程随任务进程没了），由 Bridge 的 outbox 循环每 5 秒查一次，到点照上面的办法发出，仍只发一次（`flush_stale`）。“等你”和“停住了”从不等、不合并；带提醒的“完成”（提交号对不上、完成标准没满足，`cards/answer_card.py` 的 `alerts`）也不等，照常一张结论卡，提醒不会被合并卡吞掉，回复它也照常交给那个话题。
-- **任务进程没回带的，Bridge 补一次**（`app/butler_relay.py` 的 `settle_missing`，同样走 `send_once`，和任务进程自己的回带撞上也只发一次，从不合并）：任务进程半路没了、轮次标成中断且没有自动续跑、没有排上的检查并继续、没有还开着的问题卡、也没有等外发箱重投的结果（`app/task_controls.py` 的 `left_stopped`），任务进程结束时或 Bridge 启动时补一张“停住了”；首发失败的结果后来重投送到话题，补“完成”（正文就是重投的那份）或“等你”（问题已有顶层副本的不补）；外发箱放弃重投（转 `paused`，且确定没发出去）补“停住了 · 结果没送到话题”。没送到话题之前不提前回“停住了”：一个任务只有一条回带记录，先回了会挡住之后的“完成”。任务进程等合并时退出、留下的 `pending`，由 Bridge 在它退出后接手发出（`app/relay_send.py` 的 `take_left`，单独一条发成一行的「做完了」卡）。
+- **任务进程没回带的，Bridge 补一次**（`app/butler/butler_relay.py` 的 `settle_missing`，同样走 `send_once`，和任务进程自己的回带撞上也只发一次，从不合并）：任务进程半路没了、轮次标成中断且没有自动续跑、没有排上的检查并继续、没有还开着的问题卡、也没有等外发箱重投的结果（`app/task_controls.py` 的 `left_stopped`），任务进程结束时或 Bridge 启动时补一张“停住了”；首发失败的结果后来重投送到话题，补“完成”（正文就是重投的那份）或“等你”（问题已有顶层副本的不补）；外发箱放弃重投（转 `paused`，且确定没发出去）补“停住了 · 结果没送到话题”。没送到话题之前不提前回“停住了”：一个任务只有一条回带记录，先回了会挡住之后的“完成”。任务进程等合并时退出、留下的 `pending`，由 Bridge 在它退出后接手发出（`app/butler/relay_send.py` 的 `take_left`，单独一条发成一行的「做完了」卡）。
 
 记录文件、产物更新和维护见[实现细节 · 结论回到顶层的细节](butler-internals.md#结论回到顶层的细节)。
 
@@ -331,7 +331,7 @@ Bridge 记一份主人的长期原则，所有 Harness 的话题和管家都带�
 - **每轮怎么带**（`app/memory/memory_turn.py`）：规矩放在系统规则里，话题内不变（能命中缓存），按范围有上限（全局 15 条或 1,200 字、专项 10 条或 1,000 字、话题 5 条或 400 字），名额先给你定的、再给新写的，超出的（最旧的非你定的）只列标题，一条不丢；只列标题那一行太长时只截负责人记的（截掉的写“另有 N 条负责人记的”），你定的永远至少列标题（`titles_of`）；带的那些仍按写入的顺序排，规矩一段不跟着变（`pick_rules`）。块头写着“专项、话题的规矩和全局的冲突时，听范围小的”。全局的只在主人自己的一轮带，负责人记的标“负责人记的”。你定的规矩记下时这个范围已经满了，答案卡那一行写“这个专项放不下了，只带标题”。在办的决定、和这一轮相关的资料前 5 条、相关但没带全文的标题放在消息末尾，每轮按话题标题、话题要点、用到的仓库和主人这一轮的话现查（`core/memory_search.py`）；资料和“相关但没带的”只从本话题、本专项、全局里找，别的专项、别的话题的连标题都不列（主人自己的一轮也一样；要跨专项找经验，主人的一轮用查记忆命令，`in_reach`）。不是主人自己的一轮（群里别人、协作者）连全局也不带（`core/memory_search.py` 的 `_allowed`）。负责人话题的规矩块只带全局，消息末尾也不带它专项的东西：专项的规矩、决定、资料都在它的状态包里（[专项记忆与资料库](projects.md#专项记忆与资料库)），不重复带。代答话题什么都不带。
 - **全局分两段**：全局的规矩是“每一轮都带”，放跨一切场景的个人习惯；全局的资料是“相关时才带”，放带场景、带对象的交代（某类事怎么做、对谁）。管家和负责人的每一轮（你自己的那一轮）在全局规矩后面再带全局资料全文（单独的名额：10 条或 1,000 字，超出的只列标题；不占全局规矩的 15 条、1,200 字），它们派活时从这里挑（见[派活时挑带](#派活时挑带)）。普通话题、专项的话题的系统规则里没有这一段，只在每轮消息末尾带检索命中的和派活时挑给它的；群成员的一轮全局两段都不带。规矩和资料之间切换就是改条目的类别，短码不变。
 - **决定的在办期**：本话题自己的决定一直带（600 字以内），直到话题结束或同一道题有了新回答；负责人问的（提问话题是负责人话题），14 天内、负责人话题此后没有交付提交，并且是 48 小时内定的或负责人话题 48 小时内有过一轮，才带给成员话题；同专项别的成员话题问的不带全文，这一轮的话、标题或要点检索到它时只在“相关但没带的”里列标题，要看全文用 `show <短码>`。
-- **问题卡的回答只记真回答**（`app/project_context.py` 的 `real`，只按规则、不调模型）：点了选项的记；话题里直接打字回的，只有和某个选项原文一样（不算“（推荐）”、空格和标点）才记；自由文字题和卡上自己写的，以问号或“吗、么、呢”结尾、或以“等等、先别”开头的不记。漏网的在网页搜到后作废。
+- **问题卡的回答只记真回答**（`app/project/project_context.py` 的 `real`，只按规则、不调模型）：点了选项的记；话题里直接打字回的，只有和某个选项原文一样（不算“（推荐）”、空格和标点）才记；自由文字题和卡上自己写的，以问号或“吗、么、呢”结尾、或以“等等、先别”开头的不记。漏网的在网页搜到后作废。
 - **查**：`covey memory search "<一句话>"`、`show <短码>`、`list`（`bin/covey_memory.py`，话题里也能用）；管家用 `memory_search`。查不到的不算命中：没有足够的共同词、分数低于阈值的都不返回。代答话题从 `--topic` 那个话题自己的记录读；`show` 不带 `--owner` 时和 `search` 一样只看得到本话题、本专项的。**已知限制**：`--owner` 仍是命令行上写的，只靠规则约束在主人自己的一轮里带；要 Bridge 发凭据证明是主人的一轮是新概念，这一版不做。
 - **写**（`core/memory_gate.py` 的 `write`，主人的话只走这一个口：检查点、记忆自己长、管家的 `memory_save`）：带“今天、刚才、目前”这类时间指代或“现网第 N 代”这类现状的，拒绝或改写后再记；“这个、那类”只打标。引的原话要在主人这一轮里核对得到（`app/memory/memory_proof.py`），核不到的不算“你说的”。范围三档：只对这件事记话题；这个专项记专项，当场生效；处处的规矩先在说的地方生效，同时进**待审核**问要不要管全局，采纳就挪到全局。学到的规矩涉及部署、删除、花钱、对外发送、占机器（`core/ask_kinds.py` 同一份词表）或闸词的，进待审核，采纳前不生效、不能放行这几类事。主人说的和某条负责人记的正文相同，就地确认那一条（算你定的）。“记一下”的资料答案卡写“（相关时才带）”。**待审核**只有两种：推断要管全局的（先在说的地方生效；「采纳」挪到全局、不另建一条，「不要」留在原处）和涉及要你点头的（采纳前不生效；「采纳」后生效、算你定的，「不要」不记）。「不要」都是不照这条建议做、保持原样。答案卡上这两种行当场能点「采纳」（和设置卡「记忆」同一种按钮），网页的「记忆」和设置卡「记忆」也能处理；答案卡点「不对」撤掉这条规矩，同时关掉它的待审核；采纳过的再点「不对」作废它；一条规矩被删、被收起，问它的待审核跟着关。14 天没处理关成过期；旧版留下的负责人规矩、晚间候选、导入、整理、同类题第三次这几种按过期算、不再出现。记忆自己长的每周一次另放两种：你反复说的（类型 `learn` 带 `repeat`，「采纳」记成你定的规矩）和收起建议（类型 `archive`，「采纳」收起那几条、记录里能放回），见[每周一次](#记忆自己长)。负责人记的规矩当场在它的专项里生效、标“负责人记的”，不排队等主人审，也不能单独当部署、删除、花钱、对外发送、占机器的依据；它经同一道写入闸门（进度、分工、排期这类会变的现状拒收，回执让它写进项目简报），负责人记的规矩占满专项名额（10 条 / 1,000 字）时拒写、让它先合并或改成资料，记下的那一轮它的卡上多一行“负责人记下了：… · 管这个专项”带「不对」。`project_style` 的风格行不算规矩。改、替代、收起你定的规矩，管家和负责人一样要有你这一轮的原话。
 - **本机环境不进全局记忆**（`core/memory_gate.py` 的 `local_env`，A5）：要记成全局的一条，字里是本机路径、`~/`、环境变量、端口、东西放在哪个目录这类本机环境说明的，不记进记忆，放进待审核当“AGENTS.md 建议”（`type: env`），在网页的工作空间里看过预览后追加进主目录 AGENTS.md 的「自己的约定」，或者点「改记进记忆」照记；专项、话题的不拦，说的是要主人点头的事、又写明可以不问的（放行授权）带着路径也照旧进记忆。记忆自己长的提示词让小模型把这类标成 `env`，管家的 `memory_save` 碰到时告诉主人“这条更像本机环境说明，放进了工作空间的 AGENTS.md 建议”，整理记忆每天把已在全局资料里的这类提成建议（带原条目，采纳后原条目作废）。细节见 [web.md 数据约定 v53](web.md#数据约定-v53记忆分流与-agentsmd-建议)。
@@ -339,7 +339,7 @@ Bridge 记一份主人的长期原则，所有 Harness 的话题和管家都带�
 - **用到才留**（`core/memory_usage.py`）：只有三种算用过：检查点 `memory_used` 里写了它、`covey memory show` 看过、问前查重拿它答过；整条带上、只列标题、主人确认都不算。最近一次用过的时间记在 `memory/usage.json` 的 `last`（旧版带上时也记过，30 天内自然过期）。
 - **整理记忆**（`app/memory/memory_tidy.py`，开着记忆就每天跑一次，只按规则、不调模型；它的线程跑完当天的整理后顺带看一眼记忆自己长的[每周一次](#记忆自己长)到没到，模型那部分是记忆自己长的）：每个在做的专项（每天最多 4 个，条数多的先）只理资料和决定（`decisions.jsonl` 里的也读）：30 天没用过的、问的事已经办完的（比如对某一次部署的同意）、说的是别的专项的（比如在这个专项的话题里迁移、核对别的专项的记忆时答的题）收起，不再每轮带。**规矩一条不收**，你定的、负责人记的（包括旧版负责人写的限制）都一样。只收起不删除，晚间汇总有“收起 N 条”一行带「撤销」，开了早晚汇总才看得到。顺带维护[常用路径](configuration.md#主目录与常用路径)：观测账本里 2 个以上话题用过或写过的、登记了却没写用途而说明文件写了一句的、目录不在或 60 天没话题用的，各至多 5 条放进待审核（类型 `path`），你「采纳」才改常用路径，「不要」的路径建议以后不再提；设备上的条目不看。建议里的用途先用话题读过那个仓库后在检查点按固定格式交的一句（`repo_purposes`，见[常用路径](configuration.md#主目录与常用路径)），没有才取说明文件说它是什么的第一整句（`core/path_probe.py` 的 `describe`：README 开头或「简介」一类小节的第一段，手工折行的拼成一句，不取安装、测试、部署这类小节；一句超过 120 字在分号处收住，至多 200 字，再长才在逗号处截断加“…”）；还没处理的「补用途」「记进来」建议再被提出时，用途换成现在的那句（`core/path_memory.py` 的 `refresh`；你改过用途的不动）。
 - **写给主人的话不露短码**：短码、目标检查表和动作的编号、内部的消息和问题 id 只给工具参数和检查点用，规则（`app/prompts.py` 的 `CODES_RULE`，每个话题、负责人和管家都带）让模型直接说那条规矩或决定的内容；记忆工具的回执也只写标题（短码在回执的 `data` 里）。长会话里漏出来的由展示层改写（`core/memory_words.py`）：只在主人私聊里的任务卡、答案卡、回带卡、负责人汇报、问题卡（题面、背景、选项说明、负责人附言；选项原文和 id 不动，提交照旧对得上）、专项卡和网页工作台（回复、问题、专项进展）上，把记忆里真有的短码换成标题：括号里只用来指一下的（“（按 DX9EA）”）连括号去掉，正文里靠它说事的（“R9DA6 维持不拆”）换成「标题」（决定写它的回答），开着网页时全局、专项在用的规矩和资料链到网页「记忆」里那一条，决定不链。代码块、行内代码（只放短码的除外）、链接、网址、路径、提交号里的不动，记忆里没有的五位大写串不动。代答话题和群里一律不改，免得把主人记忆的标题露给别人。任务记录、保存的回复和结果文件照旧是模型原话；已知限制：生成中的任务卡、卡片标题行和超长回复作为文件发出时不改写。
-- **管家的工具**：`memory_save`、`memory_revise`、`memory_search`（`app/butler_knowledge.py`）。旧会话里的 `principle_*`、`knowledge_*` 照样转到这三个，但不再列给模型。
+- **管家的工具**：`memory_save`、`memory_revise`、`memory_search`（`app/butler/butler_knowledge.py`）。旧会话里的 `principle_*`、`knowledge_*` 照样转到这三个，但不再列给模型。
 - **在哪看、在哪改**：网页设置里的「记忆」（`app/web_memory.py`，[数据约定 v45](web.md#数据约定-v45记忆一页式)）的规矩与资料一段是一页：有待审核时页顶一条，下面按全局、各专项、话题分组，组里你定的在前，负责人记的、资料、已收起折叠，页底“记录”；问题卡的回答不在这页列，搜索能搜到（“上次你答过：…”），点开能作废。飞书设置卡「记忆」只剩一行计数、待审核的「采纳」「不要」和打开网页的链接（`app/memory/memory_panel.py`）；答案卡“记下了”一行带「不对」和「改」（打开那一条），等你采纳的那一行多一个「采纳」。
 
 字数上限、出处规则和纠正的核对见[实现细节 · 记忆的细节](butler-internals.md#记忆的细节)。
@@ -381,26 +381,26 @@ Harness 自己的记忆在代答话题里不读不写，开没开这个开关都
 
 管家的 Harness 和开新话题一样在设置卡上选（「模型」页“管家”一段的第一行），供应商、模型、思考预算跟着它走；换了 Harness，模型换成它列出的第一个，思考预算保留原来那一档（新模型没有这一档时换成它的次高档，没有次高档时换成不带编排的最高一档）。
 
-- **什么时候生效**：管家手上没有在跑的一轮时（`app/butler.py` 的 `write_topic`，和换工作区一样）：`topic.json` 的 `harness_id` 换成新的，`binding_revision` 加一，新 Harness 的会话指针清掉（以前在它上面的会话落后于之后的对话）。有一轮在跑时新消息照旧进旧 Harness 的这一轮。新会话的第一轮带最近的对话（和换工作区一样），不做交接摘要。多路并行的各路也跟着换，各自等空闲。
+- **什么时候生效**：管家手上没有在跑的一轮时（`app/butler/butler.py` 的 `write_topic`，和换工作区一样）：`topic.json` 的 `harness_id` 换成新的，`binding_revision` 加一，新 Harness 的会话指针清掉（以前在它上面的会话落后于之后的对话）。有一轮在跑时新消息照旧进旧 Harness 的这一轮。新会话的第一轮带最近的对话（和换工作区一样），不做交接摘要。多路并行的各路也跟着换，各自等空闲。
 - **工具**：MCP 服务还是 `bin/covey_butler_mcp.py`，`mcp_config` 由各后端自己接：Claude Code 是 `--mcp-config`，Codex 是线程配置的 `mcp_servers.bridge.*`，Antigravity 是这一轮私有主目录里的 `mcp_config.json`（[harnesses.md](harnesses.md#antigravity)）。规则和快照在每轮消息的正文里，和 Harness 无关。工具名 Claude Code、Codex 里是 `mcp__bridge__<工具名>`，Antigravity 里是 `mcp_bridge_<工具名>`，规则里两种都写。
 - **压缩和快照**：Claude Code 和 Antigravity 由 Bridge 压缩（capability `compaction`；Antigravity 用 agy 自己的 `/compact`，见 [harnesses.md](harnesses.md#antigravity)）。Codex 自己压缩，Bridge 看不到，所以每一轮都给完整快照，不只给变了的行。
-- **专项负责人**：和管家用同一套 Harness、模型和预算（设置卡和网页设置页「模型」里的“管家和负责人”一段，[专项 · 负责人用哪个 Harness](projects.md#负责人用哪个-harness)）：新建时照管家的，管家开专项时你点名了的用点名的（`app/lead_harness.py` 的 `binding`；管家还没在这个私聊跑过一轮时，照它现在会用的，`app/butler_harness.py` 的 `unwritten_topic`）；之后管家的配置一改，已有的负责人也跟着换（`follow`），专项卡上「换配置」单独换过的，留到下次改这一段再跟上。负责人在哪个 Harness 上都只读（[专项 · 负责人只读](projects.md#负责人只读)）。
+- **专项负责人**：和管家用同一套 Harness、模型和预算（设置卡和网页设置页「模型」里的“管家和负责人”一段，[专项 · 负责人用哪个 Harness](projects.md#负责人用哪个-harness)）：新建时照管家的，管家开专项时你点名了的用点名的（`app/project/lead_harness.py` 的 `binding`；管家还没在这个私聊跑过一轮时，照它现在会用的，`app/butler_harness.py` 的 `unwritten_topic`）；之后管家的配置一改，已有的负责人也跟着换（`follow`），专项卡上「换配置」单独换过的，留到下次改这一段再跟上。负责人在哪个 Harness 上都只读（[专项 · 负责人只读](projects.md#负责人只读)）。
 - **后台活跟着管家换**：同时做几件事的分流、整理专项、记忆自己长都经[辅助模型](configuration.md#辅助模型)（`app/assist.py`）：默认“自动（跟随管家）”，管家换到 Codex，它们也跟到 Codex（连同模型、思考预算和供应商，几样后台活用同一套）；设置卡「模型」的「辅助模型」一节可以点名某一个 Harness 再选模型和思考预算（只用它，用不了就说明原因、不换别家）或选“不用模型”。管家关着时这一项照样在、照样生效。子 Agent 一项只对 Claude Code 生效。
 - **新装没有 Claude Code 时**：`./install` 第 3 步 Claude Code 没调通、Codex 或 Antigravity 调通了时，在服务第一次启动前把 `harness` 写成调通的第一个（先 Codex 后 Antigravity；`core/butler_settings.py` 的 `preset_harness`，只写这一项）；专项、整理专项照常开。之后装好 Claude Code 也不自动换回，在这一段换；见[安装 · 没有 Claude Code 时](install.md#没有-claude-code-时)。
 - **回退旧版本**：旧版本不读 `harness`，管家回到 Claude Code，但模型还是新 Harness 的模型 id；回退前先在设置卡上把 Harness 换回 Claude Code。
 
 ### 设置卡
 
-管家的设置是设置卡（`app/settings_hub.py`，菜单键 `bridge_settings`）的第一个标签「模型」，标签行见 `cards/settings_hub.py` 的 `LABELS`：配置 · 仓库（· 记忆）（· 设备）· 诊断（下半是“能做什么”）。菜单打开时停在配置；管家的工具 `settings_panel` 和菜单键 `main_thread_settings` 打开时展开管家一段。画卡和点击在 `app/butler_panel.py`、`cards/butler_panel.py`。代答的模型仍在菜单里单独的代答卡上。
+管家的设置是设置卡（`app/settings_hub.py`，菜单键 `bridge_settings`）的第一个标签「模型」，标签行见 `cards/settings_hub.py` 的 `LABELS`：配置 · 仓库（· 记忆）（· 设备）· 诊断（下半是“能做什么”）。菜单打开时停在配置；管家的工具 `settings_panel` 和菜单键 `main_thread_settings` 打开时展开管家一段。画卡和点击在 `app/butler/butler_panel.py`、`cards/butler_panel.py`。代答的模型仍在菜单里单独的代答卡上。
 
 | 页 | 内容 |
 | --- | --- |
-| 配置 | 一段一处，一次只展开一段（`SECTIONS`，卡片的 `view.open`；CardKit 一张卡约 200 个元素，放不下所有段的选项），其余段是标题、“展开”和一行灰字写着现在的值（`summary`）；点哪一行就展开哪一段（`PART_OF`）。展开的段里没人改的几项（`FOLDED`，供应商、负责人的模型等几项）收在段末一条默认收起的“更多：…”折叠里（`more_fold`），点了其中一项重画时它还开着（`view.more`，`MORE_KINDS`）。**新话题**（默认展开）：所有新话题的预选，启动卡 `app/preselection.py` 和管家开的话题都照它，第一行 Harness、供应商、模型、思考预算，第二行工作区、运行方式（`lines`：模型四项一行、其余一行；一行里各项是并排的小格，标签和当前值同一行，窄屏自动换行，各自点开选项，见 [cards.md](cards.md#设置卡配置页的格子版式)）。**管家**（部署不允许时没有）：第一行 Harness（能跑管家的才列）、供应商、模型、思考预算，第二行工作区、压缩阈值（Bridge 会压缩的 Harness 才有，即 Claude Code、Antigravity）。专项开着时这一段叫**管家和负责人**（`section_title`）：负责人和管家用同一套，段末一行写明（`ROLES_NOTE`）；管家没开、专项开着时这一段叫**负责人**。以前单独的“专项负责人”一段已下线（[已下线的功能](legacy.md)）。“更多”里 Claude Code 子 Agent：轻量（Sonnet，搜索用 Haiku）/ 跟主模型（用 Claude Code 的话题、管家，开了专项时还有负责人，下一轮起照它） |
+| 配置 | 一段一处，一次只展开一段（`SECTIONS`，卡片的 `view.open`；CardKit 一张卡约 200 个元素，放不下所有段的选项），其余段是标题、“展开”和一行灰字写着现在的值（`summary`）；点哪一行就展开哪一段（`PART_OF`）。展开的段里没人改的几项（`FOLDED`，供应商、负责人的模型等几项）收在段末一条默认收起的“更多：…”折叠里（`more_fold`），点了其中一项重画时它还开着（`view.more`，`MORE_KINDS`）。**新话题**（默认展开）：所有新话题的预选，启动卡 `app/launch/preselection.py` 和管家开的话题都照它，第一行 Harness、供应商、模型、思考预算，第二行工作区、运行方式（`lines`：模型四项一行、其余一行；一行里各项是并排的小格，标签和当前值同一行，窄屏自动换行，各自点开选项，见 [cards.md](cards.md#设置卡配置页的格子版式)）。**管家**（部署不允许时没有）：第一行 Harness（能跑管家的才列）、供应商、模型、思考预算，第二行工作区、压缩阈值（Bridge 会压缩的 Harness 才有，即 Claude Code、Antigravity）。专项开着时这一段叫**管家和负责人**（`section_title`）：负责人和管家用同一套，段末一行写明（`ROLES_NOTE`）；管家没开、专项开着时这一段叫**负责人**。以前单独的“专项负责人”一段已下线（[已下线的功能](legacy.md)）。“更多”里 Claude Code 子 Agent：轻量（Sonnet，搜索用 Haiku）/ 跟主模型（用 Claude Code 的话题、管家，开了专项时还有负责人，下一轮起照它） |
 | 工作区 | 工作区列表；每行一行灰字写用途，“改用途”换成输入框，“保存用途”存 |
 | 记忆（`COVEY_MEMORY` 开着） | 飞书上只留看数、处理待审核、去网页：副标题一行“规矩：全局 N · 专项 N · 话题 N · 待审核 N”；待审核列最旧的几条，每条写明是哪一种、点了「采纳」「不要」各会怎样，多了翻页；有网页时给“打开网页”链接，没网页时多列全局、各专项和话题规矩的标题（短码 + 标题 + 在哪，只带标题的标出），每条“收起”（两步确认）；管理都在网页的「记忆」（`app/memory/memory_panel.py`）。旧卡片上的工作区、升为全局、常驻按钮点了只回“这个选项已下线” |
 | 诊断下半的“能做什么”（以前单独一个标签） | 只读：启用的 Harness 和现在用不了的、开着的功能和读的开关、没开的怎么开、启用的扩展（`app/about_panel.py`，由 `app/doctor_panel.py` 画在诊断报告下面） |
 
-每行点开是选项，点一个就记下并整卡重画；只有主人能改。模型和思考预算只列说得出是哪一个的选项：模型行没有 Claude Code 目录里的“Default (recommended)”，思考预算行没有“推荐”和“模型原生默认”（`core/menu_choice.py` 的 `explicit`、`plain_budgets`），因为看不出它们实际跑哪个；管家、专项负责人两段的这两行也没有“默认”。新话题段的空选项留着，写的是它现在跟到哪个（“跟上次一样：Opus 5.5”）。以前存下的这类值照旧画出、打勾，换掉后就不再出现。代答的模型行（`cards/proxy_panel.py`）用同一套行，也一样。启动卡、换配置卡和网页开新话题也一样（`cards/launch_config.py` 的 `model_settings` 用 `offered_models`、`plain_budgets`，预选和点击记下的档用 `named_budget`）：不列“Default (recommended)”“推荐 · xhigh”“模型原生默认”，以前记下的这几项画成它实际跑的那一档；新话题段只选了 Harness、或上次用的是“Default (recommended)”时，预选这个 Harness 的具体模型（`app/preselection.py` 的 `harness_model`），话题正绑在它上面时换配置卡照旧列出它（[UI 规范 · 拍板记录](ui.md#13-拍板记录) U5）。子 Agent 一项对 Bridge 起的每一轮 Claude Code 都生效（`backends/claude/subagents.py`）。旧卡按钮的去向（独立复核一段和私聊顶层的消息一行已下线，旧卡上点它们只回一句已下线，见[已下线的功能](legacy.md#已下线的功能)）和子 Agent 的参数见[实现细节 · 设置卡的细节](butler-internals.md#设置卡的细节)。
+每行点开是选项，点一个就记下并整卡重画；只有主人能改。模型和思考预算只列说得出是哪一个的选项：模型行没有 Claude Code 目录里的“Default (recommended)”，思考预算行没有“推荐”和“模型原生默认”（`core/menu_choice.py` 的 `explicit`、`plain_budgets`），因为看不出它们实际跑哪个；管家、专项负责人两段的这两行也没有“默认”。新话题段的空选项留着，写的是它现在跟到哪个（“跟上次一样：Opus 5.5”）。以前存下的这类值照旧画出、打勾，换掉后就不再出现。代答的模型行（`cards/proxy_panel.py`）用同一套行，也一样。启动卡、换配置卡和网页开新话题也一样（`cards/launch_config.py` 的 `model_settings` 用 `offered_models`、`plain_budgets`，预选和点击记下的档用 `named_budget`）：不列“Default (recommended)”“推荐 · xhigh”“模型原生默认”，以前记下的这几项画成它实际跑的那一档；新话题段只选了 Harness、或上次用的是“Default (recommended)”时，预选这个 Harness 的具体模型（`app/launch/preselection.py` 的 `harness_model`），话题正绑在它上面时换配置卡照旧列出它（[UI 规范 · 拍板记录](ui.md#13-拍板记录) U5）。子 Agent 一项对 Bridge 起的每一轮 Claude Code 都生效（`backends/claude/subagents.py`）。旧卡按钮的去向（独立复核一段和私聊顶层的消息一行已下线，旧卡上点它们只回一句已下线，见[已下线的功能](legacy.md#已下线的功能)）和子 Agent 的参数见[实现细节 · 设置卡的细节](butler-internals.md#设置卡的细节)。
 
 ## 话题链接
 
@@ -423,7 +423,7 @@ Harness 自己的记忆在代答话题里不读不写，开没开这个开关都
 - **补充进管家开的那一轮不发**：转话被当作补充，送进 `topic_start`、`topic_fork` 开的那一轮时，那一轮在自己的串里，也不发。
 - **派发卡代替小卡**：转给已有话题、发了派发卡的，管家只做了交接时不再在主人那条消息下回“→ T12「标题」 ›”小卡（派发卡上已有去处和“打开话题”）。
 
-卡上是状态、T 号和用时、当前步骤，以及补充、停止、打开话题三个按钮；Bridge 里一个后台线程（`app/dispatch_cards.py` 的 `DispatchCards`）跟着话题的任务记录刷新它，结论回带后整卡换成一行“✅ 做完 · 看结论 ›”（链到聊天区的结论；顶层的旧卡写“结论在下方 ›”）。卡的内容、记录、刷新节奏、按钮落在哪一轮见[实现细节 · 派发卡](butler-internals.md#派发卡)。
+卡上是状态、T 号和用时、当前步骤，以及补充、停止、打开话题三个按钮；Bridge 里一个后台线程（`app/project/dispatch_cards.py` 的 `DispatchCards`）跟着话题的任务记录刷新它，结论回带后整卡换成一行“✅ 做完 · 看结论 ›”（链到聊天区的结论；顶层的旧卡写“结论在下方 ›”）。卡的内容、记录、刷新节奏、按钮落在哪一轮见[实现细节 · 派发卡](butler-internals.md#派发卡)。
 
 ### 专项
 

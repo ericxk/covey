@@ -9,7 +9,7 @@ A gateway (core/gateways.py) that answers 403 with its ``quota_pattern`` and say
 - a new turn on it, or on a route sharing its quota (harnesses.json ``gateway_quotas`` shared: another route with the
   same key), fails before it starts (app/runs.py), and a turn that failed on it says so (``failure_words``): every model
   on the quota shares it, when it is back, and where to go instead (``gateway_quotas`` instead);
-- a lead handing work to a topic on it is told so instead (app/project_tools.py project_topic_send, ``send_words``).
+- a lead handing work to a topic on it is told so instead (app/project/project_tools.py project_topic_send, ``send_words``).
 
 A turn of a sharing route that fails on the quota holds it too: Codex's error carries the gateway's words
 (backends/codex/turn.py). One request RECHECK seconds after the quota was last found spent still goes upstream, so a

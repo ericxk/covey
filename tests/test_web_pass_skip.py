@@ -20,7 +20,7 @@ from unittest import mock
 from support.records import write_job, write_topic
 
 from covey.app import web_collect as app_collect, web_sync as app_web, web_turns
-from covey.app.relay_send import RELAYS
+from covey.app.butler.relay_send import RELAYS
 from covey.app.web_collect import Collector
 from covey.app.web_sync import WebSync
 from covey.core import collab_records, http_upstream, owner_send as owner_send_records, project_proposals, projects, revisits, topic_gist

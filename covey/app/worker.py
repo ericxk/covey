@@ -32,10 +32,9 @@ from covey.cards.review import stopped_sentence
 from covey.core.state import write_json
 from covey.core.logs import append_private_text
 from covey.core.butler import worded
-from covey.app import (
-    auto_retry, butler_reactions, butler_relay, butler_reply, butler_tracks, live, policy_retry, project_lead,
-    quota_return, repos_turn, revisits, track_digest, unstick,
-)
+from covey.app import auto_retry, butler_reactions, live, policy_retry, quota_return, repos_turn, revisits
+from covey.app.butler import butler_relay, butler_reply, butler_tracks, track_digest, unstick
+from covey.app.project import project_lead
 from covey.app.memory import rules_sent
 from covey.app.turn_delivery import TurnDelivery, outgoing_markdown, show_outcome
 from covey.app.turn_images import TurnImages
@@ -80,9 +79,9 @@ def _start_turn(ctx, job, *, sessions, runtime, record_job_state):
     timing.mark("started")
     record_job_state(ctx, job, "running", "后台 worker 已开始处理")
     revision, session_id = sessions.capture_session(ctx)
-    # A project's lead keeps its session only as a cache (app/project_lead.py): rebuilt when it is old, big or on another model.
+    # A project's lead keeps its session only as a cache (app/project/project_lead.py): rebuilt when it is old, big or on another model.
     revision, session_id = project_lead.settle_session(ctx, job, sessions, runtime, revision, session_id)
-    # A track of the butler goes on in a session kept for a reply to its answer, or forks again past it (app/butler_tracks.py).
+    # A track of the butler goes on in a session kept for a reply to its answer, or forks again past it (app/butler/butler_tracks.py).
     revision, session_id = butler_tracks.settle_session(ctx, job, sessions, runtime, revision, session_id)
     job.session_id = session_id
     job.bridge_run_id = str(uuid.uuid4())
@@ -126,7 +125,7 @@ def _task_monitor(ctx, job, *, cards, runtime, record_job_state, send_text, pref
 
 
 def _waiting_line(cards):
-    """``reply(ctx, chat_id, message_id, text)`` for app/unstick.py: a line under a message that waits behind a quiet
+    """``reply(ctx, chat_id, message_id, text)`` for app/butler/unstick.py: a line under a message that waits behind a quiet
     butler turn, in the voice of the task card's writer; None without a messenger."""
     messenger, voice = getattr(cards, "messenger", None), getattr(cards, "voice", None)
     if messenger is None or voice is None:
@@ -230,7 +229,7 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
     rules_sent.settle(ctx, job, turn.status, runtime.log)
     if turn.status in ("done", "waiting_user"):
         project_lead.pack_settle(ctx, job, runtime.log)
-    if turn.status != "waiting_user":  # A track of the butler keeps its session a while, or forgets it (app/butler_tracks.py).
+    if turn.status != "waiting_user":  # A track of the butler keeps its session a while, or forgets it (app/butler/butler_tracks.py).
         butler_tracks.release_pointer(ctx, job, harness, runtime, status=turn.status)
     if turn.status == "interrupted":
         settle_repos(ctx, job, runtime)
@@ -330,7 +329,7 @@ def _turn_from_exception(exc, job, settling) -> dict:
         return {"status": "failed", "status_message": text, "final_text": worded(f"任务 #{job.job_id}：{text}", job)}
     stopped = getattr(job, "cancel_event", None) is not None and job.cancel_event.is_set()
     if getattr(job, "hung_stop", None) and (isinstance(exc, JobCancelled) or (stopped and not settling)):
-        # Stopped by the Bridge, not the owner: its model request hung while his next words waited (app/unstick.py).
+        # Stopped by the Bridge, not the owner: its model request hung while his next words waited (app/butler/unstick.py).
         text = unstick.stopped_text(job)
         return {"status": "failed", "status_message": unstick.HUNG_STATUS,
                 "final_text": worded(f"任务 #{job.job_id}：{text}", job)}

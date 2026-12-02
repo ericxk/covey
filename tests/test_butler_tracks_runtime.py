@@ -1,4 +1,4 @@
-"""多路并行 at run time (app/butler_tracks.py, docs/butler.md 同时做几件事): a message of the owner's while the butler's
+"""多路并行 at run time (app/butler/butler_tracks.py, docs/butler.md 同时做几件事): a message of the owner's while the butler's
 family has live tasks is placed by the router (stop, merge, a track of its own), a track's turn forks the butler's
 session and forgets it at its end, and with the switch off none of it happens. A fake backend: the tasks are registry
 jobs with a fake control, the small model a stub."""
@@ -17,9 +17,9 @@ from unittest import mock
 from support.butler import switch_on
 from support.records import write_topic
 from support.world import UnifiedCase
-from covey.app import butler as session
-from covey.app import butler_tracks as runtime_tracks
-from covey.app import track_judge
+from covey.app.butler import butler as session
+from covey.app.butler import butler_tracks as runtime_tracks
+from covey.app.butler import track_judge
 from covey.core import butler, butler_tracks
 from covey.core.jobs import upsert_job_record
 from covey.core.locks import LOCK
@@ -337,7 +337,7 @@ class RouteTest(TracksCase):
 
 class StopButtonTest(TracksCase):
     """The buttons stop a task as the stop word does, and say how many other tracks go on (the same count,
-    app/butler_tracks.py ``others_going``): the task card's 停止 and the 派发卡's ⏹ 停止."""
+    app/butler/butler_tracks.py ``others_going``): the task card's 停止 and the 派发卡's ⏹ 停止."""
     OTHER_TOPIC = "a" * 32  # A topic of its own, as the topic a 派发卡 hands a task to.
 
     def two_tracks(self):
@@ -548,7 +548,7 @@ class OffTest(TracksCase):
 
 
 class TurnTest(TracksCase):
-    """A track's turn (butler.butler_turn, app/butler_tracks.py fork_options)."""
+    """A track's turn (butler.butler_turn, app/butler/butler_tracks.py fork_options)."""
 
     SESSION = "11111111-1111-4111-8111-111111111111"
 

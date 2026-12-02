@@ -3,7 +3,7 @@ survives task completion and restart), the notice for an answer not submitted ye
 continuation's state on the card. ``question_card_lock`` orders one question's publishing and repainting.
 
 A 话题区's question (a topic the butler opened, with COVEY_BUTLER=1; a project's topic too, once the question is the
-owner's: one held for the lead is copied when the lead hands it on, app/triage.py show) is also shown at the private
+owner's: one held for the lead is copied when the lead hands it on, app/project/triage.py show) is also shown at the private
 chat's top level (``mirror``): the same form, quoting the butler's card, with
 what the turn wrote before it asked above it; one longer than MIRROR_OUTPUT_BYTES, or that would take the copy past
 a card's room (cards/pages.py fits), goes on cards of its own first, each with the copy's row (``output_apart``).
@@ -86,10 +86,10 @@ def answer_where(ctx, record, *, copy=False, link=None) -> str:
 def owner_started(state_dir, job) -> bool:
     """Whether the turn ``job`` of a project's topic is the owner's own, not work its lead handed it: started by his message
     in the topic ("om_…") or by his answer to its question ("answer-<token>", one the lead did not answer for him,
-    app/triage.py), an automatic retry followed back to where its chain began (app/relay_targets.py origin_message). A
+    app/project/triage.py), an automatic retry followed back to where its chain began (app/butler/relay_targets.py origin_message). A
     turn the lead handed on (project_topic_start, project_topic_send: "main-…"), a wake-up or anything else the Bridge
     made up is not. Never raises."""
-    from covey.app.relay_targets import origin_message
+    from covey.app.butler.relay_targets import origin_message
 
     try:
         message = origin_message(state_dir, job)
@@ -184,7 +184,7 @@ class QuestionDisplay:
 
     def paint_task_card(self, ctx, record):
         """The question's element on its task's card, drawn as the record says now (the task's live card, or the record's card
-        when the task is gone): what a question the lead held shows once it is the owner's (app/triage.py). Raises on a card
+        when the task is gone): what a question the lead held shows once it is the owner's (app/project/triage.py). Raises on a card
         that cannot be written; the caller says so in the log."""
         with self.runtime.jobs.lock:
             job = self.runtime.jobs.by_id.get(int(record["job_id"]))
@@ -203,10 +203,10 @@ class QuestionDisplay:
     @staticmethod
     def _asked_target(ctx, job, target):
         """Whose words and link the copy's "你问" block has: those of the request the butler started or handed
-        ``job`` on with (app/relay_targets.py relay_target), as its relay's block has, the second topic of one message
+        ``job`` on with (app/butler/relay_targets.py relay_target), as its relay's block has, the second topic of one message
         linking to its own root (S6); else the latest request on the topic (``target``, kind "follow": a turn the
         owner started there, its own words)."""
-        from covey.app.relay_targets import relay_target
+        from covey.app.butler.relay_targets import relay_target
 
         try:
             return relay_target(ctx.state_dir, job) or target
@@ -240,7 +240,7 @@ class QuestionDisplay:
         lost his words): a turn of the owner's own in that topic (``owner_started``: his message there or his answer to its
         question) quotes him as an ordinary topic's copy does (relay_targets.ask_for: 你问 / 你答, the line that opens, the
         link into the thread at the question); a turn the lead handed it says so (``member_speaker``)."""
-        from covey.app.relay_targets import ask_for
+        from covey.app.butler.relay_targets import ask_for
 
         topic = str(record.get("topic_id") or "")
         if job is not None and owner_started(ctx.state_dir, job):
@@ -256,10 +256,10 @@ class QuestionDisplay:
         , whose card is in the owner's message's thread (core/placement.py question_copy); its message id,
         '' when it is not shown there (another topic, no butler request it came from, already tried). Threaded,
         it is a message of its own with a "你问" block (``job``: the turn that asks), quoting no card. Each try is one
-        log line ``main relay state=… outcome=question``, as a relay's (app/relay_send.py send_once). A copy that could
+        log line ``main relay state=… outcome=question``, as a relay's (app/butler/relay_send.py send_once). A copy that could
         not be shown gets one line in its place, saying why and where to answer (``answer_where``), unless ``quiet``: the
-        caller's 等你 relay follows and says that (app/butler_relay.py after_turn)."""
-        from covey.app.relay_targets import area_target, ask_for
+        caller's 等你 relay follows and says that (app/butler/butler_relay.py after_turn)."""
+        from covey.app.butler.relay_targets import area_target, ask_for
 
         chat, token = record.get("chat_id") or "", record.get("token") or ""
         place = placement.plan(ctx.state_dir, {"topic_id": record.get("topic_id"), "chat_id": chat})
@@ -341,10 +341,10 @@ class QuestionDisplay:
         """What the turn wrote before it asked (``text``), above the top-level copy of the question ``record`` when the
         copy cannot hold it too (``mirror``): on cards of its own sent before it (cards/question_cards.py output_pages:
         the copy's row on each, "1/2" in it, the owner's words that open under the first), its T numbers links
-        (app/relay_send.py linked; the topic's own plain, the row opens it), each card the topic's message, a quote of it
-        going to the topic as a quote of the copy does (app/relay_send.py remember_sent). Sent once, with the copy (its
+        (app/butler/relay_send.py linked; the topic's own plain, the row opens it), each card the topic's message, a quote of it
+        going to the topic as a quote of the copy does (app/butler/relay_send.py remember_sent). Sent once, with the copy (its
         mirror_state); never raises: the copy goes all the same."""
-        from covey.app.relay_send import linked, remember_sent
+        from covey.app.butler.relay_send import linked, remember_sent
         from covey.feishu.message_request import optimize_markdown
 
         chat, token, topic = str(record.get("chat_id") or ""), str(record.get("token") or ""), str(record.get("topic_id") or "")

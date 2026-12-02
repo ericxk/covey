@@ -11,7 +11,7 @@ not used. On a conversation too short to compact, agy hands ``/compact`` to its 
 The process runs with the turn's own argv and environment (model, budget, home, the butler's tools): its request
 then starts with the same prompt as the turn before, which agy's server still has in its prompt cache for a few
 minutes after a turn (about 5 on Neon High, well under one on Neon XHigh). The butler's idle compaction
-(app/idle_compaction.py, ``compact_session``) waits ``COMPACT_IDLE_SECONDS`` for that reason; ``compact_first`` (a
+(app/butler/idle_compaction.py, ``compact_session``) waits ``COMPACT_IDLE_SECONDS`` for that reason; ``compact_first`` (a
 request the idle compaction did not take in time) runs it before the turn, its step on the turn's card.
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ COMMAND = "/compact"
 SLASH_OFF = "--disable-slash-commands"
 STEP = "compact-before-turn"
 COMPACT_SECONDS = 15 * 60  # A 500K-token conversation's summary is one model request; past this the turn goes on as it is.
-# After a butler turn, how long the topic stays idle before its compaction starts (app/idle_compaction.py): the owner's
+# After a butler turn, how long the topic stays idle before its compaction starts (app/butler/idle_compaction.py): the owner's
 # quick follow-ups (about a third of them come within 3 minutes) go first, and the compaction still finds the turn's
 # prompt in Neon High's cache (a hit at 180 s, a miss at 330 s). Measured on the owner's butler, T612.
 COMPACT_IDLE_SECONDS = 180.0

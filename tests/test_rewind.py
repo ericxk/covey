@@ -1,4 +1,4 @@
-"""↩️ 回退: dropping a topic's latest Claude Code turn (app/rewind.py, backends/claude/rewind.py).
+"""↩️ 回退: dropping a topic's latest Claude Code turn (app/launch/rewind.py, backends/claude/rewind.py).
 
 Claude Code's side over synthetic session files and a mocked CLI (the flags were verified on 2.1.310,
 2026-11-03): the kept entry, the files a file rewind would change, the argv. The runtime's: resuming at
@@ -26,7 +26,7 @@ from support.fake_lark import FakeCardKit
 from support.world import UnifiedCase
 from support.records import write_topic
 
-from covey.app import rewind as rw
+from covey.app.launch import rewind as rw
 from covey.backends.claude import compaction as claude_compaction
 from covey.backends.claude import rewind as claude_rewind
 from covey.backends.claude.argv import stream_argv

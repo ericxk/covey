@@ -678,7 +678,7 @@ class ProjectsBuildTest(WebCase):
         self.assertEqual(collector.projects_left, set())
 
     def test_a_projects_receipts_are_read_again_only_when_they_changed(self):
-        from covey.app import project_lead
+        from covey.app.project import project_lead
         pid = "a1b2c3d4e5f6"
         project_lead.add_receipt(self.state, pid, "thread_end", "T1 完成", thread=TOPIC, at=T0)
         project_lead.add_receipt(self.state, pid, "stalled", "还有要做的", at=T0 + 1)

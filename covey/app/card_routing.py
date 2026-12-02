@@ -11,7 +11,9 @@ from operator import attrgetter
 import time
 from typing import Any
 
-from covey.app import butler_tracks, dispatch_cards, relay_stops, runner_ipc, strangers
+from covey.app import runner_ipc, strangers
+from covey.app.butler import butler_tracks, relay_stops
+from covey.app.project import dispatch_cards
 from covey.app.binding import JOB_STARTING, STALE_CARD, stale_job_card
 from covey.app.card_actions import action_value, card_object, click_kind, moved_card_text, tell_stale, ACTIONS
 from covey.cards.launch_config import SUBMIT_PREFIX
@@ -310,7 +312,7 @@ class CardRouting:
 
     def count_others(self, target, event, raw):
         """A stop button on a task of the butler's, or on a 派发卡: how many other tracks of the butler are still going
-        goes into the click as ``others`` (app/butler_tracks.py ``stop_others``, the stop word's count), for the Bridge's
+        goes into the click as ``others`` (app/butler/butler_tracks.py ``stop_others``, the stop word's count), for the Bridge's
         reply (app/task_controls.py) or, forwarded, the task runner's, which does not see the other tasks. Any other click
         is left as it is."""
         dispatched = raw.get('kind') == dispatch_cards.STOP_KIND
@@ -349,7 +351,7 @@ class CardRouting:
             return None
         topic = read_topic(target)
         if raw.get('kind') in JOB_STARTING and stale_job_card(topic, record):
-            # A stopped relay's 检查并继续 at the top level says so on its own card, redrawn (app/relay_stops.py); a task card's
+            # A stopped relay's 检查并继续 at the top level says so on its own card, redrawn (app/butler/relay_stops.py); a task card's
             # click gets the reply in the topic's thread.
             if not (raw.get(relay_stops.RELAY) and record.get('key')
                     and relay_stops.settle(target.state_dir, app.messenger, target.profile, record['key'], record)):

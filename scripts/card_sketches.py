@@ -243,9 +243,9 @@ def question_sketch():
 
 
 def stopped_sketch():
-    """A 停住了 relay at the top level (app/relay_stops.py): the reason in plain words from core/failure.py and the
+    """A 停住了 relay at the top level (app/butler/relay_stops.py): the reason in plain words from core/failure.py and the
     buttons it allows, here 换个模型 for a quota that ran out."""
-    from covey.app import relay_stops
+    from covey.app.butler import relay_stops
     from covey.cards.answer_card import ask_block
     from covey.cards.relay_card import STOPPED, relay_card
     from covey.core.failure import failure_view

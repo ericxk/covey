@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from covey.app import butler_reactions, policy_guard
-from covey.app import triage as triage_flow
+from covey.app.project import triage as triage_flow
 from covey.core import background, inbound_ledger, timing, triage
 from covey.core.butler_tool_specs import ALL_NAMES, BUTLER_PROJECT_NAMES, PROJECT_NAMES
 from covey.core.harness import backend_capabilities
@@ -149,7 +149,7 @@ def clicked_card(event, ctx, record, copy_card=top_card):
 def note_by(source) -> str:
     """Whose words a held note of ``source`` (a synthetic one, app/questions/provenance.py) is, for its record and the answer it goes
     with (app/answers.py answer_message, P1-6): a lead's ("lead") or the butler's ("butler", also for a caller of before
-    ``source``, app/butler_topics.py's only)."""
+    ``source``, app/butler/butler_topics.py's only)."""
     return "lead" if turn_source.kind({turn_source.FIELD: source} if source else None) in (turn_source.LEAD, turn_source.ANSWER_FOR) else "butler"
 
 
@@ -334,7 +334,7 @@ class Interaction:
         turn of its own. ``top``: its ``top_message`` (app/butler_reactions.py), quoted from outside the topic's thread,
         whose reactions say which (DONE in, 排队中 kept, CrossMark refused, a continuation's own). ``by``: who sent it (an
         open_id), for the answer it may be (app/questions/questions.py owner_submitted). ``source``: the 轮次来源 the words would run
-        with (core/turn_source.py; app/butler_topics.py topic_send stamps the butler's and a lead's): one an agent or the
+        with (core/turn_source.py; app/butler/butler_topics.py topic_send stamps the butler's and a lead's): one an agent or the
         Bridge made (app/questions/provenance.py synthetic) is never an answer, only a held note while a question waits (it goes with
         the owner's answer, marked as not his), and the owner is not taken to have spoken. ``note_only``: the same for a
         caller of before ``source`` (W0-1). ``quoted``: the message it quotes, which a message of a top-level topic (the
@@ -385,7 +385,7 @@ class Interaction:
         if note_only and not undelivered and withheld and all(triage.held(row) for row in withheld):
             # Words of an agent's for a topic whose question the project's lead holds (never shown to the owner, by design:
             # the triage): held for its answer, the lead's or the owner's (P1-7: it was refused as a card not delivered and
-            # lost). The caller is told to answer or hand it on (app/butler_topics.py held_next).
+            # lost). The caller is told to answer or hand it on (app/butler/butler_topics.py held_next).
             inbound_ledger.note(ctx.state_dir, mid, "held_note", topic_id=ctx.topic_id)
             waiting = sorted((row for _, row in rows), key=lambda r: r.get("created_at", 0))  # Any of them answered takes it.
             self.questions.hold_note(ctx, chat, content, mid, waiting, attachments=attachments, by=note_by(source),

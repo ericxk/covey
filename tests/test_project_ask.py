@@ -1,6 +1,6 @@
 """A project's lead asks the owner and hands on a deploy he approved (WAVE12 C4, W1-A): project_ask writes the lead turn's
 checkpoint (its questions still pending taken in, at most four), the question record keeps ``origin`` project_ask, the
-owner's own yes to a deploy question is an approval (app/project_approvals.py: active, consumed, expired, revoked, used_by),
+owner's own yes to a deploy question is an approval (app/project/project_approvals.py: active, consumed, expired, revoked, used_by),
 project_topic_send/start check it and head the handoff with the Bridge's line, any "[Bridge" line of the lead's own words is
 handed on as the lead's, and a lead's turn keeps no checkpoint contract."""
 from __future__ import annotations
@@ -15,7 +15,8 @@ from unittest import mock
 from support.records import write_job, write_topic
 from support.world import TopicFixture
 
-from covey.app import butler_handoff, butler_tools, project_approvals, project_tools
+from covey.app.butler import butler_handoff, butler_tools
+from covey.app.project import project_approvals, project_tools
 from covey.app.answers import AnswerBy
 from covey.app.runs import LEAD_RULE, Runs
 from covey.core import checkpoint, projects
@@ -107,7 +108,7 @@ class AskToolTest(ToolsCase):
 
 
 class ApprovalTest(unittest.TestCase):
-    """app/project_approvals.py against a project's record on disk."""
+    """app/project/project_approvals.py against a project's record on disk."""
 
     def setUp(self):
         import tempfile
@@ -329,7 +330,7 @@ class AnswerApprovalTest(TopicFixture, unittest.TestCase):
         self.path.write_text(json.dumps(record, ensure_ascii=False))
         self.pid = projects.create(state, projects.new_record(chat_id="oc_chat", name="迁移账单", goal="目标", project_id=PID,
                                                               now=time.time()))[0]["id"]
-        found = mock.patch("covey.app.project_approvals.project_of",
+        found = mock.patch("covey.app.project.project_approvals.project_of",
                            side_effect=lambda state_dir, topic: (PID, projects.read_record(state_dir, PID))
                            if topic == self.asking.topic_id else None)
         found.start()

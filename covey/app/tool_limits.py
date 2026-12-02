@@ -17,7 +17,7 @@ before.
   deny rules and no automatic approval (backends/agy/bridge.py ``Homes``); any other Harness does not run it
   (``refusal``). Its message ends with CONSULT_NOTE.
 
-- LEAD: a project lead's turn (app/project_lead.py ``held``, set there after ``limited``, not here): reading, searching and
+- LEAD: a project lead's turn (app/project/project_lead.py ``held``, set there after ``limited``, not here): reading, searching and
   its Bridge tools on whichever Harness the lead runs (core/harness.py LEAD). A Harness that cannot take the Bridge's tools
   cannot run a lead and does not run its turn (``refusal``); each that can holds LEAD.
 

@@ -9,7 +9,7 @@ written through it (docs/butler.md 记忆); ``check`` is a pure function.
 ``write`` and ``revise`` are the one way into core/memstore.py's writes that WAVE12 C8 asks for (``Proof`` what the
 owner's words were, ``Proven`` that app/memory/memory_proof.py checked them, ``Written`` what came of it). The owner's words reach
 the memory through ``write`` alone (T908 M3a): 记忆自己长 (app/memory/memory_learn.py), a turn's checkpoint (app/memory/memory_collect.py,
-app/memory/knowledge_collect.py) and the butler's memory_save (app/butler_knowledge.py). ``write`` checks the words (``check``;
+app/memory/knowledge_collect.py) and the butler's memory_save (app/butler/butler_knowledge.py). ``write`` checks the words (``check``;
 ``accept`` takes the rewrite offered, ``strict`` hands the refusal back), counts the entry the owner's only with his words
 proven, keeps a learned rule or 资料 that would let a turn skip asking him (``grants``: a 资料 the butler or a lead may pick
 for a topic, app/memory/memory_picks.py, whose turns then read it as his) out of force until he accepts it, and puts

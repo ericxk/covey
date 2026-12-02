@@ -1,4 +1,4 @@
-"""A project's continuing runs and guards (docs/architecture.md 专项, app/project_loop.py): what wakes the lead and what does
+"""A project's continuing runs and guards (docs/architecture.md 专项, app/project/project_loop.py): what wakes the lead and what does
 not, the guards that pause a project (tokens, wake-ups, stalling), the receipts the Bridge writes when a thread's turn ends
 and when the owner speaks in a thread, the tokens counted once, the wake-up turn whose reply is not sent, and that with
 COVEY_PROJECTS off none of it changes anything."""
@@ -16,10 +16,11 @@ from support import make_job
 from support.records import write_job, write_topic
 from support.world import UnifiedCase
 
-from covey.app import auto_retry, project_lead, project_loop
+from covey.app import auto_retry
+from covey.app.project import project_lead, project_loop
 from covey.app.cards import Cards
-from covey.app.project_facts import facts
-from covey.app.project_loop import ProjectLoop
+from covey.app.project.project_facts import facts
+from covey.app.project.project_loop import ProjectLoop
 from covey.core import butler, failure, placement, projects, quota_hold
 from covey.core.jobs import find_job_record, job_key, topic_job_records
 from covey.core.state import write_json
@@ -318,7 +319,7 @@ class StartPresentTest(Loop):
         self.assertTrue(project_loop.silent(delivery(bridge)))  # The Bridge's own wake-up stays quiet, as before.
 
     def test_what_that_first_turn_hands_out_comes_back_quoting_his_message(self):
-        from covey.app import relay_targets
+        from covey.app.butler import relay_targets
         from covey.core import turn_source
 
         his = turn_source.stamp(turn_source.WAKE, origin={"message_id": "om_owner_start"})
@@ -472,7 +473,7 @@ class GuardTest(Loop):
                     card={"card_id": "c", "message_id": "om_card", "sequence": 8, "closed": True, "settled_at": NOW, "digest": "d"})
         project_loop.owner_turn(self.state, LEAD, CHAT, f"lead-{PID}-9")  # A wake-up is not the owner.
         self.assertEqual(self.reload()["state"], projects.DONE)
-        with mock.patch("covey.app.project_loop.time.time", return_value=NOW + 60):
+        with mock.patch("covey.app.project.project_loop.time.time", return_value=NOW + 60):
             project_loop.owner_turn(self.state, LEAD, CHAT, "om_2")
         record = self.reload()
         self.assertEqual((record["state"], record["state_reason"], record["owner_at"]), (projects.ACTIVE, "", NOW + 60))
@@ -817,7 +818,7 @@ class LimitTest(Loop):
         self.assertEqual(len(self.queued), 1)
 
     def test_the_owners_own_turn_in_the_lead_topic_is_not_held(self):
-        # The owner speaking to the lead is his message's own turn (app/project_loop.py owner_turn), not a wake: nothing
+        # The owner speaking to the lead is his message's own turn (app/project/project_loop.py owner_turn), not a wake: nothing
         # here holds it, and it is the topic's newest task, so the pending retry gives way to it as before.
         self.autowake()
         self.receipt()
@@ -833,7 +834,7 @@ class LimitTest(Loop):
 
 
 class PauseAskTest(Loop):
-    """COVEY_PROJECT_ASK=1 (the owner is asked what to do with a pause a guard made, app/project_cards.py sends the card); with
+    """COVEY_PROJECT_ASK=1 (the owner is asked what to do with a pause a guard made, app/project/project_cards.py sends the card); with
     it off the record is what it always was."""
 
     def ask_on(self):
@@ -1128,7 +1129,7 @@ class IdleTest(Loop):
 
     def test_a_project_just_opened_again_is_not_folded_before_something_has_happened(self):
         self.update(state=projects.PAUSED, state_reason=projects.IDLE, idle={"at": NOW, "days": 7})
-        with mock.patch("covey.app.project_loop.time.time", return_value=NOW + 20 * self.DAY):
+        with mock.patch("covey.app.project.project_loop.time.time", return_value=NOW + 20 * self.DAY):
             project_loop.owner_turn(self.state, LEAD, CHAT, "om_1")
         self.loop.tick(NOW + 20 * self.DAY + 5)
         self.assertEqual(self.state_of(), (projects.ACTIVE, ""))
@@ -1291,9 +1292,9 @@ class ReceiptTest(Case):
         self.assertEqual(self.reload()["tokens_used"], 1550)
 
     def test_a_turn_whose_result_the_owner_was_sent_says_so_and_a_thread_report_of_it_is_not_sent_again(self):
-        # T601, 2026-11-20: a member turn the owner waits for had its result sent to him (app/relay_targets.py
+        # T601, 2026-11-20: a member turn the owner waits for had its result sent to him (app/butler/relay_targets.py
         # awaited_target); its receipt says so, and the lead's wake-up turn that only retells it stays quiet.
-        from covey.app.relay_send import relay_path
+        from covey.app.butler.relay_send import relay_path
 
         self.thread(THREAD, "对比报告", 41)
         job = self.job(THREAD, final_text="报告写好了")
@@ -1520,7 +1521,8 @@ class SilentTest(DeliverCase):
         """T954: a wake-up's report went as Markdown with no row, unlike every other speaker's message (docs/ui.md 说话人).
         It is a card in the look of a lead's answer: the lead's row (its picture, 主动来汇报), the note without REPORT_HEAD,
         its T numbers links; the chat list previews REPORT_HEAD and the note; the card is the turn's answer message."""
-        from covey.app import answer_cards, butler_reply, topic_links
+        from covey.app import answer_cards, topic_links
+        from covey.app.butler import butler_reply
         from covey.app.turn_delivery import TurnDelivery
         from covey.cards.ui import ROW_ID, has_band
 
@@ -1587,7 +1589,7 @@ class SilentTest(DeliverCase):
         self.assertEqual(delivery.answer_message, "")
 
     def test_several_report_notes_go_as_one_message_and_a_detailed_style_says_what_the_turn_did(self):
-        from covey.app import project_tools
+        from covey.app.project import project_tools
 
         job = self.lead()
         key = job_key(job.message_id, job.job_id)
@@ -1628,7 +1630,7 @@ class SilentTest(DeliverCase):
     def test_several_report_notes_one_of_them_with_lines_go_a_block_each(self):
         # T1101: under "- " only a note's first line would be the item and its own list would run into ours; each note is a
         # block of its own, a blank line between, and the line of what the turn did a paragraph after them.
-        from covey.app import project_tools
+        from covey.app.project import project_tools
 
         job = self.lead()
         key = job_key(job.message_id, job.job_id)
@@ -1656,9 +1658,9 @@ class SilentTest(DeliverCase):
         self.assertTrue(self.deliver(job).silent)
 
     def test_a_wake_up_turn_that_only_did_things_tells_nobody(self):
-        # W1-A C4: what a wake-up turn changed (app/project_tools.py acted) no longer sends its whole reply (2026-11-19's
+        # W1-A C4: what a wake-up turn changed (app/project/project_tools.py acted) no longer sends its whole reply (2026-11-19's
         # 有变化才发); the owner hears of it through its report notes and its questions.
-        from covey.app import project_tools
+        from covey.app.project import project_tools
 
         job = self.lead()
         project_tools.acted(SimpleNamespace(state_dir=self.state), PID,
@@ -1670,7 +1672,7 @@ class SilentTest(DeliverCase):
     def deliver_waiting(self, job, shown=True, reply="要不要部署这一批？"):
         """``deliver`` of a wake-up turn that asked the owner (project_ask): it waits for his answer, its question card to go
         (``shown``: whether Questions.deliver_checkpoint_questions sent it)."""
-        from covey.app import butler_reply
+        from covey.app.butler import butler_reply
         from covey.app.turn_delivery import TurnDelivery
         from test_butler_quiet import ASK
 
@@ -1851,7 +1853,7 @@ class RelayRaceTest(DeliverCase):
                   final_text="报告写好了")
 
     def relay(self, state):
-        from covey.app.relay_send import relay_path
+        from covey.app.butler.relay_send import relay_path
 
         write_json(relay_path(self.state, self.member), {"state": state, "outcome": "done", "job_key": self.member})
 
@@ -1964,7 +1966,7 @@ class WiringTest(UnifiedCase):
         owner.assert_called_once_with(self.state, topic, "chat", "om_b")
 
     def test_a_runner_ending_tells_the_loop(self):
-        from covey.app import butler_relay
+        from covey.app.butler import butler_relay
         job = make_job(job_id=5, chat_id="chat", message_id="om_c", topic_id="t")
         with mock.patch.object(project_loop, "after_runner") as after:
             butler_relay.after_runner(SimpleNamespace(runtime=SimpleNamespace(log=print)), job, self.ctx)

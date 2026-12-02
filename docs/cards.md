@@ -119,7 +119,7 @@
 - 写给模型的约定（`core/checkpoint.py` 的 `checkpoint_rules`）：每轮都带 `CHECKPOINT_RULES`（何时写、字段、要主人定时怎么写、恢复和文件），`steps`、`delivery`、`show_images` 三条用到才带（`app/runs.py` 的 `Runs.checkpoint_rules`）：话题新会话的第一条消息全带；续接的轮次在这个话题有一轮列过步骤时带 `steps`，有一轮改过代码（写过 `delivery`，或 Bridge 记到它改了文件）时带 `delivery`，主人这句话说到二维码、截图、登录时带 `show_images`；管家和负责人的轮次三条都不带，主人对管家说到图时这一轮的消息里带 `show_images` 那条（`_images_note`）。Bridge 读这些字段不看规则带没带，检查点的 JSON 不变。
 - 容错：类型不对的项丢掉，未知状态和第二个 `doing` 当 `todo`，最多 `MAX_STEPS` 步。
 - `clock_steps` 按 Bridge 的时钟记每步第一次 `doing` 和 `done`；有过步骤后 `persist` 带 `steps`、`step_times`，没有过不写这些键。
-- 状态行、状态卡（`app/status_cards.py`）、快照（`app/butler.py`）、`topic_read`（`app/butler_tools.py` 的 `step_lines`）用同一套说法（`step_words`）。
+- 状态行、状态卡（`app/status_cards.py`）、快照（`app/butler/butler.py`）、`topic_read`（`app/butler/butler_tools.py` 的 `step_lines`）用同一套说法（`step_words`）。
 - `delivery` 每项读原文，最多 `DELIVERY_CHARS` 字。改了代码的轮次（`shows_change`：有提交号，或 `core/diff.py` 记到这一轮改了文件且 `delivery` 有内容），答案卡、结论卡在产物折叠下面、灰框上面加“改动”折叠（`change_element`，`CHANGE_ID`）：标题“改动 · ”加 `change_summary`（最多 `CHANGE_LINE_WIDTH` 显示宽度），点开是提交（`delivery_commits`）、部署、验收三行原文。回带卡加上它超过 `ANSWER_CARD_BYTES` 时分几张卡发（`cards/relay_card.py` 的 `relay_pages`，`cards/pages.py`），每张都有头像行，改动在最后一张，放不下时跟一张同样头像行的尾卡。不改代码的轮次卡片 JSON 不变。
 - 验收三行（#21）：检查点的 `acceptance`（`core/checkpoint.py` 的 `checkpoint_acceptance`：what、where、how，规则一行 `ACCEPTANCE_RULE` 接在 `CHECKPOINT_RULES` 末尾）有 what 或 how 时，`app/answer_cards.py` 的 `notes` 先放 `acceptance_element`（`ACCEPTANCE_ID`：改了什么、去哪看、怎么验三行，标签灰字），去哪看取 `acceptance_link`（第一个 https 或 applink，本机地址不算），没有就是灰字 `LOCAL_ONLY`“只做了本地验证”。没有这个字段的轮次卡片 JSON 不变。
 - 完成标准（`core/criteria.py`，#22）：话题 topic.json 有 `criteria` 时，`app/answer_cards.py` 的 `notes` 拿检查点的 `criteria` 逐条对（先按原文，空白、列表序号和截断留下的“…”不算；再按开头：话题里存的标准截到 `ITEM_CHARS` 字，轮次照全文写的、截在别处的，短的一方至少 `PREFIX_CHARS` 字且是另一方的开头就算同一条，重合最长的一对先配，短标准不抢长标准的标记；同一条标了两次，后一次算；还对不上、标记和标准条数相同时，按位置拿同位置那条没被认领、也不指向任何一条标准的标记），没标满足的画成 `criteria_element`（`CRITERIA_ID`：灰字“完成标准”一列，每条一行，“没满足”用可能卡住的橙色，“没查”灰色），放在改动下面、灰框上面；回带卡同样（`facts["notes"]`）。都满足或话题没有标准时卡片 JSON 不变。
@@ -169,15 +169,15 @@
 |---|---|---|---|
 | `WorkspaceManager` | 工作区管理卡、启动卡的“添加或管理工作区”、管理卡打开的目录浏览页 | `bridge_wsm_<token>:<revision>:dir-<动作>` | `workspace_manager` |
 | `LaunchModelPicker` | 启动卡的模型、预算、工作模式、工作区、运行方式 | 值带 `option` | `launch_option` |
-| `DirectoryPicker` | 选择其他目录和目录浏览页（`app/directory_picker.py`） | `bridge_dir_<token>:<revision>:<动作>` | `directory` |
+| `DirectoryPicker` | 选择其他目录和目录浏览页（`app/launch/directory_picker.py`） | `bridge_dir_<token>:<revision>:<动作>` | `directory` |
 | `HarnessSwitch` | 任务卡的换配置和更换卡 | `bridge_switch_` 开头 | `harness_switch` |
-| `RewindCards` | 结束任务卡的回退和回退卡（`app/rewind.py`），不转给任务进程 | `bridge_rewind_` 开头 | `rewind` |
+| `RewindCards` | 结束任务卡的回退和回退卡（`app/launch/rewind.py`），不转给任务进程 | `bridge_rewind_` 开头 | `rewind` |
 
 - 启动卡和换配置卡没有下拉框：清单每行是一个 `collapsible_panel`（`element_id` `set_<项>_<token 前 4 位>`：客户端按 ID 记住开合，换 ID 才能让选完的一行收起），每个选项是一个 `interactive_container`，值带 `option`，`app/card_routing.py` 把它当作事件的 `option`。每个选择都整卡重画。
 - 旧卡兼容：整卡换成选项页的 `bridge_launch_page`、`bridge_switch_page`（值带 `page`）重画成那一行展开，`page` 为空即全部收起；更早的下拉框回调照旧。
 - 都继承 `CardActionQueue`（`app/card_queue.py`）：各自一个有界队列，第一次点击时起 worker。队列满时丢弃这次点击并记 `busy`。
-- 表单内容要变时整卡原位替换，经 `app/launch.py` 的 `rebuild_launch_card`：卡锁内先登记新表单（新 token）再 PUT 整卡；只换卡面用 `app/form_cards.py` 的 `replace_form_card`。CardKit 确认后旧表单记 `replaced`（`replaced_by` 指向新表单），旧卡上点“开始任务”按新表单启动；未确认时新表单记 `unpublished`，永不启动。
-- 旧卡统一回已失效：点击时读到的记录不是当前形状（两卡式或 schema 3 之前的启动卡 `app/launch.py` 的 `stale_form`，加工作区选择之前的换配置卡 `cards/switch_form.py` 的 `stale_form`，一次只查一个名字时的代答设置卡 `app/proxy/proxy_panel.py` 的 `stale_view`，带翻页按钮的任务卡，已下架 Harness 的任务卡），只回一句“这张卡已失效，请重新发起。”：控制器自己调 `app/card_actions.py` 的 `tell_stale`，话题里的处理函数抛 `StaleCard`，由 `app/app.py` 的 `card_action_failed` 回这一句（不加“…未完成：”）。不改记录和卡面，`tests/golden/cards.json` 不变（[改名与兼容 · 旧话题冻结与旧卡已失效](compat.md#旧话题冻结与旧卡已失效)）。
+- 表单内容要变时整卡原位替换，经 `app/launch/launch.py` 的 `rebuild_launch_card`：卡锁内先登记新表单（新 token）再 PUT 整卡；只换卡面用 `app/form_cards.py` 的 `replace_form_card`。CardKit 确认后旧表单记 `replaced`（`replaced_by` 指向新表单），旧卡上点“开始任务”按新表单启动；未确认时新表单记 `unpublished`，永不启动。
+- 旧卡统一回已失效：点击时读到的记录不是当前形状（两卡式或 schema 3 之前的启动卡 `app/launch/launch.py` 的 `stale_form`，加工作区选择之前的换配置卡 `cards/switch_form.py` 的 `stale_form`，一次只查一个名字时的代答设置卡 `app/proxy/proxy_panel.py` 的 `stale_view`，带翻页按钮的任务卡，已下架 Harness 的任务卡），只回一句“这张卡已失效，请重新发起。”：控制器自己调 `app/card_actions.py` 的 `tell_stale`，话题里的处理函数抛 `StaleCard`，由 `app/app.py` 的 `card_action_failed` 回这一句（不加“…未完成：”）。不改记录和卡面，`tests/golden/cards.json` 不变（[改名与兼容 · 旧话题冻结与旧卡已失效](compat.md#旧话题冻结与旧卡已失效)）。
 
 不属于任何话题的主人卡片在话题路由之前由 `PANELS` 表处理（见下节第 3 步），kind 都在 `ACTIONS`，除欢迎卡的「发这句」外都不建任务。它们多数由机器人菜单（`app/bot_menu.py`）发到主人私聊；菜单同一项再点、它的卡还是私聊里最新的顶层消息时，卡经自己的记录原地收起或展开（`MenuPanel.toggle`）。回带卡上“这一轮中途的汇报”展开后点正文（`bridge_fold_close`，`app/fold_close.py`）也在这里认领：Bridge 用发出时记下的卡（`fold-cards/`，同一张卡也在 `answer-cards/` 记着时用那份）在回执之后整卡改写，折叠换下一个 ID（`<element_id>_s<n>`）收起，不建任务。
 
@@ -233,7 +233,7 @@
 
 看板上的四个小按钮不走这条（看板的卡不属于任何话题，它们在 `ACTIONS` 里没有 `handler`，和看板的别的 kind 一样）：`bridge_board_seen`（记为看过）、`bridge_board_revisit_cancel`（取消到点回来看）、`bridge_board_project_go`（继续专项）、`bridge_board_recover`（检查并继续）仍由 `Digest.claim` 认领（`cards/board.py` 的 `RETIRED_KINDS`），只认主人，应答后（`after_ack`）回 `RETIRED_TEXT` 里的一句并按新样子重画看板，什么都不做（`board_retired`）：看过点进话题即可，取消到点回来看和检查并继续到话题或任务卡上做，专项的「继续」在专项卡上。
 
-设置卡的 `bridge_main_start`、`bridge_main_start_row`（直接开工）不走这条：它们仍由设置卡认领（`app/butler_panel.py`，`RETIRED_KINDS`），回一句“直接开工已下线”并重画，不改设置。记住的工作区（`bridge_main_untrust`）和工作区那几行在 `MOVED_CARDS`，见上表。
+设置卡的 `bridge_main_start`、`bridge_main_start_row`（直接开工）不走这条：它们仍由设置卡认领（`app/butler/butler_panel.py`，`RETIRED_KINDS`），回一句“直接开工已下线”并重画，不改设置。记住的工作区（`bridge_main_untrust`）和工作区那几行在 `MOVED_CARDS`，见上表。
 
 ### 设置卡配置页的格子版式
 

@@ -1,6 +1,6 @@
 """夜里攒到早上 (core/quiet_hours.py, T604 #49): the quiet hours from COVEY_QUIET_HOURS or the 早晚汇总's times; a node alert
 that is not severe waits for the morning (app/nodes/node_alerts.py), so do the 整理专项 proposals an older release's real-time
-look held (app/tidy_proposals.py release; a proposal made now goes at once). Off, or without the hours, every card goes at
+look held (app/project/tidy_proposals.py release; a proposal made now goes at once). Off, or without the hours, every card goes at
 once as before."""
 from __future__ import annotations
 

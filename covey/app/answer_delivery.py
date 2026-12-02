@@ -8,7 +8,7 @@ import dataclasses
 
 from covey.app import answer_cards, saved_send
 from covey.core import placement
-from covey.app.switch_handoff import topic_controls
+from covey.app.launch.switch_handoff import topic_controls
 from covey.core.jobs import find_job_record, job_key, quick_held
 from covey.core.saved_results import saved_delivery_key, saved_delivery_kind
 from covey.feishu.transport import last_failure, set_failure
@@ -82,7 +82,7 @@ class AnswerParts:
 
     def process_snapshot(self):
         """The turn's process snapshot (core/trace.py; ``deliver``'s snapshot is the workdir's, for the diff):
-        the answer card's 输出 line, its relay's too (app/butler_relay.py). None without a trace."""
+        the answer card's 输出 line, its relay's too (app/butler/butler_relay.py). None without a trace."""
         trace = getattr(self.job, "tool_trace", None)
         try:
             return trace.snapshot() if trace is not None else None

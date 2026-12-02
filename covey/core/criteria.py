@@ -1,6 +1,6 @@
 """A topic's completion criteria (完成标准): 1 to MAX_ITEMS short lines saying when its work is done, kept in its
 topic.json (KEY). The butler gives them when it opens the topic (topic_start ``criteria``) and changes them when the
-owner says so (topic_send ``criteria``, app/butler_topics.py); a Q&A topic carries none. Each turn of a topic that has
+owner says so (topic_send ``criteria``, app/butler/butler_topics.py); a Q&A topic carries none. Each turn of a topic that has
 them is told them (``note``, after its checkpoint file, app/runs.py) and marks each in its checkpoint (``marks``:
 满足 / 没满足 / 没查); its answer card shows only the ones not met (``unmet``, cards/answer_card.py criteria_element).
 A topic without criteria, and every turn of it, is as before."""

@@ -26,7 +26,7 @@ DAY = 86400.0
 
 
 def envelope(value) -> str:
-    """The small model's answer as Claude Code's JSON envelope (app/track_judge.py answer_text)."""
+    """The small model's answer as Claude Code's JSON envelope (app/butler/track_judge.py answer_text)."""
     return json.dumps({"result": json.dumps(value, ensure_ascii=False)})
 
 

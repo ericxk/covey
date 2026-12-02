@@ -608,7 +608,7 @@ class ParticipantsTest(Case):
     """The butler and a lead can be asked: their snapshot or state pack is read, never saved or taken (R17)."""
 
     def test_a_leads_receipts_stay_untaken_and_the_pack_is_read_only(self):
-        from covey.app import project_lead
+        from covey.app.project import project_lead
 
         lead_record = {"id": "p1p1p1", "name": "迁移", "chat_id": "chat", "lead_topic_id": projects.lead_topic_id("chat", "p1p1p1"),
                        "threads": [], "state": projects.ACTIVE, "goal": "迁完"}
@@ -620,7 +620,7 @@ class ParticipantsTest(Case):
         self.assertEqual(saved["taken_by"], "")
 
     def test_the_butlers_snapshot_record_is_not_saved_by_a_consult(self):
-        from covey.app import butler as butler_app
+        from covey.app.butler import butler as butler_app
         from covey.core import butler
 
         path = topic_file(self.state, butler.butler_topic_id("chat")).parent / butler_app.SNAPSHOT
@@ -637,7 +637,7 @@ class ReceiptTest(Case):
     """Package D's receipts: an answer goes into the lead's inbox and wakes nobody; a gap the integrator cannot close wakes."""
 
     def test_answered_never_wakes_and_a_gap_always_does(self):
-        from covey.app import project_loop
+        from covey.app.project import project_loop
 
         with mock.patch.dict(os.environ, {projects.AUTOWAKE_ENV: "1"} if hasattr(projects, "AUTOWAKE_ENV") else {}):
             self.assertFalse(project_loop.autowake_due([{"kind": collab.RECEIPT_ANSWERED}]))
@@ -645,7 +645,7 @@ class ReceiptTest(Case):
         self.assertTrue(project_loop.autowake_due([{"kind": "start"}, {"kind": collab.RECEIPT_ANSWERED}]))
 
     def test_a_project_members_ask_writes_the_answered_receipt_and_its_gap_the_gap(self):
-        from covey.app import project_lead
+        from covey.app.project import project_lead
 
         self.enterContext(mock.patch.dict(os.environ, {projects.ENV: "1"}))
         helper, integrator = self.topic("om_h"), self.topic("om_i")

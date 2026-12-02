@@ -19,9 +19,9 @@ from covey.core.locks import resource_lock
 from covey.core.proxy import NO_QUESTION
 from covey.core.roster import LIVE_QUESTIONS
 from covey.cards.question_cards import question_element
-from covey.app import butler_relay
+from covey.app.butler import butler_relay
 from covey.app.questions import question_dedup
-from covey.app.triage import LEAD
+from covey.app.project.triage import LEAD
 from covey.core import triage as triage_state
 from covey.app.questions.question_display import question_card_lock
 from covey.core.state import write_private_text
@@ -88,7 +88,7 @@ class NativeQuestions:
         try:
             record = json.loads(Path(path).read_text())
             if triage_state.held(record):
-                return  # With the project's lead: copied once it is the owner's (app/triage.py show_here).
+                return  # With the project's lead: copied once it is the owner's (app/project/triage.py show_here).
             if self.questions.display.mirror(ctx, record, turn_output(job), job=job):
                 return
             if record.get("status") == "pending" and not json.loads(Path(path).read_text()).get("mirror_state"):
@@ -116,7 +116,7 @@ class NativeQuestions:
         """A question answered before (app/questions/question_dedup.py), before it is registered: None when it is refused here with
         the old answers (every question of it a hit, none of the high-risk classes, a backend that takes the refusal back
         in the same turn, none refused before: ``in_turn``, ``may_refuse``), else what its record keeps (the grey line's
-        ``dedup``, the ``extra_questions``; {} for nothing). A question its project's lead is to have (app/triage.py
+        ``dedup``, the ``extra_questions``; {} for nothing). A question its project's lead is to have (app/project/triage.py
         ``leads``) is never refused: the old answer goes to the lead with it, and it gets no extra question; nor does one
         of a turn that is not the owner's own (app/questions/question_dedup.py owner_turn). Never raises."""
         questions = data.get("questions")
@@ -251,7 +251,7 @@ class NativeQuestions:
             rpc.wait_for_answer("\n".join(q["question"] for q in record["questions"]))
 
     def hold(self, ctx, job, record):
-        """A live question the project's lead has (app/triage.py): no card; the task's record says its question is delivered
+        """A live question the project's lead has (app/project/triage.py): no card; the task's record says its question is delivered
         (nothing offers a retry for it) and its card says where it is. The turn goes on waiting for the answer."""
         upsert_job_record(ctx.state_dir, job.message_id, question_delivery_ok=True)
         self.questions.triage.note(ctx, job, record)

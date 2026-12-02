@@ -36,7 +36,7 @@ import platform
 import time
 
 from covey.app import butler_harness
-from covey.app.butler import HARNESS
+from covey.app.butler.butler import HARNESS
 from covey.app.card_lanes import after_ack
 from covey.cards import welcome as cards
 from covey.core import butler as contract

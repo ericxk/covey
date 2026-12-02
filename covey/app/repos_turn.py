@@ -17,7 +17,7 @@ one was declared or asked for (``covey repo use``); its inlined rules and remind
 observation ledger (core/path_ledger.py: never the map, T994). ``repos_list`` is the Bridge tool's
 answer (docs/configuration.md 主目录与常用路径). With the memory on, a local topic's block also names the repositories it
 lists that 常用路径 has with no 用途 and no topic wrote one for yet (``undescribed``; never one its steps only read), and asks
-for one line of what each is for in the checkpoint's ``repo_purposes`` (REPO_NOTE_RULE, T1098): app/path_notes.py keeps it,
+for one line of what each is for in the checkpoint's ``repo_purposes`` (REPO_NOTE_RULE, T1098): app/launch/path_notes.py keeps it,
 整理记忆 drafts a 补用途 of 待审核 from it.
 
 The devices' part sits beside it (COVEY_DEVICES=1, core/device_access.py): ``start_devices`` writes what ``covey

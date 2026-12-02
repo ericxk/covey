@@ -6,7 +6,7 @@ its items of the 目标检查表 and the topics that work on it, as plain functi
   that work on it (``topics``, topic ids; one topic may be on several actions), and its state (``STATES``): ``open``, or
   ``dropped`` (not done any more: it stays in the record, out of the way, and its id is never given again). Ids are ``a1``,
   ``a2`` … in the order written. At most MAX_OPEN actions are not dropped.
-- The record keeps them in ``actions``: {items, next, at, job}. Only the lead's tools write it (app/project_tools.py:
+- The record keeps them in ``actions``: {items, next, at, job}. Only the lead's tools write it (app/project/project_tools.py:
   project_checklist's ``actions``, ``apply``; project_topic_start and project_topic_send's ``action`` and ``item``, ``attach``),
   under the record's lock (core/projects.py update). ``apply`` checks everything before it edits, so a refusal writes nothing.
 - ``state`` is kept nowhere: it is read off the checklist's items and the topics' own states every time (``OWNER`` the owner's
@@ -29,7 +29,7 @@ MAX_OPEN = 10  # Actions not dropped.
 TITLE = 30  # Characters of an action's title.
 NOTE = 80  # Characters of the lead's line on how it stands.
 TOPICS = 30  # Topics one action may have.
-BACKGROUND = 300  # Characters of the project's background (the record's ``lead_background``, app/project_tools.py project_goal).
+BACKGROUND = 300  # Characters of the project's background (the record's ``lead_background``, app/project/project_tools.py project_goal).
 ACTION_ID = re.compile(r"a([1-9][0-9]{0,3})")
 # What an action reads as (``state``) and the words for it; the topics' states ``state`` is given.
 OWNER, DOING, DONE, CHECK, NEXT = "owner", "doing", "done", "check", "next"

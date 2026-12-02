@@ -103,7 +103,7 @@ def continuation_source(record):
     if not token or party not in (turn_source.PARTY_OWNER, turn_source.PARTY_BUTLER, turn_source.PARTY_LEAD):
         return None
     if party == turn_source.PARTY_BUTLER and not by.get("message_id"):
-        return None  # The butler answers only on the owner's message (app/butler_tools.py question_answer).
+        return None  # The butler answers only on the owner's message (app/butler/butler_tools.py question_answer).
     message = str(by.get("message_id") or "") if party != turn_source.PARTY_LEAD else ""
     origin = {"question": token, **({"message_id": message} if message else {})}
     via = via_of(AnswerBy(party=str(party), channel=str(by.get("channel") or "")))
@@ -464,7 +464,7 @@ def set_aside_message(records, notes=()):
 def answer_fields(record, answers, note, owner=False):
     """The form fields 提交回答 would send for ``answers`` (question id or text -> option label, or labels for a
     multiple choice), with ``note`` as the 补充说明: ``form_answers`` the other way, for the butler's
-    question_answer (app/butler_tools.py, its PROXY_NOTE). ``owner``: the owner's own answer (the web page,
+    question_answer (app/butler/butler_tools.py, its PROXY_NOTE). ``owner``: the owner's own answer (the web page,
     app/web_ops.py): a question without options takes the text given, a text that is no option of its question
     is a written answer, as the card's answer box is (a written answer wins in form_answers), ``{"skip": true}``
     is 不回答此题 (the card's ``skip_i``), and with ``note`` a question left out is 不回答此题, as 提交回答 has it

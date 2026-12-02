@@ -1,7 +1,7 @@
 """The butler's tool channel (docs/butler.md). Standard library only.
 
 The MCP server in the butler's session (core/butler_mcp.py through bin/covey_butler_mcp.py) writes each tool
-call as <state>/main-thread/requests/<id>.json and waits. The Bridge's ButlerTools loop (app/butler_tools.py) claims it
+call as <state>/main-thread/requests/<id>.json and waits. The Bridge's ButlerTools loop (app/butler/butler_tools.py) claims it
 (<id>.taken), runs it in the Bridge's own process (a task process changes only its own task's cards and records,
 AGENTS.md rule 8) and writes <id>.answer.json; the server reads the answer and removes the three files.
 
@@ -93,7 +93,7 @@ def submit(state_dir, tool: str, args: dict, *, job_key: str, timeout: float = 1
                 "data": {"uncertain": True}}
     _remove(request)
     running = busy(state_dir)
-    if running:  # Not a restart: the Bridge's workers were on other calls (app/butler_tools.py WORKERS, one a turn).
+    if running:  # Not a restart: the Bridge's workers were on other calls (app/butler/butler_tools.py WORKERS, one a turn).
         return {"ok": False, "text": f"Bridge 在 {int(timeout)} 秒内没排上这次调用（它正在执行另外 {running} 个还没做完的调用），"
                                      "没有执行；稍后再试。", "data": {"busy": running}}
     return {"ok": False, "text": f"Bridge 在 {int(timeout)} 秒内没有接这次调用（可能在重启），没有执行；稍后再试。", "data": {}}

@@ -1,7 +1,7 @@
 """等主人的账 at the Bridge (docs/architecture.md 等主人的账; core/owner_ledger.py the entries and the record).
 
 ``of``: the one read every reader of 要你处理 and 有结果 takes them from (手上的事 app/overview.py, the 看板 and the 早晚汇总
-app/digest.py collect, the web page app/web_collect.py asked, the butler's snapshot app/butler.py), from the board's look
+app/digest.py collect, the web page app/web_collect.py asked, the butler's snapshot app/butler/butler.py), from the board's look
 the reader took (app/pins.py PinnedTopics.look): 等我 (core/board_read.py waits), 要你处理 (``asks``: with the proposals of
 整理专项 waiting in the owner's private chat, a group has none) and 有结果 (``unseen``), each thing one entry with the card
 it is opened on; and the entries whose card is not in the chat (``missing``): a question of a topic, pending and the
@@ -10,10 +10,10 @@ owner's (not held for a project's lead), asked GRACE seconds ago or more and wit
 2026-11-25: 结论、要我定的、停住了的都要在私聊里有张卡).
 
 ``Reconcile``: 对账, a worker thread of the Bridge every COVEY_LEDGER_RECONCILE seconds (RECONCILE_EVERY unset; 0: no
-thread): first what an ended project's lead still asks is put away (app/project_end.py sweep: owed to nobody), then
+thread): first what an ended project's lead still asks is put away (app/project/project_end.py sweep: owed to nobody), then
 the ledger of the owner's private chat and of each personal group, written to the record (its counts, its missing
-keys), and each missing card that is the 对账's (``ours``: not one app/triage.py's sweep sends again, nor one
-waiting for its turn's result to go first) sent again as its own Harness sends it (app/triage.py ``show``) when ``due``:
+keys), and each missing card that is the 对账's (``ours``: not one app/project/triage.py's sweep sends again, nor one
+waiting for its turn's result to go first) sent again as its own Harness sends it (app/project/triage.py ``show``) when ``due``:
 the try counted before the send, its outcome after (AGENTS rules 1 and 2: no record lock across Feishu). The 诊断
 (service/doctor.py ``ledger_row``) and ``bin/covey_ledger.py`` read the record: how many tries, how many went out.
 """
@@ -110,7 +110,7 @@ def of(state, chat, now, looked, *, proposals=False, off=None) -> Ledger:
 
 def unshown(state, chat, now) -> list:
     """The questions of ``chat`` whose card never went (newest first): pending, not shown (core/board_read.py ``asks`` is
-    false of them) though nothing holds them back — not held for or answered by a project's lead (app/triage.py: a held one
+    false of them) though nothing holds them back — not held for or answered by a project's lead (app/project/triage.py: a held one
     is the lead's), asked GRACE seconds ago or more and within MISSING_AGE. Index query only; never raises."""
     try:
         rows = directory_store(Path(state) / "questions").query(chat_id=chat, status="pending")
@@ -127,7 +127,7 @@ def unshown(state, chat, now) -> list:
 
 
 def ours(state, record) -> str:
-    """Why 对账 does not send ``record``'s card itself ('' when it does): one app/triage.py's sweep sends again (handed on
+    """Why 对账 does not send ``record``'s card itself ('' when it does): one app/project/triage.py's sweep sends again (handed on
     to the owner, escalated), one whose turn's result must go first (core/board_read.py asks: the outbox sends that), or
     one whose task no longer waits on it."""
     if triage.state(record) == triage.ESCALATED:
@@ -180,7 +180,7 @@ class Reconcile:
         state, now = Path(ctx.state_dir), time.time() if now is None else now
         owner = self.runtime.access.owner_chat()
         # What an ended project's lead still asks is owed to nobody: put away before the ledger is counted.
-        from covey.app import project_end
+        from covey.app.project import project_end
         project_end.sweep(state, getattr(self.env, "topics", None), self.runtime.log)
         for chat in self.chats():
             looked = PinnedTopics(None, None)
@@ -196,8 +196,8 @@ class Reconcile:
                 self.resend(state, chat, entry, found, now)
 
     def resend(self, state, chat, entry, record, now) -> bool:
-        """``record``'s card sent again (app/triage.py show), the try counted first; whether it went out. Never raises."""
-        from covey.app import triage as triage_flow
+        """``record``'s card sent again (app/project/triage.py show), the try counted first; whether it went out. Never raises."""
+        from covey.app.project import triage as triage_flow
 
         if not owner_ledger.trying(state, chat, entry, now):
             return False

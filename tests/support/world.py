@@ -250,7 +250,7 @@ class UnifiedCase(unittest.TestCase):
         """A message waiting for its launch card, and that card remembered as sent (card
         ``cid``, message ``mid``) without CardKit. Sets ``child`` and ``target``; returns
         the card, its token and its record path."""
-        from covey.app.launch import build_launch_card, card_token, remember_launch_card
+        from covey.app.launch.launch import build_launch_card, card_token, remember_launch_card
 
         self.receive(mid, 'pending')
         self.child, self.target = self.route(mid)
@@ -268,7 +268,7 @@ class LaunchCase(UnifiedCase):
         FakeCardKit().start(self)
 
     def form(self, mid, *, new_topic=False, draft=None):
-        from covey.app.launch import build_launch_card, card_token, remember_launch_card
+        from covey.app.launch.launch import build_launch_card, card_token, remember_launch_card
         from covey.cards.launch_config import SUBMIT_PREFIX
         from covey.core.topics import remember_topic_message
 
@@ -321,7 +321,7 @@ class LaunchCardCase(UnifiedCase):
     """A launch card published through the real publisher, with its model picker."""
 
     def prepare_card(self):
-        from covey.app.launch import publish_launch_cards
+        from covey.app.launch.launch import publish_launch_cards
         from covey.cards.launch_config import SUBMIT_PREFIX
 
         self.receive('task', 'pending')
@@ -366,7 +366,7 @@ class PickerCase(UnifiedCase):
     """A remembered launch card with its directory picker open."""
 
     def prepare(self, *, new_topic=False):
-        from covey.app.launch import build_launch_card, card_token, remember_launch_card
+        from covey.app.launch.launch import build_launch_card, card_token, remember_launch_card
         from covey.cards.launch_config import PICKER_PREFIX
 
         self.child, self.target = self.route('source')

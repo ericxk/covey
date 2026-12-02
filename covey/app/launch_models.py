@@ -68,7 +68,7 @@ def run_choice(choice, effort):
 
 
 # The model selects' Harness blocks, the owner's most used first; a Harness not
-# listed follows in roster order (an extension's Harness where its manifest puts it). The models a chat chose lately come before these blocks (app/model_usage.py).
+# listed follows in roster order (an extension's Harness where its manifest puts it). The models a chat chose lately come before these blocks (app/launch/model_usage.py).
 MENU_ORDER = ('claude',)
 
 

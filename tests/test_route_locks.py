@@ -23,7 +23,7 @@ from unittest import mock
 from support import make_context
 from support.butler import BUTLER, CHAT, switch_on
 from support.world import UnifiedCase
-from covey.app import project_facts
+from covey.app.project import project_facts
 from covey.core import topics, workspaces
 from covey.core.jobs import upsert_job_record
 from covey.core.locks import LOCK

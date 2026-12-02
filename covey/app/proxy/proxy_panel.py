@@ -397,7 +397,7 @@ class ProxyPanel:
         return found
 
     def pick(self, ctx, kind, option):
-        """A tap on a model row (cards/proxy_panel.py model_rows), as on the launch card (app/model_picker.py): a
+        """A tap on a model row (cards/proxy_panel.py model_rows), as on the launch card (app/launch/model_picker.py): a
         Harness or 供应商 selects its first model in menu order with that model's own budget, unless the model is
         among its models already; a model starts from its own budget; a budget must be the model's. The same choice
         as before changes nothing."""

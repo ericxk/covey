@@ -18,8 +18,9 @@ from unittest import mock
 from support.world import UnifiedCase
 from support.butler import switch_on
 from covey.app.card_actions import GROUPS_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
-from covey.app import butler_panel, web_settings, web_switch as web_switch_words, worktrees
-from covey.app.butler_env import ButlerEnv
+from covey.app import web_settings, web_switch as web_switch_words, worktrees
+from covey.app.butler import butler_panel
+from covey.app.butler.butler_env import ButlerEnv
 from covey.app.web_ops import Ops
 from covey.app import web_sync as web_sync_app
 from covey.app.web_sync import WebSync
@@ -911,7 +912,7 @@ class WebSettingsTest(SettingsCase):
             return self.ops.run({"kind": "launch", "op_id": op_id, "payload": payload})
 
     def test_a_launch_from_the_page_opens_a_topic_that_starts_at_once_and_is_remembered(self):
-        from covey.app.launch import launch_defaults
+        from covey.app.launch.launch import launch_defaults
         from covey.core.jobs import find_job_record
         catalog = self.snap()["launch"]
         model = catalog["models"][-1]
@@ -938,7 +939,7 @@ class WebSettingsTest(SettingsCase):
         """T1083 (2026-12-01): the topic card (its id is the topic's) before the ack; what the next launch preselects after it, and
         the first turn's task card from its task runner as the turn starts (app/submission.py web_hold)."""
         from covey.app import card_lanes, submission
-        from covey.app.launch import launch_defaults
+        from covey.app.launch.launch import launch_defaults
         from covey.core.jobs import find_job_record
         model = self.snap()["launch"]["models"][-1]
         self.app.messenger.create_and_send_card = mock.Mock(return_value=("card3", "om_root3"))
@@ -956,7 +957,7 @@ class WebSettingsTest(SettingsCase):
         self.assertTrue(record["remembered"])
 
     def test_a_home_launch_from_the_page_writes_the_topics_start_and_slug_once(self):
-        """Seam W2 ↔ W1 (T870): the page's home start goes through app/butler_topics.py bind_topic, which marks it as every home
+        """Seam W2 ↔ W1 (T870): the page's home start goes through app/butler/butler_topics.py bind_topic, which marks it as every home
         start is marked (core/topics.py mark_home): ``home_start``, ``started_at`` the launch's time, ``slug`` of its title."""
         model = self.snap()["launch"]["models"][-1]
         self.app.messenger.create_and_send_card = mock.Mock(return_value=("card2", "om_root2"))
@@ -1553,9 +1554,10 @@ class HomeSettingsTest(SettingsCase):
         self.assertEqual(self.op(what="repo_rules_peek", name="nope")[0], "failed")
 
     def test_v54_home_set_is_recorded_before_its_receipt_and_moves_on_only_after_it(self):
-        """换主目录 (app/home_switch.py): the page's ``home_set`` is checked and written as ``queued`` while the operation is done; the
+        """换主目录 (app/launch/home_switch.py): the page's ``home_set`` is checked and written as ``queued`` while the operation is done; the
         restart's steps start only in its follow-up, after the receipt (rule 6). The home block's ``switch`` follows the record."""
-        from covey.app import card_lanes, home_switch
+        from covey.app import card_lanes
+        from covey.app.launch import home_switch
         from covey.core import home as homes, home_switch as records
         target = self.root / "team-home"
         passed = homes.Check(True, [{"key": "absolute", "ok": True, "words": ""}], dict(homes.NO_FACTS))
@@ -1607,7 +1609,7 @@ class RoleRulesTest(SettingsCase):
         return self.web.home_files()["roles"]
 
     def test_the_item_has_each_roles_rules_read_only_its_addition_and_the_layers_of_a_turn(self):
-        from covey.app.project_lead import lead_rules
+        from covey.app.project.project_lead import lead_rules
         from covey.app.prompts import butler_rules
         (self.home / "AGENTS.md").write_text("# 这台机器上怎么干活\n")
         roles = self.roles()

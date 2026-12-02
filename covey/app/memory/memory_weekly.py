@@ -35,8 +35,9 @@ import re
 import time
 from pathlib import Path
 
-from covey.app import assist, track_judge
-from covey.app.track_judge import Failed
+from covey.app import assist
+from covey.app.butler import track_judge
+from covey.app.butler.track_judge import Failed
 from covey.core import ask_kinds, memory, memory_gate, memstore, projects
 from covey.core.file_lock import file_lock
 from covey.core.state import read_for_write, read_object, write_json

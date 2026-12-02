@@ -470,7 +470,7 @@ ALONGSIDE_SHOWN = 2  # Other tasks the line names; the rest it counts.
 
 
 def alongside_words(rows) -> str:
-    """The line's words for ``rows`` ([[number, request], ...], app/butler_tracks.py alongside): "#8772「…」、#8780「…」
+    """The line's words for ``rows`` ([[number, request], ...], app/butler/butler_tracks.py alongside): "#8772「…」、#8780「…」
     等 3 件"; '' for none that reads."""
     shown = []
     for row in rows or ():

@@ -1,9 +1,9 @@
 """The butler's requests that opened, forked or handed on to a topic: main-thread/opened/<request token>.json,
-written by app/butler_topics.py (topic_start, topic_fork, topic_send) and the project tools that open or feed a thread
-(app/butler_projects.py, app/projects.py), which read and write each request's own record by its path (``record_path``,
+written by app/butler/butler_topics.py (topic_start, topic_fork, topic_send) and the project tools that open or feed a thread
+(app/butler/butler_projects.py, app/project/projects.py), which read and write each request's own record by its path (``record_path``,
 ``save``, ``done``: the request ledger of rule 6) while they handle that request; every other reader goes through here. Each
 record: {job_key (the butler job's), chat_id, topic_id or fork_topic_id, plan (topic_start's), source
-(topic_fork's), title, note, by ("lead": a project's lead handed on its own words, app/butler_topics.py said_by),
+(topic_fork's), title, note, by ("lead": a project's lead handed on its own words, app/butler/butler_topics.py said_by),
 answer: {ok, data}, at, ...}.
 
 The scans keep the folder's own order (``Path.glob``): the callers that pick the latest by ``at`` keep the first of
@@ -26,7 +26,7 @@ OPENED = Path("main-thread") / "opened"
 CALLS = Path("main-thread") / "opened-calls"
 SAME_CHARS = 500  # Of a call's text: two that differ only past it are the same call.
 CLAIM_SECONDS = 600  # A first call with no record or answer this long after it claimed the key is taken over.
-# A hand-on's synthetic message id: HANDED + its request's token (app/butler_topics.py, app/butler_projects.py project_send;
+# A hand-on's synthetic message id: HANDED + its request's token (app/butler/butler_topics.py, app/butler/butler_projects.py project_send;
 # a lead's project_topic_start and project_topic_send go through the butler's own).
 HANDED = "main-"
 

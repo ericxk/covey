@@ -343,7 +343,7 @@ def answer_summary(label: str, status: str, lead: str) -> str:
 def bare_answer_summary(status: str, lead: str) -> str:
     """The chat-list preview of the answer card of a butler turn that sent no card (app/worker.py
     TurnDelivery.bare): no task number, which the owner never saw; "已答：" and the
-    reply's lead as its card's status line would say it (app/butler_reply.py outcome_words), another outcome's word
+    reply's lead as its card's status line would say it (app/butler/butler_reply.py outcome_words), another outcome's word
     before the lead; without a lead, the outcome's word."""
     words = outcome_line(status)
     if not lead:

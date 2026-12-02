@@ -35,7 +35,7 @@ from support.world import UnifiedCase
 
 from covey.app import app as bridge_app
 from covey.app.card_actions import ACTIONS, MOVED_CARDS, card_object
-from covey.app.harness_switch import KINDS as SWITCH_KINDS
+from covey.app.launch.harness_switch import KINDS as SWITCH_KINDS
 from covey.app.harnesses import components
 from covey.cards.directory import DIRECTORY_FORM_PREFIX
 from covey.app.card_actions import GROUP_KINDS  # The retired 群聊 card's kinds: a click only gets one sentence (T987).
@@ -100,12 +100,12 @@ class CardActionTableTest(unittest.TestCase):
         before_routing |= {GROUP_MENU_KIND}  # A personal group's menu card (app/group_menu.py).
         before_routing |= NODE_PANEL_KINDS  # The 设置 card's 设备 tab (app/nodes/node_panel.py).
         before_routing |= MEMORY_PANEL_KINDS  # The 设置 card's 记忆 tab (app/memory/memory_panel.py).
-        before_routing |= set(TIDY_KINDS)  # 整理专项's cards (app/project_tidy.py).
+        before_routing |= set(TIDY_KINDS)  # 整理专项's cards (app/project/project_tidy.py).
         before_routing |= {COLLAB_STOP}  # 停止这次协作 on the 协作卡 (app/collab/collab_cards.py).
         before_routing |= {FOLD_CLOSE_KIND}  # A click on the text of 这一轮中途的汇报 under a relay (app/fold_close.py).
         before_routing |= {OWNER_SEND, OWNER_SEND_DROP, OWNER_SEND_PICK,
                            OWNER_SEND_ASK}  # The 代发草稿 card (app/proxy/owner_send.py).
-        before_routing |= BATCH_SWITCH_KINDS  # The 批量换配置 card (app/batch_switch.py).
+        before_routing |= BATCH_SWITCH_KINDS  # The 批量换配置 card (app/butler/batch_switch.py).
         before_routing |= IMPORT_KINDS  # The 首次导入 card (app/first_import.py).
         init = next(node for node in walk(parse(read(PACKAGE / "app" / "app.py")))
                     if isinstance(node, ast.FunctionDef) and node.name == "__init__")
@@ -122,13 +122,13 @@ class CardActionTableTest(unittest.TestCase):
                 self.assertEqual(list(inspect.signature(handler).parameters), ["self", "ctx", "event"])
 
 
-# The kinds the launch card's choices carry (app/model_picker.py), matched before the closed set.
+# The kinds the launch card's choices carry (app/launch/model_picker.py), matched before the closed set.
 LAUNCH_KINDS = {launch_config.HARNESS_ACTION, launch_config.PROVIDER_ACTION, launch_config.MODEL_ACTION,
                 launch_config.BUDGET_ACTION, launch_config.WORK_MODE_ACTION,
                 launch_config.WORKSPACE_ACTION, launch_config.MODE_ACTION, launch_config.PAGE_ACTION,
                 launch_config.DEVICE_ACTION}
 # Form buttons carry no kind: their name's prefix says whose they are. 开始任务 goes on to its topic's
-# BridgeApp (submit_launch_form in app/launch_submit.py); the others to a controller.
+# BridgeApp (submit_launch_form in app/launch/launch_submit.py); the others to a controller.
 FORM_PREFIXES = {MANAGER_PREFIX: None, launch_config.PICKER_PREFIX: None, DIRECTORY_FORM_PREFIX: None,
                  launch_config.SUBMIT_PREFIX: "launch.submit_launch_form"}
 
@@ -959,7 +959,7 @@ class OldestPythonTest(unittest.TestCase):
 
     def test_no_f_string_reuses_an_enclosing_quote(self):
         # T444 A1: f"…{name or "本" + noun}…" parses only from Python 3.12 (PEP 701); on 3.10 and 3.11 importing
-        # app/butler_topics.py failed and with it every butler tool.
+        # app/butler/butler_topics.py failed and with it every butler tool.
         import io
         import tokenize
         if not hasattr(tokenize, "FSTRING_START"):
@@ -984,7 +984,7 @@ class OldestPythonTest(unittest.TestCase):
 
 
 class TidyPartsTest(unittest.TestCase):
-    """ProjectTidy (app/project_tidy.py) is made of parts it builds in ``__init__`` (docs: app/project_tidy.py): none inherits from
+    """ProjectTidy (app/project/project_tidy.py) is made of parts it builds in ``__init__`` (docs: app/project/project_tidy.py): none inherits from
     another, and each part imports only the parts below it, so reading one never needs the ones above."""
 
     ORDER = ("tidy_facts", "tidy_state", "tidy_words", "tidy_apply", "tidy_proposals", "tidy_run", "tidy_clicks",
@@ -999,11 +999,11 @@ class TidyPartsTest(unittest.TestCase):
 
     def tidy_imports(self, name):
         found = set()
-        for module, imported, _ in imports(PACKAGE / "app" / f"{name}.py"):
+        for module, imported, _ in imports(PACKAGE / "app" / "project" / f"{name}.py"):
             for candidate in (module, f"{module}.{imported}" if imported else module):
                 parts = candidate.split(".")
-                if parts[:2] == ["covey", "app"] and len(parts) > 2 and parts[2] in self.ORDER:
-                    found.add(parts[2])
+                if parts[:3] == ["covey", "app", "project"] and len(parts) > 3 and parts[3] in self.ORDER:
+                    found.add(parts[3])
         return found
 
     def test_the_parts_import_only_the_parts_below_them(self):
@@ -1014,7 +1014,7 @@ class TidyPartsTest(unittest.TestCase):
     def test_no_part_inherits_from_another_and_none_is_a_mixin(self):
         import ast
         for name in self.ORDER:
-            tree = parse(read(PACKAGE / "app" / f"{name}.py"))
+            tree = parse(read(PACKAGE / "app" / "project" / f"{name}.py"))
             for node in walk(tree):
                 if isinstance(node, ast.ClassDef):
                     self.assertEqual([ast.unparse(base) for base in node.bases if ast.unparse(base) != "Exception"], [],
@@ -1023,12 +1023,12 @@ class TidyPartsTest(unittest.TestCase):
 
 class AssistExitTest(unittest.TestCase):
     """辅助模型 (app/assist.py): the Bridge's background model calls have one way out. No other module picks a Harness for
-    them or starts one: none calls app/track_judge.py's ``tools`` (gone), ``ask``, ``judge`` or its process helpers (it
-    may import its ``Failed``), and nothing but app/track_judge.py (and a backend wrapping its own one-question module)
+    them or starts one: none calls app/butler/track_judge.py's ``tools`` (gone), ``ask``, ``judge`` or its process helpers (it
+    may import its ``Failed``), and nothing but app/butler/track_judge.py (and a backend wrapping its own one-question module)
     calls a backend's ``ask_once``. So 不用模型 and a named Harness hold everywhere. The standby of 分流
     (app/track_standby.py) is gone (T898): no module may bring it back under that name."""
 
-    EXIT = {"app/assist.py", "app/track_judge.py"}
+    EXIT = {"app/assist.py", "app/butler/track_judge.py"}
     JUDGE = {"tools", "available", "ask", "ask_native", "judge", "warm", "run", "claude_once", "standby_target"}
 
     def sources(self):
@@ -1047,7 +1047,7 @@ class AssistExitTest(unittest.TestCase):
                         found.append(f"{rel}:{node.lineno} track_judge.{node.attr}")
                     if node.value.id == "track_standby" and node.attr != "Failed":
                         found.append(f"{rel}:{node.lineno} track_standby.{node.attr}")
-                if isinstance(node, ast.ImportFrom) and node.module in ("covey.app.track_judge", "covey.app.track_standby"):
+                if isinstance(node, ast.ImportFrom) and node.module in ("covey.app.butler.track_judge", "covey.app.track_standby"):
                     for alias in node.names:
                         if alias.name != "Failed" and (node.module.endswith("standby") or alias.name in self.JUDGE):
                             found.append(f"{rel}:{node.lineno} from {node.module} import {alias.name}")
@@ -1088,7 +1088,7 @@ class AssistExitTest(unittest.TestCase):
 
     def test_every_feature_is_asked_through_the_exit(self):
         from covey.app import assist
-        users = {"track": "app/butler_tracks.py", "tidy": "app/tidy_run.py", "backfill": "app/project_sorter.py",
+        users = {"track": "app/butler/butler_tracks.py", "tidy": "app/project/tidy_run.py", "backfill": "app/project/project_sorter.py",
                  "learn": "app/memory/memory_learn.py", "import": "app/first_import.py"}
         self.assertEqual(set(users), set(assist.FEATURES))
         for feature, rel in users.items():
@@ -1103,7 +1103,7 @@ class AssistExitTest(unittest.TestCase):
     def test_the_callers_of_the_exit_are_seen_and_it_takes_no_redacted(self):
         from covey.app import assist
         callers = {rel for rel, source in gated_sources() if module_calls(source, self.ASK)}
-        self.assertLessEqual({"covey/app/project_sorter.py", "covey/app/memory/memory_learn.py"}, callers)  # The scan sees them.
+        self.assertLessEqual({"covey/app/project/project_sorter.py", "covey/app/memory/memory_learn.py"}, callers)  # The scan sees them.
         self.assertNotIn("redacted", inspect.signature(assist.ask).parameters)
         self.assertNotIn("redacted", inspect.signature(assist.judge).parameters)
         from covey.core import assist as records
@@ -1214,14 +1214,14 @@ class MemoryWriteTest(unittest.TestCase):
     OWN = {"covey/core/memory_gate.py", "covey/core/memstore.py", "covey/core/memory_review.py", "covey/core/migrate.py"}
     MAKER = "covey/app/memory/memory_proof.py"
     WRITES = {  # "<file>::<enclosing def>::<module>.<function>": calls.
-        "covey/app/butler_knowledge.py::memory_revise::memstore.add": 1,
-        "covey/app/butler_knowledge.py::memory_revise::memstore.add_decision": 1,
-        "covey/app/butler_knowledge.py::memory_revise::memstore.supersede": 1,
-        "covey/app/butler_tools.py::principle_save::principles.save": 1,
+        "covey/app/butler/butler_knowledge.py::memory_revise::memstore.add": 1,
+        "covey/app/butler/butler_knowledge.py::memory_revise::memstore.add_decision": 1,
+        "covey/app/butler/butler_knowledge.py::memory_revise::memstore.supersede": 1,
+        "covey/app/butler/butler_tools.py::principle_save::principles.save": 1,
         "covey/app/memory/memory_panel.py::MemoryPanel.put_away::memstore.archive": 1,
-        "covey/app/project_context.py::remember_answer::memstore.add_decision": 1,
-        "covey/app/project_tools.py::revise_decision::memstore.settle": 1,
-        "covey/app/project_tools.py::revise_decision::memstore.supersede": 1,
+        "covey/app/project/project_context.py::remember_answer::memstore.add_decision": 1,
+        "covey/app/project/project_tools.py::revise_decision::memstore.settle": 1,
+        "covey/app/project/project_tools.py::revise_decision::memstore.supersede": 1,
         "covey/app/web_memory.py::edit_v43::memstore.add": 1,
         "covey/app/web_memory.py::edit_v43::memstore.add_decision": 1,
         "covey/app/web_memory.py::_batch_step::memstore.put": 1,  # 记忆画布一批里新写的一条：同 edit_v43 的 add，主人在网页上自己写的
@@ -1335,11 +1335,11 @@ class TurnSourceStampTest(unittest.TestCase):
         "covey/app/answers.py::continuation_source::answer_for": 1,
         # W1-B: the butler's hand-on to a project's lead (project_send's work, ``_send`` since W2-B's once-a-turn), and to a
         # topic (topic_start, topic_send, topic_fork; a lead's too).
-        "covey/app/butler_projects.py::_send::relay": 2,
-        "covey/app/butler_topics.py::source_of::lead": 1,
-        "covey/app/butler_topics.py::source_of::relay": 2,
+        "covey/app/butler/butler_projects.py::_send::relay": 2,
+        "covey/app/butler/butler_topics.py::source_of::lead": 1,
+        "covey/app/butler/butler_topics.py::source_of::relay": 2,
         # W1-A: the Bridge's wake-up of a project's lead (ProjectLoop.enqueue).
-        "covey/app/project_loop.py::ProjectLoop.enqueue::wake": 1,
+        "covey/app/project/project_loop.py::ProjectLoop.enqueue::wake": 1,
     }
 
     @classmethod
@@ -1452,11 +1452,12 @@ class PromptSchemaTest(unittest.TestCase):
     @staticmethod
     def roles(environ):
         """(role, its tools, its rules and tool descriptions) for the butler and a lead under ``environ``. With everything on, a
-        lead's also every string of app/project_lead.py (the lines of its state pack, which name tools too); with it off, only
+        lead's also every string of app/project/project_lead.py (the lines of its state pack, which name tools too); with it off, only
         the rules as they are put together (the parts for 协作 and the question triage are left out then)."""
         from unittest import mock
 
-        from covey.app import project_lead, project_loop, prompts
+        from covey.app import prompts
+        from covey.app.project import project_lead, project_loop
         from covey.core import butler_tool_specs
 
         with mock.patch.dict(os.environ, environ):

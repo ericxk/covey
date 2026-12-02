@@ -63,8 +63,8 @@ class SteerForms:
     def project_steer(self, ctx, event):
         """📝 补充 on a 专项卡 (cards/project_card.py): the 补充 form of the lead's running turn, a card of its own (the project's
         card is redrawn, so it holds no field). The lead with no turn running has nothing to steer: the owner is told to
-        quote the card, which routes to the lead (app/project_cards.py), and no task is started here."""
-        from covey.app import project_clicks
+        quote the card, which routes to the lead (app/project/project_cards.py), and no task is started here."""
+        from covey.app.project import project_clicks
 
         job_id = project_clicks.steer_job(self, ctx, event)
         if not job_id:

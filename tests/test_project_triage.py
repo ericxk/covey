@@ -1,4 +1,4 @@
-"""A member topic's choice question goes to the project's lead first (docs/projects.md 专项的问题分流, app/triage.py, COVEY_PROJECT_TRIAGE=1):
+"""A member topic's choice question goes to the project's lead first (docs/projects.md 专项的问题分流, app/project/triage.py, COVEY_PROJECT_TRIAGE=1):
 what holds a question and what does not, that a held question is not a failed delivery (E2), the receipt and the three minutes, the
 lead's two tools, the gate words (E4), the 分流记录 and the 不对 correction, and that with the switch off nothing is different."""
 from __future__ import annotations
@@ -17,8 +17,8 @@ from support.records import write_job
 from support import legacy_memory
 from support.world import QuestionFixture
 
-from covey.app import project_context, project_facts, project_lead, project_loop, triage as flow
-from covey.app.project_loop import ProjectLoop
+from covey.app.project import project_context, project_facts, project_lead, project_loop, triage as flow
+from covey.app.project.project_loop import ProjectLoop
 from covey.app.questions.questions import recover_question_delivery
 from covey.cards import project_card
 from covey.cards.question_cards import HELD_NOTE, question_card, question_element
@@ -1014,7 +1014,7 @@ class EscalatedLiveQuestionTest(HeldFixture):
         record = json.loads(self.path.read_text())
         record["triage"] = {"state": triage.HELD, "project": PID, "deadline": time.time() + 100}
         self.path.write_text(json.dumps(record))
-        with mock.patch("covey.app.butler_relay.question_asked") as asked:
+        with mock.patch("covey.app.butler.butler_relay.question_asked") as asked:
             self.app.questions.native.mirror(self.ctx_topic, self.job, self.path)
         self.app.questions.display.mirror.assert_not_called()
         asked.assert_not_called()
@@ -1275,7 +1275,7 @@ class ForwardedAnswerTest(Held):
         self.show.assert_not_called()
 
     def test_the_lead_is_told_the_answer_is_not_confirmed(self):
-        from covey.app import project_tools
+        from covey.app.project import project_tools
         with mock.patch.object(project_tools, "held_topic", return_value=(self.app, self.ctx, CHAT)), \
                 mock.patch.object(project_tools.triage_flow, "answer", return_value=self.done), \
                 mock.patch.object(project_tools, "lead", return_value=(PID, self.reload())), mock.patch.object(project_tools, "active"), \

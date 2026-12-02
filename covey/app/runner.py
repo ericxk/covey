@@ -127,10 +127,10 @@ def runner_main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Run one bridge job to completion in this process.")
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--await-handoff", default="", help=argparse.SUPPRESS)  # runner_spawn.prestart_runner
-    parser.add_argument("--compact-only", action="store_true", help=argparse.SUPPRESS)  # app/idle_compaction.py
+    parser.add_argument("--compact-only", action="store_true", help=argparse.SUPPRESS)  # app/butler/idle_compaction.py
     args = parser.parse_args(argv)
     if args.compact_only:  # No job: the butler's session compacted while it is idle, in its own directory.
-        from covey.app.compact_runner import compact_main
+        from covey.app.butler.compact_runner import compact_main
         return compact_main(args.run_dir)
     original = cenv.get(runner_spawn.RUNNER_PYTHONPATH)
     for spelling in cenv.spellings(runner_spawn.RUNNER_PYTHONPATH):

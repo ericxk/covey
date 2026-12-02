@@ -9,7 +9,7 @@ topic from before the home gets '' and keeps its workspace block. ``env`` is wha
 ``COVEY_STATE``, ``<数据根>/bin`` first on ``PATH``), and the cache variables in the run's directory when ``home.json``
 says ``cache_env`` (docs/configuration.md 主目录与常用路径).
 
-A topic the butler or a lead opened with ``local`` false (topic.json ``origin.local``, app/butler_topics.py bind_topic)
+A topic the butler or a lead opened with ``local`` false (topic.json ``origin.local``, app/butler/butler_topics.py bind_topic)
 keeps off this machine's repositories and files: its home block is ``EXTERNAL`` (its outputs directory, the line that it
 works from what it was given and from outside, ``covey repo use`` for when the owner names local code), never the repo
 map, the home's AGENTS.md or the write command; and its turns carry ``external`` (core/harness.py EXTERNAL), with which

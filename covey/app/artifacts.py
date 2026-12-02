@@ -7,7 +7,7 @@ directory goes up as one zip, and configuration and credential paths are left
 off the card. Older cards
 keep their per-file "send to topic" buttons, and an over-long reply is still
 sent to the topic as a Markdown file. That file, ``result-files/<job key>.md`` (``write_result_file``), also keeps the
-whole reply of every turn of a project's member topic, sent or not (C7, app/project_loop.py after_runner).
+whole reply of every turn of a project's member topic, sent or not (C7, app/project/project_loop.py after_runner).
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ def write_result_file(state_dir, job_or_key, text, *, replace=False):
     (``result_file_path``); ``job_or_key`` a job (or its record) or its key. The path; None when nothing was kept.
 
     - ``replace`` (``send_result_file``): the file is ``text`` whatever was there, as before C7.
-    - Without it (C7: app/project_loop.py after_runner keeps every member turn's reply, however short): a file already
+    - Without it (C7: app/project/project_loop.py after_runner keeps every member turn's reply, however short): a file already
       there (an over-long reply ``send_result_file`` sent, a second call) stays as it is and the record is not touched;
       a blank ``text`` keeps nothing. A file written here was sent nowhere: the record says so (``result_file_kept``),
       so it is not one of the turn's 产物 (core/checkpoint.py artifact_paths); a later send of it says it was sent."""

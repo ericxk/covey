@@ -16,8 +16,8 @@ from support.world import UnifiedCase
 from test_butler_topics import CHAT as TOPIC_CHAT, ButlerTopicsCase, HandoffTest
 from test_butler_tracks_runtime import BUTLER, CHAT, SLOT1, TracksCase
 
-from covey.app import butler as session
-from covey.app import butler_handoff, butler_projects, butler_topics
+from covey.app.butler import butler as session
+from covey.app.butler import butler_handoff, butler_projects, butler_topics
 from covey.core import butler, turn_source
 from covey.core.butler_requests import Request
 from covey.core.deliveries import delivery_path, read_delivery, save_delivery
@@ -31,7 +31,7 @@ PDF = "将上述谱子整理成pdf发我"
 
 class RacesCase(TracksCase):
     def handover(self, mid="om_hand", text=HANDED):
-        """话题转交管家's turn of the butler (app/butler_asks.py queue_turn): the bot's message at the top level, the turn
+        """话题转交管家's turn of the butler (app/butler/butler_asks.py queue_turn): the bot's message at the top level, the turn
         queued on it with the source ``handover``."""
         self.main.keep_topic(self.ctx, self.claude, CHAT)
         remember_topic_message(self.state, BUTLER, CHAT, mid)
@@ -110,7 +110,7 @@ class HandoverTurnTest(RacesCase):
         control = self.run_job("om_1").backend_control
         self.handover()  # Queued behind om_1 on the butler's own slot.
         self.assertEqual(self.jobs_in(BUTLER), ["om_1", "om_hand"])
-        from covey.app import track_judge
+        from covey.app.butler import track_judge
         self.verdicts.append(track_judge.Verdict("merge", 0, 0.9))
         self.send("om_2", "报告里加上每个失败的时间")
         listed = self.judge.call_args.args[0].live
@@ -317,7 +317,7 @@ class TurnMessagesTest(ButlerTopicsCase):
         self.assertFalse(refused["ok"])
 
     def test_the_dispatch_card_and_said_message_follow_the_message(self):
-        from covey.app import relay_targets
+        from covey.app.butler import relay_targets
         upsert_job_record(self.ctx.state_dir, "main-job", message_id="om_first", reply_to_message_id="om_first")
         self.assertEqual(relay_targets.said_message(self.ctx.state_dir, "main-job"), "om_first")
         self.assertEqual(relay_targets.said_message(self.ctx.state_dir, "main-job", 2), "om_b")

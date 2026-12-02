@@ -19,7 +19,7 @@ each topic is the same topic row, opening its card: ``url``, read before the car
   要你处理 counts it (core/board_read.py Asks), and so are the projects a guard paused (``halted``) and, in the owner's
   private chat with 整理专项 on, its proposals waiting for his 好 (``pending``, listed under 等你).
 - 专项 (话题优先 on, core/topic_first.py; ``progress_view``): in the owner's private chat each project at work with its 进度一行
-  (app/project_facts.py progress_line), after 在做; it never makes a card be sent.
+  (app/project/project_facts.py progress_line), after 在做; it never makes a card be sent.
 With 手上的事 and the board on (overview.dismissable), the topics the owner took off the board (pins.taken_off: the
 board's own reading of its record) are in none of it, and the line of old questions has 手上的事's button
 这些都不用回答了 (cards/overview.py stale_line, its value's ``from`` "digest"). Its click is 手上的事's
@@ -68,7 +68,8 @@ from concurrent import futures as concurrent_futures
 from covey.app import weekly_usage
 from covey.app.overview import dismissable
 from covey.app.pins import board_look, kept, laid, record_path, taken_off as taken_off_now
-from covey.app import owner_ledger, project_facts, revisits, topic_links, worktrees
+from covey.app import owner_ledger, revisits, topic_links, worktrees
+from covey.app.project import project_facts
 from covey.app.topic_links import link_for, linkify
 from covey.app.form_cards import settle
 from covey.app.menu_panel import MenuPanel
@@ -633,7 +634,7 @@ class Digest:
 
     def progress_view(self, ctx, chat, now):
         """话题优先 on (core/topic_first.py): the 早晚汇总's 专项 part (cards/digest.py progress_part), each project of the private
-        chat at work with its 进度一行 (app/project_facts.py progress_line) and the link that opens its card (``urls``, as the
+        chat at work with its 进度一行 (app/project/project_facts.py progress_line) and the link that opens its card (``urls``, as the
         看板's 专项 part has it), 等你 → 停住了 → 可能卡住 → 在做 (project_facts.PROGRESS_RANK), each the most recently changed first.
         A project paused (a guard's pause is a row of 停住了 already, ``asks_view``; the owner's stop, folded away) or done is not
         in it, nor one whose records cannot be read (a log line). {} with the switch off, in a group, with 专项 off or none at
@@ -876,7 +877,7 @@ class Digest:
         return found
 
     def board_refresh(self, ctx, message_id, notice=""):
-        """A 看板 card redrawn from a fresh view, after a proposal on it was decided (app/project_tidy.py ``handed``),
+        """A 看板 card redrawn from a fresh view, after a proposal on it was decided (app/project/project_tidy.py ``handed``),
         its 刷新 was clicked or a retired button of it (``claim``; ``notice``: one line under the band of this redraw alone). Whether ``message_id`` is a 看板 card."""
         chat = self.fixed or self.runtime.access.notify_chat()
         folder = self.menu.directory(ctx)

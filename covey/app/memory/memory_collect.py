@@ -31,7 +31,7 @@ runner has exited and the record is settled (app/detached.py finish_detached, ap
   becomes a tombstone, the note's kind ``undone``, and its 待审核 item is turned down with it; on a 待审核 line it turns the
   item down; on a line 采纳 made it voids what was accepted. 升为全局 of an older card (``promote``, T647 E4) moves the line to
   全局 (memstore.promote).
-- A lead's project_remember (app/project_tools.py) puts a note of its own in the record's ``lead_notes`` ({…, by: lead}): the
+- A lead's project_remember (app/project/project_tools.py) puts a note of its own in the record's ``lead_notes`` ({…, by: lead}): the
   answer card says "负责人记下了：…" with the turn's other lines (``show``), and 不对 takes it back the same way.
 
 It writes only when the turn ended well, was the owner's own in an ordinary topic (not the butler's, not a 代答 topic, not one the
@@ -41,7 +41,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from covey.app import answer_cards, path_notes
+from covey.app import answer_cards
+from covey.app.launch import path_notes
 from covey.app.memory import memory_proof, memory_turn
 from covey.app.card_actions import action_value
 from covey.app.card_lanes import after_ack
@@ -240,9 +241,9 @@ def _lead_lines(runtime, messenger, job, ctx) -> None:
 
 def show(ctx, messenger, record, notes, log, lead=None) -> None:
     """The memory lines of ``notes`` and of the lead's ``lead`` (the record's ``lead_notes`` when None), then the record's
-    常用路径 lines (``repo_notes``, app/path_notes.py), put on the job's answer cards."""
+    常用路径 lines (``repo_notes``, app/launch/path_notes.py), put on the job's answer cards."""
     lead = record.get("lead_notes") if lead is None else lead
-    paths = [note for note in record.get(path_notes.NOTES) or () if isinstance(note, dict)]  # 常用路径's (app/path_notes.py).
+    paths = [note for note in record.get(path_notes.NOTES) or () if isinstance(note, dict)]  # 常用路径's (app/launch/path_notes.py).
     shown = [*(notes or ()), *(note for note in lead or () if isinstance(note, dict)), *paths]
     element = memory_element(shown, str(record.get("topic_id") or ""), str(record.get("job_id") or ""))
     if element is not None and messenger is not None:
@@ -270,7 +271,7 @@ def undo(host, ctx, event) -> bool:
         return True
     record, entry_id = found
     if path_notes.is_path(entry_id):  # A line of 常用路径: its change taken back, or its hint turned down (不用).
-        from covey.app.path_notes import home_of
+        from covey.app.launch.path_notes import home_of
         notes = path_notes.take_back(ctx.state_dir, home_of(ctx), record, entry_id)
     else:
         notes = take_back(ctx.state_dir, ctx.topic_id, record, entry_id)
@@ -292,7 +293,7 @@ def accept_click(runtime, messenger, ctx, event) -> str:
             or str(record.get("chat_id") or "") != str(event.get("chat_id") or record.get("chat_id") or "")):
         raise ValueError("找不到这条记忆所在的任务")
     if path_notes.is_path(entry_id):  # 记下 on a light hint of 常用路径.
-        from covey.app.path_notes import home_of
+        from covey.app.launch.path_notes import home_of
         if path_notes.adopt(ctx.state_dir, home_of(ctx), record, entry_id) is None:
             return "memory_accept_done"
         fresh = find_job_record(ctx.state_dir, str(record["key"])) or record

@@ -214,7 +214,7 @@ class ClaudeBackend(BackendRuntime):
 
     def handoff_summary(self, ctx, session_id, prompt, *, cancel=None, run_id=""):
         """(text, outcome) of a handoff summary on a fork of ``session_id`` (backends/claude/handoff.py), for the
-        first run after 🔁 换配置 away from this session (app/switch_handoff.py), inside the extensions'
+        first run after 🔁 换配置 away from this session (app/launch/switch_handoff.py), inside the extensions'
         ``claude_turn`` hooks as a turn is."""
         from covey.backends.claude.handoff import summarize
         # The same refusals as ``run``: a removed provider's or gateway's model is never asked, not even for a summary.
@@ -230,7 +230,7 @@ class ClaudeBackend(BackendRuntime):
     @contextlib.contextmanager
     def one_shot(self, ctx, env, *, run_id=""):
         """(ctx, env, settings) for one question to a Claude Code started by the Bridge outside a turn (the 辅助模型's
-        one-shot, app/track_judge.py): the extensions' ``claude_turn`` hooks around it as around a turn
+        one-shot, app/butler/track_judge.py): the extensions' ``claude_turn`` hooks around it as around a turn
         (``_extension_turn``; covey-internal's protocol-normalization relay, COVEY_CLAUDE_CLI_NORMALIZE=1, is one: a
         machine that reaches its model only through it would have every background question refused upstream without
         it), and ``settings`` its ``--settings``: no hook of the user's (``disableAllHooks``) and, when a hook gave the

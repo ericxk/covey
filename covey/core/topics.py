@@ -84,9 +84,9 @@ def load_topic(state_dir: Path, topic_id: str) -> dict:
 
 def topic_origin(state_dir: Path, topic_id: str) -> dict:
     """The ``origin`` of the topic's topic.json (where it came from: the butler's request for it, ``kind`` "main", or the
-    web page's, "web"; app/butler_topics.py bind_topic, app/web_launch.py), {} for a topic without one or one whose
+    web page's, "web"; app/butler/butler_topics.py bind_topic, app/web_launch.py), {} for a topic without one or one whose
     topic.json cannot be read. Reads without a lock (rule 2): the file is replaced whole. The relay of a turn reads it
-    before the request ledger (app/relay_targets.py), which daily maintenance clears after 7 days."""
+    before the request ledger (app/butler/relay_targets.py), which daily maintenance clears after 7 days."""
     try:
         data = load_topic(Path(state_dir), str(topic_id or ""))
     except (OSError, ValueError):
@@ -110,8 +110,8 @@ def proxy_topic(ctx) -> bool:
 # topic.json's ``retired``, what froze the topic (core/migrate.py): "desk" for a front-desk topic (前台话题, the retired
 # desk_topics layout, desk-retire), "harness" for one bound to a removed Harness and "provider" for one on a removed
 # provider's model (retired-topics). Nothing goes into it any more: a message quoting its cards goes to the butler
-# (app/butler.py app_for), a message or a click in it gets its RETIRED_TEXTS line (app/task_controls.py retired_action), the
-# butler's tools say so (app/butler_topics.py find_topic). Any other non-empty value freezes it as well (an older release
+# (app/butler/butler.py app_for), a message or a click in it gets its RETIRED_TEXTS line (app/task_controls.py retired_action), the
+# butler's tools say so (app/butler/butler_topics.py find_topic). Any other non-empty value freezes it as well (an older release
 # treats every one so), with the generic line.
 RETIRED_TEXT = "这个前台话题已下线，不再接新消息；在私聊里直接跟管家说要做什么。"
 RETIRED_TEXTS = {
@@ -256,8 +256,8 @@ def mark_home(data: dict, *, title: str = "", now: float | None = None, home="",
     topic's outputs directory by, so it never moves after (a missing start would be each day's date); once too, when
     given (``start_marks``, with the binding of its workdir), the ``home`` it starts in and the ``runs_template`` it
     starts with (an older release reads past both). Every writer of ``home_start`` comes here: the
-    butler's and the page's topics (app/butler_topics.py bind_topic), the launch card's (app/launch_submit.py), a
-    project's lead (app/projects.py) and a fork (app/forks.py). ``data``."""
+    butler's and the page's topics (app/butler/butler_topics.py bind_topic), the launch card's (app/launch/launch_submit.py), a
+    project's lead (app/project/projects.py) and a fork (app/butler/forks.py). ``data``."""
     import time
 
     from covey.core.home import slug
@@ -330,7 +330,7 @@ def topic_number(state_dir: Path, topic_id: str) -> int:
     except (OSError, ValueError):
         return 0
     if not butler.traits(topic_id, data.get("chat_id")).numbered:
-        return 0  # The butler (app/butler.py) is no numbered topic.
+        return 0  # The butler (app/butler/butler.py) is no numbered topic.
     number = data.get("topic_number")
     if type(number) is not int:
         number = _give_number(state_dir, path)
@@ -379,7 +379,7 @@ TITLE_CHARS = 40  # Of a title the owner gives a topic (``set_topic_title``).
 def topic_title(state_dir: Path, topic_id: str) -> str:
     """The topic's title, the one every card, the board and the butler name it by (C9): the name the owner gave it
     (topic.json ``custom_title``, ``set_topic_title``: the page's 改名, the butler's topic_rename), else the first
-    line of the title the butler gave it (topic.json ``origin.title``, app/butler_topics.py), else the first line
+    line of the title the butler gave it (topic.json ``origin.title``, app/butler/butler_topics.py), else the first line
     that says something of its first user message (core/turn_words.py request_line: not a heading the Bridge put
     before the words), as ``shown_title`` writes it; "" without either. The caller cuts it to its own length. Kept
     until topic.json changes."""
@@ -539,7 +539,7 @@ def context_for_topic(ctx: Any, event: dict[str, Any], sessions_dir: Any, *, leg
 
 def rootless_context(ctx: Any, data: dict, sessions_dir: Any) -> Any:
     """``ctx`` in the topic whose topic.json is ``data`` when it has no root message to address it by: a project's lead
-    (core/projects.py), the butler's (app/butler.py). No event finds such a topic by a message of it here: one with no
+    (core/projects.py), the butler's (app/butler/butler.py). No event finds such a topic by a message of it here: one with no
     message id gets the default workspace's context, of no topic (core/workspaces.py topic_context), whose history sits
     at the state directory's top and whose topic.json is not there (T1170: an answer's continuation of a lead's task,
     queued for its task runner, was refused with "模型配置无法确认。[Errno 2] … <state>/topic.json"). Its answer is a new
@@ -615,9 +615,9 @@ def move_topic_message(state_dir: Path, topic_id: str, chat_id: str, message_id:
 
 def route_message(state_dir: Path, chat_id: str, message_id: str, topic_id: str, *, holder: str = "") -> None:
     """A top-level reply quoting the message ``message_id`` goes to ``topic_id`` (``context_for_topic``,
-    app/butler.py app_for), while the message stays whose it was: a reply the Bridge sends to it stays where that
+    app/butler/butler.py app_for), while the message stays whose it was: a reply the Bridge sends to it stays where that
     topic's replies go (feishu/message_request.py reply_in_thread). For the butler's card that handed work to one
-    话题区 alone, and a relay quoting it (app/butler_relay.py: 引用直达)."""
+    话题区 alone, and a relay quoting it (app/butler/butler_relay.py: 引用直达)."""
     if not topic_id or not chat_id or not message_id:
         return
     path = _alias_path(state_dir / "topics", chat_id, message_id)
@@ -670,7 +670,7 @@ def label_title(state_dir, topic_id, unknown=""):
 
 
 def claim_area_root(state_dir, chat_id: str, message_id: str) -> str:
-    """The owner's message ``message_id`` made the root of a 话题区 (app/butler_topics.py topic_start, app/forks.py
+    """The owner's message ``message_id`` made the root of a 话题区 (app/butler/butler_topics.py topic_start, app/butler/forks.py
     a fork the butler opens): the butler's message until now, from now on the topic's whose key it makes
     (its first context makes the topic, replies to it go in its thread). That topic's id."""
     topic_id = topic_key(chat_id, message_id)

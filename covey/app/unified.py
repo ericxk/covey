@@ -29,7 +29,7 @@ from covey.app.availability import watch as watch_availability
 from covey.app.card_lanes import CardLanes
 from covey.app.card_routing import INBOUND_DIR, CardRouting
 from covey.app.job_dispatch import JobDispatch
-from covey.app.butler import Butler
+from covey.app.butler.butler import Butler
 from covey.app.harnesses import Harness, components, enabled_names, models_first, retired_enabled
 from covey.app.outbox import run as run_outbox
 from covey.app.pins import configure_boards
@@ -185,33 +185,35 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.bot_menu import BotMenu, Panels, known_chats
         from covey.app.digest import Digest
         from covey.app.memory.memory_tidy import MemoryTidy
-        from covey.app.directory_picker import DirectoryPicker
-        from covey.app.dispatch_cards import DispatchCards
-        from covey.app.project_cards import ProjectCards
-        from covey.app.project_clicks import stop_tasks
-        from covey.app.butler_projects import TOOLS as PROJECT_BUTLER_TOOLS
-        from covey.app.projects import Projects
-        from covey.app.project_loop import ProjectLoop
-        from covey.app.project_tidy import ProjectTidy
+        from covey.app.launch.directory_picker import DirectoryPicker
+        from covey.app.project.dispatch_cards import DispatchCards
+        from covey.app.project.project_cards import ProjectCards
+        from covey.app.project.project_clicks import stop_tasks
+        from covey.app.butler.butler_projects import TOOLS as PROJECT_BUTLER_TOOLS
+        from covey.app.project.projects import Projects
+        from covey.app.project.project_loop import ProjectLoop
+        from covey.app.project.project_tidy import ProjectTidy
         from covey.app.nodes.devices import Devices
         from covey.app.nodes.nodes import Nodes
         from covey.app.web_sync import WebSync
         from covey.app.web_login import WebLogin
         from covey.app.group_boards import GroupBoards
         from covey.app.group_menu import GroupMenu
-        from covey.app.harness_switch import HarnessSwitch
-        from covey.app import (batch_switch, butler_knowledge, butler_memory, butler_search, butler_panel, butler_tools,
-                                butler_topics, schedules)
-        from covey.app.butler_env import ButlerEnv
-        from covey.app.butler_panel import ButlerPanel
-        from covey.app.butler_tools import ButlerTools
+        from covey.app.launch.harness_switch import HarnessSwitch
+        from covey.app import schedules
+        from covey.app.butler import (
+            batch_switch, butler_knowledge, butler_memory, butler_search, butler_panel, butler_tools, butler_topics,
+        )
+        from covey.app.butler.butler_env import ButlerEnv
+        from covey.app.butler.butler_panel import ButlerPanel
+        from covey.app.butler.butler_tools import ButlerTools
         from covey.app.memguard_alerts import MemguardAlerts
         from covey.app.storage_alerts import StorageAlerts
-        from covey.app.home_switch import HomeSwitch
-        from covey.app.model_picker import LaunchModelPicker
+        from covey.app.launch.home_switch import HomeSwitch
+        from covey.app.launch.model_picker import LaunchModelPicker
         from covey.app.overview import Overview
         from covey.app.proxy.proxy import Proxy
-        from covey.app.rewind import RewindCards
+        from covey.app.launch.rewind import RewindCards
         from covey.app.settings_hub import SettingsHub
         from covey.app.steer.source_watch import SourceWatch
         from covey.app.topic_seen import TopicSeen
@@ -222,7 +224,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.owner_ledger import Reconcile as OwnerLedger
         from covey.app.quota_watch import QuotaWatch
         from covey.app.collab.collab_flow import Collaboration
-        from covey.app.workspace_manager import WorkspaceManager
+        from covey.app.launch.workspace_manager import WorkspaceManager
         with self.parts_lock:
             if 'features' in self.__dict__:
                 return
@@ -244,7 +246,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                                             nodes=self.nodes.panel, topics=self.topics)
             # 手上的事 (app/overview.py): the card pinned in the owner's private chat, when COVEY_PINNED_OVERVIEW=1.
             self.overview = Overview(self.runtime, self.messenger, self.voice, self.titles)
-            # The butler's tools (app/butler_tools.py), unless COVEY_BUTLER=0: the state directory and
+            # The butler's tools (app/butler/butler_tools.py), unless COVEY_BUTLER=0: the state directory and
             # profile are filled in by build_context, before any thread runs.
             self.butler_env = ButlerEnv(self.runtime, self.topics, self.messenger, self.voice, state_dir=None, profile='',
                                     settings=self.settings_hub)
@@ -260,14 +262,14 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # A fold closed by a click on its text (app/fold_close.py).
             from covey.app.fold_close import FoldClose
             self.fold_close = FoldClose(self.runtime, self.messenger)
-            # 批量换配置 (app/batch_switch.py): the card the butler's or a lead's topics_switch sends, and the owner's clicks on it.
-            from covey.app.batch_switch import BatchSwitch
+            # 批量换配置 (app/butler/batch_switch.py): the card the butler's or a lead's topics_switch sends, and the owner's clicks on it.
+            from covey.app.butler.batch_switch import BatchSwitch
             self.batch_switch = BatchSwitch(self.runtime, self.topics, self.messenger)
             # The memory watchdog's alerts (service/memguard.py), to a task's topic or the owner's private chat.
             self.memguard_alerts = MemguardAlerts(self.runtime, self.messenger, self.voice)
             # The state directory's disk (app/storage_alerts.py): slow locks and reads watched, a refused write told once.
             self.storage_alerts = StorageAlerts(self.runtime, self.messenger, self.voice)
-            # 换主目录 (app/home_switch.py): the web page's change of home moved on, a new home checked at the start, the owner told.
+            # 换主目录 (app/launch/home_switch.py): the web page's change of home moved on, a new home checked at the start, the owner told.
             self.home_switch = HomeSwitch(self.runtime, self.messenger, self.voice)
             # 早晚汇总 (app/digest.py), when COVEY_DIGEST_TIMES is set: a card in the owner's private chat.
             self.digest = Digest(self.runtime, self.messenger, self.voice)
@@ -289,18 +291,18 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # project and 接着做 messages are taken as the owner's own, through handle_event.
             from covey.app.first_import import FirstImport
             self.first_import = FirstImport(self.runtime, self.messenger, self.voice, self.topics, self.handle_event)
-            # The 派发卡 (app/dispatch_cards.py), when COVEY_DISPATCH_CARD=1: the thread that keeps the cards of
+            # The 派发卡 (app/project/dispatch_cards.py), when COVEY_DISPATCH_CARD=1: the thread that keeps the cards of
             # the work the butler handed to topics up to date; without the switch it has no thread.
             self.dispatch_cards = DispatchCards(self.runtime, self.messenger, self.voice, self.titles)
             self.project_cards = ProjectCards(self.runtime, self.messenger, self.voice, self.titles)  # 专项卡 (COVEY_PROJECTS=1)
             self.projects = Projects(self.butler_env)  # 专项的升级、直接开、降级 (COVEY_PROJECTS=1): the thread that finishes a crashed upgrade
-            self.butler_env.projects = self.projects  # What topic_start's ``project`` and the 派发卡's upgrade call (app/butler_topics.py).
-            # 整理专项 (app/project_tidy.py), COVEY_PROJECT_TIDY: 话题要点, the real-time and scheduled 整理, its cards' clicks.
+            self.butler_env.projects = self.projects  # What topic_start's ``project`` and the 派发卡's upgrade call (app/butler/butler_topics.py).
+            # 整理专项 (app/project/project_tidy.py), COVEY_PROJECT_TIDY: 话题要点, the real-time and scheduled 整理, its cards' clicks.
             self.project_tidy = ProjectTidy(self.runtime, self.messenger, self.voice, self.butler_env)
             self.butler_env.tidy = self.project_tidy  # The butler's projects_tidy and the web page's ``tidy``.
             # A proposal decided on the 看板 or on 手上的事 (its rows are the 看板's): that card is redrawn.
             self.project_tidy.handed["board"] = self.proposal_decided
-            # Wakes a project's lead when receipts wait and applies the guards (app/project_loop.py), COVEY_PROJECTS=1.
+            # Wakes a project's lead when receipts wait and applies the guards (app/project/project_loop.py), COVEY_PROJECTS=1.
             self.project_loop = ProjectLoop(self.runtime, self.butler_env, stop_tasks)
             # The optional features: each says itself which worker threads (``threads()``: (name, target), each run as
             # ``target(ctx)``) and bot menu items (``menu_items()``: event key -> action) it adds; one off by default adds
@@ -443,7 +445,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             hub = live.start_hub(ctx.state_dir, self.runtime.log)
             # Read meanwhile: the recovery below reads every job and question record.
             warm_records(ctx.state_dir, then=hub.follow if hub is not None else None)
-            self.butler.settle(ctx, self.runtime.log)  # An idle compaction the last Bridge left (app/butler.py).
+            self.butler.settle(ctx, self.runtime.log)  # An idle compaction the last Bridge left (app/butler/butler.py).
             self.welcome.settle(ctx)  # Whether this deployment gets its welcome card, once (app/welcome.py).
             if butler_settings.desk_topics_left(ctx.state_dir):  # Retired (docs/butler.md 会话).
                 self.runtime.log(butler_settings.DESK_TOPICS_RETIRED)
@@ -464,12 +466,12 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.log_startup(ctx)
             self.runtime.jobs.counter = max_job_id(ctx.state_dir)
             recover_question_delivery(ctx, [app.questions for app in self.apps.values()], self.runtime.log)
-            try:  # Questions an earlier run held for a project's lead, with the question triage off now: the owner's (app/triage.py).
-                from covey.app import triage as triage_flow
+            try:  # Questions an earlier run held for a project's lead, with the question triage off now: the owner's (app/project/triage.py).
+                from covey.app.project import triage as triage_flow
                 triage_flow.settle_closed(self.butler_env)
             except Exception as exc:  # noqa: BLE001 - the start does not depend on it
                 self.runtime.log(f"held questions not settled at start: {type(exc).__name__}")
-            try:  # 批量换配置 an earlier run left switching (app/batch_switch.py settle_all): its card says what is left.
+            try:  # 批量换配置 an earlier run left switching (app/butler/batch_switch.py settle_all): its card says what is left.
                 self.batch_switch.settle_all(ctx)
             except Exception as exc:  # noqa: BLE001 - the start does not depend on it; the next click settles it
                 self.runtime.log(f"batch switch not settled at start: {type(exc).__name__}")
@@ -620,7 +622,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self.runtime.log("conversation_mode=topic (one Feishu topic per Harness session)")
         from covey.core.ignored_env import ignored_env
         from covey.app.launch_models import start_catalog_refresh
-        from covey.app import model_usage
+        from covey.app.launch import model_usage
         for line in ignored_env():  # Only here: a task runner builds its context without logging this.
             self.runtime.log(line)
         for line in extensions.unused_env():  # Variables of a feature that was taken out.
@@ -642,7 +644,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         if note:
             self.runtime.log(note)
         start_catalog_refresh(self.topics)
-        model_usage.start(ctx.state_dir, self.runtime.log)  # The model selects' order (app/model_usage.py).
+        model_usage.start(ctx.state_dir, self.runtime.log)  # The model selects' order (app/launch/model_usage.py).
 
     def reply_worker_loop(self, ctx):
         WorkspaceScheduler(self.runtime.shutdown, self.runtime.jobs.queue, lambda job: self.process_reply_job(job, ctx),

@@ -1,5 +1,5 @@
 """Group chats: who is served (app/access.py), the bot's own @, a group opening by itself (the owner's @, or a member's in a
-group the owner is in), a group's topic starting at once without its launch card (app/launch_submit.py start_at_once),
+group the owner is in), a group's topic starting at once without its launch card (app/launch/launch_submit.py start_at_once),
 the older 群聊 and confirmation cards' clicks (taken out, T987), and the controls a group topic does not offer."""
 from __future__ import annotations
 
@@ -345,7 +345,7 @@ class GroupAtTests(GroupFixture, UnifiedCase):
 
 
 class GroupStartTests(GroupFixture, UnifiedCase):
-    """A group's new topic starts at once with what its launch card would preselect (app/launch_submit.py start_at_once)."""
+    """A group's new topic starts at once with what its launch card would preselect (app/launch/launch_submit.py start_at_once)."""
 
     def setUp(self):
         super().setUp()
@@ -543,7 +543,7 @@ class StrayNoticeTests(LaunchCardCase):
 
 class GroupLaunchTests(GroupFixture, LaunchCase):
     """开始任务 from a member: saved workspaces only. The card of a group's topic that could not start at once (nothing to
-    preselect: app/launch_submit.py start_at_once)."""
+    preselect: app/launch/launch_submit.py start_at_once)."""
 
     def setUp(self):
         super().setUp()

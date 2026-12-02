@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support.butler import CHAT, BUTLER, ButlerCase
-from covey.app import butler as session
+from covey.app.butler import butler as session
 from covey.app import prompts
 from covey.backends.agy import budget_hook
 from covey.backends.agy.home import BUDGET_COUNT, BUDGET_NAME, BUDGET_STATE, HOOKS_FILE, PrivateHome

@@ -314,7 +314,7 @@ class SettingsCardChatTests(UnifiedCase):
             panel.tab_card(self.ctx, 'tok', {'view': {'token': 'tok'}, 'tab': 'topic', 'chat_id': 'oc_room'})
         self.assertEqual(card.call_args.args[3], 'oc_room')
         seen = []
-        with mock.patch('covey.app.butler_panel.resolve',
+        with mock.patch('covey.app.butler.butler_panel.resolve',
                         side_effect=lambda topics, state, chat, defaults, **kw: (seen.append(chat), 'no')[1]):
             from covey.core.butler_settings import load
             panel.follows(self.ctx, load(self.ctx.state_dir).topic_defaults, {}, 'oc_room')

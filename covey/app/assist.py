@@ -1,6 +1,6 @@
 """辅助模型 (assist, docs/configuration.md 辅助模型): the one way the Bridge's background model calls go out. 分流 (the track
 judge), 整理专项 (its judge and, inside a run, the 话题要点 backfill) and 记忆自己长 all ask here (FEATURES); none of them
-picks a Harness or calls app/track_judge.py's ``tools``, ``ask`` or ``judge`` or a backend's ``ask_once`` itself
+picks a Harness or calls app/butler/track_judge.py's ``tools``, ``ask`` or ``judge`` or a backend's ``ask_once`` itself
 (tests/test_structure.py AssistExitTest). 看看, the evening candidates and 整理记忆 work by their rules alone, the
 real-time merge and the patrol were taken out (T898).
 
@@ -31,7 +31,7 @@ A change of the setting clears the breaks and the coolings.
 
 Before a process starts the call is checked again against the settings read now (``allowed``): a Harness the owner no
 longer allows is refused with a log line ``assist refused harness=… feature=…``. No process is kept between calls: each
-question starts its own (app/track_judge.py).
+question starts its own (app/butler/track_judge.py).
 """
 from __future__ import annotations
 
@@ -41,8 +41,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from covey.app import track_judge
-from covey.app.track_judge import Failed
+from covey.app.butler import track_judge
+from covey.app.butler.track_judge import Failed
 from covey.core import assist as records
 from covey.core import butler, butler_settings, gateways, projects
 from covey.core import project_proposals as proposals
@@ -66,7 +66,7 @@ TRACK, TIDY, BACKFILL, LEARN, IMPORT = "track", "tidy", "backfill", "learn", "im
 FEATURES = {
     TRACK: Feature("分流"),
     TIDY: Feature("整理专项", batch=True),
-    BACKFILL: Feature("补话题要点", row=TIDY),  # Only inside a 整理 run (app/tidy_run.py), before it judges.
+    BACKFILL: Feature("补话题要点", row=TIDY),  # Only inside a 整理 run (app/project/tidy_run.py), before it judges.
     LEARN: Feature("自动记记忆"),
     IMPORT: Feature("首次导入"),  # 全部导入 on the 首次导入 card (app/first_import.py), the owner's click.
 }
@@ -156,7 +156,7 @@ def state_of(topics, state=None):
 # The checks of one Harness -----------------------------------------------------------------------------------------
 
 def tools_of(apps, name):
-    """(backend, context) of the Harness ``name`` when it answers one question: Claude Code (app/track_judge.py's
+    """(backend, context) of the Harness ``name`` when it answers one question: Claude Code (app/butler/track_judge.py's
     one-shot) or one whose own CLI does (core/harness.py ask_once); (None, None) otherwise."""
     harness = getattr((apps or {}).get(name), "harness", None)
     backend, ctx = getattr(harness, "backend", None), getattr(harness, "context", None)
@@ -377,7 +377,7 @@ def failed_of(route_) -> Failed:
 
 def ask(feature, system, data, *, topics, limit, cwd, manual=False, state=None,
         log: Callable[[str], None] | None = None) -> str:
-    """One question of ``feature`` (FEATURES), its raw answer as Claude Code's JSON envelope (app/track_judge.py
+    """One question of ``feature`` (FEATURES), its raw answer as Claude Code's JSON envelope (app/butler/track_judge.py
     ``answer_text`` reads it); Failed with the reason otherwise (``via``: the Harness it concerns, ``model``). ``manual``: the owner asked for it (✨ 整理, the butler's projects_tidy): a break, a cooling or the
     day's gate does not stop it, once a lane a minute. Asked again each call: a loop over topics never keeps a backend
     across calls."""
@@ -434,7 +434,7 @@ def ask(feature, system, data, *, topics, limit, cwd, manual=False, state=None,
 
 
 def judge(message, *, topics, question="", log=print, environ=None, state=None):
-    """分流's verdict on ``message`` (app/track_judge.py ``judge``) through the route of TRACK: one Harness, one try (it is on
+    """分流's verdict on ``message`` (app/butler/track_judge.py ``judge``) through the route of TRACK: one Harness, one try (it is on
     the owner's message's path); with none (不用模型, the named one unusable) a ``new`` Verdict whose ``why`` says why.
     COVEY_TRACK_JUDGE=off or cmd: is the deployment's and comes first, as before."""
     state = state_of(topics, state)

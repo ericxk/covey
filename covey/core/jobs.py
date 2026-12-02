@@ -115,7 +115,7 @@ class BridgeReplyJob:
     early_runner: Any = _state()  # Started before its handoff (app/detached.py prestart_runner); never saved.
     runner_relaunched: bool = _state(False)
     # Not before this time.time() (core/scheduler.py): a butler turn waiting for the owner's words
-    # (app/butler.py). Never saved: a restart starts it.
+    # (app/butler/butler.py). Never saved: a restart starts it.
     start_held_until: float = _state(0.0)
     # The owner's words that joined such a turn's request while it waited (app/steer/steering.py merge_before_start), one
     # per line: its "你问" block shows them, not the forward or link that started it (app/answer_cards.py asked).
@@ -177,13 +177,13 @@ class BridgeReplyJob:
     card_missing: bool = _state(False)
     card_resends: int = _state(0)
     card_resend_after: float = _state(0.0)
-    # A stopped or refused butler turn's card listed its supplements (app/butler_reply.py show_dropped).
+    # A stopped or refused butler turn's card listed its supplements (app/butler/butler_reply.py show_dropped).
     supplements_listed: bool = _state(False)
     # The butler turn's tool reminder the Bridge sends on a Harness that does not send its own (app/interaction.py
     # ``count_for_nudge``, W2-A): {"seen": the main task's tool step ids counted, "calls": those not the Bridge's,
     # "sent": True once sent}. Not saved: the process that holds the backend counts its own events.
     tool_nudge: dict = _state(factory=dict)
-    # 同时做几件事: the family's other tasks under way when this butler turn started, [[number, request], ...] (app/butler.py
+    # 同时做几件事: the family's other tasks under way when this butler turn started, [[number, request], ...] (app/butler/butler.py
     # ``note_alongside``, saved on the record too), for the line under its answer card's row (cards/ui.py alongside_line).
     parallel_with: list = _state(factory=list)
     held_thread: Any = _state()
@@ -198,7 +198,7 @@ class BridgeReplyJob:
     body_clear_pending: bool = _state(False)  # The first status line write clears the body too (Cards).
     action_controls_removed: bool = _state(False)
     artifact_controls_attached: bool = _state(False)
-    topic_controls_attached: bool = _state(False)  # 换配置 and 回退 (app/switch_handoff.py).
+    topic_controls_attached: bool = _state(False)  # 换配置 and 回退 (app/launch/switch_handoff.py).
     switch_controls_attached: bool = _state(False)
     export_controls_attached: bool = _state(False)
     interactive_card_id: str | None = _state()
@@ -347,7 +347,7 @@ def owner_stopped(record) -> bool:
     supplement (``never_started``, ``merged_into_job_id``: only his click or his message does that). The lead's, the
     guard's and 代答's stops (STOP_SOURCES), the Bridge's own (a timeout, a failure, an interruption: none named) and a
     record that says nothing are not. The one reading of who stopped a task (core/look.py OWNER_STOPS is its table): the
-    butler's relay of a stop (app/butler_relay.py) and the stop notices share it. Never raises."""
+    butler's relay of a stop (app/butler/butler_relay.py) and the stop notices share it. Never raises."""
     if not isinstance(record, dict):
         record = {key: getattr(record, key, "") for key in ("cancel_requested_by", "cancel_reason", "never_started",
                                                             "merged_into_job_id")}
@@ -391,7 +391,7 @@ def job_path(state_dir: Path, key: str) -> Path:
 
 def checkpoint_file(state_dir, key: str) -> Path:
     """The checkpoint file of the task ``key`` (its job key): ``<state>/checkpoints/<key>.json``, where app/worker.py seeds it at the
-    turn's start and a lead's ``project_ask`` (app/project_tools.py) writes its questions."""
+    turn's start and a lead's ``project_ask`` (app/project/project_tools.py) writes its questions."""
     return Path(state_dir) / "checkpoints" / (str(key) + ".json")
 
 
@@ -591,7 +591,7 @@ def never_started(record: dict[str, Any]) -> bool:
 def stopped_by_owner(records) -> dict[str, Any] | None:
     """The latest task of one topic's job ``records`` when the owner stopped it himself (``owner_stopped``), else None: the
     one reading of 主人停的话题, which nothing of the Bridge's or an agent's wakes on its own (T990: a project's lead hands it
-    no work, app/project_tools.py project_topic_send; 协作 does not ask it, app/collab/collab_checks.py receiver_now; its 到点回来看
+    no work, app/project/project_tools.py project_topic_send; 协作 does not ask it, app/collab/collab_checks.py receiver_now; its 到点回来看
     does not fire, app/revisits.py). Whoever started the task (the owner, the butler, a lead) does not matter, who stopped it
     does. The topic's tasks are those ended or being stopped that a backend ran, and those cancelled while queued that say
     who cancelled them (app/task_controls.py; an older record of one says nobody and is left out, as a launch card's and a

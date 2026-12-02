@@ -1,4 +1,4 @@
-"""The 派发卡 (app/dispatch_cards.py, cards/dispatch_card.py, core/dispatch_records.py): sent when the butler's
+"""The 派发卡 (app/project/dispatch_cards.py, cards/dispatch_card.py, core/dispatch_records.py): sent when the butler's
 topic_send hands work to a topic that was there, in the thread of the owner's question (none for a topic topic_start or
 topic_fork opens), kept up to date by one thread (throttled, a new sequence for every write, a failed write backed off),
 one line once the conclusion went out, and none of it with COVEY_DISPATCH_CARD off."""
@@ -16,9 +16,11 @@ from unittest import mock
 from support.fake_lark import FakeCardKit
 from support.world import UnifiedCase
 
-from covey.app import dispatch_cards, butler_topics, relay_send, runner_ipc
+from covey.app import runner_ipc
+from covey.app.butler import butler_topics, relay_send
+from covey.app.project import dispatch_cards
 from covey.app.card_actions import ACTIONS
-from covey.app.butler_env import ButlerEnv
+from covey.app.butler.butler_env import ButlerEnv
 from covey.cards import dispatch_card as view
 from covey.cards.elements import find_element
 from covey.core import dispatch_records as records
@@ -327,7 +329,7 @@ class CreatedTest(DispatchCase):
 
     def test_a_topic_opened_after_the_card_takes_no_root_in_the_questions_thread(self):
         # topic_send before topic_start in one turn: the card hangs in the question's thread, the new topic gets its own
-        # card at the top level (app/butler_topics.py place).
+        # card at the top level (app/butler/butler_topics.py place).
         request = Request("o2", "topic_start", {}, "main-job", 0.0)
         with mock.patch.object(butler_topics.butler, "enabled", return_value=True):
             self.assertEqual(butler_topics.place(self.env, request, CHAT), (OWNER, False))
@@ -535,7 +537,7 @@ class RefreshTest(DispatchCase):
         self.assertIn(path.stem, self.cards.done)
 
     def test_the_thread_reads_no_lock_and_the_job_records_only(self):
-        with mock.patch("covey.app.dispatch_cards.find_job_record", wraps=dispatch_cards.find_job_record) as found:
+        with mock.patch("covey.app.project.dispatch_cards.find_job_record", wraps=dispatch_cards.find_job_record) as found:
             self.tick(self.base + 3)
         self.assertTrue(found.called)
 

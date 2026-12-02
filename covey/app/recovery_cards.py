@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from covey.app import auto_retry
-from covey.app.butler_reply import dropped_lines
+from covey.app.butler.butler_reply import dropped_lines
 from covey.app.outbox import AUDIT_REFUSED_NOTE
 from covey.cards.elements import md
 from covey.cards.recovery import recovery_view, result_actions, switch_route
@@ -169,7 +169,7 @@ def recovery_text(record, state, label, cp, *, continued, state_dir):
     if not continued and state != recovery.INTERRUPTED:  # Not a reply or a checkpoint: the model's words stay.
         text = worded(text, main)
     if main.lists_supplements and state == recovery.POLICY_STOP and state_dir and not continued:
-        # A butler turn stopped by the policy guard: the supplements it took, in the owner's words (app/butler_reply.py).
+        # A butler turn stopped by the policy guard: the supplements it took, in the owner's words (app/butler/butler_reply.py).
         try:
             dropped = dropped_lines(state_dir, {**record, "job_key": record.get("message_id")}, True)
         except OSError:

@@ -1,5 +1,5 @@
-"""Sending a card as a message of its own and keeping it in a record: the part the 专项卡 (app/project_cards.py) and the 派发卡
-(app/dispatch_cards.py) share, and the small helpers both draw their cards with.
+"""Sending a card as a message of its own and keeping it in a record: the part the 专项卡 (app/project/project_cards.py) and the 派发卡
+(app/project/dispatch_cards.py) share, and the small helpers both draw their cards with.
 
 - ``publish`` is the send: the card goes out through ``Messenger.create_and_send_card`` with ``on_created`` keeping the card id
   first (a second try sends that same card), then ``record`` stores the ids and the digest, the message is remembered and

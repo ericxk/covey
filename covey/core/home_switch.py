@@ -1,6 +1,6 @@
 """The record of a change of home (DESIGN 6.4): <state>/home-switch.json, one file, the latest change only.
 
-The web page's 更改主目录 (app/home_switch.py) writes it as the change moves on, and the Manager (service/manager.py
+The web page's 更改主目录 (app/launch/home_switch.py) writes it as the change moves on, and the Manager (service/manager.py
 ``settle_home_switch``) reads it when a Bridge of a changed home never came up. Every change of state goes through ``move``:
 under <state>/home-switch.lock it reads the file again and changes it only from a state that may go there (TRANSITIONS), so
 a cancel from the page, the Bridge's own steps and the Manager's restore never pass each other. Written whole (core/state.py

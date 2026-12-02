@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 from covey.core import env as cenv
 from covey.core.state import ensure_private_dir, read_json, write_json
-from covey.app import idle_compaction
+from covey.app.butler import idle_compaction
 from covey.app.task_card import StreamingReply
 from covey.core.jobs import BridgeReplyJob
 from covey.core.process import process_identity, signal_group
@@ -298,7 +298,7 @@ def await_handoff(directory: Path, nonce: str, wait: float | None = None) -> dic
 
 
 def compaction_launch(runtime, app, job, ctx) -> SimpleNamespace:
-    """How app/idle_compaction.py starts the butler's compaction runner: this turn's ``handoff()`` (as
+    """How app/butler/idle_compaction.py starts the butler's compaction runner: this turn's ``handoff()`` (as
     start_runner writes one) and ``spawn(directory)``, a runner of this release with ``--compact-only``."""
     def handoff():
         return {"harness": app.spec.name, "argv": runner_argv(runtime.cli_argv, ctx),

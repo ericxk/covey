@@ -34,7 +34,7 @@ from covey.core.steer import SteerNotReady, SteerRefused, SteerUncertain
 from covey.app.nodes import device_files
 from covey.app import butler_reactions
 from covey.app.butler_reactions import DONE
-from covey.app.butler import SUPPLEMENT_LOST, SUPPLEMENT_UNCERTAIN
+from covey.app.butler.butler import SUPPLEMENT_LOST, SUPPLEMENT_UNCERTAIN
 from covey.app.runtime import job_stage
 from covey.app.submission import queue_hint, queued_line, queued_status
 from covey.app.detached import update_queued
@@ -306,20 +306,20 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         (sent by itself once it can take it); SteerRefused means nothing was sent, SteerUncertain that it
         may have arrived (it is never sent again automatically). A list ``later`` gets the task card's
         note of it instead of the note being written now: the caller shows its receipt first. ``shown``: what the
-        card and the topic's history say instead of ``text`` (the butler's hand-on, app/butler_handoff.py). ``asked``:
+        card and the topic's history say instead of ``text`` (the butler's hand-on, app/butler/butler_handoff.py). ``asked``:
         the owner's words of it, which a turn held for them notes for its "你问" block once it takes it in
         (``merge_before_start``); '' (a forward, an image, a link with no words) notes nothing. ``requeue``: what it is
         queued as should the turn never take it (``requeue_lost``): ``text``, ``prompt``, ``sender_id``, ``top`` and its
         轮次来源 ``source`` (WAVE12 C1: none for the owner's message). A supplement is the owner's
         words (a source that is not his never goes into a running task, core/turn_source.py): one that went, or may have
-        gone, into a project lead's wake-up turn makes it a turn he is in (app/project_loop.py owner_steered, W0-2). The
+        gone, into a project lead's wake-up turn makes it a turn he is in (app/project/project_loop.py owner_steered, W0-2). The
         mark is written before the supplement is sent (P1-8: a turn that took it and ended at once was judged without
         it, its reply held back) and taken back when it surely did not go (refused, not ready, or not taken: rule 6).
         ``internal``: the Bridge's own words to the model (app/interaction.py's tool reminder, W2-A), never the owner's:
         its record says ``internal``, it goes only into a running task (never held, merged or queued), the turn is not
         taken to have him in it (no mark), the task card does not name it, and it never becomes a turn of its own, a
         line under his message or a word the butler hands on (``requeue_lost``, ``tell_butler_lost``,
-        ``end_unread_steers``, app/butler_handoff.py, app/butler_reply.py)."""
+        ``end_unread_steers``, app/butler/butler_handoff.py, app/butler/butler_reply.py)."""
         marked = False if internal else self._owner_in(ctx, job)
         try:
             saved = self._deliver_steer(ctx, job, text, mid, record_history=record_history, receipt=receipt,
@@ -335,12 +335,12 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         return saved
 
     def _owner_in(self, ctx, job) -> bool:
-        from covey.app import project_loop
+        from covey.app.project import project_loop
 
         return project_loop.owner_steered(ctx.state_dir, job, self.runtime.log)
 
     def _owner_out(self, ctx, job) -> None:
-        from covey.app import project_loop
+        from covey.app.project import project_loop
 
         project_loop.owner_unsteered(ctx.state_dir, job, self.runtime.log)
 
@@ -447,7 +447,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             job.prompt_text = (job.prompt_text or job.user_text) + "\n\n用户在任务开始前补充：\n" + text
             fields = {}
             if asked.strip() and job.start_held_until:
-                # A turn held for the owner's words (app/butler.py hold_for): these are what he asked.
+                # A turn held for the owner's words (app/butler/butler.py hold_for): these are what he asked.
                 job.asked_text = "\n".join(part for part in (job.asked_text, asked.strip()) if part)
                 fields = {"asked_text": job.asked_text}
             upsert_job_record(ctx.state_dir, job.message_id, prompt_text=job.prompt_text, **fields)
@@ -546,7 +546,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         came with it) or for a record from before its ``requeue`` was saved: those are said as before. Returns the
         records it marked."""
         if job.cancel_event.is_set() and not getattr(job, "hung_stop", None):
-            return []  # The owner's stop. The Bridge's of a hung turn (app/unstick.py) is for what waited to run.
+            return []  # The owner's stop. The Bridge's of a hung turn (app/butler/unstick.py) is for what waited to run.
         found = []
         for record in records:
             if not record.get("requeue") or not record.get("mid") or internal(record):
@@ -692,7 +692,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
 
     def tell_requeue_unsure(self, ctx, chat, mid):
         """A lost supplement whose queuing raised may be a turn of its own already: never queued again (rule 6), so
-        the owner hears it once under the message, as one the turn may have taken (app/butler.py)."""
+        the owner hears it once under the message, as one the turn may have taken (app/butler/butler.py)."""
         if not mid or not chat:
             return
         try:
@@ -716,7 +716,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                              self.voice.key("topic-supplement-lost", str(record.get("mid") or "")), voice=self.voice)
 
     def tell_butler_lost(self, ctx, job, record):
-        """The butler's supplements have no receipt card (app/butler.py): one the turn did not take is
+        """The butler's supplements have no receipt card (app/butler/butler.py): one the turn did not take is
         said in a line under the owner's message, which is never sent again by itself (rule 6)."""
         mid = str(record.get("mid") or "")
         if not mid or internal(record):  # The Bridge's own reminder (W2-A): no message of his to answer under.
@@ -741,7 +741,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         W2-B): words handed to a topic (``handed``: the butler's, a lead's, an edit's) become its next turn with the
         轮次来源 they came with, held for a question it waits on instead (``held_for_question``); a topic's other
         supplements with no receipt get a line in its thread (``tell_topic_lost``). The Bridge's own (``internal``)
-        neither. ``listed``: a stopped or refused butler turn's card listed its supplements (app/butler_reply.py), so
+        neither. ``listed``: a stopped or refused butler turn's card listed its supplements (app/butler/butler_reply.py), so
         they get neither a turn nor a line of their own under the owner's message."""
         since = (getattr(job, "timings", None) or {}).get("backend_requested", 0)
         main, arrived, passed, untold = [], [], [], []
@@ -789,7 +789,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
 
     def drop_held_steers(self, ctx, job, reason="任务在准备好之前就结束了，这条补充没有发出", *, listed=False):
         """The task ended before it could take them: they were never sent. ``listed``: a stopped or refused
-        butler turn's card listed them (app/butler_reply.py show_dropped): no turn and no line of their own,
+        butler turn's card listed them (app/butler/butler_reply.py show_dropped): no turn and no line of their own,
         as ``end_unread_steers`` has it."""
         with job.held_lock:
             held, job.held_steers = dict(job.held_steers), {}

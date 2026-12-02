@@ -198,7 +198,7 @@ class ClaudeControl:
                 # Claude replays a queued input when it takes it into the conversation.
                 self.emit("steer_read", {"event_id": self.steers.pop(row["uuid"])})
             elif row.get("type") == "user" and self.prompt_id and row.get("uuid") == self.prompt_id:
-                # The prompt is in the session now: the turn a ↩️ 回退 would drop starts here (app/rewind.py).
+                # The prompt is in the session now: the turn a ↩️ 回退 would drop starts here (app/launch/rewind.py).
                 self.emit("prompt_read", {"uuid": self.prompt_id, "session_id": row.get("session_id") or self.session_id})
                 self.prompt_id = ""
             message = row.get("message")

@@ -15,7 +15,7 @@ RETRY_NOTE = "检查并继续：新开一个任务，带上本轮的检查点和
 REDELIVER_NOTE = "重新投递结果：只重新发送已保存的回复，不重新执行任务。"
 REDELIVER_LABEL = recovery.REDELIVER_LABEL
 AUDIT_REFUSED_NOTE = "飞书内容审核拒收了这条结果，打码后仍未通过；原文保存在本地任务记录，请在本话题继续说明需求"
-PAUSED_REASON = "结果没送到话题"  # The 停住了 at the top level of a result the outbox gave up on (app/butler_relay.py settle_missing).
+PAUSED_REASON = "结果没送到话题"  # The 停住了 at the top level of a result the outbox gave up on (app/butler/butler_relay.py settle_missing).
 
 
 def retry_label(record):
@@ -77,15 +77,15 @@ def tick(gateway, ctx, *, now=None):
         except (OSError, ValueError, KeyError, TypeError):
             upsert_job_record(ctx.state_dir, record['key'], outbox_state='paused',
                               delivery_error='reconciliation_required')
-            # Given up: a turn the butler handed on says 停住了 at the top level (app/butler_relay.py settle_missing).
+            # Given up: a turn the butler handed on says 停住了 at the top level (app/butler/butler_relay.py settle_missing).
             owner.controls.settle_relay(owner.harness.context, record, STOPPED, PAUSED_REASON)
 
 
 def relay_stale(gateway, ctx):
-    """A 做完了 relay left waiting for others of its chat for over two merge windows goes now (app/relay_send.py
+    """A 做完了 relay left waiting for others of its chat for over two merge windows goes now (app/butler/relay_send.py
     flush_stale: its task runner and window are gone). One step of the loop: nothing to read when none waits. Never
     raises: the next round tries again."""
-    from covey.app import relay_send
+    from covey.app.butler import relay_send
     from covey.core import butler
 
     try:

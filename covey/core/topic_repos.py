@@ -1,6 +1,6 @@
 """The repositories a topic uses (``topic.json`` ``repos``), the repository of a path, and a task's requests to use one.
 
-``repo_of`` (moved here from app/repo_peers.py, which keeps the name) finds the repository of a path: the nearest
+``repo_of`` (moved here from app/launch/repo_peers.py, which keeps the name) finds the repository of a path: the nearest
 ancestor holding ``.git``, a linked worktree counting as the repository its ``.git`` file names; cached for ``TTL``
 seconds, at most ``DEPTH`` levels up. A task asks for a repository through ``covey repo use`` (bin/covey_repo.py), which
 writes only the task's own ``runs/<任务键>/repos.json`` (core/run_dir.py ``REPOS``) with the worktree's ``base_oid``;
@@ -44,7 +44,7 @@ IN_PLACE = re.compile(r"\b(?:sed|perl)\s+(?:-[a-zA-Z]*\s+)*-[a-zA-Z]*i")
 REDIRECT = re.compile(r"(?<![0-9&<>])>{1,2}\s*(['\"]?)([^\s'\";&|<>)]+)\1")
 READERS = re.compile(r"\b(?:cat|sed|head|tail|less|more|bat|nl|awk)\b")
 
-cache: dict[str, tuple[float, str]] = {}  # repo_of's: path -> (when, repository); app/repo_peers.py names it too.
+cache: dict[str, tuple[float, str]] = {}  # repo_of's: path -> (when, repository); app/launch/repo_peers.py names it too.
 _lock = threading.Lock()
 
 
@@ -111,7 +111,7 @@ def of_topic(data) -> list[TopicRepo]:
 def works_with(repo: TopicRepo) -> bool:
     """Whether a topic works with ``repo``: it was named for it (declared, ``covey repo use``, a checkpoint) or the topic
     wrote it. One its steps only read (touched, read) stays in topic.json for the record but is shown nowhere: not in the
-    repository block (app/repos_turn.py tail), not in the workspace gists' scope (app/workspace_gists.py scope)."""
+    repository block (app/repos_turn.py tail), not in the workspace gists' scope (app/launch/workspace_gists.py scope)."""
     return repo.source != "touched" or repo.mode == "write"
 
 
@@ -228,7 +228,7 @@ def requests(task_dir) -> list[dict]:
 def edits(task_dir) -> list[dict]:
     """What a task's ``covey repo add|set|remove`` asked of the repo map (``{at, op, path?, key?, note?, status?}`` each,
     ``edits`` beside ``requests``: a release before them never reads it as a use); [] for none. The Bridge folds them in
-    once the turn ends, when it was the owner's (app/path_notes.py)."""
+    once the turn ends, when it was the owner's (app/launch/path_notes.py)."""
     found = _requests_file(task_dir).get("edits")
     return [item for item in found if isinstance(item, dict)] if isinstance(found, list) else []
 

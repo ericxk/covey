@@ -194,7 +194,7 @@ def reader_roots(ctx, data) -> list:
 
 def received_roots(ctx, prompt) -> list:
     """The workspace reader's ``--extra-root`` for the files of another topic this turn's ``prompt`` names (handed on by their
-    paths, app/butler_handoff.py carry): the directories the Bridge saved them in, other than the topic's own."""
+    paths, app/butler/butler_handoff.py carry): the directories the Bridge saved them in, other than the topic's own."""
     state = getattr(ctx, "state_dir", None)
     if not prompt or not state:
         return []
@@ -227,7 +227,7 @@ def thread_params(ctx, session_id, instructions="", process=None, prompt=""):
             writable += repo_roots(ctx, data) + lock_roots()
         command = sys.executable
         # Attachments of this topic are downloaded outside the workspace, and so is
-        # the transcript a model switch hands over (app/switch_handoff.py).
+        # the transcript a model switch hands over (app/launch/switch_handoff.py).
         args = ["-B", str(entry_script("covey_workspace_reader.py")), "--root", str(ctx.workdir),
                 "--extra-root", str(ctx.history_path.parent / "incoming_media"),
                 "--extra-root", str(ctx.history_path.parent / "handoff")]

@@ -220,9 +220,10 @@ class CheckoutTests(unittest.TestCase):
 
 
 class ThisCheckoutTests(unittest.TestCase):
-    # Left as they were on purpose: core/ modules an extension's isolated interpreter imports, which the first wave
-    # changed none of; their descriptions still name app/proxy.py and the like. Rewrite them when they next change.
-    UNCHANGED = ["covey/core/extensions.py", "covey/core/steer.py"]
+    # Left as they were on purpose: core/ modules an extension's isolated interpreter imports, which no wave changes;
+    # their descriptions and comments still name app/proxy.py, app/unstick.py and the like. Rewrite them when they
+    # next change.
+    UNCHANGED = ["covey/core/extensions.py", "covey/core/result.py", "covey/core/steer.py"]
 
     def test_nothing_in_this_checkout_names_a_moved_module_by_its_old_path(self):
         left = mm.leftovers(REPO, mm.read_moved(), keep=self.UNCHANGED)

@@ -1,4 +1,4 @@
-"""What the launch card preselects and offers (app/preselection.py, app/model_usage.py, app/launch_models.py): model
+"""What the launch card preselects and offers (app/launch/preselection.py, app/launch/model_usage.py, app/launch_models.py): model
 order, budgets and a topic's model settings. Split from test_launch. An extension's own catalog (MASO's presets and work
 modes) is that extension's test."""
 
@@ -21,8 +21,8 @@ from support.world import TopicFixture, UnifiedCase
 from covey.core import butler_settings
 from covey.core.jobs import context_for_job
 from covey.app.form_cards import save_record
-from covey.app.launch import build_launch_card, card_token, chat_defaults_path, topic_budget
-from covey.app.launch_submit import submit_launch_form
+from covey.app.launch.launch import build_launch_card, card_token, chat_defaults_path, topic_budget
+from covey.app.launch.launch_submit import submit_launch_form
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.app.launch_models import available_models, harness_rank
 from test_launch import InChat
@@ -284,7 +284,7 @@ class RedactionLaunchTests(InChat, UnifiedCase):
         # A card that names a workspace is an older card's (a butler's worktree launch): only it can ask for a worktree.
         self.click(token, 'bridge_launch_workspace', load_config(self.ctx.state_dir, self.work)['default'])
         self.click(token, 'bridge_launch_mode', 'worktree')
-        with FakeCardKit(), mock.patch('covey.app.launch_submit.run_in_background'):
+        with FakeCardKit(), mock.patch('covey.app.launch.launch_submit.run_in_background'):
             submit_launch_form(self.child, self.target, {'chat_id': self.chat, 'message_id': 'mid',
                                                          'action_name': SUBMIT_PREFIX + token, 'form_value': {'path': ''}})
         self.assertEqual(self.launch_form(current_token(self.ctx.state_dir, token))['pending']['run_mode'], 'worktree')

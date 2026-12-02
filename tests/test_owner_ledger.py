@@ -110,8 +110,8 @@ class ReconcileTest(Case):
         self.runtime = SimpleNamespace(access=self.access, log=self.logs.append)
         self.env = SimpleNamespace(state_dir=self.state, runtime=self.runtime)
         self.reconcile = owner_ledger.Reconcile(self.runtime, self.env)
-        self.show = self.enterContext(mock.patch("covey.app.triage.show", return_value=True))
-        self.mend = self.enterContext(mock.patch("covey.app.triage.mend"))
+        self.show = self.enterContext(mock.patch("covey.app.project.triage.show", return_value=True))
+        self.mend = self.enterContext(mock.patch("covey.app.project.triage.mend"))
 
     def record(self):
         return records.read(self.state)
@@ -154,7 +154,7 @@ class ReconcileTest(Case):
 
     def test_what_is_not_the_reconciles_to_send(self):
         cases = {
-            "escalated": {"triage": {"state": "escalated", "at": self.now - 600}},  # app/triage.py's sweep sends it.
+            "escalated": {"triage": {"state": "escalated", "at": self.now - 600}},  # app/project/triage.py's sweep sends it.
             "result-first": {"body_delivery_required": True, "body_delivery_confirmed": False},  # The outbox's first.
             "young": {"created_at": self.now - 30},
             "old": {"created_at": self.now - 3 * DAY},

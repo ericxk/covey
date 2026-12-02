@@ -72,7 +72,7 @@ FORM_TRANSITIONS = {
     },
 }
 # Launch-form statuses besides FORM_TRANSITIONS' plain ones: a launch card that became the workspace
-# manager (app/workspace_manager.py), and one being turned into a worktree (app/launch.py).
+# manager (app/launch/workspace_manager.py), and one being turned into a worktree (app/launch/launch.py).
 MANAGING = 'managing_workspaces'
 WORKTREE_STATUS = 'creating_worktree'
 # Launch forms the stale closer closes (core/stale.py, app/stale.py); one in WORKTREE_STATUS keeps

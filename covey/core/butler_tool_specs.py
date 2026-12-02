@@ -1,7 +1,7 @@
 """The Bridge tools the butler's session gets (docs/butler.md): name, the description the model reads
 (Chinese, like the owner's other tool notes) and the arguments' JSON schema. The MCP server lists these
-(tools/list); the Bridge's handlers take the same arguments (app/butler_tools.py, app/butler_search.py,
-app/butler_topics.py, app/butler_panel.py). Standard library only.
+(tools/list); the Bridge's handlers take the same arguments (app/butler/butler_tools.py, app/butler/butler_search.py,
+app/butler/butler_topics.py, app/butler/butler_panel.py). Standard library only.
 
 Every handler answers {"ok": bool, "text": what the model reads, "data": {...}}; a topic is named by its number
 ("T12", "412") or its topic id.
@@ -27,7 +27,7 @@ ATTACHMENTS = {"description": "可选，交给它哪些附件：all 全部、non
                          {"type": "array", "items": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "string"}]}}]}
 # 一轮几条消息 (T957): the owner's messages of the butler's turn, the one it started on and each supplement after it, counted
 # from 1; a call that names one hands on that message's words (and, with no ``attachments``, its files) alone, and the topic it
-# opens hangs under it (app/butler_handoff.py only, app/butler_topics.py said_message). topic_start's says it whole, the
+# opens hangs under it (app/butler/butler_handoff.py only, app/butler/butler_topics.py said_message). topic_start's says it whole, the
 # others point at it: agy's room (backends/agy/home.py EAGER_BYTES).
 MESSAGE = {"type": "integer", "minimum": 1,
            "description": "可选，这件事出自主人这一轮第几条消息（开头那条是 1，补充的接着数）：只带那条的原话，话题挂在那条下面。"
@@ -45,7 +45,7 @@ HARNESS_ARG = ("主人点名用哪个 Harness 时必须填（如“用 Claude Co
 MODEL_ARG = "主人点名用哪个模型时必须填，写模型名；主人没点名就不填，用设置里的默认"
 EFFORT_ARG = "主人点名思考预算时必须填（如“用高预算”“max”）；主人没点名就不填，用设置里的默认"
 # A preference holds for the kind of work it was said for (T786: "监视进程这类用 Codex" had other topics opened on Codex): a call
-# that names a Harness, model or budget says on what (app/config_basis.py checks it). Short: agy's room (backends/agy/home.py).
+# that names a Harness, model or budget says on what (app/butler/config_basis.py checks it). Short: agy's room (backends/agy/home.py).
 BASIS_ARG = {"type": "string",
              "description": "填 harness/model/effort 时必填：主人原话里的一段或原则、记忆编号；原则只管它说的那类事，会核对"}
 DONE = "结论由 Bridge 发给主人，你不用等、也不用转述。"
@@ -80,7 +80,7 @@ WHY_ARG = {"type": "string", "description": "一行中文：为什么这样配�
 # Bridge checks each and carries those it takes whole at the tail of the topic's turns. Short: agy's room (EAGER_BYTES).
 MEMORY_ARG = {"type": "array", "maxItems": 5, "items": {"type": "string"}, "description": "可选，“相关时才带”里要话题照做的短码"}
 
-# 记忆 (docs/butler.md 记忆): one set of tools for the owner's 规矩 and 资料 (app/butler_knowledge.py memory_save,
+# 记忆 (docs/butler.md 记忆): one set of tools for the owner's 规矩 and 资料 (app/butler/butler_knowledge.py memory_save,
 # memory_revise, memory_search), always listed; a save quotes the owner's words of the turn (T908 M3a). The principle_*
 # and knowledge_* tools of older sessions are run as these (RENAMED_TOOLS).
 MEMORY_KINDS = ("rule", "note")
@@ -186,8 +186,8 @@ TOOLS = (
     {"name": "repos_list",
      "description": "列出常用路径：名字、状态（可写/只读/冻结）、用途、路径、最近用它的话题。开话题要写 repos 前用它。",
      "input_schema": {"type": "object", "properties": {}}},
-    # T994: the owner's word to the butler about a path of the map, done at once (app/butler_tools.py repos_edit, through
-    # app/path_notes.py apply_edit and core/path_memory.py).
+    # T994: the owner's word to the butler about a path of the map, done at once (app/butler/butler_tools.py repos_edit, through
+    # app/launch/path_notes.py apply_edit and core/path_memory.py).
     {"name": "repos_edit",
      "description": "主人明说要记住、改用途、改状态或去掉一个常用路径时用（“记住我项目在 /a/b/foo，做推荐服务的”“把 foo 改成只读”），"
                     "当场改，回执写进回复。没写用途时按它的 README、AGENTS.md 开头补一句；设备上的路径要那台设备已在设备名单里，"
@@ -264,7 +264,7 @@ TOOLS = (
                     "title 给空字符串是恢复成自动的标题。管家和负责人的对话不能改名，专项在专项卡上改名。",
      "input_schema": {"type": "object", "required": ["topic", "title"], "properties": {
          "topic": TOPIC, "title": {"type": "string", "description": "新名字，40 字内；空字符串＝恢复成自动的标题"}}}},
-    # W0-7 (T892): the butler stops an ordinary topic as a lead stops a member (app/butler_tools.py topic_stop).
+    # W0-7 (T892): the butler stops an ordinary topic as a lead stops a member (app/butler/butler_tools.py topic_stop).
     {"name": "topic_stop",
      "description": "主人要某个普通话题不再做时（“T412 停掉”“别做了”“不要了”），真停掉它：排队和在跑的任务停下，"
                     "等主人回答的问题和没开工的启动卡收掉；话题还在，主人在里面说一句就接着做。只从看板撤下、任务照跑的用 topic_priority。"
@@ -275,7 +275,7 @@ TOOLS = (
     {"name": "settings_panel",
      "description": "主人要看或改管家的设置时，在私聊里发出设置卡；设置只能由主人在卡上改，你不能改。",
      "input_schema": {"type": "object", "properties": {}}},
-    # 批量换配置 (app/batch_switch.py, T786): a card the owner confirms; nothing is switched by the call itself. A lead has it too
+    # 批量换配置 (app/butler/batch_switch.py, T786): a card the owner confirms; nothing is switched by the call itself. A lead has it too
     # (LEAD_SHARED), for its project's topics only.
     {"name": "topics_switch",
      "description": "主人要把几个已有话题一起换 Harness、模型或思考预算时用：Bridge 在私聊发一张批量换配置卡，逐个列出从什么换到什么，"
@@ -295,7 +295,7 @@ NAMES = tuple(tool["name"] for tool in TOOLS)
 # Tools only some deployments have. The MCP server lists them when its environment says so (``listed``;
 # core/butler.py mcp_config hands the variable on from the Bridge's own): without it a tool is not in the list, and a
 # call to it is refused. HISTORY_ENV is core/knowledge.py's HISTORY_ENV. COVEY_KNOWLEDGE lists nothing here (the memory tools in
-# TOOLS took the knowledge tools' place; an older session's knowledge_* calls are the Bridge's, app/butler_memory.py), so the
+# TOOLS took the knowledge tools' place; an older session's knowledge_* calls are the Bridge's, app/butler/butler_memory.py), so the
 # MCP server is not handed it.
 HISTORY_ENV = "COVEY_HISTORY_CMD"
 HISTORY_TOOLS = (
@@ -323,13 +323,13 @@ def butler_tools(tools) -> tuple:
                  if tool["name"] == "topic_start" else tool for tool in tools)
 
 
-# 专项 (COVEY_PROJECTS=1, docs/architecture.md 专项): the tools of a project's lead (app/project_tools.py, app/project_lead.py).
+# 专项 (COVEY_PROJECTS=1, docs/architecture.md 专项): the tools of a project's lead (app/project/project_tools.py, app/project/project_lead.py).
 # The server lists them, and only them besides LEAD_READ, when COVEY_PROJECT_LEAD is set in its environment (the Bridge sets
 # it for a lead's job alone, core/butler.py mcp_config); the butler's list never has them. ``thread`` names a
 # thread of this project: T number or topic id.
 LEAD_ENV = "COVEY_PROJECT_LEAD"
 THREAD = {"type": "string", "description": "专项的话题：T 号（如 T412）或 topic_id，要是这个专项的话题"}
-# The deploy approval a lead hands a topic with (app/project_approvals.py): the Bridge checks it and heads the handoff with it.
+# The deploy approval a lead hands a topic with (app/project/project_approvals.py): the Bridge checks it and heads the handoff with it.
 APPROVAL_ARG = {"type": "string", "description": "可选，派部署时填部署授权凭证（如 A3）"}
 # The lead's questions to the owner (WAVE12 C4): written into its turn's checkpoint, a question card at the turn's end.
 ASK_MAX = 4
@@ -357,7 +357,7 @@ PROJECT_ASK = {
                     "topics": {"type": "array", "items": {"type": "string"}},
                     "target": {"type": "string"}}}}}}}},
 }
-# T1043: a card of the lead's own the owner settled elsewhere, or the work made moot, closed by the lead (app/project_tools.py).
+# T1043: a card of the lead's own the owner settled elsewhere, or the work made moot, closed by the lead (app/project/project_tools.py).
 PROJECT_ASK_CLOSE = {
     "name": "project_ask_close",
     "description": "收起你用 project_ask 问过、主人还没在卡上答、但已经不用他再答的问题卡：主人已在私聊（管家转来的话）、网页或文档里定了，"
@@ -456,7 +456,7 @@ PROJECT_TOOLS = (
      "input_schema": {"type": "object", "required": ["summary"], "properties": {
          "summary": {"type": "string", "description": "最多 600 字（" + ZI_RULE + "）：第一行写结论，细节可以另起行"}}}},
 )
-# The lead's two tools of the question triage (COVEY_PROJECT_TRIAGE=1 in the server's environment: ``lead_tools``; app/triage.py):
+# The lead's two tools of the question triage (COVEY_PROJECT_TRIAGE=1 in the server's environment: ``lead_tools``; app/project/triage.py):
 # a member topic's choice question is held for the lead, which answers it or hands it back to the owner.
 TRIAGE_ENV = "COVEY_PROJECT_TRIAGE"
 TRIAGE_TOOLS = (
@@ -479,8 +479,8 @@ TRIAGE_TOOLS = (
          "if_not": {"type": "string", "description": "可选，一句话：不选推荐项的代价（写了 recommend 才有用）"}}}},
 )
 # 协作 (COVEY_COLLAB=1 in the server's environment, core/butler.py mcp_config hands it on; ``lead_tools``): the lead keeps
-# the project's 目标检查表 (app/project_tools.py project_checklist, core/project_checklist.py). project_answer names its
-# grounds (``evidence``, checked by the Bridge: app/triage.py grounds) with 协作 on or off (W0-2).
+# the project's 目标检查表 (app/project/project_tools.py project_checklist, core/project_checklist.py). project_answer names its
+# grounds (``evidence``, checked by the Bridge: app/project/triage.py grounds) with 协作 on or off (W0-2).
 COLLAB_ENV = "COVEY_COLLAB"
 CHECKLIST_ITEM = {"type": "object", "properties": {
     "id": {"type": "string", "description": "条目 id（如 c2）；新加的不填"},
@@ -512,7 +512,7 @@ CHECKLIST_TOOLS = (
              "gap": {"type": "string", "description": "缺口 id（如 g1a2b3c）"},
              "how": {"type": "string", "description": "怎么处理的：谁补了、证据在哪，或主人说不用补"}}}}}}},
 )
-# 简报 (with COVEY_COLLAB=1 too, app/project_tools.py): the goal's background, and a topic opened or fed on an action or an item.
+# 简报 (with COVEY_COLLAB=1 too, app/project/project_tools.py): the goal's background, and a topic opened or fed on an action or an item.
 ACTION_ARG = {"type": "string", "description": "动作 id"}
 ITEM_ARG = {"type": "string", "description": "条目 id"}
 BACKGROUND_ARG = {"type": "string", "description": "背景，300 字内"}
@@ -524,7 +524,7 @@ EVIDENCE = {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "st
 EVIDENCE_NOTE = "要写 evidence：Bridge 核对每条依据，没有主人说的、仍有效的依据就拒绝，回答记着依据，主人核对得到。"
 # 话题优先 (COVEY_TOPIC_FIRST=1 in the server's environment, core/butler.py mcp_config hands it on; ``lead_tools``): a lead that
 # finds one line only hands the project back as an ordinary topic, as the owner's 不要专项 on its card does
-# (app/project_tools.py project_downgrade, app/project_clicks.py downgrade). Listed only then.
+# (app/project/project_tools.py project_downgrade, app/project/project_clicks.py downgrade). Listed only then.
 DOWNGRADE_TOOL = {
     "name": "project_downgrade",
     "description": "拆下来只有一条线、一个话题就能做完时，把这个专项降为普通话题（和主人在专项卡上点「不要专项」一样）："
@@ -562,9 +562,9 @@ def with_brief(tool) -> dict:
 
 # The lead's two tools were project_thread_start and project_thread_send in older releases, and the butler had workspaces_list,
 # principle_* and knowledge_*. The list names only the new ones; a call under an old name (a session that began earlier, a
-# server of an older release) is run as the new one, its arguments as they were (app/butler_tools.py).
+# server of an older release) is run as the new one, its arguments as they were (app/butler/butler_tools.py).
 RENAMED_TOOLS = {"project_thread_start": "project_topic_start", "project_thread_send": "project_topic_send",
-                 # 主目录启动 and the one memory (docs/butler.md): no longer listed; app/butler_tools.py takes their arguments.
+                 # 主目录启动 and the one memory (docs/butler.md): no longer listed; app/butler/butler_tools.py takes their arguments.
                  "workspaces_list": "repos_list", "principle_save": "memory_save", "knowledge_save": "memory_save",
                  "principle_delete": "memory_revise", "knowledge_update": "memory_revise", "knowledge_drop": "memory_revise",
                  "principles_list": "memory_search", "knowledge_search": "memory_search"}
@@ -574,14 +574,14 @@ def current_name(name):
     """``name``, or the new name of a tool the list no longer has under it (RENAMED_TOOLS)."""
     return RENAMED_TOOLS.get(name, name) if isinstance(name, str) else name
 LEAD_READ = ("topics_list", "topic_read", "topics_search", "repos_list")  # What of TOOLS the lead has: it reads, the topics act.
-# What else of TOOLS the lead has: topics_switch only proposes, on a card the owner confirms (app/batch_switch.py);
-# memory_search reads its own project's memory only (WAVE12 W2-C: app/butler_memory.py memory_search keeps a lead's call to
+# What else of TOOLS the lead has: topics_switch only proposes, on a card the owner confirms (app/butler/batch_switch.py);
+# memory_search reads its own project's memory only (WAVE12 W2-C: app/butler/butler_memory.py memory_search keeps a lead's call to
 # it). Both SECONDARY: agy names them, their schemas take nothing of the lead's up-front room.
 LEAD_SHARED = LEAD_READ + ("topics_switch", "memory_search")
 
 
 # 专项 for the butler (COVEY_PROJECTS=1 in the server's environment, which the Bridge hands on: core/butler.py mcp_config):
-# topic_start and topic_send take ``project``, and projects_list and project_send are listed after the others (app/butler_projects.py).
+# topic_start and topic_send take ``project``, and projects_list and project_send are listed after the others (app/butler/butler_projects.py).
 # With the switch off the list is exactly what it was.
 PROJECTS_ENV = "COVEY_PROJECTS"
 START_WHEN = ("这件事要分成几个话题、跨几天持续推进（例如主人要长期跟进、反复推进），"
@@ -623,11 +623,11 @@ BUTLER_PROJECT_TOOLS = (
                     "description": "可选：主人要收进这个专项的已有话题，T 号（如 T531）或话题 id，一个一项。直接挂进专项、交给负责人跟进，"
                                    "正在跑的不打断，等主人回答的问题仍归主人；挂不上的（没找到、已在别的专项里）回复里会逐个说，要转告主人"}}}},
 )
-# 话题优先 (``project_butler_tools`` ``first``): projects_list says each project's line of how it stands (app/butler_projects.py),
+# 话题优先 (``project_butler_tools`` ``first``): projects_list says each project's line of how it stands (app/butler/butler_projects.py),
 # not the lead's last note.
 LIST_NOTE, LIST_NOTE_FIRST = "负责人最近记的一句", "在做和停住的还带一行现状（现在、下一步、Covey 几点自动回看）"
 assert LIST_NOTE in BUTLER_PROJECT_TOOLS[0]["description"]
-# 整理专项 (COVEY_PROJECT_TIDY suggest or auto, with COVEY_PROJECTS=1; app/project_tidy.py): listed after the project tools.
+# 整理专项 (COVEY_PROJECT_TIDY suggest or auto, with COVEY_PROJECTS=1; app/project/project_tidy.py): listed after the project tools.
 TIDY_ENV = "COVEY_PROJECT_TIDY"
 TIDY_TOOL = {
     "name": "projects_tidy",
@@ -664,7 +664,7 @@ def project_butler_tools(tools, tidy=False, first=False) -> tuple:
     return tuple(changed) + own + ((TIDY_TOOL,) if tidy else ())
 
 
-# Only with COVEY_PROJECT_AUTOWAKE=1 (core/projects.py AUTOWAKE_ENV) does a topic's end wake the lead (app/project_loop.py
+# Only with COVEY_PROJECT_AUTOWAKE=1 (core/projects.py AUTOWAKE_ENV) does a topic's end wake the lead (app/project/project_loop.py
 # autowake_due); without it project_topic_start says so (T647 P0-6: it promised the next turn all the same).
 AUTOWAKE_ENV = "COVEY_PROJECT_AUTOWAKE"
 WOKEN = "话题结束后会有下一轮叫醒你。"

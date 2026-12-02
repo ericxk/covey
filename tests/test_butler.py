@@ -1,4 +1,4 @@
-"""The butler's session (app/butler.py, docs/butler.md): which messages it takes, where its replies
+"""The butler's session (app/butler/butler.py, docs/butler.md): which messages it takes, where its replies
 go, supplements while it runs, its turn's message and tools, and compaction between its turns."""
 from __future__ import annotations
 
@@ -19,8 +19,9 @@ from unittest import mock
 from support.world import UnifiedCase
 from support.butler import switch_on
 from covey.core import env as cenv
-from covey.app import butler_harness, compact_runner, detached, idle_compaction, runner_spawn
-from covey.app import butler as session
+from covey.app import butler_harness, detached, runner_spawn
+from covey.app.butler import compact_runner, idle_compaction
+from covey.app.butler import butler as session
 from covey.backends.claude.compaction import command as compaction_command
 from covey.backends.claude.argv import stream_argv, turn_env
 from covey.core import butler, butler_settings, principles
@@ -183,7 +184,7 @@ class RoutingTest(ButlerUnifiedCase):
 
     def test_a_quote_named_reply_to_of_the_pinned_overview_stays_with_the_butler(self):
         # WAVE12 RT-7 ① (W1-B regression, W0-3 normalises it upstream: feishu/events.py with_parent in app/card_routing.py):
-        # the WS intake's event names the quoted panel card reply_to with parent_id None; app/butler.py app_for reads
+        # the WS intake's event names the quoted panel card reply_to with parent_id None; app/butler/butler.py app_for reads
         # parent_id, so pins.panel_message sees the card and the message stays the butler's, not a new topic on it.
         write_json(record_path(self.state, CHAT, 'pinned-overview.json'), {'chat_id': CHAT, 'message_id': 'om_board'})
         self.send('om_rb', root='om_mine', reply_to='om_board', parent_id=None)
@@ -653,7 +654,7 @@ class SupplementTest(ButlerUnifiedCase):
     def test_one_held_at_the_end_of_a_stopped_turn_its_card_listed_gets_no_turn_and_no_line(self):
         job = self.held('om_2')
         job.cancel_event.set()
-        job.supplements_listed = True  # app/butler_reply.py show_dropped listed it under the stopped card.
+        job.supplements_listed = True  # app/butler/butler_reply.py show_dropped listed it under the stopped card.
         self.app.messenger.send_message.reset_mock()
         self.ended(job)
         self.assertEqual(self.delivery('om_2')['status'], 'refused')
@@ -728,7 +729,7 @@ class SupplementTest(ButlerUnifiedCase):
 
     def test_one_queued_as_its_own_turn_is_not_asked_by_the_turn_that_ended(self):
         # Review ra P2 (r4): its own turn's "你问" has it; the ended turn's, read again later, does not.
-        from covey.app.butler_handoff import asked
+        from covey.app.butler.butler_handoff import asked
         job = self.running(Control())
         self.send('om_2', 'more')
         self.assertIn('more', [words for words, _ in asked(self.state, 'om_1').said])
@@ -1017,7 +1018,7 @@ class BridgeToolNudgeTest(ButlerUnifiedCase):
     def test_the_reminder_is_never_the_owners_words(self):
         """Not a turn of its own, not a line under his message, not what the butler hands on as his words, not on the
         stopped turn's card, not what waits behind a quiet turn."""
-        from covey.app import butler_handoff, butler_reply, unstick
+        from covey.app.butler import butler_handoff, butler_reply, unstick
         from covey.core.deliveries import delivery_path, update_delivery
         app, ctx, job = self.running('codex')
         self.steps(app, ctx, job, [(f's{index}', 'bash', 'ls') for index in range(6)])
@@ -1300,6 +1301,7 @@ class TurnTest(ButlerUnifiedCase):
                                                           'COVEY_SCHEDULES')}
         self.assertEqual(config['env'], cenv.mirrored({butler.STATE_ENV: str(self.state), butler.JOB_ENV: 'om_1', **switches}))
         self.assertEqual(Path(config['args'][-1]), session.RELEASE / butler.MCP_ENTRY)
+        self.assertTrue((session.RELEASE / butler.MCP_ENTRY).is_file())  # RELEASE is the release's root, whatever app/ depth.
         self.butler_on(False)
         self.send('om_2')
         other = SimpleNamespace(topic_id=self.record('om_2')['topic_id'], chat_id=CHAT)
@@ -1442,7 +1444,7 @@ def until(check, seconds=5.0):
 
 
 class IdleCompactionTest(ButlerUnifiedCase):
-    """app/idle_compaction.py: the butler's session compacted between its turns, not before the next one."""
+    """app/butler/idle_compaction.py: the butler's session compacted between its turns, not before the next one."""
 
     def setUp(self):
         super().setUp()

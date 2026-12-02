@@ -1,4 +1,4 @@
-"""The 批量换配置 card (app/batch_switch.py, T786): the topics the butler or a project's lead would switch to another Harness, model
+"""The 批量换配置 card (app/butler/batch_switch.py, T786): the topics the butler or a project's lead would switch to another Harness, model
 or budget, each from what to what, with 确认更换 and 取消, in the owner's private chat. Nothing is switched before the owner's click.
 
 One card, redrawn whole (``update_multi``) as its record goes (``card``): 等你确认 (the rows, why, the two buttons), 正在换, 已换
@@ -16,7 +16,7 @@ CANCEL = "bridge_batch_switch_cancel"  # 取消
 RETRY = "bridge_batch_switch_retry"  # 再试没换的
 KINDS = frozenset({CONFIRM, CANCEL, RETRY})
 LABELS = {CONFIRM: "确认批量换配置", CANCEL: "取消批量换配置", RETRY: "再试没换的话题"}  # app/card_actions.py ACTIONS.
-# A row's state (app/batch_switch.py): ready (to switch at the click), skip (the plan found it cannot), switching (the click took it;
+# A row's state (app/butler/batch_switch.py): ready (to switch at the click), skip (the plan found it cannot), switching (the click took it;
 # a restart in between is settled at the next click), done, failed (refused for a reason that can pass: 再试), stale (the topic's
 # configuration changed since the card was drawn: never switched from this card).
 WORDS = {"done": "已换", "failed": "没换", "stale": "没换", "skip": "不换", "switching": "正在换"}
@@ -63,7 +63,7 @@ def who(record) -> str:
 
 
 def card(record):
-    """The card of the batch ``record`` as it stands (app/batch_switch.py ``Batch``'s record)."""
+    """The card of the batch ``record`` as it stands (app/butler/batch_switch.py ``Batch``'s record)."""
     status, rows, value = record.get("status") or "pending", record.get("rows") or [], {"batch": record["token"]}
     numbers = counted(record)
     planned = [row for row in rows if row.get("state") != "skip"]

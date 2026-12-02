@@ -5,7 +5,7 @@ with the 换配置 card (cards/switch_form.py); the 设置 card's 私聊默认, 
 The look: the chosen model large with its Harness and
 provider as tags and the rest of the choice in one grey line; the settings folded under 调整模型、预算和工作区
 as a list, a grey label left of the choice; then 其他目录… and 开始任务. Each choice redraws the card
-(app/model_picker.py) unfolded, so the summary says what 开始任务 would start.
+(app/launch/model_picker.py) unfolded, so the summary says what 开始任务 would start.
 
 No select: on iOS Feishu a select opens a full-screen picker
 whose 取消 lies under the status bar, so the only way out was the option already ticked, and the options fill

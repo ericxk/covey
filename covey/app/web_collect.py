@@ -14,11 +14,12 @@ import time
 from pathlib import Path
 
 from covey.app import (
-    live, owner_ledger, pins, project_lead, project_loop, revisits as revisit_rules, topic_links, web_images,
-    web_pairing, web_room, web_said, web_session, web_switch, web_turns,
+    live, owner_ledger, pins, revisits as revisit_rules, topic_links, web_images, web_pairing, web_room, web_said,
+    web_session, web_switch, web_turns,
 )
+from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
-from covey.app.project_facts import checkpoint_next, progress_line, rebound
+from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
 from covey.core import board_read, collab, collab_records, file_cache, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, web_sync
 from covey.core import owner_send as owner_send_records
 from covey.core import topic_pins
@@ -1045,7 +1046,7 @@ class Collector:
         return found
 
     def inbox_of(self, state, pid) -> list:
-        """app/project_lead.py inbox_items of project ``pid`` (every receipt, oldest first), a receipt read again only when its file
+        """app/project/project_lead.py inbox_items of project ``pid`` (every receipt, oldest first), a receipt read again only when its file
         changed (every writer renames a whole new one in)."""
         try:
             paths = file_cache.paths(project_lead.inbox_dir(state, pid))
@@ -1586,7 +1587,7 @@ class Collector:
                 continue
             try:
                 entries = project_memory.entries(state, record)
-                # The read a member topic's turn takes (app/project_context.py memory_view).
+                # The read a member topic's turn takes (app/project/project_context.py memory_view).
                 view = core_memory.project_view(entries, pid)
                 carried = {item["ref"] for item in view["kept"]}
                 def number(topic):
@@ -1613,7 +1614,7 @@ class Collector:
 
     @staticmethod
     def progress_of(state, record) -> dict:
-        """The project item's ``progress`` (v49, 话题优先 on; docs/web.md 专项条目): its 进度一行 as the cards say it (app/project_facts.py
+        """The project item's ``progress`` (v49, 话题优先 on; docs/web.md 专项条目): its 进度一行 as the cards say it (app/project/project_facts.py
         progress_line), {state, lead, text, next, revisit_at, revisit, revisit_fired}; {} for a project done or folded away, or
         when its records cannot be read (the item goes without it)."""
         try:
@@ -1848,7 +1849,7 @@ def checkpoint_fields(record) -> dict:
     ``next_step`` (NEXT_STEP characters; not the seed's, not "无"), and ``waiting``, the ``question`` it asks the owner while its
     ``requires_user`` is true (WAITING_TEXT). Each only when there is one (docs/web.md 进度)."""
     found = current_checkpoint(record)  # The 本机实时通道's copy while it runs (app/live.py), else the file.
-    step = checkpoint_next(found)[:NEXT_STEP]  # The 专项's 进度一行 reads a member's the same way (app/project_facts.py).
+    step = checkpoint_next(found)[:NEXT_STEP]  # The 专项's 进度一行 reads a member's the same way (app/project/project_facts.py).
     asked = " ".join(str(found.get("question") or "").split())
     out = {}
     if step:
@@ -1859,7 +1860,7 @@ def checkpoint_fields(record) -> dict:
 
 
 def note_row(row) -> dict:
-    """A note of a project record (app/project_lead.py entry) as the page reads it: {id, at, kind, text}."""
+    """A note of a project record (app/project/project_lead.py entry) as the page reads it: {id, at, kind, text}."""
     at = row.get("at")
     return {"id": str(row.get("id") or ""), "at": at if isinstance(at, (int, float)) and not isinstance(at, bool) else 0,
             "kind": str(row.get("kind") or "note"), "text": str(row["text"])}
@@ -1867,7 +1868,7 @@ def note_row(row) -> dict:
 
 def launch_choice(form) -> dict:
     """What the launch form ``form`` (core/board_read.py launch_form) would start its topic with now, from the selects it recorded
-    (app/launch.py form_draft): {harness, model, model_name, label, effort, workspace}; {} without a form."""
+    (app/launch/launch.py form_draft): {harness, model, model_name, label, effort, workspace}; {} without a form."""
     if not form:
         return {}
     key = str(form.get("selected_model") or "")
@@ -1884,7 +1885,7 @@ def launch_choice(form) -> dict:
 def bound_model(topic, latest) -> str:
     """The model ``topic`` (its topic.json) runs its next turn on, named on the page with the Harness and workspace it is
     bound to (the chat box's 工作区 · Harness · 模型 line, the topic page's head): its binding's; for a topic.json that names
-    none (older topics), the one its ``latest`` task ran on, unless a 换配置 bound it anew since (app/project_facts.py
+    none (older topics), the one its ``latest`` task ran on, unless a 换配置 bound it anew since (app/project/project_facts.py
     rebound). 2026-11-24 T724: a topic opened on Claude Code · opus, its turn stopped, switched to Antigravity · Gemini 4
     Neon, and the page said Antigravity · Opus until its next turn ran: the binding's Harness, the stopped task's model."""
     model = str(topic.get("model") or "")
