@@ -353,7 +353,7 @@ def stamp_joined(state_dir: Path) -> tuple[int, list[str]]:
             if added:
                 current["joined"] = {**joined, **added}
         try:
-            projects.update(state_dir, record["id"], change)
+            projects.update(state_dir, record["id"], change, stamp=False)  # A migration: no move of the project.
             written += 1
         except Exception:  # noqa: BLE001 - tried again at the next start
             failed.append(str(record.get("id")))

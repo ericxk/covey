@@ -518,14 +518,20 @@ def put_off(env, app, ctx, chat) -> int:
     count = 0
     try:
         apps = getattr(getattr(env, "topics", None), "apps", None) or {}
-        for job in topic_job_records(Path(ctx.state_dir), topic, chat_id=chat):
-            if auto_retry.pending(job):
-                count += bool(auto_retry.cancel(apps.get(job.get("backend")) or app, ctx, job, "stopped"))
-        count += bool(revisits.drop(ctx.state_dir, topic, "the topic was stopped", log))
-    except Exception as exc:  # noqa: BLE001 - the stop itself is done; the retry's own checks and the revisit's stay
+        jobs = topic_job_records(Path(ctx.state_dir), topic, chat_id=chat)
+    except Exception as exc:  # noqa: BLE001 - the stop itself is done; the retry's own checks stay
+        jobs = []
         if log is not None:
-            log(f"stop of topic={topic[-8:]}: wake-ups not taken back: {type(exc).__name__}")
-    return count
+            log(f"stop of topic={topic[-8:]}: retries not read: {type(exc).__name__}")
+    for job in jobs:
+        if not auto_retry.pending(job):
+            continue
+        try:
+            count += bool(auto_retry.cancel(apps.get(job.get("backend")) or app, ctx, job, "stopped"))
+        except Exception as exc:  # noqa: BLE001 - one retry's card never keeps the others or the revisit
+            if log is not None:
+                log(f"stop of topic={topic[-8:]}: retry of job #{job.get('job_id')} not taken back: {type(exc).__name__}")
+    return count + bool(revisits.drop(ctx.state_dir, topic, "the topic was stopped", log))  # Never raises.
 
 
 def project_topic_stop(env, request):

@@ -390,7 +390,9 @@ def _edit(state_dir, project_id, edit, also=None, now=None):
         if also is not None:
             also(record)
         box.append(rows != before or meta != meta_before)
-    projects.update(state_dir, project_id, change)
+    # Taking the legacy field out is no move of the project (maintenance's ProjectMemories runs it on ended ones); ``also``'s
+    # change of the record is the caller's and stamps it.
+    projects.update(state_dir, project_id, change, stamp=also is not None)
     if box[-1]:
         memory_rev.touch(state_dir, stamp, create=False)
     _log_gone(state_dir, project_id, box[1], stamp)

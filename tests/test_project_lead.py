@@ -1932,3 +1932,72 @@ class RunnerContinuationTest(ToolsCase):
         self.assertIsNotNone(job)
         self.assertEqual((job.topic_id, Path(job.history_path)), (LEAD, topic_file(self.state, LEAD).parent / "history.jsonl"))
         self.assertEqual((job.model, job.effort), (self.model, self.effort))
+
+
+class RootlessRetryTest(RunnerContinuationTest):
+    """The other way a task of a topic with no root message (a project's lead, the butler's) is entered again: an automatic
+    retry and the web page's 检查并继续 (app/turns/auto_retry.py retry_context, checked_target). It looked the topic up by the
+    job's own message, which for the Bridge's own messages (``answer-…`` an answer's continuation once T1170 let it queue,
+    ``main-…`` the butler's hand-on, ``auto-retry-N-k`` a retry's) routes nowhere: context_for_topic made a new topic of it,
+    took a T number and cancelled the retry as unavailable."""
+
+    def topics(self):
+        folder = self.state / "topics"
+        return (sorted(path.name for path in folder.iterdir() if path.is_dir() and path.name != "aliases"),
+                (folder / "counter.json").read_text() if (folder / "counter.json").exists() else "")
+
+    def failed(self, message_id, **fields):
+        return write_job(self.state, message_id, topic_id=LEAD, chat_id=CHAT, job_id=5, message_id=message_id,
+                         backend="claude", harness_id="claude", binding_revision=1, status="failed",
+                         history_path=str(topic_file(self.state, LEAD).parent / "history.jsonl"), **fields)
+
+    def test_a_retry_of_a_bridge_message_stays_in_the_lead_and_makes_no_topic(self):
+        from covey.app.turns import auto_retry
+
+        for message in ("answer-" + "c" * 16, "main-tok", "auto-retry-5-1"):
+            with self.subTest(message=message):
+                record = self.failed(message, reply_to_message_id="")
+                before = self.topics()
+                reason, target = auto_retry.checked_target(self.app, self.claude, record, [record])
+                self.assertEqual(reason, "")
+                self.assertEqual((target.topic_id, target.history_path),
+                                 (LEAD, topic_file(self.state, LEAD).parent / "history.jsonl"))
+                self.assertEqual(target.reply_to_message_id, "")
+                self.claude.models.prepare_submission_context(target)  # T1170's symptom: <state>/topic.json not found.
+                self.assertEqual(self.topics(), before)  # No topic made of the job's message, no T number taken.
+
+    def test_a_retry_of_the_owners_message_goes_by_its_alias_as_before(self):
+        from covey.app.turns import auto_retry
+        from covey.core.topics import message_topic, remember_topic_message
+
+        remember_topic_message(self.state, LEAD, CHAT, "om_owner_words")
+        record = self.failed("om_owner_words")
+        before = self.topics()
+        target = auto_retry.retry_context(self.claude, record, auto_retry.record_topic(self.claude, record))
+        self.assertEqual((target.topic_id, message_topic(self.state, CHAT, "om_owner_words")), (LEAD, LEAD))
+        self.assertEqual(self.topics(), before)
+
+
+COVEY_ROOT = Path(__file__).resolve().parents[1] / "covey"
+# Who may call core/topics.py context_for_topic itself (Submission.event_context and topic_target are the way in): given
+# no ``default`` it makes a topic of a message no alias routes, which only a message that opens one may do.
+CONTEXT_FOR_TOPIC = {"app/app.py": "a Feishu click, by its card's message or the message's metadata",
+                     "app/butler/forks.py": "a fork's new root message", "app/proxy/proxy_topics.py": "代答's new root message",
+                     "app/turns/auto_retry.py": "retry_context: a root, or a message whose alias routes to the topic",
+                     "core/workspaces.py": "topic_context, with the default workspace"}
+
+
+class ContextForTopicCallersTest(unittest.TestCase):
+    def test_only_the_listed_modules_call_context_for_topic(self):
+        """A new caller that builds an event of a rootless topic's message (T1170, the retry's) would make a topic of it."""
+        import ast
+
+        found = set()
+        for path in sorted(COVEY_ROOT.rglob("*.py")):
+            relative = path.relative_to(COVEY_ROOT)
+            if relative.parts[0] == "backends" or str(relative) == "core/topics.py":
+                continue
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "context_for_topic":
+                    found.add(str(relative))
+        self.assertEqual(found, set(CONTEXT_FOR_TOPIC))

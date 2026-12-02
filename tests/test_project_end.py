@@ -6,6 +6,7 @@ cancelled going through ``end``. The downgrade's is in test_project_upgrade.py, 
 from __future__ import annotations
 
 import ast
+import dataclasses
 import json
 import os
 import time
@@ -15,12 +16,14 @@ from unittest import mock
 
 from support.records import write_job, write_topic
 from test_project_ask import deploy_question, question_record
-from test_project_lead import CHAT, LEAD, ToolsCase
+from test_project_lead import CHAT, LEAD, PID, ToolsCase
 
 from covey.app.project import project_end, project_lead
 from covey.cards import question_cards
 from covey.core import board_read, checkpoint, projects
 from covey.core.jobs import checkpoint_file, find_job_record
+from covey.core.state import write_json
+from covey.core.topics import topic_file
 
 
 class LeadAsksCase(ToolsCase):
@@ -134,6 +137,94 @@ class SweepTest(LeadAsksCase):
         owner_ledger.Reconcile(runtime, self.env).tick(self.ctx)
         self.assertEqual(self.question(token)["cancel_reason"], "project_done")
 
+
+
+class LateAskTest(LeadAsksCase):
+    """What the lead's turn asked with project_ask before its project ended, when that turn was still running at the end:
+    整理专项's merge ends the project merged away without stopping its lead, and a downgrade stops the lead's turns only after
+    the end. ``put_away`` cannot see that ask (it is in the turn's checkpoint, made into a card at the turn's end), so the
+    card came after the end and stood in 等你 until the 对账 (app/turns/runs.py, project_end.ended_lead)."""
+
+    def ask_in_turn(self):
+        self.assertTrue(self.tool("project_ask", questions=[{"id": "q1", "question": "范围要扩吗？", "kind": "other"}])["ok"])
+        return checkpoint_file(self.state, "lead-job")
+
+    def turn_ends(self):
+        """The lead's turn ``lead-job`` ending done (app/turns/runs.py ``_leave_checkpoint_question``): whether it asked."""
+        claude = self.app.topics.apps["claude"]
+        ctx = dataclasses.replace(claude.harness.context, topic_id=LEAD,
+                                  history_path=topic_file(self.state, LEAD).parent / "history.jsonl")
+        job = mock.Mock(checkpoint_path=str(checkpoint_file(self.state, "lead-job")), job_id=1, message_id="lead-job",
+                        topic_id=LEAD, chat_id=CHAT)
+        with mock.patch.object(claude.runs.questions, "defer_checkpoint_question") as defer:
+            claude.runs._leave_checkpoint_question(ctx, job, mock.Mock(outcome=None, is_error=False, text="好"))
+        return defer.called
+
+    def test_a_turn_ending_after_a_merge_or_a_downgrade_asks_nothing(self):
+        for reason in (projects.MERGED, projects.DOWNGRADED):
+            with self.subTest(reason=reason):
+                write_json(projects.record_path(self.state, PID), {**self.reload(), "state": projects.ACTIVE, "state_reason": ""})
+                cp = self.ask_in_turn()
+                # As tidy_apply.py's merge and project_clicks.downgrade end it, the lead's turn still running.
+                project_end.end(self.state, PID, projects.CANCELLED, reason, topics=self.app.topics)
+                self.assertTrue(checkpoint.read_checkpoint(cp).get("requires_user"))  # put_away could not see it.
+                self.assertFalse(self.turn_ends())
+                self.assertFalse(checkpoint.read_checkpoint(cp).get("requires_user"))
+                self.assertEqual(self.waits(), [])
+
+    def test_a_turn_of_a_project_still_on_asks_as_ever(self):
+        cp = self.ask_in_turn()
+        self.assertTrue(self.turn_ends())
+        self.assertTrue(checkpoint.read_checkpoint(cp).get("requires_user"))
+
+    def test_ended_lead_names_only_an_ended_projects_lead(self):
+        self.assertEqual(project_end.ended_lead(self.state, LEAD), "")
+        self.assertEqual(project_end.ended_lead(self.state, "not-a-topic"), "")
+        project_end.end(self.state, PID, projects.DONE, "做完")
+        self.assertEqual(project_end.ended_lead(self.state, LEAD), project_end.DONE)
+
+
+class FrozenTopicTest(LeadAsksCase):
+    """A topic frozen at a start (core/migrate.py retire_topics: its Harness or its provider was removed) kept what it asked:
+    the freeze writes only topic.json, and from then on a click, the web page and the butler all refuse the topic, so the
+    owner could neither answer nor close the card until the daily close of a week-old one. The 对账 puts it away
+    (app/binding.py put_away_frozen), keeping the waiting turn's updated_at."""
+
+    def frozen(self):
+        topic = "frozen-topic"
+        # 豆包 was a Harness until 2026-11-03 (core/roster.py RETIRED): the start's retired-topics step freezes its topics.
+        write_topic(self.state, topic_id=topic, chat_id=CHAT, harness_id="doubao", root_id="om_frozen_root")
+        key, cp = self.put_ask("f" * 16, topic=topic, job_id=31)
+        path = self.state / "jobs" / f"{key}.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "updated_at": "2026-10-01T00:00:00Z"}))
+        return topic, key
+
+    def reconcile(self):
+        from covey.app.panels import owner_ledger
+
+        runtime = mock.Mock()
+        runtime.access.owner_chat.return_value = ""
+        runtime.access.notify_chat.return_value = ""
+        runtime.access.agent_groups = ()
+        owner_ledger.Reconcile(runtime, self.env).tick(self.ctx)
+
+    def test_the_reconcile_puts_away_a_frozen_topics_questions_and_keeps_the_turns_time(self):
+        from covey.core import migrate
+
+        topic, key = self.frozen()
+        self.reconcile()
+        self.assertEqual(self.question("f" * 16)["status"], "pending")  # Not frozen yet: it waits as any.
+        self.assertEqual(migrate.retire_topics(self.state), (1, []))  # The step the start runs.
+        self.assertEqual(self.waits(), ["f" * 16])  # Frozen, and still in 等你: nothing else closes it now.
+        self.reconcile()
+        saved = self.question("f" * 16)
+        self.assertEqual((saved["status"], saved["cancel_reason"]), ("cancelled", "retired"))
+        self.assertIn("话题已停用，问题自动收起", question_cards.settled_title(saved))
+        job = find_job_record(self.state, key)
+        self.assertEqual((job["status"], job["updated_at"]), ("cancelled", "2026-10-01T00:00:00Z"))
+        self.assertEqual(self.waits(), [])
+        from covey.app import binding
+        self.assertEqual(binding.put_away_frozen(self.state), [])  # Once.
 
 class CloseAskTest(LeadAsksCase):
     def test_the_state_pack_lists_the_leads_cards_and_close_takes_one_away_without_an_approval(self):

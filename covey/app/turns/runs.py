@@ -19,7 +19,7 @@ from pathlib import Path
 
 from covey.app.turns import home_turn, quota_failure, repos_turn, subagent_recovery, tool_limits
 from covey.app.launch import repo_peers, workspace_gists
-from covey.app.project import project_context
+from covey.app.project import project_context, project_end
 from covey.app.collab import collab_channel
 from covey.app.memory import knowledge_turn, memory_turn, rules_sent
 from covey.app.nodes import device_files
@@ -876,6 +876,14 @@ class Runs:
         if cp.get("requires_user") is True and proxy_topic(ctx):
             release_user_wait(Path(job.checkpoint_path), drop_questions=True)
             self.runtime.log(f"proxy job=#{job.job_id} checkpoint question dropped")
+            return
+        # A lead's project_ask whose project ended while the turn ran (整理专项's merge, a downgrade before its stop reached
+        # the turn) is owed to nobody: the end put away what it could see, and a card made now would stand in 等你 until
+        # the 对账 (app/project/project_end.py ended_lead).
+        if (cp.get("requires_user") is True and cp.get("origin") == ASK_ORIGIN and self.lead_turn(ctx, job)
+                and project_end.ended_lead(ctx.state_dir, job.topic_id or ctx.topic_id)):
+            release_user_wait(Path(job.checkpoint_path), drop_questions=True)
+            self.runtime.log(f"lead job=#{job.job_id} project_ask dropped: its project has ended")
             return
         question_allowed = result.outcome is None or (result.outcome.status == "completed" and result.outcome.resume_allowed)
         # Something to ask (core/checkpoint.py needs_owner): ``question``, or only ``questions``, which used to stand 等你

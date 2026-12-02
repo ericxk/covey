@@ -26,7 +26,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from covey.core.jobs import job_path, read_job_record, upsert_job_record
+from covey.core.jobs import housekeep_job_record, job_path, read_job_record
 from covey.core.locks import card_lock, resource_lock
 from covey.core.state import write_json
 
@@ -78,7 +78,9 @@ def raise_card_sequence(state_dir, key, value):
         held = int(record.get('card_sequence') or 0)
         if held >= value:
             return held
-        upsert_job_record(Path(state_dir), key, card_sequence=value)
+        # Bookkeeping, no move of the job (core/jobs.py housekeep_job_record): a page turned on a month-old card, or the
+        # stale closer's line on it, stamped its updated_at and put its topic back on the web page (T1205).
+        housekeep_job_record(Path(state_dir), key, card_sequence=value)
         return value
 
 

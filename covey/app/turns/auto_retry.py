@@ -34,6 +34,7 @@ import random
 import time
 from typing import NamedTuple
 
+from covey.app.topics import topic_target
 from covey.app.turns.outbox import REDELIVER_LABEL, REDELIVER_NOTE, RETRY_NOTE, retry_label
 from covey.cards.recovery import (FOLLOW_UP_NOTES, FOLLOW_UPS, OTHER_HARNESS, REPORT_NOTE, SWITCH_MODEL,
                                   failure_details, interrupted_summary, result_actions, result_note, retry_status, switch_route)
@@ -44,7 +45,7 @@ from covey.core.jobs import find_job_record, job_key, select_job_records, update
 from covey.core.metrics import run_seconds
 from covey.core.result import INCOMPLETE_STATUS, STATUS_MESSAGES
 from covey.core.saved_results import has_saved_reply
-from covey.core.topics import context_for_topic, read_topic, topic_label
+from covey.core.topics import context_for_topic, message_topic, read_topic, topic_label
 
 CANCEL_KIND = "bridge_job_retry_cancel"
 RATE_LIMITED, INCOMPLETE, RESTARTED, SERVER_FAULT = "rate_limited", "incomplete", "restarted", "server_fault"
@@ -479,8 +480,16 @@ def record_topic(owner, record) -> dict:
 
 def retry_context(owner, record, topic):
     """The context ``record``'s task runs again in, as a click on its card builds it: its topic's root message, else (the
-    butler's topic has none) the job's own message, which routes to it; also the web page's ``recover`` (app/web/web_ops.py)."""
-    event = {"chat_id": record["chat_id"], "message_id": topic["root_id"] or record["message_id"], "root_id": topic["root_id"]}
+    butler's topic and a project's lead's have none) the job's own message when it routes to the topic (the owner's words);
+    also the web page's ``recover`` (app/web/web_ops.py). A job of such a topic whose message is the Bridge's own and routes
+    nowhere (``answer-…``, ``main-…``, ``auto-retry-N-k``) is entered by its topic.json (app/topics.py topic_target, T1170)
+    and answers where the job did: looked up by that message, context_for_topic made a topic of it and the retry was
+    cancelled as unavailable."""
+    root, chat = str(topic.get("root_id") or ""), record["chat_id"]
+    if not root and message_topic(owner.harness.context.state_dir, chat, record["message_id"]) != record["topic_id"]:
+        ctx = topic_target(owner, chat, {**topic, "topic_id": topic.get("topic_id") or record["topic_id"]})
+        return dataclasses.replace(ctx, reply_to_message_id=str(record.get("reply_to_message_id") or ""))
+    event = {"chat_id": chat, "message_id": root or record["message_id"], "root_id": root}
     return owner.models.configured_context(context_for_topic(owner.harness.context, event, owner.store.sessions_dir))
 
 

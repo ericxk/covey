@@ -58,6 +58,18 @@ def cause(record) -> str:
     return ""
 
 
+def ended_lead(state_dir, topic_id) -> str:
+    """``cause`` of the project whose lead topic ``topic_id`` is, when that project has ended; '' for any other topic, a
+    project still on, or a record that cannot be read. A lead's turn that ends after its project did asks the owner
+    nothing (app/turns/runs.py): its project_ask was written before the end, which ``put_away`` could not see yet (the
+    merge of 整理专项, a downgrade between its end and its stop of the lead's turns)."""
+    found = projects.topic_project(state_dir, topic_id)
+    if found is None or found.role != projects.LEAD:
+        return ""
+    record = projects.read_record(state_dir, found.id)
+    return cause(record) if record.get("lead_topic_id") == topic_id else ""
+
+
 def put_away(state_dir, record, *, topics=None, app=None, ctx=None, spare="", log=None) -> list:
     """The ended project ``record``'s lead questions still waiting for the owner cancelled, their cards redrawn by ``app``
     (the lead's Harness's, with ``ctx`` its context; found from ``topics`` when not given; none: the records alone), the

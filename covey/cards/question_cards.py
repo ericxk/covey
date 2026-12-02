@@ -173,7 +173,9 @@ CANCEL_REASONS = {"switched": "话题已换配置，直接在话题里回复新�
                   # A project's end puts away what its lead asked (app/project/project_end.py); the lead closes one settled elsewhere.
                   "project_done": "专项已做完，问题自动收起", "project_cancelled": "专项已结束，问题自动收起",
                   "project_merged": "专项已并进别的专项，问题自动收起",
-                  "lead_closed": "负责人收起了这组问题"}  # stale: closed by daily maintenance.
+                  "lead_closed": "负责人收起了这组问题",
+                  # A frozen topic's (app/binding.py put_away_frozen): nobody can answer it any more.
+                  "retired": "话题已停用，问题自动收起"}  # stale: closed by daily maintenance.
 
 
 def cancel_reason_text(record) -> str:

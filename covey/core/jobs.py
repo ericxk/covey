@@ -461,19 +461,34 @@ def slim_finished_job_record(state_dir: Path, key: str) -> bool:
         return True
 
 
-def repoint_job_checkpoint(state_dir: Path, key: str, checkpoint: Path) -> bool:
-    """Point the record of ``key`` at its checkpoint's new file (maintenance gzipped it), under its lock. Not an
-    update: updated_at stays as it was, since the 看板, 手上的事 and the web page read it as the job's last move (the
-    compression stamping it put 84 month-old topics back on the page, 2026-12-02 T1155); ``revision`` moves, for the
-    readers that key on it. Whether the record was rewritten (False: no record)."""
+def housekeep_job_record(state_dir: Path, key: str, *, when: Any = None, restore: bool = True,
+                         **fields: Any) -> dict[str, Any] | None:
+    """The one write of a job record that is no move of the job: maintenance, the Bridge's bookkeeping (a card's sequence)
+    and the closers that end what nobody acts on (a week-old wait, a frozen topic's). ``fields`` merged as
+    ``upsert_job_record`` merges them (the status guard of merge_job_record, ``revision`` +1 for the readers keyed on it)
+    under the record's lock, only while ``when(record)`` holds (None: always), but ``updated_at`` stays as it was: the 看板,
+    手上的事, the web page's 30-day window and its order read it as the job's last move, and maintenance stamping it put 84
+    month-old topics back on the page (2026-12-02 T1155). An archived record is put back first (core/job_archive.py
+    restore, a rename: its times kept) unless ``restore`` is False; a record is never made here and no topic revived.
+    The record written, None when there was none or ``when`` refused it (tests/test_business_times.py holds the
+    background to it)."""
     path = job_path(state_dir, key)
     with _lock_for_path(path):
-        current = read_job_record(path, archived=False)  # Not an archived one: maintenance compresses only those in jobs/.
-        if current is None:
-            return False
-        record = {**current, "checkpoint_path": str(checkpoint), "revision": int(current.get("revision") or 0) + 1}
+        current = _current(state_dir, key, path) if restore else read_job_record(path, archived=False)
+        if current is None or (when is not None and not when(current)):
+            return None
+        record = merge_job_record(current, {**fields, "key": key})
+        if "updated_at" in current:
+            record["updated_at"] = current["updated_at"]
         write_private_text(path, json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
-        return True
+        return record
+
+
+def repoint_job_checkpoint(state_dir: Path, key: str, checkpoint: Path) -> bool:
+    """Point the record of ``key`` at its checkpoint's new file (maintenance gzipped it): ``housekeep_job_record``, so its
+    updated_at stays (T1155). Not an archived one: maintenance compresses only those in jobs/. Whether the record was
+    rewritten (False: no record)."""
+    return housekeep_job_record(state_dir, key, restore=False, checkpoint_path=str(checkpoint)) is not None
 
 
 def update_job_record_if(state_dir: Path, key: str, check: Any, **fields: Any) -> dict[str, Any] | None:

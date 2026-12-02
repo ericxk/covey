@@ -16,7 +16,7 @@ from covey.cards.switch_form import UNCHANGED
 from covey.cards.topic_actions import SWITCH_OPEN
 from covey.core import projects
 from covey.core.checkpoint import release_user_wait
-from covey.core.jobs import upsert_job_record
+from covey.core.jobs import housekeep_job_record, upsert_job_record
 from covey.core.statuses import RUNNING
 from covey.core.state import read_json, write_json
 from covey.core.session_state import capture_session_state, compare_and_set_session
@@ -201,7 +201,7 @@ OPEN_FOR_THE_OWNER = frozenset({"pending", "set_aside"})
 
 
 def retire_open_questions(topics, old_app, ctx, chat, *, reason="switched", message="话题已更换配置，由新模型接着处理",
-                          job_status="continued", by="", tokens=None, note=""):
+                          job_status="continued", by="", tokens=None, note="", housekeeping=False):
     """Questions of the old binding (or of a turn ↩️ 回退 dropped, ``reason`` "rewound"; of an ended project's lead,
     app/project/project_end.py) are void: cancel them (OPEN_FOR_THE_OWNER) and end the jobs waiting on them (``job_status``:
     "continued", the turn goes on elsewhere; "cancelled" when it is stopped, as a project's lead does for the owner). ``by``:
@@ -209,7 +209,8 @@ def retire_open_questions(topics, old_app, ctx, chat, *, reason="switched", mess
     the owner's own stop, 停住了 for any other. ``tokens``: only those questions (a lead's project_ask_close), and only the
     jobs that wait on no other question then; ``note``: a line kept as the record's ``cancel_note`` (its card says it after
     the reason). Each record moves and its card is redrawn under the card's lock (app/questions/question_display.py
-    question_card_lock), as an answer's and the stale closer's are; ``old_app`` None: the records alone. The question
+    question_card_lock), as an answer's and the stale closer's are; ``old_app`` None: the records alone. ``housekeeping``:
+    nobody acted (``put_away_frozen``), so the jobs keep their updated_at (core/jobs.py housekeep_job_record). The question
     records cancelled."""
     store = directory_store(ctx.state_dir / "questions")
     wanted = None if tokens is None else set(tokens)
@@ -238,10 +239,53 @@ def retire_open_questions(topics, old_app, ctx, chat, *, reason="switched", mess
         if wanted is not None and (record["key"] not in ended or record["key"] in still):
             continue
         stopper = {"cancel_requested_by": by} if by and job_status == "cancelled" else {}
-        upsert_job_record(ctx.state_dir, record["key"], status=job_status, status_message=message, **stopper)
+        if housekeeping:
+            housekeep_job_record(ctx.state_dir, record["key"], when=lambda current: current.get("status") == "waiting_user",
+                                 status=job_status, status_message=message, **stopper)
+        else:
+            upsert_job_record(ctx.state_dir, record["key"], status=job_status, status_message=message, **stopper)
         if record.get("checkpoint_path"):
             try:
                 release_user_wait(Path(record["checkpoint_path"]))
             except (OSError, ValueError):
                 pass
+    return retired
+
+
+FROZEN = "retired"  # The cancel_reason of a frozen topic's questions (cards/question_cards.py CANCEL_REASONS).
+FROZEN_NOTE = "话题已停用，问题自动收起"
+
+
+def put_away_frozen(state_dir, log=None) -> list:
+    """The questions still open for the owner (OPEN_FOR_THE_OWNER) in a frozen topic (core/topics.py retired_topic: core/migrate.py
+    froze it for a removed Harness or provider, or as a front-desk topic) cancelled with FROZEN and the turns waiting on them
+    cancelled, the records alone: the freeze writes only topic.json, and from then on a click, the web page and the butler all
+    refuse the topic, so its card stood in 等你 until the daily close of a week-old one. The 对账's sweep, beside
+    app/project/project_end.py ``sweep`` (app/panels/owner_ledger.py Reconcile.tick); index queries until one is found. The
+    questions put away; never raises."""
+    from types import SimpleNamespace
+
+    from covey.core.topics import retired_topic
+
+    state, say = Path(state_dir), log or (lambda line: None)
+    store = directory_store(state / "questions")
+    seen, retired = set(), []
+    for status in sorted(OPEN_FOR_THE_OWNER):
+        for _, row in store.query(status=status):
+            topic, chat = str(row.get("topic_id") or ""), str(row.get("chat_id") or "")
+            if not topic or not chat or (topic, chat) in seen:
+                continue
+            seen.add((topic, chat))
+            try:
+                if not retired_topic(state, topic):
+                    continue
+                ctx = SimpleNamespace(state_dir=state, topic_id=topic)
+                done = retire_open_questions(None, None, ctx, chat, reason=FROZEN, job_status="cancelled", message=FROZEN_NOTE,
+                                             housekeeping=True)
+            except Exception as exc:  # noqa: BLE001 - one topic never stops the others; the next 对账 tries again
+                say(f"frozen topic questions not put away topic={topic[:12]}: {type(exc).__name__}")
+                continue
+            if done:
+                say(f"frozen topic put away questions={len(done)} topic={topic[:12]}")
+            retired.extend(done)
     return retired

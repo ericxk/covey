@@ -179,9 +179,12 @@ class Reconcile:
 
         state, now = Path(ctx.state_dir), time.time() if now is None else now
         owner = self.runtime.access.owner_chat()
-        # What an ended project's lead still asks is owed to nobody: put away before the ledger is counted.
+        # What an ended project's lead still asks, and what a frozen topic asks, is owed to nobody: put away before the ledger
+        # is counted.
+        from covey.app import binding
         from covey.app.project import project_end
         project_end.sweep(state, getattr(self.env, "topics", None), self.runtime.log)
+        binding.put_away_frozen(state, self.runtime.log)
         for chat in self.chats():
             looked = PinnedTopics(None, None)
             looked.look(state, chat, now)

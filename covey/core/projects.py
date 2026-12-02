@@ -199,11 +199,15 @@ def create(state_dir, record) -> tuple:
         return record, True
 
 
-def update(state_dir, project_id, change) -> dict:
+def update(state_dir, project_id, change, *, stamp=True) -> dict:
     """Read the record, let ``change(record)`` edit it in place (no I/O in it: the lock is held), write it, return it.
     KeyError for a record that does not exist. A change of ``state`` must be one ``PROJECT_TRANSITIONS`` allows (ValueError,
-    nothing written); ``updated_at`` is set on every write; nothing is written when ``change`` changed nothing. Unreadable
-    (a KeyError too, nothing written) for a record that is there and cannot be read now."""
+    nothing written); ``updated_at`` is set on every write, save with ``stamp`` False: the Bridge's bookkeeping (the card's
+    sequence and digest, ``update_card``; a marker of the lead's loop; a migration), no move of the project. The web page's
+    「HH:MM 停住」 and order, 等主人的账, 手上的事 and the digests read ``updated_at`` as the project's last move: the card
+    redrawn each minute for its 用时 stamped every project on or paused with the minute (T1205). Nothing is written when
+    ``change`` changed nothing. Unreadable (a KeyError too, nothing written) for a record that is there and cannot be read
+    now."""
     path = record_path(state_dir, project_id)
     with _lock(path):
         record = _for_write(path)
@@ -218,7 +222,8 @@ def update(state_dir, project_id, change) -> dict:
             transition(record, after)
         if record == before:
             return record
-        record["updated_at"] = time.time()
+        if stamp:
+            record["updated_at"] = time.time()
         write_json(path, record, ensure_ascii=False, indent=2)
         return record
 
@@ -311,7 +316,7 @@ def card_message(record) -> str:
 
 def update_card(state_dir, project_id, **fields) -> dict:
     """``update`` of the record's ``card`` alone: ``fields`` merged into it (``card_id``, ``message_id``, ``sequence``, and
-    what app/project/project_cards.py keeps there), a field given as None removed."""
+    what app/project/project_cards.py keeps there), a field given as None removed. Bookkeeping: ``updated_at`` stays."""
     def change(record):
         card = record.get("card") if isinstance(record.get("card"), dict) else {}
         card = {**{"card_id": "", "message_id": "", "sequence": 0}, **card}
@@ -321,7 +326,7 @@ def update_card(state_dir, project_id, **fields) -> dict:
             else:
                 card[key] = value
         record["card"] = card
-    return update(state_dir, project_id, change)
+    return update(state_dir, project_id, change, stamp=False)
 
 
 def cells(state_dir, chat_id) -> dict:

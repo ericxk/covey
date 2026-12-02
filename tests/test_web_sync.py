@@ -1117,6 +1117,47 @@ class InboxTest(WebCase):
         self.assertEqual(job["status"], "cancelled")
         self.assertEqual(self.app.stopped, [])
 
+    def wakes(self, key):
+        """A failed turn of TOPIC whose automatic retry waits, and a 到点回来看 of TOPIC. The retry's card is not this case's."""
+        from covey.app.turns import auto_retry
+        from covey.core import revisits as revisit_records
+
+        self.app.runtime = mock.Mock()
+        for patcher in (mock.patch.object(auto_retry, "show"), mock.patch.dict(os.environ, {revisit_records.SWITCH: "1"})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        write_job(self.state, key, topic_id=TOPIC, chat_id=CHAT, job_id=40, status="failed", backend="claude",
+                  message_id="om_" + key, auto_retry_state="pending", auto_retry_kind="rate_limited", auto_retry_at=T0 + 600)
+        revisit_records.change(self.state, TOPIC, lambda record: revisit_records.armed(
+            TOPIC, CHAT, {"minutes": 30, "look": "看看"}, by="k", round_=1, now=T0))
+
+    def taken_back(self, key):
+        from covey.core import revisits as revisit_records
+
+        self.assertEqual(self.web.acks[-1]["state"], "done", self.web.acks)
+        self.assertIn("排着的自动重试和到点回来看已撤掉", self.web.acks[-1]["message"])
+        self.assertEqual(read_object(job_file(self.state, key))["auto_retry_state"], "cancelled")
+        self.assertEqual(revisit_records.read(self.state, TOPIC), {})
+
+    def test_stop_takes_back_what_would_wake_the_topic_later(self):
+        """The page's 停止 is the owner's own stop, as his word to the butler and the lead's project_topic_stop are (T990): an
+        automatic retry waiting and a 到点回来看 go with it, or the topic he stopped ran again when they came."""
+        self.topic(status="waiting_user")
+        self.question()
+        self.wakes("retry-1")
+        self.web.op("stop", 1, "op-wake-1", TOPIC)
+        self.sync.inbox_once()
+        self.assertIn("等你回答的题已收掉", self.web.acks[-1]["message"])
+        self.taken_back("retry-1")
+
+    def test_stop_of_a_topic_with_only_a_wake_up_left_takes_it_back(self):
+        self.topic(status="done")
+        self.wakes("retry-2")
+        self.web.op("stop", 1, "op-wake-2", TOPIC)
+        self.sync.inbox_once()
+        self.taken_back("retry-2")
+
     def test_stop_closes_a_launch_card_not_started(self):
         """A topic whose only task waits for 开始 on its launch card (T561, 2026-11-19): the page's 停止 closes the card, the
         task is cancelled as never started, and the topic waits no more."""
@@ -2271,6 +2312,40 @@ class LeadTest(WebCase):
         self.sync.inbox_once()
         self.assertEqual([json.loads(event["content"])["text"] for event in self.heard], ["管家看下", "管家你来"])
         self.assertEqual(len(self.app.queued), 1)
+
+    def test_words_on_an_ended_projects_page_reach_its_lead_or_fail_never_the_butler(self):
+        """The project page's 对话 sends {room: true, to: [lead]} (T1122). Whatever the topic_key the page computed and whatever row
+        it quotes, a finished project's lead takes the words and the project opens again; a cancelled one's (不要专项, a downgrade, a
+        merge) is failed, as is a lead that cannot be read. The butler hears none of it. A quote of a plain row once kept the page's
+        topic_key, so with the butler's the words went to him (core/collab.py route: one picked is rule 5, before the quote's)."""
+        self.conversation()
+        self.butler_topic()
+        self.hearing()
+        self.env.topics.apps = {"claude": self.app}
+        projects.update(self.state, PID, lambda record: record.update(state="done", state_reason="做完了"))
+        quote = {"topic_key": LEAD, "seq": 2, "text": "好，我先拆一下"}
+        self.web.op("say", 1, "op-e1", BUTLER, text="都上线了么", room=True, to=[LEAD])
+        self.web.op("say", 2, "op-e2", BUTLER, text="这句再看看", room=True, to=[LEAD], quote=quote)
+        self.web.op("say", 3, "op-e3", LEAD, text="再看一眼", room=True, to=[LEAD], quote=quote)
+        self.sync.inbox_once()
+        self.assertEqual(self.heard, [])
+        self.assertEqual(sorted((topic, message) for topic, message, _ in self.app.queued),
+                         [(LEAD, "web-op-e1"), (LEAD, "web-op-e2"), (LEAD, "web-op-e3")])
+        self.assertEqual(self.reload()["state"], projects.ACTIVE)
+        seq, queued = 4, len(self.app.queued)
+        for reason in ("", projects.DOWNGRADED, projects.MERGED):
+            projects.update(self.state, PID, lambda record, why=reason: record.update(state="cancelled", state_reason=why))
+            for topic in (BUTLER, LEAD):
+                self.web.op("say", seq, f"op-x{seq}", topic, text="还在吗", room=True, to=[LEAD], quote=quote)
+                seq += 1
+            self.sync.inbox_once()
+            self.assertEqual([row["state"] for row in self.web.acks[-2:]], ["failed", "failed"], reason)
+            write_json(projects.record_path(self.state, PID), {**self.reload(), "state": projects.ACTIVE, "state_reason": ""})
+        self.assertEqual((self.heard, len(self.app.queued)), ([], queued))
+        self.env.topics.apps = {}  # The lead's Harness is not here: failed, not the butler's.
+        self.web.op("say", seq, "op-gone", BUTLER, text="在吗", room=True, to=[LEAD])
+        self.sync.inbox_once()
+        self.assertEqual((self.web.acks[-1]["state"], self.heard), ("failed", []))
 
     def test_say_to_a_running_lead_is_a_supplement(self):
         self.env.topics.apps = {"claude": self.app}

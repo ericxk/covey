@@ -44,7 +44,7 @@ from covey.core.state import read_object, write_private_text
 from covey.core.web_sync import is_web_message
 from covey.core.history_storage import append_history
 from covey.core.store import directory_store, transition_question, update_question
-from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS, QUESTION_TRANSITIONS, TERMINAL
+from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS, QUESTION_TRANSITIONS, TERMINAL, merge_job_record
 from covey.app.turns.detached import live_keys
 from covey.app.runner_ipc import forward_answer
 
@@ -726,6 +726,17 @@ def _in_scope(jobs, record):
                 None)
 
 
+def _settle_once(state_dir, job, **fields):
+    """``fields`` written to ``job``'s record by a restart's repair (``recover_question_delivery``) unless the record already
+    says what they would leave there (merge_job_record: a status its state machine refuses stays): the same repair at each
+    start wrote the same record again and stamped its updated_at, so every deploy put its month-old topic back on the web
+    page and kept it from the stale closer and the archive (T1205). The record as it stands after."""
+    merged = merge_job_record(job, fields)
+    if all(merged.get(name) == job.get(name) for name in fields):
+        return job
+    return upsert_job_record(state_dir, job["key"], **fields)
+
+
 def recover_question_delivery(ctx, harness_questions, log):
     """Startup, before any job runs: settle the question records a restart left half-done
     (every Harness's: their records share the state directory), then let each Harness's
@@ -743,7 +754,7 @@ def recover_question_delivery(ctx, harness_questions, log):
         if (job.get("checkpoint_question_deferred") and job.get("checkpoint_question_registration_pending")
                 and not job.get("checkpoint_question_stopped")
                 and job.get("status") not in {"continued", "cancelled", "done"}):
-            upsert_job_record(ctx.state_dir, job["key"], status="failed", question_delivery_ok=False,
+            _settle_once(ctx.state_dir, job, status="failed", question_delivery_ok=False,
                 checkpoint_question_error=job.get("checkpoint_question_error") or "问题登记尚未完成",
                 status_message=f"问题登记尚未完成；{retry_hint()} 先重投完整结果，再恢复问题控件")
     for path, record in directory_store(ctx.state_dir / "questions").query():
@@ -753,7 +764,7 @@ def recover_question_delivery(ctx, harness_questions, log):
             original = _in_scope(by_key(record.get("job_key")), record)
             if original and original.get("execution_status") == "waiting_user":
                 # Restart does not publish a form or assume an interrupted send succeeded.
-                upsert_job_record(ctx.state_dir, original["key"], status="failed", question_delivery_ok=False,
+                _settle_once(ctx.state_dir, original, status="failed", question_delivery_ok=False,
                     status_message=AUDIT_REFUSED_NOTE if original.get("delivery_error") == "audit_rejected"
                     else f"完整结果或问题控件尚未送达；{retry_hint()} 可重新投递")
         continuation = _in_scope(by_message('answer-' + record['token']), record) if jobs else None

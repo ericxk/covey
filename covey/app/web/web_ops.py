@@ -13,9 +13,10 @@ KINDS) as the owner's own and says (state, message) for the ack.
   message: nothing quotes it, replies in its thread or reacts on it (core/topics.py context_for_topic gives the turn no reply target,
   core/placement.py quiet and ``marked``); the butler's words are new top-level messages.
   To a project's lead (core/projects.py lead_record; COVEY_PROJECTS=1) the words are the owner's quoted reply to the project card: the lead's
-  topic is spoken to as any (a running turn takes them as a supplement), the project's own word wake-ups aside; a project that is over, or
-  a lead that cannot be read, is ``failed``. In the room, one picked alone with no integrator or quote is whom the words go to, whatever
-  the topic_key (``aimed``).
+  topic is spoken to as any (a running turn takes them as a supplement), the project's own word wake-ups aside; a finished project opens
+  again with his words (project_loop.owner_spoke), a cancelled one (不要专项, a downgrade, a merge) or a lead that cannot be read is
+  ``failed``; never the butler's. In the room, one picked alone with no integrator or quote of a collaboration is whom the words go to,
+  whatever the topic_key (``aimed``, core/collab.py route rule 5: a plain quote does not move them).
 - ``forget``: one entry of a project's memory is voided as 删 on the project card does it (core/project_memory.py delete); ``done`` says 已作废 with
   the start of its text, an entry that is not there is ``failed``.
 - ``seen``: the topic's latest result is marked as seen, as the owner's read receipt in Feishu does (core/topic_seen.py record_reads), so
@@ -34,7 +35,8 @@ KINDS) as the owner's own and says (state, message) for the ack.
 - ``stop``: the topic's task stops as a click on its card's 停止 does: forwarded to its task runner when it has one (app/runner_ipc.py), else
   stopped here (app/clicks/task_controls.py cancel_reply_job_from_card), as app/butler/butler_tracks.py Tracks.stop does. A question the topic waits on is
   closed too, as a project's lead stops a member topic (app/binding.py retire_open_questions: cancelled with the reason ``web_stop``, the
-  turn waiting on it cancelled); a topic with neither is ``failed``.
+  turn waiting on it cancelled), and what would wake it later is taken back (app/project/project_tools.py put_off: its automatic retries
+  waiting, its 到点回来看), as the butler's topic_stop does; a topic with none of these is ``failed``.
 - ``reopen``: a project that is folded away or paused opens again by the path the owner's own turn takes (app/project/project_loop.py reopen).
 - ``settings``: one change on the page's 设置 (app/web/web_settings.py ``change``: a row of 新话题 or 管家, 记住的工作区's 移除, a workspace's
   用途, a group's 停用 / 启用) through the 设置 card's own code, the owner only (app/access.py ``is_owner``); ``done`` says the
@@ -326,11 +328,13 @@ class Ops:
 
     def aimed(self, topic, payload) -> str:
         """The topic a say that is no collaboration goes to: ``topic``, the page's topic_key, save in the room with one picked alone (no
-        integrator, no quote): the page's ``route`` sends that to the one picked (the butler's desk when it is the butler), so a topic_key
-        that is someone else is the page's slip, and the one the owner picked is whom he spoke to (T1122: words to a lead went to the butler)."""
+        integrator, no quote of a collaboration): the page's ``route`` sends that to the one picked (the butler's desk when it is the butler), so a topic_key
+        that is someone else is the page's slip, and the one the owner picked is whom he spoke to (T1122: words to a lead went to the butler).
+        A quote of a plain row does not change it (core/collab.py route: one picked is rule 5, before the quote's rule 4); a quote of a
+        collaboration goes to ``say_collab`` before this."""
         picked = self.picked(payload)
         if (payload.get("room") is not True or len(picked) != 1 or picked[0] == topic or payload.get("integrator")
-                or isinstance(payload.get("quote"), dict)):
+                or self.quoted_collab(payload)):
             return topic
         self.runtime.log(f"web say goes to the one picked, not topic_key={topic[:12]}: to={picked[0][:12]}")
         return picked[0]
@@ -726,6 +730,9 @@ class Ops:
         from covey.app.launch.launch import close_open_launches
         starts = bool(board_read.launch_card(state, topic, chat))
         if job is None and not waiting and not starts:
+            # Only an automatic retry or a 到点回来看 left: the stop takes them back, as the butler's and the lead's do.
+            if project_tools.put_off(self.env, app, ctx, chat):
+                return "排着的自动重试和到点回来看已撤掉"
             raise ValueError("这个话题现在没有在做、排队或等你回答的任务")
         said = []
         if job is not None:
@@ -752,6 +759,10 @@ class Ops:
             said.append("等你回答的题已收掉")
         if starts and close_open_launches(ctx, chat, getattr(self.env, "messenger", None), WEB_STOP_NOTE):
             said.append("没开工的启动卡已收掉")
+        # What would wake it later goes with the stop, as the butler's topic_stop and the lead's project_topic_stop take it
+        # (app/project/project_tools.py put_off, T990): with it left, the owner's stop on the page was undone by a retry.
+        if project_tools.put_off(self.env, app, ctx, chat):
+            said.append("排着的自动重试和到点回来看已撤掉")
         return "；".join(said)
 
     def stop_collab(self, state, chat, collab_id) -> str:

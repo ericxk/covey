@@ -16,7 +16,7 @@ from covey.app.launch.launch import close_launch_form
 from covey.app.questions.questions import question_card_lock
 from covey.app.topics import topic_target
 from covey.cards.elements import notice_card
-from covey.core.jobs import job_path, read_job_record, transition_job_record
+from covey.core.jobs import housekeep_job_record, job_path, read_job_record
 from covey.core.locks import resource_lock, topic_lock
 from covey.core.stale import STALE_QUESTION_STATES, STALE_NOTE, UNDELIVERED_LAUNCH_NOTE
 from covey.core.statuses import OPEN_FORMS, WORKTREE_STATUS
@@ -86,8 +86,10 @@ def _close_waiting_user(gateway, ctx, key):
     in its reply alone gets the note in its task card's status line."""
     if _running(gateway, ctx, key):
         return []
-    updated = transition_job_record(ctx.state_dir, key, {"waiting_user"}, status="cancelled",
-                                    status_message=STALE_NOTE, stale_closed_at=utc_now_iso())
+    # Housekeeping, no move of the job (core/jobs.py housekeep_job_record): its updated_at stays, so a week-old topic is not
+    # put at the top of the web page by the daily close; ``stale_closed_at`` says when.
+    updated = housekeep_job_record(ctx.state_dir, key, when=lambda current: current.get("status") == "waiting_user",
+                                   status="cancelled", status_message=STALE_NOTE, stale_closed_at=utc_now_iso())
     if updated is None:
         return []
     noted = directory_store(ctx.state_dir / "questions").query(
@@ -153,8 +155,8 @@ def _close_launch(gateway, ctx, topic_id, chat_id, keys, undelivered=frozenset()
             # Picked by the 1-day rule (stale_records), or marked by publish_launch_cards.
             note = UNDELIVERED_LAUNCH_NOTE if key in undelivered or (read_job_record(
                 job_path(ctx.state_dir, key)) or {}).get("launch_delivery_error") else STALE_NOTE
-            record = None if _running(gateway, ctx, key) else transition_job_record(
-                ctx.state_dir, key, {"waiting_workspace"}, status="cancelled",
+            record = None if _running(gateway, ctx, key) else housekeep_job_record(
+                ctx.state_dir, key, when=lambda current: current.get("status") == "waiting_workspace", status="cancelled",
                 status_message=note, stale_closed_at=utc_now_iso(), never_started=True)
             if record is not None:
                 gateway.runtime.log(f"stale job closed job=#{record.get('job_id')} was=waiting_workspace card=none")

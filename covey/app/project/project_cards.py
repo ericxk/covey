@@ -133,7 +133,7 @@ def update_ask(state_dir, project_id, **fields) -> dict:
             else:
                 card[key] = value
         ask["card"] = card
-    return projects.update(state_dir, project_id, change)
+    return projects.update(state_dir, project_id, change, stamp=False)  # Bookkeeping of the pause card: no move of the project.
 
 
 def ask_note(ask) -> str:

@@ -1334,7 +1334,7 @@ class ProjectLoop:
                 data[RETRY_HELD] = kept
             else:
                 data.pop(RETRY_HELD, None)
-        projects.update(state, pid, change)
+        projects.update(state, pid, change, stamp=False)  # The loop's bookkeeping: no move of the project.
         for item in mine:
             key = str(item.get("key") or "") if isinstance(item, dict) else ""
             job = settled.get(key) or {}
@@ -1372,7 +1372,7 @@ class ProjectLoop:
         """Drop the stall reminder's marker of a project that has nothing the lead could move any more."""
         if isinstance(record.get("stall"), dict):
             try:
-                projects.update(state, record["id"], lambda data: data.pop("stall", None))
+                projects.update(state, record["id"], lambda data: data.pop("stall", None), stamp=False)
             except (KeyError, ValueError):
                 pass
 
@@ -1391,12 +1391,12 @@ class ProjectLoop:
         marker = record.get("stall") if isinstance(record.get("stall"), dict) else {}
         if marker and activity > float(marker.get("activity") or 0):
             marker = {}  # Something moved since the reminder: a new idle begins.
-            projects.update(state, pid, lambda data: data.pop("stall", None))
+            projects.update(state, pid, lambda data: data.pop("stall", None), stamp=False)
         if not marker:
             if now - activity > projects.stall_seconds():
                 minutes = int((now - activity) // 60)
                 project_lead.add_receipt(state, pid, "stalled", f"专项还有要做的事，已经 {minutes} 分钟没有任务在跑，也没有新的回执。", at=now)
-                projects.update(state, pid, lambda data: data.__setitem__("stall", {"at": now, "activity": activity}))
+                projects.update(state, pid, lambda data: data.__setitem__("stall", {"at": now, "activity": activity}), stamp=False)
             return
         if now - float(marker.get("at") or now) > projects.stall_seconds():
             self.pause(record, "stalled", now, now - activity)
