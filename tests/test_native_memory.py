@@ -38,6 +38,13 @@ class ClaudeAutoMemoryTest(unittest.TestCase):
         kept = claude_argv.turn_env(make_context(Path("/x")), {"PATH": "/bin", claude_argv.NO_AUTO_MEMORY: "1"})
         self.assertEqual(kept[claude_argv.NO_AUTO_MEMORY], "1")  # The deployer's own value stays.
 
+    def test_no_turn_has_claude_codes_own_scheduled_tasks(self):
+        """T1167: a durable one is the working directory's, and the next Claude Code started there takes over its
+        scheduler once its maker is gone: another topic's turn would run it with its own tools."""
+        for options in ({}, {TOOL_LIMIT: READ}, {TOOL_LIMIT: LEAD}, {TOOL_LIMIT: CONSULT}, {TOOL_LIMIT: PROXY},
+                        {"mcp_config": {"mcpServers": {"bridge": {}}}}):
+            self.assertEqual(self.env(**options)[claude_argv.NO_CRON], "1", options)
+
 
 class CodexMemoriesTest(unittest.TestCase):
     def ctx(self, **options):
@@ -50,6 +57,13 @@ class CodexMemoriesTest(unittest.TestCase):
 
     def test_an_ordinary_turn_has_the_question_alone_as_before(self):
         self.assertEqual(appserver.server_flags(self.ctx()), ["-c", "features.default_mode_request_user_input=true"])
+
+    def test_a_gateway_models_server_neither_reads_nor_makes_memories(self):
+        """T1167: a server that makes memories goes through the other threads of its CODEX_HOME as it starts and sends
+        them to its own provider, a gateway for a gateway model's turn (codex-cli 0.172.0)."""
+        pairs = flag_pairs(appserver.server_flags(self.ctx(model_provider="llmbox")))
+        self.assertEqual(pairs, {"features.default_mode_request_user_input": "true", "features.memories": "false",
+                                 "memories.generate_memories": "false", "memories.use_memories": "false"})
 
     def test_a_proxy_turns_thread_is_marked_out_of_memories_without_waiting_for_the_answer(self):
         posted = []

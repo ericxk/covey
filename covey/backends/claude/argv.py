@@ -21,6 +21,13 @@ READ_TOOLS = ("Read", "Grep", "Glob")
 # ``bridge_workspace`` server's (core/device_tools.py). A CONSULT one gets no MCP server at all.
 DEVICE_TOOLS = (LEAD, READ)
 NO_AUTO_MEMORY = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"  # Claude Code's auto memory off for the one process (turn_env).
+# Claude Code's own scheduled tasks (CronCreate) off for every turn (turn_env): a durable one goes into the working
+# directory's .claude/scheduled_tasks.json under that directory's one scheduler lock, which the next Claude Code started in
+# the directory takes over once its holder is gone (2.1.331: "recovering stale scheduler lock"); a turn's process is gone
+# when the turn ends, and the topics, the butler and the leads share their directories: another turn would run a task one
+# made, with its own tools and limits (as agy took over the conversations of the turns beside it, T1167). Covey has its own
+# (到点回来看, 周期任务).
+NO_CRON = "CLAUDE_CODE_DISABLE_CRON"
 # The instruction files of a topic that keeps off this machine's files (``options[EXTERNAL]``) that its turn's
 # ``claudeMdExcludes`` leaves out (``md_excludes``): these in the home, the top-level ones in each directory above it. Never a
 # ``.claude/`` above the home: under the user's HOME that is ~/.claude/CLAUDE.md, the user's own (its
@@ -211,9 +218,9 @@ def turn_env(ctx, env):
     the repository's MEMORY.md is every topic's of that workspace, and what such a turn said must reach none of them, nor
     what they noted reach it (docs/proxy.md). Nor does a turn an extension's hook put behind a relay
     (backends/claude/upstream.py ``settings``), as before 敏感词脱敏 was taken out, when its relay and the term relay
-    shared the one setting."""
+    shared the one setting. Claude Code's own scheduled tasks are off for every turn (``NO_CRON``)."""
     child = {**subagents.turn_env(ctx, env), "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS": "1",
-             "CLAUDE_CODE_SDK_READS_SESSION_STATE": "1"}
+             "CLAUDE_CODE_SDK_READS_SESSION_STATE": "1", NO_CRON: "1"}
     if ctx.options.get("mcp_config") and ctx.options.get(TOOL_LIMIT) != CONSULT:
         child["ENABLE_TOOL_SEARCH"] = "false"
     if ctx.options.get(TOOL_LIMIT) == PROXY or upstream.settings(ctx):

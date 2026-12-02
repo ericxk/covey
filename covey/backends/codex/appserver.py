@@ -283,12 +283,16 @@ def server_flags(ctx) -> list:
     """The app server's -c switches after its thread limit: request_user_input on, as before; a CONSULT turn's
     (backends/codex/consult.py FLAGS) instead: apps, plugins, memories, hooks and the question off; a READ or LEAD
     turn's (READING_FLAGS): apps, plugins, memories and hooks off, the question on; a 代答 turn's (``PROXY_FLAGS``): the
-    question on and Codex's memories neither read into the turn nor made by this server. A turn of a topic that keeps off
+    question on and Codex's memories neither read into the turn nor made by this server; a gateway model's turn
+    (``options["model_provider"]``, backends/codex/gateway.py) the same as to memories: a server that makes them goes, as it
+    starts, through the other threads of its CODEX_HOME, the official account's too, and sends them to its own provider,
+    the gateway (codex-cli 0.172.0, measured against a local fake gateway, T1167), and those it read would go there in the
+    turn's own requests. A turn of a topic that keeps off
     this machine's files (``options[EXTERNAL]``) reads no project doc (``NO_PROJECT_DOC``): not the home's AGENTS.md, nor
     one above it; the user's own in CODEX_HOME is still read."""
     limit = ctx.options.get(TOOL_LIMIT)
     flags = (consult.FLAGS if limit == CONSULT else consult.READING_FLAGS if limit in (READ, LEAD)
-             else PROXY_FLAGS if limit == PROXY else (QUESTION_FLAG,))
+             else PROXY_FLAGS if limit == PROXY or ctx.options.get("model_provider") else (QUESTION_FLAG,))
     if ctx.options.get(EXTERNAL):
         flags = (*flags, NO_PROJECT_DOC)
     return [part for flag in flags for part in ("-c", flag)]
