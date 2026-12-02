@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from covey.core import avatars
 from covey.feishu import message_read
 from covey.feishu.mentions import quote_label_lines, with_mention_names
 from covey.feishu.message_parts import (collect_message_parts_named, content_field, resource_specs,
@@ -71,6 +72,15 @@ def _message_detail_error(detail: dict[str, Any]) -> str:
     if isinstance(error, dict):
         return str(error.get("message") or error.get("msg") or json.dumps(error, ensure_ascii=False))
     return str(error or detail.get("msg") or "unknown error")
+
+
+def speaker_picture(msg_type: str, media: IncomingMedia) -> bool:
+    """Whether ``media``, downloaded from a message of ``msg_type``, is the speaker's picture of a Covey card
+    (core/avatars.py is_avatar): Feishu hands it back with the card's other images, but it is the card's look, not
+    an image anyone sent, so it is not listed as one (a reply to a lead's card showed the lead's face as the owner's
+    image on the web page, 2026-12-02)."""
+    return (msg_type == "interactive" and media.kind == "image" and media.local_path is not None
+            and avatars.is_avatar(media.local_path))
 
 
 def _resource_line(prefix: str, kind: str, name: str, media: IncomingMedia, key: str) -> str:
@@ -190,7 +200,8 @@ def render_replied_message_context(
 
     for kind, key, name, downloaded in fetch_resources(specs, [parent_id], media_dir=media_dir, profile=profile,
                                                        downloader=downloader):
-        lines.append(_resource_line("被回复", kind, name, downloaded, key))
+        if not speaker_picture(msg_type, downloaded):
+            lines.append(_resource_line("被回复", kind, name, downloaded, key))
 
     return "\n".join(lines)
 
@@ -255,6 +266,8 @@ def _forward_resource_lines(
     for kind, key, name, downloaded in fetch_resources(specs, owners, media_dir=media_dir, profile=profile,
                                                        downloader=downloader, start=state["media_index"]):
         state["media_index"] += 1
+        if speaker_picture(item_type(item), downloaded):
+            continue
         state[("images" if kind == "image" else "files") if downloaded.local_path else "failed"] += 1
         lines.append(_resource_line("", kind, name, downloaded, key))
     return lines
