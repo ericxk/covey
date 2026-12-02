@@ -139,7 +139,7 @@ ALWAYS = (STRUCTURE,)  # Where this branch's changes cannot be told (no origin/m
 STRUCTURE_PATHS = re.compile(
     r"^bin/|(?:^|/)__init__\.py$|^covey/core/(?:paths|roster|harness|providers|gateways|butler_tool_specs|extensions)\.py$"
     r"|^covey/app/(?:\w+/)?(?:card_actions|app|unified|assist|track_judge|prompts|project_lead|project_loop|old_paths)\.py$"
-    r"|^scripts/(?:code_map|concepts)\.py$|^scripts/setup_harness_bridge\.sh$"
+    r"|^scripts/(?:code_map|concepts)\.py$"
     r"|^tests/golden/(?:concepts|midstates|state_writes)\.json$|^tests/(?:test_matrix|test_structure)\.py$"
     r"|^tests/support/source_cache\.py$")
 # Added or removed Python lines test_structure checks across the package: imports, settings and options read, the

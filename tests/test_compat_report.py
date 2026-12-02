@@ -102,27 +102,28 @@ class ReportTests(unittest.TestCase):
         code, rows = self.run_report()
         self.assertEqual(code, 0)
         self.assertEqual({name: row["verdict"] for name, row in rows.items()},
-                         {**{c.name: "可删" for c in compat.CHECKS + compat.NOTICES}, "lock-recheck": "已删",
-                          **dict.fromkeys(compat.STALE_CHECKS, "已删")})
+                         {**{c.name: "可删" for c in compat.CHECKS}, "lock-recheck": "已删",
+                          **dict.fromkeys(compat.STALE_CHECKS, "已删"), **dict.fromkeys(compat.CLEANUP_CHECKS, "已删")})
 
-    def test_the_deprecated_checks_are_marked_in_both_outputs_and_run_alone(self):
-        # 弃用预告 (CHANGELOG Deprecated): what the first release after RETIRES removes.
-        self.assertEqual(compat.RETIRES, "0.2.0")
-        self.assertLessEqual(set(compat.DEPRECATED), {c.name for c in compat.CHECKS + compat.NOTICES})
+    def test_what_a_deploy_says_is_marked_in_both_outputs_and_runs_alone(self):
+        # 弃用预告 (CHANGELOG Deprecated) announced what the first release after RETIRES removes; the batch CLEANUP took it
+        # out, and a deploy's pre-check keeps saying it to a deployment that still counts one.
+        self.assertEqual((compat.RETIRES, compat.DEPRECATED), ("0.2.0", ()))
+        self.assertEqual({check.name for check, batch in compat.REMOVED if batch == compat.CLEANUP}, set(compat.CLEANUP_CHECKS))
         self.write("../harnesses.json", {"claude": []})
         self.register(["/absolute/python3", "/absolute/bin/lark_bridge.py"])
         _, rows = self.run_report()
         self.assertEqual({name: row["deprecated"] for name, row in rows.items() if row["deprecated"]},
-                         dict.fromkeys(compat.DEPRECATED, "将删除（0.2.0 之后）"))
+                         dict.fromkeys(compat.CLEANUP_CHECKS, "已删（0.2.0 之后）"))
         _, rows = self.run_report("--deprecated")
-        self.assertEqual(list(rows), [c.name for c in compat.CHECKS + compat.NOTICES if c.name in compat.DEPRECATED])
+        self.assertEqual(list(rows), list(compat.CLEANUP_CHECKS))
         out = io.StringIO()
         with mock.patch.object(compat, "runner_alive", lambda run: False), redirect_stdout(out):
             compat.main(["--state", str(self.state), "--service-root", str(self.services), "--deprecated"])
         lines = out.getvalue().splitlines()
-        self.assertEqual(len(lines), len(compat.DEPRECATED))
-        self.assertTrue(all(line.endswith("\t将删除（0.2.0 之后）") for line in lines), lines)
-        self.assertIn("可删\tlocal-state\tcore/paths.py (43e99b4)\t0\t将删除（0.2.0 之后）", lines)
+        self.assertEqual(len(lines), len(compat.CLEANUP_CHECKS))
+        self.assertTrue(all(line.endswith("\t0.2.0 之后删\t已删（0.2.0 之后）") for line in lines), lines)
+        self.assertIn("已删\tlocal-state\tcore/paths.py (43e99b4)\t0\t0.2.0 之后删\t已删（0.2.0 之后）", lines)
 
     def test_the_deployment_s_old_names_are_counted_where_it_still_starts_them(self):
         _, rows = self.run_report()
@@ -137,7 +138,7 @@ class ReportTests(unittest.TestCase):
         boot.write_text(json.dumps({"command": ["/absolute/python3", "/absolute/release/bin/covey_service.py"]}))
         _, rows = self.run_report()
         self.assertEqual((rows["old-unit"]["verdict"], rows["old-unit"]["count"], rows["old-unit"]["detail"]),
-                         ("还要留", 1, str(unit)))
+                         ("已删但还有数据要它", 1, str(unit)))
         self.assertEqual((rows["old-bin-names"]["count"], rows["old-bin-names"]["detail"]),
                          (2, "服务命令行：lark_harness_bridge.py；crontab：bridge_service.py"))
         self.crontab = None
@@ -158,7 +159,7 @@ class ReportTests(unittest.TestCase):
         (mine / "node_modules" / "x.py").write_text("import harness_bridge\n")
         row = self.run_report()[1]["old-package-import"]
         self.assertEqual((row["verdict"], row["count"], row["detail"]),
-                         ("还要留", 2, f"{mine / 'hook.py'} {mine / 'test_hook.py'}"))
+                         ("已删但还有数据要它", 2, f"{mine / 'hook.py'} {mine / 'test_hook.py'}"))
 
     def test_an_enabled_extension_naming_a_retired_hook_is_counted(self):
         self.assertEqual(self.run_report()[1]["retired-hooks"]["verdict"], "不知道")  # No manifest: no release.
@@ -171,7 +172,7 @@ class ReportTests(unittest.TestCase):
         (folder / "manifest.py").write_text("HOOKS = {'dashboard_entry': 'covey_ext.entry', 'claude_turn': 'covey_ext.t'}\n")
         self.register(["/absolute/python3", "-B", str(release / "bin" / "covey_bridge.py")])
         row = self.run_report()[1]["retired-hooks"]
-        self.assertEqual((row["verdict"], row["count"], row["detail"]), ("还要留", 1, "covey_ext：dashboard_entry"))
+        self.assertEqual((row["verdict"], row["count"], row["detail"]), ("已删但还有数据要它", 1, "covey_ext：dashboard_entry"))
         (folder / "manifest.py").write_text("HOOKS = {'claude_turn': 'covey_ext.t'}\n")
         self.assertEqual(self.run_report()[1]["retired-hooks"]["count"], 0)
         (folder / "manifest.py").write_text("HOOKS = dict(claude_turn='covey_ext.t')\n")
@@ -187,7 +188,7 @@ class ReportTests(unittest.TestCase):
         config = self.write("../elsewhere/bridge.json", {"claude": ["--traex-site", "i18n-tt"]})
         _, rows = self.run_report("--harness-config", str(config))
         self.assertEqual((rows["removed-options"]["verdict"], rows["removed-options"]["count"]), ("还要留", 1))
-        self.assertEqual(rows["local-state"]["verdict"], "可删")
+        self.assertEqual(rows["local-state"]["verdict"], "已删")
 
     def test_codex_transport_is_counted_where_codex_options_are_parsed(self):
         # Codex is the default Harness: its options come from the service's command line, copied into each task
@@ -197,7 +198,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual((row["verdict"], row["count"]), ("不知道", None))
         self.register(["/absolute/python3", "/absolute/bin/lark_bridge.py"])
         row = self.run_report()[1]["codex-transport"]
-        self.assertEqual((row["verdict"], row["count"]), ("可删", 0))
+        self.assertEqual((row["verdict"], row["count"]), ("已删", 0))
         self.register(["/absolute/python3", "/absolute/bin/lark_bridge.py", "--codex-transport=app-server"])
         self.write("runs/old/handoff.json", {"argv": ["--codex-transport", "app-server", "--state-dir", "/absolute/state"]})
         self.write("runs/old/runner.json", {"release": "/absolute/releases/old"})
@@ -206,7 +207,7 @@ class ReportTests(unittest.TestCase):
         self.write("runs/ended/handoff.json", {"argv": ["--codex-transport", "app-server"]})
         self.alive = {"old", "new"}
         row = self.run_report()[1]["codex-transport"]
-        self.assertEqual((row["verdict"], row["count"], row["detail"]), ("还要留", 2, "服务命令行、任务进程 old"))
+        self.assertEqual((row["verdict"], row["count"], row["detail"]), ("已删但还有数据要它", 2, "服务命令行、任务进程 old"))
 
     def test_each_check_counts_the_records_that_need_it(self):
         self.write("topics/t1/topic.json", {"harness_id": "neeko"})
@@ -262,10 +263,10 @@ class ReportTests(unittest.TestCase):
         # Taken out for 已失效 (旧卡统一回已失效): no record needs them, the old ones are said in the detail.
         self.assertEqual((counts["retired-launch-form"], rows["retired-launch-form"]["detail"]),
                          (("已删", 0), "2 条旧启动卡，点了回已失效"))
-        self.assertEqual(counts["embedded-trace"], ("还要留", 1))
+        self.assertEqual(counts["embedded-trace"], ("已删但还有数据要它", 1))
         self.assertEqual(rows["embedded-trace"]["detail"], "最新一条 2026-10-19")
         self.assertEqual(counts["card-sequence-floor"], ("还要留", 1))
-        self.assertEqual(counts["local-state"], ("还要留", 1))
+        self.assertEqual(counts["local-state"], ("已删但还有数据要它", 1))
         self.assertEqual((counts["panel-lookup"], rows["panel-lookup"]["detail"]), (("已删", 0), "1 条旧代答设置卡，点了回已失效"))
         # d and e have no created_at: older.
         self.assertEqual((counts["trace-pages"], rows["trace-pages"]["detail"]),
@@ -277,8 +278,8 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(counts["removed-options"], ("还要留", 3))
         self.assertEqual(rows["removed-options"]["detail"], "harnesses.json 里 --claude-transport 1、--traex-* 2")
         self.assertEqual((counts["doubao-jobs"], rows["doubao-jobs"]["detail"]), (("已删", 0), "1 条豆包任务记录的任务卡，点了回已失效"))
-        self.assertEqual(counts["auto-retry-kind"], ("还要留", 1))
-        self.assertEqual(counts["fat-diff-index"], ("还要留", 1))
+        self.assertEqual(counts["auto-retry-kind"], ("已删但还有数据要它", 1))
+        self.assertEqual(counts["fat-diff-index"], ("已删但还有数据要它", 1))
         self.assertEqual((counts["switch-form-fields"], rows["switch-form-fields"]["detail"]),
                          (("已删", 0), "1 条旧换配置卡，点了回已失效"))
         self.assertEqual({row["removed"] for name, row in rows.items() if name in compat.STALE_CHECKS}, {compat.STALE})
@@ -303,15 +304,24 @@ class ReportTests(unittest.TestCase):
         self.write("runs/ended/runner.json", {"release": str(old)})
         self.alive = {"new"}
         row = self.run_report()[1]["steer-refused"]
-        self.assertEqual((row["verdict"], row["count"]), ("可删", 0))
+        self.assertEqual((row["verdict"], row["count"]), ("已删", 0))
         self.write("runs/old/runner.json", {"release": str(old)})
         self.alive = {"new", "old"}
         row = self.run_report()[1]["steer-refused"]
-        self.assertEqual((row["verdict"], row["count"], row["detail"]), ("还要留", 1, "任务进程 old"))
+        self.assertEqual((row["verdict"], row["count"], row["detail"]), ("已删但还有数据要它", 1, "任务进程 old"))
         self.write("runs/odd/runner.json", {"release": "/somewhere/a-worktree"})
         self.alive.add("odd")
         row = self.run_report()[1]["steer-refused"]
         self.assertEqual((row["verdict"], row["detail"]), ("不知道", "不知道这些任务进程的 release：odd"))
+        # A release with the code of the batch that took it out: the mark is gone and git does not place the old commit,
+        # yet it is no older one.
+        after = self.release("aaaaaaa8-bbbbbbb8", {"app/runner_ipc.py": "def steer(): pass\n",
+                                                   "core/memstore.py": "def import_legacy(state_dir): pass\n"})
+        for name in ("new", "old", "odd"):
+            (self.state / "runs" / name / "runner.json").write_text(json.dumps({"release": str(after)}))
+        rows = self.run_report()[1]
+        self.assertEqual({name: (rows[name]["verdict"], rows[name]["count"]) for name in ("steer-refused", "policy-event-runners")},
+                         {"steer-refused": ("已删", 0), "policy-event-runners": ("已删", 0)})
         facts = compat.Facts(self.state, REPO, service_root=self.services)
         self.assertIsNone(facts.contains("", "b20cfed", ("app/runner_ipc.py",)))  # None named: not the code where it runs.
 
@@ -371,7 +381,7 @@ class ReportTests(unittest.TestCase):
         self.register(["/absolute/python3", "-B", str(release / "bin" / "covey_bridge.py")])
         _, rows = self.run_report()
         self.assertEqual((rows["retired-harness"]["count"], rows["retired-harness"]["detail"]), (2, "neeko 1、offharness 1"))
-        self.assertEqual((rows["removed-harness-runners"]["verdict"], rows["removed-harness-runners"]["count"]), ("可删", 0))
+        self.assertEqual((rows["removed-harness-runners"]["verdict"], rows["removed-harness-runners"]["count"]), ("已删", 0))
         # The data home's choices (bin/covey_plugins.py) over the release's list, as the Bridge reads them.
         data = self.state.parent
         (data / "extensions").mkdir()
@@ -385,14 +395,14 @@ class ReportTests(unittest.TestCase):
         _, rows = self.run_report()
         self.assertEqual(rows["retired-harness"]["detail"], "extharness 1、neeko 1、offharness 1；读不到扩展 covey_off 的 Harness")
 
-    def test_a_live_runner_of_a_removed_harness_keeps_its_adoption_skip(self):
+    def test_a_live_runner_of_a_removed_harness_fails_the_report(self):
         self.write("runs/gone/handoff.json", {"harness": "neeko"})
         self.write("runs/here/handoff.json", {"harness": "claude"})
         self.write("runs/ended/handoff.json", {"harness": "neeko"})
         self.register(["/absolute/python3", "/absolute/bin/lark_bridge.py"])
         self.alive = {"gone", "here"}
         row = self.run_report()[1]["removed-harness-runners"]
-        self.assertEqual((row["verdict"], row["count"], row["detail"]), ("还要留", 1, "gone"))
+        self.assertEqual((row["verdict"], row["count"], row["detail"]), ("已删但还有数据要它", 1, "gone"))
 
     def test_a_runner_of_a_release_from_before_a_records_shape_fails_the_report(self):
         # The removed stale-card branches (旧卡统一回已失效) rest on no live runner still drawing the old shape.

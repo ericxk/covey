@@ -124,11 +124,12 @@ class RemoteSteerTest(unittest.TestCase):
         self.answer(ok=False, error="任务正在等待回答问题，请先回答", refused=True)
         with self.assertRaisesRegex(SteerRefused, "等待回答"):
             control.steer("more", "e1")
-        self.answer(ok=False, error="RuntimeError")  # A runner from before "refused": a failure.
+        self.answer(ok=False, error="RuntimeError", refused=False)
         with self.assertRaises(SteerUncertain):
             control.steer("more", "e2")
-        self.answer(ok=False, error="当前不能补充")  # ... and its refusal message.
-        with self.assertRaises(SteerRefused):
+        # Without "refused" (runners from before it, gone since 0.2.0): may have reached the task, never sent again.
+        self.answer(ok=False, error="当前不能补充")
+        with self.assertRaises(SteerUncertain):
             control.steer("more", "e3")
         self.answer(ok=True, held=True)  # The runner keeps it until its task can take it.
         self.assertEqual(control.steer("more", "e4"), "held")

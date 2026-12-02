@@ -4,16 +4,16 @@
 
 ## 改名 Covey 后的兼容
 
-产品和包改名为 Covey，所有现有部署不改配置照常升级；下面这些旧名都还能用。旧包名、旧入口名、旧单元名和旧安装脚本在 `0.2.0` 之后的版本删除，见[弃用预告](#弃用预告)；`LARK_BRIDGE_<X>` 旧变量名一直读，不在其中。
+产品和包改名为 Covey。旧包名、旧入口名、旧单元名和旧安装脚本留了一个版本，`0.2.0` 之后删掉了，还在用的照[弃用预告](#弃用预告)换成新名；`LARK_BRIDGE_<X>` 旧变量名一直读，不在其中。
 
 | 旧 | 新 | 兼容做法 |
 | --- | --- | --- |
-| Python 包 `harness_bridge` | `covey` | 仓库根的 `harness_bridge.py`（单文件，不是包，`covey/__init__.py` 仍为空）装一个导入别名：`harness_bridge.X` 就是 `covey.X` 同一个模块对象，首次导入在 stderr 记一行弃用。给外部扩展用 |
+| Python 包 `harness_bridge` | `covey` | `0.2.0` 之后不再有导入别名（原来仓库根的 `harness_bridge.py`）：外部扩展 `import covey` |
 | `LARK_BRIDGE_<X>` | `COVEY_<X>` | 两个名字都读，见下面[环境变量的旧名](#环境变量的旧名) |
-| `bin/lark_harness_bridge.py`、`lark_task_runner.py`、`bridge_service.py`、`bridge_service_install.py`、`bridge_doctor.py`、`bridge_memguard.py`、`bridge_pairing.py`、`bridge_main_mcp.py`、`covey_main_mcp.py`（原来的入口，也成了转发壳）、`bridge_app_setup.py`、`lark_bridge_paths.py`、`lark_bridge_maintenance.py`、`lark_bridge_workspaces.py`、`lark_app_console.py`、`lark_feishu_web.py`、`lark_install_browser.py`、`lark_workspace_reader.py`（扩展的入口见扩展 README，同样留了旧名转发壳） | `bin/covey_bridge.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_doctor.py`、`covey_memguard.py`、`covey_pairing.py`、`covey_butler_mcp.py`、`covey_app_setup.py`、`covey_paths.py`、`covey_maintenance.py`、`covey_workspaces.py`、`covey_app_console.py`、`covey_feishu_web.py`、`covey_install_browser.py`、`covey_workspace_reader.py`（`covey_install.py` 本来就是新名） | 旧名留作两行转发壳（`runpy.run_path` 新名），服务清单、开机钩子、crontab、systemd 单元、各部署的脚本里写死的旧路径继续有效；新注册（bootstrap、installer、`bridge_service_install` 写的单元和 crontab 行）用新名 |
-| `lark-bridge-manager.service` | `covey-manager.service` | 新装用新名；已装旧单元的机器继续用旧单元名（`unit_name()` 看 `~/.config/systemd/user/` 里有没有旧文件），不停不换；单元里的 `ExecStart` 下次装时改成新入口 |
+| `bin/lark_harness_bridge.py`、`lark_task_runner.py`、`bridge_service.py`、`bridge_service_install.py`、`bridge_doctor.py`、`bridge_memguard.py`、`bridge_pairing.py`、`bridge_main_mcp.py`、`covey_main_mcp.py`（原来的入口，也成了转发壳）、`bridge_app_setup.py`、`lark_bridge_paths.py`、`lark_bridge_maintenance.py`、`lark_bridge_workspaces.py`、`lark_app_console.py`、`lark_feishu_web.py`、`lark_install_browser.py`、`lark_workspace_reader.py`（扩展的入口见扩展 README，同样留了旧名转发壳） | `bin/covey_bridge.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_doctor.py`、`covey_memguard.py`、`covey_pairing.py`、`covey_butler_mcp.py`、`covey_app_setup.py`、`covey_paths.py`、`covey_maintenance.py`、`covey_workspaces.py`、`covey_app_console.py`、`covey_feishu_web.py`、`covey_install_browser.py`、`covey_workspace_reader.py`（`covey_install.py` 本来就是新名） | 旧名的转发壳 `0.2.0` 之后删掉了：服务清单、开机钩子、crontab、systemd 单元、各部署的脚本里写死的旧路径要换成新名（[弃用预告](#弃用预告)）；新注册（bootstrap、installer、`covey_service_install` 写的单元和 crontab 行）一直用新名 |
+| `lark-bridge-manager.service` | `covey-manager.service` | 新装、重装都用新名；`0.2.0` 之后安装器不再认旧单元名，已装旧单元的机器照[弃用预告](#弃用预告)换掉 |
 | 抽象套接字 `\0lark-bridge-…`、`~/.config/lark-bridge-service/`、`~/.local/libexec/lark-bridge/memguard.py`、crontab 标记 | 不变 | 新旧 Manager、看门狗要互相认得，数据和注册位置都不改名 |
-| `scripts/setup_harness_bridge.sh`、`scripts/bootstrap_harness_bridge.sh` | 不变 | `./install` 和 `deploy_bridge.sh` 都调 bootstrap；旧安装脚本 setup 仍可用，已弃用（文件头注明，运行时往 stderr 打一行提示改用 `./install`），`0.2.0` 之后删除 |
+| `scripts/setup_harness_bridge.sh`、`scripts/bootstrap_harness_bridge.sh` | 不变 | `./install` 和 `deploy_bridge.sh` 都调 bootstrap；旧安装脚本 setup 在 `0.2.0` 之后删掉了，用 `./install` |
 
 数据目录（`COVEY_DATA_HOME`/`LARK_BRIDGE_DATA_HOME` 指的目录、`harness-<APP_ID>` 状态目录、`releases/`、`bridge-services/`、`runs/<任务键>/` 里的文件名）一个都没改；状态目录里的 `main-thread.json`、`main-thread/` 也沿用旧名。`deploy_bridge.sh` 比的是清单里的命令参数，不比入口脚本的路径，所以现网清单写着旧入口时不会因为命令变了而拦。
 
@@ -31,7 +31,7 @@
 部署换的是 Bridge，已经在跑的任务进程用启动它的旧 release 跑完；回滚时反过来。所以新旧版本要互相认得：
 
 - **`runs/<任务键>/`**：Bridge 和任务进程之间的协议目录，新旧 release 双向兼容；文件名和读写规则在 `core/run_dir.py`，跨版本检查见[测试 · 任务进程协议与跨版本检查](testing.md#任务进程协议与跨版本检查)。
-- **`harnesses.json` 和旧命令行**：现网写着的选项都还能解析，删掉的功能留下它的选项名，值被忽略（如 `--claude-transport stream-json`，见[已下线的功能](legacy.md#已下线的功能)）。
+- **`harnesses.json` 和旧命令行**：现网写着的选项都还能解析，删掉的功能留下它的选项名，值被忽略（如 `--claude-transport stream-json`，见[已下线的功能](legacy.md#已下线的功能)）；`0.2.0` 之后删掉的 Codex 旧选项 `--codex-transport`、`--codex-magpie-url` 除外（[弃用预告](#弃用预告)）。
 - **旧记录**：Bridge 启动时和 `covey_maintenance.py --apply` 先跑一次旧记录迁移（`core/migrate.py`），做完记进状态目录的 `migrations.json`；读记录的代码因此不需要兼容分支。
 - **已发出的卡片**：旧卡上的按钮 kind 点了不崩溃、不悄悄开工，只回一句它已失效或挪到了哪里（见[使用参考 · 已下线的功能](reference.md#已下线的功能)）。
 - **轮次来源**：任务的 `turn_source` 只在有值时写；认识它的版本对不认识、不支持的来源一律不跑（记 `cancelled`），更早的版本不认识它、会照主人的消息跑。所以开过[多参与者协作](architecture.md#多参与者协作开发中默认关)的部署，回滚目标不得早于兼容基线，先照那里“开关、兼容与回退”的三步做。
@@ -66,26 +66,31 @@
 
 ## 弃用预告
 
-下面这些在 `0.2.0` 之后的版本删除（`CHANGELOG.md` 的「Deprecated 弃用」）。升级前的检查替你看这个部署还用不用：`scripts/upgrade.sh --dry-run`、`scripts/deploy_bridge.sh --check-only`（扩展的 `./install upgrade --check-only` 也走它）发现还在用时列在 `pre.deprecated_in_use` 里，写明哪一项、计数和在哪；只提示，不拦这次升级。自己查：
+**还在预告中的**（`CHANGELOG.md` 的「Deprecated 弃用」，再留一个版本，之后集中删除）：
 
-```bash
-python3 -B scripts/compat_report.py --state <状态目录> --deprecated   # 每行末尾标“将删除（0.2.0 之后）”，计数 0 就不受影响
-```
-
-| 要删的 | `compat_report` 的项 | 计数不是 0 时怎么办 |
+| 要删的 | `compat_report` 的项 | 怎么提前处理 |
 | --- | --- | --- |
-| 旧服务命令行的 `--codex-transport`、`--codex-magpie-url` | `codex-transport`、`codex-magpie-url` | 从服务命令行去掉这两个参数，按[部署 · 改设置后重新注册](deploy.md#改设置后重新注册)重新注册；任务进程的计数等它们结束 |
-| `.local-state` 目录 | `local-state` | 把路径挪到数据根下，见下面[旧安装](#旧安装) |
-| 旧版本任务进程的协议分支 | `steer-refused`、`policy-event-runners`、`removed-harness-runners` | 等计到的任务进程结束（它们属于更早的 release） |
-| 旧格式的任务记录和改动索引 | `embedded-trace`、`auto-retry-kind`、`fat-diff-index` | Bridge 启动时的迁移、每天的维护和到点的自动重试会改写它们；停服务后跑一次 `bin/covey_maintenance.py --state-dir <状态目录> --apply` 立刻做 |
-| 扩展 manifest 里已下线的钩子名（`core/extensions.py` 的 `RETIRED_HOOKS`） | `retired-hooks` | 从那个扩展 manifest 的 `HOOKS` 里删掉它；删除后的版本加载这个扩展会报错 |
-| 改名前的 17 个入口名（上面改名表里的 `bin/` 旧名） | `old-bin-names` | 服务命令行、crontab、systemd 单元、launchd agent、开机配置 `boot.json` 里写着旧名的，改成新名：服务用 `./install` 或 `deploy_bridge.sh` 重新注册，开机托管用 `bin/covey_service_install.py` 重装，自己写的 crontab 行手工改 |
-| 旧包名 `harness_bridge`（仓库根的 `harness_bridge.py`） | `old-package-import` | 个人扩展里的 `import harness_bridge…`、`mock.patch("harness_bridge.…")` 改成 `covey` |
-| 旧单元名 `lark-bridge-manager.service`（`service/install.py` 的 `OLD_UNIT`） | `old-unit` | `bin/covey_service_install.py --uninstall` 卸掉旧单元，再装一次，就用新名 `covey-manager.service` |
-| 旧安装脚本 `scripts/setup_harness_bridge.sh` | 不计数 | 改用 `./install` |
-| 记忆为回滚到 `memory_v2` 之前版本做的同步和导出（`core/memstore.py` 的 `sync_legacy` 每次启动都跑的部分、`export_legacy`、`scripts/memory_migrate.py --export-legacy`） | 不计数 | 删除后，回滚目标不能早于 `memory_v2`：更早的版本看不到之后记的记忆。第一次从 `principles.json`、`knowledge/` 导入的一次性迁移保留，老版本直接升上来照样能迁 |
 | `app/` 拆成子包后旧导入路径 `covey.app.<模块>` 的过渡别名（`covey/app/old_paths.py`：旧路径就是搬过去的同一个模块对象，`import` 和 `mock.patch` 都照常生效；Bridge、任务进程和测试在加载扩展之前装好；和子包同名的 `app/proxy/proxy.py`、`app/nodes/nodes.py`、`app/questions/questions.py`、`app/launch/launch.py`、`app/butler/butler.py` 没有旧路径） | 不计数（每个旧路径第一次用时 stderr 记一行 `covey: covey.app.<模块> moved to …`） | 外部扩展改用新路径（`python3 -B scripts/move_modules.py rewrite --root <扩展检出>` 一次改完，见[搬模块进子包](testing.md#搬模块进子包)）；拆完后只留一个版本 |
 | 网页工作台和同步侧对旧数据约定的兼容分支 | 不计数 | 见下面 |
+
+**`0.2.0` 之后已经删掉的**（`CHANGELOG.md` 的「Removed 移除」）：这些在 `0.2.0` 里预告了一个版本后删掉。升级前的检查照样替你看这个部署还用不用：`scripts/upgrade.sh --dry-run`、`scripts/deploy_bridge.sh --check-only`（扩展的 `./install upgrade --check-only` 也走它）发现还在用时列在 `pre.deprecated_in_use` 里，写明哪一项、计数和在哪；只提示，不拦这次升级，但升级后那一项不再起作用，先照下表处理掉再升级。自己查：
+
+```bash
+python3 -B scripts/compat_report.py --state <状态目录> --deprecated   # 每行末尾标“已删（0.2.0 之后）”，计数 0 就不受影响
+```
+
+| 已删的 | `compat_report` 的项 | 计数不是 0 时怎么办 |
+| --- | --- | --- |
+| 旧服务命令行的 `--codex-transport`、`--codex-magpie-url` | `codex-transport`、`codex-magpie-url` | 带着它们服务起不来：从服务命令行去掉这两个参数，按[部署 · 改设置后重新注册](deploy.md#改设置后重新注册)重新注册；任务进程的计数等它们结束 |
+| `.local-state` 目录（代码目录下的 `.local-state/<组件名>`，工作区里的 `.local-state/outgoing_media`、`generated`） | `local-state` | 不再读：把里面的数据挪到数据根下，见下面[旧安装](#旧安装) |
+| 旧版本任务进程的协议分支 | `steer-refused`、`policy-event-runners`、`removed-harness-runners` | 等计到的任务进程结束（它们属于更早的 release） |
+| 旧格式的任务记录和改动索引 | `embedded-trace`、`auto-retry-kind`、`fat-diff-index` | 不影响启动：执行过程还内嵌在记录里、没写成 `traces/` 文件的旧任务，执行过程面板是空的；没有种类的自动重试按限流处理；重复存了 diff 正文的旧 `diff.json` 不再精简，到期照常删。要留旧任务的执行过程，先用 `0.2.0` 启动一次（它的迁移会写好文件）再升级 |
+| 扩展 manifest 里已下线的钩子名（`dashboard_entry`） | `retired-hooks` | 加载这个扩展报错：从那个扩展 manifest 的 `HOOKS` 里删掉它 |
+| 改名前的 17 个入口名（上面改名表里的 `bin/` 旧名） | `old-bin-names` | 服务命令行、crontab、systemd 单元、launchd agent、开机配置 `boot.json` 里写着旧名的，改成新名：服务用 `./install` 或 `deploy_bridge.sh` 重新注册，开机托管用 `bin/covey_service_install.py` 重装，自己写的 crontab 行手工改 |
+| 旧包名 `harness_bridge`（原来仓库根的 `harness_bridge.py`） | `old-package-import` | 个人扩展里的 `import harness_bridge…`、`mock.patch("harness_bridge.…")` 改成 `covey` |
+| 旧单元名 `lark-bridge-manager.service` | `old-unit` | `systemctl --user disable --now lark-bridge-manager.service`，删掉 `~/.config/systemd/user/lark-bridge-manager.service`，再用 `bin/covey_service_install.py` 装一次，就是新名 `covey-manager.service` |
+| 旧安装脚本 `scripts/setup_harness_bridge.sh` | 不计数 | 改用 `./install`；要手工控制每一步见[手工安装](manual-install.md) |
+| 记忆为回滚到 `memory_v2` 之前版本做的同步和导出（每次启动把旧版写的原则和知识条目再同步一遍、`scripts/memory_migrate.py --export-legacy`） | 不计数 | 回滚目标不能早于 `memory_v2`：更早的版本看不到之后记的记忆，它回滚期间写的全局原则和知识条目也不再补进来。第一次从 `principles.json`、`knowledge/` 导入的一次性迁移保留，老版本直接升上来照样能迁 |
 
 **网页数据约定的版本握手**：Bridge 推的 `settings` 条目带 `contract`（数据约定版本，`core/web_sync.py` 的 `CONTRACT_VERSION`）；网页的 `/sync/*` 响应带 `contract` 时，Bridge 第一次读到和版本变了时在 `bridge.log` 记一行 `web contract: page reports v<版本> (this Bridge v<版本>)`，不带时照旧（旧网页）。旧契约的兼容分支（`app/web_*.py`、`core/web_sync.py` 里注释写着 `retire when` 的）等在用的网页和 Covey 都报到新版本后，再预告一个版本集中删除。
 
@@ -93,9 +98,9 @@ python3 -B scripts/compat_report.py --state <状态目录> --deprecated   # 每�
 
 ## 旧安装
 
-- **`.local-state` 目录**：代码目录下已有 `.local-state/<组件名>` 时，按组件解析的默认路径继续用它，优先于 `COVEY_DATA_HOME`；显式 `--state-dir` 仍然最优先，bootstrap 不看它。解析到它时 stderr 记一行 `warning: legacy .local-state path resolved: …`。请把它移到数据根下，`0.2.0` 之后的版本不再读取（[弃用预告](#弃用预告)）。`python3 -B bin/covey_paths.py <组件名>` 只读显示解析结果，`--new` 忽略 `.local-state`。
+- **`.local-state` 目录**：`0.2.0` 之后不再读：代码目录下的 `.local-state/<组件名>`、工作区里的 `.local-state/outgoing_media` 和 `generated` 都不看，按组件解析的默认路径都在数据根下（显式 `--state-dir` 仍然最优先）。还在里面的数据先停服务挪到数据根下再升级。`python3 -B bin/covey_paths.py <组件名>` 只读显示解析结果。
 - **单后端机器人的旧状态目录**（`codex-lark-bridge/`、`claude-lark-bridge/` 等）留在原位，统一机器人不读也不删。要继续旧工作，在统一机器人里新开话题交接。
 - **同一应用升级为统一机器人**：先停掉旧服务，避免同一应用有两套消费者；再显式用原目录作 `--state-dir`。旧话题默认归属 Codex。换新应用时必须用新的状态目录和 owner。
 - **没有自动迁移**：任务、检查点和后端原生记录里有绝对路径。要搬状态目录时先停服务和任务，保留备份和旧路径，验证后再切换。
 - **旧 Skill**：`scripts/install_skills.sh` 发现仍装着旧名的 Skill（`lark-<名字>-bridge` 这类）或别的已停用 Skill 时给警告，不自动删除。
-- **旧安装脚本**：`scripts/setup_harness_bridge.sh` 仍可用，已弃用：运行时往 stderr 提示改用 `./install`，`0.2.0` 之后的版本删除（[弃用预告](#弃用预告)）。见[手工安装](manual-install.md)。
+- **旧安装脚本**：`scripts/setup_harness_bridge.sh` 在 `0.2.0` 之后删掉了，用 `./install`；要手工控制每一步见[手工安装](manual-install.md)。

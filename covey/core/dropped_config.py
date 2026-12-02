@@ -30,7 +30,9 @@ from pathlib import Path
 RETIRED_OPTIONS = {
     "--claude-profiles": ("claude", "Claude 网关档位：profile/<id>/<模型> 的模型和包装命令",
                           "本机 Claude Code 自己的登录照常可用；停在档位模型上的话题要换配置（可让管家批量换）"),
-    "--codex-magpie-url": ("codex", "Codex 的 Magpie 供应商", "改用 harnesses.json 的 gateways 配一个模型网关（docs/harnesses.md 模型网关）"),
+    "--codex-magpie-url": ("codex", "Codex 的 Magpie 供应商",
+                           "从服务启动命令删掉它（0.2.0 之后不再解析，带着它服务起不来）；要模型网关改用 harnesses.json 的 gateways"
+                           "（docs/harnesses.md 模型网关）"),
     "--traex-ppe-env": ("claude", "Claude Code 的 TRAE 供应商环境", "TRAE 已下线，删掉这个参数"),
     "--traex-site": ("claude", "Claude Code 的 TRAE 供应商站点", "TRAE 已下线，删掉这个参数"),
 }

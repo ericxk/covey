@@ -12,7 +12,6 @@
 | `install_console_browser.sh` | 装 Covey 自动补齐飞书应用要用的无头浏览器：数据根下的 Python 虚拟环境加 Playwright 和 Chromium，并真启动一次验证（[飞书应用](../docs/feishu-app.md)） |
 | `install_skills.sh` | 把 `skills/` 同步到 Codex 和 Claude Code 的 Skills 目录；`./install --skills` 也做这件事 |
 | `upgrade.sh` | 日常升级：把 `./install` 装的机器人换到上游的新提交，替 `deploy_bridge.sh` 做前后几步（[部署](../docs/deploy.md)） |
-| `setup_harness_bridge.sh` | **已弃用，用 `./install`。** 旧安装脚本，只在要手工控制每一步时用（[手工安装](../docs/manual-install.md)），运行时会在 stderr 提示 |
 
 ## 维护者用
 
@@ -38,7 +37,7 @@
 | `bridge_timing.py` | 从 Bridge 的毫秒计时日志看各条流程的时间花在哪 |
 | `question_stats.py` | 按时间窗统计问题卡、选推荐率和类别，比较改提问规则前后（[运维](../docs/operations.md#问题卡问得多不多)） |
 | `owner_metrics.py` | 按时间窗算一次收下率、改主意比例和主动问进度，比较话题优先前后（[运维](../docs/operations.md#主人那头的三个数)） |
-| `memory_migrate.py` | 记忆迁移：预演、立刻迁一次、各范围条数、回滚前把新写的导回旧格式（[运维](../docs/operations.md#记忆的存储与迁移)） |
+| `memory_migrate.py` | 记忆迁移：预演、立刻迁一次、各范围条数（[运维](../docs/operations.md#记忆的存储与迁移)） |
 | `track_route_eval.py` | 用带标注的语料评估消息路由的准确度 |
 | `assemble_release.py` | 把核心检出和若干扩展检出拼成一个 release 目录 |
 | `precompile_release.py` | 给 release 目录写好 `.pyc`，服务启动时不用再编译 |

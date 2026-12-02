@@ -339,7 +339,7 @@ Codex 话题还多一条路：把可写设备挂成 Codex 自己的执行环境�
 
 ### 常用参数
 
-Codex 的参数写在 bootstrap 命令上（`setup_harness_bridge.sh` 不接受），其余写进 `harnesses.json` 的 `args`。
+Codex 的参数写在 bootstrap 命令上，其余写进 `harnesses.json` 的 `args`。
 
 | Harness | 参数（默认值） |
 | --- | --- |
@@ -350,7 +350,7 @@ Codex 的参数写在 bootstrap 命令上（`setup_harness_bridge.sh` 不接受�
 | ACP | `--acp-timeout`（`0`）；`--model`（空：目录第一个模型）；`--reasoning-effort`（空，用不上）；`--no-skip-permissions`（agent 的权限请求默认全批准，加上只批准读取和搜索）。程序和参数不在这里，在 `acp_agents` 里 |
 
 - 超时单位是秒，`0` 或负数不限时长。根任务给出最终回复后还要等子任务、待处理消息和进程清理收尾，设了超时时不超过任务的截止时间（`core/completion.py` 的 `CompletionBudget`），不改变 Harness 自身的模型请求重试。预算参数不影响启动卡的预选。
-- 兼容的旧选项（现网 `harnesses.json` 仍能解析）：`--claude-transport stream-json`、`--codex-transport app-server`（只接受这一个值）；`--traex-ppe-env`、`--traex-site`（隐藏，值被忽略）。
+- 兼容的旧选项（现网 `harnesses.json` 仍能解析）：`--claude-transport stream-json`（只接受这一个值）；`--traex-ppe-env`、`--traex-site`（隐藏，值被忽略）。Codex 的 `--codex-transport`、`--codex-magpie-url` 在 `0.2.0` 之后删掉了，服务命令行还带着它们时起不来（[弃用预告](compat.md#弃用预告)）。
 - 扩展的 Harness 可以另有读环境变量的参数（见扩展的 README），命令行和 `--harness-config` 优先。以前给参数设默认值的变量不再读取（`core/ignored_env.py` 的 `IGNORED_ENV`，设了启动时各记一行），见[不再读取的变量](legacy.md#不再读取的变量)。
 
 ## 适配器结构

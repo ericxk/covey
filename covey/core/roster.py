@@ -2,7 +2,6 @@
 
 A new backend is added here first; the per-backend sets used for routing,
 reply validation and question proofs are derived from this table.
-scripts/setup_harness_bridge.sh probes the same CLIs (tests/test_structure.py checks it).
 """
 
 from __future__ import annotations

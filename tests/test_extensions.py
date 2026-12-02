@@ -221,7 +221,7 @@ class PluginsCommandTest(ExtensionCase):
         """A hook is imported only when the core first asks for it: without this a broken one passed the check before a
         deploy and failed the first turn that used it (T820 W3)."""
         make_package(self.root / "extensions", name="good_pkg", features=None,
-                     manifest="HOOKS = {'claude_turn': 'good_pkg.turn', 'dashboard_entry': 'good_pkg.gone'}\n")
+                     manifest="HOOKS = {'claude_turn': 'good_pkg.turn'}\n")
         (self.root / "extensions" / "good_pkg" / "turn.py").write_text("import json\n")
         make_package(self.root / "extensions", name="bad_hook_pkg", features=None,
                      manifest="HOOKS = {'claude_turn': 'bad_hook_pkg.turn', 'deploy_check': 'bad_hook_pkg.turn'}\n")
@@ -229,7 +229,7 @@ class PluginsCommandTest(ExtensionCase):
         make_package(self.root / "extensions", name="bad_features_pkg", manifest="", features="raise RuntimeError('boom')\n")
         result = self.checked("good_pkg", "bad_hook_pkg", "bad_features_pkg")
         self.assertFalse(result["ok"])
-        self.assertEqual(result["packages"], ["bad_hook_pkg", "bad_features_pkg"])  # good_pkg's retired hook is not asked.
+        self.assertEqual(result["packages"], ["bad_hook_pkg", "bad_features_pkg"])
         self.assertEqual(len(result["problems"]), 3, result)
         self.assertTrue(result["problems"][0].startswith("bad_hook_pkg: cannot import hook claude_turn (bad_hook_pkg.turn): "
                                                          "ImportError"), result)

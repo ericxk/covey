@@ -59,9 +59,6 @@ HOOK_NAMES = {
                 "run_id=...) -> (env, switch): the first process's environment, and switch(failure) -> (env, note) or "
                 "None, asked when a process failed as SWITCHED)",
 }
-# compat(0cfd231): hooks of features the core no longer has; a manifest that still names one loads, and the hook is
-# never asked for; retire when no enabled extension's manifest names one (compat_report: retired-hooks)
-RETIRED_HOOKS = {"dashboard_entry"}  # The web dashboard's fixed entry, with the dashboard taken out.
 SETTING_NAMES = {
     "web_tenant_domain": "feishu/web_client.py: the Feishu tenant's host name, for the web login",
     "contact_notes": "app/artifact_policy.py: a regex of the paths the 代答 contacts' notes are kept in",
@@ -256,7 +253,7 @@ def read(package: str) -> Extension:
         raise ExtensionError(package, "manifest IGNORED_ENV must map a variable to [Harness, option]")
     hooks = _mapping(package, getattr(manifest, "HOOKS", {}), "HOOKS")
     settings = _mapping(package, getattr(manifest, "SETTINGS", {}), "SETTINGS")
-    if set(hooks) - set(HOOK_NAMES) - RETIRED_HOOKS or not all(isinstance(v, str) for v in hooks.values()):
+    if set(hooks) - set(HOOK_NAMES) or not all(isinstance(v, str) for v in hooks.values()):
         raise ExtensionError(package, f"manifest HOOKS must map names of {sorted(HOOK_NAMES)} to module names")
     if any(name not in SETTING_NAMES and not name.startswith(package + ".") for name in settings) or not all(isinstance(v, str) for v in settings.values()):
         raise ExtensionError(package, f"manifest SETTINGS must map names of {sorted(SETTING_NAMES)} "
@@ -346,14 +343,12 @@ def import_hook(extension: Extension, name: str):
 
 
 def import_problems(extension: Extension) -> list[str]:
-    """What of ``extension`` does not import, one line each: every hook module its manifest names (a retired hook's left
-    out) and its ``features`` module when it has one. Only imported, nothing called: a hook is imported when the core
+    """What of ``extension`` does not import, one line each: every hook module its manifest names and its ``features``
+    module when it has one. Only imported, nothing called: a hook is imported when the core
     first asks for it, so without this a broken one passes a deploy's check and fails the first turn that uses it
     (service/plugins.py ``deploy_check``)."""
     problems = []
     for name in extension.hooks:
-        if name in RETIRED_HOOKS:
-            continue
         try:
             import_hook(extension, name)
         except ExtensionError as error:

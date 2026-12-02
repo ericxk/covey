@@ -7,10 +7,6 @@ it is one read of that file. Until then it runs again from the top: each file is
 replace) under the lock its writer holds, and only when it is still missing, so a run cut short resumes where
 it stopped. Nobody sees a change: the records keep what older releases read.
 
-- embedded-trace: a job record from before traces/ (ff57531) embeds its process snapshot (``trace_snapshot``;
-  ``tool_steps``, ``agents`` and ``child_steps`` were only ever written beside it). It goes to
-  traces/<key>.jsonl (trace_store.save_embedded) unless load_trace finds one there; load_trace then reads
-  only the file. No release since ff57531 writes ``trace_snapshot`` into a record.
 - desk-retire: a front-desk topic (前台话题: one the butler opened with main-thread.json's desk_topics on in
   an older release, registered by an empty file <state>/main-thread/desk/<topic_id>) is frozen: its topic.json gets
   ``retired: "desk"`` (core/topics.py retired_topic), every field it had kept, and nothing goes into it from then on
@@ -22,12 +18,12 @@ it stopped. Nobody sees a change: the records keep what older releases read.
   专项报告 counts a member's turns from then, as the 专项卡 does; without it the turns of members from before they came in
   were counted too.
 - memory_v2 (docs/operations.md 记忆的存储与迁移, ``RECURRING``): the global memory an older release keeps (principles.json,
-  knowledge/) taken into memory/global.json and 待审核 (core/memstore.py sync_legacy), and each changed project's lines given
-  their codes. A lead's line puts nothing in 待审核 any more: what an earlier run kept a rule stays one (负责人记的). The first run
-  copies those files to backups/memory-v2-<time>/ first. Not done once and for all: what an older release writes after a
-  rollback is taken at the next start, so each start compares a few stats (the global files, each project's memory.json)
-  with what the last run saw and runs again only when one changed. No topic directory is read: a topic's lines get their
-  codes the first time something reads them.
+  knowledge/) taken into memory/global.json and 待审核 once (core/memstore.py import_legacy, until ``imported``), and each
+  changed project's lines given their codes. A lead's line puts nothing in 待审核 any more: what an earlier run kept a rule
+  stays one (负责人记的). The first run copies those files to backups/memory-v2-<time>/ first. What a release from before
+  memory_v2 writes to principles.json or knowledge/ after a rollback is not taken again. Each start compares a few stats
+  (each project's memory.json) with what the last run saw and runs again only when one changed. No topic directory is
+  read: a topic's lines get their codes the first time something reads them.
 - retired-topics: a topic bound to a removed Harness (core/roster.py RETIRED) gets ``retired: "harness"`` in its topic.json, one
   on a removed provider's model (core/providers.py RETIRED_PREFIXES) ``retired: "provider"``, every field it had kept: frozen as
   a desk-retire one is (core/topics.py retired_topic), its messages and clicks told why (core/topics.py RETIRED_TEXTS). The same
@@ -48,8 +44,6 @@ run cut short are safe, and a step that raised is run again at the next start.
   (core/repomap.py migrate_v1). The old files stay; a workspace an older release adds after a rollback is not in the map
   (the settings page adds it).
 """
-# compat(ff57531): the one place that reads a job record's embedded process snapshot; retire when every job record
-# that embeds one has its traces/ file in every deployment (compat_report: embedded-trace)
 from __future__ import annotations
 
 import functools
@@ -58,13 +52,11 @@ import time
 from pathlib import Path
 
 from covey.core import memstore, projects
-from covey.core.jobs import find_job_record, read_job_record
+from covey.core.jobs import find_job_record
 from covey.core.locks import LOCK, resource_lock
 from covey.core.state import epoch_seconds, read_for_write, read_object, write_json
-from covey.core.trace_store import has_trace, save_embedded
 
 MIGRATIONS = "migrations.json"
-EMBEDDED_TRACE = "embedded-trace"
 DESK_RETIRE = "desk-retire"
 PROJECT_JOINED = "project-joined"
 HOME_V1 = "home_v1"
@@ -96,48 +88,12 @@ def _mark(state_dir: Path, name: str, value: dict) -> None:
         write_json(path, {**read_object(path), name: value}, ensure_ascii=False, indent=2, sort_keys=True)
 
 
-def _embedded(state_dir: Path):
-    """(key, snapshot) of each job record that embeds a process snapshot."""
-    folder = Path(state_dir) / "jobs"
-    for path in sorted(folder.glob("*.json")) if folder.is_dir() else ():
-        record = read_job_record(path) if not path.name.startswith(".") else None
-        snapshot = (record or {}).get("trace_snapshot")
-        if snapshot and isinstance(snapshot, dict) and record.get("key"):
-            yield str(record["key"]), snapshot
-
-
-def embedded_traces(state_dir: Path) -> tuple[int, list[str]]:
-    """Write each embedded process snapshot to its file: (files written, keys of the records it could not
-    write). A record it could not write shows an empty process panel until a later run writes it, so the
-    summary line names it; one that fails for any reason (a full disk, a snapshot of an odd shape) does not
-    stop the Bridge's start."""
-    written, failed = 0, []
-    for key, snapshot in _embedded(state_dir):
-        try:
-            written += save_embedded(Path(state_dir), key, snapshot)
-        except Exception:
-            failed.append(key)
-    return written, failed
-
-
 def pending(state_dir: Path) -> dict:
     """What the steps not marked done would still do (step -> records), reading only: maintenance --dry-run."""
     state_dir = Path(state_dir)
     finished = done(state_dir)
     return {name: still(state_dir) for name, (_, still) in STEPS.items()
             if name not in finished or (name in RECURRING and still(state_dir))}
-
-
-def _unwritten(state_dir: Path) -> int:
-    """The embedded snapshots without their traces/ file yet."""
-    return sum(1 for key, _ in _embedded(state_dir) if not _has_file(state_dir, key))
-
-
-def _has_file(state_dir: Path, key: str) -> bool:
-    try:
-        return has_trace(state_dir, key)
-    except OSError:
-        return False
 
 
 def _desk_topics(state_dir: Path):
@@ -310,7 +266,7 @@ def _retire(state_dir: Path, found: dict) -> tuple[int, list[str]]:
 
 
 # What maintenance --dry-run says a step not done yet would still do, by its count (``describe``).
-PENDING_WORDS = {EMBEDDED_TRACE: "内嵌执行过程待写成 traces/ 文件的记录 {} 条", DESK_RETIRE: "待冻结的前台话题 {} 个",
+PENDING_WORDS = {DESK_RETIRE: "待冻结的前台话题 {} 个",
                  PROJECT_JOINED: "成员缺加入时间的专项 {} 个", MEMORY_V2: "待导入或补短码的记忆 {} 处"}
 
 
@@ -405,13 +361,13 @@ def stamp_joined(state_dir: Path) -> tuple[int, list[str]]:
 
 
 def _memory_left(state_dir: Path) -> int:
-    """What memory_v2 would take: 1 for the global files an older release changed since the last run, one more for each
+    """What memory_v2 would take: 1 while the global files of an older release are not imported, one more for each
     project whose memory.json changed (a few stats, whatever the number of topics)."""
     seen = memstore.global_path(state_dir).is_file() and read_object(memstore.global_path(state_dir)).get("projects_seen")
     if not isinstance(seen, dict):
         return 1
     now = memstore.project_sources(state_dir)
-    return int(memstore.legacy_changed(state_dir)) + sum(1 for pid, sig in now.items() if seen.get(pid) != sig)
+    return int(not memstore.imported(state_dir)) + sum(1 for pid, sig in now.items() if seen.get(pid) != sig)
 
 
 MEMORY_FILES = ("principles.json", "knowledge", "memory-candidates.json", "memory-usage.json")
@@ -449,11 +405,12 @@ def memory_v2(state_dir: Path, *, now=None) -> tuple[int, list[str]]:
             _memory_backup(state_dir)
         except OSError:
             return 0, ["backup"]  # Nothing is migrated before the files are kept.
-    try:
-        found = memstore.sync_legacy(state_dir, now=stamp)
-        written += sum(found.values())
-    except Exception:  # noqa: BLE001 - tried again at the next start
-        failed.append("global")
+    if not memstore.imported(state_dir):
+        try:
+            found = memstore.import_legacy(state_dir, now=stamp)
+            written += sum(found.values())
+        except Exception:  # noqa: BLE001 - tried again at the next start
+            failed.append("global")
     seen = read_object(memstore.global_path(state_dir)).get("projects_seen")
     seen = seen if isinstance(seen, dict) else {}
     sources = memstore.project_sources(state_dir)
@@ -508,7 +465,7 @@ def repos_v1(state_dir: Path, *, workdir) -> tuple[int, list[str]]:
 # The steps in the order they run: name -> (what it does: files written and the keys of the records it could not
 # write; what it would still do: records, reading only). A new step is one more row: of STEPS when it needs the state
 # directory alone, of HOME_STEPS (its ``run`` given ``workdir=``) when it needs the home too.
-STEPS = {EMBEDDED_TRACE: (embedded_traces, _unwritten), DESK_RETIRE: (retire_desk_topics, _desk_left),
+STEPS = {DESK_RETIRE: (retire_desk_topics, _desk_left),
          PROJECT_JOINED: (stamp_joined, _joined_left), MEMORY_V2: (memory_v2, _memory_left),
          RETIRED_TOPICS: (retire_topics, _retired_left)}
 HOME_STEPS = {HOME_V1: (home_v1, _home_left), REPOS_V1: (repos_v1, _repos_left)}

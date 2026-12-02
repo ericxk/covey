@@ -84,8 +84,9 @@ def generate() -> str:
     forwards = [p for p in shells if "runpy.run_path(" in p.read_text() and "with_name(" in p.read_text()]  # The old names: two-line forwarders.
     entries = "、".join(f"`{p.name}`" for p in shells if p not in forwards)
     old = "、".join(f"`{p.name}`" for p in forwards)
-    lines += ["### bin", "", f"入口壳，只解析参数后调 `covey` 里的函数：{entries}。", "",
-              f"改名前的入口名留作转发壳，服务清单、开机钩子和各部署的脚本还在用：{old}。", ""]
+    lines += ["### bin", "", f"入口壳，只解析参数后调 `covey` 里的函数：{entries}。", ""]
+    if forwards:
+        lines += [f"转发壳（`runpy.run_path` 另一个入口）：{old}。", ""]
     return "\n".join(lines)
 
 

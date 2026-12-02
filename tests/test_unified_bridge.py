@@ -549,7 +549,7 @@ class IgnoredEnvTests(UnifiedCase):
             "env LARK_CLAUDE_BRIDGE_LOGIN_SHELL is no longer read; put --claude-login-shell in harnesses.json",
             "env LARK_DSH_BRIDGE_CMD is no longer read; put --dsh-cmd in harnesses.json",
             "env LARK_PI_BRIDGE_CMD is no longer read; unset it: Pi is retired"])
-        # LARK_MASO_BRIDGE_PYTHON stays (setup_harness_bridge.sh sets it); the sandbox at its default only has to go.
+        # LARK_MASO_BRIDGE_PYTHON stays (an older setup script set it); the sandbox at its default only has to go.
         self.assertEqual(self.startup_lines({"LARK_BRIDGE_CODEX_SANDBOX": "danger-full-access"}), [
             "env LARK_BRIDGE_CODEX_SANDBOX is no longer read; put --sandbox in the service command line"])
         clean = {k: v for k, v in os.environ.items() if k not in IGNORED_ENV}

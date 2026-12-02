@@ -194,13 +194,10 @@ class TraceStoreTests(unittest.TestCase):
         self.assertLess(len(path.read_text().splitlines()), 15)
         self.assertEqual(trace_store.load_trace(self.state, {"key": "job"})["steps"]["a"]["n"], 39)
 
-    def test_a_record_from_before_the_file_is_read_from_the_file_its_migration_wrote(self):
-        old = snapshot({"a": {"status": "done"}}, started_at=5)
-        record = {"key": "old", "trace_snapshot": old}
-        self.assertIsNone(trace_store.load_trace(self.state, record))  # Only the file is read (core/migrate.py).
-        self.assertTrue(trace_store.save_embedded(self.state, "old", old))
-        self.assertEqual(trace_store.load_trace(self.state, record), {k: v for k, v in old.items() if k != "children"})
-        self.assertFalse(trace_store.save_embedded(self.state, "old", snapshot({"b": {}})))  # A file is never replaced.
+    def test_a_record_s_embedded_snapshot_is_never_read(self):
+        # Only the traces/ file is read; the migration that wrote older records' embedded snapshots there went after 0.2.0.
+        record = {"key": "old", "trace_snapshot": snapshot({"a": {"status": "done"}}, started_at=5)}
+        self.assertIsNone(trace_store.load_trace(self.state, record))
         self.assertIsNone(trace_store.load_trace(self.state, {"key": "none"}))
 
 

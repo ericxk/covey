@@ -106,11 +106,6 @@ def _read(state_dir, *, writing=False):
         return _empty(), True
 
 
-def readable(state_dir) -> bool:
-    """Whether principles.json is missing or reads as principles (core/memstore.py sync_legacy deletes nothing from a bad one)."""
-    return not _read(state_dir)[1]
-
-
 def load(state_dir) -> dict:
     """{"version", "owner": [...], "workspaces": {name: [...]}}, each group oldest first; empty for a bad file."""
     return _read(state_dir)[0]

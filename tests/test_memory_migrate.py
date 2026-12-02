@@ -1,7 +1,7 @@
 """The memory's migration (core/migrate.py memory_v2, docs/operations.md 记忆的存储与迁移): an older state taken whole and
 once, its files left byte for byte; a rollback (an older release writing its own files) and an upgrade again losing no
-new field, code or status; the lead's lines the turns carried kept rules and put in 待审核; no topic directory read at
-start; and the way back for an older release (export_legacy) read again without doubles."""
+new field, code or status, the older release's global files not taken again; the lead's lines the turns carried kept
+rules and put in 待审核; no topic directory read at start."""
 from __future__ import annotations
 
 import hashlib
@@ -133,7 +133,7 @@ class MigrateTest(Case):
         self.assertFalse([item for item in memstore.review_items(self.state) if item["suggest"].get("scope") == "project"])
         self.assertFalse(hasattr(memstore, "guard_project"))
 
-    def test_a_rollback_and_an_upgrade_again_lose_nothing(self):
+    def test_a_rollback_and_an_upgrade_again_lose_nothing_of_this_release_and_take_no_global_file_again(self):
         self.run_step()
         glob = self.by_text(scope="global")
         retitled = memstore.edit(self.state, glob["回复主人用中文"].ref, title="中文回复", now=NOW + 1)
@@ -144,7 +144,7 @@ class MigrateTest(Case):
         new_global = memstore.add(self.state, kind="rule", scope="global", text="只有新版才有的规矩", now=NOW + 5)
         codes = {e.ref: e.code for e in memstore.entries(self.state, statuses=None)}
         codes.update({topic_entry.ref: topic_entry.code})
-        # The older release runs: it writes its own files with its own keys only.
+        # A release from before memory_v2 runs (below the rollback floor since 0.2.0): its own files, its own keys only.
         later = NOW + 3600
         principles.save(self.state, principles.OWNER, "回滚期间新记的原则")
         legacy_memory.edit_principle(self.state, self.p2["id"], "开工前先查看当前状态再动手")
@@ -156,17 +156,17 @@ class MigrateTest(Case):
         topic_memory.add(self.state, TID, "回滚期间话题记的", now=later)
         meta = json.loads(project_memory.meta_path(self.state, PID).read_text())["entries"]
         self.assertFalse(set().union(*map(set, meta.values())) - set(project_memory.META_KEYS))
-        # Upgrade again.
+        # Upgrade again: the project's and the topic's lines are read where every release writes them; the global files of
+        # the older release are not taken again (only memory_v2's first run imports them).
         memstore._cache.clear()
         self.assertGreater(migrate._memory_left(self.state), 0)
         self.assertEqual(self.run_step(later + 60)[1], [])
         glob = self.by_text(scope="global")
-        self.assertEqual(glob["回滚期间新记的原则"].status, "active")
-        self.assertEqual(glob["回滚期间记的做法"].kind, "rule")
-        self.assertEqual(glob["开工前先查看当前状态再动手"].status, "active")  # Followed: not changed here.
-        self.assertNotIn("开工前先查看当前状态", glob)
+        for text in ("回滚期间新记的原则", "回滚期间记的做法", "开工前先查看当前状态再动手", "回复主人一律用中文"):
+            self.assertNotIn(text, glob)
+        self.assertEqual(glob["开工前先查看当前状态"].status, "active")
         self.assertEqual((glob["回复主人用中文"].title, glob["回复主人用中文"].code), ("中文回复", retitled.code))
-        self.assertIn(("conflict", "回复主人一律用中文"), {(i["type"], i["text"]) for i in memstore.review_items(self.state)})
+        self.assertNotIn("conflict", {i["type"] for i in memstore.review_items(self.state)})
         self.assertEqual(glob["写文档只写实际有的数据"].status, archived.status)
         self.assertEqual(glob["只有新版才有的规矩"].code, new_global.code)
         mine = self.by_text(scope="project", owner_key=PID)
@@ -182,14 +182,7 @@ class MigrateTest(Case):
         after.update({e.ref: e.code for e in topic.values()})
         self.assertEqual({ref: after.get(ref) for ref in codes}, codes)  # No code changed.
 
-    def test_a_bad_principles_file_archives_nothing(self):
-        self.run_step()
-        principles.path(self.state).write_text("{not json")
-        self.run_step(NOW + 60)
-        self.assertEqual({e.status for e in memstore.entries(self.state, scope="global", statuses=None)
-                          if e.aliases[0].startswith("principle:")}, {"active"})
-
-    def test_start_reads_no_topic_and_runs_again_only_when_an_older_store_changed(self):
+    def test_start_reads_no_topic_and_runs_again_only_when_a_project_s_memory_changed(self):
         for index in range(40):
             topic_memory.add(self.state, f"{index:064x}", "一条")
         with mock.patch.object(memstore, "_topic", side_effect=AssertionError("read a topic")), \
@@ -197,29 +190,13 @@ class MigrateTest(Case):
             summary = migrate.migrate(self.state)
             self.assertEqual(summary[migrate.MEMORY_V2]["failed"], 0)
             self.assertEqual(migrate.migrate(self.state), {})  # Done and nothing changed: not run.
-            principles.save(self.state, principles.OWNER, "后来又记的")
+            principles.save(self.state, principles.OWNER, "后来又记的")  # An older release's global file: imported once only.
+            self.assertEqual(migrate.migrate(self.state), {})
+            project_memory.add(self.state, PID, "后来负责人记的", "constraint", "lead", now=NOW + 60)
             self.assertEqual(migrate.pending(self.state), {migrate.MEMORY_V2: 1})
             self.assertEqual(list(migrate.migrate(self.state)), [migrate.MEMORY_V2])
-        self.assertIn("后来又记的", self.by_text(scope="global"))
-
-    def test_the_way_back_writes_an_older_releases_files_and_is_not_taken_twice(self):
-        self.run_step()
-        rule = memstore.add(self.state, kind="rule", scope="global", text="新版记的规矩", now=NOW + 10)
-        memstore.add(self.state, kind="note", scope="global", text="新版记的资料", now=NOW + 10)
-        decision = memstore.add_decision(self.state, scope="project", owner_key=PID, question="合入吗？", answer="合入",
-                                         question_ref="fedcba9876543210-1", now=NOW + 10)
-        out = memstore.export_legacy(self.state, now=NOW + 20)
-        self.assertEqual(out, {"principles": 1, "knowledge": 1, "decisions": 1, "left": 0})
-        self.assertIn("新版记的规矩", [item["text"] for item in principles.load(self.state)["owner"]])
-        self.assertIn("新版记的资料", [row["text"] for row in knowledge.entries(self.state)])
-        self.assertIn("合入吗？→合入", [row["text"] for row in project_memory.live(self.state, projects.read_record(self.state, PID))])
-        count = len(memstore.entries(self.state, statuses=None))
-        self.run_step(NOW + 60)
-        self.assertEqual(len(memstore.entries(self.state, statuses=None)), count)
-        self.assertEqual(memstore.find(self.state, rule.code).ref, rule.ref)
-        self.assertEqual(len([e for e in memstore.decisions(self.state, "project", PID) if "合入" in e.text]), 1)
-        self.assertEqual(memstore.export_legacy(self.state, now=NOW + 70)["decisions"], 0)  # Once.
-        self.assertEqual(memstore.find(self.state, decision.ref).status, "active")
+        self.assertNotIn("后来又记的", self.by_text(scope="global"))
+        self.assertIn("后来负责人记的", self.by_text(scope="project", owner_key=PID))
 
     def test_a_deployment_without_memory_gets_no_backup(self):
         empty = state_dir(self)

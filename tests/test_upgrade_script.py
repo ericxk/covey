@@ -280,13 +280,14 @@ class UpgradeTests(UpgradeCase):
             "local-state 1：harnesses.json 里 1 处路径在 .local-state 下", "old-bin-names 1：crontab：lark_task_runner.py"]}}]}))
         code, out = self.upgrade("--dry-run", FAKE_DEPLOY_ANSWER=str(self.answer))
         self.assertEqual(code, 0, out)
-        self.assertIn("提示：这个部署还在用下一版要删的兼容（CHANGELOG「Deprecated 弃用」）：local-state 1：harnesses.json 里 1 处"
-                      "路径在 .local-state 下；old-bin-names 1：crontab：lark_task_runner.py。这次升级照常", out)
+        self.assertIn("提示：这个部署还在用下一版要删或已经删掉的兼容（CHANGELOG「Deprecated 弃用」「Removed 移除」）：local-state 1："
+                      "harnesses.json 里 1 处路径在 .local-state 下；old-bin-names 1：crontab：lark_task_runner.py。"
+                      "这次升级照常，已删的升级后不再起作用", out)
         self.assertIn("--dry-run：什么都没换", out)
         self.answer.write_text(json.dumps({"check": [0, {"ok": True, "pre": {"deprecated_in_use": []}}]}))
         code, out = self.upgrade("--dry-run", FAKE_DEPLOY_ANSWER=str(self.answer))
         self.assertEqual(code, 0, out)
-        self.assertNotIn("下一版要删的兼容", out)
+        self.assertNotIn("下一版要删或已经删掉的兼容", out)
 
     def test_bash_env_and_env_are_not_handed_to_the_deploy(self):
         code, out = self.upgrade("--dry-run", BASH_ENV=str(self.tmp / "bashrc"), ENV=str(self.tmp / "shrc"))

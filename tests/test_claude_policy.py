@@ -173,11 +173,13 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(stopped.delivery_authorized)
         self.assertEqual(stopped.to_dict()["policy_event"], event)
 
-    def test_ordinary_saved_outcomes_keep_the_old_release_wire_shape(self):
+    def test_ordinary_saved_outcomes_keep_their_wire_shape(self):
+        # Every release a rollback may reach reads policy_event (none from before it runs since 0.2.0): always written.
         ordinary = ExecutionOutcome("completed", "", True, True, True, True)
-        legacy_fields = {"status", "error_code", "identity_confirmed", "cleanup_confirmed",
-                         "protection_confirmed", "resume_allowed", "reply_fingerprint"}
-        self.assertEqual(set(ordinary.to_dict()), legacy_fields)
+        fields = {"status", "error_code", "identity_confirmed", "cleanup_confirmed",
+                  "protection_confirmed", "resume_allowed", "reply_fingerprint", "policy_event"}
+        self.assertEqual(set(ordinary.to_dict()), fields)
+        self.assertIsNone(ordinary.to_dict()["policy_event"])
         self.assertEqual(ExecutionOutcome(**ordinary.to_dict()), ordinary)
 
     def test_policy_stop_kills_a_child_that_ignores_term_not_another_task(self):

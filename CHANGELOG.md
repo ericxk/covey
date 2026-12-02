@@ -5,6 +5,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 
 ## [Unreleased]
 
+### Removed 移除
+
+- `0.2.0` 预告的兼容和旧入口删掉了（见 0.2.0 的「弃用」）。升级前的检查对这个部署还在用的照样提示一句、不拦（`pre.deprecated_in_use`，标“已删（0.2.0 之后）”），升级后那一项不再起作用；怎么处理见 docs/compat.md 的「弃用预告」。
+  - 9 项已经没有数据要它的兼容：`codex-transport`、`codex-magpie-url`（Codex 的这两个旧选项不再解析，服务命令行还带着时起不来）、`embedded-trace`（旧记录迁移里把内嵌的执行过程写成 `traces/` 文件的一步）、`local-state`（代码目录和工作区里的 `.local-state` 不再读，`bin/covey_paths.py` 的 `--new`、`--legacy-root` 去掉）、`removed-harness-runners`、`steer-refused`、`policy-event-runners`、`auto-retry-kind`、`fat-diff-index`（每天的维护不再精简旧 `diff.json`）。
+  - 扩展 manifest 里已下线的钩子名 `dashboard_entry`：写着它的扩展加载时报错。
+  - 改名前的 17 个 `bin/` 旧入口名、仓库根的 `harness_bridge.py`（旧包名 `harness_bridge`）、旧的 Manager 单元名 `lark-bridge-manager.service`、旧安装脚本 `scripts/setup_harness_bridge.sh`（[手工安装](docs/manual-install.md)改成逐步的命令）。
+  - 记忆为回滚到 `memory_v2` 之前版本做的事：每次启动把旧版写的原则和知识条目再同步一遍（`core/memstore.py` 的 `sync_legacy` 改成只在第一次迁移时导入的 `import_legacy`），把新记的写回旧格式（`export_legacy`、`scripts/memory_migrate.py --export-legacy`）。回滚目标不能早于 `memory_v2`；第一次从 `principles.json`、`knowledge/` 导入的迁移照旧。
+  - `scripts/compat_report.py` 把这 13 项挪进“已删”（`REMOVED`）：计数不为 0 时退出码为 1，`--deprecated` 照样数它们。
+
+### Removed (English)
+
+- The compatibility and old entry points `0.2.0` announced are removed (Deprecated of 0.2.0). The pre-upgrade check still names the ones this deployment uses, without stopping the upgrade (`pre.deprecated_in_use`, marked 已删（0.2.0 之后）); after the upgrade they no longer work. What to do: 弃用预告 in docs/compat.md.
+  - Nine compatibility branches no data needs: `codex-transport`, `codex-magpie-url` (Codex's two old options no longer parse; a service command line that still passes one does not start), `embedded-trace` (the record migration step that wrote an embedded process snapshot to its `traces/` file), `local-state` (a checkout's or a workspace's `.local-state` is no longer read; `--new` and `--legacy-root` of `bin/covey_paths.py` are gone), `removed-harness-runners`, `steer-refused`, `policy-event-runners`, `auto-retry-kind`, `fat-diff-index` (daily maintenance no longer slims an older `diff.json`).
+  - The retired hook name `dashboard_entry` in an extension manifest: an extension that still names it fails to load.
+  - The 17 `bin/` entry names from before the rename, `harness_bridge.py` at the repository root (the old package name `harness_bridge`), the Manager's old unit name `lark-bridge-manager.service`, and the old setup script `scripts/setup_harness_bridge.sh` ([manual install](docs/manual-install.md) now goes step by step).
+  - What the memory did for a rollback to a release before `memory_v2`: syncing what an older release wrote at every start (`sync_legacy` of `core/memstore.py` becomes `import_legacy`, run by the first migration only) and writing new entries back in the old format (`export_legacy`, `scripts/memory_migrate.py --export-legacy`). A rollback goes no further back than `memory_v2`; the one-time import from `principles.json` and `knowledge/` stays.
+  - `scripts/compat_report.py` moves these 13 checks to 已删 (`REMOVED`): a count makes its exit status 1, and `--deprecated` still counts them.
+
 ## [0.2.0] - 2026-12-02
 
 首个公开版本之后的这一段改动。下一个版本删除「弃用」里列的兼容和旧入口：升级前的检查会说这个部署还在用其中哪几项，怎么提前处理见 docs/compat.md 的「弃用预告」。

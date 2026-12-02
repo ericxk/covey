@@ -231,8 +231,9 @@ class StorageMaintenanceTest(unittest.TestCase):
         self.assertFalse(old.parent.parent.exists() or seen.exists() or told.exists() or spooled.exists())
         self.assertTrue(held.exists() and fresh.exists())
 
-    def test_each_diff_is_kept_once_and_job_diffs_stay_bounded(self):
+    def test_job_diffs_stay_bounded(self):
         from covey.core import maintenance_rules
+        # An older diff.json that repeats its diff text is left as it is (slimming it went after 0.2.0).
         fat = {"files": [{"path": "a.py", "status": "M", "diff_text": "+x" * 100, "additions": 1, "deletions": 0,
                           "inline_text": ""}], "summary": {"file_count": 1}}
         index = self.write("job-diffs/new/diff.json", json.dumps(fat, indent=2))
@@ -241,10 +242,10 @@ class StorageMaintenanceTest(unittest.TestCase):
         now = __import__("time").time()
         os.utime(gone, (now - 31 * DAY, now - 31 * DAY))
         plan = maintain(self.state, apply=True, now=now)
-        self.assertEqual((plan["remove_diffs"], plan["slim_diffs"]), ([str(gone.parent)], [str(index)]))
+        self.assertEqual(plan["remove_diffs"], [str(gone.parent)])
+        self.assertNotIn("slim_diffs", plan)
         self.assertFalse(gone.parent.exists())
-        self.assertEqual(json.loads(index.read_text())["files"],
-                         [{"path": "a.py", "status": "M", "additions": 1, "deletions": 0}])
+        self.assertEqual(json.loads(index.read_text()), fat)
         # Over the total size the oldest uploaded ones go first, but never one written in the last day.
         week = self.write("job-diffs/week/diff.md", "+z" * 100)
         os.utime(week, (now - 3 * DAY, now - 3 * DAY))

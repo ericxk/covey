@@ -4,8 +4,8 @@ Where each part lies (docs/operations.md 状态目录):
 
 - 全局: ``memory/global.json`` ({version, entries}), written whole under its file lock. The principles
   (``principles.json``) and the knowledge entries (``knowledge/``) of older releases are taken into it by the
-  migration (core/migrate.py ``memory_v2``), each with its old ref among its ``aliases``; the old files stay as they
-  are and nothing here writes them (``export_legacy`` does, on request, for a rollback).
+  migration (core/migrate.py ``memory_v2``) once, each with its old ref among its ``aliases``; the old files stay as they
+  are and nothing here writes them.
 - 专项: the lines of ``projects/<id>/memory.json`` (core/project_memory.py: the file every release reads and writes)
   and, beside it, ``projects/<id>/memory-v2.json`` (``sidecar_path``): what an older release does not know (the title,
   the kind of the three, who said it, the repos…), keyed by the line's id. An older release rewrites memory.json and
@@ -680,7 +680,7 @@ def _project(state_dir, pid) -> list:
     for row, gone in _project_rows(state_dir, pid):
         side = extra.get(row["id"], {})
         if side.get("mirror_of"):
-            continue  # A decision export_legacy wrote back for an older release: decisions.jsonl has it.
+            continue  # A decision an older release's export_legacy wrote back: decisions.jsonl has it.
         if row.get("kind") == "style":
             continue  # project_style's line (汇报风格：…): the lead's own settings, read where they always were, never a rule.
         kind, said, status = kind3_of(row, {"carried": bool((side.get("guard") or {}).get("kept"))}, source=PROJECT)
@@ -1553,7 +1553,8 @@ def _sig(path: Path):
 
 
 def legacy_sources(state_dir) -> dict:
-    """name -> [mtime_ns, size] (None: no file) of what an older release writes that ``sync_legacy`` reads."""
+    """name -> [mtime_ns, size] (None: no file) of what an older release writes that ``import_legacy`` reads (kept in
+    memory/global.json's ``migrated_from``, as every release since memory_v2 writes it)."""
     state = Path(state_dir)
     names = ["principles.json", "memory-candidates.json", "knowledge/owner.jsonl"]
     try:
@@ -1563,10 +1564,9 @@ def legacy_sources(state_dir) -> dict:
     return {name: _sig(state / name) for name in names}
 
 
-def legacy_changed(state_dir) -> bool:
-    """Whether an older release wrote a global store since the last ``sync_legacy`` (a few stats, whatever the topics)."""
-    synced = read_object(global_path(state_dir)).get("migrated_from")
-    return not isinstance(synced, dict) or synced != legacy_sources(state_dir)
+def imported(state_dir) -> bool:
+    """Whether ``import_legacy`` took the global memory of an older release in (memory/global.json's ``migrated_at``)."""
+    return bool(read_object(global_path(state_dir)).get("migrated_at"))
 
 
 def _legacy_global(state_dir) -> list:
@@ -1596,61 +1596,35 @@ def _legacy_id(alias: str, taken) -> str:
     return "g" + secrets.token_hex(5)
 
 
-def sync_legacy(state_dir, *, now: float | None = None) -> dict:
-    """Take what an older release keeps of the global memory into memory/global.json, again and again without loss:
-    a principle or a knowledge entry not taken before becomes an entry (its old ref an alias, a code given); one taken
-    before whose words or state the older release changed since (a rollback) has that change laid over it, unless the
-    entry was changed here after it was taken (then it is left, and the change goes to 待审核 as a conflict); one the
-    older release deleted is archived (restorable). Nothing an older release does not write is touched. The workspace
-    groups go to 待审核. {added, updated, archived, reviewed}."""
+def import_legacy(state_dir, *, now: float | None = None) -> dict:
+    """Take what an older release keeps of the global memory into memory/global.json, once (core/migrate.py ``memory_v2``
+    runs it until ``imported``): each principle and knowledge entry not taken before becomes an entry (its old ref an
+    alias, a code given). Nothing an older release does not write is touched, and what it writes after this (a rollback
+    to a release before memory_v2) is not taken. The workspace groups go to 待审核. {added, reviewed}."""
     stamp = time.time() if now is None else now
     sources = legacy_sources(state_dir)
-    found = {"added": 0, "updated": 0, "archived": 0, "reviewed": 0}
+    found = {"added": 0, "reviewed": 0}
     legacy = _legacy_global(state_dir)
-    principles_ok = principles.readable(state_dir)
     with shared_file_lock(global_path(state_dir)):
         data = read_for_write(global_path(state_dir))
         rows = [row for row in data.get("entries") or () if isinstance(row, dict)]
         by_alias = {alias: row for row in rows for alias in row.get("aliases") or ()}
         taken = {str(row.get("id")) for row in rows}
-        seen = set()
         made = []
         for alias, kind, said, status, text, why, at, extra in legacy:
-            seen.add(alias)
+            if alias in by_alias:
+                continue
             sig = hashlib.sha1(json.dumps([text, why, status, kind]).encode()).hexdigest()[:12]
-            row = by_alias.get(alias)
-            if row is None:
-                gid = _legacy_id(alias, taken)
-                taken.add(gid)
-                row = {"id": gid, "kind": kind, "title": auto_title(text, kind), "text": clean(text, limit_of(kind)),
-                       "why": clean(why, TEXT_CHARS), "status": status, "said": said, "by": "owner",
-                       "origin": {"at": at}, "aliases": [alias], "at": at,
-                       "legacy": {"alias": alias, "sig": sig, "synced_at": stamp, **extra}}
-                rows.append(row)
-                by_alias[alias] = row
-                made.append(row)
-                found["added"] += 1
-                continue
-            mark = row.get("legacy") if isinstance(row.get("legacy"), dict) else {}
-            if mark.get("sig") == sig:
-                continue
-            if max(_number(row.get("edited_at")), _number(row.get("status_at"))) > _number(mark.get("synced_at")):
-                found["reviewed"] += _conflict(state_dir, row, text, kind, stamp)
-            else:
-                row.update(text=clean(text, limit_of(kind)), why=clean(why, TEXT_CHARS), kind=kind)
-                if row.get("status") != "void":
-                    row["status"] = status
-                found["updated"] += 1
-            row["legacy"] = {**mark, "sig": sig, "synced_at": stamp}
-        for row in rows:
-            mark = row.get("legacy") if isinstance(row.get("legacy"), dict) else {}
-            alias = mark.get("alias")
-            if alias and alias not in seen and not mark.get("gone") and row.get("status") == "active":
-                if alias.startswith("principle:") and not principles_ok:
-                    continue  # A principles.json that cannot be read deletes nothing.
-                row["status"] = "archived"
-                row["legacy"] = {**mark, "gone": stamp}
-                found["archived"] += 1
+            gid = _legacy_id(alias, taken)
+            taken.add(gid)
+            row = {"id": gid, "kind": kind, "title": auto_title(text, kind), "text": clean(text, limit_of(kind)),
+                   "why": clean(why, TEXT_CHARS), "status": status, "said": said, "by": "owner",
+                   "origin": {"at": at}, "aliases": [alias], "at": at,
+                   "legacy": {"alias": alias, "sig": sig, "synced_at": stamp, **extra}}
+            rows.append(row)
+            by_alias[alias] = row
+            made.append(row)
+            found["added"] += 1
         for row in rows:  # A knowledge entry superseded by another: its successor's ref.
             follow = (row.get("legacy") or {}).get("superseded_by_alias")
             if follow and follow in by_alias and not row.get("superseded_by"):
@@ -1666,16 +1640,6 @@ def sync_legacy(state_dir, *, now: float | None = None) -> dict:
     if any(found.values()):
         touch_rev(state_dir, stamp)
     return found
-
-
-def _conflict(state_dir, row, text, kind, stamp) -> int:
-    try:
-        _, new = review_put(state_dir, {"type": "conflict", "title": auto_title(text, kind), "text": text,
-                                        "suggest": {"kind": kind, "scope": "global"}, "conflict_with": f"global:{row['id']}",
-                                        "origin": {"source": "rollback"}}, now=stamp)
-    except (OSError, ValueError):
-        return 0
-    return int(new)
 
 
 def _legacy_reviews(state_dir, stamp) -> int:
@@ -1717,66 +1681,6 @@ def mark_migrated(state_dir, **fields) -> None:
 def project_sources(state_dir) -> dict:
     """project id -> [mtime_ns, size] of its memory.json (None: none), of every project: a few stats."""
     return {pid: _sig(project_memory.memory_path(state_dir, pid)) for pid in _project_ids(state_dir)}
-
-
-# -------------------------------------------------------------------------------------------------------- export
-
-
-def export_legacy(state_dir, *, now: float | None = None) -> dict:
-    """What an older release would not see written back into its own stores, for a rollback: the global rules into
-    principles.json (one there already updated), the global notes as knowledge entries, the decisions of decisions.jsonl as
-    ``owner_answer`` lines of the project's memory.json (marked ``mirror_of`` in the sidecar so they are not read twice). Each
-    written back gets the old id as an alias, so a later migration does not take it again. {principles, knowledge, decisions,
-    left} (left: what did not fit an older release's limits)."""
-    stamp = time.time() if now is None else now
-    out = {"principles": 0, "knowledge": 0, "decisions": 0, "left": 0}
-    for entry in entries(state_dir, scope="global", statuses=("active",)):
-        legacy = [alias for alias in entry.aliases if alias.startswith(("principle:", "knowledge:"))]
-        if legacy:
-            continue
-        try:
-            if entry.kind == "rule":
-                item, _ = principles.save(state_dir, principles.OWNER, entry.text[:principles.TEXT_LIMIT])
-                alias = f"principle:{item['id']}"
-                out["principles"] += 1
-            else:
-                item, _ = knowledge.save(state_dir, knowledge.OWNER, "fact", entry.text[:knowledge.TEXT_LIMIT], why=entry.why,
-                                         by="import")
-                alias = f"knowledge:{item['id']}"
-                out["knowledge"] += 1
-        except ValueError:
-            out["left"] += 1
-            continue
-        _set_global(state_dir, entry.ref, aliases=[*entry.aliases, alias], legacy={"alias": alias, "synced_at": stamp})
-        assign(state_dir, [], aliases={alias: entry.ref})
-    for pid in _project_ids(state_dir):
-        for key, row in _decision_events(state_dir, "project", pid).items():
-            if row.get("status") not in ("active", None) or row.get("mirrored"):
-                continue
-            entry = _decision_entry({**row, "id": key}, "project", pid)
-            try:
-                line, _ = project_memory.add(state_dir, pid, entry.text, "decision", "owner_answer", now=stamp)
-            except (KeyError, ValueError):
-                out["left"] += 1
-                continue
-            _put_sidecar(state_dir, "project", pid, {line["id"]: {"mirror_of": entry.ref}})
-            with shared_file_lock(decisions_path(state_dir, "project", pid)):
-                _append_line(decisions_path(state_dir, "project", pid),
-                             {"v": VERSION, "op": "set", "id": key, "at": stamp, "fields": {"mirrored": line["id"]}})
-            out["decisions"] += 1
-    touch_rev(state_dir, stamp)
-    return out
-
-
-def _set_global(state_dir, ref, **fields) -> None:
-    _, _, gid = parse_ref(ref)
-    with shared_file_lock(global_path(state_dir)):
-        data = read_for_write(global_path(state_dir))
-        rows = data.get("entries") if isinstance(data.get("entries"), list) else []
-        for row in rows:
-            if isinstance(row, dict) and str(row.get("id")) == gid:
-                row.update(fields)
-        write_json(global_path(state_dir), {**data, "entries": rows}, ensure_ascii=False, indent=1)
 
 
 # -------------------------------------------------------------------------------------------------------- upkeep

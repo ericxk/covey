@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""The memory's migration by hand (docs/operations.md 记忆的存储与迁移): what ``memory_v2`` would do, doing it now, the counts
-of every scope and kind, and writing back for an older release what it would not see.
+"""The memory's migration by hand (docs/operations.md 记忆的存储与迁移): what ``memory_v2`` would do, doing it now, and the
+counts of every scope and kind.
 
     python3 -B scripts/memory_migrate.py --state "$STATE_DIR" --dry-run        # what the next run would take (reads only)
     python3 -B scripts/memory_migrate.py --state "$STATE_DIR" --apply          # run memory_v2 now, with its time
     python3 -B scripts/memory_migrate.py --state "$STATE_DIR" --stats          # entries by scope, kind and status
     python3 -B scripts/memory_migrate.py --state "$STATE_DIR" --seed-topics    # make memory/topics.json from the topic folders
-    python3 -B scripts/memory_migrate.py --state "$STATE_DIR" --export-legacy  # before a rollback, the service stopped
 
-``--apply`` and ``--export-legacy`` write the state directory: stop the service first (the Bridge runs the migration
-itself at its start). ``--json`` prints one JSON object instead of lines.
+``--apply`` writes the state directory: stop the service first (the Bridge runs the migration itself at its start).
+``--json`` prints one JSON object instead of lines.
 """
 from __future__ import annotations
 
@@ -46,7 +45,6 @@ def main(argv=None) -> int:
     group.add_argument("--apply", action="store_true", help="run memory_v2 now")
     group.add_argument("--stats", action="store_true", help="the entries by scope, kind and status")
     group.add_argument("--seed-topics", action="store_true", help="make memory/topics.json from the topic folders")
-    group.add_argument("--export-legacy", action="store_true", help="write back for an older release what it would not see")
     parser.add_argument("--json", action="store_true", help="one JSON object")
     args = parser.parse_args(argv)
     state = args.state.resolve()
@@ -54,17 +52,15 @@ def main(argv=None) -> int:
         parser.error(f"no state directory {state}")
     started = time.monotonic()
     if args.dry_run:
-        out = {"would_take": migrate.pending(state).get(migrate.MEMORY_V2, 0), "legacy_changed": memstore.legacy_changed(state),
+        out = {"would_take": migrate.pending(state).get(migrate.MEMORY_V2, 0), "imported": memstore.imported(state),
                "projects": memstore.project_sources(state)}
     elif args.apply:
         written, failed = migrate.memory_v2(state)
         out = {"written": written, "failed": failed, **stats(state)}
     elif args.stats:
         out = stats(state)
-    elif args.seed_topics:
-        out = {"topics": memstore.seed_topics(state)}
     else:
-        out = memstore.export_legacy(state)
+        out = {"topics": memstore.seed_topics(state)}
     out["elapsed_ms"] = round((time.monotonic() - started) * 1000)
     if args.json:
         print(json.dumps(out, ensure_ascii=False))

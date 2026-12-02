@@ -1733,7 +1733,7 @@
    },
    [
     "raised",
-    "SteerRefused",
+    "SteerUncertain",
     "旧版拒绝"
    ]
   ],
@@ -1754,7 +1754,7 @@
    },
    [
     "raised",
-    "SteerRefused",
+    "SteerUncertain",
     "补充未送达当前任务"
    ]
   ],

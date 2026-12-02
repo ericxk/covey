@@ -30,7 +30,7 @@ lines = loosened()
 for line in lines: print("refused: " + line, file=sys.stderr)
 sys.exit(2 if lines else 0)' "$ROOT" || exit 2
 if [ -z "$STATE_DIR" ]; then
-  STATE_DIR="$(python3 -B "$ROOT/bin/covey_paths.py" "harness-$APP_ID" --new)"
+  STATE_DIR="$(python3 -B "$ROOT/bin/covey_paths.py" "harness-$APP_ID")"
 fi
 python3 -B "$ROOT/bin/covey_service.py" launch \
   --state-dir "$STATE_DIR" --workdir "$WORKDIR" --profile "$PROFILE" \

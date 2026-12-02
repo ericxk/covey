@@ -21,16 +21,16 @@ else its directory name: a full commit, or ``<core 8>-<extensions 8>``); a commi
 repository was re-rooted on 2026-11-14) is placed by the release's own code: the check's files there carry its
 ``# compat(<commit>)`` mark from that commit on. When neither says, the check says 不知道 and the code stays.
 
-NOTICES are checks of deprecated code outside covey/ (the old bin/ names, the old package name harness_bridge), which
-carries no ``# compat(...)`` mark: where this deployment still names it (its service's command, the crontab, the Manager's
-boot registration; the personal extensions' Python files).
-
 DEPRECATED names the checks whose code the first release after RETIRES removes (CHANGELOG 弃用): their rows say
 将删除, and a deploy's pre-check names the ones this deployment still counts (scripts/deploy_bridge.sh
-pre.deprecated_in_use, said, never stopping). ``--deprecated`` runs those alone.
+pre.deprecated_in_use, said, never stopping). The batch CLEANUP took out what RETIRES deprecated; its rows say 已删 and
+the deploy's pre-check names them the same way, so a deployment that skipped the notice still hears which one it uses.
+``--deprecated`` runs those alone.
 
 REMOVED lists code already taken out (with the batch that did it): the condition it was removed on
-must keep holding until the task runners it served are gone, so a count there makes the exit status 1. The batch
+must keep holding until the task runners it served are gone, so a count there makes the exit status 1. The old bin/
+names and the old package name harness_bridge (outside covey/, never marked) are counted where this deployment still
+names them: its service's command, the crontab, the Manager's boot registration; the personal extensions' Python files. The batch
 旧卡统一回已失效 (STALE) took out branches whose old records' cards now get 已失效 (app/card_actions.py STALE_TEXT): no
 record needs them, only a live task runner of a release from before the record's current shape could; their rows say how
 many old records are left in the detail.
@@ -183,10 +183,12 @@ class Facts:
             self._contains[key] = found
         return self._contains[key]
 
-    def runners_before(self, commit, files=()):
+    def runners_before(self, commit, files=(), newer=None):
         """Live task runners whose release does not have ``commit`` (None when one is unknown); ``files``: where its
-        code is (relative to covey/), whose mark places a release git cannot."""
-        seen = [(run, self.contains(runner.get("release"), commit, files)) for run, runner in self.runners]
+        code is (relative to covey/), whose mark places a release git cannot; ``newer(release)``: a release known to be
+        later without its mark (the batch that took the code out)."""
+        seen = [(run, True if newer and newer(runner.get("release")) else self.contains(runner.get("release"), commit, files))
+                for run, runner in self.runners]
         if any(has is None for _, has in seen):
             return None, "不知道这些任务进程的 release：" + " ".join(run.name for run, has in seen if has is None)
         old = [run.name for run, has in seen if not has]
@@ -447,22 +449,38 @@ def runners_before(commit, files):
     return lambda facts: facts.runners_before(commit, files)
 
 
+def after_cleanup(release):
+    """Whether ``release`` (a runner.json's release path) has the code of the batch CLEANUP (core/memstore.py
+    ``import_legacy``): from then on the marks of what it took out are gone, and git does not place a commit from before
+    the repository was re-rooted, so ``Facts.contains`` would take such a release for an older one."""
+    try:
+        return "def import_legacy(" in (Path(str(release or "")) / "covey" / "core" / "memstore.py").read_text()
+    except OSError:
+        return False
+
+
+def runners_before_cleanup(commit, files):
+    """runners_before for code CLEANUP took out: a runner of a release with that batch's code is not an older one."""
+    return lambda facts: facts.runners_before(commit, files, newer=after_cleanup)
+
+
 def removed_harness_runners(facts):
-    """Live task runners whose handoff names a Harness the service does not know (or cannot be read)."""
+    """Live task runners whose handoff names a Harness the service does not know (a runner without a readable handoff is
+    not adopted whatever it names)."""
     known, unknown = facts.harness_names()
-    old = [run.name for run, _ in facts.runners if (_read(run / HANDOFF) or {}).get("harness") not in known]
+    old = [run.name for run, _ in facts.runners if (name := (_read(run / HANDOFF) or {}).get("harness")) and name not in known]
     return len(old), "；".join(part for part in (" ".join(old), unknown if old else "") if part)
 
 
 def auto_retry_kinds(facts):
-    """Scheduled or submitting automatic retries without a kind: the ones app/turns/auto_retry.py kind_of still reads. A
+    """Scheduled or submitting automatic retries without a kind (app/turns/auto_retry.py kind_of reads none as rate-limited). A
     policy stop's auto_retry_state "cancelled" has no kind and is never read for one."""
     return sum(1 for _, record in facts.jobs if record.get("auto_retry_state") in ("pending", "submitting")
                and not record.get("auto_retry_kind")), ""
 
 
 def fat_diff_indexes(facts):
-    """job-diffs/*/diff.json files that still repeat their diff text (core/maintenance_rules.py _fat_diff_index)."""
+    """job-diffs/*/diff.json files that still repeat their diff text (maintenance no longer slims them)."""
     count = 0
     for path in sorted((facts.state / "job-diffs").glob("*/diff.json")) if (facts.state / "job-diffs").is_dir() else []:
         try:
@@ -521,17 +539,20 @@ def lock_recheck(facts):
     return len(old), " ".join(old)
 
 
+OLD_UNIT = "lark-bridge-manager.service"  # The Manager's unit before the rename; service/install.py writes UNIT only.
+RETIRED_HOOKS = {"dashboard_entry"}  # A hook of a feature taken out: core/extensions.py refuses a manifest naming it.
+
+
 def old_unit(facts):
-    """The Manager's systemd unit under its name from before the rename (service/install.py OLD_UNIT), which that
-    machine keeps using."""
-    from covey.service.install import OLD_UNIT
+    """The Manager's systemd unit under its name from before the rename (OLD_UNIT), which no release since CLEANUP
+    manages."""
     path = facts.home / ".config" / "systemd" / "user" / OLD_UNIT
     return int(path.is_file()), str(path) if path.is_file() else ""
 
 
 def retired_hooks(facts):
-    """Enabled extensions whose manifest still names a hook the core no longer asks for (core/extensions.py
-    RETIRED_HOOKS); unknown when the service's release or a manifest cannot be read."""
+    """Enabled extensions whose manifest still names a hook the core no longer has (RETIRED_HOOKS); unknown when the
+    service's release or a manifest cannot be read."""
     packages, directories, problem = facts.packages()
     if problem is None or problem:
         return None, problem or "读不到服务清单里的 release"
@@ -540,14 +561,14 @@ def retired_hooks(facts):
         hooks = manifest_value(directories, package, "HOOKS")
         if hooks is None:
             unread.append(package)
-        elif retired := sorted(set(hooks) & extensions.RETIRED_HOOKS):
+        elif retired := sorted(set(hooks) & RETIRED_HOOKS):
             named.append(f"{package}：{'、'.join(retired)}")
     if unread:
         return None, "读不到扩展的 HOOKS：" + "、".join(unread)
     return len(named), "；".join(named)
 
 
-# The entry scripts kept under their names from before the rename (bin/, two-line shells that run the new one).
+# The entry scripts' names from before the rename (bin/ had two-line shells that ran the new one until CLEANUP).
 OLD_BINS = ("bridge_app_setup.py", "bridge_doctor.py", "bridge_main_mcp.py", "bridge_memguard.py", "bridge_pairing.py",
             "bridge_service.py", "bridge_service_install.py", "covey_main_mcp.py", "lark_app_console.py",
             "lark_bridge_maintenance.py", "lark_bridge_paths.py", "lark_bridge_workspaces.py", "lark_feishu_web.py",
@@ -559,7 +580,7 @@ def old_bin_names(facts):
     """Places that start an old bin/ name (OLD_BINS): the service's command line, the user's crontab, the Manager's boot
     registration (service/install.py: the systemd unit under either name, the launchd agent; the boot watchdog's
     boot.json). Unknown when the manifest or the crontab cannot be read."""
-    from covey.service.install import OLD_UNIT, UNIT
+    from covey.service.install import UNIT
     from covey.service.launchd import DEFAULT_LABEL
     root, manifest = facts.manifest()
     if manifest is None:
@@ -591,7 +612,7 @@ SCAN_FILES = 5000  # Python files read at most: a personal extension is a small 
 def old_package_imports(facts):
     """Python files of the personal extensions (<data home>/extensions/, service/personal_extensions.py) and of the
     service's COVEY_EXTENSION_PATH that import the old package name harness_bridge or patch a harness_bridge.* name
-    (the repository root's harness_bridge.py makes it an alias of covey)."""
+    (the repository root's harness_bridge.py made it an alias of covey until CLEANUP)."""
     roots = [facts.state.parent / "extensions"]
     roots += [Path(part) for part in cenv.get(extensions.PATH_ENV, "", facts.environment()).split(os.pathsep) if part]
     found, seen = [], 0
@@ -618,34 +639,20 @@ CHECKS = (
     Check("retired-harness", "d3aaeb6", ("core/migrate.py",), retired_topics),
     Check("retired-provider", "826a0d9", ("core/migrate.py", "core/providers.py"), retired_provider_choices),
     Check("removed-options", "ab0ce25", ("backends/claude/bridge.py",), removed_options),
-    Check("codex-transport", "ab0ce25", ("backends/codex/bridge.py",), codex_transport),
-    Check("codex-magpie-url", "58800eb", ("backends/codex/bridge.py",), codex_option("--codex-magpie-url")),
-    Check("embedded-trace", "ff57531", ("core/migrate.py",), embedded_traces),
     Check("card-sequence-floor", "d46ccbc", CARD_SEQUENCE_FILES, unsaved_card_sequence),
-    Check("local-state", "43e99b4", ("core/paths.py",), local_state),
-    Check("steer-refused", "b20cfed", ("app/runner_ipc.py",), runners_before("b20cfed", ("app/runner_ipc.py",))),
-    Check("removed-harness-runners", "ff57531", ("app/turns/detached.py",), removed_harness_runners),
-    Check("policy-event-runners", "fb0b267", ("core/result.py",), runners_before("fb0b267", ("core/result.py",))),
-    Check("auto-retry-kind", "84ad62a", ("app/turns/auto_retry.py",), auto_retry_kinds),
-    Check("fat-diff-index", "30c3d17", ("core/maintenance_rules.py",), fat_diff_indexes),
-    Check("old-unit", "a61792e", ("service/install.py",), old_unit),
-    Check("retired-hooks", "0cfd231", ("core/extensions.py",), retired_hooks),
 )
-# Deprecated code outside covey/, without a mark (its files relative to covey/ all the same).
-NOTICES = (
-    Check("old-bin-names", "a61792e", ("../bin",), old_bin_names),
-    Check("old-package-import", "a61792e", ("../harness_bridge.py",), old_package_imports),
-)
-# 弃用预告 (CHANGELOG Deprecated): what the first release after RETIRES removes. Every deployment counted 0 for the first
-# nine before this was said; a deploy pre-check names a check that still counts (scripts/deploy_bridge.sh).
+# 弃用预告 (CHANGELOG Deprecated): what the first release after RETIRES removes; none is announced now.
 RETIRES = "0.2.0"
-DEPRECATED = ("codex-transport", "codex-magpie-url", "embedded-trace", "local-state", "removed-harness-runners",
-              "auto-retry-kind", "fat-diff-index", "steer-refused", "policy-event-runners", "retired-hooks", "old-unit",
-              "old-bin-names", "old-package-import")
+DEPRECATED = ()
 DEPRECATED_MARK = f"将删除（{RETIRES} 之后）"
 # Taken out; (check, the batch that did). The count must stay 0 while a task runner it served could live.
 STALE = "旧卡统一回已失效"  # The batch that took these out (CHANGELOG, docs/compat.md).
 STALE_CHECKS = ("doubao-jobs", "retired-launch-form", "panel-lookup", "trace-pages", "switch-form-fields")
+CLEANUP = f"{RETIRES} 之后删"  # The batch that took out what RETIRES deprecated (CHANGELOG Removed, docs/compat.md).
+CLEANUP_MARK = f"已删（{RETIRES} 之后）"
+CLEANUP_CHECKS = ("codex-transport", "codex-magpie-url", "embedded-trace", "local-state", "steer-refused",
+                  "removed-harness-runners", "policy-event-runners", "auto-retry-kind", "fat-diff-index", "old-unit",
+                  "retired-hooks", "old-bin-names", "old-package-import")
 REMOVED = (
     (Check("lock-recheck", "5ad7924", ("core/maintenance.py",), lock_recheck), "repo review batch 5a"),
     (Check("doubao-jobs", "5535387", ("app/harnesses.py",),
@@ -658,16 +665,33 @@ REMOVED = (
            stale_cards("dd3ee63", ("app/clicks/interaction.py",), paged_cards, "带翻页按钮的旧任务卡")), STALE),
     (Check("switch-form-fields", "ecb0458", ("cards/switch_form.py",),
            stale_cards("ecb0458", ("cards/switch_form.py",), switch_form_fields, "旧换配置卡")), STALE),
+    (Check("codex-transport", "ab0ce25", ("backends/codex/bridge.py",), codex_transport), CLEANUP),
+    (Check("codex-magpie-url", "58800eb", ("backends/codex/bridge.py",), codex_option("--codex-magpie-url")), CLEANUP),
+    (Check("embedded-trace", "ff57531", ("core/migrate.py",), embedded_traces), CLEANUP),
+    (Check("local-state", "43e99b4", ("core/paths.py",), local_state), CLEANUP),
+    (Check("steer-refused", "b20cfed", ("app/runner_ipc.py",),
+           runners_before_cleanup("b20cfed", ("app/runner_ipc.py",))), CLEANUP),
+    (Check("removed-harness-runners", "ff57531", ("app/turns/detached.py",), removed_harness_runners), CLEANUP),
+    (Check("policy-event-runners", "fb0b267", ("core/result.py",),
+           runners_before_cleanup("fb0b267", ("core/result.py",))), CLEANUP),
+    (Check("auto-retry-kind", "84ad62a", ("app/turns/auto_retry.py",), auto_retry_kinds), CLEANUP),
+    (Check("fat-diff-index", "30c3d17", ("core/maintenance_rules.py",), fat_diff_indexes), CLEANUP),
+    (Check("old-unit", "a61792e", ("service/install.py",), old_unit), CLEANUP),
+    (Check("retired-hooks", "0cfd231", ("core/extensions.py",), retired_hooks), CLEANUP),
+    (Check("old-bin-names", "a61792e", ("../bin",), old_bin_names), CLEANUP),
+    (Check("old-package-import", "a61792e", ("../harness_bridge.py",), old_package_imports), CLEANUP),
 )
+# What a deploy's pre-check says (``--deprecated``): check -> its mark.
+SAID = {**dict.fromkeys(DEPRECATED, DEPRECATED_MARK), **dict.fromkeys(CLEANUP_CHECKS, CLEANUP_MARK)}
 
 
 def report(state: Path, repo: Path = REPO, harness_config: Path | None = None,
            service_root: Path | None = None, deprecated: bool = False, home: Path | None = None) -> list[dict]:
-    """One row per check (``deprecated``: the DEPRECATED ones alone)."""
+    """One row per check (``deprecated``: the ones a deploy's pre-check says, SAID, alone)."""
     facts = Facts(state, repo, harness_config, service_root, home)
     rows = []
-    for check, removed in [(c, "") for c in CHECKS + NOTICES] + list(REMOVED):
-        if deprecated and check.name not in DEPRECATED:
+    for check, removed in [(c, "") for c in CHECKS] + list(REMOVED):
+        if deprecated and check.name not in SAID:
             continue
         count, detail = check.count(facts)
         if removed:
@@ -676,7 +700,7 @@ def report(state: Path, repo: Path = REPO, harness_config: Path | None = None,
             verdict = "不知道" if count is None else "可删" if count == 0 else "还要留"
         rows.append({"check": check.name, "commit": check.commit, "files": list(check.files), "count": count,
                      "detail": detail, "verdict": verdict, "removed": removed,
-                     "deprecated": DEPRECATED_MARK if check.name in DEPRECATED else ""})
+                     "deprecated": SAID.get(check.name, "")})
     return rows
 
 
@@ -690,7 +714,7 @@ def main(argv=None) -> int:
                         help="the Manager's root with the service's manifest (default: covey_paths.py service-root)")
     parser.add_argument("--json", action="store_true", help="one JSON list instead of lines")
     parser.add_argument("--deprecated", action="store_true",
-                        help=f"only the checks whose code goes after {RETIRES} (the ones marked {DEPRECATED_MARK})")
+                        help=f"only the checks a deploy's pre-check says (marked {DEPRECATED_MARK} or {CLEANUP_MARK})")
     args = parser.parse_args(argv)
     rows = report(args.state.absolute(), args.repo, args.harness_config and args.harness_config.absolute(),
                   args.service_root and args.service_root.absolute(), args.deprecated)

@@ -9,7 +9,6 @@ from __future__ import annotations
 import dataclasses
 import datetime as _dt
 import os
-import re
 import select
 import signal
 import threading
@@ -147,10 +146,7 @@ class RemoteControl:
             return "held"  # The runner sends it once its task can take it.
         if not result.get("ok"):
             error = result.get("error") or "补充未送达当前任务"
-            # compat(b20cfed): runners from before "refused" existed reported a refusal as its message, a failure as
-            # its type; retire when no task runner before b20cfed runs (compat_report: steer-refused)
-            refused = result.get("refused", not re.fullmatch(r"[A-Z]\w*(Error|Exception)", error))
-            raise SteerRefused(error) if refused else SteerUncertain(error)
+            raise SteerRefused(error) if result.get("refused") is True else SteerUncertain(error)
 
     def _card_only(self, *args, **kwargs):
         raise ValueError("该任务在独立进程中运行，请在任务卡上操作")

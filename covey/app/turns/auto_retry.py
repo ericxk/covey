@@ -161,9 +161,7 @@ def pending(record):
 
 
 def kind_of(record):
-    """The kind of ``record``'s automatic retry; records from before kinds were rate-limited."""
-    # compat(84ad62a): a record from before kinds has none, and was rate-limited; retire when no job record with
-    # an automatic retry lacks auto_retry_kind (compat_report: auto-retry-kind)
+    """The kind of ``record``'s automatic retry (its ``auto_retry_kind``); one of KINDS, RATE_LIMITED for any other."""
     kind = record.get("auto_retry_kind")
     return kind if kind in KINDS else RATE_LIMITED
 

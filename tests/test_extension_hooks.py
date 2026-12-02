@@ -30,14 +30,12 @@ class HookTests(unittest.TestCase):
             read = extensions.read("x")
         self.assertEqual((read.hooks, read.settings), ({"proxy_sender": "x.y"}, {"web_tenant_domain": "t.example.com"}))
 
-    def test_a_retired_hook_still_loads_and_is_never_asked_for(self):
-        # The web dashboard's fixed entry, taken out 2026-11-19: an extension that still names it starts as before.
-        fake = SimpleNamespace(HOOKS={"dashboard_entry": "x.dashboard_entry"})
-        with mock.patch.object(extensions, "_import", return_value=fake):
-            read = extensions.read("x")
+    def test_a_manifest_naming_a_retired_hook_is_refused(self):
+        # The web dashboard's fixed entry, taken out 2026-11-19; a manifest still naming it loaded until after 0.2.0.
         self.assertNotIn("dashboard_entry", extensions.HOOK_NAMES)
-        with mock.patch.object(extensions, "manifests", return_value=(read,)), self.assertRaises(KeyError):
-            extensions.hook("dashboard_entry")
+        fake = SimpleNamespace(HOOKS={"dashboard_entry": "x.dashboard_entry"})
+        with mock.patch.object(extensions, "_import", return_value=fake), self.assertRaises(extensions.ExtensionError):
+            extensions.read("x")
 
     def test_hooks_gives_every_package_that_has_the_hook_in_order(self):
         one, two = extensions.Extension("one", {}, (), {}, {}, hooks={"deploy_check": "json"}), manifest_of()

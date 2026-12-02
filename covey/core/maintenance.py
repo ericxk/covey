@@ -157,7 +157,7 @@ def maintenance_loop(runtime, ctx, close_stale=None, prune_web=None):
                                if plan["deferred"] else ""))
                 runtime.log("maintenance removed " + " ".join(
                     f"{name.removeprefix('remove_')}={len(plan[name])}" for name in REMOVALS)
-                    + f" slimmed={len(plan['slim_diffs'])} traces_gzipped={len(plan['compress_traces'])}"
+                    + f" traces_gzipped={len(plan['compress_traces'])}"
                     + f" records_slimmed={len(plan['slim_records'])} archived={plan.get('archived', 0)}"
                     + f" closed={len(plan['closed'])}")
             elif backup_due:

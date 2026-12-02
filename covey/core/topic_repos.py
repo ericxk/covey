@@ -277,7 +277,7 @@ def topic_worktrees(number, topic_id, root=None) -> Path:
     """``<数据根>/worktrees/T<号>-<id8>``: the directory of a topic's worktrees, one per repository under it."""
     if root is None:
         from covey.core.paths import component_dir
-        root = component_dir("worktrees", preserve_legacy=False)
+        root = component_dir("worktrees")
     id8 = str(topic_id or "")[:8] or "topic"
     return Path(root) / (f"T{number}-{id8}" if number else id8)
 

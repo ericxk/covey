@@ -1,7 +1,7 @@
 """Resolve service storage independently of the execution workspace.
 
-Path resolution is read-only. Existing installations keep their original store
-unless an operator explicitly supplies --state-dir or the backend STATE_DIR.
+Path resolution is read-only. A component's store is under the data home unless an operator explicitly
+supplies --state-dir or the backend STATE_DIR.
 """
 
 from __future__ import annotations
@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import os
 import subprocess
-import sys
 from pathlib import Path
 import covey.core.env as cenv
 
@@ -68,54 +67,28 @@ def main_checkout(path) -> Path:
     return common.parent if common is not None and common.name == ".git" else path
 
 
-def warn_legacy(path: Path, home: Path | None = None) -> None:
-    """One stderr line: ``path``, under a legacy <checkout>/.local-state, was resolved (a default computed early,
-    such as an argparse default or a backend's DEFAULT_PYTHON, may still be overridden). The owner archives those
-    directories first; the legacy branch goes in a later release (compat_report: local-state)."""
-    print(f"warning: legacy .local-state path resolved: {path}; move it under the data home "
-          f"({home or data_home()}); a later release no longer reads it", file=sys.stderr, flush=True)
-
-
-def component_dir(name: str, *, repo_root: Path | None = None, preserve_legacy: bool = True,
-                  legacy_root: Path | None = None) -> Path:
+def component_dir(name: str, *, repo_root: Path | None = None) -> Path:
     if not name or Path(name).name != name or name in {".", ".."}:
         raise ValueError("storage component must be a directory name")
-    root = (repo_root or tool_root()).resolve()
-    # Even an explicit DATA_HOME is not permission to orphan existing sessions.
-    # Old installed Skill bootstraps used their installation root for state.
-    roots = [legacy_root.resolve(), root] if legacy_root is not None else [root]
-    # compat(43e99b4): an install that kept its data in <code>/.local-state; retire when harnesses.json names no
-    # path there and no checkout that runs Bridge tools has one (compat_report: local-state)
-    for candidate in roots if preserve_legacy else ():
-        legacy = candidate / ".local-state" / name
-        if legacy.exists() or legacy.is_symlink():
-            # Resolve the old location without requiring an optional runtime
-            # to be available just to parse --help, --stop or an explicit override.
-            warn_legacy(legacy, data_home(root))
-            return legacy.resolve()
-    return data_home(root) / name
+    return data_home((repo_root or tool_root()).resolve()) / name
 
 
 def service_root(repo_root: Path | None = None) -> Path:
     """The Manager's root (manifests, manager.json): COVEY_SERVICE_ROOT, else
-    <data-home>/bridge-services. Never a legacy .local-state copy."""
+    <data-home>/bridge-services."""
     override = cenv.get("COVEY_SERVICE_ROOT")
-    return Path(override) if override else component_dir("bridge-services", repo_root=repo_root,
-                                                         preserve_legacy=False)
+    return Path(override) if override else component_dir("bridge-services", repo_root=repo_root)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="covey_paths.py", description=__doc__)
     parser.add_argument("component", nargs="?",
                         help="e.g. codex-lark-bridge or <name>-runtime; service-root is the Manager's root")
-    parser.add_argument("--new", action="store_true", help="show the external path without legacy fallback")
-    parser.add_argument("--legacy-root", type=Path, help="previous installed Skill root, if different from the checkout")
     args = parser.parse_args()
     if args.component == "service-root":
         print(service_root())
         return
-    print(component_dir(args.component, preserve_legacy=not args.new, legacy_root=args.legacy_root)
-          if args.component else data_home())
+    print(component_dir(args.component) if args.component else data_home())
 
 
 def codex_home() -> Path:

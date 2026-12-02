@@ -748,7 +748,7 @@ def fake_release(root, files=None):
     """A release-shaped directory (code only) with a test module and a dev script that must stay uncompiled."""
     for name, text in (files or {"covey/__init__.py": "", "covey/app/x.py": "X = 1\n", "covey/tests/t.py": "T = 1\n",
                                  "extensions/pkg/manifest.py": "M = 1\n", "extensions/pkg/tests/t.py": "T = 1\n",
-                                 "harness_bridge.py": "H = 1\n", "bin/covey_bridge.py": "# entry\n"}).items():
+                                 "bin/covey_bridge.py": "# entry\n"}).items():
         target = Path(root) / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text)
@@ -777,7 +777,7 @@ class PrecompileReleaseTests(unittest.TestCase):
         release = fake_release(self.root / "r")
         code, err, info = self.run_script(release)
         self.assertEqual((code, err, info["ok"], info["failed"]), (0, "", True, []))
-        self.assertEqual(pyc_names(release), ["__pycache__/harness_bridge.TAG.pyc", "covey/__pycache__/__init__.TAG.pyc",
+        self.assertEqual(pyc_names(release), ["covey/__pycache__/__init__.TAG.pyc",
                                               "covey/app/__pycache__/x.TAG.pyc",
                                               "extensions/pkg/__pycache__/manifest.TAG.pyc"])
         before = {p: p.stat().st_mtime_ns for p in release.rglob("*.pyc")}

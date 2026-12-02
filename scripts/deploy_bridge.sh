@@ -63,8 +63,9 @@
 # Without --ext-repo and personal extensions nothing changes.
 # Said, never stopping: "pre.switches_on", the switches on unset (core/switches.py DEFAULTS) in the checkout that were not
 # in the live release and the manifest does not set (an upgrade turns them on); "pre.deprecated_in_use", the compatibility
-# code the next release removes that this deployment still needs ("<check> <count>[：<what>]", the checkout's
-# scripts/compat_report.py --deprecated); "post.owner_todo", what covey_doctor lists for this service to do by hand (its "todo").
+# code the next release removes, or the last one removed, that this deployment still needs ("<check> <count>[：<what>]",
+# the checkout's scripts/compat_report.py --deprecated); "post.owner_todo", what covey_doctor lists for this service to do
+# by hand (its "todo").
 # Post-checks: a new `bridge started … release=<id>` line, two `ready event_key=` after it,
 # /proc/<pid>/cmdline runs the new release, covey_doctor --runtime-only exits 0, (reported only) what the
 # Feishu app lacks (bin/covey_app_setup.py check),
@@ -491,8 +492,8 @@ if live_dir and (live_dir / "covey").is_dir():
         switches_live = None
 if switches_live is not None:
     pre["switches_on"] = [name for name in switches_new if name not in switches_live]
-# Compatibility code the next release removes (scripts/compat_report.py --deprecated, CHANGELOG 弃用) that this deployment
-# still counts: said, never stopping. A checkout without the option (older) or a report that fails says nothing.
+# Compatibility code the next release removes or the last one removed (scripts/compat_report.py --deprecated, CHANGELOG
+# 弃用 and 移除) that this deployment still counts: said, never stopping. A checkout without the option (older) or a report that fails says nothing.
 if (repo / "scripts" / "compat_report.py").is_file():
     try:
         found = sh(["python3", "-B", "scripts/compat_report.py", "--state", str(S), "--harness-config", HARNESS_CONFIG,

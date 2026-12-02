@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any
 
 from covey.core import env as cenv
-from covey.core.paths import warn_legacy
 from covey.feishu.transport import CliFailed, cli_json, data_of, lark_argv
 
 
@@ -88,12 +87,8 @@ def prepare_outgoing_markdown_images(text: str, profile: str | None = None, base
     search_dirs = [Path.cwd()]
     if base_dirs:
         search_dirs = [*base_dirs, *search_dirs]
-    outbox_dirs: list[Path] = []
-    for base in search_dirs:
-        outbox_dirs.append(base / ".local-state" / "outgoing_media")
-        outbox_dirs.append(base / ".local-state" / "generated")
     env_dirs = [item for item in cenv.get("COVEY_OUTGOING_MEDIA_DIRS", "").split(os.pathsep) if item]
-    search_dirs = [*search_dirs, *outbox_dirs, *(Path(item).expanduser() for item in env_dirs)]
+    search_dirs = [*search_dirs, *(Path(item).expanduser() for item in env_dirs)]
     cache: dict[Path, str | None] = {}
 
     def replace(match: re.Match[str]) -> str:
@@ -105,8 +100,6 @@ def prepare_outgoing_markdown_images(text: str, profile: str | None = None, base
         local_path = resolve_local_image_path(target, search_dirs)
         if not local_path:
             return match.group(0)
-        if any(local_path.is_relative_to(folder.resolve()) for folder in outbox_dirs if folder.is_dir()):
-            warn_legacy(local_path)
         if local_path not in cache:
             cache[local_path] = upload_image(local_path, profile)
         image_key = cache.get(local_path)

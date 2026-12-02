@@ -219,12 +219,7 @@ class ExecutionOutcome:
         return self.policy_event is not None
 
     def to_dict(self):
-        # compat(fb0b267): a runner of an older release reads a saved reply without a policy event, so one without
-        # it has no such key; retire when no task runner before fb0b267 runs (compat_report: policy-event-runners)
-        value = asdict(self)
-        if self.policy_event is None:
-            value.pop("policy_event")
-        return value
+        return asdict(self)
 
     @property
     def delivery_authorized(self):

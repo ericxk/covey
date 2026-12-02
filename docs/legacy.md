@@ -2,7 +2,7 @@
 
 本文写给升级老部署的人：以前的配置、旧话题和旧卡片现在会怎样，哪些变量和参数已经不读。新装的部署用不到这一篇。现在的配置见[配置](configuration.md)，改名 Covey 时保留的旧名、新旧版本混跑和老的安装形态见[改名与兼容](compat.md)。
 
-兼容代码什么时候可以删（`scripts/compat_report.py`）见[改名与兼容 · 新旧版本混跑](compat.md#新旧版本混跑)；`0.2.0` 之后的版本要删的（下表里的 `--codex-transport`、`dashboard_entry` 钩子名等）和升级前怎么查、怎么处理，见[改名与兼容 · 弃用预告](compat.md#弃用预告)。
+兼容代码什么时候可以删（`scripts/compat_report.py`）见[改名与兼容 · 新旧版本混跑](compat.md#新旧版本混跑)；`0.2.0` 之后已经删掉的（下表里的 `--codex-transport`、`dashboard_entry` 钩子名等）和升级前怎么查、怎么处理，见[改名与兼容 · 弃用预告](compat.md#弃用预告)。
 
 ## 已下线的功能
 
@@ -13,13 +13,13 @@
 | 已下线的模型供应商（`core/providers.py` 的 `RETIRED_PREFIXES`：几家 Claude 和 Codex 的供应商，以及下一行的 Claude 网关档位） | 启动卡、换配置卡不再给出它们的模型。停在它们上面的话题由 Bridge 启动时的迁移 `retired-topics` 冻结（`retired: "provider"`），发消息或点卡片只回“这个话题的模型来自已下线的供应商，话题已停用、不能继续；…”；同一步把启动默认和最近选择里的这些模型去掉。冻结之前排队的旧任务在启动 Harness 之前被拒绝。旧命令行和旧 `harnesses.json` 里它们的参数（`--traex-ppe-env`、`--traex-site`、`--codex-magpie-url`）还能解析，值被忽略，设了非空值时启动记一行 `no longer used`；它们的变量（如 `COVEY_MAGPIE_URL`）不再读，旧的模型目录缓存留在盘上、不再读 |
 | Claude 网关档位（`--claude-profiles` 配置文件、包装命令、手工 pending/ready、`profile/<id>/<模型>` 选项） | Covey 只用本机自己装好并登录的 Claude Code 或 Codex。`profile/…` 模型不再列出，保存的上次选择、排队任务和旧话题里的 `profile/…` 不启动，回复同上一行。`--claude-profiles` 仍能解析，值被忽略，设了启动记一行 `no longer used`；配置文件留在盘上，不再读。要接自己的中转，改用扩展（见 architecture.md 扩展） |
 | 已删除的 Claude 网关模型（形如 `<网关>/<模型>`、不在当前目录里） | 不再列出；停在它上面的话题在启动 Claude Code 之前失败，卡上提示换配置 |
-| `--claude-transport`、`--codex-transport` | 只为旧命令行和旧 `harnesses.json` 能解析，只有一个值；`--codex-transport` 在 `0.2.0` 之后删除（[弃用预告](compat.md#弃用预告)） |
+| `--claude-transport`、`--codex-transport`、`--codex-magpie-url` | `--claude-transport` 只为旧 `harnesses.json` 能解析，只有一个值；Codex 的两个在 `0.2.0` 之后删掉了，服务命令行还带着时起不来（[弃用预告](compat.md#弃用预告)） |
 | 后端参数的环境变量（`core/ignored_env.py` 的 `IGNORED_ENV`，扩展的 Harness 另有） | 不再读取，设了会在启动日志提示换成哪个参数；其中两个权限变量设了非默认值会让诊断和部署预检失败，bootstrap 拒绝注册。见下面[不再读取的变量](#不再读取的变量) |
 | 自动加速（`COVEY_FERRY_AUTO_ACCELERATE`） | 不再读这个变量。单独发的“加速”“超频”和别的消息一样，按普通消息或补充处理 |
 | `main-thread.json` 的 `desk_topics`（前台话题布局） | 读到 `true` 也按 `false` 处理，启动时记一行 warning，保存设置时原值留着。以前开的前台话题（登记在 `<state>/main-thread/desk/`）由启动时的迁移 `desk-retire` 冻结，不再接新消息 |
 | 文字命令、斜杠命令 | 以 `/` 开头的消息和以前的命令词（“代答”“本周用量”“管理工作区”“换配置”“停用本群”等）当作普通任务或补充。只有配对口令 `/pair` 还认。应用里残留的原生斜杠命令要在开发者后台删除并发布 |
 | 旧菜单键 `manage_workspaces`（仓库）、`redaction_dashboard`（脱敏）、`manage_groups`（群聊）（`proxy_settings` 现在又是正式的「代答」项） | 它们的页面在设置卡的页签里；应用菜单里的这三项由「飞书应用待补」的补齐一并去掉（`core/app_manifest.py` 的 `STALE_MENU_KEYS`），客户端缓存的旧菜单点它们，回一句“已移到「设置」卡的「X」页签”（`app/panels/bot_menu.py`）。`main_thread_settings` 照旧能点，打开设置卡的配置页 |
-| 独立的敏感词网页看板（`COVEY_DASHBOARD`、`COVEY_DASHBOARD_URL`，扩展钩子 `dashboard_entry` 和它的 `COVEY_DASHBOARD_ENTRY`） | 不再读这几个变量，清单里留着也照常启动；扩展的 manifest 还写着 `dashboard_entry` 钩子也照常加载（`core/extensions.py` 的 `RETIRED_HOOKS`），核心不再调它；`0.2.0` 之后的版本不再认这个钩子名，manifest 里要删掉（[弃用预告](compat.md#弃用预告)）。状态目录里的 `redaction/dashboard-token` 和 `redaction/dashboard-entry.json` 不再用，可以删（`app/panels/bot_menu.py` 还从后者读旧链接卡发去的私聊）。旧链接卡和设置卡上的“换口令”（`bridge_dashboard_rotate`）点了只说敏感词脱敏已下线（见下面的“敏感词脱敏”一行） |
+| 独立的敏感词网页看板（`COVEY_DASHBOARD`、`COVEY_DASHBOARD_URL`，扩展钩子 `dashboard_entry` 和它的 `COVEY_DASHBOARD_ENTRY`） | 不再读这几个变量，清单里留着也照常启动；扩展的 manifest 还写着 `dashboard_entry` 钩子时，`0.2.0` 之后的版本加载这个扩展报错，manifest 里要删掉（[弃用预告](compat.md#弃用预告)）。状态目录里的 `redaction/dashboard-token` 和 `redaction/dashboard-entry.json` 不再用，可以删（`app/panels/bot_menu.py` 还从后者读旧链接卡发去的私聊）。旧链接卡和设置卡上的“换口令”（`bridge_dashboard_rotate`）点了只说敏感词脱敏已下线（见下面的“敏感词脱敏”一行） |
 | 两卡式或 schema 3 之前的旧启动卡、加工作区选择之前的换配置卡、一次只查一个名字时的代答设置卡、执行过程带翻页按钮的旧任务卡、已下架 Harness 的任务卡 | 点了只回“这张卡已失效，请重新发起。”，不改记录、卡面和等着的消息（[旧卡统一回已失效](compat.md#旧话题冻结与旧卡已失效)） |
 | 管家的“直接开工”设置（`main-thread.json` 的 `start`）和“记住的工作区”（`trusted`），以及设置卡上它们的行和按钮（`bridge_main_start_row`、`bridge_main_start`、`bridge_main_untrust`）、网页设置页的 `start_note`、`trusted` 和 `untrust` 操作 | 管家开的话题一律直接开工（运行方式是独立 worktree 的除外，仍出启动卡），不再读这两个字段：旧文件里有也能读，不报错，设置卡下次保存时不再写回。旧卡上点直接开工的两个按钮，设置卡回“直接开工已下线…”并重画；点「记住的工作区」只回一句“这个选项已下线……”（`app/card_actions.py` 的 `MOVED_CARDS`），都不改设置；网页的 `untrust` 回 failed。管家不再问、也不再记“以后这类直接开工吗” |
 | 以后这类按推荐走（`COVEY_STANDING_ANSWERS`）：问题卡下面的按钮和它那张卡（`bridge_question_standing`、`bridge_standing_save`、`bridge_standing_edit`、`bridge_standing_cancel`） | 不再读这个变量，清单里留着也不报错，`./install` 不再写它。旧卡上点这几个按钮只回一句“已下线”（`app/card_actions.py` 的 `MOVED_CARDS`），不记原则、不回答。以前记下的原则（`source.by` 为 `standing_answer`）照旧生效；`<state>/standing-forms/` 留在盘上，备份照旧跳过，可以手动删 |

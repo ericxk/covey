@@ -29,7 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CORE = ("covey", "bin", "scripts", "docs", "tests", "skills", "integrations", ".github", "install", "web",
         "README.md", "README.en.md", "CONTRIBUTING.md", "LICENSE", "AGENTS.md", "pyproject.toml", "SECURITY.md",
-        "CODE_OF_CONDUCT.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md", "harness_bridge.py", ".gitignore")
+        "CODE_OF_CONDUCT.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md", ".gitignore")
 # 默认不扫的相对路径前缀：历史文档、生成的测试地图、本脚本自己（规则里有样例）
 EXCLUDED = ("docs/history/", "tests/test_map.json", "scripts/privacy_check.py",
             "tests/test_privacy_check.py", "scripts/export_core.py", "extensions/")

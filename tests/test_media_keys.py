@@ -557,9 +557,8 @@ class AttachmentReceiptTest(unittest.TestCase):
                     shown = outgoing_images.prepare_outgoing_markdown_images(text, base_dirs=[Path(tmp)])
                 self.assertEqual(shown, text)
 
-    def test_an_image_found_in_a_legacy_local_state_outbox_logs_a_warning(self):
-        import contextlib
-        import io
+    def test_a_legacy_local_state_outbox_is_not_searched(self):
+        # <workdir>/.local-state/outgoing_media and generated went after 0.2.0 (CHANGELOG): the image stays a path.
         from unittest import mock
         from covey.feishu import outgoing_images
         with tempfile.TemporaryDirectory() as tmp:
@@ -567,12 +566,10 @@ class AttachmentReceiptTest(unittest.TestCase):
             outbox.mkdir(parents=True)
             (outbox / "old.png").write_bytes(b"\x89PNG")
             (Path(tmp) / "new.png").write_bytes(b"\x89PNG")
-            for name, warned in (("new.png", False), ("old.png", True)):
-                with self.subTest(name=name), contextlib.redirect_stderr(io.StringIO()) as err, \
-                        mock.patch.object(outgoing_images, "upload_image", return_value="img_v3_fake"):
-                    shown = outgoing_images.prepare_outgoing_markdown_images(f"![图]({name})", base_dirs=[Path(tmp)])
-                self.assertEqual(shown, "![图](img_v3_fake)")
-                self.assertEqual(err.getvalue().count("legacy .local-state path resolved"), int(warned))
+            for name, shown in (("new.png", "![图](img_v3_fake)"), ("old.png", "![图](old.png)")):
+                with self.subTest(name=name), mock.patch.object(outgoing_images, "upload_image", return_value="img_v3_fake"):
+                    self.assertEqual(outgoing_images.prepare_outgoing_markdown_images(f"![图]({name})", base_dirs=[Path(tmp)]),
+                                     shown)
 
     def test_downloaded_file_keeps_its_type(self):
         from unittest import mock

@@ -541,11 +541,6 @@ def adopt_runners(gateway, ctx) -> set:
     for directory in live_dirs(ctx.state_dir, here):
         try:
             handoff = read_steady(directory / HANDOFF)  # A read that fails leaves a live runner's job to be interrupted.
-            if handoff["harness"] not in gateway.apps:
-                # compat(ff57531): an older release's runner of a removed Harness finishes its job on its own; retire
-                # when no live task runner's Harness is out of the roster (compat_report: removed-harness-runners)
-                gateway.runtime.log(f"task runner not adopted: {directory.name} harness={handoff['harness']} not in roster")
-                continue
             app = gateway.apps[handoff["harness"]]
             job = load_job(handoff["job"])
         except (OSError, ValueError, KeyError, TypeError) as exc:

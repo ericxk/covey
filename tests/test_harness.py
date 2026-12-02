@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from support import REPO as ROOT, exec_tempdir, make_context, quiet
+from support import REPO as ROOT, make_context, quiet
 from support.fake_backends import FakeBackend, InstructedBackend
 from support.processes import wait_gone
 from support.world import harness_app
@@ -810,7 +810,7 @@ class RetiredHarnessTests(unittest.TestCase):
         self.assertEqual(self.app.runtime.jobs.queue.qsize(), 0)
         self.assertEqual(sorted(self.sent()), [('任务 #2 停住了：' + NOTICE, self.app.voice.key('retired-stale', 'old-running')),
                                                ('任务 #3 停住了：' + NOTICE, self.app.voice.key('retired-stale', 'old-queued'))])
-        self.assertIn(f'task runner not adopted: {live.name} harness=neeko not in roster', self.logs)
+        self.assertIn(f'task runner not adopted: {live.name} KeyError', self.logs)  # Its Harness has no app here.
         self.assertIn('queued job not restored: old-queued.json harness=neeko not in roster', self.logs)
         maintain(self.state)
         self.assertEqual(sum(r['status'] == 'interrupted' for r in list_job_records(self.state, limit=0)), 2)
@@ -887,136 +887,3 @@ class RetiredHarnessTests(unittest.TestCase):
         app, _ = self.build('--harness-config', str(config), log=logs.append)
         self.assertNotIn('neeko-next', app.apps)
         self.assertIn('harness config ignores Harnesses not in the roster: neeko-next', logs)
-
-
-SETUP_SCRIPT = ROOT / "scripts/setup_harness_bridge.sh"
-
-
-class SetupHarnessTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = exec_tempdir()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        scripts = self.root / "scripts"
-        scripts.mkdir()
-        shutil.copyfile(SETUP_SCRIPT, scripts / SETUP_SCRIPT.name)
-        bin_dir = self.root / "bin"
-        bin_dir.mkdir()
-        shutil.copyfile(ROOT / "bin/covey_paths.py", bin_dir / "covey_paths.py")
-        (self.root / "covey/core").mkdir(parents=True)
-        for name in ("__init__.py", "core/__init__.py", "core/paths.py", "core/env.py"):
-            shutil.copyfile(ROOT / "covey" / name, self.root / "covey" / name)
-        # An extension's setup hook (its own Harness's detection) is tested in that extension.
-        self.bin = self.root / "fake-bin"
-        self.bin.mkdir()
-        for name in ("bash", "dirname", "python3"):
-            (self.bin / name).symlink_to(shutil.which(name))
-        self.stub("rsync", "exit 0")
-        self.calls = self.root / "calls"
-        for name, body in (("install_skills.sh", 'echo install-skills >> "$SETUP_TEST_CALLS"'),
-                           ("bootstrap_harness_bridge.sh", 'printf "bootstrap <%s>\\n" "$@" >> "$SETUP_TEST_CALLS"')):
-            path = scripts / name
-            path.write_text("#!/bin/bash\n" + body + "\n")
-            path.chmod(0o755)
-        self.stub("lark-cli", '''echo "lark $*" >> "$SETUP_TEST_CALLS"
-case "$*" in
-  *"config show"*) exit "${SETUP_TEST_CONFIG_RC:-0}" ;;
-  *"auth status"*) echo '{"appId":"cli_unit"}'; exit "${SETUP_TEST_AUTH_RC:-0}" ;;
-esac
-exit 0''')
-        self.python = self.root / "isolated python"
-        self.python.write_text('''#!/bin/bash
-[ "$2" = --check-runtime ] || exit 91
-echo "probe" >> "$SETUP_TEST_CALLS"
-[ "${SETUP_TEST_PROBE_RC:-0}" = 0 ] || exit 1
-echo '{"ok":true}'
-''')
-        self.python.chmod(0o755)
-
-    def stub(self, name, body):
-        path = self.bin / name
-        path.write_text("#!/bin/bash\n" + body + "\n")
-        path.chmod(0o755)
-
-    def run_setup(self, *args, start=False, **env):
-        base = {k: v for k, v in os.environ.items() if not k.startswith(("LARK_", "HARNESS_"))}
-        return subprocess.run(
-            ["/bin/bash", str(self.root / "scripts" / SETUP_SCRIPT.name),
-             "--workdir", str(self.root), "--skip-ext-tools", *([] if start else ["--no-start"]), *args],
-            env={**base, "PATH": str(self.bin), "SETUP_TEST_CALLS": str(self.calls),
-                 "COVEY_DATA_HOME": str(self.root / "data"), **env},
-            capture_output=True, text=True, timeout=10,
-        )
-
-    def call_lines(self):
-        return self.calls.read_text().splitlines() if self.calls.exists() else []
-
-    def test_no_usable_harness_fails_before_install(self):
-        result = self.run_setup("--non-interactive")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("no usable Harness", result.stderr)
-        self.assertEqual(self.call_lines(), [])
-
-    def test_an_extensions_older_skip_flag_is_still_taken(self):
-        # An extension's tools were skipped with --skip-<tool>cli before --skip-ext-tools (rule 10: old callers).
-        self.stub("codex", "exit 0")
-        result = self.run_setup("--non-interactive", "--skip-oldtoolcli")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("unknown argument", result.stderr)
-
-    def test_removed_single_harness_options_are_rejected(self):
-        self.stub("codex", "exit 0")
-        for args in (("--harness", "codex"), ("--maso-profile", "maso")):
-            with self.subTest(args=args):
-                result = self.run_setup(*args)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("unknown argument", result.stderr)
-        self.assertEqual(self.call_lines(), [])
-
-    def test_dsh_is_detected_from_its_cli(self):
-        self.stub("dsh", "exit 91")
-        result = self.run_setup("--non-interactive", HOME=str(self.root / "home"))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("available Harnesses: dsh", result.stdout)
-
-    def test_noninteractive_missing_auth_never_starts_login(self):
-        self.stub("codex", "exit 0")
-        result = self.run_setup("--non-interactive", SETUP_TEST_AUTH_RC="1")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("run auth login interactively", result.stderr)
-        self.assertNotIn("auth login", self.calls.read_text())
-
-    def test_noninteractive_missing_profile_never_initializes_app(self):
-        self.stub("codex", "exit 0")
-        result = self.run_setup("--non-interactive", SETUP_TEST_CONFIG_RC="1")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("lark-cli profile harness is missing", result.stderr)
-        self.assertNotIn("config init", self.calls.read_text())
-
-    def test_authenticated_no_start_does_not_claim_live_verification(self):
-        self.stub("codex", "exit 0")
-        result = self.run_setup("--non-interactive", "--profile", "my-bot")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("still need end-to-end verification", result.stdout)
-        self.assertIn("lark --profile my-bot auth status --verify --json", self.call_lines())
-        self.assertNotIn("auth login", self.calls.read_text())
-        self.assertFalse(any(line.startswith("bootstrap") for line in self.call_lines()))
-
-    def test_start_passes_resolved_app_and_options_without_shell_splitting(self):
-        self.stub("codex", "exit 0")
-        config = self.root / "harness config.json"
-        config.write_text("{}")
-        result = self.run_setup("--non-interactive", "--owner", "ou_owner", "--harness-config", str(config),
-                                "--state-dir", str(self.root / "bot state"), start=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        argv = [line[len("bootstrap <"):-1] for line in self.call_lines() if line.startswith("bootstrap")]
-        self.assertEqual(argv, ["--workdir", str(self.root), "--profile", "harness", "--app-id", "cli_unit",
-                                "--state-dir", str(self.root / "bot state"), "--owner", "ou_owner",
-                                "--harness-config", str(config)])
-
-    def test_mismatched_app_id_never_starts(self):
-        self.stub("codex", "exit 0")
-        result = self.run_setup("--non-interactive", "--app-id", "cli_other", start=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("not --app-id cli_other", result.stderr)
-        self.assertFalse(any(line.startswith("bootstrap") for line in self.call_lines()))

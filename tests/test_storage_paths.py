@@ -1,5 +1,7 @@
 """Workspace/storage boundaries and upgrade compatibility, without real services."""
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -40,58 +42,26 @@ class StoragePathsTest(unittest.TestCase):
             self.assertEqual(component_dir("acme-lark-bridge", repo_root=self.repo), target / "acme-lark-bridge")
         self.assertFalse(target.exists())
 
-    def test_upgrade_keeps_old_topic_and_session_even_with_new_data_home(self):
+    def test_a_checkout_s_local_state_is_not_read(self):
+        # The data a checkout kept in <code>/.local-state went after 0.2.0 (CHANGELOG): the data home is the one place.
         old = self.repo / ".local-state" / "acme-lark-bridge"
         old.mkdir(parents=True)
-        session = old / "acme_session_id"
-        session.write_text("existing-session")
-        with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(self.root / "new data")}):
-            self.assertEqual(component_dir("acme-lark-bridge", repo_root=self.repo), old)
-            self.assertEqual(session.read_text(), "existing-session")
-            self.assertEqual(component_dir("acme-lark-bridge", repo_root=self.repo, preserve_legacy=False),
-                             self.root / "new data" / "acme-lark-bridge")
-        self.assertFalse((self.root / "new data").exists())
-
-    def test_a_resolved_legacy_path_logs_one_warning_line(self):
-        import contextlib
-        import io
-        old = self.repo / ".local-state" / "acme-lark-bridge"
-        old.mkdir(parents=True)
-        for keep, expected in ((True, old), (False, self.root / "tool checkout-data" / "acme-lark-bridge")):
-            with self.subTest(preserve_legacy=keep), contextlib.redirect_stderr(io.StringIO()) as err:
-                self.assertEqual(component_dir("acme-lark-bridge", repo_root=self.repo, preserve_legacy=keep), expected)
-            lines = err.getvalue().splitlines()
-            self.assertEqual(len(lines), int(keep))
-            if keep:
-                self.assertIn(f"legacy .local-state path resolved: {old}", lines[0])
-                self.assertIn(str(self.root / "tool checkout-data"), lines[0])
+        (self.repo / ".local-state" / "codex-lark-bridge").symlink_to(self.root / "unavailable persistent store")
         with contextlib.redirect_stderr(io.StringIO()) as err:
-            component_dir("claude-lark-bridge", repo_root=self.repo)  # Not under .local-state: nothing.
+            self.assertEqual(component_dir("acme-lark-bridge", repo_root=self.repo),
+                             self.root / "tool checkout-data" / "acme-lark-bridge")
+            self.assertEqual(component_dir("codex-lark-bridge", repo_root=self.repo),
+                             self.root / "tool checkout-data" / "codex-lark-bridge")
         self.assertEqual(err.getvalue(), "")
-
-    def test_review_new_root_does_not_reuse_tool_repository(self):
-        old = self.repo / ".local-state" / "example-component"
-        old.mkdir(parents=True)
-        self.assertEqual(component_dir("example-component", repo_root=self.repo, preserve_legacy=False),
-                         self.root / "tool checkout-data" / "example-component")
         self.assertTrue(old.exists())
+        self.assertFalse((self.root / "unavailable persistent store").exists())
 
     def test_component_cannot_escape_data_home(self):
         for name in ("", ".", "..", "../escape", "/absolute"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 component_dir(name, repo_root=self.repo)
 
-    def test_dangling_legacy_link_does_not_select_a_new_namespace(self):
-        legacy = self.repo / ".local-state/codex-lark-bridge"
-        legacy.parent.mkdir()
-        legacy.symlink_to(self.root / "unavailable persistent store")
-        self.assertEqual(component_dir("codex-lark-bridge", repo_root=self.repo),
-                         self.root / "unavailable persistent store")
-        self.assertFalse((self.root / "unavailable persistent store").exists())
-        self.assertFalse(data_home(self.repo).exists())
-
-    def test_service_root_is_the_managers_and_skips_legacy_state(self):
-        (self.repo / ".local-state" / "bridge-services").mkdir(parents=True)
+    def test_service_root_is_the_managers(self):
         self.assertEqual(service_root(self.repo), self.root / "tool checkout-data" / "bridge-services")
         with mock.patch.dict(os.environ, {"COVEY_SERVICE_ROOT": str(self.root / "services")}):
             self.assertEqual(service_root(self.repo), self.root / "services")

@@ -224,7 +224,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 **迁移**（`core/migrate.py` 的 `memory_v2`）在每次启动和 `covey_maintenance.py --apply` 时检查：只看几个文件的修改时间和大小（全局的旧文件、每个专项的 `memory.json`），和上次迁移时一样就什么都不做，所以不随话题数变慢；话题条目的短码在第一次被读到时才给。有变化时：
 
 - 第一次先把旧记忆文件原样拷到 `backups/memory-v2-<时间>/`。
-- 旧版的通用原则、通用知识条目进 `memory/global.json`（旧编号 `principle:p…`、`knowledge:k…` 记成别名，旧编号照样查得到）。回滚期间旧版新加的照样补进来；旧版改了的，新版这边没改过就跟着改，改过就把旧版的写法放进待审核让主人挑；旧版删了的收起（能放回）。工作区的原则和知识条目放进待审核 `memory/review.json`（旧版没处理的“你反复说的”候选不再搬进来）。
+- 旧版的通用原则、通用知识条目在第一次迁移时进 `memory/global.json`（旧编号 `principle:p…`、`knowledge:k…` 记成别名，旧编号照样查得到），只导一次：`0.2.0` 之后，回滚到 `memory_v2` 之前的版本期间它写进 `principles.json`、`knowledge/` 的不再补进来。工作区的原则和知识条目放进待审核 `memory/review.json`（旧版没处理的“你反复说的”候选不再搬进来）。
 - 负责人记的约束和决定（主人没确认过）原来都当参考带。早先的迁移把近 7 天每轮实际带过的当专项规矩带（标“别人总结的”），同时放进待审核；现在不再往待审核里放（负责人记的不排队审），以前放进去的照旧能采纳（算你定的）或不要（保持原样，仍是负责人记的），14 天没处理关成过期、照旧当规矩带。
 
 | 旧来源 | 新的类别 | 谁定的 |
@@ -240,13 +240,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 
 删掉的条目是作废，收进历史（旧版的 `valid` 是 done 或 superseded）的是收起（决定是办完）。
 
-**回滚**：回到旧版时它读自己的旧文件；要把迁移后新记的全局条目和决定也带回旧版，停服务后跑
-
-```bash
-python3 -B scripts/memory_migrate.py --state "$STATE_DIR" --export-legacy
-```
-
-全局规矩写回 `principles.json`、资料写回知识条目、新决定写成专项 `memory.json` 里的回答（新版读的时候不会重复）。`--dry-run` 只报会迁什么，`--apply` 立刻跑一次迁移，`--stats` 打印各范围各类的条数。
+**回滚**：回滚目标不早于 `memory_v2`（它们都读写 `memory/global.json`）。回到 `memory_v2` 之前的版本时它只读自己的旧文件，看不到迁移后新记的全局条目和决定；把它们写回旧格式的导出（`--export-legacy`）在 `0.2.0` 之后删掉了。`scripts/memory_migrate.py` 的 `--dry-run` 只报会迁什么，`--apply` 立刻跑一次迁移，`--stats` 打印各范围各类的条数。
 
 ## 注册与启动服务
 
@@ -611,7 +605,7 @@ python3 -B bin/covey_service_install.py --mode auto --uninstall   # 删掉单元
 
 **systemd 模式**
 
-- 写入 `~/.config/systemd/user/covey-manager.service`（改名前装过、已有 `lark-bridge-manager.service` 的机器沿用旧名）并 `daemon-reload`，`--activate` 时 `enable --now`。单元的启动命令是运行安装器的那个 Python 加安装器所在 release 的 `bin/covey_service.py`。
+- 写入 `~/.config/systemd/user/covey-manager.service`（改名前的 `lark-bridge-manager.service` 在 `0.2.0` 之后不再认，见[弃用预告](compat.md#弃用预告)）并 `daemon-reload`，`--activate` 时 `enable --now`。单元的启动命令是运行安装器的那个 Python 加安装器所在 release 的 `bin/covey_service.py`。
 - 用户服务默认只在登录期间运行。用户没开 linger 时，安装器的输出带 `hint`：`sudo loginctl enable-linger <用户>`（要 root，安装器不替你跑）。
 - 没有用户 systemd（`/run/systemd/system` 不存在，或 `systemctl --user` 连不上用户管理器，常见于容器和没登录过的 ssh）：`auto` 退回 `manager`；明确写 `--mode systemd` 时在前一种情况下报错。
 - 单元配置 `Restart=always`（10 秒后重启）和 `KillMode=process`：停止或重启单元只结束 Manager，Bridge 和任务进程留着，由下一个 Manager 接管。单元停着期间 Bridge 照常运行，但它退出后没人重启。这些行为由单元配置推出，测试只核对单元文件内容。
@@ -651,4 +645,4 @@ Bridge 每天检查飞书应用缺不缺权限、事件和菜单，缺了在私�
 
 ## 旧安装脚本与手动配置
 
-`./install`（[安装](install.md)）取代了旧安装脚本 `scripts/setup_harness_bridge.sh`；它和 `scripts/bootstrap_harness_bridge.sh` 仍可用、不再推荐。手工控制每一步见[手工安装](manual-install.md)，在开发者后台手动配飞书应用见[飞书应用配置](feishu-app.md#在开发者后台手动配置)。
+`./install`（[安装](install.md)）取代了旧安装脚本 `scripts/setup_harness_bridge.sh`，它在 `0.2.0` 之后删掉了；注册服务的 `scripts/bootstrap_harness_bridge.sh` 照常在用。手工控制每一步见[手工安装](manual-install.md)，在开发者后台手动配飞书应用见[飞书应用配置](feishu-app.md#在开发者后台手动配置)。

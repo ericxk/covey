@@ -221,20 +221,6 @@ ENTRIES = {
 }
 
 
-# The names before the rename (2026-11-14; covey_main_mcp.py 2026-11-16): forwarders, what service manifests, boot hooks, crontabs and scripts call.
-OLD_ENTRIES = {
-    "bridge_app_setup.py": "covey_app_setup.py", "bridge_doctor.py": "covey_doctor.py",
-    "bridge_main_mcp.py": "covey_butler_mcp.py", "covey_main_mcp.py": "covey_butler_mcp.py", "bridge_memguard.py": "covey_memguard.py",
-    "bridge_pairing.py": "covey_pairing.py", "bridge_service.py": "covey_service.py",
-    "bridge_service_install.py": "covey_service_install.py", "lark_install_browser.py": "covey_install_browser.py",
-    "lark_bridge_maintenance.py": "covey_maintenance.py", "lark_bridge_paths.py": "covey_paths.py",
-    "lark_app_console.py": "covey_app_console.py", "lark_bridge_workspaces.py": "covey_workspaces.py",
-    "lark_feishu_web.py": "covey_feishu_web.py",
-    "lark_workspace_reader.py": "covey_workspace_reader.py",
-    "lark_harness_bridge.py": "covey_bridge.py", "lark_task_runner.py": "covey_runner.py",
-}
-
-
 # The entries an enabled extension brings in its bin/: a release puts them in bin/ (scripts/assemble_release.py), over a
 # core forwarder of the same name; they are that extension's to test, never named here.
 EXTENSION_ENTRIES = {path.name for directory in extensions.package_dirs() for path in (directory / "bin").glob("*.py")}
@@ -286,17 +272,10 @@ class EntrypointTests(unittest.TestCase):
         for name in EXTENSION_ENTRIES & shims.keys():
             shims.pop(name)
         self.assertEqual(shims, present(ENTRIES))
-        # The bridge starts task runners itself; neither is a module shim.
-        # The old entry names stay as forwarders to the new ones (manifests, boot hooks and crontabs name them).
-        forwards = {}
-        for name in present(OLD_ENTRIES):
-            tree = parse(read(BIN / name))
-            calls = [n for n in walk(tree) if isinstance(n, ast.Call) and hasattr(n.func, "attr")]
-            self.assertEqual([n.func.attr for n in calls if n.func.attr == "run_path"], ["run_path"], name)
-            forwards[name] = [n.args[0].value for n in calls if n.func.attr == "with_name"][0]
-        self.assertEqual(forwards, present(OLD_ENTRIES))
+        # The bridge starts task runners itself; neither is a module shim. The entry names from before the rename
+        # (2026-11-14) went after 0.2.0 (CHANGELOG): no forwarder is left.
         self.assertEqual({p.name for p in BIN.glob("*.py")} - EXTENSION_ENTRIES,
-                         {*present(ENTRIES), *present(OLD_ENTRIES), "covey_bridge.py", "covey_runner.py"})
+                         {*present(ENTRIES), "covey_bridge.py", "covey_runner.py"})
         for module in present(ENTRIES).values():
             if module.split(".")[0] != "covey" and not extensions.enabled():
                 continue  # An extension's compat shim; the extension is off.
@@ -308,12 +287,10 @@ class EntrypointTests(unittest.TestCase):
                                 cwd=BIN, capture_output=True, text=True, timeout=60)
         self.assertEqual((result.returncode, result.stdout), (0, "ok\n"), result.stderr[-2000:])
 
-    def test_entries_start_from_their_historical_paths(self):
+    def test_entries_start_from_their_paths(self):
         # Each entry is a process of its own; started a few at a time, they take a fraction of the time one by one did.
         entries = [(name, ("--help",)) for name in sorted(present(ENTRIES))]
-        olds = [(old, ("--harness", "unified", "--help") if old == "lark_harness_bridge.py" else ("--help",))
-                for old in sorted(present(OLD_ENTRIES))]
-        runs = [*entries, ("covey_bridge.py", ("--harness", "unified", "--help")), *olds]
+        runs = [*entries, ("covey_bridge.py", ("--harness", "unified", "--help"))]
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(lambda run: run_entry(run[0], *run[1]), runs))
         done = dict(zip(range(len(runs)), results))
@@ -324,10 +301,6 @@ class EntrypointTests(unittest.TestCase):
         result = done[len(entries)]
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
         self.assertIn("--harness-config", result.stdout)
-        for i, (old, _) in enumerate(olds, len(entries) + 1):  # The old names reach the same entries.
-            with self.subTest(old):
-                self.assertEqual(done[i].returncode, 0, done[i].stderr[-2000:])
-                self.assertIn("usage:", done[i].stdout)
 
     def test_entries_import_their_own_package_not_the_cwd_one(self):
         # The service runs with PYTHONPATH=":..." (an empty entry is the cwd) and its
@@ -508,13 +481,6 @@ class RosterTest(unittest.TestCase):
                      "backends/claude/doubao.py", "backends/claude/gateways.py"):
             self.assertFalse((PACKAGE / gone).exists(), gone)
         self.assertFalse(list(BIN.glob("lark_doubao_*")) + list(BIN.glob("lark_trae_*")))
-
-    def test_setup_probes_every_cli_backend(self):
-        script = read(REPO / "scripts/setup_harness_bridge.sh")
-        probed = re.search(r"for cli in ([a-z\- ]+); do", script).group(1).split()
-        # The others are an enabled extension's, which prepares its own runtime.
-        # ACP has no program of its own to probe: each configured agent's is checked when it is (app/availability.py).
-        self.assertEqual(set(probed) | {"acp"} | {name for e in extensions.manifests() for name in e.harnesses}, set(NAMES))
 
     def test_providers_are_not_harnesses_and_each_runs_in_one(self):
         # The owner (2026-11-03): Acme is where models come from, never a Harness of its own.
@@ -729,6 +695,13 @@ CODE_SUFFIXES = (".py", ".sh", ".json", ".js", ".html", ".css", ".md")
 DOC_UNTRACKED_PATHS = {
     "lark_bridge_boot_hook.py",  # Written into the user's site-packages by the service install.
 }
+# Removed after 0.2.0 (docs/compat.md 弃用预告): the docs name them so a deployment still naming one finds what to do.
+DOC_REMOVED_PATHS = {"harness_bridge.py", "scripts/setup_harness_bridge.sh", "bin/lark_harness_bridge.py",
+                     *(f"{name}.py" for name in (
+                         "bridge_app_setup", "bridge_doctor", "bridge_main_mcp", "bridge_memguard", "bridge_pairing",
+                         "bridge_service", "bridge_service_install", "covey_main_mcp", "lark_app_console",
+                         "lark_bridge_maintenance", "lark_bridge_paths", "lark_bridge_workspaces", "lark_feishu_web",
+                         "lark_harness_bridge", "lark_install_browser", "lark_task_runner", "lark_workspace_reader"))}
 # Backticked names from outside this repo (Feishu, CardKit, Claude Code, the environment) or defined in the docs.
 DOC_EXTERNAL_NAMES = {"SERVICE_ROOT", "partial_update_setting", "stream_idle_timeout_ms", "DEEPSEEK_API_KEY",
                       "offline_access", "OnP2CardActionTrigger", "card_content", "LARK_SEND_AS_USER_CHAT_NAME"}
@@ -771,6 +744,8 @@ DOC_EXPORT_PACKED = {"tests/golden/cards.json"}
 def doc_path_exists(doc, path, basenames):
     if path in DOC_UNTRACKED_PATHS:
         return True
+    if path in DOC_REMOVED_PATHS:
+        return not (REPO / path).exists() and not (BIN / path).exists()  # Named as removed: it must be gone.
     if any((base / path).exists() for base in (REPO, PACKAGE, PACKAGE / "backends", (REPO / doc).parent)):
         return True
     if path in DOC_EXPORT_PACKED and (REPO / (path + ".xz")).exists():
@@ -920,7 +895,7 @@ class StandardLibraryTest(unittest.TestCase):
     A test module that imported Pillow at its top failed to import on CI, and its one stand-in case made every
     full run refuse a "stale map" (4754 cases there, 4769 here)."""
 
-    OWN = {"covey", "harness_bridge", "support", "__future__"}
+    OWN = {"covey", "support", "__future__"}
 
     def test_a_package_from_elsewhere_is_imported_where_its_absence_is_handled(self):
         found = []

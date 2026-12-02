@@ -32,11 +32,8 @@ from covey.cards.trace_updates import incremental_actions, panel_json
 from covey.cards.trace_view import (
     FOLD_CHARS, TRACE_ELEMENTS, TraceView, element_count, json_size as json_bytes, text_chunks)
 from covey.core.text import safe_text, short_count
-from covey.core.jobs import job_path, read_job_record
-from covey.core.maintenance import dry_run_report, maintain
-from covey.core.migrate import MIGRATIONS, migrate, pending
 from covey.core.trace import TRACE_BYTES, ToolTrace, task_trace
-from covey.core.trace_store import compress_trace, load_trace, save_embedded, save_trace, trace_path
+from covey.core.trace_store import compress_trace, load_trace, save_trace, trace_path
 from covey.feishu.events import CARD_ACTION_EVENT_JQ
 
 
@@ -1063,108 +1060,6 @@ class IncrementalTests(unittest.TestCase):
         self.assertTrue(incremental_actions(old,new))
 
 
-class EmbeddedTraceMigrationTest(unittest.TestCase):
-    """core/migrate.py writes the process snapshot an older job record embeds to its traces/ file once."""
-
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.state = Path(temp.name)
-        # This step alone: the others (desk-retire, tests/test_compat_desk_topics.py) have their own tests.
-        from covey.core import migrate as steps
-        self.enterContext(patch.dict(steps.STEPS, {steps.EMBEDDED_TRACE: steps.STEPS[steps.EMBEDDED_TRACE]},
-                                          clear=True))
-
-    def embed(self, key, note, **fields):
-        trace = ToolTrace()
-        trace.started_at, trace.ended_at, trace.output_tokens = 1000, 1030, 77
-        trace.note('b', note)
-        trace.note('a', 'first ' + note)
-        snapshot = trace.snapshot()
-        snapshot['step_order'] = ['a', 'b']  # A record's order may differ from its steps' key order.
-        path = job_path(self.state, key)
-        path.write_text(json.dumps({'key': key, 'job_id': 1, 'trace_snapshot': snapshot, **fields}, indent=2))
-        return path, snapshot
-
-    def test_each_embedded_snapshot_is_written_once_and_reads_as_it_did(self):
-        one, embedded = self.embed('one', 'alpha')
-        two, _ = self.embed('two', 'beta')
-        none = job_path(self.state, 'none')
-        none.write_text(json.dumps({'key': 'none', 'job_id': 3}))
-        save_trace(self.state, 'two', {'steps': {'x': {'title': 'newer', 'started': 1}}})
-        saved = trace_path(self.state, 'two')
-        records = {path: path.read_bytes() for path in (one, two, none)}
-        self.assertIsNone(load_trace(self.state, read_job_record(one)))
-        lines = []
-        self.assertEqual(migrate(self.state, log=lines.append), {'embedded-trace': {'written': 1, 'failed': 0}})
-        self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith('record migrations embedded-trace:written=1,failed=0 elapsed_ms='))
-        self.assertEqual({path: path.read_bytes() for path in records}, records)  # The records are not touched.
-        self.assertEqual(ToolTrace.restore(load_trace(self.state, read_job_record(one))).snapshot(),
-                         ToolTrace.restore(embedded).snapshot())
-        self.assertEqual(list(load_trace(self.state, read_job_record(one))['steps']), ['a', 'b'])
-        self.assertEqual(list(load_trace(self.state, read_job_record(two))['steps']), ['x'])  # Its own file stays.
-        self.assertFalse(trace_path(self.state, 'none').exists())
-        files = {path: path.read_bytes() for path in (trace_path(self.state, 'one'), saved)}
-        self.assertTrue(json.loads((self.state / MIGRATIONS).read_text())['embedded-trace']['done'])
-        self.assertEqual(migrate(self.state, log=lines.append), {})  # Done: one read of migrations.json.
-        (self.state / MIGRATIONS).unlink()
-        self.assertEqual(migrate(self.state), {'embedded-trace': {'written': 0, 'failed': 0}})  # Idempotent anyway.
-        self.assertEqual(({path: path.read_bytes() for path in files}, len(lines)), (files, 1))
-
-    def test_a_gzipped_file_counts_and_a_run_cut_short_resumes(self):
-        self.embed('a', 'alpha')
-        self.embed('b', 'beta')
-        self.embed('c', 'gamma')
-        save_trace(self.state, 'c', {'steps': {'x': {'title': 'own', 'started': 1}}})
-        compress_trace(self.state, 'c', older_than=time.time() + 1, finished=lambda: True)
-        self.assertTrue(trace_path(self.state, 'c').with_suffix('.jsonl.gz').exists())
-        real = save_embedded
-
-        def cut(state, key, snapshot):
-            if key == 'b':
-                raise OSError('disk')
-            return real(state, key, snapshot)
-        with patch('covey.core.migrate.save_embedded', side_effect=cut):
-            self.assertEqual(migrate(self.state), {'embedded-trace': {'written': 1, 'failed': 1}})
-        self.assertFalse((self.state / MIGRATIONS).exists())  # Not done: the next run goes on.
-        first = trace_path(self.state, 'a').read_bytes()
-        self.assertEqual(migrate(self.state), {'embedded-trace': {'written': 1, 'failed': 0}})
-        self.assertEqual(trace_path(self.state, 'a').read_bytes(), first)
-        self.assertIn('beta', json.dumps(load_trace(self.state, {'key': 'b'})))
-        self.assertEqual(list(load_trace(self.state, {'key': 'c'})['steps']), ['x'])
-        self.assertFalse(trace_path(self.state, 'c').exists())
-
-    def test_maintenance_apply_migrates_too(self):
-        self.embed('one', 'alpha')
-        plan = maintain(self.state, apply=True, backup=False)
-        self.assertEqual(plan['migrated'], {'embedded-trace': {'written': 1, 'failed': 0}})
-        self.assertIn('alpha', json.dumps(load_trace(self.state, {'key': 'one'})))
-
-    def test_records_it_cannot_write_are_named_and_do_not_stop_the_start(self):
-        self.embed('fine', 'alpha')
-        self.embed('blocked', 'beta')
-        trace_path(self.state, 'blocked').mkdir(parents=True)  # Its file cannot be written.
-        # By hand: a record from before the migration, its snapshot malformed.
-        job_path(self.state, 'odd').write_text(json.dumps({'key': 'odd', 'trace_snapshot': {'children': {'c': 'x'}}}))
-        lines = []
-        with patch('covey.core.migrate.FAILED_KEYS', 1):
-            self.assertEqual(migrate(self.state, log=lines.append), {'embedded-trace': {'written': 1, 'failed': 2}})
-        self.assertRegex(lines[0], r'^record migrations embedded-trace:written=1,failed=2 elapsed_ms=\d+ '
-                                   r'embedded-trace:failed_keys=(blocked|odd),\+1$')
-        self.assertFalse((self.state / MIGRATIONS).exists())  # Not done: the next start tries them again.
-        self.assertEqual(pending(self.state), {'embedded-trace': 2})
-
-    def test_the_dry_run_lists_the_migration_until_it_is_done(self):
-        self.embed('one', 'alpha')
-        last = lambda: dry_run_report(self.state).splitlines()[-1]
-        self.assertEqual(last(), '旧记录迁移（core/migrate.py，--apply 和 Bridge 启动时先做）：embedded-trace 还没做完，'
-                                 '内嵌执行过程待写成 traces/ 文件的记录 1 条')
-        self.assertFalse(trace_path(self.state, 'one').exists())  # The dry run writes nothing.
-        migrate(self.state)
-        self.assertEqual(last(), '旧记录迁移（core/migrate.py，--apply 和 Bridge 启动时先做）：已做完')
-
-
 class TracePaginationTest(unittest.TestCase):
     """The one page of a process record: on a recovery card, from its traces/ file, gzipped or not. A page picked on a card
     sent with page controls (before 2026-11-04) says the card is stale (旧卡统一回已失效) and redraws nothing."""
@@ -1176,7 +1071,7 @@ class TracePaginationTest(unittest.TestCase):
         trace = ToolTrace()
         trace.note('n', '进展全文' * 15000)
         self.record = dict(job_id=5, key='job', card_message_id='original', card_id='card', trace_snapshot=trace.snapshot())
-        save_embedded(self.ctx.state_dir, 'job', self.record['trace_snapshot'])  # As core/migrate.py writes it.
+        save_trace(self.ctx.state_dir, 'job', self.record['trace_snapshot'])
         self.app = build_claude_app()
         self.app.harness.topic_records = lambda *_: [self.record]
         self.app.harness.topic_record = lambda *_: self.record
@@ -1255,27 +1150,6 @@ class TracePaginationTest(unittest.TestCase):
         fields = [field.strip() for field in CARD_ACTION_EVENT_JQ.strip('{}').split(',')]
         self.assertIn('option', fields)
         self.assertIn('input_value', fields)  # The page-number box.
-
-    def test_a_record_from_before_process_files_renders_once_migrated(self):
-        # Older job records embed the process (trace_snapshot, tool_steps and child_steps beside it) and have no
-        # traces/ file until core/migrate.py writes one.
-        trace = ToolTrace()
-        trace.steps = {'n1': {'title': '进展说明', 'detail': '先读取目录结构', 'status': 'note', 'started': 1000},
-                       'agent-c1': {'title': '子任务', 'detail': '核对配置', 'status': 'done', 'started': 1001,
-                                    'agent_id': 'c1'}}
-        trace.agents = {'c1': {'name': '核对配置', 'status': 'completed', 'started_at': 1001, 'ended_at': 1010,
-                               'background': False, 'parent_id': None}}
-        trace.children['c1'] = ToolTrace()
-        trace.children['c1'].steps = {'m1': {'title': '进展说明', 'detail': '配置一致', 'status': 'note', 'started': 1002}}
-        self.record = dict(job_id=5, key='old-job', card_message_id='original', card_id='card', status='done',
-                           elapsed_seconds=30, trace_snapshot=trace.snapshot(), tool_steps=trace.steps,
-                           child_steps={'c1': trace.children['c1'].steps}, agents=trace.agents)
-        job_path(self.ctx.state_dir, 'old-job').write_text(json.dumps(self.record))  # By hand: from before the migration.
-        migrate(self.ctx.state_dir)
-        drawn = json.dumps(recovery_card({**self.record, 'topic_id': 'topic', 'status': 'interrupted'},
-                                         state_dir=self.ctx.state_dir), ensure_ascii=False)
-        self.assertIn('先读取目录结构', drawn)
-        self.assertIn('核对配置', drawn)
 
     def test_paused_question_keeps_live_card_sequence_in_sync(self):
         progress = SimpleNamespace(card_id='card', sequence=10)

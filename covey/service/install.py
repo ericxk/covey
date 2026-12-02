@@ -44,14 +44,6 @@ def systemd_unit(root):
 
 
 UNIT = 'covey-manager.service'
-# compat(a61792e): what earlier releases installed; a machine that has it keeps it (no stop and swap); retire when no
-# machine has its unit file (compat_report: old-unit)
-OLD_UNIT = 'lark-bridge-manager.service'
-
-
-def unit_name():
-    """The unit this machine's Manager uses: the old name where that unit file already exists, else UNIT."""
-    return OLD_UNIT if (Path.home() / '.config/systemd/user' / OLD_UNIT).is_file() else UNIT
 
 MANAGER_NOTE = ('no boot hosting available here (no launchd, no user systemd): the Manager runs as a plain background '
                 'process and does not start again after a reboot; run the install again after one')
@@ -167,11 +159,11 @@ def uninstall_cron(run=subprocess.run, root=None):
 
 
 def systemd_status(run=subprocess.run):
-    row = {'mode': 'systemd-user', 'unit': unit_name(), 'registered': (Path.home() / '.config/systemd/user' / unit_name()).is_file()}
+    row = {'mode': 'systemd-user', 'unit': UNIT, 'registered': (Path.home() / '.config/systemd/user' / UNIT).is_file()}
     if not row['registered'] or not user_systemd_usable(run):
         return row
-    row['enabled'] = _run(run, ['systemctl', '--user', 'is-enabled', unit_name()]).stdout.strip() == 'enabled'
-    row['active'] = _run(run, ['systemctl', '--user', 'is-active', unit_name()]).stdout.strip() == 'active'
+    row['enabled'] = _run(run, ['systemctl', '--user', 'is-enabled', UNIT]).stdout.strip() == 'enabled'
+    row['active'] = _run(run, ['systemctl', '--user', 'is-active', UNIT]).stdout.strip() == 'active'
     return row
 
 
@@ -180,7 +172,7 @@ def install_systemd(root, activate, run=subprocess.run):
         raise ValueError('systemd is not running on this host')
     folder = Path.home() / '.config/systemd/user'
     folder.mkdir(parents=True, exist_ok=True)
-    unit = folder / unit_name()
+    unit = folder / UNIT
     unit.write_text(systemd_unit(root))
     run(['systemctl', '--user', 'daemon-reload'], check=True)
     if activate:
@@ -195,7 +187,7 @@ def install_systemd(root, activate, run=subprocess.run):
 
 
 def uninstall_systemd(run=subprocess.run):
-    unit = Path.home() / '.config/systemd/user' / unit_name()
+    unit = Path.home() / '.config/systemd/user' / UNIT
     if user_systemd_usable(run):
         _run(run, ['systemctl', '--user', 'disable', '--now', unit.name], 30)
     existed = unit.exists()
