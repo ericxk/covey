@@ -42,7 +42,7 @@ python3 -B scripts/land.py wait [名字]             # 没等到就接着等（�
 python3 -B scripts/land.py status                  # 队列、正在跑的一批、最近的结果
 ```
 
-- **交卷之前**：分支上提交好（`tests/test_map.json` 的改动不用提交），只跑过本改动相关的测试（`run`）。分支里不要有合并提交，要同步就 rebase。
+- **交卷之前**：分支上提交好（`tests/test_map.json` 的改动不用提交），只跑过本改动相关的测试（`run`）。分支里不要有合并提交，要同步就 rebase。`submit` 入队前先在这个 worktree 里并行跑几个十几秒的模块（`land.py` 的 `GATE`：`test_glossary`、`test_privacy_check`，公开文档里的话题号和日期、隐私检查拦下的路径和地址），没过就不入队、说出失败的用例，修好提交再交；以前这类问题要等整批全量红了才打回。
 - **队列**在这个克隆共用的 git 目录里（`git rev-parse --git-common-dir` 下的 `covey-land/`，交的提交在 `refs/land/<名字>`），同一克隆的各 worktree 都看得见；成批之前什么都不推。
 - **一批**：同一时刻只有一个驱动（`submit` 发现没有就在后台起一个，队列空了它自己退出）。它把排队的分支按交卷先后 cherry-pick 到最新的 `origin/main` 上，在自己的 worktree（`covey-land/batch`）里整批跑一次全量（地图过期时跑 `build`，地图随这一批刷新一次），失败的模块照 `test_map.py` 的规矩重跑一次。只改地图的提交不带进来，只在地图上冲突时用 `main` 的。
 - **绿了**快进推 `main`。这期间 `main` 被别人推过、推不上去时，把这一批搬到新的 `main` 上再推（结果里 `moved_onto_newer_main`，这一批的地图提交留给下一批）；新来的提交也改了这一批改的文件时，先在新 `main` 上跑这一批改动选出的测试（`run --diff`）。搬的时候冲突，或者这些测试没过，就从头再成一批。
@@ -64,7 +64,9 @@ python3 -B scripts/land.py status                  # 队列、正在跑的一批
 | 类体里的赋值（dataclass、NamedTuple 字段） | 跑过这个类方法的模块，加把这个名字当属性、关键字或字符串用的函数跑过的模块 |
 | 其余函数外的改动、给定的路径 | 整个文件：跑过它的模块加直接导入它的测试模块 |
 | 地图不认识的 Python 文件 | 导入它的测试模块（含经 `tests/support/`）；都没有就全量 |
-| Markdown | 不选；`test_structure` 每次都跑 |
+| Markdown | 不选具体模块；带上 `test_structure` 和 `test_glossary` |
+
+`test_structure`（约 70 秒，读整个包）不再每次都跑：这个分支（`HEAD` 加工作区，和它离开 `origin/main` 的地方比）改了 Markdown、在 `covey/`、`bin/`、`scripts/`、`tests/`、`extensions/` 下增删了文件、改了它整份读或在表里点名的文件，或者改动的行里有它查的写法（导入、读环境变量和选项、登记过的调用和卡片 kind、中间态、模块级常量、复用引号的 f 字符串、模块 docstring）时才带上（`scripts/test_map.py` 的 `guards`，`run` 会说为什么带或不带）。没有 `origin/main` 可比时照旧每次都带。批量合入整批跑全量时照常跑它。
 
 导入扫描按文件缓存在台账旁的 `test-map-scan.json`。常量可能影响没跑过该文件函数的测试，所以阶段末仍要一次全量。改了共享层（worker、保存结果、会话保护、问答）时确认选中了 `test_backend_contract`，扩展启用时还有扩展自己的保存结果用例。
 
@@ -259,7 +261,7 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 - `pyflakes covey bin tests scripts extensions`：只允许 2 条有意的未使用导入，都在扩展里：它的后端模块为兼容再导出的两个名字（扩展不在时没有这两条）。
 - `bash -n scripts/*.sh`；装了 ruff 时加 `ruff check --select F821`。
 - `python3 -B scripts/code_map.py --check`：`AGENTS.md` 的模块表和各模块 docstring 一致。加、删、搬模块或改了 docstring 首句后跑 `--write`（`test_structure` 的 `CodeMapTest` 也查）。
-- 文档引用：`test_structure.DocReferenceTest` 每次都跑，检查 `AGENTS.md`、`README.md` 和 `docs/*.md`（不含 `docs/history/`）。反引号里的仓库路径（代码地图里相对 `covey/` 的也算）和相对链接（含 `#标题`）必须存在；有意不在仓库里的路径列在 `DOC_UNTRACKED_PATHS`。代码里找不到的反引号名字只打印，外来的名字列在 `DOC_EXTERNAL_NAMES`。
+- 文档引用：`test_structure.DocReferenceTest`（改了 Markdown 就跑），检查 `AGENTS.md`、`README.md` 和 `docs/*.md`（不含 `docs/history/`）。反引号里的仓库路径（代码地图里相对 `covey/` 的也算）和相对链接（含 `#标题`）必须存在；有意不在仓库里的路径列在 `DOC_UNTRACKED_PATHS`。代码里找不到的反引号名字只打印，外来的名字列在 `DOC_EXTERNAL_NAMES`。
 - 名词：`test_glossary` 检查[名词表](glossary.md)里“不再用”的词不出现在四处：卡片金样里所有样本的文字、管家和负责人的规则全文（含唤醒说明和交给话题的说明）、两者看到的全部工具说明，以及 `covey/` 里所有字符串字面量（不含注释和 docstring）。必须保留旧词的字面量（如认旧记录的写法）列在测试的 `ALLOWED`，写明原因。
 - 环境变量与选项：`test_structure.InventoryTest` 核对代码读的环境变量、命令行选项和 [configuration.md 的一览表](configuration.md#环境变量与选项一览)。
 

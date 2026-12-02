@@ -118,6 +118,16 @@ class LandTest(unittest.TestCase):
         self.assertEqual(out.read_text().split(), [head, "topic-b", "1"])
         self.assertIn("hook.out", (land.home(self.clone) / "hook.log").read_text())
 
+    def test_a_failing_hand_in_check_queues_nothing_and_says_which(self):
+        where = self.topic("a", **{"x.txt": "x\n", "tests__test_glossary.py": (
+            "import unittest\n\n\nclass G(unittest.TestCase):\n    def test_no_topic_numbers(self):\n"
+            "        self.fail('T1234 in docs')\n")})
+        with self.assertRaisesRegex(land.LandError, "hand-in checks failed.*test_glossary.*test_no_topic_numbers"):
+            land.submit("why", 0, cwd=where, spawn=False)
+        self.assertEqual(land.queued(land.home(self.clone)), [])
+        self.commit(where, "fixed", **{"tests__test_glossary.py": "import unittest\n"})
+        self.hand_in(where)
+
     def test_a_hook_that_cannot_start_leaves_the_batch_landed(self):
         run("config", land.HOOK, "/nonexistent/hook {commit}", cwd=self.clone)
         self.hand_in(self.topic("a", **{"x.txt": "x\n"}))

@@ -919,6 +919,66 @@ class FingerprintTest(unittest.TestCase):
         self.assertNotEqual(doc, agents)
 
 
+class GuardsTest(unittest.TestCase):
+    """test_structure and test_glossary come with what the branch touches, against where it left origin/main (T1174)."""
+
+    X = '"""The x module."""\nimport os\n\n\ndef f():\n    return 1\n'
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="guards-"))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.root)])
+        self.repo = self.root / "clone"
+        self.git("init", "-q", "--bare", "-b", "main", str(self.root / "origin.git"), cwd=self.root)
+        self.git("init", "-q", "-b", "main", str(self.repo), cwd=self.root)
+        self.write("covey/app/x.py", self.X)
+        self.write("covey/app/listed.py", "A = 1\n")
+        self.write("tests/test_structure.py", 'NAMED = ("app/listed.py",)\n')
+        self.write("docs/usage.md", "u\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", "-m", "one")
+        self.git("remote", "add", "origin", str(self.root / "origin.git"))
+        self.git("push", "-q", "origin", "main")
+        self.git("fetch", "-q", "origin")
+        self.enterContext(mock.patch.object(test_map, "REPO", self.repo))
+
+    def git(self, *args, cwd=None):
+        options = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", *options, *args], cwd=cwd or self.repo, check=True, capture_output=True)
+
+    def write(self, path, text):
+        (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / path).write_text(text)
+
+    def guards(self):
+        with redirect_stderr(io.StringIO()) as err:
+            found = test_map.guards()
+        return found, err.getvalue()
+
+    def test_a_function_body_alone_leaves_them_out(self):
+        self.write("covey/app/x.py", self.X.replace("return 1", "return 2"))
+        self.git("commit", "-q", "--no-verify", "-am", "body")  # Committed or not, the branch counts.
+        found, err = self.guards()
+        self.assertEqual(found, set())
+        self.assertIn("left out", err)
+
+    def test_what_it_reads_brings_test_structure_and_markdown_the_glossary_too(self):
+        cases = (("covey/app/x.py", self.X.replace("import os", "import os\nimport json"), {"test_structure"}),
+                 ("covey/app/x.py", self.X.replace("The x module", "The new x module"), {"test_structure"}),
+                 ("covey/app/listed.py", "A = 2\n", {"test_structure"}),
+                 ("covey/app/new.py", "B = 1\n", {"test_structure"}),
+                 ("docs/usage.md", "v\n", {"test_structure", "test_glossary"}))
+        for path, text, wanted in cases:
+            with self.subTest(path=path, text=text):
+                self.git("checkout", "-q", "--", ".")
+                self.git("clean", "-qfd")
+                self.write(path, text)
+                self.assertEqual(self.guards()[0], wanted)
+
+    def test_without_origin_main_it_runs_every_time(self):
+        self.git("remote", "remove", "origin")
+        self.assertEqual(self.guards()[0], set(test_map.ALWAYS))
+
+
 class SourceTest(unittest.TestCase):
     def test_a_binary_file_reads_in_the_tree_and_at_a_commit_without_failing(self):
         png = b"\x89PNG\n\x1a\n\x00\xff"  # Without \r: text mode turns \r\n into \n.

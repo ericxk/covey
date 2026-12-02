@@ -25,6 +25,7 @@ What it does (docs/testing.md 批量合入):
   only the failed modules on longer prefixes of the batch (bisection), sends back the first branch that brings a
   failure in, with the tests it breaks, and starts the batch again without it. A failure that does not come back
   where the full run had it is a loaded machine's chance (named as ``flaky``; the batch lands).
+- Before a branch is queued, GATE's seconds-long modules run in its worktree (``gate``): one failing, nothing is queued.
 - Landed: the command ``git config covey.land-hook`` names, if any, starts detached (HOOK, ``fire_hook``): the owner's
   machine has its release follow main with it (docs/testing.md 批量合入).
 """
@@ -51,6 +52,11 @@ REMOTE, MAIN = "origin", "main"
 # sets it: unset, nothing runs. Filled in: {commit} (main's new head), {batch} (the names, comma separated) and {tested}
 # (1: this very commit passed the full suite in the batch, 0: it did not, or the batch moved onto a newer main).
 HOOK = "covey.land-hook"
+# Seconds-long modules run in the branch's worktree before it is queued (``gate``): most branches sent back were sent back
+# by these (a topic number or a date in a public doc, a path or an address the privacy check knows), each after a whole
+# batch's full run (T1174). A clone without them (a test's) skips the gate.
+GATE = ("test_glossary", "test_privacy_check")
+GATE_SECONDS = 300
 # unittest's lines as test_map.py prints them: "FAIL: name (test_x.Case.test_y)", and a module whose child process
 # ended without its report "ERROR: test_x (exit code 3)".
 FAILED = re.compile(r"^(?:FAIL|ERROR): (?:.*?\((test_\w+(?:\.\w+)+)\)|(test_\w+) \()", re.M)
@@ -388,6 +394,35 @@ def start_driver(state: Path, cwd=None) -> None:
     log.close()
 
 
+def gate(cwd=None) -> None:
+    """Run GATE's modules (those the branch has), in parallel, in the branch's worktree; LandError naming the failures."""
+    root = Path(git("rev-parse", "--show-toplevel", cwd=cwd).strip())
+    names = [name for name in GATE if (root / "tests" / f"{name}.py").is_file()]
+    if not names:
+        return
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")]))}
+    runs = [subprocess.Popen([sys.executable, "-B", "-m", "unittest", name], cwd=root / "tests", env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            for name in names]
+    failed = []
+    for name, run in zip(names, runs):
+        try:
+            out, _ = run.communicate(timeout=GATE_SECONDS)
+        except subprocess.TimeoutExpired:
+            run.kill()
+            out, _ = run.communicate()
+            failed.append(f"{name}: no result in {GATE_SECONDS} s")
+            continue
+        if run.returncode not in (0, 5):  # 5: no tests in it (unittest on Python 3.12+), nothing failed.
+            lines = [line for line in out.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
+            failed.append(f"{name}: " + ("; ".join(lines[:5]) or out.strip().splitlines()[-1:][0] if out.strip() else "failed"))
+    if failed:
+        raise LandError("the hand-in checks failed, nothing was queued (run them with `python3 -B scripts/test_map.py run "
+                        "--why ... " + " ".join(f"tests/{name}.py" for name in names) + "`, fix, commit, hand in again): "
+                        + " | ".join(failed))
+    print(f"hand-in checks passed: {', '.join(names)}", flush=True)
+
+
 def submit(why: str, wait_seconds: int, cwd=None, spawn=True) -> int:
     state, name = home(cwd), current_name(cwd)
     dirty = [line for line in git("status", "--porcelain", cwd=cwd).splitlines() if line[3:] != MAP]
@@ -401,6 +436,7 @@ def submit(why: str, wait_seconds: int, cwd=None, spawn=True) -> int:
         raise LandError("the branch has merge commits: rebase it on origin/main instead")
     if not own_commits(entry, f"{REMOTE}/{MAIN}", cwd):
         raise LandError(f"nothing to land: {name} has no commit that {REMOTE}/{MAIN} lacks")
+    gate(cwd)
     git("update-ref", f"refs/land/{name}", commit, cwd=cwd)
     (state / "results" / f"{name}.json").unlink(missing_ok=True)
     write(state / "queue" / f"{name}.json", entry)

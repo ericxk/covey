@@ -45,8 +45,9 @@ selects the modules that ran anything in it or still import it. A Python file th
 know (a new one, an import-only module) selects the test modules that import it, through
 tests/support/ too, and the modules that ran the files importing it (for a new file only when no
 test imports it). Other paths no module maps to and an old-format map select the full suite. A
-changed test module selects itself; Markdown selects nothing. ALWAYS runs every time, after a doc
-edit too (DOCS are in the fingerprint). The import scan of every file (2-4 s on the NAS) is kept next
+changed test module selects itself; Markdown selects nothing. test_structure and test_glossary come with
+what this branch touches (``guards``: Markdown, files added or removed, the lines and files they check; every
+time where origin/main is not there to tell the branch by; DOCS are in the fingerprint). The import scan of every file (2-4 s on the NAS) is kept next
 to the ledger (SCAN_CACHE) per file, by path, mtime and size (at a commit: its blob), and only files
 changed since are parsed again.
 
@@ -120,16 +121,35 @@ MAP = TESTS / "test_map.json"
 VERSION = 2
 FULL = "python3 -B -m unittest discover -s tests"
 DIRS = ("covey", "bin", "tests", "scripts", "extensions")  # What the tests read (the map shows nothing else).
-# What test_structure's DocReferenceTest also reads (ALWAYS runs it): a doc edit must not pass as tested.
+# What test_structure's DocReferenceTest also reads (a Markdown change takes it, see guards): a doc edit must not pass as tested.
 DOCS = ("AGENTS.md", "README.md", "docs", "integrations", "skills")
 PYTHON = ("covey", "bin", "tests", "extensions")  # What the import scan reads.
 DOTTED = re.compile(r"[A-Za-z_][\w.]*")  # A string that may name a module attribute (mock.patch targets).
 # Calls and attributes that read every field of an object: asdict(job), dataclasses.fields(job), row._fields.
 LISTS_FIELDS = frozenset({"fields", "asdict", "astuple", "vars", "_asdict", "_fields", "__dict__"})
 SCAN_CACHE = "test-map-scan.json"  # Next to the ledger: each file's import scan, see scan().
-# Structure tests: they scan the package source (card kinds, sequence writes), start the
-# entry scripts in a clean environment or check the backend table. ~3 s.
-ALWAYS = ("test_structure",)
+# Structure tests: they scan the package source (card kinds, sequence writes, imports, docs), start the entry scripts in a
+# clean environment or check the backend table; ~70 s, so a run takes them only when this branch touches what they read
+# (``guards``, T1174: they ran every time, and most of each targeted run was theirs). test_glossary (~8 s) guards the
+# public docs no module maps: any Markdown change takes it.
+STRUCTURE, GLOSSARY = "test_structure", "test_glossary"
+ALWAYS = (STRUCTURE,)  # Where this branch's changes cannot be told (no origin/main): as before, every time.
+# Paths test_structure reads as a whole or names in its tables, besides every Markdown file and any file added or removed
+# under DIRS; a file tests/test_structure.py names (its registries) counts too.
+STRUCTURE_PATHS = re.compile(
+    r"^bin/|(?:^|/)__init__\.py$|^covey/core/(?:paths|roster|harness|providers|gateways|butler_tool_specs|extensions)\.py$"
+    r"|^covey/app/(?:card_actions|app|unified|assist|track_judge|prompts|project_lead|project_loop)\.py$"
+    r"|^scripts/(?:code_map|concepts)\.py$|^scripts/setup_harness_bridge\.sh$"
+    r"|^tests/golden/(?:concepts|midstates|state_writes)\.json$|^tests/(?:test_matrix|test_structure)\.py$"
+    r"|^tests/support/source_cache\.py$")
+# Added or removed Python lines test_structure checks across the package: imports, settings and options read, the
+# registered calls and card kinds, mid-states, ids and codes, module-level names, f-strings reusing their quotes.
+STRUCTURE_LINES = re.compile(
+    r"^\s*(?:import|from)\s|environ|getenv|env_flag|\bcenv\b|add_argument\(|\benv\.get\("
+    r"|\"kind\"\s*:\s*\"bridge_|\"tag\"\s*:|questions\._[a-z]|sequence\s*\+=|read_object|memstore|principles\.|memory_gate"
+    r"|Proven|submit_answer|submit_question_feedback|turn_source|patch_card|put_card|track_judge|ask_once|standby"
+    r"|claude_once|\"(?:sending|creating|running|submitting|uncertain)\"|[0-9a-f]{8}-[0-9a-f]{4}|\b[RDN][0-9][0-9A-Z]{2,6}\b"
+    r"|^[A-Z_][A-Z0-9_]*\s*[:=]|\bf\"[^\"\n]*\{[^}\n]*\"|\bf'[^'\n]*\{[^}\n]*'")
 UNREAD = ("tests/test_map.json",)  # Changes that no test reads.
 # The build machinery runs inside every module, so the map leaves this script out; its tests are:
 SELF, SELF_TESTS = "scripts/test_map.py", "test_test_map"
@@ -1001,7 +1021,7 @@ def affected(data, found) -> tuple[set[str], list[str]]:
         elif path == SELF:
             picked.add(SELF_TESTS)
         elif path.endswith(".md") or path.startswith("docs/") or path in UNREAD:
-            note(f"{path}: selects no module ({', '.join(ALWAYS)} runs anyway)")
+            note(f"{path}: selects no module (Markdown takes {STRUCTURE} and {GLOSSARY}, see guards)")
         elif (change is None or not change.new) and not source(change.new_rev if change else None, path):
             modules = scope.deleted(path)
             note(f"{path}: deleted, {len(modules)} modules ran or import it")
@@ -1023,6 +1043,66 @@ def affected(data, found) -> tuple[set[str], list[str]]:
     return picked, full
 
 
+def docstring_end(text) -> int:
+    """The last line of the module docstring of ``text`` (0: none, or it does not parse)."""
+    try:
+        body = ast.parse(text).body
+    except (SyntaxError, ValueError):
+        return 0
+    first = body[0] if body else None
+    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+        return first.end_lineno or 0
+    return 0
+
+
+def guards() -> set[str]:
+    """STRUCTURE and GLOSSARY when this branch (HEAD and the working tree, against where it left origin/main) touches what
+    they read; ALWAYS when that cannot be told."""
+    try:
+        base = git("merge-base", "HEAD", "origin/main").strip()
+        status = git("diff", "--name-status", "--no-renames", base)
+        diff = git("diff", "-U0", "--no-color", "--no-renames", "--no-ext-diff", base)
+        others = git("ls-files", "--others", "--exclude-standard").splitlines()
+        named = (REPO / "tests" / "test_structure.py").read_text(errors="replace")
+    except (subprocess.CalledProcessError, OSError):
+        note(f"no origin/main to tell this branch's changes by: {', '.join(ALWAYS)} runs")
+        return set(ALWAYS)
+    kinds = {path: kind for kind, path in (line.split("\t", 1) for line in status.splitlines() if "\t" in line)}
+    kinds.update((path, "A") for path in others)
+    lines = parse_diff(diff)
+    out, why = set(), {}
+    for path, kind in sorted(kinds.items()):
+        if path.endswith(".md"):
+            out |= {STRUCTURE, GLOSSARY}
+            why.setdefault(STRUCTURE, f"{path}: Markdown")
+            continue
+        if not path.startswith(tuple(f"{root}/" for root in DIRS)):
+            continue
+        relative = path.split("/", 1)[1] if path.startswith("covey/") else path
+        dotted = path[:-3].replace("/", ".") if path.endswith(".py") else None
+        if kind in ("A", "D"):
+            reason = "added" if kind == "A" else "removed"
+        elif STRUCTURE_PATHS.search(path) or f"{relative}" in named or (dotted and f"{dotted}" in named):
+            reason = "read as a whole or named in its tables"
+        elif path.endswith(".py"):
+            removed, added = lines.get(path, ({}, {}))
+            hit = next((text for text in (*removed.values(), *added.values()) if STRUCTURE_LINES.search(text)), None)
+            reason = f"a line it checks: {hit.strip()[:60]}" if hit is not None else None
+            if reason is None and min([*removed, *added] or [10 ** 9]) <= 60:  # The module docstring (the code map's).
+                old_end = docstring_end(source(base, path)) if removed else 0
+                new_end = docstring_end(source(None, path)) if added else 0
+                if any(n <= old_end for n in removed) or any(n <= new_end for n in added):
+                    reason = "its module docstring"
+        else:
+            reason = None
+        if reason:
+            out.add(STRUCTURE)
+            why.setdefault(STRUCTURE, f"{path}: {reason}")
+    note(f"{STRUCTURE}: " + (why[STRUCTURE] if STRUCTURE in why else "this branch touches nothing it reads, left out")
+         + (f"; {GLOSSARY}: Markdown changed" if GLOSSARY in out else ""))
+    return out
+
+
 def choose(args, data, state) -> list[str] | None:
     """The test modules for the change in args; None: the full suite. Reasons go to stderr."""
     if not data or data.get("version") != VERSION:
@@ -1037,7 +1117,7 @@ def choose(args, data, state) -> list[str] | None:
     if full:
         note("full suite, no test module maps to: " + " ".join(full))
         return None
-    picked = sorted((picked | new | set(ALWAYS)) & set(state["modules"]))
+    picked = sorted((picked | new | guards()) & set(state["modules"]))
     note(f"{len(picked)} of {len(state['modules'])} modules, {sum(state['modules'][n] for n in picked)} of "
          f"{sum(state['modules'].values())} tests (map built at {data['built_at']})")
     return picked
