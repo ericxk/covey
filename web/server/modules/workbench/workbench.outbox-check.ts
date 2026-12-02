@@ -94,6 +94,17 @@ export function memoryUndoShape(payload: Record<string, unknown>, topicKey: stri
   return { job_id: job, entry_id: entry };
 }
 
+/** v59：置顶、取消置顶（网页侧栏的「置顶」）：要 topic_key、不带 project_key，payload 是 pinned（真假）和可选的 at（撤销时放回原位，正数秒） */
+export function topicPinShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { pinned: boolean; at?: number } | { error: string } {
+  if (!topicKey || projectKey) return { error: 'topic_pin 要 topic_key、不带 project_key' };
+  const extra = Object.keys(payload).filter((k: string) => k !== 'pinned' && k !== 'at');
+  if (extra.length) return { error: `topic_pin 不认识 ${extra[0]}` };
+  if (typeof payload.pinned !== 'boolean') return { error: 'topic_pin 的 pinned 要是 true 或 false' };
+  if (payload.at === undefined) return { pinned: payload.pinned };
+  if (typeof payload.at !== 'number' || !Number.isFinite(payload.at) || payload.at <= 0) return { error: 'topic_pin 的 at 要是正数（秒）' };
+  return { pinned: payload.pinned, at: payload.at };
+}
+
 /** v35：取消一条定时回看：要 topic_key、不带 project_key，payload 只有 set_at（正数秒，Covey 核对是同一条才取消） */
 export function revisitCancelShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { set_at: number } | { error: string } {
   if (!topicKey || projectKey) return { error: 'revisit_cancel 要 topic_key、不带 project_key' };
@@ -260,6 +271,11 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
       if (typeof v !== 'string' || Array.from(v).length > 200) throw new BadRequestException(`switch 的 ${k} 要是文字（可为空）`);
     }
     if (payload.run_mode !== undefined && !(LAUNCH_RUN_MODES as readonly string[]).includes(str(payload.run_mode))) throw new BadRequestException('switch 的 run_mode 要是 direct 或 worktree');
+    return;
+  }
+  if (kind === 'topic_pin') {
+    const shape = topicPinShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
     return;
   }
   if (kind === 'dismiss') {

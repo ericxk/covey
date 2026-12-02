@@ -29,6 +29,7 @@ import { clear as idbClear, createStore, del as idbDel, get as idbGet, keys as i
 import type { QuestionView, RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
 import type { TurnsWire } from '@client/src/api/workbench';
 import { browserStore } from '@client/src/lib/browserStore';
+import { isPinned } from '@client/src/cv/topicPins';
 
 export const SNAP_VERSION = 1;
 export const SNAP_MAX_BYTES = 200 * 1024;
@@ -100,10 +101,10 @@ const bytesOf = (s: string): number => new TextEncoder().encode(s).length;
 
 const HOT = new Set<string>(['等你', '在做', '停住']);
 
-/** 话题留哪些：管家和负责人、要你处理（等你、在做、停住、没看过）一律先留，剩下的按原来的顺序（最近动过的在前）补满。顺序不变 */
-function pickTopics(topics: readonly SnapshotTopic[], max: number): SnapshotTopic[] {
+/** 话题留哪些：管家和负责人、要你处理（等你、在做、停住、没看过）、置顶的（v59）一律先留，剩下的按原来的顺序（最近动过的在前）补满。顺序不变 */
+export function pickTopics(topics: readonly SnapshotTopic[], max: number): SnapshotTopic[] {
   if (topics.length <= max) return [...topics];
-  const must: boolean[] = topics.map((t: SnapshotTopic) => t.kind !== 'topic' || HOT.has(t.state) || t.unseen || t.tone === 'running' || t.tone === 'stuck');
+  const must: boolean[] = topics.map((t: SnapshotTopic) => t.kind !== 'topic' || HOT.has(t.state) || t.unseen || t.tone === 'running' || t.tone === 'stuck' || isPinned(t));
   let room: number = max - must.filter(Boolean).length;
   const keep: boolean[] = must.map((m: boolean) => {
     if (m) return true;

@@ -52,7 +52,7 @@ from covey.app import card_lanes, schedules, self_upgrade, web_files, web_images
 from covey.app.web_collect import Collector, Shared
 from covey.app.web_ops import TOKEN, Ops
 from covey.app.web_push_client import Client, WebError
-from covey.core import avatars, board_read, file_cache, projects, store, web_sync
+from covey.core import avatars, board_read, file_cache, projects, store, topic_pins, web_sync
 from covey.core.loops import Stuck, Worker
 from covey.core.state import epoch_seconds, read_object, write_json
 
@@ -118,7 +118,7 @@ REREAD_MAX_LEFT = 2
 PACED = ("push",)  # The loops whose step times are logged by loop(); a touch logs its own (from its wake, not its wait).
 # The operations whose pushes go before their ack (WebSync.before_ack), and those whose topic item is put right with it (patch_topic).
 BEFORE_ACK = ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "schedule_save", "schedule_remove")
-PATCHES = ("seen", "dismiss")
+PATCHES = ("seen", "dismiss", "topic_pin")
 
 
 class Pace:
@@ -1896,8 +1896,8 @@ class WebSync:
         self.touch_soon(topics)
 
     def patch_topic(self, topic, kind) -> int:
-        """The topic item the page has, with what a 看过 (``seen``: not unseen, 有结果 now 做完) or a 不管了 (``dismiss``: off the
-        board) changed in it, posted before the ack (riding on it when the page writes what an ack carries, K5): the page that sees
+        """The topic item the page has, with what a 看过 (``seen``: not unseen, 有结果 now 做完), a 置顶 (``topic_pin``: its ``pinned_at`` as
+        core/topic_pins.py has it now) or a 不管了 (``dismiss``: off the board) changed in it, posted before the ack (riding on it when the page writes what an ack carries, K5): the page that sees
         done shows it at once, not after the touch's whole build, which follows and puts right anything else. Nothing when the item
         the page has is not the one kept (``topic_items``). How many went (0 or 1); never raises."""
         with self.backlog_lock:
@@ -1911,6 +1911,12 @@ class WebSync:
                 data["tone"] = "done"
         elif kind == "dismiss" and "board" in data:
             data["board"] = ""
+        elif kind == "topic_pin" and data.get("kind") == "topic":
+            at = topic_pins.read(self.env.state_dir, self.runtime.access.owner_chat()).get(topic)
+            if at is None:
+                data.pop("pinned_at", None)
+            else:
+                data["pinned_at"] = at
         made = web_sync.item("topic", topic, data)
         if made["rev"] == kept["rev"]:
             return 0

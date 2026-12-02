@@ -532,6 +532,7 @@
 | `core/topic_first.py` | 话题优先 (COVEY_TOPIC_FIRST=1, off unset |
 | `core/topic_gist.py` | 话题要点: a few lines each topic keeps of what it is about at heart, written by the topic's own model at the end … |
 | `core/topic_memory.py` | The memory of one topic |
+| `core/topic_pins.py` | The topics the owner pinned (置顶) on the web workbench, top of its sidebar |
 | `core/topic_repos.py` | The repositories a topic uses (`topic.json` `repos`), the repository of a path, and a task's requests to use … |
 | `core/topic_seen.py` | When the owner last saw each topic |
 | `core/topics.py` | Durable, chat-scoped Feishu topic -> Harness session bindings, and the readers and writers of a topic's … |

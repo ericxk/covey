@@ -61,7 +61,7 @@ TITLES = {"claude": "Claude Code", "codex": "Codex"}  # The Harnesses the demo r
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 PAGES = {"board": "/", "project": f"/projects/{PID}", "hall": "/butler", "topic": "/topics/" + "7" * 32}
 README_PAGES = ("board", "project", "hall", "topic")  # The default: the README's.
-EXTRA = {"assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
+EXTRA = {"pins": "/", "assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/", "memory": "/memory", "quota": "/settings/quota", "rail": "/",
          "devices": "/settings/workspace?at=devices", "rules": "/settings/workspace?at=rules", "turns": "/settings/workspace?at=turns", "usage": "/settings/usage?r=today", "usage30": "/settings/usage?r=30",
          "usage_cal": "/settings/usage?r=7", "usage_table": "/settings/usage?r=7",
          "schedules": "/schedules", "schedule_form": "/schedules",
@@ -90,11 +90,45 @@ PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fo
            "turns": "() => document.querySelector('[data-testid=workspace-turns] .ws-turns-h')?.click()"}
 # The samples (docs/ui.md 第 12 节) drawn over the built page in the browser: (sizes, CSS, script). A is the page itself.
 SAMPLE_CSS = {
+    "pins-B": ".pin-sample { margin-bottom:6px; } .pin-sample .a-tp.pin-hover { background:var(--hover); }"
+              " .pin-sample .pin-ic { margin-left:auto; display:flex; align-items:center; color:var(--t2); padding-left:6px; }",
+    "pins-C": ".pin-sample { margin-bottom:6px; }",
     "tidy-B": ".cv .td-sample-banner{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 14px;padding:10px 14px;"
               "border-radius:10px;background:color-mix(in srgb,var(--st-stopped) 14%,var(--s1));color:var(--st-stopped);"
               "font-size:13.5px;line-height:1.5}.cv .td-sample-banner span{flex:1 1 240px}",
 }
+# 置顶（T1173）的样张：看板页侧栏「要你处理」上面多一节“置顶”，取“最近话题”里头 3 个当演示；B 一行一条，第二行悬停露出取消置顶的图钉，
+# C 每行两行字（同「要你处理」「在做」的行：标题、时间，下面一行灰字是最近一轮的第一句，样张里写的是示意）
 SAMPLE_JS = {
+    "pins-B": """() => { const ss = document.querySelector('.side-scroll .ss'); const head = document.getElementById('side-topics');
+        let picked = []; for (let n = head && head.nextElementSibling; n && picked.length < 3; n = n.nextElementSibling)
+          if (n.matches('a.a-tp')) picked.push(n);
+        if (!ss || picked.length < 2) return;
+        const box = document.createElement('div'); box.className = 'pin-sample';
+        const sec = document.createElement('div'); sec.className = 'sec ss-h'; sec.innerHTML = '<span>置顶</span><b>' + picked.length + '</b>';
+        box.append(sec);
+        picked.forEach((row, i) => { const c = row.cloneNode(true); c.classList.remove('dim', 'on');
+          if (i === 1) { c.classList.add('pin-hover'); const ic = document.createElement('span'); ic.className = 'pin-ic';
+            ic.title = '取消置顶'; ic.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>'; c.append(ic); }
+          box.append(c); });
+        ss.parentNode.insertBefore(box, ss); }""",
+    "pins-C": """() => { const ss = document.querySelector('.side-scroll .ss'); const head = document.getElementById('side-topics');
+        let picked = []; for (let n = head && head.nextElementSibling; n && picked.length < 3; n = n.nextElementSibling)
+          if (n.matches('a.a-tp')) picked.push(n);
+        if (!ss || picked.length < 2) return;
+        const box = document.createElement('div'); box.className = 'pin-sample';
+        const sec = document.createElement('div'); sec.className = 'sec ss-h'; sec.innerHTML = '<span>置顶</span><b>' + picked.length + '</b>';
+        box.append(sec);
+        const when = {T8: '在做', T6: '14:27', T4: '14:27'};
+        const said = {T8: '在做：下单和取消的用例写好了，正在跑全量测试', T6: '做完：依赖升级好了，回归全过', T4: '做完：安装步骤缩成三步'};
+        picked.forEach((row, i) => { const a = document.createElement('a'); a.className = 'ss-row'; a.href = row.getAttribute('href');
+          const logo = row.querySelector('.a-tlogo').cloneNode(true);
+          const t = document.createElement('span'); t.className = 'ss-t'; t.textContent = row.querySelector('.a-tt').textContent;
+          const n = (row.querySelector('.a-tbadge') || {}).textContent || '';
+          const m = document.createElement('span'); m.className = 'ss-m'; m.textContent = when[n] || '';
+          const sub = document.createElement('span'); sub.className = 'ss-s'; sub.textContent = said[n] || '最近一轮的第一句';
+          a.append(logo, t, m, sub); box.append(a); });
+        ss.parentNode.insertBefore(box, ss); }""",
     "tidy-B": """() => { const why = document.querySelector('.td-fail-w'); const panel = document.querySelector('.td-panel');
         const scroll = document.querySelector('.nb-scroll'); if (!why || !panel || !scroll) return;
         const bar = document.createElement('div'); bar.className = 'td-sample-banner';
@@ -103,7 +137,7 @@ SAMPLE_JS = {
         const ok = document.createElement('button'); ok.className = 'btn sm txt'; ok.textContent = '知道了';
         bar.append(words, go, ok); panel.style.display = 'none'; scroll.prepend(bar); scroll.scrollTop = 0; }""",
 }
-VARIANTS = {"tidy": {"B": ("desktop", "phone")}}
+VARIANTS = {"tidy": {"B": ("desktop", "phone")}, "pins": {"B": ("desktop",), "C": ("desktop",)}}
 SIZES = {"desktop": dict(viewport={"width": 1440, "height": 900}, device_scale_factor=2),
          "phone": dict(viewport={"width": 390, "height": 844}, device_scale_factor=3, is_mobile=True, has_touch=True)}
 # The README's four: shot -> (its name in docs/media/screenshots, width in pixels).

@@ -20,6 +20,8 @@ KINDS) as the owner's own and says (state, message) for the ack.
   the start of its text, an entry that is not there is ``failed``.
 - ``seen``: the topic's latest result is marked as seen, as the owner's read receipt in Feishu does (core/topic_seen.py record_reads), so
   the board, the Pins and 手上的事 and the next push (``unseen`` false) follow. Asked again it says done and writes nothing.
+- ``topic_pin`` (v59): the owner pins (``pinned`` true) or unpins one of his topics on the page's sidebar (core/topic_pins.py; ``at``
+  puts back where an unpin took it from); the topic item's ``pinned_at`` goes up with the ack (app/web_sync.py PATCHES).
 - ``answer``: the question's own submit path (app/questions.py submit_answer) with the fields of app/answers.py answer_fields as the owner's
   own answer (``owner``: a question without options takes the text written, ``{"skip": true}`` is 不回答此题, and with ``note`` a question
   left out is 不回答此题, as 提交回答 has it since v29). ``skip`` true, and ``ask`` true from a page before v29: the ``note`` alone, which it
@@ -96,6 +98,7 @@ from covey.app import quota_watch, schedules, self_upgrade, web_files, web_memor
 from covey.app.web_settings import WebSettings
 from covey.app.web_turns import STOP_AUTO_RETRY
 from covey.core import board_read, inbound_ledger, collab, collab_records, failure, home_files, memstore, project_memory, projects, revisits, triage, turn_source, web_sync
+from covey.core import topic_pins
 from covey.core.attachments import message_words
 from covey.core.butler import is_butler_root
 from covey.core.history_storage import append_history
@@ -191,7 +194,8 @@ class Ops:
                        "memory_undo": self.memory_undo, "revisit_cancel": self.revisit_cancel,
                        "memory_edit": self.memory_edit, "upgrade": self.upgrade,
                        "quota_refresh": self.quota_refresh, "schedule_save": self.schedule_save,
-                       "schedule_remove": self.schedule_remove}.get(kind)
+                       "schedule_remove": self.schedule_remove,
+                       "topic_pin": self.topic_pin}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_chat()
@@ -600,6 +604,34 @@ class Ops:
         if is_butler_root(topic, chat):
             return "管家的对话没有“没看”的结果"
         return "已记为看过" if board_read.mark_seen(state, chat, topic, time.time()) else "已经记为看过"
+
+    # -- topic_pin ---------------------------------------------------------------------------------------------------------
+
+    def topic_pin(self, state, chat, row, payload) -> str:
+        """置顶 on the page (v59, core/topic_pins.py): ``payload.pinned`` pins or unpins the owner's topic, ``payload.at`` (an unpin's
+        撤销) puts it back where it was. Only the owner's own topics of his private chat: not the butler's, a project's lead, a 代答
+        topic or a retired one. Failed when ``chat`` has LIMIT pinned already."""
+        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+            raise ValueError("只有主人能置顶话题")
+        topic = str(row.get("topic_key") or "")
+        pinned = payload.get("pinned")
+        if not TOPIC_ID.fullmatch(topic):
+            raise ValueError("没有话题编号")
+        if not isinstance(pinned, bool):
+            raise ValueError("置顶还是取消置顶没说清")
+        if pinned:
+            data = read_object(topic_file(state, topic))
+            if not data or data.get("chat_id") != chat:
+                raise ValueError("这个话题不认识，或不在你的私聊里")
+            found = projects.topic_project(state, topic)
+            if is_butler_root(topic, chat) or (found is not None and found.role == projects.LEAD):
+                raise ValueError("管家和负责人的对话不用置顶，在侧栏顶上和专项里")
+            if data.get("proxy") or data.get("retired"):
+                raise ValueError("这个话题不能置顶")
+        changed = topic_pins.set_pin(state, chat, topic, pinned, at=payload.get("at"))
+        if pinned:
+            return "已置顶" if changed else "已经置顶了"
+        return "已取消置顶" if changed else "本来就没置顶"
 
     # -- forget ------------------------------------------------------------------------------------------------------------
 

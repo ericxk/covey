@@ -69,7 +69,8 @@ export const pullId = (p: Pull): string => (p.t === 'turns' ? `turns:${p.key}` :
  */
 export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'payload'>, turnsActive = true): { all: Pull[]; follow: Pull[]; done?: Pull[] } {
   const kind: string = body.kind;
-  if (kind === 'seen') return { all: [], follow: [] };
+  // seen、topic_pin（v59 置顶）：回执前 Covey 已把话题条目推上来，乐观更新也先改好了，不用再取
+  if (kind === 'seen' || kind === 'topic_pin') return { all: [], follow: [] };
   const own: Pull[] = [];
   if (body.topic_key) own.push({ t: 'turns', key: body.topic_key });
   if (body.payload?.room === true) own.push({ t: 'room' });
@@ -167,10 +168,10 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
 
 /**
  * 只做两种低风险的、新状态网页自己就知道的：seen（记为看过：unseen 置 false，“有结果没看”的 tone 换成 done，同 Covey 推来的）、
- * dismiss（不管了：board 置空串，从看板拿掉，同 Covey 推来的）。别的不改缓存：say 有输入框自己的回显，answer 有题面的锁
+ * dismiss（不管了：board 置空串，从看板拿掉，同 Covey 推来的）、topic_pin（v59 置顶：pinned_at 写上或去掉；撤销带回原来的 at）。别的不改缓存：say 有输入框自己的回显，answer 有题面的锁
  * （priorAnswer），stop、recover、launch 的新状态只有 Covey 知道。不用改（已经看过、不在看板上、没开看板）是 null。
  */
-export function optimisticTopic(body: Pick<OutboxRequest, 'kind'>, t: SnapshotTopic): SnapshotTopic | null {
+export function optimisticTopic(body: Pick<OutboxRequest, 'kind'> & Partial<Pick<OutboxRequest, 'payload'>>, t: SnapshotTopic, now: number = Date.now() / 1000): SnapshotTopic | null {
   if (body.kind === 'seen') {
     if (!t.unseen && t.tone !== 'result') return null;
     return { ...t, unseen: false, ...(t.tone === 'result' ? { tone: 'done' } : {}) };
@@ -178,6 +179,18 @@ export function optimisticTopic(body: Pick<OutboxRequest, 'kind'>, t: SnapshotTo
   if (body.kind === 'dismiss') {
     if (typeof t.board !== 'string' || t.board === '') return null;
     return { ...t, board: '' };
+  }
+  if (body.kind === 'topic_pin') {
+    const p: Record<string, unknown> = (body.payload ?? {}) as Record<string, unknown>;
+    if (t.kind !== 'topic' || typeof p.pinned !== 'boolean') return null;
+    const pinned: boolean = typeof t.pinned_at === 'number';
+    if (p.pinned === pinned) return null;
+    if (!p.pinned) {
+      const rest: SnapshotTopic = { ...t };
+      delete rest.pinned_at;
+      return rest;
+    }
+    return { ...t, pinned_at: typeof p.at === 'number' && p.at > 0 ? p.at : now };
   }
   return null;
 }
@@ -190,7 +203,7 @@ export interface Optimistic {
 }
 
 /** 把乐观的改动放进快照：返回新快照和记下的改动；不用改、缓存里没有快照或没有这个话题是 null */
-export function applyOptimistic(snap: SnapshotResponse | undefined, body: Pick<OutboxRequest, 'kind' | 'topic_key'>): { snap: SnapshotResponse; mark: Optimistic } | null {
+export function applyOptimistic(snap: SnapshotResponse | undefined, body: Pick<OutboxRequest, 'kind' | 'topic_key'> & Partial<Pick<OutboxRequest, 'payload'>>): { snap: SnapshotResponse; mark: Optimistic } | null {
   if (!snap || !body.topic_key) return null;
   const i: number = snap.topics.findIndex((t: SnapshotTopic) => t.key === body.topic_key);
   if (i < 0) return null;

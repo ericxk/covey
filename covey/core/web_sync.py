@@ -35,10 +35,10 @@ from covey.core import env as cenv, file_cache
 from covey.core.state import read_object, write_json
 
 ENV = "COVEY_WEB"  # ``1``: on; anything else, unset too: off.
-# The data contract this Covey speaks (docs/web.md 数据约定 v58): pushed as ``contract`` in the ``settings`` item (app/web_settings.py);
+# The data contract this Covey speaks (docs/web.md 数据约定 v59): pushed as ``contract`` in the ``settings`` item (app/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 58
+CONTRACT_VERSION = 59
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
 FOLDER = "web"
 LEDGER = "inbox.json"
@@ -57,7 +57,7 @@ CUT_NOTE = "\n\n（内容太长，已截断）"
 LEDGER_KEPT = 2000
 KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings", "dismiss", "tidy_decide", "launch", "switch",
          "recover", "login", "project_finish", "project_stop", "memory_undo", "revisit_cancel", "memory_edit", "upgrade",
-         "quota_refresh", "schedule_save", "schedule_remove")
+         "quota_refresh", "schedule_save", "schedule_remove", "topic_pin")
 TYPES = ("project", "topic", "turn", "question", "settings", "collab")
 SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web_settings.py).
 USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web_settings.py usage).

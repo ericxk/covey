@@ -1,11 +1,12 @@
 /** 手机的「话题」页（T1022）：底部标签「话题」打开的一整页，不再是侧栏抽屉滚到「最近话题」那一段（只列不在专项里的、像一层浮着的抽屉）。
- *  全部话题都在这里：先是「要你处理」「在做」两组（和侧栏、看板同一口径，statusGroups.ts），再是其余话题按最近活动排，专项里的话题也在，
+ *  全部话题都在这里：先是主人钉住的「置顶」（v59，同侧栏放在要你处理上面），再是「要你处理」「在做」两组（和侧栏、看板同一口径，statusGroups.ts），再是其余话题按最近活动排，专项里的话题也在，
  *  第二行写它属于哪个专项。顶上几个筛选：全部、要你处理、在做、有结果（做完还没看）；搜索框先按标题和 T 号筛，回车去对话全文搜索。
  *  纯函数，单测在 scripts/topics-list.test.mjs。 */
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import type { Asks } from './projectData';
 import { statusGroups, type StatusRow } from './statusGroups';
 import { plainPreview } from './briefOne';
+import { pinnedTopics } from './topicPins';
 
 export type TopicFilter = 'all' | 'act' | 'running' | 'result';
 export const FILTERS: { key: TopicFilter; label: string }[] = [
@@ -34,7 +35,7 @@ export interface ListRow {
 }
 
 export interface ListSection {
-  key: 'act' | 'running' | 'recent' | 'found';
+  key: 'pinned' | 'act' | 'running' | 'recent' | 'found';
   label: string;
   rows: ListRow[];
 }
@@ -86,7 +87,8 @@ export function topicsView(
   const unseenOf = (key: string): boolean => !!seen.get(key)?.unseen;
   const act: ListRow[] = g.act.map((r: StatusRow) => fromStatus(r, unseenOf(r.key)));
   const run: ListRow[] = g.running.map((r: StatusRow) => fromStatus(r, unseenOf(r.key)));
-  const listed = new Set<string>([...act, ...run].map((r: ListRow) => r.key));
+  const pins: SnapshotTopic[] = pinnedTopics(topics);
+  const listed = new Set<string>([...act, ...run].map((r: ListRow) => r.key).concat(pins.map((t: SnapshotTopic) => t.key)));
   const recentRow = (t: SnapshotTopic): ListRow => ({
     key: t.key, to: `/topics/${encodeURIComponent(t.key)}`, kind: 'topic', tone: toneOf(t), title: t.title,
     sub: recentSub(t, snap.projects, wordOf(t)), number: t.number, at: t.updated_at, unseen: t.unseen,
@@ -104,6 +106,7 @@ export function topicsView(
   if (filter === 'running') return { sections: [{ key: 'running', label: '在做', rows: run }], counts };
   if (filter === 'result') return { sections: [{ key: 'recent', label: '有结果，还没看', rows: results.map(recentRow) }], counts };
   const sections: ListSection[] = [];
+  if (pins.length) sections.push({ key: 'pinned', label: '置顶', rows: pins.map(recentRow) });
   if (act.length) sections.push({ key: 'act', label: '要你处理', rows: act });
   if (run.length) sections.push({ key: 'running', label: '在做', rows: run });
   sections.push({ key: 'recent', label: sections.length ? '其余话题' : '全部话题', rows: rest.map(recentRow) });
