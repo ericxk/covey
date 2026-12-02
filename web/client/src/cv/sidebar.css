@@ -89,6 +89,11 @@
   .a-tpw:hover .a-tp, .a-tpw:focus-within .a-tp { background:var(--hover); }
   .a-tpw .a-pinb:hover { color:var(--t1); }
   .a-tpw .a-pinb:focus-visible { outline:2px solid var(--a1); outline-offset:1px; }
+  /* 钉住的：图钉常驻、强调色、实心，标题给它让出位置 */
+  .a-tpw.pinned .a-tp { padding-right:30px; }
+  .a-tpw.pinned .a-pinb { opacity:1; pointer-events:auto; background:transparent; color:var(--a1); }
+  .a-tpw.pinned:hover .a-pinb, .a-tpw.pinned:focus-within .a-pinb { background:var(--hover); color:var(--a1); }
+  .a-pinb .pin-on { fill:currentColor; }
   .a-minisep { display:block; height:1px; margin:6px 8px; background:var(--line); }
 }
 /* 浅色的侧栏 T 号（T753）：浅底和透明混，融进外槽（和白混会比外槽还亮，像贴了张白纸）；字是七成二本色加黑，

@@ -28,7 +28,7 @@ const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; fai
   const canPin: boolean = useCanPin();
   if (!t) return <Head title="话题" back="/" />;
   // 置顶（v59）：普通话题才有；电脑放在右边那行小字里、主按钮左边，手机放在页头右边
-  const pin = canPin && t.kind === 'topic' ? <PinButton t={t} className="btn sm a-hpin" /> : null;
+  const pin = canPin && t.kind === 'topic' ? <PinButton t={t} className="btn sm a-hpin" label /> : null;
   // 停住的跟看板走：看板不列了（看过、点了不管了）就是灰的“已停止”，不再是红的“停住了”（T550 P1-4）
   const tn: ToneKey = failed && !isRunning(t) && !isWaiting(t) ? (stopPressing(t) ? 'stopped' : 'cancelled') : listTone(t);
   const word: string = toneWord(tn);

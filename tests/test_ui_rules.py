@@ -1262,8 +1262,9 @@ class RailTabsTest(unittest.TestCase):
 
 class PinnedSidebarTest(unittest.TestCase):
     """U34: 置顶 on the web sidebar as the owner's chosen sample B has it (2026-12-02): a section of its own above 要你处理, one line a
-    topic as 最近话题's rows, in the order they were pinned, more than 5 folded; the pin at a row's end shown on hover or focus; a pin
-    button on a topic's page; 置顶 atop the phone's 话题 page."""
+    topic as 最近话题's rows, in the order they were pinned, more than 5 folded; the pin at a row's end shown on hover or focus, and
+    always, filled, on a pinned topic's row in every list (never a crossed-out pin); a pin button with words on a topic's page; 置顶
+    atop the phone's 话题 page."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
@@ -1281,7 +1282,12 @@ class PinnedSidebarTest(unittest.TestCase):
         self.assertIn("(a.pinned_at as number) - (b.pinned_at as number)", pins)
         css = self.read("sidebar.css")
         self.assertIn(".a-tpw:hover .a-pinb, .a-tpw:focus-within .a-pinb { opacity:1; pointer-events:auto; }", css)
-        self.assertIn('<PinButton t={t} className="btn sm a-hpin" />', self.read("TopicPage.tsx"))
+        self.assertIn('<PinButton t={t} className="btn sm a-hpin" label />', self.read("TopicPage.tsx"))
+        # 钉住的行尾常驻实心图钉，不用划掉的图钉（主人 2026-12-02 反馈：看不出哪些钉了）
+        self.assertIn(".a-tpw.pinned .a-pinb { opacity:1; pointer-events:auto;", css)
+        bits = self.read("PinBits.tsx")
+        self.assertNotIn("PinOff", bits)
+        self.assertIn("在侧栏最上面的「置顶」里", bits)
         self.assertIn("if (pins.length) sections.push({ key: 'pinned', label: '置顶', rows: pins.map(recentRow) });", self.read("topicsList.ts"))
 
 

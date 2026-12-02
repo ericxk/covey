@@ -26,7 +26,7 @@ import { capsuleOf } from './quota';
 import { schedulesOn } from './schedules';
 import { canDo } from './webOps';
 import { PinButton, useCanPin, usePinIntents } from './PinBits';
-import { pinnedTopics, pinsShown, withPinIntents, type PinIntent } from '@client/src/data/topicPins';
+import { isPinned, pinnedTopics, pinsShown, withPinIntents, type PinIntent } from '@client/src/data/topicPins';
 import { settingsTo } from './pathsDevices';
 import { HallIcon, useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall } from './shellNav';
 
@@ -146,7 +146,8 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
     </Link>
   );
   // 链接里不能套按钮：图钉是链接的兄弟，叠在行尾的固定位置，悬停、键盘停到这一行时才露出来，不挤标题
-  return pin && t.kind === 'topic' ? <div className="a-tpw">{row}<PinButton t={t} className="a-pinb" /></div> : row;
+  // 钉住的（pinned）图钉常驻、强调色，在哪个列表里都看得出来；没钉的悬停才露出
+  return pin && t.kind === 'topic' ? <div className={`a-tpw${isPinned(t) ? ' pinned' : ''}`}>{row}<PinButton t={t} className="a-pinb" /></div> : row;
 });
 
 /** 侧栏最上面的「置顶」（v59，T1173；主人定的：在要你处理上面，一行一条）：按置顶先后，超过 PIN_SHOWN 个时其余折成“其余 N 个置顶”，
