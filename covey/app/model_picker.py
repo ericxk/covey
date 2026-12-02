@@ -32,6 +32,7 @@ class LaunchModelPicker(CardActionQueue):
     the old token can no longer start. Revision-bearing effort values reject a
     Start click with a previous model's budget, including uncertain API writes.
     """
+    CLAIMED = 'launch_option'  # A launch card's choice (CardActionQueue.claim).
     def __init__(self, topics):
         super().__init__(topics, name='launch-model', workers=2, label='launch model update')
 
@@ -41,13 +42,6 @@ class LaunchModelPicker(CardActionQueue):
         return self.action(event).get('kind') in (HARNESS_ACTION, PROVIDER_ACTION, MODEL_ACTION, BUDGET_ACTION,
                                                   WORK_MODE_ACTION, WORKSPACE_ACTION, MODE_ACTION,
                                                   DEVICE_ACTION, PAGE_ACTION)
-
-    def claim(self, ctx, event, raw, owner):
-        """The click's outcome when it is a launch card's choice, else None (app/unified.py EARLY)."""
-        if not self.matches(event):
-            return None
-        self.dispatch(ctx, event)
-        return 'launch_option'
 
     @staticmethod
     def save(path, record):

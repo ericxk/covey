@@ -19,14 +19,13 @@ import threading
 import time
 
 from covey.app.card_actions import form_fields
-from covey.app.menu_panel import FOLDED, MenuPanel, hub_top
+from covey.app.menu_panel import MenuPanel, hub_top
 from covey.app.node_gateway import paste_command
 from covey.cards.node_cards import machine_lines
 from covey.cards.node_panel import ADD, LABEL, NAME, REFRESH, REMOVE, SSH, KINDS, node_panel_card
 from covey.cards.settings_hub import NODES
 from covey.core import devices, nodes
 
-SEEN = 8
 SSH_SECONDS = 90
 OWNER_ONLY = '⚠️ 仅机器人主人可以管理设备。'
 
@@ -131,18 +130,7 @@ class NodePanel:
         return 'nodes_tab'
 
     def redraw(self, ctx, path, event, changes, event_id=''):
-        with self.menu.lock(path):
-            record = self.menu.clicked(path, event)
-            if record is None or record.get(FOLDED):
-                return False
-            view = {**record['view'], 'notice': '', **changes, 'token': path.stem}
-            if event_id:
-                view['seen'] = [*(view.get('seen') or ())][-(SEEN - 1):] + [event_id]
-            view['revision'] += 1
-            confirmed = self.menu.publish(ctx, path, record, view, self.draw(ctx, path.stem, view))
-        if not confirmed and view.get('notice'):
-            self.menu.unsaved(ctx, record, view['notice'], f"{path.stem}-{view['revision']}")
-        return True
+        return self.menu.redraw(ctx, path, event, changes, self.draw, event_id)
 
     def act(self, ctx, value, event, view):
         """(the view's changes, a function to run off the click or None)."""

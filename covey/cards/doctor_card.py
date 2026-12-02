@@ -7,10 +7,9 @@ it should not keep), the optional switches it has set (INFO, ``switch_row``), ho
 the tab only reads (another click on 诊断 folds it, the next one reads again)."""
 from __future__ import annotations
 
-import time
-
 from covey.cards import ui
 from covey.cards.elements import md, note, panel_header, styled_panel
+from covey.core.text import day_clock as clock  # The terminal's doctor (service/doctor_words.py) says times the same way.
 
 TITLE = "诊断"
 ICON = "setting_outlined"
@@ -22,14 +21,6 @@ LOST = {"stalled": "卡住了", "disconnected": "断开了", "unresponsive": "�
 # The row's dot (core/look.py STATES): green fine, red a fault, orange to know, grey (INFO) only said.
 INFO = "info"
 MARKS = {True: "result", False: "stopped", None: "waiting", INFO: "idle"}
-
-
-def clock(stamp) -> str:
-    """HH:MM today, MM-DD HH:MM before (docs/ui.md 7: 今天的只写时刻); '' without a time."""
-    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or stamp <= 0:
-        return ""
-    today = time.localtime(stamp)[:3] == time.localtime()[:3]
-    return time.strftime("%H:%M" if today else "%m-%d %H:%M", time.localtime(stamp))
 
 
 def manager_row(manager) -> tuple:

@@ -134,6 +134,7 @@ def done_text(record, choice, effort, mode, place, switched, went_on=None):
 
 class HarnessSwitch(CardActionQueue):
     """The 🔁 换配置 button and the switch card; card writes run on a worker."""
+    CLAIMED = "harness_switch"  # A click of 换配置's (CardActionQueue.claim).
 
     def __init__(self, topics):
         super().__init__(topics, name="harness-switch", workers=2, label="harness switch")
@@ -142,13 +143,6 @@ class HarnessSwitch(CardActionQueue):
 
     def matches(self, event):
         return self.action(event).get("kind") in KINDS
-
-    def claim(self, ctx, event, raw, owner):
-        """The click's outcome when it is 换配置's, else None (app/unified.py EARLY)."""
-        if not self.matches(event):
-            return None
-        self.dispatch(ctx, event)
-        return "harness_switch"
 
     def path(self, ctx, token):
         return keyed_json_path(ctx.state_dir, "switch-forms", token)

@@ -96,6 +96,10 @@ def repo_entries(state_dir, home=None):
 
 
 class WorkspaceManager(CardActionQueue):
+    # A retired manager card's click (or the launch card's option for it) (CardActionQueue.claim); the processing says
+    # RETIRED_TEXT to the owner and nothing else.
+    CLAIMED, OWNER_ONLY = 'workspace_manager', True
+
     def __init__(self, topics, cache=None):
         """``cache`` (the launch card's DirectoryCache) is kept for the caller; nothing here browses a directory any more."""
         super().__init__(topics, name='workspace-manager', workers=2, label='workspace manager')
@@ -110,14 +114,6 @@ class WorkspaceManager(CardActionQueue):
         if isinstance(name, str) and name.startswith(MANAGER_PREFIX):
             return True
         return self.action(event).get('kind') == WORKSPACE_ACTION and event.get('option') == MANAGE_OPTION
-
-    def claim(self, ctx, event, raw, owner):
-        """The click's outcome when it is a retired manager card's (or the launch card's option for it), else None (app/unified.py
-        EARLY); the processing says RETIRED_TEXT to the owner and nothing else."""
-        if not self.matches(event):
-            return None
-        self.dispatch(ctx, event)
-        return 'workspace_manager' if owner else 'owner_only'
 
     def dispatch(self, ctx, event, handler=None):
         self.submit('request dropped', handler or self.process, ctx, event)

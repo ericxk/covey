@@ -450,6 +450,8 @@ class DirectoryCache:
 class DirectoryPicker(CardActionQueue):
     """The launch host: the browser replaces the launch card, 使用 returns to it with the directory
     chosen, 返回 with nothing changed."""
+    # A click of the browser's (CardActionQueue.claim); the processing refuses anyone but the owner on the card.
+    CLAIMED, OWNER_ONLY = 'directory', True
 
     def __init__(self, topics):
         super().__init__(topics, name='directory-picker', workers=3, label='directory picker')
@@ -460,14 +462,6 @@ class DirectoryPicker(CardActionQueue):
         name = event.get('action_name')
         return ((isinstance(name, str) and name.startswith((PICKER_PREFIX, DIRECTORY_FORM_PREFIX)))
                 or action_value(event).get('kind') == 'bridge_directory')
-
-    def claim(self, ctx, event, raw, owner):
-        """The click's outcome when it is the browser's, else None (app/unified.py EARLY); the
-        processing refuses anyone but the owner on the card."""
-        if not self.matches(event):
-            return None
-        self.dispatch(ctx, event)
-        return 'directory' if owner else 'owner_only'
 
     def dispatch(self, ctx, event):
         # Callback ingestion stays free for Stop, messages, and other cards.

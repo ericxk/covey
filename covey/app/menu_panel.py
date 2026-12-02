@@ -34,6 +34,7 @@ MOVED = 'moved'
 HUB_FOLDER = 'settings-cards'  # The 设置 cards' records (app/settings_hub.py).
 HUB_LOCK = 'settings-card'
 FOLDED = 'folded'  # True while the card is folded to one line (absent: unfolded).
+SEEN = 8  # The click events a card's view remembers (``redraw``): one Feishu sends again is not done twice.
 TOKEN = re.compile('[0-9a-f]{24}')  # The token a card's buttons carry (form_cards.click_token).
 
 
@@ -170,6 +171,23 @@ class MenuPanel:
             view['revision'] += 1
             self.publish(ctx, path, record, view, draw(view, record))
             return True
+
+    def redraw(self, ctx, path, event, changes, draw, event_id=''):
+        """The card ``event`` clicked drawn again (``draw(ctx, token, view)``) with ``changes`` on its view and the notice
+        cleared, ``event_id`` kept among the SEEN it last took (a click it has seen is not done again). False when it is not
+        this panel's card or it is folded; a notice CardKit did not confirm is sent to the chat instead (``unsaved``)."""
+        with self.lock(path):
+            record = self.clicked(path, event)
+            if record is None or record.get(FOLDED):
+                return False
+            view = {**record['view'], 'notice': '', **changes, 'token': path.stem}
+            if event_id:
+                view['seen'] = [*(view.get('seen') or ())][-(SEEN - 1):] + [event_id]
+            view['revision'] += 1
+            confirmed = self.publish(ctx, path, record, view, draw(ctx, path.stem, view))
+        if not confirmed and view.get('notice'):
+            self.unsaved(ctx, record, view['notice'], f"{path.stem}-{view['revision']}")
+        return True
 
     def publish(self, ctx, path, record, view, card):
         """The whole card drawn for ``view``, saved with it; False when CardKit did not confirm (the view is saved

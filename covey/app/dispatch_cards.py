@@ -25,7 +25,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from covey.app.card_publish import clock, digest_of, publish, safely, titles_of, words as _words  # noqa: F401 - re-exported
+from covey.app.card_publish import clock, digest_of, message_url, publish, safely, titles_of, words as _words  # noqa: F401 - re-exported
 from covey.cards import answer_card
 from covey.cards.dispatch_card import (DONE, FAILED, RUNNING, STEER_KIND, STOP_KIND, STOPPED, WAITING, Dispatch, dispatch_card,
                                        settled_card)
@@ -497,13 +497,7 @@ class DispatchCards:
 
     def message_url(self, ctx, record, message_id) -> str:
         """The link that opens the conclusion message at its place in the chat; '' when it cannot be read."""
-        from covey.app.topic_links import message_link, place_of
-
-        try:
-            where = place_of(ctx.state_dir, str(record.get("topic_id") or ""), message_id, ctx.profile)
-        except Exception:  # noqa: BLE001 - the line without its link
-            return ""
-        return message_link(record.get("chat_id"), where["position"]) if where.get("position") else ""
+        return message_url(ctx, record, message_id, "topic_id")
 
     def finish(self, path, record, why, **fields) -> None:
         """The record live -> settled (rule 4), kept so; never refreshed again."""

@@ -20,12 +20,11 @@ import secrets
 
 from covey.app import web_memory
 from covey.app.card_lanes import after_ack
-from covey.app.menu_panel import FOLDED, MenuPanel, hub_top
+from covey.app.menu_panel import MenuPanel, hub_top
 from covey.cards.memory_panel import ACCEPT, DELETE, KINDS, OFFLINE, OPEN, REVIEW, RULES, memory_card
 from covey.cards.settings_hub import MEMORY
 from covey.core import memstore
 
-SEEN = 8
 OWNER_ONLY = '⚠️ 仅机器人主人可以改记忆。'
 GONE = '这条已经不在了，卡片按现在的记忆重画了。'
 
@@ -123,18 +122,7 @@ class MemoryPanel:
             return 'memory_accept_refused'
 
     def redraw(self, ctx, path, event, changes, event_id=''):
-        with self.menu.lock(path):
-            record = self.menu.clicked(path, event)
-            if record is None or record.get(FOLDED):
-                return False
-            view = {**record['view'], 'notice': '', **changes, 'token': path.stem}
-            if event_id:
-                view['seen'] = [*(view.get('seen') or ())][-(SEEN - 1):] + [event_id]
-            view['revision'] += 1
-            confirmed = self.menu.publish(ctx, path, record, view, self.draw(ctx, path.stem, view))
-        if not confirmed and view.get('notice'):
-            self.menu.unsaved(ctx, record, view['notice'], f"{path.stem}-{view['revision']}")
-        return True
+        return self.menu.redraw(ctx, path, event, changes, self.draw, event_id)
 
     def act(self, ctx, value, view):
         """The view's changes for the click; the store written first when it decides or puts away (no Feishu call)."""

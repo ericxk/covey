@@ -75,6 +75,7 @@ import subprocess
 import sys
 import tempfile
 
+from covey.backends.agy import budget_hook, consult_hook  # Standard library only, run as scripts: only their names here.
 from covey.core import env as cenv
 from covey.core.butler_tool_specs import HANDING, SECONDARY
 from covey.core.file_lock import open_lock, runtime_path
@@ -84,10 +85,10 @@ TOOL_SECONDS = 150  # Above core/butler_requests.py's 120 seconds.
 LIST_SECONDS = 10  # How long the server may take to list its tools before the turn.
 GEMINI, CONFIG, MCP_FILE, RULES_FILE, HOOKS_FILE = ".gemini", "config", "mcp_config.json", "GEMINI.md", "hooks.json"
 BUDGET_HOOK = Path(__file__).with_name("budget_hook.py")
-BUDGET_STATE, BUDGET_COUNT = "covey-tool-budget.json", "covey-tool-budget.count"  # budget_hook.py STATE_FILE; its count.
-BUDGET_NAME = "covey-tool-budget"  # budget_hook.py HOOK_NAME.
+BUDGET_STATE, BUDGET_COUNT = budget_hook.STATE_FILE, "covey-tool-budget.count"  # The hook's state; its count.
+BUDGET_NAME = budget_hook.HOOK_NAME  # The hook's name in hooks.json.
 CONSULT_HOOK = Path(__file__).with_name("consult_hook.py")
-CONSULT_NAME = "covey-consult"  # consult_hook.py HOOK_NAME.
+CONSULT_NAME = consult_hook.HOOK_NAME
 # agy's own state (its conversations) under ~/.gemini: made in the real home when it is not there yet, so a first turn's
 # conversation goes through the link to where the next turn finds it, not into the private home that goes with the turn.
 STATE_DIR = "antigravity-cli"

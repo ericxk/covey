@@ -557,6 +557,14 @@ def stamp(seconds, fmt="%m-%d %H:%M", empty="—", *, lenient=False):
     return time.strftime(fmt, time.localtime(seconds)) if seconds else empty
 
 
+def day_clock(seconds) -> str:
+    """``seconds`` (an epoch) as HH:MM today, MM-DD HH:MM before (docs/ui.md 7: 今天的只写时刻); '' without a time."""
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds <= 0:
+        return ""
+    today = time.localtime(seconds)[:3] == time.localtime()[:3]
+    return time.strftime("%H:%M" if today else "%m-%d %H:%M", time.localtime(seconds))
+
+
 def literal(value):
     """``value`` shown as written on a card: every Markdown and Feishu tag character escaped, newlines and tabs
     as their escapes (a file name, the owner's words)."""

@@ -9,11 +9,12 @@ where the full report is. A row's mark: ``✓`` fine, ``✗`` a fault, ``!`` to 
 
 Only the report's fields are read: nothing is asked of a process, a model or Feishu here, and no value of an environment
 variable is shown but the switches' (core/switches.py ``shown`` already hides what may be a secret). The 设置 card's 诊断 tab
-(app/doctor_panel.py, cards/doctor_card.py) says the same parts for one bot in the same words. Standard library only.
+(app/doctor_panel.py, cards/doctor_card.py) says the same parts for one bot in the same words. Standard library only, and
+core/text.py's ``day_clock`` (standard library only too).
 """
 from __future__ import annotations
 
-import time
+from covey.core.text import day_clock as clock  # The 诊断 tab (cards/doctor_card.py) says times the same way.
 
 OK, FAULT, NOTE, INFO = "✓", "✗", "!", "·"
 ENTRY = "python3 -B bin/covey_doctor.py"
@@ -30,14 +31,6 @@ PROBE_NEXT = {
     "network": "设好代理再试：export HTTPS_PROXY=http://主机:端口，服务里也要有，见 docs/troubleshooting.md「机器要代理才能连模型」",
     "timeout": "多半是网络或代理：见 docs/troubleshooting.md「机器要代理才能连模型」",
 }
-
-
-def clock(stamp) -> str:
-    """HH:MM today, MM-DD HH:MM before; '' without a time."""
-    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or stamp <= 0:
-        return ""
-    today = time.localtime(stamp)[:3] == time.localtime()[:3]
-    return time.strftime("%H:%M" if today else "%m-%d %H:%M", time.localtime(stamp))
 
 
 def _dict(value) -> dict:

@@ -29,6 +29,18 @@ def clock(epoch) -> str:
     return time.strftime("%H:%M", time.localtime(float(epoch))) if epoch else ""
 
 
+def message_url(ctx, record, message_id, topic_field) -> str:
+    """The link that opens ``message_id`` at its place in the chat, of the topic ``record[topic_field]`` names (the 派发卡's
+    ``topic_id``, the 专项卡's ``lead_topic_id``); '' when it cannot be read."""
+    from covey.app.topic_links import message_link, place_of
+
+    try:
+        where = place_of(ctx.state_dir, str(record.get(topic_field) or ""), message_id, ctx.profile)
+    except Exception:  # noqa: BLE001 - the line without its link
+        return ""
+    return message_link(record.get("chat_id"), where["position"]) if where.get("position") else ""
+
+
 def titles_of(topics) -> dict:
     """Harness name -> its title (the card's 输入 line), from the Harness apps."""
     try:

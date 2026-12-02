@@ -188,19 +188,13 @@ def undo_rewind(topics, app, ctx, chat, form):
 
 class RewindCards(CardActionQueue):
     """The ↩️ 回退 button and its card; their clicks run on a worker."""
+    CLAIMED = "rewind"  # A click of 回退's (CardActionQueue.claim).
 
     def __init__(self, topics):
         super().__init__(topics, name="rewind", workers=1, label="rewind")
 
     def matches(self, event):
         return action_value(event).get("kind") in KINDS
-
-    def claim(self, ctx, event, raw, owner):
-        """The click's outcome when it is 回退's, else None (app/unified.py EARLY)."""
-        if not self.matches(event):
-            return None
-        self.dispatch(ctx, event)
-        return "rewind"
 
     @staticmethod
     def path(ctx, token):

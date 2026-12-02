@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 
 from covey.app.answer_cards import avatar as avatar_of
-from covey.app.card_publish import digest_of, publish, safely, titles_of
+from covey.app.card_publish import digest_of, message_url, publish, safely, titles_of
 from covey.app.project_facts import facts, pending_question
 from covey.cards.project_card import ask_card, asked_card, idle_card, moved_card, project_card, settled_card
 from covey.core import projects
@@ -354,13 +354,7 @@ class ProjectCards:
 
     def message_url(self, ctx, record, message_id) -> str:
         """The link that opens ``message_id`` at its place in the chat; '' when it cannot be read."""
-        from covey.app.topic_links import message_link, place_of
-
-        try:
-            where = place_of(ctx.state_dir, str(record.get("lead_topic_id") or ""), message_id, ctx.profile)
-        except Exception:  # noqa: BLE001 - the line without its link
-            return ""
-        return message_link(record.get("chat_id"), where["position"]) if where.get("position") else ""
+        return message_url(ctx, record, message_id, "lead_topic_id")
 
     def flip(self, ctx, record, card, seen, now) -> None:
         """The card is FLIP_AFTER old: a new card is sent (a message of its own; the key holds the generation, so a try after
