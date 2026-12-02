@@ -590,6 +590,7 @@
 | `core/state.py` | Shared local state and workspace helpers for Feishu bridge scripts |
 | `core/status_line.py` | The task card's status line as pure functions of what one TaskMonitor tick saw |
 | `core/statuses.py` | The status machines of the records |
+| `core/stdio_process.py` | A Harness's process on pipes (StdioProcess) and JSON-RPC over its stdin and stdout (JsonRpcProcess), for the … |
 | `core/steer.py` | What became of a supplement sent into a running task, and which are urgent |
 | `core/steps.py` | The steps an adapter publishes as `tool` events (a tool call, a command, a compaction) and the words a model … |
 | `core/storage_watch.py` | What this process saw of its disk going wrong, kept in memory for the health snapshot, the diagnostics and … |
@@ -599,6 +600,7 @@
 | `core/text.py` | Text shown on a card from what a task or a tool said: secrets hidden, bounded, escaped |
 | `core/timing.py` | Millisecond timing of the live flows |
 | `core/toml_compat.py` | A TOML reader for Python 3.10, which has no tomllib |
+| `core/tool_limits_map.py` | A turn's tool limit and what each one holds it to, in one table for every backend |
 | `core/topic_first.py` | 话题优先 (COVEY_TOPIC_FIRST=1, off unset |
 | `core/topic_gist.py` | 话题要点: a few lines each topic keeps of what it is about at heart, written by the topic's own model at the end … |
 | `core/topic_memory.py` | The memory of one topic |
@@ -612,6 +614,7 @@
 | `core/track_route.py` | Where a new butler message goes when the family already has live tasks: the rule layer of the message router |
 | `core/triage.py` | 问题分流的记录和开关: what a question record says about being held for a project's lead, and the switch |
 | `core/ttft.py` | Numeric first-output timing |
+| `core/turn_outcome.py` | How a turn that a Harness ran in a process of its own ends, the same for every backend (agy, dsh, ACP, Codex) |
 | `core/turn_source.py` | 轮次来源: what started a turn, as a field only the Bridge writes, so no reader guesses it from a message id or a … |
 | `core/turn_words.py` | The words the cards, the pinned board and the butler say about a turn and a topic, in one place |
 | `core/ui_samples.py` | 样张: a checkpoint question's option may carry `sample`, the absolute path of a JSON file with a card (schema … |

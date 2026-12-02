@@ -26,7 +26,6 @@ import errno
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -40,6 +39,7 @@ from covey.core import home as homes
 from covey.core import state as cstate
 from covey.core import topic_repos
 from covey.core.file_lock import file_lock, runtime_locks_enabled
+from covey.core.process import kill_group
 from covey.core.state import write_private_text
 
 REPOS_FILE = "repos.json"
@@ -438,8 +438,7 @@ def _git(args, cwd, timeout=GIT_SECONDS) -> tuple[int, str, str]:
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        with contextlib.suppress(OSError):
-            os.killpg(proc.pid, signal.SIGKILL)
+        kill_group(proc.pid)
         with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
             proc.communicate(timeout=5)
         return 124, "", f"git {args[0] if args else ''} 超过 {timeout} 秒没有结束"

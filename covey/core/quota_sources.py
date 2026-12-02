@@ -23,12 +23,10 @@ never asked here.
 """
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import fcntl
 import json
 import os
-import signal
 import stat
 import subprocess
 import time
@@ -39,6 +37,7 @@ from urllib.parse import urlsplit
 from covey.core import env as cenv
 from covey.core import quota
 from covey.core.file_lock import file_lock
+from covey.core.process import kill_group
 from covey.core.paths import data_home
 from covey.core.state import ensure_private_dir
 
@@ -266,8 +265,7 @@ def _run(source) -> bytes:
     try:
         out, _ = process.communicate(timeout=source.timeout)
     except subprocess.TimeoutExpired:
-        with contextlib.suppress(OSError):
-            os.killpg(process.pid, signal.SIGKILL)  # The command's whole group, which it leads.
+        kill_group(process.pid)  # The command's whole group, which it leads.
         process.communicate()
         raise SourceError(f"命令 {source.timeout} 秒没有结束") from None
     if process.returncode != 0:

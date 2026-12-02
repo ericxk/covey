@@ -1,5 +1,8 @@
 """Which processes belong to whom: identities that survive PID reuse, owned process groups,
 and the per-user instance lock; a command's stdout read line by line (stream_subprocess_lines).
+Stopping one the same way everywhere: a group (``stop_group``, ``kill_group``) or processes by pidfd
+(``stop_pidfds``) with the graces here (``GRACE``, ``COMMAND_GRACE``, ``KILL_WAIT``); a turn's time limit
+(``deadline``, ``seconds_left``, ``expired``) and its watch for a process gone quiet (``IdleWatch``).
 Standard library only; the Manager, the Bridge, task runners and the event-bus watchdog all use it."""
 from __future__ import annotations
 
@@ -9,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import subprocess
@@ -169,7 +173,17 @@ def signal_group(process, signum):
             process.send_signal(signum)
 
 
-def stop_group(process, grace):
+# How long a stopped process and its group get after SIGTERM, and again after SIGKILL (``stop_group``): a Harness's
+# process a turn stops or leaves running (the backends' run, a closed App Server or ACP agent, a stopped agy), a
+# command stream_subprocess_lines was told to stop.
+GRACE = 5
+# A command stopped inside a running turn, by pidfd (``stop_pidfds``: backends/claude/command_stop.py, a task's leftover
+# search tools in core/task_processes.py): SIGTERM, SIGKILL after COMMAND_GRACE, then KILL_WAIT for it to go.
+COMMAND_GRACE = 2.0
+KILL_WAIT = 1.0
+
+
+def stop_group(process, grace=GRACE):
     """Stop the private process group ``process`` leads: SIGTERM, wait ``grace`` seconds,
     then SIGKILL and wait ``grace`` again. Whether the process has exited; one that outlives
     both waits is reported, never raised."""
@@ -183,6 +197,13 @@ def stop_group(process, grace):
         except subprocess.TimeoutExpired:
             continue
     return False
+
+
+def kill_group(pid):
+    """SIGKILL to the process group ``pid`` leads, or led while it is unreaped (its id is still the group's): what its
+    members started goes too, whether the leader is gone or not. Nothing when the group is gone or cannot be signalled."""
+    with contextlib.suppress(OSError):
+        os.killpg(pid, signal.SIGKILL)
 
 
 def terminate_owned(identity, timeout=15):
@@ -264,6 +285,88 @@ def stop_left(identities, grace):
         deadline = time.monotonic() + grace
         while signum == signal.SIGTERM and time.monotonic() < deadline and any(map(is_owned, alive)):
             time.sleep(0.1)
+
+
+def pidfd_of(pid, start_ticks):
+    """A pidfd for ``pid`` while it is still the process that started at ``start_ticks`` (procfs), never a recycled PID or
+    a zombie; None once it is gone."""
+    try:
+        fd = os.pidfd_open(pid)
+    except OSError:
+        return None
+    row = procfs.stat(pid)
+    if row is None or row.start_ticks != start_ticks or row.state == "Z":
+        os.close(fd)
+        return None
+    return fd
+
+
+def wait_exit(fds, seconds):
+    """Drop from ``fds`` (pidfd -> anything) each process that exits within ``seconds`` (its pidfd turns readable),
+    its pidfd closed."""
+    deadline = time.monotonic() + seconds
+    while fds and (left := deadline - time.monotonic()) > 0:
+        ready, _, _ = select.select(list(fds), [], [], left)
+        for fd in ready:
+            fds.pop(fd)
+            os.close(fd)
+
+
+def stop_pidfds(fds, send, *, grace=COMMAND_GRACE, kill_wait=KILL_WAIT):
+    """Stop the processes of ``fds`` (pidfd -> what ``send`` takes besides it): ``send(fd, item, SIGTERM)`` to each, up to
+    ``grace`` seconds for them to exit, then ``send(fd, item, SIGKILL)`` to the rest and ``kill_wait`` more (``wait_exit``).
+    Those that exited are dropped from ``fds`` with their pidfds closed; the caller closes the pidfds left."""
+    for signum, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, kill_wait)):
+        for fd, item in list(fds.items()):
+            send(fd, item, signum)
+        wait_exit(fds, wait)
+
+
+def deadline(seconds):
+    """When a turn limited to ``seconds`` from now ends (time.monotonic()); None when it has no limit (0 or less)."""
+    return time.monotonic() + seconds if seconds > 0 else None
+
+
+def expired(deadline, now=None):
+    """Whether ``deadline`` (None: no limit) has come."""
+    return deadline is not None and (time.monotonic() if now is None else now) >= deadline
+
+
+def seconds_left(deadline):
+    """The whole seconds a next process of a turn gets before ``deadline``, at least 1; 0 (no limit, as
+    stream_subprocess_lines takes it) when there is none."""
+    return 0 if deadline is None else max(1, int(deadline - time.monotonic()))
+
+
+class IdleWatch:
+    """The watch on a process that may go quiet and hang (a model request left open): every ``look`` seconds until
+    ``stop``, ``idle(now)`` (time.monotonic()) says whether it has been quiet too long, and ``on_idle()`` then acts; the
+    watch ends once that says it did (true). ``seconds`` (how long quiet is too long) 0 or less: no watch is started. A
+    subclass gives ``idle`` and ``on_idle``, and its thread's ``name``."""
+    name = "idle-watch"
+
+    def __init__(self, seconds, look):
+        self.seconds, self.look = seconds, look
+        self.done = threading.Event()
+
+    def start(self):
+        if self.seconds > 0:
+            threading.Thread(target=self.run, name=self.name, daemon=True).start()
+        return self
+
+    def idle(self, now) -> bool:
+        raise NotImplementedError
+
+    def on_idle(self) -> bool:
+        raise NotImplementedError
+
+    def run(self):
+        while not self.done.wait(self.look):
+            if self.idle(time.monotonic()) and not self.done.is_set() and self.on_idle():
+                return
+
+    def stop(self):
+        self.done.set()
 
 
 # Stopping the Bridge's event consumer processes.
@@ -386,7 +489,7 @@ def _watch_process(proc, stderr_parts, timeout, timed_out, cancel_event, cancell
                 if not cancel_event.is_set():
                     continue
                 cancelled.set()
-                stop_group(proc, 5)
+                stop_group(proc)
                 return
 
         cancel_thread = threading.Thread(target=terminate_for_cancel, daemon=True)

@@ -20,6 +20,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
+from covey.core import tool_limits_map
+
 # A session id that is a UUID (Codex's thread ids): a HarnessSpec's session_pattern.
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
@@ -169,18 +171,10 @@ class AskFailed(Exception):
 
 
 # What a turn may do, where its Harness can hold it to that (``HarnessCapabilities.read_only``): a context's
-# ``options[TOOL_LIMIT]``, set by app/turns/runs.py from app/turns/tool_limits.py's ``limit``, absent for a turn as before. READ:
-# reading and searching only (the hold of 群成员只读, taken out: nothing sets it now, the backends hold it as they hold
-# LEAD); PROXY: a 代答 topic's turn (reading,
-# searching, lark-cli's read commands, writing the contact's notes); CONSULT: a 协作 ask's turn (core/turn_source.py ASK):
-# reading and searching only, none of the owner's MCP servers and none of the Bridge's tools whatever the turn's options
-# say, no shell, no network, no question, no checkpoint (Codex: its read-only sandbox in a private CODEX_HOME). LEAD: a
-# project lead's turn (app/project/project_lead.py lead_turn): reading and searching and its Bridge tools, no file change and no
-# command that changes anything (Claude Code: Read, Grep and Glob; Codex: its read-only sandbox, the Bridge's tools
-# approved; Antigravity: deny rules for commands, file writes and URL reads; DeepSeek Harness: its read-only permission
-# preset, no approval asked).
-TOOL_LIMIT = "tool_limit"
-READ, PROXY, CONSULT, LEAD = "read", "proxy", "consult", "lead"
+# ``options[TOOL_LIMIT]`` and its four levels, explained where they are kept with what each holds a turn to
+# (core/tool_limits_map.py), and named here as well, where the app and the backends import them from.
+TOOL_LIMIT, READ, PROXY, CONSULT, LEAD = (tool_limits_map.TOOL_LIMIT, tool_limits_map.READ, tool_limits_map.PROXY,
+                                          tool_limits_map.CONSULT, tool_limits_map.LEAD)
 TOOL_NOTES = "tool_notes"  # With PROXY: the contact's notes directory, the one place its edit tools may write ('' none).
 # A turn of a topic that keeps off this machine's repositories and files (its topic.json ``origin.local`` false; set by
 # app/turns/runs.py from app/turns/home_turn.py ``external``, absent for every other turn): {"home": the home, "dir": the topic's outputs
