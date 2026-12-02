@@ -186,6 +186,7 @@
 | `app/node_gateway.py` | The hub's side of the nodes' connections: a TLS server in the Bridge, when COVEY_NODE_LISTEN says where |
 | `app/node_panel.py` | The 设置 card's 设备 tab, shown when COVEY_NODE_LISTEN is set: the nodes and their state now, 添加 and 移除 |
 | `app/nodes.py` | 节点 at the Bridge: the gateway the nodes dial, the hub's own node, the alerts |
+| `app/old_paths.py` | Old import paths of the modules moved into app/'s subpackages, kept for one release |
 | `app/outbox.py` | Resume delivery of authorized saved replies only |
 | `app/overview.py` | 手上的事: one card in the owner's private chat with the bot, pinned (Pin 消息), that lists what waits for the owner … |
 | `app/owner_ledger.py` | 等主人的账 at the Bridge (docs/architecture.md 等主人的账 |

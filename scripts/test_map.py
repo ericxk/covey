@@ -138,7 +138,7 @@ ALWAYS = (STRUCTURE,)  # Where this branch's changes cannot be told (no origin/m
 # under DIRS; a file tests/test_structure.py names (its registries) counts too.
 STRUCTURE_PATHS = re.compile(
     r"^bin/|(?:^|/)__init__\.py$|^covey/core/(?:paths|roster|harness|providers|gateways|butler_tool_specs|extensions)\.py$"
-    r"|^covey/app/(?:card_actions|app|unified|assist|track_judge|prompts|project_lead|project_loop)\.py$"
+    r"|^covey/app/(?:\w+/)?(?:card_actions|app|unified|assist|track_judge|prompts|project_lead|project_loop|old_paths)\.py$"
     r"|^scripts/(?:code_map|concepts)\.py$|^scripts/setup_harness_bridge\.sh$"
     r"|^tests/golden/(?:concepts|midstates|state_writes)\.json$|^tests/(?:test_matrix|test_structure)\.py$"
     r"|^tests/support/source_cache\.py$")

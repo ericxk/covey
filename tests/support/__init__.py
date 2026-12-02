@@ -57,6 +57,12 @@ UNSET_OFF = {"COVEY_BUTLER": "0", "COVEY_GROUP_CONTEXT": "0", "COVEY_PROJECT_TID
                                        "COVEY_BUTLER_TRACKS", "COVEY_BUTLER_RULES", "COVEY_WORKSPACE_GISTS")}}
 os.environ.update(UNSET_OFF)
 
+# Old import paths of the modules moved into app/'s subpackages (covey/app/old_paths.py), as the Bridge and the task
+# runner have them: before any extension's test module or code imports one.
+from covey.app import old_paths as _old_paths  # noqa: E402
+
+_old_paths.install()
+
 # The enabled extensions' own tests: their tests/support/ files join this package (``from support.x import ...``), and
 # their tests/ directories are where scripts/test_map.py finds their test modules.
 from covey.core import extensions as _extensions  # noqa: E402

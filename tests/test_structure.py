@@ -439,7 +439,7 @@ class EntrypointTests(unittest.TestCase):
     def test_app_builds_no_card_json(self):
         # Repo review R8: card JSON is drawn in cards/, so a diff outside it does not change a card
         # (rule 9). Reading one (e.get("tag")) is fine.
-        found = [f"{path.relative_to(PACKAGE)}:{n}" for path in sorted((PACKAGE / "app").glob("*.py"))
+        found = [f"{path.relative_to(PACKAGE)}:{n}" for path in sorted((PACKAGE / "app").rglob("*.py"))
                  for n, line in enumerate(read(path).splitlines(), 1) if re.search(r"""["']tag["']\s*:""", line)]
         self.assertEqual(found, [])
 

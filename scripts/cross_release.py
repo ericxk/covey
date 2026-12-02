@@ -238,19 +238,28 @@ def stub_feishu(log, card_result) -> None:
 
 # The task runner's process ------------------------------------------------------------------------------------------
 
+def app_module(name: str):
+    """The tree's covey.app module ``name``, or None where that tree has none: in its subpackage of app/ once it
+    moved there (MOVED of the tree's covey/app/old_paths.py), else in app/ itself (every release before the move)."""
+    import importlib
+
+    def load(full):  # A tree from before the rename reports a missing module by its harness_bridge name.
+        try:
+            return importlib.import_module(full)
+        except ModuleNotFoundError as error:
+            if error.name not in (full, "harness_bridge" + full[len("covey"):]):
+                raise
+            return None
+
+    moved = getattr(load("covey.app.old_paths"), "MOVED", {})
+    return load(f"covey.app.{moved[name]}.{name}" if name in moved else f"covey.app.{name}")
+
+
 def tree_modules() -> list:
     """The tree's modules that hold the Bridge side of the runs/ protocol, newest home first:
     app/runner_ipc.py and app/runner_spawn.py since they were split out of app/detached.py, and
     app/detached.py itself (the only home in older releases)."""
-    import importlib
-    found = []
-    for name in ("runner_ipc", "runner_spawn", "detached"):
-        try:
-            found.append(importlib.import_module("covey.app." + name))
-        except ModuleNotFoundError as error:
-            if error.name != "covey.app." + name:
-                raise
-    return found
+    return [module for module in map(app_module, ("runner_ipc", "runner_spawn", "detached")) if module is not None]
 
 
 class TreeNames:
@@ -407,17 +416,11 @@ class Side:
         card = ("", "") if variant == "killed" else ("card-recover", "om-recover")
         guard_network(lambda what, **fields: append(self.events_path, {"what": what, **fields}))
         stub_feishu(lambda what, **fields: append(self.events_path, {"what": "feishu." + what, **fields}), card)
-        from covey.app import detached
+        detached = app_module("detached")
         from covey.app.unified import UnifiedBridgeApp
-        import importlib
         for name in ("job_dispatch", "unified"):  # Where process_reply_job reads it: app/job_dispatch.py since r3.
-            try:
-                module = importlib.import_module("covey.app." + name)
-            except ModuleNotFoundError as error:
-                if error.name != "covey.app." + name:
-                    raise
-                continue
-            if hasattr(module, "check_or_raise"):
+            module = app_module(name)
+            if module is not None and hasattr(module, "check_or_raise"):
                 module.check_or_raise = lambda *a, **k: None
         self.detached = TreeNames()
         for module in tree_modules():  # Set where they are read; this machine's load, not the protocol.
@@ -438,12 +441,8 @@ class Side:
             app.models.prepare_submission_context = lambda ctx: ctx
             app.submission.selection_card = lambda *a, **k: None
         self.hub = None
-        try:  # The 本机实时通道, as app/unified.py main starts it; a release before it has none.
-            live = importlib.import_module("covey.app.live")
-        except ModuleNotFoundError as error:
-            if error.name != "covey.app.live":
-                raise
-        else:
+        live = app_module("live")  # The 本机实时通道, as app/unified.py main starts it; a release before it has none.
+        if live is not None:
             self.hub = live.start_hub(self.state, self.gateway.runtime.log)
             if self.hub is not None:
                 from covey.core.store import directory_store

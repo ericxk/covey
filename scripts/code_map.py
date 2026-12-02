@@ -5,8 +5,9 @@
     python3 -B scripts/code_map.py --write    # rewrite it in AGENTS.md between BEGIN and END
     python3 -B scripts/code_map.py --check    # exit 1 when AGENTS.md's table differs from the generated one
 
-One table per package (app, cards, core, feishu, service, and each backends/<name>), one row per
-module: its path under covey/ and the first sentence of its docstring, shortened (``summary``).
+One table per package (app, cards, core, feishu, service, each of their subpackages such as app/proxy, and each
+backends/<name>), one row per module: its path under covey/ and the first sentence of its docstring, shortened
+(``summary``).
 Each extension under extensions/<package>/ (core/extensions.py) has its tables too: the package, each of its
 subpackages and its scripts, with paths under the repository root.
 bin/ is one line listing its entry points. tests/test_structure.py runs ``--check``'s comparison, so a
@@ -65,7 +66,10 @@ def table(paths) -> list[str]:
 
 def generate() -> str:
     lines = []
-    groups = [(name, PACKAGE / name) for name in PACKAGES]
+    groups = []
+    for name in PACKAGES:  # A package, then each of its subpackages (app/proxy, ...).
+        groups += [(name, PACKAGE / name)]
+        groups += [(f"{name}/{d.name}", d) for d in sorted((PACKAGE / name).iterdir()) if d.is_dir() and modules(d)]
     groups += [(f"backends/{d.name}", d) for d in sorted((PACKAGE / "backends").iterdir())
                if d.is_dir() and modules(d)]
     extensions = REPO / "extensions"
