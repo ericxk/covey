@@ -26,6 +26,9 @@ import { capsuleOf } from './quota';
 import { schedulesOn } from './schedules';
 import { canDo } from './webOps';
 import { PinButton, useCanPin, usePinIntents } from './PinBits';
+import { SideMenu, onRowMenu, stopRename, useRenaming, useSideMenuOn } from './SideMenu';
+import { RenameInput, useRenameIntents } from './TitleEdit';
+import { withRenameIntents, type RenameIntent } from '@client/src/data/topicRename';
 import { isPinned, pinnedTopics, pinsShown, withPinIntents, type PinIntent } from '@client/src/data/topicPins';
 import { settingsTo } from './pathsDevices';
 import { HallIcon, useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall } from './shellNav';
@@ -123,6 +126,20 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
   const to: string = `/topics/${encodeURIComponent(t.key)}`;
   // 按下就亮（lib/navIntent.ts）：不等话题页画完
   const active: boolean = useNavOn((p: string) => p === to, here ? to : '');
+  // 右键菜单（SideMenu.tsx）：改名就在这一行改，置顶、新标签页、复制链接
+  const menuOn: boolean = useSideMenuOn() && !mini && t.kind === 'topic';
+  const rid: string = React.useId();
+  const editing: boolean = useRenaming(rid);
+  if (editing && !mini) {
+    return (
+      <div className="a-tpw a-tp-editing">
+        <div className="a-tp on">
+          <TopicLogo n={t.number} tone={tn} />
+          <RenameInput t={t} onDone={stopRename} />
+        </div>
+      </div>
+    );
+  }
   if (mini) {
     return (
       <Link to={to} className={`row ${active ? 'on' : ''}`} title={name} aria-label={name} {...intentProps(to)}>
@@ -138,6 +155,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
       aria-label={t.unseen ? `${name}（做完还没看）` : name}
       {...hoverPrefetch(qc, t.key)}
       {...intentProps(to)}
+      onContextMenu={menuOn ? (e: React.MouseEvent) => onRowMenu(t, e, rid) : undefined}
     >
       {/* 夜航 v2：一行一条不折行；T645：行首是话题头像（彩色 T 号，状态点在它右下角），标题左对齐成一条线，行尾不再写 T 号 */}
       <TopicLogo n={t.number} tone={tn} />
@@ -191,6 +209,13 @@ const MiniTopics: React.FC<{ hotOnes: SnapshotTopic[]; pins: SnapshotTopic[]; is
     </>
   );
 };
+
+/** 快照叠上刚改的名字（TitleEdit.tsx）：同 withPins，侧栏冻住时也马上是新名字 */
+function withRenames(snap: SnapshotResponse | undefined, intents: ReadonlyMap<string, RenameIntent>): SnapshotResponse | undefined {
+  if (!snap || !intents.size) return snap;
+  const topics = withRenameIntents(snap.topics, intents, Date.now());
+  return topics === snap.topics ? snap : { ...snap, topics: topics as SnapshotTopic[] };
+}
 
 /** 快照叠上还作数的置顶点击（PinBits.tsx）：侧栏被鼠标冻住画旧快照时，自己刚点的也马上画出来 */
 function withPins(snap: SnapshotResponse | undefined, intents: ReadonlyMap<string, PinIntent>): SnapshotResponse | undefined {
@@ -458,7 +483,8 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
   const hold = useHeld(fresh);
   const intents = usePinIntents();
   const canPin: boolean = useCanPin();
-  const data = useMemo(() => withPins(hold.view, intents), [hold.view, intents]);
+  const renames = useRenameIntents();
+  const data = useMemo(() => withRenames(withPins(hold.view, intents), renames), [hold.view, intents, renames]);
   // 侧栏的行挪位置时滑过去（flip.ts）
   const flip = useFlip<HTMLDivElement>('.ss-row, .ss-h, .ss-more, .a-tp, .sec');
   const collapsed: boolean = useCollapsed();
@@ -613,6 +639,7 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
           )}
         </div>
       </div>
+      {mini ? null : <SideMenu />}
       <div className="sidefoot">
         <SideSettings mini={mini} href={settingsHref} pending={pending} words={pendingWords(pend)} upMark={upMark} />
         {!mini && upMark ? (

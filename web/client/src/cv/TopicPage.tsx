@@ -20,6 +20,7 @@ import { lastAgent, listTone, stopPressing } from './topicText';
 import { enterHold, hasOpenAsk, topicKeyOf } from './topicSlot';
 import { headAction, type HeadAction } from './railTabs';
 import { PinButton, useCanPin } from './PinBits';
+import { TitleEdit } from './TitleEdit';
 
 /** 页头：T 号、标题、状态和轮次；右边一行小字（Harness · 模型 · 工作区 · 几号起）。token 总数这类挪进每轮的“过程” */
 const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; failed: boolean }> = ({ t, workspace, failed }) => {
@@ -43,7 +44,7 @@ const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; fai
   };
   return (
     <Head
-      title={desktop || !t.number ? t.title : <><TopicBadge number={t.number} />{t.title}</>}
+      title={desktop || !t.number ? <TitleEdit t={t} /> : <><TopicBadge number={t.number} /><TitleEdit t={t} /></>}
       sub={desktop ? undefined : stateText}
       back={desktop ? undefined : t.project_key ? `/projects/${encodeURIComponent(t.project_key)}` : '/'}
       tags={t.number && desktop ? <TopicBadge number={t.number} /> : undefined}

@@ -94,6 +94,15 @@
   .a-tpw.pinned .a-pinb { opacity:1; pointer-events:auto; background:transparent; color:var(--a1); }
   .a-tpw.pinned:hover .a-pinb, .a-tpw.pinned:focus-within .a-pinb { background:var(--hover); color:var(--a1); }
   .a-pinb .pin-on { fill:currentColor; }
+  /* 右键「改名」：这一行就地变输入框（同页头的样张 B） */
+  .a-tp-editing .a-tp { align-items:center; }
+  .a-tp-editing .rn-edit { flex:1; min-width:0; }
+  .a-tp-editing .rn-input { width:100%; font-size:13px; font-weight:400; padding:1px 6px; }
+  /* 右键菜单：固定在鼠标处（SideMenu.tsx 给 left/top），样子同专项的 ⋯ 菜单 */
+  .tp-ctx { position:fixed; right:auto; z-index:60; }
+  .tp-ctx .pj-mi b .pin-on { fill:currentColor; }
+  .tp-ctx .pj-mi { padding:6px 10px; }
+  .tp-ctx .pj-mi b { font-weight:500; }
   .a-minisep { display:block; height:1px; margin:6px 8px; background:var(--line); }
 }
 /* 浅色的侧栏 T 号（T753）：浅底和透明混，融进外槽（和白混会比外槽还亮，像贴了张白纸）；字是七成二本色加黑，

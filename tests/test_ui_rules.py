@@ -1295,6 +1295,32 @@ class PinnedSidebarTest(unittest.TestCase):
         self.assertIn("if (pins.length) sections.push({ key: 'pinned', label: '置顶', rows: pins.map(recentRow) });", self.read("topicsList.ts"))
 
 
+class RenameTest(unittest.TestCase):
+    """U35: renaming a topic as the owner's chosen sample B has it (2026-12-02): its title on the topic page turns into an input in
+    place (Enter saves, Esc cancels, blur saves, empty gives back its own title); a right click on a sidebar row opens 改名 (that
+    row only), 置顶／取消置顶, 在新标签页打开 and 复制链接."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def read(self, name):
+        return (self.WEB_CV / name).read_text(encoding="utf-8")
+
+    def test_the_title_and_the_menu(self):
+        edit = self.read("TitleEdit.tsx")
+        for words in ("if (e.key === 'Enter' && !e.nativeEvent.isComposing)", "} else if (e.key === 'Escape') {", "onBlur={() => finish(true)}",
+                      "if (t.title_custom) rename(qc, t, '');", "回车保存 · Esc 取消 · 清空恢复自动标题"):
+            with self.subTest(words=words):
+                self.assertIn(words, edit)
+        self.assertIn("<TitleEdit t={t} />", self.read("TopicPage.tsx"))
+        menu = self.read("SideMenu.tsx")
+        for words in (">改名</b>", "{pinned ? '取消置顶' : '置顶'}", "在新标签页打开", "复制链接", "renaming = m.rid"):
+            with self.subTest(words=words):
+                self.assertIn(words, menu)
+        side = self.read("Sidebar.tsx")
+        self.assertIn("onContextMenu={menuOn ? (e: React.MouseEvent) => onRowMenu(t, e, rid) : undefined}", side)
+        self.assertIn("const editing: boolean = useRenaming(rid);", side)
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
          "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
@@ -1302,7 +1328,7 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
          "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U27": "PhoneNavTest", "U28": "AlongsideTest",
          "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest",
-         "U32": "QuietLookTest", "U33": "RailTabsTest", "U34": "PinnedSidebarTest"}
+         "U32": "QuietLookTest", "U33": "RailTabsTest", "U34": "PinnedSidebarTest", "U35": "RenameTest"}
 
 
 def decisions() -> list:

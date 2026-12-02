@@ -88,3 +88,14 @@ test('改名（v60）：新名字先显示、标成主人起的；恢复自动�
   assert.equal(optimisticTopic({ kind: 'topic_rename', payload: { title: 'x' } }, { ...t, kind: 'butler' }), null);
   assert.deepEqual(pullPlan({ kind: 'topic_rename', topic_key: 'a', payload: { title: 'x' } }), { all: [], follow: [] });
 });
+
+test('刚改的名字叠到侧栏冻住的快照上：有新名字就盖，恢复自动标题不盖，到点不再盖', async () => {
+  const { withRenameIntents, RENAME_MS } = await import('../client/src/data/topicRename.ts');
+  const ts = [topic('a', 1, { title: '旧名字' }), { ...topic('b', 2), kind: 'butler' }];
+  assert.equal(withRenameIntents(ts, new Map(), 0), ts);
+  const now = 5000;
+  const got = withRenameIntents(ts, new Map([['a', { title: '新名字', t: now }], ['b', { title: 'x', t: now }]]), now + 1);
+  assert.deepEqual([got[0].title, got[0].title_custom, got[1]], ['新名字', true, ts[1]]);
+  assert.equal(withRenameIntents(ts, new Map([['a', { title: '', t: now }]]), now), ts);
+  assert.equal(withRenameIntents(ts, new Map([['a', { title: '新名字', t: now }]]), now + RENAME_MS), ts);
+});
