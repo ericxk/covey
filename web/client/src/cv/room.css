@@ -55,7 +55,7 @@
 .rm-pic .a-avatar{display:block;border-radius:50%;object-fit:cover}
 .cv .msg>.who .rm-pic .a-avatar{width:28px;height:28px}
 .cv .msg>.who .rm-av,.cv .msg>.who span.avc{width:28px;height:28px;border-radius:50%;color:#fff;font-size:12.5px}
-.cv .msg>.who .a-tbadge{height:24px;min-width:26px;padding:0 7px;border-radius:7px;color:#fff;font-size:12px}
+.cv .msg>.who .a-tbadge{height:24px;min-width:26px;padding:0 7px;border-radius:7px;color:var(--t2);font-size:12px}
 .cv .rm-rhead .a-tbadge,.cv .rm-ask .a-tbadge{height:20px;min-width:20px;padding:0 5px;border-radius:6px;font-size:11px}
 .cv .rm-ask .rm-pic .a-avatar{width:20px;height:20px}
 .rm-av.butler{background:linear-gradient(135deg,var(--a1),var(--a2))}

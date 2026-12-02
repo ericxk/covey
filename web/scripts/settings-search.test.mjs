@@ -67,13 +67,13 @@ test('生效时机一行：都一样写一句；不一样时多的在前，其�
   assert.equal(S.sameWhen([{ when: '马上生效' }, { when: '马上生效' }, {}]), '马上生效');
 });
 
-test('工作空间（B1）：主目录、产物目录、缓存和临时文件、AGENTS.md、搜索排除、技能、常用路径、本机与设备都能搜，点了去工作空间那一块', () => {
+test('工作空间（B1）：主目录、产物目录、缓存和临时文件、AGENTS.md、角色规则（U31）、搜索排除、技能、常用路径、本机与设备都能搜，点了去工作空间那一块', () => {
   const home = { path: '/absolute/work', kind: 'adopted', free: null, config: { runs_template: '{home}/tasks/runs/{date}-{slug}/{run}', sessions_template: '', cache_env: true, run_scope: 'topic_day', configured: true },
     agents: { size: 10, mtime: 1, sha: 'x', rules: null, own_lines: 0, claude: 'absent' }, ignore: { sha: 'y', text: 'data/\n', lines: 1 }, skills: [{ name: 'a', desc: '', depth: 1 }], switch: null, can: { switch: false, edit: true } };
   const data = { ...DATA, tabs: [...TABS, { key: 'workspace', label: '工作空间' }], home, repos: { home: { tail: 'absolute/work' }, items: [{ name: 'covey' }], worktrees: { total: 0, prunable: [] } }, nodes: { summary: '', items: [], rows: [{ alias: 'local' }, { alias: 'gpu-a' }] } };
   const tabs = [...TABS, { key: 'workspace', label: '工作空间' }];
   const g = S.searchGroups(data, tabs).find((x) => x.tab === 'workspace');
-  assert.deepEqual(g.items.map((it) => it.label), ['主目录', '产物目录', '缓存和临时文件', 'AGENTS.md', '搜索排除', '技能', '常用路径', '本机与设备']);
+  assert.deepEqual(g.items.map((it) => it.label), ['主目录', '产物目录', '缓存和临时文件', 'AGENTS.md', '角色规则', '搜索排除', '技能', '常用路径', '本机与设备']);
   const hit = (q) => S.filterGroups(S.searchGroups(data, tabs), q).flatMap((x) => x.items).map((it) => it.label ?? it.key);
   assert.deepEqual(hit('主目录'), ['主目录']);
   assert.deepEqual(hit('缓存'), ['缓存和临时文件']);

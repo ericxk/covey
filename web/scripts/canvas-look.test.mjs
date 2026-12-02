@@ -84,20 +84,20 @@ test('电脑上主区是一块圆角画布：四周留 8px、圆角 12px、--bg 
   assert.ok(!css.some((r) => r.selectors.some((s) => /\.cv\.m\b/u.test(s) && /\.main\b/u.test(s)) && r.decls['border-radius']), '手机不画圆角画布');
 });
 
-test('侧栏的 T 号是同色浅底彩字，选中的那个是实心底白字；颜色从 --tc 来，别处照旧实心', () => {
+test('网页的 T 号不上色（U32，T1157）：侧栏是没底色的灰字，选中的那行深一档灰底；别处是中性灰块', () => {
   const side = rules('sidebar.css');
   const tint = at(side, '.cv .a-side .a-tlogo .a-tbadge:not(.none)');
-  assert.match(tint.background, /color-mix\(.*var\(--tc\)/u);
-  assert.match(tint.color, /color-mix\(.*var\(--tc\)/u);
+  assert.equal(tint.background, 'transparent');
+  assert.equal(tint.color, 'var(--t3)');
   const on = at(side, '.cv .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none)');
-  assert.equal(on.background, 'var(--tc)');
-  assert.equal(on.color, '#fff');
+  assert.equal(on.background, 'var(--s4)');
+  assert.equal(on.color, 'var(--t1)');
   const light = at(side, '.cv.light .a-side .a-tlogo .a-tbadge:not(.none)');
-  assert.match(light.background, /color-mix\(.*var\(--tc\).*transparent\)/u, '和透明混，融进外槽（和白混会比外槽还亮）');
+  assert.equal(light.background, 'transparent');
   assert.equal(light['-webkit-font-smoothing'], 'auto', '浅底深字不削细');
-  assert.equal(at(side, '.cv.light .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none)').background, 'var(--tc)');
-  assert.equal(at(rules('badge.css'), '.cv .a-tbadge').background, 'var(--tc)', '别处是实心块');
-  assert.match(readFileSync(join(cv, 'RoleAvatar.tsx'), 'utf8'), /'--tc': color/u, 'TopicBadge 把颜色放进 --tc');
+  assert.equal(at(side, '.cv.light .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none)').background, 'var(--s4)');
+  assert.equal(at(rules('badge.css'), '.cv .a-tbadge').background, 'var(--s3)', '别处是中性灰块');
+  for (const sheet of ['badge.css', 'sidebar.css', 'v3.css']) assert.ok(!readFileSync(join(cv, sheet), 'utf8').includes('var(--tc)'), `${sheet} 不再用身份色`);
 });
 
 test('输入框下沿的上下文用量有一条细进度条，过八成变橙', () => {

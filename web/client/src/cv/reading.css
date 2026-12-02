@@ -103,6 +103,9 @@
 .cv .afoot-row>.afoot-copy:first-child{margin-left:-6px}
 .cv .afoot-copy:hover{background:var(--hover);color:var(--t1)}
 .cv .afoot-copy svg{width:13px;height:13px}
+/* 默认那一行末尾的「详情」（T1157）：和复制一样轻，点开才是输入、记忆、输出几行 */
+.cv .afoot-sum .afoot-more{color:var(--t3);height:20px}
+.cv .afoot-sum .afoot-more[aria-expanded="true"]{color:var(--t2)}
 
 /* ---------- 产物（T645，Covey v32）：正文下面一颗“产物 N 个 · 第一个 等”，和“工具”那颗一个样子；点开一行一个文件 ---------- */
 .cv .afiles{margin:8px 0 0}
