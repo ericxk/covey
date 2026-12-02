@@ -1137,6 +1137,12 @@ class WebSync:
         for row in rows:
             if isinstance(row, list) and len(row) == 3 and all(isinstance(part, str) for part in row):
                 self.sent.setdefault((row[0], row[1]), row[2])
+        # The topics the page has count as pushed (Shared.pushed_topics), so the first pass's end deletes those it no longer takes:
+        # one that left the TOPIC_DAYS window while no process ran a pass to its end stayed on the page for good (2026-12-02 T1155:
+        # 62 month-old topics, their times put right minutes before a restart).
+        topics = {name for name in self.sent if name[0] == "topic"}
+        with self.shared.lock:
+            self.shared.pushed_topics |= topics
 
     def save_sent(self, now=None) -> None:
         """``sent`` to <state>/web/sent.json for the next process (load_sent); a failure to write is only a slower next start."""

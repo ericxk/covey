@@ -27,7 +27,7 @@ from covey.core.butler import butler_topic_id
 from covey.core.history_storage import append_history
 from covey.core.serving import LoopbackServer
 from covey.core.jobs import job_file
-from covey.core.state import epoch_seconds, read_object, write_json
+from covey.core.state import epoch_seconds, read_object, write_json, write_private_text
 from covey.core.topic_seen import read_seen
 from covey.core.topics import context_for_topic, message_topic, remember_topic_message
 from support.fake_backends import codex_context
@@ -502,6 +502,24 @@ class PushTest(WebCase):
         before = len(self.web.items())
         other.push_once(T0 + 86401)
         self.assertIn(OTHER, {item["key"] for item in self.web.items()[before:] if item["type"] == "topic"})
+
+    def test_a_topic_that_left_the_window_before_a_restart_is_deleted_by_the_next_process(self):
+        """T1155 (2026-12-02): 62 month-old topics stayed on the page: their times were put right minutes before a restart, the
+        process that pushed them stopped before its pass ended, and the next one deleted only what it had pushed itself."""
+        self.topic()
+        self.topic(OTHER, number=8, title="对账")
+        self.sync.push_once(T0)
+        self.assertIn(OTHER, {item["key"] for item in self.web.items("topic")})
+        path = job_file(self.state, f"k-{OTHER[:4]}")  # Its only task last moved before the TOPIC_DAYS window.
+        old = datetime.datetime.fromtimestamp(T0 - 31 * 86400, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        write_private_text(path, json.dumps({**json.loads(path.read_text()), "updated_at": old}))
+        again = WebSync(self.runtime, self.env)
+        again.client.opener = http_upstream.opener(direct=True)
+        for step in range(1, 4):
+            again.push_once(T0 + step)
+        deleted = [row for batch in self.web.upserts for row in batch["deleted"]]
+        self.assertIn({"type": "topic", "key": OTHER}, deleted)
+        self.assertNotIn({"type": "topic", "key": TOPIC}, deleted)
 
     def test_what_was_sent_to_another_page_is_not_used(self):
         self.topic()
