@@ -523,7 +523,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_CARD_TRANSPORT` | `feishu/sdk.py`（`enabled()`） | 空：lark-cli；`sdk` 走 SDK（`./install` 新装写 `sdk`） | 否 |
 | `COVEY_EVENT_TRANSPORT` | `feishu/ws_intake.py`（`enabled()`）、`service/doctor.py`（诊断「要你补的」：还是 lark-cli 消费进程时提示） | 空：lark-cli 的事件消费者；`sdk` 走 SDK 长连接（`./install` 新装写 `sdk`） | 否 |
 | `COVEY_ARCHIVE_DAYS` | `core/job_archive.py`（`days`：每日维护的 `ArchiveJobs` 规则，`covey_maintenance.py --dry-run`） | 不设：不归档，和原来一样。设成天数（如 `30`）：每日维护把已结束超过这么多天的任务记录连同执行过程挪进 `jobs/archive/<年-月>/`、`traces/archive/<年-月>/`，每次最多 500 条；近 30 天有任务的话题最新 100 轮、还有问题在等的、结果还没投递完的、重试链没全满期的都不挪。按键、按编号读记录时找得到，写之前自动挪回。先在终端里 `COVEY_ARCHIVE_DAYS=30 python3 -B bin/covey_maintenance.py --state-dir … --dry-run` 看会挪多少；去掉这一项就不再挪新的，`--unarchive` 全部挪回，见[备份、归档与维护](operations.md#备份归档与维护) | 否 |
-| `COVEY_AUTO_UPGRADE` | `app/panels/auto_upgrade.py`（`at()`） | 空：不自动升级；`HH:MM`：每天这个时间（Asia/Shanghai）照 `upgrade.json` 安全升级一次，见 [deploy.md 定时自动升级](deploy.md#定时自动升级) | 否 |
+| `COVEY_AUTO_UPGRADE` | `app/panels/auto_upgrade.py`（`at()`）；诊断只读看它开没开、几点 `service/doctor_baseline.py`（`auto_at`） | 空：不自动升级；`HH:MM`：每天这个时间（Asia/Shanghai）照 `upgrade.json` 安全升级一次，见 [deploy.md 定时自动升级](deploy.md#定时自动升级) | 否 |
 | `COVEY_LARK_CLI_UPDATE` | `service/lark_cli_upgrade.py`（`on()`：`scripts/upgrade.sh` 和扩展的安装器升级时从服务清单读） | 空：升级不动 `lark-cli`；`1`：部署前运行 `lark-cli update` 更新 npm 全局的那份，见 [deploy.md lark-cli 跟着升级](deploy.md#lark-cli-跟着升级) | 否 |
 | `COVEY_FEISHU_DIRECT` | `feishu/sdk.py` | 开：直连飞书，`0` 走代理 | 否 |
 | `LARKSUITE_CLI_DATA_DIR` | `feishu/sdk.py`（找 lark-cli 的凭据） | `~/.local/share` | 否 |

@@ -22,11 +22,16 @@ from covey.core.process import service_key
 OWNER_ONLY = '⚠️ 仅机器人主人可以看诊断。'
 PERMISSION_LINES = 3
 CUSTOM_LINES = 3  # Of the places Antigravity's custom agents are, kept for the card.
+BASELINE_LINES = 3  # Of what agy's 中途汇报 configuration lacks, kept for the card.
+INSTANCE_LINES = 3  # Of the bots of the root in each other's way, kept for the card.
+CHECK_FIELDS = ('live', 'latest', 'bridge', 'count', 'blocked', 'error', 'checked_at', 'stale')
+AUTO_FIELDS = ('at', 'day', 'state', 'why', 'tries', 'from', 'to', 'at_time')
 
 
 def summarize(report, key, now) -> dict:
     """What the tab keeps of ``report`` (service/doctor.py diagnose): the Manager, the service whose key is ``key`` (this
-    Bridge's state directory), start at boot, the Harness probes, and how many other services the root has."""
+    Bridge's state directory), start at boot, the Harness probes, how many other services the root has and what the bots of
+    the root do to each other (``instances``, only when there is something)."""
     services = [row for row in report.get('services') or () if isinstance(row, dict)]
     mine = next((row for row in services if row.get('id') == key), None)
     manager = report.get('manager') if isinstance(report.get('manager'), dict) else None
@@ -40,6 +45,11 @@ def summarize(report, key, now) -> dict:
             'harnesses': {name: {field: row.get(field) for field in ('ok', 'reason', 'advice', 'checked_at')}
                           for name, row in probes.items() if isinstance(row, dict)},
             'others': len(services) - (1 if mine else 0)}
+    instances = report.get('instances') if isinstance(report.get('instances'), dict) else {}
+    findings = [one for one in instances.get('findings') or () if isinstance(one, dict)]
+    if findings:  # service/doctor.py instances_row: what is said, no command.
+        data['instances'] = {'findings': [{'kind': str(one.get('kind') or ''), 'what': str(one.get('what') or '')}
+                                          for one in findings[:INSTANCE_LINES]], 'count': len(findings)}
     if mine is not None:
         bridge = mine.get('bridge') if isinstance(mine.get('bridge'), dict) else {}
         connection = bridge.get('remote_connection') if isinstance(bridge.get('remote_connection'), dict) else {}
@@ -58,6 +68,20 @@ def summarize(report, key, now) -> dict:
         if custom and custom.get('found'):  # Antigravity's custom agents (service/doctor.py agy_custom_row): where they are.
             data['agy_custom_agents'] = {'found': [str(line) for line in custom['found']][:CUSTOM_LINES],
                                          'count': len(custom['found']), 'advice': str(custom.get('advice') or '')}
+        baseline = mine.get('agy_baseline') if isinstance(mine.get('agy_baseline'), dict) else None
+        if baseline:  # agy's 中途汇报 rule and nudge hook (service/doctor.py agy_baseline_row): what lacks, or the hooks.
+            problems = [str(line) for line in baseline.get('problems') or ()]
+            data['agy_baseline'] = {'problems': problems[:BASELINE_LINES], 'count': len(problems),
+                                    'hooks': [str(hook.get('name')) for hook in baseline.get('hooks') or ()
+                                              if isinstance(hook, dict)][:BASELINE_LINES],
+                                    'advice': str(baseline.get('advice') or '')}
+        upgrade = mine.get('upgrade') if isinstance(mine.get('upgrade'), dict) else None
+        if upgrade:  # How far behind and the daily automatic upgrade (service/doctor.py upgrade_row), plain values only.
+            check = upgrade.get('check') if isinstance(upgrade.get('check'), dict) else None
+            auto = upgrade.get('auto') if isinstance(upgrade.get('auto'), dict) else None
+            data['upgrade'] = {'release': str(upgrade.get('release') or ''),
+                               **({'check': {key: check.get(key) for key in CHECK_FIELDS}} if check else {}),
+                               **({'auto': {key: auto.get(key) for key in AUTO_FIELDS if key in auto}} if auto else {})}
         ledger = mine.get('owner_ledger') if isinstance(mine.get('owner_ledger'), dict) else None
         if ledger:  # 等主人的账 and its 补发 (service/doctor.py ledger_row), plain values only.
             data['owner_ledger'] = {'checked_at': ledger.get('checked_at'), 'counts': dict(ledger.get('counts') or {}),

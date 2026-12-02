@@ -7,9 +7,11 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
+import time
 
 from covey.core.process import descendant, is_owned, query, service_key
 from covey.core.state import read_json
@@ -21,7 +23,7 @@ from covey.core import env as cenv
 from covey.core.file_lock import LOCK_ROOT_ENV
 from covey.core.ignored_env import loosened
 from covey.core.switches import shown as switches_set
-from covey.service import doctor_words, web_selfhost
+from covey.service import doctor_baseline, doctor_words, web_selfhost
 
 
 def hosting_report(receipt, run=subprocess.run, root=None):
@@ -213,15 +215,76 @@ def agy_custom_row(manifest):
         home = str(environment.get('HOME') or '').strip() or str(Path.home())
         repos = [repo.path for repo in repomap.read(manifest['state_dir']) if not repo.device and Path(repo.path).is_absolute()]
         rows = custom_agents.found(home, [manifest.get('workdir'), *repos])
-        path = harness_config_path(manifest)
-        config = read_json(path, {})
-        args = [str(arg) for arg in ((((config.get('harnesses') if isinstance(config, dict) else None) or {}).get('agy')
-                                      or {}).get('args') or ())]
-        if '--agy-cmd' in args[:-1] and custom_agents.names_agent(shlex.split(args[args.index('--agy-cmd') + 1])):
-            rows.insert(0, {'path': str(path), 'agents': [], 'kind': 'command'})
+        command = agy_command(manifest)
+        if command is not None and custom_agents.names_agent(command):
+            rows.insert(0, {'path': str(harness_config_path(manifest)), 'agents': [], 'kind': 'command'})
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None  # a check that cannot be made is left out
     return {'found': [custom_agents.said(row) for row in rows], 'advice': custom_agents.ADVICE} if rows else None
+
+
+def agy_command(manifest):
+    """The words of the agy command harnesses.json gives the service ``manifest`` (``--agy-cmd`` of the agy Harness's args); None
+    when it gives none (the Harness runs ``agy``). ValueError for one shlex cannot split."""
+    config = read_json(harness_config_path(manifest), {})
+    args = [str(arg) for arg in ((((config.get('harnesses') if isinstance(config, dict) else None) or {}).get('agy')
+                                  or {}).get('args') or ())]
+    return shlex.split(args[args.index('--agy-cmd') + 1]) if '--agy-cmd' in args[:-1] else None
+
+
+def agy_baseline_row(manifest):
+    """What the service's HOME has of agy's user configuration that keeps it saying how it goes (service/doctor_baseline.py
+    ``agy_baseline``: a rule of 中途汇报 in GEMINI.md, a PreInvocation nudge hook whose script is an absolute path that is
+    there). None without the agy Harness on or without its program on the service's PATH, so the report is the same as before.
+    Read only (the files are the user's), said, never makes the service degraded."""
+    try:
+        if not harness_enabled(manifest, 'agy'):
+            return None
+        environment = {**os.environ, **(manifest.get('environment') or {})}
+        program = (agy_command(manifest) or ['agy'])[0]
+        if not (os.path.isfile(program) if os.path.isabs(program) else shutil.which(program, path=environment.get('PATH'))):
+            return None
+        home = str(environment.get('HOME') or '').strip() or str(Path.home())
+        return doctor_baseline.agy_baseline(home)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
+        return None  # a check that cannot be made is left out
+
+
+def data_home_of(manifest, root):
+    """The data home of the service ``manifest`` of the service root ``root``: its COVEY_DATA_HOME, else the folder the root is
+    the bridge-services of, else this process's data home."""
+    override = str(cenv.get('COVEY_DATA_HOME', '', manifest.get('environment') or {}) or '').strip()
+    if override:
+        return Path(override).expanduser()
+    if Path(root).name == 'bridge-services':
+        return Path(root).parent
+    from covey.core.paths import data_home
+    return data_home()
+
+
+def upgrade_row(manifest, root):
+    """The release the service ``manifest`` runs, how far its last check found it behind (and whether that check is older than
+    the release) and how its daily automatic upgrade went (service/doctor_baseline.py ``upgrade_row``); None without an upgrade
+    record, so the report is the same as before. Read from the state directory only: nothing is fetched. Said, never degraded."""
+    try:
+        release = doctor_baseline.release_of(manifest.get('command'), data_home_of(manifest, root))
+        return doctor_baseline.upgrade_row(manifest['state_dir'], release, manifest.get('environment') or {})
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def instances_row(root, manifests, now=None):
+    """What the bots of the service root ``root`` (their ``manifests``) do to each other (service/doctor_baseline.py
+    ``instances``: a shared state directory; in a data home of several bots, one without an upgrade.json of its own, more than
+    one with COVEY_AUTO_UPGRADE, one unused for long); None for nothing, so the report is the same as before. Said, never
+    degraded."""
+    try:
+        bots = [{'id': str(manifest.get('id') or ''), 'state': str(manifest['state_dir']), 'home': data_home_of(manifest, root),
+                 'running': manifest.get('desired_state') == 'running', 'command': manifest.get('command') or [],
+                 'environment': manifest.get('environment') or {}} for manifest in manifests if isinstance(manifest, dict)]
+        return doctor_baseline.instances(bots, time.time() if now is None else now)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
 
 
 def web_selfhost_row(manifest):
@@ -336,10 +399,11 @@ def todo_row(manifest, health):
 def diagnose(root, *, check_events=True, probe=False):
     manager = manager_health(str(root))
     manager_ok = bool(manager and is_owned(manager.get('process')) and manager.get('lag', 999) < 120)
-    services = []
+    services, manifests = [], []
     for path in sorted((root / 'services').glob('*.json')):
         manifest = read_json(path, None)
         row = {'id': manifest['id'], 'desired_state': manifest['desired_state']}
+        manifests.append(manifest)
         # A permission variable the backend no longer reads, kept in the manifest: the service runs looser
         # than it was registered to (core/ignored_env.py). A running service fails until it is registered again
         # without it; a stopped one only once started: until then it fails the full report, not the runtime's
@@ -356,6 +420,8 @@ def diagnose(root, *, check_events=True, probe=False):
             row['agy_custom_agents'] = custom  # Antigravity's custom agents (4x the quota): said, never degraded.
         if dropped := dropped_row(manifest):
             row['dropped_config'] = dropped  # Set up and no longer used (an upgrade retired it): said, never degraded.
+        if (baseline := agy_baseline_row(manifest)) is not None:
+            row['agy_baseline'] = baseline  # agy's 中途汇报 rule and nudge hook in the service's HOME: said, never degraded.
         if manifest['desired_state'] != 'running':
             row['status'] = 'stopped'
             row['todo'] = todo_row(manifest, None)
@@ -378,6 +444,8 @@ def diagnose(root, *, check_events=True, probe=False):
             row['owner_ledger'] = found  # 等主人的账 and its 补发: said, never makes the service degraded.
         if (found := agy_row(manifest)) is not None:
             row['agy_accounts'] = found  # Antigravity 多账号: said, never makes the service degraded.
+        if (found := upgrade_row(manifest, root)) is not None:
+            row['upgrade'] = found  # How far behind, and the daily automatic upgrade: said, never makes the service degraded.
         if check_events and (health or {}).get('event_transport') == 'sdk':
             # COVEY_EVENT_TRANSPORT=sdk: there is no lark-cli bus; the Bridge's own consumers say whether they are up.
             consumers = (health or {}).get('consumers') or {}
@@ -404,12 +472,15 @@ def diagnose(root, *, check_events=True, probe=False):
     runtime_ok = manager_ok and bool(services) and all(s['status'] in {'ready', 'stopped'} for s in services)
     stopped_loose = any(s['status'] == 'stopped' and s.get('permission_env') for s in services)
     boot = boot_report(root)
-    return {'schema_version': 1,
-            'status': 'ready' if runtime_ok and not stopped_loose and boot['status'] == 'ready' else 'degraded',
-            'runtime_status': 'ready' if runtime_ok else 'degraded',
-            'boot': boot, 'manager': manager, 'services': services,
-            'model_access': 'probed' if probe else 'not_probed', 'harness_probe': probe_report(run=probe),
-            'events_checked': check_events}
+    report = {'schema_version': 1,
+              'status': 'ready' if runtime_ok and not stopped_loose and boot['status'] == 'ready' else 'degraded',
+              'runtime_status': 'ready' if runtime_ok else 'degraded',
+              'boot': boot, 'manager': manager, 'services': services,
+              'model_access': 'probed' if probe else 'not_probed', 'harness_probe': probe_report(run=probe),
+              'events_checked': check_events}
+    if (found := instances_row(root, manifests)) is not None:
+        report['instances'] = found  # Bots of one root or data home in each other's way: said, never degraded.
+    return report
 
 
 def service_states(root):

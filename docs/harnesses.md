@@ -129,6 +129,13 @@ Antigravity 是 Google 的 Agent 开发平台，这里用它的命令行 `agy`�
 - **管家的压缩**（capability `compaction`，`backends/agy/compaction.py`）：管家跑在 agy 上、一轮结束时上下文过了设置卡的压缩阈值，Bridge 等 180 秒（主人的快速追问先走），话题还空着就在同一会话上跑 agy 自己的 `/compact`：一个不带 `--disable-slash-commands`、其余参数和环境（模型、档位、`HOME`、Bridge 工具）都跟这一轮一样的进程，正文只有 `/compact`。agy 发一个 `checkpoint` 类型的请求写摘要，流里是一个 `step_type` 为 `checkpoint` 的步骤（带这次请求的用量）和空的 `result`，会话 ID 不变（1.5.16 实测：7 万上下文的摘要约 30 秒，请求的 96% 读缓存）。参数和环境一样，是为了这次请求的开头和上一轮相同、在服务端缓存还热时（Neon High 约 5 分钟，XHigh 不到 1 分钟）只按缓存计。会话太短时 agy 不压缩，把 `/compact` 当消息交给模型回答，没有 `checkpoint` 就不算压缩。`/compact` 后面的说明文字 agy 也会在压完后当消息让模型回答，所以不带说明。没赶上空闲压缩的（主人很快又发了消息），上下文到阈值 1.5 倍时下一轮开头先压，任务卡执行过程里有这一步。
 - 没有原生问答、原生图片（只给路径，它用自带的 `read_file` 打开）、原生分叉（所以换配置时不写交接摘要）、回退一步；在设备上的差别见[在设备上运行](#在设备上运行)。
 
+### Antigravity 的中途汇报
+
+agy 默认一口气调很多工具、中间一句话不说，看执行过程的人没法判断它做得对不对、来不及纠正。两样 agy 自己的用户配置能让它中途说话。它们是你的配置，Covey 不替你写；诊断（`covey_doctor.py` 和设置卡「诊断」）只读查一遍，开了 agy Harness、服务的 `PATH` 里找得到 agy 时才查（`service/doctor_baseline.py` 的 `agy_baseline`），缺了只提示，不算降级：
+
+- **规则**：服务 `HOME` 下的 `~/.gemini/config/GEMINI.md`（或 `~/.gemini/GEMINI.md`）里有一段「中途汇报」：每次一两句写具体的发现；摸清方向、有实质发现、换阶段或卡住、开始慢操作前都要说；连续几批工具调用没说话时先说一句再调。诊断认这段里的“中途汇报”四个字。
+- **轻推钩子**：`~/.gemini/config/hooks.json` 里登记一个 `PreInvocation` 命令钩子，连续几批工具调用或一段时间没说话时，在下一次模型调用前插一条提醒。命令里的脚本写真实主目录下的绝对路径，比如 `{"silent-nudge": {"enabled": true, "PreInvocation": [{"type": "command", "timeout": 5, "command": "python3 -I /absolute/主目录/.gemini/config/hooks/silent_nudge.py"}]}}`。本机每一轮都在私有主目录里跑（见上面“规则在系统级”），那里的 `.gemini/config` 是逐项链回真实目录的；写成 `$HOME/...`、`~/...` 时在私有主目录里展开，链接没跟上（比如钩子目录是这一轮开始后才建的）就找不到脚本，agy 记一行 `pre-invocation hook ... failed` 照常往下走，等于没装；相对路径则跟着 agy 的工作目录变。诊断对这几种写法和脚本不存在各说一行，`$HOME`、`~` 写法直接给出该改成的绝对路径。
+
 ## 模型网关（Codex 与 dsh）
 
 模型网关是“OpenAI Responses / Anthropic Messages 兼容”的上游，由配置描述，可以有多个；核心不带任何一家的地址。配置来自扩展 manifest 的 `GATEWAYS`（`core/extensions.py`）和 `harnesses.json` 顶层的 `gateways`（自己部署时配自己的网关，例子见[最小网关示例](#最小网关示例)）。每个网关一个名字，字段：扩展带的网关（名字、地址、密钥怎么拿）写在扩展自己的 README 里。

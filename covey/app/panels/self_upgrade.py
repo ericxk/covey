@@ -35,7 +35,7 @@ from covey.core.paths import data_home
 from covey.core.state import write_json
 
 CONFIG = upgrader.NAME  # In the state dir, else the data home (core/upgrader.py): written by the installer that can upgrade this bot.
-FOLDER = "upgrade"  # Under the state dir: status.json (the last check), run.json (the last upgrade from the page).
+FOLDER = upgrader.FOLDER  # Under the state dir: status.json (the last check), run.json (the last upgrade from the page).
 CHECK_SECONDS = 6 * 3600  # Between two checks of the thread.
 FIRST_CHECK_SECONDS = 120  # After the Bridge starts: not in the minute a deploy checks it is up.
 AFTER_RUN_SECONDS = 30  # After an upgrade from the page ended: what is new now, so the page stops offering it.
@@ -140,6 +140,21 @@ def read(path) -> dict:
 
 def write(path, data) -> None:
     write_json(Path(path), data, ensure_ascii=False)
+
+
+def fresh(parent, name) -> Path:
+    """``parent/name`` made now, else ``name-2``, ``name-3``…: another bot of the data home whose upgrade started the same
+    second made it first, and two upgrades never write one log."""
+    parent = Path(parent)
+    parent.mkdir(parents=True, exist_ok=True)
+    for number in range(1, 1000):
+        folder = parent / (name if number == 1 else f"{name}-{number}")
+        try:
+            folder.mkdir()
+        except FileExistsError:
+            continue
+        return folder
+    raise FileExistsError(str(parent / name))
 
 
 def alive(pid) -> bool:
@@ -248,11 +263,11 @@ class SelfUpgrade:
 
     @property
     def status_path(self) -> Path:
-        return self.folder / "status.json"
+        return self.folder / upgrader.STATUS
 
     @property
     def run_path(self) -> Path:
-        return self.folder / "run.json"
+        return self.folder / upgrader.RUN
 
     # -- checking --------------------------------------------------------------------------------------------------------
 
@@ -331,8 +346,7 @@ class SelfUpgrade:
         if not available(status):
             raise ValueError("已经是最新，不用升级")
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock()))
-        log = (self.home or data_home()) / "deploy-runs" / f"{stamp}-{'auto' if by == 'auto' else 'page'}" / "upgrade.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
+        log = fresh((self.home or data_home()) / "deploy-runs", f"{stamp}-{'auto' if by == 'auto' else 'page'}") / "upgrade.log"
         record = {"state": RUNNING, "op_id": str(op_id), "by": str(by), "started_at": self.clock(), "log": str(log),
                   "from": status.get("live") or "", "to": status.get("latest") or ""}
         write(self.run_path, record)

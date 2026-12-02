@@ -3,9 +3,10 @@
 ``covey_doctor.py`` prints these lines instead of its JSON when its output is a terminal (or with ``--summary``); a pipe, a
 script and ``--json`` get the JSON as before. ``lines(report, ...)``: a title, the conclusion (都正常, or how many parts need a
 look), one row a part (the Manager, each service of the root, its switches, how long Claude Code keeps sessions, what it
-set up that this release no longer uses, its devices, the self-hosted page, 等主人的账 and its 补发, start at boot, each Harness's last probe), each fault or warning followed by ``下一步：`` and a command to run, the services' ``todo`` lines under ``要你补的：`` (only said, no mark and
-no count), and
-where the full report is. A row's mark: ``✓`` fine, ``✗`` a fault, ``!`` to know, ``·`` only said.
+set up that this release no longer uses, its devices, the self-hosted page, 等主人的账 and its 补发, agy's 中途汇报 rule and nudge
+hook, how far it is behind and its daily automatic upgrade, the bots of the root in each other's way, start at boot, each
+Harness's last probe), each fault or warning followed by ``下一步：`` and a command to run, the services' ``todo`` lines under
+``要你补的：`` (only said, no mark and no count), and where the full report is. A row's mark: ``✓`` fine, ``✗`` a fault, ``!`` to know, ``·`` only said.
 
 Only the report's fields are read: nothing is asked of a process, a model or Feishu here, and no value of an environment
 variable is shown but the switches' (core/switches.py ``shown`` already hides what may be a secret). The 设置 card's 诊断 tab
@@ -145,6 +146,94 @@ def service_rows(row, state, root_arg) -> list:
     if custom.get("found"):  # service/doctor.py agy_custom_row: agy bills these agents' requests at four times the quota.
         rows.append((NOTE, "Antigravity 有自定义 agent，用到它的对话按 4 倍扣额度：" + "；".join(map(str, custom["found"])),
                      str(custom.get("advice") or "")))
+    rows += agy_baseline_rows(_dict(row.get("agy_baseline")))
+    rows += upgrade_rows(_dict(row.get("upgrade")))
+    return rows
+
+
+def agy_baseline_rows(found) -> list:
+    """agy's user configuration (service/doctor.py agy_baseline_row): one line when its 中途汇报 rule and nudge hook are there,
+    else one with what is missing; [] without the agy Harness."""
+    if not found:
+        return []
+    problems = [str(line) for line in found.get("problems") or ()]
+    if problems:
+        return [(NOTE, "Antigravity 的中途汇报配置有缺口（长任务里可能一直不说话）：" + "；".join(problems),
+                 str(found.get("advice") or ""))]
+    hooks = "、".join(str(_dict(hook).get("name")) for hook in found.get("hooks") or ())
+    return [(OK, f"Antigravity 有中途汇报规则和轻推钩子（{hooks}）", "")]
+
+
+AUTO_WORDS = {"waiting": (INFO, "推迟了 {tries} 次：{why}"), "started": (INFO, "正在升级：{from} → {to}"),
+              "done": (OK, "升好了：{from} → {to}"), "partial": (NOTE, "Bridge 升好了，网页没更新上：{why}"),
+              "failed": (NOTE, "没升成：{why}"), "blocked": (NOTE, "没升：{why}"), "current": (OK, "查过，已是最新"),
+              "gave_up": (NOTE, "推迟几次后放弃了：{why}"), "other": (INFO, "交给了网页上点的升级")}
+UPGRADE_NEXT = "网页「设置 → 更新」，或在终端照安装说明升级"
+
+
+def auto_words(auto) -> tuple:
+    """(mark, words) of the daily automatic upgrade's last day (app/panels/auto_upgrade.py's states)."""
+    mark, words = AUTO_WORDS.get(str(auto.get("state") or ""), (INFO, "状态不明"))
+    fields = {key: str(auto.get(key) or "?") for key in ("tries", "why", "from", "to")}
+    return mark, words.format(**fields)
+
+
+def upgrade_rows(found) -> list:
+    """How far the service is behind by its last check and how its daily automatic upgrade went (service/doctor.py
+    upgrade_row); [] without an upgrade record."""
+    if not found:
+        return []
+    rows = []
+    check = _dict(found.get("check"))
+    when = f"（{clock(check.get('checked_at'))} 查的）" if clock(check.get("checked_at")) else ""
+    live, latest, release = check.get("live") or "?", check.get("latest") or "?", found.get("release") or ""
+    if not check:
+        pass
+    elif check.get("stale"):
+        rows.append((INFO, f"上次检查新版本时现网还是 {live}，现在跑的是 {release}{when}：落后多少等下一次检查",
+                     "现在就查：网页「设置 → 更新」"))
+    elif check.get("error") and not check.get("latest"):
+        rows.append((NOTE, f"上次检查新版本没查成{when}：{check['error']}", "网页「设置 → 更新」再查一次"))
+    elif check.get("bridge"):
+        behind = f"落后 {check['count']} 个提交" if check.get("count") else "有新版本"
+        blocked = f"；现在不能升：{check['blocked']}" if check.get("blocked") else ""
+        rows.append((NOTE, f"版本{behind}：现网 {live}，最新 {latest}{when}{blocked}",
+                     "先处理上面说的，再升级" if blocked else UPGRADE_NEXT))
+    else:
+        rows.append((OK, f"已是最新版本（{live}）{when}", ""))
+    auto = _dict(found.get("auto"))
+    if auto:
+        at = clock(auto.get("at_time"))
+        head = f"定时自动升级（每天 {auto['at']}）" if auto.get("at") else "定时自动升级没开，上次"
+        if not auto.get("state"):
+            rows.append((INFO, f"{head}：还没到点跑过", ""))
+        else:
+            mark, words = auto_words(auto)
+            log = f"看日志：{auto['log']}" if auto.get("log") else ""
+            rows.append((mark, f"{head}：{words}" + (f"（{at}）" if at else ""),
+                         (log or f"第二天到点会再试；要现在升：{UPGRADE_NEXT}") if mark == NOTE else ""))
+    return rows
+
+
+INSTANCE_NEXT = {
+    "shared_state": "只留一份：{service} stop --state-dir <多余那份清单里的写法> 停掉它，再删掉它在服务根 services/ 下的清单（文件名是它的 id）",
+    "shared_upgrader": "给它写一份自己的：对它升级一次（scripts/upgrade.sh --state-dir {state}；装了扩展的用扩展的安装器，如 ./install upgrade --app-id {app}）",
+    "auto_upgrade": "只留主力机器人的；别的去掉：{service} unset --state-dir <状态目录> COVEY_AUTO_UPGRADE",
+    "idle": "不用了就停掉：{service} stop --state-dir {state}；还要用就不用管",
+}
+
+
+def instance_rows(found, root_arg="") -> list:
+    """The bots of the root in each other's way (service/doctor.py instances_row), a row a finding with its next step; [] for
+    none."""
+    rows = []
+    for one in (found or {}).get("findings") or ():
+        one = _dict(one)
+        states = [str(state) for state in one.get("states") or ()]
+        next_step = INSTANCE_NEXT.get(str(one.get("kind")), "")
+        rows.append((NOTE, str(one.get("what") or ""),
+                     next_step.format(service=f"{SERVICE}{root_arg}", state=states[0] if states else "<状态目录>",
+                                      app=one.get("app") or "<它的应用>")))
     return rows
 
 
@@ -293,6 +382,7 @@ def lines(report, *, root="", states=None, root_arg="") -> list:
                      "还没装就运行 ./install；装在别处的，用 --root <数据根>/bridge-services 指过去"))
     for row in services:
         rows += service_rows(row, states.get(row.get("id"), ""), root_arg)
+    rows += instance_rows(_dict(report.get("instances")), root_arg)
     rows.append(boot_row(_dict(report.get("boot")), root_arg))
     rows += harness_rows(report.get("harness_probe"), report.get("model_access") == "probed")
     if report.get("events_checked") is False:

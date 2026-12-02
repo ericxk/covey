@@ -18,11 +18,20 @@ from pathlib import Path
 from covey.core.state import atomic_write_bytes
 
 NAME = "upgrade.json"
+# What a bot's upgrades leave in its state directory, under FOLDER: the last check (app/panels/self_upgrade.py ``check``), the last
+# upgrade from the page (``start``) and the day's attempt of the daily automatic upgrade (app/panels/auto_upgrade.py, AUTO_ENV).
+FOLDER, STATUS, RUN, AUTO = "upgrade", "status.json", "run.json", "auto.json"
+AUTO_ENV = "COVEY_AUTO_UPGRADE"
 
 
 def places(home, state_dir=None) -> list:
     """Where the Bridge of ``state_dir`` looks for its upgrader, in order: the first of them that exists is it."""
     return ([Path(state_dir) / NAME] if state_dir else []) + [Path(home) / NAME]
+
+
+def used(home, state_dir=None) -> Path | None:
+    """The upgrader the Bridge of ``state_dir`` goes by (``places``: the first that exists); None when there is none."""
+    return next((path for path in places(home, state_dir) if path.exists()), None)
 
 
 def only_one(service_root, state_dir) -> bool:

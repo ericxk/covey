@@ -24,9 +24,10 @@ from covey.app.turns import detached
 from covey.core import env as cenv
 from covey.core import quiet_hours
 from covey.core.locks import resource_lock
+from covey.core.upgrader import AUTO, AUTO_ENV
 
-ENV = "COVEY_AUTO_UPGRADE"
-RECORD = "auto.json"  # Under <state>/upgrade/, beside app/panels/self_upgrade.py's status.json and run.json.
+ENV = AUTO_ENV  # COVEY_AUTO_UPGRADE
+RECORD = AUTO  # auto.json, under <state>/upgrade/, beside app/panels/self_upgrade.py's status.json and run.json.
 TICK_SECONDS = 60
 WINDOW_SECONDS = 2 * 3600  # A day's attempt starts in this long after its time: a Bridge down then does not upgrade at noon.
 RETRY_SECONDS = 15 * 60
@@ -43,7 +44,7 @@ BUSY_WORDS = ("restart_blockers", "有任务重启会被打断")
 
 def at(environ=None):
     """(hour, minute) of COVEY_AUTO_UPGRADE, None when unset, off or not HH:MM."""
-    raw = str(cenv.get(ENV, "", environ) or "").strip()
+    raw = str(cenv.get(AUTO_ENV, "", environ) or "").strip()
     match = quiet_hours.TIME.fullmatch(raw)
     return (int(match.group(1)), int(match.group(2))) if match else None
 

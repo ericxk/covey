@@ -2,8 +2,10 @@
 
 ``doctor_rows`` turns the panel's summary (app/panels/doctor_panel.py ``summarize``) into rows (ok, what, detail): the Manager,
 this bot's service (its generation, the connections that bring messages and clicks, dropped events, a permission variable
-it should not keep), the optional switches it has set (INFO, ``switch_row``), how long Claude Code keeps session transcripts (``cleanup_row``, only with the Claude Harness), start at boot, and each Harness's last probe; ``ok`` None is something to know rather than a fault
-(no hosting chosen, never probed), INFO only said (other bots in the root). The title bar says how many need a look and when the report was read. No buttons:
+it should not keep), the optional switches it has set (INFO, ``switch_row``), how long Claude Code keeps session transcripts (``cleanup_row``, only with the Claude Harness), agy's 中途汇报 rule and nudge hook (``agy_baseline_row``, only with the agy
+Harness), how far it is behind and its daily automatic upgrade (``upgrade_rows``, only with an upgrade record), the bots of the
+root in each other's way (``instance_rows``), start at boot, and each Harness's last probe; ``ok`` None is something to know
+rather than a fault (no hosting chosen, never probed), INFO only said (other bots in the root). The title bar says how many need a look and when the report was read. No buttons:
 the tab only reads (another click on 诊断 folds it, the next one reads again)."""
 from __future__ import annotations
 
@@ -84,6 +86,74 @@ def agy_custom_row(found) -> tuple:
     return None, "Antigravity 有自定义 agent，用到它的对话按 4 倍扣额度", "｜".join(filter(None, [where, found.get("advice") or ""]))
 
 
+def agy_baseline_row(found) -> tuple:
+    """agy's user configuration (``agy_baseline`` of the summary, service/doctor.py agy_baseline_row): to know (orange) with
+    what lacks and what to do; fine with its nudge hooks named."""
+    problems = [str(line) for line in found.get("problems") or ()]
+    if problems:
+        count = int(found.get("count") or len(problems))
+        more = f"等 {count} 处" if count > len(problems) else ""
+        return None, "Antigravity 的中途汇报配置有缺口", "｜".join(filter(None, [*problems, more, found.get("advice") or ""]))
+    return True, "Antigravity 有中途汇报规则和轻推钩子", "、".join(str(name) for name in found.get("hooks") or ())
+
+
+# The daily automatic upgrade's last day (app/panels/auto_upgrade.py's states): its mark and words.
+AUTO_WORDS = {"waiting": (INFO, "推迟了 {tries} 次：{why}"), "started": (INFO, "正在升级：{from} → {to}"),
+              "done": (True, "升好了：{from} → {to}"), "partial": (None, "Bridge 升好了，网页没更新上：{why}"),
+              "failed": (None, "没升成：{why}"), "blocked": (None, "没升：{why}"), "current": (True, "查过，已是最新"),
+              "gave_up": (None, "推迟几次后放弃了：{why}"), "other": (INFO, "交给了网页上点的升级")}
+
+
+def upgrade_rows(found) -> list:
+    """How far this bot is behind by its last check, and its daily automatic upgrade (``upgrade`` of the summary,
+    service/doctor.py upgrade_row): to know (orange) when behind, a check that failed or a day that did not go through."""
+    rows = []
+    check = found.get("check") if isinstance(found.get("check"), dict) else {}
+    when = f"{clock(check.get('checked_at'))} 查的" if clock(check.get("checked_at")) else ""
+    live, latest = check.get("live") or "?", check.get("latest") or "?"
+    if not check:
+        pass
+    elif check.get("stale"):
+        rows.append((INFO, "版本检查早于这次部署", "｜".join(filter(None, [
+            f"上次查时是 {live}，现在跑 {found.get('release') or '?'}", "落后多少等下一次检查", when]))))
+    elif check.get("error") and not check.get("latest"):
+        rows.append((None, "上次检查新版本没查成", "｜".join(filter(None, [str(check["error"]), when]))))
+    elif check.get("bridge"):
+        rows.append((None, f"版本落后 {check['count']} 个提交" if check.get("count") else "有新版本", "｜".join(filter(None, [
+            f"{live} → {latest}", f"现在不能升：{check['blocked']}" if check.get("blocked") else "", when]))))
+    else:
+        rows.append((True, "已是最新版本", "｜".join(filter(None, [live, when]))))
+    auto = found.get("auto") if isinstance(found.get("auto"), dict) else {}
+    if auto:
+        title = f"定时自动升级：每天 {auto['at']}" if auto.get("at") else "定时自动升级没开"
+        if not auto.get("state"):
+            rows.append((INFO, title, "还没到点跑过"))
+        else:
+            ok, words = AUTO_WORDS.get(str(auto.get("state")), (INFO, "状态不明"))
+            words = words.format(**{key: str(auto.get(key) or "?") for key in ("tries", "why", "from", "to")})
+            at = clock(auto.get("at_time"))
+            rows.append((ok, title, "｜".join(filter(None, [("上次：" if not auto.get("at") else "") + words, at]))))
+    return rows
+
+
+# What to do about each kind of the root's bots in each other's way (service/doctor.py instances_row); the terminal's doctor says
+# it with the commands.
+INSTANCE_NEXT = {"shared_state": "只留一份清单：在服务器上运行 covey_doctor.py 看下一步",
+                 "shared_upgrader": "对它升级一次，写一份它自己的 upgrade.json",
+                 "auto_upgrade": "只给主力机器人留着 COVEY_AUTO_UPGRADE",
+                 "idle": "不用了就在服务器上停掉它"}
+
+
+def instance_rows(found) -> list:
+    """The bots of this root in each other's way (``instances`` of the summary): to know (orange), a row each."""
+    findings = [one for one in found.get("findings") or () if isinstance(one, dict)]
+    rows = [(None, str(one.get("what") or ""), INSTANCE_NEXT.get(str(one.get("kind")), "")) for one in findings]
+    count = int(found.get("count") or len(findings))
+    if count > len(findings):
+        rows.append((INFO, f"还有 {count - len(findings)} 条", "完整的见 covey_doctor.py"))
+    return rows
+
+
 LEDGER_WORDS = (("waiting", "等你"), ("stopped", "停住了"), ("stuck", "可能卡住"), ("result", "有结果"))
 
 
@@ -135,7 +205,10 @@ def doctor_rows(data) -> list:
             *([switch_row(data["service"])] if data.get("service") else []),
             *([cleanup_row(data["claude_cleanup"])] if data.get("claude_cleanup") else []),
             *([agy_custom_row(data["agy_custom_agents"])] if data.get("agy_custom_agents") else []),
-            *([ledger_row(data["owner_ledger"])] if data.get("owner_ledger") else []), boot_row(data.get("boot") or {}),
+            *([agy_baseline_row(data["agy_baseline"])] if data.get("agy_baseline") else []),
+            *(upgrade_rows(data["upgrade"]) if data.get("upgrade") else []),
+            *([ledger_row(data["owner_ledger"])] if data.get("owner_ledger") else []),
+            *(instance_rows(data["instances"]) if data.get("instances") else []), boot_row(data.get("boot") or {}),
             *harness_rows(data.get("harnesses"))]
     if data.get("others"):
         rows.append((INFO, f"同一服务根下还有 {data['others']} 个机器人", "它们的情况见 covey_doctor.py"))
