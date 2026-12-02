@@ -316,6 +316,10 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 
 ## 真实环境验证
 
+- 跨 Harness 场景矩阵分四层，同一份格对每个 Harness 一样问，做不到的格登记缺口和原因（成立了测试就失败，提醒删掉）：
+  - 第 1、2 层 `tests/test_harness_scenarios.py`，默认跑：纯函数和配置，以及真实后端接 `tests/fixtures/harness` 的假 CLI。每格是一个 `check_*` 函数，扩展的 Harness 在扩展自己的测试里用自己的缺口和 `Column` 问同一份。
+  - 第 3 层 `tests/test_harness_real_cli.py`，`BRIDGE_C8_REAL_CLI=1` 才跑：本机真实 CLI 接本地脚本化模型，不花模型费。Claude Code 和 dsh 接 Anthropic Messages，Codex 接 Responses，Antigravity 经 `AGY_LLM_GATEWAY_URL` 接 Gemini，各自用独立的配置目录或 HOME。每个 CLI 核对三件事：受限轮真的拒写、续接真的续上、停止时命令连进程组一起退出。升级任一 CLI 后跑一次。
+  - 第 4 层 `tests/test_harness_smoke.py`，`BRIDGE_REAL_MODEL_SMOKE=1` 才跑：本机装好、登录了的 Harness 用自己目录里最轻的模型跑最短 6 条（新会话、续接、中途停止、只读拒写、补充、原生提问），会花少量模型额度。`BRIDGE_REAL_MODEL_SMOKE_OUT` 写报告（每个 Harness 的状态、CLI 版本、模型、实际用的 token）。前 4 条失败算失败，补充和原生提问是模型没照做时只记警告。
 - Claude CLI 契约：`CLAUDE_BRIDGE_REAL_CLI=1 python3 -B -m unittest discover -s tests -p test_claude.py -k InstalledClaudeContractTests`，本机 `claude` 连本地模拟接口，配置隔离。升级 Claude Code 后跑一次。
 - ACP agent（`backends/acp/`）：接一个新 agent 或升级它之后，在 `harnesses.json` 配好 `acp_agents`，用后端（`AcpBackend.run`）或 Bridge 的任务路径（`BridgeApp.process_reply_job`）各跑三件事：开话题回一句固定文字、续接问上一句（要答得出；答不出说明 `session/load` 没接上，执行过程里会有“续接失败”或“不支持续接”的说明）、一个长命令跑到一半点停止（要在几秒内以已停止收尾，进程组里不留 agent 和命令）。测试里的替身是 `tests/fixtures/harness/acp_agent.py`。按 Cursor CLI 2026.11.19 验证过。
 - 扩展自己的 `--check-runtime`（有的话）：解释器、固定 revision、关键接口；不加载模型。

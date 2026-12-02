@@ -1,20 +1,24 @@
 """跨 Harness 场景矩阵: the same scenario asked of every core Harness, one test class a scenario, one subTest a cell.
 
 The scenarios (the harness unification plan's §7): 换配置与分叉 (``SwitchScenarioTest``), 协作与只读 (``ReadOnlyScenarioTest``),
-超时、中断与补充 (``InterruptScenarioTest``), 隔离 HOME (``HomeScenarioTest``) and 双端能力位 (``SurfaceScenarioTest``); the
-columns are core/roster.py CORE_HARNESSES. ``CapabilityProofTest`` holds each HarnessCapabilities field to what it claims:
-a backend that declares one names the tests that prove it does it (``PROOFS``), and where it does not, the Bridge's own gate
-for it offers nothing (``GATES``, or a named test that asks every core Harness, ``GATED_ELSEWHERE``).
+超时、中断、补充与提问 (``InterruptScenarioTest``), 隔离 HOME (``HomeScenarioTest``), 双端能力位 (``SurfaceScenarioTest``) and 模型来源
+(``SourceScenarioTest``); the columns are core/roster.py CORE_HARNESSES. ``CapabilityProofTest`` holds each
+HarnessCapabilities field to what it claims: a backend that declares one names the tests that prove it does it (``PROOFS``),
+and where it does not, the Bridge's own gate for it offers nothing (``GATES``, or a named test that asks every core Harness,
+``GATED_ELSEWHERE``).
 
 Two layers run here, by default:
 - layer 1, pure functions and configuration, no process;
 - layer 2, the real backend code driven through the scripted CLIs of tests/fixtures/harness and Codex's FakeRpc, each set up
-  the way support/backend_drivers.py's contract drivers set it up.
-Layer 3 (the installed CLI against a local fake model) and layer 4 (real models before a release) are not here yet.
+  the way support/backend_drivers.py's contract drivers set it up; what each scripted CLI shows of a turn is its ``Column``.
+Layer 3 (the installed CLI against a scripted local model) is tests/test_harness_real_cli.py; layer 4 (real models, before a
+release) tests/test_harness_smoke.py.
 
-A cell that does not hold on a Harness is in ``GAPS`` with why, and asserted not to hold: once it holds the test fails, so
-the list stays true. A Harness added to the roster fails ``test_every_core_harness_has_its_rows`` until every table here
-has its row. An extension's Harness answers the same scenarios in that extension's own tests.
+Each cell is a ``check_*`` function of (case, the Harnesses to ask, their ``Cells``, their ``Column``s): the test classes here
+ask it of the core Harnesses, and an extension asks the same of its own Harness in its own tests, with its own gaps and
+columns. A cell that does not hold on a Harness is in its ``Cells``' gaps with why, and asserted not to hold: once it holds the
+test fails, so the list stays true. A Harness added to the roster fails ``test_every_core_harness_has_its_rows`` until every
+table here has its row.
 """
 from __future__ import annotations
 
@@ -24,9 +28,11 @@ import json
 import os
 import queue
 import re
+import subprocess
 import sys
 import threading
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -34,7 +40,7 @@ from unittest import mock
 from support import REPO, UNSET_OFF, quiet
 from support.backend_drivers import DRIVERS
 from support.cards import sample_job
-from support.fake_backends import CLAUDE_JSONL, FakeRpc, codex_server
+from support.fake_backends import CLAUDE_JSONL, SID, TURN, FakeRpc, agent, codex_server, finished, turn
 from support.records import write_topic
 from support.sessions import write_session_id
 from support.world import UnifiedCase
@@ -55,18 +61,21 @@ from covey.app.steer.steering import Steering
 from covey.app.submission import queue_hint
 from covey.app.turns import auto_retry, repos_turn, subagent_recovery, tool_limits
 from covey.app.web import web_launch
+from covey.backends.acp.bridge import session_of, session_ref
 from covey.backends.agy import bridge as agy_bridge
 from covey.backends.agy import home as agy_home
 from covey.backends.claude import argv as claude_argv
+from covey.backends.claude import tool_guard
 from covey.backends.dsh import bridge as dsh_bridge
 from covey.cards.streaming import STEER_ELEMENT_ID, build_stop_action_row
 from covey.cards.topic_actions import topic_panel
-from covey.core import roster
-from covey.core.harness import (CONSULT, LEAD, READ, TOOL_LIMIT, HarnessCapabilities, JobCancelled, RunCallbacks,
-                                RunInputs, RunRequest, backend_capabilities)
-from covey.core.roster import CORE_HARNESSES
+from covey.core import acp_agents, extensions, gateways, providers, roster
+from covey.core.harness import (CONSULT, LEAD, PROXY, READ, TOOL_LIMIT, TOOL_NOTES, HarnessCapabilities, JobCancelled,
+                                RunCallbacks, RunInputs, RunRequest, backend_capabilities)
 from covey.core.jobs import job_path, list_job_records
+from covey.core.roster import CORE_HARNESSES
 from covey.core.state import write_json
+from covey.core.steer import SteerRefused
 from covey.core.store import invalidate_directory
 from covey.core.topics import read_topic, topic_file
 
@@ -75,7 +84,7 @@ FIELDS = tuple(field.name for field in dataclasses.fields(HarnessCapabilities))
 HERE = SimpleNamespace(device="", options={})
 THERE = SimpleNamespace(device="testbox", options={})  # A turn on a device: only roster.DEVICE_HARNESSES run there.
 RUN = "33333333-3333-4333-8333-333333333333"
-DRIVER = {driver.name: driver for driver in DRIVERS if driver.name in CORE_HARNESSES}
+DRIVER = {driver.name: driver for driver in DRIVERS}  # The core's, and an enabled extension's (support.backend_drivers).
 TESTS = Path(__file__).resolve().parent
 
 
@@ -92,18 +101,24 @@ def places(name):
     return (("本机", HERE), *((("设备", THERE),) if name in roster.DEVICE_HARNESSES else ()))
 
 
-# The cells. A cell is asked of every core Harness the same way; GAPS says where it does not hold.
+# The cells. A cell is asked of every Harness the same way; a matrix's ``Cells`` say where it does not hold.
 SWITCH_POINTER = "换配置 · 切过去从新会话开始，切回来也不续别家的或漏了几轮的会话"
 SWITCH_SUMMARY = "换配置 · 离开时写交接摘要"
 SWITCH_FRESH = "换配置 · 切过去的第一轮在原生边界开新会话"
+SWITCH_COMPACT = "换配置 · 换走前要的压缩不带到新 Harness 的会话"
+SWITCH_REWIND = "换配置 · 回退标记不带到别的 Harness，也不带到切回来的新会话"
 FORK_NATIVE = "分叉 · 有原生分叉的复制会话，没有的从记录开新会话"
-LIMIT_GATE = "只读 · 守不住的受限轮开跑前就拒绝"
+LIMIT_GATE = "只读 · 守不住的受限轮开跑前就拒绝（代答轮不拦）"
 LIMIT_HELD = "只读 · 开跑的受限轮在 CLI 启动参数里守住"
+PROXY_HELD = "代答 · 代答轮的工具在 CLI 启动参数里收窄（只许写联系人笔记）"
+CONSULT_HELD = "协作 · 咨询轮在分叉或私有目录里只读开跑，跑完不留"
 STOP_BEFORE = "中断 · 开跑前停止：不起进程"
 STOP_RUNNING = "中断 · 运行中停止：结果是已停止，整组进程退出"
 TIMEOUT = "超时 · 总超时：结果是超时，整组进程退出"
 STEER_HANDLE = "补充 · 运行句柄接不接补充和能力位一致"
+STEER_LATE = "补充 · 回合结束后再补充，句柄说没发出，不悄悄算发出"
 QUESTION_WAY = "提问 · 原生提问的接法和能力位一致"
+QUESTION_ASKED = "提问 · 原生提问在一轮里问到并拿到回答（live 当场续，paused 停下后续接）"
 HOME_KEPT = "隔离 HOME · 跑完真实 HOME 不变，私有目录清掉"
 HOME_APART = "隔离 HOME · 两个话题不共用会话指针和私有目录"
 CARD_STEER = "双端 · 卡片上的补充按钮"
@@ -112,16 +127,27 @@ ABOUT_REWIND = "双端 · 设置卡「能做什么」的回退"
 WEB_KNOWS = "双端 · 网页知道这个 Harness 能做什么"
 TITLE = "双端 · 卡片和网页都用 spec.title 称呼它"
 CARD_FROM_RUN = "双端 · 一轮的任务卡按后端声明的能力位画"
+SOURCE_PREFIX = "来源 · 模型 id 的前缀只归到自己 Harness 的来源，ACP 的会话指针带 agent 名"
 PROOF = "能力位 · "  # + a field: declared, it has its proof; not declared, its gate offers nothing.
 
 NO_SUMMARY = ("{} 没有 handoff_summary：换走时新会话带完整记录和最近 3 轮原文，任务卡的交接块写“原来的 Harness 不会写交接摘要”"
               "（app/launch/switch_handoff.py WHY_WORDS），不是静默；离开方有了摘要再接")
 NO_WEB = ("网页不读能力位：app/web 里没有按 Harness 能力出的操作，网页的模型目录（app/web/web_launch.py catalog）只带 "
           "bridge_tools，补充、回退这些按钮由前端自己定；第 2 批加门控表和网页 actions 后再逐格比两端")
+COMPACT_CARRIED = ("compact-next.json 不带会话也不带 Harness，switch_topic 不清它（app/binding.py）：换过来的 {} 支持压缩，"
+                   "第二轮有了自己的会话就取走这个请求，压缩一个只跑过一轮的新会话（claude→agy 复现：第二轮 compact_first=True）；"
+                   "修好后从这里去掉")
 GAPS = {
     (SWITCH_SUMMARY, "dsh"): NO_SUMMARY.format("dsh"),
     (SWITCH_SUMMARY, "agy"): NO_SUMMARY.format("Antigravity"),
     (SWITCH_SUMMARY, "acp"): NO_SUMMARY.format("ACP"),
+    (SWITCH_COMPACT, "claude"): COMPACT_CARRIED.format("Claude Code"),
+    (SWITCH_COMPACT, "agy"): COMPACT_CARRIED.format("Antigravity"),
+    (PROXY_HELD, "codex"): "代答轮要用 lark-cli 读聊天（要联网、刷新登录），Codex 的沙箱不收成只读（backends/codex/appserver.py "
+                           "sandbox_mode）：只关了 Codex 的 memories，联系人笔记以外的写只靠提示词",
+    (PROXY_HELD, "agy"): "agy 的代答轮和普通轮一样起（backends/agy/home.py settings_args 的 HELD 不含 PROXY，没有 deny），只靠提示词",
+    (PROXY_HELD, "dsh"): "dsh 只给负责人轮上 read-only 预设，代答轮只靠提示词",
+    (PROXY_HELD, "acp"): "ACP agent 的工具和权限不归 Covey 管，代答轮只靠提示词",
     **{(WEB_KNOWS, name): NO_WEB for name in CORE},
     (PROOF + "session_files", "codex"): "Codex 声明了 session_files，可读它的只有 app/turns/subagent_recovery.py，要后端有 "
                                         "subagent_report（只有 Claude Code 有）：这个声明现在没有用处，门控也不放行；第 2 批"
@@ -135,85 +161,216 @@ HOME_ADDS = {"agy": (".gemini/antigravity-cli", ".gemini/covey-agy-topics")}
 SCRATCH_KEPT = {"agy": re.compile(r"agy-home-[0-9a-f]{16}\.lock")}
 
 
+class Cells:
+    """Where the cells of one matrix do not hold: ``gaps`` maps (cell, Harness) to why."""
+
+    def __init__(self, gaps):
+        self.gaps = gaps
+
+    def held(self, cell, name) -> bool:
+        return (cell, name) not in self.gaps
+
+    def words(self, cell, name) -> str:
+        if self.held(cell, name):
+            return f"{cell} × {name} 不成立了：修好，或写进 GAPS 并写明原因"
+        return f"{cell} × {name} 已经成立：从 GAPS 去掉"
+
+    def check(self, case, cell, name, holds):
+        """``holds`` is what the cell does on ``name`` now: it must be what the gaps say."""
+        case.assertEqual(bool(holds), self.held(cell, name), self.words(cell, name))
+
+
+CELLS = Cells(GAPS)
+
+
 def held(cell, name) -> bool:
-    return (cell, name) not in GAPS
+    return CELLS.held(cell, name)
 
 
 def gap_words(cell, name) -> str:
-    if held(cell, name):
-        return f"{cell} × {name} 不成立了：修好，或写进 GAPS 并写明原因"
-    return f"{cell} × {name} 已经成立：从 GAPS 去掉"
+    return CELLS.words(cell, name)
+
+
+def test_roots():
+    """tests/ and each enabled extension's tests/ (a proof may be an extension's test)."""
+    return (TESTS, *(d / "tests" for d in extensions.package_dirs() if (d / "tests").is_dir()))
 
 
 def test_names(dotted) -> bool:
-    """Whether ``module.Class.method`` is a test method defined in tests/<module>.py (read, not imported)."""
+    """Whether ``module.Class.method`` is a test method defined in <module>.py of a test root (read, not imported)."""
     module, cls, method = dotted.split(".")
-    path = TESTS / f"{module}.py"
-    if not path.is_file():
-        return False
-    for node in ast.parse(path.read_text()).body:
-        if isinstance(node, ast.ClassDef) and node.name == cls:
-            return any(isinstance(item, ast.FunctionDef) and item.name == method for item in node.body)
+    for root in test_roots():
+        path = root / f"{module}.py"
+        if path.is_file():
+            for node in ast.parse(path.read_text()).body:
+                if isinstance(node, ast.ClassDef) and node.name == cls:
+                    return any(isinstance(item, ast.FunctionDef) and item.name == method for item in node.body)
     return False
 
 
 # ---- Layer 2: the scripted CLIs, as the contract drivers set them up.
 
-def launched(run):
-    """What ``run``'s scripted CLI was last started with: {"started", "argv", "methods", "requests"} (Codex: its RPC
-    requests; ACP: the JSON-RPC methods its agent got), {"started": False} when nothing started."""
-    name = run.driver.name
-    if name == "codex":
-        if not run.rpcs:
-            return {"started": False}
-        requests = run.rpcs[-1].requests
-        return {"started": True, "methods": [method for method, _ in requests], "requests": requests}
-    if name == "claude":
-        if not run.claude.called:
-            return {"started": False}
-        return {"started": True, "argv": list(run.claude.call_args.args[0])}
-    if name == "acp":
-        record = run.root / "acp-record.jsonl"
-        if not record.exists():
-            return {"started": False}
-        rows = [json.loads(line) for line in record.read_text().splitlines()]
-        return {"started": True, "methods": [row.get("method") for row in rows]}
-    record = run.root / ("record.json" if name == "dsh" else "agy-record.json")
+def launched_codex(run):
+    if not run.rpcs:
+        return {"started": False}
+    requests = run.rpcs[-1].requests
+    return {"started": True, "methods": [method for method, _ in requests], "requests": requests}
+
+
+def launched_claude(run):
+    if not run.claude.called:
+        return {"started": False}
+    return {"started": True, "argv": list(run.claude.call_args.args[0])}
+
+
+def launched_acp(run):
+    record = run.root / "acp-record.jsonl"
     if not record.exists():
         return {"started": False}
-    return {"started": True, "argv": json.loads(record.read_text())["argv"]}
+    rows = [json.loads(line) for line in record.read_text().splitlines()]
+    return {"started": True, "methods": [row.get("method") for row in rows]}
 
 
-def hang(run, timeout):
-    """``run``'s scripted CLI from now on starts and then says nothing until it is stopped; ``run.ctx`` with ``timeout``."""
-    name = run.driver.name
-    ctx = dataclasses.replace(run.ctx, timeout=timeout)
-    if name == "codex":
-        rpc = FakeRpc([])
-        rpc.events = queue.Queue()  # No turn/completed and no bridge/closed: read_turn only polls.
+def launched_record(name):
+    def launched(run):
+        record = run.root / name
+        if not record.exists():
+            return {"started": False}
+        return {"started": True, **json.loads(record.read_text())}
+    return launched
+
+
+def hang_codex(run, timeout):
+    rpc = FakeRpc([])
+    rpc.events = queue.Queue()  # No turn/completed and no bridge/closed: read_turn only polls.
+    run.rpcs.append(rpc)
+    run.stack.enter_context(codex_server(rpc))
+    return dataclasses.replace(run.ctx, timeout=timeout)
+
+
+def hang_claude(run, timeout):
+    return dataclasses.replace(run.ctx, timeout=timeout, backend_cmd=[sys.executable, str(CLAUDE_JSONL), "timeout"])
+
+
+def hang_by(variable, scenario):
+    def hang(run, timeout):
+        os.environ[variable] = scenario
+        return dataclasses.replace(run.ctx, timeout=timeout)
+    return hang
+
+
+def fresh_at_codex(seen, sid):
+    return seen["methods"].count("thread/start") == 1 and "thread/resume" not in seen["methods"]
+
+
+def fresh_in_argv(flag):
+    return lambda seen, sid: flag not in seen["argv"] and sid not in seen["argv"]
+
+
+def claude_holds(seen, limit):
+    argv = seen["argv"]
+    return "--tools" in argv and argv[argv.index("--tools") + 1] == ",".join(claude_argv.READ_TOOLS)
+
+
+def codex_holds(seen, limit):
+    params = dict(seen["requests"])
+    return (params["thread/start"].get("sandbox") == "read-only"
+            and params["turn/start"].get("sandboxPolicy") == {"type": "readOnly"})
+
+
+def agy_holds(seen, limit):
+    argv = seen["argv"]
+    return "--settings" in argv and json.loads(argv[argv.index("--settings") + 1]) == agy_bridge.READ_ONLY_SETTINGS
+
+
+def dsh_holds(seen, limit):
+    argv, (flag, mode, *_) = seen["argv"], dsh_bridge.LEAD_ARGS
+    return flag in argv and argv[argv.index(flag) + 1] == mode == "read-only"
+
+
+NOTES = "/absolute/contact-notes"
+
+
+def claude_proxy(seen):
+    argv = seen["argv"]
+    if "--settings" not in argv or "--tools" not in argv:
+        return False
+    hooks = json.loads(argv[argv.index("--settings") + 1]).get("hooks", {}).get("PreToolUse") or []
+    commands = [hook.get("command", "") for entry in hooks for hook in entry.get("hooks") or []]
+    return (argv[argv.index("--tools") + 1] == ",".join(tool_guard.TOOLS) and "--strict-mcp-config" in argv
+            and any(command.endswith(f"--notes {NOTES}") for command in commands))
+
+
+def codex_proxy(seen):
+    params = dict(seen["requests"])
+    return params["thread/start"].get("sandbox") == "read-only"
+
+
+def codex_rows(run):
+    """Codex's scripted App Server for a limited turn: one that also takes thread/memoryMode/set (a 代答 turn's)."""
+    def factory(argv, cwd, env):
+        rpc = FakeRpc([finished(turn([agent("final", "Synthetic limited answer.")]))])
+        rpc.post = lambda method, params: rpc.requests.append((method, params))
         run.rpcs.append(rpc)
-        run.stack.enter_context(codex_server(rpc))
-    elif name == "claude":
-        ctx = dataclasses.replace(ctx, backend_cmd=[sys.executable, str(CLAUDE_JSONL), "timeout"])
-    elif name == "dsh":
-        os.environ["FAKE_DSH_SCENARIO"] = "slow"
-    elif name == "agy":
-        os.environ["FAKE_AGY_SCENARIO"] = "slow"  # A tool step under way: its StallWatch does not take it for hung.
-    elif name == "acp":
-        os.environ["FAKE_ACP_SCENARIO"] = "cancel"  # Answers session/cancel, nothing before it.
-    return ctx
+        return rpc
+    run.stack.enter_context(codex_server(factory=factory))
 
 
-def one_turn(run, ctx, *, cancel=None, processes=None, controls=None, prompt="Synthetic scenario turn."):
-    """One turn of ``run``'s backend itself (no worker), observed: the run's processes and controls."""
+@dataclasses.dataclass(frozen=True)
+class Column:
+    """What one Harness's scripted turns show at layer 2. ``launched(run)``: what its scripted CLI was last started with
+    ({"started": False} when nothing started); ``hang(run, timeout)``: ``run``'s context with a CLI that says nothing after
+    its start; ``started_fresh(seen, sid)``: ``launched`` shows a new native session, not ``sid``; ``holds(seen, limit)``: the
+    CLI was started held to reading; ``proxy(seen)``: a 代答 turn's tools were narrowed; ``before(run)``: what a limited turn
+    needs set up first; ``raises``: a stop or a timeout ends ``backend.run`` with JobCancelled or TimeoutExpired instead of
+    a result whose outcome says it; ``driver`` and ``hang_scenario``: the contract driver and its scenario a turn that
+    ``hang`` makes silent starts from (an extension's Harness whose scripted transport cannot hang: a real process)."""
+    launched: Callable
+    hang: Callable
+    started_fresh: Callable
+    holds: Callable = lambda seen, limit: False
+    proxy: Callable = lambda seen: False
+    before: Callable = lambda run: None
+    raises: bool = False
+    driver: object = None
+    hang_scenario: str = "complete"
+
+
+COLUMNS = {
+    "codex": Column(launched_codex, hang_codex, fresh_at_codex, codex_holds, codex_proxy, codex_rows),
+    "claude": Column(launched_claude, hang_claude, fresh_in_argv("--resume"), claude_holds, claude_proxy),
+    "dsh": Column(launched_record("record.json"), hang_by("FAKE_DSH_SCENARIO", "slow"), fresh_in_argv("--session-id"),
+                  dsh_holds),
+    # A tool step under way in "slow": its StallWatch does not take it for hung.
+    "agy": Column(launched_record("agy-record.json"), hang_by("FAKE_AGY_SCENARIO", "slow"), fresh_in_argv("--conversation"),
+                  agy_holds),
+    # "cancel": answers session/cancel, nothing before it.
+    "acp": Column(launched_acp, hang_by("FAKE_ACP_SCENARIO", "cancel"),
+                  lambda seen, sid: "session/new" in seen["methods"] and "session/load" not in seen["methods"]),
+}
+
+
+def launched(run, columns=COLUMNS):
+    return columns[run.driver.name].launched(run)
+
+
+def one_turn(run, ctx, *, cancel=None, processes=None, controls=None, events=None, session_id=None,
+             prompt="Synthetic scenario turn."):
+    """One turn of ``run``'s backend itself (no worker), observed: the run's processes, controls and events."""
     callbacks = RunCallbacks(process=(processes if processes is not None else []).append,
-                             control=(controls if controls is not None else []).append)
-    return run.app.backend.run(RunRequest(ctx, prompt, callbacks=callbacks,
+                             control=(controls if controls is not None else []).append,
+                             event=(lambda kind, data, control: events.append((kind, data, control))) if events is not None
+                             else (lambda *args: None))
+    return run.app.backend.run(RunRequest(ctx, prompt, session_id, callbacks=callbacks,
                                           inputs=RunInputs(cancel or threading.Event(), run_id=RUN)))
 
 
+def limited(run, limit, **options):
+    return dataclasses.replace(run.ctx, options={**run.ctx.options, TOOL_LIMIT: limit, **options})
+
+
 class ScenarioCase(UnifiedCase):
-    """The UnifiedBridgeApp with every core Harness (an ACP agent configured: the Harness is off without one)."""
+    """The UnifiedBridgeApp with every Harness (an ACP agent configured: the Harness is off without one)."""
 
     def bridge(self):
         from covey.app.unified import UnifiedBridgeApp
@@ -238,42 +395,12 @@ class ScenarioCase(UnifiedCase):
         self.assertEqual(sorted(set(CORE) - set(self.app.apps)), [], "every core Harness is on in this Bridge")
 
 
-class RowsTest(unittest.TestCase):
-    def test_every_core_harness_has_its_rows(self):
-        self.assertEqual(sorted(DRIVER), sorted(CORE), "a core Harness without its contract driver "
-                         "(support/backend_drivers.py): the layer-2 scenarios start nothing for it")
-        for table in (LAUNCH_HOLDS, STARTED_FRESH):
-            self.assertEqual(sorted(table), sorted(CORE))
-        self.assertLessEqual({name for _, name in GAPS}, set(CORE))
-        self.assertTrue(all(why.strip() for why in GAPS.values()))
-        self.assertLessEqual(set(HOME_ADDS) | set(SCRATCH_KEPT), set(CORE))
+class SwitchCase(ScenarioCase):
+    """A topic of message ``src`` to bind and switch, with no task of it queued or running (a switch would wait for it)."""
 
-
-# ---- 换配置与分叉
-
-def fresh_at_codex(seen, sid):
-    return seen["methods"].count("thread/start") == 1 and "thread/resume" not in seen["methods"]
-
-
-def fresh_in_argv(flag):
-    return lambda seen, sid: flag not in seen["argv"] and sid not in seen["argv"]
-
-
-# How each scripted CLI shows a turn that started a new native session, not resuming ``sid``.
-STARTED_FRESH = {
-    "codex": fresh_at_codex,
-    "claude": fresh_in_argv("--resume"),
-    "dsh": fresh_in_argv("--session-id"),
-    "agy": fresh_in_argv("--conversation"),
-    "acp": lambda seen, sid: "session/new" in seen["methods"] and "session/load" not in seen["methods"],
-}
-
-
-class SwitchScenarioTest(ScenarioCase):
     def setUp(self):
         super().setUp()
         self.receive("src", "first question")
-        # Only the topic: no task of it queued or running, which a switch would wait for.
         for record in list_job_records(self.ctx.state_dir, limit=0):
             job_path(self.ctx.state_dir, record["key"]).unlink()
         invalidate_directory(job_path(self.ctx.state_dir, "x").parent)
@@ -298,58 +425,116 @@ class SwitchScenarioTest(ScenarioCase):
                              "binding_revision": topic.get("binding_revision", 1)}, name, name + "-model", "high")
         return self.route("src")
 
-    def test_a_switch_starts_afresh_and_switching_back_resumes_neither_the_other_nor_a_stale_session(self):
-        """Layer 1 (the real binding, no CLI), every pair: the Harness switched to starts a new session even where it kept
-        a pointer of an earlier binding; switched back, the first one does too (its session missed the turns between), and
-        never reads the other's (each keeps its pointer in a file of its own, spec.session_filename)."""
-        self.assertEqual(len({self.app.apps[name].spec.session_filename for name in CORE}), len(CORE))
-        sid = {name: driver.sid for name, driver in DRIVER.items()}
-        for first in CORE:
-            for second in CORE:
-                if first == second:
-                    continue
-                with self.subTest(f"{first} → {second} → {first}"):
-                    app, ctx = self.topic_on(first)
-                    folder = ctx.history_path.parent
-                    for name in (first, second):
-                        write_session_id(folder / self.app.apps[name].spec.session_filename, sid[name])
-                    _, ctx = self.switch(ctx, second)
-                    self.assertEqual((self.pointer(ctx, first), self.pointer(ctx, second)), (sid[first], None))
-                    write_session_id(folder / self.app.apps[second].spec.session_filename, sid[second])
-                    _, ctx = self.switch(ctx, first)
-                    self.assertEqual((self.pointer(ctx, first), self.pointer(ctx, second)), (None, sid[second]))
-                    self.assertTrue(held(SWITCH_POINTER, first), gap_words(SWITCH_POINTER, first))
 
-    def test_leaving_a_harness_hands_over_its_summary_or_says_it_writes_none(self):
-        """Layer 1: a summary from the Harness left (``handoff_summary``) where it writes one; where it does not (GAPS), the
-        handoff says so on the card and carries the record and the last rounds instead."""
-        self.assertTrue(switch_handoff.WHY_WORDS["not supported"].strip())
-        for name in CORE:
-            with self.subTest(name):
-                writes = callable(getattr(backend_of(name), "handoff_summary", None))
-                self.assertEqual(writes, held(SWITCH_SUMMARY, name), gap_words(SWITCH_SUMMARY, name))
+class RowsTest(unittest.TestCase):
+    def test_every_core_harness_has_its_rows(self):
+        self.assertLessEqual(set(CORE), set(DRIVER), "a core Harness without its contract driver "
+                             "(support/backend_drivers.py): the layer-2 scenarios start nothing for it")
+        self.assertEqual(sorted(COLUMNS), sorted(CORE), "a core Harness without its Column: how layer 2 sees its turns")
+        self.assertEqual(sorted(CONSULT_SEEN), sorted(name for name in CORE if capabilities(name).collab))
+        self.assertEqual(sorted(QUESTION_TURNS), sorted(name for name in CORE if capabilities(name).questions))
+        self.assertLessEqual({name for _, name in GAPS}, set(CORE))
+        self.assertTrue(all(why.strip() for why in GAPS.values()))
+        self.assertLessEqual(set(HOME_ADDS) | set(SCRATCH_KEPT), set(CORE))
 
-    def test_a_fork_copies_the_native_session_only_where_the_harness_can(self):
-        """Layer 1, the 协作 channel's plan (app/collab/collab_channel.py fork_plan) with its reads stubbed: a fork of the
-        helper's session where native_fork holds (this machine), the helper's record otherwise and on a device."""
-        for name in CORE:
-            for place, ctx in places(name):
-                with self.subTest(name, place=place):
-                    native = capabilities(name, ctx).native_fork
-                    self.assertEqual(fork_offered(name, backend_of(name), ctx), native)
-                    self.assertEqual(native, place == "本机" and name in ("claude", "codex"))
-                    self.assertTrue(held(FORK_NATIVE, name), gap_words(FORK_NATIVE, name))
 
-    def test_the_first_turn_after_a_switch_starts_a_new_native_session(self):
-        """Layer 2: the Harness switched to kept a pointer of an earlier binding; the switch clears it (as switch_topic does
-        the incoming side's) and its next turn starts a new session at the scripted CLI."""
-        for name in CORE:
-            with self.subTest(name), DRIVER[name].run(self, "complete") as run:
-                binding._clear_pointer(run.app, run.ctx.session_path)
-                run.app.process_reply_job(run.job, run.ctx)
-                self.assertIsNone(run.backend_run.call_args.args[0].session_id)
-                self.assertEqual(STARTED_FRESH[name](launched(run), run.driver.sid), held(SWITCH_FRESH, name),
-                                 gap_words(SWITCH_FRESH, name))
+# ---- 换配置与分叉
+
+def check_switch_pairs(case, names, partners, cells=CELLS):
+    """Layer 1 (the real binding, no CLI), every pair of ``names`` and ``partners``: the Harness switched to starts a new
+    session even where it kept a pointer of an earlier binding; switched back, the first one does too (its session missed
+    the turns between), and never reads the other's (each keeps its pointer in a file of its own, spec.session_filename)."""
+    every = tuple(dict.fromkeys((*names, *partners)))
+    case.assertEqual(len({case.app.apps[name].spec.session_filename for name in every}), len(every))
+    sid = {name: DRIVER[name].sid for name in every}
+    pairs = [(a, b) for a in every for b in every if a != b and (a in names or b in names)]
+    for first, second in pairs:
+        with case.subTest(f"{first} → {second} → {first}"):
+            _, ctx = case.topic_on(first)
+            folder = ctx.history_path.parent
+            for name in (first, second):
+                write_session_id(folder / case.app.apps[name].spec.session_filename, sid[name])
+            _, ctx = case.switch(ctx, second)
+            after = (case.pointer(ctx, first), case.pointer(ctx, second))
+            write_session_id(folder / case.app.apps[second].spec.session_filename, sid[second])
+            _, ctx = case.switch(ctx, first)
+            back = (case.pointer(ctx, first), case.pointer(ctx, second))
+            case.assertEqual(after, (sid[first], None))
+            case.assertEqual(back, (None, sid[second]))
+            cells.check(case, SWITCH_POINTER, first, after == (sid[first], None) and back == (None, sid[second]))
+
+
+def check_summary(case, names, cells=CELLS):
+    """Layer 1: a summary from the Harness left (``handoff_summary``) where it writes one; where it does not (gaps), the
+    handoff says so on the card and carries the record and the last rounds instead."""
+    case.assertTrue(switch_handoff.WHY_WORDS["not supported"].strip())
+    for name in names:
+        with case.subTest(name):
+            cells.check(case, SWITCH_SUMMARY, name, callable(getattr(backend_of(name), "handoff_summary", None)))
+
+
+def check_fork(case, names, cells=CELLS):
+    """Layer 1, the 协作 channel's plan (app/collab/collab_channel.py fork_plan) with its reads stubbed: a fork of the
+    helper's session where native_fork holds (this machine), the helper's record otherwise and on a device."""
+    for name in names:
+        for place, ctx in places(name):
+            with case.subTest(name, place=place):
+                native = capabilities(name, ctx).native_fork
+                cells.check(case, FORK_NATIVE, name, fork_offered(name, backend_of(name), ctx) == native)
+
+
+def check_switch_fresh(case, names, cells=CELLS, columns=COLUMNS):
+    """Layer 2: the Harness switched to kept a pointer of an earlier binding; the switch clears it (as switch_topic does
+    the incoming side's) and its next turn starts a new session at the scripted CLI."""
+    for name in names:
+        with case.subTest(name), DRIVER[name].run(case, "complete") as run:
+            binding._clear_pointer(run.app, run.ctx.session_path)
+            run.app.process_reply_job(run.job, run.ctx)
+            case.assertIsNone(run.backend_run.call_args.args[0].session_id)
+            cells.check(case, SWITCH_FRESH, name, columns[name].started_fresh(launched(run, columns), run.driver.sid))
+
+
+def check_switch_compaction(case, names, cells=CELLS):
+    """Layer 1 (the real binding and compaction requests): the topic's Harness asked for its session to be compacted
+    before its next turn (compact-next.json), then the topic switched to ``name``: neither the new session's first turn nor
+    its second compacts on that request."""
+    for name in names:
+        source = "agy" if name == "claude" else "claude"
+        with case.subTest(name):
+            app, ctx = case.topic_on(source)
+            app.compaction.set_requested(ctx, 5, tokens=70000, threshold=60000, idle=False)
+            target, ctx = case.switch(ctx, name)
+            job = SimpleNamespace(job_id=9, message_id="om-after-switch")
+            first = target.compaction.turn_context(ctx, job, None).options.get("compact_first")
+            second = target.compaction.turn_context(ctx, job, DRIVER[name].sid).options.get("compact_first")
+            case.assertFalse(first)  # A new session has nothing to compact.
+            cells.check(case, SWITCH_COMPACT, name, not second)
+            (ctx.history_path.parent / "compact-next.json").unlink(missing_ok=True)
+
+
+def check_switch_rewind(case, names, cells=CELLS):
+    """Layer 1: a 回退 waits for Claude Code's session (rewind-next.json, with that session), then the topic switches to
+    ``name``: its turn on its own session takes nothing of it, and switched back the new Claude Code session does not
+    either."""
+    for name in names:
+        with case.subTest(name):
+            app, ctx = case.topic_on("claude")
+            write_session_id(ctx.history_path.parent / app.spec.session_filename, DRIVER["claude"].sid)
+            write_json(binding.marker_path(ctx), {"session_id": DRIVER["claude"].sid, "keep": "u-keep", "job_id": 4,
+                                                  "token": "t-rewind"})
+            job = SimpleNamespace(job_id=9, message_id="om-after-switch")
+            taken = []
+            if name != "claude":
+                target, ctx = case.switch(ctx, name)
+                taken.append(target.rewinds.turn_context(ctx, job, DRIVER[name].sid).options.get("resume_at"))
+                app, ctx = case.switch(ctx, "claude")
+            taken.append(app.rewinds.turn_context(ctx, job, case.pointer(ctx, "claude")).options.get("resume_at"))
+            if name == "claude":  # Its own session: the 回退 is taken, as it should.
+                case.assertEqual(taken, ["u-keep"])
+                cells.check(case, SWITCH_REWIND, name, True)
+            else:
+                cells.check(case, SWITCH_REWIND, name, taken == [None, None])
+            binding.marker_path(ctx).unlink(missing_ok=True)
 
 
 def fork_offered(name, backend, ctx):
@@ -364,161 +549,357 @@ def fork_offered(name, backend, ctx):
         return collab_channel.fork_plan(harness, ctx, "h" * 32, "chat").get("fork_session") == "helper-session"
 
 
+class SwitchScenarioTest(SwitchCase):
+    def test_a_switch_starts_afresh_and_switching_back_resumes_neither_the_other_nor_a_stale_session(self):
+        check_switch_pairs(self, CORE, CORE)
+
+    def test_leaving_a_harness_hands_over_its_summary_or_says_it_writes_none(self):
+        check_summary(self, CORE)
+
+    def test_a_fork_copies_the_native_session_only_where_the_harness_can(self):
+        check_fork(self, CORE)
+        for name in CORE:  # Which do now: a Harness that starts forking is one more row here.
+            self.assertEqual(capabilities(name).native_fork, name in ("claude", "codex"))
+
+    def test_the_first_turn_after_a_switch_starts_a_new_native_session(self):
+        check_switch_fresh(self, CORE)
+
+    def test_a_compaction_asked_for_before_a_switch_does_not_compact_the_new_harness_session(self):
+        check_switch_compaction(self, CORE)
+
+    def test_a_rewind_waiting_before_a_switch_goes_to_no_other_session(self):
+        check_switch_rewind(self, CORE)
+
+
 # ---- 协作与只读
 
-def claude_holds(seen, limit):
-    argv = seen["argv"]
-    return "--tools" in argv and argv[argv.index("--tools") + 1] == ",".join(claude_argv.READ_TOOLS)
+LIMITS = (READ, LEAD, CONSULT, PROXY)
 
 
-def codex_holds(seen, limit):
-    params = dict(seen["requests"])
-    return (params["thread/start"].get("sandbox") == "read-only"
+def check_limit_gate(case, names, cells=CELLS):
+    """Layer 1, tool_limits.refusal (app/turns/runs.py asks it before the backend starts): READ wants read_only, CONSULT
+    read_only and collab, LEAD the Bridge's tools; a 代答 turn (PROXY) is never refused there; on a device what DEVICE_OFF
+    and agy take away is refused."""
+    for name in names:
+        for place, where in places(name):
+            caps = capabilities(name, where)
+            wants = {READ: caps.read_only, CONSULT: caps.read_only and caps.collab, LEAD: caps.bridge_tools, PROXY: True}
+            for limit in LIMITS:
+                with case.subTest(name, place=place, limit=limit):
+                    refused = tool_limits.refusal(SimpleNamespace(options={TOOL_LIMIT: limit}), caps, name)
+                    cells.check(case, LIMIT_GATE, name, (not refused) == wants[limit])
+
+
+def check_limit_held(case, names, cells=CELLS, columns=COLUMNS):
+    """Layer 2: a READ or LEAD turn the gate lets through starts its scripted CLI held to reading (Claude Code's --tools
+    Read,Grep,Glob; Codex's read-only sandbox for the thread and the turn; agy's deny rules; dsh's read-only permission
+    preset for a lead)."""
+    for name in names:
+        for limit in (READ, LEAD):
+            if tool_limits.refusal(SimpleNamespace(options={TOOL_LIMIT: limit}), capabilities(name), name):
+                continue  # Refused before it starts: check_limit_gate.
+            with case.subTest(name, limit=limit), DRIVER[name].run(case, "complete", resume=False) as run:
+                columns[name].before(run)
+                one_turn(run, limited(run, limit))
+                cells.check(case, LIMIT_HELD, name, columns[name].holds(launched(run, columns), limit))
+
+
+def check_proxy_held(case, names, cells=CELLS, columns=COLUMNS):
+    """Layer 2: a 代答 turn (PROXY, its contact's notes TOOL_NOTES) starts its scripted CLI with its tools narrowed to
+    reading, searching and writing those notes (Claude Code: tool_guard's tools and its PreToolUse guard); where nothing
+    narrows them the turn's rules are its only limit (gaps)."""
+    for name in names:
+        with case.subTest(name), DRIVER[name].run(case, "complete", resume=False) as run:
+            columns[name].before(run)
+            one_turn(run, limited(run, PROXY, **{TOOL_NOTES: NOTES}))
+            cells.check(case, PROXY_HELD, name, columns[name].proxy(launched(run, columns)))
+
+
+def consult_claude(case, run):
+    one_turn(run, limited(run, CONSULT, fork_session="s-helper"))
+    argv = launched(run)["argv"]
+    return (argv[argv.index("--tools") + 1] == ",".join(claude_argv.READ_TOOLS) and "--strict-mcp-config" in argv
+            and "--fork-session" in argv and argv[argv.index("--resume") + 1] == "s-helper")
+
+
+def consult_codex(case, run):
+    homes = []
+
+    def factory(argv, cwd, env):
+        home = Path(env["CODEX_HOME"])
+        homes.append((home, home.is_dir()))
+        rpc = FakeRpc([finished(turn([agent("final", "Synthetic consult answer.")]))])
+        run.rpcs.append(rpc)
+        return rpc
+
+    run.stack.enter_context(codex_server(factory=factory))
+    one_turn(run, limited(run, CONSULT))
+    [(home, there)] = homes
+    params = dict(run.rpcs[-1].requests)
+    return (home.parent == run.ctx.state_dir / "tmp" and home.name.startswith("codex-consult-") and there
+            and not home.exists() and params["thread/start"].get("sandbox") == "read-only"
             and params["turn/start"].get("sandboxPolicy") == {"type": "readOnly"})
 
 
-def agy_holds(seen, limit):
-    argv = seen["argv"]
-    return "--settings" in argv and json.loads(argv[argv.index("--settings") + 1]) == agy_bridge.READ_ONLY_SETTINGS
+def consult_agy(case, run):
+    one_turn(run, limited(run, CONSULT))
+    seen = launched(run)
+    home, argv = Path(seen["home"]), seen["argv"]
+    return (home.parent == run.ctx.state_dir / "tmp" and not home.exists() and "--conversation" not in argv
+            and "--dangerously-skip-permissions" not in argv and "--settings" in argv
+            and json.loads(argv[argv.index("--settings") + 1]) == {**agy_bridge.READ_ONLY_SETTINGS,
+                                                                    "allowNonWorkspaceAccess": True}
+            and not list((run.ctx.state_dir / "tmp").iterdir()))
 
 
-def dsh_holds(seen, limit):
-    argv, (flag, mode, *_) = seen["argv"], dsh_bridge.LEAD_ARGS
-    return flag in argv and argv[argv.index(flag) + 1] == mode == "read-only"
+# How each Harness that runs a 协作 ask (``collab``) is seen to start it held to reading, apart from the helper's own
+# session: Claude Code in a fork with Read, Grep and Glob and no MCP server; Codex in a private CODEX_HOME gone after the
+# turn, read-only sandbox; Antigravity in a scratch HOME gone after the turn, deny rules, no conversation of the helper's.
+CONSULT_SEEN = {"claude": consult_claude, "codex": consult_codex, "agy": consult_agy}
 
 
-# How each scripted CLI was started held to reading: what the cell LIMIT_HELD looks for. ACP has none (no turn of it is
-# ever held: the gate refuses every one).
-LAUNCH_HOLDS = {"claude": claude_holds, "codex": codex_holds, "agy": agy_holds, "dsh": dsh_holds,
-                "acp": lambda seen, limit: False}
+def check_consult_held(case, names, cells=CELLS, seen=CONSULT_SEEN):
+    for name in names:
+        if tool_limits.refusal(SimpleNamespace(options={TOOL_LIMIT: CONSULT}), capabilities(name), name):
+            continue  # No ask runs on it: check_limit_gate.
+        with case.subTest(name), DRIVER[name].run(case, "complete", resume=False) as run:
+            cells.check(case, CONSULT_HELD, name, seen[name](case, run))
 
 
 class ReadOnlyScenarioTest(unittest.TestCase):
-    LIMITS = (READ, LEAD, CONSULT)
-
     def test_a_turn_held_to_reading_runs_only_where_the_harness_can_hold_it(self):
-        """Layer 1, tool_limits.refusal (app/turns/runs.py asks it before the backend starts): READ wants read_only,
-        CONSULT read_only and collab, LEAD the Bridge's tools; on a device what DEVICE_OFF and agy take away is refused."""
-        for name in CORE:
-            for place, where in places(name):
-                caps = capabilities(name, where)
-                wants = {READ: caps.read_only, CONSULT: caps.read_only and caps.collab, LEAD: caps.bridge_tools}
-                for limit in self.LIMITS:
-                    with self.subTest(name, place=place, limit=limit):
-                        ctx = SimpleNamespace(options={TOOL_LIMIT: limit})
-                        refused = tool_limits.refusal(ctx, caps, name)
-                        self.assertEqual(not refused, wants[limit])
-                        self.assertTrue(held(LIMIT_GATE, name), gap_words(LIMIT_GATE, name))
+        check_limit_gate(self, CORE)
 
     def test_a_held_turns_cli_is_started_held_to_reading(self):
-        """Layer 2: a READ or LEAD turn the gate lets through starts its scripted CLI held to reading (Claude Code's --tools
-        Read,Grep,Glob; Codex's read-only sandbox for the thread and the turn; agy's deny rules; dsh's read-only permission
-        preset for a lead). CONSULT starts in a fork or a private home of its own (test_collab_backends)."""
-        for name in CORE:
-            for limit in (READ, LEAD):
-                ctx = SimpleNamespace(options={TOOL_LIMIT: limit})
-                if tool_limits.refusal(ctx, capabilities(name), name):
-                    continue  # Refused before it starts: the cell above.
-                with self.subTest(name, limit=limit), DRIVER[name].run(self, "complete", resume=False) as run:
-                    turn = dataclasses.replace(run.ctx, options={**run.ctx.options, TOOL_LIMIT: limit})
-                    one_turn(run, turn)
-                    self.assertEqual(LAUNCH_HOLDS[name](launched(run), limit), held(LIMIT_HELD, name),
-                                     gap_words(LIMIT_HELD, name))
+        check_limit_held(self, CORE)
+
+    def test_a_proxy_turns_tools_are_narrowed_where_the_harness_can(self):
+        check_proxy_held(self, CORE)
+
+    def test_a_consult_runs_held_to_reading_apart_from_the_helpers_session(self):
+        check_consult_held(self, CORE)
 
 
-# ---- 超时、中断与补充
+# ---- 超时、中断、补充与提问
 
-class InterruptScenarioTest(unittest.TestCase):
-    def assert_group_gone(self, run, processes):
-        if run.driver.name == "codex":  # FakeRpc is no process: its connection is closed.
-            self.assertTrue(run.rpcs[-1].closed)
-            return
-        self.assertTrue(processes)
-        for process in processes:
-            self.assertIsNotNone(process.poll())
-            with self.assertRaises(ProcessLookupError):  # Nothing of its group is left either.
-                os.killpg(process.pid, 0)
+def ended(run, columns, call):
+    """(status, code) of a turn that ended on a stop or a timeout, whichever way its backend says it."""
+    if not columns[run.driver.name].raises:
+        result = call()
+        return result.outcome.status, result.outcome.error_code, result.outcome.resume_allowed
+    try:
+        call()
+    except JobCancelled:
+        return "cancelled", "cancelled", False
+    except subprocess.TimeoutExpired:
+        return "timed_out", "timeout", False
+    raise AssertionError("the turn ended on its own")
 
-    def test_a_stop_before_the_start_starts_nothing(self):
-        """Layer 2: a turn stopped before it starts raises JobCancelled and its CLI never starts."""
-        for name in CORE:
-            with self.subTest(name), DRIVER[name].run(self, "complete") as run:
-                cancel = threading.Event()
-                cancel.set()
-                with self.assertRaises(JobCancelled):
-                    one_turn(run, run.ctx, cancel=cancel)
-                self.assertEqual(launched(run), {"started": False})
-                self.assertTrue(held(STOP_BEFORE, name), gap_words(STOP_BEFORE, name))
 
-    def test_a_turn_past_its_time_ends_as_a_timeout_with_its_process_group_gone(self):
-        """Layer 2: a CLI that says nothing after its start, a one-second limit: the turn ends timed out (``timeout``, not
-        resumable) and its whole process group has exited."""
-        for name in CORE:
-            with self.subTest(name), DRIVER[name].run(self, "complete") as run:
-                processes = []
-                result = one_turn(run, hang(run, 1), processes=processes)
-                self.assertEqual((result.outcome.status, result.outcome.error_code), ("timed_out", "timeout"))
-                self.assertFalse(result.outcome.resume_allowed)
-                self.assert_group_gone(run, processes)
-                self.assertTrue(held(TIMEOUT, name), gap_words(TIMEOUT, name))
+def group_gone(case, run, processes):
+    if run.driver.name == "codex":  # FakeRpc is no process: its connection is closed.
+        return run.rpcs[-1].closed
+    case.assertTrue(processes)
+    for process in processes:
+        if process.poll() is None:
+            return False
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            continue
+        return False  # Something of its group is left.
+    return True
 
-    def test_a_stop_while_it_runs_ends_cancelled_with_its_process_group_gone(self):
-        """Layer 2: 停止 half a second after the CLI of a turn that says nothing started: the turn ends cancelled, not
-        resumable, and its whole process group has exited."""
-        for name in CORE:
-            with self.subTest(name), DRIVER[name].run(self, "complete") as run:
-                cancel = threading.Event()
-                timer = threading.Timer(0.5, cancel.set)
-                self.addCleanup(timer.cancel)
 
-                class Started(list):  # The stop comes once the CLI is there, however long it took to start.
-                    def append(self, process):
-                        super().append(process)
-                        if len(self) == 1:
-                            timer.start()
+def check_stop_before(case, names, cells=CELLS, columns=COLUMNS):
+    """Layer 2: a turn stopped before it starts raises JobCancelled and its CLI never starts."""
+    for name in names:
+        with case.subTest(name), DRIVER[name].run(case, "complete") as run:
+            cancel = threading.Event()
+            cancel.set()
+            with case.assertRaises(JobCancelled):
+                one_turn(run, run.ctx, cancel=cancel)
+            cells.check(case, STOP_BEFORE, name, launched(run, columns) == {"started": False})
 
-                processes = Started()
-                result = one_turn(run, hang(run, 30), cancel=cancel, processes=processes)
-                self.assertEqual((result.outcome.status, result.outcome.error_code), ("cancelled", "cancelled"))
-                self.assertFalse(result.outcome.resume_allowed)
-                self.assert_group_gone(run, processes)
-                self.assertTrue(held(STOP_RUNNING, name), gap_words(STOP_RUNNING, name))
 
-    def test_a_running_turn_takes_a_supplement_exactly_where_its_harness_steers(self):
-        """Layer 2: the control a turn hands out takes a supplement (``supports_steer``, which app/steer/steering.py reads,
-        absent read as True) exactly where the Harness declares steering; one that hands none takes none. Layer 1: the card
-        of a message queued behind it says the same (app/submission.py queue_hint)."""
-        for name in CORE:
-            with self.subTest(name), DRIVER[name].run(self, "complete") as run:
-                controls = []
-                one_turn(run, run.ctx, controls=controls)
-                handed = [control for control in controls if control is not None]
-                takes = bool(handed) and all(getattr(control, "supports_steer", True) for control in handed)
-                steering = capabilities(name, run.ctx).steering
-                self.assertEqual(takes, steering)
-                self.assertEqual(steering, steers_offered(name, backend_of(name), run.ctx))
-                self.assertTrue(held(STEER_HANDLE, name), gap_words(STEER_HANDLE, name))
+def check_timeout(case, names, cells=CELLS, columns=COLUMNS):
+    """Layer 2: a CLI that says nothing after its start, a one-second limit: the turn ends timed out (``timeout``, not
+    resumable) and its whole process group has exited. A loaded machine may take longer than the limit to start the CLI
+    (ACP's agent is handed over only once it answered initialize): the limit ran out before any process was handed over,
+    so the turn is asked once more with room for the start (the 23:12 auto-release's full run, T1198)."""
+    for name in names:
+        with case.subTest(name):
+            for limit in (1, 15):
+                with (columns[name].driver or DRIVER[name]).run(case, columns[name].hang_scenario) as run:
+                    processes = []
+                    ctx = columns[name].hang(run, limit)
+                    how = ended(run, columns, lambda: one_turn(run, ctx, processes=processes))
+                    if processes or limit == 15:
+                        gone = group_gone(case, run, processes)
+                        break
+            cells.check(case, TIMEOUT, name, how == ("timed_out", "timeout", False) and gone)
 
-    def test_a_native_question_is_taken_the_way_its_harness_asks(self):
-        """Layer 1: a Harness with native questions keeps its turn open for the answer (roster live_questions: Claude Code)
-        or pauses it and resumes it with the answer (paused_questions: Codex), and its rules name its question tool; one
-        without asks in the checkpoint's ``questions`` (app/prompts.py ask_words)."""
-        for name in CORE:
-            for place, ctx in places(name):
-                with self.subTest(name, place=place):
-                    caps = capabilities(name, ctx)
-                    entry = CORE_HARNESSES[name]
-                    self.assertEqual(caps.questions, entry.live_questions or entry.paused_questions)
-                    self.assertFalse(entry.live_questions and entry.paused_questions)
-                    self.assertEqual(bool(caps.question_tool), caps.questions)
-                    self.assertEqual(prompts.ask_words(caps)["tool"], caps.question_tool)
-                    self.assertTrue(held(QUESTION_WAY, name), gap_words(QUESTION_WAY, name))
+
+def check_stop_running(case, names, cells=CELLS, columns=COLUMNS):
+    """Layer 2: 停止 half a second after the CLI of a turn that says nothing started: the turn ends cancelled, not
+    resumable, and its whole process group has exited."""
+    for name in names:
+        column = columns[name]
+        with case.subTest(name), (column.driver or DRIVER[name]).run(case, column.hang_scenario) as run:
+            cancel = threading.Event()
+            timer = threading.Timer(0.5, cancel.set)
+            case.addCleanup(timer.cancel)
+
+            class Started(list):  # The stop comes once the CLI is there, however long it took to start.
+                def append(self, process):
+                    super().append(process)
+                    if len(self) == 1:
+                        timer.start()
+
+            processes = Started()
+            ctx = columns[name].hang(run, 30)
+            how = ended(run, columns, lambda: one_turn(run, ctx, cancel=cancel, processes=processes))
+            cells.check(case, STOP_RUNNING, name,
+                        how == ("cancelled", "cancelled", False) and group_gone(case, run, processes))
+
+
+def check_steer_handle(case, names, cells=CELLS):
+    """Layer 2: the control a turn hands out takes a supplement (``supports_steer``, which app/steer/steering.py reads,
+    absent read as True) exactly where the Harness declares steering; one that hands none takes none. Layer 1: the card
+    of a message queued behind it says the same (app/submission.py queue_hint)."""
+    for name in names:
+        with case.subTest(name), DRIVER[name].run(case, "complete") as run:
+            controls = []
+            one_turn(run, run.ctx, controls=controls)
+            handed = [control for control in controls if control is not None]
+            takes = bool(handed) and all(getattr(control, "supports_steer", True) for control in handed)
+            steering = capabilities(name, run.ctx).steering
+            cells.check(case, STEER_HANDLE, name,
+                        takes == steering and steering == steers_offered(name, backend_of(name), run.ctx))
+
+
+def check_steer_late(case, names, cells=CELLS):
+    """Layer 2: once the turn has ended (its last control handed is None), a supplement sent to the control it handed out
+    is refused (SteerRefused, SteerNotReady among them: not sent, app/steer/steering.py requeues it), never taken as sent;
+    a Harness that hands no control takes none."""
+    for name in names:
+        with case.subTest(name), DRIVER[name].run(case, "complete") as run:
+            controls = []
+            one_turn(run, run.ctx, controls=controls)
+            handed = [control for control in controls if control is not None]
+            refused = []
+            for control in handed:
+                try:
+                    control.steer("Too late for that turn.", "late-1")
+                except SteerRefused:
+                    refused.append(control)
+            last_none = not controls or controls[-1] is None
+            cells.check(case, STEER_LATE, name, last_none and len(refused) == len(handed)
+                        and bool(handed) == capabilities(name, run.ctx).steering)
+
+
+def check_question_way(case, names, cells=CELLS):
+    """Layer 1: a Harness with native questions keeps its turn open for the answer (roster live_questions: Claude Code)
+    or pauses it and resumes it with the answer (paused_questions: Codex), and its rules name its question tool; one
+    without asks in the checkpoint's ``questions`` (app/prompts.py ask_words)."""
+    for name in names:
+        for place, ctx in places(name):
+            with case.subTest(name, place=place):
+                caps = capabilities(name, ctx)
+                entry = roster.HARNESSES[name]
+                cells.check(case, QUESTION_WAY, name,
+                            caps.questions == (entry.live_questions or entry.paused_questions)
+                            and not (entry.live_questions and entry.paused_questions)
+                            and bool(caps.question_tool) == caps.questions
+                            and prompts.ask_words(caps)["tool"] == caps.question_tool)
+
+
+def asked_claude(case, run):
+    """Claude Code keeps the turn open on its AskUserQuestion: answered, the same turn goes on to its reply."""
+    events = []
+
+    def event(kind, data, control):
+        events.append(kind)
+        if kind == "question":
+            control.answer(data["request_id"], {"0": {"answers": ["A", "B"]}})
+
+    ctx = dataclasses.replace(run.ctx, backend_cmd=[sys.executable, str(CLAUDE_JSONL), "question"])
+    result = run.app.backend.run(RunRequest(ctx, "Ask me.", callbacks=RunCallbacks(event=event),
+                                            inputs=RunInputs(threading.Event(), run_id=RUN)))
+    return (not result.is_error and result.text == "Answered correctly" and result.outcome.status == "completed"
+            and "question" in events and "question_resolved" in events)
+
+
+def asked_codex(case, run):
+    """Codex's request_user_input pauses the turn (the control's wait_for_answer interrupts it, no reply, no outcome);
+    the answer goes in a turn that resumes the same thread."""
+    question = {"id": 7, "method": "item/tool/requestUserInput", "params": {
+        "threadId": SID, "turnId": TURN, "questions": [{"id": "q", "question": "Continue?"}]}}
+    rpcs = []
+
+    def factory(argv, cwd, env):
+        rows = ([question, finished(turn([], status="interrupted"))] if not rpcs
+                else [finished(turn([agent("final", "After the answer.")]))])
+        rpcs.append(FakeRpc(rows))
+        return rpcs[-1]
+
+    run.stack.enter_context(codex_server(factory=factory))
+    first = run.app.backend.run(RunRequest(run.ctx, "Ask me.", callbacks=RunCallbacks(
+        event=lambda kind, data, control: kind == "question" and control.wait_for_answer("Continue?")),
+        inputs=RunInputs(threading.Event(), run_id=RUN)))
+    second = run.app.backend.run(RunRequest(run.ctx, "The answer: yes.", SID, callbacks=RunCallbacks(),
+                                            inputs=RunInputs(threading.Event(), run_id=RUN)))
+    return ((first.is_error, first.text, first.public_reply, first.outcome) == (False, "Continue?", None, None)
+            and [m for m, _ in rpcs[0].requests][-1] == "turn/interrupt"
+            and [m for m, _ in rpcs[1].requests][:3] == ["initialize", "thread/resume", "turn/start"]
+            and not second.is_error)
+
+
+# How each Harness with native questions is seen to ask one and take its answer at layer 2.
+QUESTION_TURNS = {"claude": asked_claude, "codex": asked_codex}
+
+
+def check_question_asked(case, names, cells=CELLS, turns=QUESTION_TURNS):
+    """Layer 2: a Harness with native questions asks one in its turn and takes the answer (live: the same turn goes on;
+    paused: the turn stops and the next one resumes the session with it); one without never asks in a turn (its questions
+    go in the checkpoint, check_question_way)."""
+    for name in names:
+        with case.subTest(name), DRIVER[name].run(case, "complete", resume=False) as run:
+            if capabilities(name).questions:
+                cells.check(case, QUESTION_ASKED, name, turns[name](case, run))
+            else:
+                events = []
+                one_turn(run, run.ctx, events=events)
+                cells.check(case, QUESTION_ASKED, name, not [kind for kind, *_ in events if kind == "question"])
 
 
 def steers_offered(name, backend, ctx):
     """Whether a message queued behind a running turn of ``backend`` is offered as a supplement (app/submission.py)."""
     job = SimpleNamespace(harness_capabilities=backend_capabilities(backend, ctx), steer_target_job_id=0)
     return "补充当前任务" in queue_hint(job)
+
+
+class InterruptScenarioTest(unittest.TestCase):
+    def test_a_stop_before_the_start_starts_nothing(self):
+        check_stop_before(self, CORE)
+
+    def test_a_turn_past_its_time_ends_as_a_timeout_with_its_process_group_gone(self):
+        check_timeout(self, CORE)
+
+    def test_a_stop_while_it_runs_ends_cancelled_with_its_process_group_gone(self):
+        check_stop_running(self, CORE)
+
+    def test_a_running_turn_takes_a_supplement_exactly_where_its_harness_steers(self):
+        check_steer_handle(self, CORE)
+
+    def test_a_supplement_after_the_turn_ended_is_refused_not_taken_as_sent(self):
+        check_steer_late(self, CORE)
+
+    def test_a_native_question_is_taken_the_way_its_harness_asks(self):
+        check_question_way(self, CORE)
+
+    def test_a_native_question_is_asked_and_answered_in_a_turn(self):
+        check_question_asked(self, CORE)
 
 
 # ---- 隔离 HOME
@@ -534,119 +915,168 @@ def tree(root):
     return found
 
 
+def check_home_apart(case, names, cells=CELLS):
+    """Layer 1: two topics on the same Harness keep their session pointers in their own folders (core/topics.py
+    topic_file, spec.session_filename), and the one core Harness with a private home a turn (Antigravity,
+    backends/agy/home.py) names it and the topic's conversation store after the topic: the same at each of its turns,
+    never another's."""
+    state, home = Path("/absolute/state"), Path("/absolute/home")
+    first, second = "a" * 32, "b" * 32
+    for name in names:
+        with case.subTest(name):
+            spec = components(name)[0]
+            pointers = {topic: topic_file(state, topic).parent / spec.session_filename for topic in (first, second)}
+            apart = pointers[first] != pointers[second] and all(path.is_relative_to(state) for path in pointers.values())
+            if name == "agy":
+                apart = apart and (agy_home.home_name(first, home) == agy_home.home_name(first, home)
+                                   and agy_home.home_name(first, home) != agy_home.home_name(second, home)
+                                   and agy_home.store(first, home) != agy_home.store(second, home))
+            cells.check(case, HOME_APART, name, apart)
+
+
+def check_home_kept(case, names, cells=CELLS, adds=HOME_ADDS, scratch=SCRATCH_KEPT):
+    """Layer 2: one turn of a topic with its own HOME (apart from the state directory): what was there is there as it
+    was, only what ``adds`` says a Harness keeps there on purpose was added, and the state directory's tmp keeps no
+    private home, patch or scratch directory of the turn but what ``scratch`` says."""
+    for name in names:
+        with case.subTest(name), DRIVER[name].run(case, "complete") as run:
+            home = run.root / "home"
+            (home / ".gemini" / "config").mkdir(parents=True)
+            (home / ".gemini" / "config" / "mcp_config.json").write_text('{"mcpServers": {}}')
+            (home / "notes.txt").write_text("the owner's own file")
+            run.stack.enter_context(mock.patch.dict(os.environ, {"HOME": str(home)}))
+            before = tree(home)
+            run.process()
+            after = tree(home)
+            added = sorted(path for path in after if path not in before)
+            kept = scratch.get(name)
+            folder = run.ctx.state_dir / "tmp"
+            left = [path.name for path in (sorted(folder.iterdir()) if folder.is_dir() else [])
+                    if not (kept and kept.fullmatch(path.name) and path.is_file())]
+            case.assertEqual({path: after.get(path) for path in before}, before)
+            case.assertEqual([path for path in added if not path.startswith(adds.get(name, ()))], [])
+            case.assertEqual(left, [])
+            cells.check(case, HOME_KEPT, name, True)
+
+
 class HomeScenarioTest(unittest.TestCase):
     def test_two_topics_on_one_harness_share_neither_a_session_nor_a_private_home(self):
-        """Layer 1: two topics on the same Harness keep their session pointers in their own folders (core/topics.py
-        topic_file, spec.session_filename), and the one Harness with a private home a turn (Antigravity, backends/agy/home.py)
-        names it and the topic's conversation store after the topic: the same at each of its turns, never another's."""
-        state, home = Path("/absolute/state"), Path("/absolute/home")
-        first, second = "a" * 32, "b" * 32
-        for name in CORE:
-            with self.subTest(name):
-                spec = components(name)[0]
-                pointers = {topic: topic_file(state, topic).parent / spec.session_filename for topic in (first, second)}
-                self.assertNotEqual(pointers[first], pointers[second])
-                self.assertTrue(all(path.is_relative_to(state) for path in pointers.values()))
-                if name == "agy":
-                    self.assertEqual(agy_home.home_name(first, home), agy_home.home_name(first, home))
-                    self.assertNotEqual(agy_home.home_name(first, home), agy_home.home_name(second, home))
-                    self.assertNotEqual(agy_home.store(first, home), agy_home.store(second, home))
-                self.assertTrue(held(HOME_APART, name), gap_words(HOME_APART, name))
+        check_home_apart(self, CORE)
 
     def test_a_turn_leaves_the_real_home_as_it_was_and_no_private_home_behind(self):
-        """Layer 2: one turn of a topic with its own HOME (apart from the state directory): what was there is there as it
-        was, only what HOME_ADDS says a Harness keeps there on purpose was added, and the state directory's tmp keeps no
-        private home, patch or scratch directory of the turn."""
-        for name in CORE:
-            with self.subTest(name), DRIVER[name].run(self, "complete") as run:
-                home = run.root / "home"
-                (home / ".gemini" / "config").mkdir(parents=True)
-                (home / ".gemini" / "config" / "mcp_config.json").write_text('{"mcpServers": {}}')
-                (home / "notes.txt").write_text("the owner's own file")
-                run.stack.enter_context(mock.patch.dict(os.environ, {"HOME": str(home)}))
-                before = tree(home)
-                run.process()
-                after = tree(home)
-                self.assertEqual({path: after.get(path) for path in before}, before)
-                added = sorted(path for path in after if path not in before)
-                kept = HOME_ADDS.get(name, ())
-                self.assertEqual([path for path in added if not path.startswith(kept)], [])
-                scratch = run.ctx.state_dir / "tmp"
-                left = sorted(path for path in scratch.iterdir()) if scratch.is_dir() else []
-                kept = SCRATCH_KEPT.get(name)
-                self.assertEqual([path.name for path in left
-                                  if not (kept and kept.fullmatch(path.name) and path.is_file())], [])
-                self.assertTrue(held(HOME_KEPT, name), gap_words(HOME_KEPT, name))
+        check_home_kept(self, CORE)
 
 
 # ---- 双端能力位
 
-class SurfaceScenarioTest(ScenarioCase):
-    def env(self):
-        return ButlerEnv(runtime=self.app.runtime, topics=self.app.topics, messenger=self.app.messenger,
-                         voice=self.app.voice, state_dir=self.ctx.state_dir, profile="test-bot")
+def check_card_buttons(case, names, cells=CELLS):
+    """Layer 1: a task card's 补充 (cards/streaming.py, from the job's recorded capabilities) and the topic panel's 回退
+    (app/launch/rewind.py Rewinds.supported) as each Harness declares them, here and on a device."""
+    for name in names:
+        for place, ctx in places(name):
+            with case.subTest(name, place=place):
+                caps = capabilities(name, ctx)
+                job = sample_job(harness_id=name, harness_capabilities=caps)
+                look = card_look(job)
+                row = json.dumps(build_stop_action_row(job, look.steer, switch=look.switch), ensure_ascii=False)
+                cells.check(case, CARD_STEER, name, (STEER_ELEMENT_ID in row) == caps.steering)
+                rewind = Rewinds(SimpleNamespace(backend=backend_of(name)), runtime=None).supported(ctx)
+                panel = json.dumps(topic_panel("t" * 32, 7, (name, 1), rewind=rewind), ensure_ascii=False)
+                cells.check(case, CARD_REWIND, name, ("rewind_action" in panel) == caps.rewind)
 
+
+def check_about_rewind(case, names, cells=CELLS):
+    """Layer 1: 能做什么's 回退 line (app/panels/about_panel.py) is on with a Harness that declares rewind."""
+    for name in names:
+        with case.subTest(name):
+            on = about_panel._rewind(SimpleNamespace(apps={name: case.app.apps[name]}))[0]
+            cells.check(case, ABOUT_REWIND, name, on == capabilities(name).rewind)
+
+
+def check_titles(case, names, cells=CELLS):
+    """Layer 1: the launch card's models (app/launch_models.py available_models) and the web page's launch catalog
+    (app/web/web_launch.py) name each Harness by spec.title; WEB_KNOWS: the catalog tells the page what the Harness can do
+    (its supplement and 回退, the card's two capability buttons)."""
+    env = ButlerEnv(runtime=case.app.runtime, topics=case.app.topics, messenger=case.app.messenger,
+                    voice=case.app.voice, state_dir=case.ctx.state_dir, profile="test-bot")
+    choices = available_models(case.app.topics, case.ctx)
+    catalog = web_launch.catalog(env, case.ctx, "chat")["models"]
+    for name in names:
+        with case.subTest(name):
+            title = case.app.apps[name].spec.title
+            cards = {entry.get("title") for entry in choices.values() if entry.get("harness") == name}
+            web = [entry for entry in catalog if entry["harness"] == name]
+            case.assertTrue(cards and web)
+            cells.check(case, TITLE, name, cards == {title} and {entry["harness_title"] for entry in web} == {title})
+            knows = all({"steering", "rewind"} <= set(entry) or "actions" in entry for entry in web)
+            cells.check(case, WEB_KNOWS, name, knows)
+
+
+def check_card_from_run(case, names, cells=CELLS):
+    """Layer 2: a real turn whose task card's facts were taken as a card going out takes them (app/clicks/cards.py
+    card_facts): the job the card draws from carries the capabilities its backend declared for the turn's context, and
+    its 补充 follows them."""
+    for name in names:
+        with case.subTest(name), DRIVER[name].run(case, "complete") as run:
+            run.app.cards.card_facts(run.ctx, run.job)
+            run.process()
+            caps = capabilities(name, run.ctx)
+            cells.check(case, CARD_FROM_RUN, name,
+                        run.job.harness_capabilities == caps and card_look(run.job).steer == caps.steering)
+
+
+class SurfaceScenarioTest(ScenarioCase):
     def test_the_card_offers_a_supplement_and_a_rewind_exactly_where_the_harness_can(self):
-        """Layer 1: a task card's 补充 (cards/streaming.py, from the job's recorded capabilities) and the topic panel's 回退
-        (app/launch/rewind.py Rewinds.supported) as each Harness declares them, here and on a device."""
-        for name in CORE:
-            for place, ctx in places(name):
-                with self.subTest(name, place=place):
-                    caps = capabilities(name, ctx)
-                    job = sample_job(harness_id=name, harness_capabilities=caps)
-                    look = card_look(job)
-                    row = json.dumps(build_stop_action_row(job, look.steer, switch=look.switch), ensure_ascii=False)
-                    self.assertEqual(STEER_ELEMENT_ID in row, caps.steering)
-                    self.assertTrue(held(CARD_STEER, name), gap_words(CARD_STEER, name))
-                    rewind = Rewinds(SimpleNamespace(backend=backend_of(name)), runtime=None).supported(ctx)
-                    panel = json.dumps(topic_panel("t" * 32, 7, (name, 1), rewind=rewind), ensure_ascii=False)
-                    self.assertEqual("rewind_action" in panel, caps.rewind)
-                    self.assertTrue(held(CARD_REWIND, name), gap_words(CARD_REWIND, name))
+        check_card_buttons(self, CORE)
 
     def test_the_settings_card_says_rewind_where_an_enabled_harness_can(self):
-        """Layer 1: 能做什么's 回退 line (app/panels/about_panel.py) is on with a Harness that declares rewind."""
-        for name in CORE:
-            with self.subTest(name):
-                on = about_panel._rewind(SimpleNamespace(apps={name: self.app.apps[name]}))[0]
-                self.assertEqual(on, capabilities(name).rewind)
-                self.assertTrue(held(ABOUT_REWIND, name), gap_words(ABOUT_REWIND, name))
+        check_about_rewind(self, CORE)
 
     def test_both_surfaces_name_a_harness_by_its_title_and_the_web_knows_what_it_can_do(self):
-        """Layer 1: the launch card's models (app/launch_models.py available_models) and the web page's launch catalog
-        (app/web/web_launch.py) name each Harness by spec.title; WEB_KNOWS: the catalog tells the page what the Harness can
-        do (its supplement and 回退, the card's two capability buttons), not yet (GAPS)."""
-        choices = available_models(self.app.topics, self.ctx)
-        catalog = web_launch.catalog(self.env(), self.ctx, "chat")["models"]
-        for name in CORE:
-            with self.subTest(name):
-                title = self.app.apps[name].spec.title
-                cards = {entry.get("title") for entry in choices.values() if entry.get("harness") == name}
-                web = [entry for entry in catalog if entry["harness"] == name]
-                self.assertTrue(cards and web)
-                self.assertEqual(cards, {title})
-                self.assertEqual({entry["harness_title"] for entry in web}, {title})
-                self.assertTrue(held(TITLE, name), gap_words(TITLE, name))
-                knows = all({"steering", "rewind"} <= set(entry) or "actions" in entry for entry in web)
-                self.assertEqual(knows, held(WEB_KNOWS, name), gap_words(WEB_KNOWS, name))
+        check_titles(self, CORE)
 
     def test_a_turns_card_is_drawn_from_what_its_backend_declared(self):
-        """Layer 2: a real turn whose task card's facts were taken as a card going out takes them (app/clicks/cards.py
-        card_facts): the job the card draws from carries the capabilities its backend declared for the turn's context,
-        and its 补充 follows them."""
-        for name in CORE:
-            with self.subTest(name), DRIVER[name].run(self, "complete") as run:
-                run.app.cards.card_facts(run.ctx, run.job)
-                run.process()
-                caps = capabilities(name, run.ctx)
-                self.assertEqual(run.job.harness_capabilities, caps)
-                self.assertEqual(card_look(run.job).steer, caps.steering)
-                self.assertTrue(held(CARD_FROM_RUN, name), gap_words(CARD_FROM_RUN, name))
+        check_card_from_run(self, CORE)
+
+
+# ---- 模型来源
+
+def check_source_prefix(case, names, cells=CELLS):
+    """Layer 1 (core/providers.py provider_of): a model id of a Harness's own goes to that Harness's own source, one with
+    a gateway's prefix to the gateway where the Harness takes it, one with an ACP agent's prefix to that agent; none goes
+    to a source of another Harness. ACP's session pointer names its agent (backends/acp/bridge.py session_ref), and one of
+    another agent is not this agent's session."""
+    case.addCleanup(gateways.configure, None)
+    case.addCleanup(acp_agents.configure, None)
+    gateways.configure({"scenegw": {"display": "SceneGW", "prefix": "scenegw/", "base_url": "https://gw.example",
+                                    "key_env": "SCENEGW_KEY", "harnesses": ["codex", "dsh"]}})
+    acp_agents.configure({"fake": {"display": "Fake", "command": ["/absolute/bin/fake-acp", "acp"]},
+                          "gem": {"command": ["/absolute/bin/gem"]}})
+    of = providers.provider_of
+    for name in names:
+        with case.subTest(name):
+            own = of(name, "plain-model")
+            prefixed = [of(name, model) for model in ("scenegw/m", "fake/m", "gem/m")]
+            alone = own is not None and own.harness == name and not own.prefix
+            apart = all(found is None or found.harness == name for found in prefixed)
+            if name == "codex":
+                apart = apart and of(name, "scenegw/m").key == "scenegw"
+            if name == "acp":
+                agent = acp_agents.agents()["fake"]
+                apart = (apart and of(name, "fake/m").key == "fake" and of(name, "gem/m").key == "gem"
+                         and of(name, "other/m") is None and session_ref(agent, "s1") == "fake:s1"
+                         and session_of(agent, "fake:s1") == "s1" and session_of(agent, "gem:s1") == "")
+                alone = True  # Every ACP model names its agent: there is no model of the Harness alone.
+            cells.check(case, SOURCE_PREFIX, name, alone and apart)
+
+
+class SourceScenarioTest(unittest.TestCase):
+    def test_a_models_prefix_names_a_source_of_its_own_harness_and_acp_pointers_name_their_agent(self):
+        check_source_prefix(self, CORE)
 
 
 # ---- 能力位: declared, proved; not declared, not offered
 
-# The tests that prove a backend does what it declares, by field and Harness (this machine). One declared without a row
-# here fails, and so does a row of one that no longer declares it.
 PROOFS = {
     "questions": {"claude": "test_claude.ClaudeAlignmentTests.test_native_question_multiselect_and_ack",
                   "codex": "test_native_questions.CodexNativeQuestionDeliveryTests."
@@ -795,6 +1225,55 @@ NO_GATE = {
 }
 
 
+
+
+def check_proofs(case, names, proofs=PROOFS, cells=CELLS):
+    """Declared on this machine (truthy), a field has its proof for that Harness, or its gap; a proof for one no longer
+    declared fails too. Every proof names a test that is there."""
+    for field in FIELDS:
+        for name in names:
+            with case.subTest(field, harness=name):
+                declared = bool(getattr(capabilities(name), field))
+                proved = name in proofs.get(field, {})
+                if declared:
+                    cells.check(case, PROOF + field, name, proved)
+                else:
+                    case.assertFalse(proved, f"{field} × {name}: not declared, its proof row goes")
+                if proved:
+                    case.assertTrue(test_names(proofs[field][name]), proofs[field][name])
+
+
+def check_gates(case, names, cells=CELLS):
+    """Layer 1: each field's gate, asked with the real backend here and on a device, offers it exactly where the backend
+    declares it."""
+    for field, offered in GATES.items():
+        for name in names:
+            for place, ctx in places(name):
+                with case.subTest(field, harness=name, place=place):
+                    backend = backend_of(name)
+                    declared = bool(getattr(backend_capabilities(backend, ctx), field))
+                    consistent = bool(offered(name, backend, ctx)) == declared
+                    if place == "本机":
+                        cells.check(case, PROOF + field, name, consistent)
+                    else:
+                        case.assertTrue(consistent)
+
+
+def check_handed(case, names):
+    """Layer 2, the gates inside the worker: a turn's bridge rules go at the system level (RunRequest.instructions) only
+    to a backend that declares system_instructions, and the task card waits for the first model request
+    (_task_monitor's ``starting``) only of one that declares model_requests."""
+    from covey.app.turns import worker
+    for name in names:
+        with case.subTest(name), DRIVER[name].run(case, "complete") as run:
+            monitor = run.stack.enter_context(mock.patch.object(worker, "_task_monitor", wraps=worker._task_monitor))
+            run.process()
+            caps = capabilities(name, run.ctx)
+            request = run.backend_run.call_args.args[0]
+            case.assertEqual(bool(request.instructions), caps.system_instructions)
+            case.assertEqual(bool(monitor.call_args.kwargs["starting"]), caps.model_requests)
+
+
 class CapabilityProofTest(unittest.TestCase):
     def test_every_field_says_how_it_is_proved_and_gated(self):
         self.assertEqual(sorted(PROOFS), sorted(FIELDS), "a HarnessCapabilities field without its row in PROOFS")
@@ -805,49 +1284,16 @@ class CapabilityProofTest(unittest.TestCase):
         self.assertTrue(all(why.strip() for why in NO_GATE.values()))
 
     def test_a_declared_capability_names_the_tests_that_prove_it(self):
-        """Declared on this machine (truthy), a field has its proof for that Harness, or its gap; a proof for one no
-        longer declared fails too. Every proof names a test that is there."""
-        for field in FIELDS:
-            for name in CORE:
-                with self.subTest(field, harness=name):
-                    declared = bool(getattr(capabilities(name), field))
-                    proved = name in PROOFS[field]
-                    if declared:
-                        self.assertEqual(proved, held(PROOF + field, name), gap_words(PROOF + field, name))
-                    else:
-                        self.assertFalse(proved, f"{field} × {name}: not declared, its proof row goes")
-                    if proved:
-                        self.assertTrue(test_names(PROOFS[field][name]), PROOFS[field][name])
+        check_proofs(self, CORE)
         for dotted in GATED_ELSEWHERE.values():
             with self.subTest(dotted):
                 self.assertTrue(test_names(dotted), dotted)
 
     def test_an_undeclared_capability_is_not_offered_and_a_declared_one_is(self):
-        """Layer 1: each field's gate, asked with the real backend here and on a device, offers it exactly where the backend
-        declares it."""
-        for field, offered in GATES.items():
-            for name in CORE:
-                for place, ctx in places(name):
-                    with self.subTest(field, harness=name, place=place):
-                        backend = backend_of(name)
-                        declared = bool(getattr(backend_capabilities(backend, ctx), field))
-                        consistent = bool(offered(name, backend, ctx)) == declared
-                        self.assertEqual(consistent, held(PROOF + field, name) or place != "本机",
-                                         gap_words(PROOF + field, name))
+        check_gates(self, CORE)
 
     def test_a_real_turn_hands_its_backend_only_what_it_declared(self):
-        """Layer 2, the gates inside the worker: a turn's bridge rules go at the system level (RunRequest.instructions) only
-        to a backend that declares system_instructions, and the task card waits for the first model request
-        (_task_monitor's ``starting``) only of one that declares model_requests."""
-        from covey.app.turns import worker
-        for name in CORE:
-            with self.subTest(name), DRIVER[name].run(self, "complete") as run:
-                monitor = run.stack.enter_context(mock.patch.object(worker, "_task_monitor", wraps=worker._task_monitor))
-                run.process()
-                caps = capabilities(name, run.ctx)
-                request = run.backend_run.call_args.args[0]
-                self.assertEqual(bool(request.instructions), caps.system_instructions)
-                self.assertEqual(bool(monitor.call_args.kwargs["starting"]), caps.model_requests)
+        check_handed(self, CORE)
 
 
 if __name__ == "__main__":
