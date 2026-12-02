@@ -15,7 +15,7 @@ from unittest import mock
 
 from support import REPO
 from covey.app import live
-from covey.core import live_channel
+from covey.core import file_cache, live_channel
 from covey.core.jobs import upsert_job_record
 from covey.core.store import directory_store, listen, unlisten
 
@@ -168,6 +168,10 @@ class DiagnosticsTest(WiringCase):
             time.sleep(0.02)
         found = live.snapshot()
         self.assertEqual((found["runners"], found["counts"]["rec"]), (1, 1))
+        self.assertEqual(found["files"]["files"], 0)  # The copy of the page's files is on with the channel (core/file_cache.py).
+        live.stop_hub()
+        self.assertIsNone(file_cache.state())
+        self.start()
         self.assertEqual(set(found["follow"]), set(live_channel.FOLDERS))
         rows = live_rows(found, "bridge.log")
         self.assertEqual([mark for mark, _, _ in rows], [INFO])

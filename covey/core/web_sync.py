@@ -31,7 +31,7 @@ import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from covey.core import env as cenv
+from covey.core import env as cenv, file_cache
 from covey.core.state import read_object, write_json
 
 ENV = "COVEY_WEB"  # ``1``: on; anything else, unset too: off.
@@ -114,7 +114,11 @@ def page_url(path=None) -> str:
         return ""
     path = str(path or cenv.get(CONFIG_ENV, "") or "").strip()
     try:
-        url = str(read_object(Path(path)).get("page_url") or "").strip() if path else ""
+        # Each message the page shows, the 记忆 links and 手上的事 ask for it: with the 本机实时通道 on, the config is read once and
+        # looked at behind (core/file_cache.py), not opened each time (2026-12-02 T1135: 79% of the page's left stalls, one open
+        # hung 2670 s). Otherwise read here as before.
+        found = json.loads(file_cache.read_bytes(Path(path), always=True)) if path else {}
+        url = str((found if isinstance(found, dict) else {}).get("page_url") or "").strip()
     except (OSError, ValueError, TypeError):
         return ""
     return url if page_url_ok(url) else ""

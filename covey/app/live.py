@@ -11,8 +11,8 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import checkpoint as checkpoints
-from covey.core import live_channel, storage_watch, trace_store
+from covey.core import background, checkpoint as checkpoints
+from covey.core import file_cache, live_channel, storage_watch, trace_store
 from covey.core.jobs import job_file, job_key
 from covey.core.live_book import LiveBook
 from covey.core.statuses import ENDED
@@ -51,6 +51,7 @@ class Hub:
         self.receiver.bind()
         live_channel.serve_local(self.state, self.local, self.book.on_trace)
         checkpoints.use_live(self.book.checkpoint)
+        file_cache.enable(background.FILE_CACHE)  # What the page and the boards read of the disk, from memory (core/file_cache.py).
         self.thread = threading.Thread(target=self.run, name="live-channel", daemon=True)
         self.thread.start()
         self.loader = threading.Thread(target=self.book.fill, args=(self.stopped,), name="live-trace-load", daemon=True)
@@ -139,7 +140,7 @@ class Hub:
         return {"socket": str(self.receiver.path), "counts": dict(self.counts), "refused": dict(self.receiver.refused),
                 "runners": len(self.runners), "dropped": sum(self.dropped.values()),
                 "last_age": None if self.last_at is None else round(time.monotonic() - self.last_at, 1),
-                "gaps": self.book.gaps,
+                "gaps": self.book.gaps, "files": file_cache.state(),
                 "stale": sum(state["stale"] for state in follow.values()),
                 "follow": {folder: {"busy": round(state["busy"], 1),
                                     "since": None if state["since"] is None else round(state["since"], 1)}
@@ -162,6 +163,7 @@ class Hub:
                 event.set()  # The watches look at the stop now.
         live_channel.reset()
         checkpoints.use_live(None)
+        file_cache.disable()
         self.receiver.wake()
         self.book.wake.set()
         for thread in (self.thread, self.loader):

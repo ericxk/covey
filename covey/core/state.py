@@ -12,7 +12,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from covey.core import live_channel, storage_watch
+from covey.core import file_cache, live_channel, storage_watch
 
 PRIVATE_DIR_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
@@ -79,6 +79,7 @@ def atomic_write_bytes(path: Path, data: bytes, *, prefix: str | None = None, su
         except OSError:
             pass
         raise
+    file_cache.wrote(path, data)  # The Bridge's copy of the files its page reads (core/file_cache.py), when it keeps one.
     if notify:
         from covey.core.store import invalidate_directory, note_change
         invalidate_directory(folder, path.name)
@@ -140,6 +141,8 @@ def read_json(path: Path, default=_RAISE):
     file when ``default`` is given, which is returned instead. The read is watched (core/storage_watch.py): a topic.json
     or a config read that hangs on the network disk is logged with its stack."""
     try:
+        if file_cache.active() is not None:  # The web page's and the boards' threads with the 本机实时通道 on: from memory.
+            return json.loads(file_cache.read_bytes(path))
         with storage_watch.watched("读文件 " + storage_watch.named(path)):
             text = path.read_text()
         return json.loads(text)
@@ -193,7 +196,8 @@ def read_for_write(path, *, expect=dict):
     is one that cannot be read or parsed, or holds anything but an ``expect``. Read under the lock the write holds."""
     path = Path(path)
     try:
-        value = read_json(path)
+        with file_cache.bypass():  # What a write changes is read from the disk, never the page's copy (core/file_cache.py).
+            value = read_json(path)
     except FileNotFoundError:
         return expect()
     except (OSError, ValueError) as exc:
