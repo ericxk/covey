@@ -1207,7 +1207,8 @@ def status_cards_samples():
 
 
 # As app/launch_models.py available_models names them: each with its provider (core/providers.py).
-CLAUDE_OWN = {"provider": "anthropic", "provider_title": "Claude 自带"}
+# The Bridge compacts the butler's session on Claude Code: every menu it draws marks its entries (app/launch_models.py).
+CLAUDE_OWN = {"provider": "anthropic", "provider_title": "Claude 自带", "compaction": True}
 BUTLER_CHOICES = {"claude:claude-opus-5-5": {"harness": "claude", "model": "claude-opus-5-5", "title": "Claude Code",
                                           "display_name": "Opus 5.5", "levels": ["low", "high", "xhigh", "max"],
                                           **CLAUDE_OWN},

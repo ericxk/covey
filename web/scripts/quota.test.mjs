@@ -214,6 +214,9 @@ test('折起来的来源：各列取平均，k/n 个能用，有冷却或低额�
   assert.equal(Q.groupNote(s, true), '7/8 个可用'); // 网关展开了也写几个可用
   assert.equal(Q.groupNote(source({ kind: 'command', accounts }), true), '5 个号');
   assert.equal(Q.groupNote(source({ kind: 'agy', accounts: [acct('a', []), acct('b', [])] }), true), '2 个号 · 用完自动切换');
+  // v62：账号池按 Covey 说的 rotates 认，不看 kind；旧 Covey 不推 rotates 时才按 kind 为 agy 认
+  assert.equal(Q.groupNote(source({ kind: 'command', rotates: true, accounts: [acct('a', [])] }), true), '1 个号 · 用完自动切换');
+  assert.equal(Q.groupNote(source({ kind: 'agy', rotates: false, accounts: [acct('a', []), acct('b', [])] }), true), '2 个号');
   assert.equal(Q.isOpen(source({ expand: true }), undefined), true);
   assert.equal(Q.isOpen(source({ expand: true }), false), false); // 点过的听点的
   assert.equal(Q.isOpen(source(), undefined), false);
@@ -393,6 +396,8 @@ test('几张表：5 小时、周的来源照旧一张；只有日窗口的来源
   assert.deepEqual(Q.colsOf(models), ['day']);
   assert.deepEqual(Q.colsOf(empty), ['5h', '7d']);
   assert.deepEqual(Q.colsOf(agy), ['5h', '7d']);
+  assert.deepEqual(Q.colsOf({ ...models, rotates: true }), ['5h', '7d']); // v62：Harness 的账号池照旧两列
+  assert.deepEqual(Q.colsOf({ ...agy, rotates: false }), ['day']);
   const tables = Q.tablesOf([models, gw, empty, agy]);
   assert.deepEqual(tables.map((t) => [t.cols, t.sources.map((x) => x.id)]), [[['5h', '7d'], ['gw', 'vps', 'agy']], [['day'], ['models']]]);
   assert.deepEqual(Q.tablesOf([gw]).map((t) => t.cols), [['5h', '7d']]); // 没有日窗口的来源：和原来一样一张表
@@ -409,4 +414,21 @@ test('各管各的来源（pooled 为 false）：不算平均、组名旁写“N
   assert.match(read('Quota.tsx'), /foldable && sumsOf\(s\) && /u);
   const kept = S.quotaOf({ sources: [{ id: 'm', kind: 'command', pooled: false }, { id: 'g', kind: 'gateway' }, { id: 'x', kind: 'url', pooled: 'no' }] });
   assert.deepEqual(kept.sources.map((x) => x.pooled), [false, true, true]);
+});
+
+test('v62 Harness 自己的账号池（rotates）：额度页按它，不按 kind 认；旧 Covey 没有这个键时按 kind 为 agy 认', () => {
+  assert.equal(Q.rotatesOf(source({ kind: 'agy' })), true); // 旧 Covey
+  assert.equal(Q.rotatesOf(source({ kind: 'agy', rotates: false })), false);
+  assert.equal(Q.rotatesOf(source({ kind: 'command', rotates: true })), true);
+  assert.equal(Q.rotatesOf(source({ kind: 'gateway' })), false);
+  // 服务端照收：Covey 推了就带上，没推不带（不替旧 Covey 编一个 false）
+  const shaped = (over) => S.quotaOf({ at: NOW, read_at: NOW, relogin: [], sources: [{ id: 'agy', kind: 'agy', title: 'Antigravity', accounts: [], ...over }] }).sources[0];
+  assert.equal(shaped({ rotates: true }).rotates, true);
+  assert.equal('rotates' in shaped({}), false);
+  // 面板里不再按名字判断：一直展开、不能折起、用完不标红点都看 rotatesOf
+  const panel = read('Quota.tsx');
+  const lib = read('quota.ts');
+  assert.doesNotMatch(panel, /kind [!=]== 'agy'/u);
+  assert.equal((lib.match(/kind === 'agy'/gu) ?? []).length, 1); // 只剩 rotatesOf 里给旧 Covey 的兜底
+  assert.match(panel, /rotatesOf\(s\)/u);
 });

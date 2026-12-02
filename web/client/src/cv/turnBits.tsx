@@ -35,7 +35,7 @@ export const StartedChips: React.FC<{ items: StartedTopic[] }> = ({ items }) => 
         return (
           <Link key={s.key} to={`/topics/${encodeURIComponent(s.key)}`} className={`chip${cls}`}>
             → <b>T{s.number}</b> {s.title}
-            {s.harness ? ` · ${harnessName(s.harness)}` : ''}
+            {s.harness ? ` · ${harnessName(s.harness, t?.harness_title)}` : ''}
           </Link>
         );
       })}

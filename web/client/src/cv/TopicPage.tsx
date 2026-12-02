@@ -9,7 +9,7 @@ import { ConfigBar } from './ConfigBar';
 import { Conversation } from './Conversation';
 import { Head } from './Shell';
 import { Pill } from './ui';
-import { engineText, harnessName, isRunning, isWaiting, toneOf, toneWord, type ToneKey } from './lib';
+import { engineText, harnessTitle, isRunning, isWaiting, toneOf, toneWord, type ToneKey } from './lib';
 import { MobileProgress, ProgressRail, TopicOverview } from './TopicOverview';
 import { PaneHandle } from './PaneHandle';
 import { repoLabel } from './launchRepos';
@@ -110,7 +110,7 @@ const TopicPage: React.FC = () => {
   const running: boolean = (!!t && isRunning(t)) || turns.some((x: TurnView) => x.status === 'running');
   const failed: boolean = !running && last?.status === 'failed';
   const workspace: string = data?.topic.workspace ?? '';
-  const hn: string = harnessName(t?.harness ?? '') || '它';
+  const hn: string = harnessTitle(t) || '它';
   const placeholder: string = running
     ? desktop ? `补充说明，${hn}${/[A-Za-z0-9]$/u.test(hn) ? ' ' : ''}将在本轮看到` : '补充说明…'
     : desktop ? `发消息给 ${hn}，开启新一轮` : '发消息…';

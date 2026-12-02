@@ -35,10 +35,11 @@ from covey.core import env as cenv, file_cache
 from covey.core.state import read_object, write_json
 
 ENV = "COVEY_WEB"  # ``1``: on; anything else, unset too: off.
-# The data contract this Covey speaks (docs/web.md 数据约定 v61): pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
+# The data contract this Covey speaks (docs/web.md 数据约定 v62: a topic's ``actions`` and ``harness_title``, a quota source's
+# ``rotates``, a launch model's ``compaction``): pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 61
+CONTRACT_VERSION = 62
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's

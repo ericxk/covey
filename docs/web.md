@@ -224,6 +224,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **Covey 定时回看**（v34，v35 加字段，`app/web/web_collect.py` 的 `later_and_drafts`）：开了[到点回来看](usage.md#到点回来看)（`COVEY_REVISIT` 没关）、话题有一条预约时，普通话题带 `revisit`：`{at, what, set_at, running}`，`at` 是约定的时刻（秒），`what` 是到点要看什么（一行，最多 200 字），`set_at`（v35）是这条预约约下的时刻（秒，带小数，「取消」带着它，防止误删换过的新预约），`running`（v35）为 true 表示 Covey 已经排出回看那一轮、正在回看（这时取消不了），还没到点或已到点没排出去的是 false。只有普通话题有：话题归进了专项、成了专项负责人或管家的话题，旧的预约不再推（Covey 在话题归进专项时删掉它，存量的由 `revisits` 线程下一次看到时删）。取消了、回看那一轮结束了、开关关着时没有这个字段。
 - **等你确认的代发草稿**（v34，同上）：部署有代答发送器、没关 `COVEY_OWNER_SEND` 时，普通话题带 `owner_send`：等你在飞书草稿卡上确认的草稿（`core/owner_send.py` 的 drafted，和发不出去、要在卡上再点一次的 unsent），最新的在前，最多 5 条，每条 `{id, to, state, preview, created_at}`：`to` 是发给谁（最多 60 字），`state` 是 `waiting`（等你确认）或 `failed`（没发出去），`preview` 是正文开头（一行，最多 120 字）。没有这样的草稿就没有这个字段。网页只读，「去飞书确认」打开飞书（`settings.feishu`）；**网页没有发送代发的操作**，确认和发出只在飞书原卡上。
 - **当前配置**（v21）：普通话题带 `config`：`{model, effort, work_mode, workspace, run_mode}`，`model` 和 `settings.launch.models` 的 `key` 是同一套（绑的是预算预设的，换算成那个模型加预设的预算），`run_mode` 是 `direct` 或 `worktree`，`device` 是话题所在的设备（别名，本机是空串；旧 Covey 没有这个键，这时网页不写设备）（`app/web/web_switch.py` 的 `topic_config`，只读 topic.json）。网页的换配置面板从它开始选；`model` 不在目录里时要重选模型。专项负责人（`kind: lead`）也带（v36）：面板只列 `bridge_tools` 为 true 的模型，不画工作区和运行方式（照原样发回），换法同专项卡的「换配置」（[专项 · 负责人用哪个 Harness](projects.md#负责人用哪个-harness)）。管家不带。
+- **Harness 的名字和能做什么**（v62，[数据约定 v62](#数据约定-v62harness-能力契约)）：话题条目（管家、负责人也是）带 `harness_title`（Harness 声明的名字，卡片上写的同一个）和 `actions`（它的 Harness 在它下一轮的配置下能做什么，门控表 `core/gates.py` 的键）；网页按它们写名字、决定交互，不按 Harness 的名字猜。
 - **从没开工的话题**：任务都没跑过、最后一个没开工就取消了（启动卡被停掉收起），推成“已停止”（`tone: cancelled`），不算空闲。
 - **等你点开始的话题**：最新的任务在等你在启动卡上点开始（启动卡还能用）时，话题是“等你”（`tone: waiting`，开了看板时 `board` 也是 waiting），`harness`、`model`、`model_name`、`workspace` 是启动卡上现在选的（点开始就用它们），不是话题等开始时先占着的绑定（回复告警卡这类消息开的话题先绑默认的 Harness 和工作区）；不带 `config`，配置由启动卡定，点了开始才能在网页上换。
 
@@ -336,7 +337,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - `ops`（v34）：这个 Covey 收的网页操作（`core/web_sync.py` 的 `KINDS`，就是下面操作表里的那些）。网页只在列着某个操作时才画它的按钮（专项的「收尾」「停止」、记忆的「不对」、定时回看的「取消」）；旧 Covey 不推 `ops`，这些按钮就不画，不会点了才回“不认识的操作”。
   - `home`（v52，不是设置卡的页签）：主目录块，只有元数据，AGENTS.md 全文在 `home_files` 条目。见[数据约定 v52](#数据约定-v52主目录块与主目录的文件)。
 - **`launch`**（v17）：`settings` 条目另带的启动卡选项，用启动卡同一套函数读（`app/web/web_launch.py` 的 `catalog`）。
-  - `models[]` 按启动卡的菜单顺序（和启动卡一样不列 Claude Code 的“Default (recommended)”，`core/menu_choice.py` 的 `offered_models`），每个带 `key`、`harness`、`harness_title`、`provider`、`provider_title`、`label`、`budgets[]`（各档按名字，和设置卡一样没有“推荐”“模型原生默认”，`app/web/web_launch.py` 用 `plain_budgets`；`default_budget`、`start_budget`、`preselect.effort` 是其中说得出名字的一档，开始任务和换配置的检查仍认启动卡的整张表，是它的超集）、`default_budget`、`start_budget`（选到这个模型时卡上预选哪一档）、`bridge_tools`（v36：能不能当专项负责人，即它的 Harness 能接 Bridge 工具）、`work_modes` 和 `work_mode_texts`。
+  - `models[]` 按启动卡的菜单顺序（和启动卡一样不列 Claude Code 的“Default (recommended)”，`core/menu_choice.py` 的 `offered_models`），每个带 `key`、`harness`、`harness_title`、`provider`、`provider_title`、`label`、`budgets[]`（各档按名字，和设置卡一样没有“推荐”“模型原生默认”，`app/web/web_launch.py` 用 `plain_budgets`；`default_budget`、`start_budget`、`preselect.effort` 是其中说得出名字的一档，开始任务和换配置的检查仍认启动卡的整张表，是它的超集）、`default_budget`、`start_budget`（选到这个模型时卡上预选哪一档）、`bridge_tools`（v36：能不能当专项负责人，即它的 Harness 能接 Bridge 工具）、`compaction`（v62：Covey 会压缩这个模型上管家的会话，设置卡的压缩阈值只对它有意义）、`work_modes` 和 `work_mode_texts`。
   - `workspaces[]`（最近用过的在前，设备上的带 `device` 和那台设备声明的 `harnesses`）、`run_modes[]`、`preselect`（现在开一张启动卡会预选的）。
   - 网页照卡的两条规则联动：换 Harness 或供应商时，当前模型在新范围里就不动，否则取这个顺序里的第一个；换模型时取它的 `start_budget`。
 - **key `tidy`**（v16，开了整理专项时）：网页的“整理专项 · 要你定 N 条”面板读它。
@@ -513,6 +514,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **颜色和字**：剩余不到 20% 红色；用完写“用完”，后面写恢复时刻（“11月27日 03:30 恢复”）；标题行右边的读数时刻、侧栏那一行的恢复时刻也这样写；读不到写“—”、不画条；读数时刻比 `stale_after` 早的数字灰色（悬停看读数时刻），比 `ttl` 的两倍还旧的来源整份写“—”。窗口已重置、还没有新读数写“—”，时刻那里写“已重置”（悬停说几点重置、重置前剩多少）；剩 100% 又没有重置时刻的窗口（还没开始计时）时刻那里写“未开始计时”。号现在用不了（一个窗口用完、冷却中）时，另一列只是窗口本身的读数：灰色、不标红，悬停说这个号为什么用不了。每格悬停列出这一种的每个窗口（周、Fable 周）剩多少、几点重置、停派线。
 - **来源读不到时**：组名下一行红字说清楚，不让表里一片“—”却不知道为什么：读数比 `ttl` 的两倍还旧写“读数停在 11月29日 00:35（25 分钟前） · 原因”，只是上次没读到写“上次读取没成功 · 原因，数字是几点的”。原因是条目里来源的 `why`（Covey 记下的没读到的说法，如“HTTP 404”“连不上：URLError”，最多 60 字，读到了是空串）。
 - **各管各的来源**（快照写了 `pooled: false`，每个号一份自己的额度，不能互相顶替）：默认展开、组名旁写“N 项”，不写平均，用完的号红字写恢复时刻（“12月2日 00:00 恢复”，悬停写“今日额度用完”）。
+- **Harness 自己的账号池**（v62 `rotates: true`，`app/account_pools.py`，现在是 Antigravity 的 Google 账号）：一个号用完 Harness 自己换下一个。`title` 是这个 Harness 声明的名字，`id`、`kind` 照旧是 `agy`（v42）；页面一直展开、不能折起，组名旁写“N 个号 · 用完自动切换”，用完的号不标红点（要重新登录的照标），画 5 小时和周两列。别的来源没有这个键；旧 Covey 不给时网页按 `kind` 为 `agy` 认。
 - **来源那一行的平均**（网关、外接来源折起来时；网关展开也有）：每列是“这一池现在还能用多少”——能用的号按这一列的剩余，用不了的号（用完、冷却、暂停、要重新登录、到期）按 0，读不到的号（含已重置还没有新读数的）不算，加起来除以算进去的号数；时刻那里写“N 个号平均”，悬停写算式（“（100+44+80+0+73+25）÷ 6 ≈ 54%”）、谁按 0 算、谁没算。两列同一个口径：周额度用完的号不能在 5 小时那列当 100% 算。组名旁“k/n 个能用”悬停列出用不了的号和原因。来源整份太旧时平均也写“—”。表头“5 小时剩余”“周剩余”悬停说这些口径。
 - **侧栏**：只在某个来源 `low`（见底）或有号要重新登录时，侧栏搜索框下多一行，点了到这一页；否则不出现。侧栏收起成窄条时，同样的条件下同一位置是一个带红点的小图标（悬停是那一行的字，点了也到这一页），不占底部「设置」和深浅色图标的位置。设置里的「账号与额度」标签只在 `ops` 有 `quota_refresh`、条目里有来源时出现。
 - **刷新**：Bridge 收到后先看 `<状态目录>/quota/refresh.json`：5 分钟内刚开始过一次就回“刚查过（HH:MM）…”，什么都不重读（回执之前仍重新推一次条目）；否则记下开始时刻，在 `quota-refresh` 线程里两边同时读：一边 `quota_sources.refresh(force=True)`（各来源同时读），一边 `probe_accounts(which="all")`（各个号的 `/usage` 同时查）再写 agy 的快照；回执立刻回“开始重新读取…”。哪一边读完就由这个线程自己把条目推给网页（`push_quota`，不等推送线程下一步），最多等 90 秒（`REFRESH_LIMIT`）就在 `refresh.json` 记结束时刻、条目的 `refresh.busy` 变回 false，还没读完的那边接着读，读到的由推送线程照常推。读的时候页面按钮锁着。同一个 Covey 只有一份冷却。agy 的 `/usage` 是唯一会去问备用号的，所以只在主人点的时候问。
@@ -669,6 +671,18 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **操作**：每个操作都在话题自己的群里做，和主人在群里点卡片、发消息一样（`app/web/web_ops.py` 的 `chat_for`）。说话：在跑就作为补充，不在跑就开下一轮，交给模型的话照群消息的样子以“发送者：主人”开头；这一轮的任务卡在群里，标题下面多一行灰字“主人在网页工作台说”（`cards/streaming.py` 的 `SAID_ON_WEB`，私聊的卡不变），原话在卡上的“本轮请求”里。答题、不处理照问题卡的提交路径，群里的问题卡跟着变。停止：开着的问题卡收起时写“主人在网页上停了这个话题”（问题记录的 `cancel_reason` 是 `web_stop_group`，推给网页时仍是 `web_stop`）。不管了：群没有自己的看板记录（私聊的那份会被写坏），记在群的 `spaces` 记录的 `dismissed` 里，读群的看板时照它跳过。`seen` 记在话题上；`topic_pin` 记在它的群下面（`topic-pins.json` 的 `chats` 里那个群，每个群最多 10 个），网页的置顶区照旧按 `pinned_at` 排。
 - **群名和人名**：主人第一次在群里 @、成员 @ 开放群时，Covey 查群信息本来就拿到群名，记进 `spaces/<sha256(chat_id)>.json`（`core/spaces.py` 的 `note_group`：`title`、`title_at`、`names`，不参与任何判断）；之前就开放的群，全量开始时由一条短线程（`web-groups`）补查：群名没有或满一天的查一次群信息，有发起人名字不知道的查一次群成员（要 `im:chat.members:read`，最多一天一次），失败的一小时后再试。飞书调用都在这条线程里，不在推送的线程里。
 
+### 数据约定 v62：Harness 能力契约
+
+网页不再按 Harness 的名字或正则猜它能做什么、叫什么：Covey 按门控表（`core/gates.py`，飞书卡片、设置卡「能做什么」、开跑前的检查都读它）把结果推给网页。代码在 `app/web/web_switch.py` 的 `harness_fields`、`app/web/web_collect.py` 的 `harness_of`、`app/web/web_quota.py`、`app/web/web_launch.py`；网页在 `web/client/src/cv/lib.ts`（`harnessTitle`、`harnessCan`、`steerQueues`）和 `quota.ts` 的 `rotatesOf`。
+
+- **话题条目**（管家、负责人、普通话题）：
+  - `harness_title`：它跑的 Harness 声明的名字（`spec.title`，卡片上写的同一个）；这台机器没启用的 Harness 用名单里的名字。网页的“回答的人”、输入框占位、“Harness · 模型”都用它。
+  - `actions`：它的 Harness 在它下一轮的配置下能做什么，`gates.actions(能力位, 上下文)` 的结果，键和顺序同 `FEATURES`（`steer`、`questions`、`rewind`、`compact`、`fork`、`consult`、`butler`、`lead`、`read_only`、`handoff`、`subagents`、`ask_once`、`images`、`stop_commands`、`policy`、`quota`、`retry_rate_limited`、`retry_server_fault`、`retry_incomplete`；网页的 `HARNESS_ACTIONS`，`tests/test_overhaul_contract.py` 对照两边）。上下文带话题自己的模型（ACP 的能力位按这个模型所属 agent 上一轮协商的读，没有模型时用默认 agent）和所在设备（设备上的一轮没有 `DEVICE_OFF` 那几项）；等你点开始的话题按启动卡上现在选的算。这台机器没启用它的 Harness 时是空数组。网页服务端只留认得的键，精简快照里归档的话题不带（它们不会在做）。
+  - 网页现在读 `steer`：话题在做、`actions` 里没有它时，说的话 Covey 排到下一轮（`app/submission.py`），输入框的占位写“会排到下一轮：<Harness> 在做时收不了补充”，下面那行提示写“现在发的话会排到下一轮，<Harness> 做完这一轮才看到”，不让人以为这一轮会看到。管家不按它（管家在做时说的话另开一路或由它判断）。
+- **账号与额度**：Harness 自己的账号池多 `rotates: true`，`title` 取那个 Harness 声明的名字（见[账号与额度](#账号与额度)）。
+- **开新话题的菜单**：`launch.models[]` 多 `compaction`。
+- **兼容**：都是可选字段。旧 Covey 不推时网页照旧：名字按 `harness` 认 Claude Code、Codex、Antigravity（`lib.ts` 的 `harnessName`），额度按 `kind` 为 `agy` 认账号池，补充不提示；这两处兜底带 `compat` 注释，在用的 Covey 都报到 v62 以后再预告一个版本删。旧网页不认新字段，照旧。
+
 ### 协作与三层记忆（契约，开发中）
 
 本节已实现（数据约定 v31），开关 `COVEY_COLLAB`（规则见[多参与者协作](architecture.md#多参与者协作开发中默认关)）。旧网页不认的字段和条目忽略；没带这些字段的操作和 v30 一样。**开关没开时**：不读 `collab/`，不推 `collab` 条目，一轮不带 `collab`，已推过的 `collab` 条目在下一次全量对时删掉；`say` 带了新字段也照单目标处理，要多选或引用协作的回 failed“协作没有打开（COVEY_COLLAB）”，`stop` 带了 `collab` 回 failed，**绝不**退成普通停止（那会停掉汇总方在跑的任务）。
@@ -774,5 +788,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v59 | 置顶：话题条目多 `pinned_at`（[置顶](#话题条目)），发件多 `topic_pin`；网页按设置的 `ops` 里有没有 `topic_pin` 决定画不画置顶按钮，可选 |
 | v60 | 改名：话题条目多 `title_custom`（[改名](#话题条目)），发件多 `topic_rename`；网页按设置的 `ops` 里有没有 `topic_rename` 决定能不能改名，可选 |
 | v61 | 群里的话题：话题条目多 `chat`、`started_by`、`ops`，一轮的 `by` 多 `member` 和 `by_name`，`asks` 多 `groups`（[数据约定 v61](#数据约定-v61群里的话题)）；Covey 只推给说自己是 v61 的网页，网页按话题的 `ops` 画按钮，可选 |
+| v62 | Harness 能力契约（[数据约定 v62](#数据约定-v62harness-能力契约)）：话题条目多 `harness_title`、`actions`，额度来源多 `rotates`，`launch.models` 多 `compaction`；网页按 `actions` 决定交互（在做时没有 `steer` 明说会排到下一轮），不按 Harness 的名字猜，可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

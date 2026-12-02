@@ -108,6 +108,9 @@ def catalog(env, ctx, chat) -> dict:
                        "start_budget": start,
                        # v36: a project's lead can run on it (its Harness takes the Bridge's tools, app/project/lead_harness.py).
                        "bridge_tools": bool(entry.get("bridge_tools")),
+                       # v62: the Bridge compacts a butler's session on it (app/launch_models.py ``compaction``), as the 设置 card
+                       # reads it for its 压缩阈值 row (cards/butler_panel.py compacts).
+                       "compaction": bool(entry.get("compaction")),
                        "work_modes": list(entry.get("work_modes") or ()),
                        # The card's words for each mode (core/defaults.py WORK_MODES: name（what it does）).
                        "work_mode_texts": {mode: "{}（{}）".format(*WORK_MODES[mode]) if mode in WORK_MODES else mode

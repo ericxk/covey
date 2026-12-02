@@ -1023,6 +1023,7 @@ class Collector:
             "workspace": choice["workspace"], "harness": choice["harness"],
             "model": choice["model"], "model_name": choice["model_name"], "updated_at": updated, "unseen": topic in self.unseen and not butler and not project,
             "kind": "butler" if butler else "lead" if project else "topic", "round": len(ran)}
+        body.update(self.harness_of(choice["harness"], choice["model"], data))  # v62: harness_title and actions.
         if ran:
             body["started_at"] = board_read.started_at(ran[0])
         body.update(web_turns.topic_fields(data))  # v43: the repositories it uses and whether it started in the home.
@@ -1078,6 +1079,14 @@ class Collector:
             if made:
                 out.append(web_sync.item("question", row.get("token"), made))
         return out
+
+    def harness_of(self, harness, model, data) -> dict:
+        """A topic item's ``harness_title`` and ``actions`` (data contract v62, app/web/web_switch.py harness_fields) for the Harness and
+        model it runs its next turn with; {} when they cannot be told (the page then guesses as before v62)."""
+        try:
+            return web_switch.harness_fields(self.env.topics.apps, harness, model, (data or {}).get("workdir"))
+        except Exception:  # noqa: BLE001 - a push never fails for it
+            return {}
 
     def group_fields(self, state, chat, topic) -> dict:
         """A group's topic's fields (data contract v61): ``chat`` (the group's view, ``scope``, without its names) and ``started_by``

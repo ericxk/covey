@@ -87,7 +87,7 @@ PAGE_OF = dict.fromkeys(KINDS, CONFIG)
 
 TITLE = '管家'  # A card of its own; on the 设置 card each page's title and icon (cards/settings_hub.py TITLES, ICONS).
 ICON = 'robot_outlined'
-CLAUDE = 'claude'  # The butler's Harness when its settings name none and Claude Code is enabled (core/butler.py HARNESS).
+CLAUDE = 'claude'  # Claude Code: the 子 Agent row is its alone (its subagents' model, app/butler/butler_panel.py claude_used).
 COMPACT_CHOICES = (0, 100_000, 200_000, 300_000)
 SUBAGENT_LABELS = {'light': '轻量（Sonnet，搜索用 Haiku）', 'same': '跟主模型'}  # core/butler_settings.py SUBAGENTS.
 FOLLOW = {'last': '跟上次一样', 'bridge': '系统默认'}  # app/butler/butler_topics.py LAST, BRIDGE.
@@ -158,17 +158,22 @@ def butler_setting_list(settings, choices, limit, workspaces=()):
 
 
 def compacts(choices, harness):
-    """Whether the Bridge compacts the butler's session on ``harness`` (app/launch_models.py ``compaction``); a menu
-    without the field (an older cache) says yes for Claude Code, as it always did."""
+    """Whether the Bridge compacts the butler's session on ``harness``: one of its menu entries says so
+    (app/launch_models.py ``compaction``, set on every entry of a Harness whose capabilities have it). An entry without
+    the field, or a Harness the menu does not list, does not: no Harness is taken to compact by its name."""
     entries = [entry for key, entry in choices.items() if (entry.get('harness') or key.partition(':')[0]) == harness]
-    return any(entry.get('compaction') for entry in entries) or harness == CLAUDE and not any(
-        'compaction' in entry for entry in entries)
+    return any(entry.get('compaction') for entry in entries)
 
 
-def harness_line(settings, choices):
+def harness_title(choices, harness, titles=None):
+    """The title of ``harness``: its menu entries' (core/menu_choice.py tiers), else ``titles``' (name -> the title its
+    spec declares, the Bridge's enabled Harnesses: app/butler/butler_panel.py), else its name."""
+    return tiers(choices, harness)[0].get(harness) or (titles or {}).get(harness) or harness
+
+
+def harness_line(settings, choices, titles=None):
     """The butler's Harness, a line of the settings list that opens nothing, on a card of its own (gen 286)."""
-    harness = settings.butler_harness
-    title = tiers(choices, harness)[0].get(harness) or ('Claude Code' if harness == CLAUDE else harness)
+    title = harness_title(choices, settings.butler_harness, titles)
     return {**md(f"{grey('Harness')}　{title}"), 'margin': '7px 0px 13px 0px'}
 
 
@@ -360,7 +365,7 @@ def config_page(settings, choices, workspaces, limit, follows, models, fallback,
 
 
 def butler_panel_card(token, view, settings, choices, workspaces, top=(), follows=None, page=None,
-                           fallback=None, butler_on=True, lead_on=False, assist=None, subagents=True):
+                           fallback=None, butler_on=True, lead_on=False, assist=None, subagents=True, titles=None):
     """The whole card for ``view`` (revision, notice) over ``settings`` (core/butler_settings.py Settings),
     ``choices`` (app/launch_models.py available_models) and ``workspaces``, the saved workspace names: ``page``
     (cards/settings_hub.py BUTLER_PAGES, a retired one as 配置) on the 设置 card, a card of its own (None, gen 286) as it
@@ -368,7 +373,8 @@ def butler_panel_card(token, view, settings, choices, workspaces, top=(), follow
     ``fallback`` as topic_settings. ``butler_on``: whether the deployment has the butler (COVEY_BUTLER not 0): without it
     配置 has no 管家 section unless ``lead_on``: whether projects are on (COVEY_PROJECTS=1), whose leads run on it too;
     ``assist``: 辅助模型's row (app/assist.py: options, current, words), None without it. ``subagents``: whether 配置 has the
-    子 Agent row (only while a default role runs on Claude Code).
+    子 Agent row (only while a default role runs on Claude Code). ``titles``: name -> title of the Bridge's Harnesses, for a
+    Harness the menu does not list (``harness_title``).
     ``view['open']`` the section of 配置 that shows its rows (SECTIONS), ``view['more']`` its 更多 open. 整理专项 is not
     here: the 看板's alone (cards/board.py)."""
     page = successor(page) if page else None
@@ -385,7 +391,7 @@ def butler_panel_card(token, view, settings, choices, workspaces, top=(), follow
         elements = list(top) + ([ui.receipt(view['notice'])] if view.get('notice') else [])
         if page is None:  # A card of its own (gen 286): as it was, but for its retired mode (MODE_KINDS).
             # As it was: the Harness a line that opens nothing, no 工作区 row (the 设置 card's 管家 tab has both).
-            elements += [section('管家用的模型'), settings_block([harness_line(settings, choices)] + [
+            elements += [section('管家用的模型'), settings_block([harness_line(settings, choices, titles)] + [
                 setting_row(s, token=token, stamp=stamp) for s in butler_setting_list(settings, choices, limit)
                 if s.key not in ('harness', 'space')])]
             elements += [section('新话题默认'), settings_block(rows(topic_settings(settings.topic_defaults, choices, workspaces, limit,
@@ -408,7 +414,7 @@ def butler_panel_card(token, view, settings, choices, workspaces, top=(), follow
             break
     title = TITLE if page is None else TITLES[page]
     line = (config_subtitle(settings, choices, butler_on, lead_on) if page == CONFIG
-            else subtitle(settings, choices, page))
+            else subtitle(settings, choices, page, titles))
     return styled_panel(panel_header(ICON if page is None else ICONS[page], title, line),
                         elements, title + ' · 设置')
 
@@ -427,7 +433,7 @@ def config_subtitle(settings, choices, butler_on, lead_on=False):
     return ' · '.join(parts)
 
 
-def subtitle(settings, choices, page):
+def subtitle(settings, choices, page, titles=None):
     """The title bar's line: compaction and the new topics' Harness on a card of its own; the state of the retired page
     管家 (BUTLER) or 新话题 (any other), as the web page's 新话题 and 管家 still say it (app/web/web_settings.py)."""
     defaults = settings.topic_defaults
@@ -436,7 +442,7 @@ def subtitle(settings, choices, page):
         return ' · '.join([f'压缩 {compact_text(settings.compact_tokens)}', f'新话题 {harness}'])
     if page == BUTLER:
         harness = settings.butler_harness
-        title = tiers(choices, harness)[0].get(harness) or ('Claude Code' if harness == CLAUDE else harness)
+        title = harness_title(choices, harness, titles)
         model = models_of(choices, harness).get(settings.model, settings.model) if settings.model else '模型未选'
         return ' · '.join([title, model])
     harness = tiers(choices, defaults.harness)[0].get(defaults.harness, defaults.harness or FOLLOW['last'])

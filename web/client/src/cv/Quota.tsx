@@ -15,6 +15,7 @@ import {
   nameOf,
   readWords,
   reloginLine,
+  rotatesOf,
   rowNote,
   sourceAlert,
   sourceWarn,
@@ -72,7 +73,8 @@ const Cells: React.FC<{ s: QuotaSource; a: QuotaAccount; kind: QuotaCol; now: nu
 
 const AccountRow: React.FC<{ s: QuotaSource; a: QuotaAccount; cols: QuotaCol[]; now: number; sub?: boolean }> = ({ s, a, cols, now, sub }) => {
   const note: string = rowNote(a);
-  const red: boolean = a.state === 'login_required' || (s.kind !== 'agy' && accountWarn(s, a, now));
+  // Harness 的账号池（rotatesOf）里用完的号 Harness 自己换掉，不算有事；要重新登录的照标
+  const red: boolean = a.state === 'login_required' || (!rotatesOf(s) && accountWarn(s, a, now));
   const mark: string = red ? 'reddot' : accountActive(a) ? 'dot' : 'nodot';
   return (
     <div className={`mq-row${sub ? ' mq-sub' : ''}${note ? ' login' : ''}`}>
@@ -87,8 +89,10 @@ const AccountRow: React.FC<{ s: QuotaSource; a: QuotaAccount; cols: QuotaCol[]; 
 
 const SourceBlock: React.FC<{ s: QuotaSource; cols: QuotaCol[]; now: number }> = ({ s, cols, now }) => {
   const [picked, setPicked] = useState<boolean | undefined>(undefined);
-  const open: boolean = s.kind === 'agy' || isOpen(s, picked);
-  const foldable: boolean = s.kind !== 'agy';
+  // Harness 的账号池一直展开、不能折起（每个号在用哪一池要看得见）
+  const rotates: boolean = rotatesOf(s);
+  const open: boolean = rotates || isOpen(s, picked);
+  const foldable: boolean = !rotates;
   const note: string = groupNote(s, open);
   const alert: string = sourceAlert(s, now);
   const warn: boolean = sourceWarn(s, now);

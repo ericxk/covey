@@ -15,7 +15,7 @@ import type { LaunchBox } from './launch';
 import { Composer, type ComposerHandle } from './Composer';
 import { ConfigBar } from './ConfigBar';
 import { composerWords, useQuestionForm } from './Question';
-import { ctxLimitOk, harnessName, isRunning, isWaiting, toneOf } from './lib';
+import { ctxLimitOk, harnessTitle, isRunning, isWaiting, queuedWords, steerQueues, toneOf } from './lib';
 import { FailBox, stopWords } from './Timeline';
 import { opLine } from './opWords';
 import { AgentTurn, ChatRound, OwnerBubble } from './chatTurn';
@@ -175,7 +175,7 @@ export const Conversation: React.FC<{
   // 话题页回答的人：头像是话题自己的（T 号块，和侧栏、标题栏、大厅一样；负责人是专项头像，管家是管家头像，T756），
   // 名字是它跑的 Harness。原来按 Harness 画小图标，只认得 Codex，别的（agy、Pi……）都画成 Claude Code 的橙色星号
   const lastAgentSeq: number | null = [...groups].reverse().find((g: Group) => g.agent && g.agent.role !== 'event')?.agent?.seq ?? null;
-  const topicWho: string = harnessName(topic?.harness ?? '') || 'Covey';
+  const topicWho: string = harnessTitle(topic) || 'Covey';
   const topicFace: { kind: 'butler' | 'lead' | 'topic'; avatar?: string; number?: number | null } = topic?.kind === 'butler'
     ? { kind: 'butler' }
     : topic?.kind === 'lead'
@@ -243,6 +243,8 @@ export const Conversation: React.FC<{
     .filter((o: OutboxView) => (o.state === 'done' ? (ageMs(o.created_at) ?? 0) < 60000 : o.state === 'failed' ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
     .slice(0, 3);
   const waiting: boolean = !!asking || (!!topic && isWaiting(topic));
+  // v62：在做、它的 Harness 收不了补充（actions 里没有 steer）时，说的话排到下一轮：占位和下面那行提示都明说（不静默当补充）
+  const queued: { placeholder: string; hint: string } | null = !waiting && steerQueues(topic, running) ? queuedWords(topicWho, desktop) : null;
   // 有题在等、还没交时 answering 为真（上面算的）：底部输入框就是回答（和飞书一样，话题里的一句话就是这道题的回答；几道题时随回答一起发出）。
   // 占位字、提示和能不能交都跟着输入框里的字变：交给输入框自己按它的字算（wordsFor、canSubmitFor），这里不订阅草稿
   const answerFromComposer = (value: string): boolean => {
@@ -490,7 +492,8 @@ export const Conversation: React.FC<{
         maxSeq={maxSeq}
         onValue={onText}
         inputRef={input}
-        placeholder={waiting && !butler && topic?.kind !== 'lead' ? '写你的回答' : placeholder}
+        placeholder={waiting && !butler && topic?.kind !== 'lead' ? '写你的回答' : queued ? queued.placeholder : placeholder}
+        hint={queued?.hint}
         wordsFor={answering ? (t: string) => composerWords(form, t) : undefined}
         onSubmit={answering ? answerFromComposer : undefined}
         canSubmitFor={answering ? (t: string) => form.complete(t) : undefined}

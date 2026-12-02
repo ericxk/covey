@@ -124,6 +124,29 @@ def device_of(workdir) -> str:
     return str(workdir).strip().split(":", 1)[0] if workdir and device_shaped(workdir) else ""
 
 
+def harness_fields(apps, harness, model="", workdir=None) -> dict:
+    """Data contract v62: what the page reads of a topic's Harness, so it guesses nothing from the Harness's name:
+    ``harness_title`` (its spec's title, as the cards write it) and ``actions`` (core/gates.py ``actions``: the features a
+    turn of this topic can do there, in the table's order). Both for its next turn's context: the topic's model (an ACP
+    Harness lights what the agent of that model offered, backends/acp/bridge.py ``capabilities``; no model, the Harness's
+    default) and its device (a turn on a device has none of core/gates.py DEVICE_OFF). ``apps``: name -> app of the
+    Bridge's Harnesses. {} without a Harness; for one this Bridge has not enabled, its roster title and no action."""
+    import dataclasses
+
+    from covey.core import gates
+    from covey.core.harness import backend_capabilities
+    if not harness:
+        return {}
+    app = (apps or {}).get(harness)
+    if app is None:
+        from covey.app.harnesses import title_of
+        return {"harness_title": title_of(harness), "actions": []}
+    base = app.harness.context
+    ctx = dataclasses.replace(base, model=str(model or base.model or ""), device=device_of(workdir))
+    caps = backend_capabilities(app.backend, ctx)
+    return {"harness_title": str(app.harness.spec.title or harness), "actions": list(gates.actions(caps, ctx))}
+
+
 def topic_config(topic, choices=None, prefix=None):
     """The data contract v21 ``config`` of a topic's record (topic.json); None without a Harness. ``choices``: the menu (available_models),
     to find a budget preset's model; None or {}: the topic's own model and budget as they are. ``device`` (T879): the device it works

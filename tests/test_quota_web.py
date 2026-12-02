@@ -69,6 +69,8 @@ class ViewTest(Base):
         self.agy([main_row, row("副号", five=1.0, week=0.9)], third=[main_row, bare("副号")], recent=("主号",))
         source = self.source()
         self.assertEqual((source["kind"], source["title"], source["expand"], len(source["accounts"])), ("agy", "Antigravity", True, 2))
+        # v62: a Harness's own pool (app/account_pools.py): it goes on to the next account by itself; titled as the Harness's spec.
+        self.assertEqual((source["id"], source["rotates"], source["pooled"]), ("agy", True, True))
         main, spare = source["accounts"]
         # 主号 has a Claude/GPT reading though it ran no turn there this week: drawn too (T1071), one cell, two lines.
         self.assertEqual(([p["key"] for p in main["pools"]], main["login"], main.get("active")),
@@ -136,6 +138,7 @@ class ViewTest(Base):
         self.assertEqual(sources["vps"]["accounts"][0]["pools"][0]["windows"][0]["left"], None)  # Not read: never 0.
         self.assertEqual((sources["nothing"]["accounts"], sources["nothing"]["failing"]), ([], True))
         self.assertEqual([k for k in ("link",) if k in sources["vps"]], [])
+        self.assertEqual([i for i, s in sources.items() if "rotates" in s], [])  # Only a Harness's own pool rotates (v62).
 
     def test_a_source_whose_accounts_each_have_their_own_quota_opens_and_says_so(self):
         day = lambda used: {"kind": "day", "label": "今日", "used": used, "resets_at": NOW + 9 * 3600}  # noqa: E731

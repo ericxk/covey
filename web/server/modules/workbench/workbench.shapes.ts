@@ -7,11 +7,13 @@ import {
   CHECKLIST_STATES,
   FAILURE_ACTIONS,
   FAILURE_HOWS,
+  HARNESS_ACTIONS,
   type ActionStoredState,
   type BriefAction,
   type ChecklistItem,
   type ChecklistState,
   type FailureAction,
+  type HarnessAction,
   type OwnerSendDraft,
   type ProjectGap,
   type ProjectNote,
@@ -264,6 +266,14 @@ export function starterOf(v: unknown): TopicStarter | undefined {
 export function opsOf(v: unknown): string[] | undefined {
   if (!Array.isArray(v)) return undefined;
   return v.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0 && x.length <= 40).slice(0, 40);
+}
+
+/** v62 话题的 Harness 能做什么：只留 HARNESS_ACTIONS 里认得的键（新 Covey 多出来的新功能这一版不认，不画），去重、照原顺序；
+ * 不是数组就当没给（旧 Covey，网页照旧不提示） */
+export function harnessActionsOf(v: unknown): HarnessAction[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const known: ReadonlySet<string> = new Set<string>(HARNESS_ACTIONS);
+  return [...new Set(v.filter((x: unknown): x is HarnessAction => typeof x === 'string' && known.has(x)))];
 }
 
 /** 等你确认的代发草稿：只留认得的字段，链接只认 https；最多 5 条 */

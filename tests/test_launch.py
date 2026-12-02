@@ -1078,6 +1078,19 @@ class WebLaunchTests(LaunchCase):
         self.assertNotIn('run_mode', data['preselect'])
         self.assertTrue(data['models'])
 
+    def test_each_model_says_whether_the_bridge_compacts_a_butlers_session_on_it(self):
+        """v62: ``compaction`` as the menu has it (app/launch_models.py: the Harness's capabilities), what the 设置 card's 压缩阈值
+        reads (cards/butler_panel.py compacts)."""
+        from covey.app.launch_models import available_models
+        from covey.core.menu_choice import harness_of
+        choices = available_models(self.app.topics, self.web_ctx)
+        models = self.catalog()['models']
+        self.assertTrue(models)
+        for model in models:
+            self.assertIs(model['compaction'], bool(choices[model['key']].get('compaction')), model['key'])
+        compacting = {harness_of(key, entry) for key, entry in choices.items() if entry.get('compaction')}
+        self.assertEqual({m['harness'] for m in models if m['compaction']}, compacting)
+
     def test_the_catalog_has_no_devices_even_with_devices_on(self):
         """主人 D2Y4T: the page's 执行设备 choice is gone with the launch card's row."""
         self.with_devices()

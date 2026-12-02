@@ -261,7 +261,7 @@ class ContractTest(WebCase):
         return [line for line in self.logs if line.startswith("web contract:")]
 
     def test_the_contract_this_covey_speaks_and_how_an_answer_says_one(self):
-        self.assertEqual(web_sync.CONTRACT_VERSION, 61)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 62)
         self.assertEqual([web_sync.contract_of(answer) for answer in (
             {"contract": 58}, {"contract": 61}, {}, {"contract": "58"}, {"contract": 0}, {"contract": True}, None, [])],
             [58, 61, None, None, None, None, None, None])
@@ -272,13 +272,13 @@ class ContractTest(WebCase):
         self.web.contract = 58
         self.sync.inbox_once()
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v61)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v62)"])
         self.web.contract = 59
         self.sync.inbox_once()
         self.web.contract = None  # A page without it again (an older one behind the same address): the last one heard is kept.
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v61)",
-                                                 "web contract: page reports v59 (this Bridge v61)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v62)",
+                                                 "web contract: page reports v59 (this Bridge v62)"])
         self.assertEqual(self.sync.page_contract, 59)
 
 
@@ -1609,6 +1609,52 @@ def snapshot_of(now):
                       "n1": {"title": "进展说明", "detail": "先看了文件", "status": "note", "started": now}},
             "step_order": ["s1", "n1", "s2"], "started_at": now, "ended_at": None, "input_tokens": 1200, "output_tokens": 300,
             "cache_read_tokens": 900, "measured_output_tokens": 300, "generation_seconds": 10, "context_tokens": 5000, "context_window": 200000}
+
+
+class HarnessFieldsTest(WebCase):
+    """Data contract v62: a topic item carries its Harness's title and what the gate table allows it (``harness_title``,
+    ``actions``: app/web/web_switch.py harness_fields), for the model its next turn runs with."""
+
+    class Backend:
+        def capabilities(self, ctx):  # Steers on the model ``steady`` only (an ACP agent's offer is per model).
+            from covey.core import gates
+            from covey.core.harness import HarnessCapabilities
+            return HarnessCapabilities(steer=gates.LIVE if ctx.model == "steady" else gates.NONE, rewind=True, session_files=True)
+
+    def setUp(self):
+        super().setUp()
+        from support import make_context
+        ctx = dataclasses.replace(make_context(self.state), model="")
+        self.env.topics.apps = {"claude": SimpleNamespace(harness=SimpleNamespace(context=ctx, spec=SimpleNamespace(title="Claude Code")),
+                                                          backend=self.Backend())}
+
+    def item(self, now=T0 + 5):
+        self.sync.push_once(now)
+        return [item for item in self.web.items("topic") if item["key"] == TOPIC][-1]["data"]
+
+    def test_a_topic_says_its_harness_and_what_it_can_do_with_its_model(self):
+        self.topic()
+        bound = read_object(self.state / "topics" / TOPIC / "topic.json")
+        write_topic(self.state, bound, topic_id=TOPIC, model="other")
+        found = self.item()
+        self.assertEqual((found["harness_title"], found["actions"]), ("Claude Code", ["rewind"]))
+        write_topic(self.state, bound, topic_id=TOPIC, model="steady")
+        self.sync.collector.touch(TOPIC)
+        self.assertEqual(self.item(T0 + 10)["actions"], ["steer", "rewind"])
+
+    def test_a_harness_this_bridge_has_not_enabled_can_do_nothing_and_keeps_its_name(self):
+        self.env.topics.apps = {}
+        self.topic()
+        found = self.item()
+        self.assertEqual((found["harness_title"], found["actions"]), ("Claude Code", []))
+
+    def test_a_bridge_whose_harnesses_cannot_be_read_pushes_the_topic_as_before(self):
+        del self.env.topics.apps
+        self.topic()
+        found = self.item()
+        self.assertNotIn("actions", found)
+        self.assertNotIn("harness_title", found)
+        self.assertEqual(found["harness"], "claude")
 
 
 class ExtrasTest(WebCase):

@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 61;
+export const CONTRACT_VERSION = 62;
 
 /** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename'] as const;
@@ -671,7 +671,17 @@ export interface SnapshotTopic {
   /** v61：网页对这个话题能做的操作（发件 kind）；没有这个键＝都能做（私聊的话题）。群里的话题现在只有 seen、topic_pin，
    * 不在里面的按钮不画，输入框换成一行“群里的话题现在在网页上只能看…”，Covey 收到照样回 failed */
   ops?: string[];
+  /** v62：它跑的 Harness 的名字，Covey 取 Harness 声明的 title（卡片上写的同一个）；旧 Covey 不推时网页按 harness 认（lib.ts harnessName） */
+  harness_title?: string;
+  /** v62：它的 Harness 在它下一轮的配置（模型、所在设备）下能做什么，HARNESS_ACTIONS 里的键，Covey 按门控表（core/gates.py actions）算；
+   * 网页按它决定交互，不按 Harness 名字猜。没有这个键是旧 Covey：照旧不提示 */
+  actions?: HarnessAction[];
 }
+
+/** v62：门控表的功能（Covey core/gates.py FEATURES 的键，顺序同表；tests/test_overhaul_contract.py 对照两边）。网页现在读 steer：
+ * 在做时它不在 actions 里，说的话排到下一轮，输入框明说（lib.ts steerQueues） */
+export const HARNESS_ACTIONS = ['steer', 'questions', 'rewind', 'compact', 'fork', 'consult', 'butler', 'lead', 'read_only', 'handoff', 'subagents', 'ask_once', 'images', 'stop_commands', 'policy', 'quota', 'retry_rate_limited', 'retry_server_fault', 'retry_incomplete'] as const;
+export type HarnessAction = (typeof HARNESS_ACTIONS)[number];
 
 /** v61：话题所在的群。space：team 开放群、external 外部群（只服务主人）、personal 个人群；name 不知道时为空串（网页写“群聊”）；
  *  open_url 在飞书里打开这个群；left 是机器人已经不在群里 */
@@ -1344,6 +1354,8 @@ export interface LaunchModel {
   work_mode_texts?: Record<string, string>;
   /** v36：这个模型能当专项负责人（它的 Harness 能接 Bridge 工具，和管家能选的一样）。负责人的换配置只列这些；旧 Covey 没有 */
   bridge_tools?: boolean;
+  /** v62：Covey 会压缩这个模型上管家的会话（它的 Harness 声明了压缩；设置卡的压缩阈值只对它有意义）；旧 Covey 没有 */
+  compaction?: boolean;
 }
 /** v43：新 Covey 不再推 workspaces、run_modes，改推 devices 和每个话题自己的 repos；旧 Covey 照旧 */
 export interface LaunchDevice {
@@ -1885,10 +1897,14 @@ export interface QuotaSource {
   low: boolean;
   /** 一个能用的号都没有、有的会自己恢复 */
   dry: boolean;
-  /** 页面默认展开（agy，各管各的来源，或外接来源里有号要重新登录、用完） */
+  /** 页面默认展开（Harness 的账号池，各管各的来源，或外接来源里有号要重新登录、用完） */
   expand: boolean;
   /** 这些号能不能互相顶替：false 是各管各的额度（比如每个模型一份每日额度），页面不算平均、组名旁写“N 项”；旧 Covey 不给，当 true */
   pooled?: boolean;
+  /** v62：一个 Harness 自己的账号池（Covey app/account_pools.py，现在是 Antigravity 的 Google 账号）：一个号用完 Harness 自己换下一个。
+   * 页面一直展开、不能折起，组名旁写“N 个号 · 用完自动切换”，用完的号不标红点（要重新登录的照标），画 5 小时和周两列。
+   * 别的来源没有这个键；旧 Covey 不给时按 kind 为 agy 认（quota.ts rotatesOf） */
+  rotates?: boolean;
   /** 要重新登录的号的显示名 */
   relogin: string[];
   accounts: QuotaAccount[];

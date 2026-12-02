@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import threading
 
-from covey.app.harnesses import backend_of, declared
+from covey.app.harnesses import backend_of, declared, title_of
 from covey.core import gates
 from covey.core.roster import NAMES
 
@@ -37,6 +37,11 @@ def pool(name=None):
     names = pooled()
     found = name if name is not None else (names[0] if names else None)
     return _backend(found).account_pool() if found in names else None
+
+
+def title(name) -> str:
+    """The name the owner reads for the pool of the Harness ``name``: the Harness's title (its spec's)."""
+    return title_of(name)
 
 
 def pools() -> list:

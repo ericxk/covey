@@ -60,7 +60,7 @@ from covey.app.project import lead_harness
 from covey.app.steer.steering import Steering
 from covey.app.submission import queue_hint
 from covey.app.turns import auto_retry, repos_turn, subagent_recovery, tool_limits
-from covey.app.web import web_launch
+from covey.app.web import web_launch, web_switch
 from covey.backends.acp.bridge import session_of, session_ref
 from covey.backends.agy import bridge as agy_bridge
 from covey.backends.agy import home as agy_home
@@ -130,6 +130,9 @@ CARD_STEER = "双端 · 卡片上的补充按钮"
 CARD_REWIND = "双端 · 卡片上的回退按钮"
 ABOUT_REWIND = "双端 · 设置卡「能做什么」的回退"
 WEB_KNOWS = "双端 · 网页知道这个 Harness 能做什么"
+# Data contract v62: a topic item carries what the gate table allows its Harness (``actions``) and the spec's title
+# (``harness_title``), as the cards read them (app/web/web_switch.py harness_fields).
+WEB_TOPIC = "双端 · 网页的话题条目按门控表带 actions、按 spec.title 带名字，和卡片读同一张表"
 TITLE = "双端 · 卡片和网页都用 spec.title 称呼它"
 CARD_FROM_RUN = "双端 · 一轮的任务卡按后端声明的能力位画"
 SOURCE_PREFIX = "来源 · 模型 id 的前缀只归到自己 Harness 的来源，ACP 的会话指针带 agent 名"
@@ -137,8 +140,8 @@ PROOF = "能力位 · "  # + a field: declared, it has its proof; not declared, 
 
 NO_SUMMARY = ("{} 没有 handoff_summary：换走时新会话带完整记录和最近 3 轮原文，任务卡的交接块写“原来的 Harness 不会写交接摘要”"
               "（app/launch/switch_handoff.py WHY_WORDS），不是静默；离开方有了摘要再接")
-NO_WEB = ("网页不读能力位：app/web 里没有按 Harness 能力出的操作，网页的模型目录（app/web/web_launch.py catalog）只带 "
-          "bridge_tools，补充、回退这些按钮由前端自己定；第 2 批加门控表和网页 actions 后再逐格比两端")
+NO_WEB = ("网页的模型目录（app/web/web_launch.py catalog）只带 bridge_tools、compaction，不带每个 Harness 能做什么；"
+          "v62 起网页按话题条目的 actions 知道（WEB_TOPIC 格逐格比两端）。扩展去掉这一格的缺口后，这一格并进 WEB_TOPIC")
 GAPS = {
     (SWITCH_SUMMARY, "dsh"): NO_SUMMARY.format("dsh"),
     (SWITCH_SUMMARY, "agy"): NO_SUMMARY.format("Antigravity"),
@@ -999,7 +1002,7 @@ def check_about_rewind(case, names, cells=CELLS):
 def check_titles(case, names, cells=CELLS):
     """Layer 1: the launch card's models (app/launch_models.py available_models) and the web page's launch catalog
     (app/web/web_launch.py) name each Harness by spec.title; WEB_KNOWS: the catalog tells the page what the Harness can do
-    (its supplement and 回退, the card's two capability buttons)."""
+    (its supplement and 回退, the card's two capability buttons); WEB_TOPIC: a topic item tells it (data contract v62)."""
     env = ButlerEnv(runtime=case.app.runtime, topics=case.app.topics, messenger=case.app.messenger,
                     voice=case.app.voice, state_dir=case.ctx.state_dir, profile="test-bot")
     choices = available_models(case.app.topics, case.ctx)
@@ -1013,6 +1016,14 @@ def check_titles(case, names, cells=CELLS):
             cells.check(case, TITLE, name, cards == {title} and {entry["harness_title"] for entry in web} == {title})
             knows = all({"steering", "rewind"} <= set(entry) or "actions" in entry for entry in web)
             cells.check(case, WEB_KNOWS, name, knows)
+            # v62: the topic item's actions are the gate table's for the Harness's context, the same the task card's 补充 and
+            # the 能做什么 read, and its name is the spec's.
+            app = case.app.apps[name]
+            ctx = app.harness.context
+            gate = list(gates.actions(backend_capabilities(app.backend, ctx), ctx))
+            fields = web_switch.harness_fields(case.app.apps, name, "", None)
+            cells.check(case, WEB_TOPIC, name, fields == {"harness_title": title, "actions": gate}
+                        and ("steer" in fields["actions"]) == gates.allows(backend_capabilities(app.backend, ctx), gates.STEER, ctx))
 
 
 def check_card_from_run(case, names, cells=CELLS):

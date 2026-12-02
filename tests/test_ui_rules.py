@@ -1134,7 +1134,9 @@ class DayQuotaTableTest(unittest.TestCase):
     def test_day_windows_have_a_table_of_their_own(self):
         quota = (self.WEB_CV / "quota.ts").read_text(encoding="utf-8")
         self.assertIn("export const COL_HEAD: Record<QuotaCol, string> = { '5h': '5 小时剩余', '7d': '周剩余', day: '日剩余' };", quota)
-        self.assertIn("if (source.kind === 'agy' || source.kind === 'gateway' || !has.length || has.includes('5h') || has.includes('7d')) return ['5h', '7d'];", quota)
+        # A Harness's own pool (``rotatesOf``, data contract v62; Antigravity's, ``kind`` agy from an older Covey) keeps two columns too.
+        self.assertIn("if (rotatesOf(source) || source.kind === 'gateway' || !has.length || has.includes('5h') || has.includes('7d')) return ['5h', '7d'];", quota)
+        self.assertIn("export const rotatesOf = (source: QuotaSource): boolean => source.rotates ?? source.kind === 'agy';", quota)
         self.assertIn("const order = (t: QuotaTable): number => (t.cols.includes('5h') ? 0 : 1);", quota)
         panel = (self.WEB_CV / "Quota.tsx").read_text(encoding="utf-8")
         self.assertIn("{tablesOf(d.sources).map((t: QuotaTable) => (", panel)

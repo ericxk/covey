@@ -23,10 +23,29 @@ export const TONE_RANK: Record<ToneKey, number> = { waiting: 0, stopped: 1, stuc
 /** 做完了（看过没看过都算） */
 export const isFinished = (t: Parameters<typeof toneOf>[0]): boolean => ['result', 'done'].includes(toneOf(t));
 
-export const harnessName = (h: string): string => (h ? (/codex/iu.test(h) ? 'Codex' : /claude/iu.test(h) ? 'Claude Code' : /^agy\b|antigravity/iu.test(h) ? 'Antigravity' : h) : '');
+/** Harness 的显示名：Covey 推的 harness_title（v62，Harness 声明的 title，卡片上写的同一个）。
+ * compat(v62 之前的 Covey 不推 harness_title)：没有时按名字认 Claude Code、Codex、Antigravity，别的原样；
+ * retire when 在用的 Covey 都报到 ≥ v62（版本握手），再预告一个版本后删 */
+export const harnessName = (h: string, title?: string): string =>
+  title || (h ? (/codex/iu.test(h) ? 'Codex' : /claude/iu.test(h) ? 'Claude Code' : /^agy\b|antigravity/iu.test(h) ? 'Antigravity' : h) : '');
+/** 话题（或带 harness 的条目）的 Harness 显示名，见 harnessName */
+export const harnessTitle = (t: { harness?: string; harness_title?: string } | null | undefined): string =>
+  t ? harnessName(t.harness ?? '', t.harness_title) : '';
 /** “Claude Code · Opus 5.5”：模型用 Covey 推的可读名（v7 model_name），旧数据没有时才用原值 */
-export const engineText = (t: { harness?: string; model?: string; model_name?: string } | null | undefined): string =>
-  t ? [harnessName(t.harness ?? ''), t.model_name ?? t.model ?? ''].filter(Boolean).join(' · ') : '';
+export const engineText = (t: { harness?: string; harness_title?: string; model?: string; model_name?: string } | null | undefined): string =>
+  t ? [harnessTitle(t), t.model_name ?? t.model ?? ''].filter(Boolean).join(' · ') : '';
+/** v62：话题的 Harness 能不能做 action（Covey 按门控表算的 actions）；旧 Covey 不推 actions 时是 undefined（不知道） */
+export const harnessCan = (t: { actions?: readonly string[] } | null | undefined, action: string): boolean | undefined =>
+  Array.isArray(t?.actions) ? t.actions.includes(action) : undefined;
+/** v62：话题在做、它的 Harness 收不了补充（actions 里没有 steer）：这时说的话 Covey 排到下一轮，输入框要明说，不让人以为这一轮会看到。
+ * 旧 Covey（没有 actions）不知道，照旧不提示；管家不按它：管家在做时你说的话另开一路或由它判断，不排到下一轮 */
+export const steerQueues = (t: { actions?: readonly string[]; kind?: string } | null | undefined, running: boolean): boolean =>
+  running && !!t && t.kind !== 'butler' && harnessCan(t, 'steer') === false;
+/** steerQueues 时输入框的占位和下面那行提示（who：Harness 的名字）；手机上占位只留前半句 */
+export const queuedWords = (who: string, desktop: boolean): { placeholder: string; hint: string } => ({
+  placeholder: desktop ? `会排到下一轮：${who}${/[A-Za-z0-9]$/u.test(who) ? ' ' : ''}在做时收不了补充` : '会排到下一轮…',
+  hint: `现在发的话会排到下一轮，${who}${/[A-Za-z0-9]$/u.test(who) ? ' ' : ''}做完这一轮才看到`,
+});
 
 export const STEP_CLS: Record<string, string> = {
   read: 'read', search: 'read', edit: 'write', command: 'bash', subagent: 'sub', think: 'think', web: 'web', other: '',

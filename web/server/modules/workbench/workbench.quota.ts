@@ -83,6 +83,8 @@ function sourceOf(v: unknown): QuotaSource | null {
     dry: s.dry === true,
     expand: s.expand === true,
     pooled: s.pooled !== false,
+    // v62：Harness 自己的账号池；旧 Covey 不推时不带，页面按 kind 认（quota.ts rotatesOf）
+    ...(typeof s.rotates === 'boolean' ? { rotates: s.rotates } : {}),
     relogin: (Array.isArray(s.relogin) ? s.relogin : []).filter((x: unknown) => typeof x === 'string').slice(0, QUOTA_MAX.accounts).map((x: string) => x.slice(0, 80)),
     accounts,
   };

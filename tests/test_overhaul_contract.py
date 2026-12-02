@@ -28,7 +28,7 @@ from covey.app.questions import question_dedup
 from covey.app.prompts import turn_tail
 from covey.backends.claude.bridge import CLAUDE_SPEC
 from covey.backends.claude.sessions import ClaudeSessionStore
-from covey.core import (home, home_files, home_switch, memory_rank, memstore, quota, repomap, role_rules, run_dir, schedules,
+from covey.core import (gates, home, home_files, home_switch, memory_rank, memstore, quota, repomap, role_rules, run_dir, schedules,
                         topic_repos, web_sync)
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 
@@ -122,6 +122,11 @@ class WebSyncContractTest(unittest.TestCase):
         page = re.search(r"^export const CONTRACT_VERSION = (\d+);$", API.read_text(encoding="utf-8"), re.M)
         self.assertIsNotNone(page, "web/shared/api.interface.ts has no CONTRACT_VERSION")
         self.assertEqual(int(page.group(1)), web_sync.CONTRACT_VERSION)
+
+    def test_the_harness_actions_are_the_gate_tables_features_on_both_sides(self):
+        # v62: a topic's ``actions`` (app/web/web_switch.py harness_fields) are core/gates.py FEATURES keys, in its order; the
+        # page's server keeps only those it knows (workbench.shapes.ts harnessActionsOf), so a key on one side alone is lost.
+        self.assertEqual(ts_array("HARNESS_ACTIONS"), list(gates.FEATURES))
 
     def test_the_outbox_kinds_are_the_same_on_both_sides_and_covey_does_each(self):
         page = ts_array("OUTBOX_KINDS")

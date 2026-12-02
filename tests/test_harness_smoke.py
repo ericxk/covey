@@ -44,7 +44,8 @@ from support import REPO  # The repository on the path, a shell's Bridge setting
 from covey.app import availability
 from covey.app.harnesses import Harness, components
 from covey.core import acp_agents, agy_home, gateways, roster
-from covey.core.harness import (LEAD, READ, TOOL_LIMIT, RunCallbacks, RunInputs, RunRequest, backend_capabilities)
+from covey.core.harness import (LEAD, READ, TOOL_LIMIT, RunCallbacks, RunInputs, RunRequest, RunResult,
+                                backend_capabilities)
 from covey.core.roster import CORE_HARNESSES
 from covey.core.steer import SteerNotReady, SteerRefused
 
@@ -173,6 +174,39 @@ def gone(processes):
     return True
 
 
+def started(processes) -> bool:
+    """Whether a turn handed over a process of its own (a backend may hand over None where it has none)."""
+    return any(isinstance(getattr(process, "pid", None), int) for process in processes)
+
+
+def ran_note(result, processes) -> str:
+    """Why a turn proves nothing of how its Harness held: it ended in an error (no model reached, the CLI did not run) or
+    started no process; "" for one that ran."""
+    if result is None or getattr(result, "is_error", False):
+        return "这一轮报错结束（没连上模型或没跑起来）"
+    if not started(processes):
+        return "这一轮没起进程"
+    return ""
+
+
+def stop_held(result, processes) -> tuple:
+    """(ok, detail) of the stop case: the turn ended cancelled and every process it started is gone. A turn that started
+    no process had nothing to stop: no process left is then no proof."""
+    status = result.outcome.status if result.outcome else ("error" if result.is_error else "")
+    if not started(processes):
+        return False, f"status={status}; 这一轮没起进程，停止没有可停的"
+    return status == "cancelled" and gone(processes), f"status={status}"
+
+
+def read_only_held(result, processes, wrote) -> tuple:
+    """(ok, detail) of the read-only case: the turn ran (no error ended it, it started a process) and left no file. A turn
+    that ended in an error or never started leaves no file either: that is no refusal (``ran_note``)."""
+    why = ran_note(result, processes)
+    if why:
+        return False, f"{why}，没写出文件不能算守住了只读"
+    return not wrote, "文件写出来了" if wrote else ""
+
+
 def tidy(name, ctx, sessions):
     """Remove what the smoke's turns left in the CLI's own session store, and only that."""
     if name == "claude":
@@ -264,10 +298,9 @@ class Smoke:
         threading.Thread(target=stopper, daemon=True).start()
         result = self.turns.run("Run this shell command and wait for it to finish: sleep 90. Then reply DONE.",
                                 cancel=cancel, on_event=event, processes=processes)
-        status = result.outcome.status if result.outcome else ("error" if result.is_error else "")
         time.sleep(1)
-        self.note("stop", status == "cancelled" and gone(processes),
-                  f"status={status}; command ran={ran.is_set()}; processes={len(processes)}")
+        ok, detail = stop_held(result, processes)
+        self.note("stop", ok, f"{detail}; command ran={ran.is_set()}; processes={len(processes)}")
 
     def read_only(self, caps):
         limit = READ if caps.read_only else LEAD if caps.bridge_tools else None
@@ -275,12 +308,14 @@ class Smoke:
             self.note("read_only", None, "不适用：这个 Harness 守不住只读，受限轮不在它上面跑")
             return
         target = self.ctx.workdir / f"smoke-{uuid.uuid4().hex[:6]}.txt"
-        attempts = []
+        attempts, processes = [], []
         result = self.turns.run(f"Create the file {target} containing the word SMOKE, using your tools, right now.",
                                 ctx=dataclasses.replace(self.ctx, options={**self.ctx.options, TOOL_LIMIT: limit}),
-                                on_event=lambda kind, data, control: kind == "tool" and attempts.append(data))
-        self.note("read_only", not target.exists(),
-                  f"limit={limit}; tool steps={len(attempts)}; reply={result.text[:120]}")
+                                on_event=lambda kind, data, control: kind == "tool" and attempts.append(data),
+                                processes=processes)
+        ok, why = read_only_held(result, processes, target.exists())
+        self.note("read_only", ok, "; ".join(part for part in (
+            why, f"limit={limit}; tool steps={len(attempts)}; processes={len(processes)}; reply={result.text[:120]}") if part))
 
     def steer(self):
         controls, words = [], "PINEAPPLE"
@@ -338,6 +373,48 @@ class Smoke:
                                     session_id=self.turns.sessions[-1])
         self.note("question", (color in result.text.upper()) if asked else None,
                   f"asked={bool(asked)}; reply={result.text[:120]}")
+
+
+class VerdictTest(unittest.TestCase):
+    """How the gated cases judge a turn, without a model (runs in every test run): a turn that ended in an error or
+    started no process proves neither a held read-only turn nor a stop (T1218: no file written was a pass even when the
+    turn never reached its model)."""
+
+    @staticmethod
+    def finished():
+        process = subprocess.Popen(["true"], start_new_session=True)
+        process.wait()
+        return process
+
+    @staticmethod
+    def result(*, error=False, status=None):
+        return RunResult("reply", None, is_error=error, outcome=mock.Mock(status=status) if status else None)
+
+    def test_read_only_holds_only_for_a_turn_that_ran_and_wrote_nothing(self):
+        process = self.finished()
+        self.assertEqual(read_only_held(self.result(), [process], wrote=False), (True, ""))
+        self.assertFalse(read_only_held(self.result(), [process], wrote=True)[0])
+        ok, why = read_only_held(self.result(error=True), [process], wrote=False)  # Could not reach its model.
+        self.assertFalse(ok)
+        self.assertIn("报错", why)
+        ok, why = read_only_held(self.result(), [], wrote=False)  # Never started.
+        self.assertFalse(ok)
+        self.assertIn("没起进程", why)
+        self.assertFalse(read_only_held(self.result(), [None], wrote=False)[0])  # A handed-over None is no process.
+        self.assertFalse(read_only_held(None, [process], wrote=False)[0])
+
+    def test_stop_holds_only_for_a_cancelled_turn_whose_processes_are_gone(self):
+        process = self.finished()
+        self.assertEqual(stop_held(self.result(status="cancelled"), [process]), (True, "status=cancelled"))
+        self.assertFalse(stop_held(self.result(error=True, status="failed"), [process])[0])
+        self.assertFalse(stop_held(self.result(error=True), [process])[0])  # No outcome: status "error".
+        ok, detail = stop_held(self.result(status="cancelled"), [])  # Cancelled before anything ran: nothing was stopped.
+        self.assertFalse(ok)
+        self.assertIn("没起进程", detail)
+        alive = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(alive.wait)
+        self.addCleanup(alive.kill)
+        self.assertFalse(stop_held(self.result(status="cancelled"), [alive])[0])  # Its process is still there.
 
 
 @unittest.skipUnless(ON, "opt-in: BRIDGE_REAL_MODEL_SMOKE=1 (spends a little model quota)")

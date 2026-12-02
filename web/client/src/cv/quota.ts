@@ -77,10 +77,14 @@ function outKind(pool: QuotaPool): QuotaCol | null {
 /** 一个池有读数的列，按表头的顺序 */
 const poolCols = (pool: QuotaPool): QuotaCol[] => COLS.filter((k: QuotaCol) => pool.windows.some((w: QuotaWindow) => w.kind === k));
 
-/** 一个来源画哪几列：它的号有哪几种窗口。agy、网关和一个窗口都没有的来源照旧是 5 小时、周 */
+/** v62：Harness 自己的账号池（rotates：一个号用完 Harness 自己换下一个，现在是 Antigravity）。
+ * compat(v62 之前的 Covey 不推 rotates)：没有这个键时按 kind 为 agy 认；retire when 在用的 Covey 都报到 ≥ v62（版本握手），再预告一个版本后删 */
+export const rotatesOf = (source: QuotaSource): boolean => source.rotates ?? source.kind === 'agy';
+
+/** 一个来源画哪几列：它的号有哪几种窗口。Harness 的账号池、网关和一个窗口都没有的来源照旧是 5 小时、周 */
 export function colsOf(source: QuotaSource): QuotaCol[] {
   const has: QuotaCol[] = COLS.filter((k: QuotaCol) => source.accounts.some((a: QuotaAccount) => a.pools.some((p: QuotaPool) => p.windows.some((w: QuotaWindow) => w.kind === k))));
-  if (source.kind === 'agy' || source.kind === 'gateway' || !has.length || has.includes('5h') || has.includes('7d')) return ['5h', '7d'];
+  if (rotatesOf(source) || source.kind === 'gateway' || !has.length || has.includes('5h') || has.includes('7d')) return ['5h', '7d'];
   return has;
 }
 
@@ -272,11 +276,11 @@ export const sumsOf = (source: QuotaSource): boolean => source.pooled !== false;
 /** 展开还是折起：用户点过听用户的，否则 Covey 说展开（expand）就展开 */
 export const isOpen = (source: QuotaSource, picked: boolean | undefined): boolean => (picked === undefined ? source.expand : picked);
 
-/** 组名旁的小字：agy 写“N 个号 · 用完自动顺延”；各管各的来源（pooled 为 false，比如每个模型一份额度）写“N 项”；展开的外接来源写“N 个号”；
- * 网关和折起的写“k/n 个能用”（读不到的原因另在 sourceAlert） */
+/** 组名旁的小字：Harness 的账号池（rotatesOf）写“N 个号 · 用完自动切换”；各管各的来源（pooled 为 false，比如每个模型一份额度）写“N 项”；
+ * 展开的外接来源写“N 个号”；网关和折起的写“k/n 个能用”（读不到的原因另在 sourceAlert） */
 export function groupNote(source: QuotaSource, open: boolean): string {
   const n: number = source.accounts.length;
-  if (source.kind === 'agy') return `${n} 个号 · 用完自动切换`;
+  if (rotatesOf(source)) return `${n} 个号 · 用完自动切换`;
   if (source.pooled === false) return `${n} 项`;
   if (open && source.kind !== 'gateway') return `${n} 个号`;
   return source.total > 0 ? `${source.usable}/${source.total} 个可用` : '';

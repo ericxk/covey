@@ -796,3 +796,27 @@ def walk_panels(value, found=None):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DeclaredFallbackTests(unittest.TestCase):
+    """The 管家 section reads what the menu declares (T1218): a menu entry without ``compaction`` (an older cache, a Harness
+    that does not compact) is not taken to compact for being Claude Code's, and a Harness the menu does not list is named by
+    the title its spec declares (``titles``), not by a name the card knows."""
+
+    def test_only_an_entry_that_says_compaction_compacts(self):
+        claude = {'claude:a1': {'harness': 'claude', 'model': 'a1', 'title': 'Claude Code'}}
+        self.assertFalse(panel_card.compacts(claude, 'claude'))
+        self.assertTrue(panel_card.compacts({'claude:a1': {**claude['claude:a1'], 'compaction': True}}, 'claude'))
+        self.assertTrue(panel_card.compacts({'agy:n1': {'harness': 'agy', 'compaction': True}}, 'agy'))
+        self.assertFalse(panel_card.compacts({}, 'claude'))
+
+    def test_a_harness_off_the_menu_is_named_by_its_declared_title(self):
+        menu = {'codex:g1': {'harness': 'codex', 'model': 'g1', 'title': 'Codex'}}
+        self.assertEqual(panel_card.harness_title(menu, 'codex'), 'Codex')
+        self.assertEqual(panel_card.harness_title(menu, 'claude', {'claude': 'Claude Code'}), 'Claude Code')
+        self.assertEqual(panel_card.harness_title(menu, 'dsh', {'claude': 'Claude Code'}), 'dsh')
+        self.assertEqual(panel_card.harness_title(menu, 'claude'), 'claude')  # No declared titles given: its name.
+        current = settings.Settings(model='a1', harness='claude')
+        line = panel_card.harness_line(current, menu, {'claude': 'Claude Code'})
+        self.assertIn('Claude Code', json.dumps(line, ensure_ascii=False))
+        self.assertTrue(panel_card.subtitle(current, menu, 'main', {'claude': 'Claude Code'}).startswith('Claude Code · '))

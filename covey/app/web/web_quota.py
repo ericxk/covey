@@ -3,13 +3,16 @@
 (core/quota.py Store) alone; nothing is asked of a source here.
 
 - ``view(state_dir, now)``: one entry a source ``sources[]`` ({id, kind, title, link?, collected_at, ttl, stale_after, read_at, failing,
-  why, usable, total, next_available_at, low, dry, expand, pooled, accounts[]}; ``why``: what the last read that failed said, '' when it did not), each account {name, login?, state, available_at, pools[]}, each pool
+  why, usable, total, next_available_at, low, dry, expand, pooled, rotates?, accounts[]}; ``why``: what the last read that failed said, '' when it did not), each account {name, login?, state, available_at, pools[]}, each pool
   {key, label, active, state, available_at, windows[{kind, label, left, resets_at, checked_at, ceiling?}]}. ``left`` is what is
   left (1 - used), null when not read. Only whitelisted fields; their texts pass core/quota.py ``scrub``, but ``login`` (agy's
   Google e-mail) does not. The page does the rest of the time-dependent words (a reading too old, a window already reset).
 - agy's group snapshots (``agy.gemini``, ``agy.3p``, and any other group its /usage reports: backends/agy/accounts.py
   ``groups_of``) are one source ``agy``, one row an account: an account's pools are the groups it has a reading in (its last
-  /usage) or ran a turn in the last 7 days (the entry's ``recent``), else the groups anyone ran, else Gemini.
+  /usage) or ran a turn in the last 7 days (the entry's ``recent``), else the groups anyone ran, else Gemini. It is a Harness's pool of
+  accounts (app/account_pools.py): ``title`` is that Harness's (its spec's), and ``rotates`` (data contract v62) true says the Harness
+  goes on to the next account by itself when one is spent, so the page keeps it open, writes 用完自动切换 and marks no spent
+  account (one that needs a sign-in it does); ``id`` and ``kind`` stay ``agy`` (data contract v42). No other source has ``rotates``.
 - ``low`` (the source as a whole is at its bottom: no account that can be used has 20% left in every window) and ``dry`` (no account
   can be used, and some will be again by itself) say when the page's sidebar shows its capsule and the Bridge tells the owner
   (app/panels/quota_notice.py); ``relogin`` lists the accounts that need a sign-in again. A source that is not agy and not a gateway
@@ -91,7 +94,8 @@ def bottom(rows) -> tuple:
 
 def agy_source(entries) -> dict | None:
     """The one source ``agy`` of the group snapshots in ``entries`` (see the module docstring)."""
-    agy_accounts = account_pools.pool()  # The Harness's pool of accounts (app/account_pools.py), None without one.
+    harness = next(iter(account_pools.pooled()), None)  # The Harness with a pool of accounts (app/account_pools.py), None without one.
+    agy_accounts = account_pools.pool(harness) if harness is not None else None
     if agy_accounts is None:
         return None
     groups = {}
@@ -139,12 +143,12 @@ def agy_source(entries) -> dict | None:
             back.append(at)
     counted = quota.pool(first)
     ents = [groups[g] for g in order]
-    return {"id": "agy", "kind": "agy", "title": "Antigravity", "collected_at": min(e["snapshot"]["collected_at"] for e in ents),
+    return {"id": "agy", "kind": "agy", "title": account_pools.title(harness), "collected_at": min(e["snapshot"]["collected_at"] for e in ents),
             "ttl": first.get("ttl") or quota.MIN_TTL, "stale_after": AGY_STALE,
             "read_at": max(float(e.get("read_at") or 0) for e in ents), "failing": False, "why": "",
             "usable": counted["usable"], "total": counted["total"],
             "next_available_at": min(back) if dry and back else None, "low": low, "dry": dry, "expand": True, "pooled": True,
-            "accounts": accounts}
+            "rotates": True, "accounts": accounts}
 
 
 def plain_source(entry) -> dict:

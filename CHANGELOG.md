@@ -11,6 +11,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 - 共享层不再按 Harness 名字分支：协作分叉看 `fork_at`、换配置摘要看 `handoff_summary`、策略拦截看 `policy_signals`、额度说明看 `quota_refine`、辅助模型的 Claude 单发看 `one_shot`；`app/` 不再直接导入后端（账号池经 `app/account_pools.py`，网关密钥读取挪到 `core/gateways.py`，一问一答信封的失败读法挪到 `core/result_row.py`）。设置没点名 Harness 时管家保存的模型写明属于哪个 Harness（`main-thread.json` 的 `model_harness`，旧文件照旧当默认顺序第一个的）。
 - 换配置前要的压缩请求（`compact-next.json`）写上 Harness 和会话，换过去、开新会话或切回来都不会被新会话取走。
 - Codex 去掉没有读者的 `session_files` 声明；额度恢复提醒对没有账号池的 Harness 用显示名（`Codex`，原来是 `codex`）；agy、dsh 的结果保存失败不再写成“Codex”。
+- 网页数据约定 v62（Harness 能力契约）：话题条目带 `harness_title`（Harness 声明的名字）和 `actions`（门控表按话题的模型和设备算出的能做什么），额度的 Harness 账号池带 `rotates`、标题取 Harness 的名字，开新话题菜单带 `compaction`；网页按它们写名字、画额度页，话题在做而它的 Harness 收不了补充时输入框明说“会排到下一轮”，不再按 Harness 名字或正则猜。旧 Covey 不推时网页照旧。
+- 设置卡上管家的压缩阈值只看菜单项的 `compaction`，缺字段不再按 Claude Code 当作会压缩；菜单里没有的 Harness 显示它声明的名字。
+- 真实模型冒烟的“只读拒写”“中途停止”在一轮报错（连不上模型）或没起进程时判失败，不再只凭文件没写出、状态是停止就算过。
 
 ### Deprecated 弃用
 
@@ -22,6 +25,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 - The shared layer no longer branches on a Harness's name: a 协作 fork reads `fork_at`, the 换配置 summary `handoff_summary`, the policy guard `policy_signals`, the quota note `quota_refine`, the 辅助模型's Claude one-shot `one_shot`; `app/` imports no backend (account pools through `app/account_pools.py`, the gateway key read in `core/gateways.py`, the one-shot envelope's failure in `core/result_row.py`). A butler model saved with no Harness named says whose it is (`model_harness` in `main-thread.json`; an older file's is the default order's first, as before).
 - A compaction asked for before 🔁 换配置 (`compact-next.json`) names its Harness and session: neither the new Harness's session, a new session nor a switch back takes it.
 - Codex no longer declares the unread `session_files`; the quota-back line names a Harness without an account pool by its title (`Codex`, was `codex`); agy's and dsh's failed result saves no longer say "Codex".
+- Web data contract v62 (the Harness capability contract): a topic item carries `harness_title` (its Harness's declared title) and `actions` (what the gate table allows for its model and device), a Harness's account pool in 账号与额度 carries `rotates` and the Harness's title, a launch model carries `compaction`; the page names, draws and gates by them, and says a message will wait for the next turn when the running topic's Harness takes no supplement, instead of guessing by the Harness's name. An older Covey's data reads as before.
+- The 设置 card's butler compaction threshold reads the menu entries' `compaction` alone: a missing field no longer counts as Claude Code compacting; a Harness the menu does not list shows its declared title.
+- The real-model smoke's read-only and stop cases fail when the turn ended in an error (no model reached) or started no process, instead of passing on a missing file or a cancelled status alone.
 
 ### Deprecated (English)
 

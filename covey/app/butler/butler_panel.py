@@ -272,7 +272,8 @@ class ButlerPanel:
                                       fallback=self.fallback(ctx, defaults, choices, chat),
                                       butler_on=butler.enabled(),
                                       lead_on=projects.enabled(), assist=self.assist_row(ctx, settings),
-                                      subagents=self.claude_used(ctx, settings, choices, chat))
+                                      subagents=self.claude_used(ctx, settings, choices, chat),
+                                      titles={name: app.harness.spec.title for name, app in self.topics.apps.items()})
 
     def claude_used(self, ctx, settings, choices, chat=''):
         """Whether 子 Agent (bot-wide, only Claude Code turns have them: backends/claude/subagents.py) is worth a row on 配置 (T1001):
