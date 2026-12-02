@@ -155,7 +155,6 @@ a{color:inherit;text-decoration:none}
 /* ---------- 图（SVG 公共） ---------- */
 .edge{fill:none;stroke:var(--c);stroke-opacity:.32;stroke-width:1.5}
 .edge.flow{stroke-opacity:.55;stroke-dasharray:4 6;animation:flow 1.2s linear infinite}
-.edge.dash{stroke-dasharray:3 5;stroke-opacity:.3}
 
 /* ---------- 对话 ---------- */
 .conv{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}

@@ -50,7 +50,6 @@
 .nb-seg{margin-top:12px}
 .nb-segbar{display:flex;height:6px;border-radius:3px;overflow:hidden;gap:2px;background:color-mix(in srgb,var(--line) 60%,transparent)}
 .nb-segbar i{display:block;background:var(--c);min-width:6px}
-.nb-segbar.thin{height:4px;margin:6px 0 4px}
 .nb-legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:7px;font-size:12px;color:var(--t3)}
 .nb-legend span{display:inline-flex;align-items:center;gap:5px}
 .nb-legend i{width:6px;height:6px;border-radius:50%;background:var(--c)}

@@ -97,14 +97,12 @@
 .cv .st-dot.busy{background:var(--run);animation:st-pulse 1.2s ease-in-out infinite}
 @keyframes st-pulse{0%,100%{opacity:1}50%{opacity:.25}}
 @media (prefers-reduced-motion:reduce){.cv .st-dot.busy{animation:none}}
-.cv .st-nl{font-size:12.5px;min-width:0}
 .cv .st-fail{font-size:12.5px;color:var(--fail)}
 .cv .st-warn{font-size:12.5px;color:var(--wait)}
 .cv .st-login{display:flex;align-items:center;gap:8px;margin:0 2px 10px;flex-wrap:wrap}
 .cv .st-problems{margin:0 0 12px;padding:8px 14px 8px 28px;border:1px solid color-mix(in srgb,var(--wait) 35%,transparent);border-radius:10px;background:color-mix(in srgb,var(--wait) 8%,transparent);color:var(--wait);font-size:12.5px;line-height:1.6}
 .cv .st-form{display:flex;flex-direction:column;gap:10px;padding:12px 16px}
 .cv .st-fl{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:center;gap:10px;font-size:13px;color:var(--t2)}
-.cv .st-bar-in{margin:2px -16px -12px;border-top:1px solid var(--line)}
 .cv .st-prune{align-items:center}
 .cv .st-prune .st-why{padding-top:0}
 .cv .st-free{margin-top:2px}
@@ -137,7 +135,6 @@
   .cv .st-link{min-height:32px}
   .cv .st-fl{grid-template-columns:1fr;gap:4px}
   .cv .st-form .st-in-t{width:100%}
-  .cv .st-bar-in{margin:2px -12px -12px}
   .cv .st-opt.sm{min-height:36px}
   .cv .st-ask .btn{height:36px}
   .cv .st-addr .st-in-t{min-width:0}
@@ -210,29 +207,16 @@
   .cv .st-run>.st-run-o{white-space:normal;overflow-wrap:anywhere}
 }
 
-/* 配置页顶上一句（T970）：这些只有你能改，管家改不了；不再有概况和「去飞书改」 */
-.cv .st-lock{margin:0 2px 4px;font-size:12px;line-height:1.5;color:var(--t3)}
-
 /* 管家与负责人（T970）：一段一个框，每个角色一块：左边角色名，右边它的格子；手机上角色名在上 */
 .cv .st-role{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:start;border-top:1px solid var(--line)}
 .cv .st-roles>.st-role:first-child{border-top:0}
-.cv .st-role-l{padding:17px 0 0 16px;font-size:13px;font-weight:600;line-height:1.4;color:var(--t2);white-space:nowrap}
-.cv .st-role-c{min-width:0;container-type:inline-size}
-.cv .st-role-c>.st-gr.cfg{border-top:0;padding-left:0}
-.cv .st-role-c>.st-gr.cfg+.st-gr.cfg{padding-top:0}
 @container (max-width:520px){
   .cv .st-role{grid-template-columns:1fr}
-  .cv .st-role-l{padding:10px 12px 0}
-  .cv .st-role-c>.st-gr.cfg{padding-left:8px}
 }
 
 /* 一行设置（T970「其他」）：标签和一句说明在左，下拉在右，同配置页格子里的下拉 */
 .cv .st-line{position:relative;display:flex;align-items:center;gap:16px;padding:12px 16px;border-top:1px solid var(--line)}
 .cv .st-list>.st-line:first-child{border-top:0}
-.cv .st-line-t{flex:1;min-width:0}
-.cv .st-line-l{font-size:13.5px;line-height:1.4;color:var(--t1)}
-.cv .st-line-d{margin-top:2px;font-size:12px;line-height:1.5;color:var(--t3)}
-.cv .st-line-c{position:relative;flex:none;width:280px;max-width:50%}
 .cv .st-line .st-sel{width:100%;height:32px;padding:0 30px 0 10px;border-radius:8px;border:1px solid var(--line2);background-color:var(--s2);color:var(--t1);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;appearance:none;-webkit-appearance:none;background-repeat:no-repeat;background-position:right 10px center;background-size:12px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%238b92a2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
 .cv .st-line .st-sel:hover:not(:disabled){border-color:var(--a1)}
 .cv .st-line .st-sel:focus-visible{outline:2px solid var(--a1);outline-offset:1px}
@@ -242,7 +226,6 @@
   .cv .st-in{padding:0 12px 96px}
   .cv .st-tabs{padding-top:10px}
   .cv .st-line{flex-direction:column;align-items:stretch;gap:8px;padding:12px}
-  .cv .st-line-c{width:100%;max-width:none}
   .cv .st-line .st-sel{height:40px;font-size:14px}
 }
 
@@ -261,9 +244,8 @@
 
 /* 生效时机（T970）：一组设置下面一行灰字，前面一个小钟 */
 .cv .st-eff{display:flex;align-items:center;gap:5px;margin:8px 2px 0;font-size:12px;line-height:1.5;color:var(--t3)}
-.cv .st-eff svg,.cv .st-line-eff svg{flex:none;width:12px;height:12px}
+.cv .st-eff svg{flex:none;width:12px;height:12px}
 .cv .st-sec .st-eff+.st-note{margin-top:2px}
-.cv .st-line-eff{display:flex;align-items:center;gap:4px}
 
 /* A 版（T970，主人选的；像 Linear、ChatGPT、Open WebUI）：左侧分类（搜索框在上面）+ 右侧内容；段名在卡片外，卡片里一行一项：
    名字在左（T1001：说明进悬停提示，生效时机只在回执和弹层里），控件在右，行间细线，只有一层框；“谁用哪个模型”一颗按钮，点开弹层里是联动格子 */

@@ -12,7 +12,6 @@
 /* 顶栏：搜索、记一条（手机上搜索独占一行宽） */
 .cv .mc-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0 6px;background:var(--bg)}
 .cv .mc-sel{height:32px;max-width:220px;min-width:0;padding:0 8px;border:1px solid var(--line2);border-radius:8px;background:var(--s1);color:var(--t1);font-size:13px;text-overflow:ellipsis}
-.cv .mc-sel.wide{max-width:none;width:100%}
 .cv .mc-search{display:flex;align-items:center;gap:6px;flex:1 1 240px;min-width:0;height:32px;padding:0 10px;border:1px solid var(--line2);border-radius:8px;background:var(--s1)}
 .cv .mc-search:focus-within{border-color:color-mix(in srgb,var(--a1) 60%,transparent)}
 .cv .mc-search svg{width:14px;height:14px;color:var(--t2);flex:none}
@@ -78,10 +77,8 @@
 .cv .mc-gh svg.rot{transform:rotate(90deg)}
 .cv .mc-gt{flex:1 1 0;min-width:0;font-size:14px;line-height:20px;font-weight:600;overflow-wrap:anywhere}
 .cv .mc-over{flex:none;font-size:12px;color:var(--t2)}
-.cv .mc-gb{padding:0 0 8px 20px}
 .cv .mc-head{padding:6px 2px 2px;color:var(--t2);font-size:12.5px;line-height:18px}
 .cv .mc-sec{padding-top:2px}
-.cv .mc-sec-h{min-height:32px;white-space:normal;text-align:left}
 .cv .mc-sec>.mc-list{padding-left:6px}
 .cv .mc-foot{display:flex;align-items:center;gap:12px;padding:10px 2px 0;border-top:1px solid var(--line)}
 .cv .mc-results .mc-list{border-top:1px solid var(--line)}
@@ -91,7 +88,6 @@
 
 /* 编辑框 */
 .cv .mc-ed{display:flex;flex-direction:column;gap:8px;padding:10px;margin:4px 0 8px;border:1px solid var(--line2);border-radius:10px;background:var(--s1)}
-.cv .mc-ed-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .cv .mc-field{position:relative;display:flex;align-items:center;gap:6px;min-width:0}
 .cv .mc-field input,.cv .mc-field textarea{flex:1;min-width:0;padding:7px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--bg);color:var(--t1);font:inherit;font-size:13.5px;line-height:1.6;outline:0}
 .cv .mc-field textarea{resize:vertical;min-height:72px}
@@ -199,10 +195,8 @@
   .cv .mc-btn{height:40px;justify-content:center;padding:0 12px;font-size:12.5px;gap:4px}
   .cv .mc-act,.cv .mc-ic{min-height:40px;min-width:40px}
   .cv .mc-link{min-height:40px;min-width:40px;display:inline-flex;align-items:center;justify-content:center}
-  .cv .mc-sec-h{justify-content:flex-start}
   .cv .ml-head,.cv .ml-row{min-height:40px;align-items:center}
   .cv .mc-pair{grid-template-columns:1fr}
-  .cv .mc-gb{padding-left:8px}
   .cv .mc-ed-foot .mc-btn{flex:1 1 0}
   .cv .mc-rv-acts .mc-btn{flex:1 1 0}
 }
