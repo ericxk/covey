@@ -21,6 +21,7 @@ from covey.app.memory import rules_sent
 from covey.app.butler import idle_compaction as idle
 from covey.app.butler.butler import COMPACT_INSTRUCTIONS, RELEASE
 from covey.app.unified import UnifiedBridgeApp
+from covey.core import gates
 from covey.core.harness import RunCallbacks, RunInputs, RunRequest, backend_capabilities
 from covey.core.butler import mcp_config
 from covey.core.jobs import context_for_job, job_key
@@ -78,7 +79,7 @@ def compact_main(directory) -> int:
             # goes back and the next turn compacts first, with its own.
             caps = backend_capabilities(app.backend, target)
             rules = (app.runs.bridge_rules(target, job, system=True)
-                     if caps.system_instructions is True and rules_sent.enabled() else "")
+                     if gates.value(caps, "system_rules") and rules_sent.enabled() else "")
             done = app.backend.compact_session(RunRequest(target, "", session, callbacks=RunCallbacks(process=observe),
                                                           inputs=RunInputs(cancel), instructions=rules))
             outcome = idle.DONE if done else idle.CANCELLED if cancel.is_set() else idle.NOT_DONE

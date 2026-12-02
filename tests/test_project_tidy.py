@@ -18,6 +18,7 @@ from test_dispatch_cards import CHAT
 from support.assist import claude_topics
 from test_project_upgrade import UpCase
 
+from covey.core.harness import HarnessCapabilities
 from covey.app.project import project_sorter as sorter
 from covey.app import topic_links
 from covey.app.project import tidy_facts as facts, tidy_run
@@ -1082,7 +1083,8 @@ class TidyModelTest(UpCase):
             return ["claude"]
 
         ctx = SimpleNamespace(state_dir=self.state, backend_cmd=["claude"], options={})
-        topics = claude_topics(self.state, SimpleNamespace(), ctx)
+        topics = claude_topics(self.state, SimpleNamespace(
+            capabilities=lambda ctx: HarnessCapabilities(provides=frozenset({"one_shot"}))), ctx)
         with mock.patch.dict(os.environ, {"COVEY_PROJECT_TIDY_MODEL": "opus"}), \
                 mock.patch.object(sorter.track_judge, "claude_argv", argv), \
                 mock.patch.object(sorter.track_judge, "run", return_value=envelope({"suggestions": []})):

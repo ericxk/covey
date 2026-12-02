@@ -27,7 +27,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.backends.agy import accounts as agy_accounts
+from covey.app import account_pools
 from covey.core import quiet_hours, quota
 from covey.core.state import ensure_private_dir, read_json, write_json
 
@@ -91,6 +91,9 @@ def bottom(rows) -> tuple:
 
 def agy_source(entries) -> dict | None:
     """The one source ``agy`` of the group snapshots in ``entries`` (see the module docstring)."""
+    agy_accounts = account_pools.pool()  # The Harness's pool of accounts (app/account_pools.py), None without one.
+    if agy_accounts is None:
+        return None
     groups = {}
     for entry in entries:
         group = entry.get("group")
@@ -220,8 +223,10 @@ def clock(now) -> str:
 
 
 def agy_command(apps) -> list:
-    """agy's command of the Bridge's agy Harness (``apps``: name -> app); [] without one."""
-    ctx = getattr(getattr(getattr((apps or {}).get("agy"), "harness", None), "context", None), "backend_cmd", None)
+    """The command of the Bridge's Harness with a pool of accounts (``apps``: name -> app; app/account_pools.py:
+    Antigravity's); [] without one."""
+    name = next(iter(account_pools.pooled()), "")
+    ctx = getattr(getattr(getattr((apps or {}).get(name), "harness", None), "context", None), "backend_cmd", None)
     return list(ctx) if ctx else []
 
 
@@ -270,6 +275,9 @@ class Refresher:
             quota_sources.refresh(self.state_dir, found, force=True)
 
         def agy():
+            agy_accounts = account_pools.pool()
+            if agy_accounts is None:
+                return
             command = self.command()
             if command and agy_accounts.configured(environ):
                 agy_accounts.probe_accounts(self.state_dir, command, dict(environ), which="all")

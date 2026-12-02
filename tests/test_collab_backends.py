@@ -4,6 +4,7 @@ read-only sandbox in a private CODEX_HOME with its apps, plugins, memories, hook
 Bridge's tools; READ is as it was; a channel's turn forks the helper's session without touching it."""
 from __future__ import annotations
 
+import dataclasses
 import subprocess
 import sys
 import tempfile
@@ -67,10 +68,14 @@ class LimitTest(unittest.TestCase):
 
     def test_a_harness_that_cannot_hold_an_ask_does_not_run_it(self):
         ctx = make_context(Path("/x"), options={TOOL_LIMIT: CONSULT})
-        for caps in (HarnessCapabilities(), HarnessCapabilities(read_only=True), HarnessCapabilities(collab=True)):
+        # consult alone says the Harness holds an ask's turn read-only (core/gates.py CONSULT); read_only is READ's and
+        # LEAD's. A device turns it off.
+        for caps, ctx_of in ((HarnessCapabilities(), ctx), (HarnessCapabilities(read_only=True), ctx),
+                             (HarnessCapabilities(consult=True), dataclasses.replace(ctx, device="gpu1"))):
             with self.subTest(caps):
-                self.assertIn("还不能做只读咨询", tool_limits.refusal(ctx, caps, "Later"))
-        self.assertEqual(tool_limits.refusal(ctx, HarnessCapabilities(read_only=True, collab=True), "Claude"), "")
+                self.assertIn("还不能做只读咨询", tool_limits.refusal(ctx_of, caps, "Later"))
+        for caps in (HarnessCapabilities(consult=True), HarnessCapabilities(read_only=True, collab=True)):
+            self.assertEqual(tool_limits.refusal(ctx, caps, "Claude"), "")
         self.assertTrue(tool_limits.note(ctx).endswith(tool_limits.CONSULT_NOTE))
 
 
@@ -299,7 +304,8 @@ class ForkPlanTest(unittest.TestCase):
                                                             session_pattern=__import__("re").compile(r"[0-9a-f-]{36}")),
                                        store=SimpleNamespace(transcript=lambda workdir, sid: Path("/t.jsonl")),
                                        backend=SimpleNamespace(rewind_point=self.rewind,
-                                                               capabilities=lambda ctx: HarnessCapabilities(native_fork=True, rewind=True)))
+                                                               capabilities=lambda ctx: HarnessCapabilities(native_fork=True, rewind=True,
+                                                                                                            provides={"fork_at"})))
         self.ctx = make_context(Path("/work"), state_dir=self.state, topic_id=self.channel,
                                 history_path=self.state / "topics" / self.channel / "history.jsonl")
 
@@ -552,8 +558,8 @@ class AntigravityConsultTest(unittest.TestCase):
                                                        session_pattern=__import__("re").compile(r"[0-9a-f-]{36}")),
                                   store=SimpleNamespace(transcript=lambda workdir, sid: None),
                                   backend=SimpleNamespace(session_digest=digest,
-                                                          capabilities=lambda ctx: HarnessCapabilities(collab=True,
-                                                                                                       read_only=True)))
+                                                          capabilities=lambda ctx: HarnessCapabilities(
+                                                              collab=True, read_only=True, provides={"session_digest"})))
         ctx = make_context(Path("/work"), state_dir=state, topic_id=channel,
                            history_path=state / "topics" / channel / "history.jsonl", options={TOOL_LIMIT: CONSULT})
         job = make_job(job_id=3, message_id="collab-x-1", chat_id="oc_1", topic_id=channel)

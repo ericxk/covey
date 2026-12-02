@@ -464,7 +464,7 @@ def learn(runtime, messenger, ctx, record, topics, *, ask=None) -> list:
         said = memory_turn.owner_words(record, state)
         data = json.dumps(payload(ctx, record, said), ensure_ascii=False)
         raw = ask(SYSTEM, data, topics=topics, limit=SECONDS, cwd=Path(state) / "memory-learn")
-        remember, void, supersede = parse(track_judge.answer_text(raw, "claude"))
+        remember, void, supersede = parse(track_judge.answer_text(raw))
         fresh = find_job_record(state, key) or record
         if "memory_notes" in fresh:
             runtime.log(f"memory learn dropped job=#{job}: the turn has lines already")

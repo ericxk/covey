@@ -39,6 +39,7 @@ from covey.core import criteria, devices, gateways, quota_hold, topic_first, tur
 from covey.core.checkpoint import (LEAD_RULE, TOPIC_GIST_RULE, audit_recovery, checkpoint_note, checkpoint_rules, gist_note, images_note,
                                             needs_owner, normalize_questions, question_summary, read_checkpoint,
                                             release_user_wait)
+from covey.core import gates
 from covey.core.harness import (CONSULT, LEAD, TOOL_LIMIT, BridgeContext, JobCancelled, RunCallbacks, RunInputs, RunRequest, RunResult,
                                          backend_capabilities, normalize_run_result)
 from covey.core.jobs import BridgeReplyJob as ReplyJob
@@ -403,7 +404,7 @@ class Runs:
         caps = backend_capabilities(self.harness.backend, live.ctx)
         # The rules at the system level where the Harness has a channel (app/memory/rules_sent.py; COVEY_SYSTEM_RULES=0: none):
         # what this turn's session has of them, before the butler's turn, whose own rules and pack follow it.
-        system = (caps.system_instructions and rules_sent.enabled() and not proxy_topic(live.ctx)
+        system = (bool(gates.value(caps, "system_rules")) and rules_sent.enabled() and not proxy_topic(live.ctx)
                   and live.ctx.options.get(TOOL_LIMIT) != CONSULT)  # A 协作 ask's fork has its helper's: rules in its message.
         rules = self.bridge_rules(live.ctx, job, system=True) if system else ""
         job.rules_plan = self._rules_plan(live.ctx, job, session_id, rules, caps) if system else None
@@ -417,9 +418,9 @@ class Runs:
         caps = backend_capabilities(self.harness.backend, ctx)
         # A native session keeps the system rules of its first invocation: a new one starts with them, a fork has its
         # source's, a resumed one has them only if it started with them; a Harness that reads them again at every turn
-        # (``system_refresh`` "turn") has them in any session.
+        # (``system_rules`` "turn") has them in any session.
         source = session_id or ctx.options.get("fork_session")
-        live.rules_session = system and (caps.system_refresh == rules_sent.REREAD or (
+        live.rules_session = system and (rules_sent.refresh_of(caps) == rules_sent.REREAD or (
             started_with_system_rules(ctx, self.harness.spec.name, source) if source else True))
         if system and not live.rules_session:
             job.rules_plan = None  # A session from before: its rules in each resumed turn's message, as before.
@@ -661,11 +662,11 @@ class Runs:
             done = [record for record in self.harness.topic_records(ctx, job.chat_id)
                     if record.get("job_id") != job.job_id and record.get("status") not in RUNNING]
             previous, before = (done + [None, None])[:2]
-            return rules_sent.make(ctx, job, session_id, current=current, refresh=caps.system_refresh,
+            return rules_sent.make(ctx, job, session_id, current=current, refresh=rules_sent.refresh_of(caps),
                                    previous=previous, before=before, text=rules)
         except Exception as exc:  # noqa: BLE001 - the turn tells its rules whole
             self.runtime.log(f"rules plan of job=#{job.job_id} unavailable: {type(exc).__name__}")
-            return rules_sent.Plan(rules_sent.OVERRIDE, "unreadable", current, caps.system_refresh, False)
+            return rules_sent.Plan(rules_sent.OVERRIDE, "unreadable", current, rules_sent.refresh_of(caps), False)
 
     def _note_rules(self, ctx: BridgeContext, job: ReplyJob, *, fresh: bool) -> None:
         """What the turn did with its rules on its job record (``rules_sent``: system, override, or full for rules in the
@@ -850,17 +851,18 @@ class Runs:
 
     def _fit_images(self, ctx: BridgeContext, job: ReplyJob, caps, prompt: str, attachments: list[dict[str, str]]):
         """(prompt, attachments): the images the Harness takes whole go with the prompt. One over its limits
-        (``caps.image_bytes``, ``caps.image_frame``) is left out rather than fail the turn (Claude
+        (``caps.images``: one image's bytes and the request's frame) is left out rather than fail the turn (Claude
         Code ends such a turn with protocol_error): the prompt tells the model, whose message
         already names its path; the task card says so in a line of the Bridge's own; the log in one line."""
-        if not attachments or not (caps.image_bytes or caps.image_frame):
+        size, frame = tuple(gates.value(caps, "images") or ()) or (0, 0)
+        if not attachments or not (size or frame):
             return prompt, attachments
-        kept, skipped = fit_images(attachments, limit=caps.image_bytes, frame=caps.image_frame,
+        kept, skipped = fit_images(attachments, limit=size, frame=frame,
                                    used=len(prompt.encode()))
         while skipped:
-            note = skipped_images_note(skipped, caps.image_bytes)
+            note = skipped_images_note(skipped, size)
             sizes = sum(encoded_size(_file_size(item)) for item in kept)
-            if not caps.image_frame or not kept or len((prompt + note).encode()) + sizes <= caps.image_frame:
+            if not frame or not kept or len((prompt + note).encode()) + sizes <= frame:
                 break
             # The note itself took the room of the last image kept.
             last = kept.pop()
@@ -875,7 +877,7 @@ class Runs:
             try:
                 self.interaction.structured_harness_event(ctx, job, "progress_note", {
                     "id": f"bridge-images-{time.time_ns()}", "title": BRIDGE_NOTE,
-                    "text": skipped_images_card_note(skipped, caps.image_bytes, at)}, None, from_backend=False)
+                    "text": skipped_images_card_note(skipped, size, at)}, None, from_backend=False)
             except Exception as exc:  # noqa: BLE001 - the turn goes on; only the card line failed
                 self.runtime.log(f"images note not shown: {type(exc).__name__}")
         return prompt + note, kept

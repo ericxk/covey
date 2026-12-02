@@ -8,8 +8,8 @@ import time
 
 from covey.backends.agy import compaction as agy_compaction
 from covey.backends.agy.control import AgyControl, StallWatch, stall_seconds
-from covey.backends.agy.errors import (LONG_RESET, error_words, failed_turn, outcome, reset_of, said_words,
-                                       stderr_lines)
+from covey.backends.agy.errors import LONG_RESET, error_words, failed_turn, outcome, said_words, stderr_lines
+from covey.core.limit_reset import reset_after
 from covey.backends.agy.events import AntigravityEventAdapter, StreamRows
 from covey.backends.agy.words import (STALL_NOTE, STALL_SAID, STALL_SAID_ONCE, SWITCH_NOTE, next_words, quiet_words,
                                       resume_argv, stall_words, user_line)
@@ -28,7 +28,7 @@ def run_stream(request, argv, stdin, env, switch=None):
     the supplements that stopped the one before (AgyControl), or, after one that failed as SWITCHED, in the environment
     ``switch`` gives for the failure (the agy_turn hook's ``(env, note)``; None: the turn fails as it did)."""
     ctx, expected_session = request.context, request.session_id
-    state = ReplyState(ctx.options, request.inputs.run_id, request.publish)
+    state = ReplyState({"harness_label": "Antigravity", **ctx.options}, request.inputs.run_id, request.publish)
     adapter = AntigravityEventAdapter(lambda kind, data: request.emit(kind, data, None))
     control = AgyControl(lambda kind, data: request.emit(kind, data, control), device=bool(device_of(ctx)))
     adapter.control = control
@@ -142,7 +142,7 @@ def run_stream(request, argv, stdin, env, switch=None):
     cleanup = turn_outcome.cleaned_up(process, rc, forced_cleanup)
     now = time.time()
     words = error_words(rows, stderr) if status == "failed" else ""
-    reset = reset_of(words, now) if code in ("rate_limited", "quota_exhausted") else None
+    reset = reset_after(words, now) if code in ("rate_limited", "quota_exhausted") else None
     if reset is not None and reset - now > LONG_RESET:
         # "Individual quota reached … Resets in 157h33m41s" (T872): back in days, not minutes; retried every few minutes
         # as a passing limit it was, each failing. Spent, it is retried only at a reset within app/turns/auto_retry.py's wait.

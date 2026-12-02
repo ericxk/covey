@@ -1,25 +1,26 @@
 """Which Harness the butler runs on (docs/butler.md 管家用哪个 Harness), and with it a project's lead (app/project/projects.py
 step_lead, app/project/project_loop.py): the one the settings name (core/butler_settings.py Settings.harness) when they name one;
-else Claude Code (core/butler.py HARNESS) when it is enabled here and takes the Bridge's tools (core/harness.py
-bridge_tools), as before; else the first Harness in the roster's order (core/roster.py NAMES) that is enabled and takes them
-(Codex, then Antigravity). A Harness the settings name that is not enabled or cannot take the tools is not replaced: the
-owner chose it, and the start says so (app/butler/butler.py harness_note).
+else the first of the roster's butler order (core/roster.py BUTLER_ORDER: Claude Code, Codex, Antigravity, then the others)
+that is enabled here and takes the Bridge's tools (core/gates.py BUTLER). A Harness the settings name that is not enabled
+or cannot take the tools is not replaced: the owner chose it, and the start says so (app/butler/butler.py harness_note).
 
 ``drawn`` is the settings as the cards draw them: an empty ``harness`` shows the one the butler runs on now. It is never
 saved, so a deployment that names none follows what is enabled (Claude Code installed later takes over again).
 
-A model and budget saved with no Harness named are Claude Code's (the 设置 card saves Claude Code as '', and a model
-picked for another Harness saves that Harness with it, app/butler/butler_panel.py ``changes``): on another Harness the butler runs
-on its own default model instead (``model_of``)."""
+A model and budget saved with no Harness named are the Harness's they were picked for (``model_harness``: the 设置 card
+saves the first of the order as '' and names it there, and a model picked for another Harness saves that Harness with it,
+app/butler/butler_panel.py ``changes``); a file from before ``model_harness`` says nothing, and its model is the first of the
+order's (core/butler.py HARNESS), as it always was. On another Harness the butler runs on its own default model instead
+(``model_of``)."""
 from __future__ import annotations
 
 import dataclasses
 from pathlib import Path
 
 from covey.core import butler as contract
-from covey.core import butler_settings, devices
+from covey.core import butler_settings, devices, gates
 from covey.core.harness import backend_capabilities
-from covey.core.roster import NAMES
+from covey.core.roster import BUTLER_ORDER
 from covey.core.workspaces import load_config
 
 
@@ -29,22 +30,20 @@ def takes_tools(app) -> bool:
     harness = getattr(app, "harness", None)
     if app is None or harness is None:
         return False
-    return bool(backend_capabilities(app.backend, harness.context).bridge_tools)
+    return gates.allows(backend_capabilities(app.backend, harness.context), gates.BUTLER, harness.context)
 
 
-# The Harnesses a butler with none named falls back to after Claude Code, in this order, before the roster's others
-# (DeepSeek Harness takes the Bridge's tools too since T700, but a deployment that had Codex or Antigravity keeps it).
-FALLBACKS = ("codex", "agy")
+def preferred() -> str:
+    """The first of the roster's butler order (core/roster.py BUTLER_ORDER): the one the 设置 card saves as ''."""
+    return contract.HARNESS
 
 
 def default_name(apps) -> str:
-    """The Harness the butler runs on when its settings name none: Claude Code when it can, else Codex, then
-    Antigravity (FALLBACKS), then the first Harness of the roster's order (then any other enabled one) that can; Claude
-    Code when none can (the start says it is missing)."""
-    if takes_tools(apps.get(contract.HARNESS)):
-        return contract.HARNESS
-    order = [*FALLBACKS, *NAMES, *(name for name in apps if name not in NAMES)]
-    return next((name for name in order if name != contract.HARNESS and takes_tools(apps.get(name))), contract.HARNESS)
+    """The Harness the butler runs on when its settings name none: the first of the roster's butler order
+    (core/roster.py BUTLER_ORDER: Claude Code, Codex, Antigravity, then the roster's others; then any other enabled one)
+    that can; the first of that order when none can (the start says it is missing)."""
+    order = [*BUTLER_ORDER, *(name for name in apps if name not in BUTLER_ORDER)]
+    return next((name for name in order if takes_tools(apps.get(name))), contract.HARNESS)
 
 
 def name_of(settings, apps) -> str:
@@ -61,9 +60,11 @@ def chosen(state_dir, apps) -> tuple:
 
 
 def model_of(settings, name) -> tuple:
-    """(model, budget) the butler runs with on the Harness ``name``: the settings', but for a fallback's (no Harness named,
-    ``name`` not Claude Code: what they say is Claude Code's), its own default ('', '')."""
-    if not settings.harness and name != contract.HARNESS:
+    """(model, budget) the butler runs with on the Harness ``name``: the settings', but on a Harness other than the one
+    they were picked for (``harness``, else ``model_harness``, else the first of the butler order: a file from before
+    ``model_harness``), its own default ('', '')."""
+    owner = settings.harness or getattr(settings, "model_harness", "") or contract.HARNESS
+    if name != owner:
         return "", ""
     return settings.model, settings.effort
 

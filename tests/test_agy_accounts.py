@@ -24,7 +24,7 @@ from unittest import mock
 
 from covey.backends.agy.bridge import AntigravityBackend
 from covey.core import extensions
-from covey.core.harness import UUID_RE, RunCallbacks, RunInputs, RunRequest
+from covey.core.harness import UUID_RE, HarnessCapabilities, RunCallbacks, RunInputs, RunRequest
 from covey.backends.agy import account_homes as agy_homes
 from covey.backends.agy import accounts as agy_accounts
 from covey.core import quota
@@ -853,7 +853,8 @@ class RelayTests(unittest.TestCase):
     def test_the_new_conversation_gets_the_transcript_and_the_old_ones_last_steps(self):
         from covey.app.launch import switch_handoff
         read = []
-        backend = SimpleNamespace(session_digest=lambda _ctx, sid, limit: read.append((sid, limit)) or "#3 工具 run_command: pytest")
+        backend = SimpleNamespace(session_digest=lambda _ctx, sid, limit: read.append((sid, limit)) or "#3 工具 run_command: pytest",
+                                  capabilities=lambda ctx: HarnessCapabilities(provides=frozenset({"session_digest"})))
         relay = {"from": SID, "why": "原会话在主号上，主号的 Gemini 额度用完了（03:10 恢复）"}
         with mock.patch.object(switch_handoff, "read_topic", return_value={"topic_id": "t1", "binding_revision": 2}), \
                 mock.patch.object(switch_handoff, "write_transcript", return_value=(Path("/absolute/transcript-r2.md"), 4)):

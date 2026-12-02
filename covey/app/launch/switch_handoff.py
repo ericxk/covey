@@ -4,8 +4,9 @@ The next message after a rebind starts a fresh native session on the new Harness
 prompt carries, instead of the whole conversation, the path of a transcript file written for it: every user
 message and final reply of the topic, plus where each earlier Harness keeps its native
 session. Any Harness can read a file, while a deep link (such as Codex's) only
-opens in its own client. When the old binding has a session its backend can summarize (``handoff_summary``:
-Claude's, on a fork of the session, backends/claude/handoff.py), the old model's short summary comes with it
+opens in its own client. When the old binding has a session its backend can summarize (``handoff_summary``, which it
+declares in ``provides``, core/gates.py HANDOFF_SUMMARY: Claude Code's on a fork of the session, backends/claude/handoff.py;
+Codex's on an ephemeral fork of its thread, backends/codex/handoff.py), the old model's short summary comes with it
 (<topic>/handoff/summary-r<revision>.md) and only the last round in plain text; otherwise (no session, another
 Harness, a switch recorded before the summary existed or with a ↩️ 回退 pending, a failure or timeout) the last
 HANDOFF_ROUNDS rounds. While the summary is asked for, a Bridge line on the task card says so, then its outcome.
@@ -36,9 +37,10 @@ from covey.app import availability
 from covey.app.binding import latest_switch_revision
 from covey.cards.switch_form import handoff_block
 from covey.cards.topic_actions import switch_panel, topic_panel
+from covey.core import gates
 from covey.core import assist, devices, quota_hold
 from covey.core.defaults import work_mode_tag
-from covey.core.harness import backend_capabilities
+from covey.core.harness import backend_capabilities, provides
 from covey.core.jobs import topic_job_records
 from covey.core.session_guard import session_is_blocked
 from covey.core.state import epoch_seconds, write_private_text
@@ -340,9 +342,9 @@ def relay_handoff(ctx, backend, relay) -> str:
         path, rounds = write_transcript(ctx, read_topic(ctx))
     except (OSError, ValueError, KeyError, TypeError):
         path, rounds = None, 0
-    reader = getattr(backend, "session_digest", None)
+    reader = backend.session_digest if provides(backend, ctx, gates.SESSION_DIGEST) else None
     try:
-        digest = str(reader(ctx, old, RELAY_DIGEST) or "") if callable(reader) else ""
+        digest = str(reader(ctx, old, RELAY_DIGEST) or "") if reader is not None else ""
     except Exception:  # noqa: BLE001 - the handoff goes without it
         digest = ""
     return relay_note(why, path, rounds, digest)
@@ -454,7 +456,8 @@ class SwitchHandoff:
         if kept:
             return kept, path, ""  # An earlier attempt at this first run made it.
         app = self.topics.apps.get(old.get("harness_id")) if self.topics is not None else None
-        summarize = getattr(app.backend, "handoff_summary", None) if app is not None else None
+        summarize = (app.backend.handoff_summary if app is not None and app.harness.context is not None
+                     and provides(app.backend, app.harness.context, gates.HANDOFF_SUMMARY) else None)
         workdir = Path(str(old.get("workdir") or ctx.workdir))
         if not old.get("session_id"):
             why = "no session"

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import dataclasses
 
+from covey.core import gates
 from covey.core import turn_source
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT, TOOL_NOTES
 from covey.core.proxy import read_contacts
@@ -83,12 +84,12 @@ def limited(access, ctx, job, log=lambda _: None):
 def refusal(ctx, capabilities, title) -> str:
     """Why a READ, CONSULT or LEAD turn does not run on this Harness (it cannot hold the turn to reading), '' when it may."""
     found = ctx.options.get(TOOL_LIMIT)
-    if found == CONSULT and not (capabilities.read_only and capabilities.collab):
+    if found == CONSULT and not gates.allows(capabilities, gates.CONSULT, ctx):
         return f"{title} 还不能做只读咨询，这一轮没有启动。"
-    if found == LEAD and not capabilities.bridge_tools:
+    if found == LEAD and not gates.allows(capabilities, gates.LEAD, ctx):
         return (f"{title} 不能当专项负责人（用不了 Bridge 工具，也守不住只读），这一轮没有启动。"
                 "可以点专项卡上的「换配置」，换成能接 Bridge 工具的 Harness。")
-    if found != READ or capabilities.read_only:
+    if found != READ or gates.allows(capabilities, gates.READ_ONLY, ctx):
         return ""
     return (f"这一轮只能只读，{title} 做不到只读，这一轮没有启动。"
             "可以点“🔁 换配置”换到 Claude 或 Codex 的模型再发一次。")

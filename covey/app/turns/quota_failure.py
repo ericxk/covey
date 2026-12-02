@@ -1,4 +1,5 @@
-"""A Claude turn that failed on its model's limit, put right by the gateway's quota snapshot (docs/quota.md 失败说明, T831).
+"""A turn that failed on its model's limit, put right by the gateway's quota snapshot (docs/quota.md 失败说明, T831), on a
+Harness that declares it (core/gates.py QUOTA_REFINE: Claude Code, whose login a gateway's pool may stand behind).
 
 A gateway in front of Claude Code says a spent pool on a 429 (its words say so: core/limit_reset.py ``quota_spent``),
 but a pool whose accounts all need a sign-in only as a 503, which Claude Code calls "a server-side issue, usually
@@ -21,9 +22,11 @@ import dataclasses
 import datetime as _dt
 import time
 
-from covey.core import providers, quota, quota_sources
+from covey.app.harnesses import declared
+from covey.core import gates, providers, quota, quota_sources
 
 CODES = ("rate_limited", "server_fault", "quota_exhausted")
+FALLBACK = "claude"  # The Harness ``own_login`` asks of when a caller names none (an older caller's: Claude Code's).
 RECHECK = 30  # Seconds: a snapshot older than this is read again before it decides.
 NO_ACCOUNT = "网关里没有能用的号（都要重新登录、已到期或已暂停），要网关的主人处理；重试不会成功"
 
@@ -34,9 +37,9 @@ def clock(at, now) -> str:
     return f"{moment:%H:%M}" if moment.date() == today else f"{moment.month}月{moment.day}日 {moment:%H:%M}"
 
 
-def own_login(ctx) -> bool:
-    """Whether ``ctx``'s turn signs in as Claude Code itself does (the gateway's snapshot is its pool's)."""
-    provider = providers.provider_of("claude", getattr(ctx, "model", ""))
+def own_login(ctx, harness=FALLBACK) -> bool:
+    """Whether ``ctx``'s turn signs in as the Harness ``harness`` itself does (the gateway's snapshot is its pool's)."""
+    provider = providers.provider_of(harness, getattr(ctx, "model", ""))
     return provider is None or not provider.prefix or bool(provider.own_login)
 
 
@@ -61,12 +64,12 @@ def refine(harness, ctx, result, now=None):
     """``result`` (a RunResult) as the gateway's snapshot says of its failure (see the module docstring); a spent quota
     whose words said when it is back (``limit.reset_at``) says it on its card."""
     outcome = getattr(result, "outcome", None)
-    if (harness != "claude" or outcome is None or outcome.status != "failed" or outcome.error_code not in CODES
-            or not quota_sources.enabled()):
+    if (harness not in declared(gates.QUOTA_REFINE) or outcome is None or outcome.status != "failed"
+            or outcome.error_code not in CODES or not quota_sources.enabled()):
         return result
     now = time.time() if now is None else now
     found = None
-    if not getattr(ctx, "device", "") and own_login(ctx):
+    if not getattr(ctx, "device", "") and own_login(ctx, harness):
         try:
             found = snapshot(ctx, now)
         except Exception:  # Only words on a card: the turn's result stands.

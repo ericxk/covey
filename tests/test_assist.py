@@ -54,7 +54,9 @@ def native_app(name, spawns, *, answer=ANSWER, state):
 
 
 def claude_app(state):
-    backend = SimpleNamespace(wrap_argv=lambda argv, ctx: argv, child_env=lambda ctx: {}, name="claude")
+    # Claude Code answers through the Bridge's own one-shot of its CLI, which its capabilities declare (core/gates.py ONE_SHOT).
+    backend = SimpleNamespace(wrap_argv=lambda argv, ctx: argv, child_env=lambda ctx: {}, name="claude",
+                              capabilities=lambda ctx: HarnessCapabilities(provides=frozenset({"one_shot"})))
     return harness_app(backend, SimpleNamespace(backend_cmd=["claude"], state_dir=state, options={}, device=None))
 
 

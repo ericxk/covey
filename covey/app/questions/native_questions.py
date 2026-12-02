@@ -17,6 +17,8 @@ from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.proxy import NO_QUESTION
+from covey.core import gates
+from covey.core.harness import backend_capabilities
 from covey.core.roster import LIVE_QUESTIONS
 from covey.cards.question_cards import question_element
 from covey.app.butler import butler_relay
@@ -100,8 +102,9 @@ class NativeQuestions:
 
     def refused_in_proxy_topic(self, ctx, job, data, rpc):
         """A 代答 topic (app/proxy/proxy.py) never asks the owner: its native question is answered at once with
-        NO_QUESTION and the turn goes on to its reply. Not a Harness that cannot refuse one (``refuses_questions``)."""
-        if not self.harness.spec.refuses_questions:
+        NO_QUESTION and the turn goes on to its reply. Not a Harness whose refusal ends the run (core/gates.py
+        ``refusal_ends_run``)."""
+        if gates.refusal_ends_run(backend_capabilities(getattr(self.harness, "backend", None), ctx), self.harness.spec):
             return False
         try:
             if not read_topic(ctx).get("proxy"):

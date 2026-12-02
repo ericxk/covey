@@ -38,7 +38,8 @@ from covey.core import butler as contract
 from covey.core import inbound_ledger, turn_source
 from covey.core import track_route as route
 from covey.core.deliveries import delivery_path, read_delivery
-from covey.core.harness import backend_capabilities
+from covey.core import gates
+from covey.core.harness import backend_capabilities, provides
 from covey.core.history_storage import recent_history
 from covey.core.jobs import JOB_STOP_ACTION_KIND
 from covey.core.session_state import capture_session_state, compare_and_set_session, read_session_id
@@ -488,7 +489,9 @@ def fork_options(ctx, harness, chat, log) -> dict | None:
         record = max(under_way, key=lambda row: int(row.get("job_id") or 0), default=None)
         if record is None or not record.get("prompt_uuid") or record.get("prompt_session") != session:
             return {"fork_session": session}  # Nothing under way, or its question is not in the file yet: all of it.
-        if not backend_capabilities(harness.backend, ctx).rewind:
+        # Its question's place, on a Harness that forks a session at one of its turns (core/gates.py FORK_AT). Without it
+        # the track starts on a new session (a 协作 ask starts from the record: app/collab/collab_channel.py fork_plan).
+        if not provides(harness.backend, ctx, gates.FORK_AT):
             return None
         keep = str(harness.backend.rewind_point(ctx, session, record["prompt_uuid"]).get("keep") or "")
         return {"fork_session": session, "fork_at": keep} if keep else None

@@ -23,7 +23,8 @@ import time
 from pathlib import Path
 
 from covey.core import collab
-from covey.core.harness import backend_capabilities
+from covey.core import gates
+from covey.core.harness import backend_capabilities, provides
 from covey.core.history_storage import recent_history
 from covey.core.jobs import topic_job_records, upsert_job_record
 from covey.core.locks import LOCK
@@ -119,12 +120,15 @@ def fork_plan(harness, ctx, helper, chat) -> dict:
     running = [record for record in topic_job_records(Path(state), helper, chat_id=chat) if record.get("status") in RUNNING]
     current = max(running, key=lambda record: int(record.get("job_id") or 0), default=None)
     if current is not None:
-        # A turn of the helper runs meanwhile (the owner's message came after the ask was taken): only what came before it.
-        if not caps.rewind or not current.get("prompt_uuid") or current.get("prompt_session") != session:
+        # A turn of the helper runs meanwhile (the owner's message came after the ask was taken): only what came before it,
+        # on a Harness that forks a session at one of its turns (core/gates.py FORK_AT: Claude Code's rewind_point).
+        # Without it the channel starts from the record (a track of the butler forks all of it: app/butler/butler_tracks.py).
+        if (not gates.provided(caps, gates.FORK_AT, device=gates.on_device(ctx)) or not current.get("prompt_uuid")
+                or current.get("prompt_session") != session):
             return {}
         keep = str((harness.backend.rewind_point(ctx, session, current["prompt_uuid"]) or {}).get("keep") or "")
         return {**plan, "fork_at": keep} if keep else {}
-    marker = read_object(folder / "rewind-next.json")
+    marker = read_object(folder / "rewind-next.json") if gates.provided(caps, gates.FORK_AT, device=gates.on_device(ctx)) else {}
     if marker.get("token") and marker.get("session_id") == session and marker.get("keep"):
         plan["fork_at"] = str(marker["keep"])  # The owner dropped a turn the helper has not run past yet.
     return plan
@@ -132,11 +136,13 @@ def fork_plan(harness, ctx, helper, chat) -> dict:
 
 def trail(harness, ctx, helper, log=lambda _: None) -> str:
     """What the helper's native session did, read only off this machine's files by its Harness
-    (``backend.session_digest(ctx, session)``, Antigravity's: backends/agy/trajectory.py), for a turn that cannot fork it;
-    '' when the Harness has no such reading, the helper no session, or nothing could be read."""
-    reader = getattr(harness.backend, "session_digest", None)
+    (``backend.session_digest(ctx, session)``, Antigravity's: backends/agy/trajectory.py, core/gates.py SESSION_DIGEST),
+    for a turn that cannot fork it; '' when the Harness has no such reading, the helper no session, or nothing could be read."""
+    if not provides(harness.backend, ctx, gates.SESSION_DIGEST):
+        return ""
+    reader = harness.backend.session_digest
     session = helper_session(harness, ctx.state_dir, helper)
-    if not callable(reader) or not session:
+    if not session:
         return ""
     try:
         return str(reader(ctx, session) or "")

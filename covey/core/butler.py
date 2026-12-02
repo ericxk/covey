@@ -19,15 +19,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from covey.core.roster import BUTLER_ORDER
 from covey.core import env as cenv
 from covey.core import butler_tracks, collab, metrics, projects, topic_first, triage
 
 ENV = "COVEY_BUTLER"
 MCP_SERVER = "bridge"  # The MCP server's name in the butler's session: its tools are mcp__bridge__<tool> in Claude Code.
-# The butler's Harness when its settings name none (core/butler_settings.py Settings.harness) and Claude Code can run it;
-# else the first enabled Harness that takes the Bridge's tools (core/harness.py HarnessCapabilities.bridge_tools,
-# app/butler_harness.py). Any of those may be chosen on the 设置 card.
-HARNESS = "claude"
+# The butler's Harness when its settings name none (core/butler_settings.py Settings.harness) and it can run it: the first
+# of the roster's butler order (core/roster.py BUTLER_ORDER, ``butler_rank``); else the first enabled Harness of that order
+# that takes the Bridge's tools (core/harness.py HarnessCapabilities.bridge_tools, app/butler_harness.py). Any of those may
+# be chosen on the 设置 card. A model saved with no Harness named before ``model_harness`` (2026-12) is this one's.
+HARNESS = BUTLER_ORDER[0]
 MCP_ENTRY = "bin/covey_butler_mcp.py"  # Relative to the release the Bridge runs from.
 STATE_ENV = "COVEY_BUTLER_STATE"  # Tells the MCP server the Bridge's state directory.
 JOB_ENV = "COVEY_BUTLER_JOB"  # The key of the butler job whose session runs the server; the Bridge checks it.

@@ -12,6 +12,8 @@ from pathlib import Path
 import subprocess
 import time
 
+from covey.app.harnesses import declared
+from covey.core import gates
 from covey.core.jobs import (context_for_record, find_job_record, select_job_records, update_job_record_if,
                              upsert_job_record)
 from covey.core.loops import every
@@ -322,6 +324,13 @@ def notice_send(intent, text, base_key):
     return text, base_key + '-' + hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
+def signalling() -> frozenset:
+    """The Harnesses of the roster whose turns give the explicit upstream safety signals this guard reads (they declare
+    core/gates.py POLICY_SIGNALS: Claude Code's), enabled or not, so a turn still running on one disabled since is stopped
+    as before."""
+    return declared(gates.POLICY_SIGNALS)
+
+
 def tick(gateway, ctx):
     state = ctx.state_dir
     # Resume interrupted stops before fetching, even if VPS is temporarily unreachable.
@@ -345,14 +354,15 @@ def tick(gateway, ctx):
         enabled = True
     if not enabled:
         return
-    records = select_job_records(state, lambda r: r.get('backend') == 'claude'
+    backends = signalling()
+    records = select_job_records(state, lambda r: r.get('backend') in backends
                                  and r.get('status') in {'running', 'cancel_requested'})
     for path in sorted((Path(state) / 'policy-inbox').glob('*.json')):
         saved = read_json(path, {})
         if saved.get('status') != 'pending':
             continue
         row = saved['observation']
-        record, reason = match_task(row, records, time.time())
+        record, reason = match_task(row, records, time.time(), backends)
         if record:
             reason = claim(state, row, record)
         # A session may not yet be written by the runner: retain for a bounded retry.

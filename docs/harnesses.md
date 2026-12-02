@@ -29,7 +29,7 @@ Harness 是执行任务的 Agent 程序。本篇按上手顺序写：有哪些�
 - **分叉**：管家分叉出的话题（[开话题、转交、分叉](butler.md#开话题转交分叉)）复制原话题的原生会话；不支持或原话题正在执行时改用已完成的对话记录。**换配置**都开新会话。
 - **只有 Claude Code 有的**：[回退一步](usage.md#回退一步)、本轮未全部完成后自动继续、轮前压缩。
 - **管家、专项负责人和辅助模型**：管家和专项负责人跑在能接 Bridge 工具的 Harness 上，核心的四个（不含 ACP，见 [ACP](#acp)）都能：Claude Code、Codex、Antigravity，以及 DeepSeek Harness（自带的 `dsh-mcp-client`）（`HarnessCapabilities.bridge_tools`）；设置卡没指定时先用 Claude Code，没有就依次找 Codex、Antigravity，再找 DeepSeek Harness（`app/butler_harness.py`）。负责人和管家用同一套配置（设置卡“管家和负责人”一段），某个专项要单独换点专项卡的「换配置」（[专项 · 负责人用哪个 Harness](projects.md#负责人用哪个-harness)）。负责人只读：Claude Code 只给读和搜索的工具，Codex 跑只读轮（见[执行权限](#执行权限)），Antigravity 用本轮的拒绝规则，DeepSeek Harness 用 read-only 权限预设（没有可用沙箱的机器上 bash 整个不能用），见[专项 · 负责人只读](projects.md#负责人只读)。后台的一问一答经辅助模型，默认跟着管家换（`ask_once`；DeepSeek Harness 和扩展里没声明 `ask_once` 的 Harness 不能一问一答，不在候选里；[配置 · 辅助模型](configuration.md#辅助模型)）。扩展里的 Harness 没声明 `bridge_tools` 的不能当管家、负责人。
-- **每个内置 Harness 都有的**：限流（429）和临时故障（过载、5xx、连接断开）后[自动重试](reference.md#自动重试)（`rate_limit_retry`、`fault_retry`）。各家怎么认出这两类写在下面各自的“失败”一行；登录失效、额度用完、模型不存在、请求被拒、安全拒绝和停止不重试。
+- **每个内置 Harness 都有的**：限流（429）和临时故障（过载、5xx、连接断开）后[自动重试](reference.md#自动重试)（能力位 `retry` 里的 `rate_limited`、`server_fault`）。各家怎么认出这两类写在下面各自的“失败”一行；登录失效、额度用完、模型不存在、请求被拒、安全拒绝和停止不重试。
 - **交接摘要**（[换配置之后](reference.md#换配置之后)）：Claude Code、Codex 在原会话的分叉上写；Antigravity 和 dsh 的命令行只能续接会话（`--conversation`、`--session-id`），续接会把摘要这一轮留在原会话里，所以不写，新模型拿最近 3 轮原文。
 
 ## 安装和登录 Harness
@@ -239,13 +239,13 @@ ACP（Agent Client Protocol v1，stdio 上的 JSON-RPC 2.0）是编程 agent 和
   | agent 协商到 | 点亮 | 说明 |
   | --- | --- | --- |
   | `sessionCapabilities.resume` | 续接用 `session/resume` | 不重放历史；没有就 `session/load` |
-  | `promptCapabilities.image`（且没写 `drops_images`） | `image_bytes` | 图随消息发（ACP 的 `image` 块，单张上限同 Claude Code）；读不了的图在执行过程里说一句，消息里本来就写着路径 |
-  | `sessionCapabilities.systemPrompt` | `system_instructions`，`system_refresh` 为 `compaction` | 规则放在会话的系统提示里（`append`），不再塞进消息；协议规定续接时发同一份、agent 到下次压缩才换，所以按“压缩才换”记。agent 回 `-32602` 不接时去掉重发，规则改放消息开头 |
-  | `_meta.steering.supported`（`_session/steering` 扩展） | `steering` | 回合进行中把补充发进去（`idleBehavior: promptRequired`，agent 不会为它另开一轮）：`injected` 算收到；`promptRequired`、`failed` 或报错算没发出，Bridge 留到下一轮；15 秒没回应算“可能已送达”，不重发。没协商到照旧：补充排到下一轮 |
+  | `promptCapabilities.image`（且没写 `drops_images`） | `images` | 图随消息发（ACP 的 `image` 块，单张上限同 Claude Code）；读不了的图在执行过程里说一句，消息里本来就写着路径 |
+  | `sessionCapabilities.systemPrompt` | `system_rules` 为 `compaction` | 规则放在会话的系统提示里（`append`），不再塞进消息；协议规定续接时发同一份、agent 到下次压缩才换，所以按“压缩才换”记。agent 回 `-32602` 不接时去掉重发，规则改放消息开头 |
+  | `_meta.steering.supported`（`_session/steering` 扩展） | `steer` 为 `live` | 回合进行中把补充发进去（`idleBehavior: promptRequired`，agent 不会为它另开一轮）：`injected` 算收到；`promptRequired`、`failed` 或报错算没发出，Bridge 留到下一轮；15 秒没回应算“可能已送达”，不重发。没协商到照旧：补充排到下一轮 |
   | `sessionCapabilities.fork` | `native_fork` | 分叉的第一轮 `session/fork`；失败就开新会话并说明 |
   | `mcpCapabilities` | （不点亮能力位） | 这一轮带的 MCP 服务（`options["mcp_config"]`）原样转给 agent（stdio 一律，http、sse 要它声明了对应传输）；协作轮不给。`bridge_tools` 不点亮：管家、负责人不会因为 agent 说自己能接 MCP 就跑到它上面 |
-  | 表单提问 `elicitation/create`，方言的 `question_requests` | `questions` | 名单（`core/roster.py`）给 `acp` 打开 `live_questions` 以后才声明、才点亮：表单每个字段一题（题面取字段的说明，单题时取表单的话；表单的话只说“有个问题”时取字段标题，agy 就这样），只收给定选项的是单选（数组是多选、布尔是“是/否”），文字和数字字段让主人写，选项旁的自由回答字段（`_other`、`_custom`）不另成一题、主人写的不在选项里的字放进去；回答回成表单的 `accept`。没打开时表单回 `decline`，执行过程里说一句，问题照旧走检查点 |
-  | （无论协商到什么） | `read_only`、`collab` 不点亮 | ACP 本身不做沙箱：只有配置的 `verified` 点亮。点亮后只读轮（`READ`）和协作轮（`CONSULT`，要 `read_only` 和 `consult` 都写）在它上面跑：不加全自动参数，权限请求只批准读取和搜索（`read`、`search`、`think`，网页抓取也拒绝），协作轮不提问、不给 MCP；没写 `verified` 的 agent 收到这类轮直接记 `read_only_refused`，不起进程 |
+  | 表单提问 `elicitation/create`，方言的 `question_requests` | `question_mode` 为 `live` | 名单（`core/roster.py`）给 `acp` 的 `question_mode` 写 `live` 以后才声明、才点亮：表单每个字段一题（题面取字段的说明，单题时取表单的话；表单的话只说“有个问题”时取字段标题，agy 就这样），只收给定选项的是单选（数组是多选、布尔是“是/否”），文字和数字字段让主人写，选项旁的自由回答字段（`_other`、`_custom`）不另成一题、主人写的不在选项里的字放进去；回答回成表单的 `accept`。没打开时表单回 `decline`，执行过程里说一句，问题照旧走检查点 |
+  | （无论协商到什么） | `read_only`、`consult` 不点亮 | ACP 本身不做沙箱：只有配置的 `verified` 点亮。点亮后只读轮（`READ`）和协作轮（`CONSULT`，要 `read_only` 和 `consult` 都写）在它上面跑：不加全自动参数，权限请求只批准读取和搜索（`read`、`search`、`think`，网页抓取也拒绝），协作轮不提问、不给 MCP；没写 `verified` 的 agent 收到这类轮直接记 `read_only_refused`，不起进程 |
 
 - **权限**：agent 的 `session/request_permission` 立即回答，不悬着等。全自动（默认，同别的 Harness）批准每一个请求；harnesses.json 里 ACP 的参数写 `--no-skip-permissions`（或某个 agent 写 `"permission": "safe"`）就是默认：只批准读取和搜索（`read`、`search`、`think`、`fetch`），写文件和执行命令拒绝，执行过程里写一句“默认权限拒绝了……”，没有选项可选时回答“取消”。Covey 核心没有话题级的工作模式（那是扩展的），所以权限按 Harness 和 agent 配置，不按话题。
 - **停止**：任务卡上点停止发 `session/cancel`；agent 8 秒内不答就停掉整个进程组。设了 `--acp-timeout` 超时同样先 `cancel`。

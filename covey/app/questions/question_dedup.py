@@ -368,11 +368,17 @@ def marks(hits) -> dict:
 
 def in_turn(harness, rpc) -> bool:
     """Whether a refused question goes back to the model in the same turn: the Harness refuses without ending the run
-    (``refuses_questions``) and keeps the turn open on its questions (LIVE_QUESTIONS), and this question is such a one."""
+    (core/gates.py ``refusal_ends_run``) and keeps the turn open on its questions (LIVE_QUESTIONS), and this question is such
+    a one."""
+    from covey.core import gates
+    from covey.core.harness import backend_capabilities
     from covey.core.roster import LIVE_QUESTIONS
 
     spec = getattr(harness, "spec", None)
-    return (spec is not None and getattr(spec, "refuses_questions", False) is True and spec.name in LIVE_QUESTIONS
+    caps = (backend_capabilities(getattr(harness, "backend", None), getattr(harness, "context", None))
+            if spec is not None else None)
+    return (spec is not None and getattr(spec, "refuses_questions", False) is True
+            and not gates.refusal_ends_run(caps, spec) and spec.name in LIVE_QUESTIONS
             and rpc is not None and getattr(rpc, "native_blocking_questions", False) is True
             and callable(getattr(rpc, "reject_question", None)))
 

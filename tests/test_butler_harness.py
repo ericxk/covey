@@ -29,7 +29,10 @@ BRIDGE_TOOLS = {"mcpServers": {"bridge": {"command": "python3", "args": ["mcp.py
 
 
 def app(name, *, tools=True, ask_once=False, workdir="/absolute/work"):
-    backend = SimpleNamespace(capabilities=lambda ctx: HarnessCapabilities(bridge_tools=tools, ask_once=ask_once))
+    # Claude Code answers through the Bridge's own one-shot of its CLI, as its backend declares (core/gates.py ONE_SHOT).
+    one_shot = frozenset({"one_shot"}) if name == "claude" and not ask_once else frozenset()
+    backend = SimpleNamespace(capabilities=lambda ctx: HarnessCapabilities(bridge_tools=tools, ask_once=ask_once,
+                                                                           provides=one_shot))
     context = SimpleNamespace(default_workdir=Path(workdir), state_dir=Path("/absolute/state"), device=None,
                               options={"harness_id": name}, backend_cmd=[name])
     return SimpleNamespace(backend=backend, harness=SimpleNamespace(backend=backend, context=context))

@@ -12,7 +12,7 @@ import dataclasses
 import shlex
 from typing import Any
 
-from covey.core import env as cenv, home
+from covey.core import env as cenv, gates, home
 from covey.core.harness import BackendRuntime, HarnessCapabilities, HARNESS_REGISTRY, for_device
 
 from covey.core.process_env import child_process_env, process_device
@@ -85,16 +85,22 @@ class CodexBackend(BackendRuntime):
         return sandbox_mode(ctx)
 
     def capabilities(self, ctx):
-        # collab: a 协作 ask held to CONSULT in a private CODEX_HOME (backends/codex/consult.py; C8 on the installed CLI:
-        # tests/test_collab_c8.py, the exec-policy, apps, network and memory checks). rate_limit_retry, fault_retry: what
-        # backends/codex/turn.py codex_failure_code tells apart. ask_once: backends/codex/judge.py.
-        return for_device(HarnessCapabilities(questions=True, steering=True, native_fork=True, session_files=True,
-                                              bridge_tools=True, read_only=True, collab=True, rate_limit_retry=True,
-                                              fault_retry=True, ask_once=True,
-                                              question_tool=QUESTION_TOOL,
+        # consult: a 协作 ask held to CONSULT in a private CODEX_HOME (backends/codex/consult.py; C8 on the installed CLI:
+        # tests/test_collab_c8.py, the exec-policy, apps, network and memory checks). retry: what
+        # backends/codex/turn.py codex_failure_code tells apart. ask_once: backends/codex/judge.py. question_mode "paused":
+        # a request_user_input interrupts the turn, which resumes with the answer. No session_files: nothing here reads a
+        # Codex turn's subagents off its rollout (no ``subagent_report``), so no gate needs them (core/gates.py SUBAGENTS).
+        return for_device(HarnessCapabilities(question_mode=gates.PAUSED, question_tool=QUESTION_TOOL, steer=gates.LIVE,
+                                              native_fork=True, bridge_tools=True, read_only=True,
+                                              consult=True, retry=frozenset({gates.RATE_LIMITED, gates.SERVER_FAULT}),
+                                              ask_once=True,
                                               # The bridge rules in a new thread's developerInstructions, kept from its
                                               # start through compactions (codex-cli 0.172.0, app/memory/rules_sent.py).
-                                              system_instructions=True), ctx)
+                                              system_rules=gates.START,
+                                              # Its turn's localImage items (backends/codex/appserver.py), no limit known.
+                                              images=(0, 0),
+                                              # backends/codex/handoff.py
+                                              provides=frozenset({gates.HANDOFF_SUMMARY})), ctx)
 
     def ask_once(self, ctx, system, data, *, limit, cwd=None, follow="", effort=""):
         """One question to Codex and nothing else (backends/codex/judge.py): the answer's text, or AskFailed. ``follow``:

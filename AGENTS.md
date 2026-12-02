@@ -88,6 +88,7 @@
 | 文件 | 管什么 |
 | --- | --- |
 | `app/access.py` | Who the Bridge serves: the one place that decides it |
+| `app/account_pools.py` | Several accounts of one Harness and their quotas |
 | `app/answers.py` | Answers to questions, without saving or sending anything |
 | `app/app.py` | BridgeApp: one Harness's components and its entry points |
 | `app/artifact_policy.py` | What of a task's artifacts may be published |
@@ -336,7 +337,7 @@
 | `app/turns/outbox.py` | Resume delivery of authorized saved replies only |
 | `app/turns/policy_guard.py` | Independent policy stop consumer: covers adopted runners from older releases |
 | `app/turns/policy_retry.py` | One retry on an older model after an official safety refusal |
-| `app/turns/quota_failure.py` | A Claude turn that failed on its model's limit, put right by the gateway's quota snapshot |
+| `app/turns/quota_failure.py` | A turn that failed on its model's limit, put right by the gateway's quota snapshot, on a Harness that … |
 | `app/turns/record_cards.py` | Writes to a job's card from its record once its own writer has ended (finished, or the job is in another … |
 | `app/turns/recovery_cards.py` | The card of a task that did not end as it should (interrupted, failed, or its result not delivered) and the … |
 | `app/turns/redelivery.py` | Sending a recorded task's saved result or question again, without running the model (检查并继续 on a task whose … |
@@ -492,6 +493,7 @@
 | `core/file_cache.py` | The Bridge's copy of the small files its web page and boards look at on every pass (the page's config … |
 | `core/file_lock.py` | Explicit host-local lock files |
 | `core/first_import.py` | 首次导入, its first part (no model, nothing sent to Feishu) |
+| `core/gates.py` | What a topic may do on its Harness |
 | `core/gateways.py` | 模型网关的配置：一个网关是“OpenAI Responses / Anthropic Messages 兼容”的上游，由数据描述，可以有多个。 |
 | `core/groups.py` | The group records: one per group, `<state>/groups/<sha256(chat_id)>.json`, with `chat_id`, `active` … |
 | `core/harness.py` | Harness adapter contracts for the Feishu bridge |
@@ -577,6 +579,7 @@
 | `core/reply_state.py` | The verified reply and the outcome of one turn of Codex or dsh |
 | `core/repomap.py` | The repo map: the git repositories and plain directories this deployment works in, on this machine or on a … |
 | `core/result.py` | Validated root reply identity, separate from execution and continuation rights |
+| `core/result_row.py` | A Claude Code result row read alone: what failed and what it said (`result_failure`, `claude_words`) |
 | `core/revisits.py` | 到点回来看: a topic ends its turn with `revisit` in its checkpoint (when, and what to look at) and the Bridge … |
 | `core/rich_md.py` | 富文本块: the few kinds of block a reply's Markdown may hold beyond CommonMark and GFM, told apart line by line … |
 | `core/role_rules.py` | What the owner adds to a role's rules (我的追加) |

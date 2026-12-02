@@ -10,6 +10,7 @@ from covey.app.turns import policy_guard
 from covey.app.project import triage as triage_flow
 from covey.core import background, inbound_ledger, timing, triage
 from covey.core.butler_tool_specs import ALL_NAMES, BUTLER_PROJECT_NAMES, PROJECT_NAMES
+from covey.core import gates
 from covey.core.harness import backend_capabilities
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.checkpoint import release_user_wait
@@ -307,7 +308,8 @@ class Interaction:
                 return
             seen.add(step)
             caps = backend_capabilities(self.harness.backend, ctx)
-            if caps.nudges or not caps.steering or bridge_tool(data):
+            # Its own hooks remind the butler (tool_budget "hook"), or no supplement reaches the turn.
+            if gates.value(caps, "tool_budget") == gates.HOOK or not gates.allows(caps, gates.STEER, ctx) or bridge_tool(data):
                 return
             state["calls"] = calls = state.get("calls", 0) + 1
             if calls >= after:
@@ -403,7 +405,7 @@ class Interaction:
         from covey.core.harness import backend_capabilities
         capabilities = backend_capabilities(self.harness.backend, ctx)
         timing.mark("cmd_capabilities")
-        if not (capabilities.questions or capabilities.steering):
+        if not (gates.allows(capabilities, gates.QUESTIONS, ctx) or gates.allows(capabilities, gates.STEER, ctx)):
             return False
         pending = self.questions.pending_questions(ctx, chat)
         timing.mark("cmd_pending")

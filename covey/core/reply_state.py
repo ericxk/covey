@@ -48,7 +48,7 @@ class ReplyState:
                 self.callback(None)
             except Exception:
                 self.storage_failed = True
-                raise self.error(failure_text("storage_failed"), "storage_failed") from None
+                raise self.error(failure_text("storage_failed", self.label), "storage_failed") from None
 
     def preserve(self, session_id, boundary, message_ids, text):
         if not self.enabled:
@@ -59,7 +59,7 @@ class ReplyState:
             self.callback(self.reply)
         except Exception:
             self.storage_failed = True
-            raise self.error(failure_text("storage_failed"), "storage_failed") from None
+            raise self.error(failure_text("storage_failed", self.label), "storage_failed") from None
 
     def result(self, text, session_id, *, status="completed", code="", identity=False,
                cleanup=False, protection=False):

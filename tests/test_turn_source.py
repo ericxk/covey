@@ -77,8 +77,8 @@ class KindsTest(unittest.TestCase):
         self.assertEqual(turn_source.refusal(item, capabilities=FULL, runs=ALL_KINDS), turn_source.SWITCH_OFF)
         with mock.patch.dict("os.environ", {turn_source.SWITCH: "1"}):
             self.assertEqual(turn_source.refusal(item, capabilities=FULL, runs=ALL_KINDS), "")
-            for caps, missing in ((HarnessCapabilities(read_only=True), "collab"), (HarnessCapabilities(collab=True), "read_only"),
-                                  (None, "collab、read_only")):
+            # A 协作 ask needs consult alone: the Harness that declares it holds the ask's turn read-only by itself.
+            for caps, missing in ((HarnessCapabilities(read_only=True), "consult"), (None, "consult")):
                 with self.subTest(missing=missing):
                     self.assertEqual(turn_source.refusal(item, capabilities=caps, runs=ALL_KINDS),
                                      turn_source.NOT_DECLARED.format(names=missing))
@@ -293,9 +293,9 @@ class RecordsAndHandoffTest(unittest.TestCase):
     def test_only_the_harnesses_that_passed_the_real_write_refusal_check_declare_a_collaboration(self):
         # C8 (tests/test_collab_c8.py on the installed CLI): Claude Code and Codex held to CONSULT refused every write.
         # Antigravity and dsh have no read-only limit at all; an extension's Harness declares nothing of it.
-        self.assertFalse(HarnessCapabilities().collab)
+        self.assertFalse(HarnessCapabilities().consult)
         declared = sorted(path.relative_to(REPO).as_posix() for path in (REPO / "covey" / "backends").rglob("*.py")
-                          if "collab=True" in path.read_text())
+                          if "consult=True" in path.read_text())
         self.assertEqual(declared, ["covey/backends/claude/bridge.py", "covey/backends/codex/bridge.py"])
 
 

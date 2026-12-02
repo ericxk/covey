@@ -72,6 +72,7 @@
 | --- | --- | --- |
 | `app/` 拆成子包后旧导入路径 `covey.app.<模块>` 的过渡别名（`covey/app/old_paths.py`：旧路径就是搬过去的同一个模块对象，`import` 和 `mock.patch` 都照常生效；Bridge、任务进程和测试在加载扩展之前装好；和子包同名的 `app/proxy/proxy.py`、`app/nodes/nodes.py`、`app/questions/questions.py`、`app/launch/launch.py`、`app/butler/butler.py` 没有旧路径） | 不计数（每个旧路径第一次用时 stderr 记一行 `covey: covey.app.<模块> moved to …`） | 外部扩展改用新路径（`python3 -B scripts/move_modules.py rewrite --root <扩展检出>` 一次改完，见[搬模块进子包](testing.md#搬模块进子包)）；拆完后只留一个版本 |
 | 网页工作台和同步侧对旧数据约定的兼容分支 | 不计数 | 见下面 |
+| 能力位合并成模式字段之前的旧名（`core/harness.py` 的 `OLD_CAPABILITIES`：`questions`、`steering`、`collab`、`system_instructions`、`system_refresh`、`rate_limit_retry`、`fault_retry`、`incomplete_retry`、`command_stop`、`nudges`、`image_bytes`、`image_frame`）：读是只读属性，`HarnessCapabilities(...)` 和 `dataclasses.replace` 照收这些关键字；扩展 manifest 的 `HARNESSES` 里 `live_questions`、`paused_questions` 照收；`HarnessSpec.refuses_questions=False` 照样算“拒一题就结束这一轮” | 不计数 | 扩展和个人分支改写新字段：`question_mode`、`steer`、`consult`、`system_rules`、`retry`、`provides`（`stop_command`）、`tool_budget`、`images`、`question_refusal="ends_run"`，manifest 写 `question_mode`；对照表见 [架构 · 一次运行](architecture.md#一次运行) |
 
 **`0.2.0` 之后已经删掉的**（`CHANGELOG.md` 的「Removed 移除」）：这些在 `0.2.0` 里预告了一个版本后删掉。升级前的检查照样替你看这个部署还用不用：`scripts/upgrade.sh --dry-run`、`scripts/deploy_bridge.sh --check-only`（扩展的 `./install upgrade --check-only` 也走它）发现还在用时列在 `pre.deprecated_in_use` 里，写明哪一项、计数和在哪；只提示，不拦这次升级，但升级后那一项不再起作用，先照下表处理掉再升级。自己查：
 

@@ -64,6 +64,7 @@ from covey.core import schedules, topic_first, turn_source
 from covey.core.board_read import ended_at, unrun
 from covey.core.butler import is_butler_topic
 from covey.core.checkpoint import read_checkpoint
+from covey.core import gates
 from covey.core.harness import backend_capabilities
 from covey.core.history_storage import append_history
 from covey.core.jobs import (find_job_record, job_field, job_key, owner_stopped, select_job_records, stopped_by_owner,
@@ -484,7 +485,7 @@ def linger(ctx, job, interaction, log):
             return None
         if not turn_source.behavior(job).own_delivery:
             return None
-        if not backend_capabilities(getattr(interaction.harness, "backend", None), ctx).steering:
+        if not gates.allows(backend_capabilities(getattr(interaction.harness, "backend", None), ctx), gates.STEER, ctx):
             return None
         return Linger(ctx, job, interaction, log)
     except Exception as exc:  # noqa: BLE001 - the turn runs as before, unreminded

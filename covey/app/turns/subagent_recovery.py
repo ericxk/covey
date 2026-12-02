@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from covey.core import gates
 from covey.core.harness import backend_capabilities
 from covey.core.run_dir import run_dir
 
@@ -50,9 +51,9 @@ def _collect(harness, ctx, record):
     if record.get("status") not in ENDED or not record.get("session_id"):
         return None
     backend = harness.backend
-    read = getattr(backend, "subagent_report", None)
-    if read is None or not backend_capabilities(backend, ctx).session_files:
-        return None
+    if not gates.allows(backend_capabilities(backend, ctx), gates.SUBAGENTS, ctx):
+        return None  # Its session's files are not here, or it does not read a turn's subagents (core/gates.py SUBAGENTS).
+    read = backend.subagent_report
     since = turn_start(record)
     fresh = read(ctx, record["session_id"], since)
     older = (record.get("recovery_context") or {}).get("subagents")

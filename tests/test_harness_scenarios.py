@@ -69,7 +69,7 @@ from covey.backends.claude import tool_guard
 from covey.backends.dsh import bridge as dsh_bridge
 from covey.cards.streaming import STEER_ELEMENT_ID, build_stop_action_row
 from covey.cards.topic_actions import topic_panel
-from covey.core import acp_agents, extensions, gateways, providers, roster
+from covey.core import acp_agents, extensions, gates, gateways, providers, roster
 from covey.core.harness import (CONSULT, LEAD, PROXY, READ, TOOL_LIMIT, TOOL_NOTES, HarnessCapabilities, JobCancelled,
                                 RunCallbacks, RunInputs, RunRequest, backend_capabilities)
 from covey.core.jobs import job_path, list_job_records
@@ -80,7 +80,12 @@ from covey.core.store import invalidate_directory
 from covey.core.topics import read_topic, topic_file
 
 CORE = tuple(CORE_HARNESSES)
-FIELDS = tuple(field.name for field in dataclasses.fields(HarnessCapabilities))
+# What a Harness may declare, one item each (``declared``): a field of HarnessCapabilities, and for its two set fields each
+# member (``retry:rate_limited``, ``provides:handoff_summary``).
+FIELDS = tuple(item for field in dataclasses.fields(HarnessCapabilities)
+               for item in ([f"retry:{code}" for code in gates.RETRIES] if field.name == "retry" else
+                            [f"provides:{method}" for method in gates.PROVIDABLE] if field.name == "provides" else
+                            [field.name]))
 HERE = SimpleNamespace(device="", options={})
 THERE = SimpleNamespace(device="testbox", options={})  # A turn on a device: only roster.DEVICE_HARNESSES run there.
 RUN = "33333333-3333-4333-8333-333333333333"
@@ -134,24 +139,16 @@ NO_SUMMARY = ("{} 没有 handoff_summary：换走时新会话带完整记录和�
               "（app/launch/switch_handoff.py WHY_WORDS），不是静默；离开方有了摘要再接")
 NO_WEB = ("网页不读能力位：app/web 里没有按 Harness 能力出的操作，网页的模型目录（app/web/web_launch.py catalog）只带 "
           "bridge_tools，补充、回退这些按钮由前端自己定；第 2 批加门控表和网页 actions 后再逐格比两端")
-COMPACT_CARRIED = ("compact-next.json 不带会话也不带 Harness，switch_topic 不清它（app/binding.py）：换过来的 {} 支持压缩，"
-                   "第二轮有了自己的会话就取走这个请求，压缩一个只跑过一轮的新会话（claude→agy 复现：第二轮 compact_first=True）；"
-                   "修好后从这里去掉")
 GAPS = {
     (SWITCH_SUMMARY, "dsh"): NO_SUMMARY.format("dsh"),
     (SWITCH_SUMMARY, "agy"): NO_SUMMARY.format("Antigravity"),
     (SWITCH_SUMMARY, "acp"): NO_SUMMARY.format("ACP"),
-    (SWITCH_COMPACT, "claude"): COMPACT_CARRIED.format("Claude Code"),
-    (SWITCH_COMPACT, "agy"): COMPACT_CARRIED.format("Antigravity"),
     (PROXY_HELD, "codex"): "代答轮要用 lark-cli 读聊天（要联网、刷新登录），Codex 的沙箱不收成只读（backends/codex/appserver.py "
                            "sandbox_mode）：只关了 Codex 的 memories，联系人笔记以外的写只靠提示词",
-    (PROXY_HELD, "agy"): "agy 的代答轮和普通轮一样起（backends/agy/home.py settings_args 的 HELD 不含 PROXY，没有 deny），只靠提示词",
+    (PROXY_HELD, "agy"): "agy 的代答轮和普通轮一样起（core/tool_limits_map.py READING 不含 PROXY，没有 deny），只靠提示词",
     (PROXY_HELD, "dsh"): "dsh 只给负责人轮上 read-only 预设，代答轮只靠提示词",
     (PROXY_HELD, "acp"): "ACP agent 的工具和权限不归 Covey 管，代答轮只靠提示词",
     **{(WEB_KNOWS, name): NO_WEB for name in CORE},
-    (PROOF + "session_files", "codex"): "Codex 声明了 session_files，可读它的只有 app/turns/subagent_recovery.py，要后端有 "
-                                        "subagent_report（只有 Claude Code 有）：这个声明现在没有用处，门控也不放行；第 2 批"
-                                        "能力位重整时去掉或补上实现",
 }
 # What a turn may leave in the real HOME on purpose (HOME_KEPT): Antigravity keeps each topic's conversations in a store of
 # its own there (backends/agy/home.py STORES), which the topic's next turn resumes from.
@@ -431,8 +428,9 @@ class RowsTest(unittest.TestCase):
         self.assertLessEqual(set(CORE), set(DRIVER), "a core Harness without its contract driver "
                              "(support/backend_drivers.py): the layer-2 scenarios start nothing for it")
         self.assertEqual(sorted(COLUMNS), sorted(CORE), "a core Harness without its Column: how layer 2 sees its turns")
-        self.assertEqual(sorted(CONSULT_SEEN), sorted(name for name in CORE if capabilities(name).collab))
-        self.assertEqual(sorted(QUESTION_TURNS), sorted(name for name in CORE if capabilities(name).questions))
+        self.assertEqual(sorted(CONSULT_SEEN), sorted(name for name in CORE if capabilities(name).consult))
+        self.assertEqual(sorted(QUESTION_TURNS), sorted(name for name in CORE
+                                                        if capabilities(name).question_mode != gates.NONE))
         self.assertLessEqual({name for _, name in GAPS}, set(CORE))
         self.assertTrue(all(why.strip() for why in GAPS.values()))
         self.assertLessEqual(set(HOME_ADDS) | set(SCRATCH_KEPT), set(CORE))
@@ -497,18 +495,23 @@ def check_switch_fresh(case, names, cells=CELLS, columns=COLUMNS):
 def check_switch_compaction(case, names, cells=CELLS):
     """Layer 1 (the real binding and compaction requests): the topic's Harness asked for its session to be compacted
     before its next turn (compact-next.json), then the topic switched to ``name``: neither the new session's first turn nor
-    its second compacts on that request."""
+    its second compacts on that request, nor does the idle compaction take it, nor, switched back, the source Harness's
+    new session (the request was its old session's)."""
     for name in names:
         source = "agy" if name == "claude" else "claude"
         with case.subTest(name):
             app, ctx = case.topic_on(source)
+            write_session_id(ctx.session_path, DRIVER[source].sid)
             app.compaction.set_requested(ctx, 5, tokens=70000, threshold=60000, idle=False)
             target, ctx = case.switch(ctx, name)
             job = SimpleNamespace(job_id=9, message_id="om-after-switch")
             first = target.compaction.turn_context(ctx, job, None).options.get("compact_first")
             second = target.compaction.turn_context(ctx, job, DRIVER[name].sid).options.get("compact_first")
+            idle = target.compaction.request(ctx) is not None
+            back_app, back_ctx = case.switch(ctx, source)
+            back = back_app.compaction.turn_context(back_ctx, job, RUN).options.get("compact_first")
             case.assertFalse(first)  # A new session has nothing to compact.
-            cells.check(case, SWITCH_COMPACT, name, not second)
+            cells.check(case, SWITCH_COMPACT, name, not (second or idle or back))
             (ctx.history_path.parent / "compact-next.json").unlink(missing_ok=True)
 
 
@@ -1078,68 +1081,85 @@ class SourceScenarioTest(unittest.TestCase):
 # ---- 能力位: declared, proved; not declared, not offered
 
 PROOFS = {
-    "questions": {"claude": "test_claude.ClaudeAlignmentTests.test_native_question_multiselect_and_ack",
-                  "codex": "test_native_questions.CodexNativeQuestionDeliveryTests."
-                           "test_native_question_successful_delivery_allows_answer_resume"},
-    "image_bytes": {"claude": "test_claude.ClaudeAlignmentTests.test_native_image_uses_message_block"},
-    "image_frame": {"claude": "test_backend_contract.HarnessContractTests.test_an_image_over_a_harness_limit_is_left_out_and_said"},
-    "steering": {"claude": "test_claude.ClaudeAlignmentTests.test_steer_waits_for_accepted_supplement",
-                 "codex": "test_codex.CodexVerifiedReplyTests.test_steering_revokes_and_advances_generation_before_input",
-                 "agy": "test_agy.AntigravityTests.test_a_supplement_stops_the_turn_and_the_conversation_goes_on_with_it"},
-    "native_fork": {"claude": "test_native_fork.NativeForkTests.test_claude_resumes_the_source_into_a_new_session_only_before_its_own",
-                    "codex": "test_native_fork.NativeForkTests.test_codex_forks_the_source_thread_and_keeps_the_new_one"},
-    "system_instructions": {"claude": "test_rules_sent.ChannelTest.test_claude_code_appends_them_on_every_invocation",
-                            "codex": "test_rules_sent.ChannelTest.test_codex_keeps_the_threads_and_tells_a_turns_own_in_its_input",
-                            "dsh": "test_rules_sent.ChannelTest.test_dsh_puts_them_after_its_persona_with_no_prompt_variables_left",
-                            "agy": "test_rules_sent.ChannelTest.test_agy_reads_them_from_its_private_homes_gemini_md"},
-    "system_refresh": {"claude": "test_rules_sent.ChannelTest.test_claude_code_appends_them_on_every_invocation",
-                       "dsh": "test_rules_sent.ChannelTest.test_dsh_puts_them_after_its_persona_with_no_prompt_variables_left",
-                       "agy": "test_rules_sent.ChannelTest.test_agy_reads_them_from_its_private_homes_gemini_md"},
-    "rate_limit_retry": {
-        "claude": "test_claude.ClaudeAlignmentTests.test_every_rate_limit_ends_as_rate_limited",
-        "codex": "test_auto_retry.AutoRetryTest."
-                 "test_a_codex_turn_that_hit_a_limit_or_a_passing_fault_is_retried_and_a_refused_one_is_not",
-        "dsh": "test_dsh.DshTests.test_failures_map_to_bridge_codes_without_native_text",
-        "agy": "test_agy.AntigravityTests.test_a_limit_and_a_passing_fault_are_told_from_what_no_retry_gets_past"},
-    "fault_retry": {
-        "claude": "test_claude.ClaudeAlignmentTests.test_every_rate_limit_ends_as_rate_limited",
-        "codex": "test_auto_retry.AutoRetryTest."
-                 "test_a_codex_turn_that_hit_a_limit_or_a_passing_fault_is_retried_and_a_refused_one_is_not",
-        "dsh": "test_dsh.DshTests.test_failures_map_to_bridge_codes_without_native_text",
-        "agy": "test_agy.AntigravityTests.test_a_limit_and_a_passing_fault_are_told_from_what_no_retry_gets_past"},
-    "incomplete_retry": {"claude": "test_claude.ClaudeAlignmentTests.test_a_settle_wait_with_no_finished_turn_is_still_a_settle_timeout"},
-    "model_requests": {},
+    "question_mode": {"claude": "test_claude.ClaudeAlignmentTests.test_native_question_multiselect_and_ack",
+                      "codex": "test_native_questions.CodexNativeQuestionDeliveryTests."
+                               "test_native_question_successful_delivery_allows_answer_resume"},
+    "question_tool": {name: "test_matrix.RulesRowTest.test_how_its_turn_asks_the_owner" for name in ("claude", "codex")},
+    "question_refusal": {},
+    "steer": {"claude": "test_claude.ClaudeAlignmentTests.test_steer_waits_for_accepted_supplement",
+              "codex": "test_codex.CodexVerifiedReplyTests.test_steering_revokes_and_advances_generation_before_input",
+              "agy": "test_agy.AntigravityTests.test_a_supplement_stops_the_turn_and_the_conversation_goes_on_with_it"},
     "steer_reads": {"claude": "test_steer.ClaudeSteerTest.test_the_replayed_supplement_reports_that_the_model_took_it",
                     "agy": "test_agy.AntigravityTests."
                            "test_a_supplement_waits_for_the_running_step_and_the_next_process_reads_it_after_it"},
-    "command_stop": {"claude": "test_steer_interrupt.CommandStopTest.test_the_foreground_command_is_found_and_stopped_with_what_it_started",
-                     "agy": "test_agy.AgyControlStagingTests.test_stop_command_stops_the_step_with_the_note_ahead_of_the_supplement"},
-    "compaction": {"claude": "test_claude.ClaudeCompactionTests.test_compacting_alone_runs_one_process_and_shows_nothing",
-                   "agy": "test_agy.AntigravityTests.test_a_turn_asked_to_compact_first_compacts_then_runs"},
-    "session_files": {"claude": "test_subagent_recovery.ReadTest.test_each_subagent_with_its_end_and_last_text"},
-    "rewind": {"claude": "test_rewind.ClaudeRuntimeTest.test_a_rewound_session_resumes_at_the_kept_entry_and_compacts_on_the_next_turn"},
-    "bridge_tools": {name: "test_matrix.LeadRowTest.test_a_leads_turn_is_held_to_reading_with_its_tools_on_every_harness"
-                     for name in ("claude", "codex", "dsh", "agy")},
+    "system_rules": {"claude": "test_rules_sent.ChannelTest.test_claude_code_appends_them_on_every_invocation",
+                     "codex": "test_rules_sent.ChannelTest.test_codex_keeps_the_threads_and_tells_a_turns_own_in_its_input",
+                     "dsh": "test_rules_sent.ChannelTest.test_dsh_puts_them_after_its_persona_with_no_prompt_variables_left",
+                     "agy": "test_rules_sent.ChannelTest.test_agy_reads_them_from_its_private_homes_gemini_md"},
+    "retry:rate_limited": {
+        "claude": "test_claude.ClaudeAlignmentTests.test_every_rate_limit_ends_as_rate_limited",
+        "codex": "test_auto_retry.AutoRetryTest."
+                 "test_a_codex_turn_that_hit_a_limit_or_a_passing_fault_is_retried_and_a_refused_one_is_not",
+        "dsh": "test_dsh.DshTests.test_failures_map_to_bridge_codes_without_native_text",
+        "agy": "test_agy.AntigravityTests.test_a_limit_and_a_passing_fault_are_told_from_what_no_retry_gets_past"},
+    "retry:server_fault": {
+        "claude": "test_claude.ClaudeAlignmentTests.test_every_rate_limit_ends_as_rate_limited",
+        "codex": "test_auto_retry.AutoRetryTest."
+                 "test_a_codex_turn_that_hit_a_limit_or_a_passing_fault_is_retried_and_a_refused_one_is_not",
+        "dsh": "test_dsh.DshTests.test_failures_map_to_bridge_codes_without_native_text",
+        "agy": "test_agy.AntigravityTests.test_a_limit_and_a_passing_fault_are_told_from_what_no_retry_gets_past"},
+    "retry:incomplete": {"claude": "test_claude.ClaudeAlignmentTests.test_a_settle_wait_with_no_finished_turn_is_still_a_settle_timeout"},
+    # C8: the installed CLI refused a real write (BRIDGE_C8_REAL_CLI=1); Antigravity's hook, short of that.
+    "consult": {"claude": "test_collab_c8.ClaudeC8.test_a_consult_fork_refuses_every_write_and_leaves_the_forked_session_as_it_was",
+                "codex": "test_collab_c8.CodexC8."
+                         "test_a_consult_fork_in_a_private_home_refuses_every_write_and_leaves_the_owners_home_as_it_was",
+                "agy": "test_collab_backends.AntigravityConsultTest."
+                       "test_the_hook_lets_reading_tools_through_and_refuses_the_rest_and_what_it_cannot_read"},
     "read_only": {"claude": "test_tool_limits.ClaudeArgvTests.test_a_read_turn_has_read_grep_and_glob_and_no_mcp_server",
                   "codex": "test_tool_limits.CodexSandboxTests."
                            "test_a_read_turn_runs_in_the_read_only_sandbox_for_the_thread_and_the_turn",
                   "agy": "test_harness_scenarios.ReadOnlyScenarioTest.test_a_held_turns_cli_is_started_held_to_reading"},
-    "external_cwd": {"agy": "test_matrix.ExternalRowTest."
-                            "test_an_external_topic_is_told_nothing_of_the_homes_repositories_and_each_harness_leaves_its_files_out"},
-    # C8: the installed CLI refused a real write (BRIDGE_C8_REAL_CLI=1); Antigravity's hook, short of that.
-    "collab": {"claude": "test_collab_c8.ClaudeC8.test_a_consult_fork_refuses_every_write_and_leaves_the_forked_session_as_it_was",
-               "codex": "test_collab_c8.CodexC8."
-                        "test_a_consult_fork_in_a_private_home_refuses_every_write_and_leaves_the_owners_home_as_it_was",
-               "agy": "test_collab_backends.AntigravityConsultTest."
-                      "test_the_hook_lets_reading_tools_through_and_refuses_the_rest_and_what_it_cannot_read"},
+    "bridge_tools": {name: "test_matrix.LeadRowTest.test_a_leads_turn_is_held_to_reading_with_its_tools_on_every_harness"
+                     for name in ("claude", "codex", "dsh", "agy")},
+    "native_fork": {"claude": "test_native_fork.NativeForkTests.test_claude_resumes_the_source_into_a_new_session_only_before_its_own",
+                    "codex": "test_native_fork.NativeForkTests.test_codex_forks_the_source_thread_and_keeps_the_new_one"},
+    "rewind": {"claude": "test_rewind.ClaudeRuntimeTest.test_a_rewound_session_resumes_at_the_kept_entry_and_compacts_on_the_next_turn"},
+    "session_files": {"claude": "test_subagent_recovery.ReadTest.test_each_subagent_with_its_end_and_last_text"},
+    "compaction": {"claude": "test_claude.ClaudeCompactionTests.test_compacting_alone_runs_one_process_and_shows_nothing",
+                   "agy": "test_agy.AntigravityTests.test_a_turn_asked_to_compact_first_compacts_then_runs"},
     "ask_once": {"codex": "test_native_judge.CodexJudgeTest."
                           "test_one_question_is_an_ephemeral_read_only_exec_with_its_words_on_standard_input",
                  "agy": "test_native_judge.AgyJudgeTest."
                         "test_one_question_in_a_scratch_home_with_the_deny_rules_and_its_words_on_standard_input"},
-    "question_tool": {name: "test_matrix.RulesRowTest.test_how_its_turn_asks_the_owner" for name in ("claude", "codex")},
-    "nudges": {"claude": "test_claude_hooks.NudgeTest.test_the_main_threads_own_calls_are_counted_and_it_is_reminded_once"},
+    "external_cwd": {"agy": "test_matrix.ExternalRowTest."
+                            "test_an_external_topic_is_told_nothing_of_the_homes_repositories_and_each_harness_leaves_its_files_out"},
+    "model_requests": {},
+    # "hook" (Claude Code: its hooks remind and refuse), "count" (agy: it refuses, the Bridge reminds).
     "tool_budget": {"claude": "test_tool_budget.ClaudeHookTest.test_the_call_past_the_budget_is_refused_naming_its_tool",
                     "agy": "test_tool_budget.AgyHookTest.test_the_call_past_the_budget_is_refused_and_every_other_passes"},
+    "images": {"claude": "test_claude.ClaudeAlignmentTests.test_native_image_uses_message_block",
+               "codex": "test_device_gates.DeviceTurn.test_the_image_the_hub_reads_for_claude_has_its_device_path_for_codex"},
+    "provides:handoff_summary": {
+        "claude": "test_claude.ClaudeHandoffSummaryTests.test_the_old_model_summarizes_a_fork_of_the_old_session_which_stays_as_it_was",
+        "codex": "test_codex.CodexHandoffSummaryTests.test_the_summary_is_an_ephemeral_read_only_fork_with_no_tool"},
+    "provides:session_digest": {"agy": "test_collab_backends.TrajectoryTest.test_the_text_of_each_step_in_order_ids_left_out"},
+    "provides:subagent_report": {"claude": "test_subagent_recovery.ReadTest.test_each_subagent_with_its_end_and_last_text"},
+    "provides:fork_at": {"claude": "test_rewind.ClaudeSideTest."
+                                   "test_the_kept_entry_is_the_prompts_parent_and_the_files_are_those_a_file_rewind_would_change"},
+    "provides:stop_command": {
+        "claude": "test_steer_interrupt.CommandStopTest.test_the_foreground_command_is_found_and_stopped_with_what_it_started",
+        "agy": "test_agy.AgyControlStagingTests.test_stop_command_stops_the_step_with_the_note_ahead_of_the_supplement"},
+    "provides:policy_signals": {"claude": "test_claude_policy.PolicyTests.test_only_explicit_live_envelopes_trigger"},
+    "provides:quota_refine": {"claude": "test_quota.GatewayFailure."
+                                        "test_a_spent_pool_is_a_spent_quota_with_the_sources_time_whatever_the_status"},
+    "provides:compact_session": {
+        "claude": "test_claude.ClaudeCompactionTests.test_compacting_alone_runs_one_process_and_shows_nothing",
+        "agy": "test_agy.AntigravityTests.test_the_idle_compaction_is_agys_own_compact_with_slash_commands_on"},
+    "provides:one_shot": {"claude": "test_assist.ClaudeEnvelopeTest."
+                                    "test_the_one_shot_runs_inside_the_backends_one_shot_with_its_settings"},
+    "provides:account_pool": {"agy": "test_agy_accounts.MovedRulesTests.test_the_snapshots_are_made_from_the_state_one_a_group"},
+    "provides:ask_ready": {"agy": "test_gates.ReadersTest."
+                                  "test_a_harness_says_its_sign_in_before_a_question_only_where_it_declares_it"},
 }
 
 
@@ -1164,11 +1184,12 @@ def _steering(method):
 
 def _limit(limit):
     def offered(name, backend, ctx):
-        return not tool_limits.refusal(SimpleNamespace(options={TOOL_LIMIT: limit}), backend_capabilities(backend, ctx), name)
+        return not tool_limits.refusal(SimpleNamespace(options={TOOL_LIMIT: limit}, device=ctx.device),
+                                       backend_capabilities(backend, ctx), name)
     return offered
 
 
-def _session_files(name, backend, ctx):
+def _subagents(name, backend, ctx):
     """Whether a failed turn's subagents are read from its session files (app/turns/subagent_recovery.py)."""
     record = {"status": "failed", "session_id": "s", "created_at": 1.0}
     harness = SimpleNamespace(backend=backend)
@@ -1188,54 +1209,74 @@ def _external_cwd(name, backend, ctx):
         return repos_turn.start_of(turn, job, {}) == "/absolute/outputs"
 
 
-# The Bridge's own gate for a field, asked with the real backend: what it offers (name, backend, ctx) -> bool. Declared,
-# it offers it; not declared, it offers nothing.
+# The Bridge's own gate for a declared item, asked with the real backend: what it offers (name, backend, ctx) -> bool.
+# Declared, it offers it; not declared, it offers nothing.
 GATES = {
-    "questions": lambda name, backend, ctx: name in roster.LIVE_QUESTIONS | roster.PAUSED_QUESTIONS,
+    "question_mode": lambda name, backend, ctx: roster.HARNESSES[name].question_mode != gates.NONE,
     "question_tool": lambda name, backend, ctx: bool(prompts.ask_words(backend_capabilities(backend, ctx))["tool"]),
-    "steering": lambda name, backend, ctx: steers_offered(name, backend, ctx),
+    "steer": lambda name, backend, ctx: steers_offered(name, backend, ctx),
     "native_fork": fork_offered,
-    "rate_limit_retry": _retries(auto_retry.RATE_LIMITED),
-    "fault_retry": _retries(auto_retry.SERVER_FAULT),
-    "incomplete_retry": _retries(auto_retry.INCOMPLETE),
+    "retry:rate_limited": _retries(auto_retry.RATE_LIMITED),
+    "retry:server_fault": _retries(auto_retry.SERVER_FAULT),
+    "retry:incomplete": _retries(auto_retry.INCOMPLETE),
     "steer_reads": _steering("reports_reads"),
-    "command_stop": _steering("stops_commands"),
+    "provides:stop_command": _steering("stops_commands"),
     "compaction": lambda name, backend, ctx: Compaction(SimpleNamespace(backend=backend), runtime=None).supported(ctx),
-    "session_files": _session_files,
+    "session_files": _subagents,
+    "provides:subagent_report": _subagents,
     "rewind": lambda name, backend, ctx: Rewinds(SimpleNamespace(backend=backend), runtime=None).supported(ctx),
     "bridge_tools": lambda name, backend, ctx: (butler_harness.takes_tools(_app(backend, ctx))
                                                 and lead_harness.runs_lead(_app(backend, ctx))),
     "read_only": _limit(READ),
-    "collab": _limit(CONSULT),
+    "consult": _limit(CONSULT),
     "external_cwd": _external_cwd,
     "ask_once": lambda name, backend, ctx: track_judge.native(backend, ctx),
 }
-# Fields whose gate is inside a larger flow: the test that asks it of every core Harness (and GAPS-like lists of its own
+# Items whose gate is inside a larger flow: the test that asks it of every core Harness (and GAPS-like lists of its own
 # where it does not hold), or why there is no gate.
 GATED_ELSEWHERE = {
-    "system_instructions": "test_harness_scenarios.CapabilityProofTest.test_a_real_turn_hands_its_backend_only_what_it_declared",
+    "system_rules": "test_harness_scenarios.CapabilityProofTest.test_a_real_turn_hands_its_backend_only_what_it_declared",
     "model_requests": "test_harness_scenarios.CapabilityProofTest.test_a_real_turn_hands_its_backend_only_what_it_declared",
-    "system_refresh": "test_matrix.RulesRowTest.test_a_resumed_turn_takes_the_anchor",
-    "nudges": "test_matrix.RulesRowTest.test_the_butler_is_reminded_past_its_own_tool_calls_once",
     "tool_budget": "test_matrix.RulesRowTest.test_the_butlers_working_call_past_its_tool_budget_is_refused",
+    "question_refusal": "test_gates.ReadersTest.test_a_question_refused_ends_the_run_where_the_harness_says_so",
+    "provides:handoff_summary": "test_gates.ReadersTest.test_a_switch_asks_for_a_summary_only_of_a_harness_that_writes_one",
+    "provides:session_digest": "test_gates.ReadersTest.test_a_digest_is_read_only_of_a_harness_that_provides_it",
+    "provides:fork_at": "test_gates.ReadersTest.test_a_fork_at_a_point_only_on_a_harness_that_provides_it",
+    "provides:compact_session": "test_gates.ReadersTest.test_the_idle_compaction_starts_only_for_a_harness_that_compacts_alone",
+    "provides:policy_signals": "test_gates.ReadersTest.test_the_policy_guard_reads_only_a_harness_that_gives_signals",
+    "provides:quota_refine": "test_gates.ReadersTest.test_a_spent_quota_is_refined_only_where_the_harness_says_so",
+    "provides:one_shot": "test_gates.ReadersTest.test_the_bridges_one_shot_answers_only_for_a_harness_that_declares_it",
+    "provides:account_pool": "test_gates.TableTest.test_a_declaration_asked_by_name_reads_the_backend",
+    "provides:ask_ready": "test_gates.ReadersTest.test_a_harness_says_its_sign_in_before_a_question_only_where_it_declares_it",
 }
 NO_GATE = {
-    "image_bytes": "0 是 Bridge 不知道这个 Harness 的上限，不是它不收图：没有要拦的入口（app/turns/runs.py _fit_images 原样放过）",
-    "image_frame": "同上：0 是不知道一次请求的上限",
+    "images": "没有要拦的入口：图片照样按路径写进这一轮的消息；images 只决定随提示词附上原图和它的上限"
+              "（app/turns/runs.py _fit_images，(0, 0) 是附上但不知道上限）",
 }
 
 
+def declared(caps, term) -> bool:
+    """Whether ``caps`` declare ``term`` (TERMS): a field on (not "none", "", "continue", (), False), or a member of a set
+    field (``retry:rate_limited``, ``provides:handoff_summary``)."""
+    field, _, member = term.partition(":")
+    value = gates.value(caps, field)
+    if member:
+        return isinstance(value, (frozenset, set, tuple, list)) and member in value
+    if field == "question_refusal":
+        return value == gates.ENDS_RUN
+    return gates.has(caps, field)
 
 
 def check_proofs(case, names, proofs=PROOFS, cells=CELLS):
-    """Declared on this machine (truthy), a field has its proof for that Harness, or its gap; a proof for one no longer
-    declared fails too. Every proof names a test that is there."""
+    """Declared on this machine, an item (TERMS) has its proof for that Harness, or its gap; a proof for one no longer
+    declared fails too. Every proof names a test that is there. A row of ``proofs`` for an item this release does not
+    have (an older name) is not read."""
     for field in FIELDS:
         for name in names:
             with case.subTest(field, harness=name):
-                declared = bool(getattr(capabilities(name), field))
+                is_declared = declared(capabilities(name), field)
                 proved = name in proofs.get(field, {})
-                if declared:
+                if is_declared:
                     cells.check(case, PROOF + field, name, proved)
                 else:
                     case.assertFalse(proved, f"{field} × {name}: not declared, its proof row goes")
@@ -1244,15 +1285,15 @@ def check_proofs(case, names, proofs=PROOFS, cells=CELLS):
 
 
 def check_gates(case, names, cells=CELLS):
-    """Layer 1: each field's gate, asked with the real backend here and on a device, offers it exactly where the backend
+    """Layer 1: each item's gate, asked with the real backend here and on a device, offers it exactly where the backend
     declares it."""
     for field, offered in GATES.items():
         for name in names:
             for place, ctx in places(name):
                 with case.subTest(field, harness=name, place=place):
                     backend = backend_of(name)
-                    declared = bool(getattr(backend_capabilities(backend, ctx), field))
-                    consistent = bool(offered(name, backend, ctx)) == declared
+                    is_declared = declared(backend_capabilities(backend, ctx), field)
+                    consistent = bool(offered(name, backend, ctx)) == is_declared
                     if place == "本机":
                         cells.check(case, PROOF + field, name, consistent)
                     else:
@@ -1277,16 +1318,15 @@ def check_handed(case, names):
 # ACP lights its capabilities from what each agent offered in its last turn (backends/acp/offer.py), which none has in the
 # matrix above: there every field of it is off. Here an agent has offered everything ACP can (resume, images, the system
 # prompt, steering, a fork, MCP) and is verified for both holds: each field it lights has its proof, and each gate offers
-# exactly what it lights. ``questions`` stays off until the roster keeps an ACP turn open on them (core/roster.py).
+# exactly what it lights. ``question_mode`` stays "none" until the roster keeps an ACP turn open on them (core/roster.py).
 NEGOTIATED = "test_acp.NegotiationTests."
 ACP_PROOFS = {field: {"acp": NEGOTIATED + test} for field, test in (
-    ("image_bytes", "test_images_go_with_the_prompt_when_offered_and_not_dropped"),
-    ("steering", "test_a_supplement_goes_into_the_running_turn_over_steering_when_offered"),
+    ("images", "test_images_go_with_the_prompt_when_offered_and_not_dropped"),
+    ("steer", "test_a_supplement_goes_into_the_running_turn_over_steering_when_offered"),
     ("native_fork", "test_a_fork_copies_the_source_session_when_offered_else_starts_afresh_and_says_so"),
-    ("system_instructions", "test_the_rules_go_at_the_system_level_when_offered_else_ahead_of_the_prompt"),
-    ("system_refresh", "test_the_rules_go_at_the_system_level_when_offered_else_ahead_of_the_prompt"),
+    ("system_rules", "test_the_rules_go_at_the_system_level_when_offered_else_ahead_of_the_prompt"),
     ("read_only", "test_a_held_turn_runs_only_on_a_verified_agent_and_lets_only_reading_through"),
-    ("collab", "test_a_held_turn_runs_only_on_a_verified_agent_and_lets_only_reading_through"))}
+    ("consult", "test_a_held_turn_runs_only_on_a_verified_agent_and_lets_only_reading_through"))}
 
 
 class AcpNegotiatedProofTest(unittest.TestCase):

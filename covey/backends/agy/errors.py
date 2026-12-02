@@ -1,7 +1,8 @@
 """What agy's failures mean in Covey's failure codes (``error_code``, ``outcome``), and what a failed turn says of
 them: its title's words, agy's own words and a spent quota's reset (``failed_turn``).
 
-``error_code`` reads agy's table of core/failure_rules.py (``CODES``); ``reset_of`` is core/limit_reset.py reset_after."""
+``error_code`` reads agy's table of core/failure_rules.py (``CODES``); a spent quota's reset is core/limit_reset.py
+``reset_after``'s, read by backends/agy/runtime.py itself."""
 from __future__ import annotations
 
 import dataclasses
@@ -10,7 +11,6 @@ import re
 from covey.backends.agy import accounts
 from covey.core.failure import said_of
 from covey.core.failure_rules import Rules, rule
-from covey.core.limit_reset import reset_after
 from covey.core.process import device_of
 from covey.core.quota_hold import clock
 from covey.core.result import MAX_REPLY_BYTES
@@ -53,7 +53,6 @@ CODES = Rules((
     rule("server_fault", FAULT_CODES, FAULT_RE),
 ))
 LONG_RESET = 6 * 3600  # A quota back later than this is a spent one, not a passing limit (app/turns/auto_retry.py MAX_RESET_WAIT).
-reset_of = reset_after  # When the quota a failure's words name is back (backends/agy/runtime.py reads it by this name).
 UNSAID = ("root_failed", "process_exit", "root_incomplete", "output_missing")  # Codes that say nothing of their own.
 RETRIED = ("rate_limited", "server_fault")  # What app/turns/auto_retry.py retries, of what error_code says.
 

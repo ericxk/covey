@@ -276,7 +276,7 @@ def _open(state_dir, kind, flag="") -> bool:
 
 def _answer(raw, name) -> list:
     """The list ``name`` of the model's one-line JSON answer; Failed when it holds none."""
-    text = track_judge.answer_text(raw, "claude")
+    text = track_judge.answer_text(raw)
     decoder, at = json.JSONDecoder(), str(text or "").find("{")
     while at >= 0:
         try:

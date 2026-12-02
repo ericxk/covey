@@ -5,6 +5,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 
 ## [Unreleased]
 
+### Changed 变更
+
+- Harness 能力位合并成模式字段（`core/harness.py`）：提问 `question_mode`/`question_refusal`、补充 `steer`、系统级规则 `system_rules`、自动重试 `retry`、协作 `consult`（本身就是硬只读）、管家工具预算 `tool_budget`、图片 `images`，后端的可选方法显式登记在 `provides`；新的门控表 `core/gates.py` 一处说清每项功能要什么，任务卡、设置卡「能做什么」、开跑前的拒绝和场景矩阵都读它。`RosterEntry` 的提问方式收成 `question_mode`，加 `butler_rank`（管家默认顺序）。
+- 共享层不再按 Harness 名字分支：协作分叉看 `fork_at`、换配置摘要看 `handoff_summary`、策略拦截看 `policy_signals`、额度说明看 `quota_refine`、辅助模型的 Claude 单发看 `one_shot`；`app/` 不再直接导入后端（账号池经 `app/account_pools.py`，网关密钥读取挪到 `core/gateways.py`，一问一答信封的失败读法挪到 `core/result_row.py`）。设置没点名 Harness 时管家保存的模型写明属于哪个 Harness（`main-thread.json` 的 `model_harness`，旧文件照旧当默认顺序第一个的）。
+- 换配置前要的压缩请求（`compact-next.json`）写上 Harness 和会话，换过去、开新会话或切回来都不会被新会话取走。
+- Codex 去掉没有读者的 `session_files` 声明；额度恢复提醒对没有账号池的 Harness 用显示名（`Codex`，原来是 `codex`）；agy、dsh 的结果保存失败不再写成“Codex”。
+
+### Deprecated 弃用
+
+- 能力位的旧名（`questions`、`steering`、`collab`、`system_instructions`、`system_refresh`、三个 `*_retry`、`command_stop`、`nudges`、`image_bytes`、`image_frame`）、manifest 的 `live_questions`/`paused_questions`、`HarnessSpec.refuses_questions`：再留一个版本，见 docs/compat.md 的「弃用预告」。
+
+### Changed (English)
+
+- Harness capabilities are mode fields (`core/harness.py`): `question_mode`/`question_refusal`, `steer`, `system_rules`, `retry`, `consult` (a hard read-only hold by itself), `tool_budget`, `images`, and the optional backend methods declared in `provides`. The gate table `core/gates.py` says in one place what each feature needs; the task card, the 设置 card's 能做什么, the refusals before a turn and the scenario matrix read it. `RosterEntry` names its questions with `question_mode` and gains `butler_rank` (the butler's default order).
+- The shared layer no longer branches on a Harness's name: a 协作 fork reads `fork_at`, the 换配置 summary `handoff_summary`, the policy guard `policy_signals`, the quota note `quota_refine`, the 辅助模型's Claude one-shot `one_shot`; `app/` imports no backend (account pools through `app/account_pools.py`, the gateway key read in `core/gateways.py`, the one-shot envelope's failure in `core/result_row.py`). A butler model saved with no Harness named says whose it is (`model_harness` in `main-thread.json`; an older file's is the default order's first, as before).
+- A compaction asked for before 🔁 换配置 (`compact-next.json`) names its Harness and session: neither the new Harness's session, a new session nor a switch back takes it.
+- Codex no longer declares the unread `session_files`; the quota-back line names a Harness without an account pool by its title (`Codex`, was `codex`); agy's and dsh's failed result saves no longer say "Codex".
+
+### Deprecated (English)
+
+- The capability names before the mode fields, a manifest's `live_questions`/`paused_questions`, and `HarnessSpec.refuses_questions` stay one more release: 弃用预告 in docs/compat.md.
+
 ### Removed 移除
 
 - `0.2.0` 预告的兼容和旧入口删掉了（见 0.2.0 的「弃用」）。升级前的检查对这个部署还在用的照样提示一句、不拦（`pre.deprecated_in_use`，标“已删（0.2.0 之后）”），升级后那一项不再起作用；怎么处理见 docs/compat.md 的「弃用预告」。

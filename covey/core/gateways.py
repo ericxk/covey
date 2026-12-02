@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -247,3 +248,20 @@ BUSY_SUFFIX = " 繁忙记录"  # 网关繁忙记录的标题 "<显示名> 繁忙
 
 def is_busy_note(title) -> bool:
     return isinstance(title, str) and title.endswith(BUSY_SUFFIX)
+
+
+def api_key(gateway):
+    """The SK from the gateway's key variable, else from its owner-only key file; "" when neither exists."""
+    value = os.environ.get(gateway.key_env, "").strip()
+    if value:
+        return value
+    path = gateway.key_path()
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return ""
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError(f"{gateway.display} 密钥文件必须是本人所有、权限 600 的普通文件：{path}")
+        return handle.read(4096).decode("utf-8", "replace").strip()

@@ -40,7 +40,7 @@ from covey.backends.codex import rpc as codex_rpc
 from covey.backends.codex.bridge import CODEX_SPEC, CodexBackend
 from covey.backends.codex.sessions import CodexSessionStore
 from covey.core import device_link as dl
-from covey.core import devices, spaces
+from covey.core import devices, gates, spaces
 from covey.core.harness import (DEVICE_OFF, HarnessCapabilities, RunCallbacks, RunInputs, RunRequest,
                                 backend_capabilities)
 from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record, job_key
@@ -55,8 +55,10 @@ HUB_ENV = {"LARK_APP_SECRET": "hub-secret-lark", "LARK_BRIDGE_TOKEN": "hub-token
 DOC = {"schema": 1, "control_dir": "/dev/shm/covey-ssh-gates",
        "devices": {"gpu1": {"ssh": {"host": "gpu1.example"}, "harnesses": ["claude", "codex"],
                             "spaces": ["owner_private"]}}}
-REMOVED = {"native_fork", "compaction", "session_files", "rewind", "command_stop", "bridge_tools", "collab",
+REMOVED = {"native_fork", "compaction", "session_files", "rewind", "bridge_tools", "consult",
            "ask_once"}  # ask_once: Codex's and agy's one question runs in a home and a directory of this machine.
+# Its run handle stops none of the device's commands from here, and its session's files are the device's.
+REMOVED_PROVIDES = {"stop_command", "subagent_report", "fork_at", "session_digest", "compact_session"}
 
 
 def checkpoint_text(**fields):
@@ -70,29 +72,36 @@ class Capabilities(unittest.TestCase):
 
     def test_a_device_turns_off_exactly_the_eight_that_need_the_hubs_files_or_its_processes(self):
         self.assertEqual(set(DEVICE_OFF), REMOVED)
+        self.assertEqual(set(gates.DEVICE_OFF_PROVIDES), REMOVED_PROVIDES)
         for backend in (ClaudeBackend(), CodexBackend()):
             local = backend_capabilities(backend, self.ctx())
             remote = backend_capabilities(backend, self.ctx(device="gpu1", remote_workdir="/p"))
             for name in REMOVED:
                 self.assertFalse(getattr(remote, name), (type(backend).__name__, name))
+            self.assertEqual(remote.provides, local.provides - REMOVED_PROVIDES)
+            self.assertFalse(remote.command_stop)  # The name before the mode fields reads it the same.
             # Everything else is what it is on this machine: steering, questions, images, retries.
-            self.assertEqual({k: v for k, v in dataclasses.asdict(remote).items() if k not in REMOVED},
-                             {k: v for k, v in dataclasses.asdict(local).items() if k not in REMOVED})
+            self.assertEqual({k: v for k, v in dataclasses.asdict(remote).items() if k not in REMOVED | {"provides"}},
+                             {k: v for k, v in dataclasses.asdict(local).items() if k not in REMOVED | {"provides"}})
 
     def test_the_local_twin_still_has_them(self):
         claude = backend_capabilities(ClaudeBackend(), self.ctx())
         self.assertTrue(all(getattr(claude, name) for name in REMOVED - {"ask_once"}))  # Its one-shot is app/butler/track_judge.py's.
         codex = backend_capabilities(CodexBackend(), self.ctx())
-        self.assertTrue(codex.native_fork and codex.session_files and codex.ask_once)
+        self.assertTrue(codex.native_fork and codex.ask_once)
         self.assertEqual(backend_capabilities(ClaudeBackend(), self.ctx(device="")), claude)  # "" is this machine.
 
     def test_a_context_without_the_device_fields_is_local(self):
+        # The capabilities before the mode fields, written with their old names (core/harness.py OLD_CAPABILITIES), are
+        # the same; ``provides`` names the optional methods it has.
         self.assertEqual(backend_capabilities(ClaudeBackend(), object()), HarnessCapabilities(
             questions=True, image_bytes=claude_caps().image_bytes, image_frame=claude_caps().image_frame, steering=True,
             native_fork=True, rate_limit_retry=True, incomplete_retry=True, fault_retry=True, steer_reads=True, compaction=True,
             command_stop=True, session_files=True, rewind=True, bridge_tools=True, read_only=True, collab=True,
             question_tool="AskUserQuestion", nudges=True, tool_budget=True, system_instructions=True,
-            system_refresh="compaction"))
+            system_refresh="compaction", provides=frozenset({"stop_command", "handoff_summary", "subagent_report",
+                                                             "fork_at", "compact_session", "policy_signals",
+                                                             "quota_refine", "one_shot"})))
 
 
 def claude_caps():

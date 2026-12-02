@@ -11,15 +11,22 @@ The butler's own task runner marks its request ``idle`` (with the context's ``to
 ``threshold``): the Bridge compacts the session while the topic is idle (app/butler/idle_compaction.py), and a turn leaves
 such a request to it. A turn still takes one that failed there (``failed``), and one whose context reached FALLBACK
 times the threshold, so the context never grows on while the idle compaction keeps being stopped.
+
+A request names the Harness and the session it was made for (``harness``, ``session_id``), as a 回退 marker does
+(app/launch/rewind.py): after 🔁 换配置, the butler's own change of Harness, a new session or a switch back, the topic's
+session is another one and the request is dropped, never taken by a session that has not grown (T1198's gap). One without
+them (an older release's, or made while the topic had no session) is any session's, as before.
 """
 from __future__ import annotations
 
 import dataclasses
 import time
 
+from covey.core import gates
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import upsert_job_record
 from covey.core.locks import resource_lock
+from covey.core.session_state import read_session_id
 from covey.core.state import read_object, write_json
 
 FLAG = "compact-next.json"
@@ -47,26 +54,49 @@ class Compaction:
         self.runtime = runtime
 
     def supported(self, ctx):
-        return backend_capabilities(self.harness.backend, ctx).compaction
+        return gates.allows(backend_capabilities(self.harness.backend, ctx), gates.COMPACT, ctx)
 
     @staticmethod
     def path(ctx):
         return ctx.history_path.parent / FLAG
 
-    def request(self, ctx):
-        """The waiting request ({at, job_id, click}), or None."""
+    def _pointer(self, ctx) -> str:
+        """The topic's session on this Harness now ('' for none)."""
+        spec = getattr(self.harness, "spec", None)
+        if spec is None:
+            return ""
+        try:
+            return read_session_id(ctx.session_path, spec.session_pattern) or ""
+        except (OSError, ValueError, AttributeError, TypeError):
+            return ""
+
+    def stale(self, request, ctx, session_id=None) -> bool:
+        """Whether ``request`` is another Harness's, or another session's than ``session_id`` (None: the topic's
+        pointer now). One that names neither belongs to any."""
+        harness = str(request.get("harness") or "")
+        spec = getattr(self.harness, "spec", None)
+        if harness and spec is not None and harness != spec.name:
+            return True
+        wanted = str(request.get("session_id") or "")
+        return bool(wanted) and wanted != (self._pointer(ctx) if session_id is None else str(session_id or ""))
+
+    def request(self, ctx, session_id=None):
+        """The waiting request ({at, job_id, click, harness, session_id}) of this Harness's session (``session_id``,
+        None: the topic's pointer now), or None."""
         value = read_object(self.path(ctx))
-        return value if value.get("at") else None
+        return value if value.get("at") and not self.stale(value, ctx, session_id) else None
 
     def set_requested(self, ctx, job_id=0, **sizes):
         """Record the request; a repeated request keeps the first one's time. ``sizes``: the butler's
         ``tokens``, ``threshold`` and ``idle`` (app/butler/butler.py compact_butler), which a repeated request
         updates. The file's ``click`` (always "") is still written: an older release reads the same file."""
         path = self.path(ctx)
+        spec = getattr(self.harness, "spec", None)
+        stamp = {"harness": spec.name, "session_id": self._pointer(ctx)} if spec is not None else {}
         with resource_lock("record", path.absolute()):
-            current = self.request(ctx)
+            current = self.request(ctx)  # Another session's is replaced.
             if not current:
-                write_json(path, {"at": time.time(), "job_id": job_id, "click": "", **sizes}, ensure_ascii=False)
+                write_json(path, {"at": time.time(), "job_id": job_id, "click": "", **stamp, **sizes}, ensure_ascii=False)
             elif sizes and any(current.get(key) != value for key, value in sizes.items()):
                 write_json(path, {**current, **sizes}, ensure_ascii=False)
         self.runtime.log(f"compaction requested topic={ctx.topic_id[:12]} job=#{job_id}")
@@ -78,7 +108,12 @@ class Compaction:
             return ctx  # A turn after ↩️ 回退 (app/launch/rewind.py) leaves the request to the next.
         path = self.path(ctx)
         with resource_lock("record", path.absolute()):
-            request = self.request(ctx)
+            found = read_object(path)
+            if found.get("at") and self.stale(found, ctx, session_id):
+                path.unlink(missing_ok=True)
+                self.runtime.log(f"compaction dropped job=#{job.job_id} topic={ctx.topic_id[:12]}: the session changed")
+                return ctx
+            request = self.request(ctx, session_id)
             if request is None:
                 return ctx
             if left_for_idle(request):

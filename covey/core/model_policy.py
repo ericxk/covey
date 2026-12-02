@@ -71,6 +71,8 @@ POLICY_RECOVERY = ("\n\n不会自动重试或自动检查并继续。已产生�
 # A refusal of these categories is retried once, on this older model (app/policy_retry.py, after
 # Anthropic's guidance): (model id, its name on cards). Fallbacks and other categories never are.
 FALLBACK_MODELS = {"cyber": ("claude-opus-4-8", "Opus 4.8"), "bio": ("claude-opus-5", "Opus 5")}
+# The Harness whose models FALLBACK_MODELS names: only its turns are retried on them (app/turns/policy_retry.py eligible).
+FALLBACK_HARNESS = "claude"
 
 
 def fallback_model(event):

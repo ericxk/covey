@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from covey.core import gates
 from covey.core import background, devices, failure, home, placement, timing, turn_source, web_sync
 from covey.core import env as cenv
 from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record
@@ -45,7 +46,7 @@ def steers_on_arrival(job, ahead) -> bool:
     and the card says why."""
     target = ahead[-1] if ahead else None
     return (target is not None and target.job_id == job.steer_target_job_id and topic_steer()
-            and getattr(job.harness_capabilities, "steering", False) is True
+            and gates.allows(job.harness_capabilities, gates.STEER)
             and not traits_of(job).lists_supplements and job_stage(target) != "queued")
 
 
@@ -149,7 +150,7 @@ def steering_line(job) -> str:
 def queue_hint(job):
     """What a queued card says its message waits for and what its buttons do. The butler's slim card keeps its words
     (its 补充 stays 补充, cards/streaming.py steer_label)."""
-    if getattr(job.harness_capabilities, "steering", False):
+    if gates.allows(job.harness_capabilities, gates.STEER):
         target = job.steer_target_job_id
         if target and not traits_of(job).slim_card:
             return f"点“{steer_label(job)}”，这句话马上交给 #{target}，不再单独执行；点“停止”取消排队。"

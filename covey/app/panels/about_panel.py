@@ -21,14 +21,16 @@ from types import SimpleNamespace
 import platform
 
 from covey.app import butler_harness
+from covey.app.harnesses import able, title_of
 from covey.app.panels import welcome
 from covey.app.panels.overview import Overview
 from covey.cards.about_panel import about_elements
 from covey.cards.welcome import BUTLER_WORDS
 from covey.core import extensions, knowledge, memory, nodes, project_proposals, projects
-from covey.core import butler_settings, butler_tracks
+from covey.core import butler_settings, butler_tracks, gates
+from covey.core.harness import backend_capabilities
+from covey.core.roster import NAMES
 
-CLAUDE = "claude"  # The Harness 回退 needs (the butler and the small model's judgments run on others too).
 WORK, SAFE, SEE = "work", "safe", "see"
 GROUPS = ((WORK, "交给它办事"), (SAFE, "不断、不丢"), (SEE, "看得全、记得住"))
 
@@ -112,9 +114,23 @@ def _always(probe):
 
 
 def _rewind(probe):
-    if CLAUDE in probe.apps:
+    """回退 on a Harness enabled here that can drop a session's last turn (core/gates.py REWIND: Claude Code)."""
+    if any(_allows(app, gates.REWIND) for app in (probe.apps or {}).values()):
         return True, "", ""
-    return False, "要 Claude Code：这台机器没启用它", ""
+    titles = "、".join(title_of(name) for name in NAMES if name in able(gates.REWIND)) or "能回退的 Harness"
+    return False, f"要 {titles}：这台机器没启用它", ""
+
+
+def _allows(app, feature) -> bool:
+    """Whether the Harness app ``app`` can do ``feature`` (core/gates.py FEATURES) on this machine."""
+    harness = getattr(app, "harness", None)
+    if harness is None:
+        return False
+    try:
+        return gates.allows(backend_capabilities(app.backend, harness.context), feature, harness.context)
+    except Exception:  # noqa: BLE001 - one that cannot say is not offered
+        return False
+
 
 
 def _retry(probe):

@@ -44,7 +44,8 @@ from typing import Callable
 from covey.app.butler import track_judge
 from covey.app.butler.track_judge import Failed
 from covey.core import assist as records
-from covey.core import butler, butler_settings, gateways, projects
+from covey.core import butler, butler_settings, gates, gateways, projects
+from covey.core.harness import provides
 from covey.core import project_proposals as proposals
 from covey.core.defaults import budget_of
 
@@ -156,13 +157,14 @@ def state_of(topics, state=None):
 # The checks of one Harness -----------------------------------------------------------------------------------------
 
 def tools_of(apps, name):
-    """(backend, context) of the Harness ``name`` when it answers one question: Claude Code (app/butler/track_judge.py's
-    one-shot) or one whose own CLI does (core/harness.py ask_once); (None, None) otherwise."""
+    """(backend, context) of the Harness ``name`` when it answers one question: through the Bridge's own one-shot of it
+    (core/gates.py ONE_SHOT: Claude Code, app/butler/track_judge.py) or its own CLI (core/harness.py ask_once); (None, None)
+    otherwise."""
     harness = getattr((apps or {}).get(name), "harness", None)
     backend, ctx = getattr(harness, "backend", None), getattr(harness, "context", None)
     if backend is None or ctx is None:
         return None, None
-    if name == CLAUDE or track_judge.native(backend, ctx):
+    if track_judge.native(backend, ctx) or track_judge.bridge_one_shot(backend, ctx):
         return backend, ctx
     return None, None
 
@@ -186,11 +188,11 @@ def unusable(runtime, name, now=None) -> str:
     return ""
 
 
-def ready(state, name, ctx) -> str:
-    """Antigravity's sign-in before it is chosen ('' signed in, or a Harness this does not concern): this machine's login,
-    or with its accounts (backends/agy/accounts.py, two or more) one of them not held out of the Gemini group. Read at
-    most once a READY_SECONDS."""
-    if name != "agy" or ctx is None:
+def ready(state, name, ctx, backend=None) -> str:
+    """The sign-in of a Harness that says it before it is chosen ('' signed in, or one that does not: core/gates.py
+    ASK_READY, ``backend.ask_ready(state)``: Antigravity's login on this machine, or with its accounts one of them not held
+    out of the Gemini group). Read at most once a READY_SECONDS."""
+    if ctx is None or backend is None or not provides(backend, ctx, gates.ASK_READY):
         return ""
     key = (str(state), name)
     now = time.monotonic()
@@ -198,28 +200,10 @@ def ready(state, name, ctx) -> str:
         held = _ready.get(key)
         if held is not None and now - held[0] < READY_SECONDS:
             return held[1]
-    reason = _agy_ready(state, ctx)
+    reason = str(backend.ask_ready(state) or "")
     with _lock:
         _ready[key] = (time.monotonic(), reason)
     return reason
-
-
-def _agy_ready(state, ctx) -> str:
-    try:
-        from covey.backends.agy import accounts
-        from covey.core.agy_home import signed_in
-        from covey.core.process_env import child_process_env
-        if accounts.configured():
-            listed = accounts.load()
-            data = accounts.Records(state).read()
-            if all(accounts.held(data, account, "gemini", time.time()) for account in listed):
-                return "quota_exhausted"
-            return ""
-        if accounts.holding(state, ""):
-            return "quota_exhausted"
-        return "" if signed_in(child_process_env(Path(state))) else "not_signed_in"
-    except Exception:  # noqa: BLE001 - not known: the call says it
-        return ""
 
 
 def lane_for(choice, feature):
@@ -256,7 +240,7 @@ def check(state, runtime, apps, name, feature, *, manual, data, now=None, follow
     bad = unusable(runtime, name, now)
     if bad:
         return "unusable", bad, None, ""
-    bad = ready(state, name, ctx)
+    bad = ready(state, name, ctx, backend)
     if bad:
         return "unusable", bad, None, ""
     if not marked(data, name):
@@ -366,7 +350,7 @@ def effort_of(choice, model) -> str:
     the Harness's own). A native Harness's own CLI checks it again against its catalog (``choose``)."""
     if not choice.effort:
         return ""
-    return choice.effort if choice.name != CLAUDE or model == choice.follow else ""
+    return choice.effort if not track_judge.bridge_one_shot(choice.backend, choice.ctx) or model == choice.follow else ""
 
 
 def failed_of(route_) -> Failed:
@@ -413,7 +397,7 @@ def ask(feature, system, data, *, topics, limit, cwd, manual=False, state=None,
             asked = claude_model(choice)
             raw = track_judge.ask(system, data, backend=choice.backend, ctx=choice.ctx, limit=limit, cwd=cwd,
                                   model=asked, follow=choice.follow, effort=effort_of(choice, asked))
-            track_judge.answer_text(raw, CLAUDE)  # An error envelope is a failure of the call, with its reason.
+            track_judge.answer_text(raw)  # An error envelope is a failure of the call, with its reason.
         except Failed as exc:
             ms = round((time.monotonic() - started) * 1000)
             code = exc.reason
@@ -488,7 +472,7 @@ def shown_model(choice) -> str:
     ``claude_model``; Codex's and Antigravity's as their backend says (``ask_model``)."""
     if choice is None:
         return ""
-    if choice.name == CLAUDE:
+    if track_judge.bridge_one_shot(choice.backend, choice.ctx):
         return claude_model(choice)
     pick = getattr(choice.backend, "ask_model", None)
     if pick is None:
@@ -513,7 +497,8 @@ def describe(topics, *, state=None) -> dict:
         return {"mode": mode, "harness": found.about, "model": "", "effort": "", "why": found.why, "about": found.about,
                 "words": words}
     model = shown_model(found.first)
-    effort = effort_of(found.first, model) if found.first.name == CLAUDE else found.first.effort
+    effort = (effort_of(found.first, model) if track_judge.bridge_one_shot(found.first.backend, found.first.ctx)
+              else found.first.effort)
     # Named as U5 asks (docs/ui.md 13): a model the Harness picks itself is its login's, a budget left to it is not said.
     shown = " · ".join([name_of(found.first.name), model or "当前登录账号的模型", *([effort] if effort else [])])
     # The row's own line already names the background calls (cards/butler_panel.py ASSIST_NOTE): only what it runs on.

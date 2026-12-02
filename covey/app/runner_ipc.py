@@ -160,9 +160,10 @@ class RemoteControl:
 def remote_control(app, ctx, directory: Path, caps=None) -> RemoteControl:
     """The bridge's handle on the job of the runner in ``directory``; it steers when the job's Harness
     does (``caps``, else its backend's capabilities in ``ctx``)."""
+    from covey.core import gates
     from covey.core.harness import backend_capabilities
     caps = caps or backend_capabilities(app.backend, ctx)
-    return RemoteControl(directory, bool(getattr(caps, "steering", False)))
+    return RemoteControl(directory, gates.allows(caps, gates.STEER))
 
 
 def _question_job_id(state_dir: Path, token) -> int | None:

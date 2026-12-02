@@ -619,8 +619,9 @@ class RoutingTest(unittest.TestCase):
             if isinstance(answer, AskFailed):
                 raise answer
             return answer
-        backend = SimpleNamespace(capabilities=lambda ctx: HarnessCapabilities(ask_once=ask_once), ask_once=ask,
-                                  calls=calls)
+        one_shot = frozenset({"one_shot"}) if name == "claude" and not ask_once else frozenset()  # core/gates.py ONE_SHOT
+        backend = SimpleNamespace(capabilities=lambda ctx: HarnessCapabilities(ask_once=ask_once, provides=one_shot),
+                                  ask_once=ask, calls=calls)
         context = SimpleNamespace(backend_cmd=[name], state_dir=Path("/absolute/state"), options={"harness_id": name},
                                   device=None)
         return SimpleNamespace(harness=SimpleNamespace(backend=backend, context=context), backend=backend)

@@ -285,7 +285,7 @@ class ReceiverTest(Case):
         self.assertEqual((ask["state"], ask["reason"]), (collab.NOT_TAKEN, checks.DEVICE))
         other = self.topic("om_p")
         who = checks.participant(self.state, "chat", integrator)
-        for caps in (HarnessCapabilities(read_only=True), HarnessCapabilities(collab=True)):
+        for caps in (HarnessCapabilities(read_only=True), HarnessCapabilities()):  # consult alone lets it be asked.
             with mock.patch.object(checks, "capabilities", return_value=(self.app.apps["claude"], caps)):
                 reason = checks.helper_refusal(self.app.topics, self.state, "chat", who, other, owner_named=True)
             self.assertIn("暂不支持只读咨询", reason)

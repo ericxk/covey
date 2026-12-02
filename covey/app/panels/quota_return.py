@@ -17,7 +17,9 @@ import time
 from pathlib import Path
 
 from covey.app.turns import auto_retry
-from covey.backends.agy import accounts as agy_accounts
+from covey.app import account_pools
+from covey.app.harnesses import declared, title_of
+from covey.core import gates
 from covey.core import quiet_hours, quota, quota_sources, turn_source
 from covey.core.jobs import find_job_record, job_key, select_job_records
 from covey.core.locks import resource_lock
@@ -50,16 +52,20 @@ def write(state_dir, entries) -> None:
 
 
 def source_name(job, limit) -> str:
-    """Which quota source ran out, as the line names it: the pool behind Claude Code's login (its title), Antigravity with the model
-    group when the limit says it (``limit.group``), else the Harness's own name."""
+    """Which quota source ran out, as the line names it: the pool behind the login of a Harness whose failures it reads
+    (core/gates.py QUOTA_REFINE: Claude Code's, its title), a Harness's pool of accounts with the model group when the
+    limit says it (``limit.group``, core/gates.py ACCOUNT_POOL: Antigravity's), else the Harness's own title."""
     backend = str(getattr(job, "backend", "") or "")
-    if backend == "claude":
+    title = title_of(backend)
+    if backend in declared(gates.QUOTA_REFINE):
         found = quota_sources.claude_source()
-        return (found.title if found is not None else "") or "Claude"
-    if backend == "agy":
+        return (found.title if found is not None else "") or title
+    pool = account_pools.pool(backend) if backend else None
+    if pool is not None:
         group = limit.get("group") if isinstance(limit, dict) else ""
-        return f"Antigravity {agy_accounts.label_of(group)}" if group else "Antigravity"
-    return backend
+        return f"{title} {pool.label_of(group)}" if group else title
+    return title
+
 
 
 def register(ctx, job, turn, retry, now=None) -> bool:

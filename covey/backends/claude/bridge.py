@@ -18,7 +18,7 @@ import dataclasses
 import shlex
 from typing import Any
 
-from covey.core import extensions, home
+from covey.core import extensions, gates, home
 from covey.core.harness import BackendRuntime, HarnessCapabilities, HARNESS_REGISTRY, for_device
 
 from covey.core.process import device_of
@@ -152,16 +152,23 @@ class ClaudeBackend(BackendRuntime):
     def capabilities(self, ctx):
         from covey.backends.claude.process import IMAGE_FRAME
         from covey.core.attachments import MAX_IMAGE_BYTES
-        return for_device(HarnessCapabilities(questions=True, image_bytes=MAX_IMAGE_BYTES, image_frame=IMAGE_FRAME, steering=True,
-            native_fork=True, rate_limit_retry=True, incomplete_retry=True, fault_retry=True, steer_reads=True, compaction=True,
-            command_stop=True, session_files=True, rewind=True, bridge_tools=True, read_only=True,
-            # 协作 asks held to CONSULT in a fork (C8 on the installed CLI: tests/test_collab_c8.py).
-            collab=True,
-            # question_tool: backends/claude/control.py answers the root's AskUserQuestion; nudges: TurnHooks' PostToolUse.
-            question_tool="AskUserQuestion", nudges=True, tool_budget=True,
+        return for_device(HarnessCapabilities(
+            # question_mode, question_tool: backends/claude/control.py answers the root's AskUserQuestion, its turn open.
+            question_mode=gates.LIVE, question_tool="AskUserQuestion", steer=gates.LIVE, steer_reads=True,
             # The bridge rules by --append-system-prompt on every invocation: a session keeps its first one's, a compaction
             # renders them again from the invocation's own (Claude Code 2.1.331, app/memory/rules_sent.py).
-            system_instructions=True, system_refresh="compaction"), ctx)
+            system_rules=gates.COMPACTION, retry=frozenset(gates.RETRIES),
+            # 协作 asks held to CONSULT in a fork (C8 on the installed CLI: tests/test_collab_c8.py).
+            consult=True, read_only=True, bridge_tools=True, native_fork=True, rewind=True, session_files=True,
+            compaction=True,
+            # tool_budget: TurnHooks' PostToolUse reminds the butler, its PreToolUse refuses past the budget.
+            tool_budget=gates.HOOK, images=(MAX_IMAGE_BYTES, IMAGE_FRAME),
+            # stop_command: ClaudeControl.stop_command (backends/claude/command_stop.py); fork_at: rewind_point and
+            # resume_at fork a session at one of its prompts (backends/claude/rewind.py); policy_signals: its explicit
+            # upstream safety signals (backends/claude/policy.py); quota_refine: a failure read with its login's quota
+            # snapshot (app/turns/quota_failure.py); one_shot: the Bridge's own one-shot of it (app/butler/track_judge.py).
+            provides=frozenset({gates.STOP_COMMAND, gates.HANDOFF_SUMMARY, gates.SUBAGENT_REPORT, gates.FORK_AT,
+                                gates.COMPACT_SESSION, gates.POLICY_SIGNALS, gates.QUOTA_REFINE, gates.ONE_SHOT})), ctx)
 
     def model_catalog(self, ctx):
         return with_extension_models(model_catalog(self, ctx, self.child_env(ctx)))

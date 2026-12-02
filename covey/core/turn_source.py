@@ -14,7 +14,7 @@ its queued file and its handoff's extras; a model's tool argument never sets it.
   version, a malformed field) it never runs, whatever the switch: app/turns/job_dispatch.py and
   app/turns/worker.py record it cancelled and never started instead of running its text as the owner's message. A kind in
   ``RUNS`` that ``SWITCHED`` lists runs only with COVEY_COLLAB=1, and only on a Harness that declares ``NEEDS`` of it
-  (core/harness.py HarnessCapabilities ``collab``, ``read_only``).
+  (core/harness.py HarnessCapabilities ``consult``, read through core/gates.py ``has``).
 - ``provenance``: who said it (``asserted_by``) and who wrote it down (``recorded_by``), two fields, never one; the level is the
   Bridge's, from where the words came in: ``owner`` only with an origin it took in (a message id, a question token).
 - The readers ``level``, ``origin``, ``via`` and ``downstream`` say of any job, stamped or LEGACY, whose words it carries, where
@@ -33,6 +33,7 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Mapping
 
+from covey.core import gates
 from covey.core import env as cenv
 
 SWITCH = "COVEY_COLLAB"  # ``1``: 协作 turns may be dispatched where all three sides support them; anything else: off.
@@ -64,7 +65,7 @@ SWITCHED = frozenset({ASK, REPLY})  # Run only with SWITCH on.
 # (app/collab/collab_channel.py; with no session to fork, from the helper's record). A continuation is the integrator's own turn in
 # its own session, which every Harness runs (T1142: an Antigravity topic integrates too); a release before it asked
 # ``collab`` of the integrator as well and cancels such a continuation unrun, as for any kind it does not run.
-NEEDS = {ASK: ("collab", "read_only")}
+NEEDS = {ASK: ("consult",)}  # A 协作 ask's turn is held read-only by the Harness that declares it (core/gates.py CONSULT).
 
 # Who said it or wrote it down (``asserted_by``, ``recorded_by``).
 PARTY_OWNER, PARTY_BUTLER, PARTY_LEAD, PARTY_TOPIC, PARTY_BRIDGE = "owner", "butler", "lead", "topic", "bridge"
@@ -190,7 +191,7 @@ def refusal(*items, capabilities=None, runs=RUNS) -> str:
         return NOT_RUN.format(kind=found)
     if found in SWITCHED and not enabled():
         return SWITCH_OFF
-    missing = [name for name in NEEDS.get(found, ()) if not getattr(capabilities, name, False)]
+    missing = [name for name in NEEDS.get(found, ()) if not gates.has(capabilities, name)]
     return NOT_DECLARED.format(names="、".join(missing)) if missing else ""
 
 

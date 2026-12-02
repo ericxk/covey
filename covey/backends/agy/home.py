@@ -87,7 +87,8 @@ from covey.core import home as covey_home
 from covey.core.agy_home import ScratchHome
 from covey.core.butler_tool_specs import HANDING, SECONDARY
 from covey.core.file_lock import open_lock, runtime_path
-from covey.core.harness import CONSULT, EXTERNAL, LEAD, READ, TOOL_LIMIT
+from covey.core.harness import EXTERNAL
+from covey.core.tool_limits_map import CONSULT, DEVICE_TOOLS, limit as tool_limit, reading
 from covey.core.private_home import TempHome, link_entries, write_private
 from covey.core.process import device_of
 
@@ -455,14 +456,13 @@ class PrivateHome(TempHome):
 
 # agy's tools that write or edit a file (1.5: write_file, edit_file; the older names it may still offer beside them).
 FILE_WRITES = ["write_file(*)", "edit_file(*)", "write_to_file(*)", "replace_file_content(*)", "multi_replace_file_content(*)"]
-# A turn held to reading (core/harness.py LEAD, READ, CONSULT): agy's own deny rules for this run alone (``--settings`` is
+# A turn held to reading (core/tool_limits_map.py READING: LEAD, READ, CONSULT): agy's own deny rules for this run alone (``--settings`` is
 # never saved): no file written or edited, no command run, no URL read; its reading tools and its MCP tools (the Bridge's)
 # stay. Seen on agy 1.5.14 with --dangerously-skip-permissions: write_file and a shell command were refused ("Matches
 # user-configured deny rule"), a Bridge tool answered and a file was read. edit_file and the older names joined in W1-C:
 # a LEAD turn could still edit a file through edit_file, and READ and CONSULT had no rule at all (they are refused before
 # they start, app/turns/tool_limits.py refusal: the rules are the second wall).
 READ_ONLY_SETTINGS = {"permissions": {"deny": [*FILE_WRITES, "command(*)", "read_url(*)"]}}
-HELD = (LEAD, READ, CONSULT)
 # A turn that starts in the topic's outputs directory (core/home.py external_cwd): agy's file tools reach only its
 # workspace (the directory it starts in) without this; what it may do there is still its toolPermission's.
 OUTSIDE = {"allowNonWorkspaceAccess": True}
@@ -470,15 +470,15 @@ OUTSIDE = {"allowNonWorkspaceAccess": True}
 
 def consulting(ctx) -> bool:
     """Whether ``ctx`` is a 协作 ask's turn on this machine (CONSULT; app/turns/tool_limits.py refuses one on a device)."""
-    return ctx.options.get(TOOL_LIMIT) == CONSULT and not device_of(ctx)
+    return tool_limit(ctx) == CONSULT and not device_of(ctx)
 
 
 def settings_args(ctx) -> list:
     """agy's ``--settings`` of a turn: READ_ONLY_SETTINGS for one held to reading (LEAD, READ, CONSULT), none for any
     other (as before); with ``OUTSIDE`` too for a turn that starts outside its workdir (a topic that
     keeps off this machine's files, core/home.py external_cwd), so its file tools still reach a repository it is given."""
-    limit = ctx.options.get(TOOL_LIMIT)
-    found = READ_ONLY_SETTINGS if limit in HELD else None
+    limit = tool_limit(ctx)
+    found = READ_ONLY_SETTINGS if reading(ctx) else None
     if limit == CONSULT:
         found = {**READ_ONLY_SETTINGS, **OUTSIDE}  # A consult reads where the helper's work is, inside its workdir or not.
     if ctx.options.get(EXTERNAL) and covey_home.external_cwd(ctx) != str(ctx.workdir):
@@ -486,14 +486,9 @@ def settings_args(ctx) -> list:
     return ["--settings", json.dumps(found, separators=(",", ":"))] if found else []
 
 
-# The turns whose shell READ_ONLY_SETTINGS holds (command(*) refused), so covey device is out of their reach: the device
-# channel's reading tools are their ``bridge_workspace`` server's (core/device_tools.py). A CONSULT one gets none of the
-# Bridge's.
-DEVICE_TOOLS = (LEAD, READ)
-
-
 def device_server(ctx) -> dict:
-    """The device tools' MCP server of a turn held to ``DEVICE_TOOLS`` that may use the devices (core/device_tools.py
+    """The device tools' MCP server of a turn held to core/tool_limits_map.py ``DEVICE_TOOLS`` (its shell refused by
+    READ_ONLY_SETTINGS, so covey device is out of its reach; a CONSULT one gets none of the Bridge's) that may use the devices (core/device_tools.py
     ``server``: bin/covey_workspace_reader.py with them alone); {} for any other turn."""
     return device_tools.server(ctx, DEVICE_TOOLS)
 

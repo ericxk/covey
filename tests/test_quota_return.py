@@ -87,7 +87,7 @@ class ReturnTest(unittest.TestCase):
         quota_return.register(self.ctx, self.job(3, backend="agy"), self.turn(), None, now=NOW)
         quota_return.register(self.ctx, self.job(4, backend="codex"), self.turn(), None, now=NOW)
         sources = sorted(e["source"] for e in quota_return.read(self.state).values())
-        self.assertEqual(sources, ["Antigravity", "Antigravity Claude/GPT", "Claude 网关", "codex"])
+        self.assertEqual(sources, ["Antigravity", "Antigravity Claude/GPT", "Claude 网关", "Codex"])  # Its title (spec.title).
         self.look(RESET + 5)
         [(_chat, text, _key)] = self.sent
         self.assertIn("Claude 网关额度已恢复（", text)
@@ -99,7 +99,7 @@ class ReturnTest(unittest.TestCase):
             self.register(1)
             self.register(2, reset=RESET + 30)
         entries = quota_return.read(self.state)
-        self.assertEqual({e["source"] for e in entries.values()}, {"Claude"})
+        self.assertEqual({e["source"] for e in entries.values()}, {"Claude Code"})
         for entry in entries.values():
             del entry["source"]
         quota_return.write(self.state, entries)

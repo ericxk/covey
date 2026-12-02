@@ -557,9 +557,10 @@ class TurnTest(TracksCase):
         self.sessions = self.state / "claude-sessions"
 
     def harness(self, *, keep="K1", native_fork=True, rewind=True):
-        backend = SimpleNamespace(rewind_point=mock.Mock(return_value={"keep": keep}))
+        # rewind here stands for the fork at a point (core/gates.py FORK_AT, Claude Code's rewind_point).
+        caps = SimpleNamespace(native_fork=native_fork, rewind=rewind, provides=frozenset({"fork_at"} if rewind else ()))
+        backend = SimpleNamespace(rewind_point=mock.Mock(return_value={"keep": keep}), capabilities=lambda ctx: caps)
         harness = SimpleNamespace(backend=backend, spec=self.claude.harness.spec)
-        caps = SimpleNamespace(native_fork=native_fork, rewind=rewind)
         patch = mock.patch.object(runtime_tracks, "backend_capabilities", return_value=caps)
         patch.start()
         self.addCleanup(patch.stop)

@@ -160,7 +160,6 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self.card_lanes = None
         # As the Harnesses were when the Bridge was built: build_context drops the ones a bot does not enable.
         self.titles = {name: h.spec.title for name, h in self.harnesses.items()}
-        self.claude = self.harnesses['claude']
         self.butler_paths = None  # (state directory, profile) for the butler's tools, set by build_context
         self.parts_lock = threading.RLock()
         if task_runner:

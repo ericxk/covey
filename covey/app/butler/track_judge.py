@@ -50,7 +50,8 @@ from typing import Callable
 from covey.core import env as cenv
 from covey.core.assist import code_of_text
 from covey.core.failure import said_of
-from covey.core.harness import AskFailed, backend_capabilities
+from covey.core import gates
+from covey.core.harness import AskFailed, backend_capabilities, provides
 from covey.core.process import signal_group
 from covey.core.process_env import env_flag
 from covey.core.text import cut
@@ -66,7 +67,8 @@ DEFAULT_MS = 6000  # A Claude Code one-shot on Haiku: about 3.4 s from a cold st
 # slowest answer seen, so a slow start of the CLI is not a new track the owner did not ask for.
 NATIVE_MS = 40000
 MIN_MS, MAX_MS = 200, 60000
-CLAUDE = "claude"
+CLAUDE = "claude"  # COVEY_TRACK_JUDGE's channel through the Bridge's one-shot (``mode``), and what the log says of it.
+ENVELOPE = ""  # ``answer_text``'s ``via`` for an answer in the JSON envelope (every one but a ``cmd:`` channel's).
 MAX_TASKS = 3
 CLIP = 300
 STDERR_KEPT = 300
@@ -130,6 +132,13 @@ def limit_ms(environ=None, *, native=False) -> int:
     except ValueError:
         return default
     return max(MIN_MS, min(MAX_MS, value))
+
+
+def bridge_one_shot(backend, ctx) -> bool:
+    """Whether ``backend`` answers a question through the Bridge's own one-shot of its CLI (``claude_once``, core/gates.py
+    ONE_SHOT: Claude Code), not its own ``ask_once``."""
+    return (backend is not None and ctx is not None and not native(backend, ctx)
+            and provides(backend, ctx, gates.ONE_SHOT))
 
 
 def native(backend, ctx) -> bool:
@@ -297,7 +306,7 @@ def claude_failed(envelope) -> Failed:
     """The Failed of Claude Code's error envelope: its reason as a turn's result row's (backends/claude/completion.py
     result_failure; ``stop_reason`` refusal: ``policy_refusal``), else by its words (core/assist.py code_of_text), else
     ``model_error``; its detail its own words, secrets hidden (core/failure.py said_of)."""
-    from covey.backends.claude.completion import claude_words, result_failure
+    from covey.core.result_row import claude_words, result_failure
     row = {**envelope, "type": "result"}
     said = claude_words(row) or str(envelope.get("result") or "")
     stop = str(envelope.get("stop_reason") or "")
@@ -310,7 +319,7 @@ def claude_failed(envelope) -> Failed:
     return Failed(code, said_of(said + (f" stop_reason={stop}" if stop and stop != "end_turn" else "")))
 
 
-def answer_text(raw: str, via: str) -> str:
+def answer_text(raw: str, via: str = ENVELOPE) -> str:
     """The text that holds the verdict: the ``result`` of Claude Code's JSON envelope (the gateway's and a native Harness's
     answers come in one too), or the command's whole output (``via`` a ``cmd:``)."""
     if via.startswith("cmd:"):

@@ -25,6 +25,7 @@ from covey.cards.steer_form import closed_card, latest_request
 from covey.core.jobs import upsert_job_record, find_job_record
 from covey.core import background, timing
 from covey.core.butler import traits_of
+from covey.core import gates
 from covey.core.harness import backend_capabilities
 from covey.core.locks import resource_lock
 from covey.core.history_storage import append_history
@@ -725,9 +726,10 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                              self.voice.key("main-supplement-lost", mid), voice=self.voice)
 
     def stops_commands(self, ctx):
-        """Whether this Harness's tasks can have the command they wait on stopped for a supplement: Claude's on this
-        machine can (app/steer/steer_interrupt.py)."""
-        return getattr(backend_capabilities(getattr(self.harness, "backend", None), ctx), "command_stop", False) is True
+        """Whether this Harness's tasks can have the command they wait on stopped for a supplement (its run handle's
+        ``stop_command``, core/gates.py STOP_COMMANDS): Claude Code's and Antigravity's on this machine can
+        (app/steer/steer_interrupt.py)."""
+        return gates.allows(backend_capabilities(getattr(self.harness, "backend", None), ctx), gates.STOP_COMMANDS, ctx)
 
     def reports_reads(self, ctx):
         """Whether this Harness's tasks report a supplement read (steer_read): Claude's do."""

@@ -64,6 +64,9 @@ class Settings:
     harness: str = ""
     model: str = ""
     effort: str = ""
+    # The Harness ``model`` and ``effort`` were picked for while ``harness`` names none (app/butler_harness.py model_of):
+    # "" in a file from before it (2026-12), whose model is the first of the butler order's (core/butler.py HARNESS).
+    model_harness: str = ""
     workspace: str = ""  # Where the butler runs; "" the default workspace.
     compact_tokens: int = COMPACT_TOKENS  # Its context is compacted between turns past this; 0 never.
     topic_defaults: TopicDefaults = TopicDefaults()
@@ -107,7 +110,7 @@ def from_json(data) -> Settings:
     assist = data.get("assist") if isinstance(data.get("assist"), dict) else {}
     harness, model, effort = _choice(data)
     return Settings(
-        harness=harness, model=model, effort=effort,
+        harness=harness, model=model, effort=effort, model_harness=_text(data.get("model_harness")) if model else "",
         workspace=_text(data.get("workspace")),
         compact_tokens=compact if type(compact) is int and compact >= 0 else base.compact_tokens,
         topic_defaults=TopicDefaults(
@@ -126,6 +129,8 @@ def from_json(data) -> Settings:
 def to_json(settings: Settings) -> dict:
     data = dataclasses.asdict(settings)
     data.update(schema_version=SCHEMA, workspace_notes=dict(settings.workspace_notes))
+    if not data.get("model_harness"):
+        data.pop("model_harness", None)  # Written only when it says something: a file stays as an older release wrote it.
     return data
 
 

@@ -212,7 +212,7 @@ def first_object(text, key):
 
 
 def answer(raw) -> str:
-    return track_judge.answer_text(raw, "claude")
+    return track_judge.answer_text(raw)
 
 
 # What a read of a topic failed on that is the topic's own: it is marked unreadable until its next turn.

@@ -8,12 +8,11 @@ from __future__ import annotations
 
 import json
 import math
-import os
-import stat
 import time
 from pathlib import Path
 
 from covey.core import http_upstream
+from covey.core.gateways import api_key  # Its home is core/gateways.py, where the app reads it too.
 from covey.core.logs import line_log
 from covey.core.state import read_json, write_json
 
@@ -37,23 +36,6 @@ def busy_text(gateway):
     """dsh 失败卡的详情（core/result.py 的恢复步骤跟在后面）。"""
     return (f"{gateway.display} 当前繁忙（通常是上游资源不足、用的人多），本轮已自动重试约 {BUSY_WINDOW // 60} 分钟仍未成功，"
             "与任务内容无关。" + (gateway.busy_hint + "。" if gateway.busy_hint else ""))
-
-
-def api_key(gateway):
-    """The SK from the gateway's key variable, else from its owner-only key file; "" when neither exists."""
-    value = os.environ.get(gateway.key_env, "").strip()
-    if value:
-        return value
-    path = gateway.key_path()
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
-        return ""
-    with os.fdopen(fd, "rb") as handle:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ValueError(f"{gateway.display} 密钥文件必须是本人所有、权限 600 的普通文件：{path}")
-        return handle.read(4096).decode("utf-8", "replace").strip()
 
 
 def child_env(gateway, env):

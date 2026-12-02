@@ -20,6 +20,7 @@ import re
 from pathlib import Path
 
 from covey.core import butler, collab, projects, turn_source
+from covey.core import gates
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import never_started, stopped_by_owner, topic_job_records
 from covey.core.state import read_object
@@ -168,7 +169,7 @@ def helper_refusal(topics, state, chat, integrator, helper_key, *, owner_named) 
     if on_device(state, helper_key):
         return DEVICE
     app, caps = capabilities(topics, state, helper_key)
-    if app is None or not (caps.collab and caps.read_only):
+    if app is None or not gates.allows(caps, gates.CONSULT):
         return HARNESS.format(label=shown, title=app.harness.spec.title if app is not None else
                               (_harness_of(state, helper_key) or "Harness"))
     if (who.project or integrator.project) and who.project != integrator.project and not owner_named:

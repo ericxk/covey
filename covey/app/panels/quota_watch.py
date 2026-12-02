@@ -1,7 +1,7 @@
 """账号与额度 at the Bridge (docs/quota.md): one thread that keeps the quota snapshots (core/quota.py) current, unless
 COVEY_QUOTA=0. Every TICK seconds the sources that are due are read (core/quota_sources.py ``refresh``: the extensions'
-sources, the commands and addresses of quota-sources.json, each at its own interval) and the agy
-snapshots are written from the accounts' state (backends/agy/accounts.py ``snapshots``: no account is asked). The page and the
+sources, the commands and addresses of quota-sources.json, each at its own interval) and the snapshots of a Harness's pool of
+accounts are written from the accounts' state (app/account_pools.py: Antigravity's ``snapshots``, no account is asked). The page and the
 failure cards read the files; the one thing sent from here is the owner's notice when a source has no account left to use or an
 account needs a sign-in again (app/panels/quota_notice.py), after each look. The page's 刷新 reads at once (app/web/web_quota.py Refresher).
 
@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import time
 
+from covey.app import account_pools
 from covey.app.panels import pins, quota_notice
-from covey.backends.agy import accounts
 from covey.core import quota, quota_sources
 
 TICK = 60  # Seconds between looks.
@@ -26,7 +26,7 @@ def wanted(environ=None) -> bool:
     if not quota_sources.enabled(environ):
         return False
     found, problem = quota_sources.sources(environ)
-    return bool(found or problem or accounts.configured(environ))
+    return bool(found or problem or any(pool.configured(environ) for _, pool in account_pools.pools()))
 
 
 class QuotaWatch:
@@ -61,7 +61,8 @@ class QuotaWatch:
         quota_sources.forget_gone(ctx.state_dir, found)
         done = quota_sources.refresh(ctx.state_dir, found)
         self.note(ctx.state_dir, done)
-        done += accounts.snapshots(ctx.state_dir)
+        for _, pool in account_pools.pools():
+            done += pool.snapshots(ctx.state_dir)
         self.tell(ctx)
         return done
 

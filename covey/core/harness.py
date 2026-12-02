@@ -20,7 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
-from covey.core import tool_limits_map
+from covey.core import gates, tool_limits_map
 
 # A session id that is a UUID (Codex's thread ids): a HarnessSpec's session_pattern.
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -88,74 +88,185 @@ class HarnessSpec:
         return f"{self.env_prefix}_{suffix}"
 
 
-@dataclasses.dataclass(frozen=True)
+# The capability names before the mode fields (2026-12, T1217), kept one release as read-only properties and as keywords
+# of HarnessCapabilities(...): an extension or a topic's branch that still writes them gets the same capabilities.
+OLD_CAPABILITIES = ("questions", "image_bytes", "image_frame", "steering", "system_instructions", "system_refresh",
+                    "rate_limit_retry", "incomplete_retry", "fault_retry", "command_stop", "collab", "nudges")
+_OLD_RETRY = {"rate_limit_retry": gates.RATE_LIMITED, "fault_retry": gates.SERVER_FAULT,
+              "incomplete_retry": gates.INCOMPLETE}
+
+
+@dataclasses.dataclass(frozen=True, init=False)
 class HarnessCapabilities:
-    questions: bool = False
-    # The images it takes with the prompt: one image's bytes, and what the prompt and its base64 images may add up to
-    # in one request; 0 is no limit the Bridge knows. An image over either is left out with a note (app/turns/runs.py).
-    image_bytes: int = 0
-    image_frame: int = 0
-    steering: bool = False
-    native_fork: bool = False  # can start a new session from a copy of another
-    # Takes RunRequest.instructions (the bridge rules) at the system level, beside the model's own system prompt, so a
-    # resumed turn's message need not restate them and a compaction keeps them (app/memory/rules_sent.py, WAVE12 C9).
-    system_instructions: bool = False
-    # How a session keeps them (app/memory/rules_sent.py): "turn" read again at every turn (dsh's patch, agy's GEMINI.md),
-    # "compaction" kept from the session's first invocation until a compaction renders them again from the invocation's
-    # own (Claude Code's --append-system-prompt), "" kept from the session's start (Codex's developerInstructions).
-    system_refresh: str = ""
-    rate_limit_retry: bool = False  # a turn rate-limited with no reply is retried automatically (app/turns/auto_retry.py)
-    incomplete_retry: bool = False  # a turn ended incomplete (settle_timeout) with no reply is continued once, too
-    fault_retry: bool = False  # tells a passing server fault (529, 5xx, a dropped connection: server_fault) from other failures
-    model_requests: bool = False  # sends model_request when the main task's first model call starts (after its setup)
+    """What a Harness can do for a turn (``backend.capabilities(ctx)``): its mode fields and the optional methods it has
+    (``provides``); core/gates.py says what each feature needs of them. A field off is a feature no card, page or turn
+    offers. The names before the mode fields (OLD_CAPABILITIES) are read-only properties for one release and still
+    taken as keywords: given with the new field they replace, the old one is applied to it (``dataclasses.replace(caps,
+    steering=False)`` turns the steering off)."""
+
+    # Its native questions in the middle of a turn (core/gates.py QUESTION_MODES): "live" keeps the turn open while one
+    # waits for its answer, "paused" interrupts the turn and resumes it with the answer, "none" asks through the checkpoint.
+    question_mode: str = gates.NONE
+    # The tool its model asks the owner with in the middle of a turn (a question card, answered before the turn goes on):
+    # Claude Code's AskUserQuestion, Codex's request_user_input; '' for none, where a question goes in the checkpoint's
+    # ``questions`` and the card comes after the turn. app/prompts.py ask_words says it so in the butler's rules (W2-A).
+    question_tool: str = ""
+    # A native question refused with a reason: the turn goes on ("continue"), or the run ends ("ends_run").
+    question_refusal: str = gates.CONTINUE
+    # Supplements into a running turn (core/gates.py STEER_MODES): "live", "queued" (held until the running process
+    # stops), "none".
+    steer: str = gates.NONE
     steer_reads: bool = False  # sends steer_read when the model takes a supplement in (Claude replays it)
-    # its control's stop_command(note) stops the command the model waits on, so a supplement is read now
-    # (app/steer/steer_interrupt.py)
-    command_stop: bool = False
-    compaction: bool = False  # compacts a resumed session before the turn on ``compact_first`` (the butler's threshold)
-    session_files: bool = False  # its session records are on this machine: subagent_report reads a turn's subagents
-    # rewind_point/rewind_files(ctx, session_id, prompt_uuid), ``resume_at`` and the prompt_read event: drops a
-    # session's last turn (↩️ 回退, app/launch/rewind.py)
-    rewind: bool = False
+    # Takes RunRequest.instructions (the bridge rules) at the system level, beside the model's own system prompt, so a
+    # resumed turn's message need not restate them and a compaction keeps them (app/memory/rules_sent.py, WAVE12 C9), and
+    # how a session keeps them (core/gates.py SYSTEM_RULES): "" not at all, "start", "turn", "compaction".
+    system_rules: str = ""
+    # The failures a turn with no reply is retried after by itself (core/gates.py RETRIES, app/turns/auto_retry.py).
+    retry: frozenset = frozenset()
+    # runs a 协作 turn (core/turn_source.py NEEDS): an ask in a temporary fork of the helper's native session, in a channel
+    # topic of its own (app/collab/collab_channel.py), held to CONSULT there, read-only by itself; the helper's session,
+    # its pointer, history and 回退 marker are never touched, and the fork's limits hold for that turn alone. A Harness
+    # with no fork (``native_fork`` off: Antigravity) answers in a new session from the helper's record and, where it reads
+    # it off this machine's files (``provides`` session_digest), its native conversation. Declared once a real write was
+    # refused in such a turn on the installed CLI (C8, docs/architecture.md 多参与者协作 · 能力与预检).
+    consult: bool = False
+    # holds a turn to its ``options[TOOL_LIMIT]`` READ or LEAD (app/turns/tool_limits.py): Claude Code's tools, Codex's
+    # sandbox. Without it a READ turn does not run and the other limits are words in the prompt only.
+    read_only: bool = False
     # Takes ``options["mcp_config"]`` (the butler's Bridge tools, core/butler.py mcp_config) into the turn, and holds a
     # project lead's turn to LEAD with them: the butler and a project's lead run only on a Harness that does
     # (app/butler_harness.py, app/turns/tool_limits.py refusal).
     bridge_tools: bool = False
-    # holds a turn to its ``options[TOOL_LIMIT]`` (app/turns/tool_limits.py): Claude Code's tools, Codex's sandbox. Without it
-    # a READ turn does not run and the other limits are words in the prompt only.
-    read_only: bool = False
-    # starts the process of a topic that keeps off this machine's files (``options[EXTERNAL]``) in the topic's outputs
-    # directory, not its workdir (core/home.py ``external_start``): a Harness with no setting that keeps the home's own
-    # instruction files out (Antigravity). Its tool calls' relative paths are that directory's (app/turns/repos_turn.py settle).
-    external_cwd: bool = False
-    # runs a 协作 turn (core/turn_source.py NEEDS): an ask in a temporary fork of the helper's native session, in a channel
-    # topic of its own (app/collab/collab_channel.py), held to CONSULT there; the helper's session, its pointer, history and 回退
-    # marker are never touched, and the fork's limits hold for that turn alone. A Harness with no fork (``native_fork``
-    # off: Antigravity) answers in a new session from the helper's record and, where it reads it off this machine's files
-    # (``backend.session_digest``), its native conversation. Declared once a real write was refused in such a turn on the
-    # installed CLI (C8, docs/architecture.md 多参与者协作 · 能力与预检).
-    collab: bool = False
+    native_fork: bool = False  # can start a new session from a copy of another
+    # rewind_point/rewind_files(ctx, session_id, prompt_uuid), ``resume_at`` and the prompt_read event: drops a
+    # session's last turn (↩️ 回退, app/launch/rewind.py)
+    rewind: bool = False
+    session_files: bool = False  # its session records are on this machine: subagent_report reads a turn's subagents
+    compaction: bool = False  # compacts a resumed session before the turn on ``compact_first`` (the butler's threshold)
     # Answers one question by itself (``backend.ask_once(ctx, system, data, *, limit, cwd, follow, effort)``, the
     # answer's text, or AskFailed): a system prompt and one JSON text in, in a process of its own with no tool that changes
     # anything, no MCP server, no hook and no saved session, its whole process group killed at the limit. ``follow``: the
     # model of the 辅助模型's setting ('' the Harness's own; a model gateway's goes to that gateway); ``effort``: that
     # setting's budget, which the question is asked at when the model has it. ``backend.ask_model(ctx, *, follow)``
     # says which model such a question runs on ('' when only the CLI knows) without starting anything, for the words of
-    # the 辅助模型 setting. The background model's questions go there when it is this Harness (app/assist.py); Claude
-    # Code's own one-shot is app/butler/track_judge.py's.
+    # the 辅助模型 setting. The background model's questions go there when it is this Harness (app/assist.py).
     ask_once: bool = False
-    # The tool its model asks the owner with in the middle of a turn (a question card, answered before the turn goes on):
-    # Claude Code's AskUserQuestion, Codex's request_user_input; '' for none, where a question goes in the checkpoint's
-    # ``questions`` and the card comes after the turn. app/prompts.py ask_words says it so in the butler's rules (W2-A).
-    question_tool: str = ""
-    # Reminds the butler's own turn by itself once it has called ``tool_nudge``'s number of tools other than the Bridge's
-    # (Claude Code's PostToolUse hook, backends/claude/hooks.py). Without it the Bridge counts the turn's tool events and
-    # sends the reminder as an internal supplement (app/clicks/interaction.py, W2-A).
-    nudges: bool = False
-    # Refuses the butler's working tool call past ``tool_budget``'s number itself (COVEY_BUTLER_TOOL_BUDGET, app/prompts.py):
-    # Claude Code's PreToolUse hook (backends/claude/hooks.py), agy's hooks.json command (backends/agy/budget_hook.py).
-    # Without it the budget is a reminder at that number (``tool_nudge``).
-    tool_budget: bool = False
+    # starts the process of a topic that keeps off this machine's files (``options[EXTERNAL]``) in the topic's outputs
+    # directory, not its workdir (core/home.py ``external_start``): a Harness with no setting that keeps the home's own
+    # instruction files out (Antigravity). Its tool calls' relative paths are that directory's (app/turns/repos_turn.py settle).
+    external_cwd: bool = False
+    model_requests: bool = False  # sends model_request when the main task's first model call starts (after its setup)
+    # The butler's tool budget (core/gates.py TOOL_BUDGETS): "hook" its own hooks remind and refuse (Claude Code's
+    # PostToolUse and PreToolUse, backends/claude/hooks.py), "count" it refuses past the budget and the Bridge counts the
+    # tool events for the reminder (agy's hooks.json, backends/agy/budget_hook.py), "" the Bridge's reminder alone
+    # (app/clicks/interaction.py, W2-A).
+    tool_budget: str = ""
+    # The images it takes with the prompt, () for none: (one image's bytes, what the prompt and its base64 images may add
+    # up to in one request), 0 for no limit the Bridge knows. An image over either is left out with a note (app/turns/runs.py).
+    images: tuple = ()
+    # The optional methods it has (core/gates.py PROVIDABLE); a reader never looks for one not named here.
+    provides: frozenset = frozenset()
+
+    def __init__(self, question_mode=gates.NONE, question_tool="", question_refusal=gates.CONTINUE, steer=gates.NONE,
+                 steer_reads=False, system_rules="", retry=frozenset(), consult=False, read_only=False,
+                 bridge_tools=False, native_fork=False, rewind=False, session_files=False, compaction=False,
+                 ask_once=False, external_cwd=False, model_requests=False, tool_budget="", images=(),
+                 provides=frozenset(), **old):
+        unknown = set(old) - set(OLD_CAPABILITIES)
+        if unknown:
+            raise TypeError(f"HarnessCapabilities got unexpected keyword arguments {sorted(unknown)}")
+        retry, provides = set(retry or ()), set(provides or ())
+        if isinstance(tool_budget, bool):  # The old flag: the Harness refuses past the budget itself.
+            tool_budget = gates.HOOK if old.get("nudges") else (gates.COUNT if tool_budget else "")
+        elif "nudges" in old and old["nudges"]:
+            tool_budget = gates.HOOK
+        elif "nudges" in old and tool_budget == gates.HOOK:
+            tool_budget = gates.COUNT
+        if "questions" in old:
+            question_mode = (question_mode if question_mode != gates.NONE else gates.LIVE) if old["questions"] else gates.NONE
+        if "steering" in old:
+            steer = (steer if steer != gates.NONE else gates.LIVE) if old["steering"] else gates.NONE
+        if "system_instructions" in old or "system_refresh" in old:
+            refresh = old.get("system_refresh", "" if system_rules in ("", gates.START) else system_rules)
+            keeps = old.get("system_instructions", bool(system_rules))
+            system_rules = (refresh or gates.START) if keeps else ""
+        for name, code in _OLD_RETRY.items():
+            if name in old:
+                (retry.add if old[name] else retry.discard)(code)
+        if "command_stop" in old:
+            (provides.add if old["command_stop"] else provides.discard)(gates.STOP_COMMAND)
+        if "collab" in old:
+            consult = bool(old["collab"])
+        if "image_bytes" in old or "image_frame" in old:
+            size = old.get("image_bytes", images[0] if images else 0)
+            frame = old.get("image_frame", images[1] if images else 0)
+            images = (int(size), int(frame)) if (size or frame) else ()
+        values = dict(question_mode=question_mode, question_tool=question_tool, question_refusal=question_refusal,
+                      steer=steer, steer_reads=steer_reads, system_rules=system_rules, retry=frozenset(retry),
+                      consult=consult, read_only=read_only, bridge_tools=bridge_tools, native_fork=native_fork,
+                      rewind=rewind, session_files=session_files, compaction=compaction, ask_once=ask_once,
+                      external_cwd=external_cwd, model_requests=model_requests, tool_budget=tool_budget,
+                      images=tuple(images or ()), provides=frozenset(provides))
+        bad = [name for name, allowed in (("question_mode", gates.QUESTION_MODES), ("steer", gates.STEER_MODES),
+                                          ("question_refusal", gates.QUESTION_REFUSALS),
+                                          ("system_rules", gates.SYSTEM_RULES), ("tool_budget", gates.TOOL_BUDGETS))
+               if values[name] not in allowed]
+        bad += ["retry"] if values["retry"] - set(gates.RETRIES) else []
+        bad += ["provides"] if values["provides"] - set(gates.PROVIDABLE) else []
+        bad += ["images"] if values["images"] and len(values["images"]) != 2 else []
+        if bad:
+            raise ValueError(f"HarnessCapabilities: no such value of {', '.join(bad)}")
+        for name, value in values.items():
+            object.__setattr__(self, name, value)
+
+    # The names before the mode fields (OLD_CAPABILITIES), read-only for one release.
+    @property
+    def questions(self) -> bool:
+        return self.question_mode != gates.NONE
+
+    @property
+    def steering(self) -> bool:
+        return self.steer != gates.NONE
+
+    @property
+    def command_stop(self) -> bool:
+        return gates.STOP_COMMAND in self.provides
+
+    @property
+    def system_instructions(self) -> bool:
+        return bool(self.system_rules)
+
+    @property
+    def system_refresh(self) -> str:
+        return "" if self.system_rules in ("", gates.START) else self.system_rules
+
+    @property
+    def rate_limit_retry(self) -> bool:
+        return gates.RATE_LIMITED in self.retry
+
+    @property
+    def fault_retry(self) -> bool:
+        return gates.SERVER_FAULT in self.retry
+
+    @property
+    def incomplete_retry(self) -> bool:
+        return gates.INCOMPLETE in self.retry
+
+    @property
+    def collab(self) -> bool:
+        return self.consult
+
+    @property
+    def nudges(self) -> bool:
+        return self.tool_budget == gates.HOOK
+
+    @property
+    def image_bytes(self) -> int:
+        return self.images[0] if self.images else 0
+
+    @property
+    def image_frame(self) -> int:
+        return self.images[1] if self.images else 0
 
 
 class AskFailed(Exception):
@@ -189,20 +300,22 @@ def backend_capabilities(backend, ctx):
     return method(ctx) if callable(method) else HarnessCapabilities()
 
 
-# What a Harness process on a device cannot do: each reads files of the hub (the session store, the request log, the
-# file snapshots), none of which exist there.
-# bridge_tools: the butler's tools are a process on this machine, its state directory too. collab: no device ran C8, and
-# its session store is the device's (app/collab/collab_checks.py refuses a topic on a device). ask_once: its private home and
-# directory are this machine's.
-DEVICE_OFF = ("native_fork", "compaction", "session_files", "rewind", "command_stop", "bridge_tools", "collab", "ask_once")
+# What a Harness process on a device cannot do (core/gates.py DEVICE_OFF and DEVICE_OFF_PROVIDES, where each is explained).
+DEVICE_OFF = gates.DEVICE_OFF
 
 
 def for_device(capabilities, ctx):
     """``capabilities`` as they are for ``ctx``: unchanged on this machine, and on a device (``ctx.device``) without
-    ``DEVICE_OFF``, so no card offers a 回退, a 下载 or a 压缩 there (every entry reads these flags)."""
+    ``DEVICE_OFF`` and its methods, so no card offers a 回退, a 下载 or a 压缩 there (every entry reads these flags)."""
     if not device_of(ctx):
         return capabilities
-    return dataclasses.replace(capabilities, **{name: False for name in DEVICE_OFF})
+    return dataclasses.replace(capabilities, **{name: False for name in DEVICE_OFF},
+                               provides=capabilities.provides - set(gates.DEVICE_OFF_PROVIDES))
+
+
+def provides(backend, ctx, method) -> bool:
+    """Whether ``backend`` declares the optional method ``method`` (core/gates.py PROVIDABLE) for a turn on ``ctx``."""
+    return gates.provided(backend_capabilities(backend, ctx), method, device=gates.on_device(ctx))
 
 
 from covey.core.process import JobCancelled, device_of  # JobCancelled's home is core/process.py, with stream_subprocess_lines.
@@ -326,7 +439,10 @@ class HarnessRegistry:
         self._factories = {}
 
     def register(self, name, factory):
-        if name in self._factories and self._factories[name] is not factory:
+        """``factory`` (a backend class) under ``name``; another backend under a name taken is refused. The same class
+        registering again (its module imported anew after its first import left sys.modules) takes the place."""
+        found = self._factories.get(name)
+        if found is not None and found is not factory and _origin(found) != _origin(factory):
             raise ValueError('Harness 已注册：' + name)
         self._factories[name] = factory
 
@@ -334,6 +450,14 @@ class HarnessRegistry:
         if name not in self._factories:
             raise ValueError('未知 Harness：' + name)
         return self._factories[name]()
+
+    def names(self) -> tuple:
+        """The Harnesses registered in this process (their backend modules imported), in the order they were."""
+        return tuple(self._factories)
+
+
+def _origin(factory) -> tuple:
+    return getattr(factory, "__module__", None), getattr(factory, "__qualname__", None)
 
 
 HARNESS_REGISTRY = HarnessRegistry()

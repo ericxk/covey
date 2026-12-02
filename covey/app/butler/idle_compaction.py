@@ -32,6 +32,8 @@ from pathlib import Path
 
 from covey.app.butler.compaction import Compaction
 from covey.core import butler as contract
+from covey.core import gates
+from covey.core.harness import provides
 from covey.core.jobs import context_for_job, find_job_record, job_key
 from covey.core.locks import resource_lock
 from covey.core.process import is_owned, process_identity, terminate_owned
@@ -86,9 +88,11 @@ def after_runner(gateway, app, job, ctx, launch) -> None:
     Only the live Bridge, only the butler's own turns (core/butler.py own_turn: the butler on).
     ``launch`` (app/turns/runner_spawn.py compaction_launch): the turn's ``handoff()`` and ``spawn(directory)`` of a runner."""
     runtime = gateway.runtime
-    if not runtime.detached() or not contract.traits_of(job).own_turn or not hasattr(app.backend, "compact_session"):
+    if not runtime.detached() or not contract.traits_of(job).own_turn:
         return
     target = context_for_job(ctx, job)
+    if not provides(app.backend, target, gates.COMPACT_SESSION):
+        return
     if target.device or app.compaction.request(target) is None:
         return  # A device's session is not ours to compact (backends/claude/compaction.py compact_before_turn).
     token = object()

@@ -19,8 +19,9 @@ import time
 
 from covey.core import env as cenv, home
 from covey.backends.gateway import connection
-from covey.core import gateways
+from covey.core import gates, gateways
 from covey.core import turn_outcome
+from covey.core.failure_rules import Rules, rule
 from covey.core.harness import BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec, LEAD
 from covey.core.process import stream_subprocess_lines
 from covey.core.process_env import child_process_env
@@ -45,6 +46,11 @@ LIMIT_CODES = frozenset({"RATE_LIMIT"})
 # A passing server fault: a 5xx, a timeout, a dropped stream or connection (dsh offers each to its retry policy).
 # CONTENT_REFUSED (a safety refusal), UNKNOWN_MODEL, INVALID_REQUEST and the rest are none: never retried.
 FAULT_CODES = frozenset({"SERVER", "TIMEOUT", "TRANSPORT", "STREAM_CLOSED"})
+# dsh's native code of a failed turn (turn_end.error.code) in Covey's failure codes (core/failure_rules.py), the first row
+# that matches: a spent balance, a login, a limit, a passing server fault. A login code whose words are a gateway's spent
+# daily quota is that quota (``headless_outcome``, as Codex's 403: backends/codex/turn.py).
+CODES = Rules((rule("quota_exhausted", typed=SPENT_CODES), rule("authentication_error", typed=AUTH_CODES),
+               rule("rate_limited", typed=LIMIT_CODES), rule("server_fault", typed=FAULT_CODES)))
 
 
 def native_home():
@@ -198,8 +204,8 @@ class DshBackend(BackendRuntime):
         # What headless_outcome tells apart. No native_fork: ``--session-id`` only goes on with a session (so no
         # 交接摘要 either, app/launch/switch_handoff.py).
         # The bridge rules in the patch's system-prompt personaSuffix, put in again at every turn (``route_patch``).
-        return HarnessCapabilities(bridge_tools=True, rate_limit_retry=True, fault_retry=True, system_instructions=True,
-                                   system_refresh="turn")
+        return HarnessCapabilities(bridge_tools=True, retry=frozenset({gates.RATE_LIMITED, gates.SERVER_FAULT}),
+                                   system_rules=gates.TURN)
 
     @staticmethod
     def gateway():
@@ -337,16 +343,13 @@ def headless_outcome(rows, rc, cancel_event):
     native = error.get("code") if isinstance(error, dict) else None
     if rows.invalid:
         return "failed", "protocol_error"
-    if native in SPENT_CODES or (native in AUTH_CODES and gateways.quota_text(str(error.get("message") or ""))):
-        return "failed", "quota_exhausted"
-    if native in AUTH_CODES:
-        return "failed", "authentication_error"
-    if (native in LIMIT_CODES or native in FAULT_CODES) and cancel_event is not None and cancel_event.is_set():
+    code = CODES.first("", native)
+    if code == "authentication_error" and gateways.quota_text(str(error.get("message") or "")):
+        code = "quota_exhausted"
+    if code in ("rate_limited", "server_fault") and cancel_event is not None and cancel_event.is_set():
         return "cancelled", "cancelled"  # The stop's own end (a cut stream, a closed connection): no fault.
-    if native in LIMIT_CODES:
-        return "failed", "rate_limited"
-    if native in FAULT_CODES:
-        return "failed", "server_fault"
+    if code:
+        return "failed", code
     if type(rc) is not int or rc != 0 or rows.driver_error:
         return "failed", "process_exit" if rows.reason is None else "root_failed"
     if not (rows.sid and rows.started and rows.reason is not None and rows.final is not None):
@@ -362,7 +365,7 @@ def headless_outcome(rows, rc, cancel_event):
 
 def run_headless(request, argv, env):
     ctx, prompt, expected_session = request.context, request.prompt, request.session_id
-    state = ReplyState(ctx.options, request.inputs.run_id, request.publish)
+    state = ReplyState({"harness_label": DSH_SPEC.title, **ctx.options}, request.inputs.run_id, request.publish)
     adapter = DshEventAdapter(lambda kind, data: request.emit(kind, data, None))
     rows = HeadlessRows(request, adapter, expected_session)
     cancel_event = request.inputs.cancel_event

@@ -4,7 +4,7 @@ no longer restates them in its message, and a compaction of the conversation can
 A resumed turn used to restate its rules whole in its message every turn (app/turns/runs.py ``_with_rules``: the reminders, the
 主目录段, the memory's 规矩, the checkpoint contract, about 6,500 characters), and a compaction could summarize them away
 (the owner asked, 11-28, for the system level instead). Each core Harness has a system channel (core/harness.py
-HarnessCapabilities ``system_instructions``), and each keeps it its own way (``system_refresh``, measured 11-28 against
+HarnessCapabilities ``system_rules``), and each keeps it its own way (its value, ``refresh_of``, measured 11-28 against
 a local fake model service):
 
 - ``"turn"`` (dsh: its patch's ``personaSuffix``; agy: the private home's ``~/.gemini/GEMINI.md``): read again at every
@@ -42,6 +42,7 @@ import dataclasses
 import hashlib
 from pathlib import Path
 
+from covey.core import gates
 from covey.core import env as cenv
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import job_key, job_path, read_job_record
@@ -59,9 +60,16 @@ FILE = "rules-sent.json"
 SESSIONS_KEPT = 20  # Sessions a topic's record keeps; the oldest go.
 GOOD_ENDS = ("done", "waiting_user", "continued")  # A turn that ended well: its prompt is in its session.
 MISSING = "rules_missing"  # A checkpoint's field: the turn could not see its rules.
-REREAD, ON_COMPACTION = "turn", "compaction"  # HarnessCapabilities.system_refresh's values; "" a session's start only.
+REREAD, ON_COMPACTION = "turn", "compaction"  # How a session keeps them (``refresh_of``); "" a session's start only.
 OVERRIDE_HEAD = ("[Bridge 规则有新版：这个会话系统提示里的 Bridge 规则是旧的，下面是现在的全文（v{version}），"
                  "和系统提示里的不一样时以这份为准]")
+
+
+def refresh_of(caps) -> str:
+    """How a session on a Harness of ``caps`` keeps its system-level rules (HarnessCapabilities.system_rules): REREAD,
+    ON_COMPACTION, or "" from its start (and for a Harness that takes none)."""
+    rules = str(gates.value(caps, "system_rules") or "")
+    return rules if rules in (REREAD, ON_COMPACTION) else ""
 
 
 def enabled(environ=None) -> bool:

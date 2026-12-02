@@ -518,7 +518,7 @@ DYNAMIC_ENV = {
     # A model gateway's variables are named by its configuration (core/gateways.py), not by the code.
     ("covey/core/gateways.py", "self.base_url_env"), ("covey/core/gateways.py", "variable"),
     ("covey/core/gateways.py", "self.key_file_env"),
-    ("covey/backends/gateway/connection.py", "gateway.key_env"),
+    ("covey/core/gateways.py", "gateway.key_env"),  # api_key, which backends/gateway/connection.py imports.
     ("covey/core/same_account.py", "gateway.key_env"), ("covey/core/same_account.py", "gateway.base_url_env"),
     ("covey/core/same_account.py", "variable"),  # Codex's config.toml names its key's variable (env_key).
     ("covey/core/dropped_config.py", "name"),  # dropped: IGNORED_ENV's, read only to name them.
@@ -1917,6 +1917,7 @@ APP_ROOT = APP_COMPOSITION | {
     "access", "answers", "artifact_policy", "artifacts", "assist", "availability", "binding", "butler_harness",
     "butler_reactions", "card_actions", "card_lanes", "card_publish", "card_queue", "form_cards", "harnesses",
     "health", "launch_models", "menu_panel", "old_paths", "prompts", "runner_ipc", "runtime", "stale", "submission",
+    "account_pools",  # A Harness's pool of accounts, read by app/assist.py, app/panels and app/web alike.
     "topic_links", "topics", "worktrees"}
 APP_LAYERS_FILE = REPO / "tests" / "golden" / "app_layers.json"
 

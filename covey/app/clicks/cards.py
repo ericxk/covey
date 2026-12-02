@@ -41,6 +41,7 @@ from covey.cards.streaming import (ACTION_ROW_ELEMENT_ID, SIDE_CHAT_ELEMENT_ID, 
 from covey.cards.card_cost import exceeds_stream_card_limit
 from covey.cards.trace_view import TraceView, clock
 from covey.cards.trace_updates import incremental_actions, panel_json
+from covey.core import gates
 from covey.core.harness import BridgeContext, backend_capabilities
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.jobs import RUN_STAGES, find_job_record, job_key, quick_held, upsert_job_record
@@ -258,7 +259,8 @@ class Cards:
                 drop_element(job.progress, ACTION_ROW_ELEMENT_ID)
                 return True
         # Cards published before the action row existed keep their buttons beside the status text.
-        extra = (["steer_action"] if backend_capabilities(self.harness.backend, ctx).steering else []) + (
+        extra = (["steer_action"] if gates.allows(backend_capabilities(self.harness.backend, ctx), gates.STEER, ctx)
+                 else []) + (
             [SIDE_CHAT_ELEMENT_ID] if job.topic_id else [])
         for element in extra:
             with card_lock(job.progress):

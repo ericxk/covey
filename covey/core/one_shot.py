@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import queue
 import signal
 import subprocess
@@ -31,6 +30,7 @@ from pathlib import Path
 from covey.core.failure import said_of
 from covey.core.failure_rules import CLI_WORDS
 from covey.core.harness import AskFailed
+from covey.core.process import kill_group as kill_process_group
 from covey.core.process_env import child_process_env
 from covey.core.state import ensure_private_dir
 
@@ -59,21 +59,13 @@ def _write(stream, data: bytes) -> None:
 
 
 def kill_group(proc) -> None:
-    """SIGKILL to ``proc``'s whole process group (the CLI and whatever it started), then the CLI reaped. The group is
-    signalled before the CLI is reaped, so its id is still the group's own even when the CLI has exited already. Not
-    core/process.py stop_group, which asks with SIGTERM first and signals nothing once the CLI has exited: a child the
-    CLI left (one that holds its output past the limit) would outlive the question."""
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    except OSError:
-        with contextlib.suppress(OSError):
-            proc.kill()
-    try:
+    """SIGKILL to ``proc``'s whole process group (the CLI and whatever it started: core/process.py kill_group), then the
+    CLI reaped. The group is signalled before the CLI is reaped, so its id is still the group's own even when the CLI has
+    exited already. Not core/process.py stop_group, which asks with SIGTERM first and signals nothing once the CLI has
+    exited: a child the CLI left (one that holds its output past the limit) would outlive the question."""
+    kill_process_group(proc.pid)
+    with contextlib.suppress(subprocess.TimeoutExpired):
         proc.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        pass
 
 
 def close_pipes(proc, *readers) -> None:

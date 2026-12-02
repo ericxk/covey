@@ -22,6 +22,7 @@ from covey.cards.task_status import (STATUS_MORE_ID, activity_element, more_elem
                                               slim_status_markdown, status_markdown, status_rows)
 from covey.core import butler, web_sync
 from covey.core.card_sequence import LEASE, adopt, raise_card_sequence, reserve
+from covey.core import gates
 from covey.core.jobs import job_path, read_job_record
 from covey.core.locks import card_lock
 from covey.feishu.cardkit import extract_card_id, json_log_summary
@@ -327,7 +328,8 @@ def card_look(job: Any, steers: bool = False, group: Callable[[str], bool] | Non
     traits = butler.traits_of(job)
     said = (SAID_ON_WEB if group is not None and web_sync.is_web_message(str(getattr(job, "message_id", "") or ""))
             and group(str(getattr(job, "chat_id", "") or "")) else "")
-    return CardLook(steer=getattr(getattr(job, "harness_capabilities", None), "steering", steers),
+    caps = getattr(job, "harness_capabilities", None)
+    return CardLook(steer=gates.allows(caps, gates.STEER) if caps is not None else steers,
                     switch=bool(getattr(job, "harness_id", "")) and traits.switch_config,
                     slim=traits.slim_card, said=said)
 

@@ -38,6 +38,7 @@ from covey.app.topics import topic_target
 from covey.app.turns.outbox import REDELIVER_LABEL, REDELIVER_NOTE, RETRY_NOTE, retry_label
 from covey.cards.recovery import (FOLLOW_UP_NOTES, FOLLOW_UPS, OTHER_HARNESS, REPORT_NOTE, SWITCH_MODEL,
                                   failure_details, interrupted_summary, result_actions, result_note, retry_status, switch_route)
+from covey.core import gates
 from covey.core import env as cenv
 from covey.core import failure, turn_source
 from covey.core.harness import backend_capabilities
@@ -67,7 +68,7 @@ class Kind:
     """A failure retried automatically, and how its card and record say so."""
 
     outcome: tuple  # The (status, error_code) of the turn's ExecutionOutcome.
-    capability: str  # The HarnessCapabilities flag of the Harnesses it applies to; "" for every Harness.
+    capability: str  # The failure in HarnessCapabilities.retry of the Harnesses it applies to (core/gates.py); "" for every Harness.
     count: str  # The job field counting this kind's retries along a chain.
     delays: tuple  # Seconds before the first, the second, ... retry of a chain.
     reason: str  # What its status lines start with.
@@ -79,16 +80,16 @@ class Kind:
 
 
 KINDS = {
-    RATE_LIMITED: Kind(("failed", "rate_limited"), "rate_limit_retry", "auto_retry", (60, 180, 600, 1800, 3600, 3600),
+    RATE_LIMITED: Kind(("failed", "rate_limited"), gates.RATE_LIMITED, "auto_retry", (60, 180, 600, 1800, 3600, 3600),
                        "模型服务限流", "自动重试", STATUS_MESSAGES["rate_limited"], "限流后自动重试", False, (60, 180)),
     # A 529, a 5xx or a dropped connection the Harness's own retries gave up on: gone in minutes, if at all.
-    SERVER_FAULT: Kind(("failed", "server_fault"), "fault_retry", "auto_fault", (30, 120, 300), "模型服务临时故障",
+    SERVER_FAULT: Kind(("failed", "server_fault"), gates.SERVER_FAULT, "auto_fault", (30, 120, 300), "模型服务临时故障",
                        "自动重试", STATUS_MESSAGES["server_fault"], "临时故障后自动重试"),
     # A spent quota with a known reset within MAX_RESET_WAIT: at the reset, at most three times a chain (T831).
     QUOTA: Kind(("failed", "quota_exhausted"), "", "auto_quota", (0, 0, 0), "模型额度用完", "自动接着做",
                 STATUS_MESSAGES["quota_exhausted"], "额度恢复后自动接着做", False),
     # Claude's main task ended while subtasks or later work had not: 10 of 31 failures in 9 days (2026-10).
-    INCOMPLETE: Kind(("timed_out", "settle_timeout"), "incomplete_retry", "auto_continue", (60,), "本轮未全部完成",
+    INCOMPLETE: Kind(("timed_out", "settle_timeout"), gates.INCOMPLETE, "auto_continue", (60,), "本轮未全部完成",
                      "自动检查并继续", INCOMPLETE_STATUS, "未全部完成后自动检查并继续"),
     # A restart (a container restart leaves a turn unfinished) or a SIGTERM to the task
     # runner ended the turn: once, after the Bridge is up again.
@@ -171,8 +172,8 @@ def applies(app, ctx, kind):
     """Whether ``kind`` retries the tasks of ``app``'s Harness (in ``ctx``)."""
     if kind in (SERVER_FAULT, QUOTA) and not long_ladder():
         return False
-    flag = KINDS[kind].capability
-    return not flag or bool(getattr(backend_capabilities(app.backend, ctx), flag))
+    code = KINDS[kind].capability
+    return not code or gates.retries(backend_capabilities(app.backend, ctx), code, ctx)
 
 
 def clock(at):

@@ -69,7 +69,7 @@ from covey.backends.agy.trajectory import CONVERSATIONS, left_out, tool_summary
 from covey.backends.agy.words import SWITCH_RESUMED, stall_words, user_line
 from covey.core.harness import (BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec,
                                 EXTERNAL, LEAD, UUID_RE, for_device)
-from covey.core import env as cenv
+from covey.core import env as cenv, gates
 from covey.core import home as covey_home
 from covey.core import extensions
 from covey.core.agy_home import ScratchHome
@@ -111,29 +111,63 @@ class AntigravityBackend(BackendRuntime):
                              args.skip_permissions, {"harness_id": "agy"})
 
     def capabilities(self, ctx):
-        # A supplement stops agy with SIGINT and looks for what it left in this machine's process tree (AgyControl): on a
-        # device, whose program passes on TERM and KILL only, a running turn takes none (the next turn takes the words).
-        # rate_limit_retry, fault_retry: what stream_outcome tells apart in agy's error. bridge_tools: the butler's tools through
+        # steer "queued": a supplement is held until a step ends, then agy is stopped with SIGINT and the next process takes
+        # it, looking for what it left in this machine's process tree (AgyControl): on a device, whose program passes on
+        # TERM and KILL only, a running turn takes none (the next turn takes the words).
+        # retry: what stream_outcome tells apart in agy's error. bridge_tools: the butler's tools through
         # a home of its own (backends/agy/home.py), a lead's turn held to reading by READ_ONLY_SETTINGS. ask_once:
         # backends/agy/judge.py (this machine's only: DEVICE_OFF).
         # compaction: agy's own /compact (backends/agy/compaction.py), on this machine's conversations only.
         # external_cwd: no setting keeps the home's AGENTS.md out (agy 1.5.19 refuses memoryRulesDisabled and the like), so a
         # topic that keeps off this machine's files starts in its outputs directory (core/home.py external_cwd).
-        # command_stop: AgyControl.stop_command stops the commands agy runs (the same SIGINT), on this machine's only.
+        # stop_command: AgyControl.stop_command stops the commands agy runs (the same SIGINT), on this machine's only.
         here = not device_of(ctx)
-        # system_instructions: the bridge rules in the private home's ~/.gemini/GEMINI.md, read again at every turn
+        # system_rules "turn": the bridge rules in the private home's ~/.gemini/GEMINI.md, read again at every turn
         # (``Homes``, backends/agy/home.py), on this machine only.
-        # tool_budget: the butler's tool budget, a PreToolUse command of the private home's hooks.json
-        # (backends/agy/budget_hook.py, agy 1.5.20), on this machine only.
-        # collab, read_only: a 协作 ask's turn (CONSULT) in a scratch home with consult_hook.py's allow list, without
+        # tool_budget "count": the butler's tool budget, a PreToolUse command of the private home's hooks.json
+        # (backends/agy/budget_hook.py, agy 1.5.20), on this machine only; the Bridge counts the tool events to remind it.
+        # consult, read_only: a 协作 ask's turn (CONSULT) in a scratch home with consult_hook.py's allow list, without
         # --dangerously-skip-permissions and with READ_ONLY_SETTINGS (``Homes``, ``argv``, ``settings_args``), from the
         # helper's record and its conversation read off its database (``session_digest``): agy has no fork. Seen refusing
         # writes, commands, web search and subagents on agy 1.5.21 (docs/architecture.md 多参与者协作 · 能力与预检).
-        return for_device(HarnessCapabilities(steering=here, steer_reads=here, command_stop=here, bridge_tools=True,
-                                              collab=here, read_only=here,
-                                              rate_limit_retry=True, fault_retry=True, ask_once=True, compaction=here,
-                                              external_cwd=True, system_instructions=here,
-                                              system_refresh="turn" if here else "", tool_budget=here), ctx)
+        # session_digest: its conversation read off its database (``trajectory``); compact_session: the butler's idle
+        # compaction (backends/agy/compaction.py).
+        return for_device(HarnessCapabilities(steer=gates.QUEUED if here else gates.NONE, steer_reads=here,
+                                              bridge_tools=True, consult=here, read_only=here,
+                                              retry=frozenset({gates.RATE_LIMITED, gates.SERVER_FAULT}), ask_once=True,
+                                              compaction=here, external_cwd=True,
+                                              system_rules=gates.TURN if here else "",
+                                              tool_budget=gates.COUNT if here else "",
+                                              provides=frozenset({gates.SESSION_DIGEST, gates.COMPACT_SESSION,
+                                                                  gates.ACCOUNT_POOL, gates.ASK_READY}
+                                                                 | ({gates.STOP_COMMAND} if here else set()))), ctx)
+
+    @staticmethod
+    def account_pool():
+        """Its Google accounts and their quotas, as the app's quota panels read them (app/account_pools.py)."""
+        from covey.backends.agy import accounts
+        return accounts
+
+    @staticmethod
+    def ask_ready(state) -> str:
+        """Its sign-in before a background question goes to it (app/assist.py ready): '' signed in; with its accounts
+        (two or more) "quota_exhausted" when every one is held out of the Gemini group; "not_signed_in" without a sign-in
+        on this machine. '' when it cannot be told: the call says it."""
+        try:
+            from covey.backends.agy import accounts
+            from covey.core.agy_home import signed_in
+            from covey.core.process_env import child_process_env
+            if accounts.configured():
+                listed = accounts.load()
+                data = accounts.Records(state).read()
+                if all(accounts.held(data, account, "gemini", time.time()) for account in listed):
+                    return "quota_exhausted"
+                return ""
+            if accounts.holding(state, ""):
+                return "quota_exhausted"
+            return "" if signed_in(child_process_env(Path(state))) else "not_signed_in"
+        except Exception:  # noqa: BLE001 - not known: the call says it
+            return ""
 
     # The butler's idle compaction (app/butler/idle_compaction.py): how long after a turn it starts, and that it runs with the
     # butler's tools (the turn's MCP servers), so its request starts with the same prompt as the turn and reads it from

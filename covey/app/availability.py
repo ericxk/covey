@@ -76,10 +76,8 @@ def local_check(name, ctx):
         _logins[executable] = time.monotonic()
     if name == 'dsh':
         gateway = gateways.dsh_gateway()
-        # Only for a dsh check: its modules (urllib and the rest) stay out of a task runner's start.
-        from covey.backends.gateway.connection import api_key
         try:
-            if gateway is None or not api_key(gateway):
+            if gateway is None or not gateways.api_key(gateway):
                 return {'status': 'unavailable', 'reason': 'authentication', 'scope': 'local_preflight'}
         except ValueError:
             return {'status': 'unavailable', 'reason': 'authentication', 'scope': 'local_preflight'}

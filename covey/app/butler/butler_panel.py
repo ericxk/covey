@@ -162,15 +162,17 @@ def pick_harness(rows, choices, option, state_dir):
 
 def pick_butler_harness(rows, choices, option, state_dir):
     """The butler's Harness: one that can run it (butler_harnesses); another one takes its first model by name and that model's budget
-    (core/menu_choice.py plain_budget), so the rows say what the butler runs (T615). Claude Code is saved as '', the
-    default Harness."""
+    (core/menu_choice.py plain_budget), so the rows say what the butler runs (T615). The first of the butler order
+    (app/butler_harness.py preferred: Claude Code) is saved as '', the default, with its model's Harness named
+    (``model_harness``)."""
     if option == rows.harness:
         return {}
     if option not in butler_harnesses(choices):
         return None
     first = next(iter(models_of(explicit(choices), option)), '')
     entry = entry_of(choices, option, first)
-    return {'harness': '' if option == CLAUDE else option, 'model': first,
+    default = option == butler_harness.preferred()
+    return {'harness': '' if default else option, 'model_harness': option if default else '', 'model': first,
             'effort': budget_effort(entry, plain_budget(entry, rows.effort)) if entry else ''}
 
 
@@ -443,7 +445,9 @@ class ButlerPanel:
             harness = settings.butler_harness
             # A model or budget picked while the settings name no Harness is that Harness's (the one it runs on now,
             # ``drawn``): it is saved with it, so Claude Code enabled later does not take a model id it does not know.
-            pinned = {} if saved.harness or harness == CLAUDE else {'harness': harness}  # Claude Code is saved as ''.
+            # The first of the butler order is saved as '', the model's Harness named with it (``model_harness``).
+            pinned = ({} if saved.harness else {'model_harness': harness} if harness == butler_harness.preferred()
+                      else {'harness': harness})
             rows = Rows(harness, settings.model, settings.effort, False,
                         lambda: (entry_of(choices, harness, settings.model) if settings.model
                                  else default_entry(choices, harness)),

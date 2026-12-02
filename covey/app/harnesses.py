@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from covey.core import acp_agents, env as cenv, job_archive
+from covey.core import acp_agents, env as cenv, gates, job_archive
 from covey.core.harness import HARNESS_REGISTRY, BridgeContext, HarnessBackend, HarnessSpec, SessionStore
 from covey.core.paths import component_dir
 from covey.core.roster import HARNESSES, NAMES, RETIRED
@@ -39,6 +39,60 @@ def components(name):
     module = importlib.import_module(entry.module)
     store = getattr(importlib.import_module(entry.store_module or entry.module), entry.store)
     return getattr(module, name.upper().replace('-', '_') + '_SPEC'), HARNESS_REGISTRY.create(name), store()
+
+
+_DECLARED_LOCK = threading.Lock()
+_DECLARED: dict = {}
+
+
+def backend_of(name):
+    """A new backend of the roster's Harness ``name``, its module imported when it is not yet."""
+    if name not in HARNESS_REGISTRY.names():
+        importlib.import_module(HARNESSES[name].module)
+    return HARNESS_REGISTRY.create(name)
+
+
+def _asked(key, test) -> frozenset:
+    """The roster's Harnesses, enabled or not, whose backend's capabilities on this machine pass ``test``: asked once a
+    process of a backend of each (its class's declaration)."""
+    with _DECLARED_LOCK:
+        found = _DECLARED.get(key)
+    if found is not None:
+        return found
+    names = set()
+    for name in NAMES:
+        try:
+            if test(backend_of(name).capabilities(None)):
+                names.add(name)
+        except Exception:  # noqa: BLE001 - a Harness that cannot be made here declares nothing
+            continue
+    with _DECLARED_LOCK:
+        _DECLARED[key] = frozenset(names)
+        return _DECLARED[key]
+
+
+def declared(method) -> frozenset:
+    """The roster's Harnesses whose backend declares the optional method ``method`` on this machine (core/gates.py
+    PROVIDABLE), enabled or not (``_asked``), for a reader that has a Harness's name only (a job record's ``backend``)."""
+    return _asked(("provides", method), lambda caps: gates.provided(caps, method))
+
+
+def able(feature) -> frozenset:
+    """The roster's Harnesses that can do ``feature`` (core/gates.py FEATURES) on this machine, enabled or not."""
+    return _asked(("feature", feature), lambda caps: gates.allows(caps, feature))
+
+
+def title_of(name) -> str:
+    """The title of the roster's Harness ``name`` (its spec's); ``name`` for one the roster does not have."""
+    entry = HARNESSES.get(name)
+    if entry is None:
+        return name
+    try:
+        module = importlib.import_module(entry.module)
+    except ImportError:
+        return name
+    spec = getattr(module, name.upper().replace('-', '_') + '_SPEC', None)
+    return str(getattr(spec, "title", "") or name)
 
 
 def enabled_names(config):
