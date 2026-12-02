@@ -444,9 +444,9 @@ class Collector:
     def read_group_boards(self, state, now) -> None:
         """The board's reading of each group shown (``scope``, data contract v61), after the chat's: each topic's group and its result
         unseen, as the chat's are read (``read_board``), and 要你处理 of the groups' topics the owner started himself (``group_asks``:
-        a member's question is the member's to answer). Read only, as the chat's: a group keeps no board record of its own, so none
-        of its topics is taken off, and its results are read by the rules' defaults (a result within RESULT_AGE, not seen). A group whose
-        reading fails is left out of this look."""
+        a member's question is the member's to answer). Read only, as the chat's: a group keeps no board record of its own, so its
+        results are read by the rules' defaults (a result within RESULT_AGE, not seen) and its topics taken off are those of the owner's
+        不管了 on the page its record keeps (the scope's ``dismissed``). A group whose reading fails is left out of this look."""
         if not self.scope:
             self.group_asks = None
             return
@@ -458,6 +458,8 @@ class Collector:
                 # A group keeps no board record (app/panels/pins.py record_path): read as a deployment without the board reads its chat
                 # (``board`` False: the rules' defaults), not with the private chat's record's ``since``, which would leave out every result.
                 looked.look(state, group, now, read, board=False)
+                # The owner's 不管了 on the page for the group's topics, kept in the group's record (core/spaces.py note_group).
+                looked.dismissed = pins.active_dismissed(self.scope[group].get("dismissed"), looked.rows, looked.asking)
                 asked = owner_ledger.of(state, group, now, looked).asks
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
@@ -1078,12 +1080,11 @@ class Collector:
         return out
 
     def group_fields(self, state, chat, topic) -> dict:
-        """A group's topic's fields (data contract v61): ``chat`` (the group's view, ``scope``, without its names), ``started_by``
-        (the owner, or a member with the name the group's record keeps; none when its first task kept no sender) and ``ops`` (what
-        the page may do on it, core/web_sync.py GROUP_OPS: the others are refused, app/web/web_ops.py)."""
+        """A group's topic's fields (data contract v61): ``chat`` (the group's view, ``scope``, without its names) and ``started_by``
+        (the owner, or a member with the name the group's record keeps; none when its first task kept no sender). No ``ops``: the page
+        does on it all it does on one of the chat's (app/web/web_ops.py chat_for)."""
         view = self.scope[chat]
-        out = {"chat": {key: view[key] for key in ("key", "space", "name", "open_url") if key in view},
-               "ops": sorted(web_sync.GROUP_OPS)}
+        out = {"chat": {key: view[key] for key in ("key", "space", "name", "open_url") if key in view}}
         if view.get("left"):
             out["chat"]["left"] = True
         found = self.starter(state, chat, topic)

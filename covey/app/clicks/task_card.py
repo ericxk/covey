@@ -14,13 +14,13 @@ from typing import Any
 from covey.cards.cardkit_actions import batch_body, content_body, dumps, settings_body, update
 from covey.cards.elements import find_element
 from covey.cards.card_cost import CARD_COST_BUDGET, CARD_TOO_BIG, card_cost, text_cost, truncate_card_content
-from covey.cards.streaming import (CardLook, SLIM_DETAILS_ID, STEER_ELEMENT_ID, STEER_LABEL, STOP_ACTION_ELEMENT_ID,
+from covey.cards.streaming import (CardLook, SAID_ON_WEB, SLIM_DETAILS_ID, STEER_ELEMENT_ID, STEER_LABEL, STOP_ACTION_ELEMENT_ID,
                                    build_stream_card, card_details_text, other_costs)
 from covey.cards.task_figures import FIGURES_ELEMENT_ID, IO_BOX_ID, io_figures, io_lines
 from covey.cards.trace_view import TRACE_COST
 from covey.cards.task_status import (STATUS_MORE_ID, activity_element, more_element, ran_of, status_elements,
                                               slim_status_markdown, status_markdown, status_rows)
-from covey.core import butler
+from covey.core import butler, web_sync
 from covey.core.card_sequence import LEASE, adopt, raise_card_sequence, reserve
 from covey.core.jobs import job_path, read_job_record
 from covey.core.locks import card_lock
@@ -318,15 +318,18 @@ def card_failure_notice(job: Any) -> str:
             "结果会单独发回本话题；补发成功之前，无法在飞书里停止它、查看执行过程或回答它的提问。")
 
 
-def card_look(job: Any, steers: bool = False) -> CardLook:
+def card_look(job: Any, steers: bool = False, group: Callable[[str], bool] | None = None) -> CardLook:
     """How ``job``'s task card is drawn (cards/streaming.py build_stream_card): 补充 when its Harness steers (its
     recorded capabilities, else ``steers``: a Codex job recorded without them), 换配置 for a job with a Harness
-    in a topic that offers it (none on the butler), and the butler's slim look (core/butler.py
-    Traits)."""
+    in a topic that offers it (none on the butler), the butler's slim look (core/butler.py
+    Traits), and SAID_ON_WEB for the owner's words typed on the web page (core/web_sync.py is_web_message) in a chat
+    ``group`` says is a group the page shows: its readers in the group see the card, not the words' message."""
     traits = butler.traits_of(job)
+    said = (SAID_ON_WEB if group is not None and web_sync.is_web_message(str(getattr(job, "message_id", "") or ""))
+            and group(str(getattr(job, "chat_id", "") or "")) else "")
     return CardLook(steer=getattr(getattr(job, "harness_capabilities", None), "steering", steers),
                     switch=bool(getattr(job, "harness_id", "")) and traits.switch_config,
-                    slim=traits.slim_card)
+                    slim=traits.slim_card, said=said)
 
 
 @dataclass(frozen=True)
@@ -344,13 +347,15 @@ class StreamingCard:
     messenger: Any  # the Messenger: CardKit writes
     send_card: Callable[..., Any]  # Messenger.send_card in the Harness's voice: one card message
     card_limit: int = 28000  # The most characters of a body before it is cut.
+    # Whether a chat is a group the web page shows (app/access.py web_groups): its web-typed turns' cards say SAID_ON_WEB. None: never.
+    group: Callable[[str], bool] | None = None
     update_interval: float = 1.0  # Seconds between two unforced body writes.
     replacement_limit: int = 1  # Replacement cards a job may get before it goes on in text.
     overflow_suffix: str = "\n\n[内容较长，卡片内已截断；完整内容会以 Markdown 文件发到本话题，文件发送失败时改为分段消息。]"
 
     def look(self, job: Any) -> CardLook:
         """``job``'s card_look; a job recorded without capabilities steers when this is Codex's ("codex-lark")."""
-        return card_look(job, self.idempotency_prefix == "codex-lark")
+        return card_look(job, self.idempotency_prefix == "codex-lark", self.group)
 
     def create(self, profile: str | None, job: Any, initial_content: str, *,
                include_stop_action: bool = True, status: str = "") -> Any | None:

@@ -31,11 +31,18 @@ from covey.core.trace import has_subtasks, turn_usage
 
 class CardLook(NamedTuple):
     """How a job's task card is drawn, worked out by app/clicks/task_card.py card_look: ``steer``, its 补充 button (the
-    Harness steers); ``switch``, its 换配置 button; ``slim``, the butler's slim card."""
+    Harness steers); ``switch``, its 换配置 button; ``slim``, the butler's slim card; ``said``, a grey line under its row
+    saying whose words the turn answers where its readers cannot see them (SAID_ON_WEB: the owner's words typed on the web
+    page in a group's topic, docs/web.md 数据约定 v61), '' for every other turn."""
 
     steer: bool = False
     switch: bool = False
     slim: bool = False
+    said: str = ""
+
+
+SAID_ON_WEB = "主人在网页工作台说"  # CardLook.said of a group's turn the owner started on the web page (docs/web.md 数据约定 v61).
+SAID_ELEMENT_ID = "said_line"
 
 
 class CardRuntime(Protocol):
@@ -306,7 +313,8 @@ def build_stream_card(
             # 本轮请求 and 执行过程 folded; no 任务详情 (task_details_panel). The status in two parts as every later
             # write puts it (status_rows): a queued card's 这句话会在 #N 结束后单独执行 under the row, not beside the title.
             top, more = status_rows(status or "等待处理")
-            elements = [e for e in (task_head(job, heading, top), more_element(more), io_box(job), answer,
+            said = {"tag": "markdown", "element_id": SAID_ELEMENT_ID, "text_size": "notation", "content": grey(look.said)} if look.said else None
+            elements = [e for e in (task_head(job, heading, top), said, more_element(more), io_box(job), answer,
                                     request, *buttons) if e]
     card = {
         "schema": "2.0",

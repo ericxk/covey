@@ -246,6 +246,8 @@ def closed(row, state, records=(), rows=()) -> tuple:
     asked = next((record for record in records if record.get("job_id") == row.get("job_id")), None)
     at = moment(row.get("cancelled_at")) or (moment((asked or {}).get("updated_at")) if asked else 0.0)
     reason = str(row.get("cancel_reason") or "")
+    if reason == "web_stop_group":  # A group's topic stopped on the page (data contract v61): to the page it is its own stop.
+        reason = "web_stop"
     return at or None, reason if reason in CANCEL_REASONS else "cancelled"
 
 

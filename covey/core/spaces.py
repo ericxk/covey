@@ -134,11 +134,13 @@ def save_space(state_dir, chat_id, kind, title='') -> dict:
 NAMES_KEPT = 200  # The people whose names a group's record keeps (``note_group``): the newest.
 
 
-def note_group(state_dir, chat_id, *, kind='', title=None, names=None, left=None) -> dict:
+def note_group(state_dir, chat_id, *, kind='', title=None, names=None, left=None, dismissed=None) -> dict:
     """What the web page shows of group ``chat_id`` (docs/web.md 数据约定 v61), noted where the Bridge learns it: its
     ``title`` (Feishu's name for it; ``title_at`` when Feishu last said it), ``names`` (open_id -> name of the people who
     started its topics, merged in, the newest NAMES_KEPT kept) and ``left`` (Feishu says the bot is not in it; False takes
-    it off). None leaves a field as it is; ``kind`` '' keeps the noted one (a new record is ``team``). Written only when
+    it off) and ``dismissed`` (topic id -> {group, at, by}: the owner's 不管了 on the web page for a topic of the group, merged
+    in, the newest NAMES_KEPT kept; a group keeps no board record of its own). None leaves a field as it is; ``kind`` '' keeps
+    the noted one (a new record is ``team``). Written only when
     something changed, under the record's lock; no decision reads it. The record as it is now; a file there that cannot be
     read is left as it is (core/state.py Unreadable, raised)."""
     path = space_path(state_dir, chat_id)
@@ -156,6 +158,13 @@ def note_group(state_dir, chat_id, *, kind='', title=None, names=None, left=None
                     kept.pop(who, None)
                     kept[who] = str(name).strip()[:40]
             new['names'] = dict(list(kept.items())[-NAMES_KEPT:])
+        if dismissed:
+            kept = dict(record.get('dismissed')) if isinstance(record.get('dismissed'), dict) else {}
+            for topic, value in dismissed.items():
+                if isinstance(value, dict) and str(topic or '').strip():
+                    kept.pop(topic, None)
+                    kept[str(topic)] = dict(value)
+            new['dismissed'] = dict(list(kept.items())[-NAMES_KEPT:])
         if left is True:
             new['left'] = True
         elif left is False:

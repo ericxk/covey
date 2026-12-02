@@ -127,9 +127,19 @@ class Cards:
             compact_text=compact_text,
             messenger=messenger,
             send_card=functools.partial(messenger.send_card, voice=self.voice),
+            group=self.web_group,
         )
         self.details = TaskDetails(self)
         self.records = RecordCards(self)
+
+    def web_group(self, chat_id: str) -> bool:
+        """Whether ``chat_id`` is a group whose topics the web page shows (app/access.py web_groups, kept a while there): a
+        turn typed on the page in one says so on its card (cards/streaming.py SAID_ON_WEB). False without an access."""
+        access = getattr(self.runtime, "access", None)
+        try:
+            return bool(chat_id) and hasattr(access, "web_groups") and chat_id in access.web_groups()
+        except Exception:  # noqa: BLE001 - a card is never held up by it
+            return False
 
     def create_streaming_reply(self, ctx: BridgeContext, job: ReplyJob, initial_content: str, *,
                                status: str = "") -> StreamingReply | None:

@@ -81,8 +81,9 @@ KINDS) as the owner's own and says (state, message) for the ack.
 - ``schedule_save``, ``schedule_remove`` (data contract v48, the owner's only): a 周期任务 set, changed, turned off or on, or removed
   (app/panels/schedules.py save and remove, as the butler's schedule_set does them); no topic or project with them.
 The topic or project has to be the owner's private chat's, known and not over; anything else is ``failed`` with the reason. A topic of
-a group the page shows (data contract v61, app/web/web_sync.py group_scope) is the one exception: an operation in core/web_sync.py GROUP_OPS
-runs in its group (``chat_for``), as on one of the chat's; any other is ``failed`` with GROUP_REFUSED.
+a group the page shows (data contract v61, app/web/web_sync.py group_scope) is the one exception: every operation on it runs in its
+group (``chat_for``), as the owner's click or message there would (stop and answer update the group's cards, a say is the group topic's
+next turn or supplement, its card saying 主人在网页工作台说); 不管了 is kept in the group's own record (core/spaces.py note_group).
 
 Rules (AGENTS.md): nothing is sent from under a record's lock; a write to a task is not replayed (the ledger, core/web_sync.py, keeps an
 operation from running twice); a task process is not touched except through the click it already takes."""
@@ -107,7 +108,7 @@ from covey.app.web import web_files, web_memory, web_quota
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import STOP_AUTO_RETRY
 from covey.core import board_read, inbound_ledger, collab, collab_records, failure, home_files, memstore, project_memory, projects, revisits, triage, turn_source, web_sync
-from covey.core import topic_pins
+from covey.core import spaces, topic_pins
 from covey.core.attachments import message_words
 from covey.core.butler import is_butler_root
 from covey.core.history_storage import append_history
@@ -121,6 +122,7 @@ from covey.feishu.events import REPLY_CONTEXT
 DONE, FAILED = "done", "failed"
 SAY_CHARS = 20000
 WEB_STOP_NOTE = "你在网页上停了这个话题"
+GROUP_STOP_NOTE = "主人在网页上停了这个话题"  # The same in a group's topic (data contract v61): the group reads the cards, not the owner.
 PREFIX = web_sync.PREFIX  # The message id of the owner's words from the page: ``web-<op_id>``.
 TOPIC_ID = re.compile(r"[0-9a-f]{16,128}")
 TOKEN = re.compile(r"[0-9A-Za-z_-]{6,128}")
@@ -171,6 +173,7 @@ class Ops:
         # The groups whose topics the page shows now (app/web/web_sync.py group_scope, data contract v61): chat_id -> its view. {}: none,
         # and an operation reads nothing more than it did before.
         self.shown = lambda: {}
+        self.groups_changed = lambda: None  # A group's record changed (its 不管了): app/web/web_sync.py reads the groups again.
 
     @property
     def runtime(self):
@@ -224,9 +227,9 @@ class Ops:
 
     def chat_for(self, state, chat, kind, row) -> str:
         """The chat the operation ``kind`` on ``row``'s topic runs in: the private chat ``chat``, or the group of a group's topic the page
-        shows (data contract v61, ``shown``) when ``kind`` is one the page may do on it (core/web_sync.py GROUP_OPS); ValueError
-        (GROUP_REFUSED) for any other on such a topic. ``chat`` for a row without a topic, a topic of the chat, or one of a group the
-        page does not show (the operation then refuses it as ever). With no group shown its topic.json is not read here."""
+        shows (data contract v61, ``shown``), where every operation runs as it would on one of the chat's. ``chat`` for a row without a
+        topic, a topic of the chat, or one of a group the page does not show (the operation then refuses it as ever). With no group
+        shown its topic.json is not read here."""
         topic = str(row.get("topic_key") or "")
         shown = self.shown()
         if not shown or not TOPIC_ID.fullmatch(topic):
@@ -234,8 +237,6 @@ class Ops:
         group = str(read_object(topic_file(state, topic)).get("chat_id") or "")
         if not group or group == chat or group not in shown:
             return chat
-        if kind not in web_sync.GROUP_OPS:
-            raise ValueError(web_sync.GROUP_REFUSED)
         return group
 
     def topic(self, state, chat, key):
@@ -306,7 +307,9 @@ class Ops:
             except SteerRefused as exc:
                 self.runtime.log(f"web say queued instead job=#{live.job_id}: {exc}")
         append_history(where.history_path, "user", text, {"message_id": message, "chat_id": chat, **({"sender_id": owner} if owner else {})})
-        queued = app.submission.enqueue_chat_job(where, text, chat, message, prompt_content=text, sender_id=owner)
+        # A group's topic (data contract v61): its model is told who speaks, as a message in the group starts (app/app.py).
+        prompt = text if chat == self.runtime.access.owner_chat() else "发送者：主人\n\n" + text
+        queued = app.submission.enqueue_chat_job(where, text, chat, message, prompt_content=prompt, sender_id=owner)
         inbound_ledger.note(state, message, "job" if queued is not None else "not_queued", topic_id=topic,
                             job_id=getattr(queued, "job_id", None), event={"chat_id": chat, "content": text})
         if queued is None:
@@ -621,6 +624,13 @@ class Ops:
             raise ValueError("这个话题不认识，或不在你的私聊里")
         if not dismissable():
             raise ValueError("没开看板（手上的事和 Pin），只记在这台设备上")
+        if chat != self.runtime.access.owner_chat():
+            # A group's topic (data contract v61): a group keeps no board record of its own (app/panels/pins.py record_path would
+            # be the private chat's), so it is kept in the group's record, which the page's reading of the group's board leaves out.
+            before = spaces.read_space(state, chat).get("dismissed") or {}
+            self.runtime.access.note_group(chat, dismissed={topic: {"group": "waiting", "at": time.time(), "by": "card"}})
+            self.groups_changed()
+            return "已经拿掉了" if topic in before else "已从看板拿掉"
         return "已从看板拿掉" if dismiss(state, chat, [topic], time.time(), "waiting") else "已经拿掉了"
 
     # -- seen --------------------------------------------------------------------------------------------------------------
@@ -754,10 +764,12 @@ class Ops:
                 said.append(f"后面还有 {later} 条排着的消息会接着做")
         if waiting:
             from covey.app import binding
-            binding.retire_open_questions(self.env.topics, app, ctx, chat, reason="web_stop", job_status="cancelled", by="web",
-                                          message=WEB_STOP_NOTE)
+            private = chat == self.runtime.access.owner_chat()  # A group's cards say who stopped it (data contract v61).
+            binding.retire_open_questions(self.env.topics, app, ctx, chat, reason="web_stop" if private else "web_stop_group",
+                                          job_status="cancelled", by="web", message=WEB_STOP_NOTE if private else GROUP_STOP_NOTE)
             said.append("等你回答的题已收掉")
-        if starts and close_open_launches(ctx, chat, getattr(self.env, "messenger", None), WEB_STOP_NOTE):
+        if starts and close_open_launches(ctx, chat, getattr(self.env, "messenger", None),
+                                          WEB_STOP_NOTE if chat == self.runtime.access.owner_chat() else GROUP_STOP_NOTE):
             said.append("没开工的启动卡已收掉")
         # What would wake it later goes with the stop, as the butler's topic_stop and the lead's project_topic_stop take it
         # (app/project/project_tools.py put_off, T990): with it left, the owner's stop on the page was undone by a retry.

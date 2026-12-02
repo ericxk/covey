@@ -41,12 +41,9 @@ ENV = "COVEY_WEB"  # ``1``: on; anything else, unset too: off.
 CONTRACT_VERSION = 61
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
-# fail), and only while the config does not say ``"groups": false``. GROUP_OPS are what the page may do on such a topic: its own
-# reading of it (记为看过, 置顶), nothing the group sees; the others are refused with GROUP_REFUSED (step 1 of the plan: stop and
-# answer come next, then saying).
+# fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
+# (app/web/web_ops.py chat_for: in its group).
 GROUPS_FROM = 61
-GROUP_OPS = frozenset({"seen", "topic_pin"})
-GROUP_REFUSED = "群里的话题现在在网页上只能看；回答、停止和接着说请到飞书群里"
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
 FOLDER = "web"
 LEDGER = "inbox.json"

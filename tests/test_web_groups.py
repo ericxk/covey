@@ -2,8 +2,8 @@
 GROUPS_FROM or newer (app/web/web_sync.py group_scope), never to an older one nor with ``"groups": false`` in the config; each carries its group
 (``chat``: a short key, never the chat id, the group's name, a link to it), who started it (``started_by``) and what the page may do on it
 (``ops``); a member's line is the member's (``by`` ``member``); 要你处理 carries the groups' share of the topics the owner started
-(``asks.groups``); the page's operations on such a topic run in its group when core/web_sync.py GROUP_OPS has them and are refused
-otherwise (app/web/web_ops.py chat_for); the groups listed (app/access.py web_groups) and their names noted (core/spaces.py note_group)."""
+(``asks.groups``); the page's operations on such a topic run in its group as on one of the chat's (app/web/web_ops.py chat_for: a say
+is its next turn told who speaks, a stop says on its cards that the owner stopped it on the page, 不管了 is kept in the group's record); the groups listed (app/access.py web_groups) and their names noted (core/spaces.py note_group)."""
 from __future__ import annotations
 
 import time
@@ -24,7 +24,7 @@ from covey.core.state import read_object, write_json
 from covey.core.topic_seen import read_seen
 
 from test_project_lead import CHAT
-from test_web_sync import T0, TOPIC, WebCase
+from test_web_sync import T0, TOPIC, Ctx, WebCase
 
 GROUP = "oc_group_eval"
 OTHER_GROUP = "oc_group_unshown"
@@ -103,7 +103,7 @@ class ShownTest(GroupCase):
         self.assertNotIn(GROUP, data["chat"]["key"])  # A short hash: the chat id itself is only in the link that opens it.
         self.assertIn("openChatId=" + GROUP, data["chat"]["open_url"])
         self.assertEqual(data["started_by"], {"by": "owner"})
-        self.assertEqual(data["ops"], sorted(web_sync.GROUP_OPS))
+        self.assertNotIn("ops", data)  # The page does on it all it does on one of the chat's.
         private = self.topic_item(TOPIC)
         self.assertFalse({"chat", "started_by", "ops"} & set(private))  # The private chat's topics are as they were.
 
@@ -222,14 +222,79 @@ class OpsTest(GroupCase):
         self.push()
         self.assertIn("pinned_at", self.topic_item(GTOPIC))
 
-    def test_what_the_group_would_see_is_refused_with_why(self):
-        self.group_topic(status="running")
-        for seq, kind in enumerate(("say", "stop", "answer", "dismiss", "topic_rename", "recover", "switch"), 1):
-            self.web.op(kind, seq, f"op-r{seq}", GTOPIC, text="接着做", token="tok123456789", title="新名字")
+    def group_app(self):
+        """The fake app answers for the group's topic too, its event read in the event's chat."""
+        from covey.core.topics import message_topic
+        app, case = self.app, self
+
+        def event_context(base, event):
+            topic = message_topic(case.state, event["chat_id"], event["message_id"])
+            return Ctx(topic, case.state, case.state / "topics" / topic / "history.jsonl")
+        app.submission.event_context = event_context
+        target = self.target
+        self.sync.env.topics.target = lambda state, topic, chat: (
+            (app, Ctx(topic, state), {}) if topic == GTOPIC and chat == GROUP else target(state, topic, chat))
+
+    def test_a_say_is_the_groups_topics_next_turn_told_who_speaks(self):
+        self.group_topic()
+        self.group_app()
+        queued = []
+        self.app.submission.enqueue_chat_job = lambda ctx, content, chat, message, **fields: (
+            queued.append((ctx.topic_id, chat, content, fields.get("prompt_content"), fields.get("sender_id"))), SimpleNamespace(job_id=9))[1]
+        self.web.op("say", 1, "op-s1", GTOPIC, text="再加一张按模型的分布图")
         self.sync.inbox_once()
-        self.assertEqual({op: found for op, found in self.acks().items()},
-                         {f"op-r{seq}": ("failed", web_sync.GROUP_REFUSED) for seq in range(1, 8)})
-        self.assertEqual((self.app.queued, self.app.steered, self.app.stopped), ([], [], []))
+        self.assertEqual(self.acks()["op-s1"], ("done", "已开下一轮"))
+        self.assertEqual(queued, [(GTOPIC, GROUP, "再加一张按模型的分布图", "发送者：主人\n\n再加一张按模型的分布图", OWNER)])
+
+    def test_a_stop_closes_the_groups_question_saying_the_owner_stopped_it_on_the_page(self):
+        self.group_topic(status="waiting_user")
+        write_json(self.state / "questions" / "tokg00000012.json", {
+            "token": "tokg00000012", "chat_id": GROUP, "topic_id": GTOPIC, "status": "pending", "created_at": T0,
+            "question_message_id": "om_qg", "questions": [{"id": "q1", "header": "基线", "question": "用哪一周？", "options": []}]})
+        self.group_app()
+        self.web.op("stop", 1, "op-st", GTOPIC)
+        self.sync.inbox_once()
+        self.assertEqual(self.acks()["op-st"][0], "done", self.acks())
+        saved = read_object(self.state / "questions" / "tokg00000012.json")
+        self.assertEqual((saved["status"], saved.get("cancel_reason")), ("cancelled", "web_stop_group"))
+        from covey.cards.question_cards import cancel_reason_text
+        self.assertEqual(cancel_reason_text(saved), "主人在网页上停了这个话题")
+
+    def test_an_answer_goes_to_the_groups_question(self):
+        self.group_topic(status="waiting_user")
+        write_json(self.state / "questions" / "tokg00000013.json", {
+            "token": "tokg00000013", "chat_id": GROUP, "topic_id": GTOPIC, "status": "pending", "created_at": T0,
+            "question_message_id": "om_qg2", "questions": [{"id": "q1", "header": "基线", "question": "用哪一周？",
+                                                            "options": [{"label": "上周", "description": ""}]}]})
+        self.group_app()
+        self.web.op("answer", 1, "op-an", GTOPIC, token="tokg00000013", answers={"q1": "上周"})
+        self.sync.inbox_once()
+        self.assertEqual(self.acks()["op-an"][0], "done", self.acks())
+        self.assertEqual([token for _, token, _, _ in self.app.answers], ["tokg00000013"])
+
+    def test_dismiss_is_kept_in_the_groups_record_never_the_private_chats_board(self):
+        from covey.core import topic_seen
+        board = {"chat_id": CHAT, "since": T0 - 86400, "dismissed": {TOPIC: {"group": "result", "at": T0}}}
+        write_json(self.state / "pinned-topics.json", board)
+        with mock.patch.dict(os.environ, {topic_seen.PINNED_TOPICS_ENV: "1", "COVEY_PINNED_OVERVIEW": "1"}):
+            self.group_topic(status="failed")
+            self.web.op("dismiss", 1, "op-d", GTOPIC)
+            self.sync.inbox_once()
+            self.assertEqual(self.acks()["op-d"], ("done", "已从看板拿掉"))
+            self.assertEqual(read_object(self.state / "pinned-topics.json"), board)  # The private chat's board is as it was.
+            self.assertIn(GTOPIC, spaces.read_space(self.state, GROUP)["dismissed"])
+            self.web.op("dismiss", 2, "op-d2", GTOPIC)
+            self.sync.inbox_once()
+            self.assertEqual(self.acks()["op-d2"], ("done", "已经拿掉了"))
+            self.sync.collector.touch(GTOPIC)
+            self.sync.push_once(T0 + 300)
+            self.assertEqual(self.topic_item(GTOPIC).get("board"), "")  # Off 要你处理 on the page, as the chat's 不管了 takes one off.
+
+    def test_without_dismiss_the_groups_stopped_topic_asks(self):
+        from covey.core import topic_seen
+        with mock.patch.dict(os.environ, {topic_seen.PINNED_TOPICS_ENV: "1", "COVEY_PINNED_OVERVIEW": "1"}):
+            self.group_topic(status="failed")
+            self.assertEqual(self.topic_item(GTOPIC).get("board"), "stopped")
 
     def test_a_topic_of_a_group_not_shown_is_refused_as_before(self):
         self.groups = {}
@@ -238,7 +303,7 @@ class OpsTest(GroupCase):
         self.sync.inbox_once()
         state, message = self.acks()["op-g3"]
         self.assertEqual(state, "failed")
-        self.assertNotEqual(message, web_sync.GROUP_REFUSED)
+        self.assertIn("不在你的私聊里", message)
         self.assertNotIn(GTOPIC, read_seen(self.state))
 
     def test_with_no_group_shown_an_operation_reads_no_topic_json_more(self):
@@ -354,3 +419,25 @@ class WebGroupsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SaidOnWebCardTest(unittest.TestCase):
+    """The task card of a turn the owner typed on the web page in a group's topic says so under its row (DYVDF: 主人在网页工作台说);
+    a turn typed in Feishu, and every turn of the private chat, has no such line (its card as before)."""
+
+    def card(self, message_id, chat):
+        from covey.app.clicks.task_card import card_look
+        from covey.cards.streaming import SAID_ELEMENT_ID, build_stream_card
+        job = SimpleNamespace(job_id=3, message_id=message_id, chat_id=chat, topic_id="e" * 32, user_text="再加一张图", title="",
+                              harness_id="claude", kind="chat", topic_label="T12")
+        runtime = SimpleNamespace(idempotency_prefix="claude-lark", default_title="Claude Code", element_id="body", card_limit=28000,
+                                  compact_text=lambda text, n: text[:n], look=lambda j: card_look(j, False, lambda c: c == GROUP))
+        card = build_stream_card("在做", "再加一张图", runtime, job=job)
+        return [e for e in card["body"]["elements"] if e.get("element_id") == SAID_ELEMENT_ID]
+
+    def test_only_a_web_turn_in_a_group_says_whose_words(self):
+        said = self.card("web-op-1", GROUP)
+        self.assertEqual(len(said), 1)
+        self.assertIn("主人在网页工作台说", said[0]["content"])
+        self.assertEqual(self.card("om_x1", GROUP), [])
+        self.assertEqual(self.card("web-op-2", CHAT), [])

@@ -250,6 +250,7 @@ class WebSync:
         self.ops.checked = lambda: self.push_upgrade(full=True, wait=SETTINGS_LOCK_WAIT)
         self.ops.quota_pushed = lambda: self.push_quota(full=True, wait=SETTINGS_LOCK_WAIT)  # 刷新: each side as it ends.
         self.ops.shown = lambda: self.shared.scope  # 群里的话题 (v61): an operation on one runs in its group, as the page shows it.
+        self.ops.groups_changed = lambda: setattr(self, "scope_read", None)  # A group's 不管了: its record is read again at once.
         self.sent = {}  # (type, key) -> the rev pushed last.
         # (type, key) -> (item, whose, seq): what a pass read and the page has not got, the newest read of each; sent a batch a quick look.
         self.backlog, self.backlog_lock = {}, threading.Lock()
@@ -528,9 +529,10 @@ class WebSync:
         for chat, space in access.web_groups().items():
             record = spaces.read_space(state, chat)
             names = record.get("names") if isinstance(record.get("names"), dict) else {}
+            dismissed = record.get("dismissed") if isinstance(record.get("dismissed"), dict) else {}
             scope[chat] = {"key": "c_" + hashlib.sha256(chat.encode()).hexdigest()[:10], "space": space,
                            "name": str(record.get("title") or ""), "open_url": topic_links.chat_link(chat), "names": dict(names),
-                           **({"left": True} if record.get("left") else {})}
+                           **({"left": True} if record.get("left") else {}), **({"dismissed": dict(dismissed)} if dismissed else {})}
             self.group_named[chat] = epoch_seconds(record.get("title_at"))
         if set(scope) != set(kept[1] if kept is not None else ()):
             self.scope_moved = True  # The groups shown changed: the next pass starts at once (pass_once), not FULL_SECONDS on.
