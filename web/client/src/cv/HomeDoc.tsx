@@ -1,5 +1,4 @@
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { GripVertical, History, Lock, Plus } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
@@ -10,16 +9,16 @@ import { Placeholder } from '@tiptap/extensions';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { NodeSelection } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
-import type { HomeFile, HomeFiles, HomeFilesResponse, HomeShot, MemoryReviewItem, SettingsHomePage } from '@shared/api.interface';
+import type { HomeFiles, HomeFilesResponse, MemoryReviewItem, SettingsHomePage } from '@shared/api.interface';
 import { fetchHomeFiles } from '@client/src/api/workbench';
-import { HOME_FILES_KEY, newOpId } from '@client/src/hooks/use-workbench';
-import { sendOp, type OpResult } from './sendOp';
-import { opWords, plainReceipt } from './opWords';
+import { HOME_FILES_KEY } from '@client/src/hooks/use-workbench';
 import { Md } from './Md';
-import { ReceiptLine, type Ctx, type Receipt } from './MemoryCenter';
-import { ENV_HERE_WORDS, agentsTail, keepInMemoryOp, rejectOp, titleShown, writeAgentsOp } from './memoryCenter';
+import type { Ctx } from './MemoryCenter';
 import * as H from './homeDoc';
 import * as W from './workspace';
+import { homeOp, failWords } from './homeOps';
+import { SideBySide, HistoryPanel } from './HomeHistory';
+import { EnvCard } from './EnvCard';
 
 /* 工作空间里「主目录的 AGENTS.md」一块（B2，DESIGN 3.3）：顶上是 AGENTS.md 建议（待审核 type env），下面是整份文件的文档块编辑器。
    编辑器复用记忆画布的 TipTap 栈（StarterKit + Markdown）：标题、段落、列表、行内代码、代码块，悬停时左边出把手拖动整块，回车新起一块，
@@ -36,22 +35,6 @@ const POLL_MS = 10000;
 export function useHomeFilesLive(on: boolean) {
   return useQuery<HomeFilesResponse | null>({ queryKey: HOME_FILES_KEY, queryFn: fetchHomeFiles, enabled: on, refetchInterval: POLL_MS, staleTime: 2000, retry: 1 });
 }
-
-/** 发一个设置操作，等回执和回执后的取数，再取一次主目录文件条目：结果（result.op 是这次的）和磁盘上现在的样子 */
-async function homeOp(qc: ReturnType<typeof useQueryClient>, payload: Record<string, unknown>): Promise<{ r: OpResult; files: HomeFiles | null; op: string }> {
-  const op: string = newOpId();
-  const r: OpResult = await sendOp({ op_id: op, kind: 'settings', payload }, qc);
-  if (r.settled) await r.settled;
-  let files: HomeFiles | null = null;
-  try {
-    const got = await qc.fetchQuery({ queryKey: HOME_FILES_KEY, queryFn: fetchHomeFiles, staleTime: 0 });
-    files = got?.data ?? null;
-  } catch {
-    files = null;
-  }
-  return { r, files, op };
-}
-const failWords = (r: OpResult): string => (r.phase === 'unsent' ? opWords('unsent', r.message) : r.phase === 'timeout' ? opWords('timeout') : opWords('failed', r.message));
 
 /* ---------- 编辑器零件：块的来处（blk）和原样的源码块 ---------- */
 const TOP_TYPES = ['paragraph', 'heading', 'bulletList', 'orderedList', 'taskList', 'codeBlock', 'blockquote', 'horizontalRule', 'mdRaw'];
@@ -268,158 +251,6 @@ const DocEditor = forwardRef<DocHandle, { placeholder: string; editable: boolean
   },
 );
 DocEditor.displayName = 'DocEditor';
-
-/* ---------- AGENTS.md 建议（待审核 type env） ---------- */
-/** 「写入 AGENTS.md」先在下面展开预览（AGENTS.md 最后几行 + 要加的那一行），确认时带着预览时的 sha（终端里改过就不写）；
- *  「改记进记忆」以你的决定为准记进全局；「不要」。AGENTS.md 正在改着（没存）时先不写，免得和自己撞 */
-export const EnvCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx; home: SettingsHomePage | null; agents: HomeFiles['agents'] | null; busy: string }> = ({ r, ctx, home, agents, busy: docBusy }) => {
-  const [open, setOpen] = useState<boolean>(false);
-  const rc: Receipt | undefined = ctx.receipts[r.key];
-  const busy: boolean = rc?.phase === 'sending';
-  const line: string = (r.env?.line || (r.text ? `- ${r.text.split(/\s+/u).join(' ')}` : '')).trim();
-  const why: string = r.env?.why ?? '';
-  const noFile: string = !home ? '这个版本的 Covey 没有同步主目录，网页上不能写 AGENTS.md'
-    : !home.can.edit ? '主目录没有写权限，网页上不能改 AGENTS.md'
-      : !home.agents ? '主目录还没有 AGENTS.md，先在下面写一些内容保存'
-        : home.agents.error ? `AGENTS.md ${home.agents.error}` : docBusy;
-  const tail = agentsTail(agents ?? null);
-  const from: string = r.from?.topic_number ? `T${r.from.topic_number}` : '';
-  return (
-    <li className="mc-rv ws-env" data-testid="workspace-review-env">
-      <div className="mc-t1">
-        <span className="mc-off short">AGENTS.md 建议</span>
-        <span className="mc-title wrap">{titleShown(r) ? r.title : r.text}</span>
-      </div>
-      <div className="mc-meta wrap">{ENV_HERE_WORDS}</div>
-      <p className="mc-text mono wrap">{line}</p>
-      {why ? <span className="mc-sub">判断为环境说明的原因：{why}</span> : null}
-      {r.quote ? <span className="mc-sub">你的原话：“{r.quote}”</span> : null}
-      {from ? <span className="mc-sub">出处：{r.from?.topic_key ? <Link to={`/topics/${encodeURIComponent(r.from.topic_key)}`}>{from}</Link> : from}</span> : null}
-      {open ? (
-        <div className="ws-preview" data-testid="workspace-env-preview">
-          {!agents ? <span className="mc-sub">读取 AGENTS.md…</span> : (
-            <>
-              <span className="mc-sub">{tail.where}。写入前会存快照，写入后可以撤销</span>
-              <pre className="ws-pre">{tail.lines.length ? <>{tail.lines.join('\n')}{'\n'}</> : null}<mark>{line}</mark></pre>
-            </>
-          )}
-        </div>
-      ) : null}
-      <div className="mc-rv-acts">
-        {open ? (
-          <>
-            <button type="button" className="mc-btn pri" disabled={busy || !agents || !!docBusy} data-testid="workspace-env-write"
-              onClick={() => { if (agents) void ctx.run(r.key, writeAgentsOp(r, agents.sha), '已写入 AGENTS.md').then((ok: boolean) => { if (ok) setOpen(false); }); }}>确认写入</button>
-            <button type="button" className="mc-btn" disabled={busy} onClick={() => setOpen(false)}>取消</button>
-          </>
-        ) : (
-          <>
-            <button type="button" className="mc-btn pri" disabled={busy || !!noFile} title={noFile || undefined} onClick={() => setOpen(true)} data-testid="workspace-env-open">写入 AGENTS.md</button>
-            <button type="button" className="mc-btn" disabled={busy} onClick={() => void ctx.run(r.key, keepInMemoryOp(r), '已记进记忆')}>改记进记忆</button>
-            <button type="button" className="mc-btn" disabled={busy} onClick={() => void ctx.run(r.key, rejectOp(r), '已不要')}>不要</button>
-          </>
-        )}
-      </div>
-      {noFile && !open ? <span className="mc-sub">{noFile}</span> : null}
-      <ReceiptLine r={rc} />
-    </li>
-  );
-};
-
-/* ---------- 对比 ---------- */
-const SideBySide: React.FC<{ left: string; right: string; leftTitle: string; rightTitle: string }> = ({ left, right, leftTitle, rightTitle }) => {
-  const rows: H.SideRow[] = useMemo(() => H.sideBySide(left, right), [left, right]);
-  return (
-    <div className="ws-sbs" data-testid="home-doc-compare">
-      <div className="ws-sbs-h"><span>{leftTitle}</span><span>{rightTitle}</span></div>
-      <div className="ws-sbs-b">
-        {rows.map((r: H.SideRow, i: number) => (
-          <div key={i} className={`ws-sbs-r ${r.kind}`}>
-            <pre className="l">{r.l ?? ''}</pre>
-            <pre className="r">{r.r ?? ''}</pre>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-};
-const Unified: React.FC<{ from: string; to: string }> = ({ from, to }) => {
-  const d = useMemo(() => H.lineDiff(from, to), [from, to]);
-  const st = H.diffStat(d);
-  const parts = useMemo(() => H.hunks(d, 2), [d]);
-  if (!st.added && !st.removed) return <p className="ws-hint">这一版和当前内容相同</p>;
-  return (
-    <div className="ws-diff" data-testid="home-history-diff">
-      <div className="ws-diff-h">这一版 → 现在：+{st.added} −{st.removed}</div>
-      {parts.map((x, i: number) => (x.op === 'skip'
-        ? <div key={i} className="ws-dl skip">… {x.n} 行没有变化</div>
-        : <div key={i} className={`ws-dl ${x.op === '+' ? 'add' : x.op === '-' ? 'del' : ''}`}><i>{x.op === '=' ? ' ' : x.op}</i><span>{x.text}</span></div>))}
-    </div>
-  );
-};
-
-/* ---------- 历史（AGENTS.md 和 .ignore 都用） ---------- */
-export const HistoryPanel: React.FC<{ file: HomeFile; files: HomeFiles | null; now: string; sha: string; blocked: string; onClose: () => void; onRestored: () => void }> = (
-  { file, files, now, sha, blocked, onClose, onRestored },
-) => {
-  const qc = useQueryClient();
-  const rows: W.HistoryRow[] = useMemo(() => W.historyRows(files?.snapshots?.[file], files?.history, file), [files, file]);
-  const [open, setOpen] = useState<string>('');
-  const [ask, setAsk] = useState<string>('');
-  const [st, setSt] = useState<Record<string, { phase: 'saving' | 'done' | 'failed'; message: string }>>({});
-  const shot = (name: string): HomeShot | undefined => files?.shots?.[`${file}/${name}`];
-  const peek = async (name: string): Promise<void> => {
-    setOpen(name);
-    if (shot(name)) return;
-    setSt((s) => ({ ...s, [name]: { phase: 'saving', message: '读取这一版…' } }));
-    const { r } = await homeOp(qc, { what: 'home_snapshot_peek', file, snapshot: name });
-    setSt((s) => ({ ...s, [name]: r.phase === 'done' ? { phase: 'done', message: '' } : { phase: 'failed', message: failWords(r) } }));
-  };
-  const restore = async (name: string): Promise<void> => {
-    setAsk('');
-    setSt((s) => ({ ...s, [name]: { phase: 'saving', message: '换回中…' } }));
-    const { r } = await homeOp(qc, { what: 'home_file_restore', file, snapshot: name, base_sha: sha });
-    setSt((s) => ({ ...s, [name]: r.phase === 'done' ? { phase: 'done', message: plainReceipt(r.message) } : { phase: 'failed', message: failWords(r) } }));
-    if (r.phase === 'done') onRestored();
-  };
-  return (
-    <div className="ws-hist" data-testid={`home-history-${file === '.ignore' ? 'ignore' : 'agents'}`}>
-      <div className="ws-hist-h">
-        <b>{file} 的历史</b>
-        <span className="ws-hint">网页上每次保存前自动存一份，最多保留 30 份、30 天</span>
-        <button type="button" className="st-link ws-end" onClick={onClose}>收起</button>
-      </div>
-      {!rows.length ? <p className="ws-hint">还没有历史版本。第一次在网页上保存时，会先存下修改前的版本</p> : (
-        <ul className="ws-hl">
-          {rows.map((h: W.HistoryRow) => {
-            const s = st[h.name];
-            const text: string | undefined = shot(h.name)?.text;
-            return (
-              <li key={h.name} className={open === h.name ? 'on' : ''} data-testid="home-history-row">
-                <div className="ws-hl-r">
-                  <span className="ws-hl-t">{W.historyLine(h)}</span>
-                  <button type="button" className="st-link" onClick={() => (open === h.name ? setOpen('') : void peek(h.name))}>{open === h.name ? '收起对比' : '对比'}</button>
-                  {ask === h.name ? null : (
-                    <button type="button" className="st-link" disabled={!!blocked || s?.phase === 'saving'} title={blocked || undefined} onClick={() => setAsk(h.name)} data-testid="home-history-restore">换回这一版</button>
-                  )}
-                </div>
-                {ask === h.name ? (
-                  <div className="st-edit st-ask">
-                    <span className="st-usev">换回这一版？当前内容会先存为快照，之后还能换回来</span>
-                    <button type="button" className="btn sm pri" onClick={() => void restore(h.name)} data-testid="home-history-restore-ok">换回</button>
-                    <button type="button" className="btn sm st-quiet" onClick={() => setAsk('')}>取消</button>
-                  </div>
-                ) : null}
-                {open === h.name ? (text !== undefined ? <Unified from={text} to={now} /> : s?.phase === 'failed' ? null : <p className="ws-hint">读取这一版…</p>) : null}
-                {s && s.message && s.phase !== 'saving' ? <div className={`st-rc${s.phase === 'failed' ? ' bad' : ''}`}>{s.message}</div> : null}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </div>
-  );
-};
 
 /* ---------- 整块 ---------- */
 interface Saved { sha: string; text: string }

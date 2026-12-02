@@ -720,7 +720,8 @@ class WorkspacePageTest(unittest.TestCase):
         self.assertIn("<DeviceMonitor r={r} range={c.range} now={now} />", self.read("MachineCard.tsx"))
 
     def test_the_agents_md_is_edited_in_place_and_never_overwrites_the_disk(self):
-        doc = self.read("HomeDoc.tsx")
+        # The home's document and what was split out of it (T1171): the AGENTS.md card, the history, the operations.
+        doc = "\n".join(self.read(name) for name in ("HomeDoc.tsx", "EnvCard.tsx", "HomeHistory.tsx", "homeOps.ts"))
         self.assertIn('id="ws-suggest-env"', doc)
         # 写入 AGENTS.md: a preview first, then 确认写入 with the sha it previewed.
         self.assertIn("writeAgentsOp(r, agents.sha)", doc)

@@ -1,6 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { ArrowUp, Code2, ExternalLink, FileText, Maximize2, Minimize2, Plus, RotateCw, Square, Type, X } from 'lucide-react';
+import { ArrowUp, Code2, Maximize2, Minimize2, Plus, Square, Type } from 'lucide-react';
 import { toast } from 'sonner';
 import { ErrorBoundary } from 'react-error-boundary';
 import type { SayFile, SayPayload } from '@shared/api.interface';
@@ -14,17 +13,18 @@ import { newOpId, snapshotFetched } from '@client/src/hooks/use-workbench';
 /** 首份线上快照落地后多久（再等空闲）把编辑器的代码取好 */
 const RICH_PRELOAD_MS = 5000;
 import { errorText } from './format';
-import { blobOf, localImage, useAttachments, type Attachment } from './attachments';
-import { BIG_HINT, ENTER_HINT, enterAction, fmtSize, lineBreak, listEnter, listIndent, SEND_KEY, type TextEdit } from './composerText';
+import { localImage, useAttachments, type Attachment } from './attachments';
+import { BIG_HINT, ENTER_HINT, SEND_KEY } from './composerText';
 import type { LaunchBox } from './launch';
 import { LaunchLine, LaunchNote, LaunchPanel } from './LaunchPanel';
 import { pref, setPref } from './lib';
 import type { EditHandle, Trigger } from './RichText';
-import { ZoomStage } from './ZoomStage';
 import { mentionAt } from './room';
 import { fromLite, liteText, mentionsIn, mentionToken, plainMentions } from './mention';
 import type { MentionAttrs } from './mention';
 import './composer.css';
+import { useComposerFiles } from './ComposerFiles';
+import { useComposerKeys } from './useComposerKeys';
 
 /* 富文本编辑器（TipTap 3）按需加载（T1081 LiteComposer）：手机默认用原生文本框（挂上不到 1 毫秒，@、附件、贴图都在），
  * 电脑先画文本框、浏览器空闲时换成编辑器（在打字就等失焦再换）；编辑器的代码单独一个包，用到才下载。 */
@@ -100,76 +100,6 @@ export interface ComposerRoute {
   blocked?: string;
 }
 
-/** 一个附件小卡：图片缩略图、文件图标 + 名字 + 大小；传的时候有进度，失败能重试，随时能删 */
-const Chip: React.FC<{ a: Attachment; onRemove: () => void; onRetry: () => void; onOpen: () => void }> = ({ a, onRemove, onRetry, onOpen }) => (
-  <div className={`cp-att${a.phase === 'failed' ? ' bad' : ''}`} title={a.error ? `${a.name}：${a.error}` : a.name} data-testid="attachment">
-    <button type="button" className="cp-open" onClick={onOpen} aria-label={`看 ${a.name}`} title={a.image ? '点开看大图' : blobOf(a.key) ? '在新标签页打开' : a.name}>
-      {a.image && a.thumb ? <img src={a.thumb} alt="" className="cp-thumb" /> : <span className="cp-ficon"><FileText /></span>}
-    </button>
-    <span className="cp-meta" onClick={onOpen} role="presentation">
-      <span className="cp-name">{a.name}</span>
-      <span className="cp-size">
-        {a.phase === 'uploading' ? `传 ${Math.round(a.progress * 100)}%` : a.phase === 'failed' ? '没传上' : fmtSize(a.size)}
-      </span>
-    </span>
-    {a.phase === 'failed' ? (
-      <button type="button" className="cp-x" onClick={onRetry} aria-label={`重传 ${a.name}`} title="重传">
-        <RotateCw />
-      </button>
-    ) : null}
-    <button type="button" className="cp-x" onClick={onRemove} aria-label={`删掉 ${a.name}`} title="删掉">
-      <X />
-    </button>
-    {a.phase === 'uploading' ? <span className="cp-bar" style={{ width: `${Math.round(a.progress * 100)}%` }} /> : null}
-  </div>
-);
-
-/** 草稿附件里的图点开看大图：有原文件就看原图，刷新过页面只剩小图；Esc、点空白处关，左右键（手机左右滑）换一张；能捏合、双击放大（ZoomStage） */
-const DraftLightbox: React.FC<{ items: Attachment[]; at: number; onAt: (i: number) => void; onClose: () => void }> = ({ items, at, onAt, onClose }) => {
-  const a: Attachment = items[at];
-  const n: number = items.length;
-  const [url, setUrl] = useState<string>('');
-  useEffect(() => {
-    const f: File | undefined = blobOf(a.key);
-    if (!f) {
-      setUrl(a.thumb ?? '');
-      return undefined;
-    }
-    const u: string = URL.createObjectURL(f);
-    setUrl(u);
-    return () => URL.revokeObjectURL(u);
-  }, [a.key, a.thumb]);
-  useEffect(() => {
-    const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      } else if (e.key === 'ArrowLeft' && n > 1) onAt((at - 1 + n) % n);
-      else if (e.key === 'ArrowRight' && n > 1) onAt((at + 1) % n);
-    };
-    window.addEventListener('keydown', key, true);
-    return () => window.removeEventListener('keydown', key, true);
-  }, [at, n, onAt, onClose]);
-  return createPortal(
-    <div className="lbx" role="dialog" aria-modal="true" aria-label="看大图" onClick={onClose}>
-      <div className="lbx-top" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
-        <span className="lbx-n">{n > 1 ? `${at + 1} / ${n}` : ''}</span>
-        <span className="lbx-note">{a.name}{blobOf(a.key) ? '' : '（刷新过页面，只剩小图）'}</span>
-        {url && blobOf(a.key) ? (
-          <a className="lbx-btn" href={url} target="_blank" rel="noreferrer" title="新标签页打开"><ExternalLink /></a>
-        ) : null}
-        <button type="button" className="lbx-btn" onClick={onClose} title="关闭（Esc）" aria-label="关闭"><X /></button>
-      </div>
-      {url ? (
-        <ZoomStage src={url} alt={a.name} resetKey={`${a.key}-${at}`} onBackdrop={onClose} onSwipe={n > 1 ? (d: -1 | 1) => onAt((at + d + n) % n) : undefined} />
-      ) : (
-        <div className="lbx-stage"><span className="lbx-gone">没有预览</span></div>
-      )}
-    </div>,
-    document.body,
-  );
-};
-
 /**
  * 底部输入框（T616）：
  * - 按键和飞书聊天一样（T761，composerText.ts 的 enterAction）：收着时 Enter 发送，Shift / Ctrl / ⌘ / Alt + Enter 换行；
@@ -241,13 +171,10 @@ export const Composer: React.FC<{
     setRichPrefState(on ? '1' : '0');
     if (on) setUpgraded(true);
   };
-  const [drag, setDrag] = useState<boolean>(false);
-  const [viewing, setViewing] = useState<number | null>(null);
   const localRef = useRef<HTMLTextAreaElement | null>(null);
   const rich = useRef<EditHandle | null>(null);
   /** 对话区（.conv）变高变矮时重算输入框的上限 */
   const [room, setRoom] = useState<number>(0);
-  const pick = useRef<HTMLInputElement | null>(null);
   /** 改写后要放回的光标（列表续行、缩进） */
   const caret = useRef<{ start: number; end: number } | null>(null);
   // 电脑（T1081 二期）：编辑器不再空闲时自动挂上（冷启刚点进话题、只看不写也要建一个 ProseMirror）；
@@ -317,6 +244,7 @@ export const Composer: React.FC<{
   const sendLabel: string = fresh ? '开始任务' : baseLabel;
   // 开新话题、答题时不带附件
   const noFiles: string = onSubmit ? '答题时不带附件，答完再发' : '';
+  const { drag, pick, addFiles, onPaste, dropProps, chips, fileInput } = useComposerFiles({ att, noFiles });
 
   // 随内容长高：编辑器（contenteditable）本来就随内容长高，文本框用 CSS field-sizing（不支持的浏览器按帧量一次文本框自己）；
   // 这里只在对话区变高变矮、放大收回、换模式、附件增减时算一次上限（max-height），不再每个按键先放开高度、量 scrollHeight、
@@ -385,27 +313,11 @@ export const Composer: React.FC<{
   }, [text]);
   // 换话题、发出去以后退出放大
   useEffect(() => setBig(false), [topicKey]);
-  // 放大时 Esc 收回：焦点在放大钮、预览上也算
-  useEffect(() => {
-    if (!big) return undefined;
-    const esc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !e.isComposing) setBig(false);
-    };
-    document.addEventListener('keydown', esc);
-    return () => document.removeEventListener('keydown', esc);
-  }, [big]);
   const toggleBig = (): void => {
     setBig(!big);
     window.requestAnimationFrame(focus);
   };
 
-  const apply = (r: TextEdit | null, e: React.KeyboardEvent): boolean => {
-    if (!r) return false;
-    e.preventDefault();
-    caret.current = { start: r.start, end: r.end };
-    change(fromShown(r.value));
-    return true;
-  };
   const done = (): void => {
     change('');
     att.clear();
@@ -456,57 +368,7 @@ export const Composer: React.FC<{
     : fresh
       ? !!text.trim() && box?.phase !== 'sending' && att.ready
       : (!!text.trim() || att.items.length > 0) && att.ready && !route?.blocked;
-  const addFiles = (list: FileList | File[] | null | undefined): void => {
-    if (!list || !Array.from(list).length) return;
-    if (noFiles) {
-      toast.message(noFiles);
-      return;
-    }
-    const note: string = att.add(list);
-    if (note) toast.message(note);
-  };
-  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.nativeEvent.isComposing) return;
-    if (route?.keys && route.keys(e)) return;
-    const el: HTMLTextAreaElement = e.currentTarget;
-    if (e.key === 'Tab' && !e.altKey && !e.metaKey && !e.ctrlKey) {
-      apply(listIndent(el.value, el.selectionStart, el.selectionEnd, e.shiftKey), e);
-      return;
-    }
-    const act = enterAction({ key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, keyCode: e.keyCode }, sendOnEnter);
-    if (act === 'send') {
-      e.preventDefault();
-      submit();
-      return;
-    }
-    if (act !== 'break') return;
-    // 换行：列表项里续下一项；Ctrl / ⌘ / Alt + Enter 浏览器自己不换，替它换；Enter、Shift+Enter 交给浏览器
-    if (apply(listEnter(el.value, el.selectionStart, el.selectionEnd), e)) return;
-    if (e.ctrlKey || e.metaKey || e.altKey) apply(lineBreak(el.value, el.selectionStart, el.selectionEnd), e);
-  };
-  const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>): void => {
-    const files: File[] = Array.from(e.clipboardData?.files ?? []);
-    if (!files.length) return;
-    e.preventDefault();
-    addFiles(files);
-  };
-  const dropProps = {
-    onDragOver: (e: React.DragEvent): void => {
-      if (!Array.from(e.dataTransfer?.types ?? []).includes('Files')) return;
-      e.preventDefault();
-      setDrag(true);
-    },
-    onDragLeave: (e: React.DragEvent): void => {
-      if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-      setDrag(false);
-    },
-    onDrop: (e: React.DragEvent): void => {
-      if (!e.dataTransfer?.files?.length) return;
-      e.preventDefault();
-      setDrag(false);
-      addFiles(e.dataTransfer.files);
-    },
-  };
+  const onKeyDown = useComposerKeys({ big, setBig, route, sendOnEnter, submit, caret, change, fromShown });
   // 原生文本框（轻量、源码，也是编辑器还没加载到时先顶上的那个）
   const textArea = (
     <textarea
@@ -548,40 +410,6 @@ export const Composer: React.FC<{
     </Suspense>
     </ErrorBoundary>
   ) : textArea;
-  const images: Attachment[] = att.items.filter((a: Attachment) => a.image && (a.thumb || blobOf(a.key)));
-  const openChip = (a: Attachment): void => {
-    const i: number = images.findIndex((x: Attachment) => x.key === a.key);
-    if (i >= 0) {
-      setViewing(i);
-      return;
-    }
-    const f: File | undefined = blobOf(a.key);
-    if (f) {
-      const u: string = URL.createObjectURL(f);
-      window.open(u, '_blank', 'noopener');
-      window.setTimeout(() => URL.revokeObjectURL(u), 60000);
-    } else toast.message('页面已刷新，本地预览不可用，发送后仍会附带此文件');
-  };
-  const chips = att.items.length ? (
-    <div className="cp-atts">
-      {att.items.map((a: Attachment) => (
-        <Chip key={a.key} a={a} onRemove={() => att.remove(a.key)} onRetry={() => att.retry(a.key)} onOpen={() => openChip(a)} />
-      ))}
-      {viewing !== null && images[viewing] ? <DraftLightbox items={images} at={viewing} onAt={setViewing} onClose={() => setViewing(null)} /> : null}
-    </div>
-  ) : null;
-  const fileInput = (
-    <input
-      ref={pick}
-      type="file"
-      multiple
-      hidden
-      onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-        addFiles(e.target.files);
-        e.target.value = '';
-      }}
-    />
-  );
   const plus = (
     <button
       type="button"

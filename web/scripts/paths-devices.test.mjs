@@ -202,7 +202,7 @@ test('页面：设置左侧目录模型下面是工作空间、记忆，各挂�
   const ws = src('Workspace.tsx');
   assert.ok(!ws.includes('PathsDevices'), 'B2：路径与设备拆成按机器分组的卡（MachineCard.tsx、PathRows.tsx）');
   assert.match(ws, /pool\.review\.filter\(isWorkspaceReview\)/u);
-  assert.ok(ws.includes('id="ws-suggest-path"') && src('HomeDoc.tsx').includes('id="ws-suggest-env"') && src('HomeDoc.tsx').includes('data-testid="workspace-review-env"'));
+  assert.ok(ws.includes('id="ws-suggest-path"') && src('HomeDoc.tsx').includes('id="ws-suggest-env"') && src('EnvCard.tsx').includes('data-testid="workspace-review-env"'));
   const search = src('Search.tsx');
   for (const have of ['data-testid="search-path-hit"', 'data-testid="search-device-hit"', 'hrefIn(m.scope, m.code)']) assert.ok(search.includes(have), have);
   const pd = ws + src('MachineCard.tsx') + src('PathRows.tsx');

@@ -241,7 +241,8 @@ test('页面源码：拆成 Workspace、HomeDrawer、HomeDoc、MachineCard、Pat
   assert.deepEqual(order, [...order].sort((a, b) => a - b), '从上到下：横幅、主目录、AGENTS.md、技能和搜索排除、本机与设备');
   const mc = src('MachineCard.tsx');
   assert.ok(mc.includes('<DeviceMonitor r={r} range={c.range} now={now} />') && mc.includes('W.NO_MONITOR') && mc.includes('DM.RANGE_KEY'));
-  const doc = src('HomeDoc.tsx');
+  // 主目录文档拆出写入 AGENTS.md 的卡、历史对比和发件小工具（T1171）：接起来读
+  const doc = ['HomeDoc.tsx', 'EnvCard.tsx', 'HomeHistory.tsx', 'homeOps.ts'].map(src).join('\n');
   for (const have of ["from '@tiptap/markdown'", 'H.assemble(', "what: 'home_snapshot_peek'", "what: 'home_file_restore'", "what: 'home_file_save'", 'base_sha: s.saved.sha', 'own: text', '改用磁盘上的版本', '在磁盘版基础上合并', '看对比', 'Covey 标准段', '自己的约定 · Covey 升级时保留', '对之后新开的话题生效']) assert.ok(doc.includes(have), have);
   const dr = src('HomeDrawer.tsx');
   for (const have of ["what: 'home_check'", "what: 'home_set'", 'CHECK_MS = 400', '路径不对，先改路径', '保存并重启 Covey', '在 AGENTS.md 开头加上 Covey 标准段']) assert.ok(dr.includes(have) || src('workspace.ts').includes(have), have);
