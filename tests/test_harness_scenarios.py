@@ -56,6 +56,7 @@ from covey.app.submission import queue_hint
 from covey.app.turns import auto_retry, repos_turn, subagent_recovery, tool_limits
 from covey.app.web import web_launch
 from covey.backends.agy import bridge as agy_bridge
+from covey.backends.agy import home as agy_home
 from covey.backends.claude import argv as claude_argv
 from covey.backends.dsh import bridge as dsh_bridge
 from covey.cards.streaming import STEER_ELEMENT_ID, build_stop_action_row
@@ -67,7 +68,7 @@ from covey.core.roster import CORE_HARNESSES
 from covey.core.jobs import job_path, list_job_records
 from covey.core.state import write_json
 from covey.core.store import invalidate_directory
-from covey.core.topics import read_topic
+from covey.core.topics import read_topic, topic_file
 
 CORE = tuple(CORE_HARNESSES)
 FIELDS = tuple(field.name for field in dataclasses.fields(HarnessCapabilities))
@@ -104,6 +105,7 @@ TIMEOUT = "超时 · 总超时：结果是超时，整组进程退出"
 STEER_HANDLE = "补充 · 运行句柄接不接补充和能力位一致"
 QUESTION_WAY = "提问 · 原生提问的接法和能力位一致"
 HOME_KEPT = "隔离 HOME · 跑完真实 HOME 不变，私有目录清掉"
+HOME_APART = "隔离 HOME · 两个话题不共用会话指针和私有目录"
 CARD_STEER = "双端 · 卡片上的补充按钮"
 CARD_REWIND = "双端 · 卡片上的回退按钮"
 ABOUT_REWIND = "双端 · 设置卡「能做什么」的回退"
@@ -533,6 +535,24 @@ def tree(root):
 
 
 class HomeScenarioTest(unittest.TestCase):
+    def test_two_topics_on_one_harness_share_neither_a_session_nor_a_private_home(self):
+        """Layer 1: two topics on the same Harness keep their session pointers in their own folders (core/topics.py
+        topic_file, spec.session_filename), and the one Harness with a private home a turn (Antigravity, backends/agy/home.py)
+        names it and the topic's conversation store after the topic: the same at each of its turns, never another's."""
+        state, home = Path("/absolute/state"), Path("/absolute/home")
+        first, second = "a" * 32, "b" * 32
+        for name in CORE:
+            with self.subTest(name):
+                spec = components(name)[0]
+                pointers = {topic: topic_file(state, topic).parent / spec.session_filename for topic in (first, second)}
+                self.assertNotEqual(pointers[first], pointers[second])
+                self.assertTrue(all(path.is_relative_to(state) for path in pointers.values()))
+                if name == "agy":
+                    self.assertEqual(agy_home.home_name(first, home), agy_home.home_name(first, home))
+                    self.assertNotEqual(agy_home.home_name(first, home), agy_home.home_name(second, home))
+                    self.assertNotEqual(agy_home.store(first, home), agy_home.store(second, home))
+                self.assertTrue(held(HOME_APART, name), gap_words(HOME_APART, name))
+
     def test_a_turn_leaves_the_real_home_as_it_was_and_no_private_home_behind(self):
         """Layer 2: one turn of a topic with its own HOME (apart from the state directory): what was there is there as it
         was, only what HOME_ADDS says a Harness keeps there on purpose was added, and the state directory's tmp keeps no
