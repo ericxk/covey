@@ -117,7 +117,7 @@ def page_url(path=None) -> str:
         # Each message the page shows, the 记忆 links and 手上的事 ask for it: with the 本机实时通道 on, the config is read once and
         # looked at behind (core/file_cache.py), not opened each time (2026-12-02 T1135: 79% of the page's left stalls, one open
         # hung 2670 s). Otherwise read here as before.
-        found = json.loads(file_cache.read_bytes(Path(path), always=True)) if path else {}
+        found = json.loads(file_cache.read_text(Path(path), always=True)) if path else {}
         url = str((found if isinstance(found, dict) else {}).get("page_url") or "").strip()
     except (OSError, ValueError, TypeError):
         return ""

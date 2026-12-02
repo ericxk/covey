@@ -366,7 +366,11 @@ def read_bytes(path, *, always=False):
 
 
 def read_text(path, *, always=False) -> str:
-    return read_bytes(path, always=always).decode("utf-8")
+    """The file's text: from the copy as ``read_bytes``, else ``Path.read_text()`` as its caller read it before."""
+    cache = _cache if always else active()
+    if cache is not None:
+        return cache.read_bytes(path).decode("utf-8")
+    return Path(path).read_text()
 
 
 def names(folder, suffix=".json", *, dots=True) -> list:

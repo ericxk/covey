@@ -285,7 +285,7 @@ def topic_number(state_dir: Path, topic_id: str) -> int:
         return number
     path = topic_file(state_dir, topic_id)
     try:
-        data = json.loads(file_cache.read_bytes(path))  # From memory on the web page's threads with the 本机实时通道 on.
+        data = json.loads(file_cache.read_text(path))  # From memory on the web page's threads with the 本机实时通道 on.
     except (OSError, ValueError):
         return 0
     if not butler.traits(topic_id, data.get("chat_id")).numbered:
@@ -349,7 +349,7 @@ def topic_title(state_dir: Path, topic_id: str) -> str:
     if kept is not None and kept[0] == stamp:
         return kept[1]
     try:
-        origin = json.loads(file_cache.read_bytes(path)).get("origin")
+        origin = json.loads(file_cache.read_text(path)).get("origin")
     except (OSError, ValueError, AttributeError):
         return ""
     title = origin.get("title") if isinstance(origin, dict) else None
