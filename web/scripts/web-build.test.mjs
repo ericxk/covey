@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as W from '../shared/webBuild.ts';
@@ -79,4 +80,10 @@ test('接线：两份构建配置都写 meta，服务端两个入口都读 index
   assert.match(api, /url: '\/api\/outbox', method: 'POST'[^\n]*\.\.\.buildHeader\(\)/u);
   assert.match(api, /url: '\/api\/snapshot'[^]*?noteServed\(res\.headers\)/u);
   assert.match(read('client/src/cv/Shell.tsx'), /useStaleReload\(\);/u);
+});
+
+test('妙搭服务端运行时会加载的平台包，它们 require 的东西都装着（T1165：删了没人声明、却被平台包 require 的 @nestjs/config，妙搭发布启动失败）', () => {
+  const req = createRequire(join(WEB, 'package.json'));
+  req('reflect-metadata');
+  for (const p of ['@lark-apaas/fullstack-nestjs-core', '@lark-apaas/nestjs-logger', '@lark-apaas/cache-service']) assert.doesNotThrow(() => req(p), p);
 });
