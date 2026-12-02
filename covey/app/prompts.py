@@ -736,6 +736,15 @@ CONVERGE_RULE = ("主人要把一件事“收口”“收敛”“汇总一下�
                  "用 topic_send 告诉其余的以主线为准、别再各做各的；都没有才 topic_start，任务说明里写明已有哪些话题在做相关的事、各做到哪。"
                  "几十秒内同一个话题收到两条相反的要求（一条让它停、一条让它接着改，一条冻结、一条放开），不要两条都照办，"
                  "当成要主人定的事问他按哪条。")
+# T1213 (T1187's report): "收敛" read as "into one topic" put a whole matter's lines into one ordinary topic, which grew in its
+# thread until it stalled. With 专项 on, a matter of several lines, or the owner asking for all of it brought together, goes
+# into a project (one there already, else a new one); a single line still goes to the topic at it. Said after CONVERGE_RULE
+# (``shared_rules``), so the rules with 专项 off stay as they were.
+CONVERGE_PROJECT = ("这件事本身是几条线（几个话题各做一块、最后要合起来验收），或主人要的是全局统筹、多线收口时，收进专项，"
+                    "不要挑一个普通话题当主线、把几条线塞给它：快照或 projects_list 里已有做这件事的专项，用 project_send 交给它，"
+                    "在做的普通话题放进 topics 一起收进去；没有的，用 topic_start 带 project 开专项，把在做的话题放进 topics；"
+                    "在做的只有一个普通话题、却已经滚成几条线的，用 topic_send 带 project 把它转成专项。"
+                    "这样的收口本身就够开专项的门槛。只有一条线的，照上面交给那个话题。")
 BUTLER_RULES = (
     "- 你只做快答和分派，不在自己这一轮里干几分钟的活，这样才接得住主人的下一句。"
     "快答：不用工具，或只用一两次只读的查询（看一眼文件或日志、查一项配置、topic_read、topics_list），几秒内就能答完的，直接答，不开话题。"
@@ -759,8 +768,13 @@ def butler_on(environ=None) -> bool:
 
 
 def shared_rules(environ=None) -> tuple[str, ...]:
-    """SHARED_RULES, the butler's two rules in place of the first two unless COVEY_BUTLER_RULES is off."""
-    return BUTLER_RULES + SHARED_RULES[2:] if butler_on(environ) else SHARED_RULES
+    """SHARED_RULES, the butler's two rules in place of the first two unless COVEY_BUTLER_RULES is off; with 专项 on
+    (core/projects.py ``enabled``) the second of them goes on with CONVERGE_PROJECT."""
+    if not butler_on(environ):
+        return SHARED_RULES
+    if projects.enabled(environ):
+        return BUTLER_RULES[0], BUTLER_RULES[1] + CONVERGE_PROJECT, *SHARED_RULES[2:]
+    return BUTLER_RULES + SHARED_RULES[2:]
 
 
 # "进度主人看 Pin" is said only where there is a Pin to look at: 手上的事 (COVEY_PINNED_OVERVIEW=1, app/panels/overview.py),

@@ -15,8 +15,8 @@ from covey.core import butler
 from covey.core.butler_tool_specs import BUTLER_RULES_ENV as TOOLS_BUTLER_ENV
 from covey.core.butler_tool_specs import START_BUTLER, START_OWN, TOOLS, listed
 
-from covey.app.prompts import (AREA_OPENING, BUTLER_RULES_ENV, BUTLER_RULES, SHARED_RULES, butler_on, butler_message,
-                                butler_rules, shared_rules,
+from covey.app.prompts import (AREA_OPENING, BUTLER_RULES_ENV, BUTLER_RULES, CONVERGE_PROJECT, SHARED_RULES, butler_on,
+                               butler_message, butler_rules, shared_rules,
                                AREA_RULE, PIN_WORDS, PINNED_OVERVIEW_ENV, QUICKSTART, area_rule)
 from covey.core import knowledge
 
@@ -53,7 +53,9 @@ class ButlerRulesTest(unittest.TestCase):
             self.assertTrue(butler_on(), value)
         self.assertTrue(butler_on({}))
         self.assertTrue(butler_on({"COVEY_X": "0"}))
-        self.assertEqual(shared_rules({}), BUTLER_RULES + SHARED_RULES[2:])
+        # 专项 on unset too: the second rule goes on with CONVERGE_PROJECT (T1213); 专项 off, as it was.
+        self.assertEqual(shared_rules({}), (BUTLER_RULES[0], BUTLER_RULES[1] + CONVERGE_PROJECT, *SHARED_RULES[2:]))
+        self.assertEqual(shared_rules({"COVEY_PROJECTS": "0"}), BUTLER_RULES + SHARED_RULES[2:])
 
     def test_with_the_switch_on_only_the_first_two_shared_rules_differ(self):
         self.env(**{BUTLER_RULES_ENV: "1"})
@@ -97,6 +99,23 @@ class ButlerRulesTest(unittest.TestCase):
             self.assertIn(words, CONVERGE_RULE)
         self.env(**{BUTLER_RULES_ENV: "0"})
         self.assertNotIn(CONVERGE_RULE, butler_rules())  # The rules off: as they were.
+
+    def test_a_matter_of_several_lines_is_brought_together_in_a_project_not_one_topic(self):
+        # T1213 (T1187): "收敛" put a whole matter's lines into one ordinary topic, which grew in its thread until it stalled.
+        from covey.app.prompts import CONVERGE_RULE
+
+        self.env(**{BUTLER_RULES_ENV: "1", "COVEY_PROJECTS": "1"})
+        rules = butler_rules()
+        self.assertIn(CONVERGE_RULE + CONVERGE_PROJECT, rules)  # Right after the rule it qualifies, on the same line.
+        for words in ("几条线", "全局统筹、多线收口", "收进专项", "不要挑一个普通话题当主线", "project_send 交给它",
+                      "放进 topics", "topic_start 带 project 开专项", "topic_send 带 project 把它转成专项",
+                      "只有一条线的，照上面交给那个话题"):
+            self.assertIn(words, CONVERGE_PROJECT)
+        self.env(**{BUTLER_RULES_ENV: "1", "COVEY_PROJECTS": "0"})  # No projects to bring it into: as it was.
+        self.assertNotIn(CONVERGE_PROJECT, butler_rules())
+        self.assertIn(CONVERGE_RULE, butler_rules())
+        self.env(**{BUTLER_RULES_ENV: "0", "COVEY_PROJECTS": "1"})  # The butler's rules off: no converge rule at all.
+        self.assertNotIn(CONVERGE_PROJECT, butler_rules())
 
     def test_the_opening_and_the_last_rule_no_longer_disagree_about_pointing_at_a_card(self):
         self.assertNotIn("不要让主人去别处看", butler_rules())
