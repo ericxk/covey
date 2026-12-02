@@ -16,6 +16,7 @@ import json
 import time
 from pathlib import Path
 
+from covey.core import file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import Unreadable, keyed_json_path, read_object, update_json, write_json
 
@@ -68,7 +69,7 @@ def folder(state_dir) -> Path:
 def records(state_dir) -> list[tuple[str, dict]]:
     """Every record as (its request token, the record), in the folder's order; [] without the folder."""
     where = folder(state_dir)
-    return [(path.stem, read_object(path)) for path in where.glob("*.json")] if where.is_dir() else []
+    return [(path.stem, read_object(path)) for path in file_cache.paths(where)]  # Kept listing on the page's threads.
 
 
 def by_token(state_dir, token) -> dict:

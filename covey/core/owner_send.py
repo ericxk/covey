@@ -21,7 +21,7 @@ import re
 import time
 from pathlib import Path
 
-from covey.core import rich_md
+from covey.core import file_cache, rich_md
 from covey.core.state import read_object, write_json
 
 FIELD = "send_as_owner"
@@ -200,7 +200,8 @@ def drafts(checkpoint) -> list[dict]:
 def topic_records(state_dir, topic_id: str) -> list[dict]:
     """The records of ``topic_id``'s drafts, newest first."""
     found = []
-    for file in folder(state_dir).glob("*.json") if folder(state_dir).is_dir() else ():
+    # From the folder's listing the web page's threads keep with the 本机实时通道 on (core/file_cache.py); else listed here.
+    for file in file_cache.paths(folder(state_dir)):
         record = read_object(file)
         if record.get("topic_id") == topic_id:
             found.append(record)

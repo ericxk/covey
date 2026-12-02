@@ -68,7 +68,7 @@
 | 已下线功能的旧卡片（点了只回一句已下线，如敏感词脱敏、独立复核、记忆的“升为全局”和专项卡上删记忆、汇总里的“记下”、设置卡上选工作区和运行方式等旧按钮） | `app/card_actions.py` 的 `MOVED_CARDS`（`MEMORY_RETIRED`、`WORKSPACE_KINDS` 两组）、`app/card_routing.py` 的 `moved_card` | [已下线的功能](docs/legacy.md) |
 | 官方拒绝与停止 | `app/policy_guard.py`、`core/model_policy.py`、`backends/claude/policy.py`；cyber/bio 拒绝换旧模型重试一次 `app/policy_retry.py` | [policy-stop.md](docs/policy-stop.md) |
 | 任务进程与 `runs/` 协议 | `app/detached.py`、`app/runner_spawn.py`、`app/runner_ipc.py`、`app/runner.py`、`core/run_dir.py` | [排队与任务进程](docs/architecture.md#排队与任务进程)、[跨版本检查](docs/testing.md#任务进程协议与跨版本检查) |
-| 记录、状态与锁 | `core/jobs.py`、`core/statuses.py`、`core/store.py`、`core/locks.py`；本机实时通道（`COVEY_LIVE_CHANNEL`）`core/live_channel.py`、`core/live_book.py`、`app/live.py` | [状态与并发](docs/architecture.md#状态与并发)、[本机实时通道](docs/runtime-locks.md#本机实时通道) |
+| 记录、状态与锁 | `core/jobs.py`、`core/statuses.py`、`core/store.py`、`core/locks.py`；本机实时通道（`COVEY_LIVE_CHANNEL`）`core/live_channel.py`、`core/live_book.py`、`app/live.py`，网页和看板读的小文件 `core/file_cache.py` | [状态与并发](docs/architecture.md#状态与并发)、[本机实时通道](docs/runtime-locks.md#本机实时通道) |
 | Harness 与后端；同一账号的供应商只列一次 | `core/harness.py`、`core/roster.py`、`core/providers.py`、`backends/<名字>/bridge.py`；`core/same_account.py`、`app/launch_models.py` 的 `fold_same_account` | [Harness 接口](docs/architecture.md#harness-接口)、[harnesses.md](docs/harnesses.md) |
 | Skills（`./scripts/install_skills.sh` 把 `skills/*` 同步给 Codex 和 Claude Code；每个一个目录：`SKILL.md` 加 `agents/openai.yaml`） | `skills/harness-bridge-onboarding/`（带新人装机器人）、`skills/change-walkthrough/`（大改动的一页走读） | [deploy.md](docs/deploy.md) |
 | 扩展（`COVEY_EXTENSIONS` 或 `extensions/enabled` 启用的包，核心不按名字引用；扩展自带 README） | `core/extensions.py`（manifest 并进 `core/roster.py`、`core/providers.py` 的表，`features(app)` 并进 `app/unified.py` 的 `self.features`） | [扩展](docs/architecture.md#扩展) |
@@ -417,6 +417,7 @@
 | `core/env.py` | Environment variable names: `COVEY_<X>` is the name, `LARK_BRIDGE_<X>` the old one that still works |
 | `core/extensions.py` | Optional extension packages: which are enabled, where they are found, the data and features they add |
 | `core/failure.py` | Why a turn did not succeed and what can be done next, in plain words |
+| `core/file_cache.py` | The Bridge's copy of the small files its web page and boards look at on every pass (the page's config … |
 | `core/file_lock.py` | Explicit host-local lock files |
 | `core/first_import.py` | 首次导入, its first part (no model, nothing sent to Feishu) |
 | `core/gateways.py` | 模型网关的配置：一个网关是“OpenAI Responses / Anthropic Messages 兼容”的上游，由数据描述，可以有多个。 |

@@ -24,7 +24,7 @@ import uuid
 from collections import namedtuple
 from pathlib import Path
 
-from covey.core import env as cenv
+from covey.core import env as cenv, file_cache
 from covey.core.process_env import env_flag
 from covey.core.locks import resource_lock
 from covey.core import state as cstate
@@ -161,11 +161,11 @@ def records(state_dir, chat_id=None) -> list:
     """Every record (of ``chat_id`` alone, when given), the oldest first. One that cannot be read is left out."""
     found = []
     try:
-        paths = sorted(folder(state_dir).glob("*.json"))
+        paths = file_cache.paths(folder(state_dir))  # The web page's threads: the listing kept with the 本机实时通道 on.
     except OSError:
         return found
     for path in paths:
-        if path.is_symlink() or not valid_id(path.stem):
+        if file_cache.is_symlink(path) or not valid_id(path.stem):
             continue
         record = read_object(path)
         if record.get("id") == path.stem and (chat_id is None or record.get("chat_id") == chat_id):

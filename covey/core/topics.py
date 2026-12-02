@@ -11,7 +11,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from covey.core import collab, devices, butler, projects, web_sync
+from covey.core import collab, devices, butler, file_cache, projects, web_sync
 from covey.core.history_storage import history_lines
 from covey.core.jobs import topic_job_records
 from covey.core.locks import LOCK, resource_lock
@@ -285,7 +285,7 @@ def topic_number(state_dir: Path, topic_id: str) -> int:
         return number
     path = topic_file(state_dir, topic_id)
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(file_cache.read_bytes(path))  # From memory on the web page's threads with the 本机实时通道 on.
     except (OSError, ValueError):
         return 0
     if not butler.traits(topic_id, data.get("chat_id")).numbered:
@@ -341,16 +341,15 @@ def topic_title(state_dir: Path, topic_id: str) -> str:
     if not topic_id:
         return ""
     path = topic_file(state_dir, topic_id)
-    try:
-        stat = path.stat()
-    except OSError:
+    stamp = file_cache.stamp(path)  # The web page's threads: kept with the 本机实时通道 on (core/file_cache.py).
+    if stamp is None:
         return ""
-    key, stamp = (str(state_dir), topic_id), (stat.st_mtime_ns, stat.st_size)
+    key = (str(state_dir), topic_id)
     kept = _titles.get(key)
     if kept is not None and kept[0] == stamp:
         return kept[1]
     try:
-        origin = json.loads(path.read_text()).get("origin")
+        origin = json.loads(file_cache.read_bytes(path)).get("origin")
     except (OSError, ValueError, AttributeError):
         return ""
     title = origin.get("title") if isinstance(origin, dict) else None

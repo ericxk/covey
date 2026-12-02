@@ -9,7 +9,7 @@ import os
 import re
 from pathlib import Path
 
-from covey.core import ask_kinds
+from covey.core import ask_kinds, file_cache
 from covey.core.statuses import NOT_ENDED
 from covey.core.paths import expand_user
 from covey.core.state import read_object, utc_now_iso, write_private_text
@@ -47,7 +47,7 @@ def read_checkpoint(path: Path) -> dict:
             with gzip.open(path, "rt", encoding="utf-8") as stream:
                 text = stream.read()
         else:
-            text = path.read_text()
+            text = file_cache.read_text(path)  # From memory on the web page's threads with the 本机实时通道 on.
         data = json.loads(text)
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):

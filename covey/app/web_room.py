@@ -14,7 +14,7 @@ import threading
 from pathlib import Path
 
 from covey.app.relay_send import RELAYS
-from covey.core import board_read, butler_opened, projects
+from covey.core import board_read, butler_opened, file_cache, projects
 from covey.core.jobs import job_key
 from covey.core.state import read_object
 
@@ -23,30 +23,15 @@ HANDED_KEPT = 8  # The topics one butler turn is said to have handed on to, at m
 
 
 def folder_stamp(path) -> tuple:
-    try:
-        stat = Path(path).stat()
-    except OSError:
-        return ()
-    return (stat.st_mtime_ns, stat.st_size)
+    """(inode, mtime_ns, size) of the folder, () without it: kept on the page's threads with the 本机实时通道 on (core/file_cache.py)."""
+    return file_cache.stamp(path) or ()
 
 
 def file_stamps(folder) -> dict:
-    """{name: (mtime_ns, size, inode)} of the folder's ``*.json`` files as ``glob`` names them (no dotted ones), in the folder's order;
-    {} without it. One listing and a stat a file, no file opened (on the network disk an open costs what a whole read does)."""
-    out = {}
-    try:
-        with os.scandir(folder) as entries:
-            for entry in entries:
-                if not entry.name.endswith(".json") or entry.name.startswith("."):
-                    continue
-                try:
-                    stat = entry.stat()
-                except OSError:
-                    continue
-                out[entry.name] = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
-    except OSError:
-        return {}
-    return out
+    """{name: (inode, mtime_ns, size)} of the folder's ``*.json`` files (no dotted ones), by name; {} without it. One listing and a
+    stat a file, no file opened (on the network disk an open costs what a whole read does); kept on the page's threads with the
+    本机实时通道 on (core/file_cache.py)."""
+    return file_cache.stamps(folder)
 
 
 class Files:

@@ -52,7 +52,7 @@ from covey.cards.overview import DISMISS, DISMISS_MAX, UNDO, clock, lists, overv
 from covey.core.card_sequence import CardHandle, file_card, reserve
 from covey.core.jobs import job_path, read_job_record
 from covey.core.locks import resource_lock
-from covey.core import board_read, look, memory_words, projects, turn_words, web_sync
+from covey.core import board_read, file_cache, look, memory_words, projects, turn_words, web_sync
 from covey.core import progress as turn_progress
 from covey.core.loops import every
 from covey.core.state import read_object, write_json
@@ -165,7 +165,7 @@ class Overview:
         if not chat:
             return  # No private chat with the owner yet: nowhere to pin it.
         self.settle(ctx, chat)
-        view = self.view(ctx, chat, now)
+        view = file_cache.scoped(self.view)(ctx, chat, now)  # What it reads of the disk from memory, with the 本机实时通道 on.
         path = record_path(ctx.state_dir, chat, RECORD)
         record = read_object(path)
         if (record.get("chat_id") != chat or not record.get("card_id") or not record.get("message_id")

@@ -218,7 +218,7 @@
 | [群里被 @ 时带上前面的聊天](reference.md#群聊) | 默认开；`COVEY_GROUP_CONTEXT=0` 关 | 不多线程；新话题的第一条群消息交给模型前读一次飞书（限时 10 秒，失败只记日志），读到的拼进交给模型的话，不进历史和记忆 |
 | [内存看门狗](operations.md#内存看门狗) | `bin/covey_memguard.py enable` | 独立进程；`memguard` 后台线程转发告警 |
 | [本机运行锁](runtime-locks.md) | `COVEY_LOCK_ROOT` | 同机多个服务共用的锁 |
-| [本机实时通道](runtime-locks.md#本机实时通道) | `COVEY_LIVE_CHANNEL=1`（要先设 `COVEY_LOCK_ROOT`） | Bridge 多 `live-channel` 线程和每个记录目录一个 `store-follow-*` 线程，锁根里多一个 socket 文件；任务进程每轮多一个 `live-checkpoint` 线程 |
+| [本机实时通道](runtime-locks.md#本机实时通道) | `COVEY_LIVE_CHANNEL=1`（要先设 `COVEY_LOCK_ROOT`） | Bridge 多 `live-channel`、`file-cache` 线程和每个记录目录一个 `store-follow-*` 线程，锁根里多一个 socket 文件；网页同步和手上的事读的小文件从内存给；任务进程每轮多一个 `live-checkpoint` 线程 |
 | [到点回来看](usage.md#到点回来看)（默认开） | `COVEY_REVISIT=0` 关 | `revisits` 后台线程；普通话题每轮多一行规则；`revisits/` 记录；看板多“到点回来看”一组 |
 | [周期任务](usage.md#周期任务)（默认开） | `COVEY_SCHEDULES=0` 关 | `schedules` 后台线程（没有周期任务时每 30 秒读一次空目录）；管家多 `schedules_list`、`schedule_set` 两个工具；`schedules/` 记录；网页多「周期任务」一页 |
 | [多参与者协作](architecture.md#多参与者协作开发中默认关)（开发中） | `COVEY_COLLAB=1` | `collab` 后台线程（派发、到期、重启对账）；主人在普通话题里的那一轮多一行规则（`collab_ask`）；`collab/` 记录，咨询通道话题目录 `topics/collab-*`；咨询轮只在声明了 `collab` 的 Harness（Claude Code、Codex）上跑 |

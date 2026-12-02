@@ -52,7 +52,7 @@ from covey.app import card_lanes, schedules, self_upgrade, web_files, web_images
 from covey.app.web_collect import Collector, Shared
 from covey.app.web_ops import TOKEN, Ops
 from covey.app.web_push_client import Client, WebError
-from covey.core import avatars, board_read, projects, store, web_sync
+from covey.core import avatars, board_read, file_cache, projects, store, web_sync
 from covey.core.loops import Stuck, Worker
 from covey.core.state import epoch_seconds, read_object, write_json
 
@@ -302,12 +302,12 @@ class WebSync:
                                                            stuck=self_upgrade.STATUS_SECONDS + 60)),) \
             if upgrader is not None and upgrader.on() else ()
         return upgrading + (("web-push", lambda ctx: self.run_push()),
-                ("web-pass", lambda ctx: self.loop("pass", self.pass_once, lambda: PASS_PAUSE, self.start_over_pass,
+                ("web-pass", lambda ctx: self.loop("pass", file_cache.scoped(self.pass_once), lambda: PASS_PAUSE, self.start_over_pass,
                                                    lambda: self.passer.moved, where=lambda: self.passer.doing)),
                 ("web-inbox", lambda ctx: self.loop("inbox", self.inbox_once, self.inbox_pause, again=True)),
-                ("web-touch", lambda ctx: self.loop("touch", self.touch_once, lambda: 0, self.start_over_touch, lambda: self.toucher.moved,
+                ("web-touch", lambda ctx: self.loop("touch", file_cache.scoped(self.touch_once), lambda: 0, self.start_over_touch, lambda: self.toucher.moved,
                                                     stuck=HOT_STUCK_SECONDS, where=lambda: self.toucher.doing)),
-                ("web-reread", lambda ctx: self.loop("reread", self.reread_once, lambda: REREAD_PAUSE, self.start_over_reread,
+                ("web-reread", lambda ctx: self.loop("reread", file_cache.scoped(self.reread_once), lambda: REREAD_PAUSE, self.start_over_reread,
                                                      lambda: self.rereader.moved, stuck=HOT_STUCK_SECONDS, where=lambda: self.rereader.doing)))
 
     def warm_home(self) -> None:
@@ -332,7 +332,7 @@ class WebSync:
         """The quick looks' thread: every push_seconds, and at once (HOT_GAP apart at most) when this process wrote a job or a question."""
         store.listen(self.heard)
         try:
-            self.loop("push", self.push_hot, lambda: self.client.known("push_seconds", web_sync.PUSH_SECONDS), self.start_over_hot,
+            self.loop("push", file_cache.scoped(self.push_hot), lambda: self.client.known("push_seconds", web_sync.PUSH_SECONDS), self.start_over_hot,
                       lambda: self.collector.moved, stuck=HOT_STUCK_SECONDS, wake=self.wake, where=lambda: self.collector.doing)
         finally:
             store.unlisten(self.heard)

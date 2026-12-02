@@ -36,7 +36,7 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from covey.core import knowledge, memory_rev, principles, project_memory, projects, turn_source
+from covey.core import file_cache, knowledge, memory_rev, principles, project_memory, projects, turn_source
 from covey.core.locks import shared_file_lock
 from covey.core.state import epoch_seconds, read_json, read_object, write_json, write_private_text
 from covey.core.state import read_for_write as state_read_for_write
@@ -352,7 +352,7 @@ def _append_line(path: Path, row: dict) -> None:
 def _lines(path: Path) -> list:
     """The JSON objects of the lines of ``path``; [] when there is none. A line that is not one is skipped."""
     try:
-        text = path.read_text(encoding="utf-8")
+        text = file_cache.read_text(path)  # The web page's threads: from memory with the 本机实时通道 on (core/file_cache.py).
     except (OSError, UnicodeDecodeError):
         return []
     found = []

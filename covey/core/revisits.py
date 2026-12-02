@@ -14,6 +14,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from covey.core import file_cache
 from covey.core.process_env import env_flag
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_json
@@ -79,7 +80,7 @@ def records(state_dir) -> list:
     """Every topic's record, the soonest due first."""
     folder = Path(state_dir) / FOLDER
     try:
-        names = sorted(p.stem for p in folder.glob("*.json"))
+        names = [Path(name).stem for name in file_cache.names(folder)]  # Kept listing on the page's threads (core/file_cache.py).
     except OSError:
         return []
     found = [record for record in (read(state_dir, name) for name in names) if record]

@@ -21,7 +21,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from covey.core import live_channel, storage_watch
+from covey.core import file_cache, live_channel, storage_watch
 from covey.core.locks import resource_lock
 from covey.core.state import write_private_text
 from covey.core.logs import append_private_text
@@ -92,7 +92,7 @@ def _replay(path: Path, sized=False):
                 with gzip.open(path, "rt", encoding="utf-8") as handle:
                     text, size = handle.read(), None
             else:
-                data = path.read_bytes()
+                data = file_cache.read_bytes(path)  # From memory on the web page's threads with the 本机实时通道 on.
                 text, size = data.decode("utf-8"), len(data)
     except (OSError, EOFError):
         return ({}, None) if sized else {}
@@ -198,8 +198,7 @@ def save_trace(state_dir: Path, key: str, snapshot: dict) -> None:
 def _saved(path: Path) -> dict:
     """What the task's file holds, plain or gzipped; {} without one."""
     for candidate in (path, _gzipped(path)):
-        with storage_watch.watched("查文件 " + storage_watch.named(candidate)):
-            there = candidate.exists()
+        there = file_cache.stamp(candidate) is not None  # A stat, watched; kept on the page's threads (core/file_cache.py).
         if there:
             flat = _replay(candidate)
             if flat:

@@ -50,7 +50,7 @@ import re
 from pathlib import Path
 
 from covey.core.jobs import jobs_dir, select_job_records, topic_job_records
-from covey.core import avatars, look, projects, turn_words
+from covey.core import avatars, file_cache, look, projects, turn_words
 from covey.core import progress as turn_progress
 from covey.core.butler import is_butler_topic, traits
 from covey.core.collab import is_channel
@@ -661,8 +661,10 @@ def waiting_proposals(state) -> dict:
     if not project_proposals.enabled():
         return {}
     try:
-        stamp = project_proposals.proposals_dir(state).stat().st_mtime_ns
+        stamp = file_cache.stamp(project_proposals.proposals_dir(state))  # Kept on the page's threads (core/file_cache.py).
     except OSError:
+        return {}
+    if stamp is None:
         return {}
     key, now = str(Path(state).absolute()), time.monotonic()
     kept = _proposals_read.get(key)

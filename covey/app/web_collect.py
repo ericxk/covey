@@ -15,7 +15,7 @@ from pathlib import Path
 
 from covey.app import live, owner_ledger, owner_send, pins, project_lead, project_loop, revisits as revisit_rules, topic_links, web_images, web_pairing, web_room, web_said, web_session, web_switch, web_turns
 from covey.app.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import board_read, collab, collab_records, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, storage_watch, store, topic_first, turn_source, web_sync
+from covey.core import board_read, collab, collab_records, file_cache, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, web_sync
 from covey.core import owner_send as owner_send_records
 from covey.core import memory as core_memory
 from covey.core import progress as turn_progress
@@ -235,14 +235,14 @@ class Shared:
             listing, full = self.project_listing, clock - self.projects_full >= PROJECTS_SECONDS
         if full or listing is None or listing[0] != stamp:
             try:
-                paths = sorted(folder.glob("*.json")) if stamp is not None else []
+                paths = file_cache.paths(folder) if stamp is not None else []
             except OSError:
                 paths = []
             listing = (stamp, clock, paths)
         kept, found = {}, []
         for path in listing[2]:
             try:
-                if path.is_symlink() or not projects.valid_id(path.stem):
+                if file_cache.is_symlink(path) or not projects.valid_id(path.stem):
                     continue
             except OSError:
                 continue
@@ -645,7 +645,7 @@ class Collector:
         if kept is not None and kept[0] == stamp and kept[3] and self.now - kept[1] < FOLDER_SECONDS:
             return kept[2]
         try:
-            files = sorted(Path(path).glob("*.json")) if stamp is not None else []
+            files = file_cache.paths(path) if stamp is not None else []
         except OSError:
             files = []
         made = make(files)
@@ -749,16 +749,15 @@ class Collector:
                 and clock - self.collab_dir[1] < COLLAB_SECONDS):
             return  # Not one written since the last listing (each write renames a file in): as read then, not a stat a file.
         try:
-            paths = sorted(folder.glob("*.json"))
+            paths = file_cache.paths(folder)
         except OSError:
             paths = []
         seen, mine, changed = {}, {}, []
         for path in paths:
-            try:
-                stat = path.stat()
-            except OSError:
+            stamp = file_cache.stamp(path)
+            if stamp is None:
                 continue
-            stamp, kept = (stat.st_ino, stat.st_mtime_ns, stat.st_size), self.collab_cache.get(path.stem)
+            kept = self.collab_cache.get(path.stem)
             if kept is not None and kept[0] == stamp:
                 record = kept[1]
             else:
@@ -1034,7 +1033,7 @@ class Collector:
         """app/project_lead.py inbox_items of project ``pid`` (every receipt, oldest first), a receipt read again only when its file
         changed (every writer renames a whole new one in)."""
         try:
-            paths = sorted(project_lead.inbox_dir(state, pid).glob("*.json"))
+            paths = file_cache.paths(project_lead.inbox_dir(state, pid))
         except OSError:
             return []
         out = []
@@ -1128,16 +1127,14 @@ class Collector:
     def rows(self, state, topic) -> list:
         """The user and assistant lines of the topic's history, from a cache that is read again when the file changed."""
         path = state / "topics" / topic / "history.jsonl"
-        try:
-            stat = path.stat()
-        except OSError:
+        stamp = file_cache.stamp(path)
+        if stamp is None:
             return []
-        stamp = (stat.st_mtime_ns, stat.st_size)
         kept = self.shared.recall(self.history, topic)
         if kept and kept[0] == stamp:
             return kept[1]
         rows = []
-        for line in history_lines(path):
+        for line in _history_lines(path):
             try:
                 row = json.loads(line)
             except ValueError:
@@ -1394,7 +1391,7 @@ class Collector:
         """[(time, "T34 做完了")] of the project's inbox: only the receipts of a member's end, which the owner reads as they are."""
         folder = project_lead.inbox_dir(state, project["id"])
         try:
-            names = sorted(path.name for path in folder.glob("*.json"))[-RECEIPTS_KEPT:]
+            names = file_cache.names(folder)[-RECEIPTS_KEPT:]
         except OSError:
             return []
         seen = self.receipts.setdefault(project["id"], {})
@@ -1680,12 +1677,19 @@ class Collector:
 def file_stamp(path):
     """(inode, mtime, size) of the file or folder at ``path``, None when there is none: every writer of a record replaces it whole (the
     inode moves), history.jsonl grows."""
-    try:
-        with storage_watch.watched("查文件 " + storage_watch.named(path)):  # A stat of a topic.json that hangs is logged.
-            stat = Path(path).stat()
-    except OSError:
-        return None
-    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+    # A stat of a topic.json that hangs is logged; with the 本机实时通道 on, the page's threads have it from memory (core/file_cache.py).
+    return file_cache.stamp(path)
+
+
+def _history_lines(path):
+    """The lines of a topic's history (core/history_storage.py history_lines): inside the page's threads with the 本机实时通道 on,
+    a history with no archived parts from memory (core/file_cache.py), not opened on each change."""
+    if file_cache.active() is not None and file_cache.stamp(path.parent / (path.name + ".archive")) is None:
+        try:
+            return file_cache.read_bytes(path).decode("utf-8", "replace").splitlines()
+        except OSError:
+            return []
+    return history_lines(path)
 
 
 def settled(stamp, now=None) -> bool:
@@ -1738,12 +1742,8 @@ def project_stamp(state, pid) -> tuple:
     out = []
     for path in (project_memory.memory_path(state, pid), project_memory.meta_path(state, pid), project_library.index_path(state, pid),
                  *((project_lead.inbox_dir(state, pid),) if turn_source.enabled() else ())):
-        try:
-            stat = path.stat()
-        except OSError:
-            out.append(())
-            continue
-        out.append((stat.st_ino, stat.st_mtime_ns, stat.st_size))
+        stamp = file_cache.stamp(path)
+        out.append(() if stamp is None else stamp)
     return tuple(out)
 
 
