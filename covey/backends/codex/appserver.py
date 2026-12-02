@@ -8,7 +8,6 @@ automatically: the caller's checkpoint-aware retry owns that decision.
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import logging
 import os
@@ -21,18 +20,19 @@ from covey.backends.codex.rpc import AppServer, RpcError, failed
 from covey.backends.codex.turn import close_turn, logged_words, paused_question_end, read_turn, said_words
 from covey.backends.codex.usage import CodexTurnUsage
 from covey.backends.codex import consult
-from covey.core import device_tools, repomap, topic_repos
+from covey.core import device_tools, repomap, topic_repos, turn_outcome
 from covey.core.attachments import referenced_files
 from covey.core.butler_tool_specs import LEAD_ASK_TOOL
 from covey.core import env as cenv
 from covey.core.failure import said_of
 from covey.core.file_lock import LOCK_ROOT_ENV, runtime_locks_enabled
-from covey.core.harness import CONSULT, EXTERNAL, LEAD, PROXY, READ, TOOL_LIMIT, JobCancelled, RunResult
+from covey.core.harness import CONSULT, EXTERNAL, LEAD, PROXY, READ, JobCancelled, RunResult
 from covey.core.paths import entry_script
 from covey.core.process import device_of
 from covey.core.protocol import deliver_event
 from covey.core.reply_state import ReplyState
 from covey.core.result import is_identifier
+from covey.core.tool_limits_map import DEVICE_TOOLS, bridge_tools, by_limit, limit, reading
 from covey.core.usage import ActiveGenerationClock
 
 
@@ -71,7 +71,7 @@ def thread_instructions(ctx) -> str:
     through every resume, fork and compaction (codex-cli 0.172.0, measured 11-28), so they are the topic's, not its first
     turn's: ASK_LEAD for a lead's (LEAD), CODEX_INSTRUCTIONS for any other. A turn whose limit says otherwise is told
     so in its own input (``turn_instructions``)."""
-    return ASK_LEAD + SUBAGENTS if ctx.options.get(TOOL_LIMIT) == LEAD else CODEX_INSTRUCTIONS
+    return ASK_LEAD + SUBAGENTS if limit(ctx) == LEAD else CODEX_INSTRUCTIONS
 
 
 TURN_HEAD = "[这一轮的说明：和开头的开发者说明不一样时，以这里为准]"
@@ -87,14 +87,7 @@ def turn_instructions(ctx) -> str:
 def codex_instructions(ctx) -> str:
     """CODEX_INSTRUCTIONS as the turn's TOOL_LIMIT has them: SUBAGENTS alone for CONSULT, ASK_LEAD for LEAD, ASK_MEMBER for
     READ; every other turn the whole of it."""
-    limit = ctx.options.get(TOOL_LIMIT)
-    if limit == CONSULT:
-        return SUBAGENTS
-    if limit == LEAD:
-        return ASK_LEAD + SUBAGENTS
-    if limit == READ:
-        return ASK_MEMBER + SUBAGENTS
-    return CODEX_INSTRUCTIONS
+    return by_limit(ctx, {CONSULT: SUBAGENTS, LEAD: ASK_LEAD + SUBAGENTS, READ: ASK_MEMBER + SUBAGENTS}, CODEX_INSTRUCTIONS)
 
 
 # A Bridge tool's call may take as long as core/butler_requests.py waits for its answer (120 seconds): Codex gives
@@ -102,8 +95,7 @@ def codex_instructions(ctx) -> str:
 BRIDGE_TOOL_SECONDS = 150.0
 
 
-# The turns held to reading (core/harness.py TOOL_LIMIT): the read-only sandbox for the thread and the turn.
-READ_ONLY = (READ, CONSULT, LEAD)
+# The turns held to reading (core/tool_limits_map.py READING) get the read-only sandbox for the thread and the turn.
 QUESTION_FLAG = "features.default_mode_request_user_input=true"  # request_user_input (it pauses the turn), on for every turn but CONSULT.
 # A 代答 turn's (PROXY) switches: its question as before, and Codex's memories (made from other sessions and injected into each
 # new one) neither read into it nor made by its server (keep_out_of_memories keeps its thread out of the others').
@@ -116,9 +108,9 @@ def bridge_servers(ctx):
     for a CONSULT one whatever its options say (a 协作 ask never gets the Bridge's tools). In the read-only sandbox (a
     project lead's turn, LEAD) their tools are approved: there Codex asks before an MCP tool runs, and with the approval
     policy ``never`` it refuses every one ("MCP tool call requires approval", codex-cli 0.171.0); its commands stay held."""
-    if ctx.options.get(TOOL_LIMIT) == CONSULT:
+    if not bridge_tools(ctx):
         return {}
-    approve = ctx.options.get(TOOL_LIMIT) in READ_ONLY
+    approve = reading(ctx)
     config = {}
     for name, server in ((ctx.options.get("mcp_config") or {}).get("mcpServers") or {}).items():
         prefix = f"mcp_servers.{name}."
@@ -127,11 +119,10 @@ def bridge_servers(ctx):
                        prefix + "tool_timeout_sec": BRIDGE_TOOL_SECONDS,
                        **({prefix + "default_tools_approval_mode": "approve"} if approve else {})})
     return config
-# The turns whose read-only sandbox keeps their shell off the devices (VERIFY-F2A U2): the device channel's reading tools
-# are the workspace server's for them (core/device_tools.py). Not a CONSULT one: a 协作 ask gets none of the Bridge's.
-DEVICE_TOOLS = (LEAD, READ)
 
 
+# The turns whose read-only sandbox keeps their shell off the devices (VERIFY-F2A U2, core/tool_limits_map.py DEVICE_TOOLS):
+# the device channel's reading tools are the workspace server's for them (core/device_tools.py).
 def device_args(ctx) -> tuple[list, dict]:
     """The workspace server's ``--state``/``--run-dir`` and environment for the device tools of a turn in the read-only
     sandbox (``DEVICE_TOOLS``) that may use the devices (core/device_tools.py ``mount``); ``([], {})`` for any other."""
@@ -142,7 +133,7 @@ def sandbox_mode(ctx) -> str:
     """The turn's sandbox: read-only for a turn held to READ, CONSULT or LEAD (core/harness.py TOOL_LIMIT), else the
     Harness's --sandbox (danger-full-access unless it says otherwise). A 代答 turn keeps it: in a sandbox lark-cli could
     not read the chats (no network, its login not refreshed)."""
-    if ctx.options.get(TOOL_LIMIT) in READ_ONLY:
+    if reading(ctx):
         return "read-only"
     return str(ctx.options.get("sandbox") or "danger-full-access")
 
@@ -302,9 +293,8 @@ def server_flags(ctx) -> list:
     turn's own requests. A turn of a topic that keeps off
     this machine's files (``options[EXTERNAL]``) reads no project doc (``NO_PROJECT_DOC``): not the home's AGENTS.md, nor
     one above it; the user's own in CODEX_HOME is still read."""
-    limit = ctx.options.get(TOOL_LIMIT)
-    flags = (consult.FLAGS if limit == CONSULT else consult.READING_FLAGS if limit in (READ, LEAD)
-             else PROXY_FLAGS if limit == PROXY or ctx.options.get("model_provider") else (QUESTION_FLAG,))
+    flags = by_limit(ctx, {CONSULT: consult.FLAGS, READ: consult.READING_FLAGS, LEAD: consult.READING_FLAGS, PROXY: PROXY_FLAGS},
+                     PROXY_FLAGS if ctx.options.get("model_provider") else (QUESTION_FLAG,))
     if ctx.options.get(EXTERNAL):
         flags = (*flags, NO_PROJECT_DOC)
     return [part for flag in flags for part in ("-c", flag)]
@@ -315,7 +305,7 @@ def keep_out_of_memories(rpc, ctx) -> None:
     0.171.0): any other app server or CLI of this CODEX_HOME that makes memories reads only the threads marked ``enabled``,
     and a contact's chat must not become what every other session is told (docs/proxy.md). Set on each of its turns, since
     the threads before this were made enabled; not waited for: the turn goes on whatever the server answers."""
-    if ctx.options.get(TOOL_LIMIT) != PROXY or not rpc.thread_id:
+    if limit(ctx) != PROXY or not rpc.thread_id:
         return
     try:
         rpc.post("thread/memoryMode/set", {"threadId": rpc.thread_id, "mode": "disabled"})
@@ -345,7 +335,7 @@ def start_turn(rpc, request, ctx, prompt, session_id):
             **({"effort": ctx.effort} if ctx.effort else {}),
             # A read-only turn says so for the turn too, whatever the thread resumed with; any other turn sends nothing
             # here, as before (its thread/resume's sandbox holds).
-            **({"sandboxPolicy": {"type": "readOnly"}} if ctx.options.get(TOOL_LIMIT) in READ_ONLY else {}),
+            **({"sandboxPolicy": {"type": "readOnly"}} if reading(ctx) else {}),
             **({"environments": environments(ctx)} if environments(ctx) is not None else {}),
         },
         timeout=60,
@@ -398,7 +388,7 @@ def run_appserver(request, env):
         # Bound before anything can fail, so that finally closes the server.
         rpc = AppServer([*ctx.backend_cmd, "app-server", "--stdio", "-c", "agents.max_threads=4", *server_flags(ctx)],
                         ctx.workdir, env, **({"ctx": ctx} if device_of(ctx) else {}))
-        rpc.no_questions = ctx.options.get(TOOL_LIMIT) == CONSULT  # A 协作 ask asks nobody (backends/codex/turn.py).
+        rpc.no_questions = limit(ctx) == CONSULT  # A 协作 ask asks nobody (backends/codex/turn.py).
         open_thread(rpc, request, state, observe)
         # Its own thread is never one of its subtasks (CodexEventAdapter.agents).
         adapter = CodexEventAdapter(lambda kind, data: event(kind, data, rpc), rpc.thread_id)
@@ -413,19 +403,17 @@ def run_appserver(request, env):
             event("turn_finished", {}, rpc)
         if status == "failed" and getattr(rpc, "turn_error", None) is not None:
             # Only the run's log hears Codex's own words (app/turns/runs.py); the card shows them too, secrets hidden (said_words).
-            event("backend_failure", {"status": status, "code": code, "stage": "turn",
-                                      "stderr": logged_words(rpc.turn_error)}, rpc)
-    except JobCancelled as exc:
-        status, code, legacy_exception = "cancelled", "cancelled", exc
-    except subprocess.TimeoutExpired:
-        status, code = "timed_out", "timeout"
-        legacy_exception = subprocess.TimeoutExpired("codex app-server", ctx.timeout)
+            event("backend_failure", turn_outcome.failure_data(status, code, stderr=logged_words(rpc.turn_error)), rpc)
+    except (JobCancelled, subprocess.TimeoutExpired) as exc:
+        # Raised after the server is closed when the turn has no verified reply (the old protocol).
+        status, code = turn_outcome.stopped_by(exc)
+        legacy_exception = turn_outcome.old_protocol(exc, "codex app-server", ctx.timeout)
     except RpcError as exc:
         status, code = "failed", "storage_failed" if state.storage_failed else exc.code
         if code == "identity_mismatch":
             identity = False
     except Exception:
-        status, code = "failed", "storage_failed" if state.storage_failed else "protocol_error"
+        status, code = "failed", turn_outcome.broken(state)
     finally:
         if rpc is not None:
             if adapter is not None:  # None before the thread opened: no subtasks to report.
@@ -452,4 +440,4 @@ def run_appserver(request, env):
         lines = list(getattr(rpc, "error_lines", None) or ())
         code_of = rpc.process.poll() if getattr(rpc, "process", None) is not None else None
         said = said_of(lines[-1]) if lines else (f"codex app-server {code}，退出码 {code_of}" if type(code_of) is int else "")
-    return dataclasses.replace(result, backend_said=said) if said and result.is_error else result
+    return turn_outcome.with_said(result, said)

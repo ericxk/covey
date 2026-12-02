@@ -3,17 +3,15 @@ requests answered, supplements steered in; a failed exchange is an RpcError and 
 
 from __future__ import annotations
 
-import collections
-import json
 import queue
 import re
-import subprocess
 import threading
 import time
 
-from covey.core.process import device_of, spawn_process, stop_group
+from covey.core.process import GRACE
 from covey.core.reply_state import ReplyError, failure_text
 from covey.core.result import is_identifier
+from covey.core.stdio_process import JsonRpcProcess, keep_lines
 from covey.core.steer import SteerNotReady, SteerRefused
 from covey.core.ttft import codex_marker
 
@@ -34,28 +32,25 @@ ERROR_KEPT = 5
 ERROR_CHARS = 400
 
 
-class AppServer:
-    device = False  # True for an app server on a device (ctx.device), see __init__.
+def error_line(line):
+    """What is kept of a line of the app server's stderr: an error line (ERROR_LINE), stripped and cut; None for any
+    other."""
+    return line.strip()[:ERROR_CHARS] if ERROR_LINE.search(line) else None
+
+
+class AppServer(JsonRpcProcess):
+    """The app server's process (core/stdio_process.py JsonRpcProcess, rows without the ``jsonrpc`` member): its
+    notifications and requests queued in ``events`` for the turn's reader, the answers to our requests handed to the
+    request waiting on each (``pending``); ``lock`` guards both and the writes."""
+    VERSION = None
+    STDERR_KEPT = ERROR_KEPT
 
     def __init__(self, argv, cwd, env, ctx=None):
         # On a device the process is a DeviceProcess (core/device_link.py): no pid, no group of ours.
-        self.device = bool(device_of(ctx))
-        self.process = spawn_process(
-            argv,
-            ctx=ctx,
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-        )
-        self.error_lines = collections.deque(maxlen=ERROR_KEPT)
+        self.open(argv, cwd=cwd, env=env, ctx=ctx)
+        self.error_lines = self.stderr_tail
         self.events = queue.Queue()
         self.pending = {}
-        self.lock = threading.RLock()
-        self.counter = 0
         self.input_lock = threading.RLock()
         self.accepting_input = True
         self.reply_state = None
@@ -72,62 +67,50 @@ class AppServer:
         self._paused_question = None
         if self.device:  # While the link is down, the longer patience counts if a question waits for the user.
             self.process.set_hold(lambda: bool(self.user_requests) or bool(self.pause_for_question))
-        self.readers = [threading.Thread(target=self._read, daemon=True),
-                        threading.Thread(target=self._stderr, daemon=True)]
-        for reader in self.readers:
-            reader.start()
+        self.start()
 
     def _stderr(self):
         # Human stderr may contain prompts, tool output or reasoning: only its error lines are kept (ERROR_LINE), the
         # last few, for a failure no turn error explains (appserver.py, the card's 技术详情, T872).
-        for line in self.process.stderr:
-            if ERROR_LINE.search(line):
-                self.error_lines.append(line.strip()[:ERROR_CHARS])
+        keep_lines(self.process.stderr, self.error_lines, error_line)
 
-    def _read(self):
-        try:
-            for line in self.process.stdout:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if "method" in row:
-                    row = codex_marker(row) or row
-                    method = row["method"]
-                    if (method.endswith(("Delta", "/delta")) and method != "item/agentMessage/delta") or "reasoning" in method.lower():
-                        continue
-                    row["_received_at"] = time.time()
-                    self.events.put(row)
-                elif "id" in row:
-                    with self.lock:
-                        waiter = self.pending.get(row["id"])
-                    if waiter:
-                        waiter.put(row)
-        finally:
-            self.closed = True
+    def received(self, row):
+        if "method" in row:
+            row = codex_marker(row) or row
+            method = row["method"]
+            if (method.endswith(("Delta", "/delta")) and method != "item/agentMessage/delta") or "reasoning" in method.lower():
+                return
+            row["_received_at"] = time.time()
+            self.events.put(row)
+        elif "id" in row:
             with self.lock:
-                for waiter in self.pending.values():
-                    waiter.put({"error": {"message": "App Server connection closed"}})
-            self.events.put({"method": "bridge/closed"})
+                waiter = self.pending.get(row["id"])
+            if waiter:
+                waiter.put(row)
+
+    def ended(self):
+        self.closed = True
+        with self.lock:
+            for waiter in self.pending.values():
+                waiter.put({"error": {"message": "App Server connection closed"}})
+        self.events.put({"method": "bridge/closed"})
+
+    def write_failed(self):
+        return RpcError("App Server write failed")
 
     def send(self, row):
         with self.lock:
             if self.closed:
                 raise RpcError("App Server connection closed")
-            try:
-                self.process.stdin.write(json.dumps(row, ensure_ascii=False) + "\n")
-                self.process.stdin.flush()
-            except (OSError, ValueError) as exc:
-                raise RpcError("App Server write failed") from exc
+            super().send(row)
 
     def request(self, method, params, timeout=30):
         with self.lock:
-            self.counter += 1
-            rid = self.counter
+            rid = self.next_id()
             waiter = queue.Queue()
             self.pending[rid] = waiter
         try:
-            self.send({"id": rid, "method": method, "params": params})
+            self.send(self.row(id=rid, method=method, params=params))
             try:
                 row = waiter.get(timeout=timeout)
             except queue.Empty as exc:
@@ -142,13 +125,10 @@ class AppServer:
     def post(self, method, params):
         """A request whose answer nobody waits for (``_read`` drops an answer no one is pending on): for what the turn
         goes on without, whatever the server says."""
-        with self.lock:
-            self.counter += 1
-            rid = self.counter
-        self.send({"id": rid, "method": method, "params": params})
+        self.send(self.row(id=self.next_id(), method=method, params=params))
 
     def reject_question(self, request_id, reason):
-        self.send({"id": request_id, "error": {"code": -32602, "message": reason}})
+        self.reply(request_id, error=(-32602, reason))
 
     def wait_for_answer(self, question):
         with self.input_lock:
@@ -176,7 +156,7 @@ class AppServer:
             if self.reply_state:
                 self.reply_state.invalidate()
             try:
-                self.send({"id": rid, "result": {"answers": answers}})
+                self.reply(rid, {"answers": answers})
                 self.input_ids.append("answer:" + str(rid))
             except Exception:
                 self.control_error = True
@@ -203,19 +183,14 @@ class AppServer:
                 self.control_error = True
                 raise
 
-    CLOSE_GRACE = 5
+    CLOSE_GRACE = GRACE
 
     def close(self):
         with self.input_lock:
             self.accepting_input = False
             self.turn_id = ""
-        if self.process.poll() is None:
-            try:
-                self.process.stdin.close()
-                self.process.wait(timeout=self.CLOSE_GRACE)
-            except (OSError, subprocess.TimeoutExpired):
-                # Commands and MCP servers the app server started share its process group.
-                stop_group(self.process, self.CLOSE_GRACE)
+        # Commands and MCP servers the app server started share its process group: stopped with it if it does not leave.
+        self.end(self.CLOSE_GRACE, self.CLOSE_GRACE)
         for reader in self.readers:
             reader.join(timeout=1)
         self.cleanup_confirmed = (type(self.process.poll()) is int
