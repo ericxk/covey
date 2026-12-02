@@ -24,7 +24,6 @@ from covey.app.outbox import AUDIT_REFUSED_NOTE
 from covey.core.jobs import find_job_record, transition_job_record, upsert_job_record, list_job_records
 from covey.core import background, project_checklist, topic_first, triage, turn_source
 from covey.core.locks import resource_lock
-from covey.core.providers import retired_provider, retired_provider_notice
 from covey.core.run_dir import run_dir, runner_alive
 from covey.cards.elements import md
 from covey.cards.question_cards import (FOLDED, SET_ASIDE, SET_ASIDE_ANSWER, SET_ASIDE_HELD, SET_ASIDE_SETTLED,
@@ -293,12 +292,6 @@ class Questions:
                     raise ValueError("原生问题已失去原执行上下文")
                 with control.control_lock:
                     self.native.live_control(ctx, active, record)
-            elif self.runtime.jobs.live_job(ctx.topic_id, chat, record["job_id"]) is None:
-                # The answer would start a task on the original job's model: one of a removed provider is
-                # refused before anything is saved, so the question stays open until 换配置 cancels it.
-                removed = retired_provider((self.harness.topic_record(ctx, chat, record["job_id"]) or {}).get("model"))
-                if removed:
-                    raise ValueError(retired_provider_notice(removed))
             answers, response = submitted_answer(record, fields)
             # Persist intent first, who gave it in the same write (WAVE12 C2). Never retry an ambiguous write as another task.
             given_by = by_fields(by)

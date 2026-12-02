@@ -37,11 +37,12 @@ CORE_PROVIDERS = (
 # The model gateways' providers (core/gateways.py) are added by providers(): Codex names the gateway on its
 # models (Codex · Acme · GPT-6 Astra); DeepSeek Harness runs only its gateway's, so its ids carry no prefix.
 
-# compat(826a0d9): providers since removed, by their models' prefix, with the name a topic still on one of their
-# models is told is gone (Claude Code's Kiro 共享网关, TRAE and 豆包;
-# Codex's Magpie; Claude gateway profiles, "profile/<id>/<model>"): core/model_settings.py refuses such a topic's new message and backends/claude/bridge.py,
-# backends/codex/bridge.py a job queued before, both before the Harness starts, and app/launch_models.py offers none
-# of their models from a catalog saved before; retire when no topic.json, launch default or model choice names one
+# compat(826a0d9): providers since removed, by their models' prefix, with the name a job still on one of their models
+# is told is gone (Claude Code's Kiro 共享网关, TRAE and 豆包; Codex's Magpie; Claude gateway profiles,
+# "profile/<id>/<model>"): core/migrate.py retired-topics freezes a topic on one (and takes them out of the launch defaults
+# and the recent model choices), so a topic's message never reaches one; backends/claude/bridge.py and
+# backends/codex/bridge.py refuse a job queued before, before the Harness starts, and app/launch_models.py offers none of
+# their models from a catalog saved before; retire when no topic.json, launch default or model choice names one unfrozen
 # (compat_report: retired-provider)
 CORE_RETIRED_PREFIXES = {"kiro-shared/": "Kiro 共享网关", "traex/": "TRAE", "doubao/": "豆包", "magpie/": "Magpie",
                          "profile/": "Claude 网关档位"}
@@ -105,7 +106,7 @@ def retired_provider(model):
 
 
 def retired_provider_notice(name):
-    """What a topic on removed provider ``name``'s model is told instead of running."""
+    """What a job on removed provider ``name``'s model is told instead of running."""
     return f"本话题的模型来自已下线的供应商「{name}」，不能再用它；请点任务卡上的“🔁 换配置”选择其他模型。"
 
 

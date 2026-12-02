@@ -12,11 +12,10 @@ from covey.core.butler_tool_specs import ALL_NAMES, BUTLER_PROJECT_NAMES, PROJEC
 from covey.core.harness import backend_capabilities
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.checkpoint import release_user_wait
-from covey.core.trace import CONTEXT_FIELDS, ToolTrace, finish_record_trace, task_trace
+from covey.core.trace import CONTEXT_FIELDS, task_trace
 from covey.core.turn_words import retry_hint
 from covey.core.jobs import job_key, quick_held, upsert_job_record
 from covey.core.locks import card_lock
-from covey.cards.elements import md
 from covey.cards.question_cards import (ASK_KIND, DRAFT, PICK, RESTORE_KIND, SET_ASIDE_KIND, SET_ASIDE_SETTLED, SKIP_ALL_KIND, folded,
                                         folded_refusal, question_feedback_card)
 from covey.app.card_lanes import after_ack
@@ -32,14 +31,10 @@ from covey.app.questions import (QuestionFolded, fold_older_questions, question_
 from covey.cards.held_note import NOTE_KIND
 from covey.app.steering import STEER_KINDS
 from covey.core.store import directory_store, transition_question, update_question
-from covey.core.statuses import ENDED
-from covey.app.card_actions import action_value, form_fields
-from covey.core.text import literal
-from covey.cards.trace_updates import panel_json
-from covey.cards.trace_view import BRIDGE_NOTE, TraceView
+from covey.app.card_actions import StaleCard, action_value, form_fields
+from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.metrics import mark_first_output
 from covey.core.protocol import QUEUE_NOTE
-from covey.core.trace_store import load_trace
 
 
 def job_trace(job):
@@ -478,7 +473,7 @@ class Interaction:
                 self.messenger.publish_card(ctx, chat, mid, clicked_card(event, ctx, record, self.questions.copy_card),
                                             source_message=event.get("message_id", ""), voice=self.voice)
         elif kind == "bridge_trace":
-            self.show_trace_page(ctx, chat, mid, event, raw, fields)
+            raise StaleCard()  # A page control of a task card sent before one page (app/card_actions.py STALE_TEXT).
         elif kind == "bridge_question":
             record = scoped_question(ctx, chat, token)
             if folded(record):
@@ -606,40 +601,4 @@ class Interaction:
                 return
             self.questions.paint_question_state(ctx, record)
         raise ValueError(refusal)
-
-    def show_trace_page(self, ctx, chat, mid, event, raw, fields):
-        """A page picked on a task card sent with page controls (an older release): the process panel redrawn
-        as its one page, from its trace file (core/migrate.py wrote an older record's there); a typed page
-        that does not exist is noted above the records."""
-        started = time.monotonic()
-        record = self.harness.topic_record(ctx, chat, int(raw["job_id"]))
-        if record is None:
-            raise ValueError("过程记录不存在")
-        snapshot = load_trace(ctx.state_dir, record)
-        if snapshot:
-            trace = ToolTrace.restore(snapshot)
-        else:  # No process record: an empty panel with the record's figures.
-            trace = ToolTrace()
-            trace.output_tokens = record.get("output_tokens")
-            trace.started_at = time.time()
-            trace.ended_at = trace.started_at + record.get("elapsed_seconds", 0)
-        if record.get("status") in ENDED | {"waiting_user"}:
-            finish_record_trace(trace, record)
-        notice = ""
-        # compat(dd3ee63): a process panel sent before dd3ee63 has page controls, whose every pick draws the one
-        # page; retire when no job record from before then keeps its task card (compat_report: trace-pages)
-        if raw.get("verb") == "jump":
-            value = str(event.get("option") or event.get("input_value") or fields.get("trace_page", "")).strip()
-            limit = int(raw.get("page_count", 0))
-            if not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= limit:
-                if not event.get("input_value"):
-                    raise ValueError(f"请输入 1–{limit} 之间的整数页码")
-                # A typed page that does not exist: said above the records; the next pick redraws without it.
-                notice = f"⚠️ “{literal(value[:10])}”不是有效页码，请输入 1–{limit} 之间的整数"
-        model = TraceView(trace.snapshot()).panel_model(True, opened=True)  # Opened: its page was picked inside it.
-        if notice:
-            model = model._replace(notice=md(notice, element_id="trace_page_notice", size="notation"))
-        self.cards.update_record_panel(ctx, chat, mid, event, record, panel_json(model))
-        # page=-1: the newest page, which every pick drew since the panel has one.
-        self.runtime.log(f"trace navigation job={record['job_id']} page=-1 elapsed_ms={(time.monotonic()-started)*1000:.0f}")
 

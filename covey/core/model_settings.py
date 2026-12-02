@@ -6,7 +6,6 @@ import dataclasses
 import os
 from pathlib import Path
 
-from covey.core.providers import retired_provider, retired_provider_notice
 from covey.core.topics import read_topic, workspace_locked
 from covey.core.state import read_json
 
@@ -117,9 +116,7 @@ class ModelSettings:
         refuses the job here, before it is queued."""
         if not workspace_locked(ctx):
             return ctx  # Initial messages wait for all three selections.
-        removed = retired_provider(ctx.model)
-        if removed:
-            raise ValueError(retired_provider_notice(removed))
+        # A topic on a removed provider's model is frozen (core/migrate.py retired-topics): its message never comes here.
         self.harness.refuse_while_unavailable()
         normalizer = getattr(self.harness.backend, "normalize_model_settings", None)
         if not ctx.model and callable(normalizer):

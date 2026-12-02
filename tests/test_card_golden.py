@@ -494,8 +494,11 @@ def proxy_cards():
     person = {"key": "p2p:ou_fake_z", "kind": "p2p", "target": "ou_fake_z", "name": "张三"}
     cards = {
         "panel": proxy_panel_card(
+            # One name's lookup with one candidate, as the sample was first drawn (a view saved before several names, its
+            # ``found``, now answers 已失效: app/proxy_panel.py stale_view).
             "f" * 24, {"revision": 2, "notice": "✓ 已加入白名单", "query": "张三",
-                       "found": {"query": "张三", "candidates": [{**person, "detail": "数据", "email": "z@example.com"}]}},
+                       "lookup": {"id": "", "text": "张三", "items": [{"query": "张三", "state": "choices", "candidates": [
+                           {**person, "detail": "数据", "email": "z@example.com"}]}]}},
             settings=settings,
             contacts=[{**person, "paused": False},
                       {"key": "group:oc_fake_g", "kind": "group", "target": "oc_fake_g", "name": "项目群", "paused": True}],
@@ -738,8 +741,10 @@ def switch_cards():
     from covey.cards.switch_form import build_switch_card, handoff_block
     from covey.cards.topic_actions import switch_panel
 
-    old = {"token": "b" * 24, "topic": "T70", "workspace": "project",
-           "current": {"label": "Codex · GPT-6-Astra", "effort": "xhigh"},
+    # A record with the workspace select but no list of workspaces: its 工作区 row lists the topic's alone. (One from before
+    # the select, without selected_workspace, answers 已失效: cards/switch_form.py stale_form.)
+    old = {"token": "b" * 24, "topic": "T70", "workspace": "project", "selected_workspace": "project",
+           "current": {"label": "Codex · GPT-6-Astra", "effort": "xhigh", "workspace": "project"},
            "selected_model": "codex:gpt-6-astra", "selected_effort": "xhigh", "config_revision": 2,
            "models": {"codex:gpt-6-astra": {"label": "Codex · GPT-6-Astra", "levels": ["low", "high", "xhigh", "max"]},
                       "dsh:ali-deepseek-v4.1-flash": {"label": "DeepSeek Harness · flash",

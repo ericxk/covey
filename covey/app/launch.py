@@ -337,24 +337,20 @@ def close_open_launches(ctx, chat_id, messenger, text, title='已取消'):
     return closed
 
 
-RETIRED_TEXT = '此启动卡已失效，请在主聊天重新发送消息开始任务。'
-
-
-# compat(3bfb9be): a launch form published as two cards or before schema 3 only says it is retired;
-# retire when no launch-forms record is one (compat_report: retired-launch-form)
-def retired_form(record):
-    """A form this release no longer starts: published as two cards, or before schema 3."""
+def stale_form(record):
+    """A form not of the shape this release writes (published as two cards, or before schema 3): a click on its card
+    gets 已失效 alone (app/card_actions.py STALE_TEXT)."""
     return record.get('schema_version') != 3 or bool(record.get('split_config'))
 
 
-def retired_form_at(path, event):
-    """The record of a retired form this click in its own chat names, else None. Retirement never
-    changes, so this reads without the form's lock."""
+def stale_form_at(path, event):
+    """Whether this click in its own chat names a stale form (``stale_form``). That never changes, so this reads without
+    the form's lock."""
     try:
         record = read_json(path)
     except (OSError, ValueError):
-        return None
-    return record if isinstance(record, dict) and retired_form(record) and record.get('chat_id') == event.get('chat_id') else None
+        return False
+    return isinstance(record, dict) and stale_form(record) and record.get('chat_id') == event.get('chat_id')
 
 
 def refuse_on_launch_card(topics, ctx, path, record, notice):
@@ -370,10 +366,3 @@ def form_topic_root(ctx, record):
         return topic['root_id']
     except (OSError, ValueError, KeyError):
         return ''
-
-
-def refuse_retired_form(topics, ctx, record, event):
-    """Answer a click on a retired form in its topic; the form and its waiting messages stay as they are."""
-    topics.messenger.send_message(ctx.profile, record['chat_id'], RETIRED_TEXT,
-                                   topics.voice.key('launch-retired', str(event.get('event_id') or event.get('message_id'))),
-                                   reply_to_message_id=form_topic_root(ctx, record), voice=topics.voice)

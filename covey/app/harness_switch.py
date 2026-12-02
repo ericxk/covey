@@ -40,13 +40,13 @@ from covey.cards.project_card import SWITCH_LEAD
 from covey.cards.launch_config import PAGES
 from covey.core.menu_choice import budget_effort, chosen_work_mode, effort_options, parse_budget, named_budget, tier_pick
 from covey.cards.switch_form import (BUDGET, CANCEL, CONFIRM, HARNESS, MODEL, PAGE, PROVIDER,
-                                              RUN_MODE, WORK_MODE, WORKSPACE, build_switch_card)
+                                              RUN_MODE, WORK_MODE, WORKSPACE, build_switch_card, stale_form)
 from covey.app.menu_panel import valid_token
 from covey.core.locks import resource_lock
 from covey.core.state import keyed_json_path, read_json, write_json
 from covey.core import devices
 from covey.core.workspaces import RUN_MODES, add_topic_worktree, plan_topic_worktree, resolve_binding
-from covey.app.card_actions import action_value
+from covey.app.card_actions import action_value, tell_stale
 from covey.cards.topic_actions import GO_ON, PREFER_OTHER, RELAY, SWITCH_OPEN
 from covey.app.launch_models import available_models, catalog_changed, run_choice
 from covey.app.preselection import switch_selection
@@ -203,6 +203,9 @@ class HarnessSwitch(CardActionQueue):
         if not valid_token(token):
             return
         path = self.path(ctx, token)
+        if self.stale_at(path, event):  # Its record stays as it is; the card too.
+            self.submit("stale switch notice dropped", tell_stale, self.topics.messenger, ctx.profile, event, self.topics.voice)
+            return
         if kind in SELECTS or kind == PAGE:
             with resource_lock("switch-form", path):
                 try:
@@ -249,6 +252,17 @@ class HarnessSwitch(CardActionQueue):
                     return
                 self.dropped(ctx, event, record.get("topic_id"), "这次点击没有处理（处理队列已满），话题配置没有改变，请稍后再点一次。",
                              bool(record.get("top_level")), lead_of(record))
+
+    @staticmethod
+    def stale_at(path, event):
+        """Whether this click is on the card of a record from before the workspace select (cards/switch_form.py
+        stale_form). That never changes, so this reads without the form's lock."""
+        try:
+            record = read_json(path)
+        except (OSError, ValueError):
+            return False
+        return (isinstance(record, dict) and stale_form(record) and record.get("chat_id") == event.get("chat_id")
+                and record.get("message_id") == event.get("message_id"))
 
     @staticmethod
     def record_choice(record, kind, option):

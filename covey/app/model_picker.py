@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from covey.app.card_queue import CardActionQueue
 from covey.app.form_cards import LAUNCH_FORM_LOCK
-from covey.app.launch import (alias_harnesses, device_harnesses, form_draft, form_topic_root, rebuild_launch_card, refuse_retired_form,
-                                       retired_form, retired_form_at)
+from covey.app.launch import (alias_harnesses, device_harnesses, form_draft, form_topic_root, rebuild_launch_card, stale_form,
+                                       stale_form_at)
 from covey.cards.launch_config import (BUDGET_ACTION, DEVICE_ACTION, HARNESS_ACTION, MANAGE_OPTION, MODE_ACTION, MODEL_ACTION,
                                                 PAGE_ACTION, PAGES, PROVIDER_ACTION,
                                                 WORK_MODE_ACTION, WORKSPACE_ACTION)
@@ -19,7 +19,7 @@ from covey.app.menu_panel import valid_token
 from covey.core.locks import resource_lock
 from covey.core.state import read_json, write_json
 from covey.core.topics import load_topic
-from covey.app.card_actions import action_value
+from covey.app.card_actions import action_value, tell_stale
 from covey.app.launch_models import available_models
 from covey.app.preselection import device_fit
 from covey.core.workspaces import RUN_MODES, load_config
@@ -62,8 +62,8 @@ class LaunchModelPicker(CardActionQueue):
         if not valid_token(token) or not isinstance(model, str):
             return
         path = ctx.state_dir / 'launch-forms' / (token + '.json')
-        if (retired := retired_form_at(path, event)) is not None:
-            self.submit('retired form notice dropped', refuse_retired_form, self.topics, ctx, retired, event)
+        if stale_form_at(path, event):  # Its form and waiting messages stay as they are.
+            self.submit('stale form notice dropped', tell_stale, self.topics.messenger, ctx.profile, event, self.topics.voice)
             return
         with resource_lock(LAUNCH_FORM_LOCK, path):
             try:
@@ -71,7 +71,7 @@ class LaunchModelPicker(CardActionQueue):
                 topic = load_topic(ctx.state_dir, record['topic_id'])
             except (OSError, ValueError, KeyError):
                 return
-            if (retired_form(record) or record.get('status') != 'ready' or record.get('picker') or not record.get('card_id')
+            if (stale_form(record) or record.get('status') != 'ready' or record.get('picker') or not record.get('card_id')
                     or record.get('message_id') != event.get('message_id')
                     or record.get('chat_id') != event.get('chat_id')
                     or topic.get('chat_id') != event.get('chat_id')

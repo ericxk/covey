@@ -176,9 +176,7 @@ def split_panel(panel):
     from covey.cards.trace_updates import _split
 
     result = copy.deepcopy(panel)
-    notice = next((e for e in result["elements"] if e.get("element_id") == "trace_page_notice"), None)
-    result["elements"] = [e for e in result["elements"] if e is not notice]
-    return _split(result, result.pop("metrics", ""), notice, result.pop("no_records", False))
+    return _split(result, result.pop("metrics", ""), result.pop("no_records", False))
 
 
 def figures_line(snapshot):

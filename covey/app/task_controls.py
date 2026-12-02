@@ -21,7 +21,7 @@ from covey.core.model_policy import retried_line
 from covey.core.process import signal_group
 from covey.core.state import utc_now_iso
 from covey.core.history_storage import recent_history
-from covey.core.topics import RETIRED_TEXT as TOPIC_RETIRED, remember_topic_message, retired_topic
+from covey.core.topics import remember_topic_message, retired_text, retired_topic
 from covey.core.turn_words import retry_hint
 from covey.app.answers import ASK_PREFIX
 
@@ -332,14 +332,16 @@ class TaskControls(Redelivery):
 
     def retired_action(self, ctx, event):
         """A button taken off the cards (app/card_actions.py RETIRED_TEXT) on a card sent before: says what
-        replaces it, and does nothing else. Any click or message in a frozen front-desk topic (ctx's topic, core/topics.py
-        retired_topic; app/topics.py refuse_retired) gets core/topics.py RETIRED_TEXT instead, as a message of its own
-        at the chat's top level, quoting nothing (the topic has no thread to answer in)."""
+        replaces it, and does nothing else. Any click or message in a frozen topic (ctx's topic, core/topics.py
+        retired_topic; app/topics.py refuse_retired) gets the line of what froze it (core/topics.py retired_text) instead:
+        a front-desk topic's as a message of its own at the chat's top level, quoting nothing (it has no thread to answer
+        in); any other's as a reply to that message or card, in the topic's thread."""
         chat_id, event_id = str(event.get("chat_id") or ""), str(event.get("event_id") or event.get("message_id") or "")
-        if retired_topic(ctx.state_dir, getattr(ctx, "topic_id", "")):
+        if kind := retired_topic(ctx.state_dir, getattr(ctx, "topic_id", "")):
             if chat_id:
-                self.messenger.send_message(ctx.profile, chat_id, TOPIC_RETIRED,
-                                            self.voice.key("retired-topic", event_id), voice=self.voice)
+                where = {} if kind == "desk" else {"reply_to_message_id": str(event.get("message_id") or "")}
+                self.messenger.send_message(ctx.profile, chat_id, retired_text(kind), self.voice.key("retired-topic", event_id),
+                                            voice=self.voice, **where)
             return True
         text = RETIRED_TEXT.get(action_value(event).get("kind"))
         if text and chat_id:

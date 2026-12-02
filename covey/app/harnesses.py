@@ -171,11 +171,8 @@ class Harness:
 
     def runs_jobs_of(self, record) -> bool:
         """Whether job ``record`` is this Harness's."""
-        backend = record.get("backend")
-        # compat(5535387): a job of the 豆包 Harness, folded into Claude as a provider and since removed, is
-        # Claude's, so the buttons on its card still find it; retire when no job record has backend "doubao"
-        # (compat_report: doubao-jobs)
-        return backend == self.spec.name or (backend == "doubao" and self.spec.name == "claude")
+        # A removed Harness's job is none's: a button on its card gets 已失效 (app/card_routing.py job_route).
+        return record.get("backend") == self.spec.name
 
     def topic_records(self, ctx: BridgeContext, chat_id: str, **filters) -> list[dict[str, Any]]:
         """This Harness's chat jobs of the topic, newest first; ``filters`` (indexed fields, such as

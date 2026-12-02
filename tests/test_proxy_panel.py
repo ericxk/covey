@@ -12,7 +12,7 @@ from support import require_extension
 require_extension()
 from support.fake_lark import FakeCardKit
 from support.proxy import GROUP, OWNER, PERSON, ProxyCase, controls, item, lark, owner_cli, user, walk
-from covey.app.card_actions import ACTIONS, BOT_ONLY
+from covey.app.card_actions import ACTIONS, BOT_ONLY, STALE_TEXT
 from covey.app.card_lanes import CardLanes
 from covey.app.proxy_panel import GONE, OWNER_ONLY, STALE
 from covey.cards import proxy_panel as panel
@@ -361,6 +361,26 @@ class PanelTests(ProxyCase):
         self.click(panel.ADD, index=7)  # A card from before several names.
         self.assertIn('查找结果已失效', self.text())
 
+    def test_a_card_whose_view_is_from_before_several_names_says_it_is_stale_and_changes_nothing(self):
+        # 旧卡统一回已失效 (P2-4): a view saved with one query's ``found`` and no ``lookup``; every button gets the one line
+        # under the card, the record and the card stay as they are.
+        self.open()
+        path = records.proxy_dir(self.state) / 'panels' / f'{self.token()}.json'
+        record = self.record()
+        record['view'].update(found={'query': '王五', 'candidates': [{'key': 'p2p:ou_a', 'name': '王五'}]}, lookup=None)
+        path.write_text(json.dumps(record))
+        before, puts = path.read_text(), len([c for c in self.lark.calls if c.method == 'PUT'])
+        self.app.messenger.send_message = mock.Mock(return_value=True)
+        for n, (kind, value) in enumerate(((panel.ADD, {'index': 0}), (panel.REFRESH, {}), (panel.PAGE, {'page': 1}))):
+            event = self.click_event(kind, **value)
+            event['event_id'] = f'ev-stale-{n}'
+            self.assertEqual(self.app._handle_card_action_event(event, self.ctx), 'stale_card')
+        self.assertEqual([c.args[2] for c in self.app.messenger.send_message.call_args_list], [STALE_TEXT] * 3)
+        self.assertEqual({c.kwargs['reply_to_message_id'] for c in self.app.messenger.send_message.call_args_list}, {'om_panel'})
+        self.assertEqual(path.read_text(), before)
+        self.assertEqual(len([c for c in self.lark.calls if c.method == 'PUT']), puts)
+        self.assertIsNone(self.contact('p2p:ou_a'))
+
     def test_several_names_are_looked_up_at_once_each_with_its_own_result(self):
         self.open()
         users = {'李四': [user('ou_li', '李四')], '张三': [user('ou_zhang', '张三')],
@@ -677,19 +697,6 @@ class PanelTests(ProxyCase):
         self.assertIsNone(self.contact('p2p:ou_li'))
         self.assertEqual(self.click(panel.ADD_ALL, lookup=self.lookup_id(), revision=3), 'proxy_panel')
         self.assertIsNotNone(self.contact('p2p:ou_w'))
-
-    def test_a_card_drawn_by_the_release_before_still_adds_its_candidates(self):
-        self.open()
-        path = records.proxy_dir(self.state) / 'panels' / f'{self.token()}.json'
-        record = self.record()
-        record['view'] = {'revision': 2, 'query': '李四', 'busy': '', 'found': {'query': '李四', 'candidates': [
-            {'kind': 'p2p', 'target': 'ou_li', 'name': '李四', 'chat_id': '', 'detail': '数据', 'email': '',
-             'key': 'p2p:ou_li'}]}}
-        path.write_text(json.dumps(record, ensure_ascii=False))
-        self.assertEqual(self.click(panel.ADD, index=0, revision=2), 'proxy_panel')
-        self.assertEqual(self.contact('p2p:ou_li')['name'], '李四')
-        self.assertEqual(self.buttons(panel.ADD), [])  # Added: the result left the card.
-        self.assertIsNone(self.record()['view']['found'])
 
     def test_an_older_panel_is_expired_on_its_own_card(self):
         self.open('ev-old')

@@ -143,7 +143,7 @@ IM 事件只有机器人身份，看不到主人的会话，所以 `ProxyIntake.
 
 - **记录**：独立发的卡记在 `<state>/proxy/panels/<token>.json`，从设置卡打开时记在设置卡的记录里（`app/menu_panel.py`）；`latest.json` 指向最新的一张，只有它能操作，点旧卡整卡换成过期提示。
 - **点击**：控件的值带 `bridge_proxy_*` kind（都在 `ACTIONS`，不是 `bot_only`）、token 和画出时的 revision。`app/card_routing.py` 按 `PANELS` 表交给 `ProxyPanel`（`claim`、`click`），不经话题路由，不转发任务进程。点击在本卡的锁内判断，记录改动经 `Proxy` 的方法，然后整卡重画（`replace_form_card`，`reserve` 取 sequence），从不 PUT 表单里的单个组件。非主人写在卡上（`OWNER_ONLY`）。
-- **旧 revision 的点击**：每个动作自己判断还适不适用（`act`/`slow` 抛 `Refused`）：查找、刷新、翻页、选模型、登录照做；添加要求查找结果还在；暂停、恢复、删除要求条目还在、状态没变；确认只能点一次。不适用时卡上写 `STALE`。
+- **旧 revision 的点击**：每个动作自己判断还适不适用（`act`/`slow` 抛 `Refused`）：查找、刷新、翻页、选模型、登录照做；添加要求查找结果还在；暂停、恢复、删除要求条目还在、状态没变；确认只能点一次。不适用时卡上写 `STALE`。视图是一次只查一个名字时存的（只有 `found`、没有 `lookup`）的卡，点什么都只在卡下回一句“这张卡已失效，请重新发起。”，不改记录和卡面（`stale_view`）。
 - **慢操作**（开启、查找、读群成员、确认添加）：点击里只记视图和 `working` 里的忙碌提示，立即返回；`after_ack` 的后续里先画忙碌卡，同时做事，再画结果。两次写都从 `reserve` 取 sequence。
 - **查找**（`ProxyCommands.lookup`）：输入框按 `core/proxy.py` 的 `parse_names` 拆成至多 `NAMES`（20）个名字，查人（`contact +search-user`）和查群（`im +chat-search`）并行（`parallel`，至多 `LOOKUPS` 个）。每个名字是唯一匹配、多个候选、没有或出错；“全部添加”只加唯一匹配且不在白名单的。没有文字命令。
 - **群成员**（`ProxyCommands.group_members`）：以主人身份读成员（至多 `MEMBER_PAGES` 页），去掉主人和已在白名单的，作为确认页；超过 `MEMBER_LIMIT`（500）人不给确认。确认后每人一条私聊联系人，带 `source`；同一来源在卡上折成一行，批量操作经 `set_source_paused`、`remove_source`。

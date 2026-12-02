@@ -402,7 +402,7 @@ CardKit 只接受比同一张卡已有写入（含结果不确定的）都大的
 
 ### 已下架的 Harness
 
-绑定的 `harness_id` 不在 `HARNESSES` 里时 `route()` 抛 `RetiredHarness`：消息和旧卡点击只得到一句提示（`retired_notice`），不建任务；`adopt_runners` 不认领它的任务进程，`close_retired_jobs` 标 `interrupted`。下架时从 `HARNESSES` 和安装脚本删掉、在 `RETIRED` 加一行（`test_harness` 的 `RetiredHarnessTests`）。
+绑在 `RETIRED` 里的 Harness 上的话题由 Bridge 启动时的迁移 `retired-topics`（`core/migrate.py`）冻结（`topic.json` 的 `retired: "harness"`），消息和旧卡点击只得到冻结话题的提示（`app/topics.py` 的 `refuse_retired`，文字按 `retired` 的值取 `core/topics.py` 的 `RETIRED_TEXTS`），不建任务。绑定的 `harness_id` 没有 app（没启用、名单外，或迁移还没写成）时 `route()` 抛 `RetiredHarness`，得到 `retired_notice` 那一句，同样不建任务。`adopt_runners` 不认领它的任务进程，`close_retired_jobs` 标 `interrupted`。下架时从 `HARNESSES` 和安装脚本删掉、在 `RETIRED` 加一行：迁移的记号只覆盖当时的名单（`covers`），下次启动会冻结新下架的那个的话题（`test_harness` 的 `RetiredHarnessTests`、`test_compat_retired_topics`）。
 
 ### 加一个后端
 

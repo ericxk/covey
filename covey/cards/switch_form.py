@@ -89,6 +89,13 @@ def changes(form):
     return frozenset(label for label, changed in differs.items() if changed)
 
 
+def stale_form(form):
+    """A record not of the shape this release writes: one from before the workspace select, which names only the topic's
+    workspace (neither ``selected_workspace`` nor ``no_place``, not a lead's). A click on its card gets 已失效 alone
+    (app/harness_switch.py, app/card_actions.py STALE_TEXT)."""
+    return "selected_workspace" not in form and not form.get("no_place") and not form.get("lead")
+
+
 def unchanged(form):
     """Nothing chosen differs from the topic's binding and place."""
     return not (changes(form) - {"Harness", "供应商"})  # Those two change with the model.
@@ -105,9 +112,7 @@ def switch_settings(form, limit=None):
                                    revision=form["config_revision"], effort=form.get("selected_effort", ""),
                                    work_mode=form.get("selected_work_mode", ""), limit=limit,
                                    keep=(form["current"].get("key") or "",))
-    # compat(ecb0458): a record from before the workspace select names only the topic's workspace; retire when no
-    # switch-forms record lacks selected_workspace (compat_report: switch-form-fields)
-    workspace = form.get("selected_workspace") or form.get("workspace") or ""
+    workspace = form.get("selected_workspace") or ""
     names = form.get("workspaces") or [workspace]
     if form.get("lead") or form.get("no_place"):
         return settings  # A project's lead stays where it reads; a card of the home start has no place to choose.

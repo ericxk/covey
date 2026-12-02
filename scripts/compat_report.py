@@ -30,7 +30,10 @@ DEPRECATED names the checks whose code the first release after RETIRES removes (
 pre.deprecated_in_use, said, never stopping). ``--deprecated`` runs those alone.
 
 REMOVED lists code already taken out (with the batch that did it): the condition it was removed on
-must keep holding until the task runners it served are gone, so a count there makes the exit status 1.
+must keep holding until the task runners it served are gone, so a count there makes the exit status 1. The batch
+旧卡统一回已失效 (STALE) took out branches whose old records' cards now get 已失效 (app/card_actions.py STALE_TEXT): no
+record needs them, only a live task runner of a release from before the record's current shape could; their rows say how
+many old records are left in the detail.
 Read-only: no write, no lock, no network. Run it before a deploy that removes one, or at any time.
 """
 from __future__ import annotations
@@ -293,28 +296,34 @@ def _archived(jobs):
 
 
 def retired_topics(facts):
+    """Topics bound to a Harness the service does not know that core/migrate.py retired-topics has not frozen yet (a frozen
+    one, topic.json ``retired``, needs nothing: the Bridge refuses it as frozen)."""
     known, unknown = facts.harness_names()
     names = {}
     for path in (facts.state / "topics").glob("*/topic.json"):
-        name = (_read(path) or {}).get("harness_id")
-        if name and name not in known:
+        record = _read(path) or {}
+        name = record.get("harness_id")
+        if name and name not in known and not record.get("retired"):
             names[name] = names.get(name, 0) + 1
     return sum(names.values()), "；".join(part for part in (
         "、".join(f"{name} {n}" for name, n in sorted(names.items())), unknown if names else "") if part)
 
 
 def retired_provider_choices(facts):
-    """Topics on a removed provider's model (core/providers.py RETIRED_PREFIXES), and launch defaults and recent
-    model choices that name one: Claude Code refuses the topics, the menus skip the choices."""
-    from covey.app.launch import CHAT_DEFAULTS
+    """Topics on a removed provider's model (core/providers.py RETIRED_PREFIXES) that core/migrate.py retired-topics has not
+    frozen yet, and launch defaults (each chat's, the latest anywhere) and recent model choices that name one, which the same
+    step takes out."""
+    from covey.app.launch import CHAT_DEFAULTS, LATEST_DEFAULTS
     from covey.app.model_usage import USAGE
 
     def retired(key):  # A model id, or a route key "harness:model".
         key = str(key or "")
         return any(part.startswith(tuple(RETIRED_PREFIXES)) for part in (key, key.partition(":")[2]))
 
-    topics = sum(1 for path in (facts.state / "topics").glob("*/topic.json") if retired((_read(path) or {}).get("model")))
+    topics = sum(1 for path in (facts.state / "topics").glob("*/topic.json")
+                 if retired((record := _read(path) or {}).get("model")) and not record.get("retired"))
     defaults = sum(1 for _, record in _records(facts.state / CHAT_DEFAULTS) if retired(record.get("model_choice")))
+    defaults += int(retired((_read(facts.state / LATEST_DEFAULTS) or {}).get("model_choice")))
     events = (_read(facts.state / USAGE) or {}).get("events")
     choices = sum(1 for event in events if isinstance(event, dict) and retired(event.get("model"))) \
         if isinstance(events, list) else 0
@@ -368,15 +377,13 @@ codex_transport = codex_option("--codex-transport")
 
 
 def doubao_jobs(facts):
-    """Job records of the removed 豆包 Harness, which the Claude Harness's card buttons still find."""
-    count = sum(1 for _, record in facts.jobs if record.get("backend") == "doubao")
-    return count, ""
+    """Job records of the removed 豆包 Harness, whose task cards' buttons get 已失效."""
+    return sum(1 for _, record in facts.jobs if record.get("backend") == "doubao")
 
 
-def retired_launch_forms(facts):
-    from covey.app.launch import retired_form
-    found = [path.name for path, record in _records(facts.state / "launch-forms") if retired_form(record)]
-    return len(found), ""
+def stale_launch_forms(facts):
+    from covey.app.launch import stale_form
+    return sum(1 for _, record in _records(facts.state / "launch-forms") if stale_form(record))
 
 
 def embedded_traces(facts):
@@ -412,17 +419,15 @@ def local_state(facts):
 
 
 def panel_lookups(facts):
-    found = [path.name for path, record in _records(facts.state / "proxy" / "panels") if path.name != "latest.json"
-             and isinstance((record.get("view") or {}).get("found"), dict) and not record["view"].get("lookup")]
-    return len(found), " ".join(found)
+    from covey.app.proxy_panel import stale_view
+    return sum(1 for path, record in _records(facts.state / "proxy" / "panels")
+               if path.name != "latest.json" and stale_view(record.get("view")))
 
 
 def paged_cards(facts):
     """Job records with a task card sent before dd3ee63 went live (2026-11-04), whose process panel has page
     controls; one without created_at is older."""
-    found = [str(record.get("created_at") or "") for _, record in facts.jobs
-             if record.get("card_id") and str(record.get("created_at") or "") < "2026-11-05"]
-    return len(found), f"最新一条 {max(found)[:10]}" if any(found) else ""
+    return sum(1 for _, record in facts.jobs if record.get("card_id") and str(record.get("created_at") or "") < "2026-11-05")
 
 
 def runners_before(commit, files):
@@ -456,9 +461,39 @@ def fat_diff_indexes(facts):
 
 
 def switch_form_fields(facts):
-    """换配置 records from before its workspace select."""
-    found = [path.name for path, record in _records(facts.state / "switch-forms") if "selected_workspace" not in record]
-    return len(found), " ".join(found)
+    """换配置 records from before its workspace select (cards/switch_form.py stale_form)."""
+    from covey.cards.switch_form import stale_form
+    return sum(1 for _, record in _records(facts.state / "switch-forms") if stale_form(record))
+
+
+def answers_stale(release):
+    """Whether ``release`` (a runner.json's release path) has the code of the batch 旧卡统一回已失效 (app/card_actions.py
+    ``tell_stale``): from then on the compat marks of the branches it took out are gone, and git does not place a commit
+    from before the repository was re-rooted, so ``Facts.contains`` would take such a release for an older one."""
+    try:
+        return "def tell_stale(" in (Path(str(release or "")) / "covey" / "app" / "card_actions.py").read_text()
+    except OSError:
+        return False
+
+
+def stale_cards(commit, files, records, what):
+    """The check of a compat branch taken out for 已失效 (app/card_actions.py STALE_TEXT, the batch 旧卡统一回已失效): a click on
+    an old record's card gets that line, so no record needs the code. A live task runner whose release predates ``commit``
+    could still draw one (one with the batch's code does not: ``answers_stale``); ``records`` (facts -> a number) counts
+    the old records, said in the detail only."""
+    def check(facts):
+        old, unknown = [], []
+        for run, runner in facts.runners:
+            if answers_stale(runner.get("release")):
+                continue
+            has = facts.contains(runner.get("release"), commit, files)
+            (unknown if has is None else old if not has else []).append(run.name)
+        left = records(facts)
+        detail = "；".join(part for part in (
+            "不知道这些任务进程的 release：" + " ".join(unknown) if unknown else "", "任务进程 " + " ".join(old) if old else "",
+            f"{left} 条{what}，点了回已失效" if left else "") if part)
+        return (None if unknown else len(old)), detail
+    return check
 
 
 def lock_recheck(facts):
@@ -567,24 +602,19 @@ def old_package_imports(facts):
 
 CARD_SEQUENCE_FILES = ("core/card_sequence.py",)
 CHECKS = (
-    Check("retired-harness", "d3aaeb6", ("app/topics.py",), retired_topics),
-    Check("retired-provider", "826a0d9", ("core/providers.py",), retired_provider_choices),
+    Check("retired-harness", "d3aaeb6", ("core/migrate.py",), retired_topics),
+    Check("retired-provider", "826a0d9", ("core/migrate.py", "core/providers.py"), retired_provider_choices),
     Check("removed-options", "ab0ce25", ("backends/claude/bridge.py",), removed_options),
     Check("codex-transport", "ab0ce25", ("backends/codex/bridge.py",), codex_transport),
     Check("codex-magpie-url", "58800eb", ("backends/codex/bridge.py",), codex_option("--codex-magpie-url")),
-    Check("doubao-jobs", "5535387", ("app/harnesses.py",), doubao_jobs),
-    Check("retired-launch-form", "3bfb9be", ("app/launch.py",), retired_launch_forms),
     Check("embedded-trace", "ff57531", ("core/migrate.py",), embedded_traces),
     Check("card-sequence-floor", "d46ccbc", CARD_SEQUENCE_FILES, unsaved_card_sequence),
     Check("local-state", "43e99b4", ("core/paths.py",), local_state),
-    Check("panel-lookup", "73dd0f3", ("cards/proxy_panel.py",), panel_lookups),
-    Check("trace-pages", "dd3ee63", ("app/interaction.py",), paged_cards),
     Check("steer-refused", "b20cfed", ("app/runner_ipc.py",), runners_before("b20cfed", ("app/runner_ipc.py",))),
     Check("removed-harness-runners", "ff57531", ("app/detached.py",), removed_harness_runners),
     Check("policy-event-runners", "fb0b267", ("core/result.py",), runners_before("fb0b267", ("core/result.py",))),
     Check("auto-retry-kind", "84ad62a", ("app/auto_retry.py",), auto_retry_kinds),
     Check("fat-diff-index", "30c3d17", ("core/maintenance_rules.py",), fat_diff_indexes),
-    Check("switch-form-fields", "ecb0458", ("cards/switch_form.py",), switch_form_fields),
     Check("old-unit", "a61792e", ("service/install.py",), old_unit),
     Check("retired-hooks", "0cfd231", ("core/extensions.py",), retired_hooks),
 )
@@ -601,8 +631,20 @@ DEPRECATED = ("codex-transport", "codex-magpie-url", "embedded-trace", "local-st
               "old-bin-names", "old-package-import")
 DEPRECATED_MARK = f"将删除（{RETIRES} 之后）"
 # Taken out; (check, the batch that did). The count must stay 0 while a task runner it served could live.
+STALE = "旧卡统一回已失效"  # The batch that took these out (CHANGELOG, docs/compat.md).
+STALE_CHECKS = ("doubao-jobs", "retired-launch-form", "panel-lookup", "trace-pages", "switch-form-fields")
 REMOVED = (
     (Check("lock-recheck", "5ad7924", ("core/maintenance.py",), lock_recheck), "repo review batch 5a"),
+    (Check("doubao-jobs", "5535387", ("app/harnesses.py",),
+           stale_cards("5535387", ("app/harnesses.py",), doubao_jobs, "豆包任务记录的任务卡")), STALE),
+    (Check("retired-launch-form", "3bfb9be", ("app/launch.py",),
+           stale_cards("3bfb9be", ("app/launch.py",), stale_launch_forms, "旧启动卡")), STALE),
+    (Check("panel-lookup", "73dd0f3", ("cards/proxy_panel.py",),
+           stale_cards("73dd0f3", ("cards/proxy_panel.py",), panel_lookups, "旧代答设置卡")), STALE),
+    (Check("trace-pages", "dd3ee63", ("app/interaction.py",),
+           stale_cards("dd3ee63", ("app/interaction.py",), paged_cards, "带翻页按钮的旧任务卡")), STALE),
+    (Check("switch-form-fields", "ecb0458", ("cards/switch_form.py",),
+           stale_cards("ecb0458", ("cards/switch_form.py",), switch_form_fields, "旧换配置卡")), STALE),
 )
 
 
@@ -616,7 +658,7 @@ def report(state: Path, repo: Path = REPO, harness_config: Path | None = None,
             continue
         count, detail = check.count(facts)
         if removed:
-            verdict = "已删" if count == 0 else "已删但还有数据要它"
+            verdict = "已删" if count == 0 else "不知道" if count is None else "已删但还有数据要它"
         else:
             verdict = "不知道" if count is None else "可删" if count == 0 else "还要留"
         rows.append({"check": check.name, "commit": check.commit, "files": list(check.files), "count": count,

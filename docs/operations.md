@@ -492,7 +492,7 @@ python3 -B bin/covey_maintenance.py --verify /absolute/bridge-NNN.tar.gz
 python3 -B bin/covey_maintenance.py --restore /absolute/bridge-NNN.tar.gz --destination /absolute/new-state
 ```
 
-- 预览和 `--dry-run` 不拿锁、不写任何东西，可以在服务运行时执行。`--dry-run` 写出备份的文件数和大小、要删的旧备份、每个归档和删除的条目、每条陈旧记录的任务号和卡上的改动。
+- 预览和 `--dry-run` 不拿锁、不写任何东西，可以在服务运行时执行。`--dry-run` 写出备份的文件数和大小、要删的旧备份、每个归档和删除的条目、每条陈旧记录的任务号和卡上的改动，最后一段是还没做完的旧记录迁移各还要改什么（`retired-topics` 逐个列出要冻结的话题，见[改名与兼容 · 旧话题冻结与旧卡已失效](compat.md#旧话题冻结与旧卡已失效)）。
 - `--apply` 只能在服务停止时手工执行；Bridge 在运行时拒绝。`--apply` 和 Bridge 启动时都先跑一次旧记录迁移（`core/migrate.py`），做完记进 `migrations.json`，日志 `record migrations …`；写不成的任务键用 `failed_keys=` 列出，之后每次启动重试。
 - `--verify` 按同名 `.manifest.json` 逐文件核对哈希。`--restore` 先校验，目标必须是尚不存在的新目录；它按 `.metadata.json` 记录的源状态目录改写恢复出的 `.json` 里的绝对路径，不启动服务、不重新提交任务。`.tar.gz`、`.manifest.json`、`.metadata.json` 三个文件放在一起保存。切换到恢复出的状态目录前，确认 Harness 会话存储、工作区和凭据仍然可用。
 

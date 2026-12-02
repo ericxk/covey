@@ -40,6 +40,30 @@
 
 扩展带来的 Harness（如公司扩展的）不算已下架：脚本按服务清单里那个 release 启用的扩展（release 的 `extensions/enabled`、数据根的选择）读出它们的名字。活着的任务进程属于哪一版，先按 release 的核心提交（`RELEASE_MANIFEST`，或目录名 `<核心8位>-<扩展8位>`）问 git；注释里的提交 git 认不出时（仓库重新起根之前的提交），看那个 release 里这项兼容的文件有没有带同一条 `# compat(<提交>)` 注释：带了就是包含该提交。
 
+## 旧话题冻结与旧卡已失效
+
+**旧话题冻结**：Bridge 启动时、处理任何事件之前，旧记录迁移的 `retired-topics` 一步（`core/migrate.py`）把绑在已下架 Harness 上（`core/roster.py` 的 `RETIRED`，含启用的扩展列的）的话题在 `topic.json` 里写上 `retired: "harness"`，把用已下线供应商模型（`core/providers.py` 的 `RETIRED_PREFIXES`）的话题写上 `retired: "provider"`，原有字段一律不改；同一步把启动默认（`launch-defaults/` 和 `launch-defaults.json` 的 `model_choice` 及它的 `effort`）和最近选择（`model-usage.json`）里的已下线供应商模型去掉。冻结的话题不再接新消息，发消息或点它的卡片只回一句为什么停用（`core/topics.py` 的 `RETIRED_TEXTS`），在话题里回复。
+
+- **先看名单**：`bin/covey_maintenance.py --state-dir <状态目录> --dry-run`（只读，服务运行时也能跑；要用新版本的检出跑）的最后一段列出这一步还要冻结的话题（每个一行）和要改的启动默认、最近选择条数。
+- **改前备份**：第一次写之前把要改的每个文件按原路径复制到 `<状态目录>/backups/retired-topics-<时间>/`；复制不成就一个都不写，下次启动再试。
+- **做完记一笔**：`migrations.json` 的 `retired-topics` 记下这次覆盖了哪些 Harness 和供应商（`covers`）；以后再下架一个（包括扩展的），下次启动会再跑一遍，只冻结新增的那些。
+- **回滚**：回滚到更早的 release 不用改数据：带 `retired` 的话题，旧版本也按冻结处理（它只认非空），只是提示文字是前台话题那一句。要撤销冻结，停服务后把备份目录里的文件按原路径拷回，再删掉 `migrations.json` 里的 `retired-topics` 一项（不删的话下次启动会再冻结一次）。
+- **没冻结上的**：写失败的话题下次启动再试；在那之前，绑定的 Harness 没有 app 的话题仍被拒绝（“本机器人没有本话题用的 Harness（…）”），已下线供应商的排队任务在启动 Harness 之前被拒绝。
+
+**旧卡统一回已失效**：下面这几种旧卡，点击时读到的记录不是当前形状，一律只回一句“这张卡已失效，请重新发起。”（`app/card_actions.py` 的 `STALE_TEXT`），回在那张卡下面：不崩、不开工、不改记录和卡面。
+
+| 旧卡 | 怎么认出来 |
+| --- | --- |
+| 两卡式或 schema 3 之前的启动卡 | `app/launch.py` 的 `stale_form` |
+| 加工作区选择之前的换配置卡 | 记录里既没有 `selected_workspace` 也没有 `no_place`（`cards/switch_form.py` 的 `stale_form`） |
+| 一次只查一个名字时的代答设置卡 | 视图只有 `found`、没有 `lookup`（`app/proxy_panel.py` 的 `stale_view`） |
+| 执行过程带翻页按钮的旧任务卡 | 按钮 kind 是 `bridge_trace` |
+| 已下架 Harness（如单独的豆包 Harness）的任务卡 | 任务记录的 `backend` 在 `RETIRED` 里（`app/card_routing.py` 的 `job_route`） |
+
+整个功能已经下线的按钮（`app/card_actions.py` 的 `RETIRED_TEXT`、`MOVED_CARDS`）照旧回“已下线”，不归这里。
+
+**`compat_report` 里的样子**：上表五种的兼容分支已删，在 `REMOVED` 里显示“已删”，明细写还剩多少条旧记录（点了回已失效）；计数只数活着的、release 早于那种记录当前形状的任务进程，不为 0 时退出码为 1。`retired-harness`、`retired-provider` 两项改数还没冻结的话题和还没去掉的启动默认、最近选择：迁移跑过的部署是 0；还没升级的部署计数不为 0 是正常的，升级后第一次启动就会迁完，这两项也不进[弃用预告](#弃用预告)的升级提示。所有部署都是 0 之后，迁移这一步和 `RETIRED`、`RETIRED_PREFIXES` 两张表可以一起删。
+
 ## 弃用预告
 
 下面这些在 `0.2.0` 之后的版本删除（`CHANGELOG.md` 的「Deprecated 弃用」）。升级前的检查替你看这个部署还用不用：`scripts/upgrade.sh --dry-run`、`scripts/deploy_bridge.sh --check-only`（扩展的 `./install upgrade --check-only` 也走它）发现还在用时列在 `pre.deprecated_in_use` 里，写明哪一项、计数和在哪；只提示，不拦这次升级。自己查：

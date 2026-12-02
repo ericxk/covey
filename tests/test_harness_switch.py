@@ -20,7 +20,7 @@ from support.fake_backends import InstructedBackend
 from support.git import commit_all, init_git_repo, run_git
 from support.launch_fixtures import MASO_MENU, write_maso_catalog
 from support.processes import leftover_check
-from support.records import write_topic
+from support.records import write_job, write_topic
 from support.sessions import write_session_id
 from support.world import UnifiedCase
 
@@ -32,7 +32,8 @@ from covey.app import harness_switch as hs
 from covey.app import switch_handoff
 from covey.app import model_usage
 from covey.cards import switch_form
-from covey.app.topics import retired_notice
+from covey.app.card_actions import STALE_TEXT
+from covey.core import migrate
 from covey.app.app import BridgeApp
 from covey.app.launch_models import available_models, harness_rank
 from covey.app.prompts import first_turn_message
@@ -50,7 +51,7 @@ from covey.core.roster import NAMES
 from covey.core.state import write_private_text
 from covey.core.history_storage import append_history
 from covey.core.store import invalidate_directory
-from covey.core.topics import read_topic, remember_topic_message
+from covey.core.topics import read_topic, remember_topic_message, retired_text
 from covey.core.workspaces import load_config, resolve_selection
 
 REAL_CODEX_SUMMARY = CodexBackend.handoff_summary  # Before any test patches it.
@@ -175,40 +176,56 @@ class HarnessSwitchTests(UnifiedCase):
             self.app.handle_event(event, self.ctx)
         self.assertEqual(self.said()[-1], HARNESS_CHANGED_REPLY)
 
-    def test_a_topic_on_a_removed_providers_model_is_refused_and_can_switch_to_a_live_one(self):
-        # TRAE and 豆包 were removed for good (the owner, 2026-11-05): a topic still on one of their models gets a
-        # notice naming the provider, no job, and 换配置 opens on it and moves it to a model that runs.
+    def test_a_card_from_before_the_workspace_select_says_it_is_stale_and_changes_nothing(self):
+        # 旧卡统一回已失效 (P2-4): its record names only the topic's workspace (neither selected_workspace nor no_place);
+        # every button on it gets the one line under the card, the record, the card and the topic stay as they are.
+        form, path, _ = self.open()
+        form.pop('no_place')
+        path.write_text(json.dumps(form))
+        before, topic = path.read_text(), self.topic()
+        self.assertTrue(switch_form.stale_form(form))
+        self.app.messenger.send_message.reset_mock()
+        with mock.patch.object(self.switch, 'replace') as replace:
+            for kind, option in ((hs.MODEL, 'claude:claude-model'), (hs.BUDGET, 'x'), (hs.CONFIRM, None), (hs.CANCEL, None)):
+                self.click(form, kind, option)
+        replace.assert_not_called()
+        self.assertEqual(self.said(), [STALE_TEXT] * 4)
+        self.assertEqual([c.kwargs['reply_to_message_id'] for c in self.app.messenger.send_message.call_args_list],
+                         [form['message_id']] * 4)
+        self.assertEqual((path.read_text(), self.topic()), (before, topic))
+        self.assertTrue(self.app.runtime.jobs.queue.empty())
+        # A card drawn since the home start, or one with the workspace select, is no stale one.
+        self.assertFalse(switch_form.stale_form({**form, 'no_place': True}))
+        self.assertFalse(switch_form.stale_form({**form, 'selected_workspace': 'project'}))
+
+    def test_a_topic_on_a_removed_providers_model_is_frozen_and_told_why(self):
+        # TRAE and 豆包 were removed for good (the owner, 2026-11-05); core/migrate.py retired-topics freezes a topic still
+        # on one of their models at the Bridge's start (P2-3): a message gets the provider's frozen notice in the thread, no
+        # job, and 换配置 no longer opens on it (a new topic picks another model).
         del self.app.apps['claude'].models.prepare_submission_context  # The real one, as the Bridge runs it.
-        for n, (model, name) in enumerate((("traex/meilin/claude-opus-5-5", "TRAE"), ("doubao/claude-opus-5-5", "豆包"))):
+        for n, model in enumerate(("traex/meilin/claude-opus-5-5", "doubao/claude-opus-5-5")):
             with self.subTest(model=model):
-                data = self.topic()
+                data = {k: v for k, v in self.topic().items() if k != 'retired'}
                 data.update(harness_id='claude', model=model, effort='xhigh')
                 write_topic(self.source, data)
+                self.assertEqual(migrate.retire_topics(self.ctx.state_dir), (1, []))  # The step the start runs.
+                self.assertEqual(self.topic()['retired'], 'provider')
                 self.receive(f'gone-{n}', 'continue please', root='src')
-                self.assertIn(f"已下线的供应商「{name}」", self.said()[-1])
-                self.assertIn("换配置", self.said()[-1])
+                self.assertEqual(self.said()[-1], retired_text('provider'))
                 self.assertTrue(self.app.runtime.jobs.queue.empty())
-                form, path, _ = self.open(click=f'open-gone-{n}')
-                self.assertEqual(form['current']['key'], 'claude:' + model)
-                self.assertNotIn('claude:' + model, form['models'])
-                self.assertIn('确认更换', json.dumps(switch_form.build_switch_card(form), ensure_ascii=False))
-                self.click(form, hs.MODEL, 'codex:codex-model')
-                self.click(json.loads(path.read_text()), hs.CONFIRM)
-                self.assertEqual(json.loads(path.read_text())['status'], 'done')
-                self.assertEqual((self.topic()['harness_id'], self.topic()['model']), ('codex', 'codex-model'))
-        self.receive('live', 'continue please', root='src')
-        job = self.app.runtime.jobs.queue.get_nowait()
-        self.assertEqual((job.harness_id, job.model), ('codex', 'codex-model'))
+                form, _, send = self.open(click=f'open-gone-{n}')
+                self.assertIsNone(form)
+                send.assert_not_called()
 
-    def test_a_topic_of_the_doubao_harness_gets_the_retired_notice_and_nothing_runs(self):
+    def test_a_topic_of_the_doubao_harness_is_frozen_and_nothing_runs(self):
         # 豆包 was a Harness until 2026-11-03; topics never moved to Claude Code keep harness_id "doubao". Its native
-        # session is no Claude session of this release, so the topic is retired like any removed Harness's.
+        # session is no Claude session of this release, so the topic is frozen like any removed Harness's.
         data = self.topic()
         data.update(harness_id='doubao', model='claude-opus-5-5')
         write_topic(self.source, data)
+        self.assertEqual(migrate.retire_topics(self.ctx.state_dir), (1, []))
         self.receive('old', 'continue please', root='src')
-        self.assertEqual(self.said()[-1], retired_notice('doubao'))
-        self.assertIn('豆包', self.said()[-1])
+        self.assertEqual(self.said()[-1], retired_text('harness'))
         self.assertTrue(self.app.runtime.jobs.queue.empty())
         form, _, send = self.open(click='open-doubao')
         self.assertIsNone(form)  # No 换配置 card for a topic no Harness of this release can run.
@@ -1056,6 +1073,26 @@ class HarnessSwitchTests(UnifiedCase):
                 self.app.handle_card_action_event(event, self.ctx)
         self.assertEqual(seen, ['codex'])  # The old job's process view still opens in its own Harness.
         self.assertIn(hs.STALE_CARD, self.said()[-1])
+
+    def test_a_task_card_of_a_removed_harness_s_job_says_it_is_stale(self):
+        # 旧卡统一回已失效 (P2-4): a job of the 豆包 Harness (folded into Claude Code, then removed) in a topic that went on
+        # elsewhere. Every button on its card gets the one line under the card; no handler, no job, no card write.
+        write_job(self.ctx.state_dir, 'doubao-job', job_id=9, backend='doubao', harness_id='doubao', kind='chat',
+                  status='done', chat_id='chat', topic_id=self.source.topic_id, message_id='doubao-job')
+        remember_topic_message(self.ctx.state_dir, self.source.topic_id, 'chat', 'doubao-card')
+        self.app.messenger.send_message.reset_mock()
+        with mock.patch.object(BridgeApp, 'handle_card_action_event', autospec=True) as handler, \
+                mock.patch('covey.app.runner_ipc.forward_card_action') as forward:
+            for kind in ('bridge_trace', 'bridge_job_retry', 'bridge_job_stop'):
+                event = {**self.event('doubao-card'), 'operator_id': 'owner', 'event_id': 'ev-doubao-' + kind,
+                         'action_value': {'kind': kind, 'topic_id': self.source.topic_id, 'job_id': 9}}
+                self.assertEqual(self.app._handle_card_action_event(event, self.ctx), 'stale_job')
+        handler.assert_not_called()
+        forward.assert_not_called()
+        self.assertEqual(self.said(), [STALE_TEXT] * 3)
+        self.assertEqual({c.kwargs['reply_to_message_id'] for c in self.app.messenger.send_message.call_args_list},
+                         {'doubao-card'})
+        self.assertTrue(self.app.runtime.jobs.queue.empty())
 
     def forms(self):
         return len(list((self.ctx.state_dir / 'switch-forms').glob('*.json')))

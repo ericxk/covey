@@ -581,8 +581,9 @@ def question_answer(env, request):
     if not chat:
         return reply(False, "还不知道主人的私聊。")
     topic_id, _ = resolve(env, chat, request.args.get("topic"))
-    if retired_topic(Path(env.state_dir), topic_id):
-        return reply(False, f"{label(env, topic_id)} 是已下线的前台话题，没有可回答的问题；这件事你自己在这一轮里做。")
+    if kind := retired_topic(Path(env.state_dir), topic_id):
+        what = "已下线的前台话题" if kind == "desk" else "已停用的话题"
+        return reply(False, f"{label(env, topic_id)} 是{what}，没有可回答的问题；这件事你自己在这一轮里做。")
     found = env.topics.target(env.state_dir, topic_id, chat)
     if found is None:
         return reply(False, f"{label(env, topic_id)} 现在不能回答（话题的 Harness 不可用或记录读不了）。")

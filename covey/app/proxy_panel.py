@@ -31,7 +31,7 @@ import subprocess
 import threading
 import uuid
 
-from covey.app.card_actions import action_label, form_fields
+from covey.app.card_actions import action_label, form_fields, tell_stale
 from covey.app.card_lanes import after_ack
 from covey.app.form_cards import replace_form_card, save_record
 from covey.app.launch_models import available_models, run_choice
@@ -43,7 +43,7 @@ from covey.cards.proxy_panel import (ADD, ADD_ALL, BUDGET, DISABLE, ENABLE, FIND
                                               MEMBERS, MEMBERS_ADD, MEMBERS_CANCEL, MODEL, PAGE, PAUSE, PROVIDER,
                                               QUERY_LIMIT, REFRESH, REMOVE, RESUME, SOURCE_OPEN, SOURCE_PAUSE,
                                               SOURCE_REMOVE, SOURCE_RESUME, TIER_BUDGET, TIER_MODEL, addable,
-                                              expired_card, folded_card, lookup_of, proxy_panel_card)
+                                              expired_card, folded_card, proxy_panel_card)
 from covey.core import proxy as records
 from covey.core import timing
 from covey.core.state import read_json
@@ -58,6 +58,12 @@ REPLACED = '这个查找结果已被新的查找替换，请按现在的结果�
 NO_PROFILE = '⚠️ 未配置以你身份查找联系人的 lark-cli profile（COVEY_PROXY_PROFILE）。'
 WHITELIST = frozenset({PAUSE, RESUME, REMOVE, SOURCE_OPEN, SOURCE_PAUSE, SOURCE_RESUME, SOURCE_REMOVE, PAGE})  # Its rows' controls.
 FAILURES = (RuntimeError, ValueError, OSError, subprocess.SubprocessError)
+
+
+def stale_view(view):
+    """A view not of the shape this release writes: one saved before lookups of several names (its one query's ``found``,
+    no ``lookup``). A click on its card gets 已失效 alone (app/card_actions.py STALE_TEXT)."""
+    return isinstance(view, dict) and isinstance(view.get('found'), dict) and not view.get('lookup')
 
 
 class Refused(Exception):
@@ -196,6 +202,10 @@ class ProxyPanel:
                 or not isinstance(revision, int) or isinstance(revision, bool)):
             return 'proxy_unknown'
         path = self.path(ctx, token)
+        found = self.menu.clicked(path, event)
+        if found is not None and stale_view(found['view']):  # Never changes: read without the lock.
+            tell_stale(self.proxy.messenger, ctx.profile, event, self.proxy.voice)  # The record and the card stay as they are.
+            return 'stale_card'
         later = follow = None
         outcome = 'proxy_panel'
         with self.menu.lock(path):
@@ -365,24 +375,19 @@ class ProxyPanel:
     @staticmethod
     def spend(view):
         """An add went through: the search result leaves the card, kept only for a click drawn with it."""
-        view.update(spent=lookup_of(view) or view.get('spent'), lookup=None, found=None)
+        view.update(spent=view.get('lookup') or view.get('spent'), lookup=None, found=None)
 
     @staticmethod
     def searched(view, value):
         """The search result a click on it names: the one on the card, or the one an add took off it."""
-        return next((lookup for lookup in (lookup_of(view), view.get('spent'))
+        return next((lookup for lookup in (view.get('lookup'), view.get('spent'))
                      if lookup and lookup['id'] and value.get('lookup') == lookup['id']), None)
 
     def candidate(self, view, value, old):
-        """The candidate an 添加 names: by its key in the search result it was drawn with."""
-        if 'candidate' not in value:  # A card drawn before several names: the index of its candidate.
-            lookup = lookup_of(view)
-            items = (lookup or {}).get('items') or []
-            found = items[0]['candidates'] if lookup and not lookup['id'] and items else []
-            index = value.get('index')
-            if old or not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(found):
-                raise Refused('这个查找结果已失效，请重新查找。')
-            return found[index]
+        """The candidate an 添加 names: by its key in the search result it was drawn with (a button drawn before several
+        names, by its index, names none any more)."""
+        if 'candidate' not in value:
+            raise Refused('这个查找结果已失效，请重新查找。')
         lookup = self.searched(view, value)
         if not lookup:
             raise Refused(REPLACED)

@@ -55,8 +55,6 @@ DECISION_CHARS = 600  # A decision's: the question and the answer as given.
 CODE_LETTERS = {"rule": "R", "decision": "D", "note": "N"}
 CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford base32: no I, L, O, U.
 CODE_RE = re.compile(r"^[RDN][0-9A-HJKMNP-TV-Z]{4,6}$")
-# What the turns and the tools wrote before: a principle's p + 6 hex, a knowledge entry's k + 6 hex, a memory number M12.
-LEGACY_RE = re.compile(r"^(?:p[0-9a-f]{6}|k[0-9a-f]{6}|M\d{2,3})$")
 
 MEMORY_DIR = memory_rev.MEMORY_DIR  # "memory"
 GLOBAL_FILE = "global.json"
@@ -243,10 +241,6 @@ def topic_rewrite(state_dir, topic_id, entry_id, *, text=None, kind=None, delete
 
 def is_code(text) -> bool:
     return bool(CODE_RE.match(str(text or "")))
-
-
-def is_legacy(text) -> bool:
-    return bool(LEGACY_RE.match(str(text or "")))
 
 
 def touch_rev(state_dir, now: float | None = None) -> None:
@@ -793,9 +787,9 @@ def _exact(state_dir, key: str) -> Entry | None:
 
 
 def find(state_dir, key: str) -> Entry | None:
-    """The entry a ref, a short code or an old id (``LEGACY_RE``'s p…/k…, an alias) names; None when none does. A ref
-    that is an entry's own names that entry (one moved away is still there, archived); a ref no entry has, the entry that
-    has it as an alias (memory/codes.json). A memory number of a turn (``M12``) names an entry only with that turn's
+    """The entry a ref, a short code or an old id (a principle's p + 6 hex, a knowledge entry's k + 6 hex: an alias) names;
+    None when none does. A ref that is an entry's own names that entry (one moved away is still there, archived); a ref no
+    entry has, the entry that has it as an alias (memory/codes.json). A memory number of a turn (``M12``) names an entry only with that turn's
     ``memory_ids``: ``find_in_turn``."""
     key = str(key or "").strip()
     if not key:

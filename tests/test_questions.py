@@ -553,19 +553,6 @@ class QuestionTest(QuestionFixture, unittest.TestCase):
         self.assertIn("later", queued.user_text)
         self.rpc.answer.assert_not_called()
 
-    def test_an_answer_that_would_run_on_a_removed_providers_model_is_refused_before_it_is_saved(self):
-        # Job 2279 of the live data: waiting on a question, on a TRAE model. The answer would start a task
-        # there; it is refused as certain, not saved and left 送达状态未确认.
-        self.job.backend_control = None
-        real = self.app.harness.topic_record
-        retired = lambda *args: {**(real(*args) or {}), "model": "traex/huaxingyao/claude-opus-5-5"}  # noqa: E731
-        with mock.patch.object(self.app.harness, "topic_record", side_effect=retired):
-            with self.assertRaisesRegex(ValueError, "已下线的供应商「TRAE」.*换配置"):
-                self.app.questions.submit_answer(self.ctx_topic, "oc_chat", self.token, {"answer_0": "later"}, "id")
-        saved = json.loads(self.path.read_text())
-        self.assertEqual((saved["status"], saved.get("answers")), ("pending", None))
-        self.assertTrue(self.app.runtime.jobs.queue.empty())
-
     def test_question_card_has_no_default_answer_and_supports_multiline(self):
         # Two questions: the dropdown (one single-choice question has a button per option, TopLevelPickTest).
         element = question_element({**self.record, "questions": self.record["questions"] + [

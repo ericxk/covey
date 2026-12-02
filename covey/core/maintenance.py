@@ -34,7 +34,7 @@ from covey.core.backup import (BACKUP_KEEP, back_up, create_backup, last_backup,
 from covey.core.loops import every
 from covey.core.maintenance_report import Report, mib, tree_bytes
 from covey.core.maintenance_rules import DRY_RUN, FREE, LOCKED, REMOVALS, RULES, Run
-from covey.core.migrate import migrate, pending
+from covey.core.migrate import describe, migrate, pending
 from covey.core.state import DAY, read_object, write_json
 from covey.core.web_profile import WEB_CACHE_BYTES, web_caches, web_profile
 
@@ -129,8 +129,7 @@ def dry_run_report(state, *, now=None):
         lines += rule.report(out, plan)
     todo = pending(state)
     lines.append("旧记录迁移（core/migrate.py，--apply 和 Bridge 启动时先做）："
-                 + ("，".join(f"{name} 还没做完，内嵌执行过程待写成 traces/ 文件的记录 {count} 条"
-                             for name, count in todo.items()) or "已做完"))
+                 + ("，".join(f"{name} 还没做完，{describe(state, name, count)}" for name, count in todo.items()) or "已做完"))
     return "\n".join(lines) + "\n"
 
 

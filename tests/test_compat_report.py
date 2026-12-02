@@ -102,7 +102,8 @@ class ReportTests(unittest.TestCase):
         code, rows = self.run_report()
         self.assertEqual(code, 0)
         self.assertEqual({name: row["verdict"] for name, row in rows.items()},
-                         {**{c.name: "可删" for c in compat.CHECKS + compat.NOTICES}, "lock-recheck": "已删"})
+                         {**{c.name: "可删" for c in compat.CHECKS + compat.NOTICES}, "lock-recheck": "已删",
+                          **dict.fromkeys(compat.STALE_CHECKS, "已删")})
 
     def test_the_deprecated_checks_are_marked_in_both_outputs_and_run_alone(self):
         # 弃用预告 (CHANGELOG Deprecated): what the first release after RETIRES removes.
@@ -214,9 +215,13 @@ class ReportTests(unittest.TestCase):
         self.write("topics/t4/topic.json", {"harness_id": "doubao"})  # A Harness, then a provider; both removed.
         self.write("topics/t5/topic.json", {"harness_id": "claude", "model": "traex/meilin/claude-opus-5-5"})
         self.write("topics/t6/topic.json", {"harness_id": "claude", "model": "claude-opus-5-5"})
+        # Frozen by core/migrate.py retired-topics: refused as frozen, so neither needs the migration any more.
+        self.write("topics/t7/topic.json", {"harness_id": "neeko", "retired": "harness"})
+        self.write("topics/t8/topic.json", {"harness_id": "claude", "model": "kiro-shared/claude-opus-5-5", "retired": "provider"})
         # A "doubao:" key of the Harness is on no menu, so skipped without any code.
         self.write("launch-defaults/chat.json", {"model_choice": "doubao:claude-opus-5-5"})
         self.write("launch-defaults/other.json", {"model_choice": "claude:doubao/claude-opus-5-5"})
+        self.write("launch-defaults.json", {"model_choice": "codex:magpie/gpt-x"})  # The latest anywhere.
         self.write("model-usage.json", {"events": [{"model": "doubao:claude-opus-5-5"}, {"model": "claude:opus"},
                                                    {"model": "claude:kiro-shared/claude-opus-5-5"}]})
         self.write("launch-forms/old.json", {"schema_version": 2})
@@ -248,31 +253,35 @@ class ReportTests(unittest.TestCase):
         self.write("job-diffs/y/diff.json", {"files": [{"path": "a"}]})
         self.write("switch-forms/old.json", {"token": "old", "selected_model": "claude:opus"})
         self.write("switch-forms/new.json", {"token": "new", "selected_workspace": "w"})
+        self.write("switch-forms/home.json", {"token": "home", "no_place": True})  # Drawn since the home start: current.
         self.register(["/absolute/python3", "/absolute/bin/lark_bridge.py"])
         _, rows = self.run_report()
         counts = {name: (row["verdict"], row["count"]) for name, row in rows.items()}
         self.assertEqual(counts["retired-harness"], ("还要留", 3))
         self.assertEqual(rows["retired-harness"]["detail"], "codex-w 1、doubao 1、neeko 1")
-        self.assertEqual(counts["retired-launch-form"], ("还要留", 2))
+        # Taken out for 已失效 (旧卡统一回已失效): no record needs them, the old ones are said in the detail.
+        self.assertEqual((counts["retired-launch-form"], rows["retired-launch-form"]["detail"]),
+                         (("已删", 0), "2 条旧启动卡，点了回已失效"))
         self.assertEqual(counts["embedded-trace"], ("还要留", 1))
         self.assertEqual(rows["embedded-trace"]["detail"], "最新一条 2026-10-19")
         self.assertEqual(counts["card-sequence-floor"], ("还要留", 1))
         self.assertEqual(counts["local-state"], ("还要留", 1))
-        self.assertEqual(counts["panel-lookup"], ("还要留", 1))
-        self.assertEqual(rows["panel-lookup"]["detail"], "old.json")
-        self.assertEqual(counts["trace-pages"], ("还要留", 3))  # d and e have no created_at: older.
-        self.assertEqual(rows["trace-pages"]["detail"], "最新一条 2026-11-03")
-        self.assertEqual(counts["retired-provider"], ("还要留", 3))
-        self.assertEqual(rows["retired-provider"]["detail"], "话题 1、启动默认 1、最近选择 1")
+        self.assertEqual((counts["panel-lookup"], rows["panel-lookup"]["detail"]), (("已删", 0), "1 条旧代答设置卡，点了回已失效"))
+        # d and e have no created_at: older.
+        self.assertEqual((counts["trace-pages"], rows["trace-pages"]["detail"]),
+                         (("已删", 0), "3 条带翻页按钮的旧任务卡，点了回已失效"))
+        self.assertEqual(counts["retired-provider"], ("还要留", 4))
+        self.assertEqual(rows["retired-provider"]["detail"], "话题 1、启动默认 2、最近选择 1")
         # Claude's options of removed code still passed: its transport's (ab0ce25) and the TRAE provider's; the
         # "codex" entry is never read, so it is not counted.
         self.assertEqual(counts["removed-options"], ("还要留", 3))
         self.assertEqual(rows["removed-options"]["detail"], "harnesses.json 里 --claude-transport 1、--traex-* 2")
-        self.assertEqual(counts["doubao-jobs"], ("还要留", 1))
+        self.assertEqual((counts["doubao-jobs"], rows["doubao-jobs"]["detail"]), (("已删", 0), "1 条豆包任务记录的任务卡，点了回已失效"))
         self.assertEqual(counts["auto-retry-kind"], ("还要留", 1))
         self.assertEqual(counts["fat-diff-index"], ("还要留", 1))
-        self.assertEqual(counts["switch-form-fields"], ("还要留", 1))
-        self.assertEqual(rows["switch-form-fields"]["detail"], "old.json")
+        self.assertEqual((counts["switch-form-fields"], rows["switch-form-fields"]["detail"]),
+                         (("已删", 0), "1 条旧换配置卡，点了回已失效"))
+        self.assertEqual({row["removed"] for name, row in rows.items() if name in compat.STALE_CHECKS}, {compat.STALE})
 
     def release(self, name, files=None, manifest=None):
         """A release directory as scripts/assemble_release.py makes one: its covey/ files and RELEASE_MANIFEST."""
@@ -370,6 +379,34 @@ class ReportTests(unittest.TestCase):
         row = self.run_report()[1]["removed-harness-runners"]
         self.assertEqual((row["verdict"], row["count"], row["detail"]), ("还要留", 1, "gone"))
 
+    def test_a_runner_of_a_release_from_before_a_records_shape_fails_the_report(self):
+        # The removed stale-card branches (旧卡统一回已失效) rest on no live runner still drawing the old shape.
+        locks = {"core/locks.py": "def _same_file(): pass\n"}  # Not a runner the lock re-check's removal needs.
+        new = self.release("aaaaaaa3-bbbbbbb3", {"app/interaction.py": "# compat(dd3ee63): pages; retire when …\n", **locks})
+        old = self.release("aaaaaaa4-bbbbbbb4", {"app/interaction.py": "def show_trace_page(): pass\n", **locks})
+        self.write("runs/new/runner.json", {"release": str(new)})
+        self.alive = {"new"}
+        code, rows = self.run_report()
+        self.assertEqual((code, rows["trace-pages"]["verdict"], rows["trace-pages"]["count"]), (0, "已删", 0))
+        self.write("runs/old/runner.json", {"release": str(old)})
+        self.alive = {"new", "old"}
+        code, rows = self.run_report()
+        self.assertEqual((code, rows["trace-pages"]["verdict"], rows["trace-pages"]["detail"]),
+                         (1, "已删但还有数据要它", "任务进程 old"))
+        self.write("runs/odd/runner.json", {"release": "/somewhere/a-worktree"})
+        self.alive.add("odd")
+        code, rows = self.run_report()
+        self.assertEqual((rows["trace-pages"]["verdict"], rows["trace-pages"]["count"]), ("不知道", None))
+        # A release with this batch's code: the mark is gone and git does not place the old commit, yet it draws no page
+        # control (not taken for an older one).
+        after = self.release("aaaaaaa5-bbbbbbb5", {"app/interaction.py": "def interaction_action(): pass\n",
+                                                   "app/card_actions.py": "def tell_stale(messenger): pass\n", **locks})
+        for name in ("new", "old", "odd"):
+            (self.state / "runs" / name / "runner.json").write_text(json.dumps({"release": str(after)}))
+        code, rows = self.run_report()
+        self.assertEqual((code, rows["trace-pages"]["verdict"], rows["trace-pages"]["count"]), (0, "已删", 0))
+        self.assertEqual({rows[name]["count"] for name in compat.STALE_CHECKS}, {0})
+
     def test_a_runner_without_the_lock_recheck_fails_the_report(self):
         # The condition the lock re-check's removal rests on (repo review R2): no such runner alive.
         release = Path(self.temp.name) / "releases" / "af89642"
@@ -397,7 +434,7 @@ class ReportTests(unittest.TestCase):
         with mock.patch.object(compat, "runner_alive", lambda run: True), redirect_stdout(out):
             compat.main(["--state", str(self.state), "--service-root", str(self.services)])
         self.assertEqual(snapshot(), before)
-        self.assertIn("还要留\tretired-harness\tapp/topics.py (d3aaeb6)\t1\tneeko 1", out.getvalue())
+        self.assertIn("还要留\tretired-harness\tcore/migrate.py (d3aaeb6)\t1\tneeko 1", out.getvalue())
         self.assertEqual(os.listdir(self.state / "jobs"), ["a.json"])
 
 

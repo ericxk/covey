@@ -113,6 +113,13 @@ class WebSyncContractTest(unittest.TestCase):
         self.assertEqual(covey - page, set(covey_only), f"{what}: only on Covey's side")
         self.assertEqual(page - covey, set(page_only), f"{what}: only on the page's side")
 
+    def test_the_contract_version_is_the_same_on_both_sides(self):
+        # The handshake (docs/compat.md 弃用预告): Covey pushes CONTRACT_VERSION, the page answers with its own; a bump on one
+        # side alone would tell every page it is out of date, or never tell one that is.
+        page = re.search(r"^export const CONTRACT_VERSION = (\d+);$", API.read_text(encoding="utf-8"), re.M)
+        self.assertIsNotNone(page, "web/shared/api.interface.ts has no CONTRACT_VERSION")
+        self.assertEqual(int(page.group(1)), web_sync.CONTRACT_VERSION)
+
     def test_the_outbox_kinds_are_the_same_on_both_sides_and_covey_does_each(self):
         page = ts_array("OUTBOX_KINDS")
         self.assertEqual(len(page), len(set(page)))
@@ -266,7 +273,6 @@ class StoreShapeTest(unittest.TestCase):
     def test_codes_old_ids_and_the_files_beside_what_an_older_release_rewrites(self):
         self.assertTrue(memstore.is_code("R7K2Q"))
         self.assertFalse(memstore.is_code("RIL0O"))  # Crockford: no I, L, O, U.
-        self.assertTrue(all(memstore.is_legacy(old) for old in ("p7dcce3", "k48ccd6", "M12")))
         state = Path("/absolute/state")
         self.assertEqual(memstore.sidecar_path(state, "project", "p1").as_posix(), "/absolute/state/projects/p1/memory-v2.json")
         self.assertEqual(memstore.usage_path(state).as_posix(), "/absolute/state/memory/usage.json")

@@ -13,12 +13,13 @@ from typing import Any
 
 from covey.app import butler_tracks, dispatch_cards, relay_stops, runner_ipc, strangers
 from covey.app.binding import JOB_STARTING, STALE_CARD, stale_job_card
-from covey.app.card_actions import action_value, card_object, click_kind, moved_card_text, ACTIONS
+from covey.app.card_actions import action_value, card_object, click_kind, moved_card_text, tell_stale, ACTIONS
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.core import inbound_ledger, job_archive, timing
 from covey.core.harness import BridgeContext
 from covey.core.jobs import JOB_STOP_ACTION_KIND, harness_of
 from covey.core.locks import LOCK
+from covey.core.roster import RETIRED
 from covey.core.state import claim_once, read_json, write_durable_json
 from covey.core.store import directory_store, one_scan
 from covey.core.topics import has_topic_message, message_topic, read_topic
@@ -341,6 +342,11 @@ class CardRouting:
                                                 chat_id=event.get('chat_id'))
         if record is None:
             return app, target
+        if record.get('backend') in RETIRED:
+            # A task card of a removed Harness's job (core/roster.py RETIRED): every button on it gets 已失效 alone
+            # (app/card_actions.py STALE_TEXT); nothing is started or redrawn.
+            tell_stale(app.messenger, target.profile, event, app.voice)
+            return None
         topic = read_topic(target)
         if raw.get('kind') in JOB_STARTING and stale_job_card(topic, record):
             # A stopped relay's 检查并继续 at the top level says so on its own card, redrawn (app/relay_stops.py); a task card's

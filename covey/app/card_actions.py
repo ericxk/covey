@@ -234,6 +234,32 @@ RETIRED_TEXT = {
     "bridge_project_triage_wrong": "分流记录里的「不对」已下线，没有改任何东西：要纠正负责人替你答的，到那个专项话题里直接说。",
     "bridge_project_triage_fix": "分流记录里的「不对」已下线，这次提交没有生效：要纠正负责人替你答的，到那个专项话题里直接说。",
 }
+# A click whose record is not of the shape this release writes (旧卡统一回已失效): a launch form published as two cards or
+# before schema 3 (app/launch.py stale_form), a 换配置 form from before its workspace select (cards/switch_form.py
+# stale_form), a 代答设置 card's view from before lookups of several names (app/proxy_panel.py stale_view), a task card's
+# page control from before one page (app/interaction.py) or a button on the task card of a removed Harness's job
+# (app/card_routing.py job_route). It gets STALE_TEXT alone, under the card (``tell_stale``): nothing is done, nothing is
+# started, the card stays as it is. Not a button taken off the cards (RETIRED_TEXT) nor a feature taken out (MOVED_CARDS).
+STALE_TEXT = "这张卡已失效，请重新发起。"
+
+
+class StaleCard(ValueError):
+    """A topic's click handler found its record not of the current shape: app/app.py card_action_failed says STALE_TEXT alone
+    (``tell_stale``), not "…未完成：…"."""
+
+    def __init__(self):
+        super().__init__(STALE_TEXT)
+
+
+def tell_stale(messenger, profile, event, voice) -> None:
+    """STALE_TEXT as a reply to the clicked card (in its thread when it is in one), once per click: keyed by the click's
+    event, so a replayed one says nothing more. Nothing else: no record or card is written."""
+    message, chat = str(event.get("message_id") or ""), str(event.get("chat_id") or "")
+    if message and chat:
+        messenger.send_message(profile, chat, STALE_TEXT, voice.key("stale-card", str(event.get("event_id") or message)),
+                               reply_to_message_id=message, voice=voice)
+
+
 # compat: cards sent by a feature that was taken out: (kind, the prefix of its forms' button names) -> what a click gets
 # (a card kind not in ACTIONS is otherwise dropped without a word). Paseo (covey_paseo) was taken out.
 MOVED_CARDS = {("bridge_paseo", "bridge_paseo_"): "Paseo 已下线，卡片上的操作没有执行。"}

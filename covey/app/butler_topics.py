@@ -189,8 +189,10 @@ def topic_ref(env, chat, name):
                 "要停整个专项，请主人在专项卡上点“停”，或告诉主人。")
     if is_butler_topic(found, chat):
         return "这是管家自己，不是一个话题。"
-    if retired_topic(Path(env.state_dir), found):
-        return (f"{text} 是已下线的前台话题（11-07 的旧布局），不再接新消息，也不能分叉：这件事你自己在这一轮里做，"
+    if kind := retired_topic(Path(env.state_dir), found):
+        what = {"desk": "已下线的前台话题（11-07 的旧布局）", "harness": "已停用的话题（它用的 Harness 已下架）",
+                "provider": "已停用的话题（它的模型来自已下线的供应商）"}.get(kind, "已停用的话题")
+        return (f"{text} 是{what}，不再接新消息，也不能分叉：这件事你自己在这一轮里做，"
                 "或者用 topic_start 开一个新话题。")
     target = env.topics.target(Path(env.state_dir), found, chat)
     if target is None:

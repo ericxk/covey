@@ -20,8 +20,8 @@ from support.world import LaunchCardCase, PickerCase, UnifiedCase
 
 from support import requires_extension
 from covey.cards.task_status import status_markdown
+from covey.app.card_actions import STALE_TEXT, StaleCard
 from covey.app.launch import (
-    RETIRED_TEXT,
     card_token,
     publish_launch_cards,
     UNDELIVERED_STATUS,
@@ -297,7 +297,8 @@ class LaunchCardTests(LaunchCardCase):
         self.path.write_text(json.dumps(record))
         return record
 
-    def test_every_control_on_a_retired_form_is_refused_and_changes_nothing(self):
+    def test_every_control_on_a_stale_form_says_it_is_stale_and_changes_nothing(self):
+        # 旧卡统一回已失效 (app/card_actions.py STALE_TEXT): one line under the clicked card, the form as it was.
         self.prepare_card()
         directory=self.app.directory_picker
         directory.started=True  # The test runs each queued click itself.
@@ -316,11 +317,13 @@ class LaunchCardTests(LaunchCardCase):
                         controller.dispatch(self.ctx,event)
                         handler,*args=controller.queue.get_nowait()
                         handler(*args)
-                    with self.assertRaisesRegex(ValueError,RETIRED_TEXT.rstrip('。')):
+                    with self.assertRaises(StaleCard):  # app/app.py card_action_failed says STALE_TEXT alone.
                         submit_launch_form(self.child,self.target,{**self.submit,'event_id':f's{n}'})
                 self.assertEqual(lark.calls, [])
                 replies=self.app.messenger.send_message.call_args_list
-                self.assertEqual([(c.args[2],c.kwargs['reply_to_message_id']) for c in replies],[(RETIRED_TEXT,'task')]*3)
+                self.assertEqual([(c.args[2],c.kwargs['reply_to_message_id']) for c in replies],
+                                 [(STALE_TEXT,budget['message_id']),(STALE_TEXT,self.callback['message_id']),
+                                  (STALE_TEXT,self.submit['message_id'])])
                 self.assertEqual(len({c.args[3] for c in replies}),3)  # One reply per click.
                 self.assertEqual(self.record(),before)
                 self.assertEqual(find_job_record(self.ctx.state_dir,'task')['status'],'waiting_workspace')
@@ -336,7 +339,7 @@ class LaunchCardTests(LaunchCardCase):
         self.assertTrue(submit_launch_form(self.child,self.target,{**self.submit,'event_id':'e3'}))
         record['status']='replaced'
         self.path.write_text(json.dumps(record))
-        with self.assertRaisesRegex(ValueError,RETIRED_TEXT.rstrip('。')):
+        with self.assertRaisesRegex(StaleCard,STALE_TEXT):
             submit_launch_form(self.child,self.target,{**self.submit,'event_id':'e4'})
         self.assertTrue(self.app.runtime.jobs.queue.empty())
 

@@ -23,7 +23,7 @@ from concurrent.futures import Future, TimeoutError
 from covey.app.card_queue import CardActionQueue
 from covey.app.form_cards import LAUNCH_FORM_LOCK, replace_form_card
 from covey.app.launch import (OWNER_ONLY_DIRECTORY, rebuild_launch_card, refuse_on_launch_card,
-                                       refuse_retired_form, retired_form, retired_form_at, selected_effort)
+                                       selected_effort, stale_form, stale_form_at)
 from covey.cards.launch_config import PICKER_PREFIX
 from covey.cards.directory import DIRECTORY_FORM_PREFIX, directory_card, visible_entries
 from covey.core import devices
@@ -31,7 +31,7 @@ from covey.core.text import literal
 from covey.app.menu_panel import valid_token
 from covey.core.locks import resource_lock
 from covey.core.workspaces import add_workspace
-from covey.app.card_actions import action_value, card_object, form_fields
+from covey.app.card_actions import action_value, card_object, form_fields, tell_stale
 from covey.core.workspaces import load_config
 from covey.core.state import read_json
 from covey.core.topics import load_topic
@@ -491,8 +491,8 @@ class DirectoryPicker(CardActionQueue):
             return
         action, name, fields, opening, token = click
         path = ctx.state_dir / 'launch-forms' / (token + '.json')
-        if (retired := retired_form_at(path, event)) is not None:
-            refuse_retired_form(self.topics, ctx, retired, event)
+        if stale_form_at(path, event):  # Its form and waiting messages stay as they are.
+            tell_stale(self.topics.messenger, ctx.profile, event, self.topics.voice)
             return
         with resource_lock(LAUNCH_FORM_LOCK, path):
             try:
@@ -526,7 +526,7 @@ class DirectoryPicker(CardActionQueue):
     def _card_current(ctx, event, record, topic):
         """Whether the click is on the launch card as it is now, of a topic that has not started: the picker
         is only for a ready launch card, bound as when it was drawn."""
-        return not (retired_form(record) or record.get('new_topic')
+        return not (stale_form(record) or record.get('new_topic')
                     or topic.get('workspace_locked') or topic.get('harness_locked')
                     or any((ctx.state_dir / 'topics' / record['topic_id']).glob('*_session_id'))
                     or record.get('status') != 'ready' or not record.get('card_id')

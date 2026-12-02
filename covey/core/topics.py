@@ -107,15 +107,29 @@ def proxy_topic(ctx) -> bool:
         return False
 
 
-# topic.json's ``retired``: "desk" for a front-desk topic (前台话题, the retired desk_topics layout) that
-# core/migrate.py desk-retire froze. Nothing goes into it any more: a message quoting
-# its cards goes to the butler (app/butler.py app_for), a click on them gets RETIRED_TEXT
-# (app/task_controls.py retired_action), the butler's tools say so (app/butler_topics.py find_topic).
+# topic.json's ``retired``, what froze the topic (core/migrate.py): "desk" for a front-desk topic (前台话题, the retired
+# desk_topics layout, desk-retire), "harness" for one bound to a removed Harness and "provider" for one on a removed
+# provider's model (retired-topics). Nothing goes into it any more: a message quoting its cards goes to the butler
+# (app/butler.py app_for), a message or a click in it gets its RETIRED_TEXTS line (app/task_controls.py retired_action), the
+# butler's tools say so (app/butler_topics.py find_topic). Any other non-empty value freezes it as well (an older release
+# treats every one so), with the generic line.
 RETIRED_TEXT = "这个前台话题已下线，不再接新消息；在私聊里直接跟管家说要做什么。"
+RETIRED_TEXTS = {
+    "desk": RETIRED_TEXT,
+    "harness": "这个话题用的 Harness 已下架，话题已停用、不能继续；请在主聊天发送新消息，选择其他模型开始新话题。",
+    "provider": "这个话题的模型来自已下线的供应商，话题已停用、不能继续；请在主聊天发送新消息，选择其他模型开始新话题。",
+}
+RETIRED_ANY = "这个话题已停用，不能继续；请在主聊天发送新消息开始新话题。"
+
+
+def retired_text(kind) -> str:
+    """What a message or a click in a topic frozen as ``kind`` (topic.json ``retired``) is told."""
+    return RETIRED_TEXTS.get(kind, RETIRED_ANY)
 
 
 def retired_topic(state_dir, topic_id) -> str:
-    """``topic_id``'s topic.json ``retired`` ("desk": core/migrate.py RETIRED_DESK), '' when it is none's or cannot be read."""
+    """``topic_id``'s topic.json ``retired`` (core/migrate.py: "desk", "harness" or "provider"), '' when it is none's or
+    cannot be read."""
     if not topic_id or not isinstance(topic_id, str) or "/" in topic_id:
         return ""
     retired = read_object(topic_file(Path(state_dir), topic_id)).get("retired")

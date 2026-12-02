@@ -253,7 +253,7 @@ def fold_older(elements, briefs, room, end=None):
 OLD_SNAPSHOT_BYTES = 23200  # The budget of a snapshot saved without one; a new trace writes its own (core/trace.py TRACE_BYTES).
 TRACE_ELEMENTS = 115  # The whole panel's nodes, its wrapper's (WRAPPER_NODES) among them.
 # The wrapper cards/trace_updates.py panel_json puts around the records: the two column sets and their columns, the
-# collapsible with its title and chevron, the figures line, and a page notice of an older card's.
+# collapsible with its title and chevron, the figures line, and one node to spare (an older card's page notice, once).
 WRAPPER_NODES = 9
 # The whole panel's CardKit size (cards/card_cost.py), of the card's CARD_COST_BUDGET (300,000). A panel full to its bytes
 # with ordinary steps measured 100,000-112,000, a 600-line plan beside 100 commands 130,000; one of many very short steps
@@ -520,12 +520,11 @@ class PanelModel(NamedTuple):
     """The process panel 执行过程 (TraceView.panel_model), drawn by cards/trace_updates.py ``panel_json``."""
     state: str  # "12 步", "等待进展" or "无执行记录", with " · 用时 …" on an ended timed one.
     live: bool  # The turn runs: the title says 在做 and the first line inside has ``state``.
-    # Drawn open: only a redraw the owner asked for by opening it (an old card's page controls, app/interaction.py
-    # show_trace_page). A running panel starts folded too: the status line says 现在：… (docs/ui.md 5.2).
+    # Drawn open (``panel_model``'s ``opened``): only as the owner left it open. A running panel starts folded too: the
+    # status line says 现在：… (docs/ui.md 5.2).
     expanded: bool
     elements: list  # The records, or one line that there are none.
     rows: int  # The records' count.
-    notice: dict | None = None  # Above the records: a typed page that does not exist (app/interaction.py).
 
     @property
     def ended_empty(self):

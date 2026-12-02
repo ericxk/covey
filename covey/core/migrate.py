@@ -28,6 +28,14 @@ it stopped. Nobody sees a change: the records keep what older releases read.
   rollback is taken at the next start, so each start compares a few stats (the global files, each project's memory.json)
   with what the last run saw and runs again only when one changed. No topic directory is read: a topic's lines get their
   codes the first time something reads them.
+- retired-topics: a topic bound to a removed Harness (core/roster.py RETIRED) gets ``retired: "harness"`` in its topic.json, one
+  on a removed provider's model (core/providers.py RETIRED_PREFIXES) ``retired: "provider"``, every field it had kept: frozen as
+  a desk-retire one is (core/topics.py retired_topic), its messages and clicks told why (core/topics.py RETIRED_TEXTS). The same
+  step takes a removed provider's model out of the launch defaults (app/launch.py ``launch_defaults``: ``model_choice`` and its
+  ``effort``) and the recent model choices (app/model_usage.py). Before its first write it copies every file it is about to
+  change to backups/retired-topics-<time>/ (their paths under the state directory kept); with no copy it writes nothing. Its
+  mark keeps the names it covered (``COVERS``): a Harness or provider removed later (an extension's too) runs it again at the
+  next start. ``plan`` lists what it would still change, reading only (maintenance --dry-run names the topics).
 
 The steps of ``HOME_STEPS`` need the home, the service's ``--workdir``: they run at the Bridge's start, which passes it
 (``migrate(..., workdir=)``), before anything else; maintenance ``--apply`` has none and leaves them to it, and its
@@ -52,7 +60,7 @@ from pathlib import Path
 from covey.core import memstore, projects
 from covey.core.jobs import find_job_record, read_job_record
 from covey.core.locks import LOCK, resource_lock
-from covey.core.state import epoch_seconds, read_object, write_json
+from covey.core.state import epoch_seconds, read_for_write, read_object, write_json
 from covey.core.trace_store import has_trace, save_embedded
 
 MIGRATIONS = "migrations.json"
@@ -65,13 +73,21 @@ MEMORY_V2 = "memory_v2"
 MEMORY_BACKUP = "memory-v2-"  # backups/memory-v2-<time>/: the memory files as the first memory_v2 run found them.
 DESK_REGISTRY = Path("main-thread") / "desk"  # One empty file per front-desk topic id (older releases).
 RETIRED, RETIRED_DESK = "retired", "desk"  # topic.json's key and value (core/topics.py retired_topic).
+RETIRED_TOPICS = "retired-topics"
+RETIRED_HARNESS, RETIRED_PROVIDER = "harness", "provider"  # topic.json's ``retired`` values retired-topics writes.
+RETIRED_BACKUP = "retired-topics-"  # backups/retired-topics-<time>/: the files retired-topics changed, as it found them.
+# app/launch.py CHAT_DEFAULTS and LATEST_DEFAULTS (a chat's last launch, the latest anywhere), app/model_usage.py USAGE.
+LAUNCH_DEFAULTS, LATEST_DEFAULTS, MODEL_USAGE = "launch-defaults", "launch-defaults.json", "model-usage.json"
+DEFAULTS_DROPPED = ("model_choice", "effort")  # A launch default's model and the budget it had for it.
 FAILED_KEYS = 20  # Keys named in the summary line per step.
 
 
 def done(state_dir: Path) -> dict:
-    """The steps marked done in ``state_dir`` (name -> what it did)."""
+    """The steps marked done in ``state_dir`` (name -> what it did); one of ``COVERS`` only while its mark covers every
+    name it covers now."""
     return {name: value for name, value in read_object(Path(state_dir) / MIGRATIONS).items()
-            if (name in STEPS or name in HOME_STEPS) and isinstance(value, dict) and value.get("done")}
+            if (name in STEPS or name in HOME_STEPS) and isinstance(value, dict) and value.get("done")
+            and (name not in COVERS or set(COVERS[name]()) <= set(value.get("covers") or ()))}
 
 
 def _mark(state_dir: Path, name: str, value: dict) -> None:
@@ -160,6 +176,158 @@ def _desk_left(state_dir: Path) -> int:
                if (data := read_object(path)) and data.get(RETIRED) != RETIRED_DESK)
 
 
+# compat(d3aaeb6): a topic bound to a Harness since removed is frozen here (core/roster.py RETIRED, kept for this step), so
+# routing it needs no branch of its own (app/topics.py); retire when no topic.json names one unfrozen in any deployment,
+# RETIRED with it (compat_report: retired-harness)
+def _retired_names() -> list[str]:
+    """The removed Harnesses and providers retired-topics covers now (``COVERS``): the core's and the enabled extensions'."""
+    from covey.core.providers import RETIRED_PREFIXES
+    from covey.core.roster import RETIRED as REMOVED_HARNESSES
+    return [f"harness:{name}" for name in REMOVED_HARNESSES] + [f"provider:{prefix}" for prefix in RETIRED_PREFIXES]
+
+
+# compat(826a0d9): a topic, a launch default or a recent model choice on a removed provider's model is frozen or taken out
+# here (core/providers.py RETIRED_PREFIXES, kept for this step); retire when none is left unfrozen in any deployment
+# (compat_report: retired-provider)
+def removed_model(key) -> bool:
+    """Whether ``key``, a model id or a menu's route key "<Harness>:<model>", is a removed provider's model."""
+    from covey.core.providers import retired_provider
+    key = str(key or "")
+    return bool(retired_provider(key) or retired_provider(key.partition(":")[2]))
+
+
+def retirement(data) -> str:
+    """What freezes the topic whose topic.json is ``data``: RETIRED_HARNESS, RETIRED_PROVIDER, or '' for nothing (one frozen
+    already too). Only a Harness the roster lists as removed: one of an extension switched off is not frozen for good."""
+    from covey.core.roster import RETIRED as REMOVED_HARNESSES
+    if not isinstance(data, dict) or data.get(RETIRED):
+        return ""
+    if isinstance(data.get("harness_id"), str) and data["harness_id"] in REMOVED_HARNESSES:
+        return RETIRED_HARNESS
+    return RETIRED_PROVIDER if removed_model(data.get("model")) else ""
+
+
+def _defaults_files(state_dir: Path) -> list[Path]:
+    """The launch defaults: each chat's last launch, then the latest anywhere."""
+    folder = state_dir / LAUNCH_DEFAULTS
+    found = [path for path in sorted(folder.glob("*.json")) if not path.name.startswith(".")] if folder.is_dir() else []
+    return found + [state_dir / LATEST_DEFAULTS]
+
+
+def _removed_choices(data) -> int:
+    """The recent model choices of model-usage.json ``data`` that name a removed provider's model."""
+    events = data.get("events") if isinstance(data, dict) else None
+    return sum(1 for event in events if isinstance(event, dict) and removed_model(event.get("model"))) \
+        if isinstance(events, list) else 0
+
+
+def plan(state_dir: Path) -> dict:
+    """What retired-topics would still change, reading only: the ids of the topics it would freeze, by why (RETIRED_HARNESS,
+    RETIRED_PROVIDER), the launch defaults it would change (paths under the state directory) and the recent model choices it
+    would take out (``choices``, a number)."""
+    state_dir = Path(state_dir)
+    found = {RETIRED_HARNESS: [], RETIRED_PROVIDER: [], "defaults": [], "choices": 0}
+    folder = state_dir / "topics"
+    for path in sorted(folder.glob("*/topic.json")) if folder.is_dir() else ():
+        if kind := retirement(read_object(path)):
+            found[kind].append(path.parent.name)
+    found["defaults"] = [str(path.relative_to(state_dir)) for path in _defaults_files(state_dir)
+                         if removed_model(read_object(path).get("model_choice"))]
+    found["choices"] = _removed_choices(read_object(state_dir / MODEL_USAGE))
+    return found
+
+
+def _retired_left(state_dir: Path) -> int:
+    """The topics, launch defaults and recent model choices retired-topics would still change."""
+    found = plan(state_dir)
+    return len(found[RETIRED_HARNESS]) + len(found[RETIRED_PROVIDER]) + len(found["defaults"]) + found["choices"]
+
+
+def _retired_backup(state_dir: Path, found: dict) -> Path:
+    """The files ``found`` (``plan``) names copied to backups/retired-topics-<time>/, each at its path under the state
+    directory; its path. Raises OSError when one cannot be copied."""
+    target = state_dir / "backups" / (RETIRED_BACKUP + time.strftime("%Y%m%d-%H%M%S"))
+    files = [Path("topics") / topic / "topic.json" for topic in found[RETIRED_HARNESS] + found[RETIRED_PROVIDER]]
+    files += [Path(name) for name in found["defaults"]] + ([Path(MODEL_USAGE)] if found["choices"] else [])
+    for name in files:
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(state_dir / name, target / name)
+    return target
+
+
+def retire_topics(state_dir: Path) -> tuple[int, list[str]]:
+    """The retired-topics step (the module's docstring): (files written, the topics and files it could not write). Nothing
+    is written when the backup fails."""
+    return _retire(Path(state_dir), plan(state_dir))
+
+
+def _retire(state_dir: Path, found: dict) -> tuple[int, list[str]]:
+    """retire_topics on what ``plan`` found: each file read again under its writers' lock (``read_for_write``) and written
+    only when it still needs it."""
+    if not (found[RETIRED_HARNESS] or found[RETIRED_PROVIDER] or found["defaults"] or found["choices"]):
+        return 0, []
+    try:
+        _retired_backup(state_dir, found)
+    except OSError:
+        return 0, ["backup"]  # Nothing is changed before the files are kept.
+    written, failed = 0, []
+    for kind in (RETIRED_HARNESS, RETIRED_PROVIDER):
+        for topic_id in found[kind]:
+            path = state_dir / "topics" / topic_id / "topic.json"
+            try:
+                with LOCK:  # The lock topic.json's writers hold (core/topics.py bind_topic).
+                    data = read_for_write(path)
+                    if not data or retirement(data) != kind:
+                        continue  # Gone, or changed meanwhile.
+                    write_json(path, {**data, RETIRED: kind}, ensure_ascii=False, indent=2)
+                written += 1
+            except Exception:  # noqa: BLE001 - tried again at the next start
+                failed.append(topic_id)
+    for name in found["defaults"]:
+        path = state_dir / name
+        try:
+            # Each is replaced whole by a launch (app/launch_submit.py remember_launch): no lock to take.
+            data = read_for_write(path)
+            if not removed_model(data.get("model_choice")):
+                continue
+            write_json(path, {key: value for key, value in data.items() if key not in DEFAULTS_DROPPED}, ensure_ascii=False)
+            written += 1
+        except Exception:  # noqa: BLE001 - tried again at the next start
+            failed.append(name)
+    if found["choices"]:
+        path = state_dir / MODEL_USAGE
+        try:
+            with resource_lock("model-usage", str(path)):  # app/model_usage.py record's lock.
+                data = read_for_write(path)
+                events = data.get("events")
+                if isinstance(events, list) and _removed_choices(data):
+                    kept = [event for event in events if not (isinstance(event, dict) and removed_model(event.get("model")))]
+                    write_json(path, {**data, "events": kept}, ensure_ascii=False)
+                    written += 1
+        except Exception:  # noqa: BLE001 - tried again at the next start
+            failed.append(MODEL_USAGE)
+    return written, failed
+
+
+# What maintenance --dry-run says a step not done yet would still do, by its count (``describe``).
+PENDING_WORDS = {EMBEDDED_TRACE: "内嵌执行过程待写成 traces/ 文件的记录 {} 条", DESK_RETIRE: "待冻结的前台话题 {} 个",
+                 PROJECT_JOINED: "成员缺加入时间的专项 {} 个", MEMORY_V2: "待导入或补短码的记忆 {} 处"}
+
+
+def describe(state_dir: Path, name: str, count: int) -> str:
+    """What step ``name`` would still do (``pending``'s ``count``), for maintenance --dry-run: retired-topics names the topics
+    it would freeze, one line each after its counts."""
+    if name != RETIRED_TOPICS:
+        return PENDING_WORDS.get(name, "待改的记录 {} 条").format(count)
+    found = plan(state_dir)
+    topics = [(kind, topic) for kind in (RETIRED_HARNESS, RETIRED_PROVIDER) for topic in found[kind]]
+    why = {RETIRED_HARNESS: "Harness 已下架", RETIRED_PROVIDER: "供应商已下线"}
+    return (f"待冻结的话题 {len(topics)} 个（{why[RETIRED_HARNESS]} {len(found[RETIRED_HARNESS])}、"
+            f"{why[RETIRED_PROVIDER]} {len(found[RETIRED_PROVIDER])}），待去掉已下线供应商模型的启动默认 {len(found['defaults'])} 个、"
+            f"最近选择 {found['choices']} 条" + "".join(f"\n  {why[kind]}：topics/{topic}" for kind, topic in topics)
+            + "".join(f"\n  启动默认：{name}" for name in found["defaults"]))
+
+
 def steps(workdir=None) -> dict:
     """The steps a run takes, in order: ``STEPS``, then ``HOME_STEPS`` given ``workdir`` (the home), none of them without."""
     if not workdir:
@@ -177,12 +345,14 @@ def migrate(state_dir: Path, log=None, *, workdir=None) -> dict:
     for name, (run, still) in steps(workdir).items():
         if name in finished and (name not in RECURRING or not still(state_dir)):
             continue
+        covers = sorted(COVERS[name]()) if name in COVERS else None  # Before the run: what it is about to cover.
         written, failed = run(state_dir)
         summary[name] = {"written": written, "failed": len(failed)}
         if failed:
             unwritten[name] = failed
         else:
-            _mark(state_dir, name, {"done": True, "at": int(time.time()), "written": written})
+            _mark(state_dir, name, {"done": True, "at": int(time.time()), "written": written,
+                                    **({"covers": covers} if covers is not None else {})})
     if summary and log is not None:
         log("record migrations " + " ".join(f"{name}:" + ",".join(f"{key}={value}" for key, value in facts.items())
                                              for name, facts in summary.items())
@@ -339,8 +509,11 @@ def repos_v1(state_dir: Path, *, workdir) -> tuple[int, list[str]]:
 # write; what it would still do: records, reading only). A new step is one more row: of STEPS when it needs the state
 # directory alone, of HOME_STEPS (its ``run`` given ``workdir=``) when it needs the home too.
 STEPS = {EMBEDDED_TRACE: (embedded_traces, _unwritten), DESK_RETIRE: (retire_desk_topics, _desk_left),
-         PROJECT_JOINED: (stamp_joined, _joined_left), MEMORY_V2: (memory_v2, _memory_left)}
+         PROJECT_JOINED: (stamp_joined, _joined_left), MEMORY_V2: (memory_v2, _memory_left),
+         RETIRED_TOPICS: (retire_topics, _retired_left)}
 HOME_STEPS = {HOME_V1: (home_v1, _home_left), REPOS_V1: (repos_v1, _repos_left)}
 # Steps that run again whenever what they would do is not nothing (``still``), done or not: what an older release wrote
 # after a rollback is taken again.
 RECURRING = frozenset({MEMORY_V2})
+# Steps whose mark keeps the names they covered (name -> the names now, ``done``): one covering a name its mark lacks runs again.
+COVERS = {RETIRED_TOPICS: _retired_names}

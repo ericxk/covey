@@ -27,7 +27,7 @@ from support.world import harness_app
 from support.records import write_job, run_files, write_topic
 
 import covey.backends.claude.bridge as claude
-from covey.core import extensions
+from covey.core import extensions, migrate
 from covey.app.group_menu import KIND as GROUP_MENU_KIND
 from covey.app.questions import recover_question_delivery
 from covey.app import outbox, rules_sent
@@ -657,7 +657,10 @@ class HarnessPermissionTests(unittest.TestCase):
 GONE = 'neeko'  # The OpenCode-based Neeko, removed.
 
 
-NOTICE = '本话题使用的 Neeko 已下架，不能继续。请在主聊天发送新消息，选择其他模型开始新话题。'
+# What a job of the removed Harness is told (app/topics.py retired_notice); its topic, frozen by core/migrate.py retired-topics
+# at the Bridge's start, gets FROZEN (core/topics.py RETIRED_TEXTS).
+NOTICE = '本机器人没有本话题用的 Harness（neeko），不能继续。请在主聊天发送新消息，选择其他模型开始新话题。'
+FROZEN = '这个话题用的 Harness 已下架，话题已停用、不能继续；请在主聊天发送新消息，选择其他模型开始新话题。'
 
 
 SCRIPT = Path(__file__).parents[1] / 'bin/covey_bridge.py'
@@ -681,6 +684,8 @@ class RetiredHarnessTests(unittest.TestCase):
         write_topic(self.topic, data)
         write_private_text(self.topic.history_path.parent / (GONE + '_session_id'), 'ses_old')
         self.state = self.ctx.state_dir
+        migrate.migrate(self.state)  # As the Bridge's start does before any event: the topic is frozen.
+        self.assertEqual(read_topic(self.topic)['retired'], 'harness')
 
     def build(self, *extra, log=lambda message: None):
         app = UnifiedBridgeApp(script_path=SCRIPT)
@@ -710,12 +715,25 @@ class RetiredHarnessTests(unittest.TestCase):
         event = {'chat_id': 'chat', 'sender_id': 'owner', 'message_id': 'reply-1', 'root_id': 'root', 'content': '继续'}
         self.app.handle_event(event, self.ctx)
         self.app.handle_event(event, self.ctx)  # A redelivered event is dropped on arrival.
-        self.assertEqual(self.sent(), [(NOTICE, self.app.voice.key('retired-harness', 'reply-1'))])
-        self.assertEqual(self.app.messenger.send_message.call_args.kwargs['reply_to_message_id'], 'root')
+        self.assertEqual(self.sent(), [(FROZEN, self.app.voice.key('retired-topic', 'reply-1'))])
+        # In the topic's thread: a reply to the message.
+        self.assertEqual(self.app.messenger.send_message.call_args.kwargs['reply_to_message_id'], 'reply-1')
         self.assertTrue(self.app.runtime.jobs.queue.empty())
         self.assertIsNone(find_job_record(self.state, 'reply-1'))
         self.assertFalse(self.topic.history_path.exists())
-        self.assertIn('message refused harness=neeko message=reply-1 outcome=retired_harness', self.logs)
+        self.assertIn(f'message refused topic={self.topic.topic_id[:12]} message=reply-1 outcome=retired_topic', self.logs)
+
+    def test_a_topic_the_migration_has_not_frozen_yet_is_still_refused(self):
+        # A start whose migration could not write the topic (it tries again at the next start): never rerouted.
+        data = read_topic(self.topic)
+        del data['retired']
+        write_topic(self.topic, data)
+        event = {'chat_id': 'chat', 'sender_id': 'owner', 'message_id': 'reply-3', 'root_id': 'root', 'content': '继续'}
+        self.app.handle_event(event, self.ctx)
+        self.assertEqual(self.sent(), [(NOTICE, self.app.voice.key('retired-harness', 'reply-3'))])
+        self.assertEqual(self.app.messenger.send_message.call_args.kwargs['reply_to_message_id'], 'root')
+        self.assertTrue(self.app.runtime.jobs.queue.empty())
+        self.assertIn('message refused harness=neeko message=reply-3 outcome=retired_harness', self.logs)
 
     def test_every_old_card_click_gets_the_notice_and_reaches_no_handler(self):
         remember_topic_message(self.state, self.topic.topic_id, 'chat', 'om_card')
@@ -753,8 +771,8 @@ class RetiredHarnessTests(unittest.TestCase):
             forward.assert_not_called()
         outcomes = [line for line in self.logs if line.startswith('card action')]
         self.assertEqual(len(outcomes), len(clicks))
-        self.assertTrue(all('outcome=retired_harness' in line for line in outcomes), outcomes)
-        self.assertEqual(self.sent(), [(NOTICE, self.app.voice.key('retired-harness', f'ev_{i}')) for i in range(len(clicks))])
+        self.assertTrue(all('outcome=retired_topic' in line for line in outcomes), outcomes)
+        self.assertEqual(self.sent(), [(FROZEN, self.app.voice.key('retired-topic', f'ev_{i}')) for i in range(len(clicks))])
 
     def test_route_and_components_name_the_missing_harness(self):
         with self.assertRaises(RetiredHarness) as raised:
@@ -845,9 +863,11 @@ class RetiredHarnessTests(unittest.TestCase):
         self.assertEqual([row['backend'] for row in snapshot(self.state)], ['codex'])
 
     def test_a_harness_id_neither_routed_nor_named_retired_is_refused_without_its_name(self):
-        # A Harness removed without a RETIRED entry: its topics get the generic notice, its live config is ignored.
+        # A Harness removed without a RETIRED entry (or an extension's switched off): its topics are not frozen for good
+        # but refused by name, its live config is ignored.
         self.assertNotIn('gone', NAMES)
-        self.assertEqual(retired_notice('gone'), NOTICE.replace('Neeko', 'Harness'))
+        self.assertEqual(retired_notice('gone'), NOTICE.replace('neeko', 'gone'))
+        self.assertEqual(migrate.retirement({'harness_id': 'gone'}), '')
         config = self.root / 'harnesses.json'
         config.write_text(json.dumps({'harnesses': {'gone': {'args': ['--gone-cmd', '/opt/gone/bin']}}}))
         logs = []
@@ -855,16 +875,16 @@ class RetiredHarnessTests(unittest.TestCase):
         self.assertNotIn('gone', app.apps)
         self.assertIn('harness config ignores Harnesses not in the roster: gone', logs)
 
-    def test_a_kiro_topic_is_told_kiro_was_removed(self):
+    def test_a_kiro_topic_is_frozen_as_a_removed_harness_s(self):
         # The Kiro Harness went on 2026-11-01; its topics named no Harness until RETIRED had it (the owner, 2026-11-05).
         self.assertNotIn('kiro', NAMES)
-        self.assertEqual(retired_notice('kiro'), NOTICE.replace('Neeko', 'Kiro'))
+        self.assertEqual(migrate.retirement({'harness_id': 'kiro', 'model': ''}), 'harness')
 
     def test_neeko_next_is_retired_and_its_live_config_is_ignored(self):
         # Neeko CLI v3, removed 2026-11-02 (Neeko is no longer maintained). The live harnesses.json
         # still carries its options.
         self.assertNotIn('neeko-next', NAMES)
-        self.assertEqual(retired_notice('neeko-next'), NOTICE.replace('Neeko', 'Neeko Next'))
+        self.assertEqual(migrate.retirement({'harness_id': 'neeko-next'}), 'harness')
         config = self.root / 'harnesses.json'
         config.write_text(json.dumps({'harnesses': {'neeko-next': {'args': [
             '--neeko-next-cmd', '/opt/neeko/bin/neeko-next', '--neeko-next-business', 'neeko-workspace-app']}}}))

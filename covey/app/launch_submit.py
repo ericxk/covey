@@ -20,7 +20,7 @@ from covey.core.workspaces import RUN_MODES, add_topic_worktree, plan_topic_work
 
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.cards.launch_receipt import build_preparing_card
-from covey.app.card_actions import form_fields
+from covey.app.card_actions import StaleCard, form_fields
 from covey.app.card_lanes import after_ack
 from covey.app.form_cards import LAUNCH_FORM_LOCK, replace_form_card, save_record
 from covey.app.launch_receipt import publish_receipt
@@ -31,8 +31,8 @@ from covey.app.topics import route_locked, topic_target
 from covey.core.jobs import topic_job_records, upsert_job_record
 from covey.core.topics import load_topic, mark_home, read_topic, start_marks, topic_label, topic_title, workspace_locked
 from covey.core.statuses import WORKTREE_STATUS
-from covey.app.launch import (CLOSED, LATEST_DEFAULTS, RETIRED_TEXT, card_selection, chat_defaults_path, form_draft,
-                              rebuild_launch_card, retired_form, selected_effort)
+from covey.app.launch import (CLOSED, LATEST_DEFAULTS, card_selection, chat_defaults_path, form_draft,
+                              rebuild_launch_card, selected_effort, stale_form)
 
 OWNER_ONLY_PATH = '仅机器人主人可以填写其他目录，请选择已保存的工作区'  # A group member's, said on the card (app/access.py).
 RUN_MODE_INVALID = '运行方式只能是原目录或独立 worktree'
@@ -213,8 +213,8 @@ def _launch_record_state(ctx, event, record):
         raise ValueError('配置正在准备，请稍后点击开始；任务尚未启动')
     if record.get('status') == CLOSED:
         raise ValueError('本话题已结束，未启动任务；新任务请在主聊天发送消息')
-    if retired_form(record):
-        raise ValueError(RETIRED_TEXT.rstrip('。'))
+    if stale_form(record):
+        raise StaleCard()
     if record.get('status') != 'ready' or record.get('picker'):
         raise ValueError('请在最新选择表单中开始任务；选目录时先点击“使用所选目录”或“返回”。')
     current = read_topic(ctx)

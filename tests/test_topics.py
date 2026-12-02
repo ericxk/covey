@@ -35,10 +35,10 @@ class TopicTest(TopicFixture, unittest.TestCase):
             store.return_value.query.assert_called_once_with(topic_id=topic.topic_id, chat_id='chat', job_id=10)
             record['backend']='codex'
             self.assertIsNone(self.app.harness.topic_record(topic, 'chat', 10))
-            # A job of the removed 豆包 Harness is Claude's: the buttons on its card still find it.
+            # A job of the removed 豆包 Harness is none's (旧卡统一回已失效: its card's buttons get 已失效, app/card_routing.py).
             record['backend']='doubao'
-            self.assertEqual(self.app.harness.topic_record(topic, 'chat', 10), record)
-            self.assertEqual(self.app.harness.topic_records(topic, 'chat'), [record])
+            self.assertIsNone(self.app.harness.topic_record(topic, 'chat', 10))
+            self.assertEqual(self.app.harness.topic_records(topic, 'chat'), [])
 
     def test_interleaved_topics_resume_their_own_session_and_history(self):
         write_session_id(self.ctx.session_path, str(uuid.uuid4()))
