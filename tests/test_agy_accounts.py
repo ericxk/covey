@@ -1,8 +1,9 @@
 """Several Google accounts for Antigravity (backends/agy/account_homes.py, backends/agy/accounts.py; T674, moved into the
-core by T831): each account a HOME of its own that shares the conversations, the turn starting on its group's active
-account and going on in the same conversation on the next one when /usage shows its group spent; an account signed out
-held out until it signs in again, one /usage says nothing of not taken for signed out, the switch under a lock, the
-page's snapshots made from the state alone."""
+core by T831): each account a HOME of its own, the turn starting on its group's active account (on its conversation's
+own when it resumes one), and when /usage shows its group spent ending with the next account the active one, for a new
+conversation (T1208: a conversation goes on only on the account it began on); an account signed out held out until it
+signs in again, one /usage says nothing of not taken for signed out, the switch under a lock, the page's snapshots made
+from the state alone."""
 from __future__ import annotations
 
 import contextlib
@@ -18,11 +19,12 @@ import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from types import SimpleNamespace
 from unittest import mock
 
 from covey.backends.agy.bridge import AntigravityBackend
 from covey.core import extensions
-from covey.core.harness import RunCallbacks, RunInputs, RunRequest
+from covey.core.harness import UUID_RE, RunCallbacks, RunInputs, RunRequest
 from covey.backends.agy import account_homes as agy_homes
 from covey.backends.agy import accounts as agy_accounts
 from covey.core import quota
@@ -336,11 +338,11 @@ class TurnSetup(unittest.TestCase):
         os.environ["FAKE_SPENT"] = json.dumps({clis[k]: v for k, v in (spent or {}).items()})
         os.environ["FAKE_USAGE"] = json.dumps({clis[k]: v for k, v in usages.items()})
 
-    def run_turn(self, scenario="ok"):
+    def run_turn(self, scenario="ok", session_id=None):
         os.environ["FAKE_AGY_SCENARIO"] = scenario
         events = []
         with mock.patch.object(extensions, "hook", return_value=None):
-            result = AntigravityBackend().run(RunRequest(self.ctx, "做个任务", callbacks=RunCallbacks(
+            result = AntigravityBackend().run(RunRequest(self.ctx, "做个任务", session_id, callbacks=RunCallbacks(
                 event=lambda kind, data, control: events.append((kind, data))),
                 inputs=RunInputs(threading.Event(), run_id=RUN)))
         path = self.root / "record.json.all"
@@ -355,43 +357,75 @@ class TurnSetup(unittest.TestCase):
 
 class TurnTests(TurnSetup):
 
-    def test_a_spent_account_hands_the_conversation_to_the_next_and_the_next_turns_stay_there(self):
+    def test_a_spent_account_ends_the_turn_and_the_next_account_takes_over_in_a_new_conversation(self):
         reset = time.time() + 2 * 3600
         self.accounts(spent={"main": "after-steps"}, main=usage(gemini_5h=0, reset_5h=reset), b=usage())
         result, runs, notes = self.run_turn()
-        self.assertFalse(result.is_error, result.text)
-        self.assertEqual((result.text, result.session_id), ("完成", SID))
-        first, second = runs
-        self.assertEqual((first["home"], first["cli"]), (str(self.real), str(self.real_cli.resolve())))
-        self.assertEqual(second["cli"], str(self.own_cli.resolve()))
-        self.assertEqual(second["argv"][second["argv"].index("--conversation") + 1], SID)
-        self.assertFalse(Path(second["home"]).exists())  # The account's HOME goes with the turn.
-        note, = notes
-        self.assertEqual(note, f"主号的 Gemini 5 小时额度用完了（{agy_accounts.when(reset)} 恢复），换副号接着做"
-                               "（剩 100%，还没开始计时）")
+        # T1208: the conversation goes on in no other account; the turn ends, the core's retry starts it again at once.
+        self.assertEqual((result.outcome.error_code, len(runs), notes), ("quota_exhausted", 1, []))
+        self.assertEqual(runs[0]["cli"], str(self.real_cli.resolve()))
+        self.assertEqual(result.failure_detail, f"主号的 Gemini 5 小时额度用完了（{agy_accounts.when(reset)} 恢复），"
+                                                "换副号开新会话接着做（剩 100%，还没开始计时）")
+        self.assertAlmostEqual(result.limit["reset_at"], time.time() + agy_accounts.RELAY_AFTER, delta=5)
         state = self.state_now()
         self.assertEqual(state["active"], {"gemini": "副号"})
         self.assertEqual(state["switched"]["gemini"]["to"], "副号")
         self.assertAlmostEqual(state["spent"]["主号"]["gemini"], reset, delta=2)
         self.assertEqual(state["groups"], {"gemini-4-neon": "gemini"})
-        # The next turn starts on 副号 and stays there, though 主号 has quota again: no going back and forth.
+        # The conversation is 主号's: while 主号 is out it does not go on (the Bridge starts a new one instead).
+        self.assertEqual(agy_accounts.Records(self.ctx.state_dir).owner(SID), "主号")
+        self.assertEqual(AntigravityBackend().session_refusal(self.ctx, SID),
+                         f"原会话在主号上，主号的 Gemini 额度用完了（{agy_accounts.when(reset)} 恢复）")
+        # The next turn, a new conversation, starts on 副号 and stays there, though 主号 has quota again.
         self.accounts(main=usage(), b=usage())
         self.probes.write_text("")
         result, runs, notes = self.run_turn()
         self.assertFalse(result.is_error, result.text)
         self.assertEqual(([run["cli"] for run in runs], notes), ([str(self.own_cli.resolve())], []))
+        self.assertNotIn("--conversation", runs[0]["argv"])
         self.assertEqual(self.probes.read_text(), "")  # A turn that does not fail asks /usage nothing.
         self.ctx = dataclasses.replace(self.ctx, model="claude-opus-5-5")
         result, runs, notes = self.run_turn()
         # Claude/GPT is a group of its own: its active account is still 主号, whose Claude quota was never spent.
         self.assertEqual([run["cli"] for run in runs], [str(self.real_cli.resolve())])
         rows = [json.loads(line) for line in (self.state / "turns.jsonl").read_text().splitlines()]
-        self.assertEqual([(r["account"], r["group"]) for r in rows],
-                         [("主号", "gemini"), ("副号", "gemini"), ("副号", "gemini"), ("主号", "3p")])
+        self.assertEqual([(r["account"], r["group"]) for r in rows], [("主号", "gemini"), ("副号", "gemini"), ("主号", "3p")])
         self.assertEqual(rows[0]["run"], RUN)
         log = (self.state / "accounts.log").read_text()
         self.assertIn("switch run=33333333 from=主号 to=副号 code=quota_exhausted group=gemini", log)
         self.assertIn("turn run=33333333 account=副号 group=gemini", log)
+
+    def test_a_conversation_goes_on_only_on_the_account_it_began_on(self):
+        """T1208: a turn that resumes a conversation runs on its account, whichever is the group's active one; that
+        account out, the conversation goes on nowhere (and is compacted nowhere): the Bridge starts a new one."""
+        self.accounts(main=usage(), b=usage())
+        records = agy_accounts.Records(self.ctx.state_dir)
+        records.bind(SID, "副号")
+        result, runs, notes = self.run_turn(session_id=SID)  # 主号 is the group's active account.
+        self.assertFalse(result.is_error, result.text)
+        run, = runs
+        self.assertEqual(run["cli"], str(self.own_cli.resolve()))
+        self.assertEqual(run["argv"][run["argv"].index("--conversation") + 1], SID)
+        self.assertIn(records.read().get("active", {}).get("gemini"), (None, "主号"))  # Left as it was.
+        self.assertIn("own=conversation", (self.state / "accounts.log").read_text())
+        self.assertEqual(AntigravityBackend().session_refusal(self.ctx, SID), "")
+        records.change(lambda s: s["spent"].setdefault("副号", {}).__setitem__("gemini", time.time() + 600))
+        why = AntigravityBackend().session_refusal(self.ctx, SID)
+        self.assertTrue(why.startswith("原会话在副号上，副号的 Gemini 额度用完了（"), why)
+        compacted = AntigravityBackend().compact_session(RunRequest(self.ctx, "", SID, inputs=RunInputs(
+            threading.Event(), run_id=RUN)))
+        self.assertFalse(compacted)
+        self.assertFalse((self.root / "record.json.all").exists())  # No agy started for it.
+        # Another account's group, a conversation no account is known to have (from before), the accounts off: it goes on.
+        self.assertEqual(AntigravityBackend().session_refusal(dataclasses.replace(self.ctx, model="claude-opus-5-5"), SID), "")
+        self.assertEqual(AntigravityBackend().session_refusal(self.ctx, "11111111-1111-4111-8111-111111111111"), "")
+        records.change(lambda s: s.update(only="主号", spent={}))
+        self.assertEqual(AntigravityBackend().session_refusal(self.ctx, SID), "原会话在副号上，现在只用主号")
+        self.config.write_text(json.dumps({"accounts": [{"name": "主号"}, {"name": "副号2", "home": str(self.own)}]},
+                                          ensure_ascii=False))
+        self.assertEqual(AntigravityBackend().session_refusal(self.ctx, SID), "原会话在副号上，它已不在账号列表里")
+        self.config.unlink()
+        self.assertEqual(AntigravityBackend().session_refusal(self.ctx, SID), "")
 
     def test_a_passing_limit_with_quota_left_changes_no_account(self):
         self.accounts(main=usage(gemini_5h=0.4), b=usage())
@@ -414,19 +448,22 @@ class TurnTests(TurnSetup):
                 self.accounts(spent={"main": spent} if spent != "busy" else {}, b=usage(),
                               **({"main": main} if main else {}))
                 result, runs, notes = self.run_turn("busy" if spent == "busy" else "ok")
-                self.assertEqual((not result.is_error, len(runs)), (switched, 2 if switched else 1))
+                self.assertEqual((result.is_error, len(runs), notes), (True, 1, []))
+                detail = result.failure_detail or ""
+                self.assertEqual("换副号开新会话接着做" in detail, switched, detail)
                 if switched:
                     until = self.state_now()["spent"]["主号"]["gemini"]
                     self.assertAlmostEqual(until, time.time() + 3723, delta=30)  # reset after 1h2m3s
-                    self.assertTrue(notes[0].startswith("主号的 Gemini ") and "，换副号接着做（剩 100%" in notes[0], notes)
+                    self.assertTrue(detail.startswith("主号的 Gemini ") and "，换副号开新会话接着做（剩 100%" in detail, detail)
         self.assertEqual(agy_accounts.reset_in("Your quota will reset after 4h12m."), 4 * 3600 + 12 * 60)
         self.assertEqual(agy_accounts.reset_in("You have exhausted your quota on this model."), 0)
 
-    def test_a_failed_login_holds_the_account_out_and_the_turn_goes_on(self):
+    def test_a_failed_login_holds_the_account_out_and_the_next_account_takes_over(self):
         self.accounts(spent={"main": "logged-out"}, b=usage())
         result, runs, notes = self.run_turn()
-        self.assertFalse(result.is_error, result.text)
-        self.assertEqual(notes, ["主号的登录用不了了，要重新登录，换副号接着做（剩 100%，还没开始计时）"])
+        self.assertEqual((result.outcome.error_code, len(runs), notes), ("quota_exhausted", 1, []))
+        self.assertEqual(result.failure_detail, "主号的登录用不了了，要重新登录，换副号开新会话接着做（剩 100%，还没开始计时）")
+        self.assertEqual(self.state_now()["active"], {"gemini": "副号"})
         self.assertEqual(self.state_now()["login"]["主号"]["mark"], agy_accounts.login_mark(agy_accounts.Account("主号", None),
                                                                                           self.real))
         self.assertEqual(self.probes.read_text().splitlines(), [str(self.own_cli.resolve())])  # Only the next one.
@@ -517,12 +554,11 @@ class NearestResetTests(TurnSetup):
         self.accounts(spent={"main": "after-steps"}, main=usage(gemini_5h=0, reset_5h=spent_at),
                       b=usage(gemini_5h=0.6, reset_5h=later), c=usage(gemini_5h=0.3, reset_5h=soon))
         result, runs, notes = self.run_turn()
-        self.assertFalse(result.is_error, result.text)
-        self.assertEqual(runs[1]["cli"], str(self.third_cli.resolve()))  # Not 副号, the next in the list.
-        self.assertEqual(notes, [f"主号的 Gemini 5 小时额度用完了（{agy_accounts.when(spent_at)} 恢复），"
-                                 f"换副号2接着做（剩 30%，{agy_accounts.when(soon)} 重置）"])
+        self.assertEqual((result.outcome.error_code, len(runs), notes), ("quota_exhausted", 1, []))
+        self.assertEqual(result.failure_detail, f"主号的 Gemini 5 小时额度用完了（{agy_accounts.when(spent_at)} 恢复），"
+                                                f"换副号2开新会话接着做（剩 30%，{agy_accounts.when(soon)} 重置）")
         self.assertEqual(self.probed(), ["b", "c", "main"])  # Both candidates asked.
-        self.assertEqual(self.state_now()["active"]["gemini"], "副号2")
+        self.assertEqual(self.state_now()["active"]["gemini"], "副号2")  # Not 副号, the next in the list.
         self.assertIn("rank run=33333333 group=gemini to=副号2 副号:0/", (self.state / "accounts.log").read_text())
         # The next turn stays on 副号2 though 主号 is back: no going back and forth.
         self.accounts(main=usage(), b=usage(), c=usage(gemini_5h=0.3, reset_5h=soon))
@@ -538,16 +574,17 @@ class NearestResetTests(TurnSetup):
             (usage(gemini_5h=0.05, reset_5h=now + 600), usage(gemini_5h=0.5, reset_5h=now + 3 * 3600), "c", "（剩 50%，"),
             (None, usage(), "c", "（剩 100%，还没开始计时）"),  # 副号's /usage says nothing.
             (usage(), usage(), "b", "（剩 100%，还没开始计时）"),  # Equals: in turn after the current one.
-            (None, usage(gemini_5h=0, reset_5h=now + 600), "b", "换副号接着做"),  # Only one /usage says nothing of.
+            (None, usage(gemini_5h=0, reset_5h=now + 600), "b", "换副号开新会话接着做"),  # Only one /usage says nothing of.
         )
         for b, c, who, end in cases:
             with self.subTest(b=b and "usage", c=c and "usage", who=who):
                 self.fresh()
                 self.accounts(spent={"main": "after-steps"}, main=main, **({"b": b} if b else {}), c=c)
                 result, runs, notes = self.run_turn()
-                self.assertFalse(result.is_error, result.text)
-                self.assertEqual(self.names[runs[1]["cli"]], who)
-                self.assertTrue(notes[0].endswith(end) if end.startswith("换") else end in notes[0], notes)
+                detail = result.failure_detail or ""
+                self.assertEqual((result.outcome.error_code, len(runs)), ("quota_exhausted", 1))
+                self.assertEqual(self.state_now()["active"]["gemini"], {"b": "副号", "c": "副号2"}[who])
+                self.assertTrue(detail.endswith(end) if end.startswith("换") else end in detail, detail)
 
     def test_an_account_already_held_spent_is_not_asked_again_nor_one_read_a_moment_ago(self):
         self.accounts(c=usage())
@@ -563,11 +600,12 @@ class NearestResetTests(TurnSetup):
                 state["usage"]["副号"] = {"at": now - 10, "groups": {"gemini": {"name": "Gemini Models", "models": GEMINI,
                     "buckets": [{"window": "5h", "left": 0.4, "reset": now + 1800}]}}}
             records.change(other)
-            env, note = turn({"code": "rate_limited", "error": "429 Too Many Requests"})
+            self.assertIsNone(turn({"code": "rate_limited", "error": "429 Too Many Requests"}))  # Goes on nowhere else.
         self.assertEqual(self.probed(), ["c"])  # Not 主号 (held spent), not 副号 (read 10 seconds ago).
-        self.assertEqual(turn.current.name, "副号")  # Its quota resets before 副号2's (not started).
+        self.assertEqual(turn.relayed["to"], "副号")  # Its quota resets before 副号2's (not started).
+        note = turn.relayed["words"]
         self.assertTrue(note.startswith("主号的 Gemini 额度用完了（"), note)
-        self.assertTrue(note.endswith(f"换副号接着做（剩 40%，{agy_accounts.when(now + 1800)} 重置）"), note)
+        self.assertTrue(note.endswith(f"换副号开新会话接着做（剩 40%，{agy_accounts.when(now + 1800)} 重置）"), note)
 
 
 class MovedRulesTests(TurnSetup):
@@ -581,7 +619,7 @@ class MovedRulesTests(TurnSetup):
         (self.real_cli / "conversations" / f"{SID}.db").write_text("a topic's, running")
         self.accounts(spent={"main": "after-steps"}, main=usage(gemini_5h=0, reset_5h=time.time() + 3600), b=usage())
         result, _runs, _notes = self.run_turn()
-        self.assertFalse(result.is_error, result.text)
+        self.assertIn("换副号开新会话接着做", result.failure_detail)
         asked = set(self.probes.read_text().splitlines())  # Each account told apart by its login all the same.
         self.assertTrue(asked and asked <= {str(self.real_cli.resolve()), str(self.own_cli.resolve())}, asked)
         self.assertFalse(Path(str(self.probes) + ".saw").exists())
@@ -590,9 +628,8 @@ class MovedRulesTests(TurnSetup):
         reset = time.time() + 3600
         self.accounts(spent={"main": "after-steps"}, main=usage(gemini_5h=0, reset_5h=reset))  # 副号's /usage fails.
         result, runs, notes = self.run_turn()
-        self.assertFalse(result.is_error, result.text)
-        self.assertEqual(len(runs), 2)
-        self.assertTrue(notes[0].endswith("换副号接着做"), notes)
+        self.assertEqual((result.outcome.error_code, len(runs)), ("quota_exhausted", 1))
+        self.assertTrue(result.failure_detail.endswith("换副号开新会话接着做"), result.failure_detail)
         state = self.state_now()
         self.assertIn("副号", state["unknown"])
         self.assertNotIn("副号", state["login"])
@@ -609,8 +646,9 @@ class MovedRulesTests(TurnSetup):
                 state["active"]["gemini"] = "副号"
                 state["spent"].setdefault("主号", {})["gemini"] = time.time() + 600
             records.change(other)
-            env, note = turn({"code": "quota_exhausted", "error": "You have exhausted your quota on this model."})
-        self.assertTrue(note.startswith("主号的 Gemini 额度用完了（") and note.endswith("恢复），换副号接着做"), note)
+            self.assertIsNone(turn({"code": "quota_exhausted", "error": "You have exhausted your quota on this model."}))
+        note = turn.relayed["words"]
+        self.assertTrue(note.startswith("主号的 Gemini 额度用完了（") and note.endswith("恢复），换副号开新会话接着做"), note)
         self.assertFalse(self.probes.exists())  # Nothing asked: the other topic did.
         self.assertIn("followed run=33333333 from=主号 to=副号", (self.state / "accounts.log").read_text())
 
@@ -772,3 +810,62 @@ class ProbeAtOnceTest(unittest.TestCase):
             self.assertLess(time.monotonic() - began, 1.2)  # The slowest, not the sum (1.5 s).
         self.assertEqual((done, sorted(asked)), (["主号", "副号", "三号"], sorted(["主号", "副号", "三号"])))
 
+
+
+class RelayTests(unittest.TestCase):
+    """T1208 at the Bridge: a turn whose conversation's account is out starts a new conversation (app/turns/sessions.py
+    ``relay``: the pointer cleared before the turn claims anything) handed what the topic did, nothing asked of a model
+    (app/launch/switch_handoff.py ``relay_handoff``)."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.ctx = make_context(self.root, model="gemini-4-neon", effort="")
+        self.why = ""
+        self.logs = []
+        from covey.app.turns.sessions import Sessions
+        from covey.backends.agy.bridge import AGY_SPEC
+        backend = SimpleNamespace(session_refusal=lambda _ctx, _sid: self.why)
+        self.sessions = Sessions(SimpleNamespace(backend=backend, spec=AGY_SPEC),
+                                 runtime=SimpleNamespace(session_lock=threading.Lock(), log=self.logs.append))
+
+    def point(self, sid):
+        from covey.core.session_state import capture_session_state, compare_and_set_session
+        revision, old = capture_session_state(self.ctx.session_path, UUID_RE)
+        self.assertTrue(compare_and_set_session(self.ctx.session_path, UUID_RE, revision, old, sid))
+        return capture_session_state(self.ctx.session_path, UUID_RE)
+
+    def test_a_conversation_whose_account_is_out_is_not_resumed_and_the_turn_is_told_why(self):
+        revision, sid = self.point(SID)
+        job = SimpleNamespace(session_relay={})
+        self.assertEqual(self.sessions.relay(self.ctx, job, revision, sid), (revision, SID))  # Its account is fine.
+        self.assertEqual(job.session_relay, {})
+        self.why = "原会话在主号上，主号的 Gemini 额度用完了（03:10 恢复）"
+        self.assertEqual(self.sessions.relay(self.ctx, job, revision - 1, sid), (revision - 1, SID))  # Changed meanwhile.
+        new_revision, new_sid = self.sessions.relay(self.ctx, job, revision, sid)
+        self.assertIsNone(new_sid)
+        self.assertGreater(new_revision, revision)
+        self.assertEqual(self.sessions.read_session_id(self.ctx.session_path), None)
+        self.assertEqual(job.session_relay, {"from": SID, "why": self.why})
+        self.assertTrue(any("not resumed" in line for line in self.logs), self.logs)
+
+    def test_the_new_conversation_gets_the_transcript_and_the_old_ones_last_steps(self):
+        from covey.app.launch import switch_handoff
+        read = []
+        backend = SimpleNamespace(session_digest=lambda _ctx, sid, limit: read.append((sid, limit)) or "#3 工具 run_command: pytest")
+        relay = {"from": SID, "why": "原会话在主号上，主号的 Gemini 额度用完了（03:10 恢复）"}
+        with mock.patch.object(switch_handoff, "read_topic", return_value={"topic_id": "t1", "binding_revision": 2}), \
+                mock.patch.object(switch_handoff, "write_transcript", return_value=(Path("/absolute/transcript-r2.md"), 4)):
+            note = switch_handoff.relay_handoff(self.ctx, backend, relay)
+        self.assertEqual(read, [(SID, switch_handoff.RELAY_DIGEST)])
+        self.assertIn("本话题原来的会话不能接着用了：原会话在主号上，主号的 Gemini 额度用完了（03:10 恢复）。", note)
+        self.assertIn("会话不带到别的账号上续，这一轮是新会话", note)
+        self.assertIn("完整会话记录：/absolute/transcript-r2.md（共 4 轮", note)
+        self.assertIn("#3 工具 run_command: pytest", note)
+        self.assertIn("做完的不要重做", note)
+        # Without a transcript or a record of its own the note still says why; without a relay there is none.
+        bare = switch_handoff.relay_note(relay["why"], None, 0)
+        self.assertNotIn("完整会话记录", bare)
+        self.assertNotIn("原会话最后做到哪", bare)
+        self.assertEqual(switch_handoff.relay_handoff(self.ctx, backend, {}), "")

@@ -85,6 +85,9 @@ def _start_turn(ctx, job, *, sessions, runtime, record_job_state):
     revision, session_id = project_lead.settle_session(ctx, job, sessions, runtime, revision, session_id)
     # A track of the butler goes on in a session kept for a reply to its answer, or forks again past it (app/butler/butler_tracks.py).
     revision, session_id = butler_tracks.settle_session(ctx, job, sessions, runtime, revision, session_id)
+    # A conversation goes on only on the account it began on: that account out, a new one with a handoff (T1208).
+    if session_id:
+        revision, session_id = sessions.relay(ctx, job, revision, session_id)
     job.session_id = session_id
     job.bridge_run_id = str(uuid.uuid4())
     job.verified_reply = None

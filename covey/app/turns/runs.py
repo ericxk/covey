@@ -32,7 +32,7 @@ from covey.app.prompts import (MEMORY_FIX_RULE, REMEMBER_RULE, bridge_rules, ear
                                         turn_tail)
 from covey.app.turns.sessions import mark_system_rules, started_with_system_rules
 from covey.app.turns.recovery_cards import paint_answered
-from covey.app.launch.switch_handoff import capped
+from covey.app.launch.switch_handoff import capped, relay_handoff
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import encoded_size, fit_images, native_image_attachments
 from covey.core import criteria, devices, gateways, quota_hold, topic_first, turn_source, turn_words
@@ -574,6 +574,12 @@ class Runs:
             ready=lambda: (bool(ctx.device) or Path(ctx.workdir).is_dir()) and not self._limit_refusal(ctx),
             note=lambda text: self._bridge_note(ctx, job, "bridge-handoff", text),
             show=lambda element: self._handoff_block(ctx, job, element))
+        relay = getattr(job, "session_relay", None)
+        if relay and not handoff:
+            # The topic's conversation is on an account that is out (app/turns/sessions.py relay): a new one, handed on.
+            handoff = relay_handoff(ctx, self.harness.backend, relay)
+            if handoff:
+                self._bridge_note(ctx, job, "bridge-relay", f"{relay['why']}；会话不带到别的账号上续，这一轮开新会话接着做（已交接）")
         earlier = earlier_history(history_snapshot, job.message_id, said)
         if proxy_topic(ctx):
             earlier = brief_history(earlier)  # Each earlier batch by its messages; its rules are this batch's.

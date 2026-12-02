@@ -1,6 +1,15 @@
 """Several Google accounts for Antigravity on this machine (docs/quota.md Antigravity 多账号): when a turn's account has spent
-its 5-hour or weekly quota of the model's group, or its login stopped working, the turn goes on in the same
-conversation on another account (backends/agy/runtime.py ``switch``).
+its 5-hour or weekly quota of the model's group, or its login stopped working, the next account takes over, in a
+conversation of its own: a conversation goes on only on the account it began on (T1208).
+
+A conversation's account (``sessions.json``, ``Records.bind``) is the one its turns ran on; a turn that resumes it runs
+there (``Turn.first``), whichever is the group's active one. When that account is held out (spent, signed out, paused),
+no longer listed or not the one 只用这个号 names, the conversation does not go on (``session_refusal``, asked before the
+turn starts: app/turns/sessions.py ``relay`` clears the topic's pointer, and its next turn starts a new conversation on
+the account ``pick`` gives, handed what the topic did: app/launch/switch_handoff.py ``relay_note``). A turn whose account
+runs out midway no longer goes on in another (``Turn.switch`` gives the core nothing): it ends as 额度用完 with the next
+account already the group's active one and a reset a moment off (``Turn.settle``), so the core's retry starts it again
+there within a minute or two (app/turns/auto_retry.py QUOTA), in a new conversation as above.
 
 Off unless the data home's ``agy-accounts.json`` (or the file COVEY_AGY_ACCOUNTS names) lists two accounts or more::
 
@@ -26,8 +35,8 @@ asked again); a passing 429 with quota left changes nothing (the core's retry ta
 until that bucket resets, the others not held out are asked their /usage at once (one read less than FRESH_READ ago
 stands) and the one ``rank`` puts first becomes the group's active one: of those with more than NEAR left, the one whose
 quota resets soonest (what it has left is lost at its reset; an account whose window has not started keeps its quota
-for later), then those with NEAR or less, then those /usage says nothing of. The turn goes on there, its 执行过程 saying
-whose bucket, until when, and what the next one has left. An account /usage says nothing of is not taken for signed out
+for later), then those with NEAR or less, then those /usage says nothing of. The next turn starts there, the failed
+one's words saying whose bucket, until when, and what the next one has left. An account /usage says nothing of is not taken for signed out
 (``unknown``: asked again the next time); an account whose own turn says its login failed is held out until it signs in
 again (its login file changes) or a 重新检查 finds it working (``recheck``). With none left the turn fails as 额度用完
 (``Turn.settle``), with when the first comes back: within six hours the core's retry waits for it (app/turns/auto_retry.py
@@ -51,8 +60,10 @@ Records under ``<state>/agy-accounts/``: ``state.json`` ({"active": {group: name
 "login": {name: {"at", "mark"}}, "unknown": {name: epoch}, "groups": {model: group}, "usage": {name: {"at", "groups"}},
 "paused": {name: epoch}, "only": name, "switched": {group: {"at", "from", "to", "why"}}, "logins": {name: e-mail},
 "exhausted": {group: {"at", "back"}}}; an older file's one ``active``
-name is every group's, its ``login`` epochs hold until then), written under ``state.lock``; ``accounts.log`` (each
-switch and probe; no token, no answer, no prompt) and ``turns.jsonl`` (which account each turn ran on, its run id).
+name is every group's, its ``login`` epochs hold until then), written under ``state.lock``; ``sessions.json``
+({"sessions": {conversation id: {"account", "at"}}}, the latest SESSIONS_LIMIT, under ``sessions.lock``);
+``accounts.log`` (each switch and probe; no token, no answer, no prompt) and ``turns.jsonl`` (which account each turn
+ran on, its run id).
 """
 from __future__ import annotations
 
@@ -104,6 +115,10 @@ RECENT_DAYS = 7  # A model group is drawn on the page for an account that ran a 
 FRESH_READ = 120  # Seconds a /usage read stands at a switch: an account read this recently is not asked again.
 NEVER = float("inf")  # The reset of an account none of whose buckets' clocks runs (``standing``).
 EXHAUSTED = "exhausted"  # In state.json: when a turn of a group last found no account left, and when the first is back.
+SESSIONS_FILE, SESSIONS_LIMIT = "sessions.json", 4000  # Each conversation's account (``Records.bind``), the latest kept.
+# A turn that ran out midway: its reset this far off, so the core's retry starts it again on the next account at once
+# (app/turns/auto_retry.py QUOTA waits for a reset to come, then RESET_AFTER).
+RELAY_AFTER = 30
 WINDOW_LABELS = {"5h": "5 小时额度", "weekly": "周额度"}
 WINDOW_KINDS = {"5h": ("5h", "5 小时"), "weekly": ("7d", "周")}  # /usage's window -> the snapshot's kind and label.
 
@@ -376,6 +391,16 @@ def back_at(state, accounts, group, now, real=None) -> float:
     return back[0][0] if back else 0.0
 
 
+def held_words(state, account, group, now) -> str:
+    """Why ``account`` is held out of ``group``, as the 执行过程 line and a handoff say it."""
+    name, until = account.name, (state.get("spent", {}).get(account.name) or {}).get(group, 0)
+    if until > now:
+        return f"{name}的 {label_of(group)} 额度用完了（{when(until, now)} 恢复）"
+    if name in (state.get("paused") or {}):
+        return f"{name}暂停了"
+    return f"{name}的登录用不了了，要重新登录"
+
+
 def exhausted_words(group, back, count, only="", now=None) -> str:
     """What a turn of ``group`` that found no account left says: whose quota, and when the first is back."""
     label = label_of(group)
@@ -447,6 +472,38 @@ class Records:
         ensure_private_dir(self.folder)
         with file_lock(self.folder / f"switch-{re.sub(r'[^a-z0-9]', '', group.lower()) or 'group'}.lock"):
             yield
+
+    def sessions(self) -> dict:
+        """{conversation id: {"account", "at"}} of ``sessions.json``; {} when there is none or it does not read."""
+        try:
+            found = read_json(self.folder / SESSIONS_FILE, {}).get("sessions")
+        except (OSError, ValueError, AttributeError):
+            return {}
+        return found if isinstance(found, dict) else {}
+
+    def owner(self, session_id) -> str:
+        """The account the conversation ``session_id`` began on (ran its turns on); '' when none is known."""
+        row = self.sessions().get(str(session_id or "")) if session_id else None
+        return str(row.get("account") or "") if isinstance(row, dict) else ""
+
+    def bind(self, session_id, account) -> None:
+        """Note that the conversation ``session_id`` is ``account``'s (the latest SESSIONS_LIMIT kept). Fail-open."""
+        if not session_id or not account:
+            return
+        try:
+            ensure_private_dir(self.folder)
+            with file_lock(self.folder / "sessions.lock"):
+                rows = self.sessions()
+                if (rows.get(session_id) or {}).get("account") == account:
+                    return
+                rows[str(session_id)] = {"account": str(account), "at": round(time.time())}
+                if len(rows) > SESSIONS_LIMIT:
+                    keep = sorted(rows, key=lambda sid: (rows[sid] or {}).get("at", 0) if isinstance(rows[sid], dict)
+                                  else 0)[-SESSIONS_LIMIT:]
+                    rows = {sid: rows[sid] for sid in keep}
+                write_json(self.folder / SESSIONS_FILE, {"sessions": rows}, ensure_ascii=False)
+        except (OSError, ValueError) as exc:
+            self.log(f"bind-error {type(exc).__name__}")
 
     def turn(self, row) -> None:
         """Note which account a turn ran on (``turns.jsonl``, kept to TURNS_LIMIT bytes and one older file)."""
@@ -528,25 +585,35 @@ def read_usage(records, command, account, real, environ, run="") -> dict | None:
 
 
 class Turn:
-    """One turn's accounts: the one it starts on (``first``), the one it goes on in (``__call__``, the core's switch)
-    and its result when none was left (``settle``)."""
+    """One turn's accounts: the one it runs on (``first``: its conversation's, else ``pick``'s), the next one when
+    its own runs out (``__call__``, the core's switch: noted, never gone on in) and its result then (``settle``)."""
 
-    def __init__(self, ctx, env, accounts, stack, records, run_id=""):
+    def __init__(self, ctx, env, accounts, stack, records, run_id="", session_id=""):
         self.ctx, self.env, self.accounts, self.stack, self.records = ctx, env, accounts, stack, records
         self.real = Path(env.get("HOME") or Path.home())
         self.group = group_of(ctx.state_dir, ctx.model)
         self.run = str(run_id or "")
+        self.session = str(session_id or "")  # The conversation the turn resumes; '' a new one.
         self.current = None
         self.exhausted = None  # {"group", "back", "count", "only"} once none was left.
+        self.relayed = None  # {"group", "to", "words"} once the next account took over, for the next turn.
 
     def first(self) -> dict:
         now = time.time()
         state = self.records.read()
         self.group = str((state.get("groups") or {}).get(self.ctx.model or "") or self.group)
-        self.current = pick(state, self.accounts, self.group, now, self.real)
-        if active_of(state, self.group) != self.current.name and only_of(state, self.accounts) is None:
-            self.records.change(lambda s: s["active"].__setitem__(self.group, self.current.name))
-        self.records.log(f"turn run={self.run[:8]} account={self.current.name} group={self.group}")
+        owner = self.records.owner(self.session) if self.session else ""
+        mine = next((a for a in self.accounts if a.name == owner), None)
+        if mine is not None:
+            # The conversation goes on only where it began (app/turns/sessions.py ``relay`` started a new one before,
+            # when that account was held out): the group's active account is left as it is.
+            self.current = mine
+        else:
+            self.current = pick(state, self.accounts, self.group, now, self.real)
+            if active_of(state, self.group) != self.current.name and only_of(state, self.accounts) is None:
+                self.records.change(lambda s: s["active"].__setitem__(self.group, self.current.name))
+        self.records.log(f"turn run={self.run[:8]} account={self.current.name} group={self.group}"
+                         + (" own=conversation" if mine is not None else ""))
         self.records.turn({"at": round(now), "run": self.run, "account": self.current.name, "group": self.group,
                            "model": str(self.ctx.model or "")})
         return self.env_of(self.current)
@@ -564,7 +631,8 @@ class Turn:
         return None if found is None else {key: tightest(group) for key, group in found.items()}
 
     def __call__(self, failure):
-        """The core's ``switch``: ``(env, note)`` of the account the turn goes on in, or None."""
+        """The core's ``switch``: always None, the turn goes on in no other account (its conversation is this one's).
+        A failure that is the account's own makes the next account the group's active one, for ``settle``."""
         try:
             return self._switch(failure if isinstance(failure, dict) else {})
         except Exception as exc:  # Fail-open: the turn fails as it would have.
@@ -615,7 +683,7 @@ class Turn:
             if (only is None and moved is not None and moved != current and not held(state, moved, self.group, now,
                                                                                     self.real)
                     and held(state, current, self.group, now, self.real)):
-                # Another topic found this account out and picked the next one meanwhile: go on there, nothing asked.
+                # Another topic found this account out and picked the next one meanwhile: that one, nothing asked.
                 return self._go(moved, self.why_held(state, now), code, now, "followed")
             known = (code != "authentication_error"
                      and (state.get("spent", {}).get(current.name) or {}).get(self.group, 0) > now)
@@ -661,15 +729,11 @@ class Turn:
 
     def why_held(self, state, now) -> str:
         """Why the current account is held out of the group, as the 执行过程 line says it."""
-        name, until = self.current.name, (state.get("spent", {}).get(self.current.name) or {}).get(self.group, 0)
-        if until > now:
-            return f"{name}的 {label_of(self.group)} 额度用完了（{when(until, now)} 恢复）"
-        if name in (state.get("paused") or {}):
-            return f"{name}暂停了"
-        return f"{name}的登录用不了了，要重新登录"
+        return held_words(state, self.current, self.group, now)
 
     def _go(self, candidate, head, code, now, why, said=""):
-        env = self.env_of(candidate)
+        """``candidate`` the group's active account, for the turn after this one (``settle``); None for the core: this
+        turn's conversation is the current account's and goes on in no other."""
         current = self.current
 
         def note(state):
@@ -678,10 +742,8 @@ class Turn:
         self.records.change(note)
         self.records.log(f"{why} run={self.run[:8]} from={current.name} to={candidate.name} code={code} "
                          f"group={self.group}")
-        self.records.turn({"at": round(now), "run": self.run, "account": candidate.name, "group": self.group,
-                           "model": str(self.ctx.model or ""), "from": current.name})
-        self.current = candidate
-        return env, f"{head}，换{candidate.name}接着做{said}"
+        self.relayed = {"group": self.group, "to": candidate.name, "words": f"{head}，换{candidate.name}开新会话接着做{said}"}
+        return None
 
     def _none_left(self, code, now, head):
         state = self.records.read()
@@ -696,14 +758,29 @@ class Turn:
         return None
 
     def settle(self, result):
-        """``result`` (the turn's RunResult) as 额度用完 when the turn failed with no account left: when the first comes
-        back (``limit.reset_at``, for the core's retry) and in whose words; any other result as it is."""
+        """``result`` (the turn's RunResult), its conversation noted as the account's (``Records.bind``), as 额度用完
+        when the turn failed with its account out: with the next account taking over, a reset RELAY_AFTER off (the
+        core's retry starts the turn again there, a new conversation); with none left, when the first comes back
+        (``limit.reset_at``) and in whose words. Any other result as it is."""
+        try:
+            self.records.bind(getattr(result, "session_id", None) or self.session,
+                              self.current.name if self.current is not None else "")
+        except Exception as exc:  # Fail-open: an unnoted conversation goes on where the next turn starts.
+            self.records.log(f"bind-error run={self.run[:8]} {type(exc).__name__}")
         found, outcome = self.exhausted, getattr(result, "outcome", None)
-        if (found is None or outcome is None or outcome.status != "failed"
+        if (outcome is None or outcome.status != "failed"
                 or outcome.error_code not in ("quota_exhausted", "rate_limited", "authentication_error")):
             return result
         import dataclasses
 
+        if self.relayed is not None:
+            detail = self.relayed["words"]
+            changed = dataclasses.replace(outcome, error_code="quota_exhausted")
+            limit = {**(result.limit or {}), "reset_at": time.time() + RELAY_AFTER, "group": self.relayed["group"]}
+            return dataclasses.replace(result, text=changed.summary(detail), outcome=changed, failure_detail=detail,
+                                       limit=limit)
+        if found is None:
+            return result
         back = found["back"]
         detail = exhausted_words(found["group"], back, found["count"], found["only"])
         code = "quota_exhausted" if back or outcome.error_code != "authentication_error" else "authentication_error"
@@ -748,9 +825,42 @@ def refusal(state_dir, model, environ=None, now=None) -> dict | None:
             "detail": exhausted_words(group, back, len(accounts), only.name if only else "", now)}
 
 
+def session_refusal(state_dir, session_id, model, environ=None, now=None) -> str:
+    """Why the conversation ``session_id`` may not go on in a turn on ``model`` now, in words for the handoff: the
+    account it began on is held out of the model's group (spent, signed out, paused), no longer listed, or not the one
+    只用这个号 names. '' when it may go on, for a conversation no account is known to have (one from before: the turn's
+    account takes it, ``Turn.settle``), with the accounts off, and on any doubt."""
+    if not session_id:
+        return ""
+    now = time.time() if now is None else now
+    try:
+        accounts = load(environ)
+    except ValueError:
+        return ""
+    if not accounts:
+        return ""
+    records = Records(state_dir)
+    name = records.owner(session_id)
+    if not name:
+        return ""
+    account = next((a for a in accounts if a.name == name), None)
+    if account is None:
+        return f"原会话在{name}上，它已不在账号列表里"
+    state = records.read()
+    only = only_of(state, accounts)
+    if only is not None and only != account:
+        return f"原会话在{name}上，现在只用{only.name}"
+    group = str((state.get("groups") or {}).get(model or "") or group_of(state_dir, model))
+    real = Path((os.environ if environ is None else environ).get("HOME") or Path.home())
+    if held(state, account, group, now, real):
+        return f"原会话在{name}上，{held_words(state, account, group, now)}"
+    return ""
+
+
 @contextlib.contextmanager
-def turn(ctx, env, *, run_id=""):
-    """``(env, switch)`` of one turn on this machine (backends/agy/bridge.py); ``(env, None)`` when it is off."""
+def turn(ctx, env, *, run_id="", session_id=""):
+    """``(env, switch)`` of one turn on this machine (backends/agy/bridge.py), resuming the conversation ``session_id``
+    ('' a new one); ``(env, None)`` when it is off."""
     records = Records(ctx.state_dir)
     try:
         accounts = load()
@@ -761,7 +871,7 @@ def turn(ctx, env, *, run_id=""):
         yield env, None
         return
     with contextlib.ExitStack() as stack:
-        session = Turn(ctx, env, accounts, stack, records, run_id)
+        session = Turn(ctx, env, accounts, stack, records, run_id, session_id)
         try:
             found = session.first(), session
         except Exception as exc:  # Fail-open: the turn runs as it would have.

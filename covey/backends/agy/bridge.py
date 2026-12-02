@@ -146,11 +146,13 @@ class AntigravityBackend(BackendRuntime):
         ctx = request.context
         if device_of(ctx) or not request.session_id:
             return False  # A device's conversation is on the device.
+        if self.session_refusal(ctx, request.session_id):
+            return False  # Its account is out: no other compacts it (the next turn starts a new conversation).
         self.normalize_model_settings(ctx, ctx.model, ctx.effort)
         argv, env = self.argv(ctx, request.session_id), self.environment(ctx)
         homes = Homes(ctx, request.instructions, request.session_id)  # The rules too: its request starts as the turn's does.
         try:
-            with extension_turn(ctx, env, run_id=request.inputs.run_id) as (env, _switch):
+            with extension_turn(ctx, env, run_id=request.inputs.run_id, session_id=request.session_id) as (env, _switch):
                 done, _usage = agy_compaction.compact(ctx, argv, homes.env(env), request.session_id,
                                                       cancel_event=request.inputs.cancel_event,
                                                       process_observer=request.observers.process)
@@ -211,6 +213,18 @@ class AntigravityBackend(BackendRuntime):
         except Exception:  # noqa: BLE001 - a check that fails never stops a turn
             logging.getLogger(__name__).warning("agy start check failed", exc_info=True)
         return None
+
+    def session_refusal(self, ctx, session_id):
+        """Why the conversation ``session_id`` may not go on now (backends/agy/accounts.py ``session_refusal``: the
+        account it began on is out), '' when it may: app/turns/sessions.py ``relay`` then starts the turn in a new
+        conversation with a handoff. '' on a device, in a 协作 ask, with the accounts off and on any doubt."""
+        if not session_id or device_of(ctx) or consulting(ctx):
+            return ""
+        try:
+            return accounts.session_refusal(ctx.state_dir, session_id, ctx.model)
+        except Exception:  # noqa: BLE001 - a check that fails never stops a conversation
+            logging.getLogger(__name__).warning("agy session check failed", exc_info=True)
+            return ""
 
     def model_catalog(self, ctx):
         path = Path(ctx.state_dir) / "launch-models" / "agy.json"
@@ -286,7 +300,7 @@ class AntigravityBackend(BackendRuntime):
         argv, env = self.argv(ctx, request.session_id), self.environment(ctx)
         homes = Homes(ctx, request.instructions, request.session_id)
         try:
-            with extension_turn(ctx, env, run_id=request.inputs.run_id) as (env, switch):
+            with extension_turn(ctx, env, run_id=request.inputs.run_id, session_id=request.session_id) as (env, switch):
                 result = run_stream(request, argv, stdin, homes.env(env),
                                     switch=None if switch is None else lambda failure: homes.switched(switch(failure)))
                 homes.check(result.session_id)
@@ -319,15 +333,16 @@ class AntigravityBackend(BackendRuntime):
 
 
 @contextlib.contextmanager
-def extension_turn(ctx, env, *, run_id=""):
-    """``(env, switch)`` of a turn on this machine: the accounts' (backends/agy/accounts.py) when two or more are set up,
-    else the agy_turn hook's (core/extensions.py), else ``(env, None)``. A device's turn runs with the device's own agy
-    and sign-in, so it has none. The accounts' switch has a ``settle`` for the turn's result."""
+def extension_turn(ctx, env, *, run_id="", session_id=""):
+    """``(env, switch)`` of a turn on this machine that resumes ``session_id`` ('' a new conversation): the accounts'
+    (backends/agy/accounts.py: the conversation's own account) when two or more are set up, else the agy_turn hook's
+    (core/extensions.py), else ``(env, None)``. A device's turn runs with the device's own agy and sign-in, so it has
+    none. The accounts' switch has a ``settle`` for the turn's result."""
     if device_of(ctx):
         yield env, None
         return
     if accounts.configured():
-        with accounts.turn(ctx, env, run_id=run_id) as found:
+        with accounts.turn(ctx, env, run_id=run_id, session_id=session_id or "") as found:
             yield found
         return
     hook = extensions.hook("agy_turn")

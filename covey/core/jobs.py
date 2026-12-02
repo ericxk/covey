@@ -160,6 +160,9 @@ class BridgeReplyJob:
     # for 任务详情 (cards/streaming.py progress_lines). {} before its first tick.
     turn_progress: dict = _state(factory=dict)
     native_session_claims: set = _state(factory=set)
+    # The topic's conversation this turn did not go on with, its account being out ({"from", "why"}; app/turns/sessions.py
+    # relay): the turn starts a new one, handed what the topic did. {} when it goes on as usual.
+    session_relay: dict = _state(factory=dict)
     verified_reply: Any = _state()
     verified_result_key: str | None = _state()
     # Questions.

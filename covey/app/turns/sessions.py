@@ -78,6 +78,29 @@ class Sessions:
         runtime's session lock): the next turn starts a new session. Whether it was cleared."""
         return compare_and_set_session(ctx.session_path, self.harness.spec.session_pattern, revision, session_id, None)
 
+    def relay(self, ctx: BridgeContext, job, revision: int, session_id: str | None) -> tuple[int, str | None]:
+        """(revision, session_id) a turn starts with (app/turns/worker.py ``_start_turn``): when the backend says the
+        topic's conversation may not go on now (``session_refusal``: Antigravity's, the account it began on is out of
+        quota or signed out, backends/agy/accounts.py), the pointer cleared and ``job.session_relay`` noted, so the turn
+        starts a new conversation handed what the topic did (app/turns/runs.py). As it was otherwise, on any doubt too."""
+        check = getattr(getattr(self.harness, "backend", None), "session_refusal", None)
+        if not session_id or not callable(check):
+            return revision, session_id
+        try:
+            why = str(check(ctx, session_id) or "")
+        except Exception as exc:  # noqa: BLE001 - a check never stops a turn
+            self.runtime.log(f"session check of {self.harness.spec.name} failed: {type(exc).__name__}")
+            return revision, session_id
+        if not why:
+            return revision, session_id
+        with self.runtime.session_lock:
+            cleared = self.clear_session(ctx, revision, session_id)
+        if not cleared:  # Changed meanwhile: the turn goes on as the pointer says.
+            return revision, session_id
+        job.session_relay = {"from": session_id, "why": why}
+        self.runtime.log(f"{self.harness.spec.name} session {session_id} not resumed, a new one: {why}")
+        return self.capture_session(ctx)
+
     def append_session_index(self, ctx: BridgeContext, session_id: str) -> None:
         if not ctx.workspace_name or not session_id:
             return

@@ -312,6 +312,42 @@ def handoff_note(topic, path, rounds, summary="", summary_path=None):
             "- 更换前留下的待确认问题已作废，按用户最新的消息继续。")
 
 
+RELAY_DIGEST = 6000  # Characters of the old conversation's own record a relay hands on (backend ``session_digest``).
+
+
+def relay_note(why, path, rounds, digest="") -> str:
+    """What a new conversation is told when the topic's old one could not go on (app/turns/sessions.py ``relay``: the
+    account it began on is out, ``why``): the transcript file (``write_transcript``; ``path`` None: none could be
+    written) and the old conversation's last steps from this machine's own record (``digest``, '' none)."""
+    record = (f"- 完整会话记录：{path}（共 {rounds} 轮，按时间顺序记录每条用户消息和每轮最终回复，不含工具调用过程）。"
+              "上面的“最近的对话”只有最近几轮；需要更早的背景、决定或产物位置时先读这个文件，不要凭印象猜。"
+              "文件较大时分段读取。\n" if path else "")
+    steps = (f"- 原会话最后做到哪（本机会话记录的摘录，含工具调用，可能不全）：\n\n{digest.strip()}\n\n"
+             if str(digest or "").strip() else "")
+    return (f"\n\n本话题原来的会话不能接着用了：{why}。会话不带到别的账号上续，这一轮是新会话，由你接着处理；"
+            "工作区不变，仍是上面的当前工作目录。\n" + record + steps
+            + "- 上一轮如果是中途停下的，先核对已经做过的步骤和改过的文件，做完的不要重做。")
+
+
+def relay_handoff(ctx, backend, relay) -> str:
+    """``relay_note`` of the topic's turn whose conversation ``relay["from"]`` did not go on (``relay["why"]``), the
+    transcript written now and the backend's own record of the old conversation read (``session_digest``, when it
+    has one); '' without a relay. Nothing is asked of any model."""
+    old, why = str((relay or {}).get("from") or ""), str((relay or {}).get("why") or "")
+    if not old or not why:
+        return ""
+    try:
+        path, rounds = write_transcript(ctx, read_topic(ctx))
+    except (OSError, ValueError, KeyError, TypeError):
+        path, rounds = None, 0
+    reader = getattr(backend, "session_digest", None)
+    try:
+        digest = str(reader(ctx, old, RELAY_DIGEST) or "") if callable(reader) else ""
+    except Exception:  # noqa: BLE001 - the handoff goes without it
+        digest = ""
+    return relay_note(why, path, rounds, digest)
+
+
 def can_rewind(harness, ctx) -> bool:
     """The panel has ↩️ 回退 (app/launch/rewind.py): the Harness can drop a turn; not in a 代答 topic, whose replies
     have gone to the contact."""
