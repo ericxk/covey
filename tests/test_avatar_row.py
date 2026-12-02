@@ -454,20 +454,6 @@ class AvatarsTest(unittest.TestCase):
         self.assertIsNone(avatars.asset("topic"))  # A topic's T number is its badge (T638): no picture to upload.
         self.assertEqual({"G": 6, "M": 6, "s": 8}, {k: sum(n[0] == k for n in avatars.POOL) for k in "GMs"})
 
-    def test_a_copy_of_a_picture_is_known_byte_for_byte_and_nothing_else_is(self):
-        # 2026-12-02: a quoted lead's card brought its speaker picture back as an image
-        # (feishu/forward.py speaker_picture).
-        for name in (avatars.BUTLER, avatars.POOL[-1]):
-            copy = self.state / f"{name}-copy.png"
-            copy.write_bytes(avatars.asset(name).read_bytes())
-            self.assertTrue(avatars.is_avatar(copy), name)
-        data = avatars.asset(avatars.POOL[0]).read_bytes()
-        changed = self.state / "changed.png"
-        changed.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))  # Same size, one bit off.
-        self.assertFalse(avatars.is_avatar(changed))
-        self.assertFalse(avatars.is_avatar(self.state / "missing.png"))
-        self.assertFalse(avatars.is_avatar(self.state))
-
     def test_a_lead_keeps_its_picture_and_the_leads_of_one_chat_do_not_share_one(self):
         with mock.patch("covey.core.avatars.projects.read_record", return_value={"id": "x"}):
             first_run = {pid: avatars.lead_name(self.state, "oc_1", pid) for pid in (f"p{n:02d}" for n in range(20))}

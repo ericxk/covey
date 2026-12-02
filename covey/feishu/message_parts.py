@@ -18,6 +18,10 @@ FILE_KEY_RE = re.compile(r"\bfile_(?:v\d_[A-Za-z0-9_-]+|[A-Za-z0-9-]{16,})\b")
 RENDERED_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(\s*(img_[A-Za-z0-9_-]+)\s*\)")
 RENDERED_FILE_RE = re.compile(r'<file\s+key="([^"]*)"(?:\s+name="([^"]*)")?\s*/?>')
 PARAGRAPH_RE = re.compile(r"\s*<p>.*</p>\s*", re.DOTALL)
+# The row a Covey card says who speaks in (cards/ui.py ROW_ID): its picture is the speaker's avatar, the card's look and
+# not an image anyone sent, so a quoted or forwarded card does not bring it as one. Feishu gives a card back as it was
+# sent, element ids and all (feishu/message_read.py fetch_message_detail asks for user_card_content).
+SPEAKER_ROW = "speaker_row"
 
 
 def json_object(value: Any) -> Any:
@@ -66,6 +70,7 @@ class _MessageParts:
     image_keys: list[str] = field(default_factory=list)
     file_keys: list[str] = field(default_factory=list)
     names: dict[str, str] = field(default_factory=dict)
+    in_speaker_row: bool = False  # Its images are not collected (SPEAKER_ROW); its words are.
 
     def visit(self, node: Any) -> None:
         node = json_object(node)
@@ -78,7 +83,12 @@ class _MessageParts:
             return
         if not isinstance(node, dict):
             return
+        outer = self.in_speaker_row
+        self.in_speaker_row = outer or node.get("element_id") == SPEAKER_ROW
+        self._visit_dict(node)
+        self.in_speaker_row = outer
 
+    def _visit_dict(self, node: dict[str, Any]) -> None:
         text = self._tag_parts(node, str(node.get("tag") or node.get("type") or "").lower())
         if text is not None:
             self.visit(text)
@@ -142,7 +152,7 @@ class _MessageParts:
         elif tag == "div":
             fields = node.get("fields") if isinstance(node.get("fields"), list) else []
             return [node.get("text"), *(f.get("text") for f in fields if isinstance(f, dict))]
-        elif tag in {"img", "image"}:
+        elif tag in {"img", "image"} and not self.in_speaker_row:
             for key_name in ("image_key", "img_key", "key"):
                 key = node.get(key_name)
                 if isinstance(key, str) and key:
@@ -158,7 +168,7 @@ class _MessageParts:
         """Keys any node may carry, whatever its tag, and the file name given with a file key."""
         for key_name in ("image_key", "img_key"):
             key = node.get(key_name)
-            if isinstance(key, str) and key:
+            if isinstance(key, str) and key and not self.in_speaker_row:
                 self.image_keys.append(key)
         file_key = node.get("file_key")
         if isinstance(file_key, str) and file_key:

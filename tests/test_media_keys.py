@@ -11,7 +11,6 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from covey.core import avatars  # noqa: E402
 from covey.core.attachments import ATTACHMENTS_HEADER  # noqa: E402
 from covey.feishu.forward import MERGE_FORWARD_TYPE, render_merge_forward_detail  # noqa: E402
 from covey.feishu.media import enrich_incoming_event  # noqa: E402
@@ -643,59 +642,51 @@ class ForwardTreeTest(unittest.TestCase):
         self.assertEqual(collect_message_parts("a <p>literal</p>")[0], ["a <p>literal</p>"])
 
 
-class CardSpeakerPictureTest(unittest.TestCase):
-    """2026-12-02 (信宇): a reply to a lead's answer card listed the card's speaker picture as the quoted message's image,
-    and the web page showed the lead's face as the image the owner sent. A Covey card's picture is its look: neither a
-    quote, nor a forward, nor a card forwarded alone lists it. Any other image of a card, and the same file sent as an
-    image message, still are."""
+class SpeakerRowPictureTest(unittest.TestCase):
+    """2026-12-02 (信宇): a reply to a lead's answer card took the card's avatar as the quoted message's image, and the web
+    page showed the lead's face as the image the owner sent. The picture of a Covey card's speaker row (cards/ui.py
+    speaker_row, Feishu gives the card back with its element ids) is the card's look: neither a quote nor a forward
+    brings it, and it is not even downloaded. The row's words and the card's other images still come."""
 
-    CARD = {"elements": [[{"tag": "img", "image_key": "img_face"}], [{"tag": "text", "text": "**专项 · 负责人** 回你"}],
-                         [{"tag": "img", "image_key": "img_shot"}]]}
+    @staticmethod
+    def card(url="https://example.invalid/m"):
+        from covey.cards.ui import speaker_row
+        row = speaker_row({"who": "专项「RLAC质检」· 负责人", "doing": "answer", "at": "19:57", "words": "汇报一下进展"},
+                          avatar="img_face", url=url)
+        return {"schema": "2.0", "body": {"elements": [row, {"tag": "markdown", "content": "进展如下"},
+                                                       {"tag": "img", "img_key": "img_shot"}]}}
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.media = Path(tmp.name)
-        self.face = avatars.asset(avatars.POOL[0]).read_bytes()
+        self.fetched: list[str] = []
 
     def download(self, **kw):
-        path = self.media / f"{kw['message_id']}-{kw['index']}-{kw['file_key']}.png"
-        path.write_bytes(self.face if kw["file_key"] == "img_face" else b"\x89PNG a screenshot")
-        return IncomingMedia(key=kw["file_key"], kind=kw["kind"], local_path=path)
+        self.fetched.append(kw["file_key"])
+        return IncomingMedia(key=kw["file_key"], kind=kw["kind"], local_path=Path("/tmp/media") / f"{kw['file_key']}.png")
 
-    def test_a_reply_to_a_covey_card_does_not_list_its_speaker_picture(self):
+    def test_the_rows_picture_is_not_an_image_of_the_card_and_its_words_stay(self):
+        from covey.cards import ui
+        from covey.feishu import message_parts
+        self.assertEqual(message_parts.SPEAKER_ROW, ui.ROW_ID)
+        for url in ("https://example.invalid/m", ""):  # With a link the row is wrapped in an interactive container.
+            texts, images, _files, _names = message_parts.collect_message_parts_named(json.dumps(self.card(url)))
+            self.assertEqual(images, ["img_shot"], url)
+            self.assertIn("RLAC质检 · 负责人", "\n".join(texts))
+            self.assertIn("进展如下", texts)
+
+    def test_a_reply_to_a_covey_card_neither_downloads_nor_lists_its_avatar(self):
         from covey.feishu.forward import render_replied_message_context
-        card = merge_item("interactive", self.CARD, message_id="om_card", sender_type="app")
-        text = render_replied_message_context({"parent_id": "om_card"}, message_detail(card), media_dir=self.media,
+        card = merge_item("interactive", self.card(), message_id="om_card", sender_type="app")
+        text = render_replied_message_context({"parent_id": "om_card"}, message_detail(card), media_dir=Path("/tmp/media"),
                                               downloader=self.download)
-        self.assertNotIn("img_face", text)
+        self.assertEqual(self.fetched, ["img_shot"])
         self.assertEqual(text.count("[被回复图片:"), 1)
-        self.assertIn("img_shot", text)
-
-    def test_the_same_file_sent_as_an_image_message_is_still_quoted(self):
-        from covey.feishu.forward import render_replied_message_context
-        picture = merge_item("image", {"image_key": "img_face"}, message_id="om_pic")
-        text = render_replied_message_context({"parent_id": "om_pic"}, message_detail(picture), media_dir=self.media,
-                                              downloader=self.download)
-        self.assertIn("[被回复图片:", text)
-        self.assertIn("img_face", text)
+        self.assertNotIn("img_face", text)
 
     def test_a_forwarded_covey_card_counts_only_its_other_images(self):
         from covey.feishu.forward import new_forward_state
         state = new_forward_state()
-        card = merge_item("interactive", self.CARD, message_id="om_card", sender_type="app")
-        text = render_merge_forward_detail(message_detail(card), parent_message_id="om_fwd", media_dir=self.media,
+        card = merge_item("interactive", self.card(), message_id="om_card", sender_type="app")
+        text = render_merge_forward_detail(message_detail(card), parent_message_id="om_fwd", media_dir=Path("/tmp/media"),
                                            downloader=self.download, _state=state)
+        self.assertEqual((self.fetched, state["images"]), (["img_shot"], 1))
         self.assertNotIn("img_face", text)
-        self.assertIn("img_shot", text)
-        self.assertEqual(state["images"], 1)
-
-    def test_a_covey_card_forwarded_alone_does_not_bring_its_picture_as_an_attachment(self):
-        from unittest import mock
-        from covey.feishu import message_read
-        event = {"message_id": "om_x", "message_type": "interactive", "content": json.dumps(self.CARD)}
-        with mock.patch.object(message_read, "download_resource", side_effect=self.download):
-            enriched = enrich_incoming_event(event, self.media)
-        self.assertNotIn("img_face", enriched.text)
-        self.assertIn("img_shot", enriched.attachments)
-        self.assertIn("图片 1 张", enriched.display_text)

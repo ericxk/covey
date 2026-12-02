@@ -18,7 +18,7 @@ from covey.core.state import ensure_private_dir, write_private_text
 from covey.feishu import message_read
 from covey.feishu.events import REPLY_CONTEXT, with_parent
 from covey.feishu.forward import (MERGE_FORWARD_TYPE, new_forward_state, render_merge_forward_detail,
-                                           render_replied_message_context, speaker_picture)
+                                           render_replied_message_context)
 from covey.feishu.mentions import drop_mentions, render_mentions
 from covey.feishu.message_parts import collect_message_parts_named, resource_specs, text_message_texts
 from covey.feishu.message_read import (IncomingMedia, apply_message_metadata, fetch_detail_or_error,
@@ -244,7 +244,6 @@ def enrich_incoming_event(
         texts = text_message_texts(raw_content, plain=True)
 
     media = _download_incoming_media(message_id, image_keys, file_keys, file_names, media_dir, profile)
-    media = [item for item in media if not speaker_picture(message_type, item)]  # A Covey card forwarded alone.
 
     lines: list[str] = []
     if texts:

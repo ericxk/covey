@@ -5,11 +5,9 @@ for the project leads; a topic has no picture, its T number is its badge (cards/
 ``<state>/avatars.json`` (``leads``: {chat: {project id: name}}): the id's stable hash picks one of the 20, a name another
 project of the same chat has is passed over for the next free one, a project that no longer exists frees its name. The
 same file holds the image keys (``keys``: {profile: {sha256 of the file: image_key}}), so a picture uploaded once is
-used again, and one whose file changed is uploaded again (feishu/avatars.py). ``is_avatar`` knows such a picture when a
-quoted or forwarded card brings it back (feishu/forward.py). Nothing here does network."""
+used again, and one whose file changed is uploaded again (feishu/avatars.py). Nothing here does network."""
 from __future__ import annotations
 
-import functools
 import hashlib
 from pathlib import Path
 
@@ -41,32 +39,6 @@ def digest(name) -> str:
         return hashlib.sha256(path.read_bytes()).hexdigest() if path else ""
     except OSError:
         return ""
-
-
-@functools.lru_cache(maxsize=1)
-def _pictures() -> dict[int, frozenset[str]]:
-    """{size in bytes: the SHA-256 of each picture file of that size}, for every name (BUTLER and POOL)."""
-    found: dict[int, set[str]] = {}
-    for name in (BUTLER, *POOL):
-        path = asset(name)
-        try:
-            if path:
-                found.setdefault(path.stat().st_size, set()).add(hashlib.sha256(path.read_bytes()).hexdigest())
-        except OSError:
-            continue
-    return {size: frozenset(each) for size, each in found.items()}
-
-
-def is_avatar(path) -> bool:
-    """Whether the file at ``path`` is one of these pictures byte for byte: the speaker's picture of a Covey card
-    (cards/ui.py speaker_row), which Feishu hands back with the card when a message quotes or forwards it. It is the
-    card's, not an image anyone sent. False for a file that cannot be read; only a file of a picture's size is read."""
-    try:
-        path = Path(path)
-        known = _pictures().get(path.stat().st_size)
-        return bool(known) and hashlib.sha256(path.read_bytes()).hexdigest() in known
-    except (OSError, ValueError):
-        return False
 
 
 def pick(project_id, taken=()) -> str:

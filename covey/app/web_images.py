@@ -3,7 +3,7 @@ words and the ones a task showed him (its checkpoint's ``show_images``), sent up
 
 - Which: an owner line's images are the files its words list under "收到的附件" (feishu/media.py), those of the messages it quotes
   or forwards, or name in plain words (a hand-on that quotes a screenshot), and only files in a topic's ``incoming_media/`` of this
-  state directory, never a Covey card's speaker picture (core/avatars.py is_avatar); a task's are its checkpoint's
+  state directory; a task's are its checkpoint's
   ``show_images`` (app/turn_images.py ``wanted``), none of a task on a device. At most PER_TURN a turn, none over MAX_SOURCE bytes.
 - Sent: a thumbnail (long side THUMB_SIDE) and a large one (FULL_SIDE), WebP, each at most as many bytes as the page takes in one image
   (``Client.image_bytes``: MAX_PART to a page that does not say, so the request stays under its 1 MiB body limit; up to 3 MB to one of
@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 
 from covey.app.turn_images import wanted
-from covey.core import avatars, web_sync
+from covey.core import web_sync
 from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER, attachment_summary,
                                     listed_attachments)
 from covey.core.checkpoint import read_checkpoint
@@ -102,15 +102,13 @@ def scrub(text) -> str:
 
 def listed(text) -> str:
     """The images ``text`` lists (a task's prompt): under "收到的附件" and those of the messages it quotes or forwards
-    (core/attachments.py listed_attachments), one backquoted path a line; '' for none. Never a Covey card's speaker
-    picture (core/avatars.py is_avatar), which a prompt written before feishu/forward.py left it out may name."""
-    return "\n".join(f"`{item.path}`" for item in listed_attachments(text)
-                     if item.kind == "image" and not avatars.is_avatar(item.path))
+    (core/attachments.py listed_attachments), one backquoted path a line; '' for none."""
+    return "\n".join(f"`{item.path}`" for item in listed_attachments(text) if item.kind == "image")
 
 
 def media_paths(text, state) -> list[Path]:
     """The received images ``text`` names (its attachment blocks and plain paths), in order, once each: files in
-    ``<state>/topics/<topic>/incoming_media/`` only, never a Covey card's speaker picture (``listed``)."""
+    ``<state>/topics/<topic>/incoming_media/`` only."""
     root = Path(state).resolve() / "topics"
     found, seen = [], set()
     for raw in PATH_RE.findall(str(text or "")):
@@ -121,7 +119,7 @@ def media_paths(text, state) -> list[Path]:
             real = path.resolve()
         except (OSError, RuntimeError):
             continue
-        if real.parent.name != MEDIA or real.parent.parent.parent != root or real in seen or avatars.is_avatar(real):
+        if real.parent.name != MEDIA or real.parent.parent.parent != root or real in seen:
             continue
         seen.add(real)
         found.append(real)

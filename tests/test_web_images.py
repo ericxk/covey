@@ -22,7 +22,6 @@ needs_pillow = unittest.skipUnless(Image, "needs Pillow (optional): the thumbnai
 
 from covey.app import web_images
 from covey.app.steer.source_watch import EDIT_HEAD
-from covey.core import avatars
 from covey.core.attachments import ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER, attachment_line
 from covey.core.history_storage import append_history
 from covey.core.state import write_json
@@ -505,50 +504,3 @@ class HandOnTest(ImagesCase):
         first, edit = [item["data"] for item in self.web.items("turn") if item["data"]["role"] == "owner"]
         self.assertEqual((first["body"], first["display"], first["edited"]), ("原来的话", "改过的话", True))
         self.assertTrue(edit["merged"])
-
-
-class QuotedTest(ImagesCase):
-    """2026-12-02 (信宇): a reply to a lead's answer card showed the lead's face as the image the owner sent (the line,
-    written before feishu/forward.py left a Covey card's speaker picture out, names it as the quoted message's image). A
-    quoted screenshot still shows."""
-
-    WORDS = "SWE 专有规则不是在集成流程了吗？"
-
-    def said(self, *blocks):
-        content = "\n\n".join([self.WORDS, *blocks])
-        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7,
-                    origin={"title": "截图"}, workspace_name="ws1")
-        write_job(self.state, "k-quote", topic_id=TOPIC, chat_id=CHAT, job_id=7, status="done", model="opus",
-                  message_id="om_1", prompt_text=content, user_text=content)
-        history = self.state / "topics" / TOPIC / "history.jsonl"
-        append_history(history, "user", content, {"message_id": "om_1", "display_content": self.WORDS})
-        append_history(history, "assistant", "看到了", {"message_id": "om_a", "job_id": 7})
-        self.sync.push_once(T0)
-        self.sync.push_once(T0 + 1)
-        return self.owner_turn()
-
-    def face(self):
-        path = self.media / "om_card-1-img_face.png"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(avatars.asset(avatars.POOL[0]).read_bytes())
-        return path
-
-    def card(self, *images):
-        return "\n".join(["回复上下文：", "- parent_id: `om_card`", "被回复消息：发送者 机器人 (f3b89c1c)，类型 `interactive`",
-                          "**专项 · 负责人** 回你", *(f"[被回复图片: {path}]" for path in images)])
-
-    def test_a_reply_to_a_leads_card_shows_no_face(self):
-        turn = self.said(self.card(self.face()))
-        self.assertFalse(turn.get("images"))
-        self.assertEqual(turn["body"], self.WORDS)
-
-    def test_a_quoted_screenshot_shows_and_the_face_beside_it_does_not(self):
-        shot = png(self.media / "om_card-2-img_shot.png")
-        turn = self.said(self.card(self.face(), shot))
-        self.assertEqual([each["id"] for each in turn["images"]], [web_images.file_id(shot)])
-
-    def test_a_line_handed_on_with_the_face_among_its_attachments_shows_none(self):
-        # Before the fix the butler handed the face on to the lead as one of the owner's attachments
-        # (core/attachments.py listed_attachments): the lead's line lists it under "收到的附件".
-        block = "\n".join([ATTACHMENTS_HEADER, attachment_line("image", 1, self.face()), ATTACHMENTS_HINT])
-        self.assertFalse(self.said(block).get("images"))
