@@ -9,17 +9,18 @@ from pathlib import Path
 
 from covey.backends.claude import subagents, tool_guard, upstream
 from covey.backends.claude.sessions import ClaudeSessionStore, claude_projects_root
-from covey.core.harness import CONSULT, EXTERNAL, LEAD, PROXY, READ, TOOL_LIMIT, TOOL_NOTES
+from covey.core.harness import CONSULT, EXTERNAL, LEAD, PROXY, READ, TOOL_NOTES
 from covey.core import device_tools
 from covey.core import home as homes
+from covey.core.tool_limits_map import DEVICE_TOOLS, bridge_tools, limit as tool_limit
 
 # No MCP server at all: the catalog's probe, and a turn held to READ, PROXY or CONSULT (none of the owner's MCP servers).
 NO_MCP = ["--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
-# A READ, CONSULT or LEAD turn's tools (core/harness.py): a project lead's (app/project/project_lead.py) keeps its Bridge tools.
+# A READ, CONSULT or LEAD turn's tools (core/tool_limits_map.py READING): a project lead's (app/project/project_lead.py) keeps
+# its Bridge tools. Those without a shell (READ_TOOLS alone, core/tool_limits_map.py DEVICE_TOOLS), so without covey device,
+# have the device channel's reading tools from their ``bridge_workspace`` server (core/device_tools.py). A CONSULT one gets
+# no MCP server at all.
 READ_TOOLS = ("Read", "Grep", "Glob")
-# The turns without a shell (READ_TOOLS alone), so without covey device: the device channel's reading tools are their
-# ``bridge_workspace`` server's (core/device_tools.py). A CONSULT one gets no MCP server at all.
-DEVICE_TOOLS = (LEAD, READ)
 NO_AUTO_MEMORY = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"  # Claude Code's auto memory off for the one process (turn_env).
 # Claude Code's own scheduled tasks (CronCreate) off for every turn (turn_env): a durable one goes into the working
 # directory's .claude/scheduled_tasks.json under that directory's one scheduler lock, which the next Claude Code started in
@@ -144,10 +145,10 @@ def stream_argv(backend, ctx, session_id=None, *, catalog=False, instructions=""
             argv += ["--effort", ctx.effort]
         if ctx.skip_permissions:
             argv += ["--dangerously-skip-permissions"]
-        limit = ctx.options.get(TOOL_LIMIT)
+        limit = tool_limit(ctx)
         # A lead's or read turn that may use the devices: their reading tools (core/device_tools.py), after its Bridge tools.
         devices = device_tools.server(ctx, DEVICE_TOOLS)
-        if ctx.options.get("mcp_config") and limit != CONSULT:
+        if ctx.options.get("mcp_config") and bridge_tools(ctx):
             # The butler's turn (the app sets it): its Bridge tools beside the user's own MCP servers, each
             # allowed without asking. Every other run has none of this.
             config = ctx.options["mcp_config"]
@@ -221,8 +222,8 @@ def turn_env(ctx, env):
     shared the one setting. Claude Code's own scheduled tasks are off for every turn (``NO_CRON``)."""
     child = {**subagents.turn_env(ctx, env), "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS": "1",
              "CLAUDE_CODE_SDK_READS_SESSION_STATE": "1", NO_CRON: "1"}
-    if ctx.options.get("mcp_config") and ctx.options.get(TOOL_LIMIT) != CONSULT:
+    if ctx.options.get("mcp_config") and bridge_tools(ctx):
         child["ENABLE_TOOL_SEARCH"] = "false"
-    if ctx.options.get(TOOL_LIMIT) == PROXY or upstream.settings(ctx):
+    if tool_limit(ctx) == PROXY or upstream.settings(ctx):
         child[NO_AUTO_MEMORY] = "1"
     return child

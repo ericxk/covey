@@ -11,14 +11,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import select
 import signal
-import time
 
+from covey.core.process import COMMAND_GRACE, KILL_WAIT, pidfd_of, stop_pidfds
 from covey.core.procfs import stat
 
-GRACE = 2.0  # SIGTERM, then SIGKILL to the group after this long.
-KILL_WAIT = 1.0
+GRACE = COMMAND_GRACE  # SIGTERM, then SIGKILL to the group after this long (KILL_WAIT more for it to go).
 SNIPPET = 160  # How much of a command's quoted form its shell's command line must contain.
 
 
@@ -66,44 +64,26 @@ def shells(cli_pid: int, commands: list[str]) -> list[tuple[int, int]]:
     return found
 
 
-def _same(pid: int, start: int) -> bool:
-    row = stat(pid)
-    return row is not None and row.start_ticks == start and row.state != "Z"
-
-
 def stop(found: list[tuple[int, int]], *, grace: float = GRACE) -> int:
     """Stop each shell of ``found`` with what it started: SIGTERM to its process group (its own, Claude Code's), then
-    SIGKILL after ``grace``. A shell that shares the CLI's group is signalled alone. A pid that names another process
-    now is never signalled (pidfds). Returns how many shells were signalled."""
+    SIGKILL after ``grace`` (core/process.py stop_pidfds). A shell that shares the CLI's group is signalled alone. A pid
+    that names another process now is never signalled (pidfds). Returns how many shells were signalled."""
     own = os.getpgrp()
-    fds = {}
-    for pid, start in found:
+
+    def send(fd, pid, signum):
+        row = stat(pid)
         try:
-            fd = os.pidfd_open(pid)
-        except OSError:
-            continue
-        if not _same(pid, start):
-            os.close(fd)
-            continue
-        fds[fd] = (pid, start)
+            if row is not None and row.pgrp == pid and row.pgrp != own:
+                os.killpg(pid, signum)  # A session leader's group: its pid is the group's id.
+            else:
+                signal.pidfd_send_signal(fd, signum)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    fds = {fd: pid for pid, start in found if (fd := pidfd_of(pid, start)) is not None}
     signalled = len(fds)
     try:
-        for signum, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, KILL_WAIT)):
-            for fd, (pid, start) in list(fds.items()):
-                row = stat(pid)
-                try:
-                    if row is not None and row.pgrp == pid and row.pgrp != own:
-                        os.killpg(pid, signum)  # A session leader's group: its pid is the group's id.
-                    else:
-                        signal.pidfd_send_signal(fd, signum)
-                except (ProcessLookupError, PermissionError):
-                    pass
-            deadline = time.monotonic() + wait
-            while fds and (left := deadline - time.monotonic()) > 0:
-                ready, _, _ = select.select(list(fds), [], [], left)
-                for fd in ready:
-                    fds.pop(fd)
-                    os.close(fd)
+        stop_pidfds(fds, send, grace=grace, kill_wait=KILL_WAIT)
     finally:
         for fd in fds:
             os.close(fd)

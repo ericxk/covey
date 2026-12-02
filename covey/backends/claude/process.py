@@ -4,24 +4,28 @@ replayed, and the transport failures by their reason in the run's diagnostics (T
 from __future__ import annotations
 
 import collections
+import contextlib
 import json
 import os
 import queue
 import re
 import selectors
-import signal
 import subprocess
 import threading
 import time
 import uuid
 
+from covey.core import turn_outcome
 from covey.core.harness import JobCancelled
-from covey.core.process import cleanup_group, device_of, process_identity, spawn_process, stop_group
+from covey.core.process import (cleanup_group, deadline, device_of, expired, kill_group, process_identity, spawn_process,
+                                stop_group)
 from covey.core.protocol import queue_note
+from covey.core.stdio_process import StdioProcess, keep_lines
 
 
 STDERR_LINES = 40  # The CLI's last lines of stderr kept for the failure log (``ClaudeProcess.stderr_tail``).
 STDERR_LINE_CHARS = 400
+CLOSE_GRACE = 3  # Seconds the CLI's group gets after SIGTERM, then after SIGKILL, once the turn closes it.
 # Credentials a line of the CLI's stderr may quote, hidden before it is kept: well-known key shapes, ``name=value`` pairs
 # whose name says secret, bearer tokens and any long unbroken token (a session's UUID has hyphens: it stays); plus the values of the child's own secret-named
 # environment variables (``scrub``).
@@ -169,13 +173,10 @@ def failure_event(outcome, details, stage, process, rc):
     prompt."""
     if outcome is None or outcome.status in ("completed", "cancelled"):
         return None
-    data = {"status": outcome.status, "code": outcome.error_code, "stage": stage}
-    data.update({key: value for key, value in (details or {}).items() if key != "stage"})
-    if "process_exit_code" not in data and type(rc) is int:
-        data["exit_code"] = rc
     tail = getattr(process, "stderr_tail", None)
-    data["stderr"] = list(tail) if isinstance(tail, (collections.deque, list, tuple)) else []
-    return data
+    return turn_outcome.failure_data(outcome.status, outcome.error_code, stage, rc=rc,
+                                     stderr=tail if isinstance(tail, (collections.deque, list, tuple)) else (),
+                                     **{key: value for key, value in (details or {}).items() if key != "stage"})
 
 
 # The stderr line that says why the CLI ended (``said_words``): a gateway's ("claude gateway: RemoteDisconnected"), a lost
@@ -221,40 +222,31 @@ def save_transport_details(state, details):
         pass
 
 
-class ClaudeProcess:
-    device = False  # True for a process on a device (ctx.device), see __init__.
+class ClaudeProcess(StdioProcess):
+    """The CLI's process (core/stdio_process.py StdioProcess): bytes each way, its stdout's rows queued in ``events`` for
+    the turn (``receive``), its stderr's last lines in ``stderr_tail``, its input written without blocking (``send``)."""
+    STDERR_KEPT = STDERR_LINES
 
     def __init__(self, argv, ctx, env, *, cancel=None, observe=None):
         self.cancel = cancel or threading.Event()
-        self.deadline = time.monotonic() + ctx.timeout if ctx.timeout > 0 else None
+        self.deadline = deadline(ctx.timeout)
         self.events = queue.Queue(maxsize=128)
-        self.write_lock = threading.RLock()
         self.stop = threading.Event()
         self.prelude = []
-        # On a device (ctx.device) the process is a DeviceProcess: no pid, no file descriptor on stdin.
-        self.device = bool(device_of(ctx))
-        self.process = spawn_process(
-            argv,
-            ctx=ctx,
-            cwd=str(ctx.workdir),
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            # Read by ``_drain_stderr`` into ``stderr_tail`` (what the failure log says); a device's has none.
-            stderr=subprocess.DEVNULL if self.device else subprocess.PIPE,
-        )
-        self.stderr_tail = collections.deque(maxlen=STDERR_LINES)
+        # On a device (ctx.device) the process is a DeviceProcess: no pid, no file descriptor on stdin. Its stderr is read
+        # by ``_drain_stderr`` into ``stderr_tail`` (what the failure log says); a device's has none.
+        self.spawn(argv, ctx=ctx, cwd=str(ctx.workdir), env=env, text=False, stderr=not device_of(ctx),
+                   spawn=spawn_process)
+        self.write_lock = self.lock
         self.queue = None  # (the command's last QUEUE_LINE fields, time.monotonic() it came), None before one.
         self.stderr_reader = None
         if not self.device:
-            self.stderr_reader = threading.Thread(target=self._drain_stderr, args=(env,), daemon=True, name="claude-stderr")
-            self.stderr_reader.start()
+            self.stderr_reader = self.start_reader(self._drain_stderr, env, name="claude-stderr")
         self.identity = None if self.device else process_identity(self.process.pid)
         self.policy_stop = False
         if not self.device:
             os.set_blocking(self.process.stdin.fileno(), False)
-        self.reader = threading.Thread(target=self._read, daemon=True, name="claude-jsonl")
-        self.reader.start()
+        self.reader = self.start_reader(self._read, name="claude-jsonl")
         try:
             (observe or (lambda _: None))(self.process)
         except BaseException:
@@ -265,22 +257,23 @@ class ClaudeProcess:
         """Keep the CLI's last STDERR_LINES lines of stderr, credentials hidden, and never let its pipe fill; its command's
         QUEUE_LINE goes to ``queue`` instead."""
         try:
-            for line in iter(lambda: self.process.stderr.readline(4096), b""):
-                text = line.decode("utf-8", "replace").rstrip()
-                queued = queue_line(text)
-                if queued is not None:
-                    self.queue = (queued, time.monotonic())
-                    continue
-                text = scrub(text, env)
-                if text:
-                    self.stderr_tail.append(text)
+            keep_lines(iter(lambda: self.process.stderr.readline(4096), b""), self.stderr_tail,
+                       lambda line: self._stderr_line(line, env))
         except (OSError, ValueError):
             pass
         finally:
-            try:
+            with contextlib.suppress(OSError, ValueError):
                 self.process.stderr.close()
-            except (OSError, ValueError):
-                pass
+
+    def _stderr_line(self, line, env):
+        """What ``stderr_tail`` keeps of ``line``: nothing for a QUEUE_LINE (``queue`` takes it), else its words with
+        credentials hidden."""
+        text = line.decode("utf-8", "replace").rstrip()
+        queued = queue_line(text)
+        if queued is not None:
+            self.queue = (queued, time.monotonic())
+            return None
+        return scrub(text, env)
 
     def _put(self, row):
         while not self.stop.is_set():
@@ -311,7 +304,7 @@ class ClaudeProcess:
     def check(self):
         if self.cancel.is_set():
             raise JobCancelled("Claude task cancelled")
-        if self.deadline is not None and time.monotonic() >= self.deadline:
+        if expired(self.deadline):
             raise subprocess.TimeoutExpired("claude", 0)
 
     def send(self, row):
@@ -421,7 +414,7 @@ class ClaudeProcess:
     def close(self):
         self.stop.set()
         self.end_input()
-        stop_group(self.process, 3)
+        stop_group(self.process, CLOSE_GRACE)
         if self.device:
             return self._close_device()
         if self.policy_stop:
@@ -434,10 +427,7 @@ class ClaudeProcess:
         # A descendant may still hold stdout. Never block on the buffered
         # reader's lock while trying to close it from a different thread.
         if self.reader.is_alive():
-            try:
-                os.killpg(self.process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            kill_group(self.process.pid)
             self.reader.join(timeout=2)
         if not self.reader.is_alive():
             self.process.stdout.close()
