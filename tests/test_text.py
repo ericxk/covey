@@ -407,7 +407,11 @@ class OnlyNamesTests(unittest.TestCase):
                      f"cat > {cp} <<-'END-CP'\n{{}}\n\tEND-CP",
                      # A detail cut short (Antigravity keeps 4000 characters): judged on what is seen of it.
                      f"# 原子写入检查点\npython3 - <<'PY'\nimport json, os\np = \"{cp}\"\ndata = {{\n  \"phase\": \"等待收尾",
-                     f"cat > {cp} <<'EOF'\n{{\"phase\":"):
+                     f"cat > {cp} <<'EOF'\n{{\"phase\":",
+                     # Codex's usual atomic write: a temporary name, the JSON in a string over several lines, a move.
+                     f"set -euo pipefail\ncheckpoint='{cp}'\ntmp=$(mktemp \"${{checkpoint}}.XXXXXX\")\n"
+                     f"printf '%s\\n' '{{\n  \"phase\": \"核对\",\n  \"updated_at\": \"x\"\n}}' > \"$tmp\"\nmv -f -- \"$tmp\" \"$checkpoint\"",
+                     f"cat > {cp} <<< \"$(date -Iseconds)\""):
             self.assertTrue(only_names(case, cp), case)
 
     def test_a_command_that_does_more_or_cannot_be_read(self):
@@ -429,6 +433,9 @@ class OnlyNamesTests(unittest.TestCase):
                      f"pytest -q && echo \"状态 · 已写\" > {cp}",
                      f"p={cp}\ncat > \"$p\" <<< '{{}}'\npytest \"$path\"",  # $path is not $p.
                      f"python3 - <<'PY' && cat > /repo/out.txt <<< hi\nopen('{cp}', 'w')\nPY",
+                     f"printf '{{\n\"phase\": 1\n}}' > {cp}\npytest -q",  # A string over several lines, then more.
+                     f"cat > {cp} <<< \"$(pytest -q)\"",  # Only mktemp and date are read past.
+                     f"printf '{{\n\"phase\": 1 > {cp}",  # A quote never closed.
                      "echo ok"):  # It never names the checkpoint.
             self.assertFalse(only_names(case, cp), case)
 
