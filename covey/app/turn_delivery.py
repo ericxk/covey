@@ -141,7 +141,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         self.lead_quiet = not self.quiet_revisit and standalone_verified and not self.in_place and project_loop.silent(self)
         self.silent = self.quiet_revisit or self.lead_quiet
         if not turn_source.behavior(job).own_delivery:
-            # A 协作 ask's turn (app/collab_flow.py): whatever its end, nothing is sent; its saved reply counts as delivered
+            # A 协作 ask's turn (app/collab/collab_flow.py): whatever its end, nothing is sent; its saved reply counts as delivered
             # (rule 5: its record keeps it), and its collaboration record settles it once its runner is gone.
             self.silent = True
         self.note_standalone_result(standalone_verified and not self.in_place and not self.silent, standalone_question)

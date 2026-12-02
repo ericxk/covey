@@ -1,4 +1,4 @@
-"""The owner's recalled or edited messages (app/source_watch.py): read back, the task stops or takes the new words."""
+"""The owner's recalled or edited messages (app/steer/source_watch.py): read back, the task stops or takes the new words."""
 from __future__ import annotations
 
 import json
@@ -7,8 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from covey.app import source_watch
-from covey.app.source_watch import SourceWatch, read_back
+from covey.app.steer import source_watch
+from covey.app.steer.source_watch import SourceWatch, read_back
 from covey.core import knowledge
 from covey.core.jobs import RECALLED, find_job_record, parse_job_stop_action_value, upsert_job_record
 from covey.core import source_book
@@ -176,7 +176,7 @@ class SourceWatchTest(TopicFixture, unittest.TestCase):
         record = find_job_record(state, "om_a")
         entry, _ = knowledge.save(state, knowledge.OWNER, "fact", "周五发版", source={"job_key": record["key"]}, by="topic")
         upsert_job_record(state, record["key"], memory_notes=[{"kind": "remembered", "text": "x", "entry_id": "m1"}])
-        with mock.patch("covey.app.memory_collect._forget") as forget, mock.patch("covey.app.memory_collect.show"):
+        with mock.patch("covey.app.memory.memory_collect._forget") as forget, mock.patch("covey.app.memory.memory_collect.show"):
             self.round(detail("om_a", deleted=True))
         forget.assert_called_once_with(state, record["topic_id"], "m1", None)  # Its note's scope: a line not 升为全局.
         self.assertEqual(find_job_record(state, "om_a")["memory_notes"][0]["kind"], "undone")

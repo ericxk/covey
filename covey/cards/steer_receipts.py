@@ -95,7 +95,7 @@ def history_lines(record):
 
 def requeuing(record) -> bool:
     """A topic's message that went in as it arrived (core/deliveries.py on_arrival) and that its task certainly never
-    took, on its way to a round of its own by itself (app/steering.py requeue_lost): not queued yet."""
+    took, on its way to a round of its own by itself (app/steer/steering.py requeue_lost): not queued yet."""
     lost = record.get("status") == "refused" or (record.get("status") == "sent" and record.get("target_ended")
                                                  and not record.get("merged"))
     return (on_arrival(record) and bool(lost) and not record.get("requeued_job_id")

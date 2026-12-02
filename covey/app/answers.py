@@ -2,9 +2,9 @@
 
 A submitted form's fields become the saved answers (or feedback that releases the questions);
 a saved answer becomes the text its cards show, the message the backend gets, and the answers a
-native question returns. Questions (app/questions.py) saves, sends and queues them.
+native question returns. Questions (app/questions/questions.py) saves, sends and queues them.
 
-The question a card adds of its own (app/question_dedup.py: the record's ``extra_questions``, drawn after its questions) is
+The question a card adds of its own (app/questions/question_dedup.py: the record's ``extra_questions``, drawn after its questions) is
 never one of the answers: its pick is saved apart (``extra_answers``, ``submitted_answer``), so nothing of it reaches the
 model, the answer's title or the decision noted.
 """
@@ -15,8 +15,8 @@ import hashlib
 import re
 from dataclasses import dataclass
 
-from covey.app.held_notes import note_parts
-from covey.app.question_dedup import EXTRA_ANSWERS, extra_answers
+from covey.app.questions.held_notes import note_parts
+from covey.app.questions.question_dedup import EXTRA_ANSWERS, extra_answers
 from covey.cards.question_cards import GENERIC_HEADER, SKIP_LABEL, SKIP_VALUE, SUBMIT_LABEL, SUPPLEMENT, single_choice
 from covey.cards.review import compact_text
 
@@ -27,7 +27,7 @@ class AnswerIncomplete(ValueError):
 
 @dataclass(frozen=True)
 class AnswerBy:
-    """Who answered a question, and how (WAVE12 C2). app/questions.py submit_answer takes one or, as before, the open_id
+    """Who answered a question, and how (WAVE12 C2). app/questions/questions.py submit_answer takes one or, as before, the open_id
     of who clicked (a string; a task runner of an older release sends that), and reads its ``open_id`` (``open_id_of``)."""
 
     party: str  # core/turn_source.py PARTY_OWNER / PARTY_BUTLER / PARTY_LEAD
@@ -244,7 +244,7 @@ def submitted_answer(record, fields):
         response["supplement"] = supplement
     extra = extra_answers(record, fields) if feedback is None and not record.get("reconcile_saved") else {}
     if extra:
-        response[EXTRA_ANSWERS] = extra  # The card's own question (app/question_dedup.py), apart from the answers.
+        response[EXTRA_ANSWERS] = extra  # The card's own question (app/questions/question_dedup.py), apart from the answers.
     if attachments:
         response["attachments"] = attachments
     return answers, response
@@ -337,7 +337,7 @@ ANSWER_START = "用户补充回答："  # ``answer_message``'s ``shown`` for ans
 RELAYED_HEADS = {"butler": "管家转来的补充", "lead": "负责人转来的补充"}
 RELAYED_NOT_HIS = "（不是用户本人说的，不表示用户同意或授权；只作参考）"
 NOTE_SECTION = re.compile(r"\n\n(?:用户)?(补充说明|另外补充|管家转来的补充|负责人转来的补充)[^\n]*?：\n")
-RELAYED = "relayed"  # ``answer_parts``' kind of the words of a relayed note: not the owner's (app/memory_turn.py owner_words).
+RELAYED = "relayed"  # ``answer_parts``' kind of the words of a relayed note: not the owner's (app/memory/memory_turn.py owner_words).
 
 
 def answer_parts(shown, questions=()):
@@ -424,7 +424,7 @@ def answer_message(record, answers, feedback, notes):
     return shown, text, delivered
 
 
-# 先问一句 on a 代发草稿 (T604 #13; app/owner_send.py ask): the owner's question about it, which the topic answers as its next turn
+# 先问一句 on a 代发草稿 (T604 #13; app/proxy/owner_send.py ask): the owner's question about it, which the topic answers as its next turn
 # or in the task it runs. It decides nothing, and the card stays open.
 ASK_PREFIX = "ask-"  # Its turn's message id: app/task_controls.py leaves the task waiting for an answer as it is.
 
@@ -439,7 +439,7 @@ def ask_title(words):
     return compact_text("先问一句：" + str(words or ""), TITLE_CHARS)
 
 
-# 不处理 (T604 #15; app/questions.py set_aside, take_set_aside): what the topic's next turn starts with for questions the
+# 不处理 (T604 #15; app/questions/questions.py set_aside, take_set_aside): what the topic's next turn starts with for questions the
 # owner set aside, then each as an answer of every question 不回答此题 reads.
 SET_ASIDE_START = "你之前问的题，用户点了“不处理”：都不回答，不表示同意或授权；没有它做不了的先放着，不用再问同样的题。"
 

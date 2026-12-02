@@ -10,7 +10,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support.world import UnifiedCase
-from covey.app import knowledge_collect, memory_collect, owner_send, worker
+from covey.app import worker
+from covey.app.memory import knowledge_collect, memory_collect
+from covey.app.proxy import owner_send
 from covey.app.app import BridgeApp
 from covey.app.runner_spawn import dump_job, load_job
 from covey.core import turn_source
@@ -48,7 +50,7 @@ class KindsTest(unittest.TestCase):
         # 话题转交管家 (app/butler_asks.py) runs: no switch, no capability.
         handover = turn_source.make(HANDOVER, asserted_by="owner", origin={"message_id": "om_9", "topic": "t3"})
         self.assertEqual(turn_source.refusal({"turn_source": handover}), "")
-        # 协作 (app/collab_flow.py): off by default whatever the Harness, on with COVEY_COLLAB=1 where it declares NEEDS.
+        # 协作 (app/collab/collab_flow.py): off by default whatever the Harness, on with COVEY_COLLAB=1 where it declares NEEDS.
         for made in (asked(), turn_source.make(REPLY, asserted_by="bridge", collab="c1")):
             with self.subTest(kind=made["kind"]):
                 self.assertEqual(turn_source.refusal({"turn_source": made}, capabilities=FULL), turn_source.SWITCH_OFF)

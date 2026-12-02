@@ -44,7 +44,7 @@ class Row:
     answer_on_card: str
     conclusion: str  # A finished turn's relay (app/butler_relay.py after_turn); NONE none.
     stop: str  # A stopped or failed turn's relay; NONE none (the butler's card lists its supplements).
-    question_copy: str  # A waiting turn's question cards copied to the top level (app/question_display.py mirror).
+    question_copy: str  # A waiting turn's question cards copied to the top level (app/questions/question_display.py mirror).
     ask_block: bool  # A new top-level message carries the "你问" link to the message it answers.
     # Its status card is pinned on the board when it has a thread (app/status_cards.py); else its turn's own card:
     # the question card, the task card, a 话题区's answer card in its thread once done (app/pins.py ``aimed``).
@@ -135,7 +135,7 @@ def plan(state_dir, of) -> Placement:
     return Placement(traits, where, role, TABLE[(where, role)])
 
 
-# An answer's continuation: the turn the owner's answer to a question card queues (app/questions.py
+# An answer's continuation: the turn the owner's answer to a question card queues (app/questions/questions.py
 # _queue_continuation), its job's message id this and the question's token.
 CONTINUATION = "answer-"
 
@@ -178,5 +178,5 @@ def cardless(state_dir, job) -> bool:
 def marked(state_dir, job) -> bool:
     """Whether ``job`` is ``quiet`` and one of the owner's own messages, which takes the turn's reactions
     (app/butler_reactions.py): an answer's continuation has no message of the owner's, its question card says how it
-    goes (app/question_display.py update_continuation). Never raises."""
+    goes (app/questions/question_display.py update_continuation). Never raises."""
     return owner_message(job).startswith("om_") and quiet(state_dir, job)

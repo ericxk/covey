@@ -109,7 +109,7 @@ def persona_suffix(text) -> str:
 def route_patch(gateway, catalog, model, effort, mcp_config=None, instructions=""):
     """The patch overlay: the gateway's route with every dsh model, the task's model as the default, the Bridge's
     tools when the turn has them, and the bridge rules (``instructions``) at the end of the system prompt, put in again
-    at every turn (app/rules_sent.py)."""
+    at every turn (app/memory/rules_sent.py)."""
     models = []
     for name, row in catalog.items():
         levels = [r["effort"] for r in row["supported_reasoning_levels"]]

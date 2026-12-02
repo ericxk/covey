@@ -44,7 +44,10 @@ from support.world import UnifiedCase
 from support.butler import switch_on
 from test_web_sync import T0, WebCase
 
-from covey.app import butler_harness, home_turn, lead_harness, prompts, relay_targets, repos_turn, rules_sent, tool_limits, web_launch
+from covey.app import (
+    butler_harness, home_turn, lead_harness, prompts, relay_targets, repos_turn, tool_limits, web_launch,
+)
+from covey.app.memory import rules_sent
 from covey.app.butler_model_choice import resolve
 from covey.app.launch_models import available_models
 from covey.backends.agy import home as agy_home
@@ -671,7 +674,7 @@ class AnswerRowTest(HarnessCellsCase):
                     self.assertEqual(turn_source.refusal(job, capabilities=self.capabilities(name)), "")
 
     def test_the_butlers_question_at_the_top_level_is_answered_only_quoting_its_card(self):
-        from covey.app.questions import Questions
+        from covey.app.questions.questions import Questions
 
         ctx = self.apps["claude"].submission.event_context(self.apps["claude"].harness.context,
                                                            {"chat_id": self.chat, "message_id": "om_butler"})
@@ -705,7 +708,7 @@ class AnswerRowTest(HarnessCellsCase):
 
 
 class HandedRowTest(HarnessCellsCase):
-    """转进在跑任务的话 × Harness (WAVE12 W2-B, the fourth way of app/steering.py end_unread_steers): words the butler (``relay``)
+    """转进在跑任务的话 × Harness (WAVE12 W2-B, the fourth way of app/steer/steering.py end_unread_steers): words the butler (``relay``)
     or a project's lead (``lead``) handed to a topic's running turn that the turn never took become that topic's next turn on
     its own Harness, with the source they came with, which that Harness runs; with a question waiting there they are held
     for its answer instead."""
@@ -738,7 +741,7 @@ class HandedRowTest(HarnessCellsCase):
         app.steering.hold = mock.Mock(return_value=waiting)
         queued, enqueue = [], app.steering.enqueue_chat_job
         app.steering.enqueue_chat_job = lambda *a, **k: queued.append(enqueue(*a, **k)) or queued[-1]
-        with mock.patch("covey.app.steering.background.start", side_effect=lambda _, fn, *a: fn(*a)):
+        with mock.patch("covey.app.steer.steering.background.start", side_effect=lambda _, fn, *a: fn(*a)):
             app.steering.requeue_lost(app.harness.context, job, [record])
         app.steering.enqueue_chat_job = enqueue
         return app, [each for each in queued if each is not None and each.topic_id == ctx.topic_id]
@@ -1007,7 +1010,7 @@ class RulesRowTest(HarnessCellsCase):
     def system_plan(self, name, sid="11111111-1111-4111-8111-111111111111"):
         """(the backend's capabilities, the request's rules at the system level, the plan) of a topic's resumed turn on
         ``name`` after one that began its session with them and ended well."""
-        from covey.app import rules_sent
+        from covey.app.memory import rules_sent
         from support import make_job
 
         tmp = tempfile.TemporaryDirectory()
@@ -1028,7 +1031,7 @@ class RulesRowTest(HarnessCellsCase):
         """C9 (W1-E, the owner's call of 11-28): the bridge rules at the system level of every core Harness's session
         (its own channel: system_instructions, system_refresh), so a resumed turn's message has none of them; with
         COVEY_SYSTEM_RULES=0 they are in the message everywhere, as before."""
-        from covey.app import rules_sent
+        from covey.app.memory import rules_sent
 
         for name in CORE_HARNESSES:
             with self.subTest(harness=name):
@@ -1335,10 +1338,10 @@ RESTART_CELLS = {
     "covey/app/limit_notice.py": {
         "飞书": "test_limit_notice.NoticeTest.test_a_notice_left_sending_by_a_bridge_that_stopped_goes_again_under_its_key",
         "网页": "不适用：合并提示只发到飞书私聊"},
-    "covey/app/owner_send.py": {
+    "covey/app/proxy/owner_send.py": {
         "飞书": "test_owner_send.ClickTests.test_maybe_sent_is_never_sent_again",
         "网页": "不适用：代发草稿只在飞书卡上确认"},
-    "covey/app/questions.py": {
+    "covey/app/questions/questions.py": {
         "飞书": "test_questions.QuestionTest.test_restart_with_unacknowledged_saved_answer_never_replays",
         "网页": "test_web_sync.InboxTest.test_a_restart_does_not_do_an_operation_again_and_an_unfinished_one_is_not_replayed"},
     "covey/app/relay_send.py": {
@@ -1347,10 +1350,10 @@ RESTART_CELLS = {
     "covey/app/status_cards.py": {
         "飞书": "test_status_cards.SendOutcomeTest.test_a_card_left_creating_by_a_bridge_that_stopped_goes_again_under_its_key_with_its_card",
         "网页": "不适用：话题状态卡只在飞书话题里"},
-    "covey/app/steer_receipts_flow.py": {
+    "covey/app/steer/steer_receipts_flow.py": {
         "飞书": "test_steer.ReceiptActionTest.test_an_error_while_requeuing_is_unconfirmed_and_never_queued_again",
         "网页": "不适用：补充回执卡只在飞书话题里"},
-    "covey/app/steering.py": {
+    "covey/app/steer/steering.py": {
         "飞书": "test_steer.QueuedSteerTest.test_card_target_survives_restart_and_is_visible_before_click",
         "网页": "test_web_sync.OpLaneTest.test_one_taken_by_an_earlier_process_is_still_failed_as_uncertain"},
     "covey/app/tidy_run.py": {

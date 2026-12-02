@@ -1,4 +1,4 @@
-"""Files between the hub and a device topic (app/device_files.py): the attachments of a message put on the device before
+"""Files between the hub and a device topic (app/nodes/device_files.py): the attachments of a message put on the device before
 the turn, and the artifacts and shown images copied back, all through the real device program on a fake device
 (tests/support/fake_device.py: the real shim under a temporary HOME). The hub never opens a path of the device
 (tests/support/device_guard.py), and a path the hub would refuse is refused for the device's file too.
@@ -18,7 +18,8 @@ from support import make_context, make_job
 from support.device_guard import DeviceGuard
 from support.fake_device import FakeDevice
 
-from covey.app import artifact_policy, artifacts, device_files, turn_images
+from covey.app import artifact_policy, artifacts, turn_images
+from covey.app.nodes import device_files
 from covey.core.checkpoint import artifact_paths
 from covey.app.artifact_policy import SENSITIVE_NAMES, artifact_key, config_path, drive_paths, resolve_artifact
 from covey.backends.codex.appserver import image_paths

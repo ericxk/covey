@@ -1,7 +1,7 @@
 """话题优先 (COVEY_TOPIC_FIRST, T993 一期包 C): a lead's hand-on in a turn the owner is in quotes his words of it after the
 lead's task (app/butler_topics.py lead_heard, handed; app/butler_handoff.py LEAD_QUOTE), 专项的问题分流 is off unset while the
 switch is on (core/triage.py enabled, handed_value; core/butler.py mcp_config), and a question record says whether the owner
-picked the 推荐 option (app/answers.py chose_recommended, app/questions.py; not behind the switch). Off, the hand-on is the
+picked the 推荐 option (app/answers.py chose_recommended, app/questions/questions.py; not behind the switch). Off, the hand-on is the
 lead's task alone, word for word as before."""
 from __future__ import annotations
 
@@ -309,7 +309,7 @@ class ChoseRecommendedTest(TopicFixture, unittest.TestCase):
         self.assertEqual(saved["answers"], {"fmt": {"answers": ["列表"]}, "many": {"answers": ["甲（推荐）"]},
                                             "plain": {"answers": ["那里"]}, "free": {"answers": ["随便"]}})
         # Everything else of the record is what it is without the field.
-        with mock.patch("covey.app.questions.chose_recommended", return_value={}):
+        with mock.patch("covey.app.questions.questions.chose_recommended", return_value={}):
             before = self.submit({"option_0": "1", **self.FORM}, by=AnswerBy("owner", "web", message_id="web-op1"))
         self.assertNotIn(CHOSE_RECOMMENDED, before)
         self.assertEqual(set(saved) - {CHOSE_RECOMMENDED}, set(before))

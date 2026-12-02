@@ -1,4 +1,4 @@
-"""每轮带法 (app/memory_turn.py, app/prompts.py memory_rules_block / memory_tail_block): the rules carry the 规矩 alone and stay the
+"""每轮带法 (app/memory/memory_turn.py, app/prompts.py memory_rules_block / memory_tail_block): the rules carry the 规矩 alone and stay the
 same turn after turn (the prompt cache), the tail carries the decisions in progress, the notes the turn's words find and the
 titles of the related ones; a decision of the topic's own is carried until it is answered anew, the lead's ends with the lead's
 delivered commit, another topic's of the project is never carried whole (only its title, when the search finds it: T908 4.3);
@@ -18,7 +18,7 @@ from unittest import mock
 from support import UNSET_OFF
 from support.records import write_job, write_topic
 
-from covey.app import memory_picks, memory_tidy, memory_turn
+from covey.app.memory import memory_picks, memory_tidy, memory_turn
 from covey.app.prompts import PICKED_HEAD, POOL_HEAD, POOL_TITLES, RULES_HEAD, TAIL_HEAD, turn_tail
 from covey.core import butler, memory, memory_review, memory_search, memory_usage, memstore, projects
 from covey.core.jobs import find_job_record, job_key

@@ -1,11 +1,11 @@
 """Proxy replies (代答): the owner's whitelist of chats and each batch of their messages taken in.
 
-app/proxy.py polls the owner's Feishu as the owner (a lark-cli profile with a user login), answers
+app/proxy/proxy.py polls the owner's Feishu as the owner (a lark-cli profile with a user login), answers
 each batch in a topic of the proxy group and sends the answer as the owner with the sender tool
-(app/proxy_send.py; feishu/web_client.py's Feishu web in older releases). Records under <state>/proxy/, written only by the Bridge:
+(app/proxy/proxy_send.py; feishu/web_client.py's Feishu web in older releases). Records under <state>/proxy/, written only by the Bridge:
 
 - settings.json: ``enabled``; ``group_chat_id`` (the proxy group, the bot's ID), and ``group_creating``
-  {``at``} while a try to create it has no known outcome (app/proxy_commands.py create_group); ``user_profile``
+  {``at``} while a try to create it has no known outcome (app/proxy/proxy_commands.py create_group); ``user_profile``
   and ``owner_user_id`` / ``owner_name`` (the owner in that profile's app: open_ids differ per app);
   ``harness`` / ``model`` / ``effort`` bound to new topics; ``web_home`` (the logged-in browser profile's
   folder, the acceptance page's); ``web_python``, an older release's, is still read and no longer used.
@@ -29,8 +29,8 @@ each batch in a topic of the proxy group and sends the answer as the owner with 
 - style.md, owner-context.md: the owner's chat style and what they work on (projects and terms they may say to
   anyone), written by the owner; each batch's prompt ends with them.
 - panels/<token>.json: a 代答设置 card and the view it shows; ``latest.json`` names the newest one,
-  the only one that acts (app/proxy_panel.py, under the card's own lock).
-- resend/<batch id>.json: a 重新发送 card, its sequence and the view it shows (app/proxy_resend.py).
+  the only one that acts (app/proxy/proxy_panel.py, under the card's own lock).
+- resend/<batch id>.json: a 重新发送 card, its sequence and the view it shows (app/proxy/proxy_resend.py).
 - reply-checks.json: what the pre-send check of replies found (``count_check``, CHECK_ENV).
 
 Contacts and batches are read whole by every poll and every card drawn, at about 1 ms a file on
@@ -145,7 +145,7 @@ class _Lock:
         return getattr(self._held, "depth", 0) > 0
 
 
-# Proxy.lock (app/proxy.py): held over each read-modify-write of these records. move_batch takes it also where
+# Proxy.lock (app/proxy/proxy.py): held over each read-modify-write of these records. move_batch takes it also where
 # its caller holds it, so a move never lands between a 重新发送 click's read and its write.
 LOCK = _Lock()
 
@@ -635,7 +635,7 @@ def recent(state_dir: Path, now=None) -> list[dict]:
     return sorted(found, key=lambda row: -row["at"])[:RECENT_ROWS]
 
 
-# The check every 代答 reply gets before it goes out (app/proxy.py ``decide``): what only the owner's machine and the
+# The check every 代答 reply gets before it goes out (app/proxy/proxy.py ``decide``): what only the owner's machine and the
 # Bridge know, or a draft not filled in. CHECK_ENV says what a hit does: CHECK_COUNT (unset) logs and counts it and
 # sends the reply as before, to see how often it would have held a good one; CHECK_HOLD holds the reply for the owner
 # (the 重新发送 card's 按建议回复); CHECK_OFF checks nothing.
@@ -719,7 +719,7 @@ def submitted_at(batch: dict) -> float:
 def owner_turn_note(state_dir: Path, key: str, message_id: str) -> str:
     """What the owner's own turn in contact ``key``'s topic (its message ``message_id``) is told while a
     batch of the contact waits for a reply (submitted or held): the turn's reply is then the one sent,
-    also over the batch's own job's reply when that job was still running (app/proxy.py ``decide``).
+    also over the batch's own job's reply when that job was still running (app/proxy/proxy.py ``decide``).
     '' when none waits, or for a batch's own job (its prompt has the rules)."""
     batches = [b for b in read_batches(state_dir) if b.get("contact") == key]
     if not any(b["status"] in {"submitted", "held"} for b in batches) or any(b.get("mirror_id") == message_id for b in batches):

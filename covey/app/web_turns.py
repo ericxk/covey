@@ -335,13 +335,13 @@ def memory_of(state, record, checkpoint=None) -> dict | None:
     """The turn's ``memory`` {count, used, codes}: how many entries it carried (the record's ``memory_ids``), those it said
     it used as [{code, title}] and the short codes it carried. None for a turn that carried none. What it used is what its
     checkpoint (``checkpoint``, read by the caller once the turn has ended) names in ``memory_used`` (a short code, a ref or an
-    older M number, read against the turn's own ``memory_ids``: core/memstore.py find_in_turn, as app/memory_observe.py
+    older M number, read against the turn's own ``memory_ids``: core/memstore.py find_in_turn, as app/memory/memory_observe.py
     counts it), else what an older record kept in ``memory_used``; each the entry's short code ("" while it has none) and its
     title (the name itself while it cannot be told). ``used`` and ``codes`` are lists of their own (the page draws each code
     with its title, never by position)."""
     from covey.core import memstore
 
-    def code_of(item):  # app/memory_turn.py writes {n: its short code, ref, scope, kind, by}; an older turn a code or an M number.
+    def code_of(item):  # app/memory/memory_turn.py writes {n: its short code, ref, scope, kind, by}; an older turn a code or an M number.
         if isinstance(item, dict):
             return str(item.get("n") or item.get("ref") or "")
         return str(item)

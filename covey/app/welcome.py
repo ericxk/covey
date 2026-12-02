@@ -26,7 +26,7 @@ a task as if the owner had typed it. Off: COVEY_WELCOME=0 (no record, no thread,
   handle_event, the entry of a Feishu message: access, the duplicate check on its id, the extensions, the butler,
   else a new topic with its launch card in that message's thread). So it is answered as a typed one is: the butler's
   reactions on it and its topics under it, or the launch card. Its words are the example's alone, so
-  app/source_watch.py reading the message back finds them unchanged.
+  app/steer/source_watch.py reading the message back finds them unchanged.
 """
 from __future__ import annotations
 

@@ -29,7 +29,7 @@ def print_log(message: str) -> None:
 def job_stage(job) -> str:
     """Where a task is for a supplement: queued (registered, not started), starting (taken by a worker, no backend
     control yet), running, paused (waiting for an answer) or ended. Reads the task's own fields only (no lock, no
-    file, no call): app/steering.py steer_stage says it, and ``JobRegistry.family_live`` counts by it."""
+    file, no call): app/steer/steering.py steer_stage says it, and ``JobRegistry.family_live`` counts by it."""
     if job.cancel_event.is_set() or job.answer_finalized:
         return "ended"
     control = job.backend_control
@@ -193,7 +193,7 @@ class Runtime:
       decides who else is served: members of the groups the owner activated.
     - ``state_dir``: the Bridge's state directory, once its context is built (None in a bare app).
     - ``job_ended``: callables told each job that leaves the registry (``unregister_reply_job``): how
-      代答 learns at once that a job of one of its topics ended (app/proxy.py ``job_ended``).
+      代答 learns at once that a job of one of its topics ended (app/proxy/proxy.py ``job_ended``).
     - ``card_queues``: every controller's CardActionQueue (app/card_queue.py), so a clean stop
       runs the clicks they accepted (CardLanes.drain).
     - ``script_path`` / ``cli_argv``: how this process was started; a task runner rebuilds
@@ -202,7 +202,7 @@ class Runtime:
     - ``adopted_keys``: jobs whose live task runner survived a restart.
     - ``connection_health`` / ``availability_health``: the latest samples of the
       connection and model-access watchers, reported by the health endpoint.
-    - ``sources``: the owner's messages read back for a recall or an edit (core/source_book.py, app/source_watch.py).
+    - ``sources``: the owner's messages read back for a recall or an edit (core/source_book.py, app/steer/source_watch.py).
     """
 
     def __init__(self, *, script_path: str | Path, log_sink=print_log) -> None:

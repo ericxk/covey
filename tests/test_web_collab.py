@@ -12,7 +12,8 @@ from unittest import mock
 
 from support.records import write_job, write_topic
 
-from covey.app import collab_checks, web_collect as app_collect
+from covey.app import web_collect as app_collect
+from covey.app.collab import collab_checks
 from covey.core import collab, collab_records, memory as core_memory, project_memory, turn_source
 from covey.core.history_storage import append_history
 

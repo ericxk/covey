@@ -1,4 +1,4 @@
-"""代发 (app/owner_send.py, core/owner_send.py, cards/owner_send.py): a topic's send_as_owner draft becomes a card in
+"""代发 (app/proxy/owner_send.py, core/owner_send.py, cards/owner_send.py): a topic's send_as_owner draft becomes a card in
 its thread, only the owner's click sends it as the owner through the 代答 sender, with the text the card's box holds,
 and what came of it is kept, drawn and read by the topic's next turn."""
 import dataclasses
@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from support import require_hook  # noqa: E402
 require_hook("proxy_sender")  # The sender is an extension's (core/extensions.py hook proxy_sender).
 from support.proxy import ProxyCase, lark, user  # noqa: E402
-from covey.app import owner_send as module  # noqa: E402
+from covey.app.proxy import owner_send as module  # noqa: E402
 from covey.cards.owner_send import DROP, PICK, SEND, TEXT_FIELD  # noqa: E402
 from covey.core import owner_send as records  # noqa: E402
 from covey.core.jobs import upsert_job_record  # noqa: E402
@@ -93,7 +93,7 @@ class OwnerSendCase(ProxyCase):
 
     def draft(self, to=None, people=(ZHANG,)):
         self.finished([{"id": "zs", "to": to or {"email": "zhangsan@example.com"}, "text": "AK 开好了", "why": "交付"}])
-        with mock.patch("covey.app.proxy_commands.user_cli", lark(list(people))):
+        with mock.patch("covey.app.proxy.proxy_commands.user_cli", lark(list(people))):
             self.owner.collect(self.job, self.ctx)
         return records.read(self.state, records.record_id(KEY, "zs"))
 
@@ -119,7 +119,7 @@ class CollectTests(OwnerSendCase):
 
     def test_read_twice_drafts_once(self):
         self.draft()
-        with mock.patch("covey.app.proxy_commands.user_cli", lark([ZHANG])):
+        with mock.patch("covey.app.proxy.proxy_commands.user_cli", lark([ZHANG])):
             self.owner.collect(self.job, self.ctx)
         self.assertEqual(self.lark.send.call_count, 1)
 
@@ -193,7 +193,7 @@ class ClickTests(OwnerSendCase):
         # T604 #41: the topic's text and the owner's edit are both checked; the card stays open and says what is left.
         web_send = self.sent_with({"ok": True, "submitted": True, "message_id": "om_x"})
         self.finished([{"id": "zs", "to": {"email": "zhangsan@example.com"}, "text": "会议改到【日期】，请确认", "why": "交付"}])
-        with mock.patch("covey.app.proxy_commands.user_cli", lark([ZHANG])):
+        with mock.patch("covey.app.proxy.proxy_commands.user_cli", lark([ZHANG])):
             self.owner.collect(self.job, self.ctx)
         record = records.read(self.state, records.record_id(KEY, "zs"))
         self.assertIn("没填的占位符", json.dumps(module.owner_send_card(record, {"state": "drafted"}), ensure_ascii=False))
@@ -299,7 +299,7 @@ class ReadOnlyTests(OwnerSendCase):
         self.enterContext(mock.patch.object(self.proxy.web, "web_send", web_send))
         text = "联系 a@example.com\n" + "x" * 1200
         self.finished([{"id": "zs", "to": {"email": "zhangsan@example.com"}, "text": text}])
-        with mock.patch("covey.app.proxy_commands.user_cli", lark([ZHANG])):
+        with mock.patch("covey.app.proxy.proxy_commands.user_cli", lark([ZHANG])):
             self.owner.collect(self.job, self.ctx)
         record = records.read(self.state, records.record_id(KEY, "zs"))
         self.assertEqual(self.click(record, SEND, box="被改的", text=records.digest(text)), "owner_send")
@@ -357,7 +357,7 @@ class PileUpTests(OwnerSendCase):
     def turn(self, key, drafts):
         self.finished(drafts, key=key)
         people = {p["email"]: [p] for p in (self.LISI, self.WANGWU, self.ZHAOLIU)}
-        with mock.patch("covey.app.proxy_commands.user_cli", lark(people)):
+        with mock.patch("covey.app.proxy.proxy_commands.user_cli", lark(people)):
             self.owner.collect(SimpleNamespace(message_id=key, job_id=9, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
 
     def waiting(self):
@@ -416,7 +416,7 @@ class PileUpTests(OwnerSendCase):
         self.assertEqual((self.waiting(), self.lark.send.call_count), (["note"], sent_cards))
         # No recipient found for the newer one: the older to the same e-mail stays.
         self.finished([{"id": "nobody", "to": {"email": "wangwu@example.com"}, "text": "再说一次"}], key="om_d")
-        with mock.patch("covey.app.proxy_commands.user_cli", lark([])):
+        with mock.patch("covey.app.proxy.proxy_commands.user_cli", lark([])):
             self.owner.collect(SimpleNamespace(message_id="om_d", job_id=9, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
         self.assertEqual(self.waiting(), ["note"])
 

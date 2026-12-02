@@ -1,5 +1,5 @@
 """Words handed to a topic's running turn (the butler's topic_send, project_send, an edit passed on) that the turn never
-takes: the fourth way of app/steering.py end_unread_steers (WAVE12 W2-B). Queued as the topic's next turn with the 轮次来源
+takes: the fourth way of app/steer/steering.py end_unread_steers (WAVE12 W2-B). Queued as the topic's next turn with the 轮次来源
 they were handed with; held for a question the topic waits on instead; a line in its thread when nothing is queued; the
 Bridge's own reminders (``internal``) neither."""
 
@@ -71,7 +71,7 @@ class HandedSteerTest(TopicFixture, unittest.TestCase):
         self.app.messenger.reply = mock.Mock(return_value=True)
 
     def synchronous(self):
-        return mock.patch("covey.app.steering.background.start", side_effect=lambda _, fn, *a: fn(*a))
+        return mock.patch("covey.app.steer.steering.background.start", side_effect=lambda _, fn, *a: fn(*a))
 
     def hand(self, mid="main-abc", *, again=True, **extra):
         requeue = dict(HANDED) if again else None

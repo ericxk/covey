@@ -107,7 +107,7 @@ ASK_LINE = "[Bridge] 这道题是主人本人答的：要据此把目标检查�
 
 def ask_line(question) -> str:
     """The line after the owner's own answer to a lead's question (``question``, its record: origin ``project_ask``, his
-    ``answer_by``) that names it as the ground of a drop (``BASIS``); '' for any other. app/questions.py adds it with 协作 on."""
+    ``answer_by``) that names it as the ground of a drop (``BASIS``); '' for any other. app/questions/questions.py adds it with 协作 on."""
     if not isinstance(question, dict):
         return ""
     by = question.get("answer_by") if isinstance(question.get("answer_by"), dict) else {}

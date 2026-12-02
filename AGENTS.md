@@ -36,12 +36,12 @@
 | 管家 | `app/butler.py`、`core/butler.py`、`core/placement.py`、`app/butler_tools.py`；跑在哪个 Harness `app/butler_harness.py` | [butler.md](docs/butler.md) |
 | 辅助模型：后台的一问一答（分流、整理专项和整理时补的话题要点、记忆自己长；看看、整理记忆只按规则）的唯一出口，设置里一项（自动跟随管家 / 点名 / 不用模型），熔断、拒绝冷却和最近一次记在 `assist-state.json` | `app/assist.py`（`route`、`ask`、`judge`、`on_settings_changed`）、`core/assist.py`（记录、原因码）、`app/track_judge.py`（只管怎么问，每问现起一个进程）、`backends/codex/judge.py`、`backends/agy/judge.py`、`core/one_shot.py` | [配置 · 辅助模型](docs/configuration.md#辅助模型) |
 | 话题与回带 | `app/butler_topics.py`（新话题的 Harness、模型、预算在 `app/butler_model_choice.py`；请求幂等账本 `core/butler_opened.py`）、`app/butler_relay.py`、`app/relay_targets.py`、`app/relay_send.py`；停住卡的原因、按钮和点击 `app/relay_stops.py` | [butler.md](docs/butler.md) |
-| 引用卡片接着说（顶层引用结论卡、问题卡副本等直达话题的那句话上的表情） | `app/butler_reactions.py` 的 `top_message`、`top_queued` 等，接入点在 `app/submission.py`、`app/steering.py`、`app/questions.py`、`app/held_notes.py`、`app/task_controls.py` | [引用卡片接着说的表情](docs/architecture.md#引用卡片接着说的表情) |
+| 引用卡片接着说（顶层引用结论卡、问题卡副本等直达话题的那句话上的表情） | `app/butler_reactions.py` 的 `top_message`、`top_queued` 等，接入点在 `app/submission.py`、`app/steer/steering.py`、`app/questions/questions.py`、`app/questions/held_notes.py`、`app/task_controls.py` | [引用卡片接着说的表情](docs/architecture.md#引用卡片接着说的表情) |
 | 看板、Pin、手上的事 | `app/pins.py`、`app/status_cards.py`、`app/overview.py`、`core/board_read.py` | [手上的事](docs/usage.md#手上的事)、[配置](docs/configuration.md#手上的事与话题看板) |
 | 等主人的账（各处“等你”的同一个数）与对账补卡（`COVEY_LEDGER_RECONCILE`，默认开） | `app/owner_ledger.py`（`of`：看板、手上的事、早晚汇总、网页都从它数；`Reconcile`：缺的问题卡补发）、`core/owner_ledger.py`（条目、`owner-ledger.json`、补发次数）、诊断 `service/doctor.py` 的 `ledger_row`、`bin/covey_ledger.py` | [等主人的账](docs/architecture.md#等主人的账) |
 | 整理专项与话题要点（`COVEY_PROJECT_TIDY`） | `app/project_tidy.py`（`ProjectTidy` 协调器：`__init__` 里组装下面各部件，自己管线程和话题要点收集；部件不继承、只调更下面的）、`app/tidy_facts.py`（记录读写的纯函数，最底层）、`app/tidy_state.py`（共享状态 `busy`/`progress`/`counted`/`handed`）、`app/tidy_words.py`（话题在卡上的字样与链接）、`app/tidy_apply.py`（照办：建、归进、移出、合并、拆、收起）、`app/tidy_proposals.py`（提议新专项、提议卡与跟着归并更新）、`app/tidy_run.py`（定时/手动整理与整理卡）、`app/tidy_clicks.py`（卡片点击，`claim` 是入口）、`app/tidy_web.py`（网页面板）、`app/project_sorter.py`（小模型读什么、补要点）、`core/topic_gist.py`（话题要点）、`core/project_proposals.py`（提议与主人的决定）、`cards/project_proposal.py`、`app/projects.py` 的 `gather`、`app/project_members.py` 的 `join_topic`/`leave_topic` | [projects.md](docs/projects.md#整理专项)、[配置](docs/configuration.md#整理专项) |
 | 专项（默认开，`COVEY_PROJECTS=0` 关）：负责人、专项卡、问题分流、停住后问主人、满额腾位置、话题转给管家、负责人用哪个 Harness | `core/projects.py`、`app/project_lead.py`、`app/lead_harness.py`（负责人的 Harness、模型和预算：新建时选、专项卡与网页换配置）、`app/project_tools.py`、`app/project_loop.py`（`make_room`）、`app/butler_asks.py`、`app/project_cards.py`、`cards/project_card.py`、`app/triage.py`、`core/project_memory.py`、`core/project_library.py` | [projects.md](docs/projects.md)、[架构 · 专项](docs/architecture.md#专项) |
-| 多参与者协作（`COVEY_COLLAB`，开发中）：轮次来源、交付归属、协作的状态表；执行闭环（发起、咨询通道、派发、落账、续接、到期、停止、对账）和咨询轮的硬只读 | `core/turn_source.py`（来源、行为表 `behavior`、`refusal`、来源等级 `provenance`）、`core/collab.py`（`route`、状态表、限额、幂等键、通道和消息 id）；来源闸在 `app/job_dispatch.py` 的 `refuse_source` 和 `app/worker.py` 开跑前；`core/collab_records.py`（记录）、`app/collab_flow.py`（`Collaboration`：线程、检查点的 `collab_ask`、`start`/`clarify`/`stop`）、`app/collab_checks.py`（预检）、`app/collab_channel.py`（通道、分叉、咨询轮的文字）；硬只读 `CONSULT`：`app/tool_limits.py`、`backends/claude/argv.py`、`backends/codex/consult.py` | [多参与者协作](docs/architecture.md#多参与者协作开发中默认关)、[执行闭环](docs/architecture.md#执行闭环) |
+| 多参与者协作（`COVEY_COLLAB`，开发中）：轮次来源、交付归属、协作的状态表；执行闭环（发起、咨询通道、派发、落账、续接、到期、停止、对账）和咨询轮的硬只读 | `core/turn_source.py`（来源、行为表 `behavior`、`refusal`、来源等级 `provenance`）、`core/collab.py`（`route`、状态表、限额、幂等键、通道和消息 id）；来源闸在 `app/job_dispatch.py` 的 `refuse_source` 和 `app/worker.py` 开跑前；`core/collab_records.py`（记录）、`app/collab/collab_flow.py`（`Collaboration`：线程、检查点的 `collab_ask`、`start`/`clarify`/`stop`）、`app/collab/collab_checks.py`（预检）、`app/collab/collab_channel.py`（通道、分叉、咨询轮的文字）；硬只读 `CONSULT`：`app/tool_limits.py`、`backends/claude/argv.py`、`backends/codex/consult.py` | [多参与者协作](docs/architecture.md#多参与者协作开发中默认关)、[执行闭环](docs/architecture.md#执行闭环) |
 | 负责人对照目标跟进（`COVEY_COLLAB`，开发中）：目标检查表和收尾门禁、项目简报（背景、动作）、回执合批、不重复转述、咨询轮计进专项预算、替主人答题的依据校验 | `core/project_checklist.py`（条目、协作缺口、`unmet`、`apply`）、`core/project_actions.py`（动作、`state`、`attach`）、`app/project_tools.py`（`project_checklist`、`checklist_gate`、`project_answer`、`project_goal` 的背景、开话题带 `action`/`item`）、`app/triage.py`（`grounds`）、`app/project_lead.py`（`COLLAB_RULES`、`brief_block`、`checklist_block`、`inbox_block`）、`app/project_loop.py`（`settling`、`told_already`、`consult_tokens`） | [负责人对照目标跟进](docs/projects.md#负责人对照目标跟进)、[分流的依据](docs/projects.md#分流的依据) |
 | 网页工作台（`COVEY_WEB=1`） | `core/web_sync.py`、`app/web_sync.py`、`app/web_collect.py`、`app/web_ops.py`、`app/web_settings.py`；换配置 `app/web_switch.py`，附件 `app/web_files.py`，管家和负责人的会话体检 `app/web_session.py`；网页登录确认卡 `app/web_login.py`、`cards/web_login.py`；自托管网页进程 `service/web_selfhost.py`（Manager 的 `ensure_selfhost`） | [web.md](docs/web.md) |
 | 到点回来看（默认开，`COVEY_REVISIT=0` 关）：话题约好几点再看一次，到点 Bridge 排一轮 | `app/revisits.py`（线程、`after_runner`、`silent`、看板的行）、`core/revisits.py`（记录）、`cards/board.py` 的 `revisit_blocks` | [到点回来看](docs/usage.md#到点回来看) |
@@ -49,22 +49,22 @@
 | 早晚汇总 | `app/digest.py`、`cards/digest.py`；“记忆：待审核 N 条” `app/digest.py` 的 `review_view`，“本周找你” `app/weekly_usage.py` 的 `reached`；话题优先开着时的「专项」一组 `app/digest.py` 的 `progress_view`（进度一行 `app/project_facts.py` 的 `progress_line`，专项卡、管家快照、网页专项条目同一句） | [早晚汇总](docs/usage.md#早晚汇总)、[配置](docs/configuration.md#早晚汇总) |
 | 启动卡与主目录（话题都从主目录启动，不再开工前选工作区）；常用路径 | `app/launch.py`、`app/launch_submit.py`（`home_binding`）、`app/model_picker.py`、`app/directory_picker.py`；主目录 `core/home.py`、每轮的主目录段 `app/home_turn.py`；常用路径 `core/repomap.py`（`repos.json`、渲染成 `repos.md`，`bin/covey_repo.py`）、一个话题用到的仓库 `core/topic_repos.py`、`app/repos_turn.py`；旧话题绑着的工作区照旧能续 `core/workspaces.py` | [开始一个任务](docs/usage.md#开始一个任务)、[主目录与常用路径](docs/usage.md#主目录与常用路径) |
 | 任务卡与执行过程 | `app/cards.py`、`app/task_card.py`、`core/trace.py`、`cards/streaming.py` | [cards.md](docs/cards.md)、[执行指标口径](docs/architecture.md#执行指标口径) |
-| 问题卡与回答；什么时候问（部署、删除、花钱、对外发送、占机器才问，其余按推荐做；方案先交完整的） | `app/questions.py`、`app/native_questions.py`、`app/checkpoint_questions.py`、`app/answers.py`（提交回答 `with_note`）、`cards/question_cards.py`；问不问 `core/checkpoint.py` 的 `ASK_RULE`、`PLAN_RULE`，派活那头 `core/butler_tool_specs.py` 的 `ASK_NOTE`、`app/butler_handoff.py` 的 `lead_note`；问得多不多 `scripts/question_stats.py` | [问题与回答](docs/architecture.md#问题与回答)、[问题卡问得多不多](docs/operations.md#问题卡问得多不多) |
+| 问题卡与回答；什么时候问（部署、删除、花钱、对外发送、占机器才问，其余按推荐做；方案先交完整的） | `app/questions/questions.py`、`app/questions/native_questions.py`、`app/questions/checkpoint_questions.py`、`app/answers.py`（提交回答 `with_note`）、`cards/question_cards.py`；问不问 `core/checkpoint.py` 的 `ASK_RULE`、`PLAN_RULE`，派活那头 `core/butler_tool_specs.py` 的 `ASK_NOTE`、`app/butler_handoff.py` 的 `lead_note`；问得多不多 `scripts/question_stats.py` | [问题与回答](docs/architecture.md#问题与回答)、[问题卡问得多不多](docs/operations.md#问题卡问得多不多) |
 | 改外观先选样张、UI 拍板记录（改卡片和网页的样子之前先出 2~3 版让主人点选；定下的规则逐条机检） | `core/ui_samples.py`（选项的 `sample`：登记时读一次、清成点不动的）、`cards/question_cards.py` 的 `sample_blocks`、`fitted`、`scripts/ui_samples.py`（`golden` 取现在的样子、`check` 照 Bridge 的读法查）、`tests/test_ui_rules.py`（`MATRIX`：每条规则 × 管家、负责人、话题、专项的话题、网页开的话题） | [UI 规范 · 改外观先选样张](docs/ui.md#12-改外观先选样张)、[拍板记录](docs/ui.md#13-拍板记录) |
-| 补充 | `app/steering.py`、`core/deliveries.py`、`core/steer.py` | [补充投递](docs/architecture.md#补充投递) |
-| 主人撤回或编辑消息（`COVEY_SOURCE_WATCH`，默认开） | `app/source_watch.py`（读回、停止、补充）、`core/source_book.py`（登记的消息）、`cards/source_note.py` | [撤回与编辑](docs/architecture.md#撤回与编辑) |
+| 补充 | `app/steer/steering.py`、`core/deliveries.py`、`core/steer.py` | [补充投递](docs/architecture.md#补充投递) |
+| 主人撤回或编辑消息（`COVEY_SOURCE_WATCH`，默认开） | `app/steer/source_watch.py`（读回、停止、补充）、`core/source_book.py`（登记的消息）、`cards/source_note.py` | [撤回与编辑](docs/architecture.md#撤回与编辑) |
 | 换配置；管家和负责人的批量换配置（`topics_switch`，发卡主人确认）；点名配置要有依据（`basis`） | `app/harness_switch.py`、`app/binding.py`、`app/switch_handoff.py`；批量 `app/batch_switch.py`、`cards/batch_switch.py`；依据 `app/config_basis.py`（`app/butler_tools.py` 的 `refusal` 里核对） | [话题中途换配置](docs/architecture.md#话题中途换配置)、[点名配置的依据](docs/butler.md#点名配置的依据) |
 | 回退一步（Claude） | `app/rewind.py`、`backends/claude/rewind.py` | [回退一步](docs/architecture.md#回退一步) |
 | 结果、投递与重投 | `app/turn_settle.py`、`app/worker.py`、`app/turn_delivery.py`、`app/redelivery.py`、`app/outbox.py` | [结果授权与投递](docs/architecture.md#结果授权与投递) |
 | 失败、恢复与自动重试 | `core/recovery.py`、`core/failure.py`（原因和下一步）、`app/recovery_cards.py`、`app/auto_retry.py`；「复制诊断」`app/diag_summary.py`；管家一轮的请求挂住时停下它、让后来的话先跑 `app/unstick.py`；网页上的同名按钮 `app/web_ops.py` 的 `recover`、`app/web_turns.py` 的 `failure_of` | [中断与恢复卡](docs/architecture.md#中断与恢复卡) |
 | 账号与额度（`COVEY_QUOTA`，默认开）：额度快照、来源（扩展的 `quota_sources` 钩子、`quota-sources.json` 的命令和网址）、Antigravity 多账号（配了两个号才开）、按快照写的失败说明和到点接着做 | `core/quota.py`（格式、`Store`）、`core/quota_sources.py`、`app/quota_watch.py`（线程）、`app/quota_failure.py`、网页「账号与额度」和「刷新」`app/web_quota.py`、飞书提醒 `app/quota_notice.py`、额度很久才恢复的话题到点说一句 `app/quota_return.py`、`backends/agy/accounts.py`、`backends/agy/account_homes.py`（`bin/agy_as.py`）、`app/auto_retry.py` 的 `QUOTA` | [quota.md](docs/quota.md) |
-| 设置卡与机器人菜单 | `app/bot_menu.py`、`app/menu_panel.py`、`app/settings_hub.py`（标签「记忆」`app/memory_panel.py`、「能做什么」`app/about_panel.py`、「诊断」`app/doctor_panel.py`）、`feishu/events.py` | [机器人菜单](docs/usage.md#机器人菜单) |
+| 设置卡与机器人菜单 | `app/bot_menu.py`、`app/menu_panel.py`、`app/settings_hub.py`（标签「记忆」`app/memory/memory_panel.py`、「能做什么」`app/about_panel.py`、「诊断」`app/doctor_panel.py`）、`feishu/events.py` | [机器人菜单](docs/usage.md#机器人菜单) |
 | 欢迎卡（新部署只发一次，`COVEY_WELCOME`）和 `./install` 等第一句回答 | `app/welcome.py`、`cards/welcome.py`、`core/welcome.py`（记录、`first_answer`）、`service/installer.py` 的 `wait_answer` | [第一次使用](docs/usage.md#第一次使用)、[第一个回答](docs/install.md#第一个回答) |
-| 代答 | `app/proxy.py`（批次）、`app/proxy_intake.py`（收消息）、`app/proxy_topics.py`（联系人话题）、`app/proxy_commands.py`（查找、群成员）、`app/proxy_send.py`（读回和发送器接口；发送器 `extensions/covey_internal/proxy_sender.py`、`extensions/covey_internal/proxy_login.py`）、`core/proxy.py` | [proxy.md](docs/proxy.md)、[代答](docs/architecture.md#代答) |
+| 代答 | `app/proxy/proxy.py`（批次）、`app/proxy/proxy_intake.py`（收消息）、`app/proxy/proxy_topics.py`（联系人话题）、`app/proxy/proxy_commands.py`（查找、群成员）、`app/proxy/proxy_send.py`（读回和发送器接口；发送器 `extensions/covey_internal/proxy_sender.py`、`extensions/covey_internal/proxy_login.py`）、`core/proxy.py` | [proxy.md](docs/proxy.md)、[代答](docs/architecture.md#代答) |
 | 主人的原则 | `core/principles.py`（`entries`、`delete`）、`app/prompts.py` 的 `principles_block`、`Runs.principles`/`Runs.owner_turn`（`app/runs.py`）、`app/butler_tools.py` | [butler.md](docs/butler.md) |
-| 知识条目与历史搜索（`COVEY_KNOWLEDGE`，默认开）：管家“记一下”的规则和查以前做过的事的顺序、旧会话调旧名 `knowledge_*` 工具照常执行、晚间汇总的“新记的知识”、`COVEY_MEMORY=0` 时话题读写知识条目、网页设置页「记忆」条目里的知识条目 | `core/knowledge.py`、`app/prompts.py` 的 `knowledge_rules`（规则）和 `knowledge_block`、`app/butler_memory.py` → `app/butler_knowledge.py`（旧名工具）、`app/digest.py` 的 `knowledge_view`、`app/knowledge_turn.py`、`app/knowledge_collect.py` | [butler.md](docs/butler.md#知识库)、[配置](docs/configuration.md#知识条目与历史搜索) |
-| 记忆（默认开，`COVEY_MEMORY=0` 关）：规矩、资料、决定三类，范围是全局、专项、话题 | `core/memstore.py`（存储）、`core/memory.py`（读口：条目、编号、范围上限）、`core/topic_memory.py`（话题的记忆）、`core/memory_gate.py`（主人的话写进来的唯一口 `write`）、`app/memory_proof.py`（原话出处核对）、`app/memory_turn.py`（每轮的规矩块 `block`、尾部的决定和资料 `tail`、全局资料 `pool_of`、决定 `decisions_of`、写进记录的 `memory_ids` `record`、纠正规则 `fix_rule`）、`app/memory_picks.py`（管家和负责人派活时挑给话题的资料）、`app/memory_collect.py`（一轮结束后记下 `memory`、作废 `memory_void`，“不对”点击 `undo`）、`app/prompts.py` 的 `memory_block`、`cards/answer_card.py` 的 `memory_element`、`app/answer_cards.py` 的 `put_memory`、`core/memory_words.py`（回复里的短码换成标题）、设置卡「记忆」`app/memory_panel.py`（只看数、处理待审核、去网页）、网页「记忆」`app/web_memory.py`（一页式，v45 各键与 16 个动作，`batch` 是记忆画布一次存的一批改动：先全量校验再落盘、同一个撤销码整批撤销，`batch_plan`；推送 `app/web_sync.py` 的 `push_memory_center`）；待审核 `core/memory_review.py`（只收推断全局和放行类，外加回滚冲突、旧版迁移、常用路径建议和 AGENTS.md 建议：本机环境不进全局记忆，`core/memory_gate.py` 的 `local_env`；14 天过期由 `core/memstore.py` 的 `upkeep` 每天关）；整理记忆 `app/memory_tidy.py`（每天按规则只收资料和决定，规矩一条不收；晚间汇总上能撤销，`cards/digest.py` 的 `memory_elements`），“用过”只认 `memory_used`、`show`、问前查重命中（`core/memory_usage.py`） | [butler.md](docs/butler.md#记忆)、[配置](docs/configuration.md#记忆) |
-| 记忆自己长（`COVEY_MEMORY_LEARN`，默认开、`0` 关，要 `COVEY_MEMORY` 开着）：每轮之后读主人的话、查记忆；每周一次看反复说的和能收起的 | `app/memory_learn.py`（`after_turn`：用到的编号、读原话记下，经 `core/memory_gate.py` 的 `write` 写入）、`app/memory_weekly.py`（`hear` 听到的、`run` 每周一次：`repeats` 反复说的进待审核 `learn`+`repeat`，`check` 体检出收起建议 `archive`；整理记忆的线程 `MemoryTidy.round` 调它）、`core/memory_search.py`（`bin/covey_memory.py search`）；Harness 自己的记忆在代答里关掉：`backends/claude/argv.py` 的 `turn_env`、`backends/codex/appserver.py` 的 `keep_out_of_memories` | [butler.md](docs/butler.md#记忆自己长)、[配置](docs/configuration.md#记忆) |
+| 知识条目与历史搜索（`COVEY_KNOWLEDGE`，默认开）：管家“记一下”的规则和查以前做过的事的顺序、旧会话调旧名 `knowledge_*` 工具照常执行、晚间汇总的“新记的知识”、`COVEY_MEMORY=0` 时话题读写知识条目、网页设置页「记忆」条目里的知识条目 | `core/knowledge.py`、`app/prompts.py` 的 `knowledge_rules`（规则）和 `knowledge_block`、`app/butler_memory.py` → `app/butler_knowledge.py`（旧名工具）、`app/digest.py` 的 `knowledge_view`、`app/memory/knowledge_turn.py`、`app/memory/knowledge_collect.py` | [butler.md](docs/butler.md#知识库)、[配置](docs/configuration.md#知识条目与历史搜索) |
+| 记忆（默认开，`COVEY_MEMORY=0` 关）：规矩、资料、决定三类，范围是全局、专项、话题 | `core/memstore.py`（存储）、`core/memory.py`（读口：条目、编号、范围上限）、`core/topic_memory.py`（话题的记忆）、`core/memory_gate.py`（主人的话写进来的唯一口 `write`）、`app/memory/memory_proof.py`（原话出处核对）、`app/memory/memory_turn.py`（每轮的规矩块 `block`、尾部的决定和资料 `tail`、全局资料 `pool_of`、决定 `decisions_of`、写进记录的 `memory_ids` `record`、纠正规则 `fix_rule`）、`app/memory/memory_picks.py`（管家和负责人派活时挑给话题的资料）、`app/memory/memory_collect.py`（一轮结束后记下 `memory`、作废 `memory_void`，“不对”点击 `undo`）、`app/prompts.py` 的 `memory_block`、`cards/answer_card.py` 的 `memory_element`、`app/answer_cards.py` 的 `put_memory`、`core/memory_words.py`（回复里的短码换成标题）、设置卡「记忆」`app/memory/memory_panel.py`（只看数、处理待审核、去网页）、网页「记忆」`app/web_memory.py`（一页式，v45 各键与 16 个动作，`batch` 是记忆画布一次存的一批改动：先全量校验再落盘、同一个撤销码整批撤销，`batch_plan`；推送 `app/web_sync.py` 的 `push_memory_center`）；待审核 `core/memory_review.py`（只收推断全局和放行类，外加回滚冲突、旧版迁移、常用路径建议和 AGENTS.md 建议：本机环境不进全局记忆，`core/memory_gate.py` 的 `local_env`；14 天过期由 `core/memstore.py` 的 `upkeep` 每天关）；整理记忆 `app/memory/memory_tidy.py`（每天按规则只收资料和决定，规矩一条不收；晚间汇总上能撤销，`cards/digest.py` 的 `memory_elements`），“用过”只认 `memory_used`、`show`、问前查重命中（`core/memory_usage.py`） | [butler.md](docs/butler.md#记忆)、[配置](docs/configuration.md#记忆) |
+| 记忆自己长（`COVEY_MEMORY_LEARN`，默认开、`0` 关，要 `COVEY_MEMORY` 开着）：每轮之后读主人的话、查记忆；每周一次看反复说的和能收起的 | `app/memory/memory_learn.py`（`after_turn`：用到的编号、读原话记下，经 `core/memory_gate.py` 的 `write` 写入）、`app/memory/memory_weekly.py`（`hear` 听到的、`run` 每周一次：`repeats` 反复说的进待审核 `learn`+`repeat`，`check` 体检出收起建议 `archive`；整理记忆的线程 `MemoryTidy.round` 调它）、`core/memory_search.py`（`bin/covey_memory.py search`）；Harness 自己的记忆在代答里关掉：`backends/claude/argv.py` 的 `turn_env`、`backends/codex/appserver.py` 的 `keep_out_of_memories` | [butler.md](docs/butler.md#记忆自己长)、[配置](docs/configuration.md#记忆) |
 | 已下线功能的旧卡片（点了只回一句已下线，如敏感词脱敏、独立复核、记忆的“升为全局”和专项卡上删记忆、汇总里的“记下”、设置卡上选工作区和运行方式等旧按钮） | `app/card_actions.py` 的 `MOVED_CARDS`（`MEMORY_RETIRED`、`WORKSPACE_KINDS` 两组）、`app/card_routing.py` 的 `moved_card` | [已下线的功能](docs/legacy.md) |
 | 官方拒绝与停止 | `app/policy_guard.py`、`core/model_policy.py`、`backends/claude/policy.py`；cyber/bio 拒绝换旧模型重试一次 `app/policy_retry.py` | [policy-stop.md](docs/policy-stop.md) |
 | 任务进程与 `runs/` 协议 | `app/detached.py`、`app/runner_spawn.py`、`app/runner_ipc.py`、`app/runner.py`、`core/run_dir.py` | [排队与任务进程](docs/architecture.md#排队与任务进程)、[跨版本检查](docs/testing.md#任务进程协议与跨版本检查) |
@@ -73,7 +73,7 @@
 | Skills（`./scripts/install_skills.sh` 把 `skills/*` 同步给 Codex 和 Claude Code；每个一个目录：`SKILL.md` 加 `agents/openai.yaml`） | `skills/harness-bridge-onboarding/`（带新人装机器人）、`skills/change-walkthrough/`（大改动的一页走读） | [deploy.md](docs/deploy.md) |
 | 扩展（`COVEY_EXTENSIONS` 或 `extensions/enabled` 启用的包，核心不按名字引用；扩展自带 README） | `core/extensions.py`（manifest 并进 `core/roster.py`、`core/providers.py` 的表，`features(app)` 并进 `app/unified.py` 的 `self.features`） | [扩展](docs/architecture.md#扩展) |
 | 设备通道（`COVEY_DEVICES`）：话题从主目录经 `covey device` 用别的设备，护栏、审计、收割都在底座里 | `core/device_access.py`（底座与护栏 G1–G7，G4 危险命令硬拦与 `--approved` 核对）、`core/device_cli.py`（`covey device`，`bin/covey_device.py`）、只读轮的设备工具 `core/device_tools.py`（`bridge_workspace` 服务 `backends/codex/workspace_reader.py` 里，Antigravity、Claude Code 不带 `--root`）、`app/repos_turn.py` 的 `start_devices`/`settle_devices`、设备端 `core/device_shim.py` 的 `exec` 标记与 `reap`；Codex 原生快路（可写设备挂成 Codex 的执行环境）`core/device_native.py`、`backends/codex/device_home.py`、`backends/codex/bridge.py` 的 `native`/`keep_devices`；开到设备上的旧入口已下线，旧话题续接要的底层 `core/device_link.py`、`core/device_shim.py` 的 `spawn`/`attach`/`reap` 留着 | [设备通道](docs/architecture.md#设备通道)、[Codex 原生快路](docs/architecture.md#codex-原生快路) |
-| 节点与机器状况（`COVEY_NODE_LISTEN`） | `core/node_agent.py`（设备和本机上常驻的节点）、`core/nodes.py`（名单、口令、记录）、`core/node_rules.py`（告警规则）、`app/node_gateway.py`（TLS 服务）、`app/node_alerts.py`、`app/nodes.py`、`cards/node_cards.py` | [节点](docs/architecture.md#节点默认关)、[配置](docs/configuration.md#节点与机器状况默认关) |
+| 节点与机器状况（`COVEY_NODE_LISTEN`） | `core/node_agent.py`（设备和本机上常驻的节点）、`core/nodes.py`（名单、口令、记录）、`core/node_rules.py`（告警规则）、`app/nodes/node_gateway.py`（TLS 服务）、`app/nodes/node_alerts.py`、`app/nodes/nodes.py`、`cards/node_cards.py` | [节点](docs/architecture.md#节点默认关)、[配置](docs/configuration.md#节点与机器状况默认关) |
 | 维护与备份 | `core/maintenance.py`（规则表在 `core/maintenance_rules.py`，备份在 `core/backup.py`）、`app/stale.py`、`core/migrate.py` | [备份、归档与维护](docs/operations.md#备份归档与维护) |
 | 服务、看门狗、诊断 | `service/manager.py`（停了告诉主人 `service/down_notice.py`）、`service/boot.py`、`service/memguard.py`、状态目录写不进与慢锁慢读 `core/storage_watch.py`、`app/storage_alerts.py`、`service/doctor.py`（终端里的中文摘要 `service/doctor_words.py`；设置卡「诊断」`app/doctor_panel.py`） | [服务组成](docs/operations.md#服务组成)、[troubleshooting.md](docs/troubleshooting.md) |
 | 安装与日常升级（`./install`、`scripts/upgrade.sh`）；网页上升级和定时自动升级（`COVEY_AUTO_UPGRADE`）；升级不丢配置（`--allow-dropped-config`） | `core/dropped_config.py`（部署预检 `pre.dropped_config`、诊断的 `dropped_config`）、`service/installer.py`（默认工作区、服务环境里再探测一次、收尾几行、停下时的下一步、新装默认开飞书 SDK `ensure_feishu_sdk`、写 `upgrade.json`）、`service/install_probe.py`；`scripts/upgrade.sh` 套 `scripts/deploy_bridge.sh`（`--status`，网页跟着升级 `service/web_upgrade.py`，机器上的 lark-cli 跟着升级 `service/lark_cli_upgrade.py`，扩展的安装器也用它）；`app/self_upgrade.py`（`upgrade.json`、查和升级）、`app/auto_upgrade.py`（每天到点、遇忙推迟、不强切不回滚） | [install.md](docs/install.md)、[日常升级](docs/deploy.md#日常升级)、[lark-cli 跟着升级](docs/deploy.md#lark-cli-跟着升级)、[定时自动升级](docs/deploy.md#定时自动升级) |
@@ -126,17 +126,10 @@
 | `app/card_queue.py` | A bounded queue of card clicks and the worker threads that run them |
 | `app/card_routing.py` | Routing what Feishu sends the Bridge |
 | `app/cards.py` | Cards: the one place that writes a Harness's task and process cards |
-| `app/checkpoint_questions.py` | A question that comes with a checkpoint result |
-| `app/collab_cards.py` | 协作卡 at the Bridge (docs/architecture.md 多参与者协作 · 两端, COVEY_COLLAB=1 |
-| `app/collab_channel.py` | 咨询通道: where a collaboration's ask runs |
-| `app/collab_checks.py` | 协作的预检: whether a collaboration may start, who its participants are, and each helper as it is now |
-| `app/collab_flow.py` | 协作的执行闭环 (docs/architecture.md 多参与者协作, COVEY_COLLAB=1 |
 | `app/compact_runner.py` | The butler's idle compaction runner: `bin/covey_runner.py --compact-only` |
 | `app/compaction.py` | The butler's compaction requests: its next turn compacts its native session first |
 | `app/config_basis.py` | Why a topic the butler or a project's lead opens, or a batch of topics it switches, names a Harness, model or … |
 | `app/detached.py` | Run each task in its own process so a bridge restart or deploy does not stop it |
-| `app/device_files.py` | Files between the hub and a device's topic, always through the device program |
-| `app/devices.py` | Devices at the app's edge |
 | `app/diag_summary.py` | 复制诊断 next to 看原因 under a turn that did not succeed |
 | `app/digest.py` | 早晚汇总: at the times of day COVEY_DIGEST_TIMES lists, one card at the top level of the owner's private chat … |
 | `app/directory_picker.py` | Bounded directory browsing: one listing or name search at a time, never on the event threads |
@@ -152,14 +145,11 @@
 | `app/harness_switch.py` | Change a topic's Harness, provider, model, workspace or run mode mid-conversation (🔁 换配置) |
 | `app/harnesses.py` | The Harnesses of one Bridge, one object each |
 | `app/health.py` | Read-only, bounded local health snapshots |
-| `app/held_notes.py` | A message sent while several questions wait for answers is kept, not refused |
 | `app/home_switch.py` | 更改主目录 at the Bridge (docs/operations.md 换主目录 |
 | `app/home_turn.py` | The home's part of a turn: the static home block of the rules and what the Harness's environment adds |
 | `app/idle_compaction.py` | The butler's compaction while it is idle: the owner no longer waits for it |
 | `app/interaction.py` | Backend event dispatch and task-card callbacks |
 | `app/job_dispatch.py` | Running a dequeued job (process_reply_job |
-| `app/knowledge_collect.py` | A topic's turn writes what the owner asked it to remember |
-| `app/knowledge_turn.py` | What a turn reads of the knowledge entries and the history command (COVEY_HISTORY_CMD), for app/runs.py |
 | `app/launch.py` | The launch card of unified topics: its form, defaults and rebuilds, and closing or retiring a launch form |
 | `app/launch_models.py` | Local launch choices |
 | `app/launch_receipt.py` | Replace a submitted launch form with its immutable topic configuration |
@@ -169,28 +159,13 @@
 | `app/limit_notice.py` | One notice in the owner's private chat when several topics stopped on the same cause with an automatic retry … |
 | `app/live.py` | The 本机实时通道 at the Bridge and in a task runner |
 | `app/memguard_alerts.py` | The memory watchdog's alerts, sent by the Bridge |
-| `app/memory_collect.py` | What the owner said in a topic's turn that holds from now on, or asked to be noted, becomes memory, and a … |
-| `app/memory_learn.py` | 记忆自己长, one turn at a time |
-| `app/memory_observe.py` | What the Bridge sees of a turn's use of the memory: the strong signals the ranking counts, nothing else |
-| `app/memory_panel.py` | The 设置 card's 记忆 tab, shown when COVEY_MEMORY=1 |
-| `app/memory_picks.py` | What the butler or a project's lead hands a topic of the owner's memory |
-| `app/memory_proof.py` | Checks that a memory write's proof is the owner's words (WAVE12 C8) |
-| `app/memory_tidy.py` | 整理记忆, once a day while COVEY_MEMORY is on |
-| `app/memory_turn.py` | What a turn reads of the owner's memory, for app/runs.py |
-| `app/memory_weekly.py` | 记忆自己长's weekly look: once a week the small model reads what the owner said without a word of "from now on" … |
 | `app/menu_panel.py` | A card the bot menu sends to the owner's private chat: no topic, no job, one card a menu click |
 | `app/model_picker.py` | The launch card's choices |
 | `app/model_usage.py` | What each chat chose on the model selects: the order they list models in, and each model's usual budget |
-| `app/native_questions.py` | A backend's question as it arrives |
-| `app/node_alerts.py` | The nodes' alerts, sent by the Bridge |
-| `app/node_gateway.py` | The hub's side of the nodes' connections: a TLS server in the Bridge, when COVEY_NODE_LISTEN says where |
-| `app/node_panel.py` | The 设置 card's 设备 tab, shown when COVEY_NODE_LISTEN is set: the nodes and their state now, 添加 and 移除 |
-| `app/nodes.py` | 节点 at the Bridge: the gateway the nodes dial, the hub's own node, the alerts |
 | `app/old_paths.py` | Old import paths of the modules moved into app/'s subpackages, kept for one release |
 | `app/outbox.py` | Resume delivery of authorized saved replies only |
 | `app/overview.py` | 手上的事: one card in the owner's private chat with the bot, pinned (Pin 消息), that lists what waits for the owner … |
 | `app/owner_ledger.py` | 等主人的账 at the Bridge (docs/architecture.md 等主人的账 |
-| `app/owner_send.py` | 代发: a message a topic drafted, sent as the owner by the 代答 sender once the owner confirmed it on its card |
 | `app/path_notes.py` | 常用路径 on a turn's answer card (T994) |
 | `app/pins.py` | The pinned board: the owner's private chat's topics pinned (Pin 消息) in the order the Bridge keeps, under … |
 | `app/policy_guard.py` | Independent policy stop consumer: covers adopted runners from older releases |
@@ -210,17 +185,6 @@
 | `app/project_tools.py` | The tools of a project's lead, handlers as app/butler_env.py describes them |
 | `app/projects.py` | 专项的升级、直接开专项和降级 |
 | `app/prompts.py` | Shared prompt builders: the bridge rules and each turn's message |
-| `app/provenance.py` | Whether a turn's words are the owner's own |
-| `app/proxy.py` | Proxy replies (代答), the Bridge's side |
-| `app/proxy_commands.py` | Proxy replies (代答): what the 代答设置 card asks for, its settings, and finding the contacts to whitelist |
-| `app/proxy_intake.py` | Proxy replies (代答): taking messages in, as the owner (the IM events are the bot's and never show the owner's … |
-| `app/proxy_panel.py` | The 代答设置 card: the owner's private-chat panel for 代答 |
-| `app/proxy_resend.py` | The 重新发送 card: a 代答 reply that never went out, offered to the owner to send again |
-| `app/proxy_send.py` | Proxy replies (代答): Feishu as the owner sees it |
-| `app/proxy_topics.py` | Proxy replies (代答): each contact's topic in the proxy group |
-| `app/question_dedup.py` | Before a question reaches the owner, the same question answered before |
-| `app/question_display.py` | Where a question is shown |
-| `app/questions.py` | Durable questions: the Questions component, answers and delivery recovery |
 | `app/quiet_delivery.py` | The quiet butler turn's side of delivering a result |
 | `app/quota_failure.py` | A Claude turn that failed on its model's limit, put right by the gateway's quota snapshot |
 | `app/quota_notice.py` | 账号与额度's two notices to the owner |
@@ -236,8 +200,6 @@
 | `app/repos_turn.py` | The repositories' part of a turn |
 | `app/revisits.py` | 到点回来看 at the Bridge: a topic that waits on something outside (a training, CI, a deploy) ends its turn with … |
 | `app/rewind.py` | ↩️ 回退: drop a topic's latest turn, on a Harness that can (Claude Code) |
-| `app/rule_layers.py` | The rules a turn carries, layer by layer, for the web's 工作空间 page (data contract v57, the `home_files` item's … |
-| `app/rules_sent.py` | Rules sent (WAVE12 C9, W1-E) |
 | `app/runner.py` | The task runner process: one job of the Bridge, to completion |
 | `app/runner_ipc.py` | Messages between the Bridge and a job's task runner through its run directory |
 | `app/runner_spawn.py` | Starting a job's task runner, the Bridge side of app/detached.py |
@@ -248,13 +210,8 @@
 | `app/self_upgrade.py` | 网页上点一下就升级: whether this deployment has a newer version, and its upgrade started from the page and carried on … |
 | `app/sessions.py` | Sessions: one Harness's native-session pointer of a topic |
 | `app/settings_hub.py` | The 设置 card: the bot menu's 设置 (event key MENU_KEY) puts the butler's settings on one page, 配置, the home and … |
-| `app/source_watch.py` | The owner recalled or edited a message the Bridge acts on |
 | `app/stale.py` | Close the records daily maintenance found waiting too long (core.stale.stale_records) |
 | `app/status_cards.py` | Topic status cards: what the pinned board pins for a topic with a thread in the owner's private chat, in … |
-| `app/steer_forms.py` | The 补充 forms of a task: a 补充 click, the form (steer_form_card), a submitted form (submit_steer_form |
-| `app/steer_interrupt.py` | A supplement the model has not read yet: how long it has waited, and stopping the command that holds it back |
-| `app/steer_receipts_flow.py` | What became of a supplement, on its receipt card |
-| `app/steering.py` | Supplements (补充) to a task of this topic: which task takes one, and how it gets there |
 | `app/storage_alerts.py` | The state directory's disk at the Bridge |
 | `app/strangers.py` | The one line a person who is not the owner gets for writing to the bot in private |
 | `app/stuck_check.py` | 看看: a read-only look at a turn that may be stuck, from the button under its task card's status line, answered … |
@@ -309,6 +266,79 @@
 | `app/workspace_gists.py` | What a new topic reads of the workspace's recent topics (COVEY_WORKSPACE_GISTS=N, 3 unset, 0 off) |
 | `app/workspace_manager.py` | The 设置 card's 仓库 tab, and the retired 工作区 manager card |
 | `app/worktrees.py` | Topic worktrees under core/workspaces.py `worktree_root()`: which there are, which may go, and removing one |
+
+### app/collab
+
+| 文件 | 管什么 |
+| --- | --- |
+| `app/collab/collab_cards.py` | 协作卡 at the Bridge (docs/architecture.md 多参与者协作 · 两端, COVEY_COLLAB=1 |
+| `app/collab/collab_channel.py` | 咨询通道: where a collaboration's ask runs |
+| `app/collab/collab_checks.py` | 协作的预检: whether a collaboration may start, who its participants are, and each helper as it is now |
+| `app/collab/collab_flow.py` | 协作的执行闭环 (docs/architecture.md 多参与者协作, COVEY_COLLAB=1 |
+
+### app/memory
+
+| 文件 | 管什么 |
+| --- | --- |
+| `app/memory/knowledge_collect.py` | A topic's turn writes what the owner asked it to remember |
+| `app/memory/knowledge_turn.py` | What a turn reads of the knowledge entries and the history command (COVEY_HISTORY_CMD), for app/runs.py |
+| `app/memory/memory_collect.py` | What the owner said in a topic's turn that holds from now on, or asked to be noted, becomes memory, and a … |
+| `app/memory/memory_learn.py` | 记忆自己长, one turn at a time |
+| `app/memory/memory_observe.py` | What the Bridge sees of a turn's use of the memory: the strong signals the ranking counts, nothing else |
+| `app/memory/memory_panel.py` | The 设置 card's 记忆 tab, shown when COVEY_MEMORY=1 |
+| `app/memory/memory_picks.py` | What the butler or a project's lead hands a topic of the owner's memory |
+| `app/memory/memory_proof.py` | Checks that a memory write's proof is the owner's words (WAVE12 C8) |
+| `app/memory/memory_tidy.py` | 整理记忆, once a day while COVEY_MEMORY is on |
+| `app/memory/memory_turn.py` | What a turn reads of the owner's memory, for app/runs.py |
+| `app/memory/memory_weekly.py` | 记忆自己长's weekly look: once a week the small model reads what the owner said without a word of "from now on" … |
+| `app/memory/rule_layers.py` | The rules a turn carries, layer by layer, for the web's 工作空间 page (data contract v57, the `home_files` item's … |
+| `app/memory/rules_sent.py` | Rules sent (WAVE12 C9, W1-E) |
+
+### app/nodes
+
+| 文件 | 管什么 |
+| --- | --- |
+| `app/nodes/device_files.py` | Files between the hub and a device's topic, always through the device program |
+| `app/nodes/devices.py` | Devices at the app's edge |
+| `app/nodes/node_alerts.py` | The nodes' alerts, sent by the Bridge |
+| `app/nodes/node_gateway.py` | The hub's side of the nodes' connections: a TLS server in the Bridge, when COVEY_NODE_LISTEN says where |
+| `app/nodes/node_panel.py` | The 设置 card's 设备 tab, shown when COVEY_NODE_LISTEN is set: the nodes and their state now, 添加 and 移除 |
+| `app/nodes/nodes.py` | 节点 at the Bridge: the gateway the nodes dial, the hub's own node, the alerts |
+
+### app/proxy
+
+| 文件 | 管什么 |
+| --- | --- |
+| `app/proxy/owner_send.py` | 代发: a message a topic drafted, sent as the owner by the 代答 sender once the owner confirmed it on its card |
+| `app/proxy/proxy.py` | Proxy replies (代答), the Bridge's side |
+| `app/proxy/proxy_commands.py` | Proxy replies (代答): what the 代答设置 card asks for, its settings, and finding the contacts to whitelist |
+| `app/proxy/proxy_intake.py` | Proxy replies (代答): taking messages in, as the owner (the IM events are the bot's and never show the owner's … |
+| `app/proxy/proxy_panel.py` | The 代答设置 card: the owner's private-chat panel for 代答 |
+| `app/proxy/proxy_resend.py` | The 重新发送 card: a 代答 reply that never went out, offered to the owner to send again |
+| `app/proxy/proxy_send.py` | Proxy replies (代答): Feishu as the owner sees it |
+| `app/proxy/proxy_topics.py` | Proxy replies (代答): each contact's topic in the proxy group |
+
+### app/questions
+
+| 文件 | 管什么 |
+| --- | --- |
+| `app/questions/checkpoint_questions.py` | A question that comes with a checkpoint result |
+| `app/questions/held_notes.py` | A message sent while several questions wait for answers is kept, not refused |
+| `app/questions/native_questions.py` | A backend's question as it arrives |
+| `app/questions/provenance.py` | Whether a turn's words are the owner's own |
+| `app/questions/question_dedup.py` | Before a question reaches the owner, the same question answered before |
+| `app/questions/question_display.py` | Where a question is shown |
+| `app/questions/questions.py` | Durable questions: the Questions component, answers and delivery recovery |
+
+### app/steer
+
+| 文件 | 管什么 |
+| --- | --- |
+| `app/steer/source_watch.py` | The owner recalled or edited a message the Bridge acts on |
+| `app/steer/steer_forms.py` | The 补充 forms of a task: a 补充 click, the form (steer_form_card), a submitted form (submit_steer_form |
+| `app/steer/steer_interrupt.py` | A supplement the model has not read yet: how long it has waited, and stopping the command that holds it back |
+| `app/steer/steer_receipts_flow.py` | What became of a supplement, on its receipt card |
+| `app/steer/steering.py` | Supplements (补充) to a task of this topic: which task takes one, and how it gets there |
 
 ### cards
 

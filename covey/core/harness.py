@@ -96,9 +96,9 @@ class HarnessCapabilities:
     steering: bool = False
     native_fork: bool = False  # can start a new session from a copy of another
     # Takes RunRequest.instructions (the bridge rules) at the system level, beside the model's own system prompt, so a
-    # resumed turn's message need not restate them and a compaction keeps them (app/rules_sent.py, WAVE12 C9).
+    # resumed turn's message need not restate them and a compaction keeps them (app/memory/rules_sent.py, WAVE12 C9).
     system_instructions: bool = False
-    # How a session keeps them (app/rules_sent.py): "turn" read again at every turn (dsh's patch, agy's GEMINI.md),
+    # How a session keeps them (app/memory/rules_sent.py): "turn" read again at every turn (dsh's patch, agy's GEMINI.md),
     # "compaction" kept from the session's first invocation until a compaction renders them again from the invocation's
     # own (Claude Code's --append-system-prompt), "" kept from the session's start (Codex's developerInstructions).
     system_refresh: str = ""
@@ -108,7 +108,7 @@ class HarnessCapabilities:
     model_requests: bool = False  # sends model_request when the main task's first model call starts (after its setup)
     steer_reads: bool = False  # sends steer_read when the model takes a supplement in (Claude replays it)
     # its control's stop_command(note) stops the command the model waits on, so a supplement is read now
-    # (app/steer_interrupt.py)
+    # (app/steer/steer_interrupt.py)
     command_stop: bool = False
     compaction: bool = False  # compacts a resumed session before the turn on ``compact_first`` (the butler's threshold)
     session_files: bool = False  # its session records are on this machine: subagent_report reads a turn's subagents
@@ -127,7 +127,7 @@ class HarnessCapabilities:
     # instruction files out (Antigravity). Its tool calls' relative paths are that directory's (app/repos_turn.py settle).
     external_cwd: bool = False
     # runs a 协作 turn (core/turn_source.py NEEDS): an ask in a temporary fork of the helper's native session, in a channel
-    # topic of its own (app/collab_channel.py), held to CONSULT there; the helper's session, its pointer, history and 回退
+    # topic of its own (app/collab/collab_channel.py), held to CONSULT there; the helper's session, its pointer, history and 回退
     # marker are never touched, and the fork's limits hold for that turn alone. A Harness with no fork (``native_fork``
     # off: Antigravity) answers in a new session from the helper's record and, where it reads it off this machine's files
     # (``backend.session_digest``), its native conversation. Declared once a real write was refused in such a turn on the
@@ -198,7 +198,7 @@ def backend_capabilities(backend, ctx):
 # What a Harness process on a device cannot do: each reads files of the hub (the session store, the request log, the
 # file snapshots), none of which exist there.
 # bridge_tools: the butler's tools are a process on this machine, its state directory too. collab: no device ran C8, and
-# its session store is the device's (app/collab_checks.py refuses a topic on a device). ask_once: its private home and
+# its session store is the device's (app/collab/collab_checks.py refuses a topic on a device). ask_once: its private home and
 # directory are this machine's.
 DEVICE_OFF = ("native_fork", "compaction", "session_files", "rewind", "command_stop", "bridge_tools", "collab", "ask_once")
 

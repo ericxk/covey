@@ -27,7 +27,7 @@ schedule starts a butler turn, which routes it), so a topic asks for one this wa
 - 交回 (T1142, with 协作 on): an ask with ``"back": true`` (``BACK_RULE``) wants the result of what the butler opens or hands
   on: its record keeps ``back``, the butler's model is told it goes back by itself (``BACK_NOTE``), and the topics the
   butler's turn opens or hands it to are linked to the asking topic (``back_of``; app/butler_topics.py link_back,
-  app/collab_flow.py hand_back), whose next turn goes on with their result.
+  app/collab/collab_flow.py hand_back), whose next turn goes on with their result.
 - Not handed on: no butler can take it (the butler off, its Harness not available), the message did not go out (a send
   that may have gone is never sent again, rule 1) or the butler's turn could not be queued: a line in the topic's thread
   says so (``NOT_HANDED``) and the owner says it to the butler himself. A step that raises counts as what it left (the
@@ -42,7 +42,7 @@ import json
 import time
 from pathlib import Path
 
-from covey.app import provenance
+from covey.app.questions import provenance
 from covey.app.butler_handoff import asked, carry, summary
 from covey.core import butler, projects, schedules, triage, turn_source
 from covey.core.attachments import attachment_block, listed_attachments, message_words
@@ -59,7 +59,7 @@ FOLDER = "butler-asks"
 ASK_CHARS, WHY_CHARS, WORDS_CHARS = 400, 120, 200
 BACKGROUND_CHARS = 1500  # A 周期任务's prompt is at most 2000 (core/schedules.py PROMPT_CHARS): the butler writes it from this.
 ENDED_WELL = ("done", "waiting_user")
-ANSWER = "answer-"  # An answer's continuation: "answer-<question token>" (app/questions.py).
+ANSWER = "answer-"  # An answer's continuation: "answer-<question token>" (app/questions/questions.py).
 NOT_HIS = ("main-", "lead-")  # The answer events of the butler's question_answer and a lead's project_answer.
 SAME_DAYS = 7
 # Put after the checkpoint file in the owner's own turns of a topic (app/runs.py ``_ask_note``), only where ``offered``.
@@ -81,7 +81,7 @@ SCHEDULE_RULE = (
     "周期任务只有管家能建：主人要按钟点反复做的事（“每天 9 点看一下”“每周五出周报”）这样交给管家，"
     "不要用 crontab、Harness 自带的定时工具或后台循环自己搭；只等一次外部结果、或盯到出结果为止的，用到点回来看。")
 # Added to RULE / SCHEDULE_RULE with 协作 on (core/turn_source.py enabled): ``back`` asks that the topics the butler opens or
-# hands it to give their result back here (交回, app/collab_flow.py hand_back), so the topic goes on with it itself (T1142).
+# hands it to give their result back here (交回, app/collab/collab_flow.py hand_back), so the topic goes on with it itself (T1142).
 BACK_RULE = ("要别的话题做完把结论交回这里时（换一家模型另开一个话题来做或审、请别的话题查清楚），ask_butler 里再加 "
              "\"back\":true：管家开话题或交给它之后，Bridge 等它做完把结论交回这个话题，你接着做、合起来交给主人；"
              "回复里说做完会交回这里，不用让主人去别处找。")
@@ -113,7 +113,7 @@ def rule() -> str:
     return (SCHEDULE_RULE if schedules.enabled() else RULE) + (BACK_RULE if turn_source.enabled() else "")
 
 
-retried = provenance.retried  # The one test of an automatic retry (app/provenance.py).
+retried = provenance.retried  # The one test of an automatic retry (app/questions/provenance.py).
 
 
 def owner_answer(state_dir, message_id) -> bool:

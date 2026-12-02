@@ -1,4 +1,4 @@
-"""The 协作卡 (app/collab_cards.py, COVEY_COLLAB=1): one card in the integrator's thread that says how a collaboration stands,
+"""The 协作卡 (app/collab/collab_cards.py, COVEY_COLLAB=1): one card in the integrator's thread that says how a collaboration stands,
 drawn whole from ``core/collab_records.py view`` and redrawn as the record changes. It is a projection: the record is the
 truth (the web page reads the same one), and the one button, 停止这次协作, carries the collaboration's id and acts on it
 only through ``Collaboration.stop``, whichever side clicked first.

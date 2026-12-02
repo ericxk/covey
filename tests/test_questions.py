@@ -29,14 +29,14 @@ from support.fake_lark import FakeCardKit
 from support.world import QuestionFixture, TopicFixture
 
 from covey.app.answers import AnswerBy
-from covey.app.questions import QuestionFolded, fold_older_questions, recover_question_delivery
+from covey.app.questions.questions import QuestionFolded, fold_older_questions, recover_question_delivery
 from covey.app.artifact_policy import artifact_key
 from covey.core.checkpoint import artifact_paths
 from covey.cards.artifact_panels import artifact_panel
 from covey.cards.held_note import ANSWER_REQUIRED, note_card, note_parts
 from covey.app.answers import (NOTE_EMPTY, AnswerIncomplete, SKIPPED, TITLE_CHARS, UNANSWERED_NOTE, answer_title, form_answers,
                                         picked_fields)
-from covey.app.questions import scoped_question
+from covey.app.questions.questions import scoped_question
 from covey.app.task_card import StreamingCard
 from covey.cards.question_cards import (ASK_HEADLINE, PICK, PICK_CHROME, PICK_LONG, PICK_ROW, SKIP_ALL_KIND, SKIP_LABEL,
                                         STATUS_LABEL, TOP_COPY, pick_rows, question_card, question_element)
@@ -315,7 +315,7 @@ class QuestionTest(QuestionFixture, unittest.TestCase):
         with mock.patch.object(self.app.questions, "submit_answer") as submit:
             self.receive("om_owner_answer", "全部", root="om_question")
         self.assertEqual(submit.call_args.args[2:4], (self.token, {"answer_0": "全部"}))
-        # app/questions.py owner_submitted: his decision; who and how (WAVE12 C2 AnswerBy), the message he wrote it in.
+        # app/questions/questions.py owner_submitted: his decision; who and how (WAVE12 C2 AnswerBy), the message he wrote it in.
         self.assertEqual(submit.call_args.kwargs["by"], AnswerBy(party="owner", channel="message", open_id="ou_user",
                                                                  message_id="om_owner_answer"))
 
@@ -1534,7 +1534,7 @@ class DuplicateCheckpointQuestionTest(TopicFixture, unittest.TestCase):
 
     def test_a_message_reads_no_job_records_while_no_form_is_answered(self):
         # reconcile runs for every message: with no answered form nothing can be retired (S31).
-        from covey.app import checkpoint_questions
+        from covey.app.questions import checkpoint_questions
         read, real = [], checkpoint_questions.directory_store
         self.save({**self.new, 'status': 'pending'})
         with mock.patch.object(checkpoint_questions, 'directory_store', lambda path: read.append(path.name) or real(path)):
@@ -1750,7 +1750,7 @@ class FoldOlderQuestionTest(TopicFixture, unittest.TestCase):
             'in a task runner': lambda: setattr(self.app.runtime, 'runner', object()),
         }
         for name, change in cases.items():
-            with self.subTest(name), mock.patch('covey.app.questions.runner_alive',
+            with self.subTest(name), mock.patch('covey.app.questions.questions.runner_alive',
                                                 return_value=False) as self.runner_alive:
                 change()
                 before = self.now(self.old_token)

@@ -21,7 +21,7 @@ except ImportError:  # pragma: no cover - depends on the machine
 needs_pillow = unittest.skipUnless(Image, "needs Pillow (optional): the thumbnail and the large image are made by it")
 
 from covey.app import web_images
-from covey.app.source_watch import EDIT_HEAD
+from covey.app.steer.source_watch import EDIT_HEAD
 from covey.core.attachments import ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER, attachment_line
 from covey.core.history_storage import append_history
 from covey.core.state import write_json

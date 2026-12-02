@@ -108,7 +108,7 @@ def drop_ask(state, key) -> bool:
 
 def lead_app(state, lead, topics):
     """(app, context) that redraws the lead topic ``lead``'s question cards: its Harness's app, the context of that app with
-    the lead's topic id (as the startup's repaint, app/questions.py recover_question_delivery); (None, a context of the
+    the lead's topic id (as the startup's repaint, app/questions/questions.py recover_question_delivery); (None, a context of the
     state directory and the topic alone) when its topic.json or app is not there: the records are put away all the same."""
     apps = getattr(topics, "apps", None) or {}
     try:

@@ -480,7 +480,7 @@ class OriginTest(Case):
 
 
 class AskedTest(Case):
-    """A question asked while the turn runs (relay_question, app/native_questions.py): at the top level once."""
+    """A question asked while the turn runs (relay_question, app/questions/native_questions.py): at the top level once."""
 
     def setUp(self):
         super().setUp()
@@ -1016,7 +1016,7 @@ class AskedOutsideCase(AwaitedCase):
 
     def steered(self, into, message_id="om_quoted2", job_id=15, status="read", **delivery):
         """The owner's message ``message_id`` quoting a card at the top level, gone into the running task ``into`` as a
-        supplement (app/steering.py steer_queued_job): its own turn cancelled, merged into it; its delivery ``status``."""
+        supplement (app/steer/steering.py steer_queued_job): its own turn cancelled, merged into it; its delivery ``status``."""
         from covey.core.deliveries import QUEUED_STEER, delivery_path, save_delivery
 
         upsert_job_record(self.state, job_key(message_id, job_id), job_id=job_id, message_id=message_id, chat_id=CHAT,

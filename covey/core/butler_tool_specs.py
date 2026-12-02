@@ -75,7 +75,7 @@ WORKSPACE_ARG = {"type": "string", "description": "旧参数，同 repos 里只�
 # Short: agy's room (backends/agy/home.py EAGER_BYTES).
 LOCAL_ARG = {"type": "boolean", "description": "只解读、调研论文、网页、飞书文档或写报告，用不上本机仓库和文件时填 false"}
 WHY_ARG = {"type": "string", "description": "一行中文：为什么这样配置"}
-# 派活时挑带 (docs/butler.md, app/memory_picks.py): the owner's 资料 the topic is to act on, by short code, from the 全局
+# 派活时挑带 (docs/butler.md, app/memory/memory_picks.py): the owner's 资料 the topic is to act on, by short code, from the 全局
 # 「相关时才带」 the butler's and a lead's rules carry (app/prompts.py POOL_HEAD says what to pick) and a lead's project; the
 # Bridge checks each and carries those it takes whole at the tail of the topic's turns. Short: agy's room (EAGER_BYTES).
 MEMORY_ARG = {"type": "array", "maxItems": 5, "items": {"type": "string"}, "description": "可选，“相关时才带”里要话题照做的短码"}

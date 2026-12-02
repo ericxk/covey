@@ -238,7 +238,7 @@ def demo_memory(state, now):
     memstore.review_put(state, {"type": "learn", "title": "改完直接部署到预发", "text": "演示专项里改完直接部署到预发环境，不用再问",
                                 "quote": "以后改完直接部署到预发", "origin": {"topic_key": t7, "topic_number": 7},
                                 "suggest": {"kind": "rule", "scope": "project", "project_key": PID, "grant": "deploy"}}, now=now - 1500)
-    # 记忆自己长's weekly look (app/memory_weekly.py): what was said again and again (learn with ``repeat``, the rows' words in its
+    # 记忆自己长's weekly look (app/memory/memory_weekly.py): what was said again and again (learn with ``repeat``, the rows' words in its
     # quote) and a 收起建议 (archive: the lines it would put away in ``items``).
     memstore.review_put(state, {"type": "learn", "text": "给我解释结论或方案时，先用大白话说清楚", "flags": ["repeat"],
                                 "quote": "「能不能大白话给我介绍一下」T7；「用大白话给我解释一下吧」T8；「这个能大白话解释一下么」T9",
@@ -371,7 +371,7 @@ def demo_rules(state, now, scratch):
     """角色规则's demo (data contract v57): a home Covey made under ``scratch`` (the standard part and two lines of its own), a lead's
     addition of two lines with one kept copy before it. Returns (the 设置 item's ``home`` part, the ``home_files`` item) as
     app/web_settings.py builds them."""
-    from covey.app import rule_layers
+    from covey.app.memory import rule_layers
     from covey.core import home as homes, home_files, role_rules
     home = scratch / "home"
     home.mkdir(parents=True, exist_ok=True)
@@ -488,7 +488,7 @@ def demo_rail(state, now):
 
 
 def demo_drafts(state, now):
-    """Two 代发 drafts of T7 that wait for the owner (core/owner_send.py's records, as app/owner_send.py writes them): one to a
+    """Two 代发 drafts of T7 that wait for the owner (core/owner_send.py's records, as app/proxy/owner_send.py writes them): one to a
     person with a long text, one that did not go out, to a group with a long name and a text without a space (a link)."""
     from covey.core import owner_send
     t7 = "7" * 32
@@ -991,7 +991,7 @@ def main(argv=None):
                 extra = [*extra, web_sync.item("settings", web_sync.HOME_FILES_KEY, files)]
             from unittest import mock
 
-            from covey.app import owner_send
+            from covey.app.proxy import owner_send
             # 代发要一个代答发送器（公司扩展才有）：演示里假装有，草稿才推到页面上
             with mock.patch.object(owner_send, "available", return_value=True) if "drafts" in pages else contextlib.nullcontext():
                 print("pushed", push(state, base, key_file, now, extra), "items")

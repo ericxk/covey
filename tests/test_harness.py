@@ -29,8 +29,9 @@ from support.records import write_job, run_files, write_topic
 import covey.backends.claude.bridge as claude
 from covey.core import extensions, migrate
 from covey.app.group_menu import KIND as GROUP_MENU_KIND
-from covey.app.questions import recover_question_delivery
-from covey.app import outbox, rules_sent
+from covey.app.questions.questions import recover_question_delivery
+from covey.app import outbox
+from covey.app.memory import rules_sent
 from covey.app.app import BridgeApp
 from covey.app.availability import observe, snapshot
 from covey.app.card_actions import ACTIONS
@@ -432,7 +433,7 @@ class TwoStagePromptTest(unittest.TestCase):
 
     def test_a_resumed_turn_is_reminded_of_the_whole_contract_but_images_which_come_with_words_about_one(self) -> None:
         # 5.9 row 7 then WAVE12 C9: a new session's first message has the whole contract; a resumed turn, all of it but
-        # show_images, the same text whatever the topic's earlier turns did (its version holds, app/rules_sent.py), and
+        # show_images, the same text whatever the topic's earlier turns did (its version holds, app/memory/rules_sent.py), and
         # show_images in its message when the owner's words are about an image (it used to follow ``_used``).
         app = harness_app(CLAUDE_SPEC, FakeBackend(), ClaudeSessionStore())
         quiet(app)
@@ -483,7 +484,7 @@ class TwoStagePromptTest(unittest.TestCase):
         self.assertNotIn("常用路径：", resumed)
 
     def test_claude_and_codex_carry_the_rules_at_the_system_level(self) -> None:
-        # The owner's call of 11-28 (app/rules_sent.py): beside the model's own system prompt (Claude Code's
+        # The owner's call of 11-28 (app/memory/rules_sent.py): beside the model's own system prompt (Claude Code's
         # --append-system-prompt, Codex's developerInstructions), no longer in the message (11-02 to 11-28 they were).
         from covey.backends.codex.bridge import CodexBackend
         for real in (ClaudeBackend, CodexBackend):

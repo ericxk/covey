@@ -1,4 +1,4 @@
-"""记忆自己长's weekly look (T1039, app/memory_weekly.py): what the owner said with no word of "from now on" kept as 听到的, the
+"""记忆自己长's weekly look (T1039, app/memory/memory_weekly.py): what the owner said with no word of "from now on" kept as 听到的, the
 week's look that names what he said again and again (反复说的) and what of the memory can go (体检), and that the code alone
 decides what reaches 待审核: nothing is in force or put away before he says 采纳."""
 from __future__ import annotations
@@ -14,7 +14,7 @@ from support import UNSET_OFF
 from support import make_context
 from support.records import write_job, write_topic
 
-from covey.app import memory_learn, memory_tidy, memory_weekly
+from covey.app.memory import memory_learn, memory_tidy, memory_weekly
 from covey.core import memory, memory_review, memstore, projects
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.state import write_json

@@ -76,7 +76,7 @@ REVIEW_HELD = ("open", "accepted", "rejected")  # An item in these keeps the sam
 # proposals); and an AGENTS.md 建议 (env, A5: a line of 全局 that is this machine's environment, core/memory_gate.py env_row). A release
 # before a type reads an item of it as expired. An open item of a type older releases put there (a lead's rule, an evening
 # candidate, a Harness's import, a tidy proposal of memory, the third same-class question) reads as expired: kept, never written.
-REVIEW_TYPES = ("learn", "conflict", "migrate", "path", "env", "archive")  # archive: the weekly look's 收起建议 (app/memory_weekly.py check).
+REVIEW_TYPES = ("learn", "conflict", "migrate", "path", "env", "archive")  # archive: the weekly look's 收起建议 (app/memory/memory_weekly.py check).
 LOG_DAYS = 90  # Of memory/log.jsonl (core/maintenance_rules.py MemoryLog).
 VOID_DAYS = 30  # A void decision's events go from decisions.jsonl after this (core/maintenance_rules.py Decisions).
 _SNAP = ("title", "text", "why", "kind", "said", "status", "superseded_by", "repos")

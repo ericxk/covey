@@ -25,7 +25,7 @@ from covey.core.topics import remember_topic_message, retired_text, retired_topi
 from covey.core.turn_words import retry_hint
 from covey.app.answers import ASK_PREFIX
 
-ANSWER_PREFIX = "answer-"  # An answer's continuation (app/questions.py _queue_continuation).
+ANSWER_PREFIX = "answer-"  # An answer's continuation (app/questions/questions.py _queue_continuation).
 from covey.app.card_actions import RETIRED_TEXT, action_value
 from covey.app.card_lanes import after_ack
 from covey.cards.review import recent_user_questions
@@ -194,7 +194,7 @@ class TaskControls(Redelivery):
         (core/placement.py Row.quiet: 提问不开串) gets it at the top level, quoting nothing, with its
         你问 block (``TOP_CARD``), and the OnIt on the owner's message comes off (a resume puts it back,
         ``requeue``). None for a 协作 ask's turn (core/turn_source.py own_delivery): nothing of it is in the chat; its
-        collaboration record settles it (app/collab_flow.py)."""
+        collaboration record settles it (app/collab/collab_flow.py)."""
         if not turn_source.behavior(record).own_delivery:
             self.runtime.log(f"no recovery card for the 协作 ask job=#{record.get('job_id')}")
             return True
@@ -243,7 +243,7 @@ class TaskControls(Redelivery):
         native questions gets nothing at all, so its durable question form stays usable after reconnect. The
         Bridge's start asks that; a runner's end still shows the recovery card (both ways are kept)."""
         if not turn_source.behavior(record).own_delivery:
-            return  # A 协作 ask's turn: its collaboration record settles it (app/collab_flow.py), nothing is said here.
+            return  # A 协作 ask's turn: its collaboration record settles it (app/collab/collab_flow.py), nothing is said here.
         questions = (keep_question_forms or restart) and self.questions.has_native_questions(ctx, record["job_id"])
         if questions and keep_question_forms:
             self.top_stopped(ctx, record)  # No card, its question form waits: the message's OnIt comes off all the same.
@@ -361,7 +361,7 @@ class TaskControls(Redelivery):
         """``job`` continues the topic's task that waits for an answer: that task's record says so now,
         and ``job`` takes its checkpoint. Returns what repaints that task's card (None: nothing to
         paint), for the caller to run once ``job`` is queued: before it, its two writes held the
-        continuation 1.2 s (S37). Not a 先问一句's turn (ASK_PREFIX, app/questions.py queue_ask): the question it
+        continuation 1.2 s (S37). Not a 先问一句's turn (ASK_PREFIX, app/questions/questions.py queue_ask): the question it
         asks about still waits for its answer, so that task waits on, and the turn has the checkpoint it was given.
         Not a turn whose source may not answer a waiting question either (core/turn_source.py ``answers_questions``: the
         butler's or a lead's hand-on, a 协作 turn, WAVE12 C1), nor, in the butler's family, a message that is no answer
@@ -449,8 +449,8 @@ class TaskControls(Redelivery):
         return project_clicks.delete_library(self, ctx, event)
 
     def memory_wrong(self, ctx, event):
-        """不对 on a "记下了" line of an answer card (COVEY_MEMORY=1): the entry is taken back (app/memory_collect.py undo)."""
-        from covey.app import memory_collect
+        """不对 on a "记下了" line of an answer card (COVEY_MEMORY=1): the entry is taken back (app/memory/memory_collect.py undo)."""
+        from covey.app.memory import memory_collect
         return memory_collect.undo(self, ctx, event)
 
     def cancel_reply_job_from_card(
@@ -463,7 +463,7 @@ class TaskControls(Redelivery):
     ) -> bool:
         """The stop of a task by its card or a stop word. ``others``: how many other tracks of the butler are still
         going (多路并行, app/butler_tracks.py), said at the end of the text reply; 0 says nothing of it. An action ``by``
-        RECALLED is the owner's recall of the task's message (app/source_watch.py): the card says so, and no text reply
+        RECALLED is the owner's recall of the task's message (app/steer/source_watch.py): the card says so, and no text reply
         goes out (it would quote a message that is gone)."""
         also = f"还有 {others} 件事在做。" if others > 0 else ""
         recalled = action.get("by") == RECALLED

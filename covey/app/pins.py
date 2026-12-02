@@ -135,7 +135,7 @@ NOTICES_KEPT = 200  # The newest of them the record keeps.
 
 
 def remember_notice(state, chat, message) -> bool:
-    """``message``, an alert the Bridge sent at ``chat``'s top level (a node's, app/node_alerts.py; the memory
+    """``message``, an alert the Bridge sent at ``chat``'s top level (a node's, app/nodes/node_alerts.py; the memory
     watchdog's, app/memguard_alerts.py), kept as one of its own cards there (``panel_message``): a reply to it is the
     butler's, which starts on it as its settings say, not a topic opened on the alert to wait for 开始 on a launch card
     (2026-11-21 T622, a reply to a disk alert, waited so for 21 minutes). The newest NOTICES_KEPT are kept. The

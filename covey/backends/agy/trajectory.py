@@ -1,4 +1,4 @@
-"""What an Antigravity (agy) conversation did, read from its local database for a 协作 ask (app/collab_channel.py): agy has
+"""What an Antigravity (agy) conversation did, read from its local database for a 协作 ask (app/collab/collab_channel.py): agy has
 no fork of a conversation, so a consult of a topic on it starts a new one from the topic's record and this digest.
 
 agy keeps each conversation in one SQLite file (``conversations/<id>.db``, WAL mode), one row of table ``steps`` a step

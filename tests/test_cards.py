@@ -1224,7 +1224,7 @@ class CardActionTableTest(unittest.TestCase):
         # bridge_project_triage_wrong, _fix, bridge_revisit_hint, bridge_board_seen, _revisit_cancel, _project_go, _recover: retired
         # buttons (T898), answered here and never forwarded to a task runner, which an older release might still run them in.
         # bridge_job_look: 看看 looks at the task runner from outside (app/stuck_check.py), which may be the stuck one.
-        # bridge_question_ask: 先问一句 queues the topic's turn or a supplement of its running task (app/questions.py).
+        # bridge_question_ask: 先问一句 queues the topic's turn or a supplement of its running task (app/questions/questions.py).
         self.assertEqual(BOT_ONLY - set(extensions.card_kinds()), {"bridge_job_retry", "bridge_fork", "bridge_compact", "bridge_steer_requeue",
                                     "bridge_note", "bridge_job_retry_cancel", "bridge_question_skip", "bridge_question_ask",
                                     "bridge_turn_export",

@@ -81,7 +81,7 @@ class OneCountTest(unittest.TestCase):
         self.assertEqual(board_read.waits(self.state, CHAT, self.now, off={self.topics[2]: {}}).count(), 3)
 
     def test_a_question_with_a_copy_at_the_top_level_opens_the_copy(self):
-        """A project's question is in its topic's thread and copied to the private chat's top level (app/question_display.py
+        """A project's question is in its topic's thread and copied to the private chat's top level (app/questions/question_display.py
         mirror): 等我 opens the copy, where the owner looks (2026-11-19)."""
         self.question(1, "q1", self.now - 200, mirror_message_id="om_q1-top")
         found = board_read.waits(self.state, CHAT, self.now)

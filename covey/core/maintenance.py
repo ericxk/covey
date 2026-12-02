@@ -139,7 +139,7 @@ def maintenance_loop(runtime, ctx, close_stale=None, prune_web=None):
     again (T1138: waiting for no job, the cleanup went undone from 11-25 to 12-01). The steps under LOCK (history
     archives, checkpoint compressions) a busy day left are tried again at each hourly look with no job registered.
     ``close_stale(plan)`` closes the records that waited longer than STALE_DAYS; ``prune_web()``, each hour, bounds the
-    代答 web login's caches (app/proxy_send.py, WEB_CACHES)."""
+    代答 web login's caches (app/proxy/proxy_send.py, WEB_CACHES)."""
     def maintain_once():
         try:
             status = read_object(ctx.state_dir / "maintenance-status.json")

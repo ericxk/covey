@@ -105,7 +105,7 @@ class CodexBackend(BackendRuntime):
                                               fault_retry=True, ask_once=True,
                                               question_tool=QUESTION_TOOL,
                                               # The bridge rules in a new thread's developerInstructions, kept from its
-                                              # start through compactions (codex-cli 0.172.0, app/rules_sent.py).
+                                              # start through compactions (codex-cli 0.172.0, app/memory/rules_sent.py).
                                               system_instructions=True), ctx)
 
     def ask_once(self, ctx, system, data, *, limit, cwd=None, follow="", effort=""):

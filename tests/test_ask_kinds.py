@@ -1,5 +1,5 @@
 """照常要问主人的五类事 in one place (core/ask_kinds.py, WAVE12 C3): the names core/checkpoint.py gives every prompt are
-its own, character for character; ``classify`` says what app/question_dedup.py's five classes say; ``question_kind``
+its own, character for character; ``classify`` says what app/questions/question_dedup.py's five classes say; ``question_kind``
 lets a declared kind raise a question to the owner's and never lower one its words make his."""
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ class NamesTest(unittest.TestCase):
 
 class ClassifyTest(unittest.TestCase):
     def test_it_says_what_the_five_classes_of_question_dedup_say(self):
-        from covey.app import question_dedup
+        from covey.app.questions import question_dedup
         from covey.core import ask_kinds
 
         for text in TEXTS:
@@ -64,11 +64,11 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual([classify(t) for t in ("Redeployment", "a RELEASE", "rm -rf /x", "drop it", "forced push")],
                          ["deploy", "deploy", "delete", "delete", "delete"])
         self.assertEqual([classify(t) for t in ("perform", "dropdown", "", None, 3)], ["", "", "", "", ""])
-        self.assertEqual(classify("先删除旧分支再部署"), "delete")  # Deleting first, as app/question_dedup.py orders them.
+        self.assertEqual(classify("先删除旧分支再部署"), "delete")  # Deleting first, as app/questions/question_dedup.py orders them.
 
 
 class WordsTest(unittest.TestCase):
-    """P1-1 / F3 (Wave 0 review): the words of both lists before (app/question_dedup.py's classes, core/project_gates.py's
+    """P1-1 / F3 (Wave 0 review): the words of both lists before (app/questions/question_dedup.py's classes, core/project_gates.py's
     gate) in one, English verbs in their longer forms, and the plain words that are part of an ordinary one left out."""
 
     def test_english_verbs_in_their_longer_forms_and_beside_chinese(self):
@@ -102,7 +102,7 @@ class WordsTest(unittest.TestCase):
         self.assertEqual(words_in(None), [])
 
     def test_question_dedup_and_the_gate_read_these_words(self):
-        from covey.app import question_dedup
+        from covey.app.questions import question_dedup
         from covey.core import ask_kinds
 
         self.assertIs(question_dedup.HIGH_RISK, ask_kinds.HIGH_RISK)

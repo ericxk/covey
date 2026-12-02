@@ -435,7 +435,7 @@ def take_inbox(gateway, app, job, ctx, directory: Path) -> None:
                 except Exception as exc:  # noqa: BLE001 - the supplement is delivered; only the card note failed
                     gateway.runtime.log(f"latest supplement not shown: {type(exc).__name__}")
                 # Its record says "sent" once the Bridge reads this ack: the watch starts from the record it finds.
-                # It never raises (app/steer_interrupt.py): the acknowledgement above stands.
+                # It never raises (app/steer/steer_interrupt.py): the acknowledgement above stands.
                 watch = getattr(app.steering, "watch_unread_safely", None)
                 if callable(watch):
                     watch(job_ctx, job, payload["event_id"])

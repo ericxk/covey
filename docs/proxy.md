@@ -16,18 +16,18 @@
 
 ## 组成
 
-`app/proxy.py` 的 `Proxy`（`UnifiedBridgeApp.proxy`）是组合根，自己只留两把锁、唤醒和批次状态机，其余交给各部分：
+`app/proxy/proxy.py` 的 `Proxy`（`UnifiedBridgeApp.proxy`）是组合根，自己只留两把锁、唤醒和批次状态机，其余交给各部分：
 
 | 部分 | 属性 | 文件 | 做什么 |
 | --- | --- | --- | --- |
-| 批次推进 | `Proxy` 本身 | `app/proxy.py` | 后台线程 `proxy`（`run` → `tick` → `advance`）：并消息、提交、判断、发前闸门、发送收尾 |
-| 收消息 | `intake` | `app/proxy_intake.py` | 后台线程 `proxy-in`（`ProxyIntake.listen`）以主人身份读会话，新消息进 `inbox` |
-| 联系人话题 | `contact_topics` | `app/proxy_topics.py` | 开、重新找到、路由联系人的话题，跟着设置换模型（`sync_topics`） |
-| 设置与查找 | `commands` | `app/proxy_commands.py` | 开启、关闭、换模型、查找联系人、读群成员、加删白名单 |
-| 发送 | `web` | `app/proxy_send.py` | 经发送器以主人身份发送、读回、`owner_replied` |
+| 批次推进 | `Proxy` 本身 | `app/proxy/proxy.py` | 后台线程 `proxy`（`run` → `tick` → `advance`）：并消息、提交、判断、发前闸门、发送收尾 |
+| 收消息 | `intake` | `app/proxy/proxy_intake.py` | 后台线程 `proxy-in`（`ProxyIntake.listen`）以主人身份读会话，新消息进 `inbox` |
+| 联系人话题 | `contact_topics` | `app/proxy/proxy_topics.py` | 开、重新找到、路由联系人的话题，跟着设置换模型（`sync_topics`） |
+| 设置与查找 | `commands` | `app/proxy/proxy_commands.py` | 开启、关闭、换模型、查找联系人、读群成员、加删白名单 |
+| 发送 | `web` | `app/proxy/proxy_send.py` | 经发送器以主人身份发送、读回、`owner_replied` |
 | 登录 | `web_login` | 发送器所在扩展的登录模块 | 发送工具的扫码登录、定时查登录、失效提醒、恢复后重发 |
-| 设置卡 | `panel` | `app/proxy_panel.py`、`cards/proxy_panel.py` | 设置卡的「代答」页 |
-| 重新发送卡 | `resend` | `app/proxy_resend.py`、`cards/proxy_resend.py` | 没发出的回复，主人点了再发 |
+| 设置卡 | `panel` | `app/proxy/proxy_panel.py`、`cards/proxy_panel.py` | 设置卡的「代答」页 |
+| 重新发送卡 | `resend` | `app/proxy/proxy_resend.py`、`cards/proxy_resend.py` | 没发出的回复，主人点了再发 |
 | 记录 | | `core/proxy.py` | `<state>/proxy/` 的读写、状态表、提示词、标记；只用标准库，不调飞书 |
 
 只有 Bridge 写代答记录，任务进程不碰。各部分之间的导入方向由 `tests/test_structure.py` 检查：`proxy_intake`、`proxy_login` 只能导入 `proxy_send`，`proxy_topics` 不导入别的部分。
@@ -85,7 +85,7 @@ IM 事件只有机器人身份，看不到主人的会话，所以 `ProxyIntake.
 - **开和找**（`ensure_topic`）：移出又加回的联系人沿用原来的话题和会话（`earlier_root` 按 `topic.json` 找）；从没有话题的才发起始卡，幂等键带这次加入的 `added_at`（`feishu/transport.py` 永久记着用过的键）。
 - **路由**（`topic_context`）：批次的任务按话题自己绑定的 Harness 找 app，和话题里的普通消息一样。设置卡上换 Harness 只影响新话题。
 - **换模型**（`sync_topics`，每轮 `tick` 跑）：设置卡改了模型时记 `settings.model_changed_at`；联系人的 `model_synced_at` 早于它、话题没有 `submitted`/`sending` 批次时，用 `app/binding.py` 的 `switch_topic` 换绑定，话题里提示一句。主人在话题里单独换的不会被改回，直到卡上再改。
-- **不等主人**：`app/runs.py` 的 `_leave_checkpoint_question` 清掉代答话题检查点里的提问；Claude、Codex 的原生提问由 `app/native_questions.py` 的 `refused_in_proxy_topic` 以 `NO_QUESTION` 拒绝，模型接着写回复。`HarnessSpec.refuses_questions` 为 False 的 Harness（扩展的 Harness）的提问不拒（会取消整个运行）。
+- **不等主人**：`app/runs.py` 的 `_leave_checkpoint_question` 清掉代答话题检查点里的提问；Claude、Codex 的原生提问由 `app/questions/native_questions.py` 的 `refused_in_proxy_topic` 以 `NO_QUESTION` 拒绝，模型接着写回复。`HarnessSpec.refuses_questions` 为 False 的 Harness（扩展的 Harness）的提问不拒（会取消整个运行）。
 - **主人的一轮**：主人在代答话题里说话、而联系人有 `submitted` 或 `held` 批次时，`app/runs.py` 的 `_turn_message` 附上 `owner_turn_note`：这一轮的回复会发给对方，不要发就以 `SKIP_MARK` 开头。
 - **规则**：代答话题的轮次用 `app/prompts.py` 的 `proxy_constraints` 代替普通话题的规则（不用 Markdown 排版、不写检查点和话题要点，只读查询，不发飞书消息），不附检查点说明（`Runs._checkpoint_note`），续接的会话也不再追加普通话题的提醒；新会话的“最近的对话”里，之前每批的提示词只留消息（`core/proxy.py` 的 `brief_history`），规则只在这一批里出现一次。
 - **工具收窄**（`app/tool_limits.py` 的 `proxy`，主人在话题里的一轮也算）：Claude Code 只有 Read、Grep、Glob、Bash、Edit、Write，不挂主人的 MCP 服务；它的 PreToolUse 钩子（`bin/covey_tool_guard.py`，`backends/claude/tool_guard.py`，由那一轮的 `--settings` 带上）让命令行只跑一条只读的 lark-cli 命令（`+…-list`、`+…-search`、`+fetch`、`api GET` 这类，可以接 `head`、`jq`、`grep` 这些管道；发消息、下载、`--output` 一律不跑），编辑工具只写联系人的笔记目录（`session_dir`；联系人没有笔记目录时哪都不能写）。不放行的调用 Claude Code 不执行，把原因交给模型，`--dangerously-skip-permissions` 下也一样。Codex 和别的 Harness 照旧：Codex 的沙箱里 lark-cli 读不了聊天（没有网络，登录也续不上）。主人的 Claude Code 设置里关了全部钩子（`disableAllHooks`）时，钩子不生效。
@@ -131,7 +131,7 @@ IM 事件只有机器人身份，看不到主人的会话，所以 `ProxyIntake.
 
 ## 发送器
 
-代答以主人身份发消息要有一个发送器：扩展钩子 `proxy_sender`（`core/extensions.py`）提供的模块，有 `Sender`（`web_send`、`run_tool`、`problems`）、`ProxyLogin`（登录检查、失效提醒、恢复后重发、缓存清理）、`tool_dir()` 和 `send_problem(settings)`。核心的 `app/proxy_send.py` 只管读主人的聊天（读回、`owner_replied`）和把发送交给发送器；没有发送器（没有启用提供它的扩展）时不起代答的两个后台线程、机器人菜单没有「代答」、设置卡没有「代答」标签。
+代答以主人身份发消息要有一个发送器：扩展钩子 `proxy_sender`（`core/extensions.py`）提供的模块，有 `Sender`（`web_send`、`run_tool`、`problems`）、`ProxyLogin`（登录检查、失效提醒、恢复后重发、缓存清理）、`tool_dir()` 和 `send_problem(settings)`。核心的 `app/proxy/proxy_send.py` 只管读主人的聊天（读回、`owner_replied`）和把发送交给发送器；没有发送器（没有启用提供它的扩展）时不起代答的两个后台线程、机器人菜单没有「代答」、设置卡没有「代答」标签。
 
 公司部署的发送器，安装、运行、环境、幂等键和登录的说明在扩展自己的 README。
 
@@ -153,7 +153,7 @@ IM 事件只有机器人身份，看不到主人的会话，所以 `ProxyIntake.
 
 ## 重新发送卡
 
-`ProxyResend`（`app/proxy_resend.py`，卡 `cards/proxy_resend.py`，kind `bridge_proxy_resend`）。
+`ProxyResend`（`app/proxy/proxy_resend.py`，卡 `cards/proxy_resend.py`，kind `bridge_proxy_resend`）。
 
 - **什么时候发**：`finish_send` 在 `SEND_ATTEMPTS` 次都确定没发出后，在批次的镜像消息下发这张卡：原因（`core/proxy.py` 的 `unsent` 写成一句话）、要发的原文、“重新发送”。发不出卡时退回一行字。旧版本留下的、次数用完又没有 `resend_card` 的批次，`check_held` 补发一张。
 - **记录**：`<state>/proxy/resend/<批次 id>.json`（card_id、message_id、sequence、视图）；批次另存 `resend_card`。sequence 不放批次，免得后台线程整份写批次时写回旧值。每次写都是整卡（`replace_form_card`，卡锁内 `reserve`）。
@@ -163,7 +163,7 @@ IM 事件只有机器人身份，看不到主人的会话，所以 `ProxyIntake.
 
 ## 代发
 
-话题要以主人身份给别人发飞书消息时（通知同事、把结果交给某人），不经 lark-cli（主人的 `im:message.send_as_user` 可能被组织策略禁止，机器人也未必对对方可见），而是出一张代发草稿卡，主人确认后经同一个[发送器](#发送器)发出。`app/owner_send.py`（`Proxy.owner_send`），记录 `core/owner_send.py`，卡 `cards/owner_send.py`。
+话题要以主人身份给别人发飞书消息时（通知同事、把结果交给某人），不经 lark-cli（主人的 `im:message.send_as_user` 可能被组织策略禁止，机器人也未必对对方可见），而是出一张代发草稿卡，主人确认后经同一个[发送器](#发送器)发出。`app/proxy/owner_send.py`（`Proxy.owner_send`），记录 `core/owner_send.py`，卡 `cards/owner_send.py`。
 
 - **开关**：有发送器（`proxy_send.available()`）且 `COVEY_OWNER_SEND` 不是 `0` 时开（`enabled`）。关着时每轮不附规则；检查点里写了草稿也只在话题里回一行“这个部署不能以你的身份发”。和代答的开关无关：代答关着也能代发，不加白名单、不占代答的每小时限额。
 - **话题怎么发起**：开着时每一轮的消息后附 `core/owner_send.py` 的 `RULE`（`turn_note`，代答话题和管家的私聊不附）：检查点写 `send_as_owner`：`[{"id","to":{"email"|"name"|"open_id"|"chat_id"},"text" 或 "text_file","why"}]`，至多 `MOST`（3）条；正文有密钥时写 `text_file`（绝对路径，至多 64 KB），不进检查点。不再要发的草稿写 `{"id":"原来的 id","withdraw":true}` 撤回（`withdrawals`，至多 10 条，不占 `MOST`）。

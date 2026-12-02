@@ -716,7 +716,7 @@ SSH_UNSAFE = re.compile(r"(?i)(proxycommand|localcommand|knownhostscommand|^-[^-
 
 def ssh_words(text):
     """The ssh arguments of an address typed as a shell would split it (``user@host -p 22 -J jump``): ValueError when it
-    cannot be one, or when it has an option that runs something here (``SSH_UNSAFE``). app/node_panel.py's add uses it."""
+    cannot be one, or when it has an option that runs something here (``SSH_UNSAFE``). app/nodes/node_panel.py's add uses it."""
     try:
         args = shlex.split(text or "")
     except ValueError:

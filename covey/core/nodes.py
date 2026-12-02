@@ -13,7 +13,7 @@ Everything is under ``<state>/nodes/``:
 - ``<alias>/``: ``latest.json`` (the last sample with the hub's receipt time), ``link.json`` (connected or not, since,
   peer, version, host info, ``skew``: the hub's clock minus the node's at its hello, newer nodes), ``raw/<YYYYMMDD>.jsonl`` (every sample as it came, RAW_DAYS kept), ``minutes/<YYYYMMDD>.jsonl``
   (one row a minute: ``minute_row``), ``alerts.json`` (each rule's state, core/node_rules.py) and ``alerts.jsonl``.
-- ``events/``: alert events for the Bridge to send (app/node_alerts.py), one file each.
+- ``events/``: alert events for the Bridge to send (app/nodes/node_alerts.py), one file each.
 
 The 设备 page draws each node's state as charts (``gauges``: the newest sample's CPU, memory and fullest disk; ``trend``: the
 last hour a minute a point and the last day ten minutes a point, read from ``minutes/``, a file's new lines only, ``Trends``).

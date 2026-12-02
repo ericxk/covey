@@ -91,7 +91,7 @@ def _merge_child_parts(item: dict[str, Any]) -> tuple[str, list[tuple[str, str]]
 
 def message_text(item: dict[str, Any]) -> str:
     """The words of a message as Feishu returns it read back (its images and files only named by their keys' absence):
-    what app/source_watch.py gives a task once the owner edited the message."""
+    what app/steer/source_watch.py gives a task once the owner edited the message."""
     return _merge_child_parts(item)[0]
 
 

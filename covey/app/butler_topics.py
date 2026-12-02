@@ -8,7 +8,7 @@ topic_fork, handlers as app/butler_env.py describes them. Only in the owner's pr
   launch card, prefilled from ``origin.launch`` in its topic.json (app/launch.py build_launch_card), with the prompt as
   the waiting turn. An older call's workspace on a device opens nothing (主人 D2Y4T, ``device_refusal``): a topic uses a
   device from the home (``covey device``).
-- ``topic_send`` gives the owner's words to a topic: a supplement to its turn while one runs (app/steering.py
+- ``topic_send`` gives the owner's words to a topic: a supplement to its turn while one runs (app/steer/steering.py
   deliver_steer), else its next turn, headed by the topic's title. A line in the topic's thread says the butler
    passed the owner's words on. A topic waiting on its question takes them as a held note for the owner's answer, never
    as the answer (``note_only``: the butler's or a lead's words are not the owner's, W0-1); the answer is told how to
@@ -38,7 +38,8 @@ import re
 import time
 from pathlib import Path
 
-from covey.app import config_basis, dispatch_cards, butler_handoff, memory_picks, repo_peers
+from covey.app import config_basis, dispatch_cards, butler_handoff, repo_peers
+from covey.app.memory import memory_picks
 from covey.app.forks import FINISHED, fork_token
 from covey.app.harnesses import chat_records
 from covey.app.butler_env import arg_text, reply
@@ -97,7 +98,7 @@ def source_of(env, request, owner) -> dict | None:
 def link_back(env, request, ctx, topic_id, *, text, after=None) -> str:
     """交回 (T1142): the topic ``topic_id`` this call of the butler's opened or handed work to (``text``: what it was asked)
     answers the topic whose ask the butler's turn answers, when that ask said ``back`` and 协作 is on (app/butler_asks.py
-    back_of, app/collab_flow.py hand_back; ``env.collab`` is None with it off). What the call's answer says of it ('' when
+    back_of, app/collab/collab_flow.py hand_back; ``env.collab`` is None with it off). What the call's answer says of it ('' when
     nothing is linked: no such ask, a lead's call, the asking topic itself). ``after``: the topic's latest ended task, which
     does not answer it (the topic's ended tasks now when not given); 0 for a topic just opened."""
     feature = getattr(env, "collab", None)
@@ -566,12 +567,12 @@ def message_refusal(env, request) -> str:
 
 
 def picker(lead) -> str:
-    """Who picks what a call's ``memory`` names (app/memory_picks.py): a project's lead (``lead``, lead_of's) or the butler."""
+    """Who picks what a call's ``memory`` names (app/memory/memory_picks.py): a project's lead (``lead``, lead_of's) or the butler."""
     return "lead" if lead is not None else "butler"
 
 
 def carry(env, ctx, raw, lead, *, steered=False) -> str:
-    """The call's ``memory`` ``raw`` (app/memory_picks.py check) added to the topic ``ctx``'s ``memory_carried``, under LOCK
+    """The call's ``memory`` ``raw`` (app/memory/memory_picks.py check) added to the topic ``ctx``'s ``memory_carried``, under LOCK
     with no Feishu call; the words the answer adds ('' when it names none; ``steered``: the words go into a turn running
     now, which has its message already). Read with what it carries already; a project's
     lead may name its project's too."""
@@ -667,7 +668,7 @@ def bind_topic(env, app, request, path, record, args, event, config, kind="main"
               "title": title, "at": record["at"], **said_in(env, request)}
     lead = lead_of(env, request)
     if not record.get("topic_id"):
-        # 派活时挑带 (app/memory_picks.py): checked before the lock.
+        # 派活时挑带 (app/memory/memory_picks.py): checked before the lock.
         taken, refused = memory_picks.check(env.state_dir, args.get("memory"), project=lead[0] if lead is not None else "")
         record["memory_said"] = memory_picks.said(taken, refused)
         # Where it starts and with which outputs template, read before the lock (rule 2), recorded once with its workdir:
@@ -854,7 +855,7 @@ def topic_send(env, request):
         return done(path, record, reply(False, waiting_line(label, job, lead), **data, job_id=job.job_id, waiting=True))
     if job is None and not workspace_locked(ctx):
         return done(path, record, reply(False, f"{label} 还在等主人点启动卡上的开始，没有转；等它开工后再转。", **data))
-    # 派活时挑带 (app/memory_picks.py): what the call's ``memory`` names, carried from the turn it starts, or the next one.
+    # 派活时挑带 (app/memory/memory_picks.py): what the call's ``memory`` names, carried from the turn it starts, or the next one.
     picked = carry(env, ctx, request.args.get("memory"), lead, steered=job is not None)
 
     def end(answer):
@@ -866,7 +867,7 @@ def topic_send(env, request):
         steer = butler_handoff.handoff_prompt(butler_handoff.STEER, label=label, title=title, task=text, owner=owner,
                                             items=items, extra=note)
         # Should its turn never take them (it ends unread, or refuses them late): the topic's next turn, as the stopped
-        # topic gets below, with their 轮次来源 (app/steering.py end_unread_steers, the fourth way: W2-B).
+        # topic gets below, with their 轮次来源 (app/steer/steering.py end_unread_steers, the fourth way: W2-B).
         again = next_turn(text=butler_handoff.shown(owner, text, items), title=title, source=source,
                           prompt=butler_handoff.handoff_prompt(butler_handoff.NEXT, label=label, title=title, task=text,
                                                                owner=owner, items=items, extra=note))
@@ -1006,7 +1007,7 @@ def _fork(env, request, chat, app, ctx, label, path, token, record, title, promp
                                    "at": record["at"], "fork_of": ctx.topic_id, **said_in(env, request)}
             write_json(Path(env.state_dir) / "topics" / fork["topic_id"] / "topic.json", new_topic,
                        ensure_ascii=False, indent=2)
-    if "memory_said" not in record:  # 派活时挑带 (app/memory_picks.py), once: before the fork's first turn.
+    if "memory_said" not in record:  # 派活时挑带 (app/memory/memory_picks.py), once: before the fork's first turn.
         fork_ctx = env.topics.apps[new_topic["harness_id"]].submission.event_context(
             env.topics.apps[new_topic["harness_id"]].harness.context, {"chat_id": chat, "message_id": fork["root_id"]})
         record["memory_said"] = carry(env, fork_ctx, request.args.get("memory"), lead_of(env, request))

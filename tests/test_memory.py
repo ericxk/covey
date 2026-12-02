@@ -1,4 +1,4 @@
-"""记忆 (COVEY_MEMORY=1, core/memory.py, app/memory_turn.py, app/memory_collect.py, cards/answer_card.py memory_element): the one
+"""记忆 (COVEY_MEMORY=1, core/memory.py, app/memory/memory_turn.py, app/memory/memory_collect.py, cards/answer_card.py memory_element): the one
 block of a turn's rules, who said each line, the numbers a turn carried, the owner's words that become memory after the turn
 and a 不对 that takes one back; and that with the switch off the rules, the reminder and the cards are word for word as they were."""
 from __future__ import annotations
@@ -16,7 +16,8 @@ from support.fake_backends import FakeBackend
 from support.records import write_job, write_topic
 from support.world import harness_app
 
-from covey.app import answer_cards, memory_collect, memory_turn
+from covey.app import answer_cards
+from covey.app.memory import memory_collect, memory_turn
 from covey.app.card_actions import ACTIONS
 from covey.app.prompts import (MEMORY_FIX_RULE, MEMORY_HEAD, MEMORY_LAYER_RULES, MEMORY_RULES, RULES_HEAD, memory_block,
                                 resume_reminders)
@@ -266,8 +267,8 @@ class TurnTest(TurnCase):
 
     def test_the_one_rule_takes_note_words_too_and_the_knowledge_rule_is_not_told(self):
         # T908 M3a: one set of trigger words (core/memory.py CUES), one checkpoint rule; with the memory on the knowledge entries'
-        # remember rule is never told (app/knowledge_turn.py remembers), whatever COVEY_KNOWLEDGE says.
-        from covey.app import knowledge_turn
+        # remember rule is never told (app/memory/knowledge_turn.py remembers), whatever COVEY_KNOWLEDGE says.
+        from covey.app.memory import knowledge_turn
         for on in ("1", "0"):
             with self.subTest(knowledge=on):
                 self.env(**ON, **{knowledge.ENV: on})
@@ -411,7 +412,7 @@ class CollectTest(CollectCase):
         self.assertEqual(memory_review.items(self.state)[-1].suggest["grant"], "deploy")
 
     def test_a_line_whose_turn_is_not_proven_his_is_not_written(self):
-        # app/memory_proof.py: a turn whose message is not one the Bridge took in from him (a hand-on's made-up id) proves nothing.
+        # app/memory/memory_proof.py: a turn whose message is not one the Bridge took in from him (a hand-on's made-up id) proves nothing.
         record = self.collect(self.turn(memory_lines=[self.LINE], message_id="revisit-1"))
         self.assertNotIn("memory_notes", record)
         self.assertTrue(any("reason=unproven" in line for line in self.logs), self.logs)

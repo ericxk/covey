@@ -61,10 +61,10 @@ STATUS_MODULES = ("covey/cards/board.py", "covey/cards/overview.py", "covey/card
                   "covey/core/failure.py", "covey/app/job_dispatch.py", "covey/app/recovery_cards.py", "covey/cards/recovery.py",
                   "covey/app/diag_summary.py", "covey/app/subagent_recovery.py", "covey/app/butler_search.py",
                   "covey/core/butler_mcp.py", "covey/core/track_ledger.py", "covey/core/collab.py", "covey/backends/claude/handoff.py",
-                  "covey/cards/question_cards.py", "covey/app/question_display.py", "covey/cards/answer_card.py",
+                  "covey/cards/question_cards.py", "covey/app/questions/question_display.py", "covey/cards/answer_card.py",
                   "covey/cards/review.py", "covey/app/butler_reply.py", "covey/app/switch_handoff.py", "covey/app/harness_switch.py",
                   "covey/cards/switch_form.py", "covey/app/about_panel.py", "covey/cards/about_panel.py",
-                  "covey/app/memory_panel.py", "covey/cards/memory_panel.py", "covey/app/memory_collect.py")
+                  "covey/app/memory/memory_panel.py", "covey/cards/memory_panel.py", "covey/app/memory/memory_collect.py")
 STATUS_SAMPLES = ("digest.board", "overview.", "project.", "status_card.", "task.", "trace.", "main_task.", "question.",
                   "recovery.", "switch.", "settings.about", "settings.memory")
 

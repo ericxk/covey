@@ -1321,7 +1321,7 @@ class TopicStopTest(ButlerTopicsCase):
 
 
 class MemoryPickTest(ButlerTopicsCase):
-    """派活时挑带 (app/memory_picks.py, T923 DESIGN §3): topic_start and topic_send with ``memory`` keep the codes they may in
+    """派活时挑带 (app/memory/memory_picks.py, T923 DESIGN §3): topic_start and topic_send with ``memory`` keep the codes they may in
     the topic's ``memory_carried`` before its turn starts; the ones refused are said in the answer, each with why, and the
     topic opens or takes the words all the same."""
 

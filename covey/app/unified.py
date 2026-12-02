@@ -33,7 +33,7 @@ from covey.app.harnesses import Harness, components, enabled_names, models_first
 from covey.app.outbox import run as run_outbox
 from covey.app.pins import configure_boards
 from covey.app.policy_guard import run as run_policy_guard
-from covey.app.questions import fold_older_questions, recover_question_delivery
+from covey.app.questions.questions import fold_older_questions, recover_question_delivery
 from covey.app.runtime import Runtime
 from covey.app.topics import DEFAULT, Topics
 from covey.core import extensions
@@ -179,7 +179,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.app_setup import AppSetup
         from covey.app.bot_menu import BotMenu, Panels, known_chats
         from covey.app.digest import Digest
-        from covey.app.memory_tidy import MemoryTidy
+        from covey.app.memory.memory_tidy import MemoryTidy
         from covey.app.directory_picker import DirectoryPicker
         from covey.app.dispatch_cards import DispatchCards
         from covey.app.project_cards import ProjectCards
@@ -188,8 +188,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.projects import Projects
         from covey.app.project_loop import ProjectLoop
         from covey.app.project_tidy import ProjectTidy
-        from covey.app.devices import Devices
-        from covey.app.nodes import Nodes
+        from covey.app.nodes.devices import Devices
+        from covey.app.nodes.nodes import Nodes
         from covey.app.web_sync import WebSync
         from covey.app.web_login import WebLogin
         from covey.app.group_boards import GroupBoards
@@ -205,10 +205,10 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.home_switch import HomeSwitch
         from covey.app.model_picker import LaunchModelPicker
         from covey.app.overview import Overview
-        from covey.app.proxy import Proxy
+        from covey.app.proxy.proxy import Proxy
         from covey.app.rewind import RewindCards
         from covey.app.settings_hub import SettingsHub
-        from covey.app.source_watch import SourceWatch
+        from covey.app.steer.source_watch import SourceWatch
         from covey.app.topic_seen import TopicSeen
         from covey.app.weekly_usage import WeeklyUsage
         from covey.app.welcome import Welcome
@@ -216,7 +216,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.schedules import Schedules
         from covey.app.owner_ledger import Reconcile as OwnerLedger
         from covey.app.quota_watch import QuotaWatch
-        from covey.app.collab_flow import Collaboration
+        from covey.app.collab.collab_flow import Collaboration
         from covey.app.workspace_manager import WorkspaceManager
         with self.parts_lock:
             if 'features' in self.__dict__:
@@ -231,7 +231,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # The butler's settings card (docs/butler.md 设置卡): the 设置 card's 管家 tab.
             self.butler_panel = ButlerPanel(self.topics)
             # The bot menu's 设置 (app/settings_hub.py): 配置, 仓库, 记忆, 设备, 诊断 on one card, a tab row on top.
-            # 节点 (app/nodes.py): the gateway the nodes dial, the hub's own node, their alerts and the 设置 card's 设备
+            # 节点 (app/nodes/nodes.py): the gateway the nodes dial, the hub's own node, their alerts and the 设置 card's 设备
             # tab; no thread and no tab unless COVEY_NODE_LISTEN is set.
             self.nodes = Nodes(self.runtime, self.messenger, self.voice)
             self.settings_hub = SettingsHub(self.runtime, self.messenger, self.voice, self.butler_panel,
@@ -266,8 +266,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.home_switch = HomeSwitch(self.runtime, self.messenger, self.voice)
             # 早晚汇总 (app/digest.py), when COVEY_DIGEST_TIMES is set: a card in the owner's private chat.
             self.digest = Digest(self.runtime, self.messenger, self.voice)
-            # 整理记忆 (app/memory_tidy.py), COVEY_MEMORY on: once a day by rules alone, shown on the evening digest.
-            self.memory_tidy = MemoryTidy(self.runtime, self.topics)  # Its clock also runs 记忆自己长's weekly look (app/memory_weekly.py).
+            # 整理记忆 (app/memory/memory_tidy.py), COVEY_MEMORY on: once a day by rules alone, shown on the evening digest.
+            self.memory_tidy = MemoryTidy(self.runtime, self.topics)  # Its clock also runs 记忆自己长's weekly look (app/memory/memory_weekly.py).
             self.digest.memory_tidy = self.memory_tidy
             # Its line of old questions has 手上的事's 这些都不用回答了: the click is 手上的事's, then the digest card's.
             self.overview.handed[self.digest.origin] = self.digest.dismissed
@@ -305,21 +305,21 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # (card_routing.py: handle_event, claim) and are closed when the Bridge stops (close).
             if 'extension_features' not in self.__dict__:
                 self.extension_features = extensions.features(self)
-            # The devices thread (app/devices.py): probes, replays the pending reaps, gc; none while COVEY_DEVICES is off.
+            # The devices thread (app/nodes/devices.py): probes, replays the pending reaps, gc; none while COVEY_DEVICES is off.
             self.devices = Devices(self.runtime)
             # The web workbench's sync (app/web_sync.py): two threads with COVEY_WEB=1, none without.
             # The 网页登录确认 card (app/web_login.py): the page's ``login`` operation, and the owner's 允许 / 不是我 told back to it.
             self.web_login = WebLogin(self.runtime, self.messenger, self.voice,
                                       lambda *args, **kwargs: self.web_sync.client.request(*args, **kwargs))
             self.web_sync = WebSync(self.runtime, self.butler_env, self.web_message, login=self.web_login)
-            # The owner's recalled or edited messages (app/source_watch.py): one thread unless COVEY_SOURCE_WATCH=0.
+            # The owner's recalled or edited messages (app/steer/source_watch.py): one thread unless COVEY_SOURCE_WATCH=0.
             self.source_watch = SourceWatch(self.runtime, self.topics, self.messenger, self.voice)
             # 到点回来看 (app/revisits.py): the thread that queues a topic's turn at the time it asked, COVEY_REVISIT=1.
             self.revisits = Revisits(self.runtime, self.topics)
             # 周期任务 (app/schedules.py): the thread that starts a turn of the butler or a topic at each time a schedule's rule
             # names, unless COVEY_SCHEDULES=0.
             self.schedules = Schedules(self.runtime, self.topics, self.messenger, self.voice, self.butler)
-            # 协作 (app/collab_flow.py), COVEY_COLLAB=1: the thread that dispatches, expires and reconciles its asks, and the
+            # 协作 (app/collab/collab_flow.py), COVEY_COLLAB=1: the thread that dispatches, expires and reconciles its asks, and the
             # API the web page and cards call; without the switch it has no thread.
             self.collab = Collaboration(self.runtime, self.topics, self.messenger, self.voice)
             # The web page's say/stop with a collaboration (app/web_ops.py) reach it through the butler's env, as WebSync's Ops does.

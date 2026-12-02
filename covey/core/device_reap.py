@@ -11,7 +11,7 @@ in one place (A-SPEC 5.5):
   registering is idempotent and never talks to the device;
 - **reap**: ``replay`` asks the device (``reap``, idempotent, only a group provably the task's is killed) for each
   entry and forgets the confirmed ones; an entry the device cannot be reached for stays and is tried again by the
-  ``devices`` thread (app/devices.py) every minute;
+  ``devices`` thread (app/nodes/devices.py) every minute;
 - **before a new turn**: a topic's next turn starts by reaping the topic's last task (``<alias>/tasks/<topic>.json``,
   written when a task is spawned) so the Agent that may still be running is gone before ``--resume`` opens its
   session again (``reap_before_spawn``).

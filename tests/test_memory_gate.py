@@ -2,7 +2,7 @@
 only flagged, a decision never refused. Its write and revise (WAVE12 C8) write what the same core/memstore.py call writes,
 byte for byte; the one way the owner's words go in (T908 M3a): a learned rule that grants waits in 待审核, a rule for every
 topic holds where it was said while 待审核 asks (an accept moves it, never a second one), the same words as a lead's line
-confirm that line; and app/memory_proof.py, the only maker of a Proven, proves a quote in a turn of the owner's."""
+confirm that line; and app/memory/memory_proof.py, the only maker of a Proven, proves a quote in a turn of the owner's."""
 from __future__ import annotations
 
 import itertools
@@ -242,7 +242,7 @@ class MemoryProofTest(unittest.TestCase):
             return open_id == self.owner
 
     def test_the_owners_click_proves_itself_and_nobody_elses_does(self):
-        from covey.app import memory_proof
+        from covey.app.memory import memory_proof
         from covey.core import turn_source
         from covey.core.memory_gate import Proof, Proven
 
@@ -255,7 +255,7 @@ class MemoryProofTest(unittest.TestCase):
     def test_a_quote_is_proven_only_in_a_turn_of_the_owners_own_words(self):
         from support.records import write_job
 
-        from covey.app import memory_proof
+        from covey.app.memory import memory_proof
         from covey.core import turn_source
         from covey.core.memory_gate import Proof, Proven
 
@@ -310,7 +310,7 @@ class OneWayInTest(unittest.TestCase):
 
     def test_a_learned_note_of_global_or_a_project_that_grants_waits_in_review_too(self):
         """P2: the butler or a lead may pick a 资料 of 全局 or of its project for a topic, whose turns read it as the owner's
-        (app/memory_picks.py): a learned one whose words name a deploy waits for him, as a learned rule does."""
+        (app/memory/memory_picks.py): a learned one whose words name a deploy waits for him, as a learned rule does."""
         from covey.core import memory_gate, memory_review, memstore
 
         for scope, owner in (("global", ""), ("project", PID)):

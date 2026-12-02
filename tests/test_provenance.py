@@ -1,5 +1,5 @@
-"""Whether a turn's words are the owner's own (app/provenance.py, WAVE12 C1), and who answered a question (app/answers.py
-AnswerBy, WAVE12 C2): read the same way as the places that ask it today, and taken by app/questions.py submit_answer
+"""Whether a turn's words are the owner's own (app/questions/provenance.py, WAVE12 C1), and who answered a question (app/answers.py
+AnswerBy, WAVE12 C2): read the same way as the places that ask it today, and taken by app/questions/questions.py submit_answer
 beside an open_id, as before."""
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ def source(kind_, asserted_by, origin=None):
 
 class OwnerSaidTest(unittest.TestCase):
     def test_the_owners_own_message_from_feishu_or_the_page_is_his(self):
-        from covey.app.provenance import owner_said
+        from covey.app.questions.provenance import owner_said
 
         for item in (job("om_1"), job("web-17-ab"), job("om_1", chat=OWNER_CHAT, sender=""),
                      job("om_2", source=source("owner", "owner", {"message_id": "om_2"})),
@@ -43,7 +43,7 @@ class OwnerSaidTest(unittest.TestCase):
                 self.assertTrue(owner_said(item, Access()))
 
     def test_anybody_elses_words_a_hand_on_without_his_message_and_a_retry_are_not(self):
-        from covey.app.provenance import owner_said
+        from covey.app.questions.provenance import owner_said
 
         cases = {
             "a member's message": job("om_1", sender=MEMBER),
@@ -65,8 +65,9 @@ class OwnerSaidTest(unittest.TestCase):
                 self.assertFalse(owner_said(item, Access()))
 
     def test_it_says_what_the_two_direct_checks_of_today_say_of_a_legacy_job(self):
-        from covey.app import butler_asks, collab_flow
-        from covey.app.provenance import owner_said
+        from covey.app import butler_asks
+        from covey.app.collab import collab_flow
+        from covey.app.questions.provenance import owner_said
 
         for item in (job("om_1"), job("web-1"), job("om_1", sender=MEMBER), job("om_1", auto_retry=2), job("main-3"),
                      job("om_1", chat=OWNER_CHAT, sender=""), job("collab-c1-1", source=source("collab_ask", "topic"))):
@@ -87,7 +88,7 @@ class ReadersTest(unittest.TestCase):
     without (W1-B): a hand-on carrying his message id is not his words, his own answer is."""
 
     def test_collab_flow_direct_and_owner_rows_follow_the_source(self):
-        from covey.app import collab_flow
+        from covey.app.collab import collab_flow
 
         for name, item, expected in (("relay with his message", job("main-1", source=RELAY_OF), False),
                                      ("relay carrying om_ as its id", job("om_9", source=RELAY_OF), False),
@@ -117,10 +118,10 @@ class ReadersTest(unittest.TestCase):
                                      ("a retried answer", job("answer-" + TOKEN, source=ANSWER_OF, auto_retry=1), False)):
             with self.subTest(name):
                 self.assertEqual(butler_asks.direct(item, Access()), expected)
-        self.assertIs(butler_asks.retried, __import__("covey.app.provenance", fromlist=["x"]).retried)
+        self.assertIs(butler_asks.retried, __import__("covey.app.questions.provenance", fromlist=["x"]).retried)
 
     def test_memory_takes_no_candidate_from_a_hand_on_and_one_from_his_answer(self):
-        from covey.app.memory_learn import not_owner_reason
+        from covey.app.memory.memory_learn import not_owner_reason
 
         self.assertEqual(not_owner_reason({"message_id": "om_9", "turn_source": RELAY_OF}, text="以后都这样"), "source")
         self.assertEqual(not_owner_reason({"message_id": "om_9", "turn_source": LEAD_OF}, text="以后都这样"), "source")
@@ -130,7 +131,7 @@ class ReadersTest(unittest.TestCase):
         self.assertEqual(not_owner_reason({"message_id": "main-x"}, text="以后都这样"), "bridge-id")  # Unstamped: as before.
 
     def test_memory_collect_and_the_fix_rule_skip_a_hand_on_carrying_his_message(self):
-        from covey.app import memory_collect
+        from covey.app.memory import memory_collect
 
         runtime = SimpleNamespace(access=Access(), log=lambda *_: None)
         ctx = SimpleNamespace(state_dir=Path("/absolute/state"), topic_id="t5")
@@ -143,7 +144,7 @@ class ReadersTest(unittest.TestCase):
         self.assertNotIn(reason, ("not-owner-words", "not-owner", "handed-on"))
 
     def test_memory_learn_finds_the_question_of_his_stamped_answer_only(self):
-        from covey.app import memory_learn
+        from covey.app.memory import memory_learn
         from covey.core.state import write_json
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -176,7 +177,7 @@ class ReadersTest(unittest.TestCase):
 
 class SyntheticTest(unittest.TestCase):
     def test_the_bridges_and_the_agents_turns_are_synthetic_and_the_owners_are_not(self):
-        from covey.app.provenance import SYNTHETIC, synthetic
+        from covey.app.questions.provenance import SYNTHETIC, synthetic
 
         self.assertEqual(SYNTHETIC, {"relay", "lead", "wake", "answer_for", "collab_ask", "collab_reply", "schedule"})
         for kind_ in sorted(SYNTHETIC):
@@ -204,7 +205,7 @@ class AnswerByTest(unittest.TestCase):
                          [OWNER, None, OWNER, "", None])
 
     def test_submit_answer_hands_the_runner_the_open_id_and_who_and_keeps_an_answer_by(self):
-        from covey.app import questions
+        from covey.app.questions import questions
         from covey.app.answers import AnswerBy
 
         seen = []

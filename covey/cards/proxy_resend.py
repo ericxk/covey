@@ -1,4 +1,4 @@
-"""The 重新发送 card (app/proxy_resend.py): in a contact's 代答 topic, a reply that never went out
+"""The 重新发送 card (app/proxy/proxy_resend.py): in a contact's 代答 topic, a reply that never went out
 (Enter never pressed, every try), with one button that sends the saved reply again, and then what
 came of it. The button's value carries its kind, the batch and a digest of the reply it shows.
 

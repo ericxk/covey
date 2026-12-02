@@ -92,7 +92,7 @@ def _revisit(probe):
 
 
 def _proxy(probe):
-    from covey.app import proxy_send
+    from covey.app.proxy import proxy_send
     from covey.core import proxy as records
     if not proxy_send.available():
         return False, "要一个带代答发送器的扩展（核心没有），再设 COVEY_PROXY_PROFILE", "COVEY_PROXY_PROFILE"
@@ -124,7 +124,7 @@ def _retry(probe):
 
 
 def _source_watch(probe):
-    from covey.app import source_watch
+    from covey.app.steer import source_watch
     if source_watch.enabled():
         return True, "", source_watch.SWITCH
     return False, "设回 COVEY_SOURCE_WATCH=1", source_watch.SWITCH

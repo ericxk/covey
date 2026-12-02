@@ -253,7 +253,7 @@ class CardBudgetTest(unittest.TestCase):
         self.assertNotIn(SAMPLE_LEFT_OUT, json.dumps(alone.card, ensure_ascii=False))
         output = "输出\n\n---\n\n" + STAGE_HEADING + "\n\n第一段汇报。\n\n第二段汇报。"
         crowded = mirror_fit(asked, "T884", output, files=uploading_files())
-        self.assertFalse(crowded.whole)  # app/question_display.py mirror then sends the output on its own first.
+        self.assertFalse(crowded.whole)  # app/questions/question_display.py mirror then sends the output on its own first.
         self.assert_within(crowded.card)
 
     def test_every_sample_left_out_goes_on_one_line(self):

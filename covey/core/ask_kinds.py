@@ -3,20 +3,20 @@ is of one of them, and the kind of a checkpoint question with the rule that a de
 
 - ``KINDS``: one ``AskKind`` each, in the order the prompts name them. ``SHORT`` and ``LONG`` are core/checkpoint.py's
   ``ASK_SHORT`` and ``ASK_KINDS`` (they are these, character for character).
-- The words (WAVE12 W1-A, P1-1): what app/question_dedup.py's five classes and core/project_gates.py's hard gate each listed,
+- The words (WAVE12 W1-A, P1-1): what app/questions/question_dedup.py's five classes and core/project_gates.py's hard gate each listed,
   put together, plus the wordings the Wave 0 review found both missed (restarting the Bridge or a service, a person told by
   name, English verbs in their longer forms: deployment, deleting, released). ``zh`` are matched anywhere; ``en`` are
   patterns (English stems that match longer words, whole short words, and the Chinese wordings with a gap or a word they
   must not be part of: 通知 but not 通知卡片, 买 but not 买家, 覆盖 of others' work but not 覆盖检查, stable the channel but
   not stable sort). A hit costs the owner one question he would have had anyway, a miss lets a turn or the lead decide what
   was his, so the lists lean to hits; a negation (不部署) still hits.
-- ``classify``: the first of the five a text's words say, '' for none, checked in app/question_dedup.py's order (``ORDER``:
+- ``classify``: the first of the five a text's words say, '' for none, checked in app/questions/question_dedup.py's order (``ORDER``:
   deleting first). ``words_in``: each word or pattern of the five a text holds, as it is written there, with its kind.
 - ``question_kind``: a question's kind (``QUESTION_KINDS``). Its words go first: when they say one of the five, that is
   the kind whatever the question declares (``blocked``, ``other``, ``owner_asked``); only otherwise does a declared kind
   count. A declared kind may raise a question to the owner's, never lower it.
 
-Read by core/checkpoint.py (the names), core/project_gates.py (the gate's words), app/question_dedup.py (its five classes).
+Read by core/checkpoint.py (the names), core/project_gates.py (the gate's words), app/questions/question_dedup.py (its five classes).
 Standard library only: a core module the project's records and an extension's isolated interpreter may import.
 """
 from __future__ import annotations
@@ -88,13 +88,13 @@ KINDS = (
 SHORT = "、".join(kind.short for kind in KINDS)
 LONG = "、".join(kind.long for kind in KINDS)
 BY_KEY = {kind.key: kind for kind in KINDS}
-ORDER = ("delete", "deploy", "spend", "send", "occupy")  # Which one a text saying several is of: app/question_dedup.py's order.
+ORDER = ("delete", "deploy", "spend", "send", "occupy")  # Which one a text saying several is of: app/questions/question_dedup.py's order.
 QUESTION_KINDS = ("deploy", "delete", "spend", "send", "occupy", "owner_asked", "blocked", "other")
 HIGH_RISK = frozenset({"deploy", "delete", "spend", "send", "occupy"})
 MUST_OWNER = HIGH_RISK | frozenset({"owner_asked"})
 OTHER = "other"
 
-# One pattern each (what app/question_dedup.py's CATEGORIES take), and each word on its own (what ``words_in`` reports).
+# One pattern each (what app/questions/question_dedup.py's CATEGORIES take), and each word on its own (what ``words_in`` reports).
 PATTERNS = {kind.key: re.compile("|".join([*map(re.escape, kind.zh), *kind.en]), re.IGNORECASE) for kind in KINDS}
 _EACH = {kind.key: tuple(re.compile(pattern, re.IGNORECASE) for pattern in kind.en) for kind in KINDS}
 

@@ -15,7 +15,7 @@ from unittest import mock
 from support.processes import leftover_check
 from support.world import TopicFixture, wait_for
 
-from covey.app import steer_interrupt
+from covey.app.steer import steer_interrupt
 from covey.backends.claude import command_stop
 from covey.backends.claude.control import ClaudeControl
 from covey.backends.claude.events import ClaudeEventAdapter

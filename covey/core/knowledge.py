@@ -18,7 +18,7 @@ An event is one JSON line, never rewritten::
 
 ``op`` is ``add``; ``update`` (a new ``id`` with ``replaces``: the old one turns superseded); ``drop`` (``id`` is the
 entry dropped, ``reason`` is required). ``by`` is main (the butler's tool), topic (a topic's turn, collected by
-the Bridge from its checkpoint's ``remember``: app/knowledge_collect.py) or import. A group is read by replaying its
+the Bridge from its checkpoint's ``remember``: app/memory/knowledge_collect.py) or import. A group is read by replaying its
 file from the top: every entry ends current, superseded or dropped. A line that is not an event is skipped; a file
 that cannot be read at all reads as empty and the first write after it keeps it as <file>.bad-<epoch>.
 
@@ -396,7 +396,7 @@ def drop(state_dir, kid, reason, *, source=None, by="main", now=None) -> dict:
 
 
 def remember(state_dir, items, *, job_key, source, workspace) -> list[dict]:
-    """A topic's turn's ``remember`` list (app/knowledge_collect.py) written as ``by=topic`` entries: at most five,
+    """A topic's turn's ``remember`` list (app/memory/knowledge_collect.py) written as ``by=topic`` entries: at most five,
     each {kind, text, why, scope}; a slip (a kind not known, a text too long) is cut to what fits, an item that is
     nothing is left out. Nothing when ``job_key`` wrote entries before. The entries written (the new ones)."""
     if collected(state_dir, job_key):

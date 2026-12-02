@@ -13,11 +13,11 @@
       "states": ["sending", "uncertain"],
       "restart": "合并提示先记 sending（连同正文）再发；没发出记 failed，120 秒后同键同文再发，最多再 3 次；Bridge 中途停下留下的 sending 过 120 秒同键再发（飞书同键只收一次）；可能已发出记 uncertain，不再发；旧版记录没存正文，不重发。"
     },
-    "covey/app/owner_send.py": {
+    "covey/app/proxy/owner_send.py": {
       "states": ["sending"],
       "restart": "代发草稿点发送时先转 sending 再发；没发出可再点，可能已发出记 uncertain，不会自动重发。"
     },
-    "covey/app/questions.py": {
+    "covey/app/questions/questions.py": {
       "states": ["submitting", "uncertain"],
       "restart": "答题先转 submitting 再续接；重启时启动恢复（recover_question_delivery）按已存的答案对账，不重放答案；投递不确定的记 uncertain，不再自动发。"
     },
@@ -29,11 +29,11 @@
       "states": ["creating", "uncertain"],
       "restart": "状态卡先记 creating（建好卡后带上 card_id）再发；Bridge 中途停下留下的 creating 在下一轮看板循环同键同卡再发；没发出记 failed，每 600 秒同键再发，最多再 3 次；可能已发出记 uncertain，不再发，话题保留旧 Pin。"
     },
-    "covey/app/steer_receipts_flow.py": {
+    "covey/app/steer/steer_receipts_flow.py": {
       "states": ["uncertain"],
       "restart": "补充回执的重新排队先记 submitting（requeue_state）再排；出错或任务已结束而不确定的记 uncertain，不再自动排队。"
     },
-    "covey/app/steering.py": {
+    "covey/app/steer/steering.py": {
       "states": ["submitting", "uncertain"],
       "restart": "补充说明先记 submitting 再递给在跑的任务；没确认送达的记 uncertain，从不重放；卡片目标落盘，重启后点击仍认得。"
     },

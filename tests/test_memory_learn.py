@@ -1,4 +1,4 @@
-"""记忆自己长, a turn at a time (COVEY_MEMORY_LEARN, on unset; app/memory_learn.py, app/memory_turn.py, core/memory.py drafts and
+"""记忆自己长, a turn at a time (COVEY_MEMORY_LEARN, on unset; app/memory/memory_learn.py, app/memory/memory_turn.py, core/memory.py drafts and
 ``seen``, core/memory_usage.py): the owner's own words of an ended turn read by the Bridge and written as 你说的 where they
 belong, the lines a turn used noted, the candidates carried as 它总结的, the block's lookup line, and that with the switch off
 everything is as it was."""
@@ -15,7 +15,7 @@ from support import UNSET_OFF
 from support import make_context
 from support.records import write_job, write_topic
 
-from covey.app import memory_collect, memory_learn, memory_turn
+from covey.app.memory import memory_collect, memory_learn, memory_turn
 from covey.app.answers import FEEDBACK_START
 from covey.cards.answer_card import memory_element
 from covey.core import memory, memory_review, memory_usage, memstore, principles, project_memory, projects, switches
@@ -601,7 +601,7 @@ class TurnBlockTest(Case):
                 self.assertIs(memory_turn.fix_rule(self.ctx, job, lambda: True), expected)  # 不用模型: no learner reads it.
 
     def test_a_device_turn_has_no_lookup_line(self):
-        with mock.patch("covey.app.memory_turn.device_of", return_value={"alias": "gpu1"}):
+        with mock.patch("covey.app.memory.memory_turn.device_of", return_value={"alias": "gpu1"}):
             self.assertEqual(memory_turn.search_command(self.ctx, self.job(), True), "")
 
     def test_the_line_used_last_comes_first_when_a_scope_is_full(self):

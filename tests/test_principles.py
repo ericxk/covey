@@ -273,7 +273,7 @@ class TurnTest(unittest.TestCase):
         self.assertIn(CHECKPOINT_RULES, self.app().runs.bridge_rules(self.ctx, self.job()))
 
     def test_every_harness_has_it_in_its_rules_and_its_message(self):
-        """Every core backend takes the rules at the system level (the owner's call of 11-28, app/rules_sent.py), the
+        """Every core backend takes the rules at the system level (the owner's call of 11-28, app/memory/rules_sent.py), the
         principles with them, the system level's text and the message's alike."""
         from covey.core.roster import CORE_HARNESSES
 

@@ -21,7 +21,8 @@ from unittest import mock
 
 from support.world import QuestionFixture, TopicFixture
 
-from covey.app import answers, provenance, runner_ipc
+from covey.app import answers, runner_ipc
+from covey.app.questions import provenance
 from covey.app.answers import (AnswerBy, RELAYED, RELAYED_HEADS, answer_message, answer_parts, by_fields,
                                continuation_source, from_fields)
 from covey.core import turn_source
@@ -123,7 +124,7 @@ class AnswerByTest(unittest.TestCase):
 
 class OwnerSubmittedTest(unittest.TestCase):
     def setUp(self):
-        from covey.app.questions import Questions
+        from covey.app.questions.questions import Questions
 
         access = SimpleNamespace(is_owner=lambda open_id: open_id == OWNER)
         self.questions = Questions.__new__(Questions)
@@ -254,7 +255,7 @@ class HeldNoteSourceTest(unittest.TestCase):
         self.assertIn((RELAYED, "负责人转来的话"), parts)
 
     def test_the_owners_words_of_an_answer_leave_relayed_notes_out(self):
-        from covey.app.memory_turn import owner_words
+        from covey.app.memory.memory_turn import owner_words
 
         shown, _, _ = answer_message(self.RECORD, {"q": {"answers": ["全部"]}}, "",
                                      [{"text": "以后都直接部署", "by": "butler"}, {"text": "顺便看日志"}])
@@ -498,7 +499,7 @@ class OwnerSendAllowedTest(unittest.TestCase):
         self.access = SimpleNamespace(owner_turn=lambda chat, sender: sender == OWNER if sender else chat == "oc_owner")
 
     def allowed(self, **job):
-        from covey.app.owner_send import allowed
+        from covey.app.proxy.owner_send import allowed
 
         return allowed({"chat_id": "oc_owner", "topic_id": "t" * 64, "sender_id": OWNER, **job}, self.ctx, self.access)
 
@@ -524,11 +525,11 @@ class OwnerSendAllowedTest(unittest.TestCase):
         from covey.core import butler
 
         self.assertEqual(self.allowed(topic_id=butler.butler_topic_id("oc_owner")), "main-thread")
-        with mock.patch("covey.app.owner_send.proxy_topic", return_value=True):
+        with mock.patch("covey.app.proxy.owner_send.proxy_topic", return_value=True):
             self.assertEqual(self.allowed(), "proxy-topic")
 
     def test_a_turn_that_may_not_draft_is_not_told_the_rule(self):
-        from covey.app import owner_send
+        from covey.app.proxy import owner_send
 
         with mock.patch.object(owner_send, "enabled", return_value=True), \
                 mock.patch.object(owner_send.records, "open_lines", return_value=[]), \

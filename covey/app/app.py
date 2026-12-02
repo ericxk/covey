@@ -15,8 +15,8 @@ its own module that receives its collaborators here:
 - ``rewinds`` (app/rewind.py): a ↩️ 回退 the topic's next turn resumes for, and each turn's prompt.
 - ``stuck_check`` (app/stuck_check.py): 看看 on the task card of a turn that may be stuck.
 - ``diag_summary`` (app/diag_summary.py): 复制诊断 beside 看原因 on a turn that did not succeed.
-- ``questions`` (app/questions.py): native and checkpoint questions, answers, held notes.
-- ``steering`` (app/steering.py): supplements (补充) and the end of a task's controls.
+- ``questions`` (app/questions/questions.py): native and checkpoint questions, answers, held notes.
+- ``steering`` (app/steer/steering.py): supplements (补充) and the end of a task's controls.
 - ``controls`` (app/task_controls.py): stop, retry, redelivery and recovery cards.
 - ``submission`` (app/submission.py): a topic message as a job, and its launch card.
 - ``interaction`` (app/interaction.py): backend events and the clicks on live controls.
@@ -46,12 +46,12 @@ from covey.app.switch_handoff import SwitchHandoff
 from covey.app.harnesses import Harness
 from covey.app.interaction import Interaction
 from covey.app.butler import compact_butler
-from covey.app.questions import Questions
+from covey.app.questions.questions import Questions
 from covey.app.rewind import Rewinds
 from covey.app.runs import Runs
 from covey.app.runtime import Runtime
 from covey.app.sessions import Sessions
-from covey.app.steering import Steering
+from covey.app.steer.steering import Steering
 from covey.app.submission import HarnessChanged, Submission
 from covey.app.topics import RetiredHarness
 from covey.app.task_controls import TaskControls
@@ -59,7 +59,9 @@ from covey.app.stuck_check import StuckCheck
 from covey.app.diag_summary import DiagSummary
 from covey.app.worker import process_bridge_reply_job
 from covey.core.harness import BridgeContext, HarnessBackend, HarnessSpec, SessionStore
-from covey.app import butler_reactions, devices as device_turns, group_context, project_context, project_loop, source_watch
+from covey.app import butler_reactions, group_context, project_context, project_loop
+from covey.app.nodes import devices as device_turns
+from covey.app.steer import source_watch
 from covey.core import device_reap, inbound_ledger, storage_watch, turn_words
 from covey.core.run_dir import run_dir
 from covey.core.jobs import BridgeReplyJob as ReplyJob
@@ -228,7 +230,7 @@ class BridgeApp:
         False skips looking up quoted messages (tests). ``supplement(ctx, prompt, message_id, content=, sender=)``:
         True when it took the message into a running task instead (the butler's, app/butler.py); it
         writes the history line then. ``content`` and ``sender`` are what a new task of the message would be queued
-        with, should the turn never take it (app/steering.py requeue_lost). ``supplement`` may instead answer the context of another topic: the message is queued there (多路并行). ``hold``: seconds the new task waits before it starts (the butler's, for the
+        with, should the turn never take it (app/steer/steering.py requeue_lost). ``supplement`` may instead answer the context of another topic: the message is queued there (多路并行). ``hold``: seconds the new task waits before it starts (the butler's, for the
         owner's words after a forward). ``routed``: ``ctx`` is the message's topic already, not looked up again from the
         event (the butler's, for a message whose reply chain starts in a frozen front-desk topic, app/butler.py)."""
         sender = str(event.get("sender_id") or "")
@@ -430,7 +432,7 @@ class BridgeApp:
     def workspace_command(self, ctx, content, chat_id, message_id, attachments="", *, top="", by=None, note_only=False,
                           source=None, quoted=""):
         """Whether the message was an answer or a held note (app/interaction.py interactive_command), or why neither;
-        False: a turn of its own. ``by``: who sent it (an open_id), for the answer it may be (app/questions.py owner_submitted).
+        False: a turn of its own. ``by``: who sent it (an open_id), for the answer it may be (app/questions/questions.py owner_submitted).
         ``source``: the 轮次来源 of words an agent sent (the butler's, a lead's, app/butler_topics.py topic_send), never an
         answer; ``note_only`` the same for a caller of before it. ``quoted``: the message it quotes."""
         return self.interaction.interactive_command(ctx, content, chat_id, message_id, attachments,

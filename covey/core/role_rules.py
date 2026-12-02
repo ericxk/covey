@@ -3,7 +3,7 @@
 the deploy batch and the five kinds to ask about, and change with the release). The owner adds, never edits them; taking
 the file away (``reset``) is the defaults again. A save keeps the text it replaces (``KEPT`` of them, ``history/``).
 
-The text is in the role's rules at the system level (app/rules_sent.py): a change reaches a session as one OVERRIDE, then
+The text is in the role's rules at the system level (app/memory/rules_sent.py): a change reaches a session as one OVERRIDE, then
 its prefix is still the same each turn. Only the standard library: the web's settings and the bridge both read it.
 """
 from __future__ import annotations

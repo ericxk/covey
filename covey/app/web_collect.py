@@ -13,7 +13,11 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app import live, owner_ledger, owner_send, pins, project_lead, project_loop, revisits as revisit_rules, topic_links, web_images, web_pairing, web_room, web_said, web_session, web_switch, web_turns
+from covey.app import (
+    live, owner_ledger, pins, project_lead, project_loop, revisits as revisit_rules, topic_links, web_images,
+    web_pairing, web_room, web_said, web_session, web_switch, web_turns,
+)
+from covey.app.proxy import owner_send
 from covey.app.project_facts import checkpoint_next, progress_line, rebound
 from covey.core import board_read, collab, collab_records, file_cache, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, web_sync
 from covey.core import owner_send as owner_send_records
@@ -96,7 +100,7 @@ HISTORY_KEPT = 512  # Topics whose history lines are kept (Collector.rows).
 EXTRA_KEPT = 1024  # Ended turns whose process and plan are kept (Collector.ended_extras): up to 80 steps each, so not every one a pass reads.
 FILES_GOING, FILES_SETTLED = 15.0, 300.0  # Seconds a turn's 产物 are kept before they are read again: while one goes up, and after.
 RECEIPTS_KEPT = 200  # The newest receipts of a project's inbox that are looked at.
-EDIT_PREFIX = "edit-"  # The message id of the owner's edit sent into a running task (app/source_watch.py): edit-<message id>-<stamp>.
+EDIT_PREFIX = "edit-"  # The message id of the owner's edit sent into a running task (app/steer/source_watch.py): edit-<message id>-<stamp>.
 UNSTARTED_WORDS = "没开工，已取消"  # The line under the owner's words whose task was cancelled before it started (its record's reason after it).
 # The line under the owner's words whose task waits for 开始 on its launch card (``start_turn``); the page puts 等你： before it.
 START_WORDS = "在启动卡上点开始，这一轮才会开工"
@@ -1194,7 +1198,7 @@ class Collector:
                     extra = {key: value for key, value in extra.items() if key != "steps"}  # Not the cached dict: others read it.
                 turn.update(extra)
                 self.fold_usage(state, turn, before.get(id(job)) or ())
-                # The memory notes are written after the turn has ended (app/memory_collect.py), maybe within the same
+                # The memory notes are written after the turn has ended (app/memory/memory_collect.py), maybe within the same
                 # second as its end: read them from the record every time, not from the cache.
                 notes = web_turns.notes_of(job)
                 if notes:
@@ -1297,7 +1301,7 @@ class Collector:
 
     @staticmethod
     def merge_edit(data, message_id, by_message) -> None:
-        """The owner's edit of a message sent into the running task as a line of its own (app/source_watch.py, message id
+        """The owner's edit of a message sent into the running task as a line of its own (app/steer/source_watch.py, message id
         ``edit-<message id>-<stamp>``) goes onto the line of the message it edits: that one shows the edited text, marked edited
         (its ``body`` stays the original), and the edit's own line is ``merged`` (the page leaves it out). Without the first line
         among these (older than the turns kept) the edit stays a line of its own. Data contract v19 (not both, the second as
@@ -1949,7 +1953,7 @@ def later_and_drafts(state, topic) -> dict:
     return out
 
 
-DRAFT_WAITS = ("drafted", "unsent")  # A draft that waits for the owner's 确认 on its card (app/owner_send.py decide).
+DRAFT_WAITS = ("drafted", "unsent")  # A draft that waits for the owner's 确认 on its card (app/proxy/owner_send.py decide).
 DRAFTS_SHOWN = 5
 
 

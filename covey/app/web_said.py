@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 
 from covey.app.answers import ANSWER_START, FEEDBACK_START, SKIPPED, answer_parts
-from covey.app.source_watch import EDIT_HEAD, RECALL_HEAD
+from covey.app.steer.source_watch import EDIT_HEAD, RECALL_HEAD
 from covey.core import butler_opened, projects, triage, turn_source
 from covey.core.jobs import find_job_record
 from covey.core.text import cut

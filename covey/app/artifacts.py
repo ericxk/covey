@@ -82,7 +82,7 @@ class Artifacts:
     - ``messenger``: files and messages sent to the topic.
     - ``cards``: the controls on the task card and its redrawn panel.
     - ``copies``: repaints a 话题区 question's top-level copy showing a turn's 产物 (``repaint_copy`` of the
-      Questions facade, app/question_display.py); None: no copies to repaint.
+      Questions facade, app/questions/question_display.py); None: no copies to repaint.
     """
 
     def __init__(self, harness, *, runtime, messenger, cards, copies=None) -> None:

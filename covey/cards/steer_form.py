@@ -1,5 +1,5 @@
 """The 补充 form, what stands in for it once it can send nothing, and the task card's 最新补充 line
-(app/steering.py decides which and handles the form)."""
+(app/steer/steering.py decides which and handles the form)."""
 from __future__ import annotations
 
 from covey.cards.elements import card, markdown_panel, md, plain

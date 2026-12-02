@@ -207,7 +207,7 @@ def interrupted_notice(job_id) -> str:
 
 
 def ask_words(record, listed=0) -> str:
-    """What a question record (app/questions.py) asks, in a line: its one question (or its header), else "3 个问题";
+    """What a question record (app/questions/questions.py) asks, in a line: its one question (or its header), else "3 个问题";
     with ``listed``, "3 个问题：" and each question cut to that many characters (the butler's topic_read)."""
     asked = [q for q in record.get("questions") or [] if isinstance(q, dict)]
     if len(asked) == 1:

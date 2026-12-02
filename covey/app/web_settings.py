@@ -9,7 +9,7 @@ itself draws and writes with. Nothing here is a second copy of a rule.
   ``kind`` and a device's path, the devices a path may be added on; the old 工作区 page ``workspace`` is still pushed, for a page that
   draws it, but is no tab), 设备 with COVEY_NODE_LISTEN, with devices on or with a node (v46 ``devices_page``: devices.json
   and the nodes as one row a machine, app/web_panels.py); not 记忆, 能做什么 and 诊断, the card's alone: CARD_ONLY, each with the rows the card draws (cards/butler_panel.py ``topic_settings``, ``butler_setting_list``, ``subagent_setting``: label, kind, the chosen option and every option offered), the workspaces with their tags and 用途
-  (cards/workspace_manager.py ``list_entries``, ``tag_words``) on the old 工作区 page and the nodes' lines (app/node_panel.py
+  (cards/workspace_manager.py ``list_entries``, ``tag_words``) on the old 工作区 page and the nodes' lines (app/nodes/node_panel.py
   ``facts``). The 群聊 page went with the card's 群聊 tab (T987): no ``groups`` is pushed, and an older page's ``group`` (停用 /
   启用) and ``free`` (免@) are refused, GROUPS_RETIRED. ``editable`` says which rows the page may change (EDITABLE); every other row says 去飞书改 (``feishu``: the bot's applink).
 - What the page may change: every row of 新话题; 管家's 供应商, 模型, 思考预算 and
@@ -47,7 +47,7 @@ itself draws and writes with. Nothing here is a second copy of a rule.
   hash checked, the old text kept, outside LOCK) and ``repo_rules_peek`` (a local repository's AGENTS.md, its first lines);
   ``home_snapshot_peek`` (v55) a snapshot's text, read when the page's 历史 compares it with the file now (SHOTS_KEPT, the
   ``home_files`` item's ``shots``), never pushed before it is asked for.
-- The roles' rules (v57, the ``home_files`` item's ``roles``, app/rule_layers.py): the butler's and the lead's own rules (read only),
+- The roles' rules (v57, the ``home_files`` item's ``roles``, app/memory/rule_layers.py): the butler's and the lead's own rules (read only),
   what the owner added to them with its kept copies, and how many characters each layer of a turn's rules is; rules/ and the
   memory's rev are its stamps. ``role_rule_save``, ``role_rule_reset`` and ``role_rule_restore`` change an addition
   (core/role_rules.py: the sha the page read checked, the text it replaces kept).
@@ -75,7 +75,8 @@ from covey.core import assist as assist_records
 from covey.core import butler, butler_settings, home as homes, home_files, projects, repomap, web_sync
 from covey.core import home_switch as switch_records
 from covey.core import memstore, role_rules
-from covey.app import home_switch, rule_layers, worktrees
+from covey.app import home_switch, worktrees
+from covey.app.memory import rule_layers
 from covey.app.worktrees import PRUNE_MAX, remove_worktree, worktree_target, worktrees_page
 from covey.core.jobs import running_job_records
 from covey.core.state import Unreadable
@@ -789,7 +790,7 @@ class WebSettings:
     def home_files(self) -> dict | None:
         """The ``home_files`` item (v52, HomeFiles: core/home_files.py ``files``): AGENTS.md's text and its owner's part, the
         snapshots, the log, the repositories' previews, the snapshots' texts asked for (v55), the last save's outcome and the
-        roles' rules (v57, ``roles``: app/rule_layers.py); None without a home."""
+        roles' rules (v57, ``roles``: app/memory/rule_layers.py); None without a home."""
         home = self.workdir()
         if not home:
             return None
@@ -851,8 +852,8 @@ class WebSettings:
         return self.hub.panel(TOPIC)
 
     def proxy_panel(self):
-        """The 代答 card's panel (app/proxy_panel.py) when this deployment has a sender, else None."""
-        from covey.app.proxy_send import available
+        """The 代答 card's panel (app/proxy/proxy_panel.py) when this deployment has a sender, else None."""
+        from covey.app.proxy.proxy_send import available
         if not available():
             return None
         try:

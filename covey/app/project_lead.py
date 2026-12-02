@@ -5,7 +5,7 @@ how its session lives. Only a lead topic's turn (core/butler.py ``is_lead``) com
   sentence, deliverables), the project's memory and library, the style, the inbox since its last wake-up and the last ten
   decisions. The session is only a cache of it: a new one gets the whole pack, a resumed one the changing parts. The memory
   is in both: with COVEY_MEMORY on the one store's 规矩, 决定 and 资料, named as a member topic's turn names them, in the
-  lead's own room (``store_memory``, T908 M5; the lead's topic's own rules carry only 全局, app/memory_turn.py), else read as
+  lead's own room (``store_memory``, T908 M5; the lead's topic's own rules carry only 全局, app/memory/memory_turn.py), else read as
   a member topic reads it then (core/memory.py project_view: the same parts, choice, version); a resumed one with what was
   voided since the lead's previous turn, so a delete is gone at the next turn's start.
 - ``lead_rules``: the lead's rules in layers (identity, tools, style, the practice layer ``PRACTICE``: how a lead hands
@@ -138,8 +138,8 @@ WOKEN = "话题有了结果，会有下一轮叫醒你。"
 NOT_WOKEN = ("话题有了结果不会叫醒你（没开叫醒负责人）：它的回执留在收件箱，主人下次找你时一起读；"
              "别对主人说“我会跟进”“有结果我再告诉你”。")
 assert any(WOKEN in rule for rule in IDENTITY)
-# Who notes the owner's own words in a lead's topic (T908 M3a): with 记忆自己长 reading them (app/memory_turn.py learner_reads)
-# the Bridge does, as his, in the project (app/memory_learn.py), and the lead notes only its own summaries (``lead_rules``
+# Who notes the owner's own words in a lead's topic (T908 M3a): with 记忆自己长 reading them (app/memory/memory_turn.py learner_reads)
+# the Bridge does, as his, in the project (app/memory/memory_learn.py), and the lead notes only its own summaries (``lead_rules``
 # ``noted``): never the same words twice. Without it the lead notes them, as before.
 OWNER_REMEMBER = "主人说出这个专项里长期适用的做法、偏好或坑，"
 LEAD_REMEMBER = ("你自己总结出的这个专项里长期适用的做法或坑（主人自己说的“以后……”“记住……”，Bridge 会照他的原话记进这个专项，"
@@ -658,7 +658,7 @@ LEAD_MEMORY_HEAD = "专项记忆（每一轮都带，和专项的话题读到的
 # are the pack's memory, versioned (``MEMORY_SAME``); the 资料 are what the questions handed to the lead and the owner's words
 # of the turn find (the project's name and goal when there are neither), said each turn, never part of the version.
 RULE_ROOM, DECISION_ROOM, NOTE_ROOM = (core_memory.PART_LIMITS[part] for part in core_memory.PARTS)
-DECISION_LINE = 240  # Characters of one decision the room counts (app/memory_turn.py DECISION_LINE).
+DECISION_LINE = 240  # Characters of one decision the room counts (app/memory/memory_turn.py DECISION_LINE).
 STORE_HEAD = "专项记忆（每一轮都带；规矩和专项的话题读到的是同一份；每行开头〔〕里是短码）："
 STORE_RULES = "规矩（照做；标“负责人记的”是你整理的口径，和主人的话冲突时让路）："
 STORE_DECISIONS = "主人的决定（主人答过的题，一题一条，只管那道题问的范围；换了批次、目标或扩大范围要重新问）："
@@ -696,7 +696,7 @@ def _asked_where(state_dir, entry, numbers) -> str:
 
 
 def store_decisions(state_dir, project_id) -> list:
-    """The decisions the pack may carry: the project's in force, the newest first, a question once (app/memory_turn.py
+    """The decisions the pack may carry: the project's in force, the newest first, a question once (app/memory/memory_turn.py
     decisions_of)."""
     from covey.core import memstore
 
@@ -713,7 +713,7 @@ def store_decisions(state_dir, project_id) -> list:
 
 def _fit(entries, room, size) -> tuple[list, list, int]:
     """(taken, left, characters used) of ``entries`` in their order while ``room`` holds them: one that does not fit is
-    left, a smaller one after it may still fit (app/memory_turn.py pick_rules)."""
+    left, a smaller one after it may still fit (app/memory/memory_turn.py pick_rules)."""
     taken, left, used = [], [], 0
     for entry in entries:
         if used + size(entry) <= room:
@@ -757,8 +757,8 @@ def store_rooms(rules, decisions, notes) -> tuple:
 
 def note_queries(state_dir, record, words="") -> list:
     """What the pack's 资料 are looked up by: each question held for the lead (the questions handed to it), the sentences
-    of the owner's words of the turn (app/memory_turn.py queries_of); the project's name and goal when there are neither."""
-    from covey.app.memory_turn import queries_of
+    of the owner's words of the turn (app/memory/memory_turn.py queries_of); the project's name and goal when there are neither."""
+    from covey.app.memory.memory_turn import queries_of
     from covey.app.triage_view import held_questions
 
     found = []
@@ -802,10 +802,10 @@ def store_voided(state_dir, record, since) -> list:
 
 def store_memory(state_dir, record, *, since=None, words="") -> tuple[list, list]:
     """(the pack's memory, its 资料) with COVEY_MEMORY on: the module's ``RULE_ROOM`` part, each in its room (``store_rooms``).
-    The memory: the project's 规矩 (the owner's first, the rest by title: app/memory_turn.py titles_of), the owner's
+    The memory: the project's 规矩 (the owner's first, the rest by title: app/memory/memory_turn.py titles_of), the owner's
     decisions in force (``store_decisions``), what was voided since the previous turn (``store_voided``); ``since`` marks the
     lines written after it 新. The 资料: ``store_notes`` of ``note_queries``. Each [] with nothing to say."""
-    from covey.app import memory_turn
+    from covey.app.memory import memory_turn
 
     found = sorted(memory_turn.scope_rules(state_dir, "project", record["id"]), key=memory_turn._room_order)
     (rules, over), (decisions, left), notes = store_rooms(
@@ -1103,8 +1103,8 @@ DECISIONS_NEW = "新增 {count} 条决定（之前的 {before} 条见之前的�
 
 
 def digest(text) -> str:
-    """A pack part's sha12 (app/rules_sent.py version)."""
-    from covey.app.rules_sent import version
+    """A pack part's sha12 (app/memory/rules_sent.py version)."""
+    from covey.app.memory.rules_sent import version
 
     return version(text)
 
@@ -1143,7 +1143,7 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
     A resumed session gets what the library has new since its previous turn began (``library_added``), and a turn after one
     the owner stopped the receipts that one had taken (``stopped_block``).
 
-    ``sent`` (a resumed session's, app/rules_sent.py: what it read of the pack before, ``pack_sent``): three parts only say
+    ``sent`` (a resumed session's, app/memory/rules_sent.py: what it read of the pack before, ``pack_sent``): three parts only say
     what changed (WAVE12 C9): the topics, only those not ended, whose line changed or that a receipt of this turn names,
     the rest counted; the memory, only its version when that did not change; the decisions, only the new ones. ``keep``: a
     dict given gets what this pack says of those three (``topics``, ``memory``, ``decisions``), for ``pack_sent``."""
@@ -1323,7 +1323,7 @@ def rebuild(state_dir, topic_id, key, model, now=None, session_id="", records=No
     first request reading nothing from the cache; WAVE12 §1.1: 2 of agy's 34 turns without it rebuilt so). A record without
     it counts the turns in a row on ``session_id`` instead: ``REBUILD_TURNS_FALLBACK`` of them build a new one. ``records``: the
     topic's job records when the caller has them (the web page's 会话体检, app/web_session.py), else read here."""
-    from covey.app.rules_sent import REBUILD_TURNS_FALLBACK
+    from covey.app.memory.rules_sent import REBUILD_TURNS_FALLBACK
 
     last = previous_turn(state_dir, topic_id, key, records)
     if last is None:
@@ -1419,10 +1419,10 @@ def lead_turn(ctx, job, prompt, session_id, log, release, now=None):
     ctx = held(dataclasses.replace(ctx, options={**ctx.options, "mcp_config": config}))
     if job.kind != "chat":
         return ctx, prompt
-    # The rules at the system level (app/rules_sent.py, app/runs.py bridge_rules) or here; the pack whole in a new session
+    # The rules at the system level (app/memory/rules_sent.py, app/runs.py bridge_rules) or here; the pack whole in a new session
     # and when the turn's plan says the conversation may have lost the packs before, else three of its parts by what
     # changed since the session read them (``pack_sent``).
-    from covey.app import rules_sent
+    from covey.app.memory import rules_sent
 
     plan = getattr(job, "rules_plan", None)
     at_system = rules_sent.at_system(job)
@@ -1445,9 +1445,9 @@ def lead_turn(ctx, job, prompt, session_id, log, release, now=None):
 
 
 def turn_words(ctx, job) -> str:
-    """The owner's own words of the lead's turn ``job`` (app/memory_turn.py owner_words), what the pack's 资料 are looked up by
+    """The owner's own words of the lead's turn ``job`` (app/memory/memory_turn.py owner_words), what the pack's 资料 are looked up by
     besides the questions handed to the lead; '' for a turn whose words are not his (a wake-up's)."""
-    from covey.app.memory_turn import owner_words
+    from covey.app.memory.memory_turn import owner_words
 
     try:
         if not turn_source.behavior(job).owner_words:
@@ -1459,8 +1459,8 @@ def turn_words(ctx, job) -> str:
 
 
 def _noted(ctx) -> bool:
-    """Whether the Bridge notes the owner's own words of a lead's topic (app/memory_turn.py learner_reads)."""
-    from covey.app.memory_turn import learner_reads
+    """Whether the Bridge notes the owner's own words of a lead's topic (app/memory/memory_turn.py learner_reads)."""
+    from covey.app.memory.memory_turn import learner_reads
 
     return learner_reads(ctx)
 
@@ -1484,7 +1484,7 @@ def pack_sent(state_dir, project_id, job, session_id) -> dict | None:
 
 
 def pack_settle(ctx, job, log=None) -> None:
-    """After a lead's turn that ended well (app/rules_sent.py ``settle``): what its pack said of the three parts becomes
+    """After a lead's turn that ended well (app/memory/rules_sent.py ``settle``): what its pack said of the three parts becomes
     what its session has read (``pack_sent``). Never raises."""
     pending = getattr(job, "pack_pending", None)
     session_id = getattr(job, "session_id", None)
@@ -1516,7 +1516,7 @@ def outcome_line(state_dir, key) -> str:
     return "📌 记进展：" + cut(str(notes[-1].get("text") or ""), 30) if notes else ""
 
 
-# What a 协作 consult of the lead reads (app/collab_channel.py): the pack, nothing taken.
+# What a 协作 consult of the lead reads (app/collab/collab_channel.py): the pack, nothing taken.
 
 def peek_receipts(state_dir, project_id, limit=INBOX_ROWS) -> Taken:
     """The receipts no turn of the lead has read for good, the ``limit`` a turn would be given (``chosen``), oldest first,

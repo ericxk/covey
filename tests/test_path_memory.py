@@ -16,7 +16,8 @@ from unittest import mock
 from support import make_context, make_job
 from support.git import commit_all, init_git_repo
 from support.records import write_job, write_topic
-from covey.app import butler_tools, memory_collect, memory_tidy, path_notes, repos_turn, web_memory
+from covey.app import butler_tools, path_notes, repos_turn, web_memory
+from covey.app.memory import memory_collect, memory_tidy
 from covey.cards import answer_card as cards
 from covey.cards import memory_panel as panel_cards
 from covey.cards import welcome as welcome_cards

@@ -1,6 +1,6 @@
 """不处理 (T604 #15) on a question card: every question 不回答此题 with nothing added, nothing sent now, the question off
 the 等你 lists (手上的事, 看板, the web page); 撤销 opens the form again until the topic's next turn takes it as its
-answer (app/questions.py set_aside, restore, take_set_aside)."""
+answer (app/questions/questions.py set_aside, restore, take_set_aside)."""
 from __future__ import annotations
 
 import json
@@ -84,7 +84,7 @@ class SetAsideFixture(TopicFixture):
         self.path.write_text(json.dumps(self.record, ensure_ascii=False))
         self.painted = []
         self.app.questions.paint_question_state = lambda ctx, record: self.painted.append(record["status"])
-        self.enterContext(mock.patch("covey.app.questions.background.start", side_effect=lambda _, fn, *a: fn(*a)))
+        self.enterContext(mock.patch("covey.app.questions.questions.background.start", side_effect=lambda _, fn, *a: fn(*a)))
 
     def click(self, kind=SET_ASIDE_KIND, event="ev-aside"):
         return self.app.interaction.interaction_action(self.ctx_topic, {
@@ -206,7 +206,7 @@ if __name__ == "__main__":
 
 class OthersWaitingTest(SetAsideFixture, unittest.TestCase):
     """After the owner settles a question, the card says what else waits for him, as many as the 看板's 等你 (cards/
-    question_cards.py others_row, app/question_display.py with_others)."""
+    question_cards.py others_row, app/questions/question_display.py with_others)."""
 
     def setUp(self):
         super().setUp()

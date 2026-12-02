@@ -7,7 +7,7 @@ A model's call of topic_start or project_topic_start (``CHECKED``, refused by ap
 the owner's (core/memstore.py) or of a line of the lead's project memory, or the short code of a memory entry
 (core/memstore.py CODE_RE, ``R7K2M``: one the owner said that holds, or one the turn carried), the id of a principle
 (core/principles.py, ``p1a2b3c``, also as an alias of the entry it became) or of a memory line the turn carried (``M12``,
-its job record's ``memory_ids``, app/memory_turn.py). ``check`` finds it or says why not; the caller refuses the call then, so
+its job record's ``memory_ids``, app/memory/memory_turn.py). ``check`` finds it or says why not; the caller refuses the call then, so
 the model leaves the fields empty (the settings' default) or asks. What it found (``shown``) is kept with the plan and said
 where the owner sees the configuration: the topic card's line (按「…」) and the batch switch card.
 

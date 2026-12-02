@@ -1,5 +1,5 @@
 """网页设置页的设备和代答两页 (docs/web.md, COVEY_WEB=1; data contract v15): what app/web_settings.py pushes and changes for the
-设置 card's 设备 tab (app/node_panel.py) and the bot menu's 代答 card (app/proxy_panel.py), through those panels' own code.
+设置 card's 设备 tab (app/nodes/node_panel.py) and the bot menu's 代答 card (app/proxy/proxy_panel.py), through those panels' own code.
 
 - 设备 (shown with devices on, COVEY_DEVICES=1, or nodes there; data contract v46 ``rows``): devices.json and the node registry joined
   by alias into one row a machine (``device_rows``: name, 用途, 可写 / 只读, its ssh and whether the last look reached it
@@ -10,13 +10,13 @@
   page colours (``dot``: ok, tight, down, never; the card's emoji is not a glyph every font has) and its line without the name; the
   joins the page started (``joins``). 添加 is by ssh only: the
   paste way's command carries a one-time join token, which would land in the page's database, so it stays on the card. The ssh
-  runs in a thread of its own (up to app/node_panel.py SSH_SECONDS), never in the inbox's: its outcome is written to <state>/web/
+  runs in a thread of its own (up to app/nodes/node_panel.py SSH_SECONDS), never in the inbox's: its outcome is written to <state>/web/
   node-joins.json, whose mtime makes the settings item due (``JOINS``). 移除 is the card's (nodes.revoke, the gateway's revoke_now),
   confirmed on the page first; the hub's own node is never removed. 刷新 changes nothing: it only makes the item due now.
-- 代答 (a deployment with a sender, app/proxy_send.py ``available``): on or off, the web login's state, what keeps the sender from sending,
+- 代答 (a deployment with a sender, app/proxy/proxy_send.py ``available``): on or off, the web login's state, what keeps the sender from sending,
   the model rows (cards/proxy_panel.py ``model_rows``, the page may change them as the card's ``pick``), and the whitelist, each contact's
   name, kind and whether it is paused (their names go into the page's database). 开启, 关闭, 暂停, 恢复, 移除 are
-  the card's (app/proxy_commands.py); finding and adding contacts and 去登录 stay on the card.
+  the card's (app/proxy/proxy_commands.py); finding and adding contacts and 去登录 stay on the card.
 """
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def write_join(state_dir, alias, **row) -> None:
 
 
 def node_row(row) -> dict:
-    """A row of app/node_panel.py ``facts`` as the page draws it: the dot's word and the line without its emoji and name."""
+    """A row of app/nodes/node_panel.py ``facts`` as the page draws it: the dot's word and the line without its emoji and name."""
     line = str(row.get("line") or "")
     emoji, _, rest = line.partition(" ")
     title = str(row.get("title") or "")
@@ -110,7 +110,7 @@ def _ago(at, now) -> str:
 
 
 def link_state(state_dir, alias, now) -> dict:
-    """Whether the Bridge's last look reached a device over ssh (``devices/<别名>/health.json``, app/devices.py ``probe``)."""
+    """Whether the Bridge's last look reached a device over ssh (``devices/<别名>/health.json``, app/nodes/devices.py ``probe``)."""
     from covey.core import devices
     from covey.core.devices import OFFLINE_REASONS
     health = read_object(devices.device_dir(state_dir, alias) / "health.json")
@@ -149,7 +149,7 @@ def device_rows(state_dir, now=None) -> tuple[list, str]:
     """(the 设备 page's rows, why devices.json cannot be read or ''): the hub's own node first, then every machine of devices.json
     (its ssh entries and the watched ones) and of the node registry, joined by alias, by alias. A row: {alias, title, note, access,
     listed, ssh, runs, link, node, check, checking, local}; ``node`` is {dot, line, grey, now, trend} (``monitor``)."""
-    from covey.app.node_panel import facts
+    from covey.app.nodes.node_panel import facts
     from covey.core import devices, nodes
     now = time.time() if now is None else now
     try:
@@ -187,7 +187,7 @@ def nodes_tab(state_dir, panel, now=None) -> dict:
     """设备: the nodes as the card's tab reads them, and the joins the page started (``items``, ``joins``: an older page's); v46 the rows
     of devices.json and the nodes joined by alias (``rows``), the devices being added (``adding``), whether a device may be added
     here (``can_add_device``: devices on) and a node (``can_add``: the hub listens)."""
-    from covey.app.node_panel import facts
+    from covey.app.nodes.node_panel import facts
     from covey.core import devices
     now = time.time() if now is None else now
     rows = facts(state_dir, "", now)["rows"]
@@ -417,8 +417,8 @@ def device_check(ctx, payload, start=None) -> str:
 
 def node_add(ctx, panel, payload, start=None) -> str:
     """添加 by ssh: checked as the card checks it, the join opened, the ssh run off this thread; the receipt says it started."""
-    from covey.app.node_gateway import paste_command
-    from covey.app.node_panel import ssh_args
+    from covey.app.nodes.node_gateway import paste_command
+    from covey.app.nodes.node_panel import ssh_args
     from covey.core import nodes
     gateway = panel.gateway
     if gateway.tls is None:
@@ -442,7 +442,7 @@ def node_add(ctx, panel, payload, start=None) -> str:
         write_join(ctx.state_dir, alias, state="done" if ok else "failed", message=notice.lstrip("✅⚠️ ").strip())
 
     (start or (lambda work: threading.Thread(target=work, name=f"web-node-join-{alias}", daemon=True).start()))(join)
-    from covey.app.node_panel import SSH_SECONDS
+    from covey.app.nodes.node_panel import SSH_SECONDS
     return f"正在经 SSH 登录 {alias} 安装监控节点（最多 {SSH_SECONDS} 秒），结果将显示在设备页"
 
 
@@ -460,7 +460,7 @@ def node_remove(ctx, panel, payload) -> str:
 
 # -- 代答 ------------------------------------------------------------------------------------------------------------------------
 
-# When a model row of 代答 takes effect (``when``, T970): new contact topics are bound to it, idle ones moved over (app/proxy.py sync_topics).
+# When a model row of 代答 takes effect (``when``, T970): new contact topics are bound to it, idle ones moved over (app/proxy/proxy.py sync_topics).
 PROXY_WHEN = "新联系人立即生效，已有对话空闲时切换"
 
 
@@ -503,7 +503,7 @@ def proxy_tab(ctx, panel, row, limit) -> dict:
 
 def proxy_next(panel, settings, choices, shown_rows) -> dict:
     """``next`` of 代答's model rows (T1001): {Harness option: the rows once it is picked}, as the card's ``pick`` and ``save`` work
-    it out (app/proxy_panel.py ``harness_key``, ``saved_model``), nothing written; the page swaps them in the moment the owner picks.
+    it out (app/proxy/proxy_panel.py ``harness_key``, ``saved_model``), nothing written; the page swaps them in the moment the owner picks.
     {} when none can be said (a panel of an older release, nothing offered)."""
     from covey.core.menu_choice import tiers
     if not hasattr(panel, "harness_key") or not hasattr(panel, "saved_model"):
@@ -523,9 +523,9 @@ def proxy_next(panel, settings, choices, shown_rows) -> dict:
 
 
 def web_login_state(state_dir, now=None) -> dict:
-    """``{"qr": {state, at, until?, image?, words?}}`` of the page's QR login (app/proxy_commands.py cmd_web_login) for an hour after it
+    """``{"qr": {state, at, until?, image?, words?}}`` of the page's QR login (app/proxy/proxy_commands.py cmd_web_login) for an hour after it
     started, else {}; a QR past its ``until`` is said to have expired, its image left out."""
-    from covey.app.proxy_commands import WEB_LOGIN
+    from covey.app.proxy.proxy_commands import WEB_LOGIN
     from covey.core import proxy as records
     now = time.time() if now is None else now
     found = read_object(records.proxy_dir(state_dir) / WEB_LOGIN)
@@ -545,8 +545,8 @@ def web_login_state(state_dir, now=None) -> dict:
 
 def proxy_add(ctx, panel, email) -> str:
     """添加 by e-mail (T1001): the one person the owner's contact search finds with exactly ``email`` (the 代答 card's lookup,
-    app/proxy_commands.py), into the whitelist."""
-    from covey.app.proxy_commands import EMAIL
+    app/proxy/proxy_commands.py), into the whitelist."""
+    from covey.app.proxy.proxy_commands import EMAIL
     proxy = panel.proxy
     email = str(email or "").strip()
     if not EMAIL.fullmatch(email) or len(email) > 200:
@@ -564,7 +564,7 @@ def proxy_add(ctx, panel, email) -> str:
 
 
 def proxy_change(ctx, panel, payload) -> str:
-    """开启, 关闭, 添加 (by e-mail), 扫码登录, a model row, 暂停, 恢复, 移除: the card's own (app/proxy_panel.py, app/proxy_commands.py)."""
+    """开启, 关闭, 添加 (by e-mail), 扫码登录, a model row, 暂停, 恢复, 移除: the card's own (app/proxy/proxy_panel.py, app/proxy/proxy_commands.py)."""
     from covey.cards import proxy_panel as cards
     proxy = panel.proxy
     op = str(payload.get("op") or "")

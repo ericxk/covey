@@ -38,7 +38,7 @@ from covey.app.launch_submit import launch_in_progress, start_at_once
 def steers_on_arrival(job, ahead) -> bool:
     """Whether ``job``, a topic's message just queued behind ``ahead`` (the topic's tasks before it), goes at once into
     the task it is bound to (``steer_target_job_id``, the last of them), as a click on its queued card's 补充 sends it
-    (app/steering.py steer_on_arrival): the switch is on (``topic_steer``), the Harness takes supplements (not dsh),
+    (app/steer/steering.py steer_on_arrival): the switch is on (``topic_steer``), the Harness takes supplements (not dsh),
     the topic is not the butler's family (its supplements have no receipt card and go their own way, app/butler.py
     supplement) and that task has started. One waiting for an answer, closing or ended is tried too: it takes nothing,
     and the card says why."""
@@ -206,7 +206,7 @@ class Submission:
     - ``record_job_state``: the Harness's job-state recorder (late-bound: it sits above).
     - ``topics``: the Bridge's Harnesses, for the launch card (None in an app built alone).
     - ``steering``: a topic's message sent while its task runs goes into it (``steers_on_arrival``,
-      app/steering.py steer_on_arrival); None, never.
+      app/steer/steering.py steer_on_arrival); None, never.
     """
 
     def __init__(self, harness, *, runtime, messenger, cards, models, controls, record_job_state, topics,

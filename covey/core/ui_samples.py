@@ -2,7 +2,7 @@
 with a card (schema 2.0) or the part of one being compared, so the owner picks how a card looks from the cards themselves
 (the owner, 2026-11-22: 给我不同的款式让我自己选择，这样一次性到位).
 
-``carry`` reads each option's file once, when the question is registered (app/checkpoint_questions.py ``defer``), and keeps
+``carry`` reads each option's file once, when the question is registered (app/questions/checkpoint_questions.py ``defer``), and keeps
 in its place what the question card draws, ``{"elements": [...], "colors": {...}}``, or why it cannot, ``{"note": ...}``:
 a card drawn again later draws the same, whatever became of the file. What is kept can do nothing (``inert``): every
 ``behaviors`` (callbacks and links), a button's callback ``value``, ``confirm`` and a field's ``required`` is taken off, a

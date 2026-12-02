@@ -1,4 +1,4 @@
-"""The 设置 card's 记忆 tab (app/memory_panel.py, COVEY_MEMORY=1): the memory's counts, the 待审核 to decide, and the way to the web.
+"""The 设置 card's 记忆 tab (app/memory/memory_panel.py, COVEY_MEMORY=1): the memory's counts, the 待审核 to decide, and the way to the web.
 
 Feishu keeps three things of the memory: looking at the numbers, the light handling of 待审核 (采纳 or 不要, one item at a time),
 and the way to the web page's 记忆 (managing it all is there: editing, moving to another scope, 删). One layer under the tab row:
@@ -13,11 +13,11 @@ and the way to the web page's 记忆 (managing it all is there: editing, moving 
 The buttons keep the kinds the tab had (the closed set of kinds is frozen, tests/golden/concepts.json): ``ACCEPT`` is
 ``bridge_memory_pin`` (it was 常驻), ``DELETE`` is 不要 on a 待审核 item (``key`` ``review:…``, ``op`` reject) and 收起 on a rule
 (``op`` ask, confirm or cancel), ``OPEN`` pages. 常驻 as the old ``PIN`` (``ACCEPT`` with ``on``) still takes the click of a card
-drawn before: it changes nothing and says so (app/memory_panel.py). The older tab's 工作区 row and 升为全局 are not in KINDS any
+drawn before: it changes nothing and says so (app/memory/memory_panel.py). The older tab's 工作区 row and 升为全局 are not in KINDS any
 more: a click on them gets app/card_actions.py MOVED_CARDS's line.
 
 Each button's value carries its kind, the card's token and the revision drawn. ``view``: revision, notice, review_page,
-rules_page, confirm (the key of the rule asking 确认收起); ``data``: app/memory_panel.py ``facts``. A card that would be too much
+rules_page, confirm (the key of the rule asking 确认收起); ``data``: app/memory/memory_panel.py ``facts``. A card that would be too much
 for CardKit (cards/elements.py CARD_NODES, CARD_BYTES) is drawn again with fewer rows.
 """
 from __future__ import annotations
@@ -86,7 +86,7 @@ def url_button(label, url):
 
 
 def counts_line(data) -> str:
-    """``规矩：全局 N · 专项 N · 话题 N · 待审核 N`` of app/memory_panel.py facts (the rules in use by scope, the open items)."""
+    """``规矩：全局 N · 专项 N · 话题 N · 待审核 N`` of app/memory/memory_panel.py facts (the rules in use by scope, the open items)."""
     by = data.get("rules_by") or {}
     pending = (data.get("counts") or {}).get("pending", 0)
     return (f"规矩：全局 {by.get('global', 0)} · 专项 {by.get('project', 0)} · 话题 {by.get('topic', 0)} · "
@@ -209,7 +209,7 @@ LESS = ((REVIEW_PAGE, RULE_PAGE), (3, 4), (2, 2))
 
 
 def memory_card(token, view, data, *, top=()):
-    """The tab for ``view`` over ``data`` (app/memory_panel.py facts)."""
+    """The tab for ``view`` over ``data`` (app/memory/memory_panel.py facts)."""
     for review, rules in LESS:
         card = _memory_card(token, view, data, top, review, rules)
         if element_count(card["body"]["elements"]) <= CARD_NODES and json_size(card) <= CARD_BYTES:

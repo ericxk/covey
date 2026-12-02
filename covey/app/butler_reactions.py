@@ -20,8 +20,8 @@ of them is called.
 A topic's message quoted from outside its thread (docs/usage.md 引用卡片接着说; ``top_message``, saved on its job and its
 record) has the same four and QUEUED, whatever the switch: OnIt as it is queued to start, QUEUED while it waits behind its
 topic's tasks or a free slot (``top_queued``; ``begin`` turns it into OnIt), DONE (never Get) or CrossMark at its end, nothing
-for a stop or a question; DONE as soon as it went into the task before it (app/steering.py, ``top_steered``, QUEUED while
-that task cannot take it yet) or went with an answer (app/questions.py, app/held_notes.py), QUEUED while it waits as a note
+for a stop or a question; DONE as soon as it went into the task before it (app/steer/steering.py, ``top_steered``, QUEUED while
+that task cannot take it yet) or went with an answer (app/questions/questions.py, app/questions/held_notes.py), QUEUED while it waits as a note
 for an answer, CrossMark when it was refused; a retry or a requeue of it takes the earlier end off (``top_queued`` again).
 A task runner of a release before it ignores the field: the reactions of a turn it runs stop at OnIt."""
 from __future__ import annotations
@@ -212,7 +212,7 @@ def top_of(job) -> str:
 
 
 def steered_top(record) -> str:
-    """The ``top_message`` a supplement's delivery record keeps in its ``requeue`` (app/steering.py steer_queued_job: the
+    """The ``top_message`` a supplement's delivery record keeps in its ``requeue`` (app/steer/steering.py steer_queued_job: the
     message went into a running task as it arrived, or by a click on its queued card), ''."""
     again = record.get("requeue") if isinstance(record, dict) else None
     return top_of({"top_message": again.get("top")}) if isinstance(again, dict) else ""
@@ -250,7 +250,7 @@ def top_queued(messenger, profile, job, log, *, waits=False, again=False) -> boo
 
 
 def top_steered(messenger, profile, message, status, log, *, auto) -> None:
-    """``message``'s queued turn went into the task before it (app/steering.py steer_queued_job) and runs no more on its
+    """``message``'s queued turn went into the task before it (app/steer/steering.py steer_queued_job) and runs no more on its
     own: DONE once it is in (``status`` sent or read; joined a queued task's request too), QUEUED while that task cannot
     take it yet (held: ``top_settled`` follows), nothing once it cannot be told (uncertain: its receipt says it, and it
     never runs again by itself). ``auto``: as it arrived, nothing on the message yet; else a click on its queued card,

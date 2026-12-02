@@ -22,7 +22,7 @@ through core/home_files.py save (the hash checked, the old text kept), and voids
 write as the owner's (``kept``: app/web_memory.py writes it, past that one gate alone, ``owner_override``); 不要 leaves
 everything as it is. ``undecide_env`` puts AGENTS.md back for 撤销.
 
-A fifth is 记忆自己长's weekly 体检 (T1039, type archive, app/memory_weekly.py check): entries in use the small model read as
+A fifth is 记忆自己长's weekly 体检 (T1039, type archive, app/memory/memory_weekly.py check): entries in use the small model read as
 said twice, out of date, at odds with a newer one or in AGENTS.md already (``items``). 采纳 puts those still in use away
 (``memstore.archive``, one token: 记录's 撤销 puts them back); 不要 leaves them, and the same entries are never proposed again
 (core/memstore.py review_fp). It never writes words of its own into an entry. Its other part, 反复说的, is of type learn

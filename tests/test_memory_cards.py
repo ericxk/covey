@@ -16,7 +16,8 @@ import test_digest
 from support.records import state_dir, write_job
 from support.world import UnifiedCase
 
-from covey.app import memory_collect, project_facts
+from covey.app import project_facts
+from covey.app.memory import memory_collect
 from covey.app.card_actions import ACTIONS, MEMORY_RETIRED
 from covey.app.digest import ZONE, Digest, review_view
 from covey.cards import answer_card as cards
@@ -85,7 +86,7 @@ class AnswerCardTests(unittest.TestCase):
 
 
 class AcceptLineTests(unittest.TestCase):
-    """采纳 and 不对 on the answer card's lines that wait in 待审核 (app/memory_collect.py accept_click, adopt, take_back)."""
+    """采纳 and 不对 on the answer card's lines that wait in 待审核 (app/memory/memory_collect.py accept_click, adopt, take_back)."""
 
     def setUp(self):
         self.state = state_dir(self)
@@ -339,7 +340,7 @@ class DigestTickTests(test_digest.Records, unittest.TestCase):
 
 class OverRoomTests(unittest.TestCase):
     """T908 M5: the owner's rule written into a scope already full: the turns carry only its title, and its answer card line
-    says so (app/memory_collect.py ``_over_room``, cards/answer_card.py OVER_WORDS)."""
+    says so (app/memory/memory_collect.py ``_over_room``, cards/answer_card.py OVER_WORDS)."""
 
     def setUp(self):
         self.state = state_dir(self)

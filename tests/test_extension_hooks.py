@@ -115,9 +115,9 @@ class WithoutHooksTests(unittest.TestCase):
     """The same checks with the hooks taken away, whether or not an extension is enabled."""
 
     def test_no_sender_means_no_proxy_entrance(self):
-        from covey.app import proxy_send
+        from covey.app.proxy import proxy_send
         from covey.app.menu_panel import hub_tabs
-        from covey.app.proxy import Proxy
+        from covey.app.proxy.proxy import Proxy
         from covey.cards.settings_hub import PROXY
         with mock.patch.object(extensions, "hook", return_value=None):
             self.assertFalse(proxy_send.available())

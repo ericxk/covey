@@ -1,4 +1,4 @@
-"""协作的执行闭环 (app/collab_flow.py, docs/architecture.md 多参与者协作; 验收矩阵 C1–C9): the owner's turn of a topic asks
+"""协作的执行闭环 (app/collab/collab_flow.py, docs/architecture.md 多参与者协作; 验收矩阵 C1–C9): the owner's turn of a topic asks
 another topic; the ask runs in a channel of its own, a read-only fork of the helper's session, with no card; its authorized
 reply goes back to the integrator, whose continuation delivers; and the helper's own things are exactly as they were
 (R17/R18): its session pointer, history, 回退 marker, records and latest delivery, the butler's snapshot record, a lead's
@@ -13,7 +13,8 @@ from pathlib import Path
 from unittest import mock
 
 from support.world import UnifiedCase
-from covey.app import collab_channel, collab_flow, tool_limits
+from covey.app import tool_limits
+from covey.app.collab import collab_channel, collab_flow
 from covey.core import collab, projects, turn_source
 from covey.core import collab_records as records
 from covey.core.harness import CONSULT, TOOL_LIMIT, JobCancelled
@@ -38,7 +39,7 @@ class Case(UnifiedCase):
         super().setUp()
         self.enterContext(mock.patch.dict(os.environ, {turn_source.SWITCH: "1"}))
         self.app.runtime.access.agent_chat = lambda chat, group=None: chat == "chat"
-        # The 协作卡 (app/collab_cards.py) is not sent here (tests/test_collab_cards.py has its own CardKit): the line it would
+        # The 协作卡 (app/collab/collab_cards.py) is not sent here (tests/test_collab_cards.py has its own CardKit): the line it would
         # replace goes out as the fallback, and no request leaves for Feishu.
         self.app.messenger.create_and_send_card = mock.Mock(return_value=("", ""))
         self.state = self.ctx.state_dir
@@ -243,7 +244,7 @@ class ReceiverTest(Case):
         self.assertEqual(reply.topic_id, integrator)
 
     def test_a_helper_the_owner_stopped_or_that_never_started_is_not_taken(self):
-        from covey.app import collab_checks as checks
+        from covey.app.collab import collab_checks as checks
 
         integrator, stopped = self.topic("om_i"), self.topic("om_s", status="cancelled")
         upsert_job_record(self.state, "om_s", cancel_requested_by="card", timings={"backend_requested": time.time()},
@@ -258,7 +259,7 @@ class ReceiverTest(Case):
     def test_a_helper_whose_latest_task_a_lead_handed_it_the_owner_stopped_is_not_taken(self):
         """T990: only a task of the owner's words counted, so his stop of a lead's hand-on did not hold (core/jobs.py
         stopped_by_owner is the one reading, the lead's too). The lead's own stop of it does not hold."""
-        from covey.app import collab_checks as checks
+        from covey.app.collab import collab_checks as checks
         from covey.core import turn_source
 
         helper = self.topic("om_h")
@@ -270,7 +271,7 @@ class ReceiverTest(Case):
         self.assertEqual(checks.receiver_now(self.app.runtime, self.state, "chat", helper), checks.IDLE)
 
     def test_a_topic_on_a_device_or_on_a_harness_without_the_capability_is_not_taken(self):
-        from covey.app import collab_checks as checks
+        from covey.app.collab import collab_checks as checks
         from covey.core import devices
         from covey.core.harness import HarnessCapabilities
 
@@ -292,7 +293,7 @@ class ReceiverTest(Case):
     def test_every_helper_refused_by_the_checks_starts_nothing_and_its_topic_says_why(self):
         """T1178: both helpers on a Harness that could not be asked, and still a 协作卡 (0/2 已答复) and an empty round of
         summing up. Now nothing starts: no record, no card, no continuation; the integrator's topic has one line."""
-        from covey.app import collab_checks as checks
+        from covey.app.collab import collab_checks as checks
         from covey.core import devices
 
         first, second, integrator = self.topic("om_h1"), self.topic("om_h2"), self.topic("om_i")
@@ -315,7 +316,7 @@ class ReceiverTest(Case):
         self.assertIn("不要只留一句“等答复”", collab_flow.RULE)
 
     def test_another_project_unnamed_is_not_taken(self):
-        from covey.app import collab_checks as checks
+        from covey.app.collab import collab_checks as checks
 
         helper, integrator = self.topic("om_h"), self.topic("om_i")
         who = checks.participant(self.state, "chat", integrator)
@@ -787,7 +788,7 @@ class HandBackTest(Case):
         self.assertTrue(any("不再等它交回" in text for text in self.said()))
 
     def test_an_integrator_on_a_harness_that_declares_no_collab_may_integrate(self):
-        from covey.app import collab_checks as checks
+        from covey.app.collab import collab_checks as checks
         from covey.core.harness import HarnessCapabilities
 
         integrator = self.topic("om_i")

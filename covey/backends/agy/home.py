@@ -1,5 +1,5 @@
 """agy's private home for one turn that takes the Bridge's tools (``options["mcp_config"]``, the butler's), or the bridge
-rules at the system level (app/rules_sent.py: ``rules``, written as the home's ``~/.gemini/GEMINI.md``).
+rules at the system level (app/memory/rules_sent.py: ``rules``, written as the home's ``~/.gemini/GEMINI.md``).
 
 agy reads its MCP servers from ``~/.gemini/config/mcp_config.json`` alone (and from its plugins): ``--settings``
 refuses ``mcpServers`` and no flag names another file. A turn with tools therefore runs with ``HOME`` a directory of

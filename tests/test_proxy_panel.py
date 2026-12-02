@@ -14,7 +14,7 @@ from support.fake_lark import FakeCardKit
 from support.proxy import GROUP, OWNER, PERSON, ProxyCase, controls, item, lark, owner_cli, user, walk
 from covey.app.card_actions import ACTIONS, BOT_ONLY, STALE_TEXT
 from covey.app.card_lanes import CardLanes
-from covey.app.proxy_panel import GONE, OWNER_ONLY, STALE
+from covey.app.proxy.proxy_panel import GONE, OWNER_ONLY, STALE
 from covey.cards import proxy_panel as panel
 from covey.cards.elements import element_count, tag
 from covey.core import proxy as records
@@ -224,7 +224,7 @@ class PanelTests(ProxyCase):
                                         'label': 'Claude Code · claude model', 'levels': ['low', 'high', 'xhigh', 'max']}}
         records.write_settings(self.state, {**records.read_settings(self.state), 'harness': 'codex', 'model': 'acme/gpt-6-astra',
                                             'effort': 'high'})
-        self.enterContext(mock.patch('covey.app.proxy_panel.available_models', return_value=menu))
+        self.enterContext(mock.patch('covey.app.proxy.proxy_panel.available_models', return_value=menu))
         self.enterContext(mock.patch('covey.app.launch_models.available_models', return_value=menu))
         proxy_panel = self.app.proxy.panel
 
@@ -251,7 +251,7 @@ class PanelTests(ProxyCase):
                                         'provider': 'anthropic', 'display_name': 'claude model',
                                         'label': 'Claude Code · claude model', 'levels': ['low', 'high', 'xhigh', 'max']}}
         records.write_settings(self.state, {**records.read_settings(self.state), 'model': 'acme/gpt-6-astra'})
-        self.enterContext(mock.patch('covey.app.proxy_panel.available_models', return_value=menu))
+        self.enterContext(mock.patch('covey.app.proxy.proxy_panel.available_models', return_value=menu))
         card = self.open().args[2]
         self.assertNotIn('select_static', json.dumps(card))
         self.assertEqual(self.chosen(card), {'Harness': 'Codex', '供应商': 'Acme', '模型': 'gpt-6-astra', '思考预算': 'high'})
@@ -839,7 +839,7 @@ class ResendTests(ProxyCase):
         self.assertEqual(self.buttons(), [])
 
     def test_a_suggestion_only_the_owner_sends_and_one_overtaken_is_void(self):
-        from covey.app.proxy_resend import SUGGEST_OWNER_ONLY
+        from covey.app.proxy.proxy_resend import SUGGEST_OWNER_ONLY
         from covey.cards.proxy_resend import SUGGEST
         batch = self.declined()
         event = self.event(batch, operator='member', kind=SUGGEST)
@@ -943,7 +943,7 @@ class ResendTests(ProxyCase):
         self.run_tick('收到 哥', {'ok': True, 'submitted': True}).assert_not_called()
 
     def test_a_click_that_may_not_send_says_why_on_the_card_and_changes_nothing(self):
-        from covey.app.proxy_resend import CHANGED, OWNER_ONLY
+        from covey.app.proxy.proxy_resend import CHANGED, OWNER_ONLY
         batch = self.failed()
         before = self.now(batch)
         self.assertEqual(self.click(batch, operator='stranger'), 'not_owner')  # Access.allows: not served.
@@ -1106,7 +1106,7 @@ class ResendTests(ProxyCase):
         self.assertEqual(self.now(batch)['status'], 'superseded')
 
     def test_a_click_while_a_poll_takes_an_owners_turn_is_kept_and_sent_next(self):
-        from covey.app import proxy as worker
+        from covey.app.proxy import proxy as worker
         batch = self.failed()
         self.owner_turn(batch)
         turns = worker.topic_job_records

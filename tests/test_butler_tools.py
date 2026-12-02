@@ -530,7 +530,7 @@ class ReposAndMemoryToolsTest(unittest.TestCase):
 
     def setUp(self):
         HandlerTest.setUp(self)
-        # The butler's turn whose owner's words a memory_save quotes (app/memory_proof.py prove, T908 M3a).
+        # The butler's turn whose owner's words a memory_save quotes (app/memory/memory_proof.py prove, T908 M3a).
         self.env.runtime.access.owner_turn = lambda chat, sender: sender == "ou_owner"
         write_job(self.state, "main-1", message_id="om_b1", chat_id=CHAT, sender_id="ou_owner", status="running",
                   user_text="以后都回复先给结论；以后所有长任务都用 Codex 跑")

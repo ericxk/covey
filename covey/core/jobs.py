@@ -19,7 +19,7 @@ from covey.core.statuses import ENDED, NOT_ENDED, RUNNING, merge_job_record
 from covey.core.store import directory_store
 
 JOB_STOP_ACTION_KIND = "bridge_job_stop"
-# A stop's ``by`` (the click's value) when the owner recalled the message the task came from (app/source_watch.py):
+# A stop's ``by`` (the click's value) when the owner recalled the message the task came from (app/steer/source_watch.py):
 # its record's cancel_requested_by and the wording of its card say that instead of a click.
 RECALLED = "recall"
 # Timing stages (core/metrics.py) marked once a backend was asked to run the job.
@@ -117,7 +117,7 @@ class BridgeReplyJob:
     # Not before this time.time() (core/scheduler.py): a butler turn waiting for the owner's words
     # (app/butler.py). Never saved: a restart starts it.
     start_held_until: float = _state(0.0)
-    # The owner's words that joined such a turn's request while it waited (app/steering.py merge_before_start), one
+    # The owner's words that joined such a turn's request while it waited (app/steer/steering.py merge_before_start), one
     # per line: its "你问" block shows them, not the forward or link that started it (app/answer_cards.py asked).
     asked_text: str = _state("")
     # A butler turn of the 话题区 layout whose card is held back until it has run butler.CARD_AFTER seconds
@@ -591,7 +591,7 @@ def never_started(record: dict[str, Any]) -> bool:
 def stopped_by_owner(records) -> dict[str, Any] | None:
     """The latest task of one topic's job ``records`` when the owner stopped it himself (``owner_stopped``), else None: the
     one reading of 主人停的话题, which nothing of the Bridge's or an agent's wakes on its own (T990: a project's lead hands it
-    no work, app/project_tools.py project_topic_send; 协作 does not ask it, app/collab_checks.py receiver_now; its 到点回来看
+    no work, app/project_tools.py project_topic_send; 协作 does not ask it, app/collab/collab_checks.py receiver_now; its 到点回来看
     does not fire, app/revisits.py). Whoever started the task (the owner, the butler, a lead) does not matter, who stopped it
     does. The topic's tasks are those ended or being stopped that a backend ran, and those cancelled while queued that say
     who cancelled them (app/task_controls.py; an older record of one says nobody and is left out, as a launch card's and a

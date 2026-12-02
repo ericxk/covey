@@ -21,7 +21,7 @@ from support.processes import leftover_check
 from support.world import UnifiedCase, wait_for
 from support.records import run_files
 from covey.app.outbox import retry_label
-from covey.app.questions import recover_question_delivery
+from covey.app.questions.questions import recover_question_delivery
 from covey.app import detached, runner_ipc, runner_spawn
 from covey.app import runner as task_runner
 from covey.app.task_card import StreamingReply
@@ -1155,7 +1155,7 @@ class BridgeSideTests(UnifiedCase):
         self.assertEqual(closed, [(["form-late"], False, ctx.topic_id)])
 
     def test_the_owners_remember_in_a_topic_turn_is_collected_once_the_runner_has_exited(self):
-        # 知识条目: the Bridge, not the runner, writes a turn's `remember` (app/knowledge_collect.py), after the record
+        # 知识条目: the Bridge, not the runner, writes a turn's `remember` (app/memory/knowledge_collect.py), after the record
         # is settled; a write that fails leaves the rest of finish_detached as it was.
         from covey.core import knowledge
         app, ctx, directory, stub = self.running_job(status="done")
@@ -1444,7 +1444,7 @@ class BridgeSideTests(UnifiedCase):
     def test_a_restart_settles_only_the_answered_questions_their_follow_up_moved_on_from(self):
         # Each answered question was locked and read twice at every start, 12 ms each on NAS for 1400 of them: one already
         # as its follow-up says is left alone, one whose follow-up went on is settled as before.
-        from covey.app import questions as questions_module
+        from covey.app.questions import questions as questions_module
         app, ctx, _, _ = self.running_job(runner=False, status="done")
         folder = ctx.state_dir / "questions"
         folder.mkdir(exist_ok=True)

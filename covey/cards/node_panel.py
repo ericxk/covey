@@ -1,4 +1,4 @@
-"""The 设置 card's 设备 tab (app/node_panel.py): every node with its state now, adding a device, removing one.
+"""The 设置 card's 设备 tab (app/nodes/node_panel.py): every node with its state now, adding a device, removing one.
 
 One layer: the Hub's address on top; a row a node (cards/node_cards.py ``machine_lines``: 🟢 gpu1 · CPU 12% · 内存 41% ·
 盘 87%, the grey line under it), the hub's own first, then the devices, each but the hub's with 移除 (two steps: 移除,
@@ -37,7 +37,7 @@ def box(name, placeholder, *, limit=200):
 
 
 def node_panel_card(token, view, data, *, top=()):
-    """The tab for ``view`` (revision, notice, adding, confirm) over ``data`` (app/node_panel.py ``facts``: address,
+    """The tab for ``view`` (revision, notice, adding, confirm) over ``data`` (app/nodes/node_panel.py ``facts``: address,
     rows of {alias, title, line, grey, local}; with devices on ``devices``, the devices.json line, and ``manage``, the web
     page's 设备)."""
     def value(kind, **more):

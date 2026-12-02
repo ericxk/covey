@@ -6,7 +6,7 @@ argv fails closed as idempotency_conflict. Each list below is the argv as the Br
 by element: text and Markdown (send, reply in thread, chunks, audit masking, plain-text and smaller-piece
 fallbacks), answer cards sent first, card messages and CardKit creates (feishu/cardkit.py), the owner's first
 private message (app/bot_menu.py), file replies and thread forwards (``api POST``) and the login QR image
-(app/proxy_send.py). The SDK transport is off: every write goes to lark-cli, here a fake."""
+(app/proxy/proxy_send.py). The SDK transport is off: every write goes to lark-cli, here a fake."""
 from __future__ import annotations
 
 import contextlib

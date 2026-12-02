@@ -19,17 +19,18 @@ from covey.core.locks import card_lock
 from covey.cards.question_cards import (ASK_KIND, DRAFT, PICK, RESTORE_KIND, SET_ASIDE_KIND, SET_ASIDE_SETTLED, SKIP_ALL_KIND, folded,
                                         folded_refusal, question_feedback_card)
 from covey.app.card_lanes import after_ack
-from covey.app import provenance, source_watch
+from covey.app.questions import provenance
+from covey.app.steer import source_watch
 from covey.app.answers import (ATTACHMENTS, CARD, MESSAGE, AnswerBy, AnswerIncomplete, picked_fields, skip_all_fields,
                                with_note)
 from covey.core import butler as butler_contract
 from covey.core import turn_source
 from covey.core.turn_source import PARTY_OWNER
-from covey.app.question_display import standalone_card, top_card
-from covey.app.questions import (QuestionFolded, fold_older_questions, question_card_lock, question_path,
+from covey.app.questions.question_display import standalone_card, top_card
+from covey.app.questions.questions import (QuestionFolded, fold_older_questions, question_card_lock, question_path,
                                           scoped_question)
 from covey.cards.held_note import NOTE_KIND
-from covey.app.steering import STEER_KINDS
+from covey.app.steer.steering import STEER_KINDS
 from covey.core.store import directory_store, transition_question, update_question
 from covey.app.card_actions import StaleCard, action_value, form_fields
 from covey.cards.trace_view import BRIDGE_NOTE
@@ -138,7 +139,7 @@ def bridge_tool(data) -> bool:
 
 
 def clicked_card(event, ctx, record, copy_card=top_card):
-    """The question's card as the one clicked shows it: its top-level copy (app/question_display.py mirror, drawn by
+    """The question's card as the one clicked shows it: its top-level copy (app/questions/question_display.py mirror, drawn by
     ``copy_card``: Questions.copy_card keeps its turn's 产物 on it) or the card in the topic."""
     copy = event.get("message_id") and event.get("message_id") == record.get("mirror_message_id")
     return copy_card(ctx, record) if copy else standalone_card(ctx, record)
@@ -146,7 +147,7 @@ def clicked_card(event, ctx, record, copy_card=top_card):
 
 
 def note_by(source) -> str:
-    """Whose words a held note of ``source`` (a synthetic one, app/provenance.py) is, for its record and the answer it goes
+    """Whose words a held note of ``source`` (a synthetic one, app/questions/provenance.py) is, for its record and the answer it goes
     with (app/answers.py answer_message, P1-6): a lead's ("lead") or the butler's ("butler", also for a caller of before
     ``source``, app/butler_topics.py's only)."""
     return "lead" if turn_source.kind({turn_source.FIELD: source} if source else None) in (turn_source.LEAD, turn_source.ANSWER_FOR) else "butler"
@@ -238,7 +239,7 @@ class Interaction:
             if not trace.accept(kind, data):
                 return
             if kind == "tool" and main and data.get("name") == "context_compaction" and data.get("status") == "done":
-                # The record's count of the turn's compactions (core/trace.py): the next turn's rules go whole (app/rules_sent.py).
+                # The record's count of the turn's compactions (core/trace.py): the next turn's rules go whole (app/memory/rules_sent.py).
                 upsert_job_record(ctx.state_dir, job.message_id, compactions=trace.compactions())
             if kind == "agent_state":
                 job.agents = {**job.agents, data["id"]: {k:v for k,v in data.items() if k != "id"}}
@@ -315,7 +316,7 @@ class Interaction:
             self.runtime.log(f"butler tool reminder not counted job=#{job.job_id}: {type(exc).__name__}")
 
     def send_nudge(self, ctx, job, text):
-        """The butler's tool reminder into its running turn, as the Bridge's own words (``internal``: app/steering.py
+        """The butler's tool reminder into its running turn, as the Bridge's own words (``internal``: app/steer/steering.py
         deliver_steer), not in the topic's history. One the task cannot take now is not sent at all."""
         mid = "nudge_" + job_key(job.message_id, job.job_id)
         try:
@@ -332,9 +333,9 @@ class Interaction:
         """Whether the message ``mid`` was an answer, a held note or refused as either (said in the topic); False: a
         turn of its own. ``top``: its ``top_message`` (app/butler_reactions.py), quoted from outside the topic's thread,
         whose reactions say which (DONE in, 排队中 kept, CrossMark refused, a continuation's own). ``by``: who sent it (an
-        open_id), for the answer it may be (app/questions.py owner_submitted). ``source``: the 轮次来源 the words would run
+        open_id), for the answer it may be (app/questions/questions.py owner_submitted). ``source``: the 轮次来源 the words would run
         with (core/turn_source.py; app/butler_topics.py topic_send stamps the butler's and a lead's): one an agent or the
-        Bridge made (app/provenance.py synthetic) is never an answer, only a held note while a question waits (it goes with
+        Bridge made (app/questions/provenance.py synthetic) is never an answer, only a held note while a question waits (it goes with
         the owner's answer, marked as not his), and the owner is not taken to have spoken. ``note_only``: the same for a
         caller of before ``source`` (W0-1). ``quoted``: the message it quotes, which a message of a top-level topic (the
         butler's family) must be a waiting question's card to answer it (WAVE12 C2)."""
@@ -553,7 +554,7 @@ class Interaction:
 
     def refuse_on_card(self, ctx, chat, event, token, text, mid, *, elsewhere=None, draft=None):
         """Say ``text`` under the form of the clicked card, redrawn whole and still open: the card in the topic, or its
-        copy at the top level (app/question_display.py), its fields filled with ``draft``, what the click sent
+        copy at the top level (app/questions/question_display.py), its fields filled with ``draft``, what the click sent
         (cards/question_cards.py DRAFT), so nothing typed is lost. A form on a task card is not redrawn alone:
         ``elsewhere(text)`` then, by default the small notice card in the topic (show_answer_notice)."""
         source = event.get("message_id", "")

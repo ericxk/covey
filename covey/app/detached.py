@@ -35,12 +35,14 @@ from pathlib import Path
 from covey.core import timing
 from covey.core.state import read_json, write_json
 from covey.core.store import invalidate_directory
-from covey.app import butler_asks, idle_compaction, knowledge_collect, live, memory_collect, memory_learn, butler_relay, owner_send, path_notes
+from covey.app import butler_asks, idle_compaction, live, butler_relay, path_notes
+from covey.app.memory import knowledge_collect, memory_collect, memory_learn
+from covey.app.proxy import owner_send
 from covey.core import turn_words
 from covey.core.turn_words import interrupted_notice, retry_hint
 from covey.app.task_card import bind_record
 from covey.core.card_sequence import adopt
-from covey.app import devices as device_turns
+from covey.app.nodes import devices as device_turns
 from covey.core.jobs import (DEVICE_LOST_STATUS, SIGTERM_STATUS, context_for_job, find_job_record,
                                       interrupted_fields, job_file, job_key, upsert_job_record)
 from covey.core.deliveries import lost
@@ -459,7 +461,7 @@ def end_stranded(gateway, ctx) -> None:
 
 
 def collab_after(gateway, job, ctx) -> None:
-    """协作's part of a runner's end (app/collab_flow.py Collaboration.after_runner, the Bridge's feature object
+    """协作's part of a runner's end (app/collab/collab_flow.py Collaboration.after_runner, the Bridge's feature object
     ``collab``; none in a gateway without it). Never raises."""
     feature = getattr(gateway, "collab", None)
     if feature is not None:
@@ -473,7 +475,7 @@ def device_notice(record, job_id, directory) -> str:
 
 def queue_lost(app, job, ctx) -> None:
     """A butler turn's runner is done or gone: the owner's messages its turn never took, which the runner marked
-    (app/steering.py requeue_lost), become turns of their own here; a runner never queues a job. A topic's turn
+    (app/steer/steering.py requeue_lost), become turns of their own here; a runner never queues a job. A topic's turn
     the same, for the messages that went into it as they arrived (COVEY_TOPIC_STEER, core/deliveries.py topic_steer) and
     the words handed to it (core/deliveries.py handed, WAVE12 W2-B: whatever the switch says; Steering.queue_lost reads
     the ones that went in as they arrived only with it on)."""
@@ -485,7 +487,7 @@ def queue_lost(app, job, ctx) -> None:
 
 def queue_stranded(gateway, ctx, app) -> None:
     """At start, after ``adopt_runners``: the owner's messages a butler turn never took, marked by its runner or
-    this Bridge (app/steering.py requeue_lost), whose turn ended with no Bridge to queue them (the runner exited
+    this Bridge (app/steer/steering.py requeue_lost), whose turn ended with no Bridge to queue them (the runner exited
     while the Bridge was down, or the Bridge stopped before its ``queue_lost`` ran), become turns of their own now,
     once. An adopted or still live runner's wait for its end here (``release_done``, ``finish_detached``). ``app``:
     the butler's Harness app, None when this Bridge has none. With COVEY_TOPIC_STEER on, a topic's messages that

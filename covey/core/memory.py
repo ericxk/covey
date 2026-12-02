@@ -21,7 +21,7 @@ one leaves unused lent to the others, the rules first, then the decisions, the �
 crowded out), then the owner's words first, a whole entry or none (no entry is cut in the middle), the newest first within each
 (of the lead's notes, its decisions and constraints before its facts and contacts); the entries kept get a short number "M123"
 that is the same every turn (a hash of the ref; one taken by another bumps to the next). ``fill`` is the same choice scope by
-scope, with the room used and what was left out: the 设置 card's 记忆 tab says it (app/memory_panel.py) rather than leave it to
+scope, with the room used and what was left out: the 设置 card's 记忆 tab says it (app/memory/memory_panel.py) rather than leave it to
 the one line the block ends with. ``project_view`` is a project's memory as every reader takes it, a member topic's turn, the
 lead's state pack and the web page alike: the same items, parts and choice, its version, and the lines voided since the reader's
 previous turn. Nothing here reads a file but through those stores, and nothing is written. Standard library and core only.
@@ -55,12 +55,12 @@ REFERENCE_CAP = PART_LIMITS[REFERENCE] * 5 // 4  # 待核对参考 (1000) never 
 LIMITS = {GLOBAL: 1200, WORKSPACE: 800, PROJECT: sum(PART_LIMITS.values()), TOPIC: 800}  # Characters of a scope's lines.
 OWNER, LEAD = "owner", "lead"
 # The owner's words that say "from now on" or "note this" (T908 M3a): the one set of trigger words. A turn whose owner's words
-# hold one is told the checkpoint's memory rule (app/memory_turn.py fix_rule), and its words are read by 记忆自己长
-# (app/memory_learn.py), in an ordinary topic, a project's or its lead's alike. Only words that say so (T852): everyday ones
+# hold one is told the checkpoint's memory rule (app/memory/memory_turn.py fix_rule), and its words are read by 记忆自己长
+# (app/memory/memory_learn.py), in an ordinary topic, a project's or its lead's alike. Only words that say so (T852): everyday ones
 # (先, 不要, 别, 不是, 应该, 改成, 又, 必须) are in nearly every message. 总是, 老是 and 说过 are those of a correction said again.
 CUES = ("以后", "每次", "别再", "不要再", "记住", "再也不要", "从现在起", "一律", "永远", "总是", "老是", "说过", "规则是", "默认",
         "记一下", "记下来")
-CORRECTION_WORDS = CUES  # The name app/memory_turn.py reads them by.
+CORRECTION_WORDS = CUES  # The name app/memory/memory_turn.py reads them by.
 OWNER_WORDS = {OWNER: "你说的", LEAD: "它总结的"}
 OWNER_SOURCES = project_memory.OWNERS  # Of a project line: the owner's own words.
 ANSWER_SOURCES = project_memory.ANSWERS  # Of a project line: the owner's answer to a question.
@@ -259,7 +259,7 @@ def project_view(rows, project_id, *, since=None, used=None) -> dict:
     lines but the style line, as ``items`` makes them), kept, left, parts (``fill``'s of the project), voided, new}. ``since``,
     when the reader's previous turn began (None: it had none, or reads it whole): ``voided`` the lines deleted after it,
     as items, ``new`` the refs of the kept ones written after it. ``used`` (``items``): when a turn last used each line, so the
-    choice is the one the turn's own memory block makes (app/memory_turn.py) and what both say was left out is the same count."""
+    choice is the one the turn's own memory block makes (app/memory/memory_turn.py) and what both say was left out is the same count."""
     live = [row for row in rows if not row["deleted"] and row["kind"] != "style"]
     found = items(project=live, project_id=project_id, used=used)
     room = fill(found)[PROJECT]

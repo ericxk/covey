@@ -4,7 +4,7 @@ A turn's settle (app/repos_turn.py) notes each git repository its steps read or 
 list, and the Bridge after the turn (app/path_notes.py) each project directory the owner named in his words: one row per
 path, the topics it was seen in (``topics``, at most MAX_TOPICS, oldest dropped), when it was first and last seen, how often it
 was read, written and named, its kind (``git`` or ``dir``) and the job it was last seen in (``last_job``). Nothing here is
-in force: the map changes only when the owner says so (core/path_memory.py), and 整理记忆 (app/memory_tidy.py) proposes, in
+in force: the map changes only when the owner says so (core/path_memory.py), and 整理记忆 (app/memory/memory_tidy.py) proposes, in
 待审核, the paths seen in two topics or written to. Who filtered what comes in is the caller (core/path_memory.py
 ``eligible``: never the home itself, the data root, the home's run and session roots, a worktree, /tmp, a path of the map or
 one the owner said 不用 to).

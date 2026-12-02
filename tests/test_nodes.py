@@ -1,6 +1,6 @@
 """节点 (docs/architecture.md "节点"): the node program (covey/core/node_agent.py), the hub's registry and records
-(covey/core/nodes.py), the alert rules (covey/core/node_rules.py), the gateway (covey/app/node_gateway.py) with a real
-node joining over TLS on the loopback address under a temporary HOME, and the alert sender (covey/app/node_alerts.py).
+(covey/core/nodes.py), the alert rules (covey/core/node_rules.py), the gateway (covey/app/nodes/node_gateway.py) with a real
+node joining over TLS on the loopback address under a temporary HOME, and the alert sender (covey/app/nodes/node_alerts.py).
 Nothing here touches the real ~/.covey; the end-to-end test fails on a node process it left running."""
 from __future__ import annotations
 
@@ -21,7 +21,8 @@ from unittest import mock
 
 from support import REPO, make_context
 
-from covey.app import node_alerts, node_gateway, pins
+from covey.app import pins
+from covey.app.nodes import node_alerts, node_gateway
 from covey.core.jobs import upsert_job_record
 from covey.cards import node_cards
 from covey.core import node_agent, node_rules, nodes
@@ -685,7 +686,7 @@ class FakeGateway:
 
 class PanelTest(unittest.TestCase):
     def setUp(self):
-        from covey.app import node_panel
+        from covey.app.nodes import node_panel
         self.node_panel = node_panel
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, True)

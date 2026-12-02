@@ -73,7 +73,7 @@ class WebSettingsTest(SettingsCase):
         if FIXTURE:
             with open(FIXTURE, "w") as out:
                 json.dump(data, out, ensure_ascii=False, indent=1)
-        from covey.app.proxy_send import available
+        from covey.app.proxy.proxy_send import available
         # 设备 only with nodes; 代答 only where a sender is (an extension's proxy_sender hook).
         # T619: the card's 配置 is one page here too, every section open (no card's size to keep to).
         self.assertEqual([t["label"] for t in data["tabs"]], ["模型", "常用路径"] + (["代答"] if available() else []))
@@ -741,7 +741,7 @@ class WebSettingsTest(SettingsCase):
         """T1001: the page's QR login as <proxy>/web-login.json says it (a QR past its time is expired, no image), an hour at most;
         a sender whose login cannot hand its QR to the page is refused with where to log in instead."""
         from covey.app import web_panels
-        from covey.app.proxy_commands import WEB_LOGIN, ProxyCommands
+        from covey.app.proxy.proxy_commands import WEB_LOGIN, ProxyCommands
         from covey.core import proxy as records
         from covey.core.state import write_json
         state = self.ctx.state_dir
@@ -1591,7 +1591,7 @@ class HomeSettingsTest(SettingsCase):
 
 
 class RoleRulesTest(SettingsCase):
-    """数据约定 v57: the ``home_files`` item's ``roles`` (app/rule_layers.py) and the page's three changes of the owner's additions
+    """数据约定 v57: the ``home_files`` item's ``roles`` (app/memory/rule_layers.py) and the page's three changes of the owner's additions
     to the butler's and the lead's rules (core/role_rules.py), through Ops.run as the page's ``settings`` operation is done."""
 
     def setUp(self):

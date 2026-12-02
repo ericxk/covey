@@ -32,7 +32,7 @@
 | `app/card_routing.py` | 消息、菜单、卡片点击的路由（`UnifiedBridgeApp` 的 mixin） |
 | `app/card_actions.py` | 按钮动作表 `ACTIONS`、已下线按钮的回复 `RETIRED_TEXT` |
 | `app/card_lanes.py`、`app/card_queue.py` | 点击的分道和后续；控制器的有界队列 |
-| `app/steer_forms.py`、`app/steer_receipts_flow.py` | 补充表单；补充回执卡 |
+| `app/steer/steer_forms.py`、`app/steer/steer_receipts_flow.py` | 补充表单；补充回执卡 |
 
 ## 公开事件契约
 
@@ -177,7 +177,7 @@
 - 旧卡兼容：整卡换成选项页的 `bridge_launch_page`、`bridge_switch_page`（值带 `page`）重画成那一行展开，`page` 为空即全部收起；更早的下拉框回调照旧。
 - 都继承 `CardActionQueue`（`app/card_queue.py`）：各自一个有界队列，第一次点击时起 worker。队列满时丢弃这次点击并记 `busy`。
 - 表单内容要变时整卡原位替换，经 `app/launch.py` 的 `rebuild_launch_card`：卡锁内先登记新表单（新 token）再 PUT 整卡；只换卡面用 `app/form_cards.py` 的 `replace_form_card`。CardKit 确认后旧表单记 `replaced`（`replaced_by` 指向新表单），旧卡上点“开始任务”按新表单启动；未确认时新表单记 `unpublished`，永不启动。
-- 旧卡统一回已失效：点击时读到的记录不是当前形状（两卡式或 schema 3 之前的启动卡 `app/launch.py` 的 `stale_form`，加工作区选择之前的换配置卡 `cards/switch_form.py` 的 `stale_form`，一次只查一个名字时的代答设置卡 `app/proxy_panel.py` 的 `stale_view`，带翻页按钮的任务卡，已下架 Harness 的任务卡），只回一句“这张卡已失效，请重新发起。”：控制器自己调 `app/card_actions.py` 的 `tell_stale`，话题里的处理函数抛 `StaleCard`，由 `app/app.py` 的 `card_action_failed` 回这一句（不加“…未完成：”）。不改记录和卡面，`tests/golden/cards.json` 不变（[改名与兼容 · 旧话题冻结与旧卡已失效](compat.md#旧话题冻结与旧卡已失效)）。
+- 旧卡统一回已失效：点击时读到的记录不是当前形状（两卡式或 schema 3 之前的启动卡 `app/launch.py` 的 `stale_form`，加工作区选择之前的换配置卡 `cards/switch_form.py` 的 `stale_form`，一次只查一个名字时的代答设置卡 `app/proxy/proxy_panel.py` 的 `stale_view`，带翻页按钮的任务卡，已下架 Harness 的任务卡），只回一句“这张卡已失效，请重新发起。”：控制器自己调 `app/card_actions.py` 的 `tell_stale`，话题里的处理函数抛 `StaleCard`，由 `app/app.py` 的 `card_action_failed` 回这一句（不加“…未完成：”）。不改记录和卡面，`tests/golden/cards.json` 不变（[改名与兼容 · 旧话题冻结与旧卡已失效](compat.md#旧话题冻结与旧卡已失效)）。
 
 不属于任何话题的主人卡片在话题路由之前由 `PANELS` 表处理（见下节第 3 步），kind 都在 `ACTIONS`，除欢迎卡的「发这句」外都不建任务。它们多数由机器人菜单（`app/bot_menu.py`）发到主人私聊；菜单同一项再点、它的卡还是私聊里最新的顶层消息时，卡经自己的记录原地收起或展开（`MenuPanel.toggle`）。回带卡上“这一轮中途的汇报”展开后点正文（`bridge_fold_close`，`app/fold_close.py`）也在这里认领：Bridge 用发出时记下的卡（`fold-cards/`，同一张卡也在 `answer-cards/` 记着时用那份）在回执之后整卡改写，折叠换下一个 ID（`<element_id>_s<n>`）收起，不建任务。
 

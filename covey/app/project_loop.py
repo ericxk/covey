@@ -532,7 +532,7 @@ def woken(state_dir, job) -> bool:
 
 
 def owner_steered(state_dir, job, log=None) -> bool:
-    """The owner's words go into ``job``, a supplement it is about to take (app/steering.py deliver_steer: his message in the
+    """The owner's words go into ``job``, a supplement it is about to take (app/steer/steering.py deliver_steer: his message in the
     topic, the butler's project_send, the web page). A project lead's wake-up turn is his now (W0-2): its record says
     ``owner_present``, so its reply is sent (``silent``) and what it hands out relays as his turn's does, and the wake-ups
     count afresh (``owner_spoke``), as his own turn's would. Written before the supplement is sent (P1-8: a turn that took it
@@ -943,7 +943,7 @@ def consult_project(state_dir, record) -> str:
 def consult_tokens(log, state_dir, job) -> None:
     """A consult's turn that ended (协作 ``collab_ask``, in a 咨询通道): its tokens counted once in its project
     (``consult_project``), so asking one another spends the same budget as working. No receipt, nothing in the library:
-    its collaboration tells the lead (app/collab_flow.py)."""
+    its collaboration tells the lead (app/collab/collab_flow.py)."""
     key = job_key(str(job_field(job, "message_id")), job_field(job, "job_id"))
     record = find_job_record(Path(state_dir), key) or {}
     if str(record.get("status") or "") not in COUNTED or turn_source.kind(record) != turn_source.ASK:
@@ -974,7 +974,7 @@ def after_runner(log, state_dir, job) -> None:
         record = find_job_record(Path(state_dir), key) or {}
         status = str(record.get("status") or "")
         if status not in COUNTED or not turn_source.behavior(record).own_delivery:
-            return  # Nor a 协作 ask's turn: its collaboration writes the lead's receipt (app/collab_flow.py), no thread_end.
+            return  # Nor a 协作 ask's turn: its collaboration writes the lead's receipt (app/collab/collab_flow.py), no thread_end.
         ended = found.role == projects.MEMBER and status in RECEIPT_ENDS
         whole = kept_reply(log, state_dir, found.id, topic, key, record) if ended else ""  # Whether or not it is the first look.
         # 话题优先: a failed turn whose automatic retry is to come waits for the retry's end (``held_ends``), and a look that

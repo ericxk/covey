@@ -1,4 +1,4 @@
-"""派活时挑带 (app/memory_picks.py, T923 DESIGN §3, §10.4): what the butler or a project's lead names in ``memory`` is checked
+"""派活时挑带 (app/memory/memory_picks.py, T923 DESIGN §3, §10.4): what the butler or a project's lead names in ``memory`` is checked
 code by code (in force, a 资料, of 全局 or the lead's own project, at
 most 5 and 800 characters with what the topic carries already), each refused one said with why; the ones taken are kept in
 the topic's ``memory_carried`` once each and read back as they are now."""
@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-from covey.app import memory_picks
+from covey.app.memory import memory_picks
 from covey.core import memstore, projects
 
 PID, OTHER, CHAT = "a1b2c3d4e5f6", "f6e5d4c3b2a1", "oc_owner_dm"

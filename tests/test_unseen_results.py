@@ -317,7 +317,7 @@ class AsksTest(unittest.TestCase):
                 asks = looked.asks(self.state, CHAT, board_read.waits(self.state, CHAT, self.now), self.now, proposals=True)
                 self.assertEqual((asks.counts()["waiting"], asks.count()), (2, 6))
                 self.assertEqual(list(asks.proposals), [record["id"]])
-                # 还有 N 件等你 under an answered question (app/question_display.py): the 看板's 等你, in the private chat.
+                # 还有 N 件等你 under an answered question (app/questions/question_display.py): the 看板's 等你, in the private chat.
                 self.assertEqual(overview.waiting_count(self.state, CHAT, self.now, proposals=True), 2)
                 self.assertEqual(overview.waiting_count(self.state, CHAT, self.now), 1)
                 view, card = self.board()

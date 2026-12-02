@@ -2,7 +2,7 @@
 memory; for a disk who wrote the most, how fast it grew and its biggest places) and the same card redrawn in place
 once it clears (✅ … 已恢复 · 持续 25 分钟); ``alert_text`` is the Markdown sent when Feishu refuses the card. Times are the machine's local time, as on every card.
 
-``machine_lines`` says one node's state in a line or two, for the 设备 tab (app/node_panel.py) and the butler.
+``machine_lines`` says one node's state in a line or two, for the 设备 tab (app/nodes/node_panel.py) and the butler.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def clock(seconds, *, dated=False):
 
 
 def since(seconds):
-    """When an alert began, dated when not today: one that waited out the night (app/node_alerts.py hold) began
+    """When an alert began, dated when not today: one that waited out the night (app/nodes/node_alerts.py hold) began
     yesterday."""
     return clock(seconds, dated=time.localtime(seconds)[:3] != time.localtime()[:3])
 

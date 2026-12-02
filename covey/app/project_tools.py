@@ -15,14 +15,14 @@ app/butler_env.py describes them; app/butler_tools.py puts them with the butler'
   into the lead turn's own checkpoint (core/jobs.py checkpoint_file, under its lock) with ``origin`` ``project_ask``: at the
   turn's end app/runs.py makes the card of them as of any turn's checkpoint (the 等你 count, the web page, T889's node budget),
   the question record keeps the origin. A second call, or a later turn's, takes the lead's questions still pending in (their
-  ids kept), at most ASK_MAX; the older card folds once the new one is shown (app/questions.py fold_older_questions). A
+  ids kept), at most ASK_MAX; the older card folds once the new one is shown (app/questions/questions.py fold_older_questions). A
   deploy question (``kind`` deploy with ``deploy``) the owner says yes to gives an approval (app/project_approvals.py).
 - ``project_note`` (a line for the project's card; ``report`` marks what the owner is to hear, filtered by the style; the
   kind ``ask`` of W0-2 is taken one release more and asked with ``project_ask``),
   ``project_goal`` (the goal and its done-when as the lead keeps them, ``lead_goal``: the web page shows it under the project's name),
   ``project_remember`` (the project's memory: ``kind`` rule or note, a ``title`` of at most 40 characters, through the one
   write gate, core/memory_gate.py write, 负责人记的: it holds at once in the project and waits for no one, and the lead's card
-  says "负责人记下了：…" with 不对 (the job's ``lead_notes``, app/memory_collect.py show); the older kinds that wrote memory.json
+  says "负责人记下了：…" with 不对 (the job's ``lead_notes``, app/memory/memory_collect.py show); the older kinds that wrote memory.json
   straight are gone (T908 M3b). A line that is a state of the moment, ``SNAPSHOT`` or the gate's, is refused: it goes to the
   brief or ``project_note``; a rule past the project's room for the lead's rules (core/memory_review.py RULE_CAPS) is refused
   until it merges or demotes one), ``project_memory_revise`` (the lead updates, replaces or puts away a line of it, by its id or
@@ -807,7 +807,7 @@ def remember_new(state, pid, kind, text, request):
 
 def card_line(state, request, entry) -> None:
     """负责人记下了：<the rule> · 管这个专项, with 不对, on the lead's card of this turn: a note in the job's ``lead_notes`` that
-    app/memory_collect.py shows with the turn's other memory lines once it ends. Never raises."""
+    app/memory/memory_collect.py shows with the turn's other memory lines once it ends. Never raises."""
     try:
         job = find_job_record(state, str(request.job_key or "")) or {}
         if not job.get("key"):

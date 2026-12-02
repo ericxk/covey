@@ -667,7 +667,7 @@ class TurnTest(TracksCase):
         for options, fresh in ((forked, False), (None, True)):
             with mock.patch.object(runtime_tracks, "fork_options", return_value=options):
                 prompt, rules, system, _ = self.claude.runs._prompt(_Live(ctx), job, None)
-            self.assertTrue(system)  # The rules at the system level (app/rules_sent.py): never in front of the message.
+            self.assertTrue(system)  # The rules at the system level (app/memory/rules_sent.py): never in front of the message.
             self.assertNotIn(rules, prompt)
             self.assertIn("同时在做的几件事之一" if options else "最近的对话：", prompt)
         with mock.patch.dict(os.environ, {"COVEY_SYSTEM_RULES": "0"}):

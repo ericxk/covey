@@ -99,9 +99,9 @@ STOP_ALIAS = "project-stop-"  # The Bridge's own message a forwarded stop of a p
 
 def stop_task(host, ctx, topic, chat, job, event_id, by="project") -> None:
     """Ask ``job`` of ``topic`` to stop as a click on its card's 停止 does; ``by`` says who (core/jobs.py STOP_SOURCES),
-    RECALLED: the owner recalled the message the task came from (app/source_watch.py), so its card says that instead of
+    RECALLED: the owner recalled the message the task came from (app/steer/source_watch.py), so its card says that instead of
     a click. A job in a live task runner is stopped there, by
-    that click forwarded to the runner (app/runner_ipc.py forward_card_action, as app/butler_tracks.py and app/proxy.py
+    that click forwarded to the runner (app/runner_ipc.py forward_card_action, as app/butler_tracks.py and app/proxy/proxy.py
     stop_job do): the runner owns the job, and a stop set only in this Bridge's copy of it reaches nobody (the
     threads' commands would run on to their end). The click names an alias of the topic's own (``STOP_ALIAS``),
     so the runner routes it to that topic whatever card the job has (a lead's quiet turn has none). Any other job (queued,

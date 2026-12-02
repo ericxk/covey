@@ -6,11 +6,11 @@ COVEY_PROJECTS=1 and COVEY_PROJECT_MEMORY=1; with either off every function here
   lead's (it has its pack, app/project_lead.py) and a 代答 topic get none. The memory is ``memory_view``'s, the one read the
   lead's pack and the web page take too (core/memory.py project_view): its three layers, each with its own room, what was
   voided since the topic's previous turn, the version.
-- ``remember_answer`` (app/questions.py): the owner's answer to a question card becomes decisions (core/memstore.py
+- ``remember_answer`` (app/questions/questions.py): the owner's answer to a question card becomes decisions (core/memstore.py
   add_decision: the project's decisions.jsonl for a project's topic or lead, the topic's for an ordinary topic), one a question
   answered ("主人答：question→answer", ``answer_line``; ``question_ref`` the record's token and the question's place, so an answer
   submitted again is not noted twice). Feedback and skipped answers do not, nor the card's own extra question
-  (app/question_dedup.py; ``settle`` takes the owner's pick there), nor what is no answer (``real``, rules alone: words typed
+  (app/questions/question_dedup.py; ``settle`` takes the owner's pick there), nor what is no answer (``real``, rules alone: words typed
   in the topic that are none of the options, or a reply that asks back or holds on). A question that names an entry of another project's memory
   by its id (``elsewhere``) is history at once. ``decision_rows``: those decisions as the lines of the project's memory read
   them (core/memory.py project_view), so every reader of it (a member topic's turn, the lead's pack, triage's grounds) has them.
@@ -29,7 +29,7 @@ import re
 import time
 from pathlib import Path
 
-from covey.app import question_dedup
+from covey.app.questions import question_dedup
 from covey.app.answers import MESSAGE, SKIPPED
 from covey.app.prompts import project_block, project_memory_lines
 from covey.core import board_read
@@ -123,7 +123,7 @@ def memory_view(ctx, job):
 def block(ctx, job, *, resumed: bool) -> str:
     """The project block for ``job``'s turn in ``ctx``'s topic: '' unless it is a topic of a project that is not cancelled.
     ``resumed``: the memory alone (the session read the library's index when it began). With COVEY_MEMORY=1 the memory is in
-    the one memory block (app/memory_turn.py), so only the library's index is here."""
+    the one memory block (app/memory/memory_turn.py), so only the library's index is here."""
     try:
         found = member_record(ctx, job)
         if found is None:
@@ -192,17 +192,17 @@ def remember_answer(state_dir, topic_id, record, log=None, *, owners=False, sett
     add_decision): the project's (COVEY_PROJECT_MEMORY=1) for a topic or the lead of a project, the topic's own (COVEY_MEMORY on)
     for an ordinary one; a decision each question answered (``answer_line``), its ``question_ref`` ``<token>-<place>`` so it is
     noted once; one whose question is about another project's memory is history (``elsewhere``). Only for ``owners``: the
-    owner himself submitted it (app/questions.py owner_submitted: his click, his message in the topic, his answer on the web
+    owner himself submitted it (app/questions/questions.py owner_submitted: his click, his message in the topic, his answer on the web
     page or the one he gave the butler); an answer not known to be his is never noted as ``who="owner"`` (W0-1: the words a
     lead or the butler sent a waiting topic had been noted as the owner's). Only the record's
-    ``questions``: the card's extra question (app/question_dedup.py) is never a decision, its pick goes to ``settle``, which
+    ``questions``: the card's extra question (app/questions/question_dedup.py) is never a decision, its pick goes to ``settle``, which
     writes its rule only for ``owners`` too.
     An answer the lead gave in the owner's place (COVEY_PROJECT_TRIAGE=1: the record is still ``held`` while it is saved,
     app/triage.py ``answer``) is not the owner's word and is not noted; the 分流记录 and the decision log hold it, and the
     owner corrects it in the topic (the 分流记录's 不对 is retired, T898). A question the lead passed on (``escalated``) and the owner answered is noted as always.
     ``settles``: whether the extra question's pick writes its rule (WAVE12 C2: the owner's own click or web page answer;
-    ``owners`` when not given); ``proof``: that click's core/memory_gate.py Proven (app/memory_proof.py by_click), which the
-    rule is written through. ``origin``: where the owner's word came in (app/questions.py: the question's token, his
+    ``owners`` when not given); ``proof``: that click's core/memory_gate.py Proven (app/memory/memory_proof.py by_click), which the
+    rule is written through. ``origin``: where the owner's word came in (app/questions/questions.py: the question's token, his
     message's id, ``via``), kept on each decision's origin. Only real answers (``answered``, ``real``) are noted, and only a
     real answer is what a rule of the extra question says to do."""
     settles = owners if settles is None else settles

@@ -98,13 +98,13 @@ class CardActionTableTest(unittest.TestCase):
         before_routing |= WEB_LOGIN_KINDS  # 网页登录确认 (app/web_login.py).
         before_routing |= {WELCOME_KIND}  # 发这句 on the welcome card (app/welcome.py).
         before_routing |= {GROUP_MENU_KIND}  # A personal group's menu card (app/group_menu.py).
-        before_routing |= NODE_PANEL_KINDS  # The 设置 card's 设备 tab (app/node_panel.py).
-        before_routing |= MEMORY_PANEL_KINDS  # The 设置 card's 记忆 tab (app/memory_panel.py).
+        before_routing |= NODE_PANEL_KINDS  # The 设置 card's 设备 tab (app/nodes/node_panel.py).
+        before_routing |= MEMORY_PANEL_KINDS  # The 设置 card's 记忆 tab (app/memory/memory_panel.py).
         before_routing |= set(TIDY_KINDS)  # 整理专项's cards (app/project_tidy.py).
-        before_routing |= {COLLAB_STOP}  # 停止这次协作 on the 协作卡 (app/collab_cards.py).
+        before_routing |= {COLLAB_STOP}  # 停止这次协作 on the 协作卡 (app/collab/collab_cards.py).
         before_routing |= {FOLD_CLOSE_KIND}  # A click on the text of 这一轮中途的汇报 under a relay (app/fold_close.py).
         before_routing |= {OWNER_SEND, OWNER_SEND_DROP, OWNER_SEND_PICK,
-                           OWNER_SEND_ASK}  # The 代发草稿 card (app/owner_send.py).
+                           OWNER_SEND_ASK}  # The 代发草稿 card (app/proxy/owner_send.py).
         before_routing |= BATCH_SWITCH_KINDS  # The 批量换配置 card (app/batch_switch.py).
         before_routing |= IMPORT_KINDS  # The 首次导入 card (app/first_import.py).
         init = next(node for node in walk(parse(read(PACKAGE / "app" / "app.py")))
@@ -454,10 +454,10 @@ class EntrypointTests(unittest.TestCase):
         # Repo review R9: Proxy holds its parts; the web side (sending as the owner, the tool's login) imports
         # none of the others but the send side, the commands and the take-in only its reads, the topics none,
         # and the web side runs the tool outside Proxy.lock (rule 1).
-        app = PACKAGE / "app"
-        parts = {f"covey.app.{name}" for name in ("proxy", "proxy_commands", "proxy_send", "proxy_panel",
+        app = PACKAGE / "app" / "proxy"
+        parts = {f"covey.app.proxy.{name}" for name in ("proxy", "proxy_commands", "proxy_send", "proxy_panel",
                                                            "proxy_resend", "proxy_intake", "proxy_topics")}
-        send = {"covey.app.proxy_send"}
+        send = {"covey.app.proxy.proxy_send"}
         allowed = {"proxy_send": set(), "proxy_commands": send, "proxy_intake": send,
                    "proxy_topics": set()}
         for name, may in allowed.items():
@@ -1077,7 +1077,7 @@ class AssistExitTest(unittest.TestCase):
             self.assertFalse((PACKAGE / rel).exists(), rel)
         self.assertEqual(set(assist.FEATURES), {"track", "tidy", "backfill", "learn", "import"})
         self.assertEqual(assist.SHOWN, ("track", "tidy", "learn"))
-        for rel in ("app/stuck_check.py", "app/memory_tidy.py"):
+        for rel in ("app/stuck_check.py", "app/memory/memory_tidy.py"):
             with self.subTest(rel=rel):
                 self.assertNotIn("assist.ask(", read(PACKAGE / rel))
 
@@ -1089,7 +1089,7 @@ class AssistExitTest(unittest.TestCase):
     def test_every_feature_is_asked_through_the_exit(self):
         from covey.app import assist
         users = {"track": "app/butler_tracks.py", "tidy": "app/tidy_run.py", "backfill": "app/project_sorter.py",
-                 "learn": "app/memory_learn.py", "import": "app/first_import.py"}
+                 "learn": "app/memory/memory_learn.py", "import": "app/first_import.py"}
         self.assertEqual(set(users), set(assist.FEATURES))
         for feature, rel in users.items():
             with self.subTest(feature=feature):
@@ -1103,7 +1103,7 @@ class AssistExitTest(unittest.TestCase):
     def test_the_callers_of_the_exit_are_seen_and_it_takes_no_redacted(self):
         from covey.app import assist
         callers = {rel for rel, source in gated_sources() if module_calls(source, self.ASK)}
-        self.assertLessEqual({"covey/app/project_sorter.py", "covey/app/memory_learn.py"}, callers)  # The scan sees them.
+        self.assertLessEqual({"covey/app/project_sorter.py", "covey/app/memory/memory_learn.py"}, callers)  # The scan sees them.
         self.assertNotIn("redacted", inspect.signature(assist.ask).parameters)
         self.assertNotIn("redacted", inspect.signature(assist.judge).parameters)
         from covey.core import assist as records
@@ -1204,7 +1204,7 @@ def against(found, listed):
 
 class MemoryWriteTest(unittest.TestCase):
     """G6 (WAVE12 C11): core/memstore.py's writes and principles.save are called only by core/memory_gate.py and the store's
-    own modules; core/memory_gate.py's Proven is made only by app/memory_proof.py. The owner's words of a turn (记忆自己长,
+    own modules; core/memory_gate.py's Proven is made only by app/memory/memory_proof.py. The owner's words of a turn (记忆自己长,
     a checkpoint's memory, the butler's memory_save) go through core/memory_gate.py write alone (T908 M3a); the callers
     still writing on their own are listed (``WRITES``) until their packages move them behind it."""
 
@@ -1212,13 +1212,13 @@ class MemoryWriteTest(unittest.TestCase):
              "covey.core.principles": {"save"}}
     PROOF = {"covey.core.memory_gate": {"Proven"}}
     OWN = {"covey/core/memory_gate.py", "covey/core/memstore.py", "covey/core/memory_review.py", "covey/core/migrate.py"}
-    MAKER = "covey/app/memory_proof.py"
+    MAKER = "covey/app/memory/memory_proof.py"
     WRITES = {  # "<file>::<enclosing def>::<module>.<function>": calls.
         "covey/app/butler_knowledge.py::memory_revise::memstore.add": 1,
         "covey/app/butler_knowledge.py::memory_revise::memstore.add_decision": 1,
         "covey/app/butler_knowledge.py::memory_revise::memstore.supersede": 1,
         "covey/app/butler_tools.py::principle_save::principles.save": 1,
-        "covey/app/memory_panel.py::MemoryPanel.put_away::memstore.archive": 1,
+        "covey/app/memory/memory_panel.py::MemoryPanel.put_away::memstore.archive": 1,
         "covey/app/project_context.py::remember_answer::memstore.add_decision": 1,
         "covey/app/project_tools.py::revise_decision::memstore.settle": 1,
         "covey/app/project_tools.py::revise_decision::memstore.supersede": 1,
@@ -1246,7 +1246,7 @@ class MemoryWriteTest(unittest.TestCase):
         self.assertEqual(stale, {}, "这几处已经不直接写了：把它们从 WRITES 里删掉")
 
     def test_only_memory_proof_makes_a_proven(self):
-        self.assertEqual(self.proofs(gated_sources()), [], "Proven 只由 app/memory_proof.py 核对后构造")
+        self.assertEqual(self.proofs(gated_sources()), [], "Proven 只由 app/memory/memory_proof.py 核对后构造")
 
     def test_an_alias_a_new_caller_and_a_stale_listing_are_caught(self):
         sources = [("covey/app/a.py", "from covey.core import memstore as ms\ndef f():\n    ms.add(1)\n    ms.find(1)\n"),
@@ -1255,7 +1255,7 @@ class MemoryWriteTest(unittest.TestCase):
                    ("covey/app/d.py", "from covey.core import memstore\nstore = memstore\nstore.archive(1)\n"),
                    ("covey/core/memstore.py", "def add():\n    pass\nadd()\n"),
                    ("covey/app/e.py", "from covey.core.memory_gate import Proven as P\nP(1, 'owner')\n"),
-                   ("covey/app/memory_proof.py", "from covey.core import memory_gate\nmemory_gate.Proven(1, 'owner')\n")]
+                   ("covey/app/memory/memory_proof.py", "from covey.core import memory_gate\nmemory_gate.Proven(1, 'owner')\n")]
         found = self.writes(sources)
         self.assertEqual(found, {"covey/app/a.py::f::memstore.add": 1, "covey/app/b.py::<module>::memstore.settle": 1,
                                  "covey/app/c.py::K.g::principles.save": 1, "covey/app/d.py::<module>::memstore.archive": 1})
@@ -1330,7 +1330,7 @@ class TurnSourceStampTest(unittest.TestCase):
     NEW = {"relay", "lead", "wake", "answer", "answer_for"}
     NAMES = {"RELAY", "LEAD", "WAKE", "ANSWER", "ANSWER_FOR"}
     STAMPED = {  # "<file>::<enclosing def>::<kind>": calls (W1-B, W1-A).
-        # W1-B: the continuations of answers (app/questions.py _queue_continuation queues them so).
+        # W1-B: the continuations of answers (app/questions/questions.py _queue_continuation queues them so).
         "covey/app/answers.py::continuation_source::answer": 1,
         "covey/app/answers.py::continuation_source::answer_for": 1,
         # W1-B: the butler's hand-on to a project's lead (project_send's work, ``_send`` since W2-B's once-a-turn), and to a

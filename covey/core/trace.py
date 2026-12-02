@@ -191,7 +191,7 @@ class ToolTrace:
     def compactions(self) -> int:
         """How many times the main task's context was compacted in this turn (its ``context_compaction`` steps that ended
         well: before the turn when the Bridge asked, or within it); a subtask's own do not count. The job record's
-        ``compactions`` (app/interaction.py): the next turn sends its rules whole after one (app/rules_sent.py)."""
+        ``compactions`` (app/interaction.py): the next turn sends its rules whole after one (app/memory/rules_sent.py)."""
         return sum(1 for step in self.steps.values() if step.get("title") == COMPACT_STEP and step.get("status") == "done")
 
     def tree(self):

@@ -582,21 +582,21 @@ class CliReadTests(unittest.TestCase):
             transport.cli_json(["lark-cli"], timeout=1, runner=self.runner(stdout="[1]")[0], expect=dict)
 
     def test_the_owners_reads_for_代答_say_what_they_said(self):
-        from covey.app.proxy_send import user_cli
+        from covey.app.proxy.proxy_send import user_cli
         cases = (((1, self.ERROR, "e"), "permission denied: im:message"), ((1, "", " too\n many "), "too many"),
                  ((5, "", ""), "lark-cli rc=5"), ((1, "", "y" * 400), "y" * 300))
         for (returncode, stdout, stderr), said in cases:
             run, calls = self.runner(returncode, stdout, stderr)
-            with mock.patch("covey.app.proxy_send.subprocess.run", run), self.assertRaises(RuntimeError) as caught:
+            with mock.patch("covey.app.proxy.proxy_send.subprocess.run", run), self.assertRaises(RuntimeError) as caught:
                 user_cli("me", "im", "+chat-search", "--query", "q")
             self.assertEqual((type(caught.exception), str(caught.exception)), (RuntimeError, said))
         self.assertEqual(calls[0], (["lark-cli", "--profile", "me", "im", "+chat-search", "--query", "q", "--as", "user",
                                      "--format", "json"], {"capture_output": True, "text": True, "timeout": 60, "check": False}))
         run, calls = self.runner(stdout='{"data": {"chats": []}}')
-        with mock.patch("covey.app.proxy_send.subprocess.run", run):
+        with mock.patch("covey.app.proxy.proxy_send.subprocess.run", run):
             self.assertEqual(user_cli("me", "x", timeout=7), {"data": {"chats": []}})
         self.assertEqual(calls[0][1]["timeout"], 7)
-        with mock.patch("covey.app.proxy_send.subprocess.run", self.runner(stdout="")[0]), \
+        with mock.patch("covey.app.proxy.proxy_send.subprocess.run", self.runner(stdout="")[0]), \
                 self.assertRaises(ValueError):
             user_cli("me", "x")
 

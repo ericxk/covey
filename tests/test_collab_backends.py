@@ -13,7 +13,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import REPO, make_context, make_job
-from covey.app import collab_channel, tool_limits
+from covey.app import tool_limits
+from covey.app.collab import collab_channel
 from covey.backends.claude import argv as claude_argv
 from covey.backends.claude.bridge import ClaudeBackend
 from covey.backends.codex import appserver, consult, turn
@@ -282,7 +283,7 @@ class CapabilityTest(unittest.TestCase):
 
 
 class ForkPlanTest(unittest.TestCase):
-    """app/collab_channel.py fork_plan: the helper's session as it is now, only read."""
+    """app/collab/collab_channel.py fork_plan: the helper's session as it is now, only read."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

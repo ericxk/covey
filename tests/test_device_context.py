@@ -18,7 +18,7 @@ from support import make_context, make_job
 from support.fake_device import FakeDevice
 from support.world import TopicFixture
 
-from covey.app import knowledge_turn
+from covey.app.memory import knowledge_turn
 from covey.app.access import Access
 from covey.app.prompts import workspace_block
 from covey.app.runner_spawn import dump_job, load_job

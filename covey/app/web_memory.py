@@ -38,7 +38,7 @@ import secrets
 import time
 from pathlib import Path
 
-from covey.app import memory_turn
+from covey.app.memory import memory_turn
 from covey.app.prompts import memory_block
 from covey.cards.memory_panel import center_url as memory_card_url
 from covey.core import (knowledge, memory, memory_gate, memory_review, memory_rev, memory_usage, memstore, path_memory, principles,
@@ -148,7 +148,7 @@ def _origin_bare(source, by="", state_dir=None, cache=None) -> dict:
     butler = False
     if not topic and job_key and state_dir is not None:
         topic, butler = _job_topic(state_dir, job_key, cache)
-    if source.get("from") and (job_key or topic):  # app/memory_collect.py: a line of a topic's memory raised to 全局.
+    if source.get("from") and (job_key or topic):  # app/memory/memory_collect.py: a line of a topic's memory raised to 全局.
         return {"origin": f"话题 {topic} 里升为全局的" if topic else "话题里升为全局的", "quote": quote, "topic": topic}
     if by == "topic" or (topic and not butler):
         return {"origin": f"话题 {topic} 里记的" if topic else "话题里记的", "quote": quote, "topic": topic}
@@ -330,7 +330,7 @@ def in_progress(entry) -> bool:
 
 
 def over_room(entries, scope) -> set:
-    """The refs of the rules of one store past its room: the active rules a turn lists only by title as app/memory_turn.py
+    """The refs of the rules of one store past its room: the active rules a turn lists only by title as app/memory/memory_turn.py
     ``pick_rules`` gives the room (the owner's first, then the newest); never dropped by use (裁决 A9)."""
     rules = [e for e in entries if e.kind == "rule" and e.status == "active"]
     _, left = memory_turn.pick_rules(rules, scope)
@@ -398,7 +398,7 @@ class Store:
             if found:
                 self.topics[tid] = found
         self.review = memstore.review_items(self.state)
-        self.live_cache = {}  # app/memory_turn.py in_progress's: each asking topic's job records read once a build.
+        self.live_cache = {}  # app/memory/memory_turn.py in_progress's: each asking topic's job records read once a build.
         self.over = set()
         for found, scope in [(self.globals, "global"), *((found, "project") for _, found in self.projects.values()),
                              *((found, "topic") for found in self.topics.values())]:
@@ -412,7 +412,7 @@ class Store:
         return _topic_facts(self.state, tid, self.topic_cache)
 
     def in_progress(self, entry) -> bool:
-        """在办 as the turns carry a decision (app/memory_turn.py ``in_progress``, docs/butler.md 记忆): a topic's
+        """在办 as the turns carry a decision (app/memory/memory_turn.py ``in_progress``, docs/butler.md 记忆): a topic's
         own while it is active; a project's as the project's other topics carry it (14 days at most, ended by the asking
         topic's delivered commit, kept while it was decided or its topic had a turn within IN_PROGRESS_HOURS)."""
         if entry.kind != "decision":
@@ -678,7 +678,7 @@ def center_url(code="", scope="") -> str:
 
 
 def overview(state_dir, now=None) -> dict:
-    """What the 设置 card's 记忆 tab and the evening digest show (app/memory_panel.py, app/digest.py): {counts (the active
+    """What the 设置 card's 记忆 tab and the evening digest show (app/memory/memory_panel.py, app/digest.py): {counts (the active
     rules, decisions and notes, ``pending`` the open items of 待审核), rules_by (the active rules of 全局, of the projects and
     of the topics: {global, project, topic}), scopes [{key, title, counts}] (全局, 话题, each project with memory), review: the
     open items, the oldest first [{key, type, title, text, suggest, items?}] (a 推断全局's held line in ``items``, a 放行类's
@@ -1054,7 +1054,7 @@ def edit_v43(state_dir, payload, *, token="", now=None, op_id="", home=None, pro
     refs (the entries written), home (true when the home's AGENTS.md was written or put back)}. ValueError says why nothing
     changed. ``op_id``: the page's operation, the origin of what ``add`` writes (``web_origin``); an ``edit`` keeps the origin
     the entry had. ``batch`` is several of them at once (``batch``). ``home`` (the home's directory) and ``proof`` (the owner's
-    click, app/memory_proof.py by_click) are what an AGENTS.md 建议 reads (v53: accept with ``to`` and ``base``, the hash of
+    click, app/memory/memory_proof.py by_click) are what an AGENTS.md 建议 reads (v53: accept with ``to`` and ``base``, the hash of
     AGENTS.md the page previewed)."""
     action = str(payload.get("action") or "")
     if action not in ACTIONS_V43:

@@ -1,5 +1,5 @@
 """协作记录 (docs/architecture.md 多参与者协作 · 协作记录与状态机, COVEY_COLLAB): one file a collaboration,
-<state>/collab/<id>.json, written by the Bridge alone (app/collab_flow.py), under its lock and never across a network call
+<state>/collab/<id>.json, written by the Bridge alone (app/collab/collab_flow.py), under its lock and never across a network call
 (rule 1). A state changes only by core/collab.py's tables (``move_ask``, ``move_collab``: ``collab.moved``), so an ended
 ask or collaboration never runs again, and a late answer is kept without waking anybody.
 

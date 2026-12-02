@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from covey.app import availability, detached
-from covey.app import devices as device_turns
+from covey.app.nodes import devices as device_turns
 from covey.app import policy_guard, worker
 from covey.app.app import BridgeApp
 from covey.app.recovery_cards import recovery_card, recovery_text

@@ -298,7 +298,7 @@ class LeadCheckpointTest(unittest.TestCase):
         job = SimpleNamespace(checkpoint_path="/nonexistent/checkpoints/lead-1.json", recovery_context=None, topic_id=LEAD,
                               chat_id=CHAT, message_id="lead-1", job_id=1)
         with mock.patch("covey.app.runs.proxy_topic", return_value=False), \
-                mock.patch("covey.app.owner_send.untaken", side_effect=lambda ctx, job, prior: prior):
+                mock.patch("covey.app.proxy.owner_send.untaken", side_effect=lambda ctx, job, prior: prior):
             self.assertEqual(Runs._checkpoint_note(runs, ctx, job), "")
 
 

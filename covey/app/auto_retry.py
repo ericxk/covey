@@ -202,7 +202,7 @@ def plan(harness, ctx, job, turn, now=None):
     if outcome is not None and getattr(outcome, "policy_event", None) is not None:
         return None  # Even a cleanup/transport failure cannot erase a latched policy stop.
     if not turn_source.behavior(job).own_delivery:
-        return None  # A 协作 ask's turn: its collaboration record queues it again (app/collab_flow.py).
+        return None  # A 协作 ask's turn: its collaboration record queues it again (app/collab/collab_flow.py).
     kind = next((name for name, spec in KINDS.items()
                  if outcome is not None and (outcome.status, outcome.error_code) == spec.outcome), None)
     if (kind is None or turn.verified_delivery is not None or not job.topic_id
@@ -249,7 +249,7 @@ def plan_restart(record, now=None):
     user asked for, an official refusal or a saved reply to deliver), once along a chain."""
     spec = KINDS[RESTARTED]
     if not turn_source.behavior(record).own_delivery:
-        return None  # A 协作 ask's turn: its collaboration record queues it again (app/collab_flow.py).
+        return None  # A 协作 ask's turn: its collaboration record queues it again (app/collab/collab_flow.py).
     if (record.get("status") != "interrupted" or record.get("interrupted_by") not in ("restart", "sigterm")
             or record.get("kind") != "chat" or not record.get("topic_id") or record.get("cancel_requested_by")
             or record.get("retried_by") or record.get("auto_retry_state") in ("pending", "submitting")

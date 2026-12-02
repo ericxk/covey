@@ -338,7 +338,7 @@ class Cards:
         if not getattr(job, "card_deferred", False) or job.cancel_requested_at or job.answer_finalized:
             return False
         if not turn_source.behavior(job).own_delivery:
-            return False  # A 协作 ask's turn (app/collab_flow.py): nothing of it is in the chat.
+            return False  # A 协作 ask's turn (app/collab/collab_flow.py): nothing of it is in the chat.
         if not held_due(job):
             return False
         if placement.cardless(ctx.state_dir, job):

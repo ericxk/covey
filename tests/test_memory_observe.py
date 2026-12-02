@@ -1,6 +1,6 @@
-"""What the Bridge counts of a finished turn's use of the memory (app/memory_observe.py): carried and listed entries, the
+"""What the Bridge counts of a finished turn's use of the memory (app/memory/memory_observe.py): carried and listed entries, the
 checkpoint's ``memory_used`` as a half-weight signal, once per turn, nothing with the memory off or in a 代答 topic, and that
-app/memory_collect.py ``collect`` runs it at the end of every turn."""
+app/memory/memory_collect.py ``collect`` runs it at the end of every turn."""
 from __future__ import annotations
 
 import os
@@ -13,7 +13,7 @@ from support import UNSET_OFF
 from support import make_context
 from support.records import write_job, write_topic
 
-from covey.app import memory_collect, memory_observe
+from covey.app.memory import memory_collect, memory_observe
 from covey.core import memory, memory_usage, memstore
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.jobs import find_job_record

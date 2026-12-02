@@ -481,7 +481,7 @@ class SupplementPreviewTest(Case):
         self.assertEqual(shown_preview({"text": "没有上下文"}), "没有上下文")
 
     def test_the_latest_supplement_line_and_the_dropped_list(self):
-        from covey.app.steering import Steering
+        from covey.app.steer.steering import Steering
         fake = SimpleNamespace(cards=mock.Mock())
         job = self.job()
         Steering.note_latest_request(fake, self.ctx, job, self.TEXT)

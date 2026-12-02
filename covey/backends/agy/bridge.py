@@ -1109,7 +1109,7 @@ class AgyControl:
     it waits for the step to end (``step_done``), then stops the running agy (SIGINT); with no step running it stops it
     at once. ``stop_command`` stops the step's command for an urgent one. Writes are never replayed (rule 6): an
     accepted supplement is held here until a process takes it. On a device (``device``) there is no supplement:
-    ``supports_steer`` is false, so app/steering.py sends none."""
+    ``supports_steer`` is false, so app/steer/steering.py sends none."""
     native_blocking_questions = False
     supports_steer = True
     awaiting_answer = False
@@ -1175,7 +1175,7 @@ class AgyControl:
             self.interrupt(cut=False)
 
     def stop_command(self, note="", only=None):
-        """Stop the command the running step is, so the supplements held are read now (app/steer_interrupt.py): the
+        """Stop the command the running step is, so the supplements held are read now (app/steer/steer_interrupt.py): the
         same SIGINT as a supplement at once, ``note`` (why the command ended) ahead of them in the next process's
         message; ``only``: only when it holds for each command (core/steer.py ``waits_only``). Returns {"stopped":
         [commands]}, {"kept": command} for one never stopped (core/steer.py ``keeps_running``), or {"reason": why
@@ -1220,7 +1220,7 @@ class AgyControl:
 
     def take(self):
         """The held supplements as the next process's message and their event ids; ('', []) when none. Taken when
-        the task ends (stopped, closed) they are not read: no ``steer_read`` follows, so app/steering.py
+        the task ends (stopped, closed) they are not read: no ``steer_read`` follows, so app/steer/steering.py
         end_unread_steers tells the owner of each."""
         with self.lock:
             reaper, self.reaper = self.reaper, None

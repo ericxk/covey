@@ -3,7 +3,7 @@ and in time out of the way: ``<state>/memory-usage.json`` {schema_version, refs:
 names an item ("principle:<id>", "project:<project>:<id>", "candidate:<id>", …), ``n`` how many turns used it, ``last`` when
 the latest did. Releases before ``memory/usage.json`` wrote it once a turn had ended (the numbers the turn's checkpoint
 listed in ``memory_used`` and the ones its reply named, of the items the turn carried), at most 2000 refs; this release only
-reads it (``read``, ``last_used``, ``counts``): core/memory.py orders by it and the nightly 整理记忆 (app/memory_tidy.py) lets
+reads it (``read``, ``last_used``, ``counts``): core/memory.py orders by it and the nightly 整理记忆 (app/memory/memory_tidy.py) lets
 what nobody used for ``IDLE_DAYS`` go to the history. A read takes no lock; a file that cannot be read is read as empty (it only
 ever orders and ages, nothing is lost with it).
 
@@ -29,7 +29,7 @@ from covey.core.state import read_object, write_json
 
 FILE = "memory-usage.json"
 KEPT = 2000
-IDLE_DAYS = 30  # A 资料 or a 决定 no turn used (``USES``) for this long is put away by 整理记忆 (app/memory_tidy.py).
+IDLE_DAYS = 30  # A 资料 or a 决定 no turn used (``USES``) for this long is put away by 整理记忆 (app/memory/memory_tidy.py).
 
 
 def path(state_dir) -> Path:

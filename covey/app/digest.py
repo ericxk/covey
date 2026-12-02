@@ -164,7 +164,7 @@ def proxy_view(state_dir, now) -> dict:
     """今天代答 (Asia/Shanghai's day of ``now``): {sent, unsent}: the batches that went out today, and those whose last move
     today left them not sent (held for the owner, uncertain, failed); {} without a 代答 sender, or with 代答 off and nothing
     of today's."""
-    from covey.app.proxy_send import available
+    from covey.app.proxy.proxy_send import available
     from covey.core import proxy as records
     if not available():
         return {}
@@ -479,7 +479,7 @@ class Digest:
         self.others = {}  # chat_id -> a personal group's Digest (app/group_boards.py): its 看板's clicks are its own.
         self.link = lambda ctx, chat, text, cards=None: linkify(text, ctx.state_dir, chat, profile=ctx.profile, cards=cards)
         self.menu = MenuPanel(self, BOARD_KIND, BOARD_FOLDER, BOARD_KIND)
-        self.memory_tidy = None  # 整理记忆 (app/memory_tidy.py MemoryTidy, COVEY_MEMORY on): the private chat's digest only.
+        self.memory_tidy = None  # 整理记忆 (app/memory/memory_tidy.py MemoryTidy, COVEY_MEMORY on): the private chat's digest only.
 
     def menu_items(self):
         """The bot menu's 看板, always (app/unified.py menu)."""
@@ -734,7 +734,7 @@ class Digest:
             self.board_refresh(ctx, message)
 
     def memory_click(self, ctx, event, raw):
-        """撤销 on the evening digest's 整理记忆 (the owner's): decided (app/memory_tidy.py ``decide``) and the card redrawn once
+        """撤销 on the evening digest's 整理记忆 (the owner's): decided (app/memory/memory_tidy.py ``decide``) and the card redrawn once
         acknowledged. An older card's 确认长期 or 不对 (retired) is answered in words and decides nothing."""
         run, op, message = raw.get("run"), raw.get("op"), str(event.get("message_id") or "")
         if (self.memory_tidy is None or not (isinstance(run, str) and re.fullmatch(r"t[0-9a-f]{8}", run))
@@ -752,7 +752,7 @@ class Digest:
     def memory_decided(self, ctx, message_id, run_id, op):
         """After a click on 整理记忆: the run decided, then the card ``message_id`` redrawn from its saved view with the run as it
         stands now. A card whose view is no longer kept is left as it is."""
-        from covey.app.memory_tidy import view_of
+        from covey.app.memory.memory_tidy import view_of
         run = self.memory_tidy.decide(ctx, run_id, op)
         if run is None:
             self.runtime.log(f"digest memory {op} run={run_id}: no such run")

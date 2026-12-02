@@ -1,12 +1,12 @@
 """The 设置 card: the bot menu's 设置 (event key MENU_KEY) puts the butler's settings on one page, 配置
 (app/butler_panel.py), the home and the repository map, read only (app/workspace_manager.py), with COVEY_MEMORY=1 the
-记忆 (app/memory_panel.py), with
-nodes the 设备 (app/node_panel.py) and the 诊断 (app/doctor_panel.py, service/doctor.py's
+记忆 (app/memory/memory_panel.py), with
+nodes the 设备 (app/nodes/node_panel.py) and the 诊断 (app/doctor_panel.py, service/doctor.py's
 report, read-only, with the 能做什么 part of app/about_panel.py under it) panels on one card in the owner's private chat, a tab row on top (cards/settings_hub.py: 配置 ·
 仓库 · 记忆 · 设备 · 诊断). The 群聊 tab was taken out (T987): an older card's tab click on it, or a record still on it,
 lands on 配置; its buttons are answered 已下线 (app/card_actions.py GROUP_KINDS).
 代答 is the bot menu's own item again; a record an older card left on its tab is still drawn
-there (app/proxy_panel.py). A tab turns the same card to the other panel in place: no new message, no recall. The page 其他 is
+there (app/proxy/proxy_panel.py). A tab turns the same card to the other panel in place: no new message, no recall. The page 其他 is
 retired: an older card's tab click on it, or a record still on it, lands on 仓库 (cards/settings_hub.py
 RETIRED), as the older 工作区 tab does; the buttons of both are answered 已下线 (app/butler_panel.py, app/workspace_manager.py).
 The 脱敏 tab went with 敏感词脱敏 (T947): an older card's tab click on it, or a record still on it, lands on 配置; its
@@ -52,9 +52,9 @@ from covey.app.bot_menu import Panels
 from covey.app.card_lanes import after_ack
 from covey.app.doctor_panel import DoctorPanel
 from covey.app.form_cards import save_record, settle
-from covey.app.memory_panel import MemoryPanel
+from covey.app.memory.memory_panel import MemoryPanel
 from covey.app.menu_panel import FOLDED, HUB_FOLDER, HUB_LOCK, MOVED, OPEN, MenuPanel, hub_tabs, valid_token
-from covey.app.proxy_panel import EXPIRED
+from covey.app.proxy.proxy_panel import EXPIRED
 from covey.cards.butler_panel import BUTLER_PART
 from covey.cards.settings_hub import (CONFIG, DOCTOR, KINDS, LABELS, BUTLER_PAGES, MEMORY, NODES, PROXY,
                                       REPOS, WORKSPACE, folded_hub, successor)
@@ -66,7 +66,7 @@ KIND = 'settings-card'
 UNSAVED = '⚠️ 设置卡未能切换到「{}」，请重新点机器人菜单「设置」。'
 UNFOLDED = '⚠️ 设置卡未能{}，请再点一次「{}」。'
 FAILED = '设置卡未能发送，请稍后再点机器人菜单「设置」。'
-HELD = (OPEN, EXPIRED)  # The record's statuses in which the card shows the tab row (EXPIRED: 代答's, app/proxy_panel.py).
+HELD = (OPEN, EXPIRED)  # The record's statuses in which the card shows the tab row (EXPIRED: 代答's, app/proxy/proxy_panel.py).
 TURNS = 8  # The last tab clicks' event_ids the record keeps.
 
 

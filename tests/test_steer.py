@@ -34,8 +34,8 @@ from covey.app.submission import queue_hint
 from covey.backends.claude.control import ClaudeControl
 from covey.cards.steer_receipts import (CHECK_KIND, REQUEUE_KIND, WITHDRAW_KIND, history_lines, receipt_card,
                                                  stage_line)
-from covey.app.steer_forms import STEER_CLOSED
-from covey.app.steer_receipts_flow import REQUEUE_IN_FLIGHT
+from covey.app.steer.steer_forms import STEER_CLOSED
+from covey.app.steer.steer_receipts_flow import REQUEUE_IN_FLIGHT
 from covey.cards.streaming import STEER_LABEL, build_stop_action_row, steer_label
 from covey.core import run_dir as rd
 from covey.core.deliveries import (REQUEUE, delivery_path, end_unread, offers, read_delivery, reconcile,
@@ -639,7 +639,7 @@ class FerryAccelerationRetiredTest(TopicFixture, unittest.TestCase):
     def test_a_ferry_acceleration_word_is_an_ordinary_message_even_with_the_retired_switch(self):
         """Ferry auto-acceleration is gone: "加速" while a ferry-* turn runs is a new message, as it
         was with the switch off: queued with COVEY_TOPIC_STEER=0, nothing steered; by default it goes into the
-        running turn as any message does (app/steering.py steer_on_arrival), its own words and nothing else."""
+        running turn as any message does (app/steer/steering.py steer_on_arrival), its own words and nothing else."""
         self.start()
         with mock.patch.dict(os.environ, {"COVEY_FERRY_AUTO_ACCELERATE": "1", "COVEY_TOPIC_STEER": "0"}):
             self.receive("om_boost", "加速", root="om_run")
@@ -1230,7 +1230,7 @@ class QueuedSteerTest(MergeFormClicks, TopicFixture, unittest.TestCase):
 
 class ArrivalSteerTest(TopicFixture, unittest.TestCase):
     """COVEY_TOPIC_STEER (on by default): a message sent in a topic while its task runs goes into that task the way a
-    click on its queued card's 补充 sends it (app/steering.py steer_on_arrival): the message itself, one delivery
+    click on its queued card's 补充 sends it (app/steer/steering.py steer_on_arrival): the message itself, one delivery
     record, the card the receipt; what sends nothing leaves it queued as the next round, the card saying why."""
 
     def setUp(self):
@@ -1272,7 +1272,7 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         return [job for job in self.app.runtime.jobs.topic_jobs(self.running.topic_id, "oc_chat") if job is not self.running]
 
     def synchronous(self):
-        return mock.patch("covey.app.steering.background.start", side_effect=lambda _, fn, *a: fn(*a))
+        return mock.patch("covey.app.steer.steering.background.start", side_effect=lambda _, fn, *a: fn(*a))
 
     def ended(self):
         """The running task's end, as its worker settles its supplements (app/worker.py end_unread_steers)."""
@@ -1487,7 +1487,7 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.assertTrue(butler.steering.queue_stranded.call_args.kwargs["butler"])
 
     def test_a_recall_of_one_that_went_in_tells_its_task(self):
-        from covey.app import source_watch
+        from covey.app.steer import source_watch
         self.say("om_next", "等一下，别改那个文件")
         self.assertEqual(source_watch.steer_target(self.app.runtime, self.ctx_topic.state_dir, "oc_chat", "om_next"),
                          (self.running.job_id, self.running.topic_id))

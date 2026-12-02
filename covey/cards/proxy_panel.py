@@ -1,4 +1,4 @@
-"""The 代答 card (app/proxy_panel.py), the bot menu's 代答 panel: on or off and the group in its title
+"""The 代答 card (app/proxy/proxy_panel.py), the bot menu's 代答 panel: on or off and the group in its title
 bar; a status line (开着/关着 ｜ 白名单 ｜ 在处理); 开启 (primary) or 关闭 (a text button), 去登录 only when the
 web login is gone or unknown (else a grey 网页登录正常) and refresh; 最近, only when the last day had one of its three
 kinds (a reply written and not sent, a send whose result is not known, one the owner answered himself: core/proxy.py
@@ -510,7 +510,7 @@ def fitted(ui, view, contacts, head, top, rows, add, group_rows, candidate_rows,
 
 
 def folded_card():
-    """The menu's own 代答 card folded in place (app/proxy_panel.py, a second click on the menu's 代答)."""
+    """The menu's own 代答 card folded in place (app/proxy/proxy_panel.py, a second click on the menu's 代答)."""
     return folded_panel('proxy', TITLE, menu_item(TITLE))
 
 

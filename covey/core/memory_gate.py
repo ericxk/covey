@@ -7,12 +7,12 @@ like; such a state goes nowhere in memory, the entry says where to look). Vague 
 written through it (docs/butler.md 记忆); ``check`` is a pure function.
 
 ``write`` and ``revise`` are the one way into core/memstore.py's writes that WAVE12 C8 asks for (``Proof`` what the
-owner's words were, ``Proven`` that app/memory_proof.py checked them, ``Written`` what came of it). The owner's words reach
-the memory through ``write`` alone (T908 M3a): 记忆自己长 (app/memory_learn.py), a turn's checkpoint (app/memory_collect.py,
-app/knowledge_collect.py) and the butler's memory_save (app/butler_knowledge.py). ``write`` checks the words (``check``;
+owner's words were, ``Proven`` that app/memory/memory_proof.py checked them, ``Written`` what came of it). The owner's words reach
+the memory through ``write`` alone (T908 M3a): 记忆自己长 (app/memory/memory_learn.py), a turn's checkpoint (app/memory/memory_collect.py,
+app/memory/knowledge_collect.py) and the butler's memory_save (app/butler_knowledge.py). ``write`` checks the words (``check``;
 ``accept`` takes the rewrite offered, ``strict`` hands the refusal back), counts the entry the owner's only with his words
 proven, keeps a learned rule or 资料 that would let a turn skip asking him (``grants``: a 资料 the butler or a lead may pick
-for a topic, app/memory_picks.py, whose turns then read it as his) out of force until he accepts it, and puts
+for a topic, app/memory/memory_picks.py, whose turns then read it as his) out of force until he accepts it, and puts
 the question whether a rule is for every topic (``wider``) in 待审核 while it holds where it was said. A line of 全局 that
 reads as this machine's environment (``local_env``: a path, a variable, a port; not one that lets a turn skip asking him,
 ``authorizes``) goes nowhere in the memory: it waits as an AGENTS.md 建议 (type env, ``env_row``), the home's AGENTS.md being
@@ -99,7 +99,7 @@ class Proof:
 
 @dataclass(frozen=True)
 class Proven:
-    """A Proof app/memory_proof.py checked: only it makes one (tests/test_structure.py MemoryWriteTest)."""
+    """A Proof app/memory/memory_proof.py checked: only it makes one (tests/test_structure.py MemoryWriteTest)."""
 
     proof: Proof
     level: str  # core/turn_source.py LEVEL_OWNER / LEVEL_AGENT
@@ -301,7 +301,7 @@ def write(state_dir, *, kind, scope, owner_key="", text, title="", why="", repos
                 text, kind=kind, title=title, source=_ENV_SOURCE.get(source, "collect"), why=machine, origin=origin,
                 quote=getattr(given, "quote", "") or "", flags=flags, now=now), now=now)
             return Written(entry=None, review=key, said=said, scope=GLOBAL, reason=LOCAL, flags=flags, fresh=fresh)
-        # A 资料 of 全局 or a project's too: the butler or a lead may pick it for a topic (app/memory_picks.py), whose turns
+        # A 资料 of 全局 or a project's too: the butler or a lead may pick it for a topic (app/memory/memory_picks.py), whose turns
         # read it as the owner's; a topic's own never goes anywhere else.
         grant = grants(text, title) if learned and (kind == "rule" or (kind == "note" and scope in (GLOBAL, "project"))) else ""
         if grant or pending:

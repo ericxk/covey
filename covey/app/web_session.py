@@ -9,7 +9,7 @@ compacting mark) and its settings' ``compact_tokens``. Codes and figures only: t
 - The session is the newest started turn's ``session_id`` and the turns before it in a row on the same one (a turn that never
   started has none and neither breaks nor adds to the run). A Harness keeps the session's ID through a compaction.
 - A compaction is a turn whose record counts one (``compactions``, within the turn), took a request (``compaction_requested``,
-  before it), or whose context fell by ``DROP`` from the turn before (between the two, as app/rules_sent.py reads it), and an
+  before it), or whose context fell by ``DROP`` from the turn before (between the two, as app/memory/rules_sent.py reads it), and an
   idle compaction after the last turn (``compacted.json`` of the same session).
 - Why it started: the lead's turn records it (``session_rebuild_reason``, app/project_lead.py settle_session); else what the records
   show: another Harness or binding revision (``binding``), or a turn before that did not end well (``prev_failed``); '' when they
@@ -22,7 +22,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from covey.app import compaction, idle_compaction, project_lead
-from covey.app.rules_sent import DROP, GOOD_ENDS
+from covey.app.memory.rules_sent import DROP, GOOD_ENDS
 from covey.core import board_read, butler_settings
 from covey.core.model_names import model_name
 from covey.core.state import read_object

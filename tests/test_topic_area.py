@@ -20,7 +20,7 @@ from covey.cards import relay_card
 from covey.app.artifacts import answer_files, artifact_key
 from covey.cards.answer_card import ARTIFACTS_ID, tail
 from covey.cards.review import answer_card
-from covey.app.question_display import standalone_card
+from covey.app.questions.question_display import standalone_card
 from covey.cards.question_cards import settled_element, settled_peek
 from covey.app.prompts import BUTLER_RULES_TEXT, butler_message
 from covey.core import butler, butler_opened, butler_settings
@@ -371,7 +371,7 @@ class MirrorTest(MirrorCase):
     def test_a_copy_too_large_with_its_output_sends_the_output_first(self):
         # Under MIRROR_OUTPUT_BYTES, yet the copy with it past a card's room (many long questions): apart, so the copy
         # itself is never refused.
-        from covey.app.question_display import MIRROR_OUTPUT_BYTES
+        from covey.app.questions.question_display import MIRROR_OUTPUT_BYTES
         display = self.app_.questions.display
         questions = [{"id": f"q{n}", "question": f"第{n}题：" + "要你定的事说得很长，" * 120,
                       "options": [{"label": "A"}, {"label": "B"}]} for n in range(1, 7)]
@@ -443,7 +443,7 @@ class MirrorTest(MirrorCase):
         self.assertEqual(read_object(self.ctx.state_dir / "questions" / "q-member.json")["mirror_message_id"], mid)
 
     def test_a_running_turn_s_output_is_its_notes_and_the_answer_so_far(self):
-        from covey.app.native_questions import turn_output
+        from covey.app.questions.native_questions import turn_output
         from covey.core.trace import task_trace
         trace = task_trace()
         trace.note("n1", "A：改看板。\nB：改卡片。")  # Text before a tool: a 进展说明.
@@ -502,7 +502,7 @@ class MirrorTest(MirrorCase):
         from test_ui_samples import t884
         from covey.cards.question_cards import SAMPLE_LEFT_OUT
         from covey.core.trace import STAGE_HEADING
-        from covey.app.question_display import top_fit
+        from covey.app.questions.question_display import top_fit
         display = self.app_.questions.display
         output = "输出\n\n---\n\n" + STAGE_HEADING + "\n\n" + "\n\n".join(f"第 {n} 段汇报。" for n in range(6))
 
@@ -645,7 +645,7 @@ class MemberCopyTest(MirrorCase):
         self.assertNotIn("answer_words", json.dumps(built, ensure_ascii=False))
 
     def test_an_automatic_retry_is_followed_back_to_the_message_that_started_it(self):
-        from covey.app.question_display import owner_started
+        from covey.app.questions.question_display import owner_started
 
         state = self.ctx.state_dir
         upsert_job_record(state, job_key("om_owner_m", 41), message_id="om_owner_m", job_id=41, topic_id=self.member,

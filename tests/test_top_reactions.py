@@ -253,7 +253,7 @@ class QuotedSteerTest(QuotedCase):
             setattr(self.app.cards, name, mock.Mock(return_value=True))
 
     def synchronous(self):
-        return mock.patch("covey.app.steering.background.start", side_effect=lambda _, fn, *a: fn(*a))
+        return mock.patch("covey.app.steer.steering.background.start", side_effect=lambda _, fn, *a: fn(*a))
 
     def delivery(self, message):
         return read_delivery(delivery_path(self.ctx_topic.state_dir, self.topic_id, "queued-steer-" + message))

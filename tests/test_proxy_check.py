@@ -1,4 +1,4 @@
-"""代答's check of each reply before it goes out (app/proxy.py check_reply, core/proxy.py reply_hits and
+"""代答's check of each reply before it goes out (app/proxy/proxy.py check_reply, core/proxy.py reply_hits and
 COVEY_PROXY_REPLY_CHECK: count only by default) and the 代答 card's 最近 (core/proxy.py recent, cards/proxy_panel.py)."""
 import json
 import os

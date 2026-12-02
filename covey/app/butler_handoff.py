@@ -54,7 +54,7 @@ from covey.core.text import stamp
 
 START, NEXT, STEER, FORK = "start", "next", "steer", "fork"
 NOTE = "[Bridge 说明]"
-# What app/steering.py merge_before_start puts before a supplement the butler turn took before it started.
+# What app/steer/steering.py merge_before_start puts before a supplement the butler turn took before it started.
 MERGED = "\n\n用户在任务开始前补充：\n"
 
 
@@ -187,7 +187,7 @@ def _saved(path, roots) -> bool:
 def _supplements(state_dir, record, job_key, since, *, merged=False) -> list:
     """The delivery records of the supplements the butler job ``job_key`` took while it ran (sent, read, or held
     to be sent), in the order they came; merged ones are in its request already, ``requeue_auto`` ones a turn of their
-    own (app/steering.py requeue_lost: the turn never took them), which asks them; ``internal`` ones the Bridge's own
+    own (app/steer/steering.py requeue_lost: the turn never took them), which asks them; ``internal`` ones the Bridge's own
     words, never the owner's (app/interaction.py's tool reminder, W2-A). Files last written before
     ``since`` (the turn's start, less CLOCK_SLACK) are skipped unread, as core/deliveries.py end_unread does. ``merged``:
     the merged ones alone instead, those it took into its request before it started."""

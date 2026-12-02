@@ -1,5 +1,5 @@
 """The butler's memory tools (app/butler_knowledge.py memory_save, memory_revise, memory_search): a save quotes the owner's words
-of the butler's turn (app/memory_proof.py proves them, one it cannot is refused), goes through core/memory_gate.py write and
+of the butler's turn (app/memory/memory_proof.py proves them, one it cannot is refused), goes through core/memory_gate.py write and
 into core/memstore.py as the owner's own by the butler, 全局 only when his words say so (else 待审核), never a decision (T908
 M3a); a revise updates, replaces or retires what its key names, a search lists short code, kind, scope and text. The tools are
 not in ``TOOLS`` (app/butler_memory.py adapts them)."""

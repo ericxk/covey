@@ -194,7 +194,7 @@ class Redelivery:
         """A checkpoint question whose registration failed a second time (the turn's try, then a redelivery's; ``tries``):
         trying again would fail the same way while every later message of the topic waits for it. The wait ends instead
         (``checkpoint_question_stopped``, the checkpoint's release_user_wait): the topic takes the next message
-        (app/checkpoint_questions.py undelivered_jobs), 检查并继续 says the wait was cancelled (core/recovery.py
+        (app/questions/checkpoint_questions.py undelivered_jobs), 检查并继续 says the wait was cancelled (core/recovery.py
         WAIT_CANCELLED), and the question goes to the topic as words (QUESTION_STOPPED, under ``key``), answered by a
         reply. What the click hears."""
         path = Path(saved_job.checkpoint_path) if saved_job.checkpoint_path else None

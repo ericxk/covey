@@ -170,7 +170,7 @@ class TopicRulesTest(unittest.TestCase):
 
 
 class SystemLevelTest(UnifiedCase):
-    """The rules at the system level (app/rules_sent.py) and a resumed turn's message take the contract from the same branch:
+    """The rules at the system level (app/memory/rules_sent.py) and a resumed turn's message take the contract from the same branch:
     with the switch on a topic's carry its version, the butler's does not."""
 
     def test_a_topics_rules_at_the_system_level_carry_it(self):

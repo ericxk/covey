@@ -1,5 +1,5 @@
 """Stopping the shell command a Claude Code turn waits on, so a supplement it was sent is read now (docs/architecture.md
-补充投递, app/steer_interrupt.py).
+补充投递, app/steer/steer_interrupt.py).
 
 Claude Code takes a queued supplement in only between two tool calls; a long command holds it back for as long as it
 runs. Claude Code runs each Bash call as a child shell of its own (its own session and process group,

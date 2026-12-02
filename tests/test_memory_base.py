@@ -26,7 +26,8 @@ from support import UNSET_OFF
 from support.records import state_dir, write_job, write_topic
 from support import legacy_memory
 
-from covey.app import memory_turn, project_context, project_lead, project_tools
+from covey.app import project_context, project_lead, project_tools
+from covey.app.memory import memory_turn
 from covey.app.prompts import PROJECT_PART_HEADS
 from covey.app.web_collect import Collector
 from covey.core import butler

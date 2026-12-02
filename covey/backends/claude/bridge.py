@@ -5,7 +5,7 @@ All bridge behavior lives in the components of ``covey.app.app``; this file
 only describes the Claude Code Harness: every turn runs ``claude -p`` with stream-json
 input and output in ``--workdir`` (``backends/claude/runtime.py``), multi-turn
 continuity via ``--resume <session_id>``; the bridge rules travel at the system level, appended to Claude Code's own
-system prompt on every invocation (``system_instructions``, app/rules_sent.py); a resumed
+system prompt on every invocation (``system_instructions``, app/memory/rules_sent.py); a resumed
 session compacted before the turn when asked (``backends/claude/compaction.py``). A topic on a removed provider's model
 (core/providers.py RETIRED_PREFIXES) is refused before Claude Code starts.
 """
@@ -160,7 +160,7 @@ class ClaudeBackend(BackendRuntime):
             # question_tool: backends/claude/control.py answers the root's AskUserQuestion; nudges: TurnHooks' PostToolUse.
             question_tool="AskUserQuestion", nudges=True, tool_budget=True,
             # The bridge rules by --append-system-prompt on every invocation: a session keeps its first one's, a compaction
-            # renders them again from the invocation's own (Claude Code 2.1.331, app/rules_sent.py).
+            # renders them again from the invocation's own (Claude Code 2.1.331, app/memory/rules_sent.py).
             system_instructions=True, system_refresh="compaction"), ctx)
 
     def model_catalog(self, ctx):

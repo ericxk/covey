@@ -216,7 +216,7 @@ def thread_params(ctx, session_id, instructions="", process=None, prompt=""):
         mirror = (ctx.options.get("device_spawn") or {}).get("checkpoint") or {}
         if mirror.get("path"):  # The job's checkpoint is outside the task directory (core/devices.py checkpoint_mirror).
             writable.append(str(mirror["path"]).rpartition("/")[0])
-        # The task directory's own incoming/, and where the turn's attachments were put on the device (app/device_files.py).
+        # The task directory's own incoming/, and where the turn's attachments were put on the device (app/nodes/device_files.py).
         roots = [str(process.task_dir) + "/incoming", *filter(None, [ctx.options.get("device_incoming")])]
         command, args = process.workspace_reader(cwd, extra_roots=roots)
     else:
@@ -254,7 +254,7 @@ def thread_params(ctx, session_id, instructions="", process=None, prompt=""):
                 "mcp_servers.bridge_workspace.env": device_env} if devices else {}),
             **({} if device_of(ctx) else bridge_servers(ctx)),
         },
-        # Kept from the thread's start (``thread_instructions``): the bridge rules at the system level (app/rules_sent.py).
+        # Kept from the thread's start (``thread_instructions``): the bridge rules at the system level (app/memory/rules_sent.py).
         "developerInstructions": "\n\n".join(filter(None, (instructions, thread_instructions(ctx)))),
     }
     if ctx.options.get("model_provider"):
@@ -325,7 +325,7 @@ def keep_out_of_memories(rpc, ctx) -> None:
 
 def image_paths(ctx, attachments):
     """The paths the model's ``localImage`` inputs name: the files as the Harness sees them. On a device that is the copy
-    put there (``device_path``, app/device_files.py); an image that was not put there is left out, never named by the hub's
+    put there (``device_path``, app/nodes/device_files.py); an image that was not put there is left out, never named by the hub's
     path."""
     if device_of(ctx):
         return [item["device_path"] for item in attachments if item.get("device_path")]

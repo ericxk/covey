@@ -7,7 +7,7 @@ memory_save, memory_revise and memory_search (docs/butler.md 记忆) are the mem
 principle_* and knowledge_*: module-level functions ``(env, args) -> {ok, text, data}`` that app/butler_memory.py calls once
 it has put an older call's arguments in the new words (they are not in ``TOOLS``). A save (T908 M3a) is a rule or a note
 (no decision: the butler's has no question a turn could carry it by) and carries the owner's words of this turn it is
-of (``quote``): app/memory_proof.py proves them in the butler's turn, and one it cannot is refused, so the butler writes
+of (``quote``): app/memory/memory_proof.py proves them in the butler's turn, and one it cannot is refused, so the butler writes
 again with his words; it goes through core/memory_gate.py write (the one way in, ``strict``: a refusal comes back with
 the rewrite offered) as the owner's own, by the butler, in the scope it chose by what it is about: 全局 only when his words
 say so (core/memory_gate.py EVERYWHERE: 所有、以后都、处处), else a rule waits in 待审核 for his accept (a note, carried
@@ -27,7 +27,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-from covey.app import memory_proof
+from covey.app.memory import memory_proof
 from covey.app.butler_env import reply
 from covey.app.butler_tools import workspace_spaces
 from covey.core import knowledge, memory_gate, memstore, projects

@@ -1,5 +1,5 @@
 """夜里攒到早上 (core/quiet_hours.py, T604 #49): the quiet hours from COVEY_QUIET_HOURS or the 早晚汇总's times; a node alert
-that is not severe waits for the morning (app/node_alerts.py), so do the 整理专项 proposals an older release's real-time
+that is not severe waits for the morning (app/nodes/node_alerts.py), so do the 整理专项 proposals an older release's real-time
 look held (app/tidy_proposals.py release; a proposal made now goes at once). Off, or without the hours, every card goes at
 once as before."""
 from __future__ import annotations
@@ -17,7 +17,7 @@ from unittest import mock
 from support import make_context
 from test_nodes import Access, FakeMessenger, Runtime, Voice
 from test_project_tidy import A, B, CHAT, TidyCase
-from covey.app import node_alerts
+from covey.app.nodes import node_alerts
 from covey.cards import node_cards
 from covey.core import nodes, quiet_hours
 from covey.core import project_proposals as proposals

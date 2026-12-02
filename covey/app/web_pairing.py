@@ -39,7 +39,7 @@ def pair(rows, records, questions=()):
       (its message ``answer-<token>``) or, for one handed to the task that asked, that task. The next answer line has the job of
       the user line before it.
     - A user line with no task of its own while the task of the line before has not answered yet (a supplement the lead or the
-      owner sent into the running task, app/steering.py: its record is merged or there is none) leaves that task to the answer,
+      owner sent into the running task, app/steer/steering.py: its record is merged or there is none) leaves that task to the answer,
       not None; the line itself has no job (``put_answers`` must not put that task's answers on it).
       An answer line written before the task of the user line before it started, or long after it ended (``ran_at``), is
       not that task's: that one was queued behind the task that answers, or an automatic retry went on and answered.

@@ -19,7 +19,7 @@ from support.world import QuestionFixture
 
 from covey.app import project_context, project_facts, project_lead, project_loop, triage as flow
 from covey.app.project_loop import ProjectLoop
-from covey.app.questions import recover_question_delivery
+from covey.app.questions.questions import recover_question_delivery
 from covey.cards import project_card
 from covey.cards.question_cards import HELD_NOTE, question_card, question_element
 from covey.core import butler, butler_tool_specs, memstore, project_gates, project_library, project_memory, projects, recovery, triage, turn_source
@@ -900,7 +900,7 @@ class HeldDeliveryTest(HeldFixture):
 
     def test_a_bridge_restart_leaves_a_held_question_alone_and_still_fails_an_unshown_one(self):
         self.deliver()
-        patch = mock.patch("covey.app.questions.live_keys", return_value=set())  # The task ended: its runner does not keep the question.
+        patch = mock.patch("covey.app.questions.questions.live_keys", return_value=set())  # The task ended: its runner does not keep the question.
         patch.start()
         self.addCleanup(patch.stop)
         recover_question_delivery(self.ctx_topic, [self.app.questions], self.app.runtime.log)
@@ -909,7 +909,7 @@ class HeldDeliveryTest(HeldFixture):
 
     def test_the_same_record_without_the_hold_fails_the_job_at_a_restart(self):
         self.deliver()
-        patch = mock.patch("covey.app.questions.live_keys", return_value=set())
+        patch = mock.patch("covey.app.questions.questions.live_keys", return_value=set())
         patch.start()
         self.addCleanup(patch.stop)
         data = json.loads(self.path.read_text())
@@ -994,7 +994,7 @@ class EscalatedLiveQuestionTest(HeldFixture):
         return record
 
     def test_the_card_goes_out_and_is_copied_with_what_the_turn_wrote(self):
-        with mock.patch("covey.app.questions.turn_output", return_value="第 4 批三列报告") as wrote:
+        with mock.patch("covey.app.questions.questions.turn_output", return_value="第 4 批三列报告") as wrote:
             self.assertTrue(self.app.questions.show_handed_on(self.ctx_topic, self.job, self.escalated()))
         self.assertTrue(self.app.questions.publish_question_card.called)
         self.assertFalse(json.loads(self.path.read_text())["display_pending"])

@@ -3,9 +3,9 @@ the top of the body of the panel the card shows now, the panel's own card under 
 one page (app/butler_panel.py): how a new topic (the launch card's and the butler's alike), the butler, a new project's
 lead and the background calls run, models and all, which of the butler's topics start at once, the private chat mode and 子 Agent; the pages 模型, 新话题 and
 管家 it took the place of are retired (RETIRED). 仓库
-is the home and the repository map, read only (app/workspace_manager.py; the web page's 仓库 page edits it), 记忆 the owner's memory by scope and what the next turn carries (app/memory_panel.py, only with
+is the home and the repository map, read only (app/workspace_manager.py; the web page's 仓库 page edits it), 记忆 the owner's memory by scope and what the next turn carries (app/memory/memory_panel.py, only with
 COVEY_MEMORY=1), 诊断 service/doctor.py's report with, under it, 能做什么 (what this deployment can do and what it
-lacks, app/about_panel.py; the 能做什么 tab is retired into it) (app/doctor_panel.py, read only). 代答 is the bot menu's own item again (app/proxy.py): no
+lacks, app/about_panel.py; the 能做什么 tab is retired into it) (app/doctor_panel.py, read only). 代答 is the bot menu's own item again (app/proxy/proxy.py): no
 tab, but a record still on it (an
 older card) is drawn there. The page 其他 is retired: an older card's 其他 or 工作区 tab lands on 仓库, and
 脱敏 (敏感词脱敏 was taken out) and 群聊 (taken out, T987: a group the owner is in opens by itself, app/access.py) on 配置
@@ -29,8 +29,8 @@ BUTLER, TOPIC, MODELS = 'main', 'topic', 'models'
 WORKSPACE, PROXY, GROUPS = 'workspace', 'proxy', 'groups'
 REDACTION = 'redaction'  # The 脱敏 tab, retired with 敏感词脱敏 (T947): an older card's tab and record name it.
 REPOS = 'repos'  # 仓库 (app/workspace_manager.py): the home and the repository map, in the 工作区 tab's place (WORKSPACE, retired into it).
-NODES = 'nodes'  # 设备 (app/node_panel.py), only with COVEY_NODE_LISTEN.
-MEMORY = 'memory'  # 记忆 (app/memory_panel.py), only with COVEY_MEMORY=1.
+NODES = 'nodes'  # 设备 (app/nodes/node_panel.py), only with COVEY_NODE_LISTEN.
+MEMORY = 'memory'  # 记忆 (app/memory/memory_panel.py), only with COVEY_MEMORY=1.
 ABOUT = 'about'  # 能做什么 (app/about_panel.py): the lower part of 诊断 now (RETIRED); an older card's tab and record name it.
 DOCTOR = 'doctor'  # 诊断 (app/doctor_panel.py): service/doctor.py's report, read-only.
 OTHER = 'other'  # The retired page 其他: an older card's tab and record name it.

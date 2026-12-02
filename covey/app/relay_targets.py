@@ -371,7 +371,7 @@ def _top_of(state_dir, job) -> str:
 
 def _steered_outside(state_dir, job, topic_id, chat):
     """The record of the latest message quoted from outside the topic's thread that went into the running task ``job``
-    as a supplement (app/steering.py steer_queued_job: its own turn cancelled, ``merged_into_job_id``, its ``top_message``
+    as a supplement (app/steer/steering.py steer_queued_job: its own turn cancelled, ``merged_into_job_id``, its ``top_message``
     kept) and that the task took: its delivery sent or read, not one that waits unread or that the task ended without
     (core/deliveries.py ``unread``, ``target_ended``; such a one becomes a turn of its own with the same
     ``top_message``). None for none."""

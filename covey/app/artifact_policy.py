@@ -1,6 +1,6 @@
 """What of a task's artifacts may be published: the denylist of configuration and credential names, resolving a recorded path, packing a directory.
 
-Judged on the hub, and for a device's artifacts through the device program (app/device_files.py).
+Judged on the hub, and for a device's artifacts through the device program (app/nodes/device_files.py).
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import re
 import zipfile
 from pathlib import Path
 
-from covey.app import device_files
+from covey.app.nodes import device_files
 from covey.core import extensions
 from covey.core.checkpoint import artifact_key, artifact_paths
 from covey.core.state import read_json
@@ -31,7 +31,7 @@ CONTACT_NOTES = re.compile(extensions.setting("contact_notes", r"(?!)"))
 def _local_path(record, raw):
     """``raw`` resolved against the task's workdir; ValueError for one that cannot be resolved
     (a symlink loop, ``~nosuchuser``), which the card then shows as that file's error. A path of a device
-    (app/device_files.py) is never resolved here, the hub's links and home are not the device's: it is folded
+    (app/nodes/device_files.py) is never resolved here, the hub's links and home are not the device's: it is folded
     as text, against the device's working directory."""
     if device_files.is_remote(record, raw):
         return device_files.remote_path(record, raw)
@@ -69,7 +69,7 @@ def _judged_parts(path):
 
 def device_policy():
     """The denylist a device's ``stat`` is given and the hub's own rule over the real path it reports back
-    (app/device_files.py): the names and directories this module never publishes."""
+    (app/nodes/device_files.py): the names and directories this module never publishes."""
     def denied(path):
         parts = _judged_parts(path)
         return ".local-state" in parts or any(part in SENSITIVE_NAMES for part in parts) or _secret_name(path.name)
@@ -121,7 +121,7 @@ def drive_paths(record):
 
 def resolve_artifact(record, key, max_bytes=MAX_ARTIFACT_BYTES, directories=False, state_dir=None):
     """The hub file for the artifact ``key`` of ``record``. A device's artifact is copied here first, through the
-    device program (app/device_files.py; ``state_dir`` is where its copy goes, ValueError without it): a directory
+    device program (app/nodes/device_files.py; ``state_dir`` is where its copy goes, ValueError without it): a directory
     of a device is not one yet."""
     raw = next((p for p in artifact_paths(record) if artifact_key(p) == key), None)
     if raw is None:

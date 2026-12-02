@@ -15,7 +15,8 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app import rules_sent, runner_ipc, runner_spawn
+from covey.app import runner_ipc, runner_spawn
+from covey.app.memory import rules_sent
 from covey.app import idle_compaction as idle
 from covey.app.butler import COMPACT_INSTRUCTIONS, RELEASE
 from covey.app.unified import UnifiedBridgeApp
@@ -70,7 +71,7 @@ def compact_main(directory) -> int:
                         if current.get("started_at") == marker.get("started_at"):
                             write_json(mark, {**current, "claude": process_identity(process.pid)}, ensure_ascii=False)
             log(f"idle compaction topic={job.topic_id[:12]} session={session}")
-            # The rules at the system level as the turn has them (app/rules_sent.py): Claude Code renders the session's
+            # The rules at the system level as the turn has them (app/memory/rules_sent.py): Claude Code renders the session's
             # system prompt again from this process's, and agy's compaction request starts as the turn's does.
             # A compaction without them would leave a Claude Code session without its rules: none then, the request
             # goes back and the next turn compacts first, with its own.

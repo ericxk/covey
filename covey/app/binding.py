@@ -1,7 +1,7 @@
 """A topic's binding (Harness, model, budget, work mode and place) and what may change it.
 
 switch_topic rebinds a topic under topic_lock, then LOCK: 🔁 换配置 (app/harness_switch.py) and 代答's
-model setting (app/proxy.py) call it. busy_reason says why a topic cannot change now (also for ↩️ 回退),
+model setting (app/proxy/proxy.py) call it. busy_reason says why a topic cannot change now (also for ↩️ 回退),
 retire_open_questions voids the questions and waits of the old binding, and stale_job_card and
 current_binding_card tell a card of an earlier binding, which may be viewed but never start a job.
 """
@@ -208,7 +208,7 @@ def retire_open_questions(topics, old_app, ctx, chat, *, reason="switched", mess
     who stopped them (core/jobs.py STOP_SOURCES), the cancelled jobs' ``cancel_requested_by``: core/look.py says 已停止 for
     the owner's own stop, 停住了 for any other. ``tokens``: only those questions (a lead's project_ask_close), and only the
     jobs that wait on no other question then; ``note``: a line kept as the record's ``cancel_note`` (its card says it after
-    the reason). Each record moves and its card is redrawn under the card's lock (app/question_display.py
+    the reason). Each record moves and its card is redrawn under the card's lock (app/questions/question_display.py
     question_card_lock), as an answer's and the stale closer's are; ``old_app`` None: the records alone. The question
     records cancelled."""
     store = directory_store(ctx.state_dir / "questions")
@@ -218,7 +218,7 @@ def retire_open_questions(topics, old_app, ctx, chat, *, reason="switched", mess
     for path, record in store.query(topic_id=ctx.topic_id, chat_id=chat):
         if record.get("status") not in OPEN_FOR_THE_OWNER or (wanted is not None and record.get("token") not in wanted):
             continue
-        # question_card_lock's key, without importing app/question_display.py here.
+        # question_card_lock's key, without importing app/questions/question_display.py here.
         with resource_lock("question-card", str(Path(path).absolute())):
             updated = transition_question(path, OPEN_FOR_THE_OWNER, status="cancelled", cancel_reason=reason,
                                           cancelled_at=time.time(), **extra)

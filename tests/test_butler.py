@@ -542,7 +542,7 @@ class SupplementTest(ButlerUnifiedCase):
         return job
 
     def synchronous(self):
-        return mock.patch('covey.app.steering.background.start', side_effect=lambda _, fn, *a: fn(*a))
+        return mock.patch('covey.app.steer.steering.background.start', side_effect=lambda _, fn, *a: fn(*a))
 
     def test_one_held_when_the_turn_ends_becomes_a_turn_of_its_own(self):
         # ACCEPT-343-A s2: it was a SUPPLEMENT_LOST line in a thread under the message, and the message was lost.
@@ -700,7 +700,7 @@ class SupplementTest(ButlerUnifiedCase):
     def test_marked_in_a_bridge_that_stopped_before_queuing_them_they_queue_at_its_next_start(self):
         job = self.held('om_2')
         self.done(job)
-        with mock.patch('covey.app.steering.background.start'):  # queue_lost never ran: the Bridge stopped.
+        with mock.patch('covey.app.steer.steering.background.start'):  # queue_lost never ran: the Bridge stopped.
             self.app.apps['claude'].steering.drop_held_steers(self.target('om_1'), job)
         self.assertIsNone(self.job_of('om_2'))
         self.assertTrue(self.delivery('om_2')['requeue_auto'])
@@ -778,7 +778,7 @@ class SupplementTest(ButlerUnifiedCase):
         steering = self.app.apps['claude'].steering
         target = self.app.apps['claude'].submission.event_context(self.app.apps['claude'].harness.context, self.event('om_2'))
         self.app.messenger.send_message.reset_mock()
-        with mock.patch('covey.app.steering.background.start', side_effect=lambda _, fn, *a: fn(*a)):
+        with mock.patch('covey.app.steer.steering.background.start', side_effect=lambda _, fn, *a: fn(*a)):
             job.timings['backend_requested'] = 0
             steering.end_unread_steers(target, job, listed=True)
         self.app.messenger.send_message.assert_not_called()
@@ -1030,7 +1030,7 @@ class BridgeToolNudgeTest(ButlerUnifiedCase):
         self.app.messenger.send_message.reset_mock()
         steering = app.steering
         inline = SimpleNamespace(CARD_UPDATES='card-updates', start=lambda _, fn, *a: fn(*a))
-        with mock.patch('covey.app.steering.background', inline), mock.patch.object(steering, 'reports_reads', return_value=True):
+        with mock.patch('covey.app.steer.steering.background', inline), mock.patch.object(steering, 'reports_reads', return_value=True):
             steering.end_unread_steers(ctx, job)
             steering.tell_butler_lost(ctx, job, self.delivery(job))
             self.assertEqual(steering.requeue_lost(ctx, job, [self.delivery(job)]), [])
@@ -1336,7 +1336,7 @@ class TurnTest(ButlerUnifiedCase):
                 mock.patch('covey.app.runs.stop_task_leftovers'):
             app.runs.generate_reply_for_worker(target, job, None, None)
         request = run.call_args.args[0]
-        # The butler's rules at the system level with the bridge rules (app/rules_sent.py), the snapshot in the message.
+        # The butler's rules at the system level with the bridge rules (app/memory/rules_sent.py), the snapshot in the message.
         self.assertIn('[管家规则]', request.instructions)
         self.assertNotIn('[管家规则]', request.prompt)
         self.assertIn('[快照', request.prompt)

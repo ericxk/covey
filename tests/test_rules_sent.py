@@ -1,5 +1,5 @@
 """W1-E (WAVE12 C9, the owner's call of 11-28): the bridge rules at the system level of each core Harness
-(app/rules_sent.py), and the pieces around them: what a resumed turn's message tells of them (nothing, or the turn's whole
+(app/memory/rules_sent.py), and the pieces around them: what a resumed turn's message tells of them (nothing, or the turn's whole
 when the session has an older version), the record kept only after a turn that ended well, each Harness's channel (Claude
 Code's --append-system-prompt, Codex's developerInstructions, dsh's patch, agy's GEMINI.md), the butler's and a lead's
 rules and pack, the compactions a turn's record counts, 代发's rule out of the owner's words, the memory command that
@@ -20,9 +20,11 @@ from support.fake_backends import RecordingBackend
 from support.records import write_job, write_topic
 from support.world import harness_app
 
-from covey.app import owner_send, project_lead, rules_sent
+from covey.app import project_lead
+from covey.app.memory import rules_sent
+from covey.app.proxy import owner_send
 from covey.app.prompts import butler_message, butler_rules
-from covey.app.rules_sent import OVERRIDE, SYSTEM
+from covey.app.memory.rules_sent import OVERRIDE, SYSTEM
 from covey.app.sessions import mark_system_rules
 from covey.backends.claude.bridge import CLAUDE_SPEC
 from covey.backends.claude.sessions import ClaudeSessionStore
@@ -273,7 +275,7 @@ class RunsTest(Case):
         self.assertNotIn(CHECKPOINT_RULES, request.prompt)
         self.end(job)
         first = request.instructions
-        with mock.patch("covey.app.memory_turn.block", return_value="记忆 · 规矩：新加了一条"):
+        with mock.patch("covey.app.memory.memory_turn.block", return_value="记忆 · 规矩：新加了一条"):
             job, request = self.turn(reread, backend, 4, SID)  # The rules changed since: the session keeps its own.
         self.assertEqual(request.instructions, first)
         self.assertEqual(job.rules_plan.mode, OVERRIDE)
@@ -524,7 +526,7 @@ class ButlerAndLeadTest(Case):
 
 class MemoryCommandTest(unittest.TestCase):
     def test_the_memory_command_goes_through_the_data_roots_covey_when_it_is_there(self):
-        from covey.app import memory_turn
+        from covey.app.memory import memory_turn
 
         root = Path(tempfile.mkdtemp(prefix="rules-sent-"))
         self.addCleanup(shutil.rmtree, root, True)

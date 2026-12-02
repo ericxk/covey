@@ -21,7 +21,9 @@ from unittest import mock
 from support import UNSET_OFF, make_context, quiet
 from support.fake_backends import FakeBackend
 from support.world import harness_app
-from covey.app import home_turn, memory_turn, question_dedup, repos_turn, web_files, web_memory, web_ops, web_settings
+from covey.app import home_turn, repos_turn, web_files, web_memory, web_ops, web_settings
+from covey.app.memory import memory_turn
+from covey.app.questions import question_dedup
 from covey.app.prompts import turn_tail
 from covey.backends.claude.bridge import CLAUDE_SPEC
 from covey.backends.claude.sessions import ClaudeSessionStore

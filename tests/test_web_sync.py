@@ -19,7 +19,11 @@ from unittest import mock
 
 from support.records import write_job, write_topic
 
-from covey.app import answers as answer_words, card_lanes, source_watch, web_ops, web_said, web_sync as app_web, web_collect as app_collect, web_pairing as app_pairing
+from covey.app import (
+    answers as answer_words, card_lanes, web_ops, web_said, web_sync as app_web, web_collect as app_collect,
+    web_pairing as app_pairing,
+)
+from covey.app.steer import source_watch
 from covey.app.web_sync import WebError, WebSync
 from covey.app import project_lead, web_turns
 from covey.core import butler_opened, collab, http_upstream, model_names, placement, project_checklist, project_library, project_memory, project_proposals, projects, triage, turn_source, web_sync
@@ -133,7 +137,7 @@ class FakeApp:
         self.harness = SimpleNamespace(context=object())
         self.submission = SimpleNamespace(event_context=self.event_context, enqueue_chat_job=self.enqueue)
         self.steering = SimpleNamespace(steer_stage=lambda job: "running", deliver_steer=self.deliver)
-        self.answered_by = []  # Who each answer of ``answers`` was by (app/questions.py owner_submitted).
+        self.answered_by = []  # Who each answer of ``answers`` was by (app/questions/questions.py owner_submitted).
         self.questions = SimpleNamespace(submit_answer=lambda ctx, chat, token, fields, event, by=None: (
                                              self.answered_by.append(by), self.answers.append((ctx.topic_id, token, fields, event))),
                                          paint_question_state=lambda ctx, record: self.painted.append((record["token"], record["status"])),
@@ -3278,7 +3282,7 @@ class TouchPastStuckTest(WebCase):
         path = self.state / "questions" / f"{TOKEN}.json"
 
         def submit(ctx, chat, token, fields, event, by=None):
-            # As app/questions.py: the answer is saved (submitting) at once; the history line, the next turn and answered after the ack.
+            # As app/questions/questions.py: the answer is saved (submitting) at once; the history line, the next turn and answered after the ack.
             write_json(path, {**read_object(path), "status": "submitting"})
 
             def follow_up():
@@ -3414,7 +3418,7 @@ class AnswerBeforeAckTest(WebCase):
         return check()
 
     def answering(self, status="submitting", **more):
-        """submit_answer as app/questions.py does it: the answer saved (submitting) before the ack, the next turn after it."""
+        """submit_answer as app/questions/questions.py does it: the answer saved (submitting) before the ack, the next turn after it."""
         path = self.state / "questions" / f"{TOKEN}.json"
 
         def submit(ctx, chat, token, fields, event, by=None):
@@ -3570,7 +3574,7 @@ class CardAnswerTouchTest(WebCase):
         self.sync.push_once(T0)
         self.assertEqual(self.web.items("question")[-1]["data"]["state"], "open")
         path = self.state / "questions" / f"{TOKEN}.json"
-        # The card's click, as app/questions.py writes it: the answer saved, then the next turn and the question answered.
+        # The card's click, as app/questions/questions.py writes it: the answer saved, then the next turn and the question answered.
         write_json(path, {**read_object(path), "status": "submitting", "answers": {"q1": {"answers": ["A"]}}})
         write_job(self.state, "k-next", topic_id=TOPIC, chat_id=CHAT, job_id=8, status="running", model="opus", message_id="answer-" + TOKEN)
         write_json(path, {**read_object(path), "status": "answered", "answered_at": T0 + 2, "continuation_job_id": 8})

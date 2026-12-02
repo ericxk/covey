@@ -287,7 +287,7 @@ class Tracks:
         """The stop word's task stops (app/task_controls.py: a queued one is cancelled, a running one asked to stop); the
         message itself starts nothing and reaches no model. A task in a live task runner is stopped there, by the click
         on its card's 停止 forwarded to the runner as the button does (app/runner_ipc.py ``forward_card_action``, as
-        app/proxy.py ``stop_job``): the runner owns the job, and a stop only set in this Bridge's copy of it reached
+        app/proxy/proxy.py ``stop_job``): the runner owns the job, and a stop only set in this Bridge's copy of it reached
         nobody (both tasks ran their 90 s on and sent their answers)."""
         entry = next((entry for entry in entries if entry.live.job_id == decision.job_id), None)
         topic = core.track_topic_id(chat, entry.live.track if entry else decision.target or 0)

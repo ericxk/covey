@@ -12,7 +12,7 @@ from unittest import mock
 
 from support.fake_lark import FakeCardKit
 from support.world import UnifiedCase
-from covey.app import proxy as proxy_module
+from covey.app.proxy import proxy as proxy_module
 from covey.core import proxy as records
 from covey.core.jobs import upsert_job_record
 
@@ -46,7 +46,7 @@ def owner_cli(**fake):
     cli = mock.Mock(**fake)
     with contextlib.ExitStack() as stack:
         for module in ('proxy_intake', 'proxy_commands', 'proxy_send'):
-            stack.enter_context(mock.patch(f'covey.app.{module}.user_cli', cli))
+            stack.enter_context(mock.patch(f'covey.app.proxy.{module}.user_cli', cli))
         yield cli
 
 

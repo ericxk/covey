@@ -1,4 +1,4 @@
-"""The 代发草稿 card (app/owner_send.py): a message a topic drafted for the owner to send as themselves. It shows whom it
+"""The 代发草稿 card (app/proxy/owner_send.py): a message a topic drafted for the owner to send as themselves. It shows whom it
 goes to (name, department, e-mail, as the owner's login found them), why, and the text in a box the owner may change;
 发送 sends what the box holds, 不发 drops it; 先问一句 sends what the line under the box holds to the topic, as a
 question about the draft, and changes nothing here (T604 #13). Several people found for a name: a row each to choose.
@@ -15,7 +15,7 @@ from covey.core.text import literal
 SEND = "bridge_owner_send"
 DROP = "bridge_owner_send_drop"
 PICK = "bridge_owner_send_pick"
-ASK = "bridge_owner_send_ask"  # 先问一句 (T604 #13, app/owner_send.py ask).
+ASK = "bridge_owner_send_ask"  # 先问一句 (T604 #13, app/proxy/owner_send.py ask).
 TEXT_FIELD = "text"
 ASK_FIELD = "ask"  # The line 先问一句 sends.
 ASK_LABEL = "先问一句"
@@ -55,7 +55,7 @@ TOP_TAG = "要你确认"
 
 
 def top_card(label, to_label, url=""):
-    """The small card at the chat's top level when a draft waits in its topic (app/owner_send.py top_line): the topic's
+    """The small card at the chat's top level when a draft waits in its topic (app/proxy/owner_send.py top_line): the topic's
     T number and 代发草稿 in the title bar, an orange 要你确认 tag, whom it goes to, and the way to the topic."""
     head = panel_header("chat_outlined", " ".join(part for part in (str(label or "").strip(), "代发草稿") if part),
                         f"有一条以你的身份发给{to_label or '别人'}的草稿，等你确认", [(TOP_TAG, "orange")], color="orange")
@@ -124,7 +124,7 @@ def owner_send_card(record, view) -> dict:
                     note(f"正文超过 {EDIT_LIMIT} 字或含邮箱、手机号（卡上已遮住），卡上不能改；发出的是话题写的原文。"
                          "要改的话在话题里说，让它重写草稿。")]
         blanks = placeholders(text)
-        if blanks:  # T604 #41: 发送 refuses it (app/owner_send.py decide) until the box holds none.
+        if blanks:  # T604 #41: 发送 refuses it (app/proxy/owner_send.py decide) until the box holds none.
             elements.append(md("⚠️ **正文里还有没填的占位符**：" + "、".join(f"`{b.replace('`', '')}`" for b in blanks[:3])
                                + ("。先在框里改掉，现在点“发送”会被拒绝。" if editable(text)
                                   else "。这条在卡上不能改，请在话题里说，让它重写草稿；现在点“发送”会被拒绝。")))

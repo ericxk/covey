@@ -156,7 +156,7 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
         "- 你干活时用户发来的话，只在两次工具调用之间才送到你这里。要等用户（扫码、确认）或外面的事（部署、任务、网页）时，"
         f"用每次最多 30 秒的短命令轮询，不要用一个长时间阻塞的命令或循环，这样新的指示几秒内就能读到。{long_wait(waits)}"
         # T1174: tests waited on by `sleep` + `tail` every 30 s cost a model step each, ~32 a topic; a supplement
-        # stops a foreground test (app/steer_interrupt.py, core/steer.py waits_only), so they need no polling.
+        # stops a foreground test (app/steer/steer_interrupt.py, core/steer.py waits_only), so they need no polling.
         "本机 10 分钟内自己会跑完的测试、构建不算外面的事：前台一次跑完（命令超时给够），不要放后台再轮询。",
         "- 这个飞书话题是一个持续的会话：要追问就在这里问，在这里接着做。",
         "- 不要自动把过程、diff 或评审文档发到飞书，报告留在本地，用户要求发布时才发。",
@@ -316,7 +316,7 @@ def project_block(name, memory=(), library=(), limit: int | None = PROJECT_CHARS
 
 # 知识条目 (core/knowledge.py), when COVEY_KNOWLEDGE=1: the owner's entries after the principles, and the rule
 # that a topic's turn writes ``remember`` into its checkpoint only when the owner asked in that turn (collected by
-# app/knowledge_collect.py). The history command line is there whenever COVEY_HISTORY_CMD is set.
+# app/memory/knowledge_collect.py). The history command line is there whenever COVEY_HISTORY_CMD is set.
 KNOWLEDGE_HEAD = ("主人的知识条目（主人让记下的决定、做法、坑和事实；做事时参考，和主人这一轮的话冲突时以这一轮为准）：")
 KNOWLEDGE_NEW_HEAD = "主人新记或改动的知识条目（上一轮之后；更早的这个会话已经有了）："
 REMEMBER_RULE = (
@@ -363,7 +363,7 @@ def knowledge_block(owner, workspace=(), workspace_name: str = "", *, state_dir=
 # 记忆 (core/memory.py), when COVEY_MEMORY=1: one block of what the owner said and what the project noted, in place of the
 # principles', the knowledge entries' and the project memory's own blocks; and, on a turn whose owner's words carry one of
 # core/memory.py CUES (以后 / 每次 / 别再 / 记一下 …), the one rule for writing ``memory`` and ``memory_void`` into the
-# checkpoint (app/memory_collect.py reads them; it took the place of the knowledge entries' REMEMBER_RULE too, T908 M3a).
+# checkpoint (app/memory/memory_collect.py reads them; it took the place of the knowledge entries' REMEMBER_RULE too, T908 M3a).
 MEMORY_HEAD = "记忆（主人说过的话，和专项里记下的约定；每条前面是它的编号、管哪儿、谁说的；做事时照着办）："
 MEMORY_RULES = (
     "怎么用这些记忆：谁说了算，主人这一轮的话最大，其次是标“你说的”的，再其次是标“它总结的”的；同一类里管得窄的压过管得宽的，新的压过旧的。",
@@ -380,7 +380,7 @@ MEMORY_LAYER_RULES = (  # With a project's lines in the block: what its three pa
     "或做要主人点头的事的依据。",
 )
 NO_ORIGIN_RULE = "标“你说的（无出处）”的是没留下原问题或原话出处的旧记录，条件可能不全，拿不准就照常问主人。"
-# 记忆自己长 (COVEY_MEMORY_LEARN, on unset; app/memory_turn.py learn): where to look up what the block left out, and which lines were used.
+# 记忆自己长 (COVEY_MEMORY_LEARN, on unset; app/memory/memory_turn.py learn): where to look up what the block left out, and which lines were used.
 MEMORY_SEARCH_RULE = ("查记忆：放不下的、整理时收起的、以前问过主人的问题和他的回答，都能用这个命令查（只读）：{command}。"
                       "要问主人之前，先查一下他答过没有。")
 MEMORY_USED_RULE = ("这一轮照着哪几条记忆做了（或因为它没有再问主人），在检查点里写 memory_used：[\"M12\"]，只写编号；"
@@ -411,7 +411,7 @@ def memory_block(kept, left: int = 0, project=None, *, learn=None) -> str:
     """The memory block of a turn: its items (core/memory.py select), each a ``memory_line``, then how many were left out; with
     ``project`` (core/memory.py project_view of the turn's project) what its parts left out, the lines voided since the topic's
     previous turn and the version; then the rules that say who counts (with a project's lines, what its parts are, and of an
-    older line of the owner's without an origin). ``learn`` (记忆自己长, app/memory_turn.py): {search}, the command that looks
+    older line of the owner's without an origin). ``learn`` (记忆自己长, app/memory/memory_turn.py): {search}, the command that looks
     the memory up ('' none), and the rule asking which lines were used. '' with nothing to say."""
     view = project or {"items": [], "voided": [], "new": set()}
     if not kept and not view["voided"]:
@@ -432,7 +432,7 @@ def memory_block(kept, left: int = 0, project=None, *, learn=None) -> str:
                       *((NO_ORIGIN_RULE,) if any(unsourced(item) for item in kept) else ()), *learned])
 
 
-# 记忆 from the one store (core/memstore.py, app/memory_turn.py): the 规矩 in the rules, the same every turn of a topic while they
+# 记忆 from the one store (core/memstore.py, app/memory/memory_turn.py): the 规矩 in the rules, the same every turn of a topic while they
 # are (the rules stay one cacheable prefix); what changes turn by turn (the decisions in progress, this turn's notes, the titles of
 # the related entries not carried) at the tail of the turn's message.
 RULES_HEAD = "记忆 · 规矩（照做；和主人这一轮的话冲突时听这一轮的；专项、话题的规矩和全局的冲突时，听范围小的）："
@@ -441,13 +441,13 @@ RULES_GUIDE = (f"怎么用：标“负责人记的”照做，但不能单独作
                "消息末尾的决定只管它问的那一题、那个范围，换了批次或范围照常问；资料是参考。"
                "照着哪几条做了（或因此没再问主人），在检查点 memory_used 写短码，如 [\"R7K2M\"]，回复里不写。")
 RULES_SEARCH = "查记忆（只读）：{command}；看全文把 search \"<一句话>\" 换成 show <短码>。要问主人之前，先查一下他答过没有。"
-# The butler's and a lead's rules carry the 全局 资料 too (app/memory_turn.py pool_of): they pick from it for the topics they
-# hand work to (``memory`` of topic_start and the like, app/memory_picks.py), which see none of it but what is picked.
+# The butler's and a lead's rules carry the 全局 资料 too (app/memory/memory_turn.py pool_of): they pick from it for the topics they
+# hand work to (``memory`` of topic_start and the like, app/memory/memory_picks.py), which see none of it but what is picked.
 POOL_HEAD = ("全局 · 相关时才带（和手上的事相关时照做；话题看不到这一段，派活时把和那件事相关、要话题照做的短码填进 memory，"
              "Bridge 按原文带给它）")
 POOL_TITLES = "还有 {count} 条放不下，只列标题（要用时看全文）："
 TAIL_HEAD = "记忆 · 这一轮（决定只管它问的那一题、那个范围；资料是参考，和主人这一轮的话冲突时听这一轮的）："
-# What the butler or the lead picked for the topic (app/memory_picks.py): the entries' own words, the Bridge's head over them.
+# What the butler or the lead picked for the topic (app/memory/memory_picks.py): the entries' own words, the Bridge's head over them.
 PICKED_HEAD = "{who}带给本话题的（主人说的照做）"
 PICKED_WHO = {"butler": "管家", "lead": "负责人"}
 TAIL_LISTED = "相关但没带的：{items}（要用时按规矩块里的命令 show <短码> 看全文）"
@@ -461,10 +461,10 @@ def memory_entry_line(entry, note="") -> str:
 
 def memory_rules_block(rules, left=(), *, project_name: str = "", search: str = "", cut: int = 0, pool=(),
                        pool_left=()) -> str:
-    """The 规矩 a turn's rules carry (app/memory_turn.py rules_of), by scope, then the titles of those past their scope's room
-    (app/memory_turn.py titles_of: every one of the owner's, ``cut`` of the lead's only counted) and how to use them;
+    """The 规矩 a turn's rules carry (app/memory/memory_turn.py rules_of), by scope, then the titles of those past their scope's room
+    (app/memory/memory_turn.py titles_of: every one of the owner's, ``cut`` of the lead's only counted) and how to use them;
     ``search`` the command that looks the memory up ('' none: a device's topic). The butler's and a lead's: after the 全局
-    ones the 全局 资料 (``pool``, app/memory_turn.py pool_of; ``pool_left`` those past its room, by title). '' without
+    ones the 全局 资料 (``pool``, app/memory/memory_turn.py pool_of; ``pool_left`` those past its room, by title). '' without
     either."""
     if not rules and not left and not cut and not pool and not pool_left:
         return ""
@@ -496,8 +496,8 @@ def _day(at) -> str:
 
 
 def memory_tail_block(decisions=(), notes=(), listed=(), *, numbers=None, project: str = "", names=None, picked=()) -> str:
-    """The memory's part of a turn's tail (app/memory_turn.py tail): what the butler or the lead picked for the topic
-    (``picked``: (Entry, by), app/memory_picks.py), each in its own words; the decisions in progress, each with the topic it
+    """The memory's part of a turn's tail (app/memory/memory_turn.py tail): what the butler or the lead picked for the topic
+    (``picked``: (Entry, by), app/memory/memory_picks.py), each in its own words; the decisions in progress, each with the topic it
     was asked in and its day (``numbers``: topic id -> T number); the notes (Entry, sim) with where they come from
     (``names``: project id -> name, of another project's); the related entries not carried, a code and a title each. ''
     with none."""
@@ -599,7 +599,7 @@ def memory_sections(*, memory_text: str = "", principles: str = "", project: str
 
 def turn_tail(*parts: str) -> str:
     """每轮动态块: the parts of a turn that change turn by turn (decisions in progress, this turn's
-    notes, the titles not carried: app/memory_turn.py tail; the repositories: app/repos_turn.py tail), at the prompt's
+    notes, the titles not carried: app/memory/memory_turn.py tail; the repositories: app/repos_turn.py tail), at the prompt's
     tail beside the checkpoint note, never in the rules; '' when every part is."""
     return "".join("\n\n" + part for part in parts if part)
 
@@ -935,7 +935,7 @@ def tool_budget(text, environ=None) -> dict:
 
 def butler_message(snapshot: str, message: str, note: str = "", ask=None, *, rules: str | None = None) -> str:
     """A butler turn's message: its rules (``rules`` in their place when given: '' when they are at the system level,
-    app/rules_sent.py), the snapshot of the owner's topics, then the turn's own message.
+    app/memory/rules_sent.py), the snapshot of the owner's topics, then the turn's own message.
     ``note``: a track's parallel note (app/butler_tracks.py), between the snapshot and the message. ``ask``: the turn's
     Harness's ``ask_words`` (None: ASK_TOOL's)."""
     return "\n\n".join(part for part in (butler_rules(ask) if rules is None else rules, snapshot, note, message) if part)

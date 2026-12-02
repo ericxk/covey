@@ -1,7 +1,7 @@
 """知识条目 (core/knowledge.py, docs/butler.md 知识库) and the history search's Bridge side
 (app/butler_knowledge.py history_search, COVEY_HISTORY_CMD): the store (replay, same text once, rewrite and drop,
 a bad file, a torn line, two processes writing), the block every new session reads and what a resumed one is told
-(app/knowledge_turn.py, app/prompts.py), a topic's 记一下 collected by the Bridge (app/knowledge_collect.py: each of
+(app/memory/knowledge_turn.py, app/prompts.py), a topic's 记一下 collected by the Bridge (app/memory/knowledge_collect.py: each of
 the five conditions, once per turn, a failure harmless), the butler's tools and its MCP server's list, the
 digest's part, and that with both variables unset every prompt, tool list, view and MCP config is what it was."""
 from __future__ import annotations
@@ -21,7 +21,8 @@ from support.fake_backends import FakeBackend
 from support.records import write_job, write_topic
 from support.world import UnifiedCase, harness_app
 from covey.core import env as cenv
-from covey.app import digest, knowledge_collect, butler_knowledge, butler_tools
+from covey.app import digest, butler_knowledge, butler_tools
+from covey.app.memory import knowledge_collect
 from covey.app.butler_env import ButlerEnv
 from covey.app.prompts import (AREA_OPENING, area_rule, KNOWLEDGE_HEAD, KNOWLEDGE_NEW_HEAD, REMEMBER_RULE,
                                         SHARED_RULES, USAGE_RULE, constraints, history_line, resume_reminders,
@@ -426,7 +427,7 @@ class TurnTest(StateCase):
         self.assertIn(history_line("/absolute/kb-history"), text)  # The command line is every turn's.
 
     def test_a_turn_the_butler_or_a_lead_handed_on_gets_no_remember_rule_and_the_owners_own_message_does(self):
-        """app/knowledge_collect.py drops a hand-on's remember (the butler took the owner's 记一下 with its own tool), so its
+        """app/memory/knowledge_collect.py drops a hand-on's remember (the butler took the owner's 记一下 with its own tool), so its
         model is never told to write one and to tell the owner 已记下 (2026-11-22, T651). Its message id says it, not its
         prompt_text: the owner's own message has one too."""
         self.env(**ON)
@@ -690,7 +691,7 @@ class HistoryTest(StateCase):
 
 
 class CollectTest(StateCase):
-    """app/knowledge_collect.py: a topic's remember written once, by the Bridge, under five conditions."""
+    """app/memory/knowledge_collect.py: a topic's remember written once, by the Bridge, under five conditions."""
 
     REMEMBER = [{"kind": "pitfall", "text": "rg 会扫 NAS", "why": "爆过内存", "scope": "workspace"},
                 {"kind": "decision", "text": "发版前先跑全量", "scope": "owner"}]
@@ -738,7 +739,7 @@ class CollectTest(StateCase):
         self.assertIn("knowledge remember written=2 job=#5", self.logs)
 
     def test_with_the_memory_on_a_remember_is_dropped_the_memorys_one_rule_takes_it(self):
-        # T908 M3a: with COVEY_MEMORY=1 the remember rule is never told (app/knowledge_turn.py remembers); one a session still
+        # T908 M3a: with COVEY_MEMORY=1 the remember rule is never told (app/memory/knowledge_turn.py remembers); one a session still
         # writes from older rules carries no quote of his words to prove it by, and is dropped.
         from covey.core import memstore
         self.env(COVEY_MEMORY="1")

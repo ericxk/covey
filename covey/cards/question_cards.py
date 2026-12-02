@@ -29,7 +29,7 @@ DRAFT = "draft"
 # question 不回答此题 (app/interaction.py skip_all).
 SKIP_ALL_KIND = "bridge_question_skip"
 ASK_KIND = "bridge_question_ask"
-# 不处理 (T604 #15, app/questions.py set_aside): every question 不回答此题 with nothing added, nothing sent now; the record is
+# 不处理 (T604 #15, app/questions/questions.py set_aside): every question 不回答此题 with nothing added, nothing sent now; the record is
 # SET_ASIDE (its status and its response_kind) and off the 等你 lists. 撤销 (RESTORE_KIND) opens the form again until the
 # topic's next turn takes it as its answer (take_set_aside; the record answered then, its response_kind still SET_ASIDE).
 SET_ASIDE = "set_aside"
@@ -41,7 +41,7 @@ SET_ASIDE_SETTLED = "这组问题已处理或关闭，无需撤下"
 SET_ASIDE_HELD = f"任务正在等待此题回复，无法撤下：请直接回答，或填写补充说明后点击「{SUBMIT_LABEL}」"
 SET_ASIDE_ANSWER = f"这组问题已暂不处理并移出待办；如需回答，请先点击卡片上的「{RESTORE_LABEL}」"
 # 还有 N 件等你 under a card whose question the owner just settled (``others_row``): ``OTHERS`` is set on the record, never
-# saved (app/question_display.py ``paint``): {"n": what still waits for him as the 看板 counts it, "board": 去看板 offered}.
+# saved (app/questions/question_display.py ``paint``): {"n": what still waits for him as the 看板 counts it, "board": 去看板 offered}.
 OTHERS = "others_waiting"
 # A top-level card's single-choice question (``top_level_card``) shows each option as a submit button, so one tap
 # answers (a dropdown took four steps and 600 px, and iOS's picker could not be cancelled).
@@ -56,8 +56,8 @@ ASK_PART = 16  # Characters of each question 要你定 names when there are seve
 RESUME_LABEL = "核查已保存回答并继续"
 CONTEXT_CHARS = 120  # Characters of a question's background line (``question_context``).
 # The superseded_reason of a question folded once a newer question card of its topic was shown
-# (app/questions.py fold_older_questions); without it, an older duplicate retired once a later
-# identical form was answered (app/checkpoint_questions.py).
+# (app/questions/questions.py fold_older_questions); without it, an older duplicate retired once a later
+# identical form was answered (app/questions/checkpoint_questions.py).
 FOLDED = "newer_question"
 
 
@@ -145,11 +145,11 @@ def question_element(record, tags="", *, headed=False, compact=0):
     return _question_form(with_dedup(record), token, tags, headed, compact)
 
 
-DEDUP_MARKS, DEDUP_EXTRA, DEDUP_DRAWN = "dedup", "extra_questions", "dedup_drawn"  # app/question_dedup.py MARK_KEY, EXTRA_KEY.
+DEDUP_MARKS, DEDUP_EXTRA, DEDUP_DRAWN = "dedup", "extra_questions", "dedup_drawn"  # app/questions/question_dedup.py MARK_KEY, EXTRA_KEY.
 
 
 def with_dedup(record) -> dict:
-    """``record`` as an open form draws it (app/question_dedup.py ``drawn``): each question answered before with its grey line
+    """``record`` as an open form draws it (app/questions/question_dedup.py ``drawn``): each question answered before with its grey line
     上次你答过：… under its words, then the ``extra_questions`` (the third same-class one). Every drawing of the form goes
     through here (the task card's element, the standalone card, the top-level copy, a repaint), so a repaint keeps both; a
     record drawn already is as it is. Only for drawing: the record's ``questions`` are never changed."""
@@ -270,7 +270,7 @@ def settled_element(record):
 
 def single_choice(questions):
     """Whether ``questions`` is one question with options, one of which is picked: what option buttons can answer.
-    A record saved before ``multiSelect`` was read as ``multiple`` (app/checkpoint_questions.py) says it the native way."""
+    A record saved before ``multiSelect`` was read as ``multiple`` (app/questions/checkpoint_questions.py) says it the native way."""
     return (len(questions) == 1 and bool(questions[0].get("options"))
             and not (questions[0].get("multiple") or questions[0].get("multiSelect")))
 
@@ -675,7 +675,7 @@ def question_fit(record, topic="", title="", *, rowed=False, outer=None, elsewhe
     copy's row, the turn's output, its 产物: ``mirror_fit``), counted with it, so what is sent is what was measured;
     ``elsewhere``: the samples another card of the question draws (``sample_blocks``)."""
     pending = record.get('status') == 'pending'
-    # A quiet butler turn's own card at the top level (app/question_display.py ask_block_for) has no task
+    # A quiet butler turn's own card at the top level (app/questions/question_display.py ask_block_for) has no task
     # number: the owner saw no card with it (B4 review).
     number = "" if record.get("mirror_state") == "at_top" else f"#{record.get('job_id', '')}"
     tags = " · ".join(filter(None, [topic, number]))
@@ -888,7 +888,7 @@ OUTPUT_LABEL = "这一轮输出"
 
 
 def mirror_card(record, topic="", output="", ask=None, files=None):
-    """The question card again at the private chat's top level (app/question_display.py mirror): the same form, under
+    """The question card again at the private chat's top level (app/questions/question_display.py mirror): the same form, under
     the speaker's row that says whose it is (cards/ui.py speaker_row: ``ask``, the "你问" block, becomes the row, a click
     on it opening the topic's thread; the owner's words one line under it that opens, cards/answer_card.py words_fold).
     ``output``, what the turn wrote before it asked, comes first, whole (cards/review.py reply_shown), then a thin rule
@@ -905,7 +905,7 @@ def mirror_fit(record, topic="", output="", ask=None, files=None) -> Fit:
     """``mirror_card`` as a ``Fit``: the row, the owner's words, the output and 产物 are counted with the form, so a copy
     that cannot hold them all leaves out its last samples, then draws its form smaller (``fitted``) — never one CardKit
     refuses (300305, 2026-11-27 T884: the samples fitted the card in the topic, the copy's row and 产物 took it to 201
-    nodes). ``whole`` False: the copy could not hold all of it (app/question_display.py mirror sends the output on cards
+    nodes). ``whole`` False: the copy could not hold all of it (app/questions/question_display.py mirror sends the output on cards
     of its own first). A sample it leaves out that the card in the topic draws says so (SAMPLE_IN_TOPIC)."""
     from covey.cards.answer_card import says, words_fold
     from covey.cards.review import reply_body, reply_shown
@@ -954,7 +954,7 @@ OUTPUT_NEXT = "这一轮的输出，问题在下一条"
 
 def output_pages(output, topic="", ask=None, *, link=None, finish=None):
     """What the turn wrote before it asked, when it is too long to go on the question's copy at the top level
-    (app/question_display.py mirror): on cards of its own before the copy (cards/pages.py Paged), each opening with the
+    (app/questions/question_display.py mirror): on cards of its own before the copy (cards/pages.py Paged), each opening with the
     copy's row (cards/ui.py speaker_row: the topic's T number as its badge, its title, 等你, the way into the topic;
     "1/2" in it), the owner's words that open under the first one's (cards/answer_card.py words_fold), the output from
     这一轮输出 on, cut where it fits, and under the last one grey line: the question comes next (OUTPUT_NEXT).

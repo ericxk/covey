@@ -1,9 +1,9 @@
-"""The owner's messages the Bridge still acts on, kept so a recall or an edit of one is noticed (app/source_watch.py).
+"""The owner's messages the Bridge still acts on, kept so a recall or an edit of one is noticed (app/steer/source_watch.py).
 
 Feishu's event bus as lark-cli serves it has no recall event and no edit event (lark-cli 1.0.98 knows neither
 im.message.recalled_v1 nor an edit), but a message read back says both: ``deleted`` once it was recalled, ``updated``
 and a newer ``update_time`` once it was edited. So each message the owner sends that becomes a task or a supplement
-is noted here when it is taken in (app/app.py handle_event), and app/source_watch.py reads it back while that task
+is noted here when it is taken in (app/app.py handle_event), and app/steer/source_watch.py reads it back while that task
 lives and for GRACE_SECONDS after.
 
 Kept in ``<state>/source-book.json`` (``SourceBook.attach``, only while COVEY_SOURCE_WATCH is on) for MAX_AGE_SECONDS, so a

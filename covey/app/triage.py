@@ -1,7 +1,7 @@
 """专项的问题分流 (docs/projects.md 专项的问题分流, COVEY_PROJECTS=1 and COVEY_PROJECT_TRIAGE=1; phase 2's P2-5): a member topic's choice
 question goes to the project's lead before the owner, and the owner sees it only when the lead cannot answer it.
 
-- ``Triage.route`` (a part of app/questions.py Questions; asked by app/native_questions.py ``show`` and app/checkpoint_questions.py
+- ``Triage.route`` (a part of app/questions/questions.py Questions; asked by app/questions/native_questions.py ``show`` and app/questions/checkpoint_questions.py
   ``deliver`` before they send a card, in the task process too): ``owner`` (send the card as always) or ``lead`` (send nothing:
   the question is held). Held means the question's own record carries ``triage`` {state: held, deadline: now + 180 s} (core/triage.py);
   its ``status`` stays ``pending``, ``display_pending`` stays true (so no list of pending questions has it, and the card the owner
@@ -15,7 +15,7 @@ question goes to the project's lead before the owner, and the owner sees it only
   process writes only its own question's record (AGENTS.md rule 8). The sweep sends the question on to the owner (``escalate``: the
   card the held question did not get, through the same two doors) when its 180 seconds are up, the project is no longer active,
   or the lead says so (project_escalate).
-- The lead answers with ``answer`` (project_answer): the question's own submit path (app/questions.py ``submit_answer``) with its
+- The lead answers with ``answer`` (project_answer): the question's own submit path (app/questions/questions.py ``submit_answer``) with its
   note saying the lead answered, so the topic goes on as if the owner had clicked. Every answer and hand-back is a row of the
   project's ``triage`` list (the 专项卡's 分流记录); an answer's row had a 不对 button once (retired, T898: the owner says it in the member topic).
 - With 协作 on (COVEY_COLLAB=1), or whenever the lead names them, an answer stands on grounds the Bridge checks (``grounds``,
@@ -33,7 +33,8 @@ import re
 import time
 from pathlib import Path
 
-from covey.app import project_lead, question_dedup
+from covey.app import project_lead
+from covey.app.questions import question_dedup
 from covey.app.triage_view import held_questions, lead_held
 from covey.app.answers import TOOL, AnswerBy, AnswerIncomplete, answer_fields
 from covey.core.butler import is_butler_topic
@@ -134,7 +135,7 @@ class Triage:
         return LEAD if triage.held(read_object(path)) else OWNER
 
     def leads(self, ctx, record) -> bool:
-        """Whether ``record``'s question (one not saved yet: app/native_questions.py ``dedup`` asks before it registers) is
+        """Whether ``record``'s question (one not saved yet: app/questions/native_questions.py ``dedup`` asks before it registers) is
         one ``route`` would hold for the project's lead: the same conditions, nothing written. Never raises (False)."""
         try:
             if not triage.enabled():
@@ -388,10 +389,10 @@ def show(env, record) -> bool:
 
 def show_here(questions, ctx, job, record, written) -> bool:
     """The live question ``record`` (held, the owner's now) shown by the process that runs ``job``, the turn waiting on it
-    (``questions``: its Harness's Questions, app/questions.py show_handed_on; in a task runner its inbox's
+    (``questions``: its Harness's Questions, app/questions/questions.py show_handed_on; in a task runner its inbox's
     runner_ipc.SHOW_QUESTION): its card (``retry_live_questions``, which checks the question is still the backend's), the
     task card's line, and the copy at the private chat's top level with what the turn wrote before it asked (``written()``,
-    app/native_questions.py turn_output, as a question that was never held gets it). Whether the card went out; never
+    app/questions/native_questions.py turn_output, as a question that was never held gets it). Whether the card went out; never
     raises."""
     state, token = Path(ctx.state_dir), str(record.get("token"))
     try:
@@ -509,7 +510,7 @@ def receipt(state_dir, project, record, now) -> None:
     which wakes the lead no more than once more)."""
     label = topic_label(Path(state_dir), record.get("topic_id")) or str(record.get("topic_id"))[:8]
     first = (record.get("questions") or [{}])[0]
-    before = question_dedup.lead_line(record)  # The owner's answer to the same question before (app/question_dedup.py).
+    before = question_dedup.lead_line(record)  # The owner's answer to the same question before (app/questions/question_dedup.py).
     item = project_lead.add_receipt(state_dir, project["id"], RECEIPT,
                                     f"{label} 的任务 #{record.get('job_id')} 问：{cut(str(first.get('question') or ''), 160)}"
                                     + (f"（{before}）" if before else "")
@@ -598,7 +599,7 @@ def held_words(env, topic_id) -> str:
 
 def other_question(env, row, asked) -> bool:
     """Whether the decision ``row`` (a line of the project's memory, its ``question``) is of another question than ``asked``
-    (the held question's words): the two not alike both ways (app/question_dedup.py MUTUAL_DUP, core/memory_search.py
+    (the held question's words): the two not alike both ways (app/questions/question_dedup.py MUTUAL_DUP, core/memory_search.py
     mutual_similarity), so it does not decide this one by itself (WAVE12 C2). False when either has no words, or the
     measure cannot be taken (the decision then stands, as before)."""
     question = str(row.get("question") or "").strip()

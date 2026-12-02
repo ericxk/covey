@@ -1,11 +1,11 @@
 """Deploy approvals of a project (WAVE12 C4): the owner said yes to deploying a batch on a lead's question card, and the
 lead hands the batch on with the approval's id, which the Bridge checks and writes at the head of the handoff.
 
-- An approval is written by the Bridge only (``note``, from app/questions.py once an answer is on its way): a question of the
+- An approval is written by the Bridge only (``note``, from app/questions/questions.py once an answer is on its way): a question of the
   lead's ``project_ask`` whose ``kind`` is ``deploy`` and that carries a ``deploy`` object ({commits, topics, target}),
   answered by the owner himself (app/answers.py AnswerBy ``party`` owner: his click, his web answer, his words in the topic;
   never the butler's or a lead's), with what he picked saying yes (``granted``: an option's own ``grants_approval`` first,
-  else app/question_dedup.py ``polarity`` of its label; one pick that says no, or none that says yes, grants nothing).
+  else app/questions/question_dedup.py ``polarity`` of its label; one pick that says no, or none that says yes, grants nothing).
   It goes into the project's record, field ``approvals`` (the last KEPT), as ``{id, kind, token, item, answer, commits,
   topics, target, asked_at, approved_at, by, expires_at, revoked_at, state, used_by}``, ``state`` ``active`` for TTL seconds.
 - A no to a later deploy question of the same batch (a commit in common) revokes it (``revoked_at``, ``state`` revoked).
@@ -47,8 +47,8 @@ def _strings(value, limit=40) -> list:
 def granted(question, answer):
     """True when the owner's pick(s) ``answer`` (a record's ``answers[<id>]``: {"answers": [labels…]}) on ``question`` say yes
     to deploying, False when one says no, None when they say neither (free words, nothing picked). An option's own
-    ``grants_approval`` (a bool) decides it; without one, app/question_dedup.py ``polarity`` of its label."""
-    from covey.app.question_dedup import polarity
+    ``grants_approval`` (a bool) decides it; without one, app/questions/question_dedup.py ``polarity`` of its label."""
+    from covey.app.questions.question_dedup import polarity
 
     picked = answer.get("answers") if isinstance(answer, dict) else None
     picked = [item for item in picked if isinstance(item, str) and item.strip()] if isinstance(picked, list) else []

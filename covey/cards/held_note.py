@@ -1,5 +1,5 @@
 """A held note's card: a message sent while the topic's questions wait, saved to go with the answer
-(app/held_notes.py keeps the record and handles its buttons)."""
+(app/questions/held_notes.py keeps the record and handles its buttons)."""
 from __future__ import annotations
 
 from covey.cards.elements import button_look, callback_button, card, fold, grey, md, plain, row

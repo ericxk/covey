@@ -2,8 +2,8 @@
 
 ``evaluate(state, sample, now)`` takes a node's rule state (``<state>/nodes/<alias>/alerts.json``) and one sample and
 returns the new state and the events it raised: ``{"rule", "kind": "raise"|"clear"|"once", ...}``. The gateway
-(app/node_gateway.py) calls it for each sample as it arrives; ``offline`` is not here, the Bridge's sender works it
-out from ``link.json`` (app/node_alerts.py).
+(app/nodes/node_gateway.py) calls it for each sample as it arrives; ``offline`` is not here, the Bridge's sender works it
+out from ``link.json`` (app/nodes/node_alerts.py).
 
 - ``mem``: the working set at MEM_RAISE percent of the limit or more for MEM_HOLD seconds raises; under MEM_CLEAR
   clears.

@@ -1750,7 +1750,7 @@ class SilentTest(DeliverCase):
         self.assertTrue(self.deliver(other, reply="还在等 T12。").silent)  # Another wake-up: as before.
 
     def steering(self):
-        from covey.app.steering import Steering
+        from covey.app.steer.steering import Steering
 
         steering = Steering.__new__(Steering)
         steering.runtime = SimpleNamespace(log=mock.Mock())
@@ -1765,7 +1765,7 @@ class SilentTest(DeliverCase):
 
     def test_a_supplement_into_a_wake_up_turn_marks_the_owner_there_before_it_goes(self):
         # P1-8 (Wave 0 F5): the mark is on the record before the supplement is sent; one that surely did not go takes it back.
-        from covey.app.steering import Steering
+        from covey.app.steer.steering import Steering
         from covey.core.steer import SteerNotReady, SteerRefused, SteerUncertain
 
         steering, job = self.steering(), self.running(self.lead())
@@ -1797,7 +1797,7 @@ class SilentTest(DeliverCase):
     def test_a_turn_that_takes_the_supplement_and_ends_at_once_sends_its_reply(self):
         # P1-8 (fable RT|steer_then_judge_then_marker): the supplement went in, the turn ended and was judged before the
         # Bridge wrote the mark; its reply was held back and no new turn came. Now the judgment sees the mark.
-        from covey.app.steering import Steering
+        from covey.app.steer.steering import Steering
 
         steering, job = self.steering(), self.running(self.lead())
         judged = []

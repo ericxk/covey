@@ -12,7 +12,7 @@ core/placement.py's row says (``after_turn``: question_copy, conclusion, stop):
   a link to the topic's card), and 换配置 under them (``switch_row``), whose card opens at the top level. A reply
   too large for one card (CARD_TEXT_BYTES) goes as Markdown messages in order (feishu/delivery.py splits them), its
   产物 and box on a small card after them;
-- waiting for an answer: the turn's questions as answerable cards (app/question_display.py mirror) with what the
+- waiting for an answer: the turn's questions as answerable cards (app/questions/question_display.py mirror) with what the
   turn wrote above them, its longer 进展说明 too; only when no copy could be shown "**T10 需要你回答**", the question, and where to answer;
 - stopped or failed with no automatic retry planned: 停住了 with why and what next in core/failure.py's words, and the task card's
   检查并继续 and 看原因 under them, redrawn in place once clicked (app/relay_stops.py).
@@ -45,7 +45,7 @@ under it; a quote of it is routed to the topic it alone handed on to.
 
 The parts: where a relay goes (app/relay_targets.py), its card (cards/relay_card.py), sending it once
 (app/relay_send.py). This module keeps
-the hooks the worker, the Bridge and app/native_questions.py call; callers and tests import the parts' names from
+the hooks the worker, the Bridge and app/questions/native_questions.py call; callers and tests import the parts' names from
 the parts.
 """
 from __future__ import annotations
@@ -264,7 +264,7 @@ def question_relay_path(state_dir, key, token) -> Path:
 
 def relay_question(state_dir, job, question, *, send, profile=None, log=None):
     """A question a turn the butler started in a topic with its own thread asks while it runs (its question
-    record, app/native_questions.py): "**T48 需要你回答**" and the question at the top level, quoting the owner's
+    record, app/questions/native_questions.py): "**T48 需要你回答**" and the question at the top level, quoting the owner's
     message, as ``relay`` sends a waiting turn's; once per question (main-thread/relays/questions/<job key>--<its
     token>.json, the same rule 1 steps). Not for any other turn. The record's state, or None when nothing is
     relayed."""
@@ -311,7 +311,7 @@ def after_runner(gateway, job, ctx) -> None:
 
 
 def question_asked(ctx, job, question, *, messenger, voice, log):
-    """app/native_questions.py's hook once a running turn's question is saved, before it is shown: ``relay_question``.
+    """app/questions/native_questions.py's hook once a running turn's question is saved, before it is shown: ``relay_question``.
     Never raises: a failure is a log line, the question stands."""
     try:
         if not butler.enabled() or not butler.traits_of(job).relays:
@@ -324,7 +324,7 @@ def question_asked(ctx, job, question, *, messenger, voice, log):
 
 
 def mirror_questions(delivery, *, quiet=False):
-    """A waiting 话题区 turn's pending questions shown at the top level too (app/question_display.py mirror), with
+    """A waiting 话题区 turn's pending questions shown at the top level too (app/questions/question_display.py mirror), with
     the reply it delivered above them; whether any is there now. ``quiet``: a copy that could not be shown gets no line
     in its place, the 等你 relay that follows says where to answer (``after_turn``)."""
     job, turn, ctx = delivery.job, delivery.turn, delivery.ctx

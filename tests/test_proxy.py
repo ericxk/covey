@@ -23,8 +23,8 @@ from support.fake_lark import FakeCardKit  # noqa: E402
 from support.proxy import (  # noqa: E402
     GROUP, OWNER, PERSON, RECEIPT, SENT, ProxyCase, controls, failure, item, owner_cli)
 from support.records import write_topic
-from covey.app import proxy as proxy_module  # noqa: E402
-from covey.app import proxy_intake as intake_module  # noqa: E402
+from covey.app.proxy import proxy as proxy_module  # noqa: E402
+from covey.app.proxy import proxy_intake as intake_module  # noqa: E402
 from covey.core import proxy as records  # noqa: E402
 from covey.core.jobs import find_job_record, upsert_job_record  # noqa: E402
 from covey.core.topics import read_topic  # noqa: E402
@@ -120,11 +120,11 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(brief[1:], rows[1:])
 
     def test_search_times_carry_a_colon_offset_and_cli_errors_are_one_line(self):
-        from covey.app import proxy_send as proxy
+        from covey.app.proxy import proxy_send as proxy
         self.assertRegex(proxy.iso(1793076000), r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$')
         failed = mock.Mock(returncode=1, stderr='', stdout='{\n  "ok": false,\n  "error": {\n    "message": "--start: cannot parse"\n  }\n}\n')
         # Through transport.cli_json (repo review R7): its subprocess.run, which user_cli passes on.
-        with mock.patch('covey.app.proxy_send.subprocess.run', return_value=failed) as run:
+        with mock.patch('covey.app.proxy.proxy_send.subprocess.run', return_value=failed) as run:
             with self.assertRaisesRegex(RuntimeError, '^--start: cannot parse$'):
                 proxy.user_cli('me', 'im', '+messages-search')
         run.assert_called_once()
@@ -188,7 +188,7 @@ class TextTests(ProxyCase):
         me = {'data': {'users': [{'open_id': OWNER, 'localized_name': '王小明'}]}}
         created = mock.Mock(returncode=0, stdout='{\n  "ok": true,\n  "data": {\n    "chat_id": "oc_new"\n  }\n}\n')
         with owner_cli(return_value=me), \
-             mock.patch('covey.app.proxy_commands.run_cli', return_value=created):
+             mock.patch('covey.app.proxy.proxy_commands.run_cli', return_value=created):
             reply = self.proxy.commands.cmd_enable(self.ctx, '', '', '')
         self.assertIn('代答已开启', reply)
         settings = records.read_settings(self.state)
@@ -203,7 +203,7 @@ class TextTests(ProxyCase):
             return {'data': {'chats': chats}} if '+chat-search' in args else me
         create = (mock.Mock(side_effect=created) if isinstance(created, BaseException)
                   else mock.Mock(return_value=created))
-        with owner_cli(side_effect=cli), mock.patch('covey.app.proxy_commands.run_cli', create):
+        with owner_cli(side_effect=cli), mock.patch('covey.app.proxy.proxy_commands.run_cli', create):
             try:
                 return self.proxy.commands.cmd_enable(self.ctx, '', '', ''), create
             except RuntimeError as exc:
@@ -588,7 +588,7 @@ class FlowTests(ProxyCase):
                          [('held', '代答已关闭'), ('skipped', '代答已关闭')])
         self.assertIn('开启代答后在本话题', self.notes()[-1])
         # Off, the worker still polls while a batch is open; with none open it does nothing.
-        with mock.patch('covey.app.proxy.POLL_SECONDS', 0), \
+        with mock.patch('covey.app.proxy.proxy.POLL_SECONDS', 0), \
              mock.patch.object(self.proxy, 'tick', side_effect=lambda *a: self.app.runtime.shutdown.set()) as tick:
             self.proxy.run(self.ctx)
         tick.assert_called_once()
@@ -872,7 +872,7 @@ class FlowTests(ProxyCase):
         self.assertNotIn('（代答：', prompt('om_owner'))  # Nothing waits: the turn's reply goes nowhere.
 
     def test_a_native_question_in_a_proxy_topic_is_refused_at_once_except_where_refusing_ends_the_run(self):
-        from covey.app.native_questions import NativeQuestions
+        from covey.app.questions.native_questions import NativeQuestions
         self.submitted()
         contact = records.read_contacts(self.state)[0]
         app, _, target = self.proxy.contact_topics.topic_context(self.ctx, self.settings(), contact, 'om_mirror')

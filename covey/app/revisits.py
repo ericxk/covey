@@ -46,7 +46,7 @@ thread, no record, nothing read.
 - 写了回看却不结束 (``Linger``, in the task runner: app/worker.py hands it to the turn's task monitor, core/longtask.py
   ``watch``): a revisit is set only once its turn has ended, so a turn that wrote ``revisit`` and watches on in itself holds a
   slot for nothing (T134 looked for hours in one turn). One still running LINGER seconds after its checkpoint first asked for
-  one is reminded once, as the Bridge's own words into the running turn (app/steering.py deliver_steer ``internal``, as
+  one is reminded once, as the Bridge's own words into the running turn (app/steer/steering.py deliver_steer ``internal``, as
   app/interaction.py's tool reminder), to say where it stands and end; its 执行过程 gets a line of the Bridge's. Never a
   stop: a turn with real work left finishes it. Only where its revisit would be set (``linger``: the switch on, a topic
   that may ask for one, a turn that delivers its own result) and its Harness takes words mid-turn (``steering``).

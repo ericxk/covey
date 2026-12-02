@@ -417,7 +417,7 @@ def ended_at(job: dict) -> float | None:
 
 
 def undone(job: dict) -> bool:
-    """Whether the owner clicked 不对 on a line under the turn's answer card (app/memory_collect.py take_back)."""
+    """Whether the owner clicked 不对 on a line under the turn's answer card (app/memory/memory_collect.py take_back)."""
     return any(isinstance(note, dict) and note.get("kind") == "undone"
                for field in ("memory_notes", "lead_notes") for note in job.get(field) or ())
 

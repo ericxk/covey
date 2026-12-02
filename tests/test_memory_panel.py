@@ -1,4 +1,4 @@
-"""The 设置 card's 记忆 tab (app/memory_panel.py, cards/memory_panel.py, COVEY_MEMORY=1): the counts, 待审核 to 采纳 or 不要, the way
+"""The 设置 card's 记忆 tab (app/memory/memory_panel.py, cards/memory_panel.py, COVEY_MEMORY=1): the counts, 待审核 to 采纳 or 不要, the way
 to the 网页记忆中心 and, without the web page, the rules to 收起; the kinds of the older tab only say they are offline. Also 常驻
 principles (core/principles.py pin) and the 能做什么 part of the 诊断 tab (app/about_panel.py, cards/about_panel.py; #62): what this deployment can
 do and what it lacks, read only."""
@@ -274,11 +274,11 @@ class MemoryTabTests(MemoryCase):
     def test_accept_on_an_answer_cards_line_is_the_tabs_kind_and_acts_on_that_line(self):
         value = {'kind': cards.ACCEPT, 'topic_id': TOPIC, 'job_id': '7', 'entry_id': 'review:learn:aaaaaa'}
         event = {'event_id': 'ev-x', 'chat_id': 'dm', 'message_id': 'om_s1', 'action_value': value}
-        with mock.patch('covey.app.memory_collect.accept_click', return_value='memory_accept') as accept:
+        with mock.patch('covey.app.memory.memory_collect.accept_click', return_value='memory_accept') as accept:
             self.assertEqual(self.hub.memory.click(self.ctx, event, value, False), 'owner_only')
             self.assertEqual(self.hub.memory.click(self.ctx, event, value, True), 'memory_accept')
         accept.assert_called_once()
-        with mock.patch('covey.app.memory_collect.accept_click', side_effect=ValueError('这条待审核已经处理过了')), \
+        with mock.patch('covey.app.memory.memory_collect.accept_click', side_effect=ValueError('这条待审核已经处理过了')), \
                 mock.patch.object(self.hub.memory.messenger, 'reply') as reply:
             self.assertEqual(self.hub.memory.click(self.ctx, event, value, True), 'memory_accept_refused')
         self.assertIn('这条待审核已经处理过了', reply.call_args.args[2])

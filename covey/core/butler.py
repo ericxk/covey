@@ -112,7 +112,7 @@ class Traits:
     own_turn: bool  # Its rules, snapshot and tools open each turn, compacted past compact_tokens (app/butler.py).
     answers_in_place: bool  # The reply is the task card's body, no answer card (app/butler_reply.py answers_in_place).
     lists_supplements: bool  # Its supplements have no receipt card: a stopped or refused card lists them
-    # (app/butler_reply.py show_dropped), one not taken gets a line under the owner's message (app/steering.py).
+    # (app/butler_reply.py show_dropped), one not taken gets a line under the owner's message (app/steer/steering.py).
     hold_seconds: int  # A message with no words of its own waits this long for them (app/butler.py hold_for).
     # Its task card is the slim one (cards/streaming.py build_stream_card): no title bar, the body, one status line,
     # and the rest folded in 详情; a card sent before keeps its look (app/task_card.py StreamingReply.slim).
@@ -146,7 +146,7 @@ BUTLER_OFF = dataclasses.replace(BUTLER, name="butler_off", own_turn=False, answ
 LEAD = dataclasses.replace(BUTLER, name="lead", hold_seconds=0)
 LEAD_OFF = dataclasses.replace(LEAD, name="lead_off", own_turn=False, answers_in_place=False, lists_supplements=False,
                                wording=(), slim_card=False, linkify_body=False)
-# A 咨询通道 (core/collab.py channel_id, app/collab_channel.py): an ask of a collaboration runs there, in a fork of its
+# A 咨询通道 (core/collab.py channel_id, app/collab/collab_channel.py): an ask of a collaboration runs there, in a fork of its
 # helper's session, an ordinary topic's turn otherwise; nothing of it is in the chat: no thread, no T number, not on the
 # board, no relay, no card names it (its turn has no task card either: core/turn_source.py own_delivery).
 CHANNEL = dataclasses.replace(TOPIC, name="channel", switch_config=False, rewind=False, card_target=False, numbered=False,

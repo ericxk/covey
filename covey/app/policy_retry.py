@@ -106,7 +106,7 @@ def at_stop(ctx, job, turn):
     event = getattr(outcome, "policy_event", None)
     if (event is None or job.cancel_event.is_set() or job.policy_retry or not outcome.cleanup_confirmed
             or fallback_model(event) is None or not turn_source.behavior(job).own_delivery):
-        return None  # Nor a 协作 ask's turn: it is never retried on another model (app/collab_flow.py ends it).
+        return None  # Nor a 协作 ask's turn: it is never retried on another model (app/collab/collab_flow.py ends it).
     found = schedule(ctx.state_dir, job_key(job.message_id, job.job_id), event)
     if found is None:
         return None

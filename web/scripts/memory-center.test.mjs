@@ -382,7 +382,7 @@ test('记录：谁、做了什么、因为哪句话；Bridge 写进变更记录�
   assert.ok(C.ACTION_WORD.import && C.ACTION_WORD.ignore, '旧的变更记录里还有导入、留在原工具');
   const bridge = ['add', 'edit', 'archive', 'restore', 'void', 'settle', 'supersede', 'kind', 'confirm', 'move', 'undo', 'accept', 'reject', 'keep_left', 'keep_right', 'keep_both'];
   const core = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'covey');
-  for (const f of ['core/memstore.py', 'core/memory_review.py', 'app/web_memory.py', 'app/memory_tidy.py']) {
+  for (const f of ['core/memstore.py', 'core/memory_review.py', 'app/web_memory.py', 'app/memory/memory_tidy.py']) {
     let src = '';
     try { src = readFileSync(join(core, f), 'utf8'); } catch { continue; }
     for (const m of src.matchAll(/\baction="([a-z_]+)"/gu)) bridge.push(m[1]);

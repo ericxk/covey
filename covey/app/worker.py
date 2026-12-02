@@ -20,7 +20,7 @@ from typing import Any
 from covey.core.diff import capture_job_diff_snapshot
 from covey.core.harness import JobCancelled, backend_capabilities, normalize_run_result
 from covey.core.saved_results import reruns_after_withdrawal, observe_verified_reply
-from covey.app import devices as device_turns
+from covey.app.nodes import devices as device_turns
 from covey.core.jobs import (DEVICE_LOST_STATUS, checkpoint_file, RECALLED, SIGTERM_STATUS, context_for_job, job_key, quick_held,
                              topic_job_records)
 from covey.core.progress import turn_seconds
@@ -32,14 +32,18 @@ from covey.cards.review import stopped_sentence
 from covey.core.state import write_json
 from covey.core.logs import append_private_text
 from covey.core.butler import worded
-from covey.app import auto_retry, butler_reactions, butler_relay, butler_reply, butler_tracks, live, policy_retry, project_lead, quota_return, repos_turn, revisits, rules_sent, track_digest, unstick
+from covey.app import (
+    auto_retry, butler_reactions, butler_relay, butler_reply, butler_tracks, live, policy_retry, project_lead,
+    quota_return, repos_turn, revisits, track_digest, unstick,
+)
+from covey.app.memory import rules_sent
 from covey.app.turn_delivery import TurnDelivery, outgoing_markdown, show_outcome
 from covey.app.turn_images import TurnImages
 from covey.app.turn_settle import TurnResult, settle_turn
 
 PROGRESS_START = "正在处理本轮消息"
 STOPPED_NOTE = "已保存的结果和记录保留在本话题。"  # After "任务 #N 已停止。" (stopped_sentence).
-RECALLED_NOTE = "你撤回了这条消息，任务随之停下。" + STOPPED_NOTE  # A stop by the recall (app/source_watch.py).
+RECALLED_NOTE = "你撤回了这条消息，任务随之停下。" + STOPPED_NOTE  # A stop by the recall (app/steer/source_watch.py).
 
 
 def format_received_progress_event(event: str, received_at: float) -> str:
@@ -222,7 +226,7 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
     turn, snapshot = _run_turn(job, ctx, harness=harness, runtime=runtime, cards=cards, sessions=sessions, runs=runs,
                                record_job_state=record_job_state, send_text=send_text, capabilities=capabilities,
                                revision=revision, session_id=session_id)
-    # What the turn's session now has of the rules and of a lead's pack: only after a turn that ended well (app/rules_sent.py).
+    # What the turn's session now has of the rules and of a lead's pack: only after a turn that ended well (app/memory/rules_sent.py).
     rules_sent.settle(ctx, job, turn.status, runtime.log)
     if turn.status in ("done", "waiting_user"):
         project_lead.pack_settle(ctx, job, runtime.log)

@@ -111,7 +111,7 @@ class PlainTest(unittest.TestCase):
         self.assertEqual("写到一半", answer_lead("<details>\n<summary>写到一半</summary>\n\n还没闭合"))
 
     def test_a_proxy_reply_has_no_marks(self):
-        from covey.app.proxy import words_only
+        from covey.app.proxy.proxy import words_only
 
         self.assertEqual("提示：明天见", words_only("> [!TIP]\n> 明天见"))
         self.assertEqual("普通的话 - [ ] 不动", words_only("普通的话 - [ ] 不动"))

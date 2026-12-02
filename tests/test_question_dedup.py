@@ -1,4 +1,4 @@
-"""问前查重 (app/question_dedup.py, app/native_questions.py dispatch) and the older callers on the memory store (core/memstore.py):
+"""问前查重 (app/questions/question_dedup.py, app/questions/native_questions.py dispatch) and the older callers on the memory store (core/memstore.py):
 the check only once core/memory_search.py has its similarity, the refusal in the same turn before anything is registered and at
 most once per question even after a restart, the grey line on any other backend and for the high-risk classes, the lead given
 the old answer (never a done one: T908, triage's grounds refuse it), the third same-class question only on the owner's own turn,
@@ -19,9 +19,11 @@ from unittest import mock
 from support import UNSET_OFF, make_context, make_job
 from support.records import state_dir, write_job, write_topic
 
-from covey.app import answers, config_basis, memory_proof, native_questions, project_context, project_tools, question_dedup
+from covey.app import answers, config_basis, project_context, project_tools
+from covey.app.memory import memory_proof
+from covey.app.questions import native_questions, question_dedup
 from covey.app import triage as flow
-from covey.app.native_questions import NativeQuestions
+from covey.app.questions.native_questions import NativeQuestions
 from covey.core import memory as core_memory
 from covey.core import memory_rank, memory_search, memory_usage, memstore, project_memory, projects, triage, turn_source
 from covey.core.jobs import find_job_record
@@ -465,14 +467,14 @@ class ThirdOfAClassTest(Case):
 
     def test_a_member_of_the_group_submitting_writes_no_rule(self):
         """T870 Wave 3.5 (Fable P1-3): anybody the group lets in may submit the card; only the owner's own pick of 以后按这次的做
-        is 你定的 (app/questions.py owner_submitted: the click's operator_id is the owner's)."""
+        is 你定的 (app/questions/questions.py owner_submitted: the click's operator_id is the owner's)."""
         saved, _ = self.ask(self.native("codex"), self.job(), [MERGE], Rpc(live=False))
         record = self.submit(saved[0], {"option_0": "0", "option_1": "1"})
         before = memstore.decisions(self.state, "project", PID)
         project_context.remember_answer(self.state, MEMBER, record, self.logs.append)  # Not known to be the owner's.
         self.assertEqual(memstore.entries(self.state, scope="project", owner_key=PID, kinds=("rule",)), [])
         self.assertEqual(memstore.decisions(self.state, "project", PID), before)  # Nor is the answer his decision (W0-1).
-        from covey.app.questions import Questions
+        from covey.app.questions.questions import Questions
         access = SimpleNamespace(is_owner=lambda open_id: open_id == "ou_owner")
         asker = SimpleNamespace(runtime=SimpleNamespace(access=access))
         self.assertEqual([Questions.owner_submitted(asker, by) for by in ("ou_owner", "ou_member", "", None)],
@@ -566,7 +568,7 @@ class OlderCallersTest(Case):
         self.assertEqual((entry.kind, entry.title, entry.said, entry.by, entry.scope), ("rule", "发版前跑全量", "summary", "lead", "project"))
         self.assertEqual(memstore.review_items(self.state), [])  # T914 M1: the owner does not review the lead's rules one by one.
         self.assertNotIn("待审核", json.dumps(done, ensure_ascii=False))
-        from covey.app import memory_turn
+        from covey.app.memory import memory_turn
         from covey.app.prompts import memory_rules_block
         carried, left = memory_turn.rules_of(self.state, project=PID)
         self.assertIn("发版前先跑全量测试（负责人记的）", memory_rules_block(carried, left))  # In force at once, marked the lead's.

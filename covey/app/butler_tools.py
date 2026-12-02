@@ -17,7 +17,7 @@ The handlers here, in TOOLS: the read-only ones (topics_list, topic_read, repos_
 their locks; topics_search, which looks into every turn, is app/butler_search.py), topic_priority (<state>/board-priority.json; with ``remove``, the topic off the pinned board:
 app/pins.py dismiss: the topic's tasks go on), topic_stop (the owner's ordinary topic stopped as a project's lead stops a member:
 app/project_tools.py stop_topic) and question_answer, which answers a topic's pending
-choice question through the same path as 提交回答 on its card (app/questions.py submit_answer), and the owner's
+choice question through the same path as 提交回答 on its card (app/questions/questions.py submit_answer), and the owner's
 principles: principle_save, principle_delete, principles_list (core/principles.py, <state>/principles.json), which an
 older session's or server's request still names (the memory tools that took their place are app/butler_memory.py's). A project's lead's
 tools (project_*) are app/project_tools.py's, run by the same loop for the lead's job (it is of the family, ``is_butler_topic``).
@@ -626,7 +626,7 @@ def question_answer(env, request):
     fields = answer_fields(record, request.args.get("answers"), proxy_note(owner))
     try:
         # Who the butler's turn answers (its record's sender) and on which of his messages: the owner's answer given to the
-        # butler is noted as his decision, as his click would be (app/questions.py owner_submitted); anyone else's is not.
+        # butler is noted as his decision, as his click would be (app/questions/questions.py owner_submitted); anyone else's is not.
         sender = (read_job_record(job_path(Path(env.state_dir), str(request.job_key or ""))) or {}).get("sender_id") \
             if request.job_key else ""
         app.questions.submit_answer(ctx, chat, record["token"], fields, f"main-{request.id}",

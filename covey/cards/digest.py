@@ -23,7 +23,7 @@ opens its card), as many as a part shows; a view without it (话题优先 off, a
 
 The evening digest's own parts (app/digest.py ``daily``), each left out when the view has none: ``reached`` (本周找你 N 次：问题 a
 次、停住 b 次, cards/weekly_usage.py reached_line) and ``proxy`` ({sent, unsent}: 今天代答) as two lines after the topics,
-then ``memory_tidy`` (整理记忆, app/memory_tidy.py view_of: {run, away {idle, done, foreign}, undone}): how many lines it put
+then ``memory_tidy`` (整理记忆, app/memory/memory_tidy.py view_of: {run, away {idle, done, foreign}, undone}): how many lines it put
 away and why, with 「撤销」 (MEMORY_KIND, ``op`` undo), and ``worktrees`` (话题 worktree, app/digest.py worktrees_view: {count, paths,
 done?}): how many topic worktrees can go, their topics ended over a day ago, with 「清掉」 (WORKTREE_KIND); once clicked, what was
 removed and what stayed (``done``: {removed, kept, gone}). A view an older release saved (``remember``, ``wanted``, a ``rules`` list in

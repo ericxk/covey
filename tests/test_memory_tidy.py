@@ -1,4 +1,4 @@
-"""整理记忆 (COVEY_MEMORY on, app/memory_tidy.py, core/project_memory.py settle and unsettle, cards/digest.py memory_elements,
+"""整理记忆 (COVEY_MEMORY on, app/memory/memory_tidy.py, core/project_memory.py settle and unsettle, cards/digest.py memory_elements,
 app/digest.py memory_click): once a day, a project's 资料 and 决定 (memory.json's lines and decisions.jsonl's) put away by rules
 alone (done, foreign, unused: only ``memory_used``, ``show`` and a question answered before count as a use, never being
 carried) and put back by 撤销, never a 规矩 (the owner's nor the lead's), and the evening digest's part with its one button; no
@@ -20,7 +20,7 @@ from support import UNSET_OFF
 from support import make_context
 from support import legacy_memory
 
-from covey.app import memory_tidy
+from covey.app.memory import memory_tidy
 from covey.cards.digest import MEMORY_KIND, digest_card, digest_text, memory_elements
 from covey.core import memory, memory_usage, memstore, project_memory, projects
 from covey.core.state import write_json

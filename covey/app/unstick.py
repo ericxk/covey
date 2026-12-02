@@ -11,7 +11,7 @@ behind it (an unread supplement, ``core/deliveries.py unread_of``; a queued mess
   it has been quiet (``waiting_words``);
 - after ``hung_seconds`` (COVEY_BUTLER_HUNG_MINUTES, 10 by default; 0 turns this off) the turn is stopped by the Bridge:
   ``job.hung_stop`` and its stop flag, so it ends failed with HUNG_STATUS (app/worker.py), 检查并继续 offered, never as the
-  owner's stop. What waited then runs as after any end: an unread supplement as a turn of its own (app/steering.py
+  owner's stop. What waited then runs as after any end: an unread supplement as a turn of its own (app/steer/steering.py
   requeue_lost), a queued message as the topic's next turn.
 
 A topic's turn is never stopped here: its card has 停止 and 看看. The disk is looked at no more than every LOOK_EVERY

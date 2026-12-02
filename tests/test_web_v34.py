@@ -11,7 +11,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from covey.app import memory_collect, project_lead, project_loop, project_tools, runner_ipc, web_collect, web_turns  # noqa: E402
+from covey.app import project_lead, project_loop, project_tools, runner_ipc, web_collect, web_turns
+from covey.app.memory import memory_collect  # noqa: E402
 from covey.core import criteria, projects, revisits, web_sync  # noqa: E402
 from covey.core.jobs import find_job_record, upsert_job_record  # noqa: E402
 from test_project_lead import LEAD, PID  # noqa: E402

@@ -311,22 +311,22 @@ def box(element_id, inputs, outputs, outputs_id=""):
 
 MEMORY_ID = "answer_memory"
 MEMORY_WRONG_KIND = "bridge_memory_wrong"
-# 采纳 on a line that waits in 待审核 (app/memory_collect.py accept_click): the kind the 设置 card's 采纳 has (cards/memory_panel.py
-# ACCEPT, app/memory_panel.py takes both), so no kind is new; this one carries the job (``job_id``), the 设置 card's never does.
+# 采纳 on a line that waits in 待审核 (app/memory/memory_collect.py accept_click): the kind the 设置 card's 采纳 has (cards/memory_panel.py
+# ACCEPT, app/memory/memory_panel.py takes both), so no kind is new; this one carries the job (``job_id``), the 设置 card's never does.
 MEMORY_ACCEPT_KIND = "bridge_memory_pin"
 MEMORY_LINES = {"remembered": "记下了", "voided": "作废了", "undone": "已撤销", "superseded": "收起了", "pending": "待审核"}
 LEAD_LINE = "负责人记下了"  # A line of the lead's project_remember (a note ``by`` lead, app/project_tools.py).
-UNDOABLE = ("remembered", "superseded", "pending")  # The lines with a 不对 (app/memory_collect.py take_back).
+UNDOABLE = ("remembered", "superseded", "pending")  # The lines with a 不对 (app/memory/memory_collect.py take_back).
 EDIT_LABEL = "改"
 ACCEPT_LABEL = "采纳"
 NOTE_WORDS = "（相关时才带）"  # After a 资料 the owner asked to be noted (a note's ``entry_kind``): not carried every turn.
 WIDER_WORDS = "先{scope}，要管全局吗"  # A rule held where it was said while 待审核 asks about 全局 (a note's ``review``).
-# The owner's rule written into a scope already full (a note's ``over``, app/memory_collect.py): the turns carry only its title.
+# The owner's rule written into a scope already full (a note's ``over``, app/memory/memory_collect.py): the turns carry only its title.
 OVER_WORDS = {"管这个专项": "这个专项放不下了，只带标题", "管这个话题": "这个话题放不下了，只带标题", "管全局": "全局放不下了，只带标题"}
 
 
 def memory_element(notes, topic_id="", job_id="", url=None):
-    """The grey lines at the bottom of a turn's answer card (COVEY_MEMORY=1, app/memory_collect.py): one per note of the job
+    """The grey lines at the bottom of a turn's answer card (COVEY_MEMORY=1, app/memory/memory_collect.py): one per note of the job
     record's ``memory_notes`` and ``lead_notes`` ({kind, text, scope, entry_id, title?, code?, entry_kind?, review?,
     by?}), "记下了：<title, else text> · 管这个专项" (a 资料, ``entry_kind`` note, says ``NOTE_WORDS`` after its words; a line of
     the lead's says ``LEAD_LINE``) and a 不对 button that takes it back (``MEMORY_WRONG_KIND``), then with the web page on a 改
@@ -563,7 +563,7 @@ SAYS = {
     ("你问", "stopped"): "办你{at}交代的事时停了", ("你答", "stopped"): "按你{at}的回答接着办时停了",
     ("你问", "about"): "关于你{at}的问题", ("你答", "about"): "关于你{at}的回答",
     ("你问", "running"): "在办你{at}交代的事", ("你答", "running"): "按你{at}的回答在办",
-    # A project's topic: the lead handed it the work, so no words of the owner's are quoted (app/question_display.py);
+    # A project's topic: the lead handed it the work, so no words of the owner's are quoted (app/questions/question_display.py);
     # once its question is settled, what it does (cards/question_cards.py mirror_card), not "关于你的问题".
     ("你问", "member"): "办负责人派的事，要你定", ("你答", "member"): "办负责人派的事，要你定",
     ("你问", "member_settled"): "办负责人派的事", ("你答", "member_settled"): "办负责人派的事",
@@ -692,7 +692,7 @@ def hook_card(rows):
 
 ANSWER_FULL_CHARS = 2000  # Of an answer's whole words in its "你答" fold: more ends with "…".
 ANSWER_FULL_PARTS = 24  # Its texts (a question, an answer, a heading, a note each): the rest joins the last.
-# Of its opened texts' JSON: literal_text may turn a character into an entity, and a question's copy (app/question_display.py
+# Of its opened texts' JSON: literal_text may turn a character into an entity, and a question's copy (app/questions/question_display.py
 # mirror) holds the fold beside up to 12 KB of output and the form, under CARD_BYTES.
 ANSWER_FULL_BYTES = 5000
 

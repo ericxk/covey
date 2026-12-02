@@ -11,7 +11,7 @@ lists (never one it does not, and a device's own 可写/只读 is never changed 
 A 用途 the owner gave no words for is core/path_probe.py ``describe``'s (the directory's own guide), and what a path is
 (``project_of``, ``exists``) is looked at there too, each look bounded. ``eligible`` says whether a path may be noted or
 proposed at all (never the home or one of its parents, the data root, the home's run and session roots, a worktree, /tmp, a path
-of the map or under one, one the owner said 不用 to). ``proposals`` is 整理记忆's daily look (app/memory_tidy.py): paths of the
+of the map or under one, one the owner said 不用 to). ``proposals`` is 整理记忆's daily look (app/memory/memory_tidy.py): paths of the
 observation ledger (core/path_ledger.py) seen in two topics or written to, entries of the map with no 用途 that a topic wrote one
 of (the ledger's ``purposes``, T1098) or whose guide says one, and entries whose directory is gone or that no turn used for
 IDLE_DAYS; each an item of 待审核 (type ``path``, core/memory_review.py), never a change by itself; ``refresh`` keeps the 用途

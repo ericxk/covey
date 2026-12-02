@@ -7,9 +7,9 @@ pickers, the workspace manager, 换配置 (app/harness_switch.py) and 回退
 (app/rewind.py) are matched before this table and are not in it. The 代答设置 card's kinds, the
 重新发送 card's, the 代发草稿 card's, the 批量换配置 card's, the 管家 settings card's, the 设置 card's tabs, 手上的事's
 这些都不用回答了, 飞书应用待补's, the welcome card's, a group's menu card and the shared session's control are here but never reach a task, so
-they name no handler: the Bridge handles them before topic routing (app/proxy_panel.py, app/proxy_resend.py,
-app/owner_send.py, app/batch_switch.py, app/butler_panel.py, app/settings_hub.py, app/memory_panel.py,
-app/overview.py, app/digest.py, app/app_setup.py, app/welcome.py, app/group_menu.py, app/collab_cards.py, app/web_login.py). The enabled extensions' kinds (core/extensions.py CARD_KINDS) are
+they name no handler: the Bridge handles them before topic routing (app/proxy/proxy_panel.py, app/proxy/proxy_resend.py,
+app/proxy/owner_send.py, app/batch_switch.py, app/butler_panel.py, app/settings_hub.py, app/memory/memory_panel.py,
+app/overview.py, app/digest.py, app/app_setup.py, app/welcome.py, app/group_menu.py, app/collab/collab_cards.py, app/web_login.py). The enabled extensions' kinds (core/extensions.py CARD_KINDS) are
 added below, bot_only, their features claiming the clicks.
 """
 from __future__ import annotations
@@ -127,12 +127,12 @@ ACTIONS = {
     "bridge_proxy_refresh": CardAction("刷新代答"),
     "bridge_proxy_resend": CardAction("重新发送代答"),
     "bridge_proxy_suggest": CardAction("按建议回复"),  # The 重新发送 card of a turn that would not answer (U5).
-    # The 代发草稿 card (app/owner_send.py): a topic's message the owner sends as themselves once they confirm it.
+    # The 代发草稿 card (app/proxy/owner_send.py): a topic's message the owner sends as themselves once they confirm it.
     "bridge_owner_send": CardAction("以你的身份发送"),
     "bridge_owner_send_drop": CardAction("不发代发草稿"),
     "bridge_owner_send_pick": CardAction("选代发收件人"),
     "bridge_owner_send_ask": CardAction("先问话题一句"),  # T604 #13: a question about the draft, which stays as it is.
-    # The 设置 card's 设备 tab (app/node_panel.py, COVEY_NODE_LISTEN): handled before topic routing.
+    # The 设置 card's 设备 tab (app/nodes/node_panel.py, COVEY_NODE_LISTEN): handled before topic routing.
     "bridge_nodes_add": CardAction("添加设备"),
     "bridge_nodes_remove": CardAction("移除设备"),
     "bridge_nodes_refresh": CardAction("刷新设备"),
@@ -165,11 +165,11 @@ ACTIONS = {
     "bridge_main_start": CardAction("直接开工（已下线）"),
     # The 设置 card's tab row (cards/settings_hub.py KINDS).
     "bridge_settings_tab": CardAction("切换设置标签"),
-    # The 设置 card's 记忆 tab (cards/memory_panel.py KINDS, COVEY_MEMORY=1): handled before topic routing (app/memory_panel.py).
+    # The 设置 card's 记忆 tab (cards/memory_panel.py KINDS, COVEY_MEMORY=1): handled before topic routing (app/memory/memory_panel.py).
     "bridge_memory_open": CardAction("展开记忆"),
     "bridge_memory_delete": CardAction("不要或收起记忆"),
     # Also 采纳 on an answer card's line that waits in 待审核 (cards/answer_card.py MEMORY_ACCEPT_KIND, the value carries
-    # ``job_id``): the 记忆 tab takes it too (app/memory_panel.py accept_line), no kind is new.
+    # ``job_id``): the 记忆 tab takes it too (app/memory/memory_panel.py accept_line), no kind is new.
     "bridge_memory_pin": CardAction("采纳待审核的记忆"),
     # 手上的事's line of old questions (cards/overview.py DISMISS): only the board's record changes.
     "bridge_overview_dismiss": CardAction("撤下看板"),
@@ -187,7 +187,7 @@ ACTIONS = {
     "bridge_board_project_go": CardAction("在看板上继续专项", bot_only=True),
     "bridge_board_recover": CardAction("在看板上检查并继续", bot_only=True),
     # 整理记忆 on the evening digest (cards/digest.py MEMORY_KIND, COVEY_MEMORY on): 撤销 puts the lines it put away back;
-    # an older card's 确认长期 and 不对 are answered in words (app/digest.py memory_click, app/memory_tidy.py decide).
+    # an older card's 确认长期 and 不对 are answered in words (app/digest.py memory_click, app/memory/memory_tidy.py decide).
     "bridge_digest_memory": CardAction("撤销汇总里的整理记忆"),
     # 话题 worktree on the evening digest (cards/digest.py WORKTREE_KIND): 清掉 removes the topic worktrees the card listed that
     # still may go, without --force, branches kept (app/digest.py worktree_click, worktrees_cleaned).
@@ -205,7 +205,7 @@ ACTIONS = {
     # The menu card of a group with a butler (app/group_menu.py KIND).
     "bridge_group_menu": CardAction("群里的菜单"),
     # 停止这次协作 on the 协作卡 (cards/collab_card.py KIND, COVEY_COLLAB=1): the owner's, taken before topic routing
-    # (app/collab_cards.py claim); it stops the collaboration's asks and starts no task.
+    # (app/collab/collab_cards.py claim); it stops the collaboration's asks and starts no task.
     "bridge_collab_stop": CardAction("停止这次协作"),
     # A click on the text of a fold under a relay (cards/review.py reply_shown): closes it (app/fold_close.py); starts no task.
     "bridge_fold_close": CardAction("收起折叠的内容"),
@@ -236,7 +236,7 @@ RETIRED_TEXT = {
 }
 # A click whose record is not of the shape this release writes (旧卡统一回已失效): a launch form published as two cards or
 # before schema 3 (app/launch.py stale_form), a 换配置 form from before its workspace select (cards/switch_form.py
-# stale_form), a 代答设置 card's view from before lookups of several names (app/proxy_panel.py stale_view), a task card's
+# stale_form), a 代答设置 card's view from before lookups of several names (app/proxy/proxy_panel.py stale_view), a task card's
 # page control from before one page (app/interaction.py) or a button on the task card of a removed Harness's job
 # (app/card_routing.py job_route). It gets STALE_TEXT alone, under the card (``tell_stale``): nothing is done, nothing is
 # started, the card stays as it is. Not a button taken off the cards (RETIRED_TEXT) nor a feature taken out (MOVED_CARDS).

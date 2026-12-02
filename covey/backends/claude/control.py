@@ -111,7 +111,7 @@ class ClaudeControl:
 
     def stop_command(self, note="", only=None):
         """Stop the shell commands the main task waits on, so the supplements sent to it are read now
-        (app/steer_interrupt.py); ``note`` goes in first, as a supplement of its own, saying why the command ended.
+        (app/steer/steer_interrupt.py); ``note`` goes in first, as a supplement of its own, saying why the command ended.
         ``only``: stop them only when it holds for each (core/steer.py ``waits_only``). Returns {"stopped": [commands]},
         {"kept": command} for one never stopped (core/steer.py ``keeps_running``), or {"reason": why nothing was
         stopped}."""

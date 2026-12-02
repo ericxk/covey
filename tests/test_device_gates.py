@@ -30,7 +30,8 @@ from support.fake_lark import MemoryTransport, install_card_transport
 from support.world import build_claude_app, harness_app
 from support.worker_seams import leave_out_side_work
 
-from covey.app import compact_runner, device_files, idle_compaction, turn_delivery, worker
+from covey.app import compact_runner, idle_compaction, turn_delivery, worker
+from covey.app.nodes import device_files
 from covey.backends.claude import compaction as claude_compaction
 from covey.backends.claude import runtime as claude_runtime
 from covey.backends.claude.bridge import ClaudeBackend
@@ -346,7 +347,7 @@ class DeviceTurn:
             def prompt(live, job, session_id):
                 result = original_prompt(live, job, session_id)
                 self.prompts.append(result[0])
-                self.rules.append(result[1] if result[2] else "")  # The rules at the system level (app/rules_sent.py).
+                self.rules.append(result[1] if result[2] else "")  # The rules at the system level (app/memory/rules_sent.py).
                 return result
 
             def request(this, method, params, *args, **kwargs):

@@ -1,7 +1,7 @@
 """网页上发来的操作怎么执行 (docs/web.md, COVEY_WEB=1): ``Ops.run`` does one operation of the page's outbox (core/web_sync.py
 KINDS) as the owner's own and says (state, message) for the ack.
 
-- ``say``: the words are the owner's, in the topic: a running task takes them as a supplement (app/steering.py deliver_steer, as
+- ``say``: the words are the owner's, in the topic: a running task takes them as a supplement (app/steer/steering.py deliver_steer, as
   app/butler.py supplement does), else they are queued as the topic's next turn (app/triage.py ``correct`` does the same: alias the message
   ``web-<op_id>`` to the topic, event_context, append_history, enqueue_chat_job). To a topic that waits for the owner's answer the words
   are taken as a message in its thread is in Feishu (app/interaction.py _interactive_command): with one question waiting they are its
@@ -24,10 +24,10 @@ KINDS) as the owner's own and says (state, message) for the ack.
   the topic item's ``title`` and ``title_custom`` go up with the ack (app/web_sync.py PATCHES).
 - ``topic_pin`` (v59): the owner pins (``pinned`` true) or unpins one of his topics on the page's sidebar (core/topic_pins.py; ``at``
   puts back where an unpin took it from); the topic item's ``pinned_at`` goes up with the ack (app/web_sync.py PATCHES).
-- ``answer``: the question's own submit path (app/questions.py submit_answer) with the fields of app/answers.py answer_fields as the owner's
+- ``answer``: the question's own submit path (app/questions/questions.py submit_answer) with the fields of app/answers.py answer_fields as the owner's
   own answer (``owner``: a question without options takes the text written, ``{"skip": true}`` is 不回答此题, and with ``note`` a question
   left out is 不回答此题, as 提交回答 has it since v29). ``skip`` true, and ``ask`` true from a page before v29: the ``note`` alone, which it
-  requires. 不处理 beside 提交回答 (cards/question_cards.py aside_offered) by its own path (app/questions.py): ``aside`` true, and
+  requires. 不处理 beside 提交回答 (cards/question_cards.py aside_offered) by its own path (app/questions/questions.py): ``aside`` true, and
   ``restore`` true is its 撤销. A question that no longer waits (``settled``):
   the same answer it has is ``done`` and sent nothing; any other is ``failed`` saying who closed it and how (you, the lead, a newer
   question, maintenance, a stop or a switch) and what to do now.
@@ -66,7 +66,7 @@ KINDS) as the owner's own and says (state, message) for the ack.
 - ``project_stop``, ``project_finish`` (data contract v34): 停止 as the 专项卡's 停止专项 (or the pause card's 停) does it, the tasks of the
   lead and the member topics asked to stop; 收尾 as the pause card's 收尾, or the owner's choice the lead finishes from, the lead's own gates
   (a member topic running or waiting, the 目标检查表) checked first and their reason said, nothing done.
-- ``memory_undo`` (data contract v34): 不对 on a turn's "记下了" line as on its answer card (app/memory_collect.py take_back); a line taken
+- ``memory_undo`` (data contract v34): 不对 on a turn's "记下了" line as on its answer card (app/memory/memory_collect.py take_back); a line taken
   back already says so, ``done``.
 - ``memory_edit`` with ``v: 43`` (the page's 记忆, the owner's only): add, edit, move, archive, restore, void, accept, reject,
   accept_all, reject_all, keep_left, keep_right, keep_both, promote, undo and batch (the 记忆画布's changes at once) of the one store (app/web_memory.py edit_v43; import
@@ -91,7 +91,8 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app import auto_retry, memory_collect, memory_proof, project_clicks, project_lead, project_loop, project_tools
+from covey.app import auto_retry, project_clicks, project_lead, project_loop, project_tools
+from covey.app.memory import memory_collect, memory_proof
 from covey.app.answers import WEB, AnswerBy, AnswerIncomplete, answer_fields, skip_all_fields, submitted_answer
 from covey.app.binding import stale_job_card
 from covey.app.card_lanes import after_ack
@@ -120,7 +121,7 @@ TOKEN = re.compile(r"[0-9A-Za-z_-]{6,128}")
 # ``recover``'s actions (data contract v33): core/failure.py's continue, retry, diagnose and split, and 停止自动重试.
 RECOVER_ACTIONS = (failure.CONTINUE, failure.RETRY, failure.DIAGNOSE, failure.SPLIT, STOP_AUTO_RETRY)
 # The message id of the turn a ``recover`` starts: ``recover-<op_id>``, as a card click's is its event id. Not ``web-``: those are the
-# owner's own words (app/project_lead.py OWNER_PREFIXES, app/butler_asks.py, app/collab_flow.py), and a retry or a 看原因 says none.
+# owner's own words (app/project_lead.py OWNER_PREFIXES, app/butler_asks.py, app/collab/collab_flow.py), and a retry or a 看原因 says none.
 RECOVER_PREFIX = "recover-"
 # 收尾 from the page on a project that is on (no pause put to the owner): the lead's ``owner_choice`` receipt, as the pause card's.
 WEB_FINISH = ("主人在网页上选了收尾：这个专项不再开新的话题。请总结做完了什么、还有什么没做完，用 project_note 标 report 告诉主人，"
@@ -320,12 +321,12 @@ class Ops:
 
     @property
     def collab(self):
-        """The Bridge's ``collab`` part (app/collab_flow.py Collaboration; ButlerEnv.collab), None without one."""
+        """The Bridge's ``collab`` part (app/collab/collab_flow.py Collaboration; ButlerEnv.collab), None without one."""
         return getattr(self.env, "collab", None)
 
     def collab_ready(self):
         """The part, when COVEY_COLLAB is on and the Bridge has it; ValueError (said to the page) otherwise."""
-        from covey.app import collab_checks
+        from covey.app.collab import collab_checks
         if not turn_source.enabled():
             raise ValueError(collab_checks.OFF)
         if self.collab is None:
@@ -342,7 +343,7 @@ class Ops:
 
     def say_collab(self, state, chat, row, payload) -> str:
         """The page's say with several picked or a quote of a collaboration: ``route`` (core/collab.py) decides, as it does in Feishu."""
-        from covey.app import collab_checks as checks
+        from covey.app.collab import collab_checks as checks
         topic, text = str(row.get("topic_key") or ""), str(payload.get("text") or "").strip()
         room = payload.get("room") is True
         picked, quoted = self.picked(payload), self.quoted_collab(payload)
@@ -519,7 +520,7 @@ class Ops:
         return "答案已交给任务"
 
     def aside(self, state, chat, row, record, *, restore=False) -> str:
-        """不处理 (or, ``restore``, its 撤销) on the question ``record`` as its card's button does (app/questions.py set_aside, restore):
+        """不处理 (or, ``restore``, its 撤销) on the question ``record`` as its card's button does (app/questions/questions.py set_aside, restore):
         off 等你 with every question 不回答此题, told to the topic's next turn; until then 撤销 opens it again. A question that waits no
         more and was not set aside is refused as an answer to it is (``settled``)."""
         token, topic = str(record.get("token") or ""), str(record.get("topic_id") or "")
@@ -933,7 +934,7 @@ class Ops:
     # -- 记忆的「不对」 (data contract v34) ------------------------------------------------------------------------------------
 
     def memory_undo(self, state, chat, row, payload) -> str:
-        """不对 on a "记下了" line of a turn on the page: what the line's 不对 on its answer card does (app/memory_collect.py
+        """不对 on a "记下了" line of a turn on the page: what the line's 不对 on its answer card does (app/memory/memory_collect.py
         take_back, the card's lines redrawn); a line taken back already says so, done."""
         topic = str(row.get("topic_key") or "")
         job_id, entry_id = str(payload.get("job_id") or "").strip(), str(payload.get("entry_id") or "").strip()

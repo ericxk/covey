@@ -9,12 +9,12 @@ and what his clicks on them do.
   ``repo_purposes`` (``purposes``, T1098: the ledger's ``purposes``, a draft of 整理记忆's 补用途); and while the map is empty, at most core/path_ledger.py HINT_LIMIT times in all, the first project the turn
   named or worked in that the map does not list gets one line "发现新仓库 foo，要记进记忆里的常用路径吗？" with 记下 and 不用
   (no question card: it waits for nobody). Never for the butler's own topic (its card is its task card).
-- The lines go with the turn's memory lines (app/memory_collect.py ``show``, cards/answer_card.py memory_element, one
+- The lines go with the turn's memory lines (app/memory/memory_collect.py ``show``, cards/answer_card.py memory_element, one
   element at the bottom): "已记下常用路径：foo（推荐服务）" with 不对 (``revert``) and, with the web page on, 去工作空间
   (``/settings/workspace?path=foo``; the old ``/settings/memory/paths?path=foo`` of the cards sent before still gets there).
-- The clicks keep the memory lines' kinds (no kind is new): 不对 (``bridge_memory_wrong``, app/memory_collect.py undo) on a
+- The clicks keep the memory lines' kinds (no kind is new): 不对 (``bridge_memory_wrong``, app/memory/memory_collect.py undo) on a
   receipt takes the change back while nobody changed the entry since, on a hint it is 不用 (the path on the ledger's ignored
-  list, never hinted or proposed again); 采纳's kind (``bridge_memory_pin``, app/memory_collect.py accept_click) on a hint is
+  list, never hinted or proposed again); 采纳's kind (``bridge_memory_pin``, app/memory/memory_collect.py accept_click) on a hint is
   记下: the path into the map with the 用途 its guide says (core/path_memory.py describe), the line a receipt then.
 - The butler's tool ``repos_edit`` (app/butler_tools.py, core/butler_tool_specs.py) does the same three changes at once through
   ``apply_edit``: its receipt in the tool's answer and a line in the butler job's ``repo_notes``.
@@ -176,7 +176,7 @@ def collect(runtime, messenger, job, ctx, *, now=None) -> None:
             runtime.log(f"repo map changes done={sum(1 for n in notes if n.get('kind') == DONE)} of {len(wanted)} "
                         f"job=#{record.get('job_id')}")
         if not why:
-            from covey.app.memory_turn import owner_words
+            from covey.app.memory.memory_turn import owner_words
             topic = str(record.get("topic_id") or getattr(job, "topic_id", "") or "")
             named, candidates = _candidates(state, home, record, owner_words(record, state))
             if named:
@@ -227,7 +227,7 @@ def purposes(state, record, topic, *, now=None) -> int:
 
 
 def lines_of(record) -> list:
-    """The lines at the bottom of the job ``record``'s answer card, as app/memory_collect.py show draws them: the memory's
+    """The lines at the bottom of the job ``record``'s answer card, as app/memory/memory_collect.py show draws them: the memory's
     (``memory_notes``), the lead's (``lead_notes``), then these (``repo_notes``)."""
     return [note for field in ("memory_notes", "lead_notes", NOTES) for note in record.get(field) or () if isinstance(note, dict)]
 

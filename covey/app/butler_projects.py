@@ -211,7 +211,7 @@ def _send(env, request, chat, state, text, path, token):
         return done(path, note, reply(False, butler_topics.waiting_line(f"专项「{name}」负责人", job, None), **data,
                                       job_id=job.job_id, waiting=True))
     if job is not None:
-        # Its turn never taking them: the lead's next turn, as below (app/steering.py end_unread_steers; W2-B), addressed
+        # Its turn never taking them: the lead's next turn, as below (app/steer/steering.py end_unread_steers; W2-B), addressed
         # by the lead's alias (``lead_target``: its topic.json has no root message).
         again = butler_topics.next_turn(text=shown, prompt=sent, title=name, source=source,
                                         address=projects.LEAD_ALIAS_PREFIX + str(record["id"]))

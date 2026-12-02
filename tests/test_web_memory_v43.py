@@ -205,7 +205,7 @@ class GoldenShapeTest(Case):
             golden_paths(shape, key, wanted)
             with self.subTest(key=key):
                 check(self, shape, built[names.get(key, key)], key, seen, extra_fields)
-        # The notes a preview finds relevant are package M2's search (app/memory_turn.py preview): PackageM2Test checks their shape.
+        # The notes a preview finds relevant are package M2's search (app/memory/memory_turn.py preview): PackageM2Test checks their shape.
         # A topic's line keeps no quote of where it came from (core/memstore.py topic_add): its origin is the topic itself.
         wanted = {path for path in wanted if ".notes[]" not in path and path != "memory:topics.topics[].entries[].origin.quote"}
         self.assertEqual(sorted(wanted - seen), [], "golden fields our data never had")
@@ -510,7 +510,7 @@ class PackageM2Test(Case):
 
 class IntegratedM2Test(Case):
     """Seam M4 ↔ M2 (T870 Wave 2B): with package M2 in, its real functions are the ones taken (no stand-in, no silent fall back
-    to this module's baseline), and 在办 is app/memory_turn.py's rule (FINAL-SPEC 修订 5 as docs/butler.md 记忆 says it)."""
+    to this module's baseline), and 在办 is app/memory/memory_turn.py's rule (FINAL-SPEC 修订 5 as docs/butler.md 记忆 says it)."""
 
     def test_review_goes_through_memory_review_alone(self):
         self.seed()
@@ -523,7 +523,7 @@ class IntegratedM2Test(Case):
         self.assertIsNone(next((e for e in memstore.entries(self.state) if "部署到演示机" in e.text), None))  # 不要: not written.
 
     def test_a_turns_memory_reads_m2s_memory_ids(self):
-        """A turn's ``memory`` on the page (app/web_turns.py memory_of): app/memory_turn.py writes ``memory_ids`` as
+        """A turn's ``memory`` on the page (app/web_turns.py memory_of): app/memory/memory_turn.py writes ``memory_ids`` as
         {n: the short code, ref, scope, kind, by}; their codes are the turn's, not the dicts' str (T870, CUA C13)."""
         from covey.app import web_turns
         self.seed()

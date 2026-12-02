@@ -123,7 +123,7 @@ class UnstickTests(unittest.TestCase):
         self.assertEqual(_turn_from_exception(JobCancelled("x"), job, False)["status"], "cancelled")  # The owner's.
 
     def test_the_hung_turns_unread_supplements_are_queued_again(self):
-        from covey.app.steering import Steering
+        from covey.app.steer.steering import Steering
         steering = Steering.__new__(Steering)
         steering.runtime = SimpleNamespace(in_runner=True)
         self.supplement("om_second")

@@ -53,7 +53,7 @@ SCHEDULE = "schedule"  # 周期任务: the Bridge starts a turn of the butler or
 MALFORMED = "?"  # A field that is not an object, or whose kind is not a string.
 KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE})
 # The kinds this release runs, LEGACY aside. A package that runs another adds it here: ``handover`` since 话题转交管家
-# (app/butler_asks.py) queues such a turn of the butler's; the two of 协作 since app/collab_flow.py queues them (with the
+# (app/butler_asks.py) queues such a turn of the butler's; the two of 协作 since app/collab/collab_flow.py queues them (with the
 # switch, on a Harness that declares NEEDS: its consumers ask ``behavior``). The five of the hands-on and continuations run
 # from W1-0, before any release stamps them (readers first: a rollback to this release still runs what the next one stamped).
 # ``schedule`` since 周期任务 (app/schedules.py) queues such turns; a release before it does not run one (it never takes
@@ -61,7 +61,7 @@ KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, RELAY, LEAD, WAKE, ANSWER, ANSWE
 RUNS = frozenset({OWNER, HANDOVER, ASK, REPLY, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE})
 SWITCHED = frozenset({ASK, REPLY})  # Run only with SWITCH on.
 # HarnessCapabilities fields each kind needs: an ask runs in a fork of its helper's session held to CONSULT
-# (app/collab_channel.py; with no session to fork, from the helper's record). A continuation is the integrator's own turn in
+# (app/collab/collab_channel.py; with no session to fork, from the helper's record). A continuation is the integrator's own turn in
 # its own session, which every Harness runs (T1142: an Antigravity topic integrates too); a release before it asked
 # ``collab`` of the integrator as well and cancels such a continuation unrun, as for any kind it does not run.
 NEEDS = {ASK: ("collab", "read_only")}
@@ -94,7 +94,7 @@ class Behavior:
     read_only: bool  # Held to reading, where its Harness can hold it (core/harness.py TOOL_LIMIT); False: as the job says.
     # Its result is its topic's own: the answer card, the board, the relay, the lead's receipt, a revisit, the library. False
     # (an ask's): nothing of it is in the chat, no task card, no recovery card, no automatic retry; what became of it is
-    # its collaboration record's (app/collab_flow.py), which settles it, queues it again or ends it.
+    # its collaboration record's (app/collab/collab_flow.py), which settles it, queues it again or ends it.
     own_delivery: bool
     owner_send: bool  # Its checkpoint's send_as_owner drafts are offered (the owner confirms each on its card).
     # An owner's message at the butler's top level that does not quote it may join it, as a 补充 or into its request while it
@@ -273,7 +273,7 @@ def level(*items) -> str:
     owner's when its message id is one of his own the Bridge took in (``DIRECT``: Feishu's, the web page's); a stamped job's
     by ``provenance`` of its fields (the owner said it, with an origin the Bridge took in); a field this release does not
     read (a newer kind or version, a malformed one) is LEVEL_AGENT. Who the sender is (app/access.py) is not read here:
-    app/provenance.py owner_said adds it."""
+    app/questions/provenance.py owner_said adds it."""
     value = of(*items)
     if value is None:
         return LEVEL_OWNER if _message_id(*items).startswith(DIRECT) else LEVEL_AGENT

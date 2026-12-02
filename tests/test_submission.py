@@ -1,4 +1,4 @@
-"""Answer submission (app/submission.py, app/questions.py): a duplicate of the same event cannot mark the original
+"""Answer submission (app/submission.py, app/questions/questions.py): a duplicate of the same event cannot mark the original
 uncertain."""
 from __future__ import annotations
 

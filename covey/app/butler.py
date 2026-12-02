@@ -11,10 +11,10 @@ number; its topic.json says ``main_thread: true`` (the field keeps its old name 
 - While a turn runs, a message becomes its supplement with no receipt card (``supplement``), if that turn is on the owner's
   own words (a handover takes only a message that quotes it, ``joins``; T957); one the task cannot take queues behind it,
   one it certainly never took (refused after it was held, or ended unread) is queued as a turn of its own once the turn
-  ends (app/steering.py requeue_lost), and one it may have lost is said in one line.
+  ends (app/steer/steering.py requeue_lost), and one it may have lost is said in one line.
 - A message with no words of its own (a forward, a card, a file, a bare link: ``bare_message``) while no turn runs
   or waits is held: its turn is queued but starts only after HOLD_SECONDS (core/scheduler.py), so the owner's words
-  that Feishu sends a second later join its request (app/steering.py merge_before_start) and start it at once;
+  that Feishu sends a second later join its request (app/steer/steering.py merge_before_start) and start it at once;
   another such message joins it and holds it again. Never saved: a restart starts it.
 - ``butler_turn``, in the task runner: this turn's rules and snapshot at the head of the message, and the Bridge's tools
   for this run (``options["mcp_config"]``, which backends/claude/argv.py turns into --mcp-config).
@@ -35,7 +35,8 @@ import sys
 import time
 from pathlib import Path
 
-from covey.app import butler_harness, butler_reactions, idle_compaction, butler_relay, pins, project_lead, rules_sent, track_digest
+from covey.app import butler_harness, butler_reactions, idle_compaction, butler_relay, pins, project_lead, track_digest
+from covey.app.memory import rules_sent
 from covey.app.compaction import left_for_idle
 from covey.core.topic_seen import SEEN_FILE
 from covey.app import butler_tracks as tracks_module
@@ -339,7 +340,7 @@ class Butler:
                    quoted="", late=None):
         """True when this turn took ``prompt`` (or may have: rule 6, it is not sent again); False to queue it behind.
         One the turn then certainly never takes (refused, or ended unread) becomes a turn of its own as it would have
-        been queued now (``content``, ``sender``; app/steering.py requeue_lost): its ``requeue`` in the record.
+        been queued now (``content``, ``sender``; app/steer/steering.py requeue_lost): its ``requeue`` in the record.
         A turn held for the owner's words (``hold_for``) that took it into its request starts now, or, ``bare``
         (still no words), waits HOLD_SECONDS again. Its "你问" block notes the words he wrote (core/attachments.py
         message_words: not the attachments block, the quoted message or a local path), none of a ``bare`` one.
@@ -436,7 +437,7 @@ def butler_turn(ctx, job, prompt, session_id, compaction, log, harness=None):
         # A request this turn takes compacts the session first; one left to the idle compaction does not.
         request = None if track else compaction.request(ctx)
         # Whole on a Harness the Bridge does not compact (compaction.supported): it may compact on its own, unseen; and
-        # when the turn's plan says the conversation may have lost what earlier turns told it (app/rules_sent.py).
+        # when the turn's plan says the conversation may have lost what earlier turns told it (app/memory/rules_sent.py).
         snapshot = take_snapshot(ctx, job.chat_id, key, save=not track,
                                  full=bool(track) or not session_id or not compaction.supported(ctx)
                                  or (request is not None and not left_for_idle(request)) or rules_sent.lost(job))

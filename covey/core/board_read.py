@@ -179,7 +179,7 @@ def asks(record) -> bool:
 
 def set_aside(record, questions) -> bool:
     """Whether job ``record`` waits for an answer (waiting_user) only on questions the owner set aside (不处理, T604 #15,
-    app/questions.py set_aside): one of ``questions`` (its topic's records) is set aside and none of its own ``asks``.
+    app/questions/questions.py set_aside): one of ``questions`` (its topic's records) is set aside and none of its own ``asks``.
     It is no 等我 then, and its turn reads as one that ended (the web page's word, tone and turns)."""
     if record.get("status") != "waiting_user":
         return False
@@ -246,7 +246,7 @@ def waits(state, chat, now, off=()) -> Waits:
         topic, at = row.get("topic_id") or "", row.get("created_at")
         if (asks(row) and topic not in off and isinstance(at, (int, float))
                 and at > (found[topic].since if topic in found else -1)):
-            # Its copy at the private chat's top level when it has one (app/question_display.py mirror), else its card.
+            # Its copy at the private chat's top level when it has one (app/questions/question_display.py mirror), else its card.
             found[topic] = Wait(topic, "question", row, float(at),
                                 str(row.get("mirror_message_id") or row["question_message_id"]))
     for topic, wait in starts(state, chat).items():
@@ -372,7 +372,7 @@ def mark_seen(state, chat, topic, now) -> bool:
 
 def unrun(record):
     """Whether ``record`` is a job cancelled before it ran: one taken out of the queue, merged into the task
-    running (its message a supplement there, app/steering.py), or never started. No turn of its topic: the topic's
+    running (its message a supplement there, app/steer/steering.py), or never started. No turn of its topic: the topic's
     latest is the one before it."""
     if record.get("status") != STOPPED:
         return False

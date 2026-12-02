@@ -14,7 +14,7 @@ from support import make_job
 from support.worker_seams import leave_out_side_work
 from support.fake_lark import MemoryTransport, install_card_transport
 
-from covey.app.questions import recover_question_delivery
+from covey.app.questions.questions import recover_question_delivery
 from covey.core.checkpoint import CHECKPOINT_RULES
 from covey.core.harness import RunResult
 from covey.cards.question_cards import question_element
@@ -86,9 +86,9 @@ class ReplyPreservationTest(unittest.TestCase):
             if Path(path).parent.name == "questions" and tx.question_store_error:
                 raise OSError("synthetic question storage failure")
             return write_private_text(path, text)
-        stack.enter_context(mock.patch("covey.app.questions.write_private_text", side_effect=save_question))
-        stack.enter_context(mock.patch("covey.app.native_questions.write_private_text", side_effect=save_question))
-        stack.enter_context(mock.patch("covey.app.question_display.write_private_text", side_effect=save_question))
+        stack.enter_context(mock.patch("covey.app.questions.questions.write_private_text", side_effect=save_question))
+        stack.enter_context(mock.patch("covey.app.questions.native_questions.write_private_text", side_effect=save_question))
+        stack.enter_context(mock.patch("covey.app.questions.question_display.write_private_text", side_effect=save_question))
         leave_out_side_work(stack)
         job = BridgeReplyJob(job_id=8, user_text="请给出方案及待确认问题", chat_id="oc-unit", message_id="om-job",
             topic_id=ctx.topic_id, reply_to_message_id="om-root", timeout=0, model="saved-model", effort="high",

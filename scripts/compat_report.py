@@ -419,7 +419,7 @@ def local_state(facts):
 
 
 def panel_lookups(facts):
-    from covey.app.proxy_panel import stale_view
+    from covey.app.proxy.proxy_panel import stale_view
     return sum(1 for path, record in _records(facts.state / "proxy" / "panels")
                if path.name != "latest.json" and stale_view(record.get("view")))
 

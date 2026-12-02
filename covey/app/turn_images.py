@@ -23,7 +23,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app import device_files
+from covey.app.nodes import device_files
 from covey.app.artifact_policy import device_policy
 from covey.core import background
 from covey.core.jobs import find_job_record, job_key, upsert_job_record
@@ -68,7 +68,7 @@ def wanted(checkpoint) -> list[tuple[Path, str, bool]]:
 
 def digest(path) -> str:
     """The image's identity: its path, size and modification time (a file written again is another image). An image of a
-    device (``RemoteImage``, app/device_files.py) has its own, from what the device said."""
+    device (``RemoteImage``, app/nodes/device_files.py) has its own, from what the device said."""
     if isinstance(path, device_files.RemoteImage):
         return path.digest()
     stat = path.stat()
@@ -138,7 +138,7 @@ class TurnImages:
             self.log(f"images not sent job=#{self.job.job_id}: {type(exc).__name__}")
 
     def remote_wanted(self, checkpoint):
-        """``wanted`` for a device: (``RemoteImage``, note, urgent), the files looked at on the device (app/device_files.py)."""
+        """``wanted`` for a device: (``RemoteImage``, note, urgent), the files looked at on the device (app/nodes/device_files.py)."""
         return device_files.wanted_images(self.ctx, checkpoint, device_policy(), field=FIELD, suffixes=IMAGE_SUFFIXES,
                                           most=MOST, max_bytes=MAX_BYTES, note_chars=NOTE_CHARS)
 

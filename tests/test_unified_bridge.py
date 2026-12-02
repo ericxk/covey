@@ -234,8 +234,8 @@ class UnifiedTests(UnifiedCase):
         # Bridge's end of a turn (knowledge, memory, 代发草稿, 转交管家, 协作, the relay's receipts) ran there before its
         # Bridge ran it again in finish_detached. Run in the Bridge's own process the turn still ends with each once.
         _, _, job = self.queued_job('ended')
-        hooks = ('covey.app.knowledge_collect.collect', 'covey.app.memory_collect.collect',
-                 'covey.app.owner_send.collect', 'covey.app.butler_asks.collect', 'covey.app.detached.collab_after',
+        hooks = ('covey.app.memory.knowledge_collect.collect', 'covey.app.memory.memory_collect.collect',
+                 'covey.app.proxy.owner_send.collect', 'covey.app.butler_asks.collect', 'covey.app.detached.collab_after',
                  'covey.app.butler_relay.after_runner')
         for runner, calls in ((object(), 0), (None, 1)):
             self.app.runtime.runner = runner
@@ -591,7 +591,7 @@ class TaskRunnerPartsTests(UnifiedCase):
 
     # What a runner's start must not import: the bot menu, the settings and other panels, 代答,
     # the digest, the maintenance and service parts of the Bridge's main().
-    BRIDGE_ONLY = ('covey.app.bot_menu', 'covey.app.proxy', 'covey.app.digest',
+    BRIDGE_ONLY = ('covey.app.bot_menu', 'covey.app.proxy.proxy', 'covey.app.digest',
                    'covey.app.settings_hub', 'covey.app.overview', 'covey.app.group_menu',
                    'covey.app.group_boards', 'covey.app.weekly_usage', 'covey.app.workspace_manager',
                    'covey.app.butler_tools', 'covey.app.app_setup', 'covey.app.topic_seen', 'covey.app.health',

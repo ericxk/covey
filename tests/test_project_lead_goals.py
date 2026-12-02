@@ -644,7 +644,7 @@ class ChecklistToolTest(ToolsCase):
         self.assertFalse(refused["ok"])  # He chose to go on: no ground for a drop.
 
     def test_the_owners_answer_to_a_leads_question_names_itself_as_a_ground(self):
-        from covey.app.questions import with_approvals
+        from covey.app.questions.questions import with_approvals
 
         record = {"token": "a1b2c3d4e5f60001", "topic_id": LEAD, "origin": "project_ask",
                   "answer_by": {"party": "owner", "channel": "card"}}

@@ -1,5 +1,5 @@
 """代发 records: a message a topic drafted for the owner to send as themselves, sent only once the owner confirmed it on
-its card (app/owner_send.py; docs/proxy.md 代发). Only the Bridge writes them; a task runner reads them for the next
+its card (app/proxy/owner_send.py; docs/proxy.md 代发). Only the Bridge writes them; a task runner reads them for the next
 turn's note (``turn_lines``). Standard library and core only, no Feishu.
 
 A topic puts ``send_as_owner`` into its checkpoint (``drafts``): [{"id", "to": {"email" | "name" | "open_id" | "chat_id"},
@@ -46,7 +46,7 @@ ENDED = ("sent", "uncertain", "unsent", "declined")
 OPEN = ("drafted", "unsent")  # Waiting for the owner on its card: what a newer draft supersedes and a withdrawal takes back.
 TARGETS = ("email", "open_id", "chat_id", "name")
 
-# Told to a topic's every turn while 代发 is on (app/owner_send.py turn_note), after the checkpoint rules.
+# Told to a topic's every turn while 代发 is on (app/proxy/owner_send.py turn_note), after the checkpoint rules.
 RULE = (
     "以主人身份给别人发飞书消息（通知同事、把结果发给某人）时，不要用 lark-cli、不要申请 send_as_user 授权、也不要只写文件让主人转发："
     '在检查点里写 send_as_owner：[{"id":"稳定标识","to":{"email":"对方邮箱"} 或 {"name":"姓名"} 或 {"chat_id":"oc_…"},'
@@ -58,11 +58,11 @@ RULE = (
     '不再要发的草稿（主人说不用找他了、计划变了），写 {"id":"原来的 id","withdraw":true} 撤回，主人那张卡会收起；'
     "只从检查点里删掉不算撤回，没写 withdraw 就不要说撤回了。"
 )
-# Said after RULE only with a draft still open (app/owner_send.py turn_note): without one it pointed at a list that was not there.
+# Said after RULE only with a draft still open (app/proxy/owner_send.py turn_note): without one it pointed at a list that was not there.
 OPEN_HEAD = "还开着、等主人在卡上确认的代发草稿（不要再起一张一样的）："
 
 
-# A draft still holding a blank to fill in is not sent as it is (app/owner_send.py ``decide`` refuses, the card says so). A local
+# A draft still holding a blank to fill in is not sent as it is (app/proxy/owner_send.py ``decide`` refuses, the card says so). A local
 # copy of the 代答 pre-send check's placeholder pattern (core/proxy.py ``_PLACEHOLDER``, branch t604b/guard), kept apart so the two
 # branches do not conflict; change both together.
 PLACEHOLDER = re.compile(

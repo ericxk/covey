@@ -1,7 +1,7 @@
 """The memory of a project (docs/projects.md 专项记忆): what the owner decided and what holds for the project for good, in
 ``<state>/projects/<id>/memory.json``. Entries are {id, text, kind, source, at, deleted}, the format every release reads:
 ``kind`` one of ``KINDS``, ``source`` who wrote it, set by the path that wrote it and never by what a model says (``SOURCES``:
-``lead`` the lead's project_remember and project_style, ``owner`` the owner's own words a turn quoted (app/memory_collect.py),
+``lead`` the lead's project_remember and project_style, ``owner`` the owner's own words a turn quoted (app/memory/memory_collect.py),
 ``owner_answer`` one question of a question card the owner answered, ``owner_fix`` the owner's 不对 on an answer the lead gave
 in his place), ``deleted`` 0 or the time of a delete. A delete writes a tombstone and keeps the text (the lead's pack lists
 the last 30 days of them, so it does not note again what the owner struck out); tombstones go after ``TOMB_DAYS``.
@@ -23,7 +23,7 @@ Some lines are read across projects (``across``). A question that names an entry
 (``quoted``) sorts out that project's memory, as a migration asks how each of its lines counts: its answer is not a decision of
 the project it was asked in (app/project_context.py notes it as history at once, ``valid`` done). A question a
 correction of some line names in its origin (``carried_out``) was carried out on that line, which holds what was decided from
-then on; 整理记忆 (app/memory_tidy.py) puts the answer away.
+then on; 整理记忆 (app/memory/memory_tidy.py) puts the answer away.
 
 Limits: a text of at most ``TEXT`` characters (``ANSWER_TEXT`` for an answer's), ``MAX_ENTRIES`` live entries, ``MAX_BYTES`` for
 the file; past one the oldest tombstone goes first, then the oldest answer (its record stays in answers/), then the lead's
@@ -74,7 +74,7 @@ ARCHIVE = "memory-archive.json"
 GONE_HOOK = None
 ANSWERS_DIR = "answers"
 SCHEMA = 1
-TOKEN = re.compile(r"[0-9a-f]{16}")  # A question record's token (app/questions.py question_path).
+TOKEN = re.compile(r"[0-9a-f]{16}")  # A question record's token (app/questions/questions.py question_path).
 ANSWER_ID = re.compile(r"([0-9a-f]{16})-([1-9][0-9]{0,2})")
 # Of an entry's origin: the text keys and their lengths (``index``, the question's place from 1, is a number). ``message_id``
 # and ``question`` are what core/turn_source.py provenance takes as the owner's (its ORIGIN_KEYS), ``topic`` where.
@@ -482,7 +482,7 @@ SETTLED = ("done", "superseded")  # What 整理记忆 makes of a line no longer 
 
 
 def settle(state_dir, project_id, changes, *, now=None) -> list:
-    """Lines that no longer hold for a turn to carry (整理记忆, app/memory_tidy.py): each of ``changes`` {id, valid (one of
+    """Lines that no longer hold for a turn to carry (整理记忆, app/memory/memory_tidy.py): each of ``changes`` {id, valid (one of
     ``SETTLED``), superseded_by?} written into the meta of its live entry (not the style line), which core/memory.py describe
     then reads as history. [(entry id, what its meta said of ``valid`` and ``superseded_by`` before)] of the ones changed, for
     ``unsettle``. Who may be settled is the caller's to decide (never the owner's 长期约定). KeyError for a project with no

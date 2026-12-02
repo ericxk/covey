@@ -17,7 +17,7 @@ from unittest import mock
 from support.cards import text_of
 from support.world import TopicFixture, acknowledging_lanes, wait_for
 
-from covey.app.questions import recover_question_delivery
+from covey.app.questions.questions import recover_question_delivery
 from covey.app.card_lanes import CardLanes
 from covey.cards.held_note import ANSWER_REQUIRED, note_card
 from covey.app.answers import SKIPPED, TITLE_CHARS, UNANSWERED_NOTE
@@ -31,7 +31,7 @@ class HeldNoteCardLookTest(unittest.TestCase):
 
     def test_a_held_note_names_the_questions_it_waits_for_and_offers_feedback_first(self):
         # T182: the note did not say it waited for #1106's two questions; the owner sent it again 18 min later.
-        from covey.app.held_notes import waiting_for
+        from covey.app.questions.held_notes import waiting_for
         from covey.cards.held_note import FEEDBACK_LABEL
         asked = time.mktime(time.localtime()[:3] + (20, 24, 0, 0, 0, -1))
         pending = [{"job_id": 1106, "created_at": asked, "questions": [{}, {}]},

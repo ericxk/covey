@@ -1,4 +1,4 @@
-"""协作卡 (cards/collab_card.py, app/collab_cards.py, docs/architecture.md 多参与者协作 · 两端): the card drawn from the record's
+"""协作卡 (cards/collab_card.py, app/collab/collab_cards.py, docs/architecture.md 多参与者协作 · 两端): the card drawn from the record's
 view, sent in the integrator's thread, redrawn when the record says something new, and its 停止这次协作 that acts through
 ``Collaboration.stop`` once; nothing at all with COVEY_COLLAB off."""
 from __future__ import annotations
@@ -12,7 +12,7 @@ from unittest import mock
 from support.fake_lark import FakeCardKit
 from test_collab_flow import Case
 
-from covey.app import collab_cards, collab_channel
+from covey.app.collab import collab_cards, collab_channel
 from covey.app.card_actions import ACTIONS
 from covey.cards import collab_card as view
 from covey.cards.card_cost import CARD_COST_BUDGET, card_cost

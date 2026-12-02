@@ -379,7 +379,7 @@ class RebuildTest(Case):
     def test_a_record_without_its_context_size_counts_turns_on_the_session_not_the_input_tokens(self):
         # WAVE12 C9: 2 of agy's 34 turns without context_tokens rebuilt on their summed input_tokens; now the turns in a row
         # on the session stand in (REBUILD_TURNS_FALLBACK), whatever the input tokens say.
-        from covey.app.rules_sent import REBUILD_TURNS_FALLBACK
+        from covey.app.memory.rules_sent import REBUILD_TURNS_FALLBACK
 
         self.last(input_tokens=400_000, session_id="sid-1")
         self.assertEqual(self.reason(), "")
@@ -576,8 +576,8 @@ class TurnTest(Case):
         self.assertIn("话题（还没有）", message)
 
     def test_a_leads_rules_at_the_system_level_leave_its_message_and_the_pack_goes_whole_when_the_session_lost_it(self):
-        # WAVE12 C9 (11-28): with the rules at the system level (a plan, app/rules_sent.py) the lead's own go there too.
-        from covey.app import rules_sent
+        # WAVE12 C9 (11-28): with the rules at the system level (a plan, app/memory/rules_sent.py) the lead's own go there too.
+        from covey.app.memory import rules_sent
 
         held_on = self.job(rules_plan=rules_sent.Plan(rules_sent.SYSTEM, "", "v1", "compaction"))
         _, message = session.butler_turn(self.context(), held_on, "叫醒", "sid", mock.Mock(), self.logs.append)
@@ -1851,7 +1851,7 @@ class MemoryPickToolsTest(ToolsCase):
         return memstore.add(self.state, kind="note", scope=scope, owner_key=owner_key, text=text, said="owner", by="owner")
 
     def test_the_lead_picks_global_and_its_project_and_the_topics_turn_carries_them(self):
-        from covey.app import memory_turn
+        from covey.app.memory import memory_turn
         from covey.app.prompts import PICKED_HEAD
         other = "f6e5d4c3b2a1"
         projects.create(self.state, projects.new_record(chat_id=CHAT, name="别的", project_id=other, now=NOW))

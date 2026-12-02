@@ -19,7 +19,7 @@ from covey.app import policy_retry
 from covey.core.butler import worded
 from covey.core.model_policy import policy_summary, policy_where, same_refusal, stop_detail
 from covey.core.policy_feed import match_task, stamp, valid_observation
-from covey.app import devices as device_turns
+from covey.app.nodes import devices as device_turns
 from covey.core import device_reap
 from covey.core.policy_process import stop_tree
 from covey.core.run_dir import run_dir, runner_alive, runner_info

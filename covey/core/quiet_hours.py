@@ -1,5 +1,5 @@
 """The quiet hours at night, when a message that can wait is held until they are over: a node alert that is not severe
-(app/node_alerts.py), 账号与额度's notices (app/quota_notice.py, app/quota_return.py), the word of a 定时自动升级
+(app/nodes/node_alerts.py), 账号与额度's notices (app/quota_notice.py, app/quota_return.py), the word of a 定时自动升级
 (app/auto_upgrade.py), and the 整理专项 proposal cards an older release held (app/tidy_proposals.py ``release``; a proposal
 made now is sent at once, at 21:30 too). 夜里攒到早上, docs/usage.md 早晚汇总.
 

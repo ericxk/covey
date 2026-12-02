@@ -4,7 +4,7 @@ app/access.py (rule 11), which reads these settings.
 - ``personal``: only the owner (and the owner's other accounts). A private chat with the bot, and each group listed
   in ``personal_groups`` (a project group of the owner's own).
 - ``team``: a group that is open (app/access.py ``active``): colleagues @ the bot and its topic starts at once.
-- ``proxy``: the group the proxy made (or a whitelisted one) for the contacts' topics (app/proxy.py).
+- ``proxy``: the group the proxy made (or a whitelisted one) for the contacts' topics (app/proxy/proxy.py).
 - ``''``: not bound to anything (a group the bot is in that no @ opened: the owner is not in it, or never @-ed it there).
 
 Settings come from the ``spaces`` section of harnesses.json (docs/configuration.md); a file without it is read as the

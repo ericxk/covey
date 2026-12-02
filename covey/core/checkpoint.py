@@ -102,7 +102,7 @@ def release_user_wait(path: Path, *, drop_questions: bool = False) -> None:
 # they need not write "never ask" into a task themselves. Every list of the five kinds a prompt gives is ASK_SHORT (or
 # ASK_KINDS, its long form; tests/test_ask_rule.py). Which memory lets a turn go on without asking (ASK_GRANT, the owner's
 # choice of T892 section 7 item 1): what the owner said himself and the turn carries, a rule or one of the entries the butler
-# or the lead picked for the topic (app/memory_picks.py, carried at the tail by the Bridge in their own words: a note a search
+# or the lead picked for the topic (app/memory/memory_picks.py, carried at the tail by the Bridge in their own words: a note a search
 # found is not one), for the one kind of thing it names; never a deletion or anything else that cannot be taken back; never
 # what the lead wrote or the Bridge learned (marked 负责人记的); and what it let spend money or take machines is said afterwards.
 ASK_SHORT = ask_kinds.SHORT  # 部署、删除、花钱、对外发送、占机器 (core/ask_kinds.py: the five in one place).
@@ -764,7 +764,7 @@ def _question(raw):
 
 
 def normalize_questions(questions, summary) -> list:
-    """A checkpoint's ``questions`` as a question card takes them (app/checkpoint_questions.py defer): each a dict with a
+    """A checkpoint's ``questions`` as a question card takes them (app/questions/checkpoint_questions.py defer): each a dict with a
     string ``id``, unique (a number as its digits, none ``q<n>``, a repeat with ``-2``, ``-3``…), and ``question`` words
     (a string entry is them; else ``header``'s), its options each a dict with a ``label`` (a string is one; ``text`` or
     ``title`` stands for it; one without is dropped), ``multiSelect``/``multi_select`` as ``multiple``; any other field

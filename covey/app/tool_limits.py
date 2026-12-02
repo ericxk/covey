@@ -10,7 +10,7 @@ before.
   none of the owner's MCP servers, and a hook that lets its shell run only lark-cli's read commands and its edit tools
   write only in the contact's notes (backends/claude/tool_guard.py, TOOL_NOTES); the other Harnesses run as before.
 - CONSULT: a 协作 ask's turn (core/turn_source.py ``behavior(job).read_only``, COVEY_COLLAB=1), in its channel
-  (app/collab_channel.py). Claude Code gets Read, Grep and Glob and no MCP server at all, whatever the turn's options say
+  (app/collab/collab_channel.py). Claude Code gets Read, Grep and Glob and no MCP server at all, whatever the turn's options say
   (the Bridge's tools, a lead's tool list); Codex runs read-only in a private CODEX_HOME with its apps, plugins, memories
   and hooks off and none of the Bridge's tools (backends/codex/consult.py); Antigravity runs it in a scratch home with no
   MCP server, hook, rule or plugin of the owner's, an allow list of its reading tools (backends/agy/consult_hook.py), its
@@ -35,7 +35,7 @@ from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT, TOOL_NOTE
 from covey.core.proxy import read_contacts
 from covey.core.topics import proxy_topic, read_topic
 
-# The end of a CONSULT turn's message (app/collab_channel.py puts the ask above it).
+# The end of a CONSULT turn's message (app/collab/collab_channel.py puts the ask above it).
 CONSULT_NOTE = ("[Bridge 说明] 这一轮是只读咨询：只能读文件和搜索，不能改文件、不能执行命令、不能联网，"
                 "不写检查点、不提问。回复就是给对方的答复：先写结论，再写依据（文件路径、哪一轮做的结论）；"
                 "拿不准就说不知道或缺什么材料，不要猜。")

@@ -9,7 +9,7 @@ their 产物 up to date.
   level: {schema_version, job_key, cards: [{where, message_id, card, status}]}, ``card`` as sent, ``status`` the
   ledger's when its panel was drawn. A 话题区 question's top-level copy showing the asking turn's 产物 is listed
   too (``register_copy``: where COPY, its question's ``token``, no ``card``): it is a CardKit card whose form
-  changes, so it is repainted whole from its question record (app/question_display.py paint_mirror), never patched
+  changes, so it is repainted whole from its question record (app/questions/question_display.py paint_mirror), never patched
   here. Removed by the daily maintenance after TEMPORARY_DAYS untouched
   (core/maintenance_rules.py Temporary). The task card then leaves 产物 out.
   Its ``outgoing`` is what a saved reply goes out as (app/saved_send.py keep: its key, place and cards before they
@@ -42,7 +42,7 @@ from covey.feishu.transport import last_failure
 
 FOLDER = "answer-cards"
 SCHEMA = 1
-COPY = "question"  # ``where`` of a 话题区 question's top-level copy (app/question_display.py mirror).
+COPY = "question"  # ``where`` of a 话题区 question's top-level copy (app/questions/question_display.py mirror).
 PATCH_WAITS = (2, 5)  # Seconds before a 产物 write Feishu refused as too frequent is tried again (``patched``).
 TOO_FREQUENT = frozenset({"230020", "230429"})  # Feishu's codes for "This operation triggers the frequency limit."
 
@@ -283,7 +283,7 @@ def ask_url(state_dir, record, *, topic_id="", at=(), profile=None, fetch=None, 
 
 def asked(state_dir, record, *, topic_id="", at=(), profile=None, fetch=None, log=None, doing="answer"):
     """The "你问" block (cards/answer_card.py ask_block) for the job ``record`` (a job record or a job): the owner's
-    words that started it (``asked_text`` first: the words he added to a turn that waited for them, app/steering.py
+    words that started it (``asked_text`` first: the words he added to a turn that waited for them, app/steer/steering.py
     merge_before_start), when, and the link ``ask_url`` gives (``topic_id``, ``at``, ``log`` as it takes them). An
     answer's turn says "你答" and "question → answer" as its task card's title, the same block with the same link;
     with no link at all it folds out the whole answer instead (answer_block, the question record's words split it,
@@ -391,7 +391,7 @@ def avatar(state_dir, topic_id, chat_id, profile=None, log=None) -> str:
 
 def asked_questions(state_dir, message_id) -> list:
     """The questions' words of the question record an answer's turn ``message_id`` ("answer-<token>",
-    app/questions.py _queue_continuation) answered, in order; [] when it cannot be read."""
+    app/questions/questions.py _queue_continuation) answered, in order; [] when it cannot be read."""
     from covey.core.state import read_object
 
     token = message_id.removeprefix("answer-") if message_id.startswith("answer-") else ""

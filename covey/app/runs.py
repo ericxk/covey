@@ -17,9 +17,13 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from covey.app import (collab_channel, device_files, home_turn, knowledge_turn, memory_turn, owner_send,
-                       project_context, quota_failure, repo_peers, repos_turn, rules_sent, subagent_recovery, tool_limits,
-                       workspace_gists)
+from covey.app import (
+    home_turn, project_context, quota_failure, repo_peers, repos_turn, subagent_recovery, tool_limits, workspace_gists,
+)
+from covey.app.collab import collab_channel
+from covey.app.memory import knowledge_turn, memory_turn, rules_sent
+from covey.app.nodes import device_files
+from covey.app.proxy import owner_send
 from covey.core.statuses import ENDED, RUNNING
 from covey.app.leftovers import stop_task_leftovers
 from covey.app.butler import butler_turn, family_rules
@@ -105,7 +109,7 @@ def log_backend_failure(log, job_id, data) -> None:
 
 def proxy_turn_note(ctx, job) -> str:
     """What the owner's own turn in a 代答 topic is told while a batch there waits: that turn's reply is
-    sent to the contact (app/proxy.py), and the rules are only in the batches' messages."""
+    sent to the contact (app/proxy/proxy.py), and the rules are only in the batches' messages."""
     try:
         contact = (read_topic(ctx).get("proxy") or {}).get("contact")
     except (OSError, ValueError, AttributeError):
@@ -169,7 +173,7 @@ class Runs:
                      system: bool = False) -> str:
         """The rules of ``job``'s turn; ``fresh``: a new session's, which alone carry the workspace's recent topics
         (app/workspace_gists.py, COVEY_WORKSPACE_GISTS). Static within a topic, one cacheable prefix (docs/butler.md 记忆 · 每轮怎么带): what changes
-        turn by turn is ``_turn_tail``'s. ``system``: the rules at the system level (app/rules_sent.py), the same text at
+        turn by turn is ``_turn_tail``'s. ``system``: the rules at the system level (app/memory/rules_sent.py), the same text at
         every turn of the topic: no recent topics and no library index (a new session's message has them,
         ``_background``), and the butler's or a lead's own rules at their end (app/butler.py family_rules)."""
         text = self._rules_text(ctx, job, fresh=fresh and not system, library=not system)
@@ -258,7 +262,7 @@ class Runs:
         uses for a ``slim`` one; all of it at the head of a topic's new session, which may run long, change code or
         show an image. A topic's ``resumed`` turn has all of it but the image rule, which its message carries when the
         owner's words are about an image (``_images_note``): the same text every turn, so the rules' version holds
-        (app/rules_sent.py; it used to follow what the topic's earlier turns did). A topic's, with 话题优先 on
+        (app/memory/rules_sent.py; it used to follow what the topic's earlier turns did). A topic's, with 话题优先 on
         (core/topic_first.py), is its version of the contract (core/checkpoint.py TOPIC_FIRST_RULES), at the system level
         and in a resumed turn's message alike."""
         if ctx.options.get(TOOL_LIMIT) == CONSULT:
@@ -276,7 +280,7 @@ class Runs:
         project's conventions, whoever asks), 通用 only on the owner's own turn (``owner_turn``: a colleague's topic
         in a group does not read the owner's personal preferences); '' when there are none, and for a 代答 topic,
         whose replies go to other people as the owner."""
-        if proxy_topic(ctx) or memory.enabled():  # With COVEY_MEMORY=1 they are in the one memory block (app/memory_turn.py).
+        if proxy_topic(ctx) or memory.enabled():  # With COVEY_MEMORY=1 they are in the one memory block (app/memory/memory_turn.py).
             return ""
         owner, workspace = owner_principles.for_turn(ctx.state_dir, ctx.workspace_name)
         return principles_block(owner if self.owner_turn(ctx, job) else [], workspace, ctx.workspace_name)
@@ -391,7 +395,7 @@ class Runs:
         # What ``covey device`` needs of this turn (its limit, its chat's space), in its run directory (COVEY_DEVICES=1).
         repos_turn.start_devices(live.ctx, job, self.runtime.access, self.runtime.log)
         caps = backend_capabilities(self.harness.backend, live.ctx)
-        # The rules at the system level where the Harness has a channel (app/rules_sent.py; COVEY_SYSTEM_RULES=0: none):
+        # The rules at the system level where the Harness has a channel (app/memory/rules_sent.py; COVEY_SYSTEM_RULES=0: none):
         # what this turn's session has of them, before the butler's turn, whose own rules and pack follow it.
         system = (caps.system_instructions and rules_sent.enabled() and not proxy_topic(live.ctx)
                   and live.ctx.options.get(TOOL_LIMIT) != CONSULT)  # A 协作 ask's fork has its helper's: rules in its message.
@@ -421,7 +425,7 @@ class Runs:
             # A 协作 ask: no checkpoint file, no context or repository note; its limit's words last.
             prompt += collab_channel.record_note(ctx) + tool_limits.note(ctx)
         else:
-            # 代发's rule at the tail, only when the turn may send (app/owner_send.py turn_note), never in the owner's words.
+            # 代发's rule at the tail, only when the turn may send (app/proxy/owner_send.py turn_note), never in the owner's words.
             prompt += (self._checkpoint_note(ctx, job, resumed=not fresh and not live.rules_session) + self._turn_tail(ctx, job)
                        + self._context_note(ctx, job, session_id)
                        + self._repo_note(ctx, job) + owner_send.turn_note(ctx, job, getattr(self.runtime, "access", None))
@@ -433,7 +437,7 @@ class Runs:
         return prompt, rules, system, attachments
 
     def _stage_attachments(self, ctx: BridgeContext, job: ReplyJob, prompt: str, attachments):
-        """(prompt, attachments, context) of a device turn with the files the prompt names put on the device (app/device_files.py):
+        """(prompt, attachments, context) of a device turn with the files the prompt names put on the device (app/nodes/device_files.py):
         the prompt names the copies, an image gains its ``device_path``, and the directory they are in is the context's
         ``device_incoming`` (Codex's workspace reader may read it). Files left out are one line on the task card and in the log."""
         staged = device_files.stage(ctx, job, prompt, attachments)
@@ -557,7 +561,7 @@ class Runs:
             job.history_snapshot if job.history_snapshot is not None else recent_history(ctx.history_path)
         )
         ctx, history_snapshot = self.forks.fork_start(ctx, history_snapshot)
-        # A 协作 ask's channel (app/collab_channel.py): a fork of its helper's session, else the helper's record.
+        # A 协作 ask's channel (app/collab/collab_channel.py): a fork of its helper's session, else the helper's record.
         ctx, history_snapshot = collab_channel.fork_start(self.harness, self.runtime.log, ctx, job, history_snapshot)
         if getattr(job, "policy_retry", None):
             # A retry after a safety refusal (app/policy_retry.py) starts from its own snapshot, the refused round
@@ -603,7 +607,7 @@ class Runs:
             background = self._background(ctx, job)  # The rules are at the system level; what changes is here.
             prompt = background + "\n\n" + prompt if background else prompt
         elif rules_session:
-            # The session has the rules at the system level (app/rules_sent.py): an older version of them is told the
+            # The session has the rules at the system level (app/memory/rules_sent.py): an older version of them is told the
             # turn's whole, which wins over its own; the knowledge entries since the topic's previous turn too.
             if rules_sent.mode_of(job) == rules_sent.OVERRIDE:
                 prompt += "\n\n" + rules_sent.override(rules, job.rules_plan.current)
@@ -636,7 +640,7 @@ class Runs:
 
     def _rules_plan(self, ctx: BridgeContext, job: ReplyJob, session_id: str | None, rules: str,
                     caps) -> rules_sent.Plan | None:
-        """What ``job``'s turn tells of its system-level ``rules`` (app/rules_sent.py ``make``), from the session's record
+        """What ``job``'s turn tells of its system-level ``rules`` (app/memory/rules_sent.py ``make``), from the session's record
         and the topic's last two turns. Never raises: a plan that cannot be made tells them whole."""
         if job.kind != "chat":
             return None
@@ -653,7 +657,7 @@ class Runs:
 
     def _note_rules(self, ctx: BridgeContext, job: ReplyJob, *, fresh: bool) -> None:
         """What the turn did with its rules on its job record (``rules_sent``: system, override, or full for rules in the
-        message; ``rules_sent_reason`` with a plan, app/rules_sent.py decide): none for a 代答 topic. A failure is a line
+        message; ``rules_sent_reason`` with a plan, app/memory/rules_sent.py decide): none for a 代答 topic. A failure is a line
         in the log."""
         if proxy_topic(ctx):
             return
@@ -703,7 +707,7 @@ class Runs:
                 + self._criteria_note(ctx, job) + self._images_note(ctx, job, resumed=resumed))
 
     def _turn_tail(self, ctx: BridgeContext, job: ReplyJob) -> str:
-        """The turn's dynamic block (app/prompts.py turn_tail): the memory's (app/memory_turn.py tail) and the repositories'
+        """The turn's dynamic block (app/prompts.py turn_tail): the memory's (app/memory/memory_turn.py tail) and the repositories'
         (app/repos_turn.py tail); none in a 代答 topic. '' while both are empty, as before the overhaul."""
         if proxy_topic(ctx):
             return ""
@@ -798,9 +802,9 @@ class Runs:
         return "\n\n".join(rule for rule in rules if rule)
 
     def _collab_note(self, ctx: BridgeContext, job: ReplyJob) -> str:
-        """协作 (app/collab_flow.py, COVEY_COLLAB=1): the rule for asking other topics in the owner's own turn of a topic
+        """协作 (app/collab/collab_flow.py, COVEY_COLLAB=1): the rule for asking other topics in the owner's own turn of a topic
         that may, or in an integrator's continuation what the owner said since; '' otherwise."""
-        from covey.app import collab_flow
+        from covey.app.collab import collab_flow
 
         try:
             return collab_flow.turn_note(self.runtime.access, self.harness, ctx, job)
@@ -866,7 +870,7 @@ class Runs:
 
     def _leave_checkpoint_question(self, ctx: BridgeContext, job: ReplyJob, result: RunResult) -> None:
         """A checkpoint that asks the user becomes a deferred question; the reply is kept either way.
-        A 代答 topic (app/proxy.py) never waits for the owner: the owner asked that its replies go out
+        A 代答 topic (app/proxy/proxy.py) never waits for the owner: the owner asked that its replies go out
         without their confirmation, so its question is dropped and the turn ends with its reply."""
         cp = read_checkpoint(Path(job.checkpoint_path)) if job.checkpoint_path else {}
         if cp.get("requires_user") is True and proxy_topic(ctx):

@@ -373,7 +373,7 @@ def question_cards():
     cards = {f"card_{status}": question_card(question_record(status, continuation_job_id=432), "T70")
              for status in ("pending", "answered", "cancelled", "superseded", "expired", "submitting", "uncertain")}
     cards["card_answered_running"] = question_card(question_record("answered", delivery_state="running"))
-    # In its topic's thread (app/question_display.py standalone_card): the topic's row on top, as every card of a topic
+    # In its topic's thread (app/questions/question_display.py standalone_card): the topic's row on top, as every card of a topic
     # has it (the owner, 2026-11-22), the first question right under it (T666); answered, the row's tag says so.
     cards["card_in_thread"] = question_card(question_record(), "T70", "改看板的 Pin 目标")
     cards["card_in_thread_answered"] = question_card(question_record("answered", continuation_job_id=432), "T70",
@@ -394,7 +394,7 @@ def question_cards():
     # One short question without a header in its thread: in bold where the band that said it was, never left out (T666).
     cards["card_in_thread_one"] = question_card(question_record(questions=[{"id": "go", "question": "现在部署吗？"}],
                                                                 answers={}), "T70", "改看板的 Pin 目标")
-    # The same short question asked before (app/question_dedup.py, T870 Wave 3.5): its grey line 上次你答过 under the bold
+    # The same short question asked before (app/questions/question_dedup.py, T870 Wave 3.5): its grey line 上次你答过 under the bold
     # words, then the third same-class question the card adds (``extra_questions``); the record's questions untouched.
     cards["card_in_thread_one_dedup"] = question_card(question_record(
         questions=[{"id": "go", "question": "现在合进主干吗？", "options": [{"label": "合进去"}, {"label": "先不合"}]}],
@@ -448,7 +448,7 @@ def question_cards():
     cards["card_top_pick_long"] = question_card({**question_record(answers={}, questions=[{
         "id": "run", "question": "接下来怎么跑？", "options": [{"label": "保留草稿，在新版组上继续跑完第 1 轮再决定（推荐）"},
                                                             {"label": "回退到基线，重新从第 1 轮开始跑"}]}]), TOP_COPY: True}, "T70")
-    # A 话题区's question at the top level (app/question_display.py mirror): the turn's output above the form.
+    # A 话题区's question at the top level (app/questions/question_display.py mirror): the turn's output above the form.
     output = "## 两种做法\n\n- A：改看板，`pins.py`\n- B：改卡片 <x>"
     cards["mirror_pending"] = mirror_card(question_record(), "T436", output)
     cards["mirror_answered"] = mirror_card(question_record("answered", continuation_job_id=432), "T436", output)
@@ -495,7 +495,7 @@ def proxy_cards():
     cards = {
         "panel": proxy_panel_card(
             # One name's lookup with one candidate, as the sample was first drawn (a view saved before several names, its
-            # ``found``, now answers 已失效: app/proxy_panel.py stale_view).
+            # ``found``, now answers 已失效: app/proxy/proxy_panel.py stale_view).
             "f" * 24, {"revision": 2, "notice": "✓ 已加入白名单", "query": "张三",
                        "lookup": {"id": "", "text": "张三", "items": [{"query": "张三", "state": "choices", "candidates": [
                            {**person, "detail": "数据", "email": "z@example.com"}]}]}},
@@ -547,7 +547,7 @@ def proxy_cards():
     draft = {"id": "d" * 32, "ref": "zs", "status": "drafted", "topic_label": "T9「通知」", "why": "把开好的 key 交给他",
              "text": "key 开好了，在共享盘的 keys 目录", "recipient": {"name": "张三", "department": "算法", "kind": "p2p"}}
     cards["owner_send_drafted"] = owner_send_card(draft, {"state": "drafted"})
-    # The small card at the chat's top level that says a draft waits in its topic (app/owner_send.py top_line).
+    # The small card at the chat's top level that says a draft waits in its topic (app/proxy/owner_send.py top_line).
     cards["owner_send_top"] = top_card("T9「通知」", "张三", "https://applink.feishu.cn/client/thread/open?open_chat_id=oc_x&open_thread_id=omt_x")
     cards["owner_send_unsent"] = owner_send_card({**draft, "status": "unsent", "reason": "网页端未登录"}, {"state": "unsent"})
     # A draft with a blank left in it (T604 #41): the card says so; and one whose text the card cannot edit.
@@ -919,7 +919,7 @@ def answer_tail_cards():
             "dispatch_thread_line_done": settled_card(dc.DONE, asked_words, url=thread_url, label="T453", threaded=True,
                                                       title="比对公司主干和 GitHub 快照"),
             "answer_card_tail": answer_card(text, "✅ T439 · 结论", tail(files, inputs, outputs)),
-            # COVEY_MEMORY=1: the memory lines at the bottom (cards/answer_card.py memory_element, app/memory_collect.py).
+            # COVEY_MEMORY=1: the memory lines at the bottom (cards/answer_card.py memory_element, app/memory/memory_collect.py).
             "answer_card_memory": answer_card(text, "✅ T439 · 结论", [*tail(files, inputs, outputs), memory_element([
                 {"kind": "remembered", "text": "选型类的事不用先问侧重点", "scope": "管这个专项", "entry_id": "a1b2c3"},
                 {"kind": "voided", "text": "选型前先问侧重点", "scope": "管这个专项", "entry_id": "d4e5f6"},
