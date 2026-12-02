@@ -205,6 +205,11 @@ def main():
         moved = job_archive.unarchive_all(a.state_dir, say=say)
         print(json.dumps({"unarchived": moved, "left": job_archive.archived_count(a.state_dir)}, ensure_ascii=False))
         return
+    from covey.core.lock_root import adopt_for_command
+    try:  # From a terminal: plan and lock as the services do (COVEY_LOCK_ROOT: the lock rule has nothing to do then).
+        adopt_for_command()
+    except ValueError as exc:
+        p.error(str(exc))
     if a.dry_run:
         if a.apply:
             p.error("--dry-run 与 --apply 不能同时使用")

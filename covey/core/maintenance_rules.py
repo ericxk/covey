@@ -19,6 +19,7 @@ from covey.core.checkpoint import artifact_key, upload_ledger
 from covey.core.history_storage import HISTORY_LOCK
 from covey.core.jobs import (FINISHED_UNREAD_FIELDS, job_file, read_job_record, repoint_job_checkpoint,
                              slim_finished_job_record)
+from covey.core.file_lock import runtime_locks_enabled
 from covey.core.locks import LOCK, remove_unused_lock
 from covey.core.maintenance_report import mib, stale_lines, tree_bytes
 from covey.core.process import paths_in_use
@@ -625,11 +626,16 @@ class Journals(Rule):
 
 class Locks(Rule):
     """A lock file in LOCK_DIRS whose record is gone or unchanged that long: removed once no one holds it
-    (locks.remove_unused_lock); the next write makes it again."""
+    (locks.remove_unused_lock); the next write makes it again. With COVEY_LOCK_ROOT nothing: the locks are in that
+    directory, which is never cleaned while writers run (docs/runtime-locks.md), and the .locks/ files left from before
+    are neither used nor removed by remove_unused_lock; listing them cost ~17,000 reads of the cloud disk a day and the
+    log said they went (T1136). After ``apply`` the plan names only the ones removed."""
     keys = ("remove_locks",)
     days = TEMPORARY_DAYS
 
     def select(self, run):
+        if runtime_locks_enabled():
+            return []
         found, cutoff = [], run.cutoff(self.days)
         for name in LOCK_DIRS:
             locks = run.state / name / ".locks"
@@ -644,10 +650,11 @@ class Locks(Rule):
         return found
 
     def apply(self, run, plan):
-        for name in plan[self.keys[0]]:
-            remove_unused_lock(Path(name))
+        plan[self.keys[0]] = [name for name in plan[self.keys[0]] if remove_unused_lock(Path(name))]
 
     def report(self, out, plan):
+        if runtime_locks_enabled():
+            return ["删除锁文件：不扫（开着本机运行锁 COVEY_LOCK_ROOT，锁在那个目录里；状态目录 .locks/ 里以前的空文件不再用，也不删）"]
         by_dir = {}
         for name in plan["remove_locks"]:
             by_dir[Path(name).parent.name] = by_dir.get(Path(name).parent.name, 0) + 1

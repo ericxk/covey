@@ -262,12 +262,42 @@ class StorageMaintenanceTest(unittest.TestCase):
         orphan = self.write("interaction-deliveries/.locks/gone.json.lock", "")
         with shared_file_lock(held):
             plan = maintain(self.state, apply=True, now=now)
-        self.assertEqual(len(plan["remove_locks"]), 3)
+        self.assertEqual(len(plan["remove_locks"]), 2)  # The ones removed: the held one stays out (T1136).
         self.assertFalse((record.parent / ".locks" / "old.json.lock").exists())
         self.assertFalse(orphan.exists())
         self.assertTrue((held.parent / ".locks" / "held.json.lock").exists())  # Its holder keeps it.
         with shared_file_lock(record):  # Created again on demand.
             self.assertTrue((record.parent / ".locks" / "old.json.lock").exists())
+
+    def test_with_runtime_locks_the_lock_rule_lists_nothing_and_says_why(self):
+        """With COVEY_LOCK_ROOT the locks are in that directory: the rule listed the ~17,000 .locks/ files left from
+        before every day, removed none (remove_unused_lock) and the log said locks=7607 (T1136). Nothing is listed or
+        removed now, and the dry run says why; without it, as before."""
+        from covey.core import maintenance, maintenance_rules
+        now = __import__("time").time() + 8 * DAY
+        self.write("jobs/old.json", json.dumps({"key": "old", "status": "done"}))
+        left = [self.write("jobs/.locks/old.json.lock", ""), self.write("cards/.locks/c1.lock", "")]
+        self.assertEqual(len(maintain(self.state, now=now)["remove_locks"]), 2)  # Without it: listed, as before.
+        with mock.patch.dict(os.environ, {"COVEY_LOCK_ROOT": str(self.state.parent / "runtime")}), \
+                mock.patch.object(maintenance_rules, "remove_unused_lock", side_effect=AssertionError("removed")):
+            plan = maintain(self.state, now=now)
+            self.assertEqual(plan["remove_locks"], [])
+            report = maintenance.dry_run_report(self.state, now=now)
+            listed = {"remove_locks": [str(self.state / "jobs" / "old.json")]}
+            with mock.patch.object(maintenance_rules, "remove_unused_lock", return_value=False):
+                maintenance_rules.LOCKS.apply(None, listed)
+        self.assertIn("删除锁文件：不扫（开着本机运行锁", report)
+        self.assertEqual(listed["remove_locks"], [])  # Planned before it was set: none went, none is said to.
+        self.assertTrue(all(path.exists() for path in left))
+
+    def test_the_plan_after_apply_names_only_the_lock_files_removed(self):
+        """The log's locks= and maintenance-status.json said how many were planned, held ones too (T1136)."""
+        from covey.core import maintenance_rules
+        plan = {"remove_locks": ["/s/jobs/a.json", "/s/jobs/b.json", "/s/cards/c"]}
+        with mock.patch.object(maintenance_rules, "remove_unused_lock", side_effect=[True, False, True]) as remove:
+            maintenance_rules.LOCKS.apply(None, plan)
+        self.assertEqual(remove.call_count, 3)
+        self.assertEqual(plan["remove_locks"], ["/s/jobs/a.json", "/s/cards/c"])
 
     def test_lock_files_of_cards_go_unless_held(self):
         # Repo review E4: cards/ holds only card lock files, one per card written; none stays once unheld.
@@ -278,7 +308,7 @@ class StorageMaintenanceTest(unittest.TestCase):
         with locks.resource_lock("card", "c2"):
             plan = maintain(self.state, apply=True)
         folder = self.state / "cards" / ".locks"
-        self.assertEqual(sorted(Path(name).name for name in plan["remove_locks"]), ["c1", "c2"])
+        self.assertEqual(sorted(Path(name).name for name in plan["remove_locks"]), ["c1"])  # Removed ones only.
         self.assertEqual(sorted(p.name for p in folder.iterdir()), ["c2.lock"])  # Its holder keeps it.
 
     def test_saved_results_lock_files_go_with_their_jobs_index(self):
