@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -62,6 +63,26 @@ class StabilityRulesTest(unittest.TestCase):
         self.assertIn("drafts", web_shots.STABLE_DATA)
         for box in ("nb-scroll", "tl-page", "feed", "st-wrap"):
             self.assertIn(box, web_shots.PAGE_SCROLLERS)
+
+    def test_a_settings_control_cut_off_or_without_width_fails(self):
+        # T1237：扩展一节的几行套在量成 0 宽的盒子（container-type:inline-size）里，控件全被裁掉，那一节只剩大片空白
+        looks = steady()
+        looks["desktop"]["config"] = look(cut=["input「触发词」 186px", "select「Harness」 260px"])
+        self.assertEqual(web_shots.stability_problems(looks),
+                         ["desktop config: 设置里的控件被裁掉或没有宽度（input「触发词」 186px；select「Harness」 260px）"])
+        looks["desktop"]["config"]["cut"] = []
+        self.assertEqual(web_shots.stability_problems(looks), [])
+        self.assertIn("config", web_shots.STABLE_PAGES)
+        self.assertIn(".st-wrap", web_shots.SETTINGS_CONTROLS)
+
+    def test_the_stability_data_has_an_extension_section_in_config(self):
+        # 量设置页控件的那份演示数据里要有扩展自己的一节（文字框和下拉都有），不然这条规矩量不到它
+        self.assertIn("assist", web_shots.STABLE_DATA)
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = web_shots.demo_assist(Path(tmp), 1_796_000_000.0)[0]["data"]
+        sections = settings["config"]["extensions"]
+        self.assertEqual(len(sections), 1)
+        self.assertEqual({row["kind"] for row in sections[0]["rows"]}, {"text", "select"})
 
     def test_a_phone_first_level_page_keeps_its_tab_bar(self):
         for name in ("board", "topics", "settings"):

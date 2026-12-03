@@ -303,8 +303,18 @@ def demo_assist(state, now):
                                  pick("t_model", cards.TOPIC_MODEL, "模型", "acme/gpt-6-astra", "gpt-6-astra",
                                       [("acme/gpt-6-astra", "gpt-6-astra")]),
                                  pick("t_effort", cards.TOPIC_EFFORT, "思考预算", "high", "high", [("high", "high"), ("low", "low")])]}}
+    # An extension's own section of 配置 (v64): a text row and three selects, as 任意会话的 /agent draws it (T1237: the rows sat
+    # in a box measured 0 wide, cut off, the section a tall blank with its name in the middle).
+    def choose(label, value, options):
+        return {"id": label, "label": label, "kind": "select", "value": value,
+                "options": [{"value": key, "label": words} for key, words in options]}
+    extension = {"key": "demo_anywhere", "title": "任意会话的 /agent", "note": "在哪个会话里发 /agent 都由你本人身份收到、回在原消息下面",
+                 "rows": [{"id": "prefix", "label": "触发词", "kind": "text", "value": "/agent", "hint": "不分大小写，不能用 /stop"},
+                          choose("Harness", "claude", [("claude", "Claude Code"), ("codex", "Codex")]),
+                          choose("模型", "claude-opus-5-5", [("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5")]),
+                          choose("思考预算", "xhigh", [("high", "high"), ("xhigh", "xhigh")])]}
     config = {"summary": "新话题 Claude Code · 管家 Opus 5.5", "topic": {"title": "新话题", "rows": [harness], "note": cards.TOPIC_NOTE},
-              "next": ahead,
+              "next": ahead, "extensions": [extension],
               "main": {"title": "管家和负责人", "on": True, "rows": main, "note": cards.ROLES_NOTE},
               "assist": {"title": cards.SECTIONS[cards.ASSIST_PART], "note": cards.ASSIST_NOTE,
                          "words": "现在：轻的判断用 Codex · gpt-6-luna，整理用 Codex · gpt-6-astra。",
@@ -687,7 +697,14 @@ SHIFTS = """(() => { window.__shifts = []; try { new PerformanceObserver((list) 
     ? String(s.node.className).slice(0, 40) : '').slice(0, 3) }); }).observe({ type: 'layout-shift', buffered: true }); } catch (e) {} })();"""
 # 各页自己竖着滚的那个滚动区（html、body 不滚，T1093）：横向越界时手指能把整页左右拖，露出右边一大块空白
 PAGE_SCROLLERS = ".cv :is(.nb-scroll, .tl-page, .pl-page, .feed, .st-wrap, .lx-page, .scroll, .a-prmob)"
+# 设置页的控件（T1237：扩展一节的几行套在量成 0 宽的盒子里，控件全被裁掉，那一节只剩大片空白）：画出来了的每个控件都要有宽度，
+# 也不被外面 overflow 是 hidden、clip 的盒子横着裁掉（auto、scroll 的能滚过去看，不算）
+SETTINGS_CONTROLS = ".cv .st-wrap :is(input, select, textarea, button)"
 LOOK = """() => { const PAGE_SCROLLERS = '""" + PAGE_SCROLLERS + """'; const de = document.documentElement; const h1 = document.querySelector('.cv .main .hd h1');
+    const cut = (e) => { const r = e.getBoundingClientRect(); if (r.width < 1) return true;
+      for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) { const o = getComputedStyle(p).overflowX;
+        if (o !== 'hidden' && o !== 'clip') continue; const q = p.getBoundingClientRect();
+        if (Math.min(r.right, q.right) - Math.max(r.left, q.left) < r.width - 1) return true; } return false; };
     const box = document.querySelector('.cv .mcomp .ProseMirror, .cv .mcomp textarea, .cv .composer .ProseMirror, .cv .composer textarea');
     const feed = document.querySelector('.cv .feed'); const col = feed && feed.querySelector(':scope > .col');
     return { feed_gap: feed && col && feed.scrollHeight <= feed.clientHeight + 1
@@ -697,6 +714,9 @@ LOOK = """() => { const PAGE_SCROLLERS = '""" + PAGE_SCROLLERS + """'; const de 
                .filter((e) => !e.closest('.kp-off') && e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1)
                .map((e) => '.' + String(e.className).trim().split(/\\s+/).join('.') + ' ' + e.scrollWidth + '/' + e.clientWidth),
              overflows: de.scrollWidth > de.clientWidth + 1,
+             cut: [...document.querySelectorAll('""" + SETTINGS_CONTROLS + """')].filter((e) => e.getClientRects().length && cut(e))
+               .map((e) => e.tagName.toLowerCase() + (e.getAttribute('aria-label') ? '「' + e.getAttribute('aria-label') + '」' : '')
+                 + ' ' + Math.round(e.getBoundingClientRect().width) + 'px').slice(0, 8),
              title_y: h1 ? Math.round(h1.getBoundingClientRect().top) : null, tabs: !!document.querySelector('.cv .nb-tabs a'),
              input_px: box ? parseFloat(getComputedStyle(box).fontSize) : null,
              viewport: (document.querySelector('meta[name=viewport]') || {}).content || '',
@@ -714,6 +734,8 @@ def stability_problems(looks):
                 bad.append(f"{size} {name}: 整页{'能上下滚' if look['scrolls'] else ''}{'横向溢出' if look['overflows'] else ''}")
             if look.get("wide"):
                 bad.append(f"{size} {name}: 页的滚动区横向溢出（{'；'.join(look['wide'])}）")
+            if look.get("cut"):
+                bad.append(f"{size} {name}: 设置里的控件被裁掉或没有宽度（{'；'.join(look['cut'])}）")
             if "user-scalable=no" not in look["viewport"].replace(" ", ""):
                 bad.append(f"{size} {name}: viewport 没禁缩放（{look['viewport']}）")
             if (look.get("feed_gap") or 0) > MAX_FEED_GAP:
@@ -1038,7 +1060,7 @@ def main(argv=None):
                 print("pushed", push(state, base, key_file, now, extra), "items")
             if args.stability:
                 bad = stability(base, login(base, key_file.read_text().strip()), out, args.browser)
-                print("\n".join(bad) if bad else "页面稳定：首屏位移、标题高度、整页滚动和缩放、对话从顶上排、手机输入框和标签栏都在规矩内", out / "stability.json")
+                print("\n".join(bad) if bad else "页面稳定：首屏位移、标题高度、整页滚动和缩放、对话从顶上排、设置里的控件、手机输入框和标签栏都在规矩内", out / "stability.json")
                 return 1 if bad else 0
             if args.against:
                 older = Path(args.against).expanduser().resolve()

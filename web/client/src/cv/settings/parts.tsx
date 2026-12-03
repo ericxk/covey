@@ -148,9 +148,10 @@ export const Eff: React.FC<{ text: string }> = ({ text }) => (text ? <p classNam
  * 名字、说明、生效时机在左，控件在右；“谁用哪个模型”一行一颗按钮，点开弹层里是原来的联动格子 ---------- */
 
 /** 卡片里的一行（T1001，借 Magpie）：名字在左、控件在右；说明不挂在行上，放进名字的悬停提示（hint）；生效时机只在保存后的回执
- * 和弹层底部说一次。desc 只给名字看不出管什么的那几行写一短句（辅助模型：分流、整理专项、记忆自己长），状态行写当前状况 */
-export const Item: React.FC<{ label: string; hint?: string; desc?: React.ReactNode; tone?: string; extra?: React.ReactNode; children?: React.ReactNode }> = ({ label, hint, desc, tone, extra, children }) => (
-  <div className="st-item">
+ * 和弹层底部说一次。desc 只给名字看不出管什么的那几行写一短句（辅助模型：分流、整理专项、记忆自己长），状态行写当前状况。
+ * top：右边控件不止一行（扩展的一节）时，名字和第一行对齐，不竖着居中在整块中间 */
+export const Item: React.FC<{ label: string; hint?: string; desc?: React.ReactNode; tone?: string; extra?: React.ReactNode; top?: boolean; children?: React.ReactNode }> = ({ label, hint, desc, tone, extra, top, children }) => (
+  <div className={top ? 'st-item top' : 'st-item'}>
     <div className="st-item-t">
       <div className="st-item-l" title={hint || undefined}>{label}</div>
       {desc ? <div className={`st-item-d${tone ? ` ${tone}` : ''}`}>{desc}</div> : null}

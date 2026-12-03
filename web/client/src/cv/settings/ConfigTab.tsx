@@ -83,7 +83,8 @@ const RolesItems: React.FC<{ main?: SettingsConfigPage['main']; lead?: SettingsC
   );
 };
 
-/** 扩展设置的一行（v64）：文字框失焦或回车时保存、下拉选了就保存；保存中不能再改，回执在下面 */
+/** 扩展设置的一行（v64）：标签在左、控件在右（同上面各行的下拉），文字框失焦或回车时保存、下拉选了就保存；保存中不能再改，
+ * 回执在控件下面 */
 const ExtensionRow: React.FC<{ section: string; row: SettingsExtensionRow; ops: Ops }> = ({ section, row, ops }) => {
   const id = `extension:${section}:${row.id}`;
   const busy: boolean = ops.st[id]?.phase === 'saving';
@@ -93,32 +94,31 @@ const ExtensionRow: React.FC<{ section: string; row: SettingsExtensionRow; ops: 
     if (value !== row.value) void ops.run(id, { what: 'extension', section, row: row.id, value });
   };
   return (
-    <div className="st-r" title={row.hint || undefined}>
-      <div className="st-l">{row.label}</div>
-      <div className="st-c">
-        <div className="st-ro">
-          {row.kind === 'select' ? (
-            <select className="st-sel" value={row.value} disabled={busy} aria-label={row.label}
-              onChange={(e: React.ChangeEvent<HTMLSelectElement>) => save(e.target.value)}>
-              {(row.options ?? []).map((o: { value: string; label: string }) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-          ) : (
-            <input className="st-in-t" value={text} maxLength={100} disabled={busy} aria-label={row.label}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value)}
-              onBlur={() => save(text.trim())}
-              onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter') save(text.trim()); }} />
-          )}
-        </div>
+    <div className="st-ext-r" title={row.hint || undefined}>
+      <span className="st-ext-l">{row.label}</span>
+      <div className="st-selc">
+        {row.kind === 'select' ? (
+          <select className="st-sel" value={row.value} disabled={busy} aria-label={row.label}
+            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => save(e.target.value)}>
+            {(row.options ?? []).map((o: { value: string; label: string }) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        ) : (
+          <input className="st-in-t" value={text} maxLength={100} disabled={busy} aria-label={row.label}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value)}
+            onBlur={() => save(text.trim())}
+            onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter') save(text.trim()); }} />
+        )}
         <Receipt s={ops.st[id]} />
       </div>
     </div>
   );
 };
 
-/** 扩展自己的一节（v64）：名字在左、各行在右，说明挂在名字的悬停提示上 */
+/** 扩展自己的一节（v64）：名字在左、各行在右，说明挂在名字的悬停提示上。右边是 .st-ext 两列格子，不套 .st-list：它带
+ * container-type:inline-size，放进按内容收缩宽度的 .st-item-c 里量出来宽度是 0，整列只剩两条边框、控件全被裁掉（T1237） */
 const ExtensionItem: React.FC<{ s: SettingsExtensionSection; ops: Ops }> = ({ s, ops }) => (
-  <Item label={s.title} hint={s.note}>
-    <div className="st-list">
+  <Item label={s.title} hint={s.note} top>
+    <div className="st-ext">
       {s.rows.map((r: SettingsExtensionRow) => <ExtensionRow key={r.id} section={s.key} row={r} ops={ops} />)}
     </div>
   </Item>
