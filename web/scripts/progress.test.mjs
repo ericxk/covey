@@ -111,6 +111,22 @@ test('等你按缺口文字推断：本专项 c14、c16 的缺口原文命中，
   assert.deepEqual([b.byId.get('c14').col, b.byId.get('c20').col], ['owner', 'doing']);
 });
 
+test('等你按缺口文字推断：负责人现在写“用户”，换词前的旧缺口写“主人”，两种都认；和 Covey 的 OWNER_GAP 是同一条', () => {
+  const hit = ['只差用户点头', '等用户试玩', '要用户在话题卡点换配置', '需要用户拍板', '只差主人点头', '等主人试玩', '要主人在话题卡点换配置', '需要主人拍板'];
+  const miss = ['用户说不要了', '主人 11-25 定排进下一批', '等外部接口', ''];
+  for (const gap of hit) assert.ok(G.OWNER_GAP.test(gap), gap);
+  for (const gap of miss) assert.ok(!G.OWNER_GAP.test(gap), gap);
+  for (const gap of hit) assert.equal(G.ownerWaits({ gap }), true, gap);
+  assert.equal(G.ownerWaits({ gap: '只差用户点头', waiting_on: '' }), false); // 写过 waiting_on 就照它，不看文字
+  const b = G.board([it('c1', { gap: '等用户试玩' }), it('c2', { gap: '等主人试玩' }), it('c3', { gap: '用户说不要了' })], new Map());
+  assert.deepEqual(b.placed.map((x) => [x.item.id, x.col]).sort(), [['c1', 'owner'], ['c2', 'owner'], ['c3', 'next']]);
+  // 两端各写一份：Covey 的 core/project_checklist.py 改了这里没跟上（或反过来），“等你”在飞书和网页上就对不上
+  const py = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'covey', 'core', 'project_checklist.py'), 'utf8');
+  const m = /^OWNER_GAP = re\.compile\(r"(.*)"\)$/mu.exec(py);
+  assert.ok(m, 'core/project_checklist.py 里找不到 OWNER_GAP');
+  assert.equal(G.OWNER_GAP.source, m[1]);
+});
+
 test('没有 checklist 字段时不报错：空表，视图写“还没有目标检查表”', () => {
   const b = G.board(undefined, new Map());
   assert.deepEqual([b.placed, b.tails, b.previews, b.changedAt], [[], [], [], 0]);

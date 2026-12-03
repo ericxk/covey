@@ -15,8 +15,9 @@ type Why = 'met' | 'dropped' | 'owner' | 'needs' | 'blocked' | 'live' | 'ended' 
 export const COL_WORD: Record<Col, string> = { done: '做完', doing: '正在做', next: '将要做', owner: '等你' };
 /** 满足了：done 或 dropped（Covey project_checklist.MET，收尾门禁放行的两种） */
 export const isMet = (state: string | undefined): boolean => state === 'done' || state === 'dropped';
-/** 缺口里说下一步在用户手上（没写 waiting_on 时按文字推断）：只差主人、等主人、要主人、需要主人 */
-export const OWNER_GAP = /(只差|等|要|需要)主人/u;
+/** 缺口里说下一步在用户手上（没写 waiting_on 时按文字推断）：只差、等、要、需要后面跟“用户”，换词前写下的旧缺口跟“主人”，两种都认；
+ * 和 Covey core/project_checklist.py 的 OWNER_GAP 是同一条 */
+export const OWNER_GAP = /(只差|等|要|需要)(?:用户|主人)/u;
 /** 一条的下一步在用户手上吗（v41）：负责人写过 waiting_on 就照它（'owner' 是，空串不是）；没写过（旧数据）退回按缺口文字推断。
  * 满足了的不算，调用的地方先排除 */
 export const ownerWaits = (item: Pick<ChecklistItem, 'waiting_on' | 'gap'>): boolean =>

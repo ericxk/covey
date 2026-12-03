@@ -58,8 +58,9 @@ WAITING_ON = (OWNER, "")  # What ``waiting_on`` may be: the owner does the next 
 # What the lead may write for it: ``none`` is kept as "" (the web page and older releases read that), and "" itself as
 # before. The tool says ``none`` (core/butler_tool_specs.py): Gemini refuses an empty enum value (T839).
 WAITING_WRITTEN = {OWNER: OWNER, "none": "", "": ""}
-# 等你 read off a gap's words where the lead wrote no ``waiting_on`` (the web page's progressData.ts OWNER_GAP).
-OWNER_GAP = re.compile(r"(只差|等|要|需要)用户")
+# 等你 read off a gap's words where the lead wrote no ``waiting_on``: the lead now calls the owner 用户, and gaps written before
+# the rename say 主人; both are read. The same pattern as the web page's progressData.ts OWNER_GAP.
+OWNER_GAP = re.compile(r"(只差|等|要|需要)(?:用户|主人)")
 DONE_COL, DOING_COL, NEXT_COL, OWNER_COL = "done", "doing", "next", "owner"  # ``column``: 做完, 正在做, 将要做, 等你.
 ITEM_ID = re.compile(r"c([1-9][0-9]{0,3})")
 GAP_ID = re.compile(r"g[0-9a-f]{6}")

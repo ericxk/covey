@@ -706,7 +706,9 @@ class ButtonTest(CardCase):
             jobs.append(job)
         with mock.patch.object(self.claude.controls, "cancel_reply_job_from_card", return_value=True) as cancel:
             self.assertTrue(self.claude.controls.project_stop(self.lead_ctx, self.event("bridge_project_stop")))
-        self.assertEqual(self.record()["state"], "paused")
+        # The owner's own stop, by the one word the resume, the 看板 and the web page's projectData.ts OWNER_STOP know it by.
+        self.assertEqual((self.record()["state"], self.record()["state_reason"]), ("paused", projects.OWNER_STOP))
+        self.assertEqual(projects.pause_tone(self.record()), "cancelled")
         self.assertEqual(sorted((call.args[0].topic_id, call.args[1]["job_id"]) for call in cancel.call_args_list),
                          [(LEAD, "5"), (T1, "6")])
         self.assertIn("已请 2 个任务停下", self.said())

@@ -252,6 +252,20 @@ class ChecklistItemTest(unittest.TestCase):
         self.pc.apply(record, [{"id": "c2", "state": "done", "evidence": "账号给了"}], now=NOW + 3)
         self.assertEqual(self.pc.owners(self.pc.items(record)[1]), (False, False))  # Met: nobody's.
 
+    def test_a_gap_read_as_the_owners_says_用户_or_主人_as_gaps_written_before_the_rename_do(self):
+        """The lead now calls the owner 用户; gaps it wrote before say 主人. With no ``waiting_on`` written both are his next
+        step, the same as the web page's progressData.ts OWNER_GAP reads them (web/scripts/progress.test.mjs)."""
+        cases = (("只差用户点头", True), ("等用户试玩", True), ("要用户在话题卡点换配置", True), ("需要用户拍板", True),
+                 ("只差主人点头", True), ("等主人试玩", True), ("要主人在话题卡点换配置", True), ("需要主人拍板", True),
+                 ("用户说不要了", False), ("主人 11-25 定排进下一批", False), ("等外部接口", False), ("", False))
+        for gap, his in cases:
+            with self.subTest(gap=gap):
+                record = {"id": PID}
+                self.pc.apply(record, [{"criterion": "上线", "gap": gap}], now=NOW)
+                item = self.pc.items(record)[0]
+                self.assertEqual(self.pc.owners(item), (his, his))
+                self.assertEqual(self.pc.column(item, {item["id"]: item}), "owner" if his else "next")
+
     def test_a_title_is_cut_and_topics_are_a_group_beside_the_main_topic_replaced_whole(self):
         record = {"id": PID}
         self.pc.apply(record, [{"criterion": "导出", "title": "标" * 30, "topic": "t1", "topics": ["t2", "t3", "t2", ""]}], now=NOW)
