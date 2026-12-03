@@ -1032,7 +1032,7 @@ class RedeliveryTest(Case):
 
     def test_with_long_replies_in_documents_a_long_answer_goes_again_with_the_same_document(self):
         # 全文文档 (app/turns/reply_docs.py): the card keeps the conclusion and the link; a redelivery sends the card
-        # as kept, the document made once (rule 5: only saved words, nothing drawn anew).
+        # as kept, the document made once (rule 5: only saved words, nothing drawn anew); the web page's words stay whole.
         from covey.app.turns import reply_docs
         from covey.core import butler_settings
         write_json(butler_settings.path(self.state),
@@ -1047,6 +1047,11 @@ class RedeliveryTest(Case):
             self.assertNotIn("压测记录", words)
             self.same(first, self.again())
         self.assertEqual(made.call_count, 1)
+        # Feishu's card alone: the topic's history, which the web page draws the turn from (app/web/web_collect.py), keeps
+        # the whole reply.
+        rows = [json.loads(line) for line in Path(self.ctx.history_path).read_text(encoding="utf-8").splitlines() if line.strip()]
+        answers = [row["content"] for row in rows if row.get("role") == "assistant"]
+        self.assertEqual(answers[-1], long)
 
     def test_the_butlers_answer_goes_again_to_the_top_level_with_its_you_asked_block(self):
         from covey.core import placement
