@@ -17,15 +17,17 @@ Off unless the data home's ``agy-accounts.json`` (or the file COVEY_AGY_ACCOUNTS
 
 The account without ``home`` is this machine's own login (the real HOME); each ``home`` is an account directory signed
 in with ``agy-as`` (backends/agy/account_homes.py), whose turns run in a HOME made for the turn (``AccountHome``: the
-real home's entries linked, the login the account's, the conversations shared). The list's order is the order accounts
-are tried in; ``"enabled": false`` turns the whole file off with it kept, ``"enabled": false`` on a row that account.
+real home's entries linked, the login the account's, the conversations shared). The list's order breaks ties (``rank``);
+with ``"switch": "order"`` (the default ``"reset"``) it is the order accounts are taken in (``ordered``, 名单顺序).
+``"enabled": false`` turns the whole file off with it kept, ``"enabled": false`` on a row that account.
 
 Which account a turn starts on (``pick``): the one 只用这个号 names when there is one (its quota spent, the turn fails and
 waits for it); else the group's active one (Gemini and Claude/GPT each have their own: a model's group, ``group_of``),
 unless it is held out (``held``: spent until its bucket resets, its login failed, paused, or an account directory not
 signed in); then the one ``rank`` puts first of those that are not (重置时间最近: by their last /usage reads, nothing
 asked), which becomes the group's active one; with every one held out, the one back first. An account stays the active
-one until it fails, so accounts change only on a failure, never back and forth.
+one until it fails, so accounts change only on a failure, never back and forth. By order, the list's first that is not
+held out (more than NEAR left before the rest) is taken whichever is active: one before it back takes over again.
 
 A failure (``Turn.switch``, under the group's switch lock: one topic picks, those failing beside it take its pick) is
 the account's quota only when ``agy -p /usage --output-format json`` (no token spent) shows the group's 5-hour or weekly
@@ -123,10 +125,24 @@ WINDOW_LABELS = {"5h": "5 小时额度", "weekly": "周额度"}
 WINDOW_KINDS = {"5h": ("5h", "5 小时"), "weekly": ("7d", "周")}  # /usage's window -> the snapshot's kind and label.
 
 
+SWITCH_RULES = ("reset", "order")  # agy-accounts.json's "switch": 重置时间最近 (the default) or 名单顺序 (``rank``).
+
+
 @dataclass(frozen=True)
 class Account:
     name: str
     home: Path | None  # None: this machine's own login, the real HOME.
+
+
+class Accounts(list):
+    """``load``'s accounts in the file's order; ``by_order`` when its ``"switch"`` is ``"order"``: of those a turn may go
+    on in, the first in the list is taken, not the one whose quota resets soonest (``rank``)."""
+    by_order = False
+
+
+def ordered(accounts) -> bool:
+    """Whether ``accounts`` (``load``'s) take the next account by the list's order (名单顺序)."""
+    return bool(getattr(accounts, "by_order", False))
 
 
 def config_path(environ=None) -> Path:
@@ -135,8 +151,9 @@ def config_path(environ=None) -> Path:
 
 
 def load(environ=None) -> list[Account]:
-    """The configured accounts; [] when there is no file, it is turned off or lists fewer than two (one account is
-    the machine's own login: nothing to switch to). ValueError when it cannot be used."""
+    """The configured accounts (``Accounts``, ``by_order`` with ``"switch": "order"``); [] when there is no file, it is
+    turned off or lists fewer than two (one account is the machine's own login: nothing to switch to). ValueError when
+    it cannot be used."""
     path = config_path(environ)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -148,7 +165,11 @@ def load(environ=None) -> list[Account]:
         raise ValueError(f"{path} 要有 accounts 列表")
     if data.get("enabled") is False:
         return []
-    accounts, names = [], set()
+    rule = data.get("switch", SWITCH_RULES[0])
+    if rule not in SWITCH_RULES:
+        raise ValueError(f"{path}：switch 只能是 reset（重置时间最近）或 order（名单顺序）")
+    accounts, names = Accounts(), set()
+    accounts.by_order = rule == "order"
     for row in data["accounts"]:
         name = str(row.get("name") or "").strip() if isinstance(row, dict) else ""
         home = row.get("home") if isinstance(row, dict) else None
@@ -337,12 +358,16 @@ def standing(state, account, group, now) -> tuple:
     return (min(lefts) if lefts else None), min(resets, default=NEVER)
 
 
-def rank(state, account, group, now) -> tuple:
+def rank(state, account, group, now, place=None) -> tuple:
     """Where ``account`` comes among those a turn of ``group`` may go on in, lowest first (重置时间最近): those known to
     have more than NEAR left, the one whose quota resets soonest first (what it has left is lost at its reset; one whose
     window has not started keeps its quota for later); then those with NEAR or less (spent again in a request or two);
-    then those no /usage read says anything of. Equals keep the order they are given in (``min`` takes the first)."""
+    then those no /usage read says anything of. Equals keep the order they are given in (``min`` takes the first).
+    With ``place``, its place in a list taken by order (名单顺序, ``ordered``): those with NEAR or less after the rest,
+    each part in the list's order (one no read says anything of is not put last: agy's own answer will say)."""
     left, reset = standing(state, account, group, now)
+    if place is not None:
+        return (1 if left is not None and left <= NEAR else 0), place
     return (2 if left is None else 1 if left <= NEAR else 0), reset
 
 
@@ -376,11 +401,12 @@ def pick(state, accounts, group, now, real=None) -> Account:
     if only is not None:
         return only
     active = next((a for a in accounts if a.name == active_of(state, group)), accounts[0])
-    if not held(state, active, group, now, real):
-        return active
+    by_order = ordered(accounts)
+    if not by_order and not held(state, active, group, now, real):
+        return active  # By order the list's first that may take it, the active one or not: one back takes over again.
     free = [a for a in accounts if not held(state, a, group, now, real)]
     if free:
-        return min(free, key=lambda a: rank(state, a, group, now))
+        return min(free, key=lambda a: rank(state, a, group, now, accounts.index(a) if by_order else None))
     back = coming_back(state, accounts, group, now, real)
     return back[0][1] if back else active  # All held out: the one back first is the likeliest to answer.
 
@@ -702,11 +728,12 @@ class Turn:
 
     def _next(self, now):
         """``(account, words)`` the turn goes on in, or None when none is left: of the others not held out (in turn after
-        the current one), each /usage read now, all at once (a read less than FRESH_READ ago stands), the one ``rank``
-        puts first; one whose /usage says nothing after all of them (not taken for signed out: agy's own answer will
-        say), with no words."""
+        the current one; by order, from the list's first), each /usage read now, all at once (a read less than
+        FRESH_READ ago stands), the one ``rank`` puts first; one whose /usage says nothing after all of them (not taken
+        for signed out: agy's own answer will say), with no words."""
         state = self.records.read()
-        order = self.accounts.index(self.current) if self.current in self.accounts else -1
+        by_order = ordered(self.accounts)
+        order = self.accounts.index(self.current) if self.current in self.accounts and not by_order else -1
         others = [a for a in self.accounts[order + 1:] + self.accounts[:max(order, 0)]
                   if a != self.current and not held(state, a, self.group, now, self.real)]
         asked = [a for a in others
@@ -719,9 +746,11 @@ class Turn:
         free = [a for a in others if not held(state, a, self.group, now, self.real)]  # read_usage held the spent ones.
         if not free:
             return None
-        ranks = {a.name: (a.name in silent, *rank(state, a, self.group, now)) for a in free}
+        ranks = {a.name: (a.name in silent, *rank(state, a, self.group, now,
+                                                  self.accounts.index(a) if by_order else None)) for a in free}
         best = min(free, key=lambda a: ranks[a.name])
-        self.records.log(f"rank run={self.run[:8]} group={self.group} to={best.name} " + " ".join(
+        self.records.log(f"rank run={self.run[:8]} group={self.group}{' rule=order' if by_order else ''} "
+                         f"to={best.name} " + " ".join(
             f"{name}:" + ("silent" if quiet else f"{tier}/{'never' if reset == NEVER else round(reset)}")
             for name, (quiet, tier, reset) in ranks.items()))
         return best, "" if best.name in silent else standing_words(state, best, self.group, now)

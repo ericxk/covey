@@ -210,6 +210,23 @@ class ReadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             agy_accounts.load()
 
+    def test_the_switch_rule_is_the_soonest_reset_unless_the_file_says_order(self):
+        rows = [{"name": "主号"}, {"name": "副号", "home": "/absolute/b"}]
+        self.write({"accounts": rows})
+        self.assertFalse(agy_accounts.ordered(agy_accounts.load()))
+        self.write({"switch": "reset", "accounts": rows})
+        self.assertFalse(agy_accounts.ordered(agy_accounts.load()))
+        self.write({"switch": "order", "accounts": rows})
+        found = agy_accounts.load()
+        self.assertTrue(agy_accounts.ordered(found))
+        self.assertEqual(found, [agy_accounts.Account("主号", None), agy_accounts.Account("副号", Path("/absolute/b"))])
+        self.assertFalse(agy_accounts.ordered([]))  # A plain list (an older caller's): the soonest reset.
+        for bad in ("first", "", None, 1):
+            with self.subTest(bad=bad):
+                self.write({"switch": bad, "accounts": rows})
+                with self.assertRaises(ValueError):
+                    agy_accounts.load()
+
     def test_usage_reads_each_groups_lowest_bucket_and_when_a_spent_one_resets(self):
         now = time.time()
         found = parse_usage(json.dumps(usage(gemini_5h=0, reset_5h=now + 7200)))
@@ -301,6 +318,35 @@ class RankTests(unittest.TestCase):
             self.assertEqual(agy_accounts.pick(state, accounts, "gemini", now).name, "副号")
             state["usage"].pop("副号")  # No read at all: after one known to have quota, however little.
             self.assertEqual(agy_accounts.pick(state, accounts, "gemini", now).name, "副号2")
+
+    def test_by_order_a_turn_starts_on_the_lists_first_that_may_take_it(self):
+        """``"switch": "order"`` (T1111, the owner's rule): the list's first not held out, not the one resetting soonest,
+        and not kept on the active one when one before it is back; NEAR or less left comes after."""
+        with tempfile.TemporaryDirectory() as temp:
+            root, now = Path(temp), time.time()
+            accounts = agy_accounts.Accounts([agy_accounts.Account("副号2", root / "c"),
+                                              agy_accounts.Account("副号", root / "b"), agy_accounts.Account("主号", None)])
+            accounts.by_order = True
+            for name in ("b", "c"):
+                (root / name / ".gemini" / "antigravity-cli").mkdir(parents=True)
+                (root / name / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text("fake")
+
+            def read(left, reset):
+                return {"at": now - 600, "groups": {"gemini": {"buckets": [{"window": "5h", "left": left, "reset": reset}]}}}
+            state = {"active": {"gemini": "主号"}, "spent": {"副号2": {"gemini": now + 600}},
+                     "usage": {"副号": read(0.6, now + 5 * 3600), "主号": read(0.3, now + 3600)}}
+            self.assertEqual(agy_accounts.pick(state, accounts, "gemini", now).name, "副号")  # 主号 resets sooner.
+            state["spent"]["副号2"]["gemini"] = now - 60  # Back: it takes over again, 主号 active or not.
+            self.assertEqual(agy_accounts.pick(state, accounts, "gemini", now).name, "副号2")  # No read: not put last.
+            state["usage"]["副号2"] = read(0.05, now + 3600)  # Little left: after the others.
+            self.assertEqual(agy_accounts.pick(state, accounts, "gemini", now).name, "副号")
+            state["paused"] = {"副号": now}
+            self.assertEqual(agy_accounts.pick(state, accounts, "gemini", now).name, "主号")
+            plain = list(accounts)  # The same accounts without the rule: the active one stays.
+            self.assertEqual(agy_accounts.pick(state, plain, "gemini", now).name, "主号")
+            state["active"]["gemini"] = "副号2"
+            self.assertEqual(agy_accounts.pick(state, plain, "gemini", now).name, "副号2")
+            self.assertEqual(agy_accounts.pick(state, accounts, "gemini", now).name, "主号")
 
 
 class TurnSetup(unittest.TestCase):
@@ -564,6 +610,22 @@ class NearestResetTests(TurnSetup):
         self.accounts(main=usage(), b=usage(), c=usage(gemini_5h=0.3, reset_5h=soon))
         result, runs, notes = self.run_turn()
         self.assertEqual(([run["cli"] for run in runs], notes), ([str(self.third_cli.resolve())], []))
+
+    def test_by_order_the_next_account_is_the_lists_next_one_with_quota(self):
+        now = time.time()
+        spent_at, soon, later = now + 2 * 3600, now + 3600, now + 4 * 3600
+        self.config.write_text(json.dumps({"switch": "order", "accounts": [
+            {"name": "主号"}, {"name": "副号", "home": str(self.own)}, {"name": "副号2", "home": str(self.third)}]},
+            ensure_ascii=False))
+        self.accounts(spent={"main": "after-steps"}, main=usage(gemini_5h=0, reset_5h=spent_at),
+                      b=usage(gemini_5h=0.6, reset_5h=later), c=usage(gemini_5h=0.3, reset_5h=soon))
+        result, runs, notes = self.run_turn()
+        self.assertEqual((result.outcome.error_code, len(runs), notes), ("quota_exhausted", 1, []))
+        self.assertEqual(result.failure_detail, f"主号的 Gemini 5 小时额度用完了（{agy_accounts.when(spent_at)} 恢复），"
+                                                f"换副号开新会话接着做（剩 60%，{agy_accounts.when(later)} 重置）")
+        self.assertEqual(self.state_now()["active"]["gemini"], "副号")  # Not 副号2, whose quota resets sooner.
+        self.assertIn("rank run=33333333 group=gemini rule=order to=副号 副号:0/1 副号2:0/2",
+                      (self.state / "accounts.log").read_text())
 
     def test_a_window_not_started_little_left_or_no_answer_come_after(self):
         now = time.time()
