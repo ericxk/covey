@@ -1,6 +1,6 @@
 /** 设置页「模型」页签（从 Settings.tsx 搬出来，T1171）：一张卡片一行一个角色；后面是旧版 Covey（v21 及以前）推的管家页 MainTab。 */
 import React from 'react';
-import type { SettingsConfigPage, SettingsMainPage, SettingsProxyPage, SettingsRow } from '@shared/api.interface';
+import type { SettingsConfigPage, SettingsExtensionRow, SettingsExtensionSection, SettingsMainPage, SettingsProxyPage, SettingsRow } from '@shared/api.interface';
 import { useTick } from '../ui';
 import { Note, Receipt, type Ops } from '../settingsOps';
 import { recentLines, type RecentLine } from '../assistRecent';
@@ -83,6 +83,47 @@ const RolesItems: React.FC<{ main?: SettingsConfigPage['main']; lead?: SettingsC
   );
 };
 
+/** 扩展设置的一行（v64）：文字框失焦或回车时保存、下拉选了就保存；保存中不能再改，回执在下面 */
+const ExtensionRow: React.FC<{ section: string; row: SettingsExtensionRow; ops: Ops }> = ({ section, row, ops }) => {
+  const id = `extension:${section}:${row.id}`;
+  const busy: boolean = ops.st[id]?.phase === 'saving';
+  const [text, setText] = React.useState<string>(row.value);
+  React.useEffect(() => setText(row.value), [row.value]);
+  const save = (value: string): void => {
+    if (value !== row.value) void ops.run(id, { what: 'extension', section, row: row.id, value });
+  };
+  return (
+    <div className="st-r" title={row.hint || undefined}>
+      <div className="st-l">{row.label}</div>
+      <div className="st-c">
+        <div className="st-ro">
+          {row.kind === 'select' ? (
+            <select className="st-sel" value={row.value} disabled={busy} aria-label={row.label}
+              onChange={(e: React.ChangeEvent<HTMLSelectElement>) => save(e.target.value)}>
+              {(row.options ?? []).map((o: { value: string; label: string }) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          ) : (
+            <input className="st-in-t" value={text} maxLength={100} disabled={busy} aria-label={row.label}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value)}
+              onBlur={() => save(text.trim())}
+              onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter') save(text.trim()); }} />
+          )}
+        </div>
+        <Receipt s={ops.st[id]} />
+      </div>
+    </div>
+  );
+};
+
+/** 扩展自己的一节（v64）：名字在左、各行在右，说明挂在名字的悬停提示上 */
+const ExtensionItem: React.FC<{ s: SettingsExtensionSection; ops: Ops }> = ({ s, ops }) => (
+  <Item label={s.title} hint={s.note}>
+    <div className="st-list">
+      {s.rows.map((r: SettingsExtensionRow) => <ExtensionRow key={r.id} section={s.key} row={r} ops={ops} />)}
+    </div>
+  </Item>
+);
+
 /** 辅助模型“现在：…”那一行：点名了 Harness、模型也用得上时，按钮上已经写着同样的 Harness · 模型 · 思考预算，不再念一遍；
  * 自动（按钮只写“自动（跟随管家）”）、不用模型、用不了时照写 */
 const assistNow = (a: NonNullable<SettingsConfigPage['assist']>): string => {
@@ -128,6 +169,7 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; proxy?: SettingsProxyP
             <RecentRuns lines={recentLines(p.assist.recent, now)} />
           </>
         ) : null}
+        {(p.extensions ?? []).map((s: SettingsExtensionSection) => <ExtensionItem key={s.key} s={s} ops={ops} />)}
       </div>
       {p.topic.start_note ? <Note text={p.topic.start_note} /> : null}
       {p.topic.trusted ? <Trusted items={p.topic.trusted} ops={ops} /> : null}

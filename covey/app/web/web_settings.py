@@ -94,7 +94,7 @@ EDITABLE = frozenset({cards.TOPIC_HARNESS, cards.TOPIC_PROVIDER, cards.TOPIC_MOD
                       cards.ASSIST,
                       cards.ASSIST_PROVIDER, cards.ASSIST_MODEL, cards.ASSIST_EFFORT})
 BUTLER_KINDS = frozenset({cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT})
-CHANGES = ("row", "untrust", "note", "redaction", "terms", "group", "free", "workspace_add", "workspace_remove", "workspace_prune",
+CHANGES = ("row", "extension", "untrust", "note", "redaction", "terms", "group", "free", "workspace_add", "workspace_remove", "workspace_prune",
            "node_add", "node_remove", "refresh", "proxy", "repos_set", "repos_add", "repos_remove",
            "worktrees_prune", "device_add", "device_set", "device_remove", "device_check",
            "home_config", "home_file_save", "home_file_restore", "repo_rules_peek",
@@ -153,7 +153,7 @@ def rows_of(settings_) -> list:
 
 # The parts of the item a change from the page shows in (``parts_of``), by its ``what``: the push before its ack waits for these
 # alone (T1001: it waited for every part, the slowest seconds behind, so a Harness pick took seconds to settle).
-PARTS_OF = {"row": (CONFIG,), "untrust": (CONFIG,), "proxy": (PROXY_TAB,), "note": (WORKSPACE, REPOS),
+PARTS_OF = {"row": (CONFIG,), "extension": (CONFIG,), "untrust": (CONFIG,), "proxy": (PROXY_TAB,), "note": (WORKSPACE, REPOS),
             "workspace_add": (WORKSPACE, REPOS), "workspace_remove": (WORKSPACE, REPOS), "workspace_prune": (WORKSPACE, REPOS),
             "repos_set": (REPOS,), "repos_add": (REPOS,), "repos_remove": (REPOS,), "worktrees_prune": (REPOS,),
             "device_add": (NODES,), "device_set": (NODES,), "device_remove": (NODES,), "device_check": (NODES,),
@@ -499,7 +499,7 @@ class WebSettings:
             # cache, the recent selections) and what the 工作区 names list reads; this bot's upgrader (``ops``' ``upgrade``, page_ops).
             CONFIG: [butler_settings.path(state), assist_records.path(state), config_path(state), state / "launch-defaults.json",
                      state / "launch-defaults", state / "launch-models", state / "model-settings", state / "model-usage.json",
-                     state / self_upgrade.CONFIG],
+                     state / self_upgrade.CONFIG, *self.extension_paths(state)],
             REPOS: [repomap.path(state), config_path(state), state / "jobs" / ".index",  # The topics that run in a repository.
                     devices.config_path()],  # The devices a path may be added on.
             NODES: [nodes.nodes_dir(state) / "registry.json", joins_path(state), *self.node_files(state),
@@ -887,6 +887,53 @@ class WebSettings:
         found = weekly_usage.history(Path(self.env.state_dir), now, titles, detail=True)
         return {"at": now, **{key: found[key] for key in ("days", "first", "topics", "models", "projects")}}
 
+    # -- the extensions' sections of 配置 (data contract v64) ---------------------------------------------------------------------
+
+    def features(self) -> tuple:
+        """The enabled extensions' feature objects that add a section to 配置: each has ``web_settings(ctx)`` (its section, or
+        None while it shows none) and ``web_change(ctx, row, value)`` (one change; its receipt, ValueError why not), and may have
+        ``web_settings_paths(state_dir)`` (the files its section reads, so the part is built again when they move)."""
+        return tuple(f for f in getattr(self.env, "features", ()) or ()
+                     if callable(getattr(f, "web_settings", None)) and callable(getattr(f, "web_change", None)))
+
+    def extension_paths(self, state) -> list:
+        found = []
+        for feature in self.features():
+            try:
+                found += [Path(path) for path in getattr(feature, "web_settings_paths", lambda _: ())(state)]
+            except Exception as exc:  # noqa: BLE001 - its section is then built on the other files' moves alone
+                self.env.runtime.log(f"web settings extension paths unreadable: {type(exc).__name__}")
+        return found
+
+    def extensions(self, ctx) -> list:
+        """配置's sections the extensions add (v64): [{key, title, note, rows: [{id, label, kind: text|select, value, options:
+        [{value, label}], hint}]}], each as its feature draws it; one that fails or is not well formed is left out."""
+        found = []
+        for feature in self.features():
+            try:
+                section = feature.web_settings(ctx)
+            except Exception as exc:  # noqa: BLE001 - the rest of 配置 goes on
+                self.env.runtime.log(f"web settings extension section unreadable: {type(exc).__name__}")
+                continue
+            if isinstance(section, dict) and isinstance(section.get("key"), str) and isinstance(section.get("rows"), list):
+                found.append(section)
+        return found
+
+    def change_extension(self, ctx, payload) -> str:
+        """One row of an extension's section of 配置 changed on the page: {section, row, value}, handed to the feature whose
+        section it is (``web_change``)."""
+        key, row, value = (str(payload.get(name) or "") for name in ("section", "row", "value"))
+        if not key or not row:
+            raise ValueError(GONE)
+        for feature in self.features():
+            try:
+                section = feature.web_settings(ctx)
+            except Exception:  # noqa: BLE001 - not this one (``extensions`` logged it)
+                continue
+            if isinstance(section, dict) and section.get("key") == key:
+                return feature.web_change(ctx, row, value)
+        raise ValueError(GONE)
+
     def config(self, ctx, settings, choices, chat) -> dict:
         """配置 (v22), as the card's page (cards/butler_panel.py config_page) with every section open: ``topic`` (新话题), ``main``
         (管家, unless COVEY_BUTLER=0 and projects off; titled 管家和负责人 with COVEY_PROJECTS=1, its ``note`` the card's
@@ -910,9 +957,10 @@ class WebSettings:
         except Exception as exc:  # noqa: BLE001 - the page then waits for the save as before
             self.env.runtime.log(f"web settings harness_next unreadable: {type(exc).__name__}")
             ahead = {}
+        extensions = self.extensions(ctx)  # The extensions' own sections (v64): a page before it leaves them out.
         return {**found, "more": rows_of([cards.subagent_setting(settings)]) if sub else [],
                 "more_note": cards.SUBAGENT_NOTE if sub else "", "locked": cards.LOCKED if on else "",
-                **({"next": ahead} if ahead else {})}
+                **({"next": ahead} if ahead else {}), **({"extensions": extensions} if extensions else {})}
 
     def harness_next(self, ctx, found, choices, chat) -> dict:
         """``next`` (T1001): {section: {Harness option: the section's rows once it is picked}} for 新话题 (``topic``), 管家和负责人

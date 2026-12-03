@@ -320,6 +320,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # (card_routing.py: handle_event, claim) and are closed when the Bridge stops (close).
             if 'extension_features' not in self.__dict__:
                 self.extension_features = extensions.features(self)
+            self.butler_env.features = tuple(self.extension_features)  # Their sections of the web page's 配置 (app/web/web_settings.py).
             # The devices thread (app/nodes/devices.py): probes, replays the pending reaps, gc; none while COVEY_DEVICES is off.
             self.devices = Devices(self.runtime)
             # The web workbench's sync (app/web/web_sync.py): two threads with COVEY_WEB=1, none without.

@@ -683,6 +683,15 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **开新话题的菜单**：`launch.models[]` 多 `compaction`。
 - **兼容**：都是可选字段。旧 Covey 不推时网页照旧：名字按 `harness` 认 Claude Code、Codex、Antigravity（`lib.ts` 的 `harnessName`），额度按 `kind` 为 `agy` 认账号池，补充不提示；这两处兜底带 `compat` 注释，在用的 Covey 都报到 v62 以后再预告一个版本删。旧网页不认新字段，照旧。
 
+### 数据约定 v64：扩展自己的设置
+
+启用的扩展可以在设置页「配置」里加一节自己的设置（如公司扩展的任意会话 /agent：触发词、Harness、模型、思考预算），网页照它画、改了交给它：
+
+- **数据**：配置页（`settings` 条目的 `config`）多 `extensions`：`[{key, title, note, rows: [{id, label, kind, value, options, hint}]}]`。`kind` 是 `text`（文字框，失焦或回车保存）或 `select`（`options` 是 `[{value, label}]`，选了就保存）。没有扩展加节时不带这个键。
+- **改动**：发件 `settings` 的 `{what: "extension", section, row, value}`（`section` 是节的 `key`，`row` 是行的 `id`）。Covey（`app/web/web_settings.py` 的 `change_extension`）交给那一节的扩展校验和保存，回执是扩展给的一句话；不认识的节回“这个选项已不可用”。
+- **扩展那边**：功能对象（`features(app)` 返回的）有 `web_settings(ctx)`（返回这一节，不显示时 None）和 `web_change(ctx, row, value)`（保存一行，返回回执，不行就 ValueError），可以有 `web_settings_paths(state_dir)`（这一节读的文件：它们变了配置页才重画）。
+- 旧网页不认 `extensions`，照旧不画；旧 Covey 不推，网页什么都不多。
+
 ### 数据约定 v63：周期任务的条件满足时
 
 周期任务多一种规则“条件满足时”（Covey 开着 `COVEY_REVISIT_CHECKS` 时才有，见[使用指南 · 周期任务](usage.md#周期任务)）：每隔几分钟跑一条检查命令，从不满足变成满足时起管家一轮。代码在 `core/schedules.py`（`CHECK`、`check_of`）、`app/panels/schedules.py`（`check_view`、`found`）；网页在 `web/shared/schedules.ts`、`web/client/src/cv/schedules.ts`、`SchedulesPage.tsx`、`web/server/modules/workbench/workbench.schedules.ts`（`checkOf`）。
@@ -800,5 +809,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v61 | 群里的话题：话题条目多 `chat`、`started_by`、`ops`，一轮的 `by` 多 `member` 和 `by_name`，`asks` 多 `groups`（[数据约定 v61](#数据约定-v61群里的话题)）；Covey 只推给说自己是 v61 的网页，网页按话题的 `ops` 画按钮，可选 |
 | v62 | Harness 能力契约（[数据约定 v62](#数据约定-v62harness-能力契约)）：话题条目多 `harness_title`、`actions`，额度来源多 `rotates`，`launch.models` 多 `compaction`；网页按 `actions` 决定交互（在做时没有 `steer` 明说会排到下一轮），不按 Harness 的名字猜，可选 |
 | v63 | 周期任务的条件满足时（[数据约定 v63](#数据约定-v63周期任务的条件满足时)）：规则多 `check`（`minutes`），条目多 `check`，`limits` 多 `check`，发件 `schedule_save` 多 `check`；可选 |
+| v64 | 扩展自己的设置（[数据约定 v64](#数据约定-v64扩展自己的设置)）：`settings` 条目的配置页多 `extensions`，发件 `settings` 多 `what: extension`；可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 63;
+export const CONTRACT_VERSION = 64;
 
 /** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename'] as const;
@@ -1182,6 +1182,24 @@ export interface SettingsConfigPage {
   /** T1001：每一段换成各个 Harness 以后的行（topic、main、assist → Harness 选项 → 那一段的行），Covey 照保存时的规则算好、没写盘；
    * 网页点了 Harness 马上换上这些行，等推来的新快照再以快照为准。旧版 Covey 没有，就照旧等推送 */
   next?: Record<string, Record<string, SettingsRow[]>>;
+  /** v64：扩展自己的设置各一节（如公司扩展的任意会话 /agent：触发词、Harness、模型、思考预算）；改一行发 settings 的
+   * {what: 'extension', section, row, value}，由那个扩展校验和保存。旧版 Covey 没有 */
+  extensions?: SettingsExtensionSection[];
+}
+/** v64：扩展设置的一行。text 是文字框（失焦或回车保存），select 在 options 里选一项（选了就保存） */
+export interface SettingsExtensionRow {
+  id: string;
+  label: string;
+  kind: 'text' | 'select';
+  value: string;
+  options?: { value: string; label: string }[];
+  hint?: string;
+}
+export interface SettingsExtensionSection {
+  key: string;
+  title: string;
+  note?: string;
+  rows: SettingsExtensionRow[];
 }
 /** 后台活最近一次的一行：每个功能一行，只有原因码和说法，没有原话 */
 export interface SettingsAssistRecent {
@@ -1532,6 +1550,8 @@ export const SETTINGS_WHATS = [
   'home_snapshot_peek',
   // v57：管家、负责人规则后面「我的追加」：保存、恢复默认、换回历史里的一版（结果在 home_files.roles）
   'role_rule_save', 'role_rule_reset', 'role_rule_restore',
+  // v64：扩展自己的设置一节里改一行（section、row、value）
+  'extension',
 ] as const;
 export type SettingsWhat = (typeof SETTINGS_WHATS)[number];
 /** 设置操作的整个 payload：what 加上它自己的那几样（前端发件处拿它约束形状，T1171） */
