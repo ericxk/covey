@@ -62,6 +62,31 @@ class LarkCliUpgradeTest(unittest.TestCase):
         self.assertEqual(lark_cli_fake.calls(self.fake), [])
         self.assertFalse((self.data / "deploy-runs").exists())
 
+    def test_needed_updates_with_the_switch_off_and_logs_where_it_is_told(self):
+        env = {key: value for key, value in self.env.items() if key != "LARK_BRIDGE_LARK_CLI_UPDATE"}
+        folder = self.tmp / "web-run" / "lark-cli"
+        need = "lark-cli 1.0.99 的发布命令不认 --apply-reason、网页发布不了"
+        self.assertEqual(lcu.update(None, env, self.said.append, needed=need, folder=folder), lcu.DONE)
+        self.assertIn(f"{need}，先更新", self.said[0])
+        self.assertIn("更新好了：1.0.99 → 1.0.100", self.said[-1])
+        self.assertIn("before=1.0.99", (folder / "lark-cli.log").read_text())
+        self.assertFalse((self.data / "deploy-runs").exists())
+        self.assertEqual(lcu.update(None, env, self.said.append, needed=need, folder=folder), lcu.CURRENT)
+        local = lark_cli_fake.local_copy(self.tmp / "console" / "lark-cli-1.0.50")
+        moved = {**env, "PATH": os.pathsep.join([local, env["PATH"]])}
+        calls = len(lark_cli_fake.calls(self.fake))
+        self.assertEqual(lcu.update(None, moved, self.said.append, needed=need, folder=folder), lcu.SKIPPED)
+        self.assertIn("没有替你更新", self.said[-1])
+        self.assertEqual(len(lark_cli_fake.calls(self.fake)), calls)  # A copy in front of PATH: nothing run.
+
+    def test_needed_that_does_not_go_through_does_not_promise_the_upgrade_goes_on(self):
+        env = {key: value for key, value in self.env.items() if key != "LARK_BRIDGE_LARK_CLI_UPDATE"}
+        outcome = lcu.update(None, {**env, "FAKE_LARK_MODE": "network"}, self.said.append, needed="网页发布不了",
+                             folder=self.tmp / "logs")
+        self.assertEqual(outcome, lcu.FAILED)
+        self.assertIn("没更新上，还用原来的 1.0.99：", self.said[-1])
+        self.assertNotIn("不影响这次升级", self.said[-1])
+
     def test_the_read_only_note_never_updates(self):
         self.assertEqual(lcu.note(self.env, self.said.append), lcu.PLANNED)
         self.assertIn("1.0.99", self.said[-1])

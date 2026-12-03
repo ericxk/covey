@@ -73,7 +73,7 @@ scripts/upgrade.sh              # 部署：机器人重启一次，成功后检�
 2. 找到机器人：服务根里只有一个时就是它，几个时用 `--state-dir` 指定。现网已经是这个提交（从检出直接运行的，看检出的 `HEAD`）、数据根 `extensions/` 下的[个人扩展](#个人扩展)也和现网带的一样时只说“已经是最新”；只有个人扩展有新提交时照样升级，核心不变。现网 release 带扩展（`--ext-repo` 装的）时停下，照扩展自己的升级说明做。
 3. 核对依赖：服务清单里的 `python3` 是 3.10 以上，服务的 `PATH` 里有 `lark-cli`（没有只提示）。
 4. 照服务清单载入环境：清单里的变量原样，终端里别的本项目变量（`COVEY_*`、代理）不带进去，所以开关和代理都不变；`BASH_ENV`、`ENV` 也不带（bash 会先执行它们指向的文件，有的 ssh 会话里它指向 `.bashrc`，改了的 `PATH` 让预检报 `env_value_diff`）；`--workdir`、`--profile`、`--app-id`、`--state-dir`、`--harness-config` 和其余参数从清单的启动命令抄。先跑 `deploy_bridge.sh --check-only`，没过的项用中文写出来（有任务重启会被打断、另一个部署在跑、权限变量……），什么都不换；过了时，这个部署还在用 `0.2.0` 之后要删的兼容（`pre.deprecated_in_use`）提示一句，不拦（见[改名与兼容 · 弃用预告](compat.md#弃用预告)）；`--dry-run` 到此为止（只多说一行服务用的 `lark-cli` 和版本，见下一步）。
-5. lark-cli：默认不动，只说服务用的是哪个、什么版本；服务清单设了 `COVEY_LARK_CLI_UPDATE=1` 时，检查过了、新 Bridge 起来之前把 npm 全局装的 `lark-cli` 更新到最新（见下面[lark-cli 跟着升级](#lark-cli-跟着升级)），更新失败只提示，原来的照用，升级照常。
+5. lark-cli：默认不动，只说服务用的是哪个、什么版本；服务清单设了 `COVEY_LARK_CLI_UPDATE=1` 时，检查过了、新 Bridge 起来之前把 npm 全局装的 `lark-cli` 更新到最新（见下面[lark-cli 跟着升级](#lark-cli-跟着升级)），更新失败只提示，原来的照用，升级照常。没开时只有网页发布要的新版本例外：网页那步自己先更新。
 6. 部署：机器人重启，几秒后就收得到消息和点击，在跑的任务不中断、由新进程接管。日志在 `$COVEY_DATA_HOME/deploy-runs/<时间>/`（检查是 `<时间>-check/`）。成功后检出快进到这个提交；第一次升级时还有任务进程用着检出里的代码的，先不快进，下次运行时补上。最后列“升级后要你补的”：这一版起默认打开、服务清单没设的开关（`pre.switches_on`），和诊断列出的要手工补的事（`post.owner_todo`，即 `covey_doctor.py` 每个服务的 `todo`：事件通道还是 lark-cli、飞书应用缺的权限、网页发布要的 lark-cli 能力）。
 7. 网页：用 `web/deploy/selfhost/build.sh` 自托管的网页（`./install --web` 装的）跟着换成新 release 的 `web/`（`web/deploy/selfhost/build.sh <目录> --restart`，Manager 几秒内拉起新版，日志在 `deploy-runs/<时间>-web/`）；Bridge 已经是最新、网页还是旧的时只补网页。别的办法部署的网页只提示，不动；`--no-web` 不动网页。最后写 `upgrade.json`（见上）。
 
@@ -85,9 +85,9 @@ scripts/upgrade.sh              # 部署：机器人重启一次，成功后检�
 
 ### lark-cli 跟着升级
 
-Covey 不要求某个版本的 `lark-cli`：机器人的凭据存在 lark-cli 的 profile 里，新装的服务收发消息走飞书 SDK，用到 lark-cli 命令的地方（云空间上传、代答查人、停机通知）只用它早就有的命令。`lark-cli` 默认由你自己升级（`lark-cli update`）。挑版本的只有扩展的网页发布，它要发布命令认 `--apply-reason`：太旧时网页那步在最前面停下，什么都没发，Bridge 照常升级；定时自动升级在私聊里说网页没升、怎么修。
+Covey 不要求某个版本的 `lark-cli`：机器人的凭据存在 lark-cli 的 profile 里，新装的服务收发消息走飞书 SDK，用到 lark-cli 命令的地方（云空间上传、代答查人、停机通知）只用它早就有的命令。`lark-cli` 默认由你自己升级（`lark-cli update`）。挑版本的只有扩展的网页发布，它要发布命令认 `--apply-reason`。太旧时网页那步（网页的部署脚本）先自己运行 `lark-cli update`，不管下面的开关开没开，因为不更新网页就发不了：更新的规矩和下面一样（只更新 npm 全局装的那份，输出以 `[lark-cli]` 开头），日志在网页那次运行的临时目录里（扩展的安装器是 `deploy-runs/<时间>-web/tmp/lark-cli-update-…/`）；更新后发布命令认了就接着发布。更新不了（不是 npm 全局装的、没网、没写权限）才在最前面停下，什么都没发，Bridge 照常升级；定时自动升级在私聊里说网页没升、怎么修。手工跑网页的部署脚本加 `--dry-run` 时只说真做时会更新，不动它。
 
-想让升级时顺带更新，在服务清单里设 `COVEY_LARK_CLI_UPDATE=1`（[改开关三步](configuration.md#改开关三步)）。没设时升级只说一行服务用的是哪个 `lark-cli`、什么版本，不联网、不改它。设了以后，终端里的 `scripts/upgrade.sh`、扩展的安装器（如 covey-internal 的 `./install upgrade`）、网页「版本与更新」和[定时自动升级](#定时自动升级)都在部署前的检查过了之后、新 Bridge 起来之前更新它（`covey/service/lark_cli_upgrade.py`），新 Bridge 和网页发布就用新版：
+想让升级时顺带更新，在服务清单里设 `COVEY_LARK_CLI_UPDATE=1`（[改开关三步](configuration.md#改开关三步)）。没设时升级只说一行服务用的是哪个 `lark-cli`、什么版本，不联网、不改它（网页发布要的新版本除外，见上一段）。设了以后，终端里的 `scripts/upgrade.sh`、扩展的安装器（如 covey-internal 的 `./install upgrade`）、网页「版本与更新」和[定时自动升级](#定时自动升级)都在部署前的检查过了之后、新 Bridge 起来之前更新它（`covey/service/lark_cli_upgrade.py`），新 Bridge 和网页发布就用新版：
 
 - 只更新 npm 全局装的那份：服务清单 `PATH` 里找到的第一个 `lark-cli` 要在同一个 `PATH` 的 `npm root -g` 下。是的就运行 `lark-cli update --json`：它查最新版本、`npm install -g @larksuite/cli@<版本>`、核对新的二进制，再把它自带的 lark-* Skills 同步到同一版本。已是最新时一秒左右，真有新版本时几分钟（大头是同步 Skills），最多等 10 分钟，超时按进程组停掉。代理和 npm 源用服务清单里的。注意它改的是整台机器的 `lark-cli`，同一台机器上别的程序也用它时一起变。
 - 不是 npm 全局的（`PATH` 前面另放的一份、别的办法装的）只说一句是哪个文件、为什么不动，不替你更新：`lark-cli update` 换的是全局那份，会让人以为服务用的也新了。要它跟着升级，就把那份从服务的 `PATH` 里去掉。`PATH` 里没有 `lark-cli` 或 `npm` 时也只提示。
@@ -102,7 +102,7 @@ Covey 不要求某个版本的 `lark-cli`：机器人的凭据存在 lark-cli �
 
 - 先查（`upgrade.json` 的 `status`）：没有新版本就什么都不做，也不说；`status` 说现在不能升（检出有没提交的改动、和远端分叉、带扩展……）就不升，在私聊里说一次要人处理什么，第二天再试。
 - 有任务在跑，或重启会打断任务（`restart_blockers`）时不升：15 分钟后再看，最多再看 3 次；还是忙就放弃这一天，私聊里说一句，第二天同一时间再试。从不强行重启。
-- 升级本身先过部署前的检查（`deploy_bridge.sh --check-only`）才部署，网页跟着一起更新（扩展的安装器、`scripts/upgrade.sh` 都是这样）；设了 `COVEY_LARK_CLI_UPDATE=1` 时机器上的 `lark-cli` 也先更新（见[lark-cli 跟着升级](#lark-cli-跟着升级)，没更新上不影响升级）。lark-cli 太旧、网页那步发布不了时 Bridge 照常升级，私聊里说网页没升和怎么修。检查时另一个部署在跑、或刚好来了任务的，按上一条推迟；别的没过的、部署没成的，**不自动回滚**，私聊里说一句和日志位置，等人看过再升。
+- 升级本身先过部署前的检查（`deploy_bridge.sh --check-only`）才部署，网页跟着一起更新（扩展的安装器、`scripts/upgrade.sh` 都是这样）；设了 `COVEY_LARK_CLI_UPDATE=1` 时机器上的 `lark-cli` 也先更新（见[lark-cli 跟着升级](#lark-cli-跟着升级)，没更新上不影响升级）。lark-cli 太旧、网页发布不了时网页那步先自动更新它；更新不了 Bridge 也照常升级，私聊里说网页没升和怎么修。检查时另一个部署在跑、或刚好来了任务的，按上一条推迟；别的没过的、部署没成的，**不自动回滚**，私聊里说一句和日志位置，等人看过再升。
 - 升级会重启 Bridge，这一天的进度记在状态目录的 `upgrade/auto.json`，新起来的 Bridge 接着读结果（`upgrade/run.json`）；升完在私聊里发一条：升到哪个版本、有哪些新提交，或者网页没更新上、为什么。夜里不打扰的时段（`COVEY_QUIET_HOURS`）里攒到时段结束再发。日志在 `deploy-runs/<时间>-auto/`。
 - 错过时间（那会儿 Bridge 没在运行）的，过了时间 2 小时就不再补，等第二天。
 - 诊断（`covey_doctor.py`、设置卡「诊断」）里看得到它：每天几点、最近一天升好了还是推迟、没升、为什么，和上次检查新版本时落后几个提交。同一个数据根有几个机器人都开着它，或某个机器人没有自己的 `upgrade.json`（照数据根那份升级，那份可能是别的机器人的）时，诊断各提示一行和怎么改（[健康诊断](troubleshooting.md#健康诊断)）。

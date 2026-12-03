@@ -73,21 +73,77 @@ class DeployTest(unittest.TestCase):
         self.assertFalse((self.out / "miaoda-deploy.json").exists())
         self.assertIn("[不执行]", text)
 
-    def test_old_lark_cli_stops_before_any_write_and_says_how_to_fix_it(self):
+    def assert_nothing_written(self):
+        calls = self.fake()["calls"]
+        self.assertEqual(self.writes(), [])
+        self.assertFalse([c for c in calls if c.startswith("apps +release-create") and "--help" not in c])
+        self.assertFalse((self.out / "miaoda-deploy.json").exists())
+        self.assertFalse((self.tmp / "remote.git").exists())  # 应用的代码仓库一次也没拉过、没推过
+
+    def test_old_lark_cli_that_cannot_be_updated_stops_before_any_write_and_says_how_to_fix_it(self):
+        # 测试的假 lark-cli 不是 npm 全局装的那份：真的 lark_cli_upgrade.update 只说为什么不动它，不运行 lark-cli update
         os.environ["FAKE_OLD_CLI"] = "1"
-        for extra in (("--yes",), ("--dry-run",)):
-            with self.subTest(extra=extra):
-                code, text = self.run_deploy(*extra)
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 2, text)
+        self.assertIn("[lark-cli]", text)
+        self.assertIn("不是 npm 全局装的那份", text)
+        self.assertIn("本机 lark-cli（版本 1.0.50）的发布命令不支持 --apply-reason，自动更新没成", text)
+        self.assertIn("npm i -g @larksuite/cli@latest", text)
+        self.assertNotIn("update", [c.split(" ")[0] for c in self.fake()["calls"]])
+        self.assert_nothing_written()
+
+    def test_old_lark_cli_is_updated_first_and_the_deploy_goes_on(self):
+        from unittest import mock
+        seen = []
+
+        def update(data, env, say, **kw):
+            seen.append(kw)
+            os.environ.pop("FAKE_OLD_CLI")  # 假装 npm 全局那份升到了认 --apply-reason 的版本
+            return deploy.lark_cli_upgrade.DONE
+
+        os.environ["FAKE_OLD_CLI"] = "1"
+        with mock.patch.object(deploy.lark_cli_upgrade, "update", side_effect=update):
+            code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 0, text)
+        [kw] = seen
+        self.assertIn("1.0.50", kw["needed"])
+        self.assertIn("--apply-reason", kw["needed"])
+        self.assertIn("lark-cli 更新到 1.0.120，发布命令认 --apply-reason 了，接着部署", text)
+        calls = self.fake()["calls"]
+        self.assertEqual(calls.count("apps +release-create --help"), 2)  # 更新前查一次、更新后再查一次
+        self.assertTrue([c for c in calls if c.startswith("apps +release-create") and "--apply-reason" in c])
+
+    def test_old_lark_cli_whose_update_fails_or_breaks_it_stops_before_any_write(self):
+        from unittest import mock
+        for outcome, words in (("failed", "自动更新没成"), ("skipped", "自动更新没成"), ("current", "自动更新没成"),
+                               ("broken", "更新后跑不起来了")):
+            with self.subTest(outcome=outcome):
+                os.environ["FAKE_OLD_CLI"] = "1"
+                with mock.patch.object(deploy.lark_cli_upgrade, "update", return_value=outcome):
+                    code, text = self.run_deploy("--yes")
                 self.assertEqual(code, 2, text)
-                self.assertIn("本机 lark-cli（版本 1.0.50）", text)
-                self.assertIn("--apply-reason", text)
-                self.assertIn("lark-cli update", text)
-                self.assertIn("npm i -g @larksuite/cli@latest", text)
-                calls = self.fake()["calls"]
-                self.assertEqual(self.writes(), [])
-                self.assertFalse([c for c in calls if c.startswith("apps +release-create") and "--help" not in c])
-                self.assertFalse((self.out / "miaoda-deploy.json").exists())
-                self.assertFalse((self.tmp / "remote.git").exists())  # 应用的代码仓库一次也没拉过、没推过
+                self.assertIn(words, text)
+                self.assert_nothing_written()
+
+    def test_without_the_core_module_an_old_lark_cli_is_only_told_how_to_fix(self):
+        from unittest import mock
+        os.environ["FAKE_OLD_CLI"] = "1"
+        with mock.patch.object(deploy, "lark_cli_upgrade", None):
+            code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 2, text)
+        self.assertIn("本机 lark-cli（版本 1.0.50）的发布命令不支持 --apply-reason，没法自动更新", text)
+        self.assertIn("lark-cli update", text)
+        self.assert_nothing_written()
+
+    def test_dry_run_with_an_old_lark_cli_only_says_it_will_be_updated(self):
+        from unittest import mock
+        os.environ["FAKE_OLD_CLI"] = "1"
+        with mock.patch.object(deploy.lark_cli_upgrade, "update") as update:
+            code, text = self.run_deploy("--dry-run")
+        self.assertEqual(code, 0, text)
+        update.assert_not_called()
+        self.assertIn("本机 lark-cli（版本 1.0.50）的发布命令不支持 --apply-reason：真做时先运行 lark-cli update", text)
+        self.assertEqual(self.writes(), [])
 
     def test_a_lark_cli_that_does_not_answer_is_not_called_old(self):
         from unittest import mock

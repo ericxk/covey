@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""把 web/ 一键部署成你自己飞书里的一个妙搭全栈应用，并写好 Covey 的网页配置。只用标准库。
+"""把 web/ 一键部署成你自己飞书里的一个妙搭全栈应用，并写好 Covey 的网页配置。只用标准库（lark-cli 太旧时借同一仓库的
+covey/service/lark_cli_upgrade.py 更新它，那个也只用标准库）。
+
+开始前先看 lark-cli 的发布命令认不认 --apply-reason（第 7 步要带它）：不认就先运行 lark-cli update（只更新 npm 全局装的那份），
+更新后认了接着做；更新不了就停在最前面，什么都不建、不推。
 
 一次做完（每步做过就记进进度文件，重跑时跳过；不记任何密钥）：
   1. 建全栈应用（+create），或接着用进度文件里那个
@@ -19,7 +23,7 @@
 常用参数：--profile（lark-cli 的 profile，默认用 lark-cli 的默认 profile）、--out-dir（web.json、密钥和进度文件放哪，默认 <状态目录>/web）、
   --name（应用名）、--app-id + --adopt-existing（接手一个已有的应用；会覆盖它的代码，慎用）。
 只补建私聊标签（老部署、或第 10 步当时没做成）：加 --only-chat-tab（见 main 里的参数说明）。
-退出码：0 做完；1 某一步失败；2 前提不满足（没登录、缺命令、lark-cli 太旧不认发布的 --apply-reason、参数不对）；3 发布在等审批。
+退出码：0 做完；1 某一步失败；2 前提不满足（没登录、缺命令、lark-cli 太旧不认发布的 --apply-reason 又没能自动更新、参数不对）；3 发布在等审批。
 """
 from __future__ import annotations
 
@@ -38,6 +42,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 WEB = HERE.parent.parent                      # web/
+sys.path.insert(0, str(WEB.parent))           # 仓库（或 release）根：lark-cli 太旧时用它的 covey/service/lark_cli_upgrade.py
+try:
+    from covey.service import lark_cli_upgrade
+except ImportError:  # 单独拷出来的 web/：没法自动更新，照旧只说怎么修
+    lark_cli_upgrade = None
 SCHEMA = HERE / "schema.sql"
 BRANCH = "sprint/default"
 KEY_NAME = "covey-sync"
@@ -154,7 +163,7 @@ def step_preflight(ctx: Ctx) -> None:
             raise StepFailed(f"找不到 {tool}：先装好它（lark-cli 用 `npm i -g @larksuite/cli`）。", 2)
     if not (WEB / "package.json").is_file() or not SCHEMA.is_file():
         raise StepFailed(f"{WEB} 不像 covey 仓库的 web/ 目录。", 2)
-    require_release_reason()  # 第 7 步的发布命令要认 --apply-reason：旧 lark-cli 在这里停，别等代码推上去了才报 unknown flag
+    require_release_reason(ctx.args.dry_run)  # 第 7 步的发布命令要认 --apply-reason：旧 lark-cli 先更新，更新不了在这里停，别等代码推上去了才报 unknown flag
     status = subprocess.run(["lark-cli", "auth", "status", "--json"] + (["--profile", ctx.args.profile] if ctx.args.profile else []),
                             text=True, capture_output=True)
     st = parse_envelope(status.stdout) or {}
@@ -182,17 +191,43 @@ def lark_cli_output(*argv: str, timeout: int = 10) -> str | None:
     return (proc.stdout or "") + (proc.stderr or "")
 
 
-def require_release_reason() -> None:
-    """发布命令（apps +release-create）不认 --apply-reason 的旧 lark-cli，在任何写操作之前停下（退出码 2）。
-    看 --help 里有没有这个参数，不比版本号。"""
+def takes_release_reason() -> bool:
+    """发布命令（apps +release-create）的 --help 里有没有 --apply-reason（不比版本号）；30 秒没回答就停下（退出码 2）。"""
     shown = lark_cli_output("apps", "+release-create", "--help", timeout=30)
     if shown is None:  # Not an old lark-cli: one that did not answer (a busy machine), so say that, not "too old".
         raise StepFailed("lark-cli 30 秒内没回答 `lark-cli apps +release-create --help`，没法确认它的发布命令认不认 --apply-reason，"
                          "所以停在最前面，什么都没做。机器不忙时重跑这条命令。", 2)
-    if "--apply-reason" in shown:
-        return
+    return "--apply-reason" in shown
+
+
+def lark_cli_version() -> str:
     found = re.search(r"\d+(?:\.\d+)+\S*", lark_cli_output("--version") or "")
-    raise StepFailed(f"本机 lark-cli（版本 {found.group(0) if found else '未知'}）的发布命令不支持 --apply-reason，第 7 步发布会失败，所以停在最前面，什么都没做。"
+    return found.group(0) if found else "未知"
+
+
+def require_release_reason(dry_run: bool = False) -> None:
+    """发布命令不认 --apply-reason 的旧 lark-cli：先运行 lark-cli update（covey/service/lark_cli_upgrade.py，只更新 npm 全局
+    装的那份；服务清单里的 COVEY_LARK_CLI_UPDATE 开没开都更新，因为不更新网页就发不了），更新后认了就接着做；更新不了在任何写操作
+    之前停下（退出码 2）。--dry-run 只说真做时会更新。"""
+    if takes_release_reason():
+        return
+    old = lark_cli_version()
+    if dry_run:
+        say(f"本机 lark-cli（版本 {old}）的发布命令不支持 --apply-reason：真做时先运行 lark-cli update 更新它（只更新 npm 全局装的那份），"
+            "更新后认了才接着做，更新不了就停在最前面。")
+        return
+    why = "没法自动更新（这份 web/ 旁边没有 covey/service/lark_cli_upgrade.py）"
+    if lark_cli_upgrade is not None:
+        folder = Path(tempfile.gettempdir()) / f"lark-cli-update-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"  # 真更新时才建
+        outcome = lark_cli_upgrade.update(None, dict(os.environ), say, folder=folder,
+                                          needed=f"lark-cli {old} 的发布命令不认 --apply-reason、网页发布不了")
+        if outcome == lark_cli_upgrade.BROKEN:
+            raise StepFailed("lark-cli 更新后跑不起来了：照上面 [lark-cli] 那行装回原来的版本，再重跑这条命令。网页什么都没动。", 2)
+        if takes_release_reason():
+            say(f"lark-cli 更新到 {lark_cli_version()}，发布命令认 --apply-reason 了，接着部署。")
+            return
+        why = "自动更新没成（原因见上面 [lark-cli] 那行）"
+    raise StepFailed(f"本机 lark-cli（版本 {lark_cli_version()}）的发布命令不支持 --apply-reason，{why}，第 7 步发布会失败，所以停在最前面，什么都没做。"
                      "运行 `lark-cli update`（或 `npm i -g @larksuite/cli@latest`）后重跑这条命令。", 2)
 
 

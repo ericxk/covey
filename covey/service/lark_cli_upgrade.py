@@ -4,6 +4,10 @@ an extension's installer run ``update`` after the deploy's pre-check went throug
 Bridge and the web page's publish run with the newest lark-cli; ``note`` says the same without changing anything (--dry-run,
 --check-only, --status). With SWITCH off both only say which lark-cli the service runs and its version.
 
+The one exception to SWITCH: a lark-cli too old for what is about to run. The web page's publish (its deploy script under
+web/deploy/) needs its release command to take --apply-reason; finding it does not, it runs ``update`` with ``needed`` (what needs the
+newer one) whatever SWITCH says, and publishes only once the updated one takes it.
+
 Only npm's global install is updated (``lark-cli update``, which checks the newest version, runs ``npm install -g``, checks
 the new binary and syncs its own lark-* Skills): the lark-cli the service's PATH finds first must be the one under
 ``npm root -g`` of that PATH. A copy put in front of PATH, or one installed some other way, is said and left alone, since
@@ -41,9 +45,10 @@ def on(env) -> bool:
 
 
 def _off(found, now) -> str:
-    """The line for a service whose manifest does not set SWITCH: its lark-cli, left to its user."""
-    return (f"{WORDS} 服务用的是 {found['path']}（{now}），升级不替你更新它（lark-cli 由你自己升级：lark-cli update；"
-            f"要升级时顺带更新，就在服务清单设 {SWITCH}=1）")
+    """The line for a service whose manifest does not set SWITCH: its lark-cli, left to its user (but for the web page's
+    publish needing a newer one, module docstring)."""
+    return (f"{WORDS} 服务用的是 {found['path']}（{now}），升级不替你更新它（网页发布要的新版本除外：那时网页那步自动更新；"
+            f"平时由你自己升级：lark-cli update；要每次升级都顺带更新，就在服务清单设 {SWITCH}=1）")
 
 
 def _quiet(run, argv, env, seconds=VERSION_SECONDS) -> str:
@@ -141,29 +146,31 @@ def _answer(path) -> dict:
     return found if isinstance(found, dict) else {}
 
 
-def update(data, env, say, run=subprocess.run, popen=subprocess.Popen, seconds=SECONDS) -> str:
+def update(data, env, say, run=subprocess.run, popen=subprocess.Popen, seconds=SECONDS, needed="", folder=None) -> str:
     """``lark-cli update`` on the npm global lark-cli the service runs, its outcome said with ``say`` on lines that start
-    "[lark-cli]" and logged under <data>/deploy-runs/<time>-lark-cli/: DONE (with the versions before and after), CURRENT,
-    SKIPPED (SWITCH off, none, or not npm's global one: nothing run but --version), FAILED (the one there kept, the upgrade goes on), BROKEN (it ran before the
-    update and does not now: the caller stops before the running Bridge is replaced)."""
+    "[lark-cli]" and logged under ``folder`` (default <data>/deploy-runs/<time>-lark-cli/): DONE (with the versions before and
+    after), CURRENT, SKIPPED (SWITCH off, none, or not npm's global one: nothing run but --version), FAILED (the one there
+    kept, the upgrade goes on), BROKEN (it ran before the update and does not now: the caller stops before the running
+    Bridge is replaced). ``needed``: what needs a newer lark-cli than this one (said), updating it with SWITCH off too."""
     found = find(env, run)
     if not found:
         say(f"{WORDS} 服务的 PATH 里没有 lark-cli：跳过（机器人收发消息要用它，用 ./install 检查）")
         return SKIPPED
     before = version(found, env, run)
-    if not on(env):
+    if not on(env) and not needed:
         say(_off(found, before or "版本读不出"))
         return SKIPPED
     if not found["global"]:
         say(f"{WORDS} 服务用的是 {found['path']}（{before or '版本读不出'}），{found['why']}：没有替你更新。"
             "要跟着升级，就把它从服务的 PATH 里去掉、改用 npm 全局的 lark-cli")
         return SKIPPED
-    folder = Path(data) / "deploy-runs" / f"{time.strftime('%Y%m%d-%H%M%S')}-lark-cli"
+    folder = Path(folder) if folder else Path(data) / "deploy-runs" / f"{time.strftime('%Y%m%d-%H%M%S')}-lark-cli"
     folder.mkdir(parents=True, exist_ok=True)
     log, out = folder / "lark-cli.log", folder / "update.json"
     argv = [found["path"], "update", "--json"]
     command = shlex.join(argv)
-    say(f"{WORDS} 更新 {found['path']}（现在 {before or '版本读不出'}），最多 {seconds // 60} 分钟；日志 {log}")
+    why_now = f"{needed}，先" if needed else ""
+    say(f"{WORDS} {why_now}更新 {found['path']}（现在 {before or '版本读不出'}），最多 {seconds // 60} 分钟；日志 {log}")
     code, error = None, ""
     with log.open("w") as err, out.open("w") as answer:
         err.write(f"$ {command}\nbefore={before}\n")
@@ -207,6 +214,7 @@ def update(data, env, say, run=subprocess.run, popen=subprocess.Popen, seconds=S
         why = "lark-cli 认为它不是 npm 装的，要手工更新"
     else:
         why = f"退出码 {code}" + (f"，{action}" if action else "")
-    say(f"{WORDS} 没更新上，还用原来的 {after or before or '?'}（不影响这次升级）：{why[:300]}\n    日志 {log}\n"
+    goes_on = "" if needed else "（不影响这次升级）"
+    say(f"{WORDS} 没更新上，还用原来的 {after or before or '?'}{goes_on}：{why[:300]}\n    日志 {log}\n"
         f"    单独重跑：{command}")
     return FAILED

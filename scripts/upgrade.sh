@@ -19,7 +19,8 @@
 #      npm 全局装的 lark-cli 时运行 lark-cli update，新 Bridge 起来就用新版
 #      （covey/service/lark_cli_upgrade.py，日志在 <数据根>/deploy-runs/<时间>-lark-cli/）；没网、没写权限、更新失败都只提示，
 #      原来的照用、升级照常；更新后跑不起来了才停下，在跑的 Bridge 不动。别的办法装的（PATH 前面另放的一份）只提示，不动。
-#      Bridge 已经是最新时也做这一步。
+#      Bridge 已经是最新时也做这一步。开关没开时有一个例外，不在这里做：扩展的网页发布要发布命令认 --apply-reason，
+#      太旧时它的部署脚本自己先运行 lark-cli update（docs/deploy.md lark-cli 跟着升级）。
 #   6. 部署：机器人重启（几秒内收不到消息和点击，在跑的任务不中断、由新进程接管），日志在 <数据根>/deploy-runs/<时间>/。
 #      成功后检出快进（git merge --ff-only）到这个提交；还有任务进程用着检出里的代码时先不快进，下次运行时补上。
 #      最后列“升级后要你补的”：这一版起默认打开、你的清单没设的开关，诊断（covey_doctor）列出的要你手工补的事。
