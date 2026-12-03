@@ -43,6 +43,8 @@ export const BRAND: string = '${look.brand.web}';
 export const TOPIC_COLORS: readonly string[] = [${look.topics.colors.map((c) => `'${c}'`).join(', ')}];
 /** 号码 × TOPIC_STEP 模颜色数取色：相邻的号码颜色一定不同（core/look.py topic_color） */
 export const TOPIC_STEP: number = ${look.topics.step};
+/** 选项的“推荐”标（core/look.py RECOMMENDED_MARK）：“（推荐）”“(Recommended)”，大小写不论；“不推荐……”不算。不带 g，test 不留状态 */
+export const RECOMMENDED_MARK: RegExp = new RegExp(${JSON.stringify(look.recommended.source)}, '${look.recommended.ignore_case ? 'i' : ''}u');
 /** 话题头像（T 号）的底色，同 core/look.py topic_color：号码 × TOPIC_STEP 模 TOPIC_COLORS 的个数，相邻号码颜色一定不同、连着 12 个不重样；
  *  没有号码（null、0）是 null */
 export function topicColor(number: number | null | undefined): string | null {

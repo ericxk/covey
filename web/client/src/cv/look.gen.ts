@@ -28,6 +28,8 @@ export const BRAND: string = '#7C83FF';
 export const TOPIC_COLORS: readonly string[] = ['#BE185D', '#C2410C', '#A16207', '#4D7C0F', '#15803D', '#0F766E', '#0369A1', '#1D4ED8', '#4F46E5', '#6D28D9', '#A21CAF', '#475569'];
 /** 号码 × TOPIC_STEP 模颜色数取色：相邻的号码颜色一定不同（core/look.py topic_color） */
 export const TOPIC_STEP: number = 5;
+/** 选项的“推荐”标（core/look.py RECOMMENDED_MARK）：“（推荐）”“(Recommended)”，大小写不论；“不推荐……”不算。不带 g，test 不留状态 */
+export const RECOMMENDED_MARK: RegExp = new RegExp("[（(]\\s*(?:推荐|recommended)\\s*[）)]", 'iu');
 /** 话题头像（T 号）的底色，同 core/look.py topic_color：号码 × TOPIC_STEP 模 TOPIC_COLORS 的个数，相邻号码颜色一定不同、连着 12 个不重样；
  *  没有号码（null、0）是 null */
 export function topicColor(number: number | null | undefined): string | null {

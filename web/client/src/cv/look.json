@@ -184,5 +184,9 @@
       "约好回来看",
       "该回来看了"
     ]
+  },
+  "recommended": {
+    "source": "[（(]\\s*(?:推荐|recommended)\\s*[）)]",
+    "ignore_case": true
   }
 }

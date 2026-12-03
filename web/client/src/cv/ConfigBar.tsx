@@ -17,7 +17,7 @@ import './launch.css';
 import './composer.css';
 
 const FIELD_WORD: Record<string, string> = {
-  model: '模型', effort: '思考预算', work_mode: '工作模式', workspace: '工作区', run_mode: '运行方式', device: '执行设备',
+  model: '模型', effort: '思考预算', work_mode: '工作模式', workspace: '工作区', run_mode: '运行方式', device: '设备',
 };
 type Phase = 'idle' | 'sending' | 'failed';
 

@@ -202,3 +202,73 @@ test('专项时间轴刻度：都在今天只写钟点；跨天时第一个和�
   );
   assert.deepEqual(tickLabels([sh('2026-12-01T08:00:00'), sh('2026-12-02T08:00:00')], now), ['12-01', '12-02']);
 });
+
+/* ---------- 名词表的旧词、“暂无”空状态、发件说法（T1253：网页侧和核心同一个口径） ---------- */
+const REPO = join(CV, '..', '..', '..', '..');
+const { execFileSync } = require('node:child_process');
+
+/** docs/glossary.md「不再用」一列的旧词，照 covey/core/glossary_words.py 的读法（CONTEXT 限定的口径、EXTRA 补的词）：
+ *  直接问核心，不在网页抄一份；名词表加了旧词，这里当天就拦 */
+function glossaryRetired() {
+  const out = execFileSync('python3', ['-B', '-c', [
+    'import json, sys',
+    'sys.path.insert(0, ".")',
+    'from covey.core import glossary_words as g',
+    'chinese, ascii_words = g._parts(g.parse(g.default_path().read_text(encoding="utf-8")))',
+    'print(json.dumps({"chinese": chinese, "ascii": ascii_words}, ensure_ascii=False))',
+  ].join('\n')], { cwd: REPO, encoding: 'utf8' });
+  const { chinese, ascii } = JSON.parse(out);
+  const cjk = /[一-鿿]/u;
+  const zh = new RegExp(chinese.join('|'), 'u');
+  const en = ascii.length ? new RegExp(`(?<![A-Za-z])(?:${ascii.map((w) => w.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|')})(?![A-Za-z])`, 'iu') : null;
+  return (s) => zh.exec(s) ?? (en && cjk.test(s) ? en.exec(s) : null);
+}
+
+// 网页里照旧说、名词表算旧词的几处：逐条写清为什么（文件 → 原句里的词）。现在一处也没有，加之前先想能不能换成名词表的词
+const GLOSSARY_OK = new Map([]);
+
+test('页面代码里给人看的字没有名词表的旧词（核心 glossary_words 的口径）', () => {
+  const find = glossaryRetired();
+  const hits = [];
+  for (const f of readdirSync(CV).filter((n) => /\.(ts|tsx)$/u.test(n) && n !== 'look.gen.ts')) {
+    for (const s of strings(f)) {
+      const m = find(s);
+      if (m && !(GLOSSARY_OK.get(f) ?? []).includes(m[0])) hits.push(`${f}: “${s.slice(0, 40)}” 含 ${m[0]}`);
+    }
+  }
+  assert.deepEqual(hits, []);
+});
+
+// “暂无”只留 docs/ui.md 定下的一处：看板结论带一件都没有时写“暂无待处理”（ui.md 第 4 节“最急的那件”、U11）
+const ZANWU_OK = new Set(['暂无待处理']);
+
+test('空状态不写“暂无”：说为什么空、下一步做什么（ui.md 第 7 节；“暂无待处理”是看板结论带定下的说法）', () => {
+  const hits = [];
+  for (const f of readdirSync(CV).filter((n) => /\.(ts|tsx)$/u.test(n) && n !== 'look.gen.ts')) {
+    for (const s of strings(f)) if (s.includes('暂无') && !ZANWU_OK.has(s)) hits.push(`${f}: “${s.slice(0, 40)}”`);
+  }
+  assert.deepEqual(hits, []);
+});
+
+test('发件的几句话和 docs/ui.md 第 7 节“网页上发出一个操作的几句话”一字不差', () => {
+  const ui = readFileSync(join(REPO, 'docs', 'ui.md'), 'utf8');
+  const rule = ui.split('\n').find((l) => l.includes('**网页上发出一个操作的几句话**')) ?? '';
+  assert.ok(rule, 'ui.md 第 7 节的这一条不在了');
+  const said = [O.opWords('sending'), O.SENT_WORD, O.opWords('waiting'), O.opWords('done'), O.STOPPING_WORD,
+    O.opWords('timeout'), O.opWords('failed', '原因'), O.opWords('unsent', '原因')];
+  for (const w of said) assert.ok(rule.includes(`“${w}”`), `opWords 的“${w}”不在 ui.md 那一条里`);
+});
+
+test('问题选项的推荐标只有一个认法（core/look.py RECOMMENDED_MARK 经 look.json 生成）：不推荐不算，（推荐）和 (Recommended) 算', async () => {
+  const R = await import('../client/src/cv/recommended.ts');
+  for (const label of ['首页（推荐）', '首页 (推荐)', '首页 (Recommended)', '首页(recommended)', '首页（ 推荐 ）']) assert.ok(R.isRecommended(label), label);
+  for (const label of ['不推荐这个做法', '推荐给同事', '首页', '（推荐人）']) assert.ok(!R.isRecommended(label), label);
+  assert.equal(R.withoutRecommended('首页（推荐）'), '首页');
+  assert.equal(R.withoutRecommended('Home page (Recommended)'), 'Home page');
+  assert.equal(R.withoutRecommended('（推荐）'), '（推荐）', '去完是空的就原样给');
+  const q = readFileSync(join(CV, 'Question.tsx'), 'utf8');
+  assert.doesNotMatch(q, /推荐\[|\[（\(\]/u, 'Question.tsx 不再自写推荐正则');
+  assert.match(q, /isRecommended\(o\.label\)/u);
+  const look = JSON.parse(readFileSync(join(CV, 'look.json'), 'utf8'));
+  assert.ok(look.recommended?.source, 'look.json 带 recommended（scripts/export_look.py 导出）');
+});

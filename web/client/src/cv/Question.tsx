@@ -9,10 +9,11 @@ import { BREAK_KEY, SEND_KEY } from './composerText';
 import { opWords } from './opWords';
 import { answerAct, priorAnswer } from './opTrack';
 import { afterSend } from '@client/src/lib/idle';
+import { isRecommended, withoutRecommended } from './recommended';
 
-const REC = /[（(]?推荐[）)]?/u;
-export const isRec = (o: QuestionOption): boolean => REC.test(o.label);
-export const cleanLabel = (o: QuestionOption): string => o.label.replace(/\s*[（(]推荐[）)]\s*/u, '').trim() || o.label;
+// 推荐标的认法只有一份（recommended.ts，来自 core/look.py）：以前这里自写的正则把“不推荐……”也标成推荐，又认不出 (Recommended)
+export const isRec = (o: QuestionOption): boolean => isRecommended(o.label);
+export const cleanLabel = (o: QuestionOption): string => withoutRecommended(o.label);
 
 /** 单选、有选项、只有一道：看板上点选项就能答 */
 export const quickAnswerable = (q: QuestionView): boolean =>

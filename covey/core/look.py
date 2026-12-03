@@ -28,8 +28,8 @@ from typing import NamedTuple
 
 # An option's 推荐 mark (core/checkpoint.py: “（推荐）” at the end of its label; a Harness's own question writes
 # "(Recommended)"): one pattern for every reader of it (the card's title, the answers' record, the lead's context, the memory,
-# scripts/question_stats.py and scripts/owner_metrics.py, which copy it and are checked against it). Not in ``export`` yet: the
-# page's copy (web/client/src/cv/look.json) takes it with the page's next change.
+# scripts/question_stats.py and scripts/owner_metrics.py, which copy it and are checked against it), and the web page's
+# (``export`` carries it as ``recommended``: web/scripts/gen-look.mjs makes it look.gen.ts RECOMMENDED_MARK).
 RECOMMENDED_MARK = re.compile(r"[（(]\s*(?:推荐|recommended)\s*[）)]", re.IGNORECASE)
 
 
@@ -216,11 +216,12 @@ def topic_color(label) -> int:
 def export() -> dict:
     """The table as the web page reads it (look.json): each state's word, group and colours, the order of the most
     pressing, the brand, the band's gradient, the topics' colours (``topic_color`` picks one: number × step, modulo
-    their count), the web page's own colours and the words retired for each state (``RETIRED``: the page's test keeps
-    them off the page from this one list)."""
+    their count), the web page's own colours, the words retired for each state (``RETIRED``: the page's test keeps
+    them off the page from this one list) and an option's 推荐 mark (``RECOMMENDED_MARK``)."""
     return {"version": 1,
             "states": {key: {**look._asdict(), "heading": group_word(key)} for key, look in STATES.items()},
             "project": PROJECT._asdict(), "pressing": list(PRESSING), "brand": dict(BRAND),
             "band": {**BAND, "rgb": list(BAND["rgb"]), "dark_rgb": list(BAND["dark_rgb"]), "line": list(BAND["line"])},
             "topics": {"colors": list(TOPIC_COLORS), "step": TOPIC_STEP}, "web": dict(WEB),
-            "retired": {key: list(words) for key, words in RETIRED.items()}}
+            "retired": {key: list(words) for key, words in RETIRED.items()},
+            "recommended": {"source": RECOMMENDED_MARK.pattern, "ignore_case": True}}
