@@ -283,6 +283,19 @@ class OpenTest(OpenCase):
             event = {"chat_id": "chat", "message_id": "om_s3", "content": "停", "root_id": "om_a1", "thread_id": "omt_1"}
             self.assertIs(agent.take(self.ctx, event), event)
 
+    def test_a_topic_marked_start_at_once_starts_with_no_launch_card_and_shows_its_task_card(self):
+        from covey.core.topics import set_start_at_once
+        with mock.patch.dict(os.environ, {agent_command.SWITCH: "0"}):
+            app, target = self.app.topics.route(self.ctx, {"chat_id": "chat", "message_id": "om_x1"})
+            self.assertTrue(set_start_at_once(target.state_dir, target.topic_id))
+            self.assertFalse(set_start_at_once(target.state_dir, target.topic_id))  # Once.
+            self.send("om_x1", "看下日志")
+        self.assertEqual(self.launch_cards(), 0)
+        [job] = self.queued()
+        self.assertFalse(job.card_deferred)  # An ordinary topic's turn: its task card as ever.
+        self.assertEqual(placement.plan(self.ctx.state_dir, job).role, placement.TOPIC_ROLE)
+        self.assertNotEqual(find_job_record(self.ctx.state_dir, "om_x1")["status"], "waiting_workspace")
+
     def test_the_topic_json_keeps_the_rest(self):
         self.send("om_a1", "/agent 提炼下今天的大事")
         app, target = self.app.topics.route(self.ctx, {"chat_id": "chat", "message_id": "om_a1"})

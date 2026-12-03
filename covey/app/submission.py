@@ -22,7 +22,7 @@ from covey.core.butler import HOLD_STATUS, traits_of
 from covey.core.state import write_json
 from covey.core.turn_words import BOARD
 from covey.core.history_storage import recent_history
-from covey.core.topics import bind_topic, proxy_topic, read_topic, rootless_context, workspace_locked
+from covey.core.topics import START_AT_ONCE, bind_topic, proxy_topic, read_topic, rootless_context, workspace_locked
 from covey.core.locks import LOCK, topic_lock
 from covey.core.workspaces import load_config, resolve_selection, topic_context, touch_workspace
 from covey.app import butler_reactions
@@ -48,6 +48,17 @@ def steers_on_arrival(job, ahead) -> bool:
     return (target is not None and target.job_id == job.steer_target_job_id and topic_steer()
             and gates.allows(job.harness_capabilities, gates.STEER)
             and not traits_of(job).lists_supplements and job_stage(target) != "queued")
+
+
+def starts_unasked(ctx) -> bool:
+    """Whether ctx's topic starts with no launch card whatever its chat: a 直答话题 (core/agent_command.py), or one an
+    extension marked so (core/topics.py set_start_at_once). False when its topic.json cannot be read."""
+    if agent_command.answer_only(ctx.state_dir, ctx.topic_id):
+        return True
+    try:
+        return read_topic(ctx).get(START_AT_ONCE) is True
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 # 追问只发答案卡 (docs/cards.md): a topic's follow-up holds its task card back this many seconds at most (``quick_hold``).
@@ -359,7 +370,7 @@ class Submission:
             # 直答话题 (/agent, core/agent_command.py) wherever it is opened.
             access = getattr(self.runtime, "access", None)
             if (self.topics is not None and access is not None
-                    and (access.starts_at_once(job.chat_id) or agent_command.answer_only(ctx.state_dir, ctx.topic_id))
+                    and (access.starts_at_once(job.chat_id) or starts_unasked(ctx))
                     and start_at_once(self, ctx, job.chat_id, job.message_id)):
                 timing.outcome("started_at_once")
                 return

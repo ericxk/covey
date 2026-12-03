@@ -171,12 +171,26 @@ def set_topic_project(state_dir, topic_id, project_id, role) -> bool:
 def set_answer_only(state_dir, topic_id) -> bool:
     """Mark ``topic_id`` a 直答话题 (core/agent_command.py: topic.json ``answer_only`` true), leaving the rest of it as it is;
     whether it changed. Under the same locks as ``set_topic_project``. A missing topic.json raises."""
+    return _set_flag(state_dir, topic_id, "answer_only")
+
+
+START_AT_ONCE = "start_at_once"  # topic.json: true for a topic that starts with no launch card (app/submission.py).
+
+
+def set_start_at_once(state_dir, topic_id) -> bool:
+    """Mark ``topic_id`` to start as its launch card would preselect it, with no card (``START_AT_ONCE``, app/launch/launch_submit.py
+    start_at_once), as a group's new topic does: for a topic an extension opens itself, whose turns show as any topic's
+    (covey_internal's /agent in any chat). Whether it changed; as ``set_answer_only``."""
+    return _set_flag(state_dir, topic_id, START_AT_ONCE)
+
+
+def _set_flag(state_dir, topic_id, field) -> bool:
     path = topic_file(Path(state_dir), topic_id)
     with LOCK, _LOCK:
         data = read_json(path)
-        if data.get("answer_only") is True:
+        if data.get(field) is True:
             return False
-        data["answer_only"] = True
+        data[field] = True
         write_private_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
     return True
 
