@@ -394,6 +394,8 @@ def parse_job_stop_action_value(raw: Any) -> dict[str, str] | None:
         action["others"] = others  # A stop word of the butler's tracks: how many other tracks are still going.
     if raw.get("by") in STOP_SOURCES:
         action["by"] = raw["by"]  # Who stopped it, when not a click on the task card (STOP_SOURCES).
+    if raw.get("guess") == "1":
+        action["guess"] = "1"  # A stop word that quoted no task: the newest was stopped (app/butler/butler_tracks.py).
     return action
 
 

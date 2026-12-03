@@ -7,6 +7,7 @@ import dataclasses
 import functools
 import signal
 import threading
+from types import SimpleNamespace
 from pathlib import Path
 
 from covey.core import placement, recovery, timing, turn_source
@@ -34,11 +35,28 @@ from covey.core.locks import LOCK, topic_lock
 from covey.core.statuses import OPEN_QUESTIONS
 from covey.core.store import directory_store
 from covey.app import butler_reactions
-from covey.app.turns import auto_retry, subagent_recovery
+from covey.app.turns import auto_retry, policy_retry, subagent_recovery
 from covey.app.butler import relay_stops
 from covey.app.turns.recovery_cards import paint_answered, recovery_card
 from covey.app.clicks.task_card import card_failure_notice
 from covey.app.turns.redelivery import Redelivery
+
+
+BRIEF_CHARS = 24  # How much of a stopped task's request its stop's text reply quotes (F-B5).
+
+
+def stopped_brief(job) -> str:
+    """「the first BRIEF_CHARS characters of ``job``'s request」, which says which task a stop word stopped; '' for none."""
+    text = " ".join(str(getattr(job, "user_text", "") or "").split())
+    if not text:
+        return ""
+    return f"「{text[:BRIEF_CHARS]}{'…' if len(text) > BRIEF_CHARS else ''}」"
+
+
+def guessed_note(action) -> str:
+    """After a stop word that quoted no task (``guess``, app/butler/butler_tracks.py): the newest stopped, and how to go on
+    when it was not the one meant."""
+    return "停错了的话，回一句“接着做”。" if action.get("guess") == "1" else ""
 
 
 RETRY_REFUSALS = {
@@ -358,6 +376,13 @@ class TaskControls(Redelivery):
             return f"已停止任务 #{job_id} 的自动重试。需要时点任务卡上的“检查并继续”。"
         if (record or {}).get("auto_retry_state") in {"submitting", "queued"}:
             return "自动重试已经开始；要停止它，在新的任务卡上点“停止”。"
+        if record is not None and policy_retry.pending(record):
+            # 不用重试 after a safety refusal: the same button, the retry on another model (app/turns/policy_retry.py).
+            app = SimpleNamespace(runtime=self.runtime, cards=self.cards, controls=self, harness=self.harness)
+            if policy_retry.cancel(app, ctx, record, "owner"):
+                return f"不换模型重试了，任务 #{job_id} 停在这里；需要时点“拆小再试”或“换个模型”。"
+        if (record or {}).get("policy_retry_state") in {"submitting", "queued"}:
+            return "换模型重试已经开始；要停止它，在新的任务卡上点“停止”。"
         return f"任务 #{job_id} 没有待执行的自动重试。"
 
     def acknowledge_waiting_answer(self, ctx, job):
@@ -449,6 +474,11 @@ class TaskControls(Redelivery):
         """⏹ 停止专项 on a 专项卡 (cards/project_card.py): see app/project/project_clicks.py stop_project."""
         from covey.app.project import project_clicks
         return project_clicks.stop_project(self, ctx, event)
+
+    def project_stop_turn(self, ctx, event):
+        """停这一轮 on a 专项卡: see app/project/project_clicks.py stop_lead_turn."""
+        from covey.app.project import project_clicks
+        return project_clicks.stop_lead_turn(self, ctx, event)
 
     def project_ask(self, ctx, event):
         """继续, 收尾 or 停 on the card a guard's pause sent (COVEY_PROJECT_ASK=1): see app/project/project_clicks.py ask_choice."""
@@ -551,7 +581,7 @@ class TaskControls(Redelivery):
                 self.runtime.log(f"job cancelled {'for its recalled message' if recalled else 'from the page'} job=#{job.job_id}")
                 return True
             if not getattr(job.progress, "stop_shown", False):  # Its card says it, the other tracks too (close_unstarted_job).
-                self.messenger.reply(ctx, chat_id, f"已取消排队任务 #{job.job_id}，其他任务继续。{also}",
+                self.messenger.reply(ctx, chat_id, f"已撤下排着的 #{job.job_id}{stopped_brief(job)}，其他任务照常。{also}{guessed_note(action)}",
                                      self.voice.key("cancel-queued-ack", message_id), voice=self.voice)
             return True
         hard_stop_later(job, self.runtime.log)  # Before any record or card write: those may wait on the disk.
@@ -576,7 +606,7 @@ class TaskControls(Redelivery):
             self.messenger.reply(
                 ctx,
                 chat_id,
-                f"已请求停止任务 #{job.job_id}，后台会尽快结束。{also}",
+                f"正在停 #{job.job_id}{stopped_brief(job)}，马上就停。{also}{guessed_note(action)}",
                 self.voice.key("job-stop", message_id),
                 voice=self.voice,
             )

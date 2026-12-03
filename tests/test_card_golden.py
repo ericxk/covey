@@ -713,6 +713,12 @@ def recovery_cards():
                                                                "policy_stop": {"kind": "refusal", "category": "cyber", "scope": "main",
                                                                                "child_id": "", "response_id": "", "source_model": "",
                                                                                "target_model": "", "evidence": "refusal_stop"}}),
+        # A safety refusal whose retry on another model waits: only 不用重试 (app/turns/policy_retry.py, F-B10).
+        "failed_controls_policy_pending": failed_controls(TOPIC, 431, {**record, "status": "cancelled", "final_text": "本轮已停止。",
+                                                                       "policy_retry_state": "pending",
+                                                                       "policy_stop": {"kind": "refusal", "category": "cyber", "scope": "main",
+                                                                                       "child_id": "", "response_id": "", "source_model": "",
+                                                                                       "target_model": "", "evidence": "refusal_stop"}}),
         # A failed task card while its automatic retry waits (app/turns/auto_retry.py result_elements): a rate limit with no
         # reset known, with the reset Claude Code named, and a passing server fault with its count.
         "failed_controls_limit_pending": failed_controls(TOPIC, 431, {
@@ -1804,6 +1810,7 @@ def project_cards():
              pc.Member("f6a7b8" + "0" * 10, pc.STUCK, "T506", "核对行数", "第 1/2 步：逐表比对", "40分00秒", link))
     return {"running": pc.project_card(work),
             "running_full": pc.project_card(full),
+            "running_lead_turn": pc.project_card(pc.Project(**{**work.__dict__, "lead_running": True})),  # 停这一轮 (F-B6).
             # The lead's speaker row with its picture (T657 B2), what waits for the owner as a band opening the question card.
             "waiting": pc.project_card(pc.Project(**{**full.__dict__, "status": pc.WAITING, "members": threads,
                                                      "need": "按日期还是按租户分区？", "need_from": "T503", "need_url": ask,
@@ -1811,7 +1818,7 @@ def project_cards():
             # A guard's pause: 停住了 and why, red (P0-3); the owner's own stop: 已停止, grey.
             "paused": pc.project_card(pc.Project(**{**work.__dict__, "status": pc.STOPPED, "reason": "token 用完了",
                                                     "lead_state": "停住了 · token 用完了"})),
-            "stopped_by_owner": pc.project_card(pc.Project(**{**work.__dict__, "status": pc.CANCELLED, "lead_state": "待命"})),
+            "stopped_by_owner": pc.project_card(pc.Project(**{**work.__dict__, "status": pc.CANCELLED, "lead_state": "空闲"})),
             "members_ended": pc.project_card(pc.Project(**{**work.__dict__, "members": threads[:1] + ended})),
             "many_threads": pc.project_card(pc.Project(**{**full.__dict__, "members": many})),
             "line_done": pc.settled_card("把订单库迁到新集群", url=link),

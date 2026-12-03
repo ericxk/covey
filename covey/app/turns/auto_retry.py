@@ -38,7 +38,7 @@ from typing import NamedTuple
 
 from covey.app.topics import topic_target
 from covey.app.turns.outbox import REDELIVER_LABEL, REDELIVER_NOTE, RETRY_NOTE, retry_label
-from covey.cards.recovery import (FOLLOW_UP_NOTES, FOLLOW_UPS, OTHER_HARNESS, REPORT_NOTE, SWITCH_MODEL,
+from covey.cards.recovery import (FOLLOW_UP_NOTES, FOLLOW_UPS, OTHER_HARNESS, POLICY_STOP_LABEL, REPORT_NOTE, SWITCH_MODEL,
                                   failure_details, interrupted_summary, result_actions, result_note, retry_status, switch_route)
 from covey.core import gates
 from covey.core import env as cenv
@@ -599,6 +599,9 @@ def failed_controls(topic_id, job_id, record, other=False) -> list:
     details = ([failure_details(str(record["final_text"]))]
                if view and record.get("failure_code") and record.get("execution_status") == "failed"
                and not record.get("policy_stop") and record.get("final_text") else [])
+    if record and record.get("policy_stop") and record.get("policy_retry_state") == "pending":
+        # A retry on another model waits (app/turns/policy_retry.py): it can be called off, nothing else runs beside it.
+        return details + [result_actions(topic_id, job_id, "", stop_kind=CANCEL_KIND, stop_label=POLICY_STOP_LABEL)]
     label = retry_label(record)
     if label == "检查并继续":
         return details + result_elements(topic_id, job_id, record, other)

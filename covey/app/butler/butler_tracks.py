@@ -301,6 +301,8 @@ class Tracks:
         action = {"kind": JOB_STOP_ACTION_KIND, "job_id": decision.job_id, "message_id": job.message_id if job else "", "by": "word"}
         if others > 0:
             action["others"] = str(others)  # The runner's reply says it (task_controls.py ``stop_action``).
+        if getattr(decision, "guessed", False):
+            action["guess"] = "1"  # It quoted no task: the newest stopped, its reply says how to go on.
         click = {"chat_id": chat, "message_id": message, "event_id": f"track-stop-{message}",
                  "operator_id": self.runtime.owner_open_id or "", "action_value": action}
         if job is not None and runner_ipc.forward_card_action(self.runtime, stop_ctx, click, action):

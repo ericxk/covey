@@ -98,7 +98,7 @@ class SourceWatchTest(TopicFixture, unittest.TestCase):
         self.assertEqual((record["status"], record.get("cancel_requested_by")), ("cancelled", RECALLED))
         self.assertEqual(len(self.app.runtime.sources), 0)
         said = " ".join(str(call.args[2]) for call in self.app.messenger.send_message.call_args_list)
-        self.assertNotIn("已取消排队任务", said)  # No reply quoting a message that is gone.
+        self.assertNotIn("已撤下排着的", said)  # No reply quoting a message that is gone.
         self.app.process_reply_job(job, self.topic("om_a"))
         self.assertEqual(len(self.backend.calls), 0)
 

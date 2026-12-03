@@ -52,6 +52,7 @@ class RuleTwoTest(unittest.TestCase):
         for word in sorted(track_route.STOP_WORDS):
             decision = say(word, *live)
             self.assertEqual((decision.action, decision.target, decision.why, decision.job_id), (STOP, 2, "2", "j2"), word)
+            self.assertTrue(decision.guessed, word)  # It quoted no task: the newest (F-B5).
 
     def test_punctuation_spaces_and_case_do_not_matter(self):
         for text in ("停止。", " 停 ", "别做了！！", "Stop!", "CANCEL", "算了…", "撤回 ", "不用了~"):
@@ -63,6 +64,7 @@ class RuleTwoTest(unittest.TestCase):
         self.assertEqual((decision.action, decision.target), (STOP, 1))
         decision = say("发错了", *live, quote=Quote(track_route.Q_MERGED, 1, "j1", "原话"))
         self.assertEqual((decision.action, decision.target), (STOP, 1))
+        self.assertFalse(decision.guessed)  # A quoted task is not a guess.
 
     def test_a_quote_of_something_that_ended_stops_the_newest(self):
         live = (job(1, started=400), job(2, started=100))

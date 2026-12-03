@@ -118,6 +118,14 @@ def member_view(state_dir, topic_id, now, url="", titles=None) -> Member:
                   harness=(titles or {}).get(harness_of(state_dir, topic_id, job), "") if titles else "")
 
 
+def lead_running(state_dir, record, now) -> bool:
+    """Whether the lead runs a turn now (its card's 停这一轮, cards/project_card.py buttons)."""
+    from covey.app.project import dispatch_cards as dc
+
+    job = newest_job(state_dir, record.get("lead_topic_id") or "")
+    return job is not None and dc.status_of(state_dir, {"topic_id": record.get("lead_topic_id"), "starts": True}, job, now)[0] == dc.RUNNING
+
+
 def lead_state(state_dir, record, now) -> str:
     from covey.app.project import dispatch_cards as dc
 
@@ -457,6 +465,7 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
                    members=members, avatar=str(avatar or ""),
                    elapsed=elapsed, tokens=tokens,
                    lead_state=projects.reason_words(record) or lead_state(state_dir, record, now), lead_note=owned(lead_note(record)),
+                   lead_running=record.get("state") == projects.ACTIVE and lead_running(state_dir, record, now),
                    triage=triage_lines(record), joins=join_lines(state_dir, record), memory=listed[0], memory_total=listed[1],
                    memory_counts=memory_counts(state_dir, pid), memory_url=memory_url(pid), library=library_rows(state_dir, pid),
                    inputs=inputs, outputs=tuple(answer_card.output_lines(parts, answer_card.RUNNING_LINES)),

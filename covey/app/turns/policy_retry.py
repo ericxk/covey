@@ -24,6 +24,7 @@ from __future__ import annotations
 import time
 
 from covey.app.turns import auto_retry
+from covey.cards.recovery import result_actions, switch_route
 from covey.cards.streaming import answer_element
 from covey.core import butler, turn_source
 from covey.core.jobs import (context_for_record, find_job_record, job_key, select_job_records,
@@ -46,6 +47,7 @@ CANCELLED = {
     "refused": "没有换模型重试：重试没能入队。",
     "uncertain": "换模型重试没有确认是否已提交，不会再自动重试；请先查看本话题。",
     "cleanup": "没有换模型重试：本轮的进程清理待确认。",
+    "owner": "没有换模型重试：你点了“不用重试”。",
 }
 # How long a retry waits for the policy guard's repaint of the stopped card once its notice was tried
 # (``guard_done``): a card CardKit keeps refusing does not hold the retry back for good.
@@ -205,15 +207,32 @@ def settle(app, ctx, record, reason):
         return
     if reason != "uncertain" and current.get("policy_retry_unpromised"):
         repaint_body(app, ctx, current)
+    if reason == "owner" and not current.get("policy_guard_finalized"):
+        # The task card's 不用重试 goes: what a policy stop offers without a retry takes its row (拆小再试, 换个模型).
+        try:
+            follow = auto_retry.next_steps(current)[1]
+            if not app.cards.update_record_elements(ctx, current, [result_actions(
+                    current["topic_id"], current["job_id"], "", follow_ups=follow, route=switch_route(current))]):
+                app.runtime.log(f"policy retry card buttons for job #{current.get('job_id')} not confirmed")
+        except Exception as exc:  # noqa: BLE001 - the record already says it
+            app.runtime.log(f"policy retry card buttons update failed: {type(exc).__name__}")
     show(app, ctx, current, CANCELLED[reason])
 
 
+def pending(record) -> bool:
+    """Whether ``record`` has a retry on another model waiting to run (its card offers 不用重试)."""
+    return record.get("policy_retry_state") == "pending"
+
+
 def cancel(app, ctx, record, reason):
+    """Cancel ``record``'s pending retry for ``reason`` (CANCELLED); whether this call cancelled it (the outbox's
+    ``tick`` may have queued it first)."""
     current = advance(ctx.state_dir, record["key"], "pending", "cancelled", policy_retry_note=reason)
     if current is not None and app is not None:
         app.runtime.log(f"policy retry of job #{record.get('job_id')} cancelled: {reason}")
     if current is not None:
         settle(app, ctx, current, reason)
+    return current is not None
 
 
 def tick(gateway, ctx):

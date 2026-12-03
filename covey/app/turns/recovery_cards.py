@@ -12,7 +12,7 @@ from covey.app.turns import auto_retry
 from covey.app.butler.butler_reply import dropped_lines
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE
 from covey.cards.elements import md
-from covey.cards.recovery import recovery_view, result_actions, switch_route
+from covey.cards.recovery import POLICY_STOP_LABEL, recovery_view, result_actions, switch_route
 from covey.cards.review import compact_text
 from covey.cards.streaming import card_title_for_question
 from covey.core import failure, recovery, turn_words
@@ -112,6 +112,10 @@ def recovery_card(record, *, continued=False, state_dir=None, moved_to=None, aut
         # A pending automatic retry (a restart interrupted the task): its time and 停止自动重试 too, with the
         # element IDs auto_retry.show repaints when it is cancelled or refused.
         actions, retry = auto_retry.result_elements(record["topic_id"], record["job_id"], record), None
+    elif not continued and moved_to is None and record.get("topic_id") and record.get("policy_retry_state") == "pending":
+        # A retry on another model waits (app/turns/policy_retry.py): only its 不用重试, as the task card has it.
+        actions, retry = (result_actions(record["topic_id"], record["job_id"], "", stop_kind=auto_retry.CANCEL_KIND,
+                                         stop_label=POLICY_STOP_LABEL),), None
     elif not continued and moved_to is None and record.get("topic_id"):
         # 看原因 and 拆小再试 (core/failure.py) after its button, as a failed task card has them, then what they do,
         # folded under them (the body no longer says it, the owner 2026-11-23).

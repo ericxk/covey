@@ -355,8 +355,19 @@ class DeliverTest(DeliverCase):
         self.assertEqual(self.emojis(), [butler_reactions.FAILED])
 
     def test_a_stop_with_no_card_says_nothing_and_takes_on_it_off(self):
-        self.deliver(self.job(), status="cancelled", reply="已停止", verified=False)
+        job = self.job()
+        job.cancel_requested_by = "word"  # The stop word got its reply where it was said.
+        self.deliver(job, status="cancelled", reply="已停止", verified=False)
         self.send_text.assert_not_called()
+        self.assertEqual(self.emojis(), [""])
+
+    def test_a_stop_from_elsewhere_with_no_card_says_it_stopped_at_the_top_level(self):
+        # F-B3: stopped from the web page or the 看板, its OnIt goes and nothing else would say it stopped.
+        job = self.job()
+        job.cancel_requested_by = "web"
+        self.deliver(job, status="cancelled", reply="已停止", verified=False)
+        self.send_text.assert_called_once()
+        self.assertIn("这一轮停下了", self.send_text.call_args.args[2])
         self.assertEqual(self.emojis(), [""])
 
     def supplement(self, mid="om_2", text="再看一下昨天的"):

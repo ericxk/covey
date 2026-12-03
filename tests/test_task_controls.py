@@ -194,6 +194,15 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         self.assertEqual([c.path.rsplit("/", 1)[-1] for c in lark.calls], ["settings", "batch_update"])
         self.assertTrue(job.cancel_event.is_set())
 
+    def test_a_stop_of_a_task_without_a_card_names_it_and_a_guessed_one_says_how_to_go_on(self):
+        # F-B5: the text reply quotes the first 24 characters of the request; a stop word that quoted no task adds how to go on.
+        from covey.app.clicks.task_controls import guessed_note, stopped_brief
+        job = SimpleNamespace(user_text="把重试改成指数退避，  顺便补一下单元测试和文档说明，再跑一遍全量")
+        self.assertEqual(stopped_brief(job), "「把重试改成指数退避， 顺便补一下单元测试和文档说…」")
+        self.assertEqual(stopped_brief(SimpleNamespace(user_text="")), "")
+        self.assertEqual(guessed_note({"guess": "1"}), "停错了的话，回一句“接着做”。")
+        self.assertEqual(guessed_note({}), "")
+
     def test_a_card_without_the_status_line_says_stopping_in_its_body(self):
         job, ctx = self.running_with_card()
         with FakeCardKit(side_effect=[{"code": 0}, None, None] + [{"code": 0}] * 20) as lark:  # No batch, no status line.
@@ -787,7 +796,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         self.assertEqual(len(previews), 2)
         # The butler's other tracks, which the reply said, are on the card.
         self.assertIn("还有 2 件事在做。", json.dumps([c.data for c in lark.calls], ensure_ascii=False))
-        self.assertFalse([text for text in self.said() if "已取消排队任务" in text])
+        self.assertFalse([text for text in self.said() if "已撤下排着的" in text])
         self.assertTrue(job.progress.stop_shown)
 
     def test_a_queued_task_whose_card_took_nothing_is_cancelled_in_words(self):
@@ -797,7 +806,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         with FakeCardKit(None):  # Every write refused.
             self.app.controls.cancel_reply_job_from_card(self.topic("om_a"), {"job_id": str(job.job_id)}, "oc_chat",
                                                          "cancel")
-        self.assertTrue([text for text in self.said() if f"已取消排队任务 #{job.job_id}" in text])
+        self.assertTrue([text for text in self.said() if f"已撤下排着的 #{job.job_id}" in text])
 
     def test_a_second_stop_says_nothing_beside_a_card_that_says_it_is_stopping(self):
         # A22: "任务 #N 已经在停了。" under a card that said 正在停止… already.

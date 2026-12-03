@@ -63,10 +63,12 @@ ROW_CHARS = 90
 CORRECTED = "（已纠正）"  # The end of a 分流记录 line the owner corrected (app/project/project_facts.py triage_lines), kept when it is clipped.
 STEER_KIND, STOP_KIND, DOWN_KIND = "bridge_project_steer", "bridge_project_stop", "bridge_project_downgrade"
 LIB_DEL_KIND = "bridge_project_lib_del"
+# 停这一轮 while the lead runs a turn: only that turn stops, the project and its threads go on (app/project/project_clicks.py).
+STOP_TURN_KIND = "bridge_project_stop_turn"
 SWITCH_LEAD = "project_id"  # In 换配置's value (app/launch/harness_switch.py LEAD): the project whose lead it changes.
 # The pause card's buttons (choice -> kind): app/project/project_loop.py CHOICES.
 ASK_KINDS = {"continue": "bridge_project_ask_continue", "finish": "bridge_project_ask_finish", "stop": "bridge_project_ask_stop"}
-KINDS = frozenset({STEER_KIND, STOP_KIND, DOWN_KIND, LIB_DEL_KIND, *ASK_KINDS.values()})
+KINDS = frozenset({STEER_KIND, STOP_KIND, STOP_TURN_KIND, DOWN_KIND, LIB_DEL_KIND, *ASK_KINDS.values()})
 # A project's state and a member's, as core/look.py STATES keys: the words and colours are the table's (docs/ui.md 2.2,
 # 3). A project a guard paused is STOPPED (停住了 and why, ``Project.reason``), one the owner stopped CANCELLED (已停止);
 # a member STUCK may be stuck (core/progress.py maybe_stuck).
@@ -113,6 +115,7 @@ class Project:
     tokens: str = ""
     lead_state: str = ""
     lead_note: str = ""
+    lead_running: bool = False  # The lead runs a turn now: 停这一轮 (``buttons``).
     triage: tuple = ()
     joins: tuple = ()  # The 归入记录: (line, topic id) each, the newest first; a topic id '' when the line has no 移出 button.
     memory: tuple = ()
@@ -337,7 +340,7 @@ def library_rows(project) -> list:
 
 def buttons(project) -> list:
     """补充 and 换配置 (the lead's Harness, model and budget: 换配置's own kind, the project named, SWITCH_LEAD) until the project
-    is done, 停止专项 while it is at work, 不要专项 until it is done: the lead's topic id and the project's id are what a click
+    is done, 停这一轮 while the lead runs a turn, 停止专项 while it is at work, 不要专项 until it is done: the lead's topic id and the project's id are what a click
     carries (the click routes to the lead's topic, which the card's message belongs to)."""
     if project.status == DONE:
         return []
@@ -345,6 +348,8 @@ def buttons(project) -> list:
     row = [topic_button("补充", element_id="pj_steer", value={"kind": STEER_KIND, **value}),
            topic_button("换配置", element_id="pj_switch", value={"kind": SWITCH_OPEN, "topic_id": project.lead_topic,
                                                                  SWITCH_LEAD: project.project_id})]
+    if project.status in AT_WORK and project.lead_running:
+        row.append(topic_button("停这一轮", element_id="pj_stop_turn", value={"kind": STOP_TURN_KIND, **value}))
     if project.status in AT_WORK:
         row.append(topic_button("停止专项", element_id="pj_stop", tone="danger", value={"kind": STOP_KIND, **value}))
     row.append(topic_button("不要专项", element_id="pj_down", value={"kind": DOWN_KIND, **value}))

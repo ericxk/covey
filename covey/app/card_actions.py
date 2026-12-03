@@ -72,6 +72,7 @@ ACTIONS = {
     # none), and the value names a project, not a job, so the Bridge takes it in any case (runner_ipc.forward_card_action).
     "bridge_project_steer": CardAction("补充专项", handler="steering.project_steer"),
     "bridge_project_stop": CardAction("停止专项", handler="controls.project_stop"),
+    "bridge_project_stop_turn": CardAction("停负责人这一轮", handler="controls.project_stop_turn"),
     "bridge_project_downgrade": CardAction("不要专项", handler="controls.project_downgrade"),
     "bridge_project_lib_del": CardAction("删专项资料", handler="controls.project_lib_del"),
     # 不对 on a row of the 分流记录 and its form's 提交纠正 (taken off the cards, T898): a click on an older card says where.

@@ -225,6 +225,22 @@ def stop_project(host, ctx, event) -> bool:
     return stopped_project(host, ctx, event, record, name, "project-stop")
 
 
+def stop_lead_turn(host, ctx, event) -> bool:
+    """停这一轮 on a 专项卡: the lead's turn that runs now stops, as a stop on its own card would (``stop_task``, the owner's
+    stop); the project stays on and its threads go on. A lead with no turn running says so."""
+    raw, record = click(ctx, event)
+    chat, event_id = str(event.get("chat_id") or ""), str(event.get("event_id") or event.get("message_id"))
+
+    def stop():
+        running = [job for job in host.runtime.jobs.open_in_topic(ctx.topic_id, chat) if job.execution_started]
+        for job in running:
+            stop_task(host, ctx, ctx.topic_id, chat, job, f"{event_id}-{job.job_id}")
+        say(host, ctx, event, "已请负责人这一轮停下；专项和成员话题照常，有新回执时负责人照常接着看。" if running
+            else "负责人现在没有在做的一轮，没有要停的。", "project-stop-turn")
+    after_ack(stop)
+    return True
+
+
 ASK_REFUSED = {"none": "专项「{name}」当前未处于待决定的暂停状态。", "answered": "专项「{name}」此次暂停已处理。",
                "stale": "该暂停确认卡已过期。",
                "moved": "专项「{name}」状态已变更，无需处理。"}

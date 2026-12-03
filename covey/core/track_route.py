@@ -127,7 +127,8 @@ class Message:
 class Decision:
     """``target`` is a track (a slot number) or None; ``why`` the rule's number ("1" to "9") as a string. ``job_id``
     is the task the decision is about when there is one; ``text`` replaces the message's text as the request (rule 3
-    only); ``answers`` marks a merge into a track that waits for an answer."""
+    only); ``answers`` marks a merge into a track that waits for an answer; ``guessed``: a stop word quoting no task,
+    which stops the newest (its reply says how to go on if that was not the one)."""
 
     action: str
     target: int | None = None
@@ -135,6 +136,7 @@ class Decision:
     job_id: str = ""
     text: str = ""
     answers: bool = False
+    guessed: bool = False
 
 
 def squash(text: str) -> str:
@@ -171,7 +173,7 @@ def route(message: Message) -> Decision:
 
     if sentence in STOP_WORDS and len(sentence) <= STOP_MAX:
         job = target or newest(live)
-        return Decision(STOP, job.track, "2", job.job_id)
+        return Decision(STOP, job.track, "2", job.job_id, guessed=target is None)
     if quote.kind == Q_MERGED and sentence in ALONE_WORDS:
         return Decision(NEW, None, "3", quote.job_id, quote.text.strip() or text)
     if quote.kind == Q_LIVE and target is not None:

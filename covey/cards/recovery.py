@@ -89,15 +89,19 @@ def follow_up_line(words):
     return md(grey(words), element_id=ACTIONS_ID, size="notation")
 
 
-def result_actions(topic_id, job_id, label, *, stop_kind="", follow_ups=(), route=None):
+# The cancel button of a pending retry after a safety refusal (app/turns/policy_retry.py), with stop_kind as 停止自动重试 has it.
+POLICY_STOP_LABEL = "不用重试"
+
+
+def result_actions(topic_id, job_id, label, *, stop_kind="", follow_ups=(), route=None, stop_label="停止自动重试"):
     """The row after a failed task's answer: ``label`` (检查并继续, 现在重试, 重新投递结果; "" for none), with
-    ``stop_kind`` 停止自动重试, then ``follow_ups`` (FOLLOW_UPS: 看原因, with 复制诊断 after it, 拆小再试; SWITCH_MODEL:
+    ``stop_kind`` 停止自动重试 (``stop_label``: 不用重试 for a retry on another model), then ``follow_ups`` (FOLLOW_UPS: 看原因, with 复制诊断 after it, 拆小再试; SWITCH_MODEL:
     换个模型 and OTHER_HARNESS: 换个 Harness, both with the topic's ``route``, its (harness_id, binding_revision), and left
     out without one; both GO_ON: the turn goes on once the switch is confirmed)."""
     value = {"topic_id": topic_id, "job_id": job_id}
     columns = [column_button(label, {"kind": RETRY_KIND, **value})] if label else []
     if stop_kind:
-        columns.append(column_button("停止自动重试", {"kind": stop_kind, **value}))
+        columns.append(column_button(stop_label, {"kind": stop_kind, **value}))
     for name in follow_ups:
         if name in FOLLOW_UPS:
             columns.append(column_button(FOLLOW_UPS[name][0], {"kind": FOLLOW_UPS[name][1], **value}))

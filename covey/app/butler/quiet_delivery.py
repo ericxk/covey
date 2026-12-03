@@ -24,6 +24,11 @@ from covey.feishu.message_request import optimize_markdown
 UNFINISHED = "这一轮没做完。"  # A quiet butler turn's failure notice begins so (TurnDelivery.notice_words).
 
 
+# A quiet turn stopped by the owner's stop word got its reply there (app/clicks/task_controls.py), one whose message he
+# recalled needs none; any other stop of it says so at the top level, with its "你问" block (``_quiet_fallback``).
+SAID_STOPS = ("word", "recall")
+STOPPED_LINE = "**这一轮停下了**，做过的保留着；要接着做，再说一句就行。"
+
 class QuietDelivery:
     """TurnDelivery's methods for a quiet butler turn (``bare``) and its top-level notices."""
 
@@ -75,8 +80,8 @@ class QuietDelivery:
     def _quiet_fallback(self, sent, final_card, display_text, delivery_text):
         """``_fallback`` of a ``bare`` turn: a failure's or a refusal's few words (``notice_words``; a refusal's with
         the supplements it took, butler_reply.dropped_lines) at the top level with its "你问" block (``top_notice``); a
-        stop says only the supplements it took, there the same way, and with none nothing (its reaction goes,
-        app/butler_reactions.py). Supplements listed there get no line of their own (``listed``): a reply under each
+        stop says the supplements it took, there the same way, and with none STOPPED_LINE (its reaction goes,
+        app/butler_reactions.py), but after a stop word or a recall, which said it already (SAID_STOPS). Supplements listed there get no line of their own (``listed``): a reply under each
         would open its thread (D1)."""
         job, turn = self.job, self.turn
         refused = self.refused()
@@ -90,9 +95,12 @@ class QuietDelivery:
         else:
             dropped = ""
         if stopped and not dropped:
-            self.runtime.log(f"main thread turn stopped with no card job=#{job.job_id}: nothing sent")
-            sent.delivered = True
-            return
+            if getattr(job, "cancel_requested_by", "") in SAID_STOPS:
+                self.runtime.log(f"main thread turn stopped with no card job=#{job.job_id}: nothing sent")
+                sent.delivered = True
+                return
+            # Stopped from its card's place elsewhere (the web page, the 看板): its OnIt goes, so a line says it stopped (F-B3).
+            dropped = STOPPED_LINE
         if stopped:
             words = dropped  # Its first line says the turn stopped.
         else:

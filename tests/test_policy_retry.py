@@ -23,7 +23,7 @@ from covey.backends.claude import argv as claude_argv, subagents
 from covey.app.unified import OUTBOX_STEPS
 from covey.app.turns.turn_delivery import TurnDelivery
 try:
-    from covey.app.turns import policy_retry
+    from covey.app.turns import auto_retry, policy_retry
 except ImportError:  # A release before it: the behaviour the assertions check is what fails.
     policy_retry = None
 from covey.core import butler, run_dir
@@ -437,6 +437,29 @@ class PolicyRetryTest(UnifiedCase):
         self.assertEqual(element['content'], record['policy_retry_card'].replace(
             promise, butler.worded(POLICY_RECOVERY, record)))
         self.assertEqual(self.claude.cards.set_record_activity.call_args.args[2], '没有换模型重试：本话题有了新任务。')
+
+    def test_no_retry_calls_the_retry_on_the_older_model_off_from_its_card(self):
+        # F-B10: while the retry waits, the stopped card offers 不用重试 (the 停止自动重试 kind); a click cancels it, the
+        # card's row goes back to what a stop without a retry offers, and no retry is queued afterwards.
+        with mock.patch.object(TurnDelivery, 'send', return_value=(True, True)):
+            record = self.stopped()
+        self.assertEqual(record['policy_retry_state'], 'pending')
+        [row] = auto_retry.failed_controls('topic', record['job_id'], record)
+        self.assertEqual([column['elements'][0]['text']['content'] for column in row['columns']], ['不用重试'])
+        self.assertEqual(row['columns'][0]['elements'][0]['value']['kind'], auto_retry.CANCEL_KIND)
+        said = self.claude.controls.stop_auto_retry(self.topic_ctx, 'chat', record['job_id'])
+        self.assertIn('不换模型重试了', said)
+        after = find_job_record(self.ctx.state_dir, record['key'])
+        self.assertEqual((after['policy_retry_state'], after['policy_retry_note']), ('cancelled', 'owner'))
+        self.assertEqual(self.claude.cards.set_record_activity.call_args.args[2], '没有换模型重试：你点了“不用重试”。')
+        buttons = [element for call in self.claude.cards.update_record_elements.call_args_list for element in call.args[2]
+                   if element.get('element_id') == 'result_actions']
+        self.assertTrue(buttons)
+        self.assertNotIn('不用重试', str(buttons[-1]))
+        self.tick(after)
+        self.assertEqual(self.queued(), [])
+        # A second click: nothing left to call off.
+        self.assertIn('没有待执行的自动重试', self.claude.controls.stop_auto_retry(self.topic_ctx, 'chat', record['job_id']))
 
     def test_an_answer_continuation_of_the_retry_keeps_its_mark(self):
         # The retry asked a question and ended; the owner answers: the continuation goes on as the retry.

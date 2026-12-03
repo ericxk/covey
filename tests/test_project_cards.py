@@ -716,6 +716,29 @@ class ButtonTest(CardCase):
         self.assertIn("已经是停住的", self.said())  # A second click changes nothing.
         self.assertEqual(cancel.call_count, 2)
 
+    def test_stop_this_turn_stops_only_the_leads_running_turn(self):
+        """停这一轮 (F-B6): the lead's turn that runs stops as the owner's stop; a queued one, the threads and the project go on."""
+        from covey.core.jobs import BridgeReplyJob
+
+        for number, topic, started in ((5, LEAD, True), (7, LEAD, False), (6, T1, True)):
+            job = BridgeReplyJob(job_id=number, user_text="x", chat_id=CHAT, message_id=f"om_job{number}", timeout=0, topic_id=topic)
+            job.execution_started = started
+            self.app.runtime.jobs.register(job)
+        with mock.patch.object(self.claude.controls, "cancel_reply_job_from_card", return_value=True) as cancel:
+            self.assertTrue(self.claude.controls.project_stop_turn(self.lead_ctx, self.event("bridge_project_stop_turn")))
+        self.assertEqual([(call.args[0].topic_id, call.args[1]["job_id"], call.args[1]["by"]) for call in cancel.call_args_list],
+                         [(LEAD, "5", "project")])
+        self.assertEqual(self.record()["state"], projects.ACTIVE)
+        self.assertIn("已请负责人这一轮停下", self.said())
+
+    def test_stop_this_turn_is_on_the_card_only_while_the_lead_runs_a_turn(self):
+        card = view.Project(project_id="p1", lead_topic=LEAD, name="迁移", status="running", lead_running=True)
+        labels = re.findall(r"'content': '([^']+)'", str(view.buttons(card)))
+        self.assertEqual(labels, ["补充", "换配置", "停这一轮", "停止专项", "不要专项"])
+        self.assertIn("bridge_project_stop_turn", str(view.buttons(card)))
+        idle = view.Project(project_id="p1", lead_topic=LEAD, name="迁移", status="running")
+        self.assertNotIn("停这一轮", str(view.buttons(idle)))
+
     def test_stop_is_acknowledged_once_the_project_is_paused_and_stops_its_tasks_after(self):
         """Feishu wants a click answered within 3 s: 停止专项 decides under the record's lock, then the stops (one a task, each a
         forward or a card write) and the reply run as the click's follow-ups (app/card_lanes.py after_ack)."""

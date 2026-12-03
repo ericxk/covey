@@ -356,6 +356,7 @@
    "bridge_project_lib_del",
    "bridge_project_steer",
    "bridge_project_stop",
+   "bridge_project_stop_turn",
    "bridge_project_triage_fix",
    "bridge_project_triage_wrong",
    "bridge_proxy_add",
